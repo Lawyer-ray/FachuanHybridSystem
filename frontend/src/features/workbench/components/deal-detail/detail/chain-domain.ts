@@ -262,3 +262,34 @@ export function wouldCycle(cases: DealCase[], caseId: number, upstreamId: number
   }
   return false
 }
+
+/**
+ * 主列分组标题：一条程序线 = 「一审 → 执行 · 2 个案件」。
+ *
+ * 只有在一条线里**多于一个案件**时才用（单个案件的线自己就是一张卡，再加个标题
+ * 只是噪音）。用它代替「一条塞满 ×N 的横条」——同一个事实，一案一行地说。
+ */
+export function branchLabel(line: DealCase[]): string {
+  return line.map((c) => c.proc).join(' → ') + ' · ' + line.length + ' 个案件'
+}
+
+/**
+ * 一句话案件摘要（列表抽屉 DealSheet 用）。
+ *
+ * 抽屉原来写的是 `3 个案件 · 一审 → 二审`——那是**一条线性链**的句式，可只要委托下
+ * 有多条互不相干的线（261：两个被告各走一审+执行），这句话就把两条线说成了一条。
+ * 所以：一条线才报程序链，多条线只报「几条线」。
+ *
+ * `lines` 是**已知分组数**：没录 `previous_case` 的案件各自成组，所以它只会 ≥ 真实线数，
+ * 不会少报。宁可说「4 条」也不把两条说成一条。
+ */
+export function caseLinesLabel(cases: DealCase[]): string {
+  const branches = caseBranches(cases)
+  if (branches.length === 0) return '0 个案件'
+  const head = cases.length + ' 个案件'
+  if (branches.length === 1) {
+    const only = branches[0] ?? []
+    return head + ' · ' + only.map((c) => c.proc).join(' → ')
+  }
+  return head + ' · ' + branches.length + ' 条程序线'
+}

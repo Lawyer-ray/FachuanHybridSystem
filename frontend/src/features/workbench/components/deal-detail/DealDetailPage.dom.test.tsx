@@ -501,6 +501,30 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
+  it('multi 形态主列按程序线分组：同一条线上的案件带标题，单案的线不加标题', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 305, name: '某钢业公司上诉某百货公司', current_stage: '二审', start_date: '2026-05-01' }),
+      makeCase({
+        id: 361,
+        name: '某中医馆执行某钢业公司',
+        current_stage: '执行',
+        previous_case_id: 305,
+        start_date: '2026-09-01',
+      }),
+      makeCase({ id: 375, name: '梁某上诉某百货公司', current_stage: '二审', start_date: '2026-06-01' }),
+    ])
+    setupUi()
+    await screen.findByText('3 个案件')
+
+    // 305 + 361 是同一条线 → 一个组标题；375 自成一线 → 没有标题
+    expect(screen.getByText('二审 → 执行 · 2 个案件')).toBeTruthy()
+    expect(screen.queryByText('二审 · 1 个案件')).toBeNull()
+    // 两张卡都在（分组不能吞案）
+    expect(document.getElementById('case-305')).toBeTruthy()
+    expect(document.getElementById('case-361')).toBeTruthy()
+    expect(document.getElementById('case-375')).toBeTruthy()
+  })
+
   it('平行两案（multi）补上前序后，页面当场变成「一条线」的进度条', async () => {
     const linked = [
       makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),

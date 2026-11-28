@@ -13,8 +13,10 @@ export type { ChainShape, ChainStep, NextCaseSource, StagePlan, StepState } from
 export {
   STAGE_ORDER,
   ambiguousStages,
+  branchLabel,
   buildStagePlan,
   caseBranches,
+  caseLinesLabel,
   chainShape,
   chainSteps,
   chainSummary,

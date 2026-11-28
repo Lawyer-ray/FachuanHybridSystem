@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest'
 import type { DealCase } from '../../../types'
 import {
   ambiguousStages,
+  branchLabel,
   buildStagePlan,
   caseBranches,
+  caseLinesLabel,
   chainShape,
   chainSteps,
   chainSummary,
@@ -259,5 +261,29 @@ describe('wouldCycle：前端先把「会成环」的候选筛掉（后端 400 �
 
   it('候选不在本委托里（拿不到它的 prev）时按链尾处理，不死循环', () => {
     expect(wouldCycle([a, b], 1, 999)).toBe(false)
+  })
+})
+
+describe('branchLabel：主列分组标题（同一事实的一案一行版本）', () => {
+  it('按程序序串起线内的阶段，并给出案件数', () => {
+    expect(branchLabel([makeCase({ proc: '一审' }), makeCase({ proc: '执行' })])).toBe('一审 → 执行 · 2 个案件')
+  })
+})
+
+describe('caseLinesLabel：抽屉里那句话（一条线才报程序链）', () => {
+  it('没有案件 → 0 个案件', () => {
+    expect(caseLinesLabel([])).toBe('0 个案件')
+  })
+
+  it('一条线 → 程序链句式', () => {
+    expect(caseLinesLabel([makeCase({ id: 1, proc: '一审' }), makeCase({ id: 2, proc: '二审', prev: 1 })])).toBe(
+      '2 个案件 · 一审 → 二审',
+    )
+  })
+
+  it('多条线 → 只报条数（不把两条说成一条）', () => {
+    expect(caseLinesLabel([makeCase({ id: 1, proc: '一审' }), makeCase({ id: 2, proc: '执行' })])).toBe(
+      '2 个案件 · 2 条程序线',
+    )
   })
 })

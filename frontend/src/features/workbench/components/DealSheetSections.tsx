@@ -8,6 +8,7 @@ import { MetaRow } from './MetaRow'
 import { MoneyCell } from './MoneyCell'
 import { SectionTitle } from './SectionTitle'
 import { StageNode } from './StageNode'
+import { caseLinesLabel } from './deal-detail/detail-domain'
 
 /**
  * 合同详情抽屉的八个节：金额四格 / 当事人 / 主办律师 / 合同要素 / 收款记录 /
@@ -231,9 +232,9 @@ export function CasesSection({
                 <StageNode key={s.stage} stage={s.stage} n={s.n} live={s.live} first={i === 0} />
               ))}
             </div>
-            <div className="mt-0.5 text-[10.5px] text-muted-foreground/70">
-              {cases.length} 个案件 · {stages.map((s) => s.stage).join(' → ')}
-            </div>
+            {/* 一句话摘要：一条线才报程序链，多条线只报条数。
+                原来那句 `3 个案件 · 一审 → 二审` 在多个平行程序线时会把两条说成一条。 */}
+            <div className="mt-0.5 text-[10.5px] text-muted-foreground/70">{caseLinesLabel(cases)}</div>
           </>
         )}
       </div>

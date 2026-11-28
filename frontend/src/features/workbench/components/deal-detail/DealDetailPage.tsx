@@ -7,6 +7,7 @@ import { CaseVerifyCard } from '@/features/material-prep'
 
 import {
   ambiguousStages,
+  branchLabel,
   caseBranches,
   chainShape,
   chainSteps,
@@ -133,6 +134,11 @@ export function DealDetailPage() {
   const showStepper = shape === 'chain' || (shape === 'none' && plan.length > 0)
   /** 新建下一程序案件时接在谁后面：最后一个已启动阶段恰好一个案件才接（否则留空） */
   const nextSource = useMemo(() => nextCaseSource(plan), [plan])
+  /**
+   * 主列的分组：`multi` 按程序线分组（同一条线上的案件挨着放、带标题），
+   * 其余形态就是把所有案件当一个组——单案/单链上分组没有意义。
+   */
+  const caseGroups = useMemo(() => (shape === 'multi' ? branches : [ordered]), [shape, branches, ordered])
   const steps = useMemo(() => chainSteps(trimPlan(plan)), [plan])
   const ambiguous = useMemo(() => ambiguousStages(plan), [plan])
 
@@ -291,25 +297,39 @@ export function DealDetailPage() {
                   : '')
               }
             >
-              {ordered.map((c) => (
+              {caseGroups.map((group) => (
                 <div
-                  key={c.id}
-                  className={ordered.length >= 2 ? 'min-[1900px]:mb-[18px] min-[1900px]:break-inside-avoid' : ''}
+                  key={group[0]?.id ?? 0}
+                  className={
+                    'space-y-[18px] ' +
+                    (ordered.length >= 2 ? 'min-[1900px]:mb-[18px] min-[1900px]:break-inside-avoid' : '')
+                  }
                 >
-                  <CaseSection
-                    c={c}
-                    ambiguous={ambiguous.has(c.proc)}
-                    highlighted={hl === c.id}
-                    onAddLog={setLogTarget}
-                    onOpenActions={setActionsFor}
-                    onOpenFile={openCaseFile(c.id)}
-                    onDraft={draft.openFor}
-                    onLinkPrevious={setLinkFor}
-                    showLineageHint={shape === 'multi'}
-                    selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
-                    onFolderMutated={onFolderMutated}
-                  />
-                  <CaseVerifyCard caseId={c.id} />
+                  {/* 同一条程序线上多于一个案件时给个标题：否则一案一行铺开，看不出谁接谁。
+                      单个案件的线自己就是一张卡，标题只会是噪音。 */}
+                  {group.length > 1 && (
+                    <div className="flex items-baseline gap-2 px-1 text-[11.5px] text-muted-foreground">
+                      <span className="font-[650] tracking-[0.02em]">{branchLabel(group)}</span>
+                    </div>
+                  )}
+                  {group.map((c) => (
+                    <div key={c.id}>
+                      <CaseSection
+                        c={c}
+                        ambiguous={ambiguous.has(c.proc)}
+                        highlighted={hl === c.id}
+                        onAddLog={setLogTarget}
+                        onOpenActions={setActionsFor}
+                        onOpenFile={openCaseFile(c.id)}
+                        onDraft={draft.openFor}
+                        onLinkPrevious={setLinkFor}
+                        showLineageHint={shape === 'multi'}
+                        selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
+                        onFolderMutated={onFolderMutated}
+                      />
+                      <CaseVerifyCard caseId={c.id} />
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
