@@ -177,6 +177,15 @@ export interface DealCase {
    * 没串过的案件各自成线，不许替律师猜关系。
    */
   prev: number | null
+  /**
+   * 后端「案组」标识（`Case.group_key`）：同 key 视为同一桩事——一案多审级、系列案。
+   *
+   * 实测库里基本为空（只有归档/复制路径会拷），所以前端只把它当**优先信号**：
+   * 有就按它归线（同 key 一律算一条线），没有就回落 `prev` 的连通分量。
+   */
+  groupKey: string
+  /** 案组内的子案名（系列案用，`Case.group_name`）；空 = 没有 */
+  groupName: string
   ref: string
   numbers: string[]
   st: string

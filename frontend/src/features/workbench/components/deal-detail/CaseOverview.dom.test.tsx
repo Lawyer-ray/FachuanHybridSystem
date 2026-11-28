@@ -17,6 +17,8 @@ function makeCase(over: Partial<DealCase> = {}): DealCase {
     name: '案件',
     proc: '一审',
     prev: null,
+    groupKey: '',
+    groupName: '',
     ref: '',
     numbers: [],
     st: '在办',

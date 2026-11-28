@@ -66,6 +66,8 @@ function makeDealCase(id: number, proc: string, done: boolean, prev: number | nu
     name: `案件 ${id}`,
     proc,
     prev,
+    groupKey: '',
+    groupName: '',
     ref: '',
     numbers: [],
     st: done ? '已结案' : '在办',

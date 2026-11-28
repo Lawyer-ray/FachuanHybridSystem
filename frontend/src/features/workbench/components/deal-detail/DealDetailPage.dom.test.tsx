@@ -184,6 +184,8 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
     current_stage: '一审',
     contract_id: 7,
     previous_case_id: null,
+    group_key: '',
+    group_name: '',
     parties: [
       { id: 1, case: 1, client: 1, legal_status: '原告', client_detail: clientBrief(1, '某银行', true) },
       { id: 2, case: 1, client: 2, legal_status: '被告', client_detail: clientBrief(2, '某公司', false) },

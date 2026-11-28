@@ -60,6 +60,8 @@ export function buildDealCases(cases: CaseListItem[], today: Date): DealCase[] {
     name: x.name,
     proc: x.current_stage || '未立案',
     prev: x.previous_case_id ?? null,
+    groupKey: x.group_key || '',
+    groupName: x.group_name || '',
     ref: x.case_numbers[0]?.number ?? '',
     numbers: x.case_numbers.map((n) => n.number),
     st: x.status || '',

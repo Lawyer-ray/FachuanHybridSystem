@@ -163,9 +163,12 @@ export function CaseSection({
           </ActionButton>
         </span>
       </div>
-      {ambiguous && (
+      {(ambiguous || c.groupName) && (
         <div className="truncate px-5 pt-1 text-xs text-muted-foreground max-[680px]:px-3.5" title={c.name}>
-          {c.name}
+          {/* 案组子案名（系列案才有）优先：系列案里十几个案子的 name 都很长且互相盖脸，
+              group_name 是人自己起的短名。没有案组时退回「同阶段多案」的消歧用案名 */}
+          {c.groupName || c.name}
+          {ambiguous && c.groupName && <span className="ml-1 text-muted-foreground/60">· {c.name}</span>}
         </div>
       )}
 

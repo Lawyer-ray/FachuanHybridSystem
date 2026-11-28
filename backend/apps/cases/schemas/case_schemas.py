@@ -88,6 +88,14 @@ CASE_SCALAR_FIELDS: list[str] = [
     "preservation_amount",
     "cause_of_action",
     "current_stage",
+    # 案组（`Case.group_key` / `group_name`）：同 key 视为同一案组——一案多审级、
+    # 系列案。放在这份公共名单里，完整版与瘦身版天然同口径。
+    #
+    # 实测 2026-11-28：只有归档/复制路径会拷这两个字段，常规建案不写，库里基本为空。
+    # 所以前端只把它当**优先信号**（有就按它分组、没有就回落 previous_case 连通分量），
+    # 不是分组的前提。两个都是短字符串（64 / 255），空值不占响应体积。
+    "group_key",
+    "group_name",
 ]
 
 

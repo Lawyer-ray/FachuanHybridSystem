@@ -24,6 +24,8 @@ function makeCase(over: Partial<DealCase> = {}): DealCase {
     name: '案件',
     proc: '一审',
     prev: null,
+    groupKey: '',
+    groupName: '',
     ref: '',
     numbers: [],
     st: '在办',
@@ -285,5 +287,40 @@ describe('caseLinesLabel：抽屉里那句话（一条线才报程序链）', ()
     expect(caseLinesLabel([makeCase({ id: 1, proc: '一审' }), makeCase({ id: 2, proc: '执行' })])).toBe(
       '2 个案件 · 2 条程序线',
     )
+  })
+})
+
+describe('案组（group_key）优先于 prev 分量', () => {
+  it('同 key 的两个案件即使没有 prev 也算一条线', () => {
+    const branches = caseBranches([
+      makeCase({ id: 1, proc: '一审', groupKey: 'series-A' }),
+      makeCase({ id: 2, proc: '二审', groupKey: 'series-A' }),
+    ])
+    expect(branches.map((b) => b.map((c) => c.id))).toEqual([[1, 2]])
+    expect(chainShape(branches)).toBe('chain')
+  })
+
+  it('不同 key 各自成线；key 为空的仍按 prev 分量走（现状不变）', () => {
+    const branches = caseBranches([
+      makeCase({ id: 1, proc: '一审', groupKey: 'A' }),
+      makeCase({ id: 2, proc: '执行', groupKey: 'B' }),
+      makeCase({ id: 3, proc: '一审' }),
+      makeCase({ id: 4, proc: '二审', prev: 3 }),
+    ])
+    expect(branches.map((b) => b.map((c) => c.id).join('-'))).toEqual(['1', '2', '3-4'])
+    expect(chainShape(branches)).toBe('multi')
+  })
+
+  it('库里 key 全空时形态判定与加字段前逐合同一致（回落分支就是老逻辑）', () => {
+    const all = [
+      makeCase({ id: 1, proc: '一审', done: true, from: '2026-04-07' }),
+      makeCase({ id: 2, proc: '一审', done: true, from: '2026-04-07' }),
+      makeCase({ id: 3, proc: '执行', from: '2026-10-10' }),
+      makeCase({ id: 4, proc: '执行', from: '2026-10-10' }),
+    ]
+    expect(caseBranches(all)).toHaveLength(4)
+    expect(chainShape(caseBranches(all))).toBe('multi')
+    expect(chainShape(caseBranches([all[0]!]))).toBe('single')
+    expect(chainShape(caseBranches([]))).toBe('none')
   })
 })

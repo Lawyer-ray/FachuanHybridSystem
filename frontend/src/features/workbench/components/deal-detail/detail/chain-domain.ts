@@ -143,26 +143,45 @@ export function ambiguousStages(plan: StagePlan[]): Set<string> {
 export type ChainShape = 'none' | 'single' | 'chain' | 'multi'
 
 /**
- * 按 `prev`（后端 `Case.previous_case_id`）把案件分成若干条程序线。
+ * 把案件分成若干条程序线。两级信号，优先级从高到低：
  *
- * 取**无向连通分量**而不是沿 prev 走单链：`previous_case` 在库里大面积为空（261 的四个
- * 案件一个 prev 都没写），"链"只在真的手工串过时才存在。分量同时容得下两种现实——
+ * ① **案组** `group_key`（后端 `Case.group_key`）：同 key = 同一桩事（一案多审级、系列案），
+ *    一律算一条线。这是「人明确说过它们是一伙的」，比推断可靠；库里目前基本为空。
+ * ② **`prev` 连通分量**（`Case.previous_case_id`）：没案组的才走这里。
+ *
+ * ② 取**无向连通分量**而不是沿 prev 走单链：`previous_case` 在库里大面积为空（261 的
+ * 四个案件一个 prev 都没写），"链"只在真的串过时才存在。分量同时容得下两种现实——
  * 串过的按 `二审 → 执行` 归一组，没串过的各自成组（如实说「这几条的关系未知」，
  * 而不是替律师猜一条链）。prev 指向本委托以外或指向自己时按无线处理，案件不会被吞掉。
  */
 export function caseBranches(cases: DealCase[]): DealCase[][] {
-  const byId = new Map(cases.map((c) => [c.id, c]))
+  const byStage = (a: DealCase, b: DealCase) => stageRank(a.proc) - stageRank(b.proc) || a.id - b.id
+  /** 线的先后由「线内最早收案的那个案件」决定（与 orderChain 同一个口径） */
+  const rankOf = new Map(orderChain(cases).map((c, i) => [c.id, i]))
+  const lineRank = (line: DealCase[]) => Math.min(...line.map((c) => rankOf.get(c.id) ?? 0))
+
+  // ① 案组优先：`group_key` 相同的案件属于同一桩事（一案多审级 / 系列案），算一条线。
+  //    实测 2026-11-28：库里基本为空（只有归档/复制路径会拷），所以这一支通常不生效。
+  const keyed = new Map<string, DealCase[]>()
+  const loose: DealCase[] = []
+  for (const c of cases) {
+    const key = c.groupKey.trim()
+    if (key) keyed.set(key, [...(keyed.get(key) ?? []), c])
+    else loose.push(c)
+  }
+  const lines: DealCase[][] = [...keyed.keys()].sort().map((k) => (keyed.get(k) ?? []).sort(byStage))
+
+  // ② 没有案组的，按 prev 连通分量分线（现状口径）
+  const byId = new Map(loose.map((c) => [c.id, c]))
   const adj = new Map<number, number[]>()
   const link = (a: number, b: number) => adj.set(a, [...(adj.get(a) ?? []), b])
-  for (const c of cases) {
+  for (const c of loose) {
     if (c.prev == null || c.prev === c.id || !byId.has(c.prev)) continue
     link(c.id, c.prev)
     link(c.prev, c.id)
   }
   const seen = new Set<number>()
-  const out: DealCase[][] = []
-  // 起点用收案日期序：不管接口返回顺序怎么变，线的先后都稳定
-  for (const start of orderChain(cases)) {
+  for (const start of orderChain(loose)) {
     if (seen.has(start.id)) continue
     const group: DealCase[] = []
     seen.add(start.id)
@@ -177,10 +196,10 @@ export function caseBranches(cases: DealCase[]): DealCase[][] {
         stack.push(nb)
       }
     }
-    // 线内按程序序：小链点读起来必须是「一审 → 二审 → 执行」，同日再按 id
-    out.push(group.sort((a, b) => stageRank(a.proc) - stageRank(b.proc) || a.id - b.id))
+    lines.push(group.sort(byStage))
   }
-  return out
+
+  return lines.sort((a, b) => lineRank(a) - lineRank(b) || (a[0]?.id ?? 0) - (b[0]?.id ?? 0))
 }
 
 export function chainShape(branches: DealCase[][]): ChainShape {

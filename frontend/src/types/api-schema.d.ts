@@ -15500,6 +15500,18 @@ export interface components {
              * @default
              */
             current_stage: string | null;
+            /**
+             * 案组标识
+             * @description 同 key 视为同一案组（一案多审级、系列案）。单案留空。
+             * @default
+             */
+            group_key: string | null;
+            /**
+             * 案组名称
+             * @description 系列案时的子案名，如「某某诉某某买卖合同纠纷」；单案留空。
+             * @default
+             */
+            group_name: string | null;
             /** Parties */
             parties: components["schemas"]["CasePartyOut"][];
             /** Assignments */
@@ -15673,6 +15685,18 @@ export interface components {
              * @default
              */
             current_stage: string | null;
+            /**
+             * 案组标识
+             * @description 同 key 视为同一案组（一案多审级、系列案）。单案留空。
+             * @default
+             */
+            group_key: string | null;
+            /**
+             * 案组名称
+             * @description 系列案时的子案名，如「某某诉某某买卖合同纠纷」；单案留空。
+             * @default
+             */
+            group_name: string | null;
             /** Contract Id */
             contract_id: number | null;
             /** Previous Case Id */
