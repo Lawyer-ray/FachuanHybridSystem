@@ -51,9 +51,20 @@ export function createSession(title = '', scope?: CopilotScope, agentKind = ''):
     .json<AgentSession>()
 }
 
+/**
+ * 后端/模型清单的请求超时。
+ *
+ * ky 默认 10s，而这条请求背后要去问 Qoder 的模型清单（实测 1.9～20s，见后端
+ * `qoder_models.COLD_WAIT_SECONDS`）。后端已经改成「有旧清单就立刻返回、刷新放后台」，
+ * 只有**第一次**（一个清单都没有）才会等，且上限 8s。这里给 15s 是为了留余量：
+ * 两边一旦漂开（比如有人把 8s 调大），用户看到的是「AI 清单没拉到」而不是一个
+ * 真正失败的清单。
+ */
+export const BACKENDS_TIMEOUT_MS = 15_000
+
 /** 可选 agent 后端清单（切换器数据源；`available=false` 的项带不可用原因） */
 export function fetchBackends(): Promise<AgentBackendOption[]> {
-  return api.get('agent/backends').json<AgentBackendOption[]>()
+  return api.get('agent/backends', { timeout: BACKENDS_TIMEOUT_MS }).json<AgentBackendOption[]>()
 }
 
 export function deleteSession(sessionId: string): Promise<{ deleted: number }> {

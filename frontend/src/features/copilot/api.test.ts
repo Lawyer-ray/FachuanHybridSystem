@@ -17,6 +17,7 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({ api: apiMock, UPLOAD_TIMEOUT_MS: 300_000 }))
 
 import {
+  BACKENDS_TIMEOUT_MS,
   clearScopeFolderRowsCache,
   createSession,
   fetchCaseFolderEntries,
@@ -159,7 +160,8 @@ describe('copilot api', () => {
   it('fetchBackends: GET agent/backends（切换器数据源）', async () => {
     apiMock.get.mockReturnValue(chain([]))
     await fetchBackends()
-    expect(apiMock.get).toHaveBeenCalledWith('agent/backends')
+    // 显式超时：后端第一次拉 Qoder 清单可能要好几秒，ky 默认 10s 会误杀
+    expect(apiMock.get).toHaveBeenCalledWith('agent/backends', { timeout: BACKENDS_TIMEOUT_MS })
   })
 
   it('deleteSession: DELETE 带会话 id', async () => {

@@ -4,19 +4,30 @@
 每次都重跑子进程直到超时（实测端点被拖到 **15 秒**），而前端在首屏就打开切换器，
 看到的是「后端清单暂不可用」——一个可以自愈的慢请求被显示成了功能坏掉。
 
-所以这里只钉两件事：
+所以这里钉两件事：
 1. **成功进缓存**：TTL 内不再起子进程；
 2. **失败也进缓存**（``FAILURE_TTL_SECONDS``）：窗口内不再起子进程，窗口外才重试；
    而 ``invalidate()``（登录成功时调）要把失败窗口一起清掉——刚登录就要能立刻重试。
+
+2026-11-28 又修了一次（那条规则没盖住）：CLI 耗时涨到 **10～20s** 而超时还是 15s，
+于是**每次**刷新都超时 → 磁盘缓存停在 5 小时前、且少了 ``fachuan-gw/*`` → 默认模型
+退化成无权限的 ``Auto``。新契约：**有过期清单就立刻返回，刷新在后台线程里跑**；
+只有冷启动（一个清单都没有）才等。下面另有一组用例专门钉这条：它们把
+``_start_refresh`` 换成「什么都不做」的探测器，从而断言「读路径不再阻塞」。
 """
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from apps.agent.backends import qoder_models
+
+#: 真实实现（autouse fixture 会把它换成同步版，钉单飞的用例要把它换回来）。
+_REAL_START_REFRESH = qoder_models._start_refresh
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +42,16 @@ def _clean_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr("apps.agent.backends.qoder_accounts.qoder_home", lambda: tmp_path)
     # 配置目录存在（= 有账号可问），这样失败来自 _run 而不是「没有账号」
     monkeypatch.setattr("apps.agent.backends.qoder_accounts.any_config_dir", lambda: Path("/tmp/qoder-test"))
+    # 刷新默认**同步执行**：真实实现会起后台线程，用例就会变成「取决于线程什么时候跑完」，
+    # 而线程手里的 monkeypatch 在用例结束后已被撤销（会写进真实 ~/.fachuan-agent）。
+    # 钉「读路径不阻塞」的用例会再把它替成探测用的空实现。
+    monkeypatch.setattr(qoder_models, "_start_refresh", _run_refresh_inline)
+
+
+def _run_refresh_inline() -> bool:
+    """测试用的 ``_start_refresh`` 替身：原地刷一次，不起线程。"""
+    qoder_models._refresh_now()
+    return True
 
 
 def _patch_run(monkeypatch: pytest.MonkeyPatch, results: list[list[str]]) -> list[int]:
@@ -99,9 +120,7 @@ def test_invalidate_clears_failure_window(monkeypatch: pytest.MonkeyPatch) -> No
     assert len(calls) == 2
 
 
-def test_disk_cache_lets_a_new_process_skip_the_subprocess(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_disk_cache_lets_a_new_process_skip_the_subprocess(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """落盘的意义：换进程（reload / 另一个 worker）不该再付一次 5 秒子进程。"""
     calls = _patch_run(monkeypatch, [["Auto", "fachuan-gw/kimi-2.6"]])
     assert qoder_models.list_models() == ["Auto", "fachuan-gw/kimi-2.6"]
@@ -200,6 +219,143 @@ def test_old_cache_format_is_discarded(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert len(calls) == 1
     payload = json.loads((tmp_path / qoder_models.CACHE_FILE_NAME).read_text(encoding="utf-8"))
     assert payload["v"] == qoder_models.CACHE_FORMAT
+
+
+def test_stale_cache_is_served_without_waiting_for_the_subprocess(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2026-11-28 现场：过期清单必须**立刻**返回，刷新交给后台。
+
+    原来这里会原地跑一次 ``--list-models``：CLI 耗时 10～20s 时，每个切换器请求
+    都要等一次超时（前端看到的就是「清单坏了」）。
+    """
+    qoder_models._write_disk_cache(["Auto", "fachuan-gw/kimi-2.6"], time.time() - 10 * 3600)
+    started: list[int] = []
+    monkeypatch.setattr(qoder_models, "_start_refresh", lambda: started.append(1) or True)
+    calls = _patch_run(monkeypatch, [["不该被同步调用"]])
+
+    assert qoder_models.list_models() == ["Auto", "fachuan-gw/kimi-2.6"]
+    assert calls == [], "过期清单不能等子进程"
+    assert started == [1], "要发起一次后台刷新"
+
+
+def test_background_refresh_replaces_the_stale_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """后台刷新真的能把清单换掉（否则「一直失败」会变成「一直是旧的」）。"""
+    monkeypatch.setattr(qoder_models, "_cache", qoder_models._Cache(models=["Auto"], at=0.0))
+    _patch_run(monkeypatch, [["Auto", "fachuan-gw/kimi-2.6"]])
+
+    qoder_models._refresh_now()
+
+    assert qoder_models.list_models() == ["Auto", "fachuan-gw/kimi-2.6"]
+    assert qoder_models.default_model() == "fachuan-gw/kimi-2.6"
+
+
+def _write_settings(config_dir: Path) -> None:
+    """在配置目录里放一份「已注册律所网关」的 settings.json（qoder_byok 写的形状）。"""
+    import json
+
+    payload = {
+        "providers": {
+            "fachuan-gw": {
+                "baseUrl": "http://gw.invalid/v1",
+                "models": [{"model": "kimi-2.6"}, {"model": "glm53"}],
+            }
+        }
+    }
+    (config_dir / "settings.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_configured_byok_models_are_merged_when_the_cli_omits_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """2026-11-28 现场：CLI 慢/云端不顺时**只报原生模型**，不报 provider 模型。
+
+    实测同一台机器同一配置：快时 1.9s 报 20 个（含 3 个 ``fachuan-gw/*``），
+    慢时 12～15s 只报 17 个（一个都没有）。旧清单里没有律所模型 → 默认模型退化成
+    本所账号无权限的 ``Auto`` → 发消息直接报账号权限错。
+
+    所以 provider 模型不能再「听 CLI 的」：本地 settings.json 里有，就必须在清单里。
+    """
+    _write_settings(tmp_path)
+    monkeypatch.setattr("apps.agent.backends.qoder_accounts.any_config_dir", lambda: tmp_path)
+    _patch_run(monkeypatch, [["Auto", "Ultimate"]])
+
+    assert qoder_models.list_models() == ["Auto", "Ultimate", "fachuan-gw/kimi-2.6", "fachuan-gw/glm53"]
+    assert qoder_models.default_model() == "fachuan-gw/kimi-2.6"
+    assert qoder_models.for_display()[1] == "fachuan-gw/kimi-2.6"
+
+
+def test_byok_models_are_not_duplicated_when_the_cli_reports_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_settings(tmp_path)
+    monkeypatch.setattr("apps.agent.backends.qoder_accounts.any_config_dir", lambda: tmp_path)
+    _patch_run(monkeypatch, [["Auto", "fachuan-gw/kimi-2.6"]])
+
+    assert qoder_models.list_models() == ["Auto", "fachuan-gw/kimi-2.6", "fachuan-gw/glm53"]
+
+
+def test_byok_only_list_is_not_treated_as_a_successful_refresh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """CLI 完全拿不到清单时仍算失败：不能把「本地那三个模型」当成刷新成功缓存 10 分钟。"""
+    _write_settings(tmp_path)
+    monkeypatch.setattr("apps.agent.backends.qoder_accounts.any_config_dir", lambda: tmp_path)
+    calls = _patch_run(monkeypatch, [[]])
+
+    assert qoder_models.list_models() == []
+    assert len(calls) == 1
+    assert qoder_models._cache.at == 0.0, "失败不得更新成功时刻"
+
+
+def test_cold_cache_waits_once_and_returns_the_fresh_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """一个清单都没有时值得等一小会儿：否则前端看到的是「一个模型都没有」。"""
+    calls = _patch_run(monkeypatch, [["Auto"]])
+
+    assert qoder_models.list_models() == ["Auto"]
+    assert len(calls) == 1
+
+
+def test_no_refresh_is_started_inside_the_failure_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """刚失败过就不要再起子进程（否则切换器每分钟被拖一次）。"""
+    qoder_models._cache.failed_at = time.time()
+    started: list[int] = []
+    monkeypatch.setattr(qoder_models, "_start_refresh", lambda: started.append(1) or True)
+    calls = _patch_run(monkeypatch, [["不该被调用"]])
+
+    assert qoder_models.list_models() == []
+    assert calls == []
+    assert started == []
+
+
+def test_only_one_refresh_runs_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """单飞：N 个切换器请求不能变成 N 个 20 秒的子进程。"""
+    release = threading.Event()
+    started: list[int] = []
+
+    def _slow_refresh() -> list[str]:
+        started.append(1)
+        release.wait(5.0)
+        return ["Auto"]
+
+    monkeypatch.setattr(qoder_models, "_refresh_now", _slow_refresh)
+    monkeypatch.setattr(qoder_models, "_start_refresh", _REAL_START_REFRESH)
+    try:
+        assert qoder_models._start_refresh() is True
+        assert qoder_models._start_refresh() is False, "第二次必须被单飞闸挡住"
+    finally:
+        release.set()
+        qoder_models._done.wait(5.0)
+    assert len(started) == 1
+
+
+def test_timeout_outlives_the_measured_cli_latency(monkeypatch: pytest.MonkeyPatch) -> None:
+    """15s 那条线就写在 10～20s 实测区间的中间——超时必须明显宽于真实耗时。"""
+    assert qoder_models.DEFAULT_TIMEOUT_SECONDS >= 45.0
+    assert qoder_models.TIMEOUT_SECONDS == qoder_models.DEFAULT_TIMEOUT_SECONDS
+
+    monkeypatch.setenv(qoder_models.TIMEOUT_ENV, "90")
+    assert qoder_models._timeout() == 90.0
+    monkeypatch.setenv(qoder_models.TIMEOUT_ENV, "不是数字")
+    assert qoder_models._timeout() == qoder_models.DEFAULT_TIMEOUT_SECONDS
 
 
 def test_platform_prefix_matches_the_byok_provider_id() -> None:

@@ -16,12 +16,28 @@
 
 ## 为什么必须有缓存
 
-``--list-models`` 要**起进程 + 联网**（实测 2.5s），而 ``GET /agent/backends`` 每次
-打开切换器都会被调。不缓存 = 每次开菜单卡 2.5 秒。缓存 TTL 默认 10 分钟，登录成功
-时主动失效（新账号的可用模型可能不同）。
+``--list-models`` 要**起进程 + 联网**（2026-11-28 实测 **10～20s**），而
+``GET /agent/backends`` 每次打开切换器都会被调。不缓存 = 每次开菜单卡 20 秒。缓存
+TTL 默认 10 分钟，登录成功时主动失效（新账号的可用模型可能不同）。
 
 失败时**返回上一次的清单**（而不是空）：模型清单不是安全边界，短暂网络故障不该让
 已经选好的模型从下拉里消失——那会被理解成「模型没了」，用户只会重启页面。
+
+## 刷新必须离开请求路径（2026-11-28 修）
+
+上一版「失败也缓存 60 秒」只解决了**重复重试**，没解决**一直失败**：
+
+1. CLI 耗时从记录的 2.5s 涨到 **10～20s**，而 ``TIMEOUT_SECONDS`` 还是 15s —— 缓存
+   一过期就必然超时；
+2. 超时后只把 ``failed_at`` 记下、继续发**旧清单**，60 秒后再试还是超时；
+3. 于是**永远刷新不了**：实测磁盘缓存停在 5 小时前（333 分钟），里面少了
+   ``fachuan-gw/*`` 那 3 个律所模型 → 默认模型退化成 ``Auto``（本所账号对它无权限）
+   → 律师一发消息就报 ``You do not have access to this model service``。
+
+所以现在：**有过期清单就立刻返回，刷新丢到后台线程**（单飞，一次只跑一个子进程）；
+只有「一个清单都没有」的冷启动才等（``COLD_WAIT_SECONDS``），且等不到也不杀掉刷新。
+超时同时放宽到 60s——它已经不在请求的关键路径上，宁可慢也不要在 10～20s 的边缘
+反复撞线。
 """
 
 from __future__ import annotations
@@ -29,8 +45,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,8 +56,24 @@ logger = logging.getLogger(__name__)
 #: 缓存 TTL（秒）。10 分钟：菜单卡顿的最小代价 vs 「运营给账号升级了套餐」的滞后。
 CACHE_TTL_ENV = "FACHUAN_QODER_MODELS_TTL"
 DEFAULT_TTL_SECONDS = 600.0
-#: 单次 ``--list-models`` 的超时（秒）。实测 2.5s，15s 留足慢网络余量。
-TIMEOUT_SECONDS = 15.0
+#: 单次 ``--list-models`` 的超时（秒）。
+#:
+#: 2026-11-28 实测 **10～20s**（同一台机器连跑多次：17.9s / 10.2s / 20.5s）：CLI 每次都要
+#: 联网问一次 Qoder 云侧的模型目录。原来的 15s 正好卡在实测区间的中间，于是随机超时
+#: 并让缓存**永远**停在过期状态（见模块 docstring）。刷新已挪到后台线程后，这里只需要
+#: 「比真实耗时明显宽」——宁可多等也不要在边缘反复失败。
+TIMEOUT_ENV = "FACHUAN_QODER_MODELS_TIMEOUT"
+DEFAULT_TIMEOUT_SECONDS = 60.0
+TIMEOUT_SECONDS = DEFAULT_TIMEOUT_SECONDS
+#: 冷启动（一个清单都没有）时，请求最多等多久。
+#:
+#: **必须小于前端的请求超时**（``frontend/src/features/copilot/api.ts`` 的
+#: ``BACKENDS_TIMEOUT_MS`` = 15s；ky 默认只有 10s）：实测 ``--list-models`` 慢的时候
+#: 12～20s，若后端等 20s，浏览器早就判超时，用户看到「AI 清单没拉到」——后端等得再久
+#: 也没人收。取 8s：实测慢值 12～20s 之内的请求本来也等不到，不如早点回空让前端重试。
+#:
+#: 等不到就返回空/旧清单，但**刷新不会被杀**：下一次请求就能拿到。
+COLD_WAIT_SECONDS = 8.0
 #: 输出里的表头行（跳过）。
 _HEADER = "model"
 
@@ -79,6 +111,16 @@ class _Cache:
 
 _cache = _Cache()
 
+#: 后台刷新的单飞闸：同一时刻最多一个 ``--list-models`` 子进程。
+#:
+#: 没有它的话，切换器里的 N 个请求（或 N 个 gunicorn worker）会各起一个 20s 的子进程，
+#: 一起打 Qoder 云侧——那既是浪费也是自我 DDoS。
+_lock = threading.Lock()
+_inflight = False
+#: 当前这次刷新「有没有结束」。初值必须是 set（= 没有正在进行的刷新）。
+_done = threading.Event()
+_done.set()
+
 
 def _ttl() -> float:
     raw = os.environ.get(CACHE_TTL_ENV, "").strip()
@@ -89,6 +131,17 @@ def _ttl() -> float:
     except ValueError:
         return DEFAULT_TTL_SECONDS
     return value if value >= 0 else DEFAULT_TTL_SECONDS
+
+
+def _timeout() -> float:
+    raw = os.environ.get(TIMEOUT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_TIMEOUT_SECONDS
+    return value if value > 0 else DEFAULT_TIMEOUT_SECONDS
 
 
 def invalidate() -> None:
@@ -160,17 +213,24 @@ def _run(config_dir: Path) -> list[str]:
             env.pop(key, None)
         else:
             env[key] = value
+    started = time.monotonic()
     try:
         proc = subprocess.run(
             [binary, "--list-models"],
             capture_output=True,
-            timeout=TIMEOUT_SECONDS,
+            timeout=_timeout(),
             env=env,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        logger.info("qoder 模型清单获取失败（沿用上次结果）: %s", exc)
+        # WARNING 不是 INFO：这条日志是「清单为什么是旧的」的唯一线索，INFO 会被
+        # 默认级别吞掉，2026-11-28 的现场就是靠重现才发现耗时已经涨到 10～20s。
+        logger.warning("qoder 模型清单获取失败（%.1fs，沿用上次结果）: %s", time.monotonic() - started, exc)
         return []
+    elapsed = time.monotonic() - started
+    if elapsed >= 5.0:
+        # 慢但成功也要留痕：15s 那条线是怎么被撞上的，只有这类日志能回答。
+        logger.info("qoder 模型清单获取成功但偏慢：%.1fs", elapsed)
     return _parse(proc.stdout.decode(errors="replace"))
 
 
@@ -206,10 +266,18 @@ def _read_disk_cache() -> tuple[list[str], float]:
 
 
 def _write_disk_cache(models: list[str], at: float) -> None:
+    """**原子**落盘：先写临时文件再 ``os.replace``。
+
+    刷新已经在后台线程里跑，而 gunicorn 每个 worker 都会写同一个文件：直接
+    ``write_text`` 会在并发时被读方看到半截 JSON（读方会当缓存不存在，于是又起一个
+    子进程——白等）。
+    """
     try:
         path = _cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"v": CACHE_FORMAT, "models": models, "at": at}, ensure_ascii=False), "utf-8")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"v": CACHE_FORMAT, "models": models, "at": at}, ensure_ascii=False), "utf-8")
+        os.replace(tmp, path)
     except OSError as exc:  # 目录只读 / 磁盘满：缓存写不进去不该影响本轮
         logger.info("qoder 模型清单落盘失败（忽略）: %s", exc)
 
@@ -218,7 +286,9 @@ def cached_models() -> list[str]:
     """**绝不跑子进程**的清单：先内存、再磁盘；都在 TTL 外就返回上次的内存值。
 
     给「发言路径」用（``QoderBackend`` 决定默认模型）：那里不能为了一份模型清单
-    等 5 秒子进程，拿不到就让 CLI 用自己的默认。
+    等子进程，拿不到就让 CLI 用自己的默认。
+
+    **它也不起后台刷新**：发言路径只读，刷新由 ``list_models``（切换器端点）驱动。
     """
     now = time.time()
     if _cache.models and now - _cache.at < _ttl():
@@ -235,49 +305,157 @@ def cached_default_model() -> str | None:
     return _pick_default(cached_models())
 
 
-def list_models() -> list[str]:
-    """当前账号能用的模型 id（带缓存；取不到时返回上一次的结果）。
+def _configured_byok_models(config_dir: Path) -> list[str]:
+    """本地 ``settings.json`` 里已注册的 provider 模型 id（``<providerId>/<model>``）。
 
-    ## 失败也要缓存（2026-11-27 修）
+    ## 为什么不靠 ``--list-models`` 报出来（2026-11-28）
 
-    原来只缓存**成功**：`--list-models` 一旦持续失败（账号权限不对、CLI 卡在
-    登录提示、网络不通），每次 `GET /agent/backends` 都要重跑子进程直到
-    ``TIMEOUT_SECONDS``——实测把切换器端点拖到 **15 秒**，而前端在首屏就打开
-    菜单，看到的是「后端清单暂不可用」这句误报。失败后应该很快退回上次结果。
+    那个子进程每次启动都要问 Qoder 云侧（日志里是反复的
+    ``syncEndpointAsync … center.qoder.sh`` 端点选举超时），**云侧请求不顺时它只报自己
+    那批原生模型、不报 provider 模型**：实测同一台机器同一配置，快时 1.9s 报 20 个
+    （含 3 个 ``fachuan-gw/*``），慢时 12～15s 只报 17 个（一个都没有）。而旧清单里
+    没有律所模型 → 默认模型退化成本所账号无权限的 ``Auto`` → 律师一发消息就报
+    ``You do not have access to this model service``。
 
-    窗口取 ``FAILURE_TTL_SECONDS``（60s）而不是 TTL 的 10 分钟：模型清单会随
-    账号套餐变，修好之后不该让人再等十分钟。成功缓存不动（仍是一个 TTL）。
+    provider 配置就在本地（``qoder_byok`` 写的 ``settings.json``），运行时也是拿同
+    一份 payload 注入的（``settings_payload``）—— 我们从它自己拼 id，既不联网也不会
+    与「实际能不能跑」漂开。
     """
-    now = time.time()
-    cached = list(_cache.models)
-    if cached and now - _cache.at < _ttl():
-        return cached
-    # 内存没有 → 看磁盘（跨 reload / 跨 worker 的同一份清单）
-    disk_models, disk_at = _read_disk_cache()
-    if disk_models and now - disk_at < _ttl():
-        _cache.models = disk_models
-        _cache.at = disk_at
-        return list(disk_models)
-    # 刚失败过：不重启子进程，直接给上次结果（可能是空）
-    if _cache.failed_at and now - _cache.failed_at < FAILURE_TTL_SECONDS:
-        return disk_models or cached
+    from .qoder_byok import settings_payload
 
+    payload = settings_payload(config_dir)
+    if not payload:
+        return []
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return []
+    providers = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(providers, dict):
+        return []
+    models: list[str] = []
+    for provider_id, provider in providers.items():
+        entries = provider.get("models") if isinstance(provider, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            name = entry.get("model") if isinstance(entry, dict) else None
+            if isinstance(name, str) and name:
+                model_id = f"{provider_id}/{name}"
+                if model_id not in models:
+                    models.append(model_id)
+    return models
+
+
+def _with_configured_byok(models: list[str], config_dir: Path) -> list[str]:
+    """把本地已配好的 BYOK 模型补进 CLI 报的清单（保序、去重）。"""
+    merged = list(models)
+    for name in _configured_byok_models(config_dir):
+        if name not in merged:
+            merged.append(name)
+    return merged
+
+
+def _refresh_now() -> list[str]:
+    """跑一次刷新，结果写进内存 + 磁盘（失败只记时间戳，保留旧清单）。
+
+    同步函数，但**只允许从后台线程或测试里调**：它会阻塞到 ``_timeout()``。
+    """
     from .qoder_accounts import any_config_dir
 
     config_dir = any_config_dir()
     if config_dir is None:
-        _cache.failed_at = now
-        return disk_models or cached
-
-    models = _run(config_dir)
-    if models:
+        # 没账号就没有可问的来源：记失败时刻，等登录（登录会 ``invalidate``）
+        _cache.failed_at = time.time()
+        return []
+    cli_models = _run(config_dir)
+    now = time.time()
+    if cli_models:
+        # 成功路径才合并本地 provider 模型；空清单仍算失败（否则「未登录 / 云端全挂」
+        # 会被当成成功缓存 10 分钟，连旧清单都保不住）
+        models = _with_configured_byok(cli_models, config_dir)
         _cache.models = models
         _cache.at = now
         _cache.failed_at = 0.0
         _write_disk_cache(models, now)
         return models
     _cache.failed_at = now
-    return disk_models or cached
+    return []
+
+
+def _start_refresh() -> bool:
+    """起一个后台刷新（单飞）。已经有一个在跑就返回 False、什么都不做。"""
+    global _inflight
+    with _lock:
+        if _inflight:
+            return False
+        _inflight = True
+        _done.clear()
+    threading.Thread(target=_refresh_worker, name="qoder-models-refresh", daemon=True).start()
+    return True
+
+
+def _refresh_worker() -> None:
+    """后台线程体：异常绝不允许漏到解释器（daemon 线程里抛异常没人收）。"""
+    global _inflight
+    try:
+        _refresh_now()
+    except (OSError, ValueError, TypeError, RuntimeError):
+        # 后台线程必须自吞：账号文件读写、settings.json 形状、子进程收尾的任何意外都在
+        # 这里留痕（daemon 线程里抛出去的异常没人收）。用具体类型而不是 ``Exception``：
+        # 编程错误应该当场炸，不该被后台线程吞成一条 warning。
+        logger.warning("qoder 模型清单后台刷新异常（沿用上次结果）", exc_info=True)
+    finally:
+        with _lock:
+            _inflight = False
+        _done.set()
+
+
+def _fresh_cache() -> list[str] | None:
+    """TTL 内的清单（内存优先、再磁盘）；没有就 ``None``。"""
+    now = time.time()
+    if _cache.models and now - _cache.at < _ttl():
+        return list(_cache.models)
+    disk_models, disk_at = _read_disk_cache()
+    if disk_models and now - disk_at < _ttl():
+        _cache.models, _cache.at = disk_models, disk_at
+        return list(disk_models)
+    return None
+
+
+def list_models() -> list[str]:
+    """当前账号能用的模型 id（带缓存；取不到时返回上一次的结果）。
+
+    ## 两种失败都要挡住（2026-11-27 / 2026-11-28 两次现场）
+
+    1. **重复重试**：`--list-models` 持续失败时，`GET /agent/backends` 每次都重跑
+       子进程直到超时——切换器被拖到十几秒。→ 失败窗口 ``FAILURE_TTL_SECONDS``
+       （60s，不是 TTL 的 10 分钟：修好之后不该让人再等十分钟）。
+    2. **永远刷新不了**（2026-11-28）：CLI 耗时涨到 10～20s > 15s 超时，于是每次
+       刷新都失败、每次都只能发旧清单，磁盘缓存实际停在了 5 小时前，且旧清单里没有
+       ``fachuan-gw/*`` → 默认模型退化成无权限的 ``Auto``。→ 有过期清单就**立刻返回**，
+       刷新交给后台线程；超时同时放宽到 60s（``DEFAULT_TIMEOUT_SECONDS``）。
+
+    唯一的阻塞点是「一个清单都没有」的冷启动：等 ``COLD_WAIT_SECONDS``（8s，
+    取在前端请求超时之下）。等不到也不杀刷新，下一次请求就能拿到。
+    """
+    fresh = _fresh_cache()
+    if fresh is not None:
+        return fresh
+    # 过期清单（内存或磁盘）就是这次的返回值：**绝不为它等子进程**
+    disk_models, _ = _read_disk_cache()
+    stale = list(_cache.models) or disk_models
+    if _cache.failed_at and time.time() - _cache.failed_at < FAILURE_TTL_SECONDS:
+        return stale
+    _start_refresh()
+    if not stale:
+        # 冷启动：值得等这一小会儿（否则前端看到的是「一个模型都没有」）。
+        # 已经有一个刷新在跑时 ``_done`` 也是未置位的，这里同样会等它。
+        _done.wait(COLD_WAIT_SECONDS)
+    refreshed = _fresh_cache()
+    if refreshed is not None:
+        return refreshed
+    return stale
 
 
 #: 律所网关 provider 的 id 前缀。**必须与 ``qoder_byok.PLATFORM_PROVIDER_ID`` 一致**
@@ -357,9 +535,12 @@ __all__ = [
     "CACHE_FILE_NAME",
     "CACHE_FORMAT",
     "CACHE_TTL_ENV",
+    "COLD_WAIT_SECONDS",
+    "DEFAULT_TIMEOUT_SECONDS",
     "DEFAULT_TTL_SECONDS",
     "FAILURE_TTL_SECONDS",
     "PLATFORM_PREFIX",
+    "TIMEOUT_ENV",
     "TIMEOUT_SECONDS",
     "cached_default_model",
     "cached_models",
