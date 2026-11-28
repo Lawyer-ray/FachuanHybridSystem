@@ -30,7 +30,20 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from django.db import DatabaseError
 
+from apps.core.infrastructure.cache import CACHE_ERRORS
+
 logger = logging.getLogger(__name__)
+
+#: 跨进程结构化历史缓存键前缀、TTL（2 小时）与单会话 JSON 载荷上限（512 KiB）。
+HISTORY_CACHE_PREFIX = "pydantic_ai:history:"
+HISTORY_CACHE_TTL_SECONDS = 2 * 3600
+HISTORY_CACHE_MAX_BYTES = 512 * 1024
+
+#: 跨进程缓存读写降级异常元组（模块级拼合，满足 mypy 静态检查）。
+_SHARED_CACHE_ERRORS: tuple[type[BaseException], ...] = CACHE_ERRORS + (ValueError, TypeError)
+
+#: 单张多模态图片在上下文估算中的折算字符数（对应约 1500 tokens）。
+_BINARY_PART_ESTIMATED_CHARS = 3300
 
 #: 与 ``services/history.render_transcript`` 对齐的外壳标记，用于剥离重复 transcript。
 _TRANSCRIPT_HEADER = "以下是与法穿 AI 法律助手的历史对话记录（供延续上下文）"
@@ -136,6 +149,96 @@ def get_history_store() -> _SessionHistoryStore:
     return _HISTORY_STORE
 
 
+def _history_cache_key(session_id: str) -> str:
+    return f"{HISTORY_CACHE_PREFIX}{session_id}"
+
+
+def _strip_binary_for_cache(messages: list[Any]) -> list[Any]:
+    """写跨进程缓存前把原始图片字节替换为紧凑文本占位，防 Redis 被多张大图塞爆。"""
+    from pydantic_ai.messages import BinaryContent, ModelRequest, UserPromptPart
+
+    cleaned: list[Any] = []
+    for msg in messages:
+        if not isinstance(msg, ModelRequest):
+            cleaned.append(msg)
+            continue
+        new_parts: list[Any] = []
+        changed = False
+        for part in msg.parts:
+            if isinstance(part, UserPromptPart) and isinstance(part.content, (list, tuple)):
+                new_items: list[Any] = []
+                part_changed = False
+                for item in part.content:
+                    if isinstance(item, BinaryContent):
+                        new_items.append(f"[历史多模态附件:{item.media_type}]")
+                        part_changed = True
+                    else:
+                        new_items.append(item)
+                if part_changed:
+                    new_parts.append(replace(part, content=new_items))
+                    changed = True
+                else:
+                    new_parts.append(part)
+            else:
+                new_parts.append(part)
+        cleaned.append(replace(msg, parts=new_parts) if changed else msg)
+    return cleaned
+
+
+def _save_to_shared_cache_sync(session_id: str, messages: list[Any]) -> None:
+    """用 ``ModelMessagesTypeAdapter`` 序列化并写入跨进程 Django cache（fail-open）。"""
+    if not session_id or not messages:
+        return
+    try:
+        from django.core.cache import cache
+        from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+        sanitized = _strip_binary_for_cache(messages)
+        payload = ModelMessagesTypeAdapter.dump_json(sanitized)
+        if len(payload) > HISTORY_CACHE_MAX_BYTES:
+            logger.debug("pydantic-ai 结构化历史超 %dB，跳过跨进程缓存 session=%s", HISTORY_CACHE_MAX_BYTES, session_id)
+            return
+        cache.set(_history_cache_key(session_id), payload, timeout=HISTORY_CACHE_TTL_SECONDS)
+    except _SHARED_CACHE_ERRORS:
+        logger.debug("pydantic-ai 写跨进程结构化历史缓存失败（降级为进程内 LRU）session=%s", session_id, exc_info=True)
+
+
+def _load_from_shared_cache_sync(session_id: str) -> list[Any] | None:
+    """从跨进程 Django cache 还原原生 ``ModelMessage`` 列表（fail-open）。"""
+    if not session_id:
+        return None
+    try:
+        from django.core.cache import cache
+        from pydantic_ai.messages import ModelMessagesTypeAdapter
+
+        raw = cache.get(_history_cache_key(session_id))
+        if not raw:
+            return None
+        return list(ModelMessagesTypeAdapter.validate_json(raw))
+    except _SHARED_CACHE_ERRORS:
+        logger.debug("pydantic-ai 读跨进程结构化历史缓存失败（降级为 DB 回填）session=%s", session_id, exc_info=True)
+        return None
+
+
+def _delete_from_shared_cache_sync(session_id: str) -> None:
+    if not session_id:
+        return
+    try:
+        from django.core.cache import cache
+
+        cache.delete(_history_cache_key(session_id))
+    except CACHE_ERRORS:
+        logger.debug("pydantic-ai 清理跨进程历史缓存失败 session=%s", session_id)
+
+
+def clear_session_history(session_id: str) -> None:
+    """同时清理本进程 LRU 与跨进程共享缓存中的会话结构化历史（会话删除/重置/测试用）。"""
+    if not session_id:
+        return
+    _HISTORY_STORE.clear(session_id)
+    _delete_from_shared_cache_sync(session_id)
+
+
 def _reconstruct_from_db_rows(rows: list[Any], *, current_prompt: str) -> list[Any]:
     """把 ``AgentMessage`` 列表还原为 Pydantic AI ``ModelRequest`` / ``ModelResponse`` 列表。"""
     from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -202,6 +305,11 @@ async def load_session_history(
     if cached:
         return clean_prompt, cached
 
+    shared = await sync_to_async(_load_from_shared_cache_sync, thread_sensitive=False)(session_id)
+    if shared:
+        _HISTORY_STORE.save(session_id, shared)
+        return clean_prompt, shared
+
     try:
         rows = await sync_to_async(_load_db_rows_sync, thread_sensitive=True)(session)
     except (DatabaseError, RuntimeError):
@@ -222,6 +330,7 @@ def save_session_history(*, session: Any, messages: list[Any], isolated: bool) -
     session_id = str(getattr(session, "session_id", "") or "")
     if session_id:
         _HISTORY_STORE.save(session_id, messages)
+        _save_to_shared_cache_sync(session_id, messages)
 
 
 # ── Token 估算与安全切割点 ────────────────────────────────────────────────
@@ -233,6 +342,14 @@ def _part_char_len(part: Any) -> int:
         val = getattr(part, attr, None)
         if isinstance(val, str):
             total += len(val)
+        elif isinstance(val, (list, tuple)):
+            for item in val:
+                if isinstance(item, str):
+                    total += len(item)
+                elif hasattr(item, "data") and hasattr(item, "media_type"):
+                    total += _BINARY_PART_ESTIMATED_CHARS
+                elif item is not None:
+                    total += len(str(item))
         elif val is not None:
             total += len(str(val))
     return total
@@ -314,16 +431,36 @@ class ContextGauge:
     last_actual_input_tokens: int = 0
 
 
+async def summarize_messages_legal(older: list[Any], *, summary_model: Any | None) -> str:
+    """用中文法律工作备忘提示词压缩早期消息；摘要模型异常时回退确定性裁剪摘要。"""
+    from pydantic_ai import Agent
+
+    summary_text = ""
+    if summary_model is not None:
+        try:
+            summarizer: Agent[None, str] = Agent(
+                summary_model,
+                instructions=LEGAL_COMPACTION_SYSTEM_PROMPT,
+            )
+            source_text = _render_messages_for_summary(older)
+            result = await summarizer.run(f"请压缩以下早期对话记录：\n\n{source_text}")
+            summary_text = (result.output or "").strip()
+        except (OSError, RuntimeError, ValueError):
+            logger.warning("pydantic-ai 上下文摘要模型调用失败，回退确定性摘要", exc_info=True)
+    return summary_text or _fallback_deterministic_summary(older)
+
+
 def build_compaction_capability(
     *,
     summary_model: Any | None,
     sink: Any,
     gauge: ContextGauge,
+    session: Any = None,
+    isolated: bool = False,
     trigger_tokens: int | None = None,
     keep_recent: int = KEEP_RECENT_MESSAGES,
 ) -> Any:
     """构造挂在 ``before_model_request`` / ``after_model_request`` 的中文法律自动压缩 Capability。"""
-    from pydantic_ai import Agent
     from pydantic_ai.capabilities import AbstractCapability
     from pydantic_ai.messages import ModelRequest, UserPromptPart
 
@@ -346,20 +483,7 @@ def build_compaction_capability(
             older = messages[:split]
             recent = messages[split:]
             sink.push({"type": "compaction", "phase": "start"})
-            summary_text = ""
-            if summary_model is not None:
-                try:
-                    summarizer: Agent[None, str] = Agent(
-                        summary_model,
-                        instructions=LEGAL_COMPACTION_SYSTEM_PROMPT,
-                    )
-                    source_text = _render_messages_for_summary(older)
-                    result = await summarizer.run(f"请压缩以下早期对话记录：\n\n{source_text}")
-                    summary_text = (result.output or "").strip()
-                except (OSError, RuntimeError, ValueError):
-                    logger.warning("pydantic-ai 上下文摘要模型调用失败，回退确定性摘要", exc_info=True)
-            if not summary_text:
-                summary_text = _fallback_deterministic_summary(older)
+            summary_text = await summarize_messages_legal(older, summary_model=summary_model)
 
             summary_msg = ModelRequest(
                 parts=[UserPromptPart(content=f"【早期对话法律工作备忘（系统自动压缩）】\n{summary_text}")]
@@ -368,6 +492,8 @@ def build_compaction_capability(
             gauge.last_actual_input_tokens = 0
             gauge.context_used = estimate_messages_tokens(compacted)
             gauge.compactions += 1
+            if session is not None and not isolated:
+                save_session_history(session=session, messages=compacted, isolated=False)
             sink.push({"type": "compaction", "phase": "end", "summary": summary_text[:2000]})
             return replace(request_context, messages=compacted)
 
@@ -380,3 +506,40 @@ def build_compaction_capability(
             return response
 
     return _LegalCompactionCapability()
+
+
+async def compact_session_now(
+    *,
+    session: Any,
+    summary_model: Any | None,
+    keep_recent: int = 4,
+) -> tuple[bool, int | None, int | None]:
+    """手动触发中文法律上下文压缩并持久化回热缓存 + 跨进程缓存。
+
+    Returns:
+        ``(compacted, context_used_tokens, context_total_tokens)``；历史不足以压缩时
+        返回 ``(False, None, None)``。
+    """
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    _, messages = await load_session_history(session=session, raw_prompt="", isolated=False)
+    if len(messages) <= 2:
+        return False, None, None
+
+    effective_keep = min(keep_recent, max(2, len(messages) // 2))
+    split = find_safe_split_index(messages, keep_recent=effective_keep)
+    if split <= 0:
+        # 全部都是近期消息时，保留最后 2 条并压缩前面部分（仍保持 tool_call/return 配对）
+        split = find_safe_split_index(messages, keep_recent=2)
+    if split <= 0:
+        return False, None, None
+
+    older = messages[:split]
+    recent = messages[split:]
+    summary_text = await summarize_messages_legal(older, summary_model=summary_model)
+    summary_msg = ModelRequest(parts=[UserPromptPart(content=f"【早期对话法律工作备忘（手动压缩）】\n{summary_text}")])
+    compacted = [summary_msg, *recent]
+    save_session_history(session=session, messages=compacted, isolated=False)
+    used = estimate_messages_tokens(compacted)
+    total = context_window_tokens()
+    return True, used, total

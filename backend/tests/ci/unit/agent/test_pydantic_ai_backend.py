@@ -16,6 +16,7 @@ from apps.agent.backends import pydantic_ai_control as ctrl_mod
 from apps.agent.backends import pydantic_ai_gateway as gw_mod
 from apps.agent.backends import pydantic_ai_history as hist_mod
 from apps.agent.backends import pydantic_ai_mcp as mcp_mod
+from apps.agent.backends import pydantic_ai_multimodal as mm_mod
 from apps.agent.backends import registry
 from apps.agent.backends.base import (
     AgentBackend,
@@ -473,7 +474,9 @@ class TestLiveControlSteerAndEndToEnd:
         stats = await handle.get_stats()
         assert stats["input_tokens"] == 100
         assert stats["context_used"] == 500
-        assert state.pop_follow_up() == "顺便列出举证清单"
+        assert await handle.steer("待撤回插话") == "queued"
+        assert await handle.clear_queue() == ["待撤回插话", "顺便列出举证清单"]
+        assert state.pop_follow_up() is None
 
         await handle.abort()
         assert state.aborted is True
@@ -487,7 +490,8 @@ class TestLiveControlSteerAndEndToEnd:
 
         from apps.agent.services import approval as approval_svc
 
-        hist_mod.get_history_store().clear()
+        hist_mod.clear_session_history("sess-e2e")
+        hist_mod.clear_session_history("sess-e2e-2")
         backend = mod.PydanticAiBackend()
         settings = GatewaySettings(
             name="test-gw",
@@ -587,7 +591,8 @@ class TestLiveControlSteerAndEndToEnd:
 
         from apps.agent.services.live_sessions import get_live_registry
 
-        hist_mod.get_history_store().clear()
+        hist_mod.clear_session_history("sess-live-fu")
+        hist_mod.clear_session_history("sess-live-abort")
         backend = mod.PydanticAiBackend()
         settings = GatewaySettings(
             name="test-gw",
@@ -688,3 +693,210 @@ class TestSystemPromptAndRegistration:
         builtin_module.ensure_registered()
         assert "pydantic-ai" in registry.available_kinds()
         assert registry.get("pydantic-ai").kind == "pydantic-ai"
+
+
+class TestAnthropicBrokerCrossWorkerAndMultimodal:
+    def test_anthropic_protocol_routing_and_model_build(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import httpx2
+        from pydantic_ai.models.anthropic import AnthropicModel
+
+        monkeypatch.setattr(gw_mod, "_cooling_keys", lambda _p, _k: set())
+        fake_key = "sk-anth-1"
+        settings = GatewaySettings(
+            name="firm-gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_keys=(fake_key,),
+            models=("kimi-2.6", "kimi-2.6(Anthropic)"),
+            default_model="kimi-2.6",
+            enable_thinking=True,
+        )
+        plan = gw_mod.build_gateway_plan(settings, model_hint="kimi-2.6(Anthropic)", api_key=fake_key)
+        assert plan is not None
+        assert plan.primary.protocol == "anthropic"
+        assert gw_mod.is_anthropic_model("kimi-2.6(Anthropic)") is True
+        assert gw_mod.is_anthropic_model("kimi-2.6") is False
+
+        http = httpx2.AsyncClient(trust_env=False)
+        model, client = gw_mod.build_model(plan.primary, http_client=http)
+        assert isinstance(model, AnthropicModel)
+        assert str(client.base_url).rstrip("/") == "http://127.0.0.1:4000"
+        assert model.settings is not None
+        assert model.settings.get("anthropic_cache_instructions") is True
+        assert model.settings.get("anthropic_cache_tool_definitions") is True
+        assert model.settings.get("anthropic_cache_messages") is True
+
+    def test_broker_mode_never_leaks_upstream_keys_into_fallbacks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.core.llm import broker as broker_mod
+        from apps.core.llm import broker_health
+
+        expected_broker_tok = "broker-tok-local"
+        monkeypatch.setattr(broker_health, "effective_broker_url", lambda: "http://127.0.0.1:8012/v1")
+        monkeypatch.setattr(broker_mod, "broker_token", lambda: expected_broker_tok)
+        settings = GatewaySettings(
+            name="firm-gw",
+            base_url="http://upstream.example/v1",
+            api_keys=("upstream-1", "upstream-2", "upstream-3"),
+            models=("kimi-2.6", "glm53"),
+            default_model="kimi-2.6",
+            fallback_models=("glm53",),
+            enable_thinking=False,
+        )
+        plan = gw_mod.build_gateway_plan(settings, model_hint="kimi-2.6", api_key=None)
+        assert plan is not None
+        assert plan.via_broker is True
+        assert plan.primary.base_url == "http://127.0.0.1:8012/v1"
+        assert plan.primary.api_key == expected_broker_tok
+        # 只保留 fallback_models（沿用 Broker 令牌），绝不混入上游明文 api_keys
+        assert [(c.model, c.api_key, c.base_url) for c in plan.fallbacks] == [
+            ("glm53", expected_broker_tok, "http://127.0.0.1:8012/v1"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_cross_worker_history_cache_roundtrip_and_binary_strip(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from django.core.cache import cache
+        from pydantic_ai.messages import (
+            BinaryContent,
+            ModelRequest,
+            ModelResponse,
+            TextPart,
+            ToolCallPart,
+            ToolReturnPart,
+            UserPromptPart,
+        )
+
+        hist_mod.get_history_store().clear()
+        sess = SimpleNamespace(session_id="sess-xworker-1")
+        cache.delete(hist_mod._history_cache_key("sess-xworker-1"))
+
+        msgs: list[Any] = [
+            ModelRequest(
+                parts=[
+                    UserPromptPart(content=["请看合同截图", BinaryContent(data=b"\x89PNG\r\n", media_type="image/png")])
+                ]
+            ),
+            ModelResponse(parts=[ToolCallPart(tool_name="get_case", args={"id": 7}, tool_call_id="call-1")]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="get_case", content='{"ok": true}', tool_call_id="call-1")]),
+            ModelResponse(parts=[TextPart(content="已核查案件 7。")]),
+        ]
+        # 验证 BinaryContent 估算走固定图像预算而非 raw bytes str 长度
+        assert hist_mod.estimate_messages_tokens(msgs) > 1000
+
+        hist_mod.save_session_history(session=sess, messages=msgs, isolated=False)
+        # 模拟请求飘到另一个 worker：清空本进程 LRU
+        hist_mod.get_history_store().clear()
+        assert hist_mod.get_history_store().get("sess-xworker-1") is None
+
+        clean, loaded = await hist_mod.load_session_history(session=sess, raw_prompt="继续追问", isolated=False)
+        assert clean == "继续追问"
+        assert len(loaded) == 4
+        # 完整保留原生 ToolCallPart / ToolReturnPart 边界，且图片字节已替换成轻量占位
+        assert loaded[1].parts[0].part_kind == "tool-call"
+        assert loaded[2].parts[0].part_kind == "tool-return"
+        assert "[历史多模态附件:image/png]" in str(loaded[0].parts[0].content)
+        cache.delete(hist_mod._history_cache_key("sess-xworker-1"))
+
+    @pytest.mark.asyncio
+    async def test_manual_compact_session_via_compact_service(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+        from pydantic_ai.models.test import TestModel
+
+        from apps.agent.services import compact_service
+
+        hist_mod.clear_session_history("sess-manual-compact")
+        sess = SimpleNamespace(
+            session_id="sess-manual-compact", agent_kind="pydantic-ai", llm_model="kimi-2.6", pk=None
+        )
+        msgs: list[Any] = [
+            ModelRequest(parts=[UserPromptPart(content="原告甲公司诉被告乙公司，标的额 120 万元。")]),
+            ModelResponse(parts=[TextPart(content="已记录标的额 120 万元。")]),
+            ModelRequest(parts=[UserPromptPart(content="举证期限为下月 10 日。")]),
+            ModelResponse(parts=[TextPart(content="已记录举证期限。")]),
+            ModelRequest(parts=[UserPromptPart(content="最新问题：怎么准备庭审？")]),
+            ModelResponse(parts=[TextPart(content="准备三份核心证据。")]),
+        ]
+        hist_mod.save_session_history(session=sess, messages=msgs, isolated=False)
+
+        async def _fake_compact(
+            self: Any, session: Any, *, user_id: int | None = None, api_key: str | None = None
+        ) -> tuple[bool, int | None, int | None]:
+            return await hist_mod.compact_session_now(
+                session=session,
+                summary_model=TestModel(custom_output_text="【案件与主体】甲公司诉乙公司，标的额120万元。"),
+                keep_recent=2,
+            )
+
+        class _DummyLease:
+            key = ""
+
+            def release(self) -> None:
+                return None
+
+        async def _fake_lease(_hint: str | None) -> _DummyLease:
+            return _DummyLease()
+
+        audits: list[tuple[int | None, int | None]] = []
+
+        async def _fake_audit(_session: Any, *, used: int | None, total: int | None) -> None:
+            audits.append((used, total))
+
+        monkeypatch.setattr(mod.PydanticAiBackend, "compact", _fake_compact)
+        monkeypatch.setattr(compact_service, "_allocate_compact_lease", _fake_lease)
+        monkeypatch.setattr(compact_service, "_record_compaction_audit", _fake_audit)
+
+        res = await compact_service.compact_session(session=sess, user_id=42)
+        assert res["compacted"] is True
+        assert isinstance(res["context_used_tokens"], int) and res["context_used_tokens"] > 0
+        assert res["context_total_tokens"] == hist_mod.context_window_tokens()
+        assert len(audits) == 1
+        # 压缩后历史已落盘回热缓存，仅剩 1 条工作备忘 + 2 条最近消息
+        after = hist_mod.get_history_store().get("sess-manual-compact")
+        assert after is not None and len(after) == 3
+        assert "手动压缩" in str(after[0].parts[0].content)
+
+    @pytest.mark.asyncio
+    async def test_multimodal_direct_vision_loads_owned_images_and_blocks_traversal(
+        self,
+        tmp_path: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from django.conf import settings as dj_settings
+        from pydantic_ai.messages import BinaryContent
+
+        img_file = tmp_path / "contract.png"
+        img_bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes"
+        img_file.write_bytes(img_bytes)
+        monkeypatch.setattr(dj_settings, "MEDIA_ROOT", str(tmp_path))
+
+        # 路径越界防护
+        assert mm_mod._safe_read_media_bytes("../etc/passwd", max_bytes=1024) is None
+        assert mm_mod._safe_read_media_bytes("contract.png", max_bytes=1024) == img_bytes
+
+        aid = "12345678-1234-5678-1234-567812345678"
+        prompt = f"请审阅这张截图 [已上传附件：contract.png (attachment_id={aid})]"
+        assert mm_mod.extract_attachment_ids(prompt) == [aid]
+
+        monkeypatch.setattr(
+            mm_mod,
+            "_load_image_parts_sync",
+            lambda **kwargs: [(img_bytes, "image/png")] if kwargs["attachment_ids"] == [aid] else [],
+        )
+        parts = await mm_mod.build_user_prompt(
+            prompt,
+            session=SimpleNamespace(session_id="s-mm", pk=1),
+            user_id=42,
+            isolated=False,
+        )
+        assert isinstance(parts, list) and len(parts) == 2
+        assert parts[0] == prompt
+        assert isinstance(parts[1], BinaryContent)
+        assert parts[1].media_type == "image/png"
+        assert parts[1].data == img_bytes
+
+        # isolated=True 严格不读取附件
+        plain = await mm_mod.build_user_prompt(
+            prompt,
+            session=SimpleNamespace(session_id="s-mm", pk=1),
+            user_id=42,
+            isolated=True,
+        )
+        assert plain == prompt

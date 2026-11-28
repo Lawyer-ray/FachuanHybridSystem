@@ -164,6 +164,13 @@ export function steerSession(sessionId: string, message: string): Promise<{ succ
   return api.post(`agent/sessions/${sessionId}/steer`, { json: { message } }).json<{ success: boolean; disposition: string }>()
 }
 
+/** 运行中追问：本轮全部结束后自动续跑这条消息（后端 follow-up） */
+export function followUpSession(sessionId: string, message: string): Promise<{ success: boolean; disposition: string }> {
+  return api
+    .post(`agent/sessions/${sessionId}/follow-up`, { json: { message } })
+    .json<{ success: boolean; disposition: string }>()
+}
+
 /** 撤回已排队未生效的插话/追加（返回被撤回的原文） */
 export function clearSessionQueue(sessionId: string): Promise<{ success: boolean; messages: string[] }> {
   return api.delete(`agent/sessions/${sessionId}/queue`).json<{ success: boolean; messages: string[] }>()

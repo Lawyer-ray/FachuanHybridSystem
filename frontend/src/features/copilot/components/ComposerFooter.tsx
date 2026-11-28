@@ -8,9 +8,25 @@
 import { useCopilot } from '../store'
 import { TurnStatsView } from './TurnStatsView'
 
-export function ComposerFooter({ bgMode }: { bgMode: boolean }) {
+export function ComposerFooter({
+  bgMode,
+  compactionEnabled = true,
+}: {
+  bgMode: boolean
+  compactionEnabled?: boolean
+}) {
+  const sessionId = useCopilot((s) => s.sessionId)
+  const streaming = useCopilot((s) => s.streaming)
   const compacting = useCopilot((s) => s.compacting)
   const contextUsage = useCopilot((s) => s.contextUsage)
+  const compactContext = useCopilot((s) => s.compactContext)
+
+  const hasUsage = contextUsage.used !== null && contextUsage.total !== null && contextUsage.total > 0
+  const pct = hasUsage ? Math.round((contextUsage.used! / contextUsage.total!) * 100) : null
+  const highUsage = hasUsage && contextUsage.used! / contextUsage.total! >= 0.8
+  const canCompact = compactionEnabled && Boolean(sessionId) && !streaming
+  const usageTone = highUsage ? 'text-amber-600 dark:text-amber-400' : ''
+
   return (
     <p className="mt-1.5 flex items-center gap-2 px-1 text-[11px] text-muted-foreground">
       <span className="min-w-0 flex-1 truncate">
@@ -20,13 +36,25 @@ export function ComposerFooter({ bgMode }: { bgMode: boolean }) {
             ? '后台任务跑完会写入会话通知；高危操作会等你回来审批。'
             : 'AI 回答仅供参考，法律判断需由律师复核。'}
       </span>
-      {contextUsage.used !== null && contextUsage.total && contextUsage.total > 0 && !compacting && (
-        <span
-          className={`flex-none tabular-nums ${contextUsage.used / contextUsage.total >= 0.8 ? 'text-amber-600 dark:text-amber-400' : ''}`}
-          title={`上下文窗口占用：${contextUsage.used} / ${contextUsage.total} tokens；用 / 压缩命令可手动释放`}
-        >
-          上下文 {Math.round((contextUsage.used / contextUsage.total) * 100)}%
-        </span>
+      {pct !== null && !compacting && (
+        canCompact ? (
+          <button
+            type="button"
+            disabled={compacting}
+            onClick={() => void compactContext()}
+            className={`flex-none cursor-pointer rounded px-1 -mx-1 tabular-nums transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 ${usageTone}`}
+            title={`上下文窗口占用：${contextUsage.used} / ${contextUsage.total} tokens；点击手动压缩上下文`}
+          >
+            上下文 {pct}%
+          </button>
+        ) : (
+          <span
+            className={`flex-none tabular-nums ${usageTone}`}
+            title={`上下文窗口占用：${contextUsage.used} / ${contextUsage.total} tokens`}
+          >
+            上下文 {pct}%
+          </span>
+        )
       )}
       <TurnStatsView />
     </p>

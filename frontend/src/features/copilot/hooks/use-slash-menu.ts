@@ -20,19 +20,24 @@ export interface UseSlashMenuOptions {
   skills: AgentSkill[]
   /** 是否有活动会话（无会话时 compact 禁用） */
   hasSession: boolean
+  /** 当前后端是否支持上下文压缩（`false` 时不展示 `/compact`） */
+  compactionEnabled?: boolean
   /** 选中技能：调用方把文本替换为 `/skill:名字 ` */
   onSkill: (name: string) => void
   /** 选中命令：调用方执行动作并清空输入 */
   onCommand: (id: string) => void
 }
 
-export function useSlashMenu({ text, skills, hasSession, onSkill, onCommand }: UseSlashMenuOptions) {
+export function useSlashMenu({ text, skills, hasSession, compactionEnabled = true, onSkill, onCommand }: UseSlashMenuOptions) {
   const [index, setIndex] = useState(0)
   /** Esc 关闭时的查询词：同一查询词不再弹（改字重新触发） */
   const [dismissed, setDismissed] = useState<string | null>(null)
 
   const query = slashMenuQuery(text)
-  const allItems = useMemo(() => buildSlashMenuItems(skills, hasSession), [skills, hasSession])
+  const allItems = useMemo(
+    () => buildSlashMenuItems(skills, hasSession, compactionEnabled),
+    [skills, hasSession, compactionEnabled],
+  )
   const items = useMemo(() => (query === null ? [] : filterSlashMenuItems(allItems, query)), [allItems, query])
   const open = query !== null && query !== dismissed
 

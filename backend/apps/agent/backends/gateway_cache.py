@@ -117,10 +117,15 @@ class GatewayTarget:
     #: ``key_scheduler.fingerprint``）。
     api_key: str
     model: str
+    #: 是否经由中央 Key Broker 代理（True 时 ``api_key`` 为 Broker 令牌，后端不得把上游明文 Key 混入同 Broker 的降级链）。
+    via_broker: bool = False
 
     def __repr__(self) -> str:
         # 与 GatewaySettings 同口径：dataclass 很可能被顺手 log 出去，key 不能跟着走。
-        return f"GatewayTarget(base_url={self.base_url!r}, api_key=<redacted>, model={self.model!r})"
+        return (
+            f"GatewayTarget(base_url={self.base_url!r}, api_key=<redacted>, "
+            f"model={self.model!r}, via_broker={self.via_broker!r})"
+        )
 
 
 @dataclass(frozen=True)
@@ -172,6 +177,7 @@ def resolve_gateway_target(
             base_url=central_broker,
             api_key=broker_token() or "broker-local",
             model=model,
+            via_broker=True,
         )
     if (api_key or "").strip():
         chosen = (api_key or "").strip()

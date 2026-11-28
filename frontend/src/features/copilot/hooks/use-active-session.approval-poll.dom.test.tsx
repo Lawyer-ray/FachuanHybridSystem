@@ -214,3 +214,77 @@ describe('useActiveSession：待审列表补拉', () => {
     expect(approvalPulls()).toBe(mounted)
   })
 })
+
+describe('useActiveSession：首轮能力推导', () => {
+  it('新对话 / 首轮列表未回来时，优先按本轮勾选的第一个可用后端推导能力（不回落到 selectedAgentKind）', async () => {
+    const backends = [
+      {
+        kind: 'qoder',
+        label: 'Qoder',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: false, compaction: false },
+      },
+      {
+        kind: 'pydantic-ai',
+        label: 'Pydantic AI',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: true, compaction: true },
+      },
+    ]
+    apiMock.fetchBackends.mockResolvedValue(backends)
+    useCopilot.setState({
+      sessionId: null,
+      streaming: false,
+      backends,
+      selectedAgentKind: 'qoder',
+    })
+    // 走真实勾选路径（同时写入新对话持久化，不被挂载期 hydrateAnswerSelection 冲回空数组）
+    useCopilot.getState().toggleAnswerAgent('pydantic-ai')
+
+    const { result } = renderActiveSession()
+    await flush()
+
+    expect(result.current.currentAgentKind).toBeNull()
+    expect(result.current.currentCapabilities.steer).toBe(true)
+    expect(result.current.currentCapabilities.compaction).toBe(true)
+  })
+
+  it('未勾选本轮后端时，新对话回落到 selectedAgentKind 的能力声明', async () => {
+    const backends = [
+      {
+        kind: 'qoder',
+        label: 'Qoder',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: false, compaction: false },
+      },
+      {
+        kind: 'pydantic-ai',
+        label: 'Pydantic AI',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: true, compaction: true },
+      },
+    ]
+    apiMock.fetchBackends.mockResolvedValue(backends)
+    useCopilot.setState({
+      sessionId: null,
+      streaming: false,
+      backends,
+      selectedAgentKind: 'qoder',
+      answerAgents: [],
+    })
+
+    const { result } = renderActiveSession()
+    await flush()
+
+    expect(result.current.currentCapabilities.steer).toBe(false)
+    expect(result.current.currentCapabilities.compaction).toBe(false)
+  })
+})

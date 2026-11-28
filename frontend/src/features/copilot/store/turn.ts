@@ -7,6 +7,7 @@
  */
 
 import { HTTPError } from 'ky'
+import { toast } from 'sonner'
 
 import * as copilotApi from '../api'
 import { emptyTurnStats, nextLocalId, ratableMessageId } from '../domain'
@@ -102,7 +103,7 @@ let controller: AbortController | null = null
 
 export type TurnSlice = Pick<
   CopilotState,
-  'send' | 'regenerate' | 'stop' | 'steer' | 'revokeQueuedSteers' | 'submitTask'
+  'send' | 'regenerate' | 'stop' | 'steer' | 'followUp' | 'revokeQueuedSteers' | 'submitTask'
 >
 
 export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
@@ -225,6 +226,23 @@ export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
       // 409：本轮刚结束（settle），插话没有对象；其余按网络失败提示
       const status = err instanceof HTTPError ? err.response.status : 0
       set({ lastError: status === 409 ? '本轮对话已结束，插话未送达' : '插话发送失败，请重试' })
+    } finally {
+      set({ steering: false })
+    }
+  },
+  followUp: async (text) => {
+    const trimmed = text.trim()
+    const sessionId = get().sessionId
+    if (!trimmed || !sessionId || !get().streaming || get().steering) return
+    set({ steering: true })
+    try {
+      await copilotApi.followUpSession(sessionId, trimmed)
+      set((s) => ({ queuedSteers: [...s.queuedSteers, trimmed] }))
+      toast.success('已加入追问队列，本轮结束后自动发送')
+    } catch (err) {
+      // 409：本轮刚结束（settle），追问没有对象；其余按网络失败提示
+      const status = err instanceof HTTPError ? err.response.status : 0
+      set({ lastError: status === 409 ? '本轮对话已结束，追问未送达' : '追问发送失败，请重试' })
     } finally {
       set({ steering: false })
     }

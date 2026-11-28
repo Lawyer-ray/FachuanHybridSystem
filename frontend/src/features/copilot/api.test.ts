@@ -38,6 +38,7 @@ import {
   openMessageStream,
   renameSession,
   steerSession,
+  followUpSession,
   submitAgentTask,
   fetchAgentSkills,
   fetchAgentSkill,
@@ -278,6 +279,11 @@ describe('copilot api', () => {
   it('steerSession: POST steer 带 message（P0-2）', async () => {
     await steerSession('s-1', '补充')
     expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/steer', { json: { message: '补充' } })
+  })
+
+  it('followUpSession: POST follow-up 带 message', async () => {
+    await followUpSession('s-1', '继续检索判例')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/follow-up', { json: { message: '继续检索判例' } })
   })
 
   it('submitAgentTask: POST tasks；业务范围带归属（P1-1）', async () => {

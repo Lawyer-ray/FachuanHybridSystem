@@ -49,16 +49,26 @@ const MENTION_LISTBOX_ID = 'composer-mention-listbox'
 /** 流式中的「已插话 N 条」提示条（撤回按钮在前一排，两者共用一行） */
 const STEER_BAR_CLASS = 'mb-1.5 flex items-center gap-1.5 px-1 text-[11.5px] text-muted-foreground'
 const REVOKE_BUTTON_CLASS = 'flex h-6 flex-none items-center gap-1 rounded-[6px] px-1.5 transition-colors hover:bg-secondary hover:text-foreground'
+const QUEUE_ACTION_BUTTON_CLASS =
+  'flex h-7 flex-none items-center rounded-full border border-border bg-secondary/60 px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-40'
 const STOP_BUTTON_CLASS = 'flex h-7 w-7 flex-none items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:opacity-85'
 const SEND_BUTTON_CLASS = 'copilot-send flex h-7 w-7 flex-none items-center justify-center rounded-full disabled:opacity-30 disabled:shadow-none'
 
 /**
- * @param steerEnabled 当前后端是否支持运行中插话（`BackendCapabilities.steer`），由
+ * @param steerEnabled 当前后端是否支持运行中插话/追问（`BackendCapabilities.steer`），由
  *   CopilotPanel 按会话/待建会话的后端能力传入；`false` 时流式中不再提示「插话补充
  *   指令」，Enter 改为明确告知等本轮结束（见 use-composer-submit）。不由本组件从 store
  *   算：已建会话的后端只存在于会话列表缓存里，那是 CopilotPanel 的数据源。
+ * @param compactionEnabled 当前后端是否支持上下文压缩（`BackendCapabilities.compaction`），
+ *   `false` 时隐藏 `/compact` 命令与底栏点击压缩入口。
  */
-export function Composer({ steerEnabled = true }: { steerEnabled?: boolean }) {
+export function Composer({
+  steerEnabled = true,
+  compactionEnabled = true,
+}: {
+  steerEnabled?: boolean
+  compactionEnabled?: boolean
+}) {
   // 草稿按会话持久化：切会话/刷新都不丢（律师常写一整段事实，重打一遍代价很高）
   const [text, setText] = useDraft(useCopilot((s) => s.sessionId))
   const [bgMode, setBgMode] = useState(false)
@@ -88,6 +98,8 @@ export function Composer({ steerEnabled = true }: { steerEnabled?: boolean }) {
   const send = useCopilot((s) => s.send)
   const stop = useCopilot((s) => s.stop)
   const steer = useCopilot((s) => s.steer)
+  const followUp = useCopilot((s) => s.followUp)
+  const steering = useCopilot((s) => s.steering)
   const revokeQueuedSteers = useCopilot((s) => s.revokeQueuedSteers)
   const submitTask = useCopilot((s) => s.submitTask)
   // 业务范围与 `@` 引用（文书/文件夹取当前案件/合同的绑定文件夹）
@@ -113,7 +125,7 @@ export function Composer({ steerEnabled = true }: { steerEnabled?: boolean }) {
   }, [speech.error])
 
   // `/` 菜单（技能清单 + 补全）：取数与分发全在 hook，本组件只管把菜单挂到输入框上
-  const slash = useSkillSlash({ text, setText, textareaRef, setCaret })
+  const slash = useSkillSlash({ text, setText, textareaRef, setCaret, compactionEnabled })
 
   /** 业务范围（对象形状要稳定：源列表按它 memo，变了会重拉候选） */
   const scope = useMemo<CopilotScope | undefined>(
@@ -168,9 +180,9 @@ export function Composer({ steerEnabled = true }: { steerEnabled?: boolean }) {
     [clearMentions, send],
   )
 
-  const { submit, handleKeyDown, autoGrow, onCompositionStart, onCompositionEnd } = useComposerSubmit({
+  const { submit, submitFollowUp, handleKeyDown, autoGrow, onCompositionStart, onCompositionEnd } = useComposerSubmit({
     text, setText, textareaRef, pendingFiles, pendingRefs, pendingQuote, uploading, sending,
-    streaming, steerEnabled, bgMode, setBgMode, speech, steer, submitTask,
+    streaming, steerEnabled, bgMode, setBgMode, speech, steer, followUp, submitTask,
     // 两个菜单合一个入口进提交管线：顺序与互斥只由这一处决定
     slash: { onKeyDown: menuKeyDown },
     send: sendWithMentions,
@@ -287,16 +299,42 @@ export function Composer({ steerEnabled = true }: { steerEnabled?: boolean }) {
             onCompositionEnd={onCompositionEnd}
           />
           {streaming ? (
-            <button type="button" className={STOP_BUTTON_CLASS} onClick={stop} aria-label="停止生成" title="停止生成（已生成部分会保留）">
-              <Square className="h-3 w-3 fill-current" />
-            </button>
+            <div className="flex flex-none items-center gap-1">
+              {steerEnabled && text.trim() && (
+                <>
+                  <button
+                    type="button"
+                    className={QUEUE_ACTION_BUTTON_CLASS}
+                    disabled={steering}
+                    onClick={submit}
+                    aria-label="插话"
+                    title="插话补充指令（当前步骤完成后立即生效，Enter）"
+                  >
+                    插话
+                  </button>
+                  <button
+                    type="button"
+                    className={QUEUE_ACTION_BUTTON_CLASS}
+                    disabled={steering}
+                    onClick={submitFollowUp}
+                    aria-label="追问"
+                    title="本轮结束后自动追问"
+                  >
+                    追问
+                  </button>
+                </>
+              )}
+              <button type="button" className={STOP_BUTTON_CLASS} onClick={stop} aria-label="停止生成" title="停止生成（已生成部分会保留）">
+                <Square className="h-3 w-3 fill-current" />
+              </button>
+            </div>
           ) : (
             <button type="button" className={SEND_BUTTON_CLASS} onClick={submit} disabled={uploading || sending || !hasPayload} aria-label={bgMode ? '提交后台任务' : '发送'} title={uploading ? '附件上传中…' : undefined}>
               <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.5} />
             </button>
           )}
         </div>
-        <ComposerFooter bgMode={bgMode} />
+        <ComposerFooter bgMode={bgMode} compactionEnabled={compactionEnabled} />
       </div>
     </div>
   )

@@ -613,6 +613,7 @@ async def compact_session_context(request: Any, session_id: str) -> CompactOut: 
 
     # 懒加载：测试经 compact_service 模块属性打桩 compact_session，
     # 顶层具名导入会在 import 时绑死真实函数，使桩静默失效。
+    from ..backends.base import BackendError
     from ..services.compact_service import CompactBusyError, CompactNotNeededError, compact_session
 
     try:
@@ -621,6 +622,6 @@ async def compact_session_context(request: Any, session_id: str) -> CompactOut: 
         return CompactOut(compacted=False)
     except CompactBusyError as exc:
         raise HttpError(429, str(exc)) from exc
-    except PiError as exc:
+    except (PiError, BackendError) as exc:
         logger.error("手动压缩失败 session=%s: %s", session_id, exc)
         raise HttpError(502, "压缩失败，请稍后再试（详见服务端日志）") from exc

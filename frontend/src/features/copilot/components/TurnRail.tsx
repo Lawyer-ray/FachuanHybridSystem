@@ -6,7 +6,7 @@
  * 定位到哪条气泡）归宿主，组件不猜转录结构。
  */
 
-import { formatClock } from '../domain'
+import { agentLabel, formatClock } from '../domain'
 import type { TurnOutline } from '../domain'
 
 export interface TurnRailProps {
@@ -41,7 +41,7 @@ export function TurnRail({ turns, activePromptId, onJump, className = '' }: Turn
                 type="button"
                 onClick={() => onJump(turn.promptId)}
                 aria-current={active ? 'true' : undefined}
-                title={`第 ${turn.turn} 轮${turn.agents.length > 0 ? ` · ${turn.agents.join(' / ')}` : ''}\n${turn.preview}`}
+                title={`第 ${turn.turn} 轮${turn.agents.length > 0 ? ` · ${turn.agents.map(agentLabel).join(' / ')}` : ''}\n${turn.preview}`}
                 className={`flex w-full items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-left text-[11.5px] transition-colors ${
                   active
                     ? 'bg-secondary font-medium text-foreground'

@@ -35,7 +35,11 @@ const SOURCE_BADGE: Record<AgentSkillSource, string> = {
  * `title` 必须带过来：律师给技能起的是中文名，`/` 菜单要显示它、也要能搜到它
  * （只留 slug 等于逼人背自己没写过的名字）。命令项没有 `title`。
  */
-export function buildSlashMenuItems(skills: AgentSkill[], hasSession: boolean): SlashMenuItem[] {
+export function buildSlashMenuItems(
+  skills: AgentSkill[],
+  hasSession: boolean,
+  compactionEnabled = true,
+): SlashMenuItem[] {
   const skillItems: SlashMenuItem[] = skills
     .filter((s) => s.enabled && s.effective !== false)
     .map((s) => ({
@@ -47,11 +51,13 @@ export function buildSlashMenuItems(skills: AgentSkill[], hasSession: boolean): 
       description: s.description,
       badge: SOURCE_BADGE[s.source],
     }))
-  const commandItems: SlashMenuItem[] = SLASH_COMMANDS.map((c) => ({
-    key: `command-${c.id}`,
-    ...c,
-    ...(c.id === 'compact' && !hasSession ? { disabled: true, disabledHint: '先开始对话' } : {}),
-  }))
+  const commandItems: SlashMenuItem[] = SLASH_COMMANDS
+    .filter((c) => c.id !== 'compact' || compactionEnabled)
+    .map((c) => ({
+      key: `command-${c.id}`,
+      ...c,
+      ...(c.id === 'compact' && !hasSession ? { disabled: true, disabledHint: '先开始对话' } : {}),
+    }))
   return [...commandItems, ...skillItems]
 }
 

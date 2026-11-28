@@ -62,6 +62,7 @@ export interface ComposerSubmitOptions {
   slash: { onKeyDown: (e: React.KeyboardEvent) => boolean }
   send: (outgoing: string, onQueued?: (sent: boolean) => void) => Promise<void>
   steer: (text: string) => Promise<void>
+  followUp?: (text: string) => Promise<void>
   submitTask: (text: string) => Promise<void>
 }
 
@@ -83,6 +84,7 @@ export function useComposerSubmit(options: ComposerSubmitOptions) {
     slash,
     send,
     steer,
+    followUp,
     submitTask,
   } = options
 
@@ -131,6 +133,18 @@ export function useComposerSubmit(options: ComposerSubmitOptions) {
     })
   }
 
+  const submitFollowUp = () => {
+    if (speech.listening) speech.stop(true)
+    const value = text.trim()
+    if (!value || !streaming || !followUp) return
+    if (!steerEnabled) {
+      useCopilot.setState({ lastError: '当前后端不支持运行中追问，请等本轮结束后再发送' })
+      return
+    }
+    void followUp(value)
+    setText('')
+  }
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 合成中 / compositionend 后尾随窗口的 Enter 一律吞掉，且必须在 slash 之前：
     // 菜单开着时 Enter 本来是「选中菜单项」，但选词那次 Enter 绝不能顺带选中它。
@@ -159,6 +173,7 @@ export function useComposerSubmit(options: ComposerSubmitOptions) {
 
   return {
     submit,
+    submitFollowUp,
     handleKeyDown,
     autoGrow,
     ime,

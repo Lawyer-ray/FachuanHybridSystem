@@ -20,6 +20,7 @@ import logging
 from typing import Any
 
 from asgiref.sync import sync_to_async
+from django.db import DatabaseError
 
 from ..backends.gateway_cache import load_api_keys
 from ..backends.key_scheduler import get_key_scheduler
@@ -41,48 +42,85 @@ class CompactBusyError(RuntimeError):
     """进程池忙（排队超时）——稍后再试，不是故障。"""
 
 
+async def _allocate_compact_lease(model_hint: str | None) -> Any:
+    """为手动压缩分配单把 Key 租约（Broker 模式下返回空租约避免双重计费）。"""
+    from apps.core.llm.broker import broker_enabled
+
+    scheduler = get_key_scheduler()
+    if broker_enabled():
+        return scheduler.allocate([], 1)[0]
+    from ..backends.gateway_cache import get_gateway_settings
+
+    gw = await sync_to_async(get_gateway_settings, thread_sensitive=True)(model_hint)
+    provider_name = str(getattr(gw, "name", "") or "").strip() if gw is not None else ""
+    concurrency = int(getattr(gw, "concurrency_per_key", 0) or 0) if gw is not None else None
+    return scheduler.allocate(
+        await load_api_keys(model_hint),
+        1,
+        concurrency=concurrency or None,
+        provider=provider_name,
+    )[0]
+
+
+async def _record_compaction_audit(
+    session: AgentSession,
+    *,
+    used: int | None,
+    total: int | None,
+) -> None:
+    try:
+        await AgentMessage.objects.acreate(
+            session=session,
+            role=AgentMessage.Role.TOOL,
+            content="手动压缩上下文",
+            tool_name="context_compaction",
+            metadata={"context_used_tokens": used, "context_total_tokens": total},
+        )
+    except (DatabaseError, RuntimeError, AttributeError):
+        logger.warning("压缩审计消息落库失败（不影响压缩结果）", exc_info=True)
+
+
 async def compact_session(*, session: AgentSession, user_id: int | None) -> dict[str, Any]:
-    """压缩一个会话的上下文并返回新水位。
+    """压缩一个会话的上下文并返回新水位（支持 ``pi`` 与 ``pydantic-ai``）。
 
     Raises:
-        CompactNotNeededError: 会话还没有 pi session 历史。
+        CompactNotNeededError: 会话还没有足够可压缩的对话历史。
         CompactBusyError: 进程池排队超时。
-        PiError: pi 运行失败（含压缩被拒）。
+        PiError / BackendError: 后端运行失败（含压缩被拒）。
     """
     session_id = str(session.session_id)
+    model_hint = getattr(session, "llm_model", "") or None
+    agent_kind = str(getattr(session, "agent_kind", "") or "").strip()
+
+    if agent_kind == "pydantic-ai":
+        from ..backends.pydantic_ai_backend import PydanticAiBackend
+
+        lease = await _allocate_compact_lease(model_hint)
+        try:
+            compacted, used, total = await PydanticAiBackend().compact(
+                session,
+                user_id=user_id,
+                api_key=lease.key or None,
+            )
+        finally:
+            lease.release()
+        if not compacted:
+            raise CompactNotNeededError("会话历史不足，无需压缩")
+        await _record_compaction_audit(session, used=used, total=total)
+        logger.info("手动压缩完成（pydantic-ai）session=%s 新水位=%s/%s", session_id, used, total)
+        return {
+            "compacted": True,
+            "context_used_tokens": used,
+            "context_total_tokens": total,
+        }
+
     if not await sync_to_async(has_pi_session, thread_sensitive=True)(session_id):
         raise CompactNotNeededError("会话还没有对话历史，无需压缩")
 
     user_token = await env.mint_user_token(user_id)
     session_env = env.session_env(session, user_id, user_token=user_token)
 
-    # 轮次级 key 分配：压缩是**单栏**操作，所以只占一把。
-    #
-    # 为什么压缩也要参与分配：网关按「每把 key 并发 N」限流，压缩与正常对话
-    # 打的是同一批 key。若压缩还走后端自己的 ``_next_key``，它可能正好压在
-    # 某个已有 3 个对话在用 key 上 → 429 → 用户看到「压缩卡住 60 秒」，而这一刻
-    # 往往正是他上下文快爆了、最需要压缩成功的时候。
-    #
-    # 拿不到 key 池时 ``load_api_keys`` 返回空元组，``allocate`` 给出空租约，
-    # 传给 pool 的就是 ``None`` → 回落后端轮转（引入本机制前的行为）。
-    from apps.core.llm.broker import broker_enabled
-
-    scheduler = get_key_scheduler()
-    model_hint = getattr(session, "llm_model", "") or None
-    if broker_enabled():
-        lease = scheduler.allocate([], 1)[0]
-    else:
-        from ..backends.gateway_cache import get_gateway_settings
-
-        gw = await sync_to_async(get_gateway_settings, thread_sensitive=True)(model_hint)
-        provider_name = str(getattr(gw, "name", "") or "").strip() if gw is not None else ""
-        concurrency = int(getattr(gw, "concurrency_per_key", 0) or 0) if gw is not None else None
-        lease = scheduler.allocate(
-            await load_api_keys(model_hint),
-            1,
-            concurrency=concurrency or None,
-            provider=provider_name,
-        )[0]
+    lease = await _allocate_compact_lease(model_hint)
     try:
         pool = await get_pool()
         async with pool.acquire(
@@ -97,16 +135,7 @@ async def compact_session(*, session: AgentSession, user_id: int | None) -> dict
         lease.release()
 
     used, total = parse_context_usage(stats)
-    try:
-        await AgentMessage.objects.acreate(
-            session=session,
-            role=AgentMessage.Role.TOOL,
-            content="手动压缩上下文",
-            tool_name="context_compaction",
-            metadata={"context_used_tokens": used, "context_total_tokens": total},
-        )
-    except Exception:
-        logger.warning("压缩审计消息落库失败（不影响压缩结果）", exc_info=True)
+    await _record_compaction_audit(session, used=used, total=total)
     logger.info(
         "手动压缩完成 session=%s 新水位=%s/%s",
         session_id,

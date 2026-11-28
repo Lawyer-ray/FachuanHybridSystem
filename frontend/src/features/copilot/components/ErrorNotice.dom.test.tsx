@@ -81,11 +81,16 @@ describe('ErrorNotice：渲染与分级', () => {
     expect(screen.queryByRole('button', { name: /重试|换个后端|压缩上下文/ })).toBeNull()
   })
 
-  it('多答前缀：正文与来源分开显示', () => {
+  it('多答前缀：正文与来源分开显示，来源徽标使用 agentLabel', () => {
     useCopilot.setState({ lastError: 'dsh：连接中断，请重试' })
-    render(<ErrorNotice />)
+    const { unmount } = render(<ErrorNotice />)
     expect(screen.getByText('连接中断，请重试')).toBeTruthy()
-    expect(screen.getByText('dsh')).toBeTruthy()
+    expect(screen.getByText('DeepSeek Harness')).toBeTruthy()
+    unmount()
+
+    useCopilot.setState({ lastError: 'pydantic-ai：连接中断，请重试' })
+    render(<ErrorNotice />)
+    expect(screen.getByText('Pydantic AI')).toBeTruthy()
   })
 
   it('「关闭」把 lastError 清空，提示不再渲染', () => {
@@ -165,6 +170,16 @@ describe('ErrorNotice：code → 动作', () => {
     render(<ErrorNotice />)
     fireEvent.click(screen.getByRole('button', { name: /压缩上下文/ }))
     expect(compactContext).toHaveBeenCalledTimes(1)
+  })
+
+  it('context_exceeded：compactionEnabled=false 时不渲染「压缩上下文」按钮', () => {
+    const compactContext = vi.fn(async () => {})
+    useCopilot.setState({
+      compactContext,
+      lastError: encodeError({ code: 'context_exceeded', message: '上下文超出窗口' }),
+    })
+    render(<ErrorNotice compactionEnabled={false} />)
+    expect(screen.queryByRole('button', { name: /压缩上下文/ })).toBeNull()
   })
 
   it('其余 code 一律不给动作按钮', () => {

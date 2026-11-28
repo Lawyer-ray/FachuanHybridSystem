@@ -102,6 +102,14 @@ class LiveRunState:
             except asyncio.QueueEmpty:
                 return items
 
+    def drain_follow_ups(self) -> list[str]:
+        items: list[str] = []
+        while True:
+            try:
+                items.append(self.follow_up_queue.get_nowait())
+            except asyncio.QueueEmpty:
+                return items
+
     def pop_follow_up(self) -> str | None:
         try:
             return self.follow_up_queue.get_nowait()
@@ -131,6 +139,10 @@ class PydanticAiHandle(LiveBackendHandle):
             return "ignored"
         await self._state.follow_up_queue.put(text)
         return "queued"
+
+    async def clear_queue(self) -> list[str]:
+        """撤回尚未消费的插话与追问队列，返回撤回的原文（对齐 ``DELETE /sessions/{id}/queue``）。"""
+        return [*self._state.drain_steers(), *self._state.drain_follow_ups()]
 
     async def abort(self) -> bool:
         self._state.aborted = True

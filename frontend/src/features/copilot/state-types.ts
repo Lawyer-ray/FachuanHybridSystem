@@ -231,7 +231,9 @@ export interface CopilotState extends AgentBackendSelection {
   decide: (approvalId: string, approved: boolean, reason?: string) => Promise<void>
   /** 运行中插话：当前轮工具调用后、下次模型调用前生效 */
   steer: (text: string) => Promise<void>
-  /** 撤回已排队未生效的全部插话 */
+  /** 运行中追问：本轮全部结束后自动续跑 */
+  followUp: (text: string) => Promise<void>
+  /** 撤回已排队未生效的全部插话/追问 */
   revokeQueuedSteers: () => Promise<void>
   /** 提交后台任务（origin=task）：受理后切到该任务会话 */
   submitTask: (text: string) => Promise<void>

@@ -38,7 +38,7 @@ MAX_FALLBACK_MODELS = 2
 
 @dataclass(frozen=True)
 class ModelCandidate:
-    """网关候选点：一个 ``(model, api_key, thinking_wire)`` 组合。"""
+    """网关候选点：一个 ``(protocol, model, api_key, thinking_wire)`` 组合。"""
 
     provider_name: str
     base_url: str
@@ -47,6 +47,7 @@ class ModelCandidate:
     thinking_wire: dict[str, Any]
     thinking_enabled: bool
     supports_thinking: bool
+    protocol: str = "openai"
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,18 @@ class GatewayPlan:
     fallbacks: tuple[ModelCandidate, ...]
     provider_name: str
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
+    via_broker: bool = False
+
+
+def is_anthropic_model(model: str) -> bool:
+    """该模型名是否走 Anthropic Messages 原生协议（复用 ``claude_agent_backend`` 唯一标记）。"""
+    from .claude_agent_backend import ANTHROPIC_MODEL_MARKER
+
+    return ANTHROPIC_MODEL_MARKER in (model or "").lower()
+
+
+def _protocol_for_model(model: str) -> str:
+    return "anthropic" if is_anthropic_model(model) else "openai"
 
 
 def thinking_extra(settings: Any, model: str) -> tuple[dict[str, Any], bool, bool]:
@@ -123,11 +136,17 @@ def non_thinking_candidate(candidate: ModelCandidate) -> ModelCandidate:
         thinking_wire=wire_fields(directives),
         thinking_enabled=False,
         supports_thinking=directives.supported,
+        protocol=candidate.protocol,
     )
 
 
 def build_gateway_plan(settings: GatewaySettings, *, model_hint: str | None, api_key: str | None) -> GatewayPlan | None:
-    """纯函数：根据 ``GatewaySettings`` 构建「主候选 + 备用 Key + ``fallback_models``」计划。"""
+    """纯函数：根据 ``GatewaySettings`` 构建「主候选 + 备用 Key + ``fallback_models``」计划。
+
+    当经由中央 Key Broker 代理（``resolved.via_broker=True``）时，不把上游明文
+    ``settings.api_keys`` 塞进打向 Broker 的备选链（由 Broker 的 Redis 租约池负责换 Key），
+    仅保留 ``fallback_models`` 降级链（沿用 Broker 地址与令牌）。
+    """
     resolved = resolve_gateway_target(settings, model_hint, api_key=api_key)
     if resolved is None:
         return None
@@ -141,28 +160,32 @@ def build_gateway_plan(settings: GatewaySettings, *, model_hint: str | None, api
         thinking_wire=wire,
         thinking_enabled=enabled,
         supports_thinking=supported,
+        protocol=_protocol_for_model(resolved.model),
     )
 
-    cooling = _cooling_keys(settings.name, settings.api_keys)
-    healthy_alts = [k for k in settings.api_keys if k != resolved.api_key and k not in cooling]
-
     fallbacks: list[ModelCandidate] = []
-    # 1) 同模型换健康 Key（应对单 Key 429 / 瞬时限流）
-    for alt_key in healthy_alts[:MAX_ALTERNATE_KEYS]:
-        fallbacks.append(
-            ModelCandidate(
-                provider_name=settings.name,
-                base_url=resolved.base_url,
-                api_key=alt_key,
-                model=resolved.model,
-                thinking_wire=wire,
-                thinking_enabled=enabled,
-                supports_thinking=supported,
+    if resolved.via_broker:
+        healthy_alts: list[str] = []
+    else:
+        cooling = _cooling_keys(settings.name, settings.api_keys)
+        healthy_alts = [k for k in settings.api_keys if k != resolved.api_key and k not in cooling]
+        # 1) 同模型换健康 Key（应对单 Key 429 / 瞬时限流）
+        for alt_key in healthy_alts[:MAX_ALTERNATE_KEYS]:
+            fallbacks.append(
+                ModelCandidate(
+                    provider_name=settings.name,
+                    base_url=resolved.base_url,
+                    api_key=alt_key,
+                    model=resolved.model,
+                    thinking_wire=wire,
+                    thinking_enabled=enabled,
+                    supports_thinking=supported,
+                    protocol=primary.protocol,
+                )
             )
-        )
 
     # 2) Admin 配置的降级模型链（``LLMProvider.fallback_models``）
-    fb_key = healthy_alts[0] if healthy_alts else resolved.api_key
+    fb_key = resolved.api_key if resolved.via_broker else (healthy_alts[0] if healthy_alts else resolved.api_key)
     for fb_model in settings.fallback_models[:MAX_FALLBACK_MODELS]:
         if fb_model == resolved.model:
             continue
@@ -176,6 +199,7 @@ def build_gateway_plan(settings: GatewaySettings, *, model_hint: str | None, api
                 thinking_wire=fb_wire,
                 thinking_enabled=fb_enabled,
                 supports_thinking=fb_supported,
+                protocol=_protocol_for_model(fb_model),
             )
         )
 
@@ -183,13 +207,14 @@ def build_gateway_plan(settings: GatewaySettings, *, model_hint: str | None, api
         primary=primary,
         fallbacks=tuple(fallbacks),
         provider_name=settings.name,
+        via_broker=resolved.via_broker,
     )
 
 
-async def resolve_gateway_plan(ctx: RunContext) -> GatewayPlan:
-    """异步解析本轮完整网关计划（读缓存/ORM 经 ``sync_to_async``）。"""
+async def resolve_gateway_plan_for_model(model_hint: str | None, *, api_key: str | None = None) -> GatewayPlan:
+    """按 ``(model_hint, api_key)`` 异步解析完整网关计划（供对话与手动压缩共用）。"""
     try:
-        settings = await sync_to_async(get_gateway_settings, thread_sensitive=True)(ctx.model)
+        settings = await sync_to_async(get_gateway_settings, thread_sensitive=True)(model_hint)
     except (DatabaseError, ImproperlyConfigured, RuntimeError) as exc:
         raise BackendError.wrap(exc, BackendErrorKind.UNAVAILABLE) from exc
     if settings is None:
@@ -197,13 +222,18 @@ async def resolve_gateway_plan(ctx: RunContext) -> GatewayPlan:
             BackendErrorKind.UNAVAILABLE,
             "未配置可用的 AI 平台（base_url / api_key / 模型），pydantic-ai 无法启动；请联系管理员",
         )
-    plan = build_gateway_plan(settings, model_hint=ctx.model, api_key=ctx.api_key)
+    plan = build_gateway_plan(settings, model_hint=model_hint, api_key=api_key)
     if plan is None:
         raise BackendError(
             BackendErrorKind.UNAVAILABLE,
             "未配置可用的 AI 平台（base_url / api_key / 模型），pydantic-ai 无法启动；请联系管理员",
         )
     return plan
+
+
+async def resolve_gateway_plan(ctx: RunContext) -> GatewayPlan:
+    """异步解析本轮完整网关计划（读缓存/ORM 经 ``sync_to_async``）。"""
+    return await resolve_gateway_plan_for_model(ctx.model, api_key=ctx.api_key)
 
 
 def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: str = "") -> bool:
@@ -221,7 +251,14 @@ def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: s
         return False
 
     cls_name = type(exc).__name__
-    if cls_name in ("APIConnectionError", "APITimeoutError", "ConnectError", "ConnectTimeout", "ReadTimeout"):
+    if cls_name in (
+        "APIConnectionError",
+        "APITimeoutError",
+        "ConnectError",
+        "ConnectTimeout",
+        "ReadTimeout",
+        "InternalServerError",
+    ):
         return True
     if cls_name == "RateLimitError":
         _record_failure(provider_name, api_key, 429)
@@ -232,7 +269,7 @@ def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: s
 
 
 def build_openai_model(candidate: ModelCandidate, *, http_client: Any) -> tuple[Any, Any]:
-    """为单个候选构造 ``(OpenAIChatModel, AsyncOpenAI)``，带思考多轮回传配置与 ``extra_body``。"""
+    """为单个 OpenAI 兼容候选构造 ``(OpenAIChatModel, AsyncOpenAI)``，带思考多轮回传配置与 ``extra_body``。"""
     from openai import AsyncOpenAI
     from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
     from pydantic_ai.profiles.openai import OpenAIModelProfile
@@ -264,12 +301,57 @@ def build_openai_model(candidate: ModelCandidate, *, http_client: Any) -> tuple[
     return model, openai_client
 
 
+def build_anthropic_model(candidate: ModelCandidate, *, http_client: Any) -> tuple[Any, Any]:
+    """为单个 Anthropic Messages 候选构造原生 ``(AnthropicModel, AsyncAnthropic)``。
+
+    复用 ``claude_agent_backend.anthropic_base_url`` 去掉尾部 ``/v1``（SDK 自己拼
+    ``/v1/messages``），并开启原生 Prompt Caching（指令 + 工具定义 + 对话消息）。
+    """
+    from anthropic import AsyncAnthropic
+    from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    from .claude_agent_backend import anthropic_base_url
+
+    anthropic_client = AsyncAnthropic(
+        base_url=anthropic_base_url(candidate.base_url),
+        api_key=candidate.api_key,
+        max_retries=0,
+        http_client=http_client,
+    )
+    settings = AnthropicModelSettings(
+        max_retries=0,
+        anthropic_cache_instructions=True,
+        anthropic_cache_tool_definitions=True,
+        anthropic_cache_messages=True,
+    )
+    if candidate.supports_thinking:
+        if candidate.thinking_enabled:
+            settings["anthropic_thinking"] = {"type": "enabled", "budget_tokens": 8192}
+        else:
+            settings["anthropic_thinking"] = {"type": "disabled"}
+
+    model = AnthropicModel(
+        candidate.model,
+        provider=AnthropicProvider(anthropic_client=anthropic_client),
+        settings=settings,
+    )
+    return model, anthropic_client
+
+
+def build_model(candidate: ModelCandidate, *, http_client: Any) -> tuple[Any, Any]:
+    """按候选协议分发至原生 ``AnthropicModel`` 或 ``OpenAIChatModel``。"""
+    if candidate.protocol == "anthropic":
+        return build_anthropic_model(candidate, http_client=http_client)
+    return build_openai_model(candidate, http_client=http_client)
+
+
 def build_model_and_fallback(plan: GatewayPlan, *, http_client: Any) -> tuple[Any, Any | None, list[Any]]:
     """按 ``GatewayPlan`` 构造 ``(primary_model, ModelFallback | None, clients_to_close)``。"""
     from pydantic_ai.capabilities import ModelFallback
 
     clients: list[Any] = []
-    primary_model, primary_client = build_openai_model(plan.primary, http_client=http_client)
+    primary_model, primary_client = build_model(plan.primary, http_client=http_client)
     clients.append(primary_client)
 
     if not plan.fallbacks:
@@ -277,16 +359,18 @@ def build_model_and_fallback(plan: GatewayPlan, *, http_client: Any) -> tuple[An
 
     fallback_models: list[Any] = []
     for candidate in plan.fallbacks:
-        fb_model, fb_client = build_openai_model(candidate, http_client=http_client)
+        fb_model, fb_client = build_model(candidate, http_client=http_client)
         fallback_models.append(fb_model)
         clients.append(fb_client)
 
+    # Broker 模式下不向 key_health 记账 broker token（Broker 内部已独立维护上游 Key 冷却）
+    key_for_health = "" if plan.via_broker else plan.primary.api_key
     fallback_cap = ModelFallback(
         *fallback_models,
         fallback_on=lambda exc: should_fallback_error(
             exc,
             provider_name=plan.provider_name,
-            api_key=plan.primary.api_key,
+            api_key=key_for_health,
         ),
         sticky=True,
     )

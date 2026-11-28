@@ -44,6 +44,7 @@ const GRID_BY_COLUMNS: Record<number, string> = {
   2: 'sm:grid-cols-2',
   3: 'sm:grid-cols-3',
   4: 'sm:grid-cols-4',
+  5: 'sm:grid-cols-5',
 }
 
 /** 一栏的外层：主栏无装饰；**子 agent** 的栏缩进一级 + 左侧竖线，一眼看出层级 */
@@ -122,7 +123,7 @@ export const MultiAnswers = memo(function MultiAnswers({
   // 评审/合成接口的 `agents` 参数（请求顺序）：按 **kind** 去重，不带父运行——
   // 后端的 agent 清单里没有 `pi|r-1` 这种东西（栏的切分是前端的事）。
   const reviewAgents = useMemo(() => distinctAgentKinds(answers), [answers])
-  const grid = GRID_BY_COLUMNS[answers.length] ?? GRID_BY_COLUMNS[4]
+  const grid = GRID_BY_COLUMNS[answers.length] ?? GRID_BY_COLUMNS[5]
   return (
     <div className="min-w-0">
       <div className={`grid gap-2 ${grid}`} data-testid="multi-answers" data-columns={answers.length}>

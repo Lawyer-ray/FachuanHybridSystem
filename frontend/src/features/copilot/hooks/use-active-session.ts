@@ -19,6 +19,7 @@ import { SESSIONS_QUERY_PREFIX, sessionsQueryOptions } from '../session-queries'
 import { useCopilot } from '../store'
 import type { BackendCapabilities } from '../backend-types'
 import { resolveCapabilities } from '../store/backends'
+import { resolveAnswerAgents } from '../store/turn'
 
 /**
  * 待审列表的补拉间隔（毫秒）。
@@ -56,6 +57,7 @@ export function useActiveSession(): ActiveSessionInfo {
   const refreshHistory = useCopilot((s) => s.refreshHistory)
   const loadBackends = useCopilot((s) => s.loadBackends)
   const backends = useCopilot((s) => s.backends)
+  const answerAgents = useCopilot((s) => s.answerAgents)
   const selectedAgentKind = useCopilot((s) => s.selectedAgentKind)
   const hydrateAnswerSelection = useCopilot((s) => s.hydrateAnswerSelection)
   const seedAnswerModel = useCopilot((s) => s.seedAnswerModel)
@@ -186,13 +188,16 @@ export function useActiveSession(): ActiveSessionInfo {
     if (!isFirst && !streaming) void refreshHistory()
   }, [currentSession, streaming, refreshHistory])
 
+  const pendingAgentKind = resolveAnswerAgents({ backends, answerAgents })[0] ?? selectedAgentKind
+
   return {
     currentTitle: currentSession?.title ?? '',
     currentModel: currentSession?.llm_model ?? '',
     currentAgentKind,
-    // 当前会话所用后端的能力声明：输入区据此隐藏插话入口（`steer=false` 的后端
-    // 会把用户敲进去的话丢掉而不报错，比直接禁用糟糕得多）。新对话时按「将要
-    // 新建的会话」算，避免建会话前的界面上已经少了一块。
-    currentCapabilities: resolveCapabilities(backends, currentAgentKind ?? selectedAgentKind),
+    // 当前会话所用后端的能力声明：输入区据此隐藏插话/压缩入口（`steer=false` 的后端
+    // 会把用户敲进去的话丢掉而不报错，比直接禁用糟糕得多）。新对话 / 首轮列表尚未
+    // 刷新时按本轮勾选的第一个可用后端推导（与 store/turn.ts 建会话口径一致），
+    // 未勾时回落 selectedAgentKind。
+    currentCapabilities: resolveCapabilities(backends, currentAgentKind ?? pendingAgentKind),
   }
 }

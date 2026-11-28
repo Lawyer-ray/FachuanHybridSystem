@@ -55,13 +55,20 @@ from .pydantic_ai_control import (
 from .pydantic_ai_gateway import (
     DEFAULT_LLM_TIMEOUT_SECONDS,
     GatewayPlan,
+    build_model,
     build_model_and_fallback,
-    build_openai_model,
     non_thinking_candidate,
     resolve_gateway_plan,
+    resolve_gateway_plan_for_model,
     thinking_extra,
 )
-from .pydantic_ai_history import ContextGauge, build_compaction_capability, load_session_history, save_session_history
+from .pydantic_ai_history import (
+    ContextGauge,
+    build_compaction_capability,
+    compact_session_now,
+    load_session_history,
+    save_session_history,
+)
 from .pydantic_ai_mcp import (
     BLOCKED_TOOL_NAMES,
     MAX_TOOL_RESULT_CHARS_ENV,
@@ -81,6 +88,7 @@ from .pydantic_ai_mcp import (
     tool_search_enabled,
     tool_tier,
 )
+from .pydantic_ai_multimodal import build_user_prompt
 from .result_store import BoundedResultStore
 
 logger = logging.getLogger(__name__)
@@ -398,6 +406,7 @@ class PydanticAiBackend:
     async def _stream(self, ctx: RunContext) -> AsyncGenerator[StreamFrame, None]:
         import httpx
         import httpx2
+        from anthropic import APIError as AnthropicAPIError
         from openai import OpenAIError
         from pydantic_ai.exceptions import AgentRunError, UserError
 
@@ -405,6 +414,7 @@ class PydanticAiBackend:
             AgentRunError,
             UserError,
             OpenAIError,
+            AnthropicAPIError,
             httpx.HTTPError,
             httpx2.HTTPError,
             OSError,
@@ -469,8 +479,32 @@ class PydanticAiBackend:
         return HandleDeferredToolCalls(_handle_deferred)
 
     def _build_summary_model(self, plan: GatewayPlan, *, http_client: Any) -> tuple[Any, Any]:
-        """构造用于上下文压缩的摘要模型（经 ``gateway_profile`` 显式关闭思考，避免只出 reasoning 空正文）。"""
-        return build_openai_model(non_thinking_candidate(plan.primary), http_client=http_client)
+        """构造用于上下文压缩的摘要模型（经 ``gateway_profile`` 显式关闭思考，兼容 OpenAI / Anthropic 协议）。"""
+        return build_model(non_thinking_candidate(plan.primary), http_client=http_client)
+
+    async def compact(
+        self,
+        session: Any,
+        *,
+        user_id: int | None = None,
+        api_key: str | None = None,
+    ) -> tuple[bool, int | None, int | None]:
+        """手动压缩会话上下文（供 ``compact_service.compact_session`` 调用）。"""
+        import httpx2
+
+        del user_id
+        model_hint = str(getattr(session, "llm_model", "") or "").strip() or None
+        plan = await resolve_gateway_plan_for_model(model_hint, api_key=api_key)
+        llm_http = httpx2.AsyncClient(trust_env=False, timeout=httpx2.Timeout(plan.timeout_seconds))
+        summary_client: Any = None
+        try:
+            summary_model, summary_client = self._build_summary_model(plan, http_client=llm_http)
+            return await compact_session_now(session=session, summary_model=summary_model)
+        finally:
+            if summary_client is not None:
+                with contextlib.suppress(OSError, RuntimeError):
+                    await summary_client.close()
+            await llm_http.aclose()
 
     async def _drive(self, ctx: RunContext, plan: GatewayPlan) -> AsyncGenerator[StreamFrame, None]:
         os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
@@ -507,7 +541,13 @@ class PydanticAiBackend:
 
             capabilities: list[Any] = [
                 build_steer_capability(live_state),
-                build_compaction_capability(summary_model=summary_model, sink=sink, gauge=gauge),
+                build_compaction_capability(
+                    summary_model=summary_model,
+                    sink=sink,
+                    gauge=gauge,
+                    session=ctx.session,
+                    isolated=ctx.isolated,
+                ),
             ]
             if fallback_cap is not None:
                 capabilities.append(fallback_cap)
@@ -551,7 +591,13 @@ class PydanticAiBackend:
                 "cache_read_tokens": 0,
                 "cache_write_tokens": 0,
             }
-            next_prompt: str | None = clean_prompt
+            first_prompt: str | list[Any] = await build_user_prompt(
+                clean_prompt,
+                session=ctx.session,
+                user_id=ctx.user_id,
+                isolated=ctx.isolated,
+            )
+            next_prompt: str | list[Any] | None = first_prompt
             current_history = list(message_history)
             while next_prompt is not None:
                 live_state.run_task = asyncio.create_task(
@@ -611,7 +657,7 @@ class PydanticAiBackend:
     @staticmethod
     async def _consume_stream(
         agent: Any,
-        prompt: str,
+        prompt: str | list[Any],
         message_history: list[Any],
         sink: _EventSink,
         usage_limits: Any,
