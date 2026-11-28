@@ -3,8 +3,8 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
-import { hasToken } from '@/lib/token'
-import { LoginPage, SocialCallbackPage } from '@/features/auth'
+import { hasUsableSession } from '@/lib/token'
+import { LoginRoute, SocialCallbackPage } from '@/features/auth'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
@@ -27,8 +27,23 @@ import { ROUTES, settings } from './paths'
  * 想漏改一处都难。
  */
 
+/**
+ * 登录守卫。
+ *
+ * 判据是 `hasUsableSession()` 而不是「localStorage 里有没有 token 字符串」：
+ * - access 过期、refresh 还活着（30 天）是**正常态**，api 层首个 401 会静默续期，
+ *   此时把人甩回 /login 等于无故要求重新登录；
+ * - 两份都过期时直接回登录页，省掉「先进壳层、再被 401 踢出来」的那次闪屏。
+ *
+ * 同时把原地址放进 `state.from`：登录（手输/通行密钥/静默恢复）成功后回到这一页，
+ * 而不是一律回首页。
+ */
 function RequireAuth({ children }: { children: ReactNode }) {
-  if (!hasToken()) return <Navigate to={ROUTES.login} replace />
+  const location = useLocation()
+  if (!hasUsableSession()) {
+    const from = `${location.pathname}${location.search}${location.hash}`
+    return <Navigate to={ROUTES.login} replace state={{ from }} />
+  }
   return <>{children}</>
 }
 
@@ -94,7 +109,8 @@ export function AppRouter() {
   return (
     <ErrorBoundary>
       <Routes>
-        <Route path={ROUTES.login} element={<LoginPage />} />
+        {/* 登录页：带可用凭证时由 LoginRoute 直接放行（不重复登录），否则渲染表单 */}
+        <Route path={ROUTES.login} element={<LoginRoute />} />
         {/* 社交登录回调：飞书/微信授权后由后端 302 到此，用一次性码换 JWT */}
         <Route path={ROUTES.socialCallback} element={<SocialCallbackPage />} />
         {/* 客户材料上传（公开）：链接即凭证，不进 RequireAuth */}

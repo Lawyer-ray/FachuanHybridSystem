@@ -15,6 +15,13 @@
  * 跳过；清除浏览器缓存后标记消失、恢复播放。系统「减少动态效果」偏好
  * 仍然无条件跳过（无障碍硬要求，与记忆标记相互独立）。
  *
+ * **本页只在真的需要输密码时渲染**：手里还有有效凭证的人由 `/login` 的闸门
+ * （LoginRoute → session-restore）直接放进系统，连开场动画都不播。因此这里
+ * 不需要、也不应该自己做任何会话判定。
+ *
+ * 登录成功后的落点是 `usePostLoginPath()`：被 `RequireAuth` 拦下的原地址优先
+ * （`/projects/42` 登完回 42，而不是一律回首页）。
+ *
  * 结构：品牌字标（仅大屏视口左上铭牌；手机隐藏——浏览器标题栏已有）→
  * 眉标/标题 → 方式标签（仅桌面，手机没有「扫自己屏幕」的物理条件）→
  * 表单面板。登录方式由 login-methods 分组派发，新增方式无需改这里。
@@ -33,6 +40,7 @@ import { PasskeyLoginButton } from './components/PasskeyLoginButton'
 import { SocialQrPanel } from './components/SocialQrPanel'
 import { SocialRedirectGroup } from './components/SocialRedirectGroup'
 import { hasPlayedIntro, markIntroPlayed } from './intro-cache'
+import { usePostLoginPath } from './post-login-path'
 
 /** 「扫码登录」标签页：面板内再按 Provider 次级切换（当前只有飞书） */
 const QR_TAB: LoginMethod = { id: QR_METHOD_ID, kind: 'embedded_qr', label: '扫码登录', provider: null }
@@ -83,6 +91,8 @@ type IntroPhase = 'intro' | 'settling' | 'done'
 
 export function LoginPage() {
   const navigate = useNavigate()
+  /** 登录成功后的落点：被守卫拦下的原地址优先，否则首页 */
+  const postLoginPath = usePostLoginPath()
   const [activeId, setActiveId] = useState(PASSWORD_METHOD_ID)
   const [activeQrId, setActiveQrId] = useState('')
   const [phase, setPhase] = useState<IntroPhase>(() => (introSkipped() ? 'done' : 'intro'))
@@ -213,7 +223,7 @@ export function LoginPage() {
 
         {active.kind === 'password' && (
           <>
-            <PasswordLoginForm onLoggedIn={() => { void navigate('/', { replace: true }) }} />
+            <PasswordLoginForm onLoggedIn={() => { void navigate(postLoginPath, { replace: true }) }} />
             {/* 通行密钥：本系统最顺手的登录方式，浏览器/设备不支持时整块不渲染 */}
             <PasskeyLoginButton />
             {groups.redirectProviders.length > 0 && (

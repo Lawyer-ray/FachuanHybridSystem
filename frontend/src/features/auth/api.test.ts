@@ -22,6 +22,8 @@ const { FakeHTTPError } = vi.hoisted(() => {
 
 const kyPost = vi.fn()
 const meGet = vi.fn()
+/** 匿名客户端的 get：`fetchMe` 用它（显式带 Authorization，不触发全局 401 跳转） */
+const anonymousGet = vi.fn()
 
 vi.mock('ky', () => ({
   HTTPError: FakeHTTPError,
@@ -32,7 +34,10 @@ vi.mock('@/lib/api', () => ({
   api: { get: (...args: unknown[]) => meGet(...(args as [])) },
   API_BASE_URL: '/api/v1',
   // 登录端点走 lib/api 的匿名客户端口径（无 JWT / retry: 0）
-  createAnonymousClient: () => ({ post: (...args: unknown[]) => kyPost(...(args as [])) }),
+  createAnonymousClient: () => ({
+    post: (...args: unknown[]) => kyPost(...(args as [])),
+    get: (...args: unknown[]) => anonymousGet(...(args as [])),
+  }),
 }))
 
 vi.mock('@/lib/token', () => ({
@@ -41,6 +46,18 @@ vi.mock('@/lib/token', () => ({
 
 import { setTokens } from '@/lib/token'
 import { authApi } from './api'
+
+describe('authApi.fetchMe（登录页恢复登录态的探活）', () => {
+  it('走匿名客户端 + 显式 Bearer：路径与头都对（不靠 api 的全局 401 处理）', async () => {
+    anonymousGet.mockReturnValueOnce({ json: () => Promise.resolve({ id: 3, username: 'li' }) })
+    await expect(authApi.fetchMe('tok-1')).resolves.toEqual({ id: 3, username: 'li' })
+    expect(anonymousGet).toHaveBeenCalledWith('/api/v1/organization/me', {
+      headers: { Authorization: 'Bearer tok-1' },
+    })
+    // 不能走带鉴权的默认客户端：那边 401 会清状态并 kickToLogin（在 /login 上就是整页 reload）
+    expect(meGet).not.toHaveBeenCalled()
+  })
+})
 
 function tokenResponse() {
   const p = Promise.resolve({ access: 'acc-1', refresh: 'ref-1', username: 'lawyer' })

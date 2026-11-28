@@ -11,7 +11,10 @@ import {
   clearTokens,
   getAccessToken,
   getRefreshToken,
+  getTokenIssuedAt,
   hasToken,
+  hasUsableRefreshToken,
+  hasUsableSession,
   isTokenExpired,
   setTokens,
   shouldRefreshToken,
@@ -127,6 +130,62 @@ describe('token 存取链路（stub localStorage）', () => {
     const exp = Math.floor(Date.now() / 1000) - 3600
     setTokens({ access: makeJwt({ exp }), refresh: 'r' })
     expect(shouldRefreshToken()).toBe(true)
+  })
+})
+
+describe('getTokenIssuedAt（「用最新的 token」的判据）', () => {
+  it('iat 换算成毫秒', () => {
+    const iat = 1_800_000_000
+    expect(getTokenIssuedAt(makeJwt({ iat }))).toBe(iat * 1000)
+  })
+
+  it('无 iat / iat 非数字 / 坏 token → null', () => {
+    expect(getTokenIssuedAt(makeJwt({ sub: 'x' }))).toBeNull()
+    expect(getTokenIssuedAt(makeJwt({ iat: '1800000000' }))).toBeNull()
+    expect(getTokenIssuedAt('not-a-jwt')).toBeNull()
+  })
+
+  it('后登录的人 iat 更大（两人各有一份有效 token 时取大的那份）', () => {
+    const earlier = getTokenIssuedAt(makeJwt({ iat: 1_800_000_000 }))
+    const later = getTokenIssuedAt(makeJwt({ iat: 1_800_000_300 }))
+    expect(later).toBeGreaterThan(earlier as number)
+  })
+})
+
+describe('hasUsableSession：进 /login 时到底算不算「已登录」', () => {
+  const future = () => Math.floor(Date.now() / 1000) + 3600
+  const past = () => Math.floor(Date.now() / 1000) - 3600
+
+  it('什么都没有 → false', () => {
+    expect(hasUsableSession()).toBe(false)
+    expect(hasUsableRefreshToken()).toBe(false)
+  })
+
+  it('access 未过期 → true', () => {
+    setTokens({ access: makeJwt({ exp: future() }), refresh: makeJwt({ exp: future() }) })
+    expect(hasUsableSession()).toBe(true)
+  })
+
+  it('access 已过期但 refresh 未过期 → true（可静默续期，不该要求重登）', () => {
+    setTokens({ access: makeJwt({ exp: past() }), refresh: makeJwt({ exp: future() }) })
+    expect(hasUsableSession()).toBe(true)
+    expect(hasUsableRefreshToken()).toBe(true)
+  })
+
+  it('两份都过期 → false（此时才该回登录表单）', () => {
+    setTokens({ access: makeJwt({ exp: past() }), refresh: makeJwt({ exp: past() }) })
+    expect(hasUsableSession()).toBe(false)
+    expect(hasUsableRefreshToken()).toBe(false)
+  })
+
+  it('只有 access（无 refresh）且已过期 → false', () => {
+    setTokens({ access: makeJwt({ exp: past() }), refresh: '' })
+    expect(hasUsableSession()).toBe(false)
+  })
+
+  it('只有 refresh 且未过期 → true（access 被清掉的页面也能靠它回来）', () => {
+    setTokens({ access: '', refresh: makeJwt({ exp: future() }) })
+    expect(hasUsableSession()).toBe(true)
   })
 })
 

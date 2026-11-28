@@ -25,9 +25,11 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Outlet, useLocation, useParams } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/lib/token', () => ({ hasToken: () => true }))
+// 守卫判据是 hasUsableSession（而不是「有没有 token 字符串」）：这里固定为「已登录」
+vi.mock('@/lib/token', () => ({ hasUsableSession: () => true }))
 vi.mock('@/features/auth', () => ({
   LoginPage: () => <div data-testid="login">登录页</div>,
+  LoginRoute: () => <div data-testid="login">登录页</div>,
   SocialCallbackPage: () => <div data-testid="social">回调页</div>,
 }))
 

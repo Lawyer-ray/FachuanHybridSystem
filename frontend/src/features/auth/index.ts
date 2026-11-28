@@ -14,6 +14,8 @@
 import { lazy } from 'react'
 
 export { LoginPage } from './LoginPage'
+/** `/login` 路由入口：有可用凭证直接进系统，否则渲染登录页（见 LoginRoute.tsx） */
+export { LoginRoute } from './LoginRoute'
 export { SocialCallbackPage } from './SocialCallbackPage'
 export { useAuth } from './store'
 

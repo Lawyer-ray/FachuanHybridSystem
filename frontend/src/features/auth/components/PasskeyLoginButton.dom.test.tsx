@@ -7,6 +7,7 @@
  * 导航首页）、NotAllowedError 指引文案、其他错误透传。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockNavigate = vi.fn()
@@ -62,6 +63,18 @@ function stubWebauthn(available: boolean) {
   })
 }
 
+/**
+ * 必须在 Router 里渲染：按钮的落点由 `usePostLoginPath()`（useLocation）决定。
+ * 无 state 时它就是首页 `/`——下面的导航断言锁的正是这条默认路径。
+ */
+function renderButton() {
+  return render(
+    <MemoryRouter>
+      <PasskeyLoginButton />
+    </MemoryRouter>,
+  )
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
 })
@@ -69,13 +82,13 @@ beforeEach(() => {
 describe('PasskeyLoginButton', () => {
   it('平台认证器可用时渲染按钮', async () => {
     stubWebauthn(true)
-    render(<PasskeyLoginButton />)
+    renderButton()
     expect(await screen.findByRole('button', { name: '使用通行密钥登录' })).toBeTruthy()
   })
 
   it('不支持 WebAuthn 时不渲染', async () => {
     stubWebauthn(false)
-    render(<PasskeyLoginButton />)
+    renderButton()
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: '使用通行密钥登录' })).not.toBeTruthy()
     })
@@ -94,7 +107,7 @@ describe('PasskeyLoginButton', () => {
       message: '',
     })
 
-    render(<PasskeyLoginButton />)
+    renderButton()
     fireEvent.click(await screen.findByRole('button', { name: '使用通行密钥登录' }))
 
     await waitFor(() => {
@@ -113,7 +126,7 @@ describe('PasskeyLoginButton', () => {
       new DOMException('user cancelled', 'NotAllowedError'),
     )
 
-    render(<PasskeyLoginButton />)
+    renderButton()
     fireEvent.click(await screen.findByRole('button', { name: '使用通行密钥登录' }))
 
     expect(await screen.findByText(/「账号绑定」中添加/)).toBeTruthy()
@@ -123,7 +136,7 @@ describe('PasskeyLoginButton', () => {
     stubWebauthn(true)
     vi.mocked(passkeyApi.loginOptions).mockRejectedValue(new Error('通行密钥会话已过期，请重新操作'))
 
-    render(<PasskeyLoginButton />)
+    renderButton()
     fireEvent.click(await screen.findByRole('button', { name: '使用通行密钥登录' }))
 
     expect(await screen.findByText('通行密钥会话已过期，请重新操作')).toBeTruthy()
