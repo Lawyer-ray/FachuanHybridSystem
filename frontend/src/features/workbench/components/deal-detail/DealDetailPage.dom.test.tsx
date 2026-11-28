@@ -397,6 +397,21 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(screen.getByText('＋ 新建执行案件')).toBeTruthy()
   })
 
+  it('上一阶段有多个案件时，建案弹窗不猜血缘：明说「先不写前序」（261 型）', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
+      makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09' }),
+    ])
+    setupUi()
+    await screen.findByText('2 个案件')
+    fireEvent.click(screen.getByText('＋ 新建二审案件'))
+
+    await screen.findByRole('dialog')
+    // 两个一审各是一条线，这条新二审接谁都得猜 —— 弹窗里必须把这事说明白
+    expect(screen.getByText(/有 2\s*个案件/)).toBeTruthy()
+    expect(screen.getByText(/先不写前序/)).toBeTruthy()
+  })
+
   it('「＋ 新建执行案件」打开建案弹窗，阶段固定为「执行」、默认名带上一程的案由', async () => {
     setupUi()
     fireEvent.click(await screen.findByText('＋ 新建执行案件'))

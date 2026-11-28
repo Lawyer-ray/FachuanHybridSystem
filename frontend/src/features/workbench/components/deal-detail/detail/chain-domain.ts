@@ -209,3 +209,35 @@ export function trimPlan(plan: StagePlan[]): StagePlan[] {
   const nextTodo = plan.slice(lastStarted + 1).find((p) => p.state === 'todo')
   return nextTodo ? [...shown, nextTodo] : shown
 }
+
+/**
+ * 新建下一程序案件时，这条新案件**接在谁后面**。
+ *
+ * 口径（用户定）：**只在来源唯一时接**。
+ * - 最后一个已启动阶段正好一个案件 → 就是它（一审 → 二审、二审 → 执行 的主路径）；
+ * - 那个阶段有多个案件（两个被告各走一审+执行）→ 推到哪一个都得猜，**留空**，
+ *   建好后用案件卡上的「关联前序案件」补；
+ * - 一个案件都还没立 → 无前序，null。
+ *
+ * `count` 交给界面解释「为什么不自动接」：0（还没立过案）/ 1 / >1（分叉）。
+ */
+export interface NextCaseSource {
+  /** 前序案件 id；null = 推不出唯一来源 */
+  caseId: number | null
+  /** 最后一个已启动阶段的案件数 */
+  count: number
+  /** 最后一个已启动的阶段名（无则 null） */
+  stage: string | null
+}
+
+export function nextCaseSource(plan: StagePlan[]): NextCaseSource {
+  let lastStarted = -1
+  plan.forEach((p, i) => {
+    if (p.state !== 'todo') lastStarted = i
+  })
+  if (lastStarted === -1) return { caseId: null, count: 0, stage: null }
+  const prev = plan[lastStarted]
+  if (!prev) return { caseId: null, count: 0, stage: null }
+  const only = prev.cases.length === 1 ? prev.cases[0] : undefined
+  return { caseId: only?.id ?? null, count: prev.cases.length, stage: prev.stage }
+}

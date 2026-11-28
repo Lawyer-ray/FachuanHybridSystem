@@ -5,7 +5,15 @@ import { Navigate, useParams } from 'react-router'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { CaseVerifyCard } from '@/features/material-prep'
 
-import { ambiguousStages, caseBranches, chainShape, chainSteps, chainSummary, trimPlan } from './detail-domain'
+import {
+  ambiguousStages,
+  caseBranches,
+  chainShape,
+  chainSteps,
+  chainSummary,
+  nextCaseSource,
+  trimPlan,
+} from './detail-domain'
 import { CaseSection, NextStageRow } from './CaseSection'
 import { CaseOverview } from './CaseOverview'
 import { ChainStepper } from './ChainStepper'
@@ -121,6 +129,8 @@ export function DealDetailPage() {
   const branches = useMemo(() => caseBranches(ordered), [ordered])
   const shape = chainShape(branches)
   const showStepper = shape === 'chain' || (shape === 'none' && plan.length > 0)
+  /** 新建下一程序案件时接在谁后面：最后一个已启动阶段恰好一个案件才接（否则留空） */
+  const nextSource = useMemo(() => nextCaseSource(plan), [plan])
   const steps = useMemo(() => chainSteps(trimPlan(plan)), [plan])
   const ambiguous = useMemo(() => ambiguousStages(plan), [plan])
 
@@ -313,6 +323,7 @@ export function DealDetailPage() {
         deal={deal}
         ordered={ordered}
         next={next}
+        nextCaseSource={nextSource}
         defaultCaseName={defaultCaseName}
         payOpen={payOpen}
         onPayClose={() => setPayOpen(false)}

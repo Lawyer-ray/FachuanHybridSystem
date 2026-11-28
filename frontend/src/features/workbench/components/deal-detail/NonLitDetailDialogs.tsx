@@ -65,6 +65,7 @@ export function NonLitDetailDialogs({
 
       <InvoicePoolDialog open={invoiceOpen} contractId={deal.id} onClose={onInvoiceClose} />
 
+      {/* 非诉没有程序链（一审/二审/执行 那套只管诉讼），所以新建案件永远不带血缘 */}
       <AddCaseDialog
         open={caseOpen}
         contractId={deal.id}
@@ -72,6 +73,7 @@ export function NonLitDetailDialogs({
         stageCode={stageLabelsToCodes([next ?? ''])[0] ?? ''}
         caseType={deal.caseType}
         defaults={{ name: `${deal.client}·${next ?? ''}`, cause: '', amount: '', court: '' }}
+        source={{ caseId: null, count: 0, stage: null }}
         onClose={onCaseClose}
         onSaved={onCaseSaved}
       />

@@ -8,6 +8,7 @@ import { AddLogDialog } from './AddLogDialog'
 import { InvoicePoolDialog } from './InvoicePoolDialog'
 import { PaymentDialog } from './PaymentDialog'
 import { UnsavedChangesDialog } from './UnsavedChangesDialog'
+import type { NextCaseSource } from './detail-domain'
 import type { useDocDirtyGuard } from './use-doc-dirty-guard'
 import type { useDraftDialog } from './use-draft-dialog'
 
@@ -25,6 +26,7 @@ export function DealDetailDialogs({
   deal,
   ordered,
   next,
+  nextCaseSource,
   defaultCaseName,
   payOpen,
   onPayClose,
@@ -48,6 +50,8 @@ export function DealDetailDialogs({
   ordered: DealCase[]
   /** 合同勾选的下一程序（建案弹窗的阶段固定为它） */
   next: string | null
+  /** 新案件接在谁后面（唯一来源才接，见 chain-domain 的 nextCaseSource） */
+  nextCaseSource: NextCaseSource
   /** 新案件默认名（页面的「甲诉乙+案由」口径，见 DealDetailPage） */
   defaultCaseName: string
   payOpen: boolean
@@ -97,6 +101,7 @@ export function DealDetailDialogs({
         stage={next ?? ''}
         stageCode={stageLabelsToCodes([next ?? ''])[0] ?? ''}
         caseType={deal.caseType}
+        source={nextCaseSource}
         defaults={{
           name: defaultCaseName,
           cause: ordered.at(-1)?.cause ?? '',

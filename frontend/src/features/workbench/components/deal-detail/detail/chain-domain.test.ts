@@ -8,6 +8,7 @@ import {
   chainShape,
   chainSteps,
   chainSummary,
+  nextCaseSource,
   nextStage,
   orderChain,
   planCases,
@@ -211,5 +212,29 @@ describe('trimPlan：永远空着的节点不画（勾选的是代理范围，�
   it('一个都还没启动 → 原样返回：那是合同约定的代理范围，不是噪音', () => {
     const plan = buildStagePlan(['一审', '二审'], [])
     expect(trimPlan(plan)).toEqual(plan)
+  })
+})
+
+describe('nextCaseSource：新案件接在谁后面（唯一来源才接）', () => {
+  it('一个案都没立 → 无前序（count=0）', () => {
+    expect(nextCaseSource(buildStagePlan(['一审', '二审'], []))).toEqual({ caseId: null, count: 0, stage: null })
+  })
+
+  it('上一阶段只有一个案件 → 就是它（一审 → 二审的主路径）', () => {
+    const plan = buildStagePlan(['一审', '二审'], [makeCase({ id: 7, proc: '一审' })])
+    expect(nextCaseSource(plan)).toEqual({ caseId: 7, count: 1, stage: '一审' })
+  })
+
+  it('上一阶段分叉（两个一审）→ caseId 留空，count 交给界面解释为什么不自动接', () => {
+    const plan = buildStagePlan(
+      ['一审', '二审'],
+      [makeCase({ id: 1, proc: '一审' }), makeCase({ id: 2, proc: '一审' })],
+    )
+    expect(nextCaseSource(plan)).toEqual({ caseId: null, count: 2, stage: '一审' })
+  })
+
+  it('看的是最后一个已启动阶段，不是最后一个节点（后面还挂着空心节点）', () => {
+    const plan = buildStagePlan(['一审', '二审', '执行'], [makeCase({ id: 3, proc: '二审', from: '2026-05-01' })])
+    expect(nextCaseSource(plan)).toEqual({ caseId: 3, count: 1, stage: '二审' })
   })
 })

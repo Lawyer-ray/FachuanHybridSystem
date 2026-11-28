@@ -36,6 +36,7 @@ function setup(over: Partial<Parameters<typeof AddCaseDialog>[0]> = {}) {
       stageCode="enforcement"
       caseType="civil"
       defaults={DEFAULTS}
+      source={{ caseId: 12, count: 1, stage: '二审' }}
       onClose={onClose}
       onSaved={onSaved}
       {...over}
@@ -88,9 +89,30 @@ describe('AddCaseDialog', () => {
       court: DEFAULTS.court,
       isFiled: false,
       startDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      // 唯一来源才写血缘：这条新案件接在上一程那个案件后面
+      previousCaseId: 12,
     })
     expect(onSaved).toHaveBeenCalledWith(99)
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('上一阶段分叉（两个案件）：不写血缘，并在弹窗里说清「为什么没接」', async () => {
+    setup({ source: { caseId: null, count: 2, stage: '一审' } })
+
+    // 分叉时必须明说，否则律师只会以为血缘功能坏了
+    expect(screen.getByText(/有 2\s*个案件/)).toBeTruthy()
+    expect(screen.getByText(/先不写前序/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '新建案件' }))
+    await waitFor(() => expect(api.createCaseUnderContract).toHaveBeenCalledTimes(1))
+    // 传 null（api 层会把它从请求体里丢掉，见 case-create.ts）
+    expect(api.createCaseUnderContract.mock.calls[0]![0].previousCaseId).toBeNull()
+  })
+
+  it('唯一来源：弹窗明说接在哪一程后面', () => {
+    setup({ source: { caseId: 12, count: 1, stage: '二审' } })
+    expect(screen.getByText(/前序案件/)).toBeTruthy()
+    expect(screen.getByText('二审')).toBeTruthy()
   })
 
   it('名称为空时不可提交（不发请求）', () => {
