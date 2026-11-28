@@ -20,6 +20,9 @@ const copilotState = vi.hoisted(() => ({
   messages: [] as unknown[],
   contextUsage: { used: null as number | null, total: null as number | null },
   compacting: false,
+  // 输入区上方的后台清单胶囊（BackgroundRuns）：空清单时它自己不渲染
+  background: [] as unknown[],
+  refreshBackground: vi.fn(async () => {}),
   // ComposerFooter 会渲染 TurnStatsView，它读 turnStats（断言在 TurnStatsView.dom.test.tsx）
   turnStats: {
     firstDeltaAt: null as number | null,

@@ -86,6 +86,29 @@
   }
 }
 
+/* 后台清单胶囊左侧「还在跑」的圆点：呼吸。它是这一行唯一的「活着」信号 ——
+   没有它，律师看到的是一句静止的「后台还有 2 个在跑」，分不出是刚拉到的还是
+   卡住的旧数。减弱动态效果下静态显示（不闪）。 */
+@keyframes copilot-bg-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.copilot-bg-dot {
+  animation: copilot-bg-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copilot-bg-dot {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
 /* ── assistant 回答的 Markdown 排版（.copilot-md）──
    手写 scoped 样式（项目无 typography 插件）；灰阶克制，与面板风格一致 */
 .copilot-md > :first-child {

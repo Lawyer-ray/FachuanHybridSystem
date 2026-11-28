@@ -31,6 +31,8 @@ const apiMock = vi.hoisted(() => ({
   fetchSessionStats: vi.fn(),
   fetchPendingApprovals: vi.fn(),
   fetchPendingQuestions: vi.fn(),
+  // 后台清单搭同一条定时器的车（见文件末的用例），这里一并 mock 掉
+  fetchBackground: vi.fn(),
 }))
 
 vi.mock('../api', () => apiMock)
@@ -41,6 +43,11 @@ import { APPROVAL_POLL_INTERVAL_MS, useActiveSession } from './use-active-sessio
 /** 打了多少次 `/approvals/pending`（补拉的唯一可观测副作用） */
 function approvalPulls(): number {
   return apiMock.fetchPendingApprovals.mock.calls.length
+}
+
+/** 打了多少次 `/sessions/{id}/background`（同一条定时器顺带拉的那一下） */
+function backgroundPulls(): number {
+  return apiMock.fetchBackground.mock.calls.length
 }
 
 /** 挂载 hook（宿主侧只需要一个 QueryClient：会话列表查询要用） */
@@ -86,6 +93,7 @@ beforeEach(() => {
   apiMock.fetchSessionStats.mockRejectedValue(new Error('不关心'))
   apiMock.fetchPendingApprovals.mockResolvedValue([])
   apiMock.fetchPendingQuestions.mockResolvedValue([])
+  apiMock.fetchBackground.mockResolvedValue({ session_id: 's-1', items: [], running: 0 })
 })
 
 afterEach(() => {
@@ -177,6 +185,22 @@ describe('useActiveSession：待审列表补拉', () => {
     // 一个间隔只有一次：漏了 cleanup 的话旧会话的定时器还在跳，这里会拿到 +2
     await advance(APPROVAL_POLL_INTERVAL_MS)
     expect(approvalPulls()).toBe(switched + 1)
+  })
+
+  it('同一个 tick 里顺带拉一次后台清单（不新起第二条定时器）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mountedApprovals = approvalPulls()
+    const mountedBackground = backgroundPulls()
+    // 挂载即拉一次（每轮流结束 / 切会话同一个口径）
+    expect(mountedBackground).toBe(1)
+
+    await advance(APPROVAL_POLL_INTERVAL_MS)
+
+    // 两条请求在同一个 tick 里各多一次：漏接的那一条会停在 mounted 上
+    expect(approvalPulls()).toBe(mountedApprovals + 1)
+    expect(backgroundPulls()).toBe(mountedBackground + 1)
   })
 
   it('卸载后不再补拉（宿主关闭不留后台打接口的定时器）', async () => {

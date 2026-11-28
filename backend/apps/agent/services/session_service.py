@@ -12,7 +12,7 @@ from django.apps import apps as django_apps
 from django.db.models import Q, QuerySet
 
 from ..backends.defaults import default_agent_kind
-from ..models import AgentMessage, AgentSession
+from ..models import AgentMessage, AgentSession, AgentSubtask
 
 
 def _scoped(user_id: int | None) -> QuerySet[AgentSession]:
@@ -108,21 +108,43 @@ async def list_sessions(
     """列出该用户的会话（最近的在前）。
 
     Args:
-        origin: 只看某个入口（对话 / 案件内 / 任务式）。
+        origin: 只看某个入口（对话 / 案件内 / 任务式）。**不传时隐式排除子会话**。
         case_id / contract_id: 只看与某个案件 / 合同相关的会话。
 
     归属永远按 ``user_id`` 过滤：``case_id`` 只是**再缩小**范围，不能替代
     归属校验（否则传别人的 case_id 就能列出别人的会话）。
+
+    **为什么要隐式排除 ``origin="subtask"``**：``models/session.py`` 早就写明
+    子会话不该出现在律师的会话列表里（一次调研能刷出 N 条无头会话）；而本函数
+    此前没有任何 ``origin`` 过滤，那条约定一直没落到代码上。
+
+    **怎么显式看子会话**：传 ``origin="subtask"``——显式就按调用方的要求来，
+    不再排除（子会话有自己的价值：审计「这次调研到底查了什么」）。
     """
     queryset = _scoped(user_id)
     if origin:
         queryset = queryset.filter(origin=origin)
+    else:
+        queryset = queryset.exclude(origin=AgentSession.Origin.SUBTASK)
     if case_id is not None:
         queryset = queryset.filter(case_id=case_id)
     if contract_id is not None:
         queryset = queryset.filter(contract_id=contract_id)
     sessions = [session async for session in queryset[: _bounded(limit)]]
     return await annotate_scope_names(sessions)
+
+
+async def list_subtasks(*, session: AgentSession, limit: int = 20) -> list[AgentSubtask]:
+    """列出某会话派出的子任务（最近的在前，**不限 status**）。
+
+    为什么失败/超时/取消的也要返回：``AgentSubtask`` 至今没有任何读端点，律师
+    只能看到「主 agent 说它在查」，看不到「查挂了」——而后者恰恰是必须让人知道
+    的那种「已经没在跑」（否则他会一直等一个不会回来的结论）。
+
+    ``limit`` 上限 50：子任务并发上限是 3，历史长会话才需要翻页的感觉。
+    """
+    queryset = AgentSubtask.objects.filter(parent_session_id=session.pk).order_by("-created_at")
+    return [subtask async for subtask in queryset[: _bounded(limit, 50)]]
 
 
 async def annotate_scope_names(sessions: list[AgentSession]) -> list[AgentSession]:

@@ -97,11 +97,13 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
     get().stop()
     withViewTransition(() => {
       // 切会话要清掉上一个会话的待答提问与草稿（与 approvals 同口径）：
-      // 它们是「本会话的交互席位」，跨会话保留会让律师在 B 会话里回答 A 的问题
+      // 它们是「本会话的交互席位」，跨会话保留会让律师在 B 会话里回答 A 的问题。
+      // 后台清单同理：它是**会话的**事实，留着就是给 B 会话挂上 A 的「还有 2 个在跑」
       set({
         sessionId: id,
         messages: [],
         approvals: [],
+        background: [],
         pendingQuestions: [],
         questionDrafts: {},
         lastError: null,

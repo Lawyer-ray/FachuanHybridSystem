@@ -1,4 +1,4 @@
-"""Agent 会话 API —— 会话 CRUD、消息历史、统计与手动压缩。
+"""Agent 会话 API —— 会话 CRUD、消息历史、统计、子任务与「后台还在跑什么」。
 
 端点前缀：``/api/v1/agent``（会话子域）。
 """
@@ -20,13 +20,16 @@ from ..backends import available_kinds as available_backend_kinds
 from ..backends import get as get_backend
 from ..backends.builtin import ensure_registered
 from ..backends.defaults import default_agent_kind
-from ..models import AgentSession
+from ..models import AgentSession, AgentSubtask
 from ..pi.rpc_client import PiError
 from ..schemas import BackendOptionOut, CompactOut, SessionIn, SessionOut, SessionRenameIn, SessionStatsOut
+from ..schemas.session_schemas import BackgroundOut, SubtaskOut
+from ..services.background import collect_background
 from ..services.session_service import create_session as create_session_record
 from ..services.session_service import delete_session as delete_session_record
 from ..services.session_service import get_session as get_session_record
 from ..services.session_service import list_sessions as list_session_records
+from ..services.session_service import list_subtasks as list_subtask_records
 from ..services.session_service import rename_session as rename_session_record
 from ..services.stats import latest_run_for_session
 from ._helpers import _user_id
@@ -361,6 +364,12 @@ async def list_backends(request: Any) -> list[BackendOptionOut]:
     return await sync_to_async(_collect_backend_options, thread_sensitive=True)()
 
 
+#: 子任务条目的 label / result_excerpt 上限。子任务的 ``result`` 是整段结论，
+#: 原样返回会让一次调研的列表响应变成几百 KB；全文在子会话自己的消息表里。
+_SUBTASK_LABEL_CHARS = 120
+_SUBTASK_RESULT_CHARS = 400
+
+
 def _to_out(session: AgentSession) -> SessionOut:
     return SessionOut(
         session_id=str(session.session_id),
@@ -422,6 +431,10 @@ async def list_sessions(  # pragma: no cover
 
     可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——
     ``case_id`` 只用于缩小范围，不能借它看到别人的会话。
+
+    不传 ``origin`` 时**不返回子会话**（``origin=subtask`` 是主 agent 派出的
+    调研会话，一次调研会刷出 N 条无头会话）；要看子会话请显式传
+    ``origin=subtask``。
     """
     sessions = await list_session_records(
         user_id=_user_id(request),
@@ -487,6 +500,51 @@ async def get_session_stats(request: Any, session_id: str) -> SessionStatsOut:  
         context_total_tokens=latest.context_total_tokens,
         context_percent=percent,
     )
+
+
+def _to_subtask_out(subtask: AgentSubtask) -> SubtaskOut:
+    """裁剪出展示字段（``label = prompt[:120]``、``result_excerpt = result[:400]``）。"""
+    return SubtaskOut(
+        subtask_id=str(subtask.subtask_id),
+        kind=subtask.kind,
+        status=subtask.status,
+        label=subtask.prompt[:_SUBTASK_LABEL_CHARS],
+        result_excerpt=subtask.result[:_SUBTASK_RESULT_CHARS],
+        tokens=subtask.tokens,
+        duration_ms=subtask.duration_ms,
+        created_at=subtask.created_at.isoformat(),
+        # 未结束＝空串：不编造「已完成于某个时刻」
+        finished_at=subtask.finished_at.isoformat() if subtask.finished_at else "",
+    )
+
+
+@router.get("/sessions/{session_id}/subtasks", response=list[SubtaskOut])
+async def list_session_subtasks(request: Any, session_id: str, limit: int = 20) -> list[SubtaskOut]:
+    """本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。
+
+    为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——
+    律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。
+    ``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底）。
+    """
+    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    if session is None:
+        # 与相邻端点同口径：不归属当前用户时同样 404，不泄露会话是否存在
+        raise HttpError(404, "会话不存在")
+    return [_to_subtask_out(subtask) for subtask in await list_subtask_records(session=session, limit=limit)]
+
+
+@router.get("/sessions/{session_id}/background", response=BackgroundOut)
+async def get_session_background(request: Any, session_id: str) -> BackgroundOut:
+    """「这个会话还有东西在后台跑」清单（断线续跑的轮次 / 子任务 / 任务式运行）。
+
+    只读视图：不创建、不取消任何后台工作（取消入口各自独立）。主会话界面空闲但
+    后台仍在跑时，前端靠它显示「后台还有 N 个在跑」——没有它，律师只能反复
+    刷新猜。
+    """
+    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    if session is None:
+        raise HttpError(404, "会话不存在")
+    return BackgroundOut(**await collect_background(session))
 
 
 @router.post("/sessions/{session_id}/compact", response=CompactOut)

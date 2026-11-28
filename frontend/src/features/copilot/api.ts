@@ -122,6 +122,9 @@ export { submitUiPageSnapshot } from './api/ui-snapshot'
 export type { UiPageSnapshotReceipt, UiPageSnapshotReply } from './api/ui-snapshot'
 // 断线重连的回放（控制帧补发）：实现见 api/events.ts（理由同上面几个拆分）
 export { fetchReplayEvents } from './api/events'
+// 后台清单（「这个会话还有东西在跑」的只读视图）：类型手写在 api/background.ts（见该文件头）
+export { fetchBackground } from './api/background'
+export type { BackgroundItem, BackgroundKind, BackgroundOut } from './api/background'
 // 两条 SSE 流入口（发消息 / 重生成）：实现见 api/message-streams.ts，两者必须同形
 export { openMessageStream, openRegenerateStream } from './api/message-streams'
 

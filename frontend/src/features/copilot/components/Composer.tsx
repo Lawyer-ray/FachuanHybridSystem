@@ -35,6 +35,7 @@ import { useSpeechInput } from '../hooks/use-speech-input'
 import { defaultAgentKind } from '../store/backends'
 import { useCopilot } from '../store'
 import type { CopilotScope } from '../types'
+import { BackgroundRuns } from './BackgroundRuns'
 import { ComposerFooter } from './ComposerFooter'
 import { ComposerQuote } from './ComposerQuote'
 import { ComposerToolbar } from './ComposerToolbar'
@@ -208,6 +209,8 @@ export function Composer({ steerEnabled = true }: { steerEnabled?: boolean }) {
     <div className="flex-none border-t border-border p-2.5">
       {/* 内容限宽居中：与消息栏同宽对齐（两边都走 max-w-6xl，宽度一致不错位） */}
       <div className="mx-auto w-full max-w-6xl">
+        {/* 后台还有东西在跑（断线续跑 / 子任务 / 任务式会话）：清单为空时它自己不渲染 */}
+        <BackgroundRuns />
         {/* 框选引用（豆包式）：选区挂成引用条、输入框保持空白；快捷 pills 一键补指令，随消息出站 */}
         {pendingQuote && (
           <ComposerQuote quote={pendingQuote} onRemove={() => setPendingQuote(null)} onPickPrompt={applyPrompt} />

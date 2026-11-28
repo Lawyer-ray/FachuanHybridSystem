@@ -11518,6 +11518,10 @@ export interface paths {
          *
          *     可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——
          *     ``case_id`` 只用于缩小范围，不能借它看到别人的会话。
+         *
+         *     不传 ``origin`` 时**不返回子会话**（``origin=subtask`` 是主 agent 派出的
+         *     调研会话，一次调研会刷出 N 条无头会话）；要看子会话请显式传
+         *     ``origin=subtask``。
          */
         get: operations["apps_agent_api_session_api_list_sessions"];
         put?: never;
@@ -11577,6 +11581,54 @@ export interface paths {
          * @description 会话 token 用量与上下文水位（读库即可，不起 pi 进程）。
          */
         get: operations["apps_agent_api_session_api_get_session_stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/subtasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Subtasks
+         * @description 本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。
+         *
+         *     为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——
+         *     律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。
+         *     ``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底）。
+         */
+        get: operations["apps_agent_api_session_api_list_session_subtasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/background": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Background
+         * @description 「这个会话还有东西在后台跑」清单（断线续跑的轮次 / 子任务 / 任务式运行）。
+         *
+         *     只读视图：不创建、不取消任何后台工作（取消入口各自独立）。主会话界面空闲但
+         *     后台仍在跑时，前端靠它显示「后台还有 N 个在跑」——没有它，律师只能反复
+         *     刷新猜。
+         */
+        get: operations["apps_agent_api_session_api_get_session_background"];
         put?: never;
         post?: never;
         delete?: never;
@@ -27640,6 +27692,105 @@ export interface components {
             context_total_tokens?: number | null;
             /** Context Percent */
             context_percent?: number | null;
+        };
+        /**
+         * SubtaskOut
+         * @description 一个子 agent 派发（主会话派出的只读调研任务）。
+         *
+         *     ``label`` / ``result_excerpt`` 是**裁剪后**的展示字段：``prompt`` 最长 4000 字、
+         *     ``result`` 是整段结论，原样塞进列表接口会让一次调研的响应变成几百 KB
+         *     （而律师要看的只是「在查什么 / 跑成什么样」）。全文另有承载：子会话自己的
+         *     消息表（``child_session``）。
+         *
+         *     ``status`` 不限取值：失败的、超时的、取消的都要能看到——「子任务挂了」正是
+         *     律师最需要知道的那种「已经没在跑」，藏起来会让人一直等。
+         */
+        SubtaskOut: {
+            /** Subtask Id */
+            subtask_id: string;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Result Excerpt
+             * @default
+             */
+            result_excerpt: string;
+            /**
+             * Tokens
+             * @default 0
+             */
+            tokens: number;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+            /** Created At */
+            created_at: string;
+            /**
+             * Finished At
+             * @default
+             */
+            finished_at: string;
+        };
+        /**
+         * BackgroundItemOut
+         * @description 一条「后台还在跑」的工作。
+         *
+         *     ``kind`` 只有三种取值，三者所在进程不同（见 ``services/background.py`` 的模块
+         *     docstring），所以字段集取并集、不按 kind 分三个 schema：前端只渲染一行
+         *     ``label / status / 已跑时长``，分三种结构只会让渲染代码多三个分支。
+         */
+        BackgroundItemOut: {
+            /** Kind */
+            kind: string;
+            /** Id */
+            id: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /**
+             * Agent
+             * @default
+             */
+            agent: string;
+            /**
+             * Started At
+             * @default
+             */
+            started_at: string;
+        };
+        /**
+         * BackgroundOut
+         * @description 某会话的「后台还有什么在跑」清单（``running`` = ``len(items)``）。
+         */
+        BackgroundOut: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["BackgroundItemOut"][];
+            /**
+             * Running
+             * @default 0
+             */
+            running: number;
         };
         /**
          * CompactOut
@@ -44914,6 +45065,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionStatsOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_session_api_list_session_subtasks: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtaskOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_session_api_get_session_background: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundOut"];
                 };
             };
         };

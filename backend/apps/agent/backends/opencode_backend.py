@@ -58,7 +58,7 @@ import json
 import logging
 import os
 import shutil
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncGenerator
@@ -111,7 +111,20 @@ DEFAULT_AGENT_HOME = "~/.fachuan-agent"
 MAX_KEPT_RESULTS = 32
 
 #: ACP 协议版本（``initialize`` 里协商，实测 opencode 1.18.30 回 1）。
+#:
+#: **改这个数字前先验**：底部 :meth:`_AcpConnection.request` 的 ``idempotency_key``
+#: 只有在 ``>= 2`` 时才真的进 ``params``，现在就发会赌 v1 server 对未知参数的态度。
 ACP_PROTOCOL_VERSION = 1
+
+#: 「协议版本不兼容」的 JSON-RPC 错误码（ACP server 拒绝 ``initialize`` 时回这个）。
+#: 错误码在 ``error.code`` 里，消息文本随版本变，所以只能按码判。
+PROTOCOL_INCOMPATIBLE_CODE = -32022
+
+#: 子进程 stderr 的环形缓冲行数（只进日志，见 :class:`_StderrTail`）。
+STDERR_TAIL_LINES = 64
+
+#: 写日志时最多带多少行（64 行全贴会把后端日志刷爆）。
+STDERR_LOG_LINES = 20
 
 #: 内置工具一律不进业务面（我们要的是「只能通过 MCP 碰数据」）。
 #: 实测 opencode 1.18.30 的内置工具全集见探针记录；这里是**要拒绝**的那批。
@@ -146,6 +159,10 @@ FACHUAN_AGENT = SERVER_NAME
 
 #: 审批被拒时回给模型的话（与 antigravity 同一句，避免同一语义两种文案）。
 APPROVAL_REJECTED_MESSAGE = "该操作需要律师确认，已被拒绝；请换一种不需要写操作的方式继续。"
+
+#: 工具调用被取消（``tool_call_update`` 的 ``status == "cancelled"``）时补的
+#: ``tool_result`` 文案：不发这条，前端那张工具卡会永远转圈。
+TOOL_CANCELLED_MESSAGE = "这次工具调用已取消"
 
 #: ``session/new`` 之后等 MCP 工具发现的上限（秒）。434 工具实测 ~1s。
 MCP_DISCOVERY_TIMEOUT = 15.0
@@ -324,6 +341,9 @@ class _RunState:
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
+    #: ``session/prompt`` 结果的 ``stopReason``（``end_turn`` / ``cancelled`` /
+    #: ``max_tokens`` …）。空串 = 对方没给，不编造一个 ``end_turn``。
+    stop_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -341,6 +361,44 @@ class OpenCodeRunResult:
     #: 所以两个字段都留 ``None``——宁可不显示，也不编一个错的数。
     context_used: int | None = None
     context_total: int | None = None
+    #: 本轮 ``stopReason``（以前直接丢弃，``max_tokens`` 截断与客户端取消只能靠猜）。
+    #: **只记账**：线上 ``done`` 的 ``finish_reason`` 仍由编排层按「有无异常」算
+    #: （``services/chat/stream._lane_finish_reason``），不因这个字段改语义。
+    stop_reason: str = ""
+
+
+class _StderrTail:
+    """子进程 stderr 的尾部环形缓冲（只进日志）。
+
+    **为什么要有它**：以前 ``stderr=DEVNULL``，opencode 起不来 / ``initialize`` 被拒
+    时我们手上零证据，只能给用户报「未知错误」。
+    **为什么是环形**：它会持续往 stderr 写 provider 日志，全留会随轮次无限增长。
+
+    **硬约束**：这些行只进 ``logger``，**绝不**拼进 :class:`BackendError` 的用户
+    可见 message——里面有工具入参、文件路径与案件内容，给律师看是双重事故
+    （泄露 + 看不懂）。
+    """
+
+    def __init__(self, maxlen: int = STDERR_TAIL_LINES) -> None:
+        self._lines: deque[str] = deque(maxlen=maxlen)
+
+    def add(self, line: str) -> None:
+        """收一行（空白行丢掉；超出 ``maxlen`` 时自动丢最旧的）。"""
+        text = line.strip()
+        if text:
+            self._lines.append(text)
+
+    def text(self, limit: int = STDERR_LOG_LINES) -> str:
+        """尾部若干行拼成一段（默认最后 :data:`STDERR_LOG_LINES` 行）。"""
+        return "\n".join(list(self._lines)[-limit:])
+
+    def log(self, reason: str) -> None:
+        """把尾部写进 ``logger.warning``；缓冲为空时什么都不写（不留空行噪声）。"""
+        tail = self.text()
+        if not tail:
+            return
+        # 截断到 2000 字符：单行可能是整段堆栈，不做限长会把后端日志刷爆。
+        logger.warning("opencode stderr 尾部（%s）：\n%s", reason, tail[:2000])
 
 
 class _AcpConnection:
@@ -354,10 +412,13 @@ class _AcpConnection:
     def __init__(self, proc: asyncio.subprocess.Process, on_request: Any) -> None:
         self._proc = proc
         self._on_request = on_request
+        #: 子进程 stderr 的尾部（只供日志，见 :class:`_StderrTail`）。
+        self.stderr = _StderrTail()
         self._next_id = 0
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._reader = asyncio.create_task(self._read_loop())
+        self._stderr_reader = asyncio.create_task(self._drain_stderr())
         self.closed = False
 
     async def _read_loop(self) -> None:
@@ -377,10 +438,24 @@ class _AcpConnection:
                 continue
             await self._dispatch(msg)
         self.closed = True
+        # 子进程自己退出（stdout EOF）= 本轮基本要失败：stderr 尾部是唯一能说明
+        # 「为什么退出」的证据。只进日志（见 ``_StderrTail`` 的硬约束）。
+        self.stderr.log("子进程退出")
         for fut in self._pending.values():
             if not fut.done():
                 fut.set_exception(BackendError(BackendErrorKind.UNKNOWN, "opencode acp 子进程已退出"))
         self._pending.clear()
+
+    async def _drain_stderr(self) -> None:
+        """持续把 stderr 逐行收进环形缓冲（不解析、不转发、不进用户文案）。"""
+        stream = self._proc.stderr
+        if stream is None:  # pragma: no cover - ``_spawn`` 总是给 PIPE
+            return
+        while True:
+            line = await stream.readline()
+            if not line:
+                return
+            self.stderr.add(line.decode("utf-8", "replace"))
 
     async def _dispatch(self, msg: dict[str, Any]) -> None:
         """一条消息 → future / 事件队列 / 服务端请求回调。"""
@@ -428,8 +503,24 @@ class _AcpConnection:
         except (BrokenPipeError, ConnectionResetError):
             self.closed = True
 
-    async def request(self, method: str, params: dict[str, Any], *, timeout: float = REQUEST_TIMEOUT) -> dict[str, Any]:
-        """发请求并等响应；``error`` 转成 :class:`BackendError`。"""
+    async def request(
+        self,
+        method: str,
+        params: dict[str, Any],
+        *,
+        timeout: float = REQUEST_TIMEOUT,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """发请求并等响应；``error`` 转成 :class:`BackendError`。
+
+        ``idempotency_key`` 是 **ACP v2** 的幂等键位，调用方（``_pump``）现在就传，
+        但**只有 :data:`ACP_PROTOCOL_VERSION` ``>= 2`` 时才会真的进 ``params``**：
+        当前协商的是 1，而 v1 server 对未知参数是「忽略」还是「整条请求报错」尚未
+        验证（opencode 1.18.30 没跑过这条探针）。赌错会整轮对话挂掉，代价远大于
+        少一层幂等保护——所以先留位不发，升级协议版本时这里自动生效，调用方零改动。
+        """
+        if idempotency_key and ACP_PROTOCOL_VERSION >= 2:
+            params = {**params, "idempotencyKey": idempotency_key}
         self._next_id += 1
         rid = self._next_id
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
@@ -439,8 +530,10 @@ class _AcpConnection:
             msg = await asyncio.wait_for(fut, timeout=timeout)
         except TimeoutError:
             self._pending.pop(rid, None)
+            self.stderr.log(f"{method} 超时")
             raise BackendError(BackendErrorKind.UNKNOWN, f"opencode {method} 超时（{timeout:.0f}s）") from None
         if "error" in msg:
+            self.stderr.log(f"{method} 失败")
             raise _error_from_jsonrpc(method, msg["error"])
         return msg.get("result") or {}
 
@@ -466,6 +559,7 @@ class _AcpConnection:
             # ACP 子进程已退出：关 stdin 失败不影响收尾，后面统一 kill/wait。
             pass
         self._reader.cancel()
+        self._stderr_reader.cancel()
         try:
             await asyncio.wait_for(self._proc.wait(), timeout=5.0)
         except TimeoutError:
@@ -474,15 +568,27 @@ class _AcpConnection:
 
 
 def _error_from_jsonrpc(method: str, error: Any) -> BackendError:
-    """JSON-RPC error → 用户能看懂的 :class:`BackendError`。"""
+    """JSON-RPC error → 用户能看懂的 :class:`BackendError`。
+
+    **错误码优先于消息子串**：ACP 版本不兼容时 server 回 ``-32022``，而它的消息
+    文本随 opencode 版本变（实测文案不固定），只按子串分类会落到 ``UNKNOWN``，
+    用户看到「未知错误」而不是「升级 opencode」。
+    """
+    code: int | None = None
     message = ""
     if isinstance(error, dict):
+        raw_code = error.get("code")
+        code = raw_code if isinstance(raw_code, int) else None
         message = str(error.get("message") or "")
         data = error.get("data")
         if data:
             message = f"{message} {data}" if message else str(data)
     else:
         message = str(error)
+    if code == PROTOCOL_INCOMPATIBLE_CODE:
+        # 原文只进日志（排查要看 server 到底报了什么）；用户只需知道怎么办。
+        logger.warning("opencode 协议版本不兼容（%s）：%s", method, message)
+        return BackendError(BackendErrorKind.UNAVAILABLE, f"opencode 协议版本不兼容，请升级 opencode（{method}）")
     lowered = message.lower()
     if "auth" in lowered or "401" in message or "403" in message:
         return BackendError(BackendErrorKind.AUTH, f"opencode {method} 鉴权失败：{message}")
@@ -638,7 +744,10 @@ class OpenCodeBackend:
             # 中止走编排层取消生成器 → ``_pump`` 发 ``session/cancel``，不依赖那张表。
             async for frame in self._pump(ctx, conn, session_id, state):
                 yield frame
-            self._remember_result(ctx.run_id, OpenCodeRunResult(model=resolved["model"]))
+            self._remember_result(
+                ctx.run_id,
+                OpenCodeRunResult(model=resolved["model"], stop_reason=state.stop_reason),
+            )
         finally:
             if conn is not None:
                 await conn.close()
@@ -656,6 +765,8 @@ class OpenCodeBackend:
                 "session/prompt",
                 {"sessionId": session_id, "prompt": [{"type": "text", "text": ctx.prompt}]},
                 timeout=60.0 * 30,
+                # 幂等键位：v1 下 ``request`` 不会把它塞进 params（见那里的说明）。
+                idempotency_key=f"{ctx.run_id}:prompt",
             )
         )
         try:
@@ -680,6 +791,11 @@ class OpenCodeBackend:
             if not prompt_task.done():
                 prompt_task.cancel()
         self._record_usage(state, result.get("usage"))
+        state.stop_reason = str(result.get("stopReason") or "")
+        if state.stop_reason != "end_turn":
+            # 不改 ``done`` 的 ``finish_reason``（那是编排层按「有无异常」算的）：
+            # 只留痕，让 ``max_tokens`` 截断与客户端取消有据可查。
+            logger.warning("opencode 本轮非正常结束 stopReason=%r run_id=%s", state.stop_reason, ctx.run_id)
         usage = self._usage_frame(state)
         if usage is not None:
             yield {**usage, "agent": self.kind, "run_id": ctx.run_id}
@@ -697,7 +813,8 @@ class OpenCodeBackend:
                 str(run_dir / "work"),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
+                # 收集而不是丢弃：失败时它是唯一的现场（见 :class:`_StderrTail`）。
+                stderr=asyncio.subprocess.PIPE,
                 cwd=str(run_dir / "work"),
                 env=build_env(run_dir),
             )
@@ -865,14 +982,32 @@ class OpenCodeBackend:
         ]
 
     def _tool_update_frames(self, update: dict[str, Any], state: _RunState) -> list[dict[str, Any]]:
-        """``tool_call_update`` → 只在 ``completed`` / ``failed`` 时发 ``tool_result``。"""
+        """``tool_call_update`` → ``completed`` / ``failed`` / ``cancelled`` 时发 ``tool_result``。
+
+        ``cancelled`` **必须结算**：以前它被静默丢掉，前端那张工具卡永远转圈，
+        律师看不出「这次工具调用被取消了」还是「卡住了」。
+        ``paused`` 只是暂停等待，不是终态，发结果会让工具行提前结账——只记 debug。
+        """
         call_id = str(update.get("toolCallId") or "")
         status = str(update.get("status") or "")
-        if status not in {"completed", "failed"}:
+        if status == "paused":
+            logger.debug("opencode 工具调用暂停：%s", call_id)
+            return []
+        if status not in {"completed", "failed", "cancelled"}:
             return []
         if call_id in state.denied:
             # 审批已拒：拒绝文案已经发过，别再补一条工具自身的结果。
             return []
+        if status == "cancelled":
+            return [
+                {
+                    "type": "tool_result",
+                    "tool_call_id": call_id,
+                    "name": state.tool_names.get(call_id, ""),
+                    "result": TOOL_CANCELLED_MESSAGE,
+                    "is_error": True,
+                }
+            ]
         text = self._content_text(update.get("content"))
         return [
             {

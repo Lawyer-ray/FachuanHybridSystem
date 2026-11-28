@@ -1,5 +1,6 @@
 /**
- * 一轮流**结束之后**要做的事：截断判定、给律师的那一句话、断线回放补帧、历史对账。
+ * 一轮流**结束之后**要做的事：截断判定、工具行结算、给律师的那一句话、断线回放补帧、
+ * 历史对账。
  *
  * 从 `turn-send.ts` 拆出：那边是「发送流水线」（建会话 → 上传附件 → 开流），
  * 这里是「流读完之后」。两者的失败模式正好相反——流水线失败必须**提示**，
@@ -47,6 +48,44 @@ export function markInterrupted(set: CopilotSet, ids: ReadonlySet<string>): void
         : m,
     ),
   }))
+}
+
+/**
+ * 把**本轮**还在等结果的工具行结算成「已中止」。
+ *
+ * 停止与断线都会让这一轮的工具行永久停在 `running`：`tool_result` 再也不会到达，
+ * 而 `toolState` 里早就有 `'stopped'` 却没有写入点——律师点了停止，屏幕上那几行
+ * 工具照样转圈，看起来像「停止没生效」。
+ *
+ * **只动本轮**：给的 `ids` 是本轮的气泡 id，它在转录里的位置就是锚点——从它往下到
+ * 下一个 `user` 消息（= 下一轮的开头）是这一轮的区域。不扫全场的 `running`：
+ * 「停止后马上又发一句」时下一轮的工具行已经在同一个数组里，扫全场会把它们一起
+ * 标成中止（与 {@link markInterrupted} 踩过的是同一个坑）。
+ */
+export function settleRunningTools(set: CopilotSet, ids: ReadonlySet<string>): void {
+  set((s) => {
+    const start = s.messages.findIndex((m) => ids.has(m.id))
+    if (start < 0) return {}
+    let end = s.messages.length
+    for (let i = start + 1; i < s.messages.length; i += 1) {
+      if (s.messages[i]!.role === 'user') {
+        end = i
+        break
+      }
+    }
+    const settledAt = Date.now()
+    return {
+      messages: s.messages.map((m, i) =>
+        i >= start &&
+        i < end &&
+        m.role === 'tool' &&
+        (m.toolState === 'running' || m.toolState === 'preparing')
+          ? // 补结束时刻：状态已经终结，耗时不该继续跟着时钟涨（见 ToolElapsed）
+            { ...m, toolState: 'stopped' as const, toolEndedAt: m.toolEndedAt ?? settledAt }
+          : m,
+      ),
+    }
+  })
 }
 
 export interface SettleTurnArgs {
@@ -199,6 +238,9 @@ export async function settleAfterStream(args: SettleTurnArgs): Promise<void> {
       verdict.missingLanes.length > 0 ? new Set(verdict.missingLanes.map(laneIdOf)) : laneIds,
     )
   }
+  // 主动停止与异常结束：本轮还在转圈的工具行不会再等到 `tool_result`，一律结算成
+  // 「已中止」，否则它们会永远转下去（正常收尾时工具行早已是 ok / error，不动）。
+  if (aborted || !outcome.sawDone) settleRunningTools(set, laneIds)
   // 主动停止：截断标记已打，到此为止（见 args.aborted 的注释）
   if (aborted) return
   // 更具体的错误优先：已说了「对比执行位已满」，再叠一句「连接提前结束」只会绕晕人

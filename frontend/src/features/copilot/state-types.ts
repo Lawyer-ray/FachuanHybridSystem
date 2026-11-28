@@ -6,6 +6,7 @@
  * 路径（`@/features/copilot/types`）不变。
  */
 
+import type { BackgroundItem } from './api/background'
 import type { AgentBackendSelection } from './backend-types'
 import type { MentionInsert } from './domain/mention'
 import type { CopilotContext } from './scope-types'
@@ -62,6 +63,21 @@ export interface CopilotState extends AgentBackendSelection {
   dismissQuestion: (questionId: string) => void
   /** 拉取服务端待答提问并合并（面板打开/重开会话时补拉，避免错过反问） */
   loadPendingQuestions: () => Promise<void>
+  /**
+   * 「这个会话后台还有东西在跑」的清单（断线续跑的轮次 / 子任务 / 任务式会话）。
+   *
+   * 主会话空闲（`streaming=false`）时，这些进程在对话区**零呈现**，律师容易以为
+   * 什么都没发生而重发同一句。数据来自服务端的只读视图
+   * （`GET agent/sessions/{id}/background`，见 api/background.ts）。
+   */
+  background: BackgroundItem[]
+  /**
+   * 拉一次后台清单（失败静默 / 流式中不拉 / 切会话后迟到的结果丢弃）。
+   *
+   * 节奏由**宿主**决定（hooks/use-active-session 复用待审列表那条 8 秒轮询，并在每轮
+   * 流结束与切会话时各拉一次）——不在 store 里再长出一条自己的定时器。
+   */
+  refreshBackground: () => Promise<void>
   /**
    * UI 动作的运行记录（键 = `callId`）。
    *

@@ -52,6 +52,7 @@ export function useActiveSession(): ActiveSessionInfo {
   const enterContext = useCopilot((s) => s.enterContext)
   const loadPendingApprovals = useCopilot((s) => s.loadPendingApprovals)
   const loadPendingQuestions = useCopilot((s) => s.loadPendingQuestions)
+  const refreshBackground = useCopilot((s) => s.refreshBackground)
   const refreshHistory = useCopilot((s) => s.refreshHistory)
   const loadBackends = useCopilot((s) => s.loadBackends)
   const backends = useCopilot((s) => s.backends)
@@ -98,6 +99,13 @@ export function useActiveSession(): ActiveSessionInfo {
     if (!streaming) void loadPendingApprovals()
   }, [streaming, sessionId, loadPendingApprovals])
 
+  // 后台清单：**每轮流结束时拉一次**（断线续跑的轮次跑完、子任务结束都在这时才反映到
+  // 「还有几个在跑」上），切会话后也拉一次（上一份清单已被清空，新会话要自己那份）。
+  // 流式中不拉：那一轮的事归 SSE 帧与气泡，store 的 refreshBackground 里也有一道同样的闸。
+  useEffect(() => {
+    if (!streaming) void refreshBackground()
+  }, [streaming, sessionId, refreshBackground])
+
   // 待审列表的**低频补拉**：上面那一次拉取只在 sessionId / streaming 变化时发生，于是
   // 「面板开着、但律师没在跟某个会话」（那一栏不在流式输出）时，新弹的审批卡永远不会
   // 浮出来——闸门等满 150 秒就按拒绝处理，律师看到的却是「AI 的动作被拒绝了」，而那张
@@ -106,15 +114,20 @@ export function useActiveSession(): ActiveSessionInfo {
   // 为什么只在 !streaming 时轮询：流式时审批走 SSE 帧（本轮的卡随帧到达），重复拉是白
   // 花请求；空闲态才是「没人推」的那种静默。清理必须在 cleanup 里做：sessionId 变化 /
   // 转入流式 / 宿主关闭都要停表，否则人早走了、这个接口还在后台一直被敲。
+  //
+  // 后台清单**搭同一条定时器的车**（同一个 tick 里一并拉）：它要的就是「空闲态下
+  // 别人在替我干活」这件事，与待审补拉的时机完全重合；为它再起一条定时器只会在
+  // 同一毫秒里打两次不同接口。
   useEffect(() => {
     if (!sessionId || streaming) return
     const timer = setInterval(() => {
       // 切走浏览器标签时跳过这一次：人不在屏幕前，刷出来的卡也不会被看见。
       if (document.visibilityState !== 'visible') return
       void loadPendingApprovals()
+      void refreshBackground()
     }, APPROVAL_POLL_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [sessionId, streaming, loadPendingApprovals])
+  }, [sessionId, streaming, loadPendingApprovals, refreshBackground])
 
   // 待答提问同口径补拉：模型反问时若页面关着（后台任务/换设备），事件早已错过，
   // 但问题仍在服务端待答——不补拉的话模型只能按假设继续，律师事后无从得知

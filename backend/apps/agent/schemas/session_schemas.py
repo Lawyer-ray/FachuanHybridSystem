@@ -168,3 +168,56 @@ class CompactOut(Schema):
     compacted: bool
     context_used_tokens: int | None = None
     context_total_tokens: int | None = None
+
+
+class SubtaskOut(Schema):
+    """一个子 agent 派发（主会话派出的只读调研任务）。
+
+    ``label`` / ``result_excerpt`` 是**裁剪后**的展示字段：``prompt`` 最长 4000 字、
+    ``result`` 是整段结论，原样塞进列表接口会让一次调研的响应变成几百 KB
+    （而律师要看的只是「在查什么 / 跑成什么样」）。全文另有承载：子会话自己的
+    消息表（``child_session``）。
+
+    ``status`` 不限取值：失败的、超时的、取消的都要能看到——「子任务挂了」正是
+    律师最需要知道的那种「已经没在跑」，藏起来会让人一直等。
+    """
+
+    subtask_id: str
+    kind: str
+    status: str
+    #: ``prompt[:120]``
+    label: str = ""
+    #: ``result[:400]``（未完成时为空串）
+    result_excerpt: str = ""
+    tokens: int = 0
+    duration_ms: int = 0
+    created_at: str
+    #: 未结束为空串（与 ``SessionOut.task_finished_at`` 同口径，不编造时间）
+    finished_at: str = ""
+
+
+class BackgroundItemOut(Schema):
+    """一条「后台还在跑」的工作。
+
+    ``kind`` 只有三种取值，三者所在进程不同（见 ``services/background.py`` 的模块
+    docstring），所以字段集取并集、不按 kind 分三个 schema：前端只渲染一行
+    ``label / status / 已跑时长``，分三种结构只会让渲染代码多三个分支。
+    """
+
+    #: turn（本进程断线续跑）| subtask（子 agent）| task（任务式会话）
+    kind: str
+    id: str
+    label: str = ""
+    status: str = ""
+    #: 跑这一轮的后端 kind；子任务为空串（它跑在子会话上）
+    agent: str = ""
+    #: ISO 时刻（前端据此算「已跑多久」，不传 duration——轮询每次都在变）
+    started_at: str = ""
+
+
+class BackgroundOut(Schema):
+    """某会话的「后台还有什么在跑」清单（``running`` = ``len(items)``）。"""
+
+    session_id: str
+    items: list[BackgroundItemOut] = []
+    running: int = 0

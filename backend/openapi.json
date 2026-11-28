@@ -26836,7 +26836,7 @@
             }
           }
         },
-        "description": "列出当前用户的会话。\n\n可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——\n``case_id`` 只用于缩小范围，不能借它看到别人的会话。",
+        "description": "列出当前用户的会话。\n\n可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——\n``case_id`` 只用于缩小范围，不能借它看到别人的会话。\n\n不传 ``origin`` 时**不返回子会话**（``origin=subtask`` 是主 agent 派出的\n调研会话，一次调研会刷出 N 条无头会话）；要看子会话请显式传\n``origin=subtask``。",
         "tags": [
           "Agent 会话"
         ],
@@ -26988,6 +26988,96 @@
           }
         },
         "description": "会话 token 用量与上下文水位（读库即可，不起 pi 进程）。",
+        "tags": [
+          "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/subtasks": {
+      "get": {
+        "operationId": "apps_agent_api_session_api_list_session_subtasks",
+        "summary": "List Session Subtasks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SubtaskOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。\n\n为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——\n律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。\n``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底）。",
+        "tags": [
+          "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/background": {
+      "get": {
+        "operationId": "apps_agent_api_session_api_get_session_background",
+        "summary": "Get Session Background",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackgroundOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "「这个会话还有东西在后台跑」清单（断线续跑的轮次 / 子任务 / 任务式运行）。\n\n只读视图：不创建、不取消任何后台工作（取消入口各自独立）。主会话界面空闲但\n后台仍在跑时，前端靠它显示「后台还有 N 个在跑」——没有它，律师只能反复\n刷新猜。",
         "tags": [
           "Agent 会话"
         ],
@@ -60987,6 +61077,126 @@
           "cache_write_tokens"
         ],
         "title": "SessionStatsOut",
+        "type": "object"
+      },
+      "SubtaskOut": {
+        "description": "一个子 agent 派发（主会话派出的只读调研任务）。\n\n``label`` / ``result_excerpt`` 是**裁剪后**的展示字段：``prompt`` 最长 4000 字、\n``result`` 是整段结论，原样塞进列表接口会让一次调研的响应变成几百 KB\n（而律师要看的只是「在查什么 / 跑成什么样」）。全文另有承载：子会话自己的\n消息表（``child_session``）。\n\n``status`` 不限取值：失败的、超时的、取消的都要能看到——「子任务挂了」正是\n律师最需要知道的那种「已经没在跑」，藏起来会让人一直等。",
+        "properties": {
+          "subtask_id": {
+            "title": "Subtask Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "result_excerpt": {
+            "default": "",
+            "title": "Result Excerpt",
+            "type": "string"
+          },
+          "tokens": {
+            "default": 0,
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "default": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "finished_at": {
+            "default": "",
+            "title": "Finished At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subtask_id",
+          "kind",
+          "status",
+          "created_at"
+        ],
+        "title": "SubtaskOut",
+        "type": "object"
+      },
+      "BackgroundItemOut": {
+        "description": "一条「后台还在跑」的工作。\n\n``kind`` 只有三种取值，三者所在进程不同（见 ``services/background.py`` 的模块\ndocstring），所以字段集取并集、不按 kind 分三个 schema：前端只渲染一行\n``label / status / 已跑时长``，分三种结构只会让渲染代码多三个分支。",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "agent": {
+            "default": "",
+            "title": "Agent",
+            "type": "string"
+          },
+          "started_at": {
+            "default": "",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "BackgroundItemOut",
+        "type": "object"
+      },
+      "BackgroundOut": {
+        "description": "某会话的「后台还有什么在跑」清单（``running`` = ``len(items)``）。",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BackgroundItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "running": {
+            "default": 0,
+            "title": "Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "BackgroundOut",
         "type": "object"
       },
       "CompactOut": {

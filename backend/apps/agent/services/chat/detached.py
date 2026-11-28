@@ -49,10 +49,12 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncGenerator
+from datetime import datetime, timedelta
 from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.db import DatabaseError
+from django.utils import timezone
 
 from ...backends import BackendError, StreamFrame
 from ...models import AgentMessage, AgentSession
@@ -98,10 +100,54 @@ _DETACHED_ERRORS: tuple[type[BaseException], ...] = (
 #: 观测面）。任务结束自己摘除。
 _running: set[asyncio.Task[None]] = set()
 
+#: 仍在跑的任务 → 它记账的那个 :class:`DetachedTurn`（唯一用途是**读**：
+#: :func:`running_turns` 要从任务反查「这是哪个会话的第几轮、已经吐了多少字」）。
+#:
+#: 为什么要单开一张表：``_running`` 里只有 ``asyncio.Task``，任务本身不暴露
+#: 这些事实；而订阅方（``GET /sessions/{id}/background``）一个字段也不能缺。
+#: 本表**不参与调度**：删掉它 detached 续跑逐字不变，只是「后台还有什么在跑」
+#: 这个视图会空。登记点因此只有 :meth:`DetachedTurn.hand_off` 一处、摘除在
+#: :func:`_forget` 一处，不散在业务分支里。
+_running_turns: dict[asyncio.Task[None], DetachedTurn] = {}
+
 
 def running_tasks() -> frozenset[asyncio.Task[None]]:
     """当前仍在跑的 detached 任务快照（测试等待 / 运维观测用）。"""
     return frozenset(_running)
+
+
+def running_turns() -> list[dict[str, Any]]:
+    """当前仍在跑的 detached 轮次快照（只读；「后台还有什么在跑」的数据源）。
+
+    Returns:
+        ``[{run_id, session_id, agent, turn, started_at, answer_chars}]``，按开跑
+        时刻升序（先开始的在前），最多与 ``_running`` 同量级。``started_at`` 是
+        ISO 字符串（墙钟，可直接展示），``agent`` 是后端 kind，``turn`` 是轮次号，
+        ``answer_chars`` 是已流出正文长度（粗粒度进度）。
+
+    只在**当前进程**内有效：detached 任务与它锁在同一个事件循环里，跨进程的
+    后台工作（django-q 子任务 / 任务式会话）由 ``services/background.py`` 另取。
+    """
+    found: list[tuple[float, dict[str, Any]]] = []
+    for task in _running:
+        turn = _running_turns.get(task)
+        if turn is None:
+            continue
+        found.append(
+            (
+                turn.started,
+                {
+                    "run_id": turn.run_id,
+                    "session_id": turn.session_id,
+                    "agent": turn.agent_kind,
+                    "turn": turn.turn_no,
+                    "started_at": turn.started_at.isoformat(),
+                    "answer_chars": turn.answer_chars,
+                },
+            )
+        )
+    found.sort(key=lambda pair: pair[0])
+    return [item for _started, item in found]
 
 
 class DetachedTurn:
@@ -245,6 +291,23 @@ class DetachedTurn:
         if self.first_token_at is None:
             self.first_token_at = time.monotonic()
 
+    # ── 只读派生（「后台还有什么在跑」视图用，不参与本轮任何行为） ──────────
+
+    @property
+    def started_at(self) -> datetime:
+        """本轮开始的**墙钟**时刻。
+
+        ``started`` 是 ``time.monotonic()``（算时长用），不能直接给用户看，也不能
+        落库；这里按「现在 - 已跑时长」换算回墙钟。不新存一个 ``datetime`` 字段
+        的原因：那样两处时间戳迟早会不一致（一处忘更新就是错的进度）。
+        """
+        return timezone.now() - timedelta(seconds=time.monotonic() - self.started)
+
+    @property
+    def answer_chars(self) -> int:
+        """已流出的正文长度（「后台跑到哪了」的粗粒度进度；不含 thinking / 工具结果）。"""
+        return len("".join(self.parts))
+
     # ── 断开交接 ──────────────────────────────────────────────────────
 
     def hand_off(self, events: AsyncGenerator[StreamFrame, None]) -> None:
@@ -265,6 +328,7 @@ class DetachedTurn:
             self.memo.parts = list(self.parts)
         self.task = asyncio.create_task(self._run(events), name=f"agent-detached:{self.run_id}")
         _running.add(self.task)
+        _running_turns[self.task] = self
         self.task.add_done_callback(_forget)
         logger.info(
             "客户端已断开，本轮转后台续跑 session=%s run=%s 已流出 %s 段",
@@ -511,6 +575,7 @@ def lane_finish_reason(*, cancelled: bool, follow_ok: bool) -> Any:
 def _forget(task: asyncio.Task[None]) -> None:
     """detached 任务结束：摘除强引用；异常只留日志（已无响应通道可报）。"""
     _running.discard(task)
+    _running_turns.pop(task, None)
     if task.cancelled():
         logger.info("detached 任务被取消")
         return

@@ -307,6 +307,12 @@ export type {
 } from './api-types'
 
 /**
+ * 后台清单（`GET agent/sessions/{id}/background`）。类型手写、落在 api 层，
+ * 因为它是「生成物还没刷」的过渡契约（理由见 `api/background.ts` 文件头）。
+ */
+export type { BackgroundItem, BackgroundKind, BackgroundOut } from './api/background'
+
+/**
  * `/` 命令菜单项（技能补全 / 内置命令）；构建与过滤见 domain.ts，交互见 hooks/use-slash-menu。
  * 字段口径：`key` 是列表 key（`skill-<技能key>` / `command-名`）；`id` 是技能名 / 命令 id；
  * `label` 是展示名；`badge` 是标题右侧的小徽标（技能项为「我的 / 系统」，命令项无）；

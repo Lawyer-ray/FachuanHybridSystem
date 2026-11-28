@@ -32,7 +32,7 @@ import { createTurnHandlers } from '../turn-handlers'
 import type { AgentSpec, CopilotState, SelectionQuote, TurnStats } from '../types'
 import { bumpSessionEpoch } from './session-epoch'
 import type { GetState, SetState } from './slice'
-import { markInterrupted, settleAfterStream } from './turn-settle'
+import { markInterrupted, settleAfterStream, settleRunningTools } from './turn-settle'
 
 type CopilotSet = SetState<CopilotState>
 type CopilotGet = GetState<CopilotState>
@@ -314,6 +314,8 @@ export async function runAnswerStream(args: {
     if (ctrl.signal.aborted) {
       // 主动停止：保留已流出正文与统计，只标截断（服务端已落 truncated）
       markInterrupted(set, laneIds)
+      // 本轮还在等结果的工具行同样结算成「已中止」——中断后 `tool_result` 不会再来
+      settleRunningTools(set, laneIds)
     } else {
       // 真失败（网络断/HTTP 错）：重拉历史对齐服务端落库结果，再提示
       if (get().sessionId) {
