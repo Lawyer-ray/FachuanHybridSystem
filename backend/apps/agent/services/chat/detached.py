@@ -242,8 +242,13 @@ class DetachedTurn:
             with contextlib.suppress(Exception):
                 await stream.aclose()
 
-    async def _absorb(self, event: StreamFrame) -> list[dict[str, Any]]:
-        """记一帧账并按帧落库，返回需要**紧随其后**转发的附加帧（本轮新引用）。"""
+    async def _absorb(self, event: dict[str, Any]) -> list[dict[str, Any]]:
+        """记一帧账并按帧落库，返回需要**紧随其后**转发的附加帧（本轮新引用）。
+
+        入参刻意收窄成 ``dict``：调用方 ``_watched`` 已经排掉了 ``None`` 让位 tick，
+        这里再声明 ``StreamFrame``（``dict | None``）会让每个 ``event.get`` 都要
+        先做一次类型收窄，mypy 的全量门（0 错）过不去。
+        """
         kind = event.get("type")
         if kind == "delta":
             # delta 先入账再转发：生成器停在 yield 点被打断时，已送达的最后一段

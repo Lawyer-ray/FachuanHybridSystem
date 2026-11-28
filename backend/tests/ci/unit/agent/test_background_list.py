@@ -288,15 +288,24 @@ class TestBackgroundEndpoint:
     @pytest.mark.django_db
     def test_other_users_session_is_404(self) -> None:
         """别人的会话必须 404（不是 403）：连「这个 id 存在」都不该泄露。"""
-        owner, _ = _make_user("bg-owner-2")
+        owner, owner_client = _make_user("bg-owner-2")
         session = AgentSession.objects.create(title="别人的", origin="chat", user=owner)
         _, intruder = _make_user("bg-intruder")
 
-        assert intruder.get(f"{BASE}/{session.session_id}/background").status_code == 404
+        response = intruder.get(f"{BASE}/{session.session_id}/background")
+        assert response.status_code == 404
+        # 不只看状态码：响应体里**不许**出现这位会话的任何东西（标题、条目清单）。
+        # 单看 404 无法区分「按归属拒绝」与「路由/参数坏了」——下面那条正向断言才是对照。
+        assert session.title not in response.content.decode()
+        assert "items" not in response.json()
+        # 对照：owner 本人看同一个 id 是 200（证明 404 是归属判定的结论，不是坏路由）
+        assert owner_client.get(f"{BASE}/{session.session_id}/background").json()["running"] == 0
 
     def test_requires_auth(self, api_client: Any) -> None:
         response = api_client.get(f"{BASE}/{uuid.uuid4()}/background")
         assert response.status_code in (401, 403)
+        # 未登录不能拿到任何会话内容：响应体里不能有清单字段
+        assert "items" not in response.json()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -376,8 +385,15 @@ class TestSubtaskEndpoint:
 
     @pytest.mark.django_db
     def test_other_users_session_is_404(self) -> None:
-        owner, _ = _make_user("subtask-owner")
+        owner, owner_client = _make_user("subtask-owner")
         session = AgentSession.objects.create(title="别人的", origin="chat", user=owner)
         _, intruder = _make_user("subtask-intruder")
+        AgentSubtask.objects.create(parent_session=session, prompt="别人的子任务", status="succeeded")
 
-        assert intruder.get(f"{BASE}/{session.session_id}/subtasks").status_code == 404
+        response = intruder.get(f"{BASE}/{session.session_id}/subtasks")
+        assert response.status_code == 404
+        # 子任务正文一个字都不许漏（404 的 body 里出现 prompt 就是事故）
+        assert "别人的子任务" not in response.content.decode()
+        # 对照：owner 本人拿得到，且裁剪字段在
+        rows = owner_client.get(f"{BASE}/{session.session_id}/subtasks").json()
+        assert [row["label"] for row in rows] == ["别人的子任务"]

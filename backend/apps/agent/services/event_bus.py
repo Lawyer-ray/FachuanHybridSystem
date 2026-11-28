@@ -379,7 +379,10 @@ def record_frame(session_id: str, event: dict[str, Any]) -> int | None:
         now_ms = int(time.time() * 1000)
         if seq < now_ms:
             seq = int(client.incrby(seq_key, now_ms - seq + 1))
-        payload = {"seq": str(seq), "data": json.dumps(event, ensure_ascii=False)}
+        # 键值都显式标 ``Any``：redis 的 xadd 存根把参数声明成
+        # ``dict[bytes|str|int|float, ...]``，而 dict 在键上是**不变参数**，
+        # ``dict[str, str]`` 会被判成不兼容（mypy 全量门要求 0 错）。
+        payload: dict[Any, Any] = {"seq": str(seq), "data": json.dumps(event, ensure_ascii=False)}
         try:
             client.xadd(key, payload, id=f"{seq}-0", maxlen=REDIS_MAX_LEN, approximate=True)
         except _CACHE_ERRORS:
