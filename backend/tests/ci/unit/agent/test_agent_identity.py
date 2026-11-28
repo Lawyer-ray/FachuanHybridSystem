@@ -177,7 +177,12 @@ def _make_session_sync() -> AgentSession:
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_cancel_persists_partial_assistant_text(_fake_runtime: asyncio.Event) -> None:
-    """客户端中途断开：已流出的部分回答要落库并标 truncated（此前会整段丢失）。
+    """客户端中途断开：本轮**转后台跑完**并完整落库（v27.30.11 的行为变更）。
+
+    旧契约是「断开 = 中止后端，把已流出的半段标 truncated 落库」。新契约是
+    「断开 = 把事件流交给后台任务跑到自然结束」（见 ``services/chat/detached.py``）：
+    律师网络闪一下不再白跑一轮（多花一份钱、还得重问），代价是**按下停止**
+    也会在后台跑完——所以这里断言的是完整正文 + ``detached`` 标记，而不是截断。
 
     async 测试里的 ORM 写经 asgiref 执行器线程的独立连接提交，逃出
     pytest-django 的事务包裹——用 transaction=True 以真实提交语义断言。
@@ -207,7 +212,10 @@ async def test_cancel_persists_partial_assistant_text(_fake_runtime: asyncio.Eve
         await asyncio.sleep(0.05)
     assert msg is not None, "取消路径未落库助手文本"
     assert msg.content == "第一段"
-    assert msg.metadata.get("truncated") is True
+    # 断开后本轮继续跑完：正文完整、不标截断，但必须留“这是断线续跑”的痕
+    assert msg.metadata.get("detached") is True
+    assert msg.metadata.get("truncated") is not True
+    assert msg.metadata.get("finish_reason") == "ok"
 
 
 @pytest.mark.django_db(transaction=True)

@@ -40,11 +40,9 @@ from ...pi.rpc_client import PiError, PiNotAvailableError
 from ...sse_types import FinishReason
 from ..event_bus import get_bus, redis_cache_enabled
 from ..history import render_transcript
-from ..memory_tasks import enqueue_extraction
 from ..session_cleanup import has_pi_session
 from ..skills.expand import expand_skill_prompt
-from . import env, persist, profile
-from .citations import CitationCollector
+from . import detached, env, persist, profile
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +106,9 @@ def _lane_finish_reason(*, cancelled: bool, follow_ok: bool) -> FinishReason:
 
     ``cancelled`` 只在落库 metadata 里出现：客户端断开时生成器已被关闭，没有
     通道发 ``done``（见 ``sse_types.WIRE_UNREACHABLE``）。
+
+    全仓**唯一**实现：落库那份 metadata 现在由 ``detached.DetachedTurn.finish``
+    统一写（主路径与断线续跑共用），它按需回取本函数，不要在那里另写一套。
     """
     if cancelled:
         return "cancelled"
@@ -546,38 +547,24 @@ async def stream_chat(
 
     follow_ok = True
     cancelled = False
-    #: 本轮助手消息的主键（落库后填，拿不到保持 ``None``）。
-    #:
-    #: ``done.message_id`` 靠它把前端刚跑完的气泡与库里那行对上：拿不到主键时，
-    #: 评分与「继续生成」在刷新本会话之前都是灰的（``DoneEvent.message_id`` 契约
-    #: 早就声明了这个字段，只是运行时一直没发）。赋值点在 ``finally`` 的落库分支，
-    #: 而 ``done`` 在 ``finally`` **之后**才 yield——顺序是硬的：先拿到主键再发 done。
-    assistant_message_id: int | None = None
-    # 实际使用的模型：先用**本轮显式指定**的那个（``model`` 入参），跑完若有后端
-    # 回报的真实模型则覆盖它（见下方 ``result_for``）。不要在这里重新置 None——
-    # 那会让「用户选了模型」在成本记录 / 助手消息 metadata 里全部变空，界面上
-    # 看不到这一栏到底用了什么。
-    used_model: str | None = model
-    assistant_parts: list[str] = []
-    output_tokens_total = 0
-    input_tokens_total = 0
-    # 缓存 token 单独累加，**不能**并进 input（cacheRead 是每轮重读的累计
-    # 前缀，累加会严重虚高）。详情见 AgentRun.cache_read_tokens 注释。
-    cache_read_total = 0
-    cache_write_total = 0
-    tool_calls_total = 0
     # 上下文水位（轮结束、pi 关闭前取一次；拿不到保持 None，不编造 0）
     context_used: int | None = None
     context_total: int | None = None
     error_kind = ""
     started = time.monotonic()
-    # 本轮引用的分配器（检索类工具结果 → ``[Kn]`` 来源）。每栏各持一个：多答时
-    # 三栏的正文各自编号，互不干扰（前端也按栏渲染角标）。
-    citations = CitationCollector()
-    # 首个 token 的时刻（TTFT 的分子）。取 ``delta`` 或 ``thinking`` 中**先到的
-    # 那一个**：思考 token 已经开始计费、也在等它，只算正文会把「模型先想了 8 秒」
-    # 藏起来——而那正是律师最常抱怨的「半天没反应」。
-    first_token_at: float | None = None
+    # 本轮的记账 + 收尾落库全在 ``DetachedTurn`` 上：它既是下面 SSE 循环的记账器，
+    # 也是客户端断开后 detached 任务的记账器（落库规则只此一份，见 detached.py）。
+    state = detached.DetachedTurn(
+        session=session,
+        backend=backend,
+        run_id=run_id,
+        turn_no=turn_no,
+        started=started,
+        user_id=user_id,
+        model=model,
+        persist_assistant=persist_assistant,
+        memo=memo,
+    )
     try:
         yield {"type": "meta", "session_id": str(session.session_id), "agent": backend.kind, "run_id": run_id}
         # 开流即告知「正在思考」：后台进程启动、排队、建连都要时间，这段时间前端
@@ -609,12 +596,14 @@ async def stream_chat(
             # 发布前试跑：绕过 isolated 的强制空块（常规路径恒 None）。
             skill_block_override=skill_block_override,
         )
-        stream = backend.stream(ctx)
+        # 记账与逐帧落库交给 ``watch`` 包出来的转发流；SSE 循环只负责转发。
+        # 客户端断开时这个生成器会被整体交给后台任务（见下面的 ``hand_off``）。
+        watched = state.watch(backend.stream(ctx))
         # 收到 done 就别再 aclose：后端在 done 之前已经写好 ``result``（见
         # ``pi_backend`` 的 done 分支），aclose 只会白跑一遍关闭流程。
         stream_exhausted = False
         try:
-            async for event in stream:
+            async for event in watched:
                 # ``None`` 是后端「本 tick 无事件」的让出信号：借这个 tick 把外部总线
                 # 里的审批事件推进来（审批不走后端事件流，见 pi_backend 模块说明）。
                 while external_queue is not None:
@@ -625,46 +614,7 @@ async def stream_chat(
                 if event is None:
                     continue
 
-                # delta 先入账再 yield：生成器停在 yield 点被打断（客户端断开）
-                # 时，已送达的最后一段增量必须已经在落库缓冲里
-                if event.get("type") == "delta":
-                    assistant_parts.append(str(event.get("content") or ""))
-                    if first_token_at is None:
-                        first_token_at = time.monotonic()
-                elif event.get("type") == "thinking":
-                    if first_token_at is None:
-                        first_token_at = time.monotonic()
-                elif event.get("type") == "usage":
-                    # pi 的精确计数：一轮里工具循环会产出多段 assistant，逐段累加
-                    output_tokens_total += int(event.get("output_tokens") or 0)
-                    input_tokens_total += int(event.get("input_tokens") or 0)
-                    cache_read_total += int(event.get("cache_read_tokens") or 0)
-                    cache_write_total += int(event.get("cache_write_tokens") or 0)
-                elif event.get("type") == "tool_call":
-                    tool_calls_total += 1
-                elif event.get("type") == "compaction" and event.get("phase") == "end":
-                    # 自动压缩完成：Django 消息表是回放权威，必须留痕；
-                    # 否则律师重开会话只看到 AI「失忆」，没有任何解释。
-                    await persist._persist_compaction_message(session, "自动压缩上下文")
                 yield event
-                if event.get("type") == "tool_result":
-                    # 工具结果也带 agent_kind：双答时两栏的证据必须能对回各自的栏
-                    await persist._persist_tool_message(session, event, backend.kind, turn_no=turn_no)
-                    # 检索类工具结果 → 本轮新增引用（一次工具调用一帧，只带新增）。
-                    # ``is_error`` 的结果不产引用：失败调用的 result 是错误文案，
-                    # 里面不会有命中，强行解析只会造出没有来源的角标。
-                    if not event.get("is_error"):
-                        new_refs = citations.ingest(
-                            tool_name=str(event.get("name") or ""),
-                            result=event.get("result"),
-                        )
-                        if new_refs:
-                            yield {
-                                "type": "citations",
-                                "citations": citations.wire(new_refs),
-                                "agent": backend.kind,
-                                "run_id": run_id,
-                            }
                 if event.get("type") == "done":
                     # 记下「已见过 done」，但**不 break**：后端生成器在 done 之后还有
                     # 代码（finally 里注销 live session、收掉挂起的 __anext__；再退
@@ -673,42 +623,32 @@ async def stream_chat(
                     # 后端保证 done 是最后一个事件（见 ``base.py`` 契约），所以下一
                     # 轮 async for 就结束。
                     stream_exhausted = True
+        except (GeneratorExit, asyncio.CancelledError):
+            # 客户端断开（含前端「点停止」）：**不再 abort 后端**，把还活着的转发流
+            # 交给后台任务跑完并落库（见 detached.py）。行为变更：按下停止后这一轮
+            # 仍会在后台跑完，前端刷新历史才看得到完整回答。
+            state.hand_off(watched)
+            raise
         finally:
-            # 客户端断开 / 取消时本生成器停在 ``yield`` 点收到 GeneratorExit。后端那侧
-            # 必须被关掉：它的 finally 要注销 live session、收掉挂起的 ``__anext__``，
-            # ``pool.acquire`` 的退出路径才走得到取消分支
+            # 后端那侧必须被关掉：它的 finally 要注销 live session、收掉挂起的
+            # ``__anext__``，``pool.acquire`` 的退出路径才走得到取消分支
             # （close(abort_running=True) → 先 clear_queue + abort 再关进程）。
             #
-            # **不能在这里 await ``stream.aclose()``**：真实 pi 进程的关闭要屏蔽外层
-            # 取消、跑完整套 abort 流程（可能耗时数百毫秒），而 GeneratorExit 路径上
-            # 的 await 会把「用户按停止」变成「等半天没反应」——原实现在这里也不
-            # await，取消语义由 ``pool.acquire.__aexit__`` 自己担。改成派一个后台
-            # 任务去关：既不会卡住前端，也不会因 GC 时机不确定而泄漏子进程。
-            if not stream_exhausted:
-                task = asyncio.ensure_future(stream.aclose())
+            # **不能在这里 await ``watched.aclose()``**：真实 pi 进程的关闭要屏蔽
+            # 外层取消、跑完整套 abort 流程（可能耗时数百毫秒），而 GeneratorExit
+            # 路径上的 await 会把「用户按停止」变成「等半天没反应」——改成派一个
+            # 后台任务去关：既不会卡住前端，也不会因 GC 时机不确定而泄漏子进程。
+            # 已交接（``state.detached``）时**不关**：那个流正由后台任务接着跑。
+            if not stream_exhausted and not state.detached:
+                task = asyncio.ensure_future(watched.aclose())
                 task.add_done_callback(persist._log_task_failure)
 
-        # 收尾事实（实际模型、上下文水位）按 run_id 向后端取——异步生成器的 return
-        # 值取不到，而后端在 done 之前就已把它写好。后端没实现 ``result_for`` 时
-        # 保持上面的缺省值（模型 = 本轮显式指定的那个，可能为 ``None``；水位
-        # ``None``），不编造数据。
-        result_for = getattr(backend, "result_for", None)
-        result = result_for(run_id) if result_for is not None else None
-        if result is not None:
-            # 实际用的模型与水位都要回写：SessionOut 如实回报（客户端不再传模型），
-            # done 事件与 AgentRun 也要用同一个值（两处不一致会让成本对不上账）。
-            used_model = result.model
-            context_used, context_total = result.context_used, result.context_total
-            if used_model and used_model != session.llm_model:
-                await AgentSession.objects.filter(pk=session.pk).aupdate(llm_model=used_model)
-
     except (GeneratorExit, asyncio.CancelledError):
-        # 客户端断开/中止：已流出的部分回答也要落库（见 finally），再按生成器语义上抛。
-        # 真正把「停」传递给 pi 的动作在 ``pool.acquire`` 的取消分支（
-        # close(abort_running=True) → 先 clear_queue + abort 再关进程），
-        # 那里能屏蔽外层取消、保证 abort 真写得进 stdin。
+        # 客户端断开/中止：本轮已交给后台任务续跑（见上面内层 ``hand_off``），这里
+        # 只做记录并按生成器语义上抛。真正把「停」传递给 pi 的动作已不存在——
+        # 断连不再等于中止。
         cancelled = True
-        logger.info("用户中止本轮对话 session=%s，已流出的 %s 段将落库", session.pk, len(assistant_parts))
+        logger.info("客户端断开 session=%s，本轮转后台续跑（已流出 %s 段）", session.pk, len(state.parts))
         raise
     except PiNotAvailableError as exc:
         follow_ok = False
@@ -741,123 +681,12 @@ async def stream_chat(
         if external_queue is not None:
             await bus.unregister(str(session.session_id), external_queue)
 
-        # 运行记录落库（成功 / 取消 / 出错三态都记）。
-        # 只记成功等于把最贵的失败藏起来：用户按停止时模型可能已跑了大半
-        # token，网关超时重试三次也是真金白银。
-        await persist._record_run(
-            session=session,
-            user_id=user_id,
-            model=used_model,
-            # 这一轮**实际**用的后端（不是会话默认的那个）：多答一轮会同时落 N 条
-            # 记录，缺了它账上只能按模型名反猜哪条属于哪一栏。
-            agent_kind=backend.kind,
-            cancelled=cancelled,
-            error_kind=error_kind,
-            turn_no=turn_no,
-            input_tokens=input_tokens_total,
-            output_tokens=output_tokens_total,
-            cache_read_tokens=cache_read_total,
-            cache_write_tokens=cache_write_total,
-            tool_calls=tool_calls_total,
-            duration_ms=int((time.monotonic() - started) * 1000),
-            context_used_tokens=context_used,
-            context_total_tokens=context_total,
+        # 收尾（取后端收尾事实 → AgentRun → 助手正文 → 记忆抽取入队）只有这一份，
+        # 主路径与断线续跑共用；上下文水位由它交回来给下面的 done 帧用。
+        # 已交接给后台任务时它是空操作——那一轮的收尾由后台任务独占执行。
+        _, context_used, context_total = await state.finish(
+            cancelled=cancelled, follow_ok=follow_ok, error_kind=error_kind
         )
-
-        # 助手文本落库放在 finally：取消/出错路径已流出的部分回答同样要保住
-        # （用户看着三段回答按停止，重开会话不能全没）。取消路径里允许 await
-        # （禁止的只是 yield）；若外层任务仍在取消中，await 会立刻抛
-        # CancelledError——用 shield 保住写入，外层继续上抛、内层后台完成。
-        assistant_text = "".join(assistant_parts).strip()
-        # metadata 两条路径都要（落库 / 交回调用方），放在 if 外面算
-        assistant_metadata: dict[str, Any] = {}
-        if assistant_text:
-            assistant_metadata = {"model": used_model or ""}
-            if output_tokens_total > 0:
-                assistant_metadata["output_tokens"] = output_tokens_total
-            if cancelled or not follow_ok:
-                assistant_metadata["truncated"] = True
-            # “这轮怎么结束的”落库：历史回放（重开会话 / 第二天再看）拿不到 SSE，
-            # 只有这一份记录。前端 ``turn-actions.canContinue`` 靠它判断「能不能
-            # 继续生成」，旧实现只能看 ``truncated``，而「降级」与「取消」在
-            # ``truncated`` 里长得一模一样。
-            #
-            # 值是 ``FinishReason``（与 ``done.finish_reason`` 同一枚举）：
-            # ``cancelled`` 只可能出现在这里——客户端断开时生成器已被关闭，
-            # 根本没有通道发 ``done``（见 ``sse_types.WIRE_UNREACHABLE``）。
-            #
-            # 多答路径（``multi.py``）会在整轮结束后用**轮级**结论覆盖这个值：
-            # 单栏视角说 ok 的那一栏，可能同轮的另一栏已经炸了（轮级 = degraded）。
-            # 这里先写栏级值是取消/中途失败时的兜底（那时 multi 的收尾代码跑不到）。
-            assistant_metadata["finish_reason"] = _lane_finish_reason(cancelled=cancelled, follow_ok=follow_ok)
-            # 分栏用量落库：``turnStatsByLane`` 原本只在内存、每轮清空，于是
-            # 「哪一栏更贵更慢」这个多答的核心卖点刷新就没了。键是后端 kind
-            # （多答时每栏各存自己那条消息，单栏也存一条）。
-            # 四个键名与前端 ``usageByLane`` 的读取口径一致（snake_case）。
-            assistant_metadata["usage_by_lane"] = {
-                backend.kind: {
-                    "output": output_tokens_total,
-                    "input": input_tokens_total,
-                    "cache_read": cache_read_total,
-                    "cache_write": cache_write_total,
-                }
-            }
-            # TTFT：拿不到（后端一个 token 事件都没发：出错 / 秒退）就不写这个键，
-            # **不编造 0**——0ms 首字是一个不可能的数，写进去会污染性能对比。
-            if first_token_at is not None:
-                assistant_metadata["ttft_ms"] = max(0, int((first_token_at - started) * 1000))
-            # 本轮全部引用落库：历史回放（刷新 / 第二天再看）拿不到 SSE 的
-            # ``citations`` 帧，只有这份 metadata 能重建正文里的角标与来源卡。
-            if citations.all:
-                assistant_metadata["citations"] = citations.wire()
-        if memo is not None:
-            # 交回调用方落库（persist_assistant=False）：正文与 metadata 都要给，
-            # 否则调用方只能自己重算一遍 token 与截断标记，两处必然漂移。
-            memo.parts = list(assistant_parts)
-            memo.metadata = assistant_metadata
-        if assistant_text and not persist_assistant:
-            logger.debug("助手正文交由调用方落库 session=%s run=%s", session_id, run_id)
-        elif assistant_text:
-            metadata = assistant_metadata
-            persist_coro = AgentMessage.objects.acreate(
-                session=session,
-                role=AgentMessage.Role.ASSISTANT,
-                content=assistant_text,
-                metadata=metadata,
-                # 单后端轮次也标注来源：历史回放要靠它区分双答轮次的两栏与
-                # 普通轮次的一条（空串 = 引入本字段前的旧数据）。
-                agent_kind=backend.kind,
-                turn_no=turn_no,
-            )
-            if cancelled:
-                task = asyncio.ensure_future(persist_coro)
-                task.add_done_callback(persist._log_task_failure)
-                with contextlib.suppress(asyncio.CancelledError):
-                    message = await asyncio.shield(task)
-                    assistant_message_id = message.pk
-                    if memo is not None:
-                        memo.message_id = assistant_message_id
-            else:
-                try:
-                    message = await persist_coro
-                    assistant_message_id = message.pk
-                    if memo is not None:
-                        # 主键交回调用方：多答要用它把**轮级** finish_reason 写进
-                        # 这一行（见 ``multi._stamp_turn_finish_reason``）。
-                        memo.message_id = assistant_message_id
-                except Exception:
-                    logger.warning("助手消息落库失败", exc_info=True)
-
-        # 会话收尾后异步抽取个人记忆（→ pending，等律师确认）。
-        #
-        # 为什么在这里而不是 pi 扩展里：本系统每请求起一个 pi 进程、用完即关，
-        # 取消路径走 ``abort_running=True``，``session_shutdown`` 不保证干净触发；
-        # 且 pi core 等 shutdown handler 无超时，同步调 LLM 会把关闭拖死。
-        # 取消的运行同样入队：用户按停止不代表前面说的偏好不值得记。
-        try:
-            await asyncio.shield(sync_to_async(enqueue_extraction, thread_sensitive=False)(str(session.session_id)))
-        except Exception:
-            logger.warning("记忆抽取入队失败（不影响对话）", exc_info=True)
 
     if follow_ok:
         # 线上**唯一**的那条 done（每栏各一条）。三个字段不能省：
@@ -874,7 +703,7 @@ async def stream_chat(
             "run_id": run_id,
             # 本轮落库的助手消息主键（拿不到 = ``None``，例如后端一字未出）：
             # 前端拿到它才能立刻给实时气泡挂上可评分 / 可续写的库主键。
-            "message_id": assistant_message_id,
+            "message_id": state.assistant_message_id,
             "finish_reason": "ok",
             "context_used_tokens": context_used,
             "context_total_tokens": context_total,

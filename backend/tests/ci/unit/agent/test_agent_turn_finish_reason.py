@@ -239,12 +239,13 @@ class TestFinishReasonMetadata:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
-    async def test_cancelled_is_recorded_even_though_unreachable_on_the_wire(self) -> None:
-        """用户按停止：已流出的正文落库，``finish_reason="cancelled"``。
+    async def test_disconnect_continues_in_background_and_records_detached(self) -> None:
+        """用户按停止（= 断连）：**不中止**，后台跑完并落 ``finish_reason="ok"``。
 
-        这个值**不可达于 SSE**（``WIRE_UNREACHABLE``）：生成器已被关闭，没有通道
-        发 done。所以它是「只在 metadata 里」的事实——也正是前端判断「这轮是被
-        停止的，可以继续生成」的唯一依据。
+        行为变更（ACP-v2 C5）：断连不再 abort 后端，所以这一路径已经**不会**再
+        写出 ``cancelled`` 这个值——它是「真的中止了」的结论，而断连不再等于中止。
+        助手消息改标 ``detached: true``：历史回放据此知道「这一轮是用户走了之后
+        在后台补完的」。
         """
         release = asyncio.Event()
 
@@ -252,7 +253,7 @@ class TestFinishReasonMetadata:
             async def _stream(self, ctx: RunContext) -> AsyncGenerator[dict[str, Any] | None, None]:
                 yield {"type": "delta", "content": "第一段"}
                 await release.wait()
-                yield {"type": "delta", "content": "不该出现"}
+                yield {"type": "delta", "content": "后台跑完的第二段"}
 
         register(_BlockingBackend(PRIMARY, []))
         session = await _make_session()
@@ -267,9 +268,10 @@ class TestFinishReasonMetadata:
         release.set()
 
         row = await _wait_assistant_row(session)
-        assert row.content == "第一段"
-        assert row.metadata["finish_reason"] == "cancelled"
-        assert row.metadata["finish_reason"] in {"cancelled"} | set(WIRE_UNREACHABLE)
+        assert row.content == "第一段后台跑完的第二段"
+        assert row.metadata["detached"] is True
+        assert row.metadata["finish_reason"] == "ok"
+        assert row.metadata["finish_reason"] not in WIRE_UNREACHABLE
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
