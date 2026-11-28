@@ -89,6 +89,7 @@ GATEWAY_ADAPTERS: tuple[str, ...] = (
     # 对它来说「不复制知识」的守卫是断言 3（不得出现 wire 字段字面构造），而非要求它
     # 多一个只为满足检查的 import。
     "apps/agent/backends/antigravity_backend.py",
+    "apps/agent/backends/pydantic_ai_backend.py",
 )
 
 #: 思考能力特征串。只列**不会与自然语言撞车**的 4 条：

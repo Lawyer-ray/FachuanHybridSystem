@@ -49,6 +49,7 @@ _BACKEND_LABELS: dict[str, tuple[str, str]] = {
     "codex": ("codex", "OpenAI 官方 coding agent（app-server 接入，含执行前审批）"),
     "cline": ("cline", "Cline SDK（Node 桥接入，工具面来自共享 MCP）"),
     "qoder": ("Qoder", "Qoder Agent SDK（默认用 Qoder 云模型，工具面来自共享 MCP）"),
+    "pydantic-ai": ("Pydantic AI", "Pydantic AI v2 原生运行时（直连律所 LLM 平台，支持参数级四级审批）"),
 }
 
 #: dsh 的 Python SDK 模块名（可用性自检用）。
@@ -181,6 +182,15 @@ def _cline_probe() -> tuple[bool, str]:
     return True, ""
 
 
+def _pydantic_ai_probe() -> tuple[bool, str]:
+    """pydantic-ai 后端能不能用：只看包在不在（纯 find_spec，不拉进程、不查库）。"""
+    from ..backends.pydantic_ai_backend import is_available
+
+    if not is_available():
+        return False, "未安装 pydantic-ai（pydantic-ai==2.77.0）"
+    return True, ""
+
+
 def _qoder_probe() -> tuple[bool, str, str]:
     """qoder 后端能不能用 + 需要用户做什么：``(available, reason, action)``。
 
@@ -259,6 +269,8 @@ def _collect_backend_options() -> list[BackendOptionOut]:
             available, reason = _codex_probe()
         elif kind == "cline":
             available, reason = _cline_probe()
+        elif kind == "pydantic-ai":
+            available, reason = _pydantic_ai_probe()
         elif kind == "qoder":
             available, reason, qoder_action = _qoder_probe()
         else:
@@ -347,6 +359,16 @@ def _collect_backend_options() -> list[BackendOptionOut]:
                 {},
                 available=False,
                 reason="未注册 QoderBackend（缺 qoder-agent-sdk 或接入未完成）",
+                models=[],
+            )
+        )
+    if "pydantic-ai" not in registered:
+        options.append(
+            _backend_option(
+                "pydantic-ai",
+                {},
+                available=False,
+                reason="未注册 PydanticAiBackend（缺 pydantic-ai 或接入未完成）",
                 models=[],
             )
         )

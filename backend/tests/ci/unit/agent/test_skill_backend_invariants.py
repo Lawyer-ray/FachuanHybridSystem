@@ -44,8 +44,8 @@ BUILTIN_FILE_TOOLS: frozenset[str] = frozenset(
     {"read", "bash", "edit", "write", "powershell", "grep", "find", "ls"}
 )
 
-#: 声明 ``PROMPT`` 的五个后端（顺序与 ``CONTRACT.md`` §9 的能力表一致）。
-PROMPT_BACKENDS: tuple[str, ...] = ("pi", "claude-agent", "qoder", "antigravity", "opencode")
+#: 声明 ``PROMPT`` 的六个后端（含 pydantic-ai）。
+PROMPT_BACKENDS: tuple[str, ...] = ("pi", "claude-agent", "qoder", "antigravity", "opencode", "pydantic-ai")
 
 #: 被硬锁在 ``TOOL_ONLY`` 的三个后端（未封内置文件工具 / 无人工审批）。
 TOOL_ONLY_BACKENDS: tuple[str, ...] = ("codex", "cline", "dsh")
@@ -102,6 +102,10 @@ def _capabilities(kind: str) -> Any:
         from apps.agent.backends import opencode_backend
 
         return opencode_backend.backend_capabilities()
+    if kind == "pydantic-ai":
+        from apps.agent.backends import pydantic_ai_backend
+
+        return pydantic_ai_backend.backend_capabilities()
     if kind == "codex":
         from apps.agent.backends import codex_backend
 
@@ -246,6 +250,10 @@ def _system_prompt(kind: str, ctx: RunContext, monkeypatch: pytest.MonkeyPatch) 
             {"base_url": "http://gw/v1", "api_key": "k", "model": "m", "models": []}, ctx
         )
         return str(payload["agent"][opencode_backend.FACHUAN_AGENT].get("prompt") or "")
+    if kind == "pydantic-ai":
+        from apps.agent.backends import pydantic_ai_backend
+
+        return pydantic_ai_backend._system_prompt_text(ctx)
     raise AssertionError(f"未知后端: {kind}")
 
 
