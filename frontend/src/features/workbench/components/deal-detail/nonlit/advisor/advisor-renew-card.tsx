@@ -1,21 +1,23 @@
 /**
- * 常年顾问 · 续签提醒（本页的主交互）
+ * 常年顾问 · 续签提醒
  *
  * 常法合同到期前如果不主动发起续签，客户往往就流失了；但「什么时候提、提多少钱」
- * 不能凭感觉——它取决于两件事：**还剩多少天**（时间窗）和**工时用了多少**（配额）。
- * 这里把两个信号合成一条可执行的建议，并让律师点一下就能把续签函跑出来。
+ * 不能凭感觉——它取决于**还剩多少天**和**这一年实际交付了多少**。这里把两个真实
+ * 信号合成一条可执行的建议。
  *
- * 判定规则在 `advisor-domain.buildRenewSuggestion`（可单测），组件只负责呈现与运行。
+ * ═══ 已下线的部分 ═══
+ * 原来卡底有一个「生成续签方案」按钮，点下去播一段 6 步进度条 + 假重试，最后弹
+ * toast 说「续签函草稿已写入合同文件夹」——后端并没有这个端点，文件也不会出现。
+ * 已删除；建议本身是算出来的（`buildRenewSuggestion`，可单测），要不要写函
+ * 由律师自己决定。
  */
 
-import { ArrowRight, RefreshCw, ShieldCheck } from 'lucide-react'
+import { ArrowRight, ShieldCheck, Sparkles } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-import { NonLitActionCard } from '../../nonlit-action-card'
-import { useNonLitAction } from '../../use-nonlit-action'
 import { Card } from '../../ui'
-import { buildRenewSuggestion, renewSteps, type RenewVerdict } from './advisor-domain'
+import type { RenewSuggestion, RenewVerdict } from './advisor-domain'
 
 const VERDICT_TONE: Record<RenewVerdict, { box: string; text: string; label: string }> = {
   renew: { box: 'border-status-green/40 bg-status-green-bg/60', text: 'text-status-green', label: '原价续签' },
@@ -23,28 +25,41 @@ const VERDICT_TONE: Record<RenewVerdict, { box: string; text: string; label: str
   hold: { box: 'border-border bg-secondary/60', text: 'text-secondary-foreground', label: '暂缓续签' },
 }
 
-export function AdvisorRenewCard() {
-  const suggestion = buildRenewSuggestion()
-  const act = useNonLitAction(renewSteps(), suggestion.headline)
+export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion | null }) {
+  // 合同没有到期日：剩余天数算不出来，「该不该续签」就是猜。直接出空态。
+  if (!suggestion) {
+    return (
+      <Card className="px-[18px] py-[15px]">
+        <div className="flex items-baseline gap-2">
+          <h3 className="text-[13px] font-[620]">续签提醒</h3>
+          <span className="text-[11px] text-muted-foreground">合同剩余天数 → 交付情况 → 续签建议</span>
+        </div>
+        <div className="mt-2.5 flex items-start gap-2 rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-2.5 text-[11px] leading-[1.7] text-muted-foreground">
+          <ShieldCheck className="mt-[2px] size-3.5 flex-none" />
+          <span>
+            合同还没填<b className="font-[620] text-foreground">到期日</b>，无法计算剩余天数，续签窗口判断不出来。
+            在「编辑项目」里补上到期日后，这张卡会自动给出续签建议。
+          </span>
+        </div>
+      </Card>
+    )
+  }
+
   const tone = VERDICT_TONE[suggestion.verdict]
 
   return (
     <Card className="px-[18px] py-[15px]">
-      <div className="flex items-baseline gap-2">
+      <div className="flex flex-wrap items-baseline gap-2">
         <h3 className="text-[13px] font-[620]">续签提醒</h3>
-        <span className="text-[11px] text-muted-foreground">合同剩余天数 → 工时使用率 → 续签建议</span>
+        <span className="text-[11px] text-muted-foreground">合同剩余天数 → 交付情况 → 续签建议</span>
         <span
-          className={cn(
-            'ml-auto rounded-[6px] border px-2 text-[11px] leading-[1.7] font-[620]',
-            tone.box,
-            tone.text,
-          )}
+          className={cn('ml-auto rounded-[6px] border px-2 text-[11px] leading-[1.7] font-[620]', tone.box, tone.text)}
         >
           {tone.label}
         </span>
       </div>
 
-      {/* 两条检测信号 */}
+      {/* 两条检测信号（值全部来自真实合同与真实事项） */}
       <div className="mt-2.5 grid grid-cols-2 gap-1.5 max-[820px]:grid-cols-1">
         {suggestion.signals.map((sig) => (
           <div key={sig.key} className="rounded-[8px] border border-border-light bg-background px-2.5 py-1.5">
@@ -65,43 +80,31 @@ export function AdvisorRenewCard() {
                 {sig.value}
               </span>
             </div>
-            <div className="mt-0.5 text-[10px] leading-[1.55] text-muted-foreground">{sig.reason}</div>
+            <p className="mt-0.5 text-[10px] leading-[1.55] text-muted-foreground">{sig.reason}</p>
           </div>
         ))}
       </div>
 
-      {/* 结论 + 动作 */}
+      {/* 结论 */}
       <div className={cn('mt-2.5 rounded-[9px] border px-3 py-2', tone.box)}>
-        <div className={cn('flex items-center gap-1.5 text-[11.5px] font-[620]', tone.text)}>
-          <ShieldCheck className="size-3.5" /> {suggestion.title}
+        <div className="flex items-baseline gap-2">
+          <Sparkles className={cn('size-3 flex-none', tone.text)} />
+          <span className={cn('text-[11.5px] font-[620] leading-[1.6]', tone.text)}>{suggestion.headline}</span>
+          {suggestion.suggestedFee != null ? (
+            <span className="ml-auto flex-none text-[11px] tabular-nums text-secondary-foreground">
+              建议报价 {suggestion.suggestedFee.toLocaleString('zh-CN')} 元
+            </span>
+          ) : null}
         </div>
-        <p className="mt-1 text-[11px] leading-[1.65] text-secondary-foreground">{suggestion.headline}</p>
         <ul className="mt-1.5 flex flex-col gap-[3px]">
           {suggestion.actions.map((a) => (
-            <li key={a} className="flex items-start gap-1.5 text-[10.5px] leading-[1.6] text-muted-foreground">
-              <ArrowRight className="mt-[3px] size-2.5 flex-none" />
-              <span className="min-w-0 flex-1">{a}</span>
+            <li key={a} className="flex items-start gap-1.5 text-[10.5px] leading-[1.6] text-secondary-foreground">
+              <ArrowRight className="mt-[3px] size-2.5 flex-none opacity-60" />
+              <span>{a}</span>
             </li>
           ))}
         </ul>
       </div>
-
-      <div className="mt-2.5">
-        <NonLitActionCard
-          title="生成续签方案"
-          desc="按剩余天数与工时使用率检测续签窗口，结合风险清单里未闭环的高等级项给出报价系数，草拟续签函并落到合同文件夹。"
-          actionLabel="检测并生成"
-          hint="4 项检测 · 约 4 秒 · 中途要确认"
-          state={act}
-        />
-      </div>
-
-      {act.phase === 'done' ? (
-        <div className="mt-2 flex items-center gap-2 rounded-[8px] border border-status-green/40 bg-status-green-bg/50 px-3 py-1.5 text-[10.5px] text-status-green">
-          <RefreshCw className="size-3 flex-none" />
-          续签函草稿：《法律顾问服务合同（第二期）》，报价 {suggestion.suggestedFee.toLocaleString('zh-CN')} 元／年
-        </div>
-      ) : null}
     </Card>
   )
 }

@@ -105,7 +105,7 @@ export interface ForeignLawVerifyResult {
   trace?: ForeignLawTraceStep[]
 }
 
-/** 一处在合同里出现的泰国法引用 */
+/** 一处在合同里出现的外国法引用（由律师录入，不预置任何条文） */
 export interface ThaiLawCitation {
   /** 合同里的第几条 */
   article: string
@@ -116,34 +116,6 @@ export interface ThaiLawCitation {
   /** 合同基于该条文得出的主张 */
   claim: string
 }
-
-/**
- * 演示用的引用清单。
- *
- * 刻意只留 3 条真实存在、能查到的：《泰国民商法典》第 538 / 546 / 549 条。
- * 数量少是为了演示时每条都能等它跑完（一条 6–8 秒，三条约 20 秒），
- * 而不是堆一堆走马观花。
- */
-export const DEMO_THAI_CITATIONS: ThaiLawCitation[] = [
-  {
-    article: '第三条 租金',
-    lawName: '民商法典',
-    section: '538',
-    claim: '租赁双方可约定租金调增，但单方将 CPI 全额转嫁缺乏对价平衡',
-  },
-  {
-    article: '第四条 押金',
-    lawName: '民商法典',
-    section: '546',
-    claim: '租赁期满后押金应予返还，仅在承租方实际欠付款项范围内可扣减',
-  },
-  {
-    article: '第六条 提前解约',
-    lawName: '民商法典',
-    section: '549',
-    claim: '提前解约的违约责任应与出租方实际损失相当',
-  },
-]
 
 /** BARLC 的国家代码（不是 ISO 的 TH） */
 export const BARLC_THAILAND = 'LAWCOUNTRYTG'
