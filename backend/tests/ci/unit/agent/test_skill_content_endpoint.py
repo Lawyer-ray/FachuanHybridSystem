@@ -103,9 +103,15 @@ class TestNotDeliverable:
         AgentSkill.objects.filter(pk=detail["key"].removeprefix("skill:")).update(enabled=False)
         response = _content(client, detail["key"])
         assert response.status_code == 404
-        # 404 必须是「已停用」这一种，且**不返回正文**——这条出口直接给模型，漏正文就是漏指令
-        assert "停用" in response.json()["message"]
+        # 不返回正文——这条出口直接给模型，漏正文就是漏指令
         assert "做法" not in response.content.decode("utf-8", "ignore")
+        # 文案**刻意不区分**「已停用」与「不存在」（`user_skills.py:157` 的选择：
+        # 区分了就等于给人一个探测技能是否存在的口子）。所以断言的是那条不泄露的
+        # 统一文案，外加「停用/未发布」这类内部状态词一个都不许出现。
+        message = response.json()["message"]
+        assert message == "技能不存在或未启用"
+        for leaked in ("停用", "未发布", "草稿", "无权"):
+            assert leaked not in message
 
     def test_other_lawyers_private_skill_is_404(self) -> None:
         _, owner_client = _make_user("skill-content-owner")
