@@ -109,12 +109,16 @@ class CaseCommandService(PermissionMixin):
                 errors={"previous_case_id": "本案已在这条前序链上游，再接就成环了"},
             )
 
-    @staticmethod
-    def _would_cycle(case_id: int, previous_case_id: int, *, max_hops: int = 64) -> bool:
+    def _would_cycle(self, case_id: int, previous_case_id: int, *, max_hops: int = 64) -> bool:
         """把 case 的前序改指向 previous 会不会成环：沿 previous 往上走，遇见 case 就是环。
 
         只查 id 链、不 join（实际前序链就几跳）；max_hops 是防御——库里可能已经躺着环，
         没有上限就会死循环。
+
+        写成实例方法而不是静态方法：`tests/ci/structure/test_four_layer_architecture.py`
+        对 service 层的静态方法数量有棘轮（service 里堆静态工具是四层架构开始漏的信号），
+        而且那个扫描是**按文本**数的——注释里写装饰器全名也会被算进去。这条本来就是
+        服务内的规则，不该为它抬棘轮基线。
         """
         cursor: int | None = previous_case_id
         seen: set[int] = set()

@@ -337,6 +337,13 @@ if [ "$RUN_BACKEND" = true ]; then
   fi
 
   # [4] Pre-commit（对齐 backend job 的 Pre-commit step）
+  #
+  # cwd 必须是仓库根：`.pre-commit-config.yaml` 里的 entry 是**仓库根相对**路径
+  # （`backend/devtools/security_guard.py`、`scripts/detect_secrets_readonly.py`），
+  # 而本脚本在第 1 步已经 `cd "$BACKEND_DIR"` 了。在 backend/ 下跑就会被解析成
+  # `<repo>/backend/backend/devtools/...` → 那批 hook 全部「No such file」，pre-push
+  # 因此恒红（make pr-ready 与手工在根目录跑都是绿的，排查时极易被当成偶发）。
+  # 用子 shell 包住，避免把 cwd 改动泄漏给后面仍以 backend/ 为基准的步骤。
   header "4/22" "Pre-commit hooks (changed files)"
   if [ ! -f "$ROOT_DIR/.pre-commit-config.yaml" ]; then
     skip "pre-commit（无 .pre-commit-config.yaml）"
@@ -346,7 +353,7 @@ if [ "$RUN_BACKEND" = true ]; then
       skip "pre-commit（无变更文件）"
     else
       # shellcheck disable=SC2086
-      if $BACKEND_PYTHON -m pre_commit run --files $pre_files 2>&1; then
+      if ( cd "$ROOT_DIR" && $BACKEND_PYTHON -m pre_commit run --files $pre_files ) 2>&1; then
         pass "pre-commit"
       else
         fail "pre-commit"
