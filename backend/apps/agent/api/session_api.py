@@ -49,7 +49,7 @@ _BACKEND_LABELS: dict[str, tuple[str, str]] = {
     "codex": ("codex", "OpenAI 官方 coding agent（app-server 接入，含执行前审批）"),
     "cline": ("cline", "Cline SDK（Node 桥接入，工具面来自共享 MCP）"),
     "qoder": ("Qoder", "Qoder Agent SDK（默认用 Qoder 云模型，工具面来自共享 MCP）"),
-    "pydantic-ai": ("Pydantic AI", "Pydantic AI v2 原生运行时（直连律所 LLM 平台，支持参数级四级审批）"),
+    "pydantic-ai": ("Pydantic AI", "Pydantic AI v2 原生运行时（混合工具搜索 / 参数级审批 / 法律压缩 / 插话）"),
 }
 
 #: dsh 的 Python SDK 模块名（可用性自检用）。

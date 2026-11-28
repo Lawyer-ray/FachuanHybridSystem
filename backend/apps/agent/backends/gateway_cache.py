@@ -82,6 +82,7 @@ class GatewaySettings:
     api_keys: tuple[str, ...] = ()
     models: tuple[str, ...] = ()
     default_model: str = ""
+    fallback_models: tuple[str, ...] = ()
     enable_thinking: bool = False
 
     def __repr__(self) -> str:
@@ -247,16 +248,24 @@ def settings_from_provider(provider: Any) -> GatewaySettings:
     的 ``key|model1,model2`` 格式、``extra_models`` 的混写分隔符各写一份必然分叉
     （见 ``openai_agents_backend.resolve_gateway`` 的注释）。
     """
+    from apps.core.llm.gateway_profile import fallback_chain
+
     from ..pi.model_config import _provider_keys_and_models, _provider_models
 
     keys, _scopes = _provider_keys_and_models(provider)
+    default_model = str(getattr(provider, "default_model", "") or "").strip()
+    raw_fallback = str(getattr(provider, "fallback_models", "") or "").strip()
+    fallbacks = (
+        tuple(m for m in fallback_chain(default_model, raw_fallback) if m != default_model) if raw_fallback else ()
+    )
     return GatewaySettings(
         name=str(getattr(provider, "name", "") or "").strip(),
         concurrency_per_key=int(getattr(provider, "concurrency_per_key", 0) or 0),
         base_url=str(getattr(provider, "base_url", "") or "").strip(),
         api_keys=tuple(keys),
         models=tuple(_provider_models(provider)),
-        default_model=str(getattr(provider, "default_model", "") or "").strip(),
+        default_model=default_model,
+        fallback_models=fallbacks,
         enable_thinking=bool(getattr(provider, "enable_thinking", False)),
     )
 

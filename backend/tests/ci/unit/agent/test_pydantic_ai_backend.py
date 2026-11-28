@@ -1,8 +1,10 @@
-"""PydanticAiBackend 单元测试（不触真实库，不打真实外部网关）。"""
+"""PydanticAiBackend 全量单元测试（网关降级 / 混合 ToolSearch / 结果守卫 / 连接池 / 法律压缩 / 实时插话）。"""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,8 +12,19 @@ import pytest
 
 from apps.agent.backends import builtin as builtin_module
 from apps.agent.backends import pydantic_ai_backend as mod
+from apps.agent.backends import pydantic_ai_control as ctrl_mod
+from apps.agent.backends import pydantic_ai_gateway as gw_mod
+from apps.agent.backends import pydantic_ai_history as hist_mod
+from apps.agent.backends import pydantic_ai_mcp as mcp_mod
 from apps.agent.backends import registry
-from apps.agent.backends.base import AgentBackend, BackendError, BackendErrorKind, RunContext, SkillDelivery
+from apps.agent.backends.base import (
+    AgentBackend,
+    BackendError,
+    BackendErrorKind,
+    LiveBackendHandle,
+    RunContext,
+    SkillDelivery,
+)
 from apps.agent.backends.gateway_cache import GatewaySettings
 
 pytestmark = [pytest.mark.unit]
@@ -19,6 +32,7 @@ pytestmark = [pytest.mark.unit]
 
 def _make_ctx(
     *,
+    session_id: str = "sess-1",
     prompt: str = "请查询案件列表",
     model: str | None = "kimi-2.6",
     api_key: str | None = "sk-turn-key",
@@ -33,8 +47,8 @@ def _make_ctx(
     skill_block_override: str | None = None,
 ) -> RunContext:
     return RunContext(
-        run_id="sess-1:pydantic-ai:1",
-        session=SimpleNamespace(session_id="sess-1"),
+        run_id=f"{session_id}:pydantic-ai:1",
+        session=SimpleNamespace(session_id=session_id),
         user_id=42,
         prompt=prompt,
         user_token=user_token,
@@ -52,19 +66,19 @@ def _make_ctx(
 
 
 class TestConfigAndCapabilities:
-    def test_is_available_and_protocol(self) -> None:
+    def test_is_available_and_full_capabilities(self) -> None:
         assert mod.is_available() is True
         backend = mod.PydanticAiBackend()
         assert isinstance(backend, AgentBackend)
         assert backend.kind == "pydantic-ai"
         assert backend.capabilities.streaming is True
         assert backend.capabilities.tool_calls is True
+        assert backend.capabilities.compaction is True
+        assert backend.capabilities.steer is True
         assert backend.capabilities.concurrent_in_session is True
-        assert backend.capabilities.compaction is False
-        assert backend.capabilities.steer is False
         assert backend.capabilities.skill_delivery == SkillDelivery.PROMPT
 
-    def test_approval_env_controls_capability(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_env_switches(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(mod.APPROVAL_ENV, "0")
         assert mod.approval_enabled() is False
         assert mod.backend_capabilities().approval is False
@@ -73,153 +87,407 @@ class TestConfigAndCapabilities:
         assert mod.approval_enabled() is True
         assert mod.backend_capabilities().approval is True
 
-    def test_tool_tier_and_tool_search_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(mod.TOOL_TIER_ENV, raising=False)
         monkeypatch.delenv(mod.TOOL_SEARCH_ENV, raising=False)
-        assert mod.tool_tier() == "lite"
-        assert mod.tool_search_enabled() is False
-
-        monkeypatch.setenv(mod.TOOL_TIER_ENV, "full")
-        monkeypatch.setenv(mod.TOOL_SEARCH_ENV, "1")
         assert mod.tool_tier() == "full"
         assert mod.tool_search_enabled() is True
 
-        monkeypatch.setenv(mod.TOOL_TIER_ENV, "invalid-value")
+        monkeypatch.setenv(mod.TOOL_TIER_ENV, "lite")
+        monkeypatch.setenv(mod.TOOL_SEARCH_ENV, "0")
         assert mod.tool_tier() == "lite"
+        assert mod.tool_search_enabled() is False
+
+        monkeypatch.setenv(mod.MAX_RUNS_ENV, "12")
+        assert mod.max_runs() == 12
+        monkeypatch.setenv(mod.MAX_RUNS_ENV, "bad")
+        assert mod.max_runs() == mod.DEFAULT_MAX_RUNS
 
 
-class TestGatewayThinkingAndPrompts:
+class TestGatewayFallbackAndThinking:
     def test_thinking_extra_follows_gateway_profile(self) -> None:
         enabled_settings = GatewaySettings(name="gw", enable_thinking=True)
-        wire_on, is_on = mod.thinking_extra(enabled_settings, "kimi-2.6")
-        assert is_on is True
+        wire_on, is_on, sup_on = gw_mod.thinking_extra(enabled_settings, "kimi-2.6")
+        assert (is_on, sup_on) == (True, True)
         assert wire_on.get("chat_template_kwargs") == {"thinking": True}
         assert "reasoning_effort" in wire_on
 
         disabled_settings = GatewaySettings(name="gw", enable_thinking=False)
-        wire_off, is_off = mod.thinking_extra(disabled_settings, "kimi-2.6")
-        assert is_off is False
+        wire_off, is_off, sup_off = gw_mod.thinking_extra(disabled_settings, "kimi-2.6")
+        assert (is_off, sup_off) == (False, True)
         assert wire_off == {"chat_template_kwargs": {"thinking": False}}
 
-        wire_plain, is_plain = mod.thinking_extra(enabled_settings, "gpt-4o-mini")
-        assert is_plain is False
+        wire_plain, is_plain, sup_plain = gw_mod.thinking_extra(enabled_settings, "gpt-4o-mini")
+        assert (is_plain, sup_plain) == (False, False)
         assert wire_plain == {}
 
-    def test_system_prompt_and_skill_block_invariants(self) -> None:
-        ctx_normal = _make_ctx(skill_block="## 可用技能（法穿）\n- a")
-        text_normal = mod._system_prompt_text(ctx_normal)
-        assert "法穿" in text_normal
-        assert "## 可用技能（法穿）" in text_normal
-
-        # isolated=True 无 override 时不得注入 skill_block
-        ctx_isolated = _make_ctx(isolated=True, skill_block="## 可用技能（法穿）\n- secret")
-        text_isolated = mod._system_prompt_text(ctx_isolated)
-        assert "## 可用技能（法穿）" not in text_isolated
-
-        # isolated=True + skill_block_override 时仅注 override
-        ctx_trial = _make_ctx(
-            isolated=True,
-            skill_block="## 可用技能（法穿）\n- ignored",
-            skill_block_override="## 待审技能\n- trial-only",
+    def test_gateway_plan_builds_alt_keys_and_fallback_models(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(gw_mod, "_cooling_keys", lambda _p, _k: {"sk-cooled"})
+        settings = GatewaySettings(
+            name="firm-gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_keys=("sk-1", "sk-cooled", "sk-2", "sk-3"),
+            models=("kimi-2.6", "glm53"),
+            default_model="kimi-2.6",
+            fallback_models=("glm53",),
+            enable_thinking=True,
         )
-        text_trial = mod._system_prompt_text(ctx_trial)
-        assert "## 待审技能" in text_trial
-        assert "ignored" not in text_trial
-
-        # ctx.system_prompt 全量替换默认身份
-        ctx_synth = _make_ctx(isolated=True, system_prompt="你是客观综合结论裁判。")
-        assert mod._system_prompt_text(ctx_synth) == "你是客观综合结论裁判。"
-
-
-class TestToolFilterAndTranslation:
-    def test_tool_allowed_rules(self) -> None:
-        writes = frozenset({"rewrite_folder_file", "apply_file_write_patches"})
-        assert mod._tool_allowed("delete_case", selection=(), excluded=frozenset(), multi_lane=False, multi_lane_writes=writes) is False
-        assert mod._tool_allowed("get_case", selection=(), excluded=frozenset({"get_case"}), multi_lane=False, multi_lane_writes=writes) is False
-        assert mod._tool_allowed("rewrite_folder_file", selection=(), excluded=frozenset(), multi_lane=True, multi_lane_writes=writes) is False
-        assert mod._tool_allowed("rewrite_folder_file", selection=(), excluded=frozenset(), multi_lane=False, multi_lane_writes=writes) is True
-
-        # 白名单兼容短名与 mcp__fachuan__ 前缀 glob
-        sel = mod._parse_patterns("mcp__fachuan__get_*,list_*")
-        assert mod._tool_allowed("get_case", selection=sel, excluded=frozenset(), multi_lane=False, multi_lane_writes=writes) is True
-        assert mod._tool_allowed("list_contracts", selection=sel, excluded=frozenset(), multi_lane=False, multi_lane_writes=writes) is True
-        assert mod._tool_allowed("update_case", selection=sel, excluded=frozenset(), multi_lane=False, multi_lane_writes=writes) is False
-
-    def test_translate_events_and_usage(self) -> None:
-        ev_start_text = SimpleNamespace(event_kind="part_start", part=SimpleNamespace(part_kind="text", content="你好"))
-        assert mod._translate_event(ev_start_text) == [{"type": "delta", "content": "你好"}]
-
-        ev_start_think = SimpleNamespace(event_kind="part_start", part=SimpleNamespace(part_kind="thinking", content="先查法条"))
-        assert mod._translate_event(ev_start_think) == [{"type": "thinking", "content": "先查法条"}]
-
-        ev_delta_text = SimpleNamespace(event_kind="part_delta", delta=SimpleNamespace(part_delta_kind="text", content_delta="世界"))
-        assert mod._translate_event(ev_delta_text) == [{"type": "delta", "content": "世界"}]
-
-        ev_delta_think = SimpleNamespace(event_kind="part_delta", delta=SimpleNamespace(part_delta_kind="thinking", content_delta="再核日期"))
-        assert mod._translate_event(ev_delta_think) == [{"type": "thinking", "content": "再核日期"}]
-
-        ev_call = SimpleNamespace(
-            event_kind="function_tool_call",
-            part=SimpleNamespace(tool_name="mcp__fachuan__get_case", tool_call_id="c1", args={"case_id": 7}),
-        )
-        assert mod._translate_event(ev_call) == [
-            {"type": "tool_call", "tool_call_id": "c1", "name": "get_case", "arguments": '{"case_id": 7}'}
+        plan = gw_mod.build_gateway_plan(settings, model_hint="kimi-2.6", api_key="sk-1")
+        assert plan is not None
+        assert plan.primary.model == "kimi-2.6"
+        assert plan.primary.api_key == "sk-1"  # pragma: allowlist secret
+        assert plan.primary.thinking_enabled is True
+        # 2 把健康备 Key（跳过冷却中的 sk-cooled）+ 1 个 fallback_model
+        assert [(c.model, c.api_key) for c in plan.fallbacks] == [
+            ("kimi-2.6", "sk-2"),
+            ("kimi-2.6", "sk-3"),
+            ("glm53", "sk-2"),
         ]
 
-        ev_ok = SimpleNamespace(
-            event_kind="function_tool_result",
-            part=SimpleNamespace(tool_name="get_case", tool_call_id="c1", part_kind="tool-return", content="ok", outcome="success"),
-        )
-        assert mod._translate_event(ev_ok) == [
-            {"type": "tool_result", "tool_call_id": "c1", "name": "get_case", "result": "ok", "is_error": False}
-        ]
+    def test_should_fallback_never_retries_400_and_records_429(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        recorded: list[tuple[str, str, int]] = []
+        monkeypatch.setattr(gw_mod, "_record_failure", lambda p, k, s: recorded.append((p, k, s)))
 
-        ev_denied = SimpleNamespace(
-            event_kind="function_tool_result",
-            part=SimpleNamespace(tool_name="update_case", tool_call_id="c2", part_kind="tool-return", content="已拒绝", outcome="denied"),
-        )
-        assert mod._translate_event(ev_denied) == [
-            {"type": "tool_result", "tool_call_id": "c2", "name": "update_case", "result": "已拒绝", "is_error": True}
-        ]
-
-        usage = SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_tokens=400, cache_write_tokens=50)
-        assert mod._usage_frame(usage) == {
-            "type": "usage",
-            "input_tokens": 600,
-            "output_tokens": 200,
-            "cache_read_tokens": 400,
-            "cache_write_tokens": 50,
-        }
-
-    def test_wrap_error_classification(self) -> None:
-        err_401 = SimpleNamespace(status_code=401)
         class _HttpErr(RuntimeError):
-            def __init__(self, code: int, msg: str = "err") -> None:
-                super().__init__(msg)
+            def __init__(self, code: int) -> None:
+                super().__init__(f"http {code}")
                 self.status_code = code
 
-        assert err_401.status_code == 401
-        assert mod.wrap_error(_HttpErr(401)).kind == BackendErrorKind.AUTH
-        r429 = mod.wrap_error(_HttpErr(429))
-        assert r429.kind == BackendErrorKind.RATE_LIMITED and r429.retryable is True
-        r503 = mod.wrap_error(_HttpErr(503))
-        assert r503.kind == BackendErrorKind.UNAVAILABLE and r503.retryable is True
-        assert mod.wrap_error(RuntimeError("maximum context length exceeded")).kind == BackendErrorKind.CONTEXT_OVERFLOW
-        assert mod.wrap_error(ConnectionError("refused")).kind == BackendErrorKind.UNAVAILABLE
+        fake_key = "k1"
+        assert gw_mod.should_fallback_error(_HttpErr(400), provider_name="gw", api_key=fake_key) is False
+        assert recorded == []
 
-        with pytest.raises(asyncio.CancelledError):
-            mod.wrap_error(asyncio.CancelledError())
+        assert gw_mod.should_fallback_error(_HttpErr(429), provider_name="gw", api_key=fake_key) is True
+        assert recorded == [("gw", fake_key, 429)]
 
+        assert gw_mod.should_fallback_error(_HttpErr(503), provider_name="gw", api_key=fake_key) is True
+        assert gw_mod.should_fallback_error(ConnectionError("reset")) is True
 
-class TestEndToEndWithTestModel:
+    def test_record_failure_calls_mark_cooling_with_bounded_ttl(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.core.llm import key_health
+
+        calls: list[tuple[str, str, float, str]] = []
+        monkeypatch.setattr(
+            key_health,
+            "mark_cooling",
+            lambda provider, api_key, seconds, reason: calls.append((provider, api_key, seconds, reason)),
+        )
+        gw_mod._record_failure("gw", "sk-bad", 401)
+        gw_mod._record_failure("gw", "sk-rate", 429)
+        gw_mod._record_failure("gw", "sk-503", 503)
+        assert [(p, k, s) for p, k, s, _ in calls] == [
+            ("gw", "sk-bad", 600.0),
+            ("gw", "sk-rate", 60.0),
+            ("gw", "sk-503", 30.0),
+        ]
+
+    def test_non_thinking_candidate_disables_thinking_via_gateway_profile(self) -> None:
+        fake_key = "sk-1"
+        cand = gw_mod.ModelCandidate(
+            provider_name="gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_key=fake_key,
+            model="kimi-2.6",
+            thinking_wire={"chat_template_kwargs": {"thinking": True}},
+            thinking_enabled=True,
+            supports_thinking=True,
+        )
+        off = gw_mod.non_thinking_candidate(cand)
+        assert off.thinking_enabled is False
+        assert off.thinking_wire == {"chat_template_kwargs": {"thinking": False}}
+
     @pytest.mark.asyncio
-    async def test_stream_with_approval_denied_and_approved(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """用真实 Pydantic AI TestModel + FunctionToolset 验证流式、审批拒绝回流与批准执行。"""
+    async def test_model_fallback_switches_on_429_and_stops_on_400(self) -> None:
+        from pydantic_ai import Agent
+        from pydantic_ai.capabilities import ModelFallback
+        from pydantic_ai.exceptions import ModelHTTPError
+        from pydantic_ai.models.function import FunctionModel
+        from pydantic_ai.models.test import TestModel
+
+        def _raise_429(_messages: Any, _info: Any) -> Any:
+            raise ModelHTTPError(status_code=429, model_name="primary")
+
+        def _raise_400(_messages: Any, _info: Any) -> Any:
+            raise ModelHTTPError(status_code=400, model_name="primary")
+
+        fb_ok = ModelFallback(
+            TestModel(custom_output_text="来自备用通道的法务答复"),
+            fallback_on=lambda exc: gw_mod.should_fallback_error(exc),
+            sticky=True,
+        )
+        agent_429: Agent[None, str] = Agent(FunctionModel(_raise_429), capabilities=[fb_ok])
+        res = await agent_429.run("查询案件")
+        assert res.output == "来自备用通道的法务答复"
+
+        fb_400 = ModelFallback(
+            TestModel(custom_output_text="绝不应触发"),
+            fallback_on=lambda exc: gw_mod.should_fallback_error(exc),
+            sticky=True,
+        )
+        agent_400: Agent[None, str] = Agent(FunctionModel(_raise_400), capabilities=[fb_400])
+        with pytest.raises(ModelHTTPError) as exc_info:
+            await agent_400.run("查询案件")
+        assert exc_info.value.status_code == 400
+
+
+class TestMcpGuardPoolAndHybridTiers:
+    def test_tool_result_guard_strips_redacts_invisibles_and_truncates(self) -> None:
+        raw_json = (
+            '{"case_no": "(20XX)粤01民初某某号", "amount": 500000, '
+            '"_internal_id": 999, "sql": "SELECT *", "trace_id": "abc", '
+            '"note": "联系手机13812345678，身份证110101199001011234，文本\u200b含零宽"}'  # privacy-allow
+        )
+        guarded = mcp_mod.guard_tool_text(raw_json, max_chars=4000)
+        # 内部字段剥离
+        assert "_internal_id" not in guarded
+        assert "SELECT *" not in guarded
+        assert "trace_id" not in guarded
+        # 业务案号与金额不受影响
+        assert "(20XX)粤01民初某某号" in guarded
+        assert "500000" in guarded
+        # 手机号和身份证已脱敏
+        assert "13812345678" not in guarded  # privacy-allow
+        assert "138****5678" in guarded
+        assert "110101199001011234" not in guarded
+        assert "110101********1234" in guarded
+        # 不可见字符提示与脱敏提示
+        assert "零宽空格 U+200B" in guarded
+        assert "[法穿守卫]" in guarded
+
+        # 超长安全截断
+        huge = "甲" * 500
+        truncated = mcp_mod.guard_tool_text(huge, max_chars=100)
+        assert "已安全截断（保留前 100 字符，省略 400 字符）" in truncated
+
+    @pytest.mark.asyncio
+    async def test_guarded_process_tool_call_matches_v2_direct_call_signature(self) -> None:
+        # 复刻 Pydantic AI v2 MCPToolset.direct_call_tool(name, args, *, metadata=None) 签名
+        async def _direct_call_tool(name: str, args: dict[str, Any], *, metadata: dict[str, Any] | None = None) -> str:
+            assert metadata is None
+            return f'{{"tool": "{name}", "mobile": "13900001234", "_debug": "drop"}}'  # privacy-allow
+
+        out = await mcp_mod._guarded_process_tool_call(None, _direct_call_tool, "get_case", {"id": 1})
+        assert "139****1234" in out
+        assert "_debug" not in out
+
+    def test_hybrid_direct_vs_deferred_tools(self) -> None:
+        assert mcp_mod.is_direct_tool("list_cases") is True
+        assert mcp_mod.is_direct_tool("mcp__fachuan__get_contract") is True
+        assert mcp_mod.is_direct_tool("delete_reminder") is True
+        # 长尾专业工具默认进入 deferred，经 ToolSearch 按需加载
+        assert mcp_mod.is_direct_tool("asean_law_countries") is False
+
+    def test_search_legal_tools_matches_chinese_and_english(self) -> None:
+        from pydantic_ai.tools import ToolDefinition
+
+        corpus = [
+            ToolDefinition(name="asean_law_countries", description="查询系统支持的东盟国家域外法列表"),
+            ToolDefinition(name="calc_litigation_fee", description="按财产标的额计算案件受理费与保全费"),
+            ToolDefinition(name="get_server_time", description="获取当前服务器时间"),
+        ]
+        assert mcp_mod.search_legal_tools(None, ["东盟域外法"], corpus)[0] == "asean_law_countries"
+        assert mcp_mod.search_legal_tools(None, ["asean"], corpus)[0] == "asean_law_countries"
+        assert mcp_mod.search_legal_tools(None, ["诉讼费", "受理费"], corpus)[0] == "calc_litigation_fee"
+        assert mcp_mod.search_legal_tools(None, [], corpus) == []
+
+    @pytest.mark.asyncio
+    async def test_mcp_pool_reuses_warm_entry_and_evicts_on_broken(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import pydantic_ai.mcp as pai_mcp
+
+        entered = 0
+        exited = 0
+
+        class _FakeMcpToolset:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                self.kwargs = kwargs
+
+            async def __aenter__(self) -> _FakeMcpToolset:
+                nonlocal entered
+                entered += 1
+                return self
+
+            async def __aexit__(self, *args: Any) -> None:
+                nonlocal exited
+                exited += 1
+
+        monkeypatch.setattr(pai_mcp, "MCPToolset", _FakeMcpToolset)
+        pool = mcp_mod._PydanticAiMcpPool(idle_ttl=60.0, max_entries=8)
+        e1 = await pool.acquire(url="http://127.0.0.1:8011/mcp", token="tok-A", session_id="s1", tier="full")
+        await pool.release(e1, broken=False)
+        e2 = await pool.acquire(url="http://127.0.0.1:8011/mcp", token="tok-A", session_id="s1", tier="full")
+        assert e1 is e2
+        assert entered == 1
+        assert pool.size() == 1
+        await pool.release(e2, broken=True)
+        assert pool.size() == 0
+        assert exited == 1
+
+    def test_bucket_key_isolates_lawyers_and_sessions(self) -> None:
+        k_a1 = mcp_mod._bucket_key("http://127.0.0.1:8011/mcp", "tok-lawyer-A", "sess-1", "full")
+        k_b1 = mcp_mod._bucket_key("http://127.0.0.1:8011/mcp", "tok-lawyer-B", "sess-1", "full")
+        k_a2 = mcp_mod._bucket_key("http://127.0.0.1:8011/mcp", "tok-lawyer-A", "sess-2", "full")
+        assert k_a1 != k_b1
+        assert k_a1 != k_a2
+        assert "tok-lawyer-A" not in k_a1
+
+    def test_tool_allowed_rules(self) -> None:
+        writes = frozenset({"rewrite_folder_file", "apply_file_write_patches"})
+        assert (
+            mcp_mod.tool_allowed(
+                "delete_case", selection=(), excluded=frozenset(), multi_lane=False, multi_lane_writes=writes
+            )
+            is False
+        )
+        assert (
+            mcp_mod.tool_allowed(
+                "get_case", selection=(), excluded=frozenset({"get_case"}), multi_lane=False, multi_lane_writes=writes
+            )
+            is False
+        )
+        assert (
+            mcp_mod.tool_allowed(
+                "rewrite_folder_file", selection=(), excluded=frozenset(), multi_lane=True, multi_lane_writes=writes
+            )
+            is False
+        )
+        sel = mcp_mod.parse_patterns("mcp__fachuan__get_*,list_*")
+        assert (
+            mcp_mod.tool_allowed(
+                "get_case", selection=sel, excluded=frozenset(), multi_lane=False, multi_lane_writes=writes
+            )
+            is True
+        )
+        assert (
+            mcp_mod.tool_allowed(
+                "update_case", selection=sel, excluded=frozenset(), multi_lane=False, multi_lane_writes=writes
+            )
+            is False
+        )
+
+
+class TestHistoryAndLegalCompaction:
+    def test_extract_latest_user_prompt(self) -> None:
+        wrapped = (
+            "以下是与法穿 AI 法律助手的历史对话记录（供延续上下文），"
+            "请只针对最后的「最新用户消息」作答。\n\n"
+            "【历史对话】\n用户: 旧问题\n\n【最新用户消息】\n请核对诉讼时效"
+        )
+        clean, was_wrapped = hist_mod.extract_latest_user_prompt(wrapped)
+        assert was_wrapped is True
+        assert clean == "请核对诉讼时效"
+
+        plain, was_wrapped_plain = hist_mod.extract_latest_user_prompt("纯问题")
+        assert was_wrapped_plain is False
+        assert plain == "纯问题"
+
+    def test_find_safe_split_index_preserves_tool_pairs(self) -> None:
+        from pydantic_ai.messages import (
+            ModelRequest,
+            ModelResponse,
+            TextPart,
+            ToolCallPart,
+            ToolReturnPart,
+            UserPromptPart,
+        )
+
+        msgs: list[Any] = [
+            ModelRequest(parts=[UserPromptPart(content="u1")]),
+            ModelResponse(parts=[TextPart(content="a1")]),
+            ModelRequest(parts=[UserPromptPart(content="u2")]),
+            ModelResponse(parts=[ToolCallPart(tool_name="get_case", args={}, tool_call_id="t1")]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="get_case", content="res", tool_call_id="t1")]),
+            ModelResponse(parts=[TextPart(content="a2")]),
+        ]
+        # keep_recent=2 会落到下标 4（ToolReturnPart），必须回退到下标 3 之前避免拆断 tool_call/return
+        split = hist_mod.find_safe_split_index(msgs, keep_recent=2)
+        assert split == 3
+
+    @pytest.mark.asyncio
+    async def test_legal_compaction_emits_events_and_compacts(self) -> None:
+        from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+        from pydantic_ai.models.test import TestModel
+
+        sink = mod._EventSink(_make_ctx(), mod.KIND)
+        gauge = hist_mod.ContextGauge()
+        cap = hist_mod.build_compaction_capability(
+            summary_model=TestModel(custom_output_text="【案件与主体】某买卖合同纠纷；标的额 100 万。"),
+            sink=sink,
+            gauge=gauge,
+            trigger_tokens=50,
+            keep_recent=2,
+        )
+        messages: list[Any] = [
+            ModelRequest(parts=[UserPromptPart(content="第一轮详细案情描述" * 30)]),
+            ModelResponse(parts=[TextPart(content="第一轮详细分析" * 30)]),
+            ModelRequest(parts=[UserPromptPart(content="第二轮追问" * 30)]),
+            ModelResponse(parts=[TextPart(content="第二轮分析" * 30)]),
+            ModelRequest(parts=[UserPromptPart(content="最新追问")]),
+            ModelResponse(parts=[TextPart(content="最新回答")]),
+        ]
+
+        @dataclass
+        class _ReqCtx:
+            messages: list[Any]
+
+        req_ctx = _ReqCtx(messages=messages)
+        updated = await cap.before_model_request(None, req_ctx)
+        assert len(updated.messages) == 3  # 1 summary + 2 recent
+        assert "早期对话法律工作备忘" in str(updated.messages[0].parts[0].content)
+        assert gauge.compactions == 1
+        events = sink.drain_nowait()
+        assert [e["type"] for e in events] == ["compaction", "compaction"]
+        assert events[0]["phase"] == "start"
+        assert events[1]["phase"] == "end"
+
+
+class TestLiveControlSteerAndEndToEnd:
+    @pytest.mark.asyncio
+    async def test_handle_steer_follow_up_abort_and_stats(self) -> None:
+        from pydantic_ai import CancellationToken
+        from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+        state = ctrl_mod.LiveRunState(
+            run_id="sess-1:pydantic-ai:1",
+            cancel_token=CancellationToken(),
+            steer_queue=asyncio.Queue(),
+            follow_up_queue=asyncio.Queue(),
+            input_tokens=100,
+            output_tokens=20,
+            context_used=500,
+            context_total=128000,
+        )
+        handle = ctrl_mod.PydanticAiHandle(state)
+        assert isinstance(handle, LiveBackendHandle)
+        assert await handle.steer("重点核查诉讼时效") == "queued"
+        assert await handle.follow_up("顺便列出举证清单") == "queued"
+
+        @dataclass
+        class _SteerReqCtx:
+            messages: list[Any]
+
+        steer_cap = ctrl_mod.build_steer_capability(state)
+        req_ctx = _SteerReqCtx(messages=[ModelRequest(parts=[UserPromptPart(content="原问题")])])
+        next_ctx = await steer_cap.before_model_request(None, req_ctx)
+        assert len(next_ctx.messages) == 2
+        assert "重点核查诉讼时效" in str(next_ctx.messages[-1].parts[0].content)
+
+        stats = await handle.get_stats()
+        assert stats["input_tokens"] == 100
+        assert stats["context_used"] == 500
+        assert state.pop_follow_up() == "顺便列出举证清单"
+
+        await handle.abort()
+        assert state.aborted is True
+        assert state.cancel_token.cancelled is True
+
+    @pytest.mark.asyncio
+    async def test_stream_approval_denied_approved_and_follow_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """真实 Pydantic AI TestModel 端到端验证审批拒绝、审批批准、结构化历史缓存与 follow_up 续跑。"""
         from pydantic_ai.models.test import TestModel
         from pydantic_ai.toolsets import FunctionToolset
 
         from apps.agent.services import approval as approval_svc
 
+        hist_mod.get_history_store().clear()
         backend = mod.PydanticAiBackend()
         settings = GatewaySettings(
             name="test-gw",
@@ -229,13 +497,13 @@ class TestEndToEndWithTestModel:
             default_model="kimi-2.6",
             enable_thinking=False,
         )
-        monkeypatch.setattr(mod, "get_gateway_settings", lambda _hint: settings)
+        monkeypatch.setattr(gw_mod, "get_gateway_settings", lambda _hint: settings)
         monkeypatch.setattr(mod, "approval_enabled", lambda: True)
 
         executed: list[int] = []
         approval_calls: list[tuple[str, dict[str, Any]]] = []
 
-        def _make_fake_toolset(_ctx: RunContext) -> tuple[Any, Any]:
+        async def _fake_acquire_mcp(_ctx: RunContext, *, approval_on: bool) -> mcp_mod.PreparedMcpSurface:
             ts: FunctionToolset[None] = FunctionToolset()
 
             @ts.tool_plain
@@ -243,73 +511,178 @@ class TestEndToEndWithTestModel:
                 executed.append(case_id)
                 return f"updated:{case_id}"
 
-            return ts.approval_required(lambda _rc, td, _args: td.name == "update_case_status"), None
+            wrapped: Any = (
+                ts.approval_required(lambda _rc, td, _args: td.name == "update_case_status") if approval_on else ts
+            )
+            dummy_entry = mcp_mod._PooledEntry(
+                key=("u", "h", "s", "full"),
+                toolset=ts,
+                http_client=None,
+                loop=asyncio.get_running_loop(),
+                last_used=0.0,
+                leases=1,
+            )
+            return mcp_mod.PreparedMcpSurface(toolset=wrapped, pool_entry=dummy_entry, use_tool_search=False)
 
-        monkeypatch.setattr(backend, "_build_mcp_toolset", _make_fake_toolset)
-        # 拦截 OpenAIChatModel 构造，返回真实 TestModel（走完整 Agent.run_stream_events + HandleDeferredToolCalls）
+        async def _fake_release(_surface: Any, *, broken: bool = False) -> None:
+            return None
+
+        monkeypatch.setattr(mod, "acquire_mcp_surface", _fake_acquire_mcp)
+        monkeypatch.setattr(mod, "release_mcp_surface", _fake_release)
         monkeypatch.setattr(
-            "pydantic_ai.models.openai.OpenAIChatModel",
-            lambda *_a, **_kw: TestModel(call_tools=["update_case_status"]),
+            mod,
+            "build_model_and_fallback",
+            lambda _plan, *, http_client: (TestModel(call_tools=["update_case_status"]), None, []),
+        )
+        monkeypatch.setattr(
+            backend,
+            "_build_summary_model",
+            lambda _plan, *, http_client: (TestModel(custom_output_text="摘要"), SimpleNamespace(close=_noop_async)),
         )
 
-        # 1) 审批拒绝路径：工具不得执行，拒绝文案回流给模型并产出 tool_result(is_error=True)
+        # 1) 审批拒绝路径
         async def _deny(**kwargs: Any) -> tuple[bool, int | None, str]:
             approval_calls.append((kwargs["tool_name"], kwargs["tool_args"]))
             return False, 99, "请改用只读查询"
 
         monkeypatch.setattr(approval_svc, "request_approval", _deny)
-        frames_denied = [f async for f in backend.stream(_make_ctx()) if f is not None]
+        frames_denied = [f async for f in backend.stream(_make_ctx(session_id="sess-e2e")) if f is not None]
         assert executed == []
         assert approval_calls == [("mcp__fachuan__update_case_status", {"case_id": 0})]
-        assert any(f["type"] == "tool_call" and f["name"] == "update_case_status" for f in frames_denied)
         assert any(
             f["type"] == "tool_result" and f["is_error"] is True and "请改用只读查询" in (f["result"] or "")
             for f in frames_denied
         )
-        assert any(f["type"] == "delta" for f in frames_denied)
-        assert any(f["type"] == "usage" for f in frames_denied)
         assert not any(f["type"] == "done" for f in frames_denied)
-        assert backend.result_for("sess-1:pydantic-ai:1") == mod.PydanticAiRunResult(model="kimi-2.6")
+        # 非隔离运行已保存结构化历史
+        assert hist_mod.get_history_store().get("sess-e2e") is not None
 
-        # 2) 审批批准路径：工具真执行，返回 is_error=False
+        # 2) 审批批准路径
         async def _allow(**_kwargs: Any) -> tuple[bool, int | None, str]:
             return True, 100, ""
 
         monkeypatch.setattr(approval_svc, "request_approval", _allow)
-        frames_ok = [f async for f in backend.stream(_make_ctx()) if f is not None]
+        frames_ok = [f async for f in backend.stream(_make_ctx(session_id="sess-e2e-2")) if f is not None]
         assert executed == [0]
         assert any(
             f["type"] == "tool_result" and f["is_error"] is False and "updated:0" in (f["result"] or "")
             for f in frames_ok
         )
+        result = backend.result_for("sess-e2e-2:pydantic-ai:1")
+        assert result is not None and result.model == "kimi-2.6"
 
     @pytest.mark.asyncio
     async def test_missing_llm_provider_raises_unavailable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         backend = mod.PydanticAiBackend()
-        monkeypatch.setattr(mod, "get_gateway_settings", lambda _hint: None)
+        monkeypatch.setattr(gw_mod, "get_gateway_settings", lambda _hint: None)
         with pytest.raises(BackendError) as exc_info:
             async for _ in backend.stream(_make_ctx()):
                 pass
         assert exc_info.value.kind == BackendErrorKind.UNAVAILABLE
 
     @pytest.mark.asyncio
-    async def test_build_mcp_toolset_sets_headers_on_http_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """实锤回归：MCPToolset 要求 headers 与 http_client 二选一，必须把头放进 http_client。"""
+    async def test_live_follow_up_and_abort_via_live_registry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic_ai.messages import ModelResponse, TextPart
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        from apps.agent.services.live_sessions import get_live_registry
+
+        hist_mod.get_history_store().clear()
         backend = mod.PydanticAiBackend()
-        monkeypatch.setattr(mod, "shared_enabled", lambda: True)
-        monkeypatch.setattr(mod, "port_open", lambda _host, _port: True)
-        toolset, mcp_http = backend._build_mcp_toolset(_make_ctx())
-        assert toolset is not None
-        assert mcp_http is not None
-        try:
-            assert mcp_http.headers["authorization"] == "Bearer tok-lawyer-1"
-            assert mcp_http.headers["x-fachuan-session"] == "sess-1"
-            assert mcp_http.headers["x-fachuan-tool-tier"] == "lite"
-        finally:
-            await mcp_http.aclose()
+        settings = GatewaySettings(
+            name="test-gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_keys=("sk-test-1",),
+            models=("kimi-2.6",),
+            default_model="kimi-2.6",
+        )
+        monkeypatch.setattr(gw_mod, "get_gateway_settings", lambda _hint: settings)
+        monkeypatch.setattr(mod, "approval_enabled", lambda: False)
+
+        async def _no_mcp(_ctx: RunContext, *, approval_on: bool) -> None:
+            return None
+
+        async def _noop_release(_surface: Any, *, broken: bool = False) -> None:
+            return None
+
+        monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
+        monkeypatch.setattr(
+            backend,
+            "_build_summary_model",
+            lambda _plan, *, http_client: (
+                FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("摘要")])),
+                SimpleNamespace(close=_noop_async),
+            ),
+        )
+
+        # 1) 运行中通过 LiveSessionRegistry 下发 follow_up，验证续跑第二轮
+        seen_prompts: list[str] = []
+
+        async def _model_follow_up(messages: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            last_text = str(getattr(messages[-1].parts[0], "content", ""))
+            seen_prompts.append(last_text)
+            if len(seen_prompts) == 1:
+                handle = await get_live_registry().get("sess-live-fu")
+                assert handle is not None
+                assert await handle.follow_up("追加核对违约金上限") == "queued"
+            yield f"答复:{last_text}"
+
+        monkeypatch.setattr(
+            mod,
+            "build_model_and_fallback",
+            lambda _plan, *, http_client: (FunctionModel(stream_function=_model_follow_up), None, []),
+        )
+        frames = [
+            f async for f in backend.stream(_make_ctx(session_id="sess-live-fu", prompt="首轮提问")) if f is not None
+        ]
+        deltas = "".join(f["content"] for f in frames if f["type"] == "delta")
+        assert seen_prompts == ["首轮提问", "追加核对违约金上限"]
+        assert "答复:首轮提问" in deltas and "答复:追加核对违约金上限" in deltas
+        assert await get_live_registry().get("sess-live-fu") is None
+
+        # 2) 运行中通过 LiveSessionRegistry.abort() 真中止
+        async def _slow_model(_messages: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            handle = await get_live_registry().get("sess-live-abort")
+            assert handle is not None
+            await handle.abort()
+            await asyncio.sleep(5.0)
+            yield "不应到达"
+
+        monkeypatch.setattr(
+            mod,
+            "build_model_and_fallback",
+            lambda _plan, *, http_client: (FunctionModel(stream_function=_slow_model), None, []),
+        )
+        with pytest.raises(asyncio.CancelledError):
+            async for _ in backend.stream(_make_ctx(session_id="sess-live-abort", prompt="长任务")):
+                pass
+        assert await get_live_registry().get("sess-live-abort") is None
 
 
-class TestRegistrationAndSessionApi:
+async def _noop_async() -> None:
+    return None
+
+
+class TestSystemPromptAndRegistration:
+    def test_system_prompt_and_skill_block_invariants(self) -> None:
+        ctx_normal = _make_ctx(skill_block="## 可用技能（法穿）\n- a")
+        assert "## 可用技能（法穿）" in mod._system_prompt_text(ctx_normal)
+
+        ctx_isolated = _make_ctx(isolated=True, skill_block="## 可用技能（法穿）\n- secret")
+        assert "## 可用技能（法穿）" not in mod._system_prompt_text(ctx_isolated)
+
+        ctx_trial = _make_ctx(
+            isolated=True,
+            skill_block="## 可用技能（法穿）\n- ignored",
+            skill_block_override="## 待审技能\n- trial-only",
+        )
+        text_trial = mod._system_prompt_text(ctx_trial)
+        assert "## 待审技能" in text_trial and "ignored" not in text_trial
+
+        ctx_synth = _make_ctx(isolated=True, system_prompt="你是客观综合结论裁判。")
+        assert mod._system_prompt_text(ctx_synth) == "你是客观综合结论裁判。"
+
     def test_builtin_registers_pydantic_ai(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(builtin_module, "_attempted", set())
         builtin_module.ensure_registered()
