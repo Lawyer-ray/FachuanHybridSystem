@@ -11,6 +11,7 @@ import type { MentionInsert } from './domain/mention'
 import type { CopilotContext } from './scope-types'
 import type { UiActionRequest, UiToolErrorCode } from './ui-tools'
 import type {
+  AgentHistoryMessage,
   ChatMessage,
   FolderRefDraft,
   PendingApproval,
@@ -215,8 +216,13 @@ export interface CopilotState extends AgentBackendSelection {
   noMoreHistory: boolean
   /** 正在加载更早的消息 */
   loadingOlder: boolean
-  /** 重拉当前会话历史（后台任务跑完后刷新转录用；流式中跳过） */
-  refreshHistory: () => Promise<void>
+  /**
+   * 重拉当前会话历史（后台任务跑完后刷新转录用；流式中跳过）。
+   *
+   * `rows` 可选：调用方已经为了判断「服务端是否覆盖本轮」拉过一次历史时，
+   * 直接传进来可以省掉第二次请求（见 `store/turn-settle.ts` 的断线对账）。
+   */
+  refreshHistory: (rows?: AgentHistoryMessage[]) => Promise<void>
   /** 写入上下文水位（done 事件 / stats / compact 回填的唯一写入口） */
   setContextUsage: (used: number | null, total: number | null) => void
   /** 拉取当前会话上下文水位（会话切换/新建后刷新；失败静默） */

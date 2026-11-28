@@ -35,6 +35,7 @@ from apps.agent.errors import (
     AuthFailedError,
     CapabilityUnsupportedError,
     ContextOverflowError,
+    DuplicateMessageError,
     QuotaExceededError,
     RateLimitedError,
     SessionNotFoundError,
@@ -75,6 +76,8 @@ def _wire_emitters() -> Iterator[tuple[str, dict[str, Any]]]:
         "api.too_many_agents",
         project(TooManyAgentsError("太多栏", requested=6, max=4)),
     )
+    # 重复提交（幂等键命中）：显式声明无需 detail——律师能做的只有「等结果 / 刷新会话」。
+    yield "stream.duplicate_message", project(DuplicateMessageError())
     yield "backend.unavailable", project(BackendError(BackendErrorKind.UNAVAILABLE, "gateway 未配置"))
     yield "backend.busy", project(BackendError(BackendErrorKind.BUSY, "池子满"))
     yield "backend.auth", project(BackendError(BackendErrorKind.AUTH, "401"))

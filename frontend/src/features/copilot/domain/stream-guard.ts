@@ -31,8 +31,19 @@
  */
 export const IDLE_HINT_MS = 45_000
 
-/** 断流（连接结束但没见到 done）的文案。与 domain/error.ts 的 `连接提前结束` 同源 */
-export const DISCONNECTED_NOTICE = '与本轮的连接提前结束，回答可能不完整'
+/**
+ * 断流（连接结束但没见到 done）的文案。
+ *
+ * 前半句必须保留 `连接提前结束`：domain/error.ts 的 `KNOWN` 文案表靠它兜底分类
+ * （旧后端不发光 code 时，文案是唯一的抓手）。
+ *
+ * 后半句是 2026-12 订正的：客户端断开后后端**不再中止**这一轮，而是把事件迭代器
+ * 交给后台任务跑到自然结束并落库（见后端 `services/chat/detached.py`），前端紧接
+ * 着会回放补帧 + 重拉历史。所以律师该做的是等结果自动出现，而不是重发一遍（重发
+ * 还会因幂等键不同而真的多跑一轮）。
+ */
+export const DISCONNECTED_NOTICE =
+  '与本轮的连接提前结束，本轮可能仍在服务端继续，结果稍后自动出现'
 
 /** 闲置毫秒数 → 「上游安静 N 秒…」文案；未到阈值返回 `null` */
 export function idleHintText(idleMs: number, thresholdMs: number = IDLE_HINT_MS): string | null {

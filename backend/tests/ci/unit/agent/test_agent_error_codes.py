@@ -53,6 +53,7 @@ _PUBLISHED_CODES = {
     "auth_failed",
     "session_not_found",
     "too_many_agents",
+    "duplicate_message",
     "unknown",
 }
 

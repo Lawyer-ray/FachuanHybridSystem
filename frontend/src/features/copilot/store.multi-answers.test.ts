@@ -331,10 +331,14 @@ describe('send 的多答分流', () => {
 
     await useCopilot.getState().send('x')
 
-    expect(copilotApi.openMessageStream).toHaveBeenCalledWith('s-1', 'x', expect.anything(), [
-      { kind: 'dsh' },
-      { kind: 'pi' },
-    ])
+    expect(copilotApi.openMessageStream).toHaveBeenCalledWith(
+      's-1',
+      'x',
+      expect.anything(),
+      [{ kind: 'dsh' }, { kind: 'pi' }],
+      // 第 5 个参数是本次用户操作的幂等键（后端按它去重，见 idempotency.ts）
+      expect.any(String),
+    )
   })
 
   it('各栏点名的模型随请求下发（后端据此跑不同模型）', async () => {
@@ -347,7 +351,7 @@ describe('send 的多答分流', () => {
     expect(copilotApi.openMessageStream).toHaveBeenCalledWith('s-1', 'x', expect.anything(), [
       { kind: 'pi' },
       { kind: 'dsh', model: 'glm53' },
-    ])
+    ], expect.any(String))
   })
 
   it('各栏气泡带上本轮指定的模型（栏头「agent · 模型」的数据源）', async () => {
@@ -382,7 +386,7 @@ describe('send 的多答分流', () => {
 
     await useCopilot.getState().send('x')
 
-    expect(copilotApi.openMessageStream).toHaveBeenCalledWith('s-1', 'x', expect.anything(), [])
+    expect(copilotApi.openMessageStream).toHaveBeenCalledWith('s-1', 'x', expect.anything(), [], expect.any(String))
     const answers = useCopilot.getState().messages.filter((m) => m.role === 'assistant')
     // 单栏：行为与引入多答前一致（一条不带 agentKind 的回答）
     expect(answers).toHaveLength(1)
@@ -396,7 +400,9 @@ describe('send 的多答分流', () => {
 
     await useCopilot.getState().send('x')
 
-    expect(copilotApi.openMessageStream).toHaveBeenCalledWith('s-1', 'x', expect.anything(), [{ kind: 'dsh' }])
+    expect(copilotApi.openMessageStream).toHaveBeenCalledWith('s-1', 'x', expect.anything(), [
+      { kind: 'dsh' },
+    ], expect.any(String))
     const answers = useCopilot.getState().messages.filter((m) => m.role === 'assistant')
     expect(answers).toHaveLength(1)
     // 单栏不加来源标签：与引入多答前的渲染完全一致

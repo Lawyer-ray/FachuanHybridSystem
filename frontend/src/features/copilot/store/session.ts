@@ -156,11 +156,13 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
     }
   },
 
-  refreshHistory: async () => {
+  refreshHistory: async (given) => {
     const id = get().sessionId
     if (!id || get().streaming) return
     try {
-      const rows = await copilotApi.fetchHistory(id)
+      // 调用方已经拉过一次（断线对账要先用它判断服务端是否覆盖本轮）：直接用，
+      // 不再多打一次 HTTP。传进来的那份同样是「最新一页」，下边重算口径不变。
+      const rows = given ?? (await copilotApi.fetchHistory(id))
       if (get().sessionId === id) {
         withViewTransition(() => {
           // 替换转录的同时**必须重算** noMoreHistory。原实现只换 messages，

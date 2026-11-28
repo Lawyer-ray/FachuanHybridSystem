@@ -191,6 +191,22 @@ class TooManyAgentsError(AgentError):
     default_message: ClassVar[str] = "一次同时问的 agent 太多"
 
 
+class DuplicateMessageError(AgentError):
+    """这条用户消息已经提交过了（幂等键命中），本轮不再执行。
+
+    它不是故障，是**去重的结论**：前端据此提示「已提交过」并拉一次历史，而不是
+    弹「重试」——重试只会拿到同一条结论。``scope="request"``：换一次操作（新的
+    键）就能过，不需要等也不需要找管理员。
+
+    文案刻意带上「如未看到结果请稍后刷新本会话」：重复提交多半发生在「上一条的
+    回答还在跑 / 刚断线重连」，律师真正需要知道的是「等结果」而不是「再试一次」。
+    """
+
+    code: ClassVar[str] = "duplicate_message"
+    scope: ClassVar[ErrorScope] = "request"
+    default_message: ClassVar[str] = "这条消息已经提交过了，不会重复执行；如未看到结果请稍后刷新本会话"
+
+
 #: 全部错误类型（顺序 = 文档顺序）。新增错误必须登记：``ERROR_CODES`` 与
 #: ``test_agent_error_codes`` 都从这里取，漏登记 = 它没有稳定 code。
 ERROR_TYPES: tuple[type[AgentError], ...] = (
@@ -204,6 +220,7 @@ ERROR_TYPES: tuple[type[AgentError], ...] = (
     AuthFailedError,
     SessionNotFoundError,
     TooManyAgentsError,
+    DuplicateMessageError,
     AgentError,  # unknown：兜底，排最后
 )
 
@@ -234,6 +251,9 @@ ERROR_DETAIL_KEYS: dict[str, frozenset[str]] = {
     "session_not_found": frozenset({"session_id", "reason"}),
     # 栏数超限要带上「选了几个 / 最多几个」：前端直接提示而不抠中文文案。
     "too_many_agents": frozenset({"requested", "max", "reason"}),
+    # 重复提交：**显式声明无需 detail**。律师要做的动作只有「等结果 / 刷新会话」，
+    # 没有任何参数可调；额外塞一个键只会让前端多一次无意义判断。
+    "duplicate_message": frozenset(),
     "unknown": frozenset({"reason", "exc_type"}),
 }
 
@@ -501,6 +521,7 @@ __all__ = [
     "BackendUnavailableError",
     "CapabilityUnsupportedError",
     "ContextOverflowError",
+    "DuplicateMessageError",
     "QuotaExceededError",
     "RateLimitedError",
     "SessionNotFoundError",

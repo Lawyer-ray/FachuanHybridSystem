@@ -27703,6 +27703,11 @@ export interface components {
              * @default false
              */
             dual: boolean;
+            /**
+             * Idempotency Key
+             * @default
+             */
+            idempotency_key: string;
         };
         /**
          * RegenerateIn

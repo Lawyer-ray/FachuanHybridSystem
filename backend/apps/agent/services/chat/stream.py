@@ -27,13 +27,13 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.core.cache import cache
-from django.db import DatabaseError
+from django.db import DatabaseError, IntegrityError
 from django.utils import timezone
 
 from ...backends import RunContext
 from ...backends import get as get_backend
 from ...backends.builtin import ensure_registered
-from ...errors import AuthFailedError, project
+from ...errors import AuthFailedError, DuplicateMessageError, frame_for, project
 from ...models import AgentMessage, AgentSession
 from ...pi.pool import PoolQueueTimeoutError
 from ...pi.rpc_client import PiError, PiNotAvailableError
@@ -290,23 +290,89 @@ def auto_title(user_message: str) -> str:
     return title_src[:AUTO_TITLE_LIMIT]
 
 
-async def record_user_message(session: AgentSession, user_message: str, *, turn_no: int = 0) -> None:
+async def record_user_message(
+    session: AgentSession,
+    user_message: str,
+    *,
+    turn_no: int = 0,
+    idempotency_key: str = "",
+) -> bool:
     """落库本轮用户消息（并在首轮补会话标题）。
 
     归编排层而不是后端（见 ``backends/base.py`` 的分工边界）：双答模式下两个
     后端跑的是**同一条**用户消息，必须只落一条——各写一次会让历史回放里出现
     两个一模一样的提问。
+
+    Args:
+        idempotency_key: 客户端幂等键（同一次发送的重试复用同一个值，已由
+            ``schemas.MessageIn`` 归一）。空串 = 不去重，与引入本参数前的行为
+            逐字一致。
+
+    Returns:
+        ``True`` = 本次真的新插了一条用户消息；``False`` = 这个键已经落过库，
+        调用方**不得**再建这一轮（不调后端、不落 ``AgentRun``），应当提示重复
+        提交并结束。
+
+    为什么判据落在数据库而不是只在这里「先查后写」：两个 worker 同时收到同一次
+    重试时，两边的 ``aexists`` 都会查空，于是插两条、跑两遍、付两次钱。部分唯一
+    索引（``AgentMessage.Meta.constraints``）才是权威判据；这里撞上
+    ``IntegrityError`` 就当重复处理——冲突只回滚那一条 INSERT，连接与后续写入
+    不受影响（``ATOMIC_REQUESTS=False``，请求默认不在事务里；本 Django 版本的
+    ``Atomic`` 也不支持异步上下文管理器，套 savepoint 会逼出一次线程跳转）。
     """
-    await AgentMessage.objects.acreate(
-        session=session,
-        role=AgentMessage.Role.USER,
-        content=user_message,
-        turn_no=turn_no,
-    )
+    if idempotency_key:
+        already = await AgentMessage.objects.filter(
+            session=session, role=AgentMessage.Role.USER, idempotency_key=idempotency_key
+        ).aexists()
+        if already:
+            return False
+        try:
+            await AgentMessage.objects.acreate(
+                session=session,
+                role=AgentMessage.Role.USER,
+                content=user_message,
+                turn_no=turn_no,
+                idempotency_key=idempotency_key,
+            )
+        except IntegrityError as exc:
+            # 只把「幂等键唯一约束冲突」当成重复。其它完整性错误（外键：会话刚好被
+            # 删了；非空：字段被改成必填）必须继续上抛——把它们一起报成
+            # 「这条已经提交过了」，会让真故障看起来像用户操作失误。
+            if "agent_msg_idempotency_uniq" not in str(exc):
+                raise
+            # 并发重复（另一个 worker 刚插了同键那一行）：预期内的去重结论，不是故障。
+            logger.info("用户消息幂等键命中并发重复 session=%s key=%s", session.pk, idempotency_key)
+            return False
+    else:
+        await AgentMessage.objects.acreate(
+            session=session,
+            role=AgentMessage.Role.USER,
+            content=user_message,
+            turn_no=turn_no,
+        )
     updates: dict[str, Any] = {"updated_at": timezone.now()}
     if not session.title:
         updates["title"] = auto_title(user_message)
     await AgentSession.objects.filter(pk=session.pk).aupdate(**updates)
+    return True
+
+
+async def is_duplicate_user_message(session: AgentSession, idempotency_key: str) -> bool:
+    """这个幂等键是否已经落过库（去重的**前置**判断）。
+
+    为什么要在 ``next_run_turn`` 之前单独再问一次：轮次号是 Redis ``INCR``，
+    一旦取就不会退。若等到 ``record_user_message`` 才发现是重复，重复提交会
+    白吃一个轮次号——历史里出现 turn 断号，排查「这一轮到底跑了几次」时会
+    被误导。真正的去重判据仍以 ``record_user_message`` 里的数据库唯一约束为准
+    （这里与那里之间的并发窗口由约束兜底）。
+
+    空键恒 ``False``：不带键的调用方（后台任务 / 老客户端）不参与去重。
+    """
+    if not idempotency_key:
+        return False
+    return await AgentMessage.objects.filter(
+        session=session, role=AgentMessage.Role.USER, idempotency_key=idempotency_key
+    ).aexists()
 
 
 async def stream_chat(
@@ -316,6 +382,7 @@ async def stream_chat(
     user_id: int | None = None,
     tool_selection: str | None = None,
     user_message_recorded: bool = False,
+    idempotency_key: str = "",
     persist_assistant: bool = True,
     memo: Any | None = None,
     agent_kind: str = "",
@@ -348,6 +415,9 @@ async def stream_chat(
         user_message_recorded: 用户消息**已经**由调用方落库（双答路径
             ``dual.py`` 一次落库、两个后端共用）。``True`` 时本函数不再写用户
             消息与标题，只跑后端那一半。
+        idempotency_key: 本轮用户消息的幂等键（已由 ``MessageIn`` 归一）。同一个
+            键已经落过库时，这一轮**根本不跑**：只发一帧 ``duplicate_message``
+            就返回（不注册总线、不调后端、不落 ``AgentRun``）。
         persist_assistant: 是否由本函数把助手正文写进 ``AgentMessage``。
             默认 ``True``。双答路径的**次答**传 ``False``：它的正文要带回调用方
             才能带上 ``agent_kind`` 落库，否则两条 assistant 消息里有一条永远
@@ -389,6 +459,18 @@ async def stream_chat(
     # 就换脑子（换了上下文就断，而且是静默的）。新会话的默认见 session_service。
     backend = get_backend(agent_kind or getattr(session, "agent_kind", "") or "pi")
 
+    # 重复提交必须**最先**拦下：在铸凭证（查 user + 签 token）与取轮次号
+    # （Redis ``INCR``，取了不退）之前。晚一步发现重复的代价是三份：白签一次
+    # token、白吃一个轮次号（历史里 turn 断号）、白建一次上下文。
+    #
+    # 判据分两道闸：这里只是「别浪费准备工作」，真正的权威判据是
+    # ``record_user_message`` 里的数据库部分唯一约束（并发下两个请求都会查空）。
+    # ``context is not None`` = 多栏路径已经在上层判过一次并传了算好的上下文。
+    if not user_message_recorded and context is None and await is_duplicate_user_message(session, idempotency_key):
+        logger.info("重复提交，本轮不执行 session=%s key=%s", session.session_id, idempotency_key)
+        yield frame_for(DuplicateMessageError, agent=backend.kind)
+        return
+
     prep_started = time.perf_counter()
     # 先铸身份凭证再接受消息：铸不出（用户被删/停用）就整轮拒绝，
     # 不能让工具退回超管服务账号执行。
@@ -418,7 +500,16 @@ async def stream_chat(
     turn_no = turn if turn is not None else await next_run_turn(session_id)
     if not user_message_recorded:
         async with profile.timed("stream.record_user_message", agent=backend.kind, session=session_id):
-            await record_user_message(session, user_message, turn_no=turn_no)
+            recorded = await record_user_message(
+                session, user_message, turn_no=turn_no, idempotency_key=idempotency_key
+            )
+        if not recorded:
+            # 同一个幂等键已经落过库：这一次是「重试 / 重复提交」，不是新的一轮。
+            # 提前返回（而不只是跳过落库）是契约的一部分：不注册总线、不调后端、
+            # 不落 ``AgentRun``——否则重复提交照样会花掉一次真金白银的推理。
+            logger.info("重复提交，本轮不执行 session=%s key=%s", session_id, idempotency_key)
+            yield frame_for(DuplicateMessageError, agent=backend.kind)
+            return
     # 展开留痕：紧跟在 user 消息落库之后（已验证该行存在）——提前到
     # ``prepare_context`` 里写会写错行（那时本轮 user 消息还没建，最近一条是上一轮的）。
     # 留痕不改 ``content``：审计要看到律师原话，而不是展开后的 <skill> 块。
@@ -455,6 +546,13 @@ async def stream_chat(
 
     follow_ok = True
     cancelled = False
+    #: 本轮助手消息的主键（落库后填，拿不到保持 ``None``）。
+    #:
+    #: ``done.message_id`` 靠它把前端刚跑完的气泡与库里那行对上：拿不到主键时，
+    #: 评分与「继续生成」在刷新本会话之前都是灰的（``DoneEvent.message_id`` 契约
+    #: 早就声明了这个字段，只是运行时一直没发）。赋值点在 ``finally`` 的落库分支，
+    #: 而 ``done`` 在 ``finally`` **之后**才 yield——顺序是硬的：先拿到主键再发 done。
+    assistant_message_id: int | None = None
     # 实际使用的模型：先用**本轮显式指定**的那个（``model`` 入参），跑完若有后端
     # 回报的真实模型则覆盖它（见下方 ``result_for``）。不要在这里重新置 None——
     # 那会让「用户选了模型」在成本记录 / 助手消息 metadata 里全部变空，界面上
@@ -736,15 +834,17 @@ async def stream_chat(
                 task.add_done_callback(persist._log_task_failure)
                 with contextlib.suppress(asyncio.CancelledError):
                     message = await asyncio.shield(task)
+                    assistant_message_id = message.pk
                     if memo is not None:
-                        memo.message_id = message.pk
+                        memo.message_id = assistant_message_id
             else:
                 try:
                     message = await persist_coro
+                    assistant_message_id = message.pk
                     if memo is not None:
                         # 主键交回调用方：多答要用它把**轮级** finish_reason 写进
                         # 这一行（见 ``multi._stamp_turn_finish_reason``）。
-                        memo.message_id = message.pk
+                        memo.message_id = assistant_message_id
                 except Exception:
                     logger.warning("助手消息落库失败", exc_info=True)
 
@@ -772,6 +872,9 @@ async def stream_chat(
             "session_id": str(session.session_id),
             "agent": backend.kind,
             "run_id": run_id,
+            # 本轮落库的助手消息主键（拿不到 = ``None``，例如后端一字未出）：
+            # 前端拿到它才能立刻给实时气泡挂上可评分 / 可续写的库主键。
+            "message_id": assistant_message_id,
             "finish_reason": "ok",
             "context_used_tokens": context_used,
             "context_total_tokens": context_total,

@@ -29,6 +29,7 @@ import {
   decideApproval,
   deleteSession,
   fetchHistory,
+  fetchReplayEvents,
   fetchPendingApprovals,
   fetchReviewOptions,
   fetchSynthesis,
@@ -180,6 +181,15 @@ describe('copilot api', () => {
     expect(apiMock.get).toHaveBeenCalledWith('agent/sessions/s-1/messages', { searchParams: { limit: 200 } })
   })
 
+  it('fetchReplayEvents: GET 回放端点并带 last_event_id（断线重连游标）', async () => {
+    apiMock.get.mockReturnValue(chain([{ type: 'done', session_id: 's-1' }]))
+    const events = await fetchReplayEvents('s-1', 12)
+    expect(apiMock.get).toHaveBeenCalledWith('agent/sessions/s-1/events/replay', {
+      searchParams: { last_event_id: 12 },
+    })
+    expect(events).toEqual([{ type: 'done', session_id: 's-1' }])
+  })
+
   it('decideApproval: POST 带 approved 布尔', async () => {
     await decideApproval('a-1', true)
     expect(apiMock.post).toHaveBeenCalledWith('agent/approval/a-1/decide', { json: { approved: true, reason: '' } })
@@ -216,6 +226,33 @@ describe('copilot api', () => {
     ])
     expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/messages', {
       json: { message: '你好', agents: [{ kind: 'pi', model: 'kimi-2.6' }, { kind: 'dsh' }] },
+      signal: expect.anything(),
+    })
+  })
+
+  it('openMessageStream: 幂等键进请求体（后端按它去重，重复提交不执行）', async () => {
+    apiMock.post.mockReturnValue(Promise.resolve(new Response('data: x')))
+    await openMessageStream('s-1', '你好', new AbortController().signal, [], 'key-1')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/messages', {
+      json: { message: '你好', idempotency_key: 'key-1' },
+      signal: expect.anything(),
+    })
+  })
+
+  it('openMessageStream: 幂等键与 agents 可同时下发', async () => {
+    apiMock.post.mockReturnValue(Promise.resolve(new Response('data: x')))
+    await openMessageStream('s-1', '你好', new AbortController().signal, [{ kind: 'pi' }], 'key-2')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/messages', {
+      json: { message: '你好', agents: [{ kind: 'pi' }], idempotency_key: 'key-2' },
+      signal: expect.anything(),
+    })
+  })
+
+  it('openMessageStream: 幂等键为空串时**不发**该字段（空 = 不去重，老客户端口径）', async () => {
+    apiMock.post.mockReturnValue(Promise.resolve(new Response('data: x')))
+    await openMessageStream('s-1', '你好', new AbortController().signal, [], '')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/messages', {
+      json: { message: '你好' },
       signal: expect.anything(),
     })
   })

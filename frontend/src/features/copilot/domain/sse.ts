@@ -35,6 +35,27 @@ export function takeSseFrames(buffer: string): { frames: string[]; rest: string 
   return { frames, rest }
 }
 
+/**
+ * 帧头里的 SSE `id:`（后端 `chat_api._sse` 对**控制帧**写成 `id: <seq>`）。
+ *
+ * 它是断线重连的游标：`GET agent/sessions/{id}/events/replay?last_event_id=<seq>`
+ * 只回这条 seq 之后的事件（后端 `XRANGE` 排他）。
+ *
+ * 没有 `id:` 行 → 返回 `null`：旧后端、Redis 未启用、以及 token 级帧（delta /
+ * thinking / tool_* / usage）本来就不打戳。**不要**把它折成 0——0 在回放协议里
+ * 表示「从头回放」，会把上一轮的 done 一并补发，反而把这一轮错收尾。
+ */
+export function sseFrameId(frame: string): number | null {
+  for (const line of frame.split(/\r?\n/)) {
+    if (!line.startsWith('id:')) continue
+    const raw = line.slice(3).trim()
+    if (!/^\d+$/.test(raw)) return null
+    const seq = Number(raw)
+    return Number.isSafeInteger(seq) && seq > 0 ? seq : null
+  }
+  return null
+}
+
 /** 单帧 → 事件对象；空帧/非 data 帧/坏 JSON 一律返回 null（容错跳过，流不断）。 */
 export function parseSseEvent(frame: string): AgentStreamEvent | null {
   const dataLines = frame

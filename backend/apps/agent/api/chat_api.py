@@ -39,7 +39,7 @@ from ..services.chat_service import (
     stream_chat,
     stream_multi,
 )
-from ..services.event_bus import replay_events
+from ..services.event_bus import record_frame, replay_events
 from ..services.live_sessions import forward_steer_to_worker, get_live_worker
 from ..services.message_rating import RATING_METADATA_KEY, set_message_rating
 from ..services.session_service import get_session as get_session_record
@@ -65,6 +65,45 @@ def _sse(payload: dict[str, Any]) -> bytes:
     seq = payload.pop("_seq", None)
     id_line = f"id: {seq}\n" if seq else ""
     return f"{id_line}data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
+
+
+#: 需要 ``id:`` 行（并因此入 Stream 供断线回放）的控制帧。
+#:
+#: delta / thinking / tool_call / tool_result / usage / unknown 是 token 级或过程
+#: 帧：逐帧写 Redis Stream 会把内存撑爆，而正文本身靠 ``done.message_id`` + 历史
+#: 刷新就能恢复。所以「入 Stream = 能断线回放」只对控制帧开放。
+_CONTROL_FRAME_TYPES = frozenset(
+    {
+        "meta",
+        "activity",
+        "approval_request",
+        "question_request",
+        "ui_action",
+        "ui_snapshot_request",
+        "compaction",
+        "citations",
+        "error",
+        "done",
+    }
+)
+
+
+def _stamped(session_id: str, event: dict[str, Any]) -> dict[str, Any]:
+    """给控制帧打上 Stream 帧号（``_seq``），``_sse`` 据此发 ``id:`` 行。
+
+    帧号由 :func:`event_bus.record_frame` 生成，与 Stream entry id 同源——前端的
+    ``last_event_id`` 游标才能在 ``replay_events`` 里对上。旧实现只有 ``_sse`` 的
+    ``pop("_seq")`` 分支而全仓无人写这个键，等于 SSE 永不发 ``id:``。
+
+    Redis 不可用时 ``record_frame`` 返回 ``None``：不打号、不发 ``id:``，前端不维护
+    游标，重连退回历史刷新——与引入游标之前的客户端行为一致。
+    """
+    if event.get("type") not in _CONTROL_FRAME_TYPES:
+        return event
+    seq = record_frame(session_id, event)
+    if seq is not None:
+        event["_seq"] = seq
+    return event
 
 
 def _live_session_error(exc: Exception) -> HttpError:
@@ -223,7 +262,7 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
                 # 同轮：新回答挂在原来的轮次下，不制造新的一轮
                 turn=target.turn_no,
             ):
-                yield _sse(event)
+                yield _sse(_stamped(session_id, event))
         except SessionNotLiveError:
             # 与 ``send_message`` 同一条红线：**异常文本不进响应**。
             # 只要异常对象参与构造响应，CodeQL 的 py/stack-trace-exposure 就判 error
@@ -294,6 +333,9 @@ async def send_message(  # pragma: no cover
                 user_id=user_id,
                 agent_kind=specs[0].kind,
                 model=specs[0].model,
+                # 同一次发送的重试复用同一个键：重复提交不建新一轮（见
+                # ``record_user_message``）；空串 = 老客户端，不去重。
+                idempotency_key=payload.idempotency_key,
             )
         elif specs or payload.dual:
             # ``specs=None`` + ``dual`` 走「会话默认 + 次选」（老客户端只发
@@ -303,12 +345,18 @@ async def send_message(  # pragma: no cover
                 user_message=payload.message,
                 user_id=user_id,
                 specs=specs or None,
+                idempotency_key=payload.idempotency_key,
             )
         else:
-            events = stream_chat(session=current, user_message=payload.message, user_id=user_id)
+            events = stream_chat(
+                session=current,
+                user_message=payload.message,
+                user_id=user_id,
+                idempotency_key=payload.idempotency_key,
+            )
         try:
             async for event in events:
-                yield _sse(event)
+                yield _sse(_stamped(session_id, event))
         except Exception as exc:
             # 走到这里说明异常穿过了整层编排（stream / multi 自己已把可预期错误
             # 转成 error 帧）——仍用投影而不是手写：来的是 ``LookupError``

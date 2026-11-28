@@ -11,6 +11,7 @@ import { HTTPError } from 'ky'
 import * as copilotApi from '../api'
 import { emptyTurnStats, nextLocalId, ratableMessageId } from '../domain'
 import { MAX_ANSWERS } from '../domain'
+import { newIdempotencyKey } from '../idempotency'
 import { consumeAgentStream } from '../streaming'
 import { createTurnHandlers } from '../turn-handlers'
 import type { AgentSpec, CopilotState, TurnStats } from '../types'
@@ -144,6 +145,10 @@ export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
       ctrl: controller,
       sessionId,
       composed,
+      // 幂等键：**这次用户操作**一个键，由 runAnswerStream 原样带到请求体里。
+      // 同一个键再到达时后端不会重跑（回 `duplicate_message`），所以它必须在
+      // 律师真的又发了一句时才换新——生成点只能在这里，不能在重试/重连处。
+      idempotencyKey: newIdempotencyKey(),
       turnAgents,
       turnSpecs,
       turn,

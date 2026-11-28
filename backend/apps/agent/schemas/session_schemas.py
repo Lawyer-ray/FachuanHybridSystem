@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ninja import Schema
+from pydantic import field_validator
+
+#: 幂等键的合法形态。上限 64 = ``AgentMessage.idempotency_key`` 的列宽（超了会被
+#: 数据库截断/拒写，那会把「去重」变成 500）；字符集覆盖 ``crypto.randomUUID()``
+#: 的 ``0-9a-f-`` 与常见的 ``nanoid``（``A-Za-z0-9_-``），别的形态一律不收。
+_IDEMPOTENCY_KEY_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 
 
 class SessionIn(Schema):
@@ -98,6 +105,24 @@ class MessageIn(Schema):
     #: **默认 False**：成本随栏数线性增长，不能默认开。这不是会话级属性——律师
     #: 可以逐轮决定要不要对比，所以放在消息请求体而不是 ``SessionIn`` 里。
     dual: bool = False
+    #: 客户端幂等键：**同一次发送的重试必须复用同一个值**（换一次用户操作就换一个）。
+    #:
+    #: 服务端凭它在 ``(session, role, idempotency_key)`` 上判重（见
+    #: ``AgentMessage.Meta.constraints``）：同键的第二次提交不再建一轮、不调后端，
+    #: 只回一帧 ``code=duplicate_message``。空串 = 不去重（老客户端行为不变）。
+    #:
+    #: 非法（超 64 字符 / 字符集不对 / 非字符串）一律**归一成空串**而不是报错：
+    #: 这是防重复的增强项，不该让一个写坏的 key 把整条消息变成一个 422。
+    idempotency_key: str = ""
+
+    @field_validator("idempotency_key", mode="before")
+    @classmethod
+    def _normalize_idempotency_key(cls, value: Any) -> str:
+        """非法形态归一成空串（= 不去重），**永不抛**。"""
+        if not isinstance(value, str):
+            return ""
+        text = value.strip()
+        return text if _IDEMPOTENCY_KEY_RE.fullmatch(text) else ""
 
 
 class MessageOut(Schema):

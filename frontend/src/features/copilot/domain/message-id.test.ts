@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { oldestDbId, parseMessageId, ratableMessageId } from './message-id'
+import { normalizeServerId, oldestDbId, parseMessageId, ratableMessageId } from './message-id'
 
 describe('parseMessageId', () => {
   it('db- 前缀解析为主键', () => {
@@ -49,5 +49,34 @@ describe('oldestDbId', () => {
   it('全部未落库时返回 null（调用方置 noMoreHistory）', () => {
     expect(oldestDbId([{ id: 'local-1' }, { id: 'local-2' }])).toBeNull()
     expect(oldestDbId([])).toBeNull()
+  })
+})
+
+/**
+ * `normalizeServerId` 是「什么算一个可用主键」的唯一判据：历史回放与
+ * done 帧上的 `message_id` 共用它（两处各写一份就会出现「历史能评分、实时不能」）。
+ */
+describe('normalizeServerId', () => {
+  it('正整数安全整数原样返回', () => {
+    expect(normalizeServerId(12)).toBe(12)
+    expect(normalizeServerId(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER)
+  })
+
+  it('0 / 负数 / 小数 / 超界 / 非数字一律 null', () => {
+    expect(normalizeServerId(0)).toBeNull()
+    expect(normalizeServerId(-2)).toBeNull()
+    expect(normalizeServerId(1.5)).toBeNull()
+    expect(normalizeServerId(2 ** 53)).toBeNull()
+  })
+
+  it('缺字段（undefined / null）与字符串数字都不认', () => {
+    expect(normalizeServerId(undefined)).toBeNull()
+    expect(normalizeServerId(null)).toBeNull()
+    expect(normalizeServerId('12')).toBeNull()
+  })
+
+  it('done 帧回填的 serverId 直接让实时气泡可评分（不再等刷新）', () => {
+    // 这条是 C3 的用户可见结果：本地气泡（local-N）+ done.message_id → 可点赞/续写
+    expect(ratableMessageId({ id: 'local-4', serverId: normalizeServerId(88) ?? undefined })).toBe(88)
   })
 })

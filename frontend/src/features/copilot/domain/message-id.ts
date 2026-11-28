@@ -25,15 +25,28 @@ export function parseMessageId(id: string): number | null {
 }
 
 /**
+ * 归一化一个「服务端主键」：只认正整数安全整数，其余（undefined / 0 / 负数 /
+ * NaN / 字符串）一律 null。
+ *
+ * 两个来源**共用这一个判据**：历史回放的 `AgentHistoryMessage.message_id`，以及
+ * done 帧上的 `message_id`（C3 起后端在 done 里回填本轮落库助手消息的主键）。
+ * 判据写在这里而不是各调用点，是因为「什么算一个可用主键」一旦有两份实现，
+ * 就会出现「历史能评分、实时不能」这种同一件事两个结论的漂移。
+ */
+export function normalizeServerId(raw: unknown): number | null {
+  if (typeof raw !== 'number') return null
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : null
+}
+
+/**
  * 这条消息能否评分（点赞/点踩）。
  *
- * 判据是「有没有落库主键」：`serverId` 优先（历史回放显式带上），否则从
- * `db-` id 反推。实时气泡在落库前恒为 false——UI 该置灰并给出原因，
- * 而不是让律师点了没反应。
+ * 判据是「有没有落库主键」：`serverId` 优先（历史回放显式带上，实时气泡由
+ * done.message_id 回填），否则从 `db-` id 反推。两者都没有 = 还没落库——UI 该
+ * 置灰并给出原因，而不是让律师点了没反应。
  */
 export function ratableMessageId(message: Pick<ChatMessage, 'id' | 'serverId'>): number | null {
-  if (typeof message.serverId === 'number' && message.serverId > 0) return message.serverId
-  return parseMessageId(message.id)
+  return normalizeServerId(message.serverId) ?? parseMessageId(message.id)
 }
 
 /** 首条已落库消息的主键（翻页游标：取它之前那一页） */

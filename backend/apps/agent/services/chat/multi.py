@@ -122,13 +122,20 @@ from ...backends.builtin import ensure_registered
 from ...backends.gateway_cache import load_api_keys
 from ...backends.key_scheduler import KeyLease, get_key_scheduler
 from ...backends.toolface import tool_prefix
-from ...errors import AgentError, project
+from ...errors import AgentError, DuplicateMessageError, frame_for, project
 from ...models import AgentMessage, AgentSession
 from ...sse_types import FinishReason
 from ..approval.policy import MULTI_LANE_WRITE_TOOLS, clear_multi_lane_session, mark_multi_lane_session
 from ..event_bus import EventBus, get_bus
 from . import budget, persist, profile
-from .stream import ContextPrep, next_run_turn, prepare_context, record_user_message, stream_chat
+from .stream import (
+    ContextPrep,
+    is_duplicate_user_message,
+    next_run_turn,
+    prepare_context,
+    record_user_message,
+    stream_chat,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -669,6 +676,7 @@ async def stream_multi(
     tool_selection: str | None = None,
     specs: Sequence[AgentSpec] | None = None,
     kinds: Sequence[str] | None = None,
+    idempotency_key: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """同时问 N 个 agent，产出合并后的 SSE 事件流。
 
@@ -685,6 +693,9 @@ async def stream_multi(
         specs: 本轮参与方及其模型（``normalize_agents`` 的产物）。
         kinds: 旧入口（只有 kind，模型走平台默认）；给 ``specs`` 时被忽略。
             保留是为了不一次性改动所有调用点（``stream_dual`` 等）。
+        idempotency_key: 本轮提问的幂等键（已由 ``MessageIn`` 归一）。同一个键已经
+            落过库时整轮不跑（不建栏、不调后端、不落 ``AgentRun``），只回一帧
+            ``duplicate_message``。空串 = 不去重（老客户端行为不变）。
 
     客户端断开时原样上抛 ``GeneratorExit`` / ``CancelledError``（按停止不是错误）。
     """
@@ -714,6 +725,8 @@ async def stream_multi(
                 agent_kind=single,
                 model=models[single],
                 api_key=_lease_key(lease),
+                # 单栏也是一轮真跑：幂等键必须透传到 record_user_message
+                idempotency_key=idempotency_key,
             ):
                 yield event
         finally:
@@ -723,6 +736,13 @@ async def stream_multi(
         return
 
     primary, secondaries = agents[0], agents[1:]
+    # 重复提交在取轮次号**之前**就拦下（轮次号是 Redis ``INCR``，取了不退，
+    # 晚一步才发现重复会让历史里出现 turn 断号）。与 ``record_user_message``
+    # 里的数据库唯一约束构成两道闸，判据仍以约束为准。
+    if await is_duplicate_user_message(session, idempotency_key):
+        logger.info("多答：重复提交，本轮不执行 session=%s key=%s", session_id, idempotency_key)
+        yield frame_for(DuplicateMessageError, agent=primary)
+        return
     # 本轮轮次号只取**一次**：N 栏必须共用同一个 turn。各栏各自 INCR 会让
     # 「同一次提问」的三栏拿到 1/2/3，前端按 run 归集用量时把一轮拆成三轮。
     turn = await next_run_turn(session_id)
@@ -730,7 +750,13 @@ async def stream_multi(
     # 用户消息与标题只写一次：N 个后端跑的是同一条提问，各写一次会让回放里出现
     # N 条一模一样的提问。
     async with profile.timed("multi.record_user_message", session=session_id):
-        await record_user_message(session, user_message, turn_no=turn)
+        recorded = await record_user_message(session, user_message, turn_no=turn, idempotency_key=idempotency_key)
+    if not recorded:
+        # 同一个幂等键已经落过库：重复提交，不是新的一轮。**在订阅总线、分 key、
+        # 起栏之前就返回**——任何一步做了都意味着白花一次推理。
+        logger.info("多答：重复提交，本轮不执行 session=%s key=%s", session_id, idempotency_key)
+        yield frame_for(DuplicateMessageError, agent=primary)
+        return
     # 事件总线也只订阅一次：``stream_chat`` 订阅的是「本轮会话的外部事件」
     # （审批等），多次订阅会让一条审批只被其中一个消费、其余永远收不到。
     bus = get_bus()
@@ -985,6 +1011,9 @@ async def stream_multi(
             "agent": kind,
             "agents": agents,
             "run_id": run_id,
+            # 这一栏落库的助手消息主键（主答由 ``stream_chat`` 写、其余栏由
+            # ``_persist_answer`` 补写，两边都在这里之前完成）；拿不到为 ``None``。
+            "message_id": memos[kind].message_id,
             "finish_reason": finish_reason,
             "context_used_tokens": context_used,
             "context_total_tokens": context_total,

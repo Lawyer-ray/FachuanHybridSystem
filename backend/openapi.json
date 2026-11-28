@@ -61116,6 +61116,11 @@
             "default": false,
             "title": "Dual",
             "type": "boolean"
+          },
+          "idempotency_key": {
+            "default": "",
+            "title": "Idempotency Key",
+            "type": "string"
           }
         },
         "required": [

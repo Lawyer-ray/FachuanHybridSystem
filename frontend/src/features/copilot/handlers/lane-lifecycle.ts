@@ -23,7 +23,7 @@ import type { TurnHandlerContext } from './context'
 export function createLaneLifecycleHandlers(ctx: TurnHandlerContext): {
   handlers: Pick<
     StreamHandlers,
-    'onUsage' | 'onProgress' | 'onStreamEnd' | 'onDegraded' | 'onError' | 'onDone'
+    'onUsage' | 'onProgress' | 'onStreamEnd' | 'onDegraded' | 'onError' | 'onDone' | 'onDoneMessageId'
   >
   finishAssistant: () => void
 } {
@@ -156,8 +156,22 @@ export function createLaneLifecycleHandlers(ctx: TurnHandlerContext): {
 
   const onDone: StreamHandlers['onDone'] = (context, origin) => finishLane(context, origin)
 
+  /**
+   * done 帧上的落库主键 → 该栏气泡的 `serverId`。
+   *
+   * 不写这一笔，本轮的回答在**刷新前**是没有主键的：`ratableMessageId` 返回 null，
+   * 点赞/踩与「续写」全置灰，律师对着刚生成的回答什么都点不了（刷新一次会话才恢复）。
+   * 复用 `domain/message-id.normalizeServerId`，与历史回放共用同一判据。
+   */
+  const onDoneMessageId: StreamHandlers['onDoneMessageId'] = (messageId, origin) => {
+    const id = targetOf(origin.kind)
+    set((s) => ({
+      messages: s.messages.map((m) => (m.id === id ? { ...m, serverId: messageId } : m)),
+    }))
+  }
+
   return {
-    handlers: { onUsage, onProgress, onStreamEnd, onDegraded, onError, onDone },
+    handlers: { onUsage, onProgress, onStreamEnd, onDegraded, onError, onDone, onDoneMessageId },
     finishAssistant,
   }
 }

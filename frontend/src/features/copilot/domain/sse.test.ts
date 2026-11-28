@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { parseSseEvent, takeSseFrames } from './sse'
+import { parseSseEvent, sseFrameId, takeSseFrames } from './sse'
 
 describe('takeSseFrames', () => {
   it('完整帧切出、半截留作 rest', () => {
@@ -71,5 +71,36 @@ describe('parseSseEvent', () => {
     expect(parseSseEvent('data: {oops')).toBeNull()
     expect(parseSseEvent('event: ping\nid: 1')).toBeNull()
     expect(parseSseEvent('data: "纯字符串"')).toBeNull()
+  })
+})
+
+/**
+ * `id:` 行是断线重连的游标（后端 `_sse` 只给控制帧打戳）。
+ * 这一层只做「帧里有没有号、是多少」，重连语义在 store/turn-settle.ts。
+ */
+describe('sseFrameId', () => {
+  it('取出 id 行的序号（后端线上格式：id 行在 data 行之前）', () => {
+    expect(sseFrameId('id: 42\ndata: {"type":"done"}')).toBe(42)
+  })
+
+  it('没有 id 行 → null（旧后端 / token 级帧本来就不打戳）', () => {
+    expect(sseFrameId('data: {"type":"delta","content":"x"}')).toBeNull()
+  })
+
+  it('回归：没有 id 行时必须给 null，不能折成 0', () => {
+    // 0 在回放协议里表示「从头回放」：折成 0 会把上一轮的 done 一并补发，
+    // 于是这一轮被别人的 done 错收尾，而且没有任何报错
+    expect(sseFrameId('data: {"type":"delta"}')).not.toBe(0)
+  })
+
+  it('坏序号（非数字 / 0 / 负数）一律不认', () => {
+    expect(sseFrameId('id: abc\ndata: {"type":"done"}')).toBeNull()
+    expect(sseFrameId('id: 0\ndata: {"type":"done"}')).toBeNull()
+    expect(sseFrameId('id: -3\ndata: {"type":"done"}')).toBeNull()
+  })
+
+  it('容忍 CRLF 与 id 行前后空格', () => {
+    expect(sseFrameId('data: {"type":"done"}\r\nid: 7\r\n')).toBe(7)
+    expect(sseFrameId('id:   9  \ndata: {"type":"done"}')).toBe(9)
   })
 })

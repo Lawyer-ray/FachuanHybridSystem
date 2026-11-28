@@ -5,6 +5,7 @@ import {
   diagnosticsOf,
   encodeError,
   errorActions,
+  isDuplicateMessageCode,
   mergeError,
   splitErrorEnvelope,
   splitLanePrefix,
@@ -344,5 +345,41 @@ describe('diagnosticsOf：能拿去问技术支持', () => {
   it('detail 里的嵌套值也能写（且不抛）', () => {
     const e = classifyError({ code: 'tool_args_invalid', message: '参数不合法', detail: { args: { a: 1 } } })!
     expect(diagnosticsOf(e)).toContain('args={"a":1}')
+  })
+})
+
+/**
+ * 幂等键命中（`duplicate_message`）：**不是失败**。
+ *
+ * 后端按 `(会话, role, 幂等键)` 去重时既不跑这一轮也不发 done。把它归成
+ * 网络错误/未知错误，律师看到的就是「未知错误｜请联系管理员」，而真相是
+ * 「这条消息早发过了」——他会再发一遍，再撞一次同一道墙。
+ */
+describe('duplicate_message（幂等键命中）', () => {
+  it('按 code 归类：turn_ended / info / 不可原样重发', () => {
+    const e = classifyError({
+      code: 'duplicate_message',
+      scope: 'request',
+      message: '这条消息已经提交过了，不会重复执行；如未看到结果请稍后刷新本会话',
+    })!
+    expect(e.code).toBe('duplicate_message')
+    expect(e.kind).toBe('turn_ended')
+    expect(e.severity).toBe('info')
+    expect(e.resendable).toBe(false)
+    // 文案里明说要等结果自动出现，不能引导律师再发一次
+    expect(e.hint).toContain('不用再发一次')
+  })
+
+  it('不给动作按钮（没有「重试」可点）', () => {
+    const e = classifyError({ code: 'duplicate_message', message: '已提交过' })!
+    expect(errorActions(e)).toEqual([])
+  })
+
+  it('isDuplicateMessageCode 只认这个 code（大小写/空格归一，认不出不抛）', () => {
+    expect(isDuplicateMessageCode('duplicate_message')).toBe(true)
+    expect(isDuplicateMessageCode(' Duplicate_Message ')).toBe(true)
+    expect(isDuplicateMessageCode('rate_limited')).toBe(false)
+    expect(isDuplicateMessageCode(undefined)).toBe(false)
+    expect(isDuplicateMessageCode('')).toBe(false)
   })
 })
