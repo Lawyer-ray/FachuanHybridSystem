@@ -390,6 +390,19 @@ def _lease_key(lease: KeyLease) -> str | None:
     return lease.key or None
 
 
+async def _round_key_provider(model_hint: str | None) -> str:
+    """本轮网关平台名（供 ``KeyScheduler`` 与 ``KeyPool`` 共享同一组 Redis 租约 ZSET）。"""
+    from asgiref.sync import sync_to_async
+
+    from ...backends.gateway_cache import get_gateway_settings
+
+    try:
+        settings = await sync_to_async(get_gateway_settings, thread_sensitive=True)(model_hint)
+    except (DatabaseError, ImproperlyConfigured, RuntimeError):
+        return ""
+    return str(getattr(settings, "name", "") or "").strip() if settings is not None else ""
+
+
 async def _allocate_round_leases(
     *, kinds: Sequence[str], model_hint: str | None, session_id: str
 ) -> dict[str, KeyLease]:
@@ -400,10 +413,21 @@ async def _allocate_round_leases(
 
     分配本身在 ``key_scheduler`` 里已兜底（key 不够时循环复用、全部饱和时
     best-effort + WARNING，永不报错），所以这里不重复判空。
+
+    当中央 HTTP Key Broker（``FACHUAN_KEY_BROKER_URL``）启用时，每个外部 Agent 的
+    每次实际请求都会由 Broker 在请求级占槽，此处不再额外按整轮预占（避免双倍扣槽）。
     """
+    from apps.core.llm.broker import broker_enabled
+
+    if broker_enabled():
+        scheduler = get_key_scheduler()
+        return {kind: KeyLease(key="", _scheduler=scheduler) for kind in kinds}
+
     async with profile.timed("multi.allocate_keys", session=session_id):
         keys = await _round_api_keys(model_hint, session_id=session_id)
-        leases = get_key_scheduler().allocate(keys, len(kinds), concurrency=await _round_key_concurrency(model_hint))
+        concurrency = await _round_key_concurrency(model_hint)
+        provider = await _round_key_provider(model_hint)
+        leases = get_key_scheduler().allocate(keys, len(kinds), concurrency=concurrency, provider=provider)
     # 只打指纹（``KeyLease.label`` 走 ``fingerprint``）：明文 key 不得进日志。
     logger.info(
         "多答：本轮 key 分配 session=%s 栏数=%d keys=%s",

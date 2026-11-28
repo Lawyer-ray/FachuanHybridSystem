@@ -65,8 +65,24 @@ async def compact_session(*, session: AgentSession, user_id: int | None) -> dict
     #
     # 拿不到 key 池时 ``load_api_keys`` 返回空元组，``allocate`` 给出空租约，
     # 传给 pool 的就是 ``None`` → 回落后端轮转（引入本机制前的行为）。
+    from apps.core.llm.broker import broker_enabled
+
     scheduler = get_key_scheduler()
-    lease = scheduler.allocate(await load_api_keys(getattr(session, "llm_model", "") or None), 1)[0]
+    model_hint = getattr(session, "llm_model", "") or None
+    if broker_enabled():
+        lease = scheduler.allocate([], 1)[0]
+    else:
+        from ..backends.gateway_cache import get_gateway_settings
+
+        gw = await sync_to_async(get_gateway_settings, thread_sensitive=True)(model_hint)
+        provider_name = str(getattr(gw, "name", "") or "").strip() if gw is not None else ""
+        concurrency = int(getattr(gw, "concurrency_per_key", 0) or 0) if gw is not None else None
+        lease = scheduler.allocate(
+            await load_api_keys(model_hint),
+            1,
+            concurrency=concurrency or None,
+            provider=provider_name,
+        )[0]
     try:
         pool = await get_pool()
         async with pool.acquire(

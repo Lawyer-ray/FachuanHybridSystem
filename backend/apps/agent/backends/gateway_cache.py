@@ -160,6 +160,16 @@ def resolve_gateway_target(
     model = (model_hint or "").strip() or settings.default_model or (settings.models[0] if settings.models else "")
     if not model:
         return None
+    from apps.core.llm.broker import broker_token, broker_url
+
+    central_broker = broker_url()
+    if central_broker:
+        # 中央 Key Broker 模式：外部后端统一经 Broker 走 Redis 原子租约，不持有上游明文 Key
+        return GatewayTarget(
+            base_url=central_broker,
+            api_key=broker_token() or "broker-local",
+            model=model,
+        )
     if (api_key or "").strip():
         chosen = (api_key or "").strip()
     else:

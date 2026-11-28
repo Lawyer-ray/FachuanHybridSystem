@@ -313,12 +313,14 @@ def build_models_json(
         ``models.json`` 的 dict；无可用 provider 时返回 ``None``
         （此时 pi 用自己的用户级配置，不做任何覆盖）。
     """
-    gateway = os.environ.get(GATEWAY_URL_ENV, "").strip()
+    from apps.core.llm.broker import broker_token, broker_url
+
+    gateway = os.environ.get(GATEWAY_URL_ENV, "").strip() or broker_url()
     if provider is None:
         provider = _load_provider(model_hint)
 
     if gateway:
-        # 网关模式：baseUrl 指向自家网关，pi 不持有真实 Key
+        # 网关/中央 Broker 模式：baseUrl 指向自家网关/Key Broker，pi 不持有真实 Key
         models = _provider_models(provider) if provider is not None else []
         if model_hint and model_hint not in models:
             models.insert(0, model_hint)
@@ -327,12 +329,13 @@ def build_models_json(
         if not models:
             return None
         enable_thinking = bool(getattr(provider, "enable_thinking", False))
+        gateway_key = os.environ.get(GATEWAY_KEY_ENV, "").strip() or broker_token() or "gateway"
         return {
             "providers": {
                 "fachuan": {
                     "baseUrl": gateway,
                     "api": "openai-completions",
-                    "apiKey": os.environ.get(GATEWAY_KEY_ENV, "gateway"),
+                    "apiKey": gateway_key,
                     "models": [
                         _model_entry(name, enable_thinking=enable_thinking, provider=provider) for name in models
                     ],

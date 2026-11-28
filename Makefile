@@ -87,6 +87,22 @@ mcp-fingerprint: ## 打印代码侧（离线）工具面指纹（与 make mcp-ve
 mcp-if-stale: ## 只在工具面指纹变了才重启共享 MCP（指纹只看注册元数据，看不见「只改实现」）
 	@bash scripts/shared_mcp.sh restart --if-stale
 
+# ── 中央 LLM Key Broker 运维（:8012，Redis 原子租约 + 429 自动换 Key）──
+broker: ## 启动/重启中央 Key Broker（127.0.0.1:8012）
+	@bash scripts/key_broker.sh restart
+
+broker-stop: ## 停止中央 Key Broker
+	@bash scripts/key_broker.sh stop
+
+broker-status: ## 查看中央 Key Broker 状态与健康检查
+	@bash scripts/key_broker.sh status
+
+broker-logs: ## 跟随中央 Key Broker 日志（tail -f）
+	@bash scripts/key_broker.sh logs
+
+broker-health: ## 探活中央 Key Broker (/healthz)
+	@bash scripts/key_broker.sh health
+
 e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confirm/guarded 四条链路（需 5090/8002/8011 在跑）
 	cd backend && env -u PYTHONHOME -u PYTHONPATH DB_NAME=fachuan_dev .venv/bin/python ../scripts/e2e/ui_action_smoke.py --require
 
@@ -107,27 +123,28 @@ install-hooks: ## 安装 git pre-push hook（推送前自动运行本地 CI）
 publish: ## 发布公网栈（前端构建 + collectstatic，构建即生效）
 	@bash deploy/publish.sh
 
-prod-restart: ## 重启公网后端 gunicorn + qcluster（发布后端代码后执行）
+prod-restart: ## 重启公网后端 key-broker + gunicorn + qcluster（发布后端代码后执行）
 	@bash scripts/ensure_postgres.sh
+	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-key-broker 2>/dev/null || true
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-gunicorn
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-qcluster
-	@echo "$(GREEN)✓ gunicorn + qcluster 已重启$(NC)"
+	@echo "$(GREEN)✓ key-broker + gunicorn + qcluster 已重启$(NC)"
 
-stop: ## 停止公网栈三服务（停后 app.xlaw.top 返回 502；重启 Mac 会自启）
-	@for svc in nginx gunicorn qcluster; do \
+stop: ## 停止公网栈服务（停后 app.xlaw.top 返回 502；重启 Mac 会自启）
+	@for svc in nginx gunicorn qcluster key-broker; do \
 		launchctl bootout gui/$(shell id -u)/com.user.fachuan-$$svc 2>/dev/null && echo "✓ 已停止 $$svc" || echo "- $$svc 本就不在运行"; \
 	done
 	@echo "$(YELLOW)公网栈已停止。注意：直接 kill 进程会被 KeepAlive 立即拉活，停止必须用本命令（bootout 注销）$(NC)"
 
-start: ## 启动公网栈三服务（plist 未安装时先跑 bash deploy/install.sh）
+start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.sh）
 	@bash scripts/ensure_postgres.sh
-	@for svc in nginx gunicorn qcluster; do \
+	@for svc in key-broker nginx gunicorn qcluster; do \
 		launchctl bootstrap gui/$(shell id -u) $(HOME)/Library/LaunchAgents/com.user.fachuan-$$svc.plist 2>/dev/null && echo "✓ 已启动 $$svc" || echo "- $$svc 启动失败或已在运行，检查: launchctl list | grep fachuan"; \
 	done
 	@echo "$(GREEN)公网栈已启动$(NC)"
 
-prod-logs: ## 跟随公网栈日志（gunicorn + nginx + qcluster）
-	@tail -f $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
+prod-logs: ## 跟随公网栈日志（key-broker + gunicorn + nginx + qcluster）
+	@tail -f $(HOME)/Library/Logs/fachuan-key-broker.log $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
 
 help: ## 显示帮助信息
 	@echo "$(GREEN)法穿SI Copilot - 本地 CI$(NC)"
@@ -144,4 +161,4 @@ help: ## 显示帮助信息
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
-.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale e2e-ui-action guardrails approval-parity
+.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity

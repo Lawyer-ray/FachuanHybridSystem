@@ -85,11 +85,15 @@ def _cache() -> Any | None:
 
 
 def _key_id(api_key: str) -> str:
-    """Key 的缓存键片段：HMAC(SECRET_KEY, key)，不携带可枚举的明文信息。"""
-    try:
-        from apps.core.infrastructure.cache import _hash_key_component
+    """Key 的缓存键片段：PBKDF2(SECRET_KEY, key)，不携带可枚举的明文信息。
 
-        return _hash_key_component(api_key)
+    经 ``redis_lease.derive_key_id`` 缓存派生结果：单次 PBKDF2 约 1ms，百把 Key
+    并发批量读冷却表若每次重算会吃 ~100ms CPU。
+    """
+    try:
+        from apps.core.llm.redis_lease import derive_key_id
+
+        return derive_key_id(api_key)
     except CACHE_ERRORS:  # pragma: no cover - 极端降级：用长度占位（不同 Key 会撞，但只影响健康判定）
         logger.debug("HMAC 派生失败，健康键退化为长度占位", exc_info=True)
         return f"len{len(api_key or '')}"

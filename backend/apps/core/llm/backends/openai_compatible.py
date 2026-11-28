@@ -619,24 +619,23 @@ class OpenAICompatibleBackend:
         pool = self._key_pool(provider)
         if not pool.has_key_for(used_model):
             self._raise_no_key_for_model(provider, used_model)
+        lease_ttl = max(120.0, request_timeout + 15.0)
         last_error: Exception | None = None
         waited = False
         while True:
             last_idx: int | None = None
             for _ in range(pool.attempt_budget(used_model)):
-                idx = pool.acquire(used_model)
-                if idx is None:
+                lease = pool.acquire_slot(used_model, lease_ttl=lease_ttl)
+                if lease is None:
                     break
-                last_idx = idx
+                last_idx = lease.index
                 try:
-                    result = self._chat_sync_once(
-                        pool.keys[idx], provider.base_url, request_timeout, payload, used_model
-                    )
-                    pool.release(idx, success=True, model=used_model, tokens=_usage_tokens(result))
+                    result = self._chat_sync_once(lease.key, provider.base_url, request_timeout, payload, used_model)
+                    pool.release_slot(lease, success=True, model=used_model, tokens=_usage_tokens(result))
                     return result
                 except Exception as error:
-                    pool.release(
-                        idx,
+                    pool.release_slot(
+                        lease,
                         success=False,
                         model=used_model,
                         error=error,
@@ -758,24 +757,25 @@ class OpenAICompatibleBackend:
         pool = self._key_pool(provider)
         if not pool.has_key_for(used_model):
             self._raise_no_key_for_model(provider, used_model)
+        lease_ttl = max(120.0, request_timeout + 15.0)
         last_error: Exception | None = None
         waited = False
         while True:
             last_idx: int | None = None
             for _ in range(pool.attempt_budget(used_model)):
-                idx = pool.acquire(used_model)
-                if idx is None:
+                lease = await pool.aacquire_slot(used_model, lease_ttl=lease_ttl)
+                if lease is None:
                     break
-                last_idx = idx
+                last_idx = lease.index
                 try:
                     result = await self._chat_async_once(
-                        pool.keys[idx], provider.base_url, request_timeout, payload, used_model
+                        lease.key, provider.base_url, request_timeout, payload, used_model
                     )
-                    pool.release(idx, success=True, model=used_model, tokens=_usage_tokens(result))
+                    pool.release_slot(lease, success=True, model=used_model, tokens=_usage_tokens(result))
                     return result
                 except Exception as error:
-                    pool.release(
-                        idx,
+                    pool.release_slot(
+                        lease,
                         success=False,
                         model=used_model,
                         error=error,
@@ -882,16 +882,17 @@ class OpenAICompatibleBackend:
         pool = self._key_pool(provider)
         if not pool.has_key_for(used_model):
             self._raise_no_key_for_model(provider, used_model)
+        lease_ttl = max(120.0, request_timeout + 15.0)
         last_error: Exception | None = None
         for _ in range(pool.attempt_budget(used_model)):
-            idx = pool.acquire(used_model)
-            if idx is None:
+            lease = pool.acquire_slot(used_model, lease_ttl=lease_ttl)
+            if lease is None:
                 break
             try:
-                stream_obj = self._create_sync_stream(pool.keys[idx], provider.base_url, request_timeout, payload)
+                stream_obj = self._create_sync_stream(lease.key, provider.base_url, request_timeout, payload)
             except Exception as error:
-                pool.release(
-                    idx,
+                pool.release_slot(
+                    lease,
                     success=False,
                     model=used_model,
                     error=error,
@@ -914,8 +915,8 @@ class OpenAICompatibleBackend:
                 stream_error = error
                 self._raise_mapped_error(error, request_timeout, provider.base_url)
             finally:
-                pool.release(
-                    idx,
+                pool.release_slot(
+                    lease,
                     success=ok,
                     model=used_model,
                     error=None if ok else stream_error,
@@ -958,18 +959,17 @@ class OpenAICompatibleBackend:
         pool = self._key_pool(provider)
         if not pool.has_key_for(used_model):
             self._raise_no_key_for_model(provider, used_model)
+        lease_ttl = max(120.0, request_timeout + 15.0)
         last_error: Exception | None = None
         for _ in range(pool.attempt_budget(used_model)):
-            idx = pool.acquire(used_model)
-            if idx is None:
+            lease = await pool.aacquire_slot(used_model, lease_ttl=lease_ttl)
+            if lease is None:
                 break
             try:
-                stream_obj = await self._create_async_stream(
-                    pool.keys[idx], provider.base_url, request_timeout, payload
-                )
+                stream_obj = await self._create_async_stream(lease.key, provider.base_url, request_timeout, payload)
             except Exception as error:
-                pool.release(
-                    idx,
+                pool.release_slot(
+                    lease,
                     success=False,
                     model=used_model,
                     error=error,
@@ -993,8 +993,8 @@ class OpenAICompatibleBackend:
                 stream_error = error
                 self._raise_mapped_error(error, request_timeout, provider.base_url)
             finally:
-                pool.release(
-                    idx,
+                pool.release_slot(
+                    lease,
                     success=ok,
                     model=used_model,
                     error=None if ok else stream_error,
@@ -1047,18 +1047,19 @@ class OpenAICompatibleBackend:
             pool = self._key_pool(provider)
             if not pool.has_key_for(used_model):
                 self._raise_no_key_for_model(provider, used_model)
+            lease_ttl = max(120.0, request_timeout + 15.0)
             last_error: Exception | None = None
             for _ in range(pool.attempt_budget(used_model)):
-                idx = pool.acquire(used_model)
-                if idx is None:
+                lease = pool.acquire_slot(used_model, lease_ttl=lease_ttl)
+                if lease is None:
                     break
                 try:
-                    result = _embed_once(pool.keys[idx])
-                    pool.release(idx, success=True, model=used_model)
+                    result = _embed_once(lease.key)
+                    pool.release_slot(lease, success=True, model=used_model)
                     return result
                 except Exception as error:
-                    pool.release(
-                        idx,
+                    pool.release_slot(
+                        lease,
                         success=False,
                         model=used_model,
                         error=error,
@@ -1110,18 +1111,19 @@ class OpenAICompatibleBackend:
             pool = self._key_pool(provider)
             if not pool.has_key_for(used_model):
                 self._raise_no_key_for_model(provider, used_model)
+            lease_ttl = max(120.0, request_timeout + 15.0)
             last_error: Exception | None = None
             for _ in range(pool.attempt_budget(used_model)):
-                idx = pool.acquire(used_model)
-                if idx is None:
+                lease = await pool.aacquire_slot(used_model, lease_ttl=lease_ttl)
+                if lease is None:
                     break
                 try:
-                    result = await _aembed_once(pool.keys[idx])
-                    pool.release(idx, success=True, model=used_model)
+                    result = await _aembed_once(lease.key)
+                    pool.release_slot(lease, success=True, model=used_model)
                     return result
                 except Exception as error:
-                    pool.release(
-                        idx,
+                    pool.release_slot(
+                        lease,
                         success=False,
                         model=used_model,
                         error=error,
