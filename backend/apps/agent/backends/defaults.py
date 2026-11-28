@@ -34,7 +34,7 @@ from .registry import available_kinds
 DEFAULT_KIND_ENV = "FACHUAN_DEFAULT_AGENT_KIND"
 
 #: 内置默认（未设环境变量时用谁）。
-BUILTIN_DEFAULT_KIND = "qoder"
+BUILTIN_DEFAULT_KIND = "pydantic-ai"
 
 #: 最终兜底：所有后端都没注册时（只可能出现在测试里）返回它，调用方会自己报未知 kind。
 LAST_RESORT_KIND = "pi"

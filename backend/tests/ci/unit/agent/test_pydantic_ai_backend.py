@@ -690,10 +690,14 @@ class TestSystemPromptAndRegistration:
         assert mod._system_prompt_text(ctx_synth) == "你是客观综合结论裁判。"
 
     def test_builtin_registers_pydantic_ai(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.agent.backends.defaults import DEFAULT_KIND_ENV, default_agent_kind
+
+        monkeypatch.delenv(DEFAULT_KIND_ENV, raising=False)
         monkeypatch.setattr(builtin_module, "_attempted", set())
         builtin_module.ensure_registered()
         assert "pydantic-ai" in registry.available_kinds()
         assert registry.get("pydantic-ai").kind == "pydantic-ai"
+        assert default_agent_kind() == "pydantic-ai"
 
 
 class TestAnthropicBrokerCrossWorkerAndMultimodal:

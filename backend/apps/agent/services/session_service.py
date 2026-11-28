@@ -81,7 +81,7 @@ async def create_session(
     **agent 后端由客户端指定**（用户的显式选择，不是部署配置）。
 
     ``agent_kind`` 为空时用部署默认后端（:func:`backends.defaults.default_agent_kind`，
-    当前 = qoder；未注册时自动回退 pi）。历史调用方（任务式 / 子任务 / 测试）不传这个
+    当前 = pydantic-ai；未注册时自动回退 pi）。历史调用方（任务式 / 子任务 / 测试）不传这个
     参数，于是它们跟着部署默认走——那正是「默认 Agent」该有的语义。
 
     ``contract_id`` 在案件会话里由 :func:`resolve_contract_id` 从案件反查补上，
