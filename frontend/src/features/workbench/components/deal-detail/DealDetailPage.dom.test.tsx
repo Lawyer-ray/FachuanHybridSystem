@@ -479,6 +479,19 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(screen.getByText('＋ 新建二审案件')).toBeTruthy()
   })
 
+  it('单案：页头把合同勾选的全部代理阶段摆出来（进度条藏了，信息不能跟着消失）', async () => {
+    casesMock.mockResolvedValueOnce([makeCase({ id: 1 })])
+    setupUi()
+    await screen.findByText('（2025）粤0605民初1234号') // privacy-allow 虚构案号
+
+    // 合同勾了一审/二审/执行 → 页头三个 chip，已启动/未启动靠 title 区分（也靠圆点形状）
+    expect(screen.getByText('代理阶段')).toBeTruthy()
+    const inProgress = screen.getAllByTitle('在办')
+    const todos = screen.getAllByTitle('未启动')
+    expect(inProgress.length).toBeGreaterThanOrEqual(1)
+    expect(todos.map((el) => el.textContent)).toEqual(['二审', '执行'])
+  })
+
   it('系列案形态（4 案 3 个案由）：总览按案由分组、一案一行、点行滚到该案', async () => {
     casesMock.mockResolvedValueOnce([
       makeCase({ id: 1, name: '刘某某诉某电器公司民间借贷纠纷', cause_of_action: '民间借贷纠纷', start_date: '2025-08-31' }),

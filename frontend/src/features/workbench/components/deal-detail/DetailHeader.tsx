@@ -4,9 +4,10 @@ import { Link } from 'react-router'
 import { projectEdit } from '@/app/paths'
 
 import type { WorkbenchDeal } from '../../types'
+import type { StepState } from './detail-domain'
 import { crumbName, headerMetaParts } from './detail-domain'
 import { ProjectMemoryDrawer } from './ProjectMemoryDrawer'
-import { ActionButton, MetaLine } from './ui'
+import { ActionButton, MetaLine, StateDot } from './ui'
 
 /**
  * 安静页头：面包屑（项目 / 短名）+ 合同名主标题 + meta 单行 + 动作区。
@@ -15,7 +16,20 @@ import { ActionButton, MetaLine } from './ui'
  * 主标题即合同名（建档时的全称），领域身份不另造名称；标题不限宽——限宽会留下
  * 一大片「标题够不着、按钮够不着」的空白（长案名 3 行折行时尤其明显）。
  */
-export function DetailHeader({ deal }: { deal: WorkbenchDeal }) {
+export function DetailHeader({
+  deal,
+  stageChips,
+}: {
+  deal: WorkbenchDeal
+  /**
+   * 合同勾选的**全部**代理阶段（按程序序）+ 各自状态。
+   *
+   * 只在顶部不画进度条时传（`single` / `multiple` 都传）：单案时进度条整块隐藏，
+   * 「这个委托约定了哪些程序」就只剩这里能看见——那是律师在编辑页亲手选的，
+   * 不能因为「一个案就一个阶段」而消失。画了进度条时传 undefined，避免同一事实说两遍。
+   */
+  stageChips?: Array<{ stage: string; state: StepState }>
+}) {
   /** 抽屉开关留在页头（谁渲染触发器谁持状态）：抽屉自身不碰导航，纯只读面板 */
   const [memoryOpen, setMemoryOpen] = useState(false)
 
@@ -42,6 +56,24 @@ export function DetailHeader({ deal }: { deal: WorkbenchDeal }) {
             parts={headerMetaParts(deal)}
             className="mt-1.5 text-[13px] leading-[1.8] text-muted-foreground tabular-nums"
           />
+          {stageChips && stageChips.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
+              <span className="text-[11px] tracking-[0.04em] text-muted-foreground/70">代理阶段</span>
+              {stageChips.map((c) => (
+                <span
+                  key={c.stage}
+                  title={c.state === 'todo' ? '未启动' : c.state === 'done' ? '已结' : '在办'}
+                  className={
+                    'inline-flex items-center gap-[5px] rounded-[6px] border border-border-light px-1.5 py-[1px] ' +
+                    (c.state === 'todo' ? 'text-muted-foreground/70' : 'font-[600] text-secondary-foreground')
+                  }
+                >
+                  <StateDot state={c.state} size={7} />
+                  {c.stage}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <div className="ml-auto flex flex-wrap gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
           {/* 放在最左：它是一次**导航**，不是本页的创建动作——所以渲染成真锚点

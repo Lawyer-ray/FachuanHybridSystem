@@ -135,6 +135,11 @@ export function DealDetailPage() {
   /** 新建下一程序案件时接在谁后面：最后一个已启动阶段恰好一个案件才接（否则留空） */
   const nextSource = useMemo(() => nextCaseSource(plan), [plan])
   /**
+   * 页头的代理阶段 chip：直接取**未被 trimPlan 裁剪**的计划——
+   * 页头回答「合同约定了哪些程序」，进度条回答「走到哪了」，两件事。
+   */
+  const stageChips = useMemo(() => plan.map((p) => ({ stage: p.stage, state: p.state })), [plan])
+  /**
    * 主列的分组：`multi` 按程序线分组（同一条线上的案件挨着放、带标题），
    * 其余形态就是把所有案件当一个组——单案/单链上分组没有意义。
    */
@@ -225,7 +230,7 @@ export function DealDetailPage() {
   }
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
-      <DetailHeader deal={deal} />
+      <DetailHeader deal={deal} stageChips={showStepper ? undefined : stageChips} />
 
       {shape === 'multi' ? (
         <CaseOverview cases={ordered} onJump={jump} />
