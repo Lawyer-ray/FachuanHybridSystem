@@ -50,6 +50,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,25 @@ CACHE_FILE_NAME = "models.json"
 #: 就必须让旧文件失效：里面存的是「已经解析好的 id」，旧文件会继续把坏 id 喂给
 #: CLI，而新代码没有任何机会纠正它。
 CACHE_FORMAT = 2
+
+
+@dataclass(frozen=True)
+class ModelSnapshot:
+    """一份模型清单 + 它有多旧（``GET /agent/backends`` 的新鲜度字段来源）。
+
+    为什么清单之外还要有它：2026-11-28 的事故里接口**一直有值**（5 小时前的旧清单），
+    没有任何字段能看出它已经那么旧——前端只能把它当最新，默认模型也因此指着旧清单里
+    的 ``Auto``。所以「多旧」必须和清单一起给出去，而不是让调用方各自去猜。
+    """
+
+    #: 本次发出去的清单（已按 ``show_byok`` 过滤）。
+    models: list[str]
+    #: 与 ``models`` 同口径的默认项（``None`` = 清单为空）。
+    default_model: str | None
+    #: 这份清单有多旧（秒）；``None`` = 不适用（没有清单 / 时间戳不可知）。
+    age_seconds: int | None
+    #: 本次发的是过期清单（后台正在刷新）。
+    stale: bool
 
 
 @dataclass
@@ -383,6 +403,16 @@ def _refresh_now() -> list[str]:
     return []
 
 
+def refresh_now() -> list[str]:
+    """同步刷一次清单（**只给诊断/测试用**：会阻塞到 ``_timeout()``）。
+
+    ``--list-models`` 实测 10～20s，请求路径调它正是 2026-11-28「切换器被拖到超时、
+    清单永远陈旧」的成因。请求路径只用 :func:`list_models`（过期清单立刻返回、刷新丢
+    后台）；这里留给 ``agent_backend_diag --refresh`` 和测试。
+    """
+    return _refresh_now()
+
+
 def _start_refresh() -> bool:
     """起一个后台刷新（单飞）。已经有一个在跑就返回 False、什么都不做。"""
     global _inflight
@@ -393,6 +423,12 @@ def _start_refresh() -> bool:
         _done.clear()
     threading.Thread(target=_refresh_worker, name="qoder-models-refresh", daemon=True).start()
     return True
+
+
+def _is_refreshing() -> bool:
+    """后台刷新是否在跑（加锁读：``_inflight`` 由刷新线程写）。"""
+    with _lock:
+        return _inflight
 
 
 def _refresh_worker() -> None:
@@ -411,16 +447,45 @@ def _refresh_worker() -> None:
         _done.set()
 
 
-def _fresh_cache() -> list[str] | None:
-    """TTL 内的清单（内存优先、再磁盘）；没有就 ``None``。"""
+def _lookup() -> tuple[list[str], float, bool]:
+    """当前能拿到的清单、那份清单的时间戳、以及它是否仍在 TTL 内。
+
+    **绝不跑子进程、绝不起刷新**。``list_models`` / :func:`snapshot` /
+    :func:`diagnostics` 共用这一条读取口径（热内存 → 热磁盘 → 过期清单），否则
+    「age 说的是哪份清单」会变成三处各答一次。
+    """
     now = time.time()
     if _cache.models and now - _cache.at < _ttl():
-        return list(_cache.models)
+        return list(_cache.models), _cache.at, True
     disk_models, disk_at = _read_disk_cache()
     if disk_models and now - disk_at < _ttl():
         _cache.models, _cache.at = disk_models, disk_at
-        return list(disk_models)
-    return None
+        return list(disk_models), disk_at, True
+    if _cache.models:
+        return list(_cache.models), _cache.at, False
+    return disk_models, disk_at, False
+
+
+def _current() -> tuple[list[str], float]:
+    """:func:`list_models` 的读路径，额外带上「这份清单的时间戳」。
+
+    时间戳是**实际发出去的那份清单**的，不是「上次刷新尝试」的：刷新失败时我们发的
+    仍是旧清单，把失败时刻当 age 会让界面显示「刚刚更新」（比不显示更糟）。
+    """
+    models, at, fresh = _lookup()
+    if fresh:
+        return models, at
+    if _cache.failed_at and time.time() - _cache.failed_at < FAILURE_TTL_SECONDS:
+        return models, at
+    _start_refresh()
+    if not models:
+        # 冷启动：值得等这一小会儿（否则前端看到的是「一个模型都没有」）。
+        # 已经有一个刷新在跑时 ``_done`` 也是未置位的，这里同样会等它。
+        _done.wait(COLD_WAIT_SECONDS)
+    refreshed_models, refreshed_at, refreshed_fresh = _lookup()
+    if refreshed_fresh:
+        return refreshed_models, refreshed_at
+    return models, at
 
 
 def list_models() -> list[str]:
@@ -439,23 +504,7 @@ def list_models() -> list[str]:
     唯一的阻塞点是「一个清单都没有」的冷启动：等 ``COLD_WAIT_SECONDS``（8s，
     取在前端请求超时之下）。等不到也不杀刷新，下一次请求就能拿到。
     """
-    fresh = _fresh_cache()
-    if fresh is not None:
-        return fresh
-    # 过期清单（内存或磁盘）就是这次的返回值：**绝不为它等子进程**
-    disk_models, _ = _read_disk_cache()
-    stale = list(_cache.models) or disk_models
-    if _cache.failed_at and time.time() - _cache.failed_at < FAILURE_TTL_SECONDS:
-        return stale
-    _start_refresh()
-    if not stale:
-        # 冷启动：值得等这一小会儿（否则前端看到的是「一个模型都没有」）。
-        # 已经有一个刷新在跑时 ``_done`` 也是未置位的，这里同样会等它。
-        _done.wait(COLD_WAIT_SECONDS)
-    refreshed = _fresh_cache()
-    if refreshed is not None:
-        return refreshed
-    return stale
+    return _current()[0]
 
 
 #: 律所网关 provider 的 id 前缀。**必须与 ``qoder_byok.PLATFORM_PROVIDER_ID`` 一致**
@@ -519,16 +568,96 @@ def show_byok() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def _visible_models(models: list[str]) -> list[str]:
+    """按 ``show_byok`` 过滤后的清单（``snapshot`` / ``for_display`` 同一口径）。"""
+    if show_byok():
+        return list(models)
+    return [name for name in models if "/" not in name]
+
+
+def _age_seconds(at: float) -> int | None:
+    """那份清单有多旧（秒）。``at <= 0`` = 时间戳不可知（没有清单 / ``invalidate`` 刚清掉）。"""
+    if at <= 0:
+        return None
+    return max(0, int(time.time() - at))
+
+
+def _snapshot_of(models: list[str], at: float) -> ModelSnapshot:
+    """把「清单 + 时间戳」换算成对外口径（未过滤的缓存原文 → 要发出去的视图）。"""
+    visible = _visible_models(models)
+    # 没有清单就没有「这份清单多旧」：即使缓存文件里残留了时间戳，也只算不适用。
+    age = _age_seconds(at) if models else None
+    return ModelSnapshot(
+        models=visible,
+        # 默认项与 `default_model()` 同一口径（律所模型优先）：两处不一致时前端会
+        # 显示「默认 fachuan-gw/kimi-2.6」而实际跑的是 Auto——比不记住更糟。
+        default_model=_pick_default(visible),
+        age_seconds=age,
+        # 被 ``show_byok`` 过滤成空时不算 stale：没有东西在发，标「旧」只会让人
+        # 以为「清单存在但过期」，而真相是「这次一个都不展示」。
+        stale=bool(visible) and age is not None and age > _ttl(),
+    )
+
+
+def snapshot() -> ModelSnapshot:
+    """当前要发出去的清单 + 它有多旧（``GET /agent/backends`` 与诊断命令的契约来源）。
+
+    读取口径与 :func:`list_models` **完全相同**（热内存 → 热磁盘 → 过期清单立刻返回
+    并触发后台刷新 → 冷启动最多等 ``COLD_WAIT_SECONDS``），所以它不新增任何阻塞。
+
+    ``age_seconds`` 取的是**实际发出去的那份清单**的时间戳：刷新失败时我们发的仍是
+    旧清单，这份 age 必须跟着旧清单走，否则界面会把「5 小时前的清单」显示成「刚刚更新」。
+    """
+    models, at = _current()
+    return _snapshot_of(models, at)
+
+
 def for_display() -> tuple[list[str], str | None]:
-    """``(models, default_model)``：``/agent/backends`` 直接用这个。"""
-    models = list_models()
-    if not show_byok():
-        models = [name for name in models if "/" not in name]
-    if not models:
-        return [], None
-    # 默认项与 `default_model()` 同一口径（律所模型优先）：两处不一致时前端会
-    # 显示「默认 fachuan-gw/kimi-2.6」而实际跑的是 Auto——比不记住更糟。
-    return models, _pick_default(models)
+    """``(models, default_model)``：``/agent/backends`` 直接用这个。
+
+    委托 :func:`snapshot`：清单与默认项只能有一处口径（``snapshot`` 多给的
+    ``age_seconds`` / ``stale`` 由 ``session_api`` 一并填进契约）。
+    """
+    snap = snapshot()
+    return snap.models, snap.default_model
+
+
+def diagnostics() -> dict[str, Any]:
+    """一条命令排障用的只读快照（``agent_backend_diag`` 的输出源）。
+
+    ## 为什么要有它
+
+    2026-11-28 那次事故的最后一道线索——``--list-models`` 已经要 **10～20s**——不是
+    从日志或错误信息里读出来的，而是靠人复现、掐表量出来的。所以排障入口必须一条命令
+    同时看到「清单多旧 / 上次失败多久前 / 刷新在不在跑 / TTL 与超时各是多少 / 这份清单
+    来自哪个缓存文件」，而不是让人再复现一遍。
+
+    **不触发刷新、不等待**（只读 :func:`_lookup`）：诊断命令是一次性进程，它踢起来的
+    后台刷新会随进程退出被丢掉。要真刷用 :func:`refresh_now`（``--refresh``）。
+    """
+    from .qoder_accounts import any_config_dir
+    from .qoder_backend import resolve_cli_binary
+
+    config_dir = any_config_dir()
+    models, at, _ = _lookup()
+    snap = _snapshot_of(models, at)
+    return {
+        # models/default/age/stale 与 `snapshot()` 同口径，只是不踢刷新
+        "models": snap.models,
+        "default_model": snap.default_model,
+        "age_seconds": snap.age_seconds,
+        "stale": snap.stale,
+        "refreshing": _is_refreshing(),
+        "failed_age_seconds": _age_seconds(_cache.failed_at),
+        "ttl_seconds": _ttl(),
+        "timeout_seconds": _timeout(),
+        "cache_path": str(_cache_path()),
+        "cache_format": CACHE_FORMAT,
+        "config_dir": str(config_dir) if config_dir is not None else None,
+        "cli_binary": resolve_cli_binary(),
+        "byok_models": _configured_byok_models(config_dir) if config_dir is not None else [],
+        "show_byok": show_byok(),
+    }
 
 
 __all__ = [
@@ -542,12 +671,16 @@ __all__ = [
     "PLATFORM_PREFIX",
     "TIMEOUT_ENV",
     "TIMEOUT_SECONDS",
+    "ModelSnapshot",
     "cached_default_model",
     "cached_models",
     "default_model",
+    "diagnostics",
     "for_display",
-    "platform_models",
     "invalidate",
-    "show_byok",
     "list_models",
+    "platform_models",
+    "refresh_now",
+    "show_byok",
+    "snapshot",
 ]

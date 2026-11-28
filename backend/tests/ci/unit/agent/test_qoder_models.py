@@ -367,3 +367,163 @@ def test_platform_prefix_matches_the_byok_provider_id() -> None:
     from apps.agent.backends.qoder_byok import PLATFORM_PROVIDER_ID
 
     assert f"{PLATFORM_PROVIDER_ID}/" == qoder_models.PLATFORM_PREFIX
+
+
+# ---------------------------------------------------------------------------
+# 新鲜度可观测性（snapshot / diagnostics）
+#
+# 2026-11-28 的事故里接口**一直有值**：那是 5 小时前的旧清单，没有任何字段能看出
+# 它已经那么旧。下面这组用例钉住「age 是实际发出去那份清单的年龄」「过期清单立刻
+# 返回并标 stale」「没有清单时 age 是 None 而不是 0」，以及诊断字段的键集。
+# ---------------------------------------------------------------------------
+
+#: ``diagnostics()`` 的键集是给 ``agent_backend_diag`` / 工单脚本消费的契约：少一个
+#: 键就等于排障时少一条线索，所以在这里整份钉死（改名/删键必须同时改这里）。
+_DIAGNOSTIC_KEYS = {
+    "models",
+    "default_model",
+    "age_seconds",
+    "stale",
+    "refreshing",
+    "failed_age_seconds",
+    "ttl_seconds",
+    "timeout_seconds",
+    "cache_path",
+    "cache_format",
+    "config_dir",
+    "cli_binary",
+    "byok_models",
+    "show_byok",
+}
+
+
+def test_snapshot_reports_a_small_age_for_a_hot_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TTL 内的清单：age 就是它被写下的时间差，stale 必须是 False（不是恒 True）。"""
+    monkeypatch.setattr(
+        qoder_models,
+        "_cache",
+        qoder_models._Cache(models=["Auto", "fachuan-gw/kimi-2.6"], at=time.time() - 30),
+    )
+    calls = _patch_run(monkeypatch, [["不该被调用"]])
+
+    snap = qoder_models.snapshot()
+
+    assert snap.models == ["Auto", "fachuan-gw/kimi-2.6"]
+    assert snap.default_model == "fachuan-gw/kimi-2.6"
+    assert snap.age_seconds is not None and 30 <= snap.age_seconds <= 31
+    assert snap.stale is False
+    assert calls == [], "TTL 内不该起子进程"
+
+
+def test_snapshot_returns_the_expired_list_immediately_and_says_how_old(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """过期清单：**立刻**返回旧清单 + 触发后台刷新，age 必须描述旧清单本身。"""
+    old_at = time.time() - 5 * 3600
+    qoder_models._write_disk_cache(["Auto", "fachuan-gw/kimi-2.6"], old_at)
+    started: list[int] = []
+    monkeypatch.setattr(qoder_models, "_start_refresh", lambda: started.append(1) or True)
+    calls = _patch_run(monkeypatch, [["不该被同步调用"]])
+
+    snap = qoder_models.snapshot()
+
+    assert snap.models == ["Auto", "fachuan-gw/kimi-2.6"]
+    assert snap.age_seconds is not None and 5 * 3600 <= snap.age_seconds <= 5 * 3600 + 2
+    assert snap.stale is True
+    assert calls == [], "过期清单不能等子进程"
+    assert started == [1], "要发起一次后台刷新"
+
+
+def test_snapshot_age_follows_the_served_list_not_the_failed_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """刷新刚失败过时，age 仍是**发出去的旧清单**的年龄，不是「刚刚试过」的时间。
+
+    把失败时刻当 age 会让界面显示「刚更新」——比不显示更糟（这正是 2026-11-28 的现场：
+    磁盘清单停在 5 小时前，而失败时刻一直在刷新）。
+    """
+    old_at = time.time() - 4 * 3600
+    qoder_models._write_disk_cache(["Auto"], old_at)
+    monkeypatch.setattr(qoder_models, "_cache", qoder_models._Cache(failed_at=time.time() - 5))
+    started: list[int] = []
+    monkeypatch.setattr(qoder_models, "_start_refresh", lambda: started.append(1) or True)
+
+    snap = qoder_models.snapshot()
+
+    assert snap.stale is True
+    assert snap.age_seconds is not None and snap.age_seconds >= 4 * 3600
+    assert started == [], "失败窗口内不再起刷新"
+
+
+def test_snapshot_without_any_list_has_no_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    """一个清单都没有：age 是 None（不适用），不是 0——0 会被前端读成「刚刚更新」。"""
+    calls = _patch_run(monkeypatch, [[]])
+
+    snap = qoder_models.snapshot()
+
+    assert snap.models == []
+    assert snap.default_model is None
+    assert snap.age_seconds is None
+    assert snap.stale is False
+    assert len(calls) == 1
+
+
+def test_snapshot_hides_byok_models_and_downgrades_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``show_byok`` 关掉时，snapshot 的清单与默认项必须与 for_display 同口径。"""
+    monkeypatch.setenv(qoder_models.SHOW_BYOK_ENV, "0")
+    monkeypatch.setattr(
+        qoder_models,
+        "_cache",
+        qoder_models._Cache(models=["Auto", "fachuan-gw/kimi-2.6"], at=time.time() - 10),
+    )
+
+    snap = qoder_models.snapshot()
+
+    assert snap.models == ["Auto"]
+    assert snap.default_model == "Auto", "默认项不能还指向一个列不出来的模型"
+
+
+def test_diagnostics_exposes_the_contract_keys_and_reads_inflight_under_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """诊断字段是排障契约：键齐全、数字来自同一份清单、``refreshing`` 反映 ``_inflight``。"""
+    now = time.time()
+    monkeypatch.setattr(
+        qoder_models,
+        "_cache",
+        qoder_models._Cache(models=["Auto"], at=now - 45, failed_at=now - 300),
+    )
+    monkeypatch.setattr(qoder_models, "_inflight", True)
+    monkeypatch.setattr("apps.agent.backends.qoder_accounts.any_config_dir", lambda: tmp_path)
+    monkeypatch.setattr("apps.agent.backends.qoder_backend.resolve_cli_binary", lambda: "/fake/qodercli")
+
+    payload = qoder_models.diagnostics()
+
+    assert set(payload) == _DIAGNOSTIC_KEYS
+    assert payload["refreshing"] is True
+    assert payload["models"] == ["Auto"]
+    assert payload["default_model"] == "Auto"
+    assert payload["age_seconds"] is not None and 45 <= payload["age_seconds"] <= 46
+    assert payload["stale"] is False
+    assert payload["failed_age_seconds"] is not None and 300 <= payload["failed_age_seconds"] <= 301
+    assert payload["ttl_seconds"] == 600.0
+    assert payload["timeout_seconds"] == qoder_models.DEFAULT_TIMEOUT_SECONDS
+    assert payload["cache_path"] == str(tmp_path / qoder_models.CACHE_FILE_NAME)
+    assert payload["cache_format"] == qoder_models.CACHE_FORMAT
+    assert payload["config_dir"] == str(tmp_path)
+    assert payload["cli_binary"] == "/fake/qodercli"
+    assert payload["byok_models"] == []
+    assert payload["show_byok"] is True
+
+
+def test_diagnostics_reports_idle_without_a_running_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(qoder_models, "_inflight", False)
+
+    assert qoder_models.diagnostics()["refreshing"] is False
+
+
+def test_refresh_now_is_the_public_blocking_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """诊断命令（``--refresh``）与测试用公开入口；它必须真的落到 ``_refresh_now``。"""
+    monkeypatch.setattr(qoder_models, "_refresh_now", lambda: ["Auto"])
+
+    assert qoder_models.refresh_now() == ["Auto"]

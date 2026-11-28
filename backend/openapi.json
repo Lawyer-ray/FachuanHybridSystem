@@ -60800,6 +60800,22 @@
             ],
             "title": "Default Model"
           },
+          "models_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Age Seconds"
+          },
+          "models_stale": {
+            "default": false,
+            "title": "Models Stale",
+            "type": "boolean"
+          },
           "action": {
             "default": "",
             "title": "Action",

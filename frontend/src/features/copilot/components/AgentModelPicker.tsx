@@ -13,10 +13,20 @@
  * `models` 为空（后端还没上线该字段 / 平台没配可选模型）时**整枚下拉消失**，
  * 后端清单菜单照常可用——多选 agent 本身不该因为「选不了模型」而失效。这也是
  * 唯一的降级路径：不做「禁用状态的空下拉」，那只会让人以为功能坏了。
+ *
+ * ## 过期清单在第一行就说清
+ *
+ * `models_stale=true` 时清单是上一次探测的缓存（后端正在后台刷新），律师会看到
+ * 「这个账号没有 opus」并去查套餐——其实等十秒自己就会变。所以列表**顶部**给一行
+ * 灰字说清「多旧 + 还在刷新」，但不加底色、不加图标：它是注脚，不是要抢模型行的
+ * 注意力。是否过期由后端判（TTL 真相在 `backend/apps/agent/backends/qoder_models.py`），
+ * 前端只把秒数翻成人话（{@link describeAge}）。
  */
 
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
+
+import { describeAge } from '../domain'
 
 /** 触发按钮：窄、单行、截断（模型名可以很长） */
 const TRIGGER_CLASS =
@@ -29,6 +39,8 @@ export function AgentModelPicker({
   label,
   disabled,
   disabledHint,
+  modelsStale,
+  modelsAgeSeconds,
   onChange,
   onRegisterPlatform,
 }: {
@@ -44,6 +56,13 @@ export function AgentModelPicker({
   disabled: boolean
   /** 置灰原因（悬停提示） */
   disabledHint: string
+  /**
+   * 这份清单是过期的那一份（后端 `models_stale`；后台正在刷新）。
+   * `false`/缺省 = 新鲜，什么都不渲染。
+   */
+  modelsStale?: boolean
+  /** 那份清单有多旧（秒；后端 `models_age_seconds`，`null`/缺省 = 不知道，只说「后台刷新中」） */
+  modelsAgeSeconds?: number | null
   onChange: (model: string) => void
   /**
    * 有它就在列表底部渲染「接入我的模型」：qoder 的自家模型必须先用 BYOK 把 provider
@@ -97,6 +116,19 @@ export function AgentModelPicker({
           aria-label={`${label} 的模型`}
           className="absolute top-full right-0 z-[130] mt-0.5 max-h-64 w-56 overflow-y-auto rounded-[10px] border border-border bg-popover p-1 shadow-md"
         >
+          {/* 过期提示占列表第一行（在「接入我的模型」之上）：它解释的是**整份清单**，
+              不挂在某一个模型上。年龄未知（`models_age_seconds` 缺省/`null`）时只说
+              「后台刷新中」——宁可少说，也不要把「不适用」渲染成「更新于 刚刚」。 */}
+          {modelsStale && (
+            <div
+              className="px-1.5 pt-0.5 pb-1 text-[11px] leading-snug text-muted-foreground"
+              data-testid={`model-picker-stale-${label}`}
+            >
+              {modelsAgeSeconds == null
+                ? '后台刷新中'
+                : `清单更新于 ${describeAge(modelsAgeSeconds)} · 后台刷新中`}
+            </div>
+          )}
           {onRegisterPlatform && (
             <button
               type="button"

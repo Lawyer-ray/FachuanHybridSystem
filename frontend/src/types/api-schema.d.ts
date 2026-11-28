@@ -27536,6 +27536,13 @@ export interface components {
             models: string[];
             /** Default Model */
             default_model?: string | null;
+            /** Models Age Seconds */
+            models_age_seconds?: number | null;
+            /**
+             * Models Stale
+             * @default false
+             */
+            models_stale: boolean;
             /**
              * Action
              * @default

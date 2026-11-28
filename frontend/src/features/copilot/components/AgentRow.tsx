@@ -142,6 +142,9 @@ export function AgentRow({
       {picked && (
         <AgentModelPicker
           models={option.models ?? []}
+          // 「清单过期 / 多旧」全部由后端给（TTL 真相在 qoder_models.py），这一层只透传
+          modelsStale={option.models_stale}
+          modelsAgeSeconds={option.models_age_seconds}
           value={model}
           defaultModel={option.default_model ?? ''}
           label={option.label}

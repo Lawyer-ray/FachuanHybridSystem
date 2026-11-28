@@ -59,6 +59,8 @@ def _backend_option(
     reason: str,
     models: list[str] | None = None,
     default_model: str | None = None,
+    models_age_seconds: int | None = None,
+    models_stale: bool = False,
     action: str = "",
     action_label: str = "",
 ) -> BackendOptionOut:
@@ -67,6 +69,9 @@ def _backend_option(
     ``models`` 是本轮可选的模型清单，``default_model`` 取清单第一项——
     与 ``pool._resolve_model()`` 的回落口径一致（那里也是 ``models[0]``），
     否则 UI 预填的模型和实际不指定时用的模型会对不上。
+
+    ``models_age_seconds`` / ``models_stale`` 只有「清单会过期」的后端（qoder）会填，
+    其余保持 ``None`` / ``False``（没有这个概念的字段不要编一个 0）。
     """
     label, description = _BACKEND_LABELS.get(kind, (kind, ""))
     model_names = list(models or [])
@@ -80,6 +85,8 @@ def _backend_option(
         models=model_names,
         # 显式给的 default 优先（qoder 的默认是 ``Auto``，不一定是列表第一项）
         default_model=default_model or (model_names[0] if model_names else None),
+        models_age_seconds=models_age_seconds,
+        models_stale=models_stale,
         action=action,
         action_label=action_label,
     )
@@ -254,17 +261,23 @@ def _collect_backend_options() -> list[BackendOptionOut]:
             available, reason = True, ""
         kind_models = _models_for_kind(kind, models)
         kind_default = kind_models[0] if kind_models else None
+        kind_models_age: int | None = None
+        kind_models_stale = False
         if kind == "qoder":
             # 「登录」这个动作属于 qoder，但**动作由契约表达**（action），
             # 前端不按 kind 分支——接第四个需要登录的运行时不需要改前端。
             action, action_label = ("login", "登录 Qoder") if qoder_action == "login" else ("", "")
             # 模型清单来自 Qoder 自己（``--list-models``，带缓存）：平台的模型名
             # qoder 云不认识，反过来也一样——两边各问各的来源。
-            from ..backends.qoder_models import for_display
+            # 一次 ``snapshot()`` 同时拿 models/default/age/stale：分开取会让四者
+            # 对应到不同时刻的缓存（刷新恰好落地时，age 和 models 会互相矛盾）。
+            from ..backends.qoder_models import snapshot
 
-            display_models, display_default = for_display()
-            if display_models:
-                kind_models, kind_default = display_models, display_default
+            qoder_snapshot = snapshot()
+            if qoder_snapshot.models:
+                kind_models, kind_default = qoder_snapshot.models, qoder_snapshot.default_model
+            kind_models_age = qoder_snapshot.age_seconds
+            kind_models_stale = qoder_snapshot.stale
         options.append(
             _backend_option(
                 kind,
@@ -273,6 +286,8 @@ def _collect_backend_options() -> list[BackendOptionOut]:
                 reason=reason,
                 models=kind_models,
                 default_model=kind_default,
+                models_age_seconds=kind_models_age,
+                models_stale=kind_models_stale,
                 action=action,
                 action_label=action_label,
             )

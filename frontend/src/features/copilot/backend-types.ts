@@ -66,6 +66,23 @@ export interface AgentBackendOption {
    * （见 {@link AgentBackendOption.default_model} 的注释）。
    */
   models?: string[]
+  /**
+   * 本次发出的这份清单**已经是过期的那一份**（后台正在刷新，刷到就换新的）。
+   *
+   * 为什么由后端给、前端不自己算：TTL 的真相在后端
+   * `backend/apps/agent/backends/qoder_models.py`（各运行时的探测缓存时限、登录
+   * 成功即失效都在那里）。前端再写一份阈值就是双份真相——两边一错位，界面就会把
+   * 新鲜清单标成过期，而这种错只有用户看得见。缺省 = 不知道，按新鲜处理。
+   */
+  models_stale?: boolean
+  /**
+   * 上面那份清单有多旧（秒）；`null`/缺省 = 不适用（清单是现探测的）。
+   *
+   * 只用于把「多旧」说成人话（`domain/models-age.ts` 的 `describeAge`）：**是否过期
+   * 由 `models_stale` 说了算**，前端不拿这个数去和某个阈值比。`models` 为空时它
+   * 也没有意义（整枚下拉都不渲染）。
+   */
+  models_age_seconds?: number | null
   /** 未显式指定时用的模型（UI 预填；`null`/缺省 = 不知道，不预填） */
   default_model?: string | null
   /**
