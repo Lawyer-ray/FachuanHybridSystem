@@ -89,6 +89,17 @@
 - **修法**：按 `deploy/install.sh` 装 `bin/key-broker.sh` + plist → `make broker` → `make broker-health` / `make broker-status` → 用 pi 跑一轮真实对话，确认 `llm:lease:*` 计数先增后归零 → 再按 `FACHUAN_KEY_WAIT_SECONDS` 打满一次验证 429 语义。
 - **代价**：要动本机 launchd/部署（不是代码 PR），要真实上游 Key；压测还要造并发的脚本与可接受的额度消耗。
 
+
+> **2026-11-28 22:25 真实网关实测（本次补做，`scripts/verify_key_broker_load.py --target broker`）**：
+> 生产 Provider「律所 kimi」`api_keys` 有 **347 段、去重后 120 段、`sk-` 前缀 115 把**（每 Key 并发 3 →
+> **真实容量 345 槽位**，Broker `/broker/status` 自报 345，与去重后一致）。经 Broker 打真网关
+> **600 个真实流式请求**：并发 50 → 200/200 全 2xx（P50 2.2s / P99 8.7s / 14.6 rps）；并发 100 →
+> 200/200（P50 2.07s / P99 4.28s / 37.1 rps）；并发 300 → 200/200（P50 7.9s / P99 9.46s / 21.1 rps）；
+> **0 个 429、0 个 5xx、0 超时**，峰值 `active_total=100 < total_capacity=345`（未超发）。
+> 结论：**在这个 Key 规模下 300 并发并不超容量**（345 槽位），TECH-DEBT 原文「打满 300 需约 100 把 Key」
+> 是旧口径；真正需要清理的是那 232 段重复/无效 Key（占 2/3）。
+> 没有做饱和压测（>345 并发）——那会把 115 把 Key 全部打进网关冷却，影响真实用户。
+
 ### ⑤-6 容量口径没变
 - **现象**：总槽位仍 = Key 数 × 每 Key 并发（`key_pool.py:15-17`；`/broker/status` 的 `total_capacity = key_count * concurrency_per_key`，`broker.py:343`）。打满 300 并发仍需约 100 把 Key（每把 3 并发）。
 - **证据**：`make broker-status`（各平台的 `key_count` × `concurrency_per_key` / `total_capacity`）。
