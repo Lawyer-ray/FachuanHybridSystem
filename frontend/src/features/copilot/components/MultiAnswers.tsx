@@ -13,11 +13,15 @@
  *
  * 宽度约定：`sm` 以上并排（律师在宽面板里并排对照几份意见），窄屏上下堆叠
  * ——侧边栏面板在笔记本上只有 400px 宽，硬塞四列会把每栏压成一行三个字的薯条。
+ *
+ * **父子分栏**：子 agent（主 agent 派发的子任务）的栏缩进一级 + 栏头挂「子 agent」
+ * 徽标，不做折叠/展开。分栏判据是 `laneKey`（见 domain/dual.laneKeyOfMessage）：
+ * 没有父运行的栏拿到的 laneKey 就是它自己的 kind，渲染与引入本功能前逐字一致。
  */
 
 import { memo, useMemo } from 'react'
 
-import { agentLabel, distinctAgentKinds } from '../domain'
+import { agentLabel, distinctAgentKinds, laneKeyOfMessage, parentRunOfLane } from '../domain'
 import type { AgentBackendOption, ChatMessage } from '../types'
 import { findBackend, noApprovalWarn } from '../store/backends'
 import { LaneFactsBadge } from './LaneFactsBadge'
@@ -40,6 +44,29 @@ const GRID_BY_COLUMNS: Record<number, string> = {
   2: 'sm:grid-cols-2',
   3: 'sm:grid-cols-3',
   4: 'sm:grid-cols-4',
+}
+
+/** 一栏的外层：主栏无装饰；**子 agent** 的栏缩进一级 + 左侧竖线，一眼看出层级 */
+const COLUMN_CLASS = 'min-w-0'
+const SUB_LANE_CLASS = 'min-w-0 border-l-2 border-border/60 pl-3'
+
+/**
+ * 栏头徽标：这一栏是**子 agent**（主 agent 派发的子任务）跑的。
+ *
+ * 父子分栏后同 kind 会出现两栏（主栏 + 子栏），只靠品牌名（都是 `Pi`）分不出来，
+ * 所以在栏头把「子 agent」写明。悬停给父运行 id：子任务是独立会话，排障时唯一能
+ * 把它与主栏对上的就是这两个 id 里的父运行那一个。
+ */
+function SubLaneBadge({ parentRunId }: { parentRunId: string }) {
+  return (
+    <span
+      className="inline-flex flex-none items-center rounded-[6px] border border-border bg-secondary/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+      title={`子 agent：主 agent 派发的子任务（父运行 ${parentRunId}）`}
+      data-testid="sub-lane-badge"
+    >
+      子 agent
+    </span>
+  )
 }
 
 /**
@@ -92,8 +119,9 @@ export const MultiAnswers = memo(function MultiAnswers({
    */
   reviewTarget?: { sessionId: string; turn: number } | null
 }) {
-  // 本轮的栏（顺序 = 答案顺序）：评审与合成的 `agents` 参数（请求顺序）
-  const lanes = useMemo(() => distinctAgentKinds(answers), [answers])
+  // 评审/合成接口的 `agents` 参数（请求顺序）：按 **kind** 去重，不带父运行——
+  // 后端的 agent 清单里没有 `pi|r-1` 这种东西（栏的切分是前端的事）。
+  const reviewAgents = useMemo(() => distinctAgentKinds(answers), [answers])
   const grid = GRID_BY_COLUMNS[answers.length] ?? GRID_BY_COLUMNS[4]
   return (
     <div className="min-w-0">
@@ -101,9 +129,19 @@ export const MultiAnswers = memo(function MultiAnswers({
         {answers.map((answer) => {
           const kind = answer.agentKind ?? ''
           const highlighted = Boolean(highlightKind) && kind === highlightKind
+          // 这一栏是子 agent 的吗（`parent_run_id` 非空时才非空串）。没有 laneKey 的
+          // 消息这里恒为空串，渲染与引入父子分栏前逐字一致。
+          const lane = laneKeyOfMessage(answer)
+          const parentRunId = parentRunOfLane(lane)
           return (
-            <section key={answer.id} className="min-w-0" data-testid={`multi-column-${kind || 'pi'}`}>
+            <section
+              key={answer.id}
+              className={parentRunId ? SUB_LANE_CLASS : COLUMN_CLASS}
+              data-testid={`multi-column-${kind || 'pi'}`}
+              data-lane={lane}
+            >
               <div className="flex min-w-0 items-center gap-1">
+                {parentRunId ? <SubLaneBadge parentRunId={parentRunId} /> : null}
                 <div
                   className={`${LABEL_CLASS} ${highlighted ? 'border-foreground/30 font-medium text-foreground' : ''}`}
                   data-default={highlighted ? 'true' : undefined}
@@ -126,7 +164,7 @@ export const MultiAnswers = memo(function MultiAnswers({
       </div>
       {/* 评审/综合结论面板挂在栏下方：读完答案再裁决（headline 是导航，放前面会先入为主）。
           不自动跑评审（一轮三栏约 5 万 token）：面板里只有按钮，点了才发请求。 */}
-      <ReviewPanel target={reviewTarget} agents={lanes} />
+      <ReviewPanel target={reviewTarget} agents={reviewAgents} />
     </div>
   )
 })

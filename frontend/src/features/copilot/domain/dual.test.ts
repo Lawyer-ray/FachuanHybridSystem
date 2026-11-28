@@ -9,14 +9,20 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  activeLaneKeys,
   agentLabel,
   agentOf,
+  agentOfLane,
   attachedToolIds,
   DEFAULT_AGENT_KIND,
   distinctAgentKinds,
+  distinctLaneKeys,
   groupAnswerRuns,
+  laneKeyOf,
+  laneKeyOfMessage,
   MAX_ANSWERS,
   mergeAgentAnswers,
+  parentRunOfLane,
   runIdOf,
   SYNTHESIS_AGENT_KIND,
 } from './dual'
@@ -45,6 +51,64 @@ describe('runIdOf', () => {
 
   it('缺 run_id 时返回空串（不抛、不编造）', () => {
     expect(runIdOf({ type: 'delta' })).toBe('')
+  })
+})
+
+/**
+ * 给消息挂上建栏/回放侧写入的 `laneKey`。
+ *
+ * `ChatMessage` 本身没声明这个字段（本片白名单不含 types.ts），所以测试里用交叉
+ * 类型构造——正好也是「未声明字段按属性探测取用」的同一口径（见 laneKeyOfMessage）。
+ */
+const tagged = (message: ChatMessage, laneKey: string): ChatMessage => {
+  const withLane: ChatMessage & { laneKey: string } = { ...message, laneKey }
+  return withLane
+}
+
+describe('laneKeyOf（分流键含父运行）', () => {
+  it('没有 parent_run_id 时就是 agent，与 agentOf 逐字相同', () => {
+    expect(laneKeyOf({ type: 'delta', agent: 'dsh' })).toBe(agentOf({ type: 'delta', agent: 'dsh' }))
+    expect(laneKeyOf({ type: 'delta', agent: 'dsh', parent_run_id: '' })).toBe('dsh')
+    expect(laneKeyOf({ type: 'delta' })).toBe(DEFAULT_AGENT_KIND)
+  })
+
+  it('parent_run_id 非空 = `agent|parent_run_id`：同 kind 的父子键不同', () => {
+    expect(laneKeyOf({ type: 'delta', agent: 'pi', parent_run_id: 'r-1' })).toBe('pi|r-1')
+    expect(laneKeyOf({ type: 'delta', agent: 'pi', parent_run_id: 'r-1' })).not.toBe(
+      laneKeyOf({ type: 'delta', agent: 'pi' }),
+    )
+  })
+
+  it('两个子运行各占一栏（父运行不同 → 键不同）', () => {
+    expect(laneKeyOf({ agent: 'pi', parent_run_id: 'r-1' })).not.toBe(
+      laneKeyOf({ agent: 'pi', parent_run_id: 'r-2' }),
+    )
+  })
+
+  it('能拆回 agent / 父运行（kind 里的连字符与 run_id 里的冒号都不干扰）', () => {
+    const lane = laneKeyOf({ agent: 'openai-agents', parent_run_id: 's-1:pi:1' })
+    expect(agentOfLane(lane)).toBe('openai-agents')
+    expect(parentRunOfLane(lane)).toBe('s-1:pi:1')
+    // 没有父运行的 laneKey 就是 kind 本身
+    expect(agentOfLane('pi')).toBe('pi')
+    expect(parentRunOfLane('pi')).toBe('')
+  })
+})
+
+describe('laneKeyOfMessage（消息 → 栏）', () => {
+  const answer = (over: Partial<ChatMessage>): ChatMessage => ({ id: 'a1', role: 'assistant', content: '', ...over })
+
+  it('消息自带 laneKey 时用它', () => {
+    expect(laneKeyOfMessage(tagged(answer({ agentKind: 'pi' }), 'pi|r-1'))).toBe('pi|r-1')
+  })
+
+  it('没有 laneKey 时回落到 agentKind（缺省 pi）：与引入父子分栏前一致', () => {
+    expect(laneKeyOfMessage(answer({ agentKind: 'dsh' }))).toBe('dsh')
+    expect(laneKeyOfMessage(answer({}))).toBe(DEFAULT_AGENT_KIND)
+  })
+
+  it('空串 kind 不会悄悄变成 pi（与 mergeAgentAnswers 的 `??` 同口径）', () => {
+    expect(laneKeyOfMessage(answer({ agentKind: '' }))).toBe('')
   })
 })
 
@@ -386,5 +450,132 @@ describe('综合结论（SYNTHESIS_AGENT_KIND）不占栏', () => {
 
   it('栏头可读名是「综合结论」', () => {
     expect(agentLabel(SYNTHESIS_AGENT_KIND)).toBe('综合结论')
+  })
+})
+
+describe('父子分栏：同 kind 的父子各占一栏（不再合并）', () => {
+  const answer = (id: string, agentKind: string, content: string): ChatMessage => ({
+    id,
+    role: 'assistant',
+    content,
+    agentKind,
+  })
+  const tool = (id: string, agentKind: string): ChatMessage => ({
+    id,
+    role: 'tool',
+    toolName: 'search_cases',
+    content: `结果 ${id}`,
+    agentKind,
+  })
+
+  it('主栏与子栏的正文各成一条，子栏保留自己的 laneKey', () => {
+    const merged = mergeAgentAnswers(
+      [answer('a1', 'pi', '主答'), tagged(answer('a2', 'pi', '子答'), 'pi|r-1')],
+      ['pi'],
+    )
+    expect(merged.map((m) => m.id)).toEqual(['a1', 'a2'])
+    expect(merged.map((m) => m.content)).toEqual(['主答', '子答'])
+    expect(laneKeyOfMessage(merged[1]!)).toBe('pi|r-1')
+  })
+
+  it('工具归到各自那一栏：子 agent 查的东西不并进主栏', () => {
+    const merged = mergeAgentAnswers(
+      [
+        answer('a1', 'pi', '主答'),
+        tool('t1', 'pi'),
+        tagged(answer('a2', 'pi', '子答'), 'pi|r-1'),
+        tagged(tool('t2', 'pi'), 'pi|r-1'),
+      ],
+      ['pi'],
+    )
+    expect(merged).toHaveLength(2)
+    expect(merged[0]!.tools?.map((t) => t.id)).toEqual(['t1'])
+    expect(merged[1]!.tools?.map((t) => t.id)).toEqual(['t2'])
+  })
+
+  it('同一子栏的多段仍合成一条（laneKey 相同）', () => {
+    const merged = mergeAgentAnswers(
+      [
+        answer('a1', 'pi', '主答'),
+        tagged(answer('a2', 'pi', '子1'), 'pi|r-1'),
+        tagged(answer('a3', 'pi', '子2'), 'pi|r-1'),
+      ],
+      ['pi'],
+    )
+    expect(merged.map((m) => m.content)).toEqual(['主答', '子1子2'])
+  })
+
+  it('没有 laneKey 时同 kind 仍合并成一条（既有行为逐字不变）', () => {
+    const merged = mergeAgentAnswers([answer('a1', 'pi', '前'), answer('a2', 'pi', '后')], ['pi'])
+    expect(merged).toHaveLength(1)
+    expect(merged[0]!.content).toBe('前后')
+  })
+})
+
+describe('distinctLaneKeys（画几栏）与 distinctAgentKinds（跑了几家）', () => {
+  const answer = (id: string, agentKind: string): ChatMessage => ({
+    id,
+    role: 'assistant',
+    content: `答 ${id}`,
+    agentKind,
+  })
+
+  it('没有父运行时与 distinctAgentKinds 完全一致（既有分栏用例不变）', () => {
+    const answers = [answer('a1', 'pi'), answer('a2', 'dsh'), answer('a3', 'pi')]
+    expect(distinctLaneKeys(answers)).toEqual(distinctAgentKinds(answers))
+    expect(distinctLaneKeys(answers)).toEqual(['pi', 'dsh'])
+  })
+
+  it('同 kind 的父子算两栏，而「跑了几家」仍是一家', () => {
+    const answers = [answer('a1', 'pi'), tagged(answer('a2', 'pi'), 'pi|r-1')]
+    expect(distinctLaneKeys(answers)).toEqual(['pi', 'pi|r-1'])
+    expect(distinctAgentKinds(answers)).toEqual(['pi'])
+  })
+
+  it('工具与综合结论都不算一栏（判据与 distinctAgentKinds 逐条相同）', () => {
+    const answers = [
+      answer('a1', 'pi'),
+      { id: 't1', role: 'tool' as const, content: '' },
+      answer('s1', SYNTHESIS_AGENT_KIND),
+    ]
+    expect(distinctLaneKeys(answers)).toEqual(['pi'])
+  })
+
+  it('没有正文的轮次是 0 栏（不凭空造空栏）', () => {
+    expect(distinctLaneKeys([{ id: 't1', role: 'tool', content: '' }])).toEqual([])
+  })
+})
+
+describe('activeLaneKeys（activeRuns 的数据源）', () => {
+  const streaming = (id: string, agentKind?: string): ChatMessage => ({
+    id,
+    role: 'assistant',
+    content: '',
+    streaming: true,
+    ...(agentKind ? { agentKind } : {}),
+  })
+
+  it('只算仍在流的 assistant 栏，按首次出现顺序去重', () => {
+    expect(
+      activeLaneKeys([
+        streaming('a1', 'pi'),
+        streaming('a2', 'dsh'),
+        { id: 't1', role: 'tool', content: '', streaming: true },
+        streaming('a3', 'pi'),
+      ]),
+    ).toEqual(['pi', 'dsh'])
+  })
+
+  it('全部收尾后为空（streaming:false 时 activeRuns 必须空）', () => {
+    expect(activeLaneKeys([{ id: 'a1', role: 'assistant', content: '答', agentKind: 'pi', streaming: false }])).toEqual(
+      [],
+    )
+  })
+
+  it('子栏按 laneKey 分开：同 kind 的父子是两个 run', () => {
+    expect(activeLaneKeys([streaming('a1', 'pi'), tagged(streaming('a2', 'pi'), 'pi|r-1')])).toEqual([
+      'pi',
+      'pi|r-1',
+    ])
   })
 })

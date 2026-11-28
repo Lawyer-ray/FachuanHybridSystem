@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp_server.identity import current_session_id
+from mcp_server.identity import current_run_id, current_session_id
 
 #: 默认等待上限（秒）。与 subtask.SUBTASK_WAIT_TIMEOUT 保持一致。
 MAX_WAIT_SECONDS = 300
@@ -86,6 +86,9 @@ async def dispatch_research(prompt: str, wait_seconds: int = MAX_WAIT_SECONDS) -
             parent_session=parent,
             prompt=prompt,
             user_id=parent.user_id,
+            # 父运行标识：子 agent 的工具/正文帧靠它流回**父会话**的那一栏
+            # （子会话自己的 SSE 通道没人看）。头缺失时为空串，子帧不转发。
+            parent_run_id=current_run_id(),
         )
     except ValueError as exc:
         # 并发超限 / prompt 不合法：都是「换个做法」而不是「系统坏了」

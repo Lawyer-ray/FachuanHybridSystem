@@ -21,8 +21,13 @@ export type ToolKind = 'read' | 'search' | 'write' | 'execute' | 'fetch' | 'othe
  * `ChatMessage extends ToolRunState`，消费方仍然按 ChatMessage 用。
  */
 export interface ToolRunState {
-  /** 五态：preparing 已声明未执行 / running / ok / error / stopped。**不能靠 content 有无推断**。 */
-  toolState?: 'preparing' | 'running' | 'ok' | 'error' | 'stopped'
+  /** 六态：preparing 已声明未执行 / running / paused 等外部资源 / ok / error / stopped。
+   *  **不能靠 content 有无推断**。
+   *
+   *  `paused` 与 `running` 的区别只在**后端说了什么**（`tool_call.status === 'paused'`）：
+   *  它没在我们的进程里跑，而是卡在等外部资源（人工审批、外部系统回调）。因此它既不是
+   *  「调用中」（转圈会让人以为马上出结果），也不能算结束（结果还会来）。 */
+  toolState?: 'preparing' | 'running' | 'paused' | 'ok' | 'error' | 'stopped'
   /** 开始/结束时刻（ms）。缺 startedAt 就不显示耗时——宁可空着，也不编一个 0.0s。 */
   toolStartedAt?: number
   toolEndedAt?: number
@@ -117,6 +122,9 @@ export function toolStateLabel(state: ToolState): { text: string; tone: ToolTone
       return { text: '准备中', tone: 'muted' }
     case 'running':
       return { text: '调用中', tone: 'muted' }
+    case 'paused':
+      // 文案不许说成「卡住/失败」：它确实在等外部资源，可能几分钟后才回来
+      return { text: '已暂停（等外部资源）', tone: 'warn' }
     case 'ok':
       return { text: '已完成', tone: 'ok' }
     case 'error':

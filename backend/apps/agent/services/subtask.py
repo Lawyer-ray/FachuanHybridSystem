@@ -78,8 +78,14 @@ async def dispatch(
     prompt: str,
     user_id: int | None = None,
     kind: str = AgentSubtask.Kind.RESEARCH,
+    parent_run_id: str = "",
 ) -> AgentSubtask:
     """派发一个子任务（创建子会话 + 入队）。
+
+    Args:
+        parent_run_id: 派发它的父运行标识（MCP 侧的 ``X-Fachuan-Run-Id``）。
+            落库后由 ``subtask_runner`` 给转发回父会话的子帧盖章；空串 =
+            拿不到（旧配置 / 手工 stdio），子帧不转发，只回结论。
 
     Raises:
         ValueError: 超并发上限 / prompt 为空 / 主会话不存在。
@@ -110,6 +116,7 @@ async def dispatch(
         child_session=child,
         user_id=user_id,
         kind=kind,
+        parent_run_id=(parent_run_id or "").strip(),
         prompt=text,
     )
 

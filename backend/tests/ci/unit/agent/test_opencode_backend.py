@@ -189,14 +189,20 @@ class TestTranslate:
             }
         ]
 
-    def test_paused_update_only_logs_debug(self, caplog: pytest.LogCaptureFixture) -> None:
-        """``paused`` 不是终态：发结果会让工具行提前结账，只留一笔 debug。"""
+    def test_paused_update_emits_status_frame_not_result(self, caplog: pytest.LogCaptureFixture) -> None:
+        """``paused`` **不是终态**：不许发 ``tool_result``（工具行会提前结账），
+        但必须发一条带 ``status="paused"`` 的 ``tool_call`` 续帧——否则「暂停等外部
+        资源」与「卡死」在界面上长得一模一样（v27.32.x 起 wire 上有这个一等字段）。"""
         with caplog.at_level(logging.DEBUG, logger=mod.logger.name):
             frames = self.backend._translate(
                 self._update(sessionUpdate="tool_call_update", toolCallId="c6", status="paused"),
                 self.state,
             )
-        assert frames == []
+        assert [f["type"] for f in frames] == ["tool_call"]
+        assert frames[0]["tool_call_id"] == "c6"
+        assert frames[0]["status"] == "paused"
+        # 关键：**没有** tool_result —— 提前结账会让后续真实结果被前端幂等吞掉
+        assert all(f["type"] != "tool_result" for f in frames)
         assert any("暂停" in rec.getMessage() for rec in caplog.records)
 
 

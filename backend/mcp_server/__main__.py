@@ -178,6 +178,7 @@ def main() -> None:
         from mcp_server.identity import RequestAuthMiddleware
         from mcp_server.server import mcp  # http 模式 stdout 不是协议通道,无需改道窗口
         from mcp_server.tool_approval_gate import install_tool_approval_gate
+        from mcp_server.tool_cancel_gate import install_tool_cancel_gate
         from mcp_server.tool_face import tool_face_fingerprint, tool_face_from_mcp
         from mcp_server.tool_tier_gate import install_tool_tier_gate
 
@@ -187,6 +188,9 @@ def main() -> None:
         # 服务端审批闸门（入口 B）：dsh / openai-agents 没有工具调用钩子，
         # 高危工具只能在 MCP 这一层拦；同样幂等。
         install_tool_approval_gate(mcp)
+        # 协作式取消：把 agent 侧写的 Redis 旗标变成工具内的检查点。链是
+        # outermost-first，最后装 = 最内层，轮询窗口正好是工具体（不含审批等待期）。
+        install_tool_cancel_gate(mcp)
 
         host = os.environ.get("FACHUAN_MCP_HTTP_HOST", "127.0.0.1").strip() or "127.0.0.1"
         try:
@@ -255,6 +259,7 @@ def main() -> None:
     try:
         from mcp_server.server import mcp
         from mcp_server.tool_approval_gate import install_tool_approval_gate
+        from mcp_server.tool_cancel_gate import install_tool_cancel_gate
         from mcp_server.tool_tier_gate import install_tool_tier_gate
     finally:
         sys.stdout = real_stdout
@@ -264,6 +269,9 @@ def main() -> None:
     # 审批闸门同理共用装配点：stdio 无 X-Fachuan-Session，高危工具一律等不到
     # 审批（fail-closed），不会因为「问不到人」就放行。
     install_tool_approval_gate(mcp)
+    # 取消闸门也共用装配点：stdio 无会话头 → 闸门直接透传（不装也等价，装上只为
+    # 让两条传输走同一个代码路径）。
+    install_tool_cancel_gate(mcp)
     mcp.run()
 
 

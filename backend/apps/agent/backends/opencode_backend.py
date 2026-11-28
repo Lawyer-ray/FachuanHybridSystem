@@ -986,13 +986,25 @@ class OpenCodeBackend:
 
         ``cancelled`` **必须结算**：以前它被静默丢掉，前端那张工具卡永远转圈，
         律师看不出「这次工具调用被取消了」还是「卡住了」。
-        ``paused`` 只是暂停等待，不是终态，发结果会让工具行提前结账——只记 debug。
+        ``paused`` 只是暂停等待、不是终态，所以**不**发 ``tool_result``（那会让工具行
+        提前结账）；但也不是「什么都不说」——它要发一条 ``tool_call`` 续帧把
+        ``status="paused"`` 带给前端（wire 上有一等字段，见 ``sse_types.ToolCallEvent.status``）。
+        否则「暂停等外部资源」与「卡死」在界面上长得一模一样，而这正是律师最容易误判
+        成「AI 挂了」的那一种状态。
         """
         call_id = str(update.get("toolCallId") or "")
         status = str(update.get("status") or "")
         if status == "paused":
             logger.debug("opencode 工具调用暂停：%s", call_id)
-            return []
+            return [
+                {
+                    "type": "tool_call",
+                    "tool_call_id": call_id,
+                    "name": state.tool_names.get(call_id, ""),
+                    "arguments": None,
+                    "status": "paused",
+                }
+            ]
         if status not in {"completed", "failed", "cancelled"}:
             return []
         if call_id in state.denied:

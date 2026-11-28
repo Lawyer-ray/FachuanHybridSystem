@@ -6,6 +6,8 @@
    空会话给空清单 ``running=0``；在跑的才列（``succeeded`` 不列）；``running`` = 条数；
 2. ``services/chat/detached.py::running_turns`` 只读快照：从 ``_running`` 注册表读，
    任务结束必须摘除登记（否则徽标上的 N 永远不归零）；
+2b. ``services/running_registry.py``（ACP-v2 C13）：Redis 注册表的登记/列出/注销/
+   僵尸清理，以及 ``collect_background`` 把它与本进程快照按 ``run_id`` 合并去重；
 3. ``GET /agent/sessions/{id}/background`` 与相邻会话端点同鉴权：别人的会话 404；
 4. ``session_service.list_sessions`` 未传 ``origin`` 时排除子会话（显式传能拿到），
    ``GET /agent/sessions/{id}/subtasks`` 返回裁剪后的 label / result_excerpt，含失败态。
@@ -20,7 +22,7 @@ import asyncio
 import contextlib
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -29,7 +31,9 @@ from django.utils import timezone
 
 from apps.agent.models import AgentSession, AgentSubtask
 from apps.agent.services import background as background_mod
+from apps.agent.services import event_bus, running_registry
 from apps.agent.services.chat import detached
+from apps.agent.services.running_registry import RUNNING_KEY
 from apps.agent.services.session_service import create_session, list_sessions
 
 TEST_PASSWORD = "x-test-12345678"  # pragma: allowlist secret
@@ -86,6 +90,40 @@ async def _unregister_turn(task: asyncio.Task[None]) -> None:
         await task
 
 
+class _FakeHashRedis:
+    """只实现 ``running_registry`` 用到的 Redis hash 子集（同 ``test_event_replay_cursor``
+    的手法：进程内 fake，**不连真实 Redis**；``hgetall`` 回 bytes，证明读路径真解了码）。"""
+
+    def __init__(self) -> None:
+        self.hashes: dict[str, dict[str, str]] = {}
+        self.ttls: dict[str, int] = {}
+
+    def hset(self, name: str, key: str, value: str) -> int:
+        bucket = self.hashes.setdefault(name, {})
+        is_new = 0 if key in bucket else 1
+        bucket[key] = value
+        return is_new
+
+    def hdel(self, name: str, *keys: str) -> int:
+        bucket = self.hashes.get(name, {})
+        return sum(1 for key in keys if bucket.pop(key, None) is not None)
+
+    def hgetall(self, name: str) -> dict[bytes, bytes]:
+        return {field.encode(): value.encode() for field, value in self.hashes.get(name, {}).items()}
+
+    def expire(self, name: str, ttl: int) -> bool:
+        self.ttls[name] = int(ttl)
+        return True
+
+
+@pytest.fixture
+def fake_running_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeHashRedis:
+    """让 ``running_registry`` 读到进程内 fake（它延迟 import ``raw_redis_client``）。"""
+    fake = _FakeHashRedis()
+    monkeypatch.setattr(event_bus, "raw_redis_client", lambda: fake)
+    return fake
+
+
 class TestRunningTurnsSnapshot:
     @pytest.mark.asyncio
     async def test_snapshot_reports_session_agent_and_answer_chars(self) -> None:
@@ -122,6 +160,94 @@ class TestRunningTurnsSnapshot:
         assert detached.running_turns() == []
         assert detached.running_tasks() == frozenset()
         assert turn.run_id == "sess-b:pi:1"  # 摘除只动注册表，不动这轮本身
+
+
+class TestRunningRegistry:
+    @pytest.mark.asyncio
+    async def test_register_list_and_unregister_roundtrip(self, fake_running_redis: _FakeHashRedis) -> None:
+        """登记 → 按会话列出（只列本会话、按开跑时刻升序）→ 注销。"""
+        running_registry.register_turn("s1:pi:1", "s1", "pi", 1, "2026-01-02T03:04:05+00:00")
+        running_registry.register_turn("s1:cline:2", "s1", "cline", 2, "2026-01-02T03:04:01+00:00")
+        running_registry.register_turn("s2:pi:1", "s2", "pi", 1, "2026-01-02T03:04:03+00:00")
+
+        mine = running_registry.list_turns("s1")
+
+        assert [turn["run_id"] for turn in mine] == ["s1:cline:2", "s1:pi:1"]
+        # 字段集就是合并进视图时用到的那几项（多存一个字段，未来一定要有人读它）
+        assert mine[1] == {
+            "run_id": "s1:pi:1",
+            "session_id": "s1",
+            "agent": "pi",
+            "turn": 1,
+            "started_at": "2026-01-02T03:04:05+00:00",
+        }
+        assert fake_running_redis.ttls[RUNNING_KEY] == running_registry.RUNNING_TTL_S == 3600
+
+        running_registry.unregister_turn("s1:pi:1")
+
+        assert [turn["run_id"] for turn in running_registry.list_turns("s1")] == ["s1:cline:2"]
+
+    @pytest.mark.asyncio
+    async def test_reap_stale_removes_only_expired_and_unparsable(
+        self, fake_running_redis: _FakeHashRedis
+    ) -> None:
+        """进程被 kill 留下的僵尸条目要能清掉；还在跑的（即使很老）不许动。"""
+        now = timezone.now()
+        expired = (now - timedelta(seconds=running_registry.STALE_AFTER_S + 60)).isoformat()
+        fresh = now.isoformat()
+        running_registry.register_turn("s1:pi:1", "s1", "pi", 1, expired)
+        running_registry.register_turn("s1:pi:2", "s1", "pi", 2, fresh)
+        fake_running_redis.hashes[RUNNING_KEY]["garbage"] = "not-json"
+
+        reaped = running_registry.reap_stale(now)
+
+        assert reaped == 2
+        assert [turn["run_id"] for turn in running_registry.list_turns("s1")] == ["s1:pi:2"]
+        # 幂等：没有新僵尸时不再删任何东西（视图每次轮询都会顺手调一次）
+        assert running_registry.reap_stale(now) == 0
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    async def test_collect_background_merges_registry_with_local_snapshot(
+        self, fake_running_redis: _FakeHashRedis, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Redis ∪ 本进程快照按 ``run_id`` 去重：别的 worker 的轮次要算进 ``running``。"""
+        session = await AgentSession.objects.acreate(title="跨 worker", origin="chat")
+        session_id = str(session.session_id)
+        # 时刻必须是真的「刚刚」：``collect_background`` 会顺手 reap 僵尸，而 35 分钟
+        # 之前的条目按定义一定是尸体（detached 自己 30 分钟就超时收尾了）。
+        now = timezone.now()
+        local_started = (now - timedelta(seconds=4)).isoformat()
+        worker_started = (now - timedelta(seconds=2)).isoformat()
+        monkeypatch.setattr(
+            background_mod,
+            "running_turns",
+            lambda: [
+                {
+                    "run_id": f"{session_id}:pi:2",
+                    "session_id": session_id,
+                    "agent": "pi",
+                    "turn": 2,
+                    "started_at": local_started,
+                    "answer_chars": 5,
+                }
+            ],
+        )
+        # 同一轮两边都有（Redis 那份是更早的快照），另一轮只有别的 worker 才有
+        running_registry.register_turn(
+            f"{session_id}:pi:2", session_id, "pi", 2, (now - timedelta(seconds=6)).isoformat()
+        )
+        running_registry.register_turn(f"{session_id}:cline:7", session_id, "cline", 7, worker_started)
+
+        snapshot = await background_mod.collect_background(session)
+
+        turns = [item for item in snapshot["items"] if item["kind"] == "turn"]
+        assert [item["id"] for item in turns] == [f"{session_id}:pi:2", f"{session_id}:cline:7"]
+        assert snapshot["running"] == len(snapshot["items"]) == 2
+        # 去重时保留本进程那条（内存里的最新值），形状仍是契约里那六个字段
+        assert turns[0]["started_at"] == local_started
+        assert set(turns[0]) == {"kind", "id", "label", "status", "agent", "started_at"}
+        assert turns[1]["label"] == "cline 第 7 轮（断线续跑）"
 
 
 class TestCollectBackground:

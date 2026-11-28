@@ -22,7 +22,9 @@
  */
 
 import { create } from 'zustand'
+import type { StoreApi } from 'zustand'
 
+import { activeLaneKeys } from '../domain/dual'
 import { resetUploadReceipts } from '../outgoing'
 import { clearNewAnswerSelection, readStoredSession, storeAgentKind, storeSession } from '../persistence'
 import type { CopilotState } from '../types'
@@ -36,15 +38,50 @@ import { createMentionSlice } from './mentions'
 import { createQuestionSlice } from './question'
 import { createSessionSlice } from './session'
 import { bumpSessionEpoch } from './session-epoch'
+import type { GetState, SetState, StatePatch } from './slice'
 import { createTurnSlice, EMPTY_STATS } from './turn'
 import { createUiToolSlice } from './ui-tools'
 
-export const useCopilot = create<CopilotState>((set, get) => ({
+/**
+ * 写 `streaming` 的那一刻同步算出它的派生态 `activeRuns`（字段语义见 state-types.ts）。
+ *
+ * 为什么在 set 收口做，而不是到调用点逐个手写：写 `streaming` 的地方分散在
+ * `store/turn.ts`（regenerate 开流与收尾）与 `store/turn-send.ts`（开流时的
+ * beginAnswerTurn、收尾时的 runAnswerStream finally）——收口一处覆盖**每一处**，
+ * 不会几处各写一份慢慢漂移（也不必为这一条去改不在本片白名单里的文件）。
+ *
+ * 只在 `streaming` **取值变化**时重算：既有代码大量用
+ * `set((s) => (cond ? {...} : s))` 表达「无变化就不写」，返回同一个 state 对象时
+ * zustand 靠引用相等跳过通知；每个 delta 都重算会把这个优化弄没（热路径上白白
+ * 多一轮渲染）。取值没变时一致性由上一层保证（`false` 时 activeRuns 必为空）。
+ */
+function withActiveRuns(patch: StatePatch<CopilotState>, prev: CopilotState): StatePatch<CopilotState> {
+  if (patch.streaming === undefined || patch.streaming === prev.streaming) return patch
+  const messages = patch.messages ?? prev.messages
+  return { ...patch, activeRuns: patch.streaming ? activeLaneKeys(messages) : [] }
+}
+
+/**
+ * 所有 slice 拿到的 `set`：先把补丁交给 {@link withActiveRuns} 再落到 zustand。
+ *
+ * 传函数给 rawSet 而不是对象：`(state) => ...` 拿到的是**最新** state，并发补丁
+ * 不会用旧快照算 `activeRuns`（与各 slice 里 `set((s) => ...)` 同一口径）。
+ */
+function wrapSet(rawSet: StoreApi<CopilotState>['setState']): SetState<CopilotState> {
+  return (patch) => {
+    rawSet((state) => withActiveRuns(typeof patch === 'function' ? patch(state) : patch, state))
+  }
+}
+
+/** state 初值 + 各 slice 的装配（`set` 已带 `activeRuns` 同步，见 withActiveRuns） */
+const createInitialState = (set: SetState<CopilotState>, get: GetState<CopilotState>): CopilotState => ({
   // ── state 初值 ──────────────────────────────────────────────────────
   sessionId: readStoredSession(),
   messages: [],
   approvals: [],
   streaming: false,
+  // 派生态（= 仍在流的栏）：与 `streaming` 在同一个 patch 里维护，见 withActiveRuns
+  activeRuns: [],
   loadingHistory: false,
   historyLoadError: false,
   // pendingQuestions / questionDrafts 由 createQuestionSlice 提供初值（同 approvals 的模式）
@@ -138,4 +175,6 @@ export const useCopilot = create<CopilotState>((set, get) => ({
     resetUploadReceipts()
     storeSession(null)
   },
-}))
+})
+
+export const useCopilot = create<CopilotState>((rawSet, get) => createInitialState(wrapSet(rawSet), get))

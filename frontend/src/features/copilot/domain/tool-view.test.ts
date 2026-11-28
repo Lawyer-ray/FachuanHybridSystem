@@ -72,18 +72,27 @@ describe('formatElapsed（耗时三档）', () => {
   })
 })
 
-describe('toolStateOf / toolStateLabel（五态）', () => {
+describe('toolStateOf / toolStateLabel（六态）', () => {
   it('旧数据按结果有无回落（历史回放没有 toolState）', () => {
     expect(toolStateOf({ content: '' })).toBe('running')
     expect(toolStateOf({ content: '结果' })).toBe('ok')
     expect(toolStateOf({ content: '结果', toolState: 'error' })).toBe('error')
   })
 
-  it('五态各有文案与色调', () => {
+  it('六态各有文案与色调', () => {
     expect(toolStateLabel('preparing')).toEqual({ text: '准备中', tone: 'muted' })
     expect(toolStateLabel('running')).toEqual({ text: '调用中', tone: 'muted' })
+    expect(toolStateLabel('paused')).toEqual({ text: '已暂停（等外部资源）', tone: 'warn' })
     expect(toolStateLabel('ok')).toEqual({ text: '已完成', tone: 'ok' })
     expect(toolStateLabel('error')).toEqual({ text: '失败', tone: 'error' })
     expect(toolStateLabel('stopped')).toEqual({ text: '已中止', tone: 'warn' })
+  })
+
+  it('paused 不能读成「调用中」也不能读成「已中止」：它在等外部资源，结果还会来', () => {
+    const label = toolStateLabel('paused').text
+
+    expect(label).not.toContain('调用中')
+    expect(label).not.toContain('已中止')
+    expect(label).toContain('已暂停')
   })
 })

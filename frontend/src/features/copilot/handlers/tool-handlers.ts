@@ -6,7 +6,7 @@
  * 判定与收窄是纯函数，见 `domain/tool-rewrite.ts`。
  */
 
-import { applyToolCall, applyToolResult } from '../domain'
+import { applyToolCall, applyToolCancelled, applyToolResult } from '../domain'
 import { fileRewriteSignalOf, rewriteCallOf, type RewriteArgs } from '../domain/tool-rewrite'
 import { FILE_REWRITTEN_EVENT } from '../launch'
 import type { StreamHandlers } from '../streaming'
@@ -14,7 +14,7 @@ import type { TurnHandlerContext } from './context'
 
 export function createToolHandlers(
   ctx: TurnHandlerContext,
-): Pick<StreamHandlers, 'onToolCall' | 'onToolResult'> {
+): Pick<StreamHandlers, 'onToolCall' | 'onToolResult' | 'onToolCancelled'> {
   const { set, targetOf } = ctx
 
   /** rewrite_folder_file 各调用的参数（key = tool_call_id，见 domain/tool-rewrite） */
@@ -37,8 +37,10 @@ export function createToolHandlers(
         toolName: event.name,
         ...(origin.kind ? { agentKind: origin.kind } : {}),
         ...(call ? { rewrite: call.args } : {}),
-        // 五态与耗时的起点：从「声明了这次调用」那一刻开始算，而不是结果回来才记
-        toolState: 'running',
+        // 六态与耗时的起点：从「声明了这次调用」那一刻开始算，而不是结果回来才记。
+        // `paused` 只听后端的：它说这次调用卡在等外部资源（人工审批 / 外部系统回调），
+        // 那就不该显示成「调用中」（转圈会让人以为马上有结果）。
+        toolState: event.status === 'paused' ? 'paused' : 'running',
         startedAt: Date.now(),
         toolArgs: event.arguments,
       })
@@ -67,5 +69,14 @@ export function createToolHandlers(
     }
   }
 
-  return { onToolCall, onToolResult }
+  // 单点取消：只把那一行提前结算成「已中止」，不动本轮其它工具与正文——
+  // 模型仍会收到一条取消结果并继续跑（见 domain/progress 的 applyToolCancelled）。
+  const onToolCancelled: NonNullable<StreamHandlers['onToolCancelled']> = (event) => {
+    set((s) => {
+      const messages = applyToolCancelled(s.messages, event.tool_call_id, Date.now())
+      return messages === s.messages ? s : { messages }
+    })
+  }
+
+  return { onToolCall, onToolResult, onToolCancelled }
 }

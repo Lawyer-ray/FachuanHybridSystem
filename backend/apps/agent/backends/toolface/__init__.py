@@ -17,6 +17,7 @@
 ``SERVER_NAME``              MCP server 名（审批口径的根）
 ``TOOL_TIMEOUT_SECONDS``     双端超时的服务端一侧（秒）
 ``SESSION_HEADER``           ``ask_user`` 回推用的会话标识头
+``RUN_HEADER``               子任务派发认父运行用的运行标识头
 ``tool_prefix()``            ``mcp__<server>__``
 ``skill_prefix()``           ``mcp__skill__``
 ``McpEndpoint``              共享 MCP 地址值对象
@@ -33,6 +34,8 @@ from __future__ import annotations
 
 from .bootstrap import spawn_shared_server, wait_until_port_ready
 from .constants import (
+    RUN_HEADER,
+    RUN_ID_ENV,
     SERVER_DESCRIPTION,
     SERVER_DISPLAY_NAME,
     SERVER_NAME,
@@ -71,6 +74,8 @@ __all__ = [
     "McpEndpoint",
     "PORT_ENV",
     "READY_TIMEOUT",
+    "RUN_HEADER",
+    "RUN_ID_ENV",
     "SERVER_DESCRIPTION",
     "SERVER_DISPLAY_NAME",
     "SERVER_NAME",

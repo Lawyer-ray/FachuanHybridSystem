@@ -306,3 +306,7 @@ export function registerQoderByok(): Promise<QoderByokState> {
 export function deleteQoderByok(): Promise<QoderByokState> {
   return api.delete('agent/qoder/byok/platform').json<QoderByokState>()
 }
+
+// 单点取消（停止某一行工具）：实现见 api/tool-cancel.ts（理由同上面几个拆分）。
+export { cancelTool, TOOL_CANCEL_TIMEOUT_MS } from './api/tool-cancel'
+export type { ToolCancelReceipt } from './api/tool-cancel'

@@ -335,6 +335,12 @@ class DetachedTurn:
         _running.add(self.task)
         _running_turns[self.task] = self
         self.task.add_done_callback(_forget)
+        # 延迟导入：running_registry 在模块级读本模块的 DETACHED_TIMEOUT_S，
+        # 模块级互相 import 会成环。
+        from ..running_registry import register_turn
+
+        # 跨 worker 可见（本进程快照只有本 worker 读得到，见 running_registry）
+        register_turn(self.run_id, self.session_id, self.agent_kind, self.turn_no, self.started_at.isoformat())
         logger.info(
             "客户端已断开，本轮转后台续跑 session=%s run=%s 已流出 %s 段",
             self.session.pk,
@@ -580,7 +586,11 @@ def lane_finish_reason(*, cancelled: bool, follow_ok: bool) -> Any:
 def _forget(task: asyncio.Task[None]) -> None:
     """detached 任务结束：摘除强引用；异常只留日志（已无响应通道可报）。"""
     _running.discard(task)
-    _running_turns.pop(task, None)
+    turn = _running_turns.pop(task, None)
+    if turn is not None:
+        from ..running_registry import unregister_turn  # 延迟导入：见 hand_off 的说明
+
+        unregister_turn(turn.run_id)
     if task.cancelled():
         logger.info("detached 任务被取消")
         return

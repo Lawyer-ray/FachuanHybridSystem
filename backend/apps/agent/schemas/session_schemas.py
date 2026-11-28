@@ -221,3 +221,17 @@ class BackgroundOut(Schema):
     session_id: str
     items: list[BackgroundItemOut] = []
     running: int = 0
+
+
+class ToolCancelOut(Schema):
+    """单点取消的回执（「停下这一行工具」，不影响本轮其它工具与正文）。
+
+    ``ok=False`` 不是错误：工具可能早就跑完了、缓存也可能不可用——两种都只是一句话，
+    前端就地显示 ``reason``（不弹全局错误）。``tool_call_id`` 原样回传，前端据此确认
+    「这条回执对应哪一行」（并发点两行时不会串）。
+    """
+
+    ok: bool
+    #: 给律师看的一句话（成功时是「已请求取消…」）
+    reason: str = ""
+    tool_call_id: str = ""

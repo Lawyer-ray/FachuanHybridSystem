@@ -11637,6 +11637,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/sessions/{session_id}/tools/{tool_call_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Session Tool
+         * @description 单点取消：请 MCP 侧停下**这一次**工具调用（不影响本轮其它工具与正文）。
+         *
+         *     前端在 ``running`` 状态的那一行工具上点「停止」时调到这里。MCP 侧在下一个
+         *     检查点（async 的 await 点 / sync 工具两次上游请求之间）抛 ``ToolCancelled``，
+         *     模型收到一条 ``is_error=True`` 的结果「已按用户要求取消」后**继续跑**——不是
+         *     整轮被杀（单次阻塞的上游请求收不回，最多等它自己超时，见
+         *     ``services/tool_cancel.py`` 的口径）。
+         *
+         *     ``ok=False`` 不是错误响应：这一轮没在跑、或缓存不可用时，如实回一句话由前端
+         *     就地显示（不弹全局错误）。
+         */
+        post: operations["apps_agent_api_session_api_cancel_session_tool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/sessions/{session_id}/compact": {
         parameters: {
             query?: never;
@@ -27791,6 +27820,28 @@ export interface components {
              * @default 0
              */
             running: number;
+        };
+        /**
+         * ToolCancelOut
+         * @description 单点取消的回执（「停下这一行工具」，不影响本轮其它工具与正文）。
+         *
+         *     ``ok=False`` 不是错误：工具可能早就跑完了、缓存也可能不可用——两种都只是一句话，
+         *     前端就地显示 ``reason``（不弹全局错误）。``tool_call_id`` 原样回传，前端据此确认
+         *     「这条回执对应哪一行」（并发点两行时不会串）。
+         */
+        ToolCancelOut: {
+            /** Ok */
+            ok: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Tool Call Id
+             * @default
+             */
+            tool_call_id: string;
         };
         /**
          * CompactOut
@@ -45111,6 +45162,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BackgroundOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_session_api_cancel_session_tool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                tool_call_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCancelOut"];
                 };
             };
         };

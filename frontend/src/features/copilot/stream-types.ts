@@ -15,6 +15,7 @@ import type { AgentStreamEvent, CitationRef } from './types'
 
 export type ToolCallEvent = Extract<AgentStreamEvent, { type: 'tool_call' }>
 export type ToolResultEvent = Extract<AgentStreamEvent, { type: 'tool_result' }>
+export type ToolCancelledEvent = Extract<AgentStreamEvent, { type: 'tool_cancelled' }>
 export type ApprovalEvent = Extract<AgentStreamEvent, { type: 'approval_request' }>
 export type QuestionEvent = Extract<AgentStreamEvent, { type: 'question_request' }>
 export type UiActionEvent = Extract<AgentStreamEvent, { type: 'ui_action' }>
@@ -55,6 +56,18 @@ export interface StreamHandlers {
   onDelta(chunk: string, origin: EventOrigin): void
   onToolCall(event: ToolCallEvent, origin: EventOrigin): void
   onToolResult(event: ToolResultEvent, origin: EventOrigin): void
+  /**
+   * 某一行的工具被取消了（`tool_cancelled` 控制帧：律师点了「停止这个工具」）。
+   *
+   * 与 `onUiAction` 同一类开关：**可选实现，但不实现就等于把取消丢掉**——那一行会
+   * 一直转圈到 `tool_result` 到达（`tool_result` 会来，但可能还要几十秒），看起来像
+   * 「停止没生效」。所以开关两侧必须成对改：本接口加成员 + `streaming.ts` 的
+   * `switch (event.type)` 加 `case 'tool_cancelled'` + `streaming.tool-cancelled.test.ts`。
+   *
+   * 幂等：同一行的取消可能重复到达（用户连点 / 后端补帧），处理方只需重复写同一个
+   * 结算态，不做「先判有没有」这类逻辑。
+   */
+  onToolCancelled?(event: ToolCancelledEvent, origin: EventOrigin): void
   /** usage 事件（pi 精确计数，一轮内多段 assistant 逐次上报）
    *
    * 传结构体而不是位置参数：字段还会长（cache 已是第三个维度），

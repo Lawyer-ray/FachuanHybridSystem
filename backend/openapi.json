@@ -27088,6 +27088,53 @@
         ]
       }
     },
+    "/api/v1/agent/sessions/{session_id}/tools/{tool_call_id}/cancel": {
+      "post": {
+        "operationId": "apps_agent_api_session_api_cancel_session_tool",
+        "summary": "Cancel Session Tool",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tool_call_id",
+            "schema": {
+              "title": "Tool Call Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolCancelOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "单点取消：请 MCP 侧停下**这一次**工具调用（不影响本轮其它工具与正文）。\n\n前端在 ``running`` 状态的那一行工具上点「停止」时调到这里。MCP 侧在下一个\n检查点（async 的 await 点 / sync 工具两次上游请求之间）抛 ``ToolCancelled``，\n模型收到一条 ``is_error=True`` 的结果「已按用户要求取消」后**继续跑**——不是\n整轮被杀（单次阻塞的上游请求收不回，最多等它自己超时，见\n``services/tool_cancel.py`` 的口径）。\n\n``ok=False`` 不是错误响应：这一轮没在跑、或缓存不可用时，如实回一句话由前端\n就地显示（不弹全局错误）。",
+        "tags": [
+          "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/sessions/{session_id}/compact": {
       "post": {
         "operationId": "apps_agent_api_session_api_compact_session_context",
@@ -61197,6 +61244,30 @@
           "session_id"
         ],
         "title": "BackgroundOut",
+        "type": "object"
+      },
+      "ToolCancelOut": {
+        "description": "单点取消的回执（「停下这一行工具」，不影响本轮其它工具与正文）。\n\n``ok=False`` 不是错误：工具可能早就跑完了、缓存也可能不可用——两种都只是一句话，\n前端就地显示 ``reason``（不弹全局错误）。``tool_call_id`` 原样回传，前端据此确认\n「这条回执对应哪一行」（并发点两行时不会串）。",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "tool_call_id": {
+            "default": "",
+            "title": "Tool Call Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "ToolCancelOut",
         "type": "object"
       },
       "CompactOut": {

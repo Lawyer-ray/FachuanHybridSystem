@@ -18,6 +18,10 @@
   读得到**。
 - stdio 模式 / 无 Authorization 头 / 头不是合法 Bearer：回退服务账号（保持
   既有行为，手工 ``pi``、脚本等场景不受影响）。
+
+另一个请求头 ``X-Fachuan-Run-Id``（运行标识）走同一套 ContextVar 机制，但它
+**不是身份**：缺失只是空串（``dispatch_research`` 据此记不下父运行、也就不
+转发子帧），绝不影响上面的鉴权判定。
 """
 
 from __future__ import annotations
@@ -37,13 +41,30 @@ request_authorization: ContextVar[str] = ContextVar("fachuan_request_authorizati
 #: ``FACHUAN_SESSION_ID`` 注入子进程 env，``mcp.json`` 再用 header 把它带过来。
 request_session_id: ContextVar[str] = ContextVar("fachuan_request_session_id", default="")
 
+#: 当前 HTTP 请求携带的运行标识（来自 ``X-Fachuan-Run-Id``）。
+#:
+#: 为什么需要它：``dispatch_research`` 要把「父运行」记进
+#: ``AgentSubtask.parent_run_id``，前端才能把子 agent 的帧按 ``agent +
+#: parent_run_id`` 分栏。而会话头给的是**调用方的**会话——子 agent 随后也用
+#: 自己的会话 id 连同一个 MCP 服务，只看它会丢掉「父」这一级。
+#:
+#: 缺失 = 空串（与 ``request_session_id`` 同口径），**不影响鉴权**：身份只来自
+#: Authorization。
+request_run_id: ContextVar[str] = ContextVar("fachuan_request_run_id", default="")
+
 
 SESSION_HEADER = "x-fachuan-session"
+RUN_ID_HEADER = "x-fachuan-run-id"
 
 
 def current_session_id() -> str:
     """当前会话标识（无则空串）。"""
     return request_session_id.get().strip()
+
+
+def current_run_id() -> str:
+    """当前运行标识（无则空串）。"""
+    return request_run_id.get().strip()
 
 
 def passthrough_authorization() -> str:
@@ -90,6 +111,8 @@ class RequestAuthMiddleware:
                 raw_auth = value.decode("latin-1")
             elif name == SESSION_HEADER.encode():
                 request_session_id.set(value.decode("latin-1"))
+            elif name == RUN_ID_HEADER.encode():
+                request_run_id.set(value.decode("latin-1"))
 
         request_authorization.set(raw_auth)
 

@@ -23,7 +23,7 @@ from ..backends.defaults import default_agent_kind
 from ..models import AgentSession, AgentSubtask
 from ..pi.rpc_client import PiError
 from ..schemas import BackendOptionOut, CompactOut, SessionIn, SessionOut, SessionRenameIn, SessionStatsOut
-from ..schemas.session_schemas import BackgroundOut, SubtaskOut
+from ..schemas.session_schemas import BackgroundOut, SubtaskOut, ToolCancelOut
 from ..services.background import collect_background
 from ..services.session_service import create_session as create_session_record
 from ..services.session_service import delete_session as delete_session_record
@@ -32,6 +32,7 @@ from ..services.session_service import list_sessions as list_session_records
 from ..services.session_service import list_subtasks as list_subtask_records
 from ..services.session_service import rename_session as rename_session_record
 from ..services.stats import latest_run_for_session
+from ..services.tool_cancel import cancel_running_tool
 from ._helpers import _user_id
 
 logger = logging.getLogger(__name__)
@@ -545,6 +546,27 @@ async def get_session_background(request: Any, session_id: str) -> BackgroundOut
     if session is None:
         raise HttpError(404, "会话不存在")
     return BackgroundOut(**await collect_background(session))
+
+
+@router.post("/sessions/{session_id}/tools/{tool_call_id}/cancel", response=ToolCancelOut)
+async def cancel_session_tool(request: Any, session_id: str, tool_call_id: str) -> ToolCancelOut:
+    """单点取消：请 MCP 侧停下**这一次**工具调用（不影响本轮其它工具与正文）。
+
+    前端在 ``running`` 状态的那一行工具上点「停止」时调到这里。MCP 侧在下一个
+    检查点（async 的 await 点 / sync 工具两次上游请求之间）抛 ``ToolCancelled``，
+    模型收到一条 ``is_error=True`` 的结果「已按用户要求取消」后**继续跑**——不是
+    整轮被杀（单次阻塞的上游请求收不回，最多等它自己超时，见
+    ``services/tool_cancel.py`` 的口径）。
+
+    ``ok=False`` 不是错误响应：这一轮没在跑、或缓存不可用时，如实回一句话由前端
+    就地显示（不弹全局错误）。
+    """
+    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    if session is None:
+        # 与相邻端点同口径：不归属当前用户时同样 404，不泄露会话是否存在
+        raise HttpError(404, "会话不存在")
+    result = await cancel_running_tool(session, tool_call_id)
+    return ToolCancelOut(ok=result["ok"], reason=result["reason"], tool_call_id=tool_call_id)
 
 
 @router.post("/sessions/{session_id}/compact", response=CompactOut)

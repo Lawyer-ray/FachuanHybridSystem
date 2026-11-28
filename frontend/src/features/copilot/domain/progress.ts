@@ -25,6 +25,7 @@
 import type { ChatMessage } from '../types'
 import { shortToolName } from './reference'
 import { nextLocalId } from './sse'
+import { toolStateOf } from './tool-view'
 
 /**
  * 结果为空时给 `pendingTool.content` 的哨兵。
@@ -181,6 +182,38 @@ export function applyToolResult(
     if (!matchId && m.pendingTool.content) return m
     return { ...m, pendingTool: { ...m.pendingTool, content: settled } }
   })
+}
+
+/**
+ * `tool_cancelled` → 新的 messages：把**那一条**工具行结算成「已中止」，并补结束时刻。
+ *
+ * 为什么不能等 `tool_result` 来收尾：用户点了「停止」之后，模型确实会收到一条
+ * `is_error=True` 的结果「已按用户要求取消」（见后端取消语义），但那条结果到达前
+ * 可能还要几秒到几十秒——这段时间里那行仍在转圈，律师看到的是「停止没生效」。
+ *
+ * 只认 `tool_call_id`，找不到就**返回原数组引用**（= 什么都没变）：取消可能先于
+ * `tool_call` 帧到达（控制帧与工具帧走不同的总线），不能凭空造一行。
+ *
+ * **只动还在飞的行**：取消与 `tool_result` 会赛跑，晚到的那帧不能把「已完成」翻成
+ * 「已中止」——那是给律师报了一个没发生过的失败。同理不碰 `pendingTool`：气泡上那句
+ * 「正在查 XX…」由 `tool_result` 收尾，两处各写一次会让「工具都回来了」提前成立。
+ */
+export function applyToolCancelled(
+  messages: ChatMessage[],
+  toolCallId: string,
+  endedAt: number,
+): ChatMessage[] {
+  if (!toolCallId) return messages
+  let changed = false
+  const next = messages.map((m) => {
+    if (m.role !== 'tool' || m.toolCallId !== toolCallId) return m
+    const state = toolStateOf(m)
+    if (state !== 'running' && state !== 'preparing' && state !== 'paused') return m
+    changed = true
+    // 已有的结束时刻优先：真正结算过的那一次才是它停下来的时刻
+    return { ...m, toolState: 'stopped' as const, ...(m.toolEndedAt === undefined ? { toolEndedAt: endedAt } : {}) }
+  })
+  return changed ? next : messages
 }
 
 /**

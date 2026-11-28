@@ -7,12 +7,17 @@
 
 | kind | 载体 | 什么时候出现 |
 |:-|:-|:-|
-| ``turn`` | 本进程的 :data:`~.chat.detached._running`（``DetachedTurn``） | 断线/按停止后这一轮转后台续跑 |
+| ``turn`` | Redis hash ``fachuan:running:turns``（``services/running_registry.py``）+ 本进程的 :data:`~.chat.detached._running` 快照 | 断线/按停止后这一轮转后台续跑 |
 | ``subtask`` | ``AgentSubtask``（django-q 进程跑） | 主 agent 派出的只读调研子任务 |
 | ``task`` | ``AgentSession.task_state``（django-q 进程跑） | 任务式（``origin=task``）会话本身在排队/运行 |
 
-三者的生命周期、状态字段、甚至所在进程都不同（turn 只在本进程内存里），所以
-必须**在这里汇总**而不是让前端各猜一处。
+三者的生命周期、状态字段、甚至所在进程都不同（turn 跨 worker 落在 Redis，本进程
+还另有一份快照），所以必须**在这里汇总**而不是让前端各猜一处。
+
+``turn`` 为什么要两源取并集：进程内快照只有**跑着那一轮的 worker** 读得到，而轮询
+``GET /sessions/{id}/background`` 的请求可能落到别的 worker（生产多 worker）；反过来
+Redis 抖动时注册表静默为空。缺任何一边都会出现「界面说后台空着，实际模型还在花
+token」——这正是本模块存在的理由。
 
 ## 边界
 
@@ -28,8 +33,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.utils import timezone
+
 from ..models import AgentSession, AgentSubtask
 from .chat.detached import running_turns
+from .running_registry import list_turns, reap_stale
 
 #: 子任务条目的 label 上限（``AgentSubtask.prompt`` 是 TextField，最长 4000 字）。
 SUBTASK_LABEL_CHARS = 60
@@ -42,12 +50,27 @@ SUBTASK_ITEM_CAP = 20
 _RUNNING_TASK_STATES = (AgentSession.TaskState.QUEUED, AgentSession.TaskState.RUNNING)
 
 
-def _turn_items(session_id: str) -> list[dict[str, Any]]:
-    """本会话在本进程里续跑的轮次（``kind="turn"``）。"""
-    items: list[dict[str, Any]] = []
+def _session_turns(session_id: str) -> list[dict[str, Any]]:
+    """本会话正在跑的 detached 轮次：Redis 注册表 ∪ 本进程快照，按 ``run_id`` 去重。
+
+    同一个 worker 两边都有时保留快照那一条：它是内存里的最新值（还多一个只有本
+    进程能算的 ``answer_chars``），Redis 那份是为别的 worker 准备的。排序按
+    ``started_at``（先开始的在前），与 ``running_turns()`` 的口径一致。
+    """
+    merged: dict[str, dict[str, Any]] = {}
     for turn in running_turns():
         if turn.get("session_id") != session_id:
             continue
+        merged[str(turn.get("run_id") or "")] = turn
+    for turn in list_turns(session_id):
+        merged.setdefault(str(turn.get("run_id") or ""), turn)
+    return sorted(merged.values(), key=lambda turn: str(turn.get("started_at") or ""))
+
+
+def _turn_items(session_id: str) -> list[dict[str, Any]]:
+    """本会话在跑的轮次（``kind="turn"``，跨 worker 取并集）。"""
+    items: list[dict[str, Any]] = []
+    for turn in _session_turns(session_id):
         agent = str(turn.get("agent") or "")
         items.append(
             {
@@ -110,6 +133,9 @@ async def collect_background(session: AgentSession) -> dict[str, Any]:
         否则会出现「徽标说 2、展开只有 1 条」。
     """
     session_id = str(session.session_id)
+    # 顺手清掉「进程被 kill、收尾没跑」留下的僵尸轮次：只有这里读那张表，
+    # 清理也就放在这里（正常收尾由 detached 自己注销，见 running_registry）。
+    reap_stale(timezone.now())
     items = _turn_items(session_id)
     items.extend(await _subtask_items(session))
     items.extend(_task_items(session))

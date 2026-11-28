@@ -5,7 +5,8 @@
  * {@link MAX_ANSWERS} 栏。后端把各 agent 的事件**按到达顺序交错**推给前端，每个
  * 事件带 `agent`（谁产的）与 `run_id`（哪一轮的哪一栏）。本模块只做纯变换：
  *
- * 1. **分流键归一**：事件 → 该追加到哪条 assistant 消息（见 {@link agentOf}）；
+ * 1. **分流键归一**：事件 → 该追加到哪条 assistant 消息（见 {@link agentOf}，
+ *    父子分栏再进一步用 {@link laneKeyOf}）；
  * 2. **展示标签**：kind → 中文名（见 {@link agentLabel}）；
  * 3. **转录分组**：相邻的若干条 assistant 合成一轮多答（见 {@link groupAnswerRuns}）。
  *
@@ -67,6 +68,75 @@ export function runIdOf(event: object): string {
 }
 
 /**
+ * 分流键里 agent 与父运行的分隔符。
+ *
+ * 取 `|` 而不是 `:` / `/`：agent kind 是 `openai-agents` 这类连字符名、`run_id` 是
+ * `{session}:{kind}:{turn}`，两者都不含 `|`——拆回来只有一种读法。
+ */
+const LANE_SEP = '|'
+
+/**
+ * 事件的分流键（laneKey）：`parent_run_id` 非空 = `${agent}|${parent_run_id}`，否则 = `agent`。
+ *
+ * 为什么要带父运行：子任务（`AgentSubtask`）是**独立会话、独立 run_id**，它的帧
+ * 原先只能靠 agent kind 与主栏相认，于是同 kind 的父子被 {@link mergeAgentAnswers}
+ * 无条件并进一栏——律师分不清「哪条工具、哪段话是子 agent 干的」。带上父运行后
+ * 父子各占一栏（渲染见 components/MultiAnswers 的缩进 + 「子 agent」徽标）。
+ *
+ * **没有 `parent_run_id` 时返回值与 {@link agentOf} 逐字相同**，因此所有按 kind
+ * 分流的既有路径行为不变（这是硬要求：既有前端用例必须全绿）。
+ */
+export function laneKeyOf(event: object): string {
+  const parentRunId = (event as { parent_run_id?: string }).parent_run_id ?? ''
+  const agent = agentOf(event)
+  return parentRunId ? `${agent}${LANE_SEP}${parentRunId}` : agent
+}
+
+/** laneKey 里的 agent kind（`pi|r-1` → `pi`；无父运行时就是它自己） */
+export function agentOfLane(laneKey: string): string {
+  const sep = laneKey.indexOf(LANE_SEP)
+  return sep < 0 ? laneKey : laneKey.slice(0, sep)
+}
+
+/** laneKey 里的父运行 id（空串 = 不是子 agent 的栏） */
+export function parentRunOfLane(laneKey: string): string {
+  const sep = laneKey.indexOf(LANE_SEP)
+  return sep < 0 ? '' : laneKey.slice(sep + 1)
+}
+
+/**
+ * 一条消息属于哪一栏（渲染期口径）：消息自带的 `laneKey`，缺失时回落到
+ * {@link mergeAgentAnswers} 一直在用的旧口径（`agentKind`，再缺省 pi）。
+ *
+ * ❗`ChatMessage` 上的 `laneKey` 由**建栏 / 回放侧**写入，本片白名单不含
+ * `types.ts`，所以这里像 {@link agentOf} 一样用属性探测取用：没有该字段 =
+ * 旧数据 / 单栏，行为与引入父子分栏前逐字一致。
+ *
+ * 缺省用 `??` 而不是 `||`：与 `mergeAgentAnswers` 里的 `agentKind ?? DEFAULT_AGENT_KIND`
+ * 保持同一口径（空串 kind 是「不在栏清单里」的既有写法，不能悄悄变成 pi）。
+ */
+export function laneKeyOfMessage(message: ChatMessage): string {
+  const laneKey = (message as { laneKey?: string }).laneKey
+  return laneKey || (message.agentKind ?? DEFAULT_AGENT_KIND)
+}
+
+/**
+ * 仍在流的栏（laneKey，按首次出现顺序去重）：store 的 `activeRuns` 由它算出。
+ *
+ * 判据是气泡自己的 `streaming` 标记（多答时每栏一条气泡，单栏就是那一条），
+ * 不看 store 级的 `streaming`——那一层是「整轮还在流」，答不了「哪一栏还在流」。
+ */
+export function activeLaneKeys(messages: readonly ChatMessage[]): string[] {
+  const seen: string[] = []
+  for (const message of messages) {
+    if (message.role !== 'assistant' || message.streaming !== true) continue
+    const lane = laneKeyOfMessage(message)
+    if (!seen.includes(lane)) seen.push(lane)
+  }
+  return seen
+}
+
+/**
  * kind → 栏头显示名。
  *
  * **只放「给人看的品牌名」，不放后端标识**：没登记的 kind 原样显示（`agentLabel`
@@ -122,6 +192,10 @@ export function agentLabel(kind: string): string {
  * ReviewPanel 下的 SynthesisCard 按轮次回读渲染。而且它是律师点按钮那一刻才写入的，
  * 按落库顺序会排在**当时最新一轮**的末尾（未必是它所属的那一轮），留在转录流里
  * 会挂错轮次。
+ *
+ * **本函数不看 laneKey**：轮次边界由 user 消息决定，子 agent 的正文与工具跟它的
+ * 主栏属于同一轮，切分只发生在栏这一层（{@link distinctLaneKeys} /
+ * {@link mergeAgentAnswers}）。
  */
 export function groupAnswerRuns(messages: ChatMessage[]): AnswerGroup[] {
   const groups: AnswerGroup[] = []
@@ -165,6 +239,29 @@ export function distinctAgentKinds(answers: readonly ChatMessage[]): string[] {
 }
 
 /**
+ * 一组里实际出现过的**栏**（laneKey，按首次出现顺序）。
+ *
+ * 与 {@link distinctAgentKinds} 的唯一区别是**同 kind 的父子算两栏**：子 agent
+ * 是独立会话，它的正文/工具不该并进主栏。两个函数都留着，因为问题不同——
+ * 本函数答「界面上画几栏」，distinctAgentKinds 答「本轮跑了几家」（评审/合成接口
+ * 的 `agents` 参数、栏头的品牌名都按 kind 取，塞进 `pi|r-1` 后端不认）。
+ *
+ * 其余判据与 distinctAgentKinds 逐条相同：只看 assistant、排除综合结论、不从工具
+ * 回退补位（没有正文就没有栏可谈）。没有 `laneKey` 的消息这里算出的 laneKey
+ * 就等于它的 kind，返回值与只调 distinctAgentKinds 时逐字一致。
+ */
+export function distinctLaneKeys(answers: readonly ChatMessage[]): string[] {
+  const seen: string[] = []
+  for (const answer of answers) {
+    const kind = answer.agentKind
+    if (answer.role !== 'assistant' || !kind || kind === SYNTHESIS_AGENT_KIND) continue
+    const lane = laneKeyOfMessage(answer)
+    if (!seen.includes(lane)) seen.push(lane)
+  }
+  return seen
+}
+
+/**
  * 把一轮里「同一栏的多条 assistant」并为一条（就地渲染用）。
  *
  * 后端在**每个** agent 的每轮各发一次 done（见 streaming.ts 的 onDone 契约），
@@ -177,6 +274,10 @@ export function distinctAgentKinds(answers: readonly ChatMessage[]): string[] {
  * - 栏清单外的 kind：原样各自一条——后端降级时才会出现，前端不该擅自合并
  *   不相干的回答（那会把两轮回答拼成一段看似连贯的话）。
  *
+ * 合并的键是 **laneKey**（{@link laneKeyOfMessage}）而不是 kind：清单回答「在不在
+ * 本轮里」，laneKey 回答「哪一栏」。两者只在有 `parent_run_id` 时不同——同 kind 的
+ * 父子各占一栏，不再把子 agent 的正文/工具拼进主栏。
+ *
  * 首条的位置即该栏的位置：栏的左右顺序 = 清单顺序（见 store 的 rounds 记账）。
  *
  * 例外：综合结论（{@link SYNTHESIS_AGENT_KIND}）**不输出**。它同样不在栏清单里，
@@ -188,25 +289,29 @@ export function mergeAgentAnswers(answers: ChatMessage[], agents: readonly strin
   if (agents.length <= 0) return answers
 
   // 按栏收集：正文/思考累加，工具调用按到达顺序并列（不累加——它们各自是一条）。
-  const byAgent = new Map<string, ChatMessage>()
-  const toolsByAgent = new Map<string, ChatMessage[]>()
+  const byLane = new Map<string, ChatMessage>()
+  const toolsByLane = new Map<string, ChatMessage[]>()
   for (const answer of answers) {
     const kind = answer.agentKind ?? DEFAULT_AGENT_KIND
     if (!agents.includes(kind)) continue
+    // 两件事分开判：`kind` 定「在不在本轮栏清单里」（清单是 kind 口径），
+    // `lane` 定「是哪一栏」——同 kind 的父子是两个 lane（子 agent 独立会话），
+    // 没有 `parent_run_id` 的消息两者相等，行为与引入父子分栏前逐字一致。
+    const lane = laneKeyOfMessage(answer)
 
-    // 工具调用归到**它自己那个 agent** 名下。多答时几个 agent 同时调工具，
+    // 工具调用归到**它自己那一栏**名下。多答时几个 agent 同时调工具，
     // 转录里交错相邻；只按时间平铺就分不清谁查了什么（真实反馈：一坨工具条
     // 堆在底部、占满整行）。
     if (answer.role === 'tool') {
-      const list = toolsByAgent.get(kind)
+      const list = toolsByLane.get(lane)
       if (list) list.push(answer)
-      else toolsByAgent.set(kind, [answer])
+      else toolsByLane.set(lane, [answer])
       continue
     }
 
-    const prev = byAgent.get(kind)
+    const prev = byLane.get(lane)
     if (!prev) {
-      byAgent.set(kind, answer)
+      byLane.set(lane, answer)
       continue
     }
     // `...prev` 只保**前段**字段，后段的引用/截断/失败标记必须显式合并——
@@ -214,7 +319,7 @@ export function mergeAgentAnswers(answers: ChatMessage[], agents: readonly strin
     // 引用按 `citeNo` 取并集（mergeCitations：同号后到为准、位置留在首次出现）；
     // truncated / failed 任一为真即真（任何一段被截/失败，整栏都要标）。
     const citations = mergeCitations(prev.citations, answer.citations ?? [])
-    byAgent.set(kind, {
+    byLane.set(lane, {
       ...prev,
       content: prev.content + answer.content,
       // 思考过程同理拼接；streaming 只要还有一段在流就仍算在流
@@ -229,15 +334,15 @@ export function mergeAgentAnswers(answers: ChatMessage[], agents: readonly strin
 
   // 把工具挂回各自那一栏。挂在**合并后**的那条上（而不是每段 assistant 各挂），
   // 界面才是「一个人 → 他查过的东西 → 他的话」，而不是「话、工具、话、工具」。
-  // 回填时**造新对象**而不是 `answer.tools = tools`：`byAgent` 里装的是入参的原
+  // 回填时**造新对象**而不是 `answer.tools = tools`：`byLane` 里装的是入参的原
   // 对象（渲染期就是 store `messages` 的切片），就地写等于在 render 里给 store
   // 状态挂字段。返回的合并结果全为新引用，入参零改动（同 domain/knowledge 口径）。
-  for (const [kind, tools] of toolsByAgent) {
-    const answer = byAgent.get(kind)
-    if (answer) byAgent.set(kind, { ...answer, tools })
+  for (const [lane, tools] of toolsByLane) {
+    const answer = byLane.get(lane)
+    if (answer) byLane.set(lane, { ...answer, tools })
   }
   // 归位后的工具 id（下面过滤要用同一份判据，不能各算一遍）
-  const attached = attachedToolIds([...byAgent.values()])
+  const attached = attachedToolIds([...byLane.values()])
 
   const merged: ChatMessage[] = []
   const emitted = new Set<string>()
@@ -245,6 +350,7 @@ export function mergeAgentAnswers(answers: ChatMessage[], agents: readonly strin
     const kind = answer.agentKind ?? DEFAULT_AGENT_KIND
     // 综合结论由 SynthesisCard 渲染，不占栏（见函数文档）
     if (kind === SYNTHESIS_AGENT_KIND) continue
+    const lane = laneKeyOfMessage(answer)
 
     // **工具消息不参与栏的排序**，必须在循环最开头跳过。
     //
@@ -253,17 +359,17 @@ export function mergeAgentAnswers(answers: ChatMessage[], agents: readonly strin
     // 插进结果**。而多 agent 的工具总是先于正文落库（模型先查再答），结果就是
     // 刷新后栏序被工具的落库顺序带偏——实时视图 pi→dsh→oa，刷新完变成
     // oa→pi→dsh（实测踩过，用户报成「刷新后 agent 个数变少、顺序乱了」）。
-    if (answer.role === 'tool' && toolsByAgent.has(kind)) continue
+    if (answer.role === 'tool' && toolsByLane.has(lane)) continue
 
-    const combined = byAgent.get(kind)
+    const combined = byLane.get(lane)
     if (!combined) {
       // 这一栏没有 assistant 正文（整轮失败 / 只有工具）：原样保留，不能凭空
       // 造一个空白栏。
       merged.push(answer)
       continue
     }
-    if (emitted.has(kind)) continue
-    emitted.add(kind)
+    if (emitted.has(lane)) continue
+    emitted.add(lane)
     merged.push(combined)
   }
 

@@ -76,6 +76,11 @@ export function dispatchAgentEvent(event: AgentStreamEvent, h: StreamHandlers): 
     case 'tool_result':
       h.onToolResult(event, origin)
       break
+    case 'tool_cancelled':
+      // 单点取消的控制帧（不再是 tool_result：模型随后仍会收到一条取消结果并继续跑）。
+      // 不调 onProgress：它不是「新一段推进」，只是把已有那一行提前结算。
+      h.onToolCancelled?.(event, origin)
+      break
     case 'usage':
       // origin 必须跟着走：多答要按栏归集，丢了来源就只能全算在主栏上
       h.onUsage(

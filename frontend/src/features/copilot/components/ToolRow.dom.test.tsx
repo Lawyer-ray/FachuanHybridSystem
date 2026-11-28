@@ -15,13 +15,17 @@
  *    缩进两格的 JSON，不是 `{'type': 'text', 'text': '{\n  "total": 1…'}` 那层噪声。
  */
 
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { cancelTool } from '../api/tool-cancel'
 import type { ToolState } from '../domain'
+import { useCopilot } from '../store'
 import type { ChatMessage } from '../types'
-import { ToolChip } from './ToolChips'
+import { ToolChip, ToolChipList } from './ToolChips'
 import { ToolRow } from './ToolRow'
+
+vi.mock('../api/tool-cancel', () => ({ cancelTool: vi.fn() }))
 
 const tool = (over: Partial<ChatMessage> = {}): ChatMessage => ({
   id: 't1',
@@ -32,10 +36,12 @@ const tool = (over: Partial<ChatMessage> = {}): ChatMessage => ({
   ...over,
 })
 
-/** 五态 → 那一枚图标的 lucide 类名（`ToolStateIcon` 的五条分支各一枚） */
+/** 六态 → 那一枚图标的 lucide 类名（`ToolStateIcon` 的六条分支各一枚） */
 const STATE_ICON: Array<[ToolState, string, string]> = [
   ['preparing', '准备中', 'lucide-circle'],
   ['running', '调用中', 'lucide-loader-circle'],
+  // paused（等外部资源）既不能转圈也不能是灰横线（那道是「已中止」）
+  ['paused', '已暂停', 'lucide-pause'],
   ['ok', '已完成', 'lucide-check'],
   ['error', '失败', 'lucide-x'],
   ['stopped', '已中止', 'lucide-minus'],
@@ -159,7 +165,7 @@ describe('五态一律只出图标（可见文字为零，读屏保留）', () =
     expect(summary.getAttribute('title')).toContain(word)
   })
 
-  it('五枚状态图标都对读屏隐藏（状态词已经念过一遍，图标不再重复念）', () => {
+  it('六枚状态图标都对读屏隐藏（状态词已经念过一遍，图标不再重复念）', () => {
     for (const [state] of STATE_ICON) {
       const { unmount } = render(<ToolRow message={tool({ toolState: state })} />)
       expect(document.querySelector('summary svg')!.getAttribute('aria-hidden')).toBe('true')
@@ -211,5 +217,97 @@ describe('ToolChip：折叠态只出必要信息，展开态独占整行', () =>
 
     expect(document.body.textContent).toContain('…')
     expect(document.body.textContent).not.toContain('0.0s')
+  })
+})
+
+/**
+ * 单点取消：`running` 的行/chip 上那枚「停止这个工具」。
+ *
+ * 锁的是三条会被律师读错的：
+ * 1. **只在 `running` 出现**：`paused`（等外部资源）没在我们的进程里跑，给它一个停止是假承诺；
+ * 2. **`ok=false` 就地显示后端那句原因**，不弹全局错误（全局横幅会盖住正文）；
+ * 3. **接口抛错不炸列表**：工具行是流式期间每帧重算的路径，一个未捕获的 rejection 会把整段转录打白。
+ */
+describe('「停止这个工具」：running 才出现，结果就地显示', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useCopilot.setState({ sessionId: 's-1', lastError: null })
+  })
+
+  afterEach(() => {
+    useCopilot.setState({ sessionId: null })
+  })
+
+  it('running 的行有一枚 <button type="button">，点它调一次取消接口', async () => {
+    vi.mocked(cancelTool).mockResolvedValue({ ok: true, reason: '', tool_call_id: 'c1' })
+    render(<ToolRow message={tool({ toolState: 'running', toolStartedAt: 0 })} />)
+
+    const button = screen.getByRole('button', { name: '停止这个工具' })
+    expect(button.getAttribute('type')).toBe('button')
+    expect(button.getAttribute('title')).toBeTruthy()
+
+    fireEvent.click(button)
+
+    await waitFor(() => expect(cancelTool).toHaveBeenCalledWith('s-1', 'c1'))
+  })
+
+  it('ok=false：原因就地显示成一行小字（不弹全局错误），按钮恢复可点', async () => {
+    vi.mocked(cancelTool).mockResolvedValue({ ok: false, reason: '这个工具已经结束了', tool_call_id: 'c1' })
+    render(<ToolRow message={tool({ toolState: 'running', toolStartedAt: 0 })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '停止这个工具' }))
+
+    expect(await screen.findByText('这个工具已经结束了')).toBeTruthy()
+    // 全局横幅的唯一来源是 lastError：取消失败只是一行工具没停成，不许占它
+    expect(useCopilot.getState().lastError).toBeNull()
+    await waitFor(() => {
+      const again = screen.getByRole('button', { name: '停止这个工具' }) as HTMLButtonElement
+      expect(again.disabled).toBe(false)
+    })
+  })
+
+  it('接口抛错：就地一句，整行照常渲染（不炸消息列表）', async () => {
+    vi.mocked(cancelTool).mockRejectedValue(new Error('timeout'))
+    render(<ToolRow message={tool({ toolState: 'running', toolStartedAt: 0 })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '停止这个工具' }))
+
+    expect(await screen.findByText('取消请求失败，可再试一次')).toBeTruthy()
+    // 行还在：异常没有把整段工具行/列表卸载掉
+    expect(screen.getByText('get_current_user')).toBeTruthy()
+  })
+
+  it('paused 不给停止按钮（它没在跑），状态词是「已暂停（等外部资源）」', () => {
+    render(<ToolRow message={tool({ toolState: 'paused' })} />)
+
+    expect(screen.queryByRole('button', { name: '停止这个工具' })).toBeNull()
+    expect(document.querySelector('summary')!.textContent).toContain('已暂停（等外部资源）')
+  })
+
+  it('chip 带里运行中的那枚也挂按钮，且**不进 summary**（summary 只能有一个焦点）', () => {
+    render(
+      <ToolChipList
+        tools={[
+          tool({ toolState: 'running', toolCallId: 'c1' }),
+          tool({ id: 't2', toolCallId: 'c2', toolState: 'ok', content: '{}' }),
+        ]}
+      />,
+    )
+
+    // 交互元素嵌进 summary 会出两个焦点（见 ToolChips 文件头）
+    expect(document.querySelector('summary button')).toBeNull()
+    // 只有运行中的那一枚有按钮
+    expect(screen.getAllByRole('button', { name: '停止这个工具' })).toHaveLength(1)
+  })
+
+  it('已取消的行：状态「已中止」，耗时停在结束时刻（不再跟着时钟涨）', () => {
+    render(<ToolRow message={tool({ toolState: 'stopped', toolStartedAt: 0, toolEndedAt: 2_000 })} />)
+
+    const summary = document.querySelector('summary')!
+    expect(summary.textContent).toContain('已中止')
+    // startedAt=0 / endedAt=2000 → 固定 2s；若按 now 算会是一个巨大的数
+    expect(summary.textContent).toContain('2s')
+    // 已结算的行不该再挂停止按钮
+    expect(screen.queryByRole('button', { name: '停止这个工具' })).toBeNull()
   })
 })

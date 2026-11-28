@@ -92,6 +92,21 @@ export interface CopilotState extends AgentBackendSelection {
   /** 「停下」：只挡后续动作，已发出的不追回（它们在毫秒内已落完） */
   abortUiActions: () => void
   streaming: boolean
+  /**
+   * 本轮**还在跑**的栏（laneKey 列表；键口径见 `domain/dual.laneKeyOfMessage`——
+   * 子 agent 的栏是 `agent|parent_run_id`，其余是 agent kind；单栏气泡没有
+   * agentKind，按 `agentOf` 的旧口径回落到 pi）。
+   *
+   * `streaming` 是它的派生态：`streaming === activeRuns.length > 0`。写 `streaming`
+   * 的每一处都在 store 的 set 收口（`store/index.ts` 的 withActiveRuns）同一 patch
+   * 内算出它，所以两者不会漂移。
+   *
+   * 为什么还需要一个字段：一个布尔值答不了**栏级**问题（哪一栏还在转、该停哪一栏）。
+   * 取值口径：写入 `streaming` 那一刻仍在流的栏（见 `domain/dual.activeLaneKeys`）；
+   * 单栏 done/error 不改它，到轮末（`streaming: false`）整体清空——逐栏实时增减
+   * 留给引入栏级停止的那一轮。
+   */
+  activeRuns: string[]
   loadingHistory: boolean
   /**
    * 当前会话的历史拉取失败（只由 switchSession 设置；切会话 / 历史成功加载时清除）。
