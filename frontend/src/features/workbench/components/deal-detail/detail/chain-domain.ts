@@ -241,3 +241,24 @@ export function nextCaseSource(plan: StagePlan[]): NextCaseSource {
   const only = prev.cases.length === 1 ? prev.cases[0] : undefined
   return { caseId: only?.id ?? null, count: prev.cases.length, stage: prev.stage }
 }
+
+/**
+ * 把「caseId 的前序」指向 upstreamId 会不会成环：从 upstream 沿 prev 往上走，撞见 caseId 就是环。
+ *
+ * 与后端 `CaseCommandService._would_cycle` 同一口径，两道都要有：
+ * 下拉框先把它筛掉（让律师根本选不到），后端 400 兜底（别的客户端也可能发脏请求）。
+ * 上限 64 跳同样是防御——库里可能已经躺着环。
+ */
+export function wouldCycle(cases: DealCase[], caseId: number, upstreamId: number | null): boolean {
+  if (upstreamId == null) return false
+  const byId = new Map(cases.map((c) => [c.id, c]))
+  let cursor: number | null = upstreamId
+  const seen = new Set<number>()
+  for (let hop = 0; hop < 64 && cursor != null; hop += 1) {
+    if (cursor === caseId) return true
+    if (seen.has(cursor)) return false
+    seen.add(cursor)
+    cursor = byId.get(cursor)?.prev ?? null
+  }
+  return false
+}

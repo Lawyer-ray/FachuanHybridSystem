@@ -16,6 +16,7 @@ import {
 } from './detail-domain'
 import { CaseSection, NextStageRow } from './CaseSection'
 import { CaseOverview } from './CaseOverview'
+import { LinkPreviousCaseDialog } from './LinkPreviousCaseDialog'
 import { ChainStepper } from './ChainStepper'
 
 import { DetailHeader } from './DetailHeader'
@@ -31,6 +32,7 @@ import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page
 import { refetchContractAndCases } from './refetch-contract'
 import { Card, DetailError } from './ui'
 import type { FolderOwnerKind } from '../../api'
+import type { DealCase } from '../../types'
 
 /**
  * 正在预览的文件：诉讼页有两个文件来源——右栏的合同文件夹（kind=contract）
@@ -146,6 +148,13 @@ export function DealDetailPage() {
   const [caseOpen, setCaseOpen] = useState(false)
   /** 「办理」抽屉：立案 / 担保 / OA / 归档（四件事一个入口，案件卡不变工具栏） */
   const [actionsFor, setActionsFor] = useState<{ id: number; label: string } | null>(null)
+  /**
+   * 「关联前序案件」正在补血缘的案件（null = 弹窗关闭）。
+   *
+   * 入口只在 `multi` 形态的案件卡上露：那种页面每一行都是一条独立程序线，
+   * 「这一案接在谁后面」正好是缺的那块信息；单案/单链没有这个缺口。
+   */
+  const [linkFor, setLinkFor] = useState<DealCase | null>(null)
   /** 刚建好的案件 id：等它出现在 ordered 里再滚过去高亮（列表刷新是异步的） */
   const [newCaseId, setNewCaseId] = useState<number | null>(null)
   /**
@@ -295,6 +304,8 @@ export function DealDetailPage() {
                     onOpenActions={setActionsFor}
                     onOpenFile={openCaseFile(c.id)}
                     onDraft={draft.openFor}
+                    onLinkPrevious={setLinkFor}
+                    showLineageHint={shape === 'multi'}
                     selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
                     onFolderMutated={onFolderMutated}
                   />
@@ -344,6 +355,15 @@ export function DealDetailPage() {
         onDeadlineClose={() => setDeadlineOpen(false)}
         doc={doc}
         draft={draft}
+      />
+
+      {/* 补录血缘：改完重新取合同+案件，顶部的形态会跟着从「多条线」变成「一条线」 */}
+      <LinkPreviousCaseDialog
+        open={linkFor !== null}
+        current={linkFor}
+        cases={ordered}
+        onClose={() => setLinkFor(null)}
+        onSaved={() => refetchContractAndCases(queryClient, contractId)}
       />
 
       {/* 办理：一张网立案 / 申请担保 / OA 立案 / 项目归档 */}

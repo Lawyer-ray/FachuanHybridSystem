@@ -25,6 +25,7 @@ vi.mock('../../api', async (importOriginal) => ({
   listFolderEntries: vi.fn(),
   createFolderEntry: vi.fn(),
   renameFolderEntry: vi.fn(),
+  setPreviousCase: vi.fn(),
   uploadFolderFiles: vi.fn(),
   copyFolderEntry: vi.fn(),
   deleteFolderEntry: vi.fn(),
@@ -55,6 +56,7 @@ import {
   listLawyers,
   listRemindersByCase,
   renameFolderEntry,
+  setPreviousCase,
 } from '../../api'
 import type { CaseListItem, ContractListItem, LawyerListItem, ReminderOut } from '../../types'
 
@@ -91,6 +93,7 @@ const remindersMock = vi.mocked(listRemindersByCase)
 const bindingMock = vi.mocked(getCaseFolderBinding)
 const contractBindingMock = vi.mocked(getContractFolderBinding)
 const entriesMock = vi.mocked(listFolderEntries)
+const setPreviousMock = vi.mocked(setPreviousCase)
 
 const today = new Date()
 const pad = (n: number) => ('0' + n).slice(-2)
@@ -220,6 +223,7 @@ function setupUi(path = '/projects/7') {
 beforeEach(() => {
   vi.clearAllMocks()
   Element.prototype.scrollIntoView = vi.fn()
+  setPreviousMock.mockResolvedValue(undefined)
   getContractMock.mockResolvedValue(makeContract())
   lawyersMock.mockResolvedValue(lawyers)
   bindingMock.mockResolvedValue(null)
@@ -495,6 +499,37 @@ describe('DealDetailPage 程序链与案件节', () => {
 
     within(card).getByTitle('跳到 黄某诉某电器公司劳动争议').click()
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+  })
+
+  it('平行两案（multi）补上前序后，页面当场变成「一条线」的进度条', async () => {
+    const linked = [
+      makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
+      makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09', previous_case_id: 1 }),
+    ]
+    // 第一次：两条互不相干的线 → 总览；保存血缘后重取：二审接上了一审 → 一条线 → 进度条
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
+      makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09' }),
+    ])
+    // 之后的重取一律给「已接上」的数据（避免遗留 Once 值漏到后面的用例）
+    casesMock.mockResolvedValue(linked)
+    setupUi()
+
+    // multi：总览里两行，没有横向进度条
+    await screen.findByText('2 个案件')
+    expect(screen.queryByTitle('跳到 一审')).toBeNull()
+
+    // 在第二张案件卡上补血缘（每张卡各一条「关联前序案件」）
+    fireEvent.click(screen.getAllByText('关联前序案件')[1]!)
+    const dialog = await screen.findByRole('dialog')
+    // 案名在「总览行 + 案件卡消歧行 + 弹窗候选」三处都有，必须限定在弹窗里点
+    fireEvent.click(within(dialog).getByText('对甲的一审'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(setPreviousMock).toHaveBeenCalledWith(2, 1))
+    // 重取后形态变成 chain：横向进度条回来了
+    expect(await screen.findByTitle('跳到 一审')).toBeTruthy()
+    expect(screen.queryByText('2 个案件')).toBeNull()
   })
 
   it('勾了一审/二审/执行、一审结案直接进执行：被跳过的那一步不再挂在进度条上', async () => {

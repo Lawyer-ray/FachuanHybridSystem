@@ -23,6 +23,7 @@ export {
   orderChain,
   planCases,
   trimPlan,
+  wouldCycle,
 } from './detail/chain-domain'
 
 export type { MetaPart, TimelineEntry } from './detail/case-section-domain'

@@ -13,6 +13,7 @@ import {
   orderChain,
   planCases,
   trimPlan,
+  wouldCycle,
 } from './chain-domain'
 
 function makeCase(over: Partial<DealCase> = {}): DealCase {
@@ -236,5 +237,27 @@ describe('nextCaseSource：新案件接在谁后面（唯一来源才接）', ()
   it('看的是最后一个已启动阶段，不是最后一个节点（后面还挂着空心节点）', () => {
     const plan = buildStagePlan(['一审', '二审', '执行'], [makeCase({ id: 3, proc: '二审', from: '2026-05-01' })])
     expect(nextCaseSource(plan)).toEqual({ caseId: 3, count: 1, stage: '二审' })
+  })
+})
+
+describe('wouldCycle：前端先把「会成环」的候选筛掉（后端 400 兜底）', () => {
+  const a = makeCase({ id: 1, proc: '一审' })
+  const b = makeCase({ id: 2, proc: '二审', prev: 1 })
+
+  it('把上游案件接到自己的下游上 = 成环', () => {
+    expect(wouldCycle([a, b], 1, 2)).toBe(true)
+  })
+
+  it('正常方向（下游接上游）不算环', () => {
+    expect(wouldCycle([a, b], 2, 1)).toBe(false)
+  })
+
+  it('不关联（null）永远不算环；自己先挡在候选之外', () => {
+    expect(wouldCycle([a, b], 1, null)).toBe(false)
+    expect(wouldCycle([a, b], 1, 1)).toBe(true)
+  })
+
+  it('候选不在本委托里（拿不到它的 prev）时按链尾处理，不死循环', () => {
+    expect(wouldCycle([a, b], 1, 999)).toBe(false)
   })
 })

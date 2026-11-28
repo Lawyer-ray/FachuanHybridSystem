@@ -17,6 +17,7 @@
  */
 
 export * from './case-create'
+export * from './case-lineage'
 export * from './contract'
 export * from './court-actions'
 export * from './folder'

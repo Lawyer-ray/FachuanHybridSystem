@@ -40,6 +40,8 @@ export function CaseSection({
   onOpenActions,
   onOpenFile,
   onDraft,
+  onLinkPrevious,
+  showLineageHint,
   selectedSubpath,
   onFolderMutated,
 }: {
@@ -73,6 +75,15 @@ export function CaseSection({
    * 合同侧文书当前不接（文件夹模板没有对应节点，后端会返回 created=false）。
    */
   onDraft?: (caseId: number) => void
+  /** 补录前序案件（血缘）。只在多条程序线时出现——单条线时「接谁」是显然的，不用问 */
+  onLinkPrevious?: (c: DealCase) => void
+  /**
+   * 是否显示「未关联前序案件」这一行。
+   *
+   * 由页面按形态决定（`multi` 才显示）：单案/单链上没有这个缺口，
+   * 每个案子都挂一行「关联前序」只会变成噪音。
+   */
+  showLineageHint?: boolean
   /** 当前预览中的 subpath（属于本案件时行高亮，知道「看的就是这份」） */
   selectedSubpath?: string | null
   /** 树内改名/删除 → 页面据此关掉正在预览的那份（见 FolderTree 的 onEntryMutated） */
@@ -155,6 +166,22 @@ export function CaseSection({
       {ambiguous && (
         <div className="truncate px-5 pt-1 text-xs text-muted-foreground max-[680px]:px-3.5" title={c.name}>
           {c.name}
+        </div>
+      )}
+
+      {/* 血缘缺口就摆在这一案自己的卡上（不藏进菜单）：顶部把它算成一条独立程序线，
+          这里就是补它的地方。已接上的不显示——那不是待办。 */}
+      {showLineageHint && onLinkPrevious && !c.prev && (
+        <div className="px-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:px-3.5">
+          未关联前序案件
+          <span className="mx-1 text-border">·</span>
+          <button
+            type="button"
+            onClick={() => onLinkPrevious(c)}
+            className="cursor-pointer underline underline-offset-2 transition-colors hover:text-foreground"
+          >
+            关联前序案件
+          </button>
         </div>
       )}
 
