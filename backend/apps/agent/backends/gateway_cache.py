@@ -160,11 +160,13 @@ def resolve_gateway_target(
     model = (model_hint or "").strip() or settings.default_model or (settings.models[0] if settings.models else "")
     if not model:
         return None
-    from apps.core.llm.broker import broker_token, broker_url
+    from apps.core.llm.broker import broker_token
+    from apps.core.llm.broker_health import effective_broker_url
 
-    central_broker = broker_url()
-    if central_broker:
-        # 中央 Key Broker 模式：外部后端统一经 Broker 走 Redis 原子租约，不持有上游明文 Key
+    # 中央 Key Broker 模式：外部后端统一经 Broker 走 Redis 原子租约，不持有上游明文 Key。
+    # 判定走 ``effective_broker_url()``（带进程级探活熔断）而不是裸 ``broker_url()``：
+    # Broker 挂了这里返回空串，函数落到下面「没配 Broker」那条直连 + Key 轮转的路径。
+    if central_broker := effective_broker_url():
         return GatewayTarget(
             base_url=central_broker,
             api_key=broker_token() or "broker-local",

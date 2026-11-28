@@ -313,9 +313,12 @@ def build_models_json(
         ``models.json`` 的 dict；无可用 provider 时返回 ``None``
         （此时 pi 用自己的用户级配置，不做任何覆盖）。
     """
-    from apps.core.llm.broker import broker_token, broker_url
+    from apps.core.llm.broker import broker_token
+    from apps.core.llm.broker_health import effective_broker_url
 
-    gateway = os.environ.get(GATEWAY_URL_ENV, "").strip() or broker_url()
+    # 显式配了 ``FACHUAN_PI_GATEWAY_URL`` 就用它（部署方自选网关，不归本系统的探活管）：
+    # 否则问「熔断之后的 Broker 地址」，Broker 已熔断时是空串，落到下面的直连分支。
+    gateway = os.environ.get(GATEWAY_URL_ENV, "").strip() or effective_broker_url()
     if provider is None:
         provider = _load_provider(model_hint)
 

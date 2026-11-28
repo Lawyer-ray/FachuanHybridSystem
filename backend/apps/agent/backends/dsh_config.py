@@ -795,10 +795,12 @@ def build_config(
     # 会话级档位（不像 pi 的 ``--thinking``），所以不传 ``level``——``enabled``
     # 就是「开关 ∧ 能力」。这与改前同一判定（``LLMProvider.supports_thinking``
     # 本来就只是这张特征表的一层转发）。
-    from apps.core.llm.broker import broker_token, broker_url
+    from apps.core.llm.broker import broker_token
+    from apps.core.llm.broker_health import effective_broker_url
 
-    central_broker = broker_url()
-    if central_broker:
+    # 中央 Broker 的判定走 ``effective_broker_url()``（带进程级探活熔断）：Broker 挂了
+    # 这里返回空串，落到下面「没配 Broker」那条直连 base_url + Key 轮转的路径。
+    if central_broker := effective_broker_url():
         effective_base_url = central_broker
         effective_api_key = broker_token() or "broker-local"
     else:

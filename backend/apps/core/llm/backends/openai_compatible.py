@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -15,7 +16,14 @@ from apps.core.llm import gateway_profile
 from apps.core.llm.config import LLMConfig
 from apps.core.llm.exceptions import LLMAPIError, LLMAuthenticationError, LLMError, LLMNetworkError, LLMTimeoutError
 from apps.core.llm.key_pool import KeyPool as _KeyPool
-from apps.core.llm.key_pool import cooldown_hint, is_key_fault, is_rate_limited, rate_limit_wait_seconds, shared_pool
+from apps.core.llm.key_pool import (
+    SlotLease,
+    cooldown_hint,
+    is_key_fault,
+    is_rate_limited,
+    rate_limit_wait_seconds,
+    shared_pool,
+)
 
 from .base import BackendConfig, ILLMBackend, LLMResponse, LLMStreamChunk, LLMUsage, OpenAIProviderConfig
 
@@ -77,6 +85,21 @@ def _pick_provider(providers: list[OpenAIProviderConfig], model: str) -> OpenAIP
         extra={"model": used, "fallback_provider": fallback.name},
     )
     return fallback
+
+
+async def _arelease_slot(pool: _KeyPool, lease: SlotLease, **kwargs: Any) -> None:
+    """异步路径归还租约：池子有协程版 ``arelease_slot`` 就 ``await``，否则退回同步 ``release_slot``。
+
+    生产实现 :class:`~apps.core.llm.key_pool.KeyPool` 两者都有，走协程版——同步版会在事件循环里
+    做一次 Redis ``ZREM`` 往返，把同时段在飞的其他请求（含各条 SSE）一起卡住。退回同步的分支
+    只为**单测替身**保留（假池常常只实现同步 ``release_slot``）；这里不用 ``except AttributeError``
+    兜底：那会把协程版内部的真实属性错误一并吞掉。
+    """
+    async_release = getattr(pool, "arelease_slot", None)
+    if inspect.iscoroutinefunction(async_release):
+        await async_release(lease, **kwargs)
+        return
+    pool.release_slot(lease, **kwargs)
 
 
 class OpenAICompatibleBackend:
@@ -771,10 +794,11 @@ class OpenAICompatibleBackend:
                     result = await self._chat_async_once(
                         lease.key, provider.base_url, request_timeout, payload, used_model
                     )
-                    pool.release_slot(lease, success=True, model=used_model, tokens=_usage_tokens(result))
+                    await _arelease_slot(pool, lease, success=True, model=used_model, tokens=_usage_tokens(result))
                     return result
                 except Exception as error:
-                    pool.release_slot(
+                    await _arelease_slot(
+                        pool,
                         lease,
                         success=False,
                         model=used_model,
@@ -968,7 +992,8 @@ class OpenAICompatibleBackend:
             try:
                 stream_obj = await self._create_async_stream(lease.key, provider.base_url, request_timeout, payload)
             except Exception as error:
-                pool.release_slot(
+                await _arelease_slot(
+                    pool,
                     lease,
                     success=False,
                     model=used_model,
@@ -993,7 +1018,8 @@ class OpenAICompatibleBackend:
                 stream_error = error
                 self._raise_mapped_error(error, request_timeout, provider.base_url)
             finally:
-                pool.release_slot(
+                await _arelease_slot(
+                    pool,
                     lease,
                     success=ok,
                     model=used_model,
@@ -1119,10 +1145,11 @@ class OpenAICompatibleBackend:
                     break
                 try:
                     result = await _aembed_once(lease.key)
-                    pool.release_slot(lease, success=True, model=used_model)
+                    await _arelease_slot(pool, lease, success=True, model=used_model)
                     return result
                 except Exception as error:
-                    pool.release_slot(
+                    await _arelease_slot(
+                        pool,
                         lease,
                         success=False,
                         model=used_model,

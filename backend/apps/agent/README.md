@@ -656,6 +656,25 @@ POST /tasks {message, title?, case_id?}
 （`get_current_user` → `list_cases` ×2）/ 20561 in / 443 out，回答按律师本人身份
 过滤。冷启 0.2s；`lite` 档工具面使首轮 input 约 20.5K token。
 
+## 5.4 中央 Key Broker：外部 Agent 子进程统一占槽
+
+外部 Agent 都是独立子进程，自己跟网关做 N 次 `tool → model` 往返，Django 拿不到单次请求边界：
+进程内计数看不见彼此，遇到 429 也没法换 Key。所以这些子进程统一经 `apps/core/llm/broker.py`
+起的中央 Broker 出网（默认 `127.0.0.1:8012`）：
+
+- **一个变量全覆盖**：`FACHUAN_KEY_BROKER_URL`（如 `http://127.0.0.1:8012/v1`）。设置了它，
+  pi（`pi/model_config.py`）、gateway_cache 覆盖的 codex / antigravity / claude / cline / opencode / qoder
+  （`backends/gateway_cache.py`）、dsh（`backends/dsh_config.py`）的 `base_url` **全部**改指 Broker，
+  子进程只拿到 Broker 令牌，不再持有上游明文 Key。
+- **令牌**：`FACHUAN_KEY_BROKER_TOKEN`。Broker 监听非回环地址时**必须有它**，否则拒绝启动；
+  回环地址不配也能起（loopback-open），生产建议配。
+- **占槽与换 Key 都在 Broker 侧**：每次 HTTP 请求在 Redis ZSET 上原子占槽（与 Django 服务通道、
+  MCP 检索共用同一组 `llm:lease:*` 键），长流式响应后台心跳续租，429/5xx（尚未向客户端吐正文时）
+  透明换下一把健康 Key；客户端 4xx 原样透传、不冷却也不重放。
+- **运维**：根目录 `make broker`（启动/重启）、`make broker-status`（各平台 key 数 / 每 Key 并发 /
+  在飞 / 冷却）、`make broker-health`（`/healthz`）、`make broker-logs`。**改了 Broker 或其依赖
+  （`broker.py` / `key_pool.py` / `redis_lease.py`）必须重启**——它是常驻进程，不热加载。
+
 ## 6. 事件契约
 
 ```
