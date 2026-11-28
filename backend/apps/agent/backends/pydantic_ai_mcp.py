@@ -477,6 +477,20 @@ class _PydanticAiMcpPool:
     def size(self) -> int:
         return len(self._entries)
 
+    async def evict_session(self, session_id: str) -> int:
+        """会话删除时主动摘除并关闭该会话的全部热连接，避免残留会话态。"""
+        if not session_id:
+            return 0
+        to_close: list[_PooledEntry] = []
+        for key, entry in list(self._entries.items()):
+            if key[2] == session_id:
+                self._entries.pop(key, None)
+                if entry.leases == 0:
+                    to_close.append(entry)
+        for entry in to_close:
+            await self._close_entry(entry)
+        return len(to_close)
+
     async def close_all(self) -> None:
         entries = list(self._entries.values())
         self._entries.clear()

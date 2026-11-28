@@ -279,9 +279,15 @@ async def delete_session(*, session_id: str, user_id: int | None) -> int:
     if deleted:
         from asgiref.sync import sync_to_async
 
+        from ..backends.pydantic_ai_history import clear_session_history
+        from ..backends.pydantic_ai_mcp import get_mcp_pool
+        from ..backends.pydantic_ai_prompt import invalidate_memory_snapshot
         from .session_cleanup import delete_pi_session
 
         await sync_to_async(delete_pi_session, thread_sensitive=True)(session_id)
+        await sync_to_async(clear_session_history, thread_sensitive=False)(session_id)
+        invalidate_memory_snapshot(session_id)
+        await get_mcp_pool().evict_session(session_id)
     return deleted
 
 
@@ -320,7 +326,19 @@ async def fork_session(*, session_id: str, user_id: int | None) -> AgentSession 
         origin=original.origin,
         case_id=original.case_id,
         contract_id=original.contract_id,
+        agent_kind=original.agent_kind,
+        llm_model=original.llm_model,
         metadata={"forked_from": str(original.session_id)},
+    )
+
+    # 复制 pydantic-ai 结构化历史（热 LRU / 跨进程共享缓存）
+    from asgiref.sync import sync_to_async
+
+    from ..backends.pydantic_ai_history import fork_session_history
+
+    await sync_to_async(fork_session_history, thread_sensitive=False)(
+        str(original.session_id),
+        str(forked.session_id),
     )
 
     # 复制 pi session 目录（上下文记忆）

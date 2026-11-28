@@ -241,6 +241,12 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
             return
 
         marked = await mark_superseded(session=current, turn_no=target.turn_no, lane=target.lane)
+        # 清掉 pydantic-ai 结构化历史热缓存与跨进程缓存，避免重生成时把刚刚标作废的旧回答再喂回模型
+        from asgiref.sync import sync_to_async
+
+        from ..backends.pydantic_ai_history import clear_session_history
+
+        await sync_to_async(clear_session_history, thread_sensitive=False)(session_id)
         logger.info(
             "重生成：session=%s turn=%s lane=%s mode=%s superseded=%s",
             session_id,
@@ -415,12 +421,21 @@ async def follow_up_running_session(  # pragma: no cover
     session_id: str,
     payload: SteerIn,
 ) -> Any:
-    """追加一轮：agent 干完当前所有活后再跑这条。"""
+    """追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。"""
     session = await get_session_record(session_id=session_id, user_id=_user_id(request))
     if session is None:
         raise HttpError(404, "会话不存在")
     if not payload.message.strip():
         raise HttpError(400, "追加内容不能为空")
+
+    target = get_live_worker(session_id)
+    if target:
+        from ..services.live_sessions import forward_follow_up_to_worker
+
+        forwarded = await forward_follow_up_to_worker(session_id, payload.message, target)
+        if forwarded is not None:
+            return SteerOut(**forwarded)
+
     try:
         disposition = await follow_up_session(session_id=session_id, message=payload.message, user_id=_user_id(request))
     except (SessionNotLiveError, PiError) as exc:
@@ -430,10 +445,19 @@ async def follow_up_running_session(  # pragma: no cover
 
 @router.delete("/sessions/{session_id}/queue", response=ClearQueueOut)
 async def clear_session_queue(request: Any, session_id: str) -> Any:  # pragma: no cover
-    """撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮）。"""
+    """撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。"""
     session = await get_session_record(session_id=session_id, user_id=_user_id(request))
     if session is None:
         raise HttpError(404, "会话不存在")
+
+    target = get_live_worker(session_id)
+    if target:
+        from ..services.live_sessions import forward_clear_queue_to_worker
+
+        forwarded = await forward_clear_queue_to_worker(session_id, target)
+        if forwarded is not None:
+            return ClearQueueOut(**forwarded)
+
     messages = await clear_queue_session(session_id=session_id)
     return ClearQueueOut(success=True, messages=messages)
 

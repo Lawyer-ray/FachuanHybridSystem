@@ -30,6 +30,7 @@ import importlib.util
 import json
 import logging
 import os
+import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
@@ -89,6 +90,7 @@ from .pydantic_ai_mcp import (
     tool_tier,
 )
 from .pydantic_ai_multimodal import build_user_prompt
+from .pydantic_ai_prompt import build_system_prompt, render_system_prompt
 from .result_store import BoundedResultStore
 
 logger = logging.getLogger(__name__)
@@ -143,7 +145,8 @@ def backend_capabilities() -> BackendCapabilities:
         approval=approval_enabled(),
         compaction=True,
         steer=True,
-        concurrent_in_session=True,
+        # 与 LiveSessionRegistry 单会话互斥锁及按 session_id 存储的历史缓存口径严格一致
+        concurrent_in_session=False,
         skill_delivery=SkillDelivery.PROMPT,
     )
 
@@ -151,33 +154,9 @@ def backend_capabilities() -> BackendCapabilities:
 # ── 系统提示与技能注入 ───────────────────────────────────────────────────
 
 
-def _skill_block(ctx: RunContext) -> str | None:
-    """本轮要拼进系统提示的技能索引块（遵守 ``isolated`` 与 ``override`` 门禁）。"""
-    return (
-        ctx.skill_block_override
-        if ctx.skill_block_override is not None
-        else (None if ctx.isolated else ctx.skill_block)
-    )
-
-
-def _instructions(ctx: RunContext) -> str:
-    """默认法务系统提示（零内置代码/shell 能力声明）。"""
-    return (
-        "你是「法穿」法律事务管理系统里的律师助理。"
-        "统一使用简体中文回答，结论先行，引用法条时给出法律名称与条款号。"
-        "涉及案件、合同、当事人、期限、金额等事实时，必须先用可用的业务工具查询后再回答，"
-        "不要凭记忆编造；如果高频工具里没有所需专项工具，请先调用 search_tools 搜索对应工具再调用；"
-        "工具查不到就如实说明，并给出下一步建议。"
-        "不要假装具备读写本机文件或执行终端命令的能力——你的全部能力来自系统提供的业务工具。"
-        f"本轮会话：{ctx.session.session_id}"
-    )
-
-
 def _system_prompt_text(ctx: RunContext) -> str:
-    """本轮交给 Agent 的 ``instructions`` 全文（支持 ``ctx.system_prompt`` 全量替换）。"""
-    base = ctx.system_prompt if ctx.system_prompt is not None else _instructions(ctx)
-    block = _skill_block(ctx)
-    return f"{base}\n\n{block}" if block else base
+    """同步渲染系统提示（供单测与同步调用方；运行中由 ``build_system_prompt`` 注入记忆快照）。"""
+    return render_system_prompt(ctx)
 
 
 # ── 序列化与事件翻译 ─────────────────────────────────────────────────────
@@ -510,10 +489,12 @@ class PydanticAiBackend:
         os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
         import httpx2
+        from mcp.shared.exceptions import MCPError
         from pydantic_ai import Agent, CancellationToken, UsageLimits
         from pydantic_ai.capabilities import ToolSearch
 
-        from ..services.live_sessions import get_live_registry
+        from ..services.chat import env as chat_env
+        from ..services.live_sessions import get_live_registry, register_live_route, unregister_live_route
 
         llm_http = httpx2.AsyncClient(trust_env=False, timeout=httpx2.Timeout(plan.timeout_seconds))
         clients_to_close: list[Any] = []
@@ -530,6 +511,7 @@ class PydanticAiBackend:
         handle = self.make_handle(ctx, live_state)
         session_id = str(ctx.session.session_id)
         registered_live = False
+        registered_route = False
         try:
             primary_model, fallback_cap, model_clients = build_model_and_fallback(plan, http_client=llm_http)
             clients_to_close.extend(model_clients)
@@ -538,6 +520,9 @@ class PydanticAiBackend:
 
             mcp_surface = await acquire_mcp_surface(ctx, approval_on=approval_enabled())
             toolsets = [mcp_surface.toolset] if mcp_surface is not None else []
+            instructions_text = await build_system_prompt(ctx)
+            # 首轮请求前给水位估算补上系统提示底噪（拿到真实 input_tokens 后自动以网关上报为准）
+            gauge.baseline_tokens = max(0, int(len(instructions_text) / 2.2))
 
             capabilities: list[Any] = [
                 build_steer_capability(live_state),
@@ -568,7 +553,7 @@ class PydanticAiBackend:
 
             agent: Agent[None, str] = Agent(
                 primary_model,
-                instructions=_system_prompt_text(ctx),
+                instructions=instructions_text,
                 toolsets=toolsets,
                 capabilities=capabilities,
             )
@@ -581,9 +566,12 @@ class PydanticAiBackend:
             request_limit = ctx.max_turns if ctx.max_turns is not None else DEFAULT_MAX_REQUESTS
             usage_limits = UsageLimits(request_limit=request_limit)
 
-            if handle is not None:
+            # 隔离运行（如综合裁判）绝不抢注主会话的运行中注册表与跨 worker 路由
+            if handle is not None and not ctx.isolated:
                 await get_live_registry().register(session_id, handle)
                 registered_live = True
+                register_live_route(session_id, chat_env._worker_id())
+                registered_route = True
 
             total_usage: dict[str, int] = {
                 "input_tokens": 0,
@@ -611,7 +599,11 @@ class PydanticAiBackend:
                     ),
                     name=f"pydantic-ai:{ctx.run_id}",
                 )
-                async for frame in self._merge(live_state.run_task, sink):
+                async for frame in self._merge(
+                    live_state.run_task,
+                    sink,
+                    route_session_id=session_id if registered_route else "",
+                ):
                     yield frame
                 run_usage, all_messages = await live_state.run_task
                 if all_messages:
@@ -636,10 +628,13 @@ class PydanticAiBackend:
                 context_used=gauge.context_used or None,
                 context_total=gauge.context_total if gauge.context_used else None,
             )
-        except (OSError, RuntimeError, httpx2.HTTPError):
+        except MCPError:
+            # 仅 MCP 传输/协议故障才摘除本地 MCP 热连接；上游 LLM 网关超时绝不连坐本地 MCP 池
             mcp_broken = True
             raise
         finally:
+            if registered_route:
+                unregister_live_route(session_id)
             if registered_live and handle is not None:
                 with contextlib.suppress(RuntimeError):
                     await get_live_registry().unregister(session_id, handle)
@@ -678,11 +673,24 @@ class PydanticAiBackend:
                 return None, []
             return result.usage, list(result.all_messages())
 
-    async def _merge(self, run_task: asyncio.Task[Any], sink: _EventSink) -> AsyncGenerator[StreamFrame, None]:
-        """合流事件队列与后台任务；每 0.2s 无事件时 ``yield None`` 让编排层排空审批总线。"""
+    async def _merge(
+        self,
+        run_task: asyncio.Task[Any],
+        sink: _EventSink,
+        *,
+        route_session_id: str = "",
+    ) -> AsyncGenerator[StreamFrame, None]:
+        """合流事件队列与后台任务；每 0.2s 无事件时 ``yield None`` 让编排层排空审批总线并按需续期跨 worker 路由。"""
+        from ..services.chat import env as chat_env
+        from ..services.live_sessions import register_live_route
+
         getter: asyncio.Task[dict[str, Any]] | None = None
+        route_refresh_at = time.monotonic() + 60.0 if route_session_id else float("inf")
         try:
             while True:
+                if route_session_id and time.monotonic() >= route_refresh_at:
+                    register_live_route(route_session_id, chat_env._worker_id())
+                    route_refresh_at = time.monotonic() + 60.0
                 for frame in sink.drain_nowait():
                     yield frame
                 if run_task.done():

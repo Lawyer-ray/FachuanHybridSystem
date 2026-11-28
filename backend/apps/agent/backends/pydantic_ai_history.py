@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.db import DatabaseError
+from django.db.models import Q
 
 from apps.core.infrastructure.cache import CACHE_ERRORS
 
@@ -232,11 +234,23 @@ def _delete_from_shared_cache_sync(session_id: str) -> None:
 
 
 def clear_session_history(session_id: str) -> None:
-    """同时清理本进程 LRU 与跨进程共享缓存中的会话结构化历史（会话删除/重置/测试用）。"""
+    """同时清理本进程 LRU 与跨进程共享缓存中的会话结构化历史（会话删除/重生成/测试用）。"""
     if not session_id:
         return
     _HISTORY_STORE.clear(session_id)
     _delete_from_shared_cache_sync(session_id)
+
+
+def fork_session_history(source_session_id: str, target_session_id: str) -> bool:
+    """把原会话的结构化历史复制给 Fork 出的新会话（热 LRU → 跨进程共享缓存）。"""
+    if not source_session_id or not target_session_id:
+        return False
+    messages = _HISTORY_STORE.get(source_session_id) or _load_from_shared_cache_sync(source_session_id)
+    if not messages:
+        return False
+    _HISTORY_STORE.save(target_session_id, messages)
+    _save_to_shared_cache_sync(target_session_id, messages)
+    return True
 
 
 def _reconstruct_from_db_rows(rows: list[Any], *, current_prompt: str) -> list[Any]:
@@ -277,7 +291,14 @@ def _load_db_rows_sync(session: Any) -> list[Any]:
     pk = getattr(session, "pk", None)
     if pk is None:
         return []
-    rows = list(AgentMessage.objects.filter(session_id=pk).order_by("-created_at", "-id")[:DB_BACKFILL_LIMIT])
+    # 与 session_service.list_messages 同口径：排除被重生成/续写取代的旧回答，
+    # 避免冷启动回填把已作废的历史错误回答重新喂给模型。
+    superseded = Q(metadata__has_key="superseded") & Q(metadata__superseded=True)
+    rows = list(
+        AgentMessage.objects.filter(session_id=pk)
+        .exclude(superseded)
+        .order_by("-created_at", "-id")[:DB_BACKFILL_LIMIT]
+    )
     rows.reverse()
     return rows
 
@@ -412,10 +433,56 @@ def _render_messages_for_summary(messages: list[Any], *, max_chars: int = 36_000
     return joined
 
 
+#: 法律硬锚点正则（与 ``pi/compaction-takeover.ts`` 同源，零幻觉机械抽取，绝不靠 LLM 记忆碰运气）。
+_ANCHOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "案号",
+        re.compile(
+            r"[（(]\s*\d{4}\s*[）)]\s*[\u4e00-\u9fa5A-Za-z0-9]{1,20}?[民刑行执商知破][\u4e00-\u9fa5]{0,6}?\d{1,8}\s*号"
+        ),
+    ),
+    (
+        "引用法条",
+        re.compile(
+            r"《[^》]{2,40}》\s*第[一二三四五六七八九十百千零〇\d]+条(?:第[一二三四五六七八九十百千零〇\d]+款)?"
+        ),
+    ),
+    ("金额", re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:万|亿)?\s*元")),
+    ("关键日期", re.compile(r"(?:\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)")),
+    ("期限提示", re.compile(r"(?:还有|剩余|逾期)\s*\d+\s*[天日]")),
+)
+_MAX_ANCHORS_PER_CATEGORY = 20
+
+
+def extract_legal_hard_anchors(messages: list[Any]) -> str:
+    """从消息中确定性机械抽取案号、法条、金额、日期与期限台账（零 LLM 幻觉、零漏字）。"""
+    text_blob = _render_messages_for_summary(messages, max_chars=80_000)
+    if not text_blob:
+        return ""
+    lines: list[str] = []
+    for label, pattern in _ANCHOR_PATTERNS:
+        found: list[str] = []
+        seen: set[str] = set()
+        for match in pattern.finditer(text_blob):
+            val = re.sub(r"\s+", "", match.group(0))
+            if 2 <= len(val) <= 60 and val not in seen:
+                seen.add(val)
+                found.append(val)
+                if len(found) >= _MAX_ANCHORS_PER_CATEGORY:
+                    break
+        if found:
+            lines.append(f"- {label}：{'、'.join(found)}")
+    if not lines:
+        return ""
+    return "【硬锚点台账（正则机械抽取，零改写）】\n" + "\n".join(lines)
+
+
 def _fallback_deterministic_summary(messages: list[Any]) -> str:
-    """摘要模型失败时的确定性兜底摘要（保留最近关键片段，不丢上下文也不炸主链路）。"""
+    """摘要模型失败时的确定性兜底摘要（保留硬锚点台账 + 最近关键片段，不丢上下文也不炸主链路）。"""
+    anchors = extract_legal_hard_anchors(messages)
     snippet = _render_messages_for_summary(messages, max_chars=4000)
-    return f"【早期对话确定性摘要（摘要模型暂不可用，已裁剪保留要点）】\n{snippet}"
+    header = "【早期对话确定性摘要（摘要模型暂不可用，已裁剪保留要点）】"
+    return f"{anchors}\n\n{header}\n{snippet}" if anchors else f"{header}\n{snippet}"
 
 
 # ── 中文法律上下文自动压缩 Capability ─────────────────────────────────────
@@ -429,12 +496,14 @@ class ContextGauge:
     context_total: int = DEFAULT_CONTEXT_WINDOW
     compactions: int = 0
     last_actual_input_tokens: int = 0
+    baseline_tokens: int = 0
 
 
 async def summarize_messages_legal(older: list[Any], *, summary_model: Any | None) -> str:
-    """用中文法律工作备忘提示词压缩早期消息；摘要模型异常时回退确定性裁剪摘要。"""
+    """用「确定性法律硬锚点台账 + 中文法律工作备忘 LLM 摘要」双轨压缩早期消息。"""
     from pydantic_ai import Agent
 
+    anchors = extract_legal_hard_anchors(older)
     summary_text = ""
     if summary_model is not None:
         try:
@@ -447,7 +516,9 @@ async def summarize_messages_legal(older: list[Any], *, summary_model: Any | Non
             summary_text = (result.output or "").strip()
         except (OSError, RuntimeError, ValueError):
             logger.warning("pydantic-ai 上下文摘要模型调用失败，回退确定性摘要", exc_info=True)
-    return summary_text or _fallback_deterministic_summary(older)
+    if not summary_text:
+        return _fallback_deterministic_summary(older)
+    return f"{anchors}\n\n{summary_text}" if anchors else summary_text
 
 
 def build_compaction_capability(
@@ -470,7 +541,7 @@ def build_compaction_capability(
     class _LegalCompactionCapability(AbstractCapability[Any]):
         async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
             messages = list(request_context.messages)
-            est = estimate_messages_tokens(messages)
+            est = estimate_messages_tokens(messages) + gauge.baseline_tokens
             pressure = max(est, gauge.last_actual_input_tokens)
             gauge.context_used = pressure
             if pressure < threshold:
@@ -490,10 +561,13 @@ def build_compaction_capability(
             )
             compacted = [summary_msg, *recent]
             gauge.last_actual_input_tokens = 0
-            gauge.context_used = estimate_messages_tokens(compacted)
+            gauge.context_used = estimate_messages_tokens(compacted) + gauge.baseline_tokens
             gauge.compactions += 1
             if session is not None and not isolated:
                 save_session_history(session=session, messages=compacted, isolated=False)
+                from .pydantic_ai_prompt import invalidate_memory_snapshot
+
+                invalidate_memory_snapshot(str(getattr(session, "session_id", "") or ""))
             sink.push({"type": "compaction", "phase": "end", "summary": summary_text[:2000]})
             return replace(request_context, messages=compacted)
 
@@ -540,6 +614,9 @@ async def compact_session_now(
     summary_msg = ModelRequest(parts=[UserPromptPart(content=f"【早期对话法律工作备忘（手动压缩）】\n{summary_text}")])
     compacted = [summary_msg, *recent]
     save_session_history(session=session, messages=compacted, isolated=False)
+    from .pydantic_ai_prompt import invalidate_memory_snapshot
+
+    invalidate_memory_snapshot(str(getattr(session, "session_id", "") or ""))
     used = estimate_messages_tokens(compacted)
     total = context_window_tokens()
     return True, used, total

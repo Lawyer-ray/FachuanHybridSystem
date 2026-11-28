@@ -17,6 +17,7 @@ from apps.agent.backends import pydantic_ai_gateway as gw_mod
 from apps.agent.backends import pydantic_ai_history as hist_mod
 from apps.agent.backends import pydantic_ai_mcp as mcp_mod
 from apps.agent.backends import pydantic_ai_multimodal as mm_mod
+from apps.agent.backends import pydantic_ai_prompt as prompt_mod
 from apps.agent.backends import registry
 from apps.agent.backends.base import (
     AgentBackend,
@@ -76,7 +77,7 @@ class TestConfigAndCapabilities:
         assert backend.capabilities.tool_calls is True
         assert backend.capabilities.compaction is True
         assert backend.capabilities.steer is True
-        assert backend.capabilities.concurrent_in_session is True
+        assert backend.capabilities.concurrent_in_session is False
         assert backend.capabilities.skill_delivery == SkillDelivery.PROMPT
 
     def test_env_switches(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -900,3 +901,193 @@ class TestAnthropicBrokerCrossWorkerAndMultimodal:
             isolated=True,
         )
         assert plain == prompt
+
+
+class TestSuperCarClosures:
+    def test_shared_legal_sop_and_memory_snapshot_rendering(self) -> None:
+        sop = prompt_mod.load_shared_legal_sop()
+        # 复用 pi/AGENTS.md 核心业务灵魂：逐句溯源角标、Word 修订写回合同、工具名适配为 search_tools
+        assert "[K" in sop
+        assert "`search_tools`" in sop
+        assert "`tool_search`" not in sop
+        assert "`rewrite_folder_file`" in sop
+
+        ctx_scoped = RunContext(
+            run_id="s-scope:pydantic-ai:1",
+            session=SimpleNamespace(session_id="s-scope", case_id=88, contract_id=19),
+            user_id=42,
+            prompt="查本案进展",
+            user_token="tok",
+            model="kimi-2.6",
+            tool_selection=None,
+            skill_block="## 可用技能\n- demo",
+        )
+        rendered = prompt_mod.render_system_prompt(ctx_scoped, memory_snapshot="## 关于这位律师的记忆\n- 结论先行")
+        assert "当前关联案件 ID：88" in rendered
+        assert "当前关联项目/合同 ID：19" in rendered
+        assert "## 关于这位律师的记忆" in rendered
+        assert "## 可用技能" in rendered
+
+        # isolated=True 严格不注入律师记忆快照与技能块
+        ctx_iso = _make_ctx(isolated=True, skill_block="## 可用技能\n- secret")
+        rendered_iso = prompt_mod.render_system_prompt(
+            ctx_iso,
+            memory_snapshot="## 关于这位律师的记忆\n- private-pref-only",
+        )
+        assert "private-pref-only" not in rendered_iso
+        assert "secret" not in rendered_iso
+
+    def test_anthropic_thinking_sets_max_tokens_and_omits_when_off(self) -> None:
+        import httpx2
+
+        http = httpx2.AsyncClient(trust_env=False)
+        fake_key = "sk-anth-test"
+        cand_on = gw_mod.ModelCandidate(
+            provider_name="gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_key=fake_key,
+            model="kimi-2.6(Anthropic)",
+            thinking_wire={},
+            thinking_enabled=True,
+            supports_thinking=True,
+            protocol="anthropic",
+        )
+        model_on, _ = gw_mod.build_anthropic_model(cand_on, http_client=http)
+        assert model_on.settings is not None
+        assert model_on.settings.get("anthropic_thinking") == {"type": "enabled", "budget_tokens": 8192}
+        assert int(model_on.settings.get("max_tokens") or 0) > 8192
+
+        cand_off = gw_mod.non_thinking_candidate(cand_on)
+        model_off, _ = gw_mod.build_anthropic_model(cand_off, http_client=http)
+        assert model_off.settings is not None
+        assert "anthropic_thinking" not in model_off.settings
+
+    def test_extract_legal_hard_anchors_preserves_statutes_amounts_and_dates(self) -> None:
+        from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+
+        msgs: list[Any] = [
+            ModelRequest(
+                parts=[
+                    UserPromptPart(
+                        content="依据《民法典》第五百七十七条主张违约金 280万元，举证期限至 2026年12月15日，距开庭还有15天。"
+                    )
+                ]
+            ),
+            ModelResponse(parts=[TextPart(content="已记录《民法典》第五百七十七条与标的额 280万元。")]),
+        ]
+        anchors = hist_mod.extract_legal_hard_anchors(msgs)
+        assert "硬锚点台账" in anchors
+        assert "《民法典》第五百七十七条" in anchors
+        assert "280万元" in anchors
+        assert "2026年12月15日" in anchors
+        assert "还有15天" in anchors
+
+    @pytest.mark.asyncio
+    async def test_fork_history_and_mcp_pool_evict_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import pydantic_ai.mcp as pai_mcp
+        from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+        hist_mod.clear_session_history("sess-orig")
+        hist_mod.clear_session_history("sess-forked")
+        orig_sess = SimpleNamespace(session_id="sess-orig")
+        hist_mod.save_session_history(
+            session=orig_sess,
+            messages=[ModelRequest(parts=[UserPromptPart(content="分支前的法务分析")])],
+            isolated=False,
+        )
+        assert hist_mod.fork_session_history("sess-orig", "sess-forked") is True
+        forked = hist_mod.get_history_store().get("sess-forked")
+        assert forked is not None and "分支前的法务分析" in str(forked[0].parts[0].content)
+        hist_mod.clear_session_history("sess-orig")
+        hist_mod.clear_session_history("sess-forked")
+
+        closed = 0
+
+        class _FakeToolset:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                pass
+
+            async def __aenter__(self) -> _FakeToolset:
+                return self
+
+            async def __aexit__(self, *args: Any) -> None:
+                nonlocal closed
+                closed += 1
+
+        monkeypatch.setattr(pai_mcp, "MCPToolset", _FakeToolset)
+        pool = mcp_mod._PydanticAiMcpPool(idle_ttl=60.0, max_entries=8)
+        e_del = await pool.acquire(url="http://127.0.0.1:8011/mcp", token="tok", session_id="sess-del", tier="full")
+        e_keep = await pool.acquire(url="http://127.0.0.1:8011/mcp", token="tok", session_id="sess-keep", tier="full")
+        await pool.release(e_del, broken=False)
+        await pool.release(e_keep, broken=False)
+        assert await pool.evict_session("sess-del") == 1
+        assert closed == 1
+        assert pool.size() == 1
+        await pool.close_all()
+
+    @pytest.mark.asyncio
+    async def test_isolated_run_skips_live_registry_and_route(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic_ai.messages import ModelResponse, TextPart
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        from apps.agent.services import live_sessions as ls_mod
+
+        routes_registered: list[str] = []
+        routes_unregistered: list[str] = []
+        monkeypatch.setattr(ls_mod, "register_live_route", lambda sid, _w: routes_registered.append(sid))
+        monkeypatch.setattr(ls_mod, "unregister_live_route", lambda sid: routes_unregistered.append(sid))
+
+        backend = mod.PydanticAiBackend()
+        settings = GatewaySettings(
+            name="test-gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_keys=("sk-test-1",),
+            models=("kimi-2.6",),
+            default_model="kimi-2.6",
+        )
+        monkeypatch.setattr(gw_mod, "get_gateway_settings", lambda _hint: settings)
+        monkeypatch.setattr(mod, "approval_enabled", lambda: False)
+
+        async def _no_mcp(_ctx: RunContext, *, approval_on: bool) -> None:
+            return None
+
+        async def _noop_release(_surface: Any, *, broken: bool = False) -> None:
+            return None
+
+        monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
+        monkeypatch.setattr(
+            backend,
+            "_build_summary_model",
+            lambda _p, *, http_client: (
+                FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("摘要")])),
+                SimpleNamespace(close=_noop_async),
+            ),
+        )
+
+        async def _stream_ok(_msgs: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            yield "ok"
+
+        monkeypatch.setattr(
+            mod,
+            "build_model_and_fallback",
+            lambda _p, *, http_client: (FunctionModel(stream_function=_stream_ok), None, []),
+        )
+
+        # 1) 隔离运行绝不登记 live_registry 与跨 worker 路由
+        frames_iso = [
+            f async for f in backend.stream(_make_ctx(session_id="sess-iso-chk", isolated=True)) if f is not None
+        ]
+        assert any(f["type"] == "delta" for f in frames_iso)
+        assert routes_registered == []
+        assert routes_unregistered == []
+
+        # 2) 常规运行成对注册并注销跨 worker 路由
+        hist_mod.clear_session_history("sess-norm-chk")
+        frames_norm = [
+            f async for f in backend.stream(_make_ctx(session_id="sess-norm-chk", isolated=False)) if f is not None
+        ]
+        assert any(f["type"] == "delta" for f in frames_norm)
+        assert routes_registered == ["sess-norm-chk"]
+        assert routes_unregistered == ["sess-norm-chk"]
+        hist_mod.clear_session_history("sess-norm-chk")

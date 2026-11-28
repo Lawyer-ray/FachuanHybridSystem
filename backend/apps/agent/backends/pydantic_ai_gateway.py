@@ -325,11 +325,12 @@ def build_anthropic_model(candidate: ModelCandidate, *, http_client: Any) -> tup
         anthropic_cache_tool_definitions=True,
         anthropic_cache_messages=True,
     )
-    if candidate.supports_thinking:
-        if candidate.thinking_enabled:
-            settings["anthropic_thinking"] = {"type": "enabled", "budget_tokens": 8192}
-        else:
-            settings["anthropic_thinking"] = {"type": "disabled"}
+    if candidate.supports_thinking and candidate.thinking_enabled:
+        # Anthropic 协议硬约束：开启 thinking 时 max_tokens 必须严格大于 budget_tokens，
+        # 否则默认 4096 <= 8192 在严格校验的 Anthropic 端点上直接返 400；关闭思考时
+        # 直接不传 thinking 字段，兼容各类新旧代理网关。
+        settings["anthropic_thinking"] = {"type": "enabled", "budget_tokens": 8192}
+        settings["max_tokens"] = 16384
 
     model = AnthropicModel(
         candidate.model,
