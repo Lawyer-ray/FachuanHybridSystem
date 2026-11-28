@@ -64,6 +64,11 @@ class Command(BaseCommand):
             help="预览将要上传与清理的文件，不实际写云端",
         )
         parser.add_argument(
+            "--quiet-if-none",
+            action="store_true",
+            help="当未配置任何「作为系统备份目标」账号时静默正常退出（供定时脚本默认调用）",
+        )
+        parser.add_argument(
             "--decrypt",
             nargs=2,
             metavar=("SRC_ENC", "DST_FILE"),
@@ -88,6 +93,8 @@ class Command(BaseCommand):
 
         accounts = list_backup_target_accounts(account_id=options["account_id"])
         if not accounts:
+            if options["quiet_if_none"]:
+                return
             raise CommandError(
                 "未找到可用的备份目标云存储账号。请在 Admin 后台 -> 云存储账号 启用账号并勾选「作为系统备份目标」。"
             )

@@ -59,14 +59,16 @@ document.addEventListener('DOMContentLoaded', function () {
       }
     });
 
-    // Always keep backup-section visible for cloud accounts
+    // Keep backup-section visible and expanded for ALL storage types (including local / Google Drive desktop sync folder)
     var backupEl = document.querySelector('.backup-section');
     if (backupEl) {
       var backupWrapper = resolveWrapper(backupEl);
-      backupWrapper.style.display = val === 'local' ? 'none' : '';
+      backupWrapper.style.display = '';
+      ensureExpanded(backupWrapper);
     }
 
     var helpSections = [
+      { id: 'local-help-section', type: 'local' },
       { id: 'nutstore-help-section', type: 'webdav' },
       { id: '123pan-help-section', type: 'webdav' },
       { id: 'onedrive-help-section', type: 'onedrive' },

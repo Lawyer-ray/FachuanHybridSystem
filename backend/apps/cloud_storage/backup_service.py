@@ -191,6 +191,10 @@ def probe_account_connection(account: CloudStorageAccount) -> str:
         test_fn = getattr(provider, "test_connection", None)
         if callable(test_fn):
             info = test_fn()
+            if "path" in info:
+                free = int(info.get("free_bytes") or 0)
+                total = int(info.get("total_bytes") or 0)
+                return f"目录可读写：{info['path']}（可用 {format_bytes(free)} / 总计 {format_bytes(total)}）"
             email = info.get("email") or "已连接"
             usage = int(info.get("usage_bytes") or 0)
             limit = int(info.get("limit_bytes") or 0)
@@ -235,7 +239,9 @@ def upload_backups_to_account(
     dry_run: bool = False,
 ) -> BackupRunReport:
     """将指定本地备份文件上传到单个云存储账号并执行滚动清理。"""
-    remote_base = "/" + (account.backup_remote_dir or "/FachuanBackups").strip("/")
+    cleaned_dir = (account.backup_remote_dir or "FachuanBackups").strip("/")
+    # LocalProvider 要求相对根路径（带前导 / 会被 pathlib 视为绝对路径触发路径逃逸保护）
+    remote_base = cleaned_dir if account.storage_type == "local" else f"/{cleaned_dir}"
     report = BackupRunReport(
         account_id=account.id,
         account_name=account.name,

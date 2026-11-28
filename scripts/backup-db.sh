@@ -185,22 +185,24 @@ do_backup() {
     fi
   fi
 
-  # ── 可选云存储异地上传（复用 Admin 配置的 Google Drive / S3 / WebDAV 等） ──
+  # ── 自动同步到 Admin 配置的备份目标账号（Google Drive 桌面目录 / 云存储） ──
+  # 默认开启：只要 Admin「云存储账号」里勾选了「作为系统备份目标」，无需改 crontab 或配置文件即自动同步；
+  # 设置 FACHUAN_BACKUP_TO_CLOUD=0 可显式关闭。
   local cloud_uploaded=0
-  if [ "${CLOUD_UPLOAD:-0}" = "1" ] || [ "${FACHUAN_BACKUP_TO_CLOUD:-0}" = "1" ]; then
+  if [ "${FACHUAN_BACKUP_TO_CLOUD:-1}" != "0" ] || [ "${CLOUD_UPLOAD:-0}" = "1" ]; then
     local py_bin="$BACKEND_DIR/.venv/bin/python"
     if [ -x "$py_bin" ]; then
       local cloud_args=( "$BACKEND_DIR/apiSystem/manage.py" backup_to_cloud --file "$dump_file" )
       [ -n "$media_file" ] && cloud_args+=( --file "$media_file" )
-      info "▶ 上传备份到云存储（manage.py backup_to_cloud）"
+      [ "${CLOUD_UPLOAD:-0}" != "1" ] && cloud_args+=( --quiet-if-none )
       if "$py_bin" "${cloud_args[@]}"; then
         cloud_uploaded=1
       else
-        warn "云存储上传失败（本地备份已保存于 $BACKUP_DIR）"
+        warn "云存储同步失败（本地备份已保存于 $BACKUP_DIR）"
         [ "${CLOUD_UPLOAD:-0}" = "1" ] && exit 1
       fi
-    else
-      warn "未找到后端虚拟环境 Python ($py_bin)，跳过云端上传"
+    elif [ "${CLOUD_UPLOAD:-0}" = "1" ]; then
+      warn "未找到后端虚拟环境 Python ($py_bin)，跳过云端同步"
     fi
   fi
 

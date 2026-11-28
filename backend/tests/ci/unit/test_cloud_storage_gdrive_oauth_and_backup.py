@@ -303,3 +303,28 @@ class TestBackupService:
         assert "me@example.com" in text
         assert "5.00 TB" in text
         fake_provider.close.assert_called_once()
+
+    def test_local_desktop_sync_folder_backup_and_probe(self, tmp_path: Path) -> None:
+        sync_root = tmp_path / "GoogleDriveSync"
+        sync_root.mkdir()
+        src_dump = tmp_path / "fachuan_dev-20261128-023000.dump"
+        src_dump.write_bytes(b"PGDMP-local-sync-data")
+
+        local_account = _make_fake_account(
+            storage_type="local",
+            local_root_path=str(sync_root),
+            backup_remote_dir="/FachuanBackups",
+            backup_keep_count=2,
+        )
+        summary = probe_account_connection(local_account)
+        assert "目录可读写" in summary
+
+        report = upload_backups_to_account(local_account, [src_dump])
+        assert len(report.uploaded) == 1
+        assert report.uploaded[0].skipped is False
+        copied = sync_root / "FachuanBackups" / "db" / "fachuan_dev-20261128-023000.dump"
+        assert copied.read_bytes() == b"PGDMP-local-sync-data"
+
+        # 再次运行同名同大小应跳过
+        report2 = upload_backups_to_account(local_account, [src_dump])
+        assert report2.uploaded[0].skipped is True

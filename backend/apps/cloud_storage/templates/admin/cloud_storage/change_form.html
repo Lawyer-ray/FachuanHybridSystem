@@ -5,6 +5,39 @@
 <div id="cloud-storage-meta" data-storage-type="{{ current_storage_type|default:'' }}" style="display:none;"></div>
 {{ block.super }}
 
+{# ── 通用连接测试按钮（Google Drive 已自带，此处覆盖本地同步盘 / WebDAV / S3 / OneDrive / Dropbox） ── #}
+{% if show_test_connection and not show_gdrive_auth %}
+<div id="general-test-section" style="margin: 12px 0; padding: 12px; border: 1px solid var(--fc-border); border-radius: 6px; background: var(--fc-bg-muted-light);">
+  <form method="post" action="{% url 'admin:cloud_storage_cloudstorageaccount_test_connection' account_object_id %}" style="display:inline;">
+    {% csrf_token %}
+    <button type="submit" class="button">测试连接 / 目录可写性</button>
+  </form>
+  <span style="color:var(--fc-text-muted); font-size:12px; margin-left:8px;">点击验证配置目录或云存储是否可正常访问</span>
+</div>
+{% endif %}
+
+{# ── 本地文件系统 / 桌面同步盘配置指南 ── #}
+<div id="local-help-section" style="margin: 16px 0; padding: 0;">
+  <details open style="border: 1px solid var(--fc-border-input); border-radius: 6px; background: var(--fc-bg-muted-light);">
+    <summary style="padding: 12px 16px; cursor: pointer; font-weight: 600; font-size: 14px; color: var(--fc-text-secondary); user-select: none;">
+      📖 本地目录 / Google Drive 桌面端同步盘配置指南（免注册 Google Cloud）
+    </summary>
+    <div style="padding: 0 16px 16px; font-size: 13px; line-height: 1.8; color: var(--fc-text-secondary);">
+      <p style="margin: 8px 0;">
+        不想折腾 Google Cloud Console？装好 <b>Google Drive 桌面端</b>（或坚果云同步盘 / 外置硬盘 / NAS）后，直接在本页填同步目录路径并勾选「作为系统备份目标」即可，<b>无需修改任何配置文件或 crontab</b>：
+      </p>
+      <ol style="margin: 0; padding-left: 20px;">
+        <li>安装并登录 <a href="https://www.google.com/drive/download/" target="_blank">Google Drive 桌面端</a>（用你的 Google One 5TB 账号登录）</li>
+        <li>在上方「<b>本地根路径</b>」填入 Google Drive 桌面端挂载目录（支持 <code>~</code> 写法），例如：<br>
+          <code>~/Library/CloudStorage/GoogleDrive-你的邮箱/My Drive</code>
+        </li>
+        <li>在下方「<b>系统备份设置</b>」勾选「<b>作为系统备份目标</b>」，备份远端目录保持 <code>/FachuanBackups</code></li>
+        <li>点击保存后，可点「<b>测试连接 / 目录可写性</b>」确认目录正常；每天凌晨 2:30 的定时备份会自动同步到此目录并由 Google Drive 桌面端上传至 5TB 云盘</li>
+      </ol>
+    </div>
+  </details>
+</div>
+
 {# ── 坚果云配置指南 ── #}
 <div id="nutstore-help-section" style="margin: 16px 0; padding: 0;">
   <details style="border: 1px solid var(--fc-border-input); border-radius: 6px; background: var(--fc-bg-muted-light);">
