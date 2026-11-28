@@ -2,6 +2,7 @@
 {% load i18n %}
 
 {% block content %}
+<div id="cloud-storage-meta" data-storage-type="{{ current_storage_type|default:'' }}" style="display:none;"></div>
 {{ block.super }}
 
 {# ── 坚果云配置指南 ── #}
@@ -250,57 +251,93 @@
 
 {# ── Google Drive 配置指南 ── #}
 <div id="gdrive-help-section" style="margin: 16px 0; padding: 0;">
-  <details style="border: 1px solid var(--fc-border-input); border-radius: 6px; background: var(--fc-bg-muted-light);">
+  <details open style="border: 1px solid var(--fc-border-input); border-radius: 6px; background: var(--fc-bg-muted-light);">
     <summary style="padding: 12px 16px; cursor: pointer; font-weight: 600; font-size: 14px; color: var(--fc-text-secondary); user-select: none;">
-      📖 Google Drive 配置指南
+      📖 Google Drive 配置指南（推荐个人账号 OAuth2，直接使用 Google One 5TB 空间）
     </summary>
     <div style="padding: 0 16px 16px; font-size: 13px; line-height: 1.8; color: var(--fc-text-secondary);">
-      <h4 style="margin: 12px 0 6px; color: var(--fc-text-primary);">第一步：创建 Google Cloud 项目并启用 Drive API</h4>
+      <h4 style="margin: 12px 0 6px; color: var(--fc-text-primary);">方式一：个人 / Google One 家庭账号 OAuth2（推荐，直接用你的 5TB 空间）</h4>
       <ol style="margin: 0; padding-left: 20px;">
-        <li>打开 <a href="https://console.cloud.google.com" target="_blank">Google Cloud Console</a></li>
-        <li>创建新项目（或选择已有项目）</li>
+        <li>打开 <a href="https://console.cloud.google.com" target="_blank">Google Cloud Console</a>，创建或选择一个项目</li>
         <li>左侧菜单 → <b>API 和服务</b> → <b>库</b>，搜索并启用 <b>Google Drive API</b></li>
+        <li>左侧菜单 → <b>Google Auth Platform（或 OAuth 同意画面）</b>：
+          <ul style="margin: 4px 0; padding-left: 18px;">
+            <li>受众（User Type）选 <b>外部（External）</b>，填写应用名称（如「法穿备份」）与邮箱后保存</li>
+            <li><b>关键步骤（防 7 天过期）</b>：在「受众 / 发布状态」页点击 <b>发布应用（Publish App）</b> 切到 <b>生产环境（In Production）</b>——个人自用<b>不需要</b>提交 Google 官方审核！</li>
+          </ul>
+        </li>
+        <li>左侧菜单 → <b>凭据</b> → <b>创建凭据</b> → <b>OAuth 客户端 ID</b>：
+          <ul style="margin: 4px 0; padding-left: 18px;">
+            <li>应用类型选 <b>Web 应用（Web application）</b></li>
+            <li>「已获授权的重定向 URI」填入：<br>
+              <code style="background: var(--fc-bg-card); padding: 2px 6px; border-radius: 4px;">{{ gdrive_callback_url }}</code>
+            </li>
+            <li>创建后复制 <b>Client ID</b> 和 <b>Client Secret</b> 填到本页对应字段</li>
+          </ul>
+        </li>
+        <li>权限范围（Scope）选择：
+          <ul style="margin: 4px 0; padding-left: 18px;">
+            <li><b>仅做系统备份（推荐）</b>：选 <code>drive.file</code>（最小权限，仅读写法穿自己建的目录）</li>
+            <li><b>需要扫描你手动拖进网盘的文件</b>：选 <code>drive</code>（完整读写）</li>
+          </ul>
+        </li>
+        <li>国内网络若需代理，在「代理地址」填本地代理（如 <code>http://127.0.0.1:7897</code>）；保存本页后点击「<b>授权 Google Drive</b>」</li>
+        <li>首次授权如见「此应用未经 Google 验证」，点 <b>高级</b> → <b>转至应用（不安全）</b> 完成授权即可，之后自动静默续期</li>
       </ol>
 
-      <h4 style="margin: 12px 0 6px; color: var(--fc-text-primary);">第二步：创建 Service Account</h4>
-      <ol style="margin: 0; padding-left: 20px;">
-        <li>左侧菜单 → <b>API 和服务</b> → <b>凭据</b></li>
-        <li>点击 <b>创建凭据</b> → <b>服务账号</b></li>
-        <li>填写名称（如「法穿SI」），点击 <b>创建并继续</b></li>
-        <li>权限步骤可跳过，点击 <b>完成</b></li>
-        <li>在服务账号列表中，点击刚创建的账号 → <b>密钥</b> 选项卡</li>
-        <li>点击 <b>添加密钥</b> → <b>创建新密钥</b> → 选择 <b>JSON</b> → <b>创建</b></li>
-        <li>下载的 JSON 文件就是所需的凭证</li>
-      </ol>
+      <div style="margin: 10px 0; padding: 10px 12px; background: var(--fc-info-bg); border: 1px solid var(--fc-primary); border-radius: 4px; font-size: 12px;">
+        💡 <b>系统定时异地备份</b>：勾选下方「系统备份设置 → 作为系统备份目标」后，运行
+        <code>scripts/backup-db.sh --cloud</code> 或 <code>manage.py backup_to_cloud</code> 即可自动将数据库与 media 流式分片上传到 Google Drive（设置环境变量 <code>FACHUAN_BACKUP_PASSPHRASE</code> 可启用本地 AES-256-GCM 加密）。
+      </div>
 
-      <h4 style="margin: 12px 0 6px; color: var(--fc-text-primary);">第三步：共享文件夹给 Service Account</h4>
-      <ol style="margin: 0; padding-left: 20px;">
-        <li>在 Google Drive 中，右键点击要使用的文件夹 → <b>共享</b></li>
-        <li>输入 Service Account 的邮箱地址（格式为 <code>xxx@项目ID.iam.gserviceaccount.com</code>，在凭据页面可见）</li>
-        <li>权限选 <b>查看者</b> 或 <b>编辑者</b></li>
-      </ol>
-
-      <h4 style="margin: 12px 0 6px; color: var(--fc-text-primary);">第四步：填写本页配置</h4>
-      <table style="width: 100%; border-collapse: collapse; margin: 8px 0;">
-        <tr style="border-bottom: 1px solid var(--fc-border);">
-          <td style="padding: 6px 8px; font-weight: 500; width: 160px;">Service Account JSON</td>
-          <td style="padding: 6px 8px;">将下载的 JSON 文件内容完整粘贴到此字段（加密存储）</td>
-        </tr>
-        <tr style="border-bottom: 1px solid var(--fc-border);">
-          <td style="padding: 6px 8px; font-weight: 500;">根文件夹 ID</td>
-          <td style="padding: 6px 8px;">
-            从共享文件夹的 URL 中获取，格式如 <code>https://drive.google.com/drive/folders/<b>文件夹ID</b></code><br>
-            <span style="color: var(--fc-text-muted);">默认 <code>root</code> 表示 Service Account 的根目录</span>
-          </td>
-        </tr>
-        <tr>
-          <td style="padding: 6px 8px; font-weight: 500;">根路径</td>
-          <td style="padding: 6px 8px;">默认 <code>/</code></td>
-        </tr>
-      </table>
+      <details style="margin-top: 10px; border-top: 1px dashed var(--fc-border); padding-top: 8px;">
+        <summary style="cursor: pointer; font-weight: 500; color: var(--fc-text-muted);">
+          方式二：Service Account（仅适用于付费 Google Workspace 共享云端硬盘，个人 Google One 不可写）
+        </summary>
+        <ol style="margin: 8px 0 0; padding-left: 20px;">
+          <li>在 Google Cloud Console 创建服务账号并导出 JSON 密钥，粘贴到「Service Account JSON」字段</li>
+          <li>Google 对 Service Account 强制 0 字节个人配额，必须将其加入 Google Workspace 的<b>共享云端硬盘（Shared Drive）</b>并填写对应文件夹 ID</li>
+        </ol>
+      </details>
     </div>
   </details>
 </div>
+
+{# ── Google Drive 授权与连接测试区域 ── #}
+{% if show_gdrive_auth %}
+<div id="gdrive-auth-section">
+  <strong>Google Drive 授权与连通性</strong><br><br>
+  <div style="margin-bottom: 10px; font-size: 12px; color: var(--fc-text-muted);">
+    OAuth 重定向 URI（复制到 Google Cloud Console）：
+    <code style="background: var(--fc-bg-card); padding: 2px 6px; border: 1px solid var(--fc-border); border-radius: 4px;">{{ gdrive_callback_url }}</code>
+  </div>
+
+  {% if gdrive_auth_mode == "oauth" %}
+    {% if gdrive_authorized %}
+      <span style="color:#0a7; font-weight:bold;">✅ 已完成 OAuth2 授权</span>
+      <form method="post" action="{% url 'admin:cloud_storage_cloudstorageaccount_gdrive_start' gdrive_account_id %}" style="display:inline; margin-left:8px;">
+        {% csrf_token %}
+        <button type="submit" class="button">重新授权 Google Drive</button>
+      </form>
+    {% else %}
+      <form method="post" action="{% url 'admin:cloud_storage_cloudstorageaccount_gdrive_start' gdrive_account_id %}" style="display:inline;">
+        {% csrf_token %}
+        <button type="submit" class="button default">授权 Google Drive（跳转 Google 登录）</button>
+      </form>
+      <span style="color:var(--fc-text-disabled); font-size:12px; margin-left:8px;">请先填写 Client ID / Client Secret 并保存</span>
+    {% endif %}
+  {% elif gdrive_has_sa %}
+    <span style="color:#0a7; font-weight:bold;">✅ 已配置 Service Account JSON</span>
+  {% else %}
+    <span style="color:#c77a00;">⚠️ 尚未填写 Service Account JSON</span>
+  {% endif %}
+
+  <form method="post" action="{% url 'admin:cloud_storage_cloudstorageaccount_test_connection' gdrive_account_id %}" style="display:inline; margin-left:8px;">
+    {% csrf_token %}
+    <button type="submit" class="button">测试连接（查看可用空间）</button>
+  </form>
+</div>
+{% endif %}
 
 {# ── Dropbox 配置指南 ── #}
 <div id="dropbox-help-section" style="margin: 16px 0; padding: 0;">

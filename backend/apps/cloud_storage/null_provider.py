@@ -19,6 +19,11 @@ class NullProvider:
     def __init__(self, reason: str = "存储账号未配置或已禁用") -> None:
         self._reason = reason
 
+    @property
+    def reason(self) -> str:
+        """返回无法初始化存储的中文原因。"""
+        return self._reason
+
     def _fail(self) -> NoReturn:
         raise RuntimeError(self._reason)
 

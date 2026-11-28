@@ -100,6 +100,19 @@ class S3Provider(_RecursiveWalkMixin):
         key = self._full_key(path)
         self._client.put_object(Bucket=self._bucket, Key=key, Body=content)
 
+    def upload_file(self, local_path: str, remote_path: str) -> None:
+        """流式分片上传本地大文件到 S3 兼容对象存储。"""
+        parent = "/".join(remote_path.strip("/").split("/")[:-1])
+        if parent:
+            self.mkdir(parent)
+        key = self._full_key(remote_path)
+        self._client.upload_file(str(local_path), self._bucket, key)
+
+    def close(self) -> None:
+        """释放底层 boto3 连接池。"""
+        if hasattr(self._client, "close"):
+            self._client.close()
+
     def mkdir(self, path: str) -> None:
         parts = path.strip("/").split("/")
         for i in range(1, len(parts) + 1):

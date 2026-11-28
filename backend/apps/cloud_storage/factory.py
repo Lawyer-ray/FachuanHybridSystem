@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
+
+import httpx
 
 from .local import LocalProvider
 from .null_provider import NullProvider
@@ -12,6 +15,56 @@ if TYPE_CHECKING:
     from .protocols import CloudStorageProvider
 
 logger = logging.getLogger(__name__)
+
+
+def _build_gdrive_provider(account: Any) -> CloudStorageProvider:
+    """按账号认证方式构造 ``GDriveProvider``（兼容个人 OAuth2 与历史 Service Account）。"""
+    from .gdrive_oauth import GDriveOAuthTokenManager
+    from .gdrive_provider import GDriveProvider
+
+    auth_mode = str(getattr(account, "gdrive_auth_mode", "") or "service_account")
+    root_folder_id = getattr(account, "gdrive_root_folder_id", "root") or "root"
+    root_path = getattr(account, "gdrive_root_path", "/") or "/"
+    proxy_url = getattr(account, "gdrive_proxy_url", "") or ""
+
+    has_oauth_client = bool(str(getattr(account, "gdrive_client_id", "") or "").strip())
+    sa_json_str = account.get_decrypted_gdrive_service_account_json()
+
+    # 兼容迁移前的存量 Service Account 账号：未填 OAuth Client ID 但有 SA JSON 时沿用 SA。
+    use_oauth = auth_mode == "oauth" and (has_oauth_client or not sa_json_str)
+    if use_oauth:
+        refresh_token = account.get_decrypted_gdrive_refresh_token()
+        if not has_oauth_client or not refresh_token:
+            logger.warning("Google Drive OAuth2 未授权: account_id=%s", getattr(account, "id", None))
+            return NullProvider(
+                reason="Google Drive OAuth2 尚未授权，请在 Admin 后台 -> 云存储账号 点击「授权 Google Drive」"
+            )
+        try:
+            credentials = GDriveOAuthTokenManager(account).build_credentials()
+        except (RuntimeError, ValueError, httpx.HTTPError, OSError) as exc:
+            logger.warning("Google Drive OAuth2 凭据初始化失败: %s", exc)
+            return NullProvider(reason=str(exc))
+        return GDriveProvider(
+            credentials=credentials,
+            root_folder_id=root_folder_id,
+            root_path=root_path,
+            proxy_url=proxy_url,
+        )
+
+    if not sa_json_str:
+        logger.warning("No Google Drive service account JSON configured")
+        return NullProvider(reason="Google Drive 服务账号 JSON 未配置，请在 Admin 后台填写")
+    try:
+        sa_json = json.loads(sa_json_str)
+    except json.JSONDecodeError:
+        logger.warning("Google Drive service account JSON 格式无效")
+        return NullProvider(reason="Google Drive 服务账号 JSON 格式无效，请检查后重新保存")
+    return GDriveProvider(
+        service_account_json=sa_json,
+        root_folder_id=root_folder_id,
+        root_path=root_path,
+        proxy_url=proxy_url,
+    )
 
 
 def create_provider_for_binding(binding: Any) -> CloudStorageProvider:  # pragma: no cover
@@ -69,21 +122,8 @@ def create_provider_for_binding(binding: Any) -> CloudStorageProvider:  # pragma
         return NullProvider(reason="S3 账号未配置或已禁用，请在 Admin 后台 -> 云存储账号 中配置")
 
     if storage_type == "google_drive":
-        from .gdrive_provider import GDriveProvider
-
         if storage_account is not None:
-            import json
-
-            sa_json_str = storage_account.get_decrypted_gdrive_service_account_json()
-            if not sa_json_str:
-                logger.warning("No Google Drive service account JSON configured")
-                return NullProvider(reason="Google Drive 服务账号 JSON 未配置，请在 Admin 后台填写")
-            sa_json = json.loads(sa_json_str)
-            return GDriveProvider(
-                service_account_json=sa_json,
-                root_folder_id=getattr(storage_account, "gdrive_root_folder_id", "root"),
-                root_path=getattr(storage_account, "gdrive_root_path", "/"),
-            )
+            return _build_gdrive_provider(storage_account)
 
         logger.warning("No Google Drive account linked to binding")
         return NullProvider(reason="Google Drive 账号未配置或已禁用，请在 Admin 后台 -> 云存储账号 中配置")
@@ -146,20 +186,7 @@ def create_provider_from_account(account: Any) -> CloudStorageProvider:  # pragm
         )
 
     if storage_type == "google_drive":
-        import json
-
-        from .gdrive_provider import GDriveProvider
-
-        sa_json_str = account.get_decrypted_gdrive_service_account_json()
-        if not sa_json_str:
-            logger.warning("No Google Drive service account JSON configured")
-            return NullProvider(reason="Google Drive 服务账号 JSON 未配置，请在 Admin 后台填写")
-        sa_json = json.loads(sa_json_str)
-        return GDriveProvider(
-            service_account_json=sa_json,
-            root_folder_id=getattr(account, "gdrive_root_folder_id", "root"),
-            root_path=getattr(account, "gdrive_root_path", "/"),
-        )
+        return _build_gdrive_provider(account)
 
     if storage_type == "dropbox":
         from .dropbox_provider import DropboxOAuthTokenManager, DropboxProvider

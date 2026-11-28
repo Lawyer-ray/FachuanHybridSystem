@@ -1,10 +1,12 @@
 /**
  * CloudStorageAccount admin — show/hide fieldsets + help sections based on storage_type,
- * and move auth sections into their respective fieldsets.
+ * toggle Google Drive OAuth2 vs Service Account subfields, and move auth sections into fieldsets.
  */
 document.addEventListener('DOMContentLoaded', function () {
   var typeSelect = document.getElementById('id_storage_type');
-  if (!typeSelect) return;
+  var metaEl = document.getElementById('cloud-storage-meta');
+  var currentType = typeSelect ? typeSelect.value : metaEl ? metaEl.dataset.storageType || '' : '';
+  if (!currentType && !typeSelect) return;
 
   var sectionMap = {
     local: { fieldset: 'local-section' },
@@ -15,21 +17,55 @@ document.addEventListener('DOMContentLoaded', function () {
     dropbox: { fieldset: 'dropbox-section' },
   };
 
+  function resolveWrapper(el) {
+    return el.closest('.grp-group') || el.closest('fieldset') || el;
+  }
+
+  function ensureExpanded(wrapper) {
+    if (!wrapper) return;
+    wrapper.classList.remove('collapsed');
+    var details = wrapper.querySelector('details');
+    if (details) details.open = true;
+  }
+
+  function toggleGDriveSubfields() {
+    var modeSelect = document.getElementById('id_gdrive_auth_mode');
+    if (!modeSelect) return;
+    var isOAuth = modeSelect.value === 'oauth';
+    var oauthFields = ['gdrive_oauth_scope', 'gdrive_client_id', 'gdrive_client_secret'];
+    var saFields = ['gdrive_service_account_json'];
+
+    oauthFields.forEach(function (name) {
+      var row = document.querySelector('.form-row.field-' + name);
+      if (row) row.style.display = isOAuth ? '' : 'none';
+    });
+    saFields.forEach(function (name) {
+      var row = document.querySelector('.form-row.field-' + name);
+      if (row) row.style.display = isOAuth ? 'none' : '';
+    });
+  }
+
   function toggle() {
-    var val = typeSelect.value;
+    var val = typeSelect ? typeSelect.value : currentType;
     Object.entries(sectionMap).forEach(function (entry) {
       var key = entry[0];
       var cfg = entry[1];
-
-      // Toggle fieldset
       var el = document.querySelector('.' + cfg.fieldset);
       if (el) {
-        var wrapper = el.closest('.grp-group') || el.closest('fieldset') || el;
-        wrapper.style.display = key === val ? '' : 'none';
+        var wrapper = resolveWrapper(el);
+        var visible = key === val;
+        wrapper.style.display = visible ? '' : 'none';
+        if (visible) ensureExpanded(wrapper);
       }
     });
 
-    // Toggle help sections
+    // Always keep backup-section visible for cloud accounts
+    var backupEl = document.querySelector('.backup-section');
+    if (backupEl) {
+      var backupWrapper = resolveWrapper(backupEl);
+      backupWrapper.style.display = val === 'local' ? 'none' : '';
+    }
+
     var helpSections = [
       { id: 'nutstore-help-section', type: 'webdav' },
       { id: '123pan-help-section', type: 'webdav' },
@@ -42,14 +78,25 @@ document.addEventListener('DOMContentLoaded', function () {
       var el = document.getElementById(section.id);
       if (el) el.style.display = val === section.type ? '' : 'none';
     });
+
+    if (val === 'google_drive') {
+      toggleGDriveSubfields();
+    }
   }
 
-  typeSelect.addEventListener('change', toggle);
+  if (typeSelect) {
+    typeSelect.addEventListener('change', toggle);
+  }
+  var modeSelect = document.getElementById('id_gdrive_auth_mode');
+  if (modeSelect) {
+    modeSelect.addEventListener('change', toggleGDriveSubfields);
+  }
   toggle();
 
   // Move auth sections into their respective fieldsets
   var authSections = [
     { id: 'onedrive-auth-section', headingContains: 'OneDrive' },
+    { id: 'gdrive-auth-section', headingContains: 'Google Drive' },
     { id: 'dropbox-auth-section', headingContains: 'Dropbox' },
   ];
 

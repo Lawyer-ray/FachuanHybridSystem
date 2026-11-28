@@ -7,11 +7,14 @@ import logging
 import threading
 from typing import Any
 
+import httpx
 from django.contrib import admin, messages
 from django.http import HttpRequest
 from django.shortcuts import redirect
+from django.urls import reverse
 from django.utils.html import format_html
 
+from .exceptions import CloudStorageError
 from .models import CloudStorageAccount
 
 logger = logging.getLogger(__name__)
@@ -106,11 +109,13 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
         "name",
         "storage_type",
         "is_active",
+        "is_backup_target",
+        "gdrive_status",
         "onedrive_status",
         "dropbox_status",
         "created_at",
     ]
-    list_filter = ["storage_type", "is_active"]
+    list_filter = ["storage_type", "is_active", "is_backup_target"]
     search_fields = ["name"]
 
     FIELDSETS = [
@@ -151,6 +156,11 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
             "Google Drive",
             {
                 "fields": [
+                    "gdrive_auth_mode",
+                    "gdrive_oauth_scope",
+                    "gdrive_client_id",
+                    "gdrive_client_secret",
+                    "gdrive_proxy_url",
                     "gdrive_service_account_json",
                     "gdrive_root_folder_id",
                     "gdrive_root_path",
@@ -176,6 +186,13 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
                 "classes": ["collapse", "local-section"],
             },
         ),
+        (
+            "系统备份设置",
+            {
+                "fields": ["is_backup_target", "backup_remote_dir", "backup_keep_count"],
+                "classes": ["collapse", "backup-section"],
+            },
+        ),
     ]
 
     fieldsets = FIELDSETS  # type: ignore[assignment]
@@ -192,6 +209,8 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
             readonly.extend(["onedrive_token_expires_at", "onedrive_access_token", "onedrive_refresh_token"])
         if obj and obj.storage_type == "dropbox":
             readonly.extend(["dropbox_token_expires_at", "dropbox_access_token", "dropbox_refresh_token"])
+        if obj and obj.storage_type == "google_drive":
+            readonly.extend(["gdrive_token_expires_at", "gdrive_access_token", "gdrive_refresh_token"])
         return readonly
 
     def get_urls(self):  # type: ignore[no-untyped-def]  # pragma: no cover
@@ -207,6 +226,16 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
                 "<int:object_id>/dropbox-start/",
                 self.admin_site.admin_view(self._start_dropbox_auth_view),
                 name="cloud_storage_cloudstorageaccount_dropbox_start",
+            ),
+            path(
+                "<int:object_id>/gdrive-start/",
+                self.admin_site.admin_view(self._start_gdrive_auth_view),
+                name="cloud_storage_cloudstorageaccount_gdrive_start",
+            ),
+            path(
+                "<int:object_id>/test-connection/",
+                self.admin_site.admin_view(self._test_connection_view),
+                name="cloud_storage_cloudstorageaccount_test_connection",
             ),
         ]
         return custom_urls + super().get_urls()
@@ -315,14 +344,73 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
 
         return redirect("admin:cloud_storage_cloudstorageaccount_change", object_id)
 
+    def _start_gdrive_auth_view(self, request: HttpRequest, object_id: int):  # type: ignore[no-untyped-def]  # pragma: no cover
+        """POST endpoint: redirect admin user to Google OAuth2 consent page."""
+        from .gdrive_oauth import build_authorization_url, sign_oauth_state
+
+        if request.method != "POST":
+            return redirect("admin:cloud_storage_cloudstorageaccount_change", object_id)
+
+        try:
+            account = self.model.objects.get(pk=object_id)
+        except self.model.DoesNotExist:
+            messages.error(request, "账号不存在")
+            return redirect("admin:cloud_storage_cloudstorageaccount_changelist")
+
+        redirect_uri = request.build_absolute_uri(reverse("cloud_storage:gdrive_oauth_callback"))
+        try:
+            auth_url = build_authorization_url(account, redirect_uri=redirect_uri, state=sign_oauth_state(object_id))
+        except ValueError as exc:
+            messages.error(request, f"无法启动 Google 授权：{exc}")
+            return redirect("admin:cloud_storage_cloudstorageaccount_change", object_id)
+
+        return redirect(auth_url)
+
+    def _test_connection_view(self, request: HttpRequest, object_id: int):  # type: ignore[no-untyped-def]  # pragma: no cover
+        """POST endpoint: probe connectivity and (for Google Drive) show storage quota."""
+        from googleapiclient.errors import HttpError
+
+        from .backup_service import probe_account_connection
+
+        if request.method != "POST":
+            return redirect("admin:cloud_storage_cloudstorageaccount_change", object_id)
+
+        try:
+            account = self.model.objects.get(pk=object_id)
+        except self.model.DoesNotExist:
+            messages.error(request, "账号不存在")
+            return redirect("admin:cloud_storage_cloudstorageaccount_changelist")
+
+        try:
+            summary = probe_account_connection(account)
+        except (ValueError, RuntimeError, OSError, httpx.HTTPError, HttpError, CloudStorageError) as exc:
+            messages.error(request, f"连接测试失败：{exc}")
+        else:
+            messages.success(request, f"连接成功！{summary}")
+
+        return redirect("admin:cloud_storage_cloudstorageaccount_change", object_id)
+
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):  # type: ignore[no-untyped-def]  # pragma: no cover
         extra_context = extra_context or {}
+        extra_context["gdrive_callback_url"] = request.build_absolute_uri(
+            reverse("cloud_storage:gdrive_oauth_callback")
+        )
 
         if object_id:
             try:
                 obj = self.model.objects.get(pk=object_id)
                 is_onedrive = obj.storage_type == "onedrive"
                 is_dropbox = obj.storage_type == "dropbox"
+                is_gdrive = obj.storage_type == "google_drive"
+
+                extra_context["current_storage_type"] = obj.storage_type
+                extra_context["show_test_connection"] = True
+                extra_context["account_object_id"] = object_id
+                extra_context["show_gdrive_auth"] = is_gdrive
+                extra_context["gdrive_account_id"] = object_id
+                extra_context["gdrive_auth_mode"] = obj.gdrive_auth_mode
+                extra_context["gdrive_authorized"] = is_gdrive and bool(obj.gdrive_refresh_token)
+                extra_context["gdrive_has_sa"] = is_gdrive and bool(obj.gdrive_service_account_json)
 
                 extra_context["show_onedrive_auth"] = is_onedrive
                 extra_context["onedrive_account_id"] = object_id
@@ -360,6 +448,21 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
                 )
 
         return super().changeform_view(request, object_id, form_url, extra_context)
+
+    def gdrive_status(self, obj):  # type: ignore[no-untyped-def]  # pragma: no cover
+        if obj.storage_type != "google_drive":
+            return "-"
+        if obj.gdrive_auth_mode == "oauth":
+            if obj.gdrive_refresh_token:
+                return format_html('<span style="color:green">{}</span>', "已授权 (OAuth2)")
+            if not obj.gdrive_client_id and obj.gdrive_service_account_json:
+                return format_html('<span style="color:green">{}</span>', "已配置 (SA)")
+            return format_html('<span style="color:red">{}</span>', "未授权 (OAuth2)")
+        if obj.gdrive_service_account_json:
+            return format_html('<span style="color:green">{}</span>', "已配置 (SA)")
+        return format_html('<span style="color:red">{}</span>', "未配置 (SA)")
+
+    gdrive_status.short_description = "Google Drive 状态"  # type: ignore[attr-defined]
 
     def onedrive_status(self, obj):  # type: ignore[no-untyped-def]  # pragma: no cover
         if obj.storage_type != "onedrive":

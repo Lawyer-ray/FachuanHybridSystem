@@ -9,7 +9,8 @@
 - `CloudStorageProvider` 运行时可检 Protocol：list_directory / read_file / write_file / mkdir / exists / is_dir / delete_file / get_file_info / walk；WebDAV / OneDrive / Local 另有完整 async（a*）变体
 - 工厂按 binding.storage_type 或账号实例构造 Provider；**账号缺失/未配置时返回 NullProvider（所有操作抛错）而非静默回落本地**
 - 敏感字段（WebDAV 密码、OneDrive token、S3 secret、GDrive SA JSON、Dropbox secret/token）用 core.SecretCodec 加密落库，save() 幂等加密
-- OneDrive / Dropbox OAuth2 设备码授权流：Admin 按钮发起 → device_code 落库 → 后台 daemon 线程轮询 token → 进程重启后 AppConfig.ready() 恢复轮询并清理过期 code
+- OneDrive / Dropbox OAuth2 设备码授权流 + Google Drive 个人账号 OAuth2 网页回调授权流（支持 Google One 5TB 空间，兼容 `drive.file` 与 `drive` 两种 scope 及 Service Account）
+- 系统备份上传服务（`backup_service.py` + `manage.py backup_to_cloud`）：支持流式分块上传、可选 AES-256-GCM 加密与云端滚动清理，可由 `scripts/backup-db.sh --cloud` 触发
 - 目录浏览助手（browse_helper，同步 + 异步）供 contracts/cases 的文件夹绑定 API 列目录
 - `CloudFolderScanner` 把 Provider 适配成 BoundFolderScanService 期望的 Path-like 接口（递归收 PDF）
 
@@ -26,8 +27,11 @@ cloud_storage/
 ├── webdav_provider.py   # WebDAVProvider（同步 requests + 异步 httpx，别名 JianguoyunProvider）
 ├── onedrive_provider.py # OAuthTokenManager（设备码+自动刷新）+ OneDriveProvider（MS Graph）
 ├── dropbox_provider.py  # Dropbox 设备码流 Provider
-├── gdrive_provider.py   # GDriveProvider（service account，路径↔id 缓存，429/5xx 重试）
-├── s3_provider.py       # S3Provider（boto3，前缀模拟目录）
+├── gdrive_oauth.py      # Google Drive OAuth2 网页回调流 + Token 自动刷新
+├── gdrive_provider.py   # GDriveProvider（OAuth2 / Service Account，流式分块上传，代理与 403/429 重试）
+├── backup_service.py    # 系统备份流式加密、上传与云端滚动清理服务
+├── management/commands/backup_to_cloud.py  # 系统云备份 CLI 命令
+├── s3_provider.py       # S3Provider（boto3，前缀模拟目录 + 流式分片上传）
 ├── exceptions.py        # CloudStorageError / CloudStorageRateLimitError
 ├── browse_helper.py     # 目录浏览（仅子目录，过滤隐藏目录）
 ├── scanner_adapter.py   # ScannedFile + CloudFolderScanner
@@ -47,6 +51,7 @@ cloud_storage/
 |------|------|------|
 | POST | `/admin/cloud-storage/{id}/onedrive/start-auth/`、`/complete-auth/` | OneDrive 设备码授权 |
 | POST | `/admin/cloud-storage/{id}/dropbox/start-auth/`、`/complete-auth/` | Dropbox 设备码授权 |
+| GET | `/admin/cloud-storage/gdrive/callback/` | Google Drive OAuth2 授权回调 |
 
 ## 设计要点
 

@@ -11,19 +11,22 @@
 #
 # 用法：
 #   scripts/backup-db.sh              # 备份（pg_dump + media 增量归档），内容未变则跳过
+#   scripts/backup-db.sh --cloud      # 本地备份后自动上传到 Admin 配置的云存储（如 Google Drive 5TB）
 #   scripts/backup-db.sh --force      # 强制备份
 #   scripts/backup-db.sh --list       # 列出已有备份
 #   scripts/backup-db.sh --restore-db <file>   # 还原数据库（危险，需 --yes）
 #   scripts/backup-db.sh --verify     # 校验最近一份备份可读（restore --list）
 #
-# 建议 crontab（每天 2:30，含异机拷贝）：
-#   30 2 * * * cd /path/to/repo && scripts/backup-db.sh >> ~/.fachuan-backups/backup.log 2>&1
+# 建议 crontab（每天 2:30，含云端异地备份）：
+#   30 2 * * * cd /path/to/repo && FACHUAN_BACKUP_TO_CLOUD=1 scripts/backup-db.sh >> ~/.fachuan-backups/backup.log 2>&1
 #
 # 环境变量：
-#   FACHUAN_DB_BACKUP_DIR   备份目录（默认 ~/.fachuan-backups/db）
-#   FACHUAN_BACKUP_KEEP     保留份数（默认 14）
-#   FACHUAN_BACKUP_REMOTE   可选的异机/外置盘目标目录（cp 过去，避免单盘故障）
-#   FACHUAN_BACKUP_SKIP_MEDIA=1   只备份数据库
+#   FACHUAN_DB_BACKUP_DIR       备份目录（默认 ~/.fachuan-backups/db）
+#   FACHUAN_BACKUP_KEEP         保留份数（默认 14）
+#   FACHUAN_BACKUP_REMOTE       可选的异机/外置盘目标目录（cp 过去，避免单盘故障）
+#   FACHUAN_BACKUP_TO_CLOUD=1   自动调用 manage.py backup_to_cloud 上传到已勾选备份目标的云存储
+#   FACHUAN_BACKUP_PASSPHRASE   可选云端备份加密口令（AES-256-GCM 流式加密后再上传）
+#   FACHUAN_BACKUP_SKIP_MEDIA=1 只备份数据库
 #
 # 退出码：0 成功（含"内容未变已跳过"）；非 0 失败（cron 可据此告警）。
 
@@ -182,11 +185,32 @@ do_backup() {
     fi
   fi
 
+  # ── 可选云存储异地上传（复用 Admin 配置的 Google Drive / S3 / WebDAV 等） ──
+  local cloud_uploaded=0
+  if [ "${CLOUD_UPLOAD:-0}" = "1" ] || [ "${FACHUAN_BACKUP_TO_CLOUD:-0}" = "1" ]; then
+    local py_bin="$BACKEND_DIR/.venv/bin/python"
+    if [ -x "$py_bin" ]; then
+      local cloud_args=( "$BACKEND_DIR/apiSystem/manage.py" backup_to_cloud --file "$dump_file" )
+      [ -n "$media_file" ] && cloud_args+=( --file "$media_file" )
+      info "▶ 上传备份到云存储（manage.py backup_to_cloud）"
+      if "$py_bin" "${cloud_args[@]}"; then
+        cloud_uploaded=1
+      else
+        warn "云存储上传失败（本地备份已保存于 $BACKUP_DIR）"
+        [ "${CLOUD_UPLOAD:-0}" = "1" ] && exit 1
+      fi
+    else
+      warn "未找到后端虚拟环境 Python ($py_bin)，跳过云端上传"
+    fi
+  fi
+
   prune_old "*.dump"
   prune_old "*.tar.gz"
 
   info "完成。保留最近 $KEEP 份于 $BACKUP_DIR"
-  [ -n "${FACHUAN_BACKUP_REMOTE:-}" ] || warn "未设置 FACHUAN_BACKUP_REMOTE：备份与本机同盘，磁盘故障仍会一起丢"
+  if [ -z "${FACHUAN_BACKUP_REMOTE:-}" ] && [ "$cloud_uploaded" != "1" ]; then
+    warn "未设置 FACHUAN_BACKUP_REMOTE 且未启用云端上传：备份与本机同盘，磁盘故障仍会一起丢"
+  fi
 }
 
 do_restore() {
@@ -207,9 +231,11 @@ do_restore() {
 main() {
   local mode="backup"
   local restore_file="" yes_flag=""
+  CLOUD_UPLOAD="${CLOUD_UPLOAD:-0}"
   while [ $# -gt 0 ]; do
     case "$1" in
       --force) mode="backup" ;;
+      --cloud) mode="backup"; CLOUD_UPLOAD=1 ;;
       --list) mode="list"; shift; continue ;;
       --verify) mode="verify"; shift; continue ;;
       --restore-db) mode="restore"; restore_file="${2:-}"; shift 2; continue ;;
