@@ -36460,6 +36460,17 @@
             ],
             "title": "Contract Id"
           },
+          "previous_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Case Id"
+          },
           "start_date": {
             "anyOf": [
               {
@@ -36795,6 +36806,17 @@
               }
             ],
             "title": "Effective Date"
+          },
+          "previous_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Case Id"
           }
         },
         "title": "CaseUpdate",

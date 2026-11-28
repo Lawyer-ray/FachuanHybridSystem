@@ -68,6 +68,67 @@ class CaseCommandService(PermissionMixin):
                 rep_stages = contract.representation_stages
         return self._validate_stage(stage, case_type, rep_stages)
 
+    def _validate_previous_case(
+        self,
+        previous_case_id: int,
+        *,
+        contract_id: int | None,
+        case_id: int | None = None,
+    ) -> None:
+        """校验案件血缘：前序案件必须存在、同属一个委托，且不会成环。
+
+        为什么要在服务层拦（而不是只靠前端下拉框）：
+        - **跨委托的血缘**会把「一个委托下有几条程序线」算成跨委托的树，详情页分线直接错；
+        - **成环**（A 的前序是 B、B 的前序又是 A）让前端的连通分量退化，判形态的代码只能
+          防御性截断。建关系时就挡住，比事后猜便宜。
+        这两种脏数据落库都不会报错——只是把归属画错，所以宁可 422。
+        """
+        previous = Case.objects.filter(id=previous_case_id).only("id", "contract_id").first()
+        if previous is None:
+            raise ValidationException(
+                message="前序案件不存在",
+                code="PREVIOUS_CASE_NOT_FOUND",
+                errors={"previous_case_id": f"无效的案件 ID: {previous_case_id}"},
+            )
+        if case_id is not None and previous.id == case_id:
+            raise ValidationException(
+                message="不能把案件自己设为前序案件",
+                code="PREVIOUS_CASE_SELF",
+                errors={"previous_case_id": "前序案件不能是本案"},
+            )
+        if contract_id and previous.contract_id and previous.contract_id != contract_id:
+            raise ValidationException(
+                message="前序案件属于其他项目",
+                code="PREVIOUS_CASE_OTHER_CONTRACT",
+                errors={"previous_case_id": "前序案件必须属于同一个项目（合同）"},
+            )
+        if case_id is not None and self._would_cycle(case_id, previous.id):
+            raise ValidationException(
+                message="前序案件会形成环",
+                code="PREVIOUS_CASE_CYCLE",
+                errors={"previous_case_id": "本案已在这条前序链上游，再接就成环了"},
+            )
+
+    @staticmethod
+    def _would_cycle(case_id: int, previous_case_id: int, *, max_hops: int = 64) -> bool:
+        """把 case 的前序改指向 previous 会不会成环：沿 previous 往上走，遇见 case 就是环。
+
+        只查 id 链、不 join（实际前序链就几跳）；max_hops 是防御——库里可能已经躺着环，
+        没有上限就会死循环。
+        """
+        cursor: int | None = previous_case_id
+        seen: set[int] = set()
+        for _ in range(max_hops):
+            if cursor is None:
+                return False
+            if cursor == case_id:
+                return True
+            if cursor in seen:
+                return False  # 上游已有环，但和本案无关
+            seen.add(cursor)
+            cursor = Case.objects.filter(id=cursor).values_list("previous_case_id", flat=True).first()
+        return False
+
     def _validate_contract(self, contract_id: int) -> None:
         """验证合同存在且处于激活状态。"""
         if not self._contract_service:
@@ -119,6 +180,12 @@ class CaseCommandService(PermissionMixin):
         current_stage: str | None = data.get("current_stage")
         if current_stage:
             data["current_stage"] = self._resolve_stage_from_contract(contract_id, current_stage)
+
+        previous_case_id: int | None = data.get("previous_case_id")
+        if previous_case_id:
+            self._validate_previous_case(previous_case_id, contract_id=contract_id)
+        else:
+            data.pop("previous_case_id", None)
 
         logger.info(
             "创建案件",
@@ -219,6 +286,16 @@ class CaseCommandService(PermissionMixin):
         if current_stage:
             check_contract_id = contract_id if contract_id else case.contract_id
             data["current_stage"] = self._resolve_stage_from_contract(check_contract_id, current_stage)
+
+        # 血缘补录/修正：显式 null 表示「解除关联」（允许），给了 id 就一路校验（含判环）
+        if "previous_case_id" in data:
+            new_previous: int | None = data.get("previous_case_id")
+            if new_previous is not None:
+                self._validate_previous_case(
+                    new_previous,
+                    contract_id=contract_id if contract_id else case.contract_id,
+                    case_id=case.id,
+                )
 
         from apps.cases.schemas import CaseUpdate
 

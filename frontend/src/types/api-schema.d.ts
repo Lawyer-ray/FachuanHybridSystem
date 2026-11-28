@@ -15725,6 +15725,8 @@ export interface components {
             specified_date?: string | null;
             /** Contract Id */
             contract_id?: number | null;
+            /** Previous Case Id */
+            previous_case_id?: number | null;
             /** Start Date */
             start_date?: string | null;
         };
@@ -15799,6 +15801,8 @@ export interface components {
             current_stage?: string | null;
             /** Effective Date */
             effective_date?: string | null;
+            /** Previous Case Id */
+            previous_case_id?: number | null;
         };
         /** CasePartyIn */
         CasePartyIn: {

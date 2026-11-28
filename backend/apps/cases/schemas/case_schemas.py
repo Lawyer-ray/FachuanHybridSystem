@@ -38,6 +38,13 @@ class CaseIn(ModelSchema):
     """
 
     contract_id: int | None = None
+    # 前序案件（裸 id）。项目页的「＋ 新建X案件」从**某张案件卡**上发起时带上它，
+    # 顶部程序链才能把「二审接的是一审」这类血缘存下来（前端 caseBranches 靠它分线）。
+    #
+    # 留空是常态，不是缺数据：从页头（不知道来源）、或上一阶段本身分叉（两个一审各进
+    # 各的执行）时都推不出唯一来源——**宁可留空，不猜**。填了就由 service 校验
+    # 「存在 + 属于同一委托」；补录走 CaseUpdate 的同名字段（那边还要判环）。
+    previous_case_id: int | None = None
     # 收案日期。模型上有默认值（date.today），但二审/执行这类后续程序常要回填
     # 真实收案日；不给这个字段就只能建完再去改，而 CaseUpdate 同样没有它。
     start_date: date | None = None
@@ -268,6 +275,9 @@ class CaseUpdate(Schema):
     cause_of_action: str | None = None
     current_stage: str | None = None
     effective_date: str | None = None
+    # 补录/修正案作血缘（页面「关联前序案件」）。**显式传 null = 清空关系**；
+    # 不传则不动（API 层是 model_dump(exclude_unset=True)）。填了会判环 + 同委托。
+    previous_case_id: int | None = None
 
 
 class CaseCreateFull(Schema):
