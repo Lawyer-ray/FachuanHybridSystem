@@ -38,7 +38,7 @@ export function DemoPage() {
             </span>
             <div>
               <div className="text-[14px] font-semibold">客户来稿 · AI 初审 · 律师复审</div>
-              <div className="text-[11px] text-muted-foreground">10 幕 · 约 3 分钟</div>
+              <div className="text-[11px] text-muted-foreground">9 幕 · 约 3 分钟</div>
             </div>
           </div>
           <ul className="mt-3 space-y-1 text-[12px] text-muted-foreground">

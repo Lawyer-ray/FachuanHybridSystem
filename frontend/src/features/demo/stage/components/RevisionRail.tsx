@@ -29,7 +29,7 @@ export function RevisionRail({
   return (
     <div
       data-demo={DEMO_TARGETS.reviewRail}
-      className="flex h-full min-h-0 flex-col overflow-hidden rounded-[12px] border border-border bg-card shadow-sm"
+      className="flex h-full min-h-0 flex-col overflow-hidden"
     >
       <RevisionList
         items={items}

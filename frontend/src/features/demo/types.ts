@@ -44,8 +44,6 @@ export type DemoActionName =
   | 'acceptFinding'
   | 'lawyerEdit'
   | 'verify'
-  | 'sendToClient'
-  | 'clientConfirm'
   | 'finalize'
   | 'showEvidence'
 
@@ -106,8 +104,6 @@ export interface StageActions {
   acceptFinding: MaybeAsync
   lawyerEdit: MaybeAsync
   verify: MaybeAsync
-  sendToClient: MaybeAsync
-  clientConfirm: MaybeAsync
   finalize: MaybeAsync
   showEvidence: MaybeAsync
 }
@@ -124,8 +120,6 @@ export const DEMO_TARGETS = {
   clientStatus: 'client-status',
   clientReview: 'client-review',
   clientRevisions: 'client-revisions',
-  clientReply: 'client-reply',
-  clientConfirm: 'client-confirm',
   clientProject: 'client-project',
 
   projectHeader: 'project-header',
@@ -147,8 +141,8 @@ export const DEMO_TARGETS = {
   verifyCard: 'verify-card',
   assistantInput: 'assistant-input',
   assistantSend: 'assistant-send',
-  sendClient: 'send-client',
 
   versionCard: 'version-card',
+  reviewFinalize: 'review-finalize',
   evidencePanel: 'evidence-panel',
 } as const

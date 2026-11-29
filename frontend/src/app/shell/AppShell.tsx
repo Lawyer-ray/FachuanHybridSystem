@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { AppNavbar } from '@/components/shared/AppNavbar'
 import { PageErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { CopilotPanelLazy, preloadAllRoutes, preloadRoute, whenIdle } from '../preload'
-import { assistant, assistantSession, isAssistantPath } from '../paths'
+import { assistant, assistantSession, isAssistantPath, ROUTES } from '../paths'
 import { RouteFallback } from './route-fallback'
 import { useCopilotShell } from './use-copilot-shell'
 
@@ -77,8 +77,15 @@ export function AppShell() {
   // 判据必须走 isAssistantPath（含子路径）：会话进 URL 后写回 `=== ROUTES.assistant`
   // 的精确等号，`/assistant/<id>` 就会重新叠出抽屉。
   const onAssistantPage = isAssistantPath(pathname)
-  const copilotPanelVisible = copilotMounted && !onAssistantPage
-  const contentDocked = effectiveDocked && !onAssistantPage
+  /**
+   * 演示页（/demo/*）：用真实导航栏，但**不挂 Copilot 抽屉**。
+   *
+   * 演示是一段被脚本驱动的流程，右栏/底部浮层会盖住画布与字幕；而且演示里的
+   * “助手”是页面内的样例面板，再开一个真助手会让观众分不清哪个是真的。
+   */
+  const onDemoPage = pathname === ROUTES.demo || pathname.startsWith(`${ROUTES.demo}/`)
+  const copilotPanelVisible = copilotMounted && !onAssistantPage && !onDemoPage
+  const contentDocked = effectiveDocked && !onAssistantPage && !onDemoPage
 
   return (
     <div className="min-h-screen bg-background">
@@ -167,7 +174,7 @@ export function AppShell() {
         onClick={toggleCopilot}
         className={
           'fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[75] flex items-center gap-2 rounded-full bg-foreground px-4 py-3 text-background shadow-[0_12px_28px_rgba(0,0,0,0.28)] transition-all duration-200 min-[760px]:hidden ' +
-          (onAssistantPage || copilotOpen
+          (onAssistantPage || onDemoPage || copilotOpen
             ? 'pointer-events-none translate-y-3 opacity-0'
             : 'translate-y-0 opacity-100 active:scale-95')
         }

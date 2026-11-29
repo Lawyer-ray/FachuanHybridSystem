@@ -19,29 +19,21 @@ import { DEMO_TARGETS } from '../types'
 export function ClientPortal({
   attached,
   submitted,
-  sent,
-  confirmed,
+  finalized,
   note,
   onNote,
   onAttach,
   onSubmit,
-  reply,
-  onReply,
-  onConfirm,
   onOpenProject,
 }: {
   attached: boolean
   submitted: boolean
-  /** 律师已把修订稿发回客户端 */
-  sent: boolean
-  confirmed: boolean
+  /** 律师已定稿：链接页直接展示修订结果（不经过「发送给客户」这一步） */
+  finalized: boolean
   note: string
   onNote: (v: string) => void
   onAttach: () => void
   onSubmit: () => void
-  reply: string
-  onReply: (v: string) => void
-  onConfirm: () => void
   onOpenProject: () => void
 }) {
   return (
@@ -74,11 +66,13 @@ export function ClientPortal({
               </button>
             </div>
             <p className="mt-3 rounded-lg border border-border bg-secondary/60 px-3 py-2 text-sm leading-6">
-              请上传需要审查的合同，并说明项目背景（服务商、地点、你最关心的风险点）。律师收到后会先让 AI 初审，再由律师复审，修订稿会回到这个页面。
+              {finalized
+                ? '律师已完成审查并定稿；以下是修订结果，可以直接查看，也可以登录项目查看完整项目。'
+                : '请上传需要审查的合同，并说明项目背景（服务商、地点、你最关心的风险点）。律师收到后会与您联系；定稿后修订稿会回到这个页面。'}
             </p>
           </div>
 
-          {!sent ? (
+          {!finalized ? (
             <>
               <section
                 role="button"
@@ -148,7 +142,7 @@ export function ClientPortal({
           ) : (
             <div data-demo={DEMO_TARGETS.clientReview}>
               <div className="rounded-lg border border-status-green/30 bg-status-green-bg px-3 py-2.5 text-sm text-status-green">
-                <p className="font-semibold">律师已回复修订稿</p>
+                <p className="font-semibold">律师已定稿</p>
                 <p className="mt-1 text-[12px] leading-[1.6]">{LAWYER_MESSAGE}</p>
               </div>
 
@@ -167,32 +161,9 @@ export function ClientPortal({
                 ))}
               </section>
 
-              <div className="mt-4">
-                <Textarea
-                  data-demo={DEMO_TARGETS.clientReply}
-                  aria-label="回复律师"
-                  value={reply}
-                  maxLength={500}
-                  onChange={(e) => onReply(e.target.value)}
-                  placeholder="回复律师（例：第 4 条和第 7 条都没问题，可以定稿）"
-                  className="min-h-[80px]"
-                />
-              </div>
-              <Button
-                data-demo={DEMO_TARGETS.clientConfirm}
-                className="mt-3 w-full"
-                size="lg"
-                disabled={confirmed}
-                onClick={onConfirm}
-              >
-                {confirmed ? <CheckCircle2 className="h-4 w-4" /> : null}
-                {confirmed ? '已确认收到' : '确认收到，无异议'}
-              </Button>
-              {confirmed && (
-                <p className="mt-3 flex items-center gap-1.5 text-sm text-status-green">
-                  <CheckCircle2 className="h-4 w-4" /> 已回复律师，本次审查完成
-                </p>
-              )}
+              <p className="mt-4 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-[11.5px] leading-[1.7] text-muted-foreground">
+                律师不需要再单独发送：您可以用这个上传链接查看，或登录项目查看完整项目；也可以直接等律师把文件发到微信。
+              </p>
             </div>
           )}
 

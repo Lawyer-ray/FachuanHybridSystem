@@ -56,9 +56,6 @@ export function DemoCollabPage() {
   const [attached, setAttached] = useState(false)
   const [submitted, setSubmitted] = useState(false)
   const [note, setNote] = useState('')
-  const [reply, setReply] = useState('')
-  const [sent, setSent] = useState(false)
-  const [confirmed, setConfirmed] = useState(false)
   const [clientProject, setClientProject] = useState(false)
 
   // 律师侧 / 文档
@@ -175,7 +172,7 @@ export function DemoCollabPage() {
           {
             id: 'm1',
             role: 'assistant',
-            text: '已初审：3 条建议（外籍保安/经营许可、仲裁地/语言、7% VAT）。第 1 条是高危，建议先看 FBA 第 8 条原文再决定。',
+            text: '已初审：3 条建议（外籍保安/经营许可、仲裁地/语言、责任限额）。第 1 条是高危，建议先看 FBA 第 8 条原文再决定。',
           },
         ])
         pushActivity('ai', 'AI 初审完成：3 条修订建议')
@@ -210,17 +207,6 @@ export function DemoCollabPage() {
         await sleep(900)
       },
       verify: () => invoke({ law_name: '外商经营法', section_number: '8', claim: FBA_CLAIM }),
-      sendToClient: async () => {
-        if (!lawyerEdited) return
-        setSent(true)
-        setRole('client')
-        pushActivity('zhang', '修订稿发送客户法务')
-        await sleep(800)
-      },
-      clientConfirm: () => {
-        setConfirmed(true)
-        pushActivity('client', '确认收到，无异议')
-      },
       finalize: async () => {
         setRole('lawyer')
         setView('review')
@@ -241,7 +227,7 @@ export function DemoCollabPage() {
         setEvidence([])
       },
     }),
-    [ensureSession, invoke, lawyerEdited, pushActivity, setAi, waitEditorReady],
+    [ensureSession, invoke, pushActivity, setAi, waitEditorReady],
   )
 
   const onSay = useCallback((text: string, actor?: string) => {
@@ -319,24 +305,20 @@ export function DemoCollabPage() {
             onStartReview={() => undefined}
           />
         ) : (
-        <ClientPortal
-          attached={attached}
-          submitted={submitted}
-          sent={sent}
-          confirmed={confirmed}
-          note={note}
-          onNote={setNote}
-          onAttach={() => setAttached(true)}
-          onSubmit={() => {
-            if (!playing) void actions.clientSubmit()
-          }}
-          reply={reply}
-          onReply={setReply}
-          onConfirm={() => {
-            if (!playing) void actions.clientConfirm()
-          }}
-          onOpenProject={() => setClientProject(true)}
-        />
+        <div className="fixed inset-0 z-[60] overflow-y-auto bg-background">
+          <ClientPortal
+            attached={attached}
+            submitted={submitted}
+            finalized={docClosed}
+            note={note}
+            onNote={setNote}
+            onAttach={() => setAttached(true)}
+            onSubmit={() => {
+              if (!playing) void actions.clientSubmit()
+            }}
+            onOpenProject={() => setClientProject(true)}
+          />
+        </div>
         )
       ) : view === 'review' ? (
         <ReviewView
@@ -367,9 +349,7 @@ export function DemoCollabPage() {
             if (!playing) void actions.lawyerEdit()
           }}
           lawyerEdited={lawyerEdited}
-          onSendClient={() => {
-            if (!playing) void actions.sendToClient()
-          }}
+          onBack={() => setView('project')}
           onFinalize={() => {
             if (!playing) void actions.finalize()
           }}
@@ -393,7 +373,9 @@ export function DemoCollabPage() {
         />
       )}
 
-      {editorState && <div className="fixed left-4 top-4 z-[80] rounded-[6px] bg-foreground px-2 py-1 text-[10.5px] text-background">{editorState}</div>}
+      {role === 'lawyer' && editorState && (
+        <div className="fixed bottom-20 left-1/2 z-[85] -translate-x-1/2 rounded-[6px] bg-foreground px-2 py-1 text-[10.5px] text-background">{editorState}</div>
+      )}
 
       <DemoNarration text={narration.text} actor={narration.actor} />
       <GuideOverlay guide={player.guide} onSkip={player.guideSkip} onFill={player.guideFillNow} />

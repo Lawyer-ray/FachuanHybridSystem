@@ -120,11 +120,10 @@ export function AppRouter() {
         {import.meta.env.DEV && UiActionProbeLazy && (
           <Route path={DEV_UI_ACTION_PROBE_PATH} element={lazyPage(<UiActionProbeLazy />)} />
         )}
-        {/* 中泰全流程演示：**不进 AppShell**——壳层会挂 Copilot 抽屉，画中画 iframe
-            里会被那层抽屉盖住（真实踩过：440px 的 peer 窗口里全是 Bot 面板）。
-            三条路由各自包 RequireAuth，渲染独立全屏页。 */}
+        {/* 中泰全流程演示入口页：不进 AppShell（只是一个说明/入口页）。
+            正式演示 /demo/cn-th 在 AppShell 里，律师侧要有真实导航栏；
+            壳层对 /demo 隐藏 Copilot 抽屉与底部 pill，见 AppShell。 */}
         <Route path={ROUTES.demo} element={<RequireAuth>{lazyPage(<DemoPageLazy />)}</RequireAuth>} />
-        <Route path={ROUTES.demoCollab} element={<RequireAuth>{lazyPage(<DemoCollabPageLazy />)}</RequireAuth>} />
         <Route
           element={
             <RequireAuth>
@@ -132,6 +131,9 @@ export function AppRouter() {
             </RequireAuth>
           }
         >
+          {/* 中泰全流程演示：律师侧复用真实 AppShell 导航栏；客户上传链接视图
+              在页面内用全屏浮层盖住导航栏（公开页本来就没有应用导航）。 */}
+          <Route path={ROUTES.demoCollab} element={<DemoCollabPageLazy />} />
           {/* 首页 · 今日工作台（home 域含工具坞弹窗全家桶，懒加载拆出首屏包） */}
           <Route path={ROUTES.home} element={<HomePageLazy />} />
           {/* 收件箱已并入预处理页的「收件箱」阶段（流水线第一段）。旧路径保留

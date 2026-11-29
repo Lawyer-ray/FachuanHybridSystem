@@ -28,3 +28,4 @@ export { DirectEditDialog } from './components/DirectEditDialog'
  * 不要以为是本出口漏了。
  */
 export { RevisionList } from './components/RevisionList'
+export { progressText } from './domain'

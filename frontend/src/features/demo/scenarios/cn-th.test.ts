@@ -10,8 +10,8 @@ const KNOWN = new Set<string>([
 ])
 
 describe('客户来稿 → AI 初审 → 律师复审 剧本', () => {
-  it('10 幕，每幕至少 2 步', () => {
-    expect(CN_TH_SCENARIO.beats).toHaveLength(10)
+  it('9 幕，每幕至少 2 步', () => {
+    expect(CN_TH_SCENARIO.beats).toHaveLength(9)
     for (const beat of CN_TH_SCENARIO.beats) expect(beat.steps.length).toBeGreaterThanOrEqual(2)
   })
 
@@ -34,8 +34,6 @@ describe('客户来稿 → AI 初审 → 律师复审 剧本', () => {
       'acceptFinding',
       'lawyerEdit',
       'verify',
-      'sendToClient',
-      'clientConfirm',
       'finalize',
       'showEvidence',
     ])

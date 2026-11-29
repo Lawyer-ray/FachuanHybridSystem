@@ -1,5 +1,9 @@
 /**
- * 客户法务 → AI 初审 → 律师复审 → 客户确认 · 10 幕剧本。
+ * 客户法务 → AI 初审 → 律师复审 → 客户回原链接/项目查看 · 9 幕剧本。
+ *
+ * 重点：律师**没有「发送给客户」这一步**。定稿后，客户法务打开原来的上传
+ * 链接就能看到修订结果；或者律师给他开一个项目账号，登录后看自己的项目；
+ * 也可以由律师直接把文件发到微信。
  *
  * 每一步只描述「人想干什么」，怎么点由引擎决定；`do` 的动作必须在页面里注册，
  * 否则当场抛错暂停（绝不「点了没反应」）。
@@ -13,7 +17,7 @@ const CLIENT_NOTE =
 
 export const CN_TH_SCENARIO: Scenario = {
   id: 'cn-th',
-  title: '客户来稿 · AI 初审 · 律师复审',
+  title: '客户来稿 · AI 初审 · 律师复审 · 客户回原链接看结果',
   beats: [
     {
       id: 'upload',
@@ -38,7 +42,7 @@ export const CN_TH_SCENARIO: Scenario = {
         { do: 'click', actor: 'client' },
         { do: 'do', action: 'clientSubmit' },
         { do: 'wait', ms: 2600 },
-        { do: 'say', text: '提交即触发 AI 初审；客户看到的是「AI 正在初审，律师稍后复审」。', actor: 'client' },
+        { do: 'say', text: '提交即触发 AI 初审；客户只看到「已提交，律师收到后会与您联系」。', actor: 'client' },
       ],
     },
     {
@@ -60,7 +64,7 @@ export const CN_TH_SCENARIO: Scenario = {
         { do: 'click', actor: 'zhang' },
         { do: 'do', action: 'startReview' },
         { do: 'wait', ms: 2200 },
-        { do: 'say', text: '左栏是 AI 的建议，中间是真 OnlyOffice 画布，右边是助手和动作。', actor: 'zhang' },
+        { do: 'say', text: '这是真实的合同复审页：左栏建议、中间 OnlyOffice 画布、右边助手。', actor: 'zhang' },
       ],
     },
     {
@@ -83,7 +87,7 @@ export const CN_TH_SCENARIO: Scenario = {
         { do: 'click', actor: 'zhang' },
         { do: 'do', action: 'lawyerEdit' },
         { do: 'wait', ms: 2400 },
-        { do: 'say', text: '画布上长出修订痕迹，作者是张律师——客户看到的也是这一版。', actor: 'zhang' },
+        { do: 'say', text: '画布上长出修订痕迹，作者是张律师——客户最后看到的也是这一版。', actor: 'zhang' },
       ],
     },
     {
@@ -99,41 +103,33 @@ export const CN_TH_SCENARIO: Scenario = {
       ],
     },
     {
-      id: 'send',
-      title: '发送修订稿',
-      steps: [
-        { do: 'say', text: '律师确认后，一键把修订稿发回客户法务。', actor: 'zhang' },
-        { do: 'move', to: T.sendClient, actor: 'zhang', ms: 450 },
-        { do: 'click', actor: 'zhang' },
-        { do: 'do', action: 'sendToClient' },
-        { do: 'wait', ms: 900 },
-        { do: 'say', text: '同一个链接，客户不用再登录，直接看到律师改了什么。', actor: 'client' },
-      ],
-    },
-    {
-      id: 'confirm',
-      title: '客户确认',
-      steps: [
-        { do: 'move', to: T.clientReply, actor: 'client', ms: 450 },
-        { do: 'click', actor: 'client' },
-        { do: 'type', to: T.clientReply, text: '第 4 条和第 7 条都没问题，可以定稿。', actor: 'client', cps: 28 },
-        { do: 'move', to: T.clientConfirm, actor: 'client', ms: 400 },
-        { do: 'click', actor: 'client' },
-        { do: 'do', action: 'clientConfirm' },
-        { do: 'wait', ms: 800 },
-        { do: 'say', text: '客户确认无异议，这次审查闭环。', actor: 'client' },
-      ],
-    },
-    {
       id: 'final',
       title: '定稿与留痕',
       steps: [
+        { do: 'say', text: '律师认可后直接保存定稿；不需要再点「发送给客户」。', actor: 'zhang' },
+        { do: 'move', to: T.reviewFinalize, actor: 'zhang', ms: 450 },
+        { do: 'click', actor: 'zhang' },
         { do: 'do', action: 'finalize' },
         { do: 'wait', ms: 1600 },
         { do: 'say', text: '定稿落盘；最后不靠嘴说，打开 docx 看每一笔是谁改的。', actor: 'zhang' },
         { do: 'do', action: 'showEvidence' },
         { do: 'wait', ms: 1200 },
-        { do: 'say', text: '客户上传、AI 初审、律师落笔、客户确认——每一步都有出处。', actor: 'zhang' },
+        { do: 'say', text: '客户上传、AI 初审、律师落笔——每一步都有出处。', actor: 'zhang' },
+      ],
+    },
+    {
+      id: 'client-view',
+      title: '客户回原链接看结果',
+      steps: [
+        { do: 'say', text: '律师定稿后，客户法务打开原来的上传链接就能看到改了什么——不用再单独发送。', actor: 'client' },
+        { do: 'move', to: T.roleClient, actor: 'client', ms: 400 },
+        { do: 'click', actor: 'client' },
+        { do: 'wait', ms: 800 },
+        { do: 'say', text: '同一个链接，客户看到的不是编辑器，是律师定稿后的修订清单。', actor: 'client' },
+        { do: 'move', to: T.clientProject, actor: 'client', ms: 450 },
+        { do: 'click', actor: 'client' },
+        { do: 'wait', ms: 800 },
+        { do: 'say', text: '或者律师给他开一个项目账号，登录后能看自己的项目；也可以直接微信发文件。', actor: 'client' },
       ],
     },
   ],

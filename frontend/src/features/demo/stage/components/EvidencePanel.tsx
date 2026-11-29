@@ -1,7 +1,7 @@
 import type { EvidenceItem } from '../../types'
 import { DEMO_TARGETS } from '../../types'
 
-/** 第 10 幕：落盘 docx 的 w:ins / comments 与界面时间线对账 */
+/** 定稿后：落盘 docx 的 w:ins / comments 与界面时间线对账 */
 export function EvidencePanel({ items }: { items: EvidenceItem[] }) {
   return (
     <div data-demo={DEMO_TARGETS.evidencePanel} className="rounded-[12px] border border-border bg-card px-3.5 py-3 shadow-sm">

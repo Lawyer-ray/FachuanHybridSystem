@@ -112,7 +112,7 @@ export const LAWYER_SUGGESTED =
 
 /** 律师回给客户的话 */
 export const LAWYER_MESSAGE =
-  '张律师：已按《外商经营法》第 8 条修订第 4 条，并把第 7 条的仲裁地/语言补齐；第 3 条补了 7% VAT。请看修订稿。'
+  '张律师：已完成修订并定稿：第 4 条按《外商经营法》第 8 条补充许可要求，第 7 条补了仲裁地/语言，第 5 条责任限额改为 50%。'
 
 /** 客户视角看到的「律师改了什么」（只读） */
 export const CLIENT_REVISIONS: ClientRevision[] = [

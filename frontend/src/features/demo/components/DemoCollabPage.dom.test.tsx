@@ -48,7 +48,7 @@ describe('客户来稿演示页', () => {
     expect(screen.getAllByText(/常年法律顾问/).length).toBeGreaterThan(0)
     fireEvent.click(screen.getByRole('button', { name: '播放演示' }))
     fireEvent.click(screen.getByText('2x'))
-    await waitFor(() => expect(screen.getByText(/第 1\/10 幕/)).toBeTruthy(), { timeout: 8000 })
+    await waitFor(() => expect(screen.getByText(/第 1\/9 幕/)).toBeTruthy(), { timeout: 8000 })
     await waitFor(() => expect(document.querySelector('[data-demo="client-upload-area"]')).toBeTruthy(), { timeout: 8000 })
     await waitFor(() => expect(document.querySelector('[data-demo="client-file"]')).toBeTruthy(), { timeout: 12000 })
     // 第 3 幕切律师视角：材料卡必须立刻挂上（懒加载组件不能把它一起 Suspense 掉）

@@ -12,7 +12,7 @@ export function StartOverlay({ onStart }: { onStart: (mode: DemoMode) => void })
         <div className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground">演示模式 · 样例数据</div>
         <h2 className="mt-1 text-[20px] font-semibold">客户来稿 · AI 初审 · 律师复审</h2>
         <p className="mt-2 text-[12.5px] leading-[1.7] text-muted-foreground">
-          10 幕，约 3 分钟：客户法务上传合同并留言 → AI 自动初审 → 律师在中国端复审、落修订 → 客户在同一链接看到律师改了什么 → 确认定稿。
+          9 幕，约 3 分钟：客户法务上传合同并留言 → AI 自动初审 → 律师在中国端复审、落修订 → 客户在原上传链接或项目里看到律师定稿；不需要律师再单独发送。
         </p>
         <ul className="mt-3 space-y-1 text-[12px] text-muted-foreground">
           <li>· 客户侧复用真实上传页版式，律师侧复用顾问详情页 + 复审台</li>

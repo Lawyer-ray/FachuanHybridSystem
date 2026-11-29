@@ -141,7 +141,13 @@ export function AppNavbar({
       label: '预处理',
       active: navPath.startsWith(ROUTES.materialPrep) || navPath.startsWith(ROUTES.inbox),
     },
-    { to: projectList(), label: '项目', active: navPath.startsWith(ROUTES.projects) },
+    {
+      to: projectList(),
+      label: '项目',
+      // 演示页模拟的是“项目 → 复审台”上下文：导航栏保持项目 tab 高亮，
+      // 观众看到的才和真实产品一致
+      active: navPath.startsWith(ROUTES.projects) || navPath === ROUTES.demo || navPath.startsWith(`${ROUTES.demo}/`),
+    },
   ]
 
   // 检索面板开关（⌘K）与 AI 助手面板（⌘J）的互斥、快捷键监听都在 AppShell 壳层：
