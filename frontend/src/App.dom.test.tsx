@@ -78,7 +78,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, api: { get: vi.fn(() => ({ json: () => Promise.resolve({ id: 1, username: '张律师' }) })) } }
 })
 vi.mock('@/features/search', () => ({
-  // 透出 open 状态：⌘K 开关与 AI 助手互斥的断言都看它
+  // 透出 open 状态：⌘K 开关与 Bot 互斥的断言都看它
   GlobalSearch: ({ open }: { open: boolean }) => <div>{open ? 'gs-open' : 'gs-closed'}</div>,
 }))
 
@@ -111,8 +111,8 @@ function setupApp({ idleFiresNow, route = '/' }: { idleFiresNow: boolean; route?
 const header = () => document.querySelector('header')
 const current = (name: string) => screen.getByRole('link', { name }).getAttribute('aria-current')
 /**
- * AI 助手抽屉的根节点（copilot 域真模块的 `<aside>`）：展开即挂载，收起后滑出
- * 240ms 才卸载。面板 chunk 首次展开才下载，故等待上限放宽（同下 /assistant 用例）。
+ * Bot 抽屉的根节点（copilot 域真模块的 `<aside>`）：展开即挂载，收起后滑出
+ * 240ms 才卸载。面板 chunk 首次展开才下载，故等待上限放宽（同下 /bot 用例）。
  */
 const copilotPanel = () => document.querySelector('aside')
 const waitForPanel = (present: boolean) =>
@@ -216,7 +216,7 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
 
 // ============ copilot 面板开关与快捷键（覆盖率补测） ============
 
-describe('AppShell：AI 助手面板开关', () => {
+describe('AppShell：Bot 面板开关', () => {
   beforeEach(() => {
     localStorage.clear()
   })
@@ -285,7 +285,7 @@ describe('AppShell：AI 助手面板开关', () => {
     expect(backdrop).toBeNull()
   })
 
-  it('/assistant 上不叠抽屉：页面自己就是全屏助手', async () => {
+  it('/bot 上不叠抽屉：页面自己就是全屏助手', async () => {
     // 先等「面板 chunk 加载结束」这个正面信号：CopilotPanelLazy 与 AssistantPageLazy
     // 是同一个 import()（见 app/preload.ts），这里直接把那个模块求值完成。
     //
@@ -295,9 +295,9 @@ describe('AppShell：AI 助手面板开关', () => {
     // 决定挂载就会在同一次 commit 里真挂出 aside，否定断言才有意义。
     await import('@/features/copilot')
 
-    setupApp({ idleFiresNow: false, route: '/assistant' })
+    setupApp({ idleFiresNow: false, route: '/bot' })
     // 助手页自己的 Suspense 完成（本文件不 mock copilot 域，渲染的是真组件）
-    expect(await screen.findByRole('main', { name: 'AI 助手' })).toBeTruthy()
+    expect(await screen.findByRole('main', { name: 'Bot' })).toBeTruthy()
 
     // 再按 ⌘J：开关状态照旧切换（离开本页即恢复），但本页不该多出一个 fixed 抽屉——
     // 同一段对话两个输入框同屏，用户不知道该跟哪个说
@@ -338,9 +338,9 @@ describe('AppShell：AI 助手面板开关', () => {
   })
 })
 
-// ============ ⌘K 检索开关与 ⌘J AI 助手互斥（回归：二次 ⌘K 关不掉 + 两层叠加） ============
+// ============ ⌘K 检索开关与 ⌘J Bot 互斥（回归：二次 ⌘K 关不掉 + 两层叠加） ============
 
-describe('AppShell：⌘K 检索开关与 ⌘J AI 助手互斥', () => {
+describe('AppShell：⌘K 检索开关与 ⌘J Bot 互斥', () => {
   beforeEach(() => {
     localStorage.clear()
   })
@@ -367,7 +367,7 @@ describe('AppShell：⌘K 检索开关与 ⌘J AI 助手互斥', () => {
     expect(screen.getByText('gs-closed')).toBeTruthy()
   })
 
-  it('检索打开时按 ⌘J：收起检索、展开 AI 助手（不叠加）', async () => {
+  it('检索打开时按 ⌘J：收起检索、展开 Bot（不叠加）', async () => {
     setupApp({ idleFiresNow: false })
     await screen.findByText('home-page')
 
@@ -380,7 +380,7 @@ describe('AppShell：⌘K 检索开关与 ⌘J AI 助手互斥', () => {
     await waitForPanel(true)
   })
 
-  it('AI 助手展开时按 ⌘K：收起面板、打开检索（反向互斥）', async () => {
+  it('Bot 展开时按 ⌘K：收起面板、打开检索（反向互斥）', async () => {
     setupApp({ idleFiresNow: false })
     await screen.findByText('home-page')
 

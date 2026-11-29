@@ -18,16 +18,20 @@ export { DeskPage } from './components/DeskPage'
  * 这里只能按丢弃处理（lib/reset-client-state 的顺序调整见交接报告）。
  */
 export async function resetMaterialPrepState(): Promise<void> {
-  const [store, persistence, inboxSource] = await Promise.all([
+  const [store, persistence, inboxSource, viewModePref] = await Promise.all([
     import('./store'),
     import('./draft-persistence'),
     import('./inbox/default-source'),
+    import('./components/view-mode-pref'),
   ])
   if (hasToken()) await persistence.flushPendingSave()?.catch(() => {})
   store.useReader.getState().resetAll()
   // 收件箱的档位偏好是「本次会话记住用户自己选过的那一档」——换人登录必须清掉，
   // 否则下一个人进来看到的是上一个人习惯的档位（同 reset-client-state 的主旨）
   inboxSource.resetInboxSourcePreference()
+  // 「列表 / 卡片」的形态偏好同样是模块级、同样是「记住用户自己选过的那个」，
+  // 同一条规矩：换人登录必须清掉，否则下一个人进来直接继承上一个人的形态。
+  viewModePref.resetViewModePreference()
 }
 
 /**

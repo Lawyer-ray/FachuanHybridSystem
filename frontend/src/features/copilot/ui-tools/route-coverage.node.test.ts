@@ -69,6 +69,22 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     key: 'clientUpload',
     reason: '链接即凭证（/u/:token）：AI 把客户上传入口写进地址栏等于泄露它',
   },
+  {
+    key: 'demo',
+    reason: '演示页只读样例数据，AI 跳过去会把律师带离真实工作',
+  },
+  {
+    key: 'demoCollab',
+    reason: '演示场景页：数据全是虚构样例，且需要演示会话 sid',
+  },
+  {
+    key: 'legacyAssistant',
+    reason: 'Bot 页改名前的旧路径，只做 302 前转：AI 应直接去 /bot，不该把律师送到一个会又跳一次的地址',
+  },
+  {
+    key: 'legacyAssistantSession',
+    reason: '同上（旧会话路径只做前转，:sessionId 由前转路由原样带走）',
+  },
 ]
 
 /** 排除表的快速查表版（顺便把理由带进失败信息里） */

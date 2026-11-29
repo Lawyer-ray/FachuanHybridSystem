@@ -42,6 +42,7 @@ export function OfficeView({
   fileName,
   mode = 'review',
   version = '',
+  demoActor = '',
   onEditorReady,
   onPluginMessage,
   onDirtyChange,
@@ -52,6 +53,15 @@ export function OfficeView({
   fileName: string
   mode?: EditorMode
   version?: string
+  /**
+   * 演示身份（`zhang` / `wang` / `chen` / `somchai`），只对 demo 域的文件生效。
+   *
+   * 后端据此**只**覆盖签名配置里的 `user_id` / `user_name`（会话行与 document key
+   * 不变）——所以同一份演示文档能在两个窗口里显示成两位真实协作者。类型写成
+   * `string` 而不是联合字面量：本目录是 cross-feature 共享件，不允许反向 import
+   * `features/demo` 的角色表。
+   */
+  demoActor?: string
   /**
    * 编辑器就绪时交出句柄，供父级取内容（保存 / 另存为）。
    *
@@ -157,13 +167,13 @@ export function OfficeView({
     let deadTimer: ReturnType<typeof setTimeout> | null = null
 
     async function boot() {
-      const sig = `${fileUrl}|${fileName}|${mode}|${version}|${attempt}`
+      const sig = `${fileUrl}|${fileName}|${mode}|${version}|${demoActor}|${attempt}`
       sigRef.current = sig
       mountedSig.current = sig
       setState('loading')
       setReason('')
       try {
-        const payload = await getEditorConfig(fileUrl, fileName, mode, version)
+        const payload = await getEditorConfig(fileUrl, fileName, mode, version, demoActor)
         if (cancelled) return
 
         if (!payload.enabled || !payload.config) {
@@ -285,7 +295,7 @@ export function OfficeView({
     // onEditorReady 有意不入依赖：调用方常传内联箭头，入依赖会让 effect
     // 每次渲染都重挂编辑器（画布反复重建）。它只是回调出口，换了也不需要重挂。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileUrl, fileName, mode, version, attempt, placeId])
+  }, [fileUrl, fileName, mode, version, demoActor, attempt, placeId])
 
   return (
     <div className="relative h-full w-full">

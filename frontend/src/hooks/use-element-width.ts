@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 /**
  * 跟踪元素布局宽度（ResizeObserver）。
  *
- * 为什么需要它：视口媒体查询（matchMedia / Tailwind 断点）量不到 AI 助手
+ * 为什么需要它：视口媒体查询（matchMedia / Tailwind 断点）量不到 Bot
  * 并排让位、分栏挤占后的**容器净宽**——布局断点要看「这块区域自己多宽」
  * 时用它（首页日历密度、阅读器窄屏形态与列数）。
  *

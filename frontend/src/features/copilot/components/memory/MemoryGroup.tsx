@@ -34,7 +34,7 @@ export function MemoryGroup({
         <LoadingBlock size="sm" className="justify-start py-2" />
       ) : items.length === 0 ? (
         <EmptyBlock className="items-start py-2 text-left leading-relaxed">
-          还没有记忆。在上方输入，或直接对助手说「记住…」。
+          还没有记忆。在上方输入，或直接对 Bot 说「记住…」。
         </EmptyBlock>
       ) : (
         <ul className="space-y-1">

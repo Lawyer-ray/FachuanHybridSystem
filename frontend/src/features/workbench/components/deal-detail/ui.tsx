@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
+import { cn } from '@/lib/utils'
 import type { MetaPart, StepState } from './detail-domain'
 
 /**
@@ -11,7 +12,10 @@ import type { MetaPart, StepState } from './detail-domain'
 
 export function Card({ id, className = '', children }: { id?: string; className?: string; children: ReactNode }) {
   return (
-    <section id={id} className={'rounded-[12px] border border-border bg-card shadow-sm ' + className}>
+    // cn（tailwind-merge）而不是字符串拼接：调用方要能**覆盖**默认外观——
+    // 已结案件卡整张褪色（`bg-secondary/40 shadow-none border-border-light`）时，
+    // 拼字符串会留下两个同属性的 utility，谁赢取决于生成 CSS 的顺序（不可控）。
+    <section id={id} className={cn('rounded-[12px] border border-border bg-card shadow-sm', className)}>
       {children}
     </section>
   )

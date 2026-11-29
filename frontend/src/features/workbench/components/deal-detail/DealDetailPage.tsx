@@ -7,7 +7,6 @@ import { CaseVerifyCard } from '@/features/material-prep'
 
 import {
   ambiguousStages,
-  branchLabel,
   caseBranches,
   chainShape,
   chainSteps,
@@ -16,7 +15,7 @@ import {
   trimPlan,
 } from './detail-domain'
 import { CaseSection, NextStageRow } from './CaseSection'
-import { CaseOverview } from './CaseOverview'
+import { CaseTreeOverview } from './CaseTreeOverview'
 import { LinkPreviousCaseDialog } from './LinkPreviousCaseDialog'
 import { ChainStepper } from './ChainStepper'
 
@@ -31,7 +30,7 @@ import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
-import { Card, DetailError } from './ui'
+import { Card, DetailError, StateDot } from './ui'
 import type { FolderOwnerKind } from '../../api'
 import type { DealCase } from '../../types'
 
@@ -125,13 +124,18 @@ export function DealDetailPage() {
    *   案件卡的卡头与 meta 行里一个字段不少，进度条只是把它抄了一遍；「下一步是什么」
    *   由最下方的 NextStageRow 回答，且带按钮，比一个空心点有用。
    * - `chain`（多案但在同一条线）→ 横向进度条，砍掉永远空着的节点（trimPlan）。
-   * - `multi`（多条互不相干的线）→ 一案一行的总览（CaseOverview）。
+   * - `multi`（多条互不相干的线）→ 一棵可展开的**树**（项目 → 程序线 → 案件，见 CaseTreeOverview）。
    * - `none`（一个案件都还没立）→ 只有合同勾了阶段时才画（那是**约定的代理范围**，
    *   与「走这边」无关）；阶段也没勾就和左列的空态卡重复，不画。
    */
   const branches = useMemo(() => caseBranches(ordered), [ordered])
   const shape = chainShape(branches)
   const showStepper = shape === 'chain' || (shape === 'none' && plan.length > 0)
+  /**
+   * 顶部总览：`multi` 一律画**一棵树**（项目 → 程序线 → 案件），见 CaseTreeOverview。
+   * 树把层级摊开，所以下面的案件卡不再重复分组标题：结构在上面的树里看一次就够。
+   */
+  const showOverview = shape === 'multi'
   /** 新建下一程序案件时接在谁后面：最后一个已启动阶段恰好一个案件才接（否则留空） */
   const nextSource = useMemo(() => nextCaseSource(plan), [plan])
   /**
@@ -237,13 +241,13 @@ export function DealDetailPage() {
         onOpenActions={() => setActionsFor({ id: null, label: '', numbers: [] })}
       />
 
-      {shape === 'multi' ? (
-        <CaseOverview cases={ordered} onJump={jump} />
+      {showOverview ? (
+        <CaseTreeOverview cases={ordered} onJump={jump} />
       ) : showStepper ? (
         <ChainStepper steps={steps} summary={chainSummary(plan)} onJump={jump} />
       ) : null}
 
-      {/* AI 助手入口只在导航栏（全局侧边栏 CopilotPanel，⌘J 同效）：页面内既不挂
+      {/* Bot 入口只在导航栏（全局侧边栏 CopilotPanel，⌘J 同效）：页面内既不挂
           对话区、页头也不放按钮，避免与导航栏入口重复 */}
       {/* 文档单独成栏（四态见 DealDocLayout）。要点是**档案卡不再跟着文档变宽**：
           此前预览长在档案卡里，为了塞下 A4 只能把整张卡拉到 720–780px，期限/
@@ -306,40 +310,61 @@ export function DealDetailPage() {
                   : '')
               }
             >
+              {/* 一条程序线 = 一张卡（用户 2026-11-29：同一个子项目的子子项目收进一张卡，
+                  靠时间轴区分；只有同层级时（一审 → 二审 → 执行）也是同一张卡里的三段）。
+                  卡内不再画分组标题：树里已经说过一遍。 */}
               {caseGroups.map((group) => (
-                <div
+                <Card
                   key={group[0]?.id ?? 0}
                   className={
-                    'space-y-[18px] ' +
+                    'overflow-hidden ' +
                     (ordered.length >= 2 ? 'min-[1900px]:mb-[18px] min-[1900px]:break-inside-avoid' : '')
                   }
                 >
-                  {/* 同一条程序线上多于一个案件时给个标题：否则一案一行铺开，看不出谁接谁。
-                      单个案件的线自己就是一张卡，标题只会是噪音。 */}
-                  {group.length > 1 && (
-                    <div className="flex items-baseline gap-2 px-1 text-[11.5px] text-muted-foreground">
-                      <span className="font-[650] tracking-[0.02em]">{branchLabel(group)}</span>
-                    </div>
-                  )}
-                  {group.map((c) => (
-                    <div key={c.id}>
-                      <CaseSection
-                        c={c}
-                        ambiguous={ambiguous.has(c.proc)}
-                        highlighted={hl === c.id}
-                        onLogSaved={onScheduleChanged}
-                        onOpenActions={setActionsFor}
-                        onOpenFile={openCaseFile(c.id)}
-                        onDraft={draft.openFor}
-                        onLinkPrevious={setLinkFor}
-                        showLineageHint={shape === 'multi'}
-                        selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
-                        onFolderMutated={onFolderMutated}
-                      />
-                      <CaseVerifyCard caseId={c.id} />
+                  {group.map((c, i) => (
+                    <div
+                      key={c.id}
+                      className={
+                        'grid grid-cols-[40px_minmax(0,1fr)] ' +
+                        (i > 0 ? 'border-t border-border-light ' : '') +
+                        // 已结这一段整段压一档灰：一屏看下来，「翻篇的」与「还在走的」
+                        // 先靠底色分开，再靠审级名与时间轴点确认
+                        (c.done ? 'bg-secondary/70 ' : '')
+                      }
+                    >
+                      {/* 时间轴：点 + 上下连接线。首段不画上线、末段不画下线，
+                          线穿过段间的细分割线，三段读起来是一条链而不是三张卡 */}
+                      <div className="relative flex justify-center pt-[19px] pb-2">
+                        {/* 连线用 muted-foreground/30 而不是 border（zinc-200）：
+                            细到看不见就白画了，再深就成了分割线 */}
+                        {i > 0 && (
+                          <span aria-hidden className="absolute top-0 left-1/2 h-[19px] w-[2px] -translate-x-1/2 bg-muted-foreground/30" />
+                        )}
+                        <StateDot state={c.done ? 'done' : 'cur'} size={c.done ? 10 : 13} />
+                        {i < group.length - 1 && (
+                          <span aria-hidden className="absolute top-[34px] bottom-0 left-1/2 w-[2px] -translate-x-1/2 bg-muted-foreground/30" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <CaseSection
+                          c={c}
+                          hideGroupName={group.length > 1}
+                          ambiguous={ambiguous.has(c.proc)}
+                          highlighted={hl === c.id}
+                          onLogSaved={onScheduleChanged}
+                          onOpenActions={setActionsFor}
+                          onOpenFile={openCaseFile(c.id)}
+                          onDraft={draft.openFor}
+                          onLinkPrevious={setLinkFor}
+                          showLineageHint={shape === 'multi'}
+                          selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
+                          onFolderMutated={onFolderMutated}
+                        />
+                        <CaseVerifyCard caseId={c.id} />
+                      </div>
                     </div>
                   ))}
-                </div>
+                </Card>
               ))}
             </div>
           )}

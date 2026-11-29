@@ -3,14 +3,18 @@
  * DeskPage：统一工具栏 / 收件箱筛选透传 / 列表卡片切换（jsdom）。
  *
  * 从 DeskPage.dom.test.tsx 按被测单元拆出；共用桩与渲染入口见
- * `desk-page-test-harness.tsx`，用例本身逐字搬迁。
+ * `desk-page-test-harness.tsx`。
+ *
+ * 工具栏里的来源档位已改成**下拉菜单**，所以「选档位」的用例要走「开菜单 → 点菜单项」；
+ * 只查触发器存不存在，测不出「点下去到底回传了哪个档位」。
  */
-import { act, fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   hookMock,
   inboxRow,
+  keyboardMock,
   pack,
   renderDesk,
   resetDeskPageMocks,
@@ -35,6 +39,21 @@ beforeEach(resetDeskPageMocks)
  */
 function surfaceOf(container: HTMLElement): HTMLElement | null {
   return container.querySelector('[data-testid="desk-surface"]')
+}
+
+/**
+ * 打开来源菜单（radix 下拉由 `pointerDown(button=0)` 打开，不是 click）。
+ *
+ * 这里走真实 DeskPage 渲染而不是打桩，所以选档位必须经过「开菜单 → 点菜单项」
+ * 这两步；只看触发器在不在，就测不出「点下去到底回传了哪个档位」。
+ */
+async function openSourceMenu() {
+  fireEvent.pointerDown(screen.getByRole('button', { name: /收件箱来源/ }), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: 'mouse',
+  })
+  return await screen.findByRole('menu')
 }
 
 describe('DeskPage：主区域容器统一', () => {
@@ -74,26 +93,32 @@ describe('DeskPage：主区域容器统一', () => {
 })
 
 describe('DeskPage：工具栏槽位随阶段变化', () => {
-  it('收件箱阶段：工具栏在，显示来源药丸 / 未读 / 搜索 / 同步', () => {
+  it('收件箱阶段：工具栏在，显示来源菜单 / 未读 / 搜索 / 同步', () => {
     setup([pack(1, 'todo')])
-    const { unmount, getByTestId, getByLabelText, getByRole } = renderDesk('/material-prep')
+    const { unmount, getByTestId, getByLabelText, getByRole, queryByRole } = renderDesk('/material-prep')
 
     const bar = getByTestId('desk-toolbar')
     expect(bar.getAttribute('data-stage')).toBe('inbox')
     // 工具栏在页签之下、主区域之外——两个阶段都不消失，才不会「像换了页面」
     expect(bar.closest('.app-stage-enter')).toBeNull()
 
-    expect(getByRole('button', { name: '邮箱' })).toBeTruthy()
-    expect(getByRole('button', { name: '法院短信' })).toBeTruthy()
-    expect(getByRole('button', { name: /未读/ })).toBeTruthy()
     expect(getByLabelText('搜索收件箱')).toBeTruthy()
+    expect(getByRole('button', { name: /未读/ })).toBeTruthy()
     // 默认档位是「邮箱」（见 inbox/default-source.ts），同步按钮跟着当前档位走
     expect(getByRole('button', { name: /同步邮箱/ })).toBeTruthy()
-    // 首屏落在「邮箱」而不是「全部」：这是本页的默认值，也是最容易被改回去的一处
-    expect(getByRole('button', { name: '邮箱' }).getAttribute('aria-pressed')).toBe('true')
-    expect(getByRole('button', { name: '全部' }).getAttribute('aria-pressed')).toBe('false')
-    // 收件箱是消息流：不提供「列表 / 卡片」切换
-    expect(bar.textContent).not.toContain('卡片')
+    // 首屏落在「邮箱」而不是「全部」：触发器标题就是当前档位，这是本页的默认值，
+    // 也是最容易被改回去的一处。直接断言可见文案，比间接查选中态更难被写错。
+    expect(getByRole('button', { name: '收件箱来源：邮箱' })).toBeTruthy()
+    // 「法院短信」不再是一个可点档位（它永远为空，且不入来源菜单）
+    expect(queryByRole('button', { name: /法院短信/ })).toBeNull()
+    // 「回传件待核对」接在页签行右侧的插槽里（以前是页签下方独立的一行）。
+    // DeskPage 测试看不到真实 DeskTabs（已打桩），所以只能从桩收到的 props 验接线；
+    // 「插槽落在哪一行」由 DeskTabs.dom.test 负责。
+    expect(getByTestId('pending-entry-stub')).toBeTruthy()
+    // 收件箱也提供「列表 / 卡片」切换（消息同样是可枚举对象）。
+    // 这里锁的是「切换器在这条工具栏里」，形态渲染由 InboxList 的用例盯。
+    expect(bar.textContent).toContain('列表')
+    expect(bar.textContent).toContain('卡片')
     unmount()
   })
 
@@ -136,6 +161,9 @@ describe('DeskPage：收件箱筛选上提并透传', () => {
       source: 'imap',
       search: '',
       unreadOnly: false,
+      // 形态也要一起断言：`DeskPage → DeskMainArea → InboxView` 这条链少一环，
+      // 工具栏会显示「卡片已选中」而主区域渲染列表 —— 正是切换器说谎的那种坏法。
+      viewMode: 'grid',
     })
     // 未读数不能交给 InboxView：它的 rows 是按 unreadOnly 取的，
     // 打开「只看未读」后行里没有未读记录，在这里算必然恒为 0。
@@ -156,16 +184,21 @@ describe('DeskPage：收件箱筛选上提并透传', () => {
     unmount()
   })
 
-  it('点工具栏药丸 / 未读 / 输入搜索：状态提升到 DeskPage 再回传 InboxView', () => {
+  it('点来源菜单 / 未读 / 输入搜索：状态提升到 DeskPage 再回传 InboxView', async () => {
     setup([pack(1, 'todo')])
     const { unmount, getByRole, getByLabelText } = renderDesk('/material-prep')
 
-    fireEvent.click(getByRole('button', { name: '邮箱' }))
+    // 先切到「全部」（默认已是邮箱，再点邮箱等于没事发生，这条用例就白跑了）
+    expect(ui.inbox).toMatchObject({ source: 'imap' })
+    const menu = await openSourceMenu()
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: '全部' }))
+    expect(ui.inbox).toMatchObject({ source: 'all' })
+
     fireEvent.click(getByRole('button', { name: /未读/ }))
     fireEvent.change(getByLabelText('搜索收件箱'), { target: { value: '执行裁定' } })
 
-    // 筛选值必须落回 DeskPage 再喂给列表主体，否则就是"点了药丸但列表不动"
-    expect(ui.inbox).toMatchObject({ source: 'imap', unreadOnly: true, search: '执行裁定' })
+    // 筛选值必须落回 DeskPage 再喂给列表主体，否则就是"点了档位但列表不动"
+    expect(ui.inbox).toMatchObject({ source: 'all', unreadOnly: true, search: '执行裁定' })
     unmount()
   })
 
@@ -197,12 +230,41 @@ describe('DeskPage：收件箱筛选上提并透传', () => {
     unmount()
   })
 
-  it('工具栏同步按钮作用在当前档位（同步状态机按档位重建）', () => {
+  it('工具栏同步按钮作用在当前档位（同步状态机按档位重建）', async () => {
     setup([pack(1, 'todo')])
-    const { unmount, getByRole } = renderDesk('/material-prep')
-    fireEvent.click(getByRole('button', { name: '邮箱' }))
-    expect(syncMock.useSyncSources).toHaveBeenLastCalledWith('imap')
+    const { unmount } = renderDesk('/material-prep')
+    const menu = await openSourceMenu()
+    fireEvent.click(within(menu).getByRole('menuitemradio', { name: '一张网' }))
+    expect(syncMock.useSyncSources).toHaveBeenLastCalledWith('court_inbox')
     unmount()
+  })
+})
+
+describe('DeskPage：收件箱形态与键盘闸门', () => {
+  it('收件箱默认卡片；点工具栏「列表」→ 主区域收到 list', () => {
+    setup([pack(1, 'todo')])
+    const { unmount, getByTitle } = renderDesk('/material-prep')
+
+    expect(ui.inbox).toMatchObject({ viewMode: 'grid' })
+    fireEvent.click(getByTitle('列表'))
+    expect(ui.inbox).toMatchObject({ viewMode: 'list' })
+    unmount()
+  })
+
+  it('材料包键盘 / 焦点环只在材料包阶段启用（收件箱页按 Enter 不该跳去某个包的详情）', () => {
+    setup([pack(1, 'todo')])
+
+    const inbox = renderDesk('/material-prep')
+    expect(keyboardMock.useDeskKeyboard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false }),
+    )
+    inbox.unmount()
+
+    const packs = renderDesk('/material-prep?stage=todo')
+    expect(keyboardMock.useDeskKeyboard).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: true }),
+    )
+    packs.unmount()
   })
 })
 

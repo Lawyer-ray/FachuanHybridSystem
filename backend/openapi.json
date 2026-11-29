@@ -18618,7 +18618,33 @@
             }
           }
         },
-        "description": "该链接已收文件名录（仅文件名+大小），供客户续传时核对已交内容。",
+        "description": "链接页文件名录（仅文件名+大小）。\n\n- 收件箱链接：客户已上传的材料；\n- 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件。",
+        "tags": [
+          "客户上传链接"
+        ]
+      }
+    },
+    "/api/v1/public/material-link/result-file": {
+      "get": {
+        "operationId": "apps_message_hub_api_public_upload_api_download_result_file",
+        "summary": "Download Result File",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "name",
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "下载项目文件夹链接「律师回复」目录下的结果文件（客户拿原链接即可看定稿）。",
         "tags": [
           "客户上传链接"
         ]
@@ -19525,6 +19551,16 @@
               "type": "string"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "demo_actor",
+            "schema": {
+              "default": "",
+              "title": "Demo Actor",
+              "type": "string"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -19539,7 +19575,7 @@
             }
           }
         },
-        "description": "按文件生成编辑器配置。\n\n- `file_url`：站内下载路径。当前仅 `/api/v1/contract-review/{id}/download*`\n  享受完整链路（DS 取文件代理 + 保存回写）；其它路径也能取到 config，\n  但 DS 回源取文件会被代理拒绝（与 `/file` 白名单一致）。\n- `mode`：`view`（纯只读）/ `review`（锁定修订）/ `edit`（完全编辑）。\n- `version`：内容版本标识（如 updated_at），变了就换 DS 缓存 key。",
+        "description": "按文件生成编辑器配置。\n\n- `file_url`：站内下载路径。当前仅 `/api/v1/contract-review/{id}/download*`\n  享受完整链路（DS 取文件代理 + 保存回写）；其它路径也能取到 config，\n  但 DS 回源取文件会被代理拒绝（与 `/file` 白名单一致）。\n- `mode`：`view`（纯只读）/ `review`（锁定修订）/ `edit`（完全编辑）。\n- `version`：内容版本标识（如 updated_at），变了就换 DS 缓存 key。\n- `demo_actor`：**仅演示域可用**的演示身份（zhang / wang / chen / somchai）。\n  只覆盖 config 里的 user_id / user_name（DS 修订作者名），不碰会话与权限；\n  真实合同/案件路径带这个参数直接 400，避免演示身份被用到真实文档。",
         "tags": [
           "OnlyOffice"
         ],
@@ -19670,6 +19706,103 @@
         ]
       }
     },
+    "/api/v1/onlyoffice/demo-session": {
+      "post": {
+        "operationId": "apps_onlyoffice_api_demo_api_create_demo_session",
+        "summary": "新建 OnlyOffice 演示会话",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoSessionOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "复制一份演示合同到新会话目录（不碰任何真实合同），返回 sid 与取文件地址。",
+        "tags": [
+          "OnlyOffice"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/onlyoffice/demo/{sid}/file": {
+      "get": {
+        "operationId": "apps_onlyoffice_api_demo_api_download_demo_file",
+        "summary": "取演示会话的合同副本",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "会话无效 / 过期返回 404；sid 不匹配任何会话时一律 404（不泄露存在性）。",
+        "tags": [
+          "OnlyOffice"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/onlyoffice/demo/{sid}/evidence": {
+      "get": {
+        "operationId": "apps_onlyoffice_api_demo_api_demo_evidence",
+        "summary": "演示合同修订证据",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoEvidenceOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "读会话副本里的修订与批注，按时间升序返回。\n\n- `word/document.xml` 的 `w:ins` / `w:del`：`w:author` + 文本\n  （删除内容在 `w:delText` 里，不能只找 `w:t`）；\n- `word/comments.xml` 的 `w:comment`：`w:author` + `w:text`；\n- 会话有效但副本缺失 / XML 损坏时返回空列表——证据面板宁可空着，\n  也不能让演示页因为一份坏 docx 整页报错。",
+        "tags": [
+          "OnlyOffice"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/doc-workspace/apply-batch": {
       "post": {
         "operationId": "apps_doc_workspace_api_write_api_apply_batch",
@@ -19756,7 +19889,7 @@
             "description": "OK"
           }
         },
-        "description": "前端在 `OfficeView` 就绪时登记，每 30 秒心跳续期，卸载时注销。\n\n后端用它决定「写完盘要不要同时下发画布重放」，**不用它决定写不写盘**\n（写盘永远做，否则重放失败就等于内容丢了）。",
+        "description": "前端在 `OfficeView` 就绪时登记，每 30 秒心跳续期，卸载时注销。\n\n后端用它决定「写完盘要不要同时下发画布重放」，**不用它决定写不写盘**\n（写盘永远做，否则重放失败就等于内容丢了）。\n\n注销**必须带 `user_id`**：不带就是「整份清掉」，一个人关页面会把还开着的同事\n一起抹掉（`is_open` 翻 False → 之后的 AI 修订不再往画布重放）。",
         "tags": [
           "文档工作面"
         ],
@@ -19770,6 +19903,62 @@
           },
           "required": true
         },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/doc-workspace/presence": {
+      "get": {
+        "operationId": "apps_doc_workspace_api_write_api_list_presence",
+        "summary": "这份文件现在有谁在看",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "owner_id",
+            "schema": {
+              "title": "Owner Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "subpath",
+            "schema": {
+              "title": "Subpath",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocPresenceListOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "画布在场名单（前端每 12 秒轮询，失败静默）。\n\n`kind` 为 `contract` / `case` 时先过绑定文件夹 ACL，`demo` 跳过（演示会话文件不在\n绑定文件夹里，没有可查的行级权限）。`ttl_seconds` 一并回给前端：前端据此知道名单\n里的条目会自己过期，不需要（也无法）手动清理。",
+        "tags": [
+          "文档工作面"
+        ],
         "security": [
           {
             "JWTOrSessionAuth": []
@@ -26943,7 +27132,7 @@
             }
           }
         },
-        "description": "新建会话。\n\n``agent_kind`` 未注册时直接拒绝（HttpError 400），**不静默回退到 pi**：\n用户以为换了后端而实际没换，比直接报错难发现得多——会先归因于\n「新模型效果不行」，白白浪费一轮调试。\n空串仍允许（旧客户端不传），走模型默认值 `pi`。",
+        "description": "新建会话。\n\n``agent_kind`` 未注册时直接拒绝（HttpError 400），**不静默回退到 pi**：\n用户以为换了后端而实际没换，比直接报错难发现得多——会先归因于\n「新模型效果不行」，白白浪费一轮调试。\n空串仍允许（旧客户端不传），走模型默认值 `pi`。\n\n带 ``bot_id`` 时以 Bot 定下的 ``agent_kind`` / ``model`` 为准（覆盖请求里的\n``agent_kind``，见 ``SessionIn.bot_id``）；Bot 不可用则 404，**不**退回请求里的\n后端：静默降级会让律师以为在用自己配好的那个 Bot，而这正是 Bot 存在的意义。\n没带 ``bot_id`` 的路径与引入 Bot 之前逐字一致。",
         "tags": [
           "Agent 会话"
         ],
@@ -27374,6 +27563,158 @@
         "description": "手动压缩会话上下文（同步执行：起 pi 续写 session 文件，压缩完才返回）。\n\n摘要与自动压缩同源（``compaction-takeover`` 确定性编译，保案号/当事人/\n金额/期限锚点）。进程池忙时 429，pi 故障 502——都不吞。",
         "tags": [
           "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/bots": {
+      "get": {
+        "operationId": "apps_agent_api_bot_api_list_bots",
+        "summary": "List Bots",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BotOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "当前律师可用的 Bot：内置的 + 自己的（含所内共享）。",
+        "tags": [
+          "Agent Bot"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "apps_agent_api_bot_api_create_bot",
+        "summary": "Create Bot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "新建自建 Bot（所有者 = 当前用户；重名 409、范围不搭配 400）。",
+        "tags": [
+          "Agent Bot"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/bots/{bot_id}": {
+      "patch": {
+        "operationId": "apps_agent_api_bot_api_patch_bot",
+        "summary": "Patch Bot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "改一条 Bot（只改请求里出现了的字段）。\n\n写权限比可见性窄：自建的可改全部字段；内置的只有超管能改且只限后端 / 模型 /\n审批档位；所内共享的（``owner`` 为空）只读（见 ``services/bot_service`` 的表）。",
+        "tags": [
+          "Agent Bot"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "apps_agent_api_bot_api_delete_bot",
+        "summary": "Delete Bot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotDeleteOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "删除自建 Bot（内置 / 所内共享 403，别人的 404）。会话上记的 ``bot_id`` 不受影响。",
+        "tags": [
+          "Agent Bot"
         ],
         "security": [
           {
@@ -51291,6 +51632,16 @@
             "title": "Contract Name",
             "type": "string"
           },
+          "folder_mode": {
+            "default": false,
+            "title": "Folder Mode",
+            "type": "boolean"
+          },
+          "target_subpath": {
+            "default": "",
+            "title": "Target Subpath",
+            "type": "string"
+          },
           "status": {
             "title": "Status",
             "type": "string"
@@ -51389,6 +51740,16 @@
             "default": 30,
             "title": "Expires Days",
             "type": "integer"
+          },
+          "folder_mode": {
+            "default": false,
+            "title": "Folder Mode",
+            "type": "boolean"
+          },
+          "target_subpath": {
+            "default": "",
+            "title": "Target Subpath",
+            "type": "string"
           }
         },
         "required": [
@@ -51430,6 +51791,16 @@
           "contract_name": {
             "default": "",
             "title": "Contract Name",
+            "type": "string"
+          },
+          "folder_mode": {
+            "default": false,
+            "title": "Folder Mode",
+            "type": "boolean"
+          },
+          "target_subpath": {
+            "default": "",
+            "title": "Target Subpath",
             "type": "string"
           },
           "status": {
@@ -51515,6 +51886,16 @@
           "contract_name": {
             "default": "",
             "title": "Contract Name",
+            "type": "string"
+          },
+          "folder_mode": {
+            "default": false,
+            "title": "Folder Mode",
+            "type": "boolean"
+          },
+          "target_subpath": {
+            "default": "",
+            "title": "Target Subpath",
             "type": "string"
           },
           "state": {
@@ -52255,6 +52636,93 @@
         "title": "OoCanvasAckIn",
         "type": "object"
       },
+      "DemoSessionOut": {
+        "properties": {
+          "sid": {
+            "title": "Sid",
+            "type": "string"
+          },
+          "file_url": {
+            "title": "File Url",
+            "type": "string"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sid",
+          "file_url",
+          "file_name",
+          "expires_at"
+        ],
+        "title": "DemoSessionOut",
+        "type": "object"
+      },
+      "DemoEvidenceItem": {
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "ins",
+              "del",
+              "comment"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "at": {
+            "default": "",
+            "title": "At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "author",
+          "kind",
+          "text"
+        ],
+        "title": "DemoEvidenceItem",
+        "type": "object"
+      },
+      "DemoEvidenceOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DemoEvidenceItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "file_size": {
+            "default": 0,
+            "title": "File Size",
+            "type": "integer"
+          },
+          "saved_at": {
+            "default": "",
+            "title": "Saved At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "DemoEvidenceOut",
+        "type": "object"
+      },
       "DocWriteResultOut": {
         "description": "一条写路径的统一回执。\n\n`applied=false` 且 `mode=canvas` 表示「已下发画布、未落盘」（前端编排流程）；\n`applied=false` 且 `reason` 非空才是真的失败。",
         "properties": {
@@ -52478,8 +52946,15 @@
             "type": "string"
           },
           "owner_id": {
-            "title": "Owner Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Owner Id"
           },
           "subpath": {
             "title": "Subpath",
@@ -52489,6 +52964,22 @@
             "default": true,
             "title": "Open",
             "type": "boolean"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          },
+          "user_name": {
+            "default": "",
+            "title": "User Name",
+            "type": "string"
           }
         },
         "required": [
@@ -52497,6 +52988,45 @@
           "subpath"
         ],
         "title": "DocPresenceIn",
+        "type": "object"
+      },
+      "DocPresenceListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocPresenceMemberOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "ttl_seconds": {
+            "title": "Ttl Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "ttl_seconds"
+        ],
+        "title": "DocPresenceListOut",
+        "type": "object"
+      },
+      "DocPresenceMemberOut": {
+        "properties": {
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "DocPresenceMemberOut",
         "type": "object"
       },
       "DocApplySpanOut": {
@@ -61550,6 +62080,17 @@
             "default": "pi",
             "title": "Agent Kind",
             "type": "string"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
           }
         },
         "title": "SessionIn",
@@ -61809,6 +62350,268 @@
           "compacted"
         ],
         "title": "CompactOut",
+        "type": "object"
+      },
+      "BotOut": {
+        "description": "一条 Bot 的完整形状（清单项与单条回执共用）。",
+        "properties": {
+          "bot_id": {
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "agent_kind": {
+            "title": "Agent Kind",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "scope_origin": {
+            "title": "Scope Origin",
+            "type": "string"
+          },
+          "scope_ref_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Ref Id"
+          },
+          "scope_title": {
+            "default": "",
+            "title": "Scope Title",
+            "type": "string"
+          },
+          "approval_tier": {
+            "title": "Approval Tier",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "instructions": {
+            "default": "",
+            "title": "Instructions",
+            "type": "string"
+          },
+          "is_builtin": {
+            "title": "Is Builtin",
+            "type": "boolean"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "name",
+          "agent_kind",
+          "model",
+          "scope_origin",
+          "approval_tier",
+          "is_builtin",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "BotOut",
+        "type": "object"
+      },
+      "BotIn": {
+        "description": "新建请求体（``is_builtin`` / ``owner`` 不在契约里：由服务端定）。",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "agent_kind": {
+            "default": "pi",
+            "title": "Agent Kind",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "scope_origin": {
+            "default": "global",
+            "title": "Scope Origin",
+            "type": "string"
+          },
+          "scope_ref_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Ref Id"
+          },
+          "approval_tier": {
+            "default": "ask_risky",
+            "title": "Approval Tier",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "instructions": {
+            "default": "",
+            "title": "Instructions",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "BotIn",
+        "type": "object"
+      },
+      "BotPatchIn": {
+        "description": "``PATCH`` 请求体：只传要改的字段（服务层按「出现了的键」处理）。",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "agent_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Kind"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "scope_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Origin"
+          },
+          "scope_ref_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Ref Id"
+          },
+          "approval_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Tier"
+          },
+          "skills": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skills"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions"
+          }
+        },
+        "title": "BotPatchIn",
+        "type": "object"
+      },
+      "BotDeleteOut": {
+        "description": "删除回执。\n\n不回 204 空体：前端客户端（``bot-api.ts``）用 ``.json<{ ok: boolean }>()`` 读回执，\n204 没有 body 会在 JSON 解析处抛。``ok`` 与 ``forget_memory`` 的同名回执一致。",
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "title": "BotDeleteOut",
         "type": "object"
       },
       "MessageOut": {

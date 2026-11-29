@@ -56,17 +56,48 @@ export function DetailHeader({
 
       {/* 窄屏：标题与动作各占一整行。此前它是「标题 flex-1 + 动作 ml-auto」，
           手机上 flex 会先把标题压成一条窄柱去容纳四个按钮，标题于是折成七八行 */}
-      <div className="mb-4 flex flex-wrap items-start gap-[18px]">
-        <div className="min-w-0 flex-1 max-[680px]:basis-full">
-          <h1 className="text-[23px] leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-[19px]">
-            {deal.client}
-          </h1>
+      <div className="mb-4">
+        {/* 标题行：标题与动作并排（窄屏各自占一整行，见两个 max-[680px] 分支） */}
+        <div className="flex flex-wrap items-start gap-[18px]">
+          <div className="min-w-0 flex-1 max-[680px]:basis-full">
+            <h1 className="text-[23px] leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-[19px]">
+              {deal.client}
+            </h1>
+          </div>
+          <div className="ml-auto flex flex-wrap gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
+            {/* 主按钮位给「项目办理」：它是本页唯一能真正完成一件事的动作，
+                且作用域是**整个委托**（一张网立案 / 担保在案件卡上，不在这） */}
+            {onOpenActions && (
+              <ActionButton dark title="OA 立案 / 项目归档：作用在整个委托，跟审级无关" onClick={onOpenActions}>
+                项目办理
+              </ActionButton>
+            )}
+            {/* 放在「办理」之后：它是一次**导航**，不是本页的创建动作——所以渲染成真锚点
+                （可中键开新标签）。页头主按钮位留给真能完成的事，不再给占位动作 */}
+            <ActionButton title="改项目名称 / 案型 / 状态 / 服务期 / 收费 / 代理阶段" to={projectEdit(deal.id)}>
+              编辑
+            </ActionButton>
+            <ActionButton title="本项目所有 AI 笔记（同团队可见）" onClick={() => setMemoryOpen(true)}>
+              AI 上下文
+            </ActionButton>
+            {/* 这里不再放「＋ 新增期限 / ＋ 记项目日志」：右栏「期限」节和每张案件卡
+                已有对应入口，页头再来一份只是重复。页头只留「编辑」（导航）与
+                「AI 上下文」（只读抽屉） */}
+          </div>
+        </div>
+
+        {/* 案型 / 状态与代理阶段**同一行**：两者都是「这是个什么委托」的一行事实，
+            拆两行时代理阶段看着像下面内容块的标题。
+            这一行**不放在标题列里**：标题列被右侧动作挤得只剩一半宽，
+            带上建档编号后「meta + 三个阶段 chip」会理所当然地折行——
+            用整宽渲染，一行放得下才叫同一行。窄屏仍可折行（flex-wrap）。 */}
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
           <MetaLine
             parts={headerMetaParts(deal)}
-            className="mt-1.5 text-[13px] leading-[1.8] text-muted-foreground tabular-nums"
+            className="text-[13px] leading-[1.8] text-muted-foreground tabular-nums"
           />
           {stageChips && stageChips.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
               <span className="text-[11px] tracking-[0.04em] text-muted-foreground/70">代理阶段</span>
               {stageChips.map((c) => (
                 <span
@@ -83,26 +114,6 @@ export function DetailHeader({
               ))}
             </div>
           )}
-        </div>
-        <div className="ml-auto flex flex-wrap gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
-          {/* 主按钮位给「项目办理」：它是本页唯一能真正完成一件事的动作，
-              且作用域是**整个委托**（一张网立案 / 担保在案件卡上，不在这） */}
-          {onOpenActions && (
-            <ActionButton dark title="OA 立案 / 项目归档：作用在整个委托，跟审级无关" onClick={onOpenActions}>
-              项目办理
-            </ActionButton>
-          )}
-          {/* 放在「办理」之后：它是一次**导航**，不是本页的创建动作——所以渲染成真锚点
-              （可中键开新标签）。页头主按钮位留给真能完成的事，不再给占位动作 */}
-          <ActionButton title="改项目名称 / 案型 / 状态 / 服务期 / 收费 / 代理阶段" to={projectEdit(deal.id)}>
-            编辑
-          </ActionButton>
-          <ActionButton title="本项目所有 AI 笔记（同团队可见）" onClick={() => setMemoryOpen(true)}>
-            AI 上下文
-          </ActionButton>
-          {/* 这里不再放「＋ 新增期限 / ＋ 记项目日志」：右栏「期限」节和每张案件卡
-              已有对应入口，页头再来一份只是重复。页头只留「编辑」（导航）与
-              「AI 上下文」（只读抽屉） */}
         </div>
       </div>
 

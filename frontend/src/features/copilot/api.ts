@@ -44,10 +44,21 @@ export function listSessions(limit = 50, scope?: CopilotScope): Promise<AgentSes
  *
  * `agentKind` 是用户对后端的选择（`pi` / `dsh`），**会话级、建完不能改**（上下文
  * 归后端自己管）。空串表示不指定，由后端用默认值——不传时契约默认也是 `pi`。
+ *
+ * `botId` 是收件人（`/agent/bots` 的 id）：传了服务端就以 Bot 定的
+ * `agent_kind` / `model` 为准（覆盖上面的 `agentKind`）。空串 = 裸会话，请求体里
+ * **不出现**这个键——没引入 Bot 之前的那条路径逐字不变。
  */
-export function createSession(title = '', scope?: CopilotScope, agentKind = ''): Promise<AgentSession> {
+export function createSession(title = '', scope?: CopilotScope, agentKind = '', botId = ''): Promise<AgentSession> {
   return api
-    .post('agent/sessions', { json: { title, ...scopePayload(scope), ...(agentKind ? { agent_kind: agentKind } : {}) } })
+    .post('agent/sessions', {
+      json: {
+        title,
+        ...scopePayload(scope),
+        ...(agentKind ? { agent_kind: agentKind } : {}),
+        ...(botId ? { bot_id: botId } : {}),
+      },
+    })
     .json<AgentSession>()
 }
 

@@ -13,7 +13,7 @@ import { caseLogCapture } from './case-log-capture'
 import { caseMetaParts, legalStatusGroups, shortDocName, splitLinkText, timelineEntries } from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { FolderTree } from './FolderTree'
-import { ActionButton, Card, Chip, MetaLine, Pill, SegBtn, StateDot } from './ui'
+import { ActionButton, Card, Chip, MetaLine, SegBtn } from './ui'
 
 /**
  * 附件新标签预览：media 走一次性 ticket（60s 单次），失败时后端 403 兜底。
@@ -37,6 +37,7 @@ async function openAttachment(mediaUrl: string) {
 export function CaseSection({
   c,
   ambiguous,
+  hideGroupName = false,
   highlighted,
   onLogSaved,
   onOpenActions,
@@ -50,6 +51,14 @@ export function CaseSection({
   c: DealCase
   /** 同阶段多案（如按被告分立）时节标题带案名才分得清 */
   ambiguous: boolean
+  /**
+   * 不渲染案组名。
+   *
+   * 案组名是**整条程序线**的名字（「某某诉某某金融借款合同纠纷」），页面已经把它摆在
+   * 线标题上；再写进这条线上每一张卡，就是同一句话连说 N 遍。
+   * 单案的线没有标题，才靠卡里这一行接力。
+   */
+  hideGroupName?: boolean
   /** stepper 跳转后的短暂高亮环 */
   highlighted: boolean
   /**
@@ -125,20 +134,38 @@ export function CaseSection({
   const capture = caseLogCapture(c.id)
 
   return (
-    <Card
+    <div
       id={'case-' + c.id}
       className={
-        'scroll-mt-[76px] transition-shadow duration-700 ' + (highlighted ? 'shadow-[0_0_0_3px_rgba(24,24,27,0.14)]' : '')
+        'scroll-mt-[76px] transition-colors duration-700 ' + (highlighted ? 'bg-secondary/50 ' : '')
       }
     >
-      <div className="flex flex-wrap items-baseline gap-2.5 px-5 pt-[15px] max-[680px]:px-3.5">
-        <span className="relative top-[-1px]">
-          <StateDot state={c.done ? 'done' : 'cur'} size={c.done ? 9 : 10} />
-        </span>
-        <b className="text-[15.5px] font-[720] tracking-[-0.015em]" title={c.name}>
+      {/* 段头带一条淡底：一段 = 一个审级，头和体靠底色分开才能一眼数清这张卡里有几个程序 */}
+      <div
+        className={
+          'flex flex-wrap items-baseline gap-2.5 py-2 pr-5 pl-2.5 max-[680px]:pr-3.5 ' +
+          (c.done ? 'bg-secondary' : 'bg-secondary/45')
+        }
+      >
+        <b
+          className={
+            'tracking-[-0.015em] ' +
+            (c.done ? 'text-[14px] font-[620] text-muted-foreground' : 'text-[16px] font-[730]')
+          }
+          title={c.name}
+        >
           {c.proc}
         </b>
-        <Pill>{c.done ? '已结' : '在办'}</Pill>
+        <span
+          className={
+            'rounded-[6px] border px-2 text-[11px] leading-[1.6] font-semibold whitespace-nowrap ' +
+            (c.done
+              ? 'border-border-light bg-secondary text-muted-foreground'
+              : 'border-foreground/20 bg-foreground/[0.07] text-foreground')
+          }
+        >
+          {c.done ? '已结' : '在办'}
+        </span>
         {c.numbers.map((n) => (
           <Chip key={n}>{n}</Chip>
         ))}
@@ -184,7 +211,7 @@ export function CaseSection({
         </span>
       </div>
       {logOpen && (
-        <div className="px-5 pt-2.5 max-[680px]:px-3.5">
+        <div className="pr-5 pt-2.5 max-[680px]:pr-3.5">
           <QuickCapture
             strategy={capture}
             autoFocus
@@ -196,19 +223,19 @@ export function CaseSection({
           />
         </div>
       )}
-      {(ambiguous || c.groupName) && (
-        <div className="truncate px-5 pt-1 text-xs text-muted-foreground max-[680px]:px-3.5" title={c.name}>
+      {(ambiguous || (c.groupName && !hideGroupName)) && (
+        <div className="truncate pr-5 pt-1 text-xs text-muted-foreground max-[680px]:pr-3.5" title={c.name}>
           {/* 案组子案名（系列案才有）优先：系列案里十几个案子的 name 都很长且互相盖脸，
               group_name 是人自己起的短名。没有案组时退回「同阶段多案」的消歧用案名 */}
-          {c.groupName || c.name}
-          {ambiguous && c.groupName && <span className="ml-1 text-muted-foreground/60">· {c.name}</span>}
+          {c.groupName && !hideGroupName ? c.groupName : c.name}
+          {ambiguous && c.groupName && !hideGroupName && <span className="ml-1 text-muted-foreground/60">· {c.name}</span>}
         </div>
       )}
 
       {/* 血缘缺口就摆在这一案自己的卡上（不藏进菜单）：顶部把它算成一条独立程序线，
           这里就是补它的地方。已接上的不显示——那不是待办。 */}
       {showLineageHint && onLinkPrevious && !c.prev && (
-        <div className="px-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:px-3.5">
+        <div className="pr-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:pr-3.5">
           未关联前序案件
           <span className="mx-1 text-border">·</span>
           <button
@@ -223,11 +250,11 @@ export function CaseSection({
 
       <MetaLine
         parts={caseMetaParts(c)}
-        className="px-5 pt-[7px] text-[12.5px] leading-[1.9] text-muted-foreground tabular-nums max-[680px]:px-3.5"
+        className="pr-5 pt-[7px] text-[12.5px] leading-[1.9] text-muted-foreground tabular-nums max-[680px]:pr-3.5"
       />
 
       {legGroups.length > 0 && (
-        <div className="mx-5 mt-[9px] flex flex-col gap-px rounded-[9px] border border-border-light bg-background px-3 py-2 text-[12.5px] leading-[1.9] text-muted-foreground max-[680px]:mx-3.5">
+        <div className="mr-5 mt-[9px] flex flex-col gap-px rounded-[9px] border border-border-light bg-background px-3 py-2 text-[12.5px] leading-[1.9] text-muted-foreground max-[680px]:mr-3.5">
           {/* 一行一个地位，判决书逻辑顺序（原告 → 被告 → 第三人），排序在 legalStatusGroups */}
           {legGroups.map((g) => (
             <div key={g.status}>
@@ -238,7 +265,7 @@ export function CaseSection({
       )}
 
       {bindingQ.isError && (
-        <div className="px-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:px-3.5">
+        <div className="pr-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:pr-3.5">
           案件文件夹状态读取失败
           <button
             type="button"
@@ -251,9 +278,9 @@ export function CaseSection({
       )}
 
       {bindingQ.isPending ? (
-        <div className="px-5 pt-2 pb-4 text-xs text-muted-foreground max-[680px]:px-3.5">正在读取案件材料…</div>
+        <div className="pr-5 pt-2 pb-4 text-xs text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
       ) : view === 'folder' && binding ? (
-        <div className="px-5 pt-2 pb-4 max-[680px]:px-3.5">
+        <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
           <FolderTree
             kind="case"
             ownerId={c.id}
@@ -263,7 +290,7 @@ export function CaseSection({
           />
         </div>
       ) : (
-        <div className="px-5 pt-3.5 pb-1.5 max-[680px]:px-3.5">
+        <div className="pr-5 pt-3.5 pb-1.5 max-[680px]:pr-3.5">
           {entries.length === 0 ? (
             <EmptyBlock className="justify-start px-0 py-2 text-left text-xs text-muted-foreground/70">
               还没有项目日志
@@ -347,7 +374,7 @@ export function CaseSection({
           )}
         </div>
       )}
-    </Card>
+    </div>
   )
 }
 

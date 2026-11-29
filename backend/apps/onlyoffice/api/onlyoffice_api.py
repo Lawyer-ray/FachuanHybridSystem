@@ -24,6 +24,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Schema
 
+from apps.core.exceptions import ValidationException
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..config import aget_config, get_config
@@ -37,6 +38,7 @@ from ..services.callback_service import (
     record_callback_status,
     session_id_for_path,
 )
+from ..services.demo_session import DEMO_ACTORS
 from ..services.file_proxy import fetch_internal_file, resolve_user
 from ..services.signing import (
     build_editor_config,
@@ -72,6 +74,7 @@ async def get_editor_config(  # pragma: no cover
     file_name: str,
     mode: str = "review",
     version: str = "",
+    demo_actor: str = "",
 ) -> Any:
     """按文件生成编辑器配置。
 
@@ -80,7 +83,19 @@ async def get_editor_config(  # pragma: no cover
       但 DS 回源取文件会被代理拒绝（与 `/file` 白名单一致）。
     - `mode`：`view`（纯只读）/ `review`（锁定修订）/ `edit`（完全编辑）。
     - `version`：内容版本标识（如 updated_at），变了就换 DS 缓存 key。
+    - `demo_actor`：**仅演示域可用**的演示身份（zhang / wang / chen / somchai）。
+      只覆盖 config 里的 user_id / user_name（DS 修订作者名），不碰会话与权限；
+      真实合同/案件路径带这个参数直接 400，避免演示身份被用到真实文档。
     """
+    from ..services.domain_registry import domain_for_path
+
+    hit = domain_for_path(file_url)
+    if demo_actor:
+        if hit is None or hit[0].key != "demo":
+            raise ValidationException(message="demo_actor 仅用于演示文档", code="DEMO_ACTOR_NOT_ALLOWED")
+        if demo_actor not in DEMO_ACTORS:
+            raise ValidationException(message=f"未知的演示角色: {demo_actor}", code="DEMO_ACTOR_INVALID")
+
     cfg = await aget_config()
     if not cfg.enabled:
         return EditorConfigOut(
@@ -93,6 +108,11 @@ async def get_editor_config(  # pragma: no cover
     user = getattr(request, "auth", None)
     user_id = str(getattr(user, "pk", "") or "")
     user_name = str(getattr(user, "name", "") or getattr(user, "username", "") or "")
+    # 代签**只影响 config 里的 user**（DS 用这个名字给修订署名）。
+    # 代理令牌仍必须用真实 user_id：DS 拉文件时后端靠它反查登录用户，
+    # 把 "demo:somchai" 签进去会让 resolve_user 解析失败、DS 直接 403。
+    config_user_id = f"demo:{demo_actor}" if demo_actor else user_id
+    config_user_name = DEMO_ACTORS[demo_actor] if demo_actor else user_name
 
     # document key 只用「原始路径 + version + saved_version」做哈希——
     # 签名参数含时间戳，混进 key 就是每次签发 key 必变（缓存失效 + 协同断裂）。
@@ -101,9 +121,6 @@ async def get_editor_config(  # pragma: no cover
     # 凡注册过的业务域都要建会话：保存回写靠「回调里的 key → 会话 → source_path」
     # 反解落盘目标，没会话就只能回 error 1（DS 报「未知 document key」，
     # 表现为点了保存文件纹丝不动）。
-    from ..services.domain_registry import domain_for_path
-
-    hit = domain_for_path(file_url)
     if hit is not None:
         domain, owner, _rest = hit
         if domain.key == "contract_review":
@@ -129,8 +146,8 @@ async def get_editor_config(  # pragma: no cover
         file_name=file_name,
         document_key=document_key,
         mode=mode,
-        user_id=user_id,
-        user_name=user_name,
+        user_id=config_user_id,
+        user_name=config_user_name,
     )
     return EditorConfigOut(enabled=True, docserver_url=cfg.docserver_url, config=config)
 

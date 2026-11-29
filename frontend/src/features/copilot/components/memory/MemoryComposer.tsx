@@ -1,5 +1,5 @@
 /**
- * 新增记忆表单：手动录入个人记忆（「让助手记住一件事」）。
+ * 新增记忆表单：手动录入个人记忆（「让 Bot 记住一件事」）。
  *
  * 从 MemoryDrawer 拆出（后者超软红线）。草稿与类型是本地 state——用户正在打字的
  * 内容不该被全局状态覆盖；提交成功后由父层清空（`draft` 受控，父层置空即生效）。
@@ -45,7 +45,7 @@ export function MemoryComposer({
   return (
     <section className="mb-5" aria-label="新增记忆">
       <label htmlFor="memory-draft" className="mb-1.5 block text-[12px] font-[650] text-foreground">
-        让助手记住一件事
+        让 Bot 记住一件事
       </label>
       <Textarea
         id="memory-draft"
@@ -61,7 +61,7 @@ export function MemoryComposer({
       />
       {isPlaybook && (
         <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
-          操作指引不会每轮注入，只在记忆里留一行索引；需要时助手会自己取全文。适合写成多步骤规范。
+          操作指引不会每轮注入，只在记忆里留一行索引；需要时 Bot 会自己取全文。适合写成多步骤规范。
         </p>
       )}
       <div className="mt-2 flex items-center gap-2">

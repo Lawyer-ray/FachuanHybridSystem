@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
  * 阅读器外壳：fixed inset 全屏层，正文与「加载中 / 打开失败」两个 early-return
  * 分支共用（否则出错时页面会变成一片没有退路的空白）。
  *
- * 右缘吃 `--copilot-docked-w`（AppShell 并排 AI 助手时写入）：阅读器是
+ * 右缘吃 `--copilot-docked-w`（AppShell 并排 Bot 时写入）：阅读器是
  * fixed inset 全屏层，不跟页面 padding 走，只能自己把右缘收进来，阅读时
  * 才能和助手同屏。同时它是内部布局的 @container：窄屏形态、侧栏宽度等
  * 断点全按阅读器自身净宽算（视口量不到让位掉的宽度）。

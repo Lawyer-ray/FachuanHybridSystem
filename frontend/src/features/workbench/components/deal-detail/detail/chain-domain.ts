@@ -136,7 +136,7 @@ export function ambiguousStages(plan: StagePlan[]): Set<string> {
  * docs/02-产品与方案/合同程序链多案件适配方案.md）：
  *   single → 不画（单案的阶段/状态/法院在案件卡上已经有了，画一遍是纯重复）
  *   chain  → ChainStepper，且砍掉永远空着的节点（trimPlan）
- *   multi  → CaseOverview 案件总览，一条程序线一条程序线地列
+ *   multi  → CaseTreeOverview 项目树（项目 → 程序线 → 案件），线可折叠
  */
 
 /** 顶部该画什么：none=没案件；single=一个案件；chain=多案同一条线；multi=多条线 */
@@ -290,6 +290,19 @@ export function wouldCycle(cases: DealCase[], caseId: number, upstreamId: number
  */
 export function branchLabel(line: DealCase[]): string {
   return line.map((c) => c.proc).join(' → ') + ' · ' + line.length + ' 个案件'
+}
+
+/**
+ * 一条程序线的名字（案组名）。
+ *
+ * 只有整条线的案件**共用同一个**案组名时才当「线的名字」返回——那就是「这一桩事」的短名；
+ * 不一致（或为空）返回空串：那只是某个案件的名字，挂成线名会指错。
+ *
+ * 由此线名渲染在**线标题**上，不再写进每张案件卡：同一句话连说 N 遍（实测 3 案 3 遍）。
+ */
+export function lineName(line: DealCase[]): string {
+  const first = (line[0]?.groupName ?? '').trim()
+  return first && line.every((c) => (c.groupName ?? '').trim() === first) ? first : ''
 }
 
 /**

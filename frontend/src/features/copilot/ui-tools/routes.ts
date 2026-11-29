@@ -35,13 +35,21 @@ export function isMaterialPrepStage(value: unknown): value is MaterialPrepStage 
 }
 
 /**
- * 明确排除的路由模板：链接即凭证的公开上传页，与两个未登录态页面。
+ * 明确排除的路由模板：链接即凭证的公开上传页、两个未登录态页面，与只做前转的旧路径。
  * 用模板而不是实例正则来排除——`ROUTES` 改名时这里跟着红，不会静默放行。
  */
 const DENIED_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
   ROUTES.clientUpload,
   ROUTES.login,
   ROUTES.socialCallback,
+  // 演示页（/demo、/demo/cn-th、/demo/cn-th/peer）：只有样例数据，
+  // 且 demo 会话（sid）是临时创建的，AI 跳过去大概率落在一个空会话上。
+  ROUTES.demo,
+  ROUTES.demoCollab,
+  // 旧路径只做 302 前转，AI 应直接去 /bot，
+  // 不应把律师送到一个会又跳一次的地址。
+  ROUTES.legacyAssistant,
+  ROUTES.legacyAssistantSession,
 ])
 
 /**

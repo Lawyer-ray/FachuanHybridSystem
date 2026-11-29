@@ -10,13 +10,13 @@
  *    （这就是本次「点击后直接进入材料预处理」的闭环）。
  *
  * 筛选控件本身已上提到 DeskPage 的统一工具栏，不在本视图 DOM 里；
- * 因此这里只喂受控值、断言取数参数与空态，不再点档位药丸。
+ * 因此这里只喂受控值、断言取数参数与空态，不再点档位（来源菜单已上提到工具栏）。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const apiMock = vi.hoisted(() => ({
   listInbox: vi.fn(),
@@ -62,6 +62,7 @@ vi.mock('@/lib/download-ticket', () => ({ withDownloadTicket: dlMock.withDownloa
 vi.mock('@/lib/download', () => ({ downloadUrl: dlMock.downloadUrl }))
 
 import { InboxView } from './InboxView'
+import { DRAWER_EXIT_SETTLE_MS } from '../drawer-motion'
 import type { InboxRow } from '../types'
 
 function row(over: Partial<InboxRow> & { id: number }): InboxRow {
@@ -150,6 +151,10 @@ function ControlledHarness({
         onSearch={() => setSearch('执行')}
       />
       <InboxView
+        // 形态由用例指定，缺省列表：本文件里绝大多数断言（附件胶囊位置、
+        // 拖动顺序、分组标题）都是照行形态写的，卡片形态由
+        // InboxCardItem.dom.test.tsx 单独盯。
+        viewMode={initial?.viewMode ?? 'list'}
         source={source}
         onSourceChange={(s) => {
           onSourceChange?.(s)
@@ -219,6 +224,68 @@ async function clickRow(subject: string | RegExp) {
   const name = typeof subject === 'string' ? new RegExp(`打开：${subject}`) : new RegExp(`打开：.*${subject.source}`)
   fireEvent.click(await screen.findByRole('button', { name }))
 }
+
+describe('InboxView：形态（列表 / 卡片）', () => {
+  it('viewMode="grid" 渲染卡片墙，主操作的可访问名不变', async () => {
+    apiMock.listInbox.mockResolvedValue([row({ id: 1 })])
+    const { container } = wrap({ initial: { viewMode: 'grid' } })
+
+    // 同一条消息，形态换了但「打开：<主题>」这个名字不变——
+    // 上面十来个用例全押在这条可访问名上，换形态不该改它们。
+    await clickRow(/执保XXXX号/)
+
+    const card = container.querySelector('article')!
+    expect(card).toBeTruthy()
+    // 卡片墙的栅格必须带列数上限（auto-fill 会在 2560px 出 7 列）
+    const grid = container.querySelector('.\\@container .grid') as HTMLElement
+    expect(grid.className).toContain('@min-[1580px]:grid-cols-5')
+    expect(grid.className).not.toContain('auto-fill')
+    // 卡片必须**在**这个栅格里：只断言"页面上存在一个带该类名的元素"，
+    // 重构时把卡片挪出栅格包裹层也照样绿。
+    expect(grid.contains(card)).toBe(true)
+    // 抽屉已经打开 → 列表层把 active 传给了卡片（`activeId === row.id` 的接线）。
+    // 写成常量 false 也不会有别的用例红，所以这里必须真验。
+    expect(card.className).toContain('ring-1')
+    // 行形态的分隔线模型不该出现在卡片墙里
+    expect(container.querySelector('ul.divide-y')).toBeNull()
+  })
+
+  it('viewMode="list" 仍是行形态（默认值，行内有分隔线）', async () => {
+    apiMock.listInbox.mockResolvedValue([row({ id: 1 })])
+    const { container } = wrap({ initial: { viewMode: 'list' } })
+    await screen.findByText(/执保XXXX号/)
+    expect(container.querySelector('ul.divide-y')).toBeTruthy()
+    expect(container.querySelector('article')).toBeNull()
+  })
+
+  it('卡片形态的附件预览由列表层统一持有：点胶囊弹一个预览，不打开抽屉', async () => {
+    apiMock.listInbox.mockResolvedValue([
+      row({
+        id: 1,
+        attachments: [
+          { filename: '裁定书.pdf', original_filename: '裁定书.pdf', size: 100, content_type: 'application/pdf', part_index: 0 },
+        ],
+      }),
+    ])
+    wrap({ initial: { viewMode: 'grid' } })
+
+    fireEvent.click(await screen.findByRole('button', { name: /预览附件/ }))
+    expect(await screen.findByRole('dialog', { name: /附件预览：裁定书/ })).toBeTruthy()
+    // 看附件 ≠ 看过这条消息：不该开详情抽屉，也不该标已读
+    expect(screen.queryByRole('dialog', { name: '消息详情' })).toBeNull()
+    expect(apiMock.setReadState).not.toHaveBeenCalled()
+  })
+
+  it('卡片形态的加载骨架是「卡片形」而不是行形（数据到位不跳）', async () => {
+    // 永不 resolve 的 promise：把视图钉在加载态
+    apiMock.listInbox.mockReturnValue(new Promise(() => {}))
+    const { container } = wrap({ initial: { viewMode: 'grid' } })
+    expect(await screen.findByText('加载收件箱…')).toBeTruthy()
+    expect(container.querySelectorAll('[data-skeleton-card="inbox"]').length).toBeGreaterThan(0)
+    // 行形骨架不该同时出现，否则两种盒子都在、高度必然跳
+    expect(container.querySelectorAll('[data-skeleton-row="inbox"]').length).toBe(0)
+  })
+})
 
 describe('InboxView', () => {
   it('渲染消息行（页面标题与阶段页签由 DeskPage 提供，不归本视图）', async () => {
@@ -456,5 +523,111 @@ describe('空态区分「暂无消息」与「通路未接入」', () => {
 
     expect(await screen.findByText('这一分类下暂无消息')).toBeTruthy()
     expect(screen.queryByText('法院短信暂未接入收件箱')).toBeNull()
+  })
+})
+
+describe('InboxView：抽屉进出场动画', () => {
+  /**
+   * 退场用 `setTimeout` 收尾（不是 `animationend`——jsdom 不派发，见 drawer-motion.ts）。
+   * 所以这里只能断言三件事：① 点关闭后**立即**仍在（在播退场）；② 类名已切到
+   * `animate-out`；③ 定时器到点后真的卸载。视觉是否丝滑只能真机看。
+   */
+  async function openDrawer() {
+    apiMock.listInbox.mockResolvedValue([row({ id: 1 })])
+    wrap()
+    await clickRow(/执保XXXX号/)
+    return await screen.findByRole('dialog', { name: '消息详情' })
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('点「关闭」：先切到退场态（仍挂载），定时器到点才卸载', async () => {
+    const dialog = await openDrawer()
+    expect(dialog.getAttribute('data-state')).toBe('open')
+    expect(dialog.className).toContain('slide-in-from-right')
+
+    // 开完之后再开假时钟：前面 openDrawer 里的 findByRole 需要真时钟
+    vi.useFakeTimers()
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+
+    // ① 立即仍在 —— 这一帧正是「有动画」与「硬切」的分水岭
+    const closing = screen.getByRole('dialog', { name: '消息详情' })
+    expect(closing.getAttribute('data-state')).toBe('closed')
+    expect(closing.className).toContain('slide-out-to-right')
+    // 退场期间不再接收点击，否则 220ms 里会挡住用户对页面的下一次操作
+    expect(closing.className).toContain('pointer-events-none')
+
+    // ② 到点才卸载
+    act(() => {
+      vi.advanceTimersByTime(DRAWER_EXIT_SETTLE_MS + 1)
+    })
+    expect(screen.queryByRole('dialog', { name: '消息详情' })).toBeNull()
+  })
+
+  it('减少动效：点了就立刻消失，不等那 220ms', async () => {
+    await openDrawer()
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+      // 等待归零后 setTimeout(…, 0) 仍是异步的，但只需一个宏任务
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: '消息详情' })).toBeNull())
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('退场途中又点了另一条：取消退场、直接换内容重新入场', async () => {
+    apiMock.listInbox.mockResolvedValue([row({ id: 1 }), row({ id: 2, subject: '举证通知书' })])
+    wrap()
+    await clickRow(/执保XXXX号/)
+    await screen.findByRole('dialog', { name: '消息详情' })
+
+    vi.useFakeTimers()
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(screen.getByRole('dialog', { name: '消息详情' }).getAttribute('data-state')).toBe('closed')
+
+    // 关掉假时钟再用真时钟点第二条：RTL 的查询本身不依赖定时器，但
+    // clickRow 内部是 findByRole（waitFor），假时钟下会卡住
+    vi.useRealTimers()
+    await clickRow(/举证通知书/)
+
+    const dialog = screen.getByRole('dialog', { name: '消息详情' })
+    // 回到 open 态，而不是"淡出到一半又跳回来"
+    expect(dialog.getAttribute('data-state')).toBe('open')
+    // 内容确实换成了第二条（`within(dialog)` 收窄：列表行里也有同名文本）
+    expect(within(dialog).getByRole('heading', { name: '举证通知书' })).toBeTruthy()
+    // 旧定时器已被取消：推进到原本的收尾时刻也不该把它关掉
+    vi.useFakeTimers()
+    act(() => {
+      vi.advanceTimersByTime(DRAWER_EXIT_SETTLE_MS + 1)
+    })
+    expect(screen.getByRole('dialog', { name: '消息详情' })).toBeTruthy()
+  })
+
+  it('转材料包是跳走型关闭：不播退场，立刻卸载并导航', async () => {
+    apiMock.listInbox.mockResolvedValue([
+      row({
+        id: 1,
+        attachments: [
+          {
+            filename: '裁定书.pdf',
+            original_filename: '裁定书.pdf',
+            size: 100,
+            content_type: 'application/pdf',
+            part_index: 0,
+          },
+        ],
+      }),
+    ])
+    wrap()
+    await clickRow(/执保XXXX号/)
+
+    fireEvent.click(await screen.findByRole('button', { name: /转材料包并打开/ }))
+
+    // 路由已经换页：抽屉随之消失，不需要（也不应该）等 220ms 退场
+    expect(await screen.findByText('材料预处理页')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: '消息详情' })).toBeNull()
   })
 })

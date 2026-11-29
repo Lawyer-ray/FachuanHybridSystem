@@ -43,7 +43,8 @@ export function ArchiveToolbar({
   onRequestClearAll: () => void
 }) {
   return (
-    <div className="flex items-center gap-1.5 border-b border-border-light px-3.5 py-2">
+    // flex-wrap：清单窄到放不下两个按钮时**换行**，而不是把按钮压到按字竖排（脚本标签不可读）
+    <div className="flex flex-wrap items-center gap-1.5 border-b border-border-light px-3.5 py-2">
       <PrimaryButton running={busy === 'generate'} onClick={onGenerateFolder}>
         生成归档文件夹
       </PrimaryButton>
@@ -111,7 +112,7 @@ function PrimaryButton({
       type="button"
       disabled={running}
       onClick={onClick}
-      className="inline-flex h-[26px] items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11.5px] font-[600] text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
+      className="inline-flex h-[26px] items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11.5px] font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
     >
       {running && <Loader2 className="size-[11px] animate-spin" aria-hidden />}
       {children}
@@ -136,7 +137,7 @@ function SecondaryButton({
       disabled={running}
       onClick={onClick}
       className={cn(
-        'inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-border bg-card px-2.5 text-[11.5px] font-[550] text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-55',
+        'inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-border bg-card px-2.5 text-[11.5px] font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-55',
       )}
     >
       {running ? <Loader2 className="size-[11px] animate-spin" aria-hidden /> : icon}

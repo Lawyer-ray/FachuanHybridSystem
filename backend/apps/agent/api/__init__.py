@@ -10,6 +10,7 @@ from ninja import Router
 
 from .approval_api import router as approval_router
 from .attachment_api import router as attachment_router
+from .bot_api import router as bot_router
 from .chat_api import router as chat_router
 from .qoder_auth_api import router as qoder_auth_router
 from .question_api import router as question_router
@@ -24,6 +25,7 @@ from .usage_api import router as usage_router
 router = Router()
 
 router.add_router("", session_router)
+router.add_router("", bot_router)
 router.add_router("", chat_router)
 router.add_router("", task_router)
 router.add_router("", approval_router)

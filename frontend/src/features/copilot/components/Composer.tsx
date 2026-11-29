@@ -211,7 +211,7 @@ export function Composer({
         : '当前后端不支持中途插话，本轮结束后再发送…'
       : bgMode
         ? '后台运行：提交后可关闭页面，跑完会在会话里通知你…'
-        : '问点什么…'
+        : '让它做什么，或问它…'
   /** 已挂附件/文件夹引用：有它们时后台任务不适用，发送钮也不算空 */
   const hasPendingAttachments = pendingFiles.length > 0 || pendingRefs.length > 0
   /** 输入框是否有内容（正文 / 附件 / 文件夹引用 / 框选引用任一） */

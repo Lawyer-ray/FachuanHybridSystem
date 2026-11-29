@@ -25,6 +25,7 @@ from ..pi.rpc_client import PiError
 from ..schemas import BackendOptionOut, CompactOut, SessionIn, SessionOut, SessionRenameIn, SessionStatsOut
 from ..schemas.session_schemas import BackgroundOut, SubtaskOut, ToolCancelOut
 from ..services.background import collect_background
+from ..services.bot_service import resolve_for_session
 from ..services.session_service import create_session as create_session_record
 from ..services.session_service import delete_session as delete_session_record
 from ..services.session_service import get_session as get_session_record
@@ -33,7 +34,7 @@ from ..services.session_service import list_subtasks as list_subtask_records
 from ..services.session_service import rename_session as rename_session_record
 from ..services.stats import latest_run_for_session
 from ..services.tool_cancel import cancel_running_tool
-from ._helpers import _user_id
+from ._helpers import _current_user, _user_id
 
 logger = logging.getLogger(__name__)
 
@@ -402,6 +403,8 @@ def _to_out(session: AgentSession) -> SessionOut:
         # 历史会话无此字段值时兜底 `pi`，与引入 agent_kind 之前的行为一致
         # 历史会话空串按 pi（引入多后端前只有 pi）；新会话的默认见创建端点
         agent_kind=getattr(session, "agent_kind", "") or "pi",
+        # 空串 = 裸会话（未绑定任何 Bot），与 task_id / scope_name 的「空串不是 None」同口径
+        bot_id=str(session.bot_id) if session.bot_id else "",
         origin=session.origin,
         case_id=session.case_id,
         contract_id=session.contract_id,
@@ -424,8 +427,19 @@ async def create_session(request: Any, payload: SessionIn) -> SessionOut:  # pra
     用户以为换了后端而实际没换，比直接报错难发现得多——会先归因于
     「新模型效果不行」，白白浪费一轮调试。
     空串仍允许（旧客户端不传），走模型默认值 `pi`。
+
+    带 ``bot_id`` 时以 Bot 定下的 ``agent_kind`` / ``model`` 为准（覆盖请求里的
+    ``agent_kind``，见 ``SessionIn.bot_id``）；Bot 不可用则 404，**不**退回请求里的
+    后端：静默降级会让律师以为在用自己配好的那个 Bot，而这正是 Bot 存在的意义。
+    没带 ``bot_id`` 的路径与引入 Bot 之前逐字一致。
     """
-    agent_kind = (payload.agent_kind or "").strip() or default_agent_kind()
+    bot_id = (payload.bot_id or "").strip()
+    if bot_id:
+        bot_agent_kind, bot_model = await resolve_for_session(bot_id, user=_current_user(request))
+        agent_kind = bot_agent_kind.strip() or default_agent_kind()
+    else:
+        bot_model = ""
+        agent_kind = (payload.agent_kind or "").strip() or default_agent_kind()
     if agent_kind not in available_backend_kinds():
         raise HttpError(
             400,
@@ -438,6 +452,8 @@ async def create_session(request: Any, payload: SessionIn) -> SessionOut:  # pra
         case_id=payload.case_id,
         contract_id=payload.contract_id,
         agent_kind=agent_kind,
+        llm_model=bot_model,
+        bot_id=bot_id or None,
     )
     return _to_out(session)
 

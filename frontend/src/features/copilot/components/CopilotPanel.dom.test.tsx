@@ -4,7 +4,7 @@
  *
  * 面板本体是布局外壳，价值集中在**头部状态与开关**上，故子组件（会话栏 / 消息区 /
  * 输入区 / 目录树）全部替换成可探桩，断言只落在面板自己负责的语义：
- *  · 标题优先级：业务范围（context）> 当前会话标题 > 「AI 助手」
+ *  · 标题优先级：业务范围（context）> 当前会话标题 > 「Bot」
  *  · 会话栏切换：宽屏走持久化开关（localStorage `copilot:rail`），窄屏走覆盖式列表
  *  · 业务范围 chip（本案/本委托）、合同范围的「材料」抽屉开关、并排模式按钮
  *  · 外部入口：待处理启动上下文（takePendingLaunchContext）与后续 COPILOT_LAUNCH_EVENT
@@ -172,9 +172,9 @@ describe('CopilotPanel：标题与头部', () => {
     expect(screen.getByTestId('skill-drawer')).toBeTruthy()
   })
 
-  it('无会话无业务范围时标题为「AI 助手」，并发起一次挂载恢复会话', async () => {
+  it('无会话无业务范围时标题为「Bot」，并发起一次挂载恢复会话', async () => {
     renderPanel()
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    expect(screen.getByText('Bot')).toBeTruthy()
     // 挂载即恢复上次会话（StrictMode 双挂载幂等由 store 保证）
     await waitFor(() => expect(storeMock.switchSession).toHaveBeenCalledWith(null))
   })
@@ -196,20 +196,25 @@ describe('CopilotPanel：标题与头部', () => {
     apiMock.listSessions.mockResolvedValue([session({ title: '不该出现的标题' })])
     renderPanel()
 
-    expect(screen.getByText('AI 助手 · 某某公司执行异议之诉')).toBeTruthy()
+    expect(screen.getByText('Bot · 某某公司执行异议之诉')).toBeTruthy()
     expect(screen.queryByText('不该出现的标题')).toBeNull()
     // 会话列表按业务范围取，不与全量列表共用缓存
     expect(apiMock.listSessions).toHaveBeenCalledWith(SESSION_LIST_LIMIT, { origin: 'case', refId: 390 })
 
-    fireEvent.click(screen.getByRole('button', { name: '退出业务范围，回到全部会话' }))
-    expect(screen.getByRole('button', { name: '退出业务范围，回到全部会话' }).textContent).toContain('本案')
+    // 「退出业务范围」已从 chip 移进收件人弹层：先点 chip 展开，再点那一行。
+    // chip 自己只开关弹层（旧版两个语义挤在一枚控件上，是真实被误点的地方）。
+    const chip = screen.getByRole('button', { name: /收件人：本案/ })
+    expect(chip.textContent).toContain('本案')
+    fireEvent.click(chip)
+    expect(storeMock.exitContext).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /退出业务范围/ }))
     await waitFor(() => expect(storeMock.exitContext).toHaveBeenCalled())
   })
 
   it('合同范围显示「本委托」chip 与「材料」目录开关', async () => {
     storeMock.context = { origin: 'contract', refId: 88, title: '某某委托' }
     renderPanel()
-    expect(screen.getByRole('button', { name: '退出业务范围，回到全部会话' }).textContent).toContain('本委托')
+    expect(screen.getByRole('button', { name: /收件人：本委托/ }).textContent).toContain('本委托')
 
     const treeBtn = screen.getByRole('button', { name: '展开合同材料目录' })
     expect(treeBtn.getAttribute('aria-pressed')).toBe('false')
@@ -242,10 +247,10 @@ describe('CopilotPanel：标题与头部', () => {
     await waitFor(() => expect(storeMock.switchSession).toHaveBeenCalledWith(null))
   })
 
-  it('「收起 AI 助手」调用 onClose', () => {
+  it('「收起 Bot」调用 onClose', () => {
     const onClose = vi.fn()
     renderPanel({ onClose })
-    fireEvent.click(screen.getByRole('button', { name: '收起 AI 助手' }))
+    fireEvent.click(screen.getByRole('button', { name: '收起 Bot' }))
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -379,7 +384,7 @@ describe('CopilotPanel：生命周期副作用', () => {
     // 流式结束 → 面板重跑该 effect → ['copilot','sessions'] 被打上失效标记，
     // 侧栏据此重取列表，让自动生成的首条标题浮上来
     storeMock.streaming = false
-    fireEvent.click(screen.getByRole('button', { name: '收起 AI 助手' }))
+    fireEvent.click(screen.getByRole('button', { name: '收起 Bot' }))
     await waitFor(() =>
       expect(invalidate.mock.calls.map((c) => c[0])).toContainEqual({ queryKey: ['copilot', 'sessions'] }),
     )
@@ -393,7 +398,7 @@ describe('CopilotPanel：生命周期副作用', () => {
     renderPanel()
     await waitFor(() => expect(apiMock.listSessions).toHaveBeenCalled())
     // 第一次出现的 updated_at 只记录不刷新（挂载不是「任务跑完了」）
-    await waitFor(() => expect(screen.getByText('AI 助手')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Bot')).toBeTruthy())
     expect(storeMock.refreshHistory).not.toHaveBeenCalled()
 
     apiMock.listSessions.mockResolvedValue([

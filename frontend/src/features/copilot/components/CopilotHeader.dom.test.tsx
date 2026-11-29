@@ -13,8 +13,14 @@
  * tooltip 里。
  */
 
-import { fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// 收件人 chip（RecipientMenu）的 Bot 清单：header 里唯一的 react-query 查询。
+// 这条 mock 只负责让它不真的打网络；断言不依赖清单内容（chip 在清单没到时只说范围）。
+vi.mock('../bot-api', () => ({ fetchBots: vi.fn().mockResolvedValue([]) }))
 
 // header 只从 store 读清单（已建会话的后端显示名）；选谁不在 header 里
 const storeMock = vi.hoisted(() => ({
@@ -36,6 +42,21 @@ vi.mock('../store', () => ({
 }))
 
 import { CopilotHeader, type CopilotHeaderProps } from './CopilotHeader'
+
+/**
+ * 渲染包一层 QueryClient：header 现在总挂着一枚收件人 chip，而它要读 Bot 清单——
+ * 真实宿主（抽屉 / 独立页）本来就在 main.tsx 的 QueryClientProvider 之下。
+ *
+ * 只是把 `render` 换个名字再补一个 wrapper，**不动任何既有断言**。
+ */
+function render(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return rtlRender(ui, {
+    wrapper: ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  })
+}
 
 /** 默认值 = 普通对话、无业务范围、窄屏（不可并排）、无模型 */
 function makeProps(overrides: Partial<CopilotHeaderProps> = {}): CopilotHeaderProps {
@@ -66,16 +87,32 @@ beforeEach(() => {
 })
 
 describe('CopilotHeader：标题与开关', () => {
-  it('无标题无上下文时显示默认「AI 助手」', () => {
+  it('无标题无上下文时显示默认「Bot」', () => {
     render(<CopilotHeader {...makeProps()} />)
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    expect(screen.getByText('Bot')).toBeTruthy()
   })
 
   it('有会话标题时显示标题；业务范围内显示范围名', () => {
     render(<CopilotHeader {...makeProps({ context: { origin: 'case', refId: 7, title: '张三诉李四' } })} />)
-    expect(screen.getByText('AI 助手 · 张三诉李四')).toBeTruthy()
-    // 业务范围内的退出按钮（「本案」）
-    expect(screen.getByRole('button', { name: '退出业务范围，回到全部会话' })).toBeTruthy()
+    expect(screen.getByText('Bot · 张三诉李四')).toBeTruthy()
+    // 收件人 chip：范围名 + （没绑 Bot 时只有）范围名，可点开弹层
+    expect(screen.getByRole('button', { name: /收件人：本案/ })).toBeTruthy()
+  })
+
+  it('「退出业务范围」已从 chip 移进弹层：chip 只开关弹层，不会一点就退出案件', () => {
+    const props = makeProps({ context: { origin: 'case', refId: 7, title: '张三诉李四' } })
+    render(<CopilotHeader {...props} />)
+    const chip = screen.getByRole('button', { name: /收件人：本案/ })
+    fireEvent.click(chip)
+    // 点 chip 本身不应退出范围（旧版两个语义挤在一枚控件上，是真实被误点的地方）
+    expect(props.onExitContext).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /退出业务范围/ }))
+    expect(props.onExitContext).toHaveBeenCalledTimes(1)
+  })
+
+  it('全局（无业务范围）时不渲染收件人 chip —— 新会话用谁仍只由输入区决定', () => {
+    render(<CopilotHeader {...makeProps()} />)
+    expect(screen.queryByRole('button', { name: /收件人：/ })).toBeNull()
   })
 
   it('会话栏开关回调接的是 onToggleRail', () => {
@@ -92,7 +129,7 @@ describe('CopilotHeader：标题与开关', () => {
     expect(props.onNewSession).toHaveBeenCalledTimes(1)
     expect(props.onClose).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: '收起 AI 助手' }))
+    fireEvent.click(screen.getByRole('button', { name: '收起 Bot' }))
     expect(props.onClose).toHaveBeenCalledTimes(1)
     expect(props.onNewSession).toHaveBeenCalledTimes(1)
   })
@@ -110,7 +147,7 @@ describe('CopilotHeader：条件渲染', () => {
 
   it('不传 onClose 时不渲染收起钮（独立页 AssistantPage 没有收起语义）', () => {
     render(<CopilotHeader {...makeProps({ onClose: undefined })} />)
-    expect(screen.queryByRole('button', { name: '收起 AI 助手' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '收起 Bot' })).toBeNull()
     // 其余开关照旧：会话栏 / 新对话仍在位
     expect(screen.getByRole('button', { name: /收起会话栏/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /新对话/ })).toBeTruthy()
@@ -148,7 +185,7 @@ describe('CopilotHeader：agent 后端入口', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(screen.queryByRole('button', { name: /后端/ })).toBeNull()
     expect(screen.queryByText(/^· /)).toBeNull()
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    expect(screen.getByText('Bot')).toBeTruthy()
     // header 自己的按钮照旧在位：删掉的只是后端选择器
     expect(screen.getByRole('button', { name: /新对话/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /收起会话栏/ })).toBeTruthy()
@@ -157,8 +194,8 @@ describe('CopilotHeader：agent 后端入口', () => {
   it('已有会话时后端名做标题后缀：可见、弱化、不是按钮', () => {
     render(<CopilotHeader {...makeProps({ currentAgentKind: 'dsh' })} />)
 
-    // 无标题会话 → 「AI 助手 · <后端名>」
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    // 无标题会话 → 「Bot · <后端名>」
+    expect(screen.getByText('Bot')).toBeTruthy()
     expect(titleSuffix()).toBe('· DeepSeek Harness')
     // 后端名不能是可点的假按钮：没有下拉，也没有任何「本会话使用…」的按钮
     expect(screen.queryByRole('button', { name: /后端：/ })).toBeNull()
@@ -180,7 +217,7 @@ describe('CopilotHeader：agent 后端入口', () => {
       />,
     )
 
-    expect(screen.getByText('AI 助手 · 张三诉李四')).toBeTruthy()
+    expect(screen.getByText('Bot · 张三诉李四')).toBeTruthy()
     expect(titleSuffix()).toBe('· DeepSeek Harness')
   })
 
@@ -201,14 +238,14 @@ describe('CopilotHeader：agent 后端入口', () => {
 })
 
 describe('CopilotHeader：全屏入口', () => {
-  // 顶栏左侧导航里也有一个叫「AI 助手」的入口，但那是跳到 /assistant 新页面；
+  // 顶栏左侧导航里也有一个叫「Bot」的入口，但那是跳到 /bot 新页面；
   // 顶栏右侧同名按钮开的是抽屉。两个入口同名，用户点了右边的就以为「跳转坏了」
   // （真实反馈）。所以抽屉头部必须有一个明确的「全屏」钮。
   it('传了 onExpand 才渲染全屏钮，点击回调它', () => {
     const onExpand = vi.fn()
     render(<CopilotHeader {...makeProps({ onExpand })} />)
 
-    const button = screen.getByLabelText('在全屏窗口中打开 AI 助手')
+    const button = screen.getByLabelText('在全屏窗口中打开 Bot')
     button.click()
 
     expect(onExpand).toHaveBeenCalledTimes(1)
@@ -217,6 +254,6 @@ describe('CopilotHeader：全屏入口', () => {
   it('没传 onExpand 时不渲染（独立页自己就是全屏，再放一个没意义）', () => {
     render(<CopilotHeader {...makeProps()} />)
 
-    expect(screen.queryByLabelText('在全屏窗口中打开 AI 助手')).toBeNull()
+    expect(screen.queryByLabelText('在全屏窗口中打开 Bot')).toBeNull()
   })
 })

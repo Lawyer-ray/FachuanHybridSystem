@@ -380,6 +380,9 @@ class UploadLinkCreateIn(Schema):
     client_name: str = ""
     contract_id: int | None = None
     expires_days: int = 30
+    # 项目文件夹模式：直接写进 contract 的绑定文件夹（可选子目录），不进收件箱
+    folder_mode: bool = False
+    target_subpath: str = ""
 
 
 class UploadLinkOut(SchemaMixin, Schema):
@@ -391,6 +394,8 @@ class UploadLinkOut(SchemaMixin, Schema):
     client_name: str
     contract_id: int | None = None
     contract_name: str = ""
+    folder_mode: bool = False
+    target_subpath: str = ""
     status: str
     state: str
     expires_at: str
@@ -444,6 +449,9 @@ class PublicLinkInfoOut(Schema):
     client_name: str
     lawyer_name: str
     contract_name: str = ""
+    # 项目文件夹链接：公开页只做上传，不展示已传/结果
+    folder_mode: bool = False
+    target_subpath: str = ""
     state: str
     expires_at: str
     remaining_bytes: int

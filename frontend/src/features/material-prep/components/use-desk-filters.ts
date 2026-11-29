@@ -6,8 +6,8 @@ import { countUnread } from '../inbox/domain'
 import type { InboxSourceFilter } from '../inbox/types'
 import { rememberInboxSource, resolveInitialInboxSource } from '../inbox/default-source'
 import type { PackStatus } from '../types'
-import { STAGE_DEFAULT_VIEW } from './desk-toolbar-types'
 import type { DeskViewMode } from './desk-toolbar-types'
+import { rememberViewMode, resolveViewMode } from './view-mode-pref'
 
 type Tab = PackStatus
 
@@ -33,7 +33,7 @@ export function useDeskFilters() {
   // ── 统一工具栏的筛选状态 ──────────────────────────────────
   // 收件箱的筛选以前是 InboxView 内部的本地 state，工具栏上提到页面级后
   // 必须跟着上提：工具栏与列表主体是兄弟节点，状态留在下面就会出现
-  // 「点了药丸但列表不动」。InboxView 现在是受控组件，只认这里的值。
+  // 「点了档位但列表不动」。InboxView 现在是受控组件，只认这里的值。
   // 首屏档位：默认「邮箱」，本次会话内记住用户自己选过的档位（理由见
   // inbox/default-source.ts 的模块文档——「全部」把邮箱与法院送达混成一条流，
   // 律师每天先看的是邮箱）
@@ -65,16 +65,22 @@ export function useDeskFilters() {
     [inboxRows.data],
   )
 
-  // 「列表 / 卡片」按阶段分别记住用户的切换结果：从「待处理」切到「已归案」
-  // 再切回来，待处理仍然是他上次选的那种排布。只在内存里，不持久化——
-  // 刷新后回到 STAGE_DEFAULT_VIEW 的缺省（消息流用列表、材料包用卡片）。
-  const [viewModes, setViewModes] = useState<
-    Partial<Record<PrepStage, DeskViewMode>>
-  >({})
-  const viewMode: DeskViewMode = viewModes[stage] ?? STAGE_DEFAULT_VIEW[stage]
+  // 「列表 / 卡片」按阶段分别记住用户的切换结果，并且**跨刷新/跨路由也记住**
+  // （模块级偏好，见 view-mode-pref.ts）：从「待处理」切到「已归案」再切回来
+  // 仍是上次那种排布；离开预处理页再回来也不回退。只在内存里，不写 localStorage。
+  //
+  // ⚠️ 必须用 `useState` 触发重渲染、同时在 setter 里写模块级偏好：
+  // 只改模块变量不会重渲；只改 state 又不满足"离开再回来仍记住"。
+  const [viewModes, setViewModes] = useState<Partial<Record<PrepStage, DeskViewMode>>>({})
+  const viewMode: DeskViewMode = viewModes[stage] ?? resolveViewMode(stage)
   const setViewMode = useCallback(
-    (m: DeskViewMode) => setViewModes((prev) => ({ ...prev, [stage]: m })),
-    [stage],
+    (m: DeskViewMode) => {
+      rememberViewMode(stage, m)
+      setViewModes((prev) => ({ ...prev, [stage]: m }))
+    },
+    // setViewModes 是 useState 的 setter（引用恒定），列进来只为满足 React Compiler
+    // 对「手动 memo 的依赖必须与推断一致」的要求，不产生多余重建。
+    [stage, setViewModes],
   )
 
   const setStage = useCallback(

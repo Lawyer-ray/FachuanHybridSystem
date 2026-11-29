@@ -189,7 +189,7 @@ export const UI_EXECUTORS: Partial<Record<UiToolName, UiExecutor>> = {
   ui_copilot_open: (args, ports) => {
     const context = copilotContext(args)
     ports.openCopilot(context ?? undefined)
-    return { ok: true, detail: context ? `已在「${context.title}」上下文中打开助手` : '已打开助手' }
+    return { ok: true, detail: context ? `已在「${context.title}」上下文中打开 Bot` : '已打开 Bot' }
   },
   ui_material_prep_set_stage: (args, ports) => {
     const path = pathForMaterialPrepStage(args.stage, ports.currentPath())

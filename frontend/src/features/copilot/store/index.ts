@@ -7,6 +7,7 @@
  * 本文件只做**装配**：state 形状与语义见 types.ts 的 CopilotState，动作按
  * 关注点分片在同目录：
  * - backends.ts      agent 后端选择（新建会话用 pi / dsh，持久化偏好）
+ * - bot.ts           收件人（Bot）选择：新建会话交给谁（`bot_id`）
  * - answers.ts       本轮跑哪几个 agent（多答：1~4 栏，逐轮可选）
  * - session.ts       会话生命周期（进入业务范围/切换/历史回放与分页）
  * - turn.ts          一轮对话（发送、流生命周期、插话、后台任务；send 的各阶段在 turn-send.ts）
@@ -33,6 +34,7 @@ import { createApprovalSlice } from './approval'
 import { createAttachmentSlice } from './attachment'
 import { createBackendsSlice } from './backends'
 import { createBackgroundSlice } from './background'
+import { createBotSlice } from './bot'
 import { createContextUsageSlice } from './context-usage'
 import { createMentionSlice } from './mentions'
 import { createQuestionSlice } from './question'
@@ -113,6 +115,7 @@ const createInitialState = (set: SetState<CopilotState>, get: GetState<CopilotSt
 
   // ── 各关注点分片 ────────────────────────────────────────────────────
   ...createBackendsSlice(set, get),
+  ...createBotSlice(set, get),
   ...createAnswersSlice(set, get),
   ...createSessionSlice(set, get),
   ...createTurnSlice(set, get),
@@ -167,6 +170,9 @@ const createInitialState = (set: SetState<CopilotState>, get: GetState<CopilotSt
       answerModels: {},
       // 后端清单是部署级信息（不随账号变），保留；只把当前选择交回默认
       selectedAgentKind: '',
+      // 收件人同理：上一个账号的 Bot 不能带进下一个账号的新会话（那个 id 在新账号
+      // 名下不可见，建会话会被后端 404）
+      selectedBotId: null,
     })
     storeAgentKind('')
     // 「新对话」那对键也得清：sessionId 置 null 后 hydrate 会读它们，不清就是

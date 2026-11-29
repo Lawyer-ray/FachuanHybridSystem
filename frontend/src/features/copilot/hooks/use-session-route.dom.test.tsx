@@ -97,8 +97,8 @@ function renderRoute(entries: string[], index = entries.length - 1) {
       <MemoryRouter initialEntries={entries} initialIndex={index}>
         <HistoryButtons />
         <Routes>
-          <Route path="/assistant" element={<PageHost />} />
-          <Route path="/assistant/:sessionId" element={<PageHost />} />
+          <Route path="/bot" element={<PageHost />} />
+          <Route path="/bot/:sessionId" element={<PageHost />} />
           {/* 只用于验证「后退回到了进助手之前那一页」 */}
           <Route path="/projects" element={<div data-testid="pathname">/projects</div>} />
         </Routes>
@@ -130,8 +130,8 @@ beforeEach(() => {
 })
 
 describe('行为表 1–3：首个 URL 决定打开哪个会话', () => {
-  it('1. 直接打开 /assistant/<id>：打开该会话并拉历史', async () => {
-    renderRoute(['/assistant/s-9'])
+  it('1. 直接打开 /bot/<id>：打开该会话并拉历史', async () => {
+    renderRoute(['/bot/s-9'])
 
     await waitFor(() => expect(useCopilot.getState().sessionId).toBe('s-9'))
     expect(apiMock.fetchHistory).toHaveBeenCalledWith('s-9')
@@ -140,25 +140,25 @@ describe('行为表 1–3：首个 URL 决定打开哪个会话', () => {
       expect(useCopilot.getState().messages.map((m) => m.content)).toContain('来自 s-9 的历史'),
     )
     // URL 没被 store 改写：贴过来的链接不能被换成自己上次那个会话
-    expect(currentPath()).toBe('/assistant/s-9')
+    expect(currentPath()).toBe('/bot/s-9')
   })
 
-  it('2. 直接打开 /assistant 且 localStorage 有上次会话：URL replace 成 /assistant/<id>，会话不变', async () => {
+  it('2. 直接打开 /bot 且 localStorage 有上次会话：URL replace 成 /bot/<id>，会话不变', async () => {
     // 刷新后 store 的 sessionId 由 localStorage 恢复，messages 还是空的
     useCopilot.setState({ sessionId: 's-0' })
-    renderRoute(['/assistant'])
+    renderRoute(['/bot'])
 
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-0'))
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-0'))
     // 「刷新回到上次会话」的核心：会话没被换成新对话，也没被本 hook 重拉一遍
     expect(useCopilot.getState().sessionId).toBe('s-0')
     expect(apiMock.fetchHistory).not.toHaveBeenCalled()
   })
 
-  it('3. 直接打开 /assistant 且无历史：新对话，URL 保持 /assistant', async () => {
-    renderRoute(['/assistant'])
+  it('3. 直接打开 /bot 且无历史：新对话，URL 保持 /bot', async () => {
+    renderRoute(['/bot'])
     await act(async () => {})
 
-    expect(currentPath()).toBe('/assistant')
+    expect(currentPath()).toBe('/bot')
     expect(useCopilot.getState().sessionId).toBeNull()
     expect(apiMock.fetchHistory).not.toHaveBeenCalled()
   })
@@ -167,23 +167,23 @@ describe('行为表 1–3：首个 URL 决定打开哪个会话', () => {
 describe('行为表 4–6：store 变了，URL 跟上', () => {
   it('4. 侧栏点另一会话：切过去，URL replace 成新 id', async () => {
     useCopilot.setState({ sessionId: 's-1' })
-    renderRoute(['/assistant'])
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-1'))
+    renderRoute(['/bot'])
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-1'))
 
     await pickSession('s-2')
 
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-2'))
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-2'))
     expect(useCopilot.getState().sessionId).toBe('s-2')
   })
 
-  it('5. 点「新对话」：store 清空，URL replace 回 /assistant', async () => {
+  it('5. 点「新对话」：store 清空，URL replace 回 /bot', async () => {
     useCopilot.setState({ sessionId: 's-1' })
-    renderRoute(['/assistant'])
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-1'))
+    renderRoute(['/bot'])
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-1'))
 
     await pickSession(null)
 
-    await waitFor(() => expect(currentPath()).toBe('/assistant'))
+    await waitFor(() => expect(currentPath()).toBe('/bot'))
     expect(useCopilot.getState().sessionId).toBeNull()
   })
 
@@ -192,54 +192,54 @@ describe('行为表 4–6：store 变了，URL 跟上', () => {
     // store 上的就是这一句；URL 必须跟着邻居走，不能停在那条已删的 id 上。
     // 删当前会话的时刻，页面上早就打开着它（id 与 URL 一致，本 hook 不需要动它）
     useCopilot.setState({ sessionId: 's-2' })
-    renderRoute(['/assistant/s-2'])
+    renderRoute(['/bot/s-2'])
     await act(async () => {})
 
     await pickSession('s-3')
 
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-3'))
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-3'))
     expect(apiMock.fetchHistory).toHaveBeenLastCalledWith('s-3')
   })
 })
 
 describe('行为表 7–8：URL 变了 / 坏 id', () => {
   it('7. 浏览器后退 / 前进：URL 变 → 会话跟随', async () => {
-    renderRoute(['/assistant/s-1', '/assistant/s-2'])
+    renderRoute(['/bot/s-1', '/bot/s-2'])
     await waitFor(() => expect(useCopilot.getState().sessionId).toBe('s-2'))
 
     fireEvent.click(screen.getByRole('button', { name: '后退' }))
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-1'))
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-1'))
     await waitFor(() => expect(useCopilot.getState().sessionId).toBe('s-1'))
 
     fireEvent.click(screen.getByRole('button', { name: '前进' }))
     await waitFor(() => expect(useCopilot.getState().sessionId).toBe('s-2'))
   })
 
-  it('8. /assistant/<不存在或已删>：不崩，列表加载完查无此 id 就退回 /assistant 并提示', async () => {
+  it('8. /bot/<不存在或已删>：不崩，列表加载完查无此 id 就退回 /bot 并提示', async () => {
     apiMock.fetchHistory.mockRejectedValue(new Error('404 会话不存在'))
-    renderRoute(['/assistant/ghost'])
+    renderRoute(['/bot/ghost'])
 
     // 不崩：宿主一直在（store 会先停在坏 id 上，只留一句「加载会话历史失败」）
     await waitFor(() => expect(apiMock.listSessions).toHaveBeenCalled())
     expect(screen.getByTestId('pathname')).toBeTruthy()
 
     // 列表（s-1/s-2/s-3）里没有 ghost → 回新对话
-    await waitFor(() => expect(currentPath()).toBe('/assistant'))
+    await waitFor(() => expect(currentPath()).toBe('/bot'))
     await waitFor(() => expect(useCopilot.getState().sessionId).toBeNull())
     expect(toastMock.error).toHaveBeenCalledTimes(1)
     expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining('不存在'))
   })
 
-  it('刷新恢复的会话已在别处被删：同样退回 /assistant（不只 URL 带来的 id 才兜底）', async () => {
+  it('刷新恢复的会话已在别处被删：同样退回 /bot（不只 URL 带来的 id 才兜底）', async () => {
     apiMock.fetchHistory.mockRejectedValue(new Error('404 会话不存在'))
     useCopilot.setState({ sessionId: 'gone-0' })
-    renderRoute(['/assistant'])
-    await waitFor(() => expect(currentPath()).toBe('/assistant/gone-0'))
+    renderRoute(['/bot'])
+    await waitFor(() => expect(currentPath()).toBe('/bot/gone-0'))
 
     // 页面里这一步由 useActiveSession 挂载时完成；本 harness 只装了本 hook，手动来一次
     await pickSession('gone-0')
 
-    await waitFor(() => expect(currentPath()).toBe('/assistant'))
+    await waitFor(() => expect(currentPath()).toBe('/bot'))
     expect(useCopilot.getState().sessionId).toBeNull()
     expect(toastMock.error).toHaveBeenCalled()
   })
@@ -247,22 +247,22 @@ describe('行为表 7–8：URL 变了 / 坏 id', () => {
 
 describe('防护：replace 语义 / 不乒乓 / 不误伤新会话', () => {
   it('切会话用 replace：后退回到进助手之前那一页，不倒退会话', async () => {
-    renderRoute(['/projects', '/assistant/s-1'])
+    renderRoute(['/projects', '/bot/s-1'])
     await waitFor(() => expect(useCopilot.getState().sessionId).toBe('s-1'))
 
     await pickSession('s-2')
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-2'))
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-2'))
 
     fireEvent.click(screen.getByRole('button', { name: '后退' }))
     await waitFor(() => expect(currentPath()).toBe('/projects'))
   })
 
   it('双向同步不乒乓：一次切换只拉一次历史，URL 读回来不会反过来再切一遍 store', async () => {
-    renderRoute(['/assistant/s-1'])
+    renderRoute(['/bot/s-1'])
     await waitFor(() => expect(useCopilot.getState().sessionId).toBe('s-1'))
 
     await pickSession('s-2')
-    await waitFor(() => expect(currentPath()).toBe('/assistant/s-2'))
+    await waitFor(() => expect(currentPath()).toBe('/bot/s-2'))
     // 再放两拍：任何 store→URL→store 的来回都会在这里多留下一次 fetchHistory
     await act(async () => {})
     await act(async () => {})
@@ -273,14 +273,14 @@ describe('防护：replace 语义 / 不乒乓 / 不误伤新会话', () => {
   })
 
   it('刚发消息建出来的会话不在列表里也不算坏 id（列表要等本轮流结束才刷新）', async () => {
-    renderRoute(['/assistant'])
+    renderRoute(['/bot'])
     await act(async () => {})
 
     // store/turn-send.ts 建会话成功后就 set({ sessionId })——此刻列表里还没有它
     await act(async () => {
       useCopilot.setState({ sessionId: 'new-1' })
     })
-    await waitFor(() => expect(currentPath()).toBe('/assistant/new-1'))
+    await waitFor(() => expect(currentPath()).toBe('/bot/new-1'))
 
     // 紧接着本轮报错（例如限流），列表仍是旧的（没有 new-1）
     await act(async () => {
@@ -288,14 +288,14 @@ describe('防护：replace 语义 / 不乒乓 / 不误伤新会话', () => {
     })
     await act(async () => {})
 
-    expect(currentPath()).toBe('/assistant/new-1')
+    expect(currentPath()).toBe('/bot/new-1')
     expect(useCopilot.getState().sessionId).toBe('new-1')
     expect(toastMock.error).not.toHaveBeenCalled()
   })
 
   it('老会话（不在最近 N 条里）历史加载成功后发消息失败：不算坏 id，不跳回新对话', async () => {
     // 链接贴过来的老会话：存在、能拉到历史，只是不在侧栏的最近 100 条里
-    renderRoute(['/assistant/old-9'])
+    renderRoute(['/bot/old-9'])
     await waitFor(() =>
       expect(useCopilot.getState().messages.map((m) => m.content)).toContain('来自 old-9 的历史'),
     )
@@ -308,7 +308,7 @@ describe('防护：replace 语义 / 不乒乓 / 不误伤新会话', () => {
     await act(async () => {})
 
     expect(useCopilot.getState().historyLoadError).toBe(false)
-    expect(currentPath()).toBe('/assistant/old-9')
+    expect(currentPath()).toBe('/bot/old-9')
     expect(useCopilot.getState().sessionId).toBe('old-9')
     expect(toastMock.error).not.toHaveBeenCalled()
   })

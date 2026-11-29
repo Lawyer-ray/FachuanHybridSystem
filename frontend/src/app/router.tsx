@@ -5,6 +5,7 @@ import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
 import { hasUsableSession } from '@/lib/token'
 import { LoginRoute, SocialCallbackPage } from '@/features/auth'
+import { DemoCollabPageLazy, DemoPageLazy } from '@/features/demo'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
@@ -18,7 +19,7 @@ import {
   SettingsPageLazy,
   WorkbenchPageLazy,
 } from './preload'
-import { ROUTES, settings } from './paths'
+import { ROUTES, botSession, settings } from './paths'
 
 /**
  * 顶层路由表：聚合各 feature 的页面（页面 chunk 在 ./preload 里 lazy 声明）。
@@ -59,6 +60,23 @@ function LegacyBindingsRedirect() {
  */
 function LegacyInboxRedirect() {
   return <Navigate to={ROUTES.materialPrep} replace />
+}
+
+/** /assistant → /bot：Bot 页改名后的旧路径前转（旧书签、外链落地不掉 404） */
+function LegacyBotRedirect() {
+  return <Navigate to={ROUTES.bot} replace />
+}
+
+/**
+ * /assistant/:sessionId → /bot/:sessionId：旧会话链接前转。
+ *
+ * `:sessionId` 必须带过去——只回 /bot 等于把「贴给别人的那条对话」默默变成新会话。
+ * 取不到 id 时才回落列表页（与 BankLitigationCaseRoute 同一个 useParams 范式）。
+ */
+function LegacyBotSessionRedirect() {
+  const { sessionId } = useParams()
+  if (!sessionId) return <Navigate to={ROUTES.bot} replace />
+  return <Navigate to={botSession(sessionId)} replace />
 }
 
 /**
@@ -119,6 +137,10 @@ export function AppRouter() {
         {import.meta.env.DEV && UiActionProbeLazy && (
           <Route path={DEV_UI_ACTION_PROBE_PATH} element={lazyPage(<UiActionProbeLazy />)} />
         )}
+        {/* 中泰全流程演示入口页：不进 AppShell（只是一个说明/入口页）。
+            正式演示 /demo/cn-th 在 AppShell 里，律师侧要有真实导航栏；
+            壳层对 /demo 隐藏 Copilot 抽屉与底部 pill，见 AppShell。 */}
+        <Route path={ROUTES.demo} element={<RequireAuth>{lazyPage(<DemoPageLazy />)}</RequireAuth>} />
         <Route
           element={
             <RequireAuth>
@@ -126,6 +148,9 @@ export function AppRouter() {
             </RequireAuth>
           }
         >
+          {/* 中泰全流程演示：律师侧复用真实 AppShell 导航栏；客户上传链接视图
+              在页面内用全屏浮层盖住导航栏（公开页本来就没有应用导航）。 */}
+          <Route path={ROUTES.demoCollab} element={<DemoCollabPageLazy />} />
           {/* 首页 · 今日工作台（home 域含工具坞弹窗全家桶，懒加载拆出首屏包） */}
           <Route path={ROUTES.home} element={<HomePageLazy />} />
           {/* 收件箱已并入预处理页的「收件箱」阶段（流水线第一段）。旧路径保留
@@ -151,16 +176,20 @@ export function AppRouter() {
           <Route path={ROUTES.bankLitigationCase} element={lazyPage(<BankLitigationCaseRoute />)} />
           {/* 合同复审工作台（发起审查后跳入；参数与 ReviewWorkbenchPage 的 useParams 对齐） */}
           <Route path={ROUTES.projectReview} element={<ReviewWorkbenchPageLazy />} />
-          {/* AI 助手独立页（全宽）：抽屉面板宽 600~1200px，多 agent 并排时每栏放不下。
-              两者共用同一个 copilot store（切过去就是同一段对话）；/assistant 上壳层
+          {/* Bot 独立页（全宽）：抽屉面板宽 600~1200px，多 agent 并排时每栏放不下。
+              两者共用同一个 copilot store（切过去就是同一段对话）；/bot 上壳层
               不再渲染抽屉，避免同一段对话两个输入框同屏。
 
-              `/assistant/:sessionId` 与 `/assistant` **必须指向同一个页面组件**：会话
+              `/bot/:sessionId` 与 `/bot` **必须指向同一个页面组件**：会话
               进 URL 只改 URL，对话区、流式与装配都还在同一份 store 上（hook 在页面里做
               双向同步，见 features/copilot/hooks/use-session-route）。拆成两个页面
               组件 = 两份 store 订阅 + 两套装配，切会话会重挂整棵对话树。 */}
-          <Route path={ROUTES.assistant} element={<AssistantPageLazy />} />
-          <Route path={ROUTES.assistantSession} element={<AssistantPageLazy />} />
+          <Route path={ROUTES.bot} element={<AssistantPageLazy />} />
+          <Route path={ROUTES.botSession} element={<AssistantPageLazy />} />
+          {/* 旧路径前转：/assistant（含 :sessionId）→ /bot，见 LegacyBotRedirect /
+              LegacyBotSessionRedirect 上的注释 */}
+          <Route path={ROUTES.legacyAssistant} element={<LegacyBotRedirect />} />
+          <Route path={ROUTES.legacyAssistantSession} element={<LegacyBotSessionRedirect />} />
           {/* 设置：系统状态 + 账号绑定 */}
           <Route path={ROUTES.settings} element={<SettingsPageLazy />} />
           {/* 旧路径迁移：账号绑定已并入设置页。保留 query 前转（bound= 绑定成功

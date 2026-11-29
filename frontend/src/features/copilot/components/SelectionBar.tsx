@@ -274,7 +274,7 @@ export function SelectionBarLayer() {
         引用到输入框
       </button>
       <span id={reasonId} className="sr-only">
-        这条回答所在的是通用对话，没有关联的案件或合同，选段无法带上业务归属；在案件或合同页面打开助手后再引用。
+        这条回答所在的是通用对话，没有关联的案件或合同，选段无法带上业务归属；在案件或合同页面打开 Bot 后再引用。
       </span>
     </div>
   )

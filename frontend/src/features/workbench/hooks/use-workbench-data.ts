@@ -22,6 +22,10 @@ export const workbenchKeys = {
     ['workbench', 'case-reminders', contractId, caseIds.join(',')] as const,
   /** 案件文件夹绑定（详情页判断可否切「文件夹视图」；null = 未绑定） */
   caseFolderBinding: (caseId: number) => ['workbench', 'case-folder-binding', caseId] as const,
+  /** 合同文件夹绑定（右栏据此决定要不要去拉目录、以及「改绑定」从哪一层展开） */
+  contractFolderBinding: (contractId: number) => ['workbench', 'contract-folder-binding', contractId] as const,
+  /** 服务器目录浏览的一层（「改绑」选择器逐层展开；null = 后端默认起点，故归一成 ''） */
+  folderBrowse: (path: string | null) => ['workbench', 'folder-browse', path ?? ''] as const,
   /** 绑定文件夹某一层子项（kind 区分案件/合同；subpath 变即换键下钻；invalidate 用 base 前缀） */
   folderEntries: (kind: 'case' | 'contract', ownerId: number) =>
     ['workbench', kind + '-folder-entries', ownerId] as const,

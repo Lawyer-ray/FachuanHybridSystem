@@ -120,7 +120,7 @@ describe('AppNavbar 渲染与全局检索', () => {
   })
 
   it('检索受控契约：searchOpen 驱动 GlobalSearch，点按钮回调 onSearchOpenChange(true)', () => {
-    // ⌘K 快捷键已上提壳层（与 AI 助手互斥）；导航栏只负责按钮入口与透传 open
+    // ⌘K 快捷键已上提壳层（与 Bot 互斥）；导航栏只负责按钮入口与透传 open
     setupUi({ searchOpen: true })
     expect(screen.getByText('gs-open')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /检索/ }))

@@ -317,7 +317,7 @@ describe('SessionSidebar：业务范围与用量（P1-1 / P1-2）', () => {
     container.remove()
   })
 
-  it('「技能」入口与「助手记忆」并列，点击只写抽屉开关', async () => {
+  it('「技能」入口与「Bot 记忆」并列，点击只写抽屉开关', async () => {
     const { container } = renderSidebar()
     const entry = await waitFor(() => within(container).getByRole('button', { name: '技能' }))
     fireEvent.click(entry)

@@ -191,7 +191,7 @@ export interface X3NoticeDeliveryRow {
 export const DEMO_X3_NOTICE_DELIVERY: X3NoticeDeliveryRow[] = [
   { channel: '站内待办', target: '主办律师 黄某某', at: '11-01 15:20', state: 'read' },
   { channel: '短信', target: '138****XXXX', at: '11-01 15:20', state: 'sent' },
-  { channel: 'AI 助手卡片', target: '工作台 · 待办区', at: '11-01 15:20', state: 'read' },
+  { channel: 'Bot 卡片', target: '工作台 · 待办区', at: '11-01 15:20', state: 'read' },
 ]
 
 export const DEMO_X3_CONFLICT_REPORT_FILE = 'LCA-20261101-0007 利冲审查报告.pdf'

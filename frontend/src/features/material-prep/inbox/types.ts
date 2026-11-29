@@ -45,10 +45,20 @@ export type InboxSourceFilter = 'all' | 'court_inbox' | 'imap' | 'court_sms'
  */
 export const INBOX_ONLY_SOURCE_TYPES = 'court_inbox,imap,court_sms,court_schedule'
 
-/** 来源筛选档位定义（顺序即筛选条渲染顺序） */
+/** 来源筛选档位定义（顺序即来源菜单渲染顺序） */
 export interface InboxSourceTab {
   key: InboxSourceFilter
   label: string
+  /**
+   * 该档位能否被用户选中（默认可以）。
+   *
+   * `false` 表示「值仍然合法、但不进来源菜单」：数据源还没接通（法院短信）。
+   * 为什么还留在清单里而不是直接删：它是 `InboxSourceFilter` 联合的合法成员，
+   * 而 `INBOX_SYNC_SPEC` 是按该联合做的穷尽映射（少一个键就编译报错）、「全部」档的
+   * 请求白名单也仍会拉回短信行。所以清单要能回答「这个值叫什么名字」。
+   * 把「可选」写成显式字段、而不是让每个消费方自己 filter：过滤只应该在常量里发生一次。
+   */
+  selectable?: boolean
 }
 
 /**

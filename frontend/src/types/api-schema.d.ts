@@ -7674,7 +7674,10 @@ export interface paths {
         };
         /**
          * List Uploaded Files
-         * @description 该链接已收文件名录（仅文件名+大小），供客户续传时核对已交内容。
+         * @description 链接页文件名录（仅文件名+大小）。
+         *
+         *     - 收件箱链接：客户已上传的材料；
+         *     - 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件。
          */
         get: operations["apps_message_hub_api_public_upload_api_list_uploaded_files"];
         put?: never;
@@ -7685,6 +7688,26 @@ export interface paths {
          *     单文件类型/大小校验与压缩包展开沿用律师手动上传同一套规则。
          */
         post: operations["apps_message_hub_api_public_upload_api_upload_files"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/material-link/result-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Result File
+         * @description 下载项目文件夹链接「律师回复」目录下的结果文件（客户拿原链接即可看定稿）。
+         */
+        get: operations["apps_message_hub_api_public_upload_api_download_result_file"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7968,6 +7991,9 @@ export interface paths {
          *       但 DS 回源取文件会被代理拒绝（与 `/file` 白名单一致）。
          *     - `mode`：`view`（纯只读）/ `review`（锁定修订）/ `edit`（完全编辑）。
          *     - `version`：内容版本标识（如 updated_at），变了就换 DS 缓存 key。
+         *     - `demo_actor`：**仅演示域可用**的演示身份（zhang / wang / chen / somchai）。
+         *       只覆盖 config 里的 user_id / user_name（DS 修订作者名），不碰会话与权限；
+         *       真实合同/案件路径带这个参数直接 400，避免演示身份被用到真实文档。
          */
         get: operations["apps_onlyoffice_api_onlyoffice_api_get_editor_config"];
         put?: never;
@@ -8079,6 +8105,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onlyoffice/demo-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 新建 OnlyOffice 演示会话
+         * @description 复制一份演示合同到新会话目录（不碰任何真实合同），返回 sid 与取文件地址。
+         */
+        post: operations["apps_onlyoffice_api_demo_api_create_demo_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onlyoffice/demo/{sid}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 取演示会话的合同副本
+         * @description 会话无效 / 过期返回 404；sid 不匹配任何会话时一律 404（不泄露存在性）。
+         */
+        get: operations["apps_onlyoffice_api_demo_api_download_demo_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onlyoffice/demo/{sid}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 演示合同修订证据
+         * @description 读会话副本里的修订与批注，按时间升序返回。
+         *
+         *     - `word/document.xml` 的 `w:ins` / `w:del`：`w:author` + 文本
+         *       （删除内容在 `w:delText` 里，不能只找 `w:t`）；
+         *     - `word/comments.xml` 的 `w:comment`：`w:author` + `w:text`；
+         *     - 会话有效但副本缺失 / XML 损坏时返回空列表——证据面板宁可空着，
+         *       也不能让演示页因为一份坏 docx 整页报错。
+         */
+        get: operations["apps_onlyoffice_api_demo_api_demo_evidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/doc-workspace/apply-batch": {
         parameters: {
             query?: never;
@@ -8136,8 +8228,35 @@ export interface paths {
          *
          *     后端用它决定「写完盘要不要同时下发画布重放」，**不用它决定写不写盘**
          *     （写盘永远做，否则重放失败就等于内容丢了）。
+         *
+         *     注销**必须带 `user_id`**：不带就是「整份清掉」，一个人关页面会把还开着的同事
+         *     一起抹掉（`is_open` 翻 False → 之后的 AI 修订不再往画布重放）。
          */
         post: operations["apps_doc_workspace_api_write_api_canvas_presence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/doc-workspace/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 这份文件现在有谁在看
+         * @description 画布在场名单（前端每 12 秒轮询，失败静默）。
+         *
+         *     `kind` 为 `contract` / `case` 时先过绑定文件夹 ACL，`demo` 跳过（演示会话文件不在
+         *     绑定文件夹里，没有可查的行级权限）。`ttl_seconds` 一并回给前端：前端据此知道名单
+         *     里的条目会自己过期，不需要（也无法）手动清理。
+         */
+        get: operations["apps_doc_workspace_api_write_api_list_presence"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -11636,6 +11755,11 @@ export interface paths {
          *     用户以为换了后端而实际没换，比直接报错难发现得多——会先归因于
          *     「新模型效果不行」，白白浪费一轮调试。
          *     空串仍允许（旧客户端不传），走模型默认值 `pi`。
+         *
+         *     带 ``bot_id`` 时以 Bot 定下的 ``agent_kind`` / ``model`` 为准（覆盖请求里的
+         *     ``agent_kind``，见 ``SessionIn.bot_id``）；Bot 不可用则 404，**不**退回请求里的
+         *     后端：静默降级会让律师以为在用自己配好的那个 Bot，而这正是 Bot 存在的意义。
+         *     没带 ``bot_id`` 的路径与引入 Bot 之前逐字一致。
          */
         post: operations["apps_agent_api_session_api_create_session"];
         delete?: never;
@@ -11791,6 +11915,57 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/bots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Bots
+         * @description 当前律师可用的 Bot：内置的 + 自己的（含所内共享）。
+         */
+        get: operations["apps_agent_api_bot_api_list_bots"];
+        put?: never;
+        /**
+         * Create Bot
+         * @description 新建自建 Bot（所有者 = 当前用户；重名 409、范围不搭配 400）。
+         */
+        post: operations["apps_agent_api_bot_api_create_bot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/bots/{bot_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Bot
+         * @description 删除自建 Bot（内置 / 所内共享 403，别人的 404）。会话上记的 ``bot_id`` 不受影响。
+         */
+        delete: operations["apps_agent_api_bot_api_delete_bot"];
+        options?: never;
+        head?: never;
+        /**
+         * Patch Bot
+         * @description 改一条 Bot（只改请求里出现了的字段）。
+         *
+         *     写权限比可见性窄：自建的可改全部字段；内置的只有超管能改且只限后端 / 模型 /
+         *     审批档位；所内共享的（``owner`` 为空）只读（见 ``services/bot_service`` 的表）。
+         */
+        patch: operations["apps_agent_api_bot_api_patch_bot"];
         trace?: never;
     };
     "/api/v1/agent/sessions/{session_id}/messages": {
@@ -22762,6 +22937,16 @@ export interface components {
              * @default
              */
             contract_name: string;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
             /** Status */
             status: string;
             /** State */
@@ -22807,6 +22992,16 @@ export interface components {
              * @default 30
              */
             expires_days: number;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
         };
         /**
          * UploadLinkOut
@@ -22828,6 +23023,16 @@ export interface components {
              * @default
              */
             contract_name: string;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
             /** Status */
             status: string;
             /** State */
@@ -22865,6 +23070,16 @@ export interface components {
              * @default
              */
             contract_name: string;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
             /** State */
             state: string;
             /** Expires At */
@@ -23112,6 +23327,49 @@ export interface components {
             /** File Url */
             file_url: string;
         };
+        /** DemoSessionOut */
+        DemoSessionOut: {
+            /** Sid */
+            sid: string;
+            /** File Url */
+            file_url: string;
+            /** File Name */
+            file_name: string;
+            /** Expires At */
+            expires_at: string;
+        };
+        /** DemoEvidenceItem */
+        DemoEvidenceItem: {
+            /** Author */
+            author: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "ins" | "del" | "comment";
+            /** Text */
+            text: string;
+            /**
+             * At
+             * @default
+             */
+            at: string;
+        };
+        /** DemoEvidenceOut */
+        DemoEvidenceOut: {
+            /** Items */
+            items: components["schemas"]["DemoEvidenceItem"][];
+            /**
+             * File Size
+             * @default 0
+             */
+            file_size: number;
+            /**
+             * Saved At
+             * @default
+             */
+            saved_at: string;
+        };
         /**
          * DocWriteResultOut
          * @description 一条写路径的统一回执。
@@ -23229,7 +23487,7 @@ export interface components {
             /** Kind */
             kind: string;
             /** Owner Id */
-            owner_id: number;
+            owner_id: number | string;
             /** Subpath */
             subpath: string;
             /**
@@ -23237,6 +23495,30 @@ export interface components {
              * @default true
              */
             open: boolean;
+            /** User Id */
+            user_id?: number | null;
+            /**
+             * User Name
+             * @default
+             */
+            user_name: string;
+        };
+        /** DocPresenceListOut */
+        DocPresenceListOut: {
+            /** Items */
+            items: components["schemas"]["DocPresenceMemberOut"][];
+            /** Ttl Seconds */
+            ttl_seconds: number;
+        };
+        /** DocPresenceMemberOut */
+        DocPresenceMemberOut: {
+            /** User Id */
+            user_id: number;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
         };
         /** DocApplySpanOut */
         DocApplySpanOut: {
@@ -27992,6 +28274,8 @@ export interface components {
              * @default pi
              */
             agent_kind: string;
+            /** Bot Id */
+            bot_id?: string | null;
         };
         /**
          * SessionRenameIn
@@ -28156,6 +28440,125 @@ export interface components {
             context_used_tokens?: number | null;
             /** Context Total Tokens */
             context_total_tokens?: number | null;
+        };
+        /**
+         * BotOut
+         * @description 一条 Bot 的完整形状（清单项与单条回执共用）。
+         */
+        BotOut: {
+            /** Bot Id */
+            bot_id: string;
+            /** Name */
+            name: string;
+            /** Agent Kind */
+            agent_kind: string;
+            /** Model */
+            model: string;
+            /** Scope Origin */
+            scope_origin: string;
+            /** Scope Ref Id */
+            scope_ref_id?: number | null;
+            /**
+             * Scope Title
+             * @default
+             */
+            scope_title: string;
+            /** Approval Tier */
+            approval_tier: string;
+            /**
+             * Skills
+             * @default []
+             */
+            skills: string[];
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+            /** Is Builtin */
+            is_builtin: boolean;
+            /** Owner Id */
+            owner_id?: number | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * BotIn
+         * @description 新建请求体（``is_builtin`` / ``owner`` 不在契约里：由服务端定）。
+         */
+        BotIn: {
+            /** Name */
+            name: string;
+            /**
+             * Agent Kind
+             * @default pi
+             */
+            agent_kind: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Scope Origin
+             * @default global
+             */
+            scope_origin: string;
+            /** Scope Ref Id */
+            scope_ref_id?: number | null;
+            /**
+             * Approval Tier
+             * @default ask_risky
+             */
+            approval_tier: string;
+            /**
+             * Skills
+             * @default []
+             */
+            skills: string[];
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+        };
+        /**
+         * BotPatchIn
+         * @description ``PATCH`` 请求体：只传要改的字段（服务层按「出现了的键」处理）。
+         */
+        BotPatchIn: {
+            /** Name */
+            name?: string | null;
+            /** Agent Kind */
+            agent_kind?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Scope Origin */
+            scope_origin?: string | null;
+            /** Scope Ref Id */
+            scope_ref_id?: number | null;
+            /** Approval Tier */
+            approval_tier?: string | null;
+            /** Skills */
+            skills?: string[] | null;
+            /** Instructions */
+            instructions?: string | null;
+        };
+        /**
+         * BotDeleteOut
+         * @description 删除回执。
+         *
+         *     不回 204 空体：前端客户端（``bot-api.ts``）用 ``.json<{ ok: boolean }>()`` 读回执，
+         *     204 没有 body 会在 JSON 解析处抛。``ok`` 与 ``forget_memory`` 的同名回执一致。
+         */
+        BotDeleteOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
         };
         /**
          * MessageOut
@@ -40593,6 +40996,26 @@ export interface operations {
             };
         };
     };
+    apps_message_hub_api_public_upload_api_download_result_file: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_chat_records_api_chat_records_api_get_export_types: {
         parameters: {
             query?: never;
@@ -41105,6 +41528,7 @@ export interface operations {
                 file_name: string;
                 mode?: string;
                 version?: string;
+                demo_actor?: string;
             };
             header?: never;
             path?: never;
@@ -41206,6 +41630,68 @@ export interface operations {
             };
         };
     };
+    apps_onlyoffice_api_demo_api_create_demo_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoSessionOut"];
+                };
+            };
+        };
+    };
+    apps_onlyoffice_api_demo_api_download_demo_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_onlyoffice_api_demo_api_demo_evidence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoEvidenceOut"];
+                };
+            };
+        };
+    };
     apps_doc_workspace_api_write_api_apply_batch: {
         parameters: {
             query?: never;
@@ -41273,6 +41759,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_doc_workspace_api_write_api_list_presence: {
+        parameters: {
+            query: {
+                kind: string;
+                owner_id: string;
+                subpath: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocPresenceListOut"];
+                };
             };
         };
     };
@@ -45711,6 +46221,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompactOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_list_bots: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_create_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_delete_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotDeleteOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_patch_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotPatchIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotOut"];
                 };
             };
         };

@@ -26,13 +26,13 @@ import { ROUTES } from './paths'
 const preloadDeskPage = () => import('@/features/material-prep')
 export const DeskPageLazy = lazy(() => preloadDeskPage().then((m) => ({ default: m.DeskPage })))
 
-// AI 助手面板懒加载：只在首次展开时加载 copilot 域；挂壳层、跨路由常驻，
+// Bot 面板懒加载：只在首次展开时加载 copilot 域；挂壳层、跨路由常驻，
 // 收起面板不卸载状态（流式收发在 store，见 features/copilot）。
 export const CopilotPanelLazy = lazy(() =>
   import('@/features/copilot').then((m) => ({ default: m.CopilotPanel })),
 )
 
-// AI 助手独立页（/assistant）：与抽屉同一个 copilot 域 chunk（共用 store 与消息组件）。
+// Bot 独立页（/bot）：与抽屉同一个 copilot 域 chunk（共用 store 与消息组件）。
 // 故意不进 ROUTE_PRELOADERS：copilot 域带 markdown/语法高亮，登录即空闲预载会把
 // 它塞进每个用户的首屏余量；首次展开抽屉或首次进本页时再拉即可。
 export const AssistantPageLazy = lazy(() =>

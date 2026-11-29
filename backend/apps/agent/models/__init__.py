@@ -5,6 +5,7 @@ from __future__ import annotations
 from .adoption import AgentReviewAdoption
 from .approval import AgentApproval, AgentApprovalPolicy
 from .attachment import AgentAttachment
+from .bot import AgentBot
 from .memory import AgentMemory, content_hash_of
 from .message import AgentMessage
 from .question import AgentQuestion
@@ -20,6 +21,7 @@ __all__ = [
     "AgentApproval",
     "AgentApprovalPolicy",
     "AgentAttachment",
+    "AgentBot",
     "AgentMemory",
     "AgentMessage",
     "AgentQuestion",

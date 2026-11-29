@@ -6,6 +6,7 @@
  * 共用这一组子组件打桩与渲染入口：DeskPage 的编排依赖全部在这里一次钉死，
  * 各测试文件只保留自己的用例，避免三份 mock 各自漂移。
  */
+import type { ReactNode } from 'react'
 import { render } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { vi } from 'vitest'
@@ -41,8 +42,12 @@ vi.mock('../store', () => ({
 }))
 // 回传件待核对入口要 QueryClient（跨案件清单）。这些用例只验证 DeskPage 自己的
 // 编排逻辑，与 inbox 角标同口径：打桩掉，别让一个提示组件成为 DeskPage 的测试前提。
-vi.mock('../doc-verify/PendingEntry', () => ({ PendingEntry: () => null }))
-vi.mock('../hooks/use-desk-keyboard', () => ({ useDeskKeyboard: vi.fn() }))
+// 桩成可识别的标记（而不是 null）：页签行右侧到底有没有接上它，要能用 testid 看见。
+vi.mock('../doc-verify/PendingEntry', () => ({
+  PendingEntry: () => <span data-testid="pending-entry-stub" />,
+}))
+const keyboardMock = vi.hoisted(() => ({ useDeskKeyboard: vi.fn() }))
+vi.mock('../hooks/use-desk-keyboard', () => ({ useDeskKeyboard: keyboardMock.useDeskKeyboard }))
 vi.mock('../hooks/use-desk-ring', () => ({
   useDeskRing: () => ({ ringRef: { current: null }, ringStyle: {} }),
 }))
@@ -76,6 +81,8 @@ const ui = vi.hoisted(() => ({
     stage: string
     counts: Record<string, number>
     setStage: (t: string) => void
+    /** 页签行右侧的插槽节点（「回传件待核对」从这里进去） */
+    rightSlot?: unknown
   },
   grid: null as null | { packs: Array<{ id: number }>; leaving: Record<number, string>; viewMode?: string },
   gridCbs: null as null | Record<string, (...a: unknown[]) => void>,
@@ -83,11 +90,20 @@ const ui = vi.hoisted(() => ({
   drop: null as null | { onFiles: (f: FileList | null) => Promise<void>; uploading: boolean; dragging: boolean },
 }))
 vi.mock('./DeskTabs', () => ({
-  DeskTabs: (p: { stage: string; counts: Record<string, number>; setStage: (t: string) => void }) => {
+  DeskTabs: (p: {
+    stage: string
+    counts: Record<string, number>
+    setStage: (t: string) => void
+    rightSlot?: ReactNode
+  }) => {
     ui.tabs = p
     return (
       <div>
         TABS
+        {/* 右侧插槽真的渲染出来：不渲染的话，「DeskPage 把 PendingEntry 塞进
+            rightSlot」这条接线就没任何用例看得见——删掉 rightSlot 或把它
+            放回页签下方的独立一行，整套 DeskPage 测试都会绿。 */}
+        {p.rightSlot}
         <button type="button" onClick={() => p.setStage('inbox')}>切到收件箱</button>
         <button type="button" onClick={() => p.setStage('todo')}>切到待处理</button>
         <button type="button" onClick={() => p.setStage('done')}>切到已归案</button>
@@ -265,6 +281,7 @@ export function renderDesk(path = '/material-prep?stage=todo') {
 /** 每个用例前重置全部桩与固定装置（原 DeskPage.dom.test 的 beforeEach 原样搬来） */
 export function resetDeskPageMocks(): void {
   vi.clearAllMocks()
+  keyboardMock.useDeskKeyboard.mockClear()
   navSpy.navigate.mockClear()
   hookMock.useInboxCounts.mockReturnValue(0)
   hookMock.useInboxList.mockReturnValue({ data: [], isLoading: false, error: null, refetch: vi.fn() })
@@ -281,4 +298,4 @@ export function resetDeskPageMocks(): void {
   ui.drop = null
 }
 
-export { dialogs, hookMock, navSpy, storeMock, syncMock, ui }
+export { keyboardMock, dialogs, hookMock, navSpy, storeMock, syncMock, ui }

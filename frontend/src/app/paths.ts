@@ -26,15 +26,22 @@ export const ROUTES = {
   projectDetail: '/projects/:id',
   projectReview: '/projects/:id/review/:taskId',
   projectEdit: '/projects/:id/edit',
-  /** AI 助手独立页（全宽）：抽屉面板放不下的多 agent 并排在这里看 */
-  assistant: '/assistant',
-  /** 指定会话的 AI 助手页（`:sessionId` 是会话唯一 id）：URL 即会话，见 use-session-route */
-  assistantSession: '/assistant/:sessionId',
+  /** Bot 独立页（全宽）：抽屉面板放不下的多 agent 并排在这里看 */
+  bot: '/bot',
+  /** 指定会话的 Bot 页（`:sessionId` 是会话唯一 id）：URL 即会话，见 use-session-route */
+  botSession: '/bot/:sessionId',
   settings: '/settings',
   /** 账号绑定并入设置页后的旧路径，只做前转 */
   legacyBindings: '/settings/bindings',
+  /** Bot 页改名前的旧路径，只做前转（旧书签、外链、贴出去的会话 URL 仍指着 /assistant） */
+  legacyAssistant: '/assistant',
+  /** Bot 页改名前的旧会话路径，只做前转（`:sessionId` 由前转路由原样带走） */
+  legacyAssistantSession: '/assistant/:sessionId',
   /** 银行批量诉讼（场景 2）：案件列表 + 立案工作台 */
   bankLitigation: '/bank-litigation',
+  /** 中泰全流程演示（随产品上线；演示数据只为展示，不写业务库） */
+  demo: '/demo',
+  demoCollab: '/demo/cn-th',
   /** 指定案件的立案工作台（`:id` = 案件 id） */
   bankLitigationCase: '/bank-litigation/:id',
 } as const
@@ -101,43 +108,43 @@ export function projectReview(projectId: number | string, taskId: string): strin
 }
 
 /**
- * AI 助手独立页（全宽）。
+ * Bot 独立页（全宽）。
  *
  * 抽屉面板（CopilotPanel）在宽屏上也只有 600~1200px，多 agent 并排（2~4 栏）时每栏
  * 只剩一百多像素、工具行也挤成两行。独立页复用同一批对话组件与**同一个 store**，
- * 只是把宽度交给屏幕。跳转一律走这里，别再手拼 '/assistant'。
+ * 只是把宽度交给屏幕。跳转一律走这里，别再手拼 '/bot'。
  */
-export function assistant(): string {
-  return ROUTES.assistant
+export function bot(): string {
+  return ROUTES.bot
 }
 
 /**
- * AI 助手页的某一条会话：`/assistant/<sessionId>`（可复制、可刷新、可贴给别人）。
+ * Bot 页的某一条会话：`/bot/<sessionId>`（可复制、可刷新、可贴给别人）。
  *
  * `encodeURIComponent`：sessionId 是后端签发的 UUID，正常不含特殊字符，但这里是
  * **唯一**把会话 id 拼进路径的地方，编一次比在别处赌它安全。
  */
-export function assistantSession(sessionId: string): string {
-  return `${ROUTES.assistant}/${encodeURIComponent(sessionId)}`
+export function botSession(sessionId: string): string {
+  return `${ROUTES.bot}/${encodeURIComponent(sessionId)}`
 }
 
 /**
- * 这个 pathname 是不是「AI 助手独立页」——**含** `/assistant/<sessionId>` 子路径。
+ * 这个 pathname 是不是「Bot 独立页」——**含** `/bot/<sessionId>` 子路径。
  *
  * 收在这里而不是各处手写，是因为它必须与上面的路由表一起改。壳层（AppShell）
- * 用它决定「本页还要不要叠一层抽屉」：写成 `pathname === assistant()` 的精确
- * 等号时，会话进 URL 之后 `/assistant/<id>` 会被判成「不在独立页」，于是壳层的
+ * 用它决定「本页还要不要叠一层抽屉」：写成 `pathname === bot()` 的精确
+ * 等号时，会话进 URL 之后 `/bot/<id>` 会被判成「不在独立页」，于是壳层的
  * 抽屉又渲染出来——同一段对话一屏两个输入框（AppShell 注释里明令禁止的正是它）。
  */
-export function isAssistantPath(pathname: string): boolean {
-  return pathname === ROUTES.assistant || pathname.startsWith(`${ROUTES.assistant}/`)
+export function isBotPath(pathname: string): boolean {
+  return pathname === ROUTES.bot || pathname.startsWith(`${ROUTES.bot}/`)
 }
 
 /**
  * 这个 pathname 是不是「项目/合同详情页」——`/projects/<id>` 及其一切子路径
  * （`/projects/393`、`/projects/393/review/<taskId>`…）。
  *
- * 与 isAssistantPath 同理收在这里：壳层用它决定面板是否强制并排（详情页三栏
+ * 与 isBotPath 同理收在这里：壳层用它决定面板是否强制并排（详情页三栏
  * 并置，悬浮面板会盖住右栏合同）。判据必须跟 projectDetail 一起改，散在各处
  * 手写正则的话，路由一改名就静默失效。
  */
@@ -158,4 +165,14 @@ export function settings(): string {
  */
 export function bankLitigation(caseId?: number | string | null): string {
   return caseId == null ? ROUTES.bankLitigation : `/bank-litigation/${caseId}`
+}
+
+/** 演示首页 */
+export function demoPath(): string {
+  return ROUTES.demo
+}
+
+/** 中泰全流程演示 */
+export function demoCollabPath(): string {
+  return ROUTES.demoCollab
 }

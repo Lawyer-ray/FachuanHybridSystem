@@ -294,7 +294,7 @@ export function ReaderToolbar({
 
   if (inline) {
     // 嵌入顶栏：只输出按钮组，justify-end 让它们靠向右侧的 不接/归案。
-    // 显隐按阅读器净宽（FixedReader @container）：并排 AI 助手让位后阅读器
+    // 显隐按阅读器净宽（FixedReader @container）：并排 Bot 让位后阅读器
     // 实际只有几百像素宽，视口断点会让工具组在顶栏里挤成一团
     return <div className="hidden @min-[1100px]:flex min-w-0 flex-1 items-center justify-end gap-2 text-[12.5px]">{tools}</div>
   }

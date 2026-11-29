@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { FolderPlus, Loader2 } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
@@ -25,6 +25,8 @@ export function FolderTree({
   ownerId,
   maxH = '',
   title,
+  headerActions,
+  newFolderLabel = '新建文件夹',
   onReviewFile,
   onOpenFile,
   selectedSubpath,
@@ -33,8 +35,16 @@ export function FolderTree({
   kind: FolderOwnerKind
   ownerId: number
   maxH?: string
-  /** 传入时渲染节标题行（右栏用，让「新建文件夹」与标题同行） */
+  /** 传入时渲染节标题行（右栏用，让「新建」与标题同行） */
   title?: string
+  /**
+   * 标题行右侧的额外动作（右栏放「改绑定」）。
+   * 与「新建」共用同一行是硬要求：两个都是节级动作，分成两行时「新建」会
+   * 看起来像树里的一项，且白占一行高度。
+   */
+  headerActions?: ReactNode
+  /** 「新建子文件夹」按钮的文案；右栏窄，用「新建」而不是「新建文件夹」 */
+  newFolderLabel?: string
   /** 传入时文件行 hover 显「AI 审查」按钮（非诉详情页的合同回审入口） */
   onReviewFile?: (f: { subpath: string; name: string }) => void
   /**
@@ -92,16 +102,37 @@ export function FolderTree({
 
   const menuItems = useMemo(() => buildFolderMenuItems(state), [state])
 
+  // 标题行不跟着树一起滚、也不跟着加载态消失：
+  // 一是「改绑定」在目录读不出来时恰恰最需要（路径绑错了就靠它救），
+  // 二是加载瞬间少一行会让右栏跳一下。
+  const header = (
+    <div className="mb-1 flex items-center gap-2">
+      {title && (
+        <h4 className="text-[11px] font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
+      )}
+      <div className="ml-auto flex items-center gap-2">
+        <button
+          type="button"
+          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+          onClick={() => state.setCreatingIn('')}
+        >
+          <FolderPlus className="size-3.5" /> {newFolderLabel}
+        </button>
+        {headerActions}
+      </div>
+    </div>
+  )
+
+  let body: ReactNode
   if (root.isPending) {
-    return (
+    body = (
       <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
         <Loader2 className="size-3.5 animate-spin" />
         正在读取文件夹…
       </div>
     )
-  }
-  if (root.isError) {
-    return (
+  } else if (root.isError) {
+    body = (
       <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-muted-foreground/70">
         <span>{errMessage(root.error, '文件夹读取失败')}</span>
         {/* 没有重试的话，唯一出路是刷新整页——一次临时失败看着像「文件夹没了」 */}
@@ -114,31 +145,22 @@ export function FolderTree({
         </button>
       </div>
     )
+  } else {
+    body = <FolderNodeList ctx={ctx} subpath="" actions={actions} />
   }
 
   return (
     <div
       className={
-        'text-secondary-foreground ' +
-        (maxH ? maxH + ' overflow-y-auto ' : '') +
-        (drop.dropOn === '' ? 'rounded-[8px] ring-1 ring-foreground/25 ' : '')
+        'text-secondary-foreground ' + (drop.dropOn === '' ? 'rounded-[8px] ring-1 ring-foreground/25 ' : '')
       }
       {...drop.rootDropProps}
     >
-      {/* 标题行：传 title 时与「新建文件夹」同行（右栏），否则只有右对齐按钮（案件卡） */}
-      <div className="mb-1 flex items-center gap-2">
-        {title && (
-          <h4 className="text-[11px] font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
-        )}
-        <button
-          type="button"
-          className="ml-auto flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-          onClick={() => state.setCreatingIn('')}
-        >
-          <FolderPlus className="size-3.5" /> 新建文件夹
-        </button>
-      </div>
-      <FolderNodeList ctx={ctx} subpath="" actions={actions} />
+      {header}
+      {/* 只有内容区滚动：标题行与「新建 / 改绑定」始终在视野里。
+          拖放仍挂在整节上（含标题行），与改动前一致：往右栏这块空白丢文件
+          就是上传到绑定根目录。 */}
+      <div className={maxH ? maxH + ' overflow-y-auto ' : ''}>{body}</div>
 
       {state.menu && (
         <TreeContextMenu

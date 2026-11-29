@@ -71,7 +71,8 @@ describe('OfficeView', () => {
     )
 
     await waitFor(() => {
-      expect(getEditorConfig).toHaveBeenCalledWith('/api/v1/inbox/x', 'a.docx', 'review', 'v2')
+      // 没有演示身份时第 5 参是空串（签发层据此**不**拼 `demo_actor`）
+      expect(getEditorConfig).toHaveBeenCalledWith('/api/v1/inbox/x', 'a.docx', 'review', 'v2', '')
     })
     await waitFor(() => expect(docEditor).toHaveBeenCalled())
 
@@ -79,6 +80,38 @@ describe('OfficeView', () => {
     const passed = docEditor.mock.calls[0] as unknown as [HTMLElement, Record<string, unknown>]
     expect(passed[1]).toMatchObject({ documentType: 'word', token: 'signed-token' })
     expect(container.querySelector('div div')).toBeTruthy()
+  })
+
+  it('demoActor 原样交给签发层（只对 demo 域生效，由后端把关）', async () => {
+    const docEditor = vi.fn(function DocEditorMock() {
+      return {}
+    })
+    window.DocsAPI = { DocEditor: docEditor as unknown as DocEditorCtor }
+    getEditorConfig.mockResolvedValue({
+      enabled: true,
+      docserver_url: 'http://ds.local',
+      config: CONFIG,
+      reason: '',
+    })
+
+    render(
+      <OfficeView
+        fileUrl="/api/v1/onlyoffice/demo/abc/file"
+        fileName="中泰跨境顾问合同（演示）.docx"
+        mode="edit"
+        demoActor="somchai"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(getEditorConfig).toHaveBeenCalledWith(
+        '/api/v1/onlyoffice/demo/abc/file',
+        '中泰跨境顾问合同（演示）.docx',
+        'edit',
+        '',
+        'somchai',
+      )
+    })
   })
 
   it('画布改动事件转给父级（关文档前要不要拦，全靠它）', async () => {

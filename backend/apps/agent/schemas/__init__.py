@@ -9,6 +9,7 @@ from __future__ import annotations
 from .agent_backend_schemas import BackendOptionOut
 from .approval_schemas import ApprovalDecideIn, PiApprovalIn, PiApprovalOut
 from .attachment_schemas import AttachmentOut, AttachmentPageOut, AttachmentPagesOut, FolderRefIn
+from .bot_schemas import BotDeleteOut, BotIn, BotOut, BotPatchIn
 from .chat_schemas import ClearQueueOut, SteerIn, SteerOut
 from .memory_schemas import (
     MemoryConfirmIn,
@@ -68,6 +69,10 @@ __all__ = [
     "AttachmentOut",
     "AttachmentPageOut",
     "AttachmentPagesOut",
+    "BotDeleteOut",
+    "BotIn",
+    "BotOut",
+    "BotPatchIn",
     "ClearQueueOut",
     "CompactOut",
     "FolderRefIn",

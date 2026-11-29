@@ -3,12 +3,18 @@
  *
  * 2026 AI 产品的空态不是「无数据」占位，而是第一次引导——把「它能干什么」
  * 变成可点的卡片，比一行「问点什么」的转化率高得多。建议项按业务范围
- * （案件/合同内 vs 全局助手）分两套，点击直接走 store.send（与回车同路径）。
+ * （案件/合同内 vs 全局 Bot）分两套，点击直接走 store.send（与回车同路径）。
  */
 
 import { Briefcase, CalendarClock, FileText, FolderSearch, Inbox, ListTodo, Scale, Sparkles, Wallet, type LucideIcon } from 'lucide-react'
 
 import { useCopilot } from '../store'
+
+/**
+ * Bot 的显示名：产品名「法穿」与职级「SI 超级助理」都不是主体名，对外用它。
+ * 名字仍待定——标题从它派生，改名只改这一行。
+ */
+const BOT_NAME = '阿穿'
 
 type Suggestion = { icon: LucideIcon; label: string; prompt: string }
 
@@ -40,11 +46,14 @@ export function CopilotWelcome() {
         </span>
       </div>
       <div className="max-w-72">
-        <p className="text-[14.5px] font-semibold text-foreground">你好，我是法穿SI超级助理</p>
+        <p className="text-[14.5px] font-semibold text-foreground">你好，我是{BOT_NAME}</p>
+        <p className="text-[11px] text-muted-foreground/80 mt-0.5">
+          法穿 Bot · {unit ? `${unit}助理` : '跨项目助理'}
+        </p>
         <p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
           {unit
-            ? `已就位——${unit}的材料、日志、当事人与系统数据，直接问。`
-            : '案件 · 合同 · 期限 · 财务，系统数据直接问，也支持把文件拖进来。'}
+            ? `${unit}的材料、期限、文书初稿归我；报价和对外发送不归我。文件也能直接拖进来。`
+            : '案件、合同、期限、财务的材料与初稿归我；对外发送和报价不归我。文件也能直接拖进来。'}
         </p>
       </div>
       <div className="grid w-full max-w-sm grid-cols-2 gap-1.5">

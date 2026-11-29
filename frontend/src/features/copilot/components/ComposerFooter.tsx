@@ -34,7 +34,7 @@ export function ComposerFooter({
           ? '正在压缩上下文…'
           : bgMode
             ? '后台任务跑完会写入会话通知；高危操作会等你回来审批。'
-            : 'AI 回答仅供参考，法律判断需由律师复核。'}
+            : '我给的结论都要你复核；我不替你签字，也不替你对外发送。'}
       </span>
       {pct !== null && !compacting && (
         canCompact ? (

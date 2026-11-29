@@ -9,6 +9,7 @@
  * - `skill-types.ts`：技能清单与启停回执（`/` 菜单的数据源）；
  * - `state-types.ts`：store 的状态形状（`CopilotState`）；
  * - `memory-types.ts`：记忆条目、策展候选与可策展作用域；
+ * - `bot-types.ts`：Bot（存下来的 agent + 模型 + 范围 + 审批档位）及其枚举与中文名；
  * - `api-types.ts`：端点收发形状（审批 / 提问 / 任务 / 附件 / usage / stats / compact 回执）。
  *
  * 这份清单是拆分契约：从这里再搬走一块，必须同步补一行，否则下一个人不知道它存在。
@@ -44,6 +45,9 @@ export type {
   MemoryStatus,
   PromoteCandidate,
 } from './memory-types'
+/** Bot 契约与它的两个枚举：类型之外还有**运行期**的中文名表，故值也一并 re-export */
+export type { ApprovalTier, BotIn, BotOut, BotScopeOrigin } from './bot-types'
+export { APPROVAL_TIERS, APPROVAL_TIER_LABEL, SCOPE_ORIGINS, SCOPE_ORIGIN_LABEL } from './bot-types'
 
 /** 会话（GET/POST /agent/sessions） */
 export interface AgentSession {
@@ -60,6 +64,13 @@ export interface AgentSession {
    * 只在新会话时可选。
    */
   agent_kind: string
+  /**
+   * 服务这个会话的 Bot（`/agent/bots` 的 `bot_id`）；空串/缺失 = 裸会话，未绑定。
+   *
+   * 它记的是「当时由哪个 Bot 服务」的历史事实，不是外键：Bot 被删后旧会话上仍留着
+   * 这个 id（见后端 `models/bot.py`），所以界面**不要**假定它一定能在 Bot 清单里查到。
+   */
+  bot_id?: string
   /** 来源入口：chat（对话页）/ case（案件内）/ contract（合同内）/ task（任务式后台） */
   origin?: string
   case_id?: number | null

@@ -110,11 +110,11 @@ describe('validateArgs：手写守卫', () => {
   })
 
   it('additionalProperties=false 时多余参数被拒', () => {
-    expect(validateArgs(UI_TOOL_BY_NAME.ui_navigate, { path: '/assistant', dry_run: true })).toBe(false)
+    expect(validateArgs(UI_TOOL_BY_NAME.ui_navigate, { path: '/bot', dry_run: true })).toBe(false)
   })
 
   it('非对象参数被拒（数组、null、字符串都不算参数对象）', () => {
-    for (const raw of [null, undefined, '/assistant', ['/assistant'], 7]) {
+    for (const raw of [null, undefined, '/bot', ['/bot'], 7]) {
       expect(validateArgs(UI_TOOL_BY_NAME.ui_navigate, raw)).toBe(false)
     }
   })
@@ -157,7 +157,7 @@ describe('runUiTool：错误分类', () => {
         throw new Error('router 未就绪')
       }),
     })
-    const outcome = await runUiTool(request('ui_navigate', { path: '/assistant' }), ports)
+    const outcome = await runUiTool(request('ui_navigate', { path: '/bot' }), ports)
     expect(outcome).toMatchObject({ ok: false, code: 'executor_error' })
   })
 })

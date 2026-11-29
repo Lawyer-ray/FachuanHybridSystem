@@ -44,8 +44,10 @@ export function useDeskRing(params: {
   gridRef: React.RefObject<HTMLDivElement | null>
   wrapRef: React.RefObject<HTMLDivElement | null>
   ringRef: React.RefObject<HTMLDivElement | null>
+  /** 是否画高亮框；收件箱阶段传 false（那里没有 `[data-pack-idx]`，也没有包选中项） */
+  enabled?: boolean
 }) {
-  const { sel, visible, tab, gridRef, wrapRef, ringRef } = params
+  const { sel, visible, tab, gridRef, wrapRef, ringRef, enabled = true } = params
   // 用 ref 存最新 sel，供订阅 effect 内的 paint 读取。
   // 注意：写 ref 放在 effect 里，不放在 render 主体（React 19 的 react-hooks/refs 规则）
   const selRef = useRef(sel)
@@ -58,6 +60,7 @@ export function useDeskRing(params: {
 
   // 订阅：节点就绪后建立一次；卡片从有到无再到有才会重建
   useEffect(() => {
+    if (!enabled) return
     if (!hasCards) return
     const ring = ringRef.current
     const wrap = wrapRef.current
@@ -83,14 +86,15 @@ export function useDeskRing(params: {
       grid.removeEventListener('transitionend', paint)
       grid.removeEventListener('animationend', paint)
     }
-  }, [hasCards, gridRef, wrapRef, ringRef])
+  }, [enabled, hasCards, gridRef, wrapRef, ringRef])
 
   // sel / 列表 / 页签变化 → 只重绘一次（不重订阅）
   useEffect(() => {
+    if (!enabled) return
     const ring = ringRef.current
     const wrap = wrapRef.current
     const grid = gridRef.current
     if (!ring || !wrap || !grid) return
     requestAnimationFrame(() => paintRing(grid, wrap, ring, sel))
-  }, [sel, visible, tab, gridRef, wrapRef, ringRef])
+  }, [enabled, sel, visible, tab, gridRef, wrapRef, ringRef])
 }

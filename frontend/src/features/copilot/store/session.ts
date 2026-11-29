@@ -117,6 +117,10 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
         queuePosition: null,
         queuedSteers: [],
         contextUsage: { used: null, total: null },
+        // 收件人是**会话的**属性：B 会话绑的 Bot 不能跟着带进 A 会话，也不能在
+        // 「新对话」里继承上一个会话的跑法（初值就是「不指定」，见 store/bot.ts）。
+        // 切到已绑定 Bot 的会话时由会话自己的 `bot_id` 回填——这里只负责清。
+        selectedBotId: null,
       })
     })
     storeSession(id)

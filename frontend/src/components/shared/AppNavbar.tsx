@@ -45,9 +45,9 @@ export interface AppNavbarProps {
   onLogout?: () => void
   /** 导航入口悬停 / 聚焦时预取该路由的页面 chunk（AppShell 注入；须幂等） */
   onPrefetch?: (to: string) => void
-  /** 切换右侧 AI 助手面板（AppShell 注入，展开状态由壳层持久化） */
+  /** 切换右侧 Bot 面板（AppShell 注入，展开状态由壳层持久化） */
   onToggleCopilot?: () => void
-  /** 全局检索面板开关（AppShell 注入：⌘K 快捷键与 AI 助手面板的互斥联动都在壳层） */
+  /** 全局检索面板开关（AppShell 注入：⌘K 快捷键与 Bot 面板的互斥联动都在壳层） */
   searchOpen: boolean
   onSearchOpenChange: (v: boolean) => void
 }
@@ -141,10 +141,16 @@ export function AppNavbar({
       label: '预处理',
       active: navPath.startsWith(ROUTES.materialPrep) || navPath.startsWith(ROUTES.inbox),
     },
-    { to: projectList(), label: '项目', active: navPath.startsWith(ROUTES.projects) },
+    {
+      to: projectList(),
+      label: '项目',
+      // 演示页模拟的是“项目 → 复审台”上下文：导航栏保持项目 tab 高亮，
+      // 观众看到的才和真实产品一致
+      active: navPath.startsWith(ROUTES.projects) || navPath === ROUTES.demo || navPath.startsWith(`${ROUTES.demo}/`),
+    },
   ]
 
-  // 检索面板开关（⌘K）与 AI 助手面板（⌘J）的互斥、快捷键监听都在 AppShell 壳层：
+  // 检索面板开关（⌘K）与 Bot 面板（⌘J）的互斥、快捷键监听都在 AppShell 壳层：
   // 两层浮层的状态必须同层协调，否则同屏叠加。这里只消费注入的开关。
 
   const handleLogout = () => {
@@ -188,7 +194,7 @@ export function AppNavbar({
       </nav>
 
       {/* 右侧动作区：**整组一起右推**。
-          以前 ml-auto 挂在「AI 助手」按钮上，而它在 <640px 是 hidden——手机上
+          以前 ml-auto 挂在「Bot」按钮上，而它在 <640px 是 hidden——手机上
           没有任何元素承担右推，于是「新建项目」紧跟品牌标、看着像没对齐。现在由
           这一层承担，与内部按钮显隐无关。
           窄屏（≤760px）：四个动作平铺在 360px 上排不下，整组让位给「…」溢出
@@ -199,13 +205,13 @@ export function AppNavbar({
         {onToggleCopilot && (
           <button
             type="button"
-            aria-label="AI 助手"
-            title="AI 助手（⌘J）"
+            aria-label="Bot"
+            title="Bot（⌘J）"
             className="hidden h-8 items-center gap-[7px] rounded-[8px] border border-border bg-secondary px-2.5 text-[12.5px] text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
             onClick={onToggleCopilot}
           >
             <Sparkles className="h-[13px] w-[13px]" />
-            <span className="max-[760px]:hidden">AI 助手</span>
+            <span className="max-[760px]:hidden">Bot</span>
             <kbd className="rounded-[4px] border border-input bg-card px-[5px] py-[1px] text-[10px] text-muted-foreground max-[760px]:hidden">
               ⌘J
             </kbd>
@@ -270,7 +276,7 @@ export function AppNavbar({
         </DropdownMenu>
 
         {/* 手机端唯一可见的动作入口：检索 / 新建项目 / 用户菜单都收进这个按
-            导航 / 动作 / 账户 分组的浮层（AI 助手不进来——它的手机入口是
+            导航 / 动作 / 账户 分组的浮层（Bot 不进来——它的手机入口是
             AppShell 底部那枚 composer pill） */}
         <NavbarMobileMenu
           navItems={navItems}

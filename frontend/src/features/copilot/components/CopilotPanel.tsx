@@ -25,9 +25,11 @@ import { useMediaQuery } from '@/hooks/use-media'
 import { useActiveSession } from '../hooks/use-active-session'
 import { useCopilotDrop } from '../hooks/use-copilot-drop'
 import { usePanelResize } from '../hooks/use-panel-resize'
+import { useRecipient } from '../hooks/use-recipient'
 import { readStoredRailOpen, storeRailOpen } from '../persistence'
 import { useCopilot } from '../store'
 
+import { BotWizardDialog } from './BotWizardDialog'
 import { Composer } from './Composer'
 import { CopilotHeader } from './CopilotHeader'
 import { FileDropHint } from './FileDropHint'
@@ -63,6 +65,8 @@ export function CopilotPanel({
   const switchSession = useCopilot((s) => s.switchSession)
   const exitContext = useCopilot((s) => s.exitContext)
   const { currentTitle, currentModel, currentAgentKind, currentCapabilities } = useActiveSession()
+  // 收件人装配（chip 名 / 选择 / 新建向导）：与独立页 AssistantPage 共用，见 hooks/use-recipient
+  const recipient = useRecipient()
   // AI 操作页面的执行端口（导航 / toast / 跨域事件）+ 运行横幅。
   // 挂在这里而不是 AppShell：`useNavigate()` 只能从 Router 下的组件拿（main.tsx 是声明式
   // `<BrowserRouter>`，08 §4.1），而面板与助手页是仅有的两个 copilot 宿主。两处都挂时
@@ -137,7 +141,7 @@ export function CopilotPanel({
         className={`fixed top-(--app-navbar-h) right-0 bottom-0 z-[100] flex w-full flex-col border-l border-border bg-card shadow-[-8px_0_24px_rgba(0,0,0,0.06)] duration-200 fill-mode-both transition-none sm:w-(--copilot-w) ${
           open ? 'animate-in slide-in-from-right' : 'animate-out slide-out-to-right'
         }`}
-        aria-label="AI 助手"
+        aria-label="Bot"
         onDragEnter={drop.onDragEnter}
         onDragOver={drop.onDragOver}
         onDragLeave={drop.onDragLeave}
@@ -158,6 +162,9 @@ export function CopilotPanel({
           onToggleRail={toggleList}
           context={context}
           onExitContext={() => void exitContext()}
+          selectedBotName={recipient.selectedBotName}
+          onSelectBot={recipient.onSelectBot}
+          onCreateBot={recipient.onCreateBot}
           treeDrawerOpen={treeDrawerOpen}
           onToggleTreeDrawer={() => setTreeDrawerOpen((v) => !v)}
           dockCapable={dockCapable}
@@ -195,6 +202,13 @@ export function CopilotPanel({
         {/* 技能抽屉挂在这里而不是会话侧栏：侧栏在窄屏/收起时根本不渲染，
             而 `/` 菜单的 manage-skills 命令任何宽度下都要能打开抽屉（Sheet 自带 portal）。 */}
         <SkillDrawer />
+        <BotWizardDialog
+          open={recipient.wizardOpen}
+          onClose={recipient.onCloseWizard}
+          onCreated={recipient.onBotCreated}
+          defaultScopeOrigin={recipient.defaultScopeOrigin}
+          defaultScopeRefId={recipient.defaultScopeRefId}
+        />
     </aside>
   )
 }

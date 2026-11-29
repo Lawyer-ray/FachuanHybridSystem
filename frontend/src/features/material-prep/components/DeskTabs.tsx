@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Link2, Loader2, PackagePlus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -24,6 +25,17 @@ import {
  *
  * 动作区固定在页签**之上**的公共头部、所有阶段下都可见：上传即建包，
  * 新包落在「待处理」，所以它在收件箱阶段同样成立。
+ *
+ * ## `rightSlot`：右侧动作区里可插一个外部节点
+ *
+ * 「回传件待核对」曾经在页签行**下面**独占一整行——它只有 28px 高、右侧对齐，
+ * 于是页签与主卡片之间多出一条空白带，硬生生把一条工具栏掰成两段。现在它落进
+ * 右侧动作区（客户端链接左边），页签行就只剩一行。
+ *
+ * 用插槽而不是在本组件里直接渲染它：`PendingEntry` 内部要发请求（`useQuery`），
+ * 而本组件的测试是裸 `render`、没有 `QueryClientProvider`。导航组件一旦自己联网，
+ * 六个纯导航用例会集体变成「No QueryClient set」，而真正的原因藏在两层之外。
+ * 所以数据留在 `DeskPage`，这里只接节点。
  */
 export function DeskTabs({
   stage,
@@ -32,6 +44,7 @@ export function DeskTabs({
   uploading,
   onPickFiles,
   onOpenShareLinks,
+  rightSlot,
 }: {
   stage: PrepStage
   setStage: (s: PrepStage) => void
@@ -39,6 +52,8 @@ export function DeskTabs({
   uploading: boolean
   onPickFiles: () => void
   onOpenShareLinks: () => void
+  /** 右侧动作区的前置节点（回传件待核对 chip） */
+  rightSlot?: ReactNode
 }) {
   return (
     <div className="mb-4 flex flex-wrap items-end gap-4">
@@ -107,6 +122,7 @@ export function DeskTabs({
         <span className="hidden text-[11.5px] text-muted-foreground sm:inline">全部材料都靠手划，机器不猜</span>
       </div>
       <div className="ml-auto flex items-center gap-2">
+        {rightSlot}
         <Button onClick={onOpenShareLinks} size="sm" variant="outline">
           <Link2 className="h-4 w-4" />
           客户链接

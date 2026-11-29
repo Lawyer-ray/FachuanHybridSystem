@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 
 from django.core.exceptions import ValidationError
-from django.http import HttpRequest
+from django.http import FileResponse, HttpRequest
 from ninja import Form, Router
 
 from apps.core.api.schemas import SchemaMixin
@@ -28,6 +28,7 @@ from apps.message_hub.services.client_upload_service import (
     list_link_files,
     remaining_bytes,
     resolve_link_by_token,
+    resolve_link_result_file,
 )
 
 logger = logging.getLogger("apps.message_hub")
@@ -61,6 +62,8 @@ def get_link_info(request: HttpRequest) -> PublicLinkInfoOut:
         client_name=link.client_name,
         lawyer_name=_lawyer_display_name(link),
         contract_name=str(link.contract.name) if link.contract else "",
+        folder_mode=bool(link.folder_mode),
+        target_subpath=link.target_subpath,
         state=link_state(link),
         expires_at=SchemaMixin._resolve_datetime_iso(link.expires_at) or "",
         remaining_bytes=remaining_bytes(link),
@@ -81,13 +84,10 @@ def upload_files(request: HttpRequest, remark: str = Form("")) -> PublicUploadOu
     state = link_state(link)
     if state != LINK_STATE_OPEN:
         raise LinkClosedError(state)
-    message = consume_link_upload(link, list(files), remark)
+    result = consume_link_upload(link, list(files), remark)
     files_out = [
-        PublicUploadFileOut(
-            filename=str(att.get("filename") or att.get("original_filename") or ""),
-            size=int(att.get("size", 0) or 0),
-        )
-        for att in message.attachments_meta or []
+        PublicUploadFileOut(filename=str(item.get("filename") or ""), size=int(item.get("size", 0) or 0))
+        for item in result.files
     ]
     link.refresh_from_db(fields=["used_bytes", "quota_total_bytes"])
     return PublicUploadOut(files=files_out, remaining_bytes=remaining_bytes(link))
@@ -96,6 +96,19 @@ def upload_files(request: HttpRequest, remark: str = Form("")) -> PublicUploadOu
 @router.get("/material-link/files", response=list[PublicUploadFileOut], auth=None)
 @rate_limit(requests=60, window=60)
 def list_uploaded_files(request: HttpRequest) -> list[dict[str, object]]:
-    """该链接已收文件名录（仅文件名+大小），供客户续传时核对已交内容。"""
+    """链接页文件名录（仅文件名+大小）。
+
+    - 收件箱链接：客户已上传的材料；
+    - 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件。
+    """
     link = _link_from_header(request)
     return list_link_files(link)
+
+
+@router.get("/material-link/result-file", auth=None)
+@rate_limit(requests=60, window=60)
+def download_result_file(request: HttpRequest, name: str) -> FileResponse:
+    """下载项目文件夹链接「律师回复」目录下的结果文件（客户拿原链接即可看定稿）。"""
+    link = _link_from_header(request)
+    path = resolve_link_result_file(link, name)
+    return FileResponse(open(path, "rb"), as_attachment=True, filename=path.name)

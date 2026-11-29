@@ -1,11 +1,11 @@
 /**
- * 会话 ↔ URL 双向同步：`/assistant/:sessionId` 里的 id 就是当前会话。
+ * 会话 ↔ URL 双向同步：`/bot/:sessionId` 里的 id 就是当前会话。
  *
  * **只在页面宿主（AssistantPage）里调用，抽屉不调用**：抽屉是业务页上的浮层，
  * 没有自己的 URL；两边共用同一个 store，所以页面切到的会话回抽屉还是同一段对话。
  *
  * 为什么要有它：会话原本只活在 store 里（初值读 localStorage），URL 只有光秃秃一条
- * `/assistant` —— 律师没法说「是这个会话要改」，链接也没法贴给别人。现在 URL 是
+ * `/bot` —— 律师没法说「是这个会话要改」，链接也没法贴给别人。现在 URL 是
  * 会话的唯一真相：可复制、可刷新、可贴给别人、可后退前进。
  *
  * 三条硬约束，漏一条就是真故障：
@@ -13,7 +13,7 @@
  *    按一次后退，该回到进助手之前那一页，而不是倒着回放刚才点过的会话）。
  * 2. **两侧都先比再写**（循环防护）：写 URL 前比 `pathname`，写 store 前比
  *    `sessionId`。少一边就是 store→URL→store→… 的乒乓。
- * 3. **首帧不能清空 store**：`/assistant` 上 paramId 为空不等于「用户开了新对话」，
+ * 3. **首帧不能清空 store**：`/bot` 上 paramId 为空不等于「用户开了新对话」，
  *    见下面 ① 的 seed。
  */
 
@@ -22,14 +22,14 @@ import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 
-import { assistantSession, ROUTES } from '@/app/paths'
+import { botSession, ROUTES } from '@/app/paths'
 
 import { sessionsQueryOptions } from '../session-queries'
 import { useCopilot } from '../store'
 
 export function useSessionRoute(): void {
   const { sessionId: paramId } = useParams()
-  /** URL 里的会话 id；null = 当前落在 `/assistant`（无会话 / 新对话） */
+  /** URL 里的会话 id；null = 当前落在 `/bot`（无会话 / 新对话） */
   const urlSessionId = paramId ?? null
   const sessionId = useCopilot((s) => s.sessionId) ?? null
   /** 只看「历史拉取失败」：`lastError` 也会被发消息失败、限流等写入，不能当坏 id 的证据 */
@@ -67,22 +67,22 @@ export function useSessionRoute(): void {
     syncRef.current = { seeded: true, url: urlSessionId, store: sessionId }
 
     // ① 首帧 seed：只在这里定一次「谁说了算」，之后两个方向才算真正的同步。
-    //    · URL 有 id（`/assistant/<id>`：别人贴过来的链接 / 刷新）：**信 URL**，把会话
+    //    · URL 有 id（`/bot/<id>`：别人贴过来的链接 / 刷新）：**信 URL**，把会话
     //      切过去。反过来信 store 会把链接悄悄换成自己上次那个会话。
-    //    · URL 没有 id（`/assistant`）：**信 store**（它的 sessionId 是 localStorage
+    //    · URL 没有 id（`/bot`）：**信 store**（它的 sessionId 是 localStorage
     //      恢复的上次会话）并把 id 写回 URL。这里绝不能反过来把 store 清成新对话——
     //      那正好砍掉「刷新回到上次会话」这条既有行为。
     if (!prev.seeded) {
       openingIdRef.current = urlSessionId ?? sessionId
       if (urlSessionId === null) {
-        if (sessionId) void navigate(assistantSession(sessionId), { replace: true })
+        if (sessionId) void navigate(botSession(sessionId), { replace: true })
         return
       }
       if (sessionId !== urlSessionId) void switchSession(urlSessionId)
       return
     }
 
-    // ② 坏 id 兜底：`/assistant/<不存在或已删>`。switchSession 拉历史失败时只设
+    // ② 坏 id 兜底：`/bot/<不存在或已删>`。switchSession 拉历史失败时只设
     //    错误状态、sessionId 仍停在那个坏 id，页面上就是一个永远空着的对话 + 一句
     //    「加载会话历史失败」，而 URL 看着完全正常。三条同时成立才算数：
     //    · 这个 id 是打开页面时就有的（见 openingIdRef，发消息建出来的不算）；
@@ -93,7 +93,7 @@ export function useSessionRoute(): void {
     //    只凭「不在列表」就重置会误伤两种**合法**的缺席：刚建出来的会话（列表要等
     //    本轮流结束才刷新）、以及不在最新 N 条里的老会话——后者恰恰是「把链接贴给
     //    别人」最想打开的那种。
-    //    重置只做一半（URL 改回 /assistant），store 由 ③ 跟着 URL 一起清：一条路径
+    //    重置只做一半（URL 改回 /bot），store 由 ③ 跟着 URL 一起清：一条路径
     //    只写一个真相，少一处能忘的同步。
     if (
       sessionId !== null &&
@@ -104,7 +104,7 @@ export function useSessionRoute(): void {
     ) {
       openingIdRef.current = null
       toast.error('这个会话不存在或已被删除，已回到新对话')
-      void navigate(ROUTES.assistant, { replace: true })
+      void navigate(ROUTES.bot, { replace: true })
       return
     }
 
@@ -119,7 +119,7 @@ export function useSessionRoute(): void {
       // id 已不是「打开页面时那一个」（用户自己切的、或发消息建出来的）：坏 id 判据
       // 不再适用于它
       if (sessionId !== urlSessionId) openingIdRef.current = null
-      const target = sessionId ? assistantSession(sessionId) : ROUTES.assistant
+      const target = sessionId ? botSession(sessionId) : ROUTES.bot
       // 循环防护：路径已经对了就不写——写 URL 会触发 render，那条 render 里
       // sessionId 恒等于新值，少了这个比较就是 ④→render→③→… 的乒乓
       if (pathname !== target) void navigate(target, { replace: true })

@@ -9,6 +9,7 @@ import {
   type PluginBridgeMessage,
 } from '@/components/shared/onlyoffice/OfficeView'
 import { prefillCopilot, quoteCopilot } from '@/features/copilot/launch'
+import { CollabPresence } from '@/components/shared/collab'
 import { formatBytes } from '@/lib/format'
 import { folderFileUrl, type FolderOwnerKind } from '../../api'
 import { FileKindChip } from './FileKindBadge'
@@ -82,8 +83,9 @@ export function FilePreviewCard({
     // 就地落笔成功后要拿它登记「画布已同步」，口径与签配置的 file_url 逐字一致
     fileUrl: folderFileUrl(kind, ownerId, file.subpath),
   })
-  // 告诉后端「这份文件的画布开着」：AI 写完盘据此决定要不要下发画布重放
-  useCanvasPresence(kind, ownerId, file.subpath, isDocx)
+  // 告诉后端「这份文件的画布开着」，并读回「还有谁在看」：AI 写完盘据此决定
+  // 要不要下发画布重放；头像条让律师在编辑器之外也能看见同事。
+  const collabMembers = useCanvasPresence(kind, ownerId, file.subpath, isDocx)
 
   /** 编辑器句柄：保存时用 downloadAs 取当前内容 */
   const editorRef = useRef<OfficeEditorHandle | null>(null)
@@ -175,6 +177,7 @@ export function FilePreviewCard({
         <span className="min-w-0 flex-1 truncate text-[12.5px] font-[620]" title={file.name}>
           {file.name}
         </span>
+        {isDocx && collabMembers.length > 0 && <CollabPresence members={collabMembers} className="hidden sm:flex" />}
         {/* 未保存标记：没有它就只能靠「刚才好像改过」的记忆 */}
         {dirty && (
           <span

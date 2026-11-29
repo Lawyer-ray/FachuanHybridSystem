@@ -121,7 +121,7 @@ describe('MemoryDrawer', () => {
 
   it('新增成功后清空输入并刷新列表', async () => {
     renderDrawer()
-    const textarea = (await screen.findByLabelText('让助手记住一件事')) as HTMLTextAreaElement
+    const textarea = (await screen.findByLabelText('让 Bot 记住一件事')) as HTMLTextAreaElement
     fireEvent.change(textarea, { target: { value: '引用法条时附条文原文' } })
 
     fireEvent.click(screen.getByRole('button', { name: /记住/ }))

@@ -34,6 +34,12 @@ class SessionIn(Schema):
     #: 未注册的 kind 在创建时拒绝（而不是静默回退到 pi），否则用户以为换了后端
     #: 实际没换——这种「假切换」比报错更难发现。
     agent_kind: str = "pi"
+    #: 用哪个 Bot 服务这个会话（``/agent/bots`` 的 ``bot_id``）。
+    #:
+    #: 传了就以 Bot 的 ``agent_kind`` / ``model`` 为准，**覆盖** ``agent_kind``——
+    #: Bot 的意义就是「这一套配置」，让请求里的字段再赢一次等于 Bot 形同虚设。
+    #: 空 = 裸会话（历史行为完全不变：还是按 ``agent_kind`` + 服务端解析的模型走）。
+    bot_id: str | None = None
 
 
 class SessionOut(Schema):
@@ -45,6 +51,8 @@ class SessionOut(Schema):
     llm_model: str
     #: 本会话使用的 agent 后端。历史会话回填为 `pi`。
     agent_kind: str = "pi"
+    #: 服务这个会话的 Bot；空串 = 裸会话，未绑定任何 Bot（前端据此决定显不显示 chip）。
+    bot_id: str = ""
     origin: str
     case_id: int | None = None
     contract_id: int | None = None

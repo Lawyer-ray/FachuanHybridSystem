@@ -7,6 +7,7 @@
  *   和三种材料包状态平铺成四个互不同类的页签。
  *   二级 = 材料包之下的三种状态，且**只在材料包区段出现**。
  */
+import type { ReactNode } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -28,6 +29,45 @@ function renderTabs(stage: PrepStage, setStage = vi.fn()) {
   )
   return { setStage }
 }
+
+/** 带 `rightSlot` 的渲染（「回传件待核对」就是从这插进来的，见 DeskPage） */
+function renderTabsWithSlot(stage: PrepStage, rightSlot: ReactNode) {
+  return render(
+    <DeskTabs
+      stage={stage}
+      setStage={vi.fn()}
+      counts={counts}
+      uploading={false}
+      onPickFiles={vi.fn()}
+      onOpenShareLinks={vi.fn()}
+      rightSlot={rightSlot}
+    />,
+  )
+}
+
+describe('DeskTabs：右侧动作区插槽', () => {
+  it('rightSlot 与「客户链接」同一个动作组，且在它前面', () => {
+    renderTabsWithSlot('inbox', <span data-testid="slot-probe">核对</span>)
+    const probe = screen.getByTestId('slot-probe')
+    const clients = screen.getByRole('button', { name: /客户链接/ })
+
+    // 同一个父节点 = 同一行。这是「回传件待核对」改造的核心：它以前是页签行
+    // **下面**独立的一行，在页签与主卡片之间凭空多出一条空白带。一旦有人把它
+    // 挪回行外，这条断言就红，不用靠肉眼看「好像多了一块白」。
+    expect(probe.parentElement).toBe(clients.parentElement)
+    // 排在低频配置动作（客户链接）之前、主 CTA（新建材料包）之前，靠左读数
+    expect(probe.compareDocumentPosition(clients) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('不传 rightSlot 时不渲染任何额外节点（导航组件本身零数据依赖）', () => {
+    renderTabs('inbox')
+    // 它不发请求、不需要 QueryClientProvider——这条用例能跑本身就是证明。
+    // 另外确保没有插槽时动作组只有两个按钮（客户链接 / 新建材料包），
+    // 不会多出一个空壳节点。
+    const clients = screen.getByRole('button', { name: /客户链接/ })
+    expect(clients.parentElement!.children).toHaveLength(2)
+  })
+})
 
 describe('DeskTabs：一级导航', () => {
   it('只有两项：收件箱 / 材料包', () => {

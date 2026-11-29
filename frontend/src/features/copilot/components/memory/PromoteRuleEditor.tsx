@@ -98,7 +98,7 @@ export function PromoteRuleEditor({
               <span>
                 我确认：这条规则将对
                 <strong className="font-medium">全所所有律师</strong>
-                的 AI 助手生效
+                的 Bot 生效
               </span>
             </label>
           </>

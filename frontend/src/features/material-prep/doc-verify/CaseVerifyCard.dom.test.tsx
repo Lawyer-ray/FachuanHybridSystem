@@ -7,7 +7,7 @@
  * 律师看到的就是别的案件的记录，或者「筛选没反应」）。
  *
  * 锁五件事：
- * 1. 空态说的是「本案还没有核对记录」，不是静默不渲染；
+ * 1. 一条记录都没有时**整块不渲染**（每案一张空盒子被用户否掉）；
  * 2. 三条记录都渲染出来，`pages_no_text > 0` 必须显式写「N 页无文本层，未核对」；
  * 3. 发现项的红/黄档位可分（render 时不能只剩标题）；
  * 4. 「加载更多」是**第二页请求**：`offset` 从 0 递增到 20，不是把首屏再拉一遍；
@@ -15,7 +15,7 @@
  *    `changed` + `unverifiable`，offset 回到 0。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -135,15 +135,18 @@ describe('CaseVerifyCard：已处置的行', () => {
 })
 
 describe('CaseVerifyCard：空态', () => {
-  it('没有核对记录时写「本案还没有核对记录」', async () => {
+  it('没有核对记录时整块不渲染（多案项目页上不该每案挂一个空盒子）', async () => {
     const { container } = renderCard()
 
-    expect(await screen.findByText('本案还没有核对记录')).toBeTruthy()
-    // 历史按案件拉：case_id 必须带上；默认第一页 20 条、offset 0、不带 state
-    expect(kyMock.get).toHaveBeenCalledWith(
-      'runs',
-      expect.objectContaining({ searchParams: { case_id: 7, limit: 20, offset: 0 } }),
+    // 仍然按案件拉一次：不请求就无从判断「这案有没有核过」
+    await waitFor(() =>
+      expect(kyMock.get).toHaveBeenCalledWith(
+        'runs',
+        expect.objectContaining({ searchParams: { case_id: 7, limit: 20, offset: 0 } }),
+      ),
     )
+    await waitFor(() => expect(container.querySelector('[aria-label="回传件核对"]')).toBeNull())
+    expect(screen.queryByText('本案还没有核对记录')).toBeNull()
     container.remove()
   })
 })
@@ -242,11 +245,11 @@ describe('CaseVerifyCard：分页', () => {
 
 describe('CaseVerifyCard：状态筛选', () => {
   it('切「待裁决」：两次请求带 state=changed / state=unverifiable，offset 回到 0', async () => {
-    kyMock.get.mockReturnValue(jsonOf(pageOf([])))
+    // 先有一条记录（否则整块不渲染，筛选器也就无从点起）；切档后该档为空
+    kyMock.get.mockReturnValueOnce(jsonOf(pageOf([runOf()]))).mockReturnValue(jsonOf(pageOf([])))
     const { container } = renderCard()
 
-    await screen.findByText('本案还没有核对记录')
-    fireEvent.click(screen.getByRole('button', { name: '待裁决' }))
+    fireEvent.click(await screen.findByRole('button', { name: '待裁决' }))
 
     // 服务端筛选：两个阻塞状态各发一条，offset 从 0 起
     expect(await screen.findByText('这一档没有核对记录')).toBeTruthy()
@@ -266,11 +269,10 @@ describe('CaseVerifyCard：状态筛选', () => {
   })
 
   it('切「已通过」：带 state=identical / state=verified_clean', async () => {
-    kyMock.get.mockReturnValue(jsonOf(pageOf([])))
+    kyMock.get.mockReturnValueOnce(jsonOf(pageOf([runOf()]))).mockReturnValue(jsonOf(pageOf([])))
     const { container } = renderCard()
 
-    await screen.findByText('本案还没有核对记录')
-    fireEvent.click(screen.getByRole('button', { name: '已通过' }))
+    fireEvent.click(await screen.findByRole('button', { name: '已通过' }))
 
     await screen.findByText('这一档没有核对记录')
     expect(kyMock.get).toHaveBeenCalledWith(

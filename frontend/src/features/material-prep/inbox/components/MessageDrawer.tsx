@@ -18,13 +18,40 @@ import { MessageContent } from './MessageContent'
  * 为什么不直接进材料预处理：收件箱里绝大多数是**纯通知**（一张网告知书正文、
  * 判决书送达通知），没有附件可拆。对这类消息给一个能读正文的抽屉，比硬塞进
  * 材料预处理阅读器（会得到一个空包 + 「附件解析失败」的误导性提示）诚实得多。
+ *
+ * ## 进出场动画
+ *
+ * 沿用仓库既有的那套（`tw-animate-css` 的 `animate-in/out` + Tailwind 的
+ * `duration-*` + 父层定时器收尾），与 `CopilotPanel` / `Sheet` 同构：
+ *   遮罩：淡入 / 淡出；面板：从右滑入 / 向右滑出。
+ *
+ * - `fill-mode-both` 不能省：`animate-out` 默认 `fill-mode: none`，退场结束的
+ *   下一帧会回跳到初始态，肉眼就是「滑出去又闪回来」。仓库为这个 bug 修过一次
+ *   （changelog v27.8.7），这里直接带上。
+ * - 时长 220ms / 入场曲线 `cubic-bezier(.16,1,.3,1)`：与 `.mp-reader`(0.24s)、
+ *   `drawer-in`(0.2s) 同一节奏带，不自立一套。
+ * - 两个 `motion-reduce:animate-none`：本文件不是 `index.css` 里那四个带
+ *   `prefers-reduced-motion` 覆盖的手写 keyframe，`animate-in/out` 全仓没有统一兜底，
+ *   所以在这里显式关掉。父层的等待时间也会一起归零（见 `drawer-motion.ts`）。
+ * - **面板自身的 `transform` 不影响层级**：遮罩 `z-[60]` 与面板 `z-[61]` 是兄弟
+ *   节点，各自建层叠上下文互不压制。但**不要**在外面再包一层带 `transform` 的
+ *   容器——那会让两个 `fixed` 相对它定位（本页祖先里 `app-page-enter` 就有 transform）。
+ *
+ * ⚠️ 仍未做（与动画无关的存量债，不在本次范围）：Esc 关闭、焦点陷阱、`aria-modal`、
+ * 打开时初始聚焦与关闭后焦点归还。`hooks/use-focus-trap.ts` 是现成的，接上即可。
  */
 export function MessageDrawer({
   row,
+  closing = false,
   onClose,
   onConverted,
 }: {
   row: InboxRow
+  /**
+   * true = 正在播退场。此时组件仍挂载（否则 React 会在同一提交里卸载它，
+   * 动画没机会播），类名切到 `animate-out`，且整层不再接收点击。
+   */
+  closing?: boolean
   onClose: () => void
   /** 转成材料包后跳转（由页面决定怎么走，抽屉不自己 navigate） */
   onConverted: (packId: number) => void
@@ -42,10 +69,26 @@ export function MessageDrawer({
 
   return (
     <>
-      {/* 遮罩：点击关闭（抽屉内部点击不冒泡到遮罩，因为抽屉单独叠在上层） */}
-      <div className="fixed inset-0 z-[60] bg-foreground/20 backdrop-blur-[1px]" onClick={onClose} aria-hidden />
+      {/* 遮罩：点击关闭（抽屉内部点击不冒泡到遮罩，因为抽屉单独叠在上层）。
+          退场期间 `pointer-events-none`：220ms 里它还在淡出，但不能挡住用户对
+          页面的下一次点击。 */}
+      <div
+        data-state={closing ? 'closed' : 'open'}
+        className={cn(
+          'fixed inset-0 z-[60] bg-foreground/20 backdrop-blur-[1px]',
+          'duration-200 fill-mode-both motion-reduce:animate-none',
+          closing ? 'animate-out fade-out-0 pointer-events-none' : 'animate-in fade-in-0',
+        )}
+        onClick={onClose}
+        aria-hidden
+      />
       <aside
-        className="fixed inset-y-0 right-0 z-[61] flex w-full max-w-[560px] flex-col border-l border-border bg-card shadow-2xl"
+        data-state={closing ? 'closed' : 'open'}
+        className={cn(
+          'fixed inset-y-0 right-0 z-[61] flex w-full max-w-[560px] flex-col border-l border-border bg-card shadow-2xl',
+          'duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] fill-mode-both motion-reduce:animate-none',
+          closing ? 'animate-out slide-out-to-right pointer-events-none' : 'animate-in slide-in-from-right',
+        )}
         role="dialog"
         aria-label="消息详情"
       >

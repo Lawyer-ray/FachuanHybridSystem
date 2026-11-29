@@ -160,7 +160,7 @@ export function HomePage() {
   return (
     <>
       {/* 导航栏由 AppShell 常驻；入场过渡挂在 main 上，换页重挂才播一次。
-          @container：布局断点改量 main 的净宽——AI 助手并排让位（padding-right）
+          @container：布局断点改量 main 的净宽——Bot 并排让位（padding-right）
           后视口断点量不到被吃掉的宽度，会把日历挤成窄条（详见 AppShell 并排注释） */}
       <main className="app-page-enter @container mx-auto max-w-[1920px] px-[32px] pt-[26px] pb-20 max-[760px]:px-[14px] max-[760px]:pt-[18px]">
         {/* 问候 + 快速记一笔 */}

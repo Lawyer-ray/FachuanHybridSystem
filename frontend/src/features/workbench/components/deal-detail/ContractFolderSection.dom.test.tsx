@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 /**
- * 合同文件夹一节：**先查绑定再决定要不要拉目录**。
+ * 合同文件夹一节：**先查绑定再决定要不要拉目录**，绑定时给 Finder 式的目录列表。
  *
- * 未绑定时不请求 `folder-entries`（否则控制台一条 404，界面上也只有一句兜底错误），
- * 而是给一句说明 + 一个手工绑定入口；绑定走 `POST /contracts/{id}/folder-binding`。
+ * 这里钉住三件事：
+ * 1. 未绑定时不请求 `folder-entries`（否则控制台一条 404，界面上也只有一句兜底错误）；
+ * 2. 「新建」与「改绑定」必须在**同一行**（两个都是节级动作，拆两行时「新建」
+ *    看着像树里的一项）；
+ * 3. 改绑定是**选目录**而不是手抄路径：列表里点一行 → 提交的就是那一行；
+ * 4. 换目录（「上一级」/「转到」）**不会先把列表清空**——否则就是肉眼可见的「闪一下」。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -12,6 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const api = vi.hoisted(() => ({
   getContractFolderBinding: vi.fn(),
   bindContractFolder: vi.fn(),
+  browseContractFolders: vi.fn(),
   listFolderEntries: vi.fn(async () => ({ browsable: true, folders: [], files: [], message: null })),
 }))
 vi.mock('../../api', async (importOriginal) => ({
@@ -22,13 +27,32 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { ContractFolderSection } from './ContractFolderSection'
 
+const BOUND = '/tmp/新工作/200-诉讼/某某案'
 const BINDING = {
   id: 1,
   contract_id: 7,
-  folder_path: '/tmp/合同',
-  folder_path_display: '/tmp/合同',
+  folder_path: BOUND,
+  folder_path_display: BOUND,
   storage_type: 'local',
   is_accessible: true,
+}
+
+/** 目录浏览桩：bound 目录下三个子夹，其余层为空 */
+function browseStub(path?: string | null) {
+  return {
+    browsable: true,
+    message: null,
+    path: path ?? '/Users/x/Downloads',
+    parent_path: '/Users/x',
+    entries:
+      path === BOUND
+        ? [
+            { name: '1-律师资料', path: BOUND + '/1-律师资料' },
+            { name: '2-客户资料', path: BOUND + '/2-客户资料' },
+          ]
+        : [],
+    storage_type: 'local',
+  }
 }
 
 function wrap(ui: React.ReactNode) {
@@ -38,6 +62,7 @@ function wrap(ui: React.ReactNode) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  api.browseContractFolders.mockImplementation(async (path?: string | null) => browseStub(path))
 })
 
 describe('ContractFolderSection', () => {
@@ -48,6 +73,8 @@ describe('ContractFolderSection', () => {
     expect(await screen.findByText(/还没有绑定合同文件夹/)).toBeTruthy()
     expect(screen.getByText('＋ 绑定文件夹')).toBeTruthy()
     expect(api.listFolderEntries).not.toHaveBeenCalled()
+    // 绑定选择器是弹窗里的懒加载：没打开就不该请求服务器目录
+    expect(api.browseContractFolders).not.toHaveBeenCalled()
   })
 
   it('已绑定：渲染目录树（这时才请求 folder-entries）', async () => {
@@ -58,7 +85,69 @@ describe('ContractFolderSection', () => {
     expect(screen.queryByText(/还没有绑定合同文件夹/)).toBeNull()
   })
 
-  it('手工绑定：提交绝对路径后调用绑定接口', async () => {
+  it('「新建」与「改绑定」在同一行，且按钮文案是「新建」而不是「新建文件夹」', async () => {
+    api.getContractFolderBinding.mockResolvedValue(BINDING)
+    wrap(<ContractFolderSection contractId={7} />)
+
+    const newBtn = await screen.findByRole('button', { name: /新建/ })
+    expect(newBtn.textContent?.trim()).toBe('新建')
+    expect(screen.queryByRole('button', { name: /新建文件夹/ })).toBeNull()
+    const rebind = screen.getByRole('button', { name: '改绑定' })
+    expect(newBtn.parentElement).toBe(rebind.parentElement)
+  })
+
+  it('改绑定：列表从当前绑定那一层展开，点一行就改绑到那一行', async () => {
+    api.getContractFolderBinding.mockResolvedValue(BINDING)
+    api.bindContractFolder.mockResolvedValue(BINDING)
+    wrap(<ContractFolderSection contractId={7} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '改绑定' }))
+    expect(await screen.findByText('改绑合同文件夹')).toBeTruthy()
+    // 列表的根 = 当前绑定那一层（上去一级就能看到邻居，不是从 ~/Downloads 从头翻）
+    await waitFor(() => expect(api.browseContractFolders).toHaveBeenCalledWith(BOUND))
+
+    fireEvent.click(await screen.findByRole('treeitem', { name: /2-客户资料/ }))
+    // 选中即回填路径框：提交的值必须等于框里看得见的那个
+    expect((screen.getByLabelText('文件夹路径') as HTMLInputElement).value).toBe(BOUND + '/2-客户资料')
+
+    fireEvent.click(screen.getByRole('button', { name: '改绑' }))
+    await waitFor(() => expect(api.bindContractFolder).toHaveBeenCalledWith(7, BOUND + '/2-客户资料'))
+  })
+
+  it('点上一级：父目录回来之前旧列表一直在，不会先清空成「读取中…」', async () => {
+    api.getContractFolderBinding.mockResolvedValue(BINDING)
+    // 父层故意挂起：模拟真实网络的「还没回来」那一段时间
+    let releaseParent: (v: unknown) => void = () => {}
+    api.browseContractFolders.mockImplementation((path?: string | null) => {
+      if (path === BOUND) return Promise.resolve(browseStub(path))
+      return new Promise((resolve) => {
+        releaseParent = resolve
+      })
+    })
+    wrap(<ContractFolderSection contractId={7} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '改绑定' }))
+    expect(await screen.findByText('1-律师资料')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /上一级/ }))
+    // 等待期间：旧行仍在，且没有出现「读取中…」
+    expect(screen.getByText('1-律师资料')).toBeTruthy()
+    expect(screen.queryByText(/读取中…/)).toBeNull()
+
+    releaseParent({
+      browsable: true,
+      message: null,
+      path: '/Users/x',
+      parent_path: '/Users',
+      entries: [{ name: '兄弟目录', path: '/Users/x/兄弟目录' }],
+      storage_type: 'local',
+    })
+    // 数据到位后一次性换成父层（旧行同时消失）
+    expect(await screen.findByText('兄弟目录')).toBeTruthy()
+    expect(screen.queryByText('1-律师资料')).toBeNull()
+  })
+
+  it('首次绑定：可以手动粘绝对路径（列表之外的后路）', async () => {
     api.getContractFolderBinding.mockResolvedValueOnce(null).mockResolvedValue(BINDING)
     api.bindContractFolder.mockResolvedValue(BINDING)
     wrap(<ContractFolderSection contractId={7} />)
@@ -84,5 +173,7 @@ describe('ContractFolderSection', () => {
     fireEvent.click(screen.getByRole('button', { name: '绑定' }))
 
     expect(await screen.findByText(/路径不存在/)).toBeTruthy()
+    // 弹窗仍在（还能改一个路径重试）
+    expect(screen.getByLabelText('文件夹路径')).toBeTruthy()
   })
 })

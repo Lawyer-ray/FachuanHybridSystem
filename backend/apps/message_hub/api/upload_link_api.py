@@ -34,6 +34,8 @@ def create_link(request: HttpRequest, payload: UploadLinkCreateIn) -> tuple[int,
         client_name=payload.client_name,
         contract_id=payload.contract_id,
         expires_days=payload.expires_days,
+        folder_mode=payload.folder_mode,
+        target_subpath=payload.target_subpath,
     )
     # token 明文经瞬态属性随本次响应出现一次（列表 Schema 不含 token 字段）
     link.token = token  # type: ignore[attr-defined]

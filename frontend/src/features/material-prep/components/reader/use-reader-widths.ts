@@ -15,7 +15,7 @@ import { RAIL_WIDE_DEFAULT } from './use-rail-width'
  * 一个数**（`RAIL_WIDE_DEFAULT` / `META_WIDE_DEFAULT`），写两套字面量必然漂移——
  * 改常量时抽屉不跟着变，反之亦然。inline style 能直接引用常量，class 做不到
  * （Tailwind 只认源码里的字面量，模板拼出来的 `w-[${n}px]` 不会被生成）。
- * 抽屉用 absolute（相对三栏主体行）而非 fixed：阅读器右缘会为并排 AI 助手
+ * 抽屉用 absolute（相对三栏主体行）而非 fixed：阅读器右缘会为并排 Bot
  * 收进来，fixed 定位到视口会把右抽屉画到助手底下去。
  */
 export function useReaderWidths(params: {

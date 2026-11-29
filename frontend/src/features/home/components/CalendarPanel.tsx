@@ -75,7 +75,7 @@ export function CalendarPanel({
     setSelected((prev) => (prev <= today ? today : prev))
   }, [today])
   // 内容密度（每格几行、放不给放副标题）与每格最多行数，全部按**面板实测净宽**
-  // 判定，不看视口：AI 助手并排让位后面板净宽比视口窄数百像素，视口量不到它——
+  // 判定，不看视口：Bot 并排让位后面板净宽比视口窄数百像素，视口量不到它——
   // 以前只在「最多几行」上按净宽、内容形态仍按视口，于是并排 / 分屏时日历在
   // ~90px 宽的格子里硬塞五行卡片（每行只剩一两个字）。阈值见 calendar-density.ts。
   const [sectionRef, sectionWidth] = useElementWidth<HTMLElement>()
