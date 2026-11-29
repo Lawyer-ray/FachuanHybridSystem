@@ -18,7 +18,9 @@ describe('CopilotWelcome 空态欢迎页', () => {
 
   it('全局助手：问候语 + 4 张通用快捷卡', () => {
     render(<CopilotWelcome />)
-    expect(screen.getByText('你好，我是法穿SI超级助理')).toBeTruthy()
+    // 标题用主体名，不是产品名 + 职级：`法穿SI超级助理` 是产品名，「阿穿」才是律师能
+    // 指代的那个东西。名字来自模块顶部的 BOT_NAME 常量。
+    expect(screen.getByText('你好，我是阿穿')).toBeTruthy()
     for (const name of ['我的案件', '到期期限', '未收款汇总', '今日待跟进']) {
       expect(screen.getByRole('button', { name })).toBeTruthy()
     }
@@ -27,7 +29,10 @@ describe('CopilotWelcome 空态欢迎页', () => {
   it('业务范围内（案件）：切换为案件域快捷卡 + 本案副标题', () => {
     useCopilot.setState({ context: { origin: 'case', refId: 390, title: '某某公司执行异议之诉' } })
     render(<CopilotWelcome />)
-    expect(screen.getByText(/已就位——本案的材料、日志、当事人与系统数据/)).toBeTruthy()
+    // 副标题必须同时给出「它能碰什么」与「它不碰什么」——后半句（报价 / 对外发送）
+    // 是律师判断「能不能放手」的唯一依据，丢了它就只剩一句自我介绍。
+    expect(screen.getByText(/本案的材料、期限、文书初稿归我/)).toBeTruthy()
+    expect(screen.getByText(/报价和对外发送不归我/)).toBeTruthy()
     expect(screen.getByRole('button', { name: '梳理材料' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '文书起草思路' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: '我的案件' })).toBeNull()
