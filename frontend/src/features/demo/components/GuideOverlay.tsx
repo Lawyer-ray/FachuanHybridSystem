@@ -59,6 +59,8 @@ export function GuideOverlay({
       <div
         role="dialog"
         aria-label="引导提示"
+        data-guide-target={guide.target}
+        data-guide-kind={guide.kind}
         className="pointer-events-auto absolute w-[340px] rounded-[10px] border border-border bg-card p-3 shadow-xl"
         style={{ left, top }}
       >

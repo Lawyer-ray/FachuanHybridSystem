@@ -46,7 +46,6 @@ const DENIED_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
   // 且 demo 会话（sid）是临时创建的，AI 跳过去大概率落在一个空会话上。
   ROUTES.demo,
   ROUTES.demoCollab,
-  ROUTES.demoPeer,
 ])
 
 /**

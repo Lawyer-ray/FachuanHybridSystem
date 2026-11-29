@@ -22,8 +22,9 @@ export function DemoPage() {
       </div>
       <h1 className="mt-2 text-[26px] font-semibold tracking-[-0.02em]">法穿 · 中泰跨境协作</h1>
       <p className="mt-2 max-w-[720px] text-[13.5px] leading-[1.8] text-muted-foreground">
-        把「非诉/顾问项目从立项到定稿交付」整条链路演一遍。多人同改、法条核验、AI 出稿、版本留痕都是真跑；
-        项目名、人员、服务事项是虚构样例，<b className="text-foreground">不写入真实业务库</b>。
+        把「客户法务上传 → AI 初审 → 律师复审 → 客户看到修订 → 确认定稿」整条链路演一遍。
+        客户侧与律师侧的页面都复用真实前端组件；OnlyOffice 画布与 MCP 法条核验是真跑，
+        项目名、人员、审查结果为虚构样例，<b className="text-foreground">不写入真实业务库</b>。
       </p>
 
       <div className="mt-8 grid gap-4 sm:grid-cols-2">
@@ -36,14 +37,14 @@ export function DemoPage() {
               <Play className="size-3.5" />
             </span>
             <div>
-              <div className="text-[14px] font-semibold">中泰跨境顾问 · 全流程</div>
+              <div className="text-[14px] font-semibold">客户来稿 · AI 初审 · 律师复审</div>
               <div className="text-[11px] text-muted-foreground">10 幕 · 约 3 分钟</div>
             </div>
           </div>
           <ul className="mt-3 space-y-1 text-[12px] text-muted-foreground">
-            <li>· 真 OnlyOffice 画布 + 画中画第二个真实用户</li>
-            <li>· 真 BARLC 法条核验（不可达时显式标注离线）</li>
-            <li>· 定稿后读落盘 docx，逐条对账作者</li>
+            <li>· 客户上传页 / 顾问详情页 / 复审台，全部复用真实组件</li>
+            <li>· 真 OnlyOffice 画布 + 真 MCP 法条核验（不可达时标离线）</li>
+            <li>· 客户在同一链接看到律师修订，确认后定稿</li>
           </ul>
           <div className="mt-4 text-[12px] font-semibold text-foreground group-hover:underline">开始 →</div>
         </Link>

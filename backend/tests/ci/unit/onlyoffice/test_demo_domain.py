@@ -203,7 +203,7 @@ class TestDemoMainPath:
             names[actor] = config["editorConfig"]["user"]["name"]
 
         assert keys["zhang"] == keys["somchai"], "同 key 才有 DS 实时协同"
-        assert names["zhang"] == "张伟（主办）"
+        assert names["zhang"] == "张律师（主办）"
         assert names["somchai"] == "Somchai（泰国顾问）"
 
 

@@ -1,74 +1,148 @@
 /**
  * 演示数据（随包上线，但**只允许 features/demo 内部引用**）。
  *
- * 这里的每一个人名、公司名、金额都是虚构的；真实页面一个字段都不读。
- * 时间统一写成常量，不用 `new Date()`——演示要可复现，跨天不能变。
+ * 每一个公司名、人名、金额都是虚构的；真实页面一个字段都不读。
+ * 时间写成常量，跨天可复现。
  */
 
-import type { ActivityFixture, ProjectFixture, RevisionFixture } from './types'
+import type { WorkbenchDeal } from '@/features/workbench'
+import type { ServiceItem } from '@/features/workbench'
 
-export const PROJECT: ProjectFixture = {
-  client: '某精密制造（苏州）有限公司',
-  projectName: '泰国工厂保安服务 · 跨境顾问',
-  contractName: '泰国工厂保安服务合同（中英双语）.docx',
-  term: '2026-02-01 → 2027-01-31',
-  fee: 'THB 480,000 / 月（另加 7% VAT）',
-  stageSteps: [
-    { key: 'intake', label: '立项', state: 'done' },
-    { key: 'files', label: '来稿归位', state: 'done' },
-    { key: 'collab', label: '多人协作', state: 'current' },
-    { key: 'verify', label: '域外法核验', state: 'todo' },
-    { key: 'final', label: '定稿', state: 'todo' },
-    { key: 'deliver', label: '交付归档', state: 'todo' },
+import type { ActivityFixture, ClientRevision, RevisionFixture } from './types'
+
+export const CLIENT_NAME = '某精密制造（苏州）有限公司'
+export const CONTRACT_NAME = '泰国工厂保安服务合同（中英双语）.docx'
+
+/** 顾问项目：非诉详情页的真实数据结构（复用 DetailHeader/AdvisorWorkbench 的入参） */
+export const DEMO_DEAL: WorkbenchDeal = {
+  id: 9001,
+  lit: false,
+  caseType: 'advisor',
+  client: `${CLIENT_NAME} · 泰国工厂保安服务合同`,
+  ctype: '顾问',
+  no: 'HT-2026-011',
+  amount: 'THB 480,000 / 月',
+  amountNum: 480000,
+  fee: '固定收费',
+  from: '2026-01-08',
+  to: '2027-01-31',
+  daysLeft: 320,
+  status: 'active',
+  statusLabel: '在办',
+  specified: '',
+  isFiled: false,
+  filingNo: '',
+  oaUrl: '',
+  oaGuid: '',
+  customTerms: '',
+  parties: { client: CLIENT_NAME, other: '曼谷某保安服务有限公司' },
+  partiesAll: [
+    { name: CLIENT_NAME, role: '委托人', idno: '', legalRep: '', phone: '', address: '泰国罗勇府', ours: true },
+    { name: '曼谷某保安服务有限公司', role: '相对方', idno: '', legalRep: '', phone: '', address: '泰国曼谷', ours: false },
   ],
-  fileRows: [
-    { id: 'contract', name: '泰国工厂保安服务合同（中英双语）.docx', meta: '客户来稿 · 11-26', kind: 'docx' },
-    { id: 'annex', name: '附件一 厂房平面图.pdf', meta: '附件 · 11-26', kind: 'pdf' },
-    { id: 'mail', name: '客户邮件 往来记录.pdf', meta: '往来 · 11-27', kind: 'pdf' },
+  team: [
+    { name: '张律师', primary: true, phone: '', license: '144****', firm: '某某律师事务所' },
+    { name: '王律师', primary: false, phone: '', license: '144****', firm: '某某律师事务所' },
   ],
-  serviceItems: [
-    { id: 's1', title: '审阅保安服务合同（中英双语）', at: '11-26', done: true },
-    { id: 's2', title: '泰国保安服务/外商经营合规核查', at: '11-27', done: false },
-    { id: 's3', title: '与泰方顾问联席评审', at: '11-28', done: false },
-    { id: 's4', title: '出具修订稿并交付客户', at: '11-30', done: false },
-    { id: 's5', title: '年度顾问月度例会', at: '12-05', done: false },
-  ],
+  primaryPhone: '',
+  caseCount: 0,
+  work: [],
+  riskRate: null,
+  stages: [],
+  primary: '张律师',
+  lawFirm: '某某律师事务所',
+  totalReceived: null,
+  totalInvoiced: null,
+  unpaid: null,
+  payments: [],
+  payRecords: [],
+  supps: [],
 }
 
-export const INITIAL_REVISIONS: RevisionFixture[] = [
+/** 客户法务在上传时写的项目背景 */
+export const CLIENT_NOTE =
+  '我们泰国工厂要换保安服务商，这是对方发来的中英双语合同。请重点看：外籍保安能不能用、要不要办许可、争议解决能不能在曼谷仲裁。麻烦今天出一版修订。'
+
+/** 顾问工作台/服务事项流用的真实 ServiceItem 结构 */
+export const DEMO_SERVICE_ITEMS: ServiceItem[] = [
+  { date: '2026-01-08', kind: '来稿', title: '客户上传：保安服务合同（中英双语）', detail: '客户法务 · 待审查', status: 'doing' },
+  { date: '2026-01-08', kind: '审查', title: 'AI 初审 + 律师复审', detail: '3 处修订建议', status: 'doing' },
+  { date: '2026-01-09', kind: '交付', title: '修订稿回传客户法务', detail: '待客户确认', status: 'todo' },
+  { date: '2026-01-12', kind: '咨询', title: '月度例会：泰国用工合规', detail: '', status: 'todo' },
+]
+
+/** AI 自动审查产出的 3 条建议（演示结果；真调 MCP 的是「法源核验」那一幕） */
+export const AI_FINDINGS: RevisionFixture[] = [
   {
-    id: 'somchai',
-    title: '外籍保安与经营许可条款缺失',
+    id: 'r1',
+    title: '外籍保安与经营许可缺失',
     original: '乙方应保证其保安人员具备相应资质。',
     suggested: '乙方应保证其保安人员持有泰国保安服务许可证；聘用外籍保安须符合《外商经营法》第八条。',
     reason: 'Foreign Business Act B.E. 2542 §8：保安服务属受限业务，须取得外商经营许可证。',
-    author: 'somchai',
+    author: 'ai',
     severity: 'high',
     status: 'pending',
   },
   {
-    id: 'ai',
-    title: '争议解决条款建议补充仲裁地与语言',
+    id: 'r2',
+    title: '争议解决未约定仲裁地与语言',
     original: '提交泰国仲裁院仲裁。',
     suggested: '提交泰国仲裁院（THAC）仲裁，仲裁地为曼谷，语言为英语。',
-    reason: 'AI 依据同批跨境服务合同惯例提出；需律师确认客户是否接受。',
+    reason: '跨境服务合同惯例；避免执行阶段对仲裁地/语言产生争议。',
     author: 'ai',
     severity: 'medium',
     status: 'pending',
   },
+  {
+    id: 'r3',
+    title: '赔偿责任限额偏高',
+    original: '责任限额为年度服务费的 100%。',
+    suggested: '责任限额为年度服务费的 50%。',
+    reason: '保安服务合同的行业惯例为 50%–100%；建议先压到 50%，留谈判空间。',
+    author: 'ai',
+    severity: 'low',
+    status: 'pending',
+  },
+]
+
+/** 律师最终落笔的那一条（与 docx 第 4 条逐字一致，插件按原文定位） */
+export const LAWYER_ORIG = '乙方应保证其保安人员具备相应资质。'
+export const LAWYER_SUGGESTED =
+  '乙方应保证其保安人员持有泰国保安服务许可证；聘用外籍保安须符合《外商经营法》第八条。'
+
+/** 律师回给客户的话 */
+export const LAWYER_MESSAGE =
+  '张律师：已按《外商经营法》第 8 条修订第 4 条，并把第 7 条的仲裁地/语言补齐；第 3 条补了 7% VAT。请看修订稿。'
+
+/** 客户视角看到的「律师改了什么」（只读） */
+export const CLIENT_REVISIONS: ClientRevision[] = [
+  {
+    id: 'c1',
+    clause: '第 4 条 · 保安人员资质与许可',
+    original: LAWYER_ORIG,
+    suggested: LAWYER_SUGGESTED,
+    note: '依据：Foreign Business Act B.E. 2542 §8',
+  },
+  {
+    id: 'c2',
+    clause: '第 7 条 · 争议解决',
+    original: '提交泰国仲裁院仲裁。',
+    suggested: '提交泰国仲裁院（THAC）仲裁，仲裁地为曼谷，语言为英语。',
+    note: '采纳 AI 建议，已与泰方顾问确认',
+  },
+  {
+    id: 'c3',
+    clause: '第 5 条 · 责任与赔偿',
+    original: '责任限额为年度服务费的 100%。',
+    suggested: '责任限额为年度服务费的 50%。',
+    note: '行业惯例；为客户保留谈判空间',
+  },
 ]
 
 export const ACTIVITY: ActivityFixture[] = [
-  { id: 'a1', actor: 'zhang', at: '09:12', text: '打开合同，开启修订模式' },
-  { id: 'a2', actor: 'somchai', at: '10:20', text: '加入协作 · 曼谷' },
-  { id: 'a3', actor: 'somchai', at: '10:24', text: '修改第 4 条：外籍保安与经营许可' },
-  { id: 'a4', actor: 'ai', at: '10:31', text: '给出第 9 条仲裁地补全建议' },
-  { id: 'a5', actor: 'wang', at: '10:36', text: '驳回 AI 建议：客户要 3+27 结构' },
-  { id: 'a6', actor: 'chen', at: '10:41', text: '接受第 4 条修订 · 定稿' },
+  { id: 'a1', actor: 'client', at: '09:12', text: '客户法务上传保安服务合同并留言' },
+  { id: 'a2', actor: 'ai', at: '09:13', text: 'AI 初审完成：3 条修订建议' },
+  { id: 'a3', actor: 'zhang', at: '09:26', text: '律师复审：改第 4 条、补第 7 条' },
+  { id: 'a4', actor: 'zhang', at: '09:31', text: '修订稿发送客户法务' },
+  { id: 'a5', actor: 'client', at: '09:40', text: '客户确认收到，无异议' },
 ]
-
-/** 泰方要替换的原文 / 改法（必须与 demo docx 里的文本逐字一致） */
-export const THAI_CLAUSE = '乙方应保证其保安人员具备相应资质。'
-export const THAI_SUGGESTED = '乙方应保证其保安人员持有泰国保安服务许可证；聘用外籍保安须符合《外商经营法》第八条。'
-export const AI_CLAUSE = '提交泰国仲裁院仲裁'
-export const AI_COMMENT = '建议补充仲裁地与语言（曼谷 / 英语）；依据同批跨境服务合同惯例，需客户确认。'

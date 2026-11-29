@@ -5,11 +5,11 @@ import { CN_TH_SCENARIO } from './cn-th'
 
 const KNOWN = new Set<string>([
   ...Object.values(DEMO_TARGETS),
-  `${DEMO_TARGETS.revisionAi}-reject`,
-  `${DEMO_TARGETS.revisionSomchai}-accept`,
+  `${DEMO_TARGETS.revision1}-accept`,
+  `${DEMO_TARGETS.revision1}-reject`,
 ])
 
-describe('中泰剧本', () => {
+describe('客户来稿 → AI 初审 → 律师复审 剧本', () => {
   it('10 幕，每幕至少 2 步', () => {
     expect(CN_TH_SCENARIO.beats).toHaveLength(10)
     for (const beat of CN_TH_SCENARIO.beats) expect(beat.steps.length).toBeGreaterThanOrEqual(2)
@@ -27,14 +27,16 @@ describe('中泰剧本', () => {
 
   it('动作名不重复拼错（do 步必须落在已知动作表里）', () => {
     const allowed = new Set([
-      'openContract',
-      'invitePeer',
-      'thaiRevision',
+      'openProject',
+      'clientAttach',
+      'clientSubmit',
+      'startReview',
+      'acceptFinding',
+      'lawyerEdit',
       'verify',
-      'aiReply',
-      'acceptRevision',
-      'rejectRevision',
-      'save',
+      'sendToClient',
+      'clientConfirm',
+      'finalize',
       'showEvidence',
     ])
     const bad: string[] = []

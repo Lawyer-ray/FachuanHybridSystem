@@ -66,3 +66,36 @@ export function preloadEditProjectPage() {
 export const EditProjectPageLazy = lazy(() =>
   preloadEditProjectPage().then((m) => ({ default: m.ProjectEditPage })),
 )
+
+/**
+ * 演示页复用的**类型**出口（type-only，构建期擦除，不进任何 chunk）。
+ *
+ * 为什么只出类型不出组件：`DetailHeader` / `NonLitTermBar` / `AdvisorWorkbench` /
+ * `ServiceItemStream` 是详情页的展示件，静态 re-export 会把整个详情页拖进首屏
+ * barrel；演示页（lazy）改为深路径引它们，eslint 在 no-restricted-imports 里
+ * 对这 4 个文件 + `ui` 开了具名例外。
+ */
+export type { WorkbenchDeal, DealParty, DealTeamMember } from './types'
+export type { ServiceItem } from './components/deal-detail/ServiceItemStream'
+
+/**
+ * 演示页复用的**真实展示件**（lazy 出口）。
+ *
+ * 为什么不静态导出：`DetailHeader` 等是详情页的一部分，静态 re-export 会把
+ * 整个详情页拖进首屏 barrel；用 lazy 包装后各占独立 chunk，演示页（本身 lazy）
+ * 首次渲染时按需拉取，首屏零增量。`ui` 是 223 行的纯样式原语，静态导出无重依赖。
+ */
+export { ActionButton, Card, Chip, KV, Pill, RailSection, StateDot } from './components/deal-detail/ui'
+
+export const DetailHeaderLazy = lazy(() =>
+  import('./components/deal-detail/DetailHeader').then((m) => ({ default: m.DetailHeader })),
+)
+export const NonLitTermBarLazy = lazy(() =>
+  import('./components/deal-detail/NonLitTermBar').then((m) => ({ default: m.NonLitTermBar })),
+)
+export const AdvisorWorkbenchLazy = lazy(() =>
+  import('./components/deal-detail/AdvisorWorkbench').then((m) => ({ default: m.AdvisorWorkbench })),
+)
+export const ServiceItemStreamLazy = lazy(() =>
+  import('./components/deal-detail/ServiceItemStream').then((m) => ({ default: m.ServiceItemStream })),
+)

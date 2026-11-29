@@ -77,10 +77,6 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     key: 'demoCollab',
     reason: '演示场景页：数据全是虚构样例，且需要演示会话 sid',
   },
-  {
-    key: 'demoPeer',
-    reason: '画中画页必须带 sid，单独打开只会是一个空会话',
-  },
 ]
 
 /** 排除表的快速查表版（顺便把理由带进失败信息里） */

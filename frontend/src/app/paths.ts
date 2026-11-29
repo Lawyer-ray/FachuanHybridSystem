@@ -38,7 +38,6 @@ export const ROUTES = {
   /** 中泰全流程演示（随产品上线；演示数据只为展示，不写业务库） */
   demo: '/demo',
   demoCollab: '/demo/cn-th',
-  demoPeer: '/demo/cn-th/peer',
   /** 指定案件的立案工作台（`:id` = 案件 id） */
   bankLitigationCase: '/bank-litigation/:id',
 } as const
@@ -172,9 +171,4 @@ export function demoPath(): string {
 /** 中泰全流程演示 */
 export function demoCollabPath(): string {
   return ROUTES.demoCollab
-}
-
-/** 画中画「曼谷同事」页（必须带 sid） */
-export function demoPeerPath(sid: string): string {
-  return `${ROUTES.demoPeer}?sid=${encodeURIComponent(sid)}`
 }

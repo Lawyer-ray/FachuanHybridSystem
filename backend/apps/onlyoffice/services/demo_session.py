@@ -31,9 +31,9 @@ DEMO_TTL_SECONDS = 7200
 #: 演示身份白名单。key 是 URL 参数 `demo_actor` 的取值，value 是 DS 里显示的名字
 #: （也就是修订里的 `w:author`）。只允许这四个虚构人物，绝不接受真实账号。
 DEMO_ACTORS: dict[str, str] = {
-    "zhang": "张伟（主办）",
-    "wang": "王敏（协办）",
-    "chen": "陈立（合伙人）",
+    "zhang": "张律师（主办）",
+    "wang": "王律师（协办）",
+    "chen": "陈律师（合伙人）",
     "somchai": "Somchai（泰国顾问）",
 }
 

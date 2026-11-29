@@ -1,130 +1,139 @@
 /**
- * 中泰全流程演示 · 10 幕剧本。
+ * 客户法务 → AI 初审 → 律师复审 → 客户确认 · 10 幕剧本。
  *
- * 每一步只描述「人想干什么」（移到哪、点哪、打什么字），怎么点是引擎的事。
- * `do` 的动作名必须在 `DemoCollabPage` 的 actions 里存在；找不到会当场抛错，
- * 绝不允许「点了没反应」这种静默失败。
+ * 每一步只描述「人想干什么」，怎么点由引擎决定；`do` 的动作必须在页面里注册，
+ * 否则当场抛错暂停（绝不「点了没反应」）。
  */
 
 import { DEMO_TARGETS as T } from '../types'
 import type { Scenario } from '../types'
 
+const CLIENT_NOTE =
+  '我们泰国工厂要换保安服务商，这是对方发来的中英双语合同。请重点看：外籍保安能不能用、要不要办许可、争议解决能不能在曼谷仲裁。麻烦今天出一版修订。'
+
 export const CN_TH_SCENARIO: Scenario = {
   id: 'cn-th',
-  title: '中泰跨境顾问 · 全流程',
+  title: '客户来稿 · AI 初审 · 律师复审',
   beats: [
     {
-      id: 'intake',
-      title: '立项',
+      id: 'upload',
+      title: '客户法务上传合同',
       steps: [
-        { do: 'say', text: '某精密制造要在泰国设厂，先立一个保安服务跨境顾问项目。' },
-        { do: 'move', to: T.projectHeader, ms: 500 },
-        { do: 'wait', ms: 900 },
-        { do: 'say', text: '服务期、团队、服务事项，从第一天就在同一张卡上。' },
+        { do: 'say', text: '客户法务收到律师发的一对一上传链接，不用注册、不用装客户端。', actor: 'client' },
+        { do: 'move', to: T.clientUpload, actor: 'client', ms: 500 },
+        { do: 'click', actor: 'client' },
+        { do: 'do', action: 'clientAttach' },
+        { do: 'wait', ms: 500 },
+        { do: 'say', text: '合同选中后，把项目背景一次说清楚——这段留言会直接进律师的项目页。', actor: 'client' },
+        { do: 'move', to: T.clientRemark, actor: 'client', ms: 450 },
+        { do: 'click', actor: 'client' },
+        { do: 'type', to: T.clientRemark, text: CLIENT_NOTE, actor: 'client', cps: 30 },
       ],
     },
     {
-      id: 'open',
-      title: '来稿归位 · 打开合同',
+      id: 'submit',
+      title: '提交材料',
       steps: [
-        { do: 'say', text: '客户来稿自动落在合同文件夹里，不用再问「最新版是哪份」。' },
-        { do: 'move', to: T.folderRow, ms: 450 },
-        { do: 'click' },
-        { do: 'do', action: 'openContract' },
-        { do: 'wait', ms: 1200 },
-      ],
-    },
-    {
-      id: 'peer',
-      title: '泰方同开',
-      steps: [
-        { do: 'say', text: '泰国合作所的 Somchai 同时打开了这份合同。' },
-        { do: 'move', to: T.invitePeer, ms: 450 },
-        { do: 'click' },
-        { do: 'do', action: 'invitePeer' },
+        { do: 'move', to: T.clientSubmit, actor: 'client', ms: 400 },
+        { do: 'click', actor: 'client' },
+        { do: 'do', action: 'clientSubmit' },
         { do: 'wait', ms: 2600 },
-        { do: 'say', text: '右上角两个人，是 OnlyOffice 自己认出来的协作者。' },
+        { do: 'say', text: '提交即触发 AI 初审；客户看到的是「AI 正在初审，律师稍后复审」。', actor: 'client' },
       ],
     },
     {
-      id: 'thai',
-      title: '泰方指出问题',
+      id: 'project',
+      title: '律师收到材料',
       steps: [
-        { do: 'say', text: '他把第 4 条改成「持泰国保安服务许可证 + 外籍保安须符合 FBA」。' },
-        { do: 'do', action: 'thaiRevision' },
+        { do: 'do', action: 'openProject' },
+        { do: 'say', text: '律师这边不用去翻邮箱：材料已经落在顾问项目里，留言也在卡上。', actor: 'zhang' },
+        { do: 'move', to: T.materialCard, actor: 'zhang', ms: 500 },
+        { do: 'wait', ms: 900 },
+        { do: 'say', text: 'AI 已经按泰国法 playbook 过了一遍，出了 3 条建议。', actor: 'zhang' },
+      ],
+    },
+    {
+      id: 'review',
+      title: '打开复审台',
+      steps: [
+        { do: 'move', to: T.startReview, actor: 'zhang', ms: 450 },
+        { do: 'click', actor: 'zhang' },
+        { do: 'do', action: 'startReview' },
+        { do: 'wait', ms: 2200 },
+        { do: 'say', text: '左栏是 AI 的建议，中间是真 OnlyOffice 画布，右边是助手和动作。', actor: 'zhang' },
+      ],
+    },
+    {
+      id: 'accept',
+      title: '律师复审第 1 条',
+      steps: [
+        { do: 'say', text: '第 1 条最关键：外籍保安和经营许可，先看依据再决定。', actor: 'zhang' },
+        { do: 'move', to: `${T.revision1}-accept`, actor: 'zhang', ms: 450 },
+        { do: 'click', actor: 'zhang' },
+        { do: 'do', action: 'acceptFinding' },
+        { do: 'wait', ms: 700 },
+      ],
+    },
+    {
+      id: 'edit',
+      title: '律师落笔第 4 条',
+      steps: [
+        { do: 'say', text: 'AI 只是建议；真正的修订由律师落笔，作者是律师本人。', actor: 'zhang' },
+        { do: 'move', to: T.lawyerEdit, actor: 'zhang', ms: 450 },
+        { do: 'click', actor: 'zhang' },
+        { do: 'do', action: 'lawyerEdit' },
         { do: 'wait', ms: 2400 },
-        { do: 'say', text: '这是真实修订：作者署名 Somchai，不是画上去的。' },
+        { do: 'say', text: '画布上长出修订痕迹，作者是张律师——客户看到的也是这一版。', actor: 'zhang' },
       ],
     },
     {
       id: 'verify',
       title: '把依据取回来',
       steps: [
-        { do: 'say', text: '为什么外籍保安要另办许可？去法源取原文，不靠 AI 背法条。' },
-        { do: 'move', to: T.verifyBtn, ms: 450 },
-        { do: 'click' },
+        { do: 'say', text: '为什么外籍保安要另办许可？去法源取原文，不靠 AI 背法条。', actor: 'zhang' },
+        { do: 'move', to: T.verifyBtn, actor: 'zhang', ms: 450 },
+        { do: 'click', actor: 'zhang' },
         { do: 'do', action: 'verify' },
         { do: 'wait', ms: 1600 },
-        { do: 'say', text: 'FBA 第 8 条：保安服务属受限业务，须取得外商经营许可证。' },
+        { do: 'say', text: 'MCP 真调 BARLC：FBA 第 8 条，受限业务须取得外商经营许可证。', actor: 'zhang' },
       ],
     },
     {
-      id: 'ai',
-      title: 'AI 出稿',
+      id: 'send',
+      title: '发送修订稿',
       steps: [
-        { do: 'say', text: '主办把要求说清楚，AI 只负责起草，不负责拍板。' },
-        { do: 'move', to: T.assistantInput, ms: 450 },
-        { do: 'click' },
-        { do: 'type', to: T.assistantInput, text: '按《外商经营法》第 8 条改第 4 条，并给第 7 条补仲裁地和语言', cps: 22 },
-        { do: 'move', to: T.assistantSend, ms: 350 },
-        { do: 'click' },
-        { do: 'do', action: 'aiReply' },
-        { do: 'wait', ms: 2200 },
-      ],
-    },
-    {
-      id: 'reject',
-      title: '协办驳回',
-      steps: [
-        { do: 'say', text: '王敏不同意 AI 的改法：客户要 3+27 结构。' },
-        { do: 'move', to: `${T.revisionAi}-reject`, actor: 'wang', ms: 450 },
-        { do: 'click' },
-        { do: 'do', action: 'rejectRevision' },
+        { do: 'say', text: '律师确认后，一键把修订稿发回客户法务。', actor: 'zhang' },
+        { do: 'move', to: T.sendClient, actor: 'zhang', ms: 450 },
+        { do: 'click', actor: 'zhang' },
+        { do: 'do', action: 'sendToClient' },
         { do: 'wait', ms: 900 },
-        { do: 'say', text: '不同意见也留痕，不是一言堂。' },
+        { do: 'say', text: '同一个链接，客户不用再登录，直接看到律师改了什么。', actor: 'client' },
       ],
     },
     {
-      id: 'accept',
-      title: '合伙人拍板',
+      id: 'confirm',
+      title: '客户确认',
       steps: [
-        { do: 'say', text: '陈律师看过泰方依据，接受第 4 条修订。' },
-        { do: 'move', to: `${T.revisionSomchai}-accept`, actor: 'chen', ms: 450 },
-        { do: 'click' },
-        { do: 'do', action: 'acceptRevision' },
-        { do: 'wait', ms: 1000 },
-        { do: 'say', text: '谁拍的板，写在这一行里。' },
+        { do: 'move', to: T.clientReply, actor: 'client', ms: 450 },
+        { do: 'click', actor: 'client' },
+        { do: 'type', to: T.clientReply, text: '第 4 条和第 7 条都没问题，可以定稿。', actor: 'client', cps: 28 },
+        { do: 'move', to: T.clientConfirm, actor: 'client', ms: 400 },
+        { do: 'click', actor: 'client' },
+        { do: 'do', action: 'clientConfirm' },
+        { do: 'wait', ms: 800 },
+        { do: 'say', text: '客户确认无异议，这次审查闭环。', actor: 'client' },
       ],
     },
     {
-      id: 'save',
-      title: '定稿',
+      id: 'final',
+      title: '定稿与留痕',
       steps: [
-        { do: 'say', text: '两家律师改的是同一份稿子，保存就是定稿。' },
-        { do: 'move', to: T.saveBtn, ms: 450 },
-        { do: 'click' },
-        { do: 'do', action: 'save' },
-        { do: 'wait', ms: 2400 },
-      ],
-    },
-    {
-      id: 'evidence',
-      title: '全程留痕',
-      steps: [
-        { do: 'say', text: '最后不靠嘴说：打开落盘的 docx，看每一笔是谁改的。' },
-        { do: 'do', action: 'showEvidence' },
+        { do: 'do', action: 'finalize' },
         { do: 'wait', ms: 1600 },
-        { do: 'say', text: '上海与曼谷，同一份稿子；从立项到定稿，每一笔都有出处。' },
+        { do: 'say', text: '定稿落盘；最后不靠嘴说，打开 docx 看每一笔是谁改的。', actor: 'zhang' },
+        { do: 'do', action: 'showEvidence' },
+        { do: 'wait', ms: 1200 },
+        { do: 'say', text: '客户上传、AI 初审、律师落笔、客户确认——每一步都有出处。', actor: 'zhang' },
       ],
     },
   ],

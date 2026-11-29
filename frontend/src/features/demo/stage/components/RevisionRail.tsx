@@ -15,17 +15,20 @@ export function RevisionRail({
   busyId,
   onDecide,
   onLocate,
+  demoIdOf,
 }: {
   revisions: RevisionFixture[]
   /** 正在等决策回执的那条（fixture id）；无请求时传 null */
   busyId: string | null
   onDecide: (id: string, action: 'accept' | 'reject', reason?: string) => void
   onLocate: (id: string) => void
+  /** 行 / 按钮的 data-demo 前缀；默认旧的 somchai/ai，可换成 review-item-1/2/3 */
+  demoIdOf: (rev: ReviewRevision) => string
 }) {
   const items = revisions.map(toReviewRevision)
   return (
     <div
-      data-demo={DEMO_TARGETS.revisionRail}
+      data-demo={DEMO_TARGETS.reviewRail}
       className="flex h-full min-h-0 flex-col overflow-hidden rounded-[12px] border border-border bg-card shadow-sm"
     >
       <RevisionList
@@ -37,14 +40,6 @@ export function RevisionRail({
       />
     </div>
   )
-}
-
-/**
- * 剧本要按「泰方那条 / AI 那条」定位接受、驳回按钮：
- * 这里给前缀，`-accept` / `-reject` 后缀由 RevisionList 拼。
- */
-function demoIdOf(rev: ReviewRevision): string {
-  return rev.id === 'somchai' ? DEMO_TARGETS.revisionSomchai : DEMO_TARGETS.revisionAi
 }
 
 function toReviewRevision(fixture: RevisionFixture, index: number): ReviewRevision {

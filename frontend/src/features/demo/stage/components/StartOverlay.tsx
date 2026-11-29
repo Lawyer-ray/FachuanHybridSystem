@@ -10,14 +10,14 @@ export function StartOverlay({ onStart }: { onStart: (mode: DemoMode) => void })
     <div className="fixed inset-0 z-[95] grid place-items-center bg-foreground/30 backdrop-blur-[2px]">
       <div className="w-[min(560px,92vw)] rounded-[16px] border border-border bg-card p-6 shadow-xl">
         <div className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground">演示模式 · 样例数据</div>
-        <h2 className="mt-1 text-[20px] font-semibold">中泰跨境顾问 · 全流程</h2>
+        <h2 className="mt-1 text-[20px] font-semibold">客户来稿 · AI 初审 · 律师复审</h2>
         <p className="mt-2 text-[12.5px] leading-[1.7] text-muted-foreground">
-          10 幕，约 3 分钟。多人协同、法条核验、保存与留痕都是真跑；合同是虚构的中英双语保安服务合同，不写入真实业务库。
+          10 幕，约 3 分钟：客户法务上传合同并留言 → AI 自动初审 → 律师在中国端复审、落修订 → 客户在同一链接看到律师改了什么 → 确认定稿。
         </p>
         <ul className="mt-3 space-y-1 text-[12px] text-muted-foreground">
-          <li>· 真 OnlyOffice 画布 + 画中画第二个真实用户</li>
-          <li>· 真 MCP 法条核验（不可达时显式标注「离线样例」）</li>
-          <li>· 定稿后读落盘 docx，逐条对账作者</li>
+          <li>· 客户侧复用真实上传页版式，律师侧复用顾问详情页 + 复审台</li>
+          <li>· 真 OnlyOffice 画布 + 真 MCP 法条核验（不可达时标「离线样例」）</li>
+          <li>· 定稿后读落盘 docx，逐条对账作者；演示数据不写业务库</li>
         </ul>
         <div className="mt-5 flex flex-wrap gap-2">
           <button

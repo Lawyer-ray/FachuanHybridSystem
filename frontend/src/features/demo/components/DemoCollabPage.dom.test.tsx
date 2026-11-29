@@ -2,10 +2,10 @@
 /**
  * 演示页冒烟：断言「点开始 → 真实 DOM 被驱动」这条链路本身没断。
  *
- * 这里不验 DS（那是真机 harness 的事），只验：
+ * 不验 DS（真机 harness 的事），只验：
  *   · 开始按钮能启动播放器；
- *   · 引擎能按 data-demo 找到目标并推进到「打开合同」；
- *   · 演示数据里的项目名真的渲染出来了。
+ *   · 引擎能按 data-demo 找到客户上传区并推进；
+ *   · 引导模式不替用户点击，用户点了才继续。
  */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -16,7 +16,7 @@ vi.mock('../api', () => ({
   createDemoSession: vi.fn(async () => ({
     sid: 'a'.repeat(32),
     file_url: `/api/v1/onlyoffice/demo/${'a'.repeat(32)}/file`,
-    file_name: '中泰跨境顾问合同（演示）.docx',
+    file_name: '泰国工厂保安服务合同（中英双语）.docx',
     expires_at: '',
   })),
   fetchDemoEvidence: vi.fn(async () => []),
@@ -33,27 +33,27 @@ vi.mock('@/components/shared/onlyoffice/OfficeView', () => ({
 import { createDemoSession } from '../api'
 import { DemoCollabPage } from './DemoCollabPage'
 
-describe('中泰演示页', () => {
+describe('客户来稿演示页', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('点开始后能推进到打开合同', async () => {
+  it('点播放后能推进到客户上传区', async () => {
     render(
       <MemoryRouter>
         <DemoCollabPage />
       </MemoryRouter>,
     )
-    expect(screen.getAllByText('中泰跨境顾问 · 全流程').length).toBeGreaterThan(0)
-    expect(screen.getByText('某精密制造（苏州）有限公司')).toBeTruthy()
+    expect(screen.getAllByText('客户来稿 · AI 初审 · 律师复审').length).toBeGreaterThan(0)
+    expect(screen.getByText('保安服务合同审查 · 材料上传')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '播放演示' }))
     fireEvent.click(screen.getByText('2x'))
     await waitFor(() => expect(screen.getByText(/第 1\/10 幕/)).toBeTruthy(), { timeout: 8000 })
-    await waitFor(() => expect(vi.mocked(createDemoSession)).toHaveBeenCalled(), { timeout: 15000 })
-    await waitFor(() => expect(document.querySelector('[data-demo="contract-card"]')).toBeTruthy(), { timeout: 20000 })
+    await waitFor(() => expect(document.querySelector('[data-demo="client-upload-area"]')).toBeTruthy(), { timeout: 8000 })
+    await waitFor(() => expect(document.querySelector('[data-demo="client-file"]')).toBeTruthy(), { timeout: 12000 })
   }, 40000)
 
-  it('引导模式：不替用户点，等用户真的点了才继续', async () => {
+  it('引导模式：不替用户点，用户点了上传区才进入下一步', async () => {
     render(
       <MemoryRouter>
         <DemoCollabPage />
@@ -62,9 +62,18 @@ describe('中泰演示页', () => {
     fireEvent.click(screen.getByRole('button', { name: '引导我操作' }))
     await waitFor(() => expect(screen.getByText(/请点击/)).toBeTruthy(), { timeout: 15000 })
     expect(vi.mocked(createDemoSession)).not.toHaveBeenCalled()
-    const row = document.querySelector('[data-demo="folder-row-contract"]')
-    expect(row).toBeTruthy()
-    fireEvent.click(row as Element)
-    await waitFor(() => expect(vi.mocked(createDemoSession)).toHaveBeenCalled(), { timeout: 10000 })
+    const upload = document.querySelector('[data-demo="client-upload-area"]')
+    expect(upload).toBeTruthy()
+    fireEvent.click(upload as Element)
+    // 下一步是「点击备注框」（引导仍等用户点），点完才进入「请在这里输入」
+    await waitFor(
+      () => expect(document.querySelector('[data-guide-target="client-remark"][data-guide-kind="click"]')).toBeTruthy(),
+      { timeout: 20000 },
+    )
+    fireEvent.click(document.querySelector('[data-demo="client-remark"]') as Element)
+    await waitFor(
+      () => expect(document.querySelector('[data-guide-target="client-remark"][data-guide-kind="type"]')).toBeTruthy(),
+      { timeout: 15000 },
+    )
   }, 40000)
 })

@@ -12,7 +12,5 @@ export const DemoPageLazy = lazy(() => preloadDemoPage().then((m) => ({ default:
 export const preloadDemoCollabPage = () => import('./components/DemoCollabPage')
 export const DemoCollabPageLazy = lazy(() => preloadDemoCollabPage().then((m) => ({ default: m.DemoCollabPage })))
 
-export const preloadDemoPeerPage = () => import('./components/DemoPeerPage')
-export const DemoPeerPageLazy = lazy(() => preloadDemoPeerPage().then((m) => ({ default: m.DemoPeerPage })))
 
 export type { EvidenceItem } from './types'

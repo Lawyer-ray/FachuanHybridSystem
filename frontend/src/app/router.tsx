@@ -5,7 +5,7 @@ import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
 import { hasUsableSession } from '@/lib/token'
 import { LoginRoute, SocialCallbackPage } from '@/features/auth'
-import { DemoCollabPageLazy, DemoPageLazy, DemoPeerPageLazy } from '@/features/demo'
+import { DemoCollabPageLazy, DemoPageLazy } from '@/features/demo'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
@@ -125,7 +125,6 @@ export function AppRouter() {
             三条路由各自包 RequireAuth，渲染独立全屏页。 */}
         <Route path={ROUTES.demo} element={<RequireAuth>{lazyPage(<DemoPageLazy />)}</RequireAuth>} />
         <Route path={ROUTES.demoCollab} element={<RequireAuth>{lazyPage(<DemoCollabPageLazy />)}</RequireAuth>} />
-        <Route path={ROUTES.demoPeer} element={<RequireAuth>{lazyPage(<DemoPeerPageLazy />)}</RequireAuth>} />
         <Route
           element={
             <RequireAuth>
