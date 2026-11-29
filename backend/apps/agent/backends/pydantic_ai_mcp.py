@@ -87,7 +87,10 @@ _REDACT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)"), "身份证"),
     (re.compile(r"(?<!\d)(\d{4})\d{8,11}(\d{4})(?!\d)"), "银行卡"),
     (
-        re.compile(r"(?<!\d)([1-8]\d{5})\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3})(?!\d)"),
+        re.compile(
+            r"(?<!\d)((?:1[1-5]|2[1-3]|3[1-7]|4[1-6]|5[0-4]|6[1-5])\d{4})"
+            r"[4-9]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3})(?!\d)"
+        ),
         "身份证",
     ),
     (re.compile(r"(?<!\d)((?:\+?86[\s\-]?)?1[3-9]\d)[\s\-]?\d{4}[\s\-]?(\d{4})(?!\d)"), "手机号"),
@@ -387,21 +390,87 @@ def guard_tool_text(text: str, *, max_chars: int | None = None) -> str:
     return f"{redacted}\n\n" + "\n".join(notices)
 
 
+def _is_binary_part(value: Any) -> bool:
+    """判定对象是否为二进制多模态部件（``BinaryContent`` / ``bytes`` 等，绝不可字符串化截断）。"""
+    return isinstance(value, (bytes, bytearray)) or (hasattr(value, "data") and hasattr(value, "media_type"))
+
+
+def _contains_binary(value: Any, depth: int = 0) -> bool:
+    if depth > 8 or value is None:
+        return False
+    if _is_binary_part(value):
+        return True
+    if isinstance(value, (list, tuple)):
+        return any(_contains_binary(item, depth + 1) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_binary(v, depth + 1) for v in value.values())
+    return False
+
+
+def _truncate_json_preview(value: Any, *, budget: int, depth: int = 0) -> Any:
+    """按字符预算把纯 JSON 结构裁剪为**合法的结构化预览**（绝不产出截断一半的非法 JSON 串）。"""
+    if budget <= 0 or depth > 6:
+        return "…"
+    if isinstance(value, str):
+        if len(value) <= budget:
+            return value
+        return value[: max(1, budget - 1)] + "…"
+    if isinstance(value, list):
+        kept: list[Any] = []
+        used = 2
+        for item in value:
+            rem = budget - used
+            if rem <= 16:
+                break
+            piece = _truncate_json_preview(item, budget=min(rem, max(32, budget // 2)), depth=depth + 1)
+            piece_len = len(json.dumps(piece, ensure_ascii=False, default=str)) + 2
+            if used + piece_len > budget and kept:
+                break
+            kept.append(piece)
+            used += piece_len
+        return kept
+    if isinstance(value, dict):
+        kept_dict: dict[str, Any] = {}
+        used = 2
+        for k, v in value.items():
+            rem = budget - used
+            if rem <= 16:
+                break
+            key_str = str(k)
+            val_budget = max(16, rem - len(key_str) - 6)
+            piece = _truncate_json_preview(v, budget=val_budget, depth=depth + 1)
+            piece_len = len(key_str) + len(json.dumps(piece, ensure_ascii=False, default=str)) + 6
+            if used + piece_len > budget and kept_dict:
+                break
+            kept_dict[key_str] = piece
+            used += piece_len
+        return kept_dict
+    return value
+
+
 def guard_tool_result(value: Any, *, max_chars: int | None = None) -> Any:
-    """对 ``process_tool_call`` 返回值应用递归四道守卫（保持 ``dict``/``list`` 合法 JSON 结构）。"""
+    """对 ``process_tool_call`` 返回值应用递归四道守卫（保多模态二进制部件 + 合法 JSON 结构）。"""
     if isinstance(value, str):
         return guard_tool_text(value, max_chars=max_chars)
+    if _is_binary_part(value):
+        return value
+    if isinstance(value, (list, tuple)) and _contains_binary(value):
+        # 含图片等二进制部件的多模态结果：绝不整体字符串化/截断（否则图片会彻底丢失），
+        # 仅对其中的文本/JSON 项逐项执行守卫，二进制部件原样透传。
+        guarded_items = [
+            item if _is_binary_part(item) else guard_tool_result(item, max_chars=max_chars) for item in value
+        ]
+        return tuple(guarded_items) if isinstance(value, tuple) else guarded_items
     if isinstance(value, (dict, list)):
         redaction_hits: list[str] = []
         invisibles: list[str] = []
         cleaned = _guard_structured_value(value, redaction_hits=redaction_hits, invisibles=invisibles)
         as_text = json.dumps(cleaned, ensure_ascii=False, default=str)
         limit = max_tool_result_chars() if max_chars is None else max_chars
-        truncated_notice = ""
         if limit > 0 and len(as_text) > limit:
             omitted = len(as_text) - limit
             truncated_notice = (
-                f"[法穿守卫] 工具返回超长已安全截断（保留前 {limit} 字符，省略 {omitted} 字符）。"
+                f"[法穿守卫] 工具返回超长已安全截断（保留约 {limit} 字符，省略约 {omitted} 字符）。"
                 "如需后续内容，请使用分页参数或缩小查询范围。"
             )
             notices = _build_guard_notices(
@@ -417,8 +486,9 @@ def guard_tool_result(value: Any, *, max_chars: int | None = None) -> Any:
             )
             return {
                 "_truncated": True,
+                "_original_chars": len(as_text),
                 "_guard_notice": "\n".join(notices),
-                "preview": as_text[:limit],
+                "preview": _truncate_json_preview(cleaned, budget=limit),
             }
 
         notices = _build_guard_notices(redaction_hits=redaction_hits, invisibles=invisibles)

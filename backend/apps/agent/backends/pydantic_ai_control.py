@@ -18,12 +18,14 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .base import LiveBackendHandle
+from .base import BackendError, BackendErrorKind, LiveBackendHandle
 
 logger = logging.getLogger(__name__)
 
 MAX_RUNS_ENV = "FACHUAN_PYDANTIC_AI_MAX_RUNS"
 DEFAULT_MAX_RUNS = 8
+QUEUE_TIMEOUT_ENV = "FACHUAN_PYDANTIC_AI_QUEUE_TIMEOUT"
+DEFAULT_QUEUE_TIMEOUT_SECONDS = 60.0
 
 
 def max_runs() -> int:
@@ -38,59 +40,115 @@ def max_runs() -> int:
         return DEFAULT_MAX_RUNS
 
 
+def queue_timeout_seconds() -> float:
+    """并发槽位排队超时（秒，默认 60s 对齐 ``pi/pool.py``；``0`` 表示不设上限）。"""
+    raw = os.environ.get(QUEUE_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return DEFAULT_QUEUE_TIMEOUT_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning("%s=%r 无法解析，使用默认 %s", QUEUE_TIMEOUT_ENV, raw, DEFAULT_QUEUE_TIMEOUT_SECONDS)
+        return DEFAULT_QUEUE_TIMEOUT_SECONDS
+
+
+@dataclass
+class _SlotWaiter:
+    """单条跨 loop 排队条目（``settled`` 保证取消/超时/唤醒三路幂等，杜绝双释与泄漏）。"""
+
+    loop: asyncio.AbstractEventLoop
+    event: asyncio.Event
+    settled: bool = False
+
+
 class RunSlots:
-    """进程级跨事件循环并发闸门（线程安全计数 + 跨 loop 公平排队，超出排队不拒绝）。"""
+    """进程级跨事件循环并发闸门（线程安全计数 + 跨 loop 公平排队 + 60s 超时 + 零泄漏取消）。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._in_flight = 0
-        self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = deque()
+        self._waiters: deque[_SlotWaiter] = deque()
 
-    async def acquire(self) -> tuple[bool, int]:
+    def try_acquire_or_enqueue(self) -> tuple[bool, int, _SlotWaiter | None]:
+        """立即抢位，满载时先登记排队并返回位次（便于调用方在阻塞前即刻播报 ``queued`` 帧）。"""
         loop = asyncio.get_running_loop()
         limit = max_runs()
         with self._lock:
             if self._in_flight < limit and not self._waiters:
                 self._in_flight += 1
-                return False, 0
-            event = asyncio.Event()
-            entry = (loop, event)
-            self._waiters.append(entry)
-            position = len(self._waiters)
+                return True, 0, None
+            waiter = _SlotWaiter(loop=loop, event=asyncio.Event())
+            self._waiters.append(waiter)
+            return False, len(self._waiters), waiter
 
+    def cancel_waiter(self, waiter: _SlotWaiter) -> None:
+        """幂等撤销尚未完成获取的排队条目；若 ``release()`` 已将许可交接给它，立即归还。"""
+        handed_slot = False
+        with self._lock:
+            if waiter.settled:
+                return
+            waiter.settled = True
+            try:
+                self._waiters.remove(waiter)
+            except ValueError:
+                # 队列里已找不到该条目：说明 release() 已将其 popleft 并把许可交接给本协程，
+                # 无论 call_soon_threadsafe(event.set) 是否已执行，都必须归还许可，杜绝槽位永久泄漏。
+                handed_slot = True
+        if handed_slot:
+            self.release()
+
+    async def wait_for_slot(self, waiter: _SlotWaiter, *, timeout: float | None = None) -> None:
+        """等待排队条目拿到许可（用 ``asyncio.timeout`` 避免 ``wait_for`` 跳过清理分支）。"""
+        effective_timeout = queue_timeout_seconds() if timeout is None else timeout
         try:
-            await event.wait()
-            return True, position
+            if effective_timeout > 0:
+                async with asyncio.timeout(effective_timeout):
+                    await waiter.event.wait()
+            else:
+                await waiter.event.wait()
+        except TimeoutError as exc:
+            self.cancel_waiter(waiter)
+            raise BackendError(
+                BackendErrorKind.BUSY,
+                "当前使用人数较多，排队等待超时，请稍后重试",
+                retryable=True,
+            ) from exc
         except BaseException:
-            handed_slot = False
-            with self._lock:
-                try:
-                    self._waiters.remove(entry)
-                except ValueError:
-                    # 已被 release() 弹出并交接许可，取消时必须归还，防止槽位泄漏
-                    handed_slot = event.is_set()
-            if handed_slot:
-                self.release()
+            self.cancel_waiter(waiter)
             raise
+        with self._lock:
+            waiter.settled = True
+
+    async def acquire(self, *, timeout: float | None = None) -> tuple[bool, int]:
+        acquired_now, position, waiter = self.try_acquire_or_enqueue()
+        if acquired_now or waiter is None:
+            return False, 0
+        await self.wait_for_slot(waiter, timeout=timeout)
+        return True, position
 
     def release(self) -> None:
-        wake: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
-        with self._lock:
-            while self._waiters:
-                candidate_loop, candidate_event = self._waiters.popleft()
-                if candidate_loop.is_closed():
-                    continue
-                wake = (candidate_loop, candidate_event)
-                break
-            if wake is None:
-                self._in_flight = max(0, self._in_flight - 1)
-        if wake is not None:
-            waiter_loop, waiter_event = wake
+        """归还一个执行位并迭代唤醒下一位活事件循环里的排队者（无递归，杜绝 RecursionError）。"""
+        while True:
+            wake: _SlotWaiter | None = None
+            with self._lock:
+                while self._waiters:
+                    candidate = self._waiters.popleft()
+                    if candidate.loop.is_closed():
+                        candidate.settled = True
+                        continue
+                    wake = candidate
+                    break
+                if wake is None:
+                    self._in_flight = max(0, self._in_flight - 1)
+                    return
             try:
-                waiter_loop.call_soon_threadsafe(waiter_event.set)
+                wake.loop.call_soon_threadsafe(wake.event.set)
+                return
             except RuntimeError:
-                # 唤醒瞬间目标事件循环刚关闭：把这份许可递归归还给下一位排队者
-                self.release()
+                # 目标事件循环在唤醒瞬间刚关闭：继续迭代把许可转交下一位排队者
+                with self._lock:
+                    wake.settled = True
+                continue
 
 
 _SLOTS = RunSlots()

@@ -268,8 +268,26 @@ def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: s
     if isinstance(exc, (ModelContextWindowExceededError, ModelNotFoundError, ModelSchemaTooComplexError)):
         return False
     if isinstance(exc, ModelAuthenticationError):
-        _maybe_record(401)
-        return True
+        # SDK 把 401 与 403 都归入 ModelAuthenticationError：403 属权限/风控拒访，
+        # 重放必然失败且绝不能误冷却健康 Key 600s；仅明确 401 凭证失效才冷却并换 Key。
+        if isinstance(status_code, int):
+            if status_code == 401:
+                _maybe_record(401)
+                return True
+            return False
+        msg_lower = str(exc).lower()
+        if "403" in msg_lower or "forbidden" in msg_lower or "permission" in msg_lower or "accessdenied" in msg_lower:
+            return False
+        if (
+            "401" in msg_lower
+            or "unauthorized" in msg_lower
+            or "unauthenticated" in msg_lower
+            or "invalid api key" in msg_lower
+            or "invalid_api_key" in msg_lower
+        ):
+            _maybe_record(401)
+            return True
+        return False
     if isinstance(exc, ModelRequestRejectedError):
         return False
     if isinstance(exc, ModelRateLimitError):
