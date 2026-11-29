@@ -42,6 +42,11 @@ const DENIED_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
   ROUTES.clientUpload,
   ROUTES.login,
   ROUTES.socialCallback,
+  // 演示页（/demo、/demo/cn-th、/demo/cn-th/peer）：只有样例数据，
+  // 且 demo 会话（sid）是临时创建的，AI 跳过去大概率落在一个空会话上。
+  ROUTES.demo,
+  ROUTES.demoCollab,
+  ROUTES.demoPeer,
 ])
 
 /**

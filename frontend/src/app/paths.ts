@@ -35,6 +35,10 @@ export const ROUTES = {
   legacyBindings: '/settings/bindings',
   /** 银行批量诉讼（场景 2）：案件列表 + 立案工作台 */
   bankLitigation: '/bank-litigation',
+  /** 中泰全流程演示（随产品上线；演示数据只为展示，不写业务库） */
+  demo: '/demo',
+  demoCollab: '/demo/cn-th',
+  demoPeer: '/demo/cn-th/peer',
   /** 指定案件的立案工作台（`:id` = 案件 id） */
   bankLitigationCase: '/bank-litigation/:id',
 } as const
@@ -158,4 +162,19 @@ export function settings(): string {
  */
 export function bankLitigation(caseId?: number | string | null): string {
   return caseId == null ? ROUTES.bankLitigation : `/bank-litigation/${caseId}`
+}
+
+/** 演示首页 */
+export function demoPath(): string {
+  return ROUTES.demo
+}
+
+/** 中泰全流程演示 */
+export function demoCollabPath(): string {
+  return ROUTES.demoCollab
+}
+
+/** 画中画「曼谷同事」页（必须带 sid） */
+export function demoPeerPath(sid: string): string {
+  return `${ROUTES.demoPeer}?sid=${encodeURIComponent(sid)}`
 }

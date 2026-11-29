@@ -1,0 +1,65 @@
+/**
+ * 演示引擎的 DOM 层：只认 `data-demo` 语义目标，不接受 CSS 选择器。
+ *
+ * 为什么这么硬：演示脚本改一次，页面结构可能跟着改；用 `.btn-primary:nth-child(2)`
+ * 这种选择器，半年后一定点空，而且点空是**静默**的（观众只看到鼠标停在那儿）。
+ * 目标缺失一律抛错，由播放器暂停并把错误打在屏幕上。
+ */
+
+export function targetElement(id: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(`[data-demo="${CSS.escape(id)}"]`)
+  if (!el) throw new Error(`演示目标不存在：${id}`)
+  return el
+}
+
+export function centerOf(el: HTMLElement): { x: number; y: number } {
+  const r = el.getBoundingClientRect()
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+}
+
+/** 真实事件序列：React 的 onClick 只认冒泡到根的 click，必须给 bubbles */
+export function dispatchClick(el: HTMLElement): void {
+  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' })
+  const opts = { bubbles: true, cancelable: true, view: window } as const
+  el.dispatchEvent(new MouseEvent('pointerdown', opts))
+  el.dispatchEvent(new MouseEvent('mousedown', opts))
+  el.dispatchEvent(new MouseEvent('pointerup', opts))
+  el.dispatchEvent(new MouseEvent('mouseup', opts))
+  el.dispatchEvent(new MouseEvent('click', opts))
+}
+
+/**
+ * 给 React 受控输入框写值。
+ *
+ * 直接 `el.value = x` 不会触发 React 的 onChange（React 在原型上装了 value setter），
+ * 必须拿原型 setter 写、再派发 input 事件——这是仓库里多次踩过的坑。
+ */
+export function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value')
+  // Reflect.apply 而不是把 setter 取出来单独调用：后者会丢 this，也会触发
+  // `unbound-method`（setter 必须作用在具体元素上）。
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- 故意取出原型 setter，this 由 Reflect.apply 显式绑定到元素
+  const setter = desc?.set
+  if (typeof setter === 'function') Reflect.apply(setter, el, [value])
+  else el.value = value
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+/** 把一段文本逐字打进目标（调用方负责节拍） */
+export function appendChar(el: HTMLElement, char: string): void {
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    setNativeValue(el, el.value + char)
+    return
+  }
+  if (el.isContentEditable) {
+    el.textContent = (el.textContent ?? '') + char
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: char, inputType: 'insertText' }))
+    return
+  }
+  throw new Error(`目标不可输入：${el.tagName}`)
+}
+
+export function focusTarget(el: HTMLElement): void {
+  el.focus({ preventScroll: true })
+}

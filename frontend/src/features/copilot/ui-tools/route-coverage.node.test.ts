@@ -69,6 +69,18 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     key: 'clientUpload',
     reason: '链接即凭证（/u/:token）：AI 把客户上传入口写进地址栏等于泄露它',
   },
+  {
+    key: 'demo',
+    reason: '演示页只读样例数据，AI 跳过去会把律师带离真实工作',
+  },
+  {
+    key: 'demoCollab',
+    reason: '演示场景页：数据全是虚构样例，且需要演示会话 sid',
+  },
+  {
+    key: 'demoPeer',
+    reason: '画中画页必须带 sid，单独打开只会是一个空会话',
+  },
 ]
 
 /** 排除表的快速查表版（顺便把理由带进失败信息里） */

@@ -5,6 +5,7 @@ import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
 import { hasUsableSession } from '@/lib/token'
 import { LoginRoute, SocialCallbackPage } from '@/features/auth'
+import { DemoCollabPageLazy, DemoPageLazy, DemoPeerPageLazy } from '@/features/demo'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
@@ -163,6 +164,11 @@ export function AppRouter() {
           <Route path={ROUTES.assistantSession} element={<AssistantPageLazy />} />
           {/* 设置：系统状态 + 账号绑定 */}
           <Route path={ROUTES.settings} element={<SettingsPageLazy />} />
+          {/* 中泰全流程演示：随产品上线，但只读演示数据；画中画页与主页面共用同一个
+              demo 会话（sid 在 query 上）。三条路由都在 RequireAuth 之下。 */}
+          <Route path={ROUTES.demo} element={lazyPage(<DemoPageLazy />)} />
+          <Route path={ROUTES.demoCollab} element={lazyPage(<DemoCollabPageLazy />)} />
+          <Route path={ROUTES.demoPeer} element={lazyPage(<DemoPeerPageLazy />)} />
           {/* 旧路径迁移：账号绑定已并入设置页。保留 query 前转（bound= 绑定成功
               标记由设置页里的绑定面板消费，丢了就不弹成功提示） */}
           <Route path={ROUTES.legacyBindings} element={<LegacyBindingsRedirect />} />

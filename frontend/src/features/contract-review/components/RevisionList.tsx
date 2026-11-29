@@ -28,11 +28,20 @@ export function RevisionList({
   busyId,
   onDecide,
   onLocate,
+  demoIdOf,
 }: {
   items: ReviewRevision[]
   busyId: string | null
   onDecide: (rev: ReviewRevision, action: 'accept' | 'reject', reason?: string) => void
   onLocate: (rev: ReviewRevision) => void
+  /**
+   * 演示引擎的语义目标：每一行 / 行内两个决策按钮的 `data-demo`。
+   *
+   * 只有演示页给它（真实页不给 → 属性根本不出现在 DOM 里）。引擎只认
+   * `[data-demo="…"]`，所以行与按钮的 id 必须由调用方一次给全：按钮 = 行 id +
+   * `-accept` / `-reject`。
+   */
+  demoIdOf?: (rev: ReviewRevision) => string
 }) {
   const { pending, decided } = bucketRevisions(items)
   const counts = countBySeverity(items)
@@ -71,6 +80,7 @@ export function RevisionList({
             <Row
               key={rev.id}
               rev={rev}
+              demoId={demoIdOf?.(rev)}
               busy={busyId === rev.id}
               rejecting={rejectingId === rev.id}
               reason={reason}
@@ -94,7 +104,7 @@ export function RevisionList({
           <>
             <SectionLabel text={`已处理 · ${decided.length}`} />
             {decided.map((rev) => (
-              <Row key={rev.id} rev={rev} busy={false} done />
+              <Row key={rev.id} rev={rev} demoId={demoIdOf?.(rev)} busy={false} done />
             ))}
           </>
         )}
@@ -113,6 +123,7 @@ function SectionLabel({ text }: { text: string }) {
 
 function Row({
   rev,
+  demoId,
   busy,
   done,
   rejecting,
@@ -125,6 +136,8 @@ function Row({
   onSubmitReject,
 }: {
   rev: ReviewRevision
+  /** 行级 `data-demo`（无演示 → undefined → React 不输出该属性） */
+  demoId?: string
   busy: boolean
   done?: boolean
   rejecting?: boolean
@@ -139,6 +152,7 @@ function Row({
   const sev = severityLabel(rev.severity)
   return (
     <div
+      data-demo={demoId}
       className={cn(
         'border-b border-border-light px-3.5 py-2.5 transition-opacity',
         done && 'opacity-55',
@@ -153,6 +167,12 @@ function Row({
         <span className={cn('text-[12.5px] font-semibold', done && 'line-through')}>
           {rev.title || rev.original.slice(0, 20)}
         </span>
+        {/* 谁提的：多人协作时「同事改的」还是「AI 提的」必须一眼分清 */}
+        {rev.author && (
+          <StatusBadge tone="neutral" size="xs" className="flex-none">
+            {rev.author}
+          </StatusBadge>
+        )}
       </div>
 
       <div className="mt-1 text-[11.5px] leading-[1.55] text-muted-foreground">
@@ -213,6 +233,7 @@ function Row({
           </button>
           <button
             type="button"
+            data-demo={demoId ? `${demoId}-accept` : undefined}
             disabled={busy}
             className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-foreground bg-foreground px-2.5 text-[11.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
             onClick={onAccept}
@@ -222,6 +243,7 @@ function Row({
           </button>
           <button
             type="button"
+            data-demo={demoId ? `${demoId}-reject` : undefined}
             disabled={busy}
             className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-border px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-secondary disabled:opacity-50"
             onClick={onStartReject}

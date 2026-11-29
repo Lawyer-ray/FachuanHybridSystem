@@ -20,3 +20,11 @@ export { useRevisions } from './hooks/use-revisions'
 export * from './types'
 export { ReviewLaunchDrawer } from './components/ReviewLaunchDrawer'
 export { DirectEditDialog } from './components/DirectEditDialog'
+/**
+ * 左栏修订清单组件。
+ *
+ * 注意：`types.ts` 里还有一个同名的**响应类型** `RevisionList`（`task_id` + 计数 +
+ * `items`），被这里的组件遮蔽。要那个类型请从 `./types` 直引（`api.ts` 就是这么做的），
+ * 不要以为是本出口漏了。
+ */
+export { RevisionList } from './components/RevisionList'

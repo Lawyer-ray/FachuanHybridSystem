@@ -14,6 +14,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Schema
 
+from apps.core.exceptions import ValidationException
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..services import write_service
@@ -101,9 +102,26 @@ class DocWriteResultOut(Schema):
 
 class DocPresenceIn(Schema):
     kind: str
-    owner_id: int
+    owner_id: int | str
+    """合同/案件的 owner_id 是正整数；`kind="demo"` 时是演示会话 sid（32 hex）。"""
+
     subpath: str
     open: bool = True
+    user_id: int | None = None
+    """登记人。缺省取登录用户——演示里一个登录态要演多个角色，才允许显式指名。"""
+
+    user_name: str = ""
+    """名单里怎么称呼（缺省取登录用户的真实姓名）。纯展示字段，不参与鉴权。"""
+
+
+class DocPresenceMemberOut(Schema):
+    user_id: int
+    name: str = ""
+
+
+class DocPresenceListOut(Schema):
+    items: list[DocPresenceMemberOut]
+    ttl_seconds: int
 
 
 @router.post("/apply-batch", response=DocWriteResultOut, summary="一次落多条修订（全或无）")
@@ -141,26 +159,82 @@ async def apply_comments(request: HttpRequest, payload: DocApplyCommentsIn) -> A
     return DocWriteResultOut(**result)
 
 
+#: 不在任何绑定文件夹里的业务域（演示会话文件在 MEDIA_ROOT 下，没有可查的 ACL）
+_KIND_DEMO = "demo"
+
+
+def _display_name(user: Any) -> str:
+    """登录用户的称呼：真实姓名 → 用户名。只读 `request.auth` 上已有的字段，不查库。"""
+    return (getattr(user, "real_name", "") or getattr(user, "username", "") or "").strip()
+
+
+def _assert_folder_visible(*, kind: str, owner_id: str, subpath: str, user: Any) -> None:
+    """合同/案件的在场名单要过绑定文件夹 ACL。
+
+    复用 `resolve_file`（与预览同一条门）而不是自己比对路径：名单里带着「谁在这份
+    文件上」，绕过它等于把「某文件有人看」这件事泄露给无权访问的人。文件不存在时它
+    抛 404，也一并拦下。合同/案件之外（`demo`）没有绑定文件夹，调用方会跳过这一层。
+    """
+    try:
+        folder_owner_id = int(owner_id)
+    except (TypeError, ValueError):
+        raise ValidationException(message="owner_id 必须是正整数", errors={"owner_id": owner_id}) from None
+    write_service.browse_for(kind).resolve_file(
+        owner_id=folder_owner_id,
+        subpath=subpath,
+        user=user,
+        org_access=getattr(user, "org_access", None),
+        perm_open_access=False,
+    )
+
+
 @router.post("/canvas-presence", summary="登记/注销「这份文件的画布开着」")
 async def canvas_presence(request: HttpRequest, payload: DocPresenceIn) -> dict[str, Any]:
     """前端在 `OfficeView` 就绪时登记，每 30 秒心跳续期，卸载时注销。
 
     后端用它决定「写完盘要不要同时下发画布重放」，**不用它决定写不写盘**
     （写盘永远做，否则重放失败就等于内容丢了）。
+
+    注销**必须带 `user_id`**：不带就是「整份清掉」，一个人关页面会把还开着的同事
+    一起抹掉（`is_open` 翻 False → 之后的 AI 修订不再往画布重放）。
     """
     from ..services import presence
 
     user = getattr(request, "auth", None)
+    user_id = payload.user_id if payload.user_id is not None else getattr(user, "pk", None)
     if payload.open:
         presence.mark_open(
             kind=payload.kind,
             owner_id=payload.owner_id,
             subpath=payload.subpath,
-            user_id=getattr(user, "pk", None),
+            user_id=user_id,
+            user_name=payload.user_name.strip() or _display_name(user),
         )
     else:
-        presence.mark_closed(kind=payload.kind, owner_id=payload.owner_id, subpath=payload.subpath)
+        presence.mark_closed(kind=payload.kind, owner_id=payload.owner_id, subpath=payload.subpath, user_id=user_id)
     return {"ok": True, "open": payload.open, "ttl_seconds": presence.PRESENCE_TTL_SECONDS}
+
+
+@router.get("/presence", response=DocPresenceListOut, summary="这份文件现在有谁在看")
+async def list_presence(request: HttpRequest, kind: str, owner_id: str, subpath: str) -> Any:
+    """画布在场名单（前端每 12 秒轮询，失败静默）。
+
+    `kind` 为 `contract` / `case` 时先过绑定文件夹 ACL，`demo` 跳过（演示会话文件不在
+    绑定文件夹里，没有可查的行级权限）。`ttl_seconds` 一并回给前端：前端据此知道名单
+    里的条目会自己过期，不需要（也无法）手动清理。
+    """
+    from ..services import presence
+
+    user = getattr(request, "auth", None)
+    if kind != _KIND_DEMO:
+        await sync_to_async(_assert_folder_visible, thread_sensitive=True)(
+            kind=kind, owner_id=owner_id, subpath=subpath, user=user
+        )
+    items = presence.list_open(kind=kind, owner_id=owner_id, subpath=subpath)
+    return DocPresenceListOut(
+        items=[DocPresenceMemberOut(**item) for item in items],
+        ttl_seconds=presence.PRESENCE_TTL_SECONDS,
+    )
 
 
 @router.post("/apply", response=DocApplySpanOut, summary="把一段原文改写为 Word 修订痕迹写回原文件")

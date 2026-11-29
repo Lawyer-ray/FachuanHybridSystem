@@ -27,6 +27,13 @@ export interface ReviewRevision {
   suggested: string
   /** 依据 / 理由（含法条） */
   reason: string
+  /**
+   * 这条是谁提的（口径同 Word 的 `w:author`）。
+   *
+   * 可缺省：有它才在行头显示作者 chip——多人协作时「这条是同事改的还是 AI 提的」
+   * 全靠它分；老数据 / 单人场景没有就不画一个空 chip。
+   */
+  author?: string
   /** 段落索引，-1 表示未能定位 */
   paragraph_index: number
   status: RevisionStatus

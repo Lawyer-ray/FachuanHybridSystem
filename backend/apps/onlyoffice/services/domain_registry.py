@@ -51,7 +51,10 @@ class OODomain:
     """与 EditorSession.task_type 对应的业务标识。"""
 
     path_pattern: str
-    """DS 取文件代理放行的路径正则；第 1 组是 task_id，第 2 组是 download / download-original。"""
+    """DS 取文件代理放行的路径正则；第 1 组是业务主键，第 2 组（可选）是子路径。
+
+    contract_review 的第 2 组是 download / download-original；contract_folder /
+    case_folder 是 subpath；demo 域没有第 2 组（parse_path 会补空串）。"""
 
     get_owner_id: Callable[[Any], Any]
     """任务对象 → 属主 user id（权限判定用）。"""
@@ -81,7 +84,11 @@ class OODomain:
         m = re.match(self.path_pattern, path)
         if not m:
             return None
-        return self.cast_id(m.group(1)), (m.group(2) or "")
+        # 第 2 组不是所有域都有：demo 域只需要 sid（路径里没有「取哪种文件」
+        # 的语义），正则只有一组；直接 m.group(2) 会抛 IndexError 把代理打成 500。
+        groups = m.groups()
+        rest = groups[1] if len(groups) > 1 else ""
+        return self.cast_id(groups[0]), (rest or "")
 
 
 def _adopt_review(task_id: Any, data: bytes, version_tag: int) -> str:
@@ -320,6 +327,53 @@ def _contract_folder_domain() -> OODomain:
     )
 
 
+def _demo_domain() -> OODomain:
+    """OnlyOffice 演示域：读写都被限定在 `MEDIA_ROOT/demo-sessions/<sid>/` 副本里。
+
+    **为什么要独立业务域**：演示要真跑协同、修订署名与保存回写，但真实合同/
+    案件域都带行级 ACL，演示文件又不在任何绑定文件夹里。这里用「sid 即凭证」
+    代替 ACL：sid 由 uuid4 生成、32 hex 不可枚举，每次取文件都校验会话未过期；
+    保存回写只覆写会话目录里的 `contract.docx`，绝不触碰 `demo_files/` 模板。
+
+    取文件必须走 `resolve_for_proxy`：`resolve_file` 是 review service 的形状，
+    演示域没有 task，调用它是编程错误，直接抛错而不是静默返回空。
+    """
+
+    def _resolve(_svc: Any, sid: Any, which: str) -> Any:
+        raise RuntimeError(f"demo 域取文件必须走 resolve_for_proxy: {sid}/{which}")
+
+    def _resolve_proxy(_user: Any, sid: Any, _rest: str) -> Any:
+        from .demo_session import contract_path
+
+        # 无 ACL：sid 是唯一凭证；contract_path 内部校验格式 + 过期 + 副本存在
+        return contract_path(str(sid))
+
+    def _adopt_edited(session: Any, data: bytes, version_tag: int) -> str:
+        from .demo_session import DEMO_FILE_NAME, session_dir
+
+        parsed = domain_for_path(session.source_path or "")
+        if parsed is None or parsed[0].key != "demo":
+            raise RuntimeError(f"无法从演示会话反解 sid: {session.source_path}")
+        sid = str(parsed[1])
+        directory = session_dir(sid)
+        if directory is None:
+            raise RuntimeError(f"演示会话不存在或已过期: {sid}")
+        (directory / DEMO_FILE_NAME).write_bytes(data)
+        logger.info("演示合同已回写: sid=%s v%d", sid, version_tag)
+        return f"{sid}:{DEMO_FILE_NAME}"
+
+    return OODomain(
+        key="demo",
+        # 只放行取文件路径；evidence 等端点不经过 DS 代理，无需注册
+        path_pattern=r"^/api/v1/onlyoffice/demo/([0-9a-f]{32})/file(?:\?|$)",
+        cast_id=str,
+        get_owner_id=lambda sid: sid,
+        resolve_file=_resolve,
+        adopt_edited=_adopt_edited,
+        resolve_for_proxy=_resolve_proxy,
+    )
+
+
 def _case_folder_domain() -> OODomain:
     """案件绑定文件夹里的单个文件（起诉状、证据、判决书…）——诉讼项目的文件主体。
 
@@ -380,6 +434,7 @@ def _bootstrap() -> None:
     register_domain(_contract_review_domain())
     register_domain(_contract_folder_domain())
     register_domain(_case_folder_domain())
+    register_domain(_demo_domain())
 
 
 _bootstrap()

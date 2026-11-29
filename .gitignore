@@ -245,6 +245,8 @@ backend/bilibili_screenshot.png
 # 例外：测试夹具与模板（虚构数据）
 !backend/tests/**/*.docx
 !scripts/fixtures/*.docx
+# 演示模板（虚构数据）
+!backend/apps/onlyoffice/demo_files/*.docx
 !**/*.example.xlsx
 
 # Office / WPS / macOS 打开文件时生成的临时锁文件（會与实体文件并列出现）

@@ -205,6 +205,7 @@ def _register_app_routers() -> None:
     from apps.litigation_ai.api.litigation_api import router as litigation_router
     from apps.litigation_ai.api.mock_trial_api import router as mock_trial_router
     from apps.message_hub.api import router as inbox_router
+    from apps.onlyoffice.api.demo_api import router as onlyoffice_demo_router
     from apps.onlyoffice.api.onlyoffice_api import router as onlyoffice_router
     from apps.organization.api import router as organization_router
     from apps.pdf_splitting.api import router as pdf_splitting_router
@@ -239,6 +240,9 @@ def _register_app_routers() -> None:
     api_v1.add_router("/chat-records", chat_records_router, tags=["梳理聊天记录"])
     # router 自带 JWTOrSessionAuth；/file 与 /callback 端点在自身装饰器上 auth=None
     api_v1.add_router("/onlyoffice", onlyoffice_router)
+    # 演示域（demo-session / demo/<sid>/file / demo/<sid>/evidence）：
+    # 只读写 MEDIA_ROOT 下的会话副本，不进入任何真实业务域
+    api_v1.add_router("/onlyoffice", onlyoffice_demo_router)
 
     # 文档工作面：以「项目文件夹里的那一份文件」为坐标的写通道。
     # 与 /contract-review/direct-edit 的区别：不要 task_id、不产生第二份产物 docx。

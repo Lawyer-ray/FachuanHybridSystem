@@ -31,14 +31,20 @@ export interface EditorConfigPayload {
  * （`/api/v1/onlyoffice/file?src=&sig=`）写进 config：签名可重复使用，
  * DS 重试 / 重连回源取文件不会被拒（旧的一次性下载票据方案已废弃）。
  * `version` 传内容版本标识（如附件 updated_at）——变了就换 DS 缓存 key。
+ *
+ * `demoActor` 是演示身份（`zhang|wang|chen|somchai`）：后端只认「`file_url` 命中
+ * demo 域」的那一种，真实合同/案件上带它会被 **400** 拒。所以**空串不拼**——
+ * 常规路径的查询串一个字节都不变。
  */
 export async function getEditorConfig(
   fileUrl: string,
   fileName: string,
   mode: EditorMode = 'review',
   version = '',
+  demoActor = '',
 ): Promise<EditorConfigPayload> {
   const qs = new URLSearchParams({ file_url: fileUrl, file_name: fileName, mode, version })
+  if (demoActor) qs.set('demo_actor', demoActor)
   return onlyofficeApi().get(`editor-config?${qs.toString()}`).json<EditorConfigPayload>()
 }
 
