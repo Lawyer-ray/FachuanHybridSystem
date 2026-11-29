@@ -390,16 +390,19 @@ def submit_skill_for_review(
     ——提审会在管理员那儿挂一条待办。
 
     会持久化什么：技能行上记 ``review_status=pending``、提审说明与目标层，
-    管理员在技能抽屉里批准后才生效（批准前运行时读到的仍是原来的正文）。
-    提审**不改变**线上生效的任何内容；被驳回会带理由回到律师手里。
+    管理员在技能抽屉里批准后才生效。提审**不改变任何共享线上内容**：共享技能
+    原地提审时线上仍是已批准那一版；个人技能提升到团队/所内时会先变成目标层的
+    一条草稿（批准前谁都取不到它的正文），批准后才第一次生效。被驳回会带理由
+    回到律师手里。
 
     Args:
         key: 技能 key，形如 ``skill:<uuid>``，取自 ``list_my_skills``。
         target_scope: 提审目标层：``law_firm``（全所）或 ``team``（团队）。
         note: 给审批人的说明（为什么值得推广），可空。
 
-    返回提审结果：技能进入待审（``review_status=pending``）。驳回会在
-    ``review_note`` 里带理由。
+    返回提审结果：技能进入待审（``review_status=pending``），并带
+    ``acknowledged_soft``（本次提审命中的软告警）。驳回会在 ``review_note``
+    里带理由。
     """
     ref = _normalize_ref(key)
     payload = {"target_scope": target_scope, "note": note}
