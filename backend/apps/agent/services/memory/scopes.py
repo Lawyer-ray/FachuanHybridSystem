@@ -119,6 +119,19 @@ def anchor_visible_queryset(
     )
 
 
+def _eligible_team_ids(lawyer: Lawyer) -> list[int]:
+    """可承载记忆的团队 id：本所 + ``team_type=lawyer``。
+
+    与技能侧同一口径（``services/skills/scopes.lawyer_teams``）：``lawyer_teams`` 是
+    M2M，数据库里没有「律师与团队同所」这条不变量，一条历史脏数据（并所、误加成员）
+    就能让外所团队的记忆进到本所律师的注入里。所以读面也不能直接用
+    ``lawyer.lawyer_teams.values_list("id")``。
+    """
+    from ..skills.scopes import lawyer_teams
+
+    return [team.pk for team in lawyer_teams(lawyer)]
+
+
 def resolve_scopes(lawyer: Lawyer) -> list[tuple[str, dict[str, Any]]]:
     """当前律师可见的记忆作用域。
 
@@ -126,7 +139,7 @@ def resolve_scopes(lawyer: Lawyer) -> list[tuple[str, dict[str, Any]]]:
     不含业务团队：业务团队是承接口径，不承载办案习惯。
     """
     scopes: list[tuple[str, dict[str, Any]]] = [(AgentMemory.Scope.LAWYER, {"lawyer": lawyer})]
-    team_ids = list(lawyer.lawyer_teams.values_list("id", flat=True))
+    team_ids = _eligible_team_ids(lawyer)
     if team_ids:
         scopes.append((AgentMemory.Scope.TEAM, {"team_id__in": team_ids}))
     if lawyer.law_firm_id:
@@ -144,7 +157,7 @@ def visible_queryset(
     同时带 ``scope`` 与归属字段，避免「团队条件命中律所记忆」这类交叉误匹配。
     """
     condition = Q(scope=AgentMemory.Scope.LAWYER, lawyer=lawyer)
-    team_ids = list(lawyer.lawyer_teams.values_list("id", flat=True))
+    team_ids = _eligible_team_ids(lawyer)
     if team_ids:
         condition |= Q(scope=AgentMemory.Scope.TEAM, team_id__in=team_ids)
     if lawyer.law_firm_id:
@@ -163,7 +176,7 @@ def _can_curate(lawyer: Lawyer, memory: AgentMemory) -> bool:
     if memory.scope == AgentMemory.Scope.TEAM:
         if lawyer.is_admin and lawyer.law_firm_id == (memory.team.law_firm_id if memory.team else None):
             return True
-        return memory.team is not None and lawyer.lawyer_teams.filter(pk=memory.team.pk).exists()
+        return memory.team is not None and memory.team.pk in _eligible_team_ids(lawyer)
     return memory.lawyer_id == lawyer.pk
 
 
@@ -173,8 +186,14 @@ def can_curate_scope(lawyer: Lawyer, scope: str, *, team_id: int | None = None) 
         if not team_id:
             return False
         if lawyer.is_admin:
+            # 管理员与以前一样进得来，但**跨所写入由下游挡**：`_curation_source_queryset`
+            # 的 TEAM 分支现在同时按 `law_firm_id` 过滤成员，外所团队拿到的来源集为空，
+            # 直接报「不存在或无权访问」。不在这一层拒绝是为了保住既有语义
+            # （`test_admin_cannot_promote_other_team_memory` 断言的是下游那句）。
             return True
-        return lawyer.lawyer_teams.filter(pk=team_id).exists()
+        # 普通律师：只认「可承载团队」白名单（本人所属 + 本所 + 律师团队）。
+        # 以前直接用 `lawyer.lawyer_teams`，M2M 脏数据（并所、误加成员）就能跨所写。
+        return team_id in set(_eligible_team_ids(lawyer))
     if scope == AgentMemory.Scope.LAW_FIRM:
         return bool(lawyer.is_admin and lawyer.law_firm_id)
     return True
@@ -199,7 +218,9 @@ def _curation_source_queryset(lawyer: Lawyer, *, scope: str, team_id: int | None
             raise ValueError("提升到团队必须指定 team_id")
         member_ids = list(
             # 只取本团队成员的个人记忆
-            lawyer_model.objects.filter(lawyer_teams__id=team_id).values_list("id", flat=True)
+            lawyer_model.objects.filter(lawyer_teams__id=team_id, law_firm_id=lawyer.law_firm_id).values_list(
+                "id", flat=True
+            )
         )
     elif scope == AgentMemory.Scope.LAW_FIRM:
         if not lawyer.law_firm_id:
