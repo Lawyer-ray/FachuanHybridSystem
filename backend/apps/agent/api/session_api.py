@@ -623,12 +623,23 @@ async def compact_session_context(request: Any, session_id: str) -> CompactOut: 
     # 懒加载：测试经 compact_service 模块属性打桩 compact_session，
     # 顶层具名导入会在 import 时绑死真实函数，使桩静默失效。
     from ..backends.base import BackendError
-    from ..services.compact_service import CompactBusyError, CompactNotNeededError, compact_session
+    from ..services.compact_service import (
+        CompactBusyError,
+        CompactNotNeededError,
+        CompactUnsupportedError,
+        compact_session,
+    )
 
     try:
         return CompactOut(**await compact_session(session=session, user_id=_user_id(request)))
     except CompactNotNeededError:
         return CompactOut(compacted=False)
+    except CompactUnsupportedError as exc:
+        # 能力差异不是故障：400 + 一句能执行的人话（`HttpError` 只吃
+        # (status_code, message)，没有 code/detail 通道——稳定 code 走 SSE 的
+        # `error` 帧，不走 HTTP 错误体）。以前这里落到 502「压缩失败（详见服务端
+        # 日志）」，用户会反复点同一个不可用的按钮。
+        raise HttpError(400, str(exc)) from exc
     except CompactBusyError as exc:
         raise HttpError(429, str(exc)) from exc
     except (PiError, BackendError) as exc:
