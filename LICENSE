@@ -19,3 +19,144 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+附加限制条款 · ADDITIONAL RESTRICTIONS
+（2026-11-29 起适用 · 中文为正式文本，英文译本仅供参考）
+================================================================================
+
+上面 MIT 条款的授予，以遵守本节三项禁止性条款为条件。任何取得本软件副本的人
+（个人、律所、公司或其他组织，下称「使用者」）均受其约束。
+
+本文件首部版权声明所载之著作权人，下称「作者」。
+
+一、禁止打包对外提供服务
+
+    使用者不得将本软件（含其修改版、衍生版、裁剪版、二次封装版，以及与其他代码、
+    模型、数据、界面、硬件组合后的产物）打包、封装、部署、托管或镜像化，向使用者
+    自身以外的第三方提供本软件的能力。包括但不限于：
+
+    (1) SaaS / 多租户在线平台、在线工具站、对外开放的 API 或 MCP 服务；
+    (2) 云镜像、一键部署镜像、托管实例（无论是否需要注册、是否免费试用）；
+    (3) 上架应用 / 插件 / 模板市场分发的分发物；
+    (4) 交付给客户的一体机、私有云、内网部署实例或容器编排模板。
+
+二、禁止转售
+
+    使用者不得出售、转让、出租、出借、赠与、分销本软件或其任何副本（含修改版、
+    衍生版、裁剪版、二次封装版）；也不得将其作为独立商品、商品的主要价值成分或
+    主要卖点对外销售——包括与硬件、服务、数据、咨询、培训打包销售，从而实质性地
+    销售本软件的情形。
+
+三、禁止向他人收费
+
+    使用者不得就本软件本身（含其修改版、衍生版、部署、运维、定制）向任何第三方
+    收取任何费用或等价对价。包括但不限于：软件授权费、订阅费、席位费、使用费、
+    按调用量 / 按案件量 / 按用户数计费；以及以提供本软件功能为对价的实施、部署、
+    迁移、定制开发、运维、代运营、培训、技术支持收费。费用名义、支付方式（金钱、
+    实物、股权、分成、置换、捆绑交易）在所不问。
+
+--------------------------------------------------------------------------------
+下列行为不受上述三项限制（属于明确允许的使用）
+--------------------------------------------------------------------------------
+
+1. 自用：使用者为自己，以及其所属的同一机构内部的成员、员工、同事，下载、
+   安装、编译、修改、私有化部署、内部集成，在本机构自有或租用的服务器 / 终端上
+   使用，且不向外部收取本软件相关的费用。
+
+2. 内部执业与经营：使用者以本软件作为内部工具开展自身业务——包括律师事务
+   所以本软件为当事人提供法律服务、起草文书、办理案件、做内部管理与知识管理。
+   对外提供的是使用者自己的专业服务，不属于「打包本软件对外提供服务」。
+
+3. 学习研究：非商业性的学习、教学、科研、评测、安全审计、技术写作与评论中使
+   用、引用、摘录。
+
+4. 成果使用：对使用本软件产出的文书、报告、数据、结论等成果的使用与处分不
+   受本节限制（成果本身不包含本软件本体）。
+
+5. 第三方组件：本软件使用的第三方依赖与素材各按其自身许可证授权，本节不改变其
+   条款；本节同样不改变已由第三方获得授权的部分。
+
+6. 作者：作者本人，以及持有作者书面授权的合作方，不受上述三项限制。
+
+--------------------------------------------------------------------------------
+效力、终止与例外
+--------------------------------------------------------------------------------
+
+1. 本节条款与前述 MIT 条款冲突时，以本节为准；除此之外，MIT 条款（含须随附版权
+   声明与许可声明、免责担保）继续完全有效。
+
+2. 使用者违反本节任一条款，其依本文件取得的全部权利即时自动终止，须立即停止
+   使用并销毁全部副本（含部署实例、镜像与衍生代码）；已发生的违约行为不因停止使
+   用而免责。
+
+3. 需突破上述限制（商业授权、OEM、对外提供服务、收费分发等）的，须事先取得作者
+   的书面许可；书面许可仅在其载明的范围与期限内有效。
+
+4. 本节不溯及既往：2026-11-29 之前发布的版本，仍按其发布时随附的许可条款授
+   权，不因本节而改变；本节适用于本仓库在该日及之后发布的版本。
+
+5. 本节适用中华人民共和国法律（不含香港特别行政区、澳门特别行政区、台湾地区法
+   律）；因本节产生的争议，由著作权人住所地有管辖权的人民法院管辖。
+
+6. 本文件不构成法律意见；如需将本软件用于前述限制之外的目的，请先取得书面许可。
+   联系方式：微信公众号「法穿」。
+
+================================================================================
+ENGLISH TRANSLATION — FOR REFERENCE ONLY; THE CHINESE TEXT ABOVE GOVERNS
+================================================================================
+
+The permission granted by the MIT License above is conditioned upon the
+following three restrictions. They bind every person obtaining a copy of the
+Software (an "User"). "Holder" means the copyright holder named in the
+copyright notice at the top of this file.
+
+1. No packaging for third-party service. The User shall not package, wrap,
+   deploy, host or image the Software (including modified, derivative,
+   trimmed or re-wrapped versions, and any product combining the Software with
+   other code, models, data, interfaces or hardware) so as to make its
+   functionality available to anyone other than the User's own organization.
+   This includes, without limitation: SaaS or multi-tenant platforms, public
+   API or MCP endpoints, cloud / one-click deployment images, hosted instances
+   (free trial or paid), marketplace listings, and appliances, private clouds
+   or intranet deployments delivered to customers.
+
+2. No resale. The User shall not sell, assign, rent, lend, give away or
+   distribute the Software or any copy of it (including modified, derivative,
+   trimmed or re-wrapped versions), nor sell it as a standalone product, as the
+   main value component of a product, or as a primary selling point — including
+   bundling it with hardware, services, data, consulting or training where the
+   effect is a sale of the Software.
+
+3. No charging others. The User shall not charge any third party any fee or
+   consideration for the Software itself (including its modification,
+   deployment or operation): license fees, subscriptions, seat fees, usage
+   fees, per-call / per-matter / per-user metering, and fees for
+   implementation, deployment, migration, custom development, operations,
+   managed service, training or support provided in exchange for the Software's
+   functionality. The label of the fee and the form of payment (cash, goods,
+   equity, revenue share, barter, bundling) are irrelevant.
+
+Permitted uses (not subject to the three restrictions above): (a) internal use
+by the User and by members, employees and colleagues of the same organization;
+(b) using the Software as an internal tool to run the User's own business,
+including a law firm providing legal services to its own clients — the
+professional service delivered is the User's own, not the Software's
+functionality provided to third parties; (c) non-commercial study, teaching,
+research, evaluation, security auditing, technical writing and commentary;
+(d) use and disposal of outputs produced with the Software; (e) third-party
+dependencies remain under their own licenses; (f) the copyright holder named at
+the top of this file and parties holding the Holder's written authorization are
+not subject to the three restrictions.
+
+Effect and termination: these restrictions prevail over the MIT text where they
+conflict; the remaining MIT terms (copyright and permission notice inclusion,
+warranty disclaimer) stay fully in force. Any breach terminates all rights
+granted under this file immediately, and the User must stop using and destroy
+all copies (including deployments, images and derivative code). Any use beyond
+these restrictions requires the prior written permission of the Holder, valid
+only within its stated scope. These restrictions are not retroactive: versions
+released before 2026-11-29 remain licensed under the terms shipped with them.
+They are governed by the laws of the People's Republic of China (excluding Hong
+Kong SAR, Macao SAR and Taiwan), with disputes subject to the competent court
+at the copyright holder's domicile.
