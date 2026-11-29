@@ -30,7 +30,7 @@ import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
-import { Card, DetailError } from './ui'
+import { Card, DetailError, StateDot } from './ui'
 import type { FolderOwnerKind } from '../../api'
 import type { DealCase } from '../../types'
 
@@ -310,36 +310,61 @@ export function DealDetailPage() {
                   : '')
               }
             >
+              {/* 一条程序线 = 一张卡（用户 2026-11-29：同一个子项目的子子项目收进一张卡，
+                  靠时间轴区分；只有同层级时（一审 → 二审 → 执行）也是同一张卡里的三段）。
+                  卡内不再画分组标题：树里已经说过一遍。 */}
               {caseGroups.map((group) => (
-                <div
+                <Card
                   key={group[0]?.id ?? 0}
                   className={
-                    'space-y-[18px] ' +
+                    'overflow-hidden ' +
                     (ordered.length >= 2 ? 'min-[1900px]:mb-[18px] min-[1900px]:break-inside-avoid' : '')
                   }
                 >
-                  {/* 这里不再写分组标题：分组关系已经在顶部那棵树里画过一遍，
-                      卡里再写一次就是同一句话的第二遍（用户 2026-11-29：看着乱）。 */}
-                  {group.map((c) => (
-                    <div key={c.id}>
-                      <CaseSection
-                        c={c}
-                        hideGroupName={group.length > 1}
-                        ambiguous={ambiguous.has(c.proc)}
-                        highlighted={hl === c.id}
-                        onLogSaved={onScheduleChanged}
-                        onOpenActions={setActionsFor}
-                        onOpenFile={openCaseFile(c.id)}
-                        onDraft={draft.openFor}
-                        onLinkPrevious={setLinkFor}
-                        showLineageHint={shape === 'multi'}
-                        selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
-                        onFolderMutated={onFolderMutated}
-                      />
-                      <CaseVerifyCard caseId={c.id} />
+                  {group.map((c, i) => (
+                    <div
+                      key={c.id}
+                      className={
+                        'grid grid-cols-[40px_minmax(0,1fr)] ' +
+                        (i > 0 ? 'border-t border-border-light ' : '') +
+                        // 已结这一段整段压一档灰：一屏看下来，「翻篇的」与「还在走的」
+                        // 先靠底色分开，再靠审级名与时间轴点确认
+                        (c.done ? 'bg-secondary/70 ' : '')
+                      }
+                    >
+                      {/* 时间轴：点 + 上下连接线。首段不画上线、末段不画下线，
+                          线穿过段间的细分割线，三段读起来是一条链而不是三张卡 */}
+                      <div className="relative flex justify-center pt-[19px] pb-2">
+                        {/* 连线用 muted-foreground/30 而不是 border（zinc-200）：
+                            细到看不见就白画了，再深就成了分割线 */}
+                        {i > 0 && (
+                          <span aria-hidden className="absolute top-0 left-1/2 h-[19px] w-[2px] -translate-x-1/2 bg-muted-foreground/30" />
+                        )}
+                        <StateDot state={c.done ? 'done' : 'cur'} size={c.done ? 10 : 13} />
+                        {i < group.length - 1 && (
+                          <span aria-hidden className="absolute top-[34px] bottom-0 left-1/2 w-[2px] -translate-x-1/2 bg-muted-foreground/30" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <CaseSection
+                          c={c}
+                          hideGroupName={group.length > 1}
+                          ambiguous={ambiguous.has(c.proc)}
+                          highlighted={hl === c.id}
+                          onLogSaved={onScheduleChanged}
+                          onOpenActions={setActionsFor}
+                          onOpenFile={openCaseFile(c.id)}
+                          onDraft={draft.openFor}
+                          onLinkPrevious={setLinkFor}
+                          showLineageHint={shape === 'multi'}
+                          selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
+                          onFolderMutated={onFolderMutated}
+                        />
+                        <CaseVerifyCard caseId={c.id} />
+                      </div>
                     </div>
                   ))}
-                </div>
+                </Card>
               ))}
             </div>
           )}
