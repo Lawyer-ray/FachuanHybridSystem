@@ -67,6 +67,8 @@ from .pydantic_ai_history import (
     ContextGauge,
     build_compaction_capability,
     compact_session_now,
+    estimate_messages_tokens,
+    estimate_text_tokens,
     load_session_history,
     save_session_history,
 )
@@ -185,32 +187,50 @@ def _result_text(value: Any) -> str | None:
 
 
 class _EventSink:
-    """后台运行任务 → 外层流式生成器的有界队列（支持 0.2s tick 让位排空审批总线）。"""
+    """后台运行任务 → 外层流式生成器的保序队列（满载自动合并增量文本，绝不丢正文或结构帧）。"""
 
-    MAXSIZE = 256
+    MAXSIZE = 1024
+    OVERFLOW_LIMIT = 2048
 
     def __init__(self, ctx: RunContext, kind: str) -> None:
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=self.MAXSIZE)
+        self._overflow: list[dict[str, Any]] = []
         self._ctx = ctx
         self._kind = kind
         self._dropped = 0
 
     def push(self, frame: dict[str, Any]) -> None:
         tagged = {**frame, "agent": self._kind, "run_id": self._ctx.run_id}
-        try:
-            self.queue.put_nowait(tagged)
-        except asyncio.QueueFull:
-            self._dropped += 1
-            with contextlib.suppress(asyncio.QueueEmpty):
-                self.queue.get_nowait()
+        if not self._overflow:
+            try:
                 self.queue.put_nowait(tagged)
-            if self._dropped == 1 or self._dropped % 50 == 0:
-                logger.warning(
-                    "pydantic-ai 事件队列满（已丢 %d 条，队列上限 %d）：run=%s",
-                    self._dropped,
-                    self.MAXSIZE,
-                    self._ctx.run_id,
-                )
+                return
+            except asyncio.QueueFull:
+                pass
+        # 队列满或已有溢出帧：同类型连续 delta / thinking 合并，零丢字且严格保序
+        if (
+            self._overflow
+            and tagged.get("type") in ("delta", "thinking")
+            and self._overflow[-1].get("type") == tagged.get("type")
+        ):
+            self._overflow[-1]["content"] = f"{self._overflow[-1].get('content', '')}{tagged.get('content', '')}"
+            return
+        if len(self._overflow) < self.OVERFLOW_LIMIT:
+            self._overflow.append(tagged)
+            return
+        # 极端兜底：仅在溢出区也满时丢弃最旧的非关键 delta
+        self._dropped += 1
+        for idx, queued in enumerate(self._overflow):
+            if queued.get("type") in ("delta", "thinking"):
+                self._overflow.pop(idx)
+                self._overflow.append(tagged)
+                break
+        if self._dropped == 1 or self._dropped % 50 == 0:
+            logger.warning(
+                "pydantic-ai 事件溢出区满（已丢 %d 条）：run=%s",
+                self._dropped,
+                self._ctx.run_id,
+            )
 
     def drain_nowait(self) -> list[dict[str, Any]]:
         frames: list[dict[str, Any]] = []
@@ -218,7 +238,11 @@ class _EventSink:
             try:
                 frames.append(self.queue.get_nowait())
             except asyncio.QueueEmpty:
-                return frames
+                break
+        if self._overflow:
+            frames.extend(self._overflow)
+            self._overflow.clear()
+        return frames
 
 
 def _translate_event(event: Any) -> list[dict[str, Any]]:
@@ -292,7 +316,11 @@ def _translate_event(event: Any) -> list[dict[str, Any]]:
 
 
 def _usage_frame(usage: Any) -> dict[str, Any] | None:
-    """``RunUsage`` → ``sse_types.UsageEvent``（扣除缓存命中部分，防双重计账）。"""
+    """``RunUsage`` → ``sse_types.UsageEvent``（扣除 cache_read + cache_write，防双重计账）。
+
+    Pydantic AI v2 ``UsageBase.input_tokens`` 为含缓存总口径（含 ``cache_read_tokens`` 与
+    ``cache_write_tokens``），此处还原为非缓存增量输入 token，使前端缓存命中率精确。
+    """
     if usage is None:
         return None
     raw_input = int(getattr(usage, "input_tokens", 0) or 0)
@@ -303,7 +331,7 @@ def _usage_frame(usage: Any) -> dict[str, Any] | None:
         return None
     return {
         "type": "usage",
-        "input_tokens": max(0, raw_input - cache_read),
+        "input_tokens": max(0, raw_input - cache_read - cache_write),
         "output_tokens": output_tokens,
         "cache_read_tokens": cache_read,
         "cache_write_tokens": cache_write,
@@ -321,11 +349,35 @@ def _merge_usage(acc: dict[str, int], frame: dict[str, Any] | None) -> None:
 
 
 def wrap_error(exc: BaseException) -> BackendError:
-    """把 Pydantic AI / OpenAI / HTTP 异常映射为统一的 ``BackendError``。"""
+    """把 Pydantic AI / OpenAI / Anthropic / HTTP 异常映射为统一的 ``BackendError``。"""
     if isinstance(exc, BackendError):
         return exc
     if isinstance(exc, (asyncio.CancelledError, GeneratorExit)):
         raise exc
+
+    from ..services.live_sessions import SessionBusyError
+
+    if isinstance(exc, SessionBusyError):
+        return BackendError.wrap(exc, BackendErrorKind.BUSY, retryable=True)
+
+    from pydantic_ai.exceptions import (
+        ModelAuthenticationError,
+        ModelConnectionError,
+        ModelContextWindowExceededError,
+        ModelRateLimitError,
+        ModelRequestTimeout,
+        ModelServerError,
+        ModelUnavailableError,
+    )
+
+    if isinstance(exc, ModelContextWindowExceededError):
+        return BackendError.wrap(exc, BackendErrorKind.CONTEXT_OVERFLOW)
+    if isinstance(exc, ModelAuthenticationError):
+        return BackendError.wrap(exc, BackendErrorKind.AUTH)
+    if isinstance(exc, ModelRateLimitError):
+        return BackendError.wrap(exc, BackendErrorKind.RATE_LIMITED, retryable=True)
+    if isinstance(exc, (ModelConnectionError, ModelRequestTimeout, ModelUnavailableError, ModelServerError)):
+        return BackendError.wrap(exc, BackendErrorKind.UNAVAILABLE, retryable=True)
 
     status_code = getattr(exc, "status_code", None)
     if isinstance(status_code, int):
@@ -351,7 +403,13 @@ def wrap_error(exc: BaseException) -> BackendError:
         return BackendError.wrap(exc, BackendErrorKind.AUTH)
     if "429" in text or "rate limit" in text or "retry-after" in text:
         return BackendError.wrap(exc, BackendErrorKind.RATE_LIMITED, retryable=True)
-    if "context" in text and ("window" in text or "length" in text or "overflow" in text or "maximum" in text):
+    if (
+        ("context" in text and ("window" in text or "length" in text or "overflow" in text or "maximum" in text))
+        or "prompt is too long" in text
+        or "input is too long" in text
+        or "too many tokens" in text
+        or "token limit" in text
+    ):
         return BackendError.wrap(exc, BackendErrorKind.CONTEXT_OVERFLOW)
     return BackendError.wrap(exc, BackendErrorKind.UNKNOWN)
 
@@ -363,12 +421,15 @@ class PydanticAiBackend:
     """Pydantic AI v2 全满血原生后端。"""
 
     kind = KIND
-    capabilities: BackendCapabilities
     _results: dict[str, PydanticAiRunResult]
 
     def __init__(self) -> None:
-        self.capabilities = backend_capabilities()
         self._results = BoundedResultStore()
+
+    @property
+    def capabilities(self) -> BackendCapabilities:
+        """实时反映当前环境配置（避免构造期快照与运行期 ``approval_enabled()`` 漂移）。"""
+        return backend_capabilities()
 
     def result_for(self, run_id: str) -> PydanticAiRunResult | None:
         return self._results.get(run_id)
@@ -389,6 +450,8 @@ class PydanticAiBackend:
         from openai import OpenAIError
         from pydantic_ai.exceptions import AgentRunError, UserError
 
+        from ..services.live_sessions import SessionBusyError
+
         handled_errors: tuple[type[BaseException], ...] = (
             AgentRunError,
             UserError,
@@ -402,9 +465,10 @@ class PydanticAiBackend:
         )
         try:
             plan = await resolve_gateway_plan(ctx)
-            async for frame in self._run_with_slots(ctx, plan):
-                yield frame
-        except (BackendError, asyncio.CancelledError, GeneratorExit):
+            async with contextlib.aclosing(self._run_with_slots(ctx, plan)) as inner:
+                async for frame in inner:
+                    yield frame
+        except (BackendError, SessionBusyError, asyncio.CancelledError, GeneratorExit):
             raise
         except handled_errors as exc:
             logger.warning("pydantic-ai 本轮失败 run=%s err=%s", ctx.run_id, type(exc).__name__, exc_info=True)
@@ -422,8 +486,9 @@ class PydanticAiBackend:
                     "agent": self.kind,
                     "run_id": ctx.run_id,
                 }
-            async for frame in self._drive(ctx, plan):
-                yield frame
+            async with contextlib.aclosing(self._drive(ctx, plan)) as inner:
+                async for frame in inner:
+                    yield frame
         finally:
             slots.release()
 
@@ -518,13 +583,33 @@ class PydanticAiBackend:
             summary_model, summary_client = self._build_summary_model(plan, http_client=llm_http)
             clients_to_close.append(summary_client)
 
-            mcp_surface = await acquire_mcp_surface(ctx, approval_on=approval_enabled())
+            approval_on = self.capabilities.approval
+            mcp_surface = await acquire_mcp_surface(ctx, approval_on=approval_on)
             toolsets = [mcp_surface.toolset] if mcp_surface is not None else []
             instructions_text = await build_system_prompt(ctx)
             # 首轮请求前给水位估算补上系统提示底噪（拿到真实 input_tokens 后自动以网关上报为准）
-            gauge.baseline_tokens = max(0, int(len(instructions_text) / 2.2))
+            gauge.baseline_tokens = estimate_text_tokens(instructions_text)
+
+            from pydantic_ai.capabilities import AbstractCapability
+            from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+
+            step_usage: dict[str, int] = {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_write_tokens": 0,
+            }
+
+            class _StepUsageTracker(AbstractCapability[Any]):
+                """每完成一次上游模型请求立刻累记真实 usage，确保中途报错/中止也不丢成本台账。"""
+
+                async def after_model_request(self, _ctx: Any, *, request_context: Any, response: Any) -> Any:
+                    del request_context
+                    _merge_usage(step_usage, _usage_frame(getattr(response, "usage", None)))
+                    return response
 
             capabilities: list[Any] = [
+                _StepUsageTracker(),
                 build_steer_capability(live_state),
                 build_compaction_capability(
                     summary_model=summary_model,
@@ -548,7 +633,7 @@ class PydanticAiBackend:
                         parameter_description="中英文关键词列表（如 ['东盟', '域外法', 'asean'] 或 ['诉讼费']）。",
                     )
                 )
-            if mcp_surface is not None and approval_enabled():
+            if mcp_surface is not None and approval_on:
                 capabilities.append(self._build_approval_capability(ctx))
 
             agent: Agent[None, str] = Agent(
@@ -588,6 +673,15 @@ class PydanticAiBackend:
             next_prompt: str | list[Any] | None = first_prompt
             current_history = list(message_history)
             while next_prompt is not None:
+                for key in step_usage:
+                    step_usage[key] = 0
+                partial_deltas: list[str] = []
+                prompt_text_for_est = next_prompt if isinstance(next_prompt, str) else clean_prompt
+                attempt_input_est = (
+                    gauge.baseline_tokens
+                    + estimate_messages_tokens(current_history)
+                    + estimate_text_tokens(prompt_text_for_est)
+                )
                 live_state.run_task = asyncio.create_task(
                     self._consume_stream(
                         agent,
@@ -599,13 +693,42 @@ class PydanticAiBackend:
                     ),
                     name=f"pydantic-ai:{ctx.run_id}",
                 )
-                async for frame in self._merge(
-                    live_state.run_task,
-                    sink,
-                    route_session_id=session_id if registered_route else "",
-                ):
-                    yield frame
-                run_usage, all_messages = await live_state.run_task
+                async with contextlib.aclosing(
+                    self._merge(
+                        live_state.run_task,
+                        sink,
+                        route_session_id=session_id if registered_route else "",
+                    )
+                ) as merged:
+                    async for frame in merged:
+                        if frame is not None and frame.get("type") == "delta":
+                            piece = frame.get("content")
+                            if isinstance(piece, str) and piece:
+                                partial_deltas.append(piece)
+                        yield frame
+                try:
+                    run_usage, all_messages = await live_state.run_task
+                except BaseException as exc:
+                    if isinstance(exc, GeneratorExit):
+                        raise
+                    # 报错或用户 abort：把已完成步的真实 usage + 断流步估算补发给成本台账，
+                    # 并把已流出的半截正文写入会话历史（便于下一轮「继续」承接上下文）。
+                    partial_usage = dict(total_usage)
+                    _merge_usage(partial_usage, step_usage)
+                    partial_text = "".join(partial_deltas).strip()
+                    if partial_text and not any(step_usage.values()):
+                        partial_usage["input_tokens"] += max(1, attempt_input_est)
+                        partial_usage["output_tokens"] += max(1, estimate_text_tokens(partial_text))
+                    if any(partial_usage.values()):
+                        yield {"type": "usage", **partial_usage, "agent": self.kind, "run_id": ctx.run_id}
+                    if partial_text and not ctx.isolated:
+                        interrupted_history = [
+                            *current_history,
+                            ModelRequest(parts=[UserPromptPart(content=prompt_text_for_est)]),
+                            ModelResponse(parts=[TextPart(content=f"{partial_text}\n\n[本轮输出因中断未完成]")]),
+                        ]
+                        save_session_history(session=ctx.session, messages=interrupted_history, isolated=False)
+                    raise
                 if all_messages:
                     current_history = all_messages
                     save_session_history(session=ctx.session, messages=all_messages, isolated=ctx.isolated)
@@ -618,6 +741,8 @@ class PydanticAiBackend:
                 live_state.context_used = gauge.context_used
                 live_state.context_total = gauge.context_total
                 if live_state.aborted:
+                    if any(total_usage.values()):
+                        yield {"type": "usage", **total_usage, "agent": self.kind, "run_id": ctx.run_id}
                     raise asyncio.CancelledError("pydantic-ai run aborted")
                 next_prompt = live_state.pop_follow_up()
 

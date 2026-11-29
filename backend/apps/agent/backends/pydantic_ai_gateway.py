@@ -239,13 +239,52 @@ async def resolve_gateway_plan(ctx: RunContext) -> GatewayPlan:
 def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: str = "") -> bool:
     """判定该异常是否值得切换到下一个候选 Key / 降级模型。
 
-    严格遵循 ``gateway_profile`` 教训：400（参数错 / 上下文超窗）**绝不**重试降级，
-    避免 4 倍无效计费；429 / 502 / 503 / 504 / 连接超时才切换，并顺手给 ``key_health`` 记账。
+    严格遵循 ``gateway_profile`` 教训：400 / 超窗 / 模型不存在等客户端错**绝不**重试降级，
+    避免无效计费；401 / 429 / 5xx / 连接断链 / 读超时（含 Pydantic AI v2 翻译后的
+    ``ModelConnectionError`` / ``ModelTimeoutError`` / ``ModelRateLimitError`` /
+    ``ModelUnavailableError`` / ``ModelServerError`` / ``ModelEmptyResponseError``）才切换，
+    并按对应状态码向 ``key_health`` 记账。
     """
+    from pydantic_ai.exceptions import (
+        ModelAuthenticationError,
+        ModelConnectionError,
+        ModelContextWindowExceededError,
+        ModelEmptyResponseError,
+        ModelNotFoundError,
+        ModelRateLimitError,
+        ModelRequestRejectedError,
+        ModelRequestTimeout,
+        ModelSchemaTooComplexError,
+        ModelServerError,
+        ModelUnavailableError,
+    )
+
     status_code = getattr(exc, "status_code", None)
+
+    def _maybe_record(code: int) -> None:
+        if provider_name and api_key:
+            _record_failure(provider_name, api_key, code)
+
+    if isinstance(exc, (ModelContextWindowExceededError, ModelNotFoundError, ModelSchemaTooComplexError)):
+        return False
+    if isinstance(exc, ModelAuthenticationError):
+        _maybe_record(401)
+        return True
+    if isinstance(exc, ModelRequestRejectedError):
+        return False
+    if isinstance(exc, ModelRateLimitError):
+        _maybe_record(429)
+        return True
+    if isinstance(exc, (ModelUnavailableError, ModelServerError)):
+        code = status_code if isinstance(status_code, int) else 503
+        _maybe_record(code)
+        return True
+    if isinstance(exc, (ModelConnectionError, ModelRequestTimeout, ModelEmptyResponseError)):
+        return True
+
     if isinstance(status_code, int):
         if status_code in (401, 429, 500, 502, 503, 504):
-            _record_failure(provider_name, api_key, status_code)
+            _maybe_record(status_code)
             return True
         # 400 / 403 / 404 / 422 等客户端参数错绝不盲目降级重放
         return False
@@ -261,7 +300,7 @@ def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: s
     ):
         return True
     if cls_name == "RateLimitError":
-        _record_failure(provider_name, api_key, 429)
+        _maybe_record(429)
         return True
     if isinstance(exc, (ConnectionError, TimeoutError)):
         return True
@@ -358,21 +397,77 @@ def build_model_and_fallback(plan: GatewayPlan, *, http_client: Any) -> tuple[An
     if not plan.fallbacks:
         return primary_model, None, clients
 
+    # 按实际失败的候选模型对象精确归因 API Key，避免候选 Key 的 429 误扣到主 Key 头上；
+    # Broker 模式下不向 key_health 记账 broker token（Broker 内部已独立维护上游 Key 冷却）。
+    key_by_model_id: dict[int, str] = {
+        id(primary_model): "" if plan.via_broker else plan.primary.api_key,
+    }
     fallback_models: list[Any] = []
     for candidate in plan.fallbacks:
         fb_model, fb_client = build_model(candidate, http_client=http_client)
         fallback_models.append(fb_model)
+        key_by_model_id[id(fb_model)] = "" if plan.via_broker else candidate.api_key
         clients.append(fb_client)
 
-    # Broker 模式下不向 key_health 记账 broker token（Broker 内部已独立维护上游 Key 冷却）
-    key_for_health = "" if plan.via_broker else plan.primary.api_key
-    fallback_cap = ModelFallback(
+    @dataclass(init=False)
+    class _KeyHealthModelFallback(ModelFallback[Any]):
+        """按 ``ctx.model`` 精确给故障候选的 Key 记账，同时保持 ``for_run`` 浅拷贝兼容。"""
+
+        _provider_name: str
+        _key_by_model_id: dict[int, str]
+
+        def __init__(
+            self,
+            *models: Any,
+            provider_name: str,
+            key_map: dict[int, str],
+        ) -> None:
+            # 传给父类的 fallback_on 不带 api_key（纯谓词，零副作用）；真实记账在
+            # on_model_request_error 里按当前失败的 ctx.model 精确归因。
+            super().__init__(
+                *models,
+                fallback_on=lambda exc: should_fallback_error(exc),
+                sticky=True,
+            )
+            self._provider_name = provider_name
+            self._key_by_model_id = key_map
+
+        async def on_model_request_error(
+            self,
+            ctx: Any,
+            *,
+            request_context: Any,
+            error: Exception,
+        ) -> Any:
+            # 注意：ModelFallback 下 ctx.model 仍是步骤初始主模型，真正刚失败的候选在
+            # request_context.model（或 self._attempted_models[-1]）。
+            failed_model = getattr(request_context, "model", None)
+            if failed_model is None and self._attempted_models:
+                failed_model = self._attempted_models[-1]
+            if failed_model is None:
+                failed_model = getattr(ctx, "model", None)
+            failed_key = self._key_by_model_id.get(id(failed_model), "")
+            will_fallback = should_fallback_error(
+                error,
+                provider_name=self._provider_name,
+                api_key=failed_key,
+            )
+            if will_fallback:
+                logger.info(
+                    "pydantic-ai 候选模型请求失败，尝试切换下一候选 provider=%s model=%s err=%s",
+                    self._provider_name,
+                    getattr(failed_model, "model_name", ""),
+                    type(error).__name__,
+                )
+            return await super().on_model_request_error(
+                ctx,
+                request_context=request_context,
+                error=error,
+            )
+
+    fallback_cap = _KeyHealthModelFallback(
         *fallback_models,
-        fallback_on=lambda exc: should_fallback_error(
-            exc,
-            provider_name=plan.provider_name,
-            api_key=key_for_health,
-        ),
-        sticky=True,
+        provider_name=plan.provider_name,
+        key_map=key_by_model_id,
     )
     return primary_model, fallback_cap, clients

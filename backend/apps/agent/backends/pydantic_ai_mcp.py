@@ -86,7 +86,12 @@ _INVISIBLE_CHARS: tuple[tuple[str, str], ...] = (
 _REDACT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)"), "身份证"),
     (re.compile(r"(?<!\d)(\d{4})\d{8,11}(\d{4})(?!\d)"), "银行卡"),
-    (re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)"), "手机号"),
+    (
+        re.compile(r"(?<!\d)([1-8]\d{5})\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3})(?!\d)"),
+        "身份证",
+    ),
+    (re.compile(r"(?<!\d)((?:\+?86[\s\-]?)?1[3-9]\d)[\s\-]?\d{4}[\s\-]?(\d{4})(?!\d)"), "手机号"),
+    (re.compile(r"(?<!\d)(\(?0[1-9]\d{1,2}\)?[\s\-])\d{3,4}(\d{4})(?!\d)"), "座机号"),
 )
 
 
@@ -94,9 +99,21 @@ _REDACT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def tool_tier() -> str:
-    """本轮 MCP 工具面档位（默认 ``full``，配合混合 ``ToolSearch``；可设 ``lite``）。"""
-    raw = os.environ.get(TOOL_TIER_ENV, TIER_FULL).strip().lower()
-    return TIER_LITE if raw == TIER_LITE else TIER_FULL
+    """本轮 MCP 工具面档位（未设置时默认 ``full`` 配合混合 ``ToolSearch``；非法拼写告警并最小权限回退 ``lite``）。"""
+    raw = os.environ.get(TOOL_TIER_ENV, "").strip().lower()
+    if not raw or raw == TIER_FULL:
+        return TIER_FULL
+    if raw == TIER_LITE:
+        return TIER_LITE
+    logger.warning(
+        "%s=%r 不是合法档位（仅支持 %s / %s），按最小权限原则回退为 %s",
+        TOOL_TIER_ENV,
+        raw,
+        TIER_FULL,
+        TIER_LITE,
+        TIER_LITE,
+    )
+    return TIER_LITE
 
 
 def tool_search_enabled() -> bool:
@@ -284,6 +301,60 @@ def _scan_invisibles(text: str) -> list[str]:
     return [label for ch, label in _INVISIBLE_CHARS if ch in text]
 
 
+def _build_guard_notices(
+    *,
+    redaction_hits: list[str],
+    invisibles: list[str],
+    truncated_notice: str = "",
+) -> list[str]:
+    notices: list[str] = []
+    if redaction_hits:
+        unique_labels = "、".join(dict.fromkeys(redaction_hits))
+        notices.append(
+            f"[法穿守卫] 结果中的 {len(redaction_hits)} 处敏感号码（{unique_labels}）已脱敏。"
+            "如需完整号码，请通过业务页面查看，不要在答复中还原。"
+        )
+    if invisibles:
+        unique_invisibles = "、".join(dict.fromkeys(invisibles))
+        notices.append(
+            f"[法穿守卫] 正文含不可见字符（{unique_invisibles}）。"
+            "直接引用可能导致排版错乱或条款歧义——写入文书前建议先清洗。"
+        )
+    if truncated_notice:
+        notices.append(truncated_notice)
+    return notices
+
+
+def _guard_structured_value(
+    value: Any,
+    *,
+    redaction_hits: list[str],
+    invisibles: list[str],
+    depth: int = 0,
+) -> Any:
+    """递归清洗结构化工具返回值（支持任意深度的 ``dict`` / ``list`` / ``str``）。"""
+    if depth > 12 or value is None:
+        return value
+    if isinstance(value, str):
+        cleaned = _strip_fields_from_text(value)
+        redacted, hits = _redact_pii(cleaned)
+        redaction_hits.extend(hits)
+        invisibles.extend(_scan_invisibles(redacted))
+        return redacted
+    if isinstance(value, list):
+        return [
+            _guard_structured_value(item, redaction_hits=redaction_hits, invisibles=invisibles, depth=depth + 1)
+            for item in value
+        ]
+    if isinstance(value, dict):
+        return {
+            k: _guard_structured_value(v, redaction_hits=redaction_hits, invisibles=invisibles, depth=depth + 1)
+            for k, v in value.items()
+            if k not in _INTERNAL_FIELDS
+        }
+    return value
+
+
 def guard_tool_text(text: str, *, max_chars: int | None = None) -> str:
     """对单段文本工具结果执行四道守卫（剥内部字段 / 脱敏 / 不可见字符提示 / 超长截断）。"""
     cleaned = _strip_fields_from_text(text)
@@ -300,39 +371,66 @@ def guard_tool_text(text: str, *, max_chars: int | None = None) -> str:
             "如需后续内容，请使用分页参数或缩小查询范围。"
         )
 
-    notices: list[str] = []
-    if redaction_hits:
-        unique_labels = "、".join(dict.fromkeys(redaction_hits))
-        notices.append(
-            f"[法穿守卫] 结果中的 {len(redaction_hits)} 处敏感号码（{unique_labels}）已脱敏。"
-            "如需完整号码，请通过业务页面查看，不要在答复中还原。"
-        )
-    if invisibles:
-        notices.append(
-            f"[法穿守卫] 正文含不可见字符（{'、'.join(invisibles)}）。"
-            "直接引用可能导致排版错乱或条款歧义——写入文书前建议先清洗。"
-        )
-    if truncated_notice:
-        notices.append(truncated_notice)
-
+    notices = _build_guard_notices(
+        redaction_hits=redaction_hits,
+        invisibles=invisibles,
+        truncated_notice=truncated_notice,
+    )
     if not notices:
         return redacted
+    logger.info(
+        "pydantic-ai 文本工具守卫触发 redactions=%d invisibles=%d truncated=%s",
+        len(redaction_hits),
+        len(invisibles),
+        bool(truncated_notice),
+    )
     return f"{redacted}\n\n" + "\n".join(notices)
 
 
 def guard_tool_result(value: Any, *, max_chars: int | None = None) -> Any:
-    """对 ``process_tool_call`` 返回值应用守卫（支持 str / dict / list，非文本原样保留）。"""
+    """对 ``process_tool_call`` 返回值应用递归四道守卫（保持 ``dict``/``list`` 合法 JSON 结构）。"""
     if isinstance(value, str):
         return guard_tool_text(value, max_chars=max_chars)
-    if isinstance(value, dict):
-        stripped = _strip_internal_fields(value)
-        as_text = json.dumps(stripped, ensure_ascii=False, default=str)
-        guarded = guard_tool_text(as_text, max_chars=max_chars)
-        if guarded == as_text:
-            return stripped
-        return guarded
-    if isinstance(value, list):
-        return [guard_tool_text(item, max_chars=max_chars) if isinstance(item, str) else item for item in value]
+    if isinstance(value, (dict, list)):
+        redaction_hits: list[str] = []
+        invisibles: list[str] = []
+        cleaned = _guard_structured_value(value, redaction_hits=redaction_hits, invisibles=invisibles)
+        as_text = json.dumps(cleaned, ensure_ascii=False, default=str)
+        limit = max_tool_result_chars() if max_chars is None else max_chars
+        truncated_notice = ""
+        if limit > 0 and len(as_text) > limit:
+            omitted = len(as_text) - limit
+            truncated_notice = (
+                f"[法穿守卫] 工具返回超长已安全截断（保留前 {limit} 字符，省略 {omitted} 字符）。"
+                "如需后续内容，请使用分页参数或缩小查询范围。"
+            )
+            notices = _build_guard_notices(
+                redaction_hits=redaction_hits,
+                invisibles=invisibles,
+                truncated_notice=truncated_notice,
+            )
+            logger.info(
+                "pydantic-ai 结构化工具守卫触发截断 orig_chars=%d limit=%d redactions=%d",
+                len(as_text),
+                limit,
+                len(redaction_hits),
+            )
+            return {
+                "_truncated": True,
+                "_guard_notice": "\n".join(notices),
+                "preview": as_text[:limit],
+            }
+
+        notices = _build_guard_notices(redaction_hits=redaction_hits, invisibles=invisibles)
+        if notices:
+            logger.info(
+                "pydantic-ai 结构化工具守卫触发 redactions=%d invisibles=%d",
+                len(redaction_hits),
+                len(invisibles),
+            )
+            if isinstance(cleaned, dict):
+                return {**cleaned, "_guard_notice": "\n".join(notices)}
+        return cleaned
     return value
 
 
@@ -581,6 +679,13 @@ async def acquire_mcp_surface(
 
         toolset = toolset.approval_required(_needs_approval)
 
+    logger.info(
+        "pydantic-ai MCP 工具面就绪 tier=%s tool_search=%s approval=%s session=%s",
+        tier,
+        use_search,
+        approval_on,
+        ctx.session.session_id,
+    )
     return PreparedMcpSurface(toolset=toolset, pool_entry=entry, use_tool_search=use_search)
 
 

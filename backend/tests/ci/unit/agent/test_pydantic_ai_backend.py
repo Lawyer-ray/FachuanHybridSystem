@@ -146,23 +146,71 @@ class TestGatewayFallbackAndThinking:
         ]
 
     def test_should_fallback_never_retries_400_and_records_429(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pydantic_ai.exceptions import (
+            ModelConnectionError,
+            ModelContextWindowExceededError,
+            ModelHTTPError,
+            ModelRateLimitError,
+            ModelTimeoutError,
+            ModelUnavailableError,
+        )
+
         recorded: list[tuple[str, str, int]] = []
         monkeypatch.setattr(gw_mod, "_record_failure", lambda p, k, s: recorded.append((p, k, s)))
 
-        class _HttpErr(RuntimeError):
-            def __init__(self, code: int) -> None:
-                super().__init__(f"http {code}")
-                self.status_code = code
-
         fake_key = "k1"
-        assert gw_mod.should_fallback_error(_HttpErr(400), provider_name="gw", api_key=fake_key) is False
+        assert (
+            gw_mod.should_fallback_error(
+                ModelHTTPError(status_code=400, model_name="kimi-2.6"),
+                provider_name="gw",
+                api_key=fake_key,
+            )
+            is False
+        )
+        assert (
+            gw_mod.should_fallback_error(
+                ModelContextWindowExceededError(model_name="kimi-2.6", message="too long"),
+                provider_name="gw",
+                api_key=fake_key,
+            )
+            is False
+        )
         assert recorded == []
 
-        assert gw_mod.should_fallback_error(_HttpErr(429), provider_name="gw", api_key=fake_key) is True
+        assert (
+            gw_mod.should_fallback_error(
+                ModelRateLimitError(model_name="kimi-2.6", message="429"),
+                provider_name="gw",
+                api_key=fake_key,
+            )
+            is True
+        )
         assert recorded == [("gw", fake_key, 429)]
 
-        assert gw_mod.should_fallback_error(_HttpErr(503), provider_name="gw", api_key=fake_key) is True
-        assert gw_mod.should_fallback_error(ConnectionError("reset")) is True
+        assert (
+            gw_mod.should_fallback_error(
+                ModelUnavailableError(model_name="kimi-2.6", message="503"),
+                provider_name="gw",
+                api_key=fake_key,
+            )
+            is True
+        )
+        assert (
+            gw_mod.should_fallback_error(
+                ModelConnectionError(model_name="kimi-2.6", message="connection reset"),
+                provider_name="gw",
+                api_key=fake_key,
+            )
+            is True
+        )
+        assert (
+            gw_mod.should_fallback_error(
+                ModelTimeoutError(model_name="kimi-2.6", message="read timeout"),
+                provider_name="gw",
+                api_key=fake_key,
+            )
+            is True
+        )
 
     def test_record_failure_calls_mark_cooling_with_bounded_ttl(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from apps.core.llm import key_health
@@ -405,40 +453,60 @@ class TestHistoryAndLegalCompaction:
 
     @pytest.mark.asyncio
     async def test_legal_compaction_emits_events_and_compacts(self) -> None:
-        from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+        from pydantic_ai import Agent
+        from pydantic_ai.messages import CompactionPart, ModelRequest, ModelResponse, TextPart, UserPromptPart
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
         from pydantic_ai.models.test import TestModel
+
+        summary_calls = 0
+
+        class _CountingSummaryModel(TestModel):
+            async def request(self, *args: Any, **kwargs: Any) -> Any:
+                nonlocal summary_calls
+                summary_calls += 1
+                return await super().request(*args, **kwargs)
 
         sink = mod._EventSink(_make_ctx(), mod.KIND)
         gauge = hist_mod.ContextGauge()
         cap = hist_mod.build_compaction_capability(
-            summary_model=TestModel(custom_output_text="【案件与主体】某买卖合同纠纷；标的额 100 万。"),
+            summary_model=_CountingSummaryModel(custom_output_text="【案件与主体】某买卖合同纠纷；标的额 100 万。"),
             sink=sink,
             gauge=gauge,
             trigger_tokens=50,
             keep_recent=2,
         )
-        messages: list[Any] = [
+        history: list[Any] = [
             ModelRequest(parts=[UserPromptPart(content="第一轮详细案情描述" * 30)]),
             ModelResponse(parts=[TextPart(content="第一轮详细分析" * 30)]),
             ModelRequest(parts=[UserPromptPart(content="第二轮追问" * 30)]),
             ModelResponse(parts=[TextPart(content="第二轮分析" * 30)]),
-            ModelRequest(parts=[UserPromptPart(content="最新追问")]),
-            ModelResponse(parts=[TextPart(content="最新回答")]),
+            ModelRequest(parts=[UserPromptPart(content="第三轮追问" * 30)]),
+            ModelResponse(parts=[TextPart(content="第三轮分析" * 30)]),
         ]
 
-        @dataclass
-        class _ReqCtx:
-            messages: list[Any]
+        def _answer(_messages: list[Any], _info: AgentInfo) -> ModelResponse:
+            return ModelResponse(parts=[TextPart(content="已核对完毕。")])
 
-        req_ctx = _ReqCtx(messages=messages)
-        updated = await cap.before_model_request(None, req_ctx)
-        assert len(updated.messages) == 3  # 1 summary + 2 recent
-        assert "早期对话法律工作备忘" in str(updated.messages[0].parts[0].content)
+        agent: Agent[None, str] = Agent(FunctionModel(_answer), capabilities=[cap], instructions="你是法律助手")
+        result = await agent.run("最新追问", message_history=history)
+        all_msgs = result.all_messages()
+        assert len(all_msgs) < len(history)
+        assert any(isinstance(p, CompactionPart) for m in all_msgs for p in m.parts)
+        joined = "\n".join(str(m) for m in all_msgs)
+        assert "早期对话法律工作备忘" in joined
+        assert "第一轮详细案情描述" not in joined
         assert gauge.compactions == 1
+        assert summary_calls == 1
         events = sink.drain_nowait()
         assert [e["type"] for e in events] == ["compaction", "compaction"]
         assert events[0]["phase"] == "start"
         assert events[1]["phase"] == "end"
+
+        # 第二轮承接压缩后的 all_messages：不再重复摘要同一段早期历史
+        summary_calls = 0
+        result2 = await agent.run("继续追问", message_history=all_msgs)
+        assert summary_calls == 0
+        assert "第一轮详细案情描述" not in "\n".join(str(m) for m in result2.all_messages())
 
 
 class TestLiveControlSteerAndEndToEnd:
@@ -808,7 +876,7 @@ class TestAnthropicBrokerCrossWorkerAndMultimodal:
         from apps.agent.services import compact_service
 
         hist_mod.clear_session_history("sess-manual-compact")
-        sess = SimpleNamespace(
+        sess: Any = SimpleNamespace(
             session_id="sess-manual-compact", agent_kind="pydantic-ai", llm_model="kimi-2.6", pk=None
         )
         msgs: list[Any] = [
@@ -1095,3 +1163,306 @@ class TestSuperCarClosures:
         assert routes_registered == ["sess-norm-chk"]
         assert routes_unregistered == ["sess-norm-chk"]
         hist_mod.clear_session_history("sess-norm-chk")
+
+
+class TestHardeningRegressions:
+    """23 项审计加固的端到端回归测试（网关 Key 归因 / MCP 守卫 / 多模态魔数 / 历史锚点 / 流式收尾）。"""
+
+    @pytest.mark.asyncio
+    async def test_fallback_records_failure_against_actual_failing_candidate_key(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pydantic_ai import Agent
+        from pydantic_ai.exceptions import FallbackExceptionGroup, ModelHTTPError
+        from pydantic_ai.models.function import FunctionModel
+
+        recorded: list[tuple[str, str, int]] = []
+        monkeypatch.setattr(gw_mod, "_record_failure", lambda p, k, s: recorded.append((p, k, s)))
+
+        def _fake_build_model(cand: gw_mod.ModelCandidate, *, http_client: Any) -> tuple[Any, Any]:
+            del http_client
+
+            def _raise_429(_msgs: Any, _info: Any, _k: str = cand.api_key) -> Any:
+                raise ModelHTTPError(status_code=429, model_name=f"m:{_k}")
+
+            return FunctionModel(_raise_429), SimpleNamespace(close=_noop_async)
+
+        monkeypatch.setattr(gw_mod, "build_model", _fake_build_model)
+        key_a = "sk-primary"
+        key_b = "sk-second"
+        c_primary = gw_mod.ModelCandidate(
+            provider_name="gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_key=key_a,
+            model="kimi-2.6",
+            thinking_wire={},
+            thinking_enabled=False,
+            supports_thinking=False,
+        )
+        c_second = gw_mod.ModelCandidate(
+            provider_name="gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_key=key_b,
+            model="kimi-2.6",
+            thinking_wire={},
+            thinking_enabled=False,
+            supports_thinking=False,
+        )
+        plan = gw_mod.GatewayPlan(primary=c_primary, fallbacks=(c_second,), provider_name="gw")
+        primary_model, fb_cap, _clients = gw_mod.build_model_and_fallback(plan, http_client=None)
+        assert fb_cap is not None
+        agent: Agent[None, str] = Agent(primary_model, capabilities=[fb_cap])
+        with pytest.raises(FallbackExceptionGroup):
+            await agent.run("ping")
+        assert recorded == [("gw", key_a, 429), ("gw", key_b, 429)]
+
+    def test_mcp_guard_recursive_list_valid_json_truncation_and_extended_pii(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import json
+
+        nested = [{"_debug": "x", "sql": "SELECT 1", "mobile": "13812345678"}]  # privacy-allow
+        guarded_list = mcp_mod.guard_tool_result(nested)
+        assert isinstance(guarded_list, list)
+        dumped = json.dumps(guarded_list, ensure_ascii=False)
+        assert "_debug" not in dumped
+        assert "SELECT 1" not in dumped
+        assert "13812345678" not in dumped  # privacy-allow
+        assert "138****5678" in dumped
+
+        truncated = mcp_mod.guard_tool_result({"items": ["甲" * 5000]}, max_chars=100)
+        assert isinstance(truncated, dict)
+        assert truncated["_truncated"] is True
+        assert "[法穿守卫]" in truncated["_guard_notice"]
+        # 序列化后必须为合法 JSON
+        assert json.loads(json.dumps(truncated, ensure_ascii=False))["_truncated"] is True
+
+        pii_text = "身份证110101900101123 / 手机+8613812345678 / 手机138 1234 5678 / 座机010-88886666"  # privacy-allow
+        redacted, kinds = mcp_mod._redact_pii(pii_text)
+        assert "110101900101123" not in redacted
+        assert "13812345678" not in redacted  # privacy-allow
+        assert "138 1234 5678" not in redacted
+        assert "88886666" not in redacted
+        assert {"身份证", "手机号", "座机号"}.issubset(set(kinds))
+
+        monkeypatch.setenv(mod.TOOL_TIER_ENV, "light")
+        assert mcp_mod.tool_tier() == "lite"
+
+    def test_multimodal_rejects_empty_media_root_and_disguised_svg(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from django.conf import settings as dj_settings
+
+        monkeypatch.setattr(dj_settings, "MEDIA_ROOT", "")
+        assert mm_mod._safe_read_media_bytes("any.png", max_bytes=1024) is None
+
+        svg_bytes = b"<svg onload=alert(1)>" + b"A" * 32
+        assert mm_mod.sniff_image_mime(svg_bytes) is None
+        assert mm_mod._resolve_media_type("image/png", "fake.png", content=svg_bytes) is None
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+        assert mm_mod.sniff_image_mime(png_bytes) == "image/png"
+        assert mm_mod._resolve_media_type("image/png", "real.png", content=png_bytes) == "image/png"
+
+    def test_history_cjk_tokens_extended_anchors_and_head_tail_summary(self) -> None:
+        from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+
+        cjk = "本院认为被告应于2023年12月31日前支付货款人民币1,234,567.00元并承担逾期利息。" * 100
+        est = hist_mod.estimate_messages_tokens([ModelRequest(parts=[UserPromptPart(content=cjk)])])
+        assert est >= int(len(cjk) * 0.75)
+
+        anchors = hist_mod.extract_legal_hard_anchors(
+            [
+                ModelResponse(
+                    parts=[
+                        TextPart(
+                            content=(
+                                "依据法释〔2023〕1号与《民法典》第五百七十七条之一，"
+                                "标的壹仟万元及50万美元，上诉期为十五日，案号（2021）京0105民初1234号。"  # privacy-allow
+                            )
+                        )
+                    ]
+                )
+            ]
+        )
+        for token in ("法释〔2023〕1号", "壹仟万元", "50万美元", "上诉期为十五日", "第五百七十七条之一"):
+            assert token in anchors
+
+        head = "HEAD-ANCHOR 标的1000万元"
+        rendered = hist_mod._render_messages_for_summary(
+            [
+                ModelRequest(parts=[UserPromptPart(content=head)]),
+                ModelRequest(parts=[UserPromptPart(content="X" * 3000)]),
+                ModelRequest(parts=[UserPromptPart(content="Y" * 3000)]),
+                ModelRequest(parts=[UserPromptPart(content="TAIL-ANCHOR 违约金核对完毕")]),
+            ],
+            max_chars=2000,
+        )
+        assert "HEAD-ANCHOR" in rendered
+        assert "TAIL-ANCHOR" in rendered
+
+    def test_usage_deducts_cache_write_and_error_classification(self) -> None:
+        from apps.agent import errors as agent_errors
+        from apps.agent.services.live_sessions import SessionBusyError
+
+        frame = mod._usage_frame(
+            SimpleNamespace(input_tokens=10000, output_tokens=500, cache_read_tokens=8000, cache_write_tokens=1000)
+        )
+        assert frame is not None
+        assert frame["input_tokens"] == 1000
+
+        anth = mod.wrap_error(RuntimeError("prompt is too long: 210000 tokens > 200000 maximum"))
+        assert anth.kind == BackendErrorKind.CONTEXT_OVERFLOW
+
+        busy_exc = SessionBusyError("会话 sess-1 已有运行中的对话")
+        assert mod.wrap_error(busy_exc).kind == BackendErrorKind.BUSY
+        projected = agent_errors.project(busy_exc)
+        assert projected["code"] == "turn_still_running"
+
+    def test_event_sink_coalesces_deltas_without_dropping_content(self) -> None:
+        sink = mod._EventSink(_make_ctx(), mod.KIND)
+        sink.MAXSIZE = 2
+        sink.queue = asyncio.Queue(maxsize=2)
+        for idx in range(5):
+            sink.push({"type": "delta", "content": f"a{idx}"})
+        frames = sink.drain_nowait()
+        assert "".join(str(f.get("content", "")) for f in frames) == "a0a1a2a3a4"
+        assert sink._dropped == 0
+
+    def test_run_slots_enforces_limit_across_event_loops(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import threading
+
+        monkeypatch.setenv(ctrl_mod.MAX_RUNS_ENV, "1")
+        slots = ctrl_mod.RunSlots()
+        loop_a_acquired = threading.Event()
+        release_loop_a = threading.Event()
+        loop_b_waited: list[bool] = []
+
+        def _worker_a() -> None:
+            async def _run() -> None:
+                waited, _ = await slots.acquire()
+                assert waited is False
+                loop_a_acquired.set()
+                await asyncio.to_thread(release_loop_a.wait, 5.0)
+                slots.release()
+
+            asyncio.run(_run())
+
+        def _worker_b() -> None:
+            async def _run() -> None:
+                waited, _ = await slots.acquire()
+                loop_b_waited.append(waited)
+                slots.release()
+
+            asyncio.run(_run())
+
+        t_a = threading.Thread(target=_worker_a)
+        t_b = threading.Thread(target=_worker_b)
+        t_a.start()
+        assert loop_a_acquired.wait(timeout=5.0)
+        t_b.start()
+        # 给线程 B 足够时间进入跨 loop 排队状态再放行线程 A
+        threading.Event().wait(0.05)
+        release_loop_a.set()
+        t_a.join(timeout=5.0)
+        t_b.join(timeout=5.0)
+        assert loop_b_waited == [True]
+
+    @pytest.mark.asyncio
+    async def test_midstream_error_abort_usage_aclose_and_dynamic_capabilities(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pydantic_ai.messages import ModelResponse, TextPart
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        backend = mod.PydanticAiBackend()
+        monkeypatch.setenv(mod.APPROVAL_ENV, "0")
+        assert backend.capabilities.approval is False
+        monkeypatch.setenv(mod.APPROVAL_ENV, "1")
+        assert backend.capabilities.approval is True
+
+        settings = GatewaySettings(
+            name="test-gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_keys=("sk-1",),
+            models=("kimi-2.6",),
+            default_model="kimi-2.6",
+        )
+        monkeypatch.setattr(gw_mod, "get_gateway_settings", lambda _hint: settings)
+        monkeypatch.setenv(mod.APPROVAL_ENV, "0")
+
+        releases = 0
+
+        async def _fake_acquire(_ctx: RunContext, *, approval_on: bool) -> mcp_mod.PreparedMcpSurface:
+            del approval_on
+            from pydantic_ai.toolsets import FunctionToolset
+
+            ts: FunctionToolset[None] = FunctionToolset()
+            entry = mcp_mod._PooledEntry(
+                key=("u", "h", "s", "full"),
+                toolset=ts,
+                http_client=None,
+                loop=asyncio.get_running_loop(),
+                last_used=0.0,
+                leases=1,
+            )
+            return mcp_mod.PreparedMcpSurface(toolset=ts, pool_entry=entry, use_tool_search=False)
+
+        async def _fake_release(_surface: Any, *, broken: bool = False) -> None:
+            nonlocal releases
+            del broken
+            releases += 1
+
+        monkeypatch.setattr(mod, "acquire_mcp_surface", _fake_acquire)
+        monkeypatch.setattr(mod, "release_mcp_surface", _fake_release)
+        monkeypatch.setattr(
+            backend,
+            "_build_summary_model",
+            lambda _p, *, http_client: (
+                FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("摘要")])),
+                SimpleNamespace(close=_noop_async),
+            ),
+        )
+
+        # 1) 中途报错仍产出 usage 帧并留存半截历史
+        async def _boom(_msgs: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            yield "前半段分析"
+            raise RuntimeError("mid-stream boom")
+
+        monkeypatch.setattr(
+            mod,
+            "build_model_and_fallback",
+            lambda _p, *, http_client: (FunctionModel(stream_function=_boom), None, []),
+        )
+        hist_mod.clear_session_history("sess-mid-err")
+        seen: list[dict[str, Any]] = []
+        with pytest.raises(BackendError):
+            async for frame in backend.stream(_make_ctx(session_id="sess-mid-err")):
+                if frame is not None:
+                    seen.append(frame)
+        assert any(f["type"] == "usage" and f["output_tokens"] > 0 for f in seen)
+        saved = hist_mod.get_history_store().get("sess-mid-err")
+        assert saved is not None and "前半段分析" in str(saved[-1].parts[0].content)
+        hist_mod.clear_session_history("sess-mid-err")
+
+        # 2) 客户端 aclose 立即归还 MCP 租约（不等 GC）
+        async def _slow(_msgs: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            yield "第一段"
+            await asyncio.sleep(5.0)
+            yield "第二段"
+
+        monkeypatch.setattr(
+            mod,
+            "build_model_and_fallback",
+            lambda _p, *, http_client: (FunctionModel(stream_function=_slow), None, []),
+        )
+        releases = 0
+        agen = backend.stream(_make_ctx(session_id="sess-aclose-imm"))
+        async for frame in agen:
+            if frame is not None and frame.get("type") == "delta":
+                break
+        await agen.aclose()
+        assert releases == 1

@@ -44,8 +44,11 @@ HISTORY_CACHE_MAX_BYTES = 512 * 1024
 #: 跨进程缓存读写降级异常元组（模块级拼合，满足 mypy 静态检查）。
 _SHARED_CACHE_ERRORS: tuple[type[BaseException], ...] = CACHE_ERRORS + (ValueError, TypeError)
 
-#: 单张多模态图片在上下文估算中的折算字符数（对应约 1500 tokens）。
-_BINARY_PART_ESTIMATED_CHARS = 3300
+#: 单张多模态图片在上下文估算中的折算 token 数（对应高分辨率视觉块约 1500 tokens）。
+_BINARY_PART_ESTIMATED_TOKENS = 1500
+
+#: 中日韩及全角标点正则（用于区分 CJK 与 ASCII 的 token 密度）。
+_CJK_CHAR_RE = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u3000-\u303f]")
 
 #: 与 ``services/history.render_transcript`` 对齐的外壳标记，用于剥离重复 transcript。
 _TRANSCRIPT_HEADER = "以下是与法穿 AI 法律助手的历史对话记录（供延续上下文）"
@@ -357,34 +360,47 @@ def save_session_history(*, session: Any, messages: list[Any], isolated: bool) -
 # ── Token 估算与安全切割点 ────────────────────────────────────────────────
 
 
-def _part_char_len(part: Any) -> int:
+def estimate_text_tokens(text: str) -> int:
+    """按中英字符密度保守估算文本 token 数（CJK ~1.2 tok/字，ASCII/数字 ~0.4 tok/字符）。
+
+    中文法律文书在常见 BPE 分词器（Qwen / Kimi / Claude）下通常落在 0.9–1.3 token/字，
+    用保守偏高口径可确保自动压缩在真正撞上模型窗口**之前**触发。
+    """
+    if not text:
+        return 0
+    cjk_count = len(_CJK_CHAR_RE.findall(text))
+    other_count = len(text) - cjk_count
+    return max(1, int(cjk_count * 1.2 + other_count * 0.4))
+
+
+def _part_estimated_tokens(part: Any) -> int:
     total = 0
     for attr in ("content", "args"):
         val = getattr(part, attr, None)
         if isinstance(val, str):
-            total += len(val)
+            total += estimate_text_tokens(val)
         elif isinstance(val, (list, tuple)):
             for item in val:
                 if isinstance(item, str):
-                    total += len(item)
+                    total += estimate_text_tokens(item)
                 elif hasattr(item, "data") and hasattr(item, "media_type"):
-                    total += _BINARY_PART_ESTIMATED_CHARS
+                    total += _BINARY_PART_ESTIMATED_TOKENS
                 elif item is not None:
-                    total += len(str(item))
+                    total += estimate_text_tokens(str(item))
         elif val is not None:
-            total += len(str(val))
+            total += estimate_text_tokens(str(val))
     return total
 
 
 def estimate_messages_tokens(messages: list[Any]) -> int:
-    """保守估算消息列表的 token 数（中英混排法务文本按 ~2.2 字符/token + 消息开销）。"""
-    chars = 0
+    """保守估算消息列表的 token 数（区分 CJK 与 ASCII 密度 + 单条消息结构开销）。"""
+    tokens = 0
     for msg in messages:
         parts = getattr(msg, "parts", ()) or ()
         for part in parts:
-            chars += _part_char_len(part)
-        chars += 32
-    return int(chars / 2.2)
+            tokens += _part_estimated_tokens(part)
+        tokens += 12
+    return tokens
 
 
 def _has_tool_return(message: Any) -> bool:
@@ -397,6 +413,13 @@ def _has_tool_return(message: Any) -> bool:
 def _has_tool_call(message: Any) -> bool:
     for part in getattr(message, "parts", ()) or ():
         if getattr(part, "part_kind", "") == "tool-call":
+            return True
+    return False
+
+
+def _has_compaction_part(message: Any) -> bool:
+    for part in getattr(message, "parts", ()) or ():
+        if getattr(part, "part_kind", "") == "compaction":
             return True
     return False
 
@@ -423,33 +446,59 @@ def _render_messages_for_summary(messages: list[Any], *, max_chars: int = 36_000
                 lines.append(f"【律师】{str(getattr(part, 'content', '') or '')[:3000]}")
             elif pk == "text":
                 lines.append(f"【助手】{str(getattr(part, 'content', '') or '')[:3000]}")
+            elif pk == "compaction":
+                lines.append(f"【历史摘要】{str(getattr(part, 'content', '') or '')[:3000]}")
             elif pk == "tool-call":
                 lines.append(f"【调工具:{getattr(part, 'tool_name', '')}】{str(getattr(part, 'args', ''))[:800]}")
             elif pk in ("tool-return", "retry-prompt"):
                 lines.append(f"【工具结果:{getattr(part, 'tool_name', '')}】{str(getattr(part, 'content', ''))[:1500]}")
     joined = "\n\n".join(lines)
     if len(joined) > max_chars:
-        return joined[-max_chars:]
+        # 头尾双保留：前 35% 守住首轮案情/主体/标的额硬锚点，后 65% 守住最新进展
+        marker = "\n\n...[中间对话已略，保留首部案情锚点与尾部最新进展]...\n\n"
+        budget = max(0, max_chars - len(marker))
+        if budget < 40:
+            return joined[:max_chars]
+        head_budget = max(1, int(budget * 0.35))
+        tail_budget = max(0, budget - head_budget)
+        return f"{joined[:head_budget]}{marker}{joined[-tail_budget:] if tail_budget else ''}"
     return joined
 
 
-#: 法律硬锚点正则（与 ``pi/compaction-takeover.ts`` 同源，零幻觉机械抽取，绝不靠 LLM 记忆碰运气）。
+#: 法律硬锚点正则（与 ``pi/compaction-takeover.ts`` 同源并补全司法解释文号/大写金额/外币/中文期限/之一条款）。
 _ANCHOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
-        "案号",
+        "案号与文号",
         re.compile(
-            r"[（(]\s*\d{4}\s*[）)]\s*[\u4e00-\u9fa5A-Za-z0-9]{1,20}?[民刑行执商知破][\u4e00-\u9fa5]{0,6}?\d{1,8}\s*号"
+            r"(?:[\u4e00-\u9fa5]{1,3}[释发办字通])?[（(\[〔]\s*\d{4}\s*[）)\]〕]\s*"
+            r"[\u4e00-\u9fa5A-Za-z0-9]{0,20}?\d{1,8}\s*号"
         ),
     ),
     (
         "引用法条",
         re.compile(
-            r"《[^》]{2,40}》\s*第[一二三四五六七八九十百千零〇\d]+条(?:第[一二三四五六七八九十百千零〇\d]+款)?"
+            r"《[^》]{2,40}》\s*第[一二三四五六七八九十百千零〇\d]+条"
+            r"(?:之[一二三四五六七八九十\d]+)?"
+            r"(?:第[一二三四五六七八九十百千零〇\d]+[款项])?"
         ),
     ),
-    ("金额", re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:万|亿)?\s*元")),
+    (
+        "金额",
+        re.compile(
+            r"(?:\d[\d,]*(?:\.\d+)?\s*(?:万|亿)?\s*(?:人民币|美|港|欧|日|英)?(?:元|镑|港币)|"
+            r"(?:人民币|美元|港币|欧元)?[壹贰叁肆伍陆柒捌玖拾佰仟万亿零整]{2,20}元)"
+        ),
+    ),
     ("关键日期", re.compile(r"(?:\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)")),
-    ("期限提示", re.compile(r"(?:还有|剩余|逾期)\s*\d+\s*[天日]")),
+    (
+        "期限提示",
+        re.compile(
+            r"(?:(?:还有|剩余|逾期)\s*[\d一二三四五六七八九十百千零〇]+\s*[天日月年]|"
+            r"(?:上诉|举证|答辩|履行|有效|申请|质证|异议|宽限|催告|诉讼时效)期[限间]?"
+            r"(?:为|是|共|不超过|不少于)?\s*[\d一二三四五六七八九十百千零〇]+\s*[天日月年]|"
+            r"[\d一二三四五六七八九十百千零〇]+\s*[天日]内)"
+        ),
+    ),
 )
 _MAX_ANCHORS_PER_CATEGORY = 20
 
@@ -521,6 +570,60 @@ async def summarize_messages_legal(older: list[Any], *, summary_model: Any | Non
     return f"{anchors}\n\n{summary_text}" if anchors else summary_text
 
 
+def _choose_compaction_split(
+    messages: list[Any],
+    *,
+    keep_recent: int,
+    threshold: int,
+    overflow: bool,
+) -> int:
+    """选择安全切割点：在保 ``tool_call/tool_return`` 配对前提下，确保压缩后尾部低于水位。
+
+    若固定 ``keep_recent`` 仍含多条超大消息（如单条 4000 字）导致压缩完依旧超过触发线，
+    则逐步收缩保留条数（最低保留最后 1 条当前请求），避免下一轮立刻重复压缩付费。
+    """
+    n = len(messages)
+    if n <= 1:
+        return 0
+    effective_keep = min(keep_recent, max(1, n - 1))
+    split = find_safe_split_index(messages, keep_recent=effective_keep)
+    if overflow and split <= 0:
+        for candidate_keep in range(effective_keep - 1, 0, -1):
+            split = find_safe_split_index(messages, keep_recent=candidate_keep)
+            if split > 0:
+                effective_keep = candidate_keep
+                break
+
+    if split <= 0:
+        return 0
+
+    # 目标尾部预算：压缩后尾部控制在触发水位的 60% 以内，避免下轮无谓重压
+    tail_budget = max(200, int(threshold * 0.6))
+    while effective_keep > 1 and estimate_messages_tokens(messages[split:]) > tail_budget:
+        next_keep = effective_keep - 1
+        next_split = find_safe_split_index(messages, keep_recent=next_keep)
+        if next_split <= split:
+            break
+        effective_keep = next_keep
+        split = next_split
+    return split
+
+
+def _extract_leading_standing_system_parts(messages: list[Any]) -> list[Any]:
+    """取出首条 ``ModelRequest`` 开头的常驻 ``SystemPromptPart``（满足 2.77 ``CompactionResult`` 校验）。"""
+    from pydantic_ai.messages import ModelRequest
+
+    if not messages or not isinstance(messages[0], ModelRequest):
+        return []
+    leading: list[Any] = []
+    for part in messages[0].parts:
+        if getattr(part, "part_kind", "") == "system-prompt" and getattr(part, "scope", None) != "request":
+            leading.append(part)
+        else:
+            break
+    return leading
+
+
 def build_compaction_capability(
     *,
     summary_model: Any | None,
@@ -531,9 +634,17 @@ def build_compaction_capability(
     trigger_tokens: int | None = None,
     keep_recent: int = KEEP_RECENT_MESSAGES,
 ) -> Any:
-    """构造挂在 ``before_model_request`` / ``after_model_request`` 的中文法律自动压缩 Capability。"""
+    """构造基于 Pydantic AI 2.77 原生 ``compact_history`` 钩子的中文法律自动压缩 Capability。
+
+    - ``before_model_request``：只做水位评估并在超阈值时调 ``ctx.request_compaction(reason="threshold")``；
+    - ``compact_history``：同时承接主动阈值压缩与上游拒收后的 ``context_overflow`` 自动自愈，
+      返回 ``CompactionResult(messages=..., part=CompactionPart(...))``，由 Pydantic AI 核心
+      在模型响应成功后**真正替换 ``ctx.state.message_history``**，使 ``result.all_messages()``
+      与落盘历史完全对齐，下一轮绝不重复摘要同一段旧对话。
+    """
     from pydantic_ai.capabilities import AbstractCapability
-    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.capabilities.compaction import CompactionResult
+    from pydantic_ai.messages import CompactionPart, ModelRequest
 
     threshold = compact_trigger_tokens() if trigger_tokens is None else trigger_tokens
     gauge.context_total = context_window_tokens()
@@ -547,31 +658,77 @@ def build_compaction_capability(
             if pressure < threshold:
                 return request_context
 
-            split = find_safe_split_index(messages, keep_recent=keep_recent)
+            # 若历史首条已是压缩摘要，要求摘要之后又累计了足够多新消息才再次触发阈值压缩，
+            # 防止刚刚压缩完一轮就在下一轮立即重压同一份摘要。
+            already_compacted = bool(messages) and _has_compaction_part(messages[0])
+            if already_compacted and len(messages) <= keep_recent + 2:
+                return request_context
+
+            split = _choose_compaction_split(
+                messages,
+                keep_recent=keep_recent,
+                threshold=threshold,
+                overflow=False,
+            )
             if split <= 1:
                 return request_context
 
+            req_fn = getattr(ctx, "request_compaction", None)
+            if callable(req_fn) and getattr(ctx, "__dict__", {}).get("_compaction_requests") is not None:
+                req_fn(reason="threshold")
+            return request_context
+
+        async def compact_history(self, ctx: Any, request: Any) -> Any:
+            del ctx
+            messages = list(request.messages)
+            overflow = getattr(request, "reason", "") == "context_overflow"
+            split = _choose_compaction_split(
+                messages,
+                keep_recent=keep_recent,
+                threshold=threshold,
+                overflow=overflow,
+            )
+            if split <= 0 or (not overflow and split <= 1):
+                return None
+
             older = messages[:split]
             recent = messages[split:]
+            if not recent or not isinstance(recent[-1], ModelRequest):
+                return None
+
+            standing_sys_parts = _extract_leading_standing_system_parts(messages)
             sink.push({"type": "compaction", "phase": "start"})
             summary_text = await summarize_messages_legal(older, summary_model=summary_model)
 
-            summary_msg = ModelRequest(
-                parts=[UserPromptPart(content=f"【早期对话法律工作备忘（系统自动压缩）】\n{summary_text}")]
+            compaction_part = CompactionPart(
+                content=f"【早期对话法律工作备忘（系统自动压缩）】\n{summary_text}",
             )
+            summary_msg = ModelRequest(parts=[*standing_sys_parts, compaction_part])
             compacted = [summary_msg, *recent]
+
             gauge.last_actual_input_tokens = 0
             gauge.context_used = estimate_messages_tokens(compacted) + gauge.baseline_tokens
             gauge.compactions += 1
             if session is not None and not isolated:
-                save_session_history(session=session, messages=compacted, isolated=False)
                 from .pydantic_ai_prompt import invalidate_memory_snapshot
 
                 invalidate_memory_snapshot(str(getattr(session, "session_id", "") or ""))
+            logger.info(
+                "pydantic-ai 上下文自动压缩完成 reason=%s before=%d after=%d est_tokens=%d",
+                getattr(request, "reason", "threshold"),
+                len(messages),
+                len(compacted),
+                gauge.context_used,
+            )
             sink.push({"type": "compaction", "phase": "end", "summary": summary_text[:2000]})
-            return replace(request_context, messages=compacted)
+            return CompactionResult(
+                messages=compacted,
+                part=compaction_part,
+                handler="fachuan_legal_compaction",
+            )
 
         async def after_model_request(self, ctx: Any, *, request_context: Any, response: Any) -> Any:
+            del ctx, request_context
             usage = getattr(response, "usage", None)
             actual_input = int(getattr(usage, "input_tokens", 0) or 0)
             if actual_input > 0:
