@@ -476,9 +476,13 @@ class PydanticAiBackend:
 
     async def _run_with_slots(self, ctx: RunContext, plan: GatewayPlan) -> AsyncGenerator[StreamFrame, None]:
         slots = get_run_slots()
-        waited, position = await slots.acquire()
+        acquired = False
+        acquired_now, position, waiter = slots.try_acquire_or_enqueue()
         try:
-            if waited:
+            if acquired_now:
+                acquired = True
+            else:
+                # 真正开始排队之前立刻播报位次，让前端在等待期间显示排队进度
                 yield {
                     "type": "activity",
                     "status": "queued",
@@ -486,11 +490,17 @@ class PydanticAiBackend:
                     "agent": self.kind,
                     "run_id": ctx.run_id,
                 }
+                if waiter is not None:
+                    await slots.wait_for_slot(waiter)
+                acquired = True
             async with contextlib.aclosing(self._drive(ctx, plan)) as inner:
                 async for frame in inner:
                     yield frame
         finally:
-            slots.release()
+            if acquired:
+                slots.release()
+            elif waiter is not None:
+                slots.cancel_waiter(waiter)
 
     def _build_approval_capability(self, ctx: RunContext) -> Any:
         from pydantic_ai import DeferredToolResults, ToolDenied
@@ -722,8 +732,16 @@ class PydanticAiBackend:
                     _merge_usage(partial_usage, step_usage)
                     partial_text = "".join(partial_deltas).strip()
                     if partial_text and not any(step_usage.values()):
-                        partial_usage["input_tokens"] += max(1, attempt_input_est)
-                        partial_usage["output_tokens"] += max(1, estimate_text_tokens(partial_text))
+                        est_in = max(1, attempt_input_est)
+                        est_out = max(1, estimate_text_tokens(partial_text))
+                        partial_usage["input_tokens"] += est_in
+                        partial_usage["output_tokens"] += est_out
+                        logger.info(
+                            "pydantic-ai 断流/中止补发估算 usage（非网关精确账单）run=%s est_in=%d est_out=%d",
+                            ctx.run_id,
+                            est_in,
+                            est_out,
+                        )
                     if any(partial_usage.values()):
                         yield {"type": "usage", **partial_usage, "agent": self.kind, "run_id": ctx.run_id}
                     if partial_text and not ctx.isolated:

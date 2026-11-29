@@ -1721,3 +1721,173 @@ class TestHardeningRegressions:
         assert any(f["type"] == "delta" for f in frames)
         assert routes == []
         hist_mod.clear_session_history("sess-ml-safe")
+
+    @pytest.mark.asyncio
+    async def test_run_slots_handoff_cancel_zero_leak_timeout_and_early_queued_frame(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from apps.agent import errors as agent_errors
+
+        monkeypatch.setenv(ctrl_mod.MAX_RUNS_ENV, "1")
+        monkeypatch.setenv(ctrl_mod.QUEUE_TIMEOUT_ENV, "0.05")
+        slots = ctrl_mod.RunSlots()
+
+        # 1) 复现「交接后取消」窗口竞态：release() 已 popleft 但 call_soon_threadsafe 尚未执行时取消等待者
+        acquired_now, _, w0 = slots.try_acquire_or_enqueue()
+        assert acquired_now is True and w0 is None
+
+        acquired_b, pos_b, waiter_b = slots.try_acquire_or_enqueue()
+        assert acquired_b is False and pos_b == 1 and waiter_b is not None
+
+        task_b = asyncio.create_task(slots.wait_for_slot(waiter_b, timeout=5.0))
+        await asyncio.sleep(0)  # 让 task_b 挂起在 event.wait()
+        # 同一 tick 内先 release（popleft + call_soon_threadsafe 尚未执行），立刻 cancel task_b
+        slots.release()
+        task_b.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task_b
+        # 绝不泄漏槽位：_in_flight 必须回到 0，后续请求可立刻拿到许可
+        assert slots._in_flight == 0
+        ok_next, _, _ = slots.try_acquire_or_enqueue()
+        assert ok_next is True
+
+        # 2) 排队超时：抛 BackendError(BUSY) 并经 errors.project 投影为 quota_exceeded，且不泄漏槽位
+        with pytest.raises(BackendError) as exc_info:
+            await slots.acquire(timeout=0.03)
+        assert exc_info.value.kind == BackendErrorKind.BUSY
+        assert agent_errors.project(exc_info.value)["code"] == "quota_exceeded"
+        assert slots._in_flight == 1
+
+        # 3) _run_with_slots 在真正阻塞等位之前就先吐出 queued 帧
+        backend = mod.PydanticAiBackend()
+        monkeypatch.setattr(mod, "get_run_slots", lambda: slots)
+        dummy_plan = gw_mod.GatewayPlan(
+            primary=gw_mod.ModelCandidate(
+                provider_name="gw",
+                base_url="http://127.0.0.1:4000/v1",
+                api_key="sk-1",  # pragma: allowlist secret
+                model="kimi-2.6",
+                thinking_wire={},
+                thinking_enabled=False,
+                supports_thinking=False,
+            ),
+            fallbacks=(),
+            provider_name="gw",
+        )
+        agen = backend._run_with_slots(_make_ctx(session_id="sess-q-first"), dummy_plan)
+        first_frame = await anext(agen)
+        assert first_frame is not None
+        assert first_frame["type"] == "activity"
+        assert first_frame["status"] == "queued"
+        assert first_frame["position"] == 1
+        await agen.aclose()
+        slots.release()
+        assert slots._in_flight == 0
+
+    def test_should_fallback_never_cools_or_retries_403_authentication_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pydantic_ai.exceptions import ModelAuthenticationError, _HTTPModelAuthenticationError
+
+        recorded: list[tuple[str, str, int]] = []
+        monkeypatch.setattr(gw_mod, "_record_failure", lambda p, k, s: recorded.append((p, k, s)))
+
+        key_alt = "k-alt"
+        err_403 = _HTTPModelAuthenticationError(status_code=403, model_name="kimi-2.6", body="forbidden")
+        assert gw_mod.should_fallback_error(err_403, provider_name="gw", api_key=key_alt) is False
+        assert recorded == []
+
+        bare_403 = ModelAuthenticationError(model_name="kimi-2.6", message="403 PermissionDenied")
+        assert gw_mod.should_fallback_error(bare_403, provider_name="gw", api_key=key_alt) is False
+        assert recorded == []
+
+        bare_ambiguous = ModelAuthenticationError(model_name="kimi-2.6", message="access error")
+        assert gw_mod.should_fallback_error(bare_ambiguous, provider_name="gw", api_key=key_alt) is False
+        assert recorded == []
+
+        err_401 = _HTTPModelAuthenticationError(status_code=401, model_name="kimi-2.6", body="invalid api key")
+        assert gw_mod.should_fallback_error(err_401, provider_name="gw", api_key=key_alt) is True
+        assert recorded == [("gw", key_alt, 401)]
+
+    def test_mcp_guard_preserves_multimodal_binary_structured_preview_and_tight_15_id(self) -> None:
+        import json
+
+        from pydantic_ai.messages import BinaryContent
+
+        # 1) 含 40KB 图片的多模态工具返回：绝不塌成字符串，图片完整保留，文本照常脱敏
+        big_png = BinaryContent(data=b"\x89PNG\r\n\x1a\n" + b"A" * 40_000, media_type="image/png")
+        mm_payload = ["联系手机13812345678，详见附件图片", big_png]  # privacy-allow
+        mm_out = mcp_mod.guard_tool_result(mm_payload, max_chars=200)
+        assert isinstance(mm_out, list) and len(mm_out) == 2
+        assert mm_out[1] is big_png
+        assert "138****5678" in mm_out[0]
+        assert "13812345678" not in mm_out[0]  # privacy-allow
+
+        # 2) 纯 JSON dict 超长截断：信封与 preview 字段本身都是合法结构化 JSON
+        trunc = mcp_mod.guard_tool_result({"items": ["甲" * 5000, "乙" * 5000], "ok": True}, max_chars=120)
+        assert isinstance(trunc, dict) and trunc["_truncated"] is True
+        assert isinstance(trunc["preview"], dict)
+        assert json.loads(json.dumps(trunc["preview"], ensure_ascii=False)) == trunc["preview"]
+
+        # 3) 15 位身份证收紧：真 15 位旧身份证脱敏，15 位非省码注册号/2025 流水号不误伤
+        text = "旧身份证110101900101123；营业执照911101051234567；流水110101250615001"
+        red, _ = mcp_mod._redact_pii(text)
+        assert "110101900101123" not in red
+        assert "911101051234567" in red
+        assert "110101250615001" in red
+
+    def test_load_image_parts_sync_real_disk_magic_bytes_and_continue(
+        self,
+        tmp_path: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from django.conf import settings as dj_settings
+
+        from apps.agent import models as agent_models
+
+        monkeypatch.setattr(dj_settings, "MEDIA_ROOT", str(tmp_path))
+        monkeypatch.setattr(mm_mod, "MAX_TOTAL_IMAGE_BYTES", 200)
+
+        # 1) 伪装成 .png 的 SVG；2) 超过总预算的合法 PNG；3) 能放进预算的小真 PNG
+        (tmp_path / "svg.png").write_bytes(b"<svg onload=alert(1)>" + b"X" * 32)
+        big_png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 250
+        (tmp_path / "big.png").write_bytes(big_png_bytes)
+        small_png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x01" * 40
+        (tmp_path / "small.png").write_bytes(small_png_bytes)
+
+        aid_svg = "11111111-1111-1111-1111-111111111111"
+        aid_big = "22222222-2222-2222-2222-222222222222"
+        aid_small = "33333333-3333-3333-3333-333333333333"
+        fake_rows = [
+            SimpleNamespace(
+                attachment_id=aid_svg, storage_path="svg.png", mime="image/png", filename="svg.png", size=52
+            ),
+            SimpleNamespace(
+                attachment_id=aid_big,
+                storage_path="big.png",
+                mime="image/png",
+                filename="big.png",
+                size=len(big_png_bytes),
+            ),
+            SimpleNamespace(
+                attachment_id=aid_small,
+                storage_path="small.png",
+                mime="image/png",
+                filename="small.png",
+                size=len(small_png_bytes),
+            ),
+        ]
+        monkeypatch.setattr(agent_models.AgentAttachment.objects, "filter", lambda **_kw: fake_rows)
+
+        loaded, notices = mm_mod._load_image_parts_sync(
+            attachment_ids=[aid_svg, aid_big, aid_small],
+            session=SimpleNamespace(pk=1),
+            user_id=42,
+        )
+        # SVG 被魔数拦截；big 超总预算被跳过但用 continue，small 依然成功直入
+        assert loaded == [(small_png_bytes, "image/png")]
+        assert len(notices) == 2
+        assert any("svg.png" in n and "非有效" in n for n in notices)
+        assert any("big.png" in n and "总大小" in n for n in notices)
