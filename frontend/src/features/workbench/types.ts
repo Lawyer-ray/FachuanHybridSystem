@@ -169,6 +169,23 @@ export interface DealCase {
   id: number
   name: string
   proc: string
+  /**
+   * 前序案件 id（后端 `previous_case_id`）；null = 没串过或就是根。
+   *
+   * 详情页靠它把「二审接哪条一审、执行接哪条二审」分出一条条程序线
+   * （`caseBranches`）。库里大面积为空，所以消费方必须把 null 当常态：
+   * 没串过的案件各自成线，不许替律师猜关系。
+   */
+  prev: number | null
+  /**
+   * 后端「案组」标识（`Case.group_key`）：同 key 视为同一桩事——一案多审级、系列案。
+   *
+   * 实测库里基本为空（只有归档/复制路径会拷），所以前端只把它当**优先信号**：
+   * 有就按它归线（同 key 一律算一条线），没有就回落 `prev` 的连通分量。
+   */
+  groupKey: string
+  /** 案组内的子案名（系列案用，`Case.group_name`）；空 = 没有 */
+  groupName: string
   ref: string
   numbers: string[]
   st: string
@@ -235,6 +252,8 @@ export interface WorkbenchDeal {
   isFiled: boolean
   filingNo: string
   oaUrl: string
+  /** 律所ID（OA 案件 GUID）：开票 / 归档页 / 用印本机直开的入参，见 api/oa-links.ts */
+  oaGuid: string
   customTerms: string
   /** 列表副行：我方 / 对方 各取第一位 */
   parties: { client: string; other: string }

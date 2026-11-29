@@ -33,6 +33,12 @@ export async function createCaseUnderContract(input: {
   /** 建档后后端会自动补建档编号 */
   isFiled?: boolean
   /**
+   * 前序案件 id（血缘）。**只在来源唯一时给**：从某张案件卡发起就是它的 id；
+   * 从页头建、或上一阶段本身分叉（两个一审各进各的执行）时传 null/不传——
+   * 推到哪个都是猜，猜错比空着贵（顶部分线会画错，而且不报错）。
+   */
+  previousCaseId?: number | null
+  /**
    * 收案日期（YYYY-MM-DD）。不传 = 后端默认今天。
    * 二审/执行常要回填真实收案日，所以这一项给到表单里，而不是建完再改
    * （`CaseUpdate` 也没有这个字段，建完就改不了了）。
@@ -52,6 +58,7 @@ export async function createCaseUnderContract(input: {
           ...(input.targetAmount != null ? { target_amount: input.targetAmount } : {}),
           ...(input.isFiled ? { is_filed: true } : {}),
           ...(input.startDate ? { start_date: input.startDate } : {}),
+          ...(input.previousCaseId != null ? { previous_case_id: input.previousCaseId } : {}),
         },
         ...(input.court ? { supervising_authorities: [{ name: input.court }] } : {}),
       },

@@ -17,6 +17,7 @@
 import type { CitationRef } from './domain/knowledge'
 import type { LaneUsage } from './domain/usage'
 import type { ToolRunState } from './domain/tool-view'
+import type { AgentStreamEvent } from './sse-events'
 
 export type { CitationRef, CitationKind } from './domain/knowledge'
 export type { MentionCandidate, MentionInsert, MentionKind } from './domain/mention'
@@ -104,7 +105,15 @@ export interface AgentHistoryMessage {
  * 重新生成，后端定义在 apps/agent/sse_types.py）——此处仅 re-export，
  * 禁止手抄一份（会漂移）。
  */
-export type { AgentStreamEvent } from './sse-events'
+export type { AgentStreamEvent }
+
+/**
+ * done 帧的 `finish_reason`：这一轮怎么结束的（**轮级**结论）。
+ *
+ * 从生成物反推而不是手写字面量联合：契约的单一来源是后端 `apps/agent/sse_types.py`
+ * （`FinishReason`），手抄一份就是第二个真相。
+ */
+export type DoneFinishReason = NonNullable<Extract<AgentStreamEvent, { type: 'done' }>['finish_reason']>
 
 /** 一轮对话的输出统计（实时估算 + 结束后真实值） */
 export interface TurnStats {
@@ -114,6 +123,13 @@ export interface TurnStats {
   lastDeltaAt: number | null
   /** 流结束时间（ms） */
   doneAt: number | null
+  /**
+   * 这一轮怎么结束的（done 帧的 `finish_reason`，**轮级**结论，后端盖在每栏 done 上）。
+   *
+   * `undefined` = 还没收到 done（旧后端也不带）。它不能说「这一栏失败」——
+   * `degraded` 只表示本轮有栏没跑成。
+   */
+  finishReason?: DoneFinishReason
   /** 字符启发式累计估算 token */
   estTokens: number
   /** usage 事件的精确累计（未收到为 null）。**只算输出 token**：
@@ -305,6 +321,12 @@ export type {
   QuestionAnswerReceipt,
   UsageSummary,
 } from './api-types'
+
+/**
+ * 后台清单（`GET agent/sessions/{id}/background`）。类型手写、落在 api 层，
+ * 因为它是「生成物还没刷」的过渡契约（理由见 `api/background.ts` 文件头）。
+ */
+export type { BackgroundItem, BackgroundKind, BackgroundOut } from './api/background'
 
 /**
  * `/` 命令菜单项（技能补全 / 内置命令）；构建与过滤见 domain.ts，交互见 hooks/use-slash-menu。

@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router'
 
 import { errMessage } from '@/lib/errors'
 import { useAuth } from '../store'
+import { usePostLoginPath } from '../post-login-path'
 import { passkeyApi } from '../passkey-api'
 import {
   credentialToAssertionJSON,
@@ -23,6 +24,8 @@ import {
 
 export function PasskeyLoginButton() {
   const navigate = useNavigate()
+  // 与账密登录同一落点：被守卫拦下的原地址优先（否则登完回首页）
+  const postLoginPath = usePostLoginPath()
   const setUser = useAuth((state) => state.setUser)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -54,7 +57,7 @@ export function PasskeyLoginButton() {
         throw new Error(result.message || '通行密钥登录失败')
       }
       setUser({ id: result.user_id ?? 0, username: result.username })
-      void navigate('/', { replace: true })
+      void navigate(postLoginPath, { replace: true })
     } catch (err) {
       setPending(false)
       // NotAllowedError 同时覆盖「用户取消」与「本设备无本域密钥」：

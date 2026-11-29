@@ -1,0 +1,485 @@
+"""中央 Key Broker 的入口护栏 / 等待预算 / 非阻塞归还 / workers 接线单测。
+
+对应 ``apps/core/llm/broker.py`` 的六类真实缺陷，一条用例守一条：
+
+1. **入口并发护栏**（``FACHUAN_KEY_BROKER_MAX_INFLIGHT``）：配额满时快速 429
+   ``broker_overloaded``，而不是让「一起排队」自己变成负载；
+2. **单请求等待预算**（``FACHUAN_KEY_BROKER_REQUEST_WAIT_SECONDS``）：满载时按预算返回，
+   而不是「每把 Key 各等 ``key_wait_seconds()``（默认 15s）× 最多 4 次」；
+3. **任何路径都释放租约**：客户端在**响应开始前**断开、生成器一次都没被迭代时，
+   未启动的异步生成器不会执行 ``finally``（PEP 525），租约也必须归零、上游连接也要关掉；
+4. **换 Key 重试**：任一时刻只有 1 个租约在飞，两次尝试用的是**不同** Key，结束后归零；
+5. **workers 解析**：``FACHUAN_KEY_BROKER_WORKERS`` 夹在 1..32，且 ``>1`` 时 uvicorn
+   必须吃 import string（app 对象无法跨进程传递）；
+6. **既有安全约束不回归**：鉴权 401、路径白名单 403、``/broker/status`` 不含明文 Key、
+   keyless 平台透传。
+
+全部走 ``httpx.ASGITransport`` 或直接 ASGI 调用：**不起 uvicorn、不监听任何端口**。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+
+import httpx
+import pytest
+
+from apps.core.llm import broker, key_health, redis_lease
+from apps.core.llm.backends.base import OpenAIProviderConfig
+from apps.core.llm.key_pool import STRICT_LIMIT_ENV, WAIT_SECONDS_ENV, KeyPool, reset_shared_pools, shared_pool
+
+# 复用同目录已有的 Redis Lua 语义替身，而不是再写第二份假实现（两份迟早会漂）。
+# 必须走包路径：``tests/ci/unit/core/llm`` 没有 ``__init__.py``，在 ``--import-mode=importlib``
+# 下裸模块名只能靠「另一个文件先被收集」才存在，收集顺序一变就 ImportError。
+from tests.ci.unit.core.llm.test_redis_lease_and_broker import _FakeRedisEval
+
+_PROVIDER_NAME = "law-gw"
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_broker_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """清掉开发机上可能存在的调参，让每条断言都是「默认值 + 本用例显式设定」的结果。"""
+    for name in (
+        broker.BROKER_MAX_INFLIGHT_ENV,
+        broker.BROKER_OVERLOAD_WAIT_ENV,
+        broker.BROKER_REQUEST_WAIT_ENV,
+        broker.BROKER_WORKERS_ENV,
+        WAIT_SECONDS_ENV,
+        STRICT_LIMIT_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+class _AsyncFakeRedis:
+    """把同步的 :class:`_FakeRedisEval` 包成 ``redis.asyncio`` 形态。
+
+    **为什么必须包**：Broker 的异步路径只看 :func:`redis_lease.get_async_redis_client`，
+    只给同步侧打替身会让异步断言打到**本机真实 Redis**——测试以为在验
+    「另一进程已占满槽位」，实际两边记在两套账上。L5 把 ``aacquire_slot`` 改成真异步后，
+    本文件两条用例就是这样变成 30s 超时的（脚本等一个永不出现的槽位）。
+    """
+
+    def __init__(self, inner: _FakeRedisEval) -> None:
+        self._inner = inner
+        #: 票据 ZSET（只记形状，够断言「登记了 / 注销了」）。
+        self.tickets: dict[str, dict[str, float]] = {}
+
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> Any:
+        return self._inner.eval(script, numkeys, *keys_and_args)
+
+    async def zadd(self, key: str, mapping: dict[str, float], *, nx: bool = False) -> int:
+        bucket = self.tickets.setdefault(key, {})
+        for member, score in mapping.items():
+            if nx and member in bucket:
+                continue
+            bucket[str(member)] = float(score)
+        return 1
+
+    async def expire(self, _key: str, _seconds: float) -> int:
+        return 1
+
+    async def zrem(self, key: str, member: str) -> int:
+        return 1 if self.tickets.get(key, {}).pop(str(member), None) is not None else 0
+
+    async def delete(self, key: str) -> int:
+        return 1 if self.tickets.pop(key, None) is not None else 0
+
+    async def brpop(self, keys: list[str], timeout: float = 0) -> Any:
+        """永远不会被唤醒：让「等待预算」用例真的靠 ``remaining`` 退出，而不是靠唤醒。"""
+        await asyncio.sleep(min(float(timeout), 0.01))
+        return None
+
+
+@pytest.fixture()
+def fake_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeRedisEval:
+    """复用 ``test_redis_lease_and_broker.py`` 的 Lua 语义替身，让租约走「分布式」分支。"""
+    fake = _FakeRedisEval()
+    async_fake = _AsyncFakeRedis(fake)
+    redis_lease.reset_caches()
+    reset_shared_pools()
+    monkeypatch.setattr(redis_lease, "get_redis_client", lambda: fake)
+    monkeypatch.setattr(redis_lease, "get_async_redis_client", lambda: async_fake)
+    monkeypatch.setattr(key_health, "cooling_map", lambda _p, _k: {})
+    monkeypatch.setattr(key_health, "mark_cooling", lambda *_a, **_kw: None)
+    monkeypatch.setattr(key_health, "clear_cooling", lambda *_a, **_kw: None)
+    yield fake
+    redis_lease.reset_caches()
+    reset_shared_pools()
+
+
+def _provider(keys: list[str], concurrency: int = 2) -> OpenAIProviderConfig:
+    return OpenAIProviderConfig(
+        name=_PROVIDER_NAME,
+        base_url="http://gateway.internal:4000/v1",
+        api_keys=keys,
+        default_model="kimi-2.6",
+        extra_models=["kimi-2.6"],
+        concurrency_per_key=concurrency,
+        timeout=60,
+        enabled=True,
+    )
+
+
+def _pool(keys: list[str], concurrency: int = 2) -> KeyPool:
+    """取 Broker 内部用的**同一个**池实例（``shared_pool`` 按配置内容寻址）。"""
+    return shared_pool(_PROVIDER_NAME, keys, concurrency)
+
+
+def _upstream_client(handler: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _asgi_client(app: Any, *, timeout: float = 30.0) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://broker.local", timeout=timeout)
+
+
+def _scope(path: str, body: bytes, *, method: str = "POST") -> dict[str, Any]:
+    """手工构造 ASGI scope（直接调 app 时用，便于完全控制 ``receive``）。"""
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"broker.local"),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+        "server": ("broker.local", 80),
+        "client": ("127.0.0.1", 40000),
+    }
+
+
+_SSE_BODY = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+
+
+class _ClientGone(OSError):
+    """模拟 uvicorn 在客户端已断开时抛的 ``ClientDisconnect``（它是 ``OSError`` 子类）。"""
+
+
+# ─── 1. 入口并发护栏 ──────────────────────────────────────────────────────────
+
+
+def test_inflight_guard_rejects_with_429_broker_overloaded(
+    fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """配额 2 + 同时 4 个请求：恰好 2 个打到上游，其余立刻 429 ``broker_overloaded``。"""
+    monkeypatch.setenv(broker.BROKER_MAX_INFLIGHT_ENV, "2")
+    monkeypatch.setenv(broker.BROKER_OVERLOAD_WAIT_ENV, "0.01")
+    # 槽位充足（3 Key × 4）：卡住并发的只能是入口护栏，不能是 Key 槽位
+    provider = _provider(["sk-1", "sk-2", "sk-3"], concurrency=4)
+    entered: list[str] = []
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        gate = asyncio.Event()
+
+        async def _handler(request: httpx.Request) -> httpx.Response:
+            entered.append(request.headers.get("authorization", ""))
+            await gate.wait()
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_SSE_BODY)
+
+        upstream = _upstream_client(_handler)
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        async with _asgi_client(app) as client:
+            # 0.2s 后放行「已进护栏」的那两个，让 gather 能收尾
+            asyncio.get_running_loop().call_later(0.2, gate.set)
+            responses = await asyncio.gather(
+                *(client.post("/v1/chat/completions", json={"model": "kimi-2.6"}) for _ in range(4))
+            )
+        await upstream.aclose()
+
+        rejected = [r for r in responses if r.status_code == 429]
+        assert rejected, "配额 2 面对 4 个并发请求：必须至少 1 个快速 429，而不是全部排队"
+        assert all(r.json()["error"]["code"] == "broker_overloaded" for r in rejected)
+        assert all(r.headers.get("retry-after") == "1" for r in rejected)
+        assert sum(1 for r in responses if r.status_code == 200) == 2
+        assert len(entered) == 2, f"护栏必须把同时打到上游的请求卡在 2 个，实际 {len(entered)}"
+
+    asyncio.run(_run())
+    assert _pool(["sk-1", "sk-2", "sk-3"], 4).active_counts == [0, 0, 0]
+
+
+# ─── 2. 单请求等待预算 ────────────────────────────────────────────────────────
+
+
+def test_request_wait_budget_caps_slot_wait(fake_redis: _FakeRedisEval, monkeypatch: pytest.MonkeyPatch) -> None:
+    """池子满载时按 ``REQUEST_WAIT_SECONDS`` 返回 429，而不是每把 Key 各等 15s。"""
+    monkeypatch.setenv(broker.BROKER_REQUEST_WAIT_ENV, "0.2")
+    assert broker.broker_request_wait_seconds() == pytest.approx(0.2)
+    provider = _provider(["sk-only"], concurrency=1)
+
+    # 模拟另一进程已占满这把 Key 的唯一槽位
+    other_pool = KeyPool(["sk-only"], concurrency_per_key=1, provider=_PROVIDER_NAME)
+    held = other_pool.acquire_slot("kimi-2.6", timeout=0.0)
+    assert held is not None
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(lambda _r: pytest.fail("满载时不应发往上游"))
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        started = time.monotonic()
+        async with _asgi_client(app) as client:
+            resp = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
+        elapsed = time.monotonic() - started
+        await upstream.aclose()
+
+        assert resp.status_code == 429
+        assert resp.json()["error"]["code"] == "rate_limit_error"
+        # 预算 0.2s：老实现会等到 key_wait_seconds()（默认 15s）才放弃
+        assert 0.15 <= elapsed < 2.0, f"等待预算没生效：耗时 {elapsed:.2f}s"
+
+    try:
+        asyncio.run(_run())
+    finally:
+        other_pool.release_slot(held, success=True, model="kimi-2.6")
+    assert _pool(["sk-only"], 1).active_counts == [0]
+
+
+# ─── 3. 提前断开也必须释放 ────────────────────────────────────────────────────
+
+
+def test_disconnect_before_response_start_still_releases_lease(fake_redis: _FakeRedisEval) -> None:
+    """客户端在响应开始前就消失 → 生成器一次都没被迭代，租约与上游连接依然必须收口。
+
+    为什么非要“一次都没迭代”：未启动的异步生成器即使 ``aclose()`` 也不执行 ``finally``
+    （PEP 525），而 ``stream_response`` 的第一行就是 ``send(http.response.start)``——
+    客户端已断开时这一步就抛 ``ClientDisconnect``，``async for`` 永远进不去。
+    旧实现的租约于是挂到 TTL（最长 600s），槽位白锁。
+    """
+    provider = _provider(["sk-1"], concurrency=1)
+    upstream_responses: list[httpx.Response] = []
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            resp = httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_SSE_BODY)
+            upstream_responses.append(resp)
+            return resp
+
+        upstream = _upstream_client(_handler)
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        body = json.dumps({"model": "kimi-2.6"}).encode()
+        sent: list[dict[str, Any]] = []
+        receive_calls = 0
+
+        async def _receive() -> dict[str, Any]:
+            nonlocal receive_calls
+            receive_calls += 1
+            if receive_calls == 1:
+                return {"type": "http.request", "body": body, "more_body": False}
+            # 真实服务器上客户端“悄悄消失”就是这样：既没有更多请求体，也不上报 disconnect
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        async def _send(message: dict[str, Any]) -> None:
+            sent.append(message)
+            if message["type"] == "http.response.start":
+                raise _ClientGone("client gone before the first byte")
+
+        with pytest.raises(_ClientGone):
+            await app(_scope("/v1/chat/completions", body), _receive, _send)
+        await upstream.aclose()
+
+        assert len(upstream_responses) == 1, "必须先真的占到租约并发上游，否则本用例什么都没证明"
+        assert [m["type"] for m in sent] == ["http.response.start"], "生成器一次都不该被迭代"
+        assert upstream_responses[0].is_closed, "客户端提前断开时上游连接也必须关掉"
+
+    asyncio.run(_run())
+    assert _pool(["sk-1"], 1).active_counts == [0], "生成器一次都没跑也必须把租约还回去"
+
+
+def test_upstream_transport_error_releases_lease(fake_redis: _FakeRedisEval) -> None:
+    """上游传输异常（``httpx.ReadError``）路径同样归还租约，并回 502。"""
+    provider = _provider(["sk-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        def _handler(_request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadError("client went away mid-flight")
+
+        upstream = _upstream_client(_handler)
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        async with _asgi_client(app) as client:
+            resp = await client.post("/v1/chat/completions", json={"model": "kimi-2.6"})
+        await upstream.aclose()
+
+        assert resp.status_code == 502
+        assert resp.json()["error"]["code"] == "bad_gateway"
+
+    asyncio.run(_run())
+    assert _pool(["sk-1"], 1).active_counts == [0]
+
+
+# ─── 4. 换 Key 重试 ───────────────────────────────────────────────────────────
+
+
+def test_key_failover_uses_distinct_keys_and_settles_to_zero(fake_redis: _FakeRedisEval) -> None:
+    """上游 429 一次后第二次 200：换的是另一把 Key，且任一时刻只有 1 个租约在飞。"""
+    provider = _provider(["sk-1", "sk-2"], concurrency=1)
+    pool = _pool(["sk-1", "sk-2"], 1)
+    seen_auth: list[str] = []
+    inflight_at_upstream: list[int] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization", ""))
+        inflight_at_upstream.append(sum(pool.active_counts))
+        if len(seen_auth) == 1:
+            return httpx.Response(
+                429,
+                headers={"retry-after": "60", "content-type": "application/json"},
+                json={"error": {"message": "rate limited"}},
+            )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_SSE_BODY)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(_handler)
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        async with _asgi_client(app) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                json={"model": "kimi-2.6", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert resp.status_code == 200
+            assert b'"content":"ok"' in resp.content
+        await upstream.aclose()
+
+    asyncio.run(_run())
+    assert len(seen_auth) == 2, f"应当恰好换一次 Key（429 → 200），实际 {len(seen_auth)} 次上游调用"
+    assert len(set(seen_auth)) == 2, "两次尝试必须用不同的 Key"
+    assert inflight_at_upstream == [1, 1], "第一个租约必须在换 Key 前归还：任一时刻只该有 1 个在飞"
+    assert pool.active_counts == [0, 0]
+
+
+# ─── 5. workers 解析与 uvicorn 接线 ──────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("1", 1), ("3", 3), ("999", 32), ("0", 1), ("-2", 1), ("abc", 1)])
+def test_resolve_workers_clamps_between_1_and_32(raw: str, expected: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(broker.BROKER_WORKERS_ENV, raw)
+    assert broker._resolve_workers() == expected
+
+
+def test_resolve_workers_defaults_to_single_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(broker.BROKER_WORKERS_ENV, raising=False)
+    assert broker._resolve_workers() == 1
+
+
+@pytest.mark.parametrize(("workers", "expect_import_string"), [("1", False), ("3", True)])
+def test_main_hands_uvicorn_import_string_only_for_multiple_workers(
+    workers: str,
+    expect_import_string: bool,
+    fake_redis: _FakeRedisEval,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``workers > 1`` 时 uvicorn 只能吃 import string；单 worker 保持传 app 对象（不监听端口）。"""
+    import uvicorn
+
+    captured: dict[str, Any] = {}
+
+    def _fake_run(app: Any, **kwargs: Any) -> None:
+        captured["app"] = app
+        captured.update(kwargs)
+
+    monkeypatch.setattr(uvicorn, "run", _fake_run)
+    monkeypatch.setenv(broker.BROKER_WORKERS_ENV, workers)
+    monkeypatch.setenv(broker.BROKER_HOST_ENV, "127.0.0.1")  # 回环地址不需要鉴权令牌
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV, raising=False)
+
+    broker.main()
+
+    if expect_import_string:
+        assert captured["app"] == "apps.core.llm.broker:build_app"
+        assert captured["workers"] == 3
+    else:
+        assert not isinstance(captured["app"], str), "单 worker 保持传 app 对象"
+        assert "workers" not in captured
+
+
+# ─── 6. 既有行为不回归 ────────────────────────────────────────────────────────
+
+
+def test_existing_auth_path_and_status_guards_intact(fake_redis: _FakeRedisEval) -> None:
+    provider = _provider(["sk-secret-1"], concurrency=1)
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(lambda _r: pytest.fail("鉴权/白名单拒绝时不应发往上游"))
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="top-secret-token")
+        async with _asgi_client(app) as client:
+            # 缺令牌 / 错误令牌一律 401
+            assert (await client.get("/broker/status")).status_code == 401
+            assert (
+                await client.post("/v1/chat/completions", headers={"Authorization": "Bearer wrong"}, json={})
+            ).status_code == 401
+            # 非白名单路径 403（防开放代理/SSRF）
+            forbidden = await client.post(
+                "/admin/internal",
+                headers={"Authorization": "Bearer top-secret-token"},
+                json={"model": "kimi-2.6"},
+            )
+            assert forbidden.status_code == 403
+            assert forbidden.json()["error"]["code"] == "forbidden_path"
+            # 合法令牌可读状态，且响应里绝不含明文 Key
+            ok = await client.get("/broker/status", headers={"Authorization": "Bearer top-secret-token"})
+            assert ok.status_code == 200
+            assert "sk-secret-1" not in ok.text
+            assert ok.json()["providers"][0]["total_capacity"] == 1
+        await upstream.aclose()
+
+    asyncio.run(_run())
+
+
+def test_keyless_provider_passthrough_stays_lease_free(fake_redis: _FakeRedisEval) -> None:
+    """无 Key 平台（本地免鉴权 vLLM）照旧直连透传，不占槽位也不带 authorization。"""
+    provider = OpenAIProviderConfig(
+        name=_PROVIDER_NAME,
+        base_url="http://gateway.internal:4000/v1",
+        api_keys=[],
+        default_model="local-vllm",
+        extra_models=["local-vllm"],
+        concurrency_per_key=0,
+        timeout=60,
+        enabled=True,
+    )
+    seen_auth: list[str | None] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("authorization"))
+        return httpx.Response(200, headers={"content-type": "application/json"}, json={"data": []})
+
+    async def _load() -> list[OpenAIProviderConfig]:
+        return [provider]
+
+    async def _run() -> None:
+        upstream = _upstream_client(_handler)
+        app = broker.create_broker_app(provider_loader=_load, http_client=upstream, auth_token="")
+        async with _asgi_client(app) as client:
+            resp = await client.post("/v1/models", json={"model": "local-vllm"})
+            assert resp.status_code == 200
+            assert resp.json() == {"data": []}
+        await upstream.aclose()
+
+    asyncio.run(_run())
+    assert seen_auth == [None], "keyless 透传不能凭空塞 authorization 头"

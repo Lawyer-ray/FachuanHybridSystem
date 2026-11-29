@@ -1,0 +1,966 @@
+"""中央 LLM Key Broker —— 独立 ASGI 反向代理服务（Redis 原子租约 + 429 自动换 Key）。
+
+## 为什么需要独立的中央 Key Broker
+
+1. **进程内记账在多进程下必然顶穿网关**：``concurrency_per_key=3`` 时，一旦
+   ``gunicorn + qcluster + 共享 MCP`` 超过 3 个进程，``FACHUAN_LLM_PROCESS_COUNT``
+   折算公式 ``max(1, 3 // N) == 1`` 失效（总在飞上限反升成 ``N > 3``）。
+2. **外部 Agent 子进程（pi / dsh / codex / antigravity / claude）拿不到单次请求边界**：
+   它们在外部进程里做 N 次 ``tool → model`` 往返，Django 只能把单把明文 Key 写进配置，
+   既无法在请求级精确占槽，也无法在遇到 429 时换下一把 Key。
+
+本服务作为统一本地/内网入口（默认 ``127.0.0.1:8012``）彻底收口：
+
+- 所有外部 Agent 只需把 ``base_url`` 指向 ``FACHUAN_KEY_BROKER_URL``（如
+  ``http://127.0.0.1:8012/v1``），不再持有任何真实上游 Key；
+- 每次 HTTP 请求进 Broker 后，经 :class:`apps.core.llm.key_pool.KeyPool` 在
+  Redis ZSET（:mod:`apps.core.llm.redis_lease`）上**原子占槽 + 有界排队**，
+  与 Django 服务通道、MCP 检索共享**同一组 Redis 租约键**；
+- 长 SSE 流式响应自动启用后台租约续期，客户端断连/取消即刻 ``ZREM`` 释放；
+- 上游返回 429/401/403/5xx 或传输异常（且尚未向客户端吐出正文）时，
+  释放当前租约并按 ``Retry-After`` 写入跨进程冷却，**透明换下一把健康 Key 重试**；
+- 客户端 4xx（如 400/422）不冷却、不重放，原样透传；
+- 入口有进程内并发护栏（``FACHUAN_KEY_BROKER_MAX_INFLIGHT``）：配额满时最多等
+  ``FACHUAN_KEY_BROKER_OVERLOAD_WAIT_SECONDS``（默认 0.25s）就立刻 429
+  ``broker_overloaded``。它保护的是**单事件循环**，不是上游配额；
+- 单请求在「等一把可用 Key」上的总预算是 ``FACHUAN_KEY_BROKER_REQUEST_WAIT_SECONDS``
+  （默认 20s），换 Key 重试共用这份预算，不再每把 Key 各开 15s；
+- 严格 SSRF 防护：上游 ``scheme://netloc`` 一律来自数据库 ``LLMProvider``，
+  请求路径白名单校验，出网 ``httpx.AsyncClient(trust_env=False)`` 绕开系统代理。
+
+## 运行方式
+
+```bash
+cd backend
+PYTHONPATH=apiSystem:. uv run python -m apps.core.llm.broker
+```
+或根目录 ``make broker``（脚本 ``scripts/key_broker.sh``）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import inspect
+import json
+import logging
+import os
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+import httpx
+
+from apps.core.llm.backends.base import OpenAIProviderConfig
+from apps.core.llm.key_pool import KeyPool, SlotLease, cooldown_hint, is_key_fault, key_lease_ttl_seconds, shared_pool
+from apps.core.llm.redis_lease import redis_leases_available
+
+logger = logging.getLogger(__name__)
+
+# ── 环境变量契约（单一权威，供 pi / gateway_cache / dsh / scripts 共同引用）────
+
+BROKER_URL_ENV = "FACHUAN_KEY_BROKER_URL"
+BROKER_TOKEN_ENV = "FACHUAN_KEY_BROKER_TOKEN"
+BROKER_HOST_ENV = "FACHUAN_KEY_BROKER_HOST"
+BROKER_PORT_ENV = "FACHUAN_KEY_BROKER_PORT"
+BROKER_WORKERS_ENV = "FACHUAN_KEY_BROKER_WORKERS"
+#: 进程内入口并发上限（保护事件循环；不是上游 Key 配额）。
+BROKER_MAX_INFLIGHT_ENV = "FACHUAN_KEY_BROKER_MAX_INFLIGHT"
+#: 拿不到入口配额时最多等多久（秒），超时立刻 429 ``broker_overloaded``。
+BROKER_OVERLOAD_WAIT_ENV = "FACHUAN_KEY_BROKER_OVERLOAD_WAIT_SECONDS"
+#: 单请求在「等一把可用 Key」上能花的总预算（秒），换 Key 重试共用。
+BROKER_REQUEST_WAIT_ENV = "FACHUAN_KEY_BROKER_REQUEST_WAIT_SECONDS"
+
+DEFAULT_BROKER_HOST = "127.0.0.1"
+DEFAULT_BROKER_PORT = 8012
+DEFAULT_BROKER_WORKERS = 1
+DEFAULT_BROKER_MAX_INFLIGHT = 512
+DEFAULT_BROKER_OVERLOAD_WAIT_SECONDS = 0.25
+DEFAULT_BROKER_REQUEST_WAIT_SECONDS = 20.0
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
+
+#: 允许代理转发的路径白名单（防开放代理/SSRF）。
+ALLOWED_PROXY_PATHS: tuple[str, ...] = (
+    "/v1/chat/completions",
+    "/v1/responses",
+    "/v1/embeddings",
+    "/v1/messages",
+    "/v1/models",
+)
+
+#: 转发到上游时允许保留的客户端请求头（全小写）。
+_FORWARD_REQUEST_HEADERS: frozenset[str] = frozenset(
+    {
+        "content-type",
+        "accept",
+        "anthropic-version",
+        "anthropic-beta",
+        "openai-beta",
+        "x-request-id",
+    }
+)
+
+#: 透传回客户端的上游响应头（全小写）。
+_PASSTHROUGH_RESPONSE_HEADERS: tuple[str, ...] = (
+    "content-type",
+    "retry-after",
+    "x-request-id",
+    "cache-control",
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-reset-requests",
+)
+
+#: 连接池参数：面向 300+ 并发流式长连接。
+_MAX_CONNECTIONS = 512
+_MAX_KEEPALIVE_CONNECTIONS = 256
+#: 续期周期占租约 TTL 的比例（例如 120s TTL 每 40s 续期一次）。
+_HEARTBEAT_RATIO = 0.35
+#: 请求体大小硬上限（32 MiB，防畸形大包打爆代理内存；足够多模态/长上下文）。
+_MAX_BODY_BYTES = 32 * 1024 * 1024
+
+
+def broker_url() -> str:
+    """当前配置的中央 Key Broker 地址（为空表示未启用 HTTP 代理路由）。"""
+    return (os.environ.get(BROKER_URL_ENV) or "").strip().rstrip("/")
+
+
+def broker_token() -> str:
+    """中央 Key Broker 鉴权令牌（优先 ``FACHUAN_KEY_BROKER_TOKEN``，兼容 ``FACHUAN_PI_GATEWAY_KEY``）。"""
+    token = (os.environ.get(BROKER_TOKEN_ENV) or "").strip()
+    if token:
+        return token
+    return (os.environ.get("FACHUAN_PI_GATEWAY_KEY") or "").strip()
+
+
+def broker_enabled() -> bool:
+    """是否已启用中央 HTTP Key Broker 路由。"""
+    return bool(broker_url())
+
+
+def _is_loopback_host(host: str) -> bool:
+    return (host or "").strip().lower() in _LOOPBACK_HOSTS
+
+
+def _env_number(name: str, default: float, low: float, high: float) -> float:
+    """读一个数值型环境变量并夹到 ``[low, high]``（非法值回落默认，绝不让代理启动失败）。"""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(low, min(float(raw), high))
+    except ValueError:
+        logger.warning("%s 不是数字（%r），按默认 %s 处理", name, raw, default)
+        return default
+
+
+def _env_int(name: str, default: int, low: int, high: int) -> int:
+    return int(_env_number(name, float(default), float(low), float(high)))
+
+
+def broker_max_inflight() -> int:
+    """进程内入口并发上限（每个 worker 进程各一份，默认 512，夹 1..20000）。"""
+    return _env_int(BROKER_MAX_INFLIGHT_ENV, DEFAULT_BROKER_MAX_INFLIGHT, 1, 20000)
+
+
+def broker_overload_wait_seconds() -> float:
+    """拿不到入口配额时最多等多久（秒，默认 0.25；超过就立即 429）。"""
+    return _env_number(BROKER_OVERLOAD_WAIT_ENV, DEFAULT_BROKER_OVERLOAD_WAIT_SECONDS, 0.0, 10.0)
+
+
+def broker_request_wait_seconds() -> float:
+    """单请求等 Key 槽位的总预算（秒，默认 20，夹 0..120）。"""
+    return _env_number(BROKER_REQUEST_WAIT_ENV, DEFAULT_BROKER_REQUEST_WAIT_SECONDS, 0.0, 120.0)
+
+
+def _resolve_workers() -> int:
+    """uvicorn worker 进程数（默认 1，夹 1..32）。"""
+    return _env_int(BROKER_WORKERS_ENV, DEFAULT_BROKER_WORKERS, 1, 32)
+
+
+class _UpstreamStatusError(Exception):
+    """把上游 HTTP 错误包装成与 ``key_pool.is_key_fault`` / ``cooldown_hint`` 同口径的异常。"""
+
+    def __init__(self, status_code: int, headers: httpx.Headers) -> None:
+        super().__init__(f"upstream HTTP {status_code}")
+        self.status_code = status_code
+        self.response = type("_Resp", (), {"status_code": status_code, "headers": headers})()
+
+
+def _extract_model(body: bytes, query_model: str = "") -> str:
+    """从 JSON 请求体或查询参数提取模型名（失败返空串，绝不抛错）。"""
+    if body:
+        try:
+            parsed = json.loads(body)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            model = str(parsed.get("model") or "").strip()
+            if model:
+                return model
+    return (query_model or "").strip()
+
+
+def _pick_provider(
+    providers: list[OpenAIProviderConfig],
+    model: str,
+    *,
+    preferred_name: str = "",
+) -> OpenAIProviderConfig | None:
+    """从启用的平台列表中挑出匹配目标模型/平台名的配置（与 ``openai_compatible`` 同口径）。"""
+    enabled = [p for p in providers if p.enabled and p.base_url]
+    if not enabled:
+        return None
+    if preferred_name:
+        target = preferred_name.strip().lower()
+        for provider in enabled:
+            if provider.name.strip().lower() == target:
+                return provider
+    used = (model or "").strip()
+    if used:
+        for provider in enabled:
+            if used in provider.all_models:
+                return provider
+        for provider in enabled:
+            if (provider.embedding_model or "").strip() == used:
+                return provider
+    return min(enabled, key=lambda p: (p.priority, p.name))
+
+
+def _normalize_proxy_path(raw_path: str) -> str | None:
+    """校验并规整代理路径；不在白名单或含路径穿越则返回 ``None``。"""
+    path = (raw_path or "").strip()
+    if ".." in path or "\\" in path:
+        return None
+    if len(path) > 1:
+        path = path.rstrip("/")
+    # 兼容客户端把 base_url 配成 http://127.0.0.1:8012（不带 /v1）或 .../v1（重复拼出 /v1/v1/...）
+    if path.startswith("/v1/v1/"):
+        path = path[len("/v1") :]
+    if path in ALLOWED_PROXY_PATHS:
+        return path
+    return None
+
+
+def _build_upstream_url(base_url: str, proxy_path: str, query: str) -> str | None:
+    """拼装上游目标 URL（严格 SSRF 闸门：scheme 与 netloc 只取自 DB 配置）。"""
+    parts = urlsplit((base_url or "").strip())
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        return None
+    base_path = parts.path.rstrip("/")
+    if base_path.endswith("/v1") and proxy_path.startswith("/v1"):
+        base_path = base_path[: -len("/v1")]
+    return urlunsplit((parts.scheme, parts.netloc, base_path + proxy_path, query, ""))
+
+
+def _extract_client_token(headers: Any) -> str:
+    auth = str(headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    x_key = str(headers.get("x-api-key") or "").strip()
+    if x_key:
+        return x_key
+    return ""
+
+
+def _check_auth(headers: Any, expected_token: str) -> bool:
+    if not expected_token:
+        return True
+    provided = _extract_client_token(headers)
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, expected_token)
+
+
+def _passthrough_headers(upstream_headers: httpx.Headers) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name in _PASSTHROUGH_RESPONSE_HEADERS:
+        value = upstream_headers.get(name)
+        if value is not None:
+            out[name] = value
+    return out
+
+
+def _build_upstream_headers(request_headers: Any, *, api_key: str, proxy_path: str) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for name in _FORWARD_REQUEST_HEADERS:
+        val = request_headers.get(name)
+        if val:
+            headers[name] = str(val)
+    headers.setdefault("content-type", "application/json")
+    headers.setdefault("accept", "*/*")
+    if api_key:
+        headers["authorization"] = f"Bearer {api_key}"
+        if proxy_path == "/v1/messages":
+            headers["x-api-key"] = api_key
+    return headers
+
+
+def _read_pool_status(pool: KeyPool) -> tuple[list[int], list[dict[str, Any]]]:
+    """读一次池子的在飞数 + 冷却快照（同步 Redis 读，供 ``asyncio.to_thread`` 调用）。"""
+    active = pool.active_counts
+    return active, pool.snapshot()
+
+
+def _json_error(status_code: int, message: str, *, code: str, retry_after: int | None = None) -> Any:
+    from starlette.responses import JSONResponse
+
+    headers = {"retry-after": str(retry_after)} if retry_after is not None else None
+    return JSONResponse(
+        {"error": {"message": message, "type": code, "code": code}},
+        status_code=status_code,
+        headers=headers,
+    )
+
+
+#: 流式响应结束后要跑的收口回调（尽量零参）。
+ReleaseHook = Callable[[], Awaitable[None]]
+
+
+class _LeaseAbandoned(Exception):
+    """租约在「不知道 Key 有没有问题」的情况下归还（客户端提前断开 / 请求被取消）。
+
+    为什么不直接传 ``error=None``：``KeyPool.is_key_fault(None)`` 为 ``True``，会记一次失败
+    strike，两次就把健康 Key 打进冷却——客户端断线不该由 Key 背锅。
+    """
+
+
+async def _release_lease(pool: KeyPool, lease: SlotLease, **kwargs: Any) -> None:
+    """归还租约：池子有协程版就 ``await``，否则把同步 Redis 调用挪到线程池。
+
+    本服务是**单事件循环**：同步 redis-py 的 ``ZREM`` 哪怕只要 1ms，也会把当时所有在飞
+    请求（包括每个 SSE 的续期心跳）一起卡住；流结束时几十个请求同时 ``ZREM`` 就是明确的
+    事件循环卡顿。``asyncio.to_thread`` 不是免费，但比堵循环便宜得多。
+    """
+    async_release = getattr(pool, "arelease_slot", None)
+    if inspect.iscoroutinefunction(async_release):
+        await async_release(lease, **kwargs)
+        return
+    await asyncio.to_thread(pool.release_slot, lease, **kwargs)
+
+
+async def _renew_lease(pool: KeyPool, lease: SlotLease, *, lease_ttl: float) -> bool:
+    """续期租约：同上，协程版优先，否则 ``to_thread`` 跑同步版本。"""
+    async_renew = getattr(pool, "arenew_slot", None)
+    if inspect.iscoroutinefunction(async_renew):
+        return bool(await async_renew(lease, lease_ttl=lease_ttl))
+    return bool(await asyncio.to_thread(pool.renew_slot, lease, lease_ttl=lease_ttl))
+
+
+async def _heartbeat_loop(pool: KeyPool, lease: SlotLease, lease_ttl: float) -> None:
+    """在长流式请求期间定期续期 Redis 租约，避免 300s 响应跑到一半租约过期。"""
+    interval = max(5.0, lease_ttl * _HEARTBEAT_RATIO)
+    while True:
+        await asyncio.sleep(interval)
+        await _renew_lease(pool, lease, lease_ttl=lease_ttl)
+
+
+class _InflightLimiter:
+    """进程内入口并发护栏：**保护单事件循环**，不是限流上游。
+
+    本服务是单个 Starlette 事件循环：一个请求即使只是在等 Redis 槽位，也要占一条连接、
+    一个协程栈；放进来 300 个一起等，等待本身就变成负载（轮询放大 + 心跳 task 堆积），
+    最后连 ``/healthz`` 都排不上。所以入口处卡一道硬上限：
+
+    - 拿不到配额最多等 ``FACHUAN_KEY_BROKER_OVERLOAD_WAIT_SECONDS``（默认 0.25s，
+      只给毫秒级毛刺一点缓冲）；
+    - 仍拿不到就立刻返回 429 ``broker_overloaded`` + ``retry-after: 1``，让客户端快速失败
+      重试——对上下游来说，快速失败都比排到超时更友好。
+
+    上游 Key 配额仍由 Redis 租约精确执行（:class:`apps.core.llm.key_pool.KeyPool`），
+    这里只管本进程自己的死活。配额是**每进程**的：``workers=N`` 时总上限约 ``N × limit``。
+    """
+
+    def __init__(self, limit: int, wait_seconds: float) -> None:
+        self.limit = limit
+        self._wait_seconds = wait_seconds
+        self._semaphore = asyncio.Semaphore(limit)
+
+    async def acquire(self) -> bool:
+        """拿配额（最多等 ``wait_seconds``）；超时返回 ``False``，调用方立刻回 429。"""
+        try:
+            await asyncio.wait_for(self._semaphore.acquire(), timeout=self._wait_seconds)
+        except TimeoutError:
+            return False
+        return True
+
+    def release(self) -> None:
+        self._semaphore.release()
+
+
+class _RequestBudget:
+    """单请求的「入口配额 + 当前 Key 租约 + 续期心跳 + 已交付的流式上游」收口器（全部幂等）。
+
+    只有两条出口，但都靠 ``finish`` 收口，所以**绝不双释放、绝不泄漏**：
+
+    - 请求在 :meth:`KeyBrokerApp.handle_proxy` 内就地结束（错误响应、满载 429、未预期异常、
+      客户端在等 Key 时取消）：外层 ``finally`` 调 :meth:`finish`；
+    - 流式响应已交付：:meth:`handoff` 把收口交给响应的 ``__call__`` ``finally``，
+      覆盖「客户端在响应开始前断开、生成器一次都没被迭代」那种租约挂到 TTL 的场景。
+    """
+
+    def __init__(self, inflight: _InflightLimiter, pool: KeyPool, model: str) -> None:
+        self.model = model
+        self._inflight = inflight
+        self._pool = pool
+        self._lease: SlotLease | None = None
+        self._heartbeat: asyncio.Task[None] | None = None
+        self._upstream: httpx.Response | None = None
+        self._handed_off = False
+        self._finished = False
+
+    @property
+    def handed_off(self) -> bool:
+        """租约与配额的生命周期是否已转交给流式响应。"""
+        return self._handed_off
+
+    async def acquire_inflight(self) -> bool:
+        return await self._inflight.acquire()
+
+    def hold(self, lease: SlotLease, *, heartbeat: asyncio.Task[None] | None = None) -> None:
+        """登记本次尝试占到的租约与它的续期心跳（调用前应先 ``release_lease`` 上一次的）。"""
+        self._lease = lease
+        self._heartbeat = heartbeat
+
+    def hold_stream(self, upstream: httpx.Response) -> None:
+        """登记交付给客户端的流式上游响应：收口时必须 ``aclose``（提前断开也不例外）。"""
+        self._upstream = upstream
+
+    async def release_lease(
+        self,
+        *,
+        success: bool,
+        error: BaseException | None = None,
+        cooldown_seconds: float | None = None,
+    ) -> None:
+        """停掉心跳并归还当前租约（幂等：没持着租约就什么都不做）。"""
+        lease, self._lease = self._lease, None
+        heartbeat, self._heartbeat = self._heartbeat, None
+        await _cancel_task(heartbeat)
+        if lease is None:
+            return
+        await _release_lease(
+            self._pool,
+            lease,
+            success=success,
+            model=self.model,
+            error=error,
+            cooldown_seconds=cooldown_seconds,
+        )
+
+    async def finish(self, *, success: bool = False, error: BaseException | None = None) -> None:
+        """关闭流式上游 + 归还租约 + 归还入口配额（幂等；兜底路径按「非 Key 侧故障」记账）。"""
+        if self._finished:
+            return
+        self._finished = True
+        if not success and error is None:
+            error = _LeaseAbandoned()
+        upstream, self._upstream = self._upstream, None
+        if upstream is not None:
+            with contextlib.suppress(httpx.HTTPError, OSError, RuntimeError):
+                await upstream.aclose()
+        await self.release_lease(success=success, error=error)
+        self._inflight.release()
+
+    def handoff(self) -> ReleaseHook:
+        """把收口权交给流式响应，返回零参回调（由响应的 ``__call__`` ``finally`` 调用）。"""
+        self._handed_off = True
+        return self.finish
+
+
+def _streaming_response(
+    content: Any,
+    *,
+    status_code: int,
+    headers: dict[str, str],
+    on_finish: ReleaseHook,
+) -> Any:
+    """构造流式响应，并把「响应生命周期结束」的收口挂在 ``__call__`` 的 ``finally`` 上。
+
+    为什么不用 ``StreamingResponse`` 自带的 ``background`` 或生成器 ``finally``：
+
+    - 客户端在**响应开始前**断开时，Starlette 会取消 ``stream_response`` 任务，生成器
+      可能一次都没被迭代；未启动的异步生成器即使 ``aclose()`` 也不执行 ``finally``（PEP 525），
+      于是租约与入口配额一起漏到 TTL 到期；
+    - ``background`` 只在正常收尾时执行，异常/中断路径会直接跳过。
+
+    ``__call__`` 的 ``finally`` 是唯一「无论如何都会跑一次」的锚点；``on_finish`` 幂等，
+    所以生成器正常结束时已经释放过的资源不会被重复释放。
+
+    子类在函数内定义，是为了跟本文件其余部分一样**惰性导入** starlette（本模块也会被
+    Django 侧（gateway_cache / pi / dsh）import，没必要每次启动都把 starlette 拉起来）。
+    """
+    from starlette.responses import StreamingResponse
+
+    class _LeaseGuardedStreamingResponse(StreamingResponse):
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                await on_finish()
+
+    return _LeaseGuardedStreamingResponse(content, status_code=status_code, headers=headers)
+
+
+async def _default_load_providers() -> list[OpenAIProviderConfig]:
+    from apps.core.services.llm_provider_service import LLMProviderService
+
+    return await LLMProviderService.aget_providers()
+
+
+ProviderLoader = Callable[[], Awaitable[list[OpenAIProviderConfig]]]
+
+
+class KeyBrokerApp:
+    """中央 Key Broker ASGI 服务封装（可单测注入 ``provider_loader`` 与 ``http_client``）。"""
+
+    def __init__(
+        self,
+        *,
+        provider_loader: ProviderLoader | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        auth_token: str | None = None,
+    ) -> None:
+        self._provider_loader: ProviderLoader = provider_loader or _default_load_providers
+        self._external_client = http_client
+        self._client: httpx.AsyncClient | None = http_client
+        self._auth_token = auth_token if auth_token is not None else broker_token()
+        self._inflight = _InflightLimiter(broker_max_inflight(), broker_overload_wait_seconds())
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None:
+            # trust_env=False：内网网关必须绕过宿主代理（见 docs/harness/pitfalls.md PIT-027）。
+            # timeout=None：SSE 长流不能被全局读超时切断，超时由上下游各自控制。
+            self._client = httpx.AsyncClient(  # nosec B113
+                trust_env=False,
+                timeout=None,  # noqa: S113
+                limits=httpx.Limits(
+                    max_connections=_MAX_CONNECTIONS,
+                    max_keepalive_connections=_MAX_KEEPALIVE_CONNECTIONS,
+                ),
+            )
+        return self._client
+
+    async def close(self) -> None:
+        if self._client is not None and self._external_client is None:
+            await self._client.aclose()
+            self._client = None
+
+    def _pool_for(self, provider: OpenAIProviderConfig) -> KeyPool:
+        return shared_pool(
+            provider.name,
+            provider.api_keys,
+            provider.concurrency_per_key,
+            provider.key_model_scopes,
+            rpm_limit=provider.rpm_limit,
+            tpm_limit=provider.tpm_limit,
+        )
+
+    async def handle_healthz(self, _request: Any) -> Any:
+        from starlette.responses import JSONResponse
+
+        return JSONResponse({"ok": True, "redis": redis_leases_available()})
+
+    async def handle_status(self, request: Any) -> Any:
+        from starlette.responses import JSONResponse
+
+        if not _check_auth(request.headers, self._auth_token):
+            return _json_error(401, "invalid broker token", code="authentication_error")
+
+        providers = await self._provider_loader()
+        rows: list[dict[str, Any]] = []
+        for provider in providers:
+            if not provider.enabled:
+                continue
+            pool = self._pool_for(provider)
+            # active_counts / snapshot 内部是同步 redis-py 读（ZCARD/ZRANGE）：必须挪出事件循环，
+            # 否则运维一刷 /broker/status 就卡住所有在飞 SSE。
+            active, snap = await asyncio.to_thread(_read_pool_status, pool)
+            key_count = len(pool.keys)
+            limit = pool.configured_limit
+            rows.append(
+                {
+                    "name": provider.name,
+                    "base_url": provider.base_url,
+                    "key_count": key_count,
+                    "concurrency_per_key": limit,
+                    "total_capacity": key_count * limit if limit else 0,
+                    "active_total": sum(active),
+                    "active_per_key": active,
+                    "cooling_count": sum(1 for item in snap if item.get("cooling")),
+                    "snapshot": snap,
+                }
+            )
+        return JSONResponse(
+            {
+                "ok": True,
+                "redis_available": redis_leases_available(),
+                "providers": rows,
+            }
+        )
+
+    async def handle_proxy(self, request: Any) -> Any:
+        """代理入口：鉴权/白名单/体积 → 选平台 → （带入口配额地）占 Key 槽位转发。"""
+        if not _check_auth(request.headers, self._auth_token):
+            return _json_error(401, "invalid broker token", code="authentication_error")
+
+        proxy_path = _normalize_proxy_path(request.url.path)
+        if proxy_path is None:
+            return _json_error(403, f"path not allowed: {request.url.path}", code="forbidden_path")
+
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
+            return _json_error(413, "request body too large", code="payload_too_large")
+
+        body = await request.body()
+        if len(body) > _MAX_BODY_BYTES:
+            return _json_error(413, "request body too large", code="payload_too_large")
+
+        model = _extract_model(body, request.query_params.get("model", ""))
+        preferred_provider = str(request.headers.get("x-fachuan-provider") or "").strip()
+        providers = await self._provider_loader()
+        provider = _pick_provider(providers, model, preferred_name=preferred_provider)
+        if provider is None:
+            return _json_error(503, "no enabled LLMProvider configured", code="provider_unavailable")
+
+        upstream_url = _build_upstream_url(provider.base_url, proxy_path, request.url.query)
+        if upstream_url is None:
+            return _json_error(503, "invalid upstream provider base_url", code="provider_misconfigured")
+
+        # 无 Key 平台（如本地免鉴权 vLLM）：直接透传，不占 Key 槽位，也不吃入口配额
+        if not provider.api_keys:
+            return await self._forward_keyless(request, upstream_url, proxy_path, body)
+
+        pool = self._pool_for(provider)
+        if model and not pool.has_key_for(model):
+            return _json_error(
+                403,
+                f"provider {provider.name!r} has no key authorized for model {model!r}",
+                code="model_not_authorized",
+            )
+
+        budget = _RequestBudget(self._inflight, pool, model)
+        if not await budget.acquire_inflight():
+            logger.warning(
+                "Key Broker 入口并发已满（上限 %d，等了 %.2fs）：provider=%s model=%s → 立刻 429",
+                self._inflight.limit,
+                broker_overload_wait_seconds(),
+                provider.name,
+                model or "*",
+            )
+            return _json_error(
+                429,
+                "broker overloaded: too many in-flight requests, please retry",
+                code="broker_overloaded",
+                retry_after=1,
+            )
+        try:
+            return await self._forward_with_lease(
+                request,
+                provider=provider,
+                pool=pool,
+                budget=budget,
+                proxy_path=proxy_path,
+                upstream_url=upstream_url,
+                body=body,
+            )
+        finally:
+            # 流式响应已交付时收口交给响应的 __call__ finally；其余任何退出路径（错误响应、
+            # 未预期异常、客户端在等 Key 时取消）都在这里兜底。finish 幂等，不会双释放。
+            if not budget.handed_off:
+                await budget.finish()
+
+    async def _forward_with_lease(
+        self,
+        request: Any,
+        *,
+        provider: OpenAIProviderConfig,
+        pool: KeyPool,
+        budget: _RequestBudget,
+        proxy_path: str,
+        upstream_url: str,
+        body: bytes,
+    ) -> Any:
+        """占 Key 槽位 → 透明换 Key 重试 → 流式透传（租约/心跳/配额统一由 ``budget`` 收口）。"""
+        from starlette.responses import Response
+
+        model = budget.model
+        lease_ttl = max(key_lease_ttl_seconds(), min(float(provider.timeout or 300.0) + 30.0, 600.0))
+        attempts = pool.attempt_budget(model)
+        # 整个请求（含换 Key 重试）共用一份等待预算：不再给每把 Key 各开一次 key_wait_seconds，
+        # 否则 4 把 Key × 15s = 60s 的最长等待就是满载时的自我放大轮询。
+        wait_budget = broker_request_wait_seconds()
+        deadline = time.monotonic() + wait_budget
+        last_error_resp: tuple[int, dict[str, str], bytes] | None = None
+        last_transport_err: BaseException | None = None
+        client = self._get_client()
+
+        for attempt in range(attempts):
+            remaining = deadline - time.monotonic()
+            if attempt > 0 and remaining <= 0:
+                logger.warning(
+                    "Key Broker 等待预算已耗尽（%.1fs）：provider=%s model=%s 第 %d/%d 次尝试放弃",
+                    wait_budget,
+                    provider.name,
+                    model or "*",
+                    attempt + 1,
+                    attempts,
+                )
+                break
+            # 第一次尝试即使预算为 0 也照试（timeout=0 只会试一次不等待）
+            lease = await pool.aacquire_slot(model, lease_ttl=lease_ttl, timeout=max(0.0, remaining))
+            if lease is None:
+                break
+
+            heartbeat: asyncio.Task[None] | None = None
+            if lease.distributed:
+                heartbeat = asyncio.create_task(_heartbeat_loop(pool, lease, lease_ttl))
+            budget.hold(lease, heartbeat=heartbeat)
+
+            headers = _build_upstream_headers(request.headers, api_key=lease.key, proxy_path=proxy_path)
+            upstream_req = client.build_request(request.method, upstream_url, headers=headers, content=body)
+            try:
+                upstream_resp = await client.send(upstream_req, stream=True)
+            except (httpx.HTTPError, OSError) as exc:
+                await budget.release_lease(success=False, error=exc)
+                last_transport_err = exc
+                logger.warning(
+                    "Key Broker 上游连接失败（将换 Key 重试 %d/%d）：provider=%s model=%s err=%s",
+                    attempt + 1,
+                    attempts,
+                    provider.name,
+                    model or "*",
+                    type(exc).__name__,
+                )
+                continue
+
+            if upstream_resp.status_code >= 400:
+                err_body = await upstream_resp.aread()
+                err_headers = _passthrough_headers(upstream_resp.headers)
+                err_status = upstream_resp.status_code
+                status_exc = _UpstreamStatusError(err_status, upstream_resp.headers)
+                await upstream_resp.aclose()
+                await budget.release_lease(
+                    success=False,
+                    error=status_exc,
+                    cooldown_seconds=cooldown_hint(status_exc),
+                )
+                if not is_key_fault(status_exc):
+                    # 400 / 422 等客户端错：绝不换 Key 重放，直接原样返回
+                    return Response(content=err_body, status_code=err_status, headers=err_headers)
+                last_error_resp = (err_status, err_headers, err_body)
+                logger.warning(
+                    "Key Broker 上游返回 HTTP %d（换 Key 重试 %d/%d）：provider=%s model=%s key_index=%d",
+                    err_status,
+                    attempt + 1,
+                    attempts,
+                    provider.name,
+                    model or "*",
+                    lease.index + 1,
+                )
+                continue
+
+            # 2xx / 3xx：流式透传，保证无论正常结束还是客户端断开都立刻归还 Redis 租约
+            resp_headers = _passthrough_headers(upstream_resp.headers)
+
+            budget.hold_stream(upstream_resp)
+
+            async def _stream_body(_resp: httpx.Response = upstream_resp) -> Any:
+                ok = False
+                stream_exc: BaseException | None = None
+                try:
+                    async for chunk in _resp.aiter_bytes():
+                        yield chunk
+                    ok = True
+                except (GeneratorExit, asyncio.CancelledError):
+                    ok = True
+                    raise
+                except (httpx.HTTPError, OSError) as exc:
+                    stream_exc = exc
+                    raise
+                finally:
+                    await budget.finish(success=ok, error=None if ok else stream_exc)
+
+            return _streaming_response(
+                _stream_body(),
+                status_code=upstream_resp.status_code,
+                headers=resp_headers,
+                on_finish=budget.handoff(),
+            )
+
+        # 所有尝试均未成功
+        if last_error_resp is not None:
+            status_code, err_headers, err_body = last_error_resp
+            return Response(content=err_body, status_code=status_code, headers=err_headers)
+        if last_transport_err is not None:
+            return _json_error(
+                502, f"upstream transport error: {type(last_transport_err).__name__}", code="bad_gateway"
+            )
+        if pool.rate_limited(model):
+            return _json_error(
+                429,
+                f"provider {provider.name!r} keys are all busy or rate-limited, please retry",
+                code="rate_limit_error",
+                retry_after=5,
+            )
+        return _json_error(503, f"provider {provider.name!r} has no available key", code="no_available_key")
+
+    async def _forward_keyless(self, request: Any, upstream_url: str, proxy_path: str, body: bytes) -> Any:
+        from starlette.responses import StreamingResponse
+
+        client = self._get_client()
+        headers = _build_upstream_headers(request.headers, api_key="", proxy_path=proxy_path)
+        upstream_req = client.build_request(request.method, upstream_url, headers=headers, content=body)
+        try:
+            upstream_resp = await client.send(upstream_req, stream=True)
+        except (httpx.HTTPError, OSError) as exc:
+            return _json_error(502, f"upstream transport error: {type(exc).__name__}", code="bad_gateway")
+
+        resp_headers = _passthrough_headers(upstream_resp.headers)
+
+        async def _stream_keyless() -> Any:
+            try:
+                async for chunk in upstream_resp.aiter_bytes():
+                    yield chunk
+            finally:
+                with contextlib.suppress(httpx.HTTPError, OSError, RuntimeError):
+                    await upstream_resp.aclose()
+
+        return StreamingResponse(_stream_keyless(), status_code=upstream_resp.status_code, headers=resp_headers)
+
+    def asgi_app(self) -> Any:
+        from starlette.applications import Starlette
+        from starlette.routing import Route
+
+        @contextlib.asynccontextmanager
+        async def _lifespan(_app: Any) -> Any:
+            try:
+                yield
+            finally:
+                await self.close()
+
+        return Starlette(
+            routes=[
+                Route("/healthz", self.handle_healthz, methods=["GET"]),
+                Route("/broker/status", self.handle_status, methods=["GET"]),
+                Route("/{path:path}", self.handle_proxy, methods=["POST", "GET"]),
+            ],
+            lifespan=_lifespan,
+        )
+
+
+async def _cancel_task(task: asyncio.Task[None] | None) -> None:
+    if task is None:
+        return
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+def create_broker_app(
+    *,
+    provider_loader: ProviderLoader | None = None,
+    http_client: httpx.AsyncClient | None = None,
+    auth_token: str | None = None,
+) -> Any:
+    """创建中央 Key Broker ASGI 应用（供 uvicorn 与单测复用）。"""
+    return KeyBrokerApp(
+        provider_loader=provider_loader,
+        http_client=http_client,
+        auth_token=auth_token,
+    ).asgi_app()
+
+
+def _bootstrap_django() -> None:
+    """独立进程启动时初始化 Django（使 ORM 与 RedisCache 就绪）。"""
+    backend_dir = Path(__file__).resolve().parents[3]
+    api_system_dir = backend_dir / "apiSystem"
+    for entry in (str(api_system_dir), str(backend_dir)):
+        if entry not in sys.path:
+            sys.path.insert(0, entry)
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "apiSystem.settings")
+    import django
+
+    django.setup()
+
+
+def build_app() -> Any:
+    """uvicorn 多 worker 用的模块级无参工厂（import string: ``apps.core.llm.broker:build_app``）。
+
+    ``workers > 1`` 时 uvicorn 只能吃 import string（app 对象不能跨进程传递），而 worker
+    子进程是重新 import 本模块的，所以 Django 必须在这里自助初始化（:func:`_bootstrap_django`），
+    不能依赖 ``main()`` 已经初始化过。
+    """
+    _bootstrap_django()
+    return create_broker_app()
+
+
+def main() -> None:
+    """CLI 入口：``python -m apps.core.llm.broker``。"""
+    _bootstrap_django()
+
+    host = (os.environ.get(BROKER_HOST_ENV) or DEFAULT_BROKER_HOST).strip()
+    port = int(os.environ.get(BROKER_PORT_ENV) or DEFAULT_BROKER_PORT)
+    token = broker_token()
+    workers = _resolve_workers()
+    if not _is_loopback_host(host) and not token:
+        raise RuntimeError(f"禁止在非回环地址 ({host}) 上无鉴权启动中央 Key Broker；请先设置 {BROKER_TOKEN_ENV}")
+
+    import uvicorn
+
+    logger.info(
+        "中央 LLM Key Broker 启动: http://%s:%d (redis=%s, auth=%s, workers=%d)",
+        host,
+        port,
+        redis_leases_available(),
+        "enabled" if token else "loopback-open",
+        workers,
+    )
+    server_options: dict[str, Any] = {
+        "host": host,
+        "port": port,
+        "log_level": os.environ.get("FACHUAN_KEY_BROKER_LOG_LEVEL", "info").lower(),
+        "access_log": False,
+        "timeout_keep_alive": 30,
+    }
+    if workers > 1:
+        # 多 worker 必须传 import string，否则 uvicorn 直接报错（app 对象无法 fork 共享）
+        uvicorn.run("apps.core.llm.broker:build_app", workers=workers, **server_options)
+        return
+    uvicorn.run(create_broker_app(), **server_options)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
+
+
+__all__ = [
+    "ALLOWED_PROXY_PATHS",
+    "BROKER_HOST_ENV",
+    "BROKER_MAX_INFLIGHT_ENV",
+    "BROKER_OVERLOAD_WAIT_ENV",
+    "BROKER_PORT_ENV",
+    "BROKER_REQUEST_WAIT_ENV",
+    "BROKER_TOKEN_ENV",
+    "BROKER_URL_ENV",
+    "BROKER_WORKERS_ENV",
+    "DEFAULT_BROKER_HOST",
+    "DEFAULT_BROKER_MAX_INFLIGHT",
+    "DEFAULT_BROKER_OVERLOAD_WAIT_SECONDS",
+    "DEFAULT_BROKER_PORT",
+    "DEFAULT_BROKER_REQUEST_WAIT_SECONDS",
+    "DEFAULT_BROKER_WORKERS",
+    "KeyBrokerApp",
+    "broker_enabled",
+    "broker_max_inflight",
+    "broker_overload_wait_seconds",
+    "broker_request_wait_seconds",
+    "broker_token",
+    "broker_url",
+    "build_app",
+    "create_broker_app",
+]

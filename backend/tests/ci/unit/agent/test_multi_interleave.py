@@ -18,7 +18,10 @@
 5. **断连落库**：客户端按停止后，次栏已流出的正文仍然落库（否则下次打开会话只剩
    主栏）；
 6. **满队列也不死等**：断连时队列刚好是满的，收尾仍能在超时内结束——被取消那一栏
-   还要往满队列里放哨兵，收尾方不抽干就会把 SSE 连接挂死（见 ``_join_lanes``）。
+   还要往满队列里放哨兵，收尾方不抽干就会把 SSE 连接挂死（见 ``_join_lanes``）；
+7. **断连后没有一栏续跑**：这是**诚实降级**，不是修好了——断连时的取消会打穿
+   转发流，死流不交接，每栏的半截正文按取消收尾。见
+   ``TestDisconnectStopsEveryLane``。
 
 全部离线：注册表注入假后端（``stream()`` 吐预置事件 + 可控延迟），不调真模型、
 不起子进程。数据库用 ``django_db(transaction=True)``：``stream_multi`` 跨
@@ -36,8 +39,8 @@ import pytest
 
 from apps.agent.backends import BackendCapabilities, RunContext, register
 from apps.agent.backends import registry as registry_module
-from apps.agent.models import AgentMessage, AgentSession
-from apps.agent.services.chat import budget, multi
+from apps.agent.models import AgentMessage, AgentRun, AgentSession
+from apps.agent.services.chat import budget, detached, multi
 from apps.agent.services.chat import stream as stream_module
 
 #: 会话自己的后端（主答 = 左列 = ``agents[0]``）。kind 刻意不用 ``pi`` / ``dsh``：
@@ -484,3 +487,64 @@ class TestExternalBusSubscription:
 
         await _collect([PRIMARY, SECONDARY, THIRD])
         assert len(registered) == 1, f"总线被订阅了 {len(registered)} 次（应为 1：只有编排层）"
+
+
+class TestDisconnectStopsEveryLane:
+    """多栏断连：**没有**任何一栏在后台续跑——诚实降级，不是修好了。
+
+    缺陷现场（2026-12）：``_close_round`` 对每条 lane task ``task.cancel()``，取消
+    落在栏 task 的 ``agen.__anext__()`` 里，``CancelledError`` 顺着
+    ``DetachedTurn._watched`` 把**包装流和后端流一起打死**。旧用例因此既假绿也假
+    红：它断言「只有主栏续跑」，而实际上交接出去的是**已关闭**的生成器，后台
+    ``_drain`` 0 帧秒退，收尾还按 ``follow_ok`` 的初值把半截正文记成
+    ``finish_reason=ok`` / ``status=OK`` / 无 ``truncated``。
+
+    现在的护栏（``stream.stream_chat`` 交接前 ``detached.stream_is_live``）挡住
+    死流交接，于是断连后两栏都按取消收尾：``truncated`` + ``finish_reason=cancelled``
+    + ``AgentRun.status=CANCELLED``，半截正文照样保住。
+
+    要让主栏真的续跑完，取消不能再打穿 ``agen.__anext__()``（得把「取帧」拆成
+    独立一条腿，并让生成器所有权转交后台任务）——**本次没有做**，所以这里钉的是
+    「死流绝不被记成 ok」，而不是「主栏能续跑」。
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    async def test_no_lane_keeps_running_after_disconnect(self) -> None:
+        primary_gate = asyncio.Event()
+        secondary_gate = asyncio.Event()
+        # 两栏都吐完正文后挂住不返回：断连那一刻它们都还在飞（最容易各交一个后台任务）
+        register(_FakeBackend(PRIMARY, _deltas("主答正文"), block_on=primary_gate))
+        register(_FakeBackend(SECONDARY, _deltas("次答正文半截"), block_on=secondary_gate))
+        session = await _make_session()
+        before = detached.running_tasks()  # 前一条用例可能还留着续跑任务（模块级全局）
+
+        stream = cast(
+            AsyncGenerator[dict[str, Any], None],
+            multi.stream_multi(session=session, user_message="合同有效吗", user_id=None, kinds=[PRIMARY, SECONDARY]),
+        )
+        seen: set[str] = set()
+        async for event in stream:
+            if event.get("type") == "delta":
+                seen.add(str(event.get("agent")))
+            if seen == {PRIMARY, SECONDARY}:
+                break  # 两栏都出过字，用户此刻按了停止
+        await asyncio.wait_for(stream.aclose(), timeout=10)
+
+        # 收尾已经跑完（aclose 返回 = _close_round 已 join 完全部栏）：取消已经打穿
+        # 两栏的转发流，谁都没有被交接给后台任务
+        turns = [turn for turn in detached.running_turns() if turn["session_id"] == str(session.session_id)]
+        assert turns == [], f"不该有任何栏在后台续跑：{turns}"
+        assert detached.running_tasks() - before == frozenset()
+
+        rows = [m async for m in AgentMessage.objects.filter(session=session, role=AgentMessage.Role.ASSISTANT)]
+        # 半截正文都要保住：主栏由 stream_chat 自己落库，次栏由 _close_round 补落
+        by_kind = {m.agent_kind: m for m in rows}
+        assert sorted(by_kind) == sorted([PRIMARY, SECONDARY])
+        assert by_kind[PRIMARY].content.strip() == "主答正文"
+        assert by_kind[SECONDARY].content.strip() == "次答正文半截"
+        for kind in (PRIMARY, SECONDARY):
+            assert by_kind[kind].metadata["truncated"] is True, f"{kind} 被腰斩了，必须标截断"
+            assert by_kind[kind].metadata["finish_reason"] != "ok", f"{kind} 被腰斩了，不能记成 ok"
+        runs = {run.agent_kind: run.status async for run in AgentRun.objects.filter(session=session)}
+        assert runs == {PRIMARY: AgentRun.Status.CANCELLED, SECONDARY: AgentRun.Status.CANCELLED}

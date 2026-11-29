@@ -18,6 +18,9 @@ function makeCase(over: Partial<DealCase> = {}): DealCase {
     id: 1,
     name: '案件',
     proc: '一审',
+    prev: null,
+    groupKey: '',
+    groupName: '',
     ref: '',
     numbers: [],
     st: '在办',
@@ -57,6 +60,7 @@ function makeDeal(over: Partial<WorkbenchDeal> = {}): WorkbenchDeal {
     isFiled: true,
     filingNo: '2025_MS_HT_0031',
     oaUrl: '',
+    oaGuid: '',
     customTerms: '',
     parties: { client: '某银行', other: '某公司' },
     partiesAll: [

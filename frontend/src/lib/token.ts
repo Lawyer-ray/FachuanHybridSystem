@@ -87,7 +87,10 @@ function notifyNativeLogout(): void {
 }
 
 /**
- * 检查是否有 token
+ * 检查**是否有** token 字符串（不校验有效期、也不看 refresh）。
+ *
+ * 只做「存过没有」的粗判（宿主注入、测试桩）；**判断能不能进系统请用
+ * `hasUsableSession()`**——只看存在性会把早就过期的字符串当成登录态。
  */
 export function hasToken(): boolean {
   return !!getAccessToken()
@@ -124,6 +127,30 @@ export function isTokenExpired(token: string): boolean {
   }
   // 提前 30 秒认为过期，避免边界情况
   return Date.now() >= (payload.exp - 30) * 1000
+}
+
+/**
+ * refresh token 是否仍可用（存在且未过期）。
+ *
+ * refresh 也是 JWT（带 exp，默认 30 天），所以「access 过期」不等于「登录态过期」：
+ * 只要它没到期，一次静默刷新就能拿回可用的 access。
+ */
+export function hasUsableRefreshToken(): boolean {
+  const refresh = getRefreshToken()
+  return !!refresh && !isTokenExpired(refresh)
+}
+
+/**
+ * 是否持有「进得去系统」的登录态 —— 登录页免重登、路由守卫都用它做判据。
+ *
+ * - access 未过期 → 直接可用；
+ * - access 过期但 refresh 未过期 → 静默续期后可用（api 层 `/token/refresh` 已实现）；
+ * - 两者都没有/都已过期 → false（此时才该要求重新登录）。
+ */
+export function hasUsableSession(): boolean {
+  const access = getAccessToken()
+  if (access && !isTokenExpired(access)) return true
+  return hasUsableRefreshToken()
 }
 
 /**

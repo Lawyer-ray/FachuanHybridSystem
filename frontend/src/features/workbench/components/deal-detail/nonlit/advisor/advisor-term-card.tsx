@@ -1,0 +1,158 @@
+/**
+ * 常年顾问 · 服务期与工作量卡
+ *
+ * 常法卖的是「这一年随时找我」，所以这一页最该回答的是两个问题：
+ * **服务期还剩多久**、**每个月实际忙不忙**。两样都画成条/柱，律师扫一眼就知道
+ * 该不该去谈续签。
+ *
+ * ═══ 数据来源 ═══
+ * 服务期 = 合同 `start_date` / `end_date`；逐月柱 = 合同文件夹里事项目录的日期。
+ * 原来这里画的是「月度工时 + 20h/月配额」，那两样后端没有数据源（既没有工时
+ * 台账，也没有配额字段），已整体下线；工时恢复成「事项数」——它是真的。
+ *
+ * 合同没填到期日时**不画进度条**，直接说「未设置到期日」：一个假的服务期
+ * 比没有服务期更误导。
+ */
+
+import { CalendarClock, ListChecks } from 'lucide-react'
+
+import { cn } from '@/lib/utils'
+
+import { Card } from '../../ui'
+import type { MonthBar, TermProgress } from './advisor-domain'
+
+export function AdvisorTermCard({
+  term,
+  from,
+  to,
+  bars,
+  totalItems,
+  inferredEnd = false,
+}: {
+  /** null = 合同没有可用的起止日 */
+  term: TermProgress | null
+  from: string
+  to: string
+  bars: MonthBar[]
+  totalItems: number
+  /** 到期日是从合同名称推断来的（字段空着）——必须在界面上说清楚 */
+  inferredEnd?: boolean
+}) {
+  const tone = !term ? 'neutral' : term.expired ? 'red' : term.remainDays < 90 ? 'yellow' : 'green'
+  const peak = bars.reduce((m, b) => (b.count > m ? b.count : m), 0)
+  const peakMonths = bars.filter((b) => peak > 0 && b.count === peak).map((b) => b.label)
+  const activeMonths = bars.filter((b) => b.count > 0).length
+
+  return (
+    <Card className="px-[18px] py-[15px]">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h3 className="text-[13px] font-[620]">服务期与工作量</h3>
+        <span className="text-[11px] text-muted-foreground">服务期进度 · 逐月事项数</span>
+        <span
+          className={cn(
+            'ml-auto text-[12px] font-[650] tabular-nums',
+            tone === 'red'
+              ? 'text-status-red'
+              : tone === 'yellow'
+                ? 'text-status-yellow'
+                : tone === 'green'
+                  ? 'text-status-green'
+                  : 'text-muted-foreground',
+          )}
+        >
+          {!term
+            ? '未设置到期日'
+            : term.expired
+              ? '服务期已届满'
+              : `剩 ${term.remainDays} 天 / ${term.contractDays} 天`}
+        </span>
+      </div>
+
+      {/* ① 服务期进度 */}
+      <div className="mt-3">
+        <div className="mb-1 flex items-baseline gap-2 text-[11px]">
+          <CalendarClock className="size-3 flex-none text-muted-foreground" />
+          <span className="font-medium">年度服务期</span>
+          {term ? (
+            <span className="tabular-nums text-muted-foreground">
+              已用 {term.usedDays} 天 / 共 {term.contractDays} 天
+            </span>
+          ) : (
+            <span className="text-muted-foreground">合同未填起止日，无法计算进度</span>
+          )}
+          <span className="ml-auto flex items-baseline gap-1 tabular-nums text-muted-foreground">
+            {from || '—'} → {to || '—'}
+            {inferredEnd ? (
+              <span
+                className="rounded-[5px] border border-status-yellow/50 bg-status-yellow-bg px-1 text-[9.5px] font-semibold text-status-yellow"
+                title="合同的「到期日期」字段是空的，这里用的是合同名称里写的区间。请到「编辑项目」里补上正式到期日。"
+              >
+                名称推断
+              </span>
+            ) : null}
+          </span>
+        </div>
+
+        {term ? (
+          <>
+            <div
+              className="relative h-[9px] overflow-hidden rounded-full bg-secondary"
+              role="img"
+              aria-label={`年度服务期已用 ${term.usedDays} 天，共 ${term.contractDays} 天`}
+            >
+              <div
+                className="h-full rounded-full bg-foreground/70 transition-[width] duration-500"
+                style={{ width: `${term.pct}%` }}
+              />
+              {/* 今天：与 TermBar 同口径的红竖线 */}
+              <span className="absolute inset-y-0 w-[2px] bg-status-red" style={{ left: `calc(${term.pct}% - 1px)` }} />
+            </div>
+            <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
+              <span>{term.pct}%</span>
+              <span>{term.expired ? '服务期已结束' : `剩 ${term.remainDays} 天`}</span>
+            </div>
+          </>
+        ) : (
+          <div className="rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-2 text-[10.5px] text-muted-foreground">
+            填上合同的起始日与到期日后，这里会显示服务期进度与续签窗口。
+          </div>
+        )}
+      </div>
+
+      {/* ② 逐月事项数 */}
+      <div className="mt-3">
+        <div className="mb-1 flex flex-wrap items-baseline gap-2 text-[11px]">
+          <ListChecks className="size-3 flex-none text-muted-foreground" />
+          <span className="font-medium">逐月事项数</span>
+          <span className="text-muted-foreground">
+            {totalItems === 0
+              ? '合同文件夹里还没有事项'
+              : `共 ${totalItems} 项 · 分布在 ${activeMonths} 个月${peak > 0 ? ` · 峰值 ${peak} 项（${peakMonths.join('、')}）` : ''}`}
+          </span>
+        </div>
+
+        {bars.length > 0 ? (
+          <div className="relative flex h-[92px] items-end gap-[3px] rounded-[8px] border border-border-light bg-background px-2 pt-2 pb-0">
+            {bars.map((b) => (
+              <div key={b.month} className="group relative flex h-full min-w-0 flex-1 flex-col justify-end">
+                <div
+                  className={cn('w-full rounded-t-[2px] transition-[height] duration-500', b.count > 0 ? 'bg-foreground/45' : 'bg-border')}
+                  style={{ height: b.count > 0 ? `${b.ratio * 100}%` : '2px' }}
+                  title={`${b.month} · ${b.count} 项`}
+                />
+                <div className="mt-[2px] flex-none text-center text-[8.5px] leading-none tabular-nums text-muted-foreground">
+                  {b.month.slice(5)}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-4 text-center text-[10.5px] text-muted-foreground">
+            还没有可统计的事项。把每次服务的目录按 <code className="mx-1">2026.11.12-事项名</code>
+            建在合同文件夹的 <code className="mx-1">2-办案/</code> 下，这里会自动出现。
+          </div>
+        )}
+      </div>
+    </Card>
+  )
+}

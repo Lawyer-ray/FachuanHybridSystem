@@ -32,7 +32,6 @@ export function DetailRail({
   moneyRows,
   onAddDue,
   onAddPayment,
-  onOpenInvoices,
   onMoneyChanged,
   showFolder = true,
   onOpenFile,
@@ -49,8 +48,6 @@ export function DetailRail({
   moneyRows: Array<[string, string]>
   onAddDue: () => void
   onAddPayment: () => void
-  /** 打开发票弹窗（先开票后付款的入口：传票到合同 + 管理未关联收款的票） */
-  onOpenInvoices: () => void
   /** 收费节里的写操作（发票关联/解除/上传）完成后刷新合同：开票金额与统计格都来自合同数据 */
   onMoneyChanged: () => void
   /**
@@ -187,7 +184,6 @@ export function DetailRail({
         deal={deal}
         moneyRows={moneyRows}
         onAddPayment={onAddPayment}
-        onOpenInvoices={onOpenInvoices}
         onChanged={onMoneyChanged}
       />
       <RailSupps deal={deal} />

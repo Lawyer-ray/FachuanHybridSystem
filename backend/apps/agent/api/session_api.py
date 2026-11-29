@@ -1,4 +1,4 @@
-"""Agent 会话 API —— 会话 CRUD、消息历史、统计与手动压缩。
+"""Agent 会话 API —— 会话 CRUD、消息历史、统计、子任务与「后台还在跑什么」。
 
 端点前缀：``/api/v1/agent``（会话子域）。
 """
@@ -11,7 +11,7 @@ from dataclasses import asdict
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from ninja import Router
+from ninja import Query, Router
 from ninja.errors import HttpError
 
 from apps.core.security.auth import JWTOrSessionAuth
@@ -20,15 +20,19 @@ from ..backends import available_kinds as available_backend_kinds
 from ..backends import get as get_backend
 from ..backends.builtin import ensure_registered
 from ..backends.defaults import default_agent_kind
-from ..models import AgentSession
+from ..models import AgentSession, AgentSubtask
 from ..pi.rpc_client import PiError
 from ..schemas import BackendOptionOut, CompactOut, SessionIn, SessionOut, SessionRenameIn, SessionStatsOut
+from ..schemas.session_schemas import BackgroundOut, SubtaskOut, ToolCancelOut
+from ..services.background import collect_background
 from ..services.session_service import create_session as create_session_record
 from ..services.session_service import delete_session as delete_session_record
 from ..services.session_service import get_session as get_session_record
 from ..services.session_service import list_sessions as list_session_records
+from ..services.session_service import list_subtasks as list_subtask_records
 from ..services.session_service import rename_session as rename_session_record
 from ..services.stats import latest_run_for_session
+from ..services.tool_cancel import cancel_running_tool
 from ._helpers import _user_id
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,7 @@ _BACKEND_LABELS: dict[str, tuple[str, str]] = {
     "codex": ("codex", "OpenAI 官方 coding agent（app-server 接入，含执行前审批）"),
     "cline": ("cline", "Cline SDK（Node 桥接入，工具面来自共享 MCP）"),
     "qoder": ("Qoder", "Qoder Agent SDK（默认用 Qoder 云模型，工具面来自共享 MCP）"),
+    "pydantic-ai": ("Pydantic AI", "Pydantic AI v2 原生运行时（混合工具搜索 / 参数级审批 / 法律压缩 / 插话）"),
 }
 
 #: dsh 的 Python SDK 模块名（可用性自检用）。
@@ -59,6 +64,8 @@ def _backend_option(
     reason: str,
     models: list[str] | None = None,
     default_model: str | None = None,
+    models_age_seconds: int | None = None,
+    models_stale: bool = False,
     action: str = "",
     action_label: str = "",
 ) -> BackendOptionOut:
@@ -67,6 +74,9 @@ def _backend_option(
     ``models`` 是本轮可选的模型清单，``default_model`` 取清单第一项——
     与 ``pool._resolve_model()`` 的回落口径一致（那里也是 ``models[0]``），
     否则 UI 预填的模型和实际不指定时用的模型会对不上。
+
+    ``models_age_seconds`` / ``models_stale`` 只有「清单会过期」的后端（qoder）会填，
+    其余保持 ``None`` / ``False``（没有这个概念的字段不要编一个 0）。
     """
     label, description = _BACKEND_LABELS.get(kind, (kind, ""))
     model_names = list(models or [])
@@ -80,6 +90,8 @@ def _backend_option(
         models=model_names,
         # 显式给的 default 优先（qoder 的默认是 ``Auto``，不一定是列表第一项）
         default_model=default_model or (model_names[0] if model_names else None),
+        models_age_seconds=models_age_seconds,
+        models_stale=models_stale,
         action=action,
         action_label=action_label,
     )
@@ -170,6 +182,15 @@ def _cline_probe() -> tuple[bool, str]:
     return True, ""
 
 
+def _pydantic_ai_probe() -> tuple[bool, str]:
+    """pydantic-ai 后端能不能用：只看包在不在（纯 find_spec，不拉进程、不查库）。"""
+    from ..backends.pydantic_ai_backend import is_available
+
+    if not is_available():
+        return False, "未安装 pydantic-ai（pydantic-ai==2.77.0）"
+    return True, ""
+
+
 def _qoder_probe() -> tuple[bool, str, str]:
     """qoder 后端能不能用 + 需要用户做什么：``(available, reason, action)``。
 
@@ -248,23 +269,31 @@ def _collect_backend_options() -> list[BackendOptionOut]:
             available, reason = _codex_probe()
         elif kind == "cline":
             available, reason = _cline_probe()
+        elif kind == "pydantic-ai":
+            available, reason = _pydantic_ai_probe()
         elif kind == "qoder":
             available, reason, qoder_action = _qoder_probe()
         else:
             available, reason = True, ""
         kind_models = _models_for_kind(kind, models)
         kind_default = kind_models[0] if kind_models else None
+        kind_models_age: int | None = None
+        kind_models_stale = False
         if kind == "qoder":
             # 「登录」这个动作属于 qoder，但**动作由契约表达**（action），
             # 前端不按 kind 分支——接第四个需要登录的运行时不需要改前端。
             action, action_label = ("login", "登录 Qoder") if qoder_action == "login" else ("", "")
             # 模型清单来自 Qoder 自己（``--list-models``，带缓存）：平台的模型名
             # qoder 云不认识，反过来也一样——两边各问各的来源。
-            from ..backends.qoder_models import for_display
+            # 一次 ``snapshot()`` 同时拿 models/default/age/stale：分开取会让四者
+            # 对应到不同时刻的缓存（刷新恰好落地时，age 和 models 会互相矛盾）。
+            from ..backends.qoder_models import snapshot
 
-            display_models, display_default = for_display()
-            if display_models:
-                kind_models, kind_default = display_models, display_default
+            qoder_snapshot = snapshot()
+            if qoder_snapshot.models:
+                kind_models, kind_default = qoder_snapshot.models, qoder_snapshot.default_model
+            kind_models_age = qoder_snapshot.age_seconds
+            kind_models_stale = qoder_snapshot.stale
         options.append(
             _backend_option(
                 kind,
@@ -273,6 +302,8 @@ def _collect_backend_options() -> list[BackendOptionOut]:
                 reason=reason,
                 models=kind_models,
                 default_model=kind_default,
+                models_age_seconds=kind_models_age,
+                models_stale=kind_models_stale,
                 action=action,
                 action_label=action_label,
             )
@@ -331,6 +362,16 @@ def _collect_backend_options() -> list[BackendOptionOut]:
                 models=[],
             )
         )
+    if "pydantic-ai" not in registered:
+        options.append(
+            _backend_option(
+                "pydantic-ai",
+                {},
+                available=False,
+                reason="未注册 PydanticAiBackend（缺 pydantic-ai 或接入未完成）",
+                models=[],
+            )
+        )
     return options
 
 
@@ -344,6 +385,12 @@ async def list_backends(request: Any) -> list[BackendOptionOut]:
     未注册的 dsh 也会以置灰条目出现（见 ``_collect_backend_options``）。
     """
     return await sync_to_async(_collect_backend_options, thread_sensitive=True)()
+
+
+#: 子任务条目的 label / result_excerpt 上限。子任务的 ``result`` 是整段结论，
+#: 原样返回会让一次调研的列表响应变成几百 KB；全文在子会话自己的消息表里。
+_SUBTASK_LABEL_CHARS = 120
+_SUBTASK_RESULT_CHARS = 400
 
 
 def _to_out(session: AgentSession) -> SessionOut:
@@ -407,6 +454,10 @@ async def list_sessions(  # pragma: no cover
 
     可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——
     ``case_id`` 只用于缩小范围，不能借它看到别人的会话。
+
+    不传 ``origin`` 时**不返回子会话**（``origin=subtask`` 是主 agent 派出的
+    调研会话，一次调研会刷出 N 条无头会话）；要看子会话请显式传
+    ``origin=subtask``。
     """
     sessions = await list_session_records(
         user_id=_user_id(request),
@@ -474,6 +525,81 @@ async def get_session_stats(request: Any, session_id: str) -> SessionStatsOut:  
     )
 
 
+def _to_subtask_out(subtask: AgentSubtask) -> SubtaskOut:
+    """裁剪出展示字段（``label = prompt[:120]``、``result_excerpt = result[:400]``）。"""
+    return SubtaskOut(
+        subtask_id=str(subtask.subtask_id),
+        kind=subtask.kind,
+        status=subtask.status,
+        label=subtask.prompt[:_SUBTASK_LABEL_CHARS],
+        result_excerpt=subtask.result[:_SUBTASK_RESULT_CHARS],
+        tokens=subtask.tokens,
+        duration_ms=subtask.duration_ms,
+        created_at=subtask.created_at.isoformat(),
+        # 未结束＝空串：不编造「已完成于某个时刻」
+        finished_at=subtask.finished_at.isoformat() if subtask.finished_at else "",
+    )
+
+
+@router.get("/sessions/{session_id}/subtasks", response=list[SubtaskOut])
+async def list_session_subtasks(
+    request: Any,
+    session_id: str,
+    # ``le=50`` 不是装饰：服务层 ``list_subtasks`` 里还有一道 ``_bounded(limit, 50)``
+    # 静默截断，两处口径必须一致。只写在 docstring 里的话，``?limit=1000`` 会拿到
+    # 50 条却以为要到了 1000 条——契约文档（``openapi.json``）里连 ``maximum`` 都没有，
+    # 前端据此写的分页逻辑永远不会报错。越界一律 422（与 ``approval_api`` 同风格）。
+    limit: int = Query(20, le=50, description="返回条数（1–50）；越界 422"),
+) -> list[SubtaskOut]:
+    """本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。
+
+    为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——
+    律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。
+    ``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底），由 ``Query(le=50)``
+    在入口挡住——超限是 422，不是静默截断。
+    """
+    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    if session is None:
+        # 与相邻端点同口径：不归属当前用户时同样 404，不泄露会话是否存在
+        raise HttpError(404, "会话不存在")
+    return [_to_subtask_out(subtask) for subtask in await list_subtask_records(session=session, limit=limit)]
+
+
+@router.get("/sessions/{session_id}/background", response=BackgroundOut)
+async def get_session_background(request: Any, session_id: str) -> BackgroundOut:
+    """「这个会话还有东西在后台跑」清单（断线续跑的轮次 / 子任务 / 任务式运行）。
+
+    只读视图：不创建、不取消任何后台工作（取消入口各自独立）。主会话界面空闲但
+    后台仍在跑时，前端靠它显示「后台还有 N 个在跑」——没有它，律师只能反复
+    刷新猜。
+    """
+    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    if session is None:
+        raise HttpError(404, "会话不存在")
+    return BackgroundOut(**await collect_background(session))
+
+
+@router.post("/sessions/{session_id}/tools/{tool_call_id}/cancel", response=ToolCancelOut)
+async def cancel_session_tool(request: Any, session_id: str, tool_call_id: str) -> ToolCancelOut:
+    """单点取消：请 MCP 侧停下**这一次**工具调用（不影响本轮其它工具与正文）。
+
+    前端在 ``running`` 状态的那一行工具上点「停止」时调到这里。MCP 侧在下一个
+    检查点（async 的 await 点 / sync 工具两次上游请求之间）抛 ``ToolCancelled``，
+    模型收到一条 ``is_error=True`` 的结果「已按用户要求取消」后**继续跑**——不是
+    整轮被杀（单次阻塞的上游请求收不回，最多等它自己超时，见
+    ``services/tool_cancel.py`` 的口径）。
+
+    ``ok=False`` 不是错误响应：这一轮没在跑、或缓存不可用时，如实回一句话由前端
+    就地显示（不弹全局错误）。
+    """
+    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    if session is None:
+        # 与相邻端点同口径：不归属当前用户时同样 404，不泄露会话是否存在
+        raise HttpError(404, "会话不存在")
+    result = await cancel_running_tool(session, tool_call_id)
+    return ToolCancelOut(ok=result["ok"], reason=result["reason"], tool_call_id=tool_call_id)
+
+
 @router.post("/sessions/{session_id}/compact", response=CompactOut)
 async def compact_session_context(request: Any, session_id: str) -> CompactOut:  # pragma: no cover
     """手动压缩会话上下文（同步执行：起 pi 续写 session 文件，压缩完才返回）。
@@ -496,6 +622,7 @@ async def compact_session_context(request: Any, session_id: str) -> CompactOut: 
 
     # 懒加载：测试经 compact_service 模块属性打桩 compact_session，
     # 顶层具名导入会在 import 时绑死真实函数，使桩静默失效。
+    from ..backends.base import BackendError
     from ..services.compact_service import CompactBusyError, CompactNotNeededError, compact_session
 
     try:
@@ -504,6 +631,6 @@ async def compact_session_context(request: Any, session_id: str) -> CompactOut: 
         return CompactOut(compacted=False)
     except CompactBusyError as exc:
         raise HttpError(429, str(exc)) from exc
-    except PiError as exc:
+    except (PiError, BackendError) as exc:
         logger.error("手动压缩失败 session=%s: %s", session_id, exc)
         raise HttpError(502, "压缩失败，请稍后再试（详见服务端日志）") from exc

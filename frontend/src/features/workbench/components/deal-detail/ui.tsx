@@ -24,12 +24,19 @@ export function ActionButton({
   title,
   onClick,
   to,
+  disabled,
   children,
 }: {
   dark?: boolean
   sm?: boolean
   title?: string
   onClick?: () => void
+  /**
+   * 不可用态（如缺凭证）。**按钮仍然渲染**，只降透明度：
+   * 消失会让「这件事存在、只是我现在做不了」变成「这里没这项」。
+   * 原因交给旁边的文案说，按钮自己不解释。
+   */
+  disabled?: boolean
   /**
    * 传了就渲染成**真锚点**（`<Link>`）而不是按钮。
    *
@@ -40,9 +47,11 @@ export function ActionButton({
   children: ReactNode
 }) {
   const size = sm ? 'h-[27px] px-2.5 text-[11.5px] ' : 'h-[31px] px-[13px] text-[12.5px] '
-  const tone = dark
-    ? 'border-foreground bg-foreground font-semibold text-background hover:opacity-85'
-    : 'border-border bg-card font-[550] text-secondary-foreground hover:border-input hover:bg-secondary'
+  const tone = disabled
+    ? 'cursor-not-allowed border-border bg-secondary/50 font-[550] text-muted-foreground/55'
+    : dark
+      ? 'border-foreground bg-foreground font-semibold text-background hover:opacity-85'
+      : 'border-border bg-card font-[550] text-secondary-foreground hover:border-input hover:bg-secondary'
   const cls = 'inline-flex flex-none items-center rounded-[8px] border whitespace-nowrap transition-all ' + size + tone
   if (to) {
     return (
@@ -52,7 +61,7 @@ export function ActionButton({
     )
   }
   return (
-    <button type="button" title={title} className={cls} onClick={onClick}>
+    <button type="button" title={title} className={cls} onClick={onClick} disabled={disabled}>
       {children}
     </button>
   )
@@ -134,6 +143,27 @@ export function RailSection({ title, action, children }: { title: string; action
       </div>
       {children}
     </div>
+  )
+}
+
+/**
+ * 视图切换小段按钮（日志/文件夹、按案由/按程序）。
+ *
+ * 从 `CaseSection` 提上来：案件总览的分组开关用的是同一个控件，同一页里出现两种
+ * 长着不一样的分段按钮，读起来就像两套设计。
+ */
+export function SegBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={
+        'cursor-pointer rounded-[5px] px-2 py-[2px] text-[11px] leading-[1.5] transition-colors ' +
+        (active ? 'bg-secondary font-[620] text-secondary-foreground' : 'text-muted-foreground hover:text-foreground')
+      }
+    >
+      {children}
+    </button>
   )
 }
 

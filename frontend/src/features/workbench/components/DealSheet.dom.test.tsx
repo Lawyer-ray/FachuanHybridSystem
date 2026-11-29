@@ -39,6 +39,7 @@ function makeDeal(over: Partial<WorkbenchDeal> = {}): WorkbenchDeal {
     isFiled: false,
     filingNo: '',
     oaUrl: '',
+    oaGuid: '',
     customTerms: '',
     parties: { client: '王五', other: '赵六' },
     partiesAll: [],
@@ -60,11 +61,14 @@ function makeDeal(over: Partial<WorkbenchDeal> = {}): WorkbenchDeal {
   }
 }
 
-function makeDealCase(id: number, proc: string, done: boolean): DealCase {
+function makeDealCase(id: number, proc: string, done: boolean, prev: number | null = null): DealCase {
   return {
     id,
     name: `案件 ${id}`,
     proc,
+    prev,
+    groupKey: '',
+    groupName: '',
     ref: '',
     numbers: [],
     st: done ? '已结案' : '在办',
@@ -204,11 +208,20 @@ describe('DealSheet 案件按需加载节', () => {
     expect(screen.getByText('一审', { selector: 'b' })).toBeTruthy()
     expect(screen.getByText('×2')).toBeTruthy()
     expect(screen.getByText('二审', { selector: 'b' })).toBeTruthy()
-    expect(
-      screen.getByText(
-        (_, el) => el?.textContent === '3 个案件 · 一审 → 二审',
-      ),
-    ).toBeTruthy()
+    // 三个案件都没有前序（两个一审是不同被告的平行线）→ 摘要只说「几条线」，
+    // 不再用「一审 → 二审」这种一条链的句式把两条线说成一条
+    expect(screen.getByText((_, el) => el?.textContent === '3 个案件 · 3 条程序线')).toBeTruthy()
+  })
+
+  it('同一条程序线上（有前序）的案件：摘要回到程序链句式', () => {
+    casesMock.mockReturnValue({
+      cases: [makeDealCase(1, '一审', true), makeDealCase(2, '二审', false, 1)],
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    })
+    setupUi(makeDeal(), true)
+    expect(screen.getByText((_, el) => el?.textContent === '2 个案件 · 一审 → 二审')).toBeTruthy()
   })
 
   it('案件明细加载中：展示加载文案与计数省略', () => {

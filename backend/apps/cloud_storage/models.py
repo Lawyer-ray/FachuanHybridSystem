@@ -23,6 +23,20 @@ class CloudStorageAccount(models.Model):
         GOOGLE_DRIVE = "google_drive", _("Google Drive")
         DROPBOX = "dropbox", _("Dropbox")
 
+    class GDriveAuthMode(models.TextChoices):
+        OAUTH = "oauth", _("个人账号 OAuth2（推荐，支持 Google One 5TB）")
+        SERVICE_ACCOUNT = "service_account", _("Service Account（仅 Workspace 共享盘）")
+
+    class GDriveScope(models.TextChoices):
+        DRIVE_FILE = (
+            "https://www.googleapis.com/auth/drive.file",
+            _("仅本应用创建的目录/备份（drive.file，最小权限）"),
+        )
+        DRIVE_FULL = (
+            "https://www.googleapis.com/auth/drive",
+            _("完整网盘读写（drive，支持扫描手动上传文件）"),
+        )
+
     name = models.CharField(max_length=100, verbose_name=_("存储名称"), help_text=_("如：坚果云、123云盘"))
     storage_type = models.CharField(
         max_length=20, choices=StorageType.choices, default=StorageType.LOCAL, verbose_name=_("存储类型")
@@ -75,11 +89,58 @@ class CloudStorageAccount(models.Model):
     s3_root_path = models.CharField(max_length=1000, blank=True, default="/", verbose_name=_("S3 根路径"))
 
     # ── Google Drive fields ──────────────────────────────────────
+    gdrive_auth_mode = models.CharField(
+        max_length=20,
+        choices=GDriveAuthMode.choices,
+        default=GDriveAuthMode.OAUTH,
+        verbose_name=_("认证方式"),
+    )
+    gdrive_oauth_scope = models.CharField(
+        max_length=120,
+        choices=GDriveScope.choices,
+        default=GDriveScope.DRIVE_FILE,
+        verbose_name=_("OAuth 权限范围"),
+    )
+    gdrive_client_id = models.CharField(max_length=255, blank=True, default="", verbose_name=_("OAuth Client ID"))
+    gdrive_client_secret = models.CharField(
+        max_length=512, blank=True, default="", verbose_name=_("OAuth Client Secret（加密存储）")
+    )
+    gdrive_access_token = models.TextField(blank=True, default="", verbose_name=_("Google Drive Access Token（加密）"))
+    gdrive_refresh_token = models.TextField(
+        blank=True, default="", verbose_name=_("Google Drive Refresh Token（加密）")
+    )
+    gdrive_token_expires_at = models.DateTimeField(null=True, blank=True, verbose_name=_("Google Drive Token 过期时间"))
+    gdrive_proxy_url = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        verbose_name=_("代理地址（可选）"),
+        help_text=_("国内环境填本地代理如 http://127.0.0.1:7897；留空自动继承系统 HTTPS_PROXY"),
+    )
     gdrive_service_account_json = models.TextField(
         blank=True, default="", verbose_name=_("Service Account JSON（加密存储）")
     )
     gdrive_root_folder_id = models.CharField(max_length=255, blank=True, default="root", verbose_name=_("根文件夹 ID"))
     gdrive_root_path = models.CharField(max_length=1000, blank=True, default="/", verbose_name=_("Google Drive 根路径"))
+
+    # ── 系统备份设置（通用：任意已启用云存储均可作为异地备份目标）──
+    is_backup_target = models.BooleanField(
+        default=False,
+        verbose_name=_("作为系统备份目标"),
+        help_text=_("启用后，manage.py backup_to_cloud 会将数据库与 media 备份上传到此云存储"),
+    )
+    backup_remote_dir = models.CharField(
+        max_length=500,
+        blank=True,
+        default="/FachuanBackups",
+        verbose_name=_("备份远端目录"),
+        help_text=_("系统备份上传到云存储的目标目录，默认 /FachuanBackups"),
+    )
+    backup_keep_count = models.PositiveIntegerField(
+        default=14,
+        verbose_name=_("云端保留份数"),
+        help_text=_("数据库与 media 各保留最近 N 份；填 0 表示不自动清理旧备份"),
+    )
 
     # ── Dropbox fields ──────────────────────────────────────────
     dropbox_app_key = models.CharField(max_length=255, blank=True, default="", verbose_name=_("App Key"))
@@ -139,6 +200,15 @@ class CloudStorageAccount(models.Model):
     def get_decrypted_gdrive_service_account_json(self) -> str:
         return SecretCodec().try_decrypt(self.gdrive_service_account_json)
 
+    def get_decrypted_gdrive_client_secret(self) -> str:
+        return SecretCodec().try_decrypt(self.gdrive_client_secret)
+
+    def get_decrypted_gdrive_access_token(self) -> str:
+        return SecretCodec().try_decrypt(self.gdrive_access_token)
+
+    def get_decrypted_gdrive_refresh_token(self) -> str:
+        return SecretCodec().try_decrypt(self.gdrive_refresh_token)
+
     def get_decrypted_dropbox_app_secret(self) -> str:
         return SecretCodec().try_decrypt(self.dropbox_app_secret)
 
@@ -163,6 +233,12 @@ class CloudStorageAccount(models.Model):
             self.s3_secret_access_key = codec.encrypt(self.s3_secret_access_key)
         if self.gdrive_service_account_json and not codec.is_encrypted(self.gdrive_service_account_json):
             self.gdrive_service_account_json = codec.encrypt(self.gdrive_service_account_json)
+        if self.gdrive_client_secret and not codec.is_encrypted(self.gdrive_client_secret):
+            self.gdrive_client_secret = codec.encrypt(self.gdrive_client_secret)
+        if self.gdrive_access_token and not codec.is_encrypted(self.gdrive_access_token):
+            self.gdrive_access_token = codec.encrypt(self.gdrive_access_token)
+        if self.gdrive_refresh_token and not codec.is_encrypted(self.gdrive_refresh_token):
+            self.gdrive_refresh_token = codec.encrypt(self.gdrive_refresh_token)
         if self.dropbox_app_secret and not codec.is_encrypted(self.dropbox_app_secret):
             self.dropbox_app_secret = codec.encrypt(self.dropbox_app_secret)
         if self.dropbox_access_token and not codec.is_encrypted(self.dropbox_access_token):

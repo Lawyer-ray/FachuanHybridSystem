@@ -222,7 +222,9 @@ jobs:
           set -euo pipefail
           base=""
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
-            git fetch origin "${GITHUB_BASE_REF}" --depth=1
+            # 不要加 --depth=1：checkout 已是 fetch-depth: 0，这里浅拉会把 origin/main 变成
+            # 浅边界，令 `origin/main..HEAD` 把整段历史都算进来（changelog 定号守卫会批量误报）。
+            git fetch origin "${GITHUB_BASE_REF}" --quiet || true
             base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || true)"
@@ -246,7 +248,9 @@ jobs:
           set -euo pipefail
           base=""
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
-            git fetch origin "${GITHUB_BASE_REF}" --depth=1
+            # 不要加 --depth=1：checkout 已是 fetch-depth: 0，这里浅拉会把 origin/main 变成
+            # 浅边界，令 `origin/main..HEAD` 把整段历史都算进来（changelog 定号守卫会批量误报）。
+            git fetch origin "${GITHUB_BASE_REF}" --quiet || true
             base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || true)"
@@ -289,7 +293,9 @@ jobs:
           set -euo pipefail
           base=""
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
-            git fetch origin "${GITHUB_BASE_REF}" --depth=1
+            # 不要加 --depth=1：checkout 已是 fetch-depth: 0，这里浅拉会把 origin/main 变成
+            # 浅边界，令 `origin/main..HEAD` 把整段历史都算进来（changelog 定号守卫会批量误报）。
+            git fetch origin "${GITHUB_BASE_REF}" --quiet || true
             base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || true)"

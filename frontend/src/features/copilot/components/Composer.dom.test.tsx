@@ -20,6 +20,9 @@ const copilotState = vi.hoisted(() => ({
   messages: [] as unknown[],
   contextUsage: { used: null as number | null, total: null as number | null },
   compacting: false,
+  // 输入区上方的后台清单胶囊（BackgroundRuns）：空清单时它自己不渲染
+  background: [] as unknown[],
+  refreshBackground: vi.fn(async () => {}),
   // ComposerFooter 会渲染 TurnStatsView，它读 turnStats（断言在 TurnStatsView.dom.test.tsx）
   turnStats: {
     firstDeltaAt: null as number | null,
@@ -32,6 +35,8 @@ const copilotState = vi.hoisted(() => ({
   send: vi.fn(),
   stop: vi.fn(),
   steer: vi.fn(),
+  followUp: vi.fn(),
+  steering: false,
   revokeQueuedSteers: vi.fn(),
   submitTask: vi.fn(),
   addAttachmentFiles: vi.fn(),
@@ -72,11 +77,11 @@ vi.mock('../skill-drawer', () => ({
 import { Composer } from './Composer'
 
 /** Composer 带 react-query Provider 渲染（useQuery 技能清单依赖） */
-function renderComposer() {
+function renderComposer(props: { steerEnabled?: boolean; compactionEnabled?: boolean } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const rendered = render(
     <QueryClientProvider client={client}>
-      <Composer />
+      <Composer {...props} />
     </QueryClientProvider>,
   )
   return { client, ...rendered }
@@ -95,6 +100,8 @@ beforeEach(() => {
   copilotState.send = vi.fn()
   copilotState.stop = vi.fn()
   copilotState.steer = vi.fn()
+  copilotState.followUp = vi.fn()
+  copilotState.steering = false
   copilotState.revokeQueuedSteers = vi.fn()
   copilotState.submitTask = vi.fn()
   copilotState.addAttachmentFiles = vi.fn()
@@ -221,6 +228,35 @@ describe('Composer', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
     expect(copilotState.steer).toHaveBeenCalledWith('补充：只要近一个月')
     expect(copilotState.send).not.toHaveBeenCalled()
+    container.remove()
+  })
+
+  it('流式中输入文本时出现「插话」与「追问」按钮，点击分别调用 steer / followUp 并清空输入', () => {
+    copilotState.streaming = true
+    const { container } = renderComposer({ steerEnabled: true })
+    const box = within(container).getByRole('textbox') as HTMLTextAreaElement
+    // 空输入时不展示
+    expect(within(container).queryByRole('button', { name: '追问' })).toBeNull()
+
+    fireEvent.change(box, { target: { value: '顺便查一下类似判例' } })
+    fireEvent.click(within(container).getByRole('button', { name: '追问' }))
+    expect(copilotState.followUp).toHaveBeenCalledWith('顺便查一下类似判例')
+    expect(box.value).toBe('')
+
+    fireEvent.change(box, { target: { value: '先聚焦违约金' } })
+    fireEvent.click(within(container).getByRole('button', { name: '插话' }))
+    expect(copilotState.steer).toHaveBeenCalledWith('先聚焦违约金')
+    expect(box.value).toBe('')
+    container.remove()
+  })
+
+  it('steerEnabled=false 时流式中不显示「插话」与「追问」按钮', () => {
+    copilotState.streaming = true
+    const { container } = renderComposer({ steerEnabled: false })
+    const box = within(container).getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: '追问内容' } })
+    expect(within(container).queryByRole('button', { name: '追问' })).toBeNull()
+    expect(within(container).queryByRole('button', { name: '插话' })).toBeNull()
     container.remove()
   })
 
@@ -394,6 +430,32 @@ describe('Composer 上下文水位', () => {
     const { container } = renderComposer()
     expect(container.textContent).toContain('正在压缩上下文…')
     expect(container.textContent).not.toContain('上下文 50%')
+    container.remove()
+  })
+
+  it('compactionEnabled && hasSession && !streaming 时点击水位按钮触发 compactContext', () => {
+    copilotState.sessionId = 's-1'
+    copilotState.streaming = false
+    copilotState.contextUsage = { used: 65536, total: 131072 }
+    const { container } = renderComposer({ compactionEnabled: true })
+    const btn = within(container).getByRole('button', { name: '上下文 50%' })
+    fireEvent.click(btn)
+    expect(copilotState.compactContext).toHaveBeenCalledTimes(1)
+    container.remove()
+  })
+
+  it('compactionEnabled=false 时水位不可点击且 `/` 菜单隐藏 compact', async () => {
+    copilotState.sessionId = 's-1'
+    copilotState.messages = [{ id: 'db-1' }]
+    copilotState.contextUsage = { used: 65536, total: 131072 }
+    const { container } = renderComposer({ compactionEnabled: false })
+    expect(within(container).queryByRole('button', { name: '上下文 50%' })).toBeNull()
+    expect(container.textContent).toContain('上下文 50%')
+
+    const box = within(container).getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: '/compact' } })
+    await act(async () => {})
+    expect(within(container).getByRole('listbox').textContent).not.toContain('压缩上下文')
     container.remove()
   })
 })

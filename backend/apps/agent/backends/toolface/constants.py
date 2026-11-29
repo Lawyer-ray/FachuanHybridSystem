@@ -58,6 +58,20 @@ SESSION_HEADER = "x-fachuan-session"
 #: ``${FACHUAN_SESSION_ID}`` 展开，值由 ``chat_service`` 注入）。
 SESSION_ID_ENV = "FACHUAN_SESSION_ID"
 
+#: 本轮运行标识（``{session_id}:{agent_kind}:{轮次}``）请求头（小写形式）。
+#:
+#: 谁读它：``mcp_server.identity.current_run_id()`` → ``dispatch_research`` 把它
+#: 记进 ``AgentSubtask.parent_run_id``。为什么不能只用会话头：派发子任务的那个
+#: MCP 请求来自**父** pi 进程，而子 agent 随后又用自己的会话 id 连同一个 MCP
+#: 服务——只看会话头分不出「这是哪一轮派出来的」。
+#:
+#: 缺失 / 空串 = 不是子任务派发路径（手工 stdio、旧配置），一切照旧。
+RUN_HEADER = "x-fachuan-run-id"
+
+#: 运行标识在 pi 子进程环境变量里的名字（``mcp.json`` 的 header 用
+#: ``${FACHUAN_RUN_ID}`` 展开，值由 ``services/chat/env.py`` 注入）。
+RUN_ID_ENV = "FACHUAN_RUN_ID"
+
 #: 工具面分层请求头（MCP server 读它决定 ``tools/list`` 返回多少工具）。
 #:
 #: ## 为什么分层要落成请求头

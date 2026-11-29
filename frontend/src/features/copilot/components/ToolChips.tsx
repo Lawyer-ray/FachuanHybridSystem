@@ -26,9 +26,16 @@
  * - `list-style: none` 去掉了 summary 的原生三角，所以补一枚可见 chevron（`open` 时转 90°），
  *   否则没人知道这枚 chip 还能点；
  * - summary 里只有图标与文本，不嵌 button/link（交互元素嵌进 summary 会变成两个焦点）。
+ *
+ * ## 「停止这个工具」为什么是 chip 的**兄弟**而不是嵌进 summary
+ *
+ * 运行中的 chip 右侧挂一枚 {@link ToolStopButton}（单点取消，见 api/tool-cancel）。它
+ * 只能和 `<details>` 平级放在换行容器里：嵌进 summary 会变成「一个 summary 两个焦点」
+ * （本条文件头已明令禁止，`ToolRow.dom.test.tsx` 也钉了 `summary 里没有 button`）。
+ * 平级之后 `open:basis-full` 仍在 details 自己身上，展开那一枚照样独占整行。
  */
 
-import { memo } from 'react'
+import { Fragment, memo } from 'react'
 import { ChevronRight } from 'lucide-react'
 
 import { formatToolContent, shortToolName, toolStateLabel, toolStateOf, toolSummary } from '../domain'
@@ -36,6 +43,7 @@ import type { ChatMessage } from '../types'
 
 import { DiffBlock } from './markdown/DiffBlock'
 import { ToolElapsed, ToolStateIcon, ToolStateWord } from './ToolRow'
+import { ToolStopButton } from './ToolStopButton'
 
 /**
  * chip 带布局：一行放不下就换行，`flex-wrap: balance` 让最后一行不至于只剩一枚孤字。
@@ -57,7 +65,13 @@ export const ToolChipList = memo(function ToolChipList({
   return (
     <div className={className ? `${CHIP_WRAP} ${className}` : CHIP_WRAP}>
       {tools.map((tool) => (
-        <ToolChip key={tool.id} tool={tool} />
+        <Fragment key={tool.id}>
+          <ToolChip tool={tool} />
+          {/* 停止只给真在跑的那一行（paused 没在跑，见 domain/tool-view） */}
+          {toolStateOf(tool) === 'running' && (
+            <ToolStopButton toolCallId={tool.toolCallId} iconClassName="h-2.5 w-2.5" />
+          )}
+        </Fragment>
       ))}
     </div>
   )

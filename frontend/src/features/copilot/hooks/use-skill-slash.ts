@@ -20,7 +20,7 @@ import { fetchAgentSkills } from '../api'
 import { applyMention, detectMentionToken } from '../domain'
 import { useSkillDrawer } from '../skill-drawer'
 import { useCopilot } from '../store'
-import { SKILL_DELIVERY_HINTS, classifySkillDelivery } from '../store/backends'
+import { SKILL_DELIVERY_HINTS, classifySkillDelivery, resolveCapabilities } from '../store/backends'
 import { resolveAnswerAgents } from '../store/turn'
 import { useSlashMenu } from './use-slash-menu'
 
@@ -33,9 +33,11 @@ export interface UseSkillSlashOptions {
   textareaRef: RefObject<HTMLTextAreaElement | null>
   /** 光标状态与 textarea 对齐：补全后光标落在参数位（否则再打参数会插到 /skill: 前面） */
   setCaret: (caret: number) => void
+  /** 当前会话（或待建会话）后端是否支持上下文压缩（`BackendCapabilities.compaction`） */
+  compactionEnabled?: boolean
 }
 
-export function useSkillSlash({ text, setText, textareaRef, setCaret }: UseSkillSlashOptions) {
+export function useSkillSlash({ text, setText, textareaRef, setCaret, compactionEnabled }: UseSkillSlashOptions) {
   const sessionId = useCopilot((s) => s.sessionId)
   const messageCount = useCopilot((s) => s.messages.length)
   const compactContext = useCopilot((s) => s.compactContext)
@@ -57,12 +59,15 @@ export function useSkillSlash({ text, setText, textareaRef, setCaret }: UseSkill
   const running = picked.length > 0 ? picked : selectedAgentKind ? [selectedAgentKind] : []
   const tier = classifySkillDelivery(backends, running)
   const deliveryHint = tier === 'mixed' || tier === 'tool_only' ? SKILL_DELIVERY_HINTS[tier] : null
+  const effectiveCompactionEnabled =
+    compactionEnabled ?? resolveCapabilities(backends, picked[0] ?? selectedAgentKind).compaction !== false
 
   const menu = useSlashMenu({
     text,
     skills,
     // 无会话（或还没有消息）时 `compact` 禁用：没有上下文可压
     hasSession: Boolean(sessionId && messageCount > 0),
+    compactionEnabled: effectiveCompactionEnabled,
     onSkill: (name) => {
       // 与 `@` 用**同一个改写原语**；token 按整行算，所以显式传 text.length 而不是跟随 caret
       const token = detectMentionToken(text, text.length)
@@ -81,6 +86,7 @@ export function useSkillSlash({ text, setText, textareaRef, setCaret }: UseSkill
     },
     onCommand: (id) => {
       if (id !== 'compact' && id !== 'manage-skills') return
+      if (id === 'compact' && !effectiveCompactionEnabled) return
       setText('')
       // `manage-skills` 只弹抽屉：编辑器逻辑在 components/skill/，不在这
       if (id === 'manage-skills') openSkillDrawer()

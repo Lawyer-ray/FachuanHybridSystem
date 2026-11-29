@@ -15,23 +15,25 @@ function message(over: Partial<ChatMessage> & Pick<ChatMessage, 'id' | 'role'>):
 const USER = message({ id: 'u1', role: 'user', content: '合同解除的条件是什么？' })
 
 describe('toMarkdown：多答分栏', () => {
-  it('同一轮的多条回答各自一个三级标题（agent · 模型）', () => {
+  it('同一轮的多条回答各自一个三级标题（agentLabel · 模型）', () => {
     const md = toMarkdown([
       USER,
       message({ id: 'a1', role: 'assistant', agentKind: 'pi', model: 'kimi-2.6', content: 'pi 的回答' }),
       message({ id: 'a2', role: 'assistant', agentKind: 'dsh', model: 'deepseek-v3', content: 'dsh 的回答' }),
+      message({ id: 'a3', role: 'assistant', agentKind: 'pydantic-ai', model: 'gpt-5', content: 'pydantic 的回答' }),
     ])
     expect(md).toContain('# 法穿问答')
     expect(md).toContain('## 我：')
     expect(md).toContain('合同解除的条件是什么？')
-    expect(md).toContain('### pi · kimi-2.6')
-    expect(md).toContain('### dsh · deepseek-v3')
-    expect(md.match(/^### /gm)).toHaveLength(2)
+    expect(md).toContain('### Pi · kimi-2.6')
+    expect(md).toContain('### DeepSeek Harness · deepseek-v3')
+    expect(md).toContain('### Pydantic AI · gpt-5')
+    expect(md.match(/^### /gm)).toHaveLength(3)
   })
 
-  it('未标注 agent / 模型时按 pi 且只写 agent', () => {
+  it('未标注 agent / 模型时按 Pi 且只写 agent', () => {
     const md = toMarkdown([USER, message({ id: 'a1', role: 'assistant', content: '旧数据的回答' })])
-    expect(md).toContain('### pi\n')
+    expect(md).toContain('### Pi\n')
   })
 
   it('综合结论写可读名「综合结论」，不露出内部标识 synthesis', () => {
@@ -96,8 +98,8 @@ describe('toMarkdown：异常回答', () => {
       message({ id: 'a1', role: 'assistant', agentKind: 'dsh', failed: true, content: '' }),
       message({ id: 'a2', role: 'assistant', agentKind: 'pi', content: '另一栏的回答' }),
     ])
-    expect(md).not.toContain('### dsh')
-    expect(md).toContain('### pi')
+    expect(md).not.toContain('### DeepSeek Harness')
+    expect(md).toContain('### Pi')
     expect(md).toContain('另一栏的回答')
   })
 
@@ -117,7 +119,7 @@ describe('toPlainText', () => {
     expect(text).not.toContain('#')
     expect(text).toContain('法穿问答')
     expect(text).toContain('我：')
-    expect(text).toContain('pi · kimi-2.6')
+    expect(text).toContain('Pi · kimi-2.6')
     expect(text).toContain('正文')
     expect(text).toContain('（本条被中断，内容可能不完整）')
   })

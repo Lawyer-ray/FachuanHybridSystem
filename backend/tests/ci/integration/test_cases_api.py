@@ -782,3 +782,64 @@ def test_upload_temp_document_success(authenticated_client):
     temp_file_path = data["temp_file_path"]
     assert not temp_file_path.startswith("/")
     assert temp_file_path.startswith("case_documents/temp/")
+
+
+# ===================================================================
+# 案件血缘（previous_case）：HTTP 层也要真的能写进去 / 真的拦得住
+#
+# 单测（tests/ci/unit/cases/test_case_previous_case_lineage.py）钉的是 service 层；
+# 这里补的是「从 REST 到落库」这一跳——`CaseIn` 是 ModelSchema 白名单，字段声明漏了
+# 就等于前端发了个寂寞（同 contract_id 当年的坑），而且**不会报错**。
+# ===================================================================
+
+
+@pytest.mark.django_db
+def test_create_case_with_previous_case_over_http(authenticated_client):
+    contract = _make_contract()
+    contract.representation_stages = ["first_trial", "second_trial"]
+    contract.save(update_fields=["representation_stages"])
+    first = Case.objects.create(name="一审案件", contract=contract, current_stage="first_trial")
+
+    resp = authenticated_client.post(
+        "/api/v1/cases/cases/full",
+        data={
+            "case": {
+                "name": "二审案件",
+                "contract_id": contract.id,
+                "current_stage": "second_trial",
+                "previous_case_id": first.id,
+            }
+        },
+        content_type="application/json",
+    )
+
+    assert resp.status_code == 200, resp.content
+    created = Case.objects.get(name="二审案件")
+    assert created.previous_case_id == first.id
+    # 响应也要回显，否则前端得整页重取才知道血缘
+    body = resp.json()
+    payload = body.get("case", body)
+    assert payload["previous_case_id"] == first.id
+
+
+@pytest.mark.django_db
+def test_create_case_rejects_foreign_previous_case_over_http(authenticated_client):
+    mine = _make_contract()
+    theirs = _make_contract()
+    foreign = Case.objects.create(name="别人项目的案件", contract=theirs)
+
+    resp = authenticated_client.post(
+        "/api/v1/cases/cases/full",
+        data={
+            "case": {
+                "name": "越界二审",
+                "contract_id": mine.id,
+                "previous_case_id": foreign.id,
+            }
+        },
+        content_type="application/json",
+    )
+
+    assert resp.status_code in (400, 422), resp.content
+    assert "PREVIOUS_CASE_OTHER_CONTRACT" in resp.content.decode("utf-8")
+    assert Case.objects.filter(name="越界二审").exists() is False

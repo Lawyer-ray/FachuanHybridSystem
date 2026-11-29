@@ -88,7 +88,7 @@ describe('copilot store：流式事件处理', () => {
     )
 
     await useCopilot.getState().send('x')
-    expect(useCopilot.getState().lastError).toBe('连接中断，请重试')
+    expect(useCopilot.getState().lastError).toBe('连接中断，已保留当前内容')
     expect(useCopilot.getState().streaming).toBe(false)
   })
 
@@ -101,7 +101,7 @@ describe('copilot store：流式事件处理', () => {
     } as unknown as Response)
 
     await useCopilot.getState().send('x')
-    expect(useCopilot.getState().lastError).toBe('连接中断，请重试')
+    expect(useCopilot.getState().lastError).toBe('连接中断，已保留当前内容')
   })
 
   it('空文本或流式中重复发送：直接返回不建会话', async () => {
@@ -214,7 +214,7 @@ describe('copilot store：断线后历史对齐', () => {
     expect(fetchHistory).toHaveBeenCalledWith('s-1')
     // 服务端落库的部分回答被恢复，而不是白屏
     expect(useCopilot.getState().messages[1]?.content).toBe('半截')
-    expect(useCopilot.getState().lastError).toBe('连接中断，请重试')
+    expect(useCopilot.getState().lastError).toBe('连接中断，已保留当前内容')
   })
 })
 
@@ -403,6 +403,9 @@ describe('缺 done 的收尾：不再静默留空栏', () => {
     // 却不知道自己的主答案还断在半路
     useCopilot.setState({ backends: threeBackends, answerAgents: ['pi', 'dsh'] })
     vi.mocked(copilotApi.createSession).mockResolvedValue(session)
+    // 断线对账会先回放再拉历史；这里钉「历史也拉不到」（真断线时最常见）——
+    // 降级后必须保留本地转录，不能把刚流出的正文冲掉
+    vi.mocked(copilotApi.fetchHistory).mockRejectedValue(new Error('断线'))
     vi.mocked(copilotApi.openMessageStream).mockResolvedValue(
       sseResponse([
         'data: {"type":"activity","status":"degraded","agent":"pi","reason":"对比执行位已满"}\n\n',
@@ -426,6 +429,9 @@ describe('缺 done 的收尾：不再静默留空栏', () => {
   it('单栏断流（没有 done）：标截断并提示连接提前结束', async () => {
     useCopilot.setState({ backends: threeBackends, answerAgents: [] })
     vi.mocked(copilotApi.createSession).mockResolvedValue(session)
+    // 同上一用例：断流后会对账历史，这里钉「拉不到」以保留本地转录
+    // （对账成功的路径由 store.stream-recovery.test.ts 覆盖）
+    vi.mocked(copilotApi.fetchHistory).mockRejectedValue(new Error('断线'))
     vi.mocked(copilotApi.openMessageStream).mockResolvedValue(
       sseResponse(['data: {"type":"delta","content":"半截","agent":"pi"}\n\n']),
     )
@@ -435,7 +441,9 @@ describe('缺 done 的收尾：不再静默留空栏', () => {
     const assistant = useCopilot.getState().messages.find((m) => m.role === 'assistant')!
     expect(assistant.truncated).toBe(true)
     expect(assistant.streaming).toBe(false)
-    expect(useCopilot.getState().lastError).toBe('与本轮的连接提前结束，回答可能不完整')
+    expect(useCopilot.getState().lastError).toBe(
+      '与本轮的连接提前结束，本轮可能仍在服务端继续，结果稍后自动出现',
+    )
   })
 })
 
@@ -457,6 +465,8 @@ describe('EOF 尾帧：最后一帧即使没有空行结尾也要交付', () => 
   it('尾帧是正文：最后一截字也在（不能只认 done）', async () => {
     useCopilot.setState({ backends: threeBackends, answerAgents: [] })
     vi.mocked(copilotApi.createSession).mockResolvedValue(session)
+    // 没有 done = 断流，收尾会对账历史；钉「拉不到」才能断言本地这一截正文
+    vi.mocked(copilotApi.fetchHistory).mockRejectedValue(new Error('断线'))
     vi.mocked(copilotApi.openMessageStream).mockResolvedValue(
       sseResponse(['data: {"type":"delta","content":"前半句，","agent":"pi"}\n\n', 'data: {"type":"delta","content":"后半句。","agent":"pi"}']),
     )

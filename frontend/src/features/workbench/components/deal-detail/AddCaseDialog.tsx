@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { errMessage } from '@/lib/errors'
 
 import { createCaseUnderContract } from '../../api'
+import type { NextCaseSource } from './detail-domain'
 
 /** 今天（本地时区的 YYYY-MM-DD；不用 toISOString——那是 UTC，晚上会跳日） */
 function todayLocal(): string {
@@ -41,6 +42,7 @@ export function AddCaseDialog({
   stageCode,
   caseType,
   defaults,
+  source,
   onClose,
   onSaved,
 }: {
@@ -58,6 +60,13 @@ export function AddCaseDialog({
   caseType?: string | null
   /** 从上一个程序继承的默认值（都可改） */
   defaults: { name: string; cause: string; amount: string; court: string }
+  /**
+   * 这条新案件接在谁后面（见 `nextCaseSource`）。
+   *
+   * 唯一来源才写进去；上一阶段分叉时 `caseId` 为 null——宁可不连，不猜，
+   * 并在弹窗里把「为什么没连」说清楚（否则律师只会以为血缘功能坏了）。
+   */
+  source: NextCaseSource
   onClose: () => void
   /** 建好后把案件 id 交回页面：页面用它滚动并高亮新卡片 */
   onSaved: (caseId: number) => void
@@ -92,6 +101,7 @@ export function AddCaseDialog({
         court: court.trim(),
         isFiled,
         startDate: startDate || undefined,
+        previousCaseId: source.caseId,
       })
       toast.success('已新建' + stage + '案件')
       onSaved(created.id)
@@ -114,6 +124,24 @@ export function AddCaseDialog({
             建在「当前委托」下，阶段固定为{stage}（合同勾选的代理阶段）。法院会写进案件的
             主管机关，案号可建好后在案件卡里补。
           </DialogDescription>
+
+          {/* 血缘：唯一来源才自动接上。分叉时如实说「没接」，而不是默默留空 */}
+          <p className="mt-0.5 rounded-[8px] border border-border-light bg-secondary/40 px-3 py-[7px] text-[11.5px] leading-[1.75] text-muted-foreground">
+            {source.caseId != null ? (
+              <>
+                前序案件：<b className="font-[620] text-secondary-foreground">{source.stage}</b>{' '}
+                —— 建好后顶部程序线会把它接在这一程后面。
+              </>
+            ) : source.count > 1 ? (
+              <>
+                上一阶段（<b className="font-[620] text-secondary-foreground">{source.stage}</b>）有 {source.count}{' '}
+                个案件，判断不了这条新案件接哪一个，<b className="font-[620] text-secondary-foreground">先不写前序</b>；
+                建好后可在案件卡的「关联前序案件」里补。
+              </>
+            ) : (
+              <>这是本委托的第一个案件，没有前序案件。</>
+            )}
+          </p>
         </DialogHeader>
 
         <form

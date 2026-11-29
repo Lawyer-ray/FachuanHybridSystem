@@ -2,31 +2,19 @@
 
 ## 为什么需要它（实测账）
 
-律所 LiteLLM 网关对**每把 key** 限制 ``max_parallel_requests = 3``，实测响应头：
+律所 LiteLLM 网关对**每把 key** 限制 ``max_parallel_requests = 3``，超限时返回
+429 + ``retry-after: 60``。多答编排按轮次显式为每一栏分配互不相同的 key，
+优先挑在飞数最少的，避免三栏撞在同一把 key 上。
 
-    x-ratelimit-api-key-limit-max_parallel_requests: 3
-    status=429  retry-after: 60  rate_limit_type: max_parallel_requests
+## 跨进程统一租约（中央 Key Broker 改造）
 
-超限时网关返回 429 + ``retry-after: 60``，SDK 自动重试 → 那一栏的表现是「卡住
-60 秒」（压测里见过 60.96s / 130.20s / 241.02s，全是 60 的整数倍）。
-
-而本系统一个会话同时有三把 key 可用（``LLMProvider.api_keys`` 实测 5 把），
-**三 agent 同答却可能撞到同一把上**——因为 ``_next_key`` 是全局轮转计数：
-
-- 它只保证「先后两次调用拿到的通常不同」，**不保证**同一轮的三个 agent 不同
-  （三个协程各自的取 key 时刻之间可以插进别的会话的请求）；
-- 它**不知道**哪把 key 已经有 3 个请求在飞，照样发过去 → 429；
-- 429 重试仍在同一把 key 上 → 等满 60 秒。
-
-所以「三 agent 用三把 key」必须是**轮次级显式分配**，而不是指望轮转运气。
-
-## 语义
-
-- :meth:`KeyScheduler.allocate` 一次给出 ``count`` 把**互不相同**的 key；
-- 优先挑**在飞数最少**的（分散负载），跳过已达 :data:`capacity` 的；
-- 全部饱和时仍返回（best-effort）并 WARNING —— 此时宁可排队也不让整轮失败；
-- key 不够 ``count`` 把时循环复用（尽量分散），并 WARNING。**不报错**：少几个
-  key 是运维配置问题，不该让律师的提问失败。
+- 当配置了中央 HTTP Key Broker（``FACHUAN_KEY_BROKER_URL``）时，外部 Agent 的每次请求
+  都由 Broker 在请求级精确占槽，调用方不再按整轮粗粒度占槽（避免双重计费）。
+- 未走 HTTP Broker 但 Redis 可用时，本模块复用 :mod:`apps.core.llm.redis_lease`
+  的 ``acquire_batch`` Lua 原子脚本，与 ``KeyPool``（服务通道 + MCP 检索）共享同一组
+  ``llm:lease:{provider}:{key_id}`` ZSET，并按**完整 ``concurrency_per_key``** 记账
+  （不再被 ``FACHUAN_LLM_PROCESS_COUNT`` 折算降并发）。
+- 无 Redis（单测 / 本地 LocMem）时平滑退化为进程内记账。
 
 ## 红线：key 不进日志
 
@@ -42,37 +30,36 @@ import threading
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from apps.core.llm import redis_lease
+
 logger = logging.getLogger(__name__)
 
 #: 每把 key 允许的并发请求数。与网关 ``max_parallel_requests`` 同口径（实测 3）。
-#:
-#: 配置成**保守值**（等于网关值）而不是更大：我们没法从网关读到实时余量，
-#: 只能靠这个数近似。设大了会频繁 429，设小了浪费并发槽。
 CAPACITY_ENV = "FACHUAN_GATEWAY_KEY_CONCURRENCY"
 DEFAULT_CAPACITY = 3
 
+#: 轮次级租约默认 TTL（秒）：多答一轮可能包含多步工具调用，给 300s 兜底，正常结束即刻 release。
+ROUND_LEASE_TTL_SECONDS = 300.0
 
-def capacity(configured: int | None = None) -> int:
+
+def capacity(configured: int | None = None, *, distributed: bool | None = None) -> int:
     """每把 key 的并发上限。
 
-    优先级：环境变量 ``FACHUAN_GATEWAY_KEY_CONCURRENCY``（运维可覆盖，也是旧行为）
-    → 平台配置的 ``concurrency_per_key``（Admin 可改）→ ``DEFAULT_CAPACITY``（3，
-    与网关 ``max_parallel_requests`` 同口径）。
+    优先级：环境变量 ``FACHUAN_GATEWAY_KEY_CONCURRENCY``
+    → 平台配置的 ``concurrency_per_key`` → ``DEFAULT_CAPACITY``（3）。
 
-    ## 为什么要读 DB 配置（2026-11-21 审计 P0-3）
-
-    原来只读环境变量，于是「Admin 把并发改成 1」对多答路径完全无效：它仍按 3 判
-    饱和，明明还有余量却 WARNING「全部 key 都已达到并发上限」并循环复用。两条
-    路径两套口径，改参数只对一半生效。
-
-    再按**进程数**折算（``key_pool.effective_limit``）：并发记账是进程内的，生产
-    2 个 worker + 1 个 MCP 时，Admin 填 3 会让网关看到 9 个在途。
+    分布式 Redis 租约启用时直接用完整上限（不再除以 ``FACHUAN_LLM_PROCESS_COUNT``）；
+    仅在无 Redis 的进程内降级模式下保留折算保护。
     """
     raw = (os.environ.get(CAPACITY_ENV, "") or "").strip()
     if not raw:
+        base = max(1, int(configured or DEFAULT_CAPACITY))
+        use_dist = redis_lease.redis_leases_available() if distributed is None else distributed
+        if use_dist:
+            return base
         from apps.core.llm.key_pool import effective_limit
 
-        return effective_limit(configured or DEFAULT_CAPACITY) or 1
+        return effective_limit(base) or 1
     try:
         value = int(raw)
     except ValueError:
@@ -81,33 +68,13 @@ def capacity(configured: int | None = None) -> int:
     return max(1, min(value, 64))
 
 
-#: 每把 key 的**进程内别名**（``key-1`` / ``key-2``…）。
-#:
-#: ## 为什么不用哈希
-#:
-#: 这里只需要一个「能区分是哪把 key」的标签，打日志/写断言用。任何**从 key 内容
-#: 推导**出来的值都会有两个毛病：
-#:
-#: 1. **安全扫描器一律报**「不安全的密码哈希」——裸 SHA256 报、带盐 blake2b 也报
-#:    （CodeQL ``py/weak-sensitive-data-hashing`` 只看「快速哈希 + 敏感数据」这个
-#:    组合，不看我们其实不是存密码）。实测两种算法都被拦，静态检查过不去。
-#: 2. 即使加了盐，哈希仍然是「从秘密派生出的稳定值」，在日志里多留一份可被离线
-#:    尝试的材料，收益为零。
-#:
-#: 别名方案没有这两个问题：它**与 key 内容无关**（只是一个递增编号），泄露不了
-#: 任何信息，也不需要哈希。代价是别名只在**本进程内**稳定（重启后可能换号）——
-#: 而这正是它的用途边界：日志里「这一轮用的是 key-2」不跨进程比对。
+#: 每把 key 的**进程内别名**（``key-1`` / ``key-2``…），与 key 内容无关、不触发静态弱哈希告警。
 _ALIASES: dict[str, str] = {}
 _ALIAS_LOCK = threading.Lock()
 
 
 def fingerprint(api_key: str) -> str:
-    """key 的短标签（可安全进日志）。空 key 给 ``(empty)``。
-
-    返回形如 ``key-1`` 的进程内别名（见 ``_ALIASES``）：同一把 key 在同一次进程
-    生命周期内拿到同一个标签，不同 key 一定不同，但**标签本身不携带 key 的任何
-    信息**。
-    """
+    """key 的短标签（可安全进日志）。空 key 给 ``(empty)``。"""
     text = (api_key or "").strip()
     if not text:
         return "(empty)"
@@ -126,11 +93,16 @@ class KeyLease:
     key: str
     _scheduler: KeyScheduler = field(repr=False)
     _released: bool = field(default=False, repr=False)
+    _lease_id: str = field(default="", repr=False)
+    _zset_key: str = field(default="", repr=False)
+    _distributed: bool = field(default=False, repr=False)
 
     def release(self) -> None:
         if self._released:
             return
         self._released = True
+        if self._distributed and self._lease_id:
+            redis_lease.release_lease(self._zset_key, self._lease_id)
         self._scheduler._release(self.key)
 
     def __enter__(self) -> KeyLease:
@@ -141,63 +113,103 @@ class KeyLease:
 
     @property
     def label(self) -> str:
-        """日志用标签（``sk-abc1…`` 形式，绝不含完整 key）。"""
+        """日志用标签（绝不含完整 key）。"""
         return f"key#{fingerprint(self.key)}"
 
 
 class KeyScheduler:
-    """进程内的 key 在飞计数 + 轮次级分配。
-
-    **进程内**就够了：并发闸门的意义是「当下有几个请求在用这把 key」，而这个
-    事实只有发起请求的进程知道。跨 worker 的精确协调需要 Redis，收益不抵复杂度
-    —— worst case 是多个 worker 各按自己的计数发，等价于现在的行为，不会更差。
-    """
+    """跨进程（Redis 原子租约）+ 进程内降级的轮次级 key 分配器。"""
 
     def __init__(self) -> None:
         self._inflight: dict[str, int] = {}
-        # 轮转起点：同一次 allocate 内从不同位置开始，避免每次都把负载压到前几把。
         self._cursor = 0
-        # 同步原语用 threading.Lock 而不是 asyncio.Lock：本模块的临界区是纯字典
-        # 操作（无 await），用同步锁反而能同时服务 async 与 sync 调用方（pi 的
-        # models.json 是在同步路径上写的）。
         self._lock = threading.Lock()
 
     # ── 分配 ────────────────────────────────────────────────────────────
 
-    def allocate(self, keys: Iterable[str], count: int, *, concurrency: int | None = None) -> list[KeyLease]:
-        """为同一轮的 ``count`` 栏分配 key（互不相同，优先低负载）。
-
-        Args:
-            keys: 可用 key 列表（``LLMProvider.api_keys`` 解析结果）。
-            count: 本轮需要几把（= 参与 agent 数）。
-            concurrency: 平台配置的每 Key 并发上限（Admin 的
-                ``concurrency_per_key``）；为空则回落到环境变量/默认值。
-
-        Returns:
-            长度恒为 ``count`` 的租约列表。``keys`` 为空时返回空串租约。
-        """
+    def allocate(
+        self,
+        keys: Iterable[str],
+        count: int,
+        *,
+        concurrency: int | None = None,
+        provider: str = "",
+    ) -> list[KeyLease]:
+        """为同一轮的 ``count`` 栏分配 key（互不相同，优先低负载）。"""
         pool = [k for k in (keys or []) if (k or "").strip()]
         if count <= 0:
             return []
         if not pool:
-            # 没有任何 key：让后端自己按它原有口径处理（通常直接报「未配置平台」）。
             return [KeyLease(key="", _scheduler=self) for _ in range(count)]
 
-        cap = capacity(concurrency)
+        if provider and redis_lease.redis_leases_available():
+            cap = capacity(concurrency, distributed=True)
+            leases = self._allocate_distributed(pool, count, cap=cap, provider=provider)
+            if leases is not None:
+                return leases
+
+        cap = capacity(concurrency, distributed=False)
+        return self._allocate_local(pool, count, cap=cap)
+
+    def _allocate_distributed(
+        self,
+        pool: list[str],
+        count: int,
+        *,
+        cap: int,
+        provider: str,
+    ) -> list[KeyLease] | None:
+        backend_ok, result = redis_lease.acquire_batch(
+            provider,
+            pool,
+            count,
+            limit=cap,
+            ttl=ROUND_LEASE_TTL_SECONDS,
+        )
+        if not backend_ok or result is None:
+            return None
+
+        if result.saturated:
+            if len(pool) < count:
+                logger.warning(
+                    "只有 %d 把 key，本轮要 %d 栏：将循环复用（并发能力上限 %d）",
+                    len(pool),
+                    count,
+                    len(pool) * cap,
+                )
+            else:
+                logger.warning(
+                    "全部 %d 把 key 都已达到并发上限 %d，本轮 %d 栏可能有请求排队（429 后重试）",
+                    len(pool),
+                    cap,
+                    count,
+                )
+
+        out: list[KeyLease] = []
+        with self._lock:
+            for item in result.leases:
+                key = pool[item.candidate_pos]
+                self._inflight[key] = self._inflight.get(key, 0) + 1
+                out.append(
+                    KeyLease(
+                        key=key,
+                        _scheduler=self,
+                        _lease_id=item.lease_id,
+                        _zset_key=item.zset_key,
+                        _distributed=True,
+                    )
+                )
+        return out
+
+    def _allocate_local(self, pool: list[str], count: int, *, cap: int) -> list[KeyLease]:
         with self._lock:
             start = self._cursor % len(pool)
             self._cursor = (self._cursor + count) % max(1, len(pool))
 
-            # 先按轮转起点旋转，再按「在飞数升序」稳定排序。
-            #
-            # 顺序不能省：只按在飞数排的话，所有 key 负载相同时会**永远挑前面几个**，
-            # 后面的 key 闲置——这正是「三栏总用 A/B/C」的成因（实测踩过：修之前
-            # 连跑两轮都拿到 sk-A/sk-B/sk-C，第 5 把 key 一次没用到）。
             rotated = pool[start:] + pool[:start]
             order = sorted(range(len(rotated)), key=lambda i: (self._inflight.get(rotated[i], 0), i))
             chosen: list[str] = []
 
-            # 第一轮：只挑未饱和的，且不与已选的重复
             for idx in order:
                 if len(chosen) >= count:
                     break
@@ -208,8 +220,6 @@ class KeyScheduler:
                     continue
                 chosen.append(key)
 
-            # 第二轮：key 不够（或不饱和的太少）时循环复用，尽量分散。
-            # 不报错——少几把 key 是配置问题，不该让律师的提问失败。
             if len(chosen) < count:
                 if len(pool) < count:
                     logger.warning(
@@ -250,7 +260,7 @@ class KeyScheduler:
     # ── 诊断 ────────────────────────────────────────────────────────────
 
     def snapshot(self) -> dict[str, int]:
-        """当前在飞数快照（键是指纹，可安全打印）。仅用于诊断与测试。"""
+        """当前本进程在飞数快照（键是指纹，可安全打印）。仅用于诊断与测试。"""
         with self._lock:
             return {fingerprint(k): v for k, v in self._inflight.items()}
 
@@ -274,6 +284,7 @@ __all__ = [
     "DEFAULT_CAPACITY",
     "KeyLease",
     "KeyScheduler",
+    "ROUND_LEASE_TTL_SECONDS",
     "capacity",
     "fingerprint",
     "get_key_scheduler",

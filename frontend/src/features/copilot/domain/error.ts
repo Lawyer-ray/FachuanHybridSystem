@@ -191,6 +191,20 @@ export function classifyError(input: string | ErrorInput | null | undefined): Cl
 }
 
 /**
+ * 幂等键命中（`duplicate_message`）——**不是失败**。
+ *
+ * 后端按幂等键去重时既不跑这一轮、也不发 done。如果调用方把它当普通错误或当
+ * 「断流」，就会同时冒出「回答可能不完整」的截断标记，可这里一条回答都还没有。
+ * 正确处置是：提示（`lastError` 已由 onError 写好）+ 收尾 + 拉一次历史对账。
+ *
+ * 只认 code 不认文案：文案会随产品改（见 error-copy.ts 的维护约定），而 code 是
+ * 线路契约。别名/大小写由 {@link normalizeErrorCode} 归一。
+ */
+export function isDuplicateMessageCode(code: string | undefined): boolean {
+  return normalizeErrorCode(code).code === 'duplicate_message'
+}
+
+/**
  * 同类错误合并计数。
  *
  * 同一条提示条只能显示一条错误，而连续失败（连点三次发送、限流连撞两次）会不断

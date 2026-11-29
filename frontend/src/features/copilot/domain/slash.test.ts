@@ -68,6 +68,13 @@ describe('slash 菜单（build/filter/query）', () => {
     expect(buildSlashMenuItems(skills, true)[0]?.disabled).toBeUndefined()
   })
 
+  it('compactionEnabled=false 时隐藏 compact 命令，保留 manage-skills 与技能', () => {
+    const items = buildSlashMenuItems(skills, true, false)
+    expect(items.find((i) => i.id === 'compact')).toBeUndefined()
+    expect(items.find((i) => i.id === 'manage-skills')).toBeTruthy()
+    expect(items.filter((i) => i.kind === 'skill')).toHaveLength(3)
+  })
+
   it('技能项带来源徽标：个人「我的」、内置「系统」；命令项无徽标', () => {
     const items = buildSlashMenuItems(skills, true)
     const badgeOf = (id: string) => items.find((i) => i.id === id)?.badge

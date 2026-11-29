@@ -12,6 +12,7 @@ export type AgentStreamEvent =
     type: 'meta'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     session_id: string
     agents?: string[]
   }
@@ -19,6 +20,7 @@ export type AgentStreamEvent =
     type: 'activity'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     status: string
     agents?: string[]
     position?: number
@@ -28,35 +30,50 @@ export type AgentStreamEvent =
     type: 'delta'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     content: string
   }
   | {
     type: 'thinking'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     content: string
   }
   | {
     type: 'tool_call'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     tool_call_id: string
     name: string
     arguments?: unknown
+    status?: '' | 'running' | 'paused'
   }
   | {
     type: 'tool_result'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     tool_call_id: string
     name: string
     result?: string
     is_error?: boolean
   }
   | {
+    type: 'tool_cancelled'
+    run_id?: string
+    agent?: string
+    parent_run_id?: string
+    tool_call_id: string
+    name?: string
+    reason?: string
+  }
+  | {
     type: 'approval_request'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     approval_id: string
     tool_name: string
     tool_args?: Record<string, unknown>
@@ -68,6 +85,7 @@ export type AgentStreamEvent =
     type: 'usage'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     output_tokens: number
     input_tokens?: number
     cache_read_tokens?: number
@@ -77,6 +95,7 @@ export type AgentStreamEvent =
     type: 'question_request'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     question_id: string
     questions?: {
       id: string
@@ -96,6 +115,7 @@ export type AgentStreamEvent =
     type: 'ui_action'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     call_id: string
     action: string
     arguments: Record<string, unknown>
@@ -108,6 +128,7 @@ export type AgentStreamEvent =
     type: 'ui_snapshot_request'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     request_id: string
     page?: string
     timeout_seconds?: number
@@ -116,12 +137,14 @@ export type AgentStreamEvent =
     type: 'compaction'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     phase: 'start' | 'end'
   }
   | {
     type: 'citations'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     citations?: ({
       cite_no: number
       kind: 'case' | 'contract' | 'statute' | 'judgment' | 'file'
@@ -137,6 +160,7 @@ export type AgentStreamEvent =
     type: 'error'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     message: string
     code?: string
     scope?: 'account' | 'model' | 'request' | 'tool' | 'unknown'
@@ -146,12 +170,14 @@ export type AgentStreamEvent =
     type: 'unknown'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     raw?: Record<string, unknown>
   }
   | {
     type: 'done'
     run_id?: string
     agent?: string
+    parent_run_id?: string
     session_id: string
     agents?: string[]
     message_id?: number

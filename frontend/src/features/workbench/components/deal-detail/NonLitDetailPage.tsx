@@ -9,12 +9,14 @@ import { DealDocLayout, type PickedFile } from './DealDocLayout'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { useDocPreview } from './use-doc-preview'
 import { DetailHeader } from './DetailHeader'
+import { CaseActionsSheet } from './CaseActionsSheet'
 import { DetailRail } from './DetailRail'
 import { ContractFileOverlays } from './ContractFileOverlays'
 import { ServiceItemStream } from './ServiceItemStream'
 import { PhaseListCard } from './PhaseListCard'
 import { PhaseFoldersCard } from './PhaseFoldersCard'
-import { AdvisorWorkbench, CrossBorderWorkbench, SpecialPhaseWorkbench } from './nonlit-workbench'
+import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
+import { SpecialProgressCard } from './nonlit/special-progress-card'
 import { useServiceItems } from './use-service-items'
 import { useSpecialPhases } from './use-special-phases'
 import { listFolderEntries } from '../../api'
@@ -72,13 +74,18 @@ export function NonLitDetailPage() {
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   /** 新建下一程序案件（非诉项目通常没有阶段，只有数据漂移时才会出现这一行） */
   const [caseOpen, setCaseOpen] = useState(false)
+  /**
+   * 「办理」抽屉。非诉 / 顾问项目**没有案件**，所以只能从页头进，而且只有
+   * 项目级两件（OA 立案 / 项目归档）——它们是这类项目唯一需要跑外部系统的动作
+   * （旧版把入口只挂在案件卡上，等于非诉项目完全没有 OA 立案入口）。
+   */
+  const [actionsOpen, setActionsOpen] = useState(false)
   const onScheduleChanged = useCallback(() => {
     const id = deal?.id
     if (id == null) return
     refetchContractAndCases(qc, id)
     void qc.invalidateQueries({ queryKey: ['workbench', 'case-reminders', id] })
   }, [qc, deal?.id])
-  const [invoiceOpen, setInvoiceOpen] = useState(false)
   /** 正在发起审查的文件（null = 抽屉关闭） */
   const [reviewTarget, setReviewTarget] = useState<{ subpath: string; name: string } | null>(null)
   /**
@@ -154,14 +161,13 @@ export function NonLitDetailPage() {
     onReviewFile: (f: { subpath: string; name: string }) => setReviewTarget(f),
     onAddDue: () => setDeadlineOpen(true),
     onAddPayment: () => setPayOpen(true),
-    onOpenInvoices: () => setInvoiceOpen(true),
     // 发票关联/解除改了合同的开票金额：刷新合同（统计格、收款徽标、案件卡的钱）
     onMoneyChanged: () => refetchContractAndCases(qc, deal.id),
   }
 
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
-      <DetailHeader deal={deal} />
+      <DetailHeader deal={deal} onOpenActions={() => setActionsOpen(true)} />
 
       {/* 周期轴：常法 → 服务期 + 事项刻度；专项 → 项目周期 + 阶段里程碑 */}
       <NonLitTermBar
@@ -202,20 +208,22 @@ export function NonLitDetailPage() {
           />
         }
       >
-        {/* 非诉工作台：三个场景各配一组动作（与诉讼线六阶段交互同构）。
-            包一层是因为三个工作台返回的都是一串 <Card>（Fragment 直接展开成一排兄弟），
+        {/* 非诉工作台：按脊椎分流到对应的一屏（数据全部来自真实来源）。
+            包一层是因为工作台返回的都是一串 <Card>（Fragment 直接展开成一排兄弟），
             栅格由这一层统一给——**必须写在这里**：`DealDocLayout` 的 space-y 作用在本层
-            与下层之间，管不到本层内部的兄弟卡，漏写就是「推进到下一阶段」与
-            「推进前置校验」两张卡贴死（实测 bottom === top，零间距）。 */}
+            与下层之间，管不到本层内部的兄弟卡，漏写就是两张卡贴死（实测 bottom === top）。
+
+            专项服务**没有工作台**：那一屏的主交互就是下面的阶段与交付物表，
+            汇总读数由只读的 `SpecialProgressCard` 给，不再套一层演示版面。 */}
         <div className={NONLIT_STACK}>
           {isCrossBorder ? (
-            <CrossBorderWorkbench />
+            <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           ) : isSpecial ? (
-            <SpecialPhaseWorkbench />
+            <SpecialProgressCard tree={tree} isLoading={special.isLoading} />
           ) : deal.caseType === 'advisor' ? (
-            <AdvisorWorkbench />
+            <AdvisorWorkbench deal={deal} items={serviceItems} today={todayStr} />
           ) : (
-            <CrossBorderWorkbench />
+            <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           )}
         </div>
 
@@ -284,14 +292,27 @@ export function NonLitDetailPage() {
         onReviewClose={() => setReviewTarget(null)}
       />
 
+      <CaseActionsSheet
+        open={actionsOpen}
+        onClose={() => setActionsOpen(false)}
+        caseId={null}
+        contractId={deal.id}
+        contractName={deal.client}
+        litigation={deal.lit}
+        invoicedAmount={deal.totalInvoiced}
+        oaCaseNumber={deal.no}
+        oaUrl={deal.oaUrl}
+        oaGuid={deal.oaGuid}
+        archived={deal.status === 'archived'}
+        onChanged={() => refetchContractAndCases(qc, deal.id)}
+      />
+
       <NonLitDetailDialogs
         deal={deal}
         next={next}
         payOpen={payOpen}
         onPayClose={() => setPayOpen(false)}
         onPaymentSaved={() => void d.refetch()}
-        invoiceOpen={invoiceOpen}
-        onInvoiceClose={() => setInvoiceOpen(false)}
         caseOpen={caseOpen}
         onCaseClose={() => setCaseOpen(false)}
         onCaseSaved={() => refetchContractAndCases(qc, deal.id)}

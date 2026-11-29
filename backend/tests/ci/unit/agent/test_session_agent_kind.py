@@ -2,8 +2,11 @@
 
 引入这个字段的目的是「同一律师可以在不同会话里用不同 agent」。三个验收点：
 
-1. **默认与历史数据一致**：不传 agent_kind 时落到 `pi`，与引入字段前完全等价
-   ——这是「本字段对现有行为零影响」的保证。
+1. **默认 = 产品默认**：不传 agent_kind 时落到 `default_agent_kind()`（当前内置默认是
+   `qoder`，`pi` 是**最后兜底**：只有当想要的 kind 没注册时才回退）。
+   2026-11-28 修正：这里原先断言写死 `pi`，而 `BUILTIN_DEFAULT_KIND` 早已改成 `qoder`
+   —— 于是「本机装了 qoder SDK」的机器上这条必红、CI 上却绿，属于最坏的一类测试
+   （只在别人的机器上失败）。现在断言的是**同一个函数**，并单独验兜底链路。
 2. **未注册的 kind 被拒绝**而不是静默回退到 pi。用户以为换了后端而实际没换，
    比直接报错难发现得多（会先归因于「新模型效果不行」）。
 3. **契约双向可见**：SessionOut 回报 agent_kind，SessionIn 允许指定。
@@ -36,16 +39,31 @@ class TestModelDefault:
 class TestCreateSession:
     @pytest.mark.asyncio
     @pytest.mark.django_db
-    async def test_default_agent_kind_is_pi(self) -> None:
+    async def test_default_follows_default_agent_kind(self) -> None:
+        """不传 kind → 落 `default_agent_kind()`（不是写死的 `pi`）。"""
+        from apps.agent.backends.defaults import default_agent_kind
+
+        session = await create_session(title="t", user_id=None)
+        assert session.agent_kind == default_agent_kind()
+
+    @pytest.mark.asyncio
+    @pytest.mark.django_db
+    async def test_unregistered_default_falls_back_to_pi(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """想要的默认没注册 → 回退 `pi`（「qoder 没装就自动用 pi」那条运营承诺）。"""
+        from apps.agent.backends import defaults
+
+        monkeypatch.setattr(defaults, "BUILTIN_DEFAULT_KIND", "not-installed-kind")
         session = await create_session(title="t", user_id=None)
         assert session.agent_kind == "pi"
 
     @pytest.mark.asyncio
     @pytest.mark.django_db
-    async def test_empty_string_falls_back_to_pi(self) -> None:
-        # 旧调用方（任务式 / 子任务 / 测试）不传或传空，行为必须与引入前一致
+    async def test_empty_string_falls_back_to_default(self) -> None:
+        """旧调用方（任务式 / 子任务 / 测试）传空串 → 与不传等价，走产品默认。"""
+        from apps.agent.backends.defaults import default_agent_kind
+
         session = await create_session(title="t", user_id=None, agent_kind="")
-        assert session.agent_kind == "pi"
+        assert session.agent_kind == default_agent_kind()
 
     @pytest.mark.asyncio
     @pytest.mark.django_db

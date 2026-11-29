@@ -6,11 +6,13 @@
  * 路径（`@/features/copilot/types`）不变。
  */
 
+import type { BackgroundItem } from './api/background'
 import type { AgentBackendSelection } from './backend-types'
 import type { MentionInsert } from './domain/mention'
 import type { CopilotContext } from './scope-types'
 import type { UiActionRequest, UiToolErrorCode } from './ui-tools'
 import type {
+  AgentHistoryMessage,
   ChatMessage,
   FolderRefDraft,
   PendingApproval,
@@ -62,6 +64,21 @@ export interface CopilotState extends AgentBackendSelection {
   /** 拉取服务端待答提问并合并（面板打开/重开会话时补拉，避免错过反问） */
   loadPendingQuestions: () => Promise<void>
   /**
+   * 「这个会话后台还有东西在跑」的清单（断线续跑的轮次 / 子任务 / 任务式会话）。
+   *
+   * 主会话空闲（`streaming=false`）时，这些进程在对话区**零呈现**，律师容易以为
+   * 什么都没发生而重发同一句。数据来自服务端的只读视图
+   * （`GET agent/sessions/{id}/background`，见 api/background.ts）。
+   */
+  background: BackgroundItem[]
+  /**
+   * 拉一次后台清单（失败静默 / 流式中不拉 / 切会话后迟到的结果丢弃）。
+   *
+   * 节奏由**宿主**决定（hooks/use-active-session 复用待审列表那条 8 秒轮询，并在每轮
+   * 流结束与切会话时各拉一次）——不在 store 里再长出一条自己的定时器。
+   */
+  refreshBackground: () => Promise<void>
+  /**
    * UI 动作的运行记录（键 = `callId`）。
    *
    * **不进转录**：动作的结果已经落在页面上（页面跳了、面板开了），写进消息既回放不出
@@ -75,6 +92,21 @@ export interface CopilotState extends AgentBackendSelection {
   /** 「停下」：只挡后续动作，已发出的不追回（它们在毫秒内已落完） */
   abortUiActions: () => void
   streaming: boolean
+  /**
+   * 本轮**还在跑**的栏（laneKey 列表；键口径见 `domain/dual.laneKeyOfMessage`——
+   * 子 agent 的栏是 `agent|parent_run_id`，其余是 agent kind；单栏气泡没有
+   * agentKind，按 `agentOf` 的旧口径回落到 pi）。
+   *
+   * `streaming` 是它的派生态：`streaming === activeRuns.length > 0`。写 `streaming`
+   * 的每一处都在 store 的 set 收口（`store/index.ts` 的 withActiveRuns）同一 patch
+   * 内算出它，所以两者不会漂移。
+   *
+   * 为什么还需要一个字段：一个布尔值答不了**栏级**问题（哪一栏还在转、该停哪一栏）。
+   * 取值口径：写入 `streaming` 那一刻仍在流的栏（见 `domain/dual.activeLaneKeys`）；
+   * 单栏 done/error 不改它，到轮末（`streaming: false`）整体清空——逐栏实时增减
+   * 留给引入栏级停止的那一轮。
+   */
+  activeRuns: string[]
   loadingHistory: boolean
   /**
    * 当前会话的历史拉取失败（只由 switchSession 设置；切会话 / 历史成功加载时清除）。
@@ -199,7 +231,9 @@ export interface CopilotState extends AgentBackendSelection {
   decide: (approvalId: string, approved: boolean, reason?: string) => Promise<void>
   /** 运行中插话：当前轮工具调用后、下次模型调用前生效 */
   steer: (text: string) => Promise<void>
-  /** 撤回已排队未生效的全部插话 */
+  /** 运行中追问：本轮全部结束后自动续跑 */
+  followUp: (text: string) => Promise<void>
+  /** 撤回已排队未生效的全部插话/追问 */
   revokeQueuedSteers: () => Promise<void>
   /** 提交后台任务（origin=task）：受理后切到该任务会话 */
   submitTask: (text: string) => Promise<void>
@@ -215,8 +249,13 @@ export interface CopilotState extends AgentBackendSelection {
   noMoreHistory: boolean
   /** 正在加载更早的消息 */
   loadingOlder: boolean
-  /** 重拉当前会话历史（后台任务跑完后刷新转录用；流式中跳过） */
-  refreshHistory: () => Promise<void>
+  /**
+   * 重拉当前会话历史（后台任务跑完后刷新转录用；流式中跳过）。
+   *
+   * `rows` 可选：调用方已经为了判断「服务端是否覆盖本轮」拉过一次历史时，
+   * 直接传进来可以省掉第二次请求（见 `store/turn-settle.ts` 的断线对账）。
+   */
+  refreshHistory: (rows?: AgentHistoryMessage[]) => Promise<void>
   /** 写入上下文水位（done 事件 / stats / compact 回填的唯一写入口） */
   setContextUsage: (used: number | null, total: number | null) => void
   /** 拉取当前会话上下文水位（会话切换/新建后刷新；失败静默） */

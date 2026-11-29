@@ -192,9 +192,13 @@ function refreshAccessTokenSingleFlight(): Promise<string | null> {
 }
 
 /**
- * 获取有效的 access token
+ * 获取有效的 access token：本地未过期就用它，快过期/已过期就走一次静默刷新。
+ *
+ * 导出给「登录页恢复登录态」用（features/auth/session-restore.ts）：那条链路需要的
+ * 是同一个判据与同一把单飞锁（避免与页面其他请求同时刷新，把轮换后的 refresh 撞黑名单）。
+ * 刷新失败时它会清掉 token 并返回 null，**不跳转、不清页面状态**——由调用方决定语义。
  */
-async function getValidAccessToken(): Promise<string | null> {
+export async function getUsableAccessToken(): Promise<string | null> {
   const token = getAccessToken()
   if (!token) return null
 
@@ -242,7 +246,7 @@ export function createApiClient(options?: Options): KyInstance {
     hooks: {
       beforeRequest: [
         async ({ request }) => {
-          const token = await getValidAccessToken()
+          const token = await getUsableAccessToken()
           if (token) {
             request.headers.set('Authorization', `Bearer ${token}`)
           }

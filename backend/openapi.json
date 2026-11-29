@@ -11078,6 +11078,212 @@
         ]
       }
     },
+    "/api/v1/contracts/oa/lookup": {
+      "post": {
+        "operationId": "apps_contracts_api_oa_link_api_lookup_oa_guids",
+        "summary": "Lookup Oa Guids",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLookupOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "按律所 OA 案号查案件 GUID（纯 HTTP 只读；用请求者本人的 OA 凭证）。",
+        "tags": [
+          "律所OA对接"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OaLookupIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/oa/preview": {
+      "post": {
+        "operationId": "apps_contracts_api_oa_link_api_preview_oa_project",
+        "summary": "Preview Oa Project",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaPreviewOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "按律所ID 拉 OA 案件详情，返回「新建合同」所需的回填数据（不写库）。",
+        "tags": [
+          "律所OA对接"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OaPreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/oa/link": {
+      "post": {
+        "operationId": "apps_contracts_api_oa_link_api_link_contract_to_oa",
+        "summary": "Link Contract To Oa",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLinkOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把 OA 里**已经建好**的卷同步到合同上（案号 / 详情链接 / 律所ID）。\n\n`case_no` 为空时用合同上已有的案号（`law_firm_oa_case_number`）。\n多命中不猜：`matched>1` 且 `guids` 非空，由前端让律师选一个再来。",
+        "tags": [
+          "律所OA对接"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OaLinkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/intake/options": {
+      "get": {
+        "operationId": "apps_contracts_api_intake_api_intake_options_view",
+        "summary": "Intake Options View",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeOptionsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "可选模型 / 支持的文件类型 / 大小上限（前端据此渲染拖拽区）。",
+        "tags": [
+          "AI导入合同"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/intake/analyze": {
+      "post": {
+        "operationId": "apps_contracts_api_intake_api_intake_analyze_view",
+        "summary": "Intake Analyze View",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeAnalyzeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "接收一份合同文件，LLM 解析成「可回填新建表单」的草稿（不写业务表）。",
+        "tags": [
+          "AI导入合同"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "format": "binary",
+                    "title": "File",
+                    "type": "string"
+                  },
+                  "model": {
+                    "default": "",
+                    "title": "Model",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "title": "MultiPartBodyParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/automation/document-processor/process": {
       "post": {
         "operationId": "apps_automation_api_document_processor_api_process_document",
@@ -26836,7 +27042,7 @@
             }
           }
         },
-        "description": "列出当前用户的会话。\n\n可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——\n``case_id`` 只用于缩小范围，不能借它看到别人的会话。",
+        "description": "列出当前用户的会话。\n\n可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——\n``case_id`` 只用于缩小范围，不能借它看到别人的会话。\n\n不传 ``origin`` 时**不返回子会话**（``origin=subtask`` 是主 agent 派出的\n调研会话，一次调研会刷出 N 条无头会话）；要看子会话请显式传\n``origin=subtask``。",
         "tags": [
           "Agent 会话"
         ],
@@ -26988,6 +27194,146 @@
           }
         },
         "description": "会话 token 用量与上下文水位（读库即可，不起 pi 进程）。",
+        "tags": [
+          "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/subtasks": {
+      "get": {
+        "operationId": "apps_agent_api_session_api_list_session_subtasks",
+        "summary": "List Session Subtasks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "description": "返回条数（1–50）；越界 422",
+              "maximum": 50,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false,
+            "description": "返回条数（1–50）；越界 422"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SubtaskOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。\n\n为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——\n律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。\n``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底），由 ``Query(le=50)``\n在入口挡住——超限是 422，不是静默截断。",
+        "tags": [
+          "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/background": {
+      "get": {
+        "operationId": "apps_agent_api_session_api_get_session_background",
+        "summary": "Get Session Background",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackgroundOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "「这个会话还有东西在后台跑」清单（断线续跑的轮次 / 子任务 / 任务式运行）。\n\n只读视图：不创建、不取消任何后台工作（取消入口各自独立）。主会话界面空闲但\n后台仍在跑时，前端靠它显示「后台还有 N 个在跑」——没有它，律师只能反复\n刷新猜。",
+        "tags": [
+          "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/tools/{tool_call_id}/cancel": {
+      "post": {
+        "operationId": "apps_agent_api_session_api_cancel_session_tool",
+        "summary": "Cancel Session Tool",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "tool_call_id",
+            "schema": {
+              "title": "Tool Call Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolCancelOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "单点取消：请 MCP 侧停下**这一次**工具调用（不影响本轮其它工具与正文）。\n\n前端在 ``running`` 状态的那一行工具上点「停止」时调到这里。MCP 侧在下一个\n检查点（async 的 await 点 / sync 工具两次上游请求之间）抛 ``ToolCancelled``，\n模型收到一条 ``is_error=True`` 的结果「已按用户要求取消」后**继续跑**——不是\n整轮被杀（单次阻塞的上游请求收不回，最多等它自己超时，见\n``services/tool_cancel.py`` 的口径）。\n\n``ok=False`` 不是错误响应：这一轮没在跑、或缓存不可用时，如实回一句话由前端\n就地显示（不弹全局错误）。",
         "tags": [
           "Agent 会话"
         ],
@@ -27300,7 +27646,7 @@
             }
           }
         },
-        "description": "追加一轮：agent 干完当前所有活后再跑这条。",
+        "description": "追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。",
         "tags": [
           "Agent 对话"
         ],
@@ -27348,7 +27694,7 @@
             }
           }
         },
-        "description": "撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮）。",
+        "description": "撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。",
         "tags": [
           "Agent 对话"
         ],
@@ -35658,6 +36004,34 @@
             "default": "",
             "title": "当前阶段"
           },
+          "group_key": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "description": "同 key 视为同一案组（一案多审级、系列案）。单案留空。",
+            "title": "案组标识"
+          },
+          "group_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "description": "系列案时的子案名，如「某某诉某某买卖合同纠纷」；单案留空。",
+            "title": "案组名称"
+          },
           "parties": {
             "items": {
               "$ref": "#/components/schemas/CasePartyOut"
@@ -35710,6 +36084,17 @@
               }
             ],
             "title": "Contract Id"
+          },
+          "previous_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Case Id"
           },
           "contacts": {
             "default": [],
@@ -36161,6 +36546,34 @@
             "default": "",
             "title": "当前阶段"
           },
+          "group_key": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "description": "同 key 视为同一案组（一案多审级、系列案）。单案留空。",
+            "title": "案组标识"
+          },
+          "group_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "description": "系列案时的子案名，如「某某诉某某买卖合同纠纷」；单案留空。",
+            "title": "案组名称"
+          },
           "contract_id": {
             "anyOf": [
               {
@@ -36171,6 +36584,17 @@
               }
             ],
             "title": "Contract Id"
+          },
+          "previous_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Case Id"
           }
         },
         "required": [
@@ -36300,6 +36724,17 @@
               }
             ],
             "title": "Contract Id"
+          },
+          "previous_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Case Id"
           },
           "start_date": {
             "anyOf": [
@@ -36636,6 +37071,17 @@
               }
             ],
             "title": "Effective Date"
+          },
+          "previous_case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Case Id"
           }
         },
         "title": "CaseUpdate",
@@ -39784,6 +40230,19 @@
               }
             ],
             "title": "律所OA案件编号"
+          },
+          "law_firm_oa_guid": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "律所 OA 案件 GUID（keyid），可通过「查询ID」按钮按案号自动获取",
+            "title": "律所ID"
           },
           "contract_parties": {
             "items": {
@@ -43762,6 +44221,171 @@
           }
         },
         "title": "ContractStagesIn",
+        "type": "object"
+      },
+      "OaLookupOut": {
+        "properties": {
+          "guids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Guids",
+            "type": "array"
+          }
+        },
+        "title": "OaLookupOut",
+        "type": "object"
+      },
+      "OaLookupIn": {
+        "properties": {
+          "case_no": {
+            "title": "Case No",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_no"
+        ],
+        "title": "OaLookupIn",
+        "type": "object"
+      },
+      "OaPreviewOut": {
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Data",
+            "type": "object"
+          }
+        },
+        "title": "OaPreviewOut",
+        "type": "object"
+      },
+      "OaPreviewIn": {
+        "properties": {
+          "guid": {
+            "title": "Guid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "guid"
+        ],
+        "title": "OaPreviewIn",
+        "type": "object"
+      },
+      "OaLinkOut": {
+        "properties": {
+          "matched": {
+            "default": 0,
+            "title": "Matched",
+            "type": "integer"
+          },
+          "guids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Guids",
+            "type": "array"
+          },
+          "case_number": {
+            "default": "",
+            "title": "Case Number",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          },
+          "guid": {
+            "default": "",
+            "title": "Guid",
+            "type": "string"
+          }
+        },
+        "title": "OaLinkOut",
+        "type": "object"
+      },
+      "OaLinkIn": {
+        "properties": {
+          "case_no": {
+            "default": "",
+            "title": "Case No",
+            "type": "string"
+          },
+          "guid": {
+            "default": "",
+            "title": "Guid",
+            "type": "string"
+          }
+        },
+        "title": "OaLinkIn",
+        "type": "object"
+      },
+      "IntakeOptionsOut": {
+        "properties": {
+          "models": {
+            "default": [],
+            "items": {},
+            "title": "Models",
+            "type": "array"
+          },
+          "default_model": {
+            "default": "",
+            "title": "Default Model",
+            "type": "string"
+          },
+          "accept": {
+            "default": "",
+            "title": "Accept",
+            "type": "string"
+          },
+          "max_upload_mb": {
+            "default": 20,
+            "title": "Max Upload Mb",
+            "type": "integer"
+          },
+          "llm_ready": {
+            "default": false,
+            "title": "Llm Ready",
+            "type": "boolean"
+          }
+        },
+        "title": "IntakeOptionsOut",
+        "type": "object"
+      },
+      "IntakeAnalyzeOut": {
+        "properties": {
+          "draft": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Draft",
+            "type": "object"
+          },
+          "document": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Document",
+            "type": "object"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "title": "IntakeAnalyzeOut",
         "type": "object"
       },
       "DocumentProcessOut": {
@@ -60800,6 +61424,22 @@
             ],
             "title": "Default Model"
           },
+          "models_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models Age Seconds"
+          },
+          "models_stale": {
+            "default": false,
+            "title": "Models Stale",
+            "type": "boolean"
+          },
           "action": {
             "default": "",
             "title": "Action",
@@ -60973,6 +61613,150 @@
         "title": "SessionStatsOut",
         "type": "object"
       },
+      "SubtaskOut": {
+        "description": "一个子 agent 派发（主会话派出的只读调研任务）。\n\n``label`` / ``result_excerpt`` 是**裁剪后**的展示字段：``prompt`` 最长 4000 字、\n``result`` 是整段结论，原样塞进列表接口会让一次调研的响应变成几百 KB\n（而律师要看的只是「在查什么 / 跑成什么样」）。全文另有承载：子会话自己的\n消息表（``child_session``）。\n\n``status`` 不限取值：失败的、超时的、取消的都要能看到——「子任务挂了」正是\n律师最需要知道的那种「已经没在跑」，藏起来会让人一直等。",
+        "properties": {
+          "subtask_id": {
+            "title": "Subtask Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "result_excerpt": {
+            "default": "",
+            "title": "Result Excerpt",
+            "type": "string"
+          },
+          "tokens": {
+            "default": 0,
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "default": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "finished_at": {
+            "default": "",
+            "title": "Finished At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subtask_id",
+          "kind",
+          "status",
+          "created_at"
+        ],
+        "title": "SubtaskOut",
+        "type": "object"
+      },
+      "BackgroundItemOut": {
+        "description": "一条「后台还在跑」的工作。\n\n``kind`` 只有三种取值，三者所在进程不同（见 ``services/background.py`` 的模块\ndocstring），所以字段集取并集、不按 kind 分三个 schema：前端只渲染一行\n``label / status / 已跑时长``，分三种结构只会让渲染代码多三个分支。",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "agent": {
+            "default": "",
+            "title": "Agent",
+            "type": "string"
+          },
+          "started_at": {
+            "default": "",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ],
+        "title": "BackgroundItemOut",
+        "type": "object"
+      },
+      "BackgroundOut": {
+        "description": "某会话的「后台还有什么在跑」清单（``running`` = ``len(items)``）。",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BackgroundItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "running": {
+            "default": 0,
+            "title": "Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "BackgroundOut",
+        "type": "object"
+      },
+      "ToolCancelOut": {
+        "description": "单点取消的回执（「停下这一行工具」，不影响本轮其它工具与正文）。\n\n``ok=False`` 不是错误：工具可能早就跑完了、缓存也可能不可用——两种都只是一句话，\n前端就地显示 ``reason``（不弹全局错误）。``tool_call_id`` 原样回传，前端据此确认\n「这条回执对应哪一行」（并发点两行时不会串）。",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "tool_call_id": {
+            "default": "",
+            "title": "Tool Call Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "ToolCancelOut",
+        "type": "object"
+      },
       "CompactOut": {
         "description": "手动压缩回执。``compacted=False`` 表示无历史可压（幂等成功，不报错）。",
         "properties": {
@@ -61116,6 +61900,11 @@
             "default": false,
             "title": "Dual",
             "type": "boolean"
+          },
+          "idempotency_key": {
+            "default": "",
+            "title": "Idempotency Key",
+            "type": "string"
           }
         },
         "required": [

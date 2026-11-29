@@ -19,6 +19,7 @@ import { SESSIONS_QUERY_PREFIX, sessionsQueryOptions } from '../session-queries'
 import { useCopilot } from '../store'
 import type { BackendCapabilities } from '../backend-types'
 import { resolveCapabilities } from '../store/backends'
+import { resolveAnswerAgents } from '../store/turn'
 
 /**
  * 待审列表的补拉间隔（毫秒）。
@@ -52,9 +53,12 @@ export function useActiveSession(): ActiveSessionInfo {
   const enterContext = useCopilot((s) => s.enterContext)
   const loadPendingApprovals = useCopilot((s) => s.loadPendingApprovals)
   const loadPendingQuestions = useCopilot((s) => s.loadPendingQuestions)
+  const refreshBackground = useCopilot((s) => s.refreshBackground)
   const refreshHistory = useCopilot((s) => s.refreshHistory)
+  const background = useCopilot((s) => s.background)
   const loadBackends = useCopilot((s) => s.loadBackends)
   const backends = useCopilot((s) => s.backends)
+  const answerAgents = useCopilot((s) => s.answerAgents)
   const selectedAgentKind = useCopilot((s) => s.selectedAgentKind)
   const hydrateAnswerSelection = useCopilot((s) => s.hydrateAnswerSelection)
   const seedAnswerModel = useCopilot((s) => s.seedAnswerModel)
@@ -98,6 +102,34 @@ export function useActiveSession(): ActiveSessionInfo {
     if (!streaming) void loadPendingApprovals()
   }, [streaming, sessionId, loadPendingApprovals])
 
+  // 后台清单：**每轮流结束时拉一次**（断线续跑的轮次跑完、子任务结束都在这时才反映到
+  // 「还有几个在跑」上），切会话后也拉一次（上一份清单已被清空，新会话要自己那份）。
+  // 流式中不拉：那一轮的事归 SSE 帧与气泡，store 的 refreshBackground 里也有一道同样的闸。
+  useEffect(() => {
+    if (!streaming) void refreshBackground()
+  }, [streaming, sessionId, refreshBackground])
+
+  // 后台清单**由有变无** = 刚跑完一个后台任务 / 断线续跑的轮次：它的结果不在本轮
+  // 流式路径里，只能靠一次历史刷新浮出来。下面那条 8 秒定时器只更新清单本身、**从不
+  // 碰转录**，而 `store/turn-settle` 的延迟对账只排一次 —— 不接这一棒，「结果稍后
+  // 自动出现」在断线后 8 秒之后就再无人兜底（后端 detached 上限 1800s）。
+  //
+  // 判据只要这三条：
+  // - 上一次非空、这一次空：还有东西在跑就还在跑，跑完那一刻才值得刷一次；
+  // - 同一个会话：切会话会把清单清空（`switchSession`），那不是「跑完了」，且切换
+  //   本身已经拉过一次历史；
+  // - 不在流式：流式中转录归 SSE 帧，`refreshHistory` 自己也会被 streaming 拦住。
+  const prevBackgroundRef = useRef<{ sessionId: string | null; count: number }>({
+    sessionId: null,
+    count: 0,
+  })
+  useEffect(() => {
+    const prev = prevBackgroundRef.current
+    prevBackgroundRef.current = { sessionId, count: background.length }
+    if (prev.sessionId !== sessionId || prev.count === 0 || background.length > 0 || streaming) return
+    void refreshHistory()
+  }, [background, sessionId, streaming, refreshHistory])
+
   // 待审列表的**低频补拉**：上面那一次拉取只在 sessionId / streaming 变化时发生，于是
   // 「面板开着、但律师没在跟某个会话」（那一栏不在流式输出）时，新弹的审批卡永远不会
   // 浮出来——闸门等满 150 秒就按拒绝处理，律师看到的却是「AI 的动作被拒绝了」，而那张
@@ -106,15 +138,20 @@ export function useActiveSession(): ActiveSessionInfo {
   // 为什么只在 !streaming 时轮询：流式时审批走 SSE 帧（本轮的卡随帧到达），重复拉是白
   // 花请求；空闲态才是「没人推」的那种静默。清理必须在 cleanup 里做：sessionId 变化 /
   // 转入流式 / 宿主关闭都要停表，否则人早走了、这个接口还在后台一直被敲。
+  //
+  // 后台清单**搭同一条定时器的车**（同一个 tick 里一并拉）：它要的就是「空闲态下
+  // 别人在替我干活」这件事，与待审补拉的时机完全重合；为它再起一条定时器只会在
+  // 同一毫秒里打两次不同接口。
   useEffect(() => {
     if (!sessionId || streaming) return
     const timer = setInterval(() => {
       // 切走浏览器标签时跳过这一次：人不在屏幕前，刷出来的卡也不会被看见。
       if (document.visibilityState !== 'visible') return
       void loadPendingApprovals()
+      void refreshBackground()
     }, APPROVAL_POLL_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [sessionId, streaming, loadPendingApprovals])
+  }, [sessionId, streaming, loadPendingApprovals, refreshBackground])
 
   // 待答提问同口径补拉：模型反问时若页面关着（后台任务/换设备），事件早已错过，
   // 但问题仍在服务端待答——不补拉的话模型只能按假设继续，律师事后无从得知
@@ -173,13 +210,16 @@ export function useActiveSession(): ActiveSessionInfo {
     if (!isFirst && !streaming) void refreshHistory()
   }, [currentSession, streaming, refreshHistory])
 
+  const pendingAgentKind = resolveAnswerAgents({ backends, answerAgents })[0] ?? selectedAgentKind
+
   return {
     currentTitle: currentSession?.title ?? '',
     currentModel: currentSession?.llm_model ?? '',
     currentAgentKind,
-    // 当前会话所用后端的能力声明：输入区据此隐藏插话入口（`steer=false` 的后端
-    // 会把用户敲进去的话丢掉而不报错，比直接禁用糟糕得多）。新对话时按「将要
-    // 新建的会话」算，避免建会话前的界面上已经少了一块。
-    currentCapabilities: resolveCapabilities(backends, currentAgentKind ?? selectedAgentKind),
+    // 当前会话所用后端的能力声明：输入区据此隐藏插话/压缩入口（`steer=false` 的后端
+    // 会把用户敲进去的话丢掉而不报错，比直接禁用糟糕得多）。新对话 / 首轮列表尚未
+    // 刷新时按本轮勾选的第一个可用后端推导（与 store/turn.ts 建会话口径一致），
+    // 未勾时回落 selectedAgentKind。
+    currentCapabilities: resolveCapabilities(backends, currentAgentKind ?? pendingAgentKind),
   }
 }

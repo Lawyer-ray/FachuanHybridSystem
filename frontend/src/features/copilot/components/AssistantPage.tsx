@@ -140,8 +140,11 @@ export function AssistantPage() {
           {/* 与面板同一套宿主端口（两处挂载由 releaseUiToolPorts 的归属校验防互清） */}
           <UiToolHost />
           <UiActionBanner />
-          <MessageList wide />
-          <Composer steerEnabled={currentCapabilities.steer !== false} />
+          <MessageList wide compactionEnabled={currentCapabilities.compaction !== false} />
+          <Composer
+            steerEnabled={currentCapabilities.steer !== false}
+            compactionEnabled={currentCapabilities.compaction !== false}
+          />
         </div>
         {/* 与 CopilotPanel 同因：抽屉不能挂在条件渲染的侧栏里 */}
         <SkillDrawer />

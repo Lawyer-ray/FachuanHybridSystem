@@ -44,6 +44,10 @@ const storeMock = vi.hoisted(() => ({
   loadPendingApprovals: vi.fn(async () => {}),
   // 待答提问与待审审批同口径补拉（面板打开/每轮流结束时各一次）
   loadPendingQuestions: vi.fn(async () => {}),
+  // 后台清单：与待审列表搭同一条定时器（见 use-active-session）
+  refreshBackground: vi.fn(async () => {}),
+  // 清单本身也要有：`useActiveSession` 读它判「由有变无 → 补一次历史刷新」
+  background: [] as Array<{ kind: string; id: string; label: string; status: string; agent: string; started_at: string }>,
   refreshHistory: vi.fn(async () => {}),
   // header 现在只读 `backends`（已建会话的后端显示名）；新会话用谁由左下
   // AnswerAgentMenu 决定，header 不再读 `selectedAgentKind` / `selectAgentKind`

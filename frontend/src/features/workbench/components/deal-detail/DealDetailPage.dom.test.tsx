@@ -25,12 +25,14 @@ vi.mock('../../api', async (importOriginal) => ({
   listFolderEntries: vi.fn(),
   createFolderEntry: vi.fn(),
   renameFolderEntry: vi.fn(),
+  setPreviousCase: vi.fn(),
   uploadFolderFiles: vi.fn(),
   copyFolderEntry: vi.fn(),
   deleteFolderEntry: vi.fn(),
   listContractInvoices: vi.fn().mockResolvedValue([]),
   attachPaymentInvoice: vi.fn(),
   detachPaymentInvoice: vi.fn(),
+  deletePaymentInvoice: vi.fn(),
 }))
 
 // OnlyOffice 画布不走真 DS：只断言挂载参数（URL 落在哪个业务通道）
@@ -46,6 +48,7 @@ vi.mock('@/components/shared/onlyoffice/OfficeView', () => ({
 
 import {
   attachPaymentInvoice,
+  deletePaymentInvoice,
   getCaseFolderBinding,
   getContractFolderBinding,
   getContract,
@@ -55,6 +58,7 @@ import {
   listLawyers,
   listRemindersByCase,
   renameFolderEntry,
+  setPreviousCase,
 } from '../../api'
 import type { CaseListItem, ContractListItem, LawyerListItem, ReminderOut } from '../../types'
 
@@ -91,6 +95,7 @@ const remindersMock = vi.mocked(listRemindersByCase)
 const bindingMock = vi.mocked(getCaseFolderBinding)
 const contractBindingMock = vi.mocked(getContractFolderBinding)
 const entriesMock = vi.mocked(listFolderEntries)
+const setPreviousMock = vi.mocked(setPreviousCase)
 
 const today = new Date()
 const pad = (n: number) => ('0' + n).slice(-2)
@@ -180,6 +185,9 @@ function makeCase(over: Partial<CaseListItem> = {}): CaseListItem {
     cause_of_action: '金融借款合同纠纷',
     current_stage: '一审',
     contract_id: 7,
+    previous_case_id: null,
+    group_key: '',
+    group_name: '',
     parties: [
       { id: 1, case: 1, client: 1, legal_status: '原告', client_detail: clientBrief(1, '某银行', true) },
       { id: 2, case: 1, client: 2, legal_status: '被告', client_detail: clientBrief(2, '某公司', false) },
@@ -219,6 +227,7 @@ function setupUi(path = '/projects/7') {
 beforeEach(() => {
   vi.clearAllMocks()
   Element.prototype.scrollIntoView = vi.fn()
+  setPreviousMock.mockResolvedValue(undefined)
   getContractMock.mockResolvedValue(makeContract())
   lawyersMock.mockResolvedValue(lawyers)
   bindingMock.mockResolvedValue(null)
@@ -232,11 +241,14 @@ beforeEach(() => {
     is_accessible: true,
   } as never)
   casesMock.mockResolvedValue([
-    // 故意乱序给：二审（2026）在前、一审（2025）在后，页面应按收案日期排
+    // 故意乱序给：二审（2026）在前、一审（2025）在后，页面应按收案日期排。
+    // 二审写了 previous_case_id：**顶部进度条只在「多案但同一条程序线」时才画**
+    // （见 chainShape），没这条关系就是两条线，走的是 CaseOverview 总览。
     makeCase({
       id: 2,
       name: '某公司与某银行金融借款合同纠纷二审',
       current_stage: '二审',
+      previous_case_id: 1,
       start_date: '2026-03-05',
       target_amount: null,
       preservation_amount: null,
@@ -393,6 +405,21 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(screen.getByText('＋ 新建执行案件')).toBeTruthy()
   })
 
+  it('上一阶段有多个案件时，建案弹窗不猜血缘：明说「先不写前序」（261 型）', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
+      makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09' }),
+    ])
+    setupUi()
+    await screen.findByText('2 个案件')
+    fireEvent.click(screen.getByText('＋ 新建二审案件'))
+
+    await screen.findByRole('dialog')
+    // 两个一审各是一条线，这条新二审接谁都得猜 —— 弹窗里必须把这事说明白
+    expect(screen.getByText(/有 2\s*个案件/)).toBeTruthy()
+    expect(screen.getByText(/先不写前序/)).toBeTruthy()
+  })
+
   it('「＋ 新建执行案件」打开建案弹窗，阶段固定为「执行」、默认名带上一程的案由', async () => {
     setupUi()
     fireEvent.click(await screen.findByText('＋ 新建执行案件'))
@@ -408,7 +435,7 @@ describe('DealDetailPage 程序链与案件节', () => {
     getContractMock.mockResolvedValueOnce(makeContract({ representation_stages: ['一审', '二审', '劳动仲裁'] }))
     casesMock.mockResolvedValueOnce([
       makeCase({ id: 1, status: '已结案', current_stage: '劳动仲裁', start_date: '2026-07-07' }),
-      makeCase({ id: 2, current_stage: '一审', start_date: '2026-10-12' }),
+      makeCase({ id: 2, current_stage: '一审', start_date: '2026-10-12', previous_case_id: 1 }),
     ])
     setupUi()
     await screen.findByRole('heading', { level: 1 })
@@ -429,16 +456,135 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(screen.queryByText(/新建.*案件/)).toBeNull()
   })
 
-  it('同阶段两案（分叉）：stepper 标 ×2，两节标题各带案名消歧', async () => {
+  it('同阶段两案但没串过（261 型）：不再标 ×2，改成一案一行的总览，两节标题各带案名消歧', async () => {
     casesMock.mockResolvedValueOnce([
       makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
       makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09' }),
     ])
     setupUi()
+    await screen.findByText('2 个案件')
+    // ×2 会说假话（读起来像「都走到这一步了，还差一个」），总览里换成两行
+    expect(screen.queryByText('×2')).toBeNull()
+    expect(screen.queryByTitle('跳到 一审')).toBeNull()
+    expect(screen.getByTitle('跳到 对甲的一审')).toBeTruthy()
+    expect(screen.getByTitle('跳到 对乙的一审')).toBeTruthy()
+  })
+
+  it('单案：顶部不画进度条（阶段/状态/机构在案件卡上已经有了），下一步行照旧', async () => {
+    casesMock.mockResolvedValueOnce([makeCase({ id: 1 })])
+    setupUi()
+    // 等案件卡真的到位再断言，否则「还没渲染」会被误读成「确实不画」
+    await screen.findByText('（2025）粤0605民初1234号') // privacy-allow 虚构案号
+    expect(screen.queryByTitle(/^跳到 /)).toBeNull()
+    expect(screen.queryByText('1 个案件')).toBeNull()
+    // 单案也不是没话说：「下一步是什么」由最下方的行回答，而且带按钮
+    expect(screen.getByText('＋ 新建二审案件')).toBeTruthy()
+  })
+
+  it('单案：页头把合同勾选的全部代理阶段摆出来（进度条藏了，信息不能跟着消失）', async () => {
+    casesMock.mockResolvedValueOnce([makeCase({ id: 1 })])
+    setupUi()
+    await screen.findByText('（2025）粤0605民初1234号') // privacy-allow 虚构案号
+
+    // 合同勾了一审/二审/执行 → 页头三个 chip，已启动/未启动靠 title 区分（也靠圆点形状）
+    expect(screen.getByText('代理阶段')).toBeTruthy()
+    const inProgress = screen.getAllByTitle('在办')
+    const todos = screen.getAllByTitle('未启动')
+    expect(inProgress.length).toBeGreaterThanOrEqual(1)
+    expect(todos.map((el) => el.textContent)).toEqual(['二审', '执行'])
+  })
+
+  it('系列案形态（4 案 3 个案由）：总览按案由分组、一案一行、点行滚到该案', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, name: '刘某某诉某电器公司民间借贷纠纷', cause_of_action: '民间借贷纠纷', start_date: '2025-08-31' }),
+      makeCase({ id: 2, name: '黄某诉某电器公司劳动争议', cause_of_action: '劳动争议', start_date: '2025-08-31' }),
+      makeCase({ id: 3, name: '某印刷公司诉某电器公司买卖合同纠纷', cause_of_action: '买卖合同纠纷', start_date: '2025-08-31' }),
+      makeCase({ id: 4, name: '某运业公司诉某电器公司买卖合同纠纷', cause_of_action: '买卖合同纠纷', start_date: '2025-10-28' }),
+    ])
+    setupUi()
+    const head = await screen.findByText('4 个案件')
+    const card = head.closest('section')!
+    expect(within(card).getByText('4 在办 · 0 已结')).toBeTruthy()
+    // 案由多样 → 默认按案由分组；组标题带组内案件数
+    expect(within(card).getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toContain('买卖合同纠纷')
+    expect(within(card).getAllByRole('heading', { level: 4 })).toHaveLength(3)
+    expect(within(card).getByTitle('跳到 某运业公司诉某电器公司买卖合同纠纷')).toBeTruthy()
+
+    // 切「按程序」：全是同一阶段，只剩一组，组标题跟着消失（只有一组时它就是整块的标签）
+    fireEvent.click(within(card).getByText('按程序'))
+    await waitFor(() => expect(within(card).queryAllByRole('heading', { level: 4 })).toHaveLength(0))
+
+    within(card).getByTitle('跳到 黄某诉某电器公司劳动争议').click()
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+  })
+
+  it('multi 形态主列按程序线分组：同一条线上的案件带标题，单案的线不加标题', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 305, name: '某钢业公司上诉某百货公司', current_stage: '二审', start_date: '2026-05-01' }),
+      makeCase({
+        id: 361,
+        name: '某中医馆执行某钢业公司',
+        current_stage: '执行',
+        previous_case_id: 305,
+        start_date: '2026-09-01',
+      }),
+      makeCase({ id: 375, name: '梁某上诉某百货公司', current_stage: '二审', start_date: '2026-06-01' }),
+    ])
+    setupUi()
+    await screen.findByText('3 个案件')
+
+    // 305 + 361 是同一条线 → 一个组标题；375 自成一线 → 没有标题
+    expect(screen.getByText('二审 → 执行 · 2 个案件')).toBeTruthy()
+    expect(screen.queryByText('二审 · 1 个案件')).toBeNull()
+    // 两张卡都在（分组不能吞案）
+    expect(document.getElementById('case-305')).toBeTruthy()
+    expect(document.getElementById('case-361')).toBeTruthy()
+    expect(document.getElementById('case-375')).toBeTruthy()
+  })
+
+  it('平行两案（multi）补上前序后，页面当场变成「一条线」的进度条', async () => {
+    const linked = [
+      makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
+      makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09', previous_case_id: 1 }),
+    ]
+    // 第一次：两条互不相干的线 → 总览；保存血缘后重取：二审接上了一审 → 一条线 → 进度条
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),
+      makeCase({ id: 2, name: '对乙的一审', start_date: '2026-03-09' }),
+    ])
+    // 之后的重取一律给「已接上」的数据（避免遗留 Once 值漏到后面的用例）
+    casesMock.mockResolvedValue(linked)
+    setupUi()
+
+    // multi：总览里两行，没有横向进度条
+    await screen.findByText('2 个案件')
+    expect(screen.queryByTitle('跳到 一审')).toBeNull()
+
+    // 在第二张案件卡上补血缘（每张卡各一条「关联前序案件」）
+    fireEvent.click(screen.getAllByText('关联前序案件')[1]!)
+    const dialog = await screen.findByRole('dialog')
+    // 案名在「总览行 + 案件卡消歧行 + 弹窗候选」三处都有，必须限定在弹窗里点
+    fireEvent.click(within(dialog).getByText('对甲的一审'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(setPreviousMock).toHaveBeenCalledWith(2, 1))
+    // 重取后形态变成 chain：横向进度条回来了
+    expect(await screen.findByTitle('跳到 一审')).toBeTruthy()
+    expect(screen.queryByText('2 个案件')).toBeNull()
+  })
+
+  it('勾了一审/二审/执行、一审结案直接进执行：被跳过的那一步不再挂在进度条上', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, status: '已结案', current_stage: '一审' }),
+      makeCase({ id: 2, current_stage: '执行', previous_case_id: 1, start_date: '2026-05-01' }),
+    ])
+    setupUi()
     await screen.findByTitle('跳到 一审')
-    expect(screen.getByText('×2')).toBeTruthy()
-    expect(screen.getByText('对甲的一审')).toBeTruthy()
-    expect(screen.getByText('对乙的一审')).toBeTruthy()
+    expect(screen.getByTitle('跳到 执行')).toBeTruthy()
+    // 二审勾了但不会发生：留着那个空心点，每开一次页面就骗一次「还差一步」
+    expect(screen.queryByTitle('跳到 二审')).toBeNull()
+    expect(screen.queryByTitle('未启动')).toBeNull()
+    expect(screen.queryByText('＋ 新建二审案件')).toBeNull()
   })
 
   it('案件节：案号 chip、meta 机构/收案/案由/标的/保全、诉讼地位随案变化、日志升序叙事', async () => {
@@ -650,16 +796,17 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(screen.getAllByText('8%')).toHaveLength(1)
   })
 
-  it('合同层面的档案全在右栏卡：当事人（我方在前 + 角色）、收费一节（统计条 + 收款 + 记收款/传发票入口）、合同要素；左列不再有档案卡', async () => {
+  it('合同层面的档案全在右栏卡：当事人（我方在前 + 角色）、收费一节（统计条 + 收款行的记收款 ＋）、合同要素；左列不再有档案卡', async () => {
     setupUi()
     await screen.findByText('当事人 · 2')
     expect(screen.getByText('委托人')).toBeTruthy()
     expect(screen.getByText('对方当事人')).toBeTruthy()
-    // 「收费」一节：统计条 + 逐笔收款 + 两个入口（先付款后开票 / 先开票后付款）
+    // 「收费」一节：统计条 + 逐笔收款 + 收款行尾的 ＋（节头不再有「＋ 记收款 / ＋ 传发票」）
     const fee = screen.getByText('收费', { selector: 'h4' }).closest('div')!.parentElement!
     expect(within(fee).getAllByText(/前期律师费/).length).toBeGreaterThan(0)
-    expect(screen.getByText('＋ 记收款')).toBeTruthy()
-    expect(screen.getByText('＋ 传发票')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '记收款' })).toBeTruthy()
+    expect(screen.queryByText('＋ 记收款')).toBeNull()
+    expect(screen.queryByText('＋ 传发票')).toBeNull()
     expect(screen.getAllByText('已收')).toBeTruthy()
     expect(screen.getAllByText('已开票')).toBeTruthy()
     const facts = screen.getByText('合同要素').closest('div')!.parentElement!
@@ -672,7 +819,7 @@ describe('DealDetailPage 右栏与档案', () => {
     const rail = screen.getByText('期限').closest('section')!
     expect(rail.contains(screen.getByText('当事人 · 2'))).toBe(true)
     expect(rail.contains(screen.getByText('合同要素'))).toBe(true)
-    expect(rail.contains(screen.getByText('＋ 记收款'))).toBe(true)
+    expect(rail.contains(screen.getByRole('button', { name: '记收款' }))).toBe(true)
   })
 
   it('收费节钱票分开：收款行带开票状态徽标，发票行列重命名文件 + 未关联收款标记 + 复制文件按钮', async () => {
@@ -728,6 +875,39 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(within(fee).getByRole('button', { name: '解除关联' })).toBeTruthy()
     expect(within(fee).getAllByText('¥50000.00').length).toBeGreaterThan(0)
     expect(invoiceName).toBeTruthy()
+  })
+
+  it('删发票要过行内确认：一点就没会连磁盘文件一起删掉，且没有撤销', async () => {
+    vi.mocked(listContractInvoices).mockResolvedValueOnce([
+      {
+        id: 31,
+        payment_id: null,
+        original_filename: 'x.pdf',
+        display_filename: '发票_20260401开具.pdf',
+        file_url: '/media/contracts/invoices/c7/x.pdf',
+        invoice_code: '',
+        invoice_number: '24442000000555666777',
+        invoice_date: '2026-04-01',
+        amount: null,
+        tax_amount: null,
+        total_amount: '8000.00',
+        seller_name: '',
+        buyer_name: '',
+        uploaded_at: '2026-04-02T00:00:00Z',
+      },
+    ])
+    vi.mocked(deletePaymentInvoice).mockResolvedValue({ success: true })
+    setupUi()
+    await screen.findByText('发票_20260401开具.pdf')
+
+    // 第一下只是「问」：此时不能发删除请求
+    fireEvent.click(screen.getByRole('button', { name: '删除这张发票' }))
+    expect(screen.getByText('删除？')).toBeTruthy()
+    expect(deletePaymentInvoice).not.toHaveBeenCalled()
+
+    // 第二下才真的删
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(deletePaymentInvoice).toHaveBeenCalledWith(31))
   })
 
   it('点「关联」后局部刷新：重新拉合同（已开票金额跟着变），不需要手动刷页面', async () => {
@@ -824,14 +1004,17 @@ describe('DealDetailPage：创建类动作', () => {
     expect(labels.some((t) => t.includes('记项目日志'))).toBe(false)
   })
 
-  it('案件卡「＋ 记日志」打开记日志弹窗（归属就是这张卡）', async () => {
+  it('案件卡「＋ 记日志」展开卡内的一行输入（不再是弹窗，与首页「记一笔」同一个组件）', async () => {
     setupUi()
     await screen.findByText('二审开庭')
     const btn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent ?? '').includes('＋ 记日志'))
     expect(btn).toBeTruthy()
     fireEvent.click(btn!)
-    expect(await screen.findByRole('dialog')).toBeTruthy()
-    expect(screen.getByText('记日志')).toBeTruthy()
+
+    // 展开的是输入行本身：没有 dialog、没有标题/说明文案，只有那一个输入框
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(await screen.findByPlaceholderText(/记一句/)).toBeTruthy()
+    expect(screen.queryByText('日志内容')).toBeNull()
   })
 
   it('右栏「＋ 新增」打开新增期限弹窗', async () => {
@@ -860,8 +1043,8 @@ describe('DealDetailPage：创建类动作', () => {
     setupUi()
     await waitFor(() => expect(document.body.textContent).toContain('某银行与某公司'))
 
-    const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-      /记收款/.test(b.textContent ?? ''),
+    const btn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.getAttribute('aria-label') === '记收款',
     )
     if (btn) {
       expect(() => fireEvent.click(btn)).not.toThrow()

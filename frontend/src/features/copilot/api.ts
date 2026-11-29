@@ -16,7 +16,7 @@
 import { api, UPLOAD_TIMEOUT_MS } from '@/lib/api'
 import type { UiActionHistoryItem, UiActionHistoryResponse } from './api-types'
 
-import type { AgentAttachmentReceipt, AgentBackendOption, AgentCompactReceipt, AgentHistoryMessage, AgentSession, AgentSessionStats, AgentSpec, AgentTaskReceipt, CopilotScope, PendingApprovalItem, PendingQuestionItem, QuestionAnswerItem, QuestionAnswerReceipt, QoderAuthState, QoderByokState, QoderLoginState, UsageSummary } from './types'
+import type { AgentAttachmentReceipt, AgentBackendOption, AgentCompactReceipt, AgentHistoryMessage, AgentSession, AgentSessionStats, AgentTaskReceipt, CopilotScope, PendingApprovalItem, PendingQuestionItem, QuestionAnswerItem, QuestionAnswerReceipt, QoderAuthState, QoderByokState, QoderLoginState, UsageSummary } from './types'
 // 回执的线上契约归执行层所有（与 `UiToolErrorCode` 同级的事实），这里只借用类型：
 // `import type` 编译期擦除，不会让 api.ts ↔ ui-tools/ack.ts 在运行时成环。
 import type { UiActionResultAck, UiActionResultReceipt } from './ui-tools/types'
@@ -51,9 +51,20 @@ export function createSession(title = '', scope?: CopilotScope, agentKind = ''):
     .json<AgentSession>()
 }
 
+/**
+ * 后端/模型清单的请求超时。
+ *
+ * ky 默认 10s，而这条请求背后要去问 Qoder 的模型清单（实测 1.9～20s，见后端
+ * `qoder_models.COLD_WAIT_SECONDS`）。后端已经改成「有旧清单就立刻返回、刷新放后台」，
+ * 只有**第一次**（一个清单都没有）才会等，且上限 8s。这里给 15s 是为了留余量：
+ * 两边一旦漂开（比如有人把 8s 调大），用户看到的是「AI 清单没拉到」而不是一个
+ * 真正失败的清单。
+ */
+export const BACKENDS_TIMEOUT_MS = 15_000
+
 /** 可选 agent 后端清单（切换器数据源；`available=false` 的项带不可用原因） */
 export function fetchBackends(): Promise<AgentBackendOption[]> {
-  return api.get('agent/backends').json<AgentBackendOption[]>()
+  return api.get('agent/backends', { timeout: BACKENDS_TIMEOUT_MS }).json<AgentBackendOption[]>()
 }
 
 export function deleteSession(sessionId: string): Promise<{ deleted: number }> {
@@ -109,6 +120,13 @@ export { createProjectNote } from './memory-api'
 export type { ProjectNoteReceipt } from './memory-api'
 export { submitUiPageSnapshot } from './api/ui-snapshot'
 export type { UiPageSnapshotReceipt, UiPageSnapshotReply } from './api/ui-snapshot'
+// 断线重连的回放（控制帧补发）：实现见 api/events.ts（理由同上面几个拆分）
+export { fetchReplayEvents } from './api/events'
+// 后台清单（「这个会话还有东西在跑」的只读视图）：类型手写在 api/background.ts（见该文件头）
+export { fetchBackground } from './api/background'
+export type { BackgroundItem, BackgroundKind, BackgroundOut } from './api/background'
+// 两条 SSE 流入口（发消息 / 重生成）：实现见 api/message-streams.ts，两者必须同形
+export { openMessageStream, openRegenerateStream } from './api/message-streams'
 
 /** 前端提交审批决定（同意/拒绝高危工具调用） */
 export function decideApproval(approvalId: string, approved: boolean, reason = ''): Promise<Record<string, unknown>> {
@@ -141,63 +159,16 @@ export async function fetchUiActionHistory(limit = 50): Promise<UiActionHistoryI
   return page.items
 }
 
-/**
- * 重生成 / 续写（`POST /agent/sessions/{id}/regenerate`，返回未消费的 SSE Response）。
- *
- * 与 {@link openMessageStream} 同形，所以复用同一条流消费链路；区别只在语义：
- * **不新落用户消息**（复用原提问）、轮次号不增、开流前服务端把这一轮同栏的旧回答
- * 标成 `metadata.superseded`（列表接口据此隐藏，行不删）。
- *
- * `from_message_id` 传的是**被操作那条消息的库主键**（`parseMessageId` 的结果）。
- */
-export function openRegenerateStream(
-  sessionId: string,
-  body: { from_message_id: number; mode: 'regenerate' | 'continue'; agents?: string[] },
-  signal?: AbortSignal,
-): Promise<Response> {
-  return api.post(`agent/sessions/${sessionId}/regenerate`, { json: body, signal })
-}
-
-/**
- * 发消息并返回未消费的 SSE Response（body 是 ReadableStream）。
- * ky 的 ResponsePromise 本身就是 Promise<Response>，await 即得原生 Response
- * （body 未消费，交给 store 读流）；非 2xx 会抛 HTTPError（SSE 端点恒 200，
- * 鉴权 401 由 ky 的 401 刷新钩子先行处理）。
- * `signal` 用于「停止生成」：中断即客户端断开，服务端会把已流出的
- * 部分回答落库（metadata.truncated），前端随后重拉历史即可对齐。
- *
- * `agents`：本轮跑哪几个 agent、各用哪个模型（顺序 = 栏的左右顺序）。契约见
- * 后端 `MessageIn.agents: list[AgentSpecIn | str] | None`——两种形状都收（老前端
- * 发纯字符串），前端**统一发对象** `{kind, model?}`：只留一种写法，`model` 缺省
- * 即平台默认，与发纯字符串等价。
- *
- * 下发规则（**空数组一律不发**）：
- * - 0 个：不传字段，后端用会话自己的 `agent_kind` 单跑——后端契约默认值
- *   （`None` → 单栏）就是它，多传一个空数组只会让「默认」出现两个真相；
- * - 1 个：只发 `agents`（单跑指定后端）；
- * - 2~4 个：多答，事件靠 `agent` 字段分流到各自的栏。
- *
- * **不发 `dual`**：那是个布尔，只能表达「两个」。后端保留它只为兼容老客户端；
- * 新前端只用 `agents`，避免「dual=true 同时 agents=[a,b,c]」这种需要猜优先级的
- * 请求（虽然后端口径是「显式 > 隐式」，但前端不该依赖两条路径的一致性）。
- *
- * 上限 `MAX_ANSWERS = 4` 由 store 在调用前截断（见 store/turn.ts），后端超限
- * 直接回一条 `error` 事件（不静默截断），所以前端必须先截——用户敲回车之后
- * 才被告知「选多了」是很差的体验。
- */
-export function openMessageStream(
-  sessionId: string,
-  message: string,
-  signal: AbortSignal,
-  agents: AgentSpec[] = [],
-): Promise<Response> {
-  const json = agents.length > 0 ? { message, agents } : { message }
-  return api.post(`agent/sessions/${sessionId}/messages`, { json, signal })
-}
-
 /** 运行中插话：当前 assistant turn 的工具调用跑完后、下次模型调用前生效（后端 steer） */
 export function steerSession(sessionId: string, message: string): Promise<{ success: boolean; disposition: string }> {
   return api.post(`agent/sessions/${sessionId}/steer`, { json: { message } }).json<{ success: boolean; disposition: string }>()
+}
+
+/** 运行中追问：本轮全部结束后自动续跑这条消息（后端 follow-up） */
+export function followUpSession(sessionId: string, message: string): Promise<{ success: boolean; disposition: string }> {
+  return api
+    .post(`agent/sessions/${sessionId}/follow-up`, { json: { message } })
+    .json<{ success: boolean; disposition: string }>()
 }
 
 /** 撤回已排队未生效的插话/追加（返回被撤回的原文） */
@@ -342,3 +313,7 @@ export function registerQoderByok(): Promise<QoderByokState> {
 export function deleteQoderByok(): Promise<QoderByokState> {
   return api.delete('agent/qoder/byok/platform').json<QoderByokState>()
 }
+
+// 单点取消（停止某一行工具）：实现见 api/tool-cancel.ts（理由同上面几个拆分）。
+export { cancelTool, TOOL_CANCEL_TIMEOUT_MS } from './api/tool-cancel'
+export type { ToolCancelReceipt } from './api/tool-cancel'

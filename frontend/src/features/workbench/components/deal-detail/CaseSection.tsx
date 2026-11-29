@@ -4,14 +4,16 @@ import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { EmptyBlock } from '@/components/shared/AsyncState'
+import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
 import { getCaseFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { DealCase } from '../../types'
+import { caseLogCapture } from './case-log-capture'
 import { caseMetaParts, legalStatusGroups, shortDocName, splitLinkText, timelineEntries } from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { FolderTree } from './FolderTree'
-import { ActionButton, Card, Chip, MetaLine, Pill, StateDot } from './ui'
+import { ActionButton, Card, Chip, MetaLine, Pill, SegBtn, StateDot } from './ui'
 
 /**
  * 附件新标签预览：media 走一次性 ticket（60s 单次），失败时后端 403 兜底。
@@ -27,22 +29,6 @@ async function openAttachment(mediaUrl: string) {
   }
 }
 
-/** 视图切换小段按钮（日志 / 文件夹） */
-function SegBtn({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={
-        'cursor-pointer rounded-[5px] px-2 py-[2px] text-[11px] leading-[1.5] transition-colors ' +
-        (active ? 'bg-secondary font-[620] text-secondary-foreground' : 'text-muted-foreground hover:text-foreground')
-      }
-    >
-      {children}
-    </button>
-  )
-}
-
 /**
  * 程序节（一桩案件）：状态点 + 阶段名 + 已结/在办 + 案号 chips ＋ meta 行（机构/收案/案由/标的/保全）
  * ＋ 诉讼地位行 ＋ 该案内容（日志时间轴或绑定文件夹浏览，可切换；绑定可达时默认文件夹——
@@ -52,10 +38,12 @@ export function CaseSection({
   c,
   ambiguous,
   highlighted,
-  onAddLog,
+  onLogSaved,
   onOpenActions,
   onOpenFile,
   onDraft,
+  onLinkPrevious,
+  showLineageHint,
   selectedSubpath,
   onFolderMutated,
 }: {
@@ -64,15 +52,20 @@ export function CaseSection({
   ambiguous: boolean
   /** stepper 跳转后的短暂高亮环 */
   highlighted: boolean
-  /** 记日志：归属就是这张卡代表的案件（合同没有时间轴） */
-  onAddLog: (c: { id: number; label: string }) => void
+  /**
+   * 日志写入后刷新页面数据（时间轴要从后端重新取）。
+   *
+   * 不传 `onAddLog` 那种「通知页面开弹窗」的回调：记日志不再是弹窗，就是这张卡内
+   * 展开的一行输入（与首页「记一笔」同一个 QuickCapture），归属本来就由卡决定。
+   */
+  onLogSaved?: () => void
   /**
    * 「办理」：一张网立案 / 申请担保 / OA 立案 / 项目归档。
    *
    * 四件事都不是高频动作，各摆一个按钮会把案件卡变成工具栏——只给这一个入口，
    * 点开是抽屉里的四行。
    */
-  onOpenActions?: (c: { id: number; label: string }) => void
+  onOpenActions?: (c: { id: number; label: string; numbers: string[] }) => void
   /**
    * 点文件行 = 打开 OnlyOffice 预览（而不是 window.open 下载）。
    *
@@ -89,6 +82,15 @@ export function CaseSection({
    * 合同侧文书当前不接（文件夹模板没有对应节点，后端会返回 created=false）。
    */
   onDraft?: (caseId: number) => void
+  /** 补录前序案件（血缘）。只在多条程序线时出现——单条线时「接谁」是显然的，不用问 */
+  onLinkPrevious?: (c: DealCase) => void
+  /**
+   * 是否显示「未关联前序案件」这一行。
+   *
+   * 由页面按形态决定（`multi` 才显示）：单案/单链上没有这个缺口，
+   * 每个案子都挂一行「关联前序」只会变成噪音。
+   */
+  showLineageHint?: boolean
   /** 当前预览中的 subpath（属于本案件时行高亮，知道「看的就是这份」） */
   selectedSubpath?: string | null
   /** 树内改名/删除 → 页面据此关掉正在预览的那份（见 FolderTree 的 onEntryMutated） */
@@ -117,6 +119,11 @@ export function CaseSection({
   const canBrowse = binding != null && binding.is_accessible
   const view: 'logs' | 'folder' = viewOverride ?? (canBrowse ? 'folder' : 'logs')
 
+  /** 记日志的内联输入是否展开（点「＋ 记日志」展开，Esc 或写完后收起） */
+  const [logOpen, setLogOpen] = useState(false)
+  /** 落库策略是无状态的（重试与否由 QuickCapture 告诉它），每次渲染新建一个即可 */
+  const capture = caseLogCapture(c.id)
+
   return (
     <Card
       id={'case-' + c.id}
@@ -144,8 +151,10 @@ export function CaseSection({
           {onOpenActions && (
             <ActionButton
               sm
-              onClick={() => onOpenActions({ id: c.id, label: c.proc })}
-              title="一张网立案 / 申请担保 / OA 立案 / 项目归档"
+              onClick={() => onOpenActions({ id: c.id, label: c.proc, numbers: c.numbers })}
+              /* 入口在案件卡上，但抽屉里分两层：本案级（一张网立案 / 担保，按审级各做一次）
+                 与项目级（OA 立案 / 在 OA 里按委托建卷、归档，一审/二审/执行共用） */
+              title={`本案办理（${c.proc}）：一张网立案 / 申请担保；另含项目级的 OA 立案 / 项目归档`}
             >
               办理
             </ActionButton>
@@ -162,15 +171,53 @@ export function CaseSection({
           )}
           {/* 记日志**不跟着视图显隐**：它是「对这张卡所代表的案件」的创建动作，
               而与时间轴同一级的 生成文书 一直都在。此前只在「日志」视图出现，
-              而默认视图是「文件夹」——等于默认看不到记日志的入口。 */}
-          <ActionButton sm onClick={() => onAddLog({ id: c.id, label: c.proc })} title="记一条项目日志（可顺手约一个期限）">
+              而默认视图是「文件夹」——等于默认看不到记日志的入口。
+              点开的是卡内的一行输入（QuickCapture），不是弹窗：写日志就是「打一句话」，
+              弹窗那套标题/说明/提示文案全是重复的。 */}
+          <ActionButton
+            sm
+            onClick={() => setLogOpen((v) => !v)}
+            title="记一条项目日志（写清日期会一并生成期限）"
+          >
             ＋ 记日志
           </ActionButton>
         </span>
       </div>
-      {ambiguous && (
+      {logOpen && (
+        <div className="px-5 pt-2.5 max-[680px]:px-3.5">
+          <QuickCapture
+            strategy={capture}
+            autoFocus
+            onEscape={() => setLogOpen(false)}
+            className="max-w-none @min-[700px]:ml-0"
+            onSaved={() => onLogSaved?.()}
+            /* 只在一句话写完之后收起：传文书那条还会弹识别结果，收走整行会把弹窗一起卸载 */
+            onCaptured={() => setLogOpen(false)}
+          />
+        </div>
+      )}
+      {(ambiguous || c.groupName) && (
         <div className="truncate px-5 pt-1 text-xs text-muted-foreground max-[680px]:px-3.5" title={c.name}>
-          {c.name}
+          {/* 案组子案名（系列案才有）优先：系列案里十几个案子的 name 都很长且互相盖脸，
+              group_name 是人自己起的短名。没有案组时退回「同阶段多案」的消歧用案名 */}
+          {c.groupName || c.name}
+          {ambiguous && c.groupName && <span className="ml-1 text-muted-foreground/60">· {c.name}</span>}
+        </div>
+      )}
+
+      {/* 血缘缺口就摆在这一案自己的卡上（不藏进菜单）：顶部把它算成一条独立程序线，
+          这里就是补它的地方。已接上的不显示——那不是待办。 */}
+      {showLineageHint && onLinkPrevious && !c.prev && (
+        <div className="px-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:px-3.5">
+          未关联前序案件
+          <span className="mx-1 text-border">·</span>
+          <button
+            type="button"
+            onClick={() => onLinkPrevious(c)}
+            className="cursor-pointer underline underline-offset-2 transition-colors hover:text-foreground"
+          >
+            关联前序案件
+          </button>
         </div>
       )}
 

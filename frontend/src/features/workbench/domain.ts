@@ -59,6 +59,9 @@ export function buildDealCases(cases: CaseListItem[], today: Date): DealCase[] {
     id: x.id,
     name: x.name,
     proc: x.current_stage || '未立案',
+    prev: x.previous_case_id ?? null,
+    groupKey: x.group_key || '',
+    groupName: x.group_name || '',
     ref: x.case_numbers[0]?.number ?? '',
     numbers: x.case_numbers.map((n) => n.number),
     st: x.status || '',
@@ -146,6 +149,7 @@ export function buildDeals(
       isFiled: c.is_filed,
       filingNo: c.filing_number || '',
       oaUrl: c.law_firm_oa_url || '',
+      oaGuid: c.law_firm_oa_guid || '',
       customTerms: c.custom_terms || '',
       parties: {
         client: mine[0]?.client_detail?.name ?? '',

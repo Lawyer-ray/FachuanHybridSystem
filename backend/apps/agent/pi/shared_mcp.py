@@ -73,6 +73,7 @@ from ..backends.toolface import (
     HOST_ENV,
     PORT_ENV,
     READY_TIMEOUT,
+    RUN_ID_ENV,
     SERVER_DESCRIPTION,
     SERVER_NAME,
     SESSION_HEADER,
@@ -461,6 +462,11 @@ def _build_server_entry(resolved: McpEndpoint, user_token_env: str) -> dict[str,
                 # 头名与 ``toolface.SESSION_HEADER`` 同源（HTTP 头大小写不敏感，
                 # 那边是小写规范形式，这里按 pi 文档的写法保持 Title-Case）。
                 "X-Fachuan-Session": "${" + SESSION_ID_ENV + "}",
+                # 本轮运行标识：``dispatch_research`` 用它把「父运行」记进
+                # ``AgentSubtask.parent_run_id``，子 agent 的帧才能按父 run 分栏
+                # 流回父会话。同样是 env 引用（值由 ``services/chat/env.py``
+                # 注入），缺失时展开为空串 = 不是子任务派发路径，行为不变。
+                "X-Fachuan-Run-Id": "${" + RUN_ID_ENV + "}",
             },
             # pi 默认 exposure=codemode：MCP 工具不声明给模型（只能经
             # codemode 脚本间接调），表现为「模型说去查，但没有 tool_call 直接

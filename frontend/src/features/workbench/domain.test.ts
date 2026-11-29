@@ -60,6 +60,8 @@ function makeCase(partial: Partial<CaseListItem> = {}): CaseListItem {
   return {
     id: 11,
     contract_id: 1,
+    group_key: '',
+    group_name: '',
     name: '张三与李四买卖合同纠纷',
     case_type: 'civil',
     status: '在办',

@@ -311,8 +311,14 @@ describe('copilot store：新会话带上所选后端', () => {
     await useCopilot.getState().send('继续')
 
     expect(copilotApi.createSession).not.toHaveBeenCalled()
-    // 第 4 个参数是本轮参与的 agent 清单（默认空 = 单跑会话默认后端）
-    expect(copilotApi.openMessageStream).toHaveBeenCalledWith('s-9', '继续', expect.anything(), [])
+    // 第 4 个参数是本轮参与的 agent 清单（默认空 = 单跑会话默认后端），第 5 个是幂等键
+    expect(copilotApi.openMessageStream).toHaveBeenCalledWith(
+      's-9',
+      '继续',
+      expect.anything(),
+      [],
+      expect.any(String),
+    )
   })
 })
 

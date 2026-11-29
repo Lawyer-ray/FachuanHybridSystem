@@ -1,4 +1,11 @@
+import { rowsFromParsed, type CandidateRow } from '@/features/document-recognition'
+
+import type { components } from '@/types/api-schema'
+
 import { casesApi, remindersApi } from './client'
+
+/** POST /reminders/parse 的响应行（生成物，与首页同一份契约） */
+type ParsedReminderOut = components['schemas']['ParsedReminderOut']
 
 /**
  * 「期限」与「项目日志」两条写接口（详情页的「＋ 新增 / ＋ 记日志」）。
@@ -7,6 +14,18 @@ import { casesApi, remindersApi } from './client'
  * 提醒（`reminder_type` + `reminder_time`），`POST /reminders/create` 则可以直接
  * 把提醒挂到合同或案件上。前端按律师的意图分成两个入口，不去模拟第三种写法。
  */
+
+/**
+ * 用一句话解析出日期候选（POST /reminders/parse）。
+ *
+ * 与首页「记一笔」调的是同一个端点：案件卡的「记日志」就是同一行输入换个落库
+ * 目标（见 quick-capture）。后端是**规则抽取**而不是 LLM——需要显式日期
+ * （「2026-09-28 09:30」），相对时间（「明天」「下周五」）返回空数组。
+ */
+export async function parseScheduleText(text: string): Promise<CandidateRow[]> {
+  const res = await remindersApi.post('parse', { json: { text } }).json<ParsedReminderOut[]>()
+  return rowsFromParsed(res ?? [])
+}
 
 /** 提醒类型选项（GET /reminders/types） */
 export interface ReminderTypeOption {

@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -341,29 +342,81 @@ def get_bus() -> EventBus:
 _EVENT_STREAM_PREFIX = "agent:sse:stream:"
 _EVENT_STREAM_TTL = 300  # 5 分钟（覆盖重连窗口）
 
+#: 帧号冲突时的抬升跨度（见 :func:`record_frame` 的 XADD 重试）。取 1 分钟：
+#: 足够跨过任何「另一个 worker 的时钟比你快一点」的偏差，又不会把序号撑得离谱。
+_SEQ_SKEW_JUMP = 60_000
 
-def _append_to_stream(session_id: str, event: dict[str, Any]) -> None:
-    """事件写入 Redis Stream（XADD），带 TTL 和长度上限。"""
+
+def record_frame(session_id: str, event: dict[str, Any]) -> int | None:
+    """把一个事件作为一帧写入会话的 Redis Stream，返回帧号；失败返回 ``None``。
+
+    帧号 = ``INCR {stream}:seq``，XADD 的 entry id 固定为 ``"{seq}-0"``。这是
+    全仓**唯一**的帧号来源：``_append_to_stream``（总线事件落 Stream）与 SSE 的
+    ``id:`` 行（``chat_api._stamped``）都走这里，前端的 ``last_event_id`` 才和
+    Stream entry id 同量纲。
+
+    向后兼容：老实现不传 ``id=``，交给 XADD 自生成毫秒时间戳 entry id。新式帧号
+    若从 1 起跳会小于 Stream 里已有的毫秒 id，而 XADD 要求 id 严格递增，直接报错
+    ——所以帧号落后于毫秒时钟时先抬到时钟之上（首次使用必然走这条路径，顺带自愈
+    「计数器被清掉 / 多 worker 同时首用」的竞态）。``seq`` key **不设过期**：一旦
+    过期计数就掉回小值，同一条 Stream 里马上出现「新 id 小于旧 id」。
+
+    Returns:
+        帧号；Redis 未启用 / 客户端不可用 / 任何 Redis 异常 → ``None``（调用方
+        退化为不发 ``id:`` 行），本函数永不抛。
+    """
     if not redis_cache_enabled():
-        return
+        return None
     try:
         import redis
 
         client = raw_redis_client()
-        if client and isinstance(client, redis.Redis):
-            key = f"{_EVENT_STREAM_PREFIX}{session_id}"
-            seq = client.incr(f"{_EVENT_STREAM_PREFIX}{session_id}:seq")
-            client.xadd(key, {"seq": str(seq), "data": json.dumps(event, ensure_ascii=False)})
-            client.expire(key, _EVENT_STREAM_TTL)
+        if not client or not isinstance(client, redis.Redis):
+            return None
+        key = f"{_EVENT_STREAM_PREFIX}{session_id}"
+        seq_key = f"{key}:seq"
+        seq = int(client.incr(seq_key))
+        now_ms = int(time.time() * 1000)
+        if seq < now_ms:
+            seq = int(client.incrby(seq_key, now_ms - seq + 1))
+        # 键值都显式标 ``Any``：redis 的 xadd 存根把参数声明成
+        # ``dict[bytes|str|int|float, ...]``，而 dict 在键上是**不变参数**，
+        # ``dict[str, str]`` 会被判成不兼容（mypy 全量门要求 0 错）。
+        payload: dict[Any, Any] = {"seq": str(seq), "data": json.dumps(event, ensure_ascii=False)}
+        try:
+            client.xadd(key, payload, id=f"{seq}-0", maxlen=REDIS_MAX_LEN, approximate=True)
+        except _CACHE_ERRORS:
+            # 跨 worker 竞态：另一个 worker 已经用更大的 id 写过（它的时钟更快 /
+            # 抬头更早），而 XADD 要求 id 严格递增 → 这一条被拒。若就此放弃，
+            # 该 worker 的**每一条**控制帧都会静默进不了 Stream（实时仍送达，
+            # 但永远不可回放、前端游标也不前进）。抬一大段再试一次；仍失败就归
+            # 零为“没帧号”，调用方退化为不发 ``id:`` 行。
+            logger.debug("XADD entry id 非单调，抬升帧号后重试: %s", session_id)
+            seq = int(client.incrby(seq_key, _SEQ_SKEW_JUMP))
+            client.xadd(key, payload, id=f"{seq}-0", maxlen=REDIS_MAX_LEN, approximate=True)
+        client.expire(key, _EVENT_STREAM_TTL)
+        return seq
     except Exception:
         logger.warning("事件写 Redis Stream 失败（不影响实时投递）", exc_info=True)
+        return None
+
+
+def _append_to_stream(session_id: str, event: dict[str, Any]) -> None:
+    """事件写入 Redis Stream（帧号与 entry id 由 :func:`record_frame` 统一生成）。"""
+    record_frame(session_id, event)
 
 
 def replay_events(session_id: str, last_event_id: int) -> list[dict[str, Any]]:
-    """断线重连：回放 last_event_id 之后的事件（P2-1）。
+    """断线重连：回放 ``last_event_id`` 之后的事件（P2-1）。
+
+    ``last_event_id`` 是 :func:`record_frame` 生成的帧号，对应 entry id
+    ``"{seq}-0"``；``0`` = 全量，``>0`` 用 XRANGE 的排他下界 ``"({cursor}"``。
+    旧实现拿 ``last_event_id + 1`` 当 ``min``——XRANGE 把 ``min`` 当 entry id
+    （毫秒时间戳）解释，而帧号是另一个量纲，游标永远匹配不上，回放恒失效。
 
     Returns:
-        事件列表；Redis 不可用或 Stream 过期返回空列表（前端退化为重拉历史）。
+        事件列表（已剥掉 ``_origin`` / ``_seq`` 等内部键）；Redis 不可用或
+        Stream 过期返回空列表（前端退化为重拉历史）。
     """
     if not redis_cache_enabled():
         return []
@@ -374,17 +427,31 @@ def replay_events(session_id: str, last_event_id: int) -> list[dict[str, Any]]:
         if not client or not isinstance(client, redis.Redis):
             return []
         key = f"{_EVENT_STREAM_PREFIX}{session_id}"
-        entries = client.xrange(key, min=f"{last_event_id + 1}", max="+") or []
-        events = []
+        lower = f"({last_event_id}" if last_event_id > 0 else "-"
+        entries = client.xrange(key, min=lower, max="+") or []
+        events: list[dict[str, Any]] = []
         for _entry_id, fields in entries:
             # fields 可能是 None（stubs 联合类型；极端断连窗口下防御）
             if not fields:
                 continue
+            # 原生客户端的 decode_responses 默认是 False：fields 的键值都是 bytes，
+            # 只按 str 键取会永远拿到默认值（回放出一串空事件）。
+            raw = fields.get("data")
+            if raw is None:
+                raw = fields.get(b"data")
+            if isinstance(raw, bytes):
+                raw = raw.decode()
+            if not raw:
+                continue
             try:
-                event = json.loads(fields.get("data", "{}"))
-                events.append(event)
+                event = json.loads(raw)
             except (ValueError, TypeError):
                 continue
+            if not isinstance(event, dict):
+                continue
+            # 内部键只在传输链路里有用（``_origin`` = 跨 worker 去重标记，
+            # ``_seq`` = 帧号），回放出去会被前端当成事件字段。
+            events.append({k: v for k, v in event.items() if not str(k).startswith("_")})
         return events
     except Exception:
         logger.warning("事件回放失败", exc_info=True)

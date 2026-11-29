@@ -47,11 +47,12 @@ export function HomePage() {
   // useToday 跨零点自动重算：整夜不关的工作台不会把「今天」冻结在昨天
   const todayDate = useToday()
   const today = useMemo(() => todayKey(todayDate), [todayDate])
-  // 当日抽屉的开关口径：**日历密度**（手机视口或面板被助手并排 / 分屏压窄）。
+  // 当日抽屉的开关口径：**点某天 = 看这一天**。两个来源：手机视口 / 面板被助手并排、
+  // 分屏压窄（紧凑档），或日历处于缩略模式（议程行本来就没有「空白格」可点新增）。
   // 以前按视口 760px 判，助手并排把日历压到 ~80px 宽时视口仍很宽，格子里只剩
-  // 一两个字的标题、点开却是「新增」弹窗，看不到该日详情。密度由 CalendarPanel
-  // 按面板净宽算好回传（见 calendar-density.ts）。
-  const [calendarCompact, setCalendarCompact] = useState(false)
+  // 一两个字的标题、点开却是「新增」弹窗，看不到该日详情；缩略模式同理。
+  // 口径由 CalendarPanel 算好回传（密度见 calendar-density.ts），这里不重复判断。
+  const [calendarSheetMode, setCalendarSheetMode] = useState(false)
   const [sheetDay, setSheetDay] = useState<string | null>(null)
   // 新增安排弹窗（day=null 关闭）；由日历空白格与手机抽屉「＋新增」共同打开
   const [adding, setAdding] = useState<{ day: string; time: string } | null>(null)
@@ -109,10 +110,10 @@ export function HomePage() {
     [today],
   )
 
-  /* 日历点某天：窄日历（手机 / 面板被压窄）开当日抽屉，宽日历只高亮 */
+  /* 日历点某天：缩略模式 / 窄日历开当日抽屉，宽档完整日历只高亮 */
   const handleSelectDay = useCallback((key: string) => {
-    if (calendarCompact) setSheetDay(key)
-  }, [calendarCompact])
+    if (calendarSheetMode) setSheetDay(key)
+  }, [calendarSheetMode])
 
   // 材料包 / 已转过的消息 → 直接进材料预处理的详情页。
   // 用 navigate 做 SPA 跳转，别用 window.location.assign（那是整页刷新，
@@ -223,8 +224,8 @@ export function HomePage() {
                 onSelectDay={handleSelectDay}
                 onOpenAdd={openAddDialog}
                 eventActions={eventActions}
-                // 密度回传：窄日历改成「点格开当日抽屉」，宽日历保持「点空白新增」
-                onCompactChange={setCalendarCompact}
+                // 交互口径回传：缩略模式 / 窄日历 = 点天开当日抽屉，宽档完整日历 = 点空白新增
+                onDaySheetModeChange={setCalendarSheetMode}
               />
             )}
             <ToolDock />

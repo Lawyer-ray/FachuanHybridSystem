@@ -14,6 +14,7 @@ import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import config
+from .cancellation import ToolCancelled, should_abort
 from .config import http_transport_enabled
 from .identity import SESSION_HEADER, current_session_id, passthrough_authorization
 
@@ -80,6 +81,21 @@ def _with_session_header(headers: dict[str, str]) -> dict[str, str]:
     if session_id:
         headers[SESSION_HEADER] = session_id
     return headers
+
+
+def abort_if_cancelled(method: str, path: str) -> None:
+    """协作式取消检查点（用户点「停止这个工具」）。
+
+    放在 ``get`` / ``post`` 入口是刻意的：550 个 sync 工具都经过这两个门，这是
+    它们**唯一**的通用退出口（sync 工具跑在 ``to_thread`` 里，线程停不下来，只能
+    工具自己退）。``should_abort()`` 是纯内存的 ContextVar 读，不取消时这里就是
+    一次读——行为逐字不变。
+
+    单次上游请求**收不回**：已经发出去的请求会跑完（最多等它自己超时），取消只
+    在两次请求之间生效（见 ``mcp_server/cancellation.py`` 的模块 docstring）。
+    """
+    if should_abort():
+        raise ToolCancelled(f"已按用户要求取消：{method} {path} 未发出（工具提前结束，不必原样重试）")
 
 
 class FachuanClient:
@@ -191,10 +207,14 @@ class FachuanClient:
             ) from exc
 
     def get(self, path: str, **kwargs: Any) -> Any:
+        abort_if_cancelled("GET", path)
         headers = self._headers()
         # GET 幂等：传输故障 / 502/503/504 自动重试一次（0.5s 退避）。只重试
         # 一次以免放大雪崩；非幂等方法（post/put/...）不自动重试。
         for attempt in (1, 2):
+            if attempt == 2:
+                # 退避那 0.5s 里用户可能点了「停止」：第二次尝试前再过一次检查点。
+                abort_if_cancelled("GET", path)
             try:
                 resp = self._guard_transport(lambda: self._http.get(path, headers=headers, **kwargs), "GET", path)
             except FachuanTransportError:
@@ -209,6 +229,7 @@ class FachuanClient:
         return self._warn_bulk(self._handle(resp), path)
 
     def post(self, path: str, **kwargs: Any) -> Any:
+        abort_if_cancelled("POST", path)
         resp = self._guard_transport(lambda: self._http.post(path, headers=self._headers(), **kwargs), "POST", path)
         return self._warn_bulk(self._handle(resp), path)
 

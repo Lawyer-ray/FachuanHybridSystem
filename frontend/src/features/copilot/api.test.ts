@@ -17,6 +17,7 @@ const apiMock = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({ api: apiMock, UPLOAD_TIMEOUT_MS: 300_000 }))
 
 import {
+  BACKENDS_TIMEOUT_MS,
   clearScopeFolderRowsCache,
   createSession,
   fetchCaseFolderEntries,
@@ -28,6 +29,7 @@ import {
   decideApproval,
   deleteSession,
   fetchHistory,
+  fetchReplayEvents,
   fetchPendingApprovals,
   fetchReviewOptions,
   fetchSynthesis,
@@ -36,6 +38,7 @@ import {
   openMessageStream,
   renameSession,
   steerSession,
+  followUpSession,
   submitAgentTask,
   fetchAgentSkills,
   fetchAgentSkill,
@@ -159,7 +162,8 @@ describe('copilot api', () => {
   it('fetchBackends: GET agent/backends（切换器数据源）', async () => {
     apiMock.get.mockReturnValue(chain([]))
     await fetchBackends()
-    expect(apiMock.get).toHaveBeenCalledWith('agent/backends')
+    // 显式超时：后端第一次拉 Qoder 清单可能要好几秒，ky 默认 10s 会误杀
+    expect(apiMock.get).toHaveBeenCalledWith('agent/backends', { timeout: BACKENDS_TIMEOUT_MS })
   })
 
   it('deleteSession: DELETE 带会话 id', async () => {
@@ -176,6 +180,15 @@ describe('copilot api', () => {
     apiMock.get.mockReturnValue(chain([]))
     await fetchHistory('s-1')
     expect(apiMock.get).toHaveBeenCalledWith('agent/sessions/s-1/messages', { searchParams: { limit: 200 } })
+  })
+
+  it('fetchReplayEvents: GET 回放端点并带 last_event_id（断线重连游标）', async () => {
+    apiMock.get.mockReturnValue(chain([{ type: 'done', session_id: 's-1' }]))
+    const events = await fetchReplayEvents('s-1', 12)
+    expect(apiMock.get).toHaveBeenCalledWith('agent/sessions/s-1/events/replay', {
+      searchParams: { last_event_id: 12 },
+    })
+    expect(events).toEqual([{ type: 'done', session_id: 's-1' }])
   })
 
   it('decideApproval: POST 带 approved 布尔', async () => {
@@ -218,6 +231,33 @@ describe('copilot api', () => {
     })
   })
 
+  it('openMessageStream: 幂等键进请求体（后端按它去重，重复提交不执行）', async () => {
+    apiMock.post.mockReturnValue(Promise.resolve(new Response('data: x')))
+    await openMessageStream('s-1', '你好', new AbortController().signal, [], 'key-1')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/messages', {
+      json: { message: '你好', idempotency_key: 'key-1' },
+      signal: expect.anything(),
+    })
+  })
+
+  it('openMessageStream: 幂等键与 agents 可同时下发', async () => {
+    apiMock.post.mockReturnValue(Promise.resolve(new Response('data: x')))
+    await openMessageStream('s-1', '你好', new AbortController().signal, [{ kind: 'pi' }], 'key-2')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/messages', {
+      json: { message: '你好', agents: [{ kind: 'pi' }], idempotency_key: 'key-2' },
+      signal: expect.anything(),
+    })
+  })
+
+  it('openMessageStream: 幂等键为空串时**不发**该字段（空 = 不去重，老客户端口径）', async () => {
+    apiMock.post.mockReturnValue(Promise.resolve(new Response('data: x')))
+    await openMessageStream('s-1', '你好', new AbortController().signal, [], '')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/messages', {
+      json: { message: '你好' },
+      signal: expect.anything(),
+    })
+  })
+
   it('openMessageStream: 单个 agent 也下发（单跑指定后端）', async () => {
     apiMock.post.mockReturnValue(Promise.resolve(new Response('data: x')))
     await openMessageStream('s-1', '你好', new AbortController().signal, [{ kind: 'dsh' }])
@@ -239,6 +279,11 @@ describe('copilot api', () => {
   it('steerSession: POST steer 带 message（P0-2）', async () => {
     await steerSession('s-1', '补充')
     expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/steer', { json: { message: '补充' } })
+  })
+
+  it('followUpSession: POST follow-up 带 message', async () => {
+    await followUpSession('s-1', '继续检索判例')
+    expect(apiMock.post).toHaveBeenCalledWith('agent/sessions/s-1/follow-up', { json: { message: '继续检索判例' } })
   })
 
   it('submitAgentTask: POST tasks；业务范围带归属（P1-1）', async () => {

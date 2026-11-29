@@ -23,7 +23,7 @@ import type { TurnHandlerContext } from './context'
 export function createLaneLifecycleHandlers(ctx: TurnHandlerContext): {
   handlers: Pick<
     StreamHandlers,
-    'onUsage' | 'onProgress' | 'onStreamEnd' | 'onDegraded' | 'onError' | 'onDone'
+    'onUsage' | 'onProgress' | 'onStreamEnd' | 'onDegraded' | 'onError' | 'onDone' | 'onDoneMessageId'
   >
   finishAssistant: () => void
 } {
@@ -130,10 +130,14 @@ export function createLaneLifecycleHandlers(ctx: TurnHandlerContext): {
   const finishLane = (
     context: Parameters<StreamHandlers['onDone']>[0],
     origin: Parameters<StreamHandlers['onDone']>[1],
+    finishReason: Parameters<StreamHandlers['onDone']>[2],
   ) => {
     const doneId = targetOf(origin.kind)
     const doneAt = Date.now()
-    bumpLane(origin.kind, (lane) => ({ ...lane, doneAt }))
+    // 分栏账里记下这一轮怎么结束的（**轮级**结论，后端盖在每栏 done 上）：
+    // 它不能说「这栏失败」，只能告诉读账的人「这轮不干净」——真正的栏归属由
+    // 收尾判定（domain/stream-guard）拿 error 帧去算。
+    bumpLane(origin.kind, (lane) => ({ ...lane, doneAt, finishReason }))
     set((s) => ({
       messages: s.messages.map((m) =>
         m.id === doneId && m.streaming ? { ...m, streaming: false } : m,
@@ -147,17 +151,32 @@ export function createLaneLifecycleHandlers(ctx: TurnHandlerContext): {
       return
     }
     set((s) => ({
-      turnStats: { ...s.turnStats, doneAt: Date.now() },
+      turnStats: { ...s.turnStats, doneAt: Date.now(), finishReason },
       queuedSteers: [],
       // done 带水位才写：不带（旧后端/未上报）保持原值，别把已知水位冲成 null
       ...(context ? { contextUsage: { used: context.used, total: context.total } } : {}),
     }))
   }
 
-  const onDone: StreamHandlers['onDone'] = (context, origin) => finishLane(context, origin)
+  const onDone: StreamHandlers['onDone'] = (context, origin, finishReason) =>
+    finishLane(context, origin, finishReason)
+
+  /**
+   * done 帧上的落库主键 → 该栏气泡的 `serverId`。
+   *
+   * 不写这一笔，本轮的回答在**刷新前**是没有主键的：`ratableMessageId` 返回 null，
+   * 点赞/踩与「续写」全置灰，律师对着刚生成的回答什么都点不了（刷新一次会话才恢复）。
+   * 复用 `domain/message-id.normalizeServerId`，与历史回放共用同一判据。
+   */
+  const onDoneMessageId: StreamHandlers['onDoneMessageId'] = (messageId, origin) => {
+    const id = targetOf(origin.kind)
+    set((s) => ({
+      messages: s.messages.map((m) => (m.id === id ? { ...m, serverId: messageId } : m)),
+    }))
+  }
 
   return {
-    handlers: { onUsage, onProgress, onStreamEnd, onDegraded, onError, onDone },
+    handlers: { onUsage, onProgress, onStreamEnd, onDegraded, onError, onDone, onDoneMessageId },
     finishAssistant,
   }
 }

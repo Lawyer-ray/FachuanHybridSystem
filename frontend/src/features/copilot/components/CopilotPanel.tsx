@@ -183,12 +183,15 @@ export function CopilotPanel({
               单测环境里也能渲染（面板本身不依赖 router，见 onExpand 注释）。 */}
           <UiToolHost />
           <UiActionBanner />
-          <MessageList />
+          <MessageList compactionEnabled={currentCapabilities.compaction !== false} />
           {treeDrawerOpen && context?.origin === 'contract' && (
             <FolderTreeDrawer contractId={context.refId} onClose={() => setTreeDrawerOpen(false)} />
           )}
         </div>
-        <Composer steerEnabled={currentCapabilities.steer !== false} />
+        <Composer
+          steerEnabled={currentCapabilities.steer !== false}
+          compactionEnabled={currentCapabilities.compaction !== false}
+        />
         {/* 技能抽屉挂在这里而不是会话侧栏：侧栏在窄屏/收起时根本不渲染，
             而 `/` 菜单的 manage-skills 命令任何宽度下都要能打开抽屉（Sheet 自带 portal）。 */}
         <SkillDrawer />

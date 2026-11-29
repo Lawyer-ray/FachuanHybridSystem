@@ -1,131 +1,177 @@
 /**
- * 常年顾问 · 工作台纯逻辑
+ * 常年顾问 · 工作台纯逻辑（**输入全部来自真实数据**）
  *
- * 常法页要回答三个数字问题：**服务期走了多少**、**每月忙不忙**、**配额还能撑多久**。
- * 这三件事的计算口径都放在这里，组件只负责画——口径可单测，录屏时数值也不会
- * 因为谁把百分比四舍五入写错而前后打架。
+ * 这一屏回答三个问题：**服务期走到哪了**、**每个月做了多少事**、**要不要续签**。
+ * 三个口径都收在这里，组件只负责画——口径可单测，跨天刷新时数值也不会因为
+ * 谁把百分比四舍五入写错而前后打架。
  *
- * 数据来自 `demo-nonlit.ts` 的 `DEMO_NL3_*`（演示数据，不进真实业务链路）。
+ * ═══ 数据来源（原先是 `DEMO_NL3_*`，已全部下线） ═══
+ * - 服务期：合同 `start_date` / `end_date` + 今天；
+ * - 事项：合同文件夹 `2-办案/` 下的日期目录（`useServiceItems` 扫盘结果）。
+ *
+ * **不编数据**：合同没填到期日、文件夹里没有事项，这里一律返回 `null` / 空数组，
+ * 由组件出空态。宁可显示「未设置到期日」，也不拿一个像真的一样的数字顶上。
  */
 
-import {
-  DEMO_NL3_QUOTA_POLICY,
-  DEMO_NL3_RISKS,
-  DEMO_NL3_SERVICE_STATS,
-  type DemoNl3ServiceItem,
-  type DemoNl3ServiceKind,
-} from '../../demo-nonlit'
+import type { ServiceItem } from '../../ServiceItemStream'
 
-/** 配额的用法口径：本月工时 / 每月限额，按百分比取整 */
-export function quotaUsage(usedHours: number, monthlyQuota: number): number {
-  if (!(monthlyQuota > 0)) return 0
-  return Math.round((usedHours / monthlyQuota) * 100)
+const MS_PER_DAY = 86400000
+
+/** 解析 yyyy-mm-dd 为**本地**零点；非法/空串返回 null（不用 Date.parse，避免 UTC 偏移差一天） */
+function parseYmd(s: string | null | undefined): Date | null {
+  if (!s) return null
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
+  if (!m) return null
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  return Number.isNaN(d.getTime()) ? null : d
 }
 
-/** 配额语气：≥ 超额线红、≥ 预警线黄、其余绿 */
-export function quotaTone(usagePct: number): 'green' | 'yellow' | 'red' {
-  if (usagePct >= DEMO_NL3_QUOTA_POLICY.exceedPct) return 'red'
-  if (usagePct >= DEMO_NL3_QUOTA_POLICY.warnPct) return 'yellow'
-  return 'green'
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))
+
+/* ═══════════════════════════════════════════════════════════
+ * ① 服务期进度
+ * ═══════════════════════════════════════════════════════════ */
+
+export interface TermProgress {
+  /** 合同约定的总天数 */
+  contractDays: number
+  /** 已走过的天数（今天早于起始日时为 0） */
+  usedDays: number
+  /** 剩余天数（已过期为 0） */
+  remainDays: number
+  /** 已用百分比，0–100 取整 */
+  pct: number
+  /** 是否已过期 */
+  expired: boolean
+  /** 是否还没开始 */
+  notStarted: boolean
 }
 
-/** 服务期进度（已用天数 / 合同天数），0–1 */
-export function serviceTermProgress(): number {
-  const s = DEMO_NL3_SERVICE_STATS
-  if (!(s.contractDays > 0)) return 0
-  return Math.min(1, s.usedDays / s.contractDays)
+/**
+ * 服务期进度。
+ *
+ * 返回 `null` 的唯一条件是**合同没有可用的起止日**——那是真缺数据，
+ * 不是「算不出来就假装 0 天」。缺 `end_date` 在真实合同里很常见（只填了
+ * 起始日的框架协议），页面必须能说「未设置到期日」。
+ */
+export function serviceTerm(
+  from: string | null | undefined,
+  to: string | null | undefined,
+  today: string,
+): TermProgress | null {
+  const f = parseYmd(from)
+  const t = parseYmd(to)
+  const n = parseYmd(today)
+  if (!f || !t || !n) return null
+  const contractDays = Math.round((t.getTime() - f.getTime()) / MS_PER_DAY)
+  if (!(contractDays > 0)) return null
+  const elapsed = Math.round((n.getTime() - f.getTime()) / MS_PER_DAY)
+  const usedDays = clamp(elapsed, 0, contractDays)
+  return {
+    contractDays,
+    usedDays,
+    remainDays: Math.max(0, contractDays - usedDays),
+    pct: Math.round((usedDays / contractDays) * 100),
+    // 到期日当天仍算服务期内：服务期含首尾两天，次日才「已届满」
+    expired: elapsed > contractDays,
+    notStarted: elapsed < 0,
+  }
 }
 
-/** 月度工时柱：高度取「本月 / 峰值」，配额线按同一比例画，超配额的月标黄 */
+/* ═══════════════════════════════════════════════════════════
+ * ② 逐月事项分布
+ * ═══════════════════════════════════════════════════════════ */
+
 export interface MonthBar {
+  /** yyyy-mm */
   month: string
-  /** 显示用月份（「11月」） */
-  label: string
-  hours: number
-  /** 柱高比例 0–1 */
-  ratio: number
-  /** 是否超过每月限额 */
-  over: boolean
-}
-
-export function monthBars(hours: Array<{ month: string; hours: number }>, monthlyQuota: number): MonthBar[] {
-  const peak = hours.reduce((m, x) => Math.max(m, x.hours), monthlyQuota)
-  if (!(peak > 0)) return []
-  return hours.map((x) => ({
-    month: x.month,
-    label: `${Number(x.month.slice(5))}月`,
-    hours: x.hours,
-    // 最矮也给 2%，否则「这个月没记工时」和「柱被裁掉」分不清
-    ratio: Math.max(0.02, x.hours / peak),
-    over: x.hours > monthlyQuota,
-  }))
-}
-
-/** 配额线在同一坐标系里的高度（与 monthBars 的 peak 同源） */
-export function quotaLineRatio(hours: Array<{ hours: number }>, monthlyQuota: number): number {
-  const peak = hours.reduce((m, x) => Math.max(m, x.hours), monthlyQuota)
-  return peak > 0 ? monthlyQuota / peak : 0
-}
-
-/** 一条事项展开后的耗时明细 */
-export interface ItemEffortRow {
-  label: string
-  hours: number
-}
-
-/** 事项的耗时明细：明细之和应当等于事项工时，不等就按「其他」补齐差额 */
-export function effortRows(item: DemoNl3ServiceItem): ItemEffortRow[] {
-  const rows = item.effort.map((e) => ({ label: e.label, hours: e.hours }))
-  const sum = rows.reduce((s, r) => s + r.hours, 0)
-  const diff = Math.round((item.hours - sum) * 100) / 100
-  if (diff > 0) rows.push({ label: '沟通与归档', hours: diff })
-  return rows
-}
-
-/** 类型分组 tab：全部 + 每个类型（带条数与工时小计） */
-export interface KindTab {
-  key: 'all' | DemoNl3ServiceKind
+  /** 显示用（「11月」） */
   label: string
   count: number
-  hours: number
+  /** 柱高比例 0–1（按峰值归一） */
+  ratio: number
 }
 
-export function kindTabs(items: DemoNl3ServiceItem[]): KindTab[] {
-  const order: DemoNl3ServiceKind[] = ['合同审查', '咨询', '出具意见', '会议出席', '培训']
-  const all: KindTab = {
-    key: 'all',
-    label: '全部',
-    count: items.length,
-    hours: round1(items.reduce((s, i) => s + i.hours, 0)),
-  }
-  const rest = order
-    .map((kind) => {
-      const hit = items.filter((i) => i.kind === kind)
-      return { key: kind, label: kind, count: hit.length, hours: round1(hit.reduce((s, i) => s + i.hours, 0)) }
-    })
-    .filter((t) => t.count > 0)
-  return [all, ...rest]
-}
-
-/** 按 tab 过滤事项（'all' 不过滤） */
-export function filterItems(items: DemoNl3ServiceItem[], key: KindTab['key']): DemoNl3ServiceItem[] {
-  return key === 'all' ? items : items.filter((i) => i.kind === key)
-}
-
-/** 按月份分组（前端展示用，键为 yyyy-mm，组内保持原顺序） */
-export function groupByMonth(items: DemoNl3ServiceItem[]): Array<{ month: string; items: DemoNl3ServiceItem[] }> {
-  const out: Array<{ month: string; items: DemoNl3ServiceItem[] }> = []
-  for (const it of items) {
-    const month = it.date.slice(0, 7)
-    const last = out.at(-1)
-    if (last && last.month === month) last.items.push(it)
-    else out.push({ month, items: [it] })
+/**
+ * 服务期覆盖的月份键（yyyy-mm）。
+ *
+ * 首尾不足整月也算：合同 04-28 起、次年 04-27 止，律师会在这 12 个自然月里干活，
+ * 少一个月就意味着月末那几天的事项无处安放。
+ */
+export function termMonths(from: string | null | undefined, to: string | null | undefined): string[] {
+  const f = parseYmd(from)
+  const t = parseYmd(to)
+  if (!f || !t || t < f) return []
+  const out: string[] = []
+  const cur = new Date(f.getFullYear(), f.getMonth(), 1)
+  const end = new Date(t.getFullYear(), t.getMonth(), 1)
+  // 上限 120 个月：异常数据（1990→2099）不该把柱子画成一根针
+  while (cur <= end && out.length < 120) {
+    out.push(`${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}`)
+    cur.setMonth(cur.getMonth() + 1)
   }
   return out
 }
 
+/**
+ * 把事项按月份计数，返回与 `months` 一一对应的柱。
+ *
+ * 空 `months`（合同没填日期）时退化成「事项里出现过的月份」，这样至少能看出
+ * 工作量分布，而不是整张卡消失。
+ */
+export function monthCounts(items: Array<{ date: string }>, months: string[]): MonthBar[] {
+  const counted = new Map<string, number>()
+  for (const it of items) {
+    const key = it.date.slice(0, 7)
+    if (key.length !== 7) continue
+    counted.set(key, (counted.get(key) ?? 0) + 1)
+  }
+  const keys = months.length > 0 ? months : [...counted.keys()].sort()
+  if (keys.length === 0) return []
+  const peak = Math.max(1, ...keys.map((k) => counted.get(k) ?? 0))
+  return keys.map((month) => {
+    const count = counted.get(month) ?? 0
+    return {
+      month,
+      label: `${Number(month.slice(5))}月`,
+      count,
+      // 最矮给 2%：否则「这个月没记事项」和「柱子被裁掉」分不清
+      ratio: count === 0 ? 0 : Math.max(0.02, count / peak),
+    }
+  })
+}
+
 /* ═══════════════════════════════════════════════════════════
- * 续签提醒：合同剩余天数 → 工时使用率 → 续签建议
+ * ③ 事项小结
+ * ═══════════════════════════════════════════════════════════ */
+
+export interface ItemTally {
+  /** 全部事项数 */
+  total: number
+  /** 已交付（事项目录下有文件） */
+  delivered: number
+  /** 进行中（有日期但还没文件） */
+  doing: number
+  /** 交付率 0–100，无事项时为 0 */
+  deliveredPct: number
+  /** 最近一条事项（按 date 倒序的第一条） */
+  latest: ServiceItem | null
+}
+
+export function itemTally(items: ServiceItem[]): ItemTally {
+  const delivered = items.filter((i) => i.status === 'done').length
+  const doing = items.length - delivered
+  return {
+    total: items.length,
+    delivered,
+    doing,
+    deliveredPct: items.length > 0 ? Math.round((delivered / items.length) * 100) : 0,
+    latest: items.find((i) => i.date) ?? items[0] ?? null,
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════
+ * ④ 续签建议
  * ═══════════════════════════════════════════════════════════ */
 
 export type RenewVerdict = 'renew' | 'renegotiate' | 'hold'
@@ -133,7 +179,7 @@ export type RenewVerdict = 'renew' | 'renegotiate' | 'hold'
 export interface RenewSignal {
   key: string
   label: string
-  /** 读数（「140 天」「92%」） */
+  /** 读数（「140 天」「67%」） */
   value: string
   tone: 'green' | 'yellow' | 'red' | 'neutral'
   /** 判断依据 */
@@ -142,144 +188,121 @@ export interface RenewSignal {
 
 export interface RenewSuggestion {
   verdict: RenewVerdict
-  title: string
   /** 一句话结论 */
   headline: string
   signals: RenewSignal[]
-  /** 建议的动作 */
+  /** 建议动作 */
   actions: string[]
-  /** 建议报价（原额 × 系数，取整到百元） */
-  suggestedFee: number
+  /** 建议报价：有合同金额时按系数算，没有则 null */
+  suggestedFee: number | null
+  /** 建议系数（1 = 维持原价） */
+  factor: number
 }
 
-/** 风险清单里未闭环的高等级条数（续签建议的输入之一） */
-export function openHighRiskCount(): number {
-  return DEMO_NL3_RISKS.filter((r) => r.level === '高' && !r.closed).length
+export interface RenewInput {
+  term: TermProgress | null
+  tally: ItemTally
+  /** 合同固定收费；null = 没填，报价一栏只给系数不给金额 */
+  baseFee: number | null
+  /** 合同到期日（yyyy-mm-dd），用于把「剩余天数」说成人话 */
+  endDate: string
 }
+
+/** 续签窗口 90 天、紧急 30 天：常法谈价 + 内部审批 + 用印一般要两个月起 */
+export const RENEW_WINDOW_DAYS = 90
+export const RENEW_URGENT_DAYS = 30
+/** 交付率低于这个数，说明这一年服务没跑起来，续签前先复盘 */
+export const LOW_DELIVERY_PCT = 60
 
 /**
- * 续签建议的生成规则（演示口径，但规则本身是真的）：
+ * 续签建议。
  *
- * 1. 剩余天数 ≤ 90 天 → 进入续签窗口；≤ 30 天 → 紧急
- * 2. 工时使用率 ≥ 90% → 说明月配额偏紧，新合同应上调配额或改按小时计费
- * 3. 工时使用率 < 60% 且尚未进入续签窗口 → 用量不足，续签时不宜涨价
- * 4. 风险提示里有「高」级未闭环 → 续签前先补合规整改条款
+ * 三条真规则（口径与原先的演示版一致，只是输入换成了真实合同与真实事项）：
+ *
+ * 1. 剩余 ≤ 30 天 → 紧急；≤ 90 天 → 进入续签窗口；
+ * 2. 交付率 < 60% → 服务没跑起来，建议先复盘再谈（**不涨价**）；
+ * 3. 窗口内 + 交付率高 → 说明客户用得实，按 1.2 系数调价续签。
+ *
+ * 合同没有到期日时返回 `null`：剩余天数算不出来，「该不该续签」就是猜。
  */
-export function buildRenewSuggestion(input?: {
-  remainDays?: number
-  usedHours?: number
-  monthlyQuota?: number
-  baseFee?: number
-  highRiskOpen?: number
-}): RenewSuggestion {
-  const s = DEMO_NL3_SERVICE_STATS
-  const remainDays = input?.remainDays ?? s.remainDays
-  const usedHours = input?.usedHours ?? s.totalHours
-  const monthlyQuota = input?.monthlyQuota ?? s.monthlyQuota
-  const baseFee = input?.baseFee ?? s.baseFee
-  const highRiskOpen = input?.highRiskOpen ?? openHighRiskCount()
-  const usage = quotaUsage(usedHours, monthlyQuota)
+export function buildRenewSuggestion(input: RenewInput): RenewSuggestion | null {
+  const { term, tally, baseFee, endDate } = input
+  if (!term) return null
 
-  const inWindow = remainDays <= 90
-  const urgent = remainDays <= 30
-  const tight = usage >= DEMO_NL3_QUOTA_POLICY.warnPct
-  // 「用量不足」只在**还没进续签窗口**时才成为暂缓的理由：一旦到期在即，
-  // 用量低只是谈配额的筹码，不能拿来当「不续签」的结论
-  const idle = usage < 60 && !inWindow
+  const { remainDays, expired } = term
+  const inWindow = !expired && remainDays <= RENEW_WINDOW_DAYS
+  const urgent = !expired && remainDays <= RENEW_URGENT_DAYS
+  const weak = tally.total === 0 || tally.deliveredPct < LOW_DELIVERY_PCT
 
-  const verdict: RenewVerdict = idle ? 'hold' : tight || highRiskOpen > 0 ? 'renegotiate' : 'renew'
+  const verdict: RenewVerdict = expired ? 'renegotiate' : weak ? 'hold' : inWindow && tally.deliveredPct >= 80 ? 'renegotiate' : 'renew'
+  const factor = verdict === 'hold' ? 1 : verdict === 'renegotiate' ? 1.2 : 1.1
+  const suggestedFee = baseFee != null ? Math.round((baseFee * factor) / 100) * 100 : null
 
   const signals: RenewSignal[] = [
     {
       key: 'term',
       label: '合同剩余天数',
-      value: `${remainDays} 天`,
-      tone: urgent ? 'red' : inWindow ? 'yellow' : 'green',
-      reason: urgent ? '已进入到期前 30 天，须本周发起续签' : inWindow ? '已进入到期前 90 天续签窗口' : '尚未进入续签窗口，可继续观察',
+      value: expired ? '已到期' : `${remainDays} 天`,
+      tone: expired ? 'red' : urgent ? 'red' : inWindow ? 'yellow' : 'green',
+      reason: expired
+        ? `合同已于 ${endDate} 到期，须立刻确认是否续签`
+        : urgent
+          ? `已进入到期前 ${RENEW_URGENT_DAYS} 天，须本周发起续签`
+          : inWindow
+            ? `已进入到期前 ${RENEW_WINDOW_DAYS} 天续签窗口（到期 ${endDate}）`
+            : `尚未进入续签窗口（到期 ${endDate}）`,
     },
     {
-      key: 'quota',
-      label: '工时使用率',
-      value: `${usage}%`,
-      tone: quotaTone(usage),
-      reason: tight
-        ? `本月 ${usedHours}h 已达配额 ${monthlyQuota}h 的 ${usage}%（预警线 ${DEMO_NL3_QUOTA_POLICY.warnPct}%）`
-        : `本月 ${usedHours}h，配额 ${monthlyQuota}h 尚有余量`,
+      key: 'delivery',
+      label: '事项交付率',
+      value: `${tally.deliveredPct}%`,
+      tone: tally.total === 0 ? 'neutral' : weak ? 'yellow' : 'green',
+      reason:
+        tally.total === 0
+          ? '本合同文件夹里还没有事项目录，无法判断服务量'
+          : `${tally.total} 项事项中 ${tally.delivered} 项已有交付物，${tally.doing} 项待交付`,
     },
     {
-      key: 'risk',
-      label: '未闭环风险',
-      value: `${highRiskOpen} 项`,
-      tone: highRiskOpen > 0 ? 'yellow' : 'green',
-      reason: highRiskOpen > 0 ? '存在高等级合规缺口，续签前应写入整改承诺' : '风险清单已全部闭环',
-    },
-    {
-      key: 'demand',
-      label: '用量趋势',
-      value: idle ? '偏低' : tight ? '偏高' : '平稳',
-      tone: idle ? 'neutral' : tight ? 'yellow' : 'green',
-      reason: idle
-        ? '用量不足六成，客户可能压价'
-        : tight
-          ? '工时接近每月上限，说明需求量在涨'
-          : '工时使用率处在正常区间',
+      key: 'volume',
+      label: '累计事项',
+      value: `${tally.total} 项`,
+      tone: tally.total === 0 ? 'neutral' : tally.total >= 8 ? 'green' : 'neutral',
+      reason:
+        tally.total === 0
+          ? '尚未从合同文件夹读到事项'
+          : tally.latest
+            ? `最近一条：${tally.latest.date} ${tally.latest.title}`
+            : '已读到事项，但都没有日期',
     },
   ]
-
-  const factor = verdict === 'hold' ? 1 : tight ? 1.2 : 1.1
-  const suggestedFee = Math.round((baseFee * factor) / 100) * 100
 
   const actions: string[] =
     verdict === 'hold'
-      ? ['先与客户复盘用量，把「为什么没用满」说清楚', '提议降配到 15h/月或改为按小时计费', '续签窗口打开后再发续签函']
+      ? [
+          '先与客户复盘这一年实际用到的服务，把「为什么用量低」说清楚',
+          '续签窗口打开后再发续签函，避免过早暴露续签意图',
+          '考虑降配或改为按小时计费，把报价和服务量对齐',
+        ]
       : verdict === 'renegotiate'
         ? [
-            `按 ${factor.toFixed(1)} 系数起草续签报价（配额上调到 ${Math.round(monthlyQuota * 1.5)}h/月）`,
-            '把未闭环的合规整改写成续签前的承诺事项',
-            '提前 60 天发出续签函，留出谈价时间',
+            `按 ${factor.toFixed(1)} 系数起草续签报价${suggestedFee != null ? `（约 ${suggestedFee.toLocaleString('zh-CN')} 元）` : ''}`,
+            '把本年度事项清单与服务报告作为续签依据一并发出',
+            `在 ${endDate} 前 60 天发出续签函，留出谈价与用印时间`,
           ]
-        : ['按原价起草续签函，配额维持 20h/月', '附本年度服务报告作为续签依据', '到期前 45 天发出续签函']
+        : [
+            '按原价起草续签函，服务范围与上年一致',
+            '附本年度服务事项清单作为续签依据',
+            `在 ${endDate} 前 45 天发出续签函`,
+          ]
 
   const headline =
     verdict === 'hold'
-      ? `用量不足六成，建议先复盘再谈续签（报价不变 ${baseFee.toLocaleString('zh-CN')} 元）`
+      ? `服务量偏低（${tally.total} 项、交付率 ${tally.deliveredPct}%），建议先复盘再谈续签`
       : verdict === 'renegotiate'
-        ? `配额吃紧（${usage}%）+ ${highRiskOpen} 项高风险未闭环，建议上调配额后按 ${suggestedFee.toLocaleString('zh-CN')} 元续签`
-        : `用量与剩余天数都正常，按原价 ${baseFee.toLocaleString('zh-CN')} 元续签即可`
+        ? expired
+          ? `合同已到期，建议按 ${factor.toFixed(1)} 系数调价续签`
+          : `交付率 ${tally.deliveredPct}% 且进入续签窗口，建议按 ${factor.toFixed(1)} 系数调价续签`
+        : `${expired ? '已到期' : `还剩 ${remainDays} 天`}，服务量与交付率均正常，按原价续签即可`
 
-  return {
-    verdict,
-    title: verdict === 'hold' ? '建议暂缓续签' : verdict === 'renegotiate' ? '建议调价续签' : '建议原价续签',
-    headline,
-    signals,
-    actions,
-    suggestedFee,
-  }
+  return { verdict, headline, signals, actions, suggestedFee, factor }
 }
-
-/** 续签动作的流水（交给 useNonLitAction 播：进度条 + 日志 + 重试 + 中途确认） */
-export function renewSteps() {
-  const s = DEMO_NL3_SERVICE_STATS
-  return [
-    {
-      text: `读取合同期限：${s.from} → ${s.to}`,
-      ms: 500,
-      parallel: ['合同要素', '服务范围', '收费条款'],
-    },
-    { text: `剩余天数检测：${s.remainDays} 天，进入续签窗口`, ms: 700 },
-    {
-      text: '工时使用率检测',
-      ms: 800,
-      retry: { times: 1, delay: 800, reason: '工时台账接口超时，重试中' },
-    },
-    { text: `汇总风险清单：未闭环高等级 ${openHighRiskCount()} 项`, ms: 600 },
-    {
-      text: '生成续签建议',
-      ms: 700,
-      confirm: `检测到本月工时已达配额的 ${quotaUsage(s.totalHours, s.monthlyQuota)}%，且 ${openHighRiskCount()} 项高等级合规缺口未闭环。建议调价续签，是否采用该方案？`,
-    },
-    { text: '续签函草稿已写入合同文件夹', ms: 500 },
-  ]
-}
-
-const round1 = (n: number) => Math.round(n * 10) / 10

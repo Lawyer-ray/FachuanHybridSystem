@@ -80,6 +80,28 @@
 ``finally`` 把已流出的正文写进 ``StreamMemo``，本模块在那之后补写还没落过的栏。
 不做这一步的话，用户在次栏说到一半按停止，下次打开会话就只剩主栏。
 
+## 断连：多栏**不保证**任何一栏续跑（2026-11-29 更正）
+
+早先这里写的是「断连只有主栏会交给后台续跑」。**那句话不成立**：``_close_round``
+用 ``task.cancel()`` 停掉每条 lane task，取消绝大多数落在栏 task 的
+``agen.__anext__()`` 里，``CancelledError`` 顺着转发流把**包装流和后端流一起打死**
+（见 ``detached.stream_is_live``）。照旧交接就是把一条死生成器交给后台：``_drain``
+0 帧秒退，半截正文却被记成 ``finish_reason=ok`` / ``status=OK``。
+
+现在的口径：
+
+| 轮次形态 | 断连后发生什么 |
+|:--|:--|
+| 单栏（``stream_chat`` 直接被 SSE 迭代） | 转发流还活着 → 交给后台跑完并落库（v27.31.0 的承诺仍然成立） |
+| 多栏（本模块，N ≥ 2） | ``_close_round`` 的取消先打死转发流 → 不交接，**该轮到此结束**：每栏半截正文照样落库，标 ``truncated`` + ``finish_reason=cancelled`` + ``AgentRun.status=CANCELLED`` / ``error_kind=detached_cancelled`` |
+
+取消若恰好落在投帧（``queue.put``）而不是取帧上，主栏仍可能被交接——那条路与单栏
+同源，但它取决于取消落在哪个 ``await``，**不构成「多栏断连后主栏一定续跑完」
+的承诺**。
+
+次栏一律传 ``detachable=False``：正文落库权本来就在本模块，续跑跑完的那一段没有
+读者，却会白占一个池槽 + 真实 token（最长 ``DETACHED_TIMEOUT_S``）。
+
 ## 并发上限
 
 ``# 单源：真正的数值在 `chat/config.py`（F8，避免与 aggregate.MAX_CANDIDATES 漂移）
@@ -122,13 +144,20 @@ from ...backends.builtin import ensure_registered
 from ...backends.gateway_cache import load_api_keys
 from ...backends.key_scheduler import KeyLease, get_key_scheduler
 from ...backends.toolface import tool_prefix
-from ...errors import AgentError, project
+from ...errors import AgentError, DuplicateMessageError, frame_for, project
 from ...models import AgentMessage, AgentSession
 from ...sse_types import FinishReason
 from ..approval.policy import MULTI_LANE_WRITE_TOOLS, clear_multi_lane_session, mark_multi_lane_session
 from ..event_bus import EventBus, get_bus
 from . import budget, persist, profile
-from .stream import ContextPrep, next_run_turn, prepare_context, record_user_message, stream_chat
+from .stream import (
+    ContextPrep,
+    is_duplicate_user_message,
+    next_run_turn,
+    prepare_context,
+    record_user_message,
+    stream_chat,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -383,6 +412,19 @@ def _lease_key(lease: KeyLease) -> str | None:
     return lease.key or None
 
 
+async def _round_key_provider(model_hint: str | None) -> str:
+    """本轮网关平台名（供 ``KeyScheduler`` 与 ``KeyPool`` 共享同一组 Redis 租约 ZSET）。"""
+    from asgiref.sync import sync_to_async
+
+    from ...backends.gateway_cache import get_gateway_settings
+
+    try:
+        settings = await sync_to_async(get_gateway_settings, thread_sensitive=True)(model_hint)
+    except (DatabaseError, ImproperlyConfigured, RuntimeError):
+        return ""
+    return str(getattr(settings, "name", "") or "").strip() if settings is not None else ""
+
+
 async def _allocate_round_leases(
     *, kinds: Sequence[str], model_hint: str | None, session_id: str
 ) -> dict[str, KeyLease]:
@@ -393,10 +435,21 @@ async def _allocate_round_leases(
 
     分配本身在 ``key_scheduler`` 里已兜底（key 不够时循环复用、全部饱和时
     best-effort + WARNING，永不报错），所以这里不重复判空。
+
+    当中央 HTTP Key Broker（``FACHUAN_KEY_BROKER_URL``）启用时，每个外部 Agent 的
+    每次实际请求都会由 Broker 在请求级占槽，此处不再额外按整轮预占（避免双倍扣槽）。
     """
+    from apps.core.llm.broker import broker_enabled
+
+    if broker_enabled():
+        scheduler = get_key_scheduler()
+        return {kind: KeyLease(key="", _scheduler=scheduler) for kind in kinds}
+
     async with profile.timed("multi.allocate_keys", session=session_id):
         keys = await _round_api_keys(model_hint, session_id=session_id)
-        leases = get_key_scheduler().allocate(keys, len(kinds), concurrency=await _round_key_concurrency(model_hint))
+        concurrency = await _round_key_concurrency(model_hint)
+        provider = await _round_key_provider(model_hint)
+        leases = get_key_scheduler().allocate(keys, len(kinds), concurrency=concurrency, provider=provider)
     # 只打指纹（``KeyLease.label`` 走 ``fingerprint``）：明文 key 不得进日志。
     logger.info(
         "多答：本轮 key 分配 session=%s 栏数=%d keys=%s",
@@ -492,6 +545,13 @@ async def _pump_lane(
             # 主答由 stream_chat 自己落库（栏级 usage / ttft 都在它手里）；
             # 非主答的正文交回本模块，只有那里知道该带哪个 agent_kind
             persist_assistant=persist_assistant,
+            # 断连能不能交接只对**正文有读者**的栏有意义：次答的正文由 ``_close_round``
+            # 按断连快照补落库（见 ``StreamMemo``），续跑跑完的那一段没人要，
+            # 却照样占一个池槽 + 真实 token（最长 ``DETACHED_TIMEOUT_S``）。
+            # 主栏保持 ``detachable=True`` **不是**「多栏断连也一定续跑」的承诺
+            # （见模块 docstring：取消通常已把转发流打死，交接根本不会发生），
+            # 只是为了那条真能交接的路径上正文与收尾有人接。
+            detachable=persist_assistant,
             memo=memo,
             # 凭证与 prompt 已由 stream_multi 算好：N 栏同一个律师、同一条提问，
             # 每栏各铸一次只是把同一条 user 查询排队 N 遍（见 ContextPrep）
@@ -621,6 +681,13 @@ async def _close_round(
 
     补落按 ``agents`` 顺序，**不是**按完成顺序（见模块 docstring 的「落库」）。
     ``persisted`` 是正常路径已经落过的栏，这里只补没落过的。
+
+    取消的栏里**没有一栏能保证续跑**（2026-11-29 更正，原写「只有主栏会续跑」）：
+    ``task.cancel()`` 落在栏 task 的 ``agen.__anext__()`` 里时，取消顺着转发流把
+    后端流一起打死，``stream_chat`` 的 ``detached.stream_is_live`` 判死 → 不交接，
+    该轮到此结束。所以这里不能靠「有人接手」去等任何一栏——它们取消即结束：
+    主栏的半截正文与 ``AgentRun`` 由 ``stream_chat`` 的取消路径落，次栏靠下面的
+    补落库，两栏都标 ``truncated``。
     """
     for task in tasks.values():
         if not task.done():
@@ -669,6 +736,7 @@ async def stream_multi(
     tool_selection: str | None = None,
     specs: Sequence[AgentSpec] | None = None,
     kinds: Sequence[str] | None = None,
+    idempotency_key: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """同时问 N 个 agent，产出合并后的 SSE 事件流。
 
@@ -685,6 +753,9 @@ async def stream_multi(
         specs: 本轮参与方及其模型（``normalize_agents`` 的产物）。
         kinds: 旧入口（只有 kind，模型走平台默认）；给 ``specs`` 时被忽略。
             保留是为了不一次性改动所有调用点（``stream_dual`` 等）。
+        idempotency_key: 本轮提问的幂等键（已由 ``MessageIn`` 归一）。同一个键已经
+            落过库时整轮不跑（不建栏、不调后端、不落 ``AgentRun``），只回一帧
+            ``duplicate_message``。空串 = 不去重（老客户端行为不变）。
 
     客户端断开时原样上抛 ``GeneratorExit`` / ``CancelledError``（按停止不是错误）。
     """
@@ -714,6 +785,8 @@ async def stream_multi(
                 agent_kind=single,
                 model=models[single],
                 api_key=_lease_key(lease),
+                # 单栏也是一轮真跑：幂等键必须透传到 record_user_message
+                idempotency_key=idempotency_key,
             ):
                 yield event
         finally:
@@ -723,6 +796,13 @@ async def stream_multi(
         return
 
     primary, secondaries = agents[0], agents[1:]
+    # 重复提交在取轮次号**之前**就拦下（轮次号是 Redis ``INCR``，取了不退，
+    # 晚一步才发现重复会让历史里出现 turn 断号）。与 ``record_user_message``
+    # 里的数据库唯一约束构成两道闸，判据仍以约束为准。
+    if await is_duplicate_user_message(session, idempotency_key):
+        logger.info("多答：重复提交，本轮不执行 session=%s key=%s", session_id, idempotency_key)
+        yield frame_for(DuplicateMessageError, agent=primary)
+        return
     # 本轮轮次号只取**一次**：N 栏必须共用同一个 turn。各栏各自 INCR 会让
     # 「同一次提问」的三栏拿到 1/2/3，前端按 run 归集用量时把一轮拆成三轮。
     turn = await next_run_turn(session_id)
@@ -730,7 +810,13 @@ async def stream_multi(
     # 用户消息与标题只写一次：N 个后端跑的是同一条提问，各写一次会让回放里出现
     # N 条一模一样的提问。
     async with profile.timed("multi.record_user_message", session=session_id):
-        await record_user_message(session, user_message, turn_no=turn)
+        recorded = await record_user_message(session, user_message, turn_no=turn, idempotency_key=idempotency_key)
+    if not recorded:
+        # 同一个幂等键已经落过库：重复提交，不是新的一轮。**在订阅总线、分 key、
+        # 起栏之前就返回**——任何一步做了都意味着白花一次推理。
+        logger.info("多答：重复提交，本轮不执行 session=%s key=%s", session_id, idempotency_key)
+        yield frame_for(DuplicateMessageError, agent=primary)
+        return
     # 事件总线也只订阅一次：``stream_chat`` 订阅的是「本轮会话的外部事件」
     # （审批等），多次订阅会让一条审批只被其中一个消费、其余永远收不到。
     bus = get_bus()
@@ -985,6 +1071,9 @@ async def stream_multi(
             "agent": kind,
             "agents": agents,
             "run_id": run_id,
+            # 这一栏落库的助手消息主键（主答由 ``stream_chat`` 写、其余栏由
+            # ``_persist_answer`` 补写，两边都在这里之前完成）；拿不到为 ``None``。
+            "message_id": memos[kind].message_id,
             "finish_reason": finish_reason,
             "context_used_tokens": context_used,
             "context_total_tokens": context_total,

@@ -8,7 +8,15 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { activityText, applyToolCall, applyToolResult, currentTool, pendingToolCall, toolActionLabel } from './progress'
+import {
+  activityText,
+  applyToolCall,
+  applyToolCancelled,
+  applyToolResult,
+  currentTool,
+  pendingToolCall,
+  toolActionLabel,
+} from './progress'
 import type { ChatMessage } from '../types'
 
 const tool = (id: string, name: string, content = ''): ChatMessage => ({
@@ -275,5 +283,47 @@ describe('applyToolCall / applyToolResult（一次调用落在两个位置）', 
 
     expect(activityText(owner(messages, 'a1'))).toBe('正在查客户信息…')
     expect(activityText(owner(messages, 'a2'))).toBe('正在整理资料…')
+  })
+})
+
+describe('applyToolCancelled（单点取消只结算那一行）', () => {
+  /** 一条气泡（工具行要挂在它上面） */
+  const lanes = (): ChatMessage[] => [{ id: 'a1', role: 'assistant', content: '', streaming: true }]
+
+  it('命中的工具行置 stopped 并补结束时刻，耗时不跟着时钟继续涨', () => {
+    let messages = applyToolCall(lanes(), 'a1', { toolCallId: 'c1', toolName: 'legal_research', startedAt: 1_000 })
+    messages = applyToolCancelled(messages, 'c1', 9_000)
+
+    const row = messages.find((m) => m.role === 'tool')!
+    expect(row.toolState).toBe('stopped')
+    expect(row.toolEndedAt).toBe(9_000)
+  })
+
+  it('只动命中的那一行：同时跑的其它工具照旧 running', () => {
+    let messages = applyToolCall(lanes(), 'a1', { toolCallId: 'c1', toolName: 'legal_research' })
+    messages = applyToolCall(messages, 'a1', { toolCallId: 'c2', toolName: 'list_cases' })
+    messages = applyToolCancelled(messages, 'c1', 9_000)
+
+    const byId = (id: string) => messages.find((m) => m.toolCallId === id)!
+    expect(byId('c1').toolState).toBe('stopped')
+    expect(byId('c2').toolState).toBe('running')
+    expect(byId('c2').toolEndedAt).toBeUndefined()
+  })
+
+  it('找不到那一行 / 空 id：返回**原引用**（store 据此跳过写状态）', () => {
+    const messages = applyToolCall(lanes(), 'a1', { toolCallId: 'c1', toolName: 'get_client' })
+
+    expect(applyToolCancelled(messages, 'nope', 9_000)).toBe(messages)
+    expect(applyToolCancelled(messages, '', 9_000)).toBe(messages)
+  })
+
+  it('已经结算的行不翻面：晚到的取消不能把「已完成」改成「已中止」，也不改它的耗时', () => {
+    let messages = applyToolCall(lanes(), 'a1', { toolCallId: 'c1', toolName: 'get_client' })
+    messages = applyToolResult(messages, 'a1', { toolCallId: 'c1', result: '{}', toolState: 'ok', endedAt: 5_000 })
+    const settled = messages
+
+    expect(applyToolCancelled(messages, 'c1', 9_000)).toBe(settled)
+    expect(messages.find((m) => m.role === 'tool')!.toolState).toBe('ok')
+    expect(messages.find((m) => m.role === 'tool')!.toolEndedAt).toBe(5_000)
   })
 })

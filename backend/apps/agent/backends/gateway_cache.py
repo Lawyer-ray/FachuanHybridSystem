@@ -82,6 +82,7 @@ class GatewaySettings:
     api_keys: tuple[str, ...] = ()
     models: tuple[str, ...] = ()
     default_model: str = ""
+    fallback_models: tuple[str, ...] = ()
     enable_thinking: bool = False
 
     def __repr__(self) -> str:
@@ -116,10 +117,15 @@ class GatewayTarget:
     #: ``key_scheduler.fingerprint``）。
     api_key: str
     model: str
+    #: 是否经由中央 Key Broker 代理（True 时 ``api_key`` 为 Broker 令牌，后端不得把上游明文 Key 混入同 Broker 的降级链）。
+    via_broker: bool = False
 
     def __repr__(self) -> str:
         # 与 GatewaySettings 同口径：dataclass 很可能被顺手 log 出去，key 不能跟着走。
-        return f"GatewayTarget(base_url={self.base_url!r}, api_key=<redacted>, model={self.model!r})"
+        return (
+            f"GatewayTarget(base_url={self.base_url!r}, api_key=<redacted>, "
+            f"model={self.model!r}, via_broker={self.via_broker!r})"
+        )
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,19 @@ def resolve_gateway_target(
     model = (model_hint or "").strip() or settings.default_model or (settings.models[0] if settings.models else "")
     if not model:
         return None
+    from apps.core.llm.broker import broker_token
+    from apps.core.llm.broker_health import effective_broker_url
+
+    # 中央 Key Broker 模式：外部后端统一经 Broker 走 Redis 原子租约，不持有上游明文 Key。
+    # 判定走 ``effective_broker_url()``（带进程级探活熔断）而不是裸 ``broker_url()``：
+    # Broker 挂了这里返回空串，函数落到下面「没配 Broker」那条直连 + Key 轮转的路径。
+    if central_broker := effective_broker_url():
+        return GatewayTarget(
+            base_url=central_broker,
+            api_key=broker_token() or "broker-local",
+            model=model,
+            via_broker=True,
+        )
     if (api_key or "").strip():
         chosen = (api_key or "").strip()
     else:
@@ -235,16 +254,24 @@ def settings_from_provider(provider: Any) -> GatewaySettings:
     的 ``key|model1,model2`` 格式、``extra_models`` 的混写分隔符各写一份必然分叉
     （见 ``openai_agents_backend.resolve_gateway`` 的注释）。
     """
+    from apps.core.llm.gateway_profile import fallback_chain
+
     from ..pi.model_config import _provider_keys_and_models, _provider_models
 
     keys, _scopes = _provider_keys_and_models(provider)
+    default_model = str(getattr(provider, "default_model", "") or "").strip()
+    raw_fallback = str(getattr(provider, "fallback_models", "") or "").strip()
+    fallbacks = (
+        tuple(m for m in fallback_chain(default_model, raw_fallback) if m != default_model) if raw_fallback else ()
+    )
     return GatewaySettings(
         name=str(getattr(provider, "name", "") or "").strip(),
         concurrency_per_key=int(getattr(provider, "concurrency_per_key", 0) or 0),
         base_url=str(getattr(provider, "base_url", "") or "").strip(),
         api_keys=tuple(keys),
         models=tuple(_provider_models(provider)),
-        default_model=str(getattr(provider, "default_model", "") or "").strip(),
+        default_model=default_model,
+        fallback_models=fallbacks,
         enable_thinking=bool(getattr(provider, "enable_thinking", False)),
     )
 

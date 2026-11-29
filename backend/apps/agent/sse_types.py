@@ -69,6 +69,16 @@ class _RunScoped(BaseModel):
     run_id: str = ""
     #: 产这帧的后端 kind（``pi`` / ``dsh`` / …）。空串 = 旧数据 / 未标注。
     agent: str = ""
+    #: 父运行的 ``run_id``——**子 agent（``AgentSubtask``）产出**的帧才非空。
+    #:
+    #: 为什么需要它：子任务是独立会话（独立 pi 进程、独立 run_id），而它的工具与
+    #: 正文原先只能靠「同一个 agent kind」并进主栏，于是同 kind 的父子被无条件合并
+    #: （``domain/dual.ts`` 的 ``mergeAgentAnswers``），律师分不清「哪条工具是子 agent
+    #: 在查、哪条是主 agent 在查」。带上父 run 之后，前端的分流键是
+    #: ``agent + parent_run_id``，父子各占一栏/一层。
+    #:
+    #: 空串 = 不是子 agent 产的帧（绝大多数帧），与引入本字段前的行为逐字一致。
+    parent_run_id: str = ""
 
 
 class MetaEvent(_RunScoped):
@@ -117,6 +127,13 @@ class ToolCallEvent(_RunScoped):
     #: JSON 字符串、工具无参时是 None。所以只能 ``Any``——写成 ``str`` 会逼前端
     #: 对对象做 ``JSON.parse``，写成 ``dict`` 会在字符串上直接抛。
     arguments: Any = None
+    #: 执行态。空串 = 引入本字段前的旧数据（按「刚发起」处理）。
+    #:
+    #: ``paused`` 来自 ACP v2 的 ``tool_call_update.status``（下游暂停，等外部资源）；
+    #: 目前只有 opencode 那栏可能发出来，其余后端恒 ``running``/空串。做成 wire 上的
+    #: 一等字段而不是「前端自己猜」，是因为「暂停」与「卡住」在 UI 上必须不同：前者
+    #: 说明工具还活着、在等，后者说明我们失去了对它的掌控。
+    status: Literal["", "running", "paused"] = ""
 
 
 class ToolResultEvent(_RunScoped):
@@ -127,6 +144,25 @@ class ToolResultEvent(_RunScoped):
     name: str
     result: str | None = None
     is_error: bool = False
+
+
+class ToolCancelledEvent(_RunScoped):
+    """工具调用被**用户单点取消**（不影响本轮其它工具与正文）。
+
+    为什么需要独立事件而不是复用 ``tool_result``：``tool_result`` 是**后端工具真的
+    返回了**的语义，会被落库成一条 ``role=tool`` 消息、进历史回放；而单点取消时
+    工具可能还在别处跑（MCP 侧同步请求收不回来），落库一条「结果」会污染审计。
+    所以取消只走 wire（让界面立刻结算那一行），**不落库**。
+
+    上游（MCP）随后仍会返回真实结果（可能标 ``is_error``）；前端按 ``tool_call_id``
+    做幂等，先到的终态获胜，后到的 ``tool_result`` 只更新内容不改状态。
+    """
+
+    type: Literal["tool_cancelled"]
+    tool_call_id: str
+    name: str = ""
+    #: 给律师看的一句话（例如「已请求取消，工具在下一个检查点停止」）
+    reason: str = ""
 
 
 class ApprovalRequestEvent(_RunScoped):
@@ -381,6 +417,7 @@ AgentStreamEvent = (
     | ThinkingEvent
     | ToolCallEvent
     | ToolResultEvent
+    | ToolCancelledEvent
     | ApprovalRequestEvent
     | UsageEvent
     | QuestionRequestEvent
@@ -402,6 +439,7 @@ EVENT_MODELS: list[type[BaseModel]] = [
     ThinkingEvent,
     ToolCallEvent,
     ToolResultEvent,
+    ToolCancelledEvent,
     ApprovalRequestEvent,
     UsageEvent,
     QuestionRequestEvent,

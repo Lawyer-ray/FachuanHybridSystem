@@ -16,12 +16,34 @@
 
 ---
 
-## ⑤ 主对话路径的精确在飞计数 —— **实测不需要，已关闭**
+## ⑤ 主对话路径的精确在飞计数 —— **已做（Redis 跨进程租约 + 中央 Key Broker）**，剩余缺口见「仍未做」
 
-**原顾虑**：pi / dsh / openai-agents 在外部进程里直接跟网关说话，拿不到请求边界，
-选 Key 只能轮转；担心高并发单栏提问会把同一把 Key 压过 `max_parallel_requests=3` → 429。
+> 2026-11-21 的结论是「不做」；后来被外部 Agent 子进程推翻：进程内 `active+=1` 无空窗的前提是
+> 「请求边界全在自己进程里」，pi / dsh / codex 等外部子进程各拿一份明文 Key、自己发 N 次往返，
+> 进程内计数看不见彼此（改判理由记在 `apps/core/llm/key_pool.py:8-17` 的模块注释里）。
 
-**实测（2026-11-21，真实网关，10 把 Key × 每把 3 并发 = 30 槽位）**
+**已做（2026-11-28 按代码逐条复核）**
+
+- **数据结构**：每把 Key 一个 ZSET `llm:lease:{provider}:{key_id}`（`member = lease_id`、`score = 过期时刻`），
+  外加跨进程轮转游标键 `llm:lease:{provider}:cursor`（`apps/core/llm/redis_lease.py:12-13`、`:48`、`:77`）。
+- **5 段 Lua**：单把占槽 `_ACQUIRE_ONE_LUA`（`:89`）、批量占槽 `_ACQUIRE_BATCH_LUA`（`:173`）、
+  释放 `_RELEASE_LUA`（`:269`）、续期 `_RENEW_LUA`（`:274`）、计数 `_COUNTS_LUA`（`:292`）。
+- **崩溃自愈靠 TTL**：占槽脚本内先 `ZREMRANGEBYSCORE -inf now` 清掉过期租约再 `ZCARD`
+  （`redis_lease.py:113-114`），被 `kill -9` 也不留永久占用；正常归还是一条 `ZREM`（`:270`）。
+- **ZSET 的 TTL 只延长不缩短**：同一把 Key 的 ZSET 被多条通道共用（检索 120s / Broker 150s / 多答轮次 300s），
+  `EXPIRE` 前先读 `TTL`，短 TTL 不许把长租约提前埋掉（`redis_lease.py:21-24`、`:136-142`）。
+- **全局限流口径**：有 Redis 时按**完整** `concurrency_per_key` 限流，不再被 `FACHUAN_LLM_PROCESS_COUNT`
+  折算（`key_pool.py:15-17`、`:480`）；无 Redis 才 fail-open 回进程内 `max(1, limit // N)`（`key_pool.py:244-248`）。
+- **独立 Broker**：默认 `127.0.0.1:8012`（`apps/core/llm/broker.py:65-66`）、路径白名单（`:69-75`）、
+  上游 `scheme://netloc` 只取 DB（`:197-204`）、流式响应后台心跳续租（`:261-266`）、
+  429/5xx（尚未向客户端吐正文时）透明换 Key（`:438-510`）、`/broker/status` 只出下标/在飞/冷却、
+  不含明文（`key_pool.py:820-821`）。
+- **外部 Agent 全部收口**：`FACHUAN_KEY_BROKER_URL` 一旦有值，pi（`apps/agent/pi/model_config.py:316-320`）、
+  gateway_cache 覆盖的 codex / antigravity / claude / cline / opencode / qoder
+  （`apps/agent/backends/gateway_cache.py:163-170`）、dsh（`apps/agent/backends/dsh_config.py:798-804`）
+  的 `base_url` 全部改指 Broker，子进程不再持有上游明文 Key。
+
+**历史实测（2026-11-21，真实网关，10 把 Key × 每把 3 并发 = 30 槽位）**
 
 | 并发（同时在飞的请求） | 短请求（16 token，~0.4s） | 真实轮次（~250 字，~2s） |
 |---|---|---|
@@ -30,16 +52,59 @@
 | 30 = 全部槽位 | 30/30 成功 | 30/30 成功（2.4s） |
 | 40（超容量 133%） | **3 个 429**（`retry-after: 60`） | — |
 
-**并且**：在 40 并发时，租约模式（模拟 ⑤ 的实现）拿到 **5 个 429**，比现状的 3 个更差——
-因为 `KeyScheduler.allocate` 在饱和时是「循环复用、best-effort 不报错」，
-它并不能凭空造出第 31 个槽位。
+→ 超容量时 429 的瓶颈是**总槽位**，租约改造也造不出第 31 个槽位；这条结论今天仍成立（见 ⑤-6）。
 
-**结论**：如果出现 429，瓶颈是**总槽位 30**（= key 数 × 每 Key 并发），不是"选得不准"。
-⑤ 解决不了容量问题，只增加租约泄漏、外部进程崩溃、TTL 兜底等真实风险。
-**不做**。真要提高容量，正确的动作是加 Key（30 → 每加一把 +3 槽位）。
+**仍未做（如实记，不要当成已完成）**
 
-**重开条件**：若将来出现「并发 < 容量上限却仍频繁 429」，说明挑选确实偏斜，
-届时再做（方案见 git 历史：租约 + 5 分钟 TTL + 失败回报冷却）。
+> 2026-11-28 复核：⑤-1/⑤-2/⑤-3/⑤-4 四条代码侧缺口已修完（每条标题后注明落点，正文保留为「当时怎么判断」的历史证据）。
+> **真正剩下的只有 ⑤-5（真实网关端到端与压测）与 ⑤-6（容量口径）**，以及「`workers=N` 只接线、未实测多 worker 争抢」这一条子项。
+
+### ⑤-1 异步路径仍在调同步 Redis —— ✅ 已结清（2026-11-28，`redis_lease` 异步孪生 + `KeyPool` 协程版 + Broker 适配器）
+- **现象**：`KeyPool.aacquire_slot`（`key_pool.py:598`）内部仍走同步的 `_try_acquire_redis_once`（`:617`）→ `redis_lease.acquire_one`（`:480`）→ `redis.Redis.eval`（`redis_lease.py:499`）；`release_slot`（`key_pool.py:677`）、`renew_slot`（`:648`）、`active_counts`（`:811`）以及跨进程冷却 `key_health.cooling_map`（`apps/core/llm/key_health.py:198-205` 的 `cache.get_many`）同样同步。Broker 是单事件循环（`broker.py:619-626`），满载时这些往返会串行化。
+- **证据**：`rg -n "redis_client.eval" backend/apps/core/llm/redis_lease.py`（5 处，全是同步客户端）。
+- **修法**：给 `redis_lease` 加 `redis.asyncio` 版 `aacquire_one / arelease_lease / arenew_lease / ainflight_counts`，`KeyPool` 的 async 方法与 Broker 全程 `await`；冷却读改异步批量读。
+- **代价**：同步/异步两套客户端 + 两套单测替身（现在的替身是 Python 复刻 Lua），回归面覆盖服务通道、MCP 检索、Broker 三条路径。约 1-2 天。
+
+### ⑤-2 满载靠轮询等待，且无先来后到 —— ✅ 已结清（2026-11-28，票据 ZSET + 定向唤醒 + 退避封顶 1s）
+- **现象**：全满时按 `_backoff_interval` 25 / 50 / 80ms（另加 0–20ms 抖动）重试（`key_pool.py:271-274`、`:577`、`:627`），每次重试都整跑一遍占槽脚本，而脚本对每个候选 Key 都要 `ZREMRANGEBYSCORE` + `ZCARD`（`redis_lease.py:113-114`）——N=100 时单次占槽 = `INCR` + `EXPIRE` + 100×2 + `TTL` = **203 条 Redis 命令**（`redis_lease.py:101-102`、`:113-114`、`:137`）。等待者之间没有队位，谁重试得早谁拿到，长等位者可能饿死。按 300 个等待者、平均 55ms 重试一次估算 ≈ 5,455 次占槽/s ≈ 110 万条命令/s（**估算，未压测**），这段时间同样花在 Broker 的单事件循环里。
+- **证据**：`rg -n "_backoff_interval" backend/apps/core/llm/key_pool.py`。
+- **修法**：把「谁先来」交给 Redis（List/Stream 排队或 `BLPOP` 领号），占槽失败方阻塞等号；或至少把等待探测从「遍历 N 把」改成「读 1 个汇总键」。
+- **代价**：公平队列要新增键与掉线/超时清理，等于把租约重做一遍（约 2-3 天含回归）；汇总键方案每次省 200 条命令，但队列语义仍然缺。
+
+### ⑤-3 脚本每次 EVAL 重传全文 —— ✅ 已结清（2026-11-28，`register_script` + 缓存，实测 `evalsha 200 / eval 0`）
+- **现象**：占槽/批量占槽/释放/续期/计数全部用 `EVAL` 重传脚本文本（`redis_lease.py:499`、`:562`、`:605`、`:629`、`:654`）；`_ACQUIRE_ONE_LUA` 实测 1,964 字节（`python3` 取该常量长度，1782 字符）。
+- **证据**：`rg -ni "register_script|evalsha" backend/apps/core/llm/` 应当无输出。
+- **修法**：`SCRIPT LOAD` 缓存 SHA + `EVALSHA`，遇 `NOSCRIPT` 回落 `EVAL`（`redis.register_script` 自带这套）。
+- **代价**：客户端要管 SHA 生命周期，单测替身要认 `EVALSHA`。约 0.5 天。
+
+### ⑤-4 Broker 单进程单点 —— ✅ 已结清（2026-11-28，`workers=` 接线 + `broker_health` 进程级熔断回落直连），Agent 侧无探活兜底
+- **现象**：`FACHUAN_KEY_BROKER_WORKERS` 只在 `broker.py:63` 定义、`:639` 导出，`uvicorn.run`（`:619-626`）没有 workers 参数 → 恒定单进程（传 ASGI 对象时 `workers=` 本就不生效）；Agent 侧 `broker_url()` 有值就用（`broker.py:112`、`apps/agent/backends/gateway_cache.py:165-170`），Broker 挂了外部 Agent 直接拿不到网关，不回落直连也不告警。
+- **证据**：`rg -n "workers=" backend/apps/core/llm/broker.py` 应当无输出。
+- **修法**：改 `uvicorn.run("apps.core.llm.broker:create_broker_app", factory=True, workers=N)` 或 gunicorn + uvicorn worker；或删掉这个未接线变量并注明「单进程够用」。Agent 侧加探活（同 `make broker-health`），失败回落直连网关并 WARNING。
+- **代价**：多 worker 下 `_client` 连接池与 `/broker/status` 的本进程快照会按进程分裂（`active_counts` 走 Redis 聚合，不受影响）；探活回落还要定「多久再回 Broker」。
+
+### ⑤-5 从未做过真实端到端与压测 —— 当前这条链路是休眠的
+- **现象**：只有单测 `backend/tests/ci/unit/core/llm/test_redis_lease_and_broker.py`（Redis 替身是 Python 复刻 Lua）与本机一次 Lua 冒烟；没有端到端、没有压测。本机此刻没在跑：`lsof -nP -iTCP:8012 -sTCP:LISTEN` 无输出、`launchctl list | grep fachuan-key-broker` 无输出、`~/Library/LaunchAgents/` 里没有 `com.user.fachuan-key-broker.plist`、运行时 `~/Library/Application Support/FachuanHybridSystem/bin/` 只有 `gunicorn.sh` 与 `qcluster.sh`（没有 `key-broker.sh`）、运行时 `env/prod.env` 与 `backend/.env` 都没有 BROKER 变量。部署件已备好只是没装：`deploy/bin/key-broker.sh`、`deploy/launchd/com.user.fachuan-key-broker.plist`、`deploy/env/prod.env:42-47`（HOST/PORT/URL）都在本机，而 `deploy/` 被 `.gitignore:403` 忽略，只在本机。
+- **证据**：上面几条命令；`rg -ln "KeyBroker|key_broker|FACHUAN_KEY_BROKER" backend/tests` 只命中那一个单测文件（其他 `broker` 命中是 django-q 的 `is_redis_broker`，与 Key 池无关）。
+- **修法**：按 `deploy/install.sh` 装 `bin/key-broker.sh` + plist → `make broker` → `make broker-health` / `make broker-status` → 用 pi 跑一轮真实对话，确认 `llm:lease:*` 计数先增后归零 → 再按 `FACHUAN_KEY_WAIT_SECONDS` 打满一次验证 429 语义。
+- **代价**：要动本机 launchd/部署（不是代码 PR），要真实上游 Key；压测还要造并发的脚本与可接受的额度消耗。
+
+
+> **2026-11-28 22:25 真实网关实测（本次补做，`scripts/verify_key_broker_load.py --target broker`）**：
+> 生产 Provider「律所 kimi」`api_keys` 有 **347 段、去重后 120 段、`sk-` 前缀 115 把**（每 Key 并发 3 →
+> **真实容量 345 槽位**，Broker `/broker/status` 自报 345，与去重后一致）。经 Broker 打真网关
+> **600 个真实流式请求**：并发 50 → 200/200 全 2xx（P50 2.2s / P99 8.7s / 14.6 rps）；并发 100 →
+> 200/200（P50 2.07s / P99 4.28s / 37.1 rps）；并发 300 → 200/200（P50 7.9s / P99 9.46s / 21.1 rps）；
+> **0 个 429、0 个 5xx、0 超时**，峰值 `active_total=100 < total_capacity=345`（未超发）。
+> 结论：**在这个 Key 规模下 300 并发并不超容量**（345 槽位），TECH-DEBT 原文「打满 300 需约 100 把 Key」
+> 是旧口径；真正需要清理的是那 232 段重复/无效 Key（占 2/3）。
+> 没有做饱和压测（>345 并发）——那会把 115 把 Key 全部打进网关冷却，影响真实用户。
+
+### ⑤-6 容量口径没变
+- **现象**：总槽位仍 = Key 数 × 每 Key 并发（`key_pool.py:15-17`；`/broker/status` 的 `total_capacity = key_count * concurrency_per_key`，`broker.py:343`）。打满 300 并发仍需约 100 把 Key（每把 3 并发）。
+- **证据**：`make broker-status`（各平台的 `key_count` × `concurrency_per_key` / `total_capacity`）。
+- **修法**：加 Key，或与网关协商提高 `LLMProvider.concurrency_per_key`。
+- **代价**：Key 成本与网关侧配额；租约再精确也造不出额外的槽位。
 
 ## 怎么验证这些"还没做"
 
@@ -56,8 +121,12 @@ rg -ln "fallback_models" backend/apps --glob '!**/__pycache__/**'
 # ④ 抽取依赖：应当「未引入」
 rg -n "trafilatura|htmldate" backend/pyproject.toml
 
-# ⑤ 选 Key 是否占槽：key_selector 里应当看不到 acquire
-rg -n "acquire" backend/apps/core/llm/key_selector.py
+# ⑤ 租约/Broker 剩下的两条缺口：都应当无输出
+rg -ni "register_script|evalsha" backend/apps/core/llm/   # 脚本未复用（每次 EVAL 重传全文）
+rg -n "workers=" backend/apps/core/llm/broker.py         # FACHUAN_KEY_BROKER_WORKERS 未接线
+
+# ⑤ 链路当前是否在跑：无输出 = 休眠（没启动 Broker）
+lsof -nP -iTCP:8012 -sTCP:LISTEN
 ```
 
 

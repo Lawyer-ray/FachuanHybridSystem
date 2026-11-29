@@ -43,6 +43,16 @@ class BackendOptionOut(Schema):
     #: 未指定模型时该后端会用的那个（UI 预填用）。
     #: ``None`` = 没有可用平台/默认模型，此时 ``models`` 也应为空。
     default_model: str | None = None
+    #: 这份 ``models`` 有多旧（秒）；``None`` = 不适用（该后端没有会过期的清单，
+    #: 或还没有清单可发）。
+    models_age_seconds: int | None = None
+    #: 本次发的是**过期清单**（后台正在刷新，先拿旧的顶着）。
+    #:
+    #: 为什么 staleness 由后端给、而不是前端拿 ``models_age_seconds`` 自己比阈值：
+    #: TTL 的真相在 ``backends/qoder_models.py``（``FACHUAN_QODER_MODELS_TTL`` 可覆盖），
+    #: 前端再写一份阈值就是两份真相——改一边另一边静默漂移，而且漂移的表现是
+    #: 「界面说不旧、日志说旧」这种自相矛盾的现场。
+    models_stale: bool = False
     #: 这一行需要用户**点一下**才能用（空串 = 不需要）。当前取值只有 ``login``：
     #: qoder 要浏览器授权，而律师没有服务器 shell，只能由前端把入口摆出来。
     #:

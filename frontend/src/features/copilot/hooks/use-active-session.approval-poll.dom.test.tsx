@@ -31,16 +31,24 @@ const apiMock = vi.hoisted(() => ({
   fetchSessionStats: vi.fn(),
   fetchPendingApprovals: vi.fn(),
   fetchPendingQuestions: vi.fn(),
+  // 后台清单搭同一条定时器的车（见文件末的用例），这里一并 mock 掉
+  fetchBackground: vi.fn(),
 }))
 
 vi.mock('../api', () => apiMock)
 
+import type { BackgroundItem } from '../api/background'
 import { useCopilot } from '../store'
 import { APPROVAL_POLL_INTERVAL_MS, useActiveSession } from './use-active-session'
 
 /** 打了多少次 `/approvals/pending`（补拉的唯一可观测副作用） */
 function approvalPulls(): number {
   return apiMock.fetchPendingApprovals.mock.calls.length
+}
+
+/** 打了多少次 `/sessions/{id}/background`（同一条定时器顺带拉的那一下） */
+function backgroundPulls(): number {
+  return apiMock.fetchBackground.mock.calls.length
 }
 
 /** 挂载 hook（宿主侧只需要一个 QueryClient：会话列表查询要用） */
@@ -86,6 +94,7 @@ beforeEach(() => {
   apiMock.fetchSessionStats.mockRejectedValue(new Error('不关心'))
   apiMock.fetchPendingApprovals.mockResolvedValue([])
   apiMock.fetchPendingQuestions.mockResolvedValue([])
+  apiMock.fetchBackground.mockResolvedValue({ session_id: 's-1', items: [], running: 0 })
 })
 
 afterEach(() => {
@@ -179,6 +188,22 @@ describe('useActiveSession：待审列表补拉', () => {
     expect(approvalPulls()).toBe(switched + 1)
   })
 
+  it('同一个 tick 里顺带拉一次后台清单（不新起第二条定时器）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mountedApprovals = approvalPulls()
+    const mountedBackground = backgroundPulls()
+    // 挂载即拉一次（每轮流结束 / 切会话同一个口径）
+    expect(mountedBackground).toBe(1)
+
+    await advance(APPROVAL_POLL_INTERVAL_MS)
+
+    // 两条请求在同一个 tick 里各多一次：漏接的那一条会停在 mounted 上
+    expect(approvalPulls()).toBe(mountedApprovals + 1)
+    expect(backgroundPulls()).toBe(mountedBackground + 1)
+  })
+
   it('卸载后不再补拉（宿主关闭不留后台打接口的定时器）', async () => {
     useCopilot.setState({ sessionId: 's-1', streaming: false })
     const { unmount } = renderActiveSession()
@@ -188,5 +213,160 @@ describe('useActiveSession：待审列表补拉', () => {
     unmount()
     await advance(APPROVAL_POLL_INTERVAL_MS * 3)
     expect(approvalPulls()).toBe(mounted)
+  })
+})
+
+/** 一条后台运行项（断线续跑的轮次）——清单非空就是「还有东西在替我干活」 */
+const runningTurn: BackgroundItem = {
+  kind: 'turn',
+  id: 'run-1',
+  label: '断线续跑的轮次',
+  status: 'running',
+  agent: 'pi',
+  started_at: '',
+}
+
+/** 打了几次 `/sessions/{id}/messages`（历史刷新唯一的可观测副作用） */
+function historyPulls(): number {
+  return apiMock.fetchHistory.mock.calls.length
+}
+
+describe('useActiveSession：后台清单由有到无 → 补一次历史刷新', () => {
+  it('后台跑完（清单非空 → 空）时刷新一次转录：结果不靠律师手动刷新才出现', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    // 后台有东西在跑：此刻刷转录没有意义，不刷
+    await act(async () => {
+      useCopilot.setState({ background: [runningTurn] })
+    })
+    expect(historyPulls()).toBe(mounted)
+
+    // 跑完了（清单变空）：这一次刷新就是「结果稍后自动出现」的兑现点
+    await act(async () => {
+      useCopilot.setState({ background: [] })
+    })
+    await flush()
+    expect(historyPulls()).toBe(mounted + 1)
+
+    // 只刷一次：之后每拍空清单都不该再打历史接口
+    await advance(APPROVAL_POLL_INTERVAL_MS)
+    expect(historyPulls()).toBe(mounted + 1)
+  })
+
+  it('清单一直为空不刷（没有后台任务时多打一次历史接口是纯浪费）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    await advance(APPROVAL_POLL_INTERVAL_MS * 3)
+    expect(historyPulls()).toBe(mounted)
+  })
+
+  it('流式中不刷（这一轮归 SSE 帧，且 refreshHistory 自己也会被 streaming 拦住）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    await act(async () => {
+      useCopilot.setState({ streaming: true, background: [runningTurn] })
+    })
+    await act(async () => {
+      useCopilot.setState({ background: [] })
+    })
+    await flush()
+    expect(historyPulls()).toBe(mounted)
+  })
+
+  it('切会话清空清单不当作「后台跑完了」（切换本身已拉过一次历史）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false, background: [runningTurn] })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    // switchSession 会把清单清空（它是**会话的**事实），那不是「后台跑完」
+    await act(async () => {
+      useCopilot.setState({ sessionId: 's-2', background: [] })
+    })
+    await flush()
+    expect(historyPulls()).toBe(mounted)
+  })
+})
+
+describe('useActiveSession：首轮能力推导', () => {
+  it('新对话 / 首轮列表未回来时，优先按本轮勾选的第一个可用后端推导能力（不回落到 selectedAgentKind）', async () => {
+    const backends = [
+      {
+        kind: 'qoder',
+        label: 'Qoder',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: false, compaction: false },
+      },
+      {
+        kind: 'pydantic-ai',
+        label: 'Pydantic AI',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: true, compaction: true },
+      },
+    ]
+    apiMock.fetchBackends.mockResolvedValue(backends)
+    useCopilot.setState({
+      sessionId: null,
+      streaming: false,
+      backends,
+      selectedAgentKind: 'qoder',
+    })
+    // 走真实勾选路径（同时写入新对话持久化，不被挂载期 hydrateAnswerSelection 冲回空数组）
+    useCopilot.getState().toggleAnswerAgent('pydantic-ai')
+
+    const { result } = renderActiveSession()
+    await flush()
+
+    expect(result.current.currentAgentKind).toBeNull()
+    expect(result.current.currentCapabilities.steer).toBe(true)
+    expect(result.current.currentCapabilities.compaction).toBe(true)
+  })
+
+  it('未勾选本轮后端时，新对话回落到 selectedAgentKind 的能力声明', async () => {
+    const backends = [
+      {
+        kind: 'qoder',
+        label: 'Qoder',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: false, compaction: false },
+      },
+      {
+        kind: 'pydantic-ai',
+        label: 'Pydantic AI',
+        description: '',
+        available: true,
+        reason: '',
+        capabilities: { streaming: true, steer: true, compaction: true },
+      },
+    ]
+    apiMock.fetchBackends.mockResolvedValue(backends)
+    useCopilot.setState({
+      sessionId: null,
+      streaming: false,
+      backends,
+      selectedAgentKind: 'qoder',
+      answerAgents: [],
+    })
+
+    const { result } = renderActiveSession()
+    await flush()
+
+    expect(result.current.currentCapabilities.steer).toBe(false)
+    expect(result.current.currentCapabilities.compaction).toBe(false)
   })
 })

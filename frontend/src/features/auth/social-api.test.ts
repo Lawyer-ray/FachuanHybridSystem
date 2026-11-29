@@ -2,7 +2,7 @@
  * social-api 的 token 落盘行为。
  *
  * 回归：社交回调页只调 exchangeToken 换 JWT。若它不把 access/refresh 写进
- * localStorage，跳回受保护路由时 RequireAuth（只看 hasToken()）会立刻把用户
+ * localStorage，跳回受保护路由时 RequireAuth（判据 hasUsableSession()）会立刻把用户
  * 打回登录页——表现为「扫码成功后闪回登录页」，且后端日志里看不到
  * /organization/me（因为压根没进主界面）。
  */

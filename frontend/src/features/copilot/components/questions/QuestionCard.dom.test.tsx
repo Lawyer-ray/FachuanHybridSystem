@@ -137,4 +137,9 @@ describe('QuestionCard', () => {
     fireEvent.click(screen.getByTitle(/关闭/))
     expect(storeMock.dismissQuestion).toHaveBeenCalledWith('qq-1')
   })
+
+  it('来源徽标走 agentLabel（pydantic-ai 显示为 Pydantic AI）', () => {
+    render(<QuestionCard question={card({ agentKind: 'pydantic-ai' })} />)
+    expect(screen.getByText('Pydantic AI')).toBeTruthy()
+  })
 })

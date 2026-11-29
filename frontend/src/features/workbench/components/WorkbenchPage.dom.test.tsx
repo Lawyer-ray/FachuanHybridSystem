@@ -248,7 +248,7 @@ describe('WorkbenchPage 分页', () => {
     const prev = screen.getByRole('button', { name: '‹ 上一页' }) as HTMLButtonElement
     expect(prev.disabled).toBe(true)
 
-    fireEvent.click(screen.getByRole('button', { name: '下一页 ›' }))
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
     expect(await screen.findByText('第 2 / 3 页 · 共 120 个')).toBeTruthy()
     expect(listPageMock).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 }))
     // fetching 态解除后（keepPreviousData 期间 fetching=true 也会禁用翻页按钮）
@@ -256,10 +256,10 @@ describe('WorkbenchPage 分页', () => {
       expect((screen.getByRole('button', { name: '‹ 上一页' }) as HTMLButtonElement).disabled).toBe(false),
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '下一页 ›' }))
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
     expect(await screen.findByText('第 3 / 3 页 · 共 120 个')).toBeTruthy()
     await waitFor(() =>
-      expect((screen.getByRole('button', { name: '下一页 ›' }) as HTMLButtonElement).disabled).toBe(true),
+      expect((screen.getByRole('button', { name: '下一页' }) as HTMLButtonElement).disabled).toBe(true),
     )
   })
 

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Check } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { cn } from '@/lib/utils'
@@ -98,8 +99,8 @@ export function PhaseDesignPane({
                     </span>
                   </span>
                   {item.node.acceptance ? (
-                    <span className="shrink-0 text-[11px] text-status-green" title="已写验收标准">
-                      ✓
+                    <span className="flex shrink-0 items-center text-status-green" title="已写验收标准">
+                      <Check className="size-3" aria-hidden />
                     </span>
                   ) : null}
                 </button>

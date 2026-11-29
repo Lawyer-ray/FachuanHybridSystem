@@ -86,6 +86,14 @@ ENV_MAX_CONCURRENT = "FACHUAN_FIRM_SEARCH_MAX_CONCURRENT"
 #: 30 并发 / 上限 30 的实测：一轮约 3s，最坏队列约 2 轮，15s 足够。
 _GATE_WAIT_SECONDS = 15.0
 
+#: 向 Key 池要槽位的等待预算（秒）。
+#:
+#: 刻意**不**复用 ``FACHUAN_KEY_WAIT_SECONDS`` 的 15s 默认值：那 15s 落在上面这道
+#: 闸门**之内**，一次检索最坏会叠成「闸门 15s + Key 池 15s + 请求 45s」，而检索只是
+#: **兜底**通道——拿不到槽就该尽快报 ``busy``，让 ``web_search`` 按 10 秒短冷却回来
+#: 重试，而不是占着闸门槽位干等。2s 足够覆盖一次正常的槽位轮转（请求本身 2–3s）。
+_KEY_ACQUIRE_WAIT_SECONDS = 2.0
+
 #: 百炼检索工具在网关上的注册名（``<server>-<tool>``）。
 TOOL_NAME = "WebSearch-bailian_web_search"
 
@@ -380,8 +388,9 @@ def search(query: str, count: int, config: FirmSearchConfig | None = None) -> di
     ``http_error`` / ``rpc_error`` / ``bad_payload`` / ``empty`` / ``busy``。
 
     ``empty`` 与 ``busy`` **不代表通道坏了**：前者多是上游排队/降级（实测 30 并发时
-    27% 返回空 pages），后者是我们自己的并发闸门满了——调用方不该为这两种情况
-    把整条通道冷却几分钟。
+    27% 返回空 pages），后者是我们自己的闸门满了（本模块的调度器或 Key 池）——
+    调用方不该为这两种情况把整条通道冷却几分钟。``no_key`` 只留给「池里真的一把
+    Key 都没有」：它是唯一该按「等运维」长时间冷却的原因。
     """
     cfg = config or load_config()
     if cfg is None:
@@ -411,6 +420,41 @@ def search(query: str, count: int, config: FirmSearchConfig | None = None) -> di
     return out
 
 
+def _no_slot_error(pool: Any) -> dict[str, Any]:
+    """「这一跳没拿到 Key」到底是哪一种：我们自己的闸门满了，还是根本没有 Key。
+
+    两者的熔断代价差 6 倍（``web_search._FIRM_COOLDOWN_BY_REASON``：``busy`` 10s、
+    ``no_key`` 60s）。改前一律报 ``no_key``，于是检索高峰期「池饱和」被当成「平台
+    没配 Key」，兜底通道恰好最需要它的时候整体停摆一分钟。
+
+    判据只用 :class:`~apps.core.llm.key_pool.KeyPool` 的既有语义，不在这里自己数冷却：
+
+    - ``saturated``（全槽满载等超时）/ ``rate_limited``（候选 Key 全因 429 在冷却）
+      → ``busy``：闸门满了，过几秒就会轮到；
+    - ``has_key_for`` 为假 → ``no_key``：池里连一把可用于该模型的 Key 都没有，等运维；
+    - 剩下的（Key 都在非 429 冷却里）也算 ``busy``：Key 存在，只是此刻轮不到，
+      按「等运维」冷却 60 秒对它不成立。
+    """
+    # 检索通道不按模型挑 Key，三个判据必须和 ``acquire_slot`` 用同一个空 model——
+    # ``saturated`` 的记忆是按 model 分键存的，传不一致的值永远命中不了。
+    model = ""
+    if pool.saturated(model) or pool.rate_limited(model):
+        return {
+            "ok": False,
+            "reason": "busy",
+            "pages": [],
+            "detail": "兜底检索 Key 池暂无可用槽位（全槽满载等待超时或 Key 全在冷却）",
+        }
+    if not pool.has_key_for(model):
+        return {"ok": False, "reason": "no_key", "pages": [], "detail": "兜底检索通道没有可用 Key"}
+    return {
+        "ok": False,
+        "reason": "busy",
+        "pages": [],
+        "detail": "兜底检索 Key 池暂无可用槽位（候选 Key 全部在冷却中）",
+    }
+
+
 def _search_locked(cfg: FirmSearchConfig, query: str, count: int) -> dict[str, Any]:
     """真正发请求的那一段（闸门已持有）。"""
     pool = _key_pool(cfg)
@@ -418,14 +462,20 @@ def _search_locked(cfg: FirmSearchConfig, query: str, count: int) -> dict[str, A
 
     # 最多两次：429/401/403 这类「这把 key 不行」换一把再试，其余错误不重试。
     for attempt in range(2):
-        idx = pool.acquire("")
-        if idx is None:
+        # ``acquire_slot`` 而不是兼容入口 ``acquire``：只有它能显式传入等待预算，
+        # 否则会默默继承 ``FACHUAN_KEY_WAIT_SECONDS`` 的 15s（见 ``_KEY_ACQUIRE_WAIT_SECONDS``）。
+        lease = pool.acquire_slot("", timeout=_KEY_ACQUIRE_WAIT_SECONDS)
+        if lease is None:
+            # 只有「一次都没拿到 Key」才用池的真实原因。第二次拿不到时保留上一次的真实
+            # 错误（429/超时/bad_payload）——那个比 ``busy`` 更有信息量，不该被覆盖。
+            if attempt == 0:
+                last_error = _no_slot_error(pool)
             break
-        key = pool.keys[idx]
+        key = lease.key
         try:
             resp = _call(cfg.url, key, query, count, cfg.timeout)
         except httpx.TimeoutException:
-            pool.release(idx, success=False, model="")
+            pool.release_slot(lease, success=False, model="")
             logger.warning("兜底检索超时（%ss）", cfg.timeout)
             last_error = {
                 "ok": False,
@@ -435,7 +485,7 @@ def _search_locked(cfg: FirmSearchConfig, query: str, count: int) -> dict[str, A
             }
             continue
         except httpx.HTTPError as exc:
-            pool.release(idx, success=False, model="")
+            pool.release_slot(lease, success=False, model="")
             logger.warning("兜底检索网络错误: %s", exc)
             last_error = {
                 "ok": False,
@@ -446,7 +496,7 @@ def _search_locked(cfg: FirmSearchConfig, query: str, count: int) -> dict[str, A
             continue
 
         retryable = resp.status_code in _RETRYABLE_STATUS
-        pool.release(idx, success=not retryable, model="")
+        pool.release_slot(lease, success=not retryable, model="")
         if resp.status_code >= 400:
             logger.warning("兜底检索 HTTP %s（平台 %s）", resp.status_code, cfg.provider or "?")
             last_error = {

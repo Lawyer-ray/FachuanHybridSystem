@@ -1,3 +1,5 @@
+import { ChevronRight } from 'lucide-react'
+
 import { projectDetail } from '@/app/paths'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -142,7 +144,8 @@ export function WorkbenchPage() {
               className="rounded-[9px] px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
               onClick={() => gotoPage(page + 1)}
             >
-              下一页 ›
+              下一页
+              <ChevronRight className="ml-0.5 inline size-3" aria-hidden />
             </button>
           </div>
         )}

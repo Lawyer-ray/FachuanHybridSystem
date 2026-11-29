@@ -795,18 +795,27 @@ def build_config(
     # 会话级档位（不像 pi 的 ``--thinking``），所以不传 ``level``——``enabled``
     # 就是「开关 ∧ 能力」。这与改前同一判定（``LLMProvider.supports_thinking``
     # 本来就只是这张特征表的一层转发）。
+    from apps.core.llm.broker import broker_token
+    from apps.core.llm.broker_health import effective_broker_url
+
+    # 中央 Broker 的判定走 ``effective_broker_url()``（带进程级探活熔断）：Broker 挂了
+    # 这里返回空串，落到下面「没配 Broker」那条直连 base_url + Key 轮转的路径。
+    if central_broker := effective_broker_url():
+        effective_base_url = central_broker
+        effective_api_key = broker_token() or "broker-local"
+    else:
+        effective_base_url = base_url
+        effective_api_key = (api_key or "").strip() or _next_key(keys, provider=getattr(settings, "name", ""))
+
     thinking_enabled = resolve_thinking(model, enable_thinking=settings.enable_thinking).enabled
-    extra = dsh_patches(home, base_url=base_url, models=declared, thinking=thinking_enabled)
+    extra = dsh_patches(home, base_url=effective_base_url, models=declared, thinking=thinking_enabled)
     mcp_patch = dsh_mcp_patch(home, user_token=user_token, session_id=session_id)
     return DshProviderConfig(
         dsh_home=home,
         provider=DEFAULT_PROVIDER,
         model=model,
-        base_url=base_url,
-        # 编排层指定了本轮的 key 就用它；为空才回落到与会话间 key 轮转同源的口径
-        # （pi 的 models.json 也走这个），避免所有 dsh 会话压在同一把 key 上触发限流。
-        # **轮转每轮现算**：缓存里存的是全部 key，不是「这一轮选哪把」
-        # （见 ``gateway_cache`` 的红线二）。
-        api_key=(api_key or "").strip() or _next_key(keys, provider=getattr(settings, "name", "")),
+        base_url=effective_base_url,
+        # 编排层指定了本轮的 key 就用它；中央 Broker 启用时用 Broker 令牌；否则回落轮转。
+        api_key=effective_api_key,
         patches=_insert_before_env_patches(mcp_patch, extra),
     )

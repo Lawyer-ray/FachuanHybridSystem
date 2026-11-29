@@ -132,4 +132,15 @@ describe('轮次大纲：锚点与跳转', () => {
     expect(current).toHaveLength(1)
     expect(current[0]!.getAttribute('title')).toContain('第 4 轮')
   })
+
+  it('大纲 tooltip 的后端名称走 agentLabel（pydantic-ai 显示为 Pydantic AI）', () => {
+    const messages = makeTurns(4).map((m) =>
+      m.role === 'assistant' ? { ...m, agentKind: 'pydantic-ai' } : m,
+    )
+    setup(messages)
+    scrollTo(300)
+    const target = screen.getByTitle(/第 1 轮/)
+    expect(target.getAttribute('title')).toContain('Pydantic AI')
+    expect(target.getAttribute('title')).not.toContain('pydantic-ai')
+  })
 })

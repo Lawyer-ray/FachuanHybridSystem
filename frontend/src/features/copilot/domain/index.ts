@@ -22,6 +22,7 @@
  * - usage.ts      用量口径与人读格式化（分栏计量、token/速度/命中率/时长）
  * - slash.ts      `/` 命令菜单
  * - time.ts       转录时间显示（HH:mm）
+ * - models-age.ts 模型清单年龄 → 人话（过期提示的措辞；**不判断**是否过期）
  * - location.ts   路由 → 页面描述、会话分组
  * - message-id.ts 转录消息 id 解析（db-/local- 两种前缀与「能否评分」）
  * - export.ts     会话导出（Markdown / 纯文本）与文件名
@@ -51,6 +52,7 @@ export * from './export'
 export * from './fusion'
 export * from './location'
 export * from './message-id'
+export { describeAge } from './models-age'
 export * from './outline'
 export * from './plain-text'
 export * from './progress'

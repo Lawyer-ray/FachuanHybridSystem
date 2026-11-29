@@ -150,8 +150,10 @@ describe('AppNavbar 渲染与全局检索', () => {
     // 此前这个按钮只弹一句「可先把材料上传到材料预处理归案」——等于告诉用户这里做不了。
     // 现在是真对话框：能建空白项目，也能从示例模板开始。
     expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' })).toBeTruthy()
-    // 用精确文本：说明段落里也有「从示例开始」四个字，正则匹配会撞到两个
-    expect(screen.getByText('从示例开始（可选）')).toBeTruthy()
+    // 示例模板已下线（建出来的是虚构当事人/金额的假数据，见 NewProjectDialog 的说明）；
+    // 现在对话框里给的是两个真入口
+    expect(screen.getByText('AI 智能导入合同（可选）')).toBeTruthy()
+    expect(screen.getByText('从 OA 案号导入（可选）')).toBeTruthy()
   })
 })
 

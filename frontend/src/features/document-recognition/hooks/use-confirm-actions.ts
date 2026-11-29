@@ -14,14 +14,16 @@ interface UseConfirmActionsArgs {
   onSaved: () => void
   /** 文字模式全部写入后关闭弹窗 */
   onClose: () => void
-  /** 文字模式：逐条 /reminders/create 的回调（由 home 注入，避免反向依赖） */
+  /** 文字模式：逐条落库的回调（由调用域注入，避免反向依赖） */
   onConfirmText?: (rows: CandidateRow[]) => Promise<number>
+  /** 文字模式写入成功后的文案（在 QuickCapture 一侧按域区分，不写死「加入日历」） */
+  textConfirmToast?: (created: number) => string
   /** 文件模式：写入后刷新任务态 */
   refresh: () => Promise<void>
 }
 
 /** 候选写入动作（文件 / 文字两条路径）+ 跳过 / 撤销，共用一个 busy 态。 */
-export function useConfirmActions({ isFileMode, task, rows, onSaved, onClose, onConfirmText, refresh }: UseConfirmActionsArgs) {
+export function useConfirmActions({ isFileMode, task, rows, onSaved, onClose, onConfirmText, textConfirmToast, refresh }: UseConfirmActionsArgs) {
   const [busy, setBusy] = useState(false)
 
   const doConfirm = async () => {
@@ -55,7 +57,7 @@ export function useConfirmActions({ isFileMode, task, rows, onSaved, onClose, on
         onSaved()
       } else if (onConfirmText) {
         const created = await onConfirmText(selectedTextRows(rows))
-        toast.success(`已加入日历 ${created} 条`)
+        toast.success(textConfirmToast ? textConfirmToast(created) : `已加入日历 ${created} 条`)
         onClose()
         onSaved()
       }

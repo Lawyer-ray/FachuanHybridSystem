@@ -19,12 +19,7 @@ vi.mock('@/lib/api', () => ({
   },
 }))
 
-import {
-  BARLC_THAILAND,
-  DEMO_THAI_CITATIONS,
-  verifyThaiLaw,
-  type ThaiLawCitation,
-} from './foreign-law-api'
+import { BARLC_THAILAND, verifyThaiLaw, type ThaiLawCitation } from './foreign-law-api'
 
 function client() {
   const c = clients[0]
@@ -58,22 +53,10 @@ describe('客户端与常量', () => {
   })
 })
 
-describe('DEMO_THAI_CITATIONS', () => {
-  it('只留 3 条真实可查的引用（演示时每条都等得起）', () => {
-    expect(DEMO_THAI_CITATIONS).toHaveLength(3)
-    expect(DEMO_THAI_CITATIONS.map((c) => c.section)).toEqual(['538', '546', '549'])
-  })
-
-  it('法名一律「民商法典」（带国名前缀查不到）', () => {
-    for (const c of DEMO_THAI_CITATIONS) expect(c.lawName).toBe('民商法典')
-  })
-
-  it('每条都带合同里的位置、条文号与主张', () => {
-    for (const c of DEMO_THAI_CITATIONS) {
-      expect(c.article).toBeTruthy()
-      expect(c.section).toBeTruthy()
-      expect(c.claim.length).toBeGreaterThan(5)
-    }
+describe('引用清单不再预置', () => {
+  it('模块不导出任何写死的引用（引用由律师在卡片里录入）', async () => {
+    const mod = await import('./foreign-law-api')
+    expect(Object.keys(mod).filter((k) => k.startsWith('DEMO_'))).toEqual([])
   })
 })
 

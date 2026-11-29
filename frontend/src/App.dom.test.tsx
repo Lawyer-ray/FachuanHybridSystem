@@ -32,9 +32,11 @@ const stubs = vi.hoisted(() => {
   }
 })
 
-vi.mock('@/lib/token', () => ({ hasToken: () => true }))
+// 守卫判据是 hasUsableSession（access 或 refresh 任一未过期即可进系统）
+vi.mock('@/lib/token', () => ({ hasUsableSession: () => true }))
 vi.mock('@/features/auth', () => ({
   LoginPage: () => <div>login-page</div>,
+  LoginRoute: () => <div>login-page</div>,
   SocialCallbackPage: () => <div>social-callback</div>,
   useAuth: (sel: (s: unknown) => unknown) =>
     sel({ user: { id: 1, username: '张律师' }, setUser: vi.fn(), logout: vi.fn() }),

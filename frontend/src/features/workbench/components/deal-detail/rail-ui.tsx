@@ -5,6 +5,8 @@
  * 改视觉时不必在一个 400 行的文件里翻找。
  */
 
+import type { ReactNode } from 'react'
+
 /** 统计格：灰标签 + 粗体金额；未收不可知（风险代理）时降为一字占位 */
 export function StatCell({ label, value, muted = false }: { label: string; value: string; muted?: boolean }) {
   return (
@@ -17,13 +19,29 @@ export function StatCell({ label, value, muted = false }: { label: string; value
   )
 }
 
-/** 小节标题（收款/发票两条线各自的眉头）：标题 + 计数 */
-export function Subhead({ title, count, extra }: { title: string; count: number; extra?: string }) {
+/**
+ * 小节标题（收款/发票两条线各自的眉头）：标题 + 计数 + 行尾动作。
+ *
+ * 动作挂在小节自己的眉头而不是节头：写入口落在它所作用于的那一行旁边（收款行的 ＋），
+ * 节头再摆一排文字按钮是同一件事说两遍，也逼着人先读一遍按钮再决定点哪个。
+ */
+export function Subhead({
+  title,
+  count,
+  extra,
+  action,
+}: {
+  title: string
+  count: number
+  extra?: string
+  action?: ReactNode
+}) {
   return (
-    <div className="mt-[13px] mb-[5px] flex items-baseline gap-1.5">
+    <div className="mt-[13px] mb-[5px] flex items-center gap-1.5">
       <span className="text-[11px] font-[650] text-muted-foreground/80">{title}</span>
       <span className="text-[10.5px] tabular-nums text-muted-foreground/60">· {count}</span>
       {extra && <span className="ml-auto text-[10.5px] font-[620] text-status-yellow">{extra}</span>}
+      {action && <span className="ml-auto flex flex-none items-center">{action}</span>}
     </div>
   )
 }

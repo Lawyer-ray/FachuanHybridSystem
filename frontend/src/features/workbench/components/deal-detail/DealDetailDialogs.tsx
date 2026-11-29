@@ -4,15 +4,14 @@ import { stageLabelsToCodes } from '../../contract-enums'
 import type { DealCase, WorkbenchDeal } from '../../types'
 import { AddCaseDialog } from './AddCaseDialog'
 import { AddDeadlineDialog } from './AddDeadlineDialog'
-import { AddLogDialog } from './AddLogDialog'
-import { InvoicePoolDialog } from './InvoicePoolDialog'
 import { PaymentDialog } from './PaymentDialog'
 import { UnsavedChangesDialog } from './UnsavedChangesDialog'
+import type { NextCaseSource } from './detail-domain'
 import type { useDocDirtyGuard } from './use-doc-dirty-guard'
 import type { useDraftDialog } from './use-draft-dialog'
 
 /**
- * 诉讼详情页挂在页面底部的弹窗：记收款 / 发票池 / 新建下一程序案件 / 记日志 /
+ * 诉讼详情页挂在页面底部的弹窗：记收款 / 新建下一程序案件 / 新增期限 /
  * 新增期限 / 未保存改动确认 / 一句话生成文书。
  *
  * 抽出来的判据是关注点边界：这些弹窗只由页面状态开合、保存后回刷页面数据，
@@ -25,17 +24,14 @@ export function DealDetailDialogs({
   deal,
   ordered,
   next,
+  nextCaseSource,
   defaultCaseName,
   payOpen,
   onPayClose,
   onPaymentSaved,
-  invoiceOpen,
-  onInvoiceClose,
   caseOpen,
   onCaseClose,
   onCaseSaved,
-  logTarget,
-  onLogClose,
   onScheduleSaved,
   deadlineOpen,
   onDeadlineClose,
@@ -48,21 +44,18 @@ export function DealDetailDialogs({
   ordered: DealCase[]
   /** 合同勾选的下一程序（建案弹窗的阶段固定为它） */
   next: string | null
+  /** 新案件接在谁后面（唯一来源才接，见 chain-domain 的 nextCaseSource） */
+  nextCaseSource: NextCaseSource
   /** 新案件默认名（页面的「甲诉乙+案由」口径，见 DealDetailPage） */
   defaultCaseName: string
   payOpen: boolean
   onPayClose: () => void
   /** 记收款保存后刷新合同 + 案件 + 工作台列表（与「关联发票」同一口径） */
   onPaymentSaved: () => void
-  invoiceOpen: boolean
-  onInvoiceClose: () => void
   caseOpen: boolean
   onCaseClose: () => void
   /** 建案保存：页面刷新合同+案件，并记下新 id 等列表出现后滚过去 */
   onCaseSaved: (caseId: number) => void
-  /** 正在记日志的案件（null = 弹窗关闭）；日志归属具体案件，所以带 id + 程序名 */
-  logTarget: { id: number; label: string } | null
-  onLogClose: () => void
   /** 期限/日志写完后刷新合同 + 案件 + 案件直挂提醒 */
   onScheduleSaved: () => void
   deadlineOpen: boolean
@@ -87,9 +80,6 @@ export function DealDetailDialogs({
         onSaved={onPaymentSaved}
       />
 
-      {/* 先开票后付款：票挂合同名下；关闭即失效未关联缓存，右栏计数同步 */}
-      <InvoicePoolDialog open={invoiceOpen} contractId={deal.id} onClose={onInvoiceClose} />
-
       {/* 新建下一程序案件：阶段固定为合同勾选、尚未立案的那个程序 */}
       <AddCaseDialog
         open={caseOpen}
@@ -97,6 +87,7 @@ export function DealDetailDialogs({
         stage={next ?? ''}
         stageCode={stageLabelsToCodes([next ?? ''])[0] ?? ''}
         caseType={deal.caseType}
+        source={nextCaseSource}
         defaults={{
           name: defaultCaseName,
           cause: ordered.at(-1)?.cause ?? '',
@@ -105,15 +96,6 @@ export function DealDetailDialogs({
         }}
         onClose={onCaseClose}
         onSaved={onCaseSaved}
-      />
-
-      {/* 记日志：归属就是点它的那张案件卡；「同时设期限」走同一次请求 */}
-      <AddLogDialog
-        open={logTarget !== null}
-        caseId={logTarget?.id ?? 0}
-        caseLabel={logTarget?.label ?? ''}
-        onClose={onLogClose}
-        onSaved={onScheduleSaved}
       />
 
       {/* 新增期限：默认挂整个委托，也可以挑某个案件 */}

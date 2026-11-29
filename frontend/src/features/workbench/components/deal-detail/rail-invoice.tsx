@@ -8,7 +8,8 @@
  *   「解除关联」始终保留，这是挂错的出口。
  */
 
-import { FileText, Loader2, Unlink } from 'lucide-react'
+import { useState } from 'react'
+import { FileText, Loader2, Trash2, Unlink } from 'lucide-react'
 
 import type { PaymentInvoice } from '../../api'
 import { CopyInvoiceFileButton } from './PaymentInvoiceZone'
@@ -42,7 +43,7 @@ export function InvoiceGroupHead({
   )
 }
 
-/** 发票行：文件名 + 金额 + 归属操作 + 复制文件（微信 ⌘V 直发） */
+/** 发票行：文件名 + 金额 + 归属操作 + 复制文件（微信 ⌘V 直发）+ 删除 */
 export function InvoiceRow({
   inv,
   busy,
@@ -50,6 +51,7 @@ export function InvoiceRow({
   payments,
   onLink,
   onUnlink,
+  onDelete,
 }: {
   inv: PaymentInvoice
   /** 本行正在飞（图标转圈） */
@@ -60,8 +62,11 @@ export function InvoiceRow({
   payments: Array<{ id: number; amount: string }>
   onLink: (paymentId: number) => void
   onUnlink: () => void
+  onDelete: () => void
 }) {
   const linked = inv.payment_id != null
+  /** 删除确认就挂在行内：记录与磁盘文件一起删且不能撤销，一个图标点下去就没了 */
+  const [confirming, setConfirming] = useState(false)
   /** 未归属：合同下有收款就能挂（单笔直接挂、多笔每笔一个候选）；已归属：仅多笔时可改挂 */
   const linkTargets = linked
     ? payments.length > 1
@@ -113,6 +118,40 @@ export function InvoiceRow({
         </button>
       )}
       <CopyInvoiceFileButton invoiceId={inv.id} filename={inv.display_filename} />
+      {confirming ? (
+        <span className="flex flex-none items-center gap-1">
+          <span className="text-[10px] text-status-red" title="记录与磁盘上的文件都会被删除，不能撤销">
+            删除？
+          </span>
+          <button
+            type="button"
+            className="rounded-[5px] bg-status-red px-1.5 py-0.5 text-[10px] font-[620] text-white disabled:opacity-50"
+            disabled={busy || locked}
+            onClick={onDelete}
+          >
+            {busy ? <Loader2 className="size-3 animate-spin" /> : '删除'}
+          </button>
+          <button
+            type="button"
+            className="rounded-[5px] px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary disabled:opacity-50"
+            disabled={busy || locked}
+            onClick={() => setConfirming(false)}
+          >
+            取消
+          </button>
+        </span>
+      ) : (
+        <button
+          type="button"
+          title="删除这张发票（记录与文件都会被删除）"
+          aria-label="删除这张发票"
+          className="flex-none rounded-[5px] p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-50"
+          disabled={busy || locked}
+          onClick={() => setConfirming(true)}
+        >
+          <Trash2 className="size-3" />
+        </button>
+      )}
     </li>
   )
 }

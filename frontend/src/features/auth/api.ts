@@ -15,6 +15,22 @@ type TokenPairResponse = components['schemas']['TokenObtainPairOutputSchema']
 const anonymousClient = createAnonymousClient()
 
 export const authApi = {
+  /**
+   * 拉当前登录用户（GET /organization/me）。
+   *
+   * 显式传 accessToken 并走**匿名客户端**：登录页恢复登录态时手里那份 token 还在
+   * 校验中，若用 `api` 默认客户端，401 会命中全局兜底（`resetAllClientState` +
+   * `kickToLogin`，在 /login 上表现为整页 reload）——而这里只想拿到「失效」这个
+   * 事实，好在原地退回登录表单。失败抛错，语义由调用方决定。
+   */
+  async fetchMe(accessToken: string): Promise<User> {
+    return anonymousClient
+      .get(`${API_BASE_URL}/organization/me`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+      .json<User>()
+  },
+
   async login(data: LoginRequest): Promise<{ success: boolean; user?: User; message?: string }> {
     let tokenPair: TokenPairResponse
     try {
@@ -28,6 +44,7 @@ export const authApi = {
     }
     setTokens(tokenPair satisfies TokenPair)
     try {
+      // 走带鉴权的 api 客户端：刚落的 token 若已临近过期，它会在请求头前静默续期
       const user = await api.get('organization/me').json<User>()
       return { success: true, user }
     } catch {

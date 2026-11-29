@@ -4318,6 +4318,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/oa/lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lookup Oa Guids
+         * @description 按律所 OA 案号查案件 GUID（纯 HTTP 只读；用请求者本人的 OA 凭证）。
+         */
+        post: operations["apps_contracts_api_oa_link_api_lookup_oa_guids"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/oa/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Oa Project
+         * @description 按律所ID 拉 OA 案件详情，返回「新建合同」所需的回填数据（不写库）。
+         */
+        post: operations["apps_contracts_api_oa_link_api_preview_oa_project"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/oa/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link Contract To Oa
+         * @description 把 OA 里**已经建好**的卷同步到合同上（案号 / 详情链接 / 律所ID）。
+         *
+         *     `case_no` 为空时用合同上已有的案号（`law_firm_oa_case_number`）。
+         *     多命中不猜：`matched>1` 且 `guids` 非空，由前端让律师选一个再来。
+         */
+        post: operations["apps_contracts_api_oa_link_api_link_contract_to_oa"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/intake/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Intake Options View
+         * @description 可选模型 / 支持的文件类型 / 大小上限（前端据此渲染拖拽区）。
+         */
+        get: operations["apps_contracts_api_intake_api_intake_options_view"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/intake/analyze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Intake Analyze View
+         * @description 接收一份合同文件，LLM 解析成「可回填新建表单」的草稿（不写业务表）。
+         */
+        post: operations["apps_contracts_api_intake_api_intake_analyze_view"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/automation/document-processor/process": {
         parameters: {
             query?: never;
@@ -11518,6 +11621,10 @@ export interface paths {
          *
          *     可按入口（origin）与案件 / 合同过滤。归属始终按当前用户过滤——
          *     ``case_id`` 只用于缩小范围，不能借它看到别人的会话。
+         *
+         *     不传 ``origin`` 时**不返回子会话**（``origin=subtask`` 是主 agent 派出的
+         *     调研会话，一次调研会刷出 N 条无头会话）；要看子会话请显式传
+         *     ``origin=subtask``。
          */
         get: operations["apps_agent_api_session_api_list_sessions"];
         put?: never;
@@ -11579,6 +11686,84 @@ export interface paths {
         get: operations["apps_agent_api_session_api_get_session_stats"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/subtasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Subtasks
+         * @description 本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。
+         *
+         *     为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——
+         *     律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。
+         *     ``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底），由 ``Query(le=50)``
+         *     在入口挡住——超限是 422，不是静默截断。
+         */
+        get: operations["apps_agent_api_session_api_list_session_subtasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/background": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Background
+         * @description 「这个会话还有东西在后台跑」清单（断线续跑的轮次 / 子任务 / 任务式运行）。
+         *
+         *     只读视图：不创建、不取消任何后台工作（取消入口各自独立）。主会话界面空闲但
+         *     后台仍在跑时，前端靠它显示「后台还有 N 个在跑」——没有它，律师只能反复
+         *     刷新猜。
+         */
+        get: operations["apps_agent_api_session_api_get_session_background"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/tools/{tool_call_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Session Tool
+         * @description 单点取消：请 MCP 侧停下**这一次**工具调用（不影响本轮其它工具与正文）。
+         *
+         *     前端在 ``running`` 状态的那一行工具上点「停止」时调到这里。MCP 侧在下一个
+         *     检查点（async 的 await 点 / sync 工具两次上游请求之间）抛 ``ToolCancelled``，
+         *     模型收到一条 ``is_error=True`` 的结果「已按用户要求取消」后**继续跑**——不是
+         *     整轮被杀（单次阻塞的上游请求收不回，最多等它自己超时，见
+         *     ``services/tool_cancel.py`` 的口径）。
+         *
+         *     ``ok=False`` 不是错误响应：这一轮没在跑、或缓存不可用时，如实回一句话由前端
+         *     就地显示（不弹全局错误）。
+         */
+        post: operations["apps_agent_api_session_api_cancel_session_tool"];
         delete?: never;
         options?: never;
         head?: never;
@@ -11726,7 +11911,7 @@ export interface paths {
         put?: never;
         /**
          * Follow Up Running Session
-         * @description 追加一轮：agent 干完当前所有活后再跑这条。
+         * @description 追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。
          */
         post: operations["apps_agent_api_chat_api_follow_up_running_session"];
         delete?: never;
@@ -11747,7 +11932,7 @@ export interface paths {
         post?: never;
         /**
          * Clear Session Queue
-         * @description 撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮）。
+         * @description 撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。
          */
         delete: operations["apps_agent_api_chat_api_clear_session_queue"];
         options?: never;
@@ -15419,6 +15604,18 @@ export interface components {
              * @default
              */
             current_stage: string | null;
+            /**
+             * 案组标识
+             * @description 同 key 视为同一案组（一案多审级、系列案）。单案留空。
+             * @default
+             */
+            group_key: string | null;
+            /**
+             * 案组名称
+             * @description 系列案时的子案名，如「某某诉某某买卖合同纠纷」；单案留空。
+             * @default
+             */
+            group_name: string | null;
             /** Parties */
             parties: components["schemas"]["CasePartyOut"][];
             /** Assignments */
@@ -15433,6 +15630,8 @@ export interface components {
             chats: components["schemas"]["CaseChatOut"][];
             /** Contract Id */
             contract_id: number | null;
+            /** Previous Case Id */
+            previous_case_id?: number | null;
             /**
              * Contacts
              * @default []
@@ -15590,8 +15789,22 @@ export interface components {
              * @default
              */
             current_stage: string | null;
+            /**
+             * 案组标识
+             * @description 同 key 视为同一案组（一案多审级、系列案）。单案留空。
+             * @default
+             */
+            group_key: string | null;
+            /**
+             * 案组名称
+             * @description 系列案时的子案名，如「某某诉某某买卖合同纠纷」；单案留空。
+             * @default
+             */
+            group_name: string | null;
             /** Contract Id */
             contract_id: number | null;
+            /** Previous Case Id */
+            previous_case_id?: number | null;
         };
         /**
          * CaseIn
@@ -15640,6 +15853,8 @@ export interface components {
             specified_date?: string | null;
             /** Contract Id */
             contract_id?: number | null;
+            /** Previous Case Id */
+            previous_case_id?: number | null;
             /** Start Date */
             start_date?: string | null;
         };
@@ -15714,6 +15929,8 @@ export interface components {
             current_stage?: string | null;
             /** Effective Date */
             effective_date?: string | null;
+            /** Previous Case Id */
+            previous_case_id?: number | null;
         };
         /** CasePartyIn */
         CasePartyIn: {
@@ -16993,6 +17210,11 @@ export interface components {
             law_firm_oa_url: string | null;
             /** 律所OA案件编号 */
             law_firm_oa_case_number?: string | null;
+            /**
+             * 律所ID
+             * @description 律所 OA 案件 GUID（keyid），可通过「查询ID」按钮按案号自动获取
+             */
+            law_firm_oa_guid?: string | null;
             /** Contract Parties */
             contract_parties: components["schemas"]["ContractPartyOut"][];
             /** Case Count */
@@ -18884,6 +19106,130 @@ export interface components {
             stages: {
                 [key: string]: unknown;
             }[];
+        };
+        /** OaLookupOut */
+        OaLookupOut: {
+            /**
+             * Guids
+             * @default []
+             */
+            guids: string[];
+        };
+        /** OaLookupIn */
+        OaLookupIn: {
+            /** Case No */
+            case_no: string;
+        };
+        /** OaPreviewOut */
+        OaPreviewOut: {
+            /**
+             * Data
+             * @default {}
+             */
+            data: {
+                [key: string]: unknown;
+            };
+        };
+        /** OaPreviewIn */
+        OaPreviewIn: {
+            /** Guid */
+            guid: string;
+        };
+        /** OaLinkOut */
+        OaLinkOut: {
+            /**
+             * Matched
+             * @default 0
+             */
+            matched: number;
+            /**
+             * Guids
+             * @default []
+             */
+            guids: string[];
+            /**
+             * Case Number
+             * @default
+             */
+            case_number: string;
+            /**
+             * Url
+             * @default
+             */
+            url: string;
+            /**
+             * Guid
+             * @default
+             */
+            guid: string;
+        };
+        /** OaLinkIn */
+        OaLinkIn: {
+            /**
+             * Case No
+             * @default
+             */
+            case_no: string;
+            /**
+             * Guid
+             * @default
+             */
+            guid: string;
+        };
+        /** IntakeOptionsOut */
+        IntakeOptionsOut: {
+            /**
+             * Models
+             * @default []
+             */
+            models: unknown[];
+            /**
+             * Default Model
+             * @default
+             */
+            default_model: string;
+            /**
+             * Accept
+             * @default
+             */
+            accept: string;
+            /**
+             * Max Upload Mb
+             * @default 20
+             */
+            max_upload_mb: number;
+            /**
+             * Llm Ready
+             * @default false
+             */
+            llm_ready: boolean;
+        };
+        /** IntakeAnalyzeOut */
+        IntakeAnalyzeOut: {
+            /**
+             * Draft
+             * @default {}
+             */
+            draft: {
+                [key: string]: unknown;
+            };
+            /**
+             * Document
+             * @default {}
+             */
+            document: {
+                [key: string]: unknown;
+            };
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
+            /**
+             * Model
+             * @default
+             */
+            model: string;
         };
         /** DocumentProcessOut */
         DocumentProcessOut: {
@@ -27536,6 +27882,13 @@ export interface components {
             models: string[];
             /** Default Model */
             default_model?: string | null;
+            /** Models Age Seconds */
+            models_age_seconds?: number | null;
+            /**
+             * Models Stale
+             * @default false
+             */
+            models_stale: boolean;
             /**
              * Action
              * @default
@@ -27635,6 +27988,127 @@ export interface components {
             context_percent?: number | null;
         };
         /**
+         * SubtaskOut
+         * @description 一个子 agent 派发（主会话派出的只读调研任务）。
+         *
+         *     ``label`` / ``result_excerpt`` 是**裁剪后**的展示字段：``prompt`` 最长 4000 字、
+         *     ``result`` 是整段结论，原样塞进列表接口会让一次调研的响应变成几百 KB
+         *     （而律师要看的只是「在查什么 / 跑成什么样」）。全文另有承载：子会话自己的
+         *     消息表（``child_session``）。
+         *
+         *     ``status`` 不限取值：失败的、超时的、取消的都要能看到——「子任务挂了」正是
+         *     律师最需要知道的那种「已经没在跑」，藏起来会让人一直等。
+         */
+        SubtaskOut: {
+            /** Subtask Id */
+            subtask_id: string;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Result Excerpt
+             * @default
+             */
+            result_excerpt: string;
+            /**
+             * Tokens
+             * @default 0
+             */
+            tokens: number;
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+            /** Created At */
+            created_at: string;
+            /**
+             * Finished At
+             * @default
+             */
+            finished_at: string;
+        };
+        /**
+         * BackgroundItemOut
+         * @description 一条「后台还在跑」的工作。
+         *
+         *     ``kind`` 只有三种取值，三者所在进程不同（见 ``services/background.py`` 的模块
+         *     docstring），所以字段集取并集、不按 kind 分三个 schema：前端只渲染一行
+         *     ``label / status / 已跑时长``，分三种结构只会让渲染代码多三个分支。
+         */
+        BackgroundItemOut: {
+            /** Kind */
+            kind: string;
+            /** Id */
+            id: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /**
+             * Agent
+             * @default
+             */
+            agent: string;
+            /**
+             * Started At
+             * @default
+             */
+            started_at: string;
+        };
+        /**
+         * BackgroundOut
+         * @description 某会话的「后台还有什么在跑」清单（``running`` = ``len(items)``）。
+         */
+        BackgroundOut: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["BackgroundItemOut"][];
+            /**
+             * Running
+             * @default 0
+             */
+            running: number;
+        };
+        /**
+         * ToolCancelOut
+         * @description 单点取消的回执（「停下这一行工具」，不影响本轮其它工具与正文）。
+         *
+         *     ``ok=False`` 不是错误：工具可能早就跑完了、缓存也可能不可用——两种都只是一句话，
+         *     前端就地显示 ``reason``（不弹全局错误）。``tool_call_id`` 原样回传，前端据此确认
+         *     「这条回执对应哪一行」（并发点两行时不会串）。
+         */
+        ToolCancelOut: {
+            /** Ok */
+            ok: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Tool Call Id
+             * @default
+             */
+            tool_call_id: string;
+        };
+        /**
          * CompactOut
          * @description 手动压缩回执。``compacted=False`` 表示无历史可压（幂等成功，不报错）。
          */
@@ -27703,6 +28177,11 @@ export interface components {
              * @default false
              */
             dual: boolean;
+            /**
+             * Idempotency Key
+             * @default
+             */
+            idempotency_key: string;
         };
         /**
          * RegenerateIn
@@ -35933,6 +36412,135 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContractStagesOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_oa_link_api_lookup_oa_guids: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OaLookupIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaLookupOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_oa_link_api_preview_oa_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OaPreviewIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaPreviewOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_oa_link_api_link_contract_to_oa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OaLinkIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaLinkOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_intake_api_intake_options_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeOptionsOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_intake_api_intake_analyze_view: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * File
+                     * Format: binary
+                     */
+                    file: string;
+                    /**
+                     * Model
+                     * @default
+                     */
+                    model?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeAnalyzeOut"];
                 };
             };
         };
@@ -44902,6 +45510,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionStatsOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_session_api_list_session_subtasks: {
+        parameters: {
+            query?: {
+                /** @description 返回条数（1–50）；越界 422 */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubtaskOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_session_api_get_session_background: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackgroundOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_session_api_cancel_session_tool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                tool_call_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCancelOut"];
                 };
             };
         };

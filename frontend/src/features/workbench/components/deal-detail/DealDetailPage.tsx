@@ -5,8 +5,19 @@ import { Navigate, useParams } from 'react-router'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { CaseVerifyCard } from '@/features/material-prep'
 
-import { ambiguousStages, chainSteps, chainSummary } from './detail-domain'
+import {
+  ambiguousStages,
+  branchLabel,
+  caseBranches,
+  chainShape,
+  chainSteps,
+  chainSummary,
+  nextCaseSource,
+  trimPlan,
+} from './detail-domain'
 import { CaseSection, NextStageRow } from './CaseSection'
+import { CaseOverview } from './CaseOverview'
+import { LinkPreviousCaseDialog } from './LinkPreviousCaseDialog'
 import { ChainStepper } from './ChainStepper'
 
 import { DetailHeader } from './DetailHeader'
@@ -22,6 +33,7 @@ import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page
 import { refetchContractAndCases } from './refetch-contract'
 import { Card, DetailError } from './ui'
 import type { FolderOwnerKind } from '../../api'
+import type { DealCase } from '../../types'
 
 /**
  * 正在预览的文件：诉讼页有两个文件来源——右栏的合同文件夹（kind=contract）
@@ -106,21 +118,59 @@ export function DealDetailPage() {
     return `${deal?.client ?? ''}·${next ?? ''}`
   }, [deal?.parties?.client, deal?.parties?.other, deal?.client, ordered, next])
 
-  const steps = useMemo(() => chainSteps(plan), [plan])
+  /**
+   * 顶部那块画什么，由「这个委托下有几条程序线」决定（判据见 caseBranches / chainShape）：
+   *
+   * - `single`（一个案件）→ **什么都不画**。单案的「一审 · 在办 · 顺德法院」在下面那张
+   *   案件卡的卡头与 meta 行里一个字段不少，进度条只是把它抄了一遍；「下一步是什么」
+   *   由最下方的 NextStageRow 回答，且带按钮，比一个空心点有用。
+   * - `chain`（多案但在同一条线）→ 横向进度条，砍掉永远空着的节点（trimPlan）。
+   * - `multi`（多条互不相干的线）→ 一案一行的总览（CaseOverview）。
+   * - `none`（一个案件都还没立）→ 只有合同勾了阶段时才画（那是**约定的代理范围**，
+   *   与「走这边」无关）；阶段也没勾就和左列的空态卡重复，不画。
+   */
+  const branches = useMemo(() => caseBranches(ordered), [ordered])
+  const shape = chainShape(branches)
+  const showStepper = shape === 'chain' || (shape === 'none' && plan.length > 0)
+  /** 新建下一程序案件时接在谁后面：最后一个已启动阶段恰好一个案件才接（否则留空） */
+  const nextSource = useMemo(() => nextCaseSource(plan), [plan])
+  /**
+   * 页头的代理阶段 chip：直接取**未被 trimPlan 裁剪**的计划——
+   * 页头回答「合同约定了哪些程序」，进度条回答「走到哪了」，两件事。
+   */
+  const stageChips = useMemo(() => plan.map((p) => ({ stage: p.stage, state: p.state })), [plan])
+  /**
+   * 主列的分组：`multi` 按程序线分组（同一条线上的案件挨着放、带标题），
+   * 其余形态就是把所有案件当一个组——单案/单链上分组没有意义。
+   */
+  const caseGroups = useMemo(() => (shape === 'multi' ? branches : [ordered]), [shape, branches, ordered])
+  const steps = useMemo(() => chainSteps(trimPlan(plan)), [plan])
   const ambiguous = useMemo(() => ambiguousStages(plan), [plan])
 
-  /* 三个创建动作都接了真实表单：记日志 / 新增期限 / 新建下一程序案件
-     （见 AddLogDialog / AddDeadlineDialog / AddCaseDialog） */
+  /* 三个创建动作都接了真实表单：记日志（案件卡内联输入）/ 新增期限 / 新建下一程序案件
+     （见 CaseSection + quick-capture / AddDeadlineDialog / AddCaseDialog） */
   const onCreateNext = useCallback(() => setCaseOpen(true), [])
 
-  /** 正在记日志的案件（null = 弹窗关闭）。日志归属**具体案件**，所以带 id + 程序名 */
-  const [logTarget, setLogTarget] = useState<{ id: number; label: string } | null>(null)
   /** 新增期限弹窗（右栏「期限」节的 ＋ 新增） */
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   /** 新建下一程序案件弹窗 */
   const [caseOpen, setCaseOpen] = useState(false)
-  /** 「办理」抽屉：立案 / 担保 / OA / 归档（四件事一个入口，案件卡不变工具栏） */
-  const [actionsFor, setActionsFor] = useState<{ id: number; label: string } | null>(null)
+  /**
+   * 「办理」抽屉。`id` 是当前案件：
+   * - 从案件卡打开 → 有 id，抽屉同时给出「本案级」（一张网立案 / 担保）与「项目级」（OA 立案 / 归档）；
+   * - 从页头打开 → `null`，只给项目级（OA 立案 / 归档）。
+   * 两处共用同一个抽屉和同一份运行态，区别只在作用域，不在两套代码。
+   */
+  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string; numbers: string[] } | null>(
+    null,
+  )
+  /**
+   * 「关联前序案件」正在补血缘的案件（null = 弹窗关闭）。
+   *
+   * 入口只在 `multi` 形态的案件卡上露：那种页面每一行都是一条独立程序线，
+   * 「这一案接在谁后面」正好是缺的那块信息；单案/单链没有这个缺口。
+   */
+  const [linkFor, setLinkFor] = useState<DealCase | null>(null)
   /** 刚建好的案件 id：等它出现在 ordered 里再滚过去高亮（列表刷新是异步的） */
   const [newCaseId, setNewCaseId] = useState<number | null>(null)
   /**
@@ -147,10 +197,6 @@ export function DealDetailPage() {
   }, [queryClient, contractId])
 
   const onAddPayment = useCallback(() => setPayOpen(true), [])
-
-  /** 传发票弹窗：先开票后付款的入口（票挂合同名下，见 InvoicePoolDialog） */
-  const [invoiceOpen, setInvoiceOpen] = useState(false)
-  const onOpenInvoices = useCallback(() => setInvoiceOpen(true), [])
 
   // 本页就是「这个委托」——把全局助手绑到该委托的业务上下文（详见 use-deal-detail-page）
   useDealCopilotContext(deal, '委托详情')
@@ -185,9 +231,17 @@ export function DealDetailPage() {
   }
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
-      <DetailHeader deal={deal} />
+      <DetailHeader
+        deal={deal}
+        stageChips={showStepper ? undefined : stageChips}
+        onOpenActions={() => setActionsFor({ id: null, label: '', numbers: [] })}
+      />
 
-      <ChainStepper steps={steps} summary={chainSummary(plan)} onJump={jump} />
+      {shape === 'multi' ? (
+        <CaseOverview cases={ordered} onJump={jump} />
+      ) : showStepper ? (
+        <ChainStepper steps={steps} summary={chainSummary(plan)} onJump={jump} />
+      ) : null}
 
       {/* AI 助手入口只在导航栏（全局侧边栏 CopilotPanel，⌘J 同效）：页面内既不挂
           对话区、页头也不放按钮，避免与导航栏入口重复 */}
@@ -218,7 +272,6 @@ export function DealDetailPage() {
             moneyRows={money}
             onAddDue={() => setDeadlineOpen(true)}
             onAddPayment={onAddPayment}
-            onOpenInvoices={onOpenInvoices}
             onMoneyChanged={onMoneyChanged}
             onOpenFile={openContractFile}
             onReviewFile={(f) => setReviewTarget(f)}
@@ -253,23 +306,39 @@ export function DealDetailPage() {
                   : '')
               }
             >
-              {ordered.map((c) => (
+              {caseGroups.map((group) => (
                 <div
-                  key={c.id}
-                  className={ordered.length >= 2 ? 'min-[1900px]:mb-[18px] min-[1900px]:break-inside-avoid' : ''}
+                  key={group[0]?.id ?? 0}
+                  className={
+                    'space-y-[18px] ' +
+                    (ordered.length >= 2 ? 'min-[1900px]:mb-[18px] min-[1900px]:break-inside-avoid' : '')
+                  }
                 >
-                  <CaseSection
-                    c={c}
-                    ambiguous={ambiguous.has(c.proc)}
-                    highlighted={hl === c.id}
-                    onAddLog={setLogTarget}
-                    onOpenActions={setActionsFor}
-                    onOpenFile={openCaseFile(c.id)}
-                    onDraft={draft.openFor}
-                    selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
-                    onFolderMutated={onFolderMutated}
-                  />
-                  <CaseVerifyCard caseId={c.id} />
+                  {/* 同一条程序线上多于一个案件时给个标题：否则一案一行铺开，看不出谁接谁。
+                      单个案件的线自己就是一张卡，标题只会是噪音。 */}
+                  {group.length > 1 && (
+                    <div className="flex items-baseline gap-2 px-1 text-[11.5px] text-muted-foreground">
+                      <span className="font-[650] tracking-[0.02em]">{branchLabel(group)}</span>
+                    </div>
+                  )}
+                  {group.map((c) => (
+                    <div key={c.id}>
+                      <CaseSection
+                        c={c}
+                        ambiguous={ambiguous.has(c.proc)}
+                        highlighted={hl === c.id}
+                        onLogSaved={onScheduleChanged}
+                        onOpenActions={setActionsFor}
+                        onOpenFile={openCaseFile(c.id)}
+                        onDraft={draft.openFor}
+                        onLinkPrevious={setLinkFor}
+                        showLineageHint={shape === 'multi'}
+                        selectedSubpath={picked?.kind === 'case' && picked.ownerId === c.id ? picked.subpath : null}
+                        onFolderMutated={onFolderMutated}
+                      />
+                      <CaseVerifyCard caseId={c.id} />
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>
@@ -294,12 +363,11 @@ export function DealDetailPage() {
         deal={deal}
         ordered={ordered}
         next={next}
+        nextCaseSource={nextSource}
         defaultCaseName={defaultCaseName}
         payOpen={payOpen}
         onPayClose={() => setPayOpen(false)}
         onPaymentSaved={onMoneyChanged}
-        invoiceOpen={invoiceOpen}
-        onInvoiceClose={() => setInvoiceOpen(false)}
         caseOpen={caseOpen}
         onCaseClose={() => setCaseOpen(false)}
         onCaseSaved={(caseId) => {
@@ -307,8 +375,6 @@ export function DealDetailPage() {
           refetchContractAndCases(queryClient, contractId)
           setNewCaseId(caseId)
         }}
-        logTarget={logTarget}
-        onLogClose={() => setLogTarget(null)}
         onScheduleSaved={onScheduleChanged}
         deadlineOpen={deadlineOpen}
         onDeadlineClose={() => setDeadlineOpen(false)}
@@ -316,13 +382,30 @@ export function DealDetailPage() {
         draft={draft}
       />
 
-      {/* 办理：一张网立案 / 申请担保 / OA 立案 / 项目归档 */}
+      {/* 补录血缘：改完重新取合同+案件，顶部的形态会跟着从「多条线」变成「一条线」 */}
+      <LinkPreviousCaseDialog
+        open={linkFor !== null}
+        current={linkFor}
+        cases={ordered}
+        onClose={() => setLinkFor(null)}
+        onSaved={() => refetchContractAndCases(queryClient, contractId)}
+      />
+
+      {/* 办理（分两层）：项目级 OA 立案 / 项目归档；本案级 一张网立案 / 申请担保 */}
       <CaseActionsSheet
         open={actionsFor !== null}
         onClose={() => setActionsFor(null)}
-        caseId={actionsFor?.id ?? 0}
+        caseId={actionsFor?.id ?? null}
         caseLabel={actionsFor?.label ?? ''}
+        caseNumbers={actionsFor?.numbers ?? []}
         contractId={contractId}
+        contractName={deal.client}
+        litigation={deal.lit}
+        invoicedAmount={deal.totalInvoiced}
+        oaCaseNumber={deal.no}
+        oaUrl={deal.oaUrl}
+        oaGuid={deal.oaGuid}
+        archived={deal.status === 'archived'}
         onChanged={() => refetchContractAndCases(queryClient, contractId)}
       />
     </main>

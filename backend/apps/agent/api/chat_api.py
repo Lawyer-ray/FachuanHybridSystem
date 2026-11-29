@@ -39,7 +39,7 @@ from ..services.chat_service import (
     stream_chat,
     stream_multi,
 )
-from ..services.event_bus import replay_events
+from ..services.event_bus import record_frame, replay_events
 from ..services.live_sessions import forward_steer_to_worker, get_live_worker
 from ..services.message_rating import RATING_METADATA_KEY, set_message_rating
 from ..services.session_service import get_session as get_session_record
@@ -65,6 +65,45 @@ def _sse(payload: dict[str, Any]) -> bytes:
     seq = payload.pop("_seq", None)
     id_line = f"id: {seq}\n" if seq else ""
     return f"{id_line}data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
+
+
+#: 需要 ``id:`` 行（并因此入 Stream 供断线回放）的控制帧。
+#:
+#: delta / thinking / tool_call / tool_result / usage / unknown 是 token 级或过程
+#: 帧：逐帧写 Redis Stream 会把内存撑爆，而正文本身靠 ``done.message_id`` + 历史
+#: 刷新就能恢复。所以「入 Stream = 能断线回放」只对控制帧开放。
+_CONTROL_FRAME_TYPES = frozenset(
+    {
+        "meta",
+        "activity",
+        "approval_request",
+        "question_request",
+        "ui_action",
+        "ui_snapshot_request",
+        "compaction",
+        "citations",
+        "error",
+        "done",
+    }
+)
+
+
+def _stamped(session_id: str, event: dict[str, Any]) -> dict[str, Any]:
+    """给控制帧打上 Stream 帧号（``_seq``），``_sse`` 据此发 ``id:`` 行。
+
+    帧号由 :func:`event_bus.record_frame` 生成，与 Stream entry id 同源——前端的
+    ``last_event_id`` 游标才能在 ``replay_events`` 里对上。旧实现只有 ``_sse`` 的
+    ``pop("_seq")`` 分支而全仓无人写这个键，等于 SSE 永不发 ``id:``。
+
+    Redis 不可用时 ``record_frame`` 返回 ``None``：不打号、不发 ``id:``，前端不维护
+    游标，重连退回历史刷新——与引入游标之前的客户端行为一致。
+    """
+    if event.get("type") not in _CONTROL_FRAME_TYPES:
+        return event
+    seq = record_frame(session_id, event)
+    if seq is not None:
+        event["_seq"] = seq
+    return event
 
 
 def _live_session_error(exc: Exception) -> HttpError:
@@ -202,6 +241,12 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
             return
 
         marked = await mark_superseded(session=current, turn_no=target.turn_no, lane=target.lane)
+        # 清掉 pydantic-ai 结构化历史热缓存与跨进程缓存，避免重生成时把刚刚标作废的旧回答再喂回模型
+        from asgiref.sync import sync_to_async
+
+        from ..backends.pydantic_ai_history import clear_session_history
+
+        await sync_to_async(clear_session_history, thread_sensitive=False)(session_id)
         logger.info(
             "重生成：session=%s turn=%s lane=%s mode=%s superseded=%s",
             session_id,
@@ -223,7 +268,7 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
                 # 同轮：新回答挂在原来的轮次下，不制造新的一轮
                 turn=target.turn_no,
             ):
-                yield _sse(event)
+                yield _sse(_stamped(session_id, event))
         except SessionNotLiveError:
             # 与 ``send_message`` 同一条红线：**异常文本不进响应**。
             # 只要异常对象参与构造响应，CodeQL 的 py/stack-trace-exposure 就判 error
@@ -294,6 +339,9 @@ async def send_message(  # pragma: no cover
                 user_id=user_id,
                 agent_kind=specs[0].kind,
                 model=specs[0].model,
+                # 同一次发送的重试复用同一个键：重复提交不建新一轮（见
+                # ``record_user_message``）；空串 = 老客户端，不去重。
+                idempotency_key=payload.idempotency_key,
             )
         elif specs or payload.dual:
             # ``specs=None`` + ``dual`` 走「会话默认 + 次选」（老客户端只发
@@ -303,12 +351,18 @@ async def send_message(  # pragma: no cover
                 user_message=payload.message,
                 user_id=user_id,
                 specs=specs or None,
+                idempotency_key=payload.idempotency_key,
             )
         else:
-            events = stream_chat(session=current, user_message=payload.message, user_id=user_id)
+            events = stream_chat(
+                session=current,
+                user_message=payload.message,
+                user_id=user_id,
+                idempotency_key=payload.idempotency_key,
+            )
         try:
             async for event in events:
-                yield _sse(event)
+                yield _sse(_stamped(session_id, event))
         except Exception as exc:
             # 走到这里说明异常穿过了整层编排（stream / multi 自己已把可预期错误
             # 转成 error 帧）——仍用投影而不是手写：来的是 ``LookupError``
@@ -367,12 +421,21 @@ async def follow_up_running_session(  # pragma: no cover
     session_id: str,
     payload: SteerIn,
 ) -> Any:
-    """追加一轮：agent 干完当前所有活后再跑这条。"""
+    """追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。"""
     session = await get_session_record(session_id=session_id, user_id=_user_id(request))
     if session is None:
         raise HttpError(404, "会话不存在")
     if not payload.message.strip():
         raise HttpError(400, "追加内容不能为空")
+
+    target = get_live_worker(session_id)
+    if target:
+        from ..services.live_sessions import forward_follow_up_to_worker
+
+        forwarded = await forward_follow_up_to_worker(session_id, payload.message, target)
+        if forwarded is not None:
+            return SteerOut(**forwarded)
+
     try:
         disposition = await follow_up_session(session_id=session_id, message=payload.message, user_id=_user_id(request))
     except (SessionNotLiveError, PiError) as exc:
@@ -382,10 +445,19 @@ async def follow_up_running_session(  # pragma: no cover
 
 @router.delete("/sessions/{session_id}/queue", response=ClearQueueOut)
 async def clear_session_queue(request: Any, session_id: str) -> Any:  # pragma: no cover
-    """撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮）。"""
+    """撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。"""
     session = await get_session_record(session_id=session_id, user_id=_user_id(request))
     if session is None:
         raise HttpError(404, "会话不存在")
+
+    target = get_live_worker(session_id)
+    if target:
+        from ..services.live_sessions import forward_clear_queue_to_worker
+
+        forwarded = await forward_clear_queue_to_worker(session_id, target)
+        if forwarded is not None:
+            return ClearQueueOut(**forwarded)
+
     messages = await clear_queue_session(session_id=session_id)
     return ClearQueueOut(success=True, messages=messages)
 

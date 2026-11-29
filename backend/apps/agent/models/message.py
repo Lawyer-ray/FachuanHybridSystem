@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from django.db import models
+from django.db.models import Q
 
 from .session import AgentSession
 
@@ -40,6 +41,25 @@ class AgentMessage(models.Model):
     content = models.TextField(blank=True, default="", verbose_name="内容")
     tool_name = models.CharField(max_length=200, blank=True, default="", verbose_name="工具名")
     tool_call_id = models.CharField(max_length=200, blank=True, default="", verbose_name="工具调用标识")
+    #: 客户端幂等键（同一次发送的重试复用同一个值；目前只有用户消息会带）。
+    #:
+    #: 为什么需要它：**同一次发送的重试**（401 刷新后 ky 重发、反向代理重放、
+    #: 两个标签页里的同一次操作）会把同一句提问送进来两次，服务端各建一轮、
+    #: 各调一次后端——律师付两份钱，历史里还出现两个一模一样的提问。
+    #:
+    #: 它**不负责**「用户又发了一遍」（那是新意图，应该新开一轮）：前端在每次用户
+    #: 操作时生成新键（``store/turn.ts`` → ``idempotency.ts``），双击那一层由
+    #: ``sending`` / ``streaming`` 锁挡住。所以本字段的语义边界是「一次发送 = 一个键」。
+    #:
+    #: 另外：MySQL 不支持条件唯一索引（本仓默认 PG），迁移里的 ``AddConstraint``
+    #: 会被静默跳过 —— 切库前必须先换实现方式，否则去重只剩「先查后写」。
+    #:
+    #: 判据交给**数据库**的那个部分唯一索引（见 ``Meta.constraints``）而不是服务层
+    #: 「先查后写」：并发的两个请求都会查空。
+    #:
+    #: 空串 = 未带键（老客户端 / 后台任务），**不参与去重**——与引入本字段前的
+    #: 行为逐字一致。
+    idempotency_key = models.CharField(max_length=64, blank=True, default="", verbose_name="幂等键")
     metadata = models.JSONField(default=dict, blank=True, verbose_name="附加数据")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
 
@@ -49,6 +69,17 @@ class AgentMessage(models.Model):
         ordering = ["created_at", "id"]
         indexes = [
             models.Index(fields=["session", "created_at"], name="agent_msg_session_idx"),
+        ]
+        constraints = [
+            # 同一会话里同一个幂等键只允许一条（空串除外：老客户端与后台任务不带键，
+            # 不能让它们互相判重）。条件必须写在数据库上，服务层的「先查后写」在
+            # 两个 worker 同时收到重试时两边都会查空（见 ``services/chat/stream.py``
+            # 的 ``record_user_message``）。
+            models.UniqueConstraint(
+                fields=["session", "role", "idempotency_key"],
+                condition=Q(idempotency_key__gt=""),
+                name="agent_msg_idempotency_uniq",
+            ),
         ]
 
     def __str__(self) -> str:

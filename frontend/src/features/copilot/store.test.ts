@@ -12,6 +12,7 @@ vi.mock('./api', () => ({
   listSessions: vi.fn(),
   deleteSession: vi.fn(),
   steerSession: vi.fn(),
+  followUpSession: vi.fn(),
   clearSessionQueue: vi.fn(),
   submitAgentTask: vi.fn(),
   fetchPendingApprovals: vi.fn(),
@@ -405,5 +406,18 @@ describe('copilot store：发送与流式转录', () => {
     vi.mocked(copilotApi.fetchHistory).mockClear()
     await useCopilot.getState().switchSession('s-ready')
     expect(copilotApi.fetchHistory).not.toHaveBeenCalled()
+  })
+
+  it('followUp: 流式中调用 followUpSession 并入队，非流式时忽略', async () => {
+    vi.mocked(copilotApi.followUpSession).mockResolvedValue({ success: true, disposition: 'queued' })
+    useCopilot.setState({ sessionId: 's-1', streaming: false, queuedSteers: [], steering: false })
+    await useCopilot.getState().followUp('本轮结束后再查一下')
+    expect(copilotApi.followUpSession).not.toHaveBeenCalled()
+
+    useCopilot.setState({ sessionId: 's-1', streaming: true, queuedSteers: [], steering: false })
+    await useCopilot.getState().followUp('  本轮结束后再查一下  ')
+    expect(copilotApi.followUpSession).toHaveBeenCalledWith('s-1', '本轮结束后再查一下')
+    expect(useCopilot.getState().queuedSteers).toEqual(['本轮结束后再查一下'])
+    expect(useCopilot.getState().steering).toBe(false)
   })
 })

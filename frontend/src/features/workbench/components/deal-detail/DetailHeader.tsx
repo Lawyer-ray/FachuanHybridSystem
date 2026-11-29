@@ -4,9 +4,10 @@ import { Link } from 'react-router'
 import { projectEdit } from '@/app/paths'
 
 import type { WorkbenchDeal } from '../../types'
+import type { StepState } from './detail-domain'
 import { crumbName, headerMetaParts } from './detail-domain'
 import { ProjectMemoryDrawer } from './ProjectMemoryDrawer'
-import { ActionButton, MetaLine } from './ui'
+import { ActionButton, MetaLine, StateDot } from './ui'
 
 /**
  * 安静页头：面包屑（项目 / 短名）+ 合同名主标题 + meta 单行 + 动作区。
@@ -15,7 +16,29 @@ import { ActionButton, MetaLine } from './ui'
  * 主标题即合同名（建档时的全称），领域身份不另造名称；标题不限宽——限宽会留下
  * 一大片「标题够不着、按钮够不着」的空白（长案名 3 行折行时尤其明显）。
  */
-export function DetailHeader({ deal }: { deal: WorkbenchDeal }) {
+export function DetailHeader({
+  deal,
+  stageChips,
+  onOpenActions,
+}: {
+  deal: WorkbenchDeal
+  /**
+   * 合同勾选的**全部**代理阶段（按程序序）+ 各自状态。
+   *
+   * 只在顶部不画进度条时传（single / none / multi 都传）：单案时进度条整块隐藏，
+   * 「这个委托约定了哪些程序」就只剩这里能看见——那是律师在编辑页亲手选的，
+   * 不能因为「一个案就一个阶段」而消失。画了进度条时传 undefined，避免同一事实说两遍。
+   */
+  stageChips?: Array<{ stage: string; state: StepState }>
+  /**
+   * 打开「办理」抽屉（**项目级**：OA 立案 / 项目归档）。
+   *
+   * 这两个动作作用在整个委托上（OA 一个卷、归档整个项目结案），跟审级无关，
+   * 所以入口必须在**项目**这一层，而不是只能从某张案件卡里钻进去——
+   * 从案件卡进去时它看起来像「一审的 OA 立案」，二审就会有人去重复建卷。
+   */
+  onOpenActions?: () => void
+}) {
   /** 抽屉开关留在页头（谁渲染触发器谁持状态）：抽屉自身不碰导航，纯只读面板 */
   const [memoryOpen, setMemoryOpen] = useState(false)
 
@@ -42,9 +65,34 @@ export function DetailHeader({ deal }: { deal: WorkbenchDeal }) {
             parts={headerMetaParts(deal)}
             className="mt-1.5 text-[13px] leading-[1.8] text-muted-foreground tabular-nums"
           />
+          {stageChips && stageChips.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
+              <span className="text-[11px] tracking-[0.04em] text-muted-foreground/70">代理阶段</span>
+              {stageChips.map((c) => (
+                <span
+                  key={c.stage}
+                  title={c.state === 'todo' ? '未启动' : c.state === 'done' ? '已结' : '在办'}
+                  className={
+                    'inline-flex items-center gap-[5px] rounded-[6px] border border-border-light px-1.5 py-[1px] ' +
+                    (c.state === 'todo' ? 'text-muted-foreground/70' : 'font-[600] text-secondary-foreground')
+                  }
+                >
+                  <StateDot state={c.state} size={7} />
+                  {c.stage}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <div className="ml-auto flex flex-wrap gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
-          {/* 放在最左：它是一次**导航**，不是本页的创建动作——所以渲染成真锚点
+          {/* 主按钮位给「项目办理」：它是本页唯一能真正完成一件事的动作，
+              且作用域是**整个委托**（一张网立案 / 担保在案件卡上，不在这） */}
+          {onOpenActions && (
+            <ActionButton dark title="OA 立案 / 项目归档：作用在整个委托，跟审级无关" onClick={onOpenActions}>
+              项目办理
+            </ActionButton>
+          )}
+          {/* 放在「办理」之后：它是一次**导航**，不是本页的创建动作——所以渲染成真锚点
               （可中键开新标签）。页头主按钮位留给真能完成的事，不再给占位动作 */}
           <ActionButton title="改项目名称 / 案型 / 状态 / 服务期 / 收费 / 代理阶段" to={projectEdit(deal.id)}>
             编辑

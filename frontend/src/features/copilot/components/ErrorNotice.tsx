@@ -50,6 +50,7 @@ import { useCopyFeedback } from '@/hooks/use-copy-feedback'
 
 import type { AgentBackendOption } from '../types'
 import {
+  agentLabel,
   classifyError,
   diagnosticsOf,
   errorActions,
@@ -59,6 +60,7 @@ import {
   type ErrorInput,
 } from '../domain'
 import { useCopilot } from '../store'
+import { resolveCapabilities } from '../store/backends'
 
 const TONE: Record<'info' | 'warn' | 'error', string> = {
   info: 'border-border bg-secondary/40',
@@ -123,7 +125,10 @@ function pickBackendTarget(backends: AgentBackendOption[], current: string): Age
   return backends.find((b) => b.available && b.kind !== current) ?? null
 }
 
-export function ErrorNotice({ input }: {
+export function ErrorNotice({
+  input,
+  compactionEnabled,
+}: {
   /**
    * 覆盖数据源（默认读 store 的 `lastError`）。
    *
@@ -132,6 +137,8 @@ export function ErrorNotice({ input }: {
    * 目前仍是 `<ErrorNotice />`，走 store。
    */
   input?: string | ErrorInput | null
+  /** 当前后端是否支持上下文压缩（`false` 时不渲染「压缩上下文」按钮） */
+  compactionEnabled?: boolean
 } = {}) {
   const lastError = useCopilot((s) => s.lastError)
   const clearError = useCopilot((s) => s.clearError)
@@ -153,12 +160,13 @@ export function ErrorNotice({ input }: {
   // 出错的后端（`scope` 里若写的是某个后端 kind 就以它为准，否则用当前选择）
   const currentKind = backends.find((b) => b.kind === error.scope)?.kind ?? selectedAgentKind
   const switchTarget = pickBackendTarget(backends, currentKind)
+  const canCompact = compactionEnabled ?? resolveCapabilities(backends, currentKind).compaction !== false
 
-  // handler 为 null = 这个动作现在做不到（例如没有别的可用后端）→ 不渲染按钮
+  // handler 为 null = 这个动作现在做不到（例如没有别的可用后端、或后端不支持压缩）→ 不渲染按钮
   const handlers: Record<ErrorActionId, (() => void) | null> = {
     // 不代为重发，只放行提示：理由见文件头「为什么不做重发」
     retry: clearError,
-    compact_context: () => void compactContext(),
+    compact_context: canCompact ? () => void compactContext() : null,
     // 会话已不存在：清掉那个死掉的 id 并回到「新对话」（发第一条时自动建会话）。
     // 先把错误清掉，否则新会话上空着一条红卡。
     new_session: () => {
@@ -193,7 +201,7 @@ export function ErrorNotice({ input }: {
           <span className="text-[12.5px] font-medium leading-relaxed">{error.message}</span>
           {error.lane && (
             <span className="rounded-[4px] bg-secondary px-1 py-px text-[10.5px] text-muted-foreground">
-              {error.lane}
+              {agentLabel(error.lane)}
             </span>
           )}
           {error.resendable && (

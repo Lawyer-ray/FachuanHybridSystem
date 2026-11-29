@@ -25,7 +25,14 @@
 
 import { Fragment, memo, useCallback, useMemo } from 'react'
 
-import { attachedToolIds, DEFAULT_AGENT_KIND, distinctAgentKinds, HISTORY_PAGE_SIZE, mergeAgentAnswers } from '../domain'
+import {
+  attachedToolIds,
+  DEFAULT_AGENT_KIND,
+  distinctAgentKinds,
+  distinctLaneKeys,
+  HISTORY_PAGE_SIZE,
+  mergeAgentAnswers,
+} from '../domain'
 // 从子模块直引：`domain/index.ts` 的桶出口不在本片白名单内（与 LaneFactsBadge 同一口径）
 import { reviewTurnOf } from '../domain'
 import { useCopilot } from '../store'
@@ -100,23 +107,22 @@ export const AnswerGroupView = memo(function AnswerGroupView({
     [sessionId, reviewTurn],
   )
 
-  // 一组 = 一轮（见 domain/dual.ts 的 groupAnswerRuns）。组里出现几个 agent
-  // kind，就说明这一轮问了几家。
+  // 一组 = 一轮（见 domain/dual.ts 的 groupAnswerRuns）。
+  // 两个不同的问题，别合并成一个：
+  // - `lanes`：界面上画几栏——同一 kind 的**父子**也算两栏（子 agent 是独立会话）；
+  // - `agents`：本轮跑了几家（kind 去重）——评审/合成接口的 `agents` 参数用它，
+  //   栏清单（mergeAgentAnswers 的准入名单）也是 kind 口径。
+  const lanes = useMemo(() => distinctLaneKeys(answers), [answers])
+  const multiLane = lanes.length > 1
   const agents = useMemo(() => distinctAgentKinds(answers), [answers])
 
   // 多栏：同一栏的多段 assistant 合成一条（同一个 agent 也可能拆成多段：工具
-  // 调用被分段 / 停止后重发），工具按 agentKind 归到各自那栏。
-  // 单栏（≤1 个 kind）不合并：那条路径的时间顺序本身就是对的。
-  const merged = useMemo(
-    () => (agents.length > 1 ? mergeAgentAnswers(answers, agents) : answers),
-    [answers, agents],
-  )
+  // 调用被分段 / 停止后重发），工具按 laneKey 归到各自那栏。
+  // 单栏（≤1 栏）不合并：那条路径的时间顺序本身就是对的。
+  const merged = useMemo(() => (multiLane ? mergeAgentAnswers(answers, agents) : answers), [answers, agents, multiLane])
 
   // 多栏才把工具行从转录流里收进各栏（见 renderAnswer 的 hideTools 说明）
-  const hideTools = useMemo(
-    () => (agents.length > 1 ? attachedToolIds(merged) : EMPTY_HIDE_TOOLS),
-    [agents.length, merged],
-  )
+  const hideTools = useMemo(() => (multiLane ? attachedToolIds(merged) : EMPTY_HIDE_TOOLS), [multiLane, merged])
 
   // 固定引用喂给 memo 过的 MultiAnswers
   const renderLane = useCallback(
@@ -125,15 +131,15 @@ export const AnswerGroupView = memo(function AnswerGroupView({
   )
 
   // 单栏才聚段（见 groupToolRuns）：多栏走 MultiAnswers，不白算
-  const runs = useMemo(() => (agents.length > 1 ? [] : groupToolRuns(answers)), [agents.length, answers])
+  const runs = useMemo(() => (multiLane ? [] : groupToolRuns(answers)), [multiLane, answers])
 
-  // **单栏（0 或 1 个 kind）：按原顺序渲染**，不合并、不把工具吸进气泡。
+  // **单栏（0 或 1 栏）：按原顺序渲染**，不合并、不把工具吸进气泡。
   //
-  // 0 个 kind = 这一轮一条 assistant 都没有（整轮失败 / 只有工具）：照原顺序
+  // 0 栏 = 这一轮一条 assistant 都没有（整轮失败 / 只有工具）：照原顺序
   // 渲染，不能凭空造一个空白栏。
-  // 1 个 kind = 只问了一家：多段 assistant 保持分段；工具**按到达顺序**聚成
-  // chip 带（同一段里连续的几条和成一排，前后顺序即时间顺序）。
-  if (agents.length <= 1) {
+  // 1 栏 = 只问了一家（没有子 agent）：多段 assistant 保持分段；工具**按到达
+  // 顺序**聚成 chip 带（同一段里连续的几条和成一排，前后顺序即时间顺序）。
+  if (!multiLane) {
     return (
       <>
         {runs.map((run) =>

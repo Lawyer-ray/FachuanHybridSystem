@@ -15,7 +15,7 @@ import { MessageCircleQuestion, SkipForward, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 
-import { emptyDraft, isAnswered, setFreeform, toggleSelection } from '../../domain'
+import { agentLabel, emptyDraft, isAnswered, setFreeform, toggleSelection } from '../../domain'
 import { useCopilot } from '../../store'
 import { draftKey } from '../../store/question'
 import type { PendingQuestion } from '../../types'
@@ -49,7 +49,7 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
           <span className="text-[12px] font-medium">AI 需要你确认</span>
           {question.agentKind && (
             <span className="rounded-[4px] bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
-              {question.agentKind}
+              {agentLabel(question.agentKind)}
             </span>
           )}
           {total > 1 && (

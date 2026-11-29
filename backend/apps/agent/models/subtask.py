@@ -93,6 +93,13 @@ class AgentSubtask(models.Model):
         default=Kind.RESEARCH,
         verbose_name="类型",
     )
+    #: 派发它的**父运行**标识（``{session_id}:{agent_kind}:{轮次}``）。
+    #:
+    #: 子任务在后台跑，而子会话的 SSE 通道没人看；子 agent 的工具/正文帧要转发回
+    #: 父会话才能让律师看见「它在查什么」。父会话那一轮可能并行着多个同 kind 的
+    #: 栏，所以帧上必须带得出「属于哪一次父运行」——就是本字段。
+    #: 空串 = 旧数据 / 派发时拿不到运行标识（此时不转发，行为与引入本字段前一致）。
+    parent_run_id = models.CharField(max_length=120, blank=True, default="", verbose_name="父运行标识")
     #: 派给子 agent 的任务说明（主 agent 写的 prompt）
     prompt = models.TextField(verbose_name="任务说明")
     status = models.CharField(

@@ -18,7 +18,6 @@ import * as copilotApi from '../api'
 import {
   buildBizHintBlock,
   buildSelectionQuoteBlock,
-  classifyStreamEnd,
   nextLocalId,
   splitBizHintLine,
   splitPageHintLine,
@@ -28,10 +27,12 @@ import {
 import { uploadAttachmentsAndCompose } from '../outgoing'
 import { seedAnswerSelectionFromNew, storeSession } from '../persistence'
 import { consumeAgentStream } from '../streaming'
+import type { StreamOutcome } from '../streaming'
 import { createTurnHandlers } from '../turn-handlers'
 import type { AgentSpec, CopilotState, SelectionQuote, TurnStats } from '../types'
 import { bumpSessionEpoch } from './session-epoch'
 import type { GetState, SetState } from './slice'
+import { markInterrupted, reconcileOrKeep, settleAfterStream, settleRunningTools } from './turn-settle'
 
 type CopilotSet = SetState<CopilotState>
 type CopilotGet = GetState<CopilotState>
@@ -255,6 +256,8 @@ export async function runAnswerStream(args: {
   ctrl: AbortController
   sessionId: string
   composed: string
+  /** 本次用户操作的幂等键（同一次发送的重试复用它；见 idempotency.ts） */
+  idempotencyKey: string
   turnAgents: string[]
   turnSpecs: AgentSpec[]
   turn: AnswerTurn
@@ -262,7 +265,18 @@ export async function runAnswerStream(args: {
   get: CopilotGet
   set: CopilotSet
 }): Promise<void> {
-  const { ctrl, sessionId, composed, turnAgents, turnSpecs, turn, releaseController, get, set } = args
+  const {
+    ctrl,
+    sessionId,
+    composed,
+    idempotencyKey,
+    turnAgents,
+    turnSpecs,
+    turn,
+    releaseController,
+    get,
+    set,
+  } = args
   const { assistantId, assistantByAgent, multiColumn } = turn
   // 本轮的 SSE → 状态更新集中在 turn-handlers（正文/思考/工具行/审批/排队/统计）。
   // 多栏时按事件里的 agent 分到各自气泡：路由表的键是 kind，缺 agent 的事件
@@ -278,68 +292,69 @@ export async function runAnswerStream(args: {
   // 本轮有哪些气泡：断流时要精确标它们（不能按 `streaming` 扫全场，
   // 否则会误伤下一轮刚开的气泡）
   const laneIds = new Set<string>(multiColumn ? Object.values(assistantByAgent) : [assistantId])
-  /**
-   * 把本轮各栏标成「已中断」。
-   *
-   * 不重拉历史是本轮改造的重点（红队审查 C2）：`switchSession` 会整段替换
-   * `messages`，把刚流出的正文、分栏账、未落库的栏全部冲掉——用户看到的是
-   * 「我按了停止，答案就没了」。服务端那边确实落了 truncated，但它要下一次
-   * 打开会话才看得到；眼前这一屏必须留着。
-   */
-  const markInterrupted = (ids: Set<string>) => {
-    set((s) => ({
-      messages: s.messages.map((m) =>
-        // 已经标 `failed` 的栏有自己的「本轮未做」：再叠一个「已中断」会让一栏上
-        // 挂两个徽标，读不出到底发生了什么（降级 + 断流同时发生时就会这样）
-        m.role === 'assistant' && ids.has(m.id) && !m.failed
-          ? { ...m, streaming: false, truncated: true }
-          : m,
-      ),
-    }))
-  }
   /** 栏 kind → 气泡 id（与 turn-handlers 的路由表同源） */
   const laneIdOf = (kind: string) => assistantByAgent[kind] ?? assistantId
 
+  /** 读完的流留下的结论；`null` = 根本没读到（开流失败 / 被中止），收尾走 catch */
+  let outcome: StreamOutcome | null = null
+  /** 真断线（不是用户按停止）：锁释放之后还要做保守对账 + 提示 */
+  let disconnected = false
   try {
-    const resp = await copilotApi.openMessageStream(sessionId, composed, ctrl.signal, turnSpecs)
+    const resp = await copilotApi.openMessageStream(
+      sessionId,
+      composed,
+      ctrl.signal,
+      turnSpecs,
+      idempotencyKey,
+    )
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`)
-    const outcome = await consumeAgentStream(resp, handlers)
+    outcome = await consumeAgentStream(resp, handlers)
     finishAssistant()
     set((s) => ({ turnStats: { ...s.turnStats, doneAt: s.turnStats.doneAt ?? Date.now() } }))
-    // 收尾：连接正常结束但没收到 done = 上游被掐断（反代超时/服务重启）。
-    // 「是否已报过错」与「是否截断」是两个独立事实（原先 `lastError !== null` 会拦住
-    // 标截断）：先降级/报错、再断流时，那句更具体的错误不能把「这几栏没等到 done」
-    // 一起吃掉——律师只看到一句解释，却看不到「回答可能不完整」。
-    //
-    // 单栏传空栏清单：单栏事件照样带后端的 agent，拿它比对会误判成缺 done。
-    const verdict = classifyStreamEnd({
-      lanes: multiColumn ? turnAgents : [],
-      doneKinds: outcome.doneKinds,
-      sessionLevelDone: outcome.sessionLevelDone,
-    })
-    // 只标缺 done 的那几栏（不能把跑完的栏也标中断）；单栏归「整轮气泡」的旧口径
-    if (verdict.truncated) {
-      markInterrupted(
-        verdict.missingLanes.length > 0 ? new Set(verdict.missingLanes.map(laneIdOf)) : laneIds,
-      )
-    }
-    // 更具体的错误优先：已说了「对比执行位已满」，再叠一句「连接提前结束」只会绕晕人
-    const notice = verdict.notice
-    if (notice) set((s) => ({ lastError: s.lastError ?? notice }))
   } catch {
+    // 浏览器里连接被掐断时 `reader.read()` 是 **reject**（`TypeError: network error`），
+    // 不是 `done: true`：「真断线」恰恰落在这里，而不是下面那段 EOF 收尾。
+    // 所以两条路径必须同口径，否则断线自愈（回放补帧 + 保守对账）整段被跳过。
     finishAssistant()
-    if (ctrl.signal.aborted) {
-      // 主动停止：保留已流出正文与统计，只标截断（服务端已落 truncated）
-      markInterrupted(laneIds)
-    } else {
-      // 真失败（网络断/HTTP 错）：重拉历史对齐服务端落库结果，再提示
-      if (get().sessionId) {
-        await get().switchSession(get().sessionId)
-      }
-      set({ lastError: '连接中断，请重试' })
-    }
+    // 主动停止与真断线都要做的两件事：标截断 + 结算本轮工具行（`tool_result`
+    // 不会再来，不结算就永远转圈）。
+    markInterrupted(set, laneIds)
+    settleRunningTools(set, laneIds)
+    // 真断线：对账要等锁释放后做（见下面那段）；主动停止不提示、不对账
+    disconnected = !ctrl.signal.aborted
   } finally {
     releaseController()
     set({ streaming: false, queuePosition: null })
   }
+  // 真断线：与 EOF 同口径做**保守**对账
+  //
+  // 这里**不能**再 `switchSession(同一个 id)`：它是「先清空再灌历史」（见
+  // store/session.ts），而服务端在长工具中途还没落库本轮助手行——替换会把屏幕上
+  // 已经流出的正文连同 truncated 一起冲掉，只剩一条提问。
+  //
+  // 必须在 `streaming: false` **之后**：`refreshHistory` 在流式中直接跳过
+  // （store/session.ts），在 catch 里调等于空转，屏幕上就永远是那半截、历史也永远
+  // 追不上。
+  if (disconnected) {
+    await reconcileOrKeep(sessionId, get)
+    // 更具体的错误优先（error 帧里的 code/文案），没有才用断线这一句
+    set((s) => ({ lastError: s.lastError ?? '连接中断，已保留当前内容' }))
+  }
+  if (!outcome) return
+  // 收尾判定与断线自愈（回放补帧 + 历史对账）在**锁释放之后**做（在 try 里做的话
+  // `refreshHistory` 会被 `streaming` 拦住，而那正是断线对账必须替换转录的时刻）。
+  await settleAfterStream({
+    outcome,
+    sessionId,
+    handlers,
+    // 单栏传空栏清单：单栏事件照样带后端的 agent，拿它比对会误判成缺 done
+    lanes: multiColumn ? turnAgents : [],
+    laneIds,
+    laneIdOf,
+    // 用户按了停止：截断标记照旧，但**不**回放、**不**对账——那会把屏幕上已经
+    // 流出的正文整段换掉，正是「按了停止答案就没了」那个老问题。
+    aborted: ctrl.signal.aborted,
+    get,
+    set,
+  })
 }

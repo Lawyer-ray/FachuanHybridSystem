@@ -79,9 +79,18 @@ def test_generated_ts_exposes_run_id_on_every_event() -> None:
 
     ts = generate_ts()
     total = len(EVENT_MODELS)
-    # 每个事件类各出现一次 run_id / agent；多一个说明有分支漏声明，少一个说明生成器漏类
-    assert ts.count("run_id?: string") == total
-    assert ts.count("agent?: string") == total
+    # 每个事件类各出现一次 run_id / agent；多一个说明有分支漏声明，少一个说明生成器漏类。
+    # 必须按**整行**数（``^`` + ``$`` 多行模式）：``parent_run_id?: string`` 里含有
+    # 子串 ``run_id?: string``，用 ``str.count`` 会把 17 数成 34（2026-11-28 实测）。
+    import re
+
+    def count_field(name: str) -> int:
+        return len(re.findall(rf"^\s+{name}\?: .*$", ts, re.M))
+
+    assert count_field("run_id") == total
+    assert count_field("agent") == total
+    # 新增的父运行信封同样要逐类出现（漏了它，父子分栏在前端就无从判断）
+    assert count_field("parent_run_id") == total
     # 每个事件类型都出现在生成物里
     for model in EVENT_MODELS:
         tag = model.model_fields["type"].annotation.__args__[0]  # type: ignore[attr-defined]

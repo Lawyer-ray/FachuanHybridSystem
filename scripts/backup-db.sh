@@ -10,22 +10,26 @@
 # 磁盘故障 / 误操作 / 勒索软件 = 全所数据永久灭失，没有任何回退路径。
 #
 # 用法：
-#   scripts/backup-db.sh              # 备份（pg_dump + media 增量归档），内容未变则跳过
-#   scripts/backup-db.sh --force      # 强制备份
+#   scripts/backup-db.sh              # 备份（pg_dump -Fc + media 全量 tar.gz）
+#   scripts/backup-db.sh --cloud      # 同上，但云端同步失败即非 0 退出（适合手动跑）
 #   scripts/backup-db.sh --list       # 列出已有备份
 #   scripts/backup-db.sh --restore-db <file>   # 还原数据库（危险，需 --yes）
-#   scripts/backup-db.sh --verify     # 校验最近一份备份可读（restore --list）
+#   scripts/backup-db.sh --verify     # 校验最近一份备份可读（pg_restore --list）
 #
-# 建议 crontab（每天 2:30，含异机拷贝）：
-#   30 2 * * * cd /path/to/repo && scripts/backup-db.sh >> ~/.fachuan-backups/backup.log 2>&1
+# 定时：launchd 任务 com.user.fachuan-backup 每天 02:30 调用
+# （deploy/launchd/com.user.fachuan-backup.plist；安装: bash deploy/install.sh），
+# 手动立刻跑一次: make backup。不需要自己写 crontab。
 #
 # 环境变量：
-#   FACHUAN_DB_BACKUP_DIR   备份目录（默认 ~/.fachuan-backups/db）
-#   FACHUAN_BACKUP_KEEP     保留份数（默认 14）
-#   FACHUAN_BACKUP_REMOTE   可选的异机/外置盘目标目录（cp 过去，避免单盘故障）
-#   FACHUAN_BACKUP_SKIP_MEDIA=1   只备份数据库
+#   FACHUAN_DB_BACKUP_DIR       备份目录（默认 ~/.fachuan-backups/db）
+#   FACHUAN_BACKUP_KEEP         保留份数（默认 14）
+#   FACHUAN_BACKUP_REMOTE       可选的异机/外置盘目标目录（cp 过去，避免单盘故障）
+#   FACHUAN_BACKUP_TO_CLOUD     **默认开启**：不设也上传；设 0 才关闭云端同步
+#                               （无「作为系统备份目标」账号时静默跳过，不报错）
+#   FACHUAN_BACKUP_PASSPHRASE   可选云端备份加密口令（AES-256-GCM 流式加密后再上传）
+#   FACHUAN_BACKUP_SKIP_MEDIA=1 只备份数据库
 #
-# 退出码：0 成功（含"内容未变已跳过"）；非 0 失败（cron 可据此告警）。
+# 退出码：0 成功；非 0 失败（launchd 会记进 ~/Library/Logs/fachuan-backup.log）。
 
 set -euo pipefail
 
@@ -156,7 +160,7 @@ do_backup() {
   chmod 600 "$dump_file"
   info "  ✅ 数据库: $(du -h "$dump_file" | cut -f1)"
 
-  # ── media 增量归档 ──
+  # ── media 归档：每次整包全量 tar -czf（不是增量），文件名带时间戳 ──
   local media_file=""
   if [ "${FACHUAN_BACKUP_SKIP_MEDIA:-0}" != "1" ] && [ -d "$MEDIA_DIR" ]; then
     media_file="$BACKUP_DIR/media-${STAMP}.tar.gz"
@@ -182,11 +186,34 @@ do_backup() {
     fi
   fi
 
+  # ── 自动同步到 Admin 配置的备份目标账号（Google Drive 桌面目录 / 云存储） ──
+  # 默认开启：只要 Admin「云存储账号」里勾选了「作为系统备份目标」，无需改任何配置文件即自动同步
+  # （本脚本由 launchd 任务每天 02:30 调用）；设置 FACHUAN_BACKUP_TO_CLOUD=0 可显式关闭。
+  local cloud_uploaded=0
+  if [ "${FACHUAN_BACKUP_TO_CLOUD:-1}" != "0" ] || [ "${CLOUD_UPLOAD:-0}" = "1" ]; then
+    local py_bin="$BACKEND_DIR/.venv/bin/python"
+    if [ -x "$py_bin" ]; then
+      local cloud_args=( "$BACKEND_DIR/apiSystem/manage.py" backup_to_cloud --file "$dump_file" )
+      [ -n "$media_file" ] && cloud_args+=( --file "$media_file" )
+      [ "${CLOUD_UPLOAD:-0}" != "1" ] && cloud_args+=( --quiet-if-none )
+      if "$py_bin" "${cloud_args[@]}"; then
+        cloud_uploaded=1
+      else
+        warn "云存储同步失败（本地备份已保存于 $BACKUP_DIR）"
+        [ "${CLOUD_UPLOAD:-0}" = "1" ] && exit 1
+      fi
+    elif [ "${CLOUD_UPLOAD:-0}" = "1" ]; then
+      warn "未找到后端虚拟环境 Python ($py_bin)，跳过云端同步"
+    fi
+  fi
+
   prune_old "*.dump"
   prune_old "*.tar.gz"
 
   info "完成。保留最近 $KEEP 份于 $BACKUP_DIR"
-  [ -n "${FACHUAN_BACKUP_REMOTE:-}" ] || warn "未设置 FACHUAN_BACKUP_REMOTE：备份与本机同盘，磁盘故障仍会一起丢"
+  if [ -z "${FACHUAN_BACKUP_REMOTE:-}" ] && [ "$cloud_uploaded" != "1" ]; then
+    warn "未设置 FACHUAN_BACKUP_REMOTE 且未启用云端上传：备份与本机同盘，磁盘故障仍会一起丢"
+  fi
 }
 
 do_restore() {
@@ -207,14 +234,16 @@ do_restore() {
 main() {
   local mode="backup"
   local restore_file="" yes_flag=""
+  CLOUD_UPLOAD="${CLOUD_UPLOAD:-0}"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --force) mode="backup" ;;
+      --cloud) mode="backup"; CLOUD_UPLOAD=1 ;;
       --list) mode="list"; shift; continue ;;
       --verify) mode="verify"; shift; continue ;;
       --restore-db) mode="restore"; restore_file="${2:-}"; shift 2; continue ;;
       --yes) yes_flag="--yes"; shift; continue ;;
-      -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+      # 打印开头的连续注释块（不再按行号窗口取，避免头部一改就漏行/漏出代码）
+      -h|--help) awk 'NR > 1 && /^#/ {print; next} NR > 1 {exit}' "$0"; exit 0 ;;
       *) die "未知参数: $1" ;;
     esac
     shift

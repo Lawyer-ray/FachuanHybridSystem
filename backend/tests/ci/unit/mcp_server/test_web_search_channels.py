@@ -809,13 +809,15 @@ class _WidePool:
     def __init__(self, keys: list[str]) -> None:
         self.keys = keys
         self._i = 0
+        # 延迟到实例化再导入：本文件刻意不在模块层碰 Django（导入链会读配置）
+        self._lease_cls = importlib.import_module("apps.core.llm.key_pool").SlotLease
 
-    def acquire(self, model: str = "") -> int:
+    def acquire_slot(self, model: str = "", *, timeout: float | None = None, lease_ttl: float | None = None) -> Any:
         idx = self._i % len(self.keys)
         self._i += 1
-        return idx
+        return self._lease_cls(index=idx, key=self.keys[idx])
 
-    def release(self, idx: int, *, success: bool, model: str = "") -> None:
+    def release_slot(self, lease: Any, *, success: bool, model: str = "", **kwargs: Any) -> None:
         return None
 
 

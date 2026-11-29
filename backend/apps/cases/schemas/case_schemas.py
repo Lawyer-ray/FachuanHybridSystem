@@ -38,6 +38,13 @@ class CaseIn(ModelSchema):
     """
 
     contract_id: int | None = None
+    # 前序案件（裸 id）。项目页的「＋ 新建X案件」从**某张案件卡**上发起时带上它，
+    # 顶部程序链才能把「二审接的是一审」这类血缘存下来（前端 caseBranches 靠它分线）。
+    #
+    # 留空是常态，不是缺数据：从页头（不知道来源）、或上一阶段本身分叉（两个一审各进
+    # 各的执行）时都推不出唯一来源——**宁可留空，不猜**。填了就由 service 校验
+    # 「存在 + 属于同一委托」；补录走 CaseUpdate 的同名字段（那边还要判环）。
+    previous_case_id: int | None = None
     # 收案日期。模型上有默认值（date.today），但二审/执行这类后续程序常要回填
     # 真实收案日；不给这个字段就只能建完再去改，而 CaseUpdate 同样没有它。
     start_date: date | None = None
@@ -81,6 +88,14 @@ CASE_SCALAR_FIELDS: list[str] = [
     "preservation_amount",
     "cause_of_action",
     "current_stage",
+    # 案组（`Case.group_key` / `group_name`）：同 key 视为同一案组——一案多审级、
+    # 系列案。放在这份公共名单里，完整版与瘦身版天然同口径。
+    #
+    # 实测 2026-11-28：只有归档/复制路径会拷这两个字段，常规建案不写，库里基本为空。
+    # 所以前端只把它当**优先信号**（有就按它分组、没有就回落 previous_case 连通分量），
+    # 不是分组的前提。两个都是短字符串（64 / 255），空值不占响应体积。
+    "group_key",
+    "group_name",
 ]
 
 
@@ -92,6 +107,15 @@ class CaseOut(ModelSchema):
     supervising_authorities: list[SupervisingAuthorityOut]
     chats: list[CaseChatOut]
     contract_id: int | None
+    # 前序案件（`Case.previous_case` 的裸 id，不是嵌套对象）。
+    #
+    # 前端**唯一的**「本案接在哪个案件后面」信号（如二审接一审、执行接二审）。
+    # 合同详情页顶部原来把「合同勾选阶段 ∪ 案件阶段」铺成一条线性进度条，
+    # 同阶段多案只能标 ×N——而 ×N 会说假话：两个二审、只有一个进了执行时，
+    # 进度条读起来像「还差一个」。
+    # 没有它前端就只能按阶段猜关系，`docs/02-产品与方案/合同程序链多案件适配方案.md`
+    # 的 A/B 形态判定也就做不了。单案/系列案里 `previous_case` 本来就为空，故可空。
+    previous_case_id: int | None = None
     contacts: list[CaseContactOut] = []
 
     class Meta:
@@ -223,6 +247,12 @@ class CaseOut(ModelSchema):
         return getattr(obj, "contract_id", None)
 
     @staticmethod
+    def resolve_previous_case_id(obj: Any) -> int | None:
+        if isinstance(obj, dict):
+            return obj.get("previous_case_id")
+        return getattr(obj, "previous_case_id", None)
+
+    @staticmethod
     def resolve_case_numbers(obj: Any) -> list:
         return CaseOut._resolve_list_field(obj, "case_numbers")
 
@@ -253,6 +283,9 @@ class CaseUpdate(Schema):
     cause_of_action: str | None = None
     current_stage: str | None = None
     effective_date: str | None = None
+    # 补录/修正案作血缘（页面「关联前序案件」）。**显式传 null = 清空关系**；
+    # 不传则不动（API 层是 model_dump(exclude_unset=True)）。填了会判环 + 同委托。
+    previous_case_id: int | None = None
 
 
 class CaseCreateFull(Schema):

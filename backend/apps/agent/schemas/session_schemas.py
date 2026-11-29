@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ninja import Schema
+from pydantic import field_validator
+
+#: 幂等键的合法形态。上限 64 = ``AgentMessage.idempotency_key`` 的列宽（超了会被
+#: 数据库截断/拒写，那会把「去重」变成 500）；字符集覆盖 ``crypto.randomUUID()``
+#: 的 ``0-9a-f-`` 与常见的 ``nanoid``（``A-Za-z0-9_-``），别的形态一律不收。
+_IDEMPOTENCY_KEY_RE = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 
 
 class SessionIn(Schema):
@@ -98,6 +105,24 @@ class MessageIn(Schema):
     #: **默认 False**：成本随栏数线性增长，不能默认开。这不是会话级属性——律师
     #: 可以逐轮决定要不要对比，所以放在消息请求体而不是 ``SessionIn`` 里。
     dual: bool = False
+    #: 客户端幂等键：**同一次发送的重试必须复用同一个值**（换一次用户操作就换一个）。
+    #:
+    #: 服务端凭它在 ``(session, role, idempotency_key)`` 上判重（见
+    #: ``AgentMessage.Meta.constraints``）：同键的第二次提交不再建一轮、不调后端，
+    #: 只回一帧 ``code=duplicate_message``。空串 = 不去重（老客户端行为不变）。
+    #:
+    #: 非法（超 64 字符 / 字符集不对 / 非字符串）一律**归一成空串**而不是报错：
+    #: 这是防重复的增强项，不该让一个写坏的 key 把整条消息变成一个 422。
+    idempotency_key: str = ""
+
+    @field_validator("idempotency_key", mode="before")
+    @classmethod
+    def _normalize_idempotency_key(cls, value: Any) -> str:
+        """非法形态归一成空串（= 不去重），**永不抛**。"""
+        if not isinstance(value, str):
+            return ""
+        text = value.strip()
+        return text if _IDEMPOTENCY_KEY_RE.fullmatch(text) else ""
 
 
 class MessageOut(Schema):
@@ -143,3 +168,70 @@ class CompactOut(Schema):
     compacted: bool
     context_used_tokens: int | None = None
     context_total_tokens: int | None = None
+
+
+class SubtaskOut(Schema):
+    """一个子 agent 派发（主会话派出的只读调研任务）。
+
+    ``label`` / ``result_excerpt`` 是**裁剪后**的展示字段：``prompt`` 最长 4000 字、
+    ``result`` 是整段结论，原样塞进列表接口会让一次调研的响应变成几百 KB
+    （而律师要看的只是「在查什么 / 跑成什么样」）。全文另有承载：子会话自己的
+    消息表（``child_session``）。
+
+    ``status`` 不限取值：失败的、超时的、取消的都要能看到——「子任务挂了」正是
+    律师最需要知道的那种「已经没在跑」，藏起来会让人一直等。
+    """
+
+    subtask_id: str
+    kind: str
+    status: str
+    #: ``prompt[:120]``
+    label: str = ""
+    #: ``result[:400]``（未完成时为空串）
+    result_excerpt: str = ""
+    tokens: int = 0
+    duration_ms: int = 0
+    created_at: str
+    #: 未结束为空串（与 ``SessionOut.task_finished_at`` 同口径，不编造时间）
+    finished_at: str = ""
+
+
+class BackgroundItemOut(Schema):
+    """一条「后台还在跑」的工作。
+
+    ``kind`` 只有三种取值，三者所在进程不同（见 ``services/background.py`` 的模块
+    docstring），所以字段集取并集、不按 kind 分三个 schema：前端只渲染一行
+    ``label / status / 已跑时长``，分三种结构只会让渲染代码多三个分支。
+    """
+
+    #: turn（本进程断线续跑）| subtask（子 agent）| task（任务式会话）
+    kind: str
+    id: str
+    label: str = ""
+    status: str = ""
+    #: 跑这一轮的后端 kind；子任务为空串（它跑在子会话上）
+    agent: str = ""
+    #: ISO 时刻（前端据此算「已跑多久」，不传 duration——轮询每次都在变）
+    started_at: str = ""
+
+
+class BackgroundOut(Schema):
+    """某会话的「后台还有什么在跑」清单（``running`` = ``len(items)``）。"""
+
+    session_id: str
+    items: list[BackgroundItemOut] = []
+    running: int = 0
+
+
+class ToolCancelOut(Schema):
+    """单点取消的回执（「停下这一行工具」，不影响本轮其它工具与正文）。
+
+    ``ok=False`` 不是错误：工具可能早就跑完了、缓存也可能不可用——两种都只是一句话，
+    前端就地显示 ``reason``（不弹全局错误）。``tool_call_id`` 原样回传，前端据此确认
+    「这条回执对应哪一行」（并发点两行时不会串）。
+    """
+
+    ok: bool
+    #: 给律师看的一句话（成功时是「已请求取消…」）
+    reason: str = ""
+    tool_call_id: str = ""

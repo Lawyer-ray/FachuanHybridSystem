@@ -17,15 +17,19 @@
  * 时刻由调用方在事件到达时打点（本模块不读时钟，纯展示 + 一个本地 tick）。
  *
  * 这两个小组件也被 {@link ToolChips} 复用：chip 与整行对同一份状态必须说同一句话。
+ *
+ * `running` 的整行右边还挂一枚「停止这个工具」（{@link ToolStopButton}）：它取消的是
+ * **这一行**，不是整轮。停止按钮只在 running 出现（`paused` 没在跑，见 domain/tool-view）。
  */
 
 import { memo, useEffect, useState } from 'react'
-import { Check, Circle, Loader2, Minus, X } from 'lucide-react'
+import { Check, Circle, Loader2, Minus, Pause, X } from 'lucide-react'
 
 import { formatElapsed, formatToolContent, shortToolName, toolStateLabel, toolStateOf, toolSummary, type ToolState } from '../domain'
 import type { ChatMessage } from '../types'
 
 import { DiffBlock } from './markdown/DiffBlock'
+import { ToolStopButton } from './ToolStopButton'
 
 /**
  * 状态词（「已完成 / 失败 / 调用中」…），**只给读屏**（`sr-only`）。
@@ -38,7 +42,7 @@ export const ToolStateWord = memo(function ToolStateWord({ state }: { state: Too
   return <span className="sr-only">{toolStateLabel(state).text}</span>
 })
 
-/** 五态图标：preparing 灰点 / running 转圈 / ok 绿勾 / error 红叉 / stopped 灰横线。 */
+/** 六态图标：preparing 灰点 / running 转圈 / paused 暂停 / ok 绿勾 / error 红叉 / stopped 灰横线。 */
 export const ToolStateIcon = memo(function ToolStateIcon({
   state,
   className = 'h-3 w-3',
@@ -51,6 +55,11 @@ export const ToolStateIcon = memo(function ToolStateIcon({
     return <Circle className={`${cls} fill-muted-foreground/40 text-muted-foreground/40`} aria-hidden="true" />
   }
   if (state === 'running') return <Loader2 className={`${cls} animate-spin`} aria-hidden="true" />
+  // paused 不能复用转圈（转圈 = 马上有结果），也不能复用灰横线（那是「已中止」）：
+  // 它是在等外部资源，用一枚琥珀色暂停标
+  if (state === 'paused') {
+    return <Pause className={`${cls} text-amber-600 dark:text-amber-500`} aria-hidden="true" />
+  }
   if (state === 'ok') return <Check className={`${cls} text-emerald-600 dark:text-emerald-500`} aria-hidden="true" />
   if (state === 'error') return <X className={`${cls} text-destructive`} aria-hidden="true" />
   return <Minus className={`${cls} text-muted-foreground`} aria-hidden="true" />
@@ -96,6 +105,8 @@ export const ToolRow = memo(function ToolRow({ message }: { message: ChatMessage
           <ToolStateWord state={state} />
         </span>
         <ToolElapsed message={message} />
+        {/* 只有真在跑的才给停止按钮：paused 没在我们的进程里跑，给它一个停止是假承诺 */}
+        {state === 'running' && <ToolStopButton toolCallId={message.toolCallId} />}
       </summary>
       {rewrite && <DiffBlock original={rewrite.original} replacement={rewrite.replacement} filename={rewrite.filename} />}
       {/* 展开就直接看到原文：不再套一层「工具返回原文」的二次点击 */}

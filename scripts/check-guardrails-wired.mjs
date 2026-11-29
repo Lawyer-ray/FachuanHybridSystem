@@ -104,6 +104,14 @@ const ALLOWED_UNWIRED = new Map([
       "它不是「没人跑」——依赖它的静态护栏 tests/ci/unit/agent/test_key_scheduler.py（分配器语义）与 test_round_key_allocation.py（编排层分栏）在 CI 里跑。" +
       "本脚本在改动 key 分配 / 网关并发相关代码时手工跑一次，验证「三栏各用一把不同 key」在真实链路成立（含子进程后端）。",
   ],
+  [
+    "scripts/verify_key_broker_load.py",
+    "压测/端到端验收：要跑 300 并发这一档就必然把共享 CI 机打满（压测数字在抖动的小机器上还不可信），且要真 Redis（跨进程原子租约）+ 真启 Broker（uvicorn :8012）；" +
+      "--target broker 那一半还需要真网关与真实 Key，CI 容器没有凭据（它只能跑 --target self-test，自带 in-process 假上游）。" +
+      "它验的是**只有真跑才知道**的三件事：N 并发下 429 到底占多少（按容量换算的上界 vs 实测，差额来自 15s 有界排队）、P50/P95/P99 的真实形状、以及「峰值 active_total 是否越过 total_capacity」——超发不报错，只表现为网关偶发 429 被换 Key 重试吃掉，现场极难复现。" +
+      "它不是「没人跑」——同一套语义的静态护栏 tests/ci/unit/core/llm/test_redis_lease_and_broker.py（原子租约/幂等释放/满载背压 429/status 零明文）、test_key_pool_rate_limit.py（429 冷却口径）、test_key_pool_policy.py（失败分类）在 CI 里跑；" +
+      "本脚本在改动 broker.py / key_pool.py / redis_lease.py 的并发上限或排队逻辑时手工跑一次，把峰值/容量与 P99 贴进验收报告。",
+  ],
 ]);
 
 function readIfExists(relPath) {

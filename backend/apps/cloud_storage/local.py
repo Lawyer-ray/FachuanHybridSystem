@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from .protocols import CloudFileInfo
 
@@ -16,7 +18,7 @@ class LocalProvider:
     """Read/write files on the local filesystem via pathlib."""
 
     def __init__(self, root: str = "/") -> None:
-        self._root = Path(root).resolve()
+        self._root = Path(root).expanduser().resolve()
 
     def _resolve(self, path: str) -> Path:
         resolved = (self._root / path).resolve()
@@ -63,6 +65,29 @@ class LocalProvider:
         target = self._resolve(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
+
+    def upload_file(self, local_path: str | Path, remote_path: str) -> None:
+        """流式复制本地大文件到目标目录（适用于 Google Drive 桌面端同步目录/外置盘/NAS）。"""
+        target = self._resolve(remote_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(Path(local_path), target)
+
+    def test_connection(self) -> dict[str, Any]:
+        """检查本地/挂载同步目录是否存在且可写，并返回磁盘空间信息。"""
+        if not self._root.exists():
+            raise FileNotFoundError(f"目录不存在：{self._root}")
+        if not self._root.is_dir():
+            raise NotADirectoryError(f"路径不是目录：{self._root}")
+        if not os.access(self._root, os.W_OK):
+            raise PermissionError(f"目录不可写：{self._root}")
+        usage = shutil.disk_usage(self._root)
+        return {
+            "path": str(self._root),
+            "total_bytes": usage.total,
+            "used_bytes": usage.used,
+            "free_bytes": usage.free,
+            "writable": True,
+        }
 
     def mkdir(self, path: str) -> None:
         target = self._resolve(path)

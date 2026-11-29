@@ -53,6 +53,7 @@ def ensure_registered() -> None:
         _register_codex()
         _register_cline()
         _register_qoder()
+        _register_pydantic_ai()
         return
 
     # 延迟 import：pi_backend 会连带拉起 pi 的 rpc / 池依赖。
@@ -70,6 +71,7 @@ def ensure_registered() -> None:
     _register_codex()
     _register_cline()
     _register_qoder()
+    _register_pydantic_ai()
 
 
 def _register_dsh() -> None:
@@ -274,3 +276,26 @@ def _register_cline() -> None:
         return
 
     registry.register(ClineBackend())
+
+
+def _register_pydantic_ai() -> None:
+    """注册 pydantic-ai 后端；SDK 没装时静默降级（只登记一次）。
+
+    与 claude-agent / qoder 同构：``pydantic_ai_backend`` 顶层不 import ``pydantic_ai``，
+    这里通过 ``find_spec`` 探测可用性；``_attempted`` 只记失败过，注册表被 ``clear()``
+    清空后仍可重注册。
+    """
+    kind = "pydantic-ai"
+    if kind in registry.available_kinds():
+        return
+    if kind in _attempted:
+        return
+
+    from .pydantic_ai_backend import PydanticAiBackend, is_available
+
+    if not is_available():
+        _attempted.add(kind)
+        logger.info("pydantic-ai 未安装，pydantic-ai 后端不可用（其它后端不受影响）")
+        return
+
+    registry.register(PydanticAiBackend())

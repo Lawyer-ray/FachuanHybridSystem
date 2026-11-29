@@ -40,7 +40,13 @@ import { TurnRail } from './TurnRail'
 /** 分页按钮的显示门槛：历史一次性拉 200 条，到了这个数才可能还有更早的 */
 const OLDER_HISTORY_THRESHOLD = 200
 
-export function MessageList({ wide = false }: { wide?: boolean } = {}) {
+export function MessageList({
+  wide = false,
+  compactionEnabled = true,
+}: {
+  wide?: boolean
+  compactionEnabled?: boolean
+} = {}) {
   const messages = useCopilot((s) => s.messages)
   const approvals = useCopilot((s) => s.approvals)
   const pendingQuestions = useCopilot((s) => s.pendingQuestions)
@@ -218,7 +224,7 @@ export function MessageList({ wide = false }: { wide?: boolean } = {}) {
             ))}
           </div>
         )}
-        <ErrorNotice />
+        <ErrorNotice compactionEnabled={compactionEnabled} />
       </div>
       {/* 选中即引用的浮条（position: fixed，挂哪里都行；放在这里才能跟着列表的生命周期） */}
       <SelectionBarLayer />

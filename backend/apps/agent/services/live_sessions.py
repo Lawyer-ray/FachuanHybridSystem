@@ -140,12 +140,21 @@ def get_live_worker(session_id: str) -> str | None:
         return None
 
 
+def _is_self_worker(target: str) -> bool:
+    """目标 worker 就是本进程主机时跳过自转发，避免多一次无意义的本地 HTTP 回环。"""
+    from .chat import env as chat_env
+
+    return bool(target) and target == chat_env._worker_id()
+
+
 async def forward_steer_to_worker(session_id: str, message: str, target: str) -> dict[str, Any] | None:
     """P2-3：会话在其他 worker 运行时，把 steer 经 HTTP 转发到该 worker。
 
     成功（200）返回响应 JSON 供调用方装配回执；转发失败或非 200 返回
     ``None``，由调用方回退本 worker 处理。带 ``X-Internal-Token`` 服务间鉴权。
     """
+    if _is_self_worker(target):
+        return None
     internal_token = os.environ.get("FACHUAN_INTERNAL_TOKEN", "")
     try:
         async with httpx.AsyncClient(timeout=5.0) as http:
@@ -158,4 +167,41 @@ async def forward_steer_to_worker(session_id: str, message: str, target: str) ->
                 return dict(resp.json())
     except httpx.HTTPError:
         logger.warning("跨 worker steer 转发失败（%s），回退本 worker", target)
+    return None
+
+
+async def forward_follow_up_to_worker(session_id: str, message: str, target: str) -> dict[str, Any] | None:
+    """跨 worker 转发追问（``POST /sessions/{id}/follow-up``），语义与 ``forward_steer_to_worker`` 一致。"""
+    if _is_self_worker(target):
+        return None
+    internal_token = os.environ.get("FACHUAN_INTERNAL_TOKEN", "")
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            resp = await http.post(
+                f"http://{target}/api/v1/agent/sessions/{session_id}/follow-up",
+                json={"message": message},
+                headers={"X-Internal-Token": internal_token} if internal_token else {},
+            )
+            if resp.status_code == 200:
+                return dict(resp.json())
+    except httpx.HTTPError:
+        logger.warning("跨 worker follow-up 转发失败（%s），回退本 worker", target)
+    return None
+
+
+async def forward_clear_queue_to_worker(session_id: str, target: str) -> dict[str, Any] | None:
+    """跨 worker 转发撤回队列（``DELETE /sessions/{id}/queue``），语义与 ``forward_steer_to_worker`` 一致。"""
+    if _is_self_worker(target):
+        return None
+    internal_token = os.environ.get("FACHUAN_INTERNAL_TOKEN", "")
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            resp = await http.delete(
+                f"http://{target}/api/v1/agent/sessions/{session_id}/queue",
+                headers={"X-Internal-Token": internal_token} if internal_token else {},
+            )
+            if resp.status_code == 200:
+                return dict(resp.json())
+    except httpx.HTTPError:
+        logger.warning("跨 worker clear_queue 转发失败（%s），回退本 worker", target)
     return None

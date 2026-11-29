@@ -21,6 +21,9 @@ openapi-check: ## 校验 backend/openapi.json 与代码是否一致（漂移则�
 openapi-refresh: ## 刷新 openapi 产物（backend/openapi.json + frontend TS 类型）
 	@bash scripts/check-openapi-fresh.sh --write
 
+changelog-new: ## 原子分配一个 changelog 版本号并落地骨架（LINE=... TITLE=...，换线再加 NEW_LINE=1）
+	@bash scripts/changelog-new.sh $(if $(LINE),--line '$(LINE)') $(if $(TITLE),--title '$(TITLE)') $(if $(NEW_LINE),--new-line)
+
 approval-parity: ## 审批分级跨语言一致性：Node 真执行 approval-rules.ts，对同一份向量比 Python 期望值
 	@node scripts/check-approval-parity.mjs
 
@@ -49,7 +52,7 @@ pr-ready: ## 开 PR 前的一键自检（迁移三道闸门 + worktree 收尾 + 
 	@echo "── 审批分级跨语言一致性 ──"
 	@node scripts/check-approval-parity.mjs
 	@echo "── 快速 CI（ruff / mypy / tsc / eslint / build）──"
-	@bash scripts/ci-local.sh --quick
+	@FACHUAN_CHANGELOG_STRICT=1 bash scripts/ci-local.sh --quick
 	@echo "\n✅ pr-ready 全绿：可以开 PR 了（迁移已在本地库应用）"
 
 ci-backend-full: ## 仅后端 CI（完整模式，需要 PostgreSQL）
@@ -87,6 +90,22 @@ mcp-fingerprint: ## 打印代码侧（离线）工具面指纹（与 make mcp-ve
 mcp-if-stale: ## 只在工具面指纹变了才重启共享 MCP（指纹只看注册元数据，看不见「只改实现」）
 	@bash scripts/shared_mcp.sh restart --if-stale
 
+# ── 中央 LLM Key Broker 运维（:8012，Redis 原子租约 + 429 自动换 Key）──
+broker: ## 启动/重启中央 Key Broker（127.0.0.1:8012）
+	@bash scripts/key_broker.sh restart
+
+broker-stop: ## 停止中央 Key Broker
+	@bash scripts/key_broker.sh stop
+
+broker-status: ## 查看中央 Key Broker 状态与健康检查
+	@bash scripts/key_broker.sh status
+
+broker-logs: ## 跟随中央 Key Broker 日志（tail -f）
+	@bash scripts/key_broker.sh logs
+
+broker-health: ## 探活中央 Key Broker (/healthz)
+	@bash scripts/key_broker.sh health
+
 e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confirm/guarded 四条链路（需 5090/8002/8011 在跑）
 	cd backend && env -u PYTHONHOME -u PYTHONPATH DB_NAME=fachuan_dev .venv/bin/python ../scripts/e2e/ui_action_smoke.py --require
 
@@ -107,27 +126,36 @@ install-hooks: ## 安装 git pre-push hook（推送前自动运行本地 CI）
 publish: ## 发布公网栈（前端构建 + collectstatic，构建即生效）
 	@bash deploy/publish.sh
 
-prod-restart: ## 重启公网后端 gunicorn + qcluster（发布后端代码后执行）
+prod-restart: ## 重启公网后端 key-broker + gunicorn + qcluster（发布后端代码后执行）
 	@bash scripts/ensure_postgres.sh
+	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-key-broker 2>/dev/null || true
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-gunicorn
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-qcluster
-	@echo "$(GREEN)✓ gunicorn + qcluster 已重启$(NC)"
+	@echo "$(GREEN)✓ key-broker + gunicorn + qcluster 已重启$(NC)"
 
-stop: ## 停止公网栈三服务（停后 app.xlaw.top 返回 502；重启 Mac 会自启）
-	@for svc in nginx gunicorn qcluster; do \
+stop: ## 停止公网栈服务（停后 app.xlaw.top 返回 502；重启 Mac 会自启）
+	@for svc in nginx gunicorn qcluster key-broker; do \
 		launchctl bootout gui/$(shell id -u)/com.user.fachuan-$$svc 2>/dev/null && echo "✓ 已停止 $$svc" || echo "- $$svc 本就不在运行"; \
 	done
 	@echo "$(YELLOW)公网栈已停止。注意：直接 kill 进程会被 KeepAlive 立即拉活，停止必须用本命令（bootout 注销）$(NC)"
 
-start: ## 启动公网栈三服务（plist 未安装时先跑 bash deploy/install.sh）
+start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.sh）
 	@bash scripts/ensure_postgres.sh
-	@for svc in nginx gunicorn qcluster; do \
+	@for svc in key-broker nginx gunicorn qcluster; do \
 		launchctl bootstrap gui/$(shell id -u) $(HOME)/Library/LaunchAgents/com.user.fachuan-$$svc.plist 2>/dev/null && echo "✓ 已启动 $$svc" || echo "- $$svc 启动失败或已在运行，检查: launchctl list | grep fachuan"; \
 	done
 	@echo "$(GREEN)公网栈已启动$(NC)"
 
-prod-logs: ## 跟随公网栈日志（gunicorn + nginx + qcluster）
-	@tail -f $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
+prod-logs: ## 跟随公网栈日志（key-broker + gunicorn + nginx + qcluster）
+	@tail -f $(HOME)/Library/Logs/fachuan-key-broker.log $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
+
+# ── 每日备份（launchd com.user.fachuan-backup，每天 02:30；安装: bash deploy/install.sh）──
+backup: ## 立刻跑一次备份（pg_dump + media 全量包 + 云端同步；云端失败即非 0 退出）
+	@bash scripts/backup-db.sh --cloud
+
+backup-status: ## 查看每日备份任务是否已装载 + 最近的备份文件
+	@launchctl list | grep -F com.user.fachuan-backup || echo "- com.user.fachuan-backup 未加载（首次: bash deploy/install.sh；日志: $(HOME)/Library/Logs/fachuan-backup.log）"
+	@bash scripts/backup-db.sh --list | head -n 8
 
 help: ## 显示帮助信息
 	@echo "$(GREEN)法穿SI Copilot - 本地 CI$(NC)"
@@ -144,4 +172,4 @@ help: ## 显示帮助信息
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
-.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale e2e-ui-action guardrails approval-parity
+.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new

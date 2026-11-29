@@ -31,6 +31,9 @@ const h = vi.hoisted(() => ({
   folders: vi.fn(),
   svcStream: vi.fn(),
   phaseList: vi.fn(),
+  advisorWb: vi.fn(),
+  crossBorderWb: vi.fn(),
+  specialProgress: vi.fn(),
   header: vi.fn(),
   listFolderEntries: vi.fn(),
 }))
@@ -132,13 +135,23 @@ vi.mock('./PhaseListCard', () => ({
   },
 }))
 vi.mock('./nonlit-workbench', () => ({
-  AdvisorWorkbench: () => <div>ADVISOR_WB</div>,
-  CrossBorderWorkbench: () => <div>CROSSBORDER_WB</div>,
-  SpecialPhaseWorkbench: () => <div>SPECIAL_WB</div>,
+  AdvisorWorkbench: (props: Record<string, unknown>) => {
+    h.advisorWb(props)
+    return <div>ADVISOR_WB</div>
+  },
+  CrossBorderWorkbench: (props: Record<string, unknown>) => {
+    h.crossBorderWb(props)
+    return <div>CROSSBORDER_WB</div>
+  },
+}))
+vi.mock('./nonlit/special-progress-card', () => ({
+  SpecialProgressCard: (props: Record<string, unknown>) => {
+    h.specialProgress(props)
+    return <div>SPECIAL_PROGRESS</div>
+  },
 }))
 vi.mock('./ContractFileOverlays', () => ({ ContractFileOverlays: () => <div>OVERLAYS</div> }))
 vi.mock('./PaymentDialog', () => ({ PaymentDialog: () => <div>PAY_DIALOG</div> }))
-vi.mock('./InvoicePoolDialog', () => ({ InvoicePoolDialog: () => <div>INVOICE_DIALOG</div> }))
 
 import { MemoryRouter } from 'react-router'
 
@@ -230,13 +243,26 @@ describe('NonLitDetailPage · 工作台分流', () => {
     expect(h.rail.mock.calls[0]![0]).toMatchObject({ showFolder: true })
   })
 
-  it('special → 专项工作台 + 阶段与交付物表 + 右栏让位给阶段目录', () => {
+  it('顾问工作台的入参全是真实来源：合同 + 扫描到的事项 + 今天（不再自带演示数据）', () => {
+    h.svc = { ...h.svc, items: [{ date: '2026-11-12', kind: '咨询', title: '起草律师函', status: 'done' }] }
+    renderPage()
+    const props = h.advisorWb.mock.calls[0]![0] as Record<string, unknown>
+    expect(props.deal).toBeTruthy()
+    expect(props.items).toEqual(h.svc.items)
+    expect(typeof props.today).toBe('string')
+    // 演示时代这里没有任何入参（组件自己读 DEMO_*），有了入参才谈得上真数据
+    expect(Object.keys(props).sort()).toEqual(['deal', 'items', 'today'])
+  })
+
+  it('special → 阶段进度读数 + 阶段与交付物表 + 右栏让位给阶段目录', () => {
     h.page = basePage({ deal: deal({ caseType: 'special' }) })
     h.special = { ...h.special, tree: [{ key: 'a', name: '尽职调查', acceptance: '', open: false, startDate: '', folders: [], deliverables: [] }] }
     renderPage()
-    expect(screen.getByText('SPECIAL_WB')).toBeTruthy()
+    // 专项线不套演示工作台：主交互就是下面那张真表，上面只给只读读数
+    expect(screen.getByText('SPECIAL_PROGRESS')).toBeTruthy()
     expect(screen.getByText('PHASE_LIST')).toBeTruthy()
     expect(screen.queryByText('SERVICE_STREAM')).toBeNull()
+    expect(h.specialProgress.mock.calls[0]![0]).toMatchObject({ tree: h.special.tree })
     expect(h.rail.mock.calls[0]![0]).toMatchObject({ showFolder: false })
     expect(screen.getByText('FOLDERS:1')).toBeTruthy()
   })
@@ -245,7 +271,7 @@ describe('NonLitDetailPage · 工作台分流', () => {
     h.page = basePage({ deal: deal({ caseType: 'special', client: '泰国工厂租赁合同审查' }) })
     renderPage()
     expect(screen.getByText('CROSSBORDER_WB')).toBeTruthy()
-    expect(screen.queryByText('SPECIAL_WB')).toBeNull()
+    expect(screen.queryByText('SPECIAL_PROGRESS')).toBeNull()
     // 跨境页仍属专项：阶段表照常渲染
     expect(screen.getByText('PHASE_LIST')).toBeTruthy()
   })
@@ -310,8 +336,8 @@ describe('NonLitDetailPage · 右栏与下一程序', () => {
     expect(props.team).toEqual([])
     expect(props.deadlines).toEqual([{ id: 1 }])
     expect(props.moneyRows).toEqual([['标的额', '¥1,000']])
-    // 四个动作都是函数：新增期限 / 新增收款 / 发票池 / 开文件 / 发起审查
-    for (const fn of ['onAddDue', 'onAddPayment', 'onOpenInvoices', 'onOpenFile', 'onReviewFile']) {
+    // 动作都是函数：新增期限 / 新增收款 / 开文件 / 发起审查（发票池入口已删，见 RailFees）
+    for (const fn of ['onAddDue', 'onAddPayment', 'onOpenFile', 'onReviewFile']) {
       expect(typeof props[fn]).toBe('function')
     }
   })

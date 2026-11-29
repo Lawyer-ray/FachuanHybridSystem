@@ -7,12 +7,16 @@
  */
 
 import { SOCIAL_LOGIN_ERROR_TEXT, type SocialLoginErrorCode } from './constants'
+import { isSameOriginPath } from './post-login-path'
 
-/** 只允许站内相对路径，拒绝 //evil.com 这类开放重定向 */
+/**
+ * 只允许站内路径，否则回落首页。
+ *
+ * `redirect` 直接来自 `window.location.search`（外部真正可控），判据必须与登录后落点
+ * 完全一致 —— 否则两处口径一宽一窄，宽的那处就是开放重定向漏洞。
+ */
 export function sanitizeRedirect(raw: string | null): string {
-  if (!raw) return '/'
-  if (!raw.startsWith('/') || raw.startsWith('//')) return '/'
-  return raw
+  return isSameOriginPath(raw) ? raw : '/'
 }
 
 /** 把后端回调的 error 参数映射为可读文案；未知错误码统一归一，避免把后端细节透给用户 */

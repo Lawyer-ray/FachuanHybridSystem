@@ -32,12 +32,14 @@ from apps.agent.errors import (
     SessionNotFoundError,
     ToolArgumentsError,
     TooManyAgentsError,
+    TurnStillRunningError,
     UpstreamTimeoutError,
     default_message_for,
     project,
 )
 from apps.agent.pi.pool import PoolQueueTimeoutError
 from apps.agent.pi.rpc_client import PiError, PiNotAvailableError
+from apps.agent.services.live_sessions import SessionBusyError
 from apps.agent.sse_types import ErrorEvent
 
 #: 已发布的 code 全表。**改这个集合等于改线路契约**：新增可以（同时让前端加
@@ -53,6 +55,8 @@ _PUBLISHED_CODES = {
     "auth_failed",
     "session_not_found",
     "too_many_agents",
+    "duplicate_message",
+    "turn_still_running",
     "unknown",
 }
 
@@ -95,7 +99,7 @@ def test_typed_error_projects_code_scope_and_detail() -> None:
 
 
 def test_every_typed_error_projects_its_own_code() -> None:
-    """10 类 + 兜底：各自投影成自己的 code，不会互相串。"""
+    """各类 + 兜底：各自投影成自己的 code，不会互相串。"""
     cases: list[tuple[AgentError, str, str]] = [
         (RateLimitedError(), "rate_limited", "account"),
         (QuotaExceededError(), "quota_exceeded", "account"),
@@ -107,6 +111,7 @@ def test_every_typed_error_projects_its_own_code() -> None:
         (AuthFailedError(), "auth_failed", "account"),
         (SessionNotFoundError(), "session_not_found", "request"),
         (TooManyAgentsError(), "too_many_agents", "request"),
+        (TurnStillRunningError(), "turn_still_running", "request"),
         (AgentError(), "unknown", "unknown"),
     ]
     for exc, code, scope in cases:
@@ -239,6 +244,27 @@ def test_pi_error_keeps_legacy_message_when_unclassified() -> None:
     assert frame["message"] == "pi 运行失败，请稍后重试（详见服务端日志）"
 
 
+def test_session_busy_is_turn_still_running() -> None:
+    """同会话上一轮仍在跑：不能再说成「运行失败」（用户会当成故障去重发 / 报障）。
+
+    真实现场：客户端断线后本轮交给 detached 后台续跑（不加锁地一直跑到 ≤1800s），
+    pi 的 live session 仍登记着；这期间用户在同一会话再发一句，``register`` 抛
+    ``SessionBusyError``——它只是 ``RuntimeError``，没有专属分支时落到兜底的
+    ``unknown``，律师看到的是假故障，而真答案其实正在后台写。
+    """
+    frame = project(SessionBusyError("会话 s-1234 已有运行中的对话"), agent="pi")
+
+    assert frame["code"] == "turn_still_running"
+    assert frame["scope"] == "request"
+    # 可执行：既要说「等」，也要说「刷新就能看到」——否则律师唯一能做的就是重发
+    assert "稍候" in frame["message"]
+    assert "刷新" in frame["message"]
+    assert frame["message"] != AgentError.default_message
+    # 分类结论代替原文（异常里那句带会话 id 的文案不进线路帧）
+    assert frame["detail"] == {"reason": "turn_still_running"}
+    assert "s-1234" not in json.dumps(frame, ensure_ascii=False)
+
+
 def test_lookup_error_is_capability_unsupported() -> None:
     """未知 agent kind（``get_backend`` 抛 ``LookupError``）→ 前端提示「换一栏」。"""
     frame = project(LookupError("unknown backend"), agent="nope")
@@ -264,6 +290,7 @@ def test_unknown_exception_carries_exc_type_for_triage() -> None:
         PiNotAvailableError("x"),
         PoolQueueTimeoutError("x"),
         PiError("x"),
+        SessionBusyError("x"),
         LookupError("x"),
         ValueError("x"),
     ],

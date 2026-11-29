@@ -28,6 +28,8 @@ export type ErrorCode =
   | 'session_not_found'
   | 'auth_failed'
   | 'too_many_agents'
+  | 'duplicate_message'
+  | 'turn_still_running'
   | 'unknown'
 
 /**
@@ -131,6 +133,26 @@ export const CODE_TABLE: Record<ErrorCode, CodeProfile> = {
     kind: 'capability',
     severity: 'warn',
     hint: '一次同时问的栏数超过后端上限。先取消勾选一栏再发，不必新开会话。',
+    resendable: false,
+  },
+  duplicate_message: {
+    // 「本轮已结束」而不是「本轮未做」：这一轮根本没开始跑，因为它**早就跑过了**
+    // （幂等键命中）。标成失败/未知会让律师以为后端拒绝了他，于是再发一遍——
+    // 而再发一遍还会撞同一道去重墙。
+    kind: 'turn_ended',
+    severity: 'info',
+    hint: '这条消息之前已经提交过了，服务端不会重复执行。本轮的答案稍后会自动出现在会话里，不用再发一次。',
+    resendable: false,
+  },
+  turn_still_running: {
+    // 与 `duplicate_message` 同一档「本轮没跑成，但不是故障」：上一轮还在后台写答案
+    // （断线后转后台续跑），这一句被同会话并发闸门挡了。标 error 会让律师去报障，
+    // 而他要的答案就在那轮里——所以 severity 只到 info、不推任何重发。
+    kind: 'turn_ended',
+    severity: 'info',
+    // 后端发不出「还剩多久」（抛错点不知道那一轮跑到哪了），所以这里不写秒数，
+    // 只给两条现在就能做的事：等，或刷新看结果。
+    hint: '上一轮还在后台收尾（断线后会继续跑），答案写完会自己出现在本会话：稍等一会儿，或刷新 / 切走再切回来查看；此刻重发仍会被同一道闸门拦下。',
     resendable: false,
   },
   unknown: {

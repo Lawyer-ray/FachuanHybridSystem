@@ -33,28 +33,40 @@ vi.mock('sonner', () => ({ toast: vi.fn() }))
 import { SKILL_DELIVERY_HINTS } from '../store/backends'
 import { useSkillSlash } from './use-skill-slash'
 
-function option(kind: string, skillDelivery: 'tool_only' | 'prompt') {
+function option(kind: string, skillDelivery: 'tool_only' | 'prompt', extraCaps: Record<string, unknown> = {}) {
   return {
     kind,
     label: kind,
     description: '',
     available: true,
     reason: '',
-    capabilities: { streaming: true, skill_delivery: skillDelivery },
+    capabilities: { streaming: true, skill_delivery: skillDelivery, ...extraCaps },
   }
 }
 
 const pi = option('pi', 'prompt')
 const codex = option('codex', 'tool_only')
+const qoder = option('qoder', 'prompt', { compaction: false })
+const pydanticAi = option('pydantic-ai', 'prompt', { compaction: true })
 
-function renderSlash() {
+function renderSlash(compactionEnabled?: boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return renderHook(() => useSkillSlash({ text: '/', setText: vi.fn(), textareaRef: { current: null }, setCaret: vi.fn() }), {
-    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
-  })
+  return renderHook(
+    () =>
+      useSkillSlash({
+        text: '/',
+        setText: vi.fn(),
+        textareaRef: { current: null },
+        setCaret: vi.fn(),
+        ...(compactionEnabled !== undefined ? { compactionEnabled } : {}),
+      }),
+    {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    },
+  )
 }
 
-describe('useSkillSlash：技能送达三态提示', () => {
+describe('useSkillSlash：技能送达三态提示与 compaction 门控', () => {
   it('全支持：不弹任何降级提示', () => {
     storeMock.backends = [pi]
     storeMock.answerAgents = ['pi']
@@ -75,5 +87,25 @@ describe('useSkillSlash：技能送达三态提示', () => {
     storeMock.selectedAgentKind = 'codex'
     renderSlash()
     expect(toast).toHaveBeenCalledWith(SKILL_DELIVERY_HINTS.tool_only)
+  })
+
+  it('未传 compactionEnabled 时：首轮勾选 pydantic-ai 保留 compact，回落到 compaction=false 的 qoder 时隐藏 compact', () => {
+    storeMock.backends = [qoder, pydanticAi]
+    storeMock.selectedAgentKind = 'qoder'
+    storeMock.answerAgents = ['pydantic-ai']
+    const { result: r1 } = renderSlash()
+    expect(r1.current.items.some((i) => i.id === 'compact')).toBe(true)
+
+    storeMock.answerAgents = []
+    const { result: r2 } = renderSlash()
+    expect(r2.current.items.some((i) => i.id === 'compact')).toBe(false)
+    expect(r2.current.items.some((i) => i.id === 'manage-skills')).toBe(true)
+  })
+
+  it('显式传 compactionEnabled=false 时隐藏 compact', () => {
+    storeMock.backends = [pydanticAi]
+    storeMock.answerAgents = ['pydantic-ai']
+    const { result } = renderSlash(false)
+    expect(result.current.items.some((i) => i.id === 'compact')).toBe(false)
   })
 })
