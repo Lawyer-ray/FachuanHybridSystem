@@ -27598,7 +27598,7 @@
             }
           }
         },
-        "description": "运行中插话：在当前 assistant turn 的工具调用之后、下次模型调用之前生效。\n\nP2-3 跨 Worker：Redis 路由表发现会话在其他 worker → HTTP 转发。\n用于「agent 写到一半发现要改方向」，不必停止重发。",
+        "description": "运行中插话：在当前 assistant turn 的工具调用之后、下次模型调用之前生效。\n\nP2-3 跨 Worker：Redis 路由表发现会话在其他 worker → HTTP 转发。\n用于「agent 写到一半发现要改方向」，不必停止重发。\n\n``auth=None`` 不是去掉鉴权：:func:`_resolve_caller` 仍验 JWT/session，\nworker 转发则走 ``X-Internal-Token`` + ``X-Internal-User-Id``。",
         "tags": [
           "Agent 对话"
         ],
@@ -27611,12 +27611,7 @@
             }
           },
           "required": true
-        },
-        "security": [
-          {
-            "JWTOrSessionAuth": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/agent/sessions/{session_id}/follow-up": {
@@ -27659,11 +27654,39 @@
             }
           },
           "required": true
-        },
-        "security": [
+        }
+      }
+    },
+    "/api/v1/agent/sessions/{session_id}/abort": {
+      "post": {
+        "operationId": "apps_agent_api_chat_api_abort_running_session",
+        "summary": "Abort Running Session",
+        "parameters": [
           {
-            "JWTOrSessionAuth": []
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
           }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AbortOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "中止当前运行（用户点「停止」的服务端入口）。\n\n此前「停止」只断开 SSE，后端按 detached 继续跑完（见 ``chat/detached.py``）。\n这里调 :meth:`LiveBackendHandle.abort` 把取消送到真正在跑的后端；\n``asyncio.CancelledError`` 由编排层按 ``cancelled`` 收尾，不是失败——\n``abort()`` 只发取消信号、不 await 被取消的 ``run_task``，所以取消不会\n变成这个 HTTP 请求的 500。",
+        "tags": [
+          "Agent 对话"
         ]
       }
     },
@@ -27697,11 +27720,6 @@
         "description": "撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。",
         "tags": [
           "Agent 对话"
-        ],
-        "security": [
-          {
-            "JWTOrSessionAuth": []
-          }
         ]
       }
     },
@@ -61977,6 +61995,25 @@
           "message"
         ],
         "title": "SteerIn",
+        "type": "object"
+      },
+      "AbortOut": {
+        "description": "中止回执。``disposition``：``aborted``（已送达）/ ``not_running``（刚好已结束）。",
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "disposition": {
+            "title": "Disposition",
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "disposition"
+        ],
+        "title": "AbortOut",
         "type": "object"
       },
       "ClearQueueOut": {

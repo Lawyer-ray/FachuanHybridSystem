@@ -11892,6 +11892,9 @@ export interface paths {
          *
          *     P2-3 跨 Worker：Redis 路由表发现会话在其他 worker → HTTP 转发。
          *     用于「agent 写到一半发现要改方向」，不必停止重发。
+         *
+         *     ``auth=None`` 不是去掉鉴权：:func:`_resolve_caller` 仍验 JWT/session，
+         *     worker 转发则走 ``X-Internal-Token`` + ``X-Internal-User-Id``。
          */
         post: operations["apps_agent_api_chat_api_steer_running_session"];
         delete?: never;
@@ -11914,6 +11917,32 @@ export interface paths {
          * @description 追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。
          */
         post: operations["apps_agent_api_chat_api_follow_up_running_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/sessions/{session_id}/abort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Abort Running Session
+         * @description 中止当前运行（用户点「停止」的服务端入口）。
+         *
+         *     此前「停止」只断开 SSE，后端按 detached 继续跑完（见 ``chat/detached.py``）。
+         *     这里调 :meth:`LiveBackendHandle.abort` 把取消送到真正在跑的后端；
+         *     ``asyncio.CancelledError`` 由编排层按 ``cancelled`` 收尾，不是失败——
+         *     ``abort()`` 只发取消信号、不 await 被取消的 ``run_task``，所以取消不会
+         *     变成这个 HTTP 请求的 500。
+         */
+        post: operations["apps_agent_api_chat_api_abort_running_session"];
         delete?: never;
         options?: never;
         head?: never;
@@ -28226,6 +28255,16 @@ export interface components {
         SteerIn: {
             /** Message */
             message: string;
+        };
+        /**
+         * AbortOut
+         * @description 中止回执。``disposition``：``aborted``（已送达）/ ``not_running``（刚好已结束）。
+         */
+        AbortOut: {
+            /** Success */
+            success: boolean;
+            /** Disposition */
+            disposition: string;
         };
         /**
          * ClearQueueOut
@@ -45819,6 +45858,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SteerOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_chat_api_abort_running_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AbortOut"];
                 };
             };
         };
