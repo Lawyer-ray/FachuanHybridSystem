@@ -32,6 +32,29 @@ _KNOWN_CONTEXT_WINDOWS: dict[str, int] = {
 }
 
 
+def _normalize_model_key(model_id: str) -> str:
+    """模型名归一：只留字母数字并转小写（``kimi-2.6`` / ``kimi26`` / ``Kimi_2.6`` → 同一个键）。"""
+    return "".join(ch for ch in (model_id or "").lower() if ch.isalnum())
+
+
+def declared_context_window(model_id: str) -> int:
+    """该模型的上下文窗口声明（未知返回 0，**不做猜测**）。
+
+    存在的理由：agent 后端要决定「何时开始自动压缩」，而 pydantic-ai / pi 两个后端
+    各自维护一份模型名→窗口的表必然漂移（历史上 `pydantic_ai_history` 把 `kimi-2.6`
+    写成 256k，而这里声明的是 1M，同一段对话换个后端就突然开始摘要）。所以两边
+    都只能从这里取真值，未知时才回落到各自的代码默认值 + 环境变量。
+    """
+    key = _normalize_model_key(model_id)
+    if not key:
+        return 0
+    for name, window in _KNOWN_CONTEXT_WINDOWS.items():
+        declared = _normalize_model_key(name)
+        if declared and (declared == key or declared in key):
+            return int(window or 0)
+    return 0
+
+
 def _make_model(model_id: str, context_window: int = 0) -> dict[str, Any]:
     """构建标准模型字典"""
     ctx = context_window or _KNOWN_CONTEXT_WINDOWS.get(model_id, 0)

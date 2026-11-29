@@ -58,10 +58,32 @@ _LATEST_USER_MARKER = "\n\n【最新用户消息】\n"
 MAX_CACHED_SESSIONS = 128
 
 #: 默认上下文窗口预算与触发自动压缩水位比例（可由环境变量覆盖）。
+#:
+#: ## 为什么默认是 1,000,000（而不是 128k / 256k）
+#:
+#: 这个数只决定**什么时候开始自动压缩**，不是发给上游的能力声明。声明得比真实窗口小，
+#: 模型明明装得下也会被提前摘要（多栏/综合结论那种「一次喂五栏全文」的场景直接被吃掉
+#: 一半上下文）；声明得比真实窗口大，才会在真实上限处被网关 400。
+#:
+#: 与 pi 侧同一口径：`pi/model_config.DEFAULT_CONTEXT_WINDOW` 自 2026-11-22 起也是 1M
+#: （业务方决定，`model_list_service._KNOWN_CONTEXT_WINDOWS["kimi26"] = 1_000_000` 同源）。
+#: 两个后端对同一个模型给出不同预算时，用户看到的是「同一段对话换了后端就突然开始
+#: 摘要」，所以这里默认值必须与 pi 对齐；某部署的模型实际只有 256K 时，设
+#: `FACHUAN_CONTEXT_WINDOW=262144`（与 pi 共用同一个开关）即可，不用改代码。
 CONTEXT_WINDOW_ENV = "FACHUAN_PYDANTIC_AI_CONTEXT_WINDOW"
+#: 全系统共享的上下文预算开关（与 pi 同一个变量）。比专用变量优先级低、比模型表高。
+SHARED_CONTEXT_WINDOW_ENV = "FACHUAN_CONTEXT_WINDOW"
 COMPACT_RATIO_ENV = "FACHUAN_PYDANTIC_AI_COMPACT_RATIO"
-DEFAULT_CONTEXT_WINDOW = 128_000
+DEFAULT_CONTEXT_WINDOW = 1_000_000
 DEFAULT_COMPACT_RATIO = 0.78
+
+#: 上游报「超窗」时假定真实窗口不低于此值，用它做保守压缩目标。
+#:
+#: SDK 对一次请求只允许 **一次** 超窗重试（`_agent_graph._StreamAttempt.retry_overflow`，
+#: 且被计费过的尝试不重试）。若压缩后依旧超过真实窗口，第二次 400 会直接抛给律师、
+#: 整轮回答丢失。所以这条路径不能用（可能偏大的）水位阀值做目标：按 200k 保守压，
+#: 宁可多摘要一轮，也不要第二次 400。
+OVERFLOW_ASSUMED_WINDOW = 200_000
 
 #: 压缩时保留在尾部的最近完整消息条数（最少 4 条）。
 KEEP_RECENT_MESSAGES = 8
@@ -82,37 +104,78 @@ LEGAL_COMPACTION_SYSTEM_PROMPT = (
 )
 
 
-#: 常见模型上下文窗口参考值（环境变量 ``FACHUAN_PYDANTIC_AI_CONTEXT_WINDOW`` 始终优先覆盖）。
+#: 模型名 → 已知窗口的**兜底表**（仅在两个环境变量都没设、且平台模型清单也没有该模型时用）。
+#:
+#: 优先级（见 :func:`context_window_tokens`）：专用 env → 共享 env（与 pi 同一个）→
+#: 平台模型清单声明（`model_list_service.declared_context_window`，单一真值源）→ 本表 → 1M。
+#: kimi 系列不进本表：它的 1M 口径由平台模型清单声明（`_KNOWN_CONTEXT_WINDOWS["kimi26"]`），
+#: 在这里再写一份 256k 会让两个后端对同一模型给出不同预算。
 _MODEL_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
-    ("kimi-2.6", 256_000),
-    ("kimi-k2", 256_000),
     ("claude", 200_000),
     ("anthropic", 200_000),
-    ("gemini-2", 256_000),
-    ("gemini-3", 256_000),
+    ("gemini-2", 1_000_000),
+    ("gemini-3", 1_000_000),
     ("glm", 128_000),
-    ("deepseek", 128_000),
+    ("deepseek", 65_536),
     ("qwen", 128_000),
     ("gpt-4o", 128_000),
+    ("gpt-4", 8_192),
 )
 
 #: Tier-1 零成本观察值折叠阈值：超过该字符数的早期 ``ToolReturnPart`` 先折叠，再决定是否调摘要模型。
 _OBSERVATION_MASK_MIN_CHARS = 1600
 
 
+def _env_window(name: str) -> int | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return max(16_000, int(raw))
+    except ValueError:
+        # 配错不静默：与 ``queue_timeout_seconds`` / ``max_runs`` 等同一风格
+        logger.warning("%s=%r 无法解析为整数，已忽略", name, raw)
+        return None
+
+
 def context_window_tokens(model_name: str | None = None) -> int:
-    raw = os.environ.get(CONTEXT_WINDOW_ENV, "").strip()
-    if raw:
-        try:
-            return max(16_000, int(raw))
-        except ValueError:
-            pass
+    """本轮的上下文预算（token），优先级见 ``_MODEL_CONTEXT_WINDOWS`` 的注释。
+
+    只影响「何时开始自动压缩」与水位展示，不向上游声明任何能力。
+    """
+    for env_name in (CONTEXT_WINDOW_ENV, SHARED_CONTEXT_WINDOW_ENV):
+        configured = _env_window(env_name)
+        if configured is not None:
+            return configured
+
     norm = (model_name or "").strip().lower()
     if norm:
+        declared = _declared_context_window(model_name or "")
+        if declared:
+            return declared
         for prefix, window in _MODEL_CONTEXT_WINDOWS:
             if prefix in norm:
                 return window
     return DEFAULT_CONTEXT_WINDOW
+
+
+def _declared_context_window(model_name: str) -> int:
+    """平台模型清单声明的上下文窗口（未知返回 0）。
+
+    单一真值源：模型清单由 Admin 的 LLMProvider 同步而来，pi 侧 ``contextWindow`` 也用它。
+    自己再维护一份模型名 → 窗口的表，必然与它漂移（历史上 ``kimi-2.6`` 在这里写 256k、
+    在模型清单里写 1M，两个后端对同一模型给出不同预算）。
+    """
+    try:
+        from apps.core.llm.model_list_service import declared_context_window
+    except ImportError:  # pragma: no cover - 单元测试里的精简环境
+        return 0
+    try:
+        return int(declared_context_window(model_name) or 0)
+    except (TypeError, ValueError):
+        # 纯读型旁路：声明值不是数字时当作未声明（不静默，留一条 debug）
+        logger.debug("模型声明窗口不是整数 model=%r", model_name)
+        return 0
 
 
 def compact_trigger_tokens(model_name: str | None = None) -> int:
@@ -620,8 +683,11 @@ def _choose_compaction_split(
     if split <= 0:
         return 0
 
-    # 目标尾部预算：压缩后尾部控制在触发水位的 60% 以内，避免下轮无谓重压
-    tail_budget = max(200, int(threshold * 0.6))
+    # 目标尾部预算：压缩后尾部控制在触发水位的 60% 以内，避免下轮无谓重压。
+    # 超窗自愈时必须用**保守假定窗口**：此时已知真实窗口比我们算的小，若还按 1M 预算的
+    # 60% 留尾，压完后的请求依旧超窗，而 SDK 只给一次重试（被计费过的尝试不重试）。
+    effective_threshold = min(threshold, OVERFLOW_ASSUMED_WINDOW) if overflow else threshold
+    tail_budget = max(200, int(effective_threshold * 0.6))
     while effective_keep > 1 and estimate_messages_tokens(messages[split:]) > tail_budget:
         next_keep = effective_keep - 1
         next_split = find_safe_split_index(messages, keep_recent=next_keep)
