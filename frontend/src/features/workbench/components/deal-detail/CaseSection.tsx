@@ -37,6 +37,7 @@ async function openAttachment(mediaUrl: string) {
 export function CaseSection({
   c,
   ambiguous,
+  hideGroupName = false,
   highlighted,
   onLogSaved,
   onOpenActions,
@@ -50,6 +51,14 @@ export function CaseSection({
   c: DealCase
   /** 同阶段多案（如按被告分立）时节标题带案名才分得清 */
   ambiguous: boolean
+  /**
+   * 不渲染案组名。
+   *
+   * 案组名是**整条程序线**的名字（「某某诉某某金融借款合同纠纷」），页面已经把它摆在
+   * 线标题上；再写进这条线上每一张卡，就是同一句话连说 N 遍。
+   * 单案的线没有标题，才靠卡里这一行接力。
+   */
+  hideGroupName?: boolean
   /** stepper 跳转后的短暂高亮环 */
   highlighted: boolean
   /**
@@ -196,12 +205,12 @@ export function CaseSection({
           />
         </div>
       )}
-      {(ambiguous || c.groupName) && (
+      {(ambiguous || (c.groupName && !hideGroupName)) && (
         <div className="truncate px-5 pt-1 text-xs text-muted-foreground max-[680px]:px-3.5" title={c.name}>
           {/* 案组子案名（系列案才有）优先：系列案里十几个案子的 name 都很长且互相盖脸，
               group_name 是人自己起的短名。没有案组时退回「同阶段多案」的消歧用案名 */}
-          {c.groupName || c.name}
-          {ambiguous && c.groupName && <span className="ml-1 text-muted-foreground/60">· {c.name}</span>}
+          {c.groupName && !hideGroupName ? c.groupName : c.name}
+          {ambiguous && c.groupName && !hideGroupName && <span className="ml-1 text-muted-foreground/60">· {c.name}</span>}
         </div>
       )}
 

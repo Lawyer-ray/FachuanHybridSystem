@@ -20,6 +20,7 @@ export {
   chainShape,
   chainSteps,
   chainSummary,
+  lineName,
   nextCaseSource,
   nextStage,
   orderChain,

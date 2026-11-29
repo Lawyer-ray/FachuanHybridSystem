@@ -293,6 +293,19 @@ export function branchLabel(line: DealCase[]): string {
 }
 
 /**
+ * 一条程序线的名字（案组名）。
+ *
+ * 只有整条线的案件**共用同一个**案组名时才当「线的名字」返回——那就是「这一桩事」的短名；
+ * 不一致（或为空）返回空串：那只是某个案件的名字，挂成线名会指错。
+ *
+ * 由此线名渲染在**线标题**上，不再写进每张案件卡：同一句话连说 N 遍（实测 3 案 3 遍）。
+ */
+export function lineName(line: DealCase[]): string {
+  const first = (line[0]?.groupName ?? '').trim()
+  return first && line.every((c) => (c.groupName ?? '').trim() === first) ? first : ''
+}
+
+/**
  * 一句话案件摘要（列表抽屉 DealSheet 用）。
  *
  * 抽屉原来写的是 `3 个案件 · 一审 → 二审`——那是**一条线性链**的句式，可只要委托下

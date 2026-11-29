@@ -548,6 +548,25 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(document.getElementById('case-375')).toBeTruthy()
   })
 
+  it('多线且每条线都是链条：不画顶部总览（下面两处线标题已经说清楚），也不重复线名', async () => {
+    casesMock.mockResolvedValueOnce([
+      makeCase({ id: 1, start_date: '2026-01-02', group_name: '甲案' }),
+      makeCase({ id: 2, current_stage: '二审', previous_case_id: 1, start_date: '2026-05-02', group_name: '甲案' }),
+      makeCase({ id: 3, start_date: '2026-02-02', group_name: '乙案' }),
+      makeCase({ id: 4, current_stage: '二审', previous_case_id: 3, start_date: '2026-06-02', group_name: '乙案' }),
+    ])
+    setupUi()
+    // 两条线各一个标题（线名与程序链都在标题上，各说一次）
+    await waitFor(() => expect(screen.getAllByText('一审 → 二审 · 2 个案件')).toHaveLength(2))
+    expect(screen.getByText('甲案')).toBeTruthy()
+    expect(screen.getByText('乙案')).toBeTruthy()
+    // 顶部总览整块不渲染：它是同一批案件的第二道清单（「4 个案件」+ 分组开关都在它身上）
+    expect(screen.queryByText('4 个案件')).toBeNull()
+    expect(screen.queryByText('按案由')).toBeNull()
+    // 线名只在线标题上出现一次，卡片里不再重说
+    expect(screen.getAllByText('甲案')).toHaveLength(1)
+  })
+
   it('平行两案（multi）补上前序后，页面当场变成「一条线」的进度条', async () => {
     const linked = [
       makeCase({ id: 1, name: '对甲的一审', start_date: '2026-03-04' }),

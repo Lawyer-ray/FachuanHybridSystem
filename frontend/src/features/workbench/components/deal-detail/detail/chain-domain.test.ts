@@ -10,6 +10,7 @@ import {
   chainShape,
   chainSteps,
   chainSummary,
+  lineName,
   nextCaseSource,
   nextStage,
   orderChain,
@@ -269,6 +270,20 @@ describe('wouldCycle：前端先把「会成环」的候选筛掉（后端 400 �
 describe('branchLabel：主列分组标题（同一事实的一案一行版本）', () => {
   it('按程序序串起线内的阶段，并给出案件数', () => {
     expect(branchLabel([makeCase({ proc: '一审' }), makeCase({ proc: '执行' })])).toBe('一审 → 执行 · 2 个案件')
+  })
+})
+
+describe('lineName：整条线共用的案组名才算线名', () => {
+  it('全线的 group_name 一致 → 就是线名', () => {
+    expect(lineName([makeCase({ groupName: '某某案' }), makeCase({ id: 2, groupName: '某某案' })])).toBe('某某案')
+  })
+
+  it('不一致 → 空串（那只是某个案件的名字，挂成线名会指错）', () => {
+    expect(lineName([makeCase({ groupName: '甲案' }), makeCase({ id: 2, groupName: '乙案' })])).toBe('')
+  })
+
+  it('没填案组名 → 空串（绝大多数案件的现状）', () => {
+    expect(lineName([makeCase(), makeCase({ id: 2 })])).toBe('')
   })
 })
 

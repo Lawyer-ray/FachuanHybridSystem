@@ -12,6 +12,7 @@ import {
   chainShape,
   chainSteps,
   chainSummary,
+  lineName,
   nextCaseSource,
   trimPlan,
 } from './detail-domain'
@@ -132,6 +133,15 @@ export function DealDetailPage() {
   const branches = useMemo(() => caseBranches(ordered), [ordered])
   const shape = chainShape(branches)
   const showStepper = shape === 'chain' || (shape === 'none' && plan.length > 0)
+  /**
+   * 多线总览什么时候值得画：**只在有平行单案线时**（系列案；261 型两个被告各一审各执行）。
+   * 那些案件彼此没有先后，一案一行的清单是唯一能把它们摆平的方式。
+   *
+   * 纯链条不画：下面每条线的标题已经写了「一审 → 二审 → 执行 · 3 个案件」，紧跟就是那条线上的
+   * 案件卡；再在上面把同一批案件一案一行列一遍，是同一件事说两遍（实测 5 案 2 线时，
+   * 顶部 5 行与下方 5 张卡逐字重复：同一条链的三个点画 3 遍、同一串案名念 3 遍）。
+   */
+  const showOverview = shape === 'multi' && branches.some((b) => b.length === 1)
   /** 新建下一程序案件时接在谁后面：最后一个已启动阶段恰好一个案件才接（否则留空） */
   const nextSource = useMemo(() => nextCaseSource(plan), [plan])
   /**
@@ -237,13 +247,13 @@ export function DealDetailPage() {
         onOpenActions={() => setActionsFor({ id: null, label: '', numbers: [] })}
       />
 
-      {shape === 'multi' ? (
+      {showOverview ? (
         <CaseOverview cases={ordered} onJump={jump} />
       ) : showStepper ? (
         <ChainStepper steps={steps} summary={chainSummary(plan)} onJump={jump} />
       ) : null}
 
-      {/* AI 助手入口只在导航栏（全局侧边栏 CopilotPanel，⌘J 同效）：页面内既不挂
+      {/* Bot 入口只在导航栏（全局侧边栏 CopilotPanel，⌘J 同效）：页面内既不挂
           对话区、页头也不放按钮，避免与导航栏入口重复 */}
       {/* 文档单独成栏（四态见 DealDocLayout）。要点是**档案卡不再跟着文档变宽**：
           此前预览长在档案卡里，为了塞下 A4 只能把整张卡拉到 720–780px，期限/
@@ -315,16 +325,24 @@ export function DealDetailPage() {
                   }
                 >
                   {/* 同一条程序线上多于一个案件时给个标题：否则一案一行铺开，看不出谁接谁。
-                      单个案件的线自己就是一张卡，标题只会是噪音。 */}
+                      单个案件的线自己就是一张卡，标题只会是噪音。
+                      线名（案组名）也归到这里：它属于**整条线**，写在每张卡上就是同一句话
+                      连说 N 遍（3 案时实测 3 次）。 */}
                   {group.length > 1 && (
-                    <div className="flex items-baseline gap-2 px-1 text-[11.5px] text-muted-foreground">
-                      <span className="font-[650] tracking-[0.02em]">{branchLabel(group)}</span>
+                    <div className="flex flex-wrap items-baseline gap-x-2 px-1 text-[11.5px] text-muted-foreground">
+                      {lineName(group) && (
+                        <span className="font-[650] tracking-[0.02em] text-secondary-foreground">
+                          {lineName(group)}
+                        </span>
+                      )}
+                      <span>{branchLabel(group)}</span>
                     </div>
                   )}
                   {group.map((c) => (
                     <div key={c.id}>
                       <CaseSection
                         c={c}
+                        hideGroupName={group.length > 1}
                         ambiguous={ambiguous.has(c.proc)}
                         highlighted={hl === c.id}
                         onLogSaved={onScheduleChanged}
