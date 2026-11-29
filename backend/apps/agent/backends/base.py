@@ -129,6 +129,16 @@ class BackendCapabilities:
     #: 直接并行拉起，污染会话上下文且没有任何测试能提前发现。
     concurrent_in_session: bool = False
 
+    #: 是否支持**手动**压缩（``POST /sessions/{id}/compact``）。
+    #:
+    #: 与 ``compaction`` 是两件事：后者说「它自己会压缩」，前者说「我们能命令它现在压」。
+    #: 只有 pi（RPC ``compact``）与 pydantic-ai（``PydanticAiBackend.compact``）有这条路；
+    #: 其余后端的上下文归它们自己的 runtime 管，我们既没有它们的 session 也没有压缩命令。
+    #: 前端据此隐藏「压缩上下文」入口——否则按钮永远在，点了必失败。
+    #: 默认 ``False``：新后端不显式声明就不该出现在菜单里（与 ``concurrent_in_session``
+    #: 同一保守口径）。
+    manual_compaction: bool = False
+
     #: 技能送达档位（见 :class:`SkillDelivery`）。三档含义：
     #: ``TOOL_ONLY`` 只靠 MCP 按需取；``PROMPT`` 索引进系统提示 + 编排层
     #: ``/skill:`` 展开 + MCP 取全文；``NATIVE`` 后端自己发现并注入。

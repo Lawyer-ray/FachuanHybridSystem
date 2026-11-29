@@ -47,7 +47,9 @@ function option(kind: string, skillDelivery: 'tool_only' | 'prompt', extraCaps: 
 const pi = option('pi', 'prompt')
 const codex = option('codex', 'tool_only')
 const qoder = option('qoder', 'prompt', { compaction: false })
-const pydanticAi = option('pydantic-ai', 'prompt', { compaction: true })
+const pydanticAi = option('pydantic-ai', 'prompt', { compaction: true, manual_compaction: true })
+// 自己会压缩、但我们没有压缩命令的后端（claude-agent / qoder / codex …）
+const claudeAgent = option('claude-agent', 'prompt', { compaction: true, manual_compaction: false })
 
 function renderSlash(compactionEnabled?: boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -100,6 +102,13 @@ describe('useSkillSlash：技能送达三态提示与 compaction 门控', () => 
     const { result: r2 } = renderSlash()
     expect(r2.current.items.some((i) => i.id === 'compact')).toBe(false)
     expect(r2.current.items.some((i) => i.id === 'manage-skills')).toBe(true)
+  })
+
+  it('compaction=true 但 manual_compaction=false 时隐藏 compact（自己会压，但不接受命令）', () => {
+    storeMock.backends = [claudeAgent]
+    storeMock.answerAgents = ['claude-agent']
+    const { result } = renderSlash()
+    expect(result.current.items.some((i) => i.id === 'compact')).toBe(false)
   })
 
   it('显式传 compactionEnabled=false 时隐藏 compact', () => {

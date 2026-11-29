@@ -109,6 +109,7 @@ class PiBackend:
         tool_calls=True,
         approval=True,
         compaction=True,
+        manual_compaction=True,
         steer=True,
         # 索引块经 ``--append-system-prompt`` 真的进了系统提示（见模块 docstring
         # 的「技能面」三条通道）。不能声明 NATIVE：pi 在没有 read/bash 工具时

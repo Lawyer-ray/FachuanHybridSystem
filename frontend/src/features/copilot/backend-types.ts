@@ -30,6 +30,8 @@ export interface BackendCapabilities {
   tool_calls?: boolean
   approval?: boolean
   compaction?: boolean
+  /** 能不能**命令它现在压**（pi/pydantic-ai 为 true；其余后端自己管上下文，菜单要隐藏） */
+  manual_compaction?: boolean
   steer?: boolean
   concurrent_in_session?: boolean
   /** 缺省按 `tool_only`（老后端没声明＝没注索引），归一在 `store/backends.skillDeliveryOf` */
