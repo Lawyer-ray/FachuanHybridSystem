@@ -791,6 +791,41 @@ async def acquire_mcp_surface(
     return PreparedMcpSurface(toolset=toolset, pool_entry=entry, use_tool_search=use_search)
 
 
+def estimate_tool_schema_tokens(surface: PreparedMcpSurface | None) -> int:
+    """本轮工具面（工具名 + 描述 + 参数 schema）大致占多少 token。
+
+    ## 为什么必须计入上下文水位
+
+    工具 schema 是**每轮都发**的固定开销：eager 档 61 个工具约 15k token（全量 434 个
+    约 102k）。以前水位估算只算「系统提示 + 消息」，等于把这 1.5 万 token 当成不存在——
+    真实窗口的一半被工具面吃掉时，估算仍显示「才用了一半」，直到上游 400。
+
+    取不到工具面（无 MCP / 降级对话）时返回 0，绝不猜。
+    """
+    toolset = getattr(surface, "toolset", None)
+    tools = getattr(toolset, "tools", None)
+    if tools is None:
+        return 0
+    items = tools.items() if hasattr(tools, "items") else enumerate(tools)
+    chars = 0
+    for key, tool in items:
+        chars += len(str(key))
+        chars += len(str(getattr(tool, "description", "") or ""))
+        schema = getattr(tool, "parameters_json_schema", None)
+        if schema is None:
+            schema = getattr(tool, "json_schema", None)
+        if schema is not None:
+            try:
+                chars += len(json.dumps(schema, ensure_ascii=False, default=str))
+            except (TypeError, ValueError):
+                chars += 200  # 序列化失败按一个保守均值计，不要当成 0
+    if chars <= 0:
+        return 0
+    from .pydantic_ai_history import estimate_text_tokens
+
+    return estimate_text_tokens("x" * chars)
+
+
 async def release_mcp_surface(surface: PreparedMcpSurface | None, *, broken: bool = False) -> None:
     if surface is not None:
         await _POOL.release(surface.pool_entry, broken=broken)
