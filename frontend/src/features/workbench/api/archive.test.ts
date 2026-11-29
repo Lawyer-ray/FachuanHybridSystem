@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+/**
+ * 归档 API 层的**路径口径**与**默认值**。
+ *
+ * 为什么值得单独钉：这一层每个函数都是一行调用，看起来「不会错」，但错的是路径——
+ * `contractFolderApi` 与 `contractsApi` 前缀相同、路径段数不同（见 client.ts 的说明），
+ * 拼错一段就是 404，而 404 在界面上只表现为「归档清单加载失败」，没人会想到是少了个 `contracts`。
+ * 三个 OA 半自动入口还有一层坑：它们走 `/api/v1/oa-archive`，传的是 `contract_id` 还是
+ * `case_id`（用印按案件走），传错了 OA 那边会搜到别的案。
+ */
+import { describe, expect, it, vi } from 'vitest'
+
+const h = vi.hoisted(() => {
+  interface Call {
+    prefix: string
+    method: string
+    path: string
+    opts?: unknown
+  }
+  const calls: Call[] = []
+  function makeFake(prefix: string) {
+    const rec = (method: string) => (path: string, opts?: unknown) => {
+      calls.push({ prefix, method, path, opts })
+      return { json: async () => ({ echo: { prefix, method, path } }) }
+    }
+    return {
+      get: rec('get'),
+      post: rec('post'),
+      put: rec('put'),
+      patch: rec('patch'),
+      delete: rec('delete'),
+    }
+  }
+  return { calls, makeFake }
+})
+
+vi.mock('@/lib/api', () => ({
+  UPLOAD_TIMEOUT_MS: 600_000,
+  createApiClient: (o: { prefix: string }) => h.makeFake(o.prefix),
+}))
+
+vi.mock('./client', () => ({ contractFolderApi: h.makeFake('/api/v1/contracts') }))
+
+import * as archive from './archive'
+
+const FOLDER = '/api/v1/contracts'
+const OA = '/api/v1/oa-archive'
+const lastCall = () => h.calls[h.calls.length - 1]!
+
+describe('归档清单与整备动作', () => {
+  it('清单 / 生成文件夹 / 同步案件材料 / 缩放 A4 / 精简开关 各走一条端点', async () => {
+    await archive.getArchiveChecklist(448)
+    expect(lastCall()).toMatchObject({ prefix: FOLDER, method: 'get', path: '448/archive/checklist' })
+
+    await archive.generateArchiveFolder(448)
+    expect(lastCall()).toMatchObject({ prefix: FOLDER, method: 'post', path: '448/archive/generate-folder' })
+
+    await archive.syncCaseMaterials(448)
+    expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/sync-case-materials' })
+
+    await archive.scaleArchiveToA4(448)
+    expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/scale-to-a4' })
+
+    await archive.toggleCompactArchive(448)
+    expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/toggle-compact' })
+
+    await archive.clearAllArchiveMaterials(448)
+    expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/clear-all' })
+  })
+
+  it('确认归档走 /archive/confirm（不是改合同 status，那个不会把案件一起结案）', async () => {
+    await archive.confirmArchive(448)
+    expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/confirm' })
+  })
+
+  it('上传材料：multipart 带 file + category（category 就是清单项 code），并放宽超时', async () => {
+    const file = new File(['x'], '判决书.pdf', { type: 'application/pdf' })
+    await archive.uploadArchiveItem(448, 'judgment', file)
+
+    const call = lastCall()
+    expect(call).toMatchObject({ method: 'post', path: '448/archive/upload' })
+    const body = (call.opts as { body: FormData }).body
+    expect(body).toBeInstanceOf(FormData)
+    expect(body.get('category')).toBe('judgment')
+    expect((body.get('file') as File).name).toBe('判决书.pdf')
+    expect((call.opts as { timeout: number }).timeout).toBe(600_000)
+  })
+
+  it('删材料 / 排序 / 移动 / 学规则：方法和 body 都要对', async () => {
+    await archive.deleteArchiveMaterial(448, 91)
+    expect(lastCall()).toMatchObject({ method: 'delete', path: '448/archive/materials/91' })
+
+    await archive.reorderArchiveMaterials(448, { judgment: [91, 92] })
+    expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/reorder' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({ orders: { judgment: [91, 92] } })
+
+    await archive.moveArchiveMaterial(448, 91, 'evidence')
+    expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/materials/91/move' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({ target_code: 'evidence' })
+
+    await archive.learnArchiveRules()
+    expect(lastCall()).toMatchObject({ method: 'post', path: 'archive/learn-rules' })
+  })
+})
+
+describe('下载 / 预览地址（要换一次性票据后打开，所以只拼相对路径）', () => {
+  it('清单项合并 PDF：默认不带 preview，传 true 才加 ?preview=1', () => {
+    expect(archive.archiveItemUrl(448, 'judgment')).toBe(`${FOLDER}/448/archive/download-item/judgment`)
+    expect(archive.archiveItemUrl(448, 'judgment', true)).toBe(
+      `${FOLDER}/448/archive/download-item/judgment?preview=1`,
+    )
+  })
+
+  it('清单项 code 里有斜杠时必须编码，否则会被当成多一层路径', () => {
+    expect(archive.archiveItemUrl(448, 'a/b c')).toBe(`${FOLDER}/448/archive/download-item/a%2Fb%20c`)
+  })
+
+  it('单条材料预览地址带材料 id', () => {
+    expect(archive.archiveMaterialUrl(448, 91)).toBe(`${FOLDER}/448/archive/materials/91/preview`)
+  })
+})
+
+describe('律所 OA 半自动入口（/api/v1/oa-archive）', () => {
+  it('打开归档页：默认带上「详见卷宗」与 OA 站点名，可被覆盖', async () => {
+    await archive.openArchiveInOA(448)
+    expect(lastCall()).toMatchObject({ prefix: OA, method: 'post', path: 'open-oa' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({
+      contract_id: 448,
+      description: '详见卷宗',
+      site_name: '金诚同达OA',
+    })
+
+    await archive.openArchiveInOA(448, { description: '判决已生效', siteName: '某分所OA' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({
+      contract_id: 448,
+      description: '判决已生效',
+      site_name: '某分所OA',
+    })
+  })
+
+  it('申请开票：只传 contract_id + 站点名', async () => {
+    await archive.openInvoiceInOA(448)
+    expect(lastCall()).toMatchObject({ prefix: OA, path: 'open-invoice' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({ contract_id: 448, site_name: '金诚同达OA' })
+
+    await archive.openInvoiceInOA(448, { siteName: '某分所OA' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({ contract_id: 448, site_name: '某分所OA' })
+  })
+
+  it('申请所函盖章：入参是 case_id 而不是 contract_id（用印按案件走）', async () => {
+    await archive.openStampInOA(488)
+    expect(lastCall()).toMatchObject({ prefix: OA, path: 'open-stamp' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({ case_id: 488, site_name: '金诚同达OA' })
+
+    await archive.openStampInOA(488, { siteName: '某分所OA' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({ case_id: 488, site_name: '某分所OA' })
+  })
+})

@@ -1,165 +1,251 @@
 // @vitest-environment jsdom
 /**
- * 待认领发票卡的分组渲染（jsdom）。
+ * 首页「待认领发票」卡：**三种状态必须分得开**，且每个入口落到正确的 mutation。
  *
- * 钉住三件事：
- * - 同一组的红票 + 新票聚成一张 `RedReenactCard`，不再各占一行；
- * - 角标按「件事」算（standalone 行数 + 组数），不是原始 intake 条数；
- * - 失败态与空态文案互相不串（「失败 ≠ 空」的既有纪律）。
- *
- * mock 边界：只桩同域的 `../api`（查询与三个红票动作用的端点）与 `sonner`。
+ * 为什么值得单独测：
+ * ① 「加载失败」和「没有待办」长得像就会把服务端故障读成「今天没发票」——
+ *    财务线的漏账就是这样静默发生的；
+ * ② 红票冲红重开是「一件事两条 intake」，整组确认 / 仅红票 / 重新解析三个入口
+ *    调错一个就是财务口径错；
+ * ③ 改判（换项目）时**不能带 paymentId**：原预选收款是相对原建议合同算的。
  */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const stubs = vi.hoisted(() => ({
-  listPendingInvoices: vi.fn(),
-  confirmInvoiceIntake: vi.fn(),
-  confirmRedReenact: vi.fn(),
-  confirmRedOnly: vi.fn(),
-  reparseIntake: vi.fn(),
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
-}))
+const h = vi.hoisted(() => {
+  const mutate = vi.fn()
+  const refetch = vi.fn()
+  const state = {
+    data: [] as unknown[],
+    isLoading: false,
+    isError: false,
+    error: null as unknown,
+    refetch,
+  }
+  return {
+    state,
+    refetch,
+    confirmMutate: mutate,
+    redReenactMutate: vi.fn(),
+    redOnlyMutate: vi.fn(),
+    reparseMutate: vi.fn(),
+    pending: { isPending: false },
+    confirmOptions: null as null | { onConfirmed?: (r: unknown) => void },
+    splitGroups: [] as unknown[],
+    splitStandalones: [] as unknown[],
+    badge: 0,
+  }
+})
 
-vi.mock('../api', () => ({
-  INVOICE_INTAKE_PENDING_KEY: ['invoice-intake-pending'],
-  INVOICE_INTAKE_COUNT_KEY: ['invoice-intake-count'],
-  INVOICE_SELECTABLE_KEY: ['invoice-intake-selectable'],
-  listSelectableContracts: vi.fn().mockResolvedValue([]),
-  getInvoiceIntake: vi.fn(),
-  copyInvoiceToClipboard: vi.fn(),
-  listPendingInvoices: stubs.listPendingInvoices,
-  getPendingInvoiceCount: vi.fn(),
-  confirmInvoiceIntake: stubs.confirmInvoiceIntake,
-  confirmRedReenact: stubs.confirmRedReenact,
-  confirmRedOnly: stubs.confirmRedOnly,
-  reparseIntake: stubs.reparseIntake,
-  rejectInvoiceIntake: vi.fn(),
-  reopenInvoiceIntake: vi.fn(),
+vi.mock('../hooks/use-pending-invoices', () => ({
+  usePendingInvoices: () => h.state,
+  useConfirmInvoiceIntake: (options: { onConfirmed?: (r: unknown) => void }) => {
+    h.confirmOptions = options
+    return { mutate: h.confirmMutate, isPending: h.pending.isPending }
+  },
+  useConfirmRedReenact: () => ({ mutate: h.redReenactMutate, isPending: false }),
+  useConfirmRedOnly: () => ({ mutate: h.redOnlyMutate, isPending: false }),
+  useReparseIntake: () => ({ mutate: h.reparseMutate, isPending: false }),
 }))
-vi.mock('sonner', () => ({ toast: stubs.toast }))
+vi.mock('../domain', () => ({
+  splitByRedGroup: () => ({ groups: h.splitGroups, standalones: h.splitStandalones }),
+  pendingBadgeCount: () => h.badge,
+}))
+vi.mock('@/lib/errors', () => ({
+  errMessage: (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback),
+}))
+vi.mock('./PendingInvoiceList', () => ({
+  PendingInvoiceList: (props: Record<string, never> & {
+    groups: unknown[]
+    standalones: { id: number }[]
+    busy: boolean
+    redBusy: boolean
+    onConfirmRow: (row: { id: number }) => void
+    onChangeRow: (row: { id: number }) => void
+    onDetail: (row: { id: number }) => void
+    onConfirmReenact: (red: { id: string }, newId: number) => void
+    onConfirmRedOnly: (red: { id: string }) => void
+    onReparse: (red: { id: string }) => void
+  }) => (
+    <div data-testid="list" data-busy={String(props.busy)} data-red-busy={String(props.redBusy)}>
+      <span data-testid="list-counts">{`${props.groups.length}/${props.standalones.length}`}</span>
+      {props.standalones.map((row) => (
+        <span key={row.id}>
+          <button type="button" onClick={() => props.onConfirmRow(row)}>{`确认-${row.id}`}</button>
+          <button type="button" onClick={() => props.onChangeRow(row)}>{`改判-${row.id}`}</button>
+          <button type="button" onClick={() => props.onDetail(row)}>{`详情-${row.id}`}</button>
+        </span>
+      ))}
+      <button type="button" onClick={() => props.onConfirmReenact({ id: 'red1' }, 11)}>整组确认</button>
+      <button type="button" onClick={() => props.onConfirmRedOnly({ id: 'red1' })}>仅红票</button>
+      <button type="button" onClick={() => props.onReparse({ id: 'red1' })}>重新解析</button>
+    </div>
+  ),
+}))
+vi.mock('./ContractPicker', () => ({
+  ContractPicker: (props: { open: boolean; onOpenChange: (v: boolean) => void; onPick: (id: number) => void }) =>
+    props.open ? (
+      <div data-testid="picker">
+        <button type="button" onClick={() => props.onPick(448)}>选这个项目</button>
+        <button type="button" onClick={() => props.onOpenChange(false)}>关闭改判</button>
+      </div>
+    ) : null,
+}))
+vi.mock('./InvoiceDetailDialog', () => ({
+  InvoiceDetailDialog: (props: {
+    open: boolean
+    intake: { id: number } | null
+    onConfirm: (row: { id: number }) => void
+    onClose: () => void
+  }) =>
+    props.open ? (
+      <div data-testid="detail">
+        <button type="button" onClick={() => props.onConfirm(props.intake!)}>详情里确认</button>
+        <button type="button" onClick={() => props.onClose()}>关闭详情</button>
+      </div>
+    ) : null,
+}))
+vi.mock('./ConfirmedInvoiceRow', () => ({
+  ConfirmedInvoiceRow: ({ row }: { row: { intakeId: string } }) => (
+    <div data-testid="confirmed">{`已确认-${row.intakeId}`}</div>
+  ),
+}))
 
 import { PendingInvoicesCard } from './PendingInvoicesCard'
-import type { InvoiceIntake, RedGroup } from '../types'
-
-/** react-router 的 useNavigate（详情弹窗会引用，这里不展开渲染它） */
-vi.mock('react-router', () => ({ useNavigate: () => vi.fn() }))
-
-function item(over: Partial<RedGroup['red']> = {}): RedGroup['red'] {
-  return { intake_id: 2, invoice_id: null, invoice_number: '264420000102001', total_amount: '-40000.00', ...over }
-}
-
-function group(over: Partial<RedGroup> = {}): RedGroup {
-  return {
-    group_key: 'g-1',
-    original: item({ intake_id: null, invoice_id: 88, invoice_number: '264420000368336', total_amount: '40000.00' }),
-    red: item(),
-    reissue: item({ intake_id: 3, invoice_number: '264420000185941', total_amount: '40000.00' }),
-    ...over,
-  }
-}
-
-function intake(over: Partial<InvoiceIntake> = {}): InvoiceIntake {
-  return {
-    id: 1,
-    invoice_number: '26442000012915552076',
-    invoice_date: '2026-11-04',
-    total_amount: '2400.00',
-    buyer_name: '张三',
-    project_code: '2025GZM0001', // privacy-allow 虚构样例，非真实项目号
-    remark: '',
-    status: 'pending',
-    status_label: '待确认',
-    suggested_contract_id: 160,
-    suggested_contract_name: '张某与某公司合同纠纷',
-    suggested_payment_id: null,
-    payment_pick_confidence: null,
-    payment_pick_note: '',
-    payment_options: [],
-    confirmed_contract_id: null,
-    confirmed_contract_name: null,
-    confirmed_payment_id: null,
-    invoice_id: null,
-    invoice_display_filename: '',
-    invoice_folder_subpath: '',
-    candidates: [],
-    excluded_hints: [],
-    inbox_message_id: 10,
-    subject: '',
-    sender: '',
-    is_red: false,
-    red_against_number: '',
-    red_confirmation_no: '',
-    offset_invoice: null,
-    supersedes_intake_id: null,
-    superseded_by_intake_id: null,
-    reatch_group: null,
-    ...over,
-  }
-}
-
-const RED = intake({
-  id: 2,
-  invoice_number: '264420000102001',
-  total_amount: '-40000.00',
-  is_red: true,
-  red_against_number: '264420000368336',
-  reatch_group: group(),
-})
-const REISSUE = intake({ id: 3, invoice_number: '264420000185941', reatch_group: group() })
-const PLAIN = intake({ id: 5 })
-
-function renderCard() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
-  return render(
-    <QueryClientProvider client={client}>
-      <PendingInvoicesCard />
-    </QueryClientProvider>,
-  )
-}
 
 beforeEach(() => {
   vi.clearAllMocks()
+  h.state.data = []
+  h.state.isLoading = false
+  h.state.isError = false
+  h.state.error = null
+  h.splitGroups = []
+  h.splitStandalones = []
+  h.badge = 0
+  h.pending.isPending = false
 })
 
-afterEach(cleanup)
-
-describe('PendingInvoicesCard 分组', () => {
-  it('同组红票 + 新票聚成一张冲红重开卡，角标按「件事」计', async () => {
-    stubs.listPendingInvoices.mockResolvedValue([RED, REISSUE, PLAIN])
-    renderCard()
-
-    // 组卡出现**一次**（两条 intake → 一张卡），且三段齐备
-    expect(await screen.findByText('冲红后原票作废，新票替代原票入账')).toBeTruthy()
-    expect(screen.getAllByRole('button', { name: /冲红并确认重开/ })).toHaveLength(1)
-    expect(screen.getByText('…185941')).toBeTruthy()
-    // 单行仍在（普通票走 InvoiceIntakeRow）
-    expect(screen.getByText('系统建议：张某与某公司合同纠纷')).toBeTruthy()
-    // 3 条 intake → 2 件事
-    expect(screen.getByText('2 件')).toBeTruthy()
-  })
-
-  it('只有一组冲红重开时角标为 1（不是 2 条原始记录）', async () => {
-    stubs.listPendingInvoices.mockResolvedValue([RED, REISSUE])
-    renderCard()
-    expect(await screen.findByText('1 件')).toBeTruthy()
-  })
-
-  it('空列表：空态文案出现，不渲染任何组卡', async () => {
-    stubs.listPendingInvoices.mockResolvedValue([])
-    renderCard()
-    expect(await screen.findByText('暂无待认领发票')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /冲红并确认重开/ })).toBeNull()
-  })
-
-  it('加载失败：失败文案与重试入口出现，不复用空态文案', async () => {
-    // 错误对象不带 message：errMessage 才会退回调用方给的 fallback 文案，
-    // 这里要看的正是「失败」与「空」不是同一件事
-    stubs.listPendingInvoices.mockRejectedValue({})
-    renderCard()
-    expect(await screen.findByText(/待认领发票加载失败/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
+describe('三种状态不能混', () => {
+  it('加载中只显示载入提示', () => {
+    h.state.isLoading = true
+    render(<PendingInvoicesCard />)
+    expect(screen.getByText('正在载入…')).toBeTruthy()
     expect(screen.queryByText('暂无待认领发票')).toBeNull()
+    expect(screen.queryByTestId('list')).toBeNull()
+  })
+
+  it('失败要显示原因 + 重试，且**不能**显示成空态', async () => {
+    h.state.isError = true
+    h.state.error = new Error('服务暂时不可用')
+    render(<PendingInvoicesCard />)
+
+    expect(screen.getByText('服务暂时不可用')).toBeTruthy()
+    expect(screen.queryByText('暂无待认领发票')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(h.refetch).toHaveBeenCalled())
+  })
+
+  it('失败但没有异常对象时用兜底文案', () => {
+    h.state.isError = true
+    render(<PendingInvoicesCard />)
+    expect(screen.getByText('待认领发票加载失败')).toBeTruthy()
+  })
+
+  it('空态：完整卡片说两句引导，bare 模式压成一行', () => {
+    const { unmount } = render(<PendingInvoicesCard />)
+    expect(screen.getByText('财务发来发票邮件后会自动出现在这里')).toBeTruthy()
+    unmount()
+
+    render(<PendingInvoicesCard bare />)
+    expect(screen.getByText('暂无待认领发票')).toBeTruthy()
+    expect(screen.queryByText('财务发来发票邮件后会自动出现在这里')).toBeNull()
+  })
+})
+
+describe('有数据：角标与列表', () => {
+  it('非 bare 用 CardHead 的 count 显示件数；bare 模式不渲染卡头', () => {
+    h.splitStandalones = [{ id: 1 }, { id: 2 }]
+    h.badge = 2
+
+    const { unmount } = render(<PendingInvoicesCard />)
+    expect(screen.getByText('待认领发票')).toBeTruthy()
+    expect(screen.getByText('2 件')).toBeTruthy()
+    expect(screen.getByTestId('list-counts').textContent).toBe('0/2')
+    unmount()
+
+    render(<PendingInvoicesCard bare />)
+    expect(screen.queryByText('2 件')).toBeNull()
+    expect(screen.getByTestId('list')).toBeTruthy()
+  })
+
+  it('busy 透传（确认进行中时行内按钮应由列表禁用）', () => {
+    h.splitStandalones = [{ id: 1 }]
+    h.badge = 1
+    h.pending.isPending = true
+    render(<PendingInvoicesCard />)
+    expect(screen.getByTestId('list').dataset.busy).toBe('true')
+    expect(screen.getByTestId('list').dataset.redBusy).toBe('false')
+  })
+})
+
+describe('每个入口落到正确的 mutation', () => {
+  beforeEach(() => {
+    h.splitStandalones = [{ id: 1 }]
+    h.badge = 1
+  })
+
+  it('行内确认 / 整组确认 / 仅红票 / 重新解析', () => {
+    render(<PendingInvoicesCard />)
+
+    fireEvent.click(screen.getByRole('button', { name: '确认-1' }))
+    expect(h.confirmMutate).toHaveBeenCalledWith({ id: 1 })
+
+    fireEvent.click(screen.getByRole('button', { name: '整组确认' }))
+    expect(h.redReenactMutate).toHaveBeenCalledWith({ id: 'red1', newIntakeId: 11 })
+
+    fireEvent.click(screen.getByRole('button', { name: '仅红票' }))
+    expect(h.redOnlyMutate).toHaveBeenCalledWith({ id: 'red1' })
+
+    fireEvent.click(screen.getByRole('button', { name: '重新解析' }))
+    expect(h.reparseMutate).toHaveBeenCalledWith('red1')
+  })
+
+  it('改判：换项目时**不带** paymentId，关闭只收起弹窗', () => {
+    render(<PendingInvoicesCard />)
+
+    fireEvent.click(screen.getByRole('button', { name: '改判-1' }))
+    expect(screen.getByTestId('picker')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '选这个项目' }))
+    expect(h.confirmMutate).toHaveBeenCalledWith({ id: 1, contractId: 448 })
+    expect(h.confirmMutate.mock.calls.at(-1)![0]).not.toHaveProperty('paymentId')
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭改判' }))
+    expect(screen.queryByTestId('picker')).toBeNull()
+  })
+
+  it('详情：确认会先关弹窗再提交；直接关只收起', () => {
+    render(<PendingInvoicesCard />)
+
+    fireEvent.click(screen.getByRole('button', { name: '详情-1' }))
+    expect(screen.getByTestId('detail')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '详情里确认' }))
+    expect(h.confirmMutate).toHaveBeenCalledWith({ id: 1 })
+    expect(screen.queryByTestId('detail')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '详情-1' }))
+    fireEvent.click(screen.getByRole('button', { name: '关闭详情' }))
+    expect(screen.queryByTestId('detail')).toBeNull()
+  })
+
+  it('确认回调把刚确认的行留在原地（本次浏览期间可复制）', async () => {
+    render(<PendingInvoicesCard />)
+    expect(screen.queryByTestId('confirmed')).toBeNull()
+
+    h.confirmOptions?.onConfirmed?.({ intakeId: 's1', invoiceId: 12, displayFilename: '发票.pdf' })
+    await waitFor(() => expect(screen.getByTestId('confirmed')).toBeTruthy())
+    expect(screen.getByText('已确认-s1')).toBeTruthy()
   })
 })
