@@ -30,7 +30,7 @@ from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError
 from django.utils import timezone
 
-from ...backends import RunContext
+from ...backends import BackendError, BackendErrorKind, RunContext
 from ...backends import get as get_backend
 from ...backends.builtin import ensure_registered
 from ...errors import AuthFailedError, DuplicateMessageError, frame_for, project
@@ -702,6 +702,15 @@ async def stream_chat(
         follow_ok = False
         error_kind = "queue_timeout"
         logger.warning("agent 进程池排队超时: %s", exc)
+        yield project(exc, agent=backend.kind, run_id=run_id)
+    except BackendError as exc:
+        follow_ok = False
+        if exc.kind is BackendErrorKind.BUSY:
+            error_kind = "queue_timeout"
+            logger.warning("agent 并发排队超时（%s）: %s", backend.kind, exc)
+        else:
+            error_kind = exc.kind.value
+            logger.error("agent 后端运行失败（%s/%s）: %s", backend.kind, exc.kind.value, exc)
         yield project(exc, agent=backend.kind, run_id=run_id)
     except PiError as exc:
         follow_ok = False

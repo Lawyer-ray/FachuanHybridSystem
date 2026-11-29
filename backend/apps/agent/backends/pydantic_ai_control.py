@@ -127,28 +127,21 @@ class RunSlots:
         return True, position
 
     def release(self) -> None:
-        """归还一个执行位并迭代唤醒下一位活事件循环里的排队者（无递归，杜绝 RecursionError）。"""
-        while True:
-            wake: _SlotWaiter | None = None
-            with self._lock:
-                while self._waiters:
-                    candidate = self._waiters.popleft()
-                    if candidate.loop.is_closed():
-                        candidate.settled = True
-                        continue
-                    wake = candidate
-                    break
-                if wake is None:
-                    self._in_flight = max(0, self._in_flight - 1)
-                    return
-            try:
-                wake.loop.call_soon_threadsafe(wake.event.set)
+        """归还一个执行位并在同一临界区内唤醒下一位活事件循环排队者（杜绝幽灵许可与递归）。"""
+        with self._lock:
+            while self._waiters:
+                candidate = self._waiters.popleft()
+                if candidate.loop.is_closed():
+                    candidate.settled = True
+                    continue
+                try:
+                    candidate.loop.call_soon_threadsafe(candidate.event.set)
+                except RuntimeError:
+                    # 目标事件循环在唤醒瞬间刚关闭：仍在锁内标记已结案并顺延下一位
+                    candidate.settled = True
+                    continue
                 return
-            except RuntimeError:
-                # 目标事件循环在唤醒瞬间刚关闭：继续迭代把许可转交下一位排队者
-                with self._lock:
-                    wake.settled = True
-                continue
+            self._in_flight = max(0, self._in_flight - 1)
 
 
 _SLOTS = RunSlots()
