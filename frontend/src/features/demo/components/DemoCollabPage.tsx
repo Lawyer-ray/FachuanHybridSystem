@@ -17,7 +17,7 @@ import { demoPath } from '@/app/paths'
 
 import '../demo.css'
 import { createDemoSession, fetchDemoEvidence, verifyForeignLaw } from '../api'
-import { ACTIVITY, AI_CLAUSE, AI_COMMENT, INITIAL_REVISIONS, PROJECT } from '../fixtures'
+import { AI_CLAUSE, AI_COMMENT, INITIAL_REVISIONS, PROJECT } from '../fixtures'
 import { useDemoPlayer, type DemoMode } from '../engine/use-demo-player'
 import type { CursorsApi } from '../engine/cursors'
 import type { ActorId, ActivityFixture, EvidenceItem, RevisionFixture, StageActions } from '../types'
@@ -64,6 +64,8 @@ export function DemoCollabPage() {
   const [fileName, setFileName] = useState(FILE_NAME)
   const [editorState, setEditorState] = useState('')
   const [peerOpen, setPeerOpen] = useState(false)
+  /** 泰方正在改第 4 条：DS 协同光标不一定在宿主画布可见，用一条状态条兜住 */
+  const [peerBusy, setPeerBusy] = useState(false)
   const [verify, setVerify] = useState<VerifyCardState>({ status: 'idle' })
   const [revisions, setRevisions] = useState<RevisionFixture[]>(INITIAL_REVISIONS)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -74,7 +76,7 @@ export function DemoCollabPage() {
   const [version, setVersion] = useState(1)
   const [evidence, setEvidence] = useState<EvidenceItem[] | null>(null)
   const [narration, setNarration] = useState<{ text: string; actor?: ActorId }>({ text: '' })
-  const [activity, setActivity] = useState<ActivityFixture[]>(ACTIVITY.slice(0, 1))
+  const [activity, setActivity] = useState<ActivityFixture[]>([])
   const peerOpened = useRef(false)
 
   const cursors = useRef<CursorsApi | null>(null)
@@ -110,9 +112,11 @@ export function DemoCollabPage() {
           setFileUrl(s.file_url)
           setFileName(s.file_name || FILE_NAME)
           setOpened(true)
+          pushActivity('zhang', '打开合同，开启修订模式')
         } catch {
           setFallback(true)
           setOpened(true)
+          pushActivity('zhang', 'OnlyOffice 不可用，已切离线纸面')
           return
         }
         await new Promise<void>((resolve) => {
@@ -123,7 +127,7 @@ export function DemoCollabPage() {
       })()
     }
     return bootRef.current
-  }, [])
+  }, [pushActivity])
 
   const invoke = useCallback(async (body: { law_name: string; section_number: string; claim?: string }) => {
     setVerify({ status: 'loading' })
@@ -168,9 +172,11 @@ export function DemoCollabPage() {
           setNarration({ text: '泰方连接超时：画中画未就绪，这一步先跳过。', actor: 'zhang' })
           return
         }
+        setPeerBusy(true)
         peer.current?.send('thai-revision')
         pushActivity('somchai', '修改第 4 条：外籍保安与经营许可')
-        await sleep(1400)
+        await sleep(2600)
+        setPeerBusy(false)
       },
       verify: () => invoke({ law_name: '外商经营法', section_number: '8', claim: FBA_CLAIM }),
       aiReply: async () => {
@@ -316,7 +322,13 @@ export function DemoCollabPage() {
                 {fallback || docClosed ? (
                   <ContractPreview />
                 ) : (
-                  <div data-demo="doc-editor" className="h-[62vh] min-h-[420px]">
+                  <div data-demo="doc-editor" className="relative h-[62vh] min-h-[420px]">
+                    {peerBusy && (
+                      <div className="pointer-events-none absolute right-3 top-3 z-[2] flex items-center gap-1.5 rounded-[999px] border border-status-blue/40 bg-card px-2.5 py-1 text-[11px] font-semibold text-status-blue shadow-sm">
+                        <span className="size-1.5 animate-pulse rounded-full bg-status-blue" />
+                        Somchai 正在修改第 4 条
+                      </div>
+                    )}
                     <OfficeView
                       fileUrl={fileUrl}
                       fileName={fileName}

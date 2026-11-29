@@ -49,7 +49,7 @@ export const PeerWindow = forwardRef<
     return (
       <aside
         data-demo="peer-window"
-        className="fixed bottom-[86px] right-6 z-[88] w-[420px] overflow-hidden rounded-[12px] border border-border bg-card shadow-xl"
+        className="fixed bottom-[86px] right-6 z-[88] w-[460px] overflow-hidden rounded-[12px] border border-border bg-card shadow-xl"
       >
         <header className="flex items-center gap-2 border-b border-border-light px-3 py-2">
           <span className="grid size-5 place-items-center rounded-full text-[10px] font-bold text-white" style={{ backgroundColor: a.color }}>
@@ -76,7 +76,7 @@ export const PeerWindow = forwardRef<
             ×
           </button>
         </header>
-        <div className="h-[240px] bg-[#f6f6f7]">
+        <div className="h-[300px] bg-[#f6f6f7]">
           <iframe
             ref={frame}
             title="Somchai 的编辑器"
