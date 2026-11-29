@@ -89,7 +89,8 @@ _REDACT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"(?<!\d)((?:1[1-5]|2[1-3]|3[1-7]|4[1-6]|5[0-4]|6[1-5])\d{4})"
-            r"[4-9]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(\d{3})(?!\d)"
+            r"[4-9]\d(?:(?:0[13578]|1[02])(?:0[1-9]|[12]\d|3[01])|"
+            r"(?:0[469]|11)(?:0[1-9]|[12]\d|30)|02(?:0[1-9]|1\d|2[0-9]))(\d{3})(?!\d)"
         ),
         "身份证",
     ),
@@ -445,7 +446,9 @@ def _truncate_json_preview(value: Any, *, budget: int, depth: int = 0) -> Any:
             kept_dict[key_str] = piece
             used += piece_len
         return kept_dict
-    return value
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return "…"
 
 
 def guard_tool_result(value: Any, *, max_chars: int | None = None) -> Any:

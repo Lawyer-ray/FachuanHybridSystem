@@ -192,11 +192,11 @@ export function mentionRefBlock(
 ): string {
   const owner = input.owner
   if (!owner) return ''
-  // 文件名里的换行会把「一行一个引用块」的行式解析切坏（splitRefBlocks 按 \n 切）
-  const name = input.label.replace(/[\r\n]+/g, ' ').trim()
+  // 文件名里的换行与方括号会把「一行一个引用块」的行式解析切坏或提前闭合引用块
+  const name = input.label.replace(/[\r\n[\]]+/g, ' ').replace(/\s+/g, ' ').trim()
   if (!name) return ''
-  // 引号会提前闭合 subpath="…"，让整条正则在半路匹配失败
-  const subpath = (input.subpath ?? '').replace(/"/g, "'")
+  // 引号、换行与方括号会提前闭合 subpath="…" 或打断整条引用块正则
+  const subpath = (input.subpath ?? '').replace(/[\r\n[\]]+/g, ' ').replace(/"/g, "'")
   const idKey = owner.kind === 'case' ? 'case_id' : 'contract_id'
   const head = attachmentId === undefined ? '' : `attachment_id=${attachmentId}, `
   const unit = FOLDER_LIKE_KINDS.has(input.kind) ? '已引用目录' : '已引用文件'

@@ -1825,18 +1825,25 @@ class TestHardeningRegressions:
         assert "138****5678" in mm_out[0]
         assert "13812345678" not in mm_out[0]  # privacy-allow
 
-        # 2) 纯 JSON dict 超长截断：信封与 preview 字段本身都是合法结构化 JSON
-        trunc = mcp_mod.guard_tool_result({"items": ["甲" * 5000, "乙" * 5000], "ok": True}, max_chars=120)
+        # 2) 纯 JSON dict 超长截断：信封与 preview 字段本身都是合法结构化 JSON，非标量叶子降级为 "…"
+        trunc = mcp_mod.guard_tool_result(
+            {"items": ["甲" * 5000, "乙" * 5000], "custom": object(), "ok": True},
+            max_chars=120,
+        )
         assert isinstance(trunc, dict) and trunc["_truncated"] is True
         assert isinstance(trunc["preview"], dict)
-        assert json.loads(json.dumps(trunc["preview"], ensure_ascii=False)) == trunc["preview"]
+        # 不传 default=str 也能直接 json.dumps 序列化成功
+        assert json.loads(json.dumps(trunc, ensure_ascii=False))["_truncated"] is True
+        assert mcp_mod._truncate_json_preview(object(), budget=50) == "…"
 
-        # 3) 15 位身份证收紧：真 15 位旧身份证脱敏，15 位非省码注册号/2025 流水号不误伤
-        text = "旧身份证110101900101123；营业执照911101051234567；流水110101250615001"
+        # 3) 15 位身份证收紧：真 15 位旧身份证脱敏，非省码/2025 流水号/非法月日（0231/0431）不误伤
+        text = "旧身份证110101900101123；营业执照911101051234567；流水110101250615001；假月日110101900231123与110101900431123"
         red, _ = mcp_mod._redact_pii(text)
         assert "110101900101123" not in red
         assert "911101051234567" in red
         assert "110101250615001" in red
+        assert "110101900231123" in red
+        assert "110101900431123" in red
 
     def test_load_image_parts_sync_real_disk_magic_bytes_and_continue(
         self,

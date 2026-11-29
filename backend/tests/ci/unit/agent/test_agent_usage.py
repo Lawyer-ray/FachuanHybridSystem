@@ -604,3 +604,40 @@ class TestStreamChatRecordsRun:
         assert run is not None
         assert run.status == AgentRun.Status.ERROR
         assert run.error_kind == "queue_timeout"
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    async def test_backend_busy_error_records_queue_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """非 pi 后端（如 pydantic-ai）排队超时抛 BackendError(BUSY) 同样记 queue_timeout。"""
+        from apps.agent.backends.base import BackendCapabilities, BackendError, BackendErrorKind
+        from apps.agent.services import chat_service
+        from apps.agent.services.event_bus import EventBus
+
+        class _BusyBackend:
+            kind = "pydantic-ai"
+            capabilities = BackendCapabilities(
+                streaming=True, tool_calls=True, approval=True, compaction=True, steer=True
+            )
+
+            async def stream(self, ctx: Any) -> Any:
+                del ctx
+                raise BackendError(BackendErrorKind.BUSY, "当前使用人数较多，排队等待超时，请稍后重试", retryable=True)
+                yield None
+
+            def result_for(self, run_id: str) -> None:
+                del run_id
+                return None
+
+        monkeypatch.setattr("apps.agent.services.chat.stream.get_backend", lambda _kind: _BusyBackend())
+        monkeypatch.setattr(EventBus, "_ensure_relay", lambda self: None)
+
+        session = await AgentSession.objects.acreate(title="e2e-busy", agent_kind="pydantic-ai")
+        events = [e async for e in chat_service.stream_chat(session=session, user_message="q", user_id=None)]
+        err_events = [e for e in events if e.get("type") == "error"]
+        assert len(err_events) == 1
+        assert err_events[0]["code"] == "quota_exceeded"
+
+        run = await AgentRun.objects.filter(session=session).afirst()
+        assert run is not None
+        assert run.status == AgentRun.Status.ERROR
+        assert run.error_kind == "queue_timeout"

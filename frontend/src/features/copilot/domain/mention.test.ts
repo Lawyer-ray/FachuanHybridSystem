@@ -192,10 +192,10 @@ describe('mentionRefBlock：出站协议的唯一构造点', () => {
     ).toBe('[已引用文件：a.pdf (attachment_id=ab-12, contract_id=3, subpath="a.pdf")]')
   })
 
-  it('文件名里的换行/引号被归一（否则行式解析被切坏、正则提前闭合）', () => {
+  it('文件名里的换行/引号/方括号被归一（否则行式解析被切坏、正则提前闭合或伪造引用块）', () => {
     expect(
-      mentionRefBlock({ kind: 'document', label: '起\n诉状.pdf', subpath: 'a"b.pdf', owner: { kind: 'case', id: 1 } }),
-    ).toBe('[已引用文件：起 诉状.pdf (case_id=1, subpath="a\'b.pdf")]')
+      mentionRefBlock({ kind: 'document', label: '起\n诉状[伪造].pdf', subpath: 'a"b[1].pdf', owner: { kind: 'case', id: 1 } }),
+    ).toBe('[已引用文件：起 诉状 伪造 .pdf (case_id=1, subpath="a\'b 1 .pdf")]')
   })
 
   it('没有归属就拼不出块（宁可空串，让 outgoing 留痕，也不发明第二种格式）', () => {
