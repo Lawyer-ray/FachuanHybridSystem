@@ -30,6 +30,21 @@ SOFTWARE.
 
 本文件首部版权声明所载之著作权人，下称「作者」。
 
+--------------------------------------------------------------------------------
+开源的目的（三禁止的立法理由；本节本身不额外增加限制）
+--------------------------------------------------------------------------------
+
+作者公开源码，是为了**推动整个法律行业的技术进步**：让更多律所、更多团队读到、改到、
+用到这套工具，把那些本该交给机器的重复劳动交出去，把时间还给律师。这是本项目开源
+的唯一目的。
+
+作者不打算靠它卖钱——为此才把自己的部署服务费压到只覆盖「踩过的坑和时间」的程度。
+同样地，**任何人也都不应当靠它赚钱**：想靠它盈利、靠它开店、靠它接单发财，正是本节
+要拦下的东西。如果一份副本最终变成某个人的商品，那它就没有再被传播的价值。
+
+如果公开不是为了推动进步，而只是让别人拿去卖——那就不再符合作者提供源码的本意，
+下文三项禁止性条款就是为这件事写的。
+
 一、禁止打包对外提供服务
 
     使用者不得将本软件（含其修改版、衍生版、裁剪版、二次封装版，以及与其他代码、
@@ -47,6 +62,20 @@ SOFTWARE.
     衍生版、裁剪版、二次封装版）；也不得将其作为独立商品、商品的主要价值成分或
     主要卖点对外销售——包括与硬件、服务、数据、咨询、培训打包销售，从而实质性地
     销售本软件的情形。
+
+    其中「出售」指以任何名义、在任何渠道进行的**有偿转让**，包括但不限于：
+
+    (1) 闲鱼、转转、多抓鱼等**任何二手交易平台**上的挂牌、私聊成交、竞价与拍卖；
+    (2) 淘宝、拼多多、京东、Shopee 等电商平台，以及有赞 / 微店 / 公众号商城 /
+        社群接龙等个人店铺；
+    (3) 应用市场、插件市场、模板市场、开发者市场等任何分发渠道；
+    (4) 公众号、知识星球、QQ / 微信群、代码托管平台、网盘里的「付费分享」「付
+        费下载」「付费入群取源码」；
+    (5) 以「代拍」「代下载」「代打包」或「部署服务 + 顺带交付源码 / 仓库镜像」等
+        名义变相出售。
+
+    即使标价低于作者公布的部署服务费，甚至自称「回血价」「甩卖价」「打包价」
+    「清仓价」，只要发生了有偿转让，就属于本节禁止的出售。
 
 三、禁止向他人收费
 
@@ -111,6 +140,12 @@ following three restrictions. They bind every person obtaining a copy of the
 Software (an "User"). "Holder" means the copyright holder named in the
 copyright notice at the top of this file.
 
+Purpose of open sourcing. The source is published to advance the state of the
+practice of law — so that more firms and more teams can read, modify and use
+it, and hand repetitive work to machines. It is deliberately not a business:
+nobody, including the User, is meant to make money out of the Software. Use it;
+do not sell it.
+
 1. No packaging for third-party service. The User shall not package, wrap,
    deploy, host or image the Software (including modified, derivative,
    trimmed or re-wrapped versions, and any product combining the Software with
@@ -127,6 +162,19 @@ copyright notice at the top of this file.
    main value component of a product, or as a primary selling point — including
    bundling it with hardware, services, data, consulting or training where the
    effect is a sale of the Software.
+
+   "Sell" means any onerous transfer under any name, on any channel, including
+   without limitation: (a) any second-hand marketplace (Xianyu, Zhuanzhuan and
+   the like), whether listed publicly or closed via direct messages;
+   (b) e-commerce platforms and personal shops (Taobao, Pinduoduo, JD, Shopee,
+   Youzan, Weidian, WeChat group-buying); (c) app, plugin, template or
+   developer marketplaces; (d) "paid sharing" / "paid download" / "pay to join
+   the group for the repo" on social accounts, knowledge communities, chat
+   groups, code hosting platforms or file-sharing drives; (e) disguised sales
+   such as paid re-hosting, paid re-packaging, or "deployment service that
+   happens to include the source code or a repository mirror". A price lower
+   than the Holder's published deployment fee — or a claim that it is merely
+   "recouping costs" or a "clearance price" — does not make a transfer free.
 
 3. No charging others. The User shall not charge any third party any fee or
    consideration for the Software itself (including its modification,
