@@ -67,7 +67,7 @@ export const CLIENT_NOTE =
 export const DEMO_SERVICE_ITEMS: ServiceItem[] = [
   { date: '2026-01-08', kind: '来稿', title: '客户上传：保安服务合同（中英双语）', detail: '客户法务 · 待审查', status: 'doing' },
   { date: '2026-01-08', kind: '审查', title: 'AI 初审 + 律师复审', detail: '3 处修订建议', status: 'doing' },
-  { date: '2026-01-09', kind: '交付', title: '修订稿回传客户法务', detail: '待客户确认', status: 'todo' },
+  { date: '2026-01-09', kind: '交付', title: '律师定稿：修订稿已可查看', detail: '原链接 / 项目内查看', status: 'todo' },
   { date: '2026-01-12', kind: '咨询', title: '月度例会：泰国用工合规', detail: '', status: 'todo' },
 ]
 
@@ -85,12 +85,12 @@ export const AI_FINDINGS: RevisionFixture[] = [
   },
   {
     id: 'r2',
-    title: '争议解决未约定仲裁地与语言',
+    title: '仲裁机构缩写写错：Thai Arbitration Institute 应为 TAI',
     original: '提交泰国仲裁院仲裁。',
-    suggested: '提交泰国仲裁院（THAC）仲裁，仲裁地为曼谷，语言为英语。',
-    reason: '跨境服务合同惯例；避免执行阶段对仲裁地/语言产生争议。',
+    suggested: '提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。',
+    reason: '中文「泰国仲裁院」= TAI（Thai Arbitration Institute, Office of the Judiciary）；英文却把 Thai Arbitration Institute 的缩写写成 THAC——THAC 是另一家机构 Thailand Arbitration Center（泰国仲裁中心）。机构指向不一致，可能引发仲裁协议效力/管辖争议；同时补仲裁地、语言、人数。',
     author: 'ai',
-    severity: 'medium',
+    severity: 'high',
     status: 'pending',
   },
   {
@@ -112,7 +112,7 @@ export const LAWYER_SUGGESTED =
 
 /** 律师回给客户的话 */
 export const LAWYER_MESSAGE =
-  '张律师：已完成修订并定稿：第 4 条按《外商经营法》第 8 条补充许可要求，第 7 条补了仲裁地/语言，第 5 条责任限额改为 50%。'
+  '张律师：已完成修订并定稿：第 4 条按《外商经营法》第 8 条补充许可要求，第 7 条把机构缩写改为 TAI 并补齐仲裁地/语言/仲裁员人数，第 5 条责任限额改为 50%。'
 
 /** 客户视角看到的「律师改了什么」（只读） */
 export const CLIENT_REVISIONS: ClientRevision[] = [
@@ -127,8 +127,8 @@ export const CLIENT_REVISIONS: ClientRevision[] = [
     id: 'c2',
     clause: '第 7 条 · 争议解决',
     original: '提交泰国仲裁院仲裁。',
-    suggested: '提交泰国仲裁院（THAC）仲裁，仲裁地为曼谷，语言为英语。',
-    note: '采纳 AI 建议，已与泰方顾问确认',
+    suggested: '提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。',
+    note: '采纳 AI 建议；机构统一为 TAI（THAC 是另一家机构），补仲裁地/语言/人数',
   },
   {
     id: 'c3',
@@ -142,7 +142,7 @@ export const CLIENT_REVISIONS: ClientRevision[] = [
 export const ACTIVITY: ActivityFixture[] = [
   { id: 'a1', actor: 'client', at: '09:12', text: '客户法务上传保安服务合同并留言' },
   { id: 'a2', actor: 'ai', at: '09:13', text: 'AI 初审完成：3 条修订建议' },
-  { id: 'a3', actor: 'zhang', at: '09:26', text: '律师复审：改第 4 条、补第 7 条' },
-  { id: 'a4', actor: 'zhang', at: '09:31', text: '修订稿发送客户法务' },
-  { id: 'a5', actor: 'client', at: '09:40', text: '客户确认收到，无异议' },
+  { id: 'a3', actor: 'zhang', at: '09:26', text: '律师复审：改第 4 条、第 7 条（TAI/仲裁地/语言）' },
+  { id: 'a4', actor: 'zhang', at: '09:31', text: '律师保存定稿（V2）' },
+  { id: 'a5', actor: 'client', at: '09:40', text: '客户打开原链接查看定稿' },
 ]

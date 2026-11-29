@@ -71,7 +71,7 @@ export const CN_TH_SCENARIO: Scenario = {
       id: 'accept',
       title: '律师复审第 1 条',
       steps: [
-        { do: 'say', text: '第 1 条最关键：外籍保安和经营许可，先看依据再决定。', actor: 'zhang' },
+        { do: 'say', text: '第 1、7 条最关键：外籍保安和经营许可、仲裁机构缩写，先看依据再决定。', actor: 'zhang' },
         { do: 'move', to: `${T.revision1}-accept`, actor: 'zhang', ms: 450 },
         { do: 'click', actor: 'zhang' },
         { do: 'do', action: 'acceptFinding' },
@@ -87,7 +87,7 @@ export const CN_TH_SCENARIO: Scenario = {
         { do: 'click', actor: 'zhang' },
         { do: 'do', action: 'lawyerEdit' },
         { do: 'wait', ms: 2400 },
-        { do: 'say', text: '画布上长出修订痕迹，作者是张律师——客户最后看到的也是这一版。', actor: 'zhang' },
+        { do: 'say', text: '画布上长出修订痕迹，作者是张律师——第 7 条中英文都把机构统一成 TAI，客户最后看到的也是这一版。', actor: 'zhang' },
       ],
     },
     {

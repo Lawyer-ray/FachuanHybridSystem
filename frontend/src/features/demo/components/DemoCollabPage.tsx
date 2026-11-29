@@ -172,7 +172,7 @@ export function DemoCollabPage() {
           {
             id: 'm1',
             role: 'assistant',
-            text: '已初审：3 条建议（外籍保安/经营许可、仲裁地/语言、责任限额）。第 1 条是高危，建议先看 FBA 第 8 条原文再决定。',
+            text: '已初审：3 条建议（外籍保安/经营许可、仲裁机构缩写/仲裁地/语言、责任限额）。第 1、7 条是高危，建议先看 FBA 第 8 条原文再决定。',
           },
         ])
         pushActivity('ai', 'AI 初审完成：3 条修订建议')
@@ -184,10 +184,19 @@ export function DemoCollabPage() {
       lawyerEdit: async () => {
         for (let i = 0; i < 20 && !hostPluginReady.current; i += 1) await sleep(250)
         if (hostPluginReady.current) {
-          // 三条建议依次落笔（逐条等 500ms：插件是串行命令队列，连发会抢同一个选区）
+          // 逐条落笔（逐条等 500ms：插件是串行命令队列，连发会抢同一个选区）。
+          // 第 7 条中英文各一条：英文原文把 Thai Arbitration Institute 的缩写写成 THAC，
+          // 这是另一家机构（Thailand Arbitration Center），必须一起改，否则文本仍指向不明。
           const patches = [
             { orig: '乙方应保证其保安人员具备相应资质。', sug: '乙方应保证其保安人员持有泰国保安服务许可证；聘用外籍保安须符合《外商经营法》第八条。' },
-            { orig: '提交泰国仲裁院仲裁。', sug: '提交泰国仲裁院（THAC）仲裁，仲裁地为曼谷，语言为英语。' },
+            {
+              orig: '因本合同引起的争议，提交泰国仲裁院仲裁。',
+              sug: '因本合同引起的争议，提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。',
+            },
+            {
+              orig: 'Disputes arising out of this Agreement shall be submitted to the Thai Arbitration Institute (THAC).',
+              sug: 'Any dispute arising out of or in connection with this Agreement shall be submitted to the Thai Arbitration Institute (TAI) for arbitration in accordance with its Arbitration Rules in force at the time of submission. The seat of arbitration shall be Bangkok, Thailand; the arbitration shall be conducted in English; the arbitral tribunal shall consist of a sole arbitrator.',
+            },
             { orig: '责任限额为年度服务费的 100%。', sug: '责任限额为年度服务费的 50%。' },
           ]
           for (const patch of patches) {
