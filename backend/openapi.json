@@ -27132,7 +27132,7 @@
             }
           }
         },
-        "description": "新建会话。\n\n``agent_kind`` 未注册时直接拒绝（HttpError 400），**不静默回退到 pi**：\n用户以为换了后端而实际没换，比直接报错难发现得多——会先归因于\n「新模型效果不行」，白白浪费一轮调试。\n空串仍允许（旧客户端不传），走模型默认值 `pi`。",
+        "description": "新建会话。\n\n``agent_kind`` 未注册时直接拒绝（HttpError 400），**不静默回退到 pi**：\n用户以为换了后端而实际没换，比直接报错难发现得多——会先归因于\n「新模型效果不行」，白白浪费一轮调试。\n空串仍允许（旧客户端不传），走模型默认值 `pi`。\n\n带 ``bot_id`` 时以 Bot 定下的 ``agent_kind`` / ``model`` 为准（覆盖请求里的\n``agent_kind``，见 ``SessionIn.bot_id``）；Bot 不可用则 404，**不**退回请求里的\n后端：静默降级会让律师以为在用自己配好的那个 Bot，而这正是 Bot 存在的意义。\n没带 ``bot_id`` 的路径与引入 Bot 之前逐字一致。",
         "tags": [
           "Agent 会话"
         ],
@@ -27563,6 +27563,158 @@
         "description": "手动压缩会话上下文（同步执行：起 pi 续写 session 文件，压缩完才返回）。\n\n摘要与自动压缩同源（``compaction-takeover`` 确定性编译，保案号/当事人/\n金额/期限锚点）。进程池忙时 429，pi 故障 502——都不吞。",
         "tags": [
           "Agent 会话"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/bots": {
+      "get": {
+        "operationId": "apps_agent_api_bot_api_list_bots",
+        "summary": "List Bots",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BotOut"
+                  },
+                  "title": "Response",
+                  "type": "array"
+                }
+              }
+            }
+          }
+        },
+        "description": "当前律师可用的 Bot：内置的 + 自己的（含所内共享）。",
+        "tags": [
+          "Agent Bot"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "apps_agent_api_bot_api_create_bot",
+        "summary": "Create Bot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "新建自建 Bot（所有者 = 当前用户；重名 409、范围不搭配 400）。",
+        "tags": [
+          "Agent Bot"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agent/bots/{bot_id}": {
+      "patch": {
+        "operationId": "apps_agent_api_bot_api_patch_bot",
+        "summary": "Patch Bot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "改一条 Bot（只改请求里出现了的字段）。\n\n写权限比可见性窄：自建的可改全部字段；内置的只有超管能改且只限后端 / 模型 /\n审批档位；所内共享的（``owner`` 为空）只读（见 ``services/bot_service`` 的表）。",
+        "tags": [
+          "Agent Bot"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BotPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "apps_agent_api_bot_api_delete_bot",
+        "summary": "Delete Bot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotDeleteOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "删除自建 Bot（内置 / 所内共享 403，别人的 404）。会话上记的 ``bot_id`` 不受影响。",
+        "tags": [
+          "Agent Bot"
         ],
         "security": [
           {
@@ -61928,6 +62080,17 @@
             "default": "pi",
             "title": "Agent Kind",
             "type": "string"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
           }
         },
         "title": "SessionIn",
@@ -62187,6 +62350,268 @@
           "compacted"
         ],
         "title": "CompactOut",
+        "type": "object"
+      },
+      "BotOut": {
+        "description": "一条 Bot 的完整形状（清单项与单条回执共用）。",
+        "properties": {
+          "bot_id": {
+            "title": "Bot Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "agent_kind": {
+            "title": "Agent Kind",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "scope_origin": {
+            "title": "Scope Origin",
+            "type": "string"
+          },
+          "scope_ref_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Ref Id"
+          },
+          "scope_title": {
+            "default": "",
+            "title": "Scope Title",
+            "type": "string"
+          },
+          "approval_tier": {
+            "title": "Approval Tier",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "instructions": {
+            "default": "",
+            "title": "Instructions",
+            "type": "string"
+          },
+          "is_builtin": {
+            "title": "Is Builtin",
+            "type": "boolean"
+          },
+          "owner_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Id"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "name",
+          "agent_kind",
+          "model",
+          "scope_origin",
+          "approval_tier",
+          "is_builtin",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "BotOut",
+        "type": "object"
+      },
+      "BotIn": {
+        "description": "新建请求体（``is_builtin`` / ``owner`` 不在契约里：由服务端定）。",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "agent_kind": {
+            "default": "pi",
+            "title": "Agent Kind",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "scope_origin": {
+            "default": "global",
+            "title": "Scope Origin",
+            "type": "string"
+          },
+          "scope_ref_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Ref Id"
+          },
+          "approval_tier": {
+            "default": "ask_risky",
+            "title": "Approval Tier",
+            "type": "string"
+          },
+          "skills": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "instructions": {
+            "default": "",
+            "title": "Instructions",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "BotIn",
+        "type": "object"
+      },
+      "BotPatchIn": {
+        "description": "``PATCH`` 请求体：只传要改的字段（服务层按「出现了的键」处理）。",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "agent_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Kind"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "scope_origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Origin"
+          },
+          "scope_ref_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Ref Id"
+          },
+          "approval_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Tier"
+          },
+          "skills": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skills"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions"
+          }
+        },
+        "title": "BotPatchIn",
+        "type": "object"
+      },
+      "BotDeleteOut": {
+        "description": "删除回执。\n\n不回 204 空体：前端客户端（``bot-api.ts``）用 ``.json<{ ok: boolean }>()`` 读回执，\n204 没有 body 会在 JSON 解析处抛。``ok`` 与 ``forget_memory`` 的同名回执一致。",
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "title": "BotDeleteOut",
         "type": "object"
       },
       "MessageOut": {

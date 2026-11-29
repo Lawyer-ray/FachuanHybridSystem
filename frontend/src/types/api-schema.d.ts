@@ -11755,6 +11755,11 @@ export interface paths {
          *     用户以为换了后端而实际没换，比直接报错难发现得多——会先归因于
          *     「新模型效果不行」，白白浪费一轮调试。
          *     空串仍允许（旧客户端不传），走模型默认值 `pi`。
+         *
+         *     带 ``bot_id`` 时以 Bot 定下的 ``agent_kind`` / ``model`` 为准（覆盖请求里的
+         *     ``agent_kind``，见 ``SessionIn.bot_id``）；Bot 不可用则 404，**不**退回请求里的
+         *     后端：静默降级会让律师以为在用自己配好的那个 Bot，而这正是 Bot 存在的意义。
+         *     没带 ``bot_id`` 的路径与引入 Bot 之前逐字一致。
          */
         post: operations["apps_agent_api_session_api_create_session"];
         delete?: never;
@@ -11910,6 +11915,57 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/bots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Bots
+         * @description 当前律师可用的 Bot：内置的 + 自己的（含所内共享）。
+         */
+        get: operations["apps_agent_api_bot_api_list_bots"];
+        put?: never;
+        /**
+         * Create Bot
+         * @description 新建自建 Bot（所有者 = 当前用户；重名 409、范围不搭配 400）。
+         */
+        post: operations["apps_agent_api_bot_api_create_bot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent/bots/{bot_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Bot
+         * @description 删除自建 Bot（内置 / 所内共享 403，别人的 404）。会话上记的 ``bot_id`` 不受影响。
+         */
+        delete: operations["apps_agent_api_bot_api_delete_bot"];
+        options?: never;
+        head?: never;
+        /**
+         * Patch Bot
+         * @description 改一条 Bot（只改请求里出现了的字段）。
+         *
+         *     写权限比可见性窄：自建的可改全部字段；内置的只有超管能改且只限后端 / 模型 /
+         *     审批档位；所内共享的（``owner`` 为空）只读（见 ``services/bot_service`` 的表）。
+         */
+        patch: operations["apps_agent_api_bot_api_patch_bot"];
         trace?: never;
     };
     "/api/v1/agent/sessions/{session_id}/messages": {
@@ -28218,6 +28274,8 @@ export interface components {
              * @default pi
              */
             agent_kind: string;
+            /** Bot Id */
+            bot_id?: string | null;
         };
         /**
          * SessionRenameIn
@@ -28382,6 +28440,125 @@ export interface components {
             context_used_tokens?: number | null;
             /** Context Total Tokens */
             context_total_tokens?: number | null;
+        };
+        /**
+         * BotOut
+         * @description 一条 Bot 的完整形状（清单项与单条回执共用）。
+         */
+        BotOut: {
+            /** Bot Id */
+            bot_id: string;
+            /** Name */
+            name: string;
+            /** Agent Kind */
+            agent_kind: string;
+            /** Model */
+            model: string;
+            /** Scope Origin */
+            scope_origin: string;
+            /** Scope Ref Id */
+            scope_ref_id?: number | null;
+            /**
+             * Scope Title
+             * @default
+             */
+            scope_title: string;
+            /** Approval Tier */
+            approval_tier: string;
+            /**
+             * Skills
+             * @default []
+             */
+            skills: string[];
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+            /** Is Builtin */
+            is_builtin: boolean;
+            /** Owner Id */
+            owner_id?: number | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * BotIn
+         * @description 新建请求体（``is_builtin`` / ``owner`` 不在契约里：由服务端定）。
+         */
+        BotIn: {
+            /** Name */
+            name: string;
+            /**
+             * Agent Kind
+             * @default pi
+             */
+            agent_kind: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Scope Origin
+             * @default global
+             */
+            scope_origin: string;
+            /** Scope Ref Id */
+            scope_ref_id?: number | null;
+            /**
+             * Approval Tier
+             * @default ask_risky
+             */
+            approval_tier: string;
+            /**
+             * Skills
+             * @default []
+             */
+            skills: string[];
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+        };
+        /**
+         * BotPatchIn
+         * @description ``PATCH`` 请求体：只传要改的字段（服务层按「出现了的键」处理）。
+         */
+        BotPatchIn: {
+            /** Name */
+            name?: string | null;
+            /** Agent Kind */
+            agent_kind?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Scope Origin */
+            scope_origin?: string | null;
+            /** Scope Ref Id */
+            scope_ref_id?: number | null;
+            /** Approval Tier */
+            approval_tier?: string | null;
+            /** Skills */
+            skills?: string[] | null;
+            /** Instructions */
+            instructions?: string | null;
+        };
+        /**
+         * BotDeleteOut
+         * @description 删除回执。
+         *
+         *     不回 204 空体：前端客户端（``bot-api.ts``）用 ``.json<{ ok: boolean }>()`` 读回执，
+         *     204 没有 body 会在 JSON 解析处抛。``ok`` 与 ``forget_memory`` 的同名回执一致。
+         */
+        BotDeleteOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
         };
         /**
          * MessageOut
@@ -46044,6 +46221,98 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CompactOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_list_bots: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotOut"][];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_create_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_delete_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotDeleteOut"];
+                };
+            };
+        };
+    };
+    apps_agent_api_bot_api_patch_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BotPatchIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BotOut"];
                 };
             };
         };
