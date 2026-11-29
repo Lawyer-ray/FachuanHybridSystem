@@ -5,7 +5,8 @@
  * 这里钉住的是**交互口径**而不是样式：
  * - 点行 = 选中（要绑的就是它），并顺手展开看下一层；
  * - 点三角 = 只展开/收起，**不改选中**（想先看一眼再决定时不该反复改选中）；
- * - 「上一级」= 去父目录**并选中父目录**（否则上一级之后当前层永远选不了）。
+ * - 「上一级」= 去父目录**并选中父目录**（否则上一级之后当前层永远选不了）；
+ * - 换根进行中（`navigating`）时不可再点，避免连点把视图来回切。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -73,6 +74,25 @@ describe('FolderBrowseTree', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /上一级/ }))
     expect(onNavigateUp).toHaveBeenCalledWith('/Users/x')
+  })
+
+  it('换根进行中（navigating）：「上一级」不可再点', async () => {
+    const onNavigateUp = vi.fn()
+    wrap(
+      <FolderBrowseTree
+        rootPath={ROOT}
+        selectedPath=""
+        onSelect={vi.fn()}
+        onNavigateUp={onNavigateUp}
+        navigating
+      />,
+    )
+
+    const up = (await screen.findByRole('button', { name: /上一级/ })) as HTMLButtonElement
+    expect(up.disabled).toBe(true)
+    expect(up.getAttribute('aria-busy')).toBe('true')
+    fireEvent.click(up)
+    expect(onNavigateUp).not.toHaveBeenCalled()
   })
 
   it('不可浏览：说清原因，不假装是空目录', async () => {

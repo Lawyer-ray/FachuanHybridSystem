@@ -6,7 +6,8 @@
  * 1. 未绑定时不请求 `folder-entries`（否则控制台一条 404，界面上也只有一句兜底错误）；
  * 2. 「新建」与「改绑定」必须在**同一行**（两个都是节级动作，拆两行时「新建」
  *    看着像树里的一项）；
- * 3. 改绑定是**选目录**而不是手抄路径：列表里点一行 → 提交的就是那一行。
+ * 3. 改绑定是**选目录**而不是手抄路径：列表里点一行 → 提交的就是那一行；
+ * 4. 换目录（「上一级」/「转到」）**不会先把列表清空**——否则就是肉眼可见的「闪一下」。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -111,6 +112,39 @@ describe('ContractFolderSection', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '改绑' }))
     await waitFor(() => expect(api.bindContractFolder).toHaveBeenCalledWith(7, BOUND + '/2-客户资料'))
+  })
+
+  it('点上一级：父目录回来之前旧列表一直在，不会先清空成「读取中…」', async () => {
+    api.getContractFolderBinding.mockResolvedValue(BINDING)
+    // 父层故意挂起：模拟真实网络的「还没回来」那一段时间
+    let releaseParent: (v: unknown) => void = () => {}
+    api.browseContractFolders.mockImplementation((path?: string | null) => {
+      if (path === BOUND) return Promise.resolve(browseStub(path))
+      return new Promise((resolve) => {
+        releaseParent = resolve
+      })
+    })
+    wrap(<ContractFolderSection contractId={7} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '改绑定' }))
+    expect(await screen.findByText('1-律师资料')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /上一级/ }))
+    // 等待期间：旧行仍在，且没有出现「读取中…」
+    expect(screen.getByText('1-律师资料')).toBeTruthy()
+    expect(screen.queryByText(/读取中…/)).toBeNull()
+
+    releaseParent({
+      browsable: true,
+      message: null,
+      path: '/Users/x',
+      parent_path: '/Users',
+      entries: [{ name: '兄弟目录', path: '/Users/x/兄弟目录' }],
+      storage_type: 'local',
+    })
+    // 数据到位后一次性换成父层（旧行同时消失）
+    expect(await screen.findByText('兄弟目录')).toBeTruthy()
+    expect(screen.queryByText('1-律师资料')).toBeNull()
   })
 
   it('首次绑定：可以手动粘绝对路径（列表之外的后路）', async () => {

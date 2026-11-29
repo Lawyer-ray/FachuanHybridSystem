@@ -15,7 +15,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { errMessage } from '@/lib/errors'
 
-import { bindContractFolder } from '../../api'
+import { bindContractFolder, browseContractFolders } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { FolderBrowseTree } from './FolderBrowseTree'
 
@@ -34,6 +34,13 @@ import { FolderBrowseTree } from './FolderBrowseTree'
  *
  * 弹窗由调用方按需挂载（`{open && <ContractFolderBindDialog/>}`），所以这里不需要
  * 开关态与重置逻辑：每次打开都是干净的初始状态。
+ *
+ * ═══ 换目录为什么不能直接 setRoot ═══
+ * 直接换根时新一层立刻处于 pending，旧列表被卸载成一行「读取中…」——
+ * 这就是「点上一级会闪一下」的来源（实测 t+5ms 列表清空、t+250ms 才回来）。
+ * 所以换根一律走 `switchRoot`：**先把目标层取进缓存，再一次性提交
+ * root / selected / draft**，旧列表一直显示到新数据就位，中间没有空帧。
+ * 列表区同时改成固定高度：内容多少都不再改变弹窗尺寸，不会跟着“胀一下”。
  */
 export function ContractFolderBindDialog({
   contractId,
@@ -51,22 +58,45 @@ export function ContractFolderBindDialog({
   const [selected, setSelected] = useState(currentPath ?? '')
   const [draft, setDraft] = useState(currentPath ?? '')
   const [busy, setBusy] = useState(false)
+  /** 上一级 / 转到 正在取目标层（通常 0ms：首层加载完就预热了父目录） */
+  const [navigating, setNavigating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const target = draft.trim()
 
+  /**
+   * 换根的唯一入口：先取数据，再一次性提交三个 state。
+   *
+   * 取失败也要切过去——那一层会把后端给的原因（不在允许范围 / 无权限…）
+   * 显示出来，比「点了没反应」诚实。`ensureQueryData` 命中缓存时是同步
+   * resolve，所以正常情况下这次换根只产生一次 render。
+   */
+  async function switchRoot(next: string) {
+    if (!next || navigating) return
+    setNavigating(true)
+    try {
+      await qc.ensureQueryData({
+        queryKey: workbenchKeys.folderBrowse(next),
+        queryFn: () => browseContractFolders(next),
+        staleTime: 60_000,
+      })
+    } catch {
+      // 失败原因交给那一层自己渲染（query 缓存里已经带着 error）
+    }
+    setRoot(next)
+    setSelected(next)
+    setDraft(next)
+    setNavigating(false)
+  }
+
   /** 把框里的路径当新的根：树跳过去，选中也跟过去（转到的就是选中的） */
   function jumpToDraft() {
-    if (!target) return
-    setRoot(target)
-    setSelected(target)
+    void switchRoot(target)
   }
 
   /** 上一级 = 根与选中都上移；否则父目录只被「路过」，没法被选中 */
   function goUp(parentPath: string) {
-    setRoot(parentPath)
-    setSelected(parentPath)
-    setDraft(parentPath)
+    void switchRoot(parentPath)
   }
 
   function pick(path: string) {
@@ -117,13 +147,20 @@ export function ContractFolderBindDialog({
               }
             }}
           />
-          <Button variant="outline" onClick={jumpToDraft} disabled={!target}>
+          <Button variant="outline" onClick={jumpToDraft} disabled={!target || navigating}>
             转到
           </Button>
         </div>
 
-        <div className="max-h-[320px] min-h-[180px] overflow-y-auto rounded-[8px] border border-border p-1">
-          <FolderBrowseTree rootPath={root} selectedPath={selected} onSelect={pick} onNavigateUp={goUp} />
+        {/* 固定高度：上下钻、展开/收起都不再改变弹窗尺寸（内容变高变矮都会看着像闪一下） */}
+        <div className="h-[280px] overflow-y-auto rounded-[8px] border border-border p-1">
+          <FolderBrowseTree
+            rootPath={root}
+            selectedPath={selected}
+            onSelect={pick}
+            onNavigateUp={goUp}
+            navigating={navigating}
+          />
         </div>
 
         {error && <p className="text-[12px] text-status-red">{error}</p>}
