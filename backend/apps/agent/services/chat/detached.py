@@ -631,7 +631,9 @@ def stream_is_live(events: AsyncGenerator[StreamFrame, None]) -> bool:
     ``finish_reason=ok`` / ``AgentRun.status=OK`` 且没有 ``truncated``——库里再也
     分不出「跑完的」与「被腰斩的」。
     """
-    return events.ag_frame is not None
+    # ``AsyncGenerator`` 协议没声明 ``ag_frame``（CPython 的 async_generator 类型才有）；
+    # 「已结束」的判据就是它变成 None，所以按属性取。
+    return getattr(events, "ag_frame", None) is not None
 
 
 def _forget(task: asyncio.Task[None]) -> None:

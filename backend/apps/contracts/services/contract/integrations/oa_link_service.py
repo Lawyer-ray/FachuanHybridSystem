@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import Any, cast
 
 logger = logging.getLogger("apps.contracts")
 
@@ -70,7 +70,7 @@ def lookup_guids(case_no: str, user: Any) -> list[str]:
     cleaned = str(case_no or "").strip()
     if not cleaned:
         raise ValueError("请先填写律所 OA 案号")
-    return _executor().lookup_oa_case_guid(case_no=cleaned, user=user)
+    return list(_executor().lookup_oa_case_guid(case_no=cleaned, user=user))
 
 
 def preview_payload(guid: str, user: Any) -> dict[str, Any]:
@@ -89,7 +89,7 @@ def preview_payload(guid: str, user: Any) -> dict[str, Any]:
     allow_create = bool(getattr(user, "has_perm", lambda _p: False)("client.add_client"))
     payload = get_oa_party_resolution_service().resolve_payload(payload, allow_create=allow_create)
     payload["auto_create_allowed"] = allow_create
-    return payload
+    return cast("dict[str, Any]", payload)
 
 
 def link_contract(*, contract_id: int, case_no: str = "", guid: str = "", user: Any) -> dict[str, Any]:
