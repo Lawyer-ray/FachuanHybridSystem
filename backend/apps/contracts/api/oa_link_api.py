@@ -112,8 +112,7 @@ async def link_contract_to_oa(request: HttpRequest, contract_id: int, payload: O
     `case_no` 为空时用合同上已有的案号（`law_firm_oa_case_number`）。
     多命中不猜：`matched>1` 且 `guids` 非空，由前端让律师选一个再来。
     """
-    from apps.contracts.models import Contract
-    from apps.contracts.services.contract.integrations.oa_link_service import link_contract
+    from apps.contracts.services.contract.integrations.oa_link_service import link_contract, stored_case_no
     from apps.core.exceptions import NotFoundError, ValidationException
 
     await sync_to_async(_require_contract_access)(request, contract_id)
@@ -122,10 +121,8 @@ async def link_contract_to_oa(request: HttpRequest, contract_id: int, payload: O
     case_no = str(payload.case_no or "").strip()
     guid = str(payload.guid or "").strip()
     if not case_no and not guid:
-        stored = await sync_to_async(
-            lambda: Contract.objects.filter(pk=contract_id).values_list("law_firm_oa_case_number", flat=True).first()
-        )()
-        case_no = str(stored or "").strip()
+        # 读库走 service（API 层不碰 ORM），详见 stored_case_no 的说明
+        case_no = await sync_to_async(stored_case_no)(contract_id)
     if not case_no and not guid:
         raise ValidationException(message="合同上没有律所 OA 案号，请先填写案号再查询")
 

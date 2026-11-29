@@ -46,6 +46,19 @@ def _case_no_of(oa_data: Any) -> str:
     return str(getattr(oa_data, "case_no", "") or "").strip()
 
 
+def stored_case_no(contract_id: int) -> str:
+    """读合同上已保存的律所 OA 案号（空串 = 没填过）。
+
+    「按案号查 GUID」要求先有案号，而律师常常只在 OA 里建过卷、本系统还没同步。
+    所以读取入口放在这里而不是 API 层：分层规矩是只此一处碰 ORM（与 `link_contract`
+    的 `Contract.objects.filter(...).update(...)` 同一口径）。
+    """
+    from apps.contracts.models import Contract
+
+    row = Contract.objects.filter(pk=contract_id).values_list("law_firm_oa_case_number", flat=True).first()
+    return str(row or "").strip()
+
+
 # 与 `JTNAdapter.build_case_detail_url` 同一模板（前端从这里抠 keyid，不能改形）。  # privacy-allow OA 对接名
 def _detail_url(keyid: str) -> str:
     """拼 OA 案件详情链接（模板与 OA 侧适配器保持一致，形不能改）。"""
