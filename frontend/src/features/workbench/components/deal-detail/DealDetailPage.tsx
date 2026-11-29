@@ -7,17 +7,15 @@ import { CaseVerifyCard } from '@/features/material-prep'
 
 import {
   ambiguousStages,
-  branchLabel,
   caseBranches,
   chainShape,
   chainSteps,
   chainSummary,
-  lineName,
   nextCaseSource,
   trimPlan,
 } from './detail-domain'
 import { CaseSection, NextStageRow } from './CaseSection'
-import { CaseOverview } from './CaseOverview'
+import { CaseTreeOverview } from './CaseTreeOverview'
 import { LinkPreviousCaseDialog } from './LinkPreviousCaseDialog'
 import { ChainStepper } from './ChainStepper'
 
@@ -126,7 +124,7 @@ export function DealDetailPage() {
    *   案件卡的卡头与 meta 行里一个字段不少，进度条只是把它抄了一遍；「下一步是什么」
    *   由最下方的 NextStageRow 回答，且带按钮，比一个空心点有用。
    * - `chain`（多案但在同一条线）→ 横向进度条，砍掉永远空着的节点（trimPlan）。
-   * - `multi`（多条互不相干的线）→ 一案一行的总览（CaseOverview）。
+   * - `multi`（多条互不相干的线）→ 一棵可展开的**树**（项目 → 程序线 → 案件，见 CaseTreeOverview）。
    * - `none`（一个案件都还没立）→ 只有合同勾了阶段时才画（那是**约定的代理范围**，
    *   与「走这边」无关）；阶段也没勾就和左列的空态卡重复，不画。
    */
@@ -134,14 +132,10 @@ export function DealDetailPage() {
   const shape = chainShape(branches)
   const showStepper = shape === 'chain' || (shape === 'none' && plan.length > 0)
   /**
-   * 多线总览什么时候值得画：**只在有平行单案线时**（系列案；261 型两个被告各一审各执行）。
-   * 那些案件彼此没有先后，一案一行的清单是唯一能把它们摆平的方式。
-   *
-   * 纯链条不画：下面每条线的标题已经写了「一审 → 二审 → 执行 · 3 个案件」，紧跟就是那条线上的
-   * 案件卡；再在上面把同一批案件一案一行列一遍，是同一件事说两遍（实测 5 案 2 线时，
-   * 顶部 5 行与下方 5 张卡逐字重复：同一条链的三个点画 3 遍、同一串案名念 3 遍）。
+   * 顶部总览：`multi` 一律画**一棵树**（项目 → 程序线 → 案件），见 CaseTreeOverview。
+   * 树把层级摊开，所以下面的案件卡不再重复分组标题：结构在上面的树里看一次就够。
    */
-  const showOverview = shape === 'multi' && branches.some((b) => b.length === 1)
+  const showOverview = shape === 'multi'
   /** 新建下一程序案件时接在谁后面：最后一个已启动阶段恰好一个案件才接（否则留空） */
   const nextSource = useMemo(() => nextCaseSource(plan), [plan])
   /**
@@ -248,7 +242,7 @@ export function DealDetailPage() {
       />
 
       {showOverview ? (
-        <CaseOverview cases={ordered} onJump={jump} />
+        <CaseTreeOverview cases={ordered} onJump={jump} />
       ) : showStepper ? (
         <ChainStepper steps={steps} summary={chainSummary(plan)} onJump={jump} />
       ) : null}
@@ -324,20 +318,8 @@ export function DealDetailPage() {
                     (ordered.length >= 2 ? 'min-[1900px]:mb-[18px] min-[1900px]:break-inside-avoid' : '')
                   }
                 >
-                  {/* 同一条程序线上多于一个案件时给个标题：否则一案一行铺开，看不出谁接谁。
-                      单个案件的线自己就是一张卡，标题只会是噪音。
-                      线名（案组名）也归到这里：它属于**整条线**，写在每张卡上就是同一句话
-                      连说 N 遍（3 案时实测 3 次）。 */}
-                  {group.length > 1 && (
-                    <div className="flex flex-wrap items-baseline gap-x-2 px-1 text-[11.5px] text-muted-foreground">
-                      {lineName(group) && (
-                        <span className="font-[650] tracking-[0.02em] text-secondary-foreground">
-                          {lineName(group)}
-                        </span>
-                      )}
-                      <span>{branchLabel(group)}</span>
-                    </div>
-                  )}
+                  {/* 这里不再写分组标题：分组关系已经在顶部那棵树里画过一遍，
+                      卡里再写一次就是同一句话的第二遍（用户 2026-11-29：看着乱）。 */}
                   {group.map((c) => (
                     <div key={c.id}>
                       <CaseSection

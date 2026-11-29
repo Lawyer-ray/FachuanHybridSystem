@@ -136,7 +136,7 @@ export function ambiguousStages(plan: StagePlan[]): Set<string> {
  * docs/02-产品与方案/合同程序链多案件适配方案.md）：
  *   single → 不画（单案的阶段/状态/法院在案件卡上已经有了，画一遍是纯重复）
  *   chain  → ChainStepper，且砍掉永远空着的节点（trimPlan）
- *   multi  → CaseOverview 案件总览，一条程序线一条程序线地列
+ *   multi  → CaseTreeOverview 项目树（项目 → 程序线 → 案件），线可折叠
  */
 
 /** 顶部该画什么：none=没案件；single=一个案件；chain=多案同一条线；multi=多条线 */

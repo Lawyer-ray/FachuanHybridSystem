@@ -197,8 +197,15 @@ function FilterBtn({
 /**
  * 某案件的核对历史卡（嵌在案件卡下方，不另起一张大标题卡片）。
  *
- * 空态写「本案还没有核对记录」而不是整块消失：律师回看一个案子时，「这案一次都
- * 没核过」本身就是结论，缺了它律师会以为是没加载出来。
+ * **一条记录都没有时整块不渲染**（2026-11-29 改）。
+ * 原设计是留一张空卡写「本案还没有核对记录」，理由是「没核过也是结论」；实测在
+ * 一个多案项目页上，这句话会在每个案件卡下面各画一张带边框的空盒子（5 案 = 5 张），
+ * 看起来像占位符。真正需要「有没有核过」的场景是打开某个案件看历史——而那种时候
+ * 只要真有记录，卡自然会出来。
+ *
+ * 筛选器之所以只在**已有记录**时出现：一条都没有时它没有可筛的东西；而一旦切到
+ * 某一档（`filterKey !== 'all'`），即使该档为空也保持卡片可见——那时「这一档没有」
+ * 才是有意义的答案。
  */
 export function CaseVerifyCard({ caseId }: { caseId: number }) {
   const [filterKey, setFilterKey] = useState<RunFilter['key']>('all')
@@ -218,6 +225,12 @@ export function CaseVerifyCard({ caseId }: { caseId: number }) {
     [query.data],
   )
   const total = query.data?.pages[0]?.total ?? 0
+
+  /**
+   * 首屏还在拉、或「全部」档一条都没有 → 不占位（见文件头）。
+   * 「这一档没有」不在此列：那时卡片必须留着，否则筛选一切换自己就消失了。
+   */
+  if (filterKey === 'all' && (query.isPending || (query.isSuccess && total === 0))) return null
 
   /**
    * 底部「有 N 条待裁决」只按**已加载的**记录数，且只作提示、不指向具体行。

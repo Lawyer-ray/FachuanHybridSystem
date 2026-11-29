@@ -500,7 +500,7 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(todos.map((el) => el.textContent)).toEqual(['二审', '执行'])
   })
 
-  it('系列案形态（4 案 3 个案由）：总览按案由分组、一案一行、点行滚到该案', async () => {
+  it('系列案形态（4 案互不相干）：树里一案一行（单案的线不套两层），点行滚到该案', async () => {
     casesMock.mockResolvedValueOnce([
       makeCase({ id: 1, name: '刘某某诉某电器公司民间借贷纠纷', cause_of_action: '民间借贷纠纷', start_date: '2025-08-31' }),
       makeCase({ id: 2, name: '黄某诉某电器公司劳动争议', cause_of_action: '劳动争议', start_date: '2025-08-31' }),
@@ -511,16 +511,14 @@ describe('DealDetailPage 程序链与案件节', () => {
     const head = await screen.findByText('4 个案件')
     const card = head.closest('section')!
     expect(within(card).getByText('4 在办 · 0 已结')).toBeTruthy()
-    // 案由多样 → 默认按案由分组；组标题带组内案件数
-    expect(within(card).getAllByRole('heading', { level: 4 }).map((h) => h.textContent)).toContain('买卖合同纠纷')
-    expect(within(card).getAllByRole('heading', { level: 4 })).toHaveLength(3)
-    expect(within(card).getByTitle('跳到 某运业公司诉某电器公司买卖合同纠纷')).toBeTruthy()
 
-    // 切「按程序」：全是同一阶段，只剩一组，组标题跟着消失（只有一组时它就是整块的标签）
-    fireEvent.click(within(card).getByText('按程序'))
-    await waitFor(() => expect(within(card).queryAllByRole('heading', { level: 4 })).toHaveLength(0))
+    // 四个案子互不相干 → 四条单案线 → **四行**（没有「线 → 案件」两层，也没有折叠三角）
+    const tree = within(card).getByRole('tree', { name: '项目总览' })
+    expect(within(tree).getAllByTitle(/^跳到 /)).toHaveLength(4)
+    expect(within(tree).getByTitle('跳到 某运业公司诉某电器公司买卖合同纠纷')).toBeTruthy()
+    expect(within(tree).queryAllByRole('button', { expanded: false })).toHaveLength(0)
 
-    within(card).getByTitle('跳到 黄某诉某电器公司劳动争议').click()
+    within(tree).getByTitle('跳到 黄某诉某电器公司劳动争议').click()
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
 
@@ -548,7 +546,7 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(document.getElementById('case-375')).toBeTruthy()
   })
 
-  it('多线且每条线都是链条：不画顶部总览（下面两处线标题已经说清楚），也不重复线名', async () => {
+  it('多线且每条线都是链条：树里每条线一个可折叠分支，线名只出现一次', async () => {
     casesMock.mockResolvedValueOnce([
       makeCase({ id: 1, start_date: '2026-01-02', group_name: '甲案' }),
       makeCase({ id: 2, current_stage: '二审', previous_case_id: 1, start_date: '2026-05-02', group_name: '甲案' }),
@@ -556,15 +554,21 @@ describe('DealDetailPage 程序链与案件节', () => {
       makeCase({ id: 4, current_stage: '二审', previous_case_id: 3, start_date: '2026-06-02', group_name: '乙案' }),
     ])
     setupUi()
-    // 两条线各一个标题（线名与程序链都在标题上，各说一次）
-    await waitFor(() => expect(screen.getAllByText('一审 → 二审 · 2 个案件')).toHaveLength(2))
-    expect(screen.getByText('甲案')).toBeTruthy()
-    expect(screen.getByText('乙案')).toBeTruthy()
-    // 顶部总览整块不渲染：它是同一批案件的第二道清单（「4 个案件」+ 分组开关都在它身上）
-    expect(screen.queryByText('4 个案件')).toBeNull()
-    expect(screen.queryByText('按案由')).toBeNull()
-    // 线名只在线标题上出现一次，卡片里不再重说
-    expect(screen.getAllByText('甲案')).toHaveLength(1)
+    const tree = await screen.findByRole('tree', { name: '项目总览' })
+    // 两条线 → 两个可折叠分支，分支上写明程序链与案件数（各一次）
+    expect(within(tree).getAllByText('一审 → 二审 · 2 个案件')).toHaveLength(2)
+    // 线名（案组名）只挂在分支那一行，不写进每个案件
+    expect(within(tree).getAllByText('甲案')).toHaveLength(1)
+    expect(within(tree).getByText('乙案')).toBeTruthy()
+    // 分支下是这条线的两个案件
+    expect(within(tree).getAllByTitle(/^跳到 /)).toHaveLength(4)
+
+    // 折叠分支 → 该线的案件行收起，展开又回来
+    const branch = within(tree).getByRole('button', { expanded: true, name: /甲案/ })
+    fireEvent.click(branch)
+    expect(within(tree).getAllByTitle(/^跳到 /)).toHaveLength(2)
+    fireEvent.click(within(tree).getByRole('button', { expanded: false, name: /甲案/ }))
+    expect(within(tree).getAllByTitle(/^跳到 /)).toHaveLength(4)
   })
 
   it('平行两案（multi）补上前序后，页面当场变成「一条线」的进度条', async () => {
