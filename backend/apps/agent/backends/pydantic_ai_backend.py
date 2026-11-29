@@ -146,6 +146,7 @@ def backend_capabilities() -> BackendCapabilities:
         tool_calls=True,
         approval=approval_enabled(),
         compaction=True,
+        manual_compaction=True,
         steer=True,
         # 与 LiveSessionRegistry 单会话互斥锁及按 session_id 存储的历史缓存口径严格一致
         concurrent_in_session=False,

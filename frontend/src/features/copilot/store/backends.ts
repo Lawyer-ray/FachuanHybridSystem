@@ -59,6 +59,8 @@ export const DEFAULT_CAPABILITIES: BackendCapabilities = {
   tool_calls: true,
   approval: true,
   compaction: true,
+  // 空清单时默认后端就是 pi，它支持手动压缩；写 false 会让冷启动闪一次「没有压缩入口」
+  manual_compaction: true,
   steer: true,
   concurrent_in_session: false,
   // 清单没拉到时默认后端就是 pi（见上文 `defaultAgentKind`），它把技能索引

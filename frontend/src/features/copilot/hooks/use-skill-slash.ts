@@ -59,8 +59,12 @@ export function useSkillSlash({ text, setText, textareaRef, setCaret, compaction
   const running = picked.length > 0 ? picked : selectedAgentKind ? [selectedAgentKind] : []
   const tier = classifySkillDelivery(backends, running)
   const deliveryHint = tier === 'mixed' || tier === 'tool_only' ? SKILL_DELIVERY_HINTS[tier] : null
+  const caps = resolveCapabilities(backends, picked[0] ?? selectedAgentKind)
+  // `compaction` = 它自己会压缩；`manual_compaction` = 我们能命令它现在压。两者都要满足，
+  // 否则「压缩上下文」菜单项永远在、点了必失败（非 pi/pydantic-ai 后端就是这样）。
+  // 字段缺失（老部署）按 `!== false` 放行，保持升级前行为。
   const effectiveCompactionEnabled =
-    compactionEnabled ?? resolveCapabilities(backends, picked[0] ?? selectedAgentKind).compaction !== false
+    compactionEnabled ?? (caps.compaction !== false && caps.manual_compaction !== false)
 
   const menu = useSlashMenu({
     text,
