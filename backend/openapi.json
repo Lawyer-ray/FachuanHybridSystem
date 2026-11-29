@@ -29649,13 +29649,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SkillDetailOut"
+                  "$ref": "#/components/schemas/SkillSubmitOut"
                 }
               }
             }
           }
         },
-        "description": "提审：置 ``review_status=pending``，**不动线上**（生效的唯一入口是 approve）。",
+        "description": "提审：置 ``review_status=pending``，**不改任何共享线上内容**。\n\n个人技能被提升到团队/所内时，这一行会变成目标层的一条**草稿**：``status=draft``\n且 ``published_revision`` 清空——提审前那份正文只是作者自用版，不是共享层的线上\n版；不降级就会「提审即上线」（见 ``review._promote_scope``）。共享层条目原地提审\n则 ``status`` 与 ``published_revision`` 都不动，线上继续交付已批准的那一版。\n\n``acknowledged_soft`` 是本次提审命中的软告警，随回执返回（不再只写日志）；\n唯一会改变线上内容的入口仍然是 approve。",
         "tags": [
           "Agent 技能"
         ],
@@ -63880,6 +63880,141 @@
           "hunks"
         ],
         "title": "SkillDiffOut",
+        "type": "object"
+      },
+      "SkillSubmitOut": {
+        "description": "提审回执：详情 + 本次提审命中的软告警。\n\n为什么不把字段加到共享的 ``SkillDetailOut``：它只属于提审一个端点，其余生命周期\n回执永远拿到空列表，多一个永远为空的字段只会让前端的类型与断言多一层噪音。\n``acknowledged_soft`` 与 ``/skills/validate`` 的 ``safety`` 同形（都是\n``SkillSafetyFinding``），前端可以复用同一份渲染。",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "scope_weight": {
+            "title": "Scope Weight",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "editable": {
+            "title": "Editable",
+            "type": "boolean"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "review_status": {
+            "title": "Review Status",
+            "type": "string"
+          },
+          "review_note": {
+            "title": "Review Note",
+            "type": "string"
+          },
+          "published_version": {
+            "title": "Published Version",
+            "type": "integer"
+          },
+          "has_unpublished_changes": {
+            "title": "Has Unpublished Changes",
+            "type": "boolean"
+          },
+          "shadowed": {
+            "items": {
+              "$ref": "#/components/schemas/SkillShadowRef"
+            },
+            "title": "Shadowed",
+            "type": "array"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "can_edit": {
+            "title": "Can Edit",
+            "type": "boolean"
+          },
+          "can_submit": {
+            "title": "Can Submit",
+            "type": "boolean"
+          },
+          "can_review": {
+            "title": "Can Review",
+            "type": "boolean"
+          },
+          "can_archive": {
+            "title": "Can Archive",
+            "type": "boolean"
+          },
+          "can_restore": {
+            "title": "Can Restore",
+            "type": "boolean"
+          },
+          "can_promote": {
+            "title": "Can Promote",
+            "type": "boolean"
+          },
+          "acknowledged_soft": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SkillSafetyFinding"
+            },
+            "title": "Acknowledged Soft",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "title",
+          "description",
+          "scope",
+          "scope_weight",
+          "source",
+          "enabled",
+          "editable",
+          "version",
+          "status",
+          "review_status",
+          "review_note",
+          "published_version",
+          "has_unpublished_changes",
+          "shadowed",
+          "body",
+          "can_edit",
+          "can_submit",
+          "can_review",
+          "can_archive",
+          "can_restore",
+          "can_promote"
+        ],
+        "title": "SkillSubmitOut",
         "type": "object"
       },
       "SkillSubmitIn": {

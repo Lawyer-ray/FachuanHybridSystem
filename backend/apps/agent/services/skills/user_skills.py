@@ -39,7 +39,7 @@ from django.db import IntegrityError, connection, transaction
 
 from apps.agent.models import AgentSkill, AgentSkillPreference, AgentSkillRevision
 
-from . import flags, library, permissions, resolve, review, validation
+from . import flags, library, permissions, resolve, review, scopes, validation
 from .constants import (
     BUILTIN_PREFIX,
     CONTENT_PAGE_BYTES,
@@ -84,7 +84,9 @@ def quota_for_user(user_id: int) -> dict:
             .exclude(status=AgentSkill.Status.ARCHIVED)
             .count()
         )
-        team_ids = permissions._team_ids(lawyer)
+        # 团队配额只算「本所 + 律师团队」：跨所团队的成员关系是脏数据，不能把外所
+        # 条目算进本所律师的占用（口径见 ``scopes.py`` / ``resolve._shared_scope_filter``）。
+        team_ids = {team.pk for team in scopes.lawyer_teams(lawyer)}
         if team_ids:
             by_scope["team"] = (
                 AgentSkill.objects.filter(scope=AgentSkill.Scope.TEAM, team_id__in=team_ids)
@@ -513,22 +515,12 @@ def _owner_fields(lawyer: Any, scope: str, team_id: int | None) -> dict:
             raise SkillForbidden("只有本所管理员可以新建所内技能")
         return {"law_firm_id": getattr(lawyer, "law_firm_id", None)}
     if scope == AgentSkill.Scope.TEAM:
-        team = _team_for(lawyer, team_id)
+        # 未指定时取第一个**本所律师团队**：单团队律所（最常见）不必让前端先选团队。
+        team = scopes.target_team(lawyer, team_id)
         if team is None or not permissions.can_create_team(lawyer, team):
             raise SkillForbidden("你没有在该团队新建技能的权限")
         return {"team_id": team.pk}
     raise SkillInvalid([{"field": "scope", "message": "作用域只能是 lawyer / team / law_firm"}])
-
-
-def _team_for(lawyer: Any, team_id: int | None) -> Any | None:
-    from apps.organization.models import Team
-
-    teams = getattr(lawyer, "lawyer_teams", None)
-    available = list(teams.all()) if teams is not None else []
-    if team_id is not None:
-        return next((team for team in available if team.pk == team_id), None)
-    # 未指定时取第一个律师团队：单团队律所（最常见）不必让前端先选团队。
-    return next((team for team in available if getattr(team, "team_type", "") == "lawyer"), None)
 
 
 def _check_shared_quota(scope: str, owner: dict) -> None:

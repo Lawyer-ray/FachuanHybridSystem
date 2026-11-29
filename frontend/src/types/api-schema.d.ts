@@ -12854,7 +12854,15 @@ export interface paths {
         put?: never;
         /**
          * Submit Skill
-         * @description 提审：置 ``review_status=pending``，**不动线上**（生效的唯一入口是 approve）。
+         * @description 提审：置 ``review_status=pending``，**不改任何共享线上内容**。
+         *
+         *     个人技能被提升到团队/所内时，这一行会变成目标层的一条**草稿**：``status=draft``
+         *     且 ``published_revision`` 清空——提审前那份正文只是作者自用版，不是共享层的线上
+         *     版；不降级就会「提审即上线」（见 ``review._promote_scope``）。共享层条目原地提审
+         *     则 ``status`` 与 ``published_revision`` 都不动，线上继续交付已批准的那一版。
+         *
+         *     ``acknowledged_soft`` 是本次提审命中的软告警，随回执返回（不再只写日志）；
+         *     唯一会改变线上内容的入口仍然是 approve。
          */
         post: operations["apps_agent_api_skill_api_submit_skill"];
         delete?: never;
@@ -29261,6 +29269,68 @@ export interface components {
             v2: number;
             /** Hunks */
             hunks: components["schemas"]["SkillDiffHunk"][];
+        };
+        /**
+         * SkillSubmitOut
+         * @description 提审回执：详情 + 本次提审命中的软告警。
+         *
+         *     为什么不把字段加到共享的 ``SkillDetailOut``：它只属于提审一个端点，其余生命周期
+         *     回执永远拿到空列表，多一个永远为空的字段只会让前端的类型与断言多一层噪音。
+         *     ``acknowledged_soft`` 与 ``/skills/validate`` 的 ``safety`` 同形（都是
+         *     ``SkillSafetyFinding``），前端可以复用同一份渲染。
+         */
+        SkillSubmitOut: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Scope */
+            scope: string;
+            /** Scope Weight */
+            scope_weight: number;
+            /** Source */
+            source: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Editable */
+            editable: boolean;
+            /** Version */
+            version: number;
+            /** Status */
+            status: string;
+            /** Review Status */
+            review_status: string;
+            /** Review Note */
+            review_note: string;
+            /** Published Version */
+            published_version: number;
+            /** Has Unpublished Changes */
+            has_unpublished_changes: boolean;
+            /** Shadowed */
+            shadowed: components["schemas"]["SkillShadowRef"][];
+            /** Body */
+            body: string;
+            /** Can Edit */
+            can_edit: boolean;
+            /** Can Submit */
+            can_submit: boolean;
+            /** Can Review */
+            can_review: boolean;
+            /** Can Archive */
+            can_archive: boolean;
+            /** Can Restore */
+            can_restore: boolean;
+            /** Can Promote */
+            can_promote: boolean;
+            /**
+             * Acknowledged Soft
+             * @default []
+             */
+            acknowledged_soft: components["schemas"]["SkillSafetyFinding"][];
         };
         /**
          * SkillSubmitIn
@@ -46802,7 +46872,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SkillDetailOut"];
+                    "application/json": components["schemas"]["SkillSubmitOut"];
                 };
             };
         };

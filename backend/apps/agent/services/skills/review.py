@@ -16,7 +16,8 @@
 
 | 动作 | status | review_status | published_revision |
 |---|---|---|---|
-| ``submit`` | 不动 | → ``pending`` | 不动 |
+| ``submit``（共享原地） | 不动 | → ``pending`` | 不动 |
+| ``submit``（个人提升） | → ``draft`` | → ``pending`` | → 空 |
 | ``approve`` | → ``active`` | → ``none`` | → 最新快照 |
 | ``reject`` | 不动 | → ``rejected`` + note | **纹丝不动** |
 | ``archive`` | → ``archived`` | → ``none`` | 保留（审计追溯） |
@@ -25,6 +26,14 @@
 
 ``restore`` 刻意回 ``draft`` 而不是 ``active``：下线往往意味着「这条指令有问题」，
 恢复后直接生效等于让一个有问题的指令绕过一次审批复活。
+
+提审**永远不改变任何共享线上内容**：共享技能原地提审时上线指针不动；个人技能被
+提升到团队/所内时，那一行是**新落位的共享草稿**——``status`` 必须回到 ``draft`` 并
+清空 ``published_revision``。个人技能本来 ``status=active`` 且带 ``published_revision``
+（自己就是自己的线上），只改 ``scope`` 不降级的话，``resolve`` 会立刻把它当成「已审批
+的共享线上版」交付给全团队/全所：作者只是点了「提交申请」，指令却当场生效（P0）。
+个人自用版从未经过审批，不能冒充共享层的旧版；审批期间共享层看到的是「空」，通过后
+才第一次出现。
 
 ## 为什么要 ``prune_revisions`` 保护线
 
@@ -43,7 +52,7 @@ from django.utils import timezone
 
 from apps.agent.models import AgentSkill, AgentSkillRevision
 
-from . import permissions
+from . import permissions, scopes
 from .constants import MAX_REVISIONS
 from .errors import SkillConflict, SkillForbidden, SkillInvalid, SkillNotFound
 from .render import render_skill_body
@@ -61,16 +70,21 @@ def submit(
     new_name: str | None = None,
     team_id: int | None = None,
 ) -> dict:
-    """提审：把当前工作区提交给审批人（**不改线上**）。
+    """提审：把当前工作区提交给审批人（**不改任何共享线上内容**）。
 
     ``target_scope`` 只用于「把个人技能提升为共享技能」这一条路径：传了就先把
-    作用域与归属改到目标层，再置 ``pending``。已经在共享层的技能改作用域需要
-    管理员，因为那等于改变了谁能审批它。
+    作用域与归属改到目标层并降为 ``draft``（见 ``_promote_scope``），再置 ``pending``。
+    已经在共享层的技能改作用域需要管理员，因为那等于改变了谁能审批它。
 
     ``new_name`` / ``team_id`` 解决的是目标层的**落位冲突**：``(law_firm, name)`` 与
     ``(team, name)`` 都有唯一约束，不换名地提升一条与目标层同名的个人技能会直接撞
     约束（此前抛的是未捕获的 ``IntegrityError``，前端只看到 500）。提审是唯一合理
     的改名时机——``name`` 建后不可改，指的是「已落库的身份不被悄悄换掉」。
+
+    回执里的 ``acknowledged_soft`` 是本次提审命中的软告警（与 ``/skills/validate``
+    的 ``safety`` 同形）：前端提交前要求逐条勾选，服务端把这一刻的命中原样带回，
+    MCP ``submit_skill_for_review`` 的模型调用方也能看到「这次提交带着哪些未拦下的
+    告警」。软告警不再只出现在日志里。
     """
     lawyer = _lawyer(user_id)
     with transaction.atomic():
@@ -78,6 +92,10 @@ def submit(
         if skill.scope == AgentSkill.Scope.LAWYER:
             if not target_scope:
                 raise SkillInvalid([{"field": "target_scope", "message": "个人技能提审需要指定目标作用域"}])
+            if skill.status == AgentSkill.Status.ARCHIVED:
+                # 提升会把 status 改成 draft；不先挡住的话，「已下线」这条安全线会被
+                # 一次提审顺手擦掉（can_submit 只看 status，改完就通过了）。
+                raise SkillConflict("这条技能已下线，请先恢复再提审")
             _promote_scope(
                 lawyer,
                 skill,
@@ -101,9 +119,9 @@ def submit(
             key,
             skill.scope,
             getattr(revision, "version", 0),
-            len(soft),
+            [finding.code for finding in soft],
         )
-        return _detail(skill, lawyer)
+        return {**_detail(skill, lawyer), "acknowledged_soft": _finding_payload(soft)}
 
 
 def approve(*, user_id: int, key: str, acknowledged_firm_wide: bool = False) -> dict:
@@ -322,8 +340,17 @@ def _promote_scope(
     落位前先把「名字 + 目标层」查重一遍，而不是让数据库唯一约束去撞：撞约束抛的
     ``IntegrityError`` 会把整轮事务变成 500，而作者需要的是一句「目标层已有同名
     技能，换个名字」。
+
+    **落位 = 新身份，必须降为草稿**：这一行从「作者自用的个人技能」变成「共享层的
+    待审条目」，个人自用版不是共享线上版。不把 ``status`` 打回 ``draft``、不清空
+    ``published_revision``，``resolve`` 的共享分支会把它当成已审批线上版，在提审的
+    那一刻就交付给全团队/全所（P0 提审即上线）。
+
+    归属字段赋**对象**而不是 ``*_id``：``_locked_skill`` 用 ``select_related`` 把
+    ``team``/``law_firm`` 缓存成了 ``None``，只改 ``team_id`` 不会刷新那份缓存，随后
+    ``permissions.can_submit`` 读 ``skill.team`` 会看到 ``None`` 而误判 403。
     """
-    owner_field: dict[str, Any]
+    owner: dict[str, Any]
     if target_scope == AgentSkill.Scope.LAW_FIRM:
         if not permissions.can_create_firm(lawyer):
             raise SkillForbidden("只有本所管理员可以把技能发布到所内")
@@ -331,13 +358,15 @@ def _promote_scope(
             raise SkillInvalid(
                 [{"field": "acknowledged_firm_wide", "message": "发布为全所技能前，请确认这条指令在全所范围内成立"}]
             )
-        owner_field = {"law_firm_id": getattr(lawyer, "law_firm_id", None)}
-        sibling_filter = {"scope": AgentSkill.Scope.LAW_FIRM, "law_firm_id": owner_field["law_firm_id"]}
+        owner = {"law_firm": getattr(lawyer, "law_firm", None)}
+        sibling_filter = {"scope": AgentSkill.Scope.LAW_FIRM, "law_firm_id": getattr(lawyer, "law_firm_id", None)}
     elif target_scope == AgentSkill.Scope.TEAM:
-        target = _target_team(lawyer, team_id)
+        # 团队必须「本所 + 律师团队」：与 resolve 的 ``_shared_scope_filter`` 同口径
+        # （见 ``scopes.py``）；跨所团队的成员关系是脏数据，不能作为落位目标。
+        target = scopes.target_team(lawyer, team_id)
         if target is None or not permissions.can_create_team(lawyer, target):
             raise SkillForbidden("你没有可发布技能的目标团队")
-        owner_field = {"team_id": target.pk}
+        owner = {"team": target}
         sibling_filter = {"scope": AgentSkill.Scope.TEAM, "team_id": target.pk}
     else:
         raise SkillInvalid([{"field": "target_scope", "message": "目标作用域只能是 team 或 law_firm"}])
@@ -349,23 +378,27 @@ def _promote_scope(
     skill.lawyer = None
     skill.team = None
     skill.law_firm = None
-    for field, value in owner_field.items():
-        setattr(skill, field, value)
+    for field, obj in owner.items():
+        setattr(skill, field, obj)
+    skill.status = AgentSkill.Status.DRAFT
+    skill.published_revision = None
     try:
         # savepoint：唯一约束真的被并发抢先时，只回滚这一次落位而不是整个提审事务
         with transaction.atomic():
-            skill.save(update_fields=["name", "scope", "lawyer", "team", "law_firm", "updated_at"])
+            skill.save(
+                update_fields=[
+                    "name",
+                    "scope",
+                    "lawyer",
+                    "team",
+                    "law_firm",
+                    "status",
+                    "published_revision",
+                    "updated_at",
+                ]
+            )
     except IntegrityError as exc:
         raise SkillConflict(f"目标层已有同名技能「{final_name}」，请换一个名字") from exc
-
-
-def _target_team(lawyer: Any, team_id: int | None) -> Any | None:
-    """选定落位团队：给了 ``team_id`` 就用它（必须在自己的律师团队里），否则取第一个。"""
-    teams_attr = getattr(lawyer, "lawyer_teams", None)
-    teams = [team for team in teams_attr.all() if getattr(team, "team_type", "") == "lawyer"] if teams_attr else []
-    if team_id is not None:
-        return next((team for team in teams if team.pk == team_id), None)
-    return teams[0] if teams else None
 
 
 def _resolve_promoted_name(skill: AgentSkill, new_name: str | None, sibling_filter: dict) -> str:
@@ -423,6 +456,14 @@ def _scan(*, title: str, description: str, body: str) -> tuple[list, list]:
     hard = [item for item in findings if item.level == "hard"]
     soft = [item for item in findings if item.level == "soft"]
     return hard, soft
+
+
+def _finding_payload(findings: list) -> list[dict[str, str]]:
+    """软告警的 API 形态（字段与 ``/skills/validate`` 的 ``SkillSafetyFinding`` 同形）。"""
+    return [
+        {"code": item.code, "level": item.level, "field": item.field, "message": item.message, "excerpt": item.excerpt}
+        for item in findings
+    ]
 
 
 def _detail(skill: AgentSkill, lawyer: Any) -> dict:
