@@ -73,7 +73,7 @@ export function ReviewView({
   evidence: EvidenceItem[] | null
 }) {
   return (
-    <main className="mx-auto flex h-[calc(100vh-84px)] max-w-[1500px] flex-col px-5 pt-4">
+    <main className="@container mx-auto flex h-[calc(100vh-84px)] max-w-[1500px] flex-col px-5 pt-4">
       <div className="mb-3 flex items-center gap-2 text-[11.5px] text-muted-foreground">
         <span className="font-semibold text-foreground">复审台</span>
         <span>/</span>

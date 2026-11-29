@@ -336,7 +336,6 @@ export function DemoCollabPage() {
             if (!playing) void actions.clientConfirm()
           }}
           onOpenProject={() => setClientProject(true)}
-          aiDone={aiState === 'done'}
         />
         )
       ) : view === 'review' ? (
@@ -424,7 +423,7 @@ export function DemoCollabPage() {
 
 function RoleSwitch({ role, onRole }: { role: DemoRole; onRole: (r: DemoRole) => void }) {
   return (
-    <div className="fixed right-4 top-14 z-[80] flex items-center gap-1 rounded-[999px] border border-border bg-card p-1 shadow-sm">
+    <div className="fixed bottom-4 left-4 z-[80] flex items-center gap-1 rounded-[999px] border border-border bg-card p-1 shadow-sm">
       <button
         type="button"
         data-demo={T.roleClient}

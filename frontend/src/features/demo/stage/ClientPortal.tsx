@@ -6,7 +6,7 @@
  * 只读的修订清单（客户看到的不是编辑器，是律师改了什么）。
  */
 
-import { CheckCircle2, FilePlus2, Loader2, ShieldCheck, UploadCloud } from 'lucide-react'
+import { CheckCircle2, FilePlus2, ShieldCheck, UploadCloud } from 'lucide-react'
 
 import { BrandMark } from '@/components/shared/BrandMark'
 import { Button } from '@/components/ui/button'
@@ -29,7 +29,6 @@ export function ClientPortal({
   onReply,
   onConfirm,
   onOpenProject,
-  aiDone,
 }: {
   attached: boolean
   submitted: boolean
@@ -44,7 +43,6 @@ export function ClientPortal({
   onReply: (v: string) => void
   onConfirm: () => void
   onOpenProject: () => void
-  aiDone: boolean
 }) {
   return (
     <div className="min-h-screen bg-secondary/40">
@@ -142,8 +140,7 @@ export function ClientPortal({
                     <CheckCircle2 className="h-4 w-4" /> 已提交 1 份材料
                   </p>
                   <p className="mt-1 text-[12px] text-status-green/90">
-                    {aiDone ? 'AI 初审完成，律师正在复审；修订稿会回到这个页面。' : 'AI 正在初审，律师稍后复审；修订稿会回到这个页面。'}
-                    {!aiDone && <Loader2 className="ml-1 inline h-3 w-3 animate-spin" aria-hidden />}
+                    律师收到后会与您联系；修订稿会回到这个页面。本链接只用于上传材料，不展示审查过程。
                   </p>
                 </div>
               )}

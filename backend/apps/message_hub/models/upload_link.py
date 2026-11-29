@@ -41,6 +41,16 @@ class ClientUploadLink(models.Model):
         verbose_name="绑定项目（委托合同）",
     )
 
+    # 落盘目标：默认 false = 走收件箱/材料预处理（历史行为）；true = 直接写进
+    # 绑定项目的合同文件夹（可选子目录），项目页生成的上传链接走这条。
+    folder_mode = models.BooleanField(default=False, verbose_name="落盘到项目文件夹")
+    target_subpath = models.CharField(
+        max_length=1000,
+        blank=True,
+        default="",
+        verbose_name="项目文件夹内的目标子目录（空=根目录）",
+    )
+
     expires_at = models.DateTimeField(verbose_name="过期时间")
     status = models.CharField(
         max_length=16,

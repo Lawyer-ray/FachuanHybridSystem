@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import { CheckCircle2, FilePlus2, Loader2, ShieldCheck, UploadCloud } from 'lucide-react'
 import { LoadingBlock } from '@/components/shared/AsyncState'
 import { BrandMark } from '@/components/shared/BrandMark'
@@ -15,6 +15,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { formatBytes } from '@/lib/format'
 import { errMessage } from '@/lib/errors'
 import { getLinkInfo, listUploadedFiles, uploadFiles } from '../api'
+import { ROUTES } from '@/app/paths'
 import { ACCEPT_ATTR, CLOSED_STATE_TEXT, MAX_ARCHIVE_MB, MAX_SINGLE_FILE_MB } from '../constants'
 import type { LinkState, PublicFileItem, PublicLinkInfo } from '../types'
 
@@ -38,11 +39,20 @@ export function ClientUploadPage() {
 
   useEffect(() => {
     let cancelled = false
-    Promise.all([getLinkInfo(token), listUploadedFiles(token)])
-      .then(([linkInfo, items]) => {
+    getLinkInfo(token)
+      .then((linkInfo) => {
         if (cancelled) return
         setInfo(linkInfo)
-        setUploaded(items)
+        // 项目文件夹链接是「只上传」：不拉已传名录，也不在页面上展示结果
+        if (!linkInfo.folder_mode) {
+          listUploadedFiles(token)
+            .then((items) => {
+              if (!cancelled) setUploaded(items)
+            })
+            .catch(() => {
+              /* 名录是辅助信息，读不到不影响上传 */
+            })
+        }
       })
       .catch(() => {
         if (!cancelled) setInvalid(true)
@@ -77,7 +87,7 @@ export function ClientUploadPage() {
     setError('')
     try {
       const result = await uploadFiles(token, files, remark, setProgress)
-      setUploaded(await listUploadedFiles(token))
+      if (!info.folder_mode) setUploaded(await listUploadedFiles(token))
       setDoneCount(result.files.length)
       setFiles([])
       setRemark('')
@@ -108,6 +118,7 @@ export function ClientUploadPage() {
   }
 
   const closed = info.state !== 'open'
+  const folderMode = !!info.folder_mode
 
   return (
     <div className="min-h-dvh bg-secondary/40">
@@ -230,7 +241,8 @@ export function ClientUploadPage() {
 
             {doneCount != null && (
               <p className="mt-3 flex items-center gap-1.5 text-sm text-status-green">
-                <CheckCircle2 className="h-4 w-4" /> 已提交 {doneCount} 份材料，律师收到后会与您联系
+                <CheckCircle2 className="h-4 w-4" />
+                {folderMode ? '已提交，律师收到后会与您联系' : `已提交 ${doneCount} 份材料，律师收到后会与您联系`}
               </p>
             )}
 
@@ -241,7 +253,7 @@ export function ClientUploadPage() {
               {busy ? '上传中…' : files.length > 0 ? `提交 ${files.length} 个文件` : '请先选择文件'}
             </Button>
 
-            {uploaded.length > 0 && (
+            {!folderMode && uploaded.length > 0 && (
               <section className="mt-10">
                 <h2 className="mb-3 text-sm font-medium text-secondary-foreground">已提交的材料（{uploaded.length}）</h2>
                 <ul className="space-y-1.5">
@@ -253,6 +265,15 @@ export function ClientUploadPage() {
                   ))}
                 </ul>
               </section>
+            )}
+
+            {folderMode && (
+              <p className="mt-3 text-xs leading-6 text-muted-foreground">
+                本链接仅用于上传材料，不展示审查结果；律师审查后会与您联系。
+                <Link to={ROUTES.login} className="ml-1 underline underline-offset-2 hover:text-foreground">
+                  已有项目账号？登录后可在项目中与律师协作
+                </Link>
+              </p>
             )}
 
             <footer className="mt-10 text-center text-xs text-muted-foreground">

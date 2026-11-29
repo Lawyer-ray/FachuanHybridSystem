@@ -378,3 +378,52 @@ def test_delete_missing_link_is_404(authenticated_client, law_firm):
     assert resp.status_code == 404
     assert ClientUploadLink.objects.count() == before, "删除不存在的 id 不应影响任何记录"
     assert ClientUploadLink.objects.filter(pk=real["id"]).exists()
+
+
+def test_project_folder_link_upload_lands_in_folder(authenticated_client, law_firm, tmp_path, settings):
+    """项目页生成的上传链接：文件直接落进合同文件夹，且不产生收件箱材料包。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    from apps.contracts.models import Contract, ContractAssignment, ContractFolderBinding
+    from apps.organization.models import Lawyer
+
+    creator = Lawyer.objects.get(username="testuser")
+    contract = Contract.objects.create(name="2026 常法 HT-2026-011 某精密制造", case_type="advisor")
+    ContractAssignment.objects.create(contract=contract, lawyer=creator, is_primary=True)
+    root = tmp_path / "contract-folder"
+    (root / "客户来稿").mkdir(parents=True)
+    ContractFolderBinding.objects.create(contract=contract, folder_path=str(root))
+
+    body, token = _create_link(
+        authenticated_client,
+        contract_id=contract.pk,
+        folder_mode=True,
+        target_subpath="客户来稿",
+    )
+    assert body["folder_mode"] is True
+    assert body["target_subpath"] == "客户来稿"
+
+    info = authenticated_client.get(PUBLIC_INFO, headers={"X-Upload-Token": token})
+    assert info.status_code == 200
+    assert info.json()["folder_mode"] is True
+    assert info.json()["contract_name"] == contract.name
+
+    upload = SimpleUploadedFile(
+        "保安服务合同.docx",
+        b"PK\x03\x04 demo content",
+        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    resp = _upload(token, authenticated_client, [upload])
+    assert resp.status_code == 201, resp.content
+    assert (root / "客户来稿" / "保安服务合同.docx").exists()
+
+    # 项目文件夹模式不进收件箱，也不给客户回读已传列表（只上传，不看结果）
+    assert not InboxMessage.objects.filter(upload_link_id=body["id"]).exists()
+    listing = authenticated_client.get(PUBLIC_FILES, headers={"X-Upload-Token": token})
+    assert listing.status_code == 200
+    assert listing.json() == []
+
+    link = ClientUploadLink.objects.get(pk=body["id"])
+    assert link.folder_mode is True
+    assert link.target_subpath == "客户来稿"
+    assert link.pack_count == 1
+    assert link.used_bytes > 0

@@ -61,6 +61,8 @@ def get_link_info(request: HttpRequest) -> PublicLinkInfoOut:
         client_name=link.client_name,
         lawyer_name=_lawyer_display_name(link),
         contract_name=str(link.contract.name) if link.contract else "",
+        folder_mode=bool(link.folder_mode),
+        target_subpath=link.target_subpath,
         state=link_state(link),
         expires_at=SchemaMixin._resolve_datetime_iso(link.expires_at) or "",
         remaining_bytes=remaining_bytes(link),
@@ -81,13 +83,10 @@ def upload_files(request: HttpRequest, remark: str = Form("")) -> PublicUploadOu
     state = link_state(link)
     if state != LINK_STATE_OPEN:
         raise LinkClosedError(state)
-    message = consume_link_upload(link, list(files), remark)
+    result = consume_link_upload(link, list(files), remark)
     files_out = [
-        PublicUploadFileOut(
-            filename=str(att.get("filename") or att.get("original_filename") or ""),
-            size=int(att.get("size", 0) or 0),
-        )
-        for att in message.attachments_meta or []
+        PublicUploadFileOut(filename=str(item.get("filename") or ""), size=int(item.get("size", 0) or 0))
+        for item in result.files
     ]
     link.refresh_from_db(fields=["used_bytes", "quota_total_bytes"])
     return PublicUploadOut(files=files_out, remaining_bytes=remaining_bytes(link))

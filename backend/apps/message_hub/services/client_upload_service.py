@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 from uuid import uuid4
@@ -20,7 +21,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from apps.core.exceptions import PermissionDenied, ValidationException
+from apps.core.exceptions import BusinessException, PermissionDenied, ValidationException
 from apps.message_hub.models import ClientUploadLink, InboxMessage, MessageSource, SourceType, UploadLinkStatus
 from apps.message_hub.services.archive_extract_service import expand_upload_files
 from apps.message_hub.services.attachment_page_service import fill_page_counts
@@ -35,6 +36,19 @@ TOKEN_RANDOM_BYTES = 32
 # 创建时可选的有效期（天）与默认值
 ALLOWED_EXPIRES_DAYS = (1, 7, 30, 90)
 DEFAULT_EXPIRES_DAYS = 30
+
+
+@dataclass(frozen=True)
+class LinkUploadResult:
+    """一次链接上传的结果：收件箱模式与项目文件夹模式共用。
+
+    `files` 只含文件名+大小（公开页不展示内容）；`folder_mode` 让公开 API
+    知道不要回读「已提交文件列表」——项目文件夹链接是一次性上传，不给客户
+    看结果。"""
+
+    files: list[dict[str, Any]]
+    folder_mode: bool
+
 
 LINK_STATE_OPEN = "open"
 LINK_STATE_EXPIRED = "expired"
@@ -68,6 +82,26 @@ def _contract_exists(contract_id: int) -> bool:
     return contract_model.objects.filter(pk=contract_id).exists()
 
 
+def _assert_folder_target(*, contract_id: int, target: str, user: Any) -> None:
+    """创建链接时校验目标目录存在且创建人有权限（用真实 ACL，不放宽）。"""
+    from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
+
+    try:
+        ContractFolderBrowseService().list_entries(
+            owner_id=contract_id,
+            subpath=target,
+            user=user,
+            org_access=getattr(user, "org_access", None),
+            perm_open_access=False,
+        )
+    except BusinessException as exc:
+        raise ValidationException(
+            "目标文件夹不存在或无权访问",
+            code="LINK_TARGET_INVALID",
+            errors={"target_subpath": target},
+        ) from exc
+
+
 def create_upload_link(
     *,
     created_by: Any,
@@ -76,6 +110,8 @@ def create_upload_link(
     client_name: str = "",
     contract_id: int | None = None,
     expires_days: int = DEFAULT_EXPIRES_DAYS,
+    folder_mode: bool = False,
+    target_subpath: str = "",
 ) -> tuple[ClientUploadLink, str]:
     """生成一条客户上传链接，返回 (链接, token 明文)——明文只此一次。"""
     name = title.strip()
@@ -93,6 +129,14 @@ def create_upload_link(
     if contract_id is not None and not _contract_exists(int(contract_id)):
         raise ValidationError("绑定的项目不存在")
 
+    target = (target_subpath or "").strip().strip("/")
+    if folder_mode:
+        if contract_id is None:
+            raise ValidationException("项目文件夹上传必须绑定项目", code="LINK_CONTRACT_REQUIRED")
+        _assert_folder_target(contract_id=int(contract_id), target=target, user=created_by)
+    elif target:
+        raise ValidationException("未开启项目文件夹模式时不能指定子目录", code="LINK_TARGET_NOT_ALLOWED")
+
     token = secrets.token_urlsafe(TOKEN_RANDOM_BYTES)
     link = ClientUploadLink.objects.create(
         title=name,
@@ -101,6 +145,8 @@ def create_upload_link(
         token_hash=hash_token(token),
         created_by=created_by,
         contract_id=contract_id,
+        folder_mode=folder_mode,
+        target_subpath=target,
         expires_at=timezone.now() + timedelta(days=days),
         status=UploadLinkStatus.ACTIVE,
     )
@@ -204,7 +250,7 @@ def get_or_create_client_source() -> MessageSource:
     return source
 
 
-def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = "") -> InboxMessage:
+def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = "") -> LinkUploadResult:
     """客户经链接上传一批文件：校验→展开→落盘→建收件箱消息→扣配额。
 
     每批 = 一个独立材料包（并发安全，不与既有包的 draft_state 抢行锁）；
@@ -221,6 +267,7 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
             errors={"files": "压缩包内没有可用的文件"},
         )
     total_bytes = sum(int(getattr(f, "size", 0) or 0) for f in files)
+    sizes = [int(getattr(f, "size", 0) or 0) for f in files]
     note = (remark or "").strip()
 
     with transaction.atomic():
@@ -235,6 +282,45 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
                 code="LINK_QUOTA_EXCEEDED",
                 errors={"files": "本次上传超出链接剩余容量，请减少文件或联系律师"},
             )
+        if locked.folder_mode:
+            if not locked.contract_id:
+                raise ValidationException("链接未绑定项目", code="LINK_CONTRACT_MISSING")
+            from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
+
+            try:
+                saved = ContractFolderBrowseService().save_uploads(
+                    owner_id=int(locked.contract_id),
+                    subpath=locked.target_subpath or "",
+                    files=files,
+                    user=locked.created_by,
+                    org_access=getattr(locked.created_by, "org_access", None),
+                    perm_open_access=False,
+                )
+            except BusinessException as exc:
+                raise ValidationException(
+                    "项目文件夹不可写，请联系律师",
+                    code="LINK_TARGET_INVALID",
+                ) from exc
+            saved_list = list(saved.get("saved") or [])
+            locked.used_bytes += total_bytes
+            locked.pack_count += 1
+            locked.last_uploaded_at = timezone.now()
+            locked.save(update_fields=["used_bytes", "pack_count", "last_uploaded_at", "updated_at"])
+            logger.info(
+                "链接上传落项目文件夹: link=%s contract=%s subpath=%s files=%d",
+                locked.pk,
+                locked.contract_id,
+                locked.target_subpath,
+                len(saved_list),
+            )
+            return LinkUploadResult(
+                files=[
+                    {"filename": str(item.get("name") or ""), "size": sizes[i] if i < len(sizes) else 0}
+                    for i, item in enumerate(saved_list)
+                ],
+                folder_mode=True,
+            )
+
         ts = timezone.localtime().strftime("%Y%m%d%H%M%S")
         metas = save_upload_files_as_metas(files, rel_dir=f"message_hub/client/{locked.pk}/{ts}")
         fill_page_counts(metas)
@@ -257,11 +343,24 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
         locked.last_uploaded_at = timezone.now()
         locked.save(update_fields=["used_bytes", "pack_count", "last_uploaded_at", "updated_at"])
     logger.info("客户链接上传生成收件箱消息 id=%s，链接 %s，附件 %d 份", message.pk, link.pk, len(metas))
-    return message
+    return LinkUploadResult(
+        files=[
+            {
+                "filename": str(att.get("filename") or att.get("original_filename") or ""),
+                "size": int(att.get("size", 0) or 0),
+            }
+            for att in message.attachments_meta or []
+        ],
+        folder_mode=False,
+    )
 
 
 def list_link_files(link: ClientUploadLink) -> list[dict[str, Any]]:
-    """链接已收文件名录（仅文件名+大小，供客户续传时核对已交内容）。"""
+    """链接已收文件名录（仅文件名+大小，供客户续传时核对已交内容）。
+
+    项目文件夹链接**不回读**：那是「只上传」的链接，不给客户看结果。"""
+    if link.folder_mode:
+        return []
     out: list[dict[str, Any]] = []
     msgs = InboxMessage.objects.filter(upload_link=link).order_by("received_at")
     for msg in msgs:

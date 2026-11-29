@@ -7968,6 +7968,9 @@ export interface paths {
          *       但 DS 回源取文件会被代理拒绝（与 `/file` 白名单一致）。
          *     - `mode`：`view`（纯只读）/ `review`（锁定修订）/ `edit`（完全编辑）。
          *     - `version`：内容版本标识（如 updated_at），变了就换 DS 缓存 key。
+         *     - `demo_actor`：**仅演示域可用**的演示身份（zhang / wang / chen / somchai）。
+         *       只覆盖 config 里的 user_id / user_name（DS 修订作者名），不碰会话与权限；
+         *       真实合同/案件路径带这个参数直接 400，避免演示身份被用到真实文档。
          */
         get: operations["apps_onlyoffice_api_onlyoffice_api_get_editor_config"];
         put?: never;
@@ -8079,6 +8082,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onlyoffice/demo-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 新建 OnlyOffice 演示会话
+         * @description 复制一份演示合同到新会话目录（不碰任何真实合同），返回 sid 与取文件地址。
+         */
+        post: operations["apps_onlyoffice_api_demo_api_create_demo_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onlyoffice/demo/{sid}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 取演示会话的合同副本
+         * @description 会话无效 / 过期返回 404；sid 不匹配任何会话时一律 404（不泄露存在性）。
+         */
+        get: operations["apps_onlyoffice_api_demo_api_download_demo_file"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/onlyoffice/demo/{sid}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 演示合同修订证据
+         * @description 读会话副本里的修订与批注，按时间升序返回。
+         *
+         *     - `word/document.xml` 的 `w:ins` / `w:del`：`w:author` + 文本
+         *       （删除内容在 `w:delText` 里，不能只找 `w:t`）；
+         *     - `word/comments.xml` 的 `w:comment`：`w:author` + `w:text`；
+         *     - 会话有效但副本缺失 / XML 损坏时返回空列表——证据面板宁可空着，
+         *       也不能让演示页因为一份坏 docx 整页报错。
+         */
+        get: operations["apps_onlyoffice_api_demo_api_demo_evidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/doc-workspace/apply-batch": {
         parameters: {
             query?: never;
@@ -8136,8 +8205,35 @@ export interface paths {
          *
          *     后端用它决定「写完盘要不要同时下发画布重放」，**不用它决定写不写盘**
          *     （写盘永远做，否则重放失败就等于内容丢了）。
+         *
+         *     注销**必须带 `user_id`**：不带就是「整份清掉」，一个人关页面会把还开着的同事
+         *     一起抹掉（`is_open` 翻 False → 之后的 AI 修订不再往画布重放）。
          */
         post: operations["apps_doc_workspace_api_write_api_canvas_presence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/doc-workspace/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 这份文件现在有谁在看
+         * @description 画布在场名单（前端每 12 秒轮询，失败静默）。
+         *
+         *     `kind` 为 `contract` / `case` 时先过绑定文件夹 ACL，`demo` 跳过（演示会话文件不在
+         *     绑定文件夹里，没有可查的行级权限）。`ttl_seconds` 一并回给前端：前端据此知道名单
+         *     里的条目会自己过期，不需要（也无法）手动清理。
+         */
+        get: operations["apps_doc_workspace_api_write_api_list_presence"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -22762,6 +22858,16 @@ export interface components {
              * @default
              */
             contract_name: string;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
             /** Status */
             status: string;
             /** State */
@@ -22807,6 +22913,16 @@ export interface components {
              * @default 30
              */
             expires_days: number;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
         };
         /**
          * UploadLinkOut
@@ -22828,6 +22944,16 @@ export interface components {
              * @default
              */
             contract_name: string;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
             /** Status */
             status: string;
             /** State */
@@ -22865,6 +22991,16 @@ export interface components {
              * @default
              */
             contract_name: string;
+            /**
+             * Folder Mode
+             * @default false
+             */
+            folder_mode: boolean;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
             /** State */
             state: string;
             /** Expires At */
@@ -23112,6 +23248,49 @@ export interface components {
             /** File Url */
             file_url: string;
         };
+        /** DemoSessionOut */
+        DemoSessionOut: {
+            /** Sid */
+            sid: string;
+            /** File Url */
+            file_url: string;
+            /** File Name */
+            file_name: string;
+            /** Expires At */
+            expires_at: string;
+        };
+        /** DemoEvidenceItem */
+        DemoEvidenceItem: {
+            /** Author */
+            author: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "ins" | "del" | "comment";
+            /** Text */
+            text: string;
+            /**
+             * At
+             * @default
+             */
+            at: string;
+        };
+        /** DemoEvidenceOut */
+        DemoEvidenceOut: {
+            /** Items */
+            items: components["schemas"]["DemoEvidenceItem"][];
+            /**
+             * File Size
+             * @default 0
+             */
+            file_size: number;
+            /**
+             * Saved At
+             * @default
+             */
+            saved_at: string;
+        };
         /**
          * DocWriteResultOut
          * @description 一条写路径的统一回执。
@@ -23229,7 +23408,7 @@ export interface components {
             /** Kind */
             kind: string;
             /** Owner Id */
-            owner_id: number;
+            owner_id: number | string;
             /** Subpath */
             subpath: string;
             /**
@@ -23237,6 +23416,30 @@ export interface components {
              * @default true
              */
             open: boolean;
+            /** User Id */
+            user_id?: number | null;
+            /**
+             * User Name
+             * @default
+             */
+            user_name: string;
+        };
+        /** DocPresenceListOut */
+        DocPresenceListOut: {
+            /** Items */
+            items: components["schemas"]["DocPresenceMemberOut"][];
+            /** Ttl Seconds */
+            ttl_seconds: number;
+        };
+        /** DocPresenceMemberOut */
+        DocPresenceMemberOut: {
+            /** User Id */
+            user_id: number;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
         };
         /** DocApplySpanOut */
         DocApplySpanOut: {
@@ -41105,6 +41308,7 @@ export interface operations {
                 file_name: string;
                 mode?: string;
                 version?: string;
+                demo_actor?: string;
             };
             header?: never;
             path?: never;
@@ -41206,6 +41410,68 @@ export interface operations {
             };
         };
     };
+    apps_onlyoffice_api_demo_api_create_demo_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoSessionOut"];
+                };
+            };
+        };
+    };
+    apps_onlyoffice_api_demo_api_download_demo_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_onlyoffice_api_demo_api_demo_evidence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoEvidenceOut"];
+                };
+            };
+        };
+    };
     apps_doc_workspace_api_write_api_apply_batch: {
         parameters: {
             query?: never;
@@ -41273,6 +41539,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_doc_workspace_api_write_api_list_presence: {
+        parameters: {
+            query: {
+                kind: string;
+                owner_id: string;
+                subpath: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocPresenceListOut"];
+                };
             };
         };
     };

@@ -16,6 +16,7 @@ import { ServiceItemStream } from './ServiceItemStream'
 import { PhaseListCard } from './PhaseListCard'
 import { PhaseFoldersCard } from './PhaseFoldersCard'
 import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
+import { ClientUploadCard } from './ClientUploadCard'
 import { SpecialProgressCard } from './nonlit/special-progress-card'
 import { useServiceItems } from './use-service-items'
 import { useSpecialPhases } from './use-special-phases'
@@ -216,6 +217,7 @@ export function NonLitDetailPage() {
             专项服务**没有工作台**：那一屏的主交互就是下面的阶段与交付物表，
             汇总读数由只读的 `SpecialProgressCard` 给，不再套一层演示版面。 */}
         <div className={NONLIT_STACK}>
+          <ClientUploadCard deal={deal} />
           {isCrossBorder ? (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           ) : isSpecial ? (
