@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 router = Router(tags=["OnlyOffice"], auth=JWTOrSessionAuth())
 
 #: 返回给前端的展示名（磁盘上的副本固定叫 contract.docx，避免路径随标题漂移）
-DEMO_DISPLAY_NAME = "中泰跨境顾问合同（演示）.docx"
+DEMO_DISPLAY_NAME = "泰国工厂保安服务合同（中英双语）.docx"
 DEMO_FILE_URL_TEMPLATE = "/api/v1/onlyoffice/demo/{sid}/file"
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"

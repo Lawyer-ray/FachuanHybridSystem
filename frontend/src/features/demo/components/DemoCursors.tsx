@@ -9,6 +9,7 @@ import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react'
 
 import { DEMO_ACTORS, type ActorId } from '../types'
 import { tween, type CursorsApi } from '../engine/cursors'
+import { prefersReducedMotion } from '../engine/dom'
 import { cn } from '@/lib/utils'
 
 interface CursorState {
@@ -47,8 +48,14 @@ export const DemoCursors = forwardRef<CursorsApi, { actors: ActorId[] }>(functio
     (): CursorsApi => ({
       move: async (actor, x, y, ms = 520) => {
         const st = ensure(actor)
-        const from = { x: st.x, y: st.y }
         st.visible = true
+        if (prefersReducedMotion()) {
+          st.x = x
+          st.y = y
+          apply(actor)
+          return
+        }
+        const from = { x: st.x, y: st.y }
         const d = dir.current.get(actor) ?? 1
         dir.current.set(actor, -d)
         await tween(from, { x, y }, ms, (p) => {

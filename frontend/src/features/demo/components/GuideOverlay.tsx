@@ -65,7 +65,7 @@ export function GuideOverlay({
         <div className="text-[10.5px] font-semibold tracking-[0.08em] text-status-blue">
           引导模式 · {guide.kind === 'type' ? '请在这里输入' : '下一步'}
         </div>
-        <p className="mt-1 text-[12.5px] leading-[1.6]">{guide.hint}</p>
+        <p className="mt-1 max-h-[120px] overflow-auto text-[12.5px] leading-[1.6] break-words whitespace-pre-wrap">{guide.hint}</p>
         <div className="mt-2 flex items-center gap-2">
           {guide.kind === 'type' && (
             <button

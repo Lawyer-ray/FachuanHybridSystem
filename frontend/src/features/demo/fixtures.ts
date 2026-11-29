@@ -11,8 +11,8 @@ export const PROJECT: ProjectFixture = {
   client: '某精密制造（苏州）有限公司',
   projectName: '泰国工厂保安服务 · 跨境顾问',
   contractName: '泰国工厂保安服务合同（中英双语）.docx',
-  term: '2026-01-01 → 2026-12-31',
-  fee: '¥480,000 / 年',
+  term: '2026-02-01 → 2027-01-31',
+  fee: 'THB 480,000 / 月（另加 7% VAT）',
   stageSteps: [
     { key: 'intake', label: '立项', state: 'done' },
     { key: 'files', label: '来稿归位', state: 'done' },

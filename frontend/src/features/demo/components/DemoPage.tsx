@@ -9,13 +9,16 @@ import { Link } from 'react-router'
 
 import { Play } from 'lucide-react'
 
-import { demoCollabPath } from '@/app/paths'
+import { demoCollabPath, ROUTES } from '@/app/paths'
 
 export function DemoPage() {
   return (
     <div className="mx-auto min-h-screen max-w-[1080px] px-6 py-10">
-      <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.12em] text-muted-foreground">
-        演示空间 · 样例数据
+      <div className="flex items-center gap-2">
+        <div className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground">演示空间 · 样例数据</div>
+        <Link to={ROUTES.home} className="ml-auto text-[11.5px] text-muted-foreground underline underline-offset-4 hover:text-foreground">
+          返回工作台
+        </Link>
       </div>
       <h1 className="mt-2 text-[26px] font-semibold tracking-[-0.02em]">法穿 · 中泰跨境协作</h1>
       <p className="mt-2 max-w-[720px] text-[13.5px] leading-[1.8] text-muted-foreground">

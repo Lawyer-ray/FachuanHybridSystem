@@ -35,7 +35,7 @@ CFG = OnlyOfficeConfig(
     jwt_secret="unit-test-dummy-hs256-key-long-enough",  # pragma: allowlist secret
 )
 
-DISPLAY_NAME = "中泰跨境顾问合同（演示）.docx"
+DISPLAY_NAME = "泰国工厂保安服务合同（中英双语）.docx"
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 

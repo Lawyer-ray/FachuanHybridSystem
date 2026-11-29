@@ -19,15 +19,17 @@ export function DemoPeerPage() {
   const [hint, setHint] = useState('正在打开文档…')
   const handleRef = useRef<OfficeEditorHandle | null>(null)
 
-  useEffect(() => {
-    if (!sid) return
-    window.parent?.postMessage({ source: 'demo-peer', type: 'ready' }, window.location.origin)
-  }, [sid])
-
   const onPluginMessage = useCallback((m: PluginBridgeMessage) => {
+    if (m.type === 'ready' || m.type === 'hello') {
+      // **插件握手成功才叫 ready**：宿主只等编辑器 ready 就发落笔指令时，
+      // 插件可能还没装上，消息会被静默丢掉（演示里表现为「泰方没改」）。
+      setHint('已连接 · 插件就绪')
+      window.parent?.postMessage({ source: 'demo-peer', type: 'ready' }, window.location.origin)
+    }
     if (m.type === 'applied') {
       const ok = m.result?.ok
       setHint(ok ? '已落笔 · 修订中' : `落笔失败：${m.result?.reason ?? '未知原因'}`)
+      window.parent?.postMessage({ source: 'demo-peer', type: ok ? 'applied' : 'error' }, window.location.origin)
     }
   }, [])
 
@@ -66,7 +68,13 @@ export function DemoPeerPage() {
           onEditorReady={(h) => {
             handleRef.current = h
             setHandle(h)
-            if (h) setHint('已连接 · 同一份文档')
+            if (h) setHint('编辑器已打开 · 等待插件握手…')
+          }}
+          onStateChange={(st) => {
+            if (st === 'error' || st === 'disabled') {
+              setHint('编辑器打开失败')
+              window.parent?.postMessage({ source: 'demo-peer', type: 'error' }, window.location.origin)
+            }
           }}
           onPluginMessage={onPluginMessage}
         />

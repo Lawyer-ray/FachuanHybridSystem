@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react'
+
 import { Send } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
@@ -35,6 +37,11 @@ export function AssistantPanel({
 }) {
   const canSend = value.trim().length > 0 && !streaming
   const lastRole = messages[messages.length - 1]?.role
+  // 新消息/流式光标出现时把列表滚到底：演示里消息是自动长出来的，不滚就看不到
+  const endRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    endRef.current?.scrollIntoView?.({ block: 'end' })
+  }, [messages.length, streaming])
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden rounded-[12px] border border-border bg-card shadow-sm">
       <div className="flex flex-none items-center gap-2 border-b border-border-light px-3.5 py-2.5">
@@ -76,6 +83,7 @@ export function AssistantPanel({
             </span>
           </div>
         )}
+        <div ref={endRef} />
       </div>
 
       <div className="flex-none border-t border-border-light px-3.5 py-2.5">
@@ -90,7 +98,7 @@ export function AssistantPanel({
               event.preventDefault()
               if (canSend) onSend()
             }}
-            placeholder="给 AI 下指令（例：按泰国法 540 条改第 5 条）"
+            placeholder="给 AI 下指令（例：按《外商经营法》第 8 条改第 4 条）"
             className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none placeholder:text-muted-foreground"
           />
           <button

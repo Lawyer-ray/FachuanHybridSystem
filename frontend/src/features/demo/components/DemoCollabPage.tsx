@@ -10,18 +10,17 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
 import { OfficeView, type OfficeEditorHandle, type PluginBridgeMessage } from '@/components/shared/onlyoffice/OfficeView'
 import { demoPath } from '@/app/paths'
-import { cn } from '@/lib/utils'
 
 import '../demo.css'
 import { createDemoSession, fetchDemoEvidence, verifyForeignLaw } from '../api'
 import { ACTIVITY, AI_CLAUSE, AI_COMMENT, INITIAL_REVISIONS, PROJECT } from '../fixtures'
 import { useDemoPlayer, type DemoMode } from '../engine/use-demo-player'
 import type { CursorsApi } from '../engine/cursors'
-import type { ActorId, EvidenceItem, ProjectFixture, RevisionFixture, StageActions } from '../types'
+import type { ActorId, ActivityFixture, EvidenceItem, RevisionFixture, StageActions } from '../types'
 import { DEMO_TARGETS } from '../types'
 import { CN_TH_SCENARIO } from '../scenarios/cn-th'
 import { AssistantPanel, type AssistantMessage } from '../stage/components/AssistantPanel'
@@ -31,6 +30,12 @@ import { ProjectHeader } from '../stage/components/ProjectHeader'
 import { RevisionRail } from '../stage/components/RevisionRail'
 import { StageStepper } from '../stage/components/StageStepper'
 import { VerifyCard, type VerifyCardState } from '../stage/components/VerifyCard'
+import { ActivityPanel } from '../stage/components/ActivityPanel'
+import { ContractPreview } from '../stage/components/ContractPreview'
+import { EvidencePanel } from '../stage/components/EvidencePanel'
+import { Panel } from '../stage/components/Panel'
+import { nowHm, stageStepsFor } from '../domain'
+import { StartOverlay } from '../stage/components/StartOverlay'
 import { DemoCursors } from './DemoCursors'
 import { DemoHud } from './DemoHud'
 import { DemoNarration } from './DemoNarration'
@@ -48,15 +53,8 @@ const OFFLINE_ARTICLE = {
   sourceUrl: '',
 }
 
-function stageStepsFor(beat: number): ProjectFixture['stageSteps'] {
-  const current = beat <= 1 ? 2 : beat <= 4 ? 3 : beat <= 8 ? 4 : 5
-  return PROJECT.stageSteps.map((s, i) => ({
-    ...s,
-    state: i < current ? 'done' : i === current ? 'current' : 'todo',
-  }))
-}
-
 export function DemoCollabPage() {
+  const navigate = useNavigate()
   const [mode, setMode] = useState<DemoMode>('auto')
   const [opened, setOpened] = useState(false)
   const [docClosed, setDocClosed] = useState(false)
@@ -76,6 +74,8 @@ export function DemoCollabPage() {
   const [version, setVersion] = useState(1)
   const [evidence, setEvidence] = useState<EvidenceItem[] | null>(null)
   const [narration, setNarration] = useState<{ text: string; actor?: ActorId }>({ text: '' })
+  const [activity, setActivity] = useState<ActivityFixture[]>(ACTIVITY.slice(0, 1))
+  const peerOpened = useRef(false)
 
   const cursors = useRef<CursorsApi | null>(null)
   const peer = useRef<PeerApi | null>(null)
@@ -84,8 +84,17 @@ export function DemoCollabPage() {
   const readyResolve = useRef<(() => void) | null>(null)
   const sidRef = useRef('')
   const bootRef = useRef<Promise<void> | null>(null)
+  /** 泰方画中画的插件是否握手完成（宿主只等编辑器 ready 会丢落笔指令） */
+  const peerReady = useRef(false)
+  /** 本端插件是否握手完成（AI 批注同样不能盲发） */
+  const hostPluginReady = useRef(false)
 
   const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms))
+
+  /** 协作动态按真实动作追加（不是一份静态列表），收尾时才对得上证据面板 */
+  const pushActivity = useCallback((actor: ActorId, text: string) => {
+    setActivity((list) => [...list, { id: `${Date.now()}-${list.length}`, actor, at: nowHm(), text }])
+  }, [])
 
   /**
    * 打开演示合同：只建一次会话，但**可以被重复 await**。
@@ -142,10 +151,26 @@ export function DemoCollabPage() {
   const actions: StageActions = useMemo(
     () => ({
       openContract,
-      invitePeer: () => setPeerOpen(true),
+      invitePeer: async () => {
+        if (peerOpened.current) return
+        await openContract()
+        if (!sidRef.current) {
+          setNarration({ text: '离线模式：没有演示会话，画中画不可用。', actor: 'zhang' })
+          return
+        }
+        peerOpened.current = true
+        setPeerOpen(true)
+        pushActivity('somchai', '加入协作 · 曼谷')
+      },
       thaiRevision: async () => {
+        for (let i = 0; i < 50 && !peerReady.current; i += 1) await sleep(300)
+        if (!peerReady.current) {
+          setNarration({ text: '泰方连接超时：画中画未就绪，这一步先跳过。', actor: 'zhang' })
+          return
+        }
         peer.current?.send('thai-revision')
-        await sleep(1200)
+        pushActivity('somchai', '修改第 4 条：外籍保安与经营许可')
+        await sleep(1400)
       },
       verify: () => invoke({ law_name: '外商经营法', section_number: '8', claim: FBA_CLAIM }),
       aiReply: async () => {
@@ -159,6 +184,12 @@ export function DemoCollabPage() {
           '第 7 条建议补「仲裁地为曼谷、语言为英语」。我没有直接改你的稿子，先在文档里留了一条批注，采纳与否由你决定。'
         setMessages((m) => [...m, { id: `a-${Date.now()}`, role: 'assistant', text: reply }])
         setStreaming(false)
+        pushActivity('ai', '给出第 4/7 条修订与批注建议')
+        for (let i = 0; i < 20 && !hostPluginReady.current; i += 1) await sleep(250)
+        if (!hostPluginReady.current) {
+          setEditorState('插件未就绪：AI 批注未写入文档')
+          return
+        }
         host.current?.sendToPlugin('add-comments', undefined, {
           comments: [{ orig: AI_CLAUSE, text: AI_COMMENT }],
         })
@@ -166,9 +197,11 @@ export function DemoCollabPage() {
       acceptRevision: () => {
         setRevisions((rs) => rs.map((r) => (r.id === 'somchai' ? { ...r, status: 'accepted' } : r)))
         setVersion(2)
+        pushActivity('chen', '接受第 4 条修订 · 定稿')
       },
       rejectRevision: () => {
         setRevisions((rs) => rs.map((r) => (r.id === 'ai' ? { ...r, status: 'rejected' } : r)))
+        pushActivity('wang', '驳回 AI 建议：客户要 3+27 结构')
       },
       save: async () => {
         setSaving(true)
@@ -181,6 +214,7 @@ export function DemoCollabPage() {
         await sleep(4200)
         setSaving(false)
         setVersion(2)
+        pushActivity('zhang', '保存定稿 · V2')
       },
       showEvidence: async () => {
         for (let i = 0; i < 3; i += 1) {
@@ -194,7 +228,7 @@ export function DemoCollabPage() {
         setEvidence([])
       },
     }),
-    [input, invoke, openContract],
+    [input, invoke, openContract, pushActivity],
   )
 
   const onSay = useCallback((text: string, actor?: string) => {
@@ -209,7 +243,28 @@ export function DemoCollabPage() {
     if (player.state.status === 'idle') setNarration({ text: '' })
   }, [player.state.status])
 
+  // 空格暂停 / Esc 退出：演示是「可停止的」，不是一段无法打断的动画（WCAG 2.2.2）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
+      if (e.key === 'Escape') {
+        // 退出演示回片单；**不要**只 stop——页面状态（已打开的合同/画中画）还在，
+        // 原地再 start 会因为 folder-row 目标已消失而中断。
+        void navigate(demoPath())
+        return
+      }
+      if (e.key === ' ' && !typing) {
+        e.preventDefault()
+        player.toggle()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [player, navigate])
+
   const onPluginMessage = useCallback((m: PluginBridgeMessage) => {
+    if (m.type === 'ready' || m.type === 'hello') hostPluginReady.current = true
     if (m.type === 'applied') setEditorState(m.result?.ok ? '修订已落笔' : `落笔失败：${m.result?.reason ?? ''}`)
     if (m.type === 'commented') setEditorState(m.result?.ok ? 'AI 批注已写入' : '批注失败')
   }, [])
@@ -236,14 +291,14 @@ export function DemoCollabPage() {
           projectName={PROJECT.projectName}
           client={PROJECT.client}
           term={PROJECT.term}
-          members={['zhang', 'wang', 'chen', 'somchai']}
+          members={peerOpen ? ['zhang', 'wang', 'chen', 'somchai'] : ['zhang', 'wang', 'chen']}
           peerOpen={peerOpen}
-          onInvitePeer={() => setPeerOpen(true)}
+          onInvitePeer={() => void actions.invitePeer()}
         />
 
         <div className="mt-4 grid items-start gap-4 lg:grid-cols-[160px_minmax(0,1fr)_360px]">
           <Panel className="px-3 py-3">
-            <StageStepper steps={stageStepsFor(player.state.beatIndex)} />
+            <StageStepper steps={stageStepsFor(PROJECT, player.state.beatIndex)} />
             <div className="mt-3 border-t border-border-light pt-2 text-[10.5px] leading-[1.6] text-muted-foreground">
               服务事项：{PROJECT.serviceItems.filter((i) => !i.done).length} 项待交付
               <br />
@@ -254,7 +309,10 @@ export function DemoCollabPage() {
           <div className="min-w-0 space-y-4">
             {!opened && <FolderCard files={PROJECT.fileRows} onOpen={() => void openContract()} />}
             {opened && (
-              <ContractCard fileName={fileName} status={docClosed ? '已定稿 · V2' : '修订中'} saving={saving} onSave={() => void actions.save()}>
+              <ContractCard fileName={fileName} status={docClosed ? '已定稿 · V2' : '修订中'} saving={saving} onSave={() => {
+                  // 播放/引导中由剧本的 do save 负责，避免按钮和剧本各存一次
+                  if (player.state.status !== 'playing') void actions.save()
+                }}>
                 {fallback || docClosed ? (
                   <ContractPreview />
                 ) : (
@@ -281,7 +339,8 @@ export function DemoCollabPage() {
                 type="button"
                 data-demo={DEMO_TARGETS.verifyBtn}
                 onClick={() => {
-                  if (player.state.status === 'idle' || player.state.status === 'done') void actions.verify()
+                  // 播放中由剧本的 do verify 负责；暂停/手动看的时候按钮要能点
+                  if (player.state.status !== 'playing') void actions.verify()
                 }}
                 className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-border bg-card px-3 text-[12px] font-semibold text-secondary-foreground transition-colors hover:bg-secondary"
               >
@@ -293,7 +352,7 @@ export function DemoCollabPage() {
 
             {version >= 2 && (
               <div data-demo={DEMO_TARGETS.versionCard} className="rounded-[12px] border border-status-green/30 bg-status-green-bg px-3.5 py-2.5 text-[12px] text-status-green">
-                版本链：V1 客户来稿 → <b>V2 律师编辑版</b>（已定稿）
+                版本链：V1 客户来稿 → <b>V2 律师编辑版</b>（{docClosed ? '已定稿' : '待保存'}）
               </div>
             )}
             {evidence && <EvidencePanel items={evidence} />}
@@ -320,12 +379,23 @@ export function DemoCollabPage() {
               onSend={() => void actions.aiReply()}
               streaming={streaming}
             />
-            <ActivityCard />
+            <ActivityPanel items={activity} />
           </div>
         </div>
       </div>
 
-      <PeerWindow ref={peer} sid={sid} open={peerOpen} onClose={() => setPeerOpen(false)} />
+      <PeerWindow
+        ref={peer}
+        sid={sid}
+        open={peerOpen}
+        onClose={() => setPeerOpen(false)}
+        onReady={() => {
+          peerReady.current = true
+        }}
+        onError={() => {
+          peerReady.current = false
+        }}
+      />
       <DemoNarration text={narration.text} actor={narration.actor} />
       <GuideOverlay guide={player.guide} onSkip={player.guideSkip} onFill={player.guideFillNow} />
       <DemoCursors ref={cursors} actors={['zhang', 'wang', 'chen']} />
@@ -341,108 +411,14 @@ export function DemoCollabPage() {
         onToggle={player.toggle}
         onSpeed={player.setSpeed}
         onSkip={player.skipBeat}
-        onExit={player.stop}
+        onExit={() => {
+          void navigate(demoPath())
+        }}
+        onRestart={() => window.location.reload()}
       />
 
-      {player.state.status === 'idle' && (
-        <div className="fixed inset-0 z-[95] grid place-items-center bg-foreground/30 backdrop-blur-[2px]">
-          <div className="w-[min(560px,92vw)] rounded-[16px] border border-border bg-card p-6 shadow-xl">
-            <div className="text-[11px] font-semibold tracking-[0.12em] text-muted-foreground">演示模式 · 样例数据</div>
-            <h2 className="mt-1 text-[20px] font-semibold">中泰跨境顾问 · 全流程</h2>
-            <p className="mt-2 text-[12.5px] leading-[1.7] text-muted-foreground">
-              10 幕，约 3 分钟。多人协同、法条核验、保存与留痕都是真跑；合同是虚构的中英双语保安服务合同，不写入真实业务库。
-            </p>
-            <ul className="mt-3 space-y-1 text-[12px] text-muted-foreground">
-              <li>· 真 OnlyOffice 画布 + 画中画第二个真实用户</li>
-              <li>· 真 MCP 法条核验（不可达时显式标注「离线样例」）</li>
-              <li>· 定稿后读落盘 docx，逐条对账作者</li>
-            </ul>
-            <div className="mt-5 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => begin('auto')}
-                className="inline-flex h-9 items-center rounded-[8px] bg-foreground px-4 text-[13px] font-semibold text-background hover:opacity-85"
-              >
-                播放演示
-              </button>
-              <button
-                type="button"
-                onClick={() => begin('guide')}
-                className="inline-flex h-9 items-center rounded-[8px] border border-border bg-card px-4 text-[13px] font-semibold text-secondary-foreground hover:bg-secondary"
-              >
-                引导我操作
-              </button>
-            </div>
-            <p className="mt-2 text-[10.5px] text-muted-foreground">引导模式：引擎只高亮下一步，点击和输入由你完成。</p>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
+      {player.state.status === 'idle' && <StartOverlay onStart={begin} />}
 
-function Panel({ className, children }: { className?: string; children: React.ReactNode }) {
-  return <section className={cn('rounded-[12px] border border-border bg-card shadow-sm', className)}>{children}</section>
-}
-
-function ActivityCard() {
-  return (
-    <Panel className="px-3.5 py-3">
-      <div className="text-[11.5px] font-semibold">协作动态</div>
-      <ul className="mt-2 space-y-1.5">
-        {ACTIVITY.map((a) => (
-          <li key={a.id} className="flex items-baseline gap-2 text-[11.5px] text-muted-foreground">
-            <span className="tabular-nums text-[10.5px] text-muted-foreground/70">{a.at}</span>
-            <span className="text-foreground">{a.text}</span>
-          </li>
-        ))}
-      </ul>
-    </Panel>
-  )
-}
-
-function ContractPreview() {
-  const clauses = [
-    '第 1 条 服务范围 / Scope of Services：为甲方泰国工厂提供 24 小时门卫与巡逻服务。',
-    '第 4 条 保安人员资质 / Personnel：乙方应保证其保安人员具备相应资质。',
-    '第 7 条 争议解决 / Dispute Resolution：提交泰国仲裁院仲裁。',
-  ]
-  return (
-    <div className="h-[62vh] min-h-[420px] overflow-auto bg-[#f6f6f7] p-6">
-      <div className="mx-auto min-h-full w-[min(720px,100%)] bg-white px-10 py-8 shadow-sm">
-        <h3 className="text-center text-[16px] font-semibold">保安服务合同 / SECURITY SERVICES AGREEMENT</h3>
-        <p className="mt-1 text-center text-[10.5px] text-muted-foreground">演示合同 · 样例 · 中英双语</p>
-        <div className="mt-6 space-y-3 text-[13px] leading-[1.9]">
-          {clauses.map((c) => (
-            <p key={c}>{c}</p>
-          ))}
-          <p className="text-[11px] text-muted-foreground">（OnlyOffice 不可用时的离线纸面，不参与保存）</p>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function EvidencePanel({ items }: { items: EvidenceItem[] }) {
-  return (
-    <div data-demo={DEMO_TARGETS.evidencePanel} className="rounded-[12px] border border-border bg-card px-3.5 py-3 shadow-sm">
-      <div className="flex items-baseline gap-2">
-        <span className="text-[12px] font-semibold">落盘证据 · 谁改了什么</span>
-        <span className="text-[10.5px] text-muted-foreground">读自 docx 的 w:ins / comments</span>
-      </div>
-      {items.length === 0 ? (
-        <p className="mt-2 text-[11.5px] text-status-yellow">未读到落盘修订：可能保存回调还在路上，或 DS 未连上。</p>
-      ) : (
-        <ul className="mt-2 space-y-1.5">
-          {items.map((it, i) => (
-            <li key={`${it.author}-${i}`} className="text-[11.5px] text-muted-foreground">
-              <span className="font-semibold text-foreground">{it.author}</span>
-              <span className="mx-1 text-muted-foreground/60">{it.kind === 'comment' ? '批注' : it.kind === 'del' ? '删除' : '修订'}</span>
-              <span>{it.text}</span>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   )
 }

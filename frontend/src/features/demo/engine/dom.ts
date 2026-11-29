@@ -56,6 +56,25 @@ export function appendChar(el: HTMLElement, char: string): void {
   throw new Error(`目标不可输入：${el.tagName}`)
 }
 
+/** 系统开了「减少动效」：光标不飞、文字一次落位 */
+export function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
+
+/** 一次性把整段文本写进输入框 / 可编辑区（减少动效或「帮我填」用） */
+export function setText(el: HTMLElement, text: string): void {
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    setNativeValue(el, text)
+    return
+  }
+  if (el.isContentEditable) {
+    el.textContent = text
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }))
+    return
+  }
+  throw new Error(`目标不可输入：${el.tagName}`)
+}
+
 export function focusTarget(el: HTMLElement): void {
   el.focus({ preventScroll: true })
 }

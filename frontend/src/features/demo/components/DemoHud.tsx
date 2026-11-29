@@ -1,4 +1,4 @@
-import { Pause, Play, SkipForward, X } from 'lucide-react'
+import { Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
@@ -17,6 +17,7 @@ export function DemoHud({
   onSpeed,
   onSkip,
   onExit,
+  onRestart,
 }: {
   status: string
   mode: 'auto' | 'guide'
@@ -30,6 +31,8 @@ export function DemoHud({
   onSpeed: (v: number) => void
   onSkip: () => void
   onExit: () => void
+  /** 播完后重播（整页重置，演示状态比补丁式 reset 可靠） */
+  onRestart?: () => void
 }) {
   const playing = status === 'playing'
   return (
@@ -42,11 +45,11 @@ export function DemoHud({
       <div className="flex items-center gap-3 rounded-[999px] border border-white/10 bg-foreground px-3 py-2 text-background shadow-lg">
         <button
           type="button"
-          onClick={onToggle}
-          aria-label={playing ? '暂停' : '继续'}
+          onClick={status === 'done' && onRestart ? onRestart : onToggle}
+          aria-label={status === 'done' ? '重播' : playing ? '暂停' : '继续'}
           className="grid size-8 place-items-center rounded-full bg-white/10 hover:bg-white/20"
         >
-          {playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
+          {status === 'done' ? <RotateCcw className="size-3.5" /> : playing ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2 text-[11.5px]">
@@ -77,14 +80,16 @@ export function DemoHud({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={onSkip}
-          aria-label="跳过本幕"
-          className="grid size-7 place-items-center rounded-full text-white/60 hover:bg-white/10 hover:text-white"
-        >
-          <SkipForward className="size-3.5" />
-        </button>
+        {status !== 'done' && (
+          <button
+            type="button"
+            onClick={onSkip}
+            aria-label="跳过本幕"
+            className="grid size-7 place-items-center rounded-full text-white/60 hover:bg-white/10 hover:text-white"
+          >
+            <SkipForward className="size-3.5" />
+          </button>
+        )}
         <button
           type="button"
           onClick={onExit}

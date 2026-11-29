@@ -13,10 +13,12 @@ export interface PeerApi {
   send: (action: string, payload?: Record<string, unknown>) => void
 }
 
-export const PeerWindow = forwardRef<PeerApi, { sid: string; open: boolean; onClose: () => void }>(
-  function PeerWindow({ sid, open, onClose }, ref) {
+export const PeerWindow = forwardRef<
+  PeerApi,
+  { sid: string; open: boolean; onClose: () => void; onReady?: () => void; onError?: () => void }
+>(function PeerWindow({ sid, open, onClose, onReady, onError }, ref) {
     const frame = useRef<HTMLIFrameElement>(null)
-    const [ready, setReady] = useState(false)
+    const [status, setStatus] = useState<'connecting' | 'ready' | 'error'>('connecting')
 
     useImperativeHandle(ref, () => ({
       send: (action, payload) => {
@@ -28,11 +30,19 @@ export const PeerWindow = forwardRef<PeerApi, { sid: string; open: boolean; onCl
       function onMessage(e: MessageEvent) {
         if (e.origin !== window.location.origin) return
         const d = e.data as { source?: string; type?: string }
-        if (d?.source === 'demo-peer' && d.type === 'ready') setReady(true)
+        if (d?.source !== 'demo-peer') return
+        if (d.type === 'ready') {
+          setStatus('ready')
+          onReady?.()
+        }
+        if (d.type === 'error') {
+          setStatus('error')
+          onError?.()
+        }
       }
       window.addEventListener('message', onMessage)
       return () => window.removeEventListener('message', onMessage)
-    }, [])
+    }, [onReady, onError])
 
     if (!open) return null
     const a = DEMO_ACTORS.somchai
@@ -47,9 +57,21 @@ export const PeerWindow = forwardRef<PeerApi, { sid: string; open: boolean; onCl
           </span>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-semibold">Somchai · 曼谷</div>
-            <div className="text-[10px] text-muted-foreground">{ready ? '已连接 · 同一份文档' : '正在连接…'}</div>
+            <div className="text-[10px] text-muted-foreground">
+              {status === 'ready' ? '已连接 · 同一份文档' : status === 'error' ? '连接失败 · 可关闭重试' : '正在连接…'}
+            </div>
           </div>
-          <span className="rounded-[5px] bg-status-green-bg px-1.5 text-[10px] font-semibold text-status-green">在线</span>
+          <span
+            className={
+              status === 'ready'
+                ? 'rounded-[5px] bg-status-green-bg px-1.5 text-[10px] font-semibold text-status-green'
+                : status === 'error'
+                  ? 'rounded-[5px] bg-status-red-bg px-1.5 text-[10px] font-semibold text-status-red'
+                  : 'rounded-[5px] bg-status-yellow-bg px-1.5 text-[10px] font-semibold text-status-yellow'
+            }
+          >
+            {status === 'ready' ? '在线' : status === 'error' ? '失败' : '连接中'}
+          </span>
           <button type="button" onClick={onClose} aria-label="关闭画中画" className="grid size-6 place-items-center rounded-[6px] text-muted-foreground hover:bg-secondary">
             ×
           </button>

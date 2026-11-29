@@ -80,6 +80,13 @@ def create_session() -> DemoSession:
     if not DEMO_SOURCE_FILE.is_file():
         raise RuntimeError(f"演示合同模板缺失: {DEMO_SOURCE_FILE}")
 
+    # 每次建会话顺手清一次过期目录：会话有 2h TTL，但没人会记得手工跑清理命令；
+    # 失败只记 warning，不能因为「清理失败」把新演示卡住。
+    try:
+        purge_expired()
+    except OSError:
+        logger.warning("演示会话过期清理失败（不影响新建）", exc_info=True)
+
     sid = uuid4().hex
     created_at = timezone.localtime()
     expires_at = created_at + timedelta(seconds=DEMO_TTL_SECONDS)

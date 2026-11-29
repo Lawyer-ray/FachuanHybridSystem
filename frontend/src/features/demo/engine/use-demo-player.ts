@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Beat, Scenario, StageActions, Step } from '../types'
 import type { CursorsApi } from './cursors'
-import { appendChar, centerOf, dispatchClick, focusTarget, setNativeValue, targetElement } from './dom'
+import { appendChar, centerOf, dispatchClick, focusTarget, prefersReducedMotion, setNativeValue, setText, targetElement } from './dom'
 
 export type PlayerStatus = 'idle' | 'playing' | 'paused' | 'done' | 'error'
 export type DemoMode = 'auto' | 'guide'
@@ -72,11 +72,23 @@ export function useDemoPlayer({
   const sayRef = useRef(onSay)
   const beatRef = useRef(onBeat)
   useEffect(() => {
-    modeRef.current = mode
+    // **不要**在这里把 modeRef 同步回 mode prop：begin() 先 start('guide')、
+    // 再等 React 把 mode 状态渲染下来，中间会插进一次带旧 prop 的 effect，
+    // 把刚设好的 guide 覆盖回 auto（真机踩过：引导模式第一屏就自己点下去了）。
     actionsRef.current = actions
     sayRef.current = onSay
     beatRef.current = onBeat
-  }, [actions, mode, onSay, onBeat])
+  }, [actions, onSay, onBeat])
+
+  // 卸载即停：不然上一轮（或上一页）的循环会在后台继续点，测试里两个 demo
+  // 同时驱动同一份 DOM，日志和结果全串。
+  useEffect(() => {
+    return () => {
+      runRef.current += 1
+      pausedRef.current = true
+      guideDone.current?.()
+    }
+  }, [])
 
   const sleep = useCallback((ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms / speedRef.current)), [])
 
@@ -107,6 +119,12 @@ export function useDemoPlayer({
       }
       if (g.kind === 'click') {
         document.addEventListener('click', onClick, true)
+        // 兜底：用户提前把这一步做掉了（按钮已禁用/目标已消失），不要卡在引导上
+        timer = window.setInterval(() => {
+          const gone = !el.isConnected
+          const disabled = (el as HTMLButtonElement).disabled === true
+          if (gone || disabled) finish()
+        }, 500)
       } else {
         timer = window.setInterval(() => {
           const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : (el.textContent ?? '')
@@ -161,6 +179,10 @@ export function useDemoPlayer({
           focusTarget(el)
           if (guiding) {
             await waitForUser({ target: step.to, kind: 'type', hint: `请在这里输入：${step.text}` }, el, step.text)
+            return
+          }
+          if (prefersReducedMotion()) {
+            setText(el, step.text)
             return
           }
           cursors.current?.setTyping(step.actor ?? DEFAULT_ACTOR, true)
