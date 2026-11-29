@@ -147,6 +147,24 @@ export type FolderEntries = {
   files: Array<{ name: string; subpath: string; size: number; modified_at: string }>
 }
 
+/**
+ * 服务器目录浏览的一层（GET /contracts/folder-browse）。
+ *
+ * 只列**子目录**（后端 `list_subdirs`，不返回文件、默认不含隐藏目录），专供「改绑」
+ * 的 Finder 式选择器逐层展开——和 `FolderEntries` 是两件事：那个列的是**已绑定项目**
+ * 的相对树，这个列的是任意一层**绝对路径**（绑定还没建立或已经绑错时只有它能用）。
+ */
+export type FolderBrowseLevel = {
+  browsable: boolean
+  message: string | null
+  /** 服务端解析后的绝对路径（不传 path 时是默认起点，macOS 为 ~/Downloads） */
+  path: string | null
+  /** 上一级；已在允许浏览根之外时为 null（选择器的「上一级」据此显隐） */
+  parent_path: string | null
+  entries: Array<{ name: string; path: string }>
+  storage_type: string
+}
+
 export interface DealContact {
   name: string
   role: string

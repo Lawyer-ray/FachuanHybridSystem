@@ -1,6 +1,6 @@
 import { UPLOAD_TIMEOUT_MS } from '@/lib/api'
 
-import type { CaseFolderBindingInfo, ContractFolderBindingInfo, FolderEntries } from '../types'
+import type { CaseFolderBindingInfo, ContractFolderBindingInfo, FolderBrowseLevel, FolderEntries } from '../types'
 import { casesApi, contractFolderApi, contractsApi } from './client'
 
 /* ============ 绑定文件夹（案件卡「文件夹视图」+ 右栏「合同文件夹」树共用） ============ */
@@ -52,6 +52,20 @@ export async function bindContractFolder(
       json: { folder_path: folderPath, storage_type: storageType },
     })
     .json<ContractFolderBindingInfo>()
+}
+
+/**
+ * 浏览服务器上的目录（「改绑合同文件夹」的 Finder 式选择器用）。
+ *
+ * 与 `listFolderEntries` 的区别：那个列**已绑定项目**的树（subpath 相对绑定根），
+ * 这个列**任意一层绝对路径**——绑定还没建立、或已经绑到一个错目录时，只有它能
+ * 找到正确的那一个。`path` 省略 = 后端默认起点（macOS 为 `~/Downloads`）。
+ * 只返回子目录：绑定对象是文件夹，列文件只会让选择器更长。
+ */
+export async function browseContractFolders(path?: string | null): Promise<FolderBrowseLevel> {
+  return contractFolderApi
+    .get('folder-browse', { searchParams: path ? { path } : {} })
+    .json<FolderBrowseLevel>()
 }
 
 /** 绑定文件夹某一层子项（subpath 为空 = 根；非递归、不含隐藏项） */

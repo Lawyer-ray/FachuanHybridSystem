@@ -41,6 +41,7 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import {
+  browseContractFolders,
   copyFolderEntry,
   createFolderEntry,
   deleteFolderEntry,
@@ -175,6 +176,23 @@ describe('另存为意图登记（只登记，不发字节）', () => {
     clientAt(1).post.mockReturnValue(respond({ registered: true, name: 'a[修订版]V1_20261027_1.docx', subpath: '1-合同/a.docx' }))
     const res = await registerFolderSaveAsIntent('contract', 318, '1-合同/a.docx', 'x.docx')
     expect(res.name).toBe('a[修订版]V1_20261027_1.docx')
+  })
+})
+
+describe('服务器目录浏览（改绑选择器）', () => {
+  // 「改绑」的 Finder 式选择器走这个端点：`/folder-browse` 挂在合同 router 根上
+  // （**没有** `{contract_id}` 段），与 folder-entries 完全不同的路径形状。
+  it('browseContractFolders 走合同文件夹客户端的 folder-browse（不带 contract_id）', async () => {
+    clientAt(1).get.mockReturnValue(respond({ browsable: true, entries: [], path: '/Users/x', parent_path: '/Users' }))
+    await browseContractFolders('/Users/x')
+    expect(clientAt(1).get).toHaveBeenCalledWith('folder-browse', { searchParams: { path: '/Users/x' } })
+  })
+
+  it('不传 path 时交给后端默认起点（~/Downloads）', async () => {
+    clientAt(1).get.mockReturnValue(respond({ browsable: true, entries: [], path: '/Users/x/Downloads', parent_path: null }))
+    await browseContractFolders()
+    const args = clientAt(1).get.mock.calls[0]!
+    expect(args[1]).toEqual({ searchParams: {} })
   })
 })
 
