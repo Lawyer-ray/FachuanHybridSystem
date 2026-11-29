@@ -42,6 +42,17 @@ class CompactBusyError(RuntimeError):
     """进程池忙（排队超时）——稍后再试，不是故障。"""
 
 
+class CompactUnsupportedError(RuntimeError):
+    """该后端没有「手动压缩」这条路（不是故障，是能力差异）。
+
+    只有 pi 与 pydantic-ai 提供显式压缩入口；其余后端（claude-agent / qoder /
+    opencode / antigravity / codex / cline / dsh）的上下文由它们自己的 runtime 管，
+    我们既没有它们的 session 也没有压缩命令。以前这里会落到 pi 分支并报
+    `CompactNotNeededError`/502「压缩失败，请稍后再试（详见服务端日志）」——
+    一句假故障，用户会反复点。现在显式告知「该后端自己管上下文」。
+    """
+
+
 async def _allocate_compact_lease(model_hint: str | None) -> Any:
     """为手动压缩分配单把 Key 租约（Broker 模式下返回空租约避免双重计费）。"""
     from apps.core.llm.broker import broker_enabled
@@ -113,6 +124,9 @@ async def compact_session(*, session: AgentSession, user_id: int | None) -> dict
             "context_used_tokens": used,
             "context_total_tokens": total,
         }
+
+    if agent_kind and agent_kind != "pi":
+        raise CompactUnsupportedError(f"后端「{agent_kind}」自己管理上下文，不支持手动压缩；直接继续对话即可")
 
     if not await sync_to_async(has_pi_session, thread_sensitive=True)(session_id):
         raise CompactNotNeededError("会话还没有对话历史，无需压缩")

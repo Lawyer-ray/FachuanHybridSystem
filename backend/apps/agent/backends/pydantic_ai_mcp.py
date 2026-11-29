@@ -121,20 +121,47 @@ def tool_tier() -> str:
 
 
 def tool_search_enabled() -> bool:
-    """是否启用「高频直连 + 长尾按需 ToolSearch」（默认开）。"""
-    raw = os.environ.get(TOOL_SEARCH_ENV, "1").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    """是否启用「高频直连 + 长尾按需 ToolSearch」（默认开）。
+
+    **白名单式解析**：只有明确写成开的值才算开，其余一律告警 + 关掉。
+    反向（黑名单式 ``raw not in {"0","false"...}``）的坑：`flase` / `disable` / `2`
+    这类拼错会被当成「开」，而 ToolSearch 一旦开启，长尾工具就只能靠检索命中——
+    拼错的人以为关掉了，实际在跑检索路径，且没有任何报错。
+    """
+    raw = os.environ.get(TOOL_SEARCH_ENV, "").strip().lower()
+    if not raw:
+        return True
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    logger.warning("%s=%r 不是合法开关（1/0/true/false），按关闭处理", TOOL_SEARCH_ENV, raw)
+    return False
 
 
 def max_tool_result_chars() -> int:
-    """单次工具结果字符上限（默认 32000，0 表示不截断）。"""
+    """单次工具结果字符上限（默认 32000，0 表示不截断）。
+
+    负值必须当成配错：以前走 ``max(0, -1) == 0`` 把截断**静默关掉**，
+    单条长合同可以直接冲进上下文，唯一线索是一个谁也不会去看的结果长度。
+    """
     raw = os.environ.get(MAX_TOOL_RESULT_CHARS_ENV, "").strip()
     if not raw:
         return DEFAULT_MAX_TOOL_RESULT_CHARS
     try:
-        return max(0, int(raw))
+        value = int(raw)
     except ValueError:
+        logger.warning("%s=%r 不是整数，回退默认 %s", MAX_TOOL_RESULT_CHARS_ENV, raw, DEFAULT_MAX_TOOL_RESULT_CHARS)
         return DEFAULT_MAX_TOOL_RESULT_CHARS
+    if value < 0:
+        logger.warning(
+            "%s=%r 为负数（0 才是「不截断」的显式写法），回退默认 %s",
+            MAX_TOOL_RESULT_CHARS_ENV,
+            raw,
+            DEFAULT_MAX_TOOL_RESULT_CHARS,
+        )
+        return DEFAULT_MAX_TOOL_RESULT_CHARS
+    return value
 
 
 # ── 工具名与分层判定 ─────────────────────────────────────────────────────
@@ -753,10 +780,12 @@ async def acquire_mcp_surface(
         toolset = toolset.approval_required(_needs_approval)
 
     logger.info(
-        "pydantic-ai MCP 工具面就绪 tier=%s tool_search=%s approval=%s session=%s",
+        "pydantic-ai MCP 工具面就绪 tier=%s tool_search=%s approval=%s tools=%d max_result_chars=%d session=%s",
         tier,
         use_search,
         approval_on,
+        len(toolset.tools) if hasattr(toolset, "tools") else -1,
+        max_tool_result_chars(),
         ctx.session.session_id,
     )
     return PreparedMcpSurface(toolset=toolset, pool_entry=entry, use_tool_search=use_search)

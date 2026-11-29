@@ -239,7 +239,12 @@ class PiBackend:
             # 必须包在事件循环外面——登记后才有 prompt，否则插话会打空。
             # 隔离运行不登记：用户此刻对本会话的插话应当进 pi 那一栏，而不是综合进程。
             registry = get_live_registry()
-            if not ctx.isolated:
+            # 多栏并答（multi_lane）**不能**登记：pi 的 live 表是单槽，同会话的第二栏
+            # （codex/qoder/pydantic-ai 先到）会让 `register` 抛 `SessionBusyError`，
+            # 而编排层把它投影成 `turn_still_running`——用户看到「上一轮还在后台跑」，
+            # 实际是同一轮里另一栏占着槽位。pydantic-ai / opencode 已按同一口径跳过。
+            # 代价：多栏内没有 steer（前端按 capabilities 过滤，行为一致）。
+            if not ctx.isolated and not ctx.multi_lane:
                 await registry.register(session_id, pi_session)
                 # P2-3：跨 worker 路由注册（Redis 路由表）
                 register_live_route(session_id, env._worker_id())
