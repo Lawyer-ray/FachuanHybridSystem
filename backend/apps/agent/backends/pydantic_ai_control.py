@@ -2,7 +2,9 @@
 
 - ``steer(message)``：通过自定义 ``AbstractCapability.before_model_request`` 在当前工具
   调用跑完后、下次 LLM 请求前把律师插话实时注入对话（与 ``pi`` 的 ``steer`` 语义严格一致）；
+  最后一次模型请求之后的迟到插话转成 follow_up 或返回 ``dropped`` 回执，绝不静默丢；
 - ``follow_up(message)``：入队追加轮次，在当前轮收尾后继续沿用结构化历史无缝执行；
+  队列按 ``FACHUAN_PYDANTIC_AI_MAX_FOLLOW_UPS``（默认 8）限长，满后返回 ``queue_full``；
 - ``abort()``：触发 ``CancellationToken.cancel()`` 并取消后台 ``run_task``；
 - ``get_stats()``：实时返回 token 用量与上下文水位；
 - ``_RunSlots``：按 ``FACHUAN_PYDANTIC_AI_MAX_RUNS``（默认 8）限流并发，满载排队并播报位次。
@@ -26,6 +28,8 @@ MAX_RUNS_ENV = "FACHUAN_PYDANTIC_AI_MAX_RUNS"
 DEFAULT_MAX_RUNS = 8
 QUEUE_TIMEOUT_ENV = "FACHUAN_PYDANTIC_AI_QUEUE_TIMEOUT"
 DEFAULT_QUEUE_TIMEOUT_SECONDS = 60.0
+MAX_FOLLOW_UPS_ENV = "FACHUAN_PYDANTIC_AI_MAX_FOLLOW_UPS"
+DEFAULT_MAX_FOLLOW_UPS = 8
 
 
 def max_runs() -> int:
@@ -50,6 +54,23 @@ def queue_timeout_seconds() -> float:
     except ValueError:
         logger.warning("%s=%r 无法解析，使用默认 %s", QUEUE_TIMEOUT_ENV, raw, DEFAULT_QUEUE_TIMEOUT_SECONDS)
         return DEFAULT_QUEUE_TIMEOUT_SECONDS
+
+
+def max_follow_ups() -> int:
+    """follow_up 队列上限（>=1，默认 8）。
+
+    队列必须有界：一次运行结束才 pop 一条，律师连点「追问」时无上限队列只会
+    把内存和下一轮的上下文一起撑大。设 0 或负数没有「不限」语义，统一夹到 1
+    （避免配置笔误退化成无上限）。
+    """
+    raw = os.environ.get(MAX_FOLLOW_UPS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_MAX_FOLLOW_UPS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        logger.warning("%s=%r 无法解析，使用默认 %s", MAX_FOLLOW_UPS_ENV, raw, DEFAULT_MAX_FOLLOW_UPS)
+        return DEFAULT_MAX_FOLLOW_UPS
 
 
 @dataclass
@@ -167,6 +188,10 @@ class LiveRunState:
     context_used: int = 0
     context_total: int = 0
     aborted: bool = False
+    #: steer 队列还有消费者吗：``before_model_request`` 置 True，模型给出无工具
+    #: 调用的最终答复后置 False。False 时 ``steer`` 必须转 follow_up 或明确回执
+    #: ``dropped``——继续塞进队列就是静默丢失（再也没有 drain 点）。
+    steer_window_open: bool = True
 
     def drain_steers(self) -> list[str]:
         items: list[str] = []
@@ -191,6 +216,42 @@ class LiveRunState:
             return None
 
 
+def _try_enqueue_follow_up(state: LiveRunState, text: str, *, source: str) -> bool:
+    """有界入队；满则落 warning 并返回 ``False``（绝不阻塞等下一轮消化）。"""
+    limit = max_follow_ups()
+    queued = state.follow_up_queue.qsize()
+    if queued >= limit:
+        logger.warning("%s 被拒：follow_up 队列已满（%s/%s）run=%s", source, queued, limit, state.run_id)
+        return False
+    state.follow_up_queue.put_nowait(text)
+    return True
+
+
+def _promote_unconsumed_steers(state: LiveRunState) -> None:
+    """把最终模型请求期间进入 steer 队列、再也不会被 drain 的消息转成 follow_up。
+
+    ``before_model_request`` 一次只 drain 一次；如果律师在最后一次模型请求**正在
+    生成**时插话，消息会落在队列里，而本轮结束后已无下一个 hook 消费它。
+    ``after_model_request`` 一旦看到无工具调用的最终答复就调用这里；``_drive``
+    接下来一定会 ``pop_follow_up``，所以转过去的消息有确定消费者。
+    """
+    steers = state.drain_steers()
+    if not steers:
+        return
+    if state.aborted:
+        # 已中止的轮次不会再 pop follow_up；如实留一条 warning，不假装已交付。
+        logger.warning("本轮已中止，未消费 steer %s 条随中止丢弃 run=%s", len(steers), state.run_id)
+        return
+    # 与 before_model_request 的注入形状一致：多条插话合并成一条消息，
+    # 只占一个 follow_up 名额（队列上限是产品约束，不能因回收而突破）。
+    if _try_enqueue_follow_up(state, "\n\n".join(steers), source="steer 转 follow_up"):
+        logger.info(
+            "最后一次模型请求后回收未消费 steer %s 条，合并转为 1 条 follow_up run=%s", len(steers), state.run_id
+        )
+    else:
+        logger.warning("最后一次模型请求后回收 steer 失败：%s 条未能转入 follow_up run=%s", len(steers), state.run_id)
+
+
 class PydanticAiHandle(LiveBackendHandle):
     """``pydantic-ai`` 运行中控制柄（实现 ``LiveBackendHandle`` 协议）。"""
 
@@ -204,15 +265,47 @@ class PydanticAiHandle(LiveBackendHandle):
         text = (message or "").strip()
         if not text:
             return "ignored"
-        await self._state.steer_queue.put(text)
-        return "queued"
+        if self._state.aborted:
+            logger.warning("steer 丢弃：本轮已中止 run=%s", self.run_id)
+            return "dropped"
+        if self._state.steer_window_open:
+            await self._state.steer_queue.put(text)
+            return "queued"
+        return await self._late_steer(text)
+
+    async def _late_steer(self, text: str) -> str:
+        """最后一次 ``before_model_request`` 之后的 steer：转 follow_up 或明确丢弃。
+
+        ``before_model_request`` 只在模型请求前 drain 一次；模型给出最终答复后本
+        轮不会再有下一次请求，继续入 steer 队列就是静默丢失。此时若后台
+        ``run_task`` 仍在跑（最后一段正文还在流出），``_drive`` 结束时会
+        ``pop_follow_up`` 开下一轮，因此转 follow_up 一定能被消费；任务已结束
+        则没有任何消费者，返回 ``dropped`` 并留 warning（不能假装成功）。
+        """
+        task = self._state.run_task
+        if task is not None and not task.done():
+            disposition = self._enqueue_follow_up(text)
+            logger.info(
+                "steer 迟到（本轮已过最后一次模型请求），转 follow_up run=%s disposition=%s",
+                self.run_id,
+                disposition,
+            )
+            return "follow_up" if disposition == "queued" else disposition
+        logger.warning("steer 丢弃：run 已收尾且没有 follow_up 消费者 run=%s", self.run_id)
+        return "dropped"
 
     async def follow_up(self, message: str) -> str:
         text = (message or "").strip()
         if not text:
             return "ignored"
-        await self._state.follow_up_queue.put(text)
-        return "queued"
+        if self._state.aborted:
+            logger.warning("follow_up 丢弃：本轮已中止 run=%s", self.run_id)
+            return "dropped"
+        return self._enqueue_follow_up(text)
+
+    def _enqueue_follow_up(self, text: str) -> str:
+        """有界入队：满则 ``queue_full``，绝不阻塞 HTTP 请求等下一轮消化。"""
+        return "queued" if _try_enqueue_follow_up(self._state, text, source="follow_up") else "queue_full"
 
     async def clear_queue(self) -> list[str]:
         """撤回尚未消费的插话与追问队列，返回撤回的原文（对齐 ``DELETE /sessions/{id}/queue``）。"""
@@ -249,15 +342,29 @@ class PydanticAiHandle(LiveBackendHandle):
 def build_steer_capability(state: LiveRunState) -> Any:
     """构造挂在 ``before_model_request`` 的实时插话注入 Capability。"""
     from pydantic_ai.capabilities import AbstractCapability
-    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.messages import BaseToolCallPart, ModelRequest, UserPromptPart
 
     class _SteerCapability(AbstractCapability[Any]):
         async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
+            # 每次模型请求开始都重新打开 steer 窗口：follow_up 续跑会开新一轮，
+            # 上一轮「最终答复后关闭」的标记不能带进来。
+            state.steer_window_open = True
             steers = state.drain_steers()
             if not steers:
                 return request_context
             joined = "\n\n".join(steers)
             injected = ModelRequest(parts=[UserPromptPart(content=f"[律师运行中插话补充指令]\n{joined}")])
             return replace(request_context, messages=[*request_context.messages, injected])
+
+        async def after_model_request(self, ctx: Any, *, request_context: Any, response: Any) -> Any:
+            # 无工具调用的响应 = 本轮最后一次模型请求；此后 before_model_request
+            # 不会再被调用，steer 队列也就不会再有消费者。
+            del ctx, request_context
+            # 用 BaseToolCallPart 而不是 ToolCallPart：原生工具调用（provider built-in）
+            # 不是 ToolCallPart 的子类，漏判会把「还要继续跑」的响应当成最终答复。
+            state.steer_window_open = any(isinstance(part, BaseToolCallPart) for part in getattr(response, "parts", ()))
+            if not state.steer_window_open:
+                _promote_unconsumed_steers(state)
+            return response
 
     return _SteerCapability()

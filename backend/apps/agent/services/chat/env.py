@@ -5,22 +5,60 @@
 
 注入的变量清单：``FACHUAN_SESSION_ID`` / ``FACHUAN_USER_ID`` / ``FACHUAN_RUN_ID``
 / ``FACHUAN_USER_TOKEN`` / ``FACHUAN_APPROVAL_URL`` / ``FACHUAN_INTERNAL_TOKEN``。
+
+跨 worker 转发的可达地址由 ``FACHUAN_WORKER_ADDR``（``host:port``）覆盖；未配置时
+回退 ``127.0.0.1:FACHUAN_WORKER_PORT``（默认 8002）。多实例 / 跨主机部署必须
+显式配置，否则转发可能落到不可达的回环地址。
 """
 
 from __future__ import annotations
 
 import os
-import socket
+import uuid
 
 from asgiref.sync import sync_to_async
 
 from ...models import AgentSession
 from ...pi.user_token import USER_TOKEN_ENV, mint_user_access_token
 
+#: 本进程对其它 worker 的可达地址（``host:port``）。多实例 / 跨主机部署必须显式
+#: 配置；不配时回退回环地址 + 端口，因为同一主机上的 gunicorn worker 共享监听
+#: 端口，路由值里真正区分进程的是后面的唯一码。
+WORKER_ADDR_ENV = "FACHUAN_WORKER_ADDR"
+#: 回退地址使用的端口（开发栈 8002）。
+WORKER_PORT_ENV = "FACHUAN_WORKER_PORT"
+DEFAULT_WORKER_PORT = "8002"
+
+#: 进程级唯一码：pid + uuid4 短码。缓存到第一次调用，而不是模块导入时——
+#: gunicorn ``--preload`` 会让 master 先导入模块再 fork，导入时算出的值会被所有
+#: worker 继承；按 pid 变化重新生成才能真做到「进程级」。uuid 段让 pid 复用
+#: （滚动重启）不会把上一条陈旧路由认成自己。
+_WORKER_TOKEN_PID = 0
+_WORKER_TOKEN = ""
+
+
+def _worker_token() -> str:
+    global _WORKER_TOKEN, _WORKER_TOKEN_PID
+    pid = os.getpid()
+    if pid != _WORKER_TOKEN_PID:
+        _WORKER_TOKEN = f"{pid}-{uuid.uuid4().hex[:8]}"
+        _WORKER_TOKEN_PID = pid
+    return _WORKER_TOKEN
+
 
 def _worker_id() -> str:
-    """本 worker 唯一标识（P2-3 跨 worker 路由用）。"""
-    return os.environ.get("HOSTNAME", "") or socket.gethostname()
+    """本 worker 的路由值：``host:port#进程唯一码``（P2-3 跨 worker 路由用）。
+
+    不能只用 ``HOSTNAME`` 作标识：同一容器/主机里的多个 worker 会得到同一个值，
+    路由表因此把「别的进程」认成自己，跨 worker steer 被静默跳过。唯一性由
+    pid + uuid4 短码保证；前半段仍是转发需要的可达地址，**必须带端口**——
+    只给主机名时 httpx 会连 80，而本服务监听 8002/8003。
+    """
+    address = os.environ.get(WORKER_ADDR_ENV, "").strip()
+    if not address:
+        port = os.environ.get(WORKER_PORT_ENV, "").strip() or DEFAULT_WORKER_PORT
+        address = f"127.0.0.1:{port}"
+    return f"{address.rstrip('/')}#{_worker_token()}"
 
 
 def session_env(

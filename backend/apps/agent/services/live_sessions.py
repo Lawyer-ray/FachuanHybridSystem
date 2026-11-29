@@ -30,6 +30,7 @@ pi 每请求一个新进程，`PiRpcSession` 的生命周期就包在 `stream_ch
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 from typing import Any
@@ -95,6 +96,44 @@ def get_live_registry() -> LiveSessionRegistry:
 LIVE_ROUTE_PREFIX = "agent:live:route:"
 LIVE_ROUTE_TTL = 120
 
+#: 服务间共享密钥（与审批回调同一把）。worker 转发必须带上它，否则接收端
+#: 无法区分「另一个 worker 代表用户转发」和「匿名请求」。
+INTERNAL_TOKEN_ENV = "FACHUAN_INTERNAL_TOKEN"
+INTERNAL_TOKEN_HEADER = "X-Internal-Token"
+#: 内部转发携带的原用户 id：接收端仍按它做会话归属过滤，token 本身不越过
+#: 行级授权（空串表示无主会话）。
+INTERNAL_USER_HEADER = "X-Internal-User-Id"
+#: 控制端点统一前缀（转发 URL 与 handler 路由共用一处拼写）。
+AGENT_API_PREFIX = "/api/v1/agent"
+#: 控制转发超时（秒）。abort 要等后端撤队列 / 发中断 RPC（codex 自身超时 15s），
+#: 给它更长的预算，否则远端已经停了、发起方却先超时并回退成「没在跑」。
+FORWARD_TIMEOUT_SECONDS = 5.0
+ABORT_FORWARD_TIMEOUT_SECONDS = 20.0
+
+
+def _header_value(request: Any, name: str) -> str:
+    """读请求头（Django ``HttpHeaders`` 大小写不敏感；fake request 用 dict 亦可）。"""
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return ""
+    value = headers.get(name)
+    return "" if value is None else str(value)
+
+
+def internal_token_ok(request: Any) -> bool:
+    """校验 ``X-Internal-Token`` 服务间鉴权（常数时间比对）。
+
+    与审批回调的区别：审批端点 ``auth=None`` 且调用方没有用户会话，未配置
+    token 时只能在 DEBUG 放行；控制端点另有 JWT/session 主通路，配置缺失时
+    必须直接判否（fail-closed）——否则开发态任何人都能靠一个自造的头部冒充
+    内部 worker。
+    """
+    expected = os.environ.get(INTERNAL_TOKEN_ENV, "").strip()
+    if not expected:
+        return False
+    provided = _header_value(request, INTERNAL_TOKEN_HEADER)
+    return bool(provided) and hmac.compare_digest(provided.encode(), expected.encode())
+
 
 def _route_client() -> Any:
     """原生 Redis 客户端（与 event_bus 同源）。"""
@@ -140,68 +179,116 @@ def get_live_worker(session_id: str) -> str | None:
         return None
 
 
+def _route_identity(route_value: str) -> str:
+    """路由值里的进程唯一码（``host:port#token`` → ``token``；兼容旧的裸值）。"""
+    return route_value.rsplit("#", 1)[-1] if "#" in route_value else route_value
+
+
+def _worker_base_url(target: str) -> str:
+    """把路由值还原成转发 URL 前缀（地址段必须自带端口）。"""
+    address = target.split("#", 1)[0].strip()
+    if not address:
+        return ""
+    if address.startswith(("http://", "https://")):
+        return address.rstrip("/")
+    return f"http://{address}"
+
+
 def _is_self_worker(target: str) -> bool:
-    """目标 worker 就是本进程主机时跳过自转发，避免多一次无意义的本地 HTTP 回环。"""
+    """目标 worker 就是本进程时跳过自转发，避免多一次无意义的本地 HTTP 回环。
+
+    比较的是路由值里的进程唯一码而不是整串：地址段可能因配置写法不同而不同，
+    但同一进程的唯一码不变。
+    """
     from .chat import env as chat_env
 
-    return bool(target) and target == chat_env._worker_id()
+    return bool(target) and _route_identity(target) == _route_identity(chat_env._worker_id())
 
 
-async def forward_steer_to_worker(session_id: str, message: str, target: str) -> dict[str, Any] | None:
-    """P2-3：会话在其他 worker 运行时，把 steer 经 HTTP 转发到该 worker。
+async def _forward_to_worker(
+    session_id: str,
+    action: str,
+    target: str,
+    *,
+    user_id: int | None,
+    payload: dict[str, Any] | None = None,
+    method: str = "post",
+    timeout: float = FORWARD_TIMEOUT_SECONDS,
+) -> dict[str, Any] | None:
+    """把控制动作经 HTTP 转发到目标 worker。
 
-    成功（200）返回响应 JSON 供调用方装配回执；转发失败或非 200 返回
-    ``None``，由调用方回退本 worker 处理。带 ``X-Internal-Token`` 服务间鉴权。
+    成功（200）返回响应 JSON 供调用方装配回执；自转发、配置缺失、网络失败或
+    非 200 返回 ``None``，由调用方回退本 worker 处理（会话不在本实例时最终
+    会得到可读的 409，而不是假装成功）。内部通路必须同时带 token 与原用户 id，
+    接收端据此做行级归属校验。
     """
     if _is_self_worker(target):
         return None
-    internal_token = os.environ.get("FACHUAN_INTERNAL_TOKEN", "")
+    base = _worker_base_url(target)
+    if not base:
+        logger.warning("worker 路由目标为空，跳过 %s 转发 session=%s", action, session_id)
+        return None
+    internal_token = os.environ.get(INTERNAL_TOKEN_ENV, "").strip()
+    if not internal_token:
+        # 没有共享密钥就无法向另一个进程证明这是 worker 转发；发出一个注定被拒的
+        # 请求再回退只会多绕一圈，直接如实回退。
+        logger.warning(
+            "未配置 %s，无法把 %s 转发到 %s（session=%s），回退本 worker",
+            INTERNAL_TOKEN_ENV,
+            action,
+            target,
+            session_id,
+        )
+        return None
+    headers = {
+        INTERNAL_TOKEN_HEADER: internal_token,
+        INTERNAL_USER_HEADER: "" if user_id is None else str(user_id),
+    }
     try:
-        async with httpx.AsyncClient(timeout=5.0) as http:
-            resp = await http.post(
-                f"http://{target}/api/v1/agent/sessions/{session_id}/steer",
-                json={"message": message},
-                headers={"X-Internal-Token": internal_token} if internal_token else {},
+        # trust_env=False：worker 间是内网直连，不能被开发机/容器的 HTTPS_PROXY
+        # 拐去外网代理（代理返回 403/404 会让控制动作静默失败）。
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as http:
+            resp = await http.request(
+                method,
+                f"{base}{AGENT_API_PREFIX}/sessions/{session_id}/{action}",
+                json=payload,
+                headers=headers,
             )
             if resp.status_code == 200:
                 return dict(resp.json())
+            logger.warning(
+                "跨 worker %s 转发被拒（target=%s status=%s session=%s），回退本 worker",
+                action,
+                target,
+                resp.status_code,
+                session_id,
+            )
     except httpx.HTTPError:
-        logger.warning("跨 worker steer 转发失败（%s），回退本 worker", target)
+        logger.warning("跨 worker %s 转发失败（%s），回退本 worker", action, target, exc_info=True)
     return None
 
 
-async def forward_follow_up_to_worker(session_id: str, message: str, target: str) -> dict[str, Any] | None:
+async def forward_steer_to_worker(
+    session_id: str, message: str, target: str, *, user_id: int | None = None
+) -> dict[str, Any] | None:
+    """P2-3：会话在其他 worker 运行时，把 steer 经 HTTP 转发到该 worker。"""
+    return await _forward_to_worker(session_id, "steer", target, user_id=user_id, payload={"message": message})
+
+
+async def forward_follow_up_to_worker(
+    session_id: str, message: str, target: str, *, user_id: int | None = None
+) -> dict[str, Any] | None:
     """跨 worker 转发追问（``POST /sessions/{id}/follow-up``），语义与 ``forward_steer_to_worker`` 一致。"""
-    if _is_self_worker(target):
-        return None
-    internal_token = os.environ.get("FACHUAN_INTERNAL_TOKEN", "")
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as http:
-            resp = await http.post(
-                f"http://{target}/api/v1/agent/sessions/{session_id}/follow-up",
-                json={"message": message},
-                headers={"X-Internal-Token": internal_token} if internal_token else {},
-            )
-            if resp.status_code == 200:
-                return dict(resp.json())
-    except httpx.HTTPError:
-        logger.warning("跨 worker follow-up 转发失败（%s），回退本 worker", target)
-    return None
+    return await _forward_to_worker(session_id, "follow-up", target, user_id=user_id, payload={"message": message})
 
 
-async def forward_clear_queue_to_worker(session_id: str, target: str) -> dict[str, Any] | None:
+async def forward_clear_queue_to_worker(
+    session_id: str, target: str, *, user_id: int | None = None
+) -> dict[str, Any] | None:
     """跨 worker 转发撤回队列（``DELETE /sessions/{id}/queue``），语义与 ``forward_steer_to_worker`` 一致。"""
-    if _is_self_worker(target):
-        return None
-    internal_token = os.environ.get("FACHUAN_INTERNAL_TOKEN", "")
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as http:
-            resp = await http.delete(
-                f"http://{target}/api/v1/agent/sessions/{session_id}/queue",
-                headers={"X-Internal-Token": internal_token} if internal_token else {},
-            )
-            if resp.status_code == 200:
-                return dict(resp.json())
-    except httpx.HTTPError:
-        logger.warning("跨 worker clear_queue 转发失败（%s），回退本 worker", target)
-    return None
+    return await _forward_to_worker(session_id, "queue", target, user_id=user_id, method="delete")
+
+
+async def forward_abort_to_worker(session_id: str, target: str, *, user_id: int | None = None) -> dict[str, Any] | None:
+    """跨 worker 转发中止（``POST /sessions/{id}/abort``），语义与 ``forward_steer_to_worker`` 一致。"""
+    return await _forward_to_worker(session_id, "abort", target, user_id=user_id, timeout=ABORT_FORWARD_TIMEOUT_SECONDS)
