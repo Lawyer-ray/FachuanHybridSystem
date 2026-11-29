@@ -298,9 +298,22 @@ def _branch_changelog_order() -> list[tuple[int, int, str]] | None:
     """本分支**新增** changelog 文件的提交顺序；取不到基线时返回 None。
 
     只用 `--diff-filter=A`：同一份文件后续被补充修订（如 v27.30.0 被改过两次）
-    不该重复参与定号。浅克隆或没有基线引用时返回 None（调用方 skip，不空跑成绿）。
+    不该重复参与定号。**浅克隆或没有基线引用时返回 None（调用方 skip，不空跑成绿）**——
+    浅克隆这条不是理论风险：2026-11-29 CI 里就是因为一个 `git fetch --depth=1` 把
+    `origin/main` 变成浅边界，范围扩到整段历史，一次报出 440 条假违规。
     """
     if _GIT is None:
+        return None
+    # 浅克隆下 `base..HEAD` 不可信：base 的历史被 graft 掉，git 证不出「哪些提交在 base 上」，
+    # 于是整段可见历史都算进范围——远古那个「把 CHANGELOG.md 一次拆成 255 个文件」的提交
+    # 会瞬间刷出几百条假违规（2026-11-29 CI 实测 440 条）。宁可 skip，也不让它误报。
+    shallow = subprocess.run(
+        [_GIT, "rev-parse", "--is-shallow-repository"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if shallow.returncode == 0 and shallow.stdout.strip() == "true":
         return None
     # PR 上 `GITHUB_BASE_REF` 就是目标分支名（"main"），比猜 "origin/main" 稳；
     # 本地则退回 origin/main / main。三条都取不到才 skip。
@@ -341,13 +354,19 @@ def _branch_changelog_order() -> list[tuple[int, int, str]] | None:
             continue
         sequence: list[tuple[int, int, str]] = []
         commit = ""
+        batch: list[tuple[int, int, str]] = []
         for line in log.stdout.splitlines():
             if line.startswith("COMMIT "):
+                # 同一提交内必须按版本号排：`--name-only` 给的是字典序，
+                # `v27.16.11.md` 会排在 `v27.16.2.md` 前面，判「同线递增」时全是假违规。
+                sequence.extend(sorted(batch, key=lambda item: (item[0], item[1])))
+                batch = []
                 commit = line[len("COMMIT ") :]
                 continue
             matched = _VERSION_FILE.match(Path(line).name)
             if matched is not None:
-                sequence.append((int(matched.group(2)), int(matched.group(3)), commit))
+                batch.append((int(matched.group(2)), int(matched.group(3)), commit))
+        sequence.extend(sorted(batch, key=lambda item: (item[0], item[1])))
         return sequence
     return None
 
