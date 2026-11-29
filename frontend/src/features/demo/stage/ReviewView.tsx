@@ -80,7 +80,7 @@ export function ReviewView({
   version: number
   evidence: EvidenceItem[] | null
 }) {
-  const [mode, setMode] = useState<ReviewEditorMode>('edit')
+  const [mode, setMode] = useState<ReviewEditorMode>('review')
   const total = revisions.length
   const pending = revisions.filter((r) => r.status === 'pending').length
 

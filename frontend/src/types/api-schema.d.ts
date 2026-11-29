@@ -7674,7 +7674,10 @@ export interface paths {
         };
         /**
          * List Uploaded Files
-         * @description 该链接已收文件名录（仅文件名+大小），供客户续传时核对已交内容。
+         * @description 链接页文件名录（仅文件名+大小）。
+         *
+         *     - 收件箱链接：客户已上传的材料；
+         *     - 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件。
          */
         get: operations["apps_message_hub_api_public_upload_api_list_uploaded_files"];
         put?: never;
@@ -7685,6 +7688,26 @@ export interface paths {
          *     单文件类型/大小校验与压缩包展开沿用律师手动上传同一套规则。
          */
         post: operations["apps_message_hub_api_public_upload_api_upload_files"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/material-link/result-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Result File
+         * @description 下载项目文件夹链接「律师回复」目录下的结果文件（客户拿原链接即可看定稿）。
+         */
+        get: operations["apps_message_hub_api_public_upload_api_download_result_file"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -40793,6 +40816,26 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PublicUploadOut"];
                 };
+            };
+        };
+    };
+    apps_message_hub_api_public_upload_api_download_result_file: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

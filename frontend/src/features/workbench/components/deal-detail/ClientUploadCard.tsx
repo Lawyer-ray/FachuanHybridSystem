@@ -4,8 +4,8 @@
  * 与材料预处理页的链接不同：`folder_mode=true` + `target_subpath`，客户上传的
  * 文件直接写进本项目的合同文件夹（可选子目录），不生成收件箱材料包。
  *
- * 客户是临时用户：不需要登录、上传页不展示任何审查结果；有项目账号的人可以
- * 走正常登录进项目与律师协作。
+ * 客户是临时用户：不需要登录；上传页展示的是律师放进 ``律师回复/`` 的结果
+ * 文件（不是客户自己的上传），有项目账号的人可以走正常登录进项目与律师协作。
  */
 
 import { useEffect, useState } from 'react'
@@ -38,14 +38,14 @@ export function ClientUploadCard({ deal }: { deal: WorkbenchDeal }) {
     <Card>
       <RailSection title="客户上传" action={<Pill>外部链接</Pill>}>
         <p className="text-[12px] leading-[1.7] text-muted-foreground">
-          客户法务 / 对方无需登录即可上传；文件直接落进本项目的合同文件夹（可选子目录），上传页不展示审查结果。
+          客户法务 / 对方无需登录即可上传；文件直接落进本项目的合同文件夹（可选子目录）。定稿放进「律师回复/」，客户在原链接页即可下载。
         </p>
         <div className="mt-2.5">
           <ActionButton dark onClick={() => setOpen(true)}>
             生成客户上传链接
           </ActionButton>
         </div>
-        <p className="mt-2 text-[10.5px] leading-[1.6] text-muted-foreground">链接只显示一次；客户上传后刷新合同文件夹即可看到文件。</p>
+        <p className="mt-2 text-[10.5px] leading-[1.6] text-muted-foreground">链接只显示一次；项目根目录会自动建好「律师回复/」，把定稿放进去，客户在原链接就能下载。</p>
       </RailSection>
       {open && <ProjectUploadLinkDialog deal={deal} onClose={() => setOpen(false)} />}
     </Card>
@@ -136,7 +136,7 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
           <DialogHeader>
             <DialogTitle>客户上传链接</DialogTitle>
             <DialogDescription>
-              客户无需登录，上传直接写进本项目的合同文件夹；链接只显示一次。客户上传页不展示审查结果，有项目账号的人可登录后在项目中与律师协作。
+              客户无需登录，上传直接写进本项目的合同文件夹；链接只显示一次。项目根目录会自动创建「律师回复/」，把给客户的定稿放进去，客户在原链接页即可下载（不需要再单独发送）。
             </DialogDescription>
           </DialogHeader>
 

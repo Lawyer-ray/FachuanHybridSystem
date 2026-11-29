@@ -14,6 +14,7 @@ import logging
 import secrets
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from apps.core.exceptions import BusinessException, PermissionDenied, ValidationException
+from apps.core.exceptions import BusinessException, NotFoundError, PermissionDenied, ValidationException
 from apps.message_hub.models import ClientUploadLink, InboxMessage, MessageSource, SourceType, UploadLinkStatus
 from apps.message_hub.services.archive_extract_service import expand_upload_files
 from apps.message_hub.services.attachment_page_service import fill_page_counts
@@ -36,6 +37,9 @@ TOKEN_RANDOM_BYTES = 32
 # 创建时可选的有效期（天）与默认值
 ALLOWED_EXPIRES_DAYS = (1, 7, 30, 90)
 DEFAULT_EXPIRES_DAYS = 30
+# 项目文件夹链接的「律师回复」目录：放在合同文件夹根下，与客户上传目录分开。
+# 律师把定稿/回复文件放进来，客户在原链接页即可看到并下载——不需要「发送」动作。
+RESULT_SUBPATH = "律师回复"
 
 
 @dataclass(frozen=True)
@@ -43,8 +47,8 @@ class LinkUploadResult:
     """一次链接上传的结果：收件箱模式与项目文件夹模式共用。
 
     `files` 只含文件名+大小（公开页不展示内容）；`folder_mode` 让公开 API
-    知道不要回读「已提交文件列表」——项目文件夹链接是一次性上传，不给客户
-    看结果。"""
+    知道这是项目文件夹链接：客户上传不生成收件箱材料包，链接页展示的是
+    律师放进 ``律师回复/`` 的结果文件，而不是客户自己上传的清单。"""
 
     files: list[dict[str, Any]]
     folder_mode: bool
@@ -102,6 +106,27 @@ def _assert_folder_target(*, contract_id: int, target: str, user: Any) -> None:
         ) from exc
 
 
+def _ensure_result_folder(*, contract_id: int, user: Any) -> None:
+    """确保合同文件夹根下有「律师回复」目录（已存在则忽略）。
+
+    这目录是给律师放定稿/回复文件的，客户在原链接页能看到；创建失败不阻断
+    建链接（目录可能被人手动删了/暂无写权限，律师仍可稍后自己建）。
+    """
+    from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
+
+    try:
+        ContractFolderBrowseService().mkdir(
+            owner_id=contract_id,
+            subpath="",
+            name=RESULT_SUBPATH,
+            user=user,
+            org_access=getattr(user, "org_access", None),
+            perm_open_access=False,
+        )
+    except BusinessException:
+        logger.info("客户链接结果目录已存在或暂不可建 contract=%s", contract_id)
+
+
 def create_upload_link(
     *,
     created_by: Any,
@@ -134,6 +159,7 @@ def create_upload_link(
         if contract_id is None:
             raise ValidationException("项目文件夹上传必须绑定项目", code="LINK_CONTRACT_REQUIRED")
         _assert_folder_target(contract_id=int(contract_id), target=target, user=created_by)
+        _ensure_result_folder(contract_id=int(contract_id), user=created_by)
     elif target:
         raise ValidationException("未开启项目文件夹模式时不能指定子目录", code="LINK_TARGET_NOT_ALLOWED")
 
@@ -356,11 +382,34 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
 
 
 def list_link_files(link: ClientUploadLink) -> list[dict[str, Any]]:
-    """链接已收文件名录（仅文件名+大小，供客户续传时核对已交内容）。
+    """链接页展示的文件名录（仅文件名+大小）。
 
-    项目文件夹链接**不回读**：那是「只上传」的链接，不给客户看结果。"""
+    - 收件箱链接：客户已上传的材料（续传时核对）；
+    - 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件（不含客户上传），
+      让客户拿原链接就能看到/下载定稿，不需要律师再单独「发送」。
+    """
     if link.folder_mode:
-        return []
+        if not link.contract_id or link.created_by is None:
+            return []
+        # 过期/作废后不再暴露结果文件；收满（full）只停上传，不影响看结果
+        if link_state(link) in (LINK_STATE_EXPIRED, LINK_STATE_REVOKED):
+            return []
+        from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
+
+        try:
+            entries = ContractFolderBrowseService().list_entries(
+                owner_id=int(link.contract_id),
+                subpath=RESULT_SUBPATH,
+                user=link.created_by,
+                org_access=getattr(link.created_by, "org_access", None),
+                perm_open_access=False,
+            )
+        except BusinessException:
+            return []
+        return [
+            {"filename": str(item.get("name") or ""), "size": int(item.get("size", 0) or 0)}
+            for item in entries.get("files") or []
+        ]
     out: list[dict[str, Any]] = []
     msgs = InboxMessage.objects.filter(upload_link=link).order_by("received_at")
     for msg in msgs:
@@ -382,3 +431,26 @@ def list_links_for_user(user: Any) -> Any:
     if is_admin_user(user):
         return qs
     return qs.filter(created_by_id=getattr(user, "id", None))
+
+
+def resolve_link_result_file(link: ClientUploadLink, filename: str) -> Any:
+    """解析项目文件夹链接「律师回复」目录下的单个结果文件（供公开下载）。
+
+    只允许该目录下一层文件名；路径穿越/不存在一律 404（由 resolve_file 兜底）。
+    """
+    if not link.folder_mode or not link.contract_id or link.created_by is None:
+        raise NotFoundError(message="文件不存在", code="FOLDER_FILE_NOT_FOUND")
+    if link_state(link) in (LINK_STATE_EXPIRED, LINK_STATE_REVOKED):
+        raise NotFoundError(message="文件不存在", code="FOLDER_FILE_NOT_FOUND")
+    safe_name = Path(filename).name
+    if not safe_name or safe_name != filename:
+        raise NotFoundError(message="文件不存在", code="FOLDER_FILE_NOT_FOUND")
+    from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
+
+    return ContractFolderBrowseService().resolve_file(
+        owner_id=int(link.contract_id),
+        subpath=f"{RESULT_SUBPATH}/{safe_name}",
+        user=link.created_by,
+        org_access=getattr(link.created_by, "org_access", None),
+        perm_open_access=False,
+    )

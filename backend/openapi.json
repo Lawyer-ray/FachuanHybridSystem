@@ -18618,7 +18618,33 @@
             }
           }
         },
-        "description": "该链接已收文件名录（仅文件名+大小），供客户续传时核对已交内容。",
+        "description": "链接页文件名录（仅文件名+大小）。\n\n- 收件箱链接：客户已上传的材料；\n- 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件。",
+        "tags": [
+          "客户上传链接"
+        ]
+      }
+    },
+    "/api/v1/public/material-link/result-file": {
+      "get": {
+        "operationId": "apps_message_hub_api_public_upload_api_download_result_file",
+        "summary": "Download Result File",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "name",
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "下载项目文件夹链接「律师回复」目录下的结果文件（客户拿原链接即可看定稿）。",
         "tags": [
           "客户上传链接"
         ]

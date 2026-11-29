@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 
 from django.core.exceptions import ValidationError
-from django.http import HttpRequest
+from django.http import FileResponse, HttpRequest
 from ninja import Form, Router
 
 from apps.core.api.schemas import SchemaMixin
@@ -28,6 +28,7 @@ from apps.message_hub.services.client_upload_service import (
     list_link_files,
     remaining_bytes,
     resolve_link_by_token,
+    resolve_link_result_file,
 )
 
 logger = logging.getLogger("apps.message_hub")
@@ -95,6 +96,19 @@ def upload_files(request: HttpRequest, remark: str = Form("")) -> PublicUploadOu
 @router.get("/material-link/files", response=list[PublicUploadFileOut], auth=None)
 @rate_limit(requests=60, window=60)
 def list_uploaded_files(request: HttpRequest) -> list[dict[str, object]]:
-    """该链接已收文件名录（仅文件名+大小），供客户续传时核对已交内容。"""
+    """链接页文件名录（仅文件名+大小）。
+
+    - 收件箱链接：客户已上传的材料；
+    - 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件。
+    """
     link = _link_from_header(request)
     return list_link_files(link)
+
+
+@router.get("/material-link/result-file", auth=None)
+@rate_limit(requests=60, window=60)
+def download_result_file(request: HttpRequest, name: str) -> FileResponse:
+    """下载项目文件夹链接「律师回复」目录下的结果文件（客户拿原链接即可看定稿）。"""
+    link = _link_from_header(request)
+    path = resolve_link_result_file(link, name)
+    return FileResponse(open(path, "rb"), as_attachment=True, filename=path.name)

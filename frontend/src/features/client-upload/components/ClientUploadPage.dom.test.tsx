@@ -12,14 +12,22 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getLinkInfo, listUploadedFiles, uploadFiles } = vi.hoisted(() => ({
+const { getLinkInfo, listUploadedFiles, uploadFiles, downloadResultFile } = vi.hoisted(() => ({
   getLinkInfo: vi.fn(),
   listUploadedFiles: vi.fn(),
   uploadFiles: vi.fn(),
+  downloadResultFile: vi.fn(),
 }))
 
-vi.mock('react-router', () => ({ useParams: () => ({ token: 'tok-1' }) }))
-vi.mock('../api', () => ({ getLinkInfo, listUploadedFiles, uploadFiles }))
+vi.mock('react-router', () => ({
+  useParams: () => ({ token: 'tok-1' }),
+  Link: ({ to, children, ...rest }: { to: string; children: React.ReactNode }) => (
+    <a href={to} {...rest}>
+      {children}
+    </a>
+  ),
+}))
+vi.mock('../api', () => ({ getLinkInfo, listUploadedFiles, uploadFiles, downloadResultFile }))
 
 import { ClientUploadPage } from './ClientUploadPage'
 
@@ -46,6 +54,7 @@ beforeEach(() => {
   getLinkInfo.mockResolvedValue(info)
   listUploadedFiles.mockResolvedValue([])
   uploadFiles.mockResolvedValue({ files: [{ filename: 'a.pdf' }] })
+  downloadResultFile.mockResolvedValue(new Blob(['x']))
 })
 
 describe('ClientUploadPage', () => {
@@ -169,5 +178,18 @@ describe('ClientUploadPage', () => {
     render(<ClientUploadPage />)
     await waitFor(() => expect(screen.getByText(/点击选择文件/)).toBeTruthy())
     expect(screen.queryByText(/已提交的材料/)).toBeNull()
+  })
+
+  it('项目文件夹链接：展示「律师回复的文件」并可下载，不混入客户上传', async () => {
+    getLinkInfo.mockResolvedValue({ ...info, folder_mode: true, target_subpath: '客户来稿' })
+    listUploadedFiles.mockResolvedValue([{ filename: '保安服务合同-律师定稿.docx', size: 2048 }])
+    render(<ClientUploadPage />)
+
+    await waitFor(() => expect(screen.getByText('律师回复的文件（1）')).toBeTruthy())
+    expect(screen.getByText('保安服务合同-律师定稿.docx')).toBeTruthy()
+    expect(screen.queryByText(/已提交的材料/)).toBeNull()
+    expect(screen.queryByText(/不展示审查结果/)).toBeNull()
+    expect(screen.getByRole('button', { name: /下载/ })).toBeTruthy()
+    expect(screen.getByText(/律师定稿后，回复文件会出现在本页/)).toBeTruthy()
   })
 })

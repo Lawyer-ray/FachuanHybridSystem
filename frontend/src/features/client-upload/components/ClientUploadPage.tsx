@@ -7,14 +7,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { CheckCircle2, FilePlus2, Loader2, ShieldCheck, UploadCloud } from 'lucide-react'
+import { CheckCircle2, Download, FilePlus2, Loader2, ShieldCheck, UploadCloud } from 'lucide-react'
 import { LoadingBlock } from '@/components/shared/AsyncState'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { formatBytes } from '@/lib/format'
 import { errMessage } from '@/lib/errors'
-import { getLinkInfo, listUploadedFiles, uploadFiles } from '../api'
+import { downloadResultFile, getLinkInfo, listUploadedFiles, uploadFiles } from '../api'
 import { ROUTES } from '@/app/paths'
 import { ACCEPT_ATTR, CLOSED_STATE_TEXT, MAX_ARCHIVE_MB, MAX_SINGLE_FILE_MB } from '../constants'
 import type { LinkState, PublicFileItem, PublicLinkInfo } from '../types'
@@ -35,6 +35,8 @@ export function ClientUploadPage() {
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState('')
   const [doneCount, setDoneCount] = useState<number | null>(null)
+  const [downloading, setDownloading] = useState('')
+  const [downloadError, setDownloadError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -43,16 +45,14 @@ export function ClientUploadPage() {
       .then((linkInfo) => {
         if (cancelled) return
         setInfo(linkInfo)
-        // 项目文件夹链接是「只上传」：不拉已传名录，也不在页面上展示结果
-        if (!linkInfo.folder_mode) {
-          listUploadedFiles(token)
-            .then((items) => {
-              if (!cancelled) setUploaded(items)
-            })
-            .catch(() => {
-              /* 名录是辅助信息，读不到不影响上传 */
-            })
-        }
+        // 收件箱链接读客户已传清单；项目文件夹链接读「律师回复」结果文件
+        listUploadedFiles(token)
+          .then((items) => {
+            if (!cancelled) setUploaded(items)
+          })
+          .catch(() => {
+            /* 名录是辅助信息，读不到不影响上传 */
+          })
       })
       .catch(() => {
         if (!cancelled) setInvalid(true)
@@ -87,7 +87,7 @@ export function ClientUploadPage() {
     setError('')
     try {
       const result = await uploadFiles(token, files, remark, setProgress)
-      if (!info.folder_mode) setUploaded(await listUploadedFiles(token))
+      setUploaded(await listUploadedFiles(token))
       setDoneCount(result.files.length)
       setFiles([])
       setRemark('')
@@ -97,6 +97,27 @@ export function ClientUploadPage() {
       setBusy(false)
     }
   }, [info, files, busy, token, remark])
+
+  const download = useCallback(
+    async (item: PublicFileItem) => {
+      setDownloading(item.filename)
+      setDownloadError('')
+      try {
+        const blob = await downloadResultFile(token, item.filename)
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = item.filename
+        a.click()
+        URL.revokeObjectURL(url)
+      } catch (e) {
+        setDownloadError(errMessage(e, '下载失败，请重试'))
+      } finally {
+        setDownloading('')
+      }
+    },
+    [token],
+  )
 
   if (invalid) {
     return (
@@ -242,7 +263,7 @@ export function ClientUploadPage() {
             {doneCount != null && (
               <p className="mt-3 flex items-center gap-1.5 text-sm text-status-green">
                 <CheckCircle2 className="h-4 w-4" />
-                {folderMode ? '已提交，律师收到后会与您联系' : `已提交 ${doneCount} 份材料，律师收到后会与您联系`}
+                {folderMode ? '已提交，律师收到后会与您联系；定稿后回复文件会出现在这里' : `已提交 ${doneCount} 份材料，律师收到后会与您联系`}
               </p>
             )}
 
@@ -253,34 +274,54 @@ export function ClientUploadPage() {
               {busy ? '上传中…' : files.length > 0 ? `提交 ${files.length} 个文件` : '请先选择文件'}
             </Button>
 
-            {!folderMode && uploaded.length > 0 && (
-              <section className="mt-10">
-                <h2 className="mb-3 text-sm font-medium text-secondary-foreground">已提交的材料（{uploaded.length}）</h2>
-                <ul className="space-y-1.5">
-                  {uploaded.map((item, i) => (
-                    <li key={`${item.filename}:${item.size}:${i}`} className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm">
-                      <span className="min-w-0 truncate">{item.filename}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(item.size)}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
             {folderMode && (
               <p className="mt-3 text-xs leading-6 text-muted-foreground">
-                本链接仅用于上传材料，不展示审查结果；律师审查后会与您联系。
+                本链接用于上传材料；律师定稿后，回复文件会出现在本页，可直接下载。
                 <Link to={ROUTES.login} className="ml-1 underline underline-offset-2 hover:text-foreground">
                   已有项目账号？登录后可在项目中与律师协作
                 </Link>
               </p>
             )}
 
-            <footer className="mt-10 text-center text-xs text-muted-foreground">
-              本链接由律师一对一发送，请勿转发他人 · 剩余容量 {formatBytes(info.remaining_bytes)}
-            </footer>
           </>
         )}
+
+        {uploaded.length > 0 && (
+          <section className="mt-10">
+            <h2 className="mb-3 text-sm font-medium text-secondary-foreground">
+              {folderMode ? '律师回复的文件' : '已提交的材料'}（{uploaded.length}）
+            </h2>
+            <ul className="space-y-1.5">
+              {uploaded.map((item, i) => (
+                <li key={`${item.filename}:${item.size}:${i}`} className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm">
+                  <span className="min-w-0 truncate">{item.filename}</span>
+                  <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                    {formatBytes(item.size)}
+                    {folderMode && (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 font-medium text-status-blue hover:underline disabled:opacity-50"
+                        disabled={downloading === item.filename}
+                        onClick={() => void download(item)}
+                      >
+                        {downloading === item.filename ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                        下载
+                      </button>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {folderMode && uploaded.length === 0 && (
+          <p className="mt-8 text-center text-xs text-muted-foreground">律师定稿后，回复文件会出现在这里，可直接下载。</p>
+        )}
+        {downloadError && <p className="mt-3 text-sm text-destructive">{downloadError}</p>}
+        <footer className="mt-10 text-center text-xs text-muted-foreground">
+          本链接由律师一对一发送，请勿转发他人 · 剩余容量 {formatBytes(info.remaining_bytes)}
+        </footer>
         </div>
       </main>
     </div>

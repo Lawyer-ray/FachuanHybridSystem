@@ -22,6 +22,18 @@ export async function listUploadedFiles(token: string): Promise<PublicFileItem[]
   return publicApi.get('material-link/files', { headers: tokenHeaders(token) }).json<PublicFileItem[]>()
 }
 
+/**
+ * 下载项目文件夹链接「律师回复」目录下的结果文件。
+ *
+ * 结果文件是律师放进去的定稿/回复，不是客户上传；token 仍走 X-Upload-Token，
+ * 浏览器无法给 <a href> 加头，所以取 Blob 后由页面触发下载。
+ */
+export async function downloadResultFile(token: string, filename: string): Promise<Blob> {
+  return publicApi
+    .get('material-link/result-file', { headers: tokenHeaders(token), searchParams: { name: filename } })
+    .blob()
+}
+
 /** 解析后端错误信封（{success:false, message}），给 XHR 失败一个可读文案 */
 function extractMessage(raw: string, fallback: string): string {
   try {
