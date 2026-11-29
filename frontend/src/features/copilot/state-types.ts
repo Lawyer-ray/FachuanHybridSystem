@@ -141,6 +141,18 @@ export interface CopilotState extends AgentBackendSelection {
   steering: boolean
   /** 业务内会话上下文（null = 普通对话模式）；会话列表按它过滤、新会话带归属 */
   context: CopilotContext | null
+  /**
+   * 收件人：下一个新会话交给哪条 Bot 服务（`/agent/bots` 的 `bot_id`）。
+   *
+   * `null` = 不指定（裸会话，后端按部署默认跑）。只在**建会话**时生效——Bot 定下
+   * 的 `agent_kind` / `model` 由服务端落到新会话上，此后会话自带这两项，改 Bot
+   * 影响不到已建的会话。切到某个已绑定 Bot 的会话时由会话自己的 `bot_id` 回填，
+   * 所以 header 的 chip 显示的总是「这个会话归谁」而不只是「下一轮归谁」。
+   * 语义与回填位置见 `store/bot.ts`。
+   */
+  selectedBotId: string | null
+  /** 写入收件人（选一条 Bot / null = 不指定）；头部的选择器与会话回填共用这一个入口 */
+  selectBot: (id: string | null) => void
   /** 待发送附件（拖拽/选择后暂存，随下一条消息上传并引用） */
   pendingFiles: File[]
   /** 待发送的文件夹引用（从合同目录树拖入；随下一条消息落库并引用） */

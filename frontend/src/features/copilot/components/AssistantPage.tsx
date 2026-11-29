@@ -1,5 +1,5 @@
 /**
- * AI 助手独立页（/assistant 与 /assistant/:sessionId）：抽屉面板的全宽宿主。
+ * Bot独立页（/assistant 与 /assistant/:sessionId）：抽屉面板的全宽宿主。
  *
  * 为什么要它：抽屉宽 600~1200px，多 agent 并排（2~4 栏）时每栏只剩一百多像素，
  * 工具行也挤成两行。本页把宽度交还给屏幕——左侧会话列表（可折叠）+ 右侧对话区，
@@ -12,7 +12,7 @@
  * 与抽屉共存：抽屉仍在壳层，两边共用 store —— 页面里切到的会话，回业务页按 ⌘J
  * 打开抽屉看到的就是同一个（反之亦然）。`/assistant` 上壳层不渲染抽屉：同一段
  * 对话在一屏出现两次、两个输入框谁都能发，用户不知道该跟哪个说（与复审页
- * 「两个 AI 助手并排」那条取舍同源，见 use-copilot-shell）。
+ * 「两个 Bot并排」那条取舍同源，见 use-copilot-shell）。
  *
  * 布局也**不搬抽屉的约束**：没有 `--copilot-w`、没有 max-w-[600px]、不做 fixed
  * 定位与滚轮囚闭——本页在文档流里，滚动归自己。
@@ -29,10 +29,12 @@ import { useMediaQuery } from '@/hooks/use-media'
 
 import { useActiveSession } from '../hooks/use-active-session'
 import { useCopilotDrop } from '../hooks/use-copilot-drop'
+import { useRecipient } from '../hooks/use-recipient'
 import { useSessionRoute } from '../hooks/use-session-route'
 import { readStoredRailOpen, storeRailOpen } from '../persistence'
 import { useCopilot } from '../store'
 
+import { BotWizardDialog } from './BotWizardDialog'
 import { Composer } from './Composer'
 import { ROUTES } from '@/app/paths'
 import { useLocation, useNavigate } from 'react-router'
@@ -55,6 +57,8 @@ export function AssistantPage() {
   const switchSession = useCopilot((s) => s.switchSession)
   const draggingFiles = useCopilot((s) => s.draggingFiles)
   const { currentTitle, currentModel, currentAgentKind, currentCapabilities } = useActiveSession()
+  // 收件人装配（chip 名 / 选择 / 新建向导）：与抽屉面板共用，见 hooks/use-recipient
+  const recipient = useRecipient()
   // 会话进 URL（双向同步）。**必须排在 useActiveSession 之后**：挂载期它先
   // switchSession(store 里那个 id)，本 hook 的首帧 seed 随后用 URL 里的 id 覆盖——
   // 顺序反过来就变成「贴过来的链接被换成自己上次的会话」。
@@ -105,7 +109,7 @@ export function AssistantPage() {
   return (
     <main
       className="app-page-enter relative flex h-[calc(100dvh-var(--app-navbar-h))] w-full flex-col overflow-hidden"
-      aria-label="AI 助手"
+      aria-label="Bot"
       onDragEnter={drop.onDragEnter}
       onDragOver={drop.onDragOver}
       onDragLeave={drop.onDragLeave}
@@ -118,6 +122,9 @@ export function AssistantPage() {
         onToggleRail={toggleList}
         context={context}
         onExitContext={() => void exitContext()}
+        selectedBotName={recipient.selectedBotName}
+        onSelectBot={recipient.onSelectBot}
+        onCreateBot={recipient.onCreateBot}
         treeDrawerOpen={treeDrawerOpen}
         onToggleTreeDrawer={() => setTreeDrawerOpen((v) => !v)}
         dockCapable={false}
@@ -152,6 +159,13 @@ export function AssistantPage() {
           <FolderTreeDrawer contractId={context.refId} onClose={() => setTreeDrawerOpen(false)} />
         )}
       </div>
+      <BotWizardDialog
+        open={recipient.wizardOpen}
+        onClose={recipient.onCloseWizard}
+        onCreated={recipient.onBotCreated}
+        defaultScopeOrigin={recipient.defaultScopeOrigin}
+        defaultScopeRefId={recipient.defaultScopeRefId}
+      />
     </main>
   )
 }

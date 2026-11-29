@@ -13,8 +13,14 @@
  * tooltip 里。
  */
 
-import { fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render as rtlRender, screen } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// 收件人 chip（RecipientMenu）的 Bot 清单：header 里唯一的 react-query 查询。
+// 这条 mock 只负责让它不真的打网络；断言不依赖清单内容（chip 在清单没到时只说范围）。
+vi.mock('../bot-api', () => ({ fetchBots: vi.fn().mockResolvedValue([]) }))
 
 // header 只从 store 读清单（已建会话的后端显示名）；选谁不在 header 里
 const storeMock = vi.hoisted(() => ({
@@ -36,6 +42,21 @@ vi.mock('../store', () => ({
 }))
 
 import { CopilotHeader, type CopilotHeaderProps } from './CopilotHeader'
+
+/**
+ * 渲染包一层 QueryClient：header 现在总挂着一枚收件人 chip，而它要读 Bot 清单——
+ * 真实宿主（抽屉 / 独立页）本来就在 main.tsx 的 QueryClientProvider 之下。
+ *
+ * 只是把 `render` 换个名字再补一个 wrapper，**不动任何既有断言**。
+ */
+function render(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return rtlRender(ui, {
+    wrapper: ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  })
+}
 
 /** 默认值 = 普通对话、无业务范围、窄屏（不可并排）、无模型 */
 function makeProps(overrides: Partial<CopilotHeaderProps> = {}): CopilotHeaderProps {
@@ -74,8 +95,24 @@ describe('CopilotHeader：标题与开关', () => {
   it('有会话标题时显示标题；业务范围内显示范围名', () => {
     render(<CopilotHeader {...makeProps({ context: { origin: 'case', refId: 7, title: '张三诉李四' } })} />)
     expect(screen.getByText('Bot · 张三诉李四')).toBeTruthy()
-    // 业务范围内的退出按钮（「本案」）
-    expect(screen.getByRole('button', { name: '退出业务范围，回到全部会话' })).toBeTruthy()
+    // 收件人 chip：范围名 + （没绑 Bot 时只有）范围名，可点开弹层
+    expect(screen.getByRole('button', { name: /收件人：本案/ })).toBeTruthy()
+  })
+
+  it('「退出业务范围」已从 chip 移进弹层：chip 只开关弹层，不会一点就退出案件', () => {
+    const props = makeProps({ context: { origin: 'case', refId: 7, title: '张三诉李四' } })
+    render(<CopilotHeader {...props} />)
+    const chip = screen.getByRole('button', { name: /收件人：本案/ })
+    fireEvent.click(chip)
+    // 点 chip 本身不应退出范围（旧版两个语义挤在一枚控件上，是真实被误点的地方）
+    expect(props.onExitContext).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /退出业务范围/ }))
+    expect(props.onExitContext).toHaveBeenCalledTimes(1)
+  })
+
+  it('全局（无业务范围）时不渲染收件人 chip —— 新会话用谁仍只由输入区决定', () => {
+    render(<CopilotHeader {...makeProps()} />)
+    expect(screen.queryByRole('button', { name: /收件人：/ })).toBeNull()
   })
 
   it('会话栏开关回调接的是 onToggleRail', () => {

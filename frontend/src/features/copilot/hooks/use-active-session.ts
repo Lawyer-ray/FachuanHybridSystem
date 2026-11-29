@@ -1,9 +1,9 @@
 /**
  * 当前会话的装配与派生信息：抽屉面板（CopilotPanel）与独立页（AssistantPage）共用。
  *
- * 为什么抽出来：AI 助手有两个宿主——壳层里的抽屉，和 /assistant 的全宽页面。两者
+ * 为什么抽出来：Bot有两个宿主——壳层里的抽屉，和 /assistant 的全宽页面。两者
  * 共用同一个 store，**挂载期的装配只能有一份**：恢复上次会话、拉后端清单、消费
- * 业务页的启动上下文（案件/合同页的「AI 助手」按钮）、拉待审列表、按业务范围拉
+ * 业务页的启动上下文（案件/合同页的「Bot」按钮）、拉待审列表、按业务范围拉
  * 会话列表取标题/模型/后端能力、流结束失效列表缓存、后台任务跑完重拉转录。
  * 页面若照抄一遍，加一条装配（比如新的清单接口）就得改两处，漏掉的那处表现为
  * 「同一个会话在两个宿主里表现不一样」。
@@ -60,6 +60,7 @@ export function useActiveSession(): ActiveSessionInfo {
   const backends = useCopilot((s) => s.backends)
   const answerAgents = useCopilot((s) => s.answerAgents)
   const selectedAgentKind = useCopilot((s) => s.selectedAgentKind)
+  const selectBot = useCopilot((s) => s.selectBot)
   const hydrateAnswerSelection = useCopilot((s) => s.hydrateAnswerSelection)
   const seedAnswerModel = useCopilot((s) => s.seedAnswerModel)
   const queryClient = useQueryClient()
@@ -79,7 +80,7 @@ export function useActiveSession(): ActiveSessionInfo {
     void loadBackends()
   }, [loadBackends])
 
-  // 业务页打开入口（案件/合同页的「AI 助手」按钮）：
+  // 业务页打开入口（案件/合同页的「Bot」按钮）：
   // ①面板尚未挂载时 chunk 加载完从这里取走 pending；②已打开时监听后续事件切上下文
   useEffect(() => {
     const pending = takePendingLaunchContext()
@@ -91,7 +92,7 @@ export function useActiveSession(): ActiveSessionInfo {
     window.addEventListener(COPILOT_LAUNCH_EVENT, onLaunch)
     return () => window.removeEventListener(COPILOT_LAUNCH_EVENT, onLaunch)
     // 事件订阅只能挂一次：重复执行会二次 consume pending 启动上下文（第二个宿主
-    // 拿到一个已经被取走的 context，表现为「点了 AI 助手但没进案件」）。
+    // 拿到一个已经被取走的 context，表现为「点了 Bot但没进案件」）。
     // enterContext 是 zustand 稳定引用，不随渲染变。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -189,6 +190,18 @@ export function useActiveSession(): ActiveSessionInfo {
     const model = currentSession?.llm_model
     if (kind && model) seedAnswerModel(kind, model)
   }, [currentSession?.agent_kind, currentSession?.llm_model, seedAnswerModel])
+
+  // 收件人回填：列表告诉我们这个会话当初绑的是哪条 Bot，把它装回 store 的收件人槽
+  // （语义与「为什么不放 switchSession」见 store/bot.ts）。切会话时 store 已把它清成
+  // null，这里只负责把**当前会话的**那条装回去——所以 chip 显示的是「这个会话归谁」。
+  //
+  // 依赖只认 `bot_id` 这一个值：会话没变、绑定没变时不重跑，律师在新对话里选的收件人
+  // 不会被一次无关的列表刷新覆盖（切会话/新建会话都会改变这个值）。
+  const sessionBotId = currentSession?.bot_id ?? ''
+  useEffect(() => {
+    if (!sessionBotId) return
+    selectBot(sessionBotId)
+  }, [sessionBotId, selectBot])
 
   // 每轮流结束后刷新会话列表：首条消息会自动生成标题，标题要能浮上来
   useEffect(() => {

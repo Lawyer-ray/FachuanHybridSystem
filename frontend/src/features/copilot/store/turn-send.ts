@@ -83,7 +83,10 @@ export async function ensureSession(
   if (startedSessionId) return startedSessionId
   let sessionId: string
   try {
-    sessionId = (await copilotApi.createSession('', context ?? undefined, ownerKind)).session_id
+    // 收件人（`store/bot.ts`）：传了就让服务端按 Bot 定下 `agent_kind` / `model`
+    // （覆盖 `ownerKind`）；没选就是裸会话，与引入 Bot 之前逐字一致。
+    const botId = get().selectedBotId ?? ''
+    sessionId = (await copilotApi.createSession('', context ?? undefined, ownerKind, botId)).session_id
   } catch {
     set({ lastError: '创建会话失败，请稍后重试', sending: false })
     onQueued?.(false)

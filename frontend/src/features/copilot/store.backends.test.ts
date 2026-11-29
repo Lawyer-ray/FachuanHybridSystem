@@ -235,7 +235,8 @@ describe('copilot store：新会话带上所选后端', () => {
 
     await useCopilot.getState().send('你好')
 
-    expect(copilotApi.createSession).toHaveBeenCalledWith('', undefined, 'dsh')
+    // 第四个实参是收件人（Bot）：没选时为空串 = 裸会话
+    expect(copilotApi.createSession).toHaveBeenCalledWith('', undefined, 'dsh', '')
   })
 
   it('未选择时传空串（后端走默认 pi，不在前端硬编码）', async () => {
@@ -244,7 +245,7 @@ describe('copilot store：新会话带上所选后端', () => {
 
     await useCopilot.getState().send('你好')
 
-    expect(copilotApi.createSession).toHaveBeenCalledWith('', undefined, '')
+    expect(copilotApi.createSession).toHaveBeenCalledWith('', undefined, '', '')
   })
 
   it('勾 1 个：会话归属就是它（本轮唯一参与者）', async () => {

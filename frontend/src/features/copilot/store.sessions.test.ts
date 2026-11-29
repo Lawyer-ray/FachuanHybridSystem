@@ -278,8 +278,14 @@ describe('copilot store：业务上下文', () => {
     useCopilot.setState({ context: { origin: 'contract', refId: 386, title: '张三委托' } })
 
     await useCopilot.getState().send('本案进展如何')
-    // 第三个参数是新会话的 agent 后端（未选择时为空串 = 交给后端默认）
-    expect(copilotApi.createSession).toHaveBeenCalledWith('', { origin: 'contract', refId: 386, title: '张三委托' }, '')
+    // 第三个参数是新会话的 agent 后端（未选择时为空串 = 交给后端默认），
+    // 第四个是收件人（Bot）：没选时同样空串（= 裸会话，与引入 Bot 之前逐字一致）
+    expect(copilotApi.createSession).toHaveBeenCalledWith(
+      '',
+      { origin: 'contract', refId: 386, title: '张三委托' },
+      '',
+      '',
+    )
   })
 
   it('上下文内提交后台任务：带 case_id 归属', async () => {

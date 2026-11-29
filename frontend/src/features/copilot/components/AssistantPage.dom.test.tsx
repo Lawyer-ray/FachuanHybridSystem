@@ -240,7 +240,9 @@ describe('AssistantPage：业务范围与输入区', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭目录' }))
     expect(screen.queryByTestId('tree-drawer')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '退出业务范围，回到全部会话' }))
+    // 「退出业务范围」现在在收件人弹层里：先点 chip 展开，再点那一行
+    fireEvent.click(screen.getByRole('button', { name: /收件人：本委托/ }))
+    fireEvent.click(screen.getByRole('button', { name: /退出业务范围/ }))
     await waitFor(() => expect(storeMock.exitContext).toHaveBeenCalled())
   })
 

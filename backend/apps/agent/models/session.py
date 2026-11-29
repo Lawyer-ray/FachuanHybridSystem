@@ -110,6 +110,10 @@ class AgentSession(models.Model):
         db_index=True,
         verbose_name="Agent 后端",
     )
+    #: 服务这个会话的 Bot（``AgentBot``）。**不加外键**：理由同上面的 ``case_id``——
+    #: Bot 被删不该让会话跟着失败，也不希望这里引入一次额外 join。空 = 裸会话，
+    #: 未绑定任何 Bot（历史会话与「随手开一个」都是这种）。
+    bot_id = models.UUIDField(null=True, blank=True, db_index=True, verbose_name="界定的 Bot")
     metadata = models.JSONField(default=dict, blank=True, verbose_name="附加数据")
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

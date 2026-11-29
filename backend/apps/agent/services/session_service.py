@@ -13,6 +13,7 @@ from django.db.models import Q, QuerySet
 
 from ..backends.defaults import default_agent_kind
 from ..models import AgentMessage, AgentSession, AgentSubtask
+from .bot_service import parse_bot_id
 
 
 def _scoped(user_id: int | None) -> QuerySet[AgentSession]:
@@ -74,11 +75,19 @@ async def create_session(
     case_id: int | None = None,
     contract_id: int | None = None,
     agent_kind: str = "",
+    llm_model: str = "",
+    bot_id: str | None = None,
 ) -> AgentSession:
     """新建会话。
 
     模型由服务端在对话时解析并回写，客户端不指定；
     **agent 后端由客户端指定**（用户的显式选择，不是部署配置）。
+
+    ``bot_id`` / ``llm_model`` 只由「按 Bot 建会话」那条路径填（见
+    ``api/session_api.create_session``）：Bot 定下的模型必须**在建会话时就落到**
+    ``llm_model``，否则会话详情显示的是空串，而实际跑的却是 Bot 的模型——两处就
+    各说各话了。其余调用方（任务式 / 子任务 / 测试）不传，行为与引入 Bot 之前一致。
+    ``bot_id`` 存的是普通 UUID 字段（不是外键，理由见 ``models/session.py``）。
 
     ``agent_kind`` 为空时用部署默认后端（:func:`backends.defaults.default_agent_kind`，
     当前 = pydantic-ai；未注册时自动回退 pi）。历史调用方（任务式 / 子任务 / 测试）不传这个
@@ -94,6 +103,10 @@ async def create_session(
         case_id=case_id,
         contract_id=await resolve_contract_id(case_id=case_id, contract_id=contract_id),
         agent_kind=agent_kind or default_agent_kind(),
+        llm_model=llm_model,
+        # 非法格式在这里也是 404「Bot 不存在」：与 resolve_for_session 同一份解析，
+        # 否则直接调本函数的上游（不经 resolve）会把它变成 500。
+        bot_id=parse_bot_id(bot_id),
     )
 
 

@@ -17,6 +17,7 @@ from apps.core.admin.filters import date_filter
 from .models import (
     AgentApproval,
     AgentApprovalPolicy,
+    AgentBot,
     AgentMemory,
     AgentRun,
     AgentSession,
@@ -192,6 +193,34 @@ class AgentMemoryAdmin(admin.ModelAdmin):
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[AgentMemory]:
         return super().get_queryset(request).select_related("lawyer", "team", "law_firm", "created_by")
+
+
+@admin.register(AgentBot)
+class AgentBotAdmin(admin.ModelAdmin):
+    """命名 Bot（agent 后端 + 模型 + 范围 + 审批档位 + 技能）。
+
+    主要用来建 / 查**内置 Bot**（``is_builtin``，API 不提供这个入口）与看律师自建了
+    什么。注意：admin 的写入**绕过** ``services/bot_service`` 的业务校验（范围与范围
+    id 的搭配、同范围重名），所以律师侧仍只走 ``/agent/bots``。
+    """
+
+    list_display = (
+        "name",
+        "scope_origin",
+        "scope_ref_id",
+        "agent_kind",
+        "model",
+        "approval_tier",
+        "is_builtin",
+        "owner",
+    )
+    list_filter = ("is_builtin", "scope_origin", "approval_tier", "agent_kind")
+    search_fields = ("name", "owner__username", "model")
+    ordering = ("is_builtin", "created_at")
+    readonly_fields = ("created_at", "updated_at")
+
+    def get_queryset(self, request: HttpRequest) -> QuerySet[AgentBot]:
+        return super().get_queryset(request).select_related("owner")
 
 
 @admin.register(AgentSkill)
