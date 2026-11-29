@@ -487,7 +487,13 @@ describe('DealDetailPage 程序链与案件节', () => {
     await screen.findByText('（2025）粤0605民初1234号') // privacy-allow 虚构案号
 
     // 合同勾了一审/二审/执行 → 页头三个 chip，已启动/未启动靠 title 区分（也靠圆点形状）
-    expect(screen.getByText('代理阶段')).toBeTruthy()
+    const stageLabel = screen.getByText('代理阶段')
+    expect(stageLabel).toBeTruthy()
+    // 与「民商事 · 在办」在**同一行**：行容器不能是标题列（那就会掉到第二行去），
+    // 且同一容器里必须同时有案型
+    const metaRow = stageLabel.parentElement!.parentElement!
+    expect(metaRow.querySelector('h1')).toBeNull()
+    expect(metaRow.contains(screen.getByText('民商事'))).toBe(true)
     const inProgress = screen.getAllByTitle('在办')
     const todos = screen.getAllByTitle('未启动')
     expect(inProgress.length).toBeGreaterThanOrEqual(1)
@@ -1027,13 +1033,13 @@ describe('DealDetailPage：创建类动作', () => {
     expect(screen.getByText('新增期限')).toBeTruthy()
   })
 
-  it('页头不放 AI 助手入口（只在导航栏），也不挂嵌入对话区与拖拽把手', async () => {
+  it('页头不放 Bot 入口（只在导航栏），也不挂嵌入对话区与拖拽把手', async () => {
     media.set('(min-width: 1280px)', true)
     setupUi()
     await waitFor(() => expect(document.body.textContent).toContain('某银行与某公司'))
 
     const aiBtns = Array.from(document.querySelectorAll('button')).filter((b) =>
-      (b.textContent ?? '').includes('AI 助手'),
+      (b.textContent ?? '').includes('Bot'),
     )
     expect(aiBtns).toHaveLength(0)
     expect(document.querySelector('[role="separator"][aria-label="调整 AI 工作区宽度"]')).toBeNull()
