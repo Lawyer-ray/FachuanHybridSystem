@@ -36,10 +36,25 @@ from apps.core.infrastructure.cache import CACHE_ERRORS
 
 logger = logging.getLogger(__name__)
 
-#: 跨进程结构化历史缓存键前缀、TTL（2 小时）与单会话 JSON 载荷上限（512 KiB）。
+#: 跨进程结构化历史缓存键前缀与 TTL（2 小时）。
 HISTORY_CACHE_PREFIX = "pydantic_ai:history:"
 HISTORY_CACHE_TTL_SECONDS = 2 * 3600
-HISTORY_CACHE_MAX_BYTES = 512 * 1024
+
+#: 单会话 JSON 载荷的上下限；真实上限按上下文预算派生（见 :func:`history_cache_max_bytes`）。
+#:
+#: 512 KiB 是历史遗留的硬编码口径：``ModelMessagesTypeAdapter.dump_json`` 会把 CJK 转义成
+#: ``\uXXXX``（6 字节/字），512 KiB 只装得下十来万 token 的中文历史。1M 预算下的长合同审改
+#: 走到第 3～4 轮就超限，跨进程缓存整份被丢 → 请求飘到别的 worker 只能回 DB 重掘，
+#: 律师看到的是「它忘了前面说过什么」。所以上限跟着预算伸缩，而不是拍一个常数。
+HISTORY_CACHE_MIN_BYTES = 512 * 1024
+HISTORY_CACHE_MAX_BYTES = 4 * 1024 * 1024
+
+#: 1 token 折算成 JSON 字节数（保守侧）。
+#:
+#: 中文约 1.2 token/字、JSON 转义后 6 字节/字 ≈ 5 字节/token；取 4 是给结构字段
+#: （``parts``/``tool_call_id``/时间戳）留余量。宁可少缓存几轮，也不要在 Redis 里
+#: 存一份转义后反而装不下的历史。
+HISTORY_CACHE_BYTES_PER_TOKEN = 4
 
 #: 跨进程缓存读写降级异常元组（模块级拼合，满足 mypy 静态检查）。
 _SHARED_CACHE_ERRORS: tuple[type[BaseException], ...] = CACHE_ERRORS + (ValueError, TypeError)
@@ -56,6 +71,15 @@ _LATEST_USER_MARKER = "\n\n【最新用户消息】\n"
 
 #: 进程内结构化历史最大缓存会话数（防长驻进程无界增长）。
 MAX_CACHED_SESSIONS = 128
+
+#: 进程内结构化历史的总字节水位（所有会话合计）与其环境变量开关。
+#:
+#: ``MAX_CACHED_SESSIONS`` 只管条数、不管每条多大：一份 40 条的冷启动回填历史乘 128 个
+#: 会话，长驻 worker 的 RSS 会被历史撑到 GB 级，进程唯一的反应是 OOM kill（现场表现是
+#: 「聊着聊着服务重启」）。默认 64 MiB：与典型 worker 的内存配额同量级，又足够装下
+#: 十几个 1M 预算的长会话。超限时驱逐**最旧**的会话并留 WARNING。
+HISTORY_STORE_MAX_BYTES_ENV = "FACHUAN_PYDANTIC_AI_HISTORY_STORE_MAX_BYTES"
+DEFAULT_HISTORY_STORE_MAX_BYTES = 64 * 1024 * 1024
 
 #: 默认上下文窗口预算与触发自动压缩水位比例（可由环境变量覆盖）。
 #:
@@ -123,6 +147,17 @@ _MODEL_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
 
 #: Tier-1 零成本观察值折叠阈值：超过该字符数的早期 ``ToolReturnPart`` 先折叠，再决定是否调摘要模型。
 _OBSERVATION_MASK_MIN_CHARS = 1600
+
+#: 摘要输入漏斗（``_render_messages_for_summary`` 的默认 ``max_chars``）：占上下文预算的 8%，
+#: 夹在 ``[12_000, 80_000]`` 字符之间。
+#:
+#: 原文硬编码 36_000 字符：在 1M 预算下只覆盖窗口的 3.6%，长尽调对话的早期轮次根本进不了
+#: 摘要模型，压出来的备忘缺前半段案情——压缩本身成了丢事实的环节。但上限也不能跟着预算
+#: 无脑放大：摘要调用是**另一次** LLM 请求，80_000 字符（中文 ≈ 8 万 token）已经吃掉常见
+#: 摘要模型窗口的大半，再大就不是「防爆」而是「自己造爆」。
+SUMMARY_INPUT_CHAR_RATIO = 0.08
+SUMMARY_INPUT_MIN_CHARS = 12_000
+SUMMARY_INPUT_MAX_CHARS = 80_000
 
 
 def _env_window(name: str) -> int | None:
@@ -199,6 +234,43 @@ def compact_trigger_tokens(model_name: str | None = None) -> int:
     return int(context_window_tokens(model_name) * ratio)
 
 
+def history_cache_max_bytes(model_name: str | None = None) -> int:
+    """单会话跨进程历史载荷上限（字节）：按上下文预算派生，夹在 ``[512 KiB, 4 MiB]``。
+
+    预算 1M → 4,000,000 字节（≈3.8 MiB）；预算 200k → 800 KiB；预算 128k 及以下落到
+    512 KiB 下限（这时 ``dump_json`` 的 512 KiB 旧口径本来就是对的，不必再收紧）。
+    """
+    derived = context_window_tokens(model_name) * HISTORY_CACHE_BYTES_PER_TOKEN
+    return max(HISTORY_CACHE_MIN_BYTES, min(HISTORY_CACHE_MAX_BYTES, derived))
+
+
+def history_store_max_bytes() -> int:
+    """进程内历史总字节水位（``FACHUAN_PYDANTIC_AI_HISTORY_STORE_MAX_BYTES`` 覆盖）。
+
+    下限钳在 1 MiB：配成 0/负数会让每次保存都自我驱逐，变成「历史永远为空」的隐性故障，
+    比配得小更危险；真要把水位调小做验证，直接构造 ``_SessionHistoryStore(max_bytes=...)``。
+    """
+    raw = os.environ.get(HISTORY_STORE_MAX_BYTES_ENV, "").strip()
+    if not raw:
+        return DEFAULT_HISTORY_STORE_MAX_BYTES
+    try:
+        return max(1024 * 1024, int(raw))
+    except ValueError:
+        logger.warning(
+            "%s=%r 无法解析为整数，已回退默认 %d 字节",
+            HISTORY_STORE_MAX_BYTES_ENV,
+            raw,
+            DEFAULT_HISTORY_STORE_MAX_BYTES,
+        )
+        return DEFAULT_HISTORY_STORE_MAX_BYTES
+
+
+def summary_input_max_chars(model_name: str | None = None) -> int:
+    """摘要输入漏斗的字符上限：按上下文预算派生，夹在 ``[12k, 80k]``（口径见常量注释）。"""
+    derived = int(context_window_tokens(model_name) * SUMMARY_INPUT_CHAR_RATIO)
+    return max(SUMMARY_INPUT_MIN_CHARS, min(SUMMARY_INPUT_MAX_CHARS, derived))
+
+
 def extract_latest_user_prompt(prompt: str) -> tuple[str, bool]:
     """若 ``prompt`` 已被编排层 ``render_transcript`` 包壳，剥出纯净的最新用户消息。
 
@@ -214,12 +286,63 @@ def extract_latest_user_prompt(prompt: str) -> tuple[str, bool]:
 # ── 进程内有界结构化会话历史存储 ──────────────────────────────────────────
 
 
-class _SessionHistoryStore:
-    """按 ``session_id`` 保存 Pydantic AI 原生 ``list[ModelMessage]``（有界 LRU）。"""
+def _message_payload_bytes(messages: list[Any]) -> int:
+    """结构化消息的粗略字节账（按各 part 文本长度累加，不序列化）。
 
-    def __init__(self, *, max_sessions: int = MAX_CACHED_SESSIONS) -> None:
+    只用来记「进程内总字节水位」的账：每次保存都跑一遍 ``ModelMessagesTypeAdapter.dump_json``
+    只为算个尺寸，长会话每轮几十毫秒就花在记账上。真字节数只影响缓存能不能写进 Redis，
+    而那个判断只用一次真序列化（``_save_to_shared_cache_sync``）。
+    """
+    total = 0
+    for msg in messages:
+        for part in getattr(msg, "parts", ()) or ():
+            for attr in ("content", "args"):
+                val = getattr(part, attr, None)
+                if isinstance(val, str):
+                    total += len(val)
+                elif isinstance(val, (list, tuple)):
+                    total += sum(len(item) if isinstance(item, str) else len(str(item)) for item in val)
+                elif val is not None:
+                    total += len(str(val))
+            total += 64  # 每个 part 的结构开销（part_kind / tool_name / tool_call_id / 时间戳）
+        total += 96  # 每条消息的结构开销
+    return total
+
+
+class _SessionHistoryStore:
+    """按 ``session_id`` 保存 Pydantic AI 原生 ``list[ModelMessage]``（有界 LRU + 总字节水位）。
+
+    两条不变式：
+
+    1. **不存图片字节**：写入前一律走 ``_strip_binary_for_cache`` 把 ``BinaryContent``
+       换成紧凑占位。否则一次带 4 张图的轮次就能将几 MiB 二进制钉在进程里，且跟跨进程
+       缓存的内容不一致（一个 worker 热缓存看得见图、另一个看不见），调试时根本对不齐。
+       代价是下一轮从历史里看到的只有占位——与 Redis 回填路径本来一致，且本轮首包
+       已经把原图直入过了。
+    2. **总字节与条数双封顶**：超限时驱逐**最旧**会话（LRU 顺序）并留 WARNING，
+       绝不静默丢——丢历史在律师眼里就是「AI 失忆」。
+    """
+
+    def __init__(
+        self,
+        *,
+        max_sessions: int = MAX_CACHED_SESSIONS,
+        max_bytes: int | None = None,
+    ) -> None:
         self._max_sessions = max_sessions
+        #: ``None`` → 每次保存时读 env（部署运行期可调，见 ``history_store_max_bytes``）。
+        self._max_bytes = max_bytes
         self._store: OrderedDict[str, list[Any]] = OrderedDict()
+        self._sizes: dict[str, int] = {}
+        self._total_bytes = 0
+
+    @property
+    def total_bytes(self) -> int:
+        """当前所有会话占用的估算字节数（水位账本，供诊断与测试读取）。"""
+        return self._total_bytes
+
+    def _byte_limit(self) -> int:
+        return self._max_bytes if self._max_bytes is not None else history_store_max_bytes()
 
     def get(self, session_id: str) -> list[Any] | None:
         messages = self._store.get(session_id)
@@ -231,16 +354,57 @@ class _SessionHistoryStore:
     def save(self, session_id: str, messages: list[Any]) -> None:
         if not session_id:
             return
-        self._store[session_id] = list(messages)
+        sanitized = _strip_binary_for_cache(list(messages))
+        size = _message_payload_bytes(sanitized)
+        previous = self._sizes.pop(session_id, 0)
+        self._store[session_id] = sanitized
+        self._sizes[session_id] = size
+        self._total_bytes += size - previous
         self._store.move_to_end(session_id)
+
         while len(self._store) > self._max_sessions:
-            self._store.popitem(last=False)
+            self._drop_oldest("会话数超上限")
+
+        limit = self._byte_limit()
+        while self._total_bytes > limit and len(self._store) > 1:
+            self._drop_oldest("总字节超水位")
+        if self._total_bytes > limit:
+            # 只剩当前这一份仍超水位：留着就是无界（下一轮更大），丢了就是本轮全失，
+            # 取丢并额外告警——至少日志里能查到「这个会话太大，进程内缓存装不下」。
+            dropped = self._drop_oldest("单会话已超总字节水位")
+            if dropped == session_id:
+                logger.warning(
+                    "pydantic-ai 单会话结构化历史 %dB 已超进程内总水位 %dB，本次不缓存 session=%s",
+                    size,
+                    limit,
+                    session_id,
+                )
+
+    def _drop_oldest(self, reason: str) -> str | None:
+        """驱逐最旧会话，返回被驱逐的 ``session_id``（空表返回 ``None``）。"""
+        if not self._store:
+            return None
+        session_id, _ = self._store.popitem(last=False)
+        size = self._sizes.pop(session_id, 0)
+        self._total_bytes -= size
+        logger.warning(
+            "pydantic-ai 进程内结构化历史驱逐最旧会话 reason=%s session=%s bytes=%d 剩余会话=%d 剩余字节=%d",
+            reason,
+            session_id,
+            size,
+            len(self._store),
+            self._total_bytes,
+        )
+        return session_id
 
     def clear(self, session_id: str | None = None) -> None:
         if session_id is None:
             self._store.clear()
+            self._sizes.clear()
+            self._total_bytes = 0
         else:
             self._store.pop(session_id, None)
+            self._total_bytes -= self._sizes.pop(session_id, 0)
 
 
 _HISTORY_STORE = _SessionHistoryStore()
@@ -255,39 +419,43 @@ def _history_cache_key(session_id: str) -> str:
 
 
 def _strip_binary_for_cache(messages: list[Any]) -> list[Any]:
-    """写跨进程缓存前把原始图片字节替换为紧凑文本占位，防 Redis 被多张大图塞爆。"""
-    from pydantic_ai.messages import BinaryContent, ModelRequest, UserPromptPart
+    """写缓存（跨进程 Redis / 进程内 LRU）前把二进制部件换成紧凑文本占位。
+
+    覆盖**所有** ``content`` 为列表的 part：用户直入的 ``BinaryContent`` 会被替换，
+    工具返回里夹带的二进制部件同样会被替换。否则一次带 4 张大图的轮次既能把几 MiB
+    钉在长驻进程里，也能把 JSON 载荷直接顶过上限（超限之后整份都不缓存）。
+    """
+    from pydantic_ai.messages import BinaryContent
 
     cleaned: list[Any] = []
     for msg in messages:
-        if not isinstance(msg, ModelRequest):
-            cleaned.append(msg)
-            continue
         new_parts: list[Any] = []
         changed = False
-        for part in msg.parts:
-            if isinstance(part, UserPromptPart) and isinstance(part.content, (list, tuple)):
-                new_items: list[Any] = []
-                part_changed = False
-                for item in part.content:
-                    if isinstance(item, BinaryContent):
-                        new_items.append(f"[历史多模态附件:{item.media_type}]")
-                        part_changed = True
-                    else:
-                        new_items.append(item)
-                if part_changed:
-                    new_parts.append(replace(part, content=new_items))
-                    changed = True
-                else:
-                    new_parts.append(part)
+        for part in getattr(msg, "parts", ()) or ():
+            content = getattr(part, "content", None)
+            if isinstance(content, (list, tuple)) and any(isinstance(item, BinaryContent) for item in content):
+                new_parts.append(
+                    replace(
+                        part,
+                        content=[
+                            f"[历史多模态附件:{item.media_type}]" if isinstance(item, BinaryContent) else item
+                            for item in content
+                        ],
+                    )
+                )
+                changed = True
             else:
                 new_parts.append(part)
         cleaned.append(replace(msg, parts=new_parts) if changed else msg)
     return cleaned
 
 
-def _save_to_shared_cache_sync(session_id: str, messages: list[Any]) -> None:
-    """用 ``ModelMessagesTypeAdapter`` 序列化并写入跨进程 Django cache（fail-open）。"""
+def _save_to_shared_cache_sync(session_id: str, messages: list[Any], *, model_name: str | None = None) -> None:
+    """用 ``ModelMessagesTypeAdapter`` 序列化并写入跨进程 Django cache（fail-open）。
+
+    ``model_name`` 决定载荷上限的上下文预算（见 :func:`history_cache_max_bytes`）；
+    不知模型时按默认预算算，不把缓存能力压到最小的那个模型。
+    """
     if not session_id or not messages:
         return
     try:
@@ -296,8 +464,15 @@ def _save_to_shared_cache_sync(session_id: str, messages: list[Any]) -> None:
 
         sanitized = _strip_binary_for_cache(messages)
         payload = ModelMessagesTypeAdapter.dump_json(sanitized)
-        if len(payload) > HISTORY_CACHE_MAX_BYTES:
-            logger.debug("pydantic-ai 结构化历史超 %dB，跳过跨进程缓存 session=%s", HISTORY_CACHE_MAX_BYTES, session_id)
+        limit = history_cache_max_bytes(model_name)
+        if len(payload) > limit:
+            # 不许静默 debug：这条一旦触发，跨 worker 就回不到热历史，且没有任何用户可见提示
+            logger.warning(
+                "pydantic-ai 结构化历史 %dB 超跨进程缓存上限 %dB（预算派生），本轮仅留进程内缓存 session=%s",
+                len(payload),
+                limit,
+                session_id,
+            )
             return
         cache.set(_history_cache_key(session_id), payload, timeout=HISTORY_CACHE_TTL_SECONDS)
     except _SHARED_CACHE_ERRORS:
@@ -450,7 +625,8 @@ def save_session_history(*, session: Any, messages: list[Any], isolated: bool) -
     session_id = str(getattr(session, "session_id", "") or "")
     if session_id:
         _HISTORY_STORE.save(session_id, messages)
-        _save_to_shared_cache_sync(session_id, messages)
+        model_name = str(getattr(session, "llm_model", "") or "").strip() or None
+        _save_to_shared_cache_sync(session_id, messages, model_name=model_name)
 
 
 # ── Token 估算与安全切割点 ────────────────────────────────────────────────
@@ -533,7 +709,20 @@ def find_safe_split_index(messages: list[Any], *, keep_recent: int = KEEP_RECENT
     return split
 
 
-def _render_messages_for_summary(messages: list[Any], *, max_chars: int = 36_000) -> str:
+def _render_messages_for_summary(
+    messages: list[Any],
+    *,
+    max_chars: int | None = None,
+    model_name: str | None = None,
+) -> str:
+    """把消息渲染成摘要输入文本，超 ``max_chars`` 时头尾双保留地裁剪。
+
+    ``max_chars=None`` 按上下文预算派生（``summary_input_max_chars``）：预算越小漏斗越窄，
+    预算再大也超不过 ``SUMMARY_INPUT_MAX_CHARS``——过大的输入漏斗会把摘要模型自己顶爆。
+    硬锚点台账（``extract_legal_hard_anchors``）与确定性兜底摘要仍然传自己的小口径，
+    它们的目的是「不漏字」与「不停链路」，不是覆盖全量历史。
+    """
+    limit = summary_input_max_chars(model_name) if max_chars is None else max_chars
     lines: list[str] = []
     for msg in messages:
         for part in getattr(msg, "parts", ()) or ():
@@ -549,12 +738,12 @@ def _render_messages_for_summary(messages: list[Any], *, max_chars: int = 36_000
             elif pk in ("tool-return", "retry-prompt"):
                 lines.append(f"【工具结果:{getattr(part, 'tool_name', '')}】{str(getattr(part, 'content', ''))[:1500]}")
     joined = "\n\n".join(lines)
-    if len(joined) > max_chars:
+    if len(joined) > limit:
         # 头尾双保留：前 35% 守住首轮案情/主体/标的额硬锚点，后 65% 守住最新进展
         marker = "\n\n...[中间对话已略，保留首部案情锚点与尾部最新进展]...\n\n"
-        budget = max(0, max_chars - len(marker))
+        budget = max(0, limit - len(marker))
         if budget < 40:
-            return joined[:max_chars]
+            return joined[:limit]
         head_budget = max(1, int(budget * 0.35))
         tail_budget = max(0, budget - head_budget)
         return f"{joined[:head_budget]}{marker}{joined[-tail_budget:] if tail_budget else ''}"
@@ -644,8 +833,17 @@ class ContextGauge:
     baseline_tokens: int = 0
 
 
-async def summarize_messages_legal(older: list[Any], *, summary_model: Any | None) -> str:
-    """用「确定性法律硬锚点台账 + 中文法律工作备忘 LLM 摘要」双轨压缩早期消息。"""
+async def summarize_messages_legal(
+    older: list[Any],
+    *,
+    summary_model: Any | None,
+    model_name: str | None = None,
+) -> str:
+    """用「确定性法律硬锚点台账 + 中文法律工作备忘 LLM 摘要」双轨压缩早期消息。
+
+    ``model_name`` 只用于把摘要输入漏斗对齐到本轮上下文预算（见
+    :func:`summary_input_max_chars`），传 ``None`` 时按默认预算算。
+    """
     from pydantic_ai import Agent
 
     anchors = extract_legal_hard_anchors(older)
@@ -656,7 +854,7 @@ async def summarize_messages_legal(older: list[Any], *, summary_model: Any | Non
                 summary_model,
                 instructions=LEGAL_COMPACTION_SYSTEM_PROMPT,
             )
-            source_text = _render_messages_for_summary(older)
+            source_text = _render_messages_for_summary(older, model_name=model_name)
             result = await summarizer.run(f"请压缩以下早期对话记录：\n\n{source_text}")
             summary_text = (result.output or "").strip()
         except (OSError, RuntimeError, ValueError):
@@ -869,7 +1067,11 @@ def build_compaction_capability(
 
             standing_sys_parts = _extract_leading_standing_system_parts(messages)
             sink.push({"type": "compaction", "phase": "start"})
-            summary_text = await summarize_messages_legal(older, summary_model=summary_model)
+            summary_text = await summarize_messages_legal(
+                older,
+                summary_model=summary_model,
+                model_name=model_name,
+            )
 
             compaction_part = CompactionPart(
                 content=f"【早期对话法律工作备忘（系统自动压缩）】\n{summary_text}",
@@ -938,7 +1140,8 @@ async def compact_session_now(
 
     older = messages[:split]
     recent = messages[split:]
-    summary_text = await summarize_messages_legal(older, summary_model=summary_model)
+    model_hint = str(getattr(session, "llm_model", "") or "").strip() or None
+    summary_text = await summarize_messages_legal(older, summary_model=summary_model, model_name=model_hint)
     # 与自动压缩同口径：摘要用原生 CompactionPart（SDK 保证以 conversation_summary 语义送模型，
     # 且后续 _has_compaction_part 能识别「已压缩」避免立刻重压）。
     summary_msg = ModelRequest(
@@ -953,6 +1156,5 @@ async def compact_session_now(
 
     invalidate_memory_snapshot(str(getattr(session, "session_id", "") or ""))
     used = estimate_messages_tokens(compacted)
-    model_hint = str(getattr(session, "llm_model", "") or "").strip() or None
     total = context_window_tokens(model_hint)
     return True, used, total
