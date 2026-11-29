@@ -1645,16 +1645,33 @@ class TestHardeningRegressions:
         from pydantic_ai.messages import ModelResponse, TextPart
         from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+        # 1) 模型级上下文窗口 + 环境变量覆盖
+        from apps.agent.pi import model_config as pi_cfg
         from apps.agent.services import live_sessions as ls_mod
 
-        # 1) 模型级上下文窗口 + 环境变量覆盖
         monkeypatch.delenv(hist_mod.CONTEXT_WINDOW_ENV, raising=False)
-        assert hist_mod.context_window_tokens("kimi-2.6") == 256_000
-        assert hist_mod.context_window_tokens("kimi-2.6(Anthropic)") == 256_000
+        monkeypatch.delenv(hist_mod.SHARED_CONTEXT_WINDOW_ENV, raising=False)
+        # kimi-2.6 的 1M 口径来自平台模型清单声明（与 pi 同一个真值源），
+        # 不再是 pydantic-ai 自己那份 256k——两份对同一模型给出不同预算会让
+        # 「同一段对话换个后端就突然开始摘要」。
+        assert hist_mod.context_window_tokens("kimi-2.6") == 1_000_000
+        assert hist_mod.context_window_tokens("kimi-2.6(Anthropic)") == 1_000_000
         assert hist_mod.context_window_tokens("claude-sonnet-4") == 200_000
-        assert hist_mod.context_window_tokens("unknown-model") == 128_000
+        # 未知模型回落到与 pi 对齐的 1M（而不是 128k）
+        assert hist_mod.context_window_tokens("unknown-model") == hist_mod.DEFAULT_CONTEXT_WINDOW
+        assert hist_mod.DEFAULT_CONTEXT_WINDOW == pi_cfg.DEFAULT_CONTEXT_WINDOW
         monkeypatch.setenv(hist_mod.CONTEXT_WINDOW_ENV, "64000")
         assert hist_mod.context_window_tokens("kimi-2.6") == 64_000
+        # 专用变量优先于共享变量；共享变量与 pi 共用同一个开关
+        monkeypatch.setenv(hist_mod.SHARED_CONTEXT_WINDOW_ENV, "262144")
+        assert hist_mod.context_window_tokens("kimi-2.6") == 64_000
+        monkeypatch.delenv(hist_mod.CONTEXT_WINDOW_ENV, raising=False)
+        assert hist_mod.context_window_tokens("kimi-2.6") == 262_144
+        # 配错不静默：回落到下一层（共享变量）而不是报错中断
+        monkeypatch.setenv(hist_mod.CONTEXT_WINDOW_ENV, "abc")
+        assert hist_mod.context_window_tokens("kimi-2.6") == 262_144
+        monkeypatch.delenv(hist_mod.CONTEXT_WINDOW_ENV, raising=False)
+        monkeypatch.delenv(hist_mod.SHARED_CONTEXT_WINDOW_ENV, raising=False)
 
         # 2) 多模态跳过时注入显式提示（不静默假装看过图）
         aid = "12345678-1234-5678-1234-567812345679"
