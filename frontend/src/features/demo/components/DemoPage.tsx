@@ -13,7 +13,7 @@ import { demoCollabPath } from '@/app/paths'
 
 export function DemoPage() {
   return (
-    <div className="mx-auto min-h-[calc(100vh-var(--app-navbar-h))] max-w-[1080px] px-6 py-10">
+    <div className="mx-auto min-h-screen max-w-[1080px] px-6 py-10">
       <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.12em] text-muted-foreground">
         演示空间 · 样例数据
       </div>

@@ -41,6 +41,13 @@ export async function fetchDemoEvidence(sid: string): Promise<EvidenceItem[]> {
   return res.items ?? []
 }
 
+export interface ForeignLawTraceStep {
+  name: string
+  detail?: string
+  ok?: boolean
+  ms?: number
+}
+
 export interface ForeignLawResult {
   ok: boolean
   verdict?: string
@@ -51,6 +58,10 @@ export interface ForeignLawResult {
   needs_human?: boolean
   review_reasons?: string[]
   source_url?: string
+  /** MCP 调用轨迹（接入 → 登录 → 检索 → 取正文 → 切条款），证明这次是真调 */
+  trace?: ForeignLawTraceStep[]
+  cached?: boolean
+  jury_tokens?: number
 }
 
 export const BARLC_THAILAND = 'LAWCOUNTRYTG'

@@ -1,17 +1,28 @@
 /**
- * 0 依赖的步骤播放器：按剧本顺序执行，支持暂停 / 倍速 / 跳过本幕 / 中途接管。
+ * 0 依赖的步骤播放器：按剧本顺序执行，支持**播放**与**引导**两种模式。
  *
- * 为什么不做成纯时间轴：每一步都要等真实 DOM（打开文档、等编辑器就绪、等核验回来），
- * 时间轴算不出「元素什么时候出现」。所以以「步」为原子，进度按已完成步数算。
+ * - 播放：引擎自己移光标、自己点、自己输入；
+ * - 引导：引擎只**高亮目标 + 说下一步做什么**，真正的点击/输入由用户完成；
+ *   非交互步骤（say / do）仍然自动跑，所以「点完核验按钮 → 真的去查法源」是连着的。
+ *
+ * 为什么以「步」为原子：每一步都要等真实 DOM（打开文档、等编辑器就绪、等核验回来），
+ * 纯时间轴算不出「元素什么时候出现」。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Beat, Scenario, StageActions, Step } from '../types'
 import type { CursorsApi } from './cursors'
-import { appendChar, centerOf, dispatchClick, focusTarget, targetElement } from './dom'
+import { appendChar, centerOf, dispatchClick, focusTarget, setNativeValue, targetElement } from './dom'
 
 export type PlayerStatus = 'idle' | 'playing' | 'paused' | 'done' | 'error'
+export type DemoMode = 'auto' | 'guide'
+
+export interface GuideState {
+  target: string
+  hint: string
+  kind: 'click' | 'type'
+}
 
 export interface PlayerState {
   status: PlayerStatus
@@ -30,12 +41,14 @@ export function useDemoPlayer({
   cursors,
   onSay,
   onBeat,
+  mode,
 }: {
   scenario: Scenario
   actions: StageActions
   cursors: React.RefObject<CursorsApi | null>
   onSay: (text: string, actor?: string) => void
   onBeat?: (beat: Beat, index: number) => void
+  mode: DemoMode
 }) {
   const [state, setState] = useState<PlayerState>({
     status: 'idle',
@@ -45,33 +58,27 @@ export function useDemoPlayer({
     progress: 0,
     error: '',
   })
+  const [guide, setGuide] = useState<GuideState | null>(null)
   const runRef = useRef(0)
   const pausedRef = useRef(false)
   const speedRef = useRef(1)
   const skipRef = useRef(false)
   const curRef = useRef({ beat: 0, step: 0 })
+  const modeRef = useRef<DemoMode>(mode)
+  const lastTarget = useRef('')
+  const guideDone = useRef<(() => void) | null>(null)
+  const guideFill = useRef<(() => void) | null>(null)
   const actionsRef = useRef(actions)
   const sayRef = useRef(onSay)
   const beatRef = useRef(onBeat)
   useEffect(() => {
+    modeRef.current = mode
     actionsRef.current = actions
     sayRef.current = onSay
     beatRef.current = onBeat
-  }, [actions, onSay, onBeat])
+  }, [actions, mode, onSay, onBeat])
 
-  const total = scenario.beats.reduce((n, b) => n + b.steps.length, 0)
-  const completed = scenario.beats.slice(0, curRef.current.beat).reduce((n, b) => n + b.steps.length, 0)
-  const progress = total ? (completed + curRef.current.step) / total : 0
-
-  const sleep = useCallback((ms: number, run: number) => {
-    return new Promise<void>((resolve) => {
-      const wait = Math.max(0, ms / speedRef.current)
-      window.setTimeout(() => {
-        if (run === runRef.current) resolve()
-        else resolve()
-      }, wait)
-    })
-  }, [])
+  const sleep = useCallback((ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms / speedRef.current)), [])
 
   const gate = useCallback(async (run: number) => {
     while (pausedRef.current && run === runRef.current) {
@@ -79,47 +86,101 @@ export function useDemoPlayer({
     }
   }, [])
 
+  /** 引导模式：等用户真的点了目标（或点了「帮我填」/「跳过」） */
+  const waitForUser = useCallback((g: GuideState, el: HTMLElement, expectText?: string) => {
+    return new Promise<void>((resolve) => {
+      setGuide(g)
+      let timer = 0
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        document.removeEventListener('click', onClick, true)
+        if (timer) window.clearInterval(timer)
+        guideDone.current = null
+        guideFill.current = null
+        setGuide(null)
+        resolve()
+      }
+      const onClick = (e: MouseEvent) => {
+        if (el === e.target || el.contains(e.target as Node)) finish()
+      }
+      if (g.kind === 'click') {
+        document.addEventListener('click', onClick, true)
+      } else {
+        timer = window.setInterval(() => {
+          const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : (el.textContent ?? '')
+          if (value.trim().length >= Math.min(6, expectText?.length ?? 6)) finish()
+        }, 200)
+      }
+      guideDone.current = finish
+      guideFill.current = expectText
+        ? () => {
+            if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) setNativeValue(el, expectText)
+            else el.textContent = expectText
+            finish()
+          }
+        : null
+    })
+  }, [])
+
   const exec = useCallback(
     async (step: Step, run: number) => {
       if (run !== runRef.current) return
+      const guiding = modeRef.current === 'guide'
       switch (step.do) {
         case 'move': {
+          lastTarget.current = step.to
           const el = targetElement(step.to)
           const p = centerOf(el)
           await cursors.current?.move(step.actor ?? DEFAULT_ACTOR, p.x, p.y, step.ms ?? 520)
           return
         }
         case 'click': {
-          const el = step.to ? targetElement(step.to) : null
-          if (el) {
-            const p = centerOf(el)
-            await cursors.current?.move(step.actor ?? DEFAULT_ACTOR, p.x, p.y, 420)
+          const targetId = step.to || lastTarget.current
+          if (!targetId) throw new Error('click 步骤缺少目标')
+          lastTarget.current = targetId
+          const el = targetElement(targetId)
+          const p = centerOf(el)
+          await cursors.current?.move(step.actor ?? DEFAULT_ACTOR, p.x, p.y, 420)
+          if (guiding) {
+            const label = (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 18)
+            await waitForUser(
+              { target: targetId, kind: 'click', hint: label ? `请点击「${label}」` : '请点击高亮区域' },
+              el,
+            )
+            return
           }
           await cursors.current?.press(step.actor ?? DEFAULT_ACTOR)
-          if (el) dispatchClick(el)
-          await sleep(140, run)
+          dispatchClick(el)
+          await sleep(140)
           return
         }
         case 'type': {
           const el = targetElement(step.to)
           focusTarget(el)
+          if (guiding) {
+            await waitForUser({ target: step.to, kind: 'type', hint: `请在这里输入：${step.text}` }, el, step.text)
+            return
+          }
           cursors.current?.setTyping(step.actor ?? DEFAULT_ACTOR, true)
           const per = 1000 / (step.cps ?? 18)
           for (const ch of step.text) {
             if (run !== runRef.current) break
             await gate(run)
             appendChar(el, ch)
-            await sleep(per, run)
+            await sleep(per)
           }
           cursors.current?.setTyping(step.actor ?? DEFAULT_ACTOR, false)
           return
         }
         case 'wait':
-          await sleep(step.ms, run)
+          // 引导模式下不替用户「等」：下一步的高亮应该马上出现
+          if (!guiding) await sleep(step.ms)
           return
         case 'say':
           sayRef.current(step.text, step.actor)
-          await sleep(260, run)
+          await sleep(260)
           return
         case 'do': {
           const fn = actionsRef.current[step.action]
@@ -131,7 +192,7 @@ export function useDemoPlayer({
           return
       }
     },
-    [cursors, gate, sleep],
+    [cursors, gate, sleep, waitForUser],
   )
 
   const loop = useCallback(
@@ -166,15 +227,19 @@ export function useDemoPlayer({
     [exec, gate, scenario],
   )
 
-  const start = useCallback(() => {
-    runRef.current += 1
-    const run = runRef.current
-    pausedRef.current = false
-    skipRef.current = false
-    curRef.current = { beat: 0, step: 0 }
-    setState({ status: 'playing', beatIndex: 0, stepIndex: 0, speed: speedRef.current, progress: 0, error: '' })
-    void loop(run)
-  }, [loop])
+  const start = useCallback(
+    (nextMode: DemoMode = mode) => {
+      modeRef.current = nextMode
+      runRef.current += 1
+      const run = runRef.current
+      pausedRef.current = false
+      skipRef.current = false
+      curRef.current = { beat: 0, step: 0 }
+      setState({ status: 'playing', beatIndex: 0, stepIndex: 0, speed: speedRef.current, progress: 0, error: '' })
+      void loop(run)
+    },
+    [loop, mode],
+  )
 
   const pause = useCallback(() => {
     pausedRef.current = true
@@ -205,10 +270,15 @@ export function useDemoPlayer({
   const stop = useCallback(() => {
     runRef.current += 1
     pausedRef.current = false
+    guideDone.current?.()
+    setGuide(null)
     setState((s) => ({ ...s, status: 'idle', progress: 0, error: '' }))
   }, [])
 
-  return { state, start, pause, resume, toggle, setSpeed, skipBeat, stop, progress }
+  const guideSkip = useCallback(() => guideDone.current?.(), [])
+  const guideFillNow = useCallback(() => guideFill.current?.(), [])
+
+  return { state, guide, start, pause, resume, toggle, setSpeed, skipBeat, stop, progress: state.progress, guideSkip, guideFillNow }
 }
 
 function progressValue(scenario: Scenario, beat: number, step: number): number {

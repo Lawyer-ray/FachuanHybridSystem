@@ -6,6 +6,7 @@ const SPEEDS = [0.5, 1, 1.5, 2]
 
 export function DemoHud({
   status,
+  mode,
   beatTitle,
   beatIndex,
   totalBeats,
@@ -18,6 +19,7 @@ export function DemoHud({
   onExit,
 }: {
   status: string
+  mode: 'auto' | 'guide'
   beatTitle: string
   beatIndex: number
   totalBeats: number
@@ -48,6 +50,9 @@ export function DemoHud({
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2 text-[11.5px]">
+            <span className="rounded-full bg-white/15 px-1.5 text-[10px] font-semibold">
+              {mode === 'guide' ? '引导' : '播放'}
+            </span>
             <span className="font-semibold">
               第 {Math.min(beatIndex + 1, totalBeats)}/{totalBeats} 幕
             </span>

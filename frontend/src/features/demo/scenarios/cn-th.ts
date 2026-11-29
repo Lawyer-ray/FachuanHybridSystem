@@ -17,7 +17,7 @@ export const CN_TH_SCENARIO: Scenario = {
       id: 'intake',
       title: '立项',
       steps: [
-        { do: 'say', text: '华辰精密要在泰国罗勇设厂，先立一个顾问项目。' },
+        { do: 'say', text: '某精密制造要在泰国设厂，先立一个保安服务跨境顾问项目。' },
         { do: 'move', to: T.projectHeader, ms: 500 },
         { do: 'wait', ms: 900 },
         { do: 'say', text: '服务期、团队、服务事项，从第一天就在同一张卡上。' },
@@ -50,7 +50,7 @@ export const CN_TH_SCENARIO: Scenario = {
       id: 'thai',
       title: '泰方指出问题',
       steps: [
-        { do: 'say', text: '他把第 5 条的「三十年」改成「三十年，可续约一次」。' },
+        { do: 'say', text: '他把第 4 条改成「持泰国保安服务许可证 + 外籍保安须符合 FBA」。' },
         { do: 'do', action: 'thaiRevision' },
         { do: 'wait', ms: 2400 },
         { do: 'say', text: '这是真实修订：作者署名 Somchai，不是画上去的。' },
@@ -60,12 +60,12 @@ export const CN_TH_SCENARIO: Scenario = {
       id: 'verify',
       title: '把依据取回来',
       steps: [
-        { do: 'say', text: '为什么是三十年？去法源取原文，不靠 AI 背法条。' },
+        { do: 'say', text: '为什么外籍保安要另办许可？去法源取原文，不靠 AI 背法条。' },
         { do: 'move', to: T.verifyBtn, ms: 450 },
         { do: 'click' },
         { do: 'do', action: 'verify' },
         { do: 'wait', ms: 1600 },
-        { do: 'say', text: 'CCC 第 540 条：租赁不得超过三十年，续约同限。' },
+        { do: 'say', text: 'FBA 第 8 条：保安服务属受限业务，须取得外商经营许可证。' },
       ],
     },
     {
@@ -75,7 +75,7 @@ export const CN_TH_SCENARIO: Scenario = {
         { do: 'say', text: '主办把要求说清楚，AI 只负责起草，不负责拍板。' },
         { do: 'move', to: T.assistantInput, ms: 450 },
         { do: 'click' },
-        { do: 'type', to: T.assistantInput, text: '按泰国法 540 条改第 5 条，并给第 9 条补仲裁地和语言', cps: 22 },
+        { do: 'type', to: T.assistantInput, text: '按《外商经营法》第 8 条改第 4 条，并给第 7 条补仲裁地和语言', cps: 22 },
         { do: 'move', to: T.assistantSend, ms: 350 },
         { do: 'click' },
         { do: 'do', action: 'aiReply' },
@@ -98,7 +98,7 @@ export const CN_TH_SCENARIO: Scenario = {
       id: 'accept',
       title: '合伙人拍板',
       steps: [
-        { do: 'say', text: '陈律师看过泰方依据，接受第 5 条修订。' },
+        { do: 'say', text: '陈律师看过泰方依据，接受第 4 条修订。' },
         { do: 'move', to: `${T.revisionSomchai}-accept`, actor: 'chen', ms: 450 },
         { do: 'click' },
         { do: 'do', action: 'acceptRevision' },

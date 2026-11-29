@@ -120,6 +120,12 @@ export function AppRouter() {
         {import.meta.env.DEV && UiActionProbeLazy && (
           <Route path={DEV_UI_ACTION_PROBE_PATH} element={lazyPage(<UiActionProbeLazy />)} />
         )}
+        {/* 中泰全流程演示：**不进 AppShell**——壳层会挂 Copilot 抽屉，画中画 iframe
+            里会被那层抽屉盖住（真实踩过：440px 的 peer 窗口里全是 Bot 面板）。
+            三条路由各自包 RequireAuth，渲染独立全屏页。 */}
+        <Route path={ROUTES.demo} element={<RequireAuth>{lazyPage(<DemoPageLazy />)}</RequireAuth>} />
+        <Route path={ROUTES.demoCollab} element={<RequireAuth>{lazyPage(<DemoCollabPageLazy />)}</RequireAuth>} />
+        <Route path={ROUTES.demoPeer} element={<RequireAuth>{lazyPage(<DemoPeerPageLazy />)}</RequireAuth>} />
         <Route
           element={
             <RequireAuth>
@@ -164,11 +170,6 @@ export function AppRouter() {
           <Route path={ROUTES.assistantSession} element={<AssistantPageLazy />} />
           {/* 设置：系统状态 + 账号绑定 */}
           <Route path={ROUTES.settings} element={<SettingsPageLazy />} />
-          {/* 中泰全流程演示：随产品上线，但只读演示数据；画中画页与主页面共用同一个
-              demo 会话（sid 在 query 上）。三条路由都在 RequireAuth 之下。 */}
-          <Route path={ROUTES.demo} element={lazyPage(<DemoPageLazy />)} />
-          <Route path={ROUTES.demoCollab} element={lazyPage(<DemoCollabPageLazy />)} />
-          <Route path={ROUTES.demoPeer} element={lazyPage(<DemoPeerPageLazy />)} />
           {/* 旧路径迁移：账号绑定已并入设置页。保留 query 前转（bound= 绑定成功
               标记由设置页里的绑定面板消费，丢了就不弹成功提示） */}
           <Route path={ROUTES.legacyBindings} element={<LegacyBindingsRedirect />} />

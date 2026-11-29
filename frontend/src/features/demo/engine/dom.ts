@@ -19,13 +19,9 @@ export function centerOf(el: HTMLElement): { x: number; y: number } {
 
 /** 真实事件序列：React 的 onClick 只认冒泡到根的 click，必须给 bubbles */
 export function dispatchClick(el: HTMLElement): void {
-  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' })
-  const opts = { bubbles: true, cancelable: true, view: window } as const
-  el.dispatchEvent(new MouseEvent('pointerdown', opts))
-  el.dispatchEvent(new MouseEvent('mousedown', opts))
-  el.dispatchEvent(new MouseEvent('pointerup', opts))
-  el.dispatchEvent(new MouseEvent('mouseup', opts))
-  el.dispatchEvent(new MouseEvent('click', opts))
+  // 只发 click：pointerdown/mousedown 在 jsdom 里会因构造参数差异抛错，而且
+  // 演示里「按下的视觉」由光标层负责，不需要真的派发一整套指针事件。
+  el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
 }
 
 /**

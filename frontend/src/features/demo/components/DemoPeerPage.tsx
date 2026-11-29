@@ -10,7 +10,7 @@ import { useSearchParams } from 'react-router'
 
 import { OfficeView, type OfficeEditorHandle, type PluginBridgeMessage } from '@/components/shared/onlyoffice/OfficeView'
 
-const FILE_NAME = '中泰跨境顾问合同（演示）.docx'
+const FILE_NAME = '泰国工厂保安服务合同（中英双语）.docx'
 
 export function DemoPeerPage() {
   const [params] = useSearchParams()
@@ -37,10 +37,10 @@ export function DemoPeerPage() {
       const d = e.data as { source?: string; action?: string; payload?: Record<string, unknown> }
       if (d?.source !== 'demo-host') return
       if (d.action === 'thai-revision' && handleRef.current) {
-        setHint('正在改写第 5 条…')
+        setHint('正在改写第 4 条…')
         handleRef.current.sendToPlugin('apply-revision', undefined, {
-          orig: '三十年。',
-          sug: '三十年，可续约一次，每次不超过三十年。',
+          orig: '乙方应保证其保安人员具备相应资质。',
+          sug: '乙方应保证其保安人员持有泰国保安服务许可证；聘用外籍保安须符合《外商经营法》第八条。',
         })
       }
     }

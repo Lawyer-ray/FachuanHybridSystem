@@ -30,6 +30,7 @@ vi.mock('@/components/shared/onlyoffice/OfficeView', () => ({
   },
 }))
 
+import { createDemoSession } from '../api'
 import { DemoCollabPage } from './DemoCollabPage'
 
 describe('中泰演示页', () => {
@@ -45,8 +46,25 @@ describe('中泰演示页', () => {
     )
     expect(screen.getAllByText('中泰跨境顾问 · 全流程').length).toBeGreaterThan(0)
     expect(screen.getByText('某精密制造（苏州）有限公司')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '开始演示' }))
+    fireEvent.click(screen.getByRole('button', { name: '播放演示' }))
+    fireEvent.click(screen.getByText('2x'))
     await waitFor(() => expect(screen.getByText(/第 1\/10 幕/)).toBeTruthy(), { timeout: 8000 })
+    await waitFor(() => expect(vi.mocked(createDemoSession)).toHaveBeenCalled(), { timeout: 15000 })
     await waitFor(() => expect(document.querySelector('[data-demo="contract-card"]')).toBeTruthy(), { timeout: 20000 })
+  }, 40000)
+
+  it('引导模式：不替用户点，等用户真的点了才继续', async () => {
+    render(
+      <MemoryRouter>
+        <DemoCollabPage />
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '引导我操作' }))
+    await waitFor(() => expect(screen.getByText(/请点击/)).toBeTruthy(), { timeout: 15000 })
+    expect(vi.mocked(createDemoSession)).not.toHaveBeenCalled()
+    const row = document.querySelector('[data-demo="folder-row-contract"]')
+    expect(row).toBeTruthy()
+    fireEvent.click(row as Element)
+    await waitFor(() => expect(vi.mocked(createDemoSession)).toHaveBeenCalled(), { timeout: 10000 })
   }, 40000)
 })

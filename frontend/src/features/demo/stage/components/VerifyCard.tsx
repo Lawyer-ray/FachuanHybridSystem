@@ -12,6 +12,11 @@ export interface VerifyArticle {
   article: string
   text: string
   sourceUrl: string
+  /** 判定结论（支持/矛盾/未提及…，来自 MCP 判定器） */
+  verdict?: string
+  /** MCP 调用轨迹：证明这次不是预置文本 */
+  trace?: { name: string; detail?: string; ok?: boolean; ms?: number }[]
+  elapsedMs?: number
 }
 
 /** 四态：未核验 / 检索中 / 已核验 / 离线降级（法源不可达，用预置原文） */
@@ -89,16 +94,34 @@ export function VerifyCard({ state }: { state: VerifyCardState }) {
           <blockquote className="mt-1.5 rounded-[8px] border border-border-light bg-secondary/40 px-2.5 py-2 text-[11.5px] leading-[1.6] text-secondary-foreground">
             {article.text}
           </blockquote>
-          <a
-            href={article.sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-            title={article.sourceUrl}
-            className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-muted-foreground underline underline-offset-3 transition-colors hover:text-foreground"
-          >
-            查看来源
-            <ExternalLink className="size-[11px]" aria-hidden />
-          </a>
+          {(article.verdict || article.trace?.length) && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-muted-foreground">
+              {article.verdict && (
+                <span className="rounded-[5px] bg-status-green-bg px-1.5 py-0.5 font-semibold text-status-green">
+                  判定：{article.verdict}
+                </span>
+              )}
+              {article.trace && article.trace.length > 0 && (
+                <span title={article.trace.map((t) => `${t.name}${t.ms ? ` ${t.ms}ms` : ''}`).join(' → ')}>
+                  MCP · asean_law_verify
+                  {article.trace.length ? ` · ${article.trace.length} 步` : ''}
+                  {article.elapsedMs ? ` · ${Math.round(article.elapsedMs)}ms` : ''}
+                </span>
+              )}
+            </div>
+          )}
+          {article.sourceUrl && (
+            <a
+              href={article.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              title={article.sourceUrl}
+              className="mt-1.5 inline-flex items-center gap-1 text-[10.5px] text-muted-foreground underline underline-offset-3 transition-colors hover:text-foreground"
+            >
+              查看来源
+              <ExternalLink className="size-[11px]" aria-hidden />
+            </a>
+          )}
         </div>
       )}
     </section>
