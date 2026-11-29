@@ -149,6 +149,7 @@ export function buildDeals(
       isFiled: c.is_filed,
       filingNo: c.filing_number || '',
       oaUrl: c.law_firm_oa_url || '',
+      oaGuid: c.law_firm_oa_guid || '',
       customTerms: c.custom_terms || '',
       parties: {
         client: mine[0]?.client_detail?.name ?? '',

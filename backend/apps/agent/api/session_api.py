@@ -11,7 +11,7 @@ from dataclasses import asdict
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from ninja import Router
+from ninja import Query, Router
 from ninja.errors import HttpError
 
 from apps.core.security.auth import JWTOrSessionAuth
@@ -542,12 +542,21 @@ def _to_subtask_out(subtask: AgentSubtask) -> SubtaskOut:
 
 
 @router.get("/sessions/{session_id}/subtasks", response=list[SubtaskOut])
-async def list_session_subtasks(request: Any, session_id: str, limit: int = 20) -> list[SubtaskOut]:
+async def list_session_subtasks(
+    request: Any,
+    session_id: str,
+    # ``le=50`` 不是装饰：服务层 ``list_subtasks`` 里还有一道 ``_bounded(limit, 50)``
+    # 静默截断，两处口径必须一致。只写在 docstring 里的话，``?limit=1000`` 会拿到
+    # 50 条却以为要到了 1000 条——契约文档（``openapi.json``）里连 ``maximum`` 都没有，
+    # 前端据此写的分页逻辑永远不会报错。越界一律 422（与 ``approval_api`` 同风格）。
+    limit: int = Query(20, le=50, description="返回条数（1–50）；越界 422"),
+) -> list[SubtaskOut]:
     """本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。
 
     为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——
     律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。
-    ``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底）。
+    ``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底），由 ``Query(le=50)``
+    在入口挡住——超限是 422，不是静默截断。
     """
     session = await get_session_record(session_id=session_id, user_id=_user_id(request))
     if session is None:

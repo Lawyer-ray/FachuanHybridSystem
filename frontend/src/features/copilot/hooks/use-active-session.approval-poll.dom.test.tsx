@@ -37,6 +37,7 @@ const apiMock = vi.hoisted(() => ({
 
 vi.mock('../api', () => apiMock)
 
+import type { BackgroundItem } from '../api/background'
 import { useCopilot } from '../store'
 import { APPROVAL_POLL_INTERVAL_MS, useActiveSession } from './use-active-session'
 
@@ -212,6 +213,87 @@ describe('useActiveSession：待审列表补拉', () => {
     unmount()
     await advance(APPROVAL_POLL_INTERVAL_MS * 3)
     expect(approvalPulls()).toBe(mounted)
+  })
+})
+
+/** 一条后台运行项（断线续跑的轮次）——清单非空就是「还有东西在替我干活」 */
+const runningTurn: BackgroundItem = {
+  kind: 'turn',
+  id: 'run-1',
+  label: '断线续跑的轮次',
+  status: 'running',
+  agent: 'pi',
+  started_at: '',
+}
+
+/** 打了几次 `/sessions/{id}/messages`（历史刷新唯一的可观测副作用） */
+function historyPulls(): number {
+  return apiMock.fetchHistory.mock.calls.length
+}
+
+describe('useActiveSession：后台清单由有到无 → 补一次历史刷新', () => {
+  it('后台跑完（清单非空 → 空）时刷新一次转录：结果不靠律师手动刷新才出现', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    // 后台有东西在跑：此刻刷转录没有意义，不刷
+    await act(async () => {
+      useCopilot.setState({ background: [runningTurn] })
+    })
+    expect(historyPulls()).toBe(mounted)
+
+    // 跑完了（清单变空）：这一次刷新就是「结果稍后自动出现」的兑现点
+    await act(async () => {
+      useCopilot.setState({ background: [] })
+    })
+    await flush()
+    expect(historyPulls()).toBe(mounted + 1)
+
+    // 只刷一次：之后每拍空清单都不该再打历史接口
+    await advance(APPROVAL_POLL_INTERVAL_MS)
+    expect(historyPulls()).toBe(mounted + 1)
+  })
+
+  it('清单一直为空不刷（没有后台任务时多打一次历史接口是纯浪费）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    await advance(APPROVAL_POLL_INTERVAL_MS * 3)
+    expect(historyPulls()).toBe(mounted)
+  })
+
+  it('流式中不刷（这一轮归 SSE 帧，且 refreshHistory 自己也会被 streaming 拦住）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    await act(async () => {
+      useCopilot.setState({ streaming: true, background: [runningTurn] })
+    })
+    await act(async () => {
+      useCopilot.setState({ background: [] })
+    })
+    await flush()
+    expect(historyPulls()).toBe(mounted)
+  })
+
+  it('切会话清空清单不当作「后台跑完了」（切换本身已拉过一次历史）', async () => {
+    useCopilot.setState({ sessionId: 's-1', streaming: false, background: [runningTurn] })
+    renderActiveSession()
+    await flush()
+    const mounted = historyPulls()
+
+    // switchSession 会把清单清空（它是**会话的**事实），那不是「后台跑完」
+    await act(async () => {
+      useCopilot.setState({ sessionId: 's-2', background: [] })
+    })
+    await flush()
+    expect(historyPulls()).toBe(mounted)
   })
 })
 

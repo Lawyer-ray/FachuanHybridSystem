@@ -202,7 +202,7 @@ violates not-null constraint`。
 ### 4. 回调页没把 JWT 落 localStorage
 
 `exchangeToken` 只把响应原样返回，从不 `setTokens`。回调页 `navigate('/')` 后，
-`RequireAuth` 只看 `hasToken()`，判定未登录 → 立刻弹回 `/login`。表现是「扫码成功但没进系统」，
+`RequireAuth` 的判据是 `hasUsableSession()`（access 或 refresh 未过期即放行），判定未登录 → 立刻弹回 `/login`。表现是「扫码成功但没进系统」，
 且后端日志里**看不到 `/organization/me`**（压根没进主界面）。
 
 **规范**：token 落盘是 **API 层**的责任（与 `authApi.login` 同一约定），不要放在页面组件里。

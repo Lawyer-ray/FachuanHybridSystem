@@ -19,6 +19,20 @@ metadata 标 ``detached: true``）。
 在后台跑完并落库，只是不再有实时推送（前端需要刷新历史才看到）。真要做到
 「停止 = 真停」，得让前端在断开前先显式调 abort 端点（本轮不做）。
 
+## 边界：多栏断连**没有**任何一栏能保证续跑（2026-11-29 更正）
+
+上面两节描述的是**单栏**：``stream_chat`` 直接被 SSE 循环迭代，断连时转发流还活着，
+交接成立。**多栏（``multi.py``，N ≥ 2）不是这样**：``_close_round`` 先对每条 lane task
+``task.cancel()``，取消落在栏 task 的 ``agen.__anext__()`` 里，``CancelledError`` 顺着
+:meth:`DetachedTurn.watch` 包出来的转发流把包装流和后端流一起打死；
+:func:`stream_is_live` 因此返回 ``False``，:meth:`hand_off` 根本不会被调用。
+多栏断连 = **该轮到此结束**：每栏半截正文照样落库，标 ``truncated`` +
+``finish_reason=cancelled`` + ``AgentRun.status=CANCELLED`` / ``error_kind=detached_cancelled``。
+
+要让多栏也真能续跑，取消不能打穿 ``agen.__anext__()``（得把「取帧」拆成独立一条腿、
+并把生成器所有权正式转交后台任务）——**没做**。所以任何「多栏断连后主栏会在后台
+跑完」的措辞都是过期承诺，改前先读 ``multi.py`` 的「断连」一节。
+
 ## 落库规则只有一份
 
 ``DetachedTurn`` 既是主路径（``stream_chat`` 的 SSE 循环）的记账器，也是
@@ -38,6 +52,10 @@ detached 任务的记账器：事件记账、工具/压缩消息落库、助手�
 - :data:`DETACHED_TIMEOUT_S`：detached 任务最长活 30 分钟，超时即取消并关流
   （半截回答照样落库，``status=error`` + ``truncated``）。没有这道闸，一次
   卡死的上游就是一条永久挂着的任务。
+- 外部取消（uvicorn 优雅退出 / worker 回收 / ``asyncio.run`` 收尾）同理：半截
+  回答落库为 ``error_kind=detached_cancelled`` + ``truncated``，**不能**记成
+  ``ok``——那是每次部署都会发生的事，记错之后库里再也分不出「跑完的」与
+  「被腰斩的」。
 - 关流即释放：后端生成器的 ``finally`` 注销 ``live_sessions`` 登记、归还进程池
   槽位；这里再兜一次（只在登记的还是本轮那个句柄时才删，避免误删后来者）。
 """
@@ -78,6 +96,13 @@ DETACHED_TIMEOUT_S = 1800.0
 DETACHED_TIMEOUT_KIND = "detached_timeout"
 #: 续跑期间后端抛错时记进 ``AgentRun.error_kind`` 的短码。
 DETACHED_ERROR_KIND = "detached_error"
+#: 续跑被**外部取消**（进程退出 / worker 回收 / ``asyncio.run`` 收尾）时记进
+#: ``AgentRun.error_kind`` 的短码。
+#:
+#: 为什么必须有这个码：``follow_ok`` 的初值是 ``True``，外部取消若只是上抛，
+#: 收尾仍会把半截回答写成 ``finish_reason=ok`` / ``status=OK`` 且没有 ``truncated``
+#: ——部署时每一次优雅退出都会发生，事后从库里完全看不出这一轮被腰斩。
+DETACHED_CANCELLED_KIND = "detached_cancelled"
 
 #: 续跑期间可以安全吞掉的异常（**不含** ``asyncio.CancelledError``：它必须上抛）。
 #:
@@ -322,11 +347,14 @@ class DetachedTurn:
             events: :meth:`watch` 产出、正被 SSE 循环迭代的那个生成器。调用方
                 必须保证此后不再迭代它（主路径的 ``async for`` 已经抛出，天然满足）。
 
-        双答路径的次答（``persist_assistant=False``）在交接时把**已经流出的
-        正文**快照进 ``memo``：调用方（``multi.py``）的断连补落库读的正是它，
-        不写的话那一栏会变成「一行都没有」——比原来的半截更差。后台任务继续
-        跑完的那段正文不再落库（落库规则与主路径一致：``persist_assistant``
-        是调用方的决定，不在这里推翻）。
+        双答路径的次答（``persist_assistant=False``）**不该被交接**：续跑跑完的
+        那一段正文没有读者（落库权在调用方，``memo`` 才有人看），却照样占一个
+        池槽 + 真实 token——``stream_chat`` 因此给这些栏传 ``detachable=False``。
+        这里仍兜底把**已经流出的正文**快照进 ``memo``：万一有人交接了带 ``memo``
+        的栏，调用方的断连补落库至少还能拿到半截，而不是「一行都没有」。
+
+        多栏的主栏（``detachable=True``）同上：取消已经把转发流打死了，调用方的
+        :func:`stream_is_live` 先拦住，根本走不到这里（见模块说明的「边界」）。
         """
         self.detached = True
         if self.memo is not None:
@@ -361,7 +389,14 @@ class DetachedTurn:
                 "detached 续跑超时 %ss，已取消 session=%s run=%s", DETACHED_TIMEOUT_S, self.session.pk, self.run_id
             )
         except asyncio.CancelledError:
-            # 进程退出等外部取消：不再往下跑，但收尾仍走 finally
+            # 进程退出等外部取消：不再往下跑，但收尾仍走 finally。
+            #
+            # **必须在这里改口供**：收尾固定传 ``cancelled=False``（这一轮不是
+            # 用户按的停止），截断标记只认 ``follow_ok``。不动 ``follow_ok``
+            # 的话，半截回答会被记成 ``finish_reason=ok`` / ``status=OK`` /
+            # 无 ``truncated``——部署时每次优雅退出都会发生。
+            self.follow_ok = False
+            self.error_kind = DETACHED_CANCELLED_KIND
             raise
         except _DETACHED_ERRORS:
             # 后端在续跑期间出错：只留日志。此时 SSE 生成器早已关闭，没有任何
@@ -581,6 +616,22 @@ def lane_finish_reason(*, cancelled: bool, follow_ok: bool) -> Any:
     from .stream import _lane_finish_reason  # 延迟导入：stream 在模块级 import 本模块
 
     return _lane_finish_reason(cancelled=cancelled, follow_ok=follow_ok)
+
+
+def stream_is_live(events: AsyncGenerator[StreamFrame, None]) -> bool:
+    """这条转发流还能不能被接手迭代（:meth:`DetachedTurn.hand_off` 的前置条件）。
+
+    判据是 ``ag_frame``：生成器跑完或 ``aclose()`` 之后它变成 ``None``，此后再
+    ``__anext__()`` 只会立刻抛出 ``StopAsyncIteration``。
+
+    为什么必须判：多栏断连时 ``_close_round`` 取消每一栏的 task，取消落在栏 task
+    的 ``agen.__anext__()`` 里，``CancelledError`` 顺着 :meth:`DetachedTurn.watch`
+    的包装流把**包装流和后端流一起打死**。照旧交接的话后台 ``_drain`` 抽一个死
+    生成器，0 帧秒退，收尾却按 ``follow_ok`` 的初值把半截正文写成
+    ``finish_reason=ok`` / ``AgentRun.status=OK`` 且没有 ``truncated``——库里再也
+    分不出「跑完的」与「被腰斩的」。
+    """
+    return events.ag_frame is not None
 
 
 def _forget(task: asyncio.Task[None]) -> None:

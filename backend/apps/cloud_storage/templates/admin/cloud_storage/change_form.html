@@ -24,7 +24,7 @@
     </summary>
     <div style="padding: 0 16px 16px; font-size: 13px; line-height: 1.8; color: var(--fc-text-secondary);">
       <p style="margin: 8px 0;">
-        不想折腾 Google Cloud Console？装好 <b>Google Drive 桌面端</b>（或坚果云同步盘 / 外置硬盘 / NAS）后，直接在本页填同步目录路径并勾选「作为系统备份目标」即可，<b>无需修改任何配置文件或 crontab</b>：
+        不想折腾 Google Cloud Console？装好 <b>Google Drive 桌面端</b>（或坚果云同步盘 / 外置硬盘 / NAS）后，直接在本页填同步目录路径并勾选「作为系统备份目标」即可，<b>无需改 crontab</b>（定时备份由 <code>deploy/launchd/com.user.fachuan-backup.plist</code> 提供，<code>bash deploy/install.sh</code> 一次装好）：
       </p>
       <ol style="margin: 0; padding-left: 20px;">
         <li>安装并登录 <a href="https://www.google.com/drive/download/" target="_blank">Google Drive 桌面端</a>（用你的 Google One 5TB 账号登录）</li>
@@ -32,7 +32,7 @@
           <code>~/Library/CloudStorage/GoogleDrive-你的邮箱/My Drive</code>
         </li>
         <li>在下方「<b>系统备份设置</b>」勾选「<b>作为系统备份目标</b>」，备份远端目录保持 <code>/FachuanBackups</code></li>
-        <li>点击保存后，可点「<b>测试连接 / 目录可写性</b>」确认目录正常；每天凌晨 2:30 的定时备份会自动同步到此目录并由 Google Drive 桌面端上传至 5TB 云盘</li>
+        <li>点击保存后，可点「<b>测试连接 / 目录可写性</b>」确认目录正常；每天凌晨 2:30 由 launchd 任务 <code>com.user.fachuan-backup</code> 定时备份，自动同步到此目录，再由 Google Drive 桌面端上传至 5TB 云盘（想立刻跑一次：<code>make backup</code>；查是否已装上：<code>make backup-status</code>）</li>
       </ol>
     </div>
   </details>
@@ -320,7 +320,8 @@
 
       <div style="margin: 10px 0; padding: 10px 12px; background: var(--fc-info-bg); border: 1px solid var(--fc-primary); border-radius: 4px; font-size: 12px;">
         💡 <b>系统定时异地备份</b>：勾选下方「系统备份设置 → 作为系统备份目标」后，运行
-        <code>scripts/backup-db.sh --cloud</code> 或 <code>manage.py backup_to_cloud</code> 即可自动将数据库与 media 流式分片上传到 Google Drive（设置环境变量 <code>FACHUAN_BACKUP_PASSPHRASE</code> 可启用本地 AES-256-GCM 加密）。
+        <code>scripts/backup-db.sh --cloud</code>、<code>manage.py backup_to_cloud</code> 或 <code>make backup</code> 即可把数据库与 media 上传到该账号（设置环境变量 <code>FACHUAN_BACKUP_PASSPHRASE</code> 可启用本地 AES-256-GCM 加密）。
+        <br>上传方式按存储分层：<b>Google Drive / S3 / 本地目录</b>走流式分块上传；<b>WebDAV / OneDrive / Dropbox</b> 目前没有分片实现，只能整文件上传且有单次上限（OneDrive 250 MB、Dropbox 150 MB），超过 <code>FACHUAN_BACKUP_INLINE_UPLOAD_MB</code>（默认 64 MiB）会直接报错而不是硬传——media 全量包请选前三家。
       </div>
 
       <details style="margin-top: 10px; border-top: 1px dashed var(--fc-border); padding-top: 8px;">

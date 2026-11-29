@@ -39,6 +39,7 @@ function makeDeal(over: Partial<WorkbenchDeal> = {}): WorkbenchDeal {
     isFiled: false,
     filingNo: '',
     oaUrl: '',
+    oaGuid: '',
     customTerms: '',
     parties: { client: '王五', other: '赵六' },
     partiesAll: [],

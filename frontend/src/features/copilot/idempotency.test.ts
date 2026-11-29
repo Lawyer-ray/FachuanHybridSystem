@@ -20,10 +20,17 @@ describe('newIdempotencyKey', () => {
     expect(newIdempotencyKey()).not.toBe(newIdempotencyKey())
   })
 
-  it('在当前运行环境下是 UUID 形状，且不超过后端 64 字符上限', () => {
-    const key = newIdempotencyKey()
-    expect(key).toMatch(/^[0-9a-f-]{16,64}$/)
-    expect(key.length).toBeLessThanOrEqual(64)
+  it('长度不超后端上限，且字符落在后端接受的集合里', () => {
+    // 不断言 UUID 形状：`crypto.randomUUID` 不是唯一分支——非 secure context（真机
+    // Safari 走局域网 http）会回落成 36 进制手拼键，里面有 `g-z`。断言 UUID 形状的
+    // 那一天起，这条用例就只在「有 randomUUID 的 Node」上绿，回退分支一跑就红。
+    //
+    // 真正该钉的是**后端契约**：`[A-Za-z0-9._:-]{1,64}`（超出上限后端会把它归一成
+    // 空串 = 不去重，等于幂等键白做）。
+    for (const key of [newIdempotencyKey(), newIdempotencyKey()]) {
+      expect(key).toMatch(/^[A-Za-z0-9._:-]{1,64}$/)
+      expect(key.length).toBeLessThanOrEqual(64)
+    }
   })
 
   it('crypto.randomUUID 不存在时回退（非 secure context：真机 Safari 走局域网 http）', () => {

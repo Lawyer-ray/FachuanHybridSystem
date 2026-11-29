@@ -272,6 +272,41 @@ describe('send 的多答分流', () => {
     expect(turnStats.inputTokens).toBe(100)
   })
 
+  it('done.finish_reason 记进分栏账（轮级结论；跑完的那栏不许被标「已中断」）', async () => {
+    // 后端把**整轮**结论盖在每一栏的 done 上（multi.py）：次答炸了 → 两条 done 都是
+    // degraded。所以这个字段只能说「本轮不干净」，说不出「是哪一栏」——栏归属要看
+    // error 帧（domain/stream-guard 的 errorKinds）。
+    useCopilot.setState({ backends: three, answerAgents: ['pi', 'dsh'] })
+    vi.mocked(copilotApi.createSession).mockResolvedValue(session)
+    vi.mocked(copilotApi.openMessageStream).mockResolvedValue(
+      sseResponse([
+        'data: {"type":"delta","content":"主答正文","agent":"pi"}\n\n',
+        'data: {"type":"error","message":"次答炸了","code":"agent_failed","agent":"dsh"}\n\n',
+        'data: {"type":"delta","content":"次答半段","agent":"dsh"}\n\n',
+        'data: {"type":"done","session_id":"s-1","agent":"pi","finish_reason":"degraded"}\n\n',
+        'data: {"type":"done","session_id":"s-1","agent":"dsh","finish_reason":"degraded"}\n\n',
+      ]),
+    )
+
+    await useCopilot.getState().send('两份合同哪份更有利')
+
+    const { turnStatsByLane, turnStats, messages } = useCopilot.getState()
+    // 每栏一份账都记下轮级结论（诊断/栏头读得到「这轮怎么结束的」）
+    expect(turnStatsByLane.pi?.finishReason).toBe('degraded')
+    expect(turnStatsByLane.dsh?.finishReason).toBe('degraded')
+    expect(turnStats.finishReason).toBe('degraded')
+
+    const answers = messages.filter((m) => m.role === 'assistant')
+    const pi = answers.find((m) => m.agentKind === 'pi')!
+    const dsh = answers.find((m) => m.agentKind === 'dsh')!
+    // 失败的那栏：error 帧已经标成「本轮未做」
+    expect(dsh.failed).toBe(true)
+    // 跑完的那栏：正文完整，不能因为「本轮不干净」被连带标成截断（假徽标比漏标更糟）
+    expect(pi.content).toBe('主答正文')
+    expect(pi.failed).toBeUndefined()
+    expect(pi.truncated).toBeUndefined()
+  })
+
   it('回归：各栏各自发 done 且交错到达时，先完成的那栏不能收掉其他栏', async () => {
     // 2026-11-19 真实事故：后端在**每栏**跑完时各发一次 done（带 agent）。
     // 旧实现 onDone 直接调 finishAssistant()（收掉全部 streaming 气泡），

@@ -30,12 +30,19 @@ export interface KnownTextEntry {
 /** 键是 `store` 各处实际写入的原文（旧后端没有 code，只能靠它） */
 export const KNOWN: KnownTextEntry[] = [
   {
+    // 断线**不**推重发：重发带的是新幂等键（一次用户操作一个，见 idempotency.ts），
+    // 后端会真的再跑一轮；而这一轮通常还在服务端继续跑、跑完就落库。所以这里只
+    // 指向「等/刷新」，不再说「原样再发一次」。
+    //
+    // 「已保留当前内容」是前端兑现过的承诺（store/turn-send 的 catch 分支先
+    // markInterrupted 保住本地半截，再由 turn-settle.reconcileOrKeep 判定换不换），
+    // 所以这句话可以写。
     match: '连接中断',
     kind: 'network',
     code: 'backend_unavailable',
     severity: 'error',
-    hint: '检查网络后，把刚才那句原样再发一次即可；已生成的部分回答仍在会话里。',
-    resendable: true,
+    hint: '已流出的正文都还在会话里；服务端可能仍在把这一轮跑完，稍后刷新一次（或切走再切回）就能看到结果。',
+    resendable: false,
   },
   {
     match: '连接提前结束',

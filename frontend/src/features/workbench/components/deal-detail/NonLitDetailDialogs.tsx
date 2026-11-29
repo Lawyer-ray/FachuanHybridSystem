@@ -2,13 +2,12 @@ import { stageLabelsToCodes } from '../../contract-enums'
 import type { WorkbenchDeal } from '../../types'
 import { AddCaseDialog } from './AddCaseDialog'
 import { AddDeadlineDialog } from './AddDeadlineDialog'
-import { InvoicePoolDialog } from './InvoicePoolDialog'
 import { PaymentDialog } from './PaymentDialog'
 import { UnsavedChangesDialog } from './UnsavedChangesDialog'
 import type { useDocDirtyGuard } from './use-doc-dirty-guard'
 
 /**
- * 非诉页挂在页面底部的弹窗：记收款 / 发票池 / 新建下一程序案件 / 新增期限 /
+ * 非诉页挂在页面底部的弹窗：记收款 / 新建下一程序案件 / 新增期限 /
  * 未保存改动确认。
  *
  * 抽出来的判据是关注点边界：这些弹窗只由页面状态开合、保存后回刷页面数据，
@@ -22,8 +21,6 @@ export function NonLitDetailDialogs({
   payOpen,
   onPayClose,
   onPaymentSaved,
-  invoiceOpen,
-  onInvoiceClose,
   caseOpen,
   onCaseClose,
   onCaseSaved,
@@ -39,8 +36,6 @@ export function NonLitDetailDialogs({
   onPayClose: () => void
   /** 记收款保存后刷新本页（合同金额 / 收款徽标） */
   onPaymentSaved: () => void
-  invoiceOpen: boolean
-  onInvoiceClose: () => void
   caseOpen: boolean
   onCaseClose: () => void
   /** 建案保存后刷新合同与案件（页面用 refetchContractAndCases） */
@@ -62,8 +57,6 @@ export function NonLitDetailDialogs({
         onClose={onPayClose}
         onSaved={onPaymentSaved}
       />
-
-      <InvoicePoolDialog open={invoiceOpen} contractId={deal.id} onClose={onInvoiceClose} />
 
       {/* 非诉没有程序链（一审/二审/执行 那套只管诉讼），所以新建案件永远不带血缘 */}
       <AddCaseDialog

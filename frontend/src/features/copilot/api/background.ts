@@ -5,38 +5,26 @@
  * ——断线续跑的轮次（`DetachedTurn`）、子任务、任务式会话都各自在别处，律师看到的是
  * 一个「什么都没有」的对话框，于是很容易重发一遍刚问过的问题。
  *
- * 类型**手写在本地**而不是来自 `api-schema.d.ts`：这个端点由后端另一条 lane 同批
- * 落地，而 `openapi.json` / `api-schema.d.ts` 是生成物（主会话统一刷，前端不跑
- * `npm run gen:api`）。形状按后端冻结契约写死，见
- * `backend/apps/agent/schemas/session_schemas.py` 的 `BackgroundOut`。
+ * 形状一律取生成物（`api-schema.d.ts` 的 `BackgroundOut` / `BackgroundItemOut`）：
+ * 这两个 schema 早就在生成物里了，手写一份只会让后端加字段时前端毫无感觉。
  */
 
 import { api } from '@/lib/api'
+import type { components } from '@/types/api-schema'
 
-/** 一条后台运行项的来源：`turn` 断线续跑的轮次 / `subtask` 子任务 / `task` 任务式会话 */
+/** 一条后台运行项（生成物 `BackgroundItemOut`；字段全是后端给的原样值，前端只做展示） */
+export type BackgroundItem = components['schemas']['BackgroundItemOut']
+
+/**
+ * 后台运行项的来源三值：`turn` 断线续跑的轮次 / `subtask` 子任务 / `task` 任务式会话。
+ *
+ * 单独留一个收窄而不是直接用 `BackgroundItem['kind']`：后端该字段是纯 `str`（生成物
+ * 因此是 `string`），这三个取值是 `apps/agent/services/background.py` 的实际契约。
+ */
 export type BackgroundKind = 'turn' | 'subtask' | 'task'
 
-/** 一条后台运行项（字段全是后端给的原样值，前端只做展示） */
-export interface BackgroundItem {
-  kind: BackgroundKind
-  /** turn → `run_id`；subtask → 子任务主键；task → `session.task_id` */
-  id: string
-  /** 给律师看的一句话（断线续跑带轮次号，子任务是 prompt 前 60 字） */
-  label: string
-  /** `running` / `queued`（后端状态原样透传） */
-  status: string
-  /** 跑它的后端 kind（`pi` / `dsh` …）；空串 = 该来源没有后端归属 */
-  agent: string
-  /** 开始时刻（ISO 8601）；空串 = 未知，界面据此不显示「已跑时长」 */
-  started_at: string
-}
-
-export interface BackgroundOut {
-  session_id: string
-  items: BackgroundItem[]
-  /** = `items.length`（后端算好的同一个数，前端展示只用 items） */
-  running: number
-}
+/** 后台清单响应（生成物 `BackgroundOut`；`running` = `items.length`，后端算好的同一个数） */
+export type BackgroundOut = components['schemas']['BackgroundOut']
 
 /**
  * 当前会话的后台清单。

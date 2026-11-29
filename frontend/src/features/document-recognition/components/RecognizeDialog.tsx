@@ -27,9 +27,11 @@ interface Props {
    * 与 `file` 二选一：给了 taskId 就只轮询 + 确认，案件已由短信侧绑定。
    */
   taskId?: number | null
-  /** 文字模式：/reminders/parse 的候选行 + 创建回调（由 home 注入，避免反向依赖） */
+  /** 文字模式：/reminders/parse 的候选行 + 创建回调（由调用域注入，避免反向依赖） */
   textRows?: CandidateRow[]
   onConfirmText?: (rows: CandidateRow[]) => Promise<number>
+  /** 文字模式写入成功后的提示文案（日历域说「加入日历」，日志域说「已记日志」，见 QuickCapture） */
+  textConfirmToast?: (created: number) => string
 }
 
 /**
@@ -42,7 +44,7 @@ interface Props {
  * 法院短信旁线（传 taskId）：跳过上传，直接接管后端已派发的任务。这时案件/日志
  * 由短信侧绑定，**不展示案件选择**——日期写到哪份日历不能在同一张弹窗里被改成别的。
  */
-export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows, onConfirmText }: Props) {
+export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows, onConfirmText, textConfirmToast }: Props) {
   const isAttached = taskId != null
   const isFileMode = file !== null || isAttached
   const { phase, hint, error, task, progress, submit, attach, retry, canRetry, retrying, refresh, reset } =
@@ -77,6 +79,7 @@ export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows
     onSaved,
     onClose,
     onConfirmText,
+    textConfirmToast,
     refresh,
   })
 

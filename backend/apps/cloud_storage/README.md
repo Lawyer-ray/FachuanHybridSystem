@@ -10,7 +10,10 @@
 - 工厂按 binding.storage_type 或账号实例构造 Provider；**账号缺失/未配置时返回 NullProvider（所有操作抛错）而非静默回落本地**
 - 敏感字段（WebDAV 密码、OneDrive token、S3 secret、GDrive SA JSON、Dropbox secret/token）用 core.SecretCodec 加密落库，save() 幂等加密
 - OneDrive / Dropbox OAuth2 设备码授权流 + Google Drive 个人账号 OAuth2 网页回调授权流（支持 Google One 5TB 空间，兼容 `drive.file` 与 `drive` 两种 scope 及 Service Account）
-- 系统备份上传服务（`backup_service.py` + `manage.py backup_to_cloud`）：支持流式分块上传、可选 AES-256-GCM 加密与云端滚动清理，可由 `scripts/backup-db.sh --cloud` 触发
+- 系统备份上传服务（`backup_service.py` + `manage.py backup_to_cloud`）：可选 AES-256-GCM 加密（恒定内存流式加密）、上传后回读大小校验、云端滚动清理；由 `scripts/backup-db.sh --cloud` 或 launchd 定时任务触发
+  - **上传口径按存储分层**：Local / S3 / Google Drive 有 `upload_file`，走流式 / 分片上传，整 GB 的 `media-*.tar.gz` 也不进内存；
+    WebDAV / OneDrive / Dropbox **没有** 分片实现，只能把整个文件读进内存后单次 PUT——OneDrive（MS Graph `PUT /content`）单次 ≤ 250 MB、Dropbox（`files_upload`）≤ 150 MB，WebDAV 无公开上限但同样整文件进内存。
+    这几种存储遇到超过 `FACHUAN_BACKUP_INLINE_UPLOAD_MB`（默认 64 MiB，且不超过该存储硬上限）的文件会**直接报错**而不是硬传；要备份 media 全量包请选前三家。
 - 目录浏览助手（browse_helper，同步 + 异步）供 contracts/cases 的文件夹绑定 API 列目录
 - `CloudFolderScanner` 把 Provider 适配成 BoundFolderScanService 期望的 Path-like 接口（递归收 PDF）
 
@@ -29,10 +32,10 @@ cloud_storage/
 ├── dropbox_provider.py  # Dropbox 设备码流 Provider
 ├── gdrive_oauth.py      # Google Drive OAuth2 网页回调流 + Token 自动刷新
 ├── gdrive_provider.py   # GDriveProvider（OAuth2 / Service Account，流式分块上传，代理与 403/429 重试）
-├── backup_service.py    # 系统备份流式加密、上传与云端滚动清理服务
+├── backup_service.py    # 系统备份加密、上传（有流式能力走流式）与云端滚动清理服务
 ├── management/commands/backup_to_cloud.py  # 系统云备份 CLI 命令
 ├── s3_provider.py       # S3Provider（boto3，前缀模拟目录 + 流式分片上传）
-├── exceptions.py        # CloudStorageError / CloudStorageRateLimitError
+├── exceptions.py        # CloudStorageError / CloudStorageRateLimitError / CloudStorageUploadLimitError
 ├── browse_helper.py     # 目录浏览（仅子目录，过滤隐藏目录）
 ├── scanner_adapter.py   # ScannedFile + CloudFolderScanner
 ├── api.py / urls.py     # OAuth 设备码授权的 staff POST 视图

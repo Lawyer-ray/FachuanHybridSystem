@@ -177,7 +177,7 @@ def _make_session_sync() -> AgentSession:
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_cancel_persists_partial_assistant_text(_fake_runtime: asyncio.Event) -> None:
-    """客户端中途断开：本轮**转后台跑完**并完整落库（v27.30.11 的行为变更）。
+    """客户端中途断开：本轮**转后台跑完**并完整落库（v27.31.0 的行为变更）。
 
     旧契约是「断开 = 中止后端，把已流出的半段标 truncated 落库」。新契约是
     「断开 = 把事件流交给后台任务跑到自然结束」（见 ``services/chat/detached.py``）：

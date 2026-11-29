@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 
+from apps.core.llm import redis_lease
 from apps.core.llm.backends.base import BackendConfig, LLMResponse, OpenAIProviderConfig
 from apps.core.llm.backends.openai_compatible import OpenAICompatibleBackend
 from apps.core.llm.exceptions import LLMAPIError, LLMBackendUnavailableError
@@ -57,13 +58,34 @@ def _response(model: str) -> LLMResponse:
     )
 
 
+async def _no_shared_cooling(_pool: KeyPool) -> dict[str, Any]:
+    """:meth:`KeyPool._ashared_cooling` 的空表替身（异步路径同样不能读真实冷却表）。"""
+    return {}
+
+
 @pytest.fixture(autouse=True)
 def _isolated_pools(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Key 池是进程级共享状态；跨进程健康表走 Django cache——两者都隔离掉。"""
+    """Key 池是进程级共享状态；跨进程健康表走 Django cache——两者都隔离掉。
+
+    还要关掉 Redis 租约（:func:`~apps.core.llm.redis_lease.redis_leases_available`）：
+    ``llm:lease:{provider}:*`` 的**跨进程轮转游标**与每条 Key 的在飞 ZSET 是跨进程状态，
+    本机开发库里和其他进程/其他用例共用同一份。第一个被选中的 Key 因此取决于游标奇偶
+    （奇数起点从第二把 Key 开始）以及是否有别的用例留下的未释放租约——那会让第一把 Key
+    被「在飞数最少优先」跳过。本文件锁的是「429 换 Key、400 不换 Key」的轮转语义，
+    不含分布式租约契约（后者由 ``test_redis_lease_and_broker.py`` / ``test_key_pool_*.py``
+    覆盖），所以压到进程内记账：``KeyPool._cursor`` 每个池从 0 开始，第一把 Key 重新确定。
+
+    异步用例还有第二重理由：``redis.asyncio`` 客户端是进程级缓存的、绑在**首次**使用它的
+    事件循环上；第二个 anyio 用例复用它时 ``acquire``/``release`` 会抛
+    ``RuntimeError: Event loop is closed``，占不到槽还会漏掉已占的租约。
+    """
     reset_shared_pools()
     monkeypatch.setattr(KeyPool, "_shared_cooling", lambda self: {})
+    monkeypatch.setattr(KeyPool, "_ashared_cooling", _no_shared_cooling)
     monkeypatch.setattr(KeyPool, "_mark_shared", lambda self, *a, **kw: None)
     monkeypatch.setattr(KeyPool, "_clear_shared", lambda self, *a, **kw: None)
+    monkeypatch.setattr(redis_lease, "redis_leases_available", lambda: False)
+    monkeypatch.setattr(redis_lease, "async_redis_leases_available", lambda: False)
     yield
     reset_shared_pools()
 
@@ -88,7 +110,7 @@ class TestRateLimitRotatesKeysNotModels:
 
         def _once(api_key: str, base_url: str, timeout: float, payload: dict[str, Any], used_model: str) -> Any:
             calls.append((api_key, used_model))
-            if api_key == "k1":
+            if api_key == "k1":  # pragma: allowlist secret
                 raise _mapped(429, "60")
             return _response(used_model)
 
@@ -160,7 +182,7 @@ class TestRateLimitRotatesKeysNotModels:
 
         async def _once(api_key: str, base_url: str, timeout: float, payload: dict[str, Any], used_model: str) -> Any:
             calls.append((api_key, used_model))
-            if api_key == "k1":
+            if api_key == "k1":  # pragma: allowlist secret
                 raise _mapped(429)
             return _response(used_model)
 

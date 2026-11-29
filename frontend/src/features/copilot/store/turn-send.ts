@@ -32,7 +32,7 @@ import { createTurnHandlers } from '../turn-handlers'
 import type { AgentSpec, CopilotState, SelectionQuote, TurnStats } from '../types'
 import { bumpSessionEpoch } from './session-epoch'
 import type { GetState, SetState } from './slice'
-import { markInterrupted, settleAfterStream, settleRunningTools } from './turn-settle'
+import { markInterrupted, reconcileOrKeep, settleAfterStream, settleRunningTools } from './turn-settle'
 
 type CopilotSet = SetState<CopilotState>
 type CopilotGet = GetState<CopilotState>
@@ -297,6 +297,8 @@ export async function runAnswerStream(args: {
 
   /** 读完的流留下的结论；`null` = 根本没读到（开流失败 / 被中止），收尾走 catch */
   let outcome: StreamOutcome | null = null
+  /** 真断线（不是用户按停止）：锁释放之后还要做保守对账 + 提示 */
+  let disconnected = false
   try {
     const resp = await copilotApi.openMessageStream(
       sessionId,
@@ -310,22 +312,33 @@ export async function runAnswerStream(args: {
     finishAssistant()
     set((s) => ({ turnStats: { ...s.turnStats, doneAt: s.turnStats.doneAt ?? Date.now() } }))
   } catch {
+    // 浏览器里连接被掐断时 `reader.read()` 是 **reject**（`TypeError: network error`），
+    // 不是 `done: true`：「真断线」恰恰落在这里，而不是下面那段 EOF 收尾。
+    // 所以两条路径必须同口径，否则断线自愈（回放补帧 + 保守对账）整段被跳过。
     finishAssistant()
-    if (ctrl.signal.aborted) {
-      // 主动停止：保留已流出正文与统计，只标截断（服务端已落 truncated）
-      markInterrupted(set, laneIds)
-      // 本轮还在等结果的工具行同样结算成「已中止」——中断后 `tool_result` 不会再来
-      settleRunningTools(set, laneIds)
-    } else {
-      // 真失败（网络断/HTTP 错）：重拉历史对齐服务端落库结果，再提示
-      if (get().sessionId) {
-        await get().switchSession(get().sessionId)
-      }
-      set({ lastError: '连接中断，请重试' })
-    }
+    // 主动停止与真断线都要做的两件事：标截断 + 结算本轮工具行（`tool_result`
+    // 不会再来，不结算就永远转圈）。
+    markInterrupted(set, laneIds)
+    settleRunningTools(set, laneIds)
+    // 真断线：对账要等锁释放后做（见下面那段）；主动停止不提示、不对账
+    disconnected = !ctrl.signal.aborted
   } finally {
     releaseController()
     set({ streaming: false, queuePosition: null })
+  }
+  // 真断线：与 EOF 同口径做**保守**对账
+  //
+  // 这里**不能**再 `switchSession(同一个 id)`：它是「先清空再灌历史」（见
+  // store/session.ts），而服务端在长工具中途还没落库本轮助手行——替换会把屏幕上
+  // 已经流出的正文连同 truncated 一起冲掉，只剩一条提问。
+  //
+  // 必须在 `streaming: false` **之后**：`refreshHistory` 在流式中直接跳过
+  // （store/session.ts），在 catch 里调等于空转，屏幕上就永远是那半截、历史也永远
+  // 追不上。
+  if (disconnected) {
+    await reconcileOrKeep(sessionId, get)
+    // 更具体的错误优先（error 帧里的 code/文案），没有才用断线这一句
+    set((s) => ({ lastError: s.lastError ?? '连接中断，已保留当前内容' }))
   }
   if (!outcome) return
   // 收尾判定与断线自愈（回放补帧 + 历史对账）在**锁释放之后**做（在 try 里做的话

@@ -328,6 +328,10 @@ def fallback_chain(primary: str | None, raw_fallback: Sequence[str] | str | None
 #:
 #: 为什么仍留着这两个字段：服务通道确实按它们限流（``key_pool.configure_limits``
 #: 的唯一调用方在 ``openai_compatible``），只是不对 Agent 通道作任何承诺。
+#:
+#: 文案**不再**指向 ``key_pool`` 模块 docstring：原因已经搬在上面这几行注释里，那份
+#: docstring 里已没有对应小节，指过去只会让运维去找一段不存在的说明。所以 help_text
+#: 自己把「为什么不受限」说完。
 RATE_LIMIT_CHANNEL_NOTE = (
-    "仅服务通道生效；Agent 通道（copilot）无法观测请求边界，不受此限。原因见 apps/core/llm/key_pool.py 模块 docstring。"
+    "仅服务通道生效；Agent 通道（copilot）的模型调用发生在 pi / dsh 等外部进程，Django 侧看不到单次请求边界，不受此限。"
 )

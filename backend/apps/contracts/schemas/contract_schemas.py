@@ -277,6 +277,10 @@ class ContractOut(ModelSchema):
             "representation_stages",
             "law_firm_oa_url",
             "law_firm_oa_case_number",
+            # 律所ID（OA 案件 GUID）。2026-11 暴露给前端：有了它，开票 / 归档页 / 用印
+            # 都能在**本机浏览器**直拼 OA 地址秒开，不用再等服务端 Playwright 登录+搜案。
+            # 以前前端只能从 law_firm_oa_url 的 keyid= 参数里抠，份合同没落 url 时就抠不到。
+            "law_firm_oa_guid",
         ]
 
     @staticmethod

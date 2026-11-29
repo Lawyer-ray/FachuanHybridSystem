@@ -14,11 +14,19 @@
 - ``acquire_slot`` / ``aacquire_slot`` 走 :mod:`apps.core.llm.redis_lease` 的原子 Lua 脚本，
   在全局共享的 ``llm:lease:{provider}:{key_id}`` ZSET 上按**完整 ``concurrency_per_key``**
   （不再按进程数折算）占槽；
-- 全槽位占满时进入**有界等待**（默认 ``FACHUAN_KEY_WAIT_SECONDS=15`` 秒，异步路径非阻塞
-  ``asyncio.sleep``），严控不顶穿网关；若关闭严格模式（``FACHUAN_KEY_STRICT_LIMIT=0``）
-  才在等待超时后退回超限 best-effort；
+- 全槽位占满时进入**有界等待**（默认 ``FACHUAN_KEY_WAIT_SECONDS=15`` 秒），严控不顶穿网关；
+  若关闭严格模式（``FACHUAN_KEY_STRICT_LIMIT=0``）才在等待超时后退回超限 best-effort；
+- 满载等待默认接入**票据 + 定向唤醒**（``FACHUAN_KEY_FAIR_QUEUE=1``，置 0 退回纯退避轮询）：
+  先来先到，释放方在同一次 RTT 内叫醒队首；唤醒只是提示，被叫醒者仍要重新抢槽，
+  唤醒丢了最多退化成一次 ``_backoff_interval`` 轮询（TTL 回收的槽位没有释放事件，
+  所以兜底轮询必须保留，见 :func:`_backoff_interval`）；
+- 跨进程冷却表按池做 ``FACHUAN_KEY_COOLING_CACHE_SECONDS``（默认 1s）的进程内短缓存：
+  满载重试不再每轮读一次 Redis；代价是**别的进程**刚写的冷却最坏迟到 1s 才在本进程
+  的抢槽判定里生效（本进程写的冷却仍然即时，见 :meth:`KeyPool._shared_cooling`）；
 - 每条租约自带独立 ``lease_id`` 与 TTL（崩溃/回收自动过期清理），长流式请求支持
-  :meth:`KeyPool.renew_slot` 续期；
+  :meth:`KeyPool.renew_slot` 续期；异步调用方用 :meth:`KeyPool.arenew_slot` /
+  :meth:`KeyPool.arelease_slot` / :meth:`KeyPool.aactive_counts`（内部只走 redis.asyncio，
+  不再把同步 redis-py 的 RTT 钉在事件循环上）；
 - 未配 Redis（本地 LocMem / 单测）或 Redis 抖动时自动 fail-open 退化为进程内记账
   （此时仍沿用 :func:`effective_limit` 按进程数保守折算）。
 
@@ -45,6 +53,7 @@ import os
 import random
 import threading
 import time
+import uuid
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -76,6 +85,10 @@ LEASE_TTL_ENV = "FACHUAN_KEY_LEASE_TTL_SECONDS"
 WAIT_SECONDS_ENV = "FACHUAN_KEY_WAIT_SECONDS"
 #: 分布式模式下满载等待超时后是否严格拒绝（1 = 报 429 背压；0 = 超限 best-effort 硬发）。
 STRICT_LIMIT_ENV = "FACHUAN_KEY_STRICT_LIMIT"
+#: 跨进程冷却表（``key_health.cooling_map``）的进程内短缓存秒数（0 = 关闭缓存，每轮真读）。
+COOLING_CACHE_ENV = "FACHUAN_KEY_COOLING_CACHE_SECONDS"
+#: 满载等待是否接入票据 + 定向唤醒（默认开；0 = 纯退避轮询）。
+FAIR_QUEUE_ENV = "FACHUAN_KEY_FAIR_QUEUE"
 
 #: 饱和状态记忆窗口（秒）：刚因满槽超时返回 ``None`` 后，调用方据此区分「限流/满载」与「无 Key」。
 _BUSY_REMEMBER_SECONDS = 5.0
@@ -126,6 +139,24 @@ def key_wait_seconds() -> float:
 def strict_limit_enabled() -> bool:
     """分布式模式下是否严格遵守每 Key 并发上限（默认 True，防顶穿网关）。"""
     raw = (os.getenv(STRICT_LIMIT_ENV) or "").strip().lower()
+    if not raw:
+        return True
+    return raw not in {"0", "false", "no", "off"}
+
+
+def key_cooling_cache_seconds() -> float:
+    """跨进程冷却表的进程内缓存 TTL（秒，夹 ``0..60``）；0 = 关闭缓存。
+
+    默认 1s：冷却状态是「别的进程判的、秒级容忍」的信息，而满载时一次 acquire 会重试
+    几十轮——每轮都读一次 N 把 Key 的 ``cache.get_many`` 会把 Redis 命令量直接翻倍。
+    代价见 :meth:`KeyPool._shared_cooling` 的 docstring。
+    """
+    return _env_float(COOLING_CACHE_ENV, 1.0, 0.0, 60.0)
+
+
+def fair_queue_enabled() -> bool:
+    """满载等待是否接入票据 + 定向唤醒（默认 True；``0`` 退回纯退避轮询）。"""
+    raw = (os.getenv(FAIR_QUEUE_ENV) or "").strip().lower()
     if not raw:
         return True
     return raw not in {"0", "false", "no", "off"}
@@ -269,8 +300,17 @@ class SlotLease:
 
 
 def _backoff_interval(attempt: int) -> float:
-    """有界排队时的抖动轮询间隔（25ms → 50ms → 80ms，避免惊群）。"""
-    base = 0.025 if attempt < 2 else (0.05 if attempt < 6 else 0.08)
+    """有界排队时的抖动轮询间隔：25ms 起、指数增长、封顶 :data:`redis_lease.WAIT_BACKOFF_CAP_SECONDS`。
+
+    为什么**必须**保留轮询：TTL 回收的槽位没有 ``release_lease`` 事件，也就没有定向唤醒，
+    只等唤醒会让「崩溃进程留下的租约过期」永远不被发现。但兜底不该是 25ms 的固定节拍：
+    那等于每个等待者对全池 N 把 Key 每秒重跑 40 次占槽脚本（N=100 时 ≈ 8k 条 Redis 命令/秒/人），
+    谁重试得早谁拿到，长等位者还会被饿死。指数退避 + 1s 封顶把命中唤醒的等待压到一次 RTT，
+    又保证最坏情况下 1s 内一定还有一次兜底尝试。封顶取 1.0s 还有一个硬约束：它必须
+    **小于** redis 客户端的 ``socket_timeout``（2s），否则 ``BRPOP`` 先到的是读超时。
+    """
+    # 指数用 min(attempt, 16) 截断：2**1000 会让 int→float 直接 OverflowError。
+    base = min(0.025 * (2.0 ** min(max(0, attempt), 16)), redis_lease.WAIT_BACKOFF_CAP_SECONDS)
     return base + random.uniform(0.0, 0.02)  # nosec B311 - 非安全用途抖动
 
 
@@ -324,6 +364,9 @@ class KeyPool:
         self._key_ids: list[str] | None = None
         #: 记录最近一次因「全槽满载超时」返回 ``None`` 的时刻（按模型）。
         self._last_busy: dict[str, float] = {}
+        #: 跨进程冷却表的进程内短缓存：``provider -> (monotonic 抓取时刻, cooling_map)``。
+        #: 缓存键必须含 provider：同一进程里不同平台的池共用这套代码，绝不能互相串读。
+        self._shared_cooling_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
     def _ensure_key_ids(self) -> list[str]:
         if self._key_ids is None:
@@ -469,13 +512,9 @@ class KeyPool:
             - ``lease is None`` 且 ``has_healthy=True``：全部健康 Key 均已达并发上限。
         """
         shared = self._shared_cooling()
-        with self._lock:
-            healthy_indices, _ = self._healthy_candidates(used, shared)
-            if not healthy_indices:
-                return True, False, None
-            key_ids = self._ensure_key_ids()
-            healthy_keys = [self.keys[i] for i in healthy_indices]
-            healthy_ids = [key_ids[i] for i in healthy_indices]
+        healthy_indices, healthy_keys, healthy_ids = self._health_probe(used, shared)
+        if not healthy_indices:
+            return True, False, None
 
         backend_ok, acquired = redis_lease.acquire_one(
             self.provider,
@@ -489,28 +528,88 @@ class KeyPool:
             return False, True, None
         if acquired is None:
             return True, True, None
+        return True, True, self._lease_from_acquired(used, healthy_indices, acquired)
 
+    async def _atry_acquire_redis_once(
+        self,
+        used: str,
+        *,
+        lease_ttl: float,
+        allow_over_limit: bool,
+    ) -> tuple[bool, bool, SlotLease | None]:
+        """:meth:`_try_acquire_redis_once` 的异步孪生（返回语义逐项相同）。
+
+        唯一的区别是租约脚本走 ``await redis_lease.aacquire_one``：等待 RTT 的那几毫秒
+        让出事件循环，而不是把整个 Broker 的 loop 钉住。健康判定与记账共用
+        :meth:`_health_probe` / :meth:`_lease_from_acquired`，两条路径不可能漂成两套规则。
+        """
+        shared = await self._ashared_cooling()
+        healthy_indices, healthy_keys, healthy_ids = self._health_probe(used, shared)
+        if not healthy_indices:
+            return True, False, None
+
+        backend_ok, acquired = await redis_lease.aacquire_one(
+            self.provider,
+            healthy_keys,
+            limit=self.configured_limit,
+            ttl=lease_ttl,
+            allow_over_limit=allow_over_limit,
+            key_ids=healthy_ids,
+        )
+        if not backend_ok:
+            return False, True, None
+        if acquired is None:
+            return True, True, None
+        return True, True, self._lease_from_acquired(used, healthy_indices, acquired)
+
+    def _health_probe(self, used: str, shared: dict[str, Any]) -> tuple[list[int], list[str], list[str]]:
+        """锁内挑出可参与抢槽的健康候选，并算好租约参数（同步/异步共用）。"""
+        with self._lock:
+            healthy_indices, _ = self._healthy_candidates(used, shared)
+            if not healthy_indices:
+                return [], [], []
+            key_ids = self._ensure_key_ids()
+            return (
+                healthy_indices,
+                [self.keys[i] for i in healthy_indices],
+                [key_ids[i] for i in healthy_indices],
+            )
+
+    def _lease_from_acquired(
+        self,
+        used: str,
+        healthy_indices: list[int],
+        acquired: redis_lease.AcquiredLease,
+    ) -> SlotLease:
+        """把 ``AcquiredLease`` 落成池内租约（同步/异步共用，含满载记忆清除与窗口计数）。"""
         idx = healthy_indices[acquired.candidate_pos]
         with self._lock:
             self._last_busy.pop(used, None)
             self._record_window_acquire(idx)
-        return (
-            True,
-            True,
-            SlotLease(
-                index=idx,
-                key=self.keys[idx],
-                lease_id=acquired.lease_id,
-                zset_key=acquired.zset_key,
-                expires_at=acquired.expires_at,
-                distributed=True,
-                over_limit=acquired.over_limit,
-            ),
+        return SlotLease(
+            index=idx,
+            key=self.keys[idx],
+            lease_id=acquired.lease_id,
+            zset_key=acquired.zset_key,
+            expires_at=acquired.expires_at,
+            distributed=True,
+            over_limit=acquired.over_limit,
         )
 
     def _acquire_local(self, used: str) -> SlotLease | None:
         """进程内兜底占槽（仅无 Redis 或 Redis 异常时使用）。"""
-        shared = self._shared_cooling()
+        return self._acquire_local_with(used, self._shared_cooling())
+
+    async def _aacquire_local(self, used: str) -> SlotLease | None:
+        """:meth:`_acquire_local` 的异步孪生：冷却表读取走 ``_ashared_cooling``。
+
+        降级路径同样不能在事件循环里读跨进程冷却表——它的缓存过期时要把唯一的同步读
+        挪到线程池（见 :meth:`_ashared_cooling`）。
+        """
+        return self._acquire_local_with(used, await self._ashared_cooling())
+
+    def _acquire_local_with(self, used: str, shared: dict[str, Any]) -> SlotLease | None:
+        """进程内记账的选择逻辑（同步/异步共用，``shared`` 由调用方传入）。"""
         with self._lock:
             candidates = self._eligible(used)
             total = len(candidates)
@@ -545,6 +644,14 @@ class KeyPool:
     def _can_use_distributed(self) -> bool:
         return bool(self.provider and self.keys and redis_lease.redis_leases_available())
 
+    def _can_use_distributed_async(self) -> bool:
+        """异步路径的可用性判定：只看 **redis.asyncio** 客户端，不碰同步客户端。
+
+        不能用 :meth:`_can_use_distributed` 代替：它会调 ``get_redis_client()`` 建一个同步
+        连接池，那就是异步路径上的第一笔同步 redis 依赖。
+        """
+        return bool(self.provider and self.keys and redis_lease.async_redis_leases_available())
+
     def acquire_slot(
         self,
         model: str = "",
@@ -552,7 +659,11 @@ class KeyPool:
         timeout: float | None = None,
         lease_ttl: float | None = None,
     ) -> SlotLease | None:
-        """同步占一个槽位并返回 :class:`SlotLease`（支持 Redis 原子租约 + 有界等待）。"""
+        """同步占一个槽位并返回 :class:`SlotLease`（支持 Redis 原子租约 + 有界等待）。
+
+        开启公平排队（默认）时，满载等待期会先登记一张票据，之后每轮都 ``BRPOP`` 自己的
+        唤醒通道而不是盲 ``sleep``：被叫醒立刻重抢，超时就按退避兜底。
+        """
         used = (model or "").strip()
         if not self._can_use_distributed():
             return self._acquire_local(used)
@@ -561,39 +672,72 @@ class KeyPool:
         wait_budget = key_wait_seconds() if timeout is None else max(0.0, float(timeout))
         deadline = time.monotonic() + wait_budget
         strict = strict_limit_enabled()
+        fair = fair_queue_enabled()
         attempt = 0
+        waiter_id = ""
+        try:
+            while True:
+                backend_ok, has_healthy, lease = self._try_acquire_redis_once(
+                    used, lease_ttl=ttl, allow_over_limit=False
+                )
+                if not backend_ok:
+                    return self._acquire_local(used)
+                if lease is not None:
+                    return lease
+                if not has_healthy:
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                waiter_id = self._wait_for_slot(fair, waiter_id, attempt, remaining)
+                attempt += 1
 
-        while True:
-            backend_ok, has_healthy, lease = self._try_acquire_redis_once(used, lease_ttl=ttl, allow_over_limit=False)
-            if not backend_ok:
-                return self._acquire_local(used)
-            if lease is not None:
+            if not strict:
+                backend_ok, _, lease = self._try_acquire_redis_once(used, lease_ttl=ttl, allow_over_limit=True)
+                if not backend_ok:
+                    return self._acquire_local(used)
                 return lease
-            if not has_healthy:
-                return None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(_backoff_interval(attempt), remaining))
-            attempt += 1
 
-        if not strict:
-            backend_ok, _, lease = self._try_acquire_redis_once(used, lease_ttl=ttl, allow_over_limit=True)
-            if not backend_ok:
-                return self._acquire_local(used)
-            return lease
+            with self._lock:
+                self._last_busy[used] = time.monotonic()
+            logger.warning(
+                "Key 池全槽满载且等待 %.1fs 超时：provider=%s model=%s limit=%d keys=%d",
+                wait_budget,
+                self.provider,
+                used or "*",
+                self.configured_limit,
+                len(self.keys),
+            )
+            return None
+        finally:
+            self._drop_waiter(waiter_id)
 
-        with self._lock:
-            self._last_busy[used] = time.monotonic()
-        logger.warning(
-            "Key 池全槽满载且等待 %.1fs 超时：provider=%s model=%s limit=%d keys=%d",
-            wait_budget,
-            self.provider,
-            used or "*",
-            self.configured_limit,
-            len(self.keys),
-        )
-        return None
+    def _wait_for_slot(self, fair: bool, waiter_id: str, attempt: int, remaining: float) -> str:
+        """同步等待一轮，返回当前票据 ID（首次调用时登记，之后的调用原样传回）。
+
+        票据只登记一次、``arrived_at`` 不再刷新（见 :func:`redis_lease.register_waiter`）：
+        否则每次重试都把票据推到队尾，排队永不收敛。退避封顶是必须的兜底——TTL 回收的
+        槽位没有任何释放事件，光等唤醒会永远睡着。
+        """
+        if fair and not waiter_id:
+            waiter_id = uuid.uuid4().hex
+            redis_lease.register_waiter(self.provider, waiter_id, time.time())
+        pause = min(_backoff_interval(attempt), remaining)
+        if waiter_id:
+            redis_lease.wait_for_wake(self.provider, waiter_id, timeout=pause)
+        else:
+            time.sleep(pause)
+        return waiter_id
+
+    def _drop_waiter(self, waiter_id: str) -> None:
+        """注销票据（任何出口都要调）：留下的 wake key 会白白叫醒下一个复用者。"""
+        if waiter_id:
+            redis_lease.unregister_waiter(self.provider, waiter_id)
+
+    async def _adrop_waiter(self, waiter_id: str) -> None:
+        """:meth:`_drop_waiter` 的异步孪生：异步路径收口时不允许再插一次同步 ``ZREM``。"""
+        if waiter_id:
+            await redis_lease.aunregister_waiter(self.provider, waiter_id)
 
     async def aacquire_slot(
         self,
@@ -602,55 +746,107 @@ class KeyPool:
         timeout: float | None = None,
         lease_ttl: float | None = None,
     ) -> SlotLease | None:
-        """异步占一个槽位（等待期间用 ``asyncio.sleep``，绝不阻塞事件循环）。"""
+        """异步占一个槽位：抢槽/释放在事件循环上让出 RTT，不阻塞其他在飞请求。
+
+        满载等待走 ``await redis_lease.await_for_wake``（定向唤醒）而不是 ``asyncio.sleep``；
+        唤醒只是「有机会了」，被叫醒后仍要正常抢一次槽，所以丢唤醒不会死锁，只会退化成
+        一次 ``_backoff_interval`` 兜底轮询。票据的登记/注销也走异步孪生
+        （``aregister_waiter`` / ``aunregister_waiter``）：同步版会在满载那一刻让每个等待者
+        各插一次同步 RTT，恰好把异步化要解决的串行化留在门口。
+        """
         used = (model or "").strip()
-        if not self._can_use_distributed():
-            return self._acquire_local(used)
+        if not self._can_use_distributed_async():
+            return await self._aacquire_local(used)
 
         ttl = redis_lease.clamp_lease_ttl(lease_ttl if lease_ttl is not None else key_lease_ttl_seconds())
         wait_budget = key_wait_seconds() if timeout is None else max(0.0, float(timeout))
         deadline = time.monotonic() + wait_budget
         strict = strict_limit_enabled()
+        fair = fair_queue_enabled()
         attempt = 0
+        waiter_id = ""
+        try:
+            while True:
+                backend_ok, has_healthy, lease = await self._atry_acquire_redis_once(
+                    used, lease_ttl=ttl, allow_over_limit=False
+                )
+                if not backend_ok:
+                    return await self._aacquire_local(used)
+                if lease is not None:
+                    return lease
+                if not has_healthy:
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if fair and not waiter_id:
+                    waiter_id = uuid.uuid4().hex
+                    await redis_lease.aregister_waiter(self.provider, waiter_id, time.time())
+                pause = min(_backoff_interval(attempt), remaining)
+                if waiter_id:
+                    await redis_lease.await_for_wake(self.provider, waiter_id, timeout=pause)
+                else:
+                    await asyncio.sleep(pause)
+                attempt += 1
 
-        while True:
-            backend_ok, has_healthy, lease = self._try_acquire_redis_once(used, lease_ttl=ttl, allow_over_limit=False)
-            if not backend_ok:
-                return self._acquire_local(used)
-            if lease is not None:
+            if not strict:
+                backend_ok, _, lease = await self._atry_acquire_redis_once(used, lease_ttl=ttl, allow_over_limit=True)
+                if not backend_ok:
+                    return await self._aacquire_local(used)
                 return lease
-            if not has_healthy:
-                return None
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            await asyncio.sleep(min(_backoff_interval(attempt), remaining))
-            attempt += 1
 
-        if not strict:
-            backend_ok, _, lease = self._try_acquire_redis_once(used, lease_ttl=ttl, allow_over_limit=True)
-            if not backend_ok:
-                return self._acquire_local(used)
-            return lease
-
-        with self._lock:
-            self._last_busy[used] = time.monotonic()
-        logger.warning(
-            "Key 池全槽满载且异步等待 %.1fs 超时：provider=%s model=%s limit=%d keys=%d",
-            wait_budget,
-            self.provider,
-            used or "*",
-            self.configured_limit,
-            len(self.keys),
-        )
-        return None
+            with self._lock:
+                self._last_busy[used] = time.monotonic()
+            logger.warning(
+                "Key 池全槽满载且异步等待 %.1fs 超时：provider=%s model=%s limit=%d keys=%d",
+                wait_budget,
+                self.provider,
+                used or "*",
+                self.configured_limit,
+                len(self.keys),
+            )
+            return None
+        finally:
+            await self._adrop_waiter(waiter_id)
 
     def renew_slot(self, lease: SlotLease, *, lease_ttl: float | None = None) -> bool:
         """为正在进行的长请求续期 Redis 租约。"""
         if not lease.distributed or not lease.lease_id:
             return False
         ttl = redis_lease.clamp_lease_ttl(lease_ttl if lease_ttl is not None else key_lease_ttl_seconds())
-        return redis_lease.renew_lease(lease.zset_key, lease.lease_id, ttl=ttl)
+        renewed = redis_lease.renew_lease(lease.zset_key, lease.lease_id, ttl=ttl)
+        if not renewed:
+            # 续期失败 = 租约已经不在了（被 TTL 回收或已释放），或 Redis 此刻不可达。两种都
+            # 意味着“长流还在跑，本进程却不再占着这个槽位”：别的请求会把这把 Key 当空闲。
+            # 静默吞掉就无法区分「Redis 抖动」与「并发上限已失守」，所以留一条 WARNING。
+            # 只打 Key 摘要与租约前缀（``zset_key`` 本身已是 PBKDF2 摘要，不含明文 Key）。
+            logger.warning(
+                "Redis 租约续期失败（槽位已不归本请求所有或 Redis 不可达）：provider=%s lease=%s zset=%s",
+                self.provider or "*",
+                lease.lease_id[:8],
+                lease.zset_key,
+            )
+        return renewed
+
+    async def arenew_slot(self, lease: SlotLease, *, lease_ttl: float | None = None) -> bool:
+        """异步续期（Broker 的流式心跳用）：续期动作本身是 ``await arenew_lease``。
+
+        失败语义与同步版逐项相同（含那条 WARNING：续期失败 = 槽位已不归本请求所有，或
+        Redis 不可达）。
+        """
+        if not lease.distributed or not lease.lease_id:
+            return False
+        ttl = redis_lease.clamp_lease_ttl(lease_ttl if lease_ttl is not None else key_lease_ttl_seconds())
+        renewed = await redis_lease.arenew_lease(lease.zset_key, lease.lease_id, ttl=ttl)
+        if not renewed:
+            # 同同步版：静默吞掉就分不清「Redis 抖动」与「并发上限已失守」，只打摘要与前缀。
+            logger.warning(
+                "Redis 租约异步续期失败（槽位已不归本请求所有或 Redis 不可达）：provider=%s lease=%s zset=%s",
+                self.provider or "*",
+                lease.lease_id[:8],
+                lease.zset_key,
+            )
+        return renewed
 
     def acquire(self, model: str = "") -> int | None:
         """兼容入口：占用一个 Key 并返回下标；无候选或全部冷却/满载超时返回 ``None``。"""
@@ -675,6 +871,33 @@ class KeyPool:
         """精确释放由 :meth:`acquire_slot` / :meth:`aacquire_slot` 返回的租约。"""
         if lease.distributed and lease.lease_id:
             redis_lease.release_lease(lease.zset_key, lease.lease_id)
+        self._release_bookkeeping(
+            lease.index,
+            success=success,
+            model=model,
+            error=error,
+            cooldown_seconds=cooldown_seconds,
+            tokens=tokens,
+        )
+
+    async def arelease_slot(
+        self,
+        lease: SlotLease,
+        *,
+        success: bool,
+        model: str = "",
+        error: BaseException | None = None,
+        cooldown_seconds: float | None = None,
+        tokens: int = 0,
+    ) -> None:
+        """:meth:`release_slot` 的异步孪生：租约归还走 ``await arelease_lease``。
+
+        归还 Redis 槽位这个 RTT 由事件循环等待，不会把同时段在飞的 SSE 一起卡住。
+        进程内记账/冷却（:meth:`_release_bookkeeping`）与同步版完全共用：它是纯内存
+        + Django cache 写，不碰租约客户端。
+        """
+        if lease.distributed and lease.lease_id:
+            await redis_lease.arelease_lease(lease.zset_key, lease.lease_id, provider=self.provider)
         self._release_bookkeeping(
             lease.index,
             success=success,
@@ -758,27 +981,107 @@ class KeyPool:
                 self._reason[key] = f"{_STATUS_REASON_PREFIX}{status} · {label}"
             self._mark_shared(api_key, seconds, self._reason[key])
 
-    def _shared_cooling(self) -> dict[str, Any]:
-        """别的进程判定的冷却 Key（fail-open：读不到就当全健康）。"""
-        if not self.provider or not self.keys:
+    def _fresh_shared_cooling(self, now: float, ttl: float) -> dict[str, Any] | None:
+        """取仍在 TTL 内的冷却缓存（返回副本）；无缓存或已过期返回 ``None``。"""
+        if ttl <= 0:
+            return None
+        with self._lock:
+            entry = self._shared_cooling_cache.get(self.provider)
+        if entry is None:
+            return None
+        fetched_at, mapping = entry
+        if now - fetched_at >= ttl:
+            return None
+        return dict(mapping)
+
+    def _refresh_shared_cooling(self) -> dict[str, Any]:
+        """真读一次跨进程冷却表并写回短缓存（异步路径通过 ``asyncio.to_thread`` 调它）。
+
+        刷新失败（``CACHE_ERRORS``）时 fail-open：返回上一次缓存值（没有则 ``{}``），
+        且**不刷新抓取时刻**，下一轮会重试。
+        """
+        provider = self.provider
+        if not provider or not self.keys:
             return {}
         try:
             from apps.core.llm.key_health import cooling_map
 
-            return dict(cooling_map(self.provider, self.keys))
+            mapping = dict(cooling_map(provider, self.keys))
         except CACHE_ERRORS:  # pragma: no cover - 缓存/Django 不可用时降级为进程内
             logger.debug("跨进程 Key 健康不可用，仅用进程内冷却", exc_info=True)
-            return {}
+            with self._lock:
+                entry = self._shared_cooling_cache.get(provider)
+            return dict(entry[1]) if entry is not None else {}
+        with self._lock:
+            self._shared_cooling_cache[provider] = (time.monotonic(), mapping)
+        return dict(mapping)
+
+    def _shared_cooling(self) -> dict[str, Any]:
+        """别的进程判定的冷却 Key（fail-open：读不到就当全健康）。
+
+        ## 为什么按池短缓存 ``FACHUAN_KEY_COOLING_CACHE_SECONDS``（默认 1s）
+
+        ``_try_acquire_redis_once`` 每轮重试都要看一次冷却表：满载时一次 acquire 会重试几十轮，
+        每轮一次 N 把 Key 的 ``cache.get_many`` 会把 Redis 命令量直接翻倍。冷却状态是「别的
+        进程判的、秒级容忍」的信息，1 秒的陈旧完全可以接受。
+
+        代价说清楚：**别的进程**新写的冷却最坏迟到 ``FACHUAN_KEY_COOLING_CACHE_SECONDS`` 秒
+        才在本进程的抢槽判定里生效（这段时间本进程可能还会选到它、再吃一次 429）；
+        **本进程**写的冷却不受影响——:meth:`_mark_shared` / :meth:`_clear_shared` 会就地改缓存，
+        下一次抢槽立刻可见。置 0 关闭缓存，退回每轮真读。
+        """
+        cached = self._fresh_shared_cooling(time.monotonic(), key_cooling_cache_seconds())
+        if cached is not None:
+            return cached
+        return self._refresh_shared_cooling()
+
+    async def _ashared_cooling(self) -> dict[str, Any]:
+        """:meth:`_shared_cooling` 的异步孪生。
+
+        缓存过期时把**唯一**的同步读（Django cache 的 ``get_many``）挪到线程池——
+        ``to_thread`` 只出现在冷却表刷新这一处，它不是主路径：TTL 内直接命中进程内缓存，
+        而满载重试远比冷却表刷新频繁。其余异步路径（占槽/释放/续期/在飞数）一律走
+        ``redis.asyncio``，不经过线程池。
+        """
+        cached = self._fresh_shared_cooling(time.monotonic(), key_cooling_cache_seconds())
+        if cached is not None:
+            return cached
+        return await asyncio.to_thread(self._refresh_shared_cooling)
+
+    def _remember_shared_cooling(self, api_key: str, health: Any) -> None:
+        """就地更新冷却短缓存，让**本进程**刚写的冷却下一次抢槽立刻生效。
+
+        ``health`` 是新的 :class:`key_health.KeyHealth`，或 ``None`` 表示该 Key 已恢复。
+        抓取时刻保持不变：本地写入不应延长「别的进程状态」的新鲜度预算。
+
+        刻意不取 ``self._lock``：调用方 :meth:`_release_bookkeeping` 已持锁（``threading.Lock``
+        不可重入），而这里只做「拼一个新 dict 再整体替换」——GIL 下是原子的，并发丢掉
+        一次合并的代价只是多刷新一次缓存。
+        """
+        entry = self._shared_cooling_cache.get(self.provider)
+        if entry is None:
+            return
+        fetched_at, mapping = entry
+        merged = dict(mapping)
+        if health is None:
+            if api_key not in merged:
+                return
+            merged.pop(api_key, None)
+        else:
+            merged[api_key] = health
+        self._shared_cooling_cache[self.provider] = (fetched_at, merged)
 
     def _mark_shared(self, api_key: str, seconds: float, reason: str) -> None:
         if not self.provider or not api_key:
             return
         try:
-            from apps.core.llm.key_health import mark_cooling
+            from apps.core.llm.key_health import KeyHealth, mark_cooling
 
             mark_cooling(self.provider, api_key, seconds, reason)
         except CACHE_ERRORS:  # pragma: no cover
             logger.debug("写跨进程 Key 健康失败", exc_info=True)
+            return
+        self._remember_shared_cooling(api_key, KeyHealth(remaining=max(0.0, float(seconds)), reason=reason))
 
     def _clear_shared(self, api_key: str) -> None:
         if not self.provider or not api_key:
@@ -789,6 +1092,8 @@ class KeyPool:
             clear_cooling(self.provider, api_key)
         except CACHE_ERRORS:  # pragma: no cover
             logger.debug("清跨进程 Key 健康失败", exc_info=True)
+            return
+        self._remember_shared_cooling(api_key, None)
 
     def is_cooling(self, idx: int, model: str = "") -> bool:
         """该 ``(Key, 模型)`` 组合是否处于失败冷却中。"""
@@ -805,10 +1110,21 @@ class KeyPool:
         with self._lock:
             return list(self._active)
 
-    def snapshot(self) -> list[dict[str, Any]]:
-        """冷却/失败的只读快照（**不含 key 明文**，只用下标，供 Admin/日志/Broker 观测）。"""
+    async def aactive_counts(self) -> list[int]:
+        """:meth:`active_counts` 的异步孪生：在飞数走 ``await ainflight_counts``。
+
+        返回语义与同步属性逐项相同（Redis 不可用返回进程内计数）。
+        """
+        if self.provider and self.keys:
+            remote = await redis_lease.ainflight_counts(self.provider, self.keys, key_ids=self._ensure_key_ids())
+            if remote is not None:
+                return remote
+        with self._lock:
+            return list(self._active)
+
+    def _snapshot_rows(self, active: list[int]) -> list[dict[str, Any]]:
+        """用给定的在飞数拼快照行（同步/异步共用，保证两条路径的字段一字不差）。"""
         now = time.monotonic()
-        active = self.active_counts
         with self._lock:
             rows: list[dict[str, Any]] = []
             keys = set(self._failed_until) | set(self._reason) | set(self._fails)
@@ -826,6 +1142,14 @@ class KeyPool:
                     }
                 )
             return rows
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """冷却/失败的只读快照（**不含 key 明文**，只用下标，供 Admin/日志/Broker 观测）。"""
+        return self._snapshot_rows(self.active_counts)
+
+    async def asnapshot(self) -> list[dict[str, Any]]:
+        """:meth:`snapshot` 的异步孪生（在飞数走 ``await aactive_counts``）。"""
+        return self._snapshot_rows(await self.aactive_counts())
 
 
 # ─── 进程级池注册表 ──────────────────────────────────────────────────────────

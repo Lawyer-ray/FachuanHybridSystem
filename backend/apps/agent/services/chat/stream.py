@@ -386,6 +386,7 @@ async def stream_chat(
     idempotency_key: str = "",
     persist_assistant: bool = True,
     memo: Any | None = None,
+    detachable: bool = True,
     agent_kind: str = "",
     model: str | None = None,
     api_key: str | None = None,
@@ -427,6 +428,17 @@ async def stream_chat(
         memo: 与 ``persist_assistant=False`` 配套的可变容器（``dual.StreamMemo``）。
             本函数把本轮 ``run_id``、已流出的正文与 metadata 写进去，供调用方
             自行落库。类型用 ``Any`` 是为了不让编排层 import 调用方模块。
+        detachable: 客户端断开时这一轮是否**尝试**交给后台续跑（默认 ``True``，见
+            ``detached.py``）。注意「尝试」：交接前要过 ``detached.stream_is_live``
+            ——转发流已经被取消打死时不交接，按取消收尾（``truncated`` +
+            ``finish_reason=cancelled``）。**多栏断连的常态就是那一支**：
+            ``_close_round`` 先对每条 lane task ``task.cancel()``，取消落在
+            ``agen.__anext__()`` 里就把转发流一起打死了。所以多栏**不保证**任何一栏
+            续跑完（只有单栏才真能跑完，见 ``multi.py`` 模块说明）。
+            **谁不该可 detached**：正文落库权在调用方、跑完也没有读者的栏——即
+            多答的次答（``persist_assistant=False``）。它们交出去只是白占一个池槽 +
+            真实 token（最长 ``DETACHED_TIMEOUT_S``），所以传 ``False`` 让本轮在
+            断开时就结束（后端照旧关掉）。
         agent_kind: 本轮**用哪个后端**跑。默认空串 = 用会话自己的
             ``session.agent_kind``（单后端路径的唯一口径）。双答路径必须显式
             传：同一个会话要同时跑主/次两个后端，靠会话字段选后端会让两次调用
@@ -626,8 +638,35 @@ async def stream_chat(
         except (GeneratorExit, asyncio.CancelledError):
             # 客户端断开（含前端「点停止」）：**不再 abort 后端**，把还活着的转发流
             # 交给后台任务跑完并落库（见 detached.py）。行为变更：按下停止后这一轮
-            # 仍会在后台跑完，前端刷新历史才看得到完整回答。
-            state.hand_off(watched)
+            # 仍会在后台跑完、前端刷新历史才看得到完整回答——**前提是转发流还活着**
+            # （单栏就是这样；多栏的取消已经把它打死，见下方 else 分支）。
+            #
+            # ``detachable=False`` 的栏例外：它们的正文落库权在调用方手里（见
+            # 参数说明），交接出去跑完的那一段没有任何读者。这些栏回到「断开即
+            # 结束」的旧语义——后端仍由下面的 finally 关掉（``not state.detached``
+            # 那一支），只是不再续跑。
+            #
+            # ``detachable=True`` 也不等于一定交接：多栏断连时 ``_close_round`` 的
+            # 取消通常已经打死了这条转发流（见 ``detached.stream_is_live``），走的
+            # 就是下面那个 else 分支。所以「多栏断连后主栏会在后台跑完」不是承诺。
+            if detachable:
+                if detached.stream_is_live(watched):
+                    state.hand_off(watched)
+                else:
+                    # 转发流已经被取消打死（多栏断连的真实路径：取消落在
+                    # ``agen.__anext__()`` 里，见 ``detached.stream_is_live``）。
+                    # 交接一条死流 = 后台任务 0 帧秒退 + 半截正文被记成「跑完了」；
+                    # 宁可按取消收尾（``truncated`` + 非 ok），也不让假绿落库。
+                    follow_ok = False
+                    error_kind = detached.DETACHED_CANCELLED_KIND
+                    # 留一条 warn：这一轮是**被腰斩**的（律师看到的是半截回答）。
+                    # 不打日志的话，「护栏接住了几次」在运维侧不可见，只能靠库里
+                    # 的 truncated 逐条去翻。
+                    logger.warning(
+                        "客户端断开 session=%s，转发流已被取消打死，不交接（按取消收尾，已流出 %s 段）",
+                        session.pk,
+                        len(state.parts),
+                    )
             raise
         finally:
             # 后端那侧必须被关掉：它的 finally 要注销 live session、收掉挂起的
@@ -644,11 +683,14 @@ async def stream_chat(
                 task.add_done_callback(persist._log_task_failure)
 
     except (GeneratorExit, asyncio.CancelledError):
-        # 客户端断开/中止：本轮已交给后台任务续跑（见上面内层 ``hand_off``），这里
-        # 只做记录并按生成器语义上抛。真正把「停」传递给 pi 的动作已不存在——
-        # 断连不再等于中止。
+        # 客户端断开/中止：可交接的轮次已交给后台任务续跑（见上面内层 ``hand_off``），
+        # 不可交接的栏（``detachable=False``）就此结束。两种都只做记录并按生成器
+        # 语义上抛。真正把「停」传递给 pi 的动作已不存在——断连不再等于中止。
         cancelled = True
-        logger.info("客户端断开 session=%s，本轮转后台续跑（已流出 %s 段）", session.pk, len(state.parts))
+        if state.detached:
+            logger.info("客户端断开 session=%s，本轮转后台续跑（已流出 %s 段）", session.pk, len(state.parts))
+        else:
+            logger.info("客户端断开 session=%s，本栏不交接、就此结束（已流出 %s 段）", session.pk, len(state.parts))
         raise
     except PiNotAvailableError as exc:
         follow_ok = False

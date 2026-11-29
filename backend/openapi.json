@@ -11078,6 +11078,212 @@
         ]
       }
     },
+    "/api/v1/contracts/oa/lookup": {
+      "post": {
+        "operationId": "apps_contracts_api_oa_link_api_lookup_oa_guids",
+        "summary": "Lookup Oa Guids",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLookupOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "按律所 OA 案号查案件 GUID（纯 HTTP 只读；用请求者本人的 OA 凭证）。",
+        "tags": [
+          "律所OA对接"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OaLookupIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/oa/preview": {
+      "post": {
+        "operationId": "apps_contracts_api_oa_link_api_preview_oa_project",
+        "summary": "Preview Oa Project",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaPreviewOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "按律所ID 拉 OA 案件详情，返回「新建合同」所需的回填数据（不写库）。",
+        "tags": [
+          "律所OA对接"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OaPreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/oa/link": {
+      "post": {
+        "operationId": "apps_contracts_api_oa_link_api_link_contract_to_oa",
+        "summary": "Link Contract To Oa",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLinkOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把 OA 里**已经建好**的卷同步到合同上（案号 / 详情链接 / 律所ID）。\n\n`case_no` 为空时用合同上已有的案号（`law_firm_oa_case_number`）。\n多命中不猜：`matched>1` 且 `guids` 非空，由前端让律师选一个再来。",
+        "tags": [
+          "律所OA对接"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OaLinkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/intake/options": {
+      "get": {
+        "operationId": "apps_contracts_api_intake_api_intake_options_view",
+        "summary": "Intake Options View",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeOptionsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "可选模型 / 支持的文件类型 / 大小上限（前端据此渲染拖拽区）。",
+        "tags": [
+          "AI导入合同"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/intake/analyze": {
+      "post": {
+        "operationId": "apps_contracts_api_intake_api_intake_analyze_view",
+        "summary": "Intake Analyze View",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeAnalyzeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "接收一份合同文件，LLM 解析成「可回填新建表单」的草稿（不写业务表）。",
+        "tags": [
+          "AI导入合同"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "format": "binary",
+                    "title": "File",
+                    "type": "string"
+                  },
+                  "model": {
+                    "default": "",
+                    "title": "Model",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "title": "MultiPartBodyParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/automation/document-processor/process": {
       "post": {
         "operationId": "apps_automation_api_document_processor_api_process_document",
@@ -27017,10 +27223,13 @@
             "name": "limit",
             "schema": {
               "default": 20,
+              "description": "返回条数（1–50）；越界 422",
+              "maximum": 50,
               "title": "Limit",
               "type": "integer"
             },
-            "required": false
+            "required": false,
+            "description": "返回条数（1–50）；越界 422"
           }
         ],
         "responses": {
@@ -27039,7 +27248,7 @@
             }
           }
         },
-        "description": "本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。\n\n为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——\n律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。\n``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底）。",
+        "description": "本会话派出的子任务清单（最近的在前；含失败/超时，**不限 status**）。\n\n为什么要有这个端点：``AgentSubtask`` 此前只有预算闸在写，没有任何读路径——\n律师看不到子任务跑成什么样，只能看到主 agent 一句「我先去查」。\n``limit`` 上限 50（并发上限是 3，这里只是给历史长会话兜底），由 ``Query(le=50)``\n在入口挡住——超限是 422，不是静默截断。",
         "tags": [
           "Agent 会话"
         ],
@@ -27437,7 +27646,7 @@
             }
           }
         },
-        "description": "追加一轮：agent 干完当前所有活后再跑这条。",
+        "description": "追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。",
         "tags": [
           "Agent 对话"
         ],
@@ -27485,7 +27694,7 @@
             }
           }
         },
-        "description": "撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮）。",
+        "description": "撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。",
         "tags": [
           "Agent 对话"
         ],
@@ -40022,6 +40231,19 @@
             ],
             "title": "律所OA案件编号"
           },
+          "law_firm_oa_guid": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "律所 OA 案件 GUID（keyid），可通过「查询ID」按钮按案号自动获取",
+            "title": "律所ID"
+          },
           "contract_parties": {
             "items": {
               "$ref": "#/components/schemas/ContractPartyOut"
@@ -43999,6 +44221,171 @@
           }
         },
         "title": "ContractStagesIn",
+        "type": "object"
+      },
+      "OaLookupOut": {
+        "properties": {
+          "guids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Guids",
+            "type": "array"
+          }
+        },
+        "title": "OaLookupOut",
+        "type": "object"
+      },
+      "OaLookupIn": {
+        "properties": {
+          "case_no": {
+            "title": "Case No",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_no"
+        ],
+        "title": "OaLookupIn",
+        "type": "object"
+      },
+      "OaPreviewOut": {
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Data",
+            "type": "object"
+          }
+        },
+        "title": "OaPreviewOut",
+        "type": "object"
+      },
+      "OaPreviewIn": {
+        "properties": {
+          "guid": {
+            "title": "Guid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "guid"
+        ],
+        "title": "OaPreviewIn",
+        "type": "object"
+      },
+      "OaLinkOut": {
+        "properties": {
+          "matched": {
+            "default": 0,
+            "title": "Matched",
+            "type": "integer"
+          },
+          "guids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Guids",
+            "type": "array"
+          },
+          "case_number": {
+            "default": "",
+            "title": "Case Number",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          },
+          "guid": {
+            "default": "",
+            "title": "Guid",
+            "type": "string"
+          }
+        },
+        "title": "OaLinkOut",
+        "type": "object"
+      },
+      "OaLinkIn": {
+        "properties": {
+          "case_no": {
+            "default": "",
+            "title": "Case No",
+            "type": "string"
+          },
+          "guid": {
+            "default": "",
+            "title": "Guid",
+            "type": "string"
+          }
+        },
+        "title": "OaLinkIn",
+        "type": "object"
+      },
+      "IntakeOptionsOut": {
+        "properties": {
+          "models": {
+            "default": [],
+            "items": {},
+            "title": "Models",
+            "type": "array"
+          },
+          "default_model": {
+            "default": "",
+            "title": "Default Model",
+            "type": "string"
+          },
+          "accept": {
+            "default": "",
+            "title": "Accept",
+            "type": "string"
+          },
+          "max_upload_mb": {
+            "default": 20,
+            "title": "Max Upload Mb",
+            "type": "integer"
+          },
+          "llm_ready": {
+            "default": false,
+            "title": "Llm Ready",
+            "type": "boolean"
+          }
+        },
+        "title": "IntakeOptionsOut",
+        "type": "object"
+      },
+      "IntakeAnalyzeOut": {
+        "properties": {
+          "draft": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Draft",
+            "type": "object"
+          },
+          "document": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Document",
+            "type": "object"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "title": "IntakeAnalyzeOut",
         "type": "object"
       },
       "DocumentProcessOut": {

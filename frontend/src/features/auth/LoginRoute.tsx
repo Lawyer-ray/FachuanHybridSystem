@@ -71,9 +71,15 @@ export function LoginRoute() {
   useEffect(() => {
     if (state !== 'checking') return undefined
     let cancelled = false
-    void restoreSessionOnce().then((result) => {
-      if (!cancelled) setState(result)
-    })
+    void restoreSessionOnce()
+      .then((result) => {
+        if (!cancelled) setState(result)
+      })
+      .catch(() => {
+        // 恢复链路意外抛错（正常情况下 session-restore 自己已兜成 anonymous，这里是最后一道）：
+        // 不接住的话 state 永远停在 'checking'，用户被钉在「正在恢复登录态…」上只能手改地址
+        if (!cancelled) setState('anonymous')
+      })
     return () => {
       cancelled = true
     }

@@ -147,18 +147,23 @@ export function DealDetailPage() {
   const steps = useMemo(() => chainSteps(trimPlan(plan)), [plan])
   const ambiguous = useMemo(() => ambiguousStages(plan), [plan])
 
-  /* 三个创建动作都接了真实表单：记日志 / 新增期限 / 新建下一程序案件
-     （见 AddLogDialog / AddDeadlineDialog / AddCaseDialog） */
+  /* 三个创建动作都接了真实表单：记日志（案件卡内联输入）/ 新增期限 / 新建下一程序案件
+     （见 CaseSection + quick-capture / AddDeadlineDialog / AddCaseDialog） */
   const onCreateNext = useCallback(() => setCaseOpen(true), [])
 
-  /** 正在记日志的案件（null = 弹窗关闭）。日志归属**具体案件**，所以带 id + 程序名 */
-  const [logTarget, setLogTarget] = useState<{ id: number; label: string } | null>(null)
   /** 新增期限弹窗（右栏「期限」节的 ＋ 新增） */
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   /** 新建下一程序案件弹窗 */
   const [caseOpen, setCaseOpen] = useState(false)
-  /** 「办理」抽屉：立案 / 担保 / OA / 归档（四件事一个入口，案件卡不变工具栏） */
-  const [actionsFor, setActionsFor] = useState<{ id: number; label: string } | null>(null)
+  /**
+   * 「办理」抽屉。`id` 是当前案件：
+   * - 从案件卡打开 → 有 id，抽屉同时给出「本案级」（一张网立案 / 担保）与「项目级」（OA 立案 / 归档）；
+   * - 从页头打开 → `null`，只给项目级（OA 立案 / 归档）。
+   * 两处共用同一个抽屉和同一份运行态，区别只在作用域，不在两套代码。
+   */
+  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string; numbers: string[] } | null>(
+    null,
+  )
   /**
    * 「关联前序案件」正在补血缘的案件（null = 弹窗关闭）。
    *
@@ -193,10 +198,6 @@ export function DealDetailPage() {
 
   const onAddPayment = useCallback(() => setPayOpen(true), [])
 
-  /** 传发票弹窗：先开票后付款的入口（票挂合同名下，见 InvoicePoolDialog） */
-  const [invoiceOpen, setInvoiceOpen] = useState(false)
-  const onOpenInvoices = useCallback(() => setInvoiceOpen(true), [])
-
   // 本页就是「这个委托」——把全局助手绑到该委托的业务上下文（详见 use-deal-detail-page）
   useDealCopilotContext(deal, '委托详情')
 
@@ -230,7 +231,11 @@ export function DealDetailPage() {
   }
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
-      <DetailHeader deal={deal} stageChips={showStepper ? undefined : stageChips} />
+      <DetailHeader
+        deal={deal}
+        stageChips={showStepper ? undefined : stageChips}
+        onOpenActions={() => setActionsFor({ id: null, label: '', numbers: [] })}
+      />
 
       {shape === 'multi' ? (
         <CaseOverview cases={ordered} onJump={jump} />
@@ -267,7 +272,6 @@ export function DealDetailPage() {
             moneyRows={money}
             onAddDue={() => setDeadlineOpen(true)}
             onAddPayment={onAddPayment}
-            onOpenInvoices={onOpenInvoices}
             onMoneyChanged={onMoneyChanged}
             onOpenFile={openContractFile}
             onReviewFile={(f) => setReviewTarget(f)}
@@ -323,7 +327,7 @@ export function DealDetailPage() {
                         c={c}
                         ambiguous={ambiguous.has(c.proc)}
                         highlighted={hl === c.id}
-                        onAddLog={setLogTarget}
+                        onLogSaved={onScheduleChanged}
                         onOpenActions={setActionsFor}
                         onOpenFile={openCaseFile(c.id)}
                         onDraft={draft.openFor}
@@ -364,8 +368,6 @@ export function DealDetailPage() {
         payOpen={payOpen}
         onPayClose={() => setPayOpen(false)}
         onPaymentSaved={onMoneyChanged}
-        invoiceOpen={invoiceOpen}
-        onInvoiceClose={() => setInvoiceOpen(false)}
         caseOpen={caseOpen}
         onCaseClose={() => setCaseOpen(false)}
         onCaseSaved={(caseId) => {
@@ -373,8 +375,6 @@ export function DealDetailPage() {
           refetchContractAndCases(queryClient, contractId)
           setNewCaseId(caseId)
         }}
-        logTarget={logTarget}
-        onLogClose={() => setLogTarget(null)}
         onScheduleSaved={onScheduleChanged}
         deadlineOpen={deadlineOpen}
         onDeadlineClose={() => setDeadlineOpen(false)}
@@ -391,13 +391,21 @@ export function DealDetailPage() {
         onSaved={() => refetchContractAndCases(queryClient, contractId)}
       />
 
-      {/* 办理：一张网立案 / 申请担保 / OA 立案 / 项目归档 */}
+      {/* 办理（分两层）：项目级 OA 立案 / 项目归档；本案级 一张网立案 / 申请担保 */}
       <CaseActionsSheet
         open={actionsFor !== null}
         onClose={() => setActionsFor(null)}
-        caseId={actionsFor?.id ?? 0}
+        caseId={actionsFor?.id ?? null}
         caseLabel={actionsFor?.label ?? ''}
+        caseNumbers={actionsFor?.numbers ?? []}
         contractId={contractId}
+        contractName={deal.client}
+        litigation={deal.lit}
+        invoicedAmount={deal.totalInvoiced}
+        oaCaseNumber={deal.no}
+        oaUrl={deal.oaUrl}
+        oaGuid={deal.oaGuid}
+        archived={deal.status === 'archived'}
         onChanged={() => refetchContractAndCases(queryClient, contractId)}
       />
     </main>

@@ -151,6 +151,10 @@ export async function replayMissedFrames(
  * 只排**一次**、不轮询、不递归：断线续跑的后端会把这一轮跑到自然结束再落库，
  * 常见落库时机是「断线后几秒到几分钟」。排一次延迟刷新能让「结果稍后自动出现」
  * 不是一句空话，又不至于变成又一条后台轮询（轮询会把多标签页一起打爆）。
+ *
+ * 一次之后的接力不在这里：`hooks/use-active-session.ts` 的 8 秒定时器每拍都拉
+ * 后台清单，清单由非空变空即为「后台跑完了」，由它触发一次历史刷新（后端
+ * detached 上限 1800s，靠这里的一次性定时器覆盖不了）。
  */
 const DISCONNECT_RECONCILE_MS = 8_000
 
@@ -179,7 +183,7 @@ async function fetchHistoryCoveringAnswers(
 }
 
 /**
- * 断线对账：**只在服务端历史确实覆盖了本轮时才替换转录**，否则保留本地正文。
+ * 断线对账（保守）：**只在服务端历史确实覆盖了本轮时才替换转录**，否则保留本地正文。
  *
  * 为什么不能无脑 `refreshHistory()`：它是整段替换（`store/session.ts` 的
  * `messages: historyToMessages(rows)`），而真实断线最常见的位置是「长工具调用
@@ -190,8 +194,16 @@ async function fetchHistoryCoveringAnswers(
  * 因此：
  * - 历史已覆盖本轮 → 整段替换（拿回权威版本，含引用/用量等落库事实）；
  * - 没覆盖 → **不换**，保留本地正文 + 截断标记，并排一次延迟对账。
+ *
+ * 两个调用点（EOF 断流的 `settleAfterStream`、以及浏览器里 `read()` 直接 reject 的
+ * `turn-send` catch 分支）必须用**同一份**判据：catch 那一版原先是 `switchSession`，
+ * 先清空再灌历史，长工具中途断线时屏幕上流出的正文会整段消失。
+ *
+ * 不在这里写 `truncated`：只有调用方知道**本轮是哪几个气泡**（`laneIds`），在这里按
+ * `streaming` 扫全场会误伤下一轮刚开的气泡（与 {@link markInterrupted} 同一个坑）。
+ * 调用方先 `markInterrupted` 再调本函数，顺序不能反。
  */
-async function reconcileAfterDisconnect(sessionId: string, get: CopilotGet): Promise<void> {
+export async function reconcileOrKeep(sessionId: string, get: CopilotGet): Promise<void> {
   if (get().sessionId !== sessionId) return
   const rows = await fetchHistoryCoveringAnswers(sessionId, countLocalAssistants(get))
   if (rows) {
@@ -230,12 +242,17 @@ export async function settleAfterStream(args: SettleTurnArgs): Promise<void> {
     lanes,
     doneKinds: outcome.doneKinds,
     sessionLevelDone: outcome.sessionLevelDone,
+    // done 上的轮级结论 + error 帧的栏归属：只看 doneKinds 会把「先跑半段、出错、
+    // 再发 done」的栏当成完整结束（见 domain/stream-guard 的 StreamEndFacts）
+    finishReasons: outcome.finishReasons,
+    errorKinds: outcome.errorKinds,
   })
-  // 只标缺 done 的那几栏（不能把跑完的栏也标中断）；单栏归「整轮气泡」的旧口径
+  // 归得到栏就只标那几栏（不能把跑完的栏也标中断）；归不到 = 单栏/会话级 done，
+  // 按「整轮气泡」的旧口径标本轮全部
   if (verdict.truncated) {
     markInterrupted(
       set,
-      verdict.missingLanes.length > 0 ? new Set(verdict.missingLanes.map(laneIdOf)) : laneIds,
+      verdict.incompleteLanes.length > 0 ? new Set(verdict.incompleteLanes.map(laneIdOf)) : laneIds,
     )
   }
   // 主动停止与异常结束：本轮还在转圈的工具行不会再等到 `tool_result`，一律结算成
@@ -254,6 +271,6 @@ export async function settleAfterStream(args: SettleTurnArgs): Promise<void> {
     // （审批卡挂到别人的会话上）。切会话时会先 stop()，这里只是兵家大忌的兜底。
     if (get().sessionId !== sessionId) return
     await replayMissedFrames(sessionId, outcome.lastEventId, handlers)
-    await reconcileAfterDisconnect(sessionId, get)
+    await reconcileOrKeep(sessionId, get)
   }
 }

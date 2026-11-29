@@ -105,6 +105,7 @@ describe('classifyError：code 优先', () => {
       'auth_failed',
       'session_not_found',
       'too_many_agents',
+      'turn_still_running',
     ]
     for (const code of backendCodes) {
       const e = classifyError({ code, message: '出错了' })!
@@ -151,13 +152,14 @@ describe('classifyError：code 优先', () => {
 })
 
 describe('classifyError：旧后端（无 code）走文案兜底', () => {
-  it('断流：可重发 + 提示已生成内容仍在', () => {
-    const e = classifyError('连接中断，请重试')!
+  it('断线：**不**推重发，只说已保留 + 稍后刷新（重发带新幂等键，后端会真的多跑一轮）', () => {
+    const e = classifyError('连接中断，已保留当前内容')!
     expect(e.code).toBe('backend_unavailable')
     expect(e.kind).toBe('network')
     expect(e.rawCode).toBe('')
-    expect(e.resendable).toBe(true)
-    expect(e.hint).toContain('再发一次')
+    expect(e.resendable).toBe(false)
+    expect(e.hint).toContain('刷新')
+    expect(e.hint).not.toContain('原样再发')
   })
 
   it('EOF 未见 done 单独成一类（warn，不是 error）', () => {
@@ -381,5 +383,30 @@ describe('duplicate_message（幂等键命中）', () => {
     expect(isDuplicateMessageCode('rate_limited')).toBe(false)
     expect(isDuplicateMessageCode(undefined)).toBe(false)
     expect(isDuplicateMessageCode('')).toBe(false)
+  })
+})
+
+/**
+ * 同会话上一轮仍在跑（`turn_still_running`）：**也不是失败**。
+ *
+ * 断线后本轮交给后台续跑（≤1800s），live session 没释放，此时再发一句会被并发
+ * 闸门挡下。归成 unknown 的代价是律师看到一条假故障（“Agent 运行失败”）→ 去
+ * 重发 / 去报障，而他等的那份答案正在后台写。
+ */
+describe('turn_still_running（上一轮仍在后台）', () => {
+  it('按 code 归类：turn_ended / info / 不可原样重发 / 不给按钮', () => {
+    const e = classifyError({
+      code: 'turn_still_running',
+      scope: 'request',
+      message: '上一轮仍在后台继续跑，请稍候再发；也可以刷新本会话，答案写完后会直接出现',
+    })!
+    expect(e.code).toBe('turn_still_running')
+    expect(e.kind).toBe('turn_ended')
+    expect(e.severity).toBe('info')
+    // 本轮还没结束，此刻原样再发只会再撞同一道闸门
+    expect(e.resendable).toBe(false)
+    expect(errorActions(e)).toEqual([])
+    // 提示必须可执行：等 / 刷新，而不是「稍后重试」
+    expect(e.hint).toContain('刷新')
   })
 })

@@ -18,6 +18,17 @@ describe('sanitizeRedirect', () => {
     expect(sanitizeRedirect('//evil.com/path')).toBe('/')
   })
 
+  it('拒绝反斜杠变体（部分浏览器把 /\\evil.com 解析成站外）', () => {
+    expect(sanitizeRedirect('/\\evil.com')).toBe('/')
+    expect(sanitizeRedirect('\\/evil.com')).toBe('/')
+  })
+
+  it('登录页自己不算落点（否则回调完原地打转）', () => {
+    expect(sanitizeRedirect('/login')).toBe('/')
+    expect(sanitizeRedirect('/login?from=%2Fprojects')).toBe('/')
+    expect(sanitizeRedirect('/login#top')).toBe('/')
+  })
+
   it('拒绝带协议的绝对地址', () => {
     expect(sanitizeRedirect('https://evil.com')).toBe('/')
     expect(sanitizeRedirect('http://evil.com/path')).toBe('/')

@@ -115,8 +115,8 @@ export const socialAuthApi = {
       .json<SocialTokenExchangeResponse>()
 
     // token 落 localStorage 是 API 层的责任（与 authApi.login 同一约定）。
-    // 漏了这步，回调页跳回受保护路由时 RequireAuth 只看 hasToken()，会把刚
-    // 登录成功的用户立刻打回登录页——表现就是「扫码后闪回登录页」。
+    // 漏了这步，回调页跳回受保护路由时 RequireAuth 用 hasUsableSession() 判定，
+    // 没有可用凭证会把刚登录成功的用户立刻打回登录页——「扫码后闪回登录页」。
     if (data.success && data.access && data.refresh) {
       setTokens({ access: data.access, refresh: data.refresh })
     }

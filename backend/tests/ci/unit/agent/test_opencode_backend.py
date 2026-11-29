@@ -192,7 +192,8 @@ class TestTranslate:
     def test_paused_update_emits_status_frame_not_result(self, caplog: pytest.LogCaptureFixture) -> None:
         """``paused`` **不是终态**：不许发 ``tool_result``（工具行会提前结账），
         但必须发一条带 ``status="paused"`` 的 ``tool_call`` 续帧——否则「暂停等外部
-        资源」与「卡死」在界面上长得一模一样（v27.32.x 起 wire 上有这个一等字段）。"""
+        资源」与「卡死」在界面上长得一模一样（`v27.31.9` 起 wire 上有这个一等字段，
+        原号 `v27.32.2`，已归并）。"""
         with caplog.at_level(logging.DEBUG, logger=mod.logger.name):
             frames = self.backend._translate(
                 self._update(sessionUpdate="tool_call_update", toolCallId="c6", status="paused"),

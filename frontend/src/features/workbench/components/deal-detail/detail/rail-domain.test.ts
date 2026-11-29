@@ -60,6 +60,7 @@ function makeDeal(over: Partial<WorkbenchDeal> = {}): WorkbenchDeal {
     isFiled: true,
     filingNo: '2025_MS_HT_0031',
     oaUrl: '',
+    oaGuid: '',
     customTerms: '',
     parties: { client: '某银行', other: '某公司' },
     partiesAll: [

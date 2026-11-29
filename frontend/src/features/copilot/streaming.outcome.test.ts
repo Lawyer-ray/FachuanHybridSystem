@@ -152,3 +152,48 @@ describe('done.message_id → onDoneMessageId', () => {
     expect(outcome.sessionLevelDone).toBe(true)
   })
 })
+
+/**
+ * `done.finish_reason`：这一轮怎么结束的（**轮级**结论）。
+ *
+ * `sawDone` 只回答「有没有收到收尾信号」，答不了「跑成没有」：一栏可以先跑出半段、
+ * 出错、再发 done。所以它必须单独记账，并交给 handler（分栏账）与收尾判定
+ * （domain/stream-guard）——否则这个契约字段前端一个字都不消费。
+ */
+describe('finish_reason：轮级结论 + 出过 error 的栏', () => {
+  it('done 上的 finish_reason 记进收尾账（去重）并交给 onDone', async () => {
+    const onDone = vi.fn()
+    const outcome = await consumeAgentStream(
+      sseResponse([
+        'data: {"type":"done","session_id":"s-1","agent":"pi","finish_reason":"degraded"}\n\n',
+        'data: {"type":"done","session_id":"s-1","agent":"dsh","finish_reason":"degraded"}\n\n',
+      ]),
+      handlers({ onDone }),
+    )
+    expect(outcome.finishReasons).toEqual(['degraded'])
+    // 后端把轮级结论盖在每一栏的 done 上：handler 收到的也是同一个值
+    expect(onDone).toHaveBeenCalledWith(undefined, { kind: 'pi', runId: '' }, 'degraded')
+    expect(onDone).toHaveBeenCalledWith(undefined, { kind: 'dsh', runId: '' }, 'degraded')
+  })
+
+  it('旧后端不带这个字段：缺省按 ok（不能因此把每一轮都记成「没跑成」）', async () => {
+    const outcome = await consumeAgentStream(
+      sseResponse(['data: {"type":"done","session_id":"s-1","agent":"pi"}\n\n']),
+      handlers(),
+    )
+    expect(outcome.finishReasons).toEqual(['ok'])
+  })
+
+  it('error 帧按帧里的 agent 归栏（「哪一栏没跑成」的唯一归属）', async () => {
+    const outcome = await consumeAgentStream(
+      sseResponse([
+        'data: {"type":"error","message":"次答炸了","agent":"dsh"}\n\n',
+        'data: {"type":"error","message":"次答又炸了","agent":"dsh"}\n\n',
+        // 没有 agent 的 error 帧不塞空串：归不到栏就是整轮（见 classifyStreamEnd）
+        'data: {"type":"error","message":"服务端拒绝"}\n\n',
+      ]),
+      handlers(),
+    )
+    expect(outcome.errorKinds).toEqual(['dsh'])
+  })
+})

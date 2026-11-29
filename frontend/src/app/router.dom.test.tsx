@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 /**
- * 路由表里两条**有语义**的行为（jsdom）。
+ * 路由表里三处**有语义**的行为（jsdom）。
  *
- * 只测这两处、不测整张路由表：其余路由都是「路径 → 页面组件」的直连，
- * 真正行为在页面自己身上（各自有测试）。而下面两条藏着真故障：
+ * 只测这三处、不测整张路由表：其余路由都是「路径 → 页面组件」的直连，
+ * 真正行为在页面自己身上（各自有测试）。而下面三处藏着真故障：
  *
  * 1. `LegacyBindingsRedirect` 必须**保留 query**。旧账号绑定链接是
  *    `/settings/bindings?bound=1`，`bound=` 由设置页里的绑定面板消费；前转时
@@ -12,8 +12,10 @@
  *    `parseInt('12abc')` 得到 **12**，于是 `/bank-litigation/12abc` 悄悄打开
  *    第 12 个案子（合同/案件两套 id 各自独立自增，传错不报错、可能打开到
  *    别人家的案子）。`Number()` 给 NaN，走「案件不存在」分支才对。
+ * 3. `RequireAuth` 的拒绝分支必须把 `pathname + search + hash` **原样**放进
+ *    `state.from`：那是「登录后回原页」的唯一数据来源，漏掉 search/hash 就落到别处。
  *
- * 两个被测函数是模块内私有的，所以用真实路由表驱动：
+ * 上述逻辑都在模块内（`RequireAuth` 也是私有的），所以用真实路由表驱动：
  * - `./shell/AppShell` 换成带 `<Outlet />` 的薄桩（用它自己的 `<Routes>` 会把
  *   子路由吃掉，父路由上的页面根本渲染不出来）；
  * - `./preload` 与 `@/features/auth` 也换桩：真实懒加载 chunk 会拉 pdfjs 等
@@ -25,13 +27,23 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Outlet, useLocation, useParams } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// 守卫判据是 hasUsableSession（而不是「有没有 token 字符串」）：这里固定为「已登录」
-vi.mock('@/lib/token', () => ({ hasUsableSession: () => true }))
-vi.mock('@/features/auth', () => ({
-  LoginPage: () => <div data-testid="login">登录页</div>,
-  LoginRoute: () => <div data-testid="login">登录页</div>,
-  SocialCallbackPage: () => <div data-testid="social">回调页</div>,
-}))
+// 守卫判据是 hasUsableSession（而不是「有没有 token 字符串」）：默认「已登录」，
+// 要跑拒绝分支的用例自己翻成 false（beforeEach 复位）
+const session = vi.hoisted(() => ({ usable: true }))
+vi.mock('@/lib/token', () => ({ hasUsableSession: () => session.usable }))
+vi.mock('@/features/auth', async () => {
+  const { useLocation } = await import('react-router')
+  return {
+    LoginPage: () => <div data-testid="login">登录页</div>,
+    // 把 RequireAuth 塞进 state.from 的原地址打出来：页面桩只要证明「值传到了」，
+    // 真正的跳转由 features/auth/LoginRoute.dom.test.tsx 负责
+    LoginRoute: () => {
+      const state = useLocation().state as { from?: string } | null
+      return <div data-testid="login">{state?.from ?? '(无原地址)'}</div>
+    },
+    SocialCallbackPage: () => <div data-testid="social">回调页</div>,
+  }
+})
 
 /** 路由实际交给页面的入参（每次挂载追加一条） */
 const seen = vi.hoisted(() => ({ caseIds: [] as Array<number | null> }))
@@ -108,6 +120,17 @@ function renderAt(path: string) {
 
 beforeEach(() => {
   seen.caseIds.length = 0
+  session.usable = true
+})
+
+describe('RequireAuth 拒绝分支', () => {
+  it('未登录访问受保护页 → 前转 /login，并原样带上 pathname+search+hash', () => {
+    session.usable = false
+    renderAt('/projects/7?tab=x#top')
+
+    // 「登录后回原页」唯一的数据来源：拼错（漏 search / 漏 hash）就回不到原页
+    expect(screen.getByTestId('login').textContent).toBe('/projects/7?tab=x#top')
+  })
 })
 
 describe('未知路径兜底', () => {

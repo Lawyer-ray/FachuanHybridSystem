@@ -685,8 +685,14 @@ meta → activity(thinking|queued)? → delta*/thinking* → tool_call* → tool
 **多栏（多答，`stream_multi` 同时问 N 个 agent）时这条链按栏各一份**：帧都带
 `agent` / `run_id`，按**到达顺序**交错上线（不是左栏跑完再跑右栏），前端逐帧按
 这两个字段分流；`done` 每栏一条、按 `agents` 顺序在**全部栏落库之后**才发；客户端
-断开（按停止）时已流出的正文同样按栏落库。单栏与多栏的区别只在这里，下面这张表
-所有字段对所有栏都成立。
+断开（按停止）时已流出的正文同样按栏落库。
+
+**断连后的差别不只在事件契约上**：**单栏**断连后这一轮会在后台跑完并落库；
+**多栏**断连时 `_close_round` 先 `task.cancel()`，取消打穿栏的转发流 → 不交接，
+**该轮到此结束**——每栏半截正文照样落库，标 `truncated` +
+`finish_reason=cancelled` + `AgentRun.status=CANCELLED`（**没有任何一栏**保证在
+后台续跑，详见 `services/chat/multi.py` 的「断连」一节）。下面这张表所有字段对
+所有栏都成立。
 
 | 事件 | 关键字段 |
 |:-|:-|

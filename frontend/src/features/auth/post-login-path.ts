@@ -9,20 +9,29 @@ import { useLocation } from 'react-router'
 import { ROUTES } from '@/app/paths'
 
 /**
- * 校验 `state.from` 可用作跳转目标（纯函数，便于单测）。
+ * 「站内绝对路径」的唯一判据 —— **所有**把外部字符串丢给 navigate 的地方共用这一份。
+ *
+ * 为什么必须共用：`state.from`（`RequireAuth` 记录的地址）与社交回调页的 `?redirect=`
+ * （直接取自 `window.location.search`，是真正外部可控的）是同一类输入。各写一份判据，
+ * 弱的那份就是开放重定向：抽出来之前 `sanitizeRedirect` 只挡 `//`，漏了 `/\evil.com`。
  *
  * 只接受**站内绝对路径**：
  * - 必须以单个 `/` 开头：`//evil.com` 是协议相对 URL，浏览器会跳到站外；
  * - 反斜杠同理（部分浏览器把 `/\evil.com` 也解析成站外），`/\t` 这类控制字符也挡掉；
  * - 登录页自己不算目标（否则登完原地打转）。
  */
-export function safePostLoginPath(from: unknown): string {
-  if (typeof from !== 'string' || !from.startsWith('/')) return ROUTES.home
-  if (from.startsWith('//') || from.includes('\\')) return ROUTES.home
-  if (from === ROUTES.login || from.startsWith(`${ROUTES.login}?`) || from.startsWith(`${ROUTES.login}#`)) {
-    return ROUTES.home
+export function isSameOriginPath(path: unknown): path is string {
+  if (typeof path !== 'string' || !path.startsWith('/')) return false
+  if (path.startsWith('//') || path.includes('\\')) return false
+  if (path === ROUTES.login || path.startsWith(`${ROUTES.login}?`) || path.startsWith(`${ROUTES.login}#`)) {
+    return false
   }
-  return from
+  return true
+}
+
+/** 校验 `state.from` 可用作跳转目标（纯函数，便于单测）；不可用一律回首页。 */
+export function safePostLoginPath(from: unknown): string {
+  return isSameOriginPath(from) ? from : ROUTES.home
 }
 
 /** 当前应跳转的登录后地址（`RequireAuth` 记录的原地址优先，否则首页） */

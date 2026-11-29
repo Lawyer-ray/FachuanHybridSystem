@@ -10,7 +10,8 @@
  *    下拉本来就窄（`[kimi-2.6 ▾]`），常态挂一行注脚等于把菜单撑高。
  * 3. **年龄措辞在 domain 里**（`describeAge`）：前端只负责把秒数说成人话，**是否
  *    过期由后端判**（TTL 真相在 `backend/apps/agent/backends/qoder_models.py`）。
- *    四档边界各测一遍，因为写错档位不会报错、只会显示一个假年龄。
+ *    四档边界在 `domain/models-age.test.ts`（纯函数归 node 环境），本文件只验它
+ *    在界面上的用法（「清单更新于 4 分钟前 · 后台刷新中」）。
  * 4. **既有降级不被破坏**：`models` 为空时整枚下拉仍然不渲染（后端还没上线该字段
  *    的部署照常用多选菜单）。
  */
@@ -18,7 +19,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { describeAge } from '../domain'
 import { AgentModelPicker } from './AgentModelPicker'
 
 const MODELS = ['kimi-2.6', 'glm53']
@@ -89,33 +89,5 @@ describe('AgentModelPicker：过期清单提示', () => {
     expect(screen.queryByTestId('model-picker-Pi')).toBeNull()
     expect(screen.queryByLabelText(/使用的模型/)).toBeNull()
     expect(screen.queryByText(/后台刷新中/)).toBeNull()
-  })
-})
-
-describe('describeAge：秒数 → 人话（四档边界）', () => {
-  it('不到 1 分钟说「刚刚」', () => {
-    expect(describeAge(0)).toBe('刚刚')
-    expect(describeAge(59)).toBe('刚刚')
-  })
-
-  it('不到 1 小时按分钟取整', () => {
-    expect(describeAge(60)).toBe('1 分钟前')
-    expect(describeAge(3599)).toBe('59 分钟前')
-  })
-
-  it('不到 1 天按小时取整', () => {
-    expect(describeAge(3600)).toBe('1 小时前')
-    expect(describeAge(86399)).toBe('23 小时前')
-  })
-
-  it('1 天及以上按天取整', () => {
-    expect(describeAge(86400)).toBe('1 天前')
-    expect(describeAge(3 * 86400 + 5)).toBe('3 天前')
-  })
-
-  it('负数与非有限值按「刚刚」处理（时钟回拨 / 字段半截不能显示成怪话）', () => {
-    expect(describeAge(-5)).toBe('刚刚')
-    expect(describeAge(Number.NaN)).toBe('刚刚')
-    expect(describeAge(Number.POSITIVE_INFINITY)).toBe('刚刚')
   })
 })

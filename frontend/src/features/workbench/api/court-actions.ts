@@ -1,10 +1,9 @@
 import { createApiClient } from '@/lib/api'
 
-import type { ContractListItem } from '../types'
-import { contractsApi, contractFolderApi } from './client'
-
 /**
- * 项目页「办理」里的四个动作（一张网立案 / 申请担保 / OA 立案 / 归档）的接口层。
+ * 项目页「办理」里**要开浏览器跑**的那三个动作（一张网立案 / 申请担保 / OA 立案）的接口层。
+ *
+ * 归档不在这里：它是项目级、且是「清单 + 一堆材料增删」的形态，整组落在 `./archive`。
  *
  * 三条共同形状（照后端实现，不要"优化"）：
  * 1. **先读 `case-info` 再动手**：法院账号有没有、目录齐不齐、OA 凭证配没配，
@@ -148,38 +147,4 @@ export async function startOaFiling(input: {
 
 export async function getOaFilingSession(sessionId: number): Promise<OaFilingSessionOut> {
   return oaFilingApi.get(`session/${sessionId}`).json<OaFilingSessionOut>()
-}
-
-/** 案卷归档清单（`GET /contracts/{id}/archive/checklist`） */
-export interface ArchiveChecklistItem {
-  code: string
-  name: string
-  required: boolean
-  completed: boolean
-}
-
-export interface ArchiveChecklist {
-  archive_category: string
-  archive_category_label: string
-  compact_archive: boolean
-  items: ArchiveChecklistItem[]
-}
-
-export async function getArchiveChecklist(contractId: number): Promise<ArchiveChecklist> {
-  // 归档端点挂在 `/{contract_id}/…`（与文件夹同前缀），**不是** CRUD 的
-  // `/contracts/{id}`；用错客户端会拿到 404（实测：用 contractsApi 拼出
-  // `/contracts/contracts/448/archive/checklist`）。
-  return contractFolderApi.get(`${contractId}/archive/checklist`).json<ArchiveChecklist>()
-}
-
-/**
- * 归档 = 把项目状态改成「已归档」。
- *
- * 后端副作用要写在按钮旁边：**该项目下所有在办案件会被一并结案，且改回「在办」
- * 不会自动重开**。走合同更新端点（`payload` 包一层、exclude_unset 只改 status）。
- */
-export async function archiveContract(contractId: number): Promise<ContractListItem> {
-  return contractsApi
-    .put(`contracts/${contractId}`, { json: { payload: { status: 'archived' } } })
-    .json<ContractListItem>()
 }

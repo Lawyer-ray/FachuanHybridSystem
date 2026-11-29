@@ -40,12 +40,14 @@ from apps.agent.errors import (
     RateLimitedError,
     SessionNotFoundError,
     TooManyAgentsError,
+    TurnStillRunningError,
     UpstreamTimeoutError,
     project,
     project_message,
 )
 from apps.agent.pi.pool import PoolQueueTimeoutError
 from apps.agent.pi.rpc_client import PiError, PiNotAvailableError
+from apps.agent.services.live_sessions import SessionBusyError
 from apps.agent.sse_types import ErrorEvent
 
 #: ``backend/apps/agent``（本文件在 backend/tests/ci/unit/agent/，上推 4 层到 backend）
@@ -78,6 +80,9 @@ def _wire_emitters() -> Iterator[tuple[str, dict[str, Any]]]:
     )
     # 重复提交（幂等键命中）：显式声明无需 detail——律师能做的只有「等结果 / 刷新会话」。
     yield "stream.duplicate_message", project(DuplicateMessageError())
+    # 同会话上一轮仍在跑（断线转后台续跑期间又发了一句）：同样无需 detail。
+    yield "stream.turn_still_running", project(SessionBusyError("会话 s-1234 已有运行中的对话"))
+    yield "typed.turn_still_running", project(TurnStillRunningError())
     yield "backend.unavailable", project(BackendError(BackendErrorKind.UNAVAILABLE, "gateway 未配置"))
     yield "backend.busy", project(BackendError(BackendErrorKind.BUSY, "池子满"))
     yield "backend.auth", project(BackendError(BackendErrorKind.AUTH, "401"))

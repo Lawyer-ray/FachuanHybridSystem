@@ -207,6 +207,24 @@ class DuplicateMessageError(AgentError):
     default_message: ClassVar[str] = "这条消息已经提交过了，不会重复执行；如未看到结果请稍后刷新本会话"
 
 
+class TurnStillRunningError(AgentError):
+    """同一会话的上一轮还在跑（断线后转后台续跑，未释放 live session）。
+
+    为什么单独一个 code 而不是复用 ``quota_exceeded`` / ``backend_unavailable``：
+    它不是「系统忙」也不是「后端坏了」，而是**有一个明确的、正在进行的任务**占着
+    这个会话——律师看到「运行失败」只会以为出了故障，转而重发或去报障，而真相是
+    他要等的那份答案正在写。同一句话在别处（``duplicate_message``）也是「等结果」，
+    但那是幂等键命中、根本没跑这一轮，两者不能共用一个 code。
+
+    文案必须可执行：此前这条路径落到兜底的「Agent 运行失败，请稍后重试」，用户看完
+    既不知道该等多久也不知道答案还在。
+    """
+
+    code: ClassVar[str] = "turn_still_running"
+    scope: ClassVar[ErrorScope] = "request"
+    default_message: ClassVar[str] = "上一轮仍在后台继续跑，请稍候再发；也可以刷新本会话，答案写完后会直接出现"
+
+
 #: 全部错误类型（顺序 = 文档顺序）。新增错误必须登记：``ERROR_CODES`` 与
 #: ``test_agent_error_codes`` 都从这里取，漏登记 = 它没有稳定 code。
 ERROR_TYPES: tuple[type[AgentError], ...] = (
@@ -221,6 +239,7 @@ ERROR_TYPES: tuple[type[AgentError], ...] = (
     SessionNotFoundError,
     TooManyAgentsError,
     DuplicateMessageError,
+    TurnStillRunningError,
     AgentError,  # unknown：兜底，排最后
 )
 
@@ -254,6 +273,10 @@ ERROR_DETAIL_KEYS: dict[str, frozenset[str]] = {
     # 重复提交：**显式声明无需 detail**。律师要做的动作只有「等结果 / 刷新会话」，
     # 没有任何参数可调；额外塞一个键只会让前端多一次无意义判断。
     "duplicate_message": frozenset(),
+    # 上一轮仍在跑：同样**显式声明无需 detail**。这里刻意不发 ``retry_after_seconds``
+    # ——``SessionBusyError`` 只带会话 id 一句话，抛出点并不知道那一轮还要跑多久
+    # （长任务上限 1800s，编一个「等 30 秒」等于骗用户反复撞同一面墙）。
+    "turn_still_running": frozenset(),
     "unknown": frozenset({"reason", "exc_type"}),
 }
 
@@ -317,8 +340,9 @@ def default_message_for(code: str) -> str:
 def _classify(exc: BaseException) -> tuple[str, ErrorScope, dict[str, Any], str]:
     """异常 → ``(code, scope, detail, message)``。
 
-    四段 ``isinstance`` 对应四类来源，不是 ``switch``：一个异常只会命中第一个
-    （``BackendError`` 与 pi 异常都是 ``RuntimeError`` 的子类，但彼此不继承）。
+    每段 ``isinstance`` 对应一类来源，不是 ``switch``：一个异常只会命中第一个
+    （``BackendError`` / pi 异常 / ``SessionBusyError`` 都是 ``RuntimeError`` 的子类，
+    但彼此不继承，所以先后顺序只影响「先问谁」，不影响结论）。
     """
     if isinstance(exc, AgentError):
         # 不用 ``str(exc)``：抛错点可能把上游原文塞进构造参数（见 stream.py 历史），
@@ -332,6 +356,24 @@ def _classify(exc: BaseException) -> tuple[str, ErrorScope, dict[str, Any], str]
         if retry_after is not None:
             detail["retry_after_seconds"] = retry_after
         return code, scope, detail, default_message_for(code)
+
+    # 同会话上一轮仍在跑（断线后转后台续跑期间用户又发了一句）：``SessionBusyError``
+    # 只是 ``RuntimeError``，不接这一支就会落到最后的 unknown 兜底，用户看到的是一句
+    # 假故障。放在 pi 的延迟导入**之前**：这条路径完全不碰 pi 包（``live_sessions`` 只
+    # 依赖 httpx），已知答案就不该为它把子进程依赖拉起来。
+    from .services.live_sessions import SessionBusyError
+
+    if isinstance(exc, SessionBusyError):
+        # 不含 ``retry_after_seconds``：抛错点不知道那一轮还剩多久（见
+        # ``ERROR_DETAIL_KEYS`` 里该 code 的登记理由），编个秒数只会让前端做出
+        # 一个到点仍然失败的重试按钮。
+        detail = {"reason": TurnStillRunningError.code}
+        return (
+            TurnStillRunningError.code,
+            TurnStillRunningError.scope,
+            detail,
+            TurnStillRunningError.default_message,
+        )
 
     # pi 的两个专用异常排在他的父类前面（``PiNotAvailableError`` 是 ``PiError``
     # 的子类，顺序反了会被父类分支吞掉，用户看到的是「运行失败」而不是「不可用」）。
@@ -527,6 +569,7 @@ __all__ = [
     "SessionNotFoundError",
     "ToolArgumentsError",
     "TooManyAgentsError",
+    "TurnStillRunningError",
     "UpstreamTimeoutError",
     "default_message_for",
     "project",

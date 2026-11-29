@@ -32,6 +32,7 @@ vi.mock('../../api', async (importOriginal) => ({
   listContractInvoices: vi.fn().mockResolvedValue([]),
   attachPaymentInvoice: vi.fn(),
   detachPaymentInvoice: vi.fn(),
+  deletePaymentInvoice: vi.fn(),
 }))
 
 // OnlyOffice 画布不走真 DS：只断言挂载参数（URL 落在哪个业务通道）
@@ -47,6 +48,7 @@ vi.mock('@/components/shared/onlyoffice/OfficeView', () => ({
 
 import {
   attachPaymentInvoice,
+  deletePaymentInvoice,
   getCaseFolderBinding,
   getContractFolderBinding,
   getContract,
@@ -794,16 +796,17 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(screen.getAllByText('8%')).toHaveLength(1)
   })
 
-  it('合同层面的档案全在右栏卡：当事人（我方在前 + 角色）、收费一节（统计条 + 收款 + 记收款/传发票入口）、合同要素；左列不再有档案卡', async () => {
+  it('合同层面的档案全在右栏卡：当事人（我方在前 + 角色）、收费一节（统计条 + 收款行的记收款 ＋）、合同要素；左列不再有档案卡', async () => {
     setupUi()
     await screen.findByText('当事人 · 2')
     expect(screen.getByText('委托人')).toBeTruthy()
     expect(screen.getByText('对方当事人')).toBeTruthy()
-    // 「收费」一节：统计条 + 逐笔收款 + 两个入口（先付款后开票 / 先开票后付款）
+    // 「收费」一节：统计条 + 逐笔收款 + 收款行尾的 ＋（节头不再有「＋ 记收款 / ＋ 传发票」）
     const fee = screen.getByText('收费', { selector: 'h4' }).closest('div')!.parentElement!
     expect(within(fee).getAllByText(/前期律师费/).length).toBeGreaterThan(0)
-    expect(screen.getByText('＋ 记收款')).toBeTruthy()
-    expect(screen.getByText('＋ 传发票')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '记收款' })).toBeTruthy()
+    expect(screen.queryByText('＋ 记收款')).toBeNull()
+    expect(screen.queryByText('＋ 传发票')).toBeNull()
     expect(screen.getAllByText('已收')).toBeTruthy()
     expect(screen.getAllByText('已开票')).toBeTruthy()
     const facts = screen.getByText('合同要素').closest('div')!.parentElement!
@@ -816,7 +819,7 @@ describe('DealDetailPage 右栏与档案', () => {
     const rail = screen.getByText('期限').closest('section')!
     expect(rail.contains(screen.getByText('当事人 · 2'))).toBe(true)
     expect(rail.contains(screen.getByText('合同要素'))).toBe(true)
-    expect(rail.contains(screen.getByText('＋ 记收款'))).toBe(true)
+    expect(rail.contains(screen.getByRole('button', { name: '记收款' }))).toBe(true)
   })
 
   it('收费节钱票分开：收款行带开票状态徽标，发票行列重命名文件 + 未关联收款标记 + 复制文件按钮', async () => {
@@ -872,6 +875,39 @@ describe('DealDetailPage 右栏与档案', () => {
     expect(within(fee).getByRole('button', { name: '解除关联' })).toBeTruthy()
     expect(within(fee).getAllByText('¥50000.00').length).toBeGreaterThan(0)
     expect(invoiceName).toBeTruthy()
+  })
+
+  it('删发票要过行内确认：一点就没会连磁盘文件一起删掉，且没有撤销', async () => {
+    vi.mocked(listContractInvoices).mockResolvedValueOnce([
+      {
+        id: 31,
+        payment_id: null,
+        original_filename: 'x.pdf',
+        display_filename: '发票_20260401开具.pdf',
+        file_url: '/media/contracts/invoices/c7/x.pdf',
+        invoice_code: '',
+        invoice_number: '24442000000555666777',
+        invoice_date: '2026-04-01',
+        amount: null,
+        tax_amount: null,
+        total_amount: '8000.00',
+        seller_name: '',
+        buyer_name: '',
+        uploaded_at: '2026-04-02T00:00:00Z',
+      },
+    ])
+    vi.mocked(deletePaymentInvoice).mockResolvedValue({ success: true })
+    setupUi()
+    await screen.findByText('发票_20260401开具.pdf')
+
+    // 第一下只是「问」：此时不能发删除请求
+    fireEvent.click(screen.getByRole('button', { name: '删除这张发票' }))
+    expect(screen.getByText('删除？')).toBeTruthy()
+    expect(deletePaymentInvoice).not.toHaveBeenCalled()
+
+    // 第二下才真的删
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    await waitFor(() => expect(deletePaymentInvoice).toHaveBeenCalledWith(31))
   })
 
   it('点「关联」后局部刷新：重新拉合同（已开票金额跟着变），不需要手动刷页面', async () => {
@@ -968,14 +1004,17 @@ describe('DealDetailPage：创建类动作', () => {
     expect(labels.some((t) => t.includes('记项目日志'))).toBe(false)
   })
 
-  it('案件卡「＋ 记日志」打开记日志弹窗（归属就是这张卡）', async () => {
+  it('案件卡「＋ 记日志」展开卡内的一行输入（不再是弹窗，与首页「记一笔」同一个组件）', async () => {
     setupUi()
     await screen.findByText('二审开庭')
     const btn = Array.from(document.querySelectorAll('button')).find((b) => (b.textContent ?? '').includes('＋ 记日志'))
     expect(btn).toBeTruthy()
     fireEvent.click(btn!)
-    expect(await screen.findByRole('dialog')).toBeTruthy()
-    expect(screen.getByText('记日志')).toBeTruthy()
+
+    // 展开的是输入行本身：没有 dialog、没有标题/说明文案，只有那一个输入框
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(await screen.findByPlaceholderText(/记一句/)).toBeTruthy()
+    expect(screen.queryByText('日志内容')).toBeNull()
   })
 
   it('右栏「＋ 新增」打开新增期限弹窗', async () => {
@@ -1004,8 +1043,8 @@ describe('DealDetailPage：创建类动作', () => {
     setupUi()
     await waitFor(() => expect(document.body.textContent).toContain('某银行与某公司'))
 
-    const btn = Array.from(document.querySelectorAll('button')).find((b) =>
-      /记收款/.test(b.textContent ?? ''),
+    const btn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.getAttribute('aria-label') === '记收款',
     )
     if (btn) {
       expect(() => fireEvent.click(btn)).not.toThrow()

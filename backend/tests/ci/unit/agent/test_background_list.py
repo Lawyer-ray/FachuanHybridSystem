@@ -500,14 +500,24 @@ class TestSubtaskEndpoint:
         assert failed["status"] == "failed"
 
     @pytest.mark.django_db
-    def test_limit_caps_at_50(self) -> None:
+    def test_limit_over_50_is_422(self) -> None:
+        """``limit`` 上限 50 是**入口**契约（``Query(le=50)``）：越界 422，不是静默截断。
+
+        旧口径只有服务层 ``_bounded(limit, 50)`` 这一道静默截断：``?limit=999`` 拿回 50 条
+        （这个 fixture 里只有 3 条，所以是 3 条）却以为要到了 999 条，而 ``openapi.json`` 里
+        连 ``maximum`` 都没有——前端按它写分页永远不会报错。现在只写在 docstring 里的上限
+        变成了真契约。
+        """
         user, client = _make_user("subtask-api-limit")
         session = AgentSession.objects.create(title="很多子任务", origin="chat", user=user)
         for index in range(3):
             AgentSubtask.objects.create(parent_session=session, prompt=f"第 {index} 个", status="succeeded")
 
         assert len(client.get(f"{BASE}/{session.session_id}/subtasks?limit=2").json()) == 2
-        assert len(client.get(f"{BASE}/{session.session_id}/subtasks?limit=999").json()) == 3
+        # 边界值 50 仍然合法（只有越界才拒），否则这道闸会把正常的历史长会话也拦下来
+        assert client.get(f"{BASE}/{session.session_id}/subtasks?limit=50").status_code == 200
+        over = client.get(f"{BASE}/{session.session_id}/subtasks?limit=999")
+        assert over.status_code == 422, over.content.decode("utf-8", "ignore")
 
     @pytest.mark.django_db
     def test_other_users_session_is_404(self) -> None:

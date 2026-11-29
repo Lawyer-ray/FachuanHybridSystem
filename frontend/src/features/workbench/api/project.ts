@@ -109,3 +109,117 @@ export async function uploadSampleMaterial(template: ProjectTemplate): Promise<v
   fd.append('subject', template.sample.label)
   await inboxApi.post('messages/upload', { body: fd, timeout: UPLOAD_TIMEOUT_MS })
 }
+
+/* ============ 从 OA 案号直接立项 ============ */
+
+/**
+ * 用 OA 案件详情（`previewOaProject` 的回填数据）直接建一个项目。
+ *
+ * ═══ 为什么先建项目、再「导入案号」，而不是一次带上 OA 字段 ═══
+ * 建项目走的是 `POST /contracts/full`（合同 + 初始案件，已验证的链路）。OA 三个字段
+ * （案号 / 详情链接 / 律所ID）由 `POST /{id}/oa/link` 写回——那条链路顺带做了
+ * GUID 校验与「多命中不猜」，比在创建载荷里塞三个裸字段更稳。
+ * 写回失败**不阻断立项**：项目已经建好了，律师可以在「办理」抽屉里再导一次。
+ *
+ * 当事人只带**已解析到本地 Client** 的（`client_id` 非空）；对方当事人标 OPPOSING。
+ * 没有 `client_id` 的条目先跳过，避免整单 400（可以在项目页补）。
+ */
+export async function createProjectFromOa(
+  payload: import('./oa-link').OaPreviewPayload,
+  lawyerId: number,
+  caseNo: string,
+): Promise<{ contractId: number | null }> {
+  const today = new Date().toISOString().slice(0, 10)
+  const name = (payload.name || caseNo).trim()
+  const caseType = payload.case_type || DEFAULT_CASE_TYPE
+  const parties = [
+    ...payload.clients.map((c) => ({ client_id: c.client_id, role: 'PRINCIPAL' })),
+    ...payload.opponents.map((c) => ({ client_id: c.client_id, role: 'OPPOSING' })),
+  ].filter((p): p is { client_id: number; role: string } => p.client_id != null)
+
+  const contract = await contractsApi
+    .post('contracts/full', {
+      json: {
+        name,
+        case_type: caseType,
+        status: 'active',
+        start_date: payload.start_date || today,
+        fee_mode: payload.fee_mode || 'FIXED',
+        fixed_amount: payload.fixed_amount ?? DEFAULT_FIXED_FEE_AMOUNT,
+        custom_terms: payload.custom_terms || '',
+        representation_stages: payload.representation_stages ?? [],
+        lawyer_ids: [lawyerId],
+        ...(parties.length ? { parties } : {}),
+        cases: [
+          {
+            name: `${name}·案件`,
+            case_type: caseType,
+            status: 'active',
+            current_stage: DEFAULT_CASE_STAGE,
+            cause_of_action: '',
+          },
+        ],
+      },
+    })
+    .json<{ id?: number }>()
+
+  const contractId = contract?.id != null ? Number(contract.id) : null
+  if (contractId != null && caseNo.trim()) {
+    const { linkContractToOa } = await import('./oa-link')
+    try {
+      await linkContractToOa(contractId, { caseNo: caseNo.trim() })
+    } catch {
+      /* 项目已建成；OA 字段补写失败不阻断，抽屉里可再导 */
+    }
+  }
+  return { contractId }
+}
+
+/**
+ * 用 AI 解析出的草稿建项目。
+ *
+ * 只带**已匹配到本地 Client** 的当事人（`client_id` 非空），其余留空——把没匹配上的
+ * 名字硬塞进 `parties` 会让整单 400，而律师更想要的是先把项目建起来、再去补客户档案。
+ * 承办律师优先用草稿里匹配到的，匹配不到就用当前登录律师。
+ */
+export async function createProjectFromDraft(
+  draft: import('./intake').IntakeDraft,
+  lawyerId: number,
+): Promise<{ contractId: number | null }> {
+  const f = draft.fields
+  const today = new Date().toISOString().slice(0, 10)
+  const name = (f.name || draft.raw_title || '未命名项目').trim()
+  const caseType = f.case_type || DEFAULT_CASE_TYPE
+  const parties = draft.parties
+    .filter((p) => p.client_id != null)
+    .map((p) => ({ client_id: p.client_id as number, role: p.suggested_role || 'PRINCIPAL' }))
+  const matchedLawyers = draft.lawyers.map((l) => l.lawyer_id).filter((id): id is number => id != null)
+
+  const contract = await contractsApi
+    .post('contracts/full', {
+      json: {
+        name,
+        case_type: caseType,
+        status: 'active',
+        start_date: f.specified_date || today,
+        fee_mode: f.fee_mode || 'FIXED',
+        fixed_amount: f.fixed_amount ?? DEFAULT_FIXED_FEE_AMOUNT,
+        custom_terms: f.custom_terms || '',
+        representation_stages: f.representation_stages ?? [],
+        lawyer_ids: matchedLawyers.length ? matchedLawyers : [lawyerId],
+        ...(parties.length ? { parties } : {}),
+        cases: [
+          {
+            name: `${name}·案件`,
+            case_type: caseType,
+            status: 'active',
+            current_stage: DEFAULT_CASE_STAGE,
+            cause_of_action: '',
+          },
+        ],
+      },
+    })
+    .json<{ id?: number }>()
+
+  return { contractId: contract?.id != null ? Number(contract.id) : null }
+}

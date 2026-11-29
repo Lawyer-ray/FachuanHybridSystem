@@ -121,7 +121,8 @@ class Command(BaseCommand):
                 )
             )
 
-        failed = 0
+        failed_accounts = 0
+        failed_files = 0
         for account in accounts:
             try:
                 report = upload_backups_to_account(
@@ -131,7 +132,7 @@ class Command(BaseCommand):
                     dry_run=bool(options["dry_run"]),
                 )
             except (OSError, RuntimeError, ValueError, httpx.HTTPError, HttpError, CloudStorageError) as exc:
-                failed += 1
+                failed_accounts += 1
                 self.stderr.write(self.style.ERROR(f"✗ [{account.name}] 上传失败: {exc}"))
                 continue
 
@@ -140,11 +141,20 @@ class Command(BaseCommand):
             for item in report.uploaded:
                 tag = "跳过(已存在)" if item.skipped else ("加密上传" if item.encrypted else "上传")
                 self.stdout.write(f"  - {tag}: {item.remote_path} ({format_bytes(item.size_bytes)})")
+            for failure in report.failed:
+                failed_files += 1
+                self.stderr.write(self.style.ERROR(f"✗ [{account.name}] 上传后校验不通过: {failure.remote_path}"))
+                self.stderr.write(self.style.ERROR(f"    {failure.reason}（本地: {failure.local_path}）"))
             for removed in report.pruned:
                 self.stdout.write(f"  - 清理旧备份: {removed}")
 
-        if failed:
-            raise CommandError(f"{failed}/{len(accounts)} 个云存储目标上传失败")
+        problems: list[str] = []
+        if failed_accounts:
+            problems.append(f"{failed_accounts}/{len(accounts)} 个云存储目标上传失败")
+        if failed_files:
+            problems.append(f"{failed_files} 个备份文件上传后校验不通过")
+        if problems:
+            raise CommandError("；".join(problems))
 
     def _run_test_only(self, accounts: list[Any]) -> None:
         failed = 0

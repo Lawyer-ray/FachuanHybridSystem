@@ -4,15 +4,20 @@
 1. ``probe_account_connection``：探测云存储连通性（Google Drive 返回邮箱与总/已用配额）；
 2. ``encrypt_backup_file`` / ``decrypt_backup_file``：可选流式分块 AES-256-GCM 加密，
    恒定内存，避免大体积 ``media.tar.gz`` 撑爆进程内存；
-3. ``upload_backups_to_account``：将本地 ``.dump`` / ``media-*.tar.gz`` 流式上传到账号的
+3. ``upload_backups_to_account``：将本地 ``.dump`` / ``media-*.tar.gz`` 上传到账号的
    ``backup_remote_dir``（按 ``db/``、``media/`` 分类），自动跳过同名同大小已传文件，
-   并按 ``backup_keep_count`` 滚动清理云端旧备份。
+   上传后回读远端大小校验，并按 ``backup_keep_count`` 滚动清理云端旧备份。
+
+上传口径：只有 Local / S3 / Google Drive 实现了 ``upload_file``（流式/分片）。WebDAV /
+OneDrive / Dropbox 只能整文件读进内存后单次 PUT，超过阈值直接报错——静默 ``read_bytes``
+全量 ``media-*.tar.gz`` 只会把进程 OOM 成「备份脚本报成功但什么都没传上去」。
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import struct
 import tempfile
@@ -25,6 +30,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+from .exceptions import CloudStorageUploadLimitError
 from .factory import create_provider_from_account
 from .models import CloudStorageAccount
 from .null_provider import NullProvider
@@ -36,6 +42,23 @@ _SALT_LEN = 16
 _NONCE_PREFIX_LEN = 8
 _CHUNK_SIZE = 1024 * 1024  # 1 MiB
 _PBKDF2_ITERATIONS = 390_000
+
+# 没有 ``upload_file`` 的存储只能把整个文件读进内存再单次 PUT，超过阈值就拒绝上传。
+# 默认 64 MiB：小 dump 仍能直传，media 全量包（动辄数 GB）不会莫名其妙撑爆进程。
+_DEFAULT_INLINE_UPLOAD_LIMIT_MB = 64
+_INLINE_UPLOAD_LIMIT_ENV = "FACHUAN_BACKUP_INLINE_UPLOAD_MB"
+
+# 这几家「单次整文件 PUT」还有协议方硬上限，要分片上传才能突破。
+# WebDAV 没有公开的单次请求体上限，只受上面的内存阈值约束。
+_SINGLE_PUT_LIMIT_BYTES: dict[str, int] = {
+    "onedrive": 250 * 1024 * 1024,  # MS Graph PUT /content 上限 250 MB
+    "dropbox": 150 * 1024 * 1024,  # files_upload 上限 150 MB
+}
+
+# scripts/backup-db.sh 的规范命名：<前缀>-YYYYMMDD-HHMMSS.<后缀>[.enc]。
+# 剪枝只认这种名字——非规范名没有时间戳可比，被当成旧备份删掉是不可逆的
+# （Google Drive v3 delete 不进回收站）。
+_TIMESTAMPED_BACKUP_NAME = re.compile(r"-\d{8}-\d{6}\.(?:dump|sql|sql\.gz|tar\.gz)(?:\.enc)?$")
 
 
 @dataclass(frozen=True)
@@ -49,6 +72,15 @@ class BackupUploadItem:
     skipped: bool = False
 
 
+@dataclass(frozen=True)
+class BackupUploadFailure:
+    """单文件失败（不影响同账号其他文件的失败，如上传后大小校验不通过）。"""
+
+    local_path: str
+    remote_path: str
+    reason: str
+
+
 @dataclass
 class BackupRunReport:
     """单个云存储账号的一次备份上传汇报。"""
@@ -58,6 +90,7 @@ class BackupRunReport:
     storage_type: str
     remote_dir: str
     uploaded: list[BackupUploadItem] = field(default_factory=list)
+    failed: list[BackupUploadFailure] = field(default_factory=list)
     pruned: list[str] = field(default_factory=list)
 
 
@@ -207,20 +240,86 @@ def probe_account_connection(account: CloudStorageAccount) -> str:
         _close_provider(provider)
 
 
-def _upload_single_file(provider: Any, local_path: Path, remote_path: str) -> None:
+def _inline_upload_limit_mb() -> int:
+    """整文件直传的内存阈值（MiB），非法值退回默认而不是让备份静默变形。"""
+    raw = (os.environ.get(_INLINE_UPLOAD_LIMIT_ENV) or "").strip()
+    if not raw:
+        return _DEFAULT_INLINE_UPLOAD_LIMIT_MB
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        logger.warning(
+            "%s=%r 不是非负整数，按默认 %d MiB 处理", _INLINE_UPLOAD_LIMIT_ENV, raw, _DEFAULT_INLINE_UPLOAD_LIMIT_MB
+        )
+        return _DEFAULT_INLINE_UPLOAD_LIMIT_MB
+    return value
+
+
+def _inline_upload_limit_bytes(storage_type: str) -> tuple[int, str]:
+    """返回（该存储单次整文件上传的有效上限, 上限来源说明）。"""
+    threshold = _inline_upload_limit_mb() * 1024 * 1024
+    label = CloudStorageAccount.STORAGE_TYPE_NAMES.get(storage_type, storage_type)
+    notes = [f"本进程内存阈值 {format_bytes(threshold)}（{_INLINE_UPLOAD_LIMIT_ENV}）"]
+    hard_limit = _SINGLE_PUT_LIMIT_BYTES.get(storage_type)
+    if hard_limit is None:
+        return threshold, "；".join(notes)
+    notes.append(f"{label} 单次 PUT 硬上限 {format_bytes(hard_limit)}")
+    return min(threshold, hard_limit), "；".join(notes)
+
+
+def _upload_single_file(provider: Any, storage_type: str, local_path: Path, remote_path: str) -> None:
+    """上传单文件：有流式上传能力就走流式，否则小文件整文件直传、大文件明确报错。"""
     upload_fn = getattr(provider, "upload_file", None)
     if callable(upload_fn):
         upload_fn(local_path, remote_path)
         return
+    size_bytes = local_path.stat().st_size
+    limit, limit_notes = _inline_upload_limit_bytes(storage_type)
+    if size_bytes > limit:
+        label = CloudStorageAccount.STORAGE_TYPE_NAMES.get(storage_type, storage_type)
+        raise CloudStorageUploadLimitError(
+            f"{label}（{storage_type}）没有流式分块上传实现，只能整文件读进内存后单次 PUT："
+            f"待上传文件 {format_bytes(size_bytes)} 超过单次上限 {format_bytes(limit)}（{limit_notes}）。"
+            "已拒绝上传，避免进程 OOM 或请求被存储方拒绝；可改用支持流式分块的 "
+            "Google Drive / S3 / 本地同步目录，或调高 "
+            f"{_INLINE_UPLOAD_LIMIT_ENV}（需确认本机内存足够）。",
+            provider=label,
+        )
     provider.write_file(remote_path, local_path.read_bytes())
+
+
+def _check_uploaded_size(provider: Any, remote_path: str, expected_size: int) -> str | None:
+    """上传后回读远端大小做校验；返回 None 表示通过或该 provider 无校验能力。"""
+    get_info = getattr(provider, "get_file_info", None)
+    if not callable(get_info):
+        return None
+    info = get_info(remote_path)
+    if info is None or info.is_dir:
+        return "上传后在云端查不到该文件"
+    actual_size = int(info.size or 0)
+    if actual_size != expected_size:
+        return f"上传后云端大小 {format_bytes(actual_size)} 与本地 {format_bytes(expected_size)} 不一致"
+    return None
+
+
+def _is_prunable_backup_name(name: str) -> bool:
+    """是否属于规范命名的历史备份（只有这类文件允许被滚动清理）。"""
+    return bool(_TIMESTAMPED_BACKUP_NAME.search(name))
 
 
 def _prune_remote_category(provider: Any, category_dir: str, keep_count: int, *, dry_run: bool) -> list[str]:
     if keep_count <= 0:
         return []
-    children = [item for item in provider.list_directory(category_dir) if not item.is_dir]
-    # 文件名含 YYYYMMDD-HHMMSS 时间戳，降序排列即最新在前
-    children.sort(key=lambda item: (item.name, item.modified_at), reverse=True)
+    children = [
+        item
+        for item in provider.list_directory(category_dir)
+        if not item.is_dir and _is_prunable_backup_name(item.name)
+    ]
+    # 以修改时间为第一排序键：名字里的时间戳只是脚本约定，混进手工 --file 传上来的
+    # 非规范名后，「按名字降序」会把字典序靠前的旧文件当最新、把真正的最新备份删掉。
+    children.sort(key=lambda item: (item.modified_at, item.name), reverse=True)
     stale = children[keep_count:]
     pruned: list[str] = []
     for item in stale:
@@ -291,7 +390,14 @@ def upload_backups_to_account(
                     continue
 
                 if not dry_run:
-                    _upload_single_file(provider, upload_src, remote_path)
+                    _upload_single_file(provider, account.storage_type, upload_src, remote_path)
+                    problem = _check_uploaded_size(provider, remote_path, size_bytes)
+                    if problem:
+                        logger.warning("上传后校验不通过: %s（%s）", remote_path, problem)
+                        report.failed.append(
+                            BackupUploadFailure(local_path=str(src), remote_path=remote_path, reason=problem)
+                        )
+                        continue
                 report.uploaded.append(
                     BackupUploadItem(
                         local_path=str(src),

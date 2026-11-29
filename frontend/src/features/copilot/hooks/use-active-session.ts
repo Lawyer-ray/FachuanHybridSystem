@@ -55,6 +55,7 @@ export function useActiveSession(): ActiveSessionInfo {
   const loadPendingQuestions = useCopilot((s) => s.loadPendingQuestions)
   const refreshBackground = useCopilot((s) => s.refreshBackground)
   const refreshHistory = useCopilot((s) => s.refreshHistory)
+  const background = useCopilot((s) => s.background)
   const loadBackends = useCopilot((s) => s.loadBackends)
   const backends = useCopilot((s) => s.backends)
   const answerAgents = useCopilot((s) => s.answerAgents)
@@ -107,6 +108,27 @@ export function useActiveSession(): ActiveSessionInfo {
   useEffect(() => {
     if (!streaming) void refreshBackground()
   }, [streaming, sessionId, refreshBackground])
+
+  // 后台清单**由有变无** = 刚跑完一个后台任务 / 断线续跑的轮次：它的结果不在本轮
+  // 流式路径里，只能靠一次历史刷新浮出来。下面那条 8 秒定时器只更新清单本身、**从不
+  // 碰转录**，而 `store/turn-settle` 的延迟对账只排一次 —— 不接这一棒，「结果稍后
+  // 自动出现」在断线后 8 秒之后就再无人兜底（后端 detached 上限 1800s）。
+  //
+  // 判据只要这三条：
+  // - 上一次非空、这一次空：还有东西在跑就还在跑，跑完那一刻才值得刷一次；
+  // - 同一个会话：切会话会把清单清空（`switchSession`），那不是「跑完了」，且切换
+  //   本身已经拉过一次历史；
+  // - 不在流式：流式中转录归 SSE 帧，`refreshHistory` 自己也会被 streaming 拦住。
+  const prevBackgroundRef = useRef<{ sessionId: string | null; count: number }>({
+    sessionId: null,
+    count: 0,
+  })
+  useEffect(() => {
+    const prev = prevBackgroundRef.current
+    prevBackgroundRef.current = { sessionId, count: background.length }
+    if (prev.sessionId !== sessionId || prev.count === 0 || background.length > 0 || streaming) return
+    void refreshHistory()
+  }, [background, sessionId, streaming, refreshHistory])
 
   // 待审列表的**低频补拉**：上面那一次拉取只在 sessionId / streaming 变化时发生，于是
   // 「面板开着、但律师没在跟某个会话」（那一栏不在流式输出）时，新弹的审批卡永远不会

@@ -86,3 +86,27 @@ export function buildMonthGrid(year: number, month: number): DayCell[] {
   }
   return cells
 }
+
+/**
+ * 日历「缩略模式」（月度议程）要展示的日子：**只保留当月有安排的那几天**，按日期升序。
+ *
+ * 为什么不在网格上做：宽屏下每格 min-h[clamp(132px,12vw,208px)]，2026-11 要 6 行
+ * ≈1250px，而那个月 9 天有安排 / 42 个格子——79% 的像素在说「这天空着」。
+ * 空日不出行，把「一行 = 一天」而不是「一行 = 一周」，高度才真正塌下来。
+ *
+ * 只认当月：网格首尾那几格是上/下月补白（`inMonth: false`），拿进本月议程会把
+ * 别的月份的安排说成本月的。
+ */
+export function monthAgendaDays(
+  year: number,
+  month: number,
+  eventsByDay: Record<string, readonly unknown[] | undefined>,
+): string[] {
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const days: string[] = []
+  for (let d = 1; d <= daysInMonth; d++) {
+    const key = dateKey(new Date(year, month, d))
+    if ((eventsByDay[key]?.length ?? 0) > 0) days.push(key)
+  }
+  return days
+}

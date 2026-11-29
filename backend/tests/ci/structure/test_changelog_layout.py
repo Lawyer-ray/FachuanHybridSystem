@@ -15,18 +15,34 @@
 - 次版本目录必须嵌在主版本目录内：`changelog/v27/v27.11/`。
 - 补丁文件必须落在次版本目录内：`changelog/v27/v27.11/v27.11.0.md`。
 
-**检查**「逢十进一」（`test_patch_number_never_exceeds_ten`）：同一条线里第三位最大 10
-（`v27.4.10` 合法），出现 `.11` 起就是该进位没进位。
-存量豁免：v27.0–v27.20 有 `.11`～`.25` 的历史超限文件（v27.7 到 `.25`、v27.10 到 `.22`），
-属规则生效前的存量、不追溯重排——所以本守卫只从 `v27.21` 起生效。
+**补丁号无上限**（2026-11-29 用户裁定废止「逢十进一」：这条上限与「minor = 主题线」互相矛盾——
+它曾把 `v27.30.11` 逼成 `v27.31.0`，也让本分支漂出 `v27.32`/`v27.33`/`v27.34`）。
+同一条线可以一直 `+1`（`v27.31.13` 合法），换线才 `minor+1`。
 
 **检查**次版本的下号是在创建那一刻取的（`test_new_minor_is_created_in_order`）：
 `PIT-026` 的形态是「v27.26.3 之后直接写出 v27.28.0，v27.27 两小时后才补」——
 `ls | sort -V` 看不出异常，只有 `git log --reverse` 能看出「号比它大的先提交」。
 存量豁免：本守卫从 `v27.33` 起生效。它记录的那次事故（`2026-11-28` 两条并行会话各自
-取号，号大的先落地）已被**人工重排**：`v27.30–32` 整段按提交顺序收拢成一条连续的
-`v27.30.x` 序列（`v27.31` / `v27.32` 两个目录已不存在），所以当前树里已无乱序的
-次版本。豁免起点保持不变——它护的是「规则生效前不追溯」这条原则本身，不因重排而前移。
+取号，号大的先落地）**没有**执行「整段重排成连续 `v27.30.x`」——那个方案在算术上不成立：
+`v27.30` 已经用到 `.9`，重排后的下一个号是 `v27.30.10`、再下一个就是 `v27.30.11`，
+直接撞上当时还生效的「逢十进一」守卫。实际处置只改了
+一个号：把 `v27.30.11` 按 §1.1-B 顺延为 `v27.31.0`（见 `changelog/v27/v27.31/v27.31.0.md`
+开头的「编号重排」引用块）；`v27.32` / `v27.33` 后经用户裁定整体归并进 `v27.31`
+（见同一文件的「号段归并」引用块），「号大的先落地」的乱序已消除。豁免起点保持不变——
+它护的是「规则生效前不追溯」这条原则本身，不因那次改号而前移。
+
+**检查**补丁号有没有空洞（`test_patch_numbers_have_no_holes`）：同一个 (主, 次) 下补丁号必须
+`0..max` 连续。2026-11-29 实证：`changelog/v27/v27.34/` 里只剩 `v27.34.5.md`——取号时看的是
+工作区（`.0`–`.4` 当时未跟踪），提交只 `git add` 了 `.5` 这一个路径，HEAD 里就留下一个孤儿补丁位；
+`ls | sort -V` 同样看不出异常。存量豁免按 (主, 次) 逐格列在 `_PATCH_HOLE_EXEMPT`。
+
+**检查**正文引用有没有悬空（`test_changelog_references_resolve`）：正文里写**全路径**引用的
+changelog 文件必须真实存在（改号 / 重排后最容易断的就是路径）。反引号里的裸版本号**不查**——
+正文会合法地提到历史号，要求它存在等于逼人删掉历史记录。
+
+**检查**未提交的 changelog 有没有占号（`test_no_untracked_changelog_files`）：默认 skip（本地开发
+必然有未提交的 changelog，天天红只会被绕过），`make pr-ready` 导出 `FACHUAN_CHANGELOG_STRICT=1`
+让它真跑。
 
 **只检查**最新那一段次版本有没有整号跳过（`test_no_skipped_minor_at_the_top`）；
 更早的历史缺口（`v27.17`、`v26.49`）同样是存量，不追溯。
@@ -55,17 +71,41 @@ _MINOR_DIR = re.compile(r"^v(\d+)\.(\d+)$")
 #: 动它会改历史版本库的路径，收益极低，故允许存在；新目录不得仿效。
 _LEGACY_DIRS = {("26", "1.0")}
 
-#: 「逢十进一」从哪个 (主, 次) 起由机器守。更早的是规则生效前的存量：
-#: v27.7 到 `.25`、v27.10 到 `.22`、v27.13 到 `.14`、v27.20 到 `.14`……
-#: 追溯重排等于改历史版本库路径，收益为零。
-_PATCH_CEILING_RULE_FROM = (27, 21)
-
 #: 「次版本下号必须在创建那一刻取」从哪个次版本起由机器守。
 #: 触发它的事故：2026-11-28 两条并行会话各自取号（09:25 写下 `v27.32.0`，09:37 写下
-#: `v27.31.0`，PIT-026 同型）。事后按用户裁定把 `v27.30–32` 整段按**提交顺序**重排成
-#: 连续的 `v27.30.x`（原先那两个号已不存在）。守卫起点仍是 `v27.33`：规则生效前的历史
-#: 不追溯，且重排是**例外处置**而非常态——事故留档是为了让下一个人知道「重排要人拍板」。
+#: `v27.31.0`，PIT-026 同型）。
+#:
+#: **处置不是整段重排**：曾讨论过把 `v27.30–32` 收拢成连续 `v27.30.x`，但算术上不成立
+#: ——`v27.30` 已用到 `.9`，重排后下一个号立刻是 `v27.30.11`，撞上当时还生效的「逢十进一」守卫。
+#: 实际只把 `v27.30.11` 按 §1.1-B 顺延为 `v27.31.0`（见 `changelog/v27/v27.31/v27.31.0.md`
+#: 开头的「编号重排」引用块）；`v27.32` / `v27.33` 后经用户裁定整体归并进 `v27.31`，乱序已消除。
+#: 守卫起点仍是 `v27.33`：规则生效前的历史不追溯——事故留档是为了让下一个人知道
+#: 「历史改号要人拍板，且先算一遍会不会撞别的守卫」。
+#:
+#: `v27.33` 已归并进 `v27.31`，本规则当前无生效对象（现树最大次版本是 `v27.31`），
+#: 保留以防将来出现新 minor。
 _MINOR_ORDER_RULE_FROM = 33
+
+#: 补丁号「0..max 连续」的豁免格，按 (主, 次) 整格放行。
+#:
+#: **2026-11-29 事故（`v27.34`，已修复，故不在此表）**：`changelog/v27/v27.34/` 里曾只剩
+#: `v27.34.5.md`，`.0`–`.4` 从不存在。成因不是算错号，而是取号时看的是**工作区**（那 5 个
+#: 文件当时未跟踪），提交只 `git add` 了 `.5` 这一个路径 → HEAD 里留下一个孤儿补丁位。
+#: 处置：`.5` 与 `v27.33.0` 同属工作台项目页线，已 `git mv` 归并为 **`v27.33.1`**，`v27.34`
+#: 目录随之删除——所以本表**没有** `("27", "34")` 这一格，它现在是干净的（守卫会真守它）。
+#:
+#: 下面 8 格是规则生效前的存量坑（v26 与 v27 早期），逐格列出而不是给一个「起点号」：
+#: 这样每一格的现状都 grep 得到，且新目录（任何未列出的 (主, 次)）一律受守。
+_PATCH_HOLE_EXEMPT = {
+    ("26", "7"),  # 缺 .1
+    ("26", "8"),  # 缺 .3、.4
+    ("26", "13"),  # 缺 .0（该线从 .1 起）
+    ("26", "48"),  # 缺 .0（该线从 .1 起）
+    ("26", "56"),  # 缺 .7
+    ("27", "0"),  # 缺 .0（该线从 .1 起）
+    ("27", "5"),  # 缺 .6
+    ("27", "7"),  # 缺 .19
+}
 
 
 def test_changelog_root_only_major_dirs() -> None:
@@ -166,10 +206,10 @@ def test_every_version_file_sits_in_its_minor_dir() -> None:
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# 「逢十进一」与「次版本下号」两条人工规则，改成机器守
+# 「次版本下号」这条人工规则，改成机器守
 # ══════════════════════════════════════════════════════════════════════════
 #
-# 这两条原先只写在 `docs/harness/changelog.md` §1.1 里，靠人记。实测的失效方式
+# 这条原先只写在 `docs/harness/changelog.md` §1.1 里，靠人记。实测的失效方式
 # 不是「有人算错」，而是**并行会话各自取号**：A 看到最新是 v27.30.x 就写下一个次版本，
 # B 同时在另一个 worktree 看到别的基线 → 又写下比 A 更大的号（跳过了 A 那格）。
 # 事后再看目录毫无异常，只有 `git log --reverse` 能复原当时的顺序。
@@ -182,23 +222,6 @@ _VERSION_FILE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\.md$")
 #: git 的绝对路径。用 which 解析而不是直接写 "git"：ruff 的 S607 要求全路径，
 #: 且解析失败时能明确 skip（而不是抛 FileNotFoundError 伪装成"测试挂了"）。
 _GIT = shutil.which("git")
-
-
-def _patch_ceiling_problems(versions: list[tuple[int, int, int]]) -> list[str]:
-    """「逢十进一」：同一条线里第三位最大 10（`.11` 起就是没进位）。
-
-    `versions` 是 (主, 次, 补丁) 三元组；只对 `>= _PATCH_CEILING_RULE_FROM` 生效。
-    """
-    problems: list[str] = []
-    for major, minor, patch in versions:
-        if (major, minor) < _PATCH_CEILING_RULE_FROM:
-            continue
-        if patch >= 11:
-            problems.append(
-                f"v{major}.{minor}.{patch}：第三位超过 10——该进位了，"
-                f"应写成 v{major}.{minor + 1}.0（见 changelog.md §1.1 的「逢十进一」）"
-            )
-    return problems
 
 
 def _minor_order_problems(sequence: list[tuple[int, int, str]]) -> list[str]:
@@ -274,8 +297,15 @@ def _branch_changelog_order() -> list[tuple[int, int, str]] | None:
             continue
         log = subprocess.run(
             [
-                _GIT, "log", "--reverse", "--diff-filter=A", "--format=COMMIT %h",
-                "--name-only", f"{base}..HEAD", "--", "changelog/",
+                _GIT,
+                "log",
+                "--reverse",
+                "--diff-filter=A",
+                "--format=COMMIT %h",
+                "--name-only",
+                f"{base}..HEAD",
+                "--",
+                "changelog/",
             ],
             cwd=REPO_ROOT,
             capture_output=True,
@@ -296,14 +326,6 @@ def _branch_changelog_order() -> list[tuple[int, int, str]] | None:
     return None
 
 
-def test_patch_number_never_exceeds_ten() -> None:
-    """「逢十进一」：同一条线第三位最大 10，不许出现 `.11`。"""
-    problems = _patch_ceiling_problems(_all_version_numbers())
-    assert not problems, (
-        "补丁号没有逢十进一：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.1。"
-    )
-
-
 def test_new_minor_is_created_in_order() -> None:
     """次版本下号必须在创建那一刻取「当前最大 + 1」（PIT-026 的机器化）。"""
     sequence = _branch_changelog_order()
@@ -312,8 +334,158 @@ def test_new_minor_is_created_in_order() -> None:
     if not sequence:
         pytest.skip("本分支没有新增 changelog 文件")
     problems = _minor_order_problems(sequence)
+    assert not problems, "次版本下号顺序有问题：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.2。"
+
+
+def _patch_contiguity_problems(
+    versions: list[tuple[int, int, int]],
+    exempt: set[tuple[str, str]] = _PATCH_HOLE_EXEMPT,
+) -> list[str]:
+    """补丁号必须 `0..max` 连续：同一个 (主, 次) 下不许出现空洞（孤儿补丁位）。
+
+    `versions` 是 (主, 次, 补丁) 三元组。判据只看「有没有缺号」，不看顺序：
+    事故形态是 `v27.34/` 里只剩 `.5`——`sort -V` 和 `ls` 都看不出异常，
+    只有逐号比对才看得见。
+
+    豁免按 (主, 次) 整格放行（见 `_PATCH_HOLE_EXEMPT`）。自证测试用 `exempt=set()`
+    关掉豁免，证明判据本身对事故形态会红，而不是靠豁免装作绿。
+    """
+    grouped: dict[tuple[int, int], set[int]] = {}
+    for major, minor, patch in versions:
+        grouped.setdefault((major, minor), set()).add(patch)
+
+    problems: list[str] = []
+    for (major, minor), patches in sorted(grouped.items()):
+        if (str(major), str(minor)) in exempt:
+            continue
+        top = max(patches)
+        missing = [n for n in range(0, top + 1) if n not in patches]
+        if not missing:
+            continue
+        gaps = "、".join(f"v{major}.{minor}.{n}" for n in missing)
+        problems.append(
+            f"v{major}.{minor}：补丁号缺 {gaps}——同一 (主, 次) 下必须是 0..{top} 连续。"
+            "缺号多半是「号取自未提交的工作区，提交只 add 了其中一个路径」"
+        )
+    return problems
+
+
+def test_patch_numbers_have_no_holes() -> None:
+    """补丁号不许有空洞（2026-11-29 `v27.34` 孤儿 `.5` 的机器化）。"""
+    problems = _patch_contiguity_problems(_all_version_numbers())
     assert not problems, (
-        "次版本下号顺序有问题：\n" + "\n".join(problems) + "\n见 docs/harness/changelog.md §1.2。"
+        "补丁号不连续（有孤儿补丁位）：\n"
+        + "\n".join(problems)
+        + "\n见 docs/harness/changelog.md §1.1；确认要保留这个缺口时，在 `_PATCH_HOLE_EXEMPT` 里显式登记并写明原因。"
+    )
+
+
+#: 正文里引用「另一个 changelog 文件」的形态：相对**仓库根**写全路径。
+#: 只认这种完整路径：`v27.13.13.md` 这类短名在文件内部引用很常见，但歧义大（不知道在哪个目录）。
+_CHANGELOG_PATH_REF = re.compile(r"changelog/v\d+/v\d+\.\d+/v\d+\.\d+\.\d+\.md")
+
+#: 已知悬空的路径引用（不追溯修正）：都是「正文在记历史」而不是「正文在指路」。
+#: - `changelog/v27/v27.30/v27.30.11.md`：v27.31.1 的「并行会话提示」正是在记这次改号
+#:    （`.11` 逢十进一 → `v27.31.0`），路径必须保持旧样，否则记录就读不懂了。
+#: - `changelog/v27/v27.17/v27.17.0.md`：v27.16.4 记「DELIVERY.md 归档为 v27.17.0」，
+#:    而该文件在任何提交里都没存在过（v27.17 是存量空洞）；补一份等于伪造归档。
+_DANGLING_REFERENCE_EXEMPT = frozenset(
+    {
+        "changelog/v27/v27.30/v27.30.11.md",
+        "changelog/v27/v27.17/v27.17.0.md",
+    }
+)
+
+
+def _dangling_reference_problems(root: Path, exempt: frozenset[str] = _DANGLING_REFERENCE_EXEMPT) -> list[str]:
+    """changelog 正文里写全路径引用的文件必须真实存在（`root` 是仓库根，引用也相对它）。
+
+    只查**文件路径**：路径是「去打开那份文件」的可执行指令，指向不存在的文件就是死链，
+    而改号 / 重排（把 v27.34.0–.4 变成 v27.31.2–.6 那种）最容易把路径留在旧号上。
+
+    **不查**反引号里的裸版本号（`` `v27.31.4` ``）：正文会合法地提到历史号——
+    讨论改号时两种号必然同时出现，要求它存在会逼人删掉历史说明，那是把记录改坏而不是修好链接。
+    """
+    problems: list[str] = []
+    for path in sorted((root / "changelog").rglob("*.md")):
+        shown = path.relative_to(root)
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            # 同一行重复引用同一路径只报一次；dict.fromkeys 保序去重。
+            for ref in dict.fromkeys(_CHANGELOG_PATH_REF.findall(line)):
+                if ref in exempt:
+                    continue
+                if (root / ref).is_file():
+                    continue
+                problems.append(f"{shown}:{line_no}：引用的 {ref} 不存在（改号 / 重排后忘了跟着改引用？）")
+    return problems
+
+
+def test_changelog_references_resolve() -> None:
+    """正文里写全路径引用的 changelog 文件必须真实存在。"""
+    problems = _dangling_reference_problems(REPO_ROOT)
+    assert not problems, (
+        "changelog 正文里有悬空的路径引用：\n"
+        + "\n".join(problems)
+        + "\n改号后请把路径引用一起改掉；确实要保留旧号当历史时，在 `_DANGLING_REFERENCE_EXEMPT` 里登记并写明原因。"
+    )
+
+
+#: 开 PR 前把未提交的 changelog 判红：`make pr-ready` 会导出它。
+_STRICT_ENV = "FACHUAN_CHANGELOG_STRICT"
+
+
+def _uncommitted_changelog_files() -> tuple[list[str], list[str]] | None:
+    """工作区里「还没进 HEAD」的 changelog 版本文件 → (未跟踪, 已改未提交)。
+
+    两类都要看：未跟踪正是孤儿补丁位的成因（号被工作区占住，提交只 add 了一部分）；
+    已改未提交则是同一份文件被拆成两次提交——别人取号时同样会看到一个 HEAD 里不存在的号。
+    git 不可用时返回 None（调用方 skip，不空跑成绿）。
+    """
+    if _GIT is None:
+        return None
+    untracked = subprocess.run(
+        [_GIT, "ls-files", "--others", "--exclude-standard", "--", "changelog/"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    modified = subprocess.run(
+        [_GIT, "status", "--porcelain", "--untracked-files=no", "--", "changelog/"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if untracked.returncode != 0 or modified.returncode != 0:
+        return None
+    loose = [p for p in untracked.stdout.splitlines() if _VERSION_FILE.match(Path(p).name)]
+    changed = [
+        # porcelain 的重命名行是 "R  old -> new"，取新路径
+        line[3:].split(" -> ")[-1].strip()
+        for line in modified.stdout.splitlines()
+        if _VERSION_FILE.match(Path(line[3:].split(" -> ")[-1].strip()).name)
+    ]
+    return loose, changed
+
+
+def test_no_untracked_changelog_files() -> None:
+    """changelog 文件必须和产生它的代码在**同一次提交**里落地。
+
+    默认 skip 是刻意的：本地开发中工作区必然有未提交的 changelog，无条件判红只会让
+    `pytest tests/ci/structure` 天天红、进而被绕过——护栏一旦被习惯性无视就等于没装。
+    所以真跑的门槛交给 `make pr-ready`（导出 `FACHUAN_CHANGELOG_STRICT=1`）。
+    """
+    if os.environ.get(_STRICT_ENV) != "1":
+        pytest.skip(f"本地开发允许工作区里有未提交的 changelog；开 PR 前用 {_STRICT_ENV}=1 跑（make pr-ready 已导出）")
+    uncommitted = _uncommitted_changelog_files()
+    if uncommitted is None:
+        pytest.skip("取不到 git 信息（git 不在 PATH？），无法判断 changelog 是否已提交")
+    untracked, changed = uncommitted
+    assert not untracked and not changed, (
+        "changelog 文件必须与产生它的代码在**同一次提交**里落地；"
+        "未提交的 changelog 会让别人取号时看到一个只存在于你工作区的号\n"
+        + "\n".join(f"  未跟踪：{p}" for p in untracked)
+        + ("\n" if untracked and changed else "")
+        + "\n".join(f"  已改未提交：{p}" for p in changed)
     )
 
 
@@ -331,9 +503,31 @@ def test_guards_catch_the_two_documented_pitfalls() -> None:
     back = _minor_order_problems(backwards)
     assert back and "必须按提交顺序递增" in back[0], back
 
-    # 坑② 逢十进一：v27.21.10 合法，v27.21.11 违规
-    assert _patch_ceiling_problems([(27, 21, 10)]) == []
-    over = _patch_ceiling_problems([(27, 21, 11)])
-    assert over and "该进位了" in over[0], over
-    # 存量豁免：v27.7 的历史超限文件不报
-    assert _patch_ceiling_problems([(27, 7, 25)]) == []
+
+def test_guards_catch_contiguity_and_dangling_references(tmp_path: Path) -> None:
+    """补丁号空洞与悬空路径引用：对真实事故形态必须变红，对正常形态不报。"""
+    # 坑③ 孤儿补丁位：changelog/v27/v27.34/ 里只有 .5，.0–.4 只存在于当时的工作区
+    orphan = _patch_contiguity_problems([(27, 34, 5)], exempt=set())
+    assert orphan and "v27.34.0" in orphan[0] and "v27.34.4" in orphan[0], orphan
+    # 默认豁免表**不再**放行它：`.5` 已归并为 `v27.33.1`，`v27.34` 目录也删了，
+    # 所以这一格现在由守卫真守（若有人重建了孤儿位，CI 会红）。
+    assert _patch_contiguity_problems([(27, 34, 5)]) == orphan
+    # 正常形态：0..max 连续不报（含只写一篇 .0 的新目录）
+    assert _patch_contiguity_problems([(27, 35, n) for n in range(3)], exempt=set()) == []
+    assert _patch_contiguity_problems([(27, 36, 0)], exempt=set()) == []
+
+    # 坑④ 悬空路径引用：重编号后正文还指着旧路径
+    minor_dir = tmp_path / "changelog" / "v27" / "v27.35"
+    minor_dir.mkdir(parents=True)
+    (minor_dir / "v27.35.0.md").write_text(
+        "重排前在 `changelog/v27/v27.34/v27.34.5.md`（旧号 `v27.31.4` 也是历史）。\n",
+        encoding="utf-8",
+    )
+    dangling = _dangling_reference_problems(tmp_path, exempt=frozenset())
+    assert len(dangling) == 1 and "v27.34.5.md" in dangling[0], dangling
+
+    # 同一个文件、只是把被引用的路径建出来 → 不报（反引号里的旧版本号本来就不查）
+    target = tmp_path / "changelog" / "v27" / "v27.34" / "v27.34.5.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("正文\n", encoding="utf-8")
+    assert _dangling_reference_problems(tmp_path, exempt=frozenset()) == []

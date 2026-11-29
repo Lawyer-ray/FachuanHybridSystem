@@ -5,6 +5,7 @@ import { Sparkles } from 'lucide-react'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { errMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
 
 import { listProjectNotes, PROJECT_NOTES_PAGE_SIZE, type ProjectNote } from '../../api'
 import { fmtCNDate } from '../../domain'
@@ -70,6 +71,9 @@ export function ProjectMemoryDrawer({
   const facts = live.filter((n) => n.confirmed_at !== '')
   const judgments = live.filter((n) => n.confirmed_at === '')
   const superseded = notes.filter((n) => n.is_superseded)
+  // 真空态（不是加载中、也不是首屏失败）：空态要落在抽屉正中间，
+  // 贴顶会让这个只读抽屉看起来像「下面还有很多内容没加载出来」
+  const showEmpty = notes.length === 0 && !query.isPending && !query.isError
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -84,7 +88,7 @@ export function ProjectMemoryDrawer({
           </p>
         </SheetHeader>
 
-        <SheetBody className="px-6 pt-4">
+        <SheetBody className={cn('px-6 pt-4', showEmpty && 'flex flex-col justify-center')}>
           {query.isPending ? (
             /* isPending 而不是 isLoading：enabled 从 false 翻 true 的那一帧还没发出请求，
                用 isLoading 会先闪一下「本项目还没有笔记」的空态 */
@@ -98,9 +102,9 @@ export function ProjectMemoryDrawer({
               onRetry={() => void query.refetch()}
               className="py-4 text-left"
             />
-          ) : notes.length === 0 ? (
-            <EmptyBlock className="items-start py-6 text-left leading-relaxed">
-              本项目还没有 AI 笔记。在 AI 助手里点回答下方的书签，就能把结论存到这里，同团队可见。
+          ) : showEmpty ? (
+            <EmptyBlock className="leading-relaxed">
+              还没有 AI 笔记。在 AI 助手的回答下方点书签即可保存。
             </EmptyBlock>
           ) : (
             <>

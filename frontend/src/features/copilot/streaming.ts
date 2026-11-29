@@ -3,7 +3,8 @@
  *
  * 从 store.send 中抽出（保持 store 只做状态编排）：帧解析在 domain/sse.ts（纯函数），
  * 这里负责 reader 生命周期、帧序号（`id:` → `lastEventId`）与收尾账（sawDone /
- * doneKinds / errorCodes）。**一帧该调哪个 handler** 在 {@link dispatchAgentEvent}：
+ * doneKinds / finishReasons / errorKinds / errorCodes）。**一帧该调哪个 handler** 在
+ * {@link dispatchAgentEvent}：
  * 断线回放补的帧也走它，分派表全仓只有一份。handler 契约在 `stream-types.ts`。
  * 事件契约见 types.ts / 后端 chat_service。
  *
@@ -19,14 +20,20 @@ import {
   sseFrameId,
   takeSseFrames,
 } from './domain'
-import type { EventOrigin, StreamHandlers, StreamOutcome } from './stream-types'
+import type { DoneFinishReason, EventOrigin, StreamHandlers, StreamOutcome } from './stream-types'
 import type { AgentStreamEvent } from './types'
 
 /**
  * 契约面的 import 路径不变：`handlers/*` 与测试都写 `from './streaming'`。
  * 类型搬去 stream-types.ts 只是为了让本文件专注「读流」，不是新的出口约定。
  */
-export type { EventOrigin, StreamHandlers, StreamOutcome, UsagePayload } from './stream-types'
+export type {
+  DoneFinishReason,
+  EventOrigin,
+  StreamHandlers,
+  StreamOutcome,
+  UsagePayload,
+} from './stream-types'
 
 /**
  * done 帧里**显式**标注的来源；空串 = 这帧没写 `agent`。
@@ -147,6 +154,9 @@ export function dispatchAgentEvent(event: AgentStreamEvent, h: StreamHandlers): 
           ? undefined
           : { used: event.context_used_tokens ?? null, total: event.context_total_tokens ?? null },
         origin,
+        // done 的 `finish_reason` 是轮级结论（旧后端不带，缺省就是 ok）——
+        // 不往下传，前端就只能靠「有没有 done」猜「这一轮跑成没有」
+        event.finish_reason ?? 'ok',
       )
       break
     }
@@ -167,6 +177,9 @@ export async function consumeAgentStream(resp: Response, h: StreamHandlers): Pro
   let lastEventId = 0
   /** error 帧上出现过的 code：`duplicate_message` 这类「不是失败」的 code 靠它分辨 */
   const errorCodes = new Set<string>()
+  /** done 帧上的轮级结论（去重）与出过 error 帧的栏：收尾时判「这一栏算不算跑完」 */
+  const finishReasons: DoneFinishReason[] = []
+  const errorKinds = new Set<string>()
   for (;;) {
     const { done, value } = await reader.read()
     let frames: string[]
@@ -199,11 +212,18 @@ export async function consumeAgentStream(resp: Response, h: StreamHandlers): Pro
       // 回放补帧只走 dispatchAgentEvent，不会污染这里（断线的结论早已定下）。
       if (event.type === 'error') {
         if (event.code) errorCodes.add(event.code)
+        // error 帧是**每栏各发一条**的（多答时一个后端失败别的照常输出），
+        // 所以帧里的 agent 就是「哪一栏没跑成」的唯一归属
+        const who = explicitAgentOf(event)
+        if (who) errorKinds.add(who)
       } else if (event.type === 'done') {
         // 按栏记账（只认显式 agent）：收尾时要能回答「哪一栏没等到 done」
         const who = explicitAgentOf(event)
         if (who) doneKinds.add(who)
         else sessionLevelDone = true
+        // 轮级结论单独记：done 齐了不代表这轮跑成了（先跑半段、出错、再发 done）
+        const reason = event.finish_reason ?? 'ok'
+        if (!finishReasons.includes(reason)) finishReasons.push(reason)
       }
       dispatchAgentEvent(event, h)
     }
@@ -218,6 +238,8 @@ export async function consumeAgentStream(resp: Response, h: StreamHandlers): Pro
     sessionLevelDone,
     lastEventId,
     errorCodes: [...errorCodes],
+    finishReasons,
+    errorKinds: [...errorKinds],
   }
   // 两条通道，各管各的：回调给 handler 清瞬态（此刻仍在读循环的上下文里），返回值
   // 给 store 做收尾判定。store **不能**在回调里收尾：它还要 finishAssistant() 清

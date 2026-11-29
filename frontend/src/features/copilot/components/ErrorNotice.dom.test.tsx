@@ -59,13 +59,14 @@ describe('ErrorNotice：渲染与分级', () => {
   })
 
   it('旧后端（无 code）按文案分类，仍是 error 级 alert', () => {
-    useCopilot.setState({ lastError: '连接中断，请重试' })
+    useCopilot.setState({ lastError: '连接中断，已保留当前内容' })
     render(<ErrorNotice />)
     const notice = screen.getByTestId('error-notice')
     expect(notice.getAttribute('data-code')).toBe('backend_unavailable')
     expect(notice.getAttribute('role')).toBe('alert')
-    expect(screen.getByText('连接中断，请重试')).toBeTruthy()
-    expect(screen.getByText('可原样重发')).toBeTruthy()
+    expect(screen.getByText('连接中断，已保留当前内容')).toBeTruthy()
+    // 断线不推重发（重发带新幂等键 = 后端真的再跑一轮），所以没有「可原样重发」
+    expect(screen.queryByText('可原样重发')).toBeNull()
   })
 
   it('warn 用 role="status"（不打断读屏），info 也是 status；无对应动作就没有按钮', () => {
@@ -82,19 +83,19 @@ describe('ErrorNotice：渲染与分级', () => {
   })
 
   it('多答前缀：正文与来源分开显示，来源徽标使用 agentLabel', () => {
-    useCopilot.setState({ lastError: 'dsh：连接中断，请重试' })
+    useCopilot.setState({ lastError: 'dsh：连接中断，已保留当前内容' })
     const { unmount } = render(<ErrorNotice />)
-    expect(screen.getByText('连接中断，请重试')).toBeTruthy()
+    expect(screen.getByText('连接中断，已保留当前内容')).toBeTruthy()
     expect(screen.getByText('DeepSeek Harness')).toBeTruthy()
     unmount()
 
-    useCopilot.setState({ lastError: 'pydantic-ai：连接中断，请重试' })
+    useCopilot.setState({ lastError: 'pydantic-ai：连接中断，已保留当前内容' })
     render(<ErrorNotice />)
     expect(screen.getByText('Pydantic AI')).toBeTruthy()
   })
 
   it('「关闭」把 lastError 清空，提示不再渲染', () => {
-    useCopilot.setState({ lastError: '连接中断，请重试' })
+    useCopilot.setState({ lastError: '连接中断，已保留当前内容' })
     const { container } = render(<ErrorNotice />)
     fireEvent.click(screen.getByRole('button', { name: '关闭这条提示' }))
     expect(useCopilot.getState().lastError).toBeNull()

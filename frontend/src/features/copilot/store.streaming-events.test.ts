@@ -88,7 +88,7 @@ describe('copilot store：流式事件处理', () => {
     )
 
     await useCopilot.getState().send('x')
-    expect(useCopilot.getState().lastError).toBe('连接中断，请重试')
+    expect(useCopilot.getState().lastError).toBe('连接中断，已保留当前内容')
     expect(useCopilot.getState().streaming).toBe(false)
   })
 
@@ -101,7 +101,7 @@ describe('copilot store：流式事件处理', () => {
     } as unknown as Response)
 
     await useCopilot.getState().send('x')
-    expect(useCopilot.getState().lastError).toBe('连接中断，请重试')
+    expect(useCopilot.getState().lastError).toBe('连接中断，已保留当前内容')
   })
 
   it('空文本或流式中重复发送：直接返回不建会话', async () => {
@@ -214,7 +214,7 @@ describe('copilot store：断线后历史对齐', () => {
     expect(fetchHistory).toHaveBeenCalledWith('s-1')
     // 服务端落库的部分回答被恢复，而不是白屏
     expect(useCopilot.getState().messages[1]?.content).toBe('半截')
-    expect(useCopilot.getState().lastError).toBe('连接中断，请重试')
+    expect(useCopilot.getState().lastError).toBe('连接中断，已保留当前内容')
   })
 })
 

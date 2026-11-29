@@ -130,18 +130,6 @@ export function isTokenExpired(token: string): boolean {
 }
 
 /**
- * 取 JWT 的签发时间 `iat`（毫秒）。解析不出（非 JWT / 无 iat）时返回 null。
- *
- * 用途：同一浏览器先后登录过两个人时，两份 token 都各自有效，`iat` 更大的那份是
- * **最近一次登录**——「用最新的 token 直接登录」的判据就是它。
- */
-export function getTokenIssuedAt(token: string): number | null {
-  const payload = parseJwtPayload(token)
-  const iat = payload?.iat
-  return typeof iat === 'number' ? iat * 1000 : null
-}
-
-/**
  * refresh token 是否仍可用（存在且未过期）。
  *
  * refresh 也是 JWT（带 exp，默认 30 天），所以「access 过期」不等于「登录态过期」：

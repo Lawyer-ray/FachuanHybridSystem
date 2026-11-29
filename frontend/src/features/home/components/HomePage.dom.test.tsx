@@ -44,9 +44,9 @@ vi.mock('./CalendarPanel', async () => {
   return {
   // 真实面板按**自身净宽**算密度再回传（见 calendar-density.ts）；这里用 mediaMock 代替，
   // 手机视口 → 紧凑档，于是「点格子开当日抽屉」。
-    CalendarPanel: (p: { view: unknown; onSelectDay: (k: string) => void; onShiftMonth: (d: number) => void; onGoToday: () => void; onOpenAdd: (d: string) => void; eventActions: { onOpenEvent: (e: unknown) => void; onToggleComplete: (e: unknown) => void; onEventContextMenu?: (e: unknown, pos: { x: number; y: number }) => void }; onCompactChange?: (compact: boolean) => void }) => {
+    CalendarPanel: (p: { view: unknown; onSelectDay: (k: string) => void; onShiftMonth: (d: number) => void; onGoToday: () => void; onOpenAdd: (d: string) => void; eventActions: { onOpenEvent: (e: unknown) => void; onToggleComplete: (e: unknown) => void; onEventContextMenu?: (e: unknown, pos: { x: number; y: number }) => void }; onDaySheetModeChange?: (openSheet: boolean) => void }) => {
       useEffect(() => {
-        p.onCompactChange?.(mediaMock.isMobile)
+        p.onDaySheetModeChange?.(mediaMock.isMobile)
       }, [p])
       calendarProps.onSelectDay = p.onSelectDay
       calendarProps.view = p.view

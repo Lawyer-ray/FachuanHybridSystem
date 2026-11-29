@@ -49,6 +49,27 @@ function sseResponse(frames: string[]): Response {
   return new Response(body, { status: 200 })
 }
 
+/**
+ * 先是正常帧，随后 `read()` **reject**（不是 EOF）——真机上断网的形状。
+ *
+ * `pull` 的第一拍把帧放进队列（第二拍之前不会被调用，默认 HWM=1），消费者读走
+ * 那一拍之后 `controller.error()` 才把错误排进去，于是帧全都分发了、读取才抛。
+ */
+function responseRejectingMidStream(frames: string[]): Response {
+  let sent = false
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!sent) {
+        sent = true
+        for (const frame of frames) controller.enqueue(encoder.encode(frame))
+        return
+      }
+      controller.error(new TypeError('network error'))
+    },
+  })
+  return new Response(body, { status: 200 })
+}
+
 const session: AgentSession = {
   session_id: 's-1',
   title: '',
@@ -304,5 +325,52 @@ describe('断线自愈：先回放补控制帧，再按历史对账', () => {
     expect(useCopilot.getState().streaming).toBe(false)
     // 自己按的停止不是错误，不弹提示
     expect(useCopilot.getState().lastError).toBeNull()
+  })
+})
+
+/**
+ * 浏览器里的**真断线**：连接被掐断时 `reader.read()` 是 reject
+ * （`TypeError: network error`），不是 EOF 的 `done: true`。
+ *
+ * 这一条走的是 `store/turn-send.ts` 的 `catch` 分支，而不是上面的 EOF 收尾。它曾经
+ * 完全绕过断线自愈：`outcome` 为 null → 回放/对账全跳过，还先 `switchSession(同一个
+ * id)`（先清空再灌历史）——长工具中途断线时，屏幕上已经流出的正文连同 `truncated`
+ * 一起消失；提示却劝「重试」，而重发带的是新幂等键（后端真的多跑一轮）。
+ */
+describe('断线自愈：read() 直接 reject（浏览器里的真断线）', () => {
+  it('保住本地正文 + 标截断 + 工具行 stopped + 走保守对账 + 文案不劝重发', async () => {
+    vi.mocked(copilotApi.createSession).mockResolvedValue(session)
+    // 服务端**还没**落库本轮助手行（长工具调用中途被掐）：历史里只有提问
+    const fetchHistory = vi.mocked(copilotApi.fetchHistory).mockResolvedValue([storedTurn[0]!])
+    vi.mocked(copilotApi.fetchReplayEvents).mockResolvedValue([])
+    vi.mocked(copilotApi.openMessageStream).mockResolvedValue(
+      responseRejectingMidStream([
+        'id: 21\ndata: {"type":"tool_call","tool_call_id":"c1","name":"get_case","arguments":{}}\n\n',
+        'id: 22\ndata: {"type":"delta","content":"已经流出的半截","agent":"pi"}\n\n',
+      ]),
+    )
+
+    await useCopilot.getState().send('x')
+
+    const messages = useCopilot.getState().messages
+    const assistant = messages.find((m) => m.role === 'assistant')!
+    // ① 本地已流出的正文仍在（没有被历史整段替换掉）
+    expect(assistant.content).toBe('已经流出的半截')
+    // ② 标了截断，且不再转圈
+    expect(assistant.truncated).toBe(true)
+    expect(assistant.streaming).toBe(false)
+    // ③ 本轮的工具行结算成 stopped（`tool_result` 不会再来）
+    expect(messages.find((m) => m.role === 'tool')?.toolState).toBe('stopped')
+    // ⑤ 保守对账确实跑了：只拉**一次**历史（覆盖不上就不替换，也不会走第二次）
+    expect(fetchHistory).toHaveBeenCalledTimes(1)
+    expect(fetchHistory).toHaveBeenCalledWith('s-1')
+    // ④ 文案不撒谎：不劝「原样再发」（重发 = 新幂等键 = 后端真的多跑一轮），
+    //    也不谎称「已生成的部分回答仍在会话里」这种没兑现的话
+    const lastError = useCopilot.getState().lastError!
+    expect(lastError).toBe('连接中断，已保留当前内容')
+    const { hint } = classifyError(lastError)!
+    expect(hint).not.toContain('原样再发')
+    expect(hint).not.toContain('部分回答仍在会话里')
+    expect(useCopilot.getState().streaming).toBe(false)
   })
 })

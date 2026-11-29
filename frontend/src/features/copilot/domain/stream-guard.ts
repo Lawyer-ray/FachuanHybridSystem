@@ -168,14 +168,35 @@ export interface StreamEndFacts {
    * 认为每栏都收尾了——否则升级当期，所有多栏轮次都会被打上「已中断」。
    */
   sessionLevelDone: boolean
+  /**
+   * done 帧上的 `finish_reason`（轮级结论，去重；缺省 = 旧后端，按 ok 处理）。
+   *
+   * 为什么必须单独看它：`doneKinds` 只回答「这一栏有没有发 done」，而一栏完全可以
+   * 先发半段、出错、再发 done——那时 done 齐了、`sawDone` 为真，可这一轮并没有跑成。
+   */
+  finishReasons?: readonly string[]
+  /**
+   * 出过 error 帧的栏（只认帧里**显式**的 `agent`）。
+   *
+   * 与 {@link StreamEndFacts.finishReasons} 配对：`finish_reason` 是**轮级**的（后端
+   * 把整轮结论盖在每栏 done 上），说不出「是哪一栏没跑成」；error 帧是每栏各发一条
+   * 的，它才有归属。
+   */
+  errorKinds?: readonly string[]
 }
 
 export interface StreamEndVerdict {
   /** 是否见到过 done（任一栏算） */
   sawDone: boolean
-  /** 没等到 done 的栏（单栏时恒为空） */
-  missingLanes: string[]
-  /** 整轮是否应按截断呈现（缺 done 就是截断，不管此前报没报过错） */
+  /**
+   * 不能算作**完整结束**的栏（单栏时恒为空，按整轮气泡处理）。
+   *
+   * 两种来源：没等到 done 的栏，以及「done 到了但本轮 `finish_reason` 不干净、
+   * 且这一栏出过 error 帧」的栏。后者以前会被当成完整结束——那正是「一栏只跑出
+   * 半段、done 却说这轮不干净」在界面上看不出来的原因。
+   */
+  incompleteLanes: string[]
+  /** 整轮是否应按截断呈现（缺 done / 本轮结论不干净都算截断） */
   truncated: boolean
   /** 给律师看的一句话；`null` = 正常收尾，不必多说 */
   notice: string | null
@@ -198,28 +219,49 @@ export interface StreamEndVerdict {
 export function classifyStreamEnd(facts: StreamEndFacts): StreamEndVerdict {
   const done = new Set(facts.doneKinds)
   const sawDone = facts.sessionLevelDone || done.size > 0
+  // done 说这一轮不是正常结束（`degraded` = 有栏没跑成，`error` = 整轮没跑成）。
+  // 旧后端的 done 不带这个字段，缺省一律当 ok——否则升级当期每一轮都会被标成截断。
+  const unclean = (facts.finishReasons ?? []).some((reason) => reason !== '' && reason !== 'ok')
+  const errored = new Set(facts.errorKinds ?? [])
 
   if (facts.lanes.length === 0) {
     return {
       sawDone,
-      missingLanes: [],
-      truncated: !sawDone,
+      incompleteLanes: [],
+      // 单栏：done 到了但 finish_reason 不干净，同样是「这一轮没正常结束」
+      truncated: !sawDone || unclean,
+      // 不干净那一支不再补一句：error 帧的具体原因已经在 `lastError` 里了
       notice: sawDone ? null : DISCONNECTED_NOTICE,
     }
   }
 
-  const missingLanes = facts.sessionLevelDone ? [] : facts.lanes.filter((kind) => !done.has(kind))
+  const missing = facts.sessionLevelDone ? [] : facts.lanes.filter((kind) => !done.has(kind))
+  // 「这一栏没跑成」的归属只能来自 error 帧（finish_reason 是轮级的）：done 到了、
+  // 本轮不干净、这栏又出过错，才算这栏没完整结束。只有这样才不会把同一轮里跑完的
+  // 那栏一起标成「已中断」。
+  const failed = unclean ? facts.lanes.filter((kind) => done.has(kind) && errored.has(kind)) : []
+  const incompleteLanes = facts.lanes.filter((kind) => missing.includes(kind) || failed.includes(kind))
   if (!sawDone) {
     // 一栏 done 都没有：这就是断流，措辞要说清「连接」，而不是「等某几栏」
-    return { sawDone, missingLanes, truncated: true, notice: DISCONNECTED_NOTICE }
+    return { sawDone, incompleteLanes, truncated: true, notice: DISCONNECTED_NOTICE }
   }
-  if (missingLanes.length > 0) {
+  if (missing.length > 0) {
     return {
       sawDone,
-      missingLanes,
+      incompleteLanes,
       truncated: true,
-      notice: `未等到 ${missingLanes.join(' / ')} 的完成信号，这几栏的回答可能不完整`,
+      notice: `未等到 ${missing.join(' / ')} 的完成信号，这几栏的回答可能不完整`,
     }
   }
-  return { sawDone, missingLanes: [], truncated: false, notice: null }
+  if (failed.length > 0) {
+    return {
+      sawDone,
+      incompleteLanes,
+      truncated: true,
+      notice: `本轮 ${failed.join(' / ')} 没跑成，这几栏的回答可能不完整`,
+    }
+  }
+  // done 齐了、本轮结论也不干净，但归不到具体栏（error 帧没带 agent / 旧后端口径）：
+  // 整轮按截断呈现，调用方按「整轮气泡」去标。
+  return { sawDone, incompleteLanes: [], truncated: unclean, notice: null }
 }

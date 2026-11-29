@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from googleapiclient.errors import HttpError
 
 from apps.cloud_storage.backup_service import (
@@ -21,7 +23,7 @@ from apps.cloud_storage.backup_service import (
     resolve_backup_category,
     upload_backups_to_account,
 )
-from apps.cloud_storage.exceptions import CloudStorageRateLimitError
+from apps.cloud_storage.exceptions import CloudStorageRateLimitError, CloudStorageUploadLimitError
 from apps.cloud_storage.factory import _build_gdrive_provider
 from apps.cloud_storage.gdrive_oauth import (
     DEFAULT_GDRIVE_SCOPE,
@@ -34,6 +36,33 @@ from apps.cloud_storage.gdrive_oauth import (
 from apps.cloud_storage.gdrive_provider import GDriveProvider, _execute_with_retry, _HttpxHttpAdapter
 from apps.cloud_storage.null_provider import NullProvider
 from apps.cloud_storage.protocols import CloudFileInfo
+
+
+class _InlineOnlyProvider:
+    """只有 ``write_file`` 的 provider —— WebDAV / OneDrive / Dropbox 的现状（没有上传流式能力）。"""
+
+    def __init__(self) -> None:
+        self.written: list[tuple[str, int]] = []
+        self.deleted: list[str] = []
+        self.closed = False
+
+    def get_file_info(self, path: str) -> CloudFileInfo | None:
+        for remote_path, size in self.written:
+            if remote_path == path:
+                return CloudFileInfo(Path(path).name, path.strip("/"), False, size, 0.0)
+        return None
+
+    def write_file(self, path: str, content: bytes) -> None:
+        self.written.append((path, len(content)))
+
+    def list_directory(self, path: str) -> list[CloudFileInfo]:
+        return []
+
+    def delete_file(self, path: str) -> None:
+        self.deleted.append(path)
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _make_fake_account(**overrides: object) -> MagicMock:
@@ -273,7 +302,18 @@ class TestBackupService:
         account = _make_fake_account(backup_keep_count=1)
 
         fake_provider = MagicMock()
-        fake_provider.get_file_info.return_value = None
+        # 上传前查不到（None）；上传后回读到的必须就是刚传上去那个 .enc 的字节数
+        uploaded_sizes: list[int] = []
+
+        def _get_file_info(remote_path: str) -> CloudFileInfo | None:
+            if not uploaded_sizes:
+                return None
+            return CloudFileInfo(Path(remote_path).name, remote_path.strip("/"), False, uploaded_sizes[-1], 200.0)
+
+        fake_provider.upload_file.side_effect = lambda local_path, _remote: uploaded_sizes.append(
+            Path(local_path).stat().st_size
+        )
+        fake_provider.get_file_info.side_effect = _get_file_info
         fake_provider.list_directory.return_value = [
             CloudFileInfo("fachuan_dev-20261128-023000.dump.enc", "x", False, 100, 200.0),
             CloudFileInfo("fachuan_dev-20261127-023000.dump.enc", "y", False, 100, 100.0),
@@ -285,10 +325,105 @@ class TestBackupService:
         assert len(report.uploaded) == 1
         assert report.uploaded[0].encrypted is True
         assert report.uploaded[0].remote_path == "/FachuanBackups/db/fachuan_dev-20261128-023000.dump.enc"
+        assert report.failed == []
         assert report.pruned == ["/FachuanBackups/db/fachuan_dev-20261127-023000.dump.enc"]
         fake_provider.upload_file.assert_called_once()
         fake_provider.delete_file.assert_called_once_with("/FachuanBackups/db/fachuan_dev-20261127-023000.dump.enc")
         fake_provider.close.assert_called_once()
+
+    def test_upload_without_streaming_rejects_large_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OneDrive / Dropbox / WebDAV 没有 upload_file：大文件必须明确报错，而不是 read_bytes 硬传。"""
+        monkeypatch.setenv("FACHUAN_BACKUP_INLINE_UPLOAD_MB", "1")
+        media = tmp_path / "media-20261128-023000.tar.gz"
+        media.write_bytes(b"x" * (2 * 1024 * 1024))
+        account = _make_fake_account(storage_type="onedrive", backup_keep_count=0)
+        provider = _InlineOnlyProvider()
+
+        with (
+            patch("apps.cloud_storage.backup_service.create_provider_from_account", return_value=provider),
+            pytest.raises(CloudStorageUploadLimitError) as excinfo,
+        ):
+            upload_backups_to_account(account, [media])
+
+        message = str(excinfo.value)
+        assert "OneDrive" in message  # 存储类型
+        assert "2.00 MB" in message  # 待上传文件大小
+        assert "1.00 MB" in message  # 本机阈值（有效上限）
+        assert "250.00 MB" in message  # 该存储自己的单次 PUT 硬上限
+        assert excinfo.value.provider == "OneDrive"
+        assert provider.written == []  # 没有偷偷整文件进内存
+        assert provider.closed is True  # 失败也要释放 provider
+
+    def test_upload_without_streaming_keeps_small_file_inline(self, tmp_path: Path) -> None:
+        dump = tmp_path / "fachuan_dev-20261128-023000.dump"
+        dump.write_bytes(b"db-bytes")
+        account = _make_fake_account(storage_type="webdav", backup_keep_count=0)
+        provider = _InlineOnlyProvider()
+
+        with patch("apps.cloud_storage.backup_service.create_provider_from_account", return_value=provider):
+            report = upload_backups_to_account(account, [dump])
+
+        remote_path = "/FachuanBackups/db/fachuan_dev-20261128-023000.dump"
+        assert provider.written == [(remote_path, 8)]
+        assert [item.remote_path for item in report.uploaded] == [remote_path]
+        assert report.failed == []
+
+    def test_upload_size_mismatch_is_recorded_as_failure(self, tmp_path: Path) -> None:
+        dump = tmp_path / "fachuan_dev-20261128-023000.dump"
+        dump.write_bytes(b"db-bytes")
+        account = _make_fake_account(backup_keep_count=0)
+        provider = MagicMock()
+        # 上传前不存在；上传后云端只有 3 字节（本地 8 字节）
+        provider.get_file_info.side_effect = [None, CloudFileInfo("x", "x", False, 3, 0.0)]
+
+        with patch("apps.cloud_storage.backup_service.create_provider_from_account", return_value=provider):
+            report = upload_backups_to_account(account, [dump])
+
+        assert report.uploaded == []
+        assert len(report.failed) == 1
+        assert report.failed[0].remote_path == "/FachuanBackups/db/fachuan_dev-20261128-023000.dump"
+        assert "不一致" in report.failed[0].reason
+        assert "3 B" in report.failed[0].reason and "8 B" in report.failed[0].reason
+
+    def test_prune_never_deletes_non_timestamped_names(self, tmp_path: Path) -> None:
+        """非规范命名（如 --file /tmp/foo.dump 传上来的）没有时间戳可比，不能参与剪枝。"""
+        dump = tmp_path / "fachuan_dev-20261128-023000.dump"
+        dump.write_bytes(b"db-bytes")
+        account = _make_fake_account(backup_keep_count=1)
+        provider = MagicMock()
+        provider.get_file_info.return_value = CloudFileInfo("x", "x", False, 8, 0.0)  # 已存在且同大小 → 跳过上传
+        provider.list_directory.return_value = [
+            # 字典序最大、且 mtime 最新 —— 旧实现会把它当「最新」留下，然后删掉真正的最新备份
+            CloudFileInfo("zzz-manual.dump", "z", False, 10, 999.0),
+            CloudFileInfo("fachuan_dev-20261128-023000.dump", "a", False, 8, 200.0),
+            CloudFileInfo("fachuan_dev-20261127-023000.dump", "b", False, 8, 100.0),
+        ]
+
+        with patch("apps.cloud_storage.backup_service.create_provider_from_account", return_value=provider):
+            report = upload_backups_to_account(account, [dump])
+
+        assert report.pruned == ["/FachuanBackups/db/fachuan_dev-20261127-023000.dump"]
+        assert not any("zzz-manual.dump" in path for path in report.pruned)
+        provider.delete_file.assert_called_once_with("/FachuanBackups/db/fachuan_dev-20261127-023000.dump")
+
+    def test_backup_command_turns_upload_limit_error_into_command_error(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        dump = tmp_path / "fachuan_dev-20261128-023000.dump"
+        dump.write_bytes(b"db-bytes")
+        account = _make_fake_account()
+        limit_error = CloudStorageUploadLimitError(
+            "OneDrive（onedrive）没有流式分块上传实现：待上传文件 2.00 MB 超过单次上限 1.00 MB", provider="OneDrive"
+        )
+        module = "apps.cloud_storage.management.commands.backup_to_cloud"
+        with (
+            patch(f"{module}.list_backup_target_accounts", return_value=[account]),
+            patch(f"{module}.upload_backups_to_account", side_effect=limit_error),
+            pytest.raises(CommandError, match="1/1 个云存储目标上传失败"),
+        ):
+            call_command("backup_to_cloud", "--file", str(dump))
+
+        assert "OneDrive（onedrive）没有流式分块上传实现" in capsys.readouterr().err
 
     def test_probe_account_connection_formats_quota(self) -> None:
         account = _make_fake_account()

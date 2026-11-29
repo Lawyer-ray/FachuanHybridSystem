@@ -252,6 +252,8 @@ export interface WorkbenchDeal {
   isFiled: boolean
   filingNo: string
   oaUrl: string
+  /** 律所ID（OA 案件 GUID）：开票 / 归档页 / 用印本机直开的入参，见 api/oa-links.ts */
+  oaGuid: string
   customTerms: string
   /** 列表副行：我方 / 对方 各取第一位 */
   parties: { client: string; other: string }

@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { EmptyBlock } from '@/components/shared/AsyncState'
@@ -9,6 +9,7 @@ import { fmtCNDate, fmtMoney } from '../../domain'
 import {
   attachPaymentInvoice,
   contractInvoiceKeys,
+  deletePaymentInvoice,
   detachPaymentInvoice,
   listContractInvoices,
   uploadContractInvoices,
@@ -19,13 +20,17 @@ import { feeStats } from './detail-domain'
 import { groupsForReview } from './invoice-auto-link'
 import { InvoiceGroupHead, InvoiceRow } from './rail-invoice'
 import { InvoiceStatusBadge, StatCell, Subhead } from './rail-ui'
-import { KV, RailAction } from './ui'
+import { KV } from './ui'
 
 /**
  * 统一的「收费」节：钱与票两条线**分开**呈现——收款是钱到账的事实（金额/日期/
  * 开票状态），发票是票本身（识别归档后的文件，可复制直发客户）。两种顺序都顺：
- * 先收款后开票 → ＋记收款（弹窗里拖票归属到这笔收款）；先开票后收款 → ＋传发票
- * 或把票直接拖进本节（先挂合同名下，收款后关联到那笔收款）。
+ * 先收款后开票 → 收款行尾的 ＋（弹窗里拖票归属到这笔收款）；先开票后收款 → 把票
+ * 直接拖进本节（先挂合同名下，收款后关联到那笔收款）。
+ *
+ * 节头不再摆「＋ 记收款 / ＋ 传发票」两个文字按钮：写入口就落在它所作用的那一行
+ * 旁边（收款行的 ＋），发票区本身就是拖放目标 + 空态整块可点上传——节头再挂一遍
+ * 等于同一件事说两次，而且要先读两个按钮才知道该点哪个。
  *
  * 发票按**收款分组**显示（见 groupsForReview）：票挂在哪笔钱下面一目了然，
  * 每行可「关联/改挂」或「解除关联」——挂错不需要重传。未归属的那一组单独放
@@ -37,13 +42,11 @@ export function RailFees({
   deal,
   moneyRows,
   onAddPayment,
-  onOpenInvoices,
   onChanged,
 }: {
   deal: WorkbenchDeal
   moneyRows: Array<[string, string]>
   onAddPayment: () => void
-  onOpenInvoices: () => void
   /**
    * 发票归属/上传成功后通知页面刷新合同。
    *
@@ -74,6 +77,8 @@ export function RailFees({
   const unlinkedCount = invoices.filter((inv) => inv.payment_id == null).length
   /** 关联/解除关联中的发票 id（行内图标转圈用，同时防重复点击） */
   const [busyId, setBusyId] = useState<number | null>(null)
+  /** 正在删除的发票 id（行内确认后才会走到这里） */
+  const [deletingId, setDeletingId] = useState<number | null>(null)
 
   const [dragDepth, setDragDepth] = useState(0)
   const [uploading, setUploading] = useState(false)
@@ -133,6 +138,24 @@ export function RailFees({
     }
   }
 
+  /**
+   * 删票：记录 + 磁盘文件一起删，**没有撤销**，所以入口必须经过行内二次确认
+   * （见 InvoiceRow 的「删除？」）。开票金额与统计格都来自合同，删完一起刷。
+   */
+  const removeInvoice = async (inv: PaymentInvoice) => {
+    if (deletingId != null) return
+    setDeletingId(inv.id)
+    try {
+      await deletePaymentInvoice(inv.id)
+      toast.success('发票已删除')
+      refresh()
+    } catch (e) {
+      toast.error(errMessage(e, '删除失败，请重试'))
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
   /** 解除关联：票退回合同名下，后端同步重算原收款的开票金额 */
   const unlink = async (inv: PaymentInvoice) => {
     if (busyId != null) return
@@ -171,14 +194,10 @@ export function RailFees({
         </div>
       )}
 
-      {/* 节头：收费事实的入口双动作——先记钱（记收款）或先记票（传发票） */}
+      {/* 节头只剩标题：写入口在下面各自那一行的行尾（收款行的 ＋ / 发票区的拖放） */}
       <div className="mb-[9px] flex items-center gap-2">
         <h4 className="text-[11px] font-[650] tracking-[0.07em] text-muted-foreground/80">收费</h4>
         {(uploading || invoicesQ.isFetching) && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
-        <span className="ml-auto flex gap-3">
-          <RailAction onClick={onAddPayment}>＋ 记收款</RailAction>
-          <RailAction onClick={onOpenInvoices}>＋ 传发票</RailAction>
-        </span>
       </div>
 
       {moneyRows.length > 0 && (
@@ -196,8 +215,23 @@ export function RailFees({
         <StatCell label="未收" value={stats.unpaid ?? '—'} muted={stats.unpaid == null} />
       </div>
 
-      {/* 收款：逐笔的钱（开票状态跟钱走，票归属到收款） */}
-      <Subhead title="收款" count={deal.payments.length + deal.payRecords.length} />
+      {/* 收款：逐笔的钱（开票状态跟钱走，票归属到收款）。＋ 挂在这一行行尾——
+          点它记的就是「收款」，与下面列出的东西同一件事 */}
+      <Subhead
+        title="收款"
+        count={deal.payments.length + deal.payRecords.length}
+        action={
+          <button
+            type="button"
+            title="记一笔收款"
+            aria-label="记收款"
+            className="-my-1 flex size-5 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            onClick={onAddPayment}
+          >
+            <Plus className="size-3.5" />
+          </button>
+        }
+      />
       {deal.payments.length + deal.payRecords.length === 0 ? (
         <EmptyBlock className="justify-start px-0 py-1 text-left text-xs text-muted-foreground/70">
           还没有收款记录
@@ -270,11 +304,12 @@ export function RailFees({
                     <InvoiceRow
                       key={inv.id}
                       inv={inv}
-                      busy={busyId === inv.id}
-                      locked={busyId != null}
+                      busy={busyId === inv.id || deletingId === inv.id}
+                      locked={busyId != null || deletingId != null}
                       payments={payTargets}
                       onLink={(paymentId) => void relink(inv, paymentId)}
                       onUnlink={() => void unlink(inv)}
+                      onDelete={() => void removeInvoice(inv)}
                     />
                   ))}
                 </ul>

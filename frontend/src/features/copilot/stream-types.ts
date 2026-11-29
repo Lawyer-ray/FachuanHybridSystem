@@ -3,7 +3,8 @@
  * 留下什么结论（`StreamOutcome`）。
  *
  * 从 `streaming.ts` 拆出：那边负责 reader 生命周期、切帧与「收尾账」的统计
- * （sawDone / doneKinds / errorCodes / lastEventId），本文件只有类型。
+ * （sawDone / doneKinds / finishReasons / errorKinds / errorCodes / lastEventId），
+ * 本文件只有类型。
  * 两个文件的分工是「实现」与「接口」——`handlers/*`、`turn-handlers.ts`、测试
  * 都只依赖这一份契约，不关心帧怎么读出来。
  *
@@ -11,7 +12,15 @@
  */
 
 import type { ErrorInput } from './domain'
-import type { AgentStreamEvent, CitationRef } from './types'
+import type { AgentStreamEvent, CitationRef, DoneFinishReason } from './types'
+
+/**
+ * done 帧的 `finish_reason`：这一轮怎么结束的。
+ *
+ * 定义在 `types.ts`（那里从生成物 `sse-events.ts` 反推），本文件只转出去：
+ * 契约的单一来源是后端 `apps/agent/sse_types.py`，手抄一份就是第二个真相。
+ */
+export type { DoneFinishReason } from './types'
 
 export type ToolCallEvent = Extract<AgentStreamEvent, { type: 'tool_call' }>
 export type ToolResultEvent = Extract<AgentStreamEvent, { type: 'tool_result' }>
@@ -173,8 +182,16 @@ export interface StreamHandlers {
    * done 事件，但那是「会话级」的；每栏仍需要知道「我这栏跑完了」）。
    * 不收 origin 的话，先完成的那栏会让 `finishAssistant()` 把另一栏一起收掉
    * ——另一栏后续的 delta 无处可去，界面上就是「(无内容)」。
+   *
+   * `finishReason` 是**轮级**结论，后端盖在每一栏的 done 上（`multi.py`）：某栏
+   * done 说 `degraded` **不**代表这栏失败，只代表本轮有栏没跑成。所以它只能当
+   * 「本轮不干净」的开关，不能当「这栏失败」的证据。
    */
-  onDone(context: { used: number | null; total: number | null } | undefined, origin: EventOrigin): void
+  onDone(
+    context: { used: number | null; total: number | null } | undefined,
+    origin: EventOrigin,
+    finishReason: DoneFinishReason,
+  ): void
   /**
    * 流到了 EOF——**不管有没有 done**。`sawDone=false` 就是「这是断流」。
    *
@@ -222,4 +239,18 @@ export interface StreamOutcome {
    * 全局。认 code 不认文案——文案会改，code 是线路契约。
    */
   errorCodes: string[]
+  /**
+   * done 帧上的 `finish_reason`（去重，原样保留后端拼写；按到达顺序）。
+   *
+   * 它是「这一轮有没有跑成」的权威结论，而 `sawDone` 只回答「有没有收到收尾信号」
+   * ——一栏可以先跑出半段、出错、再发 done，两者在那时完全不一样。
+   */
+  finishReasons: DoneFinishReason[]
+  /**
+   * 出过 error 帧的栏（按帧里**显式**的 `agent` 归集，去重）。
+   *
+   * 与 {@link StreamOutcome.finishReasons} 配对才有用：`finish_reason` 是轮级的，
+   * error 帧才是「哪一栏没跑成」的归属（见 domain/stream-guard.classifyStreamEnd）。
+   */
+  errorKinds: string[]
 }

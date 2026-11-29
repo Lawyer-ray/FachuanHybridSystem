@@ -6,7 +6,11 @@
  * 1. 没有可用凭证 → 直接渲染登录表单（**不**为一次必然失败的请求闪一下恢复态）；
  * 2. 有可用凭证且恢复成功 → 跳进系统，登录表单一次都不渲染；
  * 3. 有可用凭证但恢复失败（凭证失效）→ 回登录表单；
- * 4. 恢复中的中间态要有一个可见且可播报的提示，不能白屏。
+ * 4. 恢复中的中间态要有一个可见且可播报的提示，不能白屏；
+ * 5. 恢复链路抛错（rejected Promise）→ 同样回登录表单，不能把人钉在恢复态上。
+ *
+ * 「登录后回原页」的 `state.from` 由 `app/router.dom.test.tsx` 的拒绝分支用例钉住。
+ *
  *
  * mock 边界：@/lib/token（凭证存在性）、./session-restore（恢复动作）、
  * ./LoginPage（表单换成桩，避免拉进整片登录页依赖）。
@@ -94,6 +98,14 @@ describe('LoginRoute：有可用凭证', () => {
 
     await waitFor(() => expect(screen.getByTestId('login-form')).toBeTruthy())
     expect(screen.queryByTestId('home')).toBeNull()
+  })
+
+  it('恢复链路抛错 → 回登录表单（不把人钉在「正在恢复登录态…」上）', async () => {
+    restoreMock.mockRejectedValue(new Error('boom'))
+    renderLogin()
+
+    await waitFor(() => expect(screen.getByTestId('login-form')).toBeTruthy())
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('恢复中：给出可播报的状态提示（不白屏、不先闪一遍表单）', async () => {

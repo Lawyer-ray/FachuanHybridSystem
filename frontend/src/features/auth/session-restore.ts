@@ -18,9 +18,9 @@
  *    失效、账号可能被停用、refresh 可能已进黑名单）。401 才判定失效；网络抖动 / 5xx
  *    一律按「本地凭证有效」放行——断个网就要求重新登录是不可接受的。
  *
- * 「两个人同时有两份有效 token」：同一浏览器只有一份存储槽，后登录的人把它覆盖掉，
- * 所以留下的本来就是**最新那次登录**（`iat` 更大的那份）；本模块从不要求用户二选一，
- * 也不会因为旧会话的存在而拦下新会话。
+ * 「两个人同时有两份有效 token」：同一浏览器只有一份存储槽（`access_token` /
+ * `refresh_token` 两个 key），后登录的人把它覆盖掉 ⇒ 槽里躺着的**天然就是最新一次
+ * 登录写入的那份**；本模块从不要求用户二选一，也不会因为旧会话的存在而拦下新会话。
  */
 import { HTTPError } from 'ky'
 
@@ -53,30 +53,43 @@ export function discardUnusableSession(): void {
  * `restored` = 已经可以进系统（用户信息尽量补齐）；`anonymous` = 只能走登录表单。
  */
 export async function restoreSession(): Promise<SessionRestoreResult> {
-  if (!hasUsableSession()) {
-    dropStalePair()
-    return 'anonymous'
-  }
-
-  const accessToken = await getUsableAccessToken()
-  if (!accessToken) {
-    // 刷新失败时 lib/api 已清 token；这里再兜一次「只有 access、没有 refresh」的半截态
-    dropStalePair()
-    return 'anonymous'
-  }
-
+  // 整条链路都可能因为**写存储 / 写用户态**抛错（宿主禁用 localStorage、store 订阅方
+  // 抛异常）。恢复失败必须是「有结果」而不是 rejected Promise：调用方（LoginRoute）
+  // 只等一次落定，reject 会把人永远钉在「正在恢复登录态…」上。
   try {
-    useAuth.getState().setUser(await authApi.fetchMe(accessToken))
-  } catch (error) {
-    if (error instanceof HTTPError && error.response.status === 401) {
-      // 服务端明确不认这份 token：清干净，表单间不留一个「假已登录」
-      clearTokens()
+    if (!hasUsableSession()) {
+      dropStalePair()
       return 'anonymous'
     }
-    // 网络抖动 / 后端 5xx：本地凭证仍然有效，先让人进系统（首个业务请求会照常重试）
-    useAuth.getState().setUser({ id: 0, username: '' })
+
+    const accessToken = await getUsableAccessToken()
+    if (!accessToken) {
+      // 拿不到 access 有两种来源，不能一律清：
+      // ① 刷新失败 —— lib/api 已 clearTokens()，这里补清「只有 access、没有 refresh」的半截态；
+      // ② 跨 tab 租约分支 —— 别的标签页正持租约刷新、本 tab 等 3s 没等到信号，该分支
+      //    **明确不动 token**（见 lib/api.ts refreshAccessToken）。那份 pair 可能刚由服务端
+      //    签发、仍然有效，清掉会让两个标签页一起静默登出（轮换已开启时再也回不来）。
+      // 所以只有「本地确实已无可用登录态」才清。
+      if (!hasUsableSession()) dropStalePair()
+      return 'anonymous'
+    }
+
+    try {
+      useAuth.getState().setUser(await authApi.fetchMe(accessToken))
+    } catch (error) {
+      if (error instanceof HTTPError && error.response.status === 401) {
+        // 服务端明确不认这份 token：清干净，表单间不留一个「假已登录」
+        clearTokens()
+        return 'anonymous'
+      }
+      // 网络抖动 / 后端 5xx：本地凭证仍然有效，先让人进系统（首个业务请求会照常重试）
+      useAuth.getState().setUser({ id: 0, username: '' })
+    }
+    return 'restored'
+  } catch {
+    // clearTokens / setUser 自身抛错（存储被宿主禁用、订阅方崩）：按匿名收场，异常不外抛
+    return 'anonymous'
   }
-  return 'restored'
 }
 
 /**

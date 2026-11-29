@@ -1,6 +1,6 @@
 """断线续跑（``services/chat/detached.py``）：断开不 abort，后台跑完并落库。
 
-四条被测行为（对应 ``acp-contract.md`` C5）：
+六条被测行为（对应 ``acp-contract.md`` C5）：
 
 1. 正常跑完**不**触发 detach（行为与引入本能力前逐字一致）；
 2. 中途 ``aclose()`` 外层生成器（= 客户端断开）→ 后台任务把后端消费到自然结束 →
@@ -8,7 +8,10 @@
 3. 续跑期间后端抛错：只留日志，不污染已关闭的 SSE 生成器（不刷
    "Task exception was never retrieved"），半截正文照样落库；
 4. 超时（``DETACHED_TIMEOUT_S`` monkeypatch 到 0.1s）→ 消费被取消、流被关掉、
-   半截正文照样落库但 ``status=error``。
+   半截正文照样落库但 ``status=error``；
+5. 后台任务被**外部取消**（进程优雅退出 / worker 回收）：半截正文必须记成
+   截断 + 非 ok——不能用 ``follow_ok`` 的初值把它伪装成「跑完了」；
+6. ``detachable=False`` 的栏断连时**不**交接（见 ``test_multi_interleave`` 的多栏用例）。
 
 全部离线：注册表注入假后端，不调模型、不起子进程。
 """
@@ -209,6 +212,42 @@ class TestDetachedTurn:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
+    async def test_external_cancel_is_not_recorded_as_ok(self) -> None:
+        """外部取消（部署时每次优雅退出都会发生）：半截回答不能记成 ``ok``。
+
+        直接 ``task.cancel()`` 那个后台任务，模拟 uvicorn 优雅退出 / worker 回收 /
+        ``asyncio.run`` 收尾。旧实现只 ``raise``，``follow_ok`` 还是初值 ``True``，
+        于是收尾把半截回答写成 ``finish_reason=ok`` / ``status=OK`` / 无 ``truncated``
+        ——从库里完全看不出这一轮被腰斩。
+        """
+        # 不放行 ``BLOCK``：取消必须落在「后台还在跑」的那一刻
+        backend = _ScriptedBackend(FAKE_KIND, [{"type": "delta", "content": "半段"}, BLOCK])
+        register(backend)
+        session = await _make_session()
+        agen = _open_stream(session)
+        await _drain_until_delta(agen)
+
+        await agen.aclose()
+        running = detached.running_tasks()
+        assert len(running) == 1, "断开必须交接给后台任务"
+        # 先让后台任务真的跑起来（它被取消时已经停在 BLOCK 上）：进程退出取消的
+        # 是一个**在跑**的任务，而不是还没被调度到的空壳（那种情况下协程体一行
+        # 都跑不到，连 finally 都不会进）。
+        await asyncio.sleep(0.05)
+        next(iter(running)).cancel()  # 外部取消：进程要走人了
+        await _wait_detached_idle()
+
+        rows = await _assistant_rows(session)
+        assert [row.content for row in rows] == ["半段"]
+        assert rows[0].metadata["truncated"] is True, "被腰斩的半截正文必须标截断"
+        assert rows[0].metadata["finish_reason"] != "ok", "取消的轮次不能记成正常跑完"
+        runs = await _runs(session)
+        assert [run.status for run in runs] == [AgentRun.Status.ERROR]
+        assert runs[0].status != AgentRun.Status.OK
+        assert runs[0].error_kind == detached.DETACHED_CANCELLED_KIND
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
     async def test_timeout_cancels_the_detached_task(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """超时：消费被取消、后端流被关掉，半截正文仍落库但 ``status=error``。"""
         monkeypatch.setattr(detached, "DETACHED_TIMEOUT_S", 0.1)
@@ -230,3 +269,44 @@ class TestDetachedTurn:
         runs = await _runs(session)
         assert [run.status for run in runs] == [AgentRun.Status.ERROR]
         assert runs[0].error_kind == detached.DETACHED_TIMEOUT_KIND
+
+
+class TestDeadStreamIsNeverRecordedAsOk:
+    """6b：取消落进转发流内部（多栏断连的真实路径）时，交接必须被护栏挡下。
+
+    缺陷现场（2026-12）：``multi._close_round`` 取消每一栏的 task，取消落在栏 task
+    的 ``agen.__anext__()`` 里 → ``CancelledError`` 顺着 ``DetachedTurn._watched``
+    把包装流和后端流一起打死 → ``hand_off`` 把一条**已关闭**的生成器交给后台任务
+    → ``_drain`` 0 帧秒退 → 收尾按 ``follow_ok`` 初值把半截正文写成
+    ``finish_reason=ok`` / ``status=OK`` 且无 ``truncated``。
+    """
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.asyncio
+    async def test_cancel_inside_watched_refuses_hand_off_and_records_cancelled(self) -> None:
+        """直接构造「交接那一刻转发流已死」：取消落在 ``watched.__anext__()`` 里。"""
+        # 不放行 ``BLOCK``：取消必须落在「还在等后端下一帧」的那一刻
+        backend = _ScriptedBackend(FAKE_KIND, [{"type": "delta", "content": "半截"}, BLOCK])
+        register(backend)
+        session = await _make_session()
+        before = detached.running_tasks()
+        agen = _open_stream(session)
+        await _drain_until_delta(agen)  # 此刻停在 ``stream_chat`` 的 yield 点
+
+        # 再推一步：``stream_chat`` 会沉进 ``watched.__anext__()`` 并停在后端的
+        # ``BLOCK`` 上。此时取消，CancelledError 打穿包装流——与多栏断连逐字同路。
+        pending = asyncio.ensure_future(agen.__anext__())
+        await asyncio.sleep(0.05)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        await _wait_detached_idle()
+
+        assert detached.running_tasks() == before, "流已死，交接出去的后台任务只会 0 帧秒退"
+        rows = await _assistant_rows(session)
+        assert [row.content for row in rows] == ["半截"], "半截正文照样落库"
+        assert rows[0].metadata["truncated"] is True, "被腰斩的正文必须标截断"
+        assert rows[0].metadata["finish_reason"] != "ok", "死流绝不能被记成正常跑完"
+        runs = await _runs(session)
+        assert [run.status for run in runs] == [AgentRun.Status.CANCELLED]
+        assert runs[0].error_kind == detached.DETACHED_CANCELLED_KIND

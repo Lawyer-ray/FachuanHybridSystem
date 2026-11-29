@@ -3,6 +3,7 @@ import {
   eventReminderIds,
   formatCN,
   formatWeekdayCN,
+  monthAgendaDays,
   parseKey,
   weekdayColumn,
 } from './domain'
@@ -97,5 +98,33 @@ describe('月历网格', () => {
     const last = cells[cells.length - 1]
     expect(last?.inMonth).toBe(false)
     expect(last?.key?.startsWith('2027-01')).toBe(true)
+  })
+})
+
+describe('monthAgendaDays（缩略模式的月度议程）', () => {
+  it('只保留当月有安排的日子，且按日期升序', () => {
+    const days = monthAgendaDays(2026, 10, {
+      '2026-11-13': [{ id: 3 }],
+      '2026-11-03': [{ id: 1 }, { id: 2 }],
+      '2026-11-30': [{ id: 4 }],
+    })
+    expect(days).toEqual(['2026-11-03', '2026-11-13', '2026-11-30'])
+  })
+
+  it('空数组 / 只有 key 没有事件都算出「没有安排」（不是有安排）', () => {
+    const days = monthAgendaDays(2026, 10, { '2026-11-05': [], '2026-11-06': undefined })
+    expect(days).toEqual([])
+  })
+
+  it('不把上/下月补白格的安排算进本月（网格首尾那几格）', () => {
+    // 2026-11-01 是周日 → 网格首行有 6 个 10 月补白格
+    expect(buildMonthGrid(2026, 10)[0]?.key).toBe('2026-10-26')
+    const days = monthAgendaDays(2026, 10, { '2026-10-26': [{ id: 9 }], '2026-11-02': [{ id: 1 }] })
+    expect(days).toEqual(['2026-11-02'])
+  })
+
+  it('月天数按自然月算：2 月不越界、12 月收在 31 日', () => {
+    expect(monthAgendaDays(2028, 1, { '2028-02-29': [{ id: 1 }], '2028-03-01': [{ id: 2 }] })).toEqual(['2028-02-29'])
+    expect(monthAgendaDays(2026, 11, { '2026-12-31': [{ id: 1 }], '2027-01-01': [{ id: 2 }] })).toEqual(['2026-12-31'])
   })
 })

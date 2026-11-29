@@ -1,0 +1,165 @@
+import { FolderInput, Globe, Loader2, MoreHorizontal, Sparkles, Trash2 } from 'lucide-react'
+
+import { cn } from '@/lib/utils'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+
+/**
+ * 归档清单的批量动作条（对标 admin `.ac-toolbar`，但**做了主次分层**）。
+ *
+ * ═══ 为什么不再七连排 ═══
+ * admin 那排是 7 个同尺寸按钮，一眼看去没有主次：律师真正天天点的只有前两个
+ * （生成归档文件夹 / 从合同文件夹同步），其余是「偶尔补一次」的动作。
+ * 所以这里：
+ * - **常驻 2 个**：生成归档文件夹（主，实心）+ 从合同文件夹同步（次，描边）；
+ * - **收进「⋯」**：同步案件材料 / A4 缩放 / 学习分类规则 / 打开 OA / 清空材料；
+ * - 清空材料在菜单里单独一段、红字——它和「生成」长得一样是危险的。
+ *
+ * 「精简」开关不属于动作，挪到进度那一行（它改的是**看得见多少**，不是做什么）。
+ */
+export function ArchiveToolbar({
+  busy,
+  onGenerateFolder,
+  onOpenSync,
+  onSyncCaseMaterials,
+  onScaleA4,
+  onLearnRules,
+  onOpenOA,
+  onRequestClearAll,
+}: {
+  busy: string | null
+  onGenerateFolder: () => void
+  onOpenSync: () => void
+  onSyncCaseMaterials: () => void
+  onScaleA4: () => void
+  onLearnRules: () => void
+  onOpenOA: () => void
+  onRequestClearAll: () => void
+}) {
+  return (
+    <div className="flex items-center gap-1.5 border-b border-border-light px-3.5 py-2">
+      <PrimaryButton running={busy === 'generate'} onClick={onGenerateFolder}>
+        生成归档文件夹
+      </PrimaryButton>
+      <SecondaryButton running={busy === 'sync-folder'} onClick={onOpenSync} icon={<FolderInput className="size-[11px]" />}>
+        从合同文件夹同步
+      </SecondaryButton>
+
+      <span className="flex-1" />
+
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            aria-label="更多归档动作"
+            className="grid size-[26px] place-items-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
+          >
+            <MoreHorizontal className="size-4" aria-hidden />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-[196px]">
+          <DropdownMenuLabel className="text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/80">
+            材料
+          </DropdownMenuLabel>
+          <MenuItem running={busy === 'sync'} onClick={onSyncCaseMaterials}>
+            同步案件材料
+          </MenuItem>
+          <MenuItem running={busy === 'a4'} onClick={onScaleA4}>
+            A4 缩放
+          </MenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/80">
+            其他
+          </DropdownMenuLabel>
+          <MenuItem running={busy === 'learn-rules'} onClick={onLearnRules} icon={<Sparkles className="size-3" />}>
+            学习分类规则
+          </MenuItem>
+          <MenuItem running={busy === 'open-oa'} onClick={onOpenOA} icon={<Globe className="size-3" />}>
+            打开 OA 归档页
+          </MenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onSelect={onRequestClearAll}
+            className="gap-1.5 text-[12px] text-status-red focus:bg-status-red-bg focus:text-status-red"
+          >
+            <Trash2 className="size-3" aria-hidden />
+            清空全部材料…
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}
+
+function PrimaryButton({
+  running,
+  onClick,
+  children,
+}: {
+  running: boolean
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      disabled={running}
+      onClick={onClick}
+      className="inline-flex h-[26px] items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11.5px] font-[600] text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
+    >
+      {running && <Loader2 className="size-[11px] animate-spin" aria-hidden />}
+      {children}
+    </button>
+  )
+}
+
+function SecondaryButton({
+  running,
+  onClick,
+  icon,
+  children,
+}: {
+  running: boolean
+  onClick: () => void
+  icon?: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      disabled={running}
+      onClick={onClick}
+      className={cn(
+        'inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-border bg-card px-2.5 text-[11.5px] font-[550] text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-55',
+      )}
+    >
+      {running ? <Loader2 className="size-[11px] animate-spin" aria-hidden /> : icon}
+      {children}
+    </button>
+  )
+}
+
+function MenuItem({
+  running,
+  onClick,
+  icon,
+  children,
+}: {
+  running: boolean
+  onClick: () => void
+  icon?: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <DropdownMenuItem onSelect={onClick} disabled={running} className="gap-1.5 text-[12px]">
+      {running ? <Loader2 className="size-3 animate-spin" aria-hidden /> : icon}
+      {children}
+    </DropdownMenuItem>
+  )
+}
