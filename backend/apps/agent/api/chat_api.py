@@ -8,8 +8,10 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any, Literal
 
+from asgiref.sync import sync_to_async
 from django.http import StreamingHttpResponse
 from ninja import Router, Schema
 from ninja.errors import HttpError
@@ -40,7 +42,16 @@ from ..services.chat_service import (
     stream_multi,
 )
 from ..services.event_bus import record_frame, replay_events
-from ..services.live_sessions import forward_steer_to_worker, get_live_worker
+from ..services.live_sessions import (
+    INTERNAL_USER_HEADER,
+    forward_abort_to_worker,
+    forward_clear_queue_to_worker,
+    forward_follow_up_to_worker,
+    forward_steer_to_worker,
+    get_live_registry,
+    get_live_worker,
+    internal_token_ok,
+)
 from ..services.message_rating import RATING_METADATA_KEY, set_message_rating
 from ..services.session_service import get_session as get_session_record
 from ..services.session_service import list_messages as list_message_records
@@ -50,8 +61,58 @@ logger = logging.getLogger(__name__)
 
 router = Router(tags=["Agent 对话"], auth=JWTOrSessionAuth())
 
+#: 控制端点用 ``auth=None`` 关掉 Ninja 自动鉴权后，手动复用同一套 JWT/session
+#: 鉴权（含 session 的 CSRF 校验）——多一条内部 token 通路不等于把 JWT 拿掉。
+_USER_AUTH = JWTOrSessionAuth()
+
 #: 发消息限流（P1-8a）：每用户 20 次/分钟；RATE_LIMIT['AGENT_SEND_*'] 可覆盖
 _AGENT_SEND_RATE_LIMIT = get_rate_limit_config("AGENT_SEND", fallback_requests=20, fallback_window=60)
+
+#: 后端回执中表示「没送达」的 disposition：``success`` 必须相应为 False，
+#: 否则前端只看 HTTP 200 会把丢弃/拒绝当成已入队。
+_UNDELIVERED_DISPOSITIONS = frozenset({"dropped", "queue_full"})
+
+
+@dataclass(frozen=True)
+class _Caller:
+    """控制请求的调用者：登录用户，或另一个 worker 代表用户做的内部转发。"""
+
+    user_id: int | None
+    internal: bool
+
+
+async def _resolve_caller(request: Any) -> _Caller:
+    """解析 steer / follow-up / abort / clear-queue 的调用者。
+
+    这些端点用 ``auth=None``（参照 ``approval_api.py`` 的内部回调写法）绕开 Ninja
+    自动鉴权，因此这里必须把两条通路都验完：
+
+    - ``X-Internal-Token``（worker 间转发，与审批回调同源）：还要求
+      ``X-Internal-User-Id`` 带上原用户 id，下方仍按该用户做会话归属过滤——
+      只有 token 没有用户 id 一律拒绝，避免内部通路变成跨用户操作。
+    - 其余请求交给 ``JWTOrSessionAuth``；认证不过返回 401。**必须走
+      ``sync_to_async``**：JWT 校验与 session 认证都会查库，直接在异步视图里
+      调用会触发 Django 的 ``SynchronousOnlyOperation``（Ninja 自己的鉴权也是
+      用线程跑同步回调的）。
+    """
+    if internal_token_ok(request):
+        headers = getattr(request, "headers", None)
+        raw = headers.get(INTERNAL_USER_HEADER) if headers is not None else None
+        if raw is None:
+            raise HttpError(403, "内部转发缺少用户标识")
+        raw = str(raw).strip()
+        if raw and not raw.isdigit():
+            raise HttpError(403, "内部转发用户标识非法")
+        return _Caller(user_id=int(raw) if raw else None, internal=True)
+    user = await sync_to_async(_USER_AUTH, thread_sensitive=True)(request)
+    if user is None:
+        raise HttpError(401, "未认证")
+    return _Caller(user_id=int(user.pk), internal=False)
+
+
+def _steer_out(disposition: str) -> SteerOut:
+    """按 disposition 生成回执：``dropped`` / ``queue_full`` 不是成功。"""
+    return SteerOut(success=disposition not in _UNDELIVERED_DISPOSITIONS, disposition=disposition)
 
 
 def _send_rate_key(request: Any) -> str:
@@ -382,7 +443,7 @@ async def send_message(  # pragma: no cover
     return response
 
 
-@router.post("/sessions/{session_id}/steer", response=SteerOut)
+@router.post("/sessions/{session_id}/steer", auth=None, response=SteerOut)
 async def steer_running_session(  # pragma: no cover
     request: Any,
     session_id: str,
@@ -392,71 +453,113 @@ async def steer_running_session(  # pragma: no cover
 
     P2-3 跨 Worker：Redis 路由表发现会话在其他 worker → HTTP 转发。
     用于「agent 写到一半发现要改方向」，不必停止重发。
+
+    ``auth=None`` 不是去掉鉴权：:func:`_resolve_caller` 仍验 JWT/session，
+    worker 转发则走 ``X-Internal-Token`` + ``X-Internal-User-Id``。
     """
-    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    caller = await _resolve_caller(request)
+    session = await get_session_record(session_id=session_id, user_id=caller.user_id)
     if session is None:
         raise HttpError(404, "会话不存在")
     if not payload.message.strip():
         raise HttpError(400, "插话内容不能为空")
 
-    # P2-3：跨 worker 转发（路由表发现目标 worker，转发逻辑在 live_sessions）
-    target = get_live_worker(session_id)
-    if target:
-        forwarded = await forward_steer_to_worker(session_id, payload.message, target)
-        if forwarded is not None:
-            return SteerOut(**forwarded)
+    # P2-3：跨 worker 转发。内部请求不再二次转发：路由表可能陈旧，
+    # A→B→A 的回环会把 5s 超时叠起来；落到哪个进程就在哪个进程处理。
+    if not caller.internal:
+        target = get_live_worker(session_id)
+        if target:
+            forwarded = await forward_steer_to_worker(session_id, payload.message, target, user_id=caller.user_id)
+            if forwarded is not None:
+                return SteerOut(**forwarded)
 
     try:
         # user_id 必传：插话里的 ``/skill:`` 要走 ``resolve_for_user`` 展开，
         # 不传就只能认内置技能（律师点名的个人/所内技能静默不生效）。
-        disposition = await steer_session(session_id=session_id, message=payload.message, user_id=_user_id(request))
+        disposition = await steer_session(session_id=session_id, message=payload.message, user_id=caller.user_id)
     except (SessionNotLiveError, PiError) as exc:
         raise _live_session_error(exc) from exc
-    return SteerOut(success=True, disposition=disposition)
+    return _steer_out(disposition)
 
 
-@router.post("/sessions/{session_id}/follow-up", response=SteerOut)
+@router.post("/sessions/{session_id}/follow-up", auth=None, response=SteerOut)
 async def follow_up_running_session(  # pragma: no cover
     request: Any,
     session_id: str,
     payload: SteerIn,
 ) -> Any:
     """追加一轮：agent 干完当前所有活后再跑这条（支持跨 worker 转发）。"""
-    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+    caller = await _resolve_caller(request)
+    session = await get_session_record(session_id=session_id, user_id=caller.user_id)
     if session is None:
         raise HttpError(404, "会话不存在")
     if not payload.message.strip():
         raise HttpError(400, "追加内容不能为空")
 
-    target = get_live_worker(session_id)
-    if target:
-        from ..services.live_sessions import forward_follow_up_to_worker
-
-        forwarded = await forward_follow_up_to_worker(session_id, payload.message, target)
-        if forwarded is not None:
-            return SteerOut(**forwarded)
+    if not caller.internal:
+        target = get_live_worker(session_id)
+        if target:
+            forwarded = await forward_follow_up_to_worker(session_id, payload.message, target, user_id=caller.user_id)
+            if forwarded is not None:
+                return SteerOut(**forwarded)
 
     try:
-        disposition = await follow_up_session(session_id=session_id, message=payload.message, user_id=_user_id(request))
+        disposition = await follow_up_session(session_id=session_id, message=payload.message, user_id=caller.user_id)
     except (SessionNotLiveError, PiError) as exc:
         raise _live_session_error(exc) from exc
-    return SteerOut(success=True, disposition=disposition)
+    return _steer_out(disposition)
 
 
-@router.delete("/sessions/{session_id}/queue", response=ClearQueueOut)
-async def clear_session_queue(request: Any, session_id: str) -> Any:  # pragma: no cover
-    """撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。"""
-    session = await get_session_record(session_id=session_id, user_id=_user_id(request))
+class AbortOut(Schema):
+    """中止回执。``disposition``：``aborted``（已送达）/ ``not_running``（刚好已结束）。"""
+
+    success: bool
+    disposition: str
+
+
+@router.post("/sessions/{session_id}/abort", auth=None, response=AbortOut)
+async def abort_running_session(request: Any, session_id: str) -> Any:  # pragma: no cover
+    """中止当前运行（用户点「停止」的服务端入口）。
+
+    此前「停止」只断开 SSE，后端按 detached 继续跑完（见 ``chat/detached.py``）。
+    这里调 :meth:`LiveBackendHandle.abort` 把取消送到真正在跑的后端；
+    ``asyncio.CancelledError`` 由编排层按 ``cancelled`` 收尾，不是失败——
+    ``abort()`` 只发取消信号、不 await 被取消的 ``run_task``，所以取消不会
+    变成这个 HTTP 请求的 500。
+    """
+    caller = await _resolve_caller(request)
+    session = await get_session_record(session_id=session_id, user_id=caller.user_id)
     if session is None:
         raise HttpError(404, "会话不存在")
 
-    target = get_live_worker(session_id)
-    if target:
-        from ..services.live_sessions import forward_clear_queue_to_worker
+    if not caller.internal:
+        target = get_live_worker(session_id)
+        if target:
+            forwarded = await forward_abort_to_worker(session_id, target, user_id=caller.user_id)
+            if forwarded is not None:
+                return AbortOut(**forwarded)
 
-        forwarded = await forward_clear_queue_to_worker(session_id, target)
-        if forwarded is not None:
-            return ClearQueueOut(**forwarded)
+    handle = await get_live_registry().get(session_id)
+    if handle is None:
+        raise HttpError(409, "会话当前没有运行中的对话")
+    aborted = await handle.abort()
+    return AbortOut(success=aborted, disposition="aborted" if aborted else "not_running")
+
+
+@router.delete("/sessions/{session_id}/queue", auth=None, response=ClearQueueOut)
+async def clear_session_queue(request: Any, session_id: str) -> Any:  # pragma: no cover
+    """撤回已排队但尚未生效的插话 / 追加消息（「撤销」按钮，支持跨 worker 转发）。"""
+    caller = await _resolve_caller(request)
+    session = await get_session_record(session_id=session_id, user_id=caller.user_id)
+    if session is None:
+        raise HttpError(404, "会话不存在")
+
+    if not caller.internal:
+        target = get_live_worker(session_id)
+        if target:
+            forwarded = await forward_clear_queue_to_worker(session_id, target, user_id=caller.user_id)
+            if forwarded is not None:
+                return ClearQueueOut(**forwarded)
 
     messages = await clear_queue_session(session_id=session_id)
     return ClearQueueOut(success=True, messages=messages)
