@@ -1,187 +1,283 @@
+// @vitest-environment jsdom
 /**
- * workbench/api/project 单测（node 环境）。
+ * 「新建项目」接口层：两条容易错、且错了不报错的规则。
  *
- * 「新建项目」链路里最容易被改坏的三处口径：
- * - currentLawyerId：先问 organization/me，端点不可用时退回律师列表首位；
- * - createBlankProject：contracts/full 的请求体逐字保持后端初始化口径，
- *   `contracts/full` 不回案件 id，必须按合同 id 回查 cases；
- * - uploadSampleMaterial：与真实上传同一条收件箱入口，且带上传超时
- *   （大 PDF 走 OCR 前置，普通请求超时会误杀）。
- *
- * mock 只打 @/lib/api 的 createApiClient / UPLOAD_TIMEOUT_MS；示例材料的 fetch
- * 与 templates.test 同一套路（stubGlobal + 还原）。
+ * ① **当前律师的兜底**：老登录态没有 `organization/me`，退回律师列表首位；两者都空才算失败。
+ *    兜底写反（先列表后 me，或拿不到就返回 0）会让主办律师指派成别人/0 号。
+ * ② **当事人只带已匹配到本地 Client 的**（`client_id` 非空）。把没匹配上的名字硬塞进
+ *    `parties` 会让整单 400，而律师真正想要的是「先把项目建起来，再去补客户档案」。
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-const clients = vi.hoisted(() => [] as Array<{
-  prefix: string
-  get: ReturnType<typeof vi.fn>
-  post: ReturnType<typeof vi.fn>
-}>)
-
-vi.mock('@/lib/api', () => ({
-  UPLOAD_TIMEOUT_MS: 300_000,
-  createApiClient: (opts?: { prefix?: string }) => {
-    const client = {
-      prefix: opts?.prefix ?? '/api/v1',
-      get: vi.fn(),
-      post: vi.fn(),
-    }
-    clients.push(client)
-    return client
-  },
-}))
-
-import { UPLOAD_TIMEOUT_MS } from '@/lib/api'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DEFAULT_CASE_STAGE, DEFAULT_CASE_TYPE, DEFAULT_FIXED_FEE_AMOUNT } from '../constants'
-import { PROJECT_TEMPLATES } from '../templates'
-import { createBlankProject, currentLawyerId, uploadSampleMaterial } from './project'
 
-function client(prefix: string) {
-  // contracts 前缀有两个客户端（CRUD / folder），第一个才是 project.ts 用的 contractsApi
-  const c = clients.find((x) => x.prefix === prefix)
-  if (!c) throw new Error(`客户端 ${prefix} 未创建`)
-  return c
-}
+const h = vi.hoisted(() => {
+  interface Call {
+    api: string
+    method: string
+    path: string
+    opts?: Record<string, unknown>
+  }
+  const calls: Call[] = []
+  const responses: Record<string, unknown> = {}
+  const failures: Record<string, unknown> = {}
 
-function respond(body: unknown) {
-  const p = Promise.resolve(body)
-  return Object.assign(p, { json: () => p })
-}
+  function make(name: string) {
+    const rec = (method: string) => (path: string, opts?: Record<string, unknown>) => {
+      calls.push({ api: name, method, path, opts })
+      return {
+        json: async () => {
+          const key = `${name}:${path}`
+          if (key in failures) throw failures[key]
+          return responses[key] ?? {}
+        },
+      }
+    }
+    return { get: rec('get'), post: rec('post'), put: rec('put'), delete: rec('delete') }
+  }
 
-function fail(message: string) {
-  return { json: () => Promise.reject(new Error(message)) }
-}
+  return {
+    calls,
+    responses,
+    failures,
+    casesApi: make('cases'),
+    clientApi: make('client'),
+    contractsApi: make('contracts'),
+    inboxApi: make('inbox'),
+    organizationApi: make('organization'),
+    createFromTemplate: vi.fn(
+      async (
+        _template: { sample: { label: string } },
+        _opts: Record<string, unknown>,
+      ) => ({ contractId: 900, caseId: 901, caseName: '某甲公司与某乙公司合同纠纷·案件' }),
+    ),
+    fetchSampleFile: vi.fn(async (_template: { sample: { label: string } }) =>
+      new File(['x'], '示例判决书.pdf', { type: 'application/pdf' }),
+    ),
+    linkContractToOa: vi.fn(async () => ({ matched: 1 })),
+  }
+})
+
+vi.mock('./client', () => ({
+  casesApi: h.casesApi,
+  clientApi: h.clientApi,
+  contractsApi: h.contractsApi,
+  inboxApi: h.inboxApi,
+  organizationApi: h.organizationApi,
+}))
+vi.mock('../templates', () => ({
+  createFromTemplate: h.createFromTemplate,
+  fetchSampleFile: h.fetchSampleFile,
+}))
+vi.mock('./oa-link', () => ({ linkContractToOa: h.linkContractToOa }))
+vi.mock('@/lib/api', () => ({ UPLOAD_TIMEOUT_MS: 600_000 }))
+
+import {
+  createBlankProject,
+  createProjectFromDraft,
+  createProjectFromOa,
+  createProjectFromTemplate,
+  currentLawyerId,
+  uploadSampleMaterial,
+} from './project'
+
+const lastCall = () => h.calls[h.calls.length - 1]!
+/** 按 api + path 取最近一次调用：断言不该依赖「这是第几个调用」 */
+const callTo = (api: string, path: string) => [...h.calls].reverse().find((c) => c.api === api && c.path === path)!
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  h.calls.length = 0
 })
+const template = { sample: { label: '示例判决书' } } as unknown as Parameters<typeof uploadSampleMaterial>[0]
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-})
-
-describe('currentLawyerId：me 命中与律师列表兜底', () => {
-  it('organization/me 返回 id 时直接用它，不再查律师列表', async () => {
-    const api = client('/api/v1/organization')
-    api.get.mockReturnValueOnce(respond({ id: 7 }))
-
+describe('currentLawyerId：先 me，失败退回律师列表首位', () => {
+  it('me 端点可用就用它', async () => {
+    h.responses['organization:me'] = { id: 7 }
     await expect(currentLawyerId()).resolves.toBe(7)
-    expect(api.get).toHaveBeenCalledWith('me')
-    expect(api.get).not.toHaveBeenCalledWith('lawyers')
   })
 
-  it('me 端点不可用时退回律师列表首位（裸数组形态）', async () => {
-    const api = client('/api/v1/organization')
-    api.get.mockReturnValueOnce(fail('404'))
-    api.get.mockReturnValueOnce(respond([{ id: 11 }, { id: 22 }]))
+  it('me 不可用时退回律师列表（裸数组与 {items} 两种形状都认）', async () => {
+    h.failures['organization:me'] = new Error('404')
+    h.responses['organization:lawyers'] = [{ id: 9 }]
+    await expect(currentLawyerId()).resolves.toBe(9)
 
+    h.responses['organization:lawyers'] = { items: [{ id: 11 }] }
     await expect(currentLawyerId()).resolves.toBe(11)
-    expect(api.get).toHaveBeenNthCalledWith(2, 'lawyers')
   })
 
-  it('律师列表是分页对象形态时同样取 items 首位', async () => {
-    const api = client('/api/v1/organization')
-    api.get.mockReturnValueOnce(respond({ id: null }))
-    api.get.mockReturnValueOnce(respond({ items: [{ id: 33 }] }))
-
-    await expect(currentLawyerId()).resolves.toBe(33)
-  })
-
-  it('me 与律师列表都拿不到 id 时报「无法确定当前律师」', async () => {
-    const api = client('/api/v1/organization')
-    api.get.mockReturnValueOnce(fail('404'))
-    api.get.mockReturnValueOnce(respond([]))
-
-    await expect(currentLawyerId()).rejects.toThrow('无法确定当前律师，请重新登录后重试')
+  it('两条路都拿不到才算失败（不能返回 0 冒充）', async () => {
+    h.responses['organization:lawyers'] = []
+    await expect(currentLawyerId()).rejects.toThrow('无法确定当前律师')
+    h.responses['organization:lawyers'] = { items: [] }
+    await expect(currentLawyerId()).rejects.toThrow('无法确定当前律师')
   })
 })
 
-describe('createBlankProject：请求体与案件回查', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date('2026-10-20T08:00:00Z'))
-  })
+describe('createBlankProject：建合同 + 回查案件 id', () => {
+  it('请求体带默认案由/阶段/费用，并按 contract_id 回查刚建的案件', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases'] = [
+      { id: 1, contract_id: 111 },
+      { id: 901, contract_id: 900 },
+    ]
 
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('请求体按后端初始化口径逐字组装（默认案型/阶段/固定收费）', async () => {
-    const contracts = client('/api/v1/contracts')
-    const cases = client('/api/v1/cases')
-    contracts.post.mockReturnValueOnce(respond({ id: 55 }))
-    cases.get.mockReturnValueOnce(respond([{ id: 7, contract_id: 55 }]))
-
-    await createBlankProject('某某公司顾问项目', 12)
-
-    expect(contracts.post).toHaveBeenCalledWith('contracts/full', {
-      json: {
-        name: '某某公司顾问项目',
-        case_type: DEFAULT_CASE_TYPE,
-        status: 'active',
-        start_date: '2026-10-20',
-        lawyer_ids: [12],
-        fee_mode: 'FIXED',
-        fixed_amount: DEFAULT_FIXED_FEE_AMOUNT,
-        cases: [
-          {
-            name: '某某公司顾问项目·案件',
-            case_type: DEFAULT_CASE_TYPE,
-            status: 'active',
-            current_stage: DEFAULT_CASE_STAGE,
-            cause_of_action: '',
-          },
-        ],
-      },
+    await expect(createBlankProject('某市百货有限公司诉乙某买卖合同纠纷', 7)).resolves.toEqual({
+      caseId: 901,
+      contractId: 900,
     })
+
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body).toMatchObject({
+      name: '某市百货有限公司诉乙某买卖合同纠纷',
+      case_type: DEFAULT_CASE_TYPE,
+      status: 'active',
+      lawyer_ids: [7],
+      fee_mode: 'FIXED',
+      fixed_amount: DEFAULT_FIXED_FEE_AMOUNT,
+    })
+    const cases = body.cases as Record<string, unknown>[]
+    expect(cases[0]).toMatchObject({
+      name: '某市百货有限公司诉乙某买卖合同纠纷·案件',
+      current_stage: DEFAULT_CASE_STAGE,
+      cause_of_action: '',
+    })
+    expect(callTo('cases', 'cases')).toMatchObject({ method: 'get' })
   })
 
-  it('按合同 id 回查刚建的案件：返回案件 id 与合同 id', async () => {
-    const contracts = client('/api/v1/contracts')
-    const cases = client('/api/v1/cases')
-    contracts.post.mockReturnValueOnce(respond({ id: 55 }))
-    cases.get.mockReturnValueOnce(
-      respond([
-        { id: 7, contract_id: 56 },
-        { id: 8, contract_id: 55 },
-      ]),
+  it('建完却回查不到案件 → 明确抛错（不能返回 0 让跳转去错页）', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases'] = [{ id: 5, contract_id: 999 }]
+    await expect(createBlankProject('某项目', 7)).rejects.toThrow('建完案件后查不到')
+  })
+})
+
+describe('模板链路', () => {
+  it('createProjectFromTemplate 只负责注入本域的三个客户端', async () => {
+    await expect(
+      createProjectFromTemplate(template, { projectName: '甲项目', lawyerId: 7 }),
+    ).resolves.toMatchObject({ caseId: 901 })
+
+    const call = h.createFromTemplate.mock.calls[0]!
+    expect(call[0]).toBe(template)
+    const opts = call[1] as Record<string, unknown>
+    expect(opts).toMatchObject({ projectName: '甲项目', lawyerId: 7 })
+    expect(opts.caseApi).toBe(h.casesApi)
+    expect(opts.contractApi).toBe(h.contractsApi)
+    expect(opts.clientApi).toBe(h.clientApi)
+  })
+
+  it('uploadSampleMaterial 走收件箱真实上传入口，带 subject 与上传超时', async () => {
+    await expect(uploadSampleMaterial(template)).resolves.toBeUndefined()
+
+    const call = lastCall()
+    expect(call).toMatchObject({ api: 'inbox', method: 'post', path: 'messages/upload' })
+    const body = (call.opts as { body: FormData }).body
+    expect(body.get('subject')).toBe('示例判决书')
+    expect((body.get('files') as File).name).toBe('示例判决书.pdf')
+    expect((call.opts as { timeout: number }).timeout).toBe(600_000)
+  })
+})
+
+describe('createProjectFromOa：立项 + 回写 OA 字段', () => {
+  const payload = {
+    name: '某甲公司与某乙公司合同纠纷',
+    case_type: '民事',
+    start_date: '2026-11-01',
+    fee_mode: 'HOURLY',
+    fixed_amount: 5000,
+    custom_terms: '分期',
+    representation_stages: ['FIRST_INSTANCE'],
+    clients: [{ client_id: 31, name: '甲公司' }, { client_id: null, name: '未匹配客户' }],
+    opponents: [{ client_id: 32, name: '乙公司' }],
+  } as unknown as Parameters<typeof createProjectFromOa>[0]
+
+  it('已匹配的当事人才带上，角色按阵营；OA 字段在建完后回写', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    await expect(createProjectFromOa(payload, 7, '（20XX）粤01民初某某号')).resolves.toEqual({ contractId: 900 })
+
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body.parties).toEqual([
+      { client_id: 31, role: 'PRINCIPAL' },
+      { client_id: 32, role: 'OPPOSING' },
+    ])
+    expect(body).toMatchObject({ start_date: '2026-11-01', fee_mode: 'HOURLY', fixed_amount: 5000 })
+    await vi.waitFor(() =>
+      expect(h.linkContractToOa).toHaveBeenCalledWith(900, { caseNo: '（20XX）粤01民初某某号' }),
     )
-
-    await expect(createBlankProject('项目甲', 12)).resolves.toEqual({ caseId: 8, contractId: 55 })
-    expect(cases.get).toHaveBeenCalledWith('cases')
   })
 
-  it('合同建成功但回查不到对应案件时抛错（不返回半套 id）', async () => {
-    const contracts = client('/api/v1/contracts')
-    const cases = client('/api/v1/cases')
-    contracts.post.mockReturnValueOnce(respond({ id: 55 }))
-    cases.get.mockReturnValueOnce(respond([{ id: 7, contract_id: 56 }]))
+  it('没有案号就不回写；回写失败也不阻断立项', async () => {
+    h.linkContractToOa.mockClear()
+    h.calls.length = 0
+    h.responses['contracts:contracts/full'] = { id: 901 }
+    await expect(createProjectFromOa(payload, 7, '   ')).resolves.toEqual({ contractId: 901 })
+    expect(h.linkContractToOa).not.toHaveBeenCalled()
 
-    await expect(createBlankProject('项目乙', 12)).rejects.toThrow('建项目失败：建完案件后查不到')
+    h.responses['contracts:contracts/full'] = { id: 902 }
+    h.linkContractToOa.mockRejectedValueOnce(new Error('OA 里没有这个案号'))
+    await expect(createProjectFromOa(payload, 7, 'OA-1')).resolves.toEqual({ contractId: 902 })
+  })
+
+  it('payload 缺字段时落默认值（案由/收费/开始日期/阶段/条款）', async () => {
+    h.calls.length = 0
+    h.responses['contracts:contracts/full'] = { id: 903 }
+    const bare = { clients: [], opponents: [] } as unknown as Parameters<typeof createProjectFromOa>[0]
+    await createProjectFromOa(bare, 7, 'OA-2')
+
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body).toMatchObject({
+      name: 'OA-2',
+      case_type: DEFAULT_CASE_TYPE,
+      fee_mode: 'FIXED',
+      fixed_amount: DEFAULT_FIXED_FEE_AMOUNT,
+      custom_terms: '',
+      representation_stages: [],
+    })
+    expect(body.start_date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(body.parties).toBeUndefined()
   })
 })
 
-describe('uploadSampleMaterial：与真实上传同一条入口', () => {
-  it('示例材料走 inbox messages/upload，并带上传超时与主题', async () => {
-    const blob = new Blob(['%PDF-1.4'], { type: 'application/pdf' })
-    const fetchMock = vi.fn(async () => ({ ok: true, blob: async () => blob }))
-    vi.stubGlobal('fetch', fetchMock)
-    const inbox = client('/api/v1/inbox')
-    inbox.post.mockReturnValueOnce(respond({}))
+describe('createProjectFromDraft：AI 草稿建项目', () => {
+  const draft = {
+    raw_title: '合同草稿',
+    fields: { name: '某市百货有限公司诉乙某买卖合同纠纷', specified_date: '2026-11-02' },
+    parties: [
+      { client_id: 31, suggested_role: 'PRINCIPAL' },
+      { client_id: null, suggested_role: 'OPPOSING' },
+    ],
+    lawyers: [{ lawyer_id: 12 }, { lawyer_id: null }],
+  } as unknown as Parameters<typeof createProjectFromDraft>[0]
 
-    const template = PROJECT_TEMPLATES[0]!
-    await uploadSampleMaterial(template)
+  it('承办律师优先用草稿匹配到的，当事人只带已匹配的', async () => {
+    h.calls.length = 0
+    h.responses['contracts:contracts/full'] = { id: 910 }
+    await expect(createProjectFromDraft(draft, 7)).resolves.toEqual({ contractId: 910 })
 
-    expect(fetchMock).toHaveBeenCalledWith(template.sample.file)
-    expect(inbox.post).toHaveBeenCalledWith('messages/upload', {
-      body: expect.any(FormData),
-      timeout: UPLOAD_TIMEOUT_MS,
-    })
-    const body = inbox.post.mock.calls[0]![1].body as FormData
-    expect(body.get('subject')).toBe(template.sample.label)
-    const file = body.get('files') as File
-    expect(file.name).toBe(decodeURIComponent(template.sample.file.split('/').pop()!))
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body).toMatchObject({ lawyer_ids: [12], start_date: '2026-11-02' })
+    expect(body.parties).toEqual([{ client_id: 31, role: 'PRINCIPAL' }])
+  })
+
+  it('草稿没匹配到律师就退回当前登录律师；连项目名都没有时用 raw_title', async () => {
+    h.calls.length = 0
+    h.responses['contracts:contracts/full'] = { id: 911 }
+    const noName = {
+      raw_title: '某份合同.pdf',
+      fields: {},
+      parties: [],
+      lawyers: [],
+    } as unknown as Parameters<typeof createProjectFromDraft>[0]
+    await createProjectFromDraft(noName, 7)
+
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body).toMatchObject({ name: '某份合同.pdf', lawyer_ids: [7], case_type: DEFAULT_CASE_TYPE })
+    expect(body.parties).toBeUndefined()
+  })
+
+  it('合同接口没回 id 时 contractId 为 null（调用方按「建了但拿不到 id」处理）', async () => {
+    h.calls.length = 0
+    h.responses['contracts:contracts/full'] = {}
+    await expect(createProjectFromDraft(draft, 7)).resolves.toEqual({ contractId: null })
   })
 })

@@ -25,6 +25,10 @@ export default defineConfig({
         'src/main.tsx',
         'src/vite-env.d.ts',
         'src/types/api-schema.demo.ts',
+        // 开发专用探针页（`/_dev/ui-action`）：路由由 `import.meta.env.DEV` 守卫，
+        // 生产构建里根本不打包（见 router.tsx 与 UiActionProbe 的文件头）。它不进产物，
+        // 给它补单测只是在测一个「律师永远看不到」的页面，反而会把产物覆盖率的分母撑大。
+        'src/features/copilot/dev/**',
       ],
       // 棘轮：只升不降。当前阈值为 2026-11-11 实测值向下取整（见下）。
       // 新增未测试的组件/页面会拉低全量数字并被拦下，
