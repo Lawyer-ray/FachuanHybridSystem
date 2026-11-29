@@ -117,16 +117,22 @@ def _safe_read_media_bytes(storage_path: str, *, max_bytes: int) -> bytes | None
         return None
 
 
+def _sanitize_filename(name: str) -> str:
+    """清理附件文件名里的括号与换行符，防伪造引用块注入提示词。"""
+    cleaned = re.sub(r"[\r\n\[\]]+", " ", name or "").strip()
+    return re.sub(r"\s+", " ", cleaned)[:120] or "attachment"
+
+
 def _load_image_parts_sync(
     *,
     attachment_ids: list[str],
     session: Any,
     user_id: int | None,
-) -> list[tuple[bytes, str]]:
-    """同步查库 + 读盘，返回 ``[(bytes, media_type), ...]``（严格按用户与会话隔离 + 魔数校验）。"""
+) -> tuple[list[tuple[bytes, str]], list[str]]:
+    """同步查库 + 读盘，返回 ``([(bytes, media_type), ...], skip_notices)``（严格隔离 + 魔数校验）。"""
     session_pk = getattr(session, "pk", None)
     if not attachment_ids or session_pk is None or user_id is None:
-        return []
+        return [], []
 
     from ..models import AgentAttachment
 
@@ -140,23 +146,28 @@ def _load_image_parts_sync(
     by_id = {str(r.attachment_id).lower(): r for r in rows}
 
     loaded: list[tuple[bytes, str]] = []
+    skip_notices: list[str] = []
     total_bytes = 0
     for aid in attachment_ids:
-        if len(loaded) >= MAX_IMAGES_PER_TURN:
-            break
         row = by_id.get(aid)
         if row is None or not getattr(row, "storage_path", ""):
             continue
+        safe_name = _sanitize_filename(str(getattr(row, "filename", "") or aid))
         declared_mime = _resolve_media_type(
             str(getattr(row, "mime", "") or ""), str(getattr(row, "filename", "") or "")
         )
         if declared_mime is None:
             continue
+        if len(loaded) >= MAX_IMAGES_PER_TURN:
+            skip_notices.append(f"{safe_name}（超过单轮最多 {MAX_IMAGES_PER_TURN} 张直入上限）")
+            continue
         declared_size = int(getattr(row, "size", 0) or 0)
         if declared_size > MAX_SINGLE_IMAGE_BYTES:
+            skip_notices.append(f"{safe_name}（单图超过 {MAX_SINGLE_IMAGE_BYTES // (1024 * 1024)} MiB 上限）")
             continue
         raw = _safe_read_media_bytes(str(row.storage_path), max_bytes=MAX_SINGLE_IMAGE_BYTES)
         if raw is None:
+            skip_notices.append(f"{safe_name}（文件不可读或超出体积上限）")
             continue
         verified_mime = sniff_image_mime(raw)
         if verified_mime is None:
@@ -165,12 +176,15 @@ def _load_image_parts_sync(
                 aid,
                 declared_mime,
             )
+            skip_notices.append(f"{safe_name}（文件头非有效 PNG/JPEG/WEBP/GIF 图片）")
             continue
         if total_bytes + len(raw) > MAX_TOTAL_IMAGE_BYTES:
-            break
+            # 用 continue 而非 break：允许后续体积更小的图片继续直入
+            skip_notices.append(f"{safe_name}（超出单轮图片总大小上限）")
+            continue
         loaded.append((raw, verified_mime))
         total_bytes += len(raw)
-    return loaded
+    return loaded, skip_notices
 
 
 async def build_user_prompt(
@@ -182,7 +196,8 @@ async def build_user_prompt(
 ) -> str | list[Any]:
     """把含图片附件引用的用户消息升级为 Pydantic AI 原生多模态 ``[str, BinaryContent, ...]``。
 
-    无图片附件、``isolated=True`` 或读盘失败时均原样返回 ``clean_prompt``（零破坏、零抛错）。
+    无图片附件、``isolated=True`` 或读盘失败时均原样返回 ``clean_prompt``；若有图片因超限或
+    魔数校验被跳过，显式在文本中提示模型，避免模型误以为已经看到被跳过的图片。
     """
     if isolated:
         return clean_prompt
@@ -191,7 +206,7 @@ async def build_user_prompt(
         return clean_prompt
 
     try:
-        images = await sync_to_async(_load_image_parts_sync, thread_sensitive=True)(
+        result = await sync_to_async(_load_image_parts_sync, thread_sensitive=True)(
             attachment_ids=attachment_ids,
             session=session,
             user_id=user_id,
@@ -200,12 +215,27 @@ async def build_user_prompt(
         logger.debug("pydantic-ai 多模态图片直入降级为纯文本引用", exc_info=True)
         return clean_prompt
 
+    # 兼容单测直接 monkeypatch `_load_image_parts_sync` 返回 list[(bytes, mime)]
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], list):
+        images, skip_notices = result
+    else:
+        images, skip_notices = list(result), []
+
+    prompt_text = clean_prompt
+    if skip_notices:
+        joined = "；".join(skip_notices)
+        prompt_text = (
+            f"{clean_prompt}\n\n"
+            f"[系统提示：以下图片附件未直入本轮视觉上下文，请勿假定已看到其画面；"
+            f"如需查看请提示用户压缩或使用工具读取：{joined}]"
+        )
+
     if not images:
-        return clean_prompt
+        return prompt_text
 
     from pydantic_ai.messages import BinaryContent
 
-    parts: list[Any] = [clean_prompt]
+    parts: list[Any] = [prompt_text]
     for data, media_type in images:
         parts.append(BinaryContent(data=data, media_type=media_type))
     return parts

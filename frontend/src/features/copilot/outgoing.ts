@@ -122,7 +122,11 @@ export async function uploadAttachmentsAndCompose(
     }
     mentionBlocks.push(block)
   }
-  const uploadBlocks = receipts.map((r) => `[已上传附件：${r.filename} (attachment_id=${r.attachment_id})]`)
+  const sanitizeAttachmentName = (raw: string): string =>
+    raw.replace(/[\r\n[\]]+/g, ' ').replace(/\s+/g, ' ').trim() || 'attachment'
+  const uploadBlocks = receipts.map(
+    (r) => `[已上传附件：${sanitizeAttachmentName(r.filename)} (attachment_id=${r.attachment_id})]`,
+  )
   const blocks = [...mentionBlocks, ...refBlocks, ...dirBlocks, ...uploadBlocks].join('\n')
   return { composed: `${trimmed}\n\n${blocks}` }
 }

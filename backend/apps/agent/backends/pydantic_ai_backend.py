@@ -590,7 +590,7 @@ class PydanticAiBackend:
             # 首轮请求前给水位估算补上系统提示底噪（拿到真实 input_tokens 后自动以网关上报为准）
             gauge.baseline_tokens = estimate_text_tokens(instructions_text)
 
-            from pydantic_ai.capabilities import AbstractCapability
+            from pydantic_ai.capabilities import AbstractCapability, RetryOnModelErrors
             from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 
             step_usage: dict[str, int] = {
@@ -617,10 +617,14 @@ class PydanticAiBackend:
                     gauge=gauge,
                     session=ctx.session,
                     isolated=ctx.isolated,
+                    model_name=plan.primary.model,
                 ),
             ]
             if fallback_cap is not None:
                 capabilities.append(fallback_cap)
+            else:
+                # 单 Key 且无 fallback_models 时，挂 SDK 原生退避重试抵御瞬时断链/503
+                capabilities.append(RetryOnModelErrors(max_attempts=3, initial_delay=0.5, max_delay=4.0))
             if mcp_surface is not None and mcp_surface.use_tool_search:
                 capabilities.append(
                     ToolSearch(
@@ -651,8 +655,9 @@ class PydanticAiBackend:
             request_limit = ctx.max_turns if ctx.max_turns is not None else DEFAULT_MAX_REQUESTS
             usage_limits = UsageLimits(request_limit=request_limit)
 
-            # 隔离运行（如综合裁判）绝不抢注主会话的运行中注册表与跨 worker 路由
-            if handle is not None and not ctx.isolated:
+            # 隔离运行（综合裁判）与多栏并答（multi_lane=True，与其它后端共享同一 session_id）
+            # 均不抢注单槽 live_registry，避免与并行栏互撞 SessionBusyError（对齐 opencode_backend）。
+            if handle is not None and not ctx.isolated and not ctx.multi_lane:
                 await get_live_registry().register(session_id, handle)
                 registered_live = True
                 register_live_route(session_id, chat_env._worker_id())

@@ -919,7 +919,7 @@ class TestAnthropicBrokerCrossWorkerAndMultimodal:
         res = await compact_service.compact_session(session=sess, user_id=42)
         assert res["compacted"] is True
         assert isinstance(res["context_used_tokens"], int) and res["context_used_tokens"] > 0
-        assert res["context_total_tokens"] == hist_mod.context_window_tokens()
+        assert res["context_total_tokens"] == hist_mod.context_window_tokens("kimi-2.6")
         assert len(audits) == 1
         # 压缩后历史已落盘回热缓存，仅剩 1 条工作备忘 + 2 条最近消息
         after = hist_mod.get_history_store().get("sess-manual-compact")
@@ -1466,3 +1466,258 @@ class TestHardeningRegressions:
                 break
         await agen.aclose()
         assert releases == 1
+
+    @pytest.mark.asyncio
+    async def test_compaction_part_cross_worker_cache_roundtrip_and_manual_consistency(self) -> None:
+        from django.core.cache import cache
+        from pydantic_ai.messages import CompactionPart, ModelRequest, ModelResponse, TextPart, UserPromptPart
+        from pydantic_ai.models.test import TestModel
+
+        sid = "sess-cp-roundtrip"
+        hist_mod.clear_session_history(sid)
+        sess: Any = SimpleNamespace(session_id=sid, llm_model="kimi-2.6", pk=None)
+        msgs: list[Any] = [
+            ModelRequest(parts=[UserPromptPart(content="第一轮案情")]),
+            ModelResponse(parts=[TextPart(content="第一轮分析")]),
+            ModelRequest(parts=[UserPromptPart(content="第二轮追问")]),
+            ModelResponse(parts=[TextPart(content="第二轮结论")]),
+            ModelRequest(parts=[UserPromptPart(content="第三轮问题")]),
+            ModelResponse(parts=[TextPart(content="第三轮答复")]),
+        ]
+        hist_mod.save_session_history(session=sess, messages=msgs, isolated=False)
+        compacted, used, total = await hist_mod.compact_session_now(
+            session=sess,
+            summary_model=TestModel(custom_output_text="【工作备忘】核心案情已压缩。"),
+            keep_recent=2,
+        )
+        assert compacted is True and used is not None and used > 0
+        assert total == hist_mod.context_window_tokens("kimi-2.6")
+
+        # 清空进程内 LRU，验证 CompactionPart 经 ModelMessagesTypeAdapter 跨 worker 缓存完整往返
+        hist_mod.get_history_store().clear(sid)
+        assert hist_mod.get_history_store().get(sid) is None
+        _, loaded = await hist_mod.load_session_history(session=sess, raw_prompt="继续", isolated=False)
+        assert len(loaded) == 3
+        assert isinstance(loaded[0].parts[0], CompactionPart)
+        assert hist_mod._has_compaction_part(loaded[0]) is True
+        assert "手动压缩" in (loaded[0].parts[0].content or "")
+        cache.delete(hist_mod._history_cache_key(sid))
+
+    @pytest.mark.asyncio
+    async def test_tier1_observation_masking_avoids_llm_summary_when_sufficient(self) -> None:
+        from pydantic_ai import Agent
+        from pydantic_ai.messages import (
+            ModelRequest,
+            ModelResponse,
+            TextPart,
+            ToolCallPart,
+            ToolReturnPart,
+            UserPromptPart,
+        )
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+        from pydantic_ai.models.test import TestModel
+
+        summary_calls = 0
+
+        class _CountingSummaryModel(TestModel):
+            async def request(self, *args: Any, **kwargs: Any) -> Any:
+                nonlocal summary_calls
+                summary_calls += 1
+                return await super().request(*args, **kwargs)
+
+        sink = mod._EventSink(_make_ctx(), mod.KIND)
+        gauge = hist_mod.ContextGauge()
+        cap = hist_mod.build_compaction_capability(
+            summary_model=_CountingSummaryModel(custom_output_text="不应被调用"),
+            sink=sink,
+            gauge=gauge,
+            trigger_tokens=1500,
+            keep_recent=2,
+        )
+        history: list[Any] = [
+            ModelRequest(parts=[UserPromptPart(content="查一下合同正文")]),
+            ModelResponse(parts=[ToolCallPart(tool_name="get_contract", args={"id": 1}, tool_call_id="c1")]),
+            ModelRequest(
+                parts=[ToolReturnPart(tool_name="get_contract", content="合同条款详情" * 800, tool_call_id="c1")]
+            ),
+            ModelResponse(parts=[TextPart(content="已核对违约金为 50 万元。")]),
+            ModelRequest(parts=[UserPromptPart(content="还有其他风险吗？")]),
+            ModelResponse(parts=[TextPart(content="管辖法院约定在被告所在地。")]),
+        ]
+        seen_contents: list[str] = []
+
+        def _answer(messages: list[Any], _info: AgentInfo) -> ModelResponse:
+            seen_contents.extend(str(m) for m in messages)
+            return ModelResponse(parts=[TextPart(content="已基于前文回答。")])
+
+        agent: Agent[None, str] = Agent(FunctionModel(_answer), capabilities=[cap], instructions="法律助手")
+        res = await agent.run("总结一下", message_history=history)
+        assert res.output == "已基于前文回答。"
+        # 仅靠 Tier-1 观察值折叠就降到水位以下：零 LLM 摘要费用
+        assert summary_calls == 0
+        assert any("已折叠早期工具返回:get_contract" in s for s in seen_contents)
+
+    @pytest.mark.asyncio
+    async def test_real_http_openai_fallback_records_primary_key_and_switches_to_second(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import json
+
+        import httpx2
+        from pydantic_ai import Agent
+
+        recorded: list[tuple[str, str, int]] = []
+        seen_auth: list[str] = []
+        monkeypatch.setattr(gw_mod, "_record_failure", lambda p, k, s: recorded.append((p, k, s)))
+
+        def _handler(request: httpx2.Request) -> httpx2.Response:
+            auth = request.headers.get("authorization", "")
+            seen_auth.append(auth)
+            if auth == "Bearer sk-real-1":
+                return httpx2.Response(
+                    429,
+                    json={"error": {"message": "rate limit exceeded", "type": "rate_limit_error"}},
+                )
+            return httpx2.Response(
+                200,
+                json={
+                    "id": "chatcmpl-test-2",
+                    "object": "chat.completion",
+                    "created": 1700000000,
+                    "model": "kimi-2.6",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": "备用 Key 实网协议接管成功"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30},
+                },
+            )
+
+        key_1 = "sk-real-1"
+        key_2 = "sk-real-2"
+        plan = gw_mod.GatewayPlan(
+            primary=gw_mod.ModelCandidate(
+                provider_name="real-gw",
+                base_url="http://mock.local/v1",
+                api_key=key_1,
+                model="kimi-2.6",
+                thinking_wire={},
+                thinking_enabled=False,
+                supports_thinking=False,
+            ),
+            fallbacks=(
+                gw_mod.ModelCandidate(
+                    provider_name="real-gw",
+                    base_url="http://mock.local/v1",
+                    api_key=key_2,
+                    model="kimi-2.6",
+                    thinking_wire={},
+                    thinking_enabled=False,
+                    supports_thinking=False,
+                ),
+            ),
+            provider_name="real-gw",
+        )
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(_handler))
+        try:
+            primary_model, fb_cap, clients = gw_mod.build_model_and_fallback(plan, http_client=http)
+            assert fb_cap is not None
+            agent: Agent[None, str] = Agent(primary_model, capabilities=[fb_cap])
+            result = await agent.run("测试真实 HTTP 429 降级")
+            assert result.output == "备用 Key 实网协议接管成功"
+            assert seen_auth == ["Bearer sk-real-1", "Bearer sk-real-2"]
+            assert recorded == [("real-gw", key_1, 429)]
+            for client in clients:
+                await client.close()
+        finally:
+            await http.aclose()
+        del json
+
+    @pytest.mark.asyncio
+    async def test_multimodal_skip_notice_and_model_context_window_and_multi_lane_registry(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from pydantic_ai.messages import ModelResponse, TextPart
+        from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+        from apps.agent.services import live_sessions as ls_mod
+
+        # 1) 模型级上下文窗口 + 环境变量覆盖
+        monkeypatch.delenv(hist_mod.CONTEXT_WINDOW_ENV, raising=False)
+        assert hist_mod.context_window_tokens("kimi-2.6") == 256_000
+        assert hist_mod.context_window_tokens("kimi-2.6(Anthropic)") == 256_000
+        assert hist_mod.context_window_tokens("claude-sonnet-4") == 200_000
+        assert hist_mod.context_window_tokens("unknown-model") == 128_000
+        monkeypatch.setenv(hist_mod.CONTEXT_WINDOW_ENV, "64000")
+        assert hist_mod.context_window_tokens("kimi-2.6") == 64_000
+
+        # 2) 多模态跳过时注入显式提示（不静默假装看过图）
+        aid = "12345678-1234-5678-1234-567812345679"
+        monkeypatch.setattr(
+            mm_mod,
+            "_load_image_parts_sync",
+            lambda **_kw: ([], ["bad.png（文件头非有效 PNG/JPEG/WEBP/GIF 图片）"]),
+        )
+        out = await mm_mod.build_user_prompt(
+            f"看图 [已上传附件：bad.png (attachment_id={aid})]",
+            session=SimpleNamespace(session_id="s-skip", pk=1),
+            user_id=42,
+            isolated=False,
+        )
+        assert isinstance(out, str)
+        assert "未直入本轮视觉上下文" in out
+        assert "bad.png" in out
+
+        # 3) 多栏并答（multi_lane=True）不抢注单槽 live_registry，避免与 pi 撞 SessionBusyError
+        routes: list[str] = []
+        monkeypatch.setattr(ls_mod, "register_live_route", lambda sid, _w: routes.append(sid))
+        monkeypatch.setattr(ls_mod, "unregister_live_route", lambda _sid: None)
+        backend = mod.PydanticAiBackend()
+        settings = GatewaySettings(
+            name="test-gw",
+            base_url="http://127.0.0.1:4000/v1",
+            api_keys=("sk-1",),
+            models=("kimi-2.6",),
+            default_model="kimi-2.6",
+        )
+        monkeypatch.setattr(gw_mod, "get_gateway_settings", lambda _hint: settings)
+        monkeypatch.setenv(mod.APPROVAL_ENV, "0")
+
+        async def _no_mcp(_ctx: RunContext, *, approval_on: bool) -> None:
+            del approval_on
+            return None
+
+        async def _noop_release(_surface: Any, *, broken: bool = False) -> None:
+            del broken
+            return None
+
+        async def _stream_ok(_msgs: list[Any], _info: AgentInfo) -> AsyncIterator[str]:
+            yield "multi-ok"
+
+        monkeypatch.setattr(mod, "acquire_mcp_surface", _no_mcp)
+        monkeypatch.setattr(mod, "release_mcp_surface", _noop_release)
+        monkeypatch.setattr(
+            mod,
+            "build_model_and_fallback",
+            lambda _p, *, http_client: (FunctionModel(stream_function=_stream_ok), None, []),
+        )
+        monkeypatch.setattr(
+            backend,
+            "_build_summary_model",
+            lambda _p, *, http_client: (
+                FunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("摘要")])),
+                SimpleNamespace(close=_noop_async),
+            ),
+        )
+        hist_mod.clear_session_history("sess-ml-safe")
+        frames = [
+            f async for f in backend.stream(_make_ctx(session_id="sess-ml-safe", multi_lane=True)) if f is not None
+        ]
+        assert any(f["type"] == "delta" for f in frames)
+        assert routes == []
+        hist_mod.clear_session_history("sess-ml-safe")
