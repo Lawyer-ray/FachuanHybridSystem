@@ -138,7 +138,9 @@ export default defineConfig({
     },
   },
   server: {
-    host: "0.0.0.0",
+    // "::" = 双栈监听（IPv6 + IPv4），外网可用 IPv6 直连
+    // http://[2409:...]:5090 ；若只想 IPv4 改回 "0.0.0.0"
+    host: "::",
     port: 5090,
     open: true,
     strictPort: false,
