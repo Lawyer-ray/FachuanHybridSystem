@@ -12,6 +12,24 @@ export function targetElement(id: string): HTMLElement {
   return el
 }
 
+/**
+ * 等目标出现（最多 5 秒）。
+ *
+ * 为什么需要：演示页里的项目页组件是 **lazy chunk**，切到律师视角后 DOM 要等
+ * chunk 拉完才出现；立即 querySelector 会报「目标不存在」——观众看到的是演示
+ * 中断，而不是「慢了一拍」。轮询到出现为止，真没有才抛错。
+ */
+export async function waitForTarget(id: string, timeoutMs = 5000): Promise<HTMLElement> {
+  const selector = `[data-demo="${CSS.escape(id)}"]`
+  const deadline = performance.now() + timeoutMs
+  for (;;) {
+    const el = document.querySelector<HTMLElement>(selector)
+    if (el) return el
+    if (performance.now() > deadline) throw new Error(`演示目标不存在：${id}`)
+    await new Promise((r) => window.setTimeout(r, 80))
+  }
+}
+
 export function centerOf(el: HTMLElement): { x: number; y: number } {
   const r = el.getBoundingClientRect()
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 }

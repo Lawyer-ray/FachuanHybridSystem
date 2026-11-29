@@ -18,7 +18,7 @@ export const DEMO_DEAL: WorkbenchDeal = {
   id: 9001,
   lit: false,
   caseType: 'advisor',
-  client: `${CLIENT_NAME} · 泰国工厂保安服务合同`,
+  client: `${CLIENT_NAME} · 常年法律顾问（泰国工厂）`,
   ctype: '顾问',
   no: 'HT-2026-011',
   amount: 'THB 480,000 / 月',

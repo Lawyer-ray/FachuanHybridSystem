@@ -1,13 +1,14 @@
 /**
  * 律师视角 · 顾问项目页：**复用真实非诉详情页的展示件**
  *
- * - `DetailHeader`（页头 + 面包屑 + 合同 meta）
- * - `NonLitTermBar`（服务期轴 + 服务事项刻度）
- * - `AdvisorWorkbench`（顾问工作台：剩余/事项/交付率/续签）
- * - `ServiceItemStream`（服务事项流）
+ * - `DetailHeader` / `NonLitTermBar` / `AdvisorWorkbench` / `ServiceItemStream`
+ *   从 workbench 桶的 lazy 出口取（静态导出会把整页拖进首屏）。
  *
- * 数据换成演示 fixture，组件、版式、文案全部是真的；右栏因为真实 `DetailRail`
- * 会拉发票接口，这里用同一套 `Card/RailSection/KV` 原语拼一份只读事实卡。
+ * 关键：**材料卡不在 Suspense 里面**。演示第 3 幕切到律师视角后要立刻能点到
+ * `material-card`；如果整页都包在 Suspense 里，lazy chunk 没到时目标不存在，
+ * 引擎会误报「演示目标不存在」。所以只有那 4 个真实组件各自 Suspense。
+ *
+ * `readOnly` 用于客户法务视角：同一个项目页，但隐藏「打开复审台」，只给看。
  */
 
 import { Suspense } from 'react'
@@ -44,35 +45,60 @@ export function ProjectView({
   findingsCount,
   onStartReview,
   activity,
+  readOnly = false,
+  onBack,
 }: {
   note: string
   aiState: AiState
   findingsCount: number
   onStartReview: () => void
   activity: ActivityFixture[]
+  /** 客户法务视角：只读，不出现「打开复审台」 */
+  readOnly?: boolean
+  onBack?: () => void
 }) {
   const today = todayStr()
   return (
-    <Suspense fallback={<LoadingBlock text="正在加载项目页…" className="min-h-screen" />}>
-      <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] max-[680px]:px-3 max-[680px]:pt-4">
-        <DetailHeaderLazy deal={DEMO_DEAL} onOpenActions={() => undefined} />
+    <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] max-[680px]:px-3 max-[680px]:pt-4">
+      {readOnly && (
+        <div className="mb-3 flex items-center gap-2 rounded-[8px] border border-status-blue/30 bg-status-blue-bg px-3 py-2 text-[12px] text-status-blue">
+          <span className="font-semibold">客户法务视角 · 只读</span>
+          <span className="text-status-blue/80">你看到的是律师为你建的项目，材料、留言与进度都在这里。</span>
+          {onBack && (
+            <button type="button" onClick={onBack} className="ml-auto underline underline-offset-4 hover:text-status-blue">
+              返回上传页
+            </button>
+          )}
+        </div>
+      )}
 
+      <Suspense fallback={<div className="mb-4 h-[72px]" />}>
+        <DetailHeaderLazy deal={DEMO_DEAL} onOpenActions={() => undefined} />
+      </Suspense>
+
+      <Suspense fallback={<div className="mb-[18px] h-[44px]" />}>
         <NonLitTermBarLazy
-        from={DEMO_DEAL.from}
-        to={DEMO_DEAL.to}
-        today={today}
-        isSpecial={false}
-        tree={[]}
-        serviceItems={DEMO_SERVICE_ITEMS}
-      />
+          from={DEMO_DEAL.from}
+          to={DEMO_DEAL.to}
+          today={today}
+          isSpecial={false}
+          tree={[]}
+          serviceItems={DEMO_SERVICE_ITEMS}
+        />
+      </Suspense>
 
       <div className="grid items-start gap-[18px] @min-[1100px]:grid-cols-[minmax(0,1fr)_340px]">
         <div className="flex min-w-0 flex-col gap-[18px]">
+          {/* 材料卡是演示的锚点：必须在 Suspense 外立即挂上 */}
           <div data-demo={T.materialCard}>
             <Card>
               <RailSection
                 title="客户来稿 · 保安服务合同"
-                action={<Pill>{aiState === 'done' ? `AI 初审完成 · ${findingsCount} 条` : aiState === 'running' ? 'AI 初审中…' : '待审查'}</Pill>}
+                action={
+                  <Pill>
+                    {aiState === 'done' ? `AI 初审完成 · ${findingsCount} 条` : aiState === 'running' ? 'AI 初审中…' : '待审查'}
+                  </Pill>
+                }
               >
                 <div className="flex items-start gap-3">
                   <span className="grid size-9 flex-none place-items-center rounded-[8px] bg-status-blue/10 text-status-blue">
@@ -82,11 +108,14 @@ export function ProjectView({
                     <div className="truncate text-[13px] font-[620]">{CONTRACT_NAME}</div>
                     <div className="mt-0.5 text-[11px] text-muted-foreground">客户法务 · 刚刚上传 · 中英双语 · 8 条</div>
                   </div>
-                  <span data-demo={T.startReview}>
-                    <ActionButton dark onClick={onStartReview}>
-                      {aiState === 'done' ? '打开复审台' : '查看 AI 初审'}
-                    </ActionButton>
-                  </span>
+                  {!readOnly && (
+                    <span data-demo={T.startReview}>
+                      <ActionButton dark onClick={onStartReview}>
+                        {aiState === 'done' ? '打开复审台' : '查看 AI 初审'}
+                      </ActionButton>
+                    </span>
+                  )}
+                  {readOnly && <Pill>{aiState === 'done' ? '律师复审中' : 'AI 初审中'}</Pill>}
                 </div>
 
                 <blockquote className="mt-3 rounded-[8px] border border-border-light bg-secondary/40 px-3 py-2 text-[12px] leading-[1.7] text-secondary-foreground">
@@ -110,22 +139,25 @@ export function ProjectView({
           </div>
 
           <div data-demo={T.advisor}>
-            <AdvisorWorkbenchLazy deal={DEMO_DEAL} items={DEMO_SERVICE_ITEMS} today={today} />
+            <Suspense fallback={<LoadingBlock text="正在加载顾问工作台…" />}>
+              <AdvisorWorkbenchLazy deal={DEMO_DEAL} items={DEMO_SERVICE_ITEMS} today={today} />
+            </Suspense>
           </div>
 
           <div data-demo={T.serviceStream}>
-            <ServiceItemStreamLazy
-              items={DEMO_SERVICE_ITEMS}
-              note={`本服务期 ${DEMO_DEAL.from} 至 ${DEMO_DEAL.to} 内的服务事项与交付物`}
-              onAdd={() => undefined}
-            />
+            <Suspense fallback={<LoadingBlock text="正在加载服务事项…" />}>
+              <ServiceItemStreamLazy
+                items={DEMO_SERVICE_ITEMS}
+                note={`本服务期 ${DEMO_DEAL.from} 至 ${DEMO_DEAL.to} 内的服务事项与交付物`}
+                onAdd={() => undefined}
+              />
+            </Suspense>
           </div>
         </div>
 
-          <DemoRail activity={activity} />
-        </div>
-      </main>
-    </Suspense>
+        <DemoRail activity={activity} />
+      </div>
+    </main>
   )
 }
 
@@ -160,7 +192,7 @@ function DemoRail({ activity }: { activity: ActivityFixture[] }) {
             <ul className="space-y-1.5">
               {activity.map((a) => (
                 <li key={a.id} className="flex items-baseline gap-2 text-[11.5px] text-muted-foreground">
-                  <span className="tabular-nums text-[10.5px] text-muted-foreground/70">{a.at}</span>
+                  <span className="text-[10.5px] text-muted-foreground/70 tabular-nums">{a.at}</span>
                   <span className="text-foreground">{a.text}</span>
                 </li>
               ))}

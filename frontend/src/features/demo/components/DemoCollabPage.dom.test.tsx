@@ -45,13 +45,15 @@ describe('客户来稿演示页', () => {
       </MemoryRouter>,
     )
     expect(screen.getAllByText('客户来稿 · AI 初审 · 律师复审').length).toBeGreaterThan(0)
-    expect(screen.getByText('保安服务合同审查 · 材料上传')).toBeTruthy()
+    expect(screen.getAllByText(/常年法律顾问/).length).toBeGreaterThan(0)
     fireEvent.click(screen.getByRole('button', { name: '播放演示' }))
     fireEvent.click(screen.getByText('2x'))
     await waitFor(() => expect(screen.getByText(/第 1\/10 幕/)).toBeTruthy(), { timeout: 8000 })
     await waitFor(() => expect(document.querySelector('[data-demo="client-upload-area"]')).toBeTruthy(), { timeout: 8000 })
     await waitFor(() => expect(document.querySelector('[data-demo="client-file"]')).toBeTruthy(), { timeout: 12000 })
-  }, 40000)
+    // 第 3 幕切律师视角：材料卡必须立刻挂上（懒加载组件不能把它一起 Suspense 掉）
+    await waitFor(() => expect(document.querySelector('[data-demo="material-card"]')).toBeTruthy(), { timeout: 30000 })
+  }, 60000)
 
   it('引导模式：不替用户点，用户点了上传区才进入下一步', async () => {
     render(

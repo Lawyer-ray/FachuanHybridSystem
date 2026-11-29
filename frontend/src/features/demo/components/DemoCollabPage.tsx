@@ -59,6 +59,7 @@ export function DemoCollabPage() {
   const [reply, setReply] = useState('')
   const [sent, setSent] = useState(false)
   const [confirmed, setConfirmed] = useState(false)
+  const [clientProject, setClientProject] = useState(false)
 
   // 律师侧 / 文档
   const [aiState, setAiState] = useState<AiState>('waiting')
@@ -298,9 +299,26 @@ export function DemoCollabPage() {
   return (
     <div className="min-h-screen bg-background">
       <DemoWatermark />
-      <RoleSwitch role={role} onRole={setRole} />
+      <RoleSwitch
+        role={role}
+        onRole={(r) => {
+          setClientProject(false)
+          setRole(r)
+        }}
+      />
 
       {role === 'client' ? (
+        clientProject ? (
+          <ProjectView
+            note={note || '（客户尚未留言）'}
+            aiState={aiState}
+            findingsCount={AI_FINDINGS.length}
+            activity={activity}
+            readOnly
+            onBack={() => setClientProject(false)}
+            onStartReview={() => undefined}
+          />
+        ) : (
         <ClientPortal
           attached={attached}
           submitted={submitted}
@@ -317,8 +335,10 @@ export function DemoCollabPage() {
           onConfirm={() => {
             if (!playing) void actions.clientConfirm()
           }}
+          onOpenProject={() => setClientProject(true)}
           aiDone={aiState === 'done'}
         />
+        )
       ) : view === 'review' ? (
         <ReviewView
           aiState={aiState}

@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Beat, Scenario, StageActions, Step } from '../types'
 import type { CursorsApi } from './cursors'
-import { appendChar, centerOf, dispatchClick, focusTarget, prefersReducedMotion, setNativeValue, setText, targetElement } from './dom'
+import { appendChar, centerOf, dispatchClick, focusTarget, prefersReducedMotion, setNativeValue, setText, waitForTarget } from './dom'
 
 export type PlayerStatus = 'idle' | 'playing' | 'paused' | 'done' | 'error'
 export type DemoMode = 'auto' | 'guide'
@@ -149,7 +149,7 @@ export function useDemoPlayer({
       switch (step.do) {
         case 'move': {
           lastTarget.current = step.to
-          const el = targetElement(step.to)
+          const el = await waitForTarget(step.to)
           const p = centerOf(el)
           await cursors.current?.move(step.actor ?? DEFAULT_ACTOR, p.x, p.y, step.ms ?? 520)
           return
@@ -158,11 +158,14 @@ export function useDemoPlayer({
           const targetId = step.to || lastTarget.current
           if (!targetId) throw new Error('click 步骤缺少目标')
           lastTarget.current = targetId
-          const el = targetElement(targetId)
+          const el = await waitForTarget(targetId)
           const p = centerOf(el)
           await cursors.current?.move(step.actor ?? DEFAULT_ACTOR, p.x, p.y, 420)
           if (guiding) {
-            const label = (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 18)
+            const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '')
+              .trim()
+              .replace(/\s+/g, ' ')
+              .slice(0, 18)
             await waitForUser(
               { target: targetId, kind: 'click', hint: label ? `请点击「${label}」` : '请点击高亮区域' },
               el,
@@ -175,7 +178,7 @@ export function useDemoPlayer({
           return
         }
         case 'type': {
-          const el = targetElement(step.to)
+          const el = await waitForTarget(step.to)
           focusTarget(el)
           if (guiding) {
             await waitForUser({ target: step.to, kind: 'type', hint: `请在这里输入：${step.text}` }, el, step.text)

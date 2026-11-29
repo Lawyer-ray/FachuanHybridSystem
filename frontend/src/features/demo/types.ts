@@ -126,6 +126,7 @@ export const DEMO_TARGETS = {
   clientRevisions: 'client-revisions',
   clientReply: 'client-reply',
   clientConfirm: 'client-confirm',
+  clientProject: 'client-project',
 
   projectHeader: 'project-header',
   materialCard: 'material-card',

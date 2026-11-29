@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 
-import { CLIENT_REVISIONS, CONTRACT_NAME, LAWYER_MESSAGE } from '../fixtures'
+import { CLIENT_REVISIONS, CONTRACT_NAME, DEMO_DEAL, LAWYER_MESSAGE } from '../fixtures'
 import { DEMO_TARGETS } from '../types'
 
 export function ClientPortal({
@@ -28,6 +28,7 @@ export function ClientPortal({
   reply,
   onReply,
   onConfirm,
+  onOpenProject,
   aiDone,
 }: {
   attached: boolean
@@ -42,6 +43,7 @@ export function ClientPortal({
   reply: string
   onReply: (v: string) => void
   onConfirm: () => void
+  onOpenProject: () => void
   aiDone: boolean
 }) {
   return (
@@ -57,8 +59,22 @@ export function ClientPortal({
 
         <div className="rounded-2xl border border-border bg-card p-5 shadow-[0_1px_3px_rgba(0,0,0,.04)] sm:p-6">
           <div className="mb-6">
-            <h1 className="text-lg leading-snug font-semibold">保安服务合同审查 · 材料上传</h1>
-            <p className="mt-1.5 text-sm text-secondary-foreground">张律师 · 某精密制造（苏州）有限公司 · 泰国工厂</p>
+            <h1 className="text-lg leading-snug font-semibold">{DEMO_DEAL.client}</h1>
+            <p className="mt-1.5 text-sm text-secondary-foreground">张律师 · 某精密制造（苏州）有限公司 · 常年法律顾问</p>
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-secondary/40 px-3 py-2.5 text-[11.5px] text-muted-foreground">
+              <span>
+                服务期 {DEMO_DEAL.from} → {DEMO_DEAL.to}
+              </span>
+              <span>主办 张律师</span>
+              <button
+                type="button"
+                data-demo={DEMO_TARGETS.clientProject}
+                onClick={onOpenProject}
+                className="ml-auto text-[11.5px] font-semibold text-status-blue underline underline-offset-4 hover:opacity-80"
+              >
+                查看项目详情 →
+              </button>
+            </div>
             <p className="mt-3 rounded-lg border border-border bg-secondary/60 px-3 py-2 text-sm leading-6">
               请上传需要审查的合同，并说明项目背景（服务商、地点、你最关心的风险点）。律师收到后会先让 AI 初审，再由律师复审，修订稿会回到这个页面。
             </p>
@@ -69,6 +85,7 @@ export function ClientPortal({
               <section
                 role="button"
                 tabIndex={0}
+                aria-label="选择要上传的合同"
                 data-demo={DEMO_TARGETS.clientUpload}
                 className={cn(
                   'cursor-pointer rounded-xl border-2 border-dashed px-4 py-10 text-center transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
@@ -99,6 +116,7 @@ export function ClientPortal({
               <div className="mt-4">
                 <Textarea
                   data-demo={DEMO_TARGETS.clientRemark}
+                  aria-label="给律师的留言"
                   value={note}
                   maxLength={500}
                   onChange={(e) => onNote(e.target.value)}
@@ -155,6 +173,7 @@ export function ClientPortal({
               <div className="mt-4">
                 <Textarea
                   data-demo={DEMO_TARGETS.clientReply}
+                  aria-label="回复律师"
                   value={reply}
                   maxLength={500}
                   onChange={(e) => onReply(e.target.value)}
