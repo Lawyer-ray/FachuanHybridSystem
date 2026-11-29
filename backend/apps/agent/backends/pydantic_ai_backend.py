@@ -79,6 +79,7 @@ from .pydantic_ai_mcp import (
     TOOL_TIER_ENV,
     PreparedMcpSurface,
     acquire_mcp_surface,
+    estimate_tool_schema_tokens,
     full_name,
     guard_tool_result,
     guard_tool_text,
@@ -491,6 +492,7 @@ class PydanticAiBackend:
                     "agent": self.kind,
                     "run_id": ctx.run_id,
                 }
+                logger.info("pydantic-ai 并发位排队 position=%d run=%s", position, ctx.run_id)
                 if waiter is not None:
                     await slots.wait_for_slot(waiter)
                 acquired = True
@@ -598,8 +600,18 @@ class PydanticAiBackend:
             mcp_surface = await acquire_mcp_surface(ctx, approval_on=approval_on)
             toolsets = [mcp_surface.toolset] if mcp_surface is not None else []
             instructions_text = await build_system_prompt(ctx)
-            # 首轮请求前给水位估算补上系统提示底噪（拿到真实 input_tokens 后自动以网关上报为准）
-            gauge.baseline_tokens = estimate_text_tokens(instructions_text)
+            # 首轮请求前给水位估算补上固定底噪：系统提示 **+ 工具 schema**。
+            # 工具 schema 每轮都发，eager 档约 1.5 万 token；漏掉它等于把 1/4~1/2 的
+            # 真实占用当空气（拿到真实 input_tokens 后自动以网关上报为准）。
+            tool_schema_tokens = estimate_tool_schema_tokens(mcp_surface)
+            gauge.baseline_tokens = estimate_text_tokens(instructions_text) + tool_schema_tokens
+            logger.info(
+                "pydantic-ai 水位底噪 instructions=%d tool_schema=%d total=%d run=%s",
+                estimate_text_tokens(instructions_text),
+                tool_schema_tokens,
+                gauge.baseline_tokens,
+                ctx.run_id,
+            )
 
             from pydantic_ai.capabilities import AbstractCapability, RetryOnModelErrors
             from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
