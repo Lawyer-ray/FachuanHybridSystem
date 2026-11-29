@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { AppNavbar } from '@/components/shared/AppNavbar'
 import { PageErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { CopilotPanelLazy, preloadAllRoutes, preloadRoute, whenIdle } from '../preload'
-import { assistant, assistantSession, isAssistantPath, ROUTES } from '../paths'
+import { bot, botSession, isBotPath, ROUTES } from '../paths'
 import { RouteFallback } from './route-fallback'
 import { useCopilotShell } from './use-copilot-shell'
 
@@ -29,10 +29,10 @@ import { useCopilotShell } from './use-copilot-shell'
  * 内容宽度，max-w 失效）。需要撑满导航栏以下视口的页面（DeskPage 拖放）用
  * --app-navbar-h 自己算最小高度。
  *
- * AI 助手与 ⌘K 检索的全部开关状态在 useCopilotShell（与路由无关）；本文件只做
+ * Bot 与 ⌘K 检索的全部开关状态在 useCopilotShell（与路由无关）；本文件只做
  * 布局装配。
  *
- * /assistant 及其会话子路径 /assistant/:sessionId（AI 助手独立页）例外：那一页
+ * /bot 及其会话子路径 /bot/:sessionId（Bot 独立页）例外：那一页
  * 自己就是全屏助手，本层不再叠抽屉，也不给内容区留并排 padding——见下面
  * copilotPanelVisible 的注释。
  */
@@ -69,14 +69,14 @@ export function AppShell() {
     setSearchOpen,
   } = useCopilotShell()
 
-  // AI 助手独立页（/assistant 与 /assistant/:sessionId）自己就是全屏助手：壳层不再
+  // Bot 独立页（/bot 与 /bot/:sessionId）自己就是全屏助手：壳层不再
   // 叠一层抽屉——同一段对话出现两个输入框，用户不知道该跟哪个说（与复审页「两个
-  // AI 助手并排」同一取舍，见 use-copilot-shell）。抽屉的开关状态原样保留，离开本页
+  // Bot 并排」同一取舍，见 use-copilot-shell）。抽屉的开关状态原样保留，离开本页
   // 即恢复；并排 padding 同理要停，否则页面会被一个看不见的面板让出一截。
   //
-  // 判据必须走 isAssistantPath（含子路径）：会话进 URL 后写回 `=== ROUTES.assistant`
-  // 的精确等号，`/assistant/<id>` 就会重新叠出抽屉。
-  const onAssistantPage = isAssistantPath(pathname)
+  // 判据必须走 isBotPath（含子路径）：会话进 URL 后写回 `=== ROUTES.bot`
+  // 的精确等号，`/bot/<id>` 就会重新叠出抽屉。
+  const onAssistantPage = isBotPath(pathname)
   /**
    * 演示页（/demo/*）：用真实导航栏，但**不挂 Copilot 抽屉**。
    *
@@ -97,7 +97,7 @@ export function AppShell() {
         onSearchOpenChange={setSearchOpen}
       />
       {/*
-        AI 助手没有压暗遮罩（故此处不渲染 PanelBackdrop）：它是常驻侧边栏，
+        Bot 没有压暗遮罩（故此处不渲染 PanelBackdrop）：它是常驻侧边栏，
         不是模态对话框。遮罩只会造成两个问题——点页面任何地方（包括右栏的
         合同文件）先命中遮罩、触发 onClose 把刚打开的助手收回去；律师也看不到
         被遮的合同内容，而那恰好是他要对照着改的对象。收起走面板自己的关闭
@@ -116,12 +116,12 @@ export function AppShell() {
               // 先收抽屉再跳页：留着抽屉会让独立页叠在一起（同一段对话两个输入框）。
               toggleCopilot()
               // 带着**当前会话**跳（会话进 URL）：到独立页看到的还是同一段对话，刷新、
-              // 复制链接、贴给别人都是它。没有会话才落 `assistant()` 新对话。
+              // 复制链接、贴给别人都是它。没有会话才落 `bot()` 新对话。
               // store 走动态 import：本文件在首屏包里，静态引入 copilot 域会把 markdown /
               // 语法高亮一起拖进来（见 ../preload 为何 AssistantPageLazy 不进预载）。
               void import('@/features/copilot/store').then(({ useCopilot }) => {
                 const sessionId = useCopilot.getState().sessionId
-                void navigate(sessionId ? assistantSession(sessionId) : assistant())
+                void navigate(sessionId ? botSession(sessionId) : bot())
               })
             }}
           />
@@ -165,12 +165,12 @@ export function AppShell() {
         与弹窗（130），面板一开就被盖住（同时也用状态淡出，避免透出边缘）。
       */}
       {/* 名称与导航栏那个入口刻意不同：两者在 DOM 里同时存在（一显一隐由媒体查询
-          控制），而 jsdom 不跑媒体查询——同名会让 getByRole('button', {name:'AI 助手'})
+          控制），而 jsdom 不跑媒体查询——同名会让 getByRole('button', {name:'Bot'})
           命中两个，测试与读屏都会乱 */}
       <button
         type="button"
-        aria-label="打开 AI 助手"
-        title="AI 助手"
+        aria-label="打开 Bot"
+        title="Bot"
         onClick={toggleCopilot}
         className={
           'fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[75] flex items-center gap-2 rounded-full bg-foreground px-4 py-3 text-background shadow-[0_12px_28px_rgba(0,0,0,0.28)] transition-all duration-200 min-[760px]:hidden ' +

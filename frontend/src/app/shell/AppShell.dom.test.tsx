@@ -2,7 +2,7 @@
 /**
  * AppShell 手机端 AI 入口（composer 形状 pill）的壳层契约（jsdom）。
  *
- * 只钉**状态条件**：pill 是整枚可点的按钮（aria-label=打开 AI 助手）、点击走
+ * 只钉**状态条件**：pill 是整枚可点的按钮（aria-label=打开 Bot）、点击走
  * toggleCopilot、copilot 展开 / 助手独立页时淡出隐藏、内容区留出 pill 高度。
  * jsdom 不跑媒体查询：`min-[760px]:hidden` 在这里不会真的隐藏任何东西，
  * 「只有手机上才显示」由 tailwind 断点类（沿用仓里的 max-[760px] 约定）保证，
@@ -50,14 +50,14 @@ function setup(route = '/') {
       <Routes>
         <Route path="/" element={<AppShell />}>
           <Route index element={<div>home-content</div>} />
-          <Route path="assistant" element={<div>assistant-content</div>} />
+          <Route path="bot" element={<div>bot-content</div>} />
         </Route>
       </Routes>
     </MemoryRouter>,
   )
 }
 
-const pill = () => screen.getByRole('button', { name: '打开 AI 助手' })
+const pill = () => screen.getByRole('button', { name: '打开 Bot' })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -92,8 +92,8 @@ describe('AppShell 手机端 AI 入口（composer pill）', () => {
     expect(pill().className).toContain('pointer-events-none')
   })
 
-  it('/assistant 助手独立页：pill 同样隐藏（与抽屉同一例外）', () => {
-    setup('/assistant')
+  it('/bot 助手独立页：pill 同样隐藏（与抽屉同一例外）', () => {
+    setup('/bot')
     expect(pill().className).toContain('opacity-0')
   })
 

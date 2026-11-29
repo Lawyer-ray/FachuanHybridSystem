@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * AssistantPage（AI 助手独立页）渲染单测（jsdom）。
+ * AssistantPage（Bot 独立页）渲染单测（jsdom）。
  *
  * 本页是布局外壳：会话装配在 useActiveSession（与抽屉共用，行为由 CopilotPanel
  * 的用例锁），流式收发归 store。所以这里只断言页面自己负责的语义：
@@ -121,7 +121,7 @@ function LocationTag() {
   return <div data-testid="url">{loc.pathname}</div>
 }
 
-/** 带**路由表**的渲染：会话进 URL 的用例要跑真实的 `/assistant` ↔ `/assistant/:sessionId` */
+/** 带**路由表**的渲染：会话进 URL 的用例要跑真实的 `/bot` ↔ `/bot/:sessionId` */
 function renderWithRoutes(path: string): ReturnType<typeof render> {
   return render(
     <QueryClientProvider client={newQueryClient()}>
@@ -129,8 +129,8 @@ function renderWithRoutes(path: string): ReturnType<typeof render> {
         <LocationTag />
         <Routes>
           <Route path="/" element={<div>首页标记</div>} />
-          <Route path="/assistant" element={<AssistantPage />} />
-          <Route path="/assistant/:sessionId" element={<AssistantPage />} />
+          <Route path="/bot" element={<AssistantPage />} />
+          <Route path="/bot/:sessionId" element={<AssistantPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -167,9 +167,9 @@ describe('AssistantPage：全宽布局', () => {
     expect(container.querySelector('aside')).toBeNull()
   })
 
-  it('标题取当前会话标题（空串回落「AI 助手」）', () => {
+  it('标题取当前会话标题（空串回落「Bot」）', () => {
     const { unmount } = renderPage()
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    expect(screen.getByText('Bot')).toBeTruthy()
     unmount()
 
     sessionMock.currentTitle = '合同违约分析'
@@ -233,7 +233,7 @@ describe('AssistantPage：业务范围与输入区', () => {
   it('合同范围：材料目录可开可关；退出范围调 exitContext', async () => {
     storeMock.context = { origin: 'contract', refId: 88, title: '某某委托' }
     renderPage()
-    expect(screen.getByText('AI 助手 · 某某委托')).toBeTruthy()
+    expect(screen.getByText('Bot · 某某委托')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '展开合同材料目录' }))
     expect(screen.getByTestId('tree-drawer').textContent).toContain('88')
@@ -250,9 +250,9 @@ describe('AssistantPage：业务范围与输入区', () => {
     expect(screen.getByTestId('composer').textContent).toBe('false')
   })
 
-  it('页面上没有「收起 AI 助手」：独立页不是抽屉，没有收起语义', () => {
+  it('页面上没有「收起 Bot」：独立页不是抽屉，没有收起语义', () => {
     renderPage()
-    expect(screen.queryByRole('button', { name: '收起 AI 助手' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '收起 Bot' })).toBeNull()
   })
 })
 
@@ -269,11 +269,11 @@ describe('AssistantPage：退出全屏', () => {
     // 造出「从 /projects 点进来」的历史：location.key 不是 'default'
     render(
       <QueryClientProvider client={newQueryClient()}>
-        <MemoryRouter initialEntries={['/projects', '/assistant']} initialIndex={1}>
+        <MemoryRouter initialEntries={['/projects', '/bot']} initialIndex={1}>
           <Routes>
             <Route path="/projects" element={<div>项目页标记</div>} />
             <Route path="/" element={<div>首页标记</div>} />
-            <Route path="/assistant" element={<AssistantPage />} />
+            <Route path="/bot" element={<AssistantPage />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -287,14 +287,14 @@ describe('AssistantPage：退出全屏', () => {
   })
 
   it('直接打开页面（无站内历史）时退到首页，不把用户弹出应用', () => {
-    // `/assistant` 作为唯一入口 → location.key === 'default'，此时 navigate(-1)
+    // `/bot` 作为唯一入口 → location.key === 'default'，此时 navigate(-1)
     // 会离开应用（浏览器空白页），所以必须回落首页。
     render(
       <QueryClientProvider client={newQueryClient()}>
-        <MemoryRouter initialEntries={['/assistant']}>
+        <MemoryRouter initialEntries={['/bot']}>
           <Routes>
             <Route path="/" element={<div>首页标记</div>} />
-            <Route path="/assistant" element={<AssistantPage />} />
+            <Route path="/bot" element={<AssistantPage />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -305,13 +305,13 @@ describe('AssistantPage：退出全屏', () => {
     expect(screen.getByText('首页标记')).toBeTruthy()
   })
 
-  it('直接打开 /assistant 且有上次会话：URL 变 /assistant/<id> 后「退出全屏」仍回首页', async () => {
-    // 会话进 URL 后本页首帧会把 `/assistant` replace 成 `/assistant/<id>`，而 replace
+  it('直接打开 /bot 且有上次会话：URL 变 /bot/<id> 后「退出全屏」仍回首页', async () => {
+    // 会话进 URL 后本页首帧会把 `/bot` replace 成 `/bot/<id>`，而 replace
     // 会换掉 location.key。判据若在点击时现算，这里就会误判成「站内进来的」→
     // navigate(-1) 把用户弹出应用（浏览器空白页），正是那条判断当初要防的事。
     storeMock.sessionId = 's-0'
-    renderWithRoutes('/assistant')
-    await waitFor(() => expect(screen.getByTestId('url').textContent).toBe('/assistant/s-0'))
+    renderWithRoutes('/bot')
+    await waitFor(() => expect(screen.getByTestId('url').textContent).toBe('/bot/s-0'))
 
     fireEvent.click(screen.getByRole('button', { name: '退出全屏' }))
 
@@ -320,19 +320,19 @@ describe('AssistantPage：退出全屏', () => {
 })
 
 describe('AssistantPage：会话进 URL', () => {
-  it('URL 里的会话 id 交给 store（/assistant/<id> 直接打开就是这个会话）', async () => {
-    renderWithRoutes('/assistant/s-7')
+  it('URL 里的会话 id 交给 store（/bot/<id> 直接打开就是这个会话）', async () => {
+    renderWithRoutes('/bot/s-7')
 
     await waitFor(() => expect(storeMock.switchSession).toHaveBeenCalledWith('s-7'))
     // URL 不被改写：贴过来的链接不能被换成自己上次那个会话
-    expect(screen.getByTestId('url').textContent).toBe('/assistant/s-7')
+    expect(screen.getByTestId('url').textContent).toBe('/bot/s-7')
   })
 
-  it('新对话（URL 无 id）且 store 也无会话：URL 保持 /assistant', async () => {
-    renderWithRoutes('/assistant')
+  it('新对话（URL 无 id）且 store 也无会话：URL 保持 /bot', async () => {
+    renderWithRoutes('/bot')
     await waitFor(() => expect(screen.getByTestId('url')).toBeTruthy())
 
-    expect(screen.getByTestId('url').textContent).toBe('/assistant')
+    expect(screen.getByTestId('url').textContent).toBe('/bot')
     expect(storeMock.switchSession).not.toHaveBeenCalled()
   })
 })

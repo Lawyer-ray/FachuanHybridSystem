@@ -77,6 +77,14 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     key: 'demoCollab',
     reason: '演示场景页：数据全是虚构样例，且需要演示会话 sid',
   },
+  {
+    key: 'legacyAssistant',
+    reason: 'Bot 页改名前的旧路径，只做 302 前转：AI 应直接去 /bot，不该把律师送到一个会又跳一次的地址',
+  },
+  {
+    key: 'legacyAssistantSession',
+    reason: '同上（旧会话路径只做前转，:sessionId 由前转路由原样带走）',
+  },
 ]
 
 /** 排除表的快速查表版（顺便把理由带进失败信息里） */

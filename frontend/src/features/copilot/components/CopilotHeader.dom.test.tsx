@@ -66,14 +66,14 @@ beforeEach(() => {
 })
 
 describe('CopilotHeader：标题与开关', () => {
-  it('无标题无上下文时显示默认「AI 助手」', () => {
+  it('无标题无上下文时显示默认「Bot」', () => {
     render(<CopilotHeader {...makeProps()} />)
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    expect(screen.getByText('Bot')).toBeTruthy()
   })
 
   it('有会话标题时显示标题；业务范围内显示范围名', () => {
     render(<CopilotHeader {...makeProps({ context: { origin: 'case', refId: 7, title: '张三诉李四' } })} />)
-    expect(screen.getByText('AI 助手 · 张三诉李四')).toBeTruthy()
+    expect(screen.getByText('Bot · 张三诉李四')).toBeTruthy()
     // 业务范围内的退出按钮（「本案」）
     expect(screen.getByRole('button', { name: '退出业务范围，回到全部会话' })).toBeTruthy()
   })
@@ -92,7 +92,7 @@ describe('CopilotHeader：标题与开关', () => {
     expect(props.onNewSession).toHaveBeenCalledTimes(1)
     expect(props.onClose).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: '收起 AI 助手' }))
+    fireEvent.click(screen.getByRole('button', { name: '收起 Bot' }))
     expect(props.onClose).toHaveBeenCalledTimes(1)
     expect(props.onNewSession).toHaveBeenCalledTimes(1)
   })
@@ -110,7 +110,7 @@ describe('CopilotHeader：条件渲染', () => {
 
   it('不传 onClose 时不渲染收起钮（独立页 AssistantPage 没有收起语义）', () => {
     render(<CopilotHeader {...makeProps({ onClose: undefined })} />)
-    expect(screen.queryByRole('button', { name: '收起 AI 助手' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '收起 Bot' })).toBeNull()
     // 其余开关照旧：会话栏 / 新对话仍在位
     expect(screen.getByRole('button', { name: /收起会话栏/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /新对话/ })).toBeTruthy()
@@ -148,7 +148,7 @@ describe('CopilotHeader：agent 后端入口', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(screen.queryByRole('button', { name: /后端/ })).toBeNull()
     expect(screen.queryByText(/^· /)).toBeNull()
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    expect(screen.getByText('Bot')).toBeTruthy()
     // header 自己的按钮照旧在位：删掉的只是后端选择器
     expect(screen.getByRole('button', { name: /新对话/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /收起会话栏/ })).toBeTruthy()
@@ -157,8 +157,8 @@ describe('CopilotHeader：agent 后端入口', () => {
   it('已有会话时后端名做标题后缀：可见、弱化、不是按钮', () => {
     render(<CopilotHeader {...makeProps({ currentAgentKind: 'dsh' })} />)
 
-    // 无标题会话 → 「AI 助手 · <后端名>」
-    expect(screen.getByText('AI 助手')).toBeTruthy()
+    // 无标题会话 → 「Bot · <后端名>」
+    expect(screen.getByText('Bot')).toBeTruthy()
     expect(titleSuffix()).toBe('· DeepSeek Harness')
     // 后端名不能是可点的假按钮：没有下拉，也没有任何「本会话使用…」的按钮
     expect(screen.queryByRole('button', { name: /后端：/ })).toBeNull()
@@ -180,7 +180,7 @@ describe('CopilotHeader：agent 后端入口', () => {
       />,
     )
 
-    expect(screen.getByText('AI 助手 · 张三诉李四')).toBeTruthy()
+    expect(screen.getByText('Bot · 张三诉李四')).toBeTruthy()
     expect(titleSuffix()).toBe('· DeepSeek Harness')
   })
 
@@ -201,14 +201,14 @@ describe('CopilotHeader：agent 后端入口', () => {
 })
 
 describe('CopilotHeader：全屏入口', () => {
-  // 顶栏左侧导航里也有一个叫「AI 助手」的入口，但那是跳到 /assistant 新页面；
+  // 顶栏左侧导航里也有一个叫「Bot」的入口，但那是跳到 /bot 新页面；
   // 顶栏右侧同名按钮开的是抽屉。两个入口同名，用户点了右边的就以为「跳转坏了」
   // （真实反馈）。所以抽屉头部必须有一个明确的「全屏」钮。
   it('传了 onExpand 才渲染全屏钮，点击回调它', () => {
     const onExpand = vi.fn()
     render(<CopilotHeader {...makeProps({ onExpand })} />)
 
-    const button = screen.getByLabelText('在全屏窗口中打开 AI 助手')
+    const button = screen.getByLabelText('在全屏窗口中打开 Bot')
     button.click()
 
     expect(onExpand).toHaveBeenCalledTimes(1)
@@ -217,6 +217,6 @@ describe('CopilotHeader：全屏入口', () => {
   it('没传 onExpand 时不渲染（独立页自己就是全屏，再放一个没意义）', () => {
     render(<CopilotHeader {...makeProps()} />)
 
-    expect(screen.queryByLabelText('在全屏窗口中打开 AI 助手')).toBeNull()
+    expect(screen.queryByLabelText('在全屏窗口中打开 Bot')).toBeNull()
   })
 })
