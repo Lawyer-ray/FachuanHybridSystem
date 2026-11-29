@@ -13,7 +13,7 @@ import { DayEventRow, type CalendarEventActions } from './DayEventRow'
  * 选中态与数据都在 CalendarPanel。
  *
  * 三档密度全部由 CalendarPanel 按**面板净宽**算好传进来（见 calendar-density.ts），
- * 这里不再读视口——AI 助手并排 / 分屏把面板压窄时视口依旧很宽，按视口判定就会
+ * 这里不再读视口——Bot 并排 / 分屏把面板压窄时视口依旧很宽，按视口判定就会
  * 在 ~50px 宽的格子里硬塞五行卡片。
  */
 

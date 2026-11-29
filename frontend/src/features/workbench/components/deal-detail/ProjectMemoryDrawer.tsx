@@ -84,7 +84,7 @@ export function ProjectMemoryDrawer({
             AI 上下文
           </SheetTitle>
           <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-            这个项目上所有律师存的 AI 笔记，同团队可见。写入在 AI 助手回答下方的书签。
+            这个项目上所有律师存的 AI 笔记，同团队可见。写入在 Bot 回答下方的书签。
           </p>
         </SheetHeader>
 
@@ -104,7 +104,7 @@ export function ProjectMemoryDrawer({
             />
           ) : showEmpty ? (
             <EmptyBlock className="leading-relaxed">
-              还没有 AI 笔记。在 AI 助手的回答下方点书签即可保存。
+              还没有 AI 笔记。在 Bot 的回答下方点书签即可保存。
             </EmptyBlock>
           ) : (
             <>

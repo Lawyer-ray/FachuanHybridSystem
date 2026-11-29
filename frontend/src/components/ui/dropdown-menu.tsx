@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 
 // z 阶梯：copilot 常驻面板 z-[100] < 菜单类 portal z-[120] < 弹窗基线 z-[130]。
 // portal 挂在 body 下，菜单必须高于常驻面板，否则被面板盖住不可见
-// （2026-10-22 实测：导航栏用户菜单在 AI 助手展开时打不开）。
+// （2026-10-22 实测：导航栏用户菜单在 Bot 展开时打不开）。
 
 function DropdownMenu({
   ...props

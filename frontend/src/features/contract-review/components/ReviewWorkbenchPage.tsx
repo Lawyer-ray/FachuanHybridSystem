@@ -219,7 +219,7 @@ export function ReviewWorkbenchPage() {
         />
       )}
 
-      {/* 三栏。断点全部走容器查询（本路由在宽屏恒并排 AI 助手，视口断点
+      {/* 三栏。断点全部走容器查询（本路由在宽屏恒并排 Bot，视口断点
           量不到被吃掉的几百像素，三栏会挤成一条条窄缝）：
           ≥1150 三栏（≈ 旧视口 1200 扣页边距）／≥850 建议清单+画布／再窄只留画布 */}
       <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-[12px] border border-border bg-card shadow-sm @min-[850px]:grid-cols-[260px_minmax(0,1fr)] @min-[1150px]:grid-cols-[290px_minmax(0,1fr)_320px]">

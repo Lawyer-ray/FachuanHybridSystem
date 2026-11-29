@@ -1,9 +1,9 @@
 import { useEffect, useReducer } from 'react'
 
 /**
- * 页面「净宽」：`100vw − AI 助手宽度`（54 号原型与正式前端共用的口径）。
+ * 页面「净宽」：`100vw − Bot 宽度`（54 号原型与正式前端共用的口径）。
  *
- * **为什么不能用量出来的宽度**：AI 助手是 `position: fixed` 的抽屉，不占文档流，
+ * **为什么不能用量出来的宽度**：Bot 是 `position: fixed` 的抽屉，不占文档流，
  * 容器查询与新 ResizeObserver 都测不到它；而详情页在宽屏下助手恒并排让位，主区
  * 被压掉数百像素。所以净宽只能自己算：视口宽 − 并排时的助手宽度
  * （`--copilot-w-app` 由 CopilotPanel 的 resize hook 同步在 `<html>` 上，

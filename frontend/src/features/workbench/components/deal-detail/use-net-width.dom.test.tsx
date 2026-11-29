@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * useNetWidth：页面净宽 = `100vw − AI 助手宽度`。
+ * useNetWidth：页面净宽 = `100vw − Bot 宽度`。
  *
  * **为什么必须自算**：助手是 `position: fixed` 抽屉，不占文档流，容器查询与
  * ResizeObserver 都测不到它；宽屏下助手恒并排让位，主区被压掉数百像素。

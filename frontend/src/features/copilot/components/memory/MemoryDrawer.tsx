@@ -70,7 +70,7 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <Brain className="h-4 w-4 opacity-70" />
-            助手记忆
+            Bot 记忆
           </SheetTitle>
           <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
             跨会话生效。AI 会据此调整表达与做法，但

@@ -52,7 +52,7 @@ export function useFilingNotify() {
     steps: [
       { text: '检查硬阻塞：签章是否全部通过', ms: 300 },
       { text: '生成待办：去一张网核对立案表单', ms: 420 },
-      { text: '推送站内待办 + AI 助手卡片', ms: 380 },
+      { text: '推送站内待办 + Bot 卡片', ms: 380 },
       { text: '发送短信', ms: 300 },
     ],
     toSummary: () => '已送达',

@@ -6,7 +6,7 @@
  * - 缺 taskId 直接给「缺少审查任务 ID」，不打任何接口；
  * - 页头进度文案来自修订清单，模式切换只改传给画布的值；
  * - 文件名优先取任务产物真名，取不到用兜底名（标题不因接口失败而空）；
- * - 版本链面板是按需拉取（点开才请求），收起后回到 AI 助手；
+ * - 版本链面板是按需拉取（点开才请求），收起后回到 Bot；
  * - 「保存定稿」在还有未决策建议时先二次确认，全部决策完直接成功。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -122,18 +122,18 @@ describe('ReviewWorkbenchPage', () => {
     await waitFor(() => expect(view.getAttribute('data-mode')).toBe('view'))
   })
 
-  it('版本链按需拉取：不点不请求，点开才拉，收起回到 AI 助手', async () => {
+  it('版本链按需拉取：不点不请求，点开才拉，收起回到 Bot', async () => {
     renderPage()
     await screen.findByTestId('office-view')
     expect(listVersions).not.toHaveBeenCalled()
-    expect(screen.getByText('法穿 AI 助手')).toBeTruthy()
+    expect(screen.getByText('法穿 Bot')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /版本链/ }))
     await waitFor(() => expect(listVersions).toHaveBeenCalledTimes(1))
     expect(screen.getByText('收起')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
-    await waitFor(() => expect(screen.getByText('法穿 AI 助手')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('法穿 Bot')).toBeTruthy())
   })
 
   it('全部决策完：保存定稿直接成功，不弹二次确认', async () => {

@@ -4,9 +4,9 @@
  * 端点都在 `backend/apps/agent/api/memory_api.py`：
  * `GET /api/v1/agent/memory?contract_id=<合同id>&limit=50&offset=0` 按项目读；
  * `POST /api/v1/agent/memory/{id}/confirm` 把一条笔记升为「项目事实」（律师点一下）。
- * 写入侧仍在 AI 助手那边（回答下方的书签 → `POST /agent/memory/notes`，锚点由服务端按会话反查）。
+ * 写入侧仍在 Bot 那边（回答下方的书签 → `POST /agent/memory/notes`，锚点由服务端按会话反查）。
  *
- * **为什么不复用 copilot 的 `AgentMemoryItem`**：那个类型是「助手记忆」管理面
+ * **为什么不复用 copilot 的 `AgentMemoryItem`**：那个类型是「Bot 记忆」管理面
  * （个人/团队/律所三级、可增删确认），本项目页只要内容/来源/锚点和确认动作。
  * 跨 feature 引 copilot 的内部 api 模块也被 eslint 的 no-restricted-imports 拦着
  * （见 frontend/CLAUDE.md「归属与提权硬规则」），故本域自持一份展示子集。

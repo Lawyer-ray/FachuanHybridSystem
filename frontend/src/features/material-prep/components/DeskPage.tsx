@@ -163,6 +163,14 @@ export function DeskPage() {
     [visible, openPack, navigate, stage, tab],
   )
 
+  // 键盘选中 / 焦点环只属于**材料包网格**：它的 `visible` 是 packs（按 tab 过滤），
+  // `openAt` 打开的是包的阅读器，高亮框靠 `[data-pack-idx]` 定位。
+  //
+  // 收件箱阶段曾经也挂着这两个 hook（当时没加阶段闸）——后果是按 ↑↓ 会静默移动
+  // 一个看不见的材料包选中项，按 Enter 直接跳到某个包的详情页，按 Space 被
+  // `preventDefault` 连页面滚动都吃掉。这里补上闸门；收件箱要键盘导航的话是
+  // 另建一条消息侧管线（它需要自己的 sel / 列数 / 抽屉态），不在本次范围。
+  const packKeyboard = isPackStage(stage)
   useDeskKeyboard({
     visible,
     openId,
@@ -171,8 +179,9 @@ export function DeskPage() {
     openAt,
     judge: judgeVoid,
     gridRef,
+    enabled: packKeyboard,
   })
-  useDeskRing({ sel, visible, tab, gridRef, wrapRef, ringRef })
+  useDeskRing({ sel, visible, tab, gridRef, wrapRef, ringRef, enabled: packKeyboard })
 
   /**
    * 是否处于「详情意图」：URL 带 :id，或 store 已打开。
@@ -224,12 +233,11 @@ export function DeskPage() {
           uploading={uploading}
           onPickFiles={onPickFiles}
           onOpenShareLinks={() => setShareLinksOpen(true)}
+          // 回传件待核对：跨案件、按可见性收窄。以**节点**插进页签行的右侧动作区，
+          // 自己取数、自己开弹窗的职责一点没动（见 PendingEntry 的注释）。
+          // 以前它是页签行下面独立的一行，凭空在页签与主卡片之间多出一条空白带。
+          rightSlot={<PendingEntry />}
         />
-
-        {/* 回传件待核对：跨案件、按可见性收窄。挂在页签下、主卡之外——
-            不走工具栏槽位契约（那要改 desk-toolbar-types 与 stages 的槽位推导），
-            一行组件即可，切页签也不重挂。 */}
-        <PendingEntry />
 
         {/* 统一工具栏：阶段切换时它不重挂（在 key={stage} 那层之外），只有槽位变化，
             这样切页签时是「同一条工具栏换了控件」而不是「换了个页面」。 */}

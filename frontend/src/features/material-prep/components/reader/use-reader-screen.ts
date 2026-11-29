@@ -41,7 +41,7 @@ export function useReaderScreen() {
   // 而下面的 selDetailOf / buildFlowOps 都真的会读 draft.segs。保留 null 更诚实。
   const readyDraft = draft ?? null
 
-  // 窄屏形态按**阅读器自身净宽**判定（≤1100 抽屉化）：并排 AI 助手会让位掉
+  // 窄屏形态按**阅读器自身净宽**判定（≤1100 抽屉化）：并排 Bot 会让位掉
   // 数百像素，视口断点量不到它，宽屏标识配窄屏实际宽度会三栏挤成缝。
   // 首帧宽度未测得（0）先按宽屏渲染，测得后一个断点内翻转一次。
   const [setReaderRef, readerW] = useElementWidth<HTMLDivElement>()

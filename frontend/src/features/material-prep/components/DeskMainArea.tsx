@@ -74,6 +74,7 @@ export function DeskMainArea({
         /* 收件箱阶段：主区域交给 InboxView（受控：筛选值来自页面工具栏）。
            拖放层仍在外层生效——把文件拖进收件箱页时照旧建包并跳到「待处理」。 */
         <InboxView
+          viewMode={viewMode}
           source={source}
           onSourceChange={onSourceChange}
           search={search}

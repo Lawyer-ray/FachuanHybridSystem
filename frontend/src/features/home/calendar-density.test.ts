@@ -10,7 +10,7 @@ describe('densityForWidth', () => {
     expect(densityForWidth(-1, 'wide')).toBe('wide')
   })
 
-  it('窄面板 → compact（AI 助手并排 / 分屏压窄后仍能读）', () => {
+  it('窄面板 → compact（Bot 并排 / 分屏压窄后仍能读）', () => {
     expect(densityForWidth(332, 'wide')).toBe('compact')
     expect(densityForWidth(COMPACT_BELOW - 1, 'wide')).toBe('compact')
   })

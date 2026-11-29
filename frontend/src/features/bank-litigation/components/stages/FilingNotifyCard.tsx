@@ -3,7 +3,7 @@
  *
  * 这是两阶段的：
  *   ① 发通知（机器做，可被签章阻塞挡下）
- *   ② 送达情况（站内待办 / 短信 / AI 助手卡片各自到哪一步）
+ *   ② 送达情况（站内待办 / 短信 / Bot 卡片各自到哪一步）
  *
  * 分开是有意义的：发出去 ≠ 对方看见。短信只到「已发送」，
  * 站内待办才会回「已读」，律师不点进来这条通知就是没生效。
@@ -44,7 +44,7 @@ export function FilingNotifyCard({
         <StepItem
           index={2}
           title="推送待办给主办律师"
-          desc="站内通知 + 短信 + AI 助手卡片"
+          desc="站内通知 + 短信 + Bot 卡片"
           state={blockedCount ? 'todo' : sent ? 'done' : 'current'}
         />
         <StepItem
@@ -77,7 +77,7 @@ export function FilingNotifyCard({
               {blockedCount
                 ? blockedNotes.join('；')
                 : sent
-                  ? '站内待办已读、短信已发出，AI 助手卡片已进工作台待办区。'
+                  ? '站内待办已读、短信已发出，Bot 卡片已进工作台待办区。'
                   : '律师会在待办里收到一条「去一张网提交」的提醒，点开即到立案页。'}
             </div>
           </div>
@@ -94,7 +94,7 @@ function DeliveryPanel() {
   const icons = {
     站内待办: MessageSquare,
     短信: Smartphone,
-    'AI 助手卡片': MessageSquare,
+    'Bot 卡片': MessageSquare,
   } as const
 
   return (

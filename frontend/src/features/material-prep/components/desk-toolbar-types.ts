@@ -6,7 +6,7 @@ import type { InboxSourceFilter } from '../inbox/types'
  *
  * ═══ 为什么要有这个文件 ═══
  * 收件箱阶段与材料包三态以前各有一套自己的筛选条：
- *   · 收件箱：来源档位药丸 + 未读开关 + 搜索 + 同步按钮（InboxList 内部）
+ *   · 收件箱：来源档位（当时是药丸，现为下拉菜单）+ 未读开关 + 搜索 + 同步按钮（InboxList 内部）
  *   · 待处理：没有任何筛选条
  * 结果两个阶段的主区域是两种视觉语言，"切页签像换了页面"。
  *
@@ -23,26 +23,37 @@ export type DeskViewMode = 'list' | 'grid'
 /**
  * 阶段 → 默认呈现方式。
  *
- * 为什么不统一：两种排布各有不可替代的场景——
- *   · 收件箱是**消息流**，要一眼扫过几十条、按时间分组，列表才扫得动
- *   · 材料包是**待办对象**，缩略图/大卡片帮助辨认哪包是什么，网格更合适
- * 所以「默认不同、随时可切」，而不是强行统一成一种。
+ * 四种阶段都默认卡片，但**理由各不相同**：
+ *   · 材料包是**待办对象**，缩略图/大卡片帮助辨认哪包是什么；
+ *   · 收件箱是**消息流**，曾经认为「列表才扫得动」——直到实测发现一行装一条、
+ *     宽屏中间空出上千像素，一屏只装得下 11 条，而其中 7 条主题完全一样。
+ *     卡片墙在 1788px 上是 5 列 22 张（一屏 2×），且长主题能占两行不被截断。
+ *     列表仍是可选项（工具栏切换器 + `view-mode-pref.ts` 记住用户的选择），
+ *     窄屏下卡片退化成单列、切回列表只需一次点击。
+ *   · 后果要说清：卡片在**窄容器**里比行更占竖向空间（卡高 ~127px vs 行高 ~63px），
+ *     所以「默认卡片」是一个面向桌面端的选择。若哪天移动端成为主场景，改这一行。
  */
 export const STAGE_DEFAULT_VIEW: Record<PrepStage, DeskViewMode> = {
-  inbox: 'list',
+  inbox: 'grid',
   todo: 'grid',
   done: 'grid',
   filed: 'grid',
 }
 
-/** 某个阶段是否提供「列表 / 卡片」切换。收件箱的数据是消息，没有卡片形态。 */
-export function supportsViewToggle(stage: PrepStage): boolean {
-  return stage !== 'inbox'
+/**
+ * 某个阶段是否提供「列表 / 卡片」切换。
+ *
+ * 四个阶段全部提供。收件箱曾经被排除在外（"数据是消息，没有卡片形态"），
+ * 但消息同样是可枚举的对象，卡片墙在宽屏下的信息密度与可读性都更好——
+ * 形态是**用户的偏好**而不是数据类型的属性，所以这里不再按阶段设限。
+ */
+export function supportsViewToggle(_stage: PrepStage): boolean {
+  return true
 }
 
 /** 统一工具栏要渲染哪些槽位（由当前阶段决定，而不是各阶段自己拼 DOM）。 */
 export interface DeskToolbarSlots {
-  /** 来源档位药丸（仅收件箱） */
+  /** 来源档位菜单（仅收件箱；渲染成下拉，见 DeskToolbar 的 SourceMenu） */
   sources: boolean
   /** 未读开关 + 未读数（仅收件箱） */
   unread: boolean
@@ -50,7 +61,7 @@ export interface DeskToolbarSlots {
   search: boolean
   /** 「同步」按钮（仅收件箱） */
   sync: boolean
-  /** 「列表 / 卡片」切换（材料包三态） */
+  /** 「列表 / 卡片」切换（四个阶段都有：收件箱是消息卡片，材料包是包卡片） */
   viewToggle: boolean
 }
 

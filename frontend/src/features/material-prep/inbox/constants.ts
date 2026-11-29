@@ -11,13 +11,39 @@ import type { InboxRow, InboxSourceFilter, InboxSourceTab } from './types'
  * **不再有「材料包」档位**：材料包已升为一级导航（见 `../stages.ts`），
  * 它的三种状态就在那支下面；再在收件箱留一个来源档位属于层级错置，
  * 还会让同一份上传在两处重复出现。
+ *
+ * **「法院短信」不可选（`selectable: false`）**：它是短信转发 / admin 录入进
+ * `automation_courtsms` 表的，收件箱读的 `message_hub_inboxmessage` 里没有它的数据，
+ * 选中只会到一个永远空的档位（见 `INBOX_EMPTY_GUIDE`）。所以它不进来源菜单。
+ *
+ * 但**条目本身不能删**，理由是类型完备而不是「历史深链接」——实际没有 `?source=`
+ * 解析器（档位初值只来自 `resolveInitialInboxSource()`），所以 `court_sms` 在前端
+ * UI 上已经不可达。但它仍是 `InboxSourceFilter` 联合的合法成员：
+ * `INBOX_SYNC_SPEC` 是按该联合做的穷尽映射（少一个键就编译报错），
+ * 而「全部」档的请求白名单（`INBOX_ONLY_SOURCE_TYPES`）仍会拉回短信行。
+ * 所以清单里保留它 = 让「一个合法值总叫得出名字」，不是给 UI 留入口。
  */
 export const INBOX_SOURCE_TABS: InboxSourceTab[] = [
   { key: 'all', label: '全部' },
   { key: 'court_inbox', label: '一张网' },
   { key: 'imap', label: '邮箱' },
-  { key: 'court_sms', label: '法院短信' },
+  { key: 'court_sms', label: '法院短信', selectable: false },
 ]
+
+/** 进入来源菜单的档位（顺序即菜单顺序）。唯一的过滤点在常量这里，组件不自己筛。 */
+export const INBOX_SELECTABLE_SOURCES: InboxSourceTab[] = INBOX_SOURCE_TABS.filter(
+  (tab) => tab.selectable !== false,
+)
+
+/**
+ * 档位 → 中文名。唯一的档位名真相。
+ *
+ * 来源菜单的标题、同步按钮的可访问名都走这里。不能只用「可选档位」那张表去查：
+ * `court_sms` 不在菜单里、但仍是合法值（见上方注释），查不到就会退化成硬编码。
+ */
+export function inboxSourceLabel(source: InboxSourceFilter): string {
+  return INBOX_SOURCE_TABS.find((tab) => tab.key === source)?.label ?? '全部'
+}
 
 /** source_type → 中文来源标签（行内小徽章用；未知来源回原位展示原值） */
 export const SOURCE_LABEL: Record<string, string> = {
@@ -69,9 +95,13 @@ export function rowSubtitle(row: InboxRow): string {
 
 // ── 同步按钮 ──────────────────────────────────────────────
 //
-// 同步按钮贴在来源筛选条最右端，作用于**当前选中的档位**——这是它必须待在
-// 那一行的唯一理由。放在顶栏（一级阶段行）会和筛选状态脱节：用户选着「邮箱」
+// 同步按钮在工具栏右端那一组（搜索框右侧），与来源菜单同一条工具栏，作用于
+// **当前选中的档位**——这是它必须待在那条工具栏的唯一理由。放到顶栏（一级阶段行）会和筛选状态脱节：用户选着「邮箱」
 // 却不知道点顶栏的同步是同步全部还是邮箱，这个歧义一定会变成投诉。
+//
+// 按钮**只显示图标**（不再写「同步一张网」）：当前档位已经由来源菜单的标题表达了，
+// 再写一遍就是同一事实两处编码。可访问名仍带档位（`aria-label="同步一张网"`），
+// 鼠标悬停也有完整文案——看得见的人不缺信息，读屏的人也不缺。
 //
 // court_schedule（开庭排期）不出现在任何具体档位的同步目标里：日程没有
 // 「拉一封新消息」的语义，继续靠后台定时跑。只有「全部」会连带带上它。
@@ -79,12 +109,20 @@ export function rowSubtitle(row: InboxRow): string {
 /** 同步目标：'all' 走 sync-all 接口，字符串数组走逐个来源接口，null 表示该档位不可同步 */
 export type SyncTarget = 'all' | readonly string[] | null
 
+/**
+ * 一个档位的同步规格。
+ *
+ * **这里没有 label**：档位中文名只有一个真相——`inboxSourceLabel()`（同样查
+ * `INBOX_SOURCE_TABS`）。以前这里又存一份 `label`，菜单标题和按钮可访问名各读一份，
+ * 改名时漏一处就会出现「菜单写 X、按钮念 Y」。
+ *
+ * 「能不能同步」也不靠 label 是否为 null，而是 `target === null`——这是唯一的判据，
+ * `useSyncSources` 的 `enabled` 就是从这里推的。
+ */
 export interface SyncSpec {
-  /** 按钮文案里「同步」后面的部分；null 表示置灰且不可点 */
-  label: string | null
-  /** 同步哪些 source_type；'all' 表示全部来源 */
+  /** 同步哪些 source_type；'all' 表示全部来源，null 表示该档位不可同步 */
   target: SyncTarget
-  /** 置灰时给用户看的原因 */
+  /** 不可同步时给用户看的原因（同时用作置灰按钮的可访问名） */
   disabledReason?: string
 }
 
@@ -96,12 +134,12 @@ export interface SyncSpec {
  * 具体档位才逐个调——因为 sync-all 不支持按 source_type 过滤。
  */
 export const INBOX_SYNC_SPEC: { [K in InboxSourceFilter]: SyncSpec } = {
-  all: { label: '全部', target: 'all' },
-  court_inbox: { label: '一张网', target: ['court_inbox'] },
-  imap: { label: '邮箱', target: ['imap'] },
+  all: { target: 'all' },
+  court_inbox: { target: ['court_inbox'] },
+  imap: { target: ['imap'] },
   // 法院短信没有 MessageSource：它是短信转发/admin 录入进 CourtSMS 表的，
-  // 不存在「拉取」动作，因此这个档位不该有同步按钮。
-  court_sms: { label: null, target: null, disabledReason: '短信无需同步' },
+  // 不存在「拉取」动作，因此这个档位不可同步（按钮置灰 + 说明原因）。
+  court_sms: { target: null, disabledReason: '短信无需同步' },
 }
 
 // ── 空态的专门指引 ────────────────────────────────────────
@@ -137,9 +175,17 @@ function adminBase(): string {
   return apiBase.endsWith('/api/v1') ? apiBase.slice(0, -'/api/v1'.length) : apiBase
 }
 
+/**
+ * 「这条通路没接进来」的一句话说明。
+ *
+ * 两个地方要用同一句：来源菜单底部那行静态说明（就在这里给），以及选中该档位时的
+ * 空态引导标题。以前它们在两处各写一份，措辞已经漂过一个「暂」字。
+ */
+export const COURT_SMS_UNAVAILABLE_NOTE = '法院短信暂未接入收件箱'
+
 export const INBOX_EMPTY_GUIDE: Partial<Record<InboxSourceFilter, InboxEmptyGuide>> = {
   court_sms: {
-    title: '法院短信暂未接入收件箱',
+    title: COURT_SMS_UNAVAILABLE_NOTE,
     description: '短信数据在「法院短信」中管理，收件箱列表暂不读取该来源。',
     href: `${adminBase()}/admin/automation/courtsms/`,
     linkText: '前往法院短信管理',

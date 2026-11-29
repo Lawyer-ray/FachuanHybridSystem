@@ -12,7 +12,16 @@ export { InboxView } from './components/InboxView'
 export { MessageContent } from './components/MessageContent'
 export type { MessageContentRow } from './components/MessageContent'
 export { INBOX_LIST_KEY, listInbox, getInboxMessage, setReadState, convertToPack } from './api'
-export { INBOX_SOURCE_TABS, SOURCE_LABEL } from './constants'
+/**
+ * 只导出 `SOURCE_LABEL`（单条消息的来源中文名）。
+ *
+ * **不再导出 `INBOX_SOURCE_TABS`**：它里面含 `selectable: false` 的档位（法院短信），
+ * 而 `selectable` 是可选字段——谁拿全量清单直接 map 成菜单，照样能编译通过、
+ * 照样渲染出一个永远空的死档位。要菜单选项必须用 `INBOX_SELECTABLE_SOURCES`
+ * （从 `./constants` 直引，域内组件现在就是这么用的）。
+ * 等真出现跨 feature 的消费方，再把那个符号加进本出口，并带名字上的约束。
+ */
+export { SOURCE_LABEL } from './constants'
 export { groupByTime, countUnread, filterRows } from './domain'
 export type { InboxRow, InboxDetail, InboxAttachment, InboxSourceFilter } from './types'
 export { packIdOf, canConvert, isPackSource } from './types'

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { materialPrepDetail } from '@/app/paths'
@@ -6,10 +6,14 @@ import { useInboxList, useSetReadState } from '../hooks/use-inbox'
 import { useDeepLinkMessage } from '../hooks/use-deep-link-message'
 import { InboxList } from './InboxList'
 import { MessageDrawer } from './MessageDrawer'
+import { drawerExitDelayMs } from '../drawer-motion'
+import type { DeskViewMode } from '../../components/desk-toolbar-types'
 import type { InboxRow, InboxSourceFilter } from '../types'
 
 /** 收件箱筛选状态：受控于 DeskPage，与统一工具栏共用同一份真值。 */
 export interface InboxViewProps {
+  /** 列表形态 / 卡片形态（工具栏切换器控制；DeskPage 透传） */
+  viewMode: DeskViewMode
   source: InboxSourceFilter
   onSourceChange: (s: InboxSourceFilter) => void
   search: string
@@ -33,6 +37,7 @@ export interface InboxViewProps {
  * idle，提示永远不会触发。
  */
 export function InboxView({
+  viewMode,
   source,
   onSourceChange,
   search,
@@ -46,6 +51,43 @@ export function InboxView({
   const navigate = useNavigate()
   const [active, setActive] = useState<InboxRow | null>(null)
 
+  /**
+   * 抽屉退场编排。
+   *
+   * 为什么需要它：抽屉是 `{active && <MessageDrawer/>}`，`setActive(null)` 与卸载
+   * 在同一次提交里发生，React 没有「卸载前」钩子——CSS 退场动画没机会播。于是
+   * 拆成两步：先 `closing=true` 让类名切到 `animate-out`，等动画播完（定时器，
+   * **不是 `animationend`**，见 `drawer-motion.ts` 的理由）再真正清空 `active`。
+   *
+   * 三条纪律：
+   * 1. 退场期间 `active` 仍非空 → 列表里那张卡的高亮不会提前消失，视觉是连续的；
+   * 2. 退场期间用户点另一张卡（或深链接）→ 取消定时器、直接换内容重新入场，
+   *    不会出现「旧抽屉淡出到一半又跳回来」；
+   * 3. 组件卸载（切阶段 / 换路由）→ 清定时器，不在已卸载的树上 setState。
+   */
+  const [closing, setClosing] = useState(false)
+  const exitTimerRef = useRef<number | null>(null)
+
+  const cancelExit = useCallback(() => {
+    if (exitTimerRef.current != null) {
+      window.clearTimeout(exitTimerRef.current)
+      exitTimerRef.current = null
+    }
+  }, [])
+
+  const beginExit = useCallback(() => {
+    setClosing(true)
+    cancelExit()
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null
+      setClosing(false)
+      // 抽屉里的已读态写到列表后，active 若是旧快照会把「已读」显示回去，故清空
+      setActive(null)
+    }, drawerExitDelayMs())
+  }, [cancelExit])
+
+  useEffect(() => () => cancelExit(), [cancelExit])
+
   const list = useInboxList({ source, unreadOnly, search })
   const setRead = useSetReadState()
 
@@ -54,13 +96,17 @@ export function InboxView({
   /** 点一行：打开抽屉 + 标已读（已读的不重复请求） */
   const handleSelect = useCallback(
     (row: InboxRow) => {
+      // 退场途中又选了另一条：取消退场、直接换内容重新入场。
+      // 不取消的话会看到「旧抽屉淡出到一半又跳回来」。
+      cancelExit()
+      setClosing(false)
       setActive(row)
       if (!row.is_read) {
         // mutate 的失败由 useSetReadState 的 onError 回滚并提示，这里不等待
         void setRead.mutate({ id: row.id, read: true })
       }
     },
-    [setActive, setRead],
+    [cancelExit, setActive, setRead],
   )
 
   // 深链接 `?message=<id>`：自动展开对应消息的抽屉（首页「待认领款项」的落点）。
@@ -84,16 +130,20 @@ export function InboxView({
    */
   const goPack = useCallback(
     (packId: number) => {
+      // 跳走型关闭**不播退场**：navigate 之后这棵子树会被路由换掉，退场动画
+      // 根本看不见；而延迟 navigate 只会让「转材料包并打开」多等 200ms。
+      cancelExit()
       setActive(null)
       void navigate(`${materialPrepDetail(packId)}?stage=todo`)
     },
-    [navigate, setActive],
+    [cancelExit, navigate],
   )
 
   const closeDrawer = useCallback(() => {
-    // 抽屉里的已读态写到列表后，active 若是旧快照会把「已读」显示回去，故清空
-    setActive(null)
-  }, [setActive])
+    // 抽屉里的已读态写到列表后，active 若是旧快照会把「已读」显示回去，故清空。
+    // 但「清空」要等退场播完——见下方 closing 的说明。
+    beginExit()
+  }, [beginExit])
 
   return (
     <>
@@ -111,10 +161,13 @@ export function InboxView({
           unreadOnly={unreadOnly}
           activeId={active?.id ?? null}
           onSelect={handleSelect}
+          viewMode={viewMode}
         />
       </div>
 
-      {active && <MessageDrawer row={active} onClose={closeDrawer} onConverted={goPack} />}
+      {active && (
+        <MessageDrawer row={active} closing={closing} onClose={closeDrawer} onConverted={goPack} />
+      )}
     </>
   )
 }

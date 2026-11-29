@@ -1,5 +1,5 @@
 /**
- * 合同复审 · 右栏 AI 助手
+ * 合同复审 · 右栏 Bot
  *
  * ═══ 为什么要有这个组件 ═══
  * 右栏原先只有两行静态说明 + 一句「对话组件将复用 copilot 域的同一套流式实现」——
@@ -142,7 +142,7 @@ export function ReviewAssistant({
       void suggest()
       return
     }
-    toast.info('当前只支持「选中原文后改写」。整体问答请用右上角 AI 助手（⌘J）。')
+    toast.info('当前只支持「选中原文后改写」。整体问答请用右上角 Bot（⌘J）。')
   }
 
   const accept = useCallback(
@@ -179,7 +179,7 @@ export function ReviewAssistant({
       <div className="flex flex-none items-center justify-between border-b border-border-light px-3.5 py-2.5">
         <span className="flex items-center gap-1.5 text-[12px] font-semibold">
           <Sparkles className="size-3.5 text-muted-foreground" />
-          法穿 AI 助手
+          法穿 Bot
         </span>
         <span className="rounded-[4px] bg-secondary px-1.5 py-[1px] text-[10px] text-muted-foreground">
           对话 · 常驻

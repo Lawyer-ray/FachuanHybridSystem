@@ -84,7 +84,7 @@ export function useDocPreview<T extends PickedFile>({ isStale }: UseDocPreviewOp
 
   /**
    * 文档栏形态（见 `DealDocLayout` 的四态表）：净宽够 → 文档在右（可拖宽）；
-   * 净宽不够的宽屏 → 文档通栏置顶。判定用**净宽**而不是视口：并排 AI 助手会吃掉
+   * 净宽不够的宽屏 → 文档通栏置顶。判定用**净宽**而不是视口：并排 Bot 会吃掉
    * 数百像素，问视口等于没问。
    */
   const netWidth = useNetWidth()

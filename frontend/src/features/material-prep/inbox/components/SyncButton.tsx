@@ -9,12 +9,12 @@ import {
 import { cn } from '@/lib/utils'
 import { SYNC_WINDOW_OPTIONS } from '../api'
 import type { SyncWindowDays } from '../api'
-import { INBOX_SYNC_SPEC } from '../constants'
+import { inboxSourceLabel } from '../constants'
 import type { SyncResult } from '../hooks/use-sync-sources'
 import type { InboxSourceFilter } from '../types'
 
 /**
- * 收件箱同步按钮 —— 贴在来源筛选条最右端，作用于**当前选中的档位**。
+ * 收件箱同步按钮 —— 在工具栏右端那一组（搜索框右侧），作用于**当前选中的档位**。
  *
  * ## 为什么带一个时间范围下拉
  *
@@ -29,26 +29,42 @@ import type { InboxSourceFilter } from '../types'
  *
  * 后台定时任务不受此限制（首次建源仍会按 sync_since 完整回填）。
  *
- * ## 文案随档位变
+ * ## 只显示图标，但可访问名仍带档位
  *
- * 「同步一张网」/「同步邮箱」而非固定「同步」：用户点它之前必须能一眼看出同步
- * 范围，否则「选着邮箱却点了同步全部」这类歧义会变成投诉。
- * 按钮固定 min-width 消化各档位文案的宽度差，避免筛选条抖动。
+ * 以前按钮写「同步一张网」/「同步邮箱」，因为「选着邮箱却点了同步全部」这类歧义
+ * 会变成投诉。现在这个信息已经由**左边的来源菜单标题**表达了（菜单写着「邮箱」），
+ * 按钮再写一遍就是同一事实两处编码，也是工具栏变拥挤的主要来源——于是收成图标。
+ *
+ * 信息一点没丢，只是换了通道：`aria-label` 带完整档位（「同步邮箱」），`title`
+ * 多给一个“最近几天”的窗口说明。看得见的人从菜单标题知道作用域，读屏的人从
+ * 可访问名知道，两边都不需要按钮上的那截文字。
+ *
+ * 已知取舍：窄屏（<680px）工具栏右组会单独占一行，那时它和来源菜单不在同一行。
+ * 试过在窄屏补回「同步邮箱」文字，结果必须用 `hidden max-[680px]:inline` 把它藏起来
+ * 才能在宽屏保持纯图标——依赖媒体查询的隐藏文案在 jsdom 里既测不出也看不出，
+ * 等于用一个不可验证的 hack 换一丁点移动端提示。这里选择诚实：保持纯图标，
+ * 窄屏靠上面那行菜单标题（相邻一行）提供作用域。
  */
 export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: SyncResult }) {
-  const spec = INBOX_SYNC_SPEC[source]
   const syncing = sync.state === 'syncing'
+  // 档位名只有 `inboxSourceLabel` 一个真相（来源菜单标题也用它）；`spec` 只管「能不能同步」
+  const name = inboxSourceLabel(source)
 
+  // 只有 `INBOX_SYNC_SPEC[source].target === null` 才会走到这里（短信没有「拉取」语义），
+  // 判定在 useSyncSources 里做（`enabled = spec.target !== null`），本组件只认 `enabled`。
+  // 法院短信已不进来源菜单，所以这条分支现在在 UI 上不可达（也没有 `?source=` 深链接能把它打开）；
+  // 保留是因为它是「不可同步」的唯一降级出口，删了只剩一个约定：下一个人把某个档位的
+  // target 设成 null 时，会得到一个可点却什么都不做的按钮。有组件级用例对着它。
   if (!sync.enabled) {
     return (
       <button
         type="button"
         disabled
+        aria-label={sync.disabledReason ?? `同步${name}`}
         title={sync.disabledReason}
-        className="flex h-[28px] min-w-[104px] cursor-not-allowed items-center justify-center gap-1.5 rounded-[7px] border border-dashed border-border bg-secondary/40 px-2.5 text-[12px] font-medium text-muted-foreground"
+        className="flex h-[28px] w-[28px] flex-none cursor-not-allowed items-center justify-center rounded-[7px] border border-dashed border-border bg-secondary/40 text-muted-foreground"
       >
         <RefreshCw className="h-3.5 w-3.5 flex-none opacity-40" aria-hidden />
-        {sync.disabledReason ?? '无需同步'}
       </button>
     )
   }
@@ -59,9 +75,15 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
         type="button"
         onClick={() => sync.run()}
         disabled={syncing}
-        title={`同步最近 ${sync.lastWindowDays} 天的消息`}
+        // 可访问名必须带档位：图标本身说不出同步范围，而「点击前要知道范围」这个要求
+        // 没有因为按钮变窄而取消。也是 `getByRole('button', { name: /同步邮箱/ })` 的锚点。
+        // syncing 时按钮同时被 disabled，会退出 tab 序——可访问名的变化没人会念到，
+        // 所以补 `aria-busy` 让读屏在轮询时也能报「忙」；名字里也不丢档位。
+        aria-label={syncing ? `同步中：${name}` : `同步${name}`}
+        aria-busy={syncing}
+        title={syncing ? `正在同步${name}` : `同步${name} · 最近 ${sync.lastWindowDays} 天`}
         className={cn(
-          'flex h-[28px] min-w-[104px] items-center justify-center gap-1.5 rounded-l-[7px] border border-r-0 px-2.5 text-[12px] font-medium transition-colors',
+          'flex h-[28px] w-[28px] flex-none items-center justify-center rounded-l-[7px] border border-r-0 transition-colors',
           syncing
             ? 'cursor-wait border-border bg-secondary/40 text-muted-foreground'
             : 'border-input bg-background text-secondary-foreground hover:bg-secondary hover:text-foreground',
@@ -72,7 +94,6 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
         ) : (
           <RefreshCw className="h-3.5 w-3.5 flex-none" aria-hidden />
         )}
-        {syncing ? '同步中…' : `同步${spec.label}`}
       </button>
 
       <DropdownMenu>

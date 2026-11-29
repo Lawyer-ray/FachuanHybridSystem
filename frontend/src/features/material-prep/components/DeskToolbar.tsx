@@ -1,11 +1,25 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { LayoutGrid, List, Loader2, Search } from 'lucide-react'
+import { ChevronDown, Inbox, LayoutGrid, List, Loader2, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
-import { INBOX_SOURCE_TABS } from '../inbox/constants'
+import {
+  COURT_SMS_UNAVAILABLE_NOTE,
+  INBOX_SELECTABLE_SOURCES,
+  inboxSourceLabel,
+} from '../inbox/constants'
 import { useSyncSources } from '../inbox/hooks/use-sync-sources'
 import { SyncButton } from '../inbox/components/SyncButton'
+import { STAGE_DEFAULT_VIEW } from './desk-toolbar-types'
 import type { DeskToolbarHandlers, DeskToolbarSlots, DeskViewMode } from './desk-toolbar-types'
 import type { InboxSourceFilter } from '../inbox/types'
 import type { PrepStage } from '../stages'
@@ -14,7 +28,7 @@ import type { PrepStage } from '../stages'
  * 预处理页的**统一工具栏**：四个阶段共用这一条，各阶段只声明自己用哪些槽位。
  *
  * ═══ 为什么上提到这里，而不是各阶段各造一条 ═══
- * 以前只有收件箱阶段有筛选条（来源药丸 / 未读 / 搜索 / 同步），材料包阶段完全
+ * 以前只有收件箱阶段有筛选条（来源菜单 / 未读 / 搜索 / 同步），材料包阶段完全
  * 没有——同一个页面的两个阶段长得像两个页面。现在工具栏由 DeskPage 渲染，
  * 槽位由 `toolbarSlotsFor(stage)` 决定（契约见 desk-toolbar-types.ts），
  * 阶段切换时工具栏本身不消失，只是槽位变化，视觉上仍是同一页。
@@ -67,11 +81,11 @@ export function DeskToolbar({
       data-testid="desk-toolbar"
       data-stage={stage}
     >
-      {slots.sources && <SourcePills source={source} onSourceChange={handlers.onSourceChange} />}
+      {slots.sources && <SourceMenu source={source} onSourceChange={handlers.onSourceChange} />}
       {slots.unread && <UnreadToggle {...handlers} />}
       {hasLeft && hasRight && <span className="mx-1 h-4 w-px bg-border" aria-hidden />}
-      {/* 窄屏：右侧那组（搜索 / 同步 / 视图切换）单独占一行——留在药丸后面会被挤成
-          半截，搜索框原本固定 200px 还会把整条工具栏顶出横向滚动 */}
+      {/* 窄屏：右侧那组（搜索 / 同步 / 视图切换）单独占一行——留在来源菜单后面会被
+          挤成半截，搜索框原本固定 200px 还会把整条工具栏顶出横向滚动 */}
       <div className="ml-auto flex items-center gap-1.5 max-[680px]:ml-0 max-[680px]:w-full">
         {slots.search && (
           <SearchBox
@@ -80,50 +94,100 @@ export function DeskToolbar({
             searching={handlers.searching}
           />
         )}
-        {/* 同步：作用域就是左边选中的档位，贴着筛选条放才能看出对应关系 */}
+        {/* 同步：作用域就是左边选中的档位，贴着来源菜单放才能看出对应关系 */}
         {slots.sync && <SyncButton source={source} sync={sync} />}
         {slots.viewToggle && (
-          <ViewToggle viewMode={handlers.viewMode ?? 'grid'} onViewModeChange={handlers.onViewModeChange} />
+          // 兜底取该阶段的缺省形态，而不是写死 'grid'：写死会让「收了槽位但忘了传
+          // viewMode」的路径显示成「卡片已选中」，而主区域其实渲染的是别的形态。
+          <ViewToggle
+            viewMode={handlers.viewMode ?? STAGE_DEFAULT_VIEW[stage]}
+            onViewModeChange={handlers.onViewModeChange}
+          />
         )}
       </div>
     </div>
   )
 }
 
-/** 来源档位药丸：「全部 / 一张网 / 邮箱 / 法院短信 / 材料包」 */
-function SourcePills({
+/**
+ * 来源菜单：一个标题即当前档位，展开才能切。
+ *
+ * ═══ 为什么从「四个实心药丸」改成一个下拉 ═══
+ * 这四个药丸只回答一个问题：「我在看哪个来源」。它不带数字、不换页面、不执行
+ * 动作——用「实心按钮」这种主操作用量去承载一个布尔值，形态和信息量是错配的。
+ * 而它占的是工具栏最左、最贵的一段：每多一个档位就多一个药丸宽度，第 4 个
+ * （法院短信）还是通往空态的。改成下拉后：收件箱阶段的可点元素 8 → 5
+ * （来源从 4 个药丸收成 1 个菜单），档位从「一排按钮」变成「一个标题 + 一份菜单」。
+ *
+ * ═══ 为什么用单选组而不是普通菜单项 ═══
+ * 档位是互相排斥的单一选择，`menuitemradio` + `aria-checked` 是这件事的原生语义：
+ * 读屏会说「已选中」，而不是只说「按钮」。
+ *
+ * ═══ 为什么标题直接写档位名而不是「来源：全部」═══
+ * 菜单里只有来源一项，标题占位的那点字面量不值得再占一行宽度；「来源」这层含义
+ * 由左侧的收件箱图标和 `aria-label` 承担。
+ */
+function SourceMenu({
   source,
   onSourceChange,
 }: {
   source: InboxSourceFilter
   onSourceChange?: (s: InboxSourceFilter) => void
 }) {
+  const current = inboxSourceLabel(source)
   return (
-    <>
-      {INBOX_SOURCE_TABS.map((tab) => (
-        <button
-          key={tab.key}
-          type="button"
-          onClick={() => onSourceChange?.(tab.key)}
-          aria-pressed={source === tab.key}
-          className={cn(
-            'rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors',
-            source === tab.key
-              ? 'bg-foreground text-background'
-              : 'text-secondary-foreground hover:bg-secondary hover:text-foreground',
-          )}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        // 可访问名带「收件箱来源」：可见文案只有一个档位名，光念「邮箱」听不出
+        // 这是筛选器还是当前位置。测试也靠这个名字区分「档位」与「同步按钮」。
+        aria-label={`收件箱来源：${current}`}
+        title="切换收件箱来源"
+        className={cn(
+          'flex h-[28px] flex-none items-center gap-1.5 rounded-[7px] border border-input bg-background px-2.5 text-[12px] font-medium text-secondary-foreground transition-colors',
+          'hover:bg-secondary hover:text-foreground data-[state=open]:bg-secondary',
+        )}
+      >
+        <Inbox className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
+        {current}
+        <ChevronDown className="h-3 w-3 flex-none text-muted-foreground" aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-[152px]">
+        <DropdownMenuRadioGroup
+          value={source}
+          // Radix 给的是 `string`，而合法值只有「可选档位」那几个 key（不等于整个
+          // `InboxSourceFilter`）。用查表收窄而不是 `v as InboxSourceFilter`：断言会把
+          // 这层域信息抹掉，查表则把不合法的值直接丢掉。
+          onValueChange={(v) => {
+            const picked = INBOX_SELECTABLE_SOURCES.find((tab) => tab.key === v)
+            if (picked) onSourceChange?.(picked.key)
+          }}
         >
-          {tab.label}
-        </button>
-      ))}
-    </>
+          {INBOX_SELECTABLE_SOURCES.map((tab) => (
+            <DropdownMenuRadioItem key={tab.key} value={tab.key} className="text-[12.5px]">
+              {tab.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        {/* 「法院短信」不在可选档位里（收件箱不读那张表，选了永远是空）。
+            在这里留一行说明而不是发一个永远空的菜单项：不装的通路要说出来，
+            否则用户会以为是自己没找到入口。不可点，也不占档位。 */}
+        <DropdownMenuSeparator />
+        {/* 用 `DropdownMenuLabel` 而不是裸 `<p>`：菜单容器是 `role="menu"`，只接受
+            menuitem* / group / separator 这类子节点；裸段落不合 ARIA 菜单内容模型。
+            Label 仍不可聚焦（它也进不了方向键序列），但语义上合法。
+            文案取自常量，与空态引导的标题共用一句，避免两处措辞漂移。 */}
+        <DropdownMenuLabel className="px-2 py-1.5 text-[11px] font-normal leading-relaxed text-muted-foreground">
+          {COURT_SMS_UNAVAILABLE_NOTE}
+        </DropdownMenuLabel>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
 /**
  * 未读开关 + 未读数。
  *
- * 计数按「当前筛选结果里的未读」算（由 InboxView 提供）：顶栏数字要和眼前
+ * 计数按「当前筛选结果里的未读」算（由 `DeskPage` / `use-desk-filters` 派生）：顶栏数字要和眼前
  * 这批消息对得上，对全库另发一个请求会得到一个解释不了的大数。
  */
 function UnreadToggle({

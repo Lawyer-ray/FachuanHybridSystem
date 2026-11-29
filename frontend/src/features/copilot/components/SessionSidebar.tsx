@@ -24,7 +24,7 @@
  * 这一层**：放到行内就是每行一个 useQueryClient 订阅（100 条会话 100 个），
  * 且 `['copilot','sessions']` 的失效逻辑会散落成多处。
  *
- * 「技能」与「助手记忆」并列（同属「关于这个助手」的一组）：技能抽屉的开关在
+ * 「技能」与「Bot 记忆」并列（同属「关于这个 Bot」的一组）：技能抽屉的开关在
  * `../skill-drawer`（`/` 菜单的 `manage-skills` 命令也走同一个开关，不穿 props），
  * **抽屉组件本身挂在页面层**（CopilotPanel / AssistantPage）——侧栏窄屏时不渲染，
  * 挂在侧栏里会让 `/管理技能` 静默无效；记忆抽屉仍是本组件的本地 state。
@@ -81,7 +81,7 @@ export function SessionSidebar({ variant, onClose, panelWidth = 0 }: SessionSide
   const sessions = sessionsQuery.data ?? []
   const groups = groupSessions(sessions)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
-  // 记忆抽屉：入口在侧边栏底部（与用量摘要同区，属「关于这个助手」的一组）
+  // 记忆抽屉：入口在侧边栏底部（与用量摘要同区，属「关于这个 Bot」的一组）
   const [memoryOpen, setMemoryOpen] = useState(false)
   // 技能抽屉：开关在模块级 store（`/` 菜单的 manage-skills 也要能打开它）
   const openSkillDrawer = useSkillDrawer((s) => s.openDrawer)
@@ -128,7 +128,7 @@ export function SessionSidebar({ variant, onClose, panelWidth = 0 }: SessionSide
     void switchSession(null)
     onClose?.()
   }
-  /** 底部「助手记忆 / 技能」入口：与用量摘要同区，属「关于这个助手」的一组 */
+  /** 底部「Bot 记忆 / 技能」入口：与用量摘要同区，属「关于这个助手」的一组 */
   const entryClass = 'flex w-full items-center gap-1.5 rounded-[7px] px-2 py-1.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground'
 
   return (
@@ -198,7 +198,7 @@ export function SessionSidebar({ variant, onClose, panelWidth = 0 }: SessionSide
       <div className="flex-none border-t border-border px-2 py-1.5">
         <button type="button" onClick={() => setMemoryOpen(true)} className={entryClass}>
           <Brain className="h-3.5 w-3.5 opacity-70" />
-          助手记忆
+          Bot 记忆
         </button>
         <button type="button" onClick={openSkillDrawer} className={entryClass}>
           <Sparkles className="h-3.5 w-3.5 opacity-70" />

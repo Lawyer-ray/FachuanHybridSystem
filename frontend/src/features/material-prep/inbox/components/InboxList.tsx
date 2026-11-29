@@ -1,8 +1,16 @@
+import { useCallback } from 'react'
+
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { SkeletonStatus } from '@/components/shared/Skeleton'
 import { errMessage } from '@/lib/errors'
 import { INBOX_EMPTY_GUIDE, TIME_GROUP_LABEL, emptyHint } from '../constants'
 import { groupByTime } from '../domain'
+import type { DeskViewMode } from '../../components/desk-toolbar-types'
+import { useAttachmentPreview } from '../hooks/use-attachment-preview'
+import { INBOX_CARD_GRID_CLASS } from '../view-fit'
+import { AttachmentPreview } from './AttachmentPreview'
+import { InboxCardItem } from './InboxCardItem'
+import { InboxCardSkeleton } from './InboxCardSkeleton'
 import { InboxRowItem } from './InboxRowItem'
 import { InboxRowSkeleton } from './InboxRowSkeleton'
 import type { InboxRow, InboxSourceFilter } from '../types'
@@ -18,6 +26,25 @@ import type { InboxRow, InboxSourceFilter } from '../types'
  * 分组用「今天/昨天/本周/更早」而非直接平铺：法院送达的紧迫性是按天衰减的，
  * 律师打开收件箱第一眼要确认的是「今天有没有新的」，分组把这个判断
  * 变成零成本（不用逐行读时间戳）。
+ *
+ * ## 两种形态（`viewMode`）
+ *
+ * · **列表**：一行一条，横向三栏（`InboxRowItem`）。
+ * · **卡片**：一条一张卡，宽屏按容器净宽自动分 2–5 列（`InboxCardItem` +
+ *   `view-fit.ts` 的断点表）。窄容器会退化成单列，不会横向溢出。
+ *
+ * 两种形态**共用同一批数据与同一个时间分组**（卡片墙也能看「今天/昨天」），
+ * 也共用同一个空态与错误态；形态只决定中段怎么排。因此滚动容器、错误重试、
+ * 加载骨架、空态判定都留在本层，只有「分组里的东西」按形态分流。
+ *
+ * ## 为什么滚动容器加 `@container`
+ *
+ * 列数必须按**内容区自己的净宽**算，不能按视口：Bot 并排面板与分屏窗口会把
+ * 这里压窄而视口依旧很宽（`features/home/calendar-density.ts` 与
+ * `reader/use-reader-screen.ts` 都记过同一个坑）。`@container` 隐含
+ * `contain: layout style inline-size`，会让本元素成为 `position: fixed` 后代的
+ * 包含块——本层内没有 fixed 后代（附件预览走 Radix portal 到 body，消息抽屉是
+ * 本层的**兄弟**节点），所以安全。
  */
 export function InboxList({
   rows,
@@ -29,6 +56,7 @@ export function InboxList({
   unreadOnly,
   activeId,
   onSelect,
+  viewMode,
 }: {
   rows: InboxRow[]
   isLoading: boolean
@@ -40,8 +68,34 @@ export function InboxList({
   unreadOnly: boolean
   activeId: number | null
   onSelect: (row: InboxRow) => void
+  /** 列表形态 / 卡片形态（由工具栏的切换器控制，DeskPage 透传） */
+  viewMode: DeskViewMode
 }) {
   const groups = groupByTime(rows)
+  const isCardWall = viewMode === 'grid'
+
+  // 附件预览弹窗由**列表层**持有一份，而不是每张卡各持一份。
+  //
+  // 行版（InboxRowItem）历史上是每行一个 hook + 一个 Dialog；卡片墙一屏几十张，
+  // 那样就是几十份 state、几十个 portal 挂点，而且卡片因分组重排被卸载时
+  // 预览会突然消失。这里集中一份，卡只负责报「哪条的第几份」。
+  // （行版暂不动：它自带的那份行为已被 4 条 dom 用例锁住，改它属于另一个改动。）
+  const preview = useAttachmentPreview()
+  const openAttachmentPreview = preview.open
+  // 必须记忆化：`InboxCardItem` 是 memo 组件，回调每次新建会让整墙卡片
+  // （一屏 20 张）在搜索每敲一个字符时全部重渲。`preview.open` 自己已经是
+  // `useCallback([])`（见 use-attachment-preview.ts），所以这条 cb 也稳定。
+  const openPreview = useCallback(
+    (row: InboxRow, index: number) => {
+      openAttachmentPreview({
+        messageId: row.id,
+        subject: row.subject || '(无主题)',
+        attachments: row.attachments ?? [],
+        index,
+      })
+    },
+    [openAttachmentPreview],
+  )
   // 空态指引关心的是「用户是否在主动缩小结果」（搜索 / 只看未读），
   // 而不是「选了某个档位」——档位就是用户在选通路本身。
   // 用「档位也算筛选」会把「刚切到法院短信档」误判成「筛选后为空」，
@@ -49,7 +103,7 @@ export function InboxList({
   const narrowed = Boolean(search.trim()) || unreadOnly
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div className="@container min-h-0 flex-1 overflow-y-auto">
       {error != null && (
         <div className="p-4">
           <ErrorBlock error={error} fallback={errMessage(error, '收件箱加载失败')} />
@@ -66,7 +120,14 @@ export function InboxList({
           转圈只占一块、真列表是几十行，切换那一下列表高度会猛跳 */}
       {error == null && isLoading && (
         <SkeletonStatus text="加载收件箱…">
-          <InboxRowSkeleton count={8} />
+          {/* 骨架必须与终态同形：卡片墙加载完若是另一种盒子，数据到位那一下整墙会跳 */}
+          {isCardWall ? (
+            <div className={`${INBOX_CARD_GRID_CLASS} p-4`}>
+              <InboxCardSkeleton count={10} />
+            </div>
+          ) : (
+            <InboxRowSkeleton count={8} />
+          )}
         </SkeletonStatus>
       )}
       {error == null && !isLoading && rows.length === 0 && (
@@ -75,18 +136,39 @@ export function InboxList({
       {error == null &&
         groups.map((group) => (
           <section key={group.key}>
-            <h3 className="sticky top-0 z-[1] bg-card/95 px-4 py-1.5 text-[11px] font-semibold text-muted-foreground backdrop-blur-[2px]">
+            {/* 分组头两种形态共用：卡片墙同样要能一眼看出「今天有没有新的」。
+                sticky 在网格里也成立（它是 section 的直接子节点，横向占满）。 */}
+            <h3 className="sticky top-0 z-[3] bg-card/95 px-4 py-1.5 text-[11px] font-semibold text-muted-foreground backdrop-blur-[2px]">
               {TIME_GROUP_LABEL[group.key]}
               <span className="ml-1.5 font-normal">({group.rows.length})</span>
             </h3>
-            {/* 行本体是 <li>（行内有真按钮，不能再包一层 <button>，见 InboxRowItem 的说明） */}
-            <ul className="divide-y divide-border/70">
-              {group.rows.map((row) => (
-                <InboxRowItem key={row.id} row={row} active={activeId === row.id} onSelect={onSelect} />
-              ))}
-            </ul>
+            {isCardWall ? (
+              <div className={`${INBOX_CARD_GRID_CLASS} px-4 pb-4`}>
+                {group.rows.map((row) => (
+                  <InboxCardItem
+                    key={row.id}
+                    row={row}
+                    active={activeId === row.id}
+                    onSelect={onSelect}
+                    onPreview={openPreview}
+                  />
+                ))}
+              </div>
+            ) : (
+              /* 行本体是 <li>（行内有真按钮，不能再包一层 <button>，见 InboxRowItem 的说明） */
+              <ul className="divide-y divide-border/70">
+                {group.rows.map((row) => (
+                  <InboxRowItem key={row.id} row={row} active={activeId === row.id} onSelect={onSelect} />
+                ))}
+              </ul>
+            )}
           </section>
         ))}
+
+      {/* 卡片墙的附件预览：全层只挂这一个（理由见上面 preview 的注释） */}
+      {preview.target && (
+        <AttachmentPreview target={preview.target} onClose={preview.close} onSwitch={preview.select} />
+      )}
     </div>
   )
 }

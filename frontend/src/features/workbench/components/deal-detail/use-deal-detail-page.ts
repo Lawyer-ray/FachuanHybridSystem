@@ -4,10 +4,10 @@ import { toast } from 'sonner'
 import { openCopilot } from '@/features/copilot/launch'
 
 /**
- * 进入合同/案件详情页时是否自动弹出全局 AI 助手。
+ * 进入合同/案件详情页时是否自动弹出全局 Bot。
  *
  * 设为 false 的原因：合同复审页（/projects/:id/review/:taskId）右栏本身
- * 就是「法穿 AI 助手」，全局面板自动弹出会让律师看到两个助手并排，
+ * 就是「法穿 Bot」，全局面板自动弹出会让律师看到两个助手并排，
  * 不知道该跟哪个说话。要开就自己按 ⌘J。
  */
 const AUTO_OPEN_COPILOT = false
@@ -79,9 +79,9 @@ export function useDealCopilotContext(
       st.setPageHint(`${pageHintLabel} · ${deal.client}（contract_id=${deal.id}）`)
       void st.enterContext({ origin: 'contract', refId: deal.id, title: deal.client })
     })
-    // 自动弹出已关闭：合同复审页自己带一个「法穿 AI 助手」右栏，
+    // 自动弹出已关闭：合同复审页自己带一个「法穿 Bot」右栏，
     // 全局面板再自动弹出就会出现两个助手并排。
-    // 需要时由律师自己按 ⌘J 或点导航栏的「AI 助手」。
+    // 需要时由律师自己按 ⌘J 或点导航栏的「Bot」。
     if (AUTO_OPEN_COPILOT && openedForRef.current !== deal.id) {
       openedForRef.current = deal.id
       openCopilot({ origin: 'contract', refId: deal.id, title: deal.client })

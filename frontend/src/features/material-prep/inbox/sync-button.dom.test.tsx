@@ -4,7 +4,8 @@
  *
  * 锁定本次新增的语义：**同步按钮作用于当前选中的来源档位**。
  * 三条最容易退化的路径：
- * 1. 档位 → 按钮文案随档位变化（消除「点同步到底同步什么」的歧义）；
+ * 1. 档位 → 可访问名随档位变化（按钮只显图标，作用域靠 aria-label / title 表达，
+ *    消除「点同步到底同步什么」的歧义）；
  * 2. 档位 → 实际调用的接口/来源集合正确（一张网只同步 court_inbox）；
  * 3. 短信档位置灰且不发请求（它没有「拉新」语义）。
  *
@@ -65,12 +66,12 @@ beforeEach(() => {
   apiMock.syncSource.mockResolvedValue({ success: true, message: 'ok' })
 })
 
-describe('同步按钮文案跟随档位', () => {
+describe('同步按钮可访问名跟随档位', () => {
   it.each([
     ['all', '同步全部'],
     ['court_inbox', '同步一张网'],
     ['imap', '同步邮箱'],
-  ] as const)('%s 档位显示「%s」', (source, expected) => {
+  ] as const)('%s 档位的可访问名是「%s」', (source, expected) => {
     render(wrap(<Harness source={source} />))
     expect(screen.getByRole('button', { name: new RegExp(expected) })).toBeTruthy()
   })

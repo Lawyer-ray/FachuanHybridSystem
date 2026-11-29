@@ -31,7 +31,7 @@ import { confirmProjectNote, listProjectNotes, type ProjectNote } from '../../ap
 
 import { ProjectMemoryDrawer } from './ProjectMemoryDrawer'
 
-const EMPTY_COPY = '还没有 AI 笔记。在 AI 助手的回答下方点书签即可保存。'
+const EMPTY_COPY = '还没有 AI 笔记。在 Bot 的回答下方点书签即可保存。'
 
 /** 「同事的判断」行上的确认入口（aria-label 是它的可访问名，测试按它定位） */
 const CONFIRM_ROW = '确认这条判断为项目事实'

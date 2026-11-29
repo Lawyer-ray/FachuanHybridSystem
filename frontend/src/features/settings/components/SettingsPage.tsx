@@ -13,7 +13,7 @@ import { SystemStatus } from './SystemStatus'
 export function SettingsPage() {
   return (
     // 导航栏由 AppShell 常驻；入场过渡挂在 main 上，换页重挂才播一次。
-    // @container：三卡栅格按页面净宽自适应（AI 助手并排让位时随之收拢）
+    // @container：三卡栅格按页面净宽自适应（Bot 并排让位时随之收拢）
     <main className="app-page-enter @container mx-auto max-w-[1040px] px-[32px] pt-[26px] pb-20 max-[760px]:px-[14px] max-[760px]:pt-[18px]">
       <h1 className="text-[22px] font-bold tracking-[-0.02em]">设置</h1>
 

@@ -2,7 +2,7 @@
  * 客户端全量状态重置 —— 「主动退出」与「会话过期被踢」两条路径共用。
  *
  * 为什么必须共用（2026-10 审查 I-P1-2）：此前 AppNavbar.handleLogout 会清
- * react-query 缓存、材料预处理阅读器、PDF 缓存、AI 助手转录，而 api.ts 在
+ * react-query 缓存、材料预处理阅读器、PDF 缓存、Bot 转录，而 api.ts 在
  * 401 刷新失败时只 clearTokens() 就跳 /login。同一浏览器换人登录时，上一账号
  * 的材料草稿/阅读器恢复点（localStorage）会残留给下一个人。
  *
