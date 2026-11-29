@@ -82,17 +82,40 @@ LEGAL_COMPACTION_SYSTEM_PROMPT = (
 )
 
 
-def context_window_tokens() -> int:
+#: 常见模型上下文窗口参考值（环境变量 ``FACHUAN_PYDANTIC_AI_CONTEXT_WINDOW`` 始终优先覆盖）。
+_MODEL_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
+    ("kimi-2.6", 256_000),
+    ("kimi-k2", 256_000),
+    ("claude", 200_000),
+    ("anthropic", 200_000),
+    ("gemini-2", 256_000),
+    ("gemini-3", 256_000),
+    ("glm", 128_000),
+    ("deepseek", 128_000),
+    ("qwen", 128_000),
+    ("gpt-4o", 128_000),
+)
+
+#: Tier-1 零成本观察值折叠阈值：超过该字符数的早期 ``ToolReturnPart`` 先折叠，再决定是否调摘要模型。
+_OBSERVATION_MASK_MIN_CHARS = 1600
+
+
+def context_window_tokens(model_name: str | None = None) -> int:
     raw = os.environ.get(CONTEXT_WINDOW_ENV, "").strip()
-    if not raw:
-        return DEFAULT_CONTEXT_WINDOW
-    try:
-        return max(16_000, int(raw))
-    except ValueError:
-        return DEFAULT_CONTEXT_WINDOW
+    if raw:
+        try:
+            return max(16_000, int(raw))
+        except ValueError:
+            pass
+    norm = (model_name or "").strip().lower()
+    if norm:
+        for prefix, window in _MODEL_CONTEXT_WINDOWS:
+            if prefix in norm:
+                return window
+    return DEFAULT_CONTEXT_WINDOW
 
 
-def compact_trigger_tokens() -> int:
+def compact_trigger_tokens(model_name: str | None = None) -> int:
     raw = os.environ.get(COMPACT_RATIO_ENV, "").strip()
     ratio = DEFAULT_COMPACT_RATIO
     if raw:
@@ -100,7 +123,7 @@ def compact_trigger_tokens() -> int:
             ratio = min(0.95, max(0.3, float(raw)))
         except ValueError:
             ratio = DEFAULT_COMPACT_RATIO
-    return int(context_window_tokens() * ratio)
+    return int(context_window_tokens(model_name) * ratio)
 
 
 def extract_latest_user_prompt(prompt: str) -> tuple[str, bool]:
@@ -624,6 +647,56 @@ def _extract_leading_standing_system_parts(messages: list[Any]) -> list[Any]:
     return leading
 
 
+def mask_old_tool_returns(
+    messages: list[Any],
+    *,
+    keep_recent: int = KEEP_RECENT_MESSAGES,
+    min_chars: int = _OBSERVATION_MASK_MIN_CHARS,
+) -> tuple[list[Any], int]:
+    """Tier-1 零成本观察值折叠（对齐 OpenHands ObservationMasking / Claude Code microcompact）。
+
+    在调用昂贵的 LLM 摘要之前，先把安全切割点之前的超长 ``ToolReturnPart`` 正文折叠为紧凑占位，
+    完整保留 ``ToolCallPart``、最近轮次以及所有律师/助手自然语言对话。
+
+    Returns:
+        ``(masked_messages, masked_count)``。未折叠任何工具结果时原样返回 ``(messages, 0)``。
+    """
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
+
+    split = find_safe_split_index(messages, keep_recent=keep_recent)
+    if split <= 0:
+        return messages, 0
+
+    masked_count = 0
+    out: list[Any] = []
+    for idx, msg in enumerate(messages):
+        if idx >= split or not isinstance(msg, ModelRequest):
+            out.append(msg)
+            continue
+        new_parts: list[Any] = []
+        changed = False
+        for part in msg.parts:
+            # 仅折叠普通 ToolReturnPart，绝不触碰 ToolSearchReturnPart / LoadCapabilityReturnPart
+            if type(part) is ToolReturnPart:
+                raw_content = part.content
+                text_len = len(raw_content) if isinstance(raw_content, str) else len(str(raw_content or ""))
+                if text_len >= min_chars:
+                    tool_name = str(part.tool_name or "tool")
+                    part_any: Any = part
+                    new_parts.append(
+                        replace(
+                            part_any,
+                            content=f"[已折叠早期工具返回:{tool_name}（原 {text_len} 字符，核心结论已体现在后续对话中）]",
+                        )
+                    )
+                    changed = True
+                    masked_count += 1
+                    continue
+            new_parts.append(part)
+        out.append(replace(msg, parts=new_parts) if changed else msg)
+    return (out if masked_count else messages), masked_count
+
+
 def build_compaction_capability(
     *,
     summary_model: Any | None,
@@ -631,23 +704,26 @@ def build_compaction_capability(
     gauge: ContextGauge,
     session: Any = None,
     isolated: bool = False,
+    model_name: str | None = None,
     trigger_tokens: int | None = None,
     keep_recent: int = KEEP_RECENT_MESSAGES,
 ) -> Any:
-    """构造基于 Pydantic AI 2.77 原生 ``compact_history`` 钩子的中文法律自动压缩 Capability。
+    """构造两级中文法律自动压缩 Capability（Tier-1 零成本观察值折叠 + Tier-2 原生 ``compact_history``）。
 
-    - ``before_model_request``：只做水位评估并在超阈值时调 ``ctx.request_compaction(reason="threshold")``；
+    - ``before_model_request``：先做水位评估；若超阈值，优先尝试 Tier-1 零成本折叠早期超长
+      ``ToolReturnPart``（对齐 OpenHands ObservationMasking / pydantic-ai-harness TieredCompaction），
+      折叠后已降回安全水位则零额外 LLM 开销；仍超阈值再调 ``ctx.request_compaction(reason="threshold")``；
     - ``compact_history``：同时承接主动阈值压缩与上游拒收后的 ``context_overflow`` 自动自愈，
       返回 ``CompactionResult(messages=..., part=CompactionPart(...))``，由 Pydantic AI 核心
-      在模型响应成功后**真正替换 ``ctx.state.message_history``**，使 ``result.all_messages()``
-      与落盘历史完全对齐，下一轮绝不重复摘要同一段旧对话。
+      在模型响应成功后**真正替换 ``ctx.state.message_history``**。
     """
     from pydantic_ai.capabilities import AbstractCapability
     from pydantic_ai.capabilities.compaction import CompactionResult
+    from pydantic_ai.exceptions import UserError
     from pydantic_ai.messages import CompactionPart, ModelRequest
 
-    threshold = compact_trigger_tokens() if trigger_tokens is None else trigger_tokens
-    gauge.context_total = context_window_tokens()
+    threshold = compact_trigger_tokens(model_name) if trigger_tokens is None else trigger_tokens
+    gauge.context_total = context_window_tokens(model_name)
 
     class _LegalCompactionCapability(AbstractCapability[Any]):
         async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
@@ -657,6 +733,21 @@ def build_compaction_capability(
             gauge.context_used = pressure
             if pressure < threshold:
                 return request_context
+
+            # Tier-1：先零成本折叠早期超长工具输出；若仅靠折叠即可降至阈值 85% 以下，免调摘要模型
+            masked, masked_count = mask_old_tool_returns(messages, keep_recent=keep_recent)
+            if masked_count > 0:
+                masked_est = estimate_messages_tokens(masked) + gauge.baseline_tokens
+                if masked_est < int(threshold * 0.85):
+                    gauge.context_used = masked_est
+                    gauge.last_actual_input_tokens = 0
+                    logger.info(
+                        "pydantic-ai Tier-1 观察值折叠命中 masked_tools=%d est_before=%d est_after=%d",
+                        masked_count,
+                        est,
+                        masked_est,
+                    )
+                    return replace(request_context, messages=masked)
 
             # 若历史首条已是压缩摘要，要求摘要之后又累计了足够多新消息才再次触发阈值压缩，
             # 防止刚刚压缩完一轮就在下一轮立即重压同一份摘要。
@@ -674,8 +765,12 @@ def build_compaction_capability(
                 return request_context
 
             req_fn = getattr(ctx, "request_compaction", None)
-            if callable(req_fn) and getattr(ctx, "__dict__", {}).get("_compaction_requests") is not None:
-                req_fn(reason="threshold")
+            if callable(req_fn):
+                try:
+                    req_fn(reason="threshold")
+                except UserError:
+                    # RunContext 不在真实 agent 运行内（单测/桩）：公开 API 明确抛 UserError，按未触发处理
+                    logger.debug("pydantic-ai request_compaction 不可用，跳过本次阈值压缩请求")
             return request_context
 
         async def compact_history(self, ctx: Any, request: Any) -> Any:
@@ -751,7 +846,7 @@ async def compact_session_now(
         ``(compacted, context_used_tokens, context_total_tokens)``；历史不足以压缩时
         返回 ``(False, None, None)``。
     """
-    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.messages import CompactionPart, ModelRequest
 
     _, messages = await load_session_history(session=session, raw_prompt="", isolated=False)
     if len(messages) <= 2:
@@ -768,12 +863,20 @@ async def compact_session_now(
     older = messages[:split]
     recent = messages[split:]
     summary_text = await summarize_messages_legal(older, summary_model=summary_model)
-    summary_msg = ModelRequest(parts=[UserPromptPart(content=f"【早期对话法律工作备忘（手动压缩）】\n{summary_text}")])
+    # 与自动压缩同口径：摘要用原生 CompactionPart（SDK 保证以 conversation_summary 语义送模型，
+    # 且后续 _has_compaction_part 能识别「已压缩」避免立刻重压）。
+    summary_msg = ModelRequest(
+        parts=[
+            *_extract_leading_standing_system_parts(messages),
+            CompactionPart(content=f"【早期对话法律工作备忘（手动压缩）】\n{summary_text}"),
+        ]
+    )
     compacted = [summary_msg, *recent]
     save_session_history(session=session, messages=compacted, isolated=False)
     from .pydantic_ai_prompt import invalidate_memory_snapshot
 
     invalidate_memory_snapshot(str(getattr(session, "session_id", "") or ""))
     used = estimate_messages_tokens(compacted)
-    total = context_window_tokens()
+    model_hint = str(getattr(session, "llm_model", "") or "").strip() or None
+    total = context_window_tokens(model_hint)
     return True, used, total
