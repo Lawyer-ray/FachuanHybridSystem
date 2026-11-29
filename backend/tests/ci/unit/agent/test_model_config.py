@@ -111,8 +111,20 @@ class TestReasoningDeclaration:
         assert payload is not None
         [entry] = _models_of(payload)
         assert entry["id"] == "kimi-2.6"
-        assert entry["contextWindow"] == model_config.DEFAULT_CONTEXT_WINDOW
+        # 上下文窗口走平台模型清单声明（与 pydantic-ai 后端同一来源），不再是全量 1M：
+        # kimi-2.6 业务口径 1M、kimi-k2 256k、未声明模型才回落到 DEFAULT_CONTEXT_WINDOW。
+        assert entry["contextWindow"] == 1_000_000
         assert entry["maxTokens"] == model_config.DEFAULT_MAX_TOKENS
+
+    def test_entry_uses_declared_window_not_global_default(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(
+            model_config, "_load_provider", lambda hint="": _provider(enable_thinking=True)
+        )
+        for model, expected in (("kimi-k2", 256_000), ("deepseek-chat", 65_536), ("brand-new-model", None)):
+            entries = {e["id"]: e for e in _models_of(model_config.build_models_json(model))}
+            assert entries[model]["contextWindow"] == (
+                expected if expected is not None else model_config.DEFAULT_CONTEXT_WINDOW
+            ), model
 
 
 class TestVisionInputDeclaration:

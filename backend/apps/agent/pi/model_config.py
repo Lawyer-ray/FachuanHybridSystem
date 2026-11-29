@@ -183,6 +183,18 @@ def supports_image_input(model_hint: str = "") -> bool:
     return _is_vision_model(name, provider)
 
 
+def _declared_window(name: str) -> int:
+    """平台模型清单声明的上下文窗口（未知返回 0，绝不猜）。"""
+    try:
+        from apps.core.llm.model_list_service import declared_context_window
+    except ImportError:  # pragma: no cover - 精简环境
+        return 0
+    try:
+        return int(declared_context_window(name) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _model_entry(name: str, *, enable_thinking: bool, provider: Any) -> dict[str, Any]:
     """渲染 models.json 里的单个模型条目。
 
@@ -209,7 +221,14 @@ def _model_entry(name: str, *, enable_thinking: bool, provider: Any) -> dict[str
     directives = resolve_thinking(name, enable_thinking=enable_thinking)
     entry: dict[str, Any] = {
         "id": name,
-        "contextWindow": DEFAULT_CONTEXT_WINDOW,
+        # 上下文窗口：优先用**平台模型清单声明的真值**（与 pydantic-ai 后端同一个来源，
+        # `model_list_service.declared_context_window`），未知才回落到 `DEFAULT_CONTEXT_WINDOW`。
+        #
+        # 为什么不能一把写 1M：`contextWindow` 是交给 pi harness 的「何时压缩」判据，
+        # 声明比真值大 ⇒ pi 一直不压缩 ⇒ 在真实上限处被网关 400（跑到一半才炸）；
+        # 声明比真值小 ⇒ 提前摘要。glm53(128k)/deepseek(64k) 与 kimi-2.6(1M) 在同一个
+        # provider 里混着，一刀切成 1M 等于给前两个埋雷，且与 pydantic-ai 后端行为相反。
+        "contextWindow": _declared_window(name) or DEFAULT_CONTEXT_WINDOW,
         "maxTokens": DEFAULT_MAX_TOKENS,
         "reasoning": directives.enabled,
         "input": ["text", "image"] if _is_vision_model(name, provider) else ["text"],
