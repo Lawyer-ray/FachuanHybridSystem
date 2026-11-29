@@ -86,9 +86,9 @@ export const AI_FINDINGS: RevisionFixture[] = [
   {
     id: 'r2',
     title: '仲裁机构缩写写错：Thai Arbitration Institute 应为 TAI',
-    original: '提交泰国仲裁院仲裁。',
-    suggested: '提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。',
-    reason: '中文「泰国仲裁院」= TAI（Thai Arbitration Institute, Office of the Judiciary）；英文却把 Thai Arbitration Institute 的缩写写成 THAC——THAC 是另一家机构 Thailand Arbitration Center（泰国仲裁中心）。机构指向不一致，可能引发仲裁协议效力/管辖争议；同时补仲裁地、语言、人数。',
+    original: '因本合同引起的争议，提交泰国仲裁院仲裁。',
+    suggested: '凡因本合同引起或就本合同产生的任何争议，均应提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。仲裁裁决是终局的，对双方均有约束力。',
+    reason: '中文「泰国仲裁院」= TAI（Thai Arbitration Institute, Office of the Judiciary）；英文却把 Thai Arbitration Institute 的缩写写成 THAC——THAC 是另一家机构 Thailand Arbitration Center（泰国仲裁中心）。机构指向不一致，可能引发仲裁协议效力/管辖争议；同时补仲裁地、语言、人数、终局性。',
     author: 'ai',
     severity: 'high',
     status: 'pending',
@@ -126,9 +126,9 @@ export const CLIENT_REVISIONS: ClientRevision[] = [
   {
     id: 'c2',
     clause: '第 7 条 · 争议解决',
-    original: '提交泰国仲裁院仲裁。',
-    suggested: '提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。',
-    note: '采纳 AI 建议；机构统一为 TAI（THAC 是另一家机构），补仲裁地/语言/人数',
+    original: '因本合同引起的争议，提交泰国仲裁院仲裁。',
+    suggested: '凡因本合同引起或就本合同产生的任何争议，均应提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。仲裁裁决是终局的，对双方均有约束力。',
+    note: '采纳 AI 建议；机构统一为 TAI（THAC 是另一家机构），补仲裁地/语言/人数/终局性',
   },
   {
     id: 'c3',

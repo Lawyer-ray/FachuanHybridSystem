@@ -191,11 +191,11 @@ export function DemoCollabPage() {
             { orig: '乙方应保证其保安人员具备相应资质。', sug: '乙方应保证其保安人员持有泰国保安服务许可证；聘用外籍保安须符合《外商经营法》第八条。' },
             {
               orig: '因本合同引起的争议，提交泰国仲裁院仲裁。',
-              sug: '因本合同引起的争议，提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。',
+              sug: '凡因本合同引起或就本合同产生的任何争议，均应提交泰国仲裁院（Thai Arbitration Institute, TAI）按其现行有效的仲裁规则在曼谷仲裁；仲裁庭由一名仲裁员组成，仲裁语言为英语。仲裁裁决是终局的，对双方均有约束力。',
             },
             {
               orig: 'Disputes arising out of this Agreement shall be submitted to the Thai Arbitration Institute (THAC).',
-              sug: 'Any dispute arising out of or in connection with this Agreement shall be submitted to the Thai Arbitration Institute (TAI) for arbitration in accordance with its Arbitration Rules in force at the time of submission. The seat of arbitration shall be Bangkok, Thailand; the arbitration shall be conducted in English; the arbitral tribunal shall consist of a sole arbitrator.',
+              sug: 'Any dispute arising out of or in connection with this Agreement shall be submitted to the Thai Arbitration Institute (TAI) for arbitration in accordance with its Arbitration Rules in force at the time of submission. The seat of arbitration shall be Bangkok, Thailand; the arbitration shall be conducted in English; the arbitral tribunal shall consist of a sole arbitrator. The award shall be final and binding on the parties.',
             },
             { orig: '责任限额为年度服务费的 100%。', sug: '责任限额为年度服务费的 50%。' },
           ]
