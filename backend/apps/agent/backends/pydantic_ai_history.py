@@ -119,7 +119,6 @@ _MODEL_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("deepseek", 65_536),
     ("qwen", 128_000),
     ("gpt-4o", 128_000),
-    ("gpt-4", 8_192),
 )
 
 #: Tier-1 零成本观察值折叠阈值：超过该字符数的早期 ``ToolReturnPart`` 先折叠，再决定是否调摘要模型。
@@ -143,16 +142,27 @@ def context_window_tokens(model_name: str | None = None) -> int:
 
     只影响「何时开始自动压缩」与水位展示，不向上游声明任何能力。
     """
-    for env_name in (CONTEXT_WINDOW_ENV, SHARED_CONTEXT_WINDOW_ENV):
-        configured = _env_window(env_name)
-        if configured is not None:
-            return configured
+    # ① 专用 env：这是「我知道自己在干什么」的显式覆盖，永远最高。
+    configured = _env_window(CONTEXT_WINDOW_ENV)
+    if configured is not None:
+        return configured
 
+    # ② 模型清单声明：单一真值源。放在共享 env 之前是刻意的——共享 env 是
+    #    「这个部署整体按 256k 算」的粗粒度开关，若它盖过 per-model 真值，
+    #    glm53（真 128k）会被抬到 262k，等于把「偶尔提前摘要」换成「跑到一半 400」。
     norm = (model_name or "").strip().lower()
     if norm:
         declared = _declared_context_window(model_name or "")
         if declared:
             return declared
+
+    # ③ 共享 env（与 pi 同一个开关）：只兜「清单里没声明的模型」。
+    shared = _env_window(SHARED_CONTEXT_WINDOW_ENV)
+    if shared is not None:
+        return shared
+
+    # ④ 本地兜底表（只覆盖清单没声明的常见模型）→ ⑤ 与 pi 对齐的默认值。
+    if norm:
         for prefix, window in _MODEL_CONTEXT_WINDOWS:
             if prefix in norm:
                 return window

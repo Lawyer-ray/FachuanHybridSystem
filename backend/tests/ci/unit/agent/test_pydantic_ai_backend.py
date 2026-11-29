@@ -1662,14 +1662,16 @@ class TestHardeningRegressions:
         assert hist_mod.DEFAULT_CONTEXT_WINDOW == pi_cfg.DEFAULT_CONTEXT_WINDOW
         monkeypatch.setenv(hist_mod.CONTEXT_WINDOW_ENV, "64000")
         assert hist_mod.context_window_tokens("kimi-2.6") == 64_000
-        # 专用变量优先于共享变量；共享变量与 pi 共用同一个开关
+        # 专用变量优先于一切；共享变量只兜「清单里没声明的模型」——
+        # 声明真值不能被一把全局 262144 盖掉（否则 glm53 的 128k 会被抬到 262k → 400）
         monkeypatch.setenv(hist_mod.SHARED_CONTEXT_WINDOW_ENV, "262144")
         assert hist_mod.context_window_tokens("kimi-2.6") == 64_000
         monkeypatch.delenv(hist_mod.CONTEXT_WINDOW_ENV, raising=False)
-        assert hist_mod.context_window_tokens("kimi-2.6") == 262_144
-        # 配错不静默：回落到下一层（共享变量）而不是报错中断
+        assert hist_mod.context_window_tokens("kimi-2.6") == 1_000_000
+        assert hist_mod.context_window_tokens("undeclared-model-x") == 262_144
+        # 配错不静默：回落到下一层（清单声明）而不是报错中断
         monkeypatch.setenv(hist_mod.CONTEXT_WINDOW_ENV, "abc")
-        assert hist_mod.context_window_tokens("kimi-2.6") == 262_144
+        assert hist_mod.context_window_tokens("kimi-2.6") == 1_000_000
         monkeypatch.delenv(hist_mod.CONTEXT_WINDOW_ENV, raising=False)
         monkeypatch.delenv(hist_mod.SHARED_CONTEXT_WINDOW_ENV, raising=False)
 

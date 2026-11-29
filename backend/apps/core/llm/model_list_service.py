@@ -29,6 +29,10 @@ _KNOWN_CONTEXT_WINDOWS: dict[str, int] = {
     "deepseek-chat": 65536,
     "deepseek-reasoner": 65536,
     "kimi26": 1000000,  # 业务方口径 1M（2026-11-22）；与 pi/models.json 声明同源
+    # kimi-k2 是现役模型（见 gateway_profile 的思考能力表）但**不是** 1M 口径：
+    # 它与 kimi-2.6 是两个不同的权重，实测/模型卡为 256k。不写这一行的话，
+    # 两个后端都会把未知模型 fail-open 到 1M（→ 780k 才开始压缩 → 跑到一半 400）。
+    "kimi-k2": 256000,
 }
 
 
@@ -48,11 +52,15 @@ def declared_context_window(model_id: str) -> int:
     key = _normalize_model_key(model_id)
     if not key:
         return 0
+    # **最长匹配优先**：`gpt-4.1`（归一 `gpt41`）同时包含 `gpt4`(8192) 与 `gpt4o`(128k)
+    # 时取更长的键 / 更大的窗口，否则会被短键抢走，把 128k 模型当成 8k 每轮摘要。
+    best: tuple[int, int] = (0, 0)
     for name, window in _KNOWN_CONTEXT_WINDOWS.items():
         declared = _normalize_model_key(name)
-        if declared and (declared == key or declared in key):
-            return int(window or 0)
-    return 0
+        if not declared or not (declared == key or declared in key):
+            continue
+        best = max(best, (len(declared), int(window or 0)))
+    return best[1]
 
 
 def _make_model(model_id: str, context_window: int = 0) -> dict[str, Any]:
