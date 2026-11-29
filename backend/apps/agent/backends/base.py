@@ -324,8 +324,16 @@ class AgentBackend(Protocol):
     #: 它会进事件流、进 ``AgentRun`` 归因，改名等于历史数据对不上。
     kind: str
 
-    #: 静态能力声明（见 :class:`BackendCapabilities`）。
-    capabilities: BackendCapabilities
+    #: 能力声明（见 :class:`BackendCapabilities`）。
+    #:
+    #: 声明为**只读属性**而不是普通字段：大部分后端在构造期算一次就固定，
+    #: 但 ``PydanticAiBackend`` 需要每轮现读（``approval_enabled()`` 等开关可以在
+    #: 运行期翻转，构造期快照会与实现漂移）。写成 ``capabilities: X`` 会把协议钉成
+    #: 「必须是可写实例属性」，属性实现就不满足协议（mypy ``arg-type``：
+    #: "expected settable variable, got read-only attribute"）。
+    #: 普通字段天然满足只读属性，所以这一改对其它后端零影响。
+    @property
+    def capabilities(self) -> BackendCapabilities: ...
 
     def stream(self, ctx: RunContext) -> AsyncGenerator[StreamFrame, None]:
         """跑一轮，产出 ``StreamFrame`` 序列（SSE 事件字典，或表示「本 tick 无事件」的 ``None``）。
