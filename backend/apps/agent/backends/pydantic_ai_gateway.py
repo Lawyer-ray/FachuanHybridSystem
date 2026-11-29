@@ -268,16 +268,23 @@ def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: s
     if isinstance(exc, (ModelContextWindowExceededError, ModelNotFoundError, ModelSchemaTooComplexError)):
         return False
     if isinstance(exc, ModelAuthenticationError):
-        # SDK 把 401 与 403 都归入 ModelAuthenticationError：403 属权限/风控拒访，
-        # 重放必然失败且绝不能误冷却健康 Key 600s；仅明确 401 凭证失效才冷却并换 Key。
+        # SDK 把 401 与 403 都归入 ModelAuthenticationError。两者的处理**必须区分冷却时长，
+        # 但不能区分「是否轮转」**：
+        # - 401 = 凭证失效 → 冷却 600s（`_cooling_seconds`）并换 Key；
+        # - 403 = 这把 Key 在该网关上没有这个模型的权限（律所网关按 Key 授权，见
+        #   `apps/core/llm/key_pool.py` 的 `COOLABLE_STATUS` 定案）→ **也要轮转**，
+        #   否则一把无权限的 Key 永远留在轮转里，每次都 403、永远不换，用户彻底没答案；
+        #   冷却走 `_cooling_seconds` 的默认 30s，不会把健康 Key 按 600s 误冷却。
         if isinstance(status_code, int):
-            if status_code == 401:
-                _maybe_record(401)
+            if status_code in (401, 403):
+                _maybe_record(status_code)
                 return True
             return False
         msg_lower = str(exc).lower()
         if "403" in msg_lower or "forbidden" in msg_lower or "permission" in msg_lower or "accessdenied" in msg_lower:
-            return False
+            # 拿不到状态码时按 403 处理：轮转 + 30s 冷却（不是 600s，也不留在轮转里）
+            _maybe_record(403)
+            return True
         if (
             "401" in msg_lower
             or "unauthorized" in msg_lower

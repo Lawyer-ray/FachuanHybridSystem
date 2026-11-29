@@ -1804,10 +1804,17 @@ class TestHardeningRegressions:
         slots.release()
         assert slots._in_flight == 0
 
-    def test_should_fallback_never_cools_or_retries_403_authentication_error(
+    def test_should_fallback_rotates_on_403_but_cools_briefly(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        """403 必须**轮转**但只冷却 30s。
+
+        两条约束同时成立才是对的：
+        - 不轮转（以前的 return False）→ 一把没该模型权限的 Key 永远留在轮转里，每次都 403、
+          永远不换，用户彻底没答案（`key_pool.COOLABLE_STATUS` 把 403 列为可冷却即此意）；
+        - 按 401 冷却 600s → 把健康 Key 误标坏十分钟（上一轮审计的原始缺陷）。
+        """
         from pydantic_ai.exceptions import ModelAuthenticationError, _HTTPModelAuthenticationError
 
         recorded: list[tuple[str, str, int]] = []
@@ -1815,13 +1822,19 @@ class TestHardeningRegressions:
 
         key_alt = "k-alt"
         err_403 = _HTTPModelAuthenticationError(status_code=403, model_name="kimi-2.6", body="forbidden")
-        assert gw_mod.should_fallback_error(err_403, provider_name="gw", api_key=key_alt) is False
-        assert recorded == []
+        assert gw_mod.should_fallback_error(err_403, provider_name="gw", api_key=key_alt) is True
+        assert recorded == [("gw", key_alt, 403)]
+        # 403 的冷却时长走默认分支（30s），绝不是 401 的 600s
+        assert gw_mod._cooling_seconds(403) == 30.0
+        assert gw_mod._cooling_seconds(401) == 600.0
 
+        recorded.clear()
         bare_403 = ModelAuthenticationError(model_name="kimi-2.6", message="403 PermissionDenied")
-        assert gw_mod.should_fallback_error(bare_403, provider_name="gw", api_key=key_alt) is False
-        assert recorded == []
+        assert gw_mod.should_fallback_error(bare_403, provider_name="gw", api_key=key_alt) is True
+        assert recorded == [("gw", key_alt, 403)]
 
+        # 判不出是 401 还是 403 的「access error」：既不轮转也不记账（宁可不动 Key 池）
+        recorded.clear()
         bare_ambiguous = ModelAuthenticationError(model_name="kimi-2.6", message="access error")
         assert gw_mod.should_fallback_error(bare_ambiguous, provider_name="gw", api_key=key_alt) is False
         assert recorded == []
