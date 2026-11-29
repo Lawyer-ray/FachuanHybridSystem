@@ -640,7 +640,7 @@ class PydanticAiBackend:
                     gauge=gauge,
                     session=ctx.session,
                     isolated=ctx.isolated,
-                    model_name=plan.primary.model,
+                    model_name=plan.reported_model(),
                 ),
             ]
             if fallback_cap is not None:
@@ -785,7 +785,7 @@ class PydanticAiBackend:
             if any(total_usage.values()):
                 yield {"type": "usage", **total_usage, "agent": self.kind, "run_id": ctx.run_id}
             self._results[ctx.run_id] = PydanticAiRunResult(
-                model=plan.primary.model,
+                model=plan.reported_model(),
                 context_used=gauge.context_used or None,
                 context_total=gauge.context_total if gauge.context_used else None,
             )
