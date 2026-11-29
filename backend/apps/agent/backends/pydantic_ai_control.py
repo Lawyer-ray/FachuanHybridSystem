@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
+from collections import deque
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -37,37 +39,58 @@ def max_runs() -> int:
 
 
 class RunSlots:
-    """并发闸门（按事件循环自建 ``asyncio.Semaphore``，超出排队不拒绝）。"""
+    """进程级跨事件循环并发闸门（线程安全计数 + 跨 loop 公平排队，超出排队不拒绝）。"""
 
     def __init__(self) -> None:
-        self._sem: asyncio.Semaphore | None = None
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._waiting = 0
-        self._limit = 0
-
-    def _ensure(self) -> asyncio.Semaphore:
-        loop = asyncio.get_running_loop()
-        limit = max_runs()
-        if self._sem is None or self._loop is not loop or self._limit != limit:
-            self._sem = asyncio.Semaphore(limit)
-            self._loop = loop
-            self._limit = limit
-        return self._sem
+        self._lock = threading.Lock()
+        self._in_flight = 0
+        self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = deque()
 
     async def acquire(self) -> tuple[bool, int]:
-        sem = self._ensure()
-        position = self._waiting + 1
-        waited = sem.locked()
-        self._waiting += 1
+        loop = asyncio.get_running_loop()
+        limit = max_runs()
+        with self._lock:
+            if self._in_flight < limit and not self._waiters:
+                self._in_flight += 1
+                return False, 0
+            event = asyncio.Event()
+            entry = (loop, event)
+            self._waiters.append(entry)
+            position = len(self._waiters)
+
         try:
-            await sem.acquire()
-        finally:
-            self._waiting -= 1
-        return waited, position
+            await event.wait()
+            return True, position
+        except BaseException:
+            handed_slot = False
+            with self._lock:
+                try:
+                    self._waiters.remove(entry)
+                except ValueError:
+                    # 已被 release() 弹出并交接许可，取消时必须归还，防止槽位泄漏
+                    handed_slot = event.is_set()
+            if handed_slot:
+                self.release()
+            raise
 
     def release(self) -> None:
-        if self._sem is not None:
-            self._sem.release()
+        wake: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+        with self._lock:
+            while self._waiters:
+                candidate_loop, candidate_event = self._waiters.popleft()
+                if candidate_loop.is_closed():
+                    continue
+                wake = (candidate_loop, candidate_event)
+                break
+            if wake is None:
+                self._in_flight = max(0, self._in_flight - 1)
+        if wake is not None:
+            waiter_loop, waiter_event = wake
+            try:
+                waiter_loop.call_soon_threadsafe(waiter_event.set)
+            except RuntimeError:
+                # 唤醒瞬间目标事件循环刚关闭：把这份许可递归归还给下一位排队者
+                self.release()
 
 
 _SLOTS = RunSlots()

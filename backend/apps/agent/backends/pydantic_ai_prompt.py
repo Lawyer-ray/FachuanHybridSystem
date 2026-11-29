@@ -27,6 +27,7 @@ from asgiref.sync import sync_to_async
 from django.db import DatabaseError
 
 from .base import RunContext
+from .toolface import SERVER_NAME, tool_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +62,12 @@ def _strip_frontmatter(raw: str) -> str:
 
 def _adapt_sop_for_pydantic_ai(raw: str) -> str:
     """把 ``pi/AGENTS.md`` 适配到 Pydantic AI 工具面命名（``tool_search`` → ``search_tools``）。"""
+    prefix = tool_prefix(SERVER_NAME)
     body = _strip_frontmatter(raw)
     body = body.replace("`tool_search`", "`search_tools`")
-    body = body.replace("`mcp__fachuan__rewrite_folder_file`", "`rewrite_folder_file`")
+    body = body.replace(f"`{prefix}rewrite_folder_file`", "`rewrite_folder_file`")
     body = body.replace(
-        "调用 `mcp__fachuan__`\n  前缀的工具查询",
+        f"调用 `{prefix}`\n  前缀的工具查询",
         "调用系统提供的法穿业务工具查询",
     )
     return body

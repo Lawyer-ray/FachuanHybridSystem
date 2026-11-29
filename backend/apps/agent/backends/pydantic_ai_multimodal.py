@@ -65,7 +65,24 @@ def extract_attachment_ids(prompt: str) -> list[str]:
     return ordered
 
 
-def _resolve_media_type(mime: str, filename: str) -> str | None:
+def sniff_image_mime(data: bytes) -> str | None:
+    """按文件魔数校验真实图片格式，拒绝伪装成 PNG/JPG 的 SVG、HTML 或脚本载荷。"""
+    if len(data) < 12:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
+def _resolve_media_type(mime: str, filename: str, *, content: bytes | None = None) -> str | None:
+    if content is not None:
+        return sniff_image_mime(content)
     norm = (mime or "").strip().lower().split(";", 1)[0]
     if norm in DIRECT_IMAGE_MIMES:
         return norm
@@ -79,9 +96,11 @@ def _safe_read_media_bytes(storage_path: str, *, max_bytes: int) -> bytes | None
         return None
     from django.conf import settings
 
-    media_root = Path(str(getattr(settings, "MEDIA_ROOT", "") or "")).resolve()
-    if not str(media_root):
+    raw_root = str(getattr(settings, "MEDIA_ROOT", "") or "").strip()
+    if not raw_root:
+        logger.warning("pydantic-ai MEDIA_ROOT 未配置，拒绝读取附件 path=%r", storage_path)
         return None
+    media_root = Path(raw_root).resolve()
     candidate = (media_root / storage_path).resolve()
     if not candidate.is_relative_to(media_root):
         logger.warning("pydantic-ai 拒绝越界附件路径 path=%r", storage_path)
@@ -104,7 +123,7 @@ def _load_image_parts_sync(
     session: Any,
     user_id: int | None,
 ) -> list[tuple[bytes, str]]:
-    """同步查库 + 读盘，返回 ``[(bytes, media_type), ...]``（严格按用户与会话隔离）。"""
+    """同步查库 + 读盘，返回 ``[(bytes, media_type), ...]``（严格按用户与会话隔离 + 魔数校验）。"""
     session_pk = getattr(session, "pk", None)
     if not attachment_ids or session_pk is None or user_id is None:
         return []
@@ -128,8 +147,10 @@ def _load_image_parts_sync(
         row = by_id.get(aid)
         if row is None or not getattr(row, "storage_path", ""):
             continue
-        media_type = _resolve_media_type(str(getattr(row, "mime", "") or ""), str(getattr(row, "filename", "") or ""))
-        if media_type is None:
+        declared_mime = _resolve_media_type(
+            str(getattr(row, "mime", "") or ""), str(getattr(row, "filename", "") or "")
+        )
+        if declared_mime is None:
             continue
         declared_size = int(getattr(row, "size", 0) or 0)
         if declared_size > MAX_SINGLE_IMAGE_BYTES:
@@ -137,9 +158,17 @@ def _load_image_parts_sync(
         raw = _safe_read_media_bytes(str(row.storage_path), max_bytes=MAX_SINGLE_IMAGE_BYTES)
         if raw is None:
             continue
+        verified_mime = sniff_image_mime(raw)
+        if verified_mime is None:
+            logger.warning(
+                "pydantic-ai 拒绝魔数不符的图片附件（疑似伪装文件）aid=%s declared=%s",
+                aid,
+                declared_mime,
+            )
+            continue
         if total_bytes + len(raw) > MAX_TOTAL_IMAGE_BYTES:
             break
-        loaded.append((raw, media_type))
+        loaded.append((raw, verified_mime))
         total_bytes += len(raw)
     return loaded
 
@@ -189,4 +218,5 @@ __all__ = [
     "MAX_TOTAL_IMAGE_BYTES",
     "build_user_prompt",
     "extract_attachment_ids",
+    "sniff_image_mime",
 ]
