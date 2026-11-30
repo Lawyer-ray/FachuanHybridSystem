@@ -23,7 +23,18 @@
     partial     付款人/代付方命中委托人，金额对不上
     amount_only 仅金额撞上应收余额，无任何实名证据
 
-排序：``exact > partial > amount_only``，同类内按分数降序。
+排序：``exact > partial > amount_only``，同类内按分数降序；**同分不再按 id 兜底**
+（按「金额接近度 → 项目更新时间」定先后，见 ``_sort_key``）。
+
+## 证据强度（2026-11 实测补的一条）
+
+「付款人 == 委托人全称」与「字号有点像」不能同分：前者是铁证，后者只是简称缩写。
+实测一笔 15000 的公司到账（付款人就是某项目委托人的工商全称，一字不差）与 **14 个**
+同城无关项目并列 0.45，最后被 ``contract_id`` 兜底 + 候选上限 5 挤出候选列表，
+**正确项目连候选都没进**。所以：全称一致单独一个强权重，弱相似降到 ``W_PARTY_NAME``。
+
+半风险合同的「金额 = 前期固定费」也算金额证据（仅作**佐证**，不把无实名证据的项目
+晋升成候选）：它的应收余额含风险尾款，永远不等同前期费，否则第一笔款永远拿不到金额分。
 
 ## 本模块不做的事
 
@@ -37,6 +48,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
+from difflib import SequenceMatcher
 from typing import Any
 
 from apps.contracts.services.payment.intake_eligibility import (
@@ -68,15 +80,24 @@ _KIND_ORDER = {KIND_EXACT: 0, KIND_PARTIAL: 1, KIND_AMOUNT_ONLY: 2, "ai_suggeste
 
 # 权重
 W_ON_BEHALF_EXACT = 0.9  # 代付方命中委托人全称：银行备注明确指向该委托人
+W_PARTY_NAME_EXACT = 0.65  # 付款人与委托人**工商全称一字不差**：铁证，必须写出弱相似
 W_HISTORY_HINT = 0.15  # 历史收款备注含同一付款人/代付方
 W_AMOUNT_EXACT = 0.45
 W_AMOUNT_NEAR = 0.2
+W_SEMI_RISK_DEPOSIT = 0.3  # 半风险合同：金额 = 前期固定律师费（仅作实名证据的佐证）
 
 # 「弱候选」下限：低于它的不进快照，避免噪声
 WEAK_CANDIDATE_THRESHOLD = Decimal("0.15")
 
+# 「强候选」下限：高于它的候选不参与「名字像就一堆」的杂志过滤，
+# 上限只用来砍弱候选（见 ``rank_candidates``）
+STRONG_CANDIDATE_SCORE = Decimal("0.6")
+
 # 候选上限（首页窄栏 + 详情页都够用）
 MAX_CANDIDATES = 5
+
+# 强候选的硬上限：上限只为防无限往外涨，不用来砍硬证据
+HARD_CANDIDATE_LIMIT = 10
 
 
 @dataclass
@@ -89,6 +110,10 @@ class Candidate:
     outstanding_amount: Decimal | None = None
     fee_mode: str = ""
     caveat: str = ""
+    # 下面两个字段**只用于排序**，不进快照（``as_dict`` 故意不包含）：
+    # 同分时让「金额更贴近应收余额」与「更新最近」的项目优先，而不是让 id 小的赢。
+    amount_gap: Decimal | None = None
+    updated_at: Any = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -119,10 +144,26 @@ def _party_names(contract: Any) -> list[tuple[str, str]]:
     return names
 
 
-#: 银行备注里的主体名与企业全称之间的最短公共前缀长度。
-#: 「甲方公司」vs「甲方水产科技有限公司」→ 公共前缀「甲方」= 4 字，命中。
-#: 取 4 而不是 2：两字前缀（「广东」「北京」）会把同城的无关企业全拉进来。
-_NAME_PREFIX_MIN = 4
+#: 字号（剥掉行政区划与组织形式后的主体名）之间的最低相似度。
+#: 简称 vs 全称：「甲方饲料」vs「甲方裕饲料实业」→ 0.73，命中；
+#: 同城不同企业：「甲方裕饲料实业」vs「乙方水产」→ 0.15，不命中。
+#: 旧写法用「公共前缀 ≥ 4 字」，而「某市某区」本身就有 6 字公共前缀，
+#: 等于把同城当同一主体（2026-11 实测：一笔到账拉出 14 个假命中）。
+_NAME_SIMILARITY_MIN = 0.6
+
+#: 企业名开头的行政区划。它**不是字号**：同城的任意两家企业都共享这段前缀，
+#: 拿它当「同一主体」的证据必然误判。地名至少 2 字（避免把「城市之光」的「城市」
+#: 当行政区划剥掉）。
+_ADMIN_PREFIX_RE = re.compile(
+    r"^(?:[\u4e00-\u9fa5]{2,6}?(?:省|自治区|特别行政区))?"
+    r"(?:[\u4e00-\u9fa5]{2,6}?(?:市|地区|自治州|盟))?"
+    r"(?:[\u4e00-\u9fa5]{2,6}?(?:区|县|旗))?"
+)
+
+#: 主体名的命中档位（0 无 / 1 弱 / 2 全称一致）
+NAME_HIT_NONE = 0
+NAME_HIT_WEAK = 1
+NAME_HIT_FULL = 2
 
 #: 不能单独作为「同一主体」证据的通用词。
 #: 实测翻车：付款人「某某」通过包含匹配命中「【演示】某某银行股份有限公司」，
@@ -173,13 +214,34 @@ def _strip_org_suffix(value: str) -> str:
     return name
 
 
-def _common_prefix_len(a: str, b: str) -> int:
-    """两个字符串的公共前缀长度。"""
-    limit = min(len(a), len(b))
-    idx = 0
-    while idx < limit and a[idx] == b[idx]:
-        idx += 1
-    return idx
+def _strip_admin_prefix(value: str) -> str:
+    """剥掉开头的行政区划（「A市B区」），留下「字号 + 组织形式」。
+
+    两道保险：
+
+    - **只剥带省/区/县/旗的**：只有一级「X市」时无法区分「广州市甲公司」与
+      「城市之光超市」（名字里真的带个「市」字），宁可少剥也不剥错；
+    - 剥完不足 3 字就不剥（否则可能把整个名字变成空串）。
+    """
+    name = (value or "").strip()
+    match = _ADMIN_PREFIX_RE.match(name)
+    if match is None or not match.group(0):
+        return name
+    prefix = match.group(0)
+    if "省" not in prefix and not any(token in prefix for token in "区县旗"):
+        return name
+    rest = name[match.end() :].strip()
+    return rest if len(rest) >= 3 else name
+
+
+def _brand_of(value: str) -> str:
+    """企业「字号」：剥掉行政区划与组织形式后缀（「A市B区甲方饲料有限公司」→「甲方饲料」）。"""
+    return _strip_org_suffix(_strip_admin_prefix(value))
+
+
+def _similarity(a: str, b: str) -> float:
+    """两串字符相似度（0–1），用于「简称 vs 全称」这种没有包含关系的场景。"""
+    return SequenceMatcher(None, a, b).ratio()
 
 
 def _is_generic_name(value: str) -> bool:
@@ -205,39 +267,50 @@ def _is_generic_name(value: str) -> bool:
     return core.replace("某某", "") == "" and "某某" in core
 
 
-def _name_hits(*, text: str, probe: str) -> bool:
-    """主体名是否指向同一个委托人。
+def _name_hit_tier(*, text: str, probe: str) -> int:
+    """主体名的命中档位：0 无 / 1 弱 / 2 全称一致。
 
-    银行备注里的企业名几乎总是**简称**，而合同上一定是工商全称：
+    银行备注里的企业名可能写成简称，也可能就是工商全称，两种可信度差很远：
 
-    - 备注：``甲方公司支付律师费``  → 抽出 ``甲方公司``
-    - 合同：``甲方水产科技有限公司``（PRINCIPAL）
+    - 全称一致：备注里写的就是委托人全称——铁证（``NAME_HIT_FULL``）
+    - 简称 / 缩写：只能当弱证据（``NAME_HIT_WEAK``）
 
-    直接子串判断（``p in text or text in p``）在这里两边都不成立，于是唯一能
-    指向该项目的证据被丢掉，整笔钱退化成「仅金额吻合」。
+    判定（从严到宽）：
 
-    三层判定（从严到宽）：
+    1. 两串完全一致 → 全称一致
+    2. 任一方包含另一方 → 弱
+    3. 字号（剥行政区划 + 组织形式后缀）一方包含另一方 → 弱
+    4. 字号相似度 ≥ ``_NAME_SIMILARITY_MIN`` → 弱
 
-    1. 任一方包含另一方（原行为，短名/全名完全一致时命中）
-    2. 剔除组织形式后缀后仍包含（``甲方`` vs ``甲方水产科技``）
-    3. 剔除后公共前缀 ≥ ``_NAME_PREFIX_MIN`` 字（简称 vs 全称）
+    **不再用「公共前缀 ≥ N 字」**：行政区划本身就是公共前缀，会让同城任意两家
+    企业互相命中（实测：一笔到账拉出 14 个同城无关项目）。
     """
     party = (text or "").strip()
     target = (probe or "").strip()
     if len(party) < 2 or len(target) < 2:
-        return False
+        return NAME_HIT_NONE
     # 通用词 / 占位名不做任何相似判定（否则「某某」会命中一切带「某某」的合同）
     if _is_generic_name(party) or _is_generic_name(target):
-        return False
+        return NAME_HIT_NONE
+    if party == target:
+        return NAME_HIT_FULL
     if party in target or target in party:
-        return True
-    party_core = _strip_org_suffix(party)
-    target_core = _strip_org_suffix(target)
-    if len(party_core) < 2 or len(target_core) < 2:
-        return False
-    if party_core in target_core or target_core in party_core:
-        return True
-    return _common_prefix_len(party_core, target_core) >= _NAME_PREFIX_MIN
+        return NAME_HIT_WEAK
+    party_brand = _brand_of(party)
+    target_brand = _brand_of(target)
+    # 字号短到只剩 1 字时没有识别力（「某厂」到掉后缀只剩「某」），不做相似判定
+    if len(party_brand) < 2 or len(target_brand) < 2:
+        return NAME_HIT_NONE
+    if party_brand in target_brand or target_brand in party_brand:
+        return NAME_HIT_WEAK
+    if _similarity(party_brand, target_brand) >= _NAME_SIMILARITY_MIN:
+        return NAME_HIT_WEAK
+    return NAME_HIT_NONE
+
+
+def _name_hits(*, text: str, probe: str) -> bool:
+    """主体名是否指向同一个委托人（弱+强均算命中，细节见 ``_name_hit_tier``）。"""
+    return _name_hit_tier(text=text, probe=probe) > NAME_HIT_NONE
 
 
 def _case_numbers_of(contract: Any) -> list[str]:
@@ -277,6 +350,25 @@ def _history_mentions(contract: Any, probes: list[str]) -> list[str]:
             if probe in note and probe not in hits:
                 hits.append(probe)
     return hits
+
+
+def _is_semi_risk_deposit(*, contract: Any, notice: TransferNotice, paid_total: Any) -> bool:
+    """半风险合同：到账额正好等于**前期固定律师费**（而不是应收余额）。
+
+    为什么需要这一条：半风险的应收余额 = 前期固定费 + 标的额×风险比例，**永远大于**
+    前期费，于是客户按约定先付前期费时，「金额 = 应收余额」这条信号永远不触发，
+    这类合同的唯一可信证据就只剩名字。实测一笔 15000 正好是某项目的全部前期费，
+    却因为余额是 92376.4 拿不到任何金额分。
+
+    只认「一分钱还没收过」的项目：已经收过钱的话，同一笔前期费不可能再收一次，
+    这笔更可能是尾款或别的项目。
+    """
+    if str(getattr(contract, "fee_mode", "") or "") != "SEMI_RISK":
+        return False
+    fixed = getattr(contract, "fixed_amount", None)
+    if fixed is None or notice.amount is None or notice.amount != fixed:
+        return False
+    return not paid_total
 
 
 def score_contract(
@@ -326,15 +418,26 @@ def score_contract(
     if payer:
         # 走与代付方同一套判定（含通用词防护）：旧写法 ``payer in p`` 会让付款人
         # 「某某」命中「【演示】某某银行…」，把无主到账错挂到演示合同上。
-        hit = [p for p in principals if p and _name_hits(text=payer, probe=p)]
-        if hit:
+        # 命中分两档：全称一字不差是铁证，简称/字号相似只能算弱证据。
+        tiers: list[tuple[int, str]] = []
+        for principal in principals:
+            if not principal:
+                continue
+            tier = _name_hit_tier(text=payer, probe=principal)
+            if tier > NAME_HIT_NONE:
+                tiers.append((tier, principal))
+        if tiers:
             payer_hit = True
+            best_tier, best_name = max(tiers, key=lambda item: item[0])
             if on_behalf_hit:
                 # 代付方已命中时，付款人再命中只作补充说明，不重复加分
                 reasons.append(f"付款人 {payer}（代付）")
+            elif best_tier == NAME_HIT_FULL:
+                score += Decimal(str(W_PARTY_NAME_EXACT))
+                reasons.append(f"付款人命中委托人「{best_name}」（全称一致）")
             else:
                 score += Decimal(str(W_PARTY_NAME))
-                reasons.append(f"付款人命中委托人「{hit[0]}」")
+                reasons.append(f"付款人命中委托人「{best_name}」")
         elif notice.payer_is_person:
             # 付款人是自然人但没命中任何委托人：律所真实收付链路是「客户→承办律师→律所」，
             # 银行短信里的付款人就是律师姓名，本就不该命中委托人。
@@ -354,8 +457,14 @@ def score_contract(
         reasons.append(f"历史收款备注含「{history_hits[0]}」")
 
     # 5) 金额 vs 应收余额
+    #
+    # 「半风险合同的前期固定费」单独一条：它的应收余额 = 前期 + 风险尾款，
+    # 永远大于前期费，所以第一笔款永远拿不到金额分（实测：一个 15000 的前期费
+    # 合同余额显示 92376.4，金额完全用不上）。它只在**已有实名证据**时作佐证，
+    # 不单独把项目晋升成候选——否则同额合同（前期费都是 15000 的大把）会全冒出来。
     amount = notice.amount
     amount_exact = False
+    corroborated = bool(hit_numbers or on_behalf_hit or payer_hit or name_hit)
     if outstanding is not None and amount is not None and outstanding > 0:
         if amount == outstanding:
             score += Decimal(str(W_AMOUNT_EXACT))
@@ -364,6 +473,9 @@ def score_contract(
         elif abs(amount - outstanding) <= outstanding * AMOUNT_NEAR_RATIO:
             score += Decimal(str(W_AMOUNT_NEAR))
             reasons.append(f"金额 {amount} ≈ 应收余额 {outstanding}")
+        elif corroborated and _is_semi_risk_deposit(contract=contract, notice=notice, paid_total=paid_total):
+            score += Decimal(str(W_SEMI_RISK_DEPOSIT))
+            reasons.append(f"金额 {amount} = 前期律师费（应收余额 {outstanding} 含风险尾款）")
 
     if not reasons:
         return None
@@ -387,6 +499,7 @@ def score_contract(
     if kind == KIND_AMOUNT_ONLY:
         caveat = "仅有金额吻合，缺少付款人/案号证据，请核对"
 
+    amount_gap = abs(amount - outstanding) if (amount is not None and outstanding is not None) else None
     return Candidate(
         contract_id=int(getattr(contract, "id", 0) or 0),
         contract_name=contract_name,
@@ -396,6 +509,8 @@ def score_contract(
         outstanding_amount=outstanding,
         fee_mode=fee_mode,
         caveat=caveat,
+        amount_gap=amount_gap,
+        updated_at=getattr(contract, "updated_at", None),
     )
 
 
@@ -433,14 +548,38 @@ def _ai_candidate_pool(*, eligible: list[Any], notice: TransferNotice, mail_text
     return [row[1] for row in rows]
 
 
+def _sort_key(candidate: Candidate) -> tuple[Any, ...]:
+    """同类同分时的定序：金额更贴近 → 项目更新 → 最后才是 id。
+
+    旧写法直接拿 ``contract_id`` 兜底，等于「创建得最早的赢」：实测一笔到账与 14 个
+    无关项目并列 0.45，真实匹配的那个项目因为 id 最大、排在最后，被候选上限截掉。
+    ``contract_id`` 只留作最后的确定序（同样的输入永远给同样的输出）。
+    """
+    gap = candidate.amount_gap if candidate.amount_gap is not None else Decimal("1e18")
+    updated = candidate.updated_at
+    recency = -updated.timestamp() if hasattr(updated, "timestamp") else float("inf")
+    return (_KIND_ORDER.get(candidate.kind, 9), -candidate.score, gap, recency, candidate.contract_id)
+
+
 def rank_candidates(candidates: list[Candidate], *, limit: int = MAX_CANDIDATES) -> list[Candidate]:
     """按类别排序，同类内分数降序。
 
     v1 只按分数排序，导致「仅金额撞车」压过「实名命中」。类别优先是 v2 的核心修正。
+
+    上限只砍**弱候选**：有强证据（≥ ``STRONG_CANDIDATE_SCORE``，例如全称一致、
+    名字 + 金额）的候选不会因为并列弱候选多而被挤出列表（上限只为防无限长）。
     """
     ranked = [c for c in candidates if c.score >= WEAK_CANDIDATE_THRESHOLD]
-    ranked.sort(key=lambda c: (_KIND_ORDER.get(c.kind, 9), -c.score, c.contract_id))
-    return ranked[:limit]
+    if not ranked:
+        return []
+    ranked.sort(key=_sort_key)
+    # 切断点顺着排好的顺序往后挪：只为了把「本来会被切掉的强候选」包进来。
+    # 不能把强候选挑出来前置（那会打乱类别顺序，amount_only 就又能压到 exact 头上）。
+    keep_until = min(limit, HARD_CANDIDATE_LIMIT)
+    for idx, candidate in enumerate(ranked[:HARD_CANDIDATE_LIMIT]):
+        if candidate.score >= STRONG_CANDIDATE_SCORE:
+            keep_until = max(keep_until, idx + 1)
+    return ranked[:keep_until]
 
 
 def _collect_excluded_hints(

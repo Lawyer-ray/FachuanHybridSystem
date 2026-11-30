@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -28,6 +29,8 @@ from apps.message_hub.services.contract_match_v2 import (
     KIND_AMOUNT_ONLY,
     KIND_EXACT,
     Candidate,
+    _name_hits,
+    _strip_admin_prefix,
     rank_candidates,
     score_contract,
 )
@@ -66,10 +69,12 @@ def _contract(
     payments=(),
     status="active",
     paid_total=None,
+    updated_at=None,
 ):
     """构造够 score_contract 用的假合同（关系都预加载成列表）。"""
     return SimpleNamespace(
         id=cid,
+        updated_at=updated_at,
         name=name,
         fee_mode=fee_mode,
         fixed_amount=Decimal(fixed_amount) if fixed_amount else None,
@@ -276,6 +281,153 @@ class TestRankCandidates:
             ]
         )
         assert ranked[0].contract_id == 2
+
+    def test_newer_contract_wins_tie_instead_of_smaller_id(self):
+        """同分不能拿 id 兜底（=「创建最早的赢」）。"""
+        old = Candidate(
+            contract_id=210,
+            contract_name="旧项目",
+            kind=KIND_EXACT,
+            score=Decimal("0.45"),
+            updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+        new = Candidate(
+            contract_id=454,
+            contract_name="新项目",
+            kind=KIND_EXACT,
+            score=Decimal("0.45"),
+            updated_at=datetime(2026, 11, 25, tzinfo=timezone.utc),
+        )
+        assert [c.contract_id for c in rank_candidates([old, new])] == [454, 210]
+
+    def test_closer_amount_wins_tie(self):
+        far = Candidate(
+            contract_id=1, contract_name="a", kind=KIND_AMOUNT_ONLY, score=Decimal("0.45"), amount_gap=Decimal("500")
+        )
+        close = Candidate(
+            contract_id=9, contract_name="b", kind=KIND_AMOUNT_ONLY, score=Decimal("0.45"), amount_gap=Decimal("1")
+        )
+        assert [c.contract_id for c in rank_candidates([far, close])] == [9, 1]
+
+    def test_strong_candidate_survives_a_flood_of_weak_ties(self):
+        """上限只能砍弱候选：16 个并列 0.45 不能把 0.95 那条挤出去。"""
+        weak = [self._c(i, KIND_EXACT, "0.45") for i in range(1, 17)]
+        strong = self._c(454, KIND_EXACT, "0.95")
+        ranked = rank_candidates([*weak, strong])
+        assert ranked[0].contract_id == 454
+        assert len(ranked) == 5
+
+
+class TestRegionPrefixIsNotEvidence:
+    """行政区划前缀不是主体证据（2026-11 真实翻车：同城 14 家无关企业互相命中）。
+
+    事故形态：付款人「甲市乙区丙方饲料实业有限公司」打来 15000，匹配器把它与
+    14 个无关的「甲市乙区某某公司」全部判成 exact 0.45（公共前缀「甲市乙区」= 4 字），
+    真正该收这笔钱的项目因为 id 最大、并列排最后，被候选上限直接截掉。
+    """
+
+    def test_same_city_different_company_does_not_hit(self):
+        assert not _name_hits(text="甲市乙区丙方饲料实业有限公司", probe="甲市乙区丁方水产有限公司")
+
+    def test_unrelated_same_city_contract_yields_no_candidate(self):
+        c = _contract(
+            cid=210,
+            name="丁方水产常年法律顾问",
+            fixed_amount="50000",
+            parties=[("甲市乙区丁方水产有限公司", "PRINCIPAL")],
+        )
+        cand = score_contract(
+            contract=c,
+            notice=_notice("15000", payer="甲市乙区丙方饲料实业有限公司"),
+            mail_case_numbers=[],
+            mail_text="",
+        )
+        assert cand is None
+
+    def test_abbreviated_brand_still_hits(self):
+        """剥行政区不能把「简称命中」也剥没了。"""
+        assert _name_hits(text="甲市乙区丙方饲料实业有限公司", probe="丙方饲料")
+
+    def test_city_char_inside_brand_is_not_stripped(self):
+        """名字里真的带个「市」字时不能当行政区划剥（只剥带省/区/县的）。"""
+        assert _strip_admin_prefix("某市井超市有限公司") == "某市井超市有限公司"
+
+
+class TestFullNameBeatsLooseHit:
+    """全称一致是铁证，字号相似只是弱证据——两者不能同分。"""
+
+    def test_full_name_gets_strong_weight(self):
+        c = _contract(fixed_amount="50000", parties=[("甲市乙区丙方饲料实业有限公司", "PRINCIPAL")])
+        cand = score_contract(
+            contract=c,
+            notice=_notice("100", payer="甲市乙区丙方饲料实业有限公司"),
+            mail_case_numbers=[],
+            mail_text="",
+        )
+        assert cand is not None
+        assert cand.score == Decimal("0.65")
+        assert any("全称一致" in r for r in cand.reasons)
+
+    def test_abbreviated_payer_gets_weak_weight(self):
+        c = _contract(fixed_amount="50000", parties=[("甲市乙区丙方饲料实业有限公司", "PRINCIPAL")])
+        cand = score_contract(
+            contract=c, notice=_notice("100", payer="丙方饲料"), mail_case_numbers=[], mail_text=""
+        )
+        assert cand is not None
+        assert cand.kind == KIND_EXACT  # 实名证据仍定案
+        assert cand.score == Decimal("0.45")
+        assert not any("全称一致" in r for r in cand.reasons)
+
+
+class TestSemiRiskDepositAmount:
+    """半风险合同的「金额 = 前期固定律师费」：只作佐证，不单独造候选。"""
+
+    def _semi(self, **over):
+        kw = {
+            "cid": 454,
+            "name": "丙方饲料诉某某合同纠纷一案",
+            "fee_mode": "SEMI_RISK",
+            "fixed_amount": "15000",
+            "risk_rate": "10",
+            "parties": [("甲市乙区丙方饲料实业有限公司", "PRINCIPAL")],
+            "cases": [_case(target_amount="773764")],
+            "paid_total": "0",
+        }
+        kw.update(over)
+        return _contract(**kw)
+
+    def test_deposit_amount_corroborates_name_hit(self):
+        """真实回归：15000 是前期费，而应收余额是 15000 + 773764×10% = 92376.4。"""
+        cand = score_contract(
+            contract=self._semi(),
+            notice=_notice("15000", payer="甲市乙区丙方饲料实业有限公司"),
+            mail_case_numbers=[],
+            mail_text="",
+        )
+        assert cand is not None
+        assert any("前期律师费" in r for r in cand.reasons)
+        assert cand.score == Decimal("0.95")
+
+    def test_deposit_amount_alone_does_not_create_candidate(self):
+        """没有实名证据时不能只靠「金额 = 前期费」冒出来（同额合同一大把）。"""
+        cand = score_contract(
+            contract=self._semi(parties=[("无关公司", "PRINCIPAL")]),
+            notice=_notice("15000", payer="张某"),
+            mail_case_numbers=[],
+            mail_text="",
+        )
+        assert cand is None
+
+    def test_deposit_amount_ignored_when_already_paid(self):
+        """已收过钱的项目，同一笔前期费不可能再收一次。"""
+        cand = score_contract(
+            contract=self._semi(paid_total="5000"),
+            notice=_notice("15000", payer="甲市乙区丙方饲料实业有限公司"),
+            mail_case_numbers=[],
+            mail_text="",
+        )
+        assert cand is not None
+        assert not any("前期律师费" in r for r in cand.reasons)
 
 
 class TestOnBehalfNoDaiPrefix:
