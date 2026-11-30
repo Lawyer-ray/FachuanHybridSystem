@@ -76,6 +76,14 @@ def update_message_source(
     imap_account: Annotated[str | None, Field(description="IMAP 账号(与登录凭证可不同)")] = None,
     sender_whitelist: Annotated[str | None, Field(description="发件人白名单(逗号分隔;空=不限)")] = None,
     sender_blacklist: Annotated[str | None, Field(description="发件人黑名单(逗号分隔)")] = None,
+    auto_archive_root: Annotated[
+        str | None,
+        Field(description="附件自动归档根目录(本地绝对路径,须已存在;传空串=关闭自动归档)"),
+    ] = None,
+    auto_archive_since: Annotated[
+        str | None,
+        Field(description="自动归档起始时间(ISO 8601,如 2026-11-30T00:00:00+08:00;早于它的邮件不归档;传空串=清空)"),
+    ] = None,
 ) -> dict[str, Any]:
     """更新消息来源配置。只传需要修改的字段。
 
@@ -89,6 +97,11 @@ def update_message_source(
         imap_account: IMAP 账号(与登录凭证可不同)。
         sender_whitelist: 发件人白名单(逗号分隔;空=不限)。
         sender_blacklist: 发件人黑名单(逗号分隔)。
+        auto_archive_root: 附件自动归档根目录(本地绝对路径)。开了它之后,同步完会把新邮件的附件
+            用 AI 起一个「日期-收到…」文件夹名并复制进去(**不动原件**)。根目录必须已存在且在
+            本机允许浏览的目录白名单内,否则报「目标路径不在允许范围内」。
+        auto_archive_since: 自动归档起始时间(ISO 8601)。留空 = 不自动归档;设了之后只处理
+            「收到时间不早于此」的邮件,之前的存量不回溯。
     """
     payload: dict[str, Any] = {}
     if display_name is not None:
@@ -107,6 +120,11 @@ def update_message_source(
         payload["sender_whitelist"] = sender_whitelist
     if sender_blacklist is not None:
         payload["sender_blacklist"] = sender_blacklist
+    if auto_archive_root is not None:
+        payload["auto_archive_root"] = auto_archive_root
+    # 空串是「清空」的显式写法——比让模型传 null 安全（少一层参数类型歧义）
+    if auto_archive_since is not None:
+        payload["auto_archive_since"] = auto_archive_since or None
     return client.put(f"/inbox/sources/{source_id}", json=payload)  # type: ignore[no-any-return]
 
 

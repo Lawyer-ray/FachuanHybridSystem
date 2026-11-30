@@ -50,7 +50,8 @@ class TestSafeFolderName:
 
     def test_strips_illegal_chars(self) -> None:
         cleaned = _safe_folder_name('证据/材料:清单*?"<>|.pdf', RECEIVED_DATE)
-        assert cleaned == f"{PREFIX}证据材料清单.pdf"
+        # 扩展名同样属于「附件文件名」，按噪声抹掉（不写投递/文件名信息）
+        assert cleaned == f"{PREFIX}证据材料清单"
         assert not set(cleaned) & set('/\\:*?"<>|')
 
     def test_removes_dotdot(self) -> None:
@@ -66,9 +67,10 @@ class TestSafeFolderName:
         assert len(cleaned) == 60
         assert cleaned.startswith(PREFIX)
 
-    def test_empty_input_yields_prefix_only(self) -> None:
-        assert _safe_folder_name("", RECEIVED_DATE) == PREFIX
-        assert _safe_folder_name("2026.11.30-收到", RECEIVED_DATE) == PREFIX
+    def test_empty_input_falls_back_to_generic_topic(self) -> None:
+        """什么都没读出来时不能只留「日期-收到」——律师没法据此辨认，泛称比空名好。"""
+        assert _safe_folder_name("", RECEIVED_DATE) == f"{PREFIX}新扫描材料"
+        assert _safe_folder_name("2026.11.30-收到", RECEIVED_DATE) == f"{PREFIX}新扫描材料"
 
     @pytest.mark.parametrize("raw", ["a/b", "a\\b", "a..b", "  ", "x:y*z?", "收到"])
     def test_result_is_always_a_single_safe_name(self, raw: str) -> None:
@@ -77,6 +79,27 @@ class TestSafeFolderName:
         assert ".." not in cleaned
         assert "/" not in cleaned and "\\" not in cleaned
         assert cleaned == cleaned.strip(" .")
+
+    def test_drops_courier_noise(self) -> None:
+        """投递载体不是材料内容：真机反例把首张顺丰面单读成了主题。"""
+        raw = "2026.11.30-收到法定代表人身份证明及顺丰运单"
+        assert _safe_folder_name(raw, RECEIVED_DATE) == f"{PREFIX}新扫描材料"
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["收到营业执照", "法定代表人身份证明", "收到授权委托书", "身份证", "Attached Image", "1238_001.pdf"],
+    )
+    def test_generic_topic_when_nothing_identifies_the_party(self, raw: str) -> None:
+        """文书名本身不含当事人：单用定位不到任何案件，宁可泛称也不许写错主体。"""
+        assert _safe_folder_name(raw, RECEIVED_DATE) == f"{PREFIX}新扫描材料"
+
+    @pytest.mark.parametrize(
+        "raw",
+        ["甲某授权委托书", "某某百货金融借款案授权委托书", "某某公司案件材料"],
+    )
+    def test_keeps_party_plus_doc_type(self, raw: str) -> None:
+        """有主体就保留——律师是靠主体/案由在 Finder 里搜的。"""
+        assert _safe_folder_name(raw, RECEIVED_DATE) == f"{PREFIX}{raw}"
 
 
 class TestFallbackTitle:
@@ -90,7 +113,7 @@ class TestFallbackTitle:
         assert _fallback_title("", ["证据清单.pdf", "合同.docx"]) == "证据清单"
 
     def test_defaults_when_nothing_available(self) -> None:
-        assert _fallback_title("", []) == "邮件附件"
+        assert _fallback_title("", []) == "新扫描材料"
 
 
 class TestAttachmentFileName:

@@ -57,15 +57,21 @@ FAILED_RETRY_COOLDOWN = timedelta(hours=6)
 #: PDF 取字时最多渲染的页数（归档命名只需要知道「这是什么材料」）。
 ARCHIVE_OCR_MAX_PAGES = 2
 
-#: 喂给模型的正文上限。
-ARCHIVE_TEXT_LIMIT = 4000
+#: 喂给模型的正文上限。**不是越大越好**：真机喂 4000 字时模型会把注意力花在顺丰面单的
+#: 条款与工号上，推理反而绕不出来（2026-11-30：3000 token 预算全被思辨吃光，JSON 一个字符都没出）。
+#: 1500 字足够读到「谁 + 什么文书」，且能让它更快收敛。
+ARCHIVE_TEXT_LIMIT = 1500
 
 #: 模型调用时限与输出上限：命名是小任务，超时就把这一轮让给降级命名。
-ARCHIVE_LLM_TIMEOUT_SECONDS = 25.0
+#: 25s 实测不够（2026-11-30：默认模型带推理，单次命名要 30s+，超时就退成泛称），
+#: 60s 留给推理；手动归档请求的前端超时同步提到 180s，仍有余量。
+ARCHIVE_LLM_TIMEOUT_SECONDS = 60.0
 #: **不能给小**：实测 admin 里配的默认模型带推理，400 token 会被思考过程吃光，
 #: 真正的 JSON 一个字符都发不出来（2026-11-30 真机：Raw 全是 "We need answer only JSON…"）。
-#: 一次命名不到 200 字的 JSON，给 1500 是不会浪费的。
-ARCHIVE_LLM_MAX_TOKENS = 1500
+#: 一次命名不到 200 字的 JSON，给 1500 是不会浪费的。实测仍不够：通篇顺丰面单这类噪声正文
+#: 会让它反复「核对到底是谁的材料」，1500 token 全花在思考上（2026-11-30 第二次真机），
+#: 所以给到 3000——反正整个响应也就一二百字的 JSON，余量不花白不花。
+ARCHIVE_LLM_MAX_TOKENS = 4000
 
 #: PDF 页渲染 DPI。仓库内既有渲染链路用 150，这里略高一点点；再高对「认材料」没收益。
 ARCHIVE_OCR_DPI = 160
@@ -75,6 +81,61 @@ FOLDER_NAME_MAX_LEN = 60
 
 #: 降级命名里「主题 / 首个附件名」被截断到多少字。
 FALLBACK_TITLE_MAX_LEN = 20
+
+#: 事由都定位不到当事人时用的泛称。律师自己也这么写（目录里真有「收到一大堆材料」）：
+#: 泛称只是不好看，写错当事人却会让人找错材料。
+GENERIC_TOPIC = "新扫描材料"
+
+#: 投递噪声：这些词描述的是「邮件怎么寄来的」，不是「材料是什么」。
+#: 2026-11-30 真机反例：模型把首张顺丰面单读成了主题，结果目录叫「收到法定代表人身份证明及顺丰运单」。
+_NOISE_TOKENS: tuple[str, ...] = (
+    "顺丰",
+    "中通",
+    "圆通",
+    "韵达",
+    "申通",
+    "京东快递",
+    "EMS",
+    "邮政",
+    "运单",
+    "面单",
+    "快递单",
+    "快递",
+    "物流",
+    "签收",
+    "打印",
+    "工号",
+    "扫描件",
+    "扫描",
+    "复印件",
+    "再次收到",
+    "又收到",
+    "再次",
+    "Attached Image",
+    "Attached",
+    "Image",
+    "PDF",
+    "附件",
+)
+
+#: **不包含当事人**的文书名：单靠它们无法定位「这是谁的材料」。
+#: 它们的组合里剩不下其他实词时，名字就该交给 ``GENERIC_TOPIC``。
+_UNGROUNDED_TOPICS: tuple[str, ...] = (
+    "法定代表人身份证明",
+    "法定代表人身份证明书",
+    "身份证明",
+    "身份证明书",
+    "营业执照",
+    "身份证",
+    "授权委托书",
+    "证明书",
+    "材料",
+    "文件",
+    "证件",
+)
+
+#: 首尾悬着的连接词（删词之后才会露出来）。
+_EDGE_CONNECTOR_RE = re.compile(r"^[\s及和与、，,·\-_]+|[\s及和与、，,·\-_]+$")
 
 #: Windows / macOS 都不接受的控制字符与保留字符。``/`` 与 ``\`` 一并去掉，
 #: 于是「不得出现路径分隔符」这条自动成立。
@@ -123,13 +184,24 @@ class ArchiveDigest(BaseModel):
 _ARCHIVE_SYSTEM_PROMPT = "\n".join(
     [
         "你是律师助理。律师刚收到一批邮件附件，需要你给它们起一个本地文件夹名。",
-        "命名格式固定为：YYYY.MM.DD-收到<事由或标的>，例如 2026.11.30-收到行政复议材料。",
+        "命名格式固定为：YYYY.MM.DD-收到<当事人/主体 + 材料性质>。",
+        "示例（都是律师真实目录里的写法）：",
+        "- 2026.11.24-收到某某公司案件材料",
+        "- 2026.11.20-收到行政复议案件通知书",
+        "- 2026.11.04-收到一大堆材料（实在看不出主体时才这么写）",
         "规则：",
-        "1. 用中文；整名不超过 40 个字；只输出 JSON，不要解释。",
-        '2. 不得包含 / \\ : * ? " < > | 这些字符。',
-        "3. 事由或标的从附件正文与文件名判断；判断不出就写得泛一些（如「收到新证据材料」），不要编造当事人姓名。",
-        "4. summary 用一句话说明这批材料是什么、要做什么，给律师看。",
-        "5. 直接把 JSON 写在回复里，不要写思考过程、不要写「We need…」这类分析，不要 Markdown 围栏。",
+        "1. **先找主体**：公司名、当事人姓名、案号、案由、程序（复议/起诉/执行/上诉）——找到就写「主体 + 材料性质」，这才是律师能搜得到的东西。",
+        "2. **找不到主体就宁可写泛称，绝对不要拿文书名凑数**：「法定代表人身份证明」「营业执照」"
+        "「授权委托书」「身份证」「证明书」这些名称本身不包含当事人，单独使用时定位不到任何案件，"
+        "必须写成「<当事人>的授权委托书」才有意义；主体不明就一律写「新扫描材料」。写错主体比写泛称更伤人。",
+        "3. **不写投递信息**：运单、面单、快递单、顺丰/EMS/邮政、物流、签收、打印时间、工号、"
+        "扫描件/复印件、页数、附件文件名（如 1234_001.pdf、Attached Image）都不是材料内容，一律不写。",
+        "4. 用中文；整名（含日期前缀）不超过 40 个字；只输出 JSON，不要解释。",
+        '5. 不得包含 / \\ : * ? " < > | 这些字符。',
+        "6. summary 用一句话说明这批材料是什么、要做什么，给律师看；正文读不清就直说读不清，不要猜。",
+        "7. **早退**：如果正文里读不到明确的当事人/公司/案由（只有运单、面单、身份证明书这类无法定位的东西），"
+        '立刻直接输出 {"folder_name": "新扫描材料", "summary": "<一句话说明读到了什么>"}，不要继续推敲。',
+        "8. 直接把 JSON 写在回复里，不要写思考过程、不要写「We need…」这类分析，不要 Markdown 围栏。",
     ]
 )
 
@@ -176,6 +248,13 @@ def _safe_folder_name(raw: str, fallback_date: date) -> str:
     日期**一律用收到日期**：模型偶尔会自作主张写当天的日期或抄邮件正文里的日期，
     而律师的文件夹是按「收到这批材料的那天」排的；事由部分沿用模型给的。
 
+    这里额外做两道**确定性**的活（不能只靠 prompt，模型总会漏）：
+    1. 抹掉投递噪声（顺丰/运单/面单/快递/打印/工号/扫描件/Attached Image…）——
+       这些说明的是「邮件怎么寄来的」，不是「材料是什么」；
+    2. 事由只剩一个不足以定位的文书名（法定代表人身份证明/营业执照/授权委托书…）
+       或干脆为空时，换成泛称泛称「新扫描材料」——**不知道当事人是谁的名字比泛称更糟**：
+       律师事后搜「甲某」时搜不到，还会以为这个文件夹里的东西是别人的。
+
     纯函数（不碰 IO / DB），因此可以直接单测——这条规则错了会让归档目录散成一堆
     无日期前缀的文件夹，而那是人工事后最难修的一种脏数据。
     """
@@ -183,11 +262,41 @@ def _safe_folder_name(raw: str, fallback_date: date) -> str:
     cleaned = _SPACE_RUN_RE.sub(" ", cleaned.replace("..", "")).strip(" .")
     body = _LEADING_DATE_RE.sub("", cleaned)
     body = _LEADING_RECEIVED_RE.sub("", body).strip(" .-_")
+    body = _strip_noise(body)
     prefix = f"{fallback_date:%Y.%m.%d}-收到"
     if not body:
-        return prefix
+        return prefix + GENERIC_TOPIC
     # 先拼前缀再截断：截断只能砍事由，不能把「日期-收到」这段砍没
     return (prefix + body)[:FOLDER_NAME_MAX_LEN].rstrip(" .")
+
+
+def _strip_noise(body: str) -> str:
+    """从候选事由里抹掉投递噪声与「无法定位」的文书名，返回能用的具事由（不行就空串）。
+
+    两步都在抹字：第一步抹掉「邮件怎么寄来的」（顺丰/运单/面单/扫描件…）；
+    第二步把「法定代表人身份证明」「营业执照」这类**本身不包含当事人**的文书名
+    也抹掉，抹完什么都不剩就说明这个名字定位不到任何当事人，宁可交给泛称。
+    ``及``/``和``/``、``这类连接词在删词后常会悬在结尾（「责任人证明及」），
+    统一剪掉首尾连接词。
+    """
+    text = body
+    for token in _NOISE_TOKENS:
+        text = re.sub(re.escape(token), "", text, flags=re.IGNORECASE)
+    text = _EDGE_CONNECTOR_RE.sub("", _SPACE_RUN_RE.sub(" ", text).strip())
+    if not text:
+        return ""
+
+    residual = text
+    for token in _UNGROUNDED_TOPICS:
+        residual = residual.replace(token, "")
+    residual = _EDGE_CONNECTOR_RE.sub("", residual)
+    residual = re.sub(r"[\s.·、，,\-_]", "", residual)
+    if len(residual) < 2:
+        return ""
+    # 名字里一个汉字都没有 = 扫描仪默认文件名（1238_001 / IMG_0001）或纯噪声，同样定位不到任何东西。
+    if not re.search(r"[\u4e00-\u9fff]", text):
+        return ""
+    return text
 
 
 def _fallback_title(subject: str, file_names: list[str]) -> str:
@@ -197,7 +306,7 @@ def _fallback_title(subject: str, file_names: list[str]) -> str:
         return clean_subject[:FALLBACK_TITLE_MAX_LEN]
     if file_names:
         return Path(file_names[0]).stem[:FALLBACK_TITLE_MAX_LEN]
-    return "邮件附件"
+    return GENERIC_TOPIC
 
 
 def _parse_digest(raw: str) -> ArchiveDigest:
@@ -300,6 +409,22 @@ def _ocr_page_text(image_bytes: bytes) -> str:
     result = ServiceLocator.get_ocr_service().recognize_raw(image_bytes)
     texts = getattr(result, "txts", None) or []
     return "\n".join(str(text) for text in texts).strip()
+
+
+def _existing_folder_names(root: Path, limit: int = 20) -> list[str]:
+    """根目录下**已有**的文件夹名（新的在前），作为模型的命名参照。
+
+    为什么值得多读一次目录：律师的命名是有既有语料的（同一批当事人会在多个日期出现），
+    把最近 20 个名字喂给模型，「这是谁的材料」就从「凭空猜」变成「对齐到已有写法」。
+    读不到目录不算错误——这只是提升项，返回空列表即可。
+    """
+    try:
+        names = [item.name for item in root.iterdir() if item.is_dir() and not item.name.startswith(".")]
+    except OSError:
+        return []
+    # 名字以 YYYY.MM.DD 开头，倒序即「最近的在前」
+    names.sort(reverse=True)
+    return names[:limit]
 
 
 def _dedupe_path(target: Path) -> Path:
@@ -406,6 +531,7 @@ class InboxArchiveService:
         # 根目录不存在就让人去改配置，**不自动建**：注册表里的根目录是律师自己定的坐标系，
         # 静默 mkdir 出一个空目录只会让下次归档落到一个谁也没预期的位置。
         root = FolderBrowsePolicy().resolve_under_allowed_roots(str(msg.source.auto_archive_root or "").strip())
+        examples = _existing_folder_names(root)
 
         folder_name = ""
         folder_path = ""
@@ -416,7 +542,7 @@ class InboxArchiveService:
             with tempfile.TemporaryDirectory(prefix="inbox-archive-") as work_dir:
                 source_files = self._materialize(msg, attachments, Path(work_dir))
                 text = self._extract_text(source_files)
-                digest = self._digest(msg, [item.name for item in source_files], text, received_date)
+                digest = self._digest(msg, [item.name for item in source_files], text, received_date, examples=examples)
                 folder_name = _safe_folder_name(digest.folder_name, received_date)
                 summary = digest.summary.strip()
                 model_name = digest.model_name
@@ -548,14 +674,22 @@ class InboxArchiveService:
         text = "\n".join(part for part in parts if part).strip()
         return text[:ARCHIVE_TEXT_LIMIT]
 
-    def _digest(self, msg: InboxMessage, file_names: list[str], text: str, received_date: date) -> _Digest:
+    def _digest(
+        self,
+        msg: InboxMessage,
+        file_names: list[str],
+        text: str,
+        received_date: date,
+        *,
+        examples: list[str] | None = None,
+    ) -> _Digest:
         """问模型要文件夹名与摘要；模型不可用就退化成「日期-收到<主题>」。"""
         messages = [
             {
                 "role": "system",
                 "content": "\n\n".join([_ARCHIVE_SYSTEM_PROMPT, json_schema_instructions(ArchiveDigest)]),
             },
-            {"role": "user", "content": _build_user_prompt(msg, file_names, text, received_date)},
+            {"role": "user", "content": _build_user_prompt(msg, file_names, text, received_date, examples or [])},
         ]
         try:
             response = get_llm_service().chat(
@@ -610,21 +744,30 @@ class InboxArchiveService:
         )
 
 
-def _build_user_prompt(msg: InboxMessage, file_names: list[str], text: str, received_date: date) -> str:
+def _build_user_prompt(
+    msg: InboxMessage,
+    file_names: list[str],
+    text: str,
+    received_date: date,
+    examples: list[str] | None = None,
+) -> str:
     names = "\n".join(f"- {name}" for name in file_names) or "-（无）"
     body = text or "（未取到正文，只能凭文件名与主题判断）"
-    return "\n".join(
-        [
-            f"收到日期：{received_date:%Y.%m.%d}",
-            f"邮件主题：{msg.subject or '（无主题）'}",
-            f"发件人：{msg.sender or '（未知）'}",
-            "附件文件名：",
-            names,
+    blocks = [
+        f"收到日期：{received_date:%Y.%m.%d}",
+        f"邮件主题：{msg.subject or '（无主题）'}",
+        f"发件人：{msg.sender or '（未知）'}",
+        "附件文件名：",
+        names,
+    ]
+    if examples:
+        blocks += [
             "",
-            f"附件正文（前 {ARCHIVE_TEXT_LIMIT} 字，可能残缺）：",
-            body,
+            "这个目录里已有的文件夹名（照这个风格；若能对上其中某个当事人/案件，就沿用它的主体写法）：",
+            "\n".join(f"- {name}" for name in examples),
         ]
-    )
+    blocks += ["", f"附件正文（前 {ARCHIVE_TEXT_LIMIT} 字，可能残缺）：", body]
+    return "\n".join(blocks)
 
 
 def auto_archive_ready(source: MessageSource) -> bool:

@@ -265,17 +265,18 @@ export type ArchiveMessageResult = components['schemas']['ArchiveMessageOut']
 /**
  * POST /inbox/messages/{id}/archive —— 把附件**复制**到来源根目录下新建的「日期-事由」文件夹。
  *
- * **同步返回**，可能耗时 10–40 秒（后端要先 OCR 前两页再问模型定文件夹名）：
+ * **同步返回**，可能耗时 30–110 秒（后端要先 OCR 前两页，再问模型定文件夹名；
+ * 模型带推理，单次命名实测能到 100 秒）：
  * 调用方必须自己给 pending 态，不能当「点一下立刻回来」的按钮用。
  * 幂等：已有成功归档时 `created=false` 并回报既有位置，不重复搬字节。
  *
- * `timeout: 120_000` 不能省：ky 默认 10 秒就掐响应，而这个接口正常就要跑到
- * 40 秒——不显式放大，用户每次都会先看到「请求超时」（后端其实还在跑，
- * 再点一次还会命中幂等）。留 3× 余量给 OCR 慢机器。
+ * `timeout: 180_000` 不能省：ky 默认 10 秒就掐响应，而这个接口正常就要跑到
+ * 100 秒——不显式放大，用户每次都会先看到「请求超时」（后端其实还在跑，
+ * 再点一次还会命中幂等）。后端模型时限是 60 秒、OCR 前两页另算，180 秒留够余量。
  */
 export async function archiveInboxMessage(id: number): Promise<ArchiveMessageResult> {
   return inboxApi
-    .post(`messages/${id}/archive`, { timeout: 120_000 })
+    .post(`messages/${id}/archive`, { timeout: 180_000 })
     .json<ArchiveMessageResult>()
 }
 
