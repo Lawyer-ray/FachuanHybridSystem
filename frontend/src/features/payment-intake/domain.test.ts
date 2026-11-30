@@ -9,6 +9,7 @@ import {
   hintText,
   intakeHeadline,
   intakeShape,
+  visibleExcludedHints,
 } from './domain'
 import type { Intake, IntakeCandidate, SelectableContract } from './types'
 
@@ -107,6 +108,29 @@ describe('amountText', () => {
 
   it('非法值不炸，原样带币种', () => {
     expect(amountText(intake({ amount: 'abc' }))).toBe('¥abc')
+  })
+})
+
+describe('visibleExcludedHints', () => {
+  const hints = [{ contract_id: 9, contract_name: '已收满项目', excluded_by: 'fully_paid' as const, note: '费用已收齐' }]
+
+  it('实名命中（高度匹配）时一条不展示', () => {
+    expect(visibleExcludedHints(intake({ excluded_hints: hints }))).toEqual([])
+  })
+
+  it('没有可信建议时原样透传（解释「为什么匹配不上」）', () => {
+    const row = intake({
+      candidates: [candidate({ kind: 'amount_only' })],
+      suggested_contract_id: null,
+      suggested_contract_name: null,
+      excluded_hints: hints,
+    })
+    expect(visibleExcludedHints(row)).toEqual(hints)
+  })
+
+  it('无候选时同样透传', () => {
+    const row = intake({ candidates: [], suggested_contract_id: null, suggested_contract_name: null, excluded_hints: hints })
+    expect(visibleExcludedHints(row)).toEqual(hints)
   })
 })
 

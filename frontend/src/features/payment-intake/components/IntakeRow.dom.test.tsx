@@ -6,7 +6,8 @@
  * 契约重点：
  * - 没有可信建议时「确认」必须禁用（不能让人一键确认猜测）；
  * - 只有金额吻合时单独染黄警示（这是最容易错的一档）；
- * - 被排除的线索要展示原因，否则用户看不懂「为什么匹配不上」。
+ * - 被排除的线索只在没有可信建议时展示——它是「为什么匹配不上」的解释；
+ *   已有「高度匹配」结论时必须隐形，否则一串可疑项目会把已经确定的结论冲淡。
  */
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -102,12 +103,33 @@ describe('payment-intake IntakeRow', () => {
     expect(screen.queryByText('付款人 = 委托人')).toBeNull()
   })
 
-  it('被排除的线索展示「项目名：原因」，这是解释匹配失败的钥匙', () => {
+  it('无可信建议时展示「项目名：原因」——这是解释匹配失败的钥匙', () => {
     const row = intake({
+      candidates: [candidate({ kind: 'amount_only' })],
+      suggested_contract_id: null,
+      suggested_contract_name: null,
       excluded_hints: [{ contract_id: 9, contract_name: '已收满项目', excluded_by: 'fully_paid', note: '费用已收齐' }],
     })
     render(<IntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText(/已收满项目：费用已收齐/)).toBeTruthy()
+  })
+
+  it('有「高度匹配」时整块被排除线索不渲染（只看高匹配结果，可疑内容不摆出来）', () => {
+    const row = intake({
+      excluded_hints: [{ contract_id: 9, contract_name: '已收满项目', excluded_by: 'fully_paid', note: '费用已收齐' }],
+    })
+    render(<IntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    expect(screen.getByText('高度匹配：张某与某公司合同纠纷')).toBeTruthy()
+    expect(screen.queryByText(/已收满项目/)).toBeNull()
+  })
+
+  it('当事人匹配（partial）同属可信建议：线索同样不渲染', () => {
+    const row = intake({
+      candidates: [candidate({ kind: 'partial' })],
+      excluded_hints: [{ contract_id: 9, contract_name: '已收满项目', excluded_by: 'fully_paid', note: '费用已收齐' }],
+    })
+    render(<IntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    expect(screen.queryByText(/已收满项目/)).toBeNull()
   })
 
   it('三个动作各自回传回调', () => {

@@ -1,7 +1,7 @@
 import { ArrowRightLeft, Check, Info } from 'lucide-react'
 
 import { MATCH_KIND_STYLES, PAYMENT_PICK_LABELS, RED_TONE } from '../constants'
-import { amountText, canConfirm, invoiceHeadline, isRed, redHeadline } from '../domain'
+import { amountText, canConfirm, invoiceHeadline, isRed, redHeadline, visibleExcludedHints } from '../domain'
 import type { InvoiceIntake } from '../types'
 import { ROW_BTN } from '@/components/shared/panel-styles'
 import { cn } from '@/lib/utils'
@@ -13,8 +13,10 @@ import { cn } from '@/lib/utils'
  * 与 `payment-intake/components/IntakeRow.tsx` 同一套视觉语言（同字号层级、
  * 同 ROW_BTN、同卡内卡边框），但数据语义不同，故各自独立实现而非共用组件。
  *
- * 被排除的线索（已结案/已归档的项目）单独一行灰底小字：它常是解开疑问的钥匙
- * （例如「为什么这张票匹配不上——那个项目已经结案了」）。
+ * 被排除的线索（已结案/已归档的项目）只在**没有可信建议**时才单独给一行灰底小字：
+ * 它常是解开「为什么这张票匹配不上」的钥匙。已有可信建议时一律不展示，否则
+ * 「确定性匹配」的结论旁边再挂一串可疑项目，只会让人把已匹配的结论重新怀疑一遍。
+ * 红票例外：它不是「匹配成功」，线索仍可能影响冲红怎么走，照旧保留。
  */
 export function InvoiceIntakeRow({
   intake,
@@ -39,6 +41,7 @@ export function InvoiceIntakeRow({
   const rows = intake.candidates ?? []
   const kind = red ? null : (rows.find((c) => c.kind === 'project_code')?.kind ?? rows[0]?.kind)
   const style = kind ? MATCH_KIND_STYLES[kind] : null
+  const hints = visibleExcludedHints(intake)
   const headline = red ? redHeadline(intake) : invoiceHeadline(intake)
   const hasSuggestion = !red && intake.suggested_contract_id != null
   const confidence = intake.payment_pick_confidence
@@ -99,12 +102,12 @@ export function InvoiceIntakeRow({
       )}
 
       {/* 被排除的线索：一句话灰字，常是理解「为什么没匹配上」的关键 */}
-      {(intake.excluded_hints ?? []).length > 0 && (
+      {hints.length > 0 && (
         <div className="mt-[4px] rounded-[6px] bg-secondary/60 px-1.5 py-[3px] text-[10.5px] text-muted-foreground">
           {/* 先给「原因」再给合同名：这一块的唯一用途是解释“为什么排除了它”，
               而合同名往往很长（几十字的案名），单行 truncate 会把原因整个裁掉，
               变成只剩名字、答非所问（实测如此）。所以排因在前、名字在后并截断。 */}
-          {(intake.excluded_hints ?? []).map((h) => (
+          {hints.map((h) => (
             <div key={h.contract_id} className="truncate" title={`${h.note}：${h.contract_name}`}>
               ⓘ {h.note}：{h.contract_name}
             </div>
