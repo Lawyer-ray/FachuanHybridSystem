@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { SkeletonStatus } from '@/components/shared/Skeleton'
@@ -7,13 +7,14 @@ import { INBOX_EMPTY_GUIDE, TIME_GROUP_LABEL, emptyHint } from '../constants'
 import { groupByTime } from '../domain'
 import type { DeskViewMode } from '../../components/desk-toolbar-types'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
+import { useReturnedFilings } from '../hooks/use-inbox'
 import { INBOX_CARD_GRID_CLASS } from '../view-fit'
 import { AttachmentPreview } from './AttachmentPreview'
 import { InboxCardItem } from './InboxCardItem'
 import { InboxCardSkeleton } from './InboxCardSkeleton'
 import { InboxRowItem } from './InboxRowItem'
 import { InboxRowSkeleton } from './InboxRowSkeleton'
-import type { InboxRow, InboxSourceFilter } from '../types'
+import type { InboxRow, InboxSourceFilter, ReturnedFiling } from '../types'
 
 /**
  * 收件箱列表主体：按时间分组的行。
@@ -73,6 +74,23 @@ export function InboxList({
 }) {
   const groups = groupByTime(rows)
   const isCardWall = viewMode === 'grid'
+
+  // 归位台账**一次按当前页取全**，不在行/卡里各自请求：一屏几十条就会是几十条并发。
+  // ids 用 rows 记忆化：rows 本身已由 InboxView 的 useMemo 稳定，换页/换搜索才变 key。
+  const messageIds = useMemo(() => rows.map((row) => row.id), [rows])
+  const filings = useReturnedFilings(messageIds)
+  // 消息 id → 台账。同一条消息可能有多条台账（失败重试 / 待归位后再归位），
+  // 已归位优先于其余状态；接口按 created_at 倒序，同状态取先到的那条（最新的）。
+  const filingByMessageId = useMemo(() => {
+    const byMessage: Record<number, ReturnedFiling | undefined> = {}
+    for (const filing of filings.data ?? []) {
+      const kept = byMessage[filing.inbox_message_id]
+      if (kept == null || (kept.status !== 'filed' && filing.status === 'filed')) {
+        byMessage[filing.inbox_message_id] = filing
+      }
+    }
+    return byMessage
+  }, [filings.data])
 
   // 附件预览弹窗由**列表层**持有一份，而不是每张卡各持一份。
   //
@@ -151,6 +169,7 @@ export function InboxList({
                     active={activeId === row.id}
                     onSelect={onSelect}
                     onPreview={openPreview}
+                    returnedFiling={filingByMessageId[row.id]}
                   />
                 ))}
               </div>
@@ -158,7 +177,13 @@ export function InboxList({
               /* 行本体是 <li>（行内有真按钮，不能再包一层 <button>，见 InboxRowItem 的说明） */
               <ul className="divide-y divide-border/70">
                 {group.rows.map((row) => (
-                  <InboxRowItem key={row.id} row={row} active={activeId === row.id} onSelect={onSelect} />
+                  <InboxRowItem
+                    key={row.id}
+                    row={row}
+                    active={activeId === row.id}
+                    onSelect={onSelect}
+                    returnedFiling={filingByMessageId[row.id]}
+                  />
                 ))}
               </ul>
             )}

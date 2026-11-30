@@ -119,7 +119,6 @@ export function deriveNextAction(milestones: Milestone[]): Milestone | null {
   return milestones.find((m) => m.state === 'current') ?? null
 }
 
-/** 进度文案：`2/3`。done 的算，current/todo/blocked 都不算 */
-export function milestoneProgress(milestones: Milestone[]): { done: number; total: number } {
-  return { done: milestones.filter((m) => m.state === 'done').length, total: milestones.length }
-}
+// 「几项已完成 / 共几项」的进度函数 `milestoneProgress` 已删除（2026-11-30）：
+// 它唯一的消费者是「建议下一步」卡底部的细进度条，而那条进度条只是把下面里程碑列表
+// 再数一遍（分母 2–3，长期停在 0），删卡时一并下线。里程碑状态本身就是 `Milestone.state`。

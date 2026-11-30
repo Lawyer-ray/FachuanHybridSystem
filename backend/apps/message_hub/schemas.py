@@ -7,7 +7,7 @@ from typing import Any, cast
 from ninja import Schema
 
 from apps.core.api.schemas import SchemaMixin
-from apps.message_hub.models import InboxMessage
+from apps.message_hub.models import InboxMessage, ReturnedFiling
 
 
 class AttachmentMeta(Schema):
@@ -66,6 +66,85 @@ class ArchiveMessageOut(Schema):
     files: list[str] = []
     summary: str = ""
     created: bool
+
+
+class FileToCaseOut(Schema):
+    """回传件归位的入队回执。
+
+    只在**入队成功**时返回 ``queued=True``：这条路要跑整本 OCR + AI 分段（分钟级），
+    HTTP 里同步跑必超时。结论（归到了哪个案，还是进了待归位队列）看
+    ``GET /inbox/returned-filings``。
+    """
+
+    success: bool = True
+    queued: bool = True
+
+
+class ReturnedFilingSegmentOut(Schema):
+    """台账里的一段（从多页扫描件里切出来的单份文书）。
+
+    ``page_start``/``page_end`` 是确认归位时重放切份的唯一依据，前端只展示不重算。
+    """
+
+    order: int
+    page_start: int
+    page_end: int
+    label: str
+
+
+class ReturnedFilingCandidateOut(Schema):
+    """一条认案候选（人工确认时按它点）。"""
+
+    case_id: int
+    name: str
+    reason: str
+    score: float
+
+
+class ReturnedFilingOut(SchemaMixin, Schema):
+    """回传件归位台账的一条。
+
+    ``status`` 三态：
+    - ``filed``：已切份并写进案件卷宗，``folder_path`` / ``files`` 是实际落点；
+    - ``needs_confirm``：认不出案件（或多案号、当事人不唯一），``candidates`` 是给人点的；
+    - ``failed``：处理出错，``error`` 是原因（明细看服务日志）。
+
+    ``matched_by`` 记录的是**自动认案**的判断，人工确认后不会改写它。
+    """
+
+    id: int
+    inbox_message_id: int
+    status: str
+    status_label: str
+    case_id: int | None = None
+    case_name: str = ""
+    matched_by: str = ""
+    folder_path: str = ""
+    files: list[str] = []
+    segments: list[ReturnedFilingSegmentOut] = []
+    candidates: list[ReturnedFilingCandidateOut] = []
+    error: str = ""
+    created_at: str
+
+    @staticmethod
+    def resolve_status_label(obj: ReturnedFiling) -> str:
+        return str(obj.get_status_display())
+
+    @staticmethod
+    def resolve_created_at(obj: ReturnedFiling) -> str:
+        return SchemaMixin._resolve_datetime_iso(obj.created_at) or ""
+
+
+class ReturnedFilingListOut(Schema):
+    """台账列表（默认最近 50 条，可按状态 / 案件过滤）。"""
+
+    items: list[ReturnedFilingOut] = []
+
+
+class ReturnedFilingConfirmIn(Schema):
+    """人工确认归位：指定这批回传件属于哪个案件。"""
+
+    case_id: int
 
 
 class FolderBrowseEntryOut(Schema):

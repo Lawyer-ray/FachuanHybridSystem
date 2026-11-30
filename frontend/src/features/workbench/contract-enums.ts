@@ -22,11 +22,31 @@ export const CASE_TYPE_OPTIONS: readonly EnumOption[] = [
   { value: 'civil', label: '民商事' },
   { value: 'criminal', label: '刑事' },
   { value: 'administrative', label: '行政' },
-  { value: 'labor', label: '劳动' },
-  { value: 'intl', label: '涉外' },
-  { value: 'special', label: '专项' },
-  { value: 'advisor', label: '常法' },
+  { value: 'labor', label: '劳动仲裁' },
+  { value: 'intl', label: '商事仲裁' },
+  { value: 'special', label: '专项服务' },
+  { value: 'advisor', label: '常法顾问' },
 ]
+
+/**
+ * 建项目时**静默写入**的默认代理阶段（按合同类型）。
+ *
+ * 为什么要写：`representation_stages` 为空时后端不校验阶段，但项目页的「下一步」
+ * 是按合同勾选的阶段推出来的——空集意味着项目头那排圆点全灰、页面上永远没有
+ * 「新建下一程序案件」的入口，等于建了个死项目。
+ * 为什么按类型写：`business_config.CASE_STAGES` 里每个阶段的可用类型是固定的，
+ * 民商事给「侦查」、刑事给「执行」都会被后端 400。
+ * `intl / special / advisor` 当前在 business_config 里没有任何阶段，只能留空。
+ */
+export const DEFAULT_STAGES_BY_CASE_TYPE: Readonly<Record<string, readonly string[]>> = {
+  civil: ['first_trial', 'second_trial', 'enforcement'],
+  criminal: ['investigation', 'prosecution_review', 'first_trial', 'second_trial'],
+  administrative: ['administrative_review', 'first_trial', 'second_trial', 'enforcement'],
+  labor: ['labor_arbitration'],
+  intl: [],
+  special: [],
+  advisor: [],
+}
 
 /** 合同状态（后端 `ContractStatus`） */
 export const CONTRACT_STATUS_OPTIONS: readonly EnumOption[] = [

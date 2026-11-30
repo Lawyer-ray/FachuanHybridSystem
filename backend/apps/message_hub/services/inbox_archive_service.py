@@ -54,13 +54,19 @@ AUTO_ARCHIVE_BATCH_LIMIT = 10
 #: 一条消息归档失败后多久内不再重试（避免硬故障时每轮同步都刷一条 failed 台账）。
 FAILED_RETRY_COOLDOWN = timedelta(hours=6)
 
-#: PDF 取字时最多渲染的页数（归档命名只需要知道「这是什么材料」）。
-ARCHIVE_OCR_MAX_PAGES = 2
+#: PDF 取字时最多渲染的页数。
+#: 2 页远远不够：真机那份 14 页扫描件的第 1-2 页是顺丰面单 + 一张身份证明书，
+#: 「委托人名称：某某饲料实业有限公司」在第 3 页的授权委托书上——
+#: 只读前两页就等于把最要紧的那句话扔了。8 页能覆盖「面单 + 授权委托书 + 合同首页」这种常见组合。
+ARCHIVE_OCR_MAX_PAGES = 8
 
 #: 喂给模型的正文上限。**不是越大越好**：真机喂 4000 字时模型会把注意力花在顺丰面单的
 #: 条款与工号上，推理反而绕不出来（2026-11-30：3000 token 预算全被思辨吃光，JSON 一个字符都没出）。
 #: 1500 字足够读到「谁 + 什么文书」，且能让它更快收敛。
 ARCHIVE_TEXT_LIMIT = 1500
+
+#: 已经抽到主体候选时，正文只需要「候选那几页」的上下文，再长反而是噪声。
+ARCHIVE_TEXT_WITH_CANDIDATES_LIMIT = 800
 
 #: 模型调用时限与输出上限：命名是小任务，超时就把这一轮让给降级命名。
 #: 25s 实测不够（2026-11-30：默认模型带推理，单次命名要 30s+，超时就退成泛称），
@@ -191,6 +197,8 @@ _ARCHIVE_SYSTEM_PROMPT = "\n".join(
         "- 2026.11.04-收到一大堆材料（实在看不出主体时才这么写）",
         "规则：",
         "1. **先找主体**：公司名、当事人姓名、案号、案由、程序（复议/起诉/执行/上诉）——找到就写「主体 + 材料性质」，这才是律师能搜得到的东西。",
+        "   公司名可适度简化：去掉行政区与「有限公司/股份有限公司」这类后缀，"
+        "例如「某某市某某区某某饲料实业有限公司」→「某某饲料」，律师自己的目录就是这么写的。",
         "2. **找不到主体就宁可写泛称，绝对不要拿文书名凑数**：「法定代表人身份证明」「营业执照」"
         "「授权委托书」「身份证」「证明书」这些名称本身不包含当事人，单独使用时定位不到任何案件，"
         "必须写成「<当事人>的授权委托书」才有意义；主体不明就一律写「新扫描材料」。写错主体比写泛称更伤人。",
@@ -411,6 +419,139 @@ def _ocr_page_text(image_bytes: bytes) -> str:
     return "\n".join(str(text) for text in texts).strip()
 
 
+#: 「自己不算当事人」：本所与律所整体都不收。
+#: 律所按后缀整体排除（``_PARTY_NOISE_TOKENS`` 里的「律师事务所」）——素材里到处是本所的地址与落款，
+#: 判成当事人就会把自家所名写进客户材料的文件夹。代价是「对方当事人是律所」这种情况识别不到，
+#: 那在本仓库的业务里基本不存在。
+_OWN_FIRM_TOKENS: tuple[str, ...] = ("本所", "我方")
+
+#: 能构成「主体」的机构后缀。**故意不含「中心」**——地址里的楼宇名（「某某国际中心」）会混进来。
+_ORG_SUFFIXES: tuple[str, ...] = (
+    "股份有限公司",
+    "有限责任公司",
+    "有限公司",
+    "分公司",
+    "事务所",
+    "银行",
+    "集团",
+    "医院",
+    "学校",
+    "厂",
+)
+
+#: 「这一行写的就是当事人」的字段名，**顺序即优先级**。
+#: 刻意不含运单上的「制造单位 / 寄件人 / 收件人」——真机那份材料里「制造单位」写在面单上，
+#: 排到「委托人名称」前面就会把快递袋子上的厂家当成当事人。
+_PARTY_LABELS: tuple[str, ...] = (
+    "委托人名称",
+    "委托人",
+    "甲方",
+    "当事人",
+    "申请人",
+    "被申请人",
+    "原告",
+    "被告",
+    "第三人",
+)
+
+#: 地址行里的机构名不是当事人（真机抽到过「地址：某市某路5号某国际中心」这种楼宇名）。
+_ADDRESS_LINE_TOKENS: tuple[str, ...] = ("地址", "住所", "住址", "层", "楼层", "室")
+
+_ORG_RE = re.compile(r"[\u4e00-\u9fffA-Za-z（）()]{2,25}?(?:" + "|".join(_ORG_SUFFIXES) + ")")
+
+
+def _party_candidates(page_texts: list[str], limit: int = 5) -> list[str]:
+    """从逐页文本里抽「这批材料的主体」候选（有字段位置的优先，其次按出现次数）。
+
+    这是这次真机事故的直接产物：模型只看到面单时，唯一能抓住的就只能是快递公司；
+    但材料本身第一页就有「委托人名称：…」。把这些名字**先确定性抽出来**再交给模型，
+    它就不需要凭运气在 1500 字里碰上那句话。
+    纯函数，可直接单测。
+    """
+    labeled = _labeled_party_names(page_texts)
+
+    counts: dict[str, int] = {}
+    for text in page_texts:
+        for line in (text or "").splitlines():
+            if any(token in line for token in _ADDRESS_LINE_TOKENS) and not any(
+                label in line for label in _PARTY_LABELS
+            ):
+                continue
+            for match in _ORG_RE.finditer(line):
+                name = match.group(0)
+                if _is_usable_party(name):
+                    counts[name] = counts.get(name, 0) + 1
+
+    ordered = list(labeled)
+    for name, _count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        # 已经作为「委托人名称」出现过的整名，不再被它的片段挤进来
+        if any(name in kept for kept in ordered):
+            continue
+        ordered.append(name)
+    return ordered[:limit]
+
+
+#: 出现在「机构名」位置上、但其实是条款措辞的碎片（真机抽取出过「）甲方单方面又委托其他律师事务所」）。
+_PARTY_NOISE_TOKENS: tuple[str, ...] = (
+    "律师事务所",
+    "单方面",
+    "其他律师",
+    "本合同",
+    "条款",
+    "约定",
+    "盖章",
+    "签署",
+)
+
+
+def _labeled_party_names(page_texts: list[str]) -> list[str]:
+    """只认「字段位置」的当事人（委托人名称/甲方/当事人…），按标签优先级返回。
+
+    早退闸门用它而不是 ``_party_candidates``：全篇扫出来的机构名（比如面单上的制造单位）
+    在只有两页时就会出现，拿它当早退条件会让真正写着「委托人名称」的那一页被跳过。
+    """
+    names: list[str] = []
+    for label in _PARTY_LABELS:
+        for text in page_texts:
+            for line in (text or "").splitlines():
+                if label not in line:
+                    continue
+                value = line.split(label, 1)[1].lstrip("名称:： \t")
+                value = re.split(r"[（(，,；;\s]", value, maxsplit=1)[0].strip(" ：:）)")
+                if _is_usable_party(value) and value not in names:
+                    names.append(value)
+    return names
+
+
+def _is_usable_party(value: str) -> bool:
+    """够长、不是我方、不是条款碎片的机构名。"""
+    name = (value or "").strip().strip("（）()：:，,。；;")
+    if len(name) < 4:
+        return False
+    if any(token in name for token in _OWN_FIRM_TOKENS):
+        return False
+    if any(token in name for token in _PARTY_NOISE_TOKENS):
+        return False
+    return bool(_ORG_RE.fullmatch(name))
+
+
+def _compose_excerpt(page_texts: list[str], candidates: list[str]) -> str:
+    """拼给模型的正文：**先放含主体候选的那几页**，再补前几页。
+
+    顺序就是权重：``ARCHIVE_TEXT_LIMIT`` 一截断，排在后面的内容模型根本看不到。
+    所以不能简单「按页序拼完再截断」——那样 1500 字全花在面单条款上。
+    """
+    top = candidates[0] if candidates else ""
+    preferred: list[str] = []
+    rest: list[str] = []
+    for text in page_texts:
+        if not (text or "").strip():
+            continue
+        (preferred if top and top in text else rest).append(text)
+    limit = ARCHIVE_TEXT_WITH_CANDIDATES_LIMIT if candidates else ARCHIVE_TEXT_LIMIT
+    return "\n".join(preferred + rest).strip()[:limit]
+
+
 def _existing_folder_names(root: Path, limit: int = 20) -> list[str]:
     """根目录下**已有**的文件夹名（新的在前），作为模型的命名参照。
 
@@ -541,8 +682,15 @@ class InboxArchiveService:
         try:
             with tempfile.TemporaryDirectory(prefix="inbox-archive-") as work_dir:
                 source_files = self._materialize(msg, attachments, Path(work_dir))
-                text = self._extract_text(source_files)
-                digest = self._digest(msg, [item.name for item in source_files], text, received_date, examples=examples)
+                text, candidates = self._extract_text(source_files)
+                digest = self._digest(
+                    msg,
+                    [item.name for item in source_files],
+                    text,
+                    received_date,
+                    examples=examples,
+                    candidates=candidates,
+                )
                 folder_name = _safe_folder_name(digest.folder_name, received_date)
                 summary = digest.summary.strip()
                 model_name = digest.model_name
@@ -650,8 +798,11 @@ class InboxArchiveService:
             )
         return source_files
 
-    def _extract_text(self, source_files: list[_SourceFile]) -> str:
-        """粗略取字：PDF 看前几页、图片看整张；取不到/取失败都只是少一段提示。
+    def _extract_text(self, source_files: list[_SourceFile]) -> tuple[str, list[str]]:
+        """粗略取字：PDF 看前若干页、图片看整张；取不到/取失败都只是少一段提示。
+
+        返回 ``(喂模型的正文, 主体候选)``。两者一起算是因为「哪几页值得先喂」
+        依赖「主体出现在哪一页」——分成两次遍历会多留一处口径。
 
         取字失败**绝不能让归档失败**——名字难看远好过材料没进文件夹。
         """
@@ -662,7 +813,12 @@ class InboxArchiveService:
                 continue
             try:
                 pages = [item.path.read_bytes()] if kind == "image" else _render_pdf_pages(item.path)
-                parts.extend(_ocr_page_text(page) for page in pages)
+                for page in pages:
+                    parts.append(_ocr_page_text(page))
+                    # 早退：前几页里已经读到「委托人名称/甲方」这种字段，就没必要把整本 OCR 完
+                    # （真机：14 页扫描件第 3 页就有委托人，读完 8 页纯属浪费 ~15 秒）
+                    if len(parts) >= 2 and _labeled_party_names(parts):
+                        break
             except _TEXT_ERROR_TYPES as exc:
                 logger.warning(
                     "收件箱附件取字失败，仅凭文件名与主题命名: file=%s kind=%s error=%s",
@@ -671,8 +827,8 @@ class InboxArchiveService:
                     exc,
                 )
                 continue
-        text = "\n".join(part for part in parts if part).strip()
-        return text[:ARCHIVE_TEXT_LIMIT]
+        candidates = _party_candidates(parts)
+        return _compose_excerpt(parts, candidates), candidates
 
     def _digest(
         self,
@@ -682,6 +838,7 @@ class InboxArchiveService:
         received_date: date,
         *,
         examples: list[str] | None = None,
+        candidates: list[str] | None = None,
     ) -> _Digest:
         """问模型要文件夹名与摘要；模型不可用就退化成「日期-收到<主题>」。"""
         messages = [
@@ -689,7 +846,10 @@ class InboxArchiveService:
                 "role": "system",
                 "content": "\n\n".join([_ARCHIVE_SYSTEM_PROMPT, json_schema_instructions(ArchiveDigest)]),
             },
-            {"role": "user", "content": _build_user_prompt(msg, file_names, text, received_date, examples or [])},
+            {
+                "role": "user",
+                "content": _build_user_prompt(msg, file_names, text, received_date, examples or [], candidates or []),
+            },
         ]
         try:
             response = get_llm_service().chat(
@@ -750,6 +910,7 @@ def _build_user_prompt(
     text: str,
     received_date: date,
     examples: list[str] | None = None,
+    candidates: list[str] | None = None,
 ) -> str:
     names = "\n".join(f"- {name}" for name in file_names) or "-（无）"
     body = text or "（未取到正文，只能凭文件名与主题判断）"
@@ -760,6 +921,13 @@ def _build_user_prompt(
         "附件文件名：",
         names,
     ]
+    if candidates:
+        blocks += [
+            "",
+            "从正文里抽取的机构名（按可信度排序，已剔除我方律所；括号里是它出现的字段/次数）：",
+            "\n".join(f"- {name}" for name in candidates),
+            "命名时优先用排在第一位、且与材料性质相符的那个主体；**不要**选我方律所、快递公司或地址。",
+        ]
     if examples:
         blocks += [
             "",

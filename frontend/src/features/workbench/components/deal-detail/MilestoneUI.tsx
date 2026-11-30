@@ -28,10 +28,17 @@ export interface MilestoneAction {
  * 顺序是建议（见 next-action.ts）：律师可能已经在 OA 立好案、只差导入，也可能先立案后补建卷。
  * 所以这张卡只回答「如果你不知道先做哪个，就做这个」；真正动手的按钮在下面的里程碑行上，
  * 每一行都有。
+ *
+ * ═══ 为什么这里没有进度条（2026-11-30 删掉）═══
+ * 原来卡底有一条「已完成里程碑数 / 总数」的细进度条（形如 `0/2`）。它是把**下面那张
+ * 里程碑列表再数一遍**，没有新增任何信息；分母只有 2–3，且每个里程碑要么未做要么已做，
+ * 于是它在绝大多数时间里都停在 0，看上去像「什么都没发生」——真正让人误解的是它，
+ * 而不是数据。另外「后台脚本 completed」与「里程碑 done」是两件事（脚本跑完不写回卷号时
+ * 里程碑仍是未建卷），进度条把两者搅在一起，反而制造了「明明完成了却不动」的错觉。
+ * 要表达进度，下面里程碑行每行的图标 + 结果文案已经够了。
  */
 export function NextActionCard({
   milestone,
-  progress,
   actionText,
   disabledReason,
   run,
@@ -39,7 +46,6 @@ export function NextActionCard({
 }: {
   /** null = 没有待办（里程碑都做完了） */
   milestone: Milestone | null
-  progress: { done: number; total: number }
   actionText?: string
   /** 不可用原因（缺凭证 / 清单还在读）；有值则按钮禁用并显示原因 */
   disabledReason?: string
@@ -56,7 +62,7 @@ export function NextActionCard({
           <div className="min-w-0 flex-1">
             <p className="text-[12.5px] font-[640]">没有待办</p>
             <p className="mt-[1px] text-[11px] leading-[1.55] text-muted-foreground">
-              {progress.done}/{progress.total} 个里程碑已完成。需要时可以在下面「按需办理」里重跑或补充。
+              建卷 / 立案 / 归档都已就绪。需要时可以在下面「按需办理」里重跑或补充。
             </p>
           </div>
         </div>
@@ -102,17 +108,6 @@ export function NextActionCard({
         >
           {actionText ?? '开始'}
         </ActionButton>
-      </div>
-      <div className="mt-2.5 flex items-center gap-2">
-        <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-foreground/10">
-          <div
-            className="h-full rounded-full bg-foreground/60 transition-[width] duration-300"
-            style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }}
-          />
-        </div>
-        <span className="flex-none text-[10.5px] text-muted-foreground tabular-nums">
-          {progress.done}/{progress.total}
-        </span>
       </div>
     </div>
   )

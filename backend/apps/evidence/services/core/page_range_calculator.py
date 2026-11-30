@@ -9,7 +9,9 @@ from apps.evidence.models import EvidenceItem, EvidenceList
 
 class EvidencePageRangeCalculator:
     def calculate_page_ranges(self, *, evidence_list: EvidenceList) -> None:  # pragma: no cover
-        items = list(evidence_list.items.filter(file__isnull=False).order_by("order"))
+        # `order` 允许撞车；只按它排时两条 SQL 的平局顺序可能不同，算出的上下界会漂。
+        # 补 `pk` 把顺序钉死（同序号的明细永远按主键先后累加页码）。
+        items = list(evidence_list.items.filter(file__isnull=False).order_by("order", "pk"))
 
         current_page = evidence_list.start_page
         total_pages = 0
@@ -38,11 +40,11 @@ class EvidencePageRangeCalculator:
         next_lists = EvidenceList.objects.filter(
             case_id=evidence_list.case_id,
             order__gt=evidence_list.order,
-        ).order_by("order")
+        ).order_by("order", "pk")
         for next_list in next_lists:
             self.calculate_page_ranges(evidence_list=next_list)
 
     def update_subsequent_lists_pages(self, *, case_id: int, start_order: int) -> None:
-        next_lists = EvidenceList.objects.filter(case_id=case_id, order__gte=start_order).order_by("order")
+        next_lists = EvidenceList.objects.filter(case_id=case_id, order__gte=start_order).order_by("order", "pk")
         for evidence_list in next_lists:
             self.calculate_page_ranges(evidence_list=evidence_list)

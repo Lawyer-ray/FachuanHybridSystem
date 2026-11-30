@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+# Automation Report（机器人汇报）
+from .automation_report import AutomationReport, AutomationReportLevel
+
 # Base (Virtual Models)
 from .base import AutomationTool, NamerTool, TestCourt, TestToolsHub
 
@@ -39,6 +42,9 @@ from .token import CourtToken, TokenAcquisitionHistory, TokenAcquisitionStatus
 from .wechat_delivery_job import WeChatDeliveryJob
 
 __all__ = [
+    # Automation Report
+    "AutomationReport",
+    "AutomationReportLevel",
     # Base
     "AutomationTool",
     "NamerTool",

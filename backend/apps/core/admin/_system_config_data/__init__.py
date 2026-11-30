@@ -40,5 +40,6 @@ def get_default_configs() -> list[dict[str, Any]]:
         + get_email_configs()
         + get_filename_template_configs()
         + get_wechat_local_configs()
+        + get_general_configs()
     )
     return configs

@@ -78,6 +78,63 @@ export async function createBlankProject(
 }
 
 /**
+ * 建项目（**只建项目，不建子项目**）。
+ *
+ * ═══ 为什么和 createBlankProject 并存 ═══
+ * `createBlankProject` 会顺带塞一个「{name}·案件」进 `cases[]`——而 `cases` 在
+ * `ContractWithCasesIn` 里是 `additionalProperties: true` 的**弱类型**，不校验
+ * 阶段也不校验案由，建出来的是：名字带「·案件」噪声、案由为空、代理阶段没勾，
+ * 项目页因此推不出「下一步」。
+ *
+ * 现在改成两层：项目层只建合同（本函数），子项目在项目页用
+ * `POST /cases/cases/full`（强类型 `CaseIn`，会校验 contract_id 与代理阶段）单独建。
+ *
+ * 三处刻意为之：
+ * - `representation_stages` 必传默认集（见 `DEFAULT_STAGES_BY_CASE_TYPE`），
+ *   否则项目页永远没有「新建下一程序案件」的入口；
+ * - `fixed_amount` **不写死**（旧实现默认 5000，是假数据，会污染收费统计）；
+ * - 当事人为空也允许提交（律师可以先立项、后补客户档案）。
+ */
+export interface CreateProjectInput {
+  name: string
+  caseType: string
+  feeMode: 'FIXED' | 'SEMI_RISK' | 'FULL_RISK' | 'CUSTOM'
+  fixedAmount?: number | null
+  riskRate?: number | null
+  customTerms?: string
+  representationStages?: readonly string[]
+  lawyerId: number
+  parties?: { clientId: number; role: 'PRINCIPAL' | 'OPPOSING' | 'BENEFICIARY' }[]
+}
+
+export async function createProject(input: CreateProjectInput): Promise<{ contractId: number | null }> {
+  const today = new Date().toISOString().slice(0, 10)
+  const parties = (input.parties ?? []).filter((p) => p.clientId != null)
+
+  const contract = await contractsApi
+    .post('contracts/full', {
+      json: {
+        name: input.name.trim(),
+        case_type: input.caseType,
+        status: 'active',
+        specified_date: today,
+        fee_mode: input.feeMode,
+        ...(input.fixedAmount != null ? { fixed_amount: input.fixedAmount } : {}),
+        ...(input.riskRate != null ? { risk_rate: input.riskRate } : {}),
+        custom_terms: input.customTerms ?? '',
+        ...(input.representationStages?.length
+          ? { representation_stages: [...input.representationStages] }
+          : {}),
+        lawyer_ids: [input.lawyerId],
+        ...(parties.length ? { parties } : {}),
+      },
+    })
+    .json<{ id?: number }>()
+
+  return { contractId: contract?.id != null ? Number(contract.id) : null }
+}
+
+/**
  * 用模板建项目（合同 + 案件 + 当事人 + 管辖法院）。
  *
  * 请求体由 `templates.createFromTemplate` 组装（模板是产品数据，落在这里会

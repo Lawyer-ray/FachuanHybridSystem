@@ -4,10 +4,11 @@ import { FileText, Mail, MessageSquare, PackageCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { friendlyTime } from '@/lib/format'
 import { SOURCE_BADGE, SOURCE_LABEL, UNREAD_ACCENT, rowSubtitle } from '../constants'
-import { canConvert, isPackSource, type InboxRow } from '../types'
+import { canConvert, isPackSource, returnedBadgeOf, type InboxRow, type ReturnedFiling } from '../types'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
 import { AttachmentCountButton, AttachmentStrip } from './AttachmentPeek'
 import { AttachmentPreview } from './AttachmentPreview'
+import { ReturnedFilingBadge } from './ReturnedFilingBadge'
 
 /** 来源类型 → 行首图标（法院类用印章感的 Mail / 短信气泡，材料包用盒子） */
 function SourceIcon({ row }: { row: InboxRow }) {
@@ -50,15 +51,19 @@ export const InboxRowItem = memo(function InboxRowItem({
   row,
   active,
   onSelect,
+  returnedFiling,
 }: {
   row: InboxRow
   /** 当前在右侧详情抽屉里打开的那条 */
   active: boolean
   onSelect: (row: InboxRow) => void
+  /** 这条消息的回传件归位台账（由 InboxList 按页批量取好后逐行下发，行内不发请求） */
+  returnedFiling?: ReturnedFiling
 }) {
   const packSource = isPackSource(row)
   const converted = Boolean(row.converted_message_id)
   const convertible = canConvert(row)
+  const badge = returnedBadgeOf(row, returnedFiling)
   // 老后端 / 旧缓存里没有 attachments 字段时不至于整页崩掉
   const attachments = row.attachments ?? []
   const [expanded, setExpanded] = useState(false)
@@ -119,6 +124,7 @@ export const InboxRowItem = memo(function InboxRowItem({
               已转
             </span>
           )}
+          {badge && <ReturnedFilingBadge badge={badge} />}
         </span>
         <span className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
           <span

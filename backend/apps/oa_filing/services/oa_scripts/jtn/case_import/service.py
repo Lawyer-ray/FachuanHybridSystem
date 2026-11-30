@@ -10,7 +10,7 @@ from playwright.async_api import BrowserContext, Page
 
 from ..auth.service import JtnAuthService
 from .detail_extractor import JtnDetailExtractorMixin
-from .http_client import JtnHttpClientMixin
+from .http_client import _NAME_SEARCH_MAX_PAGES, JtnHttpClientMixin
 from .models import CaseListFormState, OACaseData, OAListCaseCandidate
 from .playwright_browser import JtnPlaywrightBrowserMixin
 from .sso_handler import JtnSsoHandlerMixin
@@ -60,8 +60,14 @@ class JtnCaseImportScript(
             return case_data
         return None
 
-    async def search_cases_by_name(self, contract_name: str, *, limit: int = 6) -> list[OAListCaseCandidate]:
-        """按案件名称查询 OA 列表候选项。"""
+    async def search_cases_by_name(
+        self,
+        contract_name: str,
+        *,
+        limit: int = 6,
+        max_pages: int = _NAME_SEARCH_MAX_PAGES,
+    ) -> list[OAListCaseCandidate]:
+        """按案件名称查询 OA 列表候选项（HTTP 链路最多翻 max_pages 页；Playwright 链路不翻页）。"""
         keyword = str(contract_name or "").strip()
         if not keyword:
             return []
@@ -74,7 +80,11 @@ class JtnCaseImportScript(
         last_http_error: Exception | None = None
         for attempt in range(1, 2 + 1):
             try:
-                return await self._search_cases_by_name_via_http(keyword=keyword, limit=effective_limit)
+                return await self._search_cases_by_name_via_http(
+                    keyword=keyword,
+                    limit=effective_limit,
+                    max_pages=max_pages,
+                )
             except Exception as exc:
                 last_http_error = exc
                 if self._is_sso_blocking_error(exc):

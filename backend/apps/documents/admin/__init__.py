@@ -12,6 +12,7 @@ from .folder_binding_admin import DocumentTemplateFolderBindingAdmin
 from .folder_slot_admin import FolderSlotAdmin
 from .folder_template_admin import FolderTemplateAdmin
 from .placeholder_overview_admin import PlaceholderOverviewAdmin
+from .preservation_renewal_admin import PreservationRenewalRecordAdmin
 from .proxy_matter_rule_admin import ProxyMatterRuleAdmin
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "ExternalTemplateAdmin",
     "PlaceholderOverviewAdmin",
     "TemplateAuditLogAdmin",
+    "PreservationRenewalRecordAdmin",
 ]

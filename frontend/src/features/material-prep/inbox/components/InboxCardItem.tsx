@@ -4,8 +4,9 @@ import { FileText, Mail, MessageSquare, PackageCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { friendlyTime } from '@/lib/format'
 import { SOURCE_BADGE, SOURCE_LABEL, rowSubtitle } from '../constants'
-import { canConvert, isPackSource, type InboxRow } from '../types'
+import { canConvert, isPackSource, returnedBadgeOf, type InboxRow, type ReturnedFiling } from '../types'
 import { AttachmentCountButton } from './AttachmentPeek'
+import { ReturnedFilingBadge } from './ReturnedFilingBadge'
 
 /** 来源类型 → 卡片左上角图标（与行版同一套映射） */
 function SourceIcon({ row }: { row: InboxRow }) {
@@ -64,6 +65,7 @@ export const InboxCardItem = memo(function InboxCardItem({
   active,
   onSelect,
   onPreview,
+  returnedFiling,
 }: {
   row: InboxRow
   /** 当前在详情抽屉里打开的那条 */
@@ -71,10 +73,13 @@ export const InboxCardItem = memo(function InboxCardItem({
   onSelect: (row: InboxRow) => void
   /** 点附件份数胶囊：预览第一份附件（弹窗由列表层统一持有，见 InboxList） */
   onPreview: (row: InboxRow, index: number) => void
+  /** 这条消息的回传件归位台账（由 InboxList 按页批量取好后逐卡下发，卡内不发请求） */
+  returnedFiling?: ReturnedFiling
 }) {
   const packSource = isPackSource(row)
   const converted = Boolean(row.converted_message_id)
   const convertible = canConvert(row)
+  const badge = returnedBadgeOf(row, returnedFiling)
   const attachments = row.attachments ?? []
   const subject = row.subject || '(无主题)'
   const subtitle = rowSubtitle(row)
@@ -167,6 +172,14 @@ export const InboxCardItem = memo(function InboxCardItem({
       <div className="truncate text-[11px] text-muted-foreground @max-[643px]:hidden" title={subtitle}>
         {subtitle}
       </div>
+
+      {/* 归位徽标单独一行：案件名最多 12 字（约 130px），塞进底部的胶囊行后
+          与「附件份数 + 可转材料包」拼起来会超出 300px 的最小卡宽（卡片不裁切，会溢出到邻卡上）。 */}
+      {badge && (
+        <div className="flex min-w-0">
+          <ReturnedFilingBadge badge={badge} />
+        </div>
+      )}
 
       <div className="mt-auto flex items-center gap-1.5 pt-0.5">
         {attachments.length > 0 ? (

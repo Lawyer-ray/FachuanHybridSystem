@@ -22,6 +22,9 @@ from .client_payment import ClientPaymentRecord
 # contract.py - 合同核心模型和枚举
 from .contract import Contract, ContractStatus, FeeMode
 
+# contract_oa_backfill_bot.py - OA案号回填机器人
+from .contract_oa_backfill_bot import ContractOaBackfillBot
+
 # contract_oa_sync_session.py - OA同步会话
 from .contract_oa_sync_session import ContractOASyncSession, ContractOASyncStatus
 

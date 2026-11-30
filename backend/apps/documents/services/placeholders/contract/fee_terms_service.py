@@ -122,7 +122,16 @@ class FeeTermsService(BasePlaceholderService):
             return "本合同签订之日起5日内，甲方向乙方一次性支付律师费  ,000元（大写：人民币    整）。"
 
     def _generate_semi_risk_fee_terms(self, contract: Any) -> str:
-        """生成半风险收费条款"""
+        """生成半风险收费条款。
+
+        ═══ 为什么先看 custom_terms ═══
+        原先只有 CUSTOM 分支读 custom_terms，半/全风险分支完全忽略它——律师在
+        编辑页写的自定义条款（含 AI 起草的措辞）生成合同时**根本不会出现**，
+        等于写进黑洞。条款是合同正文，律师显式写下的表述必须优先于模板。
+        """
+        custom = (getattr(contract, "custom_terms", "") or "").strip()
+        if custom:
+            return custom
         fixed_amount = getattr(contract, "fixed_amount", None)
         risk_rate = getattr(contract, "risk_rate", None)
 
@@ -139,7 +148,10 @@ class FeeTermsService(BasePlaceholderService):
         )
 
     def _generate_full_risk_fee_terms(self, contract: Any) -> str:
-        """生成全风险收费条款"""
+        """生成全风险收费条款。custom_terms 非空时优先（同半风险分支的理由）。"""
+        custom = (getattr(contract, "custom_terms", "") or "").strip()
+        if custom:
+            return custom
         risk_rate = getattr(contract, "risk_rate", None)
         risk_rate_str = str(risk_rate) if risk_rate else "[风险比例待定]"
 

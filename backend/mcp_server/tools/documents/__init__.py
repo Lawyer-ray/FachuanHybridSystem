@@ -74,6 +74,13 @@ from mcp_server.tools.documents.preservation import (
     download_full_preservation_package,
     download_preservation_application,
 )
+from mcp_server.tools.documents.preservation_renewal import (
+    extract_renewal_draft,
+    list_renewal_records,
+    render_renewal_application,
+    resolve_renewal_window,
+    update_renewal_draft,
+)
 from mcp_server.tools.documents.template_ops import (
     delete_document_template,
     extract_template_placeholders,
@@ -133,6 +140,11 @@ __all__ = [
     "download_preservation_application",
     "download_delay_delivery_application",
     "download_full_preservation_package",
+    "extract_renewal_draft",
+    "update_renewal_draft",
+    "resolve_renewal_window",
+    "render_renewal_application",
+    "list_renewal_records",
     # 外部模板
     "analyze_template",
     "confirm_mappings",

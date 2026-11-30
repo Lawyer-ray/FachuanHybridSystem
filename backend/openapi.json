@@ -11202,6 +11202,98 @@
         ]
       }
     },
+    "/api/v1/contracts/oa-backfill-bot": {
+      "get": {
+        "operationId": "apps_contracts_api_oa_backfill_bot_api_get_oa_backfill_bot",
+        "summary": "Get Oa Backfill Bot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaBackfillBotOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "读当前登录人的机器人配置（没配置过返回 `exists=False` 的空壳，不建库）。",
+        "tags": [
+          "律所OA案号机器人"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "apps_contracts_api_oa_backfill_bot_api_save_oa_backfill_bot",
+        "summary": "Save Oa Backfill Bot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaBackfillBotOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "保存时间起点 / 频率 / 开关，返回保存后的完整状态（间隔越界等由 service 判并抛 400）。",
+        "tags": [
+          "律所OA案号机器人"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OaBackfillBotIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/oa-backfill-bot/run": {
+      "post": {
+        "operationId": "apps_contracts_api_oa_backfill_bot_api_run_oa_backfill_bot",
+        "summary": "Run Oa Backfill Bot",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaBackfillBotRunOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "立即跑一次（异步）：提交后台任务后返回会话 id，已有进行中的同步则直接返回那一个。",
+        "tags": [
+          "律所OA案号机器人"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/intake/options": {
       "get": {
         "operationId": "apps_contracts_api_intake_api_intake_options_view",
@@ -11272,6 +11364,75 @@
                 ],
                 "title": "MultiPartBodyParams",
                 "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/conflicts/check": {
+      "post": {
+        "operationId": "apps_contracts_api_conflict_api_check_contract_conflicts",
+        "summary": "Check Contract Conflicts",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "按当事人名称批量检索利益冲突（律所 OA「案件预检」）。",
+        "tags": [
+          "合同利冲"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConflictCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/contracts/fee-clause/draft": {
+      "post": {
+        "operationId": "apps_contracts_api_fee_clause_api_draft_fee_clause",
+        "summary": "Draft Fee Clause",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeeClauseDraftOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "按当前案子事实起草一份风险代理收费条款。\n\n不做权限判定：起草只读上下文、不写库，任何能打开新建/编辑页的律师都该用得上。\n真正改合同收费字段另有 `confirm_finance` + 管理员那道门（见 `contract_api`）。",
+        "tags": [
+          "合同收费条款"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeeClauseDraftIn"
               }
             }
           },
@@ -12924,6 +13085,149 @@
         "tags": [
           "AI工具",
           "性能监控"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/automation/reports": {
+      "get": {
+        "operationId": "apps_automation_api_automation_report_api_list_automation_reports",
+        "summary": "List Automation Reports",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "schema": {
+              "default": 7,
+              "title": "Days",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationReportListOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "读当前登录人最近 `days` 天的汇报（默认 7 天，越界值由 service 夹紧）。",
+        "tags": [
+          "机器人汇报"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/automation/reports/ack-all": {
+      "post": {
+        "operationId": "apps_automation_api_automation_report_api_ack_all_automation_reports",
+        "summary": "Ack All Automation Reports",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationReportAckOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把自己的汇报全部标已读（没有未读时也是成功：`ok=True`、`unread=0`）。",
+        "tags": [
+          "机器人汇报"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/automation/reports/{report_id}/ack": {
+      "post": {
+        "operationId": "apps_automation_api_automation_report_api_ack_automation_report",
+        "summary": "Ack Automation Report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "schema": {
+              "title": "Report Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationReportAckOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把一条汇报标已读；不存在或不属于本人一律 400（归属判断在 service，不在这里查库）。",
+        "tags": [
+          "机器人汇报"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/automation/reports/{report_id}": {
+      "delete": {
+        "operationId": "apps_automation_api_automation_report_api_delete_automation_report",
+        "summary": "Delete Automation Report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "report_id",
+            "schema": {
+              "title": "Report Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationReportAckOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "删除一条汇报；不存在或不属于本人一律 400（归属判断在 service）。",
+        "tags": [
+          "机器人汇报"
         ],
         "security": [
           {
@@ -17818,6 +18122,167 @@
         "tags": [
           "收件箱"
         ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/messages/{message_id}/file-to-case": {
+      "post": {
+        "operationId": "apps_message_hub_api_inbox_api_file_message_to_case",
+        "summary": "File Message To Case",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "title": "Message Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileToCaseOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把这条消息的回传件（客户盖章后扫描件）排队做「切单份 → 认案 → 落到案件文件夹」。\n\n**入队而不是同步**：这一条要跑整本 OCR + AI 分段（分钟级），HTTP 请求里跑必超时。\n结论看 ``GET /returned-filings``（``filed`` / ``needs_confirm`` / ``failed``）。\n\n幂等：这条消息已有 ``filed`` 台账时任务内直接返回既有结果，不会把同一批文书再切一遍。",
+        "tags": [
+          "收件箱"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/returned-filings": {
+      "get": {
+        "operationId": "apps_message_hub_api_inbox_api_list_returned_filings",
+        "summary": "List Returned Filings",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "default": "",
+              "title": "Status",
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "case_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case Id"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "message_ids",
+            "schema": {
+              "default": "",
+              "title": "Message Ids",
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnedFilingListOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "回传件归位台账（默认最近 50 条，可按状态 / 案件 / 消息 id 集合过滤）。\n\n权限：只列**当前用户可见来源**的台账（与收件箱列表同一口径，见\n``inbox_access.visible_sources_qs``）。\n\n``message_ids``（逗号分隔的收件箱消息 id）：收件箱行上的归位徽标只关心**当前这一页**\n的消息。不带它就得把整本台账拉下来再在前端丢——台账会随回传邮件一直增长。",
+        "tags": [
+          "收件箱"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/returned-filings/{filing_id}/confirm": {
+      "post": {
+        "operationId": "apps_message_hub_api_inbox_api_confirm_returned_filing",
+        "summary": "Confirm Returned Filing",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filing_id",
+            "schema": {
+              "title": "Filing Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReturnedFilingOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "人工指定案件，把这批回传件归档进该案卷宗（**同步执行**）。\n\n同步而不是入队：律师点的就是「放进这个案子」，落到哪个目录要立刻看得见。用的是台账里\n存的分段页区间，不再重跑分段——重跑会让结果与队列里看到的不一致。\n台账按 ``inbox_message`` 的来源判权限（请求人必须是来源的拥有者）。",
+        "tags": [
+          "收件箱"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnedFilingConfirmIn"
+              }
+            }
+          },
+          "required": true
+        },
         "security": [
           {
             "JWTOrSessionAuth": []
@@ -22806,6 +23271,442 @@
         ]
       }
     },
+    "/api/v1/documents/preservation-renewal/extract": {
+      "post": {
+        "operationId": "apps_documents_api_preservation_renewal_api_extract_renewal_draft",
+        "summary": "上传法院文书，识别续封申请书要素",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewalDraft"
+                }
+              }
+            }
+          }
+        },
+        "description": "多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。\n\n只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。",
+        "tags": [
+          "续封申请书"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "files": {
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "title": "Files",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "files"
+                ],
+                "title": "FileParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/extract/stream": {
+      "post": {
+        "operationId": "apps_documents_api_preservation_renewal_api_extract_renewal_draft_stream",
+        "summary": "上传法院文书，流式回报进度并返回要素",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "与 ``/extract`` 同样的结果，但边做边报阶段（NDJSON 一行一个事件）。\n\n为什么单独一个端点而不是把 ``/extract`` 改成流式：MCP 工具与脚本要的是一口一个 JSON，\n流式对他们只有坏处。前端要的是「别让律师盯着转圈猜是不是卡死」，所以两条路并存，\n共用同一个 ``extract_draft``。\n\n事件形态：``{\"stage\": \"...\", \"percent\": 62}`` → 最终 ``{\"draft\": {...}}``，\n或 ``{\"error\": \"...\"}``。抽取放在守护线程里跑，主线程只负责把队列里的阶段转发出去——\nDjango 的同步 ORM 调用不能直接写在生成器里，否则整个响应会被 worker 线程锁住。",
+        "tags": [
+          "续封申请书"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "files": {
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "title": "Files",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "files"
+                ],
+                "title": "FileParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/party-diff": {
+      "post": {
+        "operationId": "apps_documents_api_preservation_renewal_api_diff_renewal_parties",
+        "summary": "比对识别出的当事人与系统档案",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartyDiffListOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "列出与系统档案不一致的当事人字段（没对上的当事人直接不返回）。\n\n只提示，不改任何数据：识别可能是 OCR 错，档案也可能是旧的，谁对只有律师知道。",
+        "tags": [
+          "续封申请书"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewalDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/party-sync": {
+      "post": {
+        "operationId": "apps_documents_api_preservation_renewal_api_sync_renewal_parties",
+        "summary": "把律师确认过的当事人信息写回系统档案",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartySyncOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "写回当事人档案（只补非空字段；与档案相同的值不会产生 UPDATE）。\n\n这是本域唯一会改**业务数据**的端点——续封申请书本身只留痕，不动别人。\n传什么写什么，所以前端必须只把律师点过「写回」的字段送进来。",
+        "tags": [
+          "续封申请书"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartySyncIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/render": {
+      "post": {
+        "operationId": "apps_documents_api_preservation_renewal_api_render_renewal_draft",
+        "summary": "按要素渲染续封申请书 docx",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "record_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Record Id"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "请求体就是 ``/extract`` 的响应（用户在预览里改完原样回传），返回 docx 文件流。\n\n本次调用会留一条 ``status=success`` 的记录（含产物文件与最终 draft）。",
+        "tags": [
+          "续封申请书"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewalDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/render/attached": {
+      "post": {
+        "operationId": "apps_documents_api_preservation_renewal_api_render_renewal_draft_attached",
+        "summary": "按要素渲染续封申请书，并把原始文书逐页附在文末",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "multipart：``draft`` 是 JSON 字符串，``files`` 是原件（PDF/图片会被逐页转图贴上）。\n\n为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），\n而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。",
+        "tags": [
+          "续封申请书"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "title": "MultiPartBodyParams",
+                "type": "object",
+                "properties": {
+                  "draft": {
+                    "title": "Draft",
+                    "type": "string"
+                  },
+                  "record_id": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Record Id"
+                  },
+                  "files": {
+                    "default": [],
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "title": "Files",
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "draft"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/records": {
+      "get": {
+        "operationId": "apps_documents_api_preservation_renewal_api_list_renewal_records",
+        "summary": "续封申请书留痕列表",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewalRecordListOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "普通律师只看自己建的记录，管理员/超管看全量。",
+        "tags": [
+          "续封申请书"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/records/{record_id}/draft": {
+      "get": {
+        "operationId": "apps_documents_api_preservation_renewal_api_get_renewal_record_draft",
+        "summary": "取回留痕里的要素并继续编辑",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "schema": {
+              "title": "Record Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewalDraft"
+                }
+              }
+            }
+          }
+        },
+        "description": "把某条留痕的 ``draft_json`` 还原成要素，供律师接着改、重新生成。\n\n``status=draft`` 的记录只有识别没有产物，原来在历史里只剩「删除」一个动作——\n律师识别完关掉弹窗就再也回不去了，这条端点补的就是那个缺口。",
+        "tags": [
+          "续封申请书"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/records/{record_id}/download": {
+      "get": {
+        "operationId": "apps_documents_api_preservation_renewal_api_download_renewal_record",
+        "summary": "下载留痕里的续封申请书",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "schema": {
+              "title": "Record Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "续封申请书"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/records/{record_id}": {
+      "delete": {
+        "operationId": "apps_documents_api_preservation_renewal_api_delete_renewal_record",
+        "summary": "删除一条续封申请书留痕",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "schema": {
+              "title": "Record Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "删除留痕及其产物文件。别人的记录返回 404（与不存在一致，不泄露 id 是否存在）。",
+        "tags": [
+          "续封申请书"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/documents/cases/{case_id}/templates/{template_id}/download": {
       "post": {
         "operationId": "apps_documents_api_case_template_download_api_download_case_template",
@@ -23436,6 +24337,311 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AICrossExamRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/evidence/cases/{case_id}/lists": {
+      "get": {
+        "operationId": "apps_evidence_api_evidence_case_api_list_case_evidence_lists",
+        "summary": "List Case Evidence Lists",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "schema": {
+              "title": "Case Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceCaseListsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "案件下全部证据清单摘要，按 `order` 升序。",
+        "tags": [
+          "证据管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/evidence/lists/{list_id}": {
+      "get": {
+        "operationId": "apps_evidence_api_evidence_case_api_get_evidence_list_detail",
+        "summary": "Get Evidence List Detail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list_id",
+            "schema": {
+              "title": "List Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceListDetailOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "单张清单 + 其全部明细（明细按序号升序）。",
+        "tags": [
+          "证据管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/evidence/lists/{list_id}/audit": {
+      "get": {
+        "operationId": "apps_evidence_api_evidence_case_api_get_evidence_list_audit",
+        "summary": "Get Evidence List Audit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list_id",
+            "schema": {
+              "title": "List Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceAuditOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "清单体检：红/黄计数 + 逐条发现（`item_id` 为空表示清单级问题）。",
+        "tags": [
+          "证据管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/evidence/lists/{list_id}/items": {
+      "post": {
+        "operationId": "apps_evidence_api_evidence_case_api_create_evidence_item",
+        "summary": "Create Evidence Item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "list_id",
+            "schema": {
+              "title": "List Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceItemOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "新增一条证据明细，回填落库后的明细（含新 `id` 与序号）。",
+        "tags": [
+          "证据管理"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceItemIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/evidence/items/{item_id}": {
+      "patch": {
+        "operationId": "apps_evidence_api_evidence_case_api_update_evidence_item",
+        "summary": "Update Evidence Item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "schema": {
+              "title": "Item Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceItemOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "改一条证据明细；只落显式传了的字段（`exclude_unset`），未传的保持原值。\n\n`exclude_none` 同时生效：前端传 `null` 不能变成「把这个非空列置空」，\n要清空请传空串。",
+        "tags": [
+          "证据管理"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceItemPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "apps_evidence_api_evidence_case_api_delete_evidence_item",
+        "summary": "Delete Evidence Item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "schema": {
+              "title": "Item Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "删一条证据明细（文件清理由写服务负责）。",
+        "tags": [
+          "证据管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/evidence/items/{item_id}/file": {
+      "post": {
+        "operationId": "apps_evidence_api_evidence_case_api_replace_evidence_item_file",
+        "summary": "Replace Evidence Item File",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "schema": {
+              "title": "Item Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceItemOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "给明细换一份证据文件，回填改名/大小/哈希/页数等解析后的字段。",
+        "tags": [
+          "证据管理"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "format": "binary",
+                    "title": "File",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "title": "FileParams",
+                "type": "object"
               }
             }
           },
@@ -44771,6 +45977,120 @@
         "title": "OaLinkIn",
         "type": "object"
       },
+      "OaBackfillBotOut": {
+        "description": "机器人当前状态；键与 service 的 `build_payload` 一一对应，前端直接摊平用。",
+        "properties": {
+          "exists": {
+            "default": false,
+            "title": "Exists",
+            "type": "boolean"
+          },
+          "is_enabled": {
+            "default": false,
+            "title": "Is Enabled",
+            "type": "boolean"
+          },
+          "watch_since": {
+            "default": "",
+            "title": "Watch Since",
+            "type": "string"
+          },
+          "interval_minutes": {
+            "default": 1440,
+            "title": "Interval Minutes",
+            "type": "integer"
+          },
+          "schedule_name": {
+            "default": "",
+            "title": "Schedule Name",
+            "type": "string"
+          },
+          "last_run_at": {
+            "default": "",
+            "title": "Last Run At",
+            "type": "string"
+          },
+          "last_finished_at": {
+            "default": "",
+            "title": "Last Finished At",
+            "type": "string"
+          },
+          "last_summary": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Last Summary",
+            "type": "object"
+          },
+          "consecutive_failures": {
+            "default": 0,
+            "title": "Consecutive Failures",
+            "type": "integer"
+          },
+          "disabled_reason": {
+            "default": "",
+            "title": "Disabled Reason",
+            "type": "string"
+          },
+          "active_session": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Session"
+          }
+        },
+        "title": "OaBackfillBotOut",
+        "type": "object"
+      },
+      "OaBackfillBotIn": {
+        "description": "保存机器人设置。`watch_since` 空串表示从此刻起算，不回填历史合同。",
+        "properties": {
+          "watch_since": {
+            "default": "",
+            "title": "Watch Since",
+            "type": "string"
+          },
+          "interval_minutes": {
+            "default": 1440,
+            "title": "Interval Minutes",
+            "type": "integer"
+          },
+          "is_enabled": {
+            "default": true,
+            "title": "Is Enabled",
+            "type": "boolean"
+          }
+        },
+        "title": "OaBackfillBotIn",
+        "type": "object"
+      },
+      "OaBackfillBotRunOut": {
+        "description": "手动触发的结果：会话 id 即前端轮询进度用的句柄，`status` 是提交后的初始状态。",
+        "properties": {
+          "session_id": {
+            "default": 0,
+            "title": "Session Id",
+            "type": "integer"
+          },
+          "status": {
+            "default": "",
+            "title": "Status",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "title": "OaBackfillBotRunOut",
+        "type": "object"
+      },
       "IntakeOptionsOut": {
         "properties": {
           "models": {
@@ -44832,6 +46152,178 @@
           }
         },
         "title": "IntakeAnalyzeOut",
+        "type": "object"
+      },
+      "ConflictCheckIn": {
+        "description": "利冲预检入参。",
+        "properties": {
+          "names": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          },
+          "side": {
+            "default": "PRINCIPAL",
+            "title": "Side",
+            "type": "string"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          }
+        },
+        "title": "ConflictCheckIn",
+        "type": "object"
+      },
+      "FeeClauseDraftOut": {
+        "description": "起草结果。\n\n``source`` 取值：\n\n- ``ai``：AI 在骨架上补写后的条款；\n- ``template``：模板骨架（本来就不需要 AI，或 AI 失败回落，看 ``warnings``）；\n- ``blocked``：风险代理禁区拦截——此时 ``text`` 为空，原因在 ``reasons``、替代方案在 ``suggest``。",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "added": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "blocked": {
+            "default": false,
+            "title": "Blocked",
+            "type": "boolean"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "suggest": {
+            "default": "",
+            "title": "Suggest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "source"
+        ],
+        "title": "FeeClauseDraftOut",
+        "type": "object"
+      },
+      "FeeClauseDraftIn": {
+        "description": "起草一份风险代理收费条款所需的表单字段。\n\n**没有 ``fee_mode``**：本接口只起草风险代理条款；固定/半风险条款由既有\n``fee_terms_service`` 按合同对象生成。",
+        "properties": {
+          "case_type": {
+            "default": "",
+            "title": "Case Type",
+            "type": "string"
+          },
+          "risk_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk Rate"
+          },
+          "fixed_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed Amount"
+          },
+          "custom_terms": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Terms"
+          },
+          "our_party": {
+            "default": "",
+            "title": "Our Party",
+            "type": "string"
+          },
+          "other_party": {
+            "default": "",
+            "title": "Other Party",
+            "type": "string"
+          },
+          "cause": {
+            "default": "",
+            "title": "Cause",
+            "type": "string"
+          },
+          "target_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Amount"
+          },
+          "extra_requirements": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Extra Requirements",
+            "type": "array"
+          }
+        },
+        "title": "FeeClauseDraftIn",
         "type": "object"
       },
       "DocumentProcessOut": {
@@ -46232,6 +47724,110 @@
           "new_stem"
         ],
         "title": "CourtSmsDocumentRenameIn",
+        "type": "object"
+      },
+      "AutomationReportItemOut": {
+        "description": "一条汇报；键与 `AutomationReportService.list_reports` 的条目逐字对齐。",
+        "properties": {
+          "id": {
+            "default": 0,
+            "title": "Id",
+            "type": "integer"
+          },
+          "kind": {
+            "default": "",
+            "title": "Kind",
+            "type": "string"
+          },
+          "source_label": {
+            "default": "",
+            "title": "Source Label",
+            "type": "string"
+          },
+          "level": {
+            "default": "info",
+            "title": "Level",
+            "type": "string"
+          },
+          "report_date": {
+            "default": "",
+            "title": "Report Date",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Counts",
+            "type": "object"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "run_count": {
+            "default": 0,
+            "title": "Run Count",
+            "type": "integer"
+          },
+          "is_unread": {
+            "default": false,
+            "title": "Is Unread",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "default": "",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "title": "AutomationReportItemOut",
+        "type": "object"
+      },
+      "AutomationReportListOut": {
+        "description": "窗口内的汇报列表 + 未读数（`unread` 是首页小红点的唯一来源）。",
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AutomationReportItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "unread": {
+            "default": 0,
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "title": "AutomationReportListOut",
+        "type": "object"
+      },
+      "AutomationReportAckOut": {
+        "description": "标记已读的结果：`ok` 表示这次操作生效，`unread` 是操作后窗口内的未读数。",
+        "properties": {
+          "ok": {
+            "default": false,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "unread": {
+            "default": 0,
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "title": "AutomationReportAckOut",
         "type": "object"
       },
       "TaskSubmitResponseSchema": {
@@ -51302,6 +52898,199 @@
         "title": "ArchiveMessageOut",
         "type": "object"
       },
+      "FileToCaseOut": {
+        "description": "回传件归位的入队回执。\n\n只在**入队成功**时返回 ``queued=True``：这条路要跑整本 OCR + AI 分段（分钟级），\nHTTP 里同步跑必超时。结论（归到了哪个案，还是进了待归位队列）看\n``GET /inbox/returned-filings``。",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "queued": {
+            "default": true,
+            "title": "Queued",
+            "type": "boolean"
+          }
+        },
+        "title": "FileToCaseOut",
+        "type": "object"
+      },
+      "ReturnedFilingCandidateOut": {
+        "description": "一条认案候选（人工确认时按它点）。",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "case_id",
+          "name",
+          "reason",
+          "score"
+        ],
+        "title": "ReturnedFilingCandidateOut",
+        "type": "object"
+      },
+      "ReturnedFilingListOut": {
+        "description": "台账列表（默认最近 50 条，可按状态 / 案件过滤）。",
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ReturnedFilingOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "ReturnedFilingListOut",
+        "type": "object"
+      },
+      "ReturnedFilingOut": {
+        "description": "回传件归位台账的一条。\n\n``status`` 三态：\n- ``filed``：已切份并写进案件卷宗，``folder_path`` / ``files`` 是实际落点；\n- ``needs_confirm``：认不出案件（或多案号、当事人不唯一），``candidates`` 是给人点的；\n- ``failed``：处理出错，``error`` 是原因（明细看服务日志）。\n\n``matched_by`` 记录的是**自动认案**的判断，人工确认后不会改写它。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "inbox_message_id": {
+            "title": "Inbox Message Id",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_label": {
+            "title": "Status Label",
+            "type": "string"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "case_name": {
+            "default": "",
+            "title": "Case Name",
+            "type": "string"
+          },
+          "matched_by": {
+            "default": "",
+            "title": "Matched By",
+            "type": "string"
+          },
+          "folder_path": {
+            "default": "",
+            "title": "Folder Path",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "segments": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ReturnedFilingSegmentOut"
+            },
+            "title": "Segments",
+            "type": "array"
+          },
+          "candidates": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ReturnedFilingCandidateOut"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "error": {
+            "default": "",
+            "title": "Error",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "inbox_message_id",
+          "status",
+          "status_label",
+          "created_at"
+        ],
+        "title": "ReturnedFilingOut",
+        "type": "object"
+      },
+      "ReturnedFilingSegmentOut": {
+        "description": "台账里的一段（从多页扫描件里切出来的单份文书）。\n\n``page_start``/``page_end`` 是确认归位时重放切份的唯一依据，前端只展示不重算。",
+        "properties": {
+          "order": {
+            "title": "Order",
+            "type": "integer"
+          },
+          "page_start": {
+            "title": "Page Start",
+            "type": "integer"
+          },
+          "page_end": {
+            "title": "Page End",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order",
+          "page_start",
+          "page_end",
+          "label"
+        ],
+        "title": "ReturnedFilingSegmentOut",
+        "type": "object"
+      },
+      "ReturnedFilingConfirmIn": {
+        "description": "人工确认归位：指定这批回传件属于哪个案件。",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "title": "ReturnedFilingConfirmIn",
+        "type": "object"
+      },
       "FolderBrowseEntryOut": {
         "description": "一个可选的本地子目录。",
         "properties": {
@@ -51574,6 +53363,18 @@
             ],
             "title": "Auto Archive Since"
           },
+          "auto_case_file_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Case File Since"
+          },
           "imap_host": {
             "title": "Imap Host",
             "type": "string"
@@ -51624,6 +53425,7 @@
           "sync_since",
           "auto_archive_root",
           "auto_archive_since",
+          "auto_case_file_since",
           "imap_host",
           "imap_account",
           "sender_whitelist",
@@ -51770,6 +53572,18 @@
               }
             ],
             "title": "Auto Archive Since"
+          },
+          "auto_case_file_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Case File Since"
           },
           "imap_host": {
             "anyOf": [
@@ -55865,6 +57679,406 @@
         "title": "CombinedPowerOfAttorneyIn",
         "type": "object"
       },
+      "Measure": {
+        "description": "一笔被保全的财产（= 台账里的一行）。\n\n``term_months=0`` 表示文书没期限、调用方也没指定，由 ``term_rules`` 按\n``asset_type`` 带出法定上限。之所以允许 0 而不是直接给默认值，是为了让\n「文书明写了期限」和「我们按法定上限猜的」在数据上可区分。",
+        "properties": {
+          "debtor": {
+            "default": "",
+            "title": "Debtor",
+            "type": "string"
+          },
+          "asset_type": {
+            "default": "bank_deposit",
+            "enum": [
+              "bank_deposit",
+              "online_funds",
+              "real_estate",
+              "movable",
+              "equity",
+              "other"
+            ],
+            "title": "Asset Type",
+            "type": "string"
+          },
+          "institution": {
+            "default": "",
+            "title": "Institution",
+            "type": "string"
+          },
+          "account_tail": {
+            "default": "",
+            "title": "Account Tail",
+            "type": "string"
+          },
+          "asset_detail": {
+            "default": "",
+            "title": "Asset Detail",
+            "type": "string"
+          },
+          "freeze_start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freeze Start"
+          },
+          "term_months": {
+            "default": 0,
+            "title": "Term Months",
+            "type": "integer"
+          },
+          "freeze_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freeze End"
+          },
+          "derivation": {
+            "default": "manual",
+            "enum": [
+              "text",
+              "computed",
+              "manual"
+            ],
+            "title": "Derivation",
+            "type": "string"
+          }
+        },
+        "title": "Measure",
+        "type": "object"
+      },
+      "Person": {
+        "description": "当事人（申请人或被申请人）。\n\n``id_number`` 一个字段承担两种含义（自然人=身份证号、法人=统一社会信用代码），\n与 ``client.Client.id_number`` 的口径保持一致——那边也是同一列存两种号。",
+        "properties": {
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "client_type": {
+            "default": "legal",
+            "enum": [
+              "legal",
+              "natural"
+            ],
+            "title": "Client Type",
+            "type": "string"
+          },
+          "id_number": {
+            "default": "",
+            "title": "Id Number",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "title": "Address",
+            "type": "string"
+          },
+          "credit_code": {
+            "default": "",
+            "title": "Credit Code",
+            "type": "string"
+          },
+          "legal_rep": {
+            "default": "",
+            "title": "Legal Rep",
+            "type": "string"
+          },
+          "phone": {
+            "default": "",
+            "title": "Phone",
+            "type": "string"
+          }
+        },
+        "title": "Person",
+        "type": "object"
+      },
+      "RenewalDraft": {
+        "description": "一份（或一批）文书抽出来的全部填表要素。\n\n这个对象同时是：``/extract`` 的响应、``/render`` 的请求、留痕表的 ``draft_json``。\n三处同一个形状，前端改完直接回传，不需要再定义第二套 DTO。",
+        "properties": {
+          "court_name": {
+            "default": "",
+            "title": "Court Name",
+            "type": "string"
+          },
+          "execution_number": {
+            "default": "",
+            "title": "Execution Number",
+            "type": "string"
+          },
+          "ruling_number": {
+            "default": "",
+            "title": "Ruling Number",
+            "type": "string"
+          },
+          "ruling_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ruling Date"
+          },
+          "applicant": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Person"
+              }
+            ]
+          },
+          "respondents": {
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            },
+            "title": "Respondents",
+            "type": "array"
+          },
+          "measures": {
+            "items": {
+              "$ref": "#/components/schemas/Measure"
+            },
+            "title": "Measures",
+            "type": "array"
+          },
+          "facts_paragraph": {
+            "default": "",
+            "title": "Facts Paragraph",
+            "type": "string"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "degraded": {
+            "default": false,
+            "title": "Degraded",
+            "type": "boolean"
+          }
+        },
+        "title": "RenewalDraft",
+        "type": "object"
+      },
+      "PartyDiffFieldOut": {
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "current": {
+            "title": "Current",
+            "type": "string"
+          },
+          "incoming": {
+            "title": "Incoming",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "current",
+          "incoming"
+        ],
+        "title": "PartyDiffFieldOut",
+        "type": "object"
+      },
+      "PartyDiffListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PartyDiffOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "PartyDiffListOut",
+        "type": "object"
+      },
+      "PartyDiffOut": {
+        "description": "一条「识别结果 vs 系统档案」的差异。",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "client_id": {
+            "title": "Client Id",
+            "type": "integer"
+          },
+          "client_name": {
+            "title": "Client Name",
+            "type": "string"
+          },
+          "matched_by": {
+            "title": "Matched By",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/PartyDiffFieldOut"
+            },
+            "title": "Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "role",
+          "index",
+          "client_id",
+          "client_name",
+          "matched_by",
+          "fields"
+        ],
+        "title": "PartyDiffOut",
+        "type": "object"
+      },
+      "PartySyncOut": {
+        "properties": {
+          "updated": {
+            "title": "Updated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "title": "PartySyncOut",
+        "type": "object"
+      },
+      "PartySyncIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PartySyncItemIn"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "PartySyncIn",
+        "type": "object"
+      },
+      "PartySyncItemIn": {
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "integer"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "object"
+          }
+        },
+        "required": [
+          "client_id",
+          "fields"
+        ],
+        "title": "PartySyncItemIn",
+        "type": "object"
+      },
+      "RenewalRecordListOut": {
+        "description": "留痕列表响应。``total`` 是筛选后的总数，前端据此显示「共 N 条」。",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RenewalRecordOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "RenewalRecordListOut",
+        "type": "object"
+      },
+      "RenewalRecordOut": {
+        "description": "留痕列表项，与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "original_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Original Names",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "error_message": {
+            "title": "Error Message",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "original_names",
+          "status",
+          "error_message",
+          "created_at"
+        ],
+        "title": "RenewalRecordOut",
+        "type": "object"
+      },
       "FillRequestSchema": {
         "description": "填充请求体",
         "properties": {
@@ -56108,6 +58322,517 @@
           }
         },
         "title": "AICrossExamRequest",
+        "type": "object"
+      },
+      "EvidenceCaseListsOut": {
+        "description": "案件下全部清单摘要。`case_name` 一并回填，前端不必再查一次案件。",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "integer"
+          },
+          "case_name": {
+            "title": "Case Name",
+            "type": "string"
+          },
+          "lists": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceListSummaryOut"
+            },
+            "title": "Lists",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "case_name",
+          "lists"
+        ],
+        "title": "EvidenceCaseListsOut",
+        "type": "object"
+      },
+      "EvidenceListSummaryOut": {
+        "description": "单张证据清单的摘要（含体检红/黄计数，够列表页直接用）。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "list_type": {
+            "title": "List Type",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "order": {
+            "title": "Order",
+            "type": "integer"
+          },
+          "total_pages": {
+            "title": "Total Pages",
+            "type": "integer"
+          },
+          "start_page": {
+            "title": "Start Page",
+            "type": "integer"
+          },
+          "end_page": {
+            "title": "End Page",
+            "type": "integer"
+          },
+          "start_order": {
+            "title": "Start Order",
+            "type": "integer"
+          },
+          "item_count": {
+            "title": "Item Count",
+            "type": "integer"
+          },
+          "has_merged_pdf": {
+            "title": "Has Merged Pdf",
+            "type": "boolean"
+          },
+          "page_range_display": {
+            "title": "Page Range Display",
+            "type": "string"
+          },
+          "order_range_display": {
+            "title": "Order Range Display",
+            "type": "string"
+          },
+          "audit_red": {
+            "title": "Audit Red",
+            "type": "integer"
+          },
+          "audit_yellow": {
+            "title": "Audit Yellow",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "list_type",
+          "title",
+          "order",
+          "total_pages",
+          "start_page",
+          "end_page",
+          "start_order",
+          "item_count",
+          "has_merged_pdf",
+          "page_range_display",
+          "order_range_display",
+          "audit_red",
+          "audit_yellow"
+        ],
+        "title": "EvidenceListSummaryOut",
+        "type": "object"
+      },
+      "EvidenceItemOut": {
+        "description": "单条证据明细。\n\n`has_file` 单独给一个布尔：前端判「有没有证据文件」不必解析\n`file_name`/`file_size` 这对旧字段，也避免把文件 URL 塞进出参。\n\nOCR 全文不回传：一份清单可能几十条、每条几百 KB，整页响应会被撑爆；\n体检在服务端已经拿到全文，前端只需要 `ocr_chars` 显示「已识别 N 字」。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "order": {
+            "title": "Order",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "file_size": {
+            "title": "File Size",
+            "type": "integer"
+          },
+          "page_count": {
+            "title": "Page Count",
+            "type": "integer"
+          },
+          "page_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Start"
+          },
+          "page_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page End"
+          },
+          "page_range_display": {
+            "title": "Page Range Display",
+            "type": "string"
+          },
+          "direction": {
+            "title": "Direction",
+            "type": "string"
+          },
+          "evidence_type": {
+            "title": "Evidence Type",
+            "type": "string"
+          },
+          "original_status": {
+            "title": "Original Status",
+            "type": "string"
+          },
+          "original_location": {
+            "title": "Original Location",
+            "type": "string"
+          },
+          "source_channel": {
+            "title": "Source Channel",
+            "type": "string"
+          },
+          "three_properties": {
+            "additionalProperties": true,
+            "title": "Three Properties",
+            "type": "object"
+          },
+          "cross_examination": {
+            "additionalProperties": true,
+            "title": "Cross Examination",
+            "type": "object"
+          },
+          "file_hash": {
+            "title": "File Hash",
+            "type": "string"
+          },
+          "ocr_chars": {
+            "title": "Ocr Chars",
+            "type": "integer"
+          },
+          "has_file": {
+            "title": "Has File",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "order",
+          "name",
+          "purpose",
+          "file_name",
+          "file_size",
+          "page_count",
+          "page_range_display",
+          "direction",
+          "evidence_type",
+          "original_status",
+          "original_location",
+          "source_channel",
+          "file_hash",
+          "ocr_chars",
+          "has_file",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "EvidenceItemOut",
+        "type": "object"
+      },
+      "EvidenceListDetailOut": {
+        "description": "单张清单 + 其全部明细。\n\n字段 `list` 与内置 `list` 同名，所以 `items` 的注解必须写在它前面：mypy 按类体顺序解析\n类作用域，写在后面会把同名的字段当成类型（报 `is not valid as a type`）。",
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "integer"
+          },
+          "case_name": {
+            "title": "Case Name",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "list": {
+            "$ref": "#/components/schemas/EvidenceListSummaryOut"
+          }
+        },
+        "required": [
+          "case_id",
+          "case_name",
+          "items",
+          "list"
+        ],
+        "title": "EvidenceListDetailOut",
+        "type": "object"
+      },
+      "AuditFindingOut": {
+        "description": "一条体检发现。`item_id` 为空表示问题落在清单级（如缺合并 PDF）。",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "title",
+          "detail"
+        ],
+        "title": "AuditFindingOut",
+        "type": "object"
+      },
+      "EvidenceAuditOut": {
+        "description": "清单体检结果：红/黄计数 + 全部发现。",
+        "properties": {
+          "list_id": {
+            "title": "List Id",
+            "type": "integer"
+          },
+          "red": {
+            "title": "Red",
+            "type": "integer"
+          },
+          "yellow": {
+            "title": "Yellow",
+            "type": "integer"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/AuditFindingOut"
+            },
+            "title": "Findings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "list_id",
+          "red",
+          "yellow",
+          "findings"
+        ],
+        "title": "EvidenceAuditOut",
+        "type": "object"
+      },
+      "EvidenceItemIn": {
+        "description": "新增证据明细的入参。",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "evidence_type": {
+            "default": "",
+            "title": "Evidence Type",
+            "type": "string"
+          },
+          "direction": {
+            "default": "",
+            "title": "Direction",
+            "type": "string"
+          },
+          "original_status": {
+            "default": "",
+            "title": "Original Status",
+            "type": "string"
+          },
+          "original_location": {
+            "default": "",
+            "title": "Original Location",
+            "type": "string"
+          },
+          "source_channel": {
+            "default": "",
+            "title": "Source Channel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "purpose"
+        ],
+        "title": "EvidenceItemIn",
+        "type": "object"
+      },
+      "EvidenceItemPatchIn": {
+        "description": "修改证据明细的入参：只处理 PATCH 里**显式传了**的字段。",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
+          },
+          "evidence_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Type"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "original_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Status"
+          },
+          "original_location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Location"
+          },
+          "source_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Channel"
+          },
+          "three_properties": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Three Properties"
+          },
+          "cross_examination": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cross Examination"
+          }
+        },
+        "title": "EvidenceItemPatchIn",
+        "type": "object"
+      },
+      "OkOut": {
+        "description": "无回参的写操作（删除）结果。",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "title": "OkOut",
         "type": "object"
       },
       "MessageResponse": {

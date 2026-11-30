@@ -44,6 +44,11 @@ class ConflictPartyInfo:
     contact_phone: str | None = None
 
 
+# 立案「加急理由」的默认文案（律所现行做法：立案一律走加急，理由就这一句）。
+# 可由 SystemConfig `OA_FILING_DEFAULT_URGENT_MEMO` 覆盖；见 adapter._resolve_emergency_defaults。
+URGENT_MEMO_DEFAULT = "着急将合同盖章拿给客户付款"
+
+
 @dataclass
 class CaseInfo:
     """案件信息。"""
@@ -70,6 +75,13 @@ class CaseInfo:
     start_date: str = ""  # 收案日期 yyyy-MM-dd（必填，空则取当天）
     contact_name: str = "/"  # 客户联系人姓名
     contact_phone: str = "/"  # 客户联系人电话
+    # 是否加急 / 加急理由（1=是 0=否）。
+    # 2026-11-23 审计 P08-02 曾因为「这两项硬编码在提交代码里、CaseInfo 又没有字段」
+    # 而把它们删成「不加急 + 理由留空」；2026-11-30 产品确认**恢复默认加急**，
+    # 但改成**显式字段 + 可配置默认值**：值由 adapter 从 SystemConfig 读，
+    # 调用方也能按案件覆盖——不再是一句埋在脚本里的伪造文案。
+    is_emergency: str = "1"
+    urgentmemo: str = URGENT_MEMO_DEFAULT
 
 
 @dataclass

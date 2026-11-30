@@ -467,7 +467,7 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-guid-lookup",
             )
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def lookup_oa_case_guid_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[str]:
@@ -483,7 +483,27 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-guid-lookup",
             )
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            raise RuntimeError(_friendly_error_message(exc)) from exc
+
+    def search_oa_case_candidates_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[Any]:
+        """按名称搜 OA 候选案件（带**案号**/案名/链接，纯 HTTP 只读）。
+
+        与 `lookup_oa_case_guid_by_name` 走同一条会话与回传口径，区别只在于把列表行
+        解析成候选：详情页解析不出案号，列表行里才有。
+        """
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            raise RuntimeError(f"未找到匹配凭证: 站点名称={site_name}")
+
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+        try:
+            return run_coro_sync(
+                adapter.search_case_candidates_by_name(str(case_name).strip(), credential),
+                timeout=90,
+                thread_name_prefix="oa-candidate-search",
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def lookup_oa_case_guid_by_customer_name(
@@ -501,7 +521,7 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-guid-lookup",
             )
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def fetch_oa_project_detail(
@@ -527,7 +547,7 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-project-detail",
             )
-        except Exception as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
         if detail is None:
             raise RuntimeError("未读到 OA 案件详情：律所ID 无效，或当前 OA 账号无权查看该案件")

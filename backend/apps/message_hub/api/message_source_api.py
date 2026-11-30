@@ -26,6 +26,7 @@ class MessageSourceOut(Schema):
     sync_since: str | None
     auto_archive_root: str
     auto_archive_since: datetime | None
+    auto_case_file_since: datetime | None
     imap_host: str
     imap_account: str
     sender_whitelist: str
@@ -76,6 +77,9 @@ class MessageSourceUpdateIn(Schema):
     sync_since: datetime | None = None
     auto_archive_root: str | None = None
     auto_archive_since: datetime | None = None
+    # 归位起始时间：与 auto_archive_since 分开配——自动归档只是复制附件，自动归位
+    # 会切分 + 认案 + 往案件卷宗写文件。字段集就是 update 的白名单（见 update_source）。
+    auto_case_file_since: datetime | None = None
     imap_host: str | None = None
     imap_account: str | None = None
     sender_whitelist: str | None = None

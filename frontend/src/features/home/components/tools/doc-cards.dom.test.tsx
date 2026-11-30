@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 /**
- * 三张文档处理卡的提交校验与状态机测试（jsdom）。
+ * 文档处理卡的提交校验与状态机测试（jsdom）。
  *
- * DocConvertCard（要素式转换）/ DocConverterCard（DOC→DOCX）/ DocParseCard（文档解析）
+ * DocToolCard（要素式转换 ⇄ DOC→DOCX 合并卡）/ DocParseCard（文档解析）
  * 共用同一套形态：选文件 → 校验 → 提交 → running/success/error 弹窗。
+ * 合并卡的两种模式共用一套卡头，模式切换本身在 DocToolCard.dom.test.tsx 里锁；
+ * 这里按模式把两条提交链路各走一遍。
  * 这里锁定最容易退化的部分：
  * - 未选文件时提示且不发请求
  * - 提交成功后进入 success 并触发下载/结果
@@ -48,9 +50,8 @@ vi.mock('./TemplateCombobox', () => ({
 
 import { toast } from 'sonner'
 
-import { DocConvertCard } from './DocConvertCard'
-import { DocConverterCard } from './DocConverterCard'
 import { DocParseCard } from './DocParseCard'
+import { DocToolCard } from './DocToolCard'
 
 function wrap(children: ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -62,10 +63,17 @@ function pickFile(container: HTMLElement, name = 'a.doc') {
   fireEvent.change(input, { target: { files: [new File(['x'], name)] } })
 }
 
+/** 合并卡默认落在要素式转换；DOC→DOCX 的用例先点卡头切过去 */
+function switchToDocx() {
+  fireEvent.click(screen.getByRole('button', { name: 'DOC 转 DOCX' }))
+}
+
+/** 字符串按整串相等匹配：卡头切换器的「要素式转换」本身就含「转换」二字，
+ *  用 includes 会先点到切换器而不是提交按钮（点中当前模式 = 空操作，测试假绿）。 */
 function clickByText(text: RegExp | string) {
   const btn = Array.from(document.querySelectorAll('button')).find((b) => {
-    const t = b.textContent ?? ''
-    return typeof text === 'string' ? t.includes(text) : text.test(t)
+    const t = (b.textContent ?? '').trim()
+    return typeof text === 'string' ? t === text : text.test(t)
   })
   if (!btn) throw new Error('button not found: ' + String(text))
   fireEvent.click(btn)
@@ -77,9 +85,9 @@ beforeEach(() => {
   apiMock.listConvertTemplates.mockResolvedValue([])
 })
 
-describe('DocConvertCard（要素式转换）', () => {
+describe('DocToolCard · 要素式转换', () => {
   it('未选模板时提示且不发请求', async () => {
-    const { container, unmount } = render(wrap(<DocConvertCard />))
+    const { container, unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(container.textContent).toContain('要素式转换'))
 
     clickByText('转换')
@@ -89,7 +97,7 @@ describe('DocConvertCard（要素式转换）', () => {
   })
 
   it('选了模板但未选文件时提示', async () => {
-    const { unmount } = render(wrap(<DocConvertCard />))
+    const { unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(screen.getByText('选模板')).toBeTruthy())
 
     clickByText('选模板')
@@ -101,7 +109,7 @@ describe('DocConvertCard（要素式转换）', () => {
 
   it('模板与文件齐备时提交成功', async () => {
     apiMock.convertDocument.mockResolvedValue({ blob: new Blob(['x']), filename: 'out.docx' })
-    const { container, unmount } = render(wrap(<DocConvertCard />))
+    const { container, unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(screen.getByText('选模板')).toBeTruthy())
 
     clickByText('选模板')
@@ -114,7 +122,7 @@ describe('DocConvertCard（要素式转换）', () => {
 
   it('提交失败展示后端文案', async () => {
     apiMock.convertDocument.mockRejectedValue(new Error('文件格式不支持'))
-    const { container, unmount } = render(wrap(<DocConvertCard />))
+    const { container, unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(screen.getByText('选模板')).toBeTruthy())
 
     clickByText('选模板')
@@ -126,10 +134,11 @@ describe('DocConvertCard（要素式转换）', () => {
   })
 })
 
-describe('DocConverterCard（DOC→DOCX）', () => {
+describe('DocToolCard · DOC→DOCX', () => {
   it('未选文件时提交不发请求', async () => {
-    const { container, unmount } = render(wrap(<DocConverterCard />))
-    await waitFor(() => expect(container.textContent).toContain('DOC'))
+    const { container, unmount } = render(wrap(<DocToolCard />))
+    switchToDocx()
+    await waitFor(() => expect(container.textContent).toContain('开始转换'))
 
     clickByText('开始转换')
     expect(apiMock.createConverterJob).not.toHaveBeenCalled()
@@ -139,8 +148,9 @@ describe('DocConverterCard（DOC→DOCX）', () => {
   it('选文件后提交创建转换任务', async () => {
     apiMock.createConverterJob.mockResolvedValue('job-1')
     apiMock.getConverterJob.mockResolvedValue({ status: 'completed', items: [] })
-    const { container, unmount } = render(wrap(<DocConverterCard />))
-    await waitFor(() => expect(container.textContent).toContain('DOC'))
+    const { container, unmount } = render(wrap(<DocToolCard />))
+    switchToDocx()
+    await waitFor(() => expect(container.textContent).toContain('开始转换'))
 
     pickFile(container, 'a.doc')
     clickByText('开始转换')
@@ -170,9 +180,9 @@ describe('DocParseCard（文档解析）', () => {
 
 // ============ 拖放 / 完成态 / 弹窗按钮（覆盖率补测） ============
 
-describe('DocConvertCard：拖放与完成态', () => {
+describe('DocToolCard · 要素式转换：拖放与完成态', () => {
   it('拖入文件设为当前文件', async () => {
-    const { container, unmount } = render(wrap(<DocConvertCard />))
+    const { container, unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(container.textContent).toContain('要素式转换'))
 
     const card = container.firstElementChild as HTMLElement
@@ -182,7 +192,7 @@ describe('DocConvertCard：拖放与完成态', () => {
   })
 
   it('拖入空列表不改文件', async () => {
-    const { container, unmount } = render(wrap(<DocConvertCard />))
+    const { container, unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(container.textContent).toContain('要素式转换'))
 
     const card = container.firstElementChild as HTMLElement
@@ -197,7 +207,7 @@ describe('DocConvertCard：拖放与完成态', () => {
     URL.createObjectURL = createObjUrl as never
     URL.revokeObjectURL = vi.fn() as never
 
-    const { container, unmount } = render(wrap(<DocConvertCard />))
+    const { container, unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(screen.getByText('选模板')).toBeTruthy())
     clickByText('选模板')
     pickFile(container)
@@ -210,7 +220,7 @@ describe('DocConvertCard：拖放与完成态', () => {
   })
 
   it('历史按钮打开历史弹窗', async () => {
-    const { unmount } = render(wrap(<DocConvertCard />))
+    const { unmount } = render(wrap(<DocToolCard />))
     await waitFor(() => expect(screen.getByText('选模板')).toBeTruthy())
     clickByText(/历史/)
     // 历史弹窗由 ConvertHistoryDialog 渲染；出现即说明回调链路通

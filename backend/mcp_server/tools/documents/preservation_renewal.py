@@ -1,0 +1,181 @@
+"""续封申请书 MCP tools —— 让 /bot 的 agent 与首页那张卡片走**同一套动作**。
+
+为什么不是「让 agent 自己写文书」：案号、账户尾号、冻结起止错一个就是废文书。
+所以 agent 能做的只有四件事——抽、改、算、渲染，四件都落在既有的确定性实现上，
+agent 只负责决定「先做哪件、参数是什么」。这样 agent 抽风时退化成「人点按钮」，
+不会出现两套口径。
+
+`update_renewal_draft` 是这套工具里最有用的一件：律师说「被申请人少了森力」
+「起始日是 1 月 16 号不是 19 号」，agent 只需给出字段路径与值，改完立刻重算到期日
+与缺项清单，不需要重新识别整份文书（也不用再烧一次 LLM）。
+"""
+
+from __future__ import annotations
+
+import base64
+import mimetypes
+import re
+from pathlib import Path
+from typing import Any
+
+from mcp_server.client import client
+
+#: `respondents[2].name` / `measures[0].freeze_start` / `court_name`
+_PATH_RE = re.compile(r"^(?P<field>[A-Za-z_]+)(?:\[(?P<index>\d+)\])?(?:\.(?P<key>[A-Za-z_]+))?$")
+
+
+def _content_type(name: str) -> str:
+    guessed = mimetypes.guess_type(name)[0]
+    return guessed or "application/octet-stream"
+
+
+def extract_renewal_draft(file_paths: list[str]) -> dict[str, Any]:
+    """从本机上的法院文书抽取《续封申请书》要素（可一次给多份，跨文书合并同一账户）。
+
+    file_paths 是**服务端可见的绝对路径**（如收件箱附件、案件文件夹里的文件）。
+    返回的 draft 含 missing（缺哪些字段）与 warnings；degraded=true 表示 AI 未参与、
+    字段由规则抽取，必须逐项核对。识别可能耗时数十秒（扫描件要过 OCR）。
+    """
+    files: list[tuple[str, tuple[str, bytes, str]]] = []
+    for raw in file_paths:
+        path = Path(raw).expanduser()
+        files.append(("files", (path.name, path.read_bytes(), _content_type(path.name))))
+    result: dict[str, Any] = client.upload("/documents/preservation-renewal/extract", files)
+    return result
+
+
+def update_renewal_draft(draft: dict[str, Any], changes: list[dict[str, Any]]) -> dict[str, Any]:
+    """按字段路径修正草稿，并重算到期日与缺项清单。
+
+    changes 每项形如 {"path": "measures[0].freeze_start", "value": "2025-01-16"}；
+    可改的路径：court_name / execution_number / ruling_number / ruling_date /
+    facts_paragraph / applicant.<字段> / respondents[i].<字段> / measures[i].<字段>。
+    修改 measures 的 asset_type / freeze_start / term_months 后，到期日会按
+    《民诉法解释》487 条的期限口径自动重算（derivation 变为 computed），除非显式给了 freeze_end。
+    """
+    from apps.documents.services.generation.preservation_renewal.extractor import finalize_draft
+    from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft
+
+    # 在**原始 dict** 上改，改完一次性交给 pydantic 校验。
+    # 反过来（先 model_validate 再 setattr）会绕过校验：字符串日期能原样进模型，
+    # 一直到 finalize 里算 add_months 才炸，而那时错误已经离现场很远了。
+    data: dict[str, Any] = {**draft}
+    applied: list[str] = []
+    for change in changes:
+        path = str(change.get("path") or "").strip()
+        match = _PATH_RE.match(path)
+        if match is None:
+            continue
+        field = match.group("field")
+        index = match.group("index")
+        key = match.group("key")
+        value = change.get("value")
+
+        if index is None:
+            if key is None and field in data:
+                data[field] = value
+                applied.append(path)
+            continue
+
+        collection = data.get(field)
+        if not isinstance(collection, list):
+            continue
+        position = int(index)
+        if not 0 <= position < len(collection) or key is None:
+            continue
+        row = collection[position]
+        if not isinstance(row, dict):
+            continue
+        row[key] = value
+        applied.append(path)
+
+    updated = RenewalDraft.model_validate(data)
+
+    window_changed = [
+        path for path in applied if path.endswith(("asset_type", "freeze_start", "term_months"))
+    ]
+    if not window_changed:
+        # 与时限无关的修改不需要重算，直接返回，省得把 derivation 从 text 改成 computed
+        updated.missing = finalize_draft(updated).missing
+        return {**updated.model_dump(mode="json"), "changed": applied}
+
+    # 改了期限相关字段：先清掉旧止点，让 finalize 按新起始日重算
+    for path in window_changed:
+        match = _PATH_RE.match(path)
+        if match and match.group("index") is not None:
+            updated.measures[int(match.group("index"))].freeze_end = None
+
+    result = finalize_draft(updated)
+    return {**result.model_dump(mode="json"), "changed": applied}
+
+
+def resolve_renewal_window(
+    asset_type: str,
+    freeze_start: str | None = None,
+    freeze_months: int = 0,
+    freeze_end: str | None = None,
+) -> dict[str, Any]:
+    """算一组冻结期限（不落库、不改草稿），用于回答「按一年算到期日是几号」。
+
+    asset_type 取 bank_deposit / online_funds / movable / real_estate / equity / other；
+    freeze_months 为 0 时按资产类型的法定上限（12/24/36）。返回的 derivation 说明结果是
+    文书明写（text）还是推算（computed）。
+    """
+    from datetime import date
+
+    from apps.documents.services.generation.preservation_renewal.term_rules import (
+        contradicts,
+        resolve_window,
+        term_text,
+    )
+
+    def _parse(value: str | None) -> date | None:
+        if not value:
+            return None
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            return None
+
+    start, end, derivation, months = resolve_window(
+        freeze_start=_parse(freeze_start),
+        freeze_end=_parse(freeze_end),
+        term_months=int(freeze_months or 0),
+        asset_type=asset_type,
+    )
+    return {
+        "freeze_start": start.isoformat() if start else None,
+        "freeze_end": end.isoformat() if end else None,
+        "term_months": months,
+        "term_text": term_text(months),
+        "derivation": derivation,
+        "contradicts": contradicts(freeze_start=start, freeze_end=end, term_months=months),
+    }
+
+
+def render_renewal_application(draft: dict[str, Any]) -> dict[str, Any]:
+    """用（agent 或律师确认过的）要素渲染《续封申请书》docx，返回 base64。
+
+    生成前会再跑一次数字校验口径里同样的兜底：facts_paragraph 为空时后端会自动补一段
+    标准句式，所以不必先手工拼正文。生成成功会同时留一条留痕记录供以后取回。
+    """
+    content, filename, content_type = client.download(
+        "/documents/preservation-renewal/render", method="POST", json=draft, timeout=180
+    )
+    return {
+        "filename": filename,
+        "content_type": content_type,
+        "data_base64": base64.b64encode(content).decode(),
+    }
+
+
+def list_renewal_records(status: str = "", limit: int = 20) -> dict[str, Any]:
+    """列续封申请书留痕（每次识别与每次生成各一条），用于找回之前生成的稿子。
+
+    status 可传 draft / success / failed 过滤；普通律师只看得到自己建的记录。
+    """
+    params: dict[str, Any] = {"limit": limit}
+    if status:
+        params["status"] = status
+    result: dict[str, Any] = client.get("/documents/preservation-renewal/records", params=params)
+    return result

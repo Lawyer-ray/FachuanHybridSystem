@@ -5,6 +5,7 @@ import { X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { materialPrepDetail } from '@/app/paths'
 import { SOURCE_BADGE, SOURCE_LABEL } from '../constants'
+import { useReturnedFilings } from '../hooks/use-inbox'
 import type { InboxRow } from '../types'
 import { MessageContent } from './MessageContent'
 
@@ -57,6 +58,10 @@ export function MessageDrawer({
   onConverted: (packId: number) => void
 }) {
   const navigate = useNavigate()
+  // 抽屉只开一条，单取这一条的台账：列表那份按页取回的 map 在 InboxList 里，
+  // 不上提到 InboxView 是因为抽屉不总是开着，为一个弹窗把整页台账的状态往上抬不划算。
+  const returnedFilings = useReturnedFilings([row.id])
+  const returnedFiling = returnedFilings.data?.find((filing) => filing.inbox_message_id === row.id)
 
   const openPack = useCallback(
     (packId: number) => {
@@ -126,7 +131,7 @@ export function MessageDrawer({
 
         {/* 主体：正文 + 附件 + 动作（与首页就地展开共用 MessageContent） */}
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <MessageContent row={row} onConverted={onConverted} onOpenPack={openPack} />
+          <MessageContent row={row} onConverted={onConverted} onOpenPack={openPack} returnedFiling={returnedFiling} />
         </div>
       </aside>
     </>

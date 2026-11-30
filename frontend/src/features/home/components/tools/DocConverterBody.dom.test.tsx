@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 /**
- * DocConverterCard 终态 UI 与复制降级链测试（jsdom）。
+ * DocConverterBody（DOC 转 DOCX 卡主体）终态 UI 与复制降级链测试（jsdom）。
+ *
+ * 卡头（模式切换 / 历史入口）已上提到 DocToolCard，历史那条用例也随之搬去
+ * DocToolCard.dom.test.tsx；这里只管主体：提交、进度、终态操作与复制降级。
  *
  * 复制采用三级降级（这是本卡最值得锁的不变量）：
  *   剪贴板写成文件 → 复制文件名 → 报错
@@ -10,8 +13,8 @@
  * 以及 running 态禁用与进度文案。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, waitFor, within } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
+import { useState, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const jobMock = vi.hoisted(() => ({
@@ -37,17 +40,24 @@ vi.mock('./use-converter-job', () => ({ useConverterJob: () => jobMock }))
 const clipboardMock = vi.hoisted(() => ({ copyText: vi.fn() }))
 vi.mock('@/lib/clipboard', () => ({ copyText: (...a: unknown[]) => clipboardMock.copyText(...a) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
-vi.mock('./history/ConverterHistoryDialog', () => ({
-  ConverterHistoryDialog: ({ open }: { open: boolean }) => (open ? <div>HISTORY</div> : null),
-}))
 
 import { toast } from 'sonner'
 
-import { DocConverterCard } from './DocConverterCard'
+import { DocConverterBody } from './DocConverterBody'
 
 function wrap(children: ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+}
+
+/** 文件列表由外壳（DocToolCard）持有，测试里用同构的小外壳托住主体的受控 props */
+function Harness() {
+  const [files, setFiles] = useState<File[]>([])
+  return <DocConverterBody files={files} onFilesChange={setFiles} />
+}
+
+function renderBody() {
+  return render(wrap(<Harness />))
 }
 
 function clickText(re: RegExp) {
@@ -86,16 +96,16 @@ beforeEach(() => {
   clipboardMock.copyText.mockResolvedValue(true)
 })
 
-describe('DocConverterCard：初始与提交', () => {
+describe('DocConverterBody：初始与提交', () => {
   it('初始显示 LibreOffice 提示与开始转换', () => {
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     expect(container.textContent).toContain('LibreOffice 转换')
     expect(container.textContent).toContain('开始转换')
     container.remove()
   })
 
   it('未选文件时点开始不进入弹窗、不提交', async () => {
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     clickText(/开始转换/)
     await new Promise((r) => setTimeout(r, 30))
     expect(jobMock.submit).not.toHaveBeenCalled()
@@ -103,7 +113,7 @@ describe('DocConverterCard：初始与提交', () => {
   })
 
   it('选文件后点开始提交并开弹窗', async () => {
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     const files = pickFiles(container, 2)
     clickText(/开始转换/)
 
@@ -115,18 +125,18 @@ describe('DocConverterCard：初始与提交', () => {
   })
 
   it('选中多个文件时提示已选数量', () => {
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 3)
     expect(container.textContent).toContain('已选 3 个文件')
     container.remove()
   })
 })
 
-describe('DocConverterCard：running 与 timeout', () => {
+describe('DocConverterBody：running 与 timeout', () => {
   it('running：开始按钮禁用且显示进度文案', () => {
     jobMock.phase = 'running'
     jobMock.job = { total: 4, done: 1, failed: 0, items: [] }
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     const btn = clickText(/开始转换/)
     expect(btn.disabled).toBe(true)
     expect(container.textContent).toContain('1/4 已完成')
@@ -136,7 +146,7 @@ describe('DocConverterCard：running 与 timeout', () => {
   it('total 缺省时进度显示占位 ?', () => {
     jobMock.phase = 'running'
     jobMock.job = { total: 0, done: 0, failed: 0, items: [] }
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     expect(container.textContent).toContain('0/? 已完成')
     container.remove()
   })
@@ -144,7 +154,7 @@ describe('DocConverterCard：running 与 timeout', () => {
   it('timeout：弹窗给「继续等待」并调用 resume', async () => {
     jobMock.phase = 'timeout'
     jobMock.jobId = 'job-1'
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
     await waitFor(() => expect(document.body.textContent).toContain('后台仍在继续'))
@@ -155,12 +165,12 @@ describe('DocConverterCard：running 与 timeout', () => {
   })
 })
 
-describe('DocConverterCard：success 终态', () => {
+describe('DocConverterBody：success 终态', () => {
   function renderSuccess() {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = okJob
-    const utils = render(wrap(<DocConverterCard />))
+    const utils = renderBody()
     pickFiles(utils.container, 1)
     clickText(/开始转换/)
     return utils
@@ -178,7 +188,7 @@ describe('DocConverterCard：success 终态', () => {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = { total: 1, done: 1, failed: 0, items: [{ id: 1, name: 'a.docx', ok: true }] }
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
 
@@ -206,7 +216,7 @@ describe('DocConverterCard：success 终态', () => {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = { total: 1, done: 0, failed: 1, items: [{ id: 1, name: 'a.docx', ok: false }] }
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
 
@@ -216,12 +226,12 @@ describe('DocConverterCard：success 终态', () => {
   })
 })
 
-describe('DocConverterCard：复制三级降级', () => {
+describe('DocConverterBody：复制三级降级', () => {
   async function clickCopy() {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = okJob
-    const utils = render(wrap(<DocConverterCard />))
+    const utils = renderBody()
     pickFiles(utils.container, 1)
     clickText(/开始转换/)
     await waitFor(() => expect(document.body.textContent).toContain('全部复制'))
@@ -280,23 +290,14 @@ describe('DocConverterCard：复制三级降级', () => {
   })
 })
 
-describe('DocConverterCard：历史入口', () => {
-  it('点历史打开历史弹窗', () => {
-    const { container } = render(wrap(<DocConverterCard />))
-    clickText(/历史/)
-    expect(within(container).getByText('HISTORY')).toBeTruthy()
-    container.remove()
-  })
-})
-
 // ============ 进度条 / 完成态入口 / 逐件操作（覆盖率补测） ============
 
-describe('DocConverterCard：逐件复制与下载', () => {
+describe('DocConverterBody：逐件复制与下载', () => {
   it('成功件逐行渲染复制与下载按钮', async () => {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = okJob
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
     await waitFor(() => expect(document.body.textContent).toContain('a.docx'))
@@ -309,7 +310,7 @@ describe('DocConverterCard：逐件复制与下载', () => {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = okJob
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
     await waitFor(() => expect(document.body.textContent).toContain('a.docx'))
@@ -329,7 +330,7 @@ describe('DocConverterCard：逐件复制与下载', () => {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = okJob
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
     await waitFor(() => expect(document.body.textContent).toContain('a.docx'))
@@ -345,12 +346,12 @@ describe('DocConverterCard：逐件复制与下载', () => {
 
 // ============ 进度条 / 完成态入口 / ZIP / 关闭 / 逐件下载（覆盖率补测） ============
 
-describe('DocConverterCard：剩余回调', () => {
+describe('DocConverterBody：剩余回调', () => {
   it('弹窗「关闭」收起后显示完成态入口', async () => {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = okJob
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
     await waitFor(() => expect(document.body.textContent).toContain('关闭'))
@@ -367,7 +368,7 @@ describe('DocConverterCard：剩余回调', () => {
     jobMock.phase = 'success'
     jobMock.jobId = 'job-1'
     jobMock.job = okJob
-    const { container } = render(wrap(<DocConverterCard />))
+    const { container } = renderBody()
     pickFiles(container, 1)
     clickText(/开始转换/)
     await waitFor(() => expect(document.body.textContent).toContain('a.docx'))

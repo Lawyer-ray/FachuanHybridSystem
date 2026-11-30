@@ -1,32 +1,43 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FileDown, FileText } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { CONVERT_TEMPLATES_KEY, convertDocument, listConvertTemplates, type ConvertResult } from '../../api'
 import { BTN, BTN_PRIMARY } from '../../ui'
-import { FilePicker, Spinner, ToolShell } from './shared'
+import { FilePicker, Spinner } from './shared'
 import { TemplateCombobox } from './TemplateCombobox'
 import { FlowNotice, TaskFlowDialog } from './dialog/TaskFlowDialog'
-import { HistoryButton } from './history/HistoryParts'
-import { ConvertHistoryDialog } from './history/ConvertHistoryDialog'
 import { saveBlob } from '@/lib/download'
 import { errMessage } from '@/lib/errors'
 
 type Phase = 'idle' | 'running' | 'success' | 'error'
 
 /**
- * 要素式转换：提交后弹窗跟进——转换中给动画与提示，完成后可直接下载
- * （自动下载一次，弹窗里可反复重下），失败给出原因。
+ * 要素式转换的**卡片主体**（不含卡头 / 历史入口 / 拖放外壳）。
+ *
+ * 外壳由 `DocToolCard` 统一渲染：要素式转换与 DOC 转 DOCX 合成同一张卡，
+ * 卡头切换模式，工具坞因此从四张卡收成三张。文件状态由外壳持有
+ * （`file` / `onFileChange` 受控）——切换模式时主体会卸载，但已选文件不丢。
+ *
+ * 提交后弹窗跟进：转换中给动画与提示，完成后可直接下载（自动下载一次，
+ * 弹窗里可反复重下），失败给出原因。
  */
-export function DocConvertCard() {
+export function DocConvertBody({
+  file,
+  onFileChange,
+  onBusyChange,
+}: {
+  file: File | null
+  onFileChange: (file: File | null) => void
+  /** 把「转换进行中」上报外壳，切换模式时据此禁用切换（别把在途请求切丢） */
+  onBusyChange?: (busy: boolean) => void
+}) {
   const [mbid, setMbid] = useState('')
-  const [file, setFile] = useState<File | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [result, setResult] = useState<ConvertResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
 
   const { data: groups = [], isLoading } = useQuery({
     queryKey: CONVERT_TEMPLATES_KEY,
@@ -35,6 +46,11 @@ export function DocConvertCard() {
   })
 
   const busy = phase === 'running'
+
+  useEffect(() => {
+    onBusyChange?.(busy)
+    return () => onBusyChange?.(false)
+  }, [busy, onBusyChange])
 
   const submit = async () => {
     if (!mbid) {
@@ -63,13 +79,7 @@ export function DocConvertCard() {
   }
 
   return (
-    <ToolShell
-      icon={<FileText className="h-3.5 w-3.5" />}
-      title="要素式转换"
-      headerExtra={<HistoryButton title="历史转换记录" onClick={() => setHistoryOpen(true)} />}
-      dropAccept=".doc,.docx,.pdf"
-      onDropFiles={(fs) => setFile(fs[0] ?? null)}
-    >
+    <>
       <div className="flex flex-1 flex-col gap-[7px]">
         {/* 可搜索组合框：60+ 模板原生下拉又长又不能搜 */}
         <TemplateCombobox groups={groups} value={mbid} onChange={setMbid} disabled={isLoading || busy} />
@@ -79,7 +89,7 @@ export function DocConvertCard() {
           hint={file ? file.name : '.doc / .docx / .pdf ≤ 20MB'}
           accept=".doc,.docx,.pdf"
           disabled={busy}
-          onPick={(fs) => setFile(fs[0] ?? null)}
+          onPick={(fs) => onFileChange(fs[0] ?? null)}
         />
 
         <div className="mt-auto flex items-center gap-2">
@@ -128,8 +138,6 @@ export function DocConvertCard() {
       >
         {phase === 'error' && <FlowNotice kind="error">{error || '转换失败，请检查文件格式'}</FlowNotice>}
       </TaskFlowDialog>
-
-      <ConvertHistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} />
-    </ToolShell>
+    </>
   )
 }

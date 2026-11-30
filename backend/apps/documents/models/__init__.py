@@ -41,6 +41,7 @@ from .folder_slot import FolderSlot
 from .folder_template import FolderTemplate
 from .generation import GenerationConfig, GenerationMethod, GenerationStatus, GenerationTask
 from .placeholder import Placeholder, PlaceholderOverview
+from .preservation_renewal_record import PreservationRenewalRecord, PreservationRenewalScanRun
 from .proxy_matter_rule import ProxyMatterRule
 
 # 统一导出
@@ -94,6 +95,9 @@ __all__ = [
     "ExternalTemplateFieldMapping",
     "BatchFillTask",
     "FillRecord",
+    # 续封申请书留痕
+    "PreservationRenewalRecord",
+    "PreservationRenewalScanRun",
 ]
 
 GenerationTaskStatus = GenerationStatus

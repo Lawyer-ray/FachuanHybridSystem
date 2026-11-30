@@ -280,20 +280,62 @@ class JtnCaseGuidScript:
             if _VIEWSTATE_FIELD not in viewstate:
                 raise RuntimeError("OA 案件列表页缺少 __VIEWSTATE，无法执行案号查询（请确认已登录 OA）")
 
-            payload = {
-                _VIEWSTATE_FIELD: viewstate[_VIEWSTATE_FIELD],
-                _VIEWSTATE_GENERATOR_FIELD: viewstate.get(_VIEWSTATE_GENERATOR_FIELD, ""),
-                _CURRENT_PAGE_FIELD: "1",
-                field: keyword,
-            }
-            search_resp = await client.post(_CASE_LIST_URL, data=payload)
-            search_resp.raise_for_status()
-            if is_oa_login_page(search_resp.url, search_resp.text):
-                raise _SessionExpiredError("OA 会话无效（搜索结果跳转登录）")
+            search_resp = await self._post_search(client=client, viewstate=viewstate, field=field, keyword=keyword)
 
             guids = extract_case_guids(search_resp.text, keyword)
             logger.info("案号查 GUID 完成: field=%s keyword=%s hits=%d", field, keyword, len(guids))
             return guids
+
+    async def _post_search(
+        self, *, client: httpx.AsyncClient, viewstate: dict[str, str], field: str, keyword: str
+    ) -> httpx.Response:
+        """回传列表页搜索表单（只带 viewstate + 页码 + 目标字段，与既有链路同口径）。"""
+        payload = {
+            _VIEWSTATE_FIELD: viewstate[_VIEWSTATE_FIELD],
+            _VIEWSTATE_GENERATOR_FIELD: viewstate.get(_VIEWSTATE_GENERATOR_FIELD, ""),
+            _CURRENT_PAGE_FIELD: "1",
+            field: keyword,
+        }
+        search_resp = await client.post(_CASE_LIST_URL, data=payload)
+        search_resp.raise_for_status()
+        if is_oa_login_page(search_resp.url, search_resp.text):
+            raise _SessionExpiredError("OA 会话无效（搜索结果跳转登录）")
+        return search_resp
+
+    async def search_case_candidates_by_name(self, case_name: str) -> list[Any]:
+        """按名称搜候选案件（带**案号**/案名/链接），走与按 GUID 查询完全相同的会话与回传口径。
+
+        为什么需要它：详情页解析不出案号（2026-11-30 实测：`案件编号`/`项目编号` 两种
+        标签都取不到值，`OACaseData.case_no` 恒为空），而**搜索结果行里就带着案号**
+        （`20XXGZM0365` 这种）。所以按名称要案号，要从列表行取，不要走详情页。
+        """
+        value = str(case_name or "").strip()
+        if not value:
+            return []
+        return await self._candidates_with_retry(field=_SEARCH_CASE_NAME_FIELD, keyword=value)
+
+    async def _candidates_with_retry(self, *, field: str, keyword: str) -> list[Any]:
+        """同 `_lookup_with_retry` 的会话自愈口径，只是取候选而不是 GUID。"""
+        try:
+            return await self._candidates_via_session(cookies=cached_cookies(self._auth), field=field, keyword=keyword)
+        except _SessionExpiredError:
+            logger.info("OA 会话中途失效，重建会话后重试查候选: field=%s keyword=%s", field, keyword)
+            return await self._candidates_via_session(cookies=cached_cookies(self._auth), field=field, keyword=keyword)
+
+    async def _candidates_via_session(self, *, cookies: dict[str, str] | None, field: str, keyword: str) -> list[Any]:
+        """单次完整流程：建立会话 → 取 VIEWSTATE → POST 搜索 → 解析列表行为候选。"""
+        from ..case_import import html_parser
+
+        async with self._build_client(cookies=cookies) as client:
+            list_resp = await self._ensure_list_session(client)
+            viewstate = extract_viewstate_fields(list_resp.text)
+            if _VIEWSTATE_FIELD not in viewstate:
+                raise RuntimeError("OA 案件列表页缺少 __VIEWSTATE，无法执行案件查询（请确认已登录 OA）")
+
+            search_resp = await self._post_search(client=client, viewstate=viewstate, field=field, keyword=keyword)
+            candidates = html_parser.extract_case_candidates_from_search_html(search_resp.text)
+            logger.info("按名称查候选完成: field=%s keyword=%s hits=%d", field, keyword, len(candidates))
+            return candidates
 
     async def _ensure_list_session(self, client: httpx.AsyncClient) -> httpx.Response:
         """在单 client 内顺序自愈，直到拿到带 VIEWSTATE 的列表页。

@@ -20,8 +20,12 @@ from typing import Any
 import pytest
 
 from apps.message_hub.services.inbox_archive_service import (
+    ARCHIVE_TEXT_WITH_CANDIDATES_LIMIT,
     _attachment_file_name,
+    _compose_excerpt,
     _fallback_title,
+    _labeled_party_names,
+    _party_candidates,
     _safe_folder_name,
     auto_archive_for_source,
     auto_archive_ready,
@@ -154,3 +158,41 @@ class TestAutoArchiveGate:
         pytest-django 会直接报 "Database access not allowed"——这条断言本身就是零查询契约。
         """
         assert auto_archive_for_source(_source("", None)) == {"examined": 0, "archived": 0, "skipped": 0}
+
+
+class TestPartyCandidates:
+    """主体候选抽取：真机事故（只读前两页 → 把快递袋子上的厂家当成当事人）的守门测试。"""
+
+    PAGE_SHIPPING = "制造单位：某某包装材料有限公司\n顺丰速运 运单号 SF0001"
+    PAGE_DEED = "授权委托书\n委托人名称：某某饲料实业有限公司\n受托人姓名：某某\n工作单位：某某（广州）律师事务所"
+
+    def test_labeled_field_outranks_loose_org_name(self) -> None:
+        candidates = _party_candidates([self.PAGE_SHIPPING, self.PAGE_DEED])
+        assert candidates[0] == "某某饲料实业有限公司"
+
+    def test_own_firm_is_never_a_party(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """我方律所到处都是（地址、落款、受托人工作单位），一旦被当成当事人就是错名。
+
+        用 monkeypatch 换掉真实律所词：测试文件里不写真实机构名（隐私门禁），
+        但守的仍是 ``_OWN_FIRM_TOKENS`` 这条剔除逻辑。
+        """
+        monkeypatch.setattr("apps.message_hub.services.inbox_archive_service._OWN_FIRM_TOKENS", ("某某律所",))
+        candidates = _party_candidates([self.PAGE_DEED])
+        assert all("某某律所" not in name for name in candidates)
+        assert "某某饲料实业有限公司" in candidates
+
+    @pytest.mark.parametrize(
+        "line",
+        ["）甲方单方面又委托其他律师事务所", "地址：广州市某某路5号某某国际中心", "本合同约定由乙方承担"],
+    )
+    def test_clause_fragments_are_rejected(self, line: str) -> None:
+        assert _labeled_party_names([line]) == []
+
+    def test_labeled_names_empty_when_only_shipping_noise(self) -> None:
+        """早退闸门只认字段位置：只有面单时不该提前结束 OCR。"""
+        assert _labeled_party_names([self.PAGE_SHIPPING]) == []
+
+    def test_excerpt_puts_candidate_page_first(self) -> None:
+        excerpt = _compose_excerpt([self.PAGE_SHIPPING, self.PAGE_DEED], ["某某饲料实业有限公司"])
+        assert excerpt.startswith("授权委托书")
+        assert len(excerpt) <= ARCHIVE_TEXT_WITH_CANDIDATES_LIMIT

@@ -27,6 +27,39 @@ _SYNC_LOCK_TTL_SECONDS = 60
 # 一张网 Playwright 类 fetcher 的单源同步超时（覆盖全局 600s 默认值）
 _COURT_FETCH_TIMEOUT_SECONDS = 1800
 
+# django-q 全局默认超时（Q_CLUSTER.timeout，见 apps/core/config/django_runtime.py）
+_DEFAULT_TASK_TIMEOUT_SECONDS = 600
+
+# 回传件归位链路单条消息的预算（秒）。analyze_pdf 要跑整本取字（云端 OCR）＋律所 LLM 分段，
+# 真机一份 14 页扫描件是分钟级，40 页扫描件按 6 分钟算。
+_RETURNED_SCAN_PER_MESSAGE_SECONDS = 360
+
+# 手动单条归位任务的超时：律师点了就等，给足 30 分钟。
+# 不参与批量算术——批量按 _RETURNED_SCAN_PER_MESSAGE_SECONDS 估算（见 _returned_scan_budget_seconds）。
+RETURNED_SCAN_TASK_TIMEOUT_SECONDS = 1800
+
+
+def _returned_scan_budget_seconds() -> int:
+    """同步尾部的回传件归位预算：AUTO_CASE_FILE_BATCH_LIMIT(=5) 条 × 单条 360s = 1800s。
+
+    为何必须算进同步任务的提交超时：django-q 的 timeout 是**整个任务**的墙钟上限，
+    而归位钩子挂在 ``sync_source_by_id`` 的尾巴上。IMAP 来源原先不传 timeout（吃
+    ``Q_CLUSTER.timeout`` 的 600s 默认值），一张网来源是 1800s；两者都装不下
+    「取件 + 最多 5 条归位」——一条归位就要几分钟，第 3 条时任务会被 KILL，
+    那一条的台账已被标成超时失败，下一轮同步只能从第一条重跑。
+
+    所以把预算显式加到提交超时上（算术）：
+
+    - 轻来源：600（取件几秒，仍留全局默认）＋ 1800 = **2400s**
+    - 一张网：1800（Playwright 分钟级）＋ 1800 = **3600s**
+
+    代价：任务卡住时占着 worker 更久（Q_CLUSTER.workers=8）；归位是律师可见的写盘动作，
+    比起「被静默杀掉、台账全是超时失败」，“多占一会儿 worker”代价更小。
+    """
+    from apps.message_hub.services.returned_scan_service import AUTO_CASE_FILE_BATCH_LIMIT
+
+    return _RETURNED_SCAN_PER_MESSAGE_SECONDS * AUTO_CASE_FILE_BATCH_LIMIT
+
 
 def _is_expected_sync_error(exc: Exception) -> bool:
     """判断是否为可预期的网络/环境/运行时异常，避免刷整段堆栈。"""
@@ -96,6 +129,39 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
     except (ValidationException, DatabaseError, OSError, RuntimeError, ValueError) as exc:
         logger.warning("收件箱自动归档失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
 
+    # 回传件归位（切单份 → 认案 → 写案件卷宗）同样独立成块，理由同上一块，且更极端：
+    # 一条就要整本 OCR + AI 分段（分钟级），单轮上限 AUTO_CASE_FILE_BATCH_LIMIT(=5) 条。
+    # 同步任务的提交超时已把这份预算算进去（见 _returned_scan_budget_seconds），
+    # 否则归位链路会被 django-q 在半途 KILL。
+    # ValidationException / DatabaseError 仍复用上面第一个 try 里已绑定的名字。
+    try:
+        from apps.message_hub.services.returned_scan_service import auto_case_file_for_source
+
+        auto_case_file_for_source(source)
+    except (ValidationException, DatabaseError, OSError, RuntimeError, ValueError) as exc:
+        logger.warning("回传件自动归位失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
+
+
+def file_returned_scan(message_id: int) -> None:
+    """把一条收件箱消息的回传件切成单份、认案、归档到案件文件夹（django-q 任务）。
+
+    结论一律落在 ``ReturnedFiling`` 台账上（``filed`` / ``needs_confirm`` / ``failed``），
+    所以这里兜住具名异常族只记 warning、不上抛：队列里多一条 traceback 不会比台账更清楚，
+    而 django-q 的重试会把同一批文书再切一遍（卷宗里会多出 ``_2`` 副本）。
+    """
+    from apps.message_hub.models import InboxMessage
+    from apps.message_hub.services.returned_scan_service import FILING_ERROR_TYPES, ReturnedScanService
+
+    msg = InboxMessage.objects.select_related("source", "source__credential").filter(pk=message_id).first()
+    if msg is None:
+        logger.info("收件箱消息 #%s 已不存在，跳过回传件归位", message_id)
+        return
+    try:
+        ReturnedScanService().file(msg, trigger="manual")
+    except FILING_ERROR_TYPES as exc:
+        # 台账里已经有一条 failed 了，这里只负责让队列日志也能看到原因
+        logger.warning("回传件归位失败（台账已留痕）: inbox_pk=%s error=%s", message_id, exc)
+
 
 def _is_source_due(*, poll_interval_minutes: int, last_sync_at: datetime | None, now: datetime) -> bool:
     """判断某个来源本轮是否该同步。
@@ -146,14 +212,17 @@ def sync_all_sources(*_args: object) -> None:
     from apps.core.tasking import submit_task
 
     court_types = {SourceType.COURT_INBOX, SourceType.COURT_SCHEDULE}
+    # 归位预算必须加在提交超时里：钩子挂在 sync_source_by_id 尾部，超时是整个任务的墙钟
+    # 上限，装不下「取件 + 最多 5 条归位」（算术见 _returned_scan_budget_seconds）。
+    returned_budget = _returned_scan_budget_seconds()
     for source_id, source_type in due:
-        # 一张网收件箱/庭审日程内部为分钟级 Playwright 流程，覆盖全局 600s 默认超时
-        timeout = _COURT_FETCH_TIMEOUT_SECONDS if source_type in court_types else None
+        # 一张网收件箱/庭审日程内部为分钟级 Playwright 流程，取件就覆盖全局 600s 默认超时
+        fetch_timeout = _COURT_FETCH_TIMEOUT_SECONDS if source_type in court_types else _DEFAULT_TASK_TIMEOUT_SECONDS
         submit_task(
             "apps.message_hub.tasks.sync_source_by_id",
             source_id,
             group="message_hub",
-            timeout=timeout,
+            timeout=fetch_timeout + returned_budget,
         )
     logger.info("已为 %d/%d 个到点来源提交同步任务", len(due), len(rows))
 

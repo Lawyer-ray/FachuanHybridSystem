@@ -60,8 +60,8 @@ class ContractOASyncService(
         return sys.modules[__name__]
 
 
-def run_contract_oa_sync_task(session_id: int) -> None:  # pragma: no cover
-    """Django-Q 任务入口。"""
+def run_contract_oa_sync_task(session_id: int, bot_id: int = 0) -> None:  # pragma: no cover
+    """Django-Q 任务入口（``bot_id=0`` 为人工路径，非 0 为机器人任务）。"""
     # Playwright 同步 API 执行期间会维护事件循环，后续同步 ORM 更新进度时
     # 可能被 Django 误判为 async context。统一经 sync_async_bridge 隔离到
     # 一次性单线程执行，并作用域化放行 async-unsafe 检查。
@@ -69,6 +69,7 @@ def run_contract_oa_sync_task(session_id: int) -> None:  # pragma: no cover
     run_sync_isolated(
         service.run_sync_task,
         session_id=session_id,
+        bot_id=bot_id,
         timeout=3300,  # 略小于 Q 任务 timeout=3600，留出失败上报余量
         thread_name_prefix="contract-oa-sync",
         allow_async_unsafe=True,

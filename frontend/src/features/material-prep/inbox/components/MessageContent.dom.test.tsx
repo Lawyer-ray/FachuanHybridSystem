@@ -59,6 +59,7 @@ vi.mock('@/lib/pdf', () => ({
 
 import { MessageContent, type MessageContentRow } from './MessageContent'
 import type { ArchiveMessageResult, SubmitToSmsResult } from '../api'
+import type { ReturnedFiling } from '../types'
 
 const SUBJECT = '（20XX）粤0606执保XXXX号 - 送达回证'
 const BODY = '请于本通知送达后三日内提交材料。'
@@ -107,9 +108,27 @@ function archiveResult(over: Partial<ArchiveMessageResult> = {}): ArchiveMessage
   }
 }
 
+function returnedFiling(over: Partial<ReturnedFiling> & { inbox_message_id: number }): ReturnedFiling {
+  return {
+    id: 1,
+    status: 'needs_confirm',
+    status_label: '待归位',
+    case_id: null,
+    case_name: '',
+    matched_by: 'none',
+    folder_path: '',
+    files: [],
+    segments: [],
+    candidates: [],
+    error: '',
+    created_at: new Date().toISOString(),
+    ...over,
+  }
+}
+
 function renderContent(
   data: MessageContentRow,
-  props: { onSubmittedToSms?: () => void } = {},
+  props: { onSubmittedToSms?: () => void; returnedFiling?: ReturnedFiling } = {},
 ) {
   const qc = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -140,6 +159,27 @@ beforeEach(() => {
   })
   apiMock.submitMessageToSms.mockResolvedValue(result())
   apiMock.archiveInboxMessage.mockResolvedValue(archiveResult())
+})
+
+describe('MessageContent：待归位回传件的「指定案件并归位」', () => {
+  it('台账是 needs_confirm → 出现按钮', async () => {
+    renderContent(row({ id: 31, source_type: 'imap' }), {
+      returnedFiling: returnedFiling({
+        inbox_message_id: 31,
+        status: 'needs_confirm',
+        candidates: [{ case_id: 3, name: '某案', reason: '当事人命中', score: 0.6 }],
+      }),
+    })
+    expect(await screen.findByRole('button', { name: /指定案件并归位/ })).toBeTruthy()
+  })
+
+  it('没有台账 / 已归位 → 不出现（避免重复写入卷宗）', async () => {
+    renderContent(row({ id: 32, source_type: 'imap' }), {
+      returnedFiling: returnedFiling({ inbox_message_id: 32, status: 'filed', case_name: '某案' }),
+    })
+    await waitForBody()
+    expect(screen.queryByRole('button', { name: /指定案件并归位/ })).toBeNull()
+  })
 })
 
 describe('MessageContent：提交短信流程按钮的出现条件', () => {

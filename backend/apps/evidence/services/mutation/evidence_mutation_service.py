@@ -11,6 +11,7 @@ from django.db.models import Max
 from apps.core.exceptions import ValidationException
 from apps.core.exceptions.error_catalog import case_not_found
 from apps.evidence.models import LIST_TYPE_ORDER, LIST_TYPE_PREVIOUS, EvidenceItem, EvidenceList, ListType
+from apps.evidence.services.core.page_range_calculator import EvidencePageRangeCalculator
 
 
 class EvidenceMutationService:
@@ -210,6 +211,12 @@ class EvidenceMutationService:
 
     @transaction.atomic
     def reorder_items(self, *, evidence_list: EvidenceList, item_ids: list[int]) -> bool:  # pragma: no cover
+        """按 item_ids 给出的顺序重写序号。
+
+        page_start/page_end 是「按 order 累加 page_count」算出来的位置值，不是明细
+        自身的属性：排序后不重算页码，清单上的页码会与装订顺序对不上（体检
+        EVID_PAGE_RANGE_STALE），所以末尾补一次整链重算。
+        """
         existing_ids = set(evidence_list.items.values_list("id", flat=True))
         provided_ids = set(item_ids)
 
@@ -232,6 +239,8 @@ class EvidenceMutationService:
                 to_update.append(item)
         if to_update:
             EvidenceItem.objects.bulk_update(to_update, ["order"])
+        # 序号变了页码就得跟着走（含后续清单），否则 page_start 仍是旧顺序的位置
+        EvidencePageRangeCalculator().recalculate_page_ranges_for_chain(list_id=evidence_list.pk)
         return True
 
     def require_case_model(self, *, case_service: Any, case_id: int) -> Any:

@@ -203,3 +203,33 @@ class TestAttributes:
 
     def test_placeholder_keys(self, svc):
         assert "合同收费条款" in svc.placeholder_keys
+
+
+class TestCustomTermsPriority:
+    """半/全风险下 custom_terms 必须优先于模板。
+
+    原实现只有 CUSTOM 分支读 custom_terms，半/全风险分支完全忽略它——律师在编辑页
+    写的自定义条款（含 AI 起草的措辞）生成合同时不会出现。条款是合同正文，
+    律师显式写下的表述必须压过模板。
+    """
+
+    def test_full_risk_uses_custom_terms(self, svc):
+        contract = SimpleNamespace(fee_mode="FULL_RISK", risk_rate=15, custom_terms="自定义：按实际到账金额的 20% 结算")
+        assert svc.generate_fee_terms(contract, split_fee=False) == "自定义：按实际到账金额的 20% 结算"
+
+    def test_semi_risk_uses_custom_terms(self, svc):
+        contract = SimpleNamespace(
+            fee_mode="SEMI_RISK", risk_rate=10, fixed_amount=20000, custom_terms="自定义半风险条款"
+        )
+        assert svc.generate_fee_terms(contract, split_fee=False) == "自定义半风险条款"
+
+    def test_full_risk_blank_custom_terms_falls_back_to_template(self, svc):
+        contract = SimpleNamespace(fee_mode="FULL_RISK", risk_rate=12, custom_terms="   ")
+        out = svc.generate_fee_terms(contract, split_fee=False)
+        assert "12" in out
+        assert "风险律师费" in out
+
+    def test_full_risk_without_rate_marks_pending(self, svc):
+        contract = SimpleNamespace(fee_mode="FULL_RISK", risk_rate=None, custom_terms="")
+        out = svc.generate_fee_terms(contract, split_fee=False)
+        assert "[风险比例待定]" in out

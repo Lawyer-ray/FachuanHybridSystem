@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CheckCircle2, Copy, FileDown, FileType2, Loader2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -11,10 +11,8 @@ import {
 } from '../../api'
 import { copyText } from '@/lib/clipboard'
 import { BTN, BTN_PRIMARY, ROW_BTN } from '../../ui'
-import { FilePicker, Spinner, ToolShell } from './shared'
+import { FilePicker, Spinner } from './shared'
 import { FlowNotice, TaskFlowDialog } from './dialog/TaskFlowDialog'
-import { HistoryButton } from './history/HistoryParts'
-import { ConverterHistoryDialog } from './history/ConverterHistoryDialog'
 import { useConverterJob } from './use-converter-job'
 
 /** 文件数进度条：已完成（绿）/ 失败（红）/ 剩余（灰） */
@@ -41,14 +39,34 @@ function JobProgressBar({ job }: { job: ConverterJob }) {
   )
 }
 
-/** DOC 转 DOCX：提交后弹窗展示文件级进度；完成后列出产物，逐件复制/下载 + ZIP */
-export function DocConverterCard() {
-  const [files, setFiles] = useState<File[]>([])
+/**
+ * DOC 转 DOCX 的**卡片主体**（不含卡头 / 历史入口 / 拖放外壳）。
+ *
+ * 外壳由 `DocToolCard` 渲染（与要素式转换同卡切换）；文件列表由外壳持有
+ * （`files` / `onFilesChange` 受控），切模式再切回来不会丢已选文件。
+ * 提交后弹窗展示文件级进度；完成后列出产物，逐件复制/下载 + ZIP。
+ */
+export function DocConverterBody({
+  files,
+  onFilesChange,
+  onBusyChange,
+}: {
+  files: File[]
+  onFilesChange: (files: File[]) => void
+  /** 把「转换进行中」上报外壳，切换模式时据此禁用切换（轮询会随卸载中断） */
+  onBusyChange?: (busy: boolean) => void
+}) {
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
   const [copyBusy, setCopyBusy] = useState(false)
   // 提交/轮询/终态编排都在 use-converter-job（会话号守卫防重提交竞态）
   const { phase, jobId, job, error, submit, resume } = useConverterJob()
+
+  const busy = phase === 'running'
+
+  useEffect(() => {
+    onBusyChange?.(busy)
+    return () => onBusyChange?.(false)
+  }, [busy, onBusyChange])
 
   const start = () => {
     if (files.length === 0) return
@@ -82,26 +100,20 @@ export function DocConverterCard() {
   const copyNames = (items: typeof okItems) => copyText(items.map((it) => it.name).join('\n'))
 
   return (
-    <ToolShell
-      icon={<FileType2 className="h-3.5 w-3.5" />}
-      title="DOC 转 DOCX"
-      headerExtra={<HistoryButton title="历史转换任务" onClick={() => setHistoryOpen(true)} />}
-      dropAccept=".doc"
-      onDropFiles={setFiles}
-    >
+    <>
       <div className="flex flex-1 flex-col gap-[7px]">
         <FilePicker
           label="选择 .doc 文件"
           hint={files.length > 0 ? `已选 ${files.length} 个文件` : '法院下发的旧格式文书'}
           accept=".doc"
           multiple
-          disabled={phase === 'running'}
-          onPick={setFiles}
+          disabled={busy}
+          onPick={onFilesChange}
         />
 
         <div className="mt-auto flex items-center gap-2">
-          <button type="button" className={BTN_PRIMARY} onClick={start} disabled={phase === 'running'}>
-            {phase === 'running' && <Spinner />}
+          <button type="button" className={BTN_PRIMARY} onClick={start} disabled={busy}>
+            {busy && <Spinner />}
             开始转换
           </button>
           {phase === 'success' && !dialogOpen && (
@@ -200,8 +212,6 @@ export function DocConverterCard() {
           <FlowNotice kind="warn">已等待超过 5 分钟。任务仍在后台执行，可「继续等待」或稍后回来下载。</FlowNotice>
         )}
       </TaskFlowDialog>
-
-      <ConverterHistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} />
-    </ToolShell>
+    </>
   )
 }

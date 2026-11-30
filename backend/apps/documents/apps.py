@@ -7,8 +7,23 @@ import sys
 from typing import Any
 
 from django.apps import AppConfig
+from django.db import Error as DatabaseError
 
 logger = logging.getLogger(__name__)
+
+#: `AppConfig.ready()` 跑在 app registry 装配期，此刻**不能** import
+#: `apps.documents.services.*`（会触发 AppRegistryNotReady），所以这里就地写一份。
+#: 语义与 `services/generation/preservation_renewal/errors.py` 的 `RECOVERABLE_ERRORS` 一致。
+_RECOVERABLE = (
+    DatabaseError,
+    OSError,
+    ConnectionError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    KeyError,
+    AttributeError,
+)
 
 
 class DocumentsConfig(AppConfig):
@@ -31,6 +46,18 @@ class DocumentsConfig(AppConfig):
 
         post_migrate.connect(self._on_post_migrate, sender=self)
 
+        # 每日自动续封扫描（必须在 allow_startup_db 里注册：ASGI 下 ready() 直接查表
+        # 会抛 SynchronousOnlyOperation，而它会被 except 吞掉，调度就永远不落库）
+        try:
+            from apps.core.utils.startup_db import allow_startup_db
+
+            from .tasks import _register_schedule
+
+            with allow_startup_db():
+                _register_schedule()
+        except _RECOVERABLE:
+            logger.warning("注册续封扫描调度失败（已忽略）", exc_info=True)
+
     def _on_post_migrate(self, sender: Any, **kwargs: Any) -> None:
         """
         数据库迁移完成后自动初始化默认文件夹模板
@@ -47,5 +74,5 @@ class DocumentsConfig(AppConfig):
             if FolderTemplate.objects.exists():
                 return
             logger.info("首次迁移完成，暂无默认文件夹模板，请手动在后台创建。")
-        except Exception as e:
+        except _RECOVERABLE as e:
             logger.warning("文件夹模板初始化检查跳过: %s", e)

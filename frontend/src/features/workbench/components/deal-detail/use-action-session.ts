@@ -41,6 +41,35 @@ export type ActionProbeResult = {
 }
 
 const TERMINAL = /fail|error|cancel|complet|done|success/i
+
+/**
+ * 后端各域的 status 是**英文枚举原值**（`completed` / `in_progress` / `failed`…），
+ * 直接拼进界面就是一句英文（截图里那条孤零零的 `completed` 就是这么来的）：
+ * 既像系统报错，又会和下面的里程碑结论打架（脚本跑完了 ≠ 卷号已回写）。
+ * 这里只做「词表 → 中文」一件事；未收录的词原样透出，不吞掉未知状态。
+ */
+const STATUS_LABELS: Record<string, string> = {
+  completed: '已完成',
+  done: '已完成',
+  success: '已完成',
+  succeeded: '已完成',
+  running: '执行中',
+  in_progress: '执行中',
+  starting: '执行中',
+  pending: '排队中',
+  queued: '排队中',
+  failed: '失败',
+  error: '失败',
+  cancelled: '已取消',
+  canceled: '已取消',
+  timeout: '超时',
+}
+
+export function statusLabel(v: unknown): string {
+  const raw = typeof v === 'string' ? v.trim() : ''
+  if (!raw) return ''
+  return STATUS_LABELS[raw.toLowerCase()] ?? raw
+}
 const POLL_INTERVAL_MS = 2000
 /** 90 次 × 2s = 3 分钟 */
 const MAX_TICKS = 90
@@ -54,7 +83,7 @@ function readProbe(s: ActionProbeResult): { text: string; done: boolean } {
   const status = asText(s.status)
   const message = asText(s.message) || asText(s.error_message)
   return {
-    text: [status, message].filter(Boolean).join(' · ') || '运行中…',
+    text: [statusLabel(status), message].filter(Boolean).join(' · ') || '运行中…',
     done: s.success === true || TERMINAL.test(status),
   }
 }

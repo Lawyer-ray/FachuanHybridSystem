@@ -119,7 +119,7 @@ def test_registration_count_matches_registry() -> None:
     （数字对不上 / 工具注册了但模型看不到）。
     """
     registered = _registered_names()
-    assert len(registered) == 445, (
+    assert len(registered) == 450, (
         f"注册工具数 {len(registered)} != 445。新增/删除工具时同步更新该基线数"
         "（2026-10-25: 410→409→415，删除 auto_namer_process 后新增 6 个记忆工具；"
         "再新增 ask_user 提问工具 → 416；子 agent 调研 + 引用核查 → 418；"

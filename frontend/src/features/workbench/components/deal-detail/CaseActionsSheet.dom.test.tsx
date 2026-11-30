@@ -132,7 +132,9 @@ describe('CaseActionsSheet', () => {
     // 归档摘要：抽屉里只留进度，清单本体不在（等清单真的回来再断言）
     // 「缺 1 项必填」两处都有：里程碑行的现状 + 归档摘要的缺口，这是刻意的呼应
     expect((await screen.findAllByText(/缺 1 项必填/)).length).toBeGreaterThan(1)
-    expect(screen.getByText('1/2')).toBeTruthy()
+    // 建议下一步卡底部的「已完成里程碑数/总数」细进度条已下线（只是把下面的列表再数一遍）。
+    // 归档摘要卡的 `1/2`（清单完成数/总数）照旧保留，所以这里不能断言「页面上没有 x/y」。
+    expect(screen.queryByText('0/2')).toBeNull()
     expect(screen.queryByText('生成归档文件夹')).toBeNull()
     expect(api.getArchiveChecklist).toHaveBeenCalledWith(448)
     // 只是打开看一看，不能自己发提交

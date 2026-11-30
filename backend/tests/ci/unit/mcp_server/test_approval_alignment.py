@@ -58,6 +58,8 @@ _LOW_POST_ALLOWLIST: dict[str, str] = {
     "quick_recognize_invoice": "快速识别(不创建任务,端点文档明示)",
     # 内存生成 + 下载,产物不落库(litigation/authorization 服务层零持久化,已核)
     "download_authority_letter": "内存生成 docx 直返",
+    # 渲染 docx 直返 + 落一条留痕；服务层不碰任何业务实体（models 只写 PreservationRenewalRecord）
+    "render_renewal_application": "内存渲染续封申请书 docx 直返,只落留痕记录",
     "download_authorization_package": "内存生成打包直返",
     "download_delay_delivery_application": "内存生成直返",
     "download_full_preservation_package": "内存生成打包直返",

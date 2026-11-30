@@ -13,8 +13,8 @@ import { OaLinkDialog } from './OaLinkDialog'
 import { ProjectOaGroup } from './ProjectOaGroup'
 import { CourtActionsGroup } from './CourtActionsGroup'
 import { MilestoneList, NextActionCard } from './MilestoneUI'
-import { deriveMilestones, deriveNextAction, milestoneProgress, type Milestone } from './next-action'
-import { useActionSession, type ActionRun } from './use-action-session'
+import { deriveMilestones, deriveNextAction, type Milestone } from './next-action'
+import { statusLabel, useActionSession, type ActionRun } from './use-action-session'
 
 /**
  * 「办理」抽屉 —— **一条里程碑线 + 一个下一步**，而不是七个平权按钮。
@@ -118,7 +118,6 @@ export function CaseActionsSheet({
     archived: archived === true,
   })
   const next = deriveNextAction(milestones)
-  const progress = milestoneProgress(milestones)
 
   const { run, statusOf } = useActionSession()
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -131,7 +130,7 @@ export function CaseActionsSheet({
       async () => {
         if (!oaConfig) return { done: true, text: '没有可用的 OA' }
         const res = await startOaFiling({ siteName: oaConfig.id, contractId, caseId: caseId ?? null })
-        return { sessionId: res.id, text: [res.status, res.error_message].filter(Boolean).join(' · ') }
+        return { sessionId: res.id, text: [statusLabel(res.status), res.error_message].filter(Boolean).join(' · ') }
       },
       (id) => getOaFilingSession(id),
     )
@@ -143,7 +142,7 @@ export function CaseActionsSheet({
       () =>
         startFiling({ caseId: caseId as number }).then((r) => ({
           sessionId: r.session_id,
-          text: [r.status, r.message].filter(Boolean).join(' · '),
+          text: [statusLabel(r.status), r.message].filter(Boolean).join(' · '),
         })),
       (id) => getFilingSession(id),
     )
@@ -202,7 +201,6 @@ export function CaseActionsSheet({
           {/* ① 下一步：整屏唯一的主行动位 */}
           <NextActionCard
             milestone={next}
-            progress={progress}
             actionText={meta.text}
             disabledReason={meta.reason}
             run={nextRun}

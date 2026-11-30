@@ -9,6 +9,7 @@ from typing import Any
 
 from playwright.async_api import Page
 
+from . import html_parser
 from .http_client import _BASE_URL, _DETAIL_URL_TEMPLATE, _MEDIUM_WAIT
 from .models import CaseSearchItem, OACaseCustomerData, OACaseData, OACaseInfoData, OAConflictData
 
@@ -183,7 +184,7 @@ class JtnDetailExtractorMixin:  # pragma: no cover
                                 case_info.description = value[:500] if value else None
                             elif "代理何方" in label:
                                 case_info.client_side = value
-                            elif "案件编号" in label:
+                            elif html_parser.is_case_no_label(label):
                                 case_info.case_no = value
 
                     except Exception as exc:

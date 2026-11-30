@@ -87,6 +87,24 @@ _WHICH_SIDE_BY_STATUS: dict[str, tuple[str, str]] = {
     "orig_third": ("23", "09"),
 }
 
+# OA「项目类型」category_id：01 顾问 / 02 专项 / 03 民商事（诉讼仲裁）/ 04 行政 / 05 刑事 / 06 涉外。
+# ⚠️ 这张表是**类型 → 项目类型**的唯一口径，案件与合同两条路径都必须走它。
+# 2026-11-30 事故：项目级建卷（前端从页头打开抽屉，不带 case_id）原本用的是
+# `{"advisor": "01", "special": "02"}.get(case_type, "01")`，于是民商事合同
+# （case_type=civil）提交 OA 时 category 落到兜底值 01 → **在 OA 里被建成顾问项目**，
+# 后面开票、盖章、归档的项目类型全跟着错。
+_CATEGORY_BY_CASE_TYPE: dict[str | None, str] = {
+    "civil": "03",
+    "criminal": "05",
+    "administrative": "04",
+    "labor": "03",
+    "intl": "06",
+    "execution": "03",
+    "bankruptcy": "03",
+    "special": "02",
+    "advisor": "01",
+}
+
 # 利冲表「法律地位」取值（通用原告/被告/第三人标签，与阶段无关的保守映射）
 _CONFLICT_RELATION_BY_STATUS: dict[str, str] = {
     "plaintiff": "01",
@@ -370,6 +388,11 @@ class JTNAdapter(
         case: Any = None
         if case_id is not None:
             case = await case_model.objects.aget(pk=case_id)
+        else:
+            # 项目级建卷：前端从页头打开抽屉时 caseId 为 null，**不能**据此把诉讼项目当非诉
+            case = await self._resolve_project_case(case_model=case_model, contract=contract)
+
+        if case is not None:
             category = self._map_case_category(case)
             stage = self._map_case_stage(case)
             which_side = await self._async_map_which_side(case, contract_id)
@@ -377,7 +400,15 @@ class JTNAdapter(
             # 民事案由用于业务种类映射；案由缺失时用案件名称兜底
             cause_text = str(getattr(case, "cause_of_action", "") or "") or str(getattr(case, "name", "") or "")
         else:
-            category = {"advisor": "01", "special": "02"}.get(contract.case_type or "", "01")
+            category = self._map_contract_category(contract)
+            if category not in ("01", "02"):
+                # 诉讼/仲裁类项目没有案件 → 阶段与「代理何方」无从推导，硬提交只会得到
+                # 一张项目类型对、阶段和地位全错的卷。宁可报错，也不静默错建。
+                raise ScriptExecutionError(
+                    f"「{contract.name}」是诉讼/仲裁类项目，但系统里没有对应的案件："
+                    "请先建本案案件（或在案件卡里提交 OA 建卷），再从这里提交；"
+                    "否则 OA 会把这张卷建成顾问项目。"
+                )
             stage = ""
             which_side = "01"
             start_date = str(contract.start_date) if contract.start_date else ""
@@ -387,6 +418,7 @@ class JTNAdapter(
         if kindtype and not kindtype_sed:
             kindtype_sed = await self._resolve_kindtype_sed(kindtype=kindtype, cause_text=cause_text)
         contact_name, contact_phone = map_case_contact(clients)
+        is_emergency, urgentmemo = await self._resolve_emergency_defaults()
 
         case_info = CaseInfo(
             manager_id="",
@@ -402,6 +434,8 @@ class JTNAdapter(
             start_date=start_date,
             contact_name=contact_name,
             contact_phone=contact_phone,
+            is_emergency=is_emergency,
+            urgentmemo=urgentmemo,
         )
 
         # ── 对方当事人（利冲） ──
@@ -643,6 +677,13 @@ class JTNAdapter(
         script = JtnCaseGuidScript(account=str(credential.account), password=str(credential.password))
         return await script.lookup_case_guids_by_name(case_name)
 
+    async def search_case_candidates_by_name(self, case_name: str, credential: Any) -> list[Any]:
+        """按名称搜候选（带案号/案名/链接），供“按名称回填案号”使用。"""
+        from apps.oa_filing.services.oa_scripts.jtn.case_guid import JtnCaseGuidScript
+
+        script = JtnCaseGuidScript(account=str(credential.account), password=str(credential.password))
+        return await script.search_case_candidates_by_name(case_name)
+
     async def lookup_case_guid_by_customer_name(self, customer_name: str, credential: Any) -> list[str]:
         """按客户名称查询案件 GUID（同一对话框入口，project_customer_name）。"""
         from apps.oa_filing.services.oa_scripts.jtn.case_guid import JtnCaseGuidScript
@@ -688,18 +729,73 @@ class JTNAdapter(
 
     def _map_case_category(self, case: Any) -> str:
         """案件类型 → OA category_id。"""
-        mapping: dict[str | None, str] = {
-            "civil": "03",
-            "criminal": "05",
-            "administrative": "04",
-            "labor": "03",
-            "intl": "06",
-            "execution": "03",
-            "bankruptcy": "03",
-            "special": "02",
-            "advisor": "01",
-        }
-        return mapping.get(case.case_type, "03")
+        return _CATEGORY_BY_CASE_TYPE.get(case.case_type, "03")
+
+    def _map_contract_category(self, contract: Any) -> str:
+        """合同类型 → OA category_id（口径与 `_map_case_category` 同一张表）。"""
+        return _CATEGORY_BY_CASE_TYPE.get(contract.case_type, "03")
+
+    async def _resolve_emergency_defaults(self) -> tuple[str, str]:
+        """立案「是否加急 / 加急理由」的取值：SystemConfig 可改，缺配置就走律所现行做法。
+
+        `OA_FILING_DEFAULT_IS_EMERGENCY`：1/0（也认 true/false、是/否），默认 "1"；
+        `OA_FILING_DEFAULT_URGENT_MEMO`：加急理由文案，默认 `URGENT_MEMO_DEFAULT`；
+        不加急时理由一律置空（OA 侧不致于留一条无意义的加急说明）。
+
+        2026-11-23 审计 P08-02 删除过「默认加急 + 伪造理由」，理由是它硬编码在提交代码里、
+        调用方无法覆盖。这里改成配置 + 显式字段，行为回到业务要的样子，但不再是隐式伪造。
+        """
+        from asgiref.sync import sync_to_async
+
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import URGENT_MEMO_DEFAULT
+
+        try:
+            from apps.core.config.utils import get_system_config_value
+
+            raw = await sync_to_async(get_system_config_value, thread_sensitive=True)(
+                "OA_FILING_DEFAULT_IS_EMERGENCY", "1"
+            )
+            memo = await sync_to_async(get_system_config_value, thread_sensitive=True)(
+                "OA_FILING_DEFAULT_URGENT_MEMO", URGENT_MEMO_DEFAULT
+            )
+        except (OSError, ConnectionError, RuntimeError, ValueError, TypeError, KeyError) as exc:  # 配置读失败不阻断立案
+            logger.warning("读取立案加急默认配置失败，回落到默认值: %s", exc)
+            return "1", URGENT_MEMO_DEFAULT
+
+        flag = "1" if str(raw).strip().lower() in {"1", "true", "yes", "y", "是"} else "0"
+        return flag, (str(memo) if flag == "1" else "")
+
+    async def _resolve_project_case(self, *, case_model: Any, contract: Any) -> Any | None:
+        """项目级建卷时挑出「代表这一张卷的案件」；返回 None 表示委托下确实没有案件。
+
+        OA 的卷是**一个委托一张**，但立案表单仍要求填阶段与代理何方，所以项目级提交
+        也必须落到某个具体案件上（见 execute_filing 里那段事故注释）。
+
+        选取规则（可预测优先）：
+        1. 只有一个案件 → 就是它；
+        2. 多个案件 → 取合同代理阶段里**最靠前**的那个阶段对应的案件（同一个委托
+           一审+二审共用一个卷，阶段取起始审级），再不行取最早建的。
+        """
+        cases = [c async for c in case_model.objects.filter(contract_id=contract.id).order_by("id")]
+        if not cases:
+            return None
+        if len(cases) == 1:
+            return cases[0]
+
+        stages = [str(s) for s in (getattr(contract, "representation_stages", None) or [])]
+        chosen = cases[0]
+        for stage in stages:
+            matched = next((c for c in cases if getattr(c, "current_stage", None) == stage), None)
+            if matched is not None:
+                chosen = matched
+                break
+        logger.info(
+            "项目级建卷：委托下有 %d 个案件，按代理阶段 %s 取 case=%s",
+            len(cases),
+            stages or "（未填）",
+            getattr(chosen, "id", None),
+        )
+        return chosen
 
     def _map_case_stage(self, case: Any) -> str:
         """案件阶段 → OA stage_id。"""

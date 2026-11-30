@@ -3,7 +3,7 @@ import { Landmark, ShieldCheck } from 'lucide-react'
 
 import { getFilingInfo, getFilingSession, getGuaranteeInfo, getGuaranteeSession, startFiling, startGuarantee } from '../../api'
 import { ActionGroup, ActionRow } from './ActionRow'
-import type { ActionRunner, ActionStatusOf, ActionStarted } from './use-action-session'
+import { statusLabel, type ActionRunner, type ActionStatusOf, type ActionStarted } from './use-action-session'
 
 /**
  * 「办理」抽屉里的**本案级**那组：一张网立案 + 申请担保。
@@ -22,7 +22,8 @@ import type { ActionRunner, ActionStatusOf, ActionStarted } from './use-action-s
 
 /** 法院侧两个域（court-filing / court-guarantee）的回包同形：`{session_id, status, message}` */
 function courtStarted(r: { session_id?: number | null; status?: string | null; message?: string | null }): ActionStarted {
-  return { sessionId: r.session_id, text: [r.status, r.message].filter(Boolean).join(' · ') }
+  // status 是后端英文枚举（`in_progress` / `completed`），直接贴进界面像报错：统一翻中文
+  return { sessionId: r.session_id, text: [statusLabel(r.status), r.message].filter(Boolean).join(' · ') }
 }
 
 export function CourtActionsGroup({

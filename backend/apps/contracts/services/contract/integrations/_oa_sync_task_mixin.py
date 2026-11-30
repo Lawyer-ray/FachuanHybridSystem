@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from ._oa_service_contract import _OAServiceContract
 
 if TYPE_CHECKING:
+    from apps.contracts.models import ContractOaBackfillBot
     from apps.oa_filing.services.oa_scripts.jtn.case_import import OAListCaseCandidate
 from apps.contracts.models import Contract, ContractOASyncSession
 from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
@@ -25,10 +26,34 @@ from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScri
 logger = logging.getLogger(__name__)
 
 
+def _counts_summary(
+    *,
+    matched_count: int,
+    multiple_count: int,
+    not_found_count: int,
+    error_count: int,
+    filled_count: int | None,
+) -> dict[str, int]:
+    """会话 summary 的计数部分。
+
+    ``filled_count`` 只由机器人路径传值：人工路径必须保持改造前那 4 个键一字不多
+    （前端按固定键读，多一个键就多一次无谓的兼容判断）。
+    """
+    summary = {
+        "matched_count": matched_count,
+        "multiple_count": multiple_count,
+        "not_found_count": not_found_count,
+        "error_count": error_count,
+    }
+    if filled_count is not None:
+        summary["filled_count"] = filled_count
+    return summary
+
+
 class _OASyncTaskMixin(_OAServiceContract):
     """子域 mixin：具体方法见 ``contract_oa_sync_service.ContractOASyncService``。"""
 
-    def run_sync_task(self, *, session_id: int) -> None:  # pragma: no cover
+    def run_sync_task(self, *, session_id: int, bot_id: int = 0) -> None:  # pragma: no cover
         session = self._host.ContractOASyncSession.objects.select_related("started_by").filter(id=session_id).first()
         if session is None:
             logger.warning("contract_oa_sync_session_missing", extra={"session_id": session_id})
@@ -37,9 +62,21 @@ class _OASyncTaskMixin(_OAServiceContract):
         if session.status in {self._host.ContractOASyncStatus.COMPLETED, self._host.ContractOASyncStatus.CANCELLED}:
             return
 
+        bot = self._load_backfill_bot(bot_id=bot_id)
         try:
             credential = self._resolve_oa_credential(lawyer_id=session.started_by_id)
-            contracts = list(self._build_missing_contract_queryset())
+            # 机器人路径只扫「watch_since 之后创建的合同」——OA 列表页没有日期筛选能力，
+            # 时间窗只能落在合同侧。人工路径保持原样（不传 created_after）。
+            contracts = (
+                list(self._build_missing_contract_queryset())
+                if bot is None
+                else list(
+                    self._build_missing_contract_queryset(
+                        created_after=bot.watch_since,
+                        case_number_only=True,
+                    )
+                )
+            )
             total_count = len(contracts)
 
             logger.info(
@@ -86,6 +123,7 @@ class _OASyncTaskMixin(_OAServiceContract):
                     credential=credential,
                     contracts=contracts,
                     total_count=total_count,
+                    bot=bot,
                 )
             )
 
@@ -121,8 +159,13 @@ class _OASyncTaskMixin(_OAServiceContract):
         credential: Any,
         contracts: list[Contract],
         total_count: int,
+        bot: ContractOaBackfillBot | None = None,
     ) -> dict[str, Any]:
-        """异步核心逻辑：初始化脚本、遍历合同、关闭资源。"""
+        """异步核心逻辑：初始化脚本、遍历合同、关闭资源。
+
+        ``bot`` 非空表示这次跑的是机器人任务：唯一命中时**直接落库**（只填空），
+        多命中 / 零命中 / 异常一律只记录候选——猜错一次就是把合同绑到别的案件上。
+        """
         from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
 
         script = JtnCaseImportScript(
@@ -138,6 +181,8 @@ class _OASyncTaskMixin(_OAServiceContract):
         multiple_count = 0
         not_found_count = 0
         error_count = 0
+        # 机器人自动回填计数（人工路径恒为 0 且不进 summary）
+        filled_count = 0
         remaining_contracts_payload = self._serialize_missing_contracts(contracts)
 
         try:
@@ -158,6 +203,7 @@ class _OASyncTaskMixin(_OAServiceContract):
                             contract_id=int(contract.id),
                             contract_name=contract_name,
                             limit=6,
+                            user=getattr(session, "started_by", None),
                         )
                         candidates_payload = [
                             {
@@ -170,9 +216,23 @@ class _OASyncTaskMixin(_OAServiceContract):
                         ]
 
                         if len(candidates) == 1:
-                            status = "matched"
-                            matched_count += 1
-                            message = "已命中唯一候选，请人工确认后手动保存"
+                            if bot is None:
+                                status = "matched"
+                                matched_count += 1
+                                message = "已命中唯一候选，请人工确认后手动保存"
+                            else:
+                                # 计数与 status 一一对应：filled 归 filled_count，
+                                # 只命中但没写库（合同已有案号）才归 matched_count。
+                                filled, message = self._apply_bot_backfill(
+                                    contract=contract,
+                                    candidate=candidates[0],
+                                )
+                                if filled:
+                                    status = "filled"
+                                    filled_count += 1
+                                else:
+                                    status = "matched"
+                                    matched_count += 1
                         elif len(candidates) > 1:
                             status = "multiple"
                             multiple_count += 1
@@ -226,12 +286,13 @@ class _OASyncTaskMixin(_OAServiceContract):
                     ),
                     result_payload={
                         "items": items,
-                        "summary": {
-                            "matched_count": matched_count,
-                            "multiple_count": multiple_count,
-                            "not_found_count": not_found_count,
-                            "error_count": error_count,
-                        },
+                        "summary": _counts_summary(
+                            matched_count=matched_count,
+                            multiple_count=multiple_count,
+                            not_found_count=not_found_count,
+                            error_count=error_count,
+                            filled_count=filled_count if bot is not None else None,
+                        ),
                         "remaining_contracts": remaining_contracts_payload,
                     },
                 )
@@ -252,14 +313,47 @@ class _OASyncTaskMixin(_OAServiceContract):
 
         return {
             "items": items,
-            "summary": {
-                "matched_count": matched_count,
-                "multiple_count": multiple_count,
-                "not_found_count": not_found_count,
-                "error_count": error_count,
-            },
+            "summary": _counts_summary(
+                matched_count=matched_count,
+                multiple_count=multiple_count,
+                not_found_count=not_found_count,
+                error_count=error_count,
+                filled_count=filled_count if bot is not None else None,
+            ),
             "remaining_contracts": remaining_contracts_payload,
         }
+
+    def _load_backfill_bot(self, *, bot_id: int) -> ContractOaBackfillBot | None:
+        """取本次运行的机器人配置（``bot_id=0`` = 人工路径，返回 None）。
+
+        模型类走函数内 import：本模块 globals 只保留被测试 patch 的那几个绑定位置
+        （``Contract`` / ``ContractOASyncSession`` / ``timezone``），不新增业务名。
+        """
+        if not bot_id:
+            return None
+        try:
+            parsed_id = int(bot_id)
+        except (TypeError, ValueError):
+            logger.warning("contract_oa_sync_backfill_bot_bad_id", extra={"bot_id": str(bot_id)})
+            return None
+        from apps.contracts.models import ContractOaBackfillBot
+
+        bot = ContractOaBackfillBot.objects.filter(id=parsed_id).first()
+        if bot is None:
+            logger.warning("contract_oa_sync_backfill_bot_missing", extra={"bot_id": parsed_id})
+        return bot
+
+    def _apply_bot_backfill(self, *, contract: Contract, candidate: OAListCaseCandidate) -> tuple[bool, str]:
+        """机器人路径的唯一落库点：只填空，返回（是否真的写入, 展示给律师的消息）。"""
+        filled = self.backfill_contract_oa_fields(
+            contract_id=int(contract.id),
+            case_no=str(candidate.case_no or ""),
+            oa_url=str(candidate.detail_url or ""),
+            guid=str(candidate.keyid or ""),
+        )
+        if filled:
+            return True, "已自动回填"
+        return False, "合同已有案号，跳过（机器人只填空）"
 
     async def _search_candidates_with_fallback_keywords(
         self,
@@ -268,6 +362,7 @@ class _OASyncTaskMixin(_OAServiceContract):
         contract_id: int,
         contract_name: str,
         limit: int,
+        user: Any | None = None,
     ) -> list[OAListCaseCandidate]:  # pragma: no cover
         keywords = self._build_name_search_keywords(contract_name=contract_name, contract_id=contract_id)
         if not keywords:
@@ -330,4 +425,67 @@ class _OASyncTaskMixin(_OAServiceContract):
                 if expanded_filtered_candidates:
                     return expanded_filtered_candidates[:effective_limit]
 
+        # B 路（case_import 按名称搜）在部分账号下恒返回 0 条（2026-11-30 实测绘长波凭证：
+        # 按案号 20XXGZM0001 能唯一命中，按名称却 0 条；同一关键词走 case_guid 却返回 8 个 GUID）。
+        # 所以 B 空手而归时走 A 路：名称 → GUID → 详情，把“OA 真的没有”和“搜索链路坏了”区分开。
+        if user is not None and getattr(user, "pk", None):
+            fallback = self._search_candidates_via_case_guid(
+                keywords=keywords,
+                user=user,
+                contract_name=contract_name,
+                limit=effective_limit,
+            )
+            if fallback:
+                return fallback
         return []
+
+    def _search_candidates_via_case_guid(
+        self,
+        *,
+        keywords: list[str],
+        user: Any,
+        contract_name: str,
+        limit: int,
+    ) -> list[OAListCaseCandidate]:
+        """A 路兜底：走 `case_guid` 那条实测可用的会话，按名称拿**带案号的候选**。
+
+        为什么必须兜底：B 路（`case_import` 按名称搜）在实测绘长波账号下对任何关键词
+        都返回 0 条；同一关键词走 `case_guid` 却返回 8 个候选（含案号 `20XXGZM0001`）。
+        两条路只差「POST 到哪个 URL / 带哪些字段」，但足可让整台机器人静默躺平，
+        所以 B 空手而归时必须再走一次 A，把「OA 真的没有」和「搜索链路坏了」分开。
+
+        为什么不用详情页补案号：详情页「案件编号」「项目编号」两种标签都解析不出值
+        （`OACaseData.case_no` 恒为空，2026-11-30 实测），而**搜索结果行里就带着案号**。
+        """
+        from apps.oa_filing.services.oa_scripts.jtn.case_import.models import OAListCaseCandidate
+        from apps.oa_filing.services.script_executor_service import ScriptExecutorService
+
+        executor = ScriptExecutorService()
+        collected: list[OAListCaseCandidate] = []
+        seen_keyids: set[str] = set()
+        for keyword in keywords[:2]:
+            try:
+                candidates = executor.search_oa_case_candidates_by_name(keyword, user)
+            except Exception:
+                logger.exception("contract_oa_sync_guid_name_lookup_failed", extra={"keyword": keyword})
+                continue
+            for candidate in candidates:
+                keyid = str(getattr(candidate, "keyid", "") or "").strip().lower()
+                if not keyid or keyid in seen_keyids:
+                    continue
+                # 没案号的候选写不进合同（守卫会拒），直接丢，别占 limit
+                if not str(getattr(candidate, "case_no", "") or "").strip():
+                    continue
+                seen_keyids.add(keyid)
+                collected.append(candidate)
+                if len(collected) >= limit:
+                    break
+            if len(collected) >= limit:
+                break
+        if not collected:
+            return []
+        logger.info(
+            "contract_oa_sync_guid_fallback_hit",
+            extra={"contract_name": contract_name, "candidates": len(collected)},
+        )
+        return self._filter_candidates_by_contract_name(contract_name=contract_name, candidates=collected)[:limit]

@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { EmptyBlock } from '@/components/shared/AsyncState'
+import { EvidenceCasePanel } from '@/features/evidence'
 import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
 import { getCaseFolderBinding } from '../../api'
@@ -116,7 +117,7 @@ export function CaseSection({
     retry: false,
   })
   const binding = bindingQ.data ?? null
-  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | null>(null)
+  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | 'evidence' | null>(null)
   /**
    * 默认落在哪个视图。
    *
@@ -126,7 +127,7 @@ export function CaseSection({
    * 再整块跳成文件夹视图）。
    */
   const canBrowse = binding != null && binding.is_accessible
-  const view: 'logs' | 'folder' = viewOverride ?? (canBrowse ? 'folder' : 'logs')
+  const view: 'logs' | 'folder' | 'evidence' = viewOverride ?? (canBrowse ? 'folder' : 'logs')
 
   /** 记日志的内联输入是否展开（点「＋ 记日志」展开，Esc 或写完后收起） */
   const [logOpen, setLogOpen] = useState(false)
@@ -201,6 +202,9 @@ export function CaseSection({
             </SegBtn>
             <SegBtn active={view === 'folder'} onClick={() => setViewOverride('folder')}>
               文件夹
+            </SegBtn>
+            <SegBtn active={view === 'evidence'} onClick={() => setViewOverride('evidence')}>
+              证据
             </SegBtn>
           </span>
           {/* 记日志**不跟着视图显隐**：它是「对这张卡所代表的案件」的创建动作，
@@ -284,7 +288,11 @@ export function CaseSection({
         </div>
       )}
 
-      {bindingQ.isPending ? (
+      {view === 'evidence' ? (
+        <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
+          <EvidenceCasePanel caseId={c.id} />
+        </div>
+      ) : bindingQ.isPending ? (
         <div className="pr-5 pt-2 pb-4 text-xs text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
       ) : view === 'folder' ? (
         <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">

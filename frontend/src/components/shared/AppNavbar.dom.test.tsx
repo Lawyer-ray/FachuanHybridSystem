@@ -148,12 +148,11 @@ describe('AppNavbar 渲染与全局检索', () => {
     setupUi()
     fireEvent.click(screen.getByRole('button', { name: /新建项目/ }))
     // 此前这个按钮只弹一句「可先把材料上传到材料预处理归案」——等于告诉用户这里做不了。
-    // 现在是真对话框：能建空白项目，也能从示例模板开始。
     expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' })).toBeTruthy()
-    // 示例模板已下线（建出来的是虚构当事人/金额的假数据，见 NewProjectDialog 的说明）；
-    // 现在对话框里给的是两个真入口
-    expect(screen.getByText('AI 智能导入合同（可选）')).toBeTruthy()
-    expect(screen.getByText('从 OA 案号导入（可选）')).toBeTruthy()
+    // 新版把「AI 导入合同 / OA 案号」两个大区块收成输入框右侧两个图标按钮：
+    // 它们只负责回填「项目名这一句话」，不再各占半屏。
+    expect(screen.getByLabelText('从合同文件识别')).toBeTruthy()
+    expect(screen.getByLabelText('从 OA 案号带出')).toBeTruthy()
   })
 })
 
