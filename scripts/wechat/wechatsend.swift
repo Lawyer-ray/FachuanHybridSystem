@@ -1,15 +1,17 @@
-// 仓库正式位置：scripts/wechat/wechatsend.swift —— **逐字**复制自
-// docs/analysis/wechat-delivery/tooling/wechatsend.swift（v3 静默版，已实测 3/3 通过），
-// 逻辑一律不改，只在本文件顶部加这段位置说明。
+// 仓库正式位置：scripts/wechat/wechatsend.swift —— 与母本
+// docs/analysis/wechat-delivery/tooling/wechatsend.swift 逐字一致，只在本文件顶部多这段位置说明；
+// 改了这一份就必须同步改那一份。
 // 构建：bash scripts/wechat/build.sh → scripts/wechat/bin/wechatsend
 // 安装：deploy/install.sh 把编译产物复制到
 //       ~/Library/Application Support/FachuanHybridSystem/bin/（macOS TCC：launchd
 //       后台进程读不了 ~/Downloads，所以 launchd 侧只读运行时副本）。
 //
-// wechatsend v3 —— 把文本和/或本地文件投递到微信某个会话
+// wechatsend v4 —— 把文本和/或本地文件投递到微信某个会话
+// v4 相对 v3：补上 G1/G3 的机器可读回执行（v3 从不打印 `G1 ok`，导致 worker 的 g1_pass 恒 False；
+//   文字投递从不打印 `G3 ok`）、OCR 区域与阈值收敛成命名常量、失败信息默认不带 OCR 原文。
 //
 // 用法:
-//   wechatsend <会话名> --file <路径> [--text "摘要"] [--dry-run] [--no-switch] [--wait-idle 2]
+//   wechatsend <会话名> --file <路径> [--text "摘要"] [--dry-run] [--no-switch] [--wait-idle 2] [--debug-ocr]
 //   wechatsend <会话名> --text "只有文字"
 //
 // 静默边界（实测结论，别再猜）:
@@ -18,8 +20,19 @@
 //   ⚠️ ⌘F 搜索框是微信自己会激活窗口的动作 —— 只有「需要切换会话」时才用，用完把焦点还给原 app
 //   ⇒ 若目标会话已经是当前会话，整条链路 100% 静默（零激活、零光标移动）；否则会短暂激活微信
 //
+// 安全姿态（别靠「调用方忘了传参数」来兜底）:
+//   不带任何开关时本程序**允许**自己用 ⌘F 切会话（= 会短暂激活微信并改变当前会话）。
+//   ⇒ Django 侧默认必须传 `--no-switch`（不在目标会话就直接以 7 退出，绝不自己切）；
+//     只有运维显式允许切会话（WECHAT_LOCAL_ALLOW_SWITCH_CHAT=true）时才允许不传。
+//     这个默认值本轮刻意不动（改了会动到已实测过的行为），安全靠调用方显式传参固化。
+//
 // 截图: screencapture -l <windowID> 抓窗口本体，被别的窗口遮挡也能读，不闪屏
 // 安全闸门: G1 会话标题(OCR) → G2 输入区(OCR) → G3 消息区(OCR)，任一不过立刻 Esc 退出
+// stdout 闸门标记（worker 用这些行回写 g1_pass/g2_pass/g3_pass，契约 §6）:
+//   `G1 ok: <会话名>`（dry-run 也会打，它是「会话名验过了」的唯一机器证据）
+//   `G2a ok`（文字）或 `G2b ok`（文件卡片）、`G3 ok`（发送后回执，文字与文件都有）
+// 失败信息默认只写「区域名 + 相似度分数 + 期望值」，**不含 OCR 原文**；要看原文加 --debug-ocr
+//   （消息区 OCR 就是客户聊天记录、表头 OCR 就是联系人名，worker 会把 stdout 存库并上报 Sentry）
 //
 // 退出码: 0=成功 2=微信未运行 3=会话标题不匹配 4=内容没进输入框 5=发送后未确认 6=忙/锁 7=需要切换会话但被 --no-switch 禁止
 
@@ -36,7 +49,7 @@ func opt(_ n: String) -> String? {
 }
 let flags = Set(argv.filter { $0.hasPrefix("--") })
 guard argv.count >= 2, !argv[1].hasPrefix("--") else {
-    print("用法: wechatsend <会话名> --file <路径> [--text 摘要] [--dry-run] [--no-switch] [--wait-idle 2]")
+    print("用法: wechatsend <会话名> --file <路径> [--text 摘要] [--dry-run] [--no-switch] [--wait-idle 2] [--debug-ocr]")
     exit(1)
 }
 let chatName = argv[1]
@@ -45,6 +58,7 @@ let textBody = opt("--text")
 let dryRun = flags.contains("--dry-run")
 let noSwitch = flags.contains("--no-switch")
 let waitIdle = Double(opt("--wait-idle") ?? "2") ?? 2
+let debugOCR = flags.contains("--debug-ocr")   // OCR 原文只在显式开启时才进失败信息，默认关闭
 let fm = FileManager.default
 if filePath == nil && textBody == nil { print("必须给 --file 或 --text"); exit(1) }
 if let f = filePath, !fm.fileExists(atPath: f) { print("FAIL 文件不存在: \(f)"); exit(4) }
@@ -54,6 +68,11 @@ let stem = filePath.map { (($0 as NSString).lastPathComponent as NSString).delet
 let ext = filePath.map { ($0 as NSString).pathExtension } ?? ""
 
 func die(_ c: Int32, _ m: String) -> Never { print("FAIL[\(c)] \(m)"); exit(c) }
+/// 相似度分数统一两位小数，避免 0.9499999 这种噪音进 last_error
+func fmt(_ v: Double) -> String { String(format: "%.2f", v) }
+/// 失败信息里的 OCR 原文只在显式 `--debug-ocr` 时才拼进去（默认关闭）:
+/// 消息区 OCR 就是客户聊天记录、表头 OCR 就是联系人名，worker 会把 stdout 存库并上报 Sentry。
+func ocrDetail(_ raw: String) -> String { debugOCR ? " OCR=「\(raw)」" : "" }
 
 // MARK: - 窗口 / 进程
 struct Target { let id: CGWindowID; let pid: pid_t; let x: Double; let y: Double; let w: Double; let h: Double }
@@ -112,6 +131,34 @@ func setClipboardFile(_ p: String) {
 }
 
 // MARK: - OCR
+//
+// 下面这一组区域是**窗口相对比例**（原点左上，按窗口宽高归一化），是在 1276×905 的微信主窗口上量出来的。
+// 微信 UI 改版就会失效，失效表现为「区域 OCR 为空或读错」→ 以退出码 3（会话标题对不上）、
+// 4（内容没进输入框）、5（发送后未确认）失败；改版后先跑一次 `--dry-run` 复测这组数字再放开真发。
+typealias OCRRect = (x: Double, y: Double, w: Double, h: Double)
+
+// G1 主证据：表头右侧的当前会话标题（1276×905 量得，微信改版即失效 → 退出码 3/7）
+let HEADER_RECT: OCRRect = (0.23, 0, 0.75, 0.09)
+// G1 辅证据：左侧会话列表里选中项的标题（同上，改版即失效 → 退出码 3/7）
+let HEADER_LEFT_RECT: OCRRect = (0, 0, 0.23, 0.09)
+// G2 输入区：刚粘进去的文字，或文件卡片预览（同上，改版即失效 → 退出码 4）
+let INPUT_CHIP_RECT: OCRRect = (0.24, 0.58, 0.72, 0.15)
+// G3 消息区：最新一条消息贴底，上沿取到输入框（同上，改版即失效 → 退出码 5）
+let MESSAGE_RECT: OCRRect = (0.24, 0.05, 0.72, 0.55)
+
+// G1 会话标题阈值：0.95 是为了区分「名字相近的两个人」（改版后 OCR 抖动会让它误判 → 退出码 3/7）
+let TITLE_MATCH_THRESHOLD = 0.95
+// G2a 文字进输入区 / G3 文字回执（同上，改版即失效 → 退出码 4/5）
+let TEXT_MATCH_THRESHOLD = 0.8
+// G2b/G3 文件卡片：微信用「…」截断长文件名，只能比前 6 字 + 扩展名（同上 → 退出码 4/5）
+let FILE_CHIP_MATCH_THRESHOLD = 0.85
+// similar() 的缺省阈值（同上）
+let DEFAULT_MATCH_THRESHOLD = 0.75
+// G3 文字回执比对长度：取首/尾各 10 字 —— 长消息在气泡里会滚到末尾，只比开头会假失败
+let RECEIPT_MATCH_CHARS = 10
+// G3 文字回执重试次数：每次间隔 0.8s，仍确认不了就以 5 退出（宁可 UNCERTAIN，不谎报成功）
+let RECEIPT_ATTEMPTS = 3
+
 func ocr(_ cg: CGImage) -> String {
     let q = VNRecognizeTextRequest()
     q.recognitionLevel = .accurate
@@ -120,30 +167,34 @@ func ocr(_ cg: CGImage) -> String {
     try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([q])
     return (q.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
 }
-func cropOCR(_ img: CGImage, _ w: Target, _ rx: Double, _ ry: Double, _ rw: Double, _ rh: Double) -> String {
+func cropOCR(_ img: CGImage, _ w: Target, _ r: OCRRect) -> String {
     let sx = Double(img.width) / w.w, sy = Double(img.height) / w.h
-    let r = CGRect(x: rx * w.w * sx, y: ry * w.h * sy, width: rw * w.w * sx, height: rh * w.h * sy)
-    guard let c = img.cropping(to: r) else { return "" }
+    let box = CGRect(x: r.x * w.w * sx, y: r.y * w.h * sy, width: r.w * w.w * sx, height: r.h * w.h * sy)
+    guard let c = img.cropping(to: box) else { return "" }
     return ocr(c)
 }
 func norm(_ s: String) -> String { s.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\u{00a0}", with: "") }
 
-func similar(_ got: String, _ want: String, threshold: Double = 0.75) -> Bool {
+/// got 对 want 的相似度（0…1）：want 被 got 完整包含记 1，否则取「LCS / want 长度」
+func matchScore(_ got: String, _ want: String) -> Double {
     let g = Array(norm(got)), w = Array(norm(want))
-    guard !w.isEmpty, !g.isEmpty else { return false }
-    if norm(got).contains(norm(want)) { return true }
+    guard !w.isEmpty, !g.isEmpty else { return 0 }
+    if norm(got).contains(norm(want)) { return 1 }
     var dp = Array(repeating: Array(repeating: 0, count: g.count + 1), count: w.count + 1)
     for i in 1...w.count { for j in 1...g.count {
         dp[i][j] = w[i - 1] == g[j - 1] ? dp[i - 1][j - 1] + 1 : max(dp[i - 1][j], dp[i][j - 1])
     } }
-    return Double(dp[w.count][g.count]) / Double(w.count) >= threshold
+    return Double(dp[w.count][g.count]) / Double(w.count)
+}
+func similar(_ got: String, _ want: String, threshold: Double = DEFAULT_MATCH_THRESHOLD) -> Bool {
+    matchScore(got, want) >= threshold
 }
 /// 微信用「…」截断文件名中间，只比「前 6 字 + 扩展名」
 func fileChipVisible(_ t: String, _ stem: String, _ ext: String) -> Bool {
     let s = norm(t).lowercased()
     let head = String(norm(stem).prefix(6)).lowercased()
     guard !head.isEmpty else { return false }
-    return (s.contains(head) || similar(t, String(stem.prefix(6)), threshold: 0.85))
+    return (s.contains(head) || similar(t, String(stem.prefix(6)), threshold: FILE_CHIP_MATCH_THRESHOLD))
         && (ext.isEmpty || s.contains(ext.lowercased()))
 }
 
@@ -181,11 +232,33 @@ func restoreFocus() {
 
 func header() -> (String, String) {
     guard let img = windowImage(win.id) else { return ("", "") }
-    return (cropOCR(img, win, 0.23, 0, 0.75, 0.09), cropOCR(img, win, 0, 0, 0.23, 0.09))
+    return (cropOCR(img, win, HEADER_RECT), cropOCR(img, win, HEADER_LEFT_RECT))
 }
 func atTarget() -> Bool {
     let (r, l) = header()
-    return similar(r, chatName, threshold: 0.95) || similar(l, chatName, threshold: 0.95)
+    return similar(r, chatName, threshold: TITLE_MATCH_THRESHOLD) || similar(l, chatName, threshold: TITLE_MATCH_THRESHOLD)
+}
+
+/// G3 文字回执：连抓消息区 OCR，看是否出现待发文字的首/尾若干字。
+/// 返回得分最高的那一轮；确认不了就返回 confirmed=false，由调用方以 5 退出（UNCERTAIN，不谎报成功）。
+func confirmTextInMessage(_ text: String) -> (confirmed: Bool, score: Double, want: String, lastOCR: String) {
+    let normalized = norm(text)
+    var candidates = [String(normalized.prefix(RECEIPT_MATCH_CHARS))]
+    if normalized.count > RECEIPT_MATCH_CHARS { candidates.append(String(normalized.suffix(RECEIPT_MATCH_CHARS))) }
+    var best = (score: 0.0, want: candidates[0])
+    var lastOCR = ""
+    for _ in 0..<RECEIPT_ATTEMPTS {
+        if let img = windowImage(win.id) {
+            lastOCR = cropOCR(img, win, MESSAGE_RECT)
+            for c in candidates {
+                let s = matchScore(lastOCR, c)
+                if s > best.score { best = (s, c) }
+            }
+            if best.score >= TEXT_MATCH_THRESHOLD { return (true, best.score, best.want, lastOCR) }
+        }
+        usleep(800_000)
+    }
+    return (false, best.score, best.want, lastOCR)
 }
 
 waitUntilIdle(waitIdle)
@@ -211,54 +284,70 @@ if !atTarget() {
     if !atTarget() {
         keyGlobal(53)
         let (r, l) = header()
+        let (scoreRight, scoreLeft) = (matchScore(r, chatName), matchScore(l, chatName))
         restoreFocus()
-        die(3, "会话标题不匹配。期望「\(chatName)」｜右「\(r)」｜左「\(l)」")
+        die(3, "G1 会话标题不匹配。区域=HEADER_RECT 右相似度=\(fmt(scoreRight)) 左相似度=\(fmt(scoreLeft)) 期望=\(chatName) 阈值=\(fmt(TITLE_MATCH_THRESHOLD))\(ocrDetail("右「\(r)」左「\(l)」"))")
     }
     print("已切换会话（短暂激活过微信）→ \(chatName)")
 } else {
     print("已在目标会话 → 纯静默路径（不激活、不动鼠标）")
 }
+// G1 通过 —— 机器可读标记：worker 用 `G1 ok` 行判定 g1_pass（契约 §6）。
+// dry-run 只走到这里，所以这一行必须在 dry-run 判断之前打：它是「会话名验过了」的唯一证据。
+print("G1 ok: \(chatName)")
 
 if dryRun { print("DRY-RUN: 停在发送前"); restoreFocus(); exit(0) }
 
 // 2) 文字
 if let t = textBody, !t.isEmpty {
+    let typedWant = String(norm(t).prefix(6))
     setClipboardText(t)
     usleep(200_000)
     keyToPid(win.pid, 9, .maskCommand)
     usleep(1200_000)
     if let img = windowImage(win.id) {
-        let got = cropOCR(img, win, 0.24, 0.58, 0.72, 0.15)
-        guard similar(got, String(norm(t).prefix(6)), threshold: 0.8) else {
+        let got = cropOCR(img, win, INPUT_CHIP_RECT)
+        let score = matchScore(got, typedWant)
+        guard score >= TEXT_MATCH_THRESHOLD else {
             keyToPid(win.pid, 53); restoreFocus()
-            die(4, "文字没进输入框。OCR=「\(got)」")
+            die(4, "G2a 文字没进输入框。区域=INPUT_CHIP_RECT 相似度=\(fmt(score)) 期望=\(typedWant) 阈值=\(fmt(TEXT_MATCH_THRESHOLD))\(ocrDetail(got))")
         }
     }
     keyToPid(win.pid, 36)
     usleep(1500_000)
     print("G2a ok: 文字已发送")
+    // G3：文字路径同样要有发送后回执 —— 确认不了就是「可能已发送」，以 5 退出让 worker 记 UNCERTAIN，
+    // 绝不静默成功（否则 g3_pass 永远 False，而库里写着 SENT）。
+    let receipt = confirmTextInMessage(t)
+    guard receipt.confirmed else {
+        restoreFocus()
+        die(5, "G3 已回车但消息区没确认到文字，请人工核对。区域=MESSAGE_RECT 相似度=\(fmt(receipt.score)) 期望=\(receipt.want) 阈值=\(fmt(TEXT_MATCH_THRESHOLD))\(ocrDetail(receipt.lastOCR))")
+    }
+    print("G3 ok: 文字已确认")
 }
 
 // 3) 文件
 if let f = filePath {
+    let chipWant = String(norm(stem).prefix(6))
+    let extLabel = ext.isEmpty ? "(无)" : ext
     setClipboardFile(f)
     usleep(200_000)
     keyToPid(win.pid, 9, .maskCommand)
     usleep(1600_000)
     guard let img2 = windowImage(win.id) else { die(4, "抓图失败") }
-    let chip = cropOCR(img2, win, 0.24, 0.58, 0.72, 0.15)
+    let chip = cropOCR(img2, win, INPUT_CHIP_RECT)
     guard fileChipVisible(chip, stem, ext) else {
         keyToPid(win.pid, 53); restoreFocus()
-        die(4, "输入区没看到文件卡片。OCR=「\(chip)」")
+        die(4, "G2b 输入区没看到文件卡片。区域=INPUT_CHIP_RECT 相似度=\(fmt(matchScore(chip, chipWant))) 期望=\(chipWant) 扩展名=\(extLabel)\(ocrDetail(chip))")
     }
     print("G2b ok: 文件卡片已在输入框")
     keyToPid(win.pid, 36)
     usleep(2200_000)
     guard let img3 = windowImage(win.id) else { die(5, "抓图失败") }
-    let sent = cropOCR(img3, win, 0.24, 0.05, 0.72, 0.55)
+    let sent = cropOCR(img3, win, MESSAGE_RECT)
     guard fileChipVisible(sent, stem, ext) else {
         restoreFocus()
-        die(5, "已回车但消息区没确认到文件气泡，请人工核对。OCR=「\(sent)」")
+        die(5, "G3 已回车但消息区没确认到文件气泡，请人工核对。区域=MESSAGE_RECT 相似度=\(fmt(matchScore(sent, chipWant))) 期望=\(chipWant) 扩展名=\(extLabel)\(ocrDetail(sent))")
     }
     print("G3 ok: 消息区已确认文件气泡")
 }

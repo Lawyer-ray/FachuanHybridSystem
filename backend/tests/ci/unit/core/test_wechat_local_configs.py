@@ -1,4 +1,4 @@
-"""微信（本机）投递的配置面：分类枚举、8 条种子配置、读取封装、迁移 choices。
+"""微信（本机）投递的配置面：分类枚举、种子配置、读取封装、迁移 choices。
 
 契约：``docs/analysis/wechat-delivery/13-impl-contract.md`` §1 / §2 / §7（lane A）。
 
@@ -8,7 +8,7 @@
   分组与编辑页下拉）、``ChatPlatform``（provider 报平台）、provider / worker 读配置时
   用的字面量。任一处改字都会表现为「admin 里看不到这组配置」或「配置读了半天全是空」，
   而代码看起来完全正确。
-- 8 条配置的默认值只写在 description 里（``value`` 留空），运维靠这段中文判断该填什么。
+- 配置的默认值只写在 description 里（``value`` 留空），运维靠这段中文判断该填什么。
   改了数字却忘了改描述，admin 页面就会长期挂着错的建议值，这里用「描述必须包含该默认值」
   把两者焊在一起。
 - 迁移 0044 的 choices 必须与模型逐项一致，且 onlyoffice 必须还在：0038 曾因整份重抄
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.django_db
 #: 读取封装、provider、worker 三处共用的分类字面量（契约 §2）
 CATEGORY = "wechat_local"
 
-#: 契约 §2 的 8 条配置键
+#: 契约 §2 的 8 条配置键 + 修复轮新增的 2 条「忙/锁重试」参数
 EXPECTED_KEYS = {
     "WECHAT_LOCAL_ENABLED",
     "WECHAT_LOCAL_HELPER_PATH",
@@ -44,6 +44,10 @@ EXPECTED_KEYS = {
     "WECHAT_LOCAL_SEND_TIMEOUT_SECONDS",
     "WECHAT_LOCAL_MIN_INTERVAL_SECONDS",
     "WECHAT_LOCAL_DRY_RUN",
+    # 修复轮（review P0 并发-3）：一次短信扇出会并发投递多条，抢不到 helper 锁时要有限重试，
+    # 否则抢不到的那几条直接 SKIPPED 且永不重投 = 丢件。
+    "WECHAT_LOCAL_BUSY_RETRY_TIMES",
+    "WECHAT_LOCAL_BUSY_RETRY_DELAY_SECONDS",
 }
 
 #: 每条描述里必须出现的「建议默认值」片段（契约 §2 默认值那一列）
@@ -53,7 +57,7 @@ EXPECTED_DEFAULT_HINTS = {
     "WECHAT_LOCAL_DEFAULT_CHAT": "默认「文件传输助手」",
     "WECHAT_LOCAL_ALLOW_SWITCH_CHAT": "默认 false",
     "WECHAT_LOCAL_IDLE_WAIT_SECONDS": "默认 2",
-    "WECHAT_LOCAL_SEND_TIMEOUT_SECONDS": "默认 120",
+    "WECHAT_LOCAL_SEND_TIMEOUT_SECONDS": "默认 180",
     "WECHAT_LOCAL_MIN_INTERVAL_SECONDS": "默认 3",
     "WECHAT_LOCAL_DRY_RUN": "默认 false",
 }
@@ -90,7 +94,7 @@ class TestCategoryEnum:
 
 
 class TestSeedConfigs:
-    def test_all_eight_keys_are_seeded(self) -> None:
+    def test_all_contract_keys_are_seeded(self) -> None:
         """少一条 key，投递链路上某个配置就只能靠代码硬编码兜底，admin 里改不了。"""
         seeded_keys = {item["key"] for item in _seeded_items()}
         assert seeded_keys == EXPECTED_KEYS
@@ -99,7 +103,7 @@ class TestSeedConfigs:
         assert {item["category"] for item in _seeded_items()} == {CATEGORY}
 
     def test_no_item_is_secret(self) -> None:
-        """这 8 条没有凭证（路径、会话名、秒数、开关），标成 secret 只会让 admin 掩码掉可读值。"""
+        """这些配置没有凭证（路径、会话名、秒数、开关），标成 secret 只会让 admin 掩码掉可读值。"""
         assert [item["key"] for item in _seeded_items() if item["is_secret"]] == []
 
     @pytest.mark.parametrize(("key", "hint"), sorted(EXPECTED_DEFAULT_HINTS.items()))
@@ -110,7 +114,7 @@ class TestSeedConfigs:
 
 
 class TestReadBack:
-    """``get_wechat_local_category_configs()`` 必须按分类读回这 8 条（走真实 ORM 口径）。"""
+    """``get_wechat_local_category_configs()`` 必须按分类读回全部配置（走真实 ORM 口径）。"""
 
     def _store(self, key: str, value: str, category: str = CATEGORY) -> None:
         SystemConfig.objects.update_or_create(

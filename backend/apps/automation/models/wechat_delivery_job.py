@@ -14,6 +14,25 @@ class WeChatDeliveryJob(models.Model):
     Provider（apps/automation/services/chat/wechat_local_provider.py）只落这一行，
     GUI 操作由 worker（apps/automation/workers/wechat_tasks.py）调本机 helper 完成，
     三道 OCR 闸门结果回写本表的 g1_pass / g2_pass / g3_pass。
+
+    状态机语义（`PENDING → RUNNING → 终态`，认领靠条件原子更新，见 worker）：
+
+    - ``SENT`` / ``SKIPPED`` / ``FAILED``：结果确定。``FAILED`` 表示「确定没发出去」，
+      允许人工重投；``SKIPPED`` 表示按策略跳过（总开关关闭 / 演练 / 需切会话被禁）。
+    - ``UNCERTAIN``：**已经越过发送点但拿不到确认**——helper 超时被 SIGKILL、退出码 5
+      （已回车但没 OCR 到回执）、认领之后 worker 入口级异常。它**绝不能被自动重投**：
+      重投就是把同一份文书再发给客户一次。只能由人工先在微信里核对，确认没发出去后
+      再决定重投（重投走 provider 新建 job，不复活本行）。
+
+    人工重投的**唯一**方式（worker 只认领 ``PENDING``，见 `wechat_tasks._claim_job`）：
+
+    - ``FAILED`` / ``SKIPPED`` 想重投，必须先把 ``status`` 改回 ``PENDING``（并接受
+      ``attempts`` 继续累加），否则把同一个 job id 丢回队列会被直接跳过；
+    - ``UNCERTAIN`` 重投前**必须**先在微信里人工核对是否已发出；
+    - **已知缺口**：worker 在 ``RUNNING`` 状态被强杀（进程被杀 / 机器重启）时该行**永远
+      停在 RUNNING**，既不会被重投也不会被任何人发现（没有 sweeper / 管理命令）。
+      这个缺口需要后台链路补一个僵尸行收口（``RUNNING`` 超过预算 → 置 ``UNCERTAIN``），
+      不在本表/本 worker 的职责范围内。
     """
 
     id: int
@@ -24,6 +43,8 @@ class WeChatDeliveryJob(models.Model):
         SENT = "sent", "已送达"
         FAILED = "failed", "失败"
         SKIPPED = "skipped", "已跳过"
+        #: 可能已发送：终态，且不允许任何自动重投（见类 docstring）
+        UNCERTAIN = "uncertain", "结果不明，需人工确认"
 
     chat_name = models.CharField(max_length=200, verbose_name="微信会话名")
     text = models.TextField(blank=True, default="", verbose_name="随附文字")

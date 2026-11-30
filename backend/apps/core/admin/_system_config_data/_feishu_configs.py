@@ -173,7 +173,11 @@ def get_wechat_local_configs() -> list[dict[str, Any]]:
         {
             "key": "WECHAT_LOCAL_SEND_TIMEOUT_SECONDS",
             "category": "wechat_local",
-            "description": "单次投递的总超时秒数，默认 120。超时按失败处理，任务标记为失败并保留错误信息，可重试",
+            "description": (
+                "单次投递的总超时秒数，默认 180。必须大于助手自身的最坏耗时"
+                "（等用户空闲 120 秒 + 三次截图 OCR 约 14 秒），否则会在助手可能已经按下回车之后被杀掉，"
+                "表现为「客户收到了但系统记失败」"
+            ),
             "is_secret": False,
         },
         {
@@ -189,6 +193,21 @@ def get_wechat_local_configs() -> list[dict[str, Any]]:
                 "演练模式，默认 false。改成 true 后只校验会话标题、不真正发送，"
                 "上线前用它确认配置（会话名、助手路径）正确"
             ),
+            "is_secret": False,
+        },
+        {
+            "key": "WECHAT_LOCAL_BUSY_RETRY_TIMES",
+            "category": "wechat_local",
+            "description": (
+                "「微信忙/锁被占用」时的重试次数，默认 3。一条法院短信会扇出「1 条文字 + N 份文书」"
+                "多条投递，同一台机器只有一套键盘，并发投递会抢锁；抢不到时按此重试，才有机会送达"
+            ),
+            "is_secret": False,
+        },
+        {
+            "key": "WECHAT_LOCAL_BUSY_RETRY_DELAY_SECONDS",
+            "category": "wechat_local",
+            "description": "「微信忙/锁被占用」时每次重试的间隔秒数，默认 5",
             "is_secret": False,
         },
     ]
