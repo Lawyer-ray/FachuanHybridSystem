@@ -179,7 +179,12 @@ class WeChatLocalProvider(ChatProvider):
         任一不满足就返回 False：`ChatProviderFactory.get_available_platforms()` 会据此
         把微信（本机）从法院短信的扇出列表里摘掉，不留下「入队了但永远投不出去」的任务。
         """
-        if not parse_wechat_local_bool(self.config.get(WECHAT_LOCAL_ENABLED_KEY)):
+        # 每次实时读配置，不用 self.config 快照：ChatProviderFactory 会缓存 provider 实例，
+        # 若用构造期快照，运维在 admin 把开关改成 false 后必须重启 gunicorn/qcluster 才生效——
+        # 而这条开关是合规底线（“一键关闭”），不能变成纸面上的。
+        config = self._load_config()
+        self.config = config
+        if not parse_wechat_local_bool(config.get(WECHAT_LOCAL_ENABLED_KEY)):
             return False
         if platform_system() != "Darwin":
             return False
