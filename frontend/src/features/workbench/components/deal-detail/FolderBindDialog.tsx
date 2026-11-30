@@ -15,12 +15,18 @@ import {
 import { Input } from '@/components/ui/input'
 import { errMessage } from '@/lib/errors'
 
-import { bindContractFolder, browseContractFolders } from '../../api'
+import {
+  bindCaseFolder,
+  bindContractFolder,
+  browseCaseFolders,
+  browseContractFolders,
+  type FolderOwnerKind,
+} from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { FolderBrowseTree } from './FolderBrowseTree'
 
 /**
- * 绑定 / 改绑合同文件夹：Finder 式的目录选择。
+ * 绑定 / 改绑**绑定文件夹**（项目=合同 / 子项目=案件）：Finder 式的目录选择。
  *
  * ═══ 为什么不是一个路径输入框 ═══
  * 律师记不住 `/Users/xxx/新工作/200-诉讼/2026.11.25-[民商事]…`，手抄错一个字就得到
@@ -42,18 +48,29 @@ import { FolderBrowseTree } from './FolderBrowseTree'
  * root / selected / draft**，旧列表一直显示到新数据就位，中间没有空帧。
  * 列表区同时改成固定高度：内容多少都不再改变弹窗尺寸，不会跟着“胀一下”。
  */
-export function ContractFolderBindDialog({
-  contractId,
+export function FolderBindDialog({
+  kind,
+  ownerId,
   currentPath,
   onClose,
+  onBound,
 }: {
-  contractId: number
+  /** 绑的是项目（合同）还是子项目（案件）：决定端点、缓存键与文案 */
+  kind: FolderOwnerKind
+  /** 合同 id 或案件 id */
+  ownerId: number
   /** 当前已绑定路径（null = 还没绑过）。选择器从这里展开，上去一级就能看到邻居 */
   currentPath: string | null
   onClose: () => void
+  /** 绑定成功后先告诉调用方（案件卡拿它自动切到「文件夹」视图），再关弹窗 */
+  onBound?: () => void
 }) {
   const qc = useQueryClient()
   const bound = Boolean(currentPath)
+  const isCase = kind === 'case'
+  const label = isCase ? '案件文件夹' : '合同文件夹'
+  /** 浏览端点跟着对象类型走（合同侧管理员口径 / 案件侧登录即可），见 api/folder.ts */
+  const browse = isCase ? browseCaseFolders : browseContractFolders
   const [root, setRoot] = useState<string | null>(currentPath)
   const [selected, setSelected] = useState(currentPath ?? '')
   const [draft, setDraft] = useState(currentPath ?? '')
@@ -77,7 +94,7 @@ export function ContractFolderBindDialog({
     try {
       await qc.ensureQueryData({
         queryKey: workbenchKeys.folderBrowse(next),
-        queryFn: () => browseContractFolders(next),
+        queryFn: () => browse(next),
         staleTime: 60_000,
       })
     } catch {
@@ -109,11 +126,15 @@ export function ContractFolderBindDialog({
     setBusy(true)
     setError(null)
     try {
-      await bindContractFolder(contractId, target)
-      toast.success(bound ? '已改绑合同文件夹' : '已绑定合同文件夹')
-      // 绑定变了：绑定信息与整棵目录树都要重拉，否则右栏还指着旧目录
-      void qc.invalidateQueries({ queryKey: workbenchKeys.contractFolderBinding(contractId) })
-      void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries('contract', contractId) })
+      if (isCase) await bindCaseFolder(ownerId, target)
+      else await bindContractFolder(ownerId, target)
+      toast.success((bound ? '已改绑' : '已绑定') + label)
+      // 绑定变了：绑定信息与整棵目录树都要重拉，否则界面上还指着旧目录
+      void qc.invalidateQueries({
+        queryKey: isCase ? workbenchKeys.caseFolderBinding(ownerId) : workbenchKeys.contractFolderBinding(ownerId),
+      })
+      void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries(kind, ownerId) })
+      onBound?.()
       onClose()
     } catch (e) {
       setError(errMessage(e, '绑定失败，请检查路径是否存在'))
@@ -126,10 +147,13 @@ export function ContractFolderBindDialog({
     <Dialog open onOpenChange={(v) => !v && !busy && onClose()}>
       <DialogContent className="sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle>{bound ? '改绑合同文件夹' : '绑定合同文件夹'}</DialogTitle>
+          <DialogTitle>{(bound ? '改绑' : '绑定') + label}</DialogTitle>
           <DialogDescription>
             选这台机器上卷宗所在的目录：展开可以看到下一层，点一行即选中；也可以直接粘贴绝对路径。
-            绑定后右栏这里显示目录树，产物（起诉状、证据目录…）也从这里读写。
+            {/* 案件卷宗通常就在项目文件夹里某一层——后端会记成相对路径，跟着项目文件夹走 */}
+            {isCase
+              ? '案件文件夹通常就在项目（合同）文件夹里某一层（如 2026.04.22-[民商事]某某案）：选它即可，之后项目文件夹改绑，这个案件的路径会跟着走。绑定后案件卡的「文件夹」视图显示这棵树。'
+              : '绑定后右栏这里显示目录树，产物（起诉状、证据目录…）也从这里读写。'}
           </DialogDescription>
         </DialogHeader>
 
@@ -155,6 +179,7 @@ export function ContractFolderBindDialog({
         {/* 固定高度：上下钻、展开/收起都不再改变弹窗尺寸（内容变高变矮都会看着像闪一下） */}
         <div className="h-[280px] overflow-y-auto rounded-[8px] border border-border p-1">
           <FolderBrowseTree
+            kind={kind}
             rootPath={root}
             selectedPath={selected}
             onSelect={pick}

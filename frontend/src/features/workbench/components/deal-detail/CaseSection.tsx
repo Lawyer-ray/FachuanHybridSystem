@@ -12,7 +12,7 @@ import type { DealCase } from '../../types'
 import { caseLogCapture } from './case-log-capture'
 import { caseMetaParts, legalStatusGroups, shortDocName, splitLinkText, timelineEntries } from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
-import { FolderTree } from './FolderTree'
+import { CaseFolderPane } from './CaseFolderPane'
 import { ActionButton, Card, Chip, MetaLine, SegBtn } from './ui'
 
 /**
@@ -190,16 +190,16 @@ export function CaseSection({
               办理
             </ActionButton>
           )}
-          {binding && (
-            <span className="flex rounded-[7px] border border-border-light p-[2px]">
-              <SegBtn active={view === 'logs'} onClick={() => setViewOverride('logs')}>
-                日志
-              </SegBtn>
-              <SegBtn active={view === 'folder'} onClick={() => setViewOverride('folder')}>
-                文件夹
-              </SegBtn>
-            </span>
-          )}
+          {/* 切换**不依赖绑定存在**：没绑定时点「文件夹」进去就是绑定入口
+              （以前这一整组只在已绑定时渲染，等于没绑过的案子根本没有地方可以绑） */}
+          <span className="flex rounded-[7px] border border-border-light p-[2px]">
+            <SegBtn active={view === 'logs'} onClick={() => setViewOverride('logs')}>
+              日志
+            </SegBtn>
+            <SegBtn active={view === 'folder'} onClick={() => setViewOverride('folder')}>
+              文件夹
+            </SegBtn>
+          </span>
           {/* 记日志**不跟着视图显隐**：它是「对这张卡所代表的案件」的创建动作，
               而与时间轴同一级的 生成文书 一直都在。此前只在「日志」视图出现，
               而默认视图是「文件夹」——等于默认看不到记日志的入口。
@@ -283,14 +283,15 @@ export function CaseSection({
 
       {bindingQ.isPending ? (
         <div className="pr-5 pt-2 pb-4 text-xs text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
-      ) : view === 'folder' && binding ? (
+      ) : view === 'folder' ? (
         <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
-          <FolderTree
-            kind="case"
-            ownerId={c.id}
+          <CaseFolderPane
+            caseId={c.id}
+            binding={binding}
             onOpenFile={onOpenFile}
-            selectedSubpath={selectedSubpath ?? null}
-            onEntryMutated={onFolderMutated}
+            selectedSubpath={selectedSubpath}
+            onFolderMutated={onFolderMutated}
+            onBound={() => setViewOverride('folder')}
           />
         </div>
       ) : (

@@ -4,7 +4,7 @@ import { Loader2 } from 'lucide-react'
 
 import { getContractFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
-import { ContractFolderBindDialog } from './ContractFolderBindDialog'
+import { FolderBindDialog } from './FolderBindDialog'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { FolderTree } from './FolderTree'
 import { RailAction } from './ui'
@@ -18,7 +18,7 @@ import { RailAction } from './ui'
  *
  * 绑定要的是**服务器上的绝对路径**（本地存储），这也是项目文件夹的真实形态：
  * 律师的卷宗就在「新工作/200-诉讼/…」这种目录里，不在我们的库里。所以选择器
- * 走 `folder-browse` 列出服务器真实目录（见 ContractFolderBindDialog），不是
+ * 走 `folder-browse` 列出服务器真实目录（见 FolderBindDialog），不是
  * 在一个输入框里手抄路径。
  *
  * **节级动作只有一行**：「新建」（在树里建子目录）与「改绑定」（换绑定目录）都是
@@ -96,8 +96,9 @@ export function ContractFolderSection({
 
       {/* 按需挂载：每次打开都是干净的初始状态（从当前绑定那一层展开） */}
       {bindOpen && (
-        <ContractFolderBindDialog
-          contractId={contractId}
+        <FolderBindDialog
+          kind="contract"
+          ownerId={contractId}
           currentPath={binding?.folder_path ?? null}
           onClose={() => setBindOpen(false)}
         />
