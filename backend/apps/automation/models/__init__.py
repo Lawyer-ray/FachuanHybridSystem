@@ -35,6 +35,9 @@ from .scraper import ScraperTask, ScraperTaskStatus, ScraperTaskType
 # Token Management
 from .token import CourtToken, TokenAcquisitionHistory, TokenAcquisitionStatus
 
+# WeChat Local Delivery
+from .wechat_delivery_job import WeChatDeliveryJob
+
 __all__ = [
     # Base
     "AutomationTool",
@@ -71,4 +74,6 @@ __all__ = [
     # GSXT
     "GsxtReportStatus",
     "GsxtReportTask",
+    # WeChat Local Delivery
+    "WeChatDeliveryJob",
 ]

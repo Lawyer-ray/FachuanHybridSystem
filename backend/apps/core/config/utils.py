@@ -75,6 +75,11 @@ def get_telegram_category_configs() -> dict[str, Any]:
     return get_category_configs("telegram")
 
 
+def get_wechat_local_category_configs() -> dict[str, Any]:
+    """批量获取微信（本机）分类配置"""
+    return get_category_configs("wechat_local")
+
+
 def get_system_config_value(key: str, default: Any | None = None) -> Any:
     """
     获取 SystemConfig 单个配置值

@@ -41,6 +41,7 @@ class SystemConfig(models.Model):
         # 0042 恢复；改动 choices 时请勿整份复制旧列表。
         ONLYOFFICE = "onlyoffice", "OnlyOffice 编辑器配置"
         GENERAL = "general", "通用配置"
+        WECHAT_LOCAL = "wechat_local", "微信（本机）配置"
         # 社交登录配置已独立为 SocialAuthProvider 表（apps/social_auth），
         # 不再作为本模型的分类
 
