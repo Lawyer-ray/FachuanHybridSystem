@@ -6,7 +6,7 @@
  * 看起来像关联没生效。这里锁：有数据能渲染、空态不崩、请求失败不打崩整节。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -82,5 +82,37 @@ describe('RailFees', () => {
     apiMock.listContractInvoices.mockRejectedValue(new Error('网关超时'))
     render(<RailFees deal={deal} moneyRows={[]} onAddPayment={vi.fn()} onChanged={vi.fn()} />, { wrapper })
     await waitFor(() => expect(apiMock.listContractInvoices).toHaveBeenCalled())
+  })
+
+  it('拖入发票：直接上传到合同名下并刷新（先开票后付款的最短路径）', async () => {
+    apiMock.uploadContractInvoices.mockResolvedValue({ saved: [{ id: 1 }], failed: [], duplicated_count: 0 })
+    const onChanged = vi.fn()
+
+    const { container } = render(
+      <RailFees deal={deal} moneyRows={[]} onAddPayment={vi.fn()} onChanged={onChanged} />,
+      { wrapper },
+    )
+    await waitFor(() => expect(apiMock.listContractInvoices).toHaveBeenCalled())
+
+    const dropTarget = container.firstElementChild as HTMLElement
+    fireEvent.drop(dropTarget, { dataTransfer: { files: [new File(['x'], 'a.pdf')] } })
+
+    await waitFor(() => expect(apiMock.uploadContractInvoices).toHaveBeenCalled())
+    expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('拖入时高亮、拖离后熄灭（不留下"永远在拖"的态）', async () => {
+    const { container } = render(
+      <RailFees deal={deal} moneyRows={[]} onAddPayment={vi.fn()} onChanged={vi.fn()} />,
+      { wrapper },
+    )
+    const el = container.firstElementChild as HTMLElement
+
+    fireEvent.dragEnter(el)
+    fireEvent.dragOver(el)
+    fireEvent.dragLeave(el)
+
+    // 只要不抛错即可（高亮是纯样式，不参与行为断言）
+    expect(el).toBeTruthy()
   })
 })

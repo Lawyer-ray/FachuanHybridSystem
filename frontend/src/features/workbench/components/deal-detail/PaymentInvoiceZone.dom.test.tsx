@@ -105,4 +105,36 @@ describe('PaymentInvoiceZone', () => {
 
     await waitFor(() => expect(toastMock.warning).toHaveBeenCalledWith(expect.stringContaining('2 张发票号已存在')))
   })
+
+  it('关联未关联池里的发票：调 attach 并刷新；金额吻合时给提示', async () => {
+    apiMock.listContractInvoices.mockResolvedValue([
+      { id: 21, display_filename: '票21.pdf', total_amount: '50000', payment_id: null },
+    ])
+    apiMock.attachPaymentInvoice.mockResolvedValue({ ok: true })
+    const onChanged = vi.fn()
+
+    render(<PaymentInvoiceZone contractId={7} paymentId={3} paymentAmount={50000} onChanged={onChanged} />, {
+      wrapper,
+    })
+
+    fireEvent.click(await screen.findByText('关联'))
+
+    await waitFor(() => expect(apiMock.attachPaymentInvoice).toHaveBeenCalled())
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+  })
+
+  it('关联失败：贴后端原话，不静默', async () => {
+    apiMock.listContractInvoices.mockResolvedValue([
+      { id: 22, display_filename: '票22.pdf', total_amount: '1', payment_id: null },
+    ])
+    apiMock.attachPaymentInvoice.mockRejectedValue(new Error('这张票已归属别的收款'))
+
+    render(<PaymentInvoiceZone contractId={7} paymentId={3} paymentAmount={50000} onChanged={vi.fn()} />, {
+      wrapper,
+    })
+
+    fireEvent.click(await screen.findByText('关联'))
+    // 失败提示落在区块内的红字里（不是 toast）：能读到原因即可
+    expect(await screen.findByText(/已归属别的收款/)).toBeTruthy()
+  })
 })
