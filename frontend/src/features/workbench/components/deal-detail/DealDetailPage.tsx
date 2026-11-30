@@ -30,7 +30,7 @@ import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
-import { Card, DetailError, StateDot } from './ui'
+import { Card, ChainDot, DetailError } from './ui'
 import type { FolderOwnerKind } from '../../api'
 import type { DealCase } from '../../types'
 
@@ -332,19 +332,9 @@ export function DealDetailPage() {
                         (c.done ? 'bg-secondary/70 ' : '')
                       }
                     >
-                      {/* 时间轴：点 + 上下连接线。首段不画上线、末段不画下线，
-                          线穿过段间的细分割线，三段读起来是一条链而不是三张卡 */}
-                      <div className="relative flex justify-center pt-[19px] pb-2">
-                        {/* 连线用 muted-foreground/30 而不是 border（zinc-200）：
-                            细到看不见就白画了，再深就成了分割线 */}
-                        {i > 0 && (
-                          <span aria-hidden className="absolute top-0 left-1/2 h-[19px] w-[2px] -translate-x-1/2 bg-muted-foreground/30" />
-                        )}
-                        <StateDot state={c.done ? 'done' : 'cur'} size={c.done ? 10 : 13} />
-                        {i < group.length - 1 && (
-                          <span aria-hidden className="absolute top-[34px] bottom-0 left-1/2 w-[2px] -translate-x-1/2 bg-muted-foreground/30" />
-                        )}
-                      </div>
+                      {/* 时间轴：点 + 上下连接线（首段不画上线、末段不画下线）。
+                          点对齐段头标题的行盒中心，不按段头块中心——见 ChainDot */}
+                      <ChainDot state={c.done ? 'done' : 'cur'} size={c.done ? 10 : 13} top={i > 0} bottom={i < group.length - 1} />
                       <div className="min-w-0">
                         <CaseSection
                           c={c}

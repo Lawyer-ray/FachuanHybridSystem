@@ -89,6 +89,51 @@ export function Chip({ children }: { children: ReactNode }) {
   )
 }
 
+/**
+ * 段头标题（「一审 / 二审 / 执行」那行）的行盒中心，距段头行顶的像素数。
+ *
+ * = 段头 `py-2`(8) + 标题行盒（16px × 1.5 = 24）的一半(12)。`ChainDot` 按它把圆圈居中。
+ * 段头的内边距或标题字号一变，这里要跟着改（段头 className 在 `CaseSection`）。
+ */
+const SEG_TITLE_CENTER = 20
+
+/**
+ * 程序链的时间轴点 + 上下连接线（几段靠它连成一条链，而不是几张互不相干的卡）。
+ *
+ * 对齐的是段头**标题行的行盒中心**，不是段头块的中心：段头用 `items-baseline` 把标题
+ * 和右侧 27px 的按钮对齐基线，标题被顶在段头最上面——按块中心摆点时，圆圈会落在标题
+ * 下方半个头（实测差 5.5px，看着就是「圆圈和文案没对齐」）。
+ * 线的两根端点也跟着点算，点的直径换了（已结 10 / 在办 13）线也不会错位。
+ */
+export function ChainDot({
+  state,
+  size,
+  top,
+  bottom,
+}: {
+  state: StepState
+  size: number
+  /** 画上方连线（非首段） */
+  top: boolean
+  /** 画下方连线（非末段） */
+  bottom: boolean
+}) {
+  const dotTop = SEG_TITLE_CENTER - size / 2
+  return (
+    <div className="relative flex justify-center pb-2" style={{ paddingTop: dotTop }}>
+      {/* 连线用 muted-foreground/30 而不是 border（zinc-200）：细到看不见就白画了，
+          再深就成了分割线 */}
+      {top && (
+        <span aria-hidden className="absolute top-0 left-1/2 w-[2px] -translate-x-1/2 bg-muted-foreground/30" style={{ height: dotTop }} />
+      )}
+      <StateDot state={state} size={size} />
+      {bottom && (
+        <span aria-hidden className="absolute bottom-0 left-1/2 w-[2px] -translate-x-1/2 bg-muted-foreground/30" style={{ top: dotTop + size + 2 }} />
+      )}
+    </div>
+  )
+}
+
 /** 程序状态点：已结=灰实心、在办=黑空心、未启动=虚线圈 */
 export function StateDot({ state, size = 11 }: { state: StepState; size?: number }) {
   const cls =
