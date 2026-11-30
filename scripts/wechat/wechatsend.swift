@@ -146,6 +146,10 @@ let INPUT_CHIP_RECT: OCRRect = (0.24, 0.58, 0.72, 0.15)
 // G3 消息区：最新一条消息贴底，上沿取到输入框（同上，改版即失效 → 退出码 5）
 let MESSAGE_RECT: OCRRect = (0.24, 0.05, 0.72, 0.55)
 
+// 侧栏会话名匹配：OCR 在小字上会错 2-3 个字，所以阈值放低，但要求与次高分拉开差距
+let SIDEBAR_MATCH_MIN = 0.45
+let SIDEBAR_MATCH_MARGIN = 0.20
+
 // 输入框落点（窗口相对比例）：点会话后用来把焦点交给输入框。
 // 实测于 1276x905 主窗口；微信改版会失效 → 表现为退出码 4。
 let INPUT_FOCUS_X = 0.45
@@ -192,21 +196,29 @@ func ocrBoxes(_ img: CGImage) -> [(String, CGRect)] {
 }
 
 /// 在**左侧会话列表**里点中目标会话。
-/// 比搜索框可靠：搜索面板的「搜索网络结果」是一堆网页建议（第一条常与被找的会话同名），
-/// 而侧栏是纯会话列表，没有建议干扰。
+/// 不用搜索框：搜索面板的「搜索网络结果」是一堆网页建议（第一条常与被找会话同名），会被带偏。
+///
+/// 判据不是「包含」而是「最高分 + 与第二名拉开差距」：
+/// 侧栏是小字，OCR 稳定把「文件传输助手」读成「X件传制助于」（错 2-3 个字），
+/// 用 contains 必然失败；而一旦有两个相似名字，最高分与次高分接近 → 直接拒绝（fail-closed）。
 func clickChatInSidebar(_ want: String, _ w: Target) -> Bool {
     guard let img = windowImage(w.id) else { return false }
-    // 侧栏占比：宽 0~0.23、纵向避开顶部搜索框（0.08 起）
     let sx = Double(img.width) / w.w, sy = Double(img.height) / w.h
-    let region = CGRect(x: 0, y: 0.08 * w.h * sy, width: 0.23 * w.w * sx, height: 0.92 * w.h * sy)
+    // 只裁「名字列」：避开头像、预览、时间，OCR 会干净很多
+    let nameL = 0.045, nameW = 0.13, topY = 0.08
+    let region = CGRect(x: nameL * w.w * sx, y: topY * w.h * sy,
+                        width: nameW * w.w * sx, height: (1 - topY) * w.h * sy)
     guard let sub = img.cropping(to: region) else { return false }
-    let boxes = ocrBoxes(sub).filter { norm($0.0).contains(norm(want)) }
-    guard !boxes.isEmpty else { return false }
-    // 取最靠上的那一行（最近的会话）
-    let hit = boxes.min { (1 - $0.1.midY) < (1 - $1.1.midY) }!
+    var scored: [(String, CGRect, Double)] = []
+    for (text, box) in ocrBoxes(sub) {
+        scored.append((text, box, matchScore(text, want)))
+    }
+    guard let top = scored.max(by: { $0.2 < $1.2 }), top.2 >= SIDEBAR_MATCH_MIN else { return false }
+    let secondBest = scored.filter { $0.1 != top.1 }.map { $0.2 }.max() ?? 0
+    guard top.2 - secondBest >= SIDEBAR_MATCH_MARGIN else { return false }   // 两个名字分不清 → 不发
     // 子图坐标 → 窗口坐标 → 屏幕坐标
-    let wx = hit.1.midX * 0.23 * w.w
-    let wy = 0.08 * w.h + (1 - hit.1.midY) * 0.92 * w.h
+    let wx = (nameL + top.1.midX * nameW) * w.w
+    let wy = (topY + (1 - top.1.midY) * (1 - topY)) * w.h
     clickGlobal(w.x + wx, w.y + wy)
     return true
 }
@@ -254,6 +266,28 @@ func fileChipVisible(_ t: String, _ stem: String, _ ext: String) -> Bool {
         && (ext.isEmpty || s.contains(ext.lowercased()))
 }
 
+// MARK: - 窗口归位
+
+/// 微信可能被恢复到屏幕外（实测见过 y=1558，而屏幕只有 1440 高）：
+/// 此时截图仍能抓到内容，但点击落在屏幕外，永远点不中。
+/// AX 虽然读不到子控件，但**能动窗口**（AXUIElementSetAttributeValue + kAXPosition，本机实测 AXError=0）。
+func bringWindowOnScreen(_ w: Target) {
+    guard let screen = NSScreen.main else { return }
+    let vf = screen.visibleFrame
+    let frame = CGRect(x: w.x, y: w.y, width: w.w, height: w.h)
+    guard !vf.contains(frame) else { return }
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").first else { return }
+    let axApp = AXUIElementCreateApplication(app.processIdentifier)
+    var winsRef: AnyObject?
+    guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+          let wins = winsRef as? [AXUIElement], let axWin = wins.first else { return }
+    var target = CGPoint(x: vf.minX + 40, y: screen.frame.height - vf.maxY + 40)
+    guard let av = AXValueCreate(.cgPoint, &target) else { return }
+    let err = AXUIElementSetAttributeValue(axWin, kAXPositionAttribute as CFString, av)
+    print("窗口在屏幕外 → 已归位 (AXError=\(err.rawValue))")
+    usleep(400_000)
+}
+
 // MARK: - 空闲 / 锁
 func secondsIdle() -> Double {
     func idle(_ t: CGEventType) -> Double { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: t) }
@@ -271,10 +305,51 @@ let lockFD = open("/tmp/wechatsend.lock", O_CREAT | O_RDWR, 0o600)
 if lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0 { die(6, "另一个 wechatsend 正在跑，本次跳过") }
 
 // MARK: - 主流程
-guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").first != nil else { die(2, "微信未运行") }
-let allTargets = weChatTargets()
-guard !allTargets.isEmpty else { die(2, "找不到微信窗口（可能停在扫码登录页）") }
+/// 拉起微信并等主窗口就绪。
+/// 等不到窗口有两种可能：还在启动、或者停在扫码登录页（登录窗 280x380 会被 weChatTargets 过滤掉）。
+func launchWeChatAndWait(timeoutSeconds: Double = 30) -> [Target] {
+    print("微信未运行 → 正在拉起")
+    let url = URL(fileURLWithPath: "/Applications/WeChat.app")
+    let cfg = NSWorkspace.OpenConfiguration()
+    cfg.activates = false          // 尽量不抢焦点；微信自己会决定是否显示窗口
+    NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, _ in }
+    let deadline = Date().addingTimeInterval(timeoutSeconds)
+    while Date() < deadline {
+        usleep(700_000)
+        let t = weChatTargets()
+        guard let first = t.first else { continue }
+        // 窗口出现 ≠ UI 渲染完：刚拉起时会话列表还是空的，此时 OCR 找不到任何会话。
+        // 判据取侧栏顶部能读到「搜索」占位——说明列表已经画出来了。
+        guard let img = windowImage(first.id) else { continue }
+        let sx = Double(img.width) / first.w, sy = Double(img.height) / first.h
+        let probe = CGRect(x: 0, y: 0, width: 0.23 * first.w * sx, height: 0.10 * first.h * sy)
+        if let c = img.cropping(to: probe), norm(ocr(c)).contains("搜索") {
+            return t
+        }
+    }
+    return []
+}
+
+let noLaunch = flags.contains("--no-launch")
+if NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").first == nil {
+    guard !noLaunch else { die(2, "微信未运行（指定了 --no-launch）") }
+    let t = launchWeChatAndWait()
+    guard !t.isEmpty else {
+        die(2, "拉起微信后仍看不到主窗口：大概率停在扫码登录页，需要人工登录一次（登录后本功能即恢复）")
+    }
+}
+var allTargets = weChatTargets()
+if allTargets.isEmpty {
+    // 进程在、窗口没了（用户点了关闭 / 收进 Dock）→ 重新打开主窗口。
+    // 这与「没启动」走同一条等待逻辑；两种情况都是 30s 内看不到 >600px 窗口就判定「需要人工登录」。
+    guard !noLaunch else { die(2, "找不到微信窗口（指定了 --no-launch）") }
+    allTargets = launchWeChatAndWait()
+    guard !allTargets.isEmpty else { die(2, "微信没有可用主窗口：可能停在扫码登录页，需要人工登录一次") }
+}
 var win = allTargets[0]
+bringWindowOnScreen(win)
+if let refreshed = weChatTargets().first { win = refreshed }
+allTargets = weChatTargets()
 
 let prevFront = NSWorkspace.shared.frontmostApplication
 /// 微信在「发送」那一刻会自己跳到前台（微信自身行为，postToPid 也拦不住）。
@@ -347,7 +422,12 @@ if !atTarget() {
     NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").first?
         .activate(options: [.activateAllWindows])
     usleep(700_000)
-    guard clickChatInSidebar(chatName, win) else {
+    var clicked = false
+    for attempt in 0..<3 {
+        if clickChatInSidebar(chatName, win) { clicked = true; break }
+        if attempt < 2 { usleep(1_000_000) }
+    }
+    guard clicked else {
         restoreFocus()
         die(3, "左侧会话列表里没找到「\(chatName)」。请确认名字完全一致，或把它置顶/留在最近会话里")
     }
