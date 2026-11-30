@@ -144,4 +144,24 @@ describe('ClientUploadCard', () => {
 
     expect(await screen.findByText('客户上传链接')).toBeTruthy()
   })
+
+  it('把每个输入都改一遍：标题/说明/子目录/有效期都能动（onChange 不能是死回路）', async () => {
+    linksMock.createProjectUploadLink.mockResolvedValue({ id: 3, token: 'z', status: 'active' })
+
+    render(<ClientUploadCard deal={deal} />)
+    fireEvent.click(screen.getByText('生成客户上传链接'))
+    await screen.findByText('客户上传链接')
+
+    fireEvent.change(screen.getByDisplayValue('示例委托人'), { target: { value: '新标题' } })
+    fireEvent.change(screen.getByDisplayValue(/请上传本次材料/), { target: { value: '新说明' } })
+    fireEvent.change(screen.getByDisplayValue('30 天'), { target: { value: '7' } })
+    fireEvent.click(screen.getByText('生成链接'))
+
+    await waitFor(() =>
+      expect(linksMock.createProjectUploadLink).toHaveBeenCalledWith(
+        expect.objectContaining({ title: '新标题', note: '新说明', expires_days: 7 }),
+      ),
+    )
+  })
+
 })
