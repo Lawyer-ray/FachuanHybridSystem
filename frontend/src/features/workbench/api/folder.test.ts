@@ -43,6 +43,7 @@ vi.mock('@/lib/api', () => ({
 import {
   bindCaseFolder,
   browseCaseFolders,
+  getCaseContractFolderPath,
   browseContractFolders,
   copyFolderEntry,
   createFolderEntry,
@@ -214,6 +215,13 @@ describe('案件文件夹绑定', () => {
     expect(client('/api/v1/cases').post).toHaveBeenCalledWith('3/folder-binding', {
       json: { folder_path: '/Users/x/案', storage_type: 'local' },
     })
+  })
+
+  it('getCaseContractFolderPath 走 {id}/contract-folder-path（选择器起点落在这里）', async () => {
+    client('/api/v1/cases').get.mockReturnValue(respond({ folder_path: '/Users/x/新工作/项目文件夹' }))
+    const r = await getCaseContractFolderPath(3)
+    expect(client('/api/v1/cases').get).toHaveBeenCalledWith('3/contract-folder-path')
+    expect(r.folder_path).toBe('/Users/x/新工作/项目文件夹')
   })
 
   it('browseCaseFolders 走案件口径的 folder-browse（合同侧那个是管理员门，这里不是）', async () => {

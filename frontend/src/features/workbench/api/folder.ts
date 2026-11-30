@@ -55,6 +55,18 @@ export async function bindContractFolder(
 }
 
 /**
+ * 案件所属**合同**文件夹的路径（null = 合同没绑或案件没挂合同）。
+ *
+ * 用来把「绑定案件文件夹」的选择器**直接落在项目文件夹那一层**：律师的卷宗就在
+ * 项目文件夹里，从 `~/Downloads` 一路钻下去纯属折腾。只读，登录即可。
+ */
+export async function getCaseContractFolderPath(caseId: number): Promise<{ folder_path: string | null }> {
+  return casesApi
+    .get(String(caseId) + '/contract-folder-path')
+    .json<{ folder_path: string | null }>()
+}
+
+/**
  * 手工绑定**案件**文件夹（服务器上的绝对路径）。
  *
  * 案件（子项目 / 审级）的卷宗几乎总在**合同文件夹里某一层**（`2026.04.22-[民商事]…`）：

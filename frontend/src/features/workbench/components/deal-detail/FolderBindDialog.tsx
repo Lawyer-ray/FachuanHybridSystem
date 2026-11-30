@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -20,6 +20,7 @@ import {
   bindContractFolder,
   browseCaseFolders,
   browseContractFolders,
+  getCaseContractFolderPath,
   type FolderOwnerKind,
 } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
@@ -71,7 +72,27 @@ export function FolderBindDialog({
   const label = isCase ? '案件文件夹' : '合同文件夹'
   /** 浏览端点跟着对象类型走（合同侧管理员口径 / 案件侧登录即可），见 api/folder.ts */
   const browse = isCase ? browseCaseFolders : browseContractFolders
+
+  /**
+   * 没绑过的案件：选择器直接从**项目（合同）文件夹**那一层展开。
+   * 卷宗就在项目文件夹里，从 `~/Downloads` 一路钻下去纯属折腾。
+   */
+  const seedQ = useQuery({
+    queryKey: workbenchKeys.caseContractFolderPath(ownerId),
+    queryFn: () => getCaseContractFolderPath(ownerId),
+    enabled: isCase && !bound,
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+  const seedRoot = seedQ.data?.folder_path ?? null
+
   const [root, setRoot] = useState<string | null>(currentPath)
+
+  // 只把树落过去，**不预选**：绑到项目文件夹本身没意义，要选的是它里面那一层
+  useEffect(() => {
+    if (root || !seedRoot) return
+    setRoot(seedRoot)
+  }, [root, seedRoot])
   const [selected, setSelected] = useState(currentPath ?? '')
   const [draft, setDraft] = useState(currentPath ?? '')
   const [busy, setBusy] = useState(false)
@@ -149,11 +170,8 @@ export function FolderBindDialog({
         <DialogHeader>
           <DialogTitle>{(bound ? '改绑' : '绑定') + label}</DialogTitle>
           <DialogDescription>
-            选这台机器上卷宗所在的目录：展开可以看到下一层，点一行即选中；也可以直接粘贴绝对路径。
-            {/* 案件卷宗通常就在项目文件夹里某一层——后端会记成相对路径，跟着项目文件夹走 */}
-            {isCase
-              ? '案件文件夹通常就在项目（合同）文件夹里某一层（如 2026.04.22-[民商事]某某案）：选它即可，之后项目文件夹改绑，这个案件的路径会跟着走。绑定后案件卡的「文件夹」视图显示这棵树。'
-              : '绑定后右栏这里显示目录树，产物（起诉状、证据目录…）也从这里读写。'}
+            {/* 只留一句：树已经落在该在的那一层，其余靠点（文案多了没人读） */}
+            {isCase ? '点一层即选中（已定位到项目文件夹）' : '点一层即选中；也可以粘贴绝对路径'}
           </DialogDescription>
         </DialogHeader>
 
