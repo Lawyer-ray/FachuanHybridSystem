@@ -1,4 +1,14 @@
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    # 运行时走下面的 __getattr__ 惰性导入（避免环），但静态分析需要一个真实定义，
+    # 否则 __all__ 里的名字会被判成「导出未定义」（CodeQL py/undefined-export）。
+    from .admin.evidence_admin_service import EvidenceAdminService
+    from .admin.evidence_list_placeholder_service import EvidenceListPlaceholderService
+    from .checks.evidence_audit_service import EvidenceAuditService
+    from .core.evidence_case_view_service import EvidenceCaseViewService
+    from .core.evidence_service import EvidenceService
+    from .mutation.evidence_item_write_service import EvidenceItemWriteService
 
 
 def __getattr__(name: str) -> Any:

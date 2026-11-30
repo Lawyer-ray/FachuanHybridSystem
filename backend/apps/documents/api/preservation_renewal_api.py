@@ -18,9 +18,10 @@ import logging
 import queue
 import threading
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.db import connection
@@ -48,6 +49,9 @@ from apps.documents.services.preservation_renewal_record_service import (
 )
 
 logger = logging.getLogger("apps.documents")
+
+#: 抽取（OCR + LLM）专用线程池：只有它是真长任务，其它端点都是短 DB 查询，走默认 True。
+_EXTRACT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="renewal-extract")
 
 # 必须挂认证：不挂的话 `request.user` 在 ASGI 下拿不到人，留痕的 `created_by` 会全是 None
 # ——「普通律师只看自己建的」直接失效，自动续封也不知道该通知谁（实测踩到过）。
@@ -375,7 +379,10 @@ async def extract_renewal_draft(
 
     只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。
     """
-    return await sync_to_async(_run_extract, thread_sensitive=False)(files, _request_user(request))
+    # 抽取要过 OCR + LLM，是长任务：走显式 executor，不占 thread_sensitive 串行队列，
+    # 也不用 thread_sensitive=False（那个和连接池叠加会漏连接）。
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_EXTRACT_EXECUTOR, _run_extract, files, _request_user(request))
 
 
 @router.post("/extract/stream", summary="上传法院文书，流式回报进度并返回要素")
@@ -399,7 +406,7 @@ async def extract_renewal_draft_stream(
         payload = _read_uploaded_files(files)
         return payload, [_file_digest(upload) for upload in files]
 
-    payload, source_files = await sync_to_async(_prepare, thread_sensitive=False)()
+    payload, source_files = await sync_to_async(_prepare)()
     events: queue.Queue[tuple[str, Any, Any]] = queue.Queue()
 
     def _worker() -> None:
@@ -462,7 +469,7 @@ async def diff_renewal_parties(request: HttpRequest, draft: RenewalDraft) -> Par
     """
     from apps.documents.services.preservation_renewal_party_service import diff_parties
 
-    items = await sync_to_async(diff_parties, thread_sensitive=False)(draft)
+    items = await sync_to_async(diff_parties)(draft)
     return PartyDiffListOut(items=[PartyDiffOut(**item) for item in items])
 
 
@@ -476,7 +483,7 @@ async def sync_renewal_parties(request: HttpRequest, payload: PartySyncIn) -> Pa
     from apps.documents.services.preservation_renewal_party_service import apply_party_updates
 
     items = [{"client_id": item.client_id, "fields": item.fields} for item in payload.items]
-    result = await sync_to_async(apply_party_updates, thread_sensitive=False)(items)
+    result = await sync_to_async(apply_party_updates)(items)
     return PartySyncOut(updated=int(result.get("updated") or 0))
 
 
@@ -486,7 +493,7 @@ async def render_renewal_draft(request: HttpRequest, draft: RenewalDraft, record
 
     本次调用会留一条 ``status=success`` 的记录（含产物文件与最终 draft）。
     """
-    return await sync_to_async(_run_render, thread_sensitive=False)(draft, _request_user(request), record_id)
+    return await sync_to_async(_run_render)(draft, _request_user(request), record_id)
 
 
 @router.post("/render/attached", summary="按要素渲染续封申请书，并把原始文书逐页附在文末")
@@ -516,7 +523,7 @@ async def render_renewal_draft_attached(
             attachments = load_sources(record)
         return _run_render_attached(parsed, attachments, user, record_id)
 
-    return await sync_to_async(_do, thread_sensitive=False)()
+    return await sync_to_async(_do)()
 
 
 @router.get("/records", response=RenewalRecordListOut, summary="续封申请书留痕列表")
@@ -527,7 +534,7 @@ async def list_renewal_records(
 ) -> RenewalRecordListOut:
     """普通律师只看自己建的记录，管理员/超管看全量。"""
     user = _request_user(request)
-    items, total = await sync_to_async(list_records, thread_sensitive=False)(user=user, status=status, limit=limit)
+    items, total = await sync_to_async(list_records)(user=user, status=status, limit=limit)
     return RenewalRecordListOut(items=[_record_out(record) for record in items], total=total)
 
 
@@ -548,16 +555,16 @@ async def get_renewal_record_draft(request: HttpRequest, record_id: int) -> Rene
                 message="这条记录里没有可用的要素", code="PRESERVATION_RENEWAL_DRAFT_UNREADABLE"
             ) from exc
 
-    return await sync_to_async(_load, thread_sensitive=False)()
+    return await sync_to_async(_load)()
 
 
 @router.get("/records/{record_id}/download", summary="下载留痕里的续封申请书")
 async def download_renewal_record(request: HttpRequest, record_id: int) -> HttpResponse:
-    return await sync_to_async(_run_download, thread_sensitive=False)(record_id, _request_user(request))
+    return await sync_to_async(_run_download)(record_id, _request_user(request))
 
 
 @router.delete("/records/{record_id}", summary="删除一条续封申请书留痕")
 async def delete_renewal_record(request: HttpRequest, record_id: int) -> dict[str, bool]:
     """删除留痕及其产物文件。别人的记录返回 404（与不存在一致，不泄露 id 是否存在）。"""
-    await sync_to_async(delete_record, thread_sensitive=False)(record_id, user=_request_user(request))
+    await sync_to_async(delete_record)(record_id, user=_request_user(request))
     return {"success": True}

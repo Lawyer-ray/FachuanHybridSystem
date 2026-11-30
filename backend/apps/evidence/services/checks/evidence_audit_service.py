@@ -17,8 +17,10 @@ import logging
 import re
 from typing import Any
 
-from .rules_pages import PageEntry, page_range_rows, total_pages_row
+from .rules_pages import page_range_rows, total_pages_row
 from .rules_text import text_signal_rows
+from .types import AuditRow as _Row
+from .types import PageEntry
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +30,6 @@ _SEVERITY_RANK = {"red": 0, "yellow": 1}
 
 # 规则产出的原始行：(item.order, item_id, code, severity, title, detail)。
 # 先记行、出口统一转 finding，是因为排序要看 item.order，而 finding 对外只暴露 item_id。
-_Row = tuple[int, int | None, str, str, str, str]
 _RankedFindings = list[tuple[int, dict[str, Any]]]
 
 

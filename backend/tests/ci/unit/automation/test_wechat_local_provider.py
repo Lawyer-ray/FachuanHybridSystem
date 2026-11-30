@@ -21,7 +21,6 @@ import pytest
 
 import apps.automation.services.chat.wechat_local_provider as wechat_provider_module
 from apps.automation.models import WeChatDeliveryJob
-from apps.automation.services.chat.wechat_local_provider import WeChatLocalProvider, parse_wechat_local_bool
 from apps.automation.workers import wechat_tasks
 from apps.cases.models import Case, CaseParty
 from apps.cases.services.chat.case_chat_service import CaseChatService
@@ -45,10 +44,10 @@ _WORKER_CONFIG: dict[str, Any] = {
 }
 
 
-def _make_provider(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> WeChatLocalProvider:
+def _make_provider(monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> wechat_provider_module.WeChatLocalProvider:
     """绕过 DB 读配置：provider 的配置入口只有 _load_config 一处"""
-    monkeypatch.setattr(WeChatLocalProvider, "_load_config", lambda self: config)
-    return WeChatLocalProvider()
+    monkeypatch.setattr(wechat_provider_module.WeChatLocalProvider, "_load_config", lambda self: config)
+    return wechat_provider_module.WeChatLocalProvider()
 
 
 def _enabled_config(helper_path: str = _HELPER_PATH) -> dict[str, Any]:
@@ -71,7 +70,7 @@ class TestWeChatLocalProviderContract:
     def test_implements_all_abstract_members(self, monkeypatch: pytest.MonkeyPatch) -> None:
         provider = _make_provider(monkeypatch, {})
 
-        assert not getattr(WeChatLocalProvider, "__abstractmethods__", frozenset())
+        assert not getattr(wechat_provider_module.WeChatLocalProvider, "__abstractmethods__", frozenset())
         assert provider.platform == ChatPlatform.WECHAT_LOCAL
         for method_name in ("create_chat", "send_message", "send_file", "get_chat_info", "is_available"):
             assert callable(getattr(provider, method_name))
@@ -119,11 +118,11 @@ class TestParseWeChatLocalBool:
 
     @pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on", True, 1])
     def test_truthy_values(self, value: Any) -> None:
-        assert parse_wechat_local_bool(value) is True
+        assert wechat_provider_module.parse_wechat_local_bool(value) is True
 
     @pytest.mark.parametrize("value", ["", "  ", "false", "0", "no", "off", None, False, 0])
     def test_falsy_values(self, value: Any) -> None:
-        assert parse_wechat_local_bool(value) is False
+        assert wechat_provider_module.parse_wechat_local_bool(value) is False
 
 
 @pytest.mark.django_db
@@ -352,7 +351,7 @@ class TestWeChatLocalCaseChatBinding:
 
     _CASE_GROUP_NAME = "【一审】张三诉李四合同纠纷案"
 
-    def _service(self, monkeypatch: pytest.MonkeyPatch, provider: WeChatLocalProvider) -> CaseChatService:
+    def _service(self, monkeypatch: pytest.MonkeyPatch, provider: wechat_provider_module.WeChatLocalProvider) -> CaseChatService:
         case = Mock()
         case.id = 7
         case.name = "张三诉李四合同纠纷案"

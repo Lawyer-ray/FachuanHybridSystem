@@ -49,11 +49,20 @@ def _item_props(spec: Any, path_suffix: str, item_keys: tuple[str, ...]) -> set[
                 continue
             schema = resp.get("content", {}).get("application/json", {}).get("schema", {})
             schema = _resolve_ref(spec, schema)
-            for key in item_keys:  # 分页信封:进 items
-                schema = _resolve_ref(spec, schema.get("properties", {}).get(key, {}))
-            if schema.get("type") == "array" or "items" in schema:
-                schema = _resolve_ref(spec, schema.get("items", {}))
-            return set(schema.get("properties", {}).keys())
+            # 端点可能是联合响应（如 /cases/cases 有默认全量 CaseOut[] 与 slim=true 的
+            # CaseSlimOut[]）。投影字段只要**任一支路**带得回来就不算「静默落空」，
+            # 所以按支路取并集；只看第一支会把默认全量那一支整个忽略掉。
+            branches = schema.get("anyOf") or [schema]
+            props: set[str] = set()
+            for branch in branches:
+                branch = _resolve_ref(spec, branch)
+                for key in item_keys:  # 分页信封:进 items
+                    branch = _resolve_ref(spec, branch.get("properties", {}).get(key, {}))
+                if branch.get("type") == "array" or "items" in branch:
+                    branch = _resolve_ref(spec, branch.get("items", {}))
+                props |= set(branch.get("properties", {}).keys())
+            if props:
+                return props
     pytest.fail(f"OpenAPI 里找不到端点 {path_suffix} 的 GET 2xx 数组响应")
     raise AssertionError("unreachable: pytest.fail 总是抛异常")  # 仅为满足返回类型
 

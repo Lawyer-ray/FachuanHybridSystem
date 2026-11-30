@@ -39,9 +39,11 @@ logger = logging.getLogger(__name__)
 class ConflictQueryClient(Protocol):
     """利冲接口客户端的最小契约（单测用假实现替身，不联网）。"""
 
-    def query_projects(self, name: str) -> list[ConflictProjectRow]: ...
+    def query_projects(self, name: str) -> list[ConflictProjectRow]:
+        pass
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        pass
 
 
 class ContractConflictCheckService:

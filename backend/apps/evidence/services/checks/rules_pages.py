@@ -9,22 +9,11 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import Any
 
-if TYPE_CHECKING:  # 只为了类型注解：运行时由 service 调过来，不反向 import 形成环。
-    from .evidence_audit_service import _Row
+from .types import AuditRow, PageEntry
 
 logger = logging.getLogger(__name__)
-
-
-class PageEntry(NamedTuple):
-    """参与页码体检的一条：条目序号、主键、页数、库里存的起止页。"""
-
-    order: int
-    item_id: int | None
-    page_count: int
-    page_start: Any
-    page_end: Any
 
 
 def _span(entry: PageEntry) -> str:
@@ -34,9 +23,9 @@ def _span(entry: PageEntry) -> str:
     return "未设置"
 
 
-def page_range_rows(*, start_page: int, entries: list[PageEntry]) -> list[_Row]:
+def page_range_rows(*, start_page: int, entries: list[PageEntry]) -> list[AuditRow]:
     """按 order 从清单起始页重新累加一遍期望区间，与库里存的区间逐条比对。"""
-    rows: list[_Row] = []
+    rows: list[AuditRow] = []
     cursor = start_page
     for entry in entries:
         if entry.page_count <= 0:
@@ -56,7 +45,7 @@ def page_range_rows(*, start_page: int, entries: list[PageEntry]) -> list[_Row]:
     return rows
 
 
-def total_pages_row(*, total_pages: Any, detail_pages: int, order: int) -> list[_Row]:
+def total_pages_row(*, total_pages: Any, detail_pages: int, order: int) -> list[AuditRow]:
     """清单上记的总页数与各条 page_count 合计对不上：合并/打印会错页（清单级问题，item_id 为 None）。"""
     if not isinstance(total_pages, int):
         logger.debug("证据清单缺 total_pages，跳过总页数体检：%r", total_pages)

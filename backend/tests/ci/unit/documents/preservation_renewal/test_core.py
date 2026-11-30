@@ -245,7 +245,6 @@ def test_whitelist_rejects_invented_numbers() -> None:
 
 
 def test_whitelist_normalizes_leading_zeros() -> None:
-    draft = _draft()
     assert numbers_in("尾号 03804") == numbers_in("尾号 3804")
 
 

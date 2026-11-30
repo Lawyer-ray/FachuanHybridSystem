@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Any
 
 from .text_signals import (
     date_keys_in_text,
@@ -19,12 +19,10 @@ from .text_signals import (
     money_token_in_text,
     yuan_text,
 )
-
-if TYPE_CHECKING:  # 只为了类型注解：运行时由 service 调过来，不反向 import 形成环。
-    from .evidence_audit_service import _Row
+from .types import AuditRow
 
 
-def text_signal_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None) -> list[_Row]:
+def text_signal_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None) -> list[AuditRow]:
     """证明目的里的金额/日期在识别文本里找不到时各记一行。"""
     return [
         *_money_rows(purpose=purpose, ocr_text=ocr_text, order=order, item_id=item_id),
@@ -32,12 +30,12 @@ def text_signal_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | 
     ]
 
 
-def _money_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None) -> list[_Row]:
+def _money_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None) -> list[AuditRow]:
     """证明目的里的金额：折成元比数值，也认不带单位的同一个数字串。"""
     if has_capital_money(ocr_text):
         return []  # 大写汉字金额（伍万元整）没法按阿拉伯数字比，宁可不说也不误报
     ocr_values = {mention.yuan for mention in money_mentions(ocr_text)}
-    rows: list[_Row] = []
+    rows: list[AuditRow] = []
     for mention in money_mentions(purpose):
         if mention.yuan in ocr_values or money_token_in_text(token=mention.token, text=ocr_text):
             continue
@@ -50,11 +48,11 @@ def _money_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None)
     return rows
 
 
-def _date_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None) -> list[_Row]:
+def _date_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None) -> list[AuditRow]:
     """证明目的里的日期：归一成 YYYYMMDD 后命中任一即通过（两位年只认与目的同年）。"""
     purpose_dates = date_mentions(purpose)
     text_dates = date_keys_in_text(ocr_text, known_years={int(key[:4]) for _, key in purpose_dates})
-    rows: list[_Row] = []
+    rows: list[AuditRow] = []
     for raw, key in purpose_dates:
         if key in text_dates:
             continue

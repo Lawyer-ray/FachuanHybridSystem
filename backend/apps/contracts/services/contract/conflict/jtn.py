@@ -33,6 +33,7 @@ import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -203,7 +204,9 @@ class JtnConflictClient:
             raise JtnConflictRequestError(f"利冲接口调用失败：{type(exc).__name__}") from exc
         # 被网关甩到 SSO 门户 = 登录态失效。这条必须和「接口 500」分开：前者要人重扫码，
         # 后者等一会再试。混在一起会让律师一直点重试而不去登录。
-        if "access.jtn.com" in str(response.url).lower():
+        # 不能用子串判断：`access.jtn.com.evil.tld` 也是「包含 access.jtn.com」。
+        # 只认 host 完全相等，避免把钓鱼域当成 SSO 门户（CodeQL py/incomplete-url-substring-sanitization）。
+        if (urlsplit(str(response.url)).hostname or "").lower() == "access.jtn.com":
             raise JtnCookieMissingError("OA 登录态已失效，请重新扫码登录后再查利冲")
         return _parse_projects(response)
 
