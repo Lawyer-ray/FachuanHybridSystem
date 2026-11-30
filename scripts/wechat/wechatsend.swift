@@ -216,7 +216,9 @@ if lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0 { die(6, "另一个 wecha
 
 // MARK: - 主流程
 guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").first != nil else { die(2, "微信未运行") }
-guard let win = weChatTargets().first else { die(2, "找不到微信窗口（可能停在扫码登录页）") }
+let allTargets = weChatTargets()
+guard !allTargets.isEmpty else { die(2, "找不到微信窗口（可能停在扫码登录页）") }
+var win = allTargets[0]
 
 let prevFront = NSWorkspace.shared.frontmostApplication
 /// 微信在「发送」那一刻会自己跳到前台（微信自身行为，postToPid 也拦不住）。
@@ -230,13 +232,25 @@ func restoreFocus() {
     usleep(250_000)
 }
 
-func header() -> (String, String) {
-    guard let img = windowImage(win.id) else { return ("", "") }
-    return (cropOCR(img, win, HEADER_RECT), cropOCR(img, win, HEADER_LEFT_RECT))
+/// 在全部微信窗口里挑出「标题匹配」的那个。
+/// 为什么不直接取 first：实测踩过——残留的独立聊天窗/浮层同样是 layer=0 且 >600px，
+/// 抓到空窗口时 OCR 全空、相似度 0.00，会被误判成「标题不匹配」而放弃本次投递（表现为随机 exit 3）。
+func locateTarget() -> (target: Target, right: String, left: String, score: Double) {
+    var best = (target: allTargets[0], right: "", left: "", score: 0.0)
+    for t in allTargets {
+        guard let img = windowImage(t.id) else { continue }
+        let r = cropOCR(img, t, HEADER_RECT)
+        let l = cropOCR(img, t, HEADER_LEFT_RECT)
+        let score = max(matchScore(r, chatName), matchScore(l, chatName))
+        if score > best.score { best = (t, r, l, score) }
+        if score >= TITLE_MATCH_THRESHOLD { return (t, r, l, score) }
+    }
+    return best
 }
 func atTarget() -> Bool {
-    let (r, l) = header()
-    return similar(r, chatName, threshold: TITLE_MATCH_THRESHOLD) || similar(l, chatName, threshold: TITLE_MATCH_THRESHOLD)
+    let hit = locateTarget()
+    win = hit.target
+    return hit.score >= TITLE_MATCH_THRESHOLD
 }
 
 /// G3 文字回执：连抓消息区 OCR，看是否出现待发文字的首/尾若干字。
@@ -283,8 +297,8 @@ if !atTarget() {
     usleep(700_000)
     if !atTarget() {
         keyGlobal(53)
-        let (r, l) = header()
-        let (scoreRight, scoreLeft) = (matchScore(r, chatName), matchScore(l, chatName))
+        let hit = locateTarget()
+        let (r, l, scoreRight, scoreLeft) = (hit.right, hit.left, hit.score, hit.score)
         restoreFocus()
         die(3, "G1 会话标题不匹配。区域=HEADER_RECT 右相似度=\(fmt(scoreRight)) 左相似度=\(fmt(scoreLeft)) 期望=\(chatName) 阈值=\(fmt(TITLE_MATCH_THRESHOLD))\(ocrDetail("右「\(r)」左「\(l)」"))")
     }
