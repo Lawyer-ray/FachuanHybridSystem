@@ -100,6 +100,7 @@ class TestExecuteFiling:
         case_model = MagicMock()
         case_model.objects.aget = AsyncMock(
             return_value=SimpleNamespace(
+                id=900,
                 case_type="civil",
                 current_stage="first_trial",
                 start_date=date(2026, 3, 1),
@@ -107,11 +108,16 @@ class TestExecuteFiling:
                 name="客户甲执行对方乙买卖合同纠纷一案",
             )
         )
+        # 项目级建卷（case_id=None）走「委托下挑一个案件」：这个列表就是委托下的案件集
+        project_cases: list[Any] = []
+        case_model.objects.filter.return_value.order_by.side_effect = lambda *a, **k: _agen(project_cases)
         contract_model = MagicMock()
         contract_model.objects.aget = AsyncMock(
             return_value=SimpleNamespace(
+                id=1,
                 name="法律服务合同",
                 case_type="advisor",
+                representation_stages=[],
                 start_date=None,
                 end_date=None,
                 fixed_amount=None,
@@ -130,12 +136,21 @@ class TestExecuteFiling:
 
         case_party_model.objects.filter.side_effect = case_party_filter
 
+        # 加急默认值走 SystemConfig：单测里直接回默认值，不连库
+        monkeypatch.setattr(
+            "apps.core.config.utils.get_system_config_value",
+            lambda key, default=None: default,
+            raising=False,
+        )
+
         models = {
             "Case": case_model,
             "Contract": contract_model,
             "ContractParty": contract_party_model,
             "ContractAssignment": assignment_model,
             "CaseParty": case_party_model,
+            # 测试侧注入用：当前委托下的案件（项目级建卷的解析源）
+            "project_cases": project_cases,
         }
         monkeypatch.setattr(
             jtn_adapter_mod,
@@ -178,6 +193,29 @@ class TestExecuteFiling:
         assert contract_info.amount == ""
         assert contract_info.stamp_count == 3  # 1 委托方 + 2
         assert contract_info.currency == "RMB"
+        # 加急：律所现行做法 = 默认加急 + 固定理由（2026-11-30 产品确认恢复）
+        assert case_info.is_emergency == "1"
+        assert case_info.urgentmemo == "着急将合同盖章拿给客户付款"
+
+    @pytest.mark.asyncio
+    async def test_emergency_defaults_follow_system_config(
+        self, _models: dict[str, MagicMock], monkeypatch: pytest.MonkeyPatch
+    ):
+        """SystemConfig 把加急关掉时：不加急，且理由必须留空。"""
+        monkeypatch.setattr(
+            "apps.core.config.utils.get_system_config_value",
+            lambda key, default=None: "0" if key == "OA_FILING_DEFAULT_IS_EMERGENCY" else default,
+            raising=False,
+        )
+        adapter = JTNAdapter("acc", "p")
+        with patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls:
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=2)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        assert case_info.is_emergency == "0"
+        assert case_info.urgentmemo == ""
 
     @pytest.mark.asyncio
     async def test_without_case_id_uses_contract_defaults(self, _models: dict[str, MagicMock]):
@@ -196,6 +234,69 @@ class TestExecuteFiling:
         assert case_info.start_date == ""
         assert case_info.kindtype == "KindType01_01"
         assert case_info.kindtype_sed == "KindType01_0103"
+
+    @pytest.mark.asyncio
+    async def test_project_level_filing_uses_contract_case(self, _models: dict[str, MagicMock]):
+        """项目级提交（前端从页头打开抽屉，不带 case_id）也必须按案件口径填 OA 表单。
+
+        2026-11-30 事故：民商事合同（civil）从页头「提交 OA」，因为 case_id 为 null
+        走进了「非诉」分支，category 落兜底 01 → OA 里被建成**顾问项目**。
+        """
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=1,
+                name="某饲料公司诉张某合同纠纷一案",
+                case_type="civil",
+                representation_stages=["first_trial"],
+                start_date=date(2026, 11, 25),
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="SEMI_RISK",
+            )
+        )
+        project_case = SimpleNamespace(
+            id=490,
+            case_type="civil",
+            current_stage="first_trial",
+            start_date=date(2026, 11, 25),
+            cause_of_action="合同纠纷",
+            name="某饲料公司诉张某合同纠纷一案",
+        )
+        _models["project_cases"].append(project_case)
+
+        adapter = JTNAdapter("acc", "p")
+        with patch("apps.oa_filing.services.oa_scripts.jtn.filing.JtnFilingScript") as script_cls:
+            script = script_cls.return_value
+            script.run = AsyncMock()
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=None)
+
+        case_info = script.run.await_args.kwargs["case_info"]
+        # 民商事 → 03（不是顾问 01），阶段与代理何方按案件推导
+        assert case_info.category == "03"
+        assert case_info.stage == "0301"
+        assert case_info.which_side == "01"
+        assert case_info.start_date == "2026-11-25"
+        # 业务种类按案件案由映射（合同类），不是非诉那套 KindType01_xx
+        assert case_info.kindtype == "KindType03_04"
+
+    @pytest.mark.asyncio
+    async def test_litigation_without_case_raises(self, _models: dict[str, MagicMock]):
+        """诉讼项目但系统里没案件 → 报错，绝不静默建成顾问卷。"""
+        _models["Contract"].objects.aget = AsyncMock(
+            return_value=SimpleNamespace(
+                id=1,
+                name="某民商事案",
+                case_type="civil",
+                representation_stages=["first_trial"],
+                start_date=None,
+                end_date=None,
+                fixed_amount=None,
+                fee_mode="FIXED",
+            )
+        )
+        adapter = JTNAdapter("acc", "p")
+        with pytest.raises(ScriptExecutionError, match="顾问项目"):
+            await adapter.execute_filing(session=None, credential="cred", contract_id=1, case_id=None)
 
     @pytest.mark.asyncio
     async def test_no_principal_raises(self, monkeypatch: pytest.MonkeyPatch):

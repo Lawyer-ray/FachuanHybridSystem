@@ -12,6 +12,7 @@ import {
   pendingBadgeCount,
   redHeadline,
   splitByRedGroup,
+  visibleExcludedHints,
 } from './domain'
 import type { InvoiceCandidate, InvoiceIntake, RedGroup } from './types'
 
@@ -117,6 +118,27 @@ describe('hasUsableSuggestion', () => {
 
   it('只认 id，不看合同名是否为空', () => {
     expect(hasUsableSuggestion(intake({ suggested_contract_name: null }))).toBe(true)
+  })
+})
+
+describe('visibleExcludedHints', () => {
+  const hints = [
+    { contract_id: 9, contract_name: '已结案的某施工合同纠纷', excluded_by: 'case_closed', note: '案件已结案' },
+  ]
+
+  it('有可信建议时一条不展示', () => {
+    expect(visibleExcludedHints(intake({ excluded_hints: hints }))).toEqual([])
+  })
+
+  it('无建议时原样透传', () => {
+    const row = intake({ suggested_contract_id: null, suggested_contract_name: null, excluded_hints: hints })
+    expect(visibleExcludedHints(row)).toEqual(hints)
+  })
+
+  it('红票即使有建议也保留线索（红票不是「匹配成功」）', () => {
+    // isRed 的判据是冲销票号 / 负金额，与 is_red 布尔无关
+    const row = intake({ red_against_number: '264420000368336', excluded_hints: hints })
+    expect(visibleExcludedHints(row)).toEqual(hints)
   })
 })
 

@@ -106,6 +106,30 @@ broker-logs: ## 跟随中央 Key Broker 日志（tail -f）
 broker-health: ## 探活中央 Key Broker (/healthz)
 	@bash scripts/key_broker.sh health
 
+# ── 微信（本机）投递 helper 运维（:8014，launchd com.user.fachuan-wechat-helper；安装: bash deploy/install.sh）──
+# 它不属于上面那个公网栈：make stop / make start 不管它，停起用下面的独立目标。
+wechat-helper-build: ## 编译微信投递二进制到 scripts/wechat/bin/（产物不入库，装服务前先跑）
+	@bash scripts/wechat/build.sh
+
+wechat-helper-start: ## 启动微信投递 helper（plist 未安装时先跑 bash deploy/install.sh）
+	@launchctl bootstrap gui/$(shell id -u) $(HOME)/Library/LaunchAgents/com.user.fachuan-wechat-helper.plist 2>/dev/null && echo "✓ wechat-helper 已启动" || echo "- 启动失败或已在运行，检查: launchctl list | grep wechat-helper"
+
+wechat-helper-stop: ## 停止微信投递 helper（bootout 注销；直接 kill 会被 KeepAlive 拉活）
+	@launchctl bootout gui/$(shell id -u)/com.user.fachuan-wechat-helper 2>/dev/null && echo "✓ 已停止 wechat-helper" || echo "- wechat-helper 本就不在运行"
+
+wechat-helper-restart: ## 重启微信投递 helper（换了二进制或脚本后必跑）
+	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-wechat-helper
+
+wechat-helper-status: ## 看微信投递 helper 是否装载 + 探活
+	@launchctl list | grep -F com.user.fachuan-wechat-helper || echo "- com.user.fachuan-wechat-helper 未加载（首次: bash deploy/install.sh）"
+	@curl -sf --noproxy '*' --max-time 3 http://127.0.0.1:8014/healthz && echo "" || echo "- 探活失败（日志: $(HOME)/Library/Logs/fachuan-wechat-helper.log）"
+
+wechat-helper-health: ## 探活微信投递 helper（GET /healthz）
+	@curl -sf --noproxy '*' --max-time 3 http://127.0.0.1:8014/healthz; echo ""
+
+wechat-helper-logs: ## 跟随微信投递 helper 日志（tail -f）
+	@tail -f $(HOME)/Library/Logs/fachuan-wechat-helper.log
+
 e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confirm/guarded 四条链路（需 5090/8002/8011 在跑）
 	cd backend && env -u PYTHONHOME -u PYTHONPATH DB_NAME=fachuan_dev .venv/bin/python ../scripts/e2e/ui_action_smoke.py --require
 
@@ -172,4 +196,4 @@ help: ## 显示帮助信息
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
-.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new
+.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs

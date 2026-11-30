@@ -210,10 +210,12 @@ export async function openArchiveInOA(
  *
  * ═══ 与 admin 的两条链路 ═══
  * admin 的「申请开票」（`contract/partials/finance.html`）优先走**本机浏览器直开**：
- * 合同已有律所ID（`law_firm_oa_guid`）时，直接拼 OA 的 FapiaoRequestReg 地址在新标签打开。
- * 但 `law_firm_oa_guid` **没有出现在 REST 契约里**（生成物只有 `law_firm_oa_url`），
- * 前端拿不到就无法直拼，只能走同一条的备选链路：服务端 Playwright 查案号后定位案件。
- * 要变成直开，得先把 `law_firm_oa_guid` 暴露到 ContractOut。
+ * 合同已有律所ID（`law_firm_oa_guid`）时，直接拼 OA 的 FapiaoRequestReg 地址在新标签打开；
+ * 没有才落到本函数这条服务端 Playwright 链路（登录 → 查案号 → 定位案件 → 开票页）。
+ *
+ * `law_firm_oa_guid` 已在 `ContractOut` 里（`deal.oaGuid`），所以两条链路前端都能走；
+ * **判链路 / 开窗只在一处实现**：`components/deal-detail/invoice-oa-open.ts`。
+ * 这个函数只是那条实现的降级分支，不要在外面直接拼 OA 地址。
  */
 export async function openInvoiceInOA(
   contractId: number,

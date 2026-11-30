@@ -131,12 +131,22 @@ describe('invoice-intake InvoiceIntakeRow', () => {
     expect(screen.queryByText(/不该出现/)).toBeNull()
   })
 
-  it('被排除线索：原因在前、项目名在后（截断时先丢掉次要信息）', () => {
+  it('被排除线索（无建议时）：原因在前、项目名在后（截断时先丢掉次要信息）', () => {
     const row = intake({
+      suggested_contract_id: null,
+      suggested_contract_name: null,
       excluded_hints: [{ contract_id: 9, contract_name: '已结案的某施工合同纠纷', excluded_by: 'case_closed', note: '案件已结案' }],
     })
     render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText(/案件已结案：已结案的某施工合同纠纷/)).toBeTruthy()
+  })
+
+  it('有可信建议时整块被排除线索不渲染（只看匹配结果，可疑内容不摆出来）', () => {
+    const row = intake({
+      excluded_hints: [{ contract_id: 9, contract_name: '已结案的某施工合同纠纷', excluded_by: 'case_closed', note: '案件已结案' }],
+    })
+    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    expect(screen.queryByText(/已结案的某施工合同纠纷/)).toBeNull()
   })
 
   it('红票单独出现：不渲染「确定性匹配」徽标，改渲染红字发票标识，且确认禁用', () => {

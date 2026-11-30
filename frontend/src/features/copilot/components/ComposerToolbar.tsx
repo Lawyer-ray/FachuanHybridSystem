@@ -15,9 +15,16 @@ import { Clock, Mic, Paperclip } from 'lucide-react'
 import type { AgentBackendOption } from '../types'
 import { AnswerAgentMenu } from './AnswerAgentMenu'
 
-/** 工具按钮的统一外观（三个纯图标按钮共用，避免三份重复长串） */
+/**
+ * 工具按钮的统一外观（三个纯图标按钮共用，避免三份重复长串）。
+ *
+ * 尺寸随输入区的容器查询走：窄容器（手机 / 拖窄的面板）里输入框已经独占一行、
+ * 工具条有了整排宽度，就把触摸目标从 28px 放到 32px——手指点 28px 的图标总要
+ * 试两下；宽容器（鼠标）回落到 28px，不白占输入框的宽度。`@min-[480px]` 量的是
+ * Composer 上 `@container` 的净宽，见 Composer 文件头的「布局」。
+ */
 const iconButtonClass =
-  'flex h-7 w-7 flex-none items-center justify-center rounded-[8px] transition-colors disabled:opacity-40'
+  'flex h-8 w-8 flex-none items-center justify-center rounded-[8px] transition-colors disabled:opacity-40 @min-[480px]:h-7 @min-[480px]:w-7'
 
 export function ComposerToolbar({
   bgMode,

@@ -102,6 +102,38 @@ class CaseChatService:
             logger.warning("聊天平台探测失败，回退默认 FEISHU: %s", exc)
             return ChatPlatform.FEISHU
 
+    def _create_chat_via_provider(
+        self,
+        *,
+        provider: Any,
+        platform: ChatPlatform,
+        chat_name: str,
+        owner_id: str | None,
+        case_id: int,
+    ) -> Any:
+        """调 provider 建群；微信（本机）走专用分支
+
+        个人微信没有「建群」接口，`chat_name`（案件群名「【阶段】案件名」）在微信里不存在，
+        必须按案件重新解析真实会话（客户 `Client.wechat_alias` → 配置的默认会话），因此要把
+        `case_id` 透传给 provider。`ChatProviderFacade.create_chat` 的签名里没有案件信息，
+        这里直接调 provider——本通道只做一次本地 DB 查询，不走网络，无需 facade 的超时包装。
+        """
+        if platform == ChatPlatform.WECHAT_LOCAL:
+            return provider.create_chat(chat_name, owner_id, case_id=case_id)
+        return self.provider_facade.create_chat(provider=provider, chat_name=chat_name, owner_id=owner_id)
+
+    def _creation_audit_log(self, *, chat_name: str, owner_id: str | None, result: Any) -> dict[str, Any]:
+        """建群审计日志：额外记下投递目标来源与原始请求名（微信本机会话名与群名不同）"""
+        audit: dict[str, Any] = {"chat_name": chat_name, "owner_id": owner_id or ""}
+        raw_response = result.raw_response if isinstance(result.raw_response, dict) else {}
+        target_source = raw_response.get("target_source")
+        if target_source:
+            audit["target_source"] = target_source
+        requested_chat_name = raw_response.get("requested_chat_name")
+        if requested_chat_name and requested_chat_name != chat_name:
+            audit["requested_chat_name"] = requested_chat_name
+        return audit
+
     def create_chat_for_case(
         self,
         case_id: int,
@@ -146,7 +178,13 @@ class CaseChatService:
         owner_id = owner_id or self._resolve_owner_id()
         provider = self.provider_facade.get_provider_for_creation(platform=platform)
         try:
-            result = self.provider_facade.create_chat(provider=provider, chat_name=chat_name, owner_id=owner_id)
+            result = self._create_chat_via_provider(
+                provider=provider,
+                platform=platform,
+                chat_name=chat_name,
+                owner_id=owner_id,
+                case_id=case.id,
+            )
             if not result.success:
                 raise ChatCreationException(
                     message=result.message or "群聊创建失败",
@@ -162,7 +200,9 @@ class CaseChatService:
                 name=result.chat_name or chat_name,
                 is_active=True,
                 owner_id=owner_id,
-                creation_audit_log={"chat_name": result.chat_name or chat_name, "owner_id": owner_id or ""},
+                creation_audit_log=self._creation_audit_log(
+                    chat_name=result.chat_name or chat_name, owner_id=owner_id, result=result
+                ),
             )
             logger.info(
                 "群聊创建成功: case_id=%s, chat_id=%s, platform=%s, name=%s",

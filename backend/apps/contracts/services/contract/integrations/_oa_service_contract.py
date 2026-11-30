@@ -72,6 +72,9 @@ class _OAServiceContract(Protocol):
 
     def save_manual_contract_oa_fields(self, *, updates: list[dict[str, Any]]) -> dict[str, Any]: ...
 
+    def backfill_contract_oa_fields(self, *, contract_id: int, case_no: str, oa_url: str, guid: str) -> bool:
+        pass
+
     def run_sync_task(self, *, session_id: int) -> None: ...
 
     async def _run_sync_inner(
@@ -113,11 +116,15 @@ class _OAServiceContract(Protocol):
 
     def _is_stale_active_session(self, session: ContractOASyncSession) -> bool: ...
 
-    def _build_missing_contract_queryset(self) -> Any: ...
+    def _build_missing_contract_queryset(
+        self, *, created_after: Any | None = None, case_number_only: bool = False
+    ) -> Any:
+        pass
 
     def _serialize_missing_contracts(self, contracts: list[Contract]) -> list[dict[str, Any]]: ...
 
-    def _fill_contract_oa_fields(self, *, contract: Contract, candidate: OAListCaseCandidate) -> None: ...
+    def _fill_contract_oa_fields(self, *, contract: Contract, candidate: OAListCaseCandidate) -> bool:
+        pass
 
     def _resolve_oa_credential(self, *, lawyer_id: int | None) -> AccountCredential: ...
 

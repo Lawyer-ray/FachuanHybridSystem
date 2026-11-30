@@ -12,14 +12,20 @@ from ninja import Form, Query, Router, Schema
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.http.download import content_disposition
-from apps.message_hub.models import InboxMessage
+from apps.message_hub.models import InboxMessage, ReturnedFiling
 from apps.message_hub.schemas import (
+    ArchiveMessageOut,
     ContractMatchOut,
+    FileToCaseOut,
+    FolderBrowseOut,
     InboxMessageDetailOut,
     InboxMessageOut,
     InboxMessageSlimOut,
     MessageAckOut,
     MessageRenameOut,
+    ReturnedFilingConfirmIn,
+    ReturnedFilingListOut,
+    ReturnedFilingOut,
     SubmitToSmsOut,
 )
 from apps.message_hub.services.inbox_access import can_view_message
@@ -266,6 +272,135 @@ def submit_message_to_sms(request: HttpRequest, message_id: int) -> dict[str, An
         "attachment_count": result.attachment_count,
         "skipped": result.skipped,
     }
+
+
+@router.post("/messages/{message_id}/archive", response=ArchiveMessageOut)
+def archive_message(request: HttpRequest, message_id: int) -> dict[str, Any]:
+    """把这条消息的附件**复制**到来源配置的本地根目录下新建的「日期-事由」文件夹。
+
+    **同步返回**（不像转材料包那样丢队列）：律师点的就是「现在给我建个文件夹」，
+    建到哪、放了哪几个文件必须立刻看得见。幂等：已有成功归档时 ``created=False``
+    并回报既有位置，不重复搬字节。
+    """
+    from apps.message_hub.services.inbox_archive_service import InboxArchiveService
+
+    msg = _get_message_or_404(request, message_id)
+    result = InboxArchiveService().archive(msg, trigger="manual")
+    return {
+        "success": True,
+        "folder_name": result.folder_name,
+        "folder_path": result.folder_path,
+        "files": result.files,
+        "summary": result.summary,
+        "created": result.created,
+    }
+
+
+@router.post("/messages/{message_id}/file-to-case", response=FileToCaseOut)
+def file_message_to_case(request: HttpRequest, message_id: int) -> dict[str, Any]:
+    """把这条消息的回传件（客户盖章后扫描件）排队做「切单份 → 认案 → 落到案件文件夹」。
+
+    **入队而不是同步**：这一条要跑整本 OCR + AI 分段（分钟级），HTTP 请求里跑必超时。
+    结论看 ``GET /returned-filings``（``filed`` / ``needs_confirm`` / ``failed``）。
+
+    幂等：这条消息已有 ``filed`` 台账时任务内直接返回既有结果，不会把同一批文书再切一遍。
+    """
+    from apps.core.tasking import submit_task
+    from apps.message_hub.tasks import RETURNED_SCAN_TASK_TIMEOUT_SECONDS
+
+    # 写案件卷宗 = 往磁盘放文书，授权口径与改「自动归档根目录」同级（来源归我管）；
+    # 同包内复用私有权限函数，避免在 inbox_api 里再抄一份判断。
+    from .message_source_api import _ensure_source_manageable
+
+    msg = _get_message_or_404(request, message_id)
+    _ensure_source_manageable(request, msg.source)
+    submit_task(
+        "apps.message_hub.tasks.file_returned_scan",
+        msg.pk,
+        task_name=f"returned_scan_{msg.pk}",
+        timeout=RETURNED_SCAN_TASK_TIMEOUT_SECONDS,
+    )
+    return {"success": True, "queued": True}
+
+
+@router.get("/returned-filings", response=ReturnedFilingListOut)
+def list_returned_filings(
+    request: HttpRequest,
+    status: str = "",
+    case_id: int | None = None,
+    message_ids: str = "",
+    limit: int = 50,
+) -> dict[str, Any]:
+    """回传件归位台账（默认最近 50 条，可按状态 / 案件 / 消息 id 集合过滤）。
+
+    权限：只列**当前用户可见来源**的台账（与收件箱列表同一口径，见
+    ``inbox_access.visible_sources_qs``）。
+
+    ``message_ids``（逗号分隔的收件箱消息 id）：收件箱行上的归位徽标只关心**当前这一页**
+    的消息。不带它就得把整本台账拉下来再在前端丢——台账会随回传邮件一直增长。
+    """
+    from apps.message_hub.services.inbox_access import visible_sources_qs
+    from apps.message_hub.services.returned_scan_service import list_returned_filings as query_filings
+
+    # 非数字 / 超长项直接丢：URL 被手改或旧调用方传了别的形状时等价于没传，而不是 500。
+    ids = [int(part) for part in message_ids.split(",") if part.strip().isdigit() and len(part.strip()) <= 19]
+    rows = query_filings(
+        visible_sources_qs(request.user),
+        status=status or None,
+        case_id=case_id,
+        message_ids=ids or None,
+        limit=limit,
+    )
+    # 直接回模型实例：`status_label` / `created_at` 由 ReturnedFilingOut 的 resolve_* 算，
+    # 无需在这里手工拼字典（手工拼等于把序列化口径散到 API 层）。
+    return {"items": rows}
+
+
+@router.post("/returned-filings/{filing_id}/confirm", response=ReturnedFilingOut)
+def confirm_returned_filing(request: HttpRequest, filing_id: int, payload: ReturnedFilingConfirmIn) -> ReturnedFiling:
+    """人工指定案件，把这批回传件归档进该案卷宗（**同步执行**）。
+
+    同步而不是入队：律师点的就是「放进这个案子」，落到哪个目录要立刻看得见。用的是台账里
+    存的分段页区间，不再重跑分段——重跑会让结果与队列里看到的不一致。
+    台账按 ``inbox_message`` 的来源判权限（请求人必须是来源的拥有者）。
+    """
+    from apps.message_hub.services.returned_scan_service import ReturnedScanService, get_returned_filing_or_none
+
+    from .message_source_api import _ensure_source_manageable
+
+    filing = get_returned_filing_or_none(filing_id)
+    if filing is None:
+        raise NotFoundError(f"归位台账 {filing_id} 不存在")
+    # 消息不存在 / 当前用户看不到这条消息 → 一律 404（不泄露存在性）
+    msg = _get_message_or_404(request, filing.inbox_message_id)
+    _ensure_source_manageable(request, msg.source)
+    actor = request.user if request.user and request.user.is_authenticated else None
+    return ReturnedScanService().confirm(filing, payload.case_id, user=actor)
+
+
+@router.get("/folder-browse", response=FolderBrowseOut)
+def browse_folders(request: HttpRequest, path: str = "", source_id: int = 0) -> dict[str, Any]:
+    """浏览本地文件夹，给消息来源选「自动归档根目录」。
+
+    ``path`` 为空 → 先给允许浏览的根目录列表，再一层层往下点。
+    ``source_id`` **必填**：授权口径是「这个来源归我管」（改归档根目录 = 指定往哪写文件，
+    与改 imap_host 同级）。曾经做成可选、不传就只校验登录——那等于任何律师都能把
+    ``FOLDER_BROWSE_ROOTS`` 整棵树列出来，而这棵树的默认根是 ``/Users`` 与 ``/Volumes``。
+    """
+    from apps.message_hub.services.inbox_archive_service import browse_archive_folders
+    from apps.message_hub.services.inbox_query import get_source_or_none
+
+    # 同包内复用私有权限函数：`_ensure_source_manageable` 是「来源是否归我管」的唯一口径，
+    # 在 inbox_api 再抄一份判断必然与 message_source_api 漂移。
+    from .message_source_api import _ensure_source_manageable
+
+    if not source_id:
+        raise ValidationException("必须指定消息来源", code="SOURCE_REQUIRED", errors={"source_id": ""})
+    source = get_source_or_none(source_id)
+    if source is None:
+        raise NotFoundError(f"消息来源 {source_id} 不存在")
+    _ensure_source_manageable(request, source)
+    return browse_archive_folders(path)
 
 
 @router.get("/messages/{message_id}/attachments/{part_index}/download")

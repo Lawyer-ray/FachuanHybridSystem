@@ -76,9 +76,15 @@ import { registerQoderByok } from '../api'
 import { AgentLoginDialog } from './AgentLoginDialog'
 import { AgentRow } from './AgentRow'
 
-/** 触发按钮的统一外观（与 ComposerToolbar 的图标按钮同尺寸，但带文字） */
+/**
+ * 触发按钮的统一外观（与 ComposerToolbar 的图标按钮同尺寸，但带文字）。
+ *
+ * 高度同样跟着输入区的容器查询走：窄容器 32px（手指）、`@min-[480px]` 回落 28px。
+ * 与 ComposerToolbar 的 `iconButtonClass` 必须保持同一个口径，否则同一排按钮
+ * 会一个高一低。
+ */
 const TRIGGER_CLASS =
-  'flex h-7 flex-none items-center gap-1 rounded-[8px] px-1.5 text-[11.5px] transition-colors disabled:opacity-40'
+  'flex h-8 flex-none items-center gap-1 rounded-[8px] px-1.5 text-[11.5px] transition-colors disabled:opacity-40 @min-[480px]:h-7'
 
 export function AnswerAgentMenu({
   backends,
@@ -210,7 +216,10 @@ export function AnswerAgentMenu({
           role="listbox"
           aria-label="可选 AI（多选）"
           aria-multiselectable
-          className="absolute bottom-full left-0 z-[120] mb-1 w-80 rounded-[10px] border border-border bg-popover p-1 shadow-md"
+          // max-w 是窄屏兜底：w-80 = 320px，而触发器本身离屏幕左边还有一段
+          // （输入区 padding 10 + 方框 padding 10 + 时钟钮 32 + 间距 6 ≈ 58px），
+          // 375px 的机型上会顶出右边；4.5rem 留的是「触发器偏移 + 右侧余量」。
+          className="absolute bottom-full left-0 z-[120] mb-1 w-80 max-w-[calc(100vw-4.5rem)] rounded-[10px] border border-border bg-popover p-1 shadow-md"
         >
           {backends.length === 0 && (
             <p className="px-2 py-1.5 text-[11.5px] leading-relaxed text-muted-foreground">

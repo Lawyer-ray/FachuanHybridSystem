@@ -101,16 +101,47 @@ class _OAFieldMixin(_OAServiceContract):
             "remaining_contracts": self.list_missing_oa_contracts(),
         }
 
+    def backfill_contract_oa_fields(self, *, contract_id: int, case_no: str, oa_url: str, guid: str) -> bool:
+        """把 OA 侧查到的 案号 / 详情链接 / 律所ID 写回合同，**只填空**。
+
+        机器人的唯一落库入口：守卫条件（案号为 NULL / 空串 / "None"）与 UPDATE
+        同处一条 SQL，已有案号的合同整行不匹配 → 返回 False，三个字段一个都不动。
+        这样并发两次回填（或人工刚填完机器人后到）不会互相覆盖。
+        """
+        normalized_case_no = str(case_no or "").strip() or None
+        if not normalized_case_no:
+            # 没有案号就没有可回填的东西：写 url/guid 会把合同留在「半填」状态，
+            # 下次仍被 `_build_missing_contract_queryset` 捞出来重扫，白白多打一轮 OA。
+            return False
+        normalized_url = str(oa_url or "").strip()
+        normalized_guid = str(guid or "").strip().lower() or None
+        with transaction.atomic():
+            # 「空」三种存法都要算空：NULL / 空串 / 历史脏数据写入的字符串 "None"。
+            updated = (
+                self._host.Contract.objects.filter(id=contract_id)
+                .filter(
+                    Q(law_firm_oa_case_number__isnull=True)
+                    | Q(law_firm_oa_case_number="")
+                    | Q(law_firm_oa_case_number="None")
+                )
+                .update(
+                    law_firm_oa_case_number=normalized_case_no,
+                    law_firm_oa_url=normalized_url,
+                    law_firm_oa_guid=normalized_guid,
+                )
+            )
+        return bool(updated)
+
     def _fill_contract_oa_fields(
         self, *, contract: Contract, candidate: OAListCaseCandidate
-    ) -> None:  # pragma: no cover
-        case_no = str(candidate.case_no).strip() if candidate.case_no else ""
-        detail_url = str(candidate.detail_url).strip() if candidate.detail_url else ""
-        with transaction.atomic():
-            self._host.Contract.objects.filter(id=contract.id).update(
-                law_firm_oa_case_number=case_no or None,
-                law_firm_oa_url=detail_url or "",
-            )
+    ) -> bool:  # pragma: no cover
+        """把唯一命中的候选案卷写回合同（同步流程用），守卫与归一全部复用公开入口。"""
+        return self.backfill_contract_oa_fields(
+            contract_id=int(contract.id),
+            case_no=str(candidate.case_no or ""),
+            oa_url=str(candidate.detail_url or ""),
+            guid=str(candidate.keyid or ""),
+        )
 
     def _resolve_oa_credential(self, *, lawyer_id: int | None) -> AccountCredential:
         from apps.organization.models import AccountCredential

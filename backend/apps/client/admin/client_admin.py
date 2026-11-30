@@ -206,7 +206,16 @@ class ClientAdminForm(forms.ModelForm[Client]):  # pragma: no cover
 
 @admin.register(Client)
 class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):  # pragma: no cover
-    list_display = ("id", "name", "client_type", "is_our_client", "phone", "legal_representative", "id_doc_status")
+    list_display = (
+        "id",
+        "name",
+        "client_type",
+        "is_our_client",
+        "phone",
+        "wechat_alias",
+        "legal_representative",
+        "id_doc_status",
+    )
     list_per_page = 50
     # 安全审计：id_number 不进 search_fields——身份证号会随搜索词进查询串/访问日志
     search_fields = ("name", "phone")

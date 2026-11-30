@@ -128,18 +128,39 @@ class _OASessionMixin(_OAServiceContract):
         stale_before = self._host.timezone.now() - timedelta(minutes=self._STALE_RUNNING_MINUTES)
         return bool(updated_at < stale_before)
 
-    def _build_missing_contract_queryset(self) -> Any:
-        return (
-            self._host.Contract.objects.filter(
+    def _build_missing_contract_queryset(
+        self,
+        *,
+        created_after: Any | None = None,
+        case_number_only: bool = False,
+    ) -> Any:
+        """缺 OA 信息的合同查询集。
+
+        ``created_after`` 是**合同侧**时间窗（OA 列表页没有日期筛选能力，时间窗只能落在合同侧）：
+        传了就额外 AND 一条 ``created_at >= created_after``，不传则与拆分前的行为完全一致。
+
+        ``case_number_only``：机器人路径传 True。默认 Q 是「url 为空 **或** 案号为空」，
+        会把「有案号但没 url」的合同也捞进来——机器人只补案号，对它们每轮都是白搜一次 OA
+        （`backfill_contract_oa_fields` 的守卫还会把它挡回去）。
+        """
+        if case_number_only:
+            queryset = self._host.Contract.objects.filter(
+                Q(law_firm_oa_case_number__isnull=True)
+                | Q(law_firm_oa_case_number="")
+                | Q(law_firm_oa_case_number="None")
+            )
+        else:
+            queryset = self._host.Contract.objects.filter(
                 Q(law_firm_oa_url="")
                 | Q(law_firm_oa_url="None")
                 | Q(law_firm_oa_case_number__isnull=True)
                 | Q(law_firm_oa_case_number="")
                 | Q(law_firm_oa_case_number="None")
             )
-            .only("id", "name", "law_firm_oa_url", "law_firm_oa_case_number")
-            .order_by("id")
-        )
+        if created_after is not None:
+            queryset = queryset.filter(created_at__gte=created_after)
+        # created_at 一并 only()：调用方按时间窗过滤/统计时不再触发逐行回查
+        return queryset.only("id", "name", "law_firm_oa_url", "law_firm_oa_case_number", "created_at").order_by("id")
 
     def _serialize_missing_contracts(self, contracts: list[Contract]) -> list[dict[str, Any]]:
         return [

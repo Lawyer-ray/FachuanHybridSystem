@@ -2,7 +2,7 @@ import { ChevronRight } from 'lucide-react'
 
 import { projectDetail } from '@/app/paths'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { SkeletonStatus } from '@/components/shared/Skeleton'
@@ -13,6 +13,7 @@ import { DealRow } from './DealRow'
 import { DealRowSkeleton } from './DealRowSkeleton'
 import { DealSheet } from './DealSheet'
 import { FilterBar } from './FilterBar'
+import { OaBackfillBotPanel } from './OaBackfillBotPanel'
 
 /**
  * 项目主页（路由 /projects，合同+案件融合）：合同全宽大行流 + 右侧详情抽屉。
@@ -23,6 +24,8 @@ import { FilterBar } from './FilterBar'
 
 export function WorkbenchPage() {
   const navigate = useNavigate()
+  // 首页「机器人汇报」→「处理」会带 `?oaBot=1` 过来，direct 打开机器人面板
+  const [searchParams] = useSearchParams()
   const [filter, setFilter] = useState<WorkbenchFilter>(DEFAULT_FILTER)
   const [page, setPage] = useState(1)
   const { deals, total, totalPages, fetching, facets, totalContracts, activeCount, isLoading, error, refetch } =
@@ -81,6 +84,9 @@ export function WorkbenchPage() {
             </span>
           )}
           <FilterBar facets={facets} filter={filter} onChange={onFilterChange} />
+          {/* OA 案号回填机器人：一个页头入口按钮 + 弹窗，不占列表纵向空间（工具不该跟项目抢视线）。
+              它自己管自己的读取与错误态，不跟着列表接口的状态走。 */}
+          <OaBackfillBotPanel defaultOpen={searchParams.get('oaBot') === '1'} />
         </div>
 
         {isLoading ? (

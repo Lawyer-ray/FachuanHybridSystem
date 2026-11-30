@@ -41,6 +41,9 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import {
+  bindCaseFolder,
+  browseCaseFolders,
+  getCaseContractFolderPath,
   browseContractFolders,
   copyFolderEntry,
   createFolderEntry,
@@ -202,5 +205,28 @@ describe('案件文件夹绑定', () => {
     const r = await getCaseFolderBinding(3)
     expect(client('/api/v1/cases').get).toHaveBeenCalledWith('3/folder-binding')
     expect(r).toBeNull()
+  })
+
+  // 写入口径：案件侧 POST 只要案件访问权（合同侧是管理员口径），所以案件卡上
+  // 律师自己就能绑 —— 端点也必须是 /cases/{id}/folder-binding，不能借合同的
+  it('bindCaseFolder POST 到 {id}/folder-binding（带绝对路径）', async () => {
+    client('/api/v1/cases').post.mockReturnValue(respond({ id: 1, case_id: 3, folder_path: '/Users/x/案' }))
+    await bindCaseFolder(3, '/Users/x/案')
+    expect(client('/api/v1/cases').post).toHaveBeenCalledWith('3/folder-binding', {
+      json: { folder_path: '/Users/x/案', storage_type: 'local' },
+    })
+  })
+
+  it('getCaseContractFolderPath 走 {id}/contract-folder-path（选择器起点落在这里）', async () => {
+    client('/api/v1/cases').get.mockReturnValue(respond({ folder_path: '/Users/x/新工作/项目文件夹' }))
+    const r = await getCaseContractFolderPath(3)
+    expect(client('/api/v1/cases').get).toHaveBeenCalledWith('3/contract-folder-path')
+    expect(r.folder_path).toBe('/Users/x/新工作/项目文件夹')
+  })
+
+  it('browseCaseFolders 走案件口径的 folder-browse（合同侧那个是管理员门，这里不是）', async () => {
+    client('/api/v1/cases').get.mockReturnValue(respond({ browsable: true, entries: [], path: '/Users/x', parent_path: null }))
+    await browseCaseFolders('/Users/x')
+    expect(client('/api/v1/cases').get).toHaveBeenCalledWith('folder-browse', { searchParams: { path: '/Users/x' } })
   })
 })

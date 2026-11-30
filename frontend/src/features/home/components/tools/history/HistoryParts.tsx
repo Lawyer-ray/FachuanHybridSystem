@@ -3,19 +3,20 @@ import { History } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 /**
- * 历史弹窗共用零件：四张工具卡（法院短信 / 文档解析 / 要素式 / DOC转DOCX）
- * 的历史入口按钮、弹窗头部、分页底栏、状态徽章配色。
+ * 历史弹窗共用零件：三张工具卡（法院短信 / 文档解析 / 文书转换）的历史入口按钮、
+ * 弹窗头部、分页底栏、状态徽章配色。文书转换是合并卡，历史按钮随卡头模式指向
+ * 不同的弹窗（要素式 ⇄ DOC 转 DOCX）。
  */
 
 /**
- * 历史列表的每页条数（后端分页契约，四张卡的 listXxx(page) 都按它翻页）。
+ * 历史列表的每页条数（后端分页契约，各卡的 listXxx(page) 都按它翻页）。
  *
  * 以前 4 个弹窗各写一份字面量 20（其中法院短信那份还是私有 PAGE_SIZE），
  * 后端改每页条数时总页数会与真实分页悄悄错位——表现为最后一页空白或翻不到。
  */
 export const HISTORY_PAGE_SIZE = 20
 
-/** 卡片头部的「历史」入口按钮（四张卡同款） */
+/** 卡片头部的「历史」入口按钮（工具卡同款；合并卡随模式换 title） */
 export function HistoryButton({ title, onClick }: { title: string; onClick: () => void }) {
   return (
     <button

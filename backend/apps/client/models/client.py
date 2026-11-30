@@ -32,6 +32,13 @@ class Client(models.Model):
 
     name = models.CharField(max_length=255, verbose_name="名称")
     phone = models.CharField(max_length=20, blank=True, default="", verbose_name="联系电话")
+    wechat_alias = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        verbose_name="微信会话名",
+        help_text="客户在微信里的显示名/备注名，用于本机投递时定位会话",
+    )
     address = models.CharField(max_length=255, blank=True, default="", verbose_name="住所地")
     client_type = models.CharField(
         max_length=16, choices=ClientType.choices, default=ClientType.LEGAL, verbose_name="主体类型"

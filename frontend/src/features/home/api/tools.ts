@@ -25,7 +25,7 @@ export async function submitCourtSms(content: string): Promise<number> {
 /** 模板分类组（GET /doc-convert/mbid-list 的行，生成物 MbidCategoryOut；items 行即 ConvertTemplate） */
 export type ConvertTemplateGroup = components['schemas']['MbidCategoryOut']
 
-/** 模板列表 query key（DocConvertCard 订阅） */
+/** 模板列表 query key（DocConvertBody 订阅，外壳是 DocToolCard） */
 export const CONVERT_TEMPLATES_KEY = ['doc-convert-templates'] as const
 
 /** DOC→DOCX 历史列表/任务详情 key（ConverterHistoryDialog 订阅） */

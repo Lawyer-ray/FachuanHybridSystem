@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { deriveMilestones, deriveNextAction, milestoneProgress, type MilestoneInput } from './next-action'
+import { deriveMilestones, deriveNextAction, type MilestoneInput } from './next-action'
 
 /** 默认：诉讼、带案件、无凭证信息（未读回）、清单未读 */
 function input(over: Partial<MilestoneInput> = {}): MilestoneInput {
@@ -27,7 +27,6 @@ describe('deriveMilestones', () => {
     ])
     // 建议只看第一个 current，但另一个 current 不再被降级（用户可自行选择先做哪件）
     expect(deriveNextAction(ms)?.key).toBe('oa')
-    expect(milestoneProgress(ms)).toEqual({ done: 0, total: 3 })
   })
 
   it('已建卷：下一步变成立案，卷号显示在里程碑上', () => {
@@ -47,7 +46,6 @@ describe('deriveMilestones', () => {
     expect(ms[1]).toMatchObject({ key: 'filing', state: 'done' })
     expect(ms[1]!.fact).toBe('案号 （20XX）粤01民初某某号')
     expect(deriveNextAction(ms)).toBeNull()
-    expect(milestoneProgress(ms)).toEqual({ done: 2, total: 3 })
   })
 
   it('清单齐备时归档也可做；「建议」仍指向最前面那件没做的', () => {

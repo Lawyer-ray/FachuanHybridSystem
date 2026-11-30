@@ -17,7 +17,7 @@ import { lazy } from 'react'
  * 只是把同一份模块换了个入口，不新增首屏体积，换来的是跨域引用规则不再为它
  * 开豁免。新增页面组件仍必须走上/下面的 lazy 出口。
  */
-export { NewProjectDialog } from './components/NewProjectDialog'
+export { NewProjectDialogContainer as NewProjectDialog } from './components/new-project/NewProjectDialogContainer'
 
 /** 办案主页 chunk 加载器：lazy 出口与导航预取共用同一个 import()，浏览器模块缓存保证只下载一次 */
 export const preloadWorkbenchPage = () => import('./components/WorkbenchPage')

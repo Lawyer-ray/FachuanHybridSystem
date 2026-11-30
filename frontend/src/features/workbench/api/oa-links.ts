@@ -8,15 +8,15 @@ import { safeHttpUrl } from '@/lib/url'
  * 服务端 Playwright 那条链路（登录 → 查案号 → 搜案件 → 填表 → 停在那一页）要几十秒，
  * 而同样的页面用「案件 GUID 拼参数」在本机是**秒开**——admin 的「申请开票」早就这么干了。
  *
- * ═══ GUID 从哪来（关键：不用改后端契约）═══
- * `law_firm_oa_guid` 没出现在 REST 契约里，但**它就在合同已有的
- * `law_firm_oa_url` 里**：那个字段是
+ * ═══ GUID 从哪来 ═══
+ * 首选契约字段 `law_firm_oa_guid`（已在 `ContractOut` → `deal.oaGuid`）；历史合同
+ * 可能只落了链接、没落 GUID，那种情况**它就在合同已有的 `law_firm_oa_url` 里**：
  * `https://ims.jtn.com/project/projectView.aspx?keyid=<GUID>&FirstModel=PROJECT&SecondModel=PROJECT002`
  * （后端 `JTNAdapter.build_case_detail_url` 拼的，见 `apps/oa_filing/.../adapter.py:626`）。
  * 所以前端从 URL 里抠 `keyid` 就等于拿到律所ID，不需要新增字段。
  *
- * ⚠️ 只有「律所ID 有、但 `law_firm_oa_url` 没落库」的历史数据抠不出来——那种情况
- * 一律退回服务端链路（`api/archive.ts` 的 `openInvoiceInOA` / `openArchiveInOA`），
+ * ⚠️ 两个来源都没有（未建卷 / 链接里 `keyid` 不是标准 GUID 的脏数据）时抠不出来——
+ * 那种情况一律退回服务端链路（`api/archive.ts` 的 `openInvoiceInOA` / `openArchiveInOA`），
  * 行为跟以前一样，不会更差。
  */
 

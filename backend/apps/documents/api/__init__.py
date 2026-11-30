@@ -13,6 +13,7 @@ from .generation_api import router as generation_router
 from .litigation_generation_api import router as litigation_generation_router
 from .placeholder_api import router as placeholder_router
 from .preservation_materials_api import router as preservation_materials_router
+from .preservation_renewal_api import router as preservation_renewal_router
 
 __all__ = [
     "authorization_material_router",
@@ -24,4 +25,5 @@ __all__ = [
     "litigation_generation_router",
     "placeholder_router",
     "preservation_materials_router",
+    "preservation_renewal_router",
 ]

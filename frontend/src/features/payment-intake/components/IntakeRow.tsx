@@ -1,7 +1,14 @@
 import { AlertTriangle, ArrowRightLeft, Check, Info } from 'lucide-react'
 
 import { KIND_STYLES } from '../constants'
-import { amountText, candidateReason, hasUsableSuggestion, intakeHeadline, intakeShape } from '../domain'
+import {
+  amountText,
+  candidateReason,
+  hasUsableSuggestion,
+  intakeHeadline,
+  intakeShape,
+  visibleExcludedHints,
+} from '../domain'
 import type { Intake } from '../types'
 import { ROW_BTN } from '@/components/shared/panel-styles'
 import { cn } from '@/lib/utils'
@@ -10,8 +17,11 @@ import { cn } from '@/lib/utils'
  * 首页「待认领款项」里的单行。
  *
  * 侧栏很窄，所以只放最关键的四件事：**多少钱、谁付的、建议哪个项目、能不能直接确认**。
- * 被排除的线索（已收齐的项目）单独一行灰字，它常是解开疑问的钥匙
- * （例如"这笔钱为什么匹配不上——因为那个项目已经收满了"）。
+ *
+ * 被排除的线索（已收齐的项目）只在**没有可信建议**时展示一行灰字，它常是解开
+ * 「为什么匹配不上」的钥匙（例如"那个项目已经收满了"）。有「高度匹配」结论时
+ * 一律不展示（见 `visibleExcludedHints`）：结论已经说清，再摆一串可疑候选只是噪声。
+ * 多余的候选 / 排除线索在「换个项目」弹窗与项目详情里照旧可查，不是丢信息。
  */
 export function IntakeRow({
   intake,
@@ -32,6 +42,7 @@ export function IntakeRow({
   const top = intake.candidates[0]
   const style = top ? KIND_STYLES[top.kind] : null
   const headline = intakeHeadline(intake)
+  const hints = visibleExcludedHints(intake)
   // 第二道防线：只认实名命中的建议（domain.ts 的 hasUsableSuggestion 注释解释了为何 amount_only / ai_suggested 不可一键确认）
   const canConfirm = hasUsableSuggestion(intake)
 
@@ -77,9 +88,9 @@ export function IntakeRow({
       )}
 
       {/* 被排除的线索：一句话灰字，常是理解"为什么没匹配上"的关键 */}
-      {intake.excluded_hints.length > 0 && (
+      {hints.length > 0 && (
         <div className="mt-[4px] rounded-[6px] bg-secondary/60 px-1.5 py-[3px] text-[10.5px] text-muted-foreground">
-          {intake.excluded_hints.map((h) => (
+          {hints.map((h) => (
             <div key={h.contract_id} className="truncate" title={`${h.contract_name}｜${h.note}`}>
               ⓘ {h.contract_name}：{h.note}
             </div>

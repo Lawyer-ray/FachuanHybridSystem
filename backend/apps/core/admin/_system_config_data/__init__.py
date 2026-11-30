@@ -7,7 +7,13 @@
 from typing import Any, cast
 
 from ._email_configs import get_email_configs
-from ._feishu_configs import get_dingtalk_configs, get_feishu_configs, get_telegram_configs, get_wechat_work_configs
+from ._feishu_configs import (
+    get_dingtalk_configs,
+    get_feishu_configs,
+    get_telegram_configs,
+    get_wechat_local_configs,
+    get_wechat_work_configs,
+)
 from ._filename_template_configs import get_filename_template_configs
 from ._general_configs import get_general_configs
 from ._service_configs import (
@@ -33,5 +39,7 @@ def get_default_configs() -> list[dict[str, Any]]:
         + get_ocr_configs()
         + get_email_configs()
         + get_filename_template_configs()
+        + get_wechat_local_configs()
+        + get_general_configs()
     )
     return configs

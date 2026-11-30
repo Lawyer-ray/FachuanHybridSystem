@@ -1,4 +1,5 @@
-import { Download, Eye, Loader2, PackagePlus, ArrowRight, ExternalLink, Send } from 'lucide-react'
+import { useState } from 'react'
+import { Download, Eye, FolderInput, Loader2, PackagePlus, ArrowRight, ExternalLink, Send } from 'lucide-react'
 import { toast } from 'sonner'
 import { useQuery } from '@tanstack/react-query'
 
@@ -7,12 +8,21 @@ import { errMessage } from '@/lib/errors'
 import { formatBytes } from '@/lib/format'
 import { getInboxMessage } from '../api'
 import { attachmentDisplayName, attachmentPagesLabel } from '../domain'
-import { useConvertToPack, useSubmitToSms } from '../hooks/use-inbox'
+import { useArchiveMessage, useConvertToPack, useFileToCase, useSubmitToSms } from '../hooks/use-inbox'
 import { useAttachmentOpener } from '../hooks/use-attachment-opener'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
-import { canConvert, isPackSource, packIdOf, type InboxDetail, type PackJudgement } from '../types'
+import {
+  canArchive,
+  canConvert,
+  isPackSource,
+  packIdOf,
+  type InboxDetail,
+  type PackJudgement,
+  type ReturnedFiling,
+} from '../types'
 import { AttachmentThumb } from './AttachmentPeek'
 import { AttachmentPreview } from './AttachmentPreview'
+import { ConfirmCaseDialog } from './ConfirmCaseDialog'
 import { ContractMatchPanel } from './ContractMatchPanel'
 import { MailHtmlBody } from './MailHtmlBody'
 
@@ -44,6 +54,8 @@ export function MessageContent({
   /** 已存在可打开的材料包时点「打开」 */
   onOpenPack,
   onSubmittedToSms,
+  onArchive,
+  returnedFiling,
 }: {
   row: MessageContentRow
   /** 转成材料包后回调；不传则不给「转材料包」按钮（调用方自己决定跳转） */
@@ -57,11 +69,34 @@ export function MessageContent({
    * 若把按钮判存挂在回调上，首页就地展开与抽屉两处调用方（都不传）就永远看不到它。
    */
   onSubmittedToSms?: () => void
+  /**
+   * 归档到文件夹成功后的回调（可选，纯通知）。
+   *
+   * 与 `onSubmittedToSms` 同口径：**不传也照常给按钮**。归档结果（新建的文件夹名 /
+   * 已经归档过）由按钮自己的 toast 传达，回调只是给外层补动作——收件箱抽屉与
+   * 首页就地展开这两处调用方都不传，按钮判存挂在回调上就永远看不到它。
+   */
+  onArchive?: () => void
+  /**
+   * 这条消息的回传件归位台账（可选）。
+   *
+   * 只在抽屉里由 MessageDrawer 传入（它按当前消息单取一条）。首页的就地展开不传：
+   * 那边是「顺手看一眼」的快速通道，为它再挂一条台账查询不划算；归位这种要落卷宗的动作
+   * 仍从收件箱抽屉里发起，结果（归到哪个案子）也在同一处看得见。
+   */
+  returnedFiling?: ReturnedFiling
 }) {
   const convert = useConvertToPack()
+  const fileToCase = useFileToCase()
   const submitToSms = useSubmitToSms()
+  const archive = useArchiveMessage()
   const packId = packIdOf(row)
   const packSource = isPackSource(row)
+  // 用台账 id 而不是布尔记「哪个弹窗开着」：抽屉里换一条消息时组件不重挂，
+  // 布尔值会把上一个弹窗带到新消息上；比对 id 自然就关了。
+  const [confirmFilingId, setConfirmFilingId] = useState<number | null>(null)
+  const confirmTarget =
+    returnedFiling?.status === 'needs_confirm' && returnedFiling.id === confirmFilingId ? returnedFiling : undefined
 
   const detail = useQuery({
     queryKey: ['inbox-detail', row.id],
@@ -85,7 +120,8 @@ export function MessageContent({
           材料包本身就是项目的产物，反向匹配没有意义。 */}
       {row.source_type === 'imap' && detail.data && <ContractMatchPanel messageId={detail.data.id} />}
 
-      {/* 动作区：材料包 → 打开；可转 → 转材料包；一张网送达 → 提交短信流程；其余说明为什么没有动作 */}
+      {/* 动作区：材料包 → 打开；可转 → 转材料包；一张网送达 → 提交短信流程；
+          邮件 → 归档到文件夹；其余说明为什么没有动作 */}
       <div className="flex items-center gap-2 border-t border-border/60 pt-2.5">
         {packId != null && onOpenPack && (
           <button
@@ -113,6 +149,35 @@ export function MessageContent({
             转材料包并打开
           </button>
         )}
+        {/* 邮件 → 案件文件夹（回传件归位）：扫描件拆单份、认案、落卷宗。
+            入队执行（后台要跑整本 OCR + 分段，分钟级），所以这里只说「已开始」。 */}
+        {canArchive(row) && (
+          <button
+            type="button"
+            onClick={() => {
+              fileToCase.mutate(row.id, {
+                onSuccess: () => toast.success('已开始归位：跑完在首页「机器人汇报」里看结果'),
+              })
+            }}
+            disabled={fileToCase.isPending}
+            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-secondary px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {fileToCase.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <FolderInput className="h-3 w-3" />}
+            归位到案件文件夹
+          </button>
+        )}
+        {/* 认不出案件 → 律师点一个案件重放归位。
+            只在台账状态是 needs_confirm 时给：已归位再给按钮会诱导重复写卷宗。 */}
+        {returnedFiling?.status === 'needs_confirm' && (
+          <button
+            type="button"
+            onClick={() => setConfirmFilingId(returnedFiling.id)}
+            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-foreground px-2.5 text-[12px] font-semibold text-background transition-opacity hover:opacity-85"
+          >
+            <FolderInput className="h-3 w-3" aria-hidden />
+            指定案件并归位
+          </button>
+        )}
         {/* 一张网送达 → 法院短信流程：与「转材料包」并列的第二条去处。
             只在有附件时给：短信流程要靠附件做文书识别，没附件进去只会建一条空记录。 */}
         {row.source_type === 'court_inbox' && row.has_attachments && (
@@ -126,10 +191,27 @@ export function MessageContent({
             提交短信流程
           </button>
         )}
+        {/* 邮件 → 本地文件夹：与「转材料包」并列的第二条去处，但要先在各来源上配好
+            归档根目录（否则后端拒绝）。次操作样式：主操作仍是把材料推进流水线。 */}
+        {canArchive(row) && (
+          <button
+            type="button"
+            onClick={() => archive.mutate(row.id, { onSuccess: () => onArchive?.() })}
+            disabled={archive.isPending}
+            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-secondary px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {archive.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <FolderInput className="h-3 w-3" />}
+            归档到文件夹
+          </button>
+        )}
         {packId == null && !canConvert(row) && (
           <p className="text-[11.5px] text-muted-foreground">这条消息没有附件，无可拆分材料。</p>
         )}
       </div>
+
+      {confirmTarget && (
+        <ConfirmCaseDialog filing={confirmTarget} onClose={() => setConfirmFilingId(null)} />
+      )}
     </div>
   )
 }

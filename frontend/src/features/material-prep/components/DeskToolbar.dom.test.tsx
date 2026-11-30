@@ -84,10 +84,20 @@ describe('DeskToolbar：收件箱槽位', () => {
     // 工具栏就又会变挤。所以显式断言它的可见文字是空的。
     const syncBtn = screen.getByRole('button', { name: /同步全部/ })
     expect(syncBtn.textContent?.trim()).toBe('')
+    // 归档设置入口与同步同款：纯图标，名字只在可访问名上
+    const archiveBtn = screen.getByRole('button', { name: '邮件自动归档设置' })
+    expect(archiveBtn.textContent?.trim()).toBe('')
     // 收件箱**有**「列表 / 卡片」切换：消息同样是可枚举对象，卡片墙在宽屏下
     // 密度与可读性都更好。四个阶段一律提供，不再按数据类型设限。
     expect(screen.getByTitle('列表')).toBeTruthy()
     expect(screen.getByTitle('卡片')).toBeTruthy()
+  })
+
+  it('点归档设置入口 → 回传打开意图（弹窗状态不在这里）', () => {
+    const onArchiveSettings = vi.fn()
+    renderToolbar('inbox', { onArchiveSettings })
+    fireEvent.click(screen.getByRole('button', { name: '邮件自动归档设置' }))
+    expect(onArchiveSettings).toHaveBeenCalledTimes(1)
   })
 
   it('菜单里只有三个可选档位；「法院短信」不进候选，但「未接入」要说明', async () => {
@@ -218,6 +228,8 @@ describe('DeskToolbar：材料包槽位', () => {
     expect(screen.queryByRole('button', { name: /未读/ })).toBeNull()
     // 来源菜单整体不渲染（槽位关），而不是「渲染了但没档位」
     expect(screen.queryByRole('button', { name: /收件箱来源/ })).toBeNull()
+    // 归档设置配的是邮箱来源，材料包阶段没有它可配的东西
+    expect(screen.queryByRole('button', { name: '邮件自动归档设置' })).toBeNull()
   })
 
   it('点击切换回传目标形态，当前形态带 aria-pressed', () => {

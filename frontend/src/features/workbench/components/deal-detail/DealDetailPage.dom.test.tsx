@@ -20,6 +20,9 @@ vi.mock('../../api', async (importOriginal) => ({
   listCasesByContract: vi.fn(),
   listRemindersByCase: vi.fn(),
   getCaseFolderBinding: vi.fn(),
+  bindCaseFolder: vi.fn(),
+  browseCaseFolders: vi.fn(),
+  getCaseContractFolderPath: vi.fn(),
   // 右栏「合同文件夹」先查绑定再决定要不要拉目录（未绑定显示「绑定文件夹」入口）
   getContractFolderBinding: vi.fn(),
   listFolderEntries: vi.fn(),
@@ -48,7 +51,10 @@ vi.mock('@/components/shared/onlyoffice/OfficeView', () => ({
 
 import {
   attachPaymentInvoice,
+  bindCaseFolder,
+  browseCaseFolders,
   deletePaymentInvoice,
+  getCaseContractFolderPath,
   getCaseFolderBinding,
   getContractFolderBinding,
   getContract,
@@ -96,6 +102,7 @@ const bindingMock = vi.mocked(getCaseFolderBinding)
 const contractBindingMock = vi.mocked(getContractFolderBinding)
 const entriesMock = vi.mocked(listFolderEntries)
 const setPreviousMock = vi.mocked(setPreviousCase)
+const bindCaseMock = vi.mocked(bindCaseFolder)
 
 const today = new Date()
 const pad = (n: number) => ('0' + n).slice(-2)
@@ -660,6 +667,42 @@ describe('DealDetailPage 程序链与案件节', () => {
     const sec2 = document.getElementById('case-2')!
     fireEvent.click(within(sec2).getByRole('button', { name: '日志' }))
     await screen.findByText('收到上诉状')
+  })
+
+  it('案件没绑定文件夹：段头「文件夹」进去就是绑定入口，提交后走案件端点绑定', async () => {
+    // 段头的 日志/文件夹 切换以前只在已绑定时渲染 —— 没绑过的案子根本没有地方可以绑
+    // 选择器默认落在**项目文件夹**那一层（后端给案件所属合同的路径）
+    vi.mocked(getCaseContractFolderPath).mockResolvedValue({ folder_path: '/Users/x/新工作/项目文件夹' })
+    vi.mocked(browseCaseFolders).mockResolvedValue({
+      browsable: true, message: null, path: '/Users/x/新工作/项目文件夹', parent_path: '/Users/x/新工作',
+      entries: [{ name: '2026.04.22-[民商事]某某案', path: '/Users/x/新工作/项目文件夹/2026.04.22-[民商事]某某案' }],
+    } as never)
+    bindCaseMock.mockResolvedValue({
+      id: 1, case_id: 1, folder_path: '/Users/x/新工作/2026.04.22-[民商事]某某案',
+      folder_path_display: '/Users/x/新工作/2026.04.22-[民商事]某某案', storage_type: 'local', is_accessible: true,
+    } as never)
+    setupUi()
+    await screen.findByRole('heading', { level: 1 })
+    const sec1 = await waitFor(() => {
+      const el = document.getElementById('case-1')
+      if (!el) throw new Error('case-1 not yet')
+      return el
+    })
+
+    fireEvent.click(within(sec1).getByRole('button', { name: '文件夹' }))
+    // 未绑定 → 一句说明 + 唯一的绑定入口
+    expect(within(sec1).getByText(/这个案件还没绑定文件夹/)).toBeTruthy()
+    fireEvent.click(within(sec1).getByRole('button', { name: /绑定文件夹/ }))
+
+    // 树直接开在项目文件夹上，不用从 ~/Downloads 一路钻
+    await waitFor(() => expect(browseCaseFolders).toHaveBeenCalledWith('/Users/x/新工作/项目文件夹'))
+    const input = await screen.findByLabelText('文件夹路径')
+    fireEvent.change(input, { target: { value: '/Users/x/新工作/2026.04.22-[民商事]某某案' } })
+    fireEvent.click(screen.getByRole('button', { name: '绑定' }))
+
+    await waitFor(() =>
+      expect(bindCaseMock).toHaveBeenCalledWith(1, '/Users/x/新工作/2026.04.22-[民商事]某某案'),
+    )
   })
 
   it('点案件文件夹里的文件 → 文档栏 OnlyOffice 预览（不再 window.open 下载）；AI 审查不出现（流水线只吃合同文件）', async () => {

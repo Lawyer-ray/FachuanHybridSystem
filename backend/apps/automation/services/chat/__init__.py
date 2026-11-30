@@ -78,6 +78,18 @@ def _register_providers() -> None:
         logger = logging.getLogger(__name__)
         logger.warning("无法导入 Telegram 群聊提供者: %s", e)
 
+    # 注册微信（本机）提供者
+    try:
+        from .wechat_local_provider import WeChatLocalProvider
+
+        if not ChatProviderFactory.is_platform_registered(ChatPlatform.WECHAT_LOCAL):
+            ChatProviderFactory.register(ChatPlatform.WECHAT_LOCAL, WeChatLocalProvider)
+    except ImportError as e:
+        import logging
+
+        logger = logging.getLogger(__name__)
+        logger.warning("无法导入微信（本机）群聊提供者: %s", e)
+
 
 # 模块导入时自动注册提供者（避免重复注册）
 _register_providers()

@@ -33,7 +33,11 @@ interface ClientRow {
 
 interface CauseRow {
   id?: number
+  /** 后端 `CauseSchema.name` 是**带 id 后缀**的展示名（"买卖合同纠纷-9142"），
+   *  拿来解析/回填会把 `-9142` 写进项目名。 */
   name: string
+  /** 干净的案由本名（"买卖合同纠纷"）——解析与回填只用这个 */
+  raw_name?: string | null
 }
 
 /** 按关键词搜当事人（最多 6 条：下拉里再多就翻不动了） */
@@ -49,12 +53,25 @@ export async function searchClientSuggestions(keyword: string): Promise<NameSugg
   }))
 }
 
+/**
+ * 去掉后端展示名尾部的 `-<id>`。
+ *
+ * 后端的 `name` 是「本名-id」（同一案由在多套词库里有同名的，靠 id 区分），
+ * 直接拿它做后缀匹配会让「买卖合同纠纷」永远匹配不上，直接回填又会把 `-9142`
+ * 写进项目名。`raw_name` 才是本名；缺失时才退回这一步。
+ */
+function stripCauseSuffix(name: string): string {
+  return name.replace(/-\d+$/, '')
+}
+
 /** 按关键词搜案由 */
 export async function searchCauseSuggestions(keyword: string): Promise<NameSuggestion[]> {
   const rows = await casesApi
     .get('causes-data', { searchParams: { search: keyword, limit: 6 } })
     .json<CauseRow[]>()
-  return (rows ?? []).slice(0, 6).map((c) => ({ kind: 'cause' as const, label: c.name, hint: '案由' }))
+  return (rows ?? [])
+    .slice(0, 6)
+    .map((c) => ({ kind: 'cause' as const, label: c.raw_name || stripCauseSuffix(c.name), hint: '案由' }))
 }
 
 /**
@@ -67,5 +84,5 @@ export async function listCauseDictionary(): Promise<string[]> {
   const rows = await casesApi
     .get('causes-data', { searchParams: { search: '纠纷', limit: 200 } })
     .json<CauseRow[]>()
-  return (rows ?? []).map((c) => c.name).filter(Boolean)
+  return (rows ?? []).map((c) => c.raw_name || stripCauseSuffix(c.name)).filter(Boolean)
 }

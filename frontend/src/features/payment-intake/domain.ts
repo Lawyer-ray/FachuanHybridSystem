@@ -1,5 +1,5 @@
 import { EXCLUDED_LABELS, formatAmount, KIND_STYLES } from './constants'
-import type { Intake, IntakeCandidate, SelectableContract } from './types'
+import type { ExcludedHint, Intake, IntakeCandidate, SelectableContract } from './types'
 
 /**
  * 到账待认领的纯领域逻辑（无 React、无 IO），供组件与单测共用。
@@ -48,6 +48,20 @@ export function intakeHeadline(intake: Intake): string {
 /** 金额展示（含币种） */
 export function amountText(intake: Intake): string {
   return formatAmount(intake.amount)
+}
+
+/**
+ * 卡片上该展示哪些「被排除的线索」。
+ *
+ * 有实名命中的建议时**一条都不展示**：绿色「高度匹配：<项目>」已经把结论说完了，
+ * 底下再堆 5 行「ⓘ 某某公司：…」只会让人怀疑系统到底推没推对——用户实测反馈
+ * 「待认领只要看高匹配的结果，剩下的可疑内容不要摆出来」。
+ *
+ * 反过来（仅金额吻合 / AI 推断 / 无候选）这些线索是解释「为什么匹配不上」的唯一钥匙，
+ * 必须留着：把人丢给一个空白的「请手动选择」等于把排查成本转回去。
+ */
+export function visibleExcludedHints(intake: Intake): ExcludedHint[] {
+  return intakeShape(intake) === 'matched' ? [] : (intake.excluded_hints ?? [])
 }
 
 /** 被排除线索的一行文案：`费用已收齐（50000/50000）…` */

@@ -74,6 +74,18 @@ export function hasUsableSuggestion(intake: InvoiceIntake): boolean {
 }
 
 /**
+ * 卡片上该展示哪些「被排除的线索」。
+ *
+ * 与款项那边同一条规矩（`payment-intake/domain.ts` 的 `visibleExcludedHints`）：
+ * 已经有可信建议（能一键确认绑定）时一条都不展示——结论行已说「已匹配：<项目>」，
+ * 底下再挂一串「ⓘ 案件已结案：…」只能让人把结论重推一遍。
+ * 红票例外：它本就不是「匹配成功」，线索仍可能影响冲红怎么走，照旧展示。
+ */
+export function visibleExcludedHints(intake: InvoiceIntake) {
+  return hasUsableSuggestion(intake) && !isRed(intake) ? [] : (intake.excluded_hints ?? [])
+}
+
+/**
  * 能不能直接点「确认绑定」：待确认状态 + 有系统建议 + **不是红票**。
  *
  * 红票那一道闸是这次改动的核心安全点（D5）：红票要冲销原票、还要决定是否重开，

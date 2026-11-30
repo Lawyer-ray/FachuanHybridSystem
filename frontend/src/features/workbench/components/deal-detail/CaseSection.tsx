@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { EmptyBlock } from '@/components/shared/AsyncState'
+import { EvidenceCasePanel } from '@/features/evidence'
 import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
 import { getCaseFolderBinding } from '../../api'
@@ -12,7 +13,7 @@ import type { DealCase } from '../../types'
 import { caseLogCapture } from './case-log-capture'
 import { caseMetaParts, legalStatusGroups, shortDocName, splitLinkText, timelineEntries } from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
-import { FolderTree } from './FolderTree'
+import { CaseFolderPane } from './CaseFolderPane'
 import { ActionButton, Card, Chip, MetaLine, SegBtn } from './ui'
 
 /**
@@ -116,7 +117,7 @@ export function CaseSection({
     retry: false,
   })
   const binding = bindingQ.data ?? null
-  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | null>(null)
+  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | 'evidence' | null>(null)
   /**
    * 默认落在哪个视图。
    *
@@ -126,7 +127,7 @@ export function CaseSection({
    * 再整块跳成文件夹视图）。
    */
   const canBrowse = binding != null && binding.is_accessible
-  const view: 'logs' | 'folder' = viewOverride ?? (canBrowse ? 'folder' : 'logs')
+  const view: 'logs' | 'folder' | 'evidence' = viewOverride ?? (canBrowse ? 'folder' : 'logs')
 
   /** 记日志的内联输入是否展开（点「＋ 记日志」展开，Esc 或写完后收起） */
   const [logOpen, setLogOpen] = useState(false)
@@ -140,13 +141,20 @@ export function CaseSection({
         'scroll-mt-[76px] transition-colors duration-700 ' + (highlighted ? 'bg-secondary/50 ' : '')
       }
     >
-      {/* 段头带一条淡底：一段 = 一个审级，头和体靠底色分开才能一眼数清这张卡里有几个程序 */}
-      <div
-        className={
-          'flex flex-wrap items-baseline gap-2.5 py-2 pr-5 pl-2.5 max-[680px]:pr-3.5 ' +
-          (c.done ? 'bg-secondary' : 'bg-secondary/45')
-        }
-      >
+      {/* 段头不铺底色。
+
+          原来这里是 `bg-secondary/45`（已结段 `bg-secondary`），本意是「一段 = 一个审级，
+          靠底色数清卡里有几个程序」。但那条底只盖内容列：左边齐着时间轴列切一刀、右边
+          直抵卡边，看着就像一条凭空浮在标题背后的横条（律师第一眼就问「怎么有根线当
+          背景」）；单段卡片（绝大多数）更是没有要区分的对象，纯噪点。
+
+          段的区分交给两件已经存在的东西：卡内段间的 border-t 分割线，以及已结段
+          **整行**压灰（`DealDetailPage` 的 `c.done && 'bg-secondary/70'`——那一条通栏、
+          连时间轴列一起压，读起来是「这一段翻篇了」，而不是一条底纹）。 */}
+      {/* 段头的上内边距要比下大：卡片顶边到标题只有 8px 时，圆角旁的 27px 按钮跟卡边黏在
+          一起，看着像标题被顶到框外（律师的原话：「顶部空间太挤」）。上 14 / 下 8 与右栏
+          各节（pt-3.5）同一套节奏；多段卡片里每一段统一，不会第二段比第一段紧。 */}
+      <div className="flex flex-wrap items-baseline gap-2.5 pt-3.5 pb-2 pr-5 pl-2.5 max-[680px]:pr-3.5">
         <b
           className={
             'tracking-[-0.015em] ' +
@@ -186,16 +194,19 @@ export function CaseSection({
               办理
             </ActionButton>
           )}
-          {binding && (
-            <span className="flex rounded-[7px] border border-border-light p-[2px]">
-              <SegBtn active={view === 'logs'} onClick={() => setViewOverride('logs')}>
-                日志
-              </SegBtn>
-              <SegBtn active={view === 'folder'} onClick={() => setViewOverride('folder')}>
-                文件夹
-              </SegBtn>
-            </span>
-          )}
+          {/* 切换**不依赖绑定存在**：没绑定时点「文件夹」进去就是绑定入口
+              （以前这一整组只在已绑定时渲染，等于没绑过的案子根本没有地方可以绑） */}
+          <span className="flex rounded-[7px] border border-border-light p-[2px]">
+            <SegBtn active={view === 'logs'} onClick={() => setViewOverride('logs')}>
+              日志
+            </SegBtn>
+            <SegBtn active={view === 'folder'} onClick={() => setViewOverride('folder')}>
+              文件夹
+            </SegBtn>
+            <SegBtn active={view === 'evidence'} onClick={() => setViewOverride('evidence')}>
+              证据
+            </SegBtn>
+          </span>
           {/* 记日志**不跟着视图显隐**：它是「对这张卡所代表的案件」的创建动作，
               而与时间轴同一级的 生成文书 一直都在。此前只在「日志」视图出现，
               而默认视图是「文件夹」——等于默认看不到记日志的入口。
@@ -277,16 +288,21 @@ export function CaseSection({
         </div>
       )}
 
-      {bindingQ.isPending ? (
-        <div className="pr-5 pt-2 pb-4 text-xs text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
-      ) : view === 'folder' && binding ? (
+      {view === 'evidence' ? (
         <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
-          <FolderTree
-            kind="case"
-            ownerId={c.id}
+          <EvidenceCasePanel caseId={c.id} />
+        </div>
+      ) : bindingQ.isPending ? (
+        <div className="pr-5 pt-2 pb-4 text-xs text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
+      ) : view === 'folder' ? (
+        <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
+          <CaseFolderPane
+            caseId={c.id}
+            binding={binding}
             onOpenFile={onOpenFile}
-            selectedSubpath={selectedSubpath ?? null}
-            onEntryMutated={onFolderMutated}
+            selectedSubpath={selectedSubpath}
+            onFolderMutated={onFolderMutated}
+            onBound={() => setViewOverride('folder')}
           />
         </div>
       ) : (

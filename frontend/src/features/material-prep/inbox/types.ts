@@ -25,6 +25,9 @@ export type ReadStateResult = components['schemas']['ReadStateOut']
 /** 转材料包接口的返回（生成物 ConvertOut）：pack_id 即新生成（或已存在）的材料包消息 id */
 export type ConvertResult = components['schemas']['ConvertOut']
 
+/** 回传件归位台账的一条（生成物 ReturnedFilingOut） */
+export type ReturnedFiling = components['schemas']['ReturnedFilingOut']
+
 /**
  * 收件箱的来源筛选档位。
  *
@@ -93,4 +96,50 @@ export function isPackSource(row: PackJudgement): boolean {
 /** 能否转材料包：有附件 + 非材料包来源 + 尚未转过 */
 export function canConvert(row: PackJudgement): boolean {
   return row.has_attachments && !isPackSource(row) && !row.converted_message_id
+}
+
+/**
+ * 能否「归档到本地文件夹」：只有**邮箱**消息 + 有附件。
+ *
+ * 归档做的是「按邮件内容判断事由 → 在来源配置的根目录下建「日期-事由」文件夹 →
+ * 复制附件」（后端要先 OCR 再问模型），语义只对邮件成立；一张网送达有自己的
+ * 归宿（转材料包 / 提交短信流程），法院短信没有附件可搬，材料包本身就是产物。
+ * 没有附件时后端也会拒绝——复制 0 个文件的文件夹不是归档。
+ */
+export function canArchive(row: Pick<PackJudgement, 'source_type' | 'has_attachments'>): boolean {
+  return row.source_type === 'imap' && row.has_attachments
+}
+
+/** 归位徽标的两种调性：已归位（绿色）/ 等律师指定案件（琥珀） */
+export interface ReturnedBadge {
+  tone: 'done' | 'wait'
+  text: string
+}
+
+/** 徽标文案最多显示几个字：收件箱主题行本来就窄，案件名一长就把主题挤没了 */
+const RETURNED_BADGE_MAX_CHARS = 12
+
+/**
+ * 一条消息的归位徽标；无台账 / 台账已失败时返回 null（不展示）。
+ *
+ * 为什么再比一次 `inbox_message_id`：台账按页批量取回后挂在 `Record<消息 id, 台账>` 上，
+ * 传进来的是哪一条只靠调用方查表——查错了会把别人的案件名贴上这一行，
+ * 而这两件事在界面上完全看不出来。纯函数里比一次是最后一道闸。
+ */
+export function returnedBadgeOf(
+  row: Pick<InboxRow, 'id'>,
+  filing: ReturnedFiling | undefined,
+): ReturnedBadge | null {
+  if (filing == null || filing.inbox_message_id !== row.id) return null
+  if (filing.status === 'filed') {
+    const text = filing.case_name || '已归位'
+    const short =
+      text.length > RETURNED_BADGE_MAX_CHARS ? `${text.slice(0, RETURNED_BADGE_MAX_CHARS)}…` : text
+    return { tone: 'done', text: short }
+  }
+  if (filing.status === 'needs_confirm') {
+    const count = filing.candidates.length
+    return { tone: 'wait', text: count > 0 ? `待归位（${count} 个候选）` : '待归位' }
+  }
+  return null
 }

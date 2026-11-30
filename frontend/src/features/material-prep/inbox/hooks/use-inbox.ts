@@ -4,10 +4,15 @@ import { toast } from 'sonner'
 import { errMessage } from '@/lib/errors'
 import {
   INBOX_LIST_KEY,
+  RETURNED_FILINGS_KEY,
+  archiveInboxMessage,
+  confirmReturnedFiling,
   convertToPack,
   inboxListKey,
   listInbox,
+  listReturnedFilings,
   setReadState,
+  fileInboxMessageToCase,
   submitMessageToSms,
   type ListInboxParams,
 } from '../api'
@@ -104,6 +109,53 @@ export function useConvertToPack() {
  * 于是唯一的反馈是 toast，且必须按 `created` 分两种文案：命中幂等与新建都是 200，
  * 说成「已提交」会让人以为重复点击建了两条短信记录。
  */
+/** 手动触发回传件归位（入队；结果去首页「机器人汇报」看）。 */
+export function useFileToCase() {
+  return useMutation({
+    mutationFn: (id: number) => fileInboxMessageToCase(id),
+    onError: (error) => toast.error(errMessage(error, '发起归位失败')),
+  })
+}
+
+/**
+ * 当前页消息的回传件归位台账（收件箱行徽标 / 抽屉共用）。
+ *
+ * ``enabled: ids.length > 0``：空列表不请求。空页时发一条 `message_ids=` 的空请求
+ * 只会白拉一次（后端把它当「不按消息过滤」，会把整本台账回回来）。
+ * ids 进 queryKey：换一页 / 换搜索词就是另一批消息，不能复用上一页的结论。
+ */
+export function useReturnedFilings(messageIds: number[]) {
+  return useQuery({
+    queryKey: [...RETURNED_FILINGS_KEY, messageIds],
+    queryFn: () => listReturnedFilings({ messageIds }),
+    enabled: messageIds.length > 0,
+    // 台账只会在「归位任务跑完」或「律师确认」时变，而确认后由 mutation 主动失效；
+    // 30s 只是兜底（后台任务何时跑完前端并不知道）。
+    staleTime: 30_000,
+  })
+}
+
+/**
+ * 人工指定案件并归位（同步）。
+ *
+ * 成功文案带案件名：律师点的是「放进这个案子」，回显的必须是同一个案名，
+ * 否则把材料塞错卷宗这件事在界面上完全看不出来。
+ * 失效整片台账（前缀匹配到所有 ids）：行徽标与抽屉用的是不同 key（按页 / 按单条），
+ * 只改缓存里的一条会漏掉另一处，抽屉里的「待归位」按钮就永远不会消失。
+ */
+export function useConfirmReturnedFiling() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ filingId, caseId }: { filingId: number; caseId: number }) =>
+      confirmReturnedFiling(filingId, caseId),
+    onSuccess: (filing) => {
+      toast.success(`已归位到《${filing.case_name || '所选案件'}》`)
+      void qc.invalidateQueries({ queryKey: RETURNED_FILINGS_KEY })
+    },
+    onError: (error) => toast.error(errMessage(error, '归位失败')),
+  })
+}
+
 export function useSubmitToSms() {
   return useMutation({
     mutationFn: (id: number) => submitMessageToSms(id),
@@ -112,5 +164,26 @@ export function useSubmitToSms() {
       else toast.info(`该消息已提交过（SMS #${res.sms_id}）`)
     },
     onError: (error) => toast.error(errMessage(error, '提交短信流程失败')),
+  })
+}
+
+/**
+ * 单条消息归档到本地文件夹（附件复制到来源根目录下新建的「日期-事由」文件夹）。
+ *
+ * 反馈全部在这里：按钮只负责转圈与禁点。文案必须按 `created` 分两种——
+ * 命中幂等也是 200，都说成「已归档」会让人以为又建了一份副本。
+ * 首次归档要 OCR + 问模型，10–40 秒，期间 pending 是唯一反馈，不能省。
+ *
+ * 成功不失效任何查询：归档不改收件箱行的任何可见字段（`InboxMessageOut` 没有
+ * 已归档标记），失效只会白拉一次 200 行。与 `useSubmitToSms` 同口径。
+ */
+export function useArchiveMessage() {
+  return useMutation({
+    mutationFn: (id: number) => archiveInboxMessage(id),
+    onSuccess: (res) => {
+      if (res.created) toast.success(`已归档：${res.folder_name}`)
+      else toast.info('这条消息已经归档过')
+    },
+    onError: (error) => toast.error(errMessage(error, '归档失败')),
   })
 }

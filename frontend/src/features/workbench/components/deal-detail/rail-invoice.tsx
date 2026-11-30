@@ -9,10 +9,56 @@
  */
 
 import { useState } from 'react'
-import { FileText, Loader2, Trash2, Unlink } from 'lucide-react'
+import { ExternalLink, FileText, Loader2, Trash2, Unlink } from 'lucide-react'
+import { toast } from 'sonner'
 
 import type { PaymentInvoice } from '../../api'
+import type { WorkbenchDeal } from '../../types'
+import { openInvoiceRequest, resolveOaGuid } from './invoice-oa-open'
 import { CopyInvoiceFileButton } from './PaymentInvoiceZone'
+
+/**
+ * 「申请开票」按钮 = admin 合同财务页那颗按钮的等价物（发票这条线的发起口）。
+ *
+ * 两条链路的判定与开窗全在 `invoice-oa-open.ts`（有律所ID 本机直开 OA、
+ * 没有才落到服务端 Playwright），这里只管按钮态与结果提示。
+ * 开票成功后金额**不会自己变**：票要律师从 OA 拿到 pdf 再拖进发票区
+ * （识别归档后才计入已开票），所以这里不改缓存也不刷合同。
+ */
+export function InvoiceApplyButton({ deal }: { deal: Pick<WorkbenchDeal, 'id' | 'oaGuid' | 'oaUrl'> }) {
+  const [applying, setApplying] = useState(false)
+  const guid = resolveOaGuid(deal)
+
+  const apply = async () => {
+    if (applying) return
+    setApplying(true)
+    try {
+      const r = await openInvoiceRequest(deal)
+      if (r.ok) toast.success(r.message)
+      else toast.error(r.message)
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      title={
+        guid
+          ? '在本机浏览器直接打开 OA 申请开票页（律所ID 直达，秒开）'
+          : '合同缺律所ID：由服务端浏览器登录 → 查案号 → 定位案件后打开开票页（较慢）'
+      }
+      aria-label="申请开票"
+      disabled={applying}
+      onClick={() => void apply()}
+      className="-my-1 flex items-center gap-[3px] rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-[620] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+    >
+      {applying ? <Loader2 className="size-3 animate-spin" /> : <ExternalLink className="size-3" />}
+      申请开票
+    </button>
+  )
+}
 
 /** 分组眉头：票挂在哪笔收款下面（金额 + 日期），未归属的用一句话说明待处理 */
 export function InvoiceGroupHead({

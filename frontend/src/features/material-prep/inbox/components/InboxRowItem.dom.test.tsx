@@ -33,7 +33,7 @@ vi.mock('../api', async (importOriginal) => {
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 
 import { InboxRowItem } from './InboxRowItem'
-import type { InboxAttachment, InboxRow } from '../types'
+import type { InboxAttachment, InboxRow, ReturnedFiling } from '../types'
 
 function att(partIndex: number, filename: string, over: Partial<InboxAttachment> = {}): InboxAttachment {
   return {
@@ -78,14 +78,32 @@ function row(over: Partial<InboxRow> & { id: number }): InboxRow {
   }
 }
 
-function renderRow(data: InboxRow) {
+function renderRow(data: InboxRow, returnedFiling?: ReturnedFiling) {
   const onSelect = vi.fn()
   const utils = render(
     <ul>
-      <InboxRowItem row={data} active={false} onSelect={onSelect} />
+      <InboxRowItem row={data} active={false} onSelect={onSelect} returnedFiling={returnedFiling} />
     </ul>,
   )
   return { ...utils, onSelect }
+}
+
+function filing(over: Partial<ReturnedFiling> & { inbox_message_id: number }): ReturnedFiling {
+  return {
+    id: 1,
+    status: 'needs_confirm',
+    status_label: '待归位',
+    case_id: null,
+    case_name: '',
+    matched_by: 'none',
+    folder_path: '',
+    files: [],
+    segments: [],
+    candidates: [],
+    error: '',
+    created_at: new Date().toISOString(),
+    ...over,
+  }
 }
 
 beforeEach(() => {
@@ -132,6 +150,32 @@ describe('InboxRowItem：附件胶囊', () => {
     const { onSelect } = renderRow(row({ id: 7, attachments: [att(0, '送达回证.pdf')] }))
     fireEvent.click(screen.getByRole('button', { name: /打开：/ }))
     expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('InboxRowItem：归位状态徽标', () => {
+  it('已归位 → 显示案件名（超过 12 字截断）', () => {
+    renderRow(
+      row({ id: 5 }),
+      filing({ inbox_message_id: 5, status: 'filed', case_name: '某某饲料实业有限公司诉某某养殖专业合作社买卖合同纠纷案' }),
+    )
+    // 截断 12 字 + 省略号：案件名一长就会把主题行挤没
+    expect(screen.getByText('某某饲料实业有限公司诉某…')).toBeTruthy()
+  })
+
+  it('待归位 → 显示候选数', () => {
+    renderRow(
+      row({ id: 6 }),
+      filing({
+        inbox_message_id: 6,
+        status: 'needs_confirm',
+        candidates: [
+          { case_id: 1, name: '案件A', reason: '案号命中', score: 1 },
+          { case_id: 2, name: '案件B', reason: '当事人命中', score: 0.6 },
+        ],
+      }),
+    )
+    expect(screen.getByText('待归位（2 个候选）')).toBeTruthy()
   })
 })
 

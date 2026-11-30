@@ -1,6 +1,6 @@
 import { createApiClient } from '@/lib/api'
 import type { components } from '@/types/api-schema'
-import type { InboxRow, InboxSourceFilter, ReadStateResult, ConvertResult } from './types'
+import type { InboxRow, InboxSourceFilter, ReadStateResult, ConvertResult, ReturnedFiling } from './types'
 import { INBOX_ONLY_SOURCE_TYPES } from './types'
 
 /**
@@ -214,6 +214,115 @@ export async function syncSource(
   days: SyncWindowDays = DEFAULT_SYNC_WINDOW_DAYS,
 ): Promise<{ success: boolean; message: string }> {
   return inboxApi.post(`sources/${id}/sync`, { searchParams: { days: String(days) } }).json<{ success: boolean; message: string }>()
+}
+
+// ── 邮件自动归档 ──────────────────────────────────────────
+//
+// 三个接口同属 /api/v1/inbox 域：来源上的 auto_archive_* 配置（PUT sources/{id}）、
+// 选根目录用的目录浏览（GET folder-browse）、单条消息把附件复制到本地文件夹
+// （POST messages/{id}/archive）。挂载前缀已按后端 openapi.json 核对，不猜。
+
+/** 消息来源列表 query key（归档设置弹窗订阅；保存成功由 mutation invalidate） */
+export const INBOX_SOURCES_KEY = ['inbox-sources'] as const
+
+/** 归档根目录浏览的 queryKey：按「哪个来源 + 哪一层」区分，换层就是另一份缓存 */
+export function inboxArchiveFolderKey(sourceId: number, path: string): readonly unknown[] {
+  return ['inbox-archive-folder', sourceId, path]
+}
+
+/**
+ * PUT /inbox/sources/{id} —— 更新来源。
+ *
+ * 只传要改的字段：后端用 `model_fields_set` 区分「显式传 null = 清空」与
+ * 「压根没传 = 保持原值」，所以调用方不要把整个表单铺进 body（传 undefined 的
+ * 字段在 JSON.stringify 里会消失，等于没传）。
+ */
+export async function updateInboxSource(
+  id: number,
+  body: components['schemas']['MessageSourceUpdateIn'],
+): Promise<MessageSourceOut> {
+  return inboxApi.put(`sources/${id}`, { json: body }).json<MessageSourceOut>()
+}
+
+/** 归档根目录浏览的一层（生成物 FolderBrowseOut：path / parent / dirs） */
+export type ArchiveFolderLevel = components['schemas']['FolderBrowseOut']
+
+/**
+ * GET /inbox/folder-browse —— 逐层浏览可选的本地目录。
+ *
+ * `path` 为空 → 先给允许浏览的根目录列表；`source_id` 必填（后端按「这个来源归我管」
+ * 授权：改归档根目录等于指定往哪写文件）。越界 / 不存在都是 400，不是空列表。
+ */
+export async function browseArchiveFolders(sourceId: number, path: string): Promise<ArchiveFolderLevel> {
+  return inboxApi
+    .get('folder-browse', { searchParams: { source_id: String(sourceId), path } })
+    .json<ArchiveFolderLevel>()
+}
+
+/** 单条消息归档到本地文件夹的结果（生成物 ArchiveMessageOut） */
+export type ArchiveMessageResult = components['schemas']['ArchiveMessageOut']
+
+/**
+ * POST /inbox/messages/{id}/archive —— 把附件**复制**到来源根目录下新建的「日期-事由」文件夹。
+ *
+ * **同步返回**，可能耗时 30–110 秒（后端要先 OCR 前两页，再问模型定文件夹名；
+ * 模型带推理，单次命名实测能到 100 秒）：
+ * 调用方必须自己给 pending 态，不能当「点一下立刻回来」的按钮用。
+ * 幂等：已有成功归档时 `created=false` 并回报既有位置，不重复搬字节。
+ *
+ * `timeout: 180_000` 不能省：ky 默认 10 秒就掐响应，而这个接口正常就要跑到
+ * 100 秒——不显式放大，用户每次都会先看到「请求超时」（后端其实还在跑，
+ * 再点一次还会命中幂等）。后端模型时限是 60 秒、OCR 前两页另算，180 秒留够余量。
+ */
+/** 手动触发「回传件归位」：入队跑 OCR + 分段 + 认案 + 落案件文件夹（不阻塞请求）。 */
+export async function fileInboxMessageToCase(id: number): Promise<{ success: boolean; queued: boolean }> {
+  return inboxApi.post(`messages/${id}/file-to-case`).json<{ success: boolean; queued: boolean }>()
+}
+
+// ── 回传件归位台账 ──────────────────────────────────
+//
+// 端点：GET /inbox/returned-filings（可按消息 id 集合过滤）与
+// POST /inbox/returned-filings/{id}/confirm（人工指定案件）。
+// 挂载前缀已按后端路由核对，不猜。
+
+/** 归位台账 query key 前缀（收件箱行徽标与抽屉共用；确认成功后由 mutation 失效） */
+export const RETURNED_FILINGS_KEY = ['inbox-returned-filings'] as const
+
+/**
+ * GET /inbox/returned-filings —— 回传件归位台账。
+ *
+ * 只按**当前页消息**取：收件箱行上的徽标要的就是这一页每条的结论，而全量台账会随
+ * 回传邮件一直增长。limit 取后端上限 200：同一条消息可能留下多条失败台账，
+ * 按消息条数取下限会把真正生效的那条（已归位）挤出窗口。
+ */
+export async function listReturnedFilings({ messageIds }: { messageIds: number[] }): Promise<ReturnedFiling[]> {
+  // 空集合 = 没有任何消息要看：不能把空 `message_ids` 发下去，后端会当「不按消息过滤」
+  // 把整本台账回回来（与 hook 的 enabled 一个口径，这里是最后一道闸）。
+  if (messageIds.length === 0) return []
+  const res = await inboxApi
+    .get('returned-filings', {
+      searchParams: { message_ids: messageIds.join(','), limit: '200' },
+    })
+    .json<components['schemas']['ReturnedFilingListOut']>()
+  return res.items
+}
+
+/**
+ * POST /inbox/returned-filings/{id}/confirm —— 按台账里存的分段人工归位（**同步**）。
+ *
+ * ``timeout`` 不能沿默认 10s：确认要重放切份并把 N 份 PDF 写进案件卷宗，
+ * 卷宗绑定到网络盘时十几秒是常态；超时后后端仍在写，用户重试反而容易叠副本。
+ */
+export async function confirmReturnedFiling(filingId: number, caseId: number): Promise<ReturnedFiling> {
+  return inboxApi
+    .post(`returned-filings/${filingId}/confirm`, { json: { case_id: caseId }, timeout: 120_000 })
+    .json<ReturnedFiling>()
+}
+
+export async function archiveInboxMessage(id: number): Promise<ArchiveMessageResult> {
+  return inboxApi
+    .post(`messages/${id}/archive`, { timeout: 180_000 })
+    .json<ArchiveMessageResult>()
 }
 
 // ── 邮件 → 在办合同 自动关联候选 ──────────────────────────

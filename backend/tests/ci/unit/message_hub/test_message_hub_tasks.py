@@ -92,6 +92,14 @@ class TestSyncSourceById:
             # 于是报 TypeError: fromisoformat: argument must be str。这两条用例考的是
             # window_days 透传，把该字段显式置 None（= 不自动补投）即可。
             mock_source.auto_sms_since = None
+            # 同一个坑已经踩到第三遍：同步尾部现在挂了三条自动通道，各有自己的
+            # DateTimeField（auto_sms_since / auto_archive_since / auto_case_file_since）。
+            # MagicMock 的嵌套属性会被当成 received_at__gte 的值塞进 ORM，于是每个新通道
+            # 都会让这两条「考 window_days 透传」的用例当场 TypeError。
+            # 所以三条一次性全置空——**下次再加通道，这里也要加一行**。
+            mock_source.auto_archive_since = None
+            mock_source.auto_archive_root = ""
+            mock_source.auto_case_file_since = None
             MockSource.objects.select_related.return_value.filter.return_value.first.return_value = mock_source
 
             mock_fetcher = MagicMock()
@@ -229,22 +237,26 @@ class TestSyncAllSources:
         dispatched_ids = [c.args[1] for c in mock_submit_task.call_args_list]
         assert dispatched_ids == [1, 3]
 
-    def test_imap_source_gets_no_timeout_override(self, db):
-        """普通 IMAP 源不传超时。"""
+    def test_imap_source_gets_fetch_timeout_plus_returned_scan_budget(self, db):
+        """普通 IMAP 源：全局默认 600s + 归位预算 1800s = 2400s。
+
+        不能再传 None：同步尾部挂着回传件归位（单轮上限 5 条 × 单条 360s = 1800s），
+        吃 600s 默认值会在第 2-3 条归位时被 django-q KILL。
+        """
         rows = [(1, "imap", 60, None)]
         mock_submit_task, _ = self._run(rows)
 
         mock_submit_task.assert_called_once_with(
-            "apps.message_hub.tasks.sync_source_by_id", 1, group="message_hub", timeout=None
+            "apps.message_hub.tasks.sync_source_by_id", 1, group="message_hub", timeout=2400
         )
 
     def test_court_source_gets_long_timeout(self, db):
-        """一张网 Playwright 源单独给 1800s 超时。"""
+        """一张网 Playwright 源：取件 1800s + 归位预算 1800s = 3600s。"""
         rows = [(2, "court_inbox", 720, None)]
         mock_submit_task, _ = self._run(rows)
 
         mock_submit_task.assert_called_once_with(
-            "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=1800
+            "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=3600
         )
 
     def test_zero_interval_source_never_auto_synced(self, db):

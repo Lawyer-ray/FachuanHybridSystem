@@ -61,6 +61,8 @@ export interface DeskToolbarSlots {
   search: boolean
   /** 「同步」按钮（仅收件箱） */
   sync: boolean
+  /** 「邮件自动归档设置」入口（仅收件箱：它配的是邮箱来源） */
+  archiveSettings: boolean
   /** 「列表 / 卡片」切换（四个阶段都有：收件箱是消息卡片，材料包是包卡片） */
   viewToggle: boolean
 }
@@ -72,6 +74,7 @@ export function toolbarSlotsFor(stage: PrepStage): DeskToolbarSlots {
     unread: isInbox,
     search: isInbox,
     sync: isInbox,
+    archiveSettings: isInbox,
     viewToggle: supportsViewToggle(stage),
   }
 }
@@ -86,6 +89,8 @@ export interface DeskToolbarHandlers {
   search?: string
   onSearchChange?: (v: string) => void
   searching?: boolean
+  /** 打开「邮件自动归档」设置弹窗（弹窗状态住在 DeskPage，不进工具栏） */
+  onArchiveSettings?: () => void
   viewMode?: DeskViewMode
   onViewModeChange?: (m: DeskViewMode) => void
 }

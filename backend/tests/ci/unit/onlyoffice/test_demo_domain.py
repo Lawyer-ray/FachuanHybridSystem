@@ -245,6 +245,8 @@ class TestDemoSessionExpiry:
     @pytest.mark.parametrize("sid", ["not-a-sid", "f" * 31, "F" * 32, "g" * 32])
     def test_malformed_sid_is_404(self, api_client: Any, user: Any, sid: str) -> None:
         assert api_client.get(f"/onlyoffice/demo/{sid}/file", user=user).status_code == 404
+        # 还要确认没有磁盘副作用：畸形 sid 不该被当成目录名建出来
+        assert session_dir(sid) is None
 
 
 @pytest.mark.django_db

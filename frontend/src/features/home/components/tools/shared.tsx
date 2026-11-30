@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 
 import { cn } from '@/lib/utils'
 
-/** 共用的转圈图标（四张卡 busy 态都用它） */
+/** 共用的转圈图标（工具卡 busy 态都用它） */
 export function Spinner() {
   return (
     <svg className="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden>
@@ -64,26 +64,33 @@ function useCardDrop(accept: string | undefined, onDropFiles: ((files: File[]) =
 
 /** 工具卡外壳：图标 + 标题 + 内容区。
  *  headerExtra 放头部右侧小入口；给 dropAccept + onDropFiles 即成为拖放目标，
- *  拖文件悬停时整卡高亮（浏览器默认「丢上来就打开文件」由 ToolDock 全局拦截）。 */
+ *  拖文件悬停时整卡高亮（浏览器默认「丢上来就打开文件」由 ToolDock 全局拦截）。
+ *
+ *  title 收 ReactNode 而不是 string：合并卡（DocToolCard）把标题位让给了
+ *  「要素式转换 / DOC 转 DOCX」切换器，标题不再是纯文本。
+ *  testId 落成 data-testid，供 e2e 在首页一票文件输入框里精确定位某张卡。 */
 export function ToolShell({
   icon,
   title,
   headerExtra,
   dropAccept,
   onDropFiles,
+  testId,
   children,
 }: {
   icon: ReactNode
-  title: string
+  title: ReactNode
   headerExtra?: ReactNode
   dropAccept?: string
   onDropFiles?: (files: File[]) => void
+  testId?: string
   children: ReactNode
 }) {
   const { dragOver, cardDragProps } = useCardDrop(dropAccept, onDropFiles)
   return (
     <div
       {...cardDragProps}
+      data-testid={testId}
       className={cn(
         'relative flex flex-col rounded-[12px] border bg-secondary/30 p-[13px] transition-colors',
         dragOver ? 'border-status-blue bg-status-blue-bg' : 'border-border',

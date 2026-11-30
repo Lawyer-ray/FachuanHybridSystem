@@ -194,9 +194,10 @@ def _register_app_routers() -> None:
         litigation_generation_router,
         placeholder_router,
         preservation_materials_router,
+        preservation_renewal_router,
     )
     from apps.enterprise_data.api import router as enterprise_data_router
-    from apps.evidence.api import evidence_router
+    from apps.evidence.api import evidence_case_router, evidence_router
     from apps.finance_doc_sorting.api import router as finance_doc_sorting_router
     from apps.image_rotation.api import router as image_rotation_router
     from apps.invoice_recognition.api import router as invoice_recognition_router
@@ -269,9 +270,15 @@ def _register_app_routers() -> None:
     api_v1.add_router("/documents", litigation_generation_router, tags=["诉讼文书生成"])
     api_v1.add_router("/documents", authorization_material_router, tags=["授权委托材料生成"])
     api_v1.add_router("/documents", preservation_materials_router, tags=["财产保全材料生成"])
+    # 前缀必须带在挂载点上：router 内部路径是 /extract、/render、/records，
+    # 少了这一段会变成 /documents/extract，与前端和 MCP 工具的地址对不上（静默 404）
+    api_v1.add_router("/documents/preservation-renewal", preservation_renewal_router, tags=["续封申请书"])
     api_v1.add_router("/documents", case_template_download_router, tags=["案件模板下载"])
     api_v1.add_router("/documents/external-templates", external_template_router, tags=["外部模板"])
     api_v1.add_router("/evidence", evidence_router, tags=["证据管理"])
+    # 同前缀第二条 router：读清单/明细 + 明细增删改 + 体检（apps/evidence/api/evidence_case_api.py）。
+    # 拆开而不并入 evidence_router，是为了让「旧 3 个端点不动」与「新读写面」各自可回滚。
+    api_v1.add_router("/evidence", evidence_case_router, tags=["证据管理"])
     api_v1.add_router("/evidence-sorting", finance_doc_sorting_router, tags=["案件材料整理"])
     api_v1.add_router("/litigation", litigation_router, auth=JWTOrSessionAuth(), tags=["诉讼文书生成"])
     api_v1.add_router("/mock-trial", mock_trial_router, auth=JWTOrSessionAuth(), tags=["模拟庭审"])

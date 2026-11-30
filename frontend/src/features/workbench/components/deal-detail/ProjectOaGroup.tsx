@@ -3,8 +3,9 @@ import { Building2, Globe, ReceiptText } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
 
-import { openArchiveInOA, openInvoiceInOA, oaGuidFromUrl, oaInvoiceUrl, openExternalTab } from '../../api'
+import { openArchiveInOA, openExternalTab } from '../../api'
 import { ActionGroup, ActionRow } from './ActionRow'
+import { openInvoiceRequest, resolveOaGuid } from './invoice-oa-open'
 import type { ActionRun } from './use-action-session'
 
 /** 与 `CaseActionsSheet` 里的 `listOaFilingConfigs` 同形，单独声明避免循环 import */
@@ -22,7 +23,8 @@ export interface OaConfigLike {
  * 抽屉默认只显示「下一步」，这里是被展开时才出现的重跑/补充入口。
  *
  * 开票在 admin 里有两条链路：有律所ID 时本机浏览器直拼 OA 地址、否则服务端 Playwright。
- * `law_firm_oa_guid` 不在 REST 契约里，前端只能走后者（见 `api/archive.ts` 的注释）。
+ * 两条链路的实现只在 `invoice-oa-open.ts` 里维护一份——右栏「收费」节的发票行
+ * （`RailFees`）也用它，两个入口不会漂成两套行为。
  */
 export function ProjectOaGroup({
   contractId,
@@ -57,22 +59,16 @@ export function ProjectOaGroup({
    * 律所ID：先用契约字段（`law_firm_oa_guid`），没有才从 OA 链接的 `keyid=` 里抠。
    * 两者都没有 → 只能走服务端链路（并在行内提示去后台补「查询ID」）。
    */
-  const guid = (oaGuid ?? '').trim() || oaGuidFromUrl(oaUrl)
+  const guid = resolveOaGuid({ oaGuid, oaUrl })
 
   const openInvoice = async () => {
-    if (guid) {
-      // 本机直开：律师浏览器自带网关会话，秒开，且不用等后端登录 + 查案号
-      const ok = openExternalTab(oaInvoiceUrl(guid))
-      setInvoiceRun({ text: ok ? '已在新标签页打开 OA 开票申请页' : 'OA 链接不是 http(s)，已阻止打开', running: false })
-      return
-    }
-    setInvoiceRun({ text: '合同上没有律所ID，正在让服务端自动定位案件…', running: true })
-    try {
-      const r = await openInvoiceInOA(contractId)
-      setInvoiceRun({ text: r.message || '已在服务端浏览器打开开票页', running: false })
-    } catch (e) {
-      setInvoiceRun({ text: errMessage(e, '打开开票页失败'), running: false })
-    }
+    // 本机直开是同步开窗（秒开、不用等后端登录 + 查案号）；没有律所ID 才落到服务端
+    setInvoiceRun({
+      text: guid ? '正在新标签页打开 OA 开票申请页…' : '合同上没有律所ID，正在让服务端自动定位案件…',
+      running: !guid,
+    })
+    const r = await openInvoiceRequest({ id: contractId, oaGuid, oaUrl })
+    setInvoiceRun({ text: r.message, running: false })
   }
 
   const openArchivePage = async () => {

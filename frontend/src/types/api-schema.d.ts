@@ -4381,6 +4381,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/oa-backfill-bot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Oa Backfill Bot
+         * @description 读当前登录人的机器人配置（没配置过返回 `exists=False` 的空壳，不建库）。
+         */
+        get: operations["apps_contracts_api_oa_backfill_bot_api_get_oa_backfill_bot"];
+        /**
+         * Save Oa Backfill Bot
+         * @description 保存时间起点 / 频率 / 开关，返回保存后的完整状态（间隔越界等由 service 判并抛 400）。
+         */
+        put: operations["apps_contracts_api_oa_backfill_bot_api_save_oa_backfill_bot"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/oa-backfill-bot/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Oa Backfill Bot
+         * @description 立即跑一次（异步）：提交后台任务后返回会话 id，已有进行中的同步则直接返回那一个。
+         */
+        post: operations["apps_contracts_api_oa_backfill_bot_api_run_oa_backfill_bot"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contracts/intake/options": {
         parameters: {
             query?: never;
@@ -4415,6 +4459,49 @@ export interface paths {
          * @description 接收一份合同文件，LLM 解析成「可回填新建表单」的草稿（不写业务表）。
          */
         post: operations["apps_contracts_api_intake_api_intake_analyze_view"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/conflicts/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Contract Conflicts
+         * @description 按当事人名称批量检索利益冲突（律所 OA「案件预检」）。
+         */
+        post: operations["apps_contracts_api_conflict_api_check_contract_conflicts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/contracts/fee-clause/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft Fee Clause
+         * @description 按当前案子事实起草一份风险代理收费条款。
+         *
+         *     不做权限判定：起草只读上下文、不写库，任何能打开新建/编辑页的律师都该用得上。
+         *     真正改合同收费字段另有 `confirm_finance` + 管理员那道门（见 `contract_api`）。
+         */
+        post: operations["apps_contracts_api_fee_clause_api_draft_fee_clause"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5313,6 +5400,86 @@ export interface paths {
          */
         post: operations["apps_automation_api_performance_monitor_api_cleanup_resources"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/automation/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Automation Reports
+         * @description 读当前登录人最近 `days` 天的汇报（默认 7 天，越界值由 service 夹紧）。
+         */
+        get: operations["apps_automation_api_automation_report_api_list_automation_reports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/automation/reports/ack-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ack All Automation Reports
+         * @description 把自己的汇报全部标已读（没有未读时也是成功：`ok=True`、`unread=0`）。
+         */
+        post: operations["apps_automation_api_automation_report_api_ack_all_automation_reports"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/automation/reports/{report_id}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ack Automation Report
+         * @description 把一条汇报标已读；不存在或不属于本人一律 400（归属判断在 service，不在这里查库）。
+         */
+        post: operations["apps_automation_api_automation_report_api_ack_automation_report"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/automation/reports/{report_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Automation Report
+         * @description 删除一条汇报；不存在或不属于本人一律 400（归属判断在 service）。
+         */
+        delete: operations["apps_automation_api_automation_report_api_delete_automation_report"];
         options?: never;
         head?: never;
         patch?: never;
@@ -7314,6 +7481,130 @@ export interface paths {
          *     幂等：命中既有短信记录时返回该记录且 ``created=False``。
          */
         post: operations["apps_message_hub_api_inbox_api_submit_message_to_sms"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/messages/{message_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive Message
+         * @description 把这条消息的附件**复制**到来源配置的本地根目录下新建的「日期-事由」文件夹。
+         *
+         *     **同步返回**（不像转材料包那样丢队列）：律师点的就是「现在给我建个文件夹」，
+         *     建到哪、放了哪几个文件必须立刻看得见。幂等：已有成功归档时 ``created=False``
+         *     并回报既有位置，不重复搬字节。
+         */
+        post: operations["apps_message_hub_api_inbox_api_archive_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/messages/{message_id}/file-to-case": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * File Message To Case
+         * @description 把这条消息的回传件（客户盖章后扫描件）排队做「切单份 → 认案 → 落到案件文件夹」。
+         *
+         *     **入队而不是同步**：这一条要跑整本 OCR + AI 分段（分钟级），HTTP 请求里跑必超时。
+         *     结论看 ``GET /returned-filings``（``filed`` / ``needs_confirm`` / ``failed``）。
+         *
+         *     幂等：这条消息已有 ``filed`` 台账时任务内直接返回既有结果，不会把同一批文书再切一遍。
+         */
+        post: operations["apps_message_hub_api_inbox_api_file_message_to_case"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/returned-filings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Returned Filings
+         * @description 回传件归位台账（默认最近 50 条，可按状态 / 案件 / 消息 id 集合过滤）。
+         *
+         *     权限：只列**当前用户可见来源**的台账（与收件箱列表同一口径，见
+         *     ``inbox_access.visible_sources_qs``）。
+         *
+         *     ``message_ids``（逗号分隔的收件箱消息 id）：收件箱行上的归位徽标只关心**当前这一页**
+         *     的消息。不带它就得把整本台账拉下来再在前端丢——台账会随回传邮件一直增长。
+         */
+        get: operations["apps_message_hub_api_inbox_api_list_returned_filings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/returned-filings/{filing_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Returned Filing
+         * @description 人工指定案件，把这批回传件归档进该案卷宗（**同步执行**）。
+         *
+         *     同步而不是入队：律师点的就是「放进这个案子」，落到哪个目录要立刻看得见。用的是台账里
+         *     存的分段页区间，不再重跑分段——重跑会让结果与队列里看到的不一致。
+         *     台账按 ``inbox_message`` 的来源判权限（请求人必须是来源的拥有者）。
+         */
+        post: operations["apps_message_hub_api_inbox_api_confirm_returned_filing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/folder-browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browse Folders
+         * @description 浏览本地文件夹，给消息来源选「自动归档根目录」。
+         *
+         *     ``path`` 为空 → 先给允许浏览的根目录列表，再一层层往下点。
+         *     ``source_id`` **必填**：授权口径是「这个来源归我管」（改归档根目录 = 指定往哪写文件，
+         *     与改 imap_host 同级）。曾经做成可选、不传就只校验登录——那等于任何律师都能把
+         *     ``FOLDER_BROWSE_ROOTS`` 整棵树列出来，而这棵树的默认根是 ``/Users`` 与 ``/Volumes``。
+         */
+        get: operations["apps_message_hub_api_inbox_api_browse_folders"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -9563,6 +9854,226 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/preservation-renewal/extract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传法院文书，识别续封申请书要素
+         * @description 多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。
+         *
+         *     只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。
+         */
+        post: operations["apps_documents_api_preservation_renewal_api_extract_renewal_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/extract/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上传法院文书，流式回报进度并返回要素
+         * @description 与 ``/extract`` 同样的结果，但边做边报阶段（NDJSON 一行一个事件）。
+         *
+         *     为什么单独一个端点而不是把 ``/extract`` 改成流式：MCP 工具与脚本要的是一口一个 JSON，
+         *     流式对他们只有坏处。前端要的是「别让律师盯着转圈猜是不是卡死」，所以两条路并存，
+         *     共用同一个 ``extract_draft``。
+         *
+         *     事件形态：``{"stage": "...", "percent": 62}`` → 最终 ``{"draft": {...}}``，
+         *     或 ``{"error": "..."}``。抽取放在守护线程里跑，主线程只负责把队列里的阶段转发出去——
+         *     Django 的同步 ORM 调用不能直接写在生成器里，否则整个响应会被 worker 线程锁住。
+         */
+        post: operations["apps_documents_api_preservation_renewal_api_extract_renewal_draft_stream"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/party-diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 比对识别出的当事人与系统档案
+         * @description 列出与系统档案不一致的当事人字段（没对上的当事人直接不返回）。
+         *
+         *     只提示，不改任何数据：识别可能是 OCR 错，档案也可能是旧的，谁对只有律师知道。
+         */
+        post: operations["apps_documents_api_preservation_renewal_api_diff_renewal_parties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/party-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把律师确认过的当事人信息写回系统档案
+         * @description 写回当事人档案（只补非空字段；与档案相同的值不会产生 UPDATE）。
+         *
+         *     这是本域唯一会改**业务数据**的端点——续封申请书本身只留痕，不动别人。
+         *     传什么写什么，所以前端必须只把律师点过「写回」的字段送进来。
+         */
+        post: operations["apps_documents_api_preservation_renewal_api_sync_renewal_parties"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 按要素渲染续封申请书 docx
+         * @description 请求体就是 ``/extract`` 的响应（用户在预览里改完原样回传），返回 docx 文件流。
+         *
+         *     本次调用会留一条 ``status=success`` 的记录（含产物文件与最终 draft）。
+         */
+        post: operations["apps_documents_api_preservation_renewal_api_render_renewal_draft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/render/attached": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 按要素渲染续封申请书，并把原始文书逐页附在文末
+         * @description multipart：``draft`` 是 JSON 字符串，``files`` 是原件（PDF/图片会被逐页转图贴上）。
+         *
+         *     为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），
+         *     而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。
+         */
+        post: operations["apps_documents_api_preservation_renewal_api_render_renewal_draft_attached"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 续封申请书留痕列表
+         * @description 普通律师只看自己建的记录，管理员/超管看全量。
+         */
+        get: operations["apps_documents_api_preservation_renewal_api_list_renewal_records"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/records/{record_id}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 取回留痕里的要素并继续编辑
+         * @description 把某条留痕的 ``draft_json`` 还原成要素，供律师接着改、重新生成。
+         *
+         *     ``status=draft`` 的记录只有识别没有产物，原来在历史里只剩「删除」一个动作——
+         *     律师识别完关掉弹窗就再也回不去了，这条端点补的就是那个缺口。
+         */
+        get: operations["apps_documents_api_preservation_renewal_api_get_renewal_record_draft"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/records/{record_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 下载留痕里的续封申请书 */
+        get: operations["apps_documents_api_preservation_renewal_api_download_renewal_record"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/records/{record_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 删除一条续封申请书留痕
+         * @description 删除留痕及其产物文件。别人的记录返回 404（与不存在一致，不泄露 id 是否存在）。
+         */
+        delete: operations["apps_documents_api_preservation_renewal_api_delete_renewal_record"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents/cases/{case_id}/templates/{template_id}/download": {
         parameters: {
             query?: never;
@@ -9868,6 +10379,133 @@ export interface paths {
         put?: never;
         /** AI 质证意见生成 */
         post: operations["apps_evidence_api_evidence_api_ai_generate_cross_examination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/cases/{case_id}/lists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Case Evidence Lists
+         * @description 案件下全部证据清单摘要，按 `order` 升序。
+         */
+        get: operations["apps_evidence_api_evidence_case_api_list_case_evidence_lists"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/lists/{list_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evidence List Detail
+         * @description 单张清单 + 其全部明细（明细按序号升序）。
+         */
+        get: operations["apps_evidence_api_evidence_case_api_get_evidence_list_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/lists/{list_id}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Evidence List Audit
+         * @description 清单体检：红/黄计数 + 逐条发现（`item_id` 为空表示清单级问题）。
+         */
+        get: operations["apps_evidence_api_evidence_case_api_get_evidence_list_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/lists/{list_id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Evidence Item
+         * @description 新增一条证据明细，回填落库后的明细（含新 `id` 与序号）。
+         */
+        post: operations["apps_evidence_api_evidence_case_api_create_evidence_item"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evidence/items/{item_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Evidence Item
+         * @description 删一条证据明细（文件清理由写服务负责）。
+         */
+        delete: operations["apps_evidence_api_evidence_case_api_delete_evidence_item"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Evidence Item
+         * @description 改一条证据明细；只落显式传了的字段（`exclude_unset`），未传的保持原值。
+         *
+         *     `exclude_none` 同时生效：前端传 `null` 不能变成「把这个非空列置空」，
+         *     要清空请传空串。
+         */
+        patch: operations["apps_evidence_api_evidence_case_api_update_evidence_item"];
+        trace?: never;
+    };
+    "/api/v1/evidence/items/{item_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace Evidence Item File
+         * @description 给明细换一份证据文件，回填改名/大小/哈希/页数等解析后的字段。
+         */
+        post: operations["apps_evidence_api_evidence_case_api_replace_evidence_item_file"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19388,6 +20026,110 @@ export interface components {
              */
             guid: string;
         };
+        /**
+         * OaBackfillBotOut
+         * @description 机器人当前状态；键与 service 的 `build_payload` 一一对应，前端直接摊平用。
+         */
+        OaBackfillBotOut: {
+            /**
+             * Exists
+             * @default false
+             */
+            exists: boolean;
+            /**
+             * Is Enabled
+             * @default false
+             */
+            is_enabled: boolean;
+            /**
+             * Watch Since
+             * @default
+             */
+            watch_since: string;
+            /**
+             * Interval Minutes
+             * @default 1440
+             */
+            interval_minutes: number;
+            /**
+             * Schedule Name
+             * @default
+             */
+            schedule_name: string;
+            /**
+             * Last Run At
+             * @default
+             */
+            last_run_at: string;
+            /**
+             * Last Finished At
+             * @default
+             */
+            last_finished_at: string;
+            /**
+             * Last Summary
+             * @default {}
+             */
+            last_summary: {
+                [key: string]: unknown;
+            };
+            /**
+             * Consecutive Failures
+             * @default 0
+             */
+            consecutive_failures: number;
+            /**
+             * Disabled Reason
+             * @default
+             */
+            disabled_reason: string;
+            /** Active Session */
+            active_session?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * OaBackfillBotIn
+         * @description 保存机器人设置。`watch_since` 空串表示从此刻起算，不回填历史合同。
+         */
+        OaBackfillBotIn: {
+            /**
+             * Watch Since
+             * @default
+             */
+            watch_since: string;
+            /**
+             * Interval Minutes
+             * @default 1440
+             */
+            interval_minutes: number;
+            /**
+             * Is Enabled
+             * @default true
+             */
+            is_enabled: boolean;
+        };
+        /**
+         * OaBackfillBotRunOut
+         * @description 手动触发的结果：会话 id 即前端轮询进度用的句柄，`status` 是提交后的初始状态。
+         */
+        OaBackfillBotRunOut: {
+            /**
+             * Session Id
+             * @default 0
+             */
+            session_id: number;
+            /**
+             * Status
+             * @default
+             */
+            status: string;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+        };
         /** IntakeOptionsOut */
         IntakeOptionsOut: {
             /**
@@ -19442,6 +20184,107 @@ export interface components {
              * @default
              */
             model: string;
+        };
+        /**
+         * ConflictCheckIn
+         * @description 利冲预检入参。
+         */
+        ConflictCheckIn: {
+            /**
+             * Names
+             * @default []
+             */
+            names: string[];
+            /**
+             * Side
+             * @default PRINCIPAL
+             */
+            side: string;
+            /** Contract Id */
+            contract_id?: number | null;
+        };
+        /**
+         * FeeClauseDraftOut
+         * @description 起草结果。
+         *
+         *     ``source`` 取值：
+         *
+         *     - ``ai``：AI 在骨架上补写后的条款；
+         *     - ``template``：模板骨架（本来就不需要 AI，或 AI 失败回落，看 ``warnings``）；
+         *     - ``blocked``：风险代理禁区拦截——此时 ``text`` 为空，原因在 ``reasons``、替代方案在 ``suggest``。
+         */
+        FeeClauseDraftOut: {
+            /** Text */
+            text: string;
+            /** Source */
+            source: string;
+            /**
+             * Added
+             * @default []
+             */
+            added: string[];
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
+            /**
+             * Blocked
+             * @default false
+             */
+            blocked: boolean;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
+            /**
+             * Suggest
+             * @default
+             */
+            suggest: string;
+        };
+        /**
+         * FeeClauseDraftIn
+         * @description 起草一份风险代理收费条款所需的表单字段。
+         *
+         *     **没有 ``fee_mode``**：本接口只起草风险代理条款；固定/半风险条款由既有
+         *     ``fee_terms_service`` 按合同对象生成。
+         */
+        FeeClauseDraftIn: {
+            /**
+             * Case Type
+             * @default
+             */
+            case_type: string;
+            /** Risk Rate */
+            risk_rate?: number | string | null;
+            /** Fixed Amount */
+            fixed_amount?: number | string | null;
+            /** Custom Terms */
+            custom_terms?: string | null;
+            /**
+             * Our Party
+             * @default
+             */
+            our_party: string;
+            /**
+             * Other Party
+             * @default
+             */
+            other_party: string;
+            /**
+             * Cause
+             * @default
+             */
+            cause: string;
+            /** Target Amount */
+            target_amount?: number | string | null;
+            /**
+             * Extra Requirements
+             * @default []
+             */
+            extra_requirements: string[];
         };
         /** DocumentProcessOut */
         DocumentProcessOut: {
@@ -20310,6 +21153,103 @@ export interface components {
              * @description 新文件名主体（不含扩展名；不能为空、不能含扩展名点号）
              */
             new_stem: string;
+        };
+        /**
+         * AutomationReportItemOut
+         * @description 一条汇报；键与 `AutomationReportService.list_reports` 的条目逐字对齐。
+         */
+        AutomationReportItemOut: {
+            /**
+             * Id
+             * @default 0
+             */
+            id: number;
+            /**
+             * Kind
+             * @default
+             */
+            kind: string;
+            /**
+             * Source Label
+             * @default
+             */
+            source_label: string;
+            /**
+             * Level
+             * @default info
+             */
+            level: string;
+            /**
+             * Report Date
+             * @default
+             */
+            report_date: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Counts
+             * @default {}
+             */
+            counts: {
+                [key: string]: unknown;
+            };
+            /**
+             * Items
+             * @default []
+             */
+            items: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Run Count
+             * @default 0
+             */
+            run_count: number;
+            /**
+             * Is Unread
+             * @default false
+             */
+            is_unread: boolean;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+        };
+        /**
+         * AutomationReportListOut
+         * @description 窗口内的汇报列表 + 未读数（`unread` 是首页小红点的唯一来源）。
+         */
+        AutomationReportListOut: {
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["AutomationReportItemOut"][];
+            /**
+             * Unread
+             * @default 0
+             */
+            unread: number;
+        };
+        /**
+         * AutomationReportAckOut
+         * @description 标记已读的结果：`ok` 表示这次操作生效，`unread` 是操作后窗口内的未读数。
+         */
+        AutomationReportAckOut: {
+            /**
+             * Ok
+             * @default false
+             */
+            ok: boolean;
+            /**
+             * Unread
+             * @default 0
+             */
+            unread: number;
         };
         /**
          * TaskSubmitResponseSchema
@@ -22740,6 +23680,193 @@ export interface components {
                 [key: string]: string;
             }[];
         };
+        /**
+         * ArchiveMessageOut
+         * @description 收件箱消息归档到本地文件夹的结果。
+         *
+         *     ``created=False`` 表示这条消息早就归档过（幂等命中），``folder_path`` 是既有那次的
+         *     落点；前端不需要重试，把路径直接展示给律师即可。
+         */
+        ArchiveMessageOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /** Folder Name */
+            folder_name: string;
+            /** Folder Path */
+            folder_path: string;
+            /**
+             * Files
+             * @default []
+             */
+            files: string[];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Created */
+            created: boolean;
+        };
+        /**
+         * FileToCaseOut
+         * @description 回传件归位的入队回执。
+         *
+         *     只在**入队成功**时返回 ``queued=True``：这条路要跑整本 OCR + AI 分段（分钟级），
+         *     HTTP 里同步跑必超时。结论（归到了哪个案，还是进了待归位队列）看
+         *     ``GET /inbox/returned-filings``。
+         */
+        FileToCaseOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /**
+             * Queued
+             * @default true
+             */
+            queued: boolean;
+        };
+        /**
+         * ReturnedFilingCandidateOut
+         * @description 一条认案候选（人工确认时按它点）。
+         */
+        ReturnedFilingCandidateOut: {
+            /** Case Id */
+            case_id: number;
+            /** Name */
+            name: string;
+            /** Reason */
+            reason: string;
+            /** Score */
+            score: number;
+        };
+        /**
+         * ReturnedFilingListOut
+         * @description 台账列表（默认最近 50 条，可按状态 / 案件过滤）。
+         */
+        ReturnedFilingListOut: {
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["ReturnedFilingOut"][];
+        };
+        /**
+         * ReturnedFilingOut
+         * @description 回传件归位台账的一条。
+         *
+         *     ``status`` 三态：
+         *     - ``filed``：已切份并写进案件卷宗，``folder_path`` / ``files`` 是实际落点；
+         *     - ``needs_confirm``：认不出案件（或多案号、当事人不唯一），``candidates`` 是给人点的；
+         *     - ``failed``：处理出错，``error`` 是原因（明细看服务日志）。
+         *
+         *     ``matched_by`` 记录的是**自动认案**的判断，人工确认后不会改写它。
+         */
+        ReturnedFilingOut: {
+            /** Id */
+            id: number;
+            /** Inbox Message Id */
+            inbox_message_id: number;
+            /** Status */
+            status: string;
+            /** Status Label */
+            status_label: string;
+            /** Case Id */
+            case_id?: number | null;
+            /**
+             * Case Name
+             * @default
+             */
+            case_name: string;
+            /**
+             * Matched By
+             * @default
+             */
+            matched_by: string;
+            /**
+             * Folder Path
+             * @default
+             */
+            folder_path: string;
+            /**
+             * Files
+             * @default []
+             */
+            files: string[];
+            /**
+             * Segments
+             * @default []
+             */
+            segments: components["schemas"]["ReturnedFilingSegmentOut"][];
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: components["schemas"]["ReturnedFilingCandidateOut"][];
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+            /** Created At */
+            created_at: string;
+        };
+        /**
+         * ReturnedFilingSegmentOut
+         * @description 台账里的一段（从多页扫描件里切出来的单份文书）。
+         *
+         *     ``page_start``/``page_end`` 是确认归位时重放切份的唯一依据，前端只展示不重算。
+         */
+        ReturnedFilingSegmentOut: {
+            /** Order */
+            order: number;
+            /** Page Start */
+            page_start: number;
+            /** Page End */
+            page_end: number;
+            /** Label */
+            label: string;
+        };
+        /**
+         * ReturnedFilingConfirmIn
+         * @description 人工确认归位：指定这批回传件属于哪个案件。
+         */
+        ReturnedFilingConfirmIn: {
+            /** Case Id */
+            case_id: number;
+        };
+        /**
+         * FolderBrowseEntryOut
+         * @description 一个可选的本地子目录。
+         */
+        FolderBrowseEntryOut: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+        };
+        /**
+         * FolderBrowseOut
+         * @description 本地文件夹浏览结果（给消息来源选「自动归档根目录」用）。
+         *
+         *     ``path`` 为空串 = 这次给的是允许浏览的根目录列表（还没进任何一层）；
+         *     ``parent=None`` = 当前层已在根上，或父目录不在允许范围内（前端据此不显示「上一层」）。
+         */
+        FolderBrowseOut: {
+            /** Path */
+            path: string;
+            /** Parent */
+            parent?: string | null;
+            /**
+             * Dirs
+             * @default []
+             */
+            dirs: components["schemas"]["FolderBrowseEntryOut"][];
+        };
         /** OcrBlockOut */
         OcrBlockOut: {
             /** X */
@@ -22837,6 +23964,12 @@ export interface components {
             poll_interval_minutes: number;
             /** Sync Since */
             sync_since: string | null;
+            /** Auto Archive Root */
+            auto_archive_root: string;
+            /** Auto Archive Since */
+            auto_archive_since: string | null;
+            /** Auto Case File Since */
+            auto_case_file_since: string | null;
             /** Imap Host */
             imap_host: string;
             /** Imap Account */
@@ -22908,6 +24041,12 @@ export interface components {
             poll_interval_minutes?: number | null;
             /** Sync Since */
             sync_since?: string | null;
+            /** Auto Archive Root */
+            auto_archive_root?: string | null;
+            /** Auto Archive Since */
+            auto_archive_since?: string | null;
+            /** Auto Case File Since */
+            auto_case_file_since?: string | null;
             /** Imap Host */
             imap_host?: string | null;
             /** Imap Account */
@@ -24873,6 +26012,229 @@ export interface components {
             client_ids: number[];
         };
         /**
+         * Measure
+         * @description 一笔被保全的财产（= 台账里的一行）。
+         *
+         *     ``term_months=0`` 表示文书没期限、调用方也没指定，由 ``term_rules`` 按
+         *     ``asset_type`` 带出法定上限。之所以允许 0 而不是直接给默认值，是为了让
+         *     「文书明写了期限」和「我们按法定上限猜的」在数据上可区分。
+         */
+        Measure: {
+            /**
+             * Debtor
+             * @default
+             */
+            debtor: string;
+            /**
+             * Asset Type
+             * @default bank_deposit
+             * @enum {string}
+             */
+            asset_type: "bank_deposit" | "online_funds" | "real_estate" | "movable" | "equity" | "other";
+            /**
+             * Institution
+             * @default
+             */
+            institution: string;
+            /**
+             * Account Tail
+             * @default
+             */
+            account_tail: string;
+            /**
+             * Asset Detail
+             * @default
+             */
+            asset_detail: string;
+            /** Freeze Start */
+            freeze_start?: string | null;
+            /**
+             * Term Months
+             * @default 0
+             */
+            term_months: number;
+            /** Freeze End */
+            freeze_end?: string | null;
+            /**
+             * Derivation
+             * @default manual
+             * @enum {string}
+             */
+            derivation: "text" | "computed" | "manual";
+        };
+        /**
+         * Person
+         * @description 当事人（申请人或被申请人）。
+         *
+         *     ``id_number`` 一个字段承担两种含义（自然人=身份证号、法人=统一社会信用代码），
+         *     与 ``client.Client.id_number`` 的口径保持一致——那边也是同一列存两种号。
+         */
+        Person: {
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Client Type
+             * @default legal
+             * @enum {string}
+             */
+            client_type: "legal" | "natural";
+            /**
+             * Id Number
+             * @default
+             */
+            id_number: string;
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+            /**
+             * Credit Code
+             * @default
+             */
+            credit_code: string;
+            /**
+             * Legal Rep
+             * @default
+             */
+            legal_rep: string;
+            /**
+             * Phone
+             * @default
+             */
+            phone: string;
+        };
+        /**
+         * RenewalDraft
+         * @description 一份（或一批）文书抽出来的全部填表要素。
+         *
+         *     这个对象同时是：``/extract`` 的响应、``/render`` 的请求、留痕表的 ``draft_json``。
+         *     三处同一个形状，前端改完直接回传，不需要再定义第二套 DTO。
+         */
+        RenewalDraft: {
+            /**
+             * Court Name
+             * @default
+             */
+            court_name: string;
+            /**
+             * Execution Number
+             * @default
+             */
+            execution_number: string;
+            /**
+             * Ruling Number
+             * @default
+             */
+            ruling_number: string;
+            /** Ruling Date */
+            ruling_date?: string | null;
+            applicant?: components["schemas"]["Person"];
+            /** Respondents */
+            respondents?: components["schemas"]["Person"][];
+            /** Measures */
+            measures?: components["schemas"]["Measure"][];
+            /**
+             * Facts Paragraph
+             * @default
+             */
+            facts_paragraph: string;
+            /** Missing */
+            missing?: string[];
+            /** Warnings */
+            warnings?: string[];
+            /**
+             * Degraded
+             * @default false
+             */
+            degraded: boolean;
+        };
+        /** PartyDiffFieldOut */
+        PartyDiffFieldOut: {
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /** Current */
+            current: string;
+            /** Incoming */
+            incoming: string;
+        };
+        /** PartyDiffListOut */
+        PartyDiffListOut: {
+            /** Items */
+            items: components["schemas"]["PartyDiffOut"][];
+        };
+        /**
+         * PartyDiffOut
+         * @description 一条「识别结果 vs 系统档案」的差异。
+         */
+        PartyDiffOut: {
+            /** Role */
+            role: string;
+            /** Index */
+            index: number;
+            /** Client Id */
+            client_id: number;
+            /** Client Name */
+            client_name: string;
+            /** Matched By */
+            matched_by: string;
+            /** Fields */
+            fields: components["schemas"]["PartyDiffFieldOut"][];
+        };
+        /** PartySyncOut */
+        PartySyncOut: {
+            /** Updated */
+            updated: number;
+        };
+        /** PartySyncIn */
+        PartySyncIn: {
+            /** Items */
+            items: components["schemas"]["PartySyncItemIn"][];
+        };
+        /** PartySyncItemIn */
+        PartySyncItemIn: {
+            /** Client Id */
+            client_id: number;
+            /** Fields */
+            fields: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * RenewalRecordListOut
+         * @description 留痕列表响应。``total`` 是筛选后的总数，前端据此显示「共 N 条」。
+         */
+        RenewalRecordListOut: {
+            /** Items */
+            items: components["schemas"]["RenewalRecordOut"][];
+            /** Total */
+            total: number;
+        };
+        /**
+         * RenewalRecordOut
+         * @description 留痕列表项，与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应。
+         */
+        RenewalRecordOut: {
+            /** Id */
+            id: number;
+            /** Original Names */
+            original_names: string[];
+            /** Status */
+            status: string;
+            /** Error Message */
+            error_message: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
          * FillRequestSchema
          * @description 填充请求体
          */
@@ -25014,6 +26376,243 @@ export interface components {
              * @default
              */
             content_summary: string;
+        };
+        /**
+         * EvidenceCaseListsOut
+         * @description 案件下全部清单摘要。`case_name` 一并回填，前端不必再查一次案件。
+         */
+        EvidenceCaseListsOut: {
+            /** Case Id */
+            case_id: number;
+            /** Case Name */
+            case_name: string;
+            /** Lists */
+            lists: components["schemas"]["EvidenceListSummaryOut"][];
+        };
+        /**
+         * EvidenceListSummaryOut
+         * @description 单张证据清单的摘要（含体检红/黄计数，够列表页直接用）。
+         */
+        EvidenceListSummaryOut: {
+            /** Id */
+            id: number;
+            /** List Type */
+            list_type: string;
+            /** Title */
+            title: string;
+            /** Order */
+            order: number;
+            /** Total Pages */
+            total_pages: number;
+            /** Start Page */
+            start_page: number;
+            /** End Page */
+            end_page: number;
+            /** Start Order */
+            start_order: number;
+            /** Item Count */
+            item_count: number;
+            /** Has Merged Pdf */
+            has_merged_pdf: boolean;
+            /** Page Range Display */
+            page_range_display: string;
+            /** Order Range Display */
+            order_range_display: string;
+            /** Audit Red */
+            audit_red: number;
+            /** Audit Yellow */
+            audit_yellow: number;
+        };
+        /**
+         * EvidenceItemOut
+         * @description 单条证据明细。
+         *
+         *     `has_file` 单独给一个布尔：前端判「有没有证据文件」不必解析
+         *     `file_name`/`file_size` 这对旧字段，也避免把文件 URL 塞进出参。
+         *
+         *     OCR 全文不回传：一份清单可能几十条、每条几百 KB，整页响应会被撑爆；
+         *     体检在服务端已经拿到全文，前端只需要 `ocr_chars` 显示「已识别 N 字」。
+         */
+        EvidenceItemOut: {
+            /** Id */
+            id: number;
+            /** Order */
+            order: number;
+            /** Name */
+            name: string;
+            /** Purpose */
+            purpose: string;
+            /** File Name */
+            file_name: string;
+            /** File Size */
+            file_size: number;
+            /** Page Count */
+            page_count: number;
+            /** Page Start */
+            page_start?: number | null;
+            /** Page End */
+            page_end?: number | null;
+            /** Page Range Display */
+            page_range_display: string;
+            /** Direction */
+            direction: string;
+            /** Evidence Type */
+            evidence_type: string;
+            /** Original Status */
+            original_status: string;
+            /** Original Location */
+            original_location: string;
+            /** Source Channel */
+            source_channel: string;
+            /** Three Properties */
+            three_properties?: {
+                [key: string]: unknown;
+            };
+            /** Cross Examination */
+            cross_examination?: {
+                [key: string]: unknown;
+            };
+            /** File Hash */
+            file_hash: string;
+            /** Ocr Chars */
+            ocr_chars: number;
+            /** Has File */
+            has_file: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * EvidenceListDetailOut
+         * @description 单张清单 + 其全部明细。
+         *
+         *     字段 `list` 与内置 `list` 同名，所以 `items` 的注解必须写在它前面：mypy 按类体顺序解析
+         *     类作用域，写在后面会把同名的字段当成类型（报 `is not valid as a type`）。
+         */
+        EvidenceListDetailOut: {
+            /** Case Id */
+            case_id: number;
+            /** Case Name */
+            case_name: string;
+            /** Items */
+            items: components["schemas"]["EvidenceItemOut"][];
+            list: components["schemas"]["EvidenceListSummaryOut"];
+        };
+        /**
+         * AuditFindingOut
+         * @description 一条体检发现。`item_id` 为空表示问题落在清单级（如缺合并 PDF）。
+         */
+        AuditFindingOut: {
+            /** Code */
+            code: string;
+            /** Severity */
+            severity: string;
+            /** Item Id */
+            item_id?: number | null;
+            /** Title */
+            title: string;
+            /** Detail */
+            detail: string;
+        };
+        /**
+         * EvidenceAuditOut
+         * @description 清单体检结果：红/黄计数 + 全部发现。
+         */
+        EvidenceAuditOut: {
+            /** List Id */
+            list_id: number;
+            /** Red */
+            red: number;
+            /** Yellow */
+            yellow: number;
+            /** Findings */
+            findings: components["schemas"]["AuditFindingOut"][];
+        };
+        /**
+         * EvidenceItemIn
+         * @description 新增证据明细的入参。
+         */
+        EvidenceItemIn: {
+            /** Name */
+            name: string;
+            /** Purpose */
+            purpose: string;
+            /**
+             * Evidence Type
+             * @default
+             */
+            evidence_type: string;
+            /**
+             * Direction
+             * @default
+             */
+            direction: string;
+            /**
+             * Original Status
+             * @default
+             */
+            original_status: string;
+            /**
+             * Original Location
+             * @default
+             */
+            original_location: string;
+            /**
+             * Source Channel
+             * @default
+             */
+            source_channel: string;
+        };
+        /**
+         * EvidenceItemPatchIn
+         * @description 修改证据明细的入参：只处理 PATCH 里**显式传了**的字段。
+         */
+        EvidenceItemPatchIn: {
+            /** Name */
+            name?: string | null;
+            /** Purpose */
+            purpose?: string | null;
+            /** Evidence Type */
+            evidence_type?: string | null;
+            /** Direction */
+            direction?: string | null;
+            /** Original Status */
+            original_status?: string | null;
+            /** Original Location */
+            original_location?: string | null;
+            /** Source Channel */
+            source_channel?: string | null;
+            /** Three Properties */
+            three_properties?: {
+                [key: string]: unknown;
+            } | null;
+            /** Cross Examination */
+            cross_examination?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * OkOut
+         * @description 无回参的写操作（删除）结果。
+         */
+        OkOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
         };
         /** MessageResponse */
         MessageResponse: {
@@ -37002,6 +38601,70 @@ export interface operations {
             };
         };
     };
+    apps_contracts_api_oa_backfill_bot_api_get_oa_backfill_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaBackfillBotOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_oa_backfill_bot_api_save_oa_backfill_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OaBackfillBotIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaBackfillBotOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_oa_backfill_bot_api_run_oa_backfill_bot: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaBackfillBotRunOut"];
+                };
+            };
+        };
+    };
     apps_contracts_api_intake_api_intake_options_view: {
         parameters: {
             query?: never;
@@ -37053,6 +38716,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IntakeAnalyzeOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_conflict_api_check_contract_conflicts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConflictCheckIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_contracts_api_fee_clause_api_draft_fee_clause: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FeeClauseDraftIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeeClauseDraftOut"];
                 };
             };
         };
@@ -37943,6 +39652,92 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_automation_api_automation_report_api_list_automation_reports: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationReportListOut"];
+                };
+            };
+        };
+    };
+    apps_automation_api_automation_report_api_ack_all_automation_reports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationReportAckOut"];
+                };
+            };
+        };
+    };
+    apps_automation_api_automation_report_api_ack_automation_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationReportAckOut"];
+                };
+            };
+        };
+    };
+    apps_automation_api_automation_report_api_delete_automation_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationReportAckOut"];
+                };
             };
         };
     };
@@ -40495,6 +42290,124 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubmitToSmsOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_archive_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveMessageOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_file_message_to_case: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileToCaseOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_list_returned_filings: {
+        parameters: {
+            query?: {
+                status?: string;
+                case_id?: number | null;
+                message_ids?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReturnedFilingListOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_confirm_returned_filing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                filing_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReturnedFilingConfirmIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReturnedFilingOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_browse_folders: {
+        parameters: {
+            query?: {
+                path?: string;
+                source_id?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FolderBrowseOut"];
                 };
             };
         };
@@ -43334,6 +45247,247 @@ export interface operations {
             };
         };
     };
+    apps_documents_api_preservation_renewal_api_extract_renewal_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Files */
+                    files: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RenewalDraft"];
+                };
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_extract_renewal_draft_stream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Files */
+                    files: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_diff_renewal_parties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenewalDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartyDiffListOut"];
+                };
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_sync_renewal_parties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PartySyncIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartySyncOut"];
+                };
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_render_renewal_draft: {
+        parameters: {
+            query?: {
+                record_id?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenewalDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_render_renewal_draft_attached: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Draft */
+                    draft: string;
+                    /** Record Id */
+                    record_id?: number | null;
+                    /**
+                     * Files
+                     * @default []
+                     */
+                    files?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_list_renewal_records: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RenewalRecordListOut"];
+                };
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_get_renewal_record_draft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                record_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RenewalDraft"];
+                };
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_download_renewal_record: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                record_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_delete_renewal_record: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                record_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_documents_api_case_template_download_api_download_case_template: {
         parameters: {
             query?: never;
@@ -43698,6 +45852,178 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AICrossExamResponse"];
+                };
+            };
+        };
+    };
+    apps_evidence_api_evidence_case_api_list_case_evidence_lists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceCaseListsOut"];
+                };
+            };
+        };
+    };
+    apps_evidence_api_evidence_case_api_get_evidence_list_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                list_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceListDetailOut"];
+                };
+            };
+        };
+    };
+    apps_evidence_api_evidence_case_api_get_evidence_list_audit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                list_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceAuditOut"];
+                };
+            };
+        };
+    };
+    apps_evidence_api_evidence_case_api_create_evidence_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                list_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvidenceItemIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceItemOut"];
+                };
+            };
+        };
+    };
+    apps_evidence_api_evidence_case_api_delete_evidence_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkOut"];
+                };
+            };
+        };
+    };
+    apps_evidence_api_evidence_case_api_update_evidence_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvidenceItemPatchIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceItemOut"];
+                };
+            };
+        };
+    };
+    apps_evidence_api_evidence_case_api_replace_evidence_item_file: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * File
+                     * Format: binary
+                     */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceItemOut"];
                 };
             };
         };

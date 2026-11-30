@@ -342,12 +342,12 @@ class HttpFilingMixin:  # pragma: no cover
         payload[_project_field_name("is_publicgood")] = case_info.is_publicgood
         payload[_project_field_name("is_factory")] = case_info.is_factory
         payload[_project_field_name("is_secret")] = case_info.is_secret
-        # 2026-11-23 审计修复：原先这里把每一份立案都硬编码成「加急=是」并附伪造理由
-        # 「着急将合同盖章拿给客户付款」，导致律所 OA 里持续出现不实数据。
-        # CaseInfo 目前没有加急相关字段，正确做法是「默认不加急、理由留空」；
-        # 真正的加急需由调用方显式传入，不许默认伪造。
-        payload[_project_field_name("is_emergency")] = "0"
-        payload[_project_field_name("urgentmemo")] = ""
+        # 是否加急 / 理由：旧实现硬编码在本文件里（2026-11-23 审计 P08-02 删过一次），
+        # 2026-11-30 产品确认恢复「默认加急」但改成显式字段：值由 adapter 从
+        # SystemConfig 读入 CaseInfo，不加急时理由强制留空。
+        is_emergency = case_info.is_emergency or "0"
+        payload[_project_field_name("is_emergency")] = is_emergency
+        payload[_project_field_name("urgentmemo")] = case_info.urgentmemo if is_emergency == "1" else ""
         payload[_project_field_name("isunion")] = case_info.isunion
         payload[_project_field_name("isforeigncoop")] = case_info.isforeigncoop
 

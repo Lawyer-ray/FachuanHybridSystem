@@ -24,9 +24,40 @@ _CASE_LIST_URL = "https://ims.jtn.com/project/index.aspx?FirstModel=PROJECT&Seco
 _BASE_URL = "https://ims.jtn.com/project"
 _DETAIL_URL_TEMPLATE = "{base}/projectView.aspx?keyid={keyid}&FirstModel=PROJECT&SecondModel=PROJECT002"
 _NAME_SEARCH_HTTP_ATTEMPTS = 2
+# 按名称查询最多翻几页：同前缀案件占满第 1 页时，精确同名往往在后面几页
+_NAME_SEARCH_MAX_PAGES = 5
 _SEARCH_CASE_NO_FIELD = "ctl00$ctl00$mainContentPlaceHolder$projmainPlaceHolder$project_no"
 _SEARCH_CASE_NAME_FIELD = "ctl00$ctl00$mainContentPlaceHolder$projmainPlaceHolder$project_name"
 _SEARCH_CURRENT_PAGE_FIELD = "currentPage"
+#: ASP.NET WebForms 回传必须原样带回的隐藏域（缺一个就可能被当成非法回发）
+_VIEWSTATE_FIELD = "__VIEWSTATE"
+_VIEWSTATE_GENERATOR_FIELD = "__VIEWSTATEGENERATOR"
+
+
+def _build_name_search_payload(
+    *,
+    form_payload: dict[str, str],
+    field_name: str,
+    keyword: str,
+    page: int,
+) -> dict[str, str]:
+    """构造「按名称搜 OA」的最小回传载荷。
+
+    只带 viewstate / 页码 / 关键词：列表页表单里的其余字段都是**筛选条件**，
+    带上去等于把默认筛选（尤其是 ``project_qryType="MY"``）叠进查询，
+    结果是所有关键词都返回 0 条。与 ``case_guid`` 按案号查 GUID 的载荷同口径。
+    """
+    payload: dict[str, str] = {}
+    viewstate = form_payload.get(_VIEWSTATE_FIELD)
+    if viewstate is not None:
+        payload[_VIEWSTATE_FIELD] = viewstate
+    generator = form_payload.get(_VIEWSTATE_GENERATOR_FIELD)
+    if generator is not None:
+        payload[_VIEWSTATE_GENERATOR_FIELD] = generator
+    payload[_SEARCH_CURRENT_PAGE_FIELD] = str(page)
+    payload[field_name] = keyword
+    return payload
+
 
 # 等待时间（秒）
 _SHORT_WAIT = 0.5
@@ -195,28 +226,67 @@ class JtnHttpClientMixin:
     # ------------------------------------------------------------------
     # HTTP 按名称查询
     # ------------------------------------------------------------------
-    async def _search_cases_by_name_via_http(self: Any, *, keyword: str, limit: int) -> list[OAListCaseCandidate]:
+    async def _search_cases_by_name_via_http(
+        self: Any,
+        *,
+        keyword: str,
+        limit: int,
+        max_pages: int = _NAME_SEARCH_MAX_PAGES,
+    ) -> list[OAListCaseCandidate]:
         try:
             client, form_state = await self._ensure_name_search_http_session()
-            payload = dict(form_state.payload)
 
-            field_name = self._resolve_case_name_field(payload)
+            field_name = self._resolve_case_name_field(form_state.payload)
             if not field_name:
                 logger.warning("未找到案件名称查询字段，跳过 HTTP 按名称查询")
                 return []
 
-            payload[field_name] = keyword
-            payload[_SEARCH_CURRENT_PAGE_FIELD] = "1"
+            effective_limit = max(1, int(limit))
+            page_limit = max(1, int(max_pages))
+            candidates: list[OAListCaseCandidate] = []
+            seen_keys: set[tuple[str, str]] = set()
 
-            response = await client.post(form_state.action_url, data=payload)
-            response.raise_for_status()
-            self._name_search_form_state = await self._extract_form_state(
-                html_text=response.text,
-                base_url=str(response.url),
-                client=client,
-            )
-            candidates = html_parser.extract_case_candidates_from_search_html(response.text)
-            return self._rank_name_candidates(keyword=keyword, candidates=candidates, limit=limit)  # type: ignore[no-any-return]
+            for page in range(1, page_limit + 1):
+                # 每页都用上一页响应刷新出的表单状态重建 payload，保证 __VIEWSTATE 最新。
+                # **只带 viewstate + 页码 + 目标关键词**（与 case_guid 按案号查 GUID 同口径）。
+                #
+                # 为什么不能 `dict(form_state.payload)` 全量复制：列表页表单带一堆默认筛选，
+                # 其中 `project_qryType` 默认值就是 "MY"（只看“我经办的”），还有
+                # `project_format_sdate/edate`（默认空）、`project_status`、`project_category_id` 等。
+                # 全量带上 = 每次搜名称都在“我经办的”窗口里搜，而 OA 可见性本身已按凭证
+                # 账号过滤过；两层叠加的结果是**所有关键词都返回 0 条**（2026-11-30 实测：
+                # 用某律师凭证按案号 20XXGZM0365 能唯一命中，按名称“某公司”却 0 条，
+                # 差异就来自这一个 MY）。
+                payload = _build_name_search_payload(
+                    form_payload=form_state.payload,
+                    field_name=field_name,
+                    keyword=keyword,
+                    page=page,
+                )
+
+                response = await client.post(form_state.action_url, data=payload)
+                response.raise_for_status()
+
+                form_state = await self._extract_form_state(
+                    html_text=response.text,
+                    base_url=str(response.url),
+                    client=client,
+                )
+                self._name_search_form_state = form_state
+
+                page_candidates = html_parser.extract_case_candidates_from_search_html(response.text)
+                for candidate in page_candidates:
+                    unique_key = (candidate.keyid, candidate.case_no)
+                    if unique_key in seen_keys:
+                        continue
+                    seen_keys.add(unique_key)
+                    candidates.append(candidate)
+
+                # 本页候选不足 limit（含 0 条）说明已经到底，继续翻只会白打请求
+                if len(page_candidates) < effective_limit:
+                    break
+
+            return self._rank_name_candidates(keyword=keyword, candidates=candidates, limit=effective_limit)  # type: ignore[no-any-return]
         except Exception:
             await self._reset_name_search_http_session()
             raise

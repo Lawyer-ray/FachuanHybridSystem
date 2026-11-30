@@ -122,3 +122,4 @@ class ChatPlatform(models.TextChoices):
     WECHAT_WORK = "wechat_work", "企业微信"
     TELEGRAM = "telegram", "Telegram"
     SLACK = "slack", "Slack"
+    WECHAT_LOCAL = "wechat_local", "微信（本机）"

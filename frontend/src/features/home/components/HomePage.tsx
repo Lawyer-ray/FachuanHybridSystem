@@ -18,6 +18,7 @@ import { InboxCard } from './InboxCard'
 import { QuickAdd } from './QuickAdd'
 import { PendingIntakeCard } from '@/features/payment-intake'
 import { PendingInvoicesCard } from '@/features/invoice-intake'
+import { AutomationReportsCard } from '@/features/automation-report'
 import { CardHead } from '@/components/shared/CardHead'
 import { PANEL } from '@/components/shared/panel-styles'
 import { PendingSyncButton } from './PendingSyncButton'
@@ -241,6 +242,11 @@ export function HomePage() {
               onOpenEvent={openEvent}
               onToggleComplete={toggleComplete}
             />
+            {/* 机器人汇报：所有自动化机器人当天的结果，一行一台。自己拉数据，**不参与**
+                上面那套 loading / error 判断（无汇报、加载中、失败都整块不渲染）。
+                位置在「今日」之下、「待认领」之上：先看人今天要做什么，再看机器
+                替人做成了什么、哪里挂了。 */}
+            <AutomationReportsCard />
             {/* 待认领（款项 + 发票）：财务给我发了东西、等我确认，比消息优先级高，放收件箱之上。
 
                 **一个外壳两张卡内容**（用户要求"节约空间"）：外层 section + CardHead 由

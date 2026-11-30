@@ -1,0 +1,70 @@
+"""合同利冲检索（新建项目前先问一句：这个人 / 这家公司跟本所是否已经有利冲）。
+
+链路边界：
+
+- ``jtn``：律所 OA 利冲接口的 HTTP 直连（精确检索 + 名称变体 + 账号级 cookie），
+  只管「把名字换成 OA 案件行」，不做任何判定；
+- ``verdict``：判定引擎（纯逻辑），把 OA 案件行收成「本所客户 / 案中他方 + 未结 / 已结」，
+  给出 ``block / approve / review / none / unknown`` 五档结论；
+- ``service``：编排（用发起人的凭证 → 逐个名称查 → 去重 → 出结论），
+  并把可预期的外部失败归一成 ``unknown`` 降级结论。
+
+三条红线：
+
+1. 只用精确检索。模糊一次能返回上万条，既打不动 OA 也没法判定。
+2. 没登录态就抛域异常，**不返回空结论**：没查成 ≠ 没冲突。
+3. 日志 / 异常里不出现 cookie 与密码。
+"""
+
+from __future__ import annotations
+
+from .jtn import (
+    JTN_OA_SITE_NAME,
+    JtnConflictClient,
+    JtnConflictError,
+    JtnConflictRequestError,
+    JtnCookieMissingError,
+    cookie_file_path,
+    load_jtn_cookies,
+    name_variants,
+)
+from .service import ConflictQueryClient, ContractConflictCheckService
+from .verdict import (
+    ConflictCheckResult,
+    ConflictHit,
+    ConflictProjectRow,
+    ConflictVerdict,
+    HitRole,
+    classify_role,
+    decide,
+    degraded_result,
+    is_natural_person_name,
+    is_status_open,
+    merge_hits,
+    to_hit,
+)
+
+__all__ = [
+    "JTN_OA_SITE_NAME",
+    "ConflictCheckResult",
+    "ConflictHit",
+    "ConflictProjectRow",
+    "ConflictQueryClient",
+    "ConflictVerdict",
+    "ContractConflictCheckService",
+    "HitRole",
+    "JtnConflictClient",
+    "JtnConflictError",
+    "JtnConflictRequestError",
+    "JtnCookieMissingError",
+    "classify_role",
+    "cookie_file_path",
+    "decide",
+    "degraded_result",
+    "is_natural_person_name",
+    "is_status_open",
+    "load_jtn_cookies",
+    "merge_hits",
+    "name_variants",
+    "to_hit",
+]

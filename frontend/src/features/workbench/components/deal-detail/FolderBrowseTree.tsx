@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, CornerLeftUp, FolderClosed, Loader2 } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
-import { browseContractFolders } from '../../api'
+import { browseCaseFolders, browseContractFolders, type FolderOwnerKind } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 
 /**
@@ -32,12 +32,18 @@ import { workbenchKeys } from '../../hooks/use-workbench-data'
  * 没有「旧列表卸载 → 渲染一行读取中… → 新列表出现」的空帧，也就不会闪。
  */
 export function FolderBrowseTree({
+  kind = 'contract',
   rootPath,
   selectedPath,
   onSelect,
   onNavigateUp,
   navigating = false,
 }: {
+  /**
+   * 绑的是哪一类对象 → 走哪个 `folder-browse` 端点。
+   * 合同侧是管理员口径、案件侧登录即可，选错了非管理员律师会直接 403。
+   */
+  kind?: FolderOwnerKind
   /** 树的根（绝对路径；null = 后端默认起点 ~/Downloads） */
   rootPath: string | null
   /** 当前选中的目录（要绑定的那一层） */
@@ -53,7 +59,8 @@ export function FolderBrowseTree({
       {/* 换根即重挂：展开态属于某一层，换根后旧的展开位置没有意义。
           重挂安全的前提是「目标层的数据已在缓存」——否则新一层会先渲染 pending（见文件头） */}
       <BrowseLevel
-        key={rootPath ?? 'default'}
+        key={kind + '|' + (rootPath ?? 'default')}
+        kind={kind}
         path={rootPath}
         depth={0}
         selectedPath={selectedPath}
@@ -66,7 +73,13 @@ export function FolderBrowseTree({
 }
 
 /** 某一层：拉这一层的子目录并渲染；子层由 BrowseNode 展开时再挂一个 BrowseLevel */
+/** 按对象类型选浏览端点（合同 / 案件） */
+function browseFor(kind: FolderOwnerKind) {
+  return kind === 'case' ? browseCaseFolders : browseContractFolders
+}
+
 function BrowseLevel({
+  kind,
   path,
   depth,
   selectedPath,
@@ -74,6 +87,7 @@ function BrowseLevel({
   onNavigateUp,
   navigating,
 }: {
+  kind: FolderOwnerKind
   path: string | null
   depth: number
   selectedPath: string
@@ -84,7 +98,7 @@ function BrowseLevel({
   const qc = useQueryClient()
   const q = useQuery({
     queryKey: workbenchKeys.folderBrowse(path),
-    queryFn: () => browseContractFolders(path),
+    queryFn: () => browseFor(kind)(path),
     staleTime: 60_000,
     retry: false,
   })
@@ -101,10 +115,10 @@ function BrowseLevel({
     if (!parentPath) return
     void qc.prefetchQuery({
       queryKey: workbenchKeys.folderBrowse(parentPath),
-      queryFn: () => browseContractFolders(parentPath),
+      queryFn: () => browseFor(kind)(parentPath),
       staleTime: 60_000,
     })
-  }, [qc, parentPath])
+  }, [qc, parentPath, kind])
 
   if (q.isPending) {
     return (
@@ -163,6 +177,7 @@ function BrowseLevel({
         d.entries.map((e) => (
           <BrowseNode
             key={e.path}
+            kind={kind}
             entry={e}
             depth={depth}
             selectedPath={selectedPath}
@@ -177,6 +192,7 @@ function BrowseLevel({
 }
 
 function BrowseNode({
+  kind,
   entry,
   depth,
   selectedPath,
@@ -184,6 +200,7 @@ function BrowseNode({
   onNavigateUp,
   navigating,
 }: {
+  kind: FolderOwnerKind
   entry: { name: string; path: string }
   depth: number
   selectedPath: string
@@ -242,6 +259,7 @@ function BrowseNode({
       {open && (
         <div className="ml-[10px] border-l border-border-light pl-1.5">
           <BrowseLevel
+            kind={kind}
             path={entry.path}
             depth={depth + 1}
             selectedPath={selectedPath}

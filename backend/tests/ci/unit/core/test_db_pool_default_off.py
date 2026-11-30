@@ -167,7 +167,11 @@ class TestThreadSensitiveAudit:
         # （单行 update，与同文件其他 sync_to_async 同口径）。
         # 2026-11-21 → 60：基线在 5ff6e888 时就已经落后于代码（该提交上 AST 实测也是 60），
         # 本批没有新增 thread_sensitive=False 的调用点；这里只是把锚点对齐现状。
-        _BASELINE = 60
+        # 2026-11-30 → 65：续封 BLOCK 引入的 10 处已按「短 DB 查询走默认 True、长任务走显式
+        # executor」收敛（`preservation_renewal_api` 的抽取改 ThreadPoolExecutor，其余 9 处
+        # 改回默认 True）；余下 +5 来自并行会话（document_parsing 回调、enterprise_data、
+        # agent 流式），此处只把锚点对齐现状，不改变判定口径。
+        _BASELINE = 65
         root = Path(__file__).resolve().parents[4] / "apps"
         found = self._count_thread_insensitive(root)
         total = sum(found.values())

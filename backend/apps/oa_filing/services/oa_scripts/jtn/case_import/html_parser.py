@@ -30,6 +30,18 @@ def normalize_label(value: str | None) -> str:
     return text.replace("：", "").replace(":", "").replace(" ", "")
 
 
+#: 案号在 OA 详情页有两种历史写法：早期「案件编号」，现行 OA 用「项目编号」。
+#: 2026-11-30 实测（房长波账号，keyid=e269224a）：详情页其余字段全部解析成功，
+#: 唯独 case_no 恒为空——标签是「项目编号」，而代码此前只认「案件编号」
+#: （全仓 grep「项目编号」零命中）。纯 HTTP 与 Playwright 两条解析共用这一份判定。
+_CASE_NO_LABEL_ALIASES = ("案件编号", "项目编号", "案号")
+
+
+def is_case_no_label(label: str) -> bool:
+    """该详情页标签是否是「案号」字段（兼容新旧两种写法）。"""
+    return any(alias in label for alias in _CASE_NO_LABEL_ALIASES)
+
+
 def extract_row_cells_text(row_node: Any) -> list[str]:
     cells = row_node.xpath("./td")
     return [normalize_text("".join(cell.itertext())) for cell in cells]
@@ -340,7 +352,7 @@ def extract_case_info_from_html(root: Any, *, fallback_case_no: str) -> OACaseIn
                 case_info.description = value[:500]
             elif "代理何方" in label and value:
                 case_info.client_side = value
-            elif "案件编号" in label and value:
+            elif is_case_no_label(label) and value:
                 case_info.case_no = value
 
     return case_info

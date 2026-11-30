@@ -172,13 +172,20 @@ def main() -> int:
         stat_text = page.locator("main").inner_text()
         check("统计栏出现", "7 日内" in stat_text and "个庭" in stat_text)
 
-        # 6. 快捷工具坞四张卡
+        # 6. 快捷工具坞三张卡（要素式转换与 DOC 转 DOCX 合并成一张，卡头切换，
+        #    两个模式名都还在页面上——点另一段才切过去）
         for title in ["收法院短信", "要素式转换", "DOC 转 DOCX", "LPR 利息"]:
             check(f"工具卡：{title}", page.get_by_text(title, exact=True).count() >= 1)
+        check("转换卡合并为一张", page.get_by_test_id("doc-tool-card").count() == 1)
 
-        # 7. 要素式转换的下拉从后端拿到模板（不是空壳）
-        sel = page.locator("select").first
-        options = sel.locator("option").count()
+        # 7. 要素式转换的文书类型从后端拿到候选（不是空壳）
+        #    原生 select 早被可搜索组合框替换，所以按组合框的交互去数 option
+        card = page.get_by_test_id("doc-tool-card")
+        card.get_by_role("button", name="选择文书类型").click()
+        page.wait_for_timeout(800)
+        options = card.get_by_role("option").count()
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
         check("要素式转换模板已加载", options > 1, f"{options} 个 option")
 
         # 8. 右栏「收件箱」拉到最近消息（同样在页面内带 token 访问）
@@ -664,12 +671,41 @@ SQUASH_DETECT_JS = r"""() => {
 }"""
 
 
-def _tool_card(page, title: str):
-    """按卡片标题定位一张工具卡（卡片标题在 .th 里的 .tn）。
-    不能用端点注释文本定位——它被 CSS truncate 了，has_text 匹配不到。"""
-    return page.locator(
-        f"xpath=//div[contains(@class,'flex flex-col')][.//div[normalize-space(text())='{title}']]"
-    ).last
+def _doc_tool_card(page):
+    """文书转换合并卡（要素式 / DOC 转 DOCX 共用一个卡位，卡头切换）。
+
+    以前按卡片标题文本定位，合并后标题位换成了两段式切换器，"要素式转换" 只是
+    切换器里的一段、不再是一个独立标题 div——文本 xpath 会先命中切换器本身。
+    改用 `data-testid`（ToolShell 的 testId），模式另由 aria-pressed 表达。"""
+    return page.get_by_test_id("doc-tool-card")
+
+
+def _close_open_dialog(page) -> None:
+    """先关掉还开着的模态弹窗。
+
+    Radix 弹窗会给背景挂 aria-hidden，`get_by_role` 只认无障碍树——上一步的
+    转换结果弹窗（成功/失败都停在"转换完成/转换失败"上等人看）不关，
+    下一步按角色找卡片会一直等到超时。"""
+    if page.locator("[role=dialog]").count() > 0:
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(400)
+
+
+def _pick_doc_tool_mode(page, card, label: str) -> None:
+    """切到指定模式（已是该模式时为空操作，可安全重复调用）。"""
+    _close_open_dialog(page)
+    btn = card.get_by_role("button", name=label, exact=True)
+    if btn.get_attribute("aria-pressed") != "true":
+        btn.click()
+
+
+def _pick_convert_template(page, card, keyword: str) -> None:
+    """在要素式转换里按关键词选文书类型（可搜索组合框：点开 → 搜索 → 点第一条候选）。"""
+    card.get_by_role("button", name="选择文书类型").click()
+    page.get_by_label("搜索文书类型").fill(keyword)
+    page.wait_for_timeout(400)
+    card.get_by_role("option").first.click()
+    page.wait_for_timeout(200)
 
 
 def run_doc_convert(page) -> tuple[bool, str]:
@@ -678,12 +714,14 @@ def run_doc_convert(page) -> tuple[bool, str]:
     if not FIXTURE.exists():
         return False, f"缺少测试夹具 {FIXTURE}（应随仓库提交）"
     try:
-        card = _tool_card(page, "要素式转换")
-        card.locator("select").first.select_option("mjjdqsz")  # 民间借贷起诉状
+        card = _doc_tool_card(page)
+        _pick_doc_tool_mode(page, card, "要素式转换")
+        _pick_convert_template(page, card, "民间借贷")  # 民间借贷起诉状
         card.locator("input[type=file]").set_input_files(str(FIXTURE))
         # 转换是同步返回二进制（后端约 6s），成功后前端触发 <a download>
         with page.expect_download(timeout=120_000) as dl:
-            card.get_by_role("button", name="转换").click()
+            # exact=True：卡头切换器里还有个「要素式转换」，子串匹配会同时命中两个
+            card.get_by_role("button", name="转换", exact=True).click()
         download = dl.value
         name = download.suggested_filename
         tmp = Path(tempfile.mkdtemp(prefix="e2e-convert-")) / name
@@ -708,7 +746,8 @@ def run_doc_to_docx(page) -> tuple[bool, str]:
     if not FIXTURE.exists():
         return False, f"缺少测试夹具 {FIXTURE}"
     try:
-        card = _tool_card(page, "DOC 转 DOCX")
+        card = _doc_tool_card(page)
+        _pick_doc_tool_mode(page, card, "DOC 转 DOCX")
         tmpdir = Path(tempfile.mkdtemp(prefix="e2e-d2x-"))
         fake_doc = tmpdir / "sample.doc"
         shutil.copyfile(FIXTURE, fake_doc)

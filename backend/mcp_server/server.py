@@ -170,6 +170,7 @@ from mcp_server.tools import (
     extract_document_text,
     extract_pdf_pages,
     extract_recording,
+    extract_renewal_draft,
     extract_template_placeholders,
     fetch_url,
     fill_templates,
@@ -322,6 +323,7 @@ from mcp_server.tools import (
     list_recordings,
     list_reminder_types,
     list_reminders_by_target,
+    list_renewal_records,
     list_research_results,
     list_scan_subfolders,
     list_scheduled_tasks,
@@ -364,12 +366,14 @@ from mcp_server.tools import (
     remove_contract_party,
     rename_inbox_attachment,
     rename_material_group,
+    render_renewal_application,
     reorder_archive_materials,
     reorder_evidence_items,
     reorder_screenshots,
     reset_and_resync_case_materials,
     reset_extract_recording,
     reset_performance_metrics,
+    resolve_renewal_window,
     restore_memory,
     resubmit_task,
     retry_sms_processing,
@@ -428,6 +432,7 @@ from mcp_server.tools import (
     update_property_clue,
     update_recording,
     update_reminder,
+    update_renewal_draft,
     update_screenshot,
     update_supplementary_agreement,
     update_system_configs,
@@ -1090,6 +1095,13 @@ _t(download_power_of_attorney)
 _t(download_preservation_application)
 _t(download_delay_delivery_application)
 _t(download_full_preservation_package)
+
+# 续封申请书（上传文书→识别要素→渲染 docx）
+_t(extract_renewal_draft)
+_t(update_renewal_draft)
+_t(resolve_renewal_window)
+_t(render_renewal_application)
+_t(list_renewal_records)
 
 # 外部模板
 _t(analyze_template)

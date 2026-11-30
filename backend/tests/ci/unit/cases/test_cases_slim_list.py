@@ -28,8 +28,10 @@ from apps.testing.factories import CaseFactory, CaseLogFactory, ClientFactory, C
 LIST_URL = "/api/v1/cases/cases"
 CASE_COUNT = 5
 
-# CaseOut 的完整键集（21 个）。列表页消费方（bank-litigation/types.ts CaseRow）
+# CaseOut 的完整键集（24 个）。列表页消费方（bank-litigation/types.ts CaseRow）
 # 只 Pick 7 个，但**默认响应不能少任何一个**——这是「不改默认行为」的锚点。
+# 2026-11-30 → 24：审级血缘与案组字段（`previous_case_id` / `group_key` / `group_name`）
+# 随案件详情上线进了 CaseOut，锚点同步补齐；判定口径（默认响应 = 全量键集）未变。
 CASE_OUT_KEYS = {
     "id",
     "name",
@@ -45,6 +47,9 @@ CASE_OUT_KEYS = {
     "cause_of_action",
     "current_stage",
     "contract_id",
+    "previous_case_id",
+    "group_key",
+    "group_name",
     "parties",
     "assignments",
     "logs",

@@ -14,7 +14,13 @@
  *
  * 主题：中性灰阶，无 emoji；发送成功静默，失败由 MessageList 的错误行兜底。
  *
- * 拆分记录：ComposerFooter / ComposerQuote / PendingChips / ComposerToolbar、
+ * 布局：输入区自带 `@container`，按**输入区自己的净宽**（不是浏览器视口）在两
+ * 种排法间切换。窄（净宽 < 480px：手机、被拖窄的面板）输入框独占一行、工具条
+ * 落到它下面一行；宽则维持原来「工具条｜输入框｜发送钮」同一行。用容器查询而
+ * 不是 `sm:`：桌面面板最小只有 420px（`usePanelResize` 的 `MIN_WIDTH`），与手机
+ * 同病，媒体查询量不到面板宽度。
+ *
+ * 拆分记录：ComposerFooter / ComposerQuote / PendingChips / ComposerToolbar / ComposerActions、
  * use-composer-submit（submit + handleKeyDown + autoGrow + growTextarea /
  * MAX_COMPOSER_HEIGHT）、use-composer-intake（框选引用 / 选区预填）、
  * use-skill-slash（`/` 菜单取数 + 补全 + 光标复位）。submit 牵动 speech / slash /
@@ -22,7 +28,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowUp, Square, Undo2 } from 'lucide-react'
+import { Undo2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { applyMention, type MentionInsert, type MentionToken } from '../domain'
@@ -36,6 +42,7 @@ import { defaultAgentKind } from '../store/backends'
 import { useCopilot } from '../store'
 import type { CopilotScope } from '../types'
 import { BackgroundRuns } from './BackgroundRuns'
+import { ComposerActions } from './ComposerActions'
 import { ComposerFooter } from './ComposerFooter'
 import { ComposerQuote } from './ComposerQuote'
 import { ComposerToolbar } from './ComposerToolbar'
@@ -49,10 +56,17 @@ const MENTION_LISTBOX_ID = 'composer-mention-listbox'
 /** 流式中的「已插话 N 条」提示条（撤回按钮在前一排，两者共用一行） */
 const STEER_BAR_CLASS = 'mb-1.5 flex items-center gap-1.5 px-1 text-[11.5px] text-muted-foreground'
 const REVOKE_BUTTON_CLASS = 'flex h-6 flex-none items-center gap-1 rounded-[6px] px-1.5 transition-colors hover:bg-secondary hover:text-foreground'
-const QUEUE_ACTION_BUTTON_CLASS =
-  'flex h-7 flex-none items-center rounded-full border border-border bg-secondary/60 px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-40'
-const STOP_BUTTON_CLASS = 'flex h-7 w-7 flex-none items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:opacity-85'
-const SEND_BUTTON_CLASS = 'copilot-send flex h-7 w-7 flex-none items-center justify-center rounded-full disabled:opacity-30 disabled:shadow-none'
+/*
+ * 窄容器的换行阈值是 480px（输入区净宽），写在下面各个 `@min-[480px]:` 类里。
+ *
+ * 这个数来自「同排要多少宽」：工具条（时钟 + 模型摘要 + 附件 + 语音）≈ 220–250px、
+ * 发送钮 32px、三道间距 24px，再给输入框留出能显示一整句占位符的 ~160px，合计
+ * 约 440–470。低于它硬挤，占位符会折成两三行、贴着麦克风竖着排（手机上的实际
+ * 表现）。改工具条按钮数量、或改模型摘要的最大宽度时，回来重算这个数。
+ *
+ * 触摸目标也跟着这一档走：窄容器里图标钮 32px、宽容器回落 28px（鼠标精度高，
+ * 不需要占那么多地方）。
+ */
 
 /**
  * @param steerEnabled 当前后端是否支持运行中插话/追问（`BackendCapabilities.steer`），由
@@ -218,7 +232,8 @@ export function Composer({
   const hasPayload = Boolean(text.trim()) || hasPendingAttachments || Boolean(pendingQuote)
 
   return (
-    <div className="flex-none border-t border-border p-2.5">
+    // `@container`：下面的 @min-[480px] 全部量「输入区净宽」而不是视口宽度
+    <div className="@container flex-none border-t border-border p-2.5">
       {/* 内容限宽居中：与消息栏同宽对齐（两边都走 max-w-6xl，宽度一致不错位） */}
       <div className="mx-auto w-full max-w-6xl">
         {/* 后台还有东西在跑（断线续跑 / 子任务 / 任务式会话）：清单为空时它自己不渲染 */}
@@ -237,7 +252,9 @@ export function Composer({
             </button>
           </div>
         )}
-        <div className="relative flex items-end gap-2 rounded-[14px] border border-border bg-background px-2.5 py-1.5 shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-foreground/30 focus-within:ring-4 focus-within:ring-foreground/10">
+        {/* 窄容器下 flex-wrap 生效：输入框（order-1）+ 发送钮（order-2）在第一排，
+            工具条整排（basis-full）落到第二排；宽容器下三者的 order 复位成 DOM 顺序 */}
+        <div className="relative flex flex-wrap items-end gap-2 rounded-[14px] border border-border bg-background px-2.5 py-1.5 shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-foreground/30 focus-within:ring-4 focus-within:ring-foreground/10">
           {slash.open && !mention.open && (
             <SlashMenu items={slash.items} selectedIndex={slash.index} onHover={slash.setIndex} onSelect={slash.apply} />
           )}
@@ -250,28 +267,34 @@ export function Composer({
               onPick={(target) => mention.pick(target)}
             />
           )}
-          <ComposerToolbar
-            bgMode={bgMode}
-            onToggleBgMode={() => setBgMode((v) => !v)}
-            bgToggleDisabled={streaming || hasPendingAttachments || sending}
-            backends={backends}
-            backendsState={backendsState}
-            answerAgents={answerAgents}
-            answerModels={answerModels}
-            defaultAgentKind={defaultKind}
-            onToggleAnswerAgent={toggleAnswerAgent}
-            onSelectAnswerModel={setAnswerModel}
-            onRefreshBackends={() => void loadBackends()}
-            // 流式中不能改：本轮已开流，改了只会让按钮与已发出的那一轮对不上
-            answerDisabled={streaming || sending}
-            answerHint=""
-            attachDisabled={streaming || uploading || sending}
-            onPickFiles={() => fileInputRef.current?.click()}
-            fileInputRef={fileInputRef}
-            onFilesPicked={addAttachmentFiles}
-            speech={speech}
-            speechBase={text}
-          />
+          {/* 工具条整排换行：窄容器里它再也抢不到输入框的宽度（见文件头「布局」） */}
+          <div
+            data-composer-toolbar
+            className="order-3 flex basis-full shrink-0 items-center gap-1.5 @min-[480px]:order-none @min-[480px]:basis-auto @min-[480px]:gap-2"
+          >
+            <ComposerToolbar
+              bgMode={bgMode}
+              onToggleBgMode={() => setBgMode((v) => !v)}
+              bgToggleDisabled={streaming || hasPendingAttachments || sending}
+              backends={backends}
+              backendsState={backendsState}
+              answerAgents={answerAgents}
+              answerModels={answerModels}
+              defaultAgentKind={defaultKind}
+              onToggleAnswerAgent={toggleAnswerAgent}
+              onSelectAnswerModel={setAnswerModel}
+              onRefreshBackends={() => void loadBackends()}
+              // 流式中不能改：本轮已开流，改了只会让按钮与已发出的那一轮对不上
+              answerDisabled={streaming || sending}
+              answerHint=""
+              attachDisabled={streaming || uploading || sending}
+              onPickFiles={() => fileInputRef.current?.click()}
+              fileInputRef={fileInputRef}
+              onFilesPicked={addAttachmentFiles}
+              speech={speech}
+              speechBase={text}
+            />
+          </div>
           {/* 焦点始终在 textarea（combobox 模式）：菜单只挂 aria-activedescendant。
               不把 role 改成 combobox —— 那会让「按文本框跳转」的读屏用户找不到这个框，
               且既有测试与交互都以 textbox 为准 */}
@@ -284,7 +307,7 @@ export function Composer({
             aria-haspopup="listbox"
             aria-expanded={mention.open}
             aria-controls={mention.open ? MENTION_LISTBOX_ID : undefined}
-            className="max-h-30 min-h-6 flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+            className="order-1 min-w-0 max-h-30 min-h-6 flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground @min-[480px]:order-none"
             onChange={(e) => {
               // 听写中手动改字：以编辑后的全文为新基线，后续听写在其后追加
               if (speech.listening) speech.rebase(e.target.value)
@@ -298,41 +321,19 @@ export function Composer({
             onCompositionStart={onCompositionStart}
             onCompositionEnd={onCompositionEnd}
           />
-          {streaming ? (
-            <div className="flex flex-none items-center gap-1">
-              {steerEnabled && text.trim() && (
-                <>
-                  <button
-                    type="button"
-                    className={QUEUE_ACTION_BUTTON_CLASS}
-                    disabled={steering}
-                    onClick={submit}
-                    aria-label="插话"
-                    title="插话补充指令（当前步骤完成后立即生效，Enter）"
-                  >
-                    插话
-                  </button>
-                  <button
-                    type="button"
-                    className={QUEUE_ACTION_BUTTON_CLASS}
-                    disabled={steering}
-                    onClick={submitFollowUp}
-                    aria-label="追问"
-                    title="本轮结束后自动追问"
-                  >
-                    追问
-                  </button>
-                </>
-              )}
-              <button type="button" className={STOP_BUTTON_CLASS} onClick={stop} aria-label="停止生成" title="停止生成（已生成部分会保留）">
-                <Square className="h-3 w-3 fill-current" />
-              </button>
-            </div>
-          ) : (
-            <button type="button" className={SEND_BUTTON_CLASS} onClick={submit} disabled={uploading || sending || !hasPayload} aria-label={bgMode ? '提交后台任务' : '发送'} title={uploading ? '附件上传中…' : undefined}>
-              <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.5} />
-            </button>
-          )}
+          {/* 发送/停止钮：窄容器里它与输入框同排（order-2），宽容器回到行尾 */}
+          <ComposerActions
+            streaming={streaming}
+            onSubmit={submit}
+            onSubmitFollowUp={submitFollowUp}
+            onStop={stop}
+            steerEnabled={steerEnabled}
+            hasDraft={Boolean(text.trim())}
+            steering={steering}
+            sendDisabled={uploading || sending || !hasPayload}
+            uploading={uploading}
+            bgMode={bgMode}
+          />
         </div>
         <ComposerFooter bgMode={bgMode} compactionEnabled={compactionEnabled} />
       </div>

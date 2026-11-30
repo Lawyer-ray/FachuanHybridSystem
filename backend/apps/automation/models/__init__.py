@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+# Automation Report（机器人汇报）
+from .automation_report import AutomationReport, AutomationReportLevel
+
 # Base (Virtual Models)
 from .base import AutomationTool, NamerTool, TestCourt, TestToolsHub
 
@@ -35,7 +38,13 @@ from .scraper import ScraperTask, ScraperTaskStatus, ScraperTaskType
 # Token Management
 from .token import CourtToken, TokenAcquisitionHistory, TokenAcquisitionStatus
 
+# WeChat Local Delivery
+from .wechat_delivery_job import WeChatDeliveryJob
+
 __all__ = [
+    # Automation Report
+    "AutomationReport",
+    "AutomationReportLevel",
     # Base
     "AutomationTool",
     "NamerTool",
@@ -71,4 +80,6 @@ __all__ = [
     # GSXT
     "GsxtReportStatus",
     "GsxtReportTask",
+    # WeChat Local Delivery
+    "WeChatDeliveryJob",
 ]

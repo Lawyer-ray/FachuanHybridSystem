@@ -55,6 +55,40 @@ export async function bindContractFolder(
 }
 
 /**
+ * 案件所属**合同**文件夹的路径（null = 合同没绑或案件没挂合同）。
+ *
+ * 用来把「绑定案件文件夹」的选择器**直接落在项目文件夹那一层**：律师的卷宗就在
+ * 项目文件夹里，从 `~/Downloads` 一路钻下去纯属折腾。只读，登录即可。
+ */
+export async function getCaseContractFolderPath(caseId: number): Promise<{ folder_path: string | null }> {
+  return casesApi
+    .get(String(caseId) + '/contract-folder-path')
+    .json<{ folder_path: string | null }>()
+}
+
+/**
+ * 手工绑定**案件**文件夹（服务器上的绝对路径）。
+ *
+ * 案件（子项目 / 审级）的卷宗几乎总在**合同文件夹里某一层**（`2026.04.22-[民商事]…`）：
+ * 后端发现路径落在合同文件夹内时会同时记下 `relative_path`，之后合同文件夹改绑，
+ * 案件路径跟着走（`CaseFolderBinding.resolved_folder_path`），所以这里给绝对路径即可。
+ *
+ * 权限口径与合同侧不同：合同侧 POST 是管理员口径，案件侧只要**案件访问权**——
+ * 案件卡上人人可点。
+ */
+export async function bindCaseFolder(
+  caseId: number,
+  folderPath: string,
+  storageType = 'local',
+): Promise<CaseFolderBindingInfo> {
+  return casesApi
+    .post(String(caseId) + '/folder-binding', {
+      json: { folder_path: folderPath, storage_type: storageType },
+    })
+    .json<CaseFolderBindingInfo>()
+}
+
+/**
  * 浏览服务器上的目录（「改绑合同文件夹」的 Finder 式选择器用）。
  *
  * 与 `listFolderEntries` 的区别：那个列**已绑定项目**的树（subpath 相对绑定根），
@@ -66,6 +100,16 @@ export async function browseContractFolders(path?: string | null): Promise<Folde
   return contractFolderApi
     .get('folder-browse', { searchParams: path ? { path } : {} })
     .json<FolderBrowseLevel>()
+}
+
+/**
+ * 同上的**案件口径**版本（`/cases/folder-browse`）。
+ *
+ * 两个端点返回同形，但权限门不同：合同侧是管理员口径，案件侧登录即可。
+ * 绑案件文件夹必须走这个，否则非管理员的律师打不开选择器（403）。
+ */
+export async function browseCaseFolders(path?: string | null): Promise<FolderBrowseLevel> {
+  return casesApi.get('folder-browse', { searchParams: path ? { path } : {} }).json<FolderBrowseLevel>()
 }
 
 /** 绑定文件夹某一层子项（subpath 为空 = 根；非递归、不含隐藏项） */

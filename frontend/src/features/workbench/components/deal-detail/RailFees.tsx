@@ -18,7 +18,7 @@ import {
 import type { WorkbenchDeal } from '../../types'
 import { feeStats } from './detail-domain'
 import { groupsForReview } from './invoice-auto-link'
-import { InvoiceGroupHead, InvoiceRow } from './rail-invoice'
+import { InvoiceApplyButton, InvoiceGroupHead, InvoiceRow } from './rail-invoice'
 import { InvoiceStatusBadge, StatCell, Subhead } from './rail-ui'
 import { KV } from './ui'
 
@@ -37,6 +37,9 @@ import { KV } from './ui'
  * 最后、整组只提示一次（不再逐行重复黄标签）。
  *
  * 整节是拖放目标：拖票悬停时高亮提示落点（传到合同名下）。
+ *
+ * 发票行的行尾挂「申请开票」：票是从 OA 开出来的（admin 财务页同一颗按钮），
+ * 在票这一行旁边就能发起，不必绕去「办理」抽屉。两条链路见 `invoice-oa-open.ts`。
  */
 export function RailFees({
   deal,
@@ -265,8 +268,13 @@ export function RailFees({
         </>
       )}
 
-      {/* 发票：票的档案（重命名后的文件可一键复制直发微信），按收款分组、行内可改挂 */}
-      <Subhead title="发票" count={invoices.length} />
+      {/* 发票：票的档案（重命名后的文件可一键复制直发微信），按收款分组、行内可改挂。
+          行尾「申请开票」= 去 OA 把票开出来；与本行列的票是同一件事，所以不放到节头。 */}
+      <Subhead
+        title="发票"
+        count={invoices.length}
+        action={<InvoiceApplyButton deal={deal} />}
+      />
       {invoicesQ.isError ? (
         /* 读取失败曾被渲染成「没有发票 + 拖入上传」：律师会以为票丢了、再传一遍 */
         <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">

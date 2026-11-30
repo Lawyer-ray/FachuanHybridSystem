@@ -52,7 +52,9 @@ def test_skills_list_and_toggle() -> None:
 
     resp = _patch(client, "/api/v1/agent/skills/web-research", {"enabled": False})
     assert resp.status_code == 200
-    assert resp.json() == {"name": "web-research", "enabled": False}
+    # 2026-11-30：技能对外改用 `key`（`builtin:<name>` / `skill:<uuid>` 统一标识），
+    # PATCH 回包随之变成 {key, enabled}；清单里仍保留 name 供人读。
+    assert resp.json() == {"key": "builtin:web-research", "enabled": False}
 
     # 再查清单：该技能已停用（下一轮对话不再注入）
     body = client.get("/api/v1/agent/skills").json()

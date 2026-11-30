@@ -14,6 +14,7 @@ page_size=20 硬截断）；limit 参数必须被尊重而非静默忽略。
 from __future__ import annotations
 
 import pytest
+from django.http import HttpResponse
 
 from apps.testing.factories import CaseFactory, ClientFactory, ContractFactory, LawyerFactory
 
@@ -82,7 +83,7 @@ class TestCasesLimit:
             patch.object(case_api, "extract_request_context", return_value=ctx),
         ):
             facade.return_value.list_cases.return_value = qs
-            result = await case_api.list_cases(request)
+            result = await case_api.list_cases(request, HttpResponse())
         # 带 offset 后切片显式写成 [offset : offset+limit]，语义与旧 qs[:200] 等价
         assert qs.slices == [slice(0, 200)]
         assert result == []
