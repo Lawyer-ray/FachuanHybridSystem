@@ -140,13 +140,17 @@ export function CaseSection({
         'scroll-mt-[76px] transition-colors duration-700 ' + (highlighted ? 'bg-secondary/50 ' : '')
       }
     >
-      {/* 段头带一条淡底：一段 = 一个审级，头和体靠底色分开才能一眼数清这张卡里有几个程序 */}
-      <div
-        className={
-          'flex flex-wrap items-baseline gap-2.5 py-2 pr-5 pl-2.5 max-[680px]:pr-3.5 ' +
-          (c.done ? 'bg-secondary' : 'bg-secondary/45')
-        }
-      >
+      {/* 段头不铺底色。
+
+          原来这里是 `bg-secondary/45`（已结段 `bg-secondary`），本意是「一段 = 一个审级，
+          靠底色数清卡里有几个程序」。但那条底只盖内容列：左边齐着时间轴列切一刀、右边
+          直抵卡边，看着就像一条凭空浮在标题背后的横条（律师第一眼就问「怎么有根线当
+          背景」）；单段卡片（绝大多数）更是没有要区分的对象，纯噪点。
+
+          段的区分交给两件已经存在的东西：卡内段间的 border-t 分割线，以及已结段
+          **整行**压灰（`DealDetailPage` 的 `c.done && 'bg-secondary/70'`——那一条通栏、
+          连时间轴列一起压，读起来是「这一段翻篇了」，而不是一条底纹）。 */}
+      <div className="flex flex-wrap items-baseline gap-2.5 py-2 pr-5 pl-2.5 max-[680px]:pr-3.5">
         <b
           className={
             'tracking-[-0.015em] ' +
