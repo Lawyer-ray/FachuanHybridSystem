@@ -73,6 +73,16 @@ class ContractServiceAdapter:
         except NotFoundError:
             return False
 
+    def is_contract_active(self, contract_id: int) -> bool:
+        """轻量判定：合同存在且处于可建案状态（`active` / `unsigned`）。
+
+        与 ``validate_contract_active`` **同口径**，但只发一条 ``EXISTS``：后者走
+        ``get_contract_internal`` → 预取当事人/收付款/提醒/指派/补充协议…（实测 9 条查询）。
+        建案成功路径只需要一个布尔值，不该为此把整棵合同树拉一遍
+        （`tests/ci/integration/test_n_plus_one_detection.py` 的 15 条预算是这条的判据）。
+        """
+        return bool(Contract.objects.filter(id=contract_id, status__in=("active", "unsigned")).exists())
+
     def get_contracts_by_ids(self, contract_ids: list[int]) -> list[ContractDTO]:  # pragma: no cover
         contracts = Contract.objects.filter(id__in=contract_ids).prefetch_related("assignments__lawyer__law_firm")
         return [self.dto_assembler.to_dto(c) for c in contracts]

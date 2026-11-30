@@ -134,8 +134,20 @@ class CaseCommandService(PermissionMixin):
         return False
 
     def _validate_contract(self, contract_id: int) -> None:
-        """验证合同存在且处于激活状态。"""
+        """验证合同存在且处于激活状态。
+
+        **先走轻量判定**：`validate_contract_active` 只取一条 contract 行，而
+        `get_contract` 会把当事人/收付款/提醒/指派/补充协议…全都 prefetch 出来（8+ 条查询）。
+        建案成功路径只需要一个「行不行」的答案，没必要为此把整棵合同树拉一遍——
+        只有判定失败、要区分「不存在 / 未激活」时才付那次重查询。
+        """
         if not self._contract_service:
+            return
+        # 先走一条 EXISTS 的轻量判定（同口径），失败时才付重查询去区分错因
+        light = getattr(self._contract_service, "is_contract_active", None)
+        if light is not None and light(contract_id):
+            return
+        if light is None and self._contract_service.validate_contract_active(contract_id):
             return
         contract = self._contract_service.get_contract(contract_id)
         if not contract:
