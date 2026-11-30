@@ -459,3 +459,62 @@ describe('Composer 上下文水位', () => {
     container.remove()
   })
 })
+
+/**
+ * 窄容器布局（手机 390px / 桌面面板拖到最小 420px）：工具条不再抢输入框的宽度。
+ *
+ * 这里断言的是**排法契约**而不是像素（jsdom 不做布局）：输入区自己带 `@container`，
+ * 窄档用 order/basis 把「输入框 + 发送钮」排第一排、工具条整排挪到第二排，宽档
+ * （`@min-[480px]`）全部复位成原来的一行。回归时先看这几个类还在不在，再去浏览器
+ * 里量。为什么不用视口媒体查询：面板可以拖窄，`sm:` 量不到它。
+ */
+describe('Composer 窄容器布局', () => {
+  it('输入区自带容器查询上下文（阈值量的是输入区净宽，不是视口）', () => {
+    const { container } = renderComposer()
+    const root = container.firstElementChild as HTMLElement
+    expect(root.className).toContain('@container')
+    container.remove()
+  })
+
+  it('输入框与发送钮同一排、工具条整排换到下一排（窄档）', () => {
+    const { container } = renderComposer()
+    const box = within(container).getByRole('textbox').parentElement as HTMLElement
+    // 不换行就没有第二排，工具条会继续跟输入框抢宽度
+    expect(box.className).toContain('flex-wrap')
+
+    const textarea = within(container).getByRole('textbox')
+    expect(textarea.className).toContain('order-1')
+    expect(textarea.className).toContain('@min-[480px]:order-none')
+
+    const send = within(container).getByRole('button', { name: '发送' }).parentElement as HTMLElement
+    expect(send.className).toContain('order-2')
+
+    const toolbar = container.querySelector('[data-composer-toolbar]') as HTMLElement
+    expect(toolbar.className).toContain('order-3')
+    // basis-full = 整排占满一行（这一条才是「工具条换行」的关键）
+    expect(toolbar.className).toContain('basis-full')
+    // 宽档复位：不占满行、回到 DOM 顺序（工具条在最前）
+    expect(toolbar.className).toContain('@min-[480px]:basis-auto')
+    expect(toolbar.className).toContain('@min-[480px]:order-none')
+    container.remove()
+  })
+
+  it('窄档图标按钮放到 32px 触摸目标，宽档回落 28px', () => {
+    const { container } = renderComposer()
+    const clock = within(container).getByRole('button', { name: '切换为后台运行' })
+    expect(clock.className).toContain('h-8')
+    expect(clock.className).toContain('@min-[480px]:h-7')
+    container.remove()
+  })
+
+  it('底栏统计组在窄档独占一行（免责声明不被挤成半句）', () => {
+    copilotState.contextUsage = { used: 65536, total: 131072 }
+    const { container } = renderComposer()
+    const footer = container.querySelector('[data-composer-footer]') as HTMLElement
+    expect(footer.className).toContain('flex-wrap')
+    const stats = footer.lastElementChild as HTMLElement
+    expect(stats.className).toContain('basis-full')
+    expect(stats.className).toContain('@min-[480px]:basis-auto')
+    container.remove()
+  })
+})
