@@ -146,6 +146,9 @@ let INPUT_CHIP_RECT: OCRRect = (0.24, 0.58, 0.72, 0.15)
 // G3 消息区：最新一条消息贴底，上沿取到输入框（同上，改版即失效 → 退出码 5）
 let MESSAGE_RECT: OCRRect = (0.24, 0.05, 0.72, 0.55)
 
+// 侧栏向上/向下最多滚动几屏去找目标会话
+let SIDEBAR_SCROLL_STEPS = 6
+
 // 侧栏会话名匹配：OCR 在小字上会错 2-3 个字，所以阈值放低，但要求与次高分拉开差距
 let SIDEBAR_MATCH_MIN = 0.45
 let SIDEBAR_MATCH_MARGIN = 0.20
@@ -221,6 +224,35 @@ func clickChatInSidebar(_ want: String, _ w: Target) -> Bool {
     let wy = (topY + (1 - top.1.midY) * (1 - topY)) * w.h
     clickGlobal(w.x + wx, w.y + wy)
     return true
+}
+
+/// 侧栏找不到时，滚动列表继续找。
+/// 为什么需要：置顶不一定会保留（实测重启后列表又回到「最近会话」顺序），
+/// 而法院短信投递是无人值守的——不能每次都要求人去把会话滚到可见区。
+/// 只在切换模式调用（此时微信已在前台，滚动不会打扰别的 app）。
+func scrollSidebarAndFind(_ want: String, _ w: Target) -> Bool {
+    let cx = w.x + 0.12 * w.w
+    let cy = w.y + 0.75 * w.h
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+            mouseCursorPosition: CGPoint(x: cx, y: cy), mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(200_000)
+    var steps = 0
+    for _ in 0..<SIDEBAR_SCROLL_STEPS {
+        if clickChatInSidebar(want, w) { return true }
+        if let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -8, wheel2: 0, wheel3: 0) {
+            e.post(tap: .cghidEventTap)
+        }
+        steps += 1
+        usleep(550_000)
+    }
+    // 滚回去，别把用户列表留在半截
+    for _ in 0..<steps {
+        if let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 8, wheel2: 0, wheel3: 0) {
+            e.post(tap: .cghidEventTap)
+        }
+        usleep(120_000)
+    }
+    return false
 }
 
 func clickGlobal(_ x: Double, _ y: Double) {
@@ -427,6 +459,7 @@ if !atTarget() {
         if clickChatInSidebar(chatName, win) { clicked = true; break }
         if attempt < 2 { usleep(1_000_000) }
     }
+    if !clicked { clicked = scrollSidebarAndFind(chatName, win) }
     guard clicked else {
         restoreFocus()
         die(3, "左侧会话列表里没找到「\(chatName)」。请确认名字完全一致，或把它置顶/留在最近会话里")
