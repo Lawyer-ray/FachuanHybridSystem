@@ -150,7 +150,10 @@ export function CaseSection({
           段的区分交给两件已经存在的东西：卡内段间的 border-t 分割线，以及已结段
           **整行**压灰（`DealDetailPage` 的 `c.done && 'bg-secondary/70'`——那一条通栏、
           连时间轴列一起压，读起来是「这一段翻篇了」，而不是一条底纹）。 */}
-      <div className="flex flex-wrap items-baseline gap-2.5 py-2 pr-5 pl-2.5 max-[680px]:pr-3.5">
+      {/* 段头的上内边距要比下大：卡片顶边到标题只有 8px 时，圆角旁的 27px 按钮跟卡边黏在
+          一起，看着像标题被顶到框外（律师的原话：「顶部空间太挤」）。上 14 / 下 8 与右栏
+          各节（pt-3.5）同一套节奏；多段卡片里每一段统一，不会第二段比第一段紧。 */}
+      <div className="flex flex-wrap items-baseline gap-2.5 pt-3.5 pb-2 pr-5 pl-2.5 max-[680px]:pr-3.5">
         <b
           className={
             'tracking-[-0.015em] ' +

@@ -92,10 +92,10 @@ export function Chip({ children }: { children: ReactNode }) {
 /**
  * 段头标题（「一审 / 二审 / 执行」那行）的行盒中心，距段头行顶的像素数。
  *
- * = 段头 `py-2`(8) + 标题行盒（16px × 1.5 = 24）的一半(12)。`ChainDot` 按它把圆圈居中。
+ * = 段头 `pt-3.5`(14) + 标题行盒（16px × 1.5 = 24）的一半(12)。`ChainDot` 按它把圆圈居中。
  * 段头的内边距或标题字号一变，这里要跟着改（段头 className 在 `CaseSection`）。
  */
-const SEG_TITLE_CENTER = 20
+const SEG_TITLE_CENTER = 26
 
 /**
  * 程序链的时间轴点 + 上下连接线（几段靠它连成一条链，而不是几张互不相干的卡）。
