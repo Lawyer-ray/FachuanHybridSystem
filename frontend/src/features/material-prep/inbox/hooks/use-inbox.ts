@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { errMessage } from '@/lib/errors'
 import {
   INBOX_LIST_KEY,
+  archiveInboxMessage,
   convertToPack,
   inboxListKey,
   listInbox,
@@ -112,5 +113,26 @@ export function useSubmitToSms() {
       else toast.info(`该消息已提交过（SMS #${res.sms_id}）`)
     },
     onError: (error) => toast.error(errMessage(error, '提交短信流程失败')),
+  })
+}
+
+/**
+ * 单条消息归档到本地文件夹（附件复制到来源根目录下新建的「日期-事由」文件夹）。
+ *
+ * 反馈全部在这里：按钮只负责转圈与禁点。文案必须按 `created` 分两种——
+ * 命中幂等也是 200，都说成「已归档」会让人以为又建了一份副本。
+ * 首次归档要 OCR + 问模型，10–40 秒，期间 pending 是唯一反馈，不能省。
+ *
+ * 成功不失效任何查询：归档不改收件箱行的任何可见字段（`InboxMessageOut` 没有
+ * 已归档标记），失效只会白拉一次 200 行。与 `useSubmitToSms` 同口径。
+ */
+export function useArchiveMessage() {
+  return useMutation({
+    mutationFn: (id: number) => archiveInboxMessage(id),
+    onSuccess: (res) => {
+      if (res.created) toast.success(`已归档：${res.folder_name}`)
+      else toast.info('这条消息已经归档过')
+    },
+    onError: (error) => toast.error(errMessage(error, '归档失败')),
   })
 }

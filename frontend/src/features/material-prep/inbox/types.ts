@@ -94,3 +94,15 @@ export function isPackSource(row: PackJudgement): boolean {
 export function canConvert(row: PackJudgement): boolean {
   return row.has_attachments && !isPackSource(row) && !row.converted_message_id
 }
+
+/**
+ * 能否「归档到本地文件夹」：只有**邮箱**消息 + 有附件。
+ *
+ * 归档做的是「按邮件内容判断事由 → 在来源配置的根目录下建「日期-事由」文件夹 →
+ * 复制附件」（后端要先 OCR 再问模型），语义只对邮件成立；一张网送达有自己的
+ * 归宿（转材料包 / 提交短信流程），法院短信没有附件可搬，材料包本身就是产物。
+ * 没有附件时后端也会拒绝——复制 0 个文件的文件夹不是归档。
+ */
+export function canArchive(row: Pick<PackJudgement, 'source_type' | 'has_attachments'>): boolean {
+  return row.source_type === 'imap' && row.has_attachments
+}

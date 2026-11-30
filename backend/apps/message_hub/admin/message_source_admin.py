@@ -46,6 +46,8 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
                     "poll_interval_minutes",
                     "sync_since",
                     "auto_sms_since",
+                    "auto_archive_root",
+                    "auto_archive_since",
                 )
             },
         ),

@@ -7320,6 +7320,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/inbox/messages/{message_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive Message
+         * @description 把这条消息的附件**复制**到来源配置的本地根目录下新建的「日期-事由」文件夹。
+         *
+         *     **同步返回**（不像转材料包那样丢队列）：律师点的就是「现在给我建个文件夹」，
+         *     建到哪、放了哪几个文件必须立刻看得见。幂等：已有成功归档时 ``created=False``
+         *     并回报既有位置，不重复搬字节。
+         */
+        post: operations["apps_message_hub_api_inbox_api_archive_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/folder-browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browse Folders
+         * @description 浏览本地文件夹，给消息来源选「自动归档根目录」。
+         *
+         *     ``path`` 为空 → 先给允许浏览的根目录列表，再一层层往下点。
+         *     ``source_id`` **必填**：授权口径是「这个来源归我管」（改归档根目录 = 指定往哪写文件，
+         *     与改 imap_host 同级）。曾经做成可选、不传就只校验登录——那等于任何律师都能把
+         *     ``FOLDER_BROWSE_ROOTS`` 整棵树列出来，而这棵树的默认根是 ``/Users`` 与 ``/Volumes``。
+         */
+        get: operations["apps_message_hub_api_inbox_api_browse_folders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inbox/messages/{message_id}/attachments/{part_index}/download": {
         parameters: {
             query?: never;
@@ -22740,6 +22789,64 @@ export interface components {
                 [key: string]: string;
             }[];
         };
+        /**
+         * ArchiveMessageOut
+         * @description 收件箱消息归档到本地文件夹的结果。
+         *
+         *     ``created=False`` 表示这条消息早就归档过（幂等命中），``folder_path`` 是既有那次的
+         *     落点；前端不需要重试，把路径直接展示给律师即可。
+         */
+        ArchiveMessageOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /** Folder Name */
+            folder_name: string;
+            /** Folder Path */
+            folder_path: string;
+            /**
+             * Files
+             * @default []
+             */
+            files: string[];
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /** Created */
+            created: boolean;
+        };
+        /**
+         * FolderBrowseEntryOut
+         * @description 一个可选的本地子目录。
+         */
+        FolderBrowseEntryOut: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+        };
+        /**
+         * FolderBrowseOut
+         * @description 本地文件夹浏览结果（给消息来源选「自动归档根目录」用）。
+         *
+         *     ``path`` 为空串 = 这次给的是允许浏览的根目录列表（还没进任何一层）；
+         *     ``parent=None`` = 当前层已在根上，或父目录不在允许范围内（前端据此不显示「上一层」）。
+         */
+        FolderBrowseOut: {
+            /** Path */
+            path: string;
+            /** Parent */
+            parent?: string | null;
+            /**
+             * Dirs
+             * @default []
+             */
+            dirs: components["schemas"]["FolderBrowseEntryOut"][];
+        };
         /** OcrBlockOut */
         OcrBlockOut: {
             /** X */
@@ -22837,6 +22944,10 @@ export interface components {
             poll_interval_minutes: number;
             /** Sync Since */
             sync_since: string | null;
+            /** Auto Archive Root */
+            auto_archive_root: string;
+            /** Auto Archive Since */
+            auto_archive_since: string | null;
             /** Imap Host */
             imap_host: string;
             /** Imap Account */
@@ -22908,6 +23019,10 @@ export interface components {
             poll_interval_minutes?: number | null;
             /** Sync Since */
             sync_since?: string | null;
+            /** Auto Archive Root */
+            auto_archive_root?: string | null;
+            /** Auto Archive Since */
+            auto_archive_since?: string | null;
             /** Imap Host */
             imap_host?: string | null;
             /** Imap Account */
@@ -40495,6 +40610,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SubmitToSmsOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_archive_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveMessageOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_browse_folders: {
+        parameters: {
+            query?: {
+                path?: string;
+                source_id?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FolderBrowseOut"];
                 };
             };
         };

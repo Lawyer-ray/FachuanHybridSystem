@@ -24,6 +24,8 @@ class MessageSourceOut(Schema):
     is_enabled: bool
     poll_interval_minutes: int
     sync_since: str | None
+    auto_archive_root: str
+    auto_archive_since: datetime | None
     imap_host: str
     imap_account: str
     sender_whitelist: str
@@ -72,6 +74,8 @@ class MessageSourceUpdateIn(Schema):
     is_enabled: bool | None = None
     poll_interval_minutes: int | None = None
     sync_since: datetime | None = None
+    auto_archive_root: str | None = None
+    auto_archive_since: datetime | None = None
     imap_host: str | None = None
     imap_account: str | None = None
     sender_whitelist: str | None = None
@@ -218,10 +222,16 @@ def update_source(request: Any, source_id: int, payload: MessageSourceUpdateIn) 
     source = get_object_or_404(MessageSource, pk=source_id)
     # 安全审计 B-28（复审补全）：改 imap_host 等于重定向凭证投递目标，须属主管理
     _ensure_source_manageable(request, source)
-    updatable_fields = MessageSourceUpdateIn.model_fields.keys()
-    for field, value in payload.dict(exclude_unset=True).items():
-        if field in updatable_fields:
-            setattr(source, field, value)
+    # model_fields_set 区分「显式传了 null」与「压根没传」：前者是清空（关掉自动归档 /
+    # 解除归档时间限制），后者必须保持原值不动。schema 的字段集就是可改白名单。
+    for field in payload.model_fields_set:
+        value = getattr(payload, field)
+        if field == "auto_archive_root":
+            # 列是 NOT NULL 且约定「空串 = 不自动」，显式 null 在这里折成空串，
+            # 否则一次清空请求会撞 DB 约束变成 500。
+            source.auto_archive_root = str(value or "").strip()
+            continue
+        setattr(source, field, value)
     source.save()
     return source
 

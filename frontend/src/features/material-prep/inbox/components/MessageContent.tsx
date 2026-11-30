@@ -1,4 +1,4 @@
-import { Download, Eye, Loader2, PackagePlus, ArrowRight, ExternalLink, Send } from 'lucide-react'
+import { Download, Eye, FolderInput, Loader2, PackagePlus, ArrowRight, ExternalLink, Send } from 'lucide-react'
 import { toast } from 'sonner'
 import { useQuery } from '@tanstack/react-query'
 
@@ -7,10 +7,10 @@ import { errMessage } from '@/lib/errors'
 import { formatBytes } from '@/lib/format'
 import { getInboxMessage } from '../api'
 import { attachmentDisplayName, attachmentPagesLabel } from '../domain'
-import { useConvertToPack, useSubmitToSms } from '../hooks/use-inbox'
+import { useArchiveMessage, useConvertToPack, useSubmitToSms } from '../hooks/use-inbox'
 import { useAttachmentOpener } from '../hooks/use-attachment-opener'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
-import { canConvert, isPackSource, packIdOf, type InboxDetail, type PackJudgement } from '../types'
+import { canArchive, canConvert, isPackSource, packIdOf, type InboxDetail, type PackJudgement } from '../types'
 import { AttachmentThumb } from './AttachmentPeek'
 import { AttachmentPreview } from './AttachmentPreview'
 import { ContractMatchPanel } from './ContractMatchPanel'
@@ -44,6 +44,7 @@ export function MessageContent({
   /** 已存在可打开的材料包时点「打开」 */
   onOpenPack,
   onSubmittedToSms,
+  onArchive,
 }: {
   row: MessageContentRow
   /** 转成材料包后回调；不传则不给「转材料包」按钮（调用方自己决定跳转） */
@@ -57,9 +58,18 @@ export function MessageContent({
    * 若把按钮判存挂在回调上，首页就地展开与抽屉两处调用方（都不传）就永远看不到它。
    */
   onSubmittedToSms?: () => void
+  /**
+   * 归档到文件夹成功后的回调（可选，纯通知）。
+   *
+   * 与 `onSubmittedToSms` 同口径：**不传也照常给按钮**。归档结果（新建的文件夹名 /
+   * 已经归档过）由按钮自己的 toast 传达，回调只是给外层补动作——收件箱抽屉与
+   * 首页就地展开这两处调用方都不传，按钮判存挂在回调上就永远看不到它。
+   */
+  onArchive?: () => void
 }) {
   const convert = useConvertToPack()
   const submitToSms = useSubmitToSms()
+  const archive = useArchiveMessage()
   const packId = packIdOf(row)
   const packSource = isPackSource(row)
 
@@ -85,7 +95,8 @@ export function MessageContent({
           材料包本身就是项目的产物，反向匹配没有意义。 */}
       {row.source_type === 'imap' && detail.data && <ContractMatchPanel messageId={detail.data.id} />}
 
-      {/* 动作区：材料包 → 打开；可转 → 转材料包；一张网送达 → 提交短信流程；其余说明为什么没有动作 */}
+      {/* 动作区：材料包 → 打开；可转 → 转材料包；一张网送达 → 提交短信流程；
+          邮件 → 归档到文件夹；其余说明为什么没有动作 */}
       <div className="flex items-center gap-2 border-t border-border/60 pt-2.5">
         {packId != null && onOpenPack && (
           <button
@@ -124,6 +135,19 @@ export function MessageContent({
           >
             {submitToSms.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
             提交短信流程
+          </button>
+        )}
+        {/* 邮件 → 本地文件夹：与「转材料包」并列的第二条去处，但要先在各来源上配好
+            归档根目录（否则后端拒绝）。次操作样式：主操作仍是把材料推进流水线。 */}
+        {canArchive(row) && (
+          <button
+            type="button"
+            onClick={() => archive.mutate(row.id, { onSuccess: () => onArchive?.() })}
+            disabled={archive.isPending}
+            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-secondary px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {archive.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <FolderInput className="h-3 w-3" />}
+            归档到文件夹
           </button>
         )}
         {packId == null && !canConvert(row) && (

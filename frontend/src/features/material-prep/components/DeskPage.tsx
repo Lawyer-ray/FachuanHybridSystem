@@ -80,6 +80,8 @@ export function DeskPage() {
     closeRename,
     shareLinksOpen,
     setShareLinksOpen,
+    archiveSettingsOpen,
+    setArchiveSettingsOpen,
   } = useDeskDialogs()
 
   // 上传成功后落到「待处理」并清空选中项（新包落在那里）
@@ -256,6 +258,7 @@ export function DeskPage() {
               unreadCount,
               search,
               onSearchChange: setSearch,
+              onArchiveSettings: () => setArchiveSettingsOpen(true),
               viewMode,
               onViewModeChange: setViewMode,
             }}
@@ -317,6 +320,8 @@ export function DeskPage() {
         onRenameClose={closeRename}
         shareLinksOpen={shareLinksOpen}
         onShareLinksOpenChange={setShareLinksOpen}
+        archiveSettingsOpen={archiveSettingsOpen}
+        onArchiveSettingsOpenChange={setArchiveSettingsOpen}
       />
     </div>
   )

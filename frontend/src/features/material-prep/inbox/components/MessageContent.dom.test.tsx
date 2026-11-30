@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * 收件箱消息内容里的「提交短信流程」按钮（jsdom）。
+ * 收件箱消息内容里的动作按钮（jsdom）：「提交短信流程」与「归档到文件夹」。
  *
- * 这条链路只对**一张网送达 + 有附件**开放：短信流程要靠附件做文书识别，
+ * 「提交短信流程」这条链路只对**一张网送达 + 有附件**开放：短信流程要靠附件做文书识别，
  * 没附件进去只会建一条空记录；邮箱/短信/材料包本身不走这条路。锁七件事：
  *
  * 1. 一张网 + 有附件才出现按钮（imap / 一张网无附件都不出现）；
@@ -11,6 +11,9 @@
  * 4. 请求在途时按钮 disabled 且转圈（防连点建双份）；
  * 5. 不传 onSubmittedToSms 也照常给按钮、照常 toast——提交结果由按钮自己说，
  *    回调只是给外层补动作（首页就地展开与抽屉这两处调用方都不传）。
+ *
+ * 「归档到文件夹」相反：只对**邮箱（imap）+ 有附件**开放——归档要按邮件内容定事由、
+ * 把附件复制到来源配置的根目录，一张网送达有自己的去处（转包 / 短信流程）。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -20,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const apiMock = vi.hoisted(() => ({
   getInboxMessage: vi.fn(),
   submitMessageToSms: vi.fn(),
+  archiveInboxMessage: vi.fn(),
   fetchAttachmentThumbnail: vi.fn(
     async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' }),
   ),
@@ -32,6 +36,7 @@ vi.mock('../api', async (importOriginal) => {
     ...actual,
     getInboxMessage: apiMock.getInboxMessage,
     submitMessageToSms: apiMock.submitMessageToSms,
+    archiveInboxMessage: apiMock.archiveInboxMessage,
     fetchAttachmentThumbnail: apiMock.fetchAttachmentThumbnail,
     getContractMatch: apiMock.getContractMatch,
   }
@@ -53,7 +58,7 @@ vi.mock('@/lib/pdf', () => ({
 }))
 
 import { MessageContent, type MessageContentRow } from './MessageContent'
-import type { SubmitToSmsResult } from '../api'
+import type { ArchiveMessageResult, SubmitToSmsResult } from '../api'
 
 const SUBJECT = '（20XX）粤0606执保XXXX号 - 送达回证'
 const BODY = '请于本通知送达后三日内提交材料。'
@@ -90,6 +95,18 @@ function result(over: Partial<SubmitToSmsResult> = {}): SubmitToSmsResult {
   return { sms_id: 123, created: true, attachment_count: 1, skipped: [], ...over }
 }
 
+function archiveResult(over: Partial<ArchiveMessageResult> = {}): ArchiveMessageResult {
+  return {
+    success: true,
+    folder_name: '2026-11-30-到账通知',
+    folder_path: '/Users/x/归档/2026-11-30-到账通知',
+    files: ['invoice.pdf'],
+    summary: '',
+    created: true,
+    ...over,
+  }
+}
+
 function renderContent(
   data: MessageContentRow,
   props: { onSubmittedToSms?: () => void } = {},
@@ -122,6 +139,7 @@ beforeEach(() => {
     extracted_case_numbers: [],
   })
   apiMock.submitMessageToSms.mockResolvedValue(result())
+  apiMock.archiveInboxMessage.mockResolvedValue(archiveResult())
 })
 
 describe('MessageContent：提交短信流程按钮的出现条件', () => {
@@ -140,6 +158,25 @@ describe('MessageContent：提交短信流程按钮的出现条件', () => {
     renderContent(row({ id: 3, has_attachments: false }))
     await waitForBody()
     expect(screen.queryByRole('button', { name: /提交短信流程/ })).toBeNull()
+  })
+})
+
+describe('MessageContent：归档到文件夹按钮的出现条件', () => {
+  it('邮箱（imap）+ 有附件 → 出现按钮', async () => {
+    renderContent(row({ id: 21, source_type: 'imap' }))
+    expect(await screen.findByRole('button', { name: /归档到文件夹/ })).toBeTruthy()
+  })
+
+  it('一张网送达（court_inbox）即使有附件也不出现', async () => {
+    renderContent(row({ id: 22 }))
+    await waitForBody()
+    expect(screen.queryByRole('button', { name: /归档到文件夹/ })).toBeNull()
+  })
+
+  it('邮箱但没有附件 → 不出现', async () => {
+    renderContent(row({ id: 23, source_type: 'imap', has_attachments: false }))
+    await waitForBody()
+    expect(screen.queryByRole('button', { name: /归档到文件夹/ })).toBeNull()
   })
 })
 

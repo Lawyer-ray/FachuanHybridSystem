@@ -17787,6 +17787,93 @@
         ]
       }
     },
+    "/api/v1/inbox/messages/{message_id}/archive": {
+      "post": {
+        "operationId": "apps_message_hub_api_inbox_api_archive_message",
+        "summary": "Archive Message",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "title": "Message Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveMessageOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把这条消息的附件**复制**到来源配置的本地根目录下新建的「日期-事由」文件夹。\n\n**同步返回**（不像转材料包那样丢队列）：律师点的就是「现在给我建个文件夹」，\n建到哪、放了哪几个文件必须立刻看得见。幂等：已有成功归档时 ``created=False``\n并回报既有位置，不重复搬字节。",
+        "tags": [
+          "收件箱"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/folder-browse": {
+      "get": {
+        "operationId": "apps_message_hub_api_inbox_api_browse_folders",
+        "summary": "Browse Folders",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "default": "",
+              "title": "Path",
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "source_id",
+            "schema": {
+              "default": 0,
+              "title": "Source Id",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderBrowseOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "浏览本地文件夹，给消息来源选「自动归档根目录」。\n\n``path`` 为空 → 先给允许浏览的根目录列表，再一层层往下点。\n``source_id`` **必填**：授权口径是「这个来源归我管」（改归档根目录 = 指定往哪写文件，\n与改 imap_host 同级）。曾经做成可选、不传就只校验登录——那等于任何律师都能把\n``FOLDER_BROWSE_ROOTS`` 整棵树列出来，而这棵树的默认根是 ``/Users`` 与 ``/Volumes``。",
+        "tags": [
+          "收件箱"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/inbox/messages/{message_id}/attachments/{part_index}/download": {
       "get": {
         "operationId": "apps_message_hub_api_inbox_api_download_attachment",
@@ -51173,6 +51260,100 @@
         "title": "SubmitToSmsOut",
         "type": "object"
       },
+      "ArchiveMessageOut": {
+        "description": "收件箱消息归档到本地文件夹的结果。\n\n``created=False`` 表示这条消息早就归档过（幂等命中），``folder_path`` 是既有那次的\n落点；前端不需要重试，把路径直接展示给律师即可。",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "folder_name": {
+            "title": "Folder Name",
+            "type": "string"
+          },
+          "folder_path": {
+            "title": "Folder Path",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "folder_name",
+          "folder_path",
+          "created"
+        ],
+        "title": "ArchiveMessageOut",
+        "type": "object"
+      },
+      "FolderBrowseEntryOut": {
+        "description": "一个可选的本地子目录。",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "title": "FolderBrowseEntryOut",
+        "type": "object"
+      },
+      "FolderBrowseOut": {
+        "description": "本地文件夹浏览结果（给消息来源选「自动归档根目录」用）。\n\n``path`` 为空串 = 这次给的是允许浏览的根目录列表（还没进任何一层）；\n``parent=None`` = 当前层已在根上，或父目录不在允许范围内（前端据此不显示「上一层」）。",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent"
+          },
+          "dirs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FolderBrowseEntryOut"
+            },
+            "title": "Dirs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FolderBrowseOut",
+        "type": "object"
+      },
       "OcrBlockOut": {
         "properties": {
           "x": {
@@ -51377,6 +51558,22 @@
             ],
             "title": "Sync Since"
           },
+          "auto_archive_root": {
+            "title": "Auto Archive Root",
+            "type": "string"
+          },
+          "auto_archive_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Archive Since"
+          },
           "imap_host": {
             "title": "Imap Host",
             "type": "string"
@@ -51425,6 +51622,8 @@
           "is_enabled",
           "poll_interval_minutes",
           "sync_since",
+          "auto_archive_root",
+          "auto_archive_since",
           "imap_host",
           "imap_account",
           "sender_whitelist",
@@ -51548,6 +51747,29 @@
               }
             ],
             "title": "Sync Since"
+          },
+          "auto_archive_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Archive Root"
+          },
+          "auto_archive_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Archive Since"
           },
           "imap_host": {
             "anyOf": [

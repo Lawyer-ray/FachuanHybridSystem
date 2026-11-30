@@ -48,6 +48,19 @@ class MessageSource(models.Model):
         verbose_name="自动提交短信流程起始时间",
         help_text="收到时间不早于该时刻的收件箱消息会自动提交到法院短信处理流程；留空=不自动",
     )
+    auto_archive_root = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        verbose_name="自动归档根目录",
+        help_text="附件自动归档到该本地文件夹下新建的子文件夹；留空=不自动",
+    )
+    auto_archive_since = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="自动归档起始时间",
+        help_text="收到时间不早于该时刻的邮件才会自动归档；留空=不自动",
+    )
 
     # IMAP 专用：主机名（覆盖从 credential.url 推断的值）和最后同步 UID
     imap_host = models.CharField(

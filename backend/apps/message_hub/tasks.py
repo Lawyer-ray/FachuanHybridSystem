@@ -86,6 +86,16 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
     except (ValidationException, DatabaseError, OSError, RuntimeError, ValueError) as exc:
         logger.warning("收件箱自动提交短信流程失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
 
+    # 归档必须独立成块：它要 OCR + 问模型，一轮最坏几十秒。塞进上面那个 try 里，
+    # 归档一慢就把短信投递一起拖住，归档一炸还会把「已投递」的结果吞掉。
+    # ValidationException / DatabaseError 复用上面那个 try 里已绑定的名字（try 不引入新作用域）。
+    try:
+        from apps.message_hub.services.inbox_archive_service import auto_archive_for_source
+
+        auto_archive_for_source(source)
+    except (ValidationException, DatabaseError, OSError, RuntimeError, ValueError) as exc:
+        logger.warning("收件箱自动归档失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
+
 
 def _is_source_due(*, poll_interval_minutes: int, last_sync_at: datetime | None, now: datetime) -> bool:
     """判断某个来源本轮是否该同步。

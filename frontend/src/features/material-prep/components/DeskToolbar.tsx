@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { ChevronDown, Inbox, LayoutGrid, List, Loader2, Search } from 'lucide-react'
+import { ChevronDown, FolderCog, Inbox, LayoutGrid, List, Loader2, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import {
@@ -73,7 +73,7 @@ export function DeskToolbar({
   }, [sync.state, sync.newCount])
 
   const hasLeft = slots.sources || slots.unread
-  const hasRight = slots.search || slots.sync || slots.viewToggle
+  const hasRight = slots.search || slots.archiveSettings || slots.sync || slots.viewToggle
 
   return (
     <div
@@ -94,6 +94,10 @@ export function DeskToolbar({
             searching={handlers.searching}
           />
         )}
+        {/* 归档设置：与同步同属「对来源做事」的一组，所以紧贴它之前。
+            它自己带来源下拉（只列 imap），不跟随左边档位。
+            纯图标按钮：工具栏已经够密，完整语义由 aria-label + title 承担 */}
+        {slots.archiveSettings && <ArchiveSettingsButton onClick={handlers.onArchiveSettings} />}
         {/* 同步：作用域就是左边选中的档位，贴着来源菜单放才能看出对应关系 */}
         {slots.sync && <SyncButton source={source} sync={sync} />}
         {slots.viewToggle && (
@@ -106,6 +110,26 @@ export function DeskToolbar({
         )}
       </div>
     </div>
+  )
+}
+
+/**
+ * 「邮件自动归档设置」入口（纯图标）。
+ *
+ * 它不直接发请求，也不持弹窗状态：只回传一个意图，弹窗开关与挂载在 DeskPage
+ * （同 `use-desk-dialogs` 的其余浮层）。
+ */
+function ArchiveSettingsButton({ onClick }: { onClick?: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onClick?.()}
+      aria-label="邮件自动归档设置"
+      title="邮件自动归档设置"
+      className="flex h-[28px] w-[28px] flex-none items-center justify-center rounded-[7px] border border-input bg-background text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+    >
+      <FolderCog className="h-3.5 w-3.5" aria-hidden />
+    </button>
   )
 }
 

@@ -53,6 +53,40 @@ class SubmitToSmsOut(Schema):
     skipped: list[dict[str, str]] = []
 
 
+class ArchiveMessageOut(Schema):
+    """收件箱消息归档到本地文件夹的结果。
+
+    ``created=False`` 表示这条消息早就归档过（幂等命中），``folder_path`` 是既有那次的
+    落点；前端不需要重试，把路径直接展示给律师即可。
+    """
+
+    success: bool = True
+    folder_name: str
+    folder_path: str
+    files: list[str] = []
+    summary: str = ""
+    created: bool
+
+
+class FolderBrowseEntryOut(Schema):
+    """一个可选的本地子目录。"""
+
+    name: str
+    path: str
+
+
+class FolderBrowseOut(Schema):
+    """本地文件夹浏览结果（给消息来源选「自动归档根目录」用）。
+
+    ``path`` 为空串 = 这次给的是允许浏览的根目录列表（还没进任何一层）；
+    ``parent=None`` = 当前层已在根上，或父目录不在允许范围内（前端据此不显示「上一层」）。
+    """
+
+    path: str
+    parent: str | None = None
+    dirs: list[FolderBrowseEntryOut] = []
+
+
 class InboxMessageOut(SchemaMixin, Schema):
     """收件箱消息列表项。"""
 

@@ -1,4 +1,5 @@
 import type { InboxMessage } from '../types'
+import { ArchiveSettingsDialog } from './ArchiveSettingsDialog'
 import { DeskDialogs } from './DeskDialogs'
 import { ShareLinkPanel } from './ShareLinkPanel'
 
@@ -20,6 +21,8 @@ export function DeskDialogHost({
   onRenameClose,
   shareLinksOpen,
   onShareLinksOpenChange,
+  archiveSettingsOpen,
+  onArchiveSettingsOpenChange,
 }: {
   assigning: InboxMessage | null
   onAssignCancel: () => void
@@ -32,6 +35,8 @@ export function DeskDialogHost({
   onRenameClose: () => void
   shareLinksOpen: boolean
   onShareLinksOpenChange: (open: boolean) => void
+  archiveSettingsOpen: boolean
+  onArchiveSettingsOpenChange: (open: boolean) => void
 }) {
   return (
     <>
@@ -48,6 +53,9 @@ export function DeskDialogHost({
       />
 
       <ShareLinkPanel open={shareLinksOpen} onOpenChange={onShareLinksOpenChange} />
+
+      {/* 邮件自动归档：来源级配置弹窗（不是包级浮层，所以不挂 DeskDialogs） */}
+      <ArchiveSettingsDialog open={archiveSettingsOpen} onOpenChange={onArchiveSettingsOpenChange} />
     </>
   )
 }
