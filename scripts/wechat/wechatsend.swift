@@ -146,6 +146,11 @@ let INPUT_CHIP_RECT: OCRRect = (0.24, 0.58, 0.72, 0.15)
 // G3 消息区：最新一条消息贴底，上沿取到输入框（同上，改版即失效 → 退出码 5）
 let MESSAGE_RECT: OCRRect = (0.24, 0.05, 0.72, 0.55)
 
+// 输入框落点（窗口相对比例）：点会话后用来把焦点交给输入框。
+// 实测于 1276x905 主窗口；微信改版会失效 → 表现为退出码 4。
+let INPUT_FOCUS_X = 0.45
+let INPUT_FOCUS_Y = 0.83
+
 // G1 会话标题阈值：0.95 是为了区分「名字相近的两个人」（改版后 OCR 抖动会让它误判 → 退出码 3/7）
 let TITLE_MATCH_THRESHOLD = 0.95
 // G2a 文字进输入区 / G3 文字回执（同上，改版即失效 → 退出码 4/5）
@@ -173,7 +178,58 @@ func cropOCR(_ img: CGImage, _ w: Target, _ r: OCRRect) -> String {
     guard let c = img.cropping(to: box) else { return "" }
     return ocr(c)
 }
-func norm(_ s: String) -> String { s.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\u{00a0}", with: "") }
+/// 带位置的 OCR：返回 (文字, 归一化包围盒)。包围盒原点在左下（Vision 口径）。
+func ocrBoxes(_ img: CGImage) -> [(String, CGRect)] {
+    let q = VNRecognizeTextRequest()
+    q.recognitionLevel = .accurate
+    q.recognitionLanguages = ["zh-Hans", "en-US"]
+    q.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: img, options: [:]).perform([q])
+    return (q.results ?? []).compactMap { obs in
+        guard let top = obs.topCandidates(1).first else { return nil }
+        return (top.string, obs.boundingBox)
+    }
+}
+
+/// 在**左侧会话列表**里点中目标会话。
+/// 比搜索框可靠：搜索面板的「搜索网络结果」是一堆网页建议（第一条常与被找的会话同名），
+/// 而侧栏是纯会话列表，没有建议干扰。
+func clickChatInSidebar(_ want: String, _ w: Target) -> Bool {
+    guard let img = windowImage(w.id) else { return false }
+    // 侧栏占比：宽 0~0.23、纵向避开顶部搜索框（0.08 起）
+    let sx = Double(img.width) / w.w, sy = Double(img.height) / w.h
+    let region = CGRect(x: 0, y: 0.08 * w.h * sy, width: 0.23 * w.w * sx, height: 0.92 * w.h * sy)
+    guard let sub = img.cropping(to: region) else { return false }
+    let boxes = ocrBoxes(sub).filter { norm($0.0).contains(norm(want)) }
+    guard !boxes.isEmpty else { return false }
+    // 取最靠上的那一行（最近的会话）
+    let hit = boxes.min { (1 - $0.1.midY) < (1 - $1.1.midY) }!
+    // 子图坐标 → 窗口坐标 → 屏幕坐标
+    let wx = hit.1.midX * 0.23 * w.w
+    let wy = 0.08 * w.h + (1 - hit.1.midY) * 0.92 * w.h
+    clickGlobal(w.x + wx, w.y + wy)
+    return true
+}
+
+func clickGlobal(_ x: Double, _ y: Double) {
+    let p = CGPoint(x: x, y: y)
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(90_000)
+    CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(50_000)
+    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+}
+
+/// 归一化：去掉空白与标点符号，只留字母/数字/汉字。
+/// 为什么：OCR 对「[」「】」「（」这类符号经常读不出或读成别的，
+/// 用带标点的字符串做前缀比对会把「明明粘进去了」判成失败（实测：`[来自收件箱]…` 差一个 `[` 就 exit 4）。
+func norm(_ s: String) -> String {
+    String(String.UnicodeScalarView(s.unicodeScalars.filter { sc in
+        !CharacterSet.whitespacesAndNewlines.contains(sc)
+            && !CharacterSet.punctuationCharacters.contains(sc)
+            && !CharacterSet.symbols.contains(sc)
+    }))
+}
 
 /// got 对 want 的相似度（0…1）：want 被 got 完整包含记 1，否则取「LCS / want 长度」
 func matchScore(_ got: String, _ want: String) -> Double {
@@ -241,7 +297,10 @@ func locateTarget() -> (target: Target, right: String, left: String, score: Doub
         guard let img = windowImage(t.id) else { continue }
         let r = cropOCR(img, t, HEADER_RECT)
         let l = cropOCR(img, t, HEADER_LEFT_RECT)
-        let score = max(matchScore(r, chatName), matchScore(l, chatName))
+        // 只用「消息面板头部」（右侧）判定，不看左侧会话列表：
+        // 搜索面板浮在会话列表上方时，左侧那块会读到面板里的**网页建议**（往往与被找会话同名），
+        // 造成假阳性 → 把文书粘进错误的人。宁可 fail-closed 报 exit 3，也不能发错人。
+        let score = matchScore(r, chatName)
         if score > best.score { best = (t, r, l, score) }
         if score >= TITLE_MATCH_THRESHOLD { return (t, r, l, score) }
     }
@@ -282,27 +341,26 @@ var switched = false
 if !atTarget() {
     if noSwitch { die(7, "当前会话不是「\(chatName)」，且指定了 --no-switch") }
     switched = true
+    // 只在侧栏点，不用搜索框：搜索面板的「搜索网络结果」是一堆网页建议，
+    // 第一条常与被找会话同名，会把 OCR 和点击全部带偏（实测踩过）。
+    // 前提：目标会话要能出现在左侧列表里 → 置顶最稳。
     NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").first?
         .activate(options: [.activateAllWindows])
-    usleep(900_000)
-    setClipboardText(chatName)
-    usleep(150_000)
-    keyGlobal(3, .maskCommand)      // ⌘F
-    usleep(900_000)
-    keyGlobal(9, .maskCommand)      // ⌘V 会话名
-    usleep(1400_000)
-    keyGlobal(36)                    // Enter
-    usleep(1000_000)
-    keyGlobal(53)                    // Esc
     usleep(700_000)
-    if !atTarget() {
-        keyGlobal(53)
-        let hit = locateTarget()
-        let (r, l, scoreRight, scoreLeft) = (hit.right, hit.left, hit.score, hit.score)
+    guard clickChatInSidebar(chatName, win) else {
         restoreFocus()
-        die(3, "G1 会话标题不匹配。区域=HEADER_RECT 右相似度=\(fmt(scoreRight)) 左相似度=\(fmt(scoreLeft)) 期望=\(chatName) 阈值=\(fmt(TITLE_MATCH_THRESHOLD))\(ocrDetail("右「\(r)」左「\(l)」"))")
+        die(3, "左侧会话列表里没找到「\(chatName)」。请确认名字完全一致，或把它置顶/留在最近会话里")
     }
-    print("已切换会话（短暂激活过微信）→ \(chatName)")
+    usleep(1_300_000)
+    if !atTarget() {
+        restoreFocus()
+        die(3, "点了「\(chatName)」但消息面板标题没变成它，已放弃（fail-closed，绝不发错人）")
+    }
+    print("侧栏点击命中 → \(chatName)")
+    // 点会话行之后焦点在列表上，输入框没拿到焦点 → 直接 ⌘V 会 exit 4。
+    // 此时微信已经在前台（切换模式），补一次输入框点击即可；静默模式绝不点（会动光标/抢焦点）。
+    clickGlobal(win.x + win.w * INPUT_FOCUS_X, win.y + win.h * INPUT_FOCUS_Y)
+    usleep(350_000)
 } else {
     print("已在目标会话 → 纯静默路径（不激活、不动鼠标）")
 }
@@ -310,22 +368,46 @@ if !atTarget() {
 // dry-run 只走到这里，所以这一行必须在 dry-run 判断之前打：它是「会话名验过了」的唯一证据。
 print("G1 ok: \(chatName)")
 
+/// 静默路径下无法保证输入框有焦点（用户可能刚点过会话列表）。
+/// 做法：先按当前焦点试；失败再升级成「激活微信 + 点输入框」重试一次，
+/// 还不行才以退出码 4 放弃 —— 宁可在必要时短暂打扰，也不要在「粘贴没进去」时静默失败。
+var activated = switched
+func focusInputByActivating() {
+    guard !activated else { return }
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat").first?
+        .activate(options: [.activateAllWindows])
+    usleep(600_000)
+    if let fresh = weChatTargets().first { win = fresh }
+    clickGlobal(win.x + win.w * INPUT_FOCUS_X, win.y + win.h * INPUT_FOCUS_Y)
+    usleep(400_000)
+    activated = true
+    print("升级：已激活微信并点击输入框")
+}
+/// 把剪贴板粘进去并校验；返回是否成功（不 die，交给调用方决定是否升级重试）
+func pasteAndCheckText(_ text: String) -> (Bool, String, Double) {
+    setClipboardText(text)
+    usleep(200_000)
+    keyToPid(win.pid, 9, .maskCommand)
+    usleep(1200_000)
+    guard let img = windowImage(win.id) else { return (false, "", 0) }
+    let got = cropOCR(img, win, INPUT_CHIP_RECT)
+    let score = matchScore(got, String(norm(text).prefix(6)))
+    return (score >= TEXT_MATCH_THRESHOLD, got, score)
+}
+
 if dryRun { print("DRY-RUN: 停在发送前"); restoreFocus(); exit(0) }
 
 // 2) 文字
 if let t = textBody, !t.isEmpty {
     let typedWant = String(norm(t).prefix(6))
-    setClipboardText(t)
-    usleep(200_000)
-    keyToPid(win.pid, 9, .maskCommand)
-    usleep(1200_000)
-    if let img = windowImage(win.id) {
-        let got = cropOCR(img, win, INPUT_CHIP_RECT)
-        let score = matchScore(got, typedWant)
-        guard score >= TEXT_MATCH_THRESHOLD else {
-            keyToPid(win.pid, 53); restoreFocus()
-            die(4, "G2a 文字没进输入框。区域=INPUT_CHIP_RECT 相似度=\(fmt(score)) 期望=\(typedWant) 阈值=\(fmt(TEXT_MATCH_THRESHOLD))\(ocrDetail(got))")
-        }
+    var attempt = pasteAndCheckText(t)
+    if !attempt.0 {
+        focusInputByActivating()
+        attempt = pasteAndCheckText(t)
+    }
+    guard attempt.0 else {
+        keyToPid(win.pid, 53); restoreFocus()
+        die(4, "G2a 文字没进输入框。区域=INPUT_CHIP_RECT 相似度=\(fmt(attempt.2)) 期望=\(typedWant) 阈值=\(fmt(TEXT_MATCH_THRESHOLD))\(ocrDetail(attempt.1))")
     }
     keyToPid(win.pid, 36)
     usleep(1500_000)
