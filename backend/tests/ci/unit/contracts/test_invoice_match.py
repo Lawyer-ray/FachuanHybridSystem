@@ -27,7 +27,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 from unittest import mock
@@ -52,6 +52,7 @@ from apps.contracts.services.payment.invoice_match import (
     extract_project_code_candidates,
     names_match,
     normalize_text,
+    oa_number_in_text,
     rank_candidates,
     rank_invoice_candidates,
     score_contract_for_invoice,
@@ -63,7 +64,9 @@ BUYER_NAME = "张三"
 REMARK = "2025GZM0001-张某与某公司合同纠纷;"  # privacy-allow 虚构样例，非真实项目号
 TOTAL_AMOUNT = Decimal("2400.00")
 INVOICE_DATE = date(2026, 11, 10)
-REAL_FILENAME = "dzfp_26442000012915552076_张三（个人）_2025GZM0001-某某律师.pdf"  # privacy-allow 虚构样例，非真实项目号
+REAL_FILENAME = (
+    "dzfp_26442000012915552076_张三（个人）_2025GZM0001-某某律师.pdf"  # privacy-allow 虚构样例，非真实项目号
+)
 
 #: 与备注里案由对应的合同名（真实合同名的脱敏版，结构未改）
 REAL_CONTRACT_NAME = "张三与某公司合同纠纷案"
@@ -128,7 +131,8 @@ class TestExtractProjectCodeCandidates:
 
     def test_two_letter_business_shape_hits(self) -> None:
         """备选形态：业务字母 2 位、序号 4 位（`2025GZMB0034`）。"""  # privacy-allow 虚构样例，非真实项目号
-        assert extract_project_code_candidates("dzfp_1_某某_2025GZMB0034-张三.pdf") == ["2025GZMB0034"]  # privacy-allow 虚构样例，非真实项目号
+        code = "2025GZMB0034"  # privacy-allow 虚构样例，非真实项目号
+        assert extract_project_code_candidates(f"dzfp_1_某某_{code}-张三.pdf") == [code]
 
     def test_no_project_code_returns_empty(self) -> None:
         assert extract_project_code_candidates("无项目号") == []
@@ -141,7 +145,9 @@ class TestExtractProjectCodeCandidates:
         assert extract_project_code_candidates("2025GZM0001") == ["2025GZM0001"]  # privacy-allow 虚构样例，非真实项目号
 
     def test_multiple_codes_are_all_returned_in_text_order(self) -> None:
-        assert extract_project_code_candidates("2025GZM0001 与 2024GZA1234") == ["2025GZM0001", "2024GZA1234"]  # privacy-allow 虚构样例，非真实项目号
+        first = "2025GZM0001"  # privacy-allow 虚构样例，非真实项目号
+        second = "2024GZA1234"  # privacy-allow 虚构样例，非真实项目号
+        assert extract_project_code_candidates(f"{first} 与 {second}") == [first, second]
 
     def test_boundaries_reject_embedded_digits(self) -> None:
         """前后紧贴字母数字的不算项目号（否则长号码会被切出一段假项目号）。"""
@@ -279,7 +285,82 @@ class TestScoreContractForInvoice:
         assert "到期" in candidate.caveat
 
 
+class TestOaNumberReverseMatch:
+    """S1 的第二条路径：拿库里的 OA 案号去备注/文件名里找，与项目号形态无关。
+
+    现实依据：备注栏是律师自己填的、**必带 OA 案号**，而项目号形态（``2025GZ…``）
+    是律所自己的编号规则。写死正则等于把「换所 / 改编号」变成静默失效。
+    """
+
+    #: 故意选正则抽不出来的形态（正则只认 ``\d{4}GZ…``）
+    ODD_OA_NUMBER = "2026-TA-00123"  # privacy-allow 虚构样例，非真实项目号
+
+    def test_unusual_shape_is_found_in_remark(self) -> None:
+        remark = "案号：2026-TA-00123-某某买卖合同纠纷;"  # privacy-allow 虚构样例，非真实项目号
+        assert extract_project_code_candidates(remark) == []  # 正则抽不到
+        assert oa_number_in_text(self.ODD_OA_NUMBER, normalize_text(remark)) is True
+
+    def test_score_hits_s1_when_only_reverse_match_applies(self) -> None:
+        contract = _FakeContract(contract_id=201, name="完全无关的项目名", oa_number=self.ODD_OA_NUMBER)
+        remark = "案号：2026-TA-00123-某某买卖合同纠纷;"  # privacy-allow 虚构样例，非真实项目号
+
+        candidate = score_contract_for_invoice(
+            contract=contract,
+            project_codes=[],
+            case_text=remark,
+            buyer_name="",
+            normalized_text=normalize_text(remark),
+        )
+
+        assert candidate is not None
+        assert candidate.kind == KIND_PROJECT_CODE
+        assert candidate.score == 1.0
+        assert any("OA 案号" in reason for reason in candidate.reasons)
+
+    def test_embedded_number_is_not_a_hit(self) -> None:
+        """长号码里的一段不是案号（与项目号抽取的边界口径一致）。"""
+        assert oa_number_in_text(PROJECT_CODE, normalize_text(f"X{PROJECT_CODE}X")) is False
+
+    def test_too_short_number_is_not_a_hit(self) -> None:
+        """太短的编号（纯数字）会在任何文本里撞上，不能当证据。"""
+        assert oa_number_in_text("2026", normalize_text("备注 2026 年开票")) is False
+
+    def test_standard_shape_still_uses_project_code_reason(self) -> None:
+        """原路径不回归：抽出来的项目号仍报「项目号命中」。"""
+        contract = _FakeContract(contract_id=202, name=REAL_CONTRACT_NAME, oa_number=PROJECT_CODE)
+
+        candidate = score_contract_for_invoice(
+            contract=contract,
+            project_codes=[PROJECT_CODE],
+            case_text=REMARK,
+            buyer_name=BUYER_NAME,
+            normalized_text=normalize_text(REMARK),
+        )
+
+        assert candidate is not None
+        assert any(reason.startswith("项目号命中") for reason in candidate.reasons)
+
+
 class TestRankCandidates:
+    def test_tie_is_broken_by_recency_not_id(self) -> None:
+        """同类同分不能拿 id 兜底（=「创建最早的赢」）。"""
+        old = InvoiceCandidate(
+            contract_id=1,
+            contract_name="旧",
+            kind=KIND_PARTY_NAME,
+            score=0.5,
+            updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        new = InvoiceCandidate(
+            contract_id=9,
+            contract_name="新",
+            kind=KIND_PARTY_NAME,
+            score=0.5,
+            updated_at=datetime(2026, 11, 25, tzinfo=UTC),
+        )
+
+        assert [c.contract_id for c in rank_candidates([old, new])] == [9, 1]
+
     def test_ordering_is_kind_first_then_score(self) -> None:
         """两个弱信号叠加（0.7+0.5=1.2）不得盖过一个确定信号（S1=1.0）。"""
         project = InvoiceCandidate(contract_id=1, contract_name="S1", kind=KIND_PROJECT_CODE, score=1.0)
@@ -489,6 +570,29 @@ class TestRankInvoiceCandidates:
             "top_contract_id",
             "project_codes",
         }
+
+    def test_unusual_oa_shape_reaches_top_through_reverse_match(self) -> None:
+        """整条链：备注里的案号形态正则抽不到，但反向匹配仍然把合同定到 S1。"""
+        odd_oa = "2026-TA-00123"  # privacy-allow 虚构样例，非真实项目号
+        target = _FakeContract(contract_id=203, name="完全无关的项目名", oa_number=odd_oa)
+        noise = _FakeContract(contract_id=204, name="另一个无关项目", principals=["别人"])
+
+        with (
+            mock.patch(
+                "apps.contracts.services.payment.invoice_match.eligible_contract_qs",
+                return_value=_fake_eligible_qs([noise, target]),
+            ),
+            mock.patch("apps.contracts.services.payment.invoice_match.collect_excluded_hints", return_value=[]),
+        ):
+            result = rank_invoice_candidates(
+                project_code="",
+                buyer_name="",
+                remark="案号：2026-TA-00123-某某买卖合同纠纷;",  # privacy-allow 虚构样例，非真实项目号
+                original_filename="",
+            )
+
+        assert result["top_contract_id"] == target.id
+        assert result["candidates"][0]["kind"] == KIND_PROJECT_CODE
 
     def test_candidate_dict_keys_are_snapshot_contract(self) -> None:
         target = _FakeContract(contract_id=11, name=REAL_CONTRACT_NAME, oa_number=PROJECT_CODE)

@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -289,14 +289,14 @@ class TestRankCandidates:
             contract_name="旧项目",
             kind=KIND_EXACT,
             score=Decimal("0.45"),
-            updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
         new = Candidate(
             contract_id=454,
             contract_name="新项目",
             kind=KIND_EXACT,
             score=Decimal("0.45"),
-            updated_at=datetime(2026, 11, 25, tzinfo=timezone.utc),
+            updated_at=datetime(2026, 11, 25, tzinfo=UTC),
         )
         assert [c.contract_id for c in rank_candidates([old, new])] == [454, 210]
 
@@ -370,9 +370,7 @@ class TestFullNameBeatsLooseHit:
 
     def test_abbreviated_payer_gets_weak_weight(self):
         c = _contract(fixed_amount="50000", parties=[("甲市乙区丙方饲料实业有限公司", "PRINCIPAL")])
-        cand = score_contract(
-            contract=c, notice=_notice("100", payer="丙方饲料"), mail_case_numbers=[], mail_text=""
-        )
+        cand = score_contract(contract=c, notice=_notice("100", payer="丙方饲料"), mail_case_numbers=[], mail_text="")
         assert cand is not None
         assert cand.kind == KIND_EXACT  # 实名证据仍定案
         assert cand.score == Decimal("0.45")

@@ -57,7 +57,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("apps.contracts")
 
-MATCHER_VERSION = "v1"
+MATCHER_VERSION = "v2"
 
 # ── 信号类别与分数 ─────────────────────────────────────────
 KIND_PROJECT_CODE = "project_code"
@@ -100,6 +100,10 @@ _PROJECT_CODE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?<![0-9A-Za-z])(\d{4}GZ[A-Z]\d{4})(?![0-9A-Za-z])"),
     re.compile(r"(?<![0-9A-Za-z])(\d{4}GZ[A-Z]{1,2}\d{3,6})(?![0-9A-Za-z])"),
 )
+
+#: 反向匹配 OA 案号时的最短长度：太短会撞（案号里都是数字），太长会漏。
+#: 真实案号归一化后 10–11 位（年份 4 位 + 所代码 + 业务字母 + 序号）。
+OA_NUMBER_MIN_LENGTH = 6
 
 #: 收款预选置信度（用户已确认的四级规则，不得改）
 CONFIDENCE_EXACT = "exact"
@@ -193,6 +197,32 @@ def case_text_similarity(left: str, right: str) -> float:
     # 用长度占比压一下，避免「三个字恰好都出现」就够到 0.6。
     coverage = len(shorter) / len(longer)
     return ratio * min(1.0, coverage * 2)
+
+
+def oa_number_in_text(oa_number: str, normalized_text: str) -> bool:
+    """备注/文件名里是否印着这个 OA 案号（归一化后整段包含）。
+
+    为什么**反向**匹配：项目号的形态（``2025GZ…``）是律所自己的编号规则，
+    写死正则等于把「换所 / 改编号」变成静默失效——备注里写得清清楚楚，系统却
+    抽不到。备注栏是律师自己填的、必带 OA 案号，所以拿**库里已有的案号**去文本
+    里找，与形态无关，换所/改规则都不用动代码。
+
+    前后不能紧贴 ASCII 字母数字：否则 ``X2025GZM0001X`` 这种长号码里的一段
+    也会被当成案号（与 ``extract_project_code_candidates`` 的边界口径一致）。
+    """
+    target = normalize_text(oa_number or "")
+    if len(target) < OA_NUMBER_MIN_LENGTH or not normalized_text:
+        return False
+    start = normalized_text.find(target)
+    while start != -1:
+        end = start + len(target)
+        before = normalized_text[start - 1] if start > 0 else ""
+        after = normalized_text[end] if end < len(normalized_text) else ""
+        glued = (before.isascii() and before.isalnum()) or (after.isascii() and after.isalnum())
+        if not glued:
+            return True
+        start = normalized_text.find(target, start + 1)
+    return False
 
 
 def names_match(left: str, right: str) -> bool:
@@ -364,6 +394,8 @@ class InvoiceCandidate:
     score: float
     reasons: list[str] = field(default_factory=list)
     caveat: str = ""
+    #: 只用于排序、不进快照：同分时让“更新最近”的项目优先，而不是让 id 小的赢
+    updated_at: Any = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -403,11 +435,15 @@ def score_contract_for_invoice(
     case_text: str,
     buyer_name: str,
     today: date | None = None,
+    normalized_text: str = "",
 ) -> InvoiceCandidate | None:
     """给单个**合格**合同打 S1–S3 分。纯函数，不写库、不查库。
 
     一个信号都没命中返回 ``None``（不进候选）。S4（金额/日期）刻意不在这里——
     它不能单独构成候选，见模块文档。
+
+    ``normalized_text`` 是备注+文件名经 ``normalize_text`` 后的全文（可空）：
+    S1 用它**反向**匹配本合同的 OA 案号，不依赖项目号形态（见 ``oa_number_in_text``）。
     """
     contract_id = int(getattr(contract, "id", 0) or 0)
     contract_name = str(getattr(contract, "name", "") or "")
@@ -416,12 +452,18 @@ def score_contract_for_invoice(
     reasons: list[str] = []
     kinds: list[str] = []
 
-    # S1：项目号命中律所 OA 案件编号（该字段唯一，命中即确定）
+    # S1：命中律所 OA 案件编号（该字段唯一，命中即确定）。
+    # 两条路径取其一：① 抽出来的项目号 == OA 案号；② 备注/文件名里出现了本合同的
+    # OA 案号（与形态无关，换所/改编号也不会失效）。
     oa_number = str(getattr(contract, "law_firm_oa_case_number", "") or "").strip()
     hit_codes = [code for code in project_codes if oa_number and code.upper() == oa_number.upper()]
     if hit_codes:
         score += SCORE_PROJECT_CODE
         reasons.append(f"项目号命中 {hit_codes[0]}")
+        kinds.append(KIND_PROJECT_CODE)
+    elif oa_number and oa_number_in_text(oa_number, normalized_text):
+        score += SCORE_PROJECT_CODE
+        reasons.append(f"备注里的 OA 案号命中 {oa_number}")
         kinds.append(KIND_PROJECT_CODE)
 
     # S2：备注/文件名里的案由文字 vs 合同名
@@ -450,18 +492,32 @@ def score_contract_for_invoice(
         score=min(score, 1.0),
         reasons=reasons,
         caveat=_contract_caveat(contract, today=today),
+        updated_at=getattr(contract, "updated_at", None),
     )
 
 
+def _sort_key(candidate: InvoiceCandidate) -> tuple[Any, ...]:
+    """同类同分的定序：项目更新最近 → 最后才是 id。
+
+    旧写法直接拿 ``contract_id`` 兜底，等于「创建得最早的赢」：没有 S1 命中时
+    （例如备注里的案号属于不在办项目），候选全是 S3 购买方撞名 0.5 的并列，
+    谁当 ``suggested_contract_id`` 就由 id 大小决定——与证据强弱无关。
+    ``contract_id`` 只留作最后的确定序。
+    """
+    updated = candidate.updated_at
+    recency = -updated.timestamp() if hasattr(updated, "timestamp") else float("inf")
+    return (_KIND_ORDER.get(candidate.kind, 9), -candidate.score, recency, candidate.contract_id)
+
+
 def rank_candidates(candidates: list[InvoiceCandidate], *, limit: int = MAX_CANDIDATES) -> list[InvoiceCandidate]:
-    """按类别优先级排序，同类内分数降序，最后按 contract_id 稳定。
+    """按类别优先级排序，同类内分数降序（并列看项目更新时间，不看 id）。
 
     类别优先而不是纯分数：S1 单独命中（1.0）必然压过 S2+S3（1.2 的算术和）——
     所以分数先按类别封顶，排序键用 (类别, -分数)，避免"两个弱信号叠加"盖过
     一个确定信号。
     """
     ranked = list(candidates)
-    ranked.sort(key=lambda c: (_KIND_ORDER.get(c.kind, 9), -c.score, c.contract_id))
+    ranked.sort(key=_sort_key)
     return ranked[:limit]
 
 
@@ -517,6 +573,8 @@ def rank_invoice_candidates(
 
     # 案由文字 = 备注 + 文件名去掉项目号后的剩余文字
     case_text = "\n".join(part for part in (remark or "", original_filename or "") if part).strip()
+    # S1 的反向匹配入口：备注+文件名的归一化全文（任何形态的 OA 案号都在里面）
+    normalized_text = normalize_text(case_text)
 
     eligible = list(
         # exclude_fully_paid=False：发票场景里「已收满」不是排除理由而是**强信号**
@@ -531,6 +589,7 @@ def rank_invoice_candidates(
             "fee_mode",
             "end_date",
             "law_firm_oa_case_number",
+            "updated_at",
         )
     )
     eligible_ids = {int(contract.id) for contract in eligible}
@@ -542,6 +601,7 @@ def rank_invoice_candidates(
             project_codes=codes,
             case_text=case_text,
             buyer_name=buyer_name or "",
+            normalized_text=normalized_text,
         )
         if candidate is not None:
             candidates.append(candidate)
@@ -557,7 +617,12 @@ def rank_invoice_candidates(
     excluded_hints = (
         []
         if has_deterministic
-        else collect_excluded_hints(project_codes=codes, buyer_name=buyer_name or "", eligible_ids=eligible_ids)
+        else collect_excluded_hints(
+            project_codes=codes,
+            buyer_name=buyer_name or "",
+            eligible_ids=eligible_ids,
+            normalized_text=normalized_text,
+        )
     )
 
     return {
@@ -571,7 +636,7 @@ def rank_invoice_candidates(
 
 
 def collect_excluded_hints(
-    *, project_codes: list[str], buyer_name: str, eligible_ids: set[int]
+    *, project_codes: list[str], buyer_name: str, eligible_ids: set[int], normalized_text: str = ""
 ) -> list[dict[str, Any]]:
     """收集被资格规则排除、但**有项目号或购买方证据**的项目。
 
@@ -584,7 +649,7 @@ def collect_excluded_hints(
     ❗ 只在**没有确定性匹配**时才有意义（调用方控制，见 `rank_invoice_candidates`）。
     项目号已经精确命中时，再挂一堆同名归档案只是干扰。
     """
-    if not project_codes and not buyer_name:
+    if not project_codes and not buyer_name and not normalized_text:
         return []
 
     from apps.contracts.models import Contract
@@ -594,7 +659,7 @@ def collect_excluded_hints(
     qs = (
         with_paid_total(Contract.objects.exclude(id__in=eligible_ids))
         .prefetch_related("contract_parties__client")
-        .only("id", "name", "status", "fixed_amount", "law_firm_oa_case_number")
+        .only("id", "name", "status", "fixed_amount", "law_firm_oa_case_number", "updated_at")
     )
     for contract in qs:
         reason = ineligible_reason(contract)
@@ -602,7 +667,9 @@ def collect_excluded_hints(
             continue
 
         oa_number = str(getattr(contract, "law_firm_oa_case_number", "") or "").strip()
-        code_hit = any(oa_number and code.upper() == oa_number.upper() for code in project_codes)
+        code_hit = any(oa_number and code.upper() == oa_number.upper() for code in project_codes) or oa_number_in_text(
+            oa_number, normalized_text
+        )
         name_hit = bool(buyer_name) and any(names_match(buyer_name, n) for n in principal_names(contract))
         if not code_hit and not name_hit:
             continue
