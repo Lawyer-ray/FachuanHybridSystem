@@ -11407,6 +11407,60 @@
         ]
       }
     },
+    "/api/v1/contracts/conflicts/oa-login": {
+      "post": {
+        "operationId": "apps_contracts_api_conflict_api_start_oa_login",
+        "summary": "Start Oa Login",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLoginStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "拉起一次 OA 扫码登录（有头浏览器）；已有窗口在等扫码时返回当前状态。",
+        "tags": [
+          "合同利冲"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "apps_contracts_api_conflict_api_get_oa_login_status",
+        "summary": "Get Oa Login Status",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLoginStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "查询扫码登录进展（前端轮询，成功后自动重查利冲）。",
+        "tags": [
+          "合同利冲"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/contracts/fee-clause/draft": {
       "post": {
         "operationId": "apps_contracts_api_fee_clause_api_draft_fee_clause",
@@ -46183,6 +46237,30 @@
           }
         },
         "title": "ConflictCheckIn",
+        "type": "object"
+      },
+      "OaLoginStatusOut": {
+        "description": "OA 扫码登录状态。",
+        "properties": {
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "state",
+          "message",
+          "updated_at"
+        ],
+        "title": "OaLoginStatusOut",
         "type": "object"
       },
       "FeeClauseDraftOut": {

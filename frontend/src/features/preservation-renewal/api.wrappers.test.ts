@@ -83,7 +83,7 @@ describe('续封 API 客户端', () => {
     expect(path).toBe('render/attached')
     expect(options.timeout).toBe(RENDER_TIMEOUT_MS)
     const body = options.body as FormData
-    expect(JSON.parse(String(body.get('draft')))).toEqual(draft)
+    expect(JSON.parse(body.get('draft') as string)).toEqual(draft)
     expect(body.get('record_id')).toBe('12')
     expect(body.getAll('files')).toHaveLength(1)
   })
