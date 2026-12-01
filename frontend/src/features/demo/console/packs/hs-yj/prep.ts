@@ -151,7 +151,7 @@ export const HS_YJ_PREP: Part = {
       { stage: '审核', message: '等待所内审核通过', ms: 6_400, ok: true },
       { stage: '回填', message: '审核通过，取回 OA 案号', ms: 540, ok: true },
       { stage: '回填', message: '写回合同：law_firm_oa_case_number / url / guid', ms: 210, ok: true },
-      { stage: '完成', message: '会话结束（全程 16.2s）', ms: 90, ok: true },
+      { stage: '完成', message: '会话结束 · 案号已回写系统', ms: 90, ok: true },
     ],
     caseNumber: 'OA-2026-0418',
     backfillAt: '次日 08:30 · 定时任务',

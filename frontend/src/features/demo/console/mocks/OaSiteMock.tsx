@@ -3,6 +3,18 @@
  *
  * 视觉真实感：浏览器地址栏 + 深蓝律所 OA 顶栏 + 经典左侧菜单树 + 实时自动填报表单
  * + 右侧 BOT 执行终端 + 回填案号绿色盖章条；右上保留诚实的「演示模拟页 · 未连真实 OA」声明。
+ *
+ * ## 12 步轨迹为什么按每行自带的 ms 真的走一遍
+ *
+ * 最初这 12 行是一次性渲染完的（后端 1.3s 一回来就整屏铺满），于是「全程 16.4s」只是
+ * 一串印在屏幕上的数字——现场主持人想讲「先登录 OA、校验合同归属、建卷、跑利冲、等审核」
+ * 时，画面早就 12/12 结束了。现在播放器**用每一行自己的 ms 当节奏**，合计 16.4s 与
+ * 末行那句「会话结束」严格同源，讲多慢它就走多慢；中间那个 6.4s 的「等待所内审核」也
+ * 真的等 6.4s——那正是台词最有戏的一拍。
+ *
+ * 与之配套的三件控制：暂停/继续（讲慢了按住）、跳过（讲快了推到终态）、重播。
+ * 「立项审核通过 · 案号已自动回填」这块绿色盖章条只在轨迹**播完**才出现，
+ * 不再跟着后端返回提前剧透。
  */
 
 import { useEffect, useState } from 'react'
@@ -17,7 +29,8 @@ export interface OaLogLine {
   ok: boolean
 }
 
-const OA_LOG_REVEAL_MS = 180
+/** 播放器推进粒度：100ms 一跳，足够把 6.4s 那行切得平滑 */
+const TICK_MS = 100
 
 const OA_MENU_ITEMS = [
   { label: '我的待办工作台', active: false, done: false },
@@ -46,25 +59,46 @@ interface OaSiteMockProps {
 }
 
 export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaSiteMockProps) {
-  const [revealed, setRevealed] = useState(0)
+  /** 轨迹全程 = 每行 ms 之和（末行「会话结束」不再写死秒数，避免与数据漂移） */
+  const totalMs = log.reduce((sum, line) => sum + line.ms, 0)
+  /** 已播放毫秒。按每行自带的 ms 推进，所以屏幕上「16.4s」是走出来的，不是印上去的 */
+  const [playedMs, setPlayedMs] = useState(0)
+  const [paused, setPaused] = useState(false)
+  /** 后端点了「派 BOT」才开演；先到页面就空转一遍等于剧透 */
+  const started = running || done
 
   useEffect(() => {
-    if (done) {
-      setRevealed(log.length)
-      return
-    }
-    if (!running) {
-      setRevealed(0)
-      return
-    }
-    if (revealed >= log.length) return
-    const timer = window.setTimeout(() => setRevealed((n) => n + 1), OA_LOG_REVEAL_MS)
-    return () => window.clearTimeout(timer)
-  }, [done, running, revealed, log.length])
+    if (!started || paused || playedMs >= totalMs) return
+    const timer = window.setInterval(() => setPlayedMs((n) => Math.min(totalMs, n + TICK_MS)), TICK_MS)
+    return () => window.clearInterval(timer)
+  }, [started, paused, playedMs, totalMs])
 
-  const visible = done ? log : log.slice(0, Math.min(revealed, log.length))
-  const inFlight = running && !done && visible.length < log.length
-  const filledCount = done ? OA_FORM_FIELDS.length : running ? Math.min(OA_FORM_FIELDS.length, revealed + 1) : 2
+  // 按「累计 ms 已经走到的位置」决定露出几行
+  let acc = 0
+  let revealed = 0
+  for (const line of log) {
+    acc += line.ms
+    if (playedMs >= acc) revealed += 1
+  }
+  const visible = log.slice(0, revealed)
+  const traceDone = playedMs >= totalMs && totalMs > 0
+  /** 绿色盖章条跟**轨迹**走，不跟后端返回走 */
+  const stamped = traceDone
+  const inFlight = started && !traceDone
+  const filledCount = traceDone
+    ? OA_FORM_FIELDS.length
+    : started
+      ? Math.min(OA_FORM_FIELDS.length, 1 + Math.floor((playedMs / Math.max(1, totalMs)) * OA_FORM_FIELDS.length))
+      : 2
+
+  const skip = () => {
+    setPaused(false)
+    setPlayedMs(totalMs)
+  }
+  const replay = () => {
+    setPaused(false)
+    setPlayedMs(0)
+  }
 
   return (
     <div className="overflow-hidden rounded-[10px] border border-border bg-card shadow-sm text-[12px] text-foreground">
@@ -159,7 +193,7 @@ export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaS
               )
             })}
           </dl>
-          {done ? (
+          {stamped ? (
             <div className="mt-2.5 flex items-center gap-2 rounded-[6px] border border-status-green/50 bg-status-green-bg px-3 py-2">
               <Check className="size-4 shrink-0 text-status-green" aria-hidden />
               <div className="min-w-0">
@@ -181,10 +215,41 @@ export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaS
             <span className="ml-auto font-mono text-[10.5px] tabular-nums text-slate-400">
               {visible.length}/{log.length} 步
             </span>
-            {running && !done ? (
+            {inFlight ? (
               <span className="inline-flex items-center gap-1 text-sky-400">
-                <Loader2 className="size-3 animate-spin" aria-hidden />
-                执行中
+                {paused ? null : <Loader2 className="size-3 animate-spin" aria-hidden />}
+                {paused ? '已暂停' : '执行中'}
+              </span>
+            ) : (
+              <span className="font-mono text-[10.5px] tabular-nums text-emerald-400">
+                全程 {(totalMs / 1000).toFixed(1)}s
+              </span>
+            )}
+            {started ? (
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setPaused((v) => !v)}
+                  disabled={traceDone}
+                  className="rounded-[4px] border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800 disabled:opacity-35"
+                >
+                  {paused ? '继续' : '暂停'}
+                </button>
+                <button
+                  type="button"
+                  onClick={skip}
+                  disabled={traceDone}
+                  className="rounded-[4px] border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800 disabled:opacity-35"
+                >
+                  跳过
+                </button>
+                <button
+                  type="button"
+                  onClick={replay}
+                  className="rounded-[4px] border border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-800"
+                >
+                  重播
+                </button>
               </span>
             ) : null}
           </div>
