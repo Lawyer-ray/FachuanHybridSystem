@@ -170,7 +170,8 @@ export default defineConfig({
     strictPort: Boolean(process.env.VITE_PORT),
     // Cloudflare Tunnel 外网访问经 app.xlaw.top 进来，Vite 8 默认拒绝非
     // localhost 的 Host 头（DNS rebinding 防护），显式放行隧道域名。
-    allowedHosts: ["app.xlaw.top", "mac.xlaw.top"],
+    // fc.xlaw.top：默认打开前端，/api 与 /media 由本文件代理到后端（8002）。
+    allowedHosts: ["app.xlaw.top", "mac.xlaw.top", "fc.xlaw.top"],
     proxy: {
       '/api': {
         target: API_TARGET,
