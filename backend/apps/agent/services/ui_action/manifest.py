@@ -115,6 +115,46 @@ class UiAction:
     verify: str | None = None
 
 
+#: ``ui_phase_design_apply`` 的一个阶段节点（可套子阶段）。
+#:
+#: 为什么是**结构化树**而不是一段大纲文本：草稿要能被程序写回去（左边那棵树是
+#: `PhaseNode[]`），让模型回一段自由文本再让前端去解析，等于把「格式不对」变成
+#: 律师看不见的静默失败。字段名与前端 `PhaseNode` 的语义一一对应（不照搬字段名，
+#: `folders`/`startDate` 这种内部命名不强迫模型学）。
+_PHASE_DESIGN_STAGE: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "name": {"type": "string", "description": "阶段名，如「尽职调查」"},
+        "acceptance": {"type": "string", "description": "验收标准：到什么程度算这一步做完；不知道就留空串"},
+        "deliverables": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "本阶段要交的文书名（带书名号），如「《尽职调查报告》」",
+        },
+        "children": {
+            "type": "array",
+            "items": {"type": "object"},
+            "description": "子阶段，结构同本对象（最多两级，整体不超过 3 层）",
+        },
+    },
+    "required": ["name"],
+    "additionalProperties": False,
+}
+
+#: ``ui_phase_design_apply`` 的参数：**整棵**阶段树（覆盖草稿，不是增量补丁）。
+_PHASE_DESIGN_ARGS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "stages": {
+            "type": "array",
+            "items": _PHASE_DESIGN_STAGE,
+            "description": "完整阶段树（顶层几个阶段就给几个）；不是「只给改动的那几条」",
+        },
+    },
+    "required": ["stages"],
+    "additionalProperties": False,
+}
+
 #: ``ui_navigate`` 的参数。路径白名单**不在后端**：本仓库的路由表只存在于前端
 #: （``@/app/paths`` 的实例构造函数），后端再抄一份必然在改名时静默拒绝合法路径。
 #: 所以后端只校验「是字符串且必填」，具体的站内路径校验由前端 ``ui-tools/routes.ts``
@@ -306,6 +346,23 @@ UI_ACTIONS: tuple[UiAction, ...] = (
         idempotent=False,
         # 页面报「删了」不算数：服务端回库查一眼包还在不在（``material_prep_absent``）。
         verify="material_prep_absent",
+    ),
+    UiAction(
+        name="ui_phase_design_apply",
+        title="改阶段设计草稿",
+        describe=(
+            "把一整棵阶段树写进项目页「设计阶段」弹窗的草稿（阶段 / 验收标准 / 交付物）。"
+            "只在律师要你调整阶段设计时用；它**不保存、不建目录**（保存与建文件夹仍由律师点）。"
+            "参数是整棵树，会覆盖草稿；不是增量补丁。律师没打开弹窗时会自动帮他打开。"
+        ),
+        args_schema=_PHASE_DESIGN_ARGS,
+        # 只改未保存的草稿：不写库、不碰磁盘（``safe`` 的定义就是无外部副作用）。
+        risk="safe",
+        tier="direct",
+        handler="phase_design_apply",
+        route="/projects",
+        undo="none",
+        idempotent=True,
     ),
 )
 

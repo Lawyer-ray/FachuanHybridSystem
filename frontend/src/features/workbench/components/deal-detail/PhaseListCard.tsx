@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { StatCell, StatStrip } from './nonlit/nonlit-stat'
 import { phaseTally } from './special-phase-tally'
+import { stagesToDraft } from './phase-draft-from-stages'
+import { PHASE_DESIGN_APPLY_EVENT, type PhaseDesignApplyDetail } from './phase-design-events'
 import { addDeliverable } from './special-phase-crud'
 import { PhaseAddDeliverableDialog, PhaseDraftDialog } from './PhaseCreateDialogs'
 import { PhaseDesignDialog } from './PhaseDesignDialog'
@@ -78,6 +80,23 @@ export function PhaseListCard({
   const [addOpen, setAddOpen] = useState(false)
   /** 起草 / 新增交付物的默认目标阶段（「＋ 起草」在自己行上时选自己） */
   const [targetKey, setTargetKey] = useState<string | null>(null)
+  /** Bot 通过 `ui_phase_design_apply` 写回来的草稿（null = 没有） */
+  const [appliedSeed, setAppliedSeed] = useState<PhaseNode[] | null>(null)
+
+  /**
+   * Bot 改草稿的落点：执行器只广播一个 window 事件（它在 copilot 那一侧跑），
+   * 这里把它变成「草稿 + 打开弹窗」。不落库——保存仍由律师点「保存阶段」。
+   */
+  useEffect(() => {
+    const onApply = (e: Event) => {
+      const stages = (e as CustomEvent<PhaseDesignApplyDetail>).detail?.stages
+      if (!stages || stages.length === 0) return
+      setAppliedSeed(stagesToDraft(stages))
+      setDesignOpen(true)
+    }
+    window.addEventListener(PHASE_DESIGN_APPLY_EVENT, onApply)
+    return () => window.removeEventListener(PHASE_DESIGN_APPLY_EVENT, onApply)
+  }, [])
   const flat = flattenTree(tree)
   /** 读数与表格同源于 `tree`（同一个 `phaseTally`），所以永远不会「上面 5 个、下面 7 行」 */
   const t = phaseTally(tree)
@@ -197,7 +216,11 @@ export function PhaseListCard({
         saving={saving}
         contractId={contractId}
         dealTitle={dealTitle}
-        onOpenChange={setDesignOpen}
+        seed={appliedSeed}
+        onOpenChange={(o) => {
+          setDesignOpen(o)
+          if (!o) setAppliedSeed(null)
+        }}
         onSave={onSave}
       />
 

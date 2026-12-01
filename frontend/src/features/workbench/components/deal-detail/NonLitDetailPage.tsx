@@ -4,6 +4,7 @@ import { Navigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 
 import { LoadingBlock } from '@/components/shared/AsyncState'
+import { useUiPendingAction } from '@/features/copilot/ui-tools/contract'
 
 import { DealDocLayout, type PickedFile } from './DealDocLayout'
 import type { FolderEntryMutation } from './folder-tree-types'
@@ -17,6 +18,8 @@ import { PhaseListCard } from './PhaseListCard'
 import { ContractFolderSection } from './ContractFolderSection'
 import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
 import { ClientUploadCard } from './ClientUploadCard'
+import { parseDraftStages } from './phase-draft-from-stages'
+import { PHASE_DESIGN_APPLY_EVENT } from './phase-design-events'
 import { useContractLogs } from './use-contract-logs'
 import type { ContractLogRow } from '../../api'
 import { byDateDescThenTitle } from './service-items'
@@ -150,6 +153,22 @@ export function NonLitDetailPage() {
   const isCrossBorder = isSpecial && (deal?.client ?? '').includes('合同审查')
 
   useDealCopilotContext(deal, '非诉项目详情')
+
+  /**
+   * Bot 的「改阶段设计草稿」在本页落地。
+   *
+   * 正常路径：执行器直接广播 window 事件（页面已挂载，`PhaseListCard` 收到就起稿）。
+   * 这条 hook 兜的是**排队**那一路——动作落在还没挂载的项目页上时，`runUiTool`
+   * 先排队再跳转，页面挂载后由这里把同一份载荷重新广播出去。两条路都走同一个
+   * 事件名，页面侧只认那一个。
+   */
+  useUiPendingAction('/projects', (request) => {
+    if (request.action !== 'ui_phase_design_apply') return
+    const stages = parseDraftStages(request.args?.stages)
+    if (stages && stages.length > 0) {
+      window.dispatchEvent(new CustomEvent(PHASE_DESIGN_APPLY_EVENT, { detail: { stages } }))
+    }
+  })
 
   const tree = special.tree
   const { fileCountOf, draftIntoPhase } = usePhaseFileActions({

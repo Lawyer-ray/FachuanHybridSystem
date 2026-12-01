@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
@@ -29,6 +29,7 @@ export function PhaseDesignDialog({
   saving,
   contractId = null,
   dealTitle = '',
+  seed = null,
 }: {
   open: boolean
   /** 打开时的阶段树（每次打开取最新；关弹窗再打开应接着谈，消息由调用方保留） */
@@ -39,6 +40,8 @@ export function PhaseDesignDialog({
   /** 项目名与合同 id：交给 Bot 时带过去，免得它再问一次「哪个项目」 */
   contractId?: number | null
   dealTitle?: string
+  /** Bot 写回来的草稿（`ui_phase_design_apply`）：非空时以它为起稿底稿 */
+  seed?: PhaseNode[] | null
 }) {
   const [pane, setPane] = useState<'design' | 'ai'>('design')
   const [draft, setDraft] = useState<PhaseNode[]>(tree)
@@ -48,12 +51,17 @@ export function PhaseDesignDialog({
 
   // 每次打开都从最新树重新起稿（草稿是副本，取消即丢弃）。effect 里 seed 而不是
   // 渲染期 —— Dialog 关闭时内容不渲染，首帧闪旧草稿的问题不存在。
+  const seedRef = useRef<PhaseNode[] | null>(null)
   useEffect(() => {
-    if (!open || seeded) return
-    setDraft(tree)
-    setSelKey(tree[0]?.key ?? null)
+    if (!open) return
+    // Bot 刚写回一版：即使弹窗已经开着，也要用它重起稿（否则律师看不到改动）
+    if (seeded && seedRef.current === seed) return
+    const base = seed && seed.length > 0 ? seed : tree
+    setDraft(base)
+    setSelKey(base[0]?.key ?? null)
+    seedRef.current = seed
     setSeeded(true)
-  }, [open, seeded, tree])
+  }, [open, seeded, tree, seed])
 
   const save = () => {
     // 剪掉没填名字的节点（加了行没填名字 = 不要这一行）
