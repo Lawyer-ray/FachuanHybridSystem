@@ -562,7 +562,7 @@ class PublicLinkInfoOut(Schema):
     client_name: str
     lawyer_name: str
     contract_name: str = ""
-    # 项目文件夹链接：公开页只做上传，不展示已传/结果
+    # 项目文件夹链接：客户上传落项目文件夹，公开页同时展示已交材料与律师回复
     folder_mode: bool = False
     target_subpath: str = ""
     state: str
@@ -571,10 +571,14 @@ class PublicLinkInfoOut(Schema):
 
 
 class PublicUploadFileOut(Schema):
-    """公开侧文件条目（仅文件名与大小）。"""
+    """公开侧文件条目（仅文件名与大小，``source`` 区分来源）。"""
 
     filename: str
     size: int
+    # "uploaded" = 客户经本链接上传；"reply" = 律师放进「律师回复」的定稿
+    source: str = "reply"
+    # 仅客户上传项有值：落在哪个日期子目录（只给最后一级目录名，不暴露内部目录树）
+    subpath: str = ""
 
 
 class PublicUploadOut(Schema):

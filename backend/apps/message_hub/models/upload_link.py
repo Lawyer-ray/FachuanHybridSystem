@@ -42,7 +42,12 @@ class ClientUploadLink(models.Model):
     )
 
     # 落盘目标：默认 false = 走收件箱/材料预处理（历史行为）；true = 直接写进
-    # 绑定项目的合同文件夹（可选子目录），项目页生成的上传链接走这条。
+    # 绑定项目的合同文件夹，项目页生成的上传链接走这条。
+    #
+    # 写死的落点（2026-12）：folder_mode 下固定写进绑定根下的「客户资料」，
+    # 每次上传再自动建日期子目录 `<YYYY.MM.DD>-<客户备注|客户上传材料>`。
+    # 律师不再能指定子目录——外部客户没有判断该放哪一栏的上下文，允许指定只会
+    # 让同一批材料散落多处。
     folder_mode = models.BooleanField(default=False, verbose_name="落盘到项目文件夹")
     target_subpath = models.CharField(
         max_length=1000,
@@ -65,6 +70,11 @@ class ClientUploadLink(models.Model):
     used_bytes = models.BigIntegerField(default=0, verbose_name="已用字节")
     pack_count = models.PositiveIntegerField(default=0, verbose_name="已收材料包数")
     last_uploaded_at = models.DateTimeField(null=True, blank=True, verbose_name="最近上传时间")
+
+    # 经本链接上传过的文件台账（公开页回读「我提交的材料」用）。
+    # 每项 ``{filename, size, subpath, at}``；只记**经这条链接**落盘的文件，
+    # 律师自己往客户资料里放的文件不在此列。条数上限由服务层裁剪（最近 200 条）。
+    uploaded_files = models.JSONField(default=list, blank=True, verbose_name="经本链接上传的文件")
 
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")

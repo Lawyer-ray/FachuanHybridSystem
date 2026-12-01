@@ -153,6 +153,40 @@ export interface CaseFolderBindingInfo {
   is_accessible: boolean
 }
 
+/**
+ * 「AI 整理」的一条建议（POST `/contracts/{id}/folder-organize/plan`）。
+ *
+ * 后端只出建议、不动磁盘：`new_name`/`move_to` 由模型给，但这只是待律师复核的
+ * 草稿（`target_subpath` 是后端算好的落点，`has_text=false` 表示没取到正文、
+ * 只按文件名判断，前端应把可信度降一级看）。
+ */
+export type FolderOrganizeItem = {
+  subpath: string
+  name: string
+  new_name: string
+  renamed: boolean
+  move_to: string
+  target_subpath: string
+  summary: string
+  confidence: number
+  has_text: boolean
+}
+
+export type FolderOrganizePlanOut = {
+  folder: string
+  items: FolderOrganizeItem[]
+  /** 可选的归档目录（后端只给磁盘上真实存在的那些） */
+  candidates: string[]
+  skipped: number
+  /** 图片 / 压缩包等「没有做内容分析」的份数：空了不是目录没文件，只是类型不支持 */
+  unsupported: number
+}
+
+export type FolderOrganizeApplyOut = {
+  done: Array<{ subpath: string; name: string }>
+  failed: Array<{ subpath: string; reason: string }>
+}
+
 /** 绑定文件夹某一层子项（GET folder-entries；手写轻量契约，案件/合同两端点同形） */
 export type FolderEntries = {
   browsable: boolean

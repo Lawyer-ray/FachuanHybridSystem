@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import secrets
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -41,14 +41,35 @@ DEFAULT_EXPIRES_DAYS = 30
 # 律师把定稿/回复文件放进来，客户在原链接页即可看到并下载——不需要「发送」动作。
 RESULT_SUBPATH = "律师回复"
 
+# 客户上传的**唯一**落点：绑定文件夹根下的「客户资料」。
+#
+# 为什么写死而不是让律师挑子目录：客户上传是外部动作（对方看不到我们的目录结构，
+# 也没有判断力该放哪一栏），一旦允许自由选目录，同一批材料就会散落在 1-律师资料、
+# 3-办案、根目录里，律师回头还得靠人肉找。现在整个项目只有一处客户来稿入口，
+# 日期子目录会自动建（见 _batch_dir_name），律师要归档是「从客户资料往外搬」。
+CLIENT_MATERIALS_DIR = "客户资料"
+# 客户没填备注时的日期目录名后缀（`2026.12.01-客户上传材料`）
+DEFAULT_BATCH_LABEL = "客户上传材料"
+# 链接页自读台账上限：只列最近 200 条（更早的仍在磁盘上，只是不再出现在公开页，
+# 免得单条链接的 JSON 字段无界膨胀）。
+MAX_UPLOADED_FILES_KEPT = 200
+# 日期目录名里备注的最大字数：目录名过长在 Finder/OnlyOffice 里都难认
+MAX_BATCH_LABEL_LEN = 30
+
+# 「数字序号前缀」= `1-`、`2.1-`、`02_` 这类：项目文件夹模板给标准目录都编了号，
+# 但编号因人而异（同一个「客户资料」可能是 `2-客户资料` 也可能是 `0.1-客户资料`），
+# 所以按**去掉前缀后的名字**认目录，而不是写死一个带号的字符串。
+_NUMBER_PREFIX_RE = re.compile(r"^\d+(?:\.\d+)*\s*[-_.、]\s*")
+
 
 @dataclass(frozen=True)
 class LinkUploadResult:
     """一次链接上传的结果：收件箱模式与项目文件夹模式共用。
 
     `files` 只含文件名+大小（公开页不展示内容）；`folder_mode` 让公开 API
-    知道这是项目文件夹链接：客户上传不生成收件箱材料包，链接页展示的是
-    律师放进 ``律师回复/`` 的结果文件，而不是客户自己上传的清单。"""
+    知道这是项目文件夹链接：客户上传不生成收件箱材料包，而是落进绑定项目的
+    「客户资料/<日期目录>」，链接页同时展示客户自己上传的清单与律师放进
+    ``律师回复/`` 的结果文件。"""
 
     files: list[dict[str, Any]]
     folder_mode: bool
@@ -86,24 +107,139 @@ def _contract_exists(contract_id: int) -> bool:
     return contract_model.objects.filter(pk=contract_id).exists()
 
 
-def _assert_folder_target(*, contract_id: int, target: str, user: Any) -> None:
-    """创建链接时校验目标目录存在且创建人有权限（用真实 ACL，不放宽）。"""
+def _folders_of(entries: dict[str, Any]) -> list[dict[str, Any]]:
+    """统一取 `list_entries` 返回里的文件夹项（不同实现给过 `folders` / `entries`）。"""
+    rows = entries.get("folders")
+    return list(rows) if isinstance(rows, list) else []
+
+
+def _strip_number_prefix(name: str) -> str:
+    """`2-客户资料` → `客户资料`（无前缀则原样）。"""
+    return _NUMBER_PREFIX_RE.sub("", name).strip()
+
+
+def _batch_label(remark: str) -> str:
+    """把客户备注加工成日期目录名的后缀（空备注 → 固定文案）。
+
+    只保留可安全进目录名的内容：斜杠、反斜杠、控制字符一律换成空格，
+    连续空白折叠，超长截断——目录名最终会成为磁盘路径部件，不能把客户输入
+    原样塞进去（`..`、`/` 之类会跑出绑定根）。
+    """
+    cleaned = re.sub(r"[\x00-\x1f\x7f/\\:*?\"<>|]", " ", remark or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .。；;，,")
+    if not cleaned:
+        return DEFAULT_BATCH_LABEL
+    return cleaned[:MAX_BATCH_LABEL_LEN].strip()
+
+
+def _batch_dir_name(remark: str, *, today: date | None = None) -> str:
+    """`2026.12.01-客户上传材料`——按日期一批一个目录。"""
+    day = today or timezone.localdate()
+    return f"{day:%Y.%m.%d}-{_batch_label(remark)}"
+
+
+def _browse_service() -> Any:
     from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
 
+    return ContractFolderBrowseService()
+
+
+def _list_root(*, contract_id: int, user: Any) -> dict[str, Any]:
+    """列绑定文件夹根；**未绑定**给一个能看懂的错，而不是「目标文件夹不存在」。
+
+    未绑定 / 无权限 / 绑定目录掉线，三者此前都被折叠成同一句「目标文件夹不存在
+    或无权访问」，律师看不出该去绑定还是该去查磁盘。这里按原因分开报。
+    """
     try:
-        ContractFolderBrowseService().list_entries(
+        return _browse_service().list_entries(
             owner_id=contract_id,
-            subpath=target,
+            subpath="",
+            user=user,
+            org_access=getattr(user, "org_access", None),
+            perm_open_access=False,
+        )
+    except NotFoundError as exc:
+        if getattr(exc, "code", "") == "FOLDER_BINDING_NOT_FOUND":
+            raise ValidationException(
+                "这个项目还没有绑定文件夹，客户上传无处落地——请先在项目页「合同文件夹」里绑定一个目录",
+                code="LINK_FOLDER_REQUIRED",
+                errors={"contract_id": contract_id},
+            ) from exc
+        raise ValidationException(
+            "项目的合同文件夹打不开，请检查绑定目录是否还在",
+            code="LINK_FOLDER_UNREADABLE",
+            errors={"contract_id": contract_id},
+        ) from exc
+    except BusinessException as exc:
+        raise ValidationException(
+            "项目的合同文件夹无权访问",
+            code="LINK_FOLDER_FORBIDDEN",
+            errors={"contract_id": contract_id},
+        ) from exc
+
+
+def resolve_client_materials_subpath(*, contract_id: int, user: Any, create: bool = True) -> str:
+    """返回绑定根下「客户资料」的相对子目录名（不存在则建）。
+
+    认目录靠 `_strip_number_prefix`：磁盘上叫 `2-客户资料` 就用那个真名，
+    没有就建一个不带号的 `客户资料`。返回的是**目录的当前名字**，不是常量。
+    """
+    root = _list_root(contract_id=contract_id, user=user)
+    for folder in _folders_of(root):
+        name = str(folder.get("name") or "")
+        if _strip_number_prefix(name) == CLIENT_MATERIALS_DIR:
+            return name
+    if not create:
+        raise ValidationException(
+            f"项目文件夹里还没有「{CLIENT_MATERIALS_DIR}」目录",
+            code="LINK_FOLDER_REQUIRED",
+            errors={"contract_id": contract_id},
+        )
+    try:
+        created = _browse_service().mkdir(
+            owner_id=contract_id,
+            subpath="",
+            name=CLIENT_MATERIALS_DIR,
             user=user,
             org_access=getattr(user, "org_access", None),
             perm_open_access=False,
         )
     except BusinessException as exc:
+        # 并发下另一个请求刚建好：重新取一次真实名字，取不到才报错
+        root = _list_root(contract_id=contract_id, user=user)
+        for folder in _folders_of(root):
+            name = str(folder.get("name") or "")
+            if _strip_number_prefix(name) == CLIENT_MATERIALS_DIR:
+                return name
         raise ValidationException(
-            "目标文件夹不存在或无权访问",
-            code="LINK_TARGET_INVALID",
-            errors={"target_subpath": target},
+            f"无法创建「{CLIENT_MATERIALS_DIR}」目录，请检查绑定目录的写权限",
+            code="LINK_FOLDER_NOT_WRITABLE",
+            errors={"contract_id": contract_id},
         ) from exc
+    return str(created.get("name") or CLIENT_MATERIALS_DIR)
+
+
+def ensure_batch_dir(*, contract_id: int, materials_subpath: str, remark: str, user: Any) -> str:
+    """确保当天的批次目录存在，返回它的 subpath（相对绑定根）。
+
+    同一天同一目录名复用（客户分两次传、备注一样 → 进同一个目录），不做 `_1`
+    错开：日期目录表达的是「这一天的来稿」，不是「这一次上传」。
+    """
+    name = _batch_dir_name(remark)
+    subpath = f"{materials_subpath}/{name}" if materials_subpath else name
+    try:
+        _browse_service().mkdir(
+            owner_id=contract_id,
+            subpath=materials_subpath,
+            name=name,
+            user=user,
+            org_access=getattr(user, "org_access", None),
+            perm_open_access=False,
+        )
+    except BusinessException:
+        # 已存在（或并发建好）——下面用 list 确认它真的在，否则照样报错
+        logger.info("客户上传日期目录已存在 contract=%s subpath=%s", contract_id, subpath)
+    return subpath
 
 
 def _ensure_result_folder(*, contract_id: int, user: Any) -> None:
@@ -138,7 +274,12 @@ def create_upload_link(
     folder_mode: bool = False,
     target_subpath: str = "",
 ) -> tuple[ClientUploadLink, str]:
-    """生成一条客户上传链接，返回 (链接, token 明文)——明文只此一次。"""
+    """生成一条客户上传链接，返回 (链接, token 明文)——明文只此一次。
+
+    `folder_mode=True` 时 `target_subpath` **不再由调用方决定**：落点固定为绑定根
+    下的「客户资料」，存储的 `target_subpath` 是解析出来的那个目录真名
+    （可能带序号前缀，如 `2-客户资料`）。批次目录在客户上传时按日期建。
+    """
     name = title.strip()
     if not name:
         raise ValidationException("链接标题不能为空", code="LINK_TITLE_REQUIRED", errors={"title": "请填写标题"})
@@ -152,13 +293,18 @@ def create_upload_link(
             errors={"expires_days": "有效期不合法"},
         )
     if contract_id is not None and not _contract_exists(int(contract_id)):
-        raise ValidationError("绑定的项目不存在")
+        # 用业务异常而不是 django 的 ValidationError：后者没有注册 handler，
+        # 会一路落到通用 Exception 分支变成 500（律师只看到「服务器错误」）。
+        raise ValidationException("绑定的项目不存在", code="LINK_CONTRACT_NOT_FOUND")
 
     target = (target_subpath or "").strip().strip("/")
     if folder_mode:
         if contract_id is None:
             raise ValidationException("项目文件夹上传必须绑定项目", code="LINK_CONTRACT_REQUIRED")
-        _assert_folder_target(contract_id=int(contract_id), target=target, user=created_by)
+        # 落点由后端定死：绑定根下的「客户资料」。
+        # 存储的 target_subpath 是**父目录的真实名字**（可能带序号前缀，如 2-客户资料），
+        # 具体批次目录在客户上传那一刻按日期建（见 consume_link_upload）。
+        target = resolve_client_materials_subpath(contract_id=int(contract_id), user=created_by)
         _ensure_result_folder(contract_id=int(contract_id), user=created_by)
     elif target:
         raise ValidationException("未开启项目文件夹模式时不能指定子目录", code="LINK_TARGET_NOT_ALLOWED")
@@ -311,12 +457,25 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
         if locked.folder_mode:
             if not locked.contract_id:
                 raise ValidationException("链接未绑定项目", code="LINK_CONTRACT_MISSING")
-            from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
-
+            # 落点：`<绑定根>/客户资料/<当天日期>-<备注>`。
+            #
+            # 父目录**每次上传重新解析**，而不信 `locked.target_subpath`：存量链接里存的
+            # 可能是律师当年手选的子目录（改造前 `target_subpath` 由调用方决定），
+            # 信它就会让「客户上传统一进客户资料」这条硬规则在旧链接上不成立；
+            # 目录被人在磁盘上改名/删掉时，重新解析也能拿回当前真实名字。
             try:
-                saved = ContractFolderBrowseService().save_uploads(
+                materials = resolve_client_materials_subpath(
+                    contract_id=int(locked.contract_id), user=locked.created_by
+                )
+                batch_subpath = ensure_batch_dir(
+                    contract_id=int(locked.contract_id),
+                    materials_subpath=materials,
+                    remark=note,
+                    user=locked.created_by,
+                )
+                saved = _browse_service().save_uploads(
                     owner_id=int(locked.contract_id),
-                    subpath=locked.target_subpath or "",
+                    subpath=batch_subpath,
                     files=files,
                     user=locked.created_by,
                     org_access=getattr(locked.created_by, "org_access", None),
@@ -324,19 +483,34 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
                 )
             except BusinessException as exc:
                 raise ValidationException(
-                    "项目文件夹不可写，请联系律师",
+                    "项目文件夹不可写（律师可能还没绑定文件夹），请联系律师",
                     code="LINK_TARGET_INVALID",
                 ) from exc
             saved_list = list(saved.get("saved") or [])
+            now = timezone.now()
+            entries = [
+                {
+                    "filename": str(item.get("name") or ""),
+                    "size": sizes[i] if i < len(sizes) else 0,
+                    "subpath": batch_subpath,
+                    "at": now.isoformat(),
+                }
+                for i, item in enumerate(saved_list)
+            ]
+            # 同一次 save 落库：配额计数与自读台账不能一半成功一半丢失。
+            # 超出上限只丢最早入账的条目，磁盘上的文件不动。
+            locked.uploaded_files = [*(locked.uploaded_files or []), *entries][-MAX_UPLOADED_FILES_KEPT:]
             locked.used_bytes += total_bytes
             locked.pack_count += 1
-            locked.last_uploaded_at = timezone.now()
-            locked.save(update_fields=["used_bytes", "pack_count", "last_uploaded_at", "updated_at"])
+            locked.last_uploaded_at = now
+            locked.save(
+                update_fields=["used_bytes", "pack_count", "last_uploaded_at", "uploaded_files", "updated_at"]
+            )
             logger.info(
                 "链接上传落项目文件夹: link=%s contract=%s subpath=%s files=%d",
                 locked.pk,
                 locked.contract_id,
-                locked.target_subpath,
+                batch_subpath,
                 len(saved_list),
             )
             return LinkUploadResult(
@@ -382,11 +556,15 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
 
 
 def list_link_files(link: ClientUploadLink) -> list[dict[str, Any]]:
-    """链接页展示的文件名录（仅文件名+大小）。
+    """链接页展示的文件名录（仅文件名+大小，``source`` 区分来源）。
 
-    - 收件箱链接：客户已上传的材料（续传时核对）；
-    - 项目文件夹链接：``律师回复/`` 下律师放进来的结果文件（不含客户上传），
-      让客户拿原链接就能看到/下载定稿，不需要律师再单独「发送」。
+    - 收件箱链接：客户已上传的材料（续传时核对），``source="uploaded"``；
+    - 项目文件夹链接：两组——客户经本链接上传的材料（按时间倒序）与
+      ``律师回复/`` 下律师放进来的结果文件（按名字），让客户拿原链接就能
+      核对已交材料、看到/下载定稿，不需要律师再单独「发送」。
+
+    公开页不暴露律所内部目录树：``subpath`` 只给文件所在日期目录的**最后
+    一级名字**（如 ``2026.12.01-微信截图``），而不是 ``客户资料/...`` 全路径。
     """
     if link.folder_mode:
         if not link.contract_id or link.created_by is None:
@@ -394,6 +572,21 @@ def list_link_files(link: ClientUploadLink) -> list[dict[str, Any]]:
         # 过期/作废后不再暴露结果文件；收满（full）只停上传，不影响看结果
         if link_state(link) in (LINK_STATE_EXPIRED, LINK_STATE_REVOKED):
             return []
+        # 台账按入账顺序追加，这里显式按时间倒序（同一次上传的多文件时间相同，保持原顺序）
+        uploaded_entries = sorted(
+            (item for item in link.uploaded_files or [] if isinstance(item, dict)),
+            key=lambda item: str(item.get("at") or ""),
+            reverse=True,
+        )
+        uploaded = [
+            {
+                "filename": str(item.get("filename") or ""),
+                "size": int(item.get("size", 0) or 0),
+                "subpath": Path(str(item.get("subpath") or "")).name,
+                "source": "uploaded",
+            }
+            for item in uploaded_entries
+        ]
         from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
 
         try:
@@ -405,11 +598,19 @@ def list_link_files(link: ClientUploadLink) -> list[dict[str, Any]]:
                 perm_open_access=False,
             )
         except BusinessException:
-            return []
-        return [
-            {"filename": str(item.get("name") or ""), "size": int(item.get("size", 0) or 0)}
+            # 「律师回复」目录暂时打不开时，客户自己上传的清单仍要看得到
+            return uploaded
+        replies = [
+            {
+                "filename": str(item.get("name") or ""),
+                "size": int(item.get("size", 0) or 0),
+                "subpath": "",
+                "source": "reply",
+            }
             for item in entries.get("files") or []
         ]
+        replies.sort(key=lambda item: str(item.get("filename") or ""))
+        return uploaded + replies
     out: list[dict[str, Any]] = []
     msgs = InboxMessage.objects.filter(upload_link=link).order_by("received_at")
     for msg in msgs:
@@ -418,6 +619,8 @@ def list_link_files(link: ClientUploadLink) -> list[dict[str, Any]]:
                 {
                     "filename": str(att.get("filename") or att.get("original_filename") or ""),
                     "size": int(att.get("size", 0) or 0),
+                    "subpath": "",
+                    "source": "uploaded",
                 }
             )
     return out

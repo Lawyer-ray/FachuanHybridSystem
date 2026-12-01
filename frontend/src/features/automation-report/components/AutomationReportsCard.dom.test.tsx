@@ -4,13 +4,13 @@
  *
  * 这张卡在首页只有两种结局：要么渲染「一行一台机器人」，要么**整块消失**。
  * 这里锁死六件事：
- * - 没有汇报 → 不渲染（首页不给附属模块留空态占位）
+ * - **常驻**：没有汇报只会少一行字，卡（和「历史」入口）始终在（2026-12 改）
  * - 有汇报 → 行文案 = 机器名 · 今天/昨天/日期 + 一句话结论
  * - 未读 → 整行文字加重 + 行尾小圆点
  * - 点行 → 先发已读回执（失败也照跳），再按 items[0].href 跳转
  * - 汇报里**带可下载文件**（扫描件拆分的产物）→ 点行开详情抽屉逐份下载，不跳页
  * - 请求失败 → 不渲染（不弹错、不留红条）
- * 外加超过 3 行时的折叠、「全部已读」走向 ack-all，以及**右键删除**。
+ * 外加超过 3 行时的折叠、「全部已读」走向 ack-all，以及**右键已阅**（不再是删除）。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -21,7 +21,6 @@ const apiMock = vi.hoisted(() => ({
   fetchAutomationReports: vi.fn(),
   ackAutomationReport: vi.fn(),
   ackAllAutomationReports: vi.fn(),
-  deleteAutomationReport: vi.fn(),
   AUTOMATION_REPORTS_KEY: ['automation-reports'] as const,
 }))
 
@@ -75,13 +74,16 @@ beforeEach(() => {
 })
 
 describe('AutomationReportsCard', () => {
-  it('没有汇报：整块不渲染（首页不留空态占位）', async () => {
+  it('没有汇报：卡常驻，只给一行空态——「历史」入口不能跟着消失', async () => {
     apiMock.fetchAutomationReports.mockResolvedValue({ items: [], unread: 0 })
-    const { container } = render(wrap(<AutomationReportsCard />))
+    render(wrap(<AutomationReportsCard />))
     await flushQueries()
+
     expect(apiMock.fetchAutomationReports).toHaveBeenCalledTimes(1)
-    expect(container.innerHTML).toBe('')
-    expect(screen.queryByText('机器人')).toBeNull()
+    expect(screen.getByText('机器人')).toBeTruthy()
+    expect(screen.getByText('最近 7 天没有机器人汇报')).toBeTruthy()
+    // 关键：没有汇报的那几天，也要能点进历史
+    expect(screen.getByRole('button', { name: '历史' })).toBeTruthy()
   })
 
   it('有汇报：一行一台机器人，机器名 · 今天/昨天/日期 + 结论', async () => {
@@ -99,8 +101,9 @@ describe('AutomationReportsCard', () => {
     })
     render(wrap(<AutomationReportsCard />))
 
-    expect(await screen.findByText('机器人')).toBeTruthy()
-    expect(screen.getByText('2 条未读')).toBeTruthy()
+    // 等数据到位：卡头现在**先**出现（常驻），不能拿它当「数据已到」的信号
+    expect(await screen.findByText('2 条未读')).toBeTruthy()
+    expect(screen.getByText('机器人')).toBeTruthy()
     // 日期口径：今天 / 昨天 / 更早按中文月日
     expect(screen.getByText('OA 案号回填 · 今天')).toBeTruthy()
     expect(screen.getByText('OA 案号回填 · 昨天')).toBeTruthy()
@@ -227,7 +230,8 @@ describe('AutomationReportsCard', () => {
 
     expect(await screen.findByText('第 3 条结论')).toBeTruthy()
     expect(screen.queryByText('第 4 条结论')).toBeNull()
-    expect(screen.getByText('还有 2 条')).toBeTruthy()
+    // 折叠行的剩余条数必须是**能点的入口**（历史明细就在那个弹层里）
+    expect(screen.getByRole('button', { name: /还有 2 条/ })).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '全部已读' }))
     await waitFor(() => expect(apiMock.ackAllAutomationReports).toHaveBeenCalledTimes(1))
@@ -235,24 +239,53 @@ describe('AutomationReportsCard', () => {
     await waitFor(() => expect(apiMock.fetchAutomationReports).toHaveBeenCalledTimes(2))
   })
 
-  it('请求失败：整块不渲染，不弹错', async () => {
+  it('「历史」打开最近 30 天的分组列表，点一条就跳转', async () => {
+    apiMock.fetchAutomationReports.mockImplementation(async (days = 7) => ({
+      items:
+        days === 30
+          ? [
+              report({ id: 11, title: '今天的结论' }),
+              report({ id: 12, report_date: '2026-11-28', title: '上周的结论', items: [{ label: '打开', href: '/projects/9' }] }),
+            ]
+          : [report({ id: 11, title: '今天的结论' })],
+      unread: 1,
+    }))
+    render(wrap(<AutomationReportsCard />))
+
+    fireEvent.click(await screen.findByRole('button', { name: '历史' }))
+
+    // 窗口拉到 30 天（卡片自己是 7 天），并按天分组：11 月 28 日那条与今天不同组
+    expect(await screen.findByText('上周的结论')).toBeTruthy()
+    // 弹层只留一行说明（「仅自己可见」）；再堆一段解释就是让人先读文案才看数据
+    expect(screen.getByText('仅自己可见')).toBeTruthy()
+    expect(screen.queryByText(/同所同事/)).toBeNull()
+    expect(apiMock.fetchAutomationReports).toHaveBeenCalledWith(30)
+    expect(screen.getByText('11月28日')).toBeTruthy()
+
+    fireEvent.click(screen.getByTitle('上周的结论'))
+    await waitFor(() => expect(navMock.navigate).toHaveBeenCalledWith('/projects/9'))
+    // 跳转前先把弹层关掉，回来时不被盖住
+    await waitFor(() => expect(screen.queryByText('机器人汇报 · 最近 30 天')).toBeNull())
+  })
+
+  it('请求失败：卡仍常驻，写一行小字，不弹错也不透出原始报错', async () => {
     apiMock.fetchAutomationReports.mockRejectedValue(new Error('接口挂了'))
-    const { container } = render(wrap(<AutomationReportsCard />))
+    render(wrap(<AutomationReportsCard />))
     await flushQueries()
-    expect(container.innerHTML).toBe('')
-    expect(screen.queryByText('机器人')).toBeNull()
+    expect(screen.getByText('机器人')).toBeTruthy()
+    expect(screen.getByText('汇报读取失败，稍后再试')).toBeTruthy()
     expect(screen.queryByText(/接口挂了/)).toBeNull()
   })
 })
 
 
-describe('AutomationReportsCard：右键删除', () => {
-  it('右键行 → 菜单出现「删除这条汇报」→ 调删除接口并按 id 精准删除', async () => {
+describe('AutomationReportsCard：右键已阅', () => {
+  it('右键未读行 → 菜单是「标为已阅」→ 发回执并按 id 精准标记', async () => {
     apiMock.fetchAutomationReports.mockResolvedValue({
-      items: [report(), report({ id: 77, source_label: '另一台机器', title: '处理了 12 份文书' })],
-      unread: 0,
+      items: [report({ is_unread: true }), report({ id: 77, source_label: '另一台机器', title: '处理了 12 份文书' })],
+      unread: 1,
     })
-    apiMock.deleteAutomationReport.mockResolvedValue({ ok: true, unread: 0 })
+    apiMock.ackAutomationReport.mockResolvedValue({ ok: true, unread: 0 })
     render(wrap(<AutomationReportsCard />))
 
     const row = await screen.findByRole('button', { name: /OA 案号回填/ })
@@ -261,32 +294,47 @@ describe('AutomationReportsCard：右键删除', () => {
       fireEvent.contextMenu(row)
     })
 
-    const item = await screen.findByRole('menuitem', { name: '删除这条汇报' })
+    const item = await screen.findByRole('menuitem', { name: '标为已阅' })
     await act(async () => {
       fireEvent.click(item)
     })
 
-    // 只删被右键的那一条，另一台机器的汇报不受影响
-    await waitFor(() => expect(apiMock.deleteAutomationReport).toHaveBeenCalledTimes(1))
-    expect(apiMock.deleteAutomationReport).toHaveBeenCalledWith(1)
+    await waitFor(() => expect(apiMock.ackAutomationReport).toHaveBeenCalledWith(1))
+    // 右键已阅**不会**顺手跳页（点行才会跳）
+    expect(navMock.navigate).not.toHaveBeenCalled()
+    // 也不再提供删除：汇报是记录，删掉只是把它藏起来
+    expect(screen.queryByRole('menuitem', { name: /删除/ })).toBeNull()
   })
 
-  it('删除失败：静默（不弹错、不把整块卡片变成错误态）', async () => {
-    apiMock.fetchAutomationReports.mockResolvedValue({ items: [report()], unread: 0 })
-    apiMock.deleteAutomationReport.mockRejectedValue(new Error('boom'))
+  it('已阅的行变灰并划删除线，与未读行在视觉上分得开', async () => {
+    apiMock.fetchAutomationReports.mockResolvedValue({
+      items: [report({ id: 1, is_unread: true }), report({ id: 2, title: '这条我看过了', is_unread: false })],
+      unread: 1,
+    })
+    render(wrap(<AutomationReportsCard />))
+
+    expect(await screen.findByText('这条我看过了')).toBeTruthy()
+    const read = screen.getByText('这条我看过了').closest('span.min-w-0') as HTMLElement
+    const unread = screen.getByText('回填 3 个项目的 OA 案号').closest('span.min-w-0') as HTMLElement
+    expect(read.className).toContain('line-through')
+    expect(unread.className).not.toContain('line-through')
+  })
+
+  it('回执失败：静默（不弹错、不把整块卡片变成错误态）', async () => {
+    apiMock.fetchAutomationReports.mockResolvedValue({ items: [report({ is_unread: true })], unread: 1 })
+    apiMock.ackAutomationReport.mockRejectedValue(new Error('boom'))
     render(wrap(<AutomationReportsCard />))
 
     const row = await screen.findByRole('button', { name: /OA 案号回填/ })
     await act(async () => {
       fireEvent.contextMenu(row)
     })
-    const item = await screen.findByRole('menuitem', { name: '删除这条汇报' })
+    const item = await screen.findByRole('menuitem', { name: '标为已阅' })
     await act(async () => {
       fireEvent.click(item)
     })
 
-    await waitFor(() => expect(apiMock.deleteAutomationReport).toHaveBeenCalled())
-    // 失败不抛到渲染层：行还在、卡片还在
+    await waitFor(() => expect(apiMock.ackAutomationReport).toHaveBeenCalled())
     expect(screen.getByRole('button', { name: /OA 案号回填/ })).toBeTruthy()
   })
 })

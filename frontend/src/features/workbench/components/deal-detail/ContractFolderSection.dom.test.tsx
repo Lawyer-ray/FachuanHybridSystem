@@ -7,7 +7,8 @@
  * 2. 「新建」与「改绑定」必须在**同一行**（两个都是节级动作，拆两行时「新建」
  *    看着像树里的一项）；
  * 3. 改绑定是**选目录**而不是手抄路径：列表里点一行 → 提交的就是那一行；
- * 4. 换目录（「上一级」/「转到」）**不会先把列表清空**——否则就是肉眼可见的「闪一下」。
+ * 4. 换目录（「上一级」/「转到」）**不会先把列表清空**——否则就是肉眼可见的「闪一下」；
+ * 5. `standalone`（专项页独卡）不画那条上分隔线：卡里只有一节时它会悬在卡片顶边。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -94,6 +95,14 @@ describe('ContractFolderSection', () => {
     expect(screen.queryByRole('button', { name: /新建文件夹/ })).toBeNull()
     const rebind = screen.getByRole('button', { name: '改绑定' })
     expect(newBtn.parentElement).toBe(rebind.parentElement)
+  })
+
+  it('standalone：独占一张卡时不画上分隔线（线只属于卡内的节）', async () => {
+    api.getContractFolderBinding.mockResolvedValue(null)
+    const { container } = wrap(<ContractFolderSection contractId={7} standalone />)
+    await screen.findByText(/还没有绑定合同文件夹/)
+    const root = container.firstElementChild as HTMLElement
+    expect(root.className).not.toContain('border-t')
   })
 
   it('改绑定：列表从当前绑定那一层展开，点一行就改绑到那一行', async () => {

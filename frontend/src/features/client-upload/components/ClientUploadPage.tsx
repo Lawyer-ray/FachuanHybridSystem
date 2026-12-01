@@ -17,6 +17,7 @@ import { errMessage } from '@/lib/errors'
 import { downloadResultFile, getLinkInfo, listUploadedFiles, uploadFiles } from '../api'
 import { ROUTES } from '@/app/paths'
 import { ACCEPT_ATTR, CLOSED_STATE_TEXT, MAX_ARCHIVE_MB, MAX_SINGLE_FILE_MB } from '../constants'
+import type { LinkFileItem } from '../api'
 import type { LinkState, PublicFileItem, PublicLinkInfo } from '../types'
 
 function stateHint(state: LinkState): string {
@@ -28,7 +29,7 @@ export function ClientUploadPage() {
   const { token = '' } = useParams()
   const [info, setInfo] = useState<PublicLinkInfo | null>(null)
   const [invalid, setInvalid] = useState(false)
-  const [uploaded, setUploaded] = useState<PublicFileItem[]>([])
+  const [uploaded, setUploaded] = useState<LinkFileItem[]>([])
   const [files, setFiles] = useState<File[]>([])
   const [remark, setRemark] = useState('')
   const [busy, setBusy] = useState(false)
@@ -45,7 +46,7 @@ export function ClientUploadPage() {
       .then((linkInfo) => {
         if (cancelled) return
         setInfo(linkInfo)
-        // 收件箱链接读客户已传清单；项目文件夹链接读「律师回复」结果文件
+        // 收件箱链接读客户已传清单；项目文件夹链接读「我提交的材料」+「律师回复」两组
         listUploadedFiles(token)
           .then((items) => {
             if (!cancelled) setUploaded(items)
@@ -140,6 +141,9 @@ export function ClientUploadPage() {
 
   const closed = info.state !== 'open'
   const folderMode = !!info.folder_mode
+  // 项目文件夹链接按来源分两组；收件箱模式仍是单一清单（全部是客户自己上传）
+  const myUploads = folderMode ? uploaded.filter((item) => item.source === 'uploaded') : []
+  const lawyerReplies = folderMode ? uploaded.filter((item) => item.source === 'reply') : []
 
   return (
     <div className="min-h-dvh bg-secondary/40">
@@ -286,38 +290,78 @@ export function ClientUploadPage() {
           </>
         )}
 
-        {uploaded.length > 0 && (
+        {folderMode ? (
+          <>
+            {myUploads.length > 0 && (
+              <section className="mt-10">
+                <h2 className="mb-3 text-sm font-medium text-secondary-foreground">我提交的材料（{myUploads.length}）</h2>
+                <ul className="space-y-1.5">
+                  {myUploads.map((item, i) => (
+                    <li
+                      key={`uploaded:${item.filename}:${item.size}:${i}`}
+                      className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate">{item.filename}</span>
+                        {item.subpath && (
+                          <span className="block truncate text-[11px] text-muted-foreground">存到「{item.subpath}」</span>
+                        )}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(item.size)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            {lawyerReplies.length > 0 ? (
+              <section className="mt-10">
+                <h2 className="mb-3 text-sm font-medium text-secondary-foreground">
+                  律师回复的文件（{lawyerReplies.length}）
+                </h2>
+                <ul className="space-y-1.5">
+                  {lawyerReplies.map((item, i) => (
+                    <li
+                      key={`reply:${item.filename}:${item.size}:${i}`}
+                      className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm"
+                    >
+                      <span className="min-w-0 truncate">{item.filename}</span>
+                      <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                        {formatBytes(item.size)}
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 font-medium text-status-blue hover:underline disabled:opacity-50"
+                          disabled={downloading === item.filename}
+                          onClick={() => void download(item)}
+                        >
+                          {downloading === item.filename ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                          下载
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : (
+              <p className="mt-8 text-center text-xs text-muted-foreground">律师定稿后，回复文件会出现在这里，可直接下载。</p>
+            )}
+          </>
+        ) : uploaded.length > 0 ? (
           <section className="mt-10">
-            <h2 className="mb-3 text-sm font-medium text-secondary-foreground">
-              {folderMode ? '律师回复的文件' : '已提交的材料'}（{uploaded.length}）
-            </h2>
+            <h2 className="mb-3 text-sm font-medium text-secondary-foreground">已提交的材料（{uploaded.length}）</h2>
             <ul className="space-y-1.5">
               {uploaded.map((item, i) => (
-                <li key={`${item.filename}:${item.size}:${i}`} className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm">
+                <li
+                  key={`${item.filename}:${item.size}:${i}`}
+                  className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm"
+                >
                   <span className="min-w-0 truncate">{item.filename}</span>
-                  <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                    {formatBytes(item.size)}
-                    {folderMode && (
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 font-medium text-status-blue hover:underline disabled:opacity-50"
-                        disabled={downloading === item.filename}
-                        onClick={() => void download(item)}
-                      >
-                        {downloading === item.filename ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-                        下载
-                      </button>
-                    )}
-                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(item.size)}</span>
                 </li>
               ))}
             </ul>
           </section>
-        )}
-
-        {folderMode && uploaded.length === 0 && (
-          <p className="mt-8 text-center text-xs text-muted-foreground">律师定稿后，回复文件会出现在这里，可直接下载。</p>
-        )}
+        ) : null}
         {downloadError && <p className="mt-3 text-sm text-destructive">{downloadError}</p>}
         <footer className="mt-10 text-center text-xs text-muted-foreground">
           本链接由律师一对一发送，请勿转发他人 · 剩余容量 {formatBytes(info.remaining_bytes)}

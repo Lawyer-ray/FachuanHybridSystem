@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 
 import { getContractFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { FolderBindDialog } from './FolderBindDialog'
+import { FolderOrganizeDialog } from './FolderOrganizeDialog'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { FolderTree } from './FolderTree'
 import { RailAction } from './ui'
@@ -54,6 +55,8 @@ export function ContractFolderSection({
     staleTime: 5 * 60_000,
   })
   const [bindOpen, setBindOpen] = useState(false)
+  const [organizeOpen, setOrganizeOpen] = useState(false)
+  const qc = useQueryClient()
   const binding = bindingQ.data ?? null
 
   return (
@@ -95,11 +98,29 @@ export function ContractFolderSection({
           maxH="max-h-[420px]"
           title="合同文件夹"
           newFolderLabel="新建"
-          headerActions={<RailAction onClick={() => setBindOpen(true)}>改绑定</RailAction>}
+          headerActions={
+            <>
+              {/* 「AI 整理」放在节级动作里：它作用于整层目录，不是某一行 */}
+              {/* 不带图标：右栏标题行只有 300 多像素，图标一挤就把「AI 整理」折成两行 */}
+              <RailAction onClick={() => setOrganizeOpen(true)}>AI 整理</RailAction>
+              <RailAction onClick={() => setBindOpen(true)}>改绑定</RailAction>
+            </>
+          }
           selectedSubpath={selectedSubpath ?? null}
           onOpenFile={onOpenFile}
           onReviewFile={onReviewFile}
           onEntryMutated={onFolderMutated}
+        />
+      )}
+
+      {/* 整理完成后刷整棵树：改名/移动会成片改变路径，只刷当前层会留下旧行 */}
+      {organizeOpen && (
+        <FolderOrganizeDialog
+          contractId={contractId}
+          onClose={() => setOrganizeOpen(false)}
+          onApplied={() => {
+            void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries('contract', contractId) })
+          }}
         />
       )}
 

@@ -2,15 +2,17 @@
 /**
  * 「客户上传」卡与生成链接弹窗。
  *
- * 这张卡的全部风险都在弹窗里：链接**只显示一次**、带进去的子目录决定文件落到哪、
- * 标题空着要拦住、作废要就地更新那一行。所以把这几条行为逐条钉住，
- * 而不是只断「弹窗打开了」。
+ * 这张卡的全部风险都在弹窗里：链接**只显示一次**、标题空着要拦住、作废要就地更新
+ * 那一行。另外两条是落点规则带来的：
+ * - 客户上传统一进「客户资料」（日期子目录由后端建），所以前端**不再传**
+ *   `target_subpath`——传了反而会让人以为还能挑栏；
+ * - 项目没绑定文件夹 → 客户上传无处落地，按钮直接禁用并把原因写在卡上。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const apiMock = vi.hoisted(() => ({
-  listFolderEntries: vi.fn(),
+  getContractFolderBinding: vi.fn(),
 }))
 const linksMock = vi.hoisted(() => ({
   buildUploadShareUrl: vi.fn((token: string) => `https://share/${token}`),
@@ -37,7 +39,7 @@ const deal = {
 } as unknown as WorkbenchDeal
 
 beforeEach(() => {
-  apiMock.listFolderEntries.mockReset().mockResolvedValue({ folders: [{ name: '2-办案', subpath: '2-办案' }] })
+  apiMock.getContractFolderBinding.mockReset().mockResolvedValue({ id: 1, contract_id: 42 })
   linksMock.createProjectUploadLink.mockReset()
   linksMock.listProjectUploadLinks.mockReset().mockResolvedValue([])
   linksMock.revokeProjectUploadLink.mockReset()
@@ -56,8 +58,17 @@ describe('ClientUploadCard', () => {
     fireEvent.click(screen.getByText('生成客户上传链接'))
 
     expect(await screen.findByText('客户上传链接')).toBeTruthy()
-    // 目录下拉来自 listFolderEntries（合同文件夹的第一层）
-    await waitFor(() => expect(screen.getByText('2-办案')).toBeTruthy())
+    // 落点不给选：弹窗只说明「会落到 客户资料/<日期>-…」
+    expect(screen.getByText(/客户资料\//)).toBeTruthy()
+  })
+
+  it('没绑定文件夹：按钮禁用 + 卡上写出原因（不让人填完弹窗才被拒）', async () => {
+    apiMock.getContractFolderBinding.mockResolvedValue(null)
+    render(<ClientUploadCard deal={deal} />)
+
+    await waitFor(() => expect(screen.getByText(/本项目还没绑定文件夹/)).toBeTruthy())
+    const btn = screen.getByText('生成客户上传链接').closest('button') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
   })
 
   it('标题为空时拦住，不调后端', async () => {
@@ -107,21 +118,17 @@ describe('ClientUploadCard', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('复制失败，请手动全选复制'))
   })
 
-  it('深子目录优先于根目录下拉（填了就以它为准）', async () => {
+  it('不再传 target_subpath：落点由后端定（客户资料 + 日期子目录）', async () => {
     linksMock.createProjectUploadLink.mockResolvedValue({ id: 2, token: 'x', status: 'active' })
 
     render(<ClientUploadCard deal={deal} />)
     fireEvent.click(screen.getByText('生成客户上传链接'))
     await screen.findByText('客户上传链接')
-
-    fireEvent.change(screen.getByPlaceholderText(/填了就以它为准/), { target: { value: '2-办案/2026-01-08' } })
     fireEvent.click(screen.getByText('生成链接'))
 
-    await waitFor(() =>
-      expect(linksMock.createProjectUploadLink).toHaveBeenCalledWith(
-        expect.objectContaining({ target_subpath: '2-办案/2026-01-08' }),
-      ),
-    )
+    await waitFor(() => expect(linksMock.createProjectUploadLink).toHaveBeenCalled())
+    const payload = linksMock.createProjectUploadLink.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).not.toHaveProperty('target_subpath')
   })
 
   it('生成失败贴后端原话', async () => {
@@ -135,8 +142,8 @@ describe('ClientUploadCard', () => {
     await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith('文件夹未绑定'))
   })
 
-  it('目录/列表接口失败不阻断打开弹窗', async () => {
-    apiMock.listFolderEntries.mockRejectedValue(new Error('未绑定'))
+  it('绑定查询/列表接口失败不阻断打开弹窗', async () => {
+    apiMock.getContractFolderBinding.mockRejectedValue(new Error('未绑定'))
     linksMock.listProjectUploadLinks.mockRejectedValue(new Error('boom'))
 
     render(<ClientUploadCard deal={deal} />)
@@ -145,7 +152,7 @@ describe('ClientUploadCard', () => {
     expect(await screen.findByText('客户上传链接')).toBeTruthy()
   })
 
-  it('把每个输入都改一遍：标题/说明/子目录/有效期都能动（onChange 不能是死回路）', async () => {
+  it('把每个输入都改一遍：标题/说明/有效期都能动（onChange 不能是死回路）', async () => {
     linksMock.createProjectUploadLink.mockResolvedValue({ id: 3, token: 'z', status: 'active' })
 
     render(<ClientUploadCard deal={deal} />)

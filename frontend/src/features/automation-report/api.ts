@@ -92,11 +92,6 @@ export async function ackAutomationReport(id: number): Promise<AutomationAckResu
   return automationReportApi.post(`reports/${id}/ack`).json<AutomationAckResult>()
 }
 
-/** 删除单条汇报（首页行右键菜单）。删掉后下一次运行会重新写出来，所以不需要回收站 */
-export async function deleteAutomationReport(id: number): Promise<AutomationAckResult> {
-  return automationReportApi.delete(`reports/${id}`).json<AutomationAckResult>()
-}
-
 /** 一键全部已读（卡头的「全部已读」）。返回回执后的未读数，调用方据此重取列表 */
 export async function ackAllAutomationReports(): Promise<AutomationAckResult> {
   return automationReportApi.post('reports/ack-all').json<AutomationAckResult>()

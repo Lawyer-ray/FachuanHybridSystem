@@ -10,6 +10,7 @@ from .archive_api import router as archive_router
 from .conflict_api import router as conflict_router
 from .contract_api import router as contract_router
 from .contract_folder_browse_api import router as contract_folder_browse_router
+from .folder_organize_api import router as folder_organize_router
 from .contractfinance_api import router as contractfinance_router
 from .contractpayment_api import router as contractpayment_router
 
@@ -45,6 +46,7 @@ router.add_router("", folder_binding_router, tags=["文件夹绑定"])
 router.add_router("", folder_scan_router, tags=["文件夹自动捕获"])
 router.add_router("", archive_router, tags=["归档材料管理"])
 router.add_router("", contract_folder_browse_router, tags=["合同文件夹浏览"])
+router.add_router("", folder_organize_router, tags=["合同文件夹整理"])
 router.add_router("", stages_router, tags=["非诉专项阶段"])
 # 与律所 OA 对接：按案号查 GUID / 预览回填 / 回写合同（admin「查询ID」的 REST 版）
 router.add_router("", oa_link_router, tags=["律所OA对接"])

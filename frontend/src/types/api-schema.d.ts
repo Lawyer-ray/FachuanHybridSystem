@@ -2751,6 +2751,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/contracts/{contract_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Contract Logs
+         * @description 按发生日期倒序读事项（默认 200 条，上限 500）。
+         */
+        get: operations["apps_contracts_api_contract_log_api_list_contract_logs"];
+        put?: never;
+        /**
+         * Create Contract Log
+         * @description 记一条事项（不建目录：往来素材归「邮件往来」，产物归办案）。
+         */
+        post: operations["apps_contracts_api_contract_log_api_create_contract_log"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/contracts/{contract_id}/logs/{log_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Contract Log
+         * @description 改一条事项（记错了就地改，不用去 admin）。
+         */
+        put: operations["apps_contracts_api_contract_log_api_update_contract_log"];
+        post?: never;
+        /**
+         * Delete Contract Log
+         * @description 删一条事项。只删记录，**不动磁盘**（往来素材在「邮件往来」目录里）。
+         */
+        delete: operations["apps_contracts_api_contract_log_api_delete_contract_log"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contracts/finance/payments/parse-text": {
         parameters: {
             query?: never;
@@ -4274,6 +4322,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/{contract_id}/folder-move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move Contract Folder Entry
+         * @description 把文件/文件夹移到另一个目录（保留原名，同名自动加序号）。
+         *
+         *     与 folder-rename 的区别：那个只在同一层改名；这个是换父目录。
+         *     带完整路径校验：不能移绑定根、不能移进自己内部（那会把目录递归搬空）。
+         */
+        post: operations["apps_contracts_api_contract_folder_browse_api_move_contract_folder_entry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contracts/{contract_id}/folder-delete": {
         parameters: {
             query?: never;
@@ -4288,6 +4359,46 @@ export interface paths {
          * @description 删除 = 移入绑定根下 _已删除/（带时间戳，可恢复），不做物理删除。
          */
         post: operations["apps_contracts_api_contract_folder_browse_api_delete_contract_folder_entry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/folder-organize/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Folder Organize
+         * @description 读文件、取正文、问模型，返回整理建议（**不动磁盘**）。
+         */
+        post: operations["apps_contracts_api_folder_organize_api_plan_folder_organize"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/folder-organize/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply Folder Organize
+         * @description 执行勾选的整理项（改名 / 建子目录 / 移动），逐条返回成败。
+         */
+        post: operations["apps_contracts_api_folder_organize_api_apply_folder_organize"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4885,6 +4996,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/automation/court-sms/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Sms From Device
+         * @description 手机短信转发器专用入口（`auth=None`，靠设备密钥 + Cloudflare Access 双重门禁）。
+         *
+         *     设计要点：
+         *     - **不信任设备传来的时间**：`received_at` 可省略（默认服务器时间）；只有带时区的
+         *       ISO 8601 才接受，避免转发器毫秒时间戳被 pydantic 拒成 422。
+         *     - **发送方白名单**：配置 ``COURTSMS_DEVICE_SENDER_ALLOWLIST=12368,1069`` 后，非白名单
+         *       号码直接 403 —— 手机可能同账号收到验证码/营销短信，不能让它们进法院短信流程。
+         *     - **限流**：公网匿名写库入口，按 IP 分钟级限流（默认 20 次/分钟）。
+         *     - **幂等**：交给 ``submit_sms`` 的 10 分钟内容去重（转发器重试不重复归档/重复通知）。
+         */
+        post: operations["apps_automation_api_court_sms_api_submit_sms_from_device"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/automation/court-sms": {
         parameters: {
             query?: never;
@@ -4896,8 +5035,10 @@ export interface paths {
          * List Sms
          * @description 查询短信列表
          *
-         *     支持按状态、类型、是否关联案件、日期范围筛选；
+         *     支持按状态、类型、来源通道、是否关联案件、日期范围筛选；
          *     status_group 为前端状态组视图（needs_action / completed），优先于 status。
+         *     source 取 CourtSMSSource 的枚举值（device_forwarder / court_sms / inbox / materials），
+         *     用于「只看手机转发器进来的」或排查某条通道是否在漏收。
          */
         get: operations["apps_automation_api_court_sms_api_list_sms"];
         put?: never;
@@ -8478,6 +8619,86 @@ export interface paths {
          *       也不能让演示页因为一份坏 docx 整页报错。
          */
         get: operations["apps_onlyoffice_api_demo_api_demo_evidence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/demo/litigation/auto-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Demo Auto Login
+         * @description 演示库自动登录（仅 *_demo 库返回 200 JWT，生产/开发库返回 403）。
+         */
+        post: operations["apps_contracts_api_demo_litigation_api_demo_auto_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/demo/litigation/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Demo Context
+         * @description 返回演示库主案实时 ID 与归档产物元信息。
+         */
+        get: operations["apps_contracts_api_demo_litigation_api_get_demo_context"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/demo/litigation/run/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Demo Action
+         * @description 执行 16 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。
+         */
+        post: operations["apps_contracts_api_demo_litigation_api_run_demo_action"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/demo/litigation/archive-pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Final Archive Pdf
+         * @description 浏览器内嵌打开真实生成的 Final 案卷 PDF。
+         */
+        get: operations["apps_contracts_api_demo_litigation_api_preview_final_archive_pdf"];
         put?: never;
         post?: never;
         delete?: never;
@@ -18518,6 +18739,57 @@ export interface components {
             /** Role */
             role?: string | null;
         };
+        /** ContractLogOut */
+        ContractLogOut: {
+            /** Id */
+            id: number;
+            /**
+             * Event Date
+             * Format: date
+             */
+            event_date: string;
+            /** Title */
+            title: string;
+            /** Content */
+            content: string;
+            /** Source Subfolder */
+            source_subfolder: string;
+            /** Actor Name */
+            actor_name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ContractLogsOut */
+        ContractLogsOut: {
+            /** Logs */
+            logs: components["schemas"]["ContractLogOut"][];
+        };
+        /**
+         * ContractLogIn
+         * @description 记一条事项。`source_subfolder` 由邮件往来导入时填写，手填可不给。
+         */
+        ContractLogIn: {
+            /**
+             * Event Date
+             * Format: date
+             */
+            event_date: string;
+            /** Title */
+            title: string;
+            /**
+             * Content
+             * @default
+             */
+            content: string;
+            /**
+             * Source Subfolder
+             * @default
+             */
+            source_subfolder: string;
+        };
         /**
          * ContractPaymentParseOut
          * @description 解析草稿。**识别不出的字段一律为空**，前端展示「未识别，请手填」。
@@ -19950,6 +20222,125 @@ export interface components {
             subpath: string;
         };
         /**
+         * FolderOrganizeItemOut
+         * @description 一条整理建议（前端逐行勾选/改名）。
+         */
+        FolderOrganizeItemOut: {
+            /** Subpath */
+            subpath: string;
+            /** Name */
+            name: string;
+            /** New Name */
+            new_name: string;
+            /** Renamed */
+            renamed: boolean;
+            /** Move To */
+            move_to: string;
+            /** Target Subpath */
+            target_subpath: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Confidence
+             * @default 0
+             */
+            confidence: number;
+            /**
+             * Has Text
+             * @default false
+             */
+            has_text: boolean;
+        };
+        /** FolderOrganizePlanOut */
+        FolderOrganizePlanOut: {
+            /**
+             * Folder
+             * @default
+             */
+            folder: string;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["FolderOrganizeItemOut"][];
+            /**
+             * Candidates
+             * @default []
+             */
+            candidates: string[];
+            /**
+             * Skipped
+             * @default 0
+             */
+            skipped: number;
+            /**
+             * Unsupported
+             * @default 0
+             */
+            unsupported: number;
+        };
+        /**
+         * FolderOrganizePlanIn
+         * @description 整理哪个目录：空串 = 项目根目录。
+         */
+        FolderOrganizePlanIn: {
+            /**
+             * Subpath
+             * @default
+             */
+            subpath: string;
+            /**
+             * Max Files
+             * @default 30
+             */
+            max_files: number;
+        };
+        /** FolderOrganizeApplyOut */
+        FolderOrganizeApplyOut: {
+            /**
+             * Done
+             * @default []
+             */
+            done: {
+                [key: string]: string;
+            }[];
+            /**
+             * Failed
+             * @default []
+             */
+            failed: {
+                [key: string]: string;
+            }[];
+        };
+        /** FolderOrganizeApplyIn */
+        FolderOrganizeApplyIn: {
+            /** Items */
+            items: components["schemas"]["FolderOrganizeApplyItemIn"][];
+            /**
+             * Write Markdown
+             * @default true
+             */
+            write_markdown: boolean;
+        };
+        /** FolderOrganizeApplyItemIn */
+        FolderOrganizeApplyItemIn: {
+            /** Subpath */
+            subpath: string;
+            /**
+             * New Name
+             * @default
+             */
+            new_name: string;
+            /**
+             * Target Subpath
+             * @default
+             */
+            target_subpath: string;
+        };
+        /**
          * ContractStagesOut
          * @description GET/PUT 响应体。
          *
@@ -20839,6 +21230,38 @@ export interface components {
             data: components["schemas"]["CourtSMSSubmitDataOut"];
         };
         /**
+         * CourtSMSDeviceSubmitIn
+         * @description 手机短信转发器（设备通道）提交的法院短信。
+         *
+         *     与用户通道的 ``CourtSMSSubmitIn`` 分离的理由：设备端没有用户会话、不能带 JWT，
+         *     且需要承载审计字段（发送方号码 / 设备标识）。``content`` 上限与运营商单条短信
+         *     拼接后的实际长度对齐，超长直接 422，避免公网端点被当成任意文本上传接口。
+         */
+        CourtSMSDeviceSubmitIn: {
+            /**
+             * Content
+             * @description 短信原文
+             */
+            content: string;
+            /**
+             * Received At
+             * @description 收到时间，省略则由服务器取当前时间
+             */
+            received_at?: string | null;
+            /**
+             * Sender
+             * @description 发送方号码（用于白名单校验与审计日志）
+             * @default
+             */
+            sender: string;
+            /**
+             * Device
+             * @description 设备标识（仅审计日志，如 android-14 备注名）
+             * @default
+             */
+            device: string;
+        };
+        /**
          * CourtSMSSubmitIn
          * @description 提交法院短信请求
          */
@@ -20901,6 +21324,21 @@ export interface components {
              * @description 关联案件名称
              */
             case_name?: string | null;
+            /**
+             * Source Channel
+             * @description 来源通道（device_forwarder/court_sms/inbox/materials）
+             */
+            source_channel?: string | null;
+            /**
+             * Sender
+             * @description 发送方号码（仅设备转发通道有值）
+             */
+            sender?: string | null;
+            /**
+             * Error Message
+             * @description 失败/待人工原因摘要（无则 null）
+             */
+            error_message?: string | null;
             /**
              * Has Documents
              * @description 是否有关联文书
@@ -20968,6 +21406,21 @@ export interface components {
              * @description 收到时间
              */
             received_at: string;
+            /**
+             * Source Channel
+             * @description 来源通道
+             */
+            source_channel?: string | null;
+            /**
+             * Sender
+             * @description 发送方号码（仅设备转发通道有值）
+             */
+            sender?: string | null;
+            /**
+             * Device Mark
+             * @description 来源设备标识（仅设备转发通道有值）
+             */
+            device_mark?: string | null;
             /**
              * Sms Type
              * @description 短信类型
@@ -24264,13 +24717,23 @@ export interface components {
         };
         /**
          * PublicUploadFileOut
-         * @description 公开侧文件条目（仅文件名与大小）。
+         * @description 公开侧文件条目（仅文件名与大小，``source`` 区分来源）。
          */
         PublicUploadFileOut: {
             /** Filename */
             filename: string;
             /** Size */
             size: number;
+            /**
+             * Source
+             * @default reply
+             */
+            source: string;
+            /**
+             * Subpath
+             * @default
+             */
+            subpath: string;
         };
         /**
          * PublicUploadOut
@@ -24544,6 +25007,62 @@ export interface components {
              * @default
              */
             saved_at: string;
+        };
+        /** DemoAutoLoginOut */
+        DemoAutoLoginOut: {
+            /** Access */
+            access: string;
+            /** Refresh */
+            refresh: string;
+            /** Username */
+            username: string;
+            /** Real Name */
+            real_name: string;
+        };
+        /** DemoRunOut */
+        DemoRunOut: {
+            /** Success */
+            success: boolean;
+            /** Action */
+            action: string;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Summary */
+            summary: string;
+            /** Case Number */
+            case_number?: string | null;
+            /** Stages */
+            stages?: string[] | null;
+            /** Lanes */
+            lanes?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Synthesis */
+            synthesis?: string | null;
+            /** New Count */
+            new_count?: number | null;
+            /** Message Ids */
+            message_ids?: number[] | null;
+            /** Source Id */
+            source_id?: number | null;
+            /** Steps */
+            steps?: string[] | null;
+            /** Wechat Job Id */
+            wechat_job_id?: string | null;
+            /** Records */
+            records?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Filename */
+            filename?: string | null;
+            /** Folder Path */
+            folder_path?: string | null;
+            /** Receipt */
+            receipt?: string | null;
+            /** Archive Records */
+            archive_records?: {
+                [key: string]: unknown;
+            }[] | null;
         };
         /**
          * DocWriteResultOut
@@ -36669,6 +37188,104 @@ export interface operations {
             };
         };
     };
+    apps_contracts_api_contract_log_api_list_contract_logs: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractLogsOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_contract_log_api_create_contract_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractLogIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractLogOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_contract_log_api_update_contract_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+                log_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractLogIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContractLogOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_contract_log_api_delete_contract_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+                log_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_contracts_api_contractpayment_enhance_api_parse_payment_text: {
         parameters: {
             query?: never;
@@ -38491,6 +39108,30 @@ export interface operations {
             };
         };
     };
+    apps_contracts_api_contract_folder_browse_api_move_contract_folder_entry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ContractFolderCopyIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_contracts_api_contract_folder_browse_api_delete_contract_folder_entry: {
         parameters: {
             query?: never;
@@ -38512,6 +39153,58 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_contracts_api_folder_organize_api_plan_folder_organize: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FolderOrganizePlanIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FolderOrganizePlanOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_folder_organize_api_apply_folder_organize: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FolderOrganizeApplyIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FolderOrganizeApplyOut"];
+                };
             };
         };
     };
@@ -39133,12 +39826,37 @@ export interface operations {
             };
         };
     };
+    apps_automation_api_court_sms_api_submit_sms_from_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CourtSMSDeviceSubmitIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CourtSMSSubmitOut"];
+                };
+            };
+        };
+    };
     apps_automation_api_court_sms_api_list_sms: {
         parameters: {
             query?: {
                 status?: string | null;
                 status_group?: string | null;
                 sms_type?: string | null;
+                source?: string | null;
                 has_case?: boolean | null;
                 date_from?: string | null;
                 date_to?: string | null;
@@ -43678,6 +44396,84 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DemoEvidenceOut"];
                 };
+            };
+        };
+    };
+    apps_contracts_api_demo_litigation_api_demo_auto_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoAutoLoginOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_demo_litigation_api_get_demo_context: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_contracts_api_demo_litigation_api_run_demo_action: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoRunOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_demo_litigation_api_preview_final_archive_pdf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -7527,6 +7527,195 @@
         ]
       }
     },
+    "/api/v1/contracts/contracts/{contract_id}/logs": {
+      "get": {
+        "operationId": "apps_contracts_api_contract_log_api_list_contract_logs",
+        "summary": "List Contract Logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 200,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractLogsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "按发生日期倒序读事项（默认 200 条，上限 500）。",
+        "tags": [
+          "项目事项日志"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "apps_contracts_api_contract_log_api_create_contract_log",
+        "summary": "Create Contract Log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractLogOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "记一条事项（不建目录：往来素材归「邮件往来」，产物归办案）。",
+        "tags": [
+          "项目事项日志"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractLogIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/contracts/{contract_id}/logs/{log_id}": {
+      "put": {
+        "operationId": "apps_contracts_api_contract_log_api_update_contract_log",
+        "summary": "Update Contract Log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "log_id",
+            "schema": {
+              "title": "Log Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractLogOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "改一条事项（记错了就地改，不用去 admin）。",
+        "tags": [
+          "项目事项日志"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractLogIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "apps_contracts_api_contract_log_api_delete_contract_log",
+        "summary": "Delete Contract Log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "log_id",
+            "schema": {
+              "title": "Log Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "删一条事项。只删记录，**不动磁盘**（往来素材在「邮件往来」目录里）。",
+        "tags": [
+          "项目事项日志"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/finance/payments/parse-text": {
       "post": {
         "operationId": "apps_contracts_api_contractpayment_enhance_api_parse_payment_text",
@@ -10953,6 +11142,47 @@
         ]
       }
     },
+    "/api/v1/contracts/{contract_id}/folder-move": {
+      "post": {
+        "operationId": "apps_contracts_api_contract_folder_browse_api_move_contract_folder_entry",
+        "summary": "Move Contract Folder Entry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "把文件/文件夹移到另一个目录（保留原名，同名自动加序号）。\n\n与 folder-rename 的区别：那个只在同一层改名；这个是换父目录。\n带完整路径校验：不能移绑定根、不能移进自己内部（那会把目录递归搬空）。",
+        "tags": [
+          "合同文件夹浏览"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractFolderCopyIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/{contract_id}/folder-delete": {
       "post": {
         "operationId": "apps_contracts_api_contract_folder_browse_api_delete_contract_folder_entry",
@@ -10982,6 +11212,102 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ContractFolderPathIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/folder-organize/plan": {
+      "post": {
+        "operationId": "apps_contracts_api_folder_organize_api_plan_folder_organize",
+        "summary": "Plan Folder Organize",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderOrganizePlanOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "读文件、取正文、问模型，返回整理建议（**不动磁盘**）。",
+        "tags": [
+          "合同文件夹整理"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderOrganizePlanIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/folder-organize/apply": {
+      "post": {
+        "operationId": "apps_contracts_api_folder_organize_api_apply_folder_organize",
+        "summary": "Apply Folder Organize",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderOrganizeApplyOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "执行勾选的整理项（改名 / 建子目录 / 移动），逐条返回成败。",
+        "tags": [
+          "合同文件夹整理"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FolderOrganizeApplyIn"
               }
             }
           },
@@ -12048,6 +12374,39 @@
         ]
       }
     },
+    "/api/v1/automation/court-sms/device": {
+      "post": {
+        "operationId": "apps_automation_api_court_sms_api_submit_sms_from_device",
+        "summary": "Submit Sms From Device",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourtSMSSubmitOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "手机短信转发器专用入口（`auth=None`，靠设备密钥 + Cloudflare Access 双重门禁）。\n\n设计要点：\n- **不信任设备传来的时间**：`received_at` 可省略（默认服务器时间）；只有带时区的\n  ISO 8601 才接受，避免转发器毫秒时间戳被 pydantic 拒成 422。\n- **发送方白名单**：配置 ``COURTSMS_DEVICE_SENDER_ALLOWLIST=12368,1069`` 后，非白名单\n  号码直接 403 —— 手机可能同账号收到验证码/营销短信，不能让它们进法院短信流程。\n- **限流**：公网匿名写库入口，按 IP 分钟级限流（默认 20 次/分钟）。\n- **幂等**：交给 ``submit_sms`` 的 10 分钟内容去重（转发器重试不重复归档/重复通知）。",
+        "tags": [
+          "法院短信处理"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourtSMSDeviceSubmitIn"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/v1/automation/court-sms": {
       "post": {
         "operationId": "apps_automation_api_court_sms_api_submit_sms",
@@ -12134,6 +12493,22 @@
                 }
               ],
               "title": "Sms Type"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
             },
             "required": false
           },
@@ -12228,7 +12603,7 @@
             }
           }
         },
-        "description": "查询短信列表\n\n支持按状态、类型、是否关联案件、日期范围筛选；\nstatus_group 为前端状态组视图（needs_action / completed），优先于 status。",
+        "description": "查询短信列表\n\n支持按状态、类型、来源通道、是否关联案件、日期范围筛选；\nstatus_group 为前端状态组视图（needs_action / completed），优先于 status。\nsource 取 CourtSMSSource 的枚举值（device_forwarder / court_sms / inbox / materials），\n用于「只看手机转发器进来的」或排查某条通道是否在漏收。",
         "tags": [
           "法院短信处理"
         ],
@@ -20480,7 +20855,7 @@
             }
           }
         },
-        "description": "执行 20 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。",
+        "description": "执行 16 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。",
         "tags": [
           "诉讼线演示"
         ],
@@ -43248,6 +43623,97 @@
         "title": "ContractPartySourceOut",
         "type": "object"
       },
+      "ContractLogOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "event_date": {
+            "format": "date",
+            "title": "Event Date",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "source_subfolder": {
+            "title": "Source Subfolder",
+            "type": "string"
+          },
+          "actor_name": {
+            "title": "Actor Name",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event_date",
+          "title",
+          "content",
+          "source_subfolder",
+          "actor_name",
+          "created_at"
+        ],
+        "title": "ContractLogOut",
+        "type": "object"
+      },
+      "ContractLogsOut": {
+        "properties": {
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/ContractLogOut"
+            },
+            "title": "Logs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "logs"
+        ],
+        "title": "ContractLogsOut",
+        "type": "object"
+      },
+      "ContractLogIn": {
+        "description": "记一条事项。`source_subfolder` 由邮件往来导入时填写，手填可不给。",
+        "properties": {
+          "event_date": {
+            "format": "date",
+            "title": "Event Date",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "source_subfolder": {
+            "default": "",
+            "title": "Source Subfolder",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_date",
+          "title"
+        ],
+        "title": "ContractLogIn",
+        "type": "object"
+      },
       "ContractPaymentParseOut": {
         "description": "解析草稿。**识别不出的字段一律为空**，前端展示「未识别，请手填」。",
         "properties": {
@@ -46000,6 +46466,186 @@
         "title": "ContractFolderPathIn",
         "type": "object"
       },
+      "FolderOrganizeItemOut": {
+        "description": "一条整理建议（前端逐行勾选/改名）。",
+        "properties": {
+          "subpath": {
+            "title": "Subpath",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "new_name": {
+            "title": "New Name",
+            "type": "string"
+          },
+          "renamed": {
+            "title": "Renamed",
+            "type": "boolean"
+          },
+          "move_to": {
+            "title": "Move To",
+            "type": "string"
+          },
+          "target_subpath": {
+            "title": "Target Subpath",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          },
+          "confidence": {
+            "default": 0.0,
+            "title": "Confidence",
+            "type": "number"
+          },
+          "has_text": {
+            "default": false,
+            "title": "Has Text",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subpath",
+          "name",
+          "new_name",
+          "renamed",
+          "move_to",
+          "target_subpath"
+        ],
+        "title": "FolderOrganizeItemOut",
+        "type": "object"
+      },
+      "FolderOrganizePlanOut": {
+        "properties": {
+          "folder": {
+            "default": "",
+            "title": "Folder",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FolderOrganizeItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "candidates": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "skipped": {
+            "default": 0,
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "unsupported": {
+            "default": 0,
+            "title": "Unsupported",
+            "type": "integer"
+          }
+        },
+        "title": "FolderOrganizePlanOut",
+        "type": "object"
+      },
+      "FolderOrganizePlanIn": {
+        "description": "整理哪个目录：空串 = 项目根目录。",
+        "properties": {
+          "subpath": {
+            "default": "",
+            "title": "Subpath",
+            "type": "string"
+          },
+          "max_files": {
+            "default": 30,
+            "title": "Max Files",
+            "type": "integer"
+          }
+        },
+        "title": "FolderOrganizePlanIn",
+        "type": "object"
+      },
+      "FolderOrganizeApplyOut": {
+        "properties": {
+          "done": {
+            "default": [],
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Done",
+            "type": "array"
+          },
+          "failed": {
+            "default": [],
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Failed",
+            "type": "array"
+          }
+        },
+        "title": "FolderOrganizeApplyOut",
+        "type": "object"
+      },
+      "FolderOrganizeApplyIn": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FolderOrganizeApplyItemIn"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "write_markdown": {
+            "default": true,
+            "title": "Write Markdown",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "FolderOrganizeApplyIn",
+        "type": "object"
+      },
+      "FolderOrganizeApplyItemIn": {
+        "properties": {
+          "subpath": {
+            "title": "Subpath",
+            "type": "string"
+          },
+          "new_name": {
+            "default": "",
+            "title": "New Name",
+            "type": "string"
+          },
+          "target_subpath": {
+            "default": "",
+            "title": "Target Subpath",
+            "type": "string"
+          }
+        },
+        "required": [
+          "subpath"
+        ],
+        "title": "FolderOrganizeApplyItemIn",
+        "type": "object"
+      },
       "ContractStagesOut": {
         "description": "GET/PUT 响应体。\n\nstages 里每个节点带 `state`（ok / doing / todo），由\n`apps.contracts.services.contract.stage_tree.derive_phase_states` 推导后\n合入节点：前端渲染直接读 `node.state`，不必自己再推一遍，也不会出现\n「页面推一套、接口存一套」。存盘时 `state` 会被剥离（见 stages_service），\n它是推导值不是律师编辑的数据。",
         "properties": {
@@ -47346,6 +47992,50 @@
         "title": "CourtSMSSubmitOut",
         "type": "object"
       },
+      "CourtSMSDeviceSubmitIn": {
+        "description": "手机短信转发器（设备通道）提交的法院短信。\n\n与用户通道的 ``CourtSMSSubmitIn`` 分离的理由：设备端没有用户会话、不能带 JWT，\n且需要承载审计字段（发送方号码 / 设备标识）。``content`` 上限与运营商单条短信\n拼接后的实际长度对齐，超长直接 422，避免公网端点被当成任意文本上传接口。",
+        "properties": {
+          "content": {
+            "description": "短信原文",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "received_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "收到时间，省略则由服务器取当前时间",
+            "title": "Received At"
+          },
+          "sender": {
+            "default": "",
+            "description": "发送方号码（用于白名单校验与审计日志）",
+            "maxLength": 64,
+            "title": "Sender",
+            "type": "string"
+          },
+          "device": {
+            "default": "",
+            "description": "设备标识（仅审计日志，如 android-14 备注名）",
+            "maxLength": 64,
+            "title": "Device",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "CourtSMSDeviceSubmitIn",
+        "type": "object"
+      },
       "CourtSMSSubmitIn": {
         "description": "提交法院短信请求",
         "properties": {
@@ -47447,6 +48137,42 @@
             ],
             "description": "关联案件名称",
             "title": "Case Name"
+          },
+          "source_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源通道（device_forwarder/court_sms/inbox/materials）",
+            "title": "Source Channel"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "发送方号码（仅设备转发通道有值）",
+            "title": "Sender"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "失败/待人工原因摘要（无则 null）",
+            "title": "Error Message"
           },
           "has_documents": {
             "description": "是否有关联文书",
@@ -47550,6 +48276,42 @@
             "format": "date-time",
             "title": "Received At",
             "type": "string"
+          },
+          "source_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源通道",
+            "title": "Source Channel"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "发送方号码（仅设备转发通道有值）",
+            "title": "Sender"
+          },
+          "device_mark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "来源设备标识（仅设备转发通道有值）",
+            "title": "Device Mark"
           },
           "sms_type": {
             "anyOf": [
@@ -54141,7 +54903,7 @@
         "type": "object"
       },
       "PublicUploadFileOut": {
-        "description": "公开侧文件条目（仅文件名与大小）。",
+        "description": "公开侧文件条目（仅文件名与大小，``source`` 区分来源）。",
         "properties": {
           "filename": {
             "title": "Filename",
@@ -54150,6 +54912,16 @@
           "size": {
             "title": "Size",
             "type": "integer"
+          },
+          "source": {
+            "default": "reply",
+            "title": "Source",
+            "type": "string"
+          },
+          "subpath": {
+            "default": "",
+            "title": "Subpath",
+            "type": "string"
           }
         },
         "required": [
@@ -55112,6 +55884,54 @@
               }
             ],
             "title": "Records"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "folder_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Path"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt"
+          },
+          "archive_records": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Records"
           }
         },
         "required": [

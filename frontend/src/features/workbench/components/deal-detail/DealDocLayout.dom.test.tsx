@@ -5,8 +5,9 @@
  * 三态是这一层存在的全部理由，所以逐态钉住（漏一个就会出现「文档没处放」或
  * 「档案卡被同一块 DOM 渲染两次」）：
  * - ① 未展开（picked=null）：内容 + aside/rail 同屏，分隔条不出现
- * - ② 展开 + 净宽够（docSideBySide）：内容 + 右文档 + 分隔条，档案卡沉到内容列底部
- * - ③ 展开 + 净宽不够 / 沉浸：文档占满整宽置顶，内容与档案卡在其下
+ * - ② 展开 + 净宽够（docSideBySide）：内容 + 右文档 + 分隔条，aside 沉到内容列顶端、
+ *   档案卡沉到内容列底部（右栏被文档占用，但文件夹树必须还在——否则换文件得先关文档）
+ * - ③ 展开 + 净宽不够 / 沉浸：文档占满整宽置顶，内容与 aside/档案卡在其下
  *
  * 另外钉住两条「不能靠条件渲染」的约束（都和 OnlyOffice 画布有关）：
  * - 文档列始终是容器的最后一个孩子，靠 `order-first` 排到视觉最前——
@@ -96,15 +97,19 @@ describe('DealDocLayout · ① 未展开', () => {
 })
 
 describe('DealDocLayout · ② 展开且净宽够（文档在右）', () => {
-  it('文档与分隔条出现，aside 让位、档案卡与内容仍在', () => {
+  it('文档与分隔条出现，aside 沉到内容列顶端、档案卡与内容仍在', () => {
     const { onClose, onSaved, onReview } = setup({ picked: FILE, docSideBySide: true })
 
     expect(screen.getByText('PREVIEW:起诉状.docx')).toBeTruthy()
     expect(separator().className).not.toContain('hidden')
-    // 文档在右时 aside 不再渲染（右栏已被文档占用）
-    expect(screen.queryByText('ASIDE')).toBeNull()
-    expect(screen.getByText('RAIL')).toBeTruthy()
-    expect(screen.getByText('CONTENT')).toBeTruthy()
+    // 右栏让给文档，但 aside（专项页的文件夹卡）**仍然渲染**，只是换到内容列
+    const aside = screen.getByText('ASIDE')
+    expect(aside).toBeTruthy()
+    // 位置关系：aside 在 CONTENT 之前，CONTENT 在 RAIL 之前（同一列自上而下）
+    const content = screen.getByText('CONTENT')
+    const rail = screen.getByText('RAIL')
+    expect(aside.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(content.compareDocumentPosition(rail) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     // 预览卡拿到的是 ownerId、通道与三个回调本身（不做二次包装）
     const props = mocks.preview.mock.calls[0]![0]

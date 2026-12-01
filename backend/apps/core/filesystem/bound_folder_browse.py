@@ -438,6 +438,43 @@ class BoundFolderBrowseService:
         )
         return {"subpath": self._subpath_of(root, dest), "name": dest.name}
 
+    def move_entry(
+        self,
+        *,
+        owner_id: int,
+        subpath: str,
+        dest_subpath: str = "",
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
+    ) -> dict[str, str]:
+        """把 ``subpath`` 指向的文件/文件夹**移动**到 ``dest_subpath`` 目录（同名自动加序号）。
+
+        与 ``rename`` 的区别：那个只在同一层改名，这个换目录且保留原名（AI 整理
+        「归档到客户资料」用的就是它）。不能移进自己内部（会把目录递归搬空）。
+        """
+        root, _ = self._checked_root(
+            owner_id=owner_id, user=user, org_access=org_access, perm_open_access=perm_open_access
+        )
+        src = self._resolve_subpath(root, subpath)
+        dest_dir = self._resolve_subpath(root, dest_subpath)
+        if not src.exists():
+            raise NotFoundError(message="移动源不存在", code="FOLDER_NOT_FOUND")
+        if src == root:
+            raise ValidationException(message="不能移动绑定根目录", errors={"subpath": subpath})
+        if not dest_dir.exists() or not dest_dir.is_dir():
+            raise NotFoundError(message="目标文件夹不存在", code="FOLDER_NOT_FOUND")
+        if src.is_dir() and (dest_dir == src or dest_dir.is_relative_to(src)):
+            raise ValidationException(message="不能移动到自身内部", errors={"dest_subpath": dest_subpath})
+
+        dest = self._unique_destination(dest_dir, src.name)
+        shutil.move(str(src), str(dest))
+        logger.info(
+            "bound_folder_move",
+            extra={"owner_id": owner_id, "src": subpath, "dest": self._subpath_of(root, dest)},
+        )
+        return {"subpath": self._subpath_of(root, dest), "name": dest.name}
+
     def delete_entry(
         self,
         *,
