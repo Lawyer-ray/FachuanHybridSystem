@@ -92,6 +92,7 @@ class DemoLitigationService:
     def get_context(self) -> dict[str, Any]:
         """返回演示主案的实时 ID、真实归档产物列表与环境信息。"""
         db_name = self.ensure_demo_db()
+        from apps.automation.models import CourtSMS
         from apps.cases.models import Case
         from apps.contracts.models import Contract
         from apps.message_hub.models import InboxMessage, MessageSource
@@ -100,6 +101,9 @@ class DemoLitigationService:
         case = Case.objects.filter(name=PRIMARY_CASE_NAME).first()
         pack = InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
         court_source = MessageSource.objects.filter(display_name=COURT_INBOX_SOURCE_NAME).first()
+        court_sms = CourtSMS.objects.filter(delivery_event_key="demo-litigation-sms-20261208-main").first()
+        if court_sms is None and case is not None:
+            court_sms = CourtSMS.objects.filter(case=case).order_by("-id").first()
 
         archive_files: list[dict[str, Any]] = []
         final_pdf = self._locate_archive_pdf(contract)
@@ -122,6 +126,7 @@ class DemoLitigationService:
             "case_id": case.id if case else 1,
             "pack_message_id": pack.id if pack else 1,
             "court_source_id": court_source.id if court_source else None,
+            "court_sms_id": court_sms.id if court_sms else None,
             "oa_case_number": contract.law_firm_oa_case_number if contract else None,
             "has_final_archive_pdf": final_pdf is not None,
             "final_archive_pdf_name": final_pdf.name if final_pdf else None,
@@ -133,6 +138,7 @@ class DemoLitigationService:
         """执行 20 步演示脚本里的 `run` 动作。"""
         self.ensure_demo_db()
         handlers = {
+            "generate_contract": self._run_generate_contract,
             "oa_filing": self._run_oa_filing,
             "multi_agent_score": self._run_multi_agent_score,
             "court_inbox_sync": self._run_court_inbox_sync,
@@ -162,6 +168,23 @@ class DemoLitigationService:
         if pdf_path is None or not pdf_path.exists():
             raise HttpError(404, "演示归档 PDF 尚未生成，请先执行 make demo-seed")
         return pdf_path
+
+    def _run_generate_contract(self, _lawyer: Any) -> dict[str, Any]:
+        from apps.contracts.models import Contract
+        from apps.documents.services.generation.contract_generation_service import ContractGenerationService
+
+        contract = Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
+        if contract is None:
+            raise HttpError(404, "主演示合同不存在，请先执行 make demo-seed")
+        service = ContractGenerationService()
+        _content, filename, saved_path, error = service.generate_contract_document_result(contract.id, split_fee=True)
+        if error:
+            raise HttpError(400, f"委托代理合同生成失败：{error}")
+        return {
+            "summary": f"已自动填充当事人与半风险收费（18,000 元 + 10%），生成《{filename}》",
+            "filename": filename,
+            "folder_path": saved_path or "",
+        }
 
     def _run_oa_filing(self, _lawyer: Any) -> dict[str, Any]:
         from apps.contracts.models import Contract
