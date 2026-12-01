@@ -308,3 +308,62 @@ def test_archive_real_scan_replay(authenticated_client, tmp_path):
     assert primary.is_file(), [p.name for p in (material / "1-起诉状").iterdir()]
     with fitz.open(primary) as doc:
         assert doc.page_count == 2
+
+
+def test_archive_lawyer_contract_skips_packaging(authenticated_client, tmp_path):
+    """律师资料快递件：合同类进 `1-律师资料/1-合同`，信封/包装袋/空白页一律不落盘。
+
+    真实素材：一份 36 页快件的切分结果是
+    「诉讼_仲裁_案件专项代理合同(10 页，含随附的风险告知书) / 律师办案服务质量监督卡(1 页) /
+    包装袋_快递袋 / 信封 / 空白页_未取到文字」。旧行为把它们全写进
+    `3-一审/1-立案材料/9-其他立案材料`——连信封和空白页都被当成材料，序号也被占掉。
+    """
+    root = tmp_path / "case"
+    material = root / "3-一审" / "1-立案材料"
+    material.mkdir(parents=True)
+    for name in LITIGATION_SUBDIRS + ["9-其他立案材料"]:
+        (material / name).mkdir()
+    contract_dir = root / "1-律师资料" / "1-合同"
+    contract_dir.mkdir(parents=True)
+
+    case = CaseFactory(name=CASE_NAME)
+    CaseFolderBinding.objects.create(case=case, folder_path=str(root))
+
+    scan = tmp_path / "scan.pdf"
+    _make_pdf(scan, [f"LAWYER PACK {page}" for page in range(1, 5)])
+    job_id = _create_job(authenticated_client, scan)
+
+    # 拆解侧给的文书名带下划线（`/` 被 sanitize 成 `_`），落盘时由 `clean_doc_type` 抹掉
+    contract_name = "诉讼_仲裁_案件专项代理合同"
+    contract_filename_part = "诉讼仲裁案件专项代理合同"
+    segments: list[dict[str, object]] = [
+        {"page_start": 1, "page_end": 2, "doc_type": contract_name, "material_type": contract_name},
+        {
+            "page_start": 3,
+            "page_end": 3,
+            "doc_type": "律师办案服务质量监督卡",
+            "material_type": "律师办案服务质量监督卡",
+        },
+        {"page_start": 4, "page_end": 4, "doc_type": "信封", "material_type": "信封"},
+    ]
+
+    response = _archive(authenticated_client, job_id, case.id, segments)
+    assert response.status_code == 200, response.content[:800]
+    payload = response.json()
+
+    # 两份材料都进律师资料合同区，且**没有任何文件**掉进立案材料
+    assert {item["subdir"] for item in payload["written"]} == {"1-律师资料/1-合同"}
+    assert sorted(p.name for p in contract_dir.iterdir()) == sorted(
+        [
+            f"1-{contract_filename_part}（{CASE_NAME}）V1_{DATE}.pdf",
+            f"2-律师办案服务质量监督卡（{CASE_NAME}）V1_{DATE}.pdf",
+            "00-拆分与核对说明.md",
+        ]
+    )
+    assert list(material.rglob("*.pdf")) == []
+
+    # 信封进「未归档条目」，核对说明跟到材料所在目录
+    assert [entry["doc_type"] for entry in payload["skipped"]] == ["信封"]
+    assert "废页" in payload["skipped"][0]["reason"]
+    assert payload["notice_path"] == str(contract_dir / "00-拆分与核对说明.md")
+    assert "1-律师资料/1-合同" in (contract_dir / "00-拆分与核对说明.md").read_text()

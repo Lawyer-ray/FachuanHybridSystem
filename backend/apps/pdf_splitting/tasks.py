@@ -8,6 +8,7 @@ from django.utils import timezone
 from apps.core.services.storage_service import normalize_to_media_rel
 from apps.pdf_splitting.models import PdfSplitJob, PdfSplitJobStatus, PdfSplitMode, PdfSplitStage
 from apps.pdf_splitting.services import PdfSplitJobService, PdfSplitService
+from apps.pdf_splitting.services.split_notice_service import notify_split_ready
 from apps.pdf_splitting.services.storage import PdfSplitStorage
 
 logger = logging.getLogger("apps.pdf_splitting")
@@ -132,6 +133,9 @@ def run_segment_stage(job_id: str) -> None:  # pragma: no cover
             return
 
         split_service.segment_stage(job)
+        # 拆分结果已经落库、任务已置 review_required：这是「结果出来了」的唯一收尾点。
+        # 汇报写失败只落 warning（见 split_notice_service），不许把已跑完的任务判失败。
+        notify_split_ready(job_uuid)
     except Exception as exc:
         logger.exception("pdf_split_segment_stage_failed", extra={"job_id": job_id})
         two_stage.mark_stage_failed(job_uuid, PdfSplitStage.SEGMENT, str(exc))
@@ -167,6 +171,14 @@ def execute_pdf_split_job(job_id: str) -> None:  # pragma: no cover
                 job_id=job_uuid,
                 export_zip_relpath=normalize_to_media_rel(storage.export_zip_path.as_posix()),
             )
+        # 内容识别（review_required）与按页拆分（已 completed）都算「拆完了」，各通知一次；
+        # 手动拆分没有分段，这一支在前面已经 return，不会进到这里。
+        job.refresh_from_db(fields=["status", "cancel_requested"])
+        if not job.cancel_requested and job.status in {
+            PdfSplitJobStatus.REVIEW_REQUIRED,
+            PdfSplitJobStatus.COMPLETED,
+        }:
+            notify_split_ready(job_uuid)
     except Exception as exc:
         logger.exception("pdf_split_job_failed", extra={"job_id": job_id})
         job_service.mark_failed(job_id=job_uuid, error_message=str(exc))

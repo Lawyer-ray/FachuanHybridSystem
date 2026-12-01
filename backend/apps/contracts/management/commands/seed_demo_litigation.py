@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
@@ -327,7 +327,7 @@ class Command(BaseCommand):
             lawyer.save(update_fields=["password"])
         lawyer.lawyer_teams.add(team)  # M2M add 幂等，重跑不会产生重复关联
         self._report(created, "律师", lawyer)
-        return lawyer
+        return cast("Lawyer", lawyer)
 
     def _seed_contract(self) -> Contract:
         contract, created = Contract.objects.get_or_create(

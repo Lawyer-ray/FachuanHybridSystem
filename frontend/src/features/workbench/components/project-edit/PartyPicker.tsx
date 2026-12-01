@@ -1,0 +1,254 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { LoaderCircle, Plus, Search, User } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { useTypeaheadSearch } from '@/hooks/use-typeahead-search'
+
+import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
+import { searchPartyClients, type ClientPrefill, type PartyClientHit } from '../../api'
+import { CompanyLookupPanel } from './CompanyLookupPanel'
+import { NewPartyDialog, type PartyClientType } from './NewPartyDialog'
+
+/**
+ * 「添加当事人」的两条入口（项目编辑页专用）：
+ *
+ * | 要加的人 | 走哪条 |
+ * |---|---|
+ * | **客户库里已有** | 左边搜索框，点候选即挂上 |
+ * | **库里没有 / 自然人 / 非法人组织** | 右边「＋ 新增当事人」——弹窗里选类型、粘证件、填字段 |
+ *
+ * ═══ 为什么必须有一个常驻的「新增」按钮 ═══
+ * 之前只有搜索框：下拉要**有输入**才展开，于是「手动建档 / 查企业」两个入口藏在
+ * 「先随便打个字」之后——自然人根本搜不出来（库里没有），律师看到的就是「只有一个
+ * 搜索功能」。现在入口常驻，新建走的是一张有类型切换的完整表单。
+ *
+ * 搜索下拉里保留两种快捷：点候选直接挂上；「查企业」用当前关键词去企查查/天眼查
+ * 拉工商档案（法人的法定代表人、信用代码、地址一次带回来建档）。
+ *
+ * ═══ Enter 绝不能冒泡到表单 ═══
+ * 本组件渲染在编辑页的 `<form>` 里，回车默认会触发「保存」把字段打了出去。
+ * 所以输入框一律 `preventDefault`，所有按钮都是 `type="button"`。
+ */
+export function PartyPicker({
+  excludeIds,
+  disabled,
+  placeholder = '搜索已有客户',
+  onPick,
+  onAddFromCompany,
+  onCreateManual,
+}: {
+  /** 已挂在项目上的客户 id：候选里标「已添加」并禁用，避免撞 (合同, 客户) 唯一约束 */
+  excludeIds: Set<number>
+  disabled?: boolean
+  /** 输入框占位 */
+  placeholder?: string
+  onPick: (hit: PartyClientHit, role: string) => void
+  onAddFromCompany: (input: {
+    prefill: ClientPrefill
+    existingClientId: number | null
+    companyName: string
+    role: string
+  }) => void
+  onCreateManual: (input: {
+    name: string
+    clientType: PartyClientType
+    legalRepresentative?: string
+    idNumber?: string
+    address?: string
+    role: string
+  }) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [mode, setMode] = useState<'search' | 'company'>('search')
+  /** 新增走弹窗（要能接住 Ctrl+V 的证件照片）；打开那一刻的名字取自输入框 */
+  const [manual, setManual] = useState<{ name: string } | null>(null)
+  /** 新当事人的身份：默认委托人（绝大多数项目的第一方就是委托人） */
+  const [role, setRole] = useState('PRINCIPAL')
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const listId = useId()
+
+  const { keyword, setKeyword, data: hits = [], isSearching } = useTypeaheadSearch<PartyClientHit[]>({
+    queryKey: (kw) => ['wb-party-search', kw],
+    queryFn: ({ keyword: kw, signal }) => searchPartyClients(kw, signal),
+  })
+  const kw = keyword.trim()
+  const expanded = open && kw !== ''
+  // 本地库「查完了且一条没命中」才提「查企业」：检索中就把按钮亮出来会诱导误点
+  const noLocalHit = expanded && mode === 'search' && !isSearching && hits.length === 0
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+
+  const close = () => {
+    setOpen(false)
+    setMode('search')
+    setKeyword('')
+  }
+
+  return (
+    <div className="flex items-start gap-2">
+      <div ref={wrapRef} className="relative min-w-0 flex-1">
+        {/* combobox 的 ARIA 与渲染条件同源：expanded 既是 aria-expanded 也是弹层条件 */}
+        <input
+          role="combobox"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-label="搜索当事人"
+          className={inputCls}
+          value={keyword}
+          disabled={disabled}
+          placeholder={placeholder}
+          onChange={(e) => {
+            setKeyword(e.target.value)
+            setMode('search')
+            setOpen(true)
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              // 关键：本组件在 <form> 内，不拦回车就会顺手把整个项目保存了
+              e.preventDefault()
+              if (mode !== 'search') return
+              const first = hits.find((h) => !excludeIds.has(h.id))
+              if (first) {
+                onPick(first, role)
+                close()
+              }
+            } else if (e.key === 'Escape') {
+              setOpen(false)
+            }
+          }}
+        />
+
+        {expanded && (
+          <div
+            id={listId}
+            role={mode === 'search' && !isSearching && hits.length > 0 ? 'listbox' : undefined}
+            aria-label="当事人候选"
+            className="absolute inset-x-0 z-20 mt-1 max-h-64 overflow-y-auto rounded-md border border-border bg-popover py-0.5 shadow-md"
+          >
+            {mode === 'search' && (
+              <>
+                {isSearching && (
+                  <span className="flex items-center gap-1.5 px-2 py-2 text-[12px] text-muted-foreground">
+                    <LoaderCircle className="size-3.5 animate-spin" />
+                    查客户库…
+                  </span>
+                )}
+
+                {!isSearching &&
+                  hits.map((hit) => {
+                    const added = excludeIds.has(hit.id)
+                    return (
+                      <button
+                        key={hit.id}
+                        type="button"
+                        role="option"
+                        aria-selected={added}
+                        disabled={added || disabled}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          onPick(hit, role)
+                          close()
+                        }}
+                        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-[13px] enabled:hover:bg-secondary disabled:opacity-55"
+                      >
+                        <span className="grid size-5 shrink-0 place-items-center rounded bg-secondary">
+                          <User className="size-3 text-secondary-foreground" />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{hit.name}</span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground">
+                          {added ? '已添加' : hit.is_our_client ? '我方' : '对方'}
+                        </span>
+                      </button>
+                    )
+                  })}
+
+                {noLocalHit && (
+                  <p className="px-2 pt-1.5 text-[11px] leading-[1.5] text-muted-foreground">
+                    客户库里没有「{kw}」，可以查企业，或点右边「新增当事人」
+                  </p>
+                )}
+
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 border-t border-border-light px-2 py-1.5">
+                  <select
+                    aria-label="新当事人身份"
+                    value={role}
+                    disabled={disabled}
+                    onChange={(e) => setRole(e.target.value)}
+                    className="h-6 flex-none rounded border border-border-light bg-transparent px-1 text-[11px] text-secondary-foreground outline-none hover:border-border focus-visible:border-ring"
+                  >
+                    {PARTY_ROLE_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1 px-2 text-[12px]"
+                    disabled={disabled}
+                    onClick={() => setMode('company')}
+                  >
+                    <Search className="size-3" />
+                    查企业
+                  </Button>
+                </div>
+              </>
+            )}
+
+            {mode === 'company' && (
+              <div className="px-2 py-1.5">
+                <CompanyLookupPanel
+                  keyword={kw}
+                  disabled={disabled}
+                  onBack={() => setMode('search')}
+                  onPick={(input) => {
+                    onAddFromCompany({ ...input, role })
+                    close()
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 常驻入口：自然人/非法人组织在客户库里常常没有，不能让人先「打个字」才看得到它 */}
+      <Button
+        type="button"
+        variant="outline"
+        className="h-9 flex-none gap-1 px-3 text-[12.5px]"
+        disabled={disabled}
+        onClick={() => setManual({ name: keyword.trim() })}
+      >
+        <Plus className="size-3.5" />
+        新增当事人
+      </Button>
+
+      <NewPartyDialog
+        open={manual != null}
+        defaultName={manual?.name ?? ''}
+        defaultRole={role}
+        onClose={() => setManual(null)}
+        onSubmit={(input) => {
+          onCreateManual(input)
+          setManual(null)
+          close()
+        }}
+      />
+    </div>
+  )
+}
+
+const inputCls =
+  'h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-55'

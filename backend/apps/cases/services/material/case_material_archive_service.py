@@ -6,19 +6,25 @@
 真正 `open(..., "wb")` 的只有本服务。其它调用方一律走 `archive()`，不要各自再写一份落盘
 逻辑——否则「不覆盖」「副本目录」「核对说明」这三件事会各写各的，卷宗迟早出现两种规矩。
 
-## 三件容易写错的事
+## 四件容易写错的事
 
 1. **不覆盖**：目标文件名已存在时追加 `_2`、`_3`。律师会留着上一轮归档结果做对照，
    覆盖等于销毁原件，且不可逆。
-2. **副本只认页指纹**：`page_signatures` 相同的若干份是同一份文书的重复件（一式三份），
-   组内第一份进主目录（正本），其余进 `其余副本（第2、3份）` 并带 `（第N份）` 后缀；
+2. **副本只认页指纹，且缺省只留正本**：`page_signatures` 对得上（容忍副本之间差一页）
+   的若干份是同一份文书的重复件（一式三份），缺省只写组内第一份；`write_duplicates=True`
+   时其余份才进 `其余副本（第2、3份）` 并带 `（第N份）` 后缀。
    没有指纹的一律当正本——宁可多留一份，也不能把两份不同材料合成一份。
 3. **立案材料目录靠关键字定位**：模板节点名带序号且各家不同（`1-立案材料` /
    `2-立案材料（一审）`），所以浅层优先按关键字找，找不到就用绑定根本身。
+4. **不是所有材料都进立案材料**：委托代理合同 / 风险告知书 / 办案质量监督卡是律所与
+   委托人之间的合同档案，要落 `<案件根>/1-律师资料/1-合同`；信封 / 包装袋 / 空白页是
+   废页，一律不落盘（列进核对说明的「未归档条目」）。这两条按**文书名**判，不看
+   `segment_type`——授权委托书、所函的 `segment_type` 同样是「委托材料」，但它们确实
+   属于立案材料。判据都是 `scan_archive_naming` 里的纯函数。
 
 ## 建目录的边界
 
-只在既有「立案材料」目录下补建缺的目标子目录；绑定根不可访问直接抛
+只在既有「立案材料」或「律师资料」目录下补建缺的目标子目录；绑定根不可访问直接抛
 `ValidationException`，绝不替用户把整棵案件目录树建出来——那样的空目录树对律师只是
 噪声，还会把「什么都没做」伪装成「归档成功」。
 """
@@ -26,6 +32,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,12 +41,22 @@ from typing import Any, Mapping, NamedTuple, Sequence
 from apps.cases.models import Case
 from apps.cases.services.material.scan_archive_naming import (
     DUPLICATE_SUBDIR,
+    JUNK_SKIP_REASON,
+    LAWYER_CONTRACT_SUBDIR_DEFAULT,
+    LAWYER_ZONE_KEYWORD,
     PAREN_CLOSE,
     PAREN_OPEN,
     build_archive_name,
+    canonical_doc_type,
+    clean_doc_type,
+    documents_match,
     fallback_subdir,
     group_copies,
     infer_target_name,
+    is_junk_document,
+    is_lawyer_material,
+    parse_document_name,
+    resolve_lawyer_subdir,
     resolve_subdir,
 )
 from apps.cases.services.template.folder_binding_service import CaseFolderBindingService
@@ -148,16 +165,19 @@ class CaseMaterialArchiveService:
         user: Any | None = None,
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
-        write_duplicates: bool = True,
+        write_duplicates: bool = False,
         write_notice: bool = True,
     ) -> ArchiveResult:
         """把 `items` 逐份写进案件卷宗，返回写入明细。
 
         `date` 是 8 位 `YYYYMMDD`，只用于文件名里的版本日期与核对说明落款。
 
-        `write_duplicates=False` 时副本（同组第 2、3 份）**不落盘**，但仍会出现在
-        `ArchiveResult.duplicates` 里——调用方据此提示「另有 N 份未写入」，不至于
-        静默丢掉信息。正本永远写。
+        `write_duplicates` 缺省 **False**：一式三份的扫描件只留正本。律师的原话是
+        「重复的材料只拿 1 份就好」——旧默认把第 2、3 份也写进 `其余副本（第2、3份）`，
+        卷宗里于是每份材料都有三份，找东西反而更难（且副本目录自己不会整理）。
+        要保留副本就显式传 True（仍按 `其余副本（第2、3份）` 分目录）。
+        不落盘的副本仍会出现在 `ArchiveResult.duplicates` 里，并写进核对说明的
+        「未归档条目」——「少了一份」必须能看见，不能静默消失。
         权限校验不在本服务：`user` / `org_access` / `perm_open_access` 原样交给
         `CaseFolderBindingService.get_binding()`，它同时保证「案件存在且本人可访问」。
         """
@@ -186,11 +206,21 @@ class CaseMaterialArchiveService:
                 errors={"folder_path": str(material_dir)},
             )
 
+        # 律师资料区（`1-律师资料/1-合同`）不在立案材料目录下，要单独定位；
+        # 没有这个区的案子（如纯立案卷宗）由 `_lawyer_placement` 明确跳过，不默默塞进
+        # `9-其他立案材料`。
+        # 案件目录树的根：真实卷宗的绑定根常常是**阶段目录**（`…/案名/3-一审`），
+        # 而 `1-律师资料` 在案名下一层。往上找到含律师资料区的那一层，落位、越界收敛
+        # 与核对说明的「相对路径」都按它算，否则律师资料类材料只会被判「未找到目录」。
+        tree_root = self._tree_root(root)
+        lawyer_dir = self._locate_lawyer_dir(tree_root)
         subdir_names = self._subdir_names(material_dir)
         copy_groups = self._copy_groups(items)
         copy_numbers = {index: position for group in copy_groups for position, index in enumerate(group, start=1)}
         # 同一次归档里已占用的文件名：磁盘枚举看不到本次刚写的，必须单独记账
         claimed: dict[Path, set[str]] = {}
+        # 已落盘文件的页指纹缓存：跨运行判重要读卷宗里的旧文件，一份只能渲染一次
+        signature_cache: dict[Path, list[list[float]]] = {}
 
         written: list[ArchivedFile] = []
         rows: list[_NoticeRow] = []
@@ -203,16 +233,25 @@ class CaseMaterialArchiveService:
                     item.doc_type,
                     copy_no,
                 )
+                skipped.append(
+                    {
+                        "doc_type": item.doc_type,
+                        "reason": f"重复件（第{copy_no}份），与正本同一份材料，未写入",
+                    }
+                )
                 continue
             outcome = self._archive_item(
                 item=item,
                 copy_no=copy_no,
-                root=root,
+                root=tree_root,
                 material_dir=material_dir,
+                lawyer_dir=lawyer_dir,
                 subdir_names=subdir_names,
                 case_name=case.name,
                 date=date,
                 claimed=claimed,
+                write_duplicates=write_duplicates,
+                signature_cache=signature_cache,
             )
             if outcome.archived is None:
                 logger.warning("扫描件归档跳过: doc_type=%s, reason=%s", item.doc_type, outcome.reason)
@@ -229,7 +268,8 @@ class CaseMaterialArchiveService:
                 )
             )
 
-        notice_path = self._write_notice(material_dir, date=date, rows=rows, skipped=skipped) if write_notice else None
+        notice_dir = self._notice_dir(tree_root, material_dir, [Path(item.absolute_path).parent for item in written])
+        notice_path = self._write_notice(notice_dir, date=date, rows=rows, skipped=skipped) if write_notice else None
         logger.info(
             "扫描件归档完成: case_id=%s, 目录=%s, 写入=%s, 跳过=%s",
             case_id,
@@ -254,20 +294,35 @@ class CaseMaterialArchiveService:
         copy_no: int,
         root: Path,
         material_dir: Path,
+        lawyer_dir: Path | None,
         subdir_names: Sequence[str],
         case_name: str,
         date: str,
         claimed: dict[Path, set[str]],
+        write_duplicates: bool = False,
+        signature_cache: dict[Path, list[list[float]]] | None = None,
     ) -> _Outcome:
         """写一份文书；`copy_no >= 2` 表示它是同组重复件里的第 2、3 份。"""
         if not item.content:
             return _Outcome(None, "内容为空")
+        # 废页先于落位判定：信封/包装袋/空白页没有任何一个立案材料子目录是它的家，
+        # 落到「9-其他立案材料」只是把拆分噪声变成卷宗噪声。
+        if is_junk_document(item.doc_type, item.material_type):
+            return _Outcome(None, JUNK_SKIP_REASON)
 
-        placement = self._placement(material_dir, subdir_names, item)
+        placement = self._placement(material_dir, subdir_names, item, root=root, lawyer_dir=lawyer_dir)
         if placement.directory is None:
             return _Outcome(None, placement.reason)
         target_dir = placement.directory
         write_dir = target_dir if copy_no < 2 else target_dir / DUPLICATE_SUBDIR
+
+        # 跨运行判重：一式三份常常是**三次扫描、三封邮件、三个归档任务**，每次运行
+        # 只看得到自己那几段，`_copy_groups` 认不出它们是一份。要保留副本时（显式传
+        # write_duplicates=True）不做这一步——那是律师明确要留多份。
+        if not write_duplicates:
+            existing = self._same_document_already_filed(target_dir, item, claimed, signature_cache)
+            if existing is not None:
+                return _Outcome(None, f"与卷宗已有的《{existing}》是同一份材料（逐页比对一致），未写入")
 
         # 序号/版本按**主目录**推断：副本与正本是同一份文书，必须共用序号与版本，
         # 而副本目录里的文件名带 `（第N份）`，拿去解析反而会算错
@@ -280,7 +335,8 @@ class CaseMaterialArchiveService:
             ordinal=target.ordinal,
             # 命中同名文书时用卷宗里的写法（「退费账户确认书」而不是拆解侧的
             # 「诉讼费用退费账户确认书」），避免同一份材料在卷宗里出现两种叫法
-            doc_type=target.doc_type or item.doc_type,
+            # 落盘的文书名一律去掉清洗时换出来的下划线（卷宗里不用那个字符）
+            doc_type=clean_doc_type(target.doc_type or item.doc_type),
             case_name=case_name,
             version=target.version,
             # 命中同名文书时用它的版本日期（V4_20261106 的草稿 → 签章件也是
@@ -307,13 +363,26 @@ class CaseMaterialArchiveService:
             )
         )
 
-    def _placement(self, material_dir: Path, subdir_names: Sequence[str], item: ArchiveItem) -> _Placement:
-        """定目标子目录：`item.subdir` → 材料类型映射 → 兜底子目录 → 立案材料目录本身。"""
+    def _placement(
+        self,
+        material_dir: Path,
+        subdir_names: Sequence[str],
+        item: ArchiveItem,
+        *,
+        root: Path,
+        lawyer_dir: Path | None,
+    ) -> _Placement:
+        """定目标目录：`item.subdir` → 律师资料区 → 材料类型映射 → 兜底子目录 → 立案材料目录本身。"""
         if item.subdir:
             directory = self._confined_dir(material_dir, item.subdir)
             if directory is None:
                 return _Placement(None, f"子目录越界：{item.subdir}")
             return _Placement(directory)
+
+        # 律师资料先于材料类型：委托代理合同的 material_type 是「委托材料」，
+        # 按类型映射会落到立案材料的 `3-委托材料`——那正是这次要修的错误落位。
+        if is_lawyer_material(item.doc_type, item.material_type):
+            return self._lawyer_placement(root=root, lawyer_dir=lawyer_dir)
 
         name = resolve_subdir(subdir_names, item.material_type) or fallback_subdir(subdir_names)
         if name is not None:
@@ -327,14 +396,36 @@ class CaseMaterialArchiveService:
             return _Placement(material_dir)
         return _Placement(None, f"未找到匹配的子目录：{item.material_type}")
 
+    def _lawyer_placement(self, *, root: Path, lawyer_dir: Path | None) -> _Placement:
+        """律师资料类文书 → `<案件根>/1-律师资料/1-合同`。
+
+        合同子目录缺了就补建模板里的 `1-合同`：补的是**既有**律师资料区下的一层，
+        与「只在既有立案材料目录下补子目录」同一条边界。
+        整个律师资料区都不存在时不猜位置、不建顶层目录树——跳过并说明原因，
+        律师在核对说明的「未归档条目」里能看到，而不是又默默落进 `9-其他立案材料`。
+        """
+        if lawyer_dir is None:
+            return _Placement(None, f"未找到「{LAWYER_ZONE_KEYWORD}」目录，未归档")
+        name = resolve_lawyer_subdir(self._subdir_names(lawyer_dir)) or LAWYER_CONTRACT_SUBDIR_DEFAULT
+        # 越界收敛的基准是律师资料区自己：绑定根可能只是阶段目录（`…/3-一审`），
+        # 而律师资料区在案名下一层，拿绑定根当基准会把正确落位误判成「越界」。
+        directory = self._confine(lawyer_dir, lawyer_dir / name)
+        if directory is None:
+            return _Placement(None, f"子目录越界：{lawyer_dir.name}/{name}")
+        return _Placement(directory)
+
     def _confined_dir(self, material_dir: Path, name: str) -> Path | None:
         """把子目录名收敛到立案材料目录内；`..` 或符号链接逃逸一律返回 None。"""
-        candidate = (material_dir / name).resolve()
+        return self._confine(material_dir, material_dir / name)
+
+    def _confine(self, base: Path, candidate: Path) -> Path | None:
+        """把候选目录收敛到 `base` 内（`resolve()` 后比，符号链接逃逸也算越界）。"""
+        resolved = candidate.resolve()
         try:
-            candidate.relative_to(material_dir)
+            resolved.relative_to(base)
         except ValueError:
             return None
-        return candidate
+        return resolved
 
     def _known_names(self, directory: Path, claimed: Mapping[Path, set[str]]) -> list[str]:
         """推断序号/版本要看的既有文件名：磁盘上的 + 本次已写入的。"""
@@ -362,6 +453,66 @@ class CaseMaterialArchiveService:
         path = Path(filename)
         return f"{path.stem}{marker}{path.suffix}"
 
+    def _same_document_already_filed(
+        self,
+        directory: Path,
+        item: ArchiveItem,
+        claimed: Mapping[Path, set[str]],
+        signature_cache: dict[Path, list[list[float]]] | None,
+    ) -> str | None:
+        """卷宗里是不是已经有同一份材料（同名 + 逐页比对一致）；有就返回它的文件名。
+
+        只比**同一份卷宗目录里、文书名归一后相同**的已存在 PDF：
+        - 同名是硬约束（不同版式的表单页指纹可能比真副本还像，见 `scan_archive_naming`）；
+        - 逐页比对用 `documents_match`（容忍副本差一页、容忍不同一次扫描）。
+
+        代价：命中同名文件时要把卷宗里那份 PDF 渲染一遍算指纹（一份一次，缓存在
+        `signature_cache` 里）。一份十页的扫描件约 0.5s，只在“卷宗里已有同名材料”时发生。
+        """
+        if not item.page_signatures:
+            return None
+        wanted = canonical_doc_type(item.doc_type)
+        if not wanted:
+            return None
+        for name in self._known_names(directory, claimed):
+            parsed = parse_document_name(name)
+            if parsed is None or canonical_doc_type(parsed.doc_type) != wanted:
+                continue
+            path = directory / name
+            if not path.is_file():
+                continue
+            signatures = self._file_page_signatures(path, signature_cache)
+            if signatures and documents_match(item.page_signatures, signatures):
+                return name
+        return None
+
+    def _file_page_signatures(
+        self,
+        path: Path,
+        cache: dict[Path, list[list[float]]] | None,
+    ) -> list[list[float]]:
+        """算一份**已落盘** PDF 的逐页指纹（带缓存）；读不出来就当没有指纹。
+
+        指纹实现复用拆分域那一份（`page_fingerprint.page_signature`）：两处各写一套，
+        阈值就再也对不上了。延迟导入是为了不让 cases 在模块层反向依赖 pdf_splitting。
+        """
+        if cache is not None and path in cache:
+            return cache[path]
+        signatures: list[list[float]] = []
+        try:
+            import pymupdf
+
+            from apps.pdf_splitting.services.split.page_fingerprint import page_signature
+
+            with pymupdf.open(str(path)) as document:
+                signatures = [page_signature(page) for page in document]
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.warning("读取卷宗内已有材料的页指纹失败，按「不同材料」处理: %s (%s)", path, exc)
+            signatures = []
+        if cache is not None:
+            cache[path] = signatures
+        return signatures
+
     def _relative_label(self, root: Path, directory: Path) -> str:
         """展示用的子目录：相对绑定根（如 `3-一审/1-立案材料/1-起诉状`）。"""
         try:
@@ -382,6 +533,48 @@ class CaseMaterialArchiveService:
                 continue
             queue.extend((child, depth + 1) for child in self._child_dirs(current))
         return root
+
+    def _tree_root(self, root: Path) -> Path:
+        """案件目录树的根：绑定根本身，或它上面两层内**含律师资料区**的那一层。
+
+        真实卷宗里绑定根常常只是阶段目录（`…/案名/3-一审`，实测本案就是这样），
+        而 `1-律师资料` 在案名下一层。判据是「这一层下面找得到律师资料区」而不是
+        写死往上跳几层：绑定根就是案名时第一轮就命中，不会跑到别人的目录去。
+        找不到律师资料区时仍返回绑定根——行为与改造前完全一致。
+        """
+        for base in (root, *list(root.parents)[:2]):
+            if self._has_lawyer_zone_directly(base):
+                return base
+        return root
+
+    def _has_lawyer_zone_directly(self, base: Path) -> bool:
+        """这一层底下有没有「律师资料」区（只看**直接子级**）。
+
+        不能复用 `_locate_lawyer_dir` 的两层搜索：往上爬时两层命中会把**兄弟测试/
+        兄弟案件目录**里的 `1-律师资料` 也算进来，于是整棵上级目录都被当成案件根。
+        """
+        if LAWYER_ZONE_KEYWORD in base.name:
+            return True
+        return any(LAWYER_ZONE_KEYWORD in child.name for child in self._child_dirs(base))
+
+    def _locate_lawyer_dir(self, root: Path) -> Path | None:
+        """找「律师资料」区（模板固定在案件根下一层：`1-律师资料`）；找不到返回 None。
+
+        只认**目录名**关键字，不按整个路径做子串匹配：案由目录名（`…买卖合同纠纷一案`）
+        里也有「合同」，按路径子串匹配会让整棵案件目录都看起来像合同区。
+        最深只看到两层：律师资料区是一个**区**，不是散落的子目录；再深找会把
+        `3-一审/1-立案材料/…` 里的东西误当律师资料。
+        """
+        if LAWYER_ZONE_KEYWORD in root.name:
+            return root
+        for child in self._child_dirs(root):
+            if LAWYER_ZONE_KEYWORD in child.name:
+                return child
+        for child in self._child_dirs(root):
+            for grandchild in self._child_dirs(child):
+                if LAWYER_ZONE_KEYWORD in grandchild.name:
+                    return grandchild
+        return None
 
     def _child_dirs(self, directory: Path) -> list[Path]:
         try:
@@ -422,15 +615,49 @@ class CaseMaterialArchiveService:
 
     # ── 核对说明 ────────────────────────────────────────────────────────────
 
+    def _notice_dir(self, root: Path, material_dir: Path, written_dirs: Sequence[Path]) -> Path:
+        """核对说明写哪里：跟随整批出区的那一组材料的公共父目录。
+
+        缺省写在立案材料（律师默认先看那里），但一批扫描件可能**整批都不属于**
+        立案材料——实测一份律师资料快递件全落 `1-律师资料/1-合同`，说明若还写在
+        立案材料，律师打开律师资料目录核对时根本看不到它。所以：
+
+        - 全部落立案材料目录内（历史常态）→ 仍写立案材料，行为不变；
+        - **整批**都落在立案材料之外（如全进律师资料）→ 写到那一组的公共父目录；
+        - 混装（两边都有）→ 仍写立案材料，且**只写一份**，不两边各写一条容易分叉的记录。
+        公共父目录退到案件根或不落在案件根下时，一律退回立案材料，绝不把说明丢在案根。
+        """
+        if not written_dirs:
+            return material_dir
+        outside = [directory for directory in written_dirs if not self._is_within(material_dir, directory)]
+        if not outside or len(outside) != len(written_dirs):
+            return material_dir
+        try:
+            common = Path(os.path.commonpath([str(directory) for directory in outside]))
+        except ValueError:
+            # Windows 跳盘符等无法求公共父目录的情形：退回老位置
+            return material_dir
+        if common == root or root not in common.parents:
+            return material_dir
+        return common
+
+    def _is_within(self, base: Path, candidate: Path) -> bool:
+        """`candidate` 是否在 `base` 下（含相等）。"""
+        try:
+            candidate.relative_to(base)
+        except ValueError:
+            return False
+        return True
+
     def _write_notice(
         self,
-        material_dir: Path,
+        notice_dir: Path,
         *,
         date: str,
         rows: Sequence[_NoticeRow],
         skipped: Sequence[Mapping[str, str]],
     ) -> str:
-        """在立案材料目录写 `00-拆分与核对说明.md`（律师据此核对落位与命名）。"""
+        """写 `00-拆分与核对说明.md`（律师据此核对落位与命名）；写在本次落盘目录里。"""
         lines = [
             "# 拆分与核对说明",
             "",
@@ -448,7 +675,7 @@ class CaseMaterialArchiveService:
             lines.extend(["", "## 未归档条目", ""])
             lines.extend(f"- {_cell(item['doc_type'])}：{_cell(item['reason'])}" for item in skipped)
 
-        path = material_dir / NOTICE_FILENAME
+        path = notice_dir / NOTICE_FILENAME
         with path.open("wb") as handle:
             handle.write(("\n".join(lines) + "\n").encode("utf-8"))
         return str(path)

@@ -21,7 +21,22 @@ type Schemas = components['schemas']
 /* ============ 后端投影：/api/v1/contracts/contracts ============ */
 
 export type ClientBrief = Schemas['ClientBriefOut']
-export type ContractParty = Schemas['ContractPartyOut']
+/**
+ * 合同当事人（`ContractOut.contract_parties[]`）。
+ *
+ * ⚠️ **运行时字段是 `client_id` / `contract_id`**，而 OpenAPI 生成物写的是
+ * `client` / `contract`（后端 `ContractPartyOut` 的 ModelSchema 声明的是外键名，
+ * 实际下发的是 DTO 里的 `*_id`）。以运行时为准：照生成物取 `party.client` 会拿到
+ * `undefined`，症状是「改身份/移除都打不到后端」——`DELETE .../parties/undefined`
+ * 直接 422「Input should be a valid integer」。
+ *
+ * 2026-11-30 用真实响应核对过（`GET /contracts/contracts/457` 与列表 slim 口径
+ * 都是 `client_id`）；后端 OpenAPI 与实现不一致的问题待单独修，前端先按运行时定形。
+ */
+export type ContractParty = Omit<Schemas['ContractPartyOut'], 'client' | 'contract'> & {
+  client_id: number
+  contract_id: number
+}
 export type ContractReminder = Schemas['ReminderLiteOut']
 export type ContractPayment = Schemas['ContractPaymentOut']
 export type ClientPaymentRecord = Schemas['ClientPaymentRecordOut']
@@ -30,17 +45,19 @@ export type ContractAssignment = Schemas['ContractAssignmentOut']
 export type PrimaryLawyer = Schemas['ContractLawyerOut']
 
 /**
- * 合同行（slim 投影）。生成物 ContractOut 的三处运行时差异在此覆写：
+ * 合同行（slim 投影）。生成物 ContractOut 的四处运行时差异在此覆写：
  * - finalized_materials：slim=true 时后端剔除该键（Omit 掉）；
  * - representation_stages：模型 JSONField 使生成物标成 Record，运行时实为中文标签数组；
- * - id：生成物按 ModelSchema 默认口径可选可空，列表行运行时必有。
+ * - id：生成物按 ModelSchema 默认口径可选可空，列表行运行时必有；
+ * - contract_parties：外键字段运行时叫 `client_id` / `contract_id`（见上方 ContractParty 注释）。
  */
 export type ContractListItem = Omit<
   Schemas['ContractOut'],
-  'finalized_materials' | 'representation_stages' | 'id'
+  'finalized_materials' | 'representation_stages' | 'id' | 'contract_parties'
 > & {
   representation_stages: string[]
   id: number
+  contract_parties: ContractParty[]
 }
 
 /**

@@ -3,8 +3,14 @@ import { Loader2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
+import { humanizeConflictReason } from '../conflict-domain'
+
 /**
  * 利冲预查的**展示层**：一个徽标 + 点开后的结论面板。
+ *
+ * 两处消费：新建项目对话框的当事人 chip（`new-project/PartyChips`）与项目编辑页的
+ * 当事人行（`project-edit/PartiesSection`）。同一个结论在同一套口径上展示，所以放在
+ * 两个子域之上，而不是让其中一个去 import 另一个。
  *
  * ═══ 为什么徽标和面板在同一个文件里 ═══
  * 「这个当事人有没有利冲」只有一个入口——当事人 chip 上的那一小块。徽标要能点开面板，
@@ -163,7 +169,7 @@ export function ConflictPanel({
   const result = lookup.result
   const verdict = result?.verdict ?? 'unknown'
   const advice = result?.advice?.trim() || ADVICE_FALLBACK[verdict]
-  const reason = lookup.error ?? result?.degraded_reason ?? ''
+  const reason = humanizeConflictReason(lookup.error ?? result?.degraded_reason)
 
   return (
     <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[400px] max-w-[80vw] rounded-[9px] border border-border bg-popover p-2.5 text-left shadow-md">

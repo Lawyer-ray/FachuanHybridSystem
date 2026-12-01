@@ -4485,6 +4485,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/conflicts/oa-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Oa Login Status
+         * @description 查询扫码登录进展（前端轮询，成功后自动重查利冲）。
+         */
+        get: operations["apps_contracts_api_conflict_api_get_oa_login_status"];
+        put?: never;
+        /**
+         * Start Oa Login
+         * @description 拉起一次 OA 扫码登录（有头浏览器）；已有窗口在等扫码时返回当前状态。
+         */
+        post: operations["apps_contracts_api_conflict_api_start_oa_login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contracts/contracts/fee-clause/draft": {
         parameters: {
             query?: never;
@@ -20204,6 +20228,18 @@ export interface components {
             contract_id?: number | null;
         };
         /**
+         * OaLoginStatusOut
+         * @description OA 扫码登录状态。
+         */
+        OaLoginStatusOut: {
+            /** State */
+            state: string;
+            /** Message */
+            message: string;
+            /** Updated At */
+            updated_at: number;
+        };
+        /**
          * FeeClauseDraftOut
          * @description 起草结果。
          *
@@ -22316,7 +22352,7 @@ export interface components {
             date?: string | null;
             /**
              * Write Duplicates
-             * @default true
+             * @default false
              */
             write_duplicates: boolean;
         };
@@ -38739,6 +38775,46 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_contracts_api_conflict_api_get_oa_login_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaLoginStatusOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_conflict_api_start_oa_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OaLoginStatusOut"];
+                };
             };
         };
     };

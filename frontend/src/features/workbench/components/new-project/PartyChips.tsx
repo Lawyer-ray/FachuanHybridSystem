@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
-import { ConflictBadge, type ConflictLookup } from './ConflictPanel'
+import { ConflictBadge, type ConflictLookup } from '../ConflictPanel'
 
 /**
  * 当事人区：把项目名解析出来的当事人渲染成「我方 / 对方」两行，每行是带利冲徽标的 chip。
@@ -20,7 +20,7 @@ import { ConflictBadge, type ConflictLookup } from './ConflictPanel'
  * 名字认出来了、本地客户库里没有（`clientId == null`），就让人**当场建档**，不再跳去客户页
  * 建完再回来重打一遍名字：
  * - 自然人：名称（取项目名里的那段，不可改——改名要改项目名）+ 电话；
- * - 单位：先「查企业」按关键词搜，选中一条再建档（名称/法人取企业信息，不用手抄）。
+ * - 法人：先「查企业」按关键词搜，选中一条再建档（名称/法人取企业信息，不用手抄）。
  *
  * 建档是**注入进来的副作用**（`onCreateClient` / `onSearchCompany`）：没接后端时按钮不出，
  * 绝不假装建好了。建档成功把 id 回传给上层，chip 立刻从「未建档」变成已建档。
@@ -161,7 +161,7 @@ export function PartyChips({
 /**
  * 建档浮层（挂在 chip 里，绝对定位）。
  *
- * 名称一律**取自项目名那一段**（自然人）或**选中的企业**（单位）：建档后当事人名与
+ * 名称一律**取自项目名那一段**（自然人）或**选中的企业**（法人）：建档后当事人名与
  * 项目名里写的名字必须一致，否则解析出来的 chip 与库里的客户对不上。
  */
 function NewClientPanel({
@@ -231,7 +231,7 @@ function NewClientPanel({
       <div className="mt-1.5 flex gap-1">
         {[
           { value: 'natural' as const, label: '自然人' },
-          { value: 'legal' as const, label: '单位' },
+          { value: 'legal' as const, label: '法人' },
         ].map((tab) => (
           <button
             key={tab.value}

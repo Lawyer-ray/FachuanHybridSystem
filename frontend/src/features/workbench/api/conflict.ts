@@ -94,3 +94,26 @@ export async function checkConflicts(input: ConflictCheckInput): Promise<Conflic
     }
   }
 }
+
+/**
+ * OA 扫码登录（`POST|GET /contracts/conflicts/oa-login`）。
+ *
+ * 利冲预查用的是律师自己的 OA 登录态；cookie 过期时后端只能回「没查成：OA 登录态
+ * 已失效」。这句话没有可执行性，所以把「拉起扫码窗口」做成动作：POST 让后端开一个
+ * 有头浏览器（同进程并发点两次只会有一个窗口），GET 给前端轮询。
+ */
+export interface OaLoginStatus {
+  state: 'idle' | 'running' | 'success' | 'failed'
+  message: string
+  updated_at: number
+}
+
+/** 拉起（或复用）一次扫码登录窗口 */
+export function startOaLogin(): Promise<OaLoginStatus> {
+  return contractsApi.post('conflicts/oa-login').json<OaLoginStatus>()
+}
+
+/** 查询登录进展 */
+export function getOaLoginStatus(): Promise<OaLoginStatus> {
+  return contractsApi.get('conflicts/oa-login').json<OaLoginStatus>()
+}

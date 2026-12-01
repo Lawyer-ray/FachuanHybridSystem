@@ -406,12 +406,15 @@ def _detect_segments_batched(
             stats=batch_stats,
             checkpoint_path=checkpoint_path,
         )
-        # 续页合并：LLM 会把跨页的同一份材料从中间切开（实测 164 页卷宗里
-        # 一份《个人房产抵押贷款合同》被切成 p116-125 / p126-140 两段）。
-        # 判据是条款序号推进 + 后段首页无标题，详见 segment_merge.py。
-        from .segment_merge import merge_continuation_segments
+        # 续页合并 + 随附件合并：LLM 会把跨页的同一份材料从中间切开（实测 164 页
+        # 卷宗里一份《个人房产抵押贷款合同》被切成 p116-125 / p126-140 两段），
+        # 也会把随附件（风险告知书）当成另一份材料（实测 36 页律师资料扫描件）。
+        # 两条规则都必须在**边界二审之后**跑：二审的 keep 判据（上一页有落款 +
+        # 下一页新标题）会把这两种错分重新钉回去。详见 segment_merge.py。
+        from .segment_merge import merge_attachment_segments, merge_continuation_segments
 
         drafts = merge_continuation_segments(drafts, {page.page_no: page.text for page in pages})
+        drafts = merge_attachment_segments(drafts)
         return drafts, {
             "segment_backend": _segment_backend_of(batch_stats),
             "segment_llm_fallback_reason": "",
@@ -421,7 +424,12 @@ def _detect_segments_batched(
     except Exception as exc:
         reason = f"{type(exc).__name__}: {str(exc)[:200]}"
         logger.warning("pdf_split_llm_segment_fallback", extra={"action": "llm_segment_fallback", "reason": reason})
-        drafts = SegmentDetector().detect_segments(pages, template_key=template_key)
+        from .segment_merge import merge_attachment_segments
+
+        # 规则引擎按关键词逐页贴类型，同样会把随附件（风险告知书）切成独立一段；
+        # 降级路径不接续页合并（它靠 LLM 给的页文本证据），但随附件合并只看名字与
+        # 相邻关系，两条路径保持一致才不会「这次降级就多出一份附件」。
+        drafts = merge_attachment_segments(SegmentDetector().detect_segments(pages, template_key=template_key))
         return drafts, {"segment_backend": "rule", "segment_llm_fallback_reason": reason}
 
 
@@ -439,7 +447,7 @@ def _detect_segments_wholebook(
     原本的唯一 LLM 路径，整本只是「看得更全」的增强。降级原因写进 summary，
     否则「这次怎么切得不如上次」无从解释。
     """
-    from .segment_merge import merge_continuation_segments
+    from .segment_merge import merge_attachment_segments, merge_continuation_segments
     from .wholebook_segment_detector import WholeBookSegmentDetector
 
     detector = WholeBookSegmentDetector()
@@ -448,6 +456,7 @@ def _detect_segments_wholebook(
     try:
         whole = detector.detect(pages, template_key=template_key)
         whole = merge_continuation_segments(whole, {page.page_no: page.text for page in pages})
+        whole = merge_attachment_segments(whole)
     except (LLMSegmentationError, ValueError, RuntimeError, TimeoutError) as exc:
         # 只接「LLM 这条路失败」的可预期类型：供给不可用 / 输出非法 / 覆盖不全 / 超时。
         # 不接 Exception——编程错误应当炸出来，而不是被降级掩盖成「这次切得糙一点」。

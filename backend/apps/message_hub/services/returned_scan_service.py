@@ -41,6 +41,7 @@ from apps.cases.services.material.case_material_archive_service import (
     ArchiveResult,
     CaseMaterialArchiveService,
 )
+from apps.cases.services.material.scan_archive_naming import is_lawyer_material
 from apps.core.dto.cases import CaseDTO
 from apps.core.exceptions import ForbiddenError, NotFoundError, PermissionDenied, ValidationException
 from apps.message_hub.models import InboxMessage, MessageSource, ReturnedFiling
@@ -366,6 +367,12 @@ class ReturnedScanService:
             result.root,
             len(result.written),
         )
+        self._notify_split(
+            owner=user or self._source_lawyer(msg),
+            case_id=case_id,
+            case_name=str(case.name or ""),
+            result=result,
+        )
         return filing
 
     # ------------------------------------------------------------------
@@ -626,6 +633,26 @@ class ReturnedScanService:
         )
         return ReturnedFilingResult(filing=filing, created=True)
 
+    def _notify_split(self, *, owner: Any, case_id: int, case_name: str, result: ArchiveResult) -> None:
+        """把「这次拆出哪几份、归进哪个案子」写进首页机器人汇报。
+
+        ⚠️ 必须挂在这里而不是 `pdf_splitting/tasks.py`：邮箱回传件这条路**不建
+        `PdfSplitJob`**（见 `_analyze` 直接调 `pipeline.analyze_pdf`），
+        任务链路上的钩子对它永远不触发——实测重跑回传件后首页只有 OA 回填那条。
+
+        汇报是附属品：`notify_returned_split_filed` 内部已经兜住全部具名异常，
+        这里不再加一层 try（加了只会把编程错误也吞掉）。
+        """
+        from apps.pdf_splitting.services.split_notice_service import notify_returned_split_filed
+
+        notify_returned_split_filed(
+            owner=owner,
+            case_id=case_id,
+            case_name=case_name,
+            written=result.written,
+            skipped=result.skipped,
+        )
+
     def _record_filed(
         self,
         msg: InboxMessage,
@@ -659,6 +686,7 @@ class ReturnedScanService:
             result.root,
             len(result.written),
         )
+        self._notify_split(owner=self._source_lawyer(msg), case_id=case_id, case_name=case_name, result=result)
         return ReturnedFilingResult(filing=filing, created=True)
 
     def _record_failure(self, msg: InboxMessage, *, trigger: str, error: BaseException) -> None:
@@ -743,6 +771,13 @@ def _target_subdir(root: Path, label: str) -> str:
     「二审」，于是「授权委托材料」永远匹配不上，整批文书会被判成「未找到匹配的子目录」。
     这里按关键词做一次**限深 3 层**的搜索，命中即用相对路径（``ArchiveItem.subdir`` 支持嵌套）。
     """
+    # 律师资料类（委托代理合同 / 风险告知书 / 办案质量监督卡）的家属不在这里：
+    # 它们要落 `<案件根>/1-律师资料/1-合同`，而 `subdir` 只能表达「相对材料目录」的路径。
+    # 返回空串把定子目录交给归档服务（它先按文书名判律师资料，再走 "立案材料" 子目录），
+    # 否则「代理合同」会按下面那张表的「委托」关键词进立案材料的委托材料目录。
+    if is_lawyer_material(label):
+        return ""
+
     base = root
     try:
         for candidate in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):

@@ -1,0 +1,239 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Building2, LoaderCircle } from 'lucide-react'
+
+import { Button } from '@/components/ui/button'
+import { errMessage } from '@/lib/errors'
+
+import {
+  ENTERPRISE_PROVIDERS,
+  prefillPartyCompany,
+  searchPartyCompanies,
+  type ClientPrefill,
+  type CompanyCandidate,
+  type EnterpriseProvider,
+} from '../../api'
+
+/**
+ * 「查企业」面板：走后端 `enterprise_data`（企查查 / 天眼查 MCP，与 Django admin
+ * 里的「企业信息预填」同一套服务），把法人当事人的档案一次性带回来。
+ *
+ * 为什么这一步不能省：法人客户建档时后端**强制要法定代表人**，只拿名字建不出来。
+ * 查企业拿到的统一社会信用代码 / 法人 / 地址一起写进客户档案，后面生成文书、
+ * 做利益冲突检索用的才是真数据。
+ *
+ * ═══ 数据源一次只查一个 ═══
+ * 企查查与天眼查收录范围不同（同一家的法人、地址可能不一致），所以给律师一个显式的
+ * 数据源选择，**不混查、不合并**。默认企查查：天眼查 MCP 端点当前返回 404
+ * （后端 `TIANYANCHA_MCP_BASE_URL` 待修），选它只会得到一条报错；修好后下拉切过去
+ * 即可，选择会被记住。
+ *
+ * 两个必须守住的规矩（与 admin 端一致）：
+ * 1. **候选必须人工点选**：同名不同分公司极常见（「某某公司」vs「…第一分公司」），
+ *    自动取第一条等于替律师认错了主体；
+ * 2. **`existing_client` 不是错误**：命中的是同一信用代码，说明库里已经有这条档案，
+ *    此时应当「直接挂到本项目」，再建一条只会多出一个假客户。
+ */
+const PROVIDER_KEY = 'wb-enterprise-provider'
+
+function savedProvider(): EnterpriseProvider {
+  const saved = typeof localStorage === 'undefined' ? null : localStorage.getItem(PROVIDER_KEY)
+  return saved === 'tianyancha' || saved === 'qichacha' ? saved : 'qichacha'
+}
+
+export function CompanyLookupPanel({
+  keyword,
+  disabled,
+  onPick,
+  onBack,
+}: {
+  keyword: string
+  disabled?: boolean
+  onPick: (input: { prefill: ClientPrefill; existingClientId: number | null; companyName: string }) => void
+  onBack: () => void
+}) {
+  const [provider, setProvider] = useState<EnterpriseProvider>(savedProvider)
+  const [phase, setPhase] = useState<'loading' | 'error' | 'list'>('loading')
+  const [items, setItems] = useState<CompanyCandidate[]>([])
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [picked, setPicked] = useState<{
+    prefill: ClientPrefill
+    existing: { id: number; name: string } | null
+  } | null>(null)
+
+  const search = useCallback(
+    async (signal: { cancelled: boolean }) => {
+      setPhase('loading')
+      setError('')
+      setPicked(null)
+      try {
+        const list = await searchPartyCompanies(keyword, provider)
+        if (signal.cancelled) return
+        setItems(list)
+        setPhase('list')
+      } catch (e) {
+        if (signal.cancelled) return
+        setError(errMessage(e, '企业接口没返回'))
+        setPhase('error')
+      }
+    },
+    [keyword, provider],
+  )
+
+  useEffect(() => {
+    const signal = { cancelled: false }
+    void search(signal)
+    return () => {
+      signal.cancelled = true
+    }
+  }, [search])
+
+  const pick = async (candidate: CompanyCandidate) => {
+    setBusyId(candidate.company_id)
+    setError('')
+    try {
+      const res = await prefillPartyCompany(candidate.company_id, provider)
+      setPicked({ prefill: res.prefill, existing: res.existing_client ?? null })
+    } catch (e) {
+      setError(errMessage(e, '取企业资料没查成'))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-1.5">
+        <select
+          aria-label="企业数据源"
+          value={provider}
+          disabled={disabled}
+          onChange={(e) => {
+            const next = e.target.value as EnterpriseProvider
+            setProvider(next)
+            if (typeof localStorage !== 'undefined') localStorage.setItem(PROVIDER_KEY, next)
+          }}
+          className="h-6 flex-none rounded border border-input bg-transparent px-1 text-[11px] outline-none focus-visible:border-ring"
+        >
+          {ENTERPRISE_PROVIDERS.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+        <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">查企业 · {keyword}</span>
+        <button type="button" className="flex-none text-[10.5px] underline underline-offset-2" onClick={onBack}>
+          返回检索
+        </button>
+      </div>
+
+      {phase === 'loading' && (
+        <p className="flex items-center gap-1.5 py-1 text-[11.5px] text-muted-foreground">
+          <LoaderCircle className="size-3.5 animate-spin" /> 查询中…
+        </p>
+      )}
+
+      {phase === 'error' && (
+        <div className="flex flex-wrap items-center gap-2 py-1">
+          {/* 不吞错误：接口没配 / 网络不通时原样透出，并给下一步 */}
+          <span className="min-w-0 text-[11px] leading-[1.5] text-status-red">没查成：{error}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[11px]"
+            onClick={() => void search({ cancelled: false })}
+          >
+            重试
+          </Button>
+          <span className="text-[10.5px] text-muted-foreground">或换数据源 / 手动建档</span>
+        </div>
+      )}
+
+      {phase === 'list' && !picked && (
+        <>
+          {items.length === 0 ? (
+            <p className="py-1 text-[11px] text-muted-foreground">没查到，换个短一点的关键词试试</p>
+          ) : (
+            <div className="flex max-h-48 flex-col overflow-y-auto">
+              {items.map((c) => (
+                <button
+                  key={c.company_id || c.company_name}
+                  type="button"
+                  disabled={disabled || busyId != null}
+                  onClick={() => void pick(c)}
+                  className="flex items-start gap-2 border-b border-border-light px-1 py-1.5 text-left last:border-0 enabled:hover:bg-secondary disabled:opacity-60"
+                >
+                  <span className="mt-0.5 grid size-5 flex-none place-items-center rounded bg-secondary">
+                    {busyId === c.company_id ? (
+                      <LoaderCircle className="size-3 animate-spin" />
+                    ) : (
+                      <Building2 className="size-3 text-secondary-foreground" />
+                    )}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] font-[560] text-foreground">
+                      {c.company_name || '（无名称）'}
+                    </span>
+                    {(c.legal_person || c.status) && (
+                      <span className="block text-[10.5px] text-muted-foreground">
+                        {[c.legal_person && `法人 ${c.legal_person}`, c.status].filter(Boolean).join(' · ')}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {picked && (
+        <div className="flex flex-col gap-1.5">
+          <div className="rounded-md border border-border-light bg-secondary/40 px-2 py-1.5">
+            <p className="text-[12.5px] font-[560] text-foreground">{picked.prefill.name}</p>
+            <p className="text-[10.5px] leading-[1.6] break-all text-muted-foreground">
+              {[
+                picked.prefill.legal_representative && `法人 ${picked.prefill.legal_representative}`,
+                picked.prefill.id_number,
+                picked.prefill.address,
+              ]
+                .filter(Boolean)
+                .join(' · ') || '企业资料为空'}
+            </p>
+          </div>
+
+          {picked.existing && (
+            <p className="text-[11px] leading-[1.5] text-status-yellow">库里已有该法人，直接挂上</p>
+          )}
+
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2 text-[12px]"
+              disabled={disabled}
+              onClick={() =>
+                onPick({
+                  prefill: picked.prefill,
+                  existingClientId: picked.existing?.id ?? null,
+                  companyName: picked.prefill.name,
+                })
+              }
+            >
+              {picked.existing ? '挂到本项目' : '建档并添加'}
+            </Button>
+            <button
+              type="button"
+              className="text-[10.5px] underline underline-offset-2 text-muted-foreground"
+              onClick={() => setPicked(null)}
+            >
+              换一个
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -11407,6 +11407,60 @@
         ]
       }
     },
+    "/api/v1/contracts/conflicts/oa-login": {
+      "post": {
+        "operationId": "apps_contracts_api_conflict_api_start_oa_login",
+        "summary": "Start Oa Login",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLoginStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "拉起一次 OA 扫码登录（有头浏览器）；已有窗口在等扫码时返回当前状态。",
+        "tags": [
+          "合同利冲"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "apps_contracts_api_conflict_api_get_oa_login_status",
+        "summary": "Get Oa Login Status",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OaLoginStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "查询扫码登录进展（前端轮询，成功后自动重查利冲）。",
+        "tags": [
+          "合同利冲"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/contracts/fee-clause/draft": {
       "post": {
         "operationId": "apps_contracts_api_fee_clause_api_draft_fee_clause",
@@ -46185,6 +46239,30 @@
         "title": "ConflictCheckIn",
         "type": "object"
       },
+      "OaLoginStatusOut": {
+        "description": "OA 扫码登录状态。",
+        "properties": {
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "state",
+          "message",
+          "updated_at"
+        ],
+        "title": "OaLoginStatusOut",
+        "type": "object"
+      },
       "FeeClauseDraftOut": {
         "description": "起草结果。\n\n``source`` 取值：\n\n- ``ai``：AI 在骨架上补写后的条款；\n- ``template``：模板骨架（本来就不需要 AI，或 AI 失败回落，看 ``warnings``）；\n- ``blocked``：风险代理禁区拦截——此时 ``text`` 为空，原因在 ``reasons``、替代方案在 ``suggest``。",
         "properties": {
@@ -49819,7 +49897,7 @@
             "title": "Date"
           },
           "write_duplicates": {
-            "default": true,
+            "default": false,
             "title": "Write Duplicates",
             "type": "boolean"
           }

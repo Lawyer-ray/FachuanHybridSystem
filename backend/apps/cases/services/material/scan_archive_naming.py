@@ -10,6 +10,9 @@
 2. **子目录落位**：材料类型 → 案件文件夹里的哪一层（`1-立案材料/1-起诉状`）。
    目录名带两头括号与序号，且不同模板可能叫「1-起诉状」或「1-起诉状和反诉答辩状」，
    所以只按关键词匹配既有目录，不硬编码全名。
+   例外是**律师资料**：委托代理合同 / 风险告知书 / 办案质量监督卡不进立案材料，
+   而落 `<案件根>/1-律师资料/1-合同`（判据看文书名，不看 `segment_type`）。
+   包装物与空白页是**废页**，不落盘；三类判据都在本模块，落盘由归档服务执行。
 3. **副本识别**：立案材料「一式三份」，三份是**同一文书的重复件**，不是三份不同材料。
    判据只能是页级图像指纹（签章位置会挪、扫描噪点会变，所以要用容差距离，不能哈希全等）。
 
@@ -24,6 +27,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from typing import Iterable, Mapping, NamedTuple, Sequence
@@ -41,6 +45,56 @@ DUPLICATE_SUBDIR = "其余副本（第2、3份）"
 
 #: 无主目录可归的兜底子目录关键字
 FALLBACK_SUBDIR_KEYWORD = "其他立案材料"
+
+# ── 废页（包装物 / 空白页）────────────────────────────────────────────────
+#
+# 拆解侧把每一页都当成「一份材料」来命名，包装物与空白页也不例外。实测一份
+# 36 页的律师资料扫描件（快递寄回签章原件）切出 6 段，其中三段是「信封」
+# 「包装袋_快递袋」「空白页_未取到文字」——落进卷宗只有噪声，还会挤占
+# 「9-其他立案材料」的序号，逼着律师每次手工删。
+
+#: 废页的**文书名**特征：命中即不落盘。
+#:
+#: 刻意不收「未取到文字」：身份证复印件、盖章页同样取不到文字，那是真材料。
+#: 只有当整份文书的名字本身就写着「空白页」时才判废页。
+#: 也不收裸词「包装 / 快递」：「产品包装照片」在买卖合同纠纷里是证据，
+#: 而真实的包装物名字叫「包装袋_快递袋」——判据只认完整名词。
+JUNK_DOC_KEYWORDS: tuple[str, ...] = ("信封", "快递袋", "包装袋", "封套", "纸袋", "空白页")
+
+#: 废页跳过的原因（写进 `ArchiveResult.skipped` 与核对说明的「未归档条目」）
+JUNK_SKIP_REASON = "废页（信封/包装物/空白页），不归档"
+
+# ── 律师资料区（律所与委托人之间的合同档案）────────────────────────────────
+#
+# 立案材料区放的是「交给法院」的材料；委托代理合同、风险告知书、办案质量监督卡
+# 是律所自己的合同档案，模板固定放在 `<案件根>/1-律师资料/1-合同`。归档服务只
+# 在「立案材料」目录里找子目录，于是把它们全塞进了 `9-其他立案材料`——材料没丢，
+# 但放错了区，律师按卷宗习惯去律师资料里找永远找不到。
+
+#: 律师资料区的目录名关键字（模板固定为 `1-律师资料`，序号各家可能不同）
+LAWYER_ZONE_KEYWORD = "律师资料"
+
+#: 律师资料区里合同子目录的关键字（模板固定为 `1-合同`）；缺省时补建这里
+LAWYER_CONTRACT_SUBDIR_KEYWORD = "合同"
+
+#: 律师资料区缺合同子目录时补建的默认名
+LAWYER_CONTRACT_SUBDIR_DEFAULT = "1-合同"
+
+#: 落律师资料区的**文书名**特征。
+#:
+#: 判据只看文书名，不看 `segment_type`：授权委托书、所函的 segment_type 同样是
+#: 「委托材料」，但它们确实是立案时要交的材料，必须留在 `3-委托材料`。
+LAWYER_DOC_KEYWORDS: tuple[str, ...] = (
+    "代理合同",
+    "委托合同",
+    "委托协议",
+    "法律服务合同",
+    "民商事合同",
+    "风险告知书",
+    "收费告知",
+    "委托须知",
+    "监督卡",
+)
 
 #: 材料类型 → 目标子目录关键字（按顺序命中即止；只匹配目录名包含该关键字者）
 #:
@@ -93,12 +147,55 @@ _GENERIC_DOC_TYPE_TOKENS: tuple[str, ...] = (
 )
 
 
+#: 同一份「委托代理合同」的不同叫法 → 同一个身份键。
+#:
+#: 律所的合同模板叫《民商事合同》（卷宗里那份 docx 就叫这个），拆解侧按合同抬头写成
+#: 「诉讼（仲裁）案件专项代理合同」「委托代理合同」「法律服务合同」——指的是同一份文书。
+#: 不归一，扫描件就永远匹配不上卷宗里的 docx：实测卷宗里已有
+#: `1-民商事合同（案名）V2_20261130.docx`，扫进来的签章件被命名成
+#: `2-诉讼_仲裁_案件专项代理合同及民事诉讼风险告知书（案名）V1_20261201.pdf`
+#: ——序号、版本、文书名三样全错，律师一眼就看出不对。
+#:
+#: 归一的收益不止命名：跨运行判重也按它比（同一次寄来的三份扫件若被模型起了两个
+#: 不同的名字，归一之后才认得出是同一份）。
+_RETAINER_DOC_ALIASES: tuple[str, ...] = (
+    "民商事合同",
+    "委托代理合同",
+    "委托代理协议",
+    "委托合同",
+    "委托协议",
+    "专项代理合同",
+    "代理合同",
+    "法律服务合同",
+    "法律服务委托合同",
+)
+#: 上面那些叫法统一认成卷宗里的写法
+_RETAINER_DOC_CANONICAL = "民商事合同"
+
+#: 拆解侧名字里纯粹来自 `sanitize_upload_filename` 的填充符：`/`、`（`、`·`、空格
+#: 都被换成了 `_`。卷宗里的文书名不用这个字符，落盘前抹掉（「诉讼_仲裁_案件专项
+#: 代理合同」→「诉讼仲裁案件专项代理合同」）。
+_FILENAME_FILLER_RE = re.compile(r"[_]+")
+
+
 def canonical_doc_type(doc_type: str) -> str:
-    """抽出文书名里能区分身份的那部分（去掉抬头式通用词）。"""
+    """抽出文书名里能区分身份的那部分（去掉抬头式通用词，并把同义叫法归一）。"""
     text = _nfkc(doc_type).replace(" ", "")
     for token in _GENERIC_DOC_TYPE_TOKENS:
         text = text.replace(token, "")
+    for alias in _RETAINER_DOC_ALIASES:
+        if alias in text:
+            return _RETAINER_DOC_CANONICAL
     return text
+
+
+def clean_doc_type(doc_type: str) -> str:
+    """落盘用的文书名：去掉 `sanitize_upload_filename` 换出来的下划线。
+
+    只动 `_` 这一个字符（它在本仓库的卷宗命名里从不出现，纯粹是清洗副产物）；
+    其余字符一律原样保留——文书名是律师认材料的唯一凭据，不能为了好看改写。
+    """
+    return _FILENAME_FILLER_RE.sub("", _nfkc(doc_type))
 
 
 class TargetName(NamedTuple):
@@ -163,8 +260,12 @@ def infer_target_name(
 
     canonical = canonical_doc_type(target_doc)
     same_doc = [p for p in parsed if p.doc_type == target_doc]
-    if not same_doc and canonical:
-        same_doc = [p for p in parsed if canonical_doc_type(p.doc_type) == canonical]
+    if canonical:
+        # 归一/同义后同身份的也算进来，而不是「精确同名一个都没命中才兜底」：
+        # 卷宗里同时有《民商事合同》草稿和一份历史上命名不同的同名扫件时，
+        # 精确同名的那份会把序号版本带偏（实测：旧文件是 2-V1_20261201，
+        # 草稿是 1-V2_20261130，只看精确同名就会继续沿用 2/V1）。
+        same_doc = same_doc + [p for p in parsed if p not in same_doc and canonical_doc_type(p.doc_type) == canonical]
     if target_case:
         same_case = [p for p in same_doc if _nfkc(p.case_name) == target_case]
         same_doc = same_case or same_doc
@@ -246,6 +347,40 @@ def fallback_subdir(available_subdirs: Sequence[str]) -> str | None:
     return None
 
 
+def _compact_name(*names: str) -> str:
+    """把候选文书名压成一串可比对的字：去空白与下划线、全角转半角。
+
+    拆解侧的名字先过了 `sanitize_upload_filename`，`/` 与括号会被换成 `_`
+    （「诉讼/仲裁案件专项代理合同」→「诉讼_仲裁_案件专项代理合同」）；人工改过的名字
+    又常带全角空格或下划线（「委托 代理合同」）。不归一就会漏掉后者，所以统一压紧。
+    """
+    return re.sub(r"[\s_]+", "", _nfkc(" ".join(name for name in names if name)))
+
+
+def is_junk_document(*names: str) -> bool:
+    """这份文书是不是废页（信封 / 快递袋 / 包装物 / 空白页）。
+
+    多个候选名一起传（`doc_type` 与 `material_type`）：拆解侧这两个字段常常同值，
+    但人工填的材料库记录可能只填了其中一个。
+    """
+    text = _compact_name(*names)
+    return any(keyword in text for keyword in JUNK_DOC_KEYWORDS)
+
+
+def is_lawyer_material(*names: str) -> bool:
+    """这份文书属不属于「律师资料」区（律所与委托人之间的合同档案）。"""
+    text = _compact_name(*names)
+    return any(keyword in text for keyword in LAWYER_DOC_KEYWORDS)
+
+
+def resolve_lawyer_subdir(lawyer_subdir_names: Sequence[str]) -> str | None:
+    """在律师资料区里挑出合同子目录（`1-合同` / `合同` 都认）；没有返回 None。"""
+    for name in lawyer_subdir_names:
+        if LAWYER_CONTRACT_SUBDIR_KEYWORD in _nfkc(name):
+            return name
+    return None
+
+
 # ── 副本识别 ────────────────────────────────────────────────────────────────
 
 #: 页指纹比对阈值。
@@ -278,22 +413,99 @@ def pages_match(a: Sequence[float], b: Sequence[float], *, max_distance: float =
     return signature_distance(a, b) <= max_distance
 
 
+#: 整份文书比对时允许的页间距（比单页判「同一页」宽）。
+#:
+#: 为什么不能直接复用 0.03：一包立案材料里的「一式三份」常常是**三次独立扫描**，
+#: 不是同一张纸扫两次。实测本案三份《诉讼/仲裁案件专项代理合同》（10/11/9 页）：
+#:
+#:   同一页跨副本：0.0041（封面）… 0.0300（首页）… 0.0423（正文）
+#:   同一份内部不同页：≥ 0.0545
+#:
+#: 拿 0.03 判，正文那几页永远对不上，三份副本于是认不成重复件，卷宗里就并排躺着
+#: 三个同名文件（真实卷宗里就是这么出现 `…合同.pdf` / `…合同_2.pdf` / `…合同_3.pdf` 的）。
+#: 取 0.07 的依据：本案三份两两之间能在 0.07 内对齐 9/11、9/10、9/11 页（均 ≥ 覆盖率下限），
+#: 而不同版式的表单页在实测样本里相距 0.044~0.107——整份比对还要求**同名 + 超过 80% 的页
+#: 按页序对齐**，单靠一页像并不会把它们并到一起。
+SAME_DOCUMENT_MAX_DISTANCE = 0.07
+
+#: 「同一份文书」的逐页对齐覆盖率下限（分母取**较长**的那一份）。
+#:
+#: 为什么不要求页数相等：拆解侧给每份副本切的边界本来就可能差一页。实测一案三份的
+#: 《诉讼/仲裁案件专项代理合同》，三份被切成 10 / 11 / 9 页（多出来/少掉的那页切到了
+#: 相邻材料）——按页数全等判，这三份永远认不成重复件，卷宗里就会并排躺着三个
+#: 同名文件（真实卷宗里就是这么出现 `…合同.pdf` / `…合同_2.pdf` / `…合同_3.pdf` 的）。
+#:
+#: 分母取较长一份，是为了不把「短材料恰好是长材料的一部分」当成同一份：
+#: 2 页的副本对 3 页的副本只能到 2/3 = 0.67，判两份不同材料。
+SAME_DOCUMENT_MIN_COVERAGE = 0.8
+
+#: 逐页对齐（LCS）允许的最大页对数量。超过就退回「页数必须相等 + 逐页全等」。
+#:
+#: 一对 20×20 页要做 400 次指纹比对，每次约 1.5 万个数→已经能感到慢；
+#: 三十页以上的材料一式三份本就是少数，宁可退回严格判据（多留一份），
+#: 也不让一次归档在纯 Python 的双重循环里卡好几秒。
+MAX_ALIGNED_PAGE_PAIRS = 1200
+
+
 def documents_match(
     a: Sequence[Sequence[float]],
     b: Sequence[Sequence[float]],
     *,
-    max_distance: float = SAME_PAGE_MAX_DISTANCE,
+    max_distance: float = SAME_DOCUMENT_MAX_DISTANCE,
+    min_coverage: float = SAME_DOCUMENT_MIN_COVERAGE,
 ) -> bool:
-    """两份文档是否逐页同一（页数必须一致）。"""
-    if len(a) != len(b) or not a:
+    """两份文档是不是同一份文书（容忍副本之间多一页/少一页、且是不同一次扫描）。
+
+    判据：逐页对齐后能对上的页数 ≥ `min_coverage × 两边的最大页数`。
+    页数相等且逐页全等是它的快路（同一张纸扫两次走这条）。
+    """
+    if not a or not b:
         return False
-    return all(pages_match(x, y, max_distance=max_distance) for x, y in zip(a, b))
+    longer = max(len(a), len(b))
+    if min(len(a), len(b)) < min_coverage * longer:
+        # 页数差太多，再怎么对齐也够不到下限：提前返回，不做无用的对齐
+        return False
+    if len(a) == len(b) and all(pages_match(x, y, max_distance=SAME_PAGE_MAX_DISTANCE) for x, y in zip(a, b)):
+        return True
+    # 短文书不宽放：一两页的表单（送达地址确认书 / 身份证 / 监督卡）版式高度同构，
+    # 拿 0.07 两两都能对上——「两份不同法院的送达地址确认书」会被当成同一份。
+    # 只有 3 页以上、且要求 80% 以上的页按页序对齐时，宽放才安全。
+    page_max = SAME_PAGE_MAX_DISTANCE if min(len(a), len(b)) <= 2 else max_distance
+    if len(a) * len(b) > MAX_ALIGNED_PAGE_PAIRS:
+        return False
+    return _aligned_page_count(a, b, max_distance=page_max) >= math.ceil(min_coverage * longer)
+
+
+def _aligned_page_count(
+    a: Sequence[Sequence[float]],
+    b: Sequence[Sequence[float]],
+    *,
+    max_distance: float,
+) -> int:
+    """按页序对齐（LCS）后能对上的页数。
+
+    用最长公共子序列而不是逐位对齐：副本里多一页/少一页会让它后面的页全部错位，
+    逐位比会把后面每一页都判成不同页（10 页的副本 vs 11 页的副本只有 1 页能对上）。
+    页序本身不乱（同一份材料的页不会倒序扫），所以「保序对齐」就够。
+    """
+    n, m = len(a), len(b)
+    # 先把页对判定算出来：LCS 里每对页会被重复问到，指纹比对本身不便宜
+    match = [[pages_match(a[i], b[j], max_distance=max_distance) for j in range(m)] for i in range(n)]
+    # dp[i][j] = a[i:] 与 b[j:] 的最长公共子序列长度（自底向上，滚动两行就够）
+    next_row = [0] * (m + 1)
+    for i in range(n - 1, -1, -1):
+        row = [0] * (m + 1)
+        match_row = match[i]
+        for j in range(m - 1, -1, -1):
+            row[j] = next_row[j + 1] + 1 if match_row[j] else max(next_row[j], row[j + 1])
+        next_row = row
+    return next_row[0]
 
 
 def group_copies(
     documents: Mapping[str, Sequence[Sequence[float]]],
     *,
-    max_distance: float = SAME_PAGE_MAX_DISTANCE,
+    max_distance: float = SAME_DOCUMENT_MAX_DISTANCE,
 ) -> list[list[str]]:
     """把内容相同的文书分到一组，返回**只有 2 份以上**的分组。
 
