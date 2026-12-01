@@ -147,12 +147,55 @@ _GENERIC_DOC_TYPE_TOKENS: tuple[str, ...] = (
 )
 
 
+#: 同一份「委托代理合同」的不同叫法 → 同一个身份键。
+#:
+#: 律所的合同模板叫《民商事合同》（卷宗里那份 docx 就叫这个），拆解侧按合同抬头写成
+#: 「诉讼（仲裁）案件专项代理合同」「委托代理合同」「法律服务合同」——指的是同一份文书。
+#: 不归一，扫描件就永远匹配不上卷宗里的 docx：实测卷宗里已有
+#: `1-民商事合同（案名）V2_20261130.docx`，扫进来的签章件被命名成
+#: `2-诉讼_仲裁_案件专项代理合同及民事诉讼风险告知书（案名）V1_20261201.pdf`
+#: ——序号、版本、文书名三样全错，律师一眼就看出不对。
+#:
+#: 归一的收益不止命名：跨运行判重也按它比（同一次寄来的三份扫件若被模型起了两个
+#: 不同的名字，归一之后才认得出是同一份）。
+_RETAINER_DOC_ALIASES: tuple[str, ...] = (
+    "民商事合同",
+    "委托代理合同",
+    "委托代理协议",
+    "委托合同",
+    "委托协议",
+    "专项代理合同",
+    "代理合同",
+    "法律服务合同",
+    "法律服务委托合同",
+)
+#: 上面那些叫法统一认成卷宗里的写法
+_RETAINER_DOC_CANONICAL = "民商事合同"
+
+#: 拆解侧名字里纯粹来自 `sanitize_upload_filename` 的填充符：`/`、`（`、`·`、空格
+#: 都被换成了 `_`。卷宗里的文书名不用这个字符，落盘前抹掉（「诉讼_仲裁_案件专项
+#: 代理合同」→「诉讼仲裁案件专项代理合同」）。
+_FILENAME_FILLER_RE = re.compile(r"[_]+")
+
+
 def canonical_doc_type(doc_type: str) -> str:
-    """抽出文书名里能区分身份的那部分（去掉抬头式通用词）。"""
+    """抽出文书名里能区分身份的那部分（去掉抬头式通用词，并把同义叫法归一）。"""
     text = _nfkc(doc_type).replace(" ", "")
     for token in _GENERIC_DOC_TYPE_TOKENS:
         text = text.replace(token, "")
+    for alias in _RETAINER_DOC_ALIASES:
+        if alias in text:
+            return _RETAINER_DOC_CANONICAL
     return text
+
+
+def clean_doc_type(doc_type: str) -> str:
+    """落盘用的文书名：去掉 `sanitize_upload_filename` 换出来的下划线。
+
+    只动 `_` 这一个字符（它在本仓库的卷宗命名里从不出现，纯粹是清洗副产物）；
+    其余字符一律原样保留——文书名是律师认材料的唯一凭据，不能为了好看改写。
+    """
+    return _FILENAME_FILLER_RE.sub("", _nfkc(doc_type))
 
 
 class TargetName(NamedTuple):
@@ -217,8 +260,12 @@ def infer_target_name(
 
     canonical = canonical_doc_type(target_doc)
     same_doc = [p for p in parsed if p.doc_type == target_doc]
-    if not same_doc and canonical:
-        same_doc = [p for p in parsed if canonical_doc_type(p.doc_type) == canonical]
+    if canonical:
+        # 归一/同义后同身份的也算进来，而不是「精确同名一个都没命中才兜底」：
+        # 卷宗里同时有《民商事合同》草稿和一份历史上命名不同的同名扫件时，
+        # 精确同名的那份会把序号版本带偏（实测：旧文件是 2-V1_20261201，
+        # 草稿是 1-V2_20261130，只看精确同名就会继续沿用 2/V1）。
+        same_doc = same_doc + [p for p in parsed if p not in same_doc and canonical_doc_type(p.doc_type) == canonical]
     if target_case:
         same_case = [p for p in same_doc if _nfkc(p.case_name) == target_case]
         same_doc = same_case or same_doc

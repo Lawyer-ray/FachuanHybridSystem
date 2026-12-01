@@ -48,6 +48,7 @@ from apps.cases.services.material.scan_archive_naming import (
     PAREN_OPEN,
     build_archive_name,
     canonical_doc_type,
+    clean_doc_type,
     documents_match,
     fallback_subdir,
     group_copies,
@@ -334,7 +335,8 @@ class CaseMaterialArchiveService:
             ordinal=target.ordinal,
             # 命中同名文书时用卷宗里的写法（「退费账户确认书」而不是拆解侧的
             # 「诉讼费用退费账户确认书」），避免同一份材料在卷宗里出现两种叫法
-            doc_type=target.doc_type or item.doc_type,
+            # 落盘的文书名一律去掉清洗时换出来的下划线（卷宗里不用那个字符）
+            doc_type=clean_doc_type(target.doc_type or item.doc_type),
             case_name=case_name,
             version=target.version,
             # 命中同名文书时用它的版本日期（V4_20261106 的草稿 → 签章件也是

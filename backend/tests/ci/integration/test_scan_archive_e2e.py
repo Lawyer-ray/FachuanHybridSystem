@@ -333,7 +333,9 @@ def test_archive_lawyer_contract_skips_packaging(authenticated_client, tmp_path)
     _make_pdf(scan, [f"LAWYER PACK {page}" for page in range(1, 5)])
     job_id = _create_job(authenticated_client, scan)
 
+    # 拆解侧给的文书名带下划线（`/` 被 sanitize 成 `_`），落盘时由 `clean_doc_type` 抹掉
     contract_name = "诉讼_仲裁_案件专项代理合同"
+    contract_filename_part = "诉讼仲裁案件专项代理合同"
     segments: list[dict[str, object]] = [
         {"page_start": 1, "page_end": 2, "doc_type": contract_name, "material_type": contract_name},
         {
@@ -353,7 +355,7 @@ def test_archive_lawyer_contract_skips_packaging(authenticated_client, tmp_path)
     assert {item["subdir"] for item in payload["written"]} == {"1-律师资料/1-合同"}
     assert sorted(p.name for p in contract_dir.iterdir()) == sorted(
         [
-            f"1-{contract_name}（{CASE_NAME}）V1_{DATE}.pdf",
+            f"1-{contract_filename_part}（{CASE_NAME}）V1_{DATE}.pdf",
             f"2-律师办案服务质量监督卡（{CASE_NAME}）V1_{DATE}.pdf",
             "00-拆分与核对说明.md",
         ]

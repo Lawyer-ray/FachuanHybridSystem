@@ -484,6 +484,30 @@ class TestLawyerZone:
         assert result.notice_path == str(case_root / "1-律师资料" / "1-合同" / "00-拆分与核对说明.md")
         assert list(material.rglob("*.pdf")) == []
 
+    def test_reuses_existing_contract_name_ordinal_and_version(self, svc, tmp_path):
+        """卷宗里已有 `1-民商事合同（案名）V2_…docx`，扫进来的签章件要沿用它的名字/序号/版本。
+
+        真实事故：律所合同模板叫《民商事合同》，拆解侧按合同抬头写成
+        「诉讼_仲裁_案件专项代理合同及民事诉讼风险告知书」，于是被当成一份**新文书**，
+        命名成 `2-诉讼_仲裁_…V1_20261201.pdf`——序号、版本、文书名三样全错。
+        """
+        _lawyer_zone(tmp_path)
+        _, case_id = _bound_case(tmp_path)
+        contract_dir = tmp_path / "1-律师资料" / "1-合同"
+        (contract_dir / f"1-民商事合同（{CASE_NAME}）V2_20261130.docx").write_bytes(b"draft")
+
+        item = ArchiveItem(
+            doc_type="诉讼_仲裁_案件专项代理合同及民事诉讼风险告知书",
+            material_type="诉讼_仲裁_案件专项代理合同及民事诉讼风险告知书",
+            content=PDF,
+        )
+        result = svc.archive(case_id=case_id, items=[item], date="20261201", perm_open_access=True)
+
+        assert result.written[0].filename == f"1-民商事合同（{CASE_NAME}）V2_20261130.pdf"
+        assert result.written[0].subdir == "1-律师资料/1-合同"
+        # 草稿一个字节都不许动
+        assert (contract_dir / f"1-民商事合同（{CASE_NAME}）V2_20261130.docx").read_bytes() == b"draft"
+
     def test_authorization_letter_stays_in_filing_materials(self, svc, tmp_path):
         """授权委托书 / 所函 的 segment_type 也是「委托材料」，不能被律师资料规则抢走。"""
         _lawyer_zone(tmp_path)

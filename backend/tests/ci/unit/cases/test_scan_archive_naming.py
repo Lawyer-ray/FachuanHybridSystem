@@ -11,6 +11,8 @@ import pytest
 from apps.cases.services.material.scan_archive_naming import (
     SAME_PAGE_MAX_DISTANCE,
     build_archive_name,
+    canonical_doc_type,
+    clean_doc_type,
     documents_match,
     fallback_subdir,
     group_copies,
@@ -163,6 +165,38 @@ class TestResolveSubdir:
         assert fallback_subdir(LITIGATION_SUBDIRS) == "9-其他立案材料"
         assert fallback_subdir(["2-庭审准备", "6-其他材料"]) == "6-其他材料"
         assert fallback_subdir(["1-起诉状"]) is None
+
+
+class TestCanonicalDocType:
+    """同一份「委托代理合同」的不同叫法要归成一个身份（卷宗里那份叫《民商事合同》）。"""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "民商事合同",
+            "委托代理合同",
+            "诉讼_仲裁_案件专项代理合同",
+            "诉讼_仲裁_案件专项代理合同及民事诉讼风险告知书",
+            "法律服务合同",
+            "委托协议",
+        ],
+    )
+    def test_retainer_aliases_share_one_identity(self, name):
+        assert canonical_doc_type(name) == canonical_doc_type("民商事合同")
+
+    def test_unrelated_docs_keep_their_own_identity(self):
+        assert canonical_doc_type("证据清单") != canonical_doc_type("民商事合同")
+        assert canonical_doc_type("买卖合同") != canonical_doc_type("民商事合同")
+
+
+class TestCleanDocType:
+    def test_drops_sanitize_fillers(self):
+        assert clean_doc_type("诉讼_仲裁_案件专项代理合同") == "诉讼仲裁案件专项代理合同"
+        assert clean_doc_type("空白页_未取到文字") == "空白页未取到文字"
+
+    def test_keeps_everything_else(self):
+        # 只动 `_`；全角括号会被 NFKC 归一半角（与 `_nfkc` 同一口径）
+        assert clean_doc_type("证据清单（2026）") == "证据清单(2026)"
 
 
 class TestIsJunkDocument:
