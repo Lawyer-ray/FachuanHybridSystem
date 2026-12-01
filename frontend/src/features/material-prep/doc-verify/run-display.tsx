@@ -8,6 +8,8 @@
 
 import { cn } from '@/lib/utils'
 
+import { diffPair } from './diff-pair'
+
 import type { FindingOut } from './api'
 
 interface SeverityStyle {
@@ -44,13 +46,67 @@ function severityStyle(severity: string): SeverityStyle {
 }
 
 /** 一条发现项：档位徽标 + 标题 + `expected → actual`（后端为空串时不渲染箭头）。 */
-export function FindingLine({ finding }: { finding: FindingOut }) {
+/**
+ * 一条差异的**可视化对照**：出站基线 vs 客户回传，两侧各一栏，差异段用红框圈出来。
+ *
+ * 为什么要做成这样而不是继续用一句「A → B」：律师要判断的是「这个改动我认不认」，
+ * 而认不认取决于**改在哪、改了多少**。「违约金 26,928.87 / 标的 374,928.87 →
+ * 违约金 20,000.00 / 标的 368,000.00」读起来像两串数字，看不出只有数字被换掉、
+ * 文字骨架没动；并排 + 框出差异段，一眼就是「他把两个数改了」。
+ *
+ * 差异段用 `diffPair` 的连续夹逼（不是逐字符 LCS）：LCS 会把「26」「928」「87」
+ * 拆成互不相邻的碎片，满屏红点反而不如「这一截被改了」清楚。
+ */
+/** 纯数值（金额/页数/比例）：这类值整段圈更好读——夹逼会把「26,928.87」切成「2」+「6,928.87」两截 */
+const NUMERIC_ONLY = /^[\d\s,.，。¥%％元页天日()（）/-]+$/
+
+export function FindingDiff({ finding }: { finding: FindingOut }) {
+  const raw = { expected: finding.expected ?? '', actual: finding.actual ?? '' }
+  const numericPair = NUMERIC_ONLY.test(raw.expected.trim()) && NUMERIC_ONLY.test(raw.actual.trim())
+  const { before, after, same } = numericPair
+    ? {
+        before: { prefix: '', changed: raw.expected, suffix: '' },
+        after: { prefix: '', changed: raw.actual, suffix: '' },
+        same: raw.expected === raw.actual,
+      }
+    : diffPair(finding.expected, finding.actual)
+  if (same && !finding.expected && !finding.actual) return null
+  const box = 'rounded-[3px] bg-status-red-bg px-0.5 font-semibold text-status-red ring-1 ring-status-red/50'
+  const cell = (label: string, side: { prefix: string; changed: string; suffix: string }, tone: string) => (
+    <div className="min-w-0 rounded-[8px] border border-border bg-background px-2.5 py-2">
+      <div className={cn('mb-1 text-[10.5px] font-medium', tone)}>{label}</div>
+      <div className="break-all text-[11.5px] leading-relaxed text-foreground">
+        {side.prefix}
+        {side.changed ? <span className={box}>{side.changed}</span> : null}
+        {side.changed ? null : <span className="text-muted-foreground">（未改动）</span>}
+        {side.suffix}
+      </div>
+    </div>
+  )
+  return (
+    <div className="mt-2 grid gap-2 sm:grid-cols-2" data-testid="finding-diff">
+      {cell('出站基线', before, 'text-muted-foreground')}
+      {cell('客户回传', after, 'text-status-red')}
+    </div>
+  )
+}
+
+export function FindingLine({
+  finding,
+  onOpen,
+  expanded,
+}: {
+  finding: FindingOut
+  /** 有 `expected`/`actual` 时给一个展开对照的入口 */
+  onOpen?: () => void
+  expanded?: boolean
+}) {
   const style = severityStyle(finding.severity)
   const pair =
     finding.expected || finding.actual
       ? `${finding.expected || '（空）'} → ${finding.actual || '（空）'}`
       : ''
-  return (
+  const body = (
     <div className="flex items-start gap-1.5 text-[11.5px] leading-relaxed">
       <span
         className={cn(
@@ -64,6 +120,20 @@ export function FindingLine({ finding }: { finding: FindingOut }) {
         <span className={cn('font-medium', style.title)}>{finding.title}</span>
         {pair && <span className="ml-1 text-muted-foreground">{pair}</span>}
       </span>
+      {onOpen ? (
+        <span className="ml-1 flex-none text-[10.5px] text-muted-foreground underline underline-offset-2">
+          {expanded ? '收起' : '看差异'}
+        </span>
+      ) : null}
     </div>
+  )
+
+  // 能对照的就整行可点：点开是并排对照，再点收起
+  if (!onOpen) return body
+  return (
+    <button type="button" onClick={onOpen} aria-expanded={expanded === true} className="w-full rounded-[6px] text-left hover:bg-secondary/50">
+      {body}
+      {expanded ? <FindingDiff finding={finding} /> : null}
+    </button>
   )
 }
