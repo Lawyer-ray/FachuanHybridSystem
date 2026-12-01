@@ -72,13 +72,13 @@ export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
       </div>
 
       {/* 官方深蓝政府站抬头 + 真实 6 步进度 */}
-      <div className="flex flex-wrap items-center gap-2.5 bg-[#0f4c81] px-4 py-2.5 text-white">
-        <span className="grid size-7 place-items-center rounded-full bg-white/15">
-          <Landmark className="size-4" aria-hidden />
+      <div className="flex flex-wrap items-center gap-2 bg-[#0f4c81] px-3.5 py-1.5 text-white">
+        <span className="grid size-5 place-items-center rounded-full bg-white/15">
+          <Landmark className="size-3" aria-hidden />
         </span>
         <div>
-          <div className="text-[14px] font-semibold leading-tight tracking-wide">人民法院在线服务网 · 全国法院「一张网」</div>
-          <div className="text-[10.5px] text-sky-100/90">网上立案 · 民事一审 · 提交前最终核对预览</div>
+          <div className="text-[11.5px] font-semibold leading-tight">人民法院在线服务网 · 全国法院「一张网」</div>
+          <div className="text-[10px] text-sky-100/80">网上立案 · 民事一审 · 提交前最终核对预览</div>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-1 text-[10.5px] text-sky-100">
           {PLAYWRIGHT_STEPS.map((step) => {
@@ -89,11 +89,11 @@ export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
                 title={step.detail}
                 className={
                   current
-                    ? 'rounded-full bg-white px-2.5 py-0.5 font-semibold text-[#0f4c81]'
-                    : 'hidden items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 sm:inline-flex'
+                    ? 'rounded-full bg-white/95 px-2 py-0.5 text-[10px] font-semibold text-[#0f4c81]'
+                    : 'hidden items-center gap-1 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] sm:inline-flex'
                 }
               >
-                {!current ? <CheckCircle2 className="size-3 text-emerald-300" aria-hidden /> : null}
+                {!current ? <CheckCircle2 className="size-2.5 text-emerald-300" aria-hidden /> : null}
                 {step.no}.{step.title}
               </span>
             )
@@ -105,15 +105,15 @@ export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
       <div className="max-h-[410px] space-y-3 overflow-y-auto px-4 py-3">
         {groups.map((group) => (
           <section key={group.title}>
-            <div className="mb-1.5 flex items-center gap-2 border-l-[3px] border-[#0f4c81] pl-2 text-[12px] font-semibold text-foreground">
+            <div className="mb-1 flex items-center gap-2 border-l-2 border-foreground/50 pl-2 text-[11.5px] font-semibold text-foreground">
               <span>{group.title}</span>
               <span className="font-mono text-[10.5px] font-normal text-muted-foreground">{group.items.length} 项已回填</span>
             </div>
-            <dl className="grid grid-cols-1 border-t border-l border-border sm:grid-cols-2">
+            <dl className="grid grid-cols-1 overflow-hidden rounded-[7px] border border-border/70 sm:grid-cols-2">
               {group.items.map((field) => (
-                <div key={field.label} className="grid grid-cols-[110px_1fr] border-r border-b border-border">
-                  <dt className="bg-secondary/45 px-2.5 py-1.5 text-[11px] text-muted-foreground">{field.label}</dt>
-                  <dd className="break-words px-2.5 py-1.5 text-[11.5px] font-medium text-foreground">{field.value}</dd>
+                <div key={field.label} className="grid grid-cols-[104px_1fr] border-b border-border/60 last:border-b-0 sm:[&:nth-last-child(2)]:border-b-0">
+                  <dt className="border-r border-border/50 bg-secondary/30 px-2.5 py-1.5 text-[10.5px] text-muted-foreground">{field.label}</dt>
+                  <dd className="break-words px-2.5 py-1.5 text-[11px] font-medium text-foreground">{field.value}</dd>
                 </div>
               ))}
             </dl>
@@ -122,7 +122,7 @@ export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
 
         {/* 与 _step4_upload_materials 严格对齐的 6 个上传槽位 */}
         <section>
-          <div className="mb-1.5 flex items-center gap-2 border-l-[3px] border-[#0f4c81] pl-2 text-[12px] font-semibold text-foreground">
+          <div className="mb-1 flex items-center gap-2 border-l-2 border-foreground/50 pl-2 text-[11.5px] font-semibold text-foreground">
             <span>四、已上传诉讼材料（_step4_upload_materials · 6 槽位）</span>
             <span className="font-mono text-[10.5px] font-normal text-status-green">6/6 已上传</span>
           </div>
