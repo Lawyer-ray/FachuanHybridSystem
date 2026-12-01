@@ -49819,7 +49819,7 @@
             "title": "Date"
           },
           "write_duplicates": {
-            "default": true,
+            "default": false,
             "title": "Write Duplicates",
             "type": "boolean"
           }

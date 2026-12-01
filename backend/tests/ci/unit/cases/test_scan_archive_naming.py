@@ -279,13 +279,61 @@ class TestDocumentsMatch:
         b = [_page(0.3, noise=0.02), _page(0.7, noise=0.02)]
         assert documents_match(a, b)
 
-    def test_page_count_must_be_equal(self):
+    def test_page_count_gap_too_large_is_not_a_copy(self):
+        """1 页对 2 页（1/2 < 0.8）：不能把「短材料」当成「长材料的一部分」。"""
         assert not documents_match([_page(0.3)], [_page(0.3), _page(0.7)])
 
     def test_one_differing_page_breaks_the_match(self):
         a = [_page(0.3), _page(0.7)]
         b = [_page(0.3), _page(0.9)]
         assert not documents_match(a, b)
+
+    def test_copy_with_one_extra_page_still_matches(self):
+        """真实卷宗：同三份《代理合同》被切成 10 / 11 / 9 页（多出来的那页切到了相邻材料）。
+
+        按「页数必须相等」判，这三份永远认不成重复件，卷宗里就会并排躺着三个同名文件。
+        """
+        ten = [_page(0.1 * i) for i in range(1, 11)]
+        eleven = [*ten[:4], _page(0.95), *ten[4:]]  # 中间插了一页别的
+        nine = ten[:5] + ten[6:]  # 少了一页
+
+        assert documents_match(ten, eleven)
+        assert documents_match(ten, nine)
+        assert documents_match(eleven, nine)
+
+    def test_extra_page_at_the_end_is_still_a_copy(self):
+        """副本末尾多扫了一页空白/信封：前面 10 页都对得上就算同一份（10/11 ≥ 0.8）。"""
+        ten = [_page(0.1 * i) for i in range(1, 11)]
+        assert documents_match(ten, [*ten, _page(0.99)])
+
+    def test_short_forms_do_not_get_the_wide_threshold(self):
+        """一两页的表单不宽放：两份不同法院的送达地址确认书都长一个样，宽放就是误合。"""
+        one_page_a = [_page(0.30)]
+        one_page_b = [_page(0.35)]  # 距离 0.05：>0.03（单页阈值），<0.07（多页宽放值）
+        assert not documents_match(one_page_a, one_page_b)
+
+    def test_multi_page_copies_scanned_separately_still_match(self):
+        """真实卷宗：一式三份是**三次独立扫描**，同一页相距可达 0.04（不是同一张纸扫两次）。
+
+        三份《诉讼/仲裁案件专项代理合同》10/11/9 页两两要能认成同一份，否则卷宗里会
+        并排躺着三个同名文件。
+        """
+        ten = [_page(0.1 * i) for i in range(1, 11)]
+        # 前 4 页整体偏亮 0.04（另一次扫描的对比度差异，实测真副本就是 0.003~0.042 这个量级）
+        shifted = [[value + 0.04 for value in page] for page in ten[:4]]
+        eleven = [*shifted, _page(0.95), *ten[4:]]
+
+        assert signature_distance(ten[0], eleven[0]) == pytest.approx(0.04)
+        assert documents_match(ten, eleven)
+
+    def test_long_documents_fall_back_to_strict_compare(self):
+        """超过对齐预算就退回严格判据（宁可多留一份，不让归档卡在纯 Python 的 LCS 里）。"""
+        long_a = [_page(0.001 * i) for i in range(1, 41)]
+        long_b = [*long_a[:20], _page(0.97), *long_a[20:]]
+
+        assert not documents_match(long_a, long_b)
+        # 页数相等且逐页全等的快路不受预算影响
+        assert documents_match(long_a, long_a)
 
 
 class TestGroupCopies:

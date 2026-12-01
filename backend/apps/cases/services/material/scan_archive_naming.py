@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from typing import Iterable, Mapping, NamedTuple, Sequence
@@ -365,22 +366,99 @@ def pages_match(a: Sequence[float], b: Sequence[float], *, max_distance: float =
     return signature_distance(a, b) <= max_distance
 
 
+#: 整份文书比对时允许的页间距（比单页判「同一页」宽）。
+#:
+#: 为什么不能直接复用 0.03：一包立案材料里的「一式三份」常常是**三次独立扫描**，
+#: 不是同一张纸扫两次。实测本案三份《诉讼/仲裁案件专项代理合同》（10/11/9 页）：
+#:
+#:   同一页跨副本：0.0041（封面）… 0.0300（首页）… 0.0423（正文）
+#:   同一份内部不同页：≥ 0.0545
+#:
+#: 拿 0.03 判，正文那几页永远对不上，三份副本于是认不成重复件，卷宗里就并排躺着
+#: 三个同名文件（真实卷宗里就是这么出现 `…合同.pdf` / `…合同_2.pdf` / `…合同_3.pdf` 的）。
+#: 取 0.07 的依据：本案三份两两之间能在 0.07 内对齐 9/11、9/10、9/11 页（均 ≥ 覆盖率下限），
+#: 而不同版式的表单页在实测样本里相距 0.044~0.107——整份比对还要求**同名 + 超过 80% 的页
+#: 按页序对齐**，单靠一页像并不会把它们并到一起。
+SAME_DOCUMENT_MAX_DISTANCE = 0.07
+
+#: 「同一份文书」的逐页对齐覆盖率下限（分母取**较长**的那一份）。
+#:
+#: 为什么不要求页数相等：拆解侧给每份副本切的边界本来就可能差一页。实测一案三份的
+#: 《诉讼/仲裁案件专项代理合同》，三份被切成 10 / 11 / 9 页（多出来/少掉的那页切到了
+#: 相邻材料）——按页数全等判，这三份永远认不成重复件，卷宗里就会并排躺着三个
+#: 同名文件（真实卷宗里就是这么出现 `…合同.pdf` / `…合同_2.pdf` / `…合同_3.pdf` 的）。
+#:
+#: 分母取较长一份，是为了不把「短材料恰好是长材料的一部分」当成同一份：
+#: 2 页的副本对 3 页的副本只能到 2/3 = 0.67，判两份不同材料。
+SAME_DOCUMENT_MIN_COVERAGE = 0.8
+
+#: 逐页对齐（LCS）允许的最大页对数量。超过就退回「页数必须相等 + 逐页全等」。
+#:
+#: 一对 20×20 页要做 400 次指纹比对，每次约 1.5 万个数→已经能感到慢；
+#: 三十页以上的材料一式三份本就是少数，宁可退回严格判据（多留一份），
+#: 也不让一次归档在纯 Python 的双重循环里卡好几秒。
+MAX_ALIGNED_PAGE_PAIRS = 1200
+
+
 def documents_match(
     a: Sequence[Sequence[float]],
     b: Sequence[Sequence[float]],
     *,
-    max_distance: float = SAME_PAGE_MAX_DISTANCE,
+    max_distance: float = SAME_DOCUMENT_MAX_DISTANCE,
+    min_coverage: float = SAME_DOCUMENT_MIN_COVERAGE,
 ) -> bool:
-    """两份文档是否逐页同一（页数必须一致）。"""
-    if len(a) != len(b) or not a:
+    """两份文档是不是同一份文书（容忍副本之间多一页/少一页、且是不同一次扫描）。
+
+    判据：逐页对齐后能对上的页数 ≥ `min_coverage × 两边的最大页数`。
+    页数相等且逐页全等是它的快路（同一张纸扫两次走这条）。
+    """
+    if not a or not b:
         return False
-    return all(pages_match(x, y, max_distance=max_distance) for x, y in zip(a, b))
+    longer = max(len(a), len(b))
+    if min(len(a), len(b)) < min_coverage * longer:
+        # 页数差太多，再怎么对齐也够不到下限：提前返回，不做无用的对齐
+        return False
+    if len(a) == len(b) and all(pages_match(x, y, max_distance=SAME_PAGE_MAX_DISTANCE) for x, y in zip(a, b)):
+        return True
+    # 短文书不宽放：一两页的表单（送达地址确认书 / 身份证 / 监督卡）版式高度同构，
+    # 拿 0.07 两两都能对上——「两份不同法院的送达地址确认书」会被当成同一份。
+    # 只有 3 页以上、且要求 80% 以上的页按页序对齐时，宽放才安全。
+    page_max = SAME_PAGE_MAX_DISTANCE if min(len(a), len(b)) <= 2 else max_distance
+    if len(a) * len(b) > MAX_ALIGNED_PAGE_PAIRS:
+        return False
+    return _aligned_page_count(a, b, max_distance=page_max) >= math.ceil(min_coverage * longer)
+
+
+def _aligned_page_count(
+    a: Sequence[Sequence[float]],
+    b: Sequence[Sequence[float]],
+    *,
+    max_distance: float,
+) -> int:
+    """按页序对齐（LCS）后能对上的页数。
+
+    用最长公共子序列而不是逐位对齐：副本里多一页/少一页会让它后面的页全部错位，
+    逐位比会把后面每一页都判成不同页（10 页的副本 vs 11 页的副本只有 1 页能对上）。
+    页序本身不乱（同一份材料的页不会倒序扫），所以「保序对齐」就够。
+    """
+    n, m = len(a), len(b)
+    # 先把页对判定算出来：LCS 里每对页会被重复问到，指纹比对本身不便宜
+    match = [[pages_match(a[i], b[j], max_distance=max_distance) for j in range(m)] for i in range(n)]
+    # dp[i][j] = a[i:] 与 b[j:] 的最长公共子序列长度（自底向上，滚动两行就够）
+    next_row = [0] * (m + 1)
+    for i in range(n - 1, -1, -1):
+        row = [0] * (m + 1)
+        match_row = match[i]
+        for j in range(m - 1, -1, -1):
+            row[j] = next_row[j + 1] + 1 if match_row[j] else max(next_row[j], row[j + 1])
+        next_row = row
+    return next_row[0]
 
 
 def group_copies(
     documents: Mapping[str, Sequence[Sequence[float]]],
     *,
-    max_distance: float = SAME_PAGE_MAX_DISTANCE,
+    max_distance: float = SAME_DOCUMENT_MAX_DISTANCE,
 ) -> list[list[str]]:
     """把内容相同的文书分到一组，返回**只有 2 份以上**的分组。
 

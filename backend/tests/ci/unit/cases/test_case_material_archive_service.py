@@ -84,8 +84,35 @@ class TestArchivePlacement:
         assert result.root == str(tmp_path.resolve())
         assert (result.skipped, result.duplicates) == ([], [])
 
+    def test_three_identical_copies_keep_only_the_primary_by_default(self, svc, tmp_path):
+        """一案三份：**缺省只留一份**（律师口径：重复的材料只拿 1 份就好）。
+
+        不落盘的副本不能静默消失：仍上报在 duplicates 里，并进核对说明的「未归档条目」。
+        """
+        material, case_id = _bound_case(tmp_path)
+        complaint_dir = material / "1-起诉状"
+        items = [
+            _complaint(page_signatures=[[0.30, 0.70, 0.30, 0.70]]),
+            _complaint(page_signatures=[[0.30, 0.70, 0.30, 0.71]]),
+            _complaint(page_signatures=[[0.29, 0.70, 0.30, 0.70]]),
+        ]
+
+        result = svc.archive(case_id=case_id, items=items, date=DATE, perm_open_access=True)
+
+        assert len(result.written) == 1
+        assert result.written[0].is_duplicate is False
+        assert result.duplicates == [["传统起诉状", "传统起诉状", "传统起诉状"]]
+        assert [entry["reason"] for entry in result.skipped] == [
+            "重复件（第2份），与正本同一份材料，未写入",
+            "重复件（第3份），与正本同一份材料，未写入",
+        ]
+        assert list(complaint_dir.glob("*.pdf")) == [complaint_dir / result.written[0].filename]
+        assert not (complaint_dir / DUPLICATE_SUBDIR).exists()
+        notice = (material / "00-拆分与核对说明.md").read_text(encoding="utf-8")
+        assert "## 未归档条目" in notice and "重复件（第3份）" in notice
+
     def test_three_identical_copies_split_primary_and_duplicates(self, svc, tmp_path):
-        """一案三份：组内第一份进主目录，第 2、3 份进「其余副本」并带（第N份）。"""
+        """显式要副本时（write_duplicates=True）：组内第一份进主目录，第 2、3 份进「其余副本」。"""
         material, case_id = _bound_case(tmp_path)
         complaint_dir = material / "1-起诉状"
         # 三份打印件的签章位置/噪点不同，平均差在阈值内 → 应判为同一份文书的重复件
@@ -95,7 +122,7 @@ class TestArchivePlacement:
             _complaint(page_signatures=[[0.29, 0.70, 0.30, 0.70]]),
         ]
 
-        result = svc.archive(case_id=case_id, items=items, date=DATE, perm_open_access=True)
+        result = svc.archive(case_id=case_id, items=items, date=DATE, perm_open_access=True, write_duplicates=True)
 
         base = f"1-传统起诉状（{CASE_NAME}）V1_20261106"
         assert [f.filename for f in result.written] == [f"{base}.pdf", f"{base}（第2份）.pdf", f"{base}（第3份）.pdf"]
@@ -125,7 +152,8 @@ class TestArchivePlacement:
 
         assert [f.is_duplicate for f in result.written] == [False]
         assert result.duplicates == [["传统起诉状", "传统起诉状"]]
-        assert result.skipped == []
+        # 「少写了一份」必须能看见：进 skipped 与核对说明，不静默丢
+        assert [entry["reason"] for entry in result.skipped] == ["重复件（第2份），与正本同一份材料，未写入"]
         assert not (complaint_dir / DUPLICATE_SUBDIR).exists()
 
     def test_items_without_signature_are_all_primary(self, svc, tmp_path):

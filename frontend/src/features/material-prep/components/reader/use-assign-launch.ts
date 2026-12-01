@@ -217,7 +217,16 @@ export function useAssignLaunch(params: {
       if (isArchiveToCaseFolderEnabled()) {
         for (const group of archiveGroupsOf(draft?.segs ?? [], draft?.pageRot, draft?.mats)) {
           try {
-            await archiveSplitToCaseFolder(group.jobId, r.caseId, group.segments)
+            const archived = await archiveSplitToCaseFolder(group.jobId, r.caseId, group.segments)
+            // 「写了几份、少了几份」必须说出来：缺省只落正本（重复件不写、废页不写），
+            // 不说就变成「我以为归档了三份，卷宗里只有一份」的下一轮投诉。
+            // 详情（每份落到哪个子目录）在案件目录的 `00-拆分与核对说明.md`。
+            const dupCount = archived.duplicates.reduce((sum, names) => sum + Math.max(0, names.length - 1), 0)
+            toast.success(`已归档 ${archived.written.length} 份到案件文件夹`, {
+              id: 'archive',
+              description: dupCount > 0 ? `另有 ${dupCount} 份重复件未写入（只留正本）` : undefined,
+              duration: 5000,
+            })
           } catch (e) {
             toast.warning(`归档到案件文件夹失败：${errMessage(e, '未知错误')}`, {
               id: 'archive',

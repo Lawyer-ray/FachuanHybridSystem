@@ -141,6 +141,25 @@ describe('onAssignConfirm：归案成功后归档到案件文件夹', () => {
     expect(navigate).toHaveBeenCalledWith('/bank-litigation/42')
   })
 
+  it('归档成功：toast 说清写了几份、少了几份重复件', async () => {
+    api.archiveSplitToCaseFolder.mockResolvedValue({
+      ...ARCHIVE_RESULT,
+      written: [
+        { filename: '1-起诉状（案）V1_20261201.pdf', subdir: '3-一审/1-立案材料/1-起诉状', is_duplicate: false },
+        { filename: '2-证据目录（案）V1_20261201.pdf', subdir: '3-一审/1-立案材料/4-证据目录', is_duplicate: false },
+      ],
+      duplicates: [['起诉状', '起诉状', '起诉状']],
+    })
+    const { result } = renderLaunch()
+
+    await confirmAssign(result)
+
+    // 缺省只落正本：少写的那两份必须说出来，否则律师会以为卷宗里有三份
+    const archiveToast = toastMock.success.mock.calls.find(([msg]) => String(msg).includes('已归档'))
+    expect(archiveToast?.[0]).toBe('已归档 2 份到案件文件夹')
+    expect((archiveToast?.[1] as { description?: string }).description).toContain('另有 2 份重复件未写入')
+  })
+
   it('未勾选「同时归档到案件文件夹」时不归档，归案照常跳转', async () => {
     setArchiveToCaseFolderEnabled(false)
     const { result, navigate } = renderLaunch()

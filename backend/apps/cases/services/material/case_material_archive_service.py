@@ -10,8 +10,9 @@
 
 1. **不覆盖**：目标文件名已存在时追加 `_2`、`_3`。律师会留着上一轮归档结果做对照，
    覆盖等于销毁原件，且不可逆。
-2. **副本只认页指纹**：`page_signatures` 相同的若干份是同一份文书的重复件（一式三份），
-   组内第一份进主目录（正本），其余进 `其余副本（第2、3份）` 并带 `（第N份）` 后缀；
+2. **副本只认页指纹，且缺省只留正本**：`page_signatures` 对得上（容忍副本之间差一页）
+   的若干份是同一份文书的重复件（一式三份），缺省只写组内第一份；`write_duplicates=True`
+   时其余份才进 `其余副本（第2、3份）` 并带 `（第N份）` 后缀。
    没有指纹的一律当正本——宁可多留一份，也不能把两份不同材料合成一份。
 3. **立案材料目录靠关键字定位**：模板节点名带序号且各家不同（`1-立案材料` /
    `2-立案材料（一审）`），所以浅层优先按关键字找，找不到就用绑定根本身。
@@ -160,16 +161,19 @@ class CaseMaterialArchiveService:
         user: Any | None = None,
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
-        write_duplicates: bool = True,
+        write_duplicates: bool = False,
         write_notice: bool = True,
     ) -> ArchiveResult:
         """把 `items` 逐份写进案件卷宗，返回写入明细。
 
         `date` 是 8 位 `YYYYMMDD`，只用于文件名里的版本日期与核对说明落款。
 
-        `write_duplicates=False` 时副本（同组第 2、3 份）**不落盘**，但仍会出现在
-        `ArchiveResult.duplicates` 里——调用方据此提示「另有 N 份未写入」，不至于
-        静默丢掉信息。正本永远写。
+        `write_duplicates` 缺省 **False**：一式三份的扫描件只留正本。律师的原话是
+        「重复的材料只拿 1 份就好」——旧默认把第 2、3 份也写进 `其余副本（第2、3份）`，
+        卷宗里于是每份材料都有三份，找东西反而更难（且副本目录自己不会整理）。
+        要保留副本就显式传 True（仍按 `其余副本（第2、3份）` 分目录）。
+        不落盘的副本仍会出现在 `ArchiveResult.duplicates` 里，并写进核对说明的
+        「未归档条目」——「少了一份」必须能看见，不能静默消失。
         权限校验不在本服务：`user` / `org_access` / `perm_open_access` 原样交给
         `CaseFolderBindingService.get_binding()`，它同时保证「案件存在且本人可访问」。
         """
@@ -218,6 +222,12 @@ class CaseMaterialArchiveService:
                     "扫描件副本未落盘（write_duplicates=False）: doc_type=%s, 第%s份",
                     item.doc_type,
                     copy_no,
+                )
+                skipped.append(
+                    {
+                        "doc_type": item.doc_type,
+                        "reason": f"重复件（第{copy_no}份），与正本同一份材料，未写入",
+                    }
                 )
                 continue
             outcome = self._archive_item(
