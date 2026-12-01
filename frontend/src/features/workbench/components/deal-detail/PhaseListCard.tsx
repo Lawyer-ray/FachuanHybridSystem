@@ -44,6 +44,8 @@ export function PhaseListCard({
   stageRootCandidates = [],
   onChangeStageRoot,
   dirErrors = [],
+  contractId = null,
+  dealTitle = '',
 }: {
   tree: PhaseNode[]
   saving: boolean
@@ -67,6 +69,9 @@ export function PhaseListCard({
   onChangeStageRoot?: (subpath: string | null) => void
   /** 读不到的阶段目录（读失败不能画成「还没交东西」） */
   dirErrors?: string[]
+  /** 透传给设计阶段弹窗：交给 Bot 时要带项目和合同 id */
+  contractId?: number | null
+  dealTitle?: string
 }) {
   const [designOpen, setDesignOpen] = useState(false)
   const [draftOpen, setDraftOpen] = useState(false)
@@ -186,7 +191,15 @@ export function PhaseListCard({
         </div>
       )}
 
-      <PhaseDesignDialog open={designOpen} tree={tree} saving={saving} onOpenChange={setDesignOpen} onSave={onSave} />
+      <PhaseDesignDialog
+        open={designOpen}
+        tree={tree}
+        saving={saving}
+        contractId={contractId}
+        dealTitle={dealTitle}
+        onOpenChange={setDesignOpen}
+        onSave={onSave}
+      />
 
       <PhaseDraftDialog
         open={draftOpen}

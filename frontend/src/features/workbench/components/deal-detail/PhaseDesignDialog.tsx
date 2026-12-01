@@ -3,9 +3,10 @@ import { toast } from 'sonner'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { PhaseAiDesignPane, type AiDesignMessage } from './PhaseAiDesignPane'
+import { prefillCopilot } from '@/features/copilot/launch'
+
 import { PhaseDesignPane } from './PhaseDesignPane'
-import type { PhaseDesignAssistant } from './special-design-assistant'
+import { PhaseHandoffPane } from './PhaseHandoffPane'
 import type { PhaseNode } from './special-phase-tree'
 
 /**
@@ -26,7 +27,8 @@ export function PhaseDesignDialog({
   onOpenChange,
   onSave,
   saving,
-  assistant,
+  contractId = null,
+  dealTitle = '',
 }: {
   open: boolean
   /** 打开时的阶段树（每次打开取最新；关弹窗再打开应接着谈，消息由调用方保留） */
@@ -34,12 +36,13 @@ export function PhaseDesignDialog({
   onOpenChange: (open: boolean) => void
   onSave: (next: PhaseNode[]) => void
   saving?: boolean
-  assistant?: PhaseDesignAssistant
+  /** 项目名与合同 id：交给 Bot 时带过去，免得它再问一次「哪个项目」 */
+  contractId?: number | null
+  dealTitle?: string
 }) {
   const [pane, setPane] = useState<'design' | 'ai'>('design')
   const [draft, setDraft] = useState<PhaseNode[]>(tree)
   const [selKey, setSelKey] = useState<string | null>(tree[0]?.key ?? null)
-  const [messages, setMessages] = useState<AiDesignMessage[]>([])
   /** 本次打开是否已经把最新树 seed 进草稿（关弹窗再打开要重新起稿，但对话历史不清） */
   const [seeded, setSeeded] = useState(false)
 
@@ -93,23 +96,28 @@ export function PhaseDesignDialog({
               手工设计
             </PaneTab>
             <PaneTab on={pane === 'ai'} onClick={() => setPane('ai')}>
-              ✦ AI 设计（对话）
+              ✦ 交给 Bot
             </PaneTab>
             <span className="ml-auto text-[11.5px] text-muted-foreground">
-              {pane === 'ai' ? '聊一句改一处，左边草稿实时更新' : '双击阶段名可改 · →/← 调整层级'}
+              {pane === 'ai' ? '对话在右侧 Bot 里进行，agent 与模型在那边选' : '双击阶段名可改 · →/← 调整层级'}
             </span>
           </div>
 
           {pane === 'design' ? (
             <PhaseDesignPane draft={draft} selKey={selKey} onChange={setDraft} onSelect={setSelKey} />
           ) : (
-            <PhaseAiDesignPane
+            <PhaseHandoffPane
               draft={draft}
-              selKey={selKey}
-              messages={messages}
-              onMessages={setMessages}
-              onChangeDraft={setDraft}
-              assistant={assistant}
+              title={dealTitle ?? ''}
+              onHandoff={(prompt) => {
+                // 草稿带过去 → 关掉本弹窗，让 Bot 面板成为唯一的活动对话界面
+                prefillCopilot(
+                  prompt,
+                  contractId ? { origin: 'contract', refId: contractId, title: dealTitle ?? '' } : undefined,
+                )
+                setSeeded(false)
+                onOpenChange(false)
+              }}
             />
           )}
         </div>

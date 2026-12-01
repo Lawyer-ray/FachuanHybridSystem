@@ -227,11 +227,12 @@ describe('创建动作', () => {
     expect(onDraftInto).toHaveBeenCalledWith('a', '职工安置方案')
   })
 
-  it('「设计阶段」打开 960 宽的两栏编辑器（含两个页签）', () => {
+  it('「设计阶段」打开 960 宽的两栏编辑器（手工设计 + 交给 Bot）', () => {
     setup()
     fireEvent.click(screen.getByRole('button', { name: /设计阶段/ }))
     expect(screen.getByText('手工设计')).toBeTruthy()
-    expect(screen.getByText('✦ AI 设计（对话）')).toBeTruthy()
+    // AI 页签不再自带对话（那套规则引擎已删），只把草稿交给 Bot
+    expect(screen.getByText('✦ 交给 Bot')).toBeTruthy()
   })
 })
 

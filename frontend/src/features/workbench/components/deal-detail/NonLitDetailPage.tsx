@@ -283,6 +283,8 @@ export function NonLitDetailPage() {
             fileCountOf={fileCountOf}
             onTreeChange={(next) => special.setTreeLocal(next)}
             onSave={(next) => void special.saveStages(next)}
+            contractId={deal.id}
+            dealTitle={deal.client}
             onOpenDeliverable={(deliverable) => {
               if (!deliverable.subpath) {
                 toast.info('计划中的交付物还没有文件', { description: '先起草，或把文件放进该阶段目录' })
