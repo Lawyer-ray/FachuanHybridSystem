@@ -213,6 +213,25 @@ start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.s
 prod-logs: ## 跟随公网栈日志（key-broker + gunicorn + nginx + qcluster）
 	@tail -f $(HOME)/Library/Logs/fachuan-key-broker.log $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
 
+# ── Cloudflare Tunnel（app/mac/orca.xlaw.top + 法院短信转发入口；掉线时全站 Error 1033）──
+tunnel-check: ## 一条命令自检隧道：/ready + 活跃连接 + 边缘域名解析是否被 fake-ip 污染
+	@printf 'ready(20241): '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)OK$(NC)" || echo "$(YELLOW)DOWN → make tunnel-restart$(NC)"
+	@printf 'ingress:      '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:5091/ && echo "$(GREEN)nginx 5091 OK$(NC)" || echo "$(YELLOW)nginx 未响应$(NC)"
+	@printf 'edge dns:     '; ip=$$(dig +short region1.v2.argotunnel.com | head -n1); case "$$ip" in 198.18.*) echo "$(YELLOW)$$ip 是 CorpLink fake-ip（见 docs/10-运维 11.10）$(NC)";; "") echo "$(YELLOW)解析失败$(NC)";; *) echo "$(GREEN)$$ip$(NC)";; esac
+	@printf 'watchdog:     '; launchctl list | grep -q com.user.fachuan-tunnel-watchdog && echo "$(GREEN)已装载$(NC)" || echo "$(YELLOW)未装载 → bash deploy/install.sh$(NC)"
+
+tunnel-status: ## 看隧道活跃连接 + 看门狗最近动作
+	@cloudflared tunnel info $$(awk '/^tunnel:/{print $$2}' $(HOME)/.cloudflared/config.yml) 2>&1 | tail -n 5
+	@echo "--- 看门狗日志（尾 5 行）---"
+	@tail -n 5 $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log 2>/dev/null || echo "- 无日志（未装载或尚未触发）"
+
+tunnel-restart: ## 重启 cloudflared 隧道（公网入口断约 10s；文档见 docs/10-运维 11.8）
+	@launchctl kickstart -k gui/$(shell id -u)/com.user.cloudflared-fachuan 2>/dev/null && echo "$(GREEN)✓ cloudflared 已重启$(NC)" || echo "$(YELLOW)! plist 未装载？检查 launchctl list | grep cloudflared$(NC)"
+	@sleep 8; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)✓ 隧道已就绪$(NC)" || echo "$(YELLOW)! 8s 内未就绪，跑 make tunnel-status 看日志$(NC)"
+
+tunnel-logs: ## 跟随 cloudflared + 看门狗日志
+	@tail -f $(HOME)/.cloudflared/tunnel.log $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log
+
 # ── 每日备份（launchd com.user.fachuan-backup，每天 02:30；安装: bash deploy/install.sh）──
 backup: ## 立刻跑一次备份（pg_dump + media 全量包 + 云端同步；云端失败即非 0 退出）
 	@bash scripts/backup-db.sh --cloud

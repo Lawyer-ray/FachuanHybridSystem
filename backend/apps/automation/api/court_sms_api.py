@@ -3,8 +3,11 @@
 """
 
 import asyncio
+import hmac
 import io
 import logging
+import os
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +29,7 @@ from apps.automation.schemas import (
     CourtSMSCopyDocsIn,
     CourtSMSCopyDocsOut,
     CourtSMSDetailOut,
+    CourtSMSDeviceSubmitIn,
     CourtSmsDocumentRenameIn,
     CourtSmsDocumentRenameOut,
     CourtSMSListOut,
@@ -107,6 +111,113 @@ def _require_admin(request: Any) -> None:
 # ============================================================================
 # 短信提交接口
 # ============================================================================
+
+
+# 设备通道：环境变量口径（与 `_require_admin` 一样读 os.environ，避免为一次性开关加 settings 项）
+DEVICE_KEY_ENV = "COURTSMS_DEVICE_KEY"
+DEVICE_SENDER_ALLOWLIST_ENV = "COURTSMS_DEVICE_SENDER_ALLOWLIST"
+DEVICE_RATE_LIMIT_ENV = "COURTSMS_DEVICE_RATE_PER_MINUTE"
+DEVICE_RATE_LIMIT_DEFAULT = 20
+
+
+def _device_key_ok(request: Any) -> bool:
+    """短信转发器（设备）鉴权：`X-Device-Key` 常数时间比对。
+
+    为什么不用 JWT：SIMPLE_JWT 的 access 只 2 小时、refresh 轮换后旧票据立刻进黑名单，
+    手机端没法长期携带；而设备入口在公网（Cloudflare Access Service Token 之外再加一层，
+    纵深防御）。口径与 `apps/agent/api/approval_api.py::_internal_token_ok` 一致：
+    未配置密钥时**仅 DEBUG 放行**并告警，非 DEBUG 一律 fail-closed。
+    """
+    expected = os.environ.get(DEVICE_KEY_ENV, "").strip()
+    headers = getattr(request, "headers", None)
+    provided = headers.get("X-Device-Key", "") if headers is not None else ""
+    if not expected:
+        from django.conf import settings as dj_settings
+
+        if getattr(dj_settings, "DEBUG", False):
+            logger.warning("%s 未配置，设备通道未鉴权（仅限开发环境）", DEVICE_KEY_ENV)
+            return True
+        logger.error("生产环境未配置 %s，设备通道已拒绝", DEVICE_KEY_ENV)
+        return False
+    return hmac.compare_digest(str(provided).encode(), expected.encode())
+
+
+def _device_sender_allowed(sender: str) -> bool:
+    """发送方白名单：配置了 `COURTSMS_DEVICE_SENDER_ALLOWLIST`（逗号分隔前缀）才校验。
+
+    留空 = 不校验（只记日志）。前缀匹配是为了覆盖 `1069` 这类号段；号码先归一化
+    （去空格/短横线/`+`，并剥掉 `+86` 国家码），否则运营商把 `12368` 写成
+    `+86 123 68` 时白名单会误杀真实法院短信。
+    """
+    raw = os.environ.get(DEVICE_SENDER_ALLOWLIST_ENV, "").strip()
+    if not raw:
+        return True
+    normalized = "".join(ch for ch in sender if ch.isdigit())
+    if normalized.startswith("86") and len(normalized) > 6:
+        normalized = normalized[2:]
+    return any(normalized.startswith(p.strip()) for p in raw.split(",") if p.strip())
+
+
+def _device_rate_limit_ok(request: Any) -> bool:
+    """按来源 IP 的分钟级滑动窗口限流（缓存计数器，默认 20 次/分钟）。
+
+    设备入口在公网且无用户身份，不限流就等于给了一个匿名写库接口；
+    失败时 **fail-open**（缓存不可用时不拦短信，宁可漏限流也别丢法院通知）。
+    """
+    from django.core.cache import cache
+
+    try:
+        limit = int(os.environ.get(DEVICE_RATE_LIMIT_ENV, "") or DEVICE_RATE_LIMIT_DEFAULT)
+    except ValueError:
+        limit = DEVICE_RATE_LIMIT_DEFAULT
+    if limit <= 0:
+        return True
+
+    meta = getattr(request, "META", None) or {}
+    ip = str(meta.get("HTTP_CF_CONNECTING_IP") or meta.get("REMOTE_ADDR") or "unknown")
+    minute = int(time.time() // 60)
+    key = f"courtsms_device_rl:{ip}:{minute}"
+    try:
+        if cache.add(key, 1, 90):
+            return True
+        return int(cache.incr(key)) <= limit
+    except (ValueError, ConnectionError, OSError, NotImplementedError):
+        logger.warning("设备通道限流缓存不可用，本次放行（ip=%s）", ip, exc_info=True)
+        return True
+
+
+@router.post("/court-sms/device", auth=None, response=CourtSMSSubmitOut)
+async def submit_sms_from_device(
+    request: Any, payload: CourtSMSDeviceSubmitIn
+) -> CourtSMSSubmitOut:  # pragma: no cover
+    """手机短信转发器专用入口（`auth=None`，靠设备密钥 + Cloudflare Access 双重门禁）。
+
+    设计要点：
+    - **不信任设备传来的时间**：`received_at` 可省略（默认服务器时间）；只有带时区的
+      ISO 8601 才接受，避免转发器毫秒时间戳被 pydantic 拒成 422。
+    - **发送方白名单**：配置 ``COURTSMS_DEVICE_SENDER_ALLOWLIST=12368,1069`` 后，非白名单
+      号码直接 403 —— 手机可能同账号收到验证码/营销短信，不能让它们进法院短信流程。
+    - **限流**：公网匿名写库入口，按 IP 分钟级限流（默认 20 次/分钟）。
+    - **幂等**：交给 ``submit_sms`` 的 10 分钟内容去重（转发器重试不重复归档/重复通知）。
+    """
+    from apps.core.exceptions import PermissionDenied
+
+    if not _device_key_ok(request):
+        raise PermissionDenied(message="设备密钥无效", code="DEVICE_KEY_INVALID")
+    if not _device_rate_limit_ok(request):
+        raise PermissionDenied(message="提交过于频繁，请稍后重试", code="DEVICE_RATE_LIMITED")
+    if not _device_sender_allowed(payload.sender):
+        logger.warning("设备通道拒收非白名单发送方: sender=%s device=%s", payload.sender, payload.device)
+        raise PermissionDenied(message="发送方不在白名单内", code="DEVICE_SENDER_REJECTED")
+
+    logger.info("设备通道收到短信: sender=%s device=%s len=%s", payload.sender, payload.device, len(payload.content))
+    service = _get_court_sms_service()
+    sms = await sync_to_async(service.submit_sms)(content=payload.content, received_at=payload.received_at)
+
+    return CourtSMSSubmitOut(
+        success=True,
+        data=CourtSMSSubmitDataOut(id=sms.id, status=sms.status, created_at=sms.created_at, materials=None),
+    )
 
 
 @router.post("/court-sms", response=CourtSMSSubmitOut)

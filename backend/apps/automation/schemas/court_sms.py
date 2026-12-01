@@ -43,6 +43,28 @@ class CourtSMSSubmitIn(BaseModel):
         return v.strip()
 
 
+class CourtSMSDeviceSubmitIn(BaseModel):
+    """手机短信转发器（设备通道）提交的法院短信。
+
+    与用户通道的 ``CourtSMSSubmitIn`` 分离的理由：设备端没有用户会话、不能带 JWT，
+    且需要承载审计字段（发送方号码 / 设备标识）。``content`` 上限与运营商单条短信
+    拼接后的实际长度对齐，超长直接 422，避免公网端点被当成任意文本上传接口。
+    """
+
+    content: str = Field(..., min_length=1, max_length=4000, description="短信原文")
+    received_at: datetime | None = Field(None, description="收到时间，省略则由服务器取当前时间")
+    sender: str = Field("", max_length=64, description="发送方号码（用于白名单校验与审计日志）")
+    device: str = Field("", max_length=64, description="设备标识（仅审计日志，如 android-14 备注名）")
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, v: str) -> str:
+        """短信原文不能是空白（单空格也会被下游解析器判为无内容）。"""
+        if not v or not v.strip():
+            raise ValueError("短信内容不能为空")
+        return v.strip()
+
+
 class CourtSMSMaterialSkipOut(BaseModel):
     """被跳过的材料（格式不支持 / 超限 / 落盘失败）"""
 
