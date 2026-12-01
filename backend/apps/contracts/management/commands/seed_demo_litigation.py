@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
+from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
@@ -39,8 +40,8 @@ DEMO_DB_SUFFIX = "_demo"
 
 LAW_FIRM_NAME = "广东演示律师事务所"
 TEAM_NAME = "诉讼一部"
-LAWYER_USERNAME = "demo_litigation"
-LAWYER_REAL_NAME = "周演示"
+LAWYER_USERNAME = "黄崧"  # privacy-allow
+LAWYER_REAL_NAME = "黄崧"  # privacy-allow
 
 PLAINTIFF_NAME = "广州恒晟五金制品有限公司"  # privacy-allow
 DEFENDANT_NAME = "佛山市顺德区雅居家具制造有限公司"  # privacy-allow
@@ -79,7 +80,7 @@ COURT_INBOX_MESSAGES: list[dict[str, Any]] = [
 
 #: 演示账号口令：**只在库名以 _demo 结尾时写入**（与 --reset 同一道硬校验）。
 #: 真库里绝不下发可登录的弱口令；演示库演完就重建，口令写死反而好记。
-DEMO_LOGIN_PASSWORD = "fachuan-demo"  # pragma: allowlist secret —— 演示库专用口令，非生产凭证
+DEMO_LOGIN_PASSWORD = "1234qwer"  # pragma: allowlist secret —— 演示库专用口令，非生产凭证
 
 INBOX_SOURCE_NAME = "演示：诉讼线客户扫描件"
 INBOX_MESSAGE_ID = "demo-litigation-2026-11-24-scan"
@@ -537,7 +538,11 @@ class Command(BaseCommand):
     def _reset(self) -> None:
         cases = Case.objects.filter(name=CASE_NAME)
         contracts = Contract.objects.filter(name=CONTRACT_NAME)
-        messages = InboxMessage.objects.filter(source__display_name=INBOX_SOURCE_NAME, message_id=INBOX_MESSAGE_ID)
+        messages = InboxMessage.objects.filter(
+            Q(source__display_name=INBOX_SOURCE_NAME, message_id=INBOX_MESSAGE_ID)
+            | Q(source__display_name=COURT_INBOX_SOURCE_NAME)
+        )
+        lawyers = Lawyer.objects.filter(username=LAWYER_USERNAME)
         clients = Client.objects.filter(name__in=[PLAINTIFF_NAME, DEFENDANT_NAME])
         # 顺序不能改：Case.contract、CaseParty.client、ContractParty.client 都是 PROTECT，
         # 先删合同或当事人会被 ProtectedError 挡住；MessageSource 刻意不删（真实邮件也挂在源上）。
@@ -546,6 +551,7 @@ class Command(BaseCommand):
             ("合同（连带合同当事人/合同指派）", contracts),
             ("收件箱消息", messages),
             ("当事人", clients),
+            ("演示律师", lawyers),
         ):
             try:
                 total, _ = queryset.delete()

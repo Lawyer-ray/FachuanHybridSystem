@@ -68,12 +68,12 @@ frontend: ## 启动前端开发服务器（Vite，热重载，端口 5090）
 backend: ## 启动后端开发服务器（Uvicorn，热重载，默认端口 8002，可用 PORT=8003 覆盖）
 	cd backend && $(MAKE) run-dev
 
-# ── 诉讼线演示栈（独立库 + 独立端口：前端 5091 → 后端 8003）──────────────
+# ── 诉讼线演示栈（独立库 + 独立端口：前端 5092 → 后端 8004）──────────────
 # 为什么要单独一套：演示要跟日常开发栈并行跑（dev 栈仍占 5090/8002），
 # 且演示数据在独立库 fachuan_demo 里，演完一条命令重建，不碰工作库。
 # 三个变量都可用环境覆盖，例如 `make demo-backend DEMO_PORT=8013`。
 DEMO_DB ?= fachuan_demo
-DEMO_PORT ?= 8003
+DEMO_PORT ?= 8004
 DEMO_WEB_PORT ?= 5092
 
 demo: ## 打印演示栈的启动顺序（两个前台进程，各开一个终端）
@@ -82,15 +82,15 @@ demo: ## 打印演示栈的启动顺序（两个前台进程，各开一个终�
 	@echo "  终端 2：make demo-backend    # 后端 runserver $(DEMO_PORT)，连 $(DEMO_DB)"
 	@echo "  终端 3：make demo-frontend   # Vite $(DEMO_WEB_PORT)，/api 代理到 $(DEMO_PORT)"
 	@echo "  开场页：http://localhost:$(DEMO_WEB_PORT)/demo-litigation/intro.html"
-	@echo "  账号：demo_litigation / fachuan-demo"
+	@echo "  账号：黄崧 / 1234qwer（登录框填用户名）"  # privacy-allow
 
 demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；仅库名以 _demo 结尾允许）
 	cd backend/apiSystem && DB_NAME=$(DEMO_DB) ../.venv/bin/python manage.py seed_demo_litigation $(if $(RESET),--reset,)
 
-demo-backend: ## 启动演示后端（Uvicorn，端口 8003，库 fachuan_demo）
+demo-backend: ## 启动演示后端（Uvicorn，端口 8004，库 fachuan_demo）
 	cd backend && DB_NAME=$(DEMO_DB) PORT=$(DEMO_PORT) $(MAKE) run-dev
 
-demo-frontend: ## 启动演示前端（Vite 5091，/api 代理到 8003）
+demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004）
 	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev
 
 # ── 共享 MCP 运维（agent 的工具面，:8011；改了 mcp_server 工具后必跑 mcp）──
