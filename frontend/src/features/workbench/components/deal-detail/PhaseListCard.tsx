@@ -24,6 +24,10 @@ import { Card } from './ui'
  * - 设计阶段 → 960 宽的两栏编辑器（手工 / AI 对话两页签）；
  * - 从 0 起草 → 落到选中阶段 + 直接进编辑器（律师此刻要的是「马上改」）；
  * - 新增交付物 → 只加一行「待起草」的计划项，不改阶段结构。
+ *
+ * **卡头那个下拉不是导航**：阶段目录的根只认「办案」（自动识别），认不出或律师
+ * 想换个目录时在这里指定。没有它，合同里没有「办案」夹的专项项目就只剩一句
+ * 「没有阶段」——而阶段是律师自己排的，不该被目录命名卡住。
  */
 export function PhaseListCard({
   tree,
@@ -36,6 +40,9 @@ export function PhaseListCard({
   onOpenDeliverable,
   onDraftInto,
   note,
+  stageRoot = null,
+  stageRootCandidates = [],
+  onChangeStageRoot,
 }: {
   tree: PhaseNode[]
   saving: boolean
@@ -51,6 +58,12 @@ export function PhaseListCard({
   /** 「＋ 起草」/「从 0 起草」：落到某阶段的计划项，并打开编辑器 */
   onDraftInto: (phaseKey: string, name: string) => void
   note?: string
+  /** 阶段所在的目录（自动认「办案」或律师指定）；null = 还没找到 */
+  stageRoot?: string | null
+  /** 根层目录候选（「换个目录」下拉） */
+  stageRootCandidates?: Array<{ name: string; subpath: string }>
+  /** 手动指定阶段根目录（null 回到自动） */
+  onChangeStageRoot?: (subpath: string | null) => void
 }) {
   const [designOpen, setDesignOpen] = useState(false)
   const [draftOpen, setDraftOpen] = useState(false)
@@ -60,6 +73,8 @@ export function PhaseListCard({
   const flat = flattenTree(tree)
   /** 读数与表格同源于 `tree`（同一个 `phaseTally`），所以永远不会「上面 5 个、下面 7 行」 */
   const t = phaseTally(tree)
+  /** 阶段根目录名（空态文案里要用它说「在这个夹子下面建」） */
+  const rootName = stageRoot ? (stageRoot.split('/').pop() ?? stageRoot) : ''
 
   const openCreate = (key: string | null, which: 'draft' | 'add') => {
     const leaves = flat.filter((x) => x.node.folders.length === 0)
@@ -73,7 +88,24 @@ export function PhaseListCard({
       <div className="px-5 pt-3.5 pb-0">
         <div className="flex items-center gap-2.5">
           <b className="text-[14px] font-[680]">阶段与交付物</b>
-          <span className="text-[11.5px] text-muted-foreground/70">双击改名 · 与合同文件夹同步</span>
+          <span className="text-[11.5px] text-muted-foreground/70">双击改名 · 目录名即文件夹名</span>
+          {/* 阶段根选择器：默认自动认「办案」，认不出时它是律师唯一的出口 */}
+          {onChangeStageRoot && stageRootCandidates.length > 0 && (
+            <select
+              value={stageRoot ?? ''}
+              onChange={(e) => onChangeStageRoot(e.target.value || null)}
+              title="阶段从哪个目录读取：该目录下的子文件夹就是阶段（序号-阶段名）"
+              aria-label="阶段所在目录"
+              className="h-[24px] max-w-[150px] cursor-pointer truncate rounded-[6px] border border-border bg-card px-1.5 text-[11px] text-secondary-foreground"
+            >
+              <option value="">自动（找「办案」目录）</option>
+              {stageRootCandidates.map((c) => (
+                <option key={c.subpath} value={c.subpath}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
           <span className="ml-auto flex gap-1.5">
             <CardBtn onClick={() => setDesignOpen(true)}>✎ 设计阶段</CardBtn>
             <CardBtn onClick={() => openCreate(null, 'draft')}>✦ 从 0 起草</CardBtn>
@@ -106,9 +138,15 @@ export function PhaseListCard({
 
       {flat.length === 0 ? (
         <div className="px-5 py-6 text-[12.5px] leading-relaxed text-muted-foreground">
-          {isLoading
-            ? '正在读取阶段…'
-            : '这份专项还没有阶段。点「设计阶段」定下分成几步、每步交什么，或在合同文件夹里按「序号-阶段名」建子文件夹（如 1-尽职调查）。'}
+          {isLoading ? (
+            '正在读取阶段…'
+          ) : stageRoot ? (
+            `这份专项还没有阶段。点「设计阶段」定下分成几步、每步交什么，或在「${rootName}」下按「序号-阶段名」建子文件夹（如 1-尽职调查）。`
+          ) : (
+            /* 认不出「办案」目录就**不猜**：把 1-律师资料 / 2-客户资料 升成阶段，
+               只会让这张表变成右栏文件夹的平铺镜像（用户实测反馈的原症状）。 */
+            '没找到「办案」目录。在上方下拉里指定阶段所在的目录，或在合同文件夹里新建「3-办案」——阶段目录（如 1-尽职调查）都建在它下面。'
+          )}
         </div>
       ) : (
         <div className="mt-2">

@@ -78,12 +78,22 @@ export function phaseMetaText(childCount: number, fileCount: number): string {
 /* ---------------- 阶段 = 文件夹（目录名派生） ---------------- */
 
 /**
- * 目录名 = `<编号>-<阶段名>`（如 `3.1-职工安置文书`）。
+ * 目录名 = `<阶段根>/<编号>-<阶段名>`（如 `3-办案/3.1-职工安置文书`）。
  *
  * 阶段即文件夹：律师在系统里看到的树与磁盘上交付给客户的结构逐字一致。
  * 右栏「合同文件夹」必须**由阶段树派生**，不能另存一份——原型里独立写死的
  * 目录名在阶段改名后立刻与左栏对不上。
+ *
+ * **为什么阶段根是「办案」目录而不是合同根**：合同根下住的是收材料的那几夹
+ * （`1-律师资料` / `2-客户资料`），把它们当成阶段，这张表就成了「合同文件夹」
+ * 的平铺镜像——两处读同一批目录，谁也不是"这个项目走到哪一步"。阶段只认
+ * 律师真正干活的那棵子树，根目录由 `useSpecialPhases` 自动认（`looksLikeCaseFolder`）
+ * 或律师在卡头下拉里指定。
+ *
+ * `root` 省略时退回「合同根」老口径：结构化阶段可能先于办案目录存在，律师已在
+ * 根层建了 `1-尽职调查` 并放了文件——那时硬加前缀会把它们全部读空。
  */
-export function folderNameOf(item: FlatPhase): string {
-  return `${item.no}-${item.node.name}`
+export function folderNameOf(item: FlatPhase, root?: string | null): string {
+  const name = `${item.no}-${item.node.name}`
+  return root ? `${root.replace(/\/+$/, '')}/${name}` : name
 }

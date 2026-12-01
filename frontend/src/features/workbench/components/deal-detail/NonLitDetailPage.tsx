@@ -256,7 +256,7 @@ export function NonLitDetailPage() {
             onSave={(next) => void special.saveStages(next)}
             onOpenDeliverable={(deliverable) => {
               if (!deliverable.subpath) {
-                toast.info('计划中的交付物还没有文件', { description: '先起草或把文件放进合同文件夹' })
+                toast.info('计划中的交付物还没有文件', { description: '先起草，或把文件放进该阶段目录' })
                 return
               }
               openPreview({
@@ -265,6 +265,11 @@ export function NonLitDetailPage() {
               })
             }}
             onDraftInto={draftIntoPhase}
+            /* 阶段只认「办案」子树：自动识别不到时，卡头下拉让律师自己指定
+               （传的都是 hook 的现值，页面不自己算目录） */
+            stageRoot={special.stageRoot}
+            stageRootCandidates={special.rootCandidates}
+            onChangeStageRoot={special.setStageRoot}
             note={deal.from && deal.to ? `项目周期 ${deal.from} 至 ${deal.to} 内按阶段验收的交付物` : '按阶段验收的交付物'}
           />
         ) : (

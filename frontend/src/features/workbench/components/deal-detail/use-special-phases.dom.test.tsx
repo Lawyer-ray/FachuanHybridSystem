@@ -3,8 +3,9 @@
  * useSpecialPhases：专项阶段的数据装配（jsdom + QueryClient）。
  *
  * 被测契约：
- * - 阶段来自 `GET contracts/{id}/stages`；为空时用根目录里「序号-阶段名」兜底
- * - 交付物来自合同文件夹：每级阶段一个 folder-entries 请求，目录名由 `folderNameOf` 派生
+ * - 阶段来自 `GET contracts/{id}/stages`；为空时用**「办案」子树**里「序号-阶段名」兜底
+ * - 阶段根只认「办案」（`looksLikeCaseFolder`）；认不出就不猜，留给律师在卡头指定
+ * - 交付物来自合同文件夹：每级阶段一个 folder-entries 请求，目录名 = `<阶段根>/<编号>-<阶段名>`
  * - 实际文件顶掉同名计划项（避免「计划 3 份、实交 1 份」出现两行同名）
  * - 保存：先落本地再试后端；后端返回的树不带 `open` 时以本地展开态为准
  * - 展开/折叠只落本地，**不发 PUT**（曾经每点一下行就 PUT 一次）
@@ -39,6 +40,9 @@ function folderEntries(folders: Array<{ name: string; file_count?: number }> = [
   }
 }
 
+/** 合同根：两个收材料的夹 + 干活的「办案」夹（真实非诉项目的形状） */
+const ROOTS = [{ name: '1-律师资料' }, { name: '2-客户资料' }, { name: '3-办案' }]
+
 function wrapper() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>
@@ -51,7 +55,10 @@ function render(kind: 'case' | 'contract' = 'contract', ownerId: number | null =
 beforeEach(() => {
   vi.clearAllMocks()
   apiMock.getContractStages.mockResolvedValue([])
-  apiMock.listFolderEntries.mockResolvedValue(folderEntries())
+  // 默认：根层三个夹，「办案」里还是空的（各用例自己往里放阶段目录）
+  apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
+    Promise.resolve(subpath === '' ? folderEntries(ROOTS) : folderEntries()),
+  )
 })
 
 describe('阶段来源', () => {
@@ -63,20 +70,53 @@ describe('阶段来源', () => {
     expect(result.current.tree).toEqual([])
   })
 
-  it('结构化阶段为空、但根目录认得出阶段目录时用目录兜底', async () => {
+  it('结构化阶段为空时，兜底只扫「办案」子树（律师资料 / 客户资料不上阶段表）', async () => {
     apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) => {
-      if (subpath === '') {
+      if (subpath === '') return Promise.resolve(folderEntries(ROOTS))
+      if (subpath === '3-办案') {
         return Promise.resolve(folderEntries([{ name: '1-尽职调查', file_count: 2 }, { name: '2-方案设计', file_count: 0 }]))
       }
       return Promise.resolve(folderEntries())
     })
     const { result } = render()
+    // 阶段只可能来自办案夹：收材料的那两个夹不能升成阶段
+    await waitFor(() => expect(result.current.stageRoot).toBe('3-办案'))
     await waitFor(() => expect(result.current.tree.map((n) => n.name)).toEqual(['尽职调查', '方案设计']))
     // 目录兜底只给**结构**（名称/目录序号），状态由 derivePhaseStates 从交付物重算：
     // 本用例两个阶段目录都没读到文件，所以依次是「进行中」「未开始」。
     expect(result.current.tree.map((n) => n.state)).toEqual(['doing', 'todo'])
     // 展开态：进行中的那一级默认展开（phaseFromFolder 的口径）
     expect(result.current.tree.map((n) => n.open)).toEqual([false, true])
+  })
+
+  it('根层没有「办案」目录时不猜：树为空，等律师在卡头指定', async () => {
+    apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
+      Promise.resolve(subpath === '' ? folderEntries([{ name: '1-律师资料' }, { name: '2-客户资料' }]) : folderEntries()),
+    )
+    const { result } = render()
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.stageRoot).toBeNull()
+    expect(result.current.tree).toEqual([])
+    // 关键：没有拿 1-律师资料 当阶段去扫
+    const paths = apiMock.listFolderEntries.mock.calls.map((c) => c[2])
+    expect(paths).not.toContain('1-律师资料')
+    expect(result.current.rootCandidates.map((c) => c.name)).toEqual(['1-律师资料', '2-客户资料'])
+  })
+
+  it('律师手动指定阶段根后，按指定目录读阶段并拼前缀', async () => {
+    apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) => {
+      if (subpath === '') return Promise.resolve(folderEntries([{ name: '1-律师资料' }, { name: '2-客户资料' }]))
+      if (subpath === '2-客户资料') return Promise.resolve(folderEntries([{ name: '1-尽调', file_count: 1 }]))
+      return Promise.resolve(folderEntries())
+    })
+    const { result } = render()
+    await waitFor(() => expect(result.current.stageRoot).toBeNull())
+    act(() => {
+      result.current.setStageRoot('2-客户资料')
+    })
+    await waitFor(() => expect(result.current.tree.map((n) => n.name)).toEqual(['尽调']))
+    expect(result.current.stageRoot).toBe('2-客户资料')
+    expect(apiMock.listFolderEntries.mock.calls.map((c) => c[2])).toContain('2-客户资料')
   })
 
   it('结构化阶段非空时以它为准（不再用目录兜底）', async () => {
@@ -96,7 +136,7 @@ describe('阶段来源', () => {
 })
 
 describe('交付物：按目录名读文件', () => {
-  it('每级阶段一个 folder-entries 请求，目录名 = <编号>-<阶段名>', async () => {
+  it('每级阶段一个 folder-entries 请求，目录名 = <阶段根>/<编号>-<阶段名>', async () => {
     apiMock.getContractStages.mockResolvedValue([
       { key: 'ph_1', name: '尽职调查', acceptance: '', open: true, startDate: '', folders: [], deliverables: [] },
       {
@@ -113,10 +153,34 @@ describe('交付物：按目录名读文件', () => {
     await waitFor(() => {
       const paths = apiMock.listFolderEntries.mock.calls.map((c) => c[2])
       expect(paths).toContain('')
-      expect(paths).toContain('1-尽职调查')
-      expect(paths).toContain('2-方案设计')
-      expect(paths).toContain('2.1-职工安置')
+      // 阶段目录一律在「办案」下，不再和 1-律师资料 / 2-客户资料 平级
+      expect(paths).toContain('3-办案')
+      expect(paths).toContain('3-办案/1-尽职调查')
+      expect(paths).toContain('3-办案/2-方案设计')
+      expect(paths).toContain('3-办案/2.1-职工安置')
+      expect(paths).not.toContain('1-尽职调查')
     })
+  })
+
+  it('老数据：阶段目录建在合同根下（办案里认不出这些阶段名）→ 仍按根层读，不把文件读空', async () => {
+    apiMock.getContractStages.mockResolvedValue([
+      { key: 'ph_1', name: '尽职调查', acceptance: '', open: true, startDate: '', folders: [], deliverables: [] },
+    ])
+    apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) => {
+      if (subpath === '') {
+        // 磁盘实况：两个收材料夹 + 办案（空）+ 老口径的 1-尽职调查（与它们平级）
+        return Promise.resolve(folderEntries([...ROOTS, { name: '1-尽职调查', file_count: 1 }]))
+      }
+      if (subpath === '1-尽职调查') {
+        return Promise.resolve(folderEntries([], [{ name: '《尽调报告》.pdf', subpath: '1-尽职调查/《尽调报告》.pdf' }]))
+      }
+      return Promise.resolve(folderEntries())
+    })
+    const { result } = render()
+    await waitFor(() => expect(result.current.tree[0]?.deliverables).toHaveLength(1))
+    const paths = apiMock.listFolderEntries.mock.calls.map((c) => c[2])
+    expect(paths).toContain('1-尽职调查')
+    expect(paths).not.toContain('3-办案/1-尽职调查')
   })
 
   it('阶段目录里的文件进交付物，且顶掉同名计划项', async () => {
@@ -136,9 +200,11 @@ describe('交付物：按目录名读文件', () => {
     ])
     apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
       Promise.resolve(
-        subpath === '1-尽职调查'
-          ? folderEntries([], [{ name: '《尽调报告》.pdf', subpath: '1-尽职调查/《尽调报告》.pdf' }])
-          : folderEntries(),
+        subpath === ''
+          ? folderEntries(ROOTS)
+          : subpath === '3-办案/1-尽职调查'
+            ? folderEntries([], [{ name: '《尽调报告》.pdf', subpath: '3-办案/1-尽职调查/《尽调报告》.pdf' }])
+            : folderEntries(),
       ),
     )
     const { result } = render()
@@ -146,8 +212,8 @@ describe('交付物：按目录名读文件', () => {
     const names = result.current.tree[0]!.deliverables.map((d) => d.name)
     // 同名计划项被真实文件顶掉，未撞名的计划项保留（书名号在 splitVersion 里保留）
     expect(names).toContain('《另案报告》')
-    const real = result.current.tree[0]!.deliverables.find((d) => d.id === 'file:1-尽职调查/《尽调报告》.pdf')
-    expect(real).toMatchObject({ planned: false, subpath: '1-尽职调查/《尽调报告》.pdf' })
+    const real = result.current.tree[0]!.deliverables.find((d) => d.id === 'file:3-办案/1-尽职调查/《尽调报告》.pdf')
+    expect(real).toMatchObject({ planned: false, subpath: '3-办案/1-尽职调查/《尽调报告》.pdf' })
     expect(result.current.tree[0]!.deliverables.some((d) => d.id === 'plan')).toBe(false)
     expect(result.current.tree[0]!.deliverables.some((d) => d.id === 'keep')).toBe(true)
   })

@@ -55,6 +55,13 @@ function setup(over: Partial<Parameters<typeof PhaseListCard>[0]> = {}) {
     onSave: vi.fn(),
     onOpenDeliverable: vi.fn(),
     onDraftInto: vi.fn(),
+    /* 阶段根：默认已认到「办案」，与真实非诉项目一致 */
+    stageRoot: '3-办案' as string | null,
+    stageRootCandidates: [
+      { name: '1-律师资料', subpath: '1-律师资料' },
+      { name: '3-办案', subpath: '3-办案' },
+    ],
+    onChangeStageRoot: vi.fn(),
     ...over,
   }
   const view = render(<PhaseListCard tree={TREE} {...handlers} />)
@@ -69,7 +76,20 @@ describe('卡片头', () => {
   it('标题与操作提示', () => {
     setup()
     expect(screen.getByText('阶段与交付物')).toBeTruthy()
-    expect(screen.getByText('双击改名 · 与合同文件夹同步')).toBeTruthy()
+    expect(screen.getByText('双击改名 · 目录名即文件夹名')).toBeTruthy()
+  })
+
+  it('阶段根下拉：默认选「办案」，候选来自根层目录，选了就上报', () => {
+    const { onChangeStageRoot } = setup()
+    const select = screen.getByLabelText('阶段所在目录') as HTMLSelectElement
+    expect(select.value).toBe('3-办案')
+    expect(within(select).getByText('自动（找「办案」目录）')).toBeTruthy()
+    expect(within(select).getByText('1-律师资料')).toBeTruthy()
+    fireEvent.change(select, { target: { value: '1-律师资料' } })
+    expect(onChangeStageRoot).toHaveBeenCalledWith('1-律师资料')
+    // 选回「自动」= null（hook 里回落到自动识别）
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onChangeStageRoot).toHaveBeenLastCalledWith(null)
   })
 
   it('读数条就在表头上：5 个数字全部由同一棵阶段树数出', () => {
@@ -121,9 +141,17 @@ describe('空态', () => {
     expect(screen.getByText('正在读取阶段…')).toBeTruthy()
   })
 
-  it('无阶段且不读取中时引导两种起手方式', () => {
+  it('无阶段且不读取中时引导两种起手方式（在阶段根目录下建）', () => {
     setup({ tree: [] })
     expect(screen.getByText(/这份专项还没有阶段/)).toBeTruthy()
+    // 文案要说清建在哪一层，否则律师会去合同根下建（那只会多出两个"阶段"）
+    expect(screen.getByText(/在「3-办案」下按「序号-阶段名」建子文件夹/)).toBeTruthy()
+  })
+
+  it('认不出「办案」目录时不猜阶段，改为让律师指定', () => {
+    setup({ tree: [], stageRoot: null })
+    expect(screen.getByText(/没找到「办案」目录/)).toBeTruthy()
+    expect(screen.queryByText(/这份专项还没有阶段/)).toBeNull()
   })
 })
 

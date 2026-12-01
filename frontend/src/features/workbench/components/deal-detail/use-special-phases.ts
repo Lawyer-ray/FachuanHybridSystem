@@ -6,17 +6,33 @@ import { errMessage } from '@/lib/errors'
 
 import { getContractStages, listFolderEntries, putContractStages, type FolderOwnerKind } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
-import { buildDeliverables, buildPhases, phaseFromFolder, type FolderKid } from './special-phases'
+import { looksLikeCaseFolder, stripOrderPrefix } from './service-items'
+import { buildDeliverables, buildPhases, FOLDER_KEY_PREFIX, phaseFromFolder, type FolderKid } from './special-phases'
 import { derivePhaseStates } from './special-phase-state'
 import {
   flattenTree,
   folderNameOf,
   normalizeTree,
+  type FlatPhase,
   type PhaseDeliverable,
   type PhaseNode,
 } from './special-phase-tree'
 
-/** 编号 + 名称 → 合同文件夹相对路径（与 `folderNameOf` 同一口径） */
+/**
+ * 阶段 → 它在合同文件夹里的目录（相对合同文件夹根，`3-办案/1-尽职调查`）。
+ *
+ * 扫描兜底出来的节点，key 里就带着**真实**目录路径（`folder:<subpath>`）——律师
+ * 建的可能叫「尽调」而不是「1-尽职调查」，按编号派生会读空，只有真实路径才读
+ * 得到里面的文件。结构化阶段的目录可能还没建，按 `<目录前缀>/<编号>-<名称>` 派生。
+ *
+ * `dirRoot` 为 null 时就是**合同根口径**（不加前缀）：没认到「办案」目录，
+ * 或该合同的阶段目录确实建在根层（见 `dirRoot` 那个 memo 里老数据的判据）。
+ */
+function dirOfNode(item: FlatPhase, dirRoot: string | null): string {
+  if (item.node.key.startsWith(FOLDER_KEY_PREFIX)) return item.node.key.slice(FOLDER_KEY_PREFIX.length)
+  return folderNameOf(item, dirRoot)
+}
+
 /**
  * 把本地树的 `open` 状态搬到新树上（按 key 对齐）。
  *
@@ -47,9 +63,18 @@ function keepOpenState(local: PhaseNode[], remote: PhaseNode[]): PhaseNode[] {
  * **阶段从哪来**：`GET /contracts/contracts/{id}/stages`（api/stages.ts）。端点
  * 未上线时读失败 → 空树，律师仍可设计阶段（本地 state 跑通 UI，写回失败只提示）。
  *
- * **交付物从哪来**：合同文件夹。阶段即文件夹（`<编号>-<阶段名>/`），阶段目录里的
- * 文件就是实际交付物。这不是过渡方案而是领域事实——律师在系统外改目录后刷新即
- * 同步，右栏「合同文件夹」与左侧阶段树共享同一来源（`folderNameOf`）。
+ * **交付物从哪来**：阶段根目录（**「办案」**，不是合同根）。阶段即文件夹
+ * （`<阶段根>/<编号>-<阶段名>/`），目录里的文件就是实际交付物。这不是过渡方案
+ * 而是领域事实——律师在系统外改目录后刷新即同步。
+ *
+ * **为什么只认办案子树**（2026-12 用户报）：原先把**合同根**的目录当阶段，于是
+ * `1-律师资料` / `2-客户资料` 也上了阶段表，读数变成「3 个阶段、0 个交付物」——
+ * 那张表与右栏「合同文件夹」读的是同一批目录，两处平铺同一份清单，谁也不是
+ * 「这个项目走到哪一步」。收材料的那几夹属于「材料」，不属于「阶段」。
+ *
+ * **认不出办案目录时不猜**：不再把根层任意目录升成阶段，而是 `stageRoot = null`，
+ * 由卡头下拉让律师指定（候选 = 根层目录，`looksLikeCaseFolder` 只用来预选）。
+ * 「猜错」的代价是整个阶段表读错目录且失败静默（`retry: false` → 全空态）。
  *
  * **目录读取并行、失败静默**：每级阶段一个 folder-entries 请求（5 个阶段就是 5 个），
  * 取不到（律师还没建该目录 / 端点不可用）就是空态，不报错也不阻塞阶段表。
@@ -63,11 +88,40 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
     retry: false,
   })
 
-  /** 根层目录：结构化阶段为空时用它兜底（律师可能已经按「序号-阶段名」建好了目录） */
+  /** 根层目录：① 找「办案」目录 ② 给卡头下拉当候选（律师手动指定阶段根） */
   const rootQuery = useQuery({
     queryKey: workbenchKeys.folderEntriesItem(kind, ownerId ?? 0, ''),
     queryFn: () => listFolderEntries(kind, ownerId!, ''),
     enabled: ownerId !== null,
+    staleTime: 30_000,
+    retry: false,
+  })
+
+  const rootFolders = useMemo(() => (rootQuery.data?.folders ?? []) as FolderKid[], [rootQuery.data])
+
+  /**
+   * 律师手动指定的阶段根目录（null = 自动认「办案」）。
+   *
+   * 与事项源目录同口径（`useServiceItems` 的 `sourceSubpath`）：不入库，刷新回到
+   * 自动。存这里而不是页面 state，是因为**只有这个 hook 知道怎么用**——页面拿到
+   * 的 `tree` 已经是按它算好的结果，没必要多一条上下传递。
+   */
+  const [manualRoot, setStageRoot] = useState<string | null>(null)
+
+  /** 自动识别：根层第一个名字像「办案」的目录（与常法事项流共用一个判据） */
+  const autoRoot = useMemo(
+    () => rootFolders.find((f) => looksLikeCaseFolder(f.name))?.subpath ?? null,
+    [rootFolders],
+  )
+  /** 实际使用的阶段根：手动优先，否则自动；都没有就是 null（页面让律师指定） */
+  const stageRoot = manualRoot ?? autoRoot
+
+  /** 阶段根的子目录 = 目录兜底的阶段骨架（只在结构化阶段为空时用） */
+  const rootKidsQuery = useQuery({
+    /* 带自己的尾缀：stageRoot 为 null 时不能与上面那条根层 key 撞成同一个 query */
+    queryKey: [...workbenchKeys.folderEntriesItem(kind, ownerId ?? 0, stageRoot ?? ''), 'stage-kids'],
+    queryFn: () => listFolderEntries(kind, ownerId!, stageRoot!),
+    enabled: ownerId !== null && stageRoot !== null,
     staleTime: 30_000,
     retry: false,
   })
@@ -77,20 +131,42 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
   const [saving, setSaving] = useState(false)
 
   const folderPhases = useMemo(
-    () => buildPhases((rootQuery.data?.folders ?? []) as FolderKid[]),
-    [rootQuery.data],
+    () => (stageRoot ? buildPhases((rootKidsQuery.data?.folders ?? []) as FolderKid[]) : []),
+    [stageRoot, rootKidsQuery.data],
   )
+
+  const remoteTree = useMemo(() => normalizeTree(stagesQuery.data ?? []), [stagesQuery.data])
 
   const baseTree = useMemo(() => {
     if (localTree) return localTree
-    const remote = normalizeTree(stagesQuery.data ?? [])
-    // 结构化阶段为空、但文件夹里认得出阶段目录 → 用目录兜底，页面不至于空白
-    return remote.length > 0 ? remote : folderPhases.map(phaseFromFolder)
-  }, [localTree, stagesQuery.data, folderPhases])
+    // 结构化阶段为空、且办案目录下认得出阶段目录 → 用目录兜底，页面不至于空白
+    return remoteTree.length > 0 ? remoteTree : folderPhases.map(phaseFromFolder)
+  }, [localTree, remoteTree, folderPhases])
+
+  /**
+   * 目录前缀：一般是阶段根（`3-办案`），**老数据可能是空**。
+   *
+   * 阶段目录曾经直接建在合同根下（`1-尽职调查` 与 `1-律师资料` 平级）。若合同根里
+   * 认得出这些阶段名、【而阶段根下一个都认不出，就按根层口径读——否则这类合同一升级
+   * 就整屏变空（文件还在盘上，只是路径少了一层）。
+   *
+   * 判据是**目录名里含哪个阶段名**，不是“看着像阶段”：两边都认得出时以新口径
+   * （办案下）为准，两边都认不出（阶段刚设计、目录还没建）也按新口径。
+   */
+  const dirRoot = useMemo(() => {
+    if (!stageRoot) return null
+    const names = flattenTree(remoteTree).map((item) => item.node.name)
+    if (names.length === 0) return stageRoot
+    const hit = (folders: FolderKid[]) =>
+      folders.some((f) => names.some((n) => stripOrderPrefix(f.name).includes(n)))
+    const atStageRoot = hit(rootKidsQuery.data?.folders ?? [])
+    const atContractRoot = hit(rootFolders.filter((f) => f.subpath !== stageRoot))
+    return atContractRoot && !atStageRoot ? null : stageRoot
+  }, [stageRoot, remoteTree, rootKidsQuery.data, rootFolders])
 
   const dirs = useMemo(
-    () => flattenTree(baseTree).map(folderNameOf),
-    [baseTree],
+    () => flattenTree(baseTree).map((item) => dirOfNode(item, dirRoot)),
+    [baseTree, dirRoot],
   )
 
   const fileQueries = useQueries({
@@ -118,7 +194,8 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
   const refetch = useCallback(() => {
     void stagesQuery.refetch()
     void rootQuery.refetch()
-  }, [stagesQuery, rootQuery])
+    void rootKidsQuery.refetch()
+  }, [stagesQuery, rootQuery, rootKidsQuery])
 
   /**
    * 保存阶段树：先落本地（UI 立即生效，不等网络），再试后端。
@@ -160,9 +237,15 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
 
   return {
     tree,
+    /** 阶段所在的目录（自动认「办案」或律师指定）；null = 还没找到，页面让律师指定 */
+    stageRoot,
+    /** 根层目录候选（卡头「换个目录」下拉） */
+    rootCandidates: rootFolders,
+    /** 手动指定阶段根目录（null 回到自动） */
+    setStageRoot,
     /** 阶段接口读失败的原因（页面据此提示「接口暂不可用，改动仅在本页」） */
     stagesError: stagesQuery.error ? errMessage(stagesQuery.error, '合同阶段接口暂不可用') : null,
-    isLoading: stagesQuery.isLoading || rootQuery.isLoading,
+    isLoading: stagesQuery.isLoading || rootQuery.isLoading || rootKidsQuery.isLoading,
     saving,
     saveStages,
     /** 只改本地（展开/折叠），不落库 */

@@ -22,7 +22,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({
   params: { id: '318' } as { id: string | undefined },
   page: {} as Record<string, unknown>,
-  special: { tree: [] as unknown[], saving: false, isLoading: false, stagesError: null, setTreeLocal: vi.fn(), saveStages: vi.fn() },
+  special: {
+    tree: [] as unknown[],
+    saving: false,
+    isLoading: false,
+    stagesError: null,
+    stageRoot: '3-办案' as string | null,
+    rootCandidates: [] as unknown[],
+    setStageRoot: vi.fn(),
+    setTreeLocal: vi.fn(),
+    saveStages: vi.fn(),
+  },
   svc: { items: [] as unknown[], sourceSubpath: '3-办案', candidates: [] as unknown[], isLoading: false },
   netWidth: 1440,
   toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
@@ -197,7 +207,17 @@ beforeEach(() => {
   vi.clearAllMocks()
   h.params = { id: '318' }
   h.page = basePage()
-  h.special = { tree: [], saving: false, isLoading: false, stagesError: null, setTreeLocal: vi.fn(), saveStages: vi.fn() }
+  h.special = {
+    tree: [],
+    saving: false,
+    isLoading: false,
+    stagesError: null,
+    stageRoot: '3-办案',
+    rootCandidates: [],
+    setStageRoot: vi.fn(),
+    setTreeLocal: vi.fn(),
+    saveStages: vi.fn(),
+  }
   h.svc = { items: [], sourceSubpath: '3-办案', candidates: [], isLoading: false }
   h.netWidth = 1440
 })

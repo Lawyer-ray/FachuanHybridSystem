@@ -80,7 +80,25 @@ describe('treeStats / 文案', () => {
 describe('folderNameOf：合同文件夹目录名由阶段树派生', () => {
   it('`<编号>-<阶段名>`，子阶段带 `3.1-` 前缀；改名后同步', () => {
     const tree = [node('尽调'), node('文件起草', [], [node('职工安置文书')])]
-    expect(flattenTree(tree).map(folderNameOf)).toEqual(['1-尽调', '2-文件起草', '2.1-职工安置文书'])
+    expect(flattenTree(tree).map((i) => folderNameOf(i))).toEqual(['1-尽调', '2-文件起草', '2.1-职工安置文书'])
+  })
+
+  it('给了阶段根（「办案」目录）就在它下面算，尾部斜杠不重复', () => {
+    const tree = [node('尽调'), node('文件起草', [], [node('职工安置文书')])]
+    expect(flattenTree(tree).map((i) => folderNameOf(i, '3-办案'))).toEqual([
+      '3-办案/1-尽调',
+      '3-办案/2-文件起草',
+      '3-办案/2.1-职工安置文书',
+    ])
+    expect(flattenTree(tree).map((i) => folderNameOf(i, '3-办案/'))).toEqual([
+      '3-办案/1-尽调',
+      '3-办案/2-文件起草',
+      '3-办案/2.1-职工安置文书',
+    ])
+  })
+
+  it('没给阶段根就退回合同根口径（老数据：阶段目录直接建在根下）', () => {
+    expect(folderNameOf(flattenTree([node('尽调')])[0]!, null)).toBe('1-尽调')
   })
 })
 
