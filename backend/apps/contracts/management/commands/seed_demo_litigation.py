@@ -484,7 +484,7 @@ class Command(BaseCommand):
         ]
         segs: list[dict[str, Any]] = []
         for index, (start, end, title) in enumerate(SCAN_SEGMENT_SPECS):
-            is_p29 = start <= 29 <= end
+            is_p33 = start <= 33 <= end
             seg: dict[str, Any] = {
                 "id": f"seg-{index}",
                 "t": title,
@@ -492,7 +492,7 @@ class Command(BaseCommand):
                 "fnAuto": None,
                 "refs": [{"mi": 0, "p": page} for page in range(start, end + 1)],
                 "manual": False,
-                "confidence": 0.72 if is_p29 else 0.99,
+                "confidence": 0.72 if is_p33 else 0.99,
             }
             if index == 0:
                 seg["md"] = (
@@ -522,36 +522,61 @@ class Command(BaseCommand):
                         "rect": {"x": 0.10, "y": 0.62, "w": 0.80, "h": 0.055, "approx": False, "precision": "exact"},
                     },
                 ]
-            elif is_p29:
-                # 第 29 页微信聊天记录：双引擎在此页金额行产生 386,000 vs 368,000 分歧，供现场行级核验
+            elif is_p33:
+                # 双引擎金额分歧挂在第 33 页：真实 PDF 里 386,000 出现于 P16/P17/P33/P39/P40，
+                # 其中只有 P33（微信聊天记录第 5 部分）同时是「对账金额」与「微信证据」的交点。
+                # 锚点 rect 全部按 pymupdf 取到的真实文本行 bbox 归一化，不再用拍脑袋的固定坐标——
+                # 原来的 P29 是 2026 年 2 月询价对话，根本没有 386,000，框与字对不上一眼就假。
                 seg["reviewFlag"] = "low_confidence"
                 seg["reviewFlagLabel"] = "双引擎金额分歧 · 建议复核"
                 seg["md"] = (
-                    "## 微信聊天记录（第 1 部分 · P29）\n\n"
-                    "- 梁淑贞：上个月的货款还差多少？\n"  # privacy-allow
-                    "- 何锦荣：我让财务核一下，明天回你。\n"  # privacy-allow
-                    "- 何锦荣：核完了，欠款 386,000 元。\n"  # privacy-allow
-                    "- 梁淑贞：折让那 8000 要扣掉吗？\n"  # privacy-allow
-                    "- 何锦荣：扣吧，扣完我这边走付款流程。"  # privacy-allow
+                    "## 微信聊天记录（第 5 部分 · P33）\n\n"
+                    "- [2026-05-22 10:15] 梁淑贞：对账单发您邮箱了，三个结算期一共386,000。\n"  # privacy-allow
+                    "- [2026-05-22 11:32] 梁淑贞：发票我20号已经开了，三张，您让财务认证一下。\n"  # privacy-allow
+                    "- [2026-06-12 10:00] 梁淑贞：何总，第二期这个月15号也到期了。\n"  # privacy-allow
+                    "- [2026-06-20 10:05] 梁淑贞：第二期也到期了，何总这边一共386,000了。\n"  # privacy-allow
+                    "- [2026-06-20 15:22] 何锦荣：知道了，这个月先给3万，剩下的下个月。\n"  # privacy-allow
+                    "- [2026-06-28 11:08] 梁淑贞：何总，收到3万了，谢谢。剩下的什么时候？"  # privacy-allow
                 )
                 seg["blocks"] = [
                     {
-                        "page": 29,
+                        "page": 33,
                         "type": "text",
-                        "text": "梁淑贞：上个月的货款还差多少？",  # privacy-allow
-                        "rect": {"x": 0.11, "y": 0.34, "w": 0.62, "h": 0.038, "approx": False, "precision": "exact"},
+                        "text": "对账单发您邮箱了，三个结算期一共386,000。",  # privacy-allow
+                        "rect": {
+                            "x": 0.0996,
+                            "y": 0.1879,
+                            "w": 0.3533,
+                            "h": 0.0126,
+                            "approx": False,
+                            "precision": "exact",
+                        },
                     },
                     {
-                        "page": 29,
+                        "page": 33,
                         "type": "text",
-                        "text": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
-                        "rect": {"x": 0.11, "y": 0.44, "w": 0.66, "h": 0.042, "approx": False, "precision": "exact"},
+                        "text": "发票我20号已经开了，三张，您让财务认证一下。",  # privacy-allow
+                        "rect": {
+                            "x": 0.0999,
+                            "y": 0.2828,
+                            "w": 0.3854,
+                            "h": 0.0127,
+                            "approx": False,
+                            "precision": "exact",
+                        },
                     },
                     {
-                        "page": 29,
+                        "page": 33,
                         "type": "text",
-                        "text": "何锦荣：扣吧，扣完我这边走付款流程。",  # privacy-allow
-                        "rect": {"x": 0.11, "y": 0.54, "w": 0.68, "h": 0.038, "approx": False, "precision": "exact"},
+                        "text": "第二期也到期了，何总这边一共386,000了。",  # privacy-allow
+                        "rect": {
+                            "x": 0.1011,
+                            "y": 0.5680,
+                            "w": 0.3365,
+                            "h": 0.0125,
+                            "approx": False,
+                            "precision": "exact",
+                        },
                     },
                 ]
             segs.append(seg)
@@ -581,45 +606,52 @@ class Command(BaseCommand):
             {
                 "k": "争议标的",
                 "v": "374,928.87 元（本金 348,000 + 违约金 26,928.87）",
-                "src": "微信对账 P29 + 折让协议 P38",
-                "srcRef": {"mi": 0, "p": 29, "rect": {"x": 0.11, "y": 0.44, "w": 0.66, "h": 0.042}},
+                "src": "微信对账 P33 + 折让协议 P38",
+                "srcRef": {"mi": 0, "p": 33, "rect": {"x": 0.0996, "y": 0.1879, "w": 0.3533, "h": 0.0126}},
                 "ph": "金额",
             },
         ]
+        # 绿框贴着真实文本行（pymupdf bbox）；琥珀框**不是**别处的另一个数字，而是同一行上
+        # 偏了一丝的双引擎框——两个 OCR 引擎读同一行得出不同数值，框本来就该几乎重合。
+        # 真实 PDF 里没有 368,000，它是演示里 PaddleOCR-VL 的误读结果，所以只做微量偏移，
+        # 绝不挪到别的行（挪过去就是在图上编一个不存在的行）。
         engine_disagreements = [
             {
-                "page_no": 29,
+                "page_no": 33,
                 "kind": "char",
                 "severity": "high",
                 "anchor_hit": True,
                 "similarity": 0.91,
-                "context": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
+                "context": "对账单发您邮箱了，三个结算期一共386,000。",  # privacy-allow
                 "variants": [
                     {
                         "engine": "mineru",
-                        "text": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
-                        "full_text": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
+                        "text": "对账单发您邮箱了，三个结算期一共386,000。",  # privacy-allow
+                        "full_text": "对账单发您邮箱了，三个结算期一共386,000。",  # privacy-allow
                     },
                     {
                         "engine": "paddleocr_vl",
-                        "text": "何锦荣：核完了，欠款 368,000 元。",  # privacy-allow
-                        "full_text": "何锦荣：核完了，欠款 368,000 元。",  # privacy-allow
+                        "text": "对账单发您邮箱了，三个结算期一共368,000。",  # privacy-allow
+                        "full_text": "对账单发您邮箱了，三个结算期一共368,000。",  # privacy-allow
                     },
                 ],
                 "blocks": [
                     {
                         "engine": "mineru",
-                        "page_no": 29,
-                        "text": "欠款 386,000 元",
-                        "rect": {"x": 0.11, "y": 0.44, "w": 0.66, "h": 0.042, "approx": False},
+                        "page_no": 33,
+                        "text": "一共386,000。",
+                        "rect": {"x": 0.0996, "y": 0.1879, "w": 0.3533, "h": 0.0126, "approx": False},
                         "block_type": "text",
                         "approx": False,
                     },
+                    # 琥珀框只圈「金额那一段」，不圈整行：两个引擎的**行框**在这一行上
+                    # 几乎重合，若两个框一样大，它们的文字标签会叠在同一处、糊成一片乱码。
+                    # 框住 token 也是 OCR 引擎真实会返回的形状（数字单独一个 box）。
                     {
                         "engine": "paddleocr_vl",
-                        "page_no": 29,
-                        "text": "欠款 368,000 元",
-                        "rect": {"x": 0.105, "y": 0.442, "w": 0.67, "h": 0.046, "approx": False},
+                        "page_no": 33,
+                        "text": "一共368,000。",
+                        "rect": {"x": 0.3470, "y": 0.1876, "w": 0.1100, "h": 0.0130, "approx": False},
                         "block_type": "text",
                         "approx": False,
                     },

@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { DEMO_STEPS } from './stations'
 import { DemoCuebar } from './DemoCuebar'
-import { disableDemoMode, enableDemoMode, setDemoMode } from './demo-mode'
+import { disableDemoMode, enableDemoMode, getDemoStepIndex, setDemoMode, setDemoStepIndex } from './demo-mode'
 
 function renderAt(path: string) {
   return render(
@@ -60,5 +60,35 @@ describe('DemoCuebar', () => {
     enableDemoMode()
     expect(renderAt('/demo/litigation').container.textContent).toBe('')
     expect(renderAt('/demo/live').container.textContent).toBe('')
+  })
+})
+
+describe('步号反推（主持人手动跳页后遥控条自己对齐）', () => {
+  // 为什么要单测这一条：它只在「主持人手动点菜单」这条路径上生效，单靠空格推进的
+  // 彩排永远走不到；而它一旦写错，就会把按空格推进的一步反推回去（见组件里的 ref 注释）。
+  it('落回已走过的真实页面时，步号按 URL 反推而不是停在旧值', async () => {
+    enableDemoMode()
+    setDemoStepIndex(5) // 假装主持人已经在第 6 步
+    const { container } = renderAt('/projects/42?demoSection=evidence')
+    await Promise.resolve()
+    expect(container.textContent).toContain(`6/${DEMO_STEPS.length}`)
+    expect(getDemoStepIndex()).toBe(5)
+  })
+
+  it('query 不同就不算同一步：/projects?oaBot=1 应认领第 4 步（OA 回填机器人）', async () => {
+    enableDemoMode()
+    setDemoStepIndex(12)
+    const { container } = renderAt('/projects?oaBot=1')
+    await Promise.resolve()
+    expect(container.textContent).toContain(`4/${DEMO_STEPS.length}`)
+  })
+
+  it('认领不到任何一步时保持原步号（不退回第 1 步）', async () => {
+    enableDemoMode()
+    setDemoStepIndex(9)
+    const { container } = renderAt('/some/unknown/page')
+    await Promise.resolve()
+    expect(container.textContent).toContain(`10/${DEMO_STEPS.length}`)
+    expect(getDemoStepIndex()).toBe(9)
   })
 })

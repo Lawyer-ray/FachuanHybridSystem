@@ -1350,6 +1350,7 @@ def _seed_automation_reports(primary_contract: Any, primary_case: Any, lawyer: A
 def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
     """预置真实已完成的法院短信记录（供首页真 CourtSmsFlowDialog 打开）与 OA 每日回填机器人。"""
     from apps.automation.models import CourtSMS, CourtSMSStatus, CourtSMSType
+    from apps.cases.models import CaseLog
     from apps.contracts.models.contract_oa_backfill_bot import ContractOaBackfillBot
 
     media_root = Path(settings.MEDIA_ROOT)
@@ -1374,8 +1375,23 @@ def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
         ],
         pages=1,
     )
+    # 短信必须挂一条真实 CaseLog：首页弹窗底部「记一笔」靠 source.case_log_id 判日期归属，
+    # 只填 case 不填 case_log 时 date_capture_service 会直接跳过识别并回「无案件日志」。
+    # 正文只写这两份送达文书自己载明的事实（案号/立案日/预交金额与期限），不编开庭日期——
+    # 开庭提醒由 _seed_reminders 另行锚定到演示当天，写死一个日期会与它互相矛盾。
+    case_log, _ = CaseLog.objects.get_or_create(
+        case=primary_case,
+        actor=lawyer,
+        content=(
+            "收到广州市黄埔区人民法院电子送达的《受理案件通知书》《交纳诉讼费用通知书》："
+            "（2026）粤0112民初10427号已于 2026-12-08 立案受理（原告广州恒晟五金制品有限公司、"  # privacy-allow
+            "被告佛山市顺德区雅居家具制造有限公司，买卖合同纠纷），应于送达之日起 7 日内预交"  # privacy-allow
+            "案件受理费 6,923.93 元（简易程序减半收取）。"
+        ),
+        defaults={"event_date": date(2026, 12, 8)},
+    )
     now = timezone.now()
-    CourtSMS.objects.get_or_create(
+    court_sms, _ = CourtSMS.objects.get_or_create(
         delivery_event_key="demo-litigation-sms-20261208-main",
         defaults={
             "content": (
@@ -1390,6 +1406,7 @@ def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
             "document_file_paths": [str(p1), str(p2)],
             "status": CourtSMSStatus.COMPLETED,
             "case": primary_case,
+            "case_log": case_log,
             "notification_results": {
                 "wechat_local": {
                     "success": True,
@@ -1402,6 +1419,11 @@ def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
             },
         },
     )
+    # 非 --reset 重跑时本条短信已在库里（旧种子没挂 case_log），就地补挂空值；
+    # 不整行覆盖，免得把演示中手工调过的状态打回原样
+    if court_sms.case_log_id is None:
+        court_sms.case_log = case_log
+        court_sms.save(update_fields=["case_log", "updated_at"])
 
     ContractOaBackfillBot.objects.get_or_create(
         owner=lawyer,

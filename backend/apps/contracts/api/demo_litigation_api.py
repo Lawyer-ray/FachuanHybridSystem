@@ -41,6 +41,8 @@ class DemoRunOut(Schema):
     records: list[dict[str, Any]] | None = None
     filename: str | None = None
     folder_path: str | None = None
+    receipt: str | None = None
+    archive_records: list[dict[str, Any]] | None = None
 
 
 @router.post("/auto-login", auth=None, response=DemoAutoLoginOut)
@@ -59,7 +61,7 @@ def get_demo_context(request: HttpRequest) -> dict[str, Any]:
 
 @router.post("/run/{action}", auth=JWTOrSessionAuth(), response=DemoRunOut)
 def run_demo_action(request: HttpRequest, action: str) -> dict[str, Any]:
-    """执行 20 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。"""
+    """执行 16 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。"""
     service = DemoLitigationService()
     # Django 的 HttpRequest 没有 auth 属性（JWT 模式才挂），静态检查要显式 getattr
     user = getattr(request, "auth", None) or getattr(request, "user", None)

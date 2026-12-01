@@ -113,6 +113,24 @@ function inferCaseType(text: string): CaseType | null {
   return null
 }
 
+/**
+ * 项目名已经是一整句时的开场焦点：**不交给项目名输入框**。
+ *
+ * 建议下拉的渲染条件是「聚焦过 + 光标前有查询词」（`ProjectNameInput` 的 `open && keyword`）。
+ * 输入框里已经是一整句「甲诉乙买卖合同纠纷」时，光标落在句尾 → 所谓「查询词」就是整句 →
+ * 当事人库与案由词库都命中不了 → 下拉里只剩一行「没有匹配的当事人或案由」，正好压住下面
+ * 的「当事人」标题。演示预填（`/?demoAction=new-project`）走的就是这条路径，而且 React
+ * StrictMode 下挂载副作用会重跑一次、第二次才夺到焦点，此时值已经填好，必然弹出来。
+ *
+ * 所以修的是「开场谁拿焦点」，不是事后 blur：焦点落到 DialogContent 自己身上（Radix
+ * FocusScope 的容器，tabIndex=-1），焦点陷阱、Esc 关闭、Tab 进第一个输入框全部照旧。
+ */
+function focusDialogRatherThanName(event: Event) {
+  event.preventDefault()
+  const container = event.currentTarget
+  if (container instanceof HTMLElement) container.focus()
+}
+
 /** 空串 / 非数字 → null（金额允许空，但不把 NaN 写进库） */
 function toAmount(text: string): number | null {
   const trimmed = text.trim()
@@ -291,9 +309,16 @@ export function NewProjectDialog({
   const ourParty = parties.filter((p) => p.role === 'PRINCIPAL').map((p) => p.name).join('、')
   const otherParty = parties.filter((p) => p.role === 'OPPOSING').map((p) => p.name).join('、')
 
+  // 项目名里已经有整句内容（演示预填，或上次打开留下的输入）时不抢焦点，理由见上方
+  // focusDialogRatherThanName：空输入框照旧自动聚焦，打了字才开始查候选
+  const nameHasText = prefill != null || name.trim().length > 0
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[620px]">
+      <DialogContent
+        className="sm:max-w-[620px]"
+        onOpenAutoFocus={nameHasText ? focusDialogRatherThanName : undefined}
+      >
         <DialogHeader>
           <DialogTitle>新建项目</DialogTitle>
           <DialogDescription>当事人和案由从这个句子里认出来，利冲当场给结论。</DialogDescription>

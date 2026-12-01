@@ -5,7 +5,8 @@
  * - 只在 `getDemoMode() === 'step'` 且非 `/demo/litigation`、`/demo/live` 时渲染；
  * - `live` 模式下自动隐藏，保证业务真页面零演示条视觉干扰；
  * - 与 4:50 右下角倒计时协同：左侧留白、右侧预留倒计时悬浮空间，绝不重叠；
- * - 响应全局 `DEMO_SPACE_ADVANCE_EVENT`（按空格推进下一步），在真页面与控制台之间丝滑衔接。
+ * - 响应全局 `DEMO_SPACE_ADVANCE_EVENT`（按空格推进下一步），在真页面与控制台之间丝滑衔接；
+ * - 主持人自己用顶部菜单跳页时，按当前 URL 反推步号（见 `step-match.ts`），不靠手动对齐。
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -27,6 +28,7 @@ import {
   startTimerIfIdle,
 } from './demo-mode'
 import { DEMO_STEPS, resolveStepRoute, STATIONS, type Station } from './stations'
+import { matchStepIndexByLocation } from './step-match'
 
 export type { Station }
 
@@ -57,8 +59,23 @@ export function DemoCuebar() {
 }
 
 function DemoCuebarLive() {
+  const { pathname, search } = useLocation()
   const [stepIdx, setStepIdx] = useState<number>(() => Math.min(getDemoStepIndex(), DEMO_STEPS.length - 1))
   const [ctx, setCtx] = useState<DemoContext>(DEFAULT_DEMO_CONTEXT)
+
+  // 主持人手动跳页后，遥控条自己认领「这是第几步」：只写步号，不跳转、不改 URL。
+  //
+  // 锚点取 sessionStorage 里的步号，不取 `stepIdx` state，也不取 ref：
+  // · 写进依赖：按空格推进时 state 先变、页面后变，于是会用旧 URL 把刚推进的一步反推回去；
+  // · 用 ref 跨过依赖：ref 得在渲染期间赋值，`react-hooks/refs` 直接报错禁止。
+  // storage 与 state 始终是同一处写入的（见 navigateToStep），读它就是读当前步号。
+  useEffect(() => {
+    const anchor = Math.min(getDemoStepIndex(), DEMO_STEPS.length - 1)
+    const matched = matchStepIndexByLocation(pathname, search, DEMO_STEPS, anchor)
+    if (matched === null || matched === anchor) return
+    setStepIdx(matched)
+    setDemoStepIndex(matched)
+  }, [pathname, search])
 
   useEffect(() => {
     let alive = true

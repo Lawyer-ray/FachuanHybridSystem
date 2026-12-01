@@ -8,6 +8,8 @@
  *    - 倒计时未启动则立即启动；
  *    - 若处于演示 step 模式，派发 `DEMO_SPACE_ADVANCE_EVENT` 推进到下一步；
  *    - 否则若存在标记 `[data-demo-space-target]` 或当前焦点按钮，触发点击；
+ *    - 输入框里**正在打字**（聚焦后改过内容）时空格归输入框；只是被自动聚焦、
+ *      还没改过内容的输入框仍然推进演示（见 `isUntouchedEditable` 的原因说明）；
  * 4. 倒计时起点落 `localStorage`，跨静态页（intro/open-source）、控制台、真页面与多标签页无缝续接；
  * 5. live 模式下收起态兼作「回演示台」小圆点，不干扰业务页面视觉。
  */
@@ -52,6 +54,44 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function isInsideTimerControls(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.closest('[data-demo-timer-root="1"]') !== null
+}
+
+/** 聚焦时的内容快照挂在元素上，用于判断「聚焦之后到底有没有被改过」。 */
+const NATIVE_SPACE_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'range'])
+
+function stampBaseline(el: HTMLElement): void {
+  const editableValue = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? (el as HTMLInputElement).value : el.textContent
+  el.dataset.demoSpaceBaseline = editableValue ?? ''
+}
+
+/**
+ * 判断「这个输入框只是被自动聚焦，主持人还没碰过」。
+ *
+ * 为什么不能只判 `isEditableElement` 就 return：
+ * - 第 2 步的真实新建项目弹窗会自动聚焦案由输入框，此时按空格**完全没有反应**——
+ *   现场主持人只会以为键盘坏了，这是最难救的那种事故（2026-12-01 实跑复现）。
+ * - 反过来，无脑抢空格会让「正在输入」的人打不出空格。所以判据不是「是否聚焦」，
+ *   而是「聚焦之后有没有改过内容」：改过就归输入框，没改过就推进演示。
+ *
+ * 边界：
+ * - `SELECT` 永远不抢（空格在那里是展开下拉，语义固定）；
+ * - 只在演示 step/auto 模式下生效（见调用处），日常使用完全保持旧行为；
+ * - 首次聚焦若没来得及打快照（元素在监听器挂载前就聚焦了），按「没改过」处理，
+ *   因为 keydown 早于 input —— 此刻内容必然还是聚焦时的原样。
+ */
+function isUntouchedEditable(el: HTMLElement): boolean {
+  if (el.tagName === 'SELECT') return false
+  // 这些控件的空格是它自己的语义（勾选/单选/按下去），抢了就是改操作、不是推演示
+  if (el instanceof HTMLInputElement && NATIVE_SPACE_INPUT_TYPES.has(el.type)) return false
+  const current =
+    el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? (el as HTMLInputElement).value : el.isContentEditable ? (el.textContent ?? '') : null
+  if (current === null) return false
+  const baseline = el.dataset.demoSpaceBaseline
+  if (baseline === undefined) {
+    stampBaseline(el)
+    return true
+  }
+  return baseline === current
 }
 
 function triggerSpaceClickFallback(): void {
@@ -119,7 +159,15 @@ export function DemoCountdownOverlay() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code !== 'Space' && event.key !== ' ') return
       if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
-      if (isEditableElement(event.target)) return
+
+      const currentMode = getDemoMode()
+      const demoAdvancing = currentMode === 'step' || currentMode === 'auto'
+      if (isEditableElement(event.target)) {
+        // 非演示态：输入框里的空格永远归输入框（与旧行为一致）
+        if (!demoAdvancing) return
+        // 演示态：只有「真在打字」的输入框才让出空格，自动聚焦的空框照样推进
+        if (!(event.target instanceof HTMLElement) || !isUntouchedEditable(event.target)) return
+      }
       event.preventDefault()
 
       if (getTimerStartedAt() === null) {
@@ -128,8 +176,7 @@ export function DemoCountdownOverlay() {
         setNowMs(ts)
       }
 
-      const currentMode = getDemoMode()
-      if (currentMode === 'step' || currentMode === 'auto') {
+      if (demoAdvancing) {
         dispatchDemoSpaceAdvance()
       } else {
         triggerSpaceClickFallback()
@@ -138,6 +185,16 @@ export function DemoCountdownOverlay() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [spaceMode])
+
+  // 记住每个输入框「刚聚焦时」的内容，空格判据全靠它（capture：焦点事件不冒泡到 window 的冒泡阶段）
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      if (target instanceof HTMLElement && isEditableElement(target)) stampBaseline(target)
+    }
+    window.addEventListener('focusin', onFocusIn, true)
+    return () => window.removeEventListener('focusin', onFocusIn, true)
+  }, [])
 
   const elapsedSeconds = startedAt === null ? 0 : Math.floor((nowMs - startedAt) / 1000)
   const remaining = DEMO_COUNTDOWN_SECONDS - elapsedSeconds

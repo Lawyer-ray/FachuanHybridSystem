@@ -39,6 +39,14 @@ function wrap(ui: React.ReactElement) {
 
 const NAME = '甲商贸诉乙实业买卖合同纠纷'  // privacy-allow 虚构案名
 
+/** 演示第 2 步（`/?demoAction=new-project`）注入的那份预填：整句项目名 + 半风险收费 */
+const DEMO_PREFILL = {
+  name: '甲五金诉乙家具买卖合同纠纷',  // privacy-allow 虚构案名
+  feeMode: 'SEMI_RISK' as const,
+  fixedAmount: '18000',
+  riskRate: '10',
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   // 案由词库只给「买卖合同纠纷」：解析才能把「乙实业」和案由切开
@@ -225,5 +233,53 @@ describe('NewProjectDialog', () => {
 
     expect(screen.getByRole('button', { name: '刑事' }).getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: '劳动仲裁' }).getAttribute('aria-pressed')).toBe('false')
+  })
+})
+
+describe('开场焦点：预填不许替用户「输入」', () => {
+  // 建议下拉的渲染条件是「聚焦过 + 光标前有查询词」。预填的是整句项目名，光标一旦落进
+  // 输入框就落在句尾 → 整句成了查询词 → 必然 0 命中 → 弹出「没有匹配的当事人或案由」
+  // 压住「当事人」标题（演示第 2 步截图里的那个空下拉）。
+  it('预填态不抢焦点、不弹空建议下拉，利冲预检照常跑出双绿', async () => {
+    wrap(
+      <NewProjectDialog
+        open
+        onOpenChange={vi.fn()}
+        onCheckConflicts={api.onCheckConflicts}
+        prefill={DEMO_PREFILL}
+      />,
+    )
+
+    const input = screen.getByLabelText('项目名称') as HTMLInputElement
+    await waitFor(() => expect(input.value).toBe(DEMO_PREFILL.name))
+
+    // 焦点仍在弹窗内（无障碍焦点陷阱不倒退），只是没落到项目名输入框上
+    expect(document.activeElement).not.toBe(input)
+    expect(document.activeElement?.getAttribute('role')).toBe('dialog')
+    expect(screen.queryByText('没有匹配的当事人或案由')).toBeNull()
+
+    // 半风险收费与真实利冲预检都不受焦点策略影响：两个当事人各一枚绿色「无冲突」
+    expect(screen.getByRole('button', { name: '半风险收费' }).getAttribute('aria-pressed')).toBe('true')
+    const badges = await screen.findAllByText('无冲突', {}, { timeout: 3000 })
+    expect(badges.length).toBe(2)
+  })
+
+  it('用户真在输入框里敲字时，建议下拉照常出现', async () => {
+    api.searchClientSuggestions.mockResolvedValue([{ id: 7, label: '某商贸公司', hint: '已建档' }])
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} />)
+
+    const input = screen.getByLabelText('项目名称') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '甲商贸' } })
+    // 真实输入后光标在末尾；change 不会替光标说话，显式补一次
+    input.setSelectionRange(3, 3)
+    fireEvent.select(input)
+
+    expect(await screen.findByText('某商贸公司')).toBeTruthy()
+  })
+
+  it('项目名为空时照旧自动聚焦输入框（默认新建路径不受影响）', () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} />)
+
+    expect(document.activeElement).toBe(screen.getByLabelText('项目名称'))
   })
 })

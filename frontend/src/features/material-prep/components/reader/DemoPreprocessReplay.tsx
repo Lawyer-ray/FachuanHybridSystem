@@ -40,7 +40,7 @@ const PHASES: ReadonlyArray<{ key: ReplayPhase; step: string; label: string; des
     key: 'review',
     step: '4/4',
     label: '行级分歧人工复核',
-    desc: '已定位第 29 页双引擎金额分歧（386,000 vs 368,000），可直接在右栏点击「采用」或修改确认',
+    desc: '已定位第 33 页双引擎金额分歧（386,000 vs 368,000），可直接在右栏点击「采用」或修改确认',
   },
 ]
 
@@ -105,7 +105,8 @@ export function DemoPreprocessReplay({
       callbacksRef.current.onOpenMeta()
     }, 3_100)
 
-    // 4) 4.9s 后自动定位到 P29 双引擎分歧，激活真实红/绿框与右栏「采用」按钮
+    // 4) 4.9s 后自动定位到 P33 双引擎分歧（真实 PDF 里 386,000 的对账行在 P33，不是 P29），
+    //    激活真实红/绿框与右栏「采用」按钮
     const t3 = window.setTimeout(() => {
       setPhase('review')
       setRunning(false)
@@ -196,7 +197,7 @@ export function DemoPreprocessReplay({
               onClick={onOpenEngineDisagreements}
               className="rounded-[7px] border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-secondary"
             >
-              定位 P29 分歧
+              定位 P33 分歧
             </button>
             <button
               type="button"

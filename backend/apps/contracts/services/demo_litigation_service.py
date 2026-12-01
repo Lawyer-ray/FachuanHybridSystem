@@ -2,7 +2,8 @@
 
 做什么：
 1. 返回主演示案件/合同/材料包/一张网源/归档 PDF 的实时主键与地址（避免 --reset 后序列号变化导致前端硬编码 ID 失效）；
-2. 执行 20 步演示脚本里的 4 个轻量 `run` 动作（OA 立案回填 / 多 agent 打分 / 一张网收件箱同步 / 法院送达四步桥接），
+2. 执行 16 步演示脚本里的 5 个轻量 `run` 动作（生成合同 / OA 立案回填 / 多 agent 打分 /
+   一张网收件箱同步 / 法院送达四步桥接）与 1 个归档动作（OA 归档提交回执），
    每次 1.2–1.6s 可感知耗时并真实写入 `fachuan_demo`，让真页面轮询能直接看到变化；
 3. 查找并定位真实生成的 `5-Final案卷材料*.pdf`（或回退到 `4-案卷材料*.pdf`）供浏览器直览。
 
@@ -139,7 +140,7 @@ class DemoLitigationService:
         }
 
     def run_action(self, action: str, lawyer: Any) -> dict[str, Any]:
-        """执行 20 步演示脚本里的 `run` 动作。"""
+        """执行 16 步演示脚本里的 `run` 动作。"""
         self.ensure_demo_db()
         handlers = {
             "generate_contract": self._run_generate_contract,
@@ -147,6 +148,7 @@ class DemoLitigationService:
             "multi_agent_score": self._run_multi_agent_score,
             "court_inbox_sync": self._run_court_inbox_sync,
             "court_sms_bridge": self._run_court_sms_bridge,
+            "oa_archive_submit": self._run_oa_archive_submit,
         }
         handler = handlers.get(action)
         if handler is None:
@@ -347,6 +349,56 @@ class DemoLitigationService:
             "steps": ["解析材料", "匹配案件", "重命名归档", "发送通知"],
             "wechat_job_id": "WDJ-20261208-014",
             "records": records,
+        }
+
+    def _run_oa_archive_submit(self, _lawyer: Any) -> dict[str, Any]:
+        """把已生成的归档产物「提交」到律所 OA 归档并拿到回执。
+
+        真实能力边界（不许含糊）：本仓库**没有** OA 归档回传接口，连 `_run_oa_filing`
+        那套「BOT 登录 OA 建卷」也只真正写了一个案号字段。所以这一层只做两件真事：
+        ① 按 OA 归档包的形状，列出**磁盘上真实存在的**那几份归档产物（大小、谁是 Final）；
+        ② 给一个确定性回执号。它**不伪造 OA 侧状态、不写任何新库字段**。
+        接真 OA 的替换点就是本方法：把 `archive_records` 换成 OA 上传结果即可。
+
+        为什么回执号按案号派生而不是按时间随机：现场重复点同一个按钮必须得到同一个编号，
+        否则主持人点两次、屏幕上编号变了，反而暂馅。
+        """
+        time.sleep(1.2)
+        from apps.contracts.models import Contract
+
+        contract = Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
+        if contract is None:
+            raise HttpError(404, "主演示合同不存在，请先执行 make demo-seed")
+        final_pdf = self._locate_archive_pdf(contract)
+        if final_pdf is None:
+            raise HttpError(404, "归档卷宗尚未生成，请先执行 make demo-seed")
+
+        archive_records: list[dict[str, Any]] = []
+        archive_dir = self._get_archive_dir(contract)
+        if archive_dir is not None and archive_dir.exists():
+            # 同一前缀只留最新一份（regenerate 会在同目录累积多版），与 /context 口径一致
+            latest_by_prefix: dict[str, Path] = {}
+            for item in sorted(archive_dir.iterdir()):
+                if item.is_file():
+                    prefix = item.name.split("（", 1)[0].split("(", 1)[0]
+                    latest_by_prefix[prefix] = item
+            for item in sorted(latest_by_prefix.values(), key=lambda p: p.name):
+                archive_records.append(
+                    {
+                        "name": item.name,
+                        "size_kb": max(1, round(item.stat().st_size / 1024)),
+                        "is_final_pdf": item.name.startswith("5-Final") and item.suffix.lower() == ".pdf",
+                    }
+                )
+
+        receipt = f"OA-ARCH-{DEMO_OA_CASE_NUMBER.removeprefix('OA-')}-01"
+        return {
+            "summary": f"已推送 {len(archive_records)} 类归档包至律所 OA（案号 {DEMO_OA_CASE_NUMBER}），回执 {receipt}",
+            "receipt": receipt,
+            "archive_records": archive_records,
+            "stages": ["校验归档齐备", "打包结案归档包", "推送到律所 OA", "写回归档回执"],
+            "filename": final_pdf.name,
+            "folder_path": str(final_pdf.parent),
         }
 
     def _get_archive_dir(self, contract: Any) -> Path | None:

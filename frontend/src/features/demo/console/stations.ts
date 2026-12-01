@@ -6,7 +6,7 @@
  * 2. ② 新建与利冲：首页真 `NewProjectDialog` `/?demoAction=new-project`（半风险 18,000+10% + 实时利冲）
  * 3. ③ 合同与OA：真后端生成委托代理合同 + 律所 OA 立案 mock + 真 `/projects?oaBot=1` 每日案号回填机器人
  * 4. ④ AI起草：法穿 SI Copilot 律师-AI 交互起草起诉状 / 计算表 / 保全申请书
- * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 + P29 第 12 行行级回源
+ * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 + P33 第 6 行行级回源
  * 6. ⑥ 回传验真：真 `/material-prep?demoOpenVerify=1` 邮箱回传红标弹窗 + 15P vs 14P 六缺陷对比与四路合议
  * 7. ⑦ 一张网立案：真 `/bank-litigation/{caseId}?demoSection=court` + 1:1 真实代码一张网 6 步预览页（不代点提交）
  * 8. ⑧ 法院送达：真首页 `/?demoCourtSmsId={courtSmsId}` 法院短信五步流程弹窗 + 微信桌面端转发客户
@@ -21,6 +21,7 @@ export type DemoRunAction =
   | 'multi_agent_score'
   | 'court_inbox_sync'
   | 'court_sms_bridge'
+  | 'oa_archive_submit'
 
 export interface Station {
   id: string
@@ -106,7 +107,7 @@ export const STATIONS: Station[] = [
   {
     id: 'evidence',
     label: '⑤ 证据回源',
-    caption: '14 组证据清单与明细 · 精准回源定位原件第 29 页第 12 行',
+    caption: '14 组证据清单与明细 · 精准回源定位原件第 33 页第 6 行',
     cue: '14 组证据清单完整呈现，每一句证明目的都能借助预处理坐标精准回到原件那一行。',
     seconds: 24,
     path: `/projects/${DEMO_CONTRACT_ID}?demoSection=evidence`,
@@ -158,7 +159,7 @@ export const DEMO_STEPS: DemoStep[] = [
     id: 'prep-reader',
     stationId: 'prep',
     title: '真实预处理阅读器：歪页旋正 → 33 份 → 行级复核',
-    cue: '收到 45 页乱序扫描件，在真实三栏阅读器里点击自动分段：歪页自动旋正、拆成 15 类 33 份转 Markdown，并定位 P29 双引擎分歧由律师确认。',
+    cue: '收到 45 页乱序扫描件，在真实三栏阅读器里点击自动分段：歪页自动旋正、拆成 15 类 33 份转 Markdown，并定位 P33 双引擎分歧由律师确认。',
     action: 'goto',
     seconds: 34,
     routeTemplate: '/material-prep/{packId}?demoFlow=preprocess',
@@ -202,7 +203,7 @@ export const DEMO_STEPS: DemoStep[] = [
     id: 'ai-drafting-stage',
     stationId: 'drafting',
     title: '律师与 AI 交互起草起诉状 / 计算表 / 保全',
-    cue: '律师和法穿 SI Copilot 多轮交互，直接引用预处理 P1/P29/P38 坐标生成起诉状、计算明细表与保全申请书。',
+    cue: '律师和法穿 SI Copilot 多轮交互，直接引用预处理 P1/P33/P38 坐标生成起诉状、计算明细表与保全申请书。',
     action: 'reveal',
     seconds: 22,
     subview: 'drafting',
@@ -222,7 +223,7 @@ export const DEMO_STEPS: DemoStep[] = [
     stepNo: 7,
     id: 'evidence-anchor',
     stationId: 'evidence',
-    title: '行级回源核验：精准定位第 29 页第 12 行',
+    title: '行级回源核验：精准定位第 33 页第 6 行',
     cue: '得益于预处理带坐标的识别能力，证据清单的每一项依据都能一键高亮回到原件第几页第几行。',
     action: 'reveal',
     seconds: 12,
