@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { conflictAdvice, conflictBadgeText, conflictFallbackAdvice, conflictTier } from './conflict-domain'
+import {
+  conflictAdvice,
+  conflictBadgeText,
+  conflictFallbackAdvice,
+  conflictTier,
+  humanizeConflictReason,
+} from './conflict-domain'
 
 /**
  * 利冲展示档位的防漂移测试。
@@ -68,5 +74,28 @@ describe('兜底建议（advice 缺失时用）', () => {
     expect(conflictAdvice('block', '   ')).toBe(conflictFallbackAdvice('block'))
     expect(conflictAdvice('block', null)).toBe(conflictFallbackAdvice('block'))
     expect(conflictAdvice('block')).toBe(conflictFallbackAdvice('block'))
+  })
+})
+
+describe('降级原因翻成人话（humanizeConflictReason）', () => {
+  it('剥掉后端异常码前缀', () => {
+    expect(humanizeConflictReason('JTN_OA_COOKIE_MISSING: OA 登录态已失效，请重新扫码登录后再查利冲')).toBe(
+      'OA 登录态已失效，请重新扫码登录后再查利冲',
+    )
+  })
+
+  it('网络类错误不把异常类名甩给律师', () => {
+    expect(humanizeConflictReason('利冲接口调用失败：ConnectError')).toContain('连不上 OA')
+    expect(humanizeConflictReason('利冲接口调用失败：ConnectError')).not.toContain('ConnectError')
+  })
+
+  it('超时单独一句', () => {
+    expect(humanizeConflictReason('TimeoutException')).toContain('超时')
+  })
+
+  it('认不出的原因原样返回（不吞掉排障线索），空值给空串', () => {
+    expect(humanizeConflictReason('OA 返回了看不懂的东西')).toBe('OA 返回了看不懂的东西')
+    expect(humanizeConflictReason(null)).toBe('')
+    expect(humanizeConflictReason('  ')).toBe('')
   })
 })

@@ -16,7 +16,7 @@ import {
 import { listCauseDictionary, searchClientSuggestions } from '../../api/project-name'
 import { parseProjectName } from '../../project-name-parse'
 import { ProjectNameInput } from '../ProjectNameInput'
-import type { ConflictLookup, ConflictResultLike } from './ConflictPanel'
+import type { ConflictLookup, ConflictResultLike } from '../ConflictPanel'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
 import {
   PartyChips,

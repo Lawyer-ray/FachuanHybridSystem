@@ -55,6 +55,16 @@ export const CONTRACT_STATUS_OPTIONS: readonly EnumOption[] = [
   { value: 'archived', label: '已归档' },
 ]
 
+/**
+ * 当事人身份（后端 `PartyRole`）。合同当事人端点收的是**代码值**，
+ * GET 回来的 `role_label` 才是中文——与本文件其它枚举同一个坑。
+ */
+export const PARTY_ROLE_OPTIONS: readonly EnumOption[] = [
+  { value: 'PRINCIPAL', label: '委托人' },
+  { value: 'BENEFICIARY', label: '受益人' },
+  { value: 'OPPOSING', label: '对方当事人' },
+]
+
 /** 收费模式（后端 `FeeMode`，写接口要大写代码） */
 export const FEE_MODE_OPTIONS: readonly EnumOption[] = [
   { value: 'FIXED', label: '固定收费' },

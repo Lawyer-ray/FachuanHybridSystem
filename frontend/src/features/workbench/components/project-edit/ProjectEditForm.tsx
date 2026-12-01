@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from 'react-router'
 import { Loader2 } from 'lucide-react'
@@ -18,14 +18,25 @@ import {
 import { Button } from '@/components/ui/button'
 import { errMessage } from '@/lib/errors'
 
-import { updateContract } from '../../api'
+import {
+  addContractParty,
+  createPartyClient,
+  removeContractParty,
+  updateContract,
+  type ClientPrefill,
+  type PartyClientHit,
+} from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { ContractListItem, ContractUpdatePayload } from '../../types'
 import { UnsavedChangesDialog } from '../deal-detail/UnsavedChangesDialog'
 import { refetchContractAndCases } from '../deal-detail/refetch-contract'
+import { humanizeConflictReason } from '../../conflict-domain'
 import { useDocDirtyGuard } from '../deal-detail/use-doc-dirty-guard'
+import { OaLoginDialog } from '../OaLoginDialog'
 import { BasicFieldsSection } from './BasicFieldsSection'
 import { FinanceFieldsSection } from './FinanceFieldsSection'
+import { PartiesSection } from './PartiesSection'
+import { usePartyConflicts } from './use-party-conflicts'
 import {
   formFromContract,
   toUpdatePayload,
@@ -42,6 +53,9 @@ import {
  * - 财务四字段出现就必须 `confirm_finance=true`，且后端要管理员——所以先弹一次
  *   确认，把「会记财务日志 / 需要管理员」讲在按钮之前；
  * - `status` 改「已归档」会把该项目下所有在办案件一起结案（不可逆），同样必须确认。
+ *
+ * **当事人是例外**：它走独立的 `POST/DELETE /contracts/{id}/parties`，点一下即生效，
+ * 不参与这次 PUT（原因见 `api/party.ts` 与 `PartiesSection.tsx` 的注释）。
  */
 export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
   const qc = useQueryClient()
@@ -49,6 +63,12 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
   const [form, setForm] = useState<FormModel>(() => formFromContract(contract))
   const [errors, setErrors] = useState<FormErrors>({})
   const [saving, setSaving] = useState(false)
+  /** 当事人区的请求在飞（增/删/改身份共用）：整块禁用，防连点出重复当事人 */
+  const [partyBusy, setPartyBusy] = useState(false)
+  /** 利冲因 OA 登录态失效而没查成 → 自动弹扫码登录窗（记下要重查的那个人） */
+  const [oaLogin, setOaLogin] = useState<{ name: string; role: string } | null>(null)
+  /** 本页只自动弹一次：扫完重查仍然失败时不该再弹，否则「弹窗→重查→弹窗」会打转 */
+  const oaPrompted = useRef(false)
   /** 待确认的提交（财务改动 / 归档结案）：确认后才真的发请求 */
   const [pending, setPending] = useState<{
     payload: ContractUpdatePayload
@@ -59,6 +79,9 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
   const { payload, confirmFinance } = useMemo(() => toUpdatePayload(form, contract), [form, contract])
   const dirty = Object.keys(payload).length > 0
   const archiveNow = payload.status === 'archived' && contract.status !== 'archived'
+
+  // 利冲预查：**只在新增当事人时查**（开页不查，理由见 use-party-conflicts 文件头）
+  const { lookups: conflicts, retry: retryConflict, checkOne } = usePartyConflicts(contract.id)
 
   const doc = useDocDirtyGuard()
   const guardDirty = doc.guard
@@ -81,6 +104,159 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
   const onChange = useCallback((patch: Partial<FormModel>) => {
     setForm((prev) => ({ ...prev, ...patch }))
   }, [])
+
+  /**
+   * 当事人区的统一通道：置忙 → 调接口 → 回读这份合同 → toast。
+   *
+   * 回读走 `refetchContractAndCases`（详情页与编辑页同一个缓存键）：改完直接返回
+   * 详情页看到的就是新当事人，不需要手动刷新。失败不吞：后端 403/404 的文案透出。
+   */
+  const runPartyAction = useCallback(
+    async (action: () => Promise<unknown>, okText: string, after?: () => void) => {
+      setPartyBusy(true)
+      try {
+        await action()
+        refetchContractAndCases(qc, contract.id)
+        toast.success(okText)
+        // 挂成功之后才查利冲：失败时不应该再多打一次 OA，也不该弹利冲提示
+        after?.()
+      } catch (e) {
+        toast.error(errMessage(e, '当事人保存失败'), { duration: 8000 })
+      } finally {
+        setPartyBusy(false)
+      }
+    },
+    [qc, contract.id],
+  )
+
+  /**
+   * 挂上之后立刻把利冲结论顶到眼前。
+   *
+   * 不做「查完再挂」：`checkConflicts` 走 OA，最坏 60 秒、失败还会降级成 unknown，
+   * 把它当前置闸门等于让律师为一次参考性预查等一分钟（与新建项目页同一口径：
+   * 预查只提示，不阻断）。命中风险时用对应档位的 toast 说明下一步。
+   */
+  const announceConflict = useCallback(
+    (name: string, role: string) => {
+      void checkOne(name, role)
+        .then((result) => {
+          if (result.verdict === 'block') {
+            toast.error(`利冲预查：${result.advice}`, { duration: 12000 })
+          } else if (result.verdict === 'approve' || result.verdict === 'review') {
+            toast.warning(`利冲预查：${result.advice}`, { duration: 10000 })
+          } else if (result.verdict === 'unknown') {
+            // 降级原因里有异常码/类名，翻成人话再提示（见 conflict-domain 的同名函数）
+            const why = humanizeConflictReason(result.degraded_reason)
+            toast.warning(why ? `利冲没查成：${why}` : '利冲没查成，请到 OA 人工核对', { duration: 10000 })
+            // 登录态失效是**唯一**有明确下一步的降级：直接把扫码登录窗弹出来，
+            // 扫完自动重查这个人（其它降级原因不弹，免得让人莫名其妙看到一个登录窗）
+            if (!oaPrompted.current && /登录态|扫码|Cookie/i.test(why)) {
+              oaPrompted.current = true
+              setOaLogin({ name, role })
+            }
+          }
+        })
+        .catch(() => {
+          // 查询本身失败已在行上标成「没查成」，这里不再叠一层 toast
+        })
+    },
+    [checkOne],
+  )
+
+  const addParty = useCallback(
+    (hit: PartyClientHit, role: string) => {
+      void runPartyAction(() => addContractParty(contract.id, hit.id, role), `已添加「${hit.name}」`, () =>
+        announceConflict(hit.name, role),
+      )
+    },
+    [runPartyAction, announceConflict, contract.id],
+  )
+
+  /** 查企业后建档：预填里的法定代表人/信用代码是「法人客户」建档的硬前置 */
+  const addPartyFromCompany = useCallback(
+    ({ prefill, existingClientId, companyName, role }: {
+      prefill: ClientPrefill
+      existingClientId: number | null
+      companyName: string
+      role: string
+    }) => {
+      void runPartyAction(async () => {
+        let clientId = existingClientId
+        if (clientId == null) {
+          const created = await createPartyClient({
+            name: prefill.name || companyName,
+            clientType: 'legal',
+            // 非「对方当事人」才算本所客户：后端会据此把「委托人」校正成「对方当事人」
+            isOurClient: role !== 'OPPOSING',
+            legalRepresentative: prefill.legal_representative,
+            idNumber: prefill.id_number,
+            address: prefill.address,
+            phone: prefill.phone,
+          })
+          clientId = created.id
+        }
+        await addContractParty(contract.id, clientId, role)
+      }, existingClientId == null ? `已建档并添加「${companyName}」` : `已添加「${companyName}」`, () =>
+        announceConflict(companyName, role),
+      )
+    },
+    [runPartyAction, announceConflict, contract.id],
+  )
+
+  /** 手动建档（企业接口查不到 / 自然人）：法人必须带法定代表人，否则后端 400 */
+  const addManualParty = useCallback(
+    ({
+      name,
+      clientType,
+      legalRepresentative,
+      legalRepresentativeIdNumber,
+      idNumber,
+      phone,
+      address,
+      role,
+    }: {
+      name: string
+      clientType: 'natural' | 'legal' | 'non_legal_org'
+      legalRepresentative?: string
+      legalRepresentativeIdNumber?: string
+      idNumber?: string
+      phone?: string
+      address?: string
+      role: string
+    }) => {
+      const trimmed = name.trim()
+      void runPartyAction(async () => {
+        const created = await createPartyClient({
+          name: trimmed,
+          clientType,
+          isOurClient: role !== 'OPPOSING',
+          legalRepresentative,
+          legalRepresentativeIdNumber,
+          idNumber,
+          phone,
+          address,
+        })
+        await addContractParty(contract.id, created.id, role)
+      }, `已建档并添加「${trimmed}」`, () => announceConflict(trimmed, role))
+    },
+    [runPartyAction, announceConflict, contract.id],
+  )
+
+  const removeParty = useCallback(
+    (clientId: number) => {
+      const name = contract.contract_parties.find((p) => p.client_id === clientId)?.client_detail?.name
+      void runPartyAction(() => removeContractParty(contract.id, clientId), name ? `已移除「${name}」` : '已移除当事人')
+    },
+    [runPartyAction, contract],
+  )
+
+  /** 改身份 = 再 POST 一次同一条（后端是幂等 upsert，已挂过就只改 role） */
+  const changePartyRole = useCallback(
+    (clientId: number, role: string) => {
+      void runPartyAction(() => addContractParty(contract.id, clientId, role), '身份已更新')
+    },
+    [runPartyAction, contract.id],
+  )
 
   const back = useCallback(() => {
     guardDirty(() => void navigate(projectDetail(contract.id)))
@@ -164,6 +340,17 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
         }}
       >
         <BasicFieldsSection form={form} errors={errors} onChange={onChange} />
+        <PartiesSection
+          parties={contract.contract_parties ?? []}
+          busy={partyBusy}
+          conflicts={conflicts}
+          onAdd={addParty}
+          onAddFromCompany={addPartyFromCompany}
+          onAddManual={addManualParty}
+          onRemove={removeParty}
+          onRoleChange={changePartyRole}
+          onRetryConflict={retryConflict}
+        />
         <FinanceFieldsSection form={form} errors={errors} onChange={onChange} />
 
         <div className="flex flex-wrap items-center gap-2">
@@ -212,6 +399,16 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <OaLoginDialog
+        open={oaLogin != null}
+        onClose={() => setOaLogin(null)}
+        onSuccess={() => {
+          const pending = oaLogin
+          setOaLogin(null)
+          if (pending) retryConflict(pending.name, pending.role)
+        }}
+      />
 
       <UnsavedChangesDialog
         open={doc.pending}

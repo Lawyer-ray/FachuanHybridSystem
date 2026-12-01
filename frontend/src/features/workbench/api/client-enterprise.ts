@@ -5,7 +5,7 @@ import { clientApi } from './client'
  *
  * ═══ 为什么单独一层 ═══
  * 前端此前只有 admin 里的 Alpine 脚本调这两个端点（`client/static/client/enterprise_prefill_app.js`），
- * REST 侧没有 TS 封装。新建项目的当事人 chip 要能「输入单位名 → 查企业 → 一键建档」，
+ * REST 侧没有 TS 封装。新建项目的当事人 chip 要能「输入企业名 → 查企业 → 一键建档」，
  * 走的就是同一套后端能力：`/clients/enterprise/search` + `/clients/enterprise/prefill`
  * + `POST /clients`。三个端点都在 client 域（前缀单数 `client`、路径段复数 `clients`，
  * 与 `api/client.ts` 的既有实例一致）。
@@ -53,22 +53,65 @@ export interface CreateClientInput {
   address?: string
   id_number?: string | null
   legal_representative?: string
+  legal_representative_id_number?: string
 }
 
-/** 按关键词搜企业（后端返回 `items`，这里只取数组，调用方自己截断） */
-export async function searchCompanies(keyword: string, signal?: AbortSignal): Promise<CompanyCandidate[]> {
+/**
+ * 企业数据源：后端 `enterprise_data` 支持两个 provider，**一次只查一个**
+ * （`provider` 省略 = 后端默认的 天眼查）。界面必须让人自己选：两家收录范围不同，
+ * 查到的是不同的企业档案。
+ */
+export const ENTERPRISE_PROVIDERS = [
+  { value: 'qichacha', label: '企查查' },
+  { value: 'tianyancha', label: '天眼查' },
+] as const
+
+export type EnterpriseProvider = (typeof ENTERPRISE_PROVIDERS)[number]['value']
+
+/**
+ * 不传 provider 时的默认值（**故意不是后端默认的 tianyancha**）：
+ * 天眼查 MCP 端点（`https://mcp.tianyancha.com/mcp`，见 `enterprise_data` 的
+ * `TIANYANCHA_MCP_BASE_URL`）实测对工具调用返回 404，走它只会给律师一条报错；
+ * 企查查实测可用（2026-12-01 实测：搜索 + 预填都返回真数据）。
+ * 后端修好后改这一行即可；需要临时切天眼查的界面都带了数据源下拉。
+ */
+export const DEFAULT_ENTERPRISE_PROVIDER: EnterpriseProvider = 'qichacha'
+
+/**
+ * 按关键词搜企业（后端返回 `items`，这里只取数组，调用方自己截断）。
+ *
+ * `retry: 0`：ky 默认对 5xx 重试 2 次，而这条链路背后是 MCP 调企查查/天眼查
+ * （单次超时 30s），一次失败重试三次就是 90 秒。服务不可用时应当**立刻**把原因
+ * 告诉律师（界面上有「重试」或换数据源），再由人决定要不要再试。
+ */
+export async function searchCompanies(
+  keyword: string,
+  opts: { provider?: string; signal?: AbortSignal } = {},
+): Promise<CompanyCandidate[]> {
   const kw = keyword.trim()
   if (!kw) return []
+  const provider = opts.provider ?? DEFAULT_ENTERPRISE_PROVIDER
   const res = await clientApi
-    .get('clients/enterprise/search', { searchParams: { keyword: kw, limit: '8' }, signal })
+    .get('clients/enterprise/search', {
+      searchParams: { keyword: kw, limit: '8', provider },
+      signal: opts.signal,
+      retry: 0,
+    })
     .json<{ items?: CompanyCandidate[] }>()
   return res.items ?? []
 }
 
-/** 按 company_id 拉企业详情并映射成 Client 预填字段 */
-export function prefillCompany(companyId: string, signal?: AbortSignal): Promise<CompanyPrefillResult> {
+/** 按 company_id 拉企业详情并映射成 Client 预填字段（`retry: 0` 理由同上） */
+export function prefillCompany(
+  companyId: string,
+  opts: { provider?: string; signal?: AbortSignal } = {},
+): Promise<CompanyPrefillResult> {
   return clientApi
-    .get('clients/enterprise/prefill', { searchParams: { company_id: companyId }, signal })
+    .get('clients/enterprise/prefill', {
+      searchParams: { company_id: companyId, provider: opts.provider ?? DEFAULT_ENTERPRISE_PROVIDER },
+      signal: opts.signal,
+      retry: 0,
+    })
     .json<CompanyPrefillResult>()
 }
 

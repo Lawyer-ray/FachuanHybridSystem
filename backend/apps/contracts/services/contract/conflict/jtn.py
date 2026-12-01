@@ -182,7 +182,15 @@ class JtnConflictClient:
         # `follow_redirects=True` 不是可选项：未登录/会话过期时 OA 网关先回 302 到
         # access.jtn.com 的 OIDC 授权，跟着跳一跳才回到应用层；不跟随会直接把 302 当失败
         # （实测：不跟随时 302 + 空 body，跟随后 200 + JSON）。注入的 client 由调用方保证。
-        self._http_client = http_client or httpx.Client(timeout=_REQUEST_TIMEOUT_SECONDS, follow_redirects=True)
+        #
+        # `trust_env=False` 同样不是可选项：OA 是**律所内网**服务，必须直连。带着
+        # `HTTP(S)_PROXY` 的机器（`backend/.env` 就设了 127.0.0.1:7897）会把请求塞进
+        # 本地代理，代理走境外节点根本摸不到 ims.jtn.com，一律 `ConnectError`——症状是
+        # 「利冲接口坏了」，而 wget/curl 又明明能访问。`oa_filing` 的 OA 客户端早就
+        # 统一写成 trust_env=False（见 `http_session.build_client`），这里对齐。
+        self._http_client = http_client or httpx.Client(
+            timeout=_REQUEST_TIMEOUT_SECONDS, follow_redirects=True, trust_env=False
+        )
 
     def query_projects(self, name: str) -> list[ConflictProjectRow]:
         """精确检索一个名称，返回命中的 OA 案件行（0 条 = 未命中）。

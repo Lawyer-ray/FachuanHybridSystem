@@ -77,3 +77,25 @@ export function conflictAdvice(verdict: ConflictVerdict, advice?: string | null)
   const given = advice?.trim()
   return given ? given : FALLBACK_ADVICE[verdict]
 }
+
+/**
+ * 把后端的降级原因翻成律师看得懂的一句话。
+ *
+ * 后端 `degraded_reason` 是**排障口径**（`JTN_OA_COOKIE_MISSING: OA 登录态已失效…`、
+ * `利冲接口调用失败：ConnectError`），直接贴到界面上会出现两件坏事：
+ * 1. 异常码/类名（`ConnectError`、`JTN_OA_COOKIE_MISSING`）对律师没有信息量；
+ * 2. 「没查成：…：…」双层前缀读起来像系统坏了，而真正要传达的是**下一步做什么**。
+ *
+ * 只翻译可识别的几类，其余原样返回（不吞掉未知原因——那就是排障线索）。
+ */
+export function humanizeConflictReason(reason: string | null | undefined): string {
+  const raw = (reason ?? '').trim()
+  if (!raw) return ''
+  // 去掉后端异常码前缀（`SOME_CODE: 正文`），正文才是给人看的
+  const text = raw.replace(/^[A-Z][A-Z0-9_]{3,}:\s*/, '')
+  if (/ConnectError|ConnectionRefused|连接失败|连不上/i.test(text)) {
+    return '连不上 OA 接口（检查网络，或 OA 登录态是否还在）'
+  }
+  if (/Timeout|超时/i.test(text)) return 'OA 接口超时，稍后重试'
+  return text
+}

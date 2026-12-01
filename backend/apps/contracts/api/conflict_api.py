@@ -91,3 +91,69 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
         return _degraded(str(exc))
 
     return result.to_dict()
+
+
+# ======================================================================
+# OA 扫码登录（利冲没查成时的可执行下一步）
+# ======================================================================
+#
+# 「OA 登录态已失效，请重新扫码登录」这句话本身没有可执行性：律师不知道去哪儿点。
+# 这两个端点把「拉起扫码窗口」做成动作，状态由 `OaLoginManager` 在进程内持有：
+# - POST：无凭据就报 400；已有一个窗口在等扫码时不重复开（幂等）；
+# - GET：给前端轮询，running / success / failed 都带一句人话。
+#
+# 为什么不做成后台任务队列：浏览器窗口必须由「真正在跑登录的进程」持有，丢给 worker
+# 反而弹不出来。dev/单 worker 下进程内单例是最短路径。
+
+
+class OaLoginStatusOut(Schema):
+    """OA 扫码登录状态。"""
+
+    state: str
+    message: str
+    updated_at: float
+
+
+def _lawyer_id_of(request: HttpRequest) -> int:
+    user = get_request_user(request)
+    lawyer_id = getattr(user, "id", None)
+    if lawyer_id is None:
+        from apps.core.exceptions import ValidationException
+
+        raise ValidationException(message="无法确定发起人，无法登录 OA", code="NO_USER")
+    return int(lawyer_id)
+
+
+@router.post("/conflicts/oa-login", response=OaLoginStatusOut)
+async def start_oa_login(request: HttpRequest) -> Any:
+    """拉起一次 OA 扫码登录（有头浏览器）；已有窗口在等扫码时返回当前状态。"""
+    from apps.contracts.services.contract.conflict.jtn import JTN_OA_SITE_NAME
+    from apps.contracts.services.contract.conflict.oa_login import OaLoginManager
+    from apps.core.exceptions import ValidationException
+    from apps.organization.models.credential import AccountCredential
+
+    lawyer_id = _lawyer_id_of(request)
+
+    def _do() -> dict[str, Any]:
+        credential = (
+            AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=JTN_OA_SITE_NAME)
+            .order_by("-last_login_success_at", "-id")
+            .first()
+        )
+        if credential is None:
+            raise ValidationException(
+                message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
+                code="OA_CREDENTIAL_MISSING",
+            )
+        return OaLoginManager.instance().start(account=credential.account, password=credential.password)
+
+    return await sync_to_async(_do)()
+
+
+@router.get("/conflicts/oa-login", response=OaLoginStatusOut)
+async def get_oa_login_status(request: HttpRequest) -> Any:
+    """查询扫码登录进展（前端轮询，成功后自动重查利冲）。"""
+    from apps.contracts.services.contract.conflict.oa_login import OaLoginManager
+
+    _lawyer_id_of(request)  # 仅做身份校验：状态是进程级的，不按人隔离
+    return OaLoginManager.instance().status()
