@@ -31,6 +31,7 @@ export function ContractFolderSection({
   onOpenFile,
   onReviewFile,
   onFolderMutated,
+  standalone = false,
 }: {
   contractId: number
   /** 当前预览中的文件（树里那一行高亮） */
@@ -38,6 +39,14 @@ export function ContractFolderSection({
   onOpenFile?: (f: { subpath: string; name: string; size?: number; modified_at?: string }) => void
   onReviewFile?: (f: { subpath: string; name: string }) => void
   onFolderMutated?: (e: FolderEntryMutation) => void
+  /**
+   * 独占一张卡时传 true（专项页右栏顶端那张文件夹卡）。
+   *
+   * 本节平时是事实卡里的**一节**，所以自带一条上分隔线；当它是卡里唯一的
+   * 内容时那条线就悬在卡片顶边，看着像多画了一道。只有这里随位置变，
+   * 不复制一份组件。
+   */
+  standalone?: boolean
 }) {
   const bindingQ = useQuery({
     queryKey: workbenchKeys.contractFolderBinding(contractId),
@@ -48,7 +57,7 @@ export function ContractFolderSection({
   const binding = bindingQ.data ?? null
 
   return (
-    <div className="border-t border-border-light px-[18px] pt-3.5 pb-[15px]">
+    <div className={standalone ? 'px-[18px] pt-[15px] pb-[15px]' : 'border-t border-border-light px-[18px] pt-3.5 pb-[15px]'}>
       {bindingQ.isPending ? (
         <>
           <SectionHeader />
