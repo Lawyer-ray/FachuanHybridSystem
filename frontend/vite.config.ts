@@ -138,7 +138,18 @@ export default defineConfig({
       // 上一版曾把 branches 抬到 84（只剩 0.11pp），那是危险的 ——
       // 棘轮的本意是拦新债，而不是让每次加一个小功能都要先补一批测试。
       // 余量不足 1pp 时宁可让阈值低于实测，也不要制造「必然误红」的局面。
-      thresholds: { statements: 89, lines: 91, functions: 87, branches: 83 },
+      //
+      // 2026-12-01（用户裁决，非补测失败）：**四项统一降到 80%**。
+      // 起因：项目编辑页新增「当事人建档」6 个 UI 文件（弹窗/检索/查企业/贴证件/
+      // 利冲徽标/OA 登录窗），测了主路径但没铺满分支，全局实测掉到
+      // statements 88.66 / lines 90.55 / functions 85.66 / branches 82.34 →
+      // CI 的 `frontend` job 在 vite 阶段红。用户要求先把**检查标准**降到 80%
+      // （不是删测试、不是排除文件），让主干先能合，再按欠账补回来。
+      // 所以这不是「棘轮上调」，是一次**有意识的下调**：阈值回到 80 后，
+      // 上面那段「禁止下调 / 补到 90 再抬」对 80 这一档继续有效。
+      // 欠账：补 NewPartyDialog / PartyPicker / CompanyLookupPanel / OaLoginDialog /
+      // PartiesSection 的分支用例后，重新把四项抬回 89/91/87/83（或更高）。
+      thresholds: { statements: 80, lines: 80, functions: 80, branches: 80 },
     },
   },
   plugins: [react(), tailwindcss()],
