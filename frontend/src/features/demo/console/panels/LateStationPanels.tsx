@@ -3,12 +3,13 @@
  * 从 StationPanels 拆出以保持每个源码文件远低于 450 行红线。
  */
 
-import { CheckCircle2, ExternalLink, FileText, Loader2, Play } from 'lucide-react'
+import { CheckCircle2, ExternalLink, Loader2, Play } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
 import type { DemoContext, DemoRunResult } from '../demo-api'
 import { FinalPdfViewer } from '../frames/FinalPdfViewer'
+import { ArchiveProductsPanel } from './ArchiveProductsPanel'
 import { WechatMock } from '../mocks/WechatMock'
 import { HS_YJ_PACK } from '../packs/hs-yj'
 import type { DemoRunAction } from '../stations'
@@ -65,53 +66,6 @@ export function RunFallbackBanner({ result }: { result?: DemoRunResult }) {
       <span className="shrink-0 whitespace-nowrap font-semibold">真执行完成</span>
       <span className="min-w-0 flex-1">{result.summary}</span>
       <span className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10.5px] opacity-80">{result.elapsed_ms} ms</span>
-    </div>
-  )
-}
-
-/**
- * OA 归档提交的结果块（三态里除「idle」外的两种）。
- *
- * 为什么超时不能复用上面绿色的 `RunFallbackBanner`：那张卡会把「真执行完成」四个字
- * 直接印在屏幕上，而超时分支拿到的只是一个预置旧图——分明没真执行却说真执行完了，
- * 正是演示最不该出现的那类话。所以这里单独写一个黄色降级块，文案只说“切了图”。
- */
-function ArchiveSubmitResult({ result }: { result: DemoRunResult }) {
-  if (result.timedOut) {
-    return (
-      <div className="mt-2 rounded-[6px] border border-status-yellow bg-status-yellow-bg/60 px-2 py-1.5">
-        <div className="text-[10.5px] font-medium text-foreground">{result.summary}</div>
-        {result.fallbackImage ? (
-          <img
-            src={result.fallbackImage}
-            alt={result.summary}
-            onError={hideBrokenImage}
-            className="mt-1.5 max-h-[180px] w-full rounded-[6px] border border-border bg-background object-contain"
-          />
-        ) : null}
-      </div>
-    )
-  }
-  const records = result.archive_records ?? []
-  return (
-    <div className="mt-2 space-y-1 rounded-[6px] border border-status-green/40 bg-background/60 px-2 py-1.5">
-      <div className="flex items-center gap-1.5 text-[10.5px]">
-        <span className="shrink-0 font-semibold text-status-green">已提交</span>
-        {result.receipt ? (
-          <span className="truncate rounded bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px]">{result.receipt}</span>
-        ) : null}
-        <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">{result.elapsed_ms} ms</span>
-      </div>
-      {records.length > 0 ? (
-        <ul className="space-y-0.5">
-          {records.map((r) => (
-            <li key={r.name} className="flex items-center gap-2 text-[10px]">
-              <span className={cn('truncate font-mono', r.is_final_pdf && 'font-semibold text-foreground')}>{r.name}</span>
-              <span className="ml-auto shrink-0 font-mono text-muted-foreground">{r.size_kb} KB</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
     </div>
   )
 }
@@ -210,59 +164,22 @@ export function ArchiveBody({ subview, ctx, runningAction, runResults, onTrigger
 
   return (
     <div className="grid grid-cols-[320px_minmax(0,1fr)] gap-3">
-      <section className="rounded-[12px] border border-border bg-card p-3.5 shadow-xs">
-        <div className="flex items-center justify-between">
-          <span className="text-[11.5px] font-semibold text-foreground">归档产物</span>
-          <button
-            type="button"
-            onClick={() => onOpenFinalPdf?.()}
-            className="inline-flex items-center gap-1 rounded-full bg-foreground px-3 py-1 text-[11px] font-medium text-background hover:opacity-90"
-          >
-            <FileText className="size-3" />
-            打开 Final PDF
-            <ExternalLink className="size-2.5" />
-          </button>
-        </div>
-        <ul className="mt-2.5 space-y-1.5">
-          {(realFiles.length > 0
+      <ArchiveProductsPanel
+        files={
+          realFiles.length > 0
             ? realFiles
-            : PACK.archive.products.map((p) => ({ name: p.name, size_bytes: p.pages * 12_000, is_final_pdf: p.name.startsWith('5-') }))
-          ).map((p) => (
-            <li key={p.name} className="flex items-center gap-2 rounded-[6px] bg-secondary/40 px-2 py-1.5 text-[11px]">
-              <span className={cn('truncate font-mono', p.is_final_pdf && 'font-semibold text-foreground')}>{p.name}</span>
-              <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">
-                {Math.max(1, Math.round(p.size_bytes / 1024))} KB
-              </span>
-            </li>
-          ))}
-        </ul>
-        <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-          依据律所诉讼归档规范由后端极速合订生成，封面、登记表、目录与 25 页合订 PDF 一次成型。
-        </p>
-        <div className="mt-3 rounded-[8px] border border-status-green/35 bg-status-green-bg px-2.5 py-2 text-[11px]">
-          <div className="flex items-center gap-2">
-            {/* 不截断：卡片只有 320px，按钮又占一块，`truncate` 会把话说一半
-                （“支持一键自动提交至律所 OA …”）；宁可换行也不能留一个省略号 */}
-            <div className="flex min-w-0 items-start gap-1.5 font-semibold leading-snug text-status-green">
-              <CheckCircle2 className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-              <span>归档包已齐备，可一键提交至律所 OA</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onTriggerRun?.('oa_archive_submit')}
-              disabled={submitting}
-              className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-[7px] bg-foreground px-2.5 py-1 text-[10.5px] font-medium text-background hover:opacity-90 disabled:opacity-60"
-            >
-              {submitting ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-2.5" />}
-              {submitting ? '正在推送…' : '一键提交'}
-            </button>
-          </div>
-          <p className="mt-0.5 text-[10.5px] text-status-green/85">
-            绑定案号 {ctx?.oa_case_number ?? 'OA-2026-0418'} · 自动回传 5 类归档包并写入 OA 结案归档单。
-          </p>
-          {archiveResult ? <ArchiveSubmitResult result={archiveResult} /> : null}
-        </div>
-      </section>
+            : PACK.archive.products.map((p) => ({
+                name: p.name,
+                size_bytes: p.pages * 12_000,
+                is_final_pdf: p.name.startsWith('5-'),
+              }))
+        }
+        oaCaseNumber={ctx?.oa_case_number ?? 'OA-2026-0418'}
+        submitting={submitting}
+        result={archiveResult}
+        onSubmit={() => onTriggerRun?.('oa_archive_submit')}
+        onOpenFinalPdf={() => onOpenFinalPdf?.()}
+      />
 
       {showPdf && finalPdfUrl ? (
         <section className="overflow-hidden rounded-[12px] border border-border bg-card shadow-xs">

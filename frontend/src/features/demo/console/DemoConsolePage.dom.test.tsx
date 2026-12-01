@@ -66,8 +66,8 @@ describe('DemoConsolePage：9 站全部能正常渲染', () => {
     render(<DemoConsolePage />)
     goTo('⑨ 极速归档')
     expect(screen.getByText(/归档清单 \d+\/20/)).toBeTruthy()
-    // 文案随「静态绿卡 → 可点击提交」一起改过：这里钉的是「提交入口在不在」，
-    // 不是某一句具体措辞，所以用按钮名而不是标题文本
-    expect(screen.getByRole('button', { name: /一键提交/ })).toBeTruthy()
+    // 文案会随演出状态在「立即提交 / 一键提交 / 重新提交」之间变（见 use-archive-replay），
+    // 所以只钉「提交入口在」，不钉某一个措辞
+    expect(screen.getByRole('button', { name: /提交/ })).toBeTruthy()
   })
 })
