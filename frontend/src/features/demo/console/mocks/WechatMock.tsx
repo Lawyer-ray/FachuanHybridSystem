@@ -1,151 +1,147 @@
 /**
- * 外部系统 mock ③：微信桌面端（投递机器人把文书推到律师自己的微信）。
+ * 外部系统 mock ③：仿真 macOS 微信桌面端（法院送达文书自动推送给主办律师）。
  *
- * ## 这个文件干什么
- * 一个微信窗口：左会话列表 3 条（文件传输助手高亮）、右消息区（自己发的绿气泡 + PDF 文件卡）、
- * 底部投递证据条（job id / status / exit / G1 G2 G3）。
- *
- * ## 边界在哪
- * - **纯展示**：不连微信、不发消息、不 import 任何 `@/features` 模块。
- * - **不画「已读」、不画「正在输入」**：投递机器人只能证明自己发出去了，证明不了对端已读，
- *   画了就是把系统拿不到的事实编给观众看。
- * - `job.status` 与 `job.id` 原样显示（`sent` 这类机器码不翻译）：这条是证据条，不是话术条。
- * - 左侧列表写死三条、只高亮一条：演示只演「推到文件传输助手」这一条路径，不假装是真实会话。
- *
- * ## 为什么不那样做
- * - 不贴真实微信截图：联系人、头像、手机号会跟着录屏一起流出去；画窗口只承诺「消息长这样」。
- * - 除微信自己的气泡绿 `#95ec69` 外不写任何 hex，其余颜色一律走设计令牌（暗色主题才跟得上）。
- * - 不做输入框：能打字就会被当成真能发消息，而这条链路只允许机器人单向下发。
+ * 视觉真实感：经典微信深色左侧工具栏（#2e2e2e）+ 暖灰会话列表（#ebe9e8）+ 浅灰聊天画布（#f5f5f5）
+ * + 微信原色绿气泡（#95ec69）与红标 PDF 文件卡 + 底部真实投递留痕证据条（WDJ / exit 0 / G1-G3）。
  */
 
-import { Check, FileText, Search, X } from 'lucide-react'
+import { Check, FileText, Folder, MessageSquare, Search, Users, X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-/** 素材包里的投递目标会话：机器人只往这一个会话发 */
 const PRIMARY_CHAT = '文件传输助手'
 
 interface WechatConversation {
   name: string
-  /** 做不出头像，用一个字占位 */
   initial: string
-  /** 列表里的最后一条消息摘要 */
   preview: string
+  time: string
+  accent: string
 }
 
 const WECHAT_CONVERSATIONS: WechatConversation[] = [
-  { name: PRIMARY_CHAT, initial: '助', preview: '法院文书 · 2 份 PDF' },
-  { name: '张律师', initial: '张', preview: '收到，我转给当事人' },
-  { name: '立案协作群', initial: '群', preview: '明天上午十点碰一下' },
+  { name: PRIMARY_CHAT, initial: '助', preview: '[文件] 受理案件通知书…', time: '09:12', accent: 'bg-[#07c160] text-white' },
+  { name: '张律师', initial: '张', preview: '收到，我转给当事人', time: '昨天', accent: 'bg-slate-500 text-white' },
+  { name: '立案协作群', initial: '群', preview: '明天上午十点碰一下', time: '周一', accent: 'bg-sky-600 text-white' },
 ]
 
-/** 投递门禁三关的顺序（与后端 job 的 g1/g2/g3 一一对应） */
 const DELIVERY_GATES: { key: 'g1' | 'g2' | 'g3'; label: string }[] = [
-  { key: 'g1', label: 'G1' },
-  { key: 'g2', label: 'G2' },
-  { key: 'g3', label: 'G3' },
+  { key: 'g1', label: 'G1 窗口校验' },
+  { key: 'g2', label: 'G2 会话锁定' },
+  { key: 'g3', label: 'G3 投递回执' },
 ]
 
 interface WechatMockProps {
-  /** 当前会话名（素材包里是「文件传输助手」） */
   chat: string
-  /** 消息气泡：`text` 普通文本、`file` 文件卡片 */
   bubbles: { kind: 'text' | 'file'; text: string; meta?: string }[]
-  /** 投递作业的证据字段 */
   job: { id: string; status: string; exitCode: number; g1: boolean; g2: boolean; g3: boolean }
 }
 
 export function WechatMock({ chat, bubbles, job }: WechatMockProps) {
-  /** `chat` 不在写死的三条里时回落高亮文件传输助手，避免「一条都不亮」看起来像坏了 */
   const activeChat = WECHAT_CONVERSATIONS.some((conv) => conv.name === chat) ? chat : PRIMARY_CHAT
 
   return (
-    <div className="overflow-hidden rounded-[6px] border border-border bg-card text-[12px] text-foreground">
+    <div className="overflow-hidden rounded-[10px] border border-border bg-card shadow-md text-[12px] text-foreground">
       {/* 窗口标题条 */}
-      <div className="flex items-center gap-1.5 border-b border-border bg-secondary/60 px-2.5 py-1.5">
-        <span className="size-2.5 flex-none rounded-full bg-status-red" aria-hidden />
-        <span className="size-2.5 flex-none rounded-full bg-status-yellow" aria-hidden />
-        <span className="size-2.5 flex-none rounded-full bg-status-green" aria-hidden />
-        <span className="ml-1 text-[11.5px] font-semibold">微信</span>
-        <span className="ml-auto rounded-[2px] border border-border bg-status-red-bg px-1.5 text-[10.5px] font-semibold text-status-red">
+      <div className="flex items-center gap-1.5 border-b border-border bg-[#ededed] px-3 py-1.5 text-[#1f2937] dark:bg-secondary dark:text-foreground">
+        <span className="size-2.5 flex-none rounded-full bg-[#ff5f56]" aria-hidden />
+        <span className="size-2.5 flex-none rounded-full bg-[#ffbd2e]" aria-hidden />
+        <span className="size-2.5 flex-none rounded-full bg-[#27c93f]" aria-hidden />
+        <span className="ml-1.5 text-[11.5px] font-semibold">微信 · 桌面端</span>
+        <span className="ml-auto rounded-[4px] border border-status-red/30 bg-status-red-bg px-1.5 py-0.5 text-[10px] font-medium text-status-red">
           演示页 · 未连接微信
         </span>
       </div>
 
-      <div className="flex h-[360px]">
+      <div className="flex h-[390px]">
+        {/* 极左：经典微信深色图标轨 */}
+        <div className="flex w-[44px] flex-none flex-col items-center gap-4 bg-[#2e2e2e] py-3 text-neutral-400">
+          <div className="grid size-7 place-items-center rounded-[4px] bg-sky-600 text-[11px] font-bold text-white">黄</div>
+          <MessageSquare className="size-4 text-[#07c160]" aria-hidden />
+          <Users className="size-4 opacity-70" aria-hidden />
+          <Folder className="size-4 opacity-70" aria-hidden />
+        </div>
+
         {/* 左：会话列表 */}
-        <aside className="flex w-[152px] flex-none flex-col border-r border-border bg-secondary/60">
-          <div className="flex flex-none items-center gap-1 border-b border-border px-2 py-1.5 text-[10.5px] text-muted-foreground">
-            <Search className="size-3 flex-none" aria-hidden />
-            搜索
+        <aside className="hidden w-[144px] flex-none flex-col border-r border-border bg-[#e8e6e5] text-[#1f2937] sm:flex">
+          <div className="p-2">
+            <div className="flex items-center gap-1.5 rounded-[4px] bg-[#dcdad9] px-2 py-1 text-[10.5px] text-neutral-600">
+              <Search className="size-3 flex-none" aria-hidden />
+              搜索
+            </div>
           </div>
-          <ul className="flex-1 overflow-auto py-0.5">
+          <ul className="flex-1 overflow-auto">
             {WECHAT_CONVERSATIONS.map((conv) => {
               const active = conv.name === activeChat
               return (
-                <li key={conv.name} className={cn('flex items-center gap-1.5 px-2 py-1.5', active && 'bg-card')}>
-                  <span
-                    className={cn(
-                      'flex size-6 flex-none items-center justify-center rounded-[3px] text-[10px] font-semibold',
-                      active ? 'bg-status-green-bg text-status-green' : 'bg-secondary/60 text-muted-foreground',
-                    )}
-                  >
+                <li
+                  key={conv.name}
+                  className={cn('flex items-center gap-2 px-2.5 py-2 transition-colors', active ? 'bg-[#c6c5c4]' : 'hover:bg-black/5')}
+                >
+                  <span className={cn('grid size-8 flex-none place-items-center rounded-[4px] text-[12px] font-semibold', conv.accent)}>
                     {conv.initial}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[11.5px] font-medium">{conv.name}</span>
-                    <span className="block truncate text-[10px] text-muted-foreground">{conv.preview}</span>
+                    <span className="flex items-baseline justify-between gap-1">
+                      <span className="truncate text-[11.5px] font-medium text-neutral-900">{conv.name}</span>
+                      <span className="shrink-0 text-[9.5px] text-neutral-500">{conv.time}</span>
+                    </span>
+                    <span className="mt-0.5 block truncate text-[10px] text-neutral-600">{conv.preview}</span>
                   </span>
                 </li>
               )
             })}
           </ul>
-          <p className="flex-none border-t border-border px-2 py-1 text-[10px] text-muted-foreground">
-            仅 3 条演示会话
-          </p>
         </aside>
 
-        {/* 右：消息区 */}
-        <div className="flex min-w-0 flex-1 flex-col bg-secondary/60">
-          <div className="flex flex-none items-center gap-1.5 border-b border-border bg-card px-3 py-1.5">
-            <span className="font-semibold">{chat}</span>
-            <span className="text-[10.5px] text-muted-foreground">单向下发 · 无回执</span>
-            <span className="ml-auto text-[10.5px] tabular-nums text-muted-foreground">{bubbles.length} 条</span>
+        {/* 右：真实感微信聊天区 */}
+        <div className="flex min-w-0 flex-1 flex-col bg-[#f5f5f5] text-[#111827]">
+          <div className="flex flex-none items-center gap-2 border-b border-black/10 bg-[#f5f5f5] px-3 py-2">
+            <span className="whitespace-nowrap text-[12.5px] font-semibold text-neutral-900">{chat}</span>
+            <span className="shrink-0 whitespace-nowrap rounded bg-black/5 px-1.5 py-0.5 text-[10px] text-neutral-500">单向下发</span>
+            <span className="ml-auto shrink-0 whitespace-nowrap text-[10.5px] tabular-nums text-neutral-500">{bubbles.length} 条</span>
           </div>
 
-          <div className="flex-1 space-y-2 overflow-auto px-3 py-2.5">
+          <div className="flex-1 space-y-2.5 overflow-auto px-3.5 py-3">
+            <div className="text-center">
+              <span className="rounded-[3px] bg-black/10 px-2 py-0.5 text-[10px] text-neutral-600">今天 09:12</span>
+            </div>
             {bubbles.map((bubble, index) => (
-              <div key={`${bubble.kind}-${index}`} className="flex justify-end">
+              <div key={`${bubble.kind}-${index}`} className="flex items-start justify-end gap-2">
                 {bubble.kind === 'file' ? (
-                  /* 文件卡片：微信里自己发的文件是「绿气泡里嵌一张白卡」 */
-                  <div className="max-w-[300px] rounded-[6px] bg-[#95ec69] p-[3px]">
-                    <div className="flex items-center gap-2 rounded-[4px] border border-border bg-card px-2 py-1.5">
-                      <FileText className="size-7 flex-none text-status-red" aria-hidden />
-                      <div className="min-w-0">
-                        <p className="break-all text-[11.5px] leading-[1.35]">{bubble.text}</p>
-                        {bubble.meta && <p className="text-[10.5px] text-muted-foreground">{bubble.meta}</p>}
+                  <div className="max-w-[260px] rounded-[6px] border border-black/10 bg-white p-2.5 shadow-xs">
+                    <div className="flex items-start gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="break-all text-[11.5px] font-medium leading-[1.4] text-neutral-900">{bubble.text}</p>
+                        {bubble.meta ? <p className="mt-1 text-[10px] text-neutral-500">{bubble.meta}</p> : null}
                       </div>
+                      <span className="grid size-9 flex-none place-items-center rounded-[4px] bg-rose-50 text-rose-600">
+                        <FileText className="size-5" aria-hidden />
+                      </span>
                     </div>
                   </div>
                 ) : (
-                  <div className="max-w-[300px] rounded-[6px] bg-[#95ec69] px-2.5 py-1.5">
-                    <p className="whitespace-pre-wrap text-[12.5px] leading-[1.5]">{bubble.text}</p>
-                    {bubble.meta && <p className="mt-0.5 text-[10.5px] text-muted-foreground">{bubble.meta}</p>}
+                  <div className="max-w-[260px] rounded-[6px] bg-[#95ec69] px-3 py-2 text-neutral-900 shadow-xs">
+                    <p className="whitespace-pre-wrap text-[12px] leading-[1.55]">{bubble.text}</p>
+                    {bubble.meta ? <p className="mt-1 text-[10px] text-neutral-700/80">{bubble.meta}</p> : null}
                   </div>
                 )}
+                <span className="grid size-7 flex-none place-items-center rounded-[4px] bg-sky-600 text-[11px] font-bold text-white">
+                  黄
+                </span>
               </div>
             ))}
           </div>
 
-          {/* 投递证据条：证明「发出去了」的四个字段 */}
-          <div className="flex flex-none flex-wrap items-center gap-1.5 border-t border-border bg-card px-2.5 py-1.5 text-[10.5px]">
-            <span className="text-muted-foreground">投递证据</span>
-            <span className="rounded-[2px] border border-border bg-secondary/60 px-1.5 tabular-nums">{job.id}</span>
-            <span className="rounded-[2px] border border-border bg-secondary/60 px-1.5">{job.status}</span>
+          {/* 底部投递留痕证据条 */}
+          <div className="flex flex-none flex-wrap items-center gap-1.5 border-t border-black/10 bg-white px-3 py-2 text-[10.5px] text-neutral-700">
+            <span className="font-semibold text-neutral-500">留痕</span>
+            <span className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono font-medium tabular-nums">{job.id}</span>
+            <span className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono">{job.status}</span>
             <span
               className={cn(
-                'flex items-center gap-0.5 rounded-[2px] border border-border px-1.5 tabular-nums',
-                job.exitCode === 0 ? 'bg-status-green-bg text-status-green' : 'bg-status-red-bg text-status-red',
+                'rounded px-1.5 py-0.5 font-mono tabular-nums',
+                job.exitCode === 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700',
               )}
             >
               exit {job.exitCode}
@@ -154,8 +150,8 @@ export function WechatMock({ chat, bubbles, job }: WechatMockProps) {
               <span
                 key={gate.key}
                 className={cn(
-                  'flex items-center gap-0.5 rounded-[2px] border border-border px-1.5',
-                  job[gate.key] ? 'bg-status-green-bg text-status-green' : 'bg-status-red-bg text-status-red',
+                  'inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px]',
+                  job[gate.key] ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700',
                 )}
               >
                 {gate.label}

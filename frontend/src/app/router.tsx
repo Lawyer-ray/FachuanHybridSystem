@@ -1,9 +1,9 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
-import { hasUsableSession } from '@/lib/token'
+import { hasUsableSession, setTokens } from '@/lib/token'
 import { LoginRoute, SocialCallbackPage } from '@/features/auth'
 import {
   DemoCollabPageLazy,
@@ -45,13 +45,61 @@ import { ROUTES, botSession, settings } from './paths'
  * 同时把原地址放进 `state.from`：登录（手输/通行密钥/静默恢复）成功后回到这一页，
  * 而不是一律回首页。
  */
+function shouldTryDemoAutoLogin(pathname: string): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    pathname.startsWith('/demo') ||
+    window.location.port === '5092' ||
+    window.sessionStorage.getItem('fachuan.demo') !== null
+  )
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation()
-  if (!hasUsableSession()) {
-    const from = `${location.pathname}${location.search}${location.hash}`
-    return <Navigate to={ROUTES.login} replace state={{ from }} />
+  const authed = hasUsableSession()
+  const canAutoLogin = !authed && shouldTryDemoAutoLogin(location.pathname)
+  const [status, setStatus] = useState<'idle' | 'trying' | 'ok' | 'failed'>(() =>
+    authed ? 'ok' : canAutoLogin ? 'trying' : 'failed',
+  )
+
+  useEffect(() => {
+    if (authed) {
+      setStatus('ok')
+      return
+    }
+    if (!canAutoLogin) {
+      setStatus('failed')
+      return
+    }
+    let alive = true
+    setStatus('trying')
+    void fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
+      .then((res) => (res.ok ? (res.json() as Promise<{ access?: string; refresh?: string }>) : null))
+      .then((data) => {
+        if (!alive) return
+        if (data?.access && data?.refresh) {
+          setTokens({ access: data.access, refresh: data.refresh })
+          setStatus('ok')
+        } else {
+          setStatus('failed')
+        }
+      })
+      .catch(() => {
+        if (alive) setStatus('failed')
+      })
+    return () => {
+      alive = false
+    }
+  }, [authed, canAutoLogin])
+
+  if (authed || status === 'ok') {
+    return <>{children}</>
   }
-  return <>{children}</>
+  if (status === 'trying') {
+    return <RouteFallback />
+  }
+  const from = `${location.pathname}${location.search}${location.hash}`
+  return <Navigate to={ROUTES.login} replace state={{ from }} />
 }
 
 /** /settings/bindings → /settings：账号绑定页并入设置页后的旧路径前转（保留 query） */

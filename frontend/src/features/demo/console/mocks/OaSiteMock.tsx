@@ -1,29 +1,15 @@
 /**
- * 外部系统 mock ①：律所 OA（2010 年代 ASP.NET 后台的观感）。
+ * 外部系统 mock ①：律所 OA（仿真 2010 年代企业级 ASP.NET 案件立项后台）。
  *
- * ## 这个文件干什么
- * 铺一个「看起来就是 OA」的落地页：上方站点卡、左边阶段映射表、右边执行日志。
- * 日志在 `running` 时一行一行冒出来，`done` 时全部出现并给出回填的案号。
- *
- * ## 边界在哪
- * - **纯展示**：不 fetch、不发请求、不 import 任何 `@/features` 模块；内容全部来自 props。
- * - **逐行出现的节奏由本组件的时钟控制**（`OA_LOG_REVEAL_MS`）：父级只要给完整 `log`
- *   与 `running` / `done`，不必自己切数组；父级若已经切片，这里只是再放慢一点点。
- * - 站点地址与登录态一律写「演示占位」——假地址写成真地址，观众会以为真的连了 OA。
- *
- * ## 为什么不那样做
- * - 不贴真实 OA 截图：截图会随 OA 版本漂移，观众也分不清「真跑过」和「提前截的图」。
- * - 不用产品内的 StatusBadge / 圆角卡片：这一页要伪装外部系统（宋体 12px、表格线、
- *   蓝色链接色），产品内组件一出现就露馅。
- * - 不做「登录 / 重试 / 提交」按钮：任何可点的东西都会被当成真能力。
+ * 视觉真实感：浏览器地址栏 + 深蓝律所 OA 顶栏 + 经典左侧菜单树 + 实时自动填报表单
+ * + 右侧 BOT 执行终端 + 回填案号绿色盖章条；右上保留诚实的「演示模拟页 · 未连真实 OA」声明。
  */
 
 import { useEffect, useState } from 'react'
-import { Check, FileText, Loader2 } from 'lucide-react'
+import { Check, CheckCircle2, FileText, Globe, Loader2, Lock, Terminal } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-/** OA 执行日志的一行（与素材包 `oa.log` 同形） */
 export interface OaLogLine {
   stage: string
   message: string
@@ -31,17 +17,29 @@ export interface OaLogLine {
   ok: boolean
 }
 
-/** 日志逐行出现的间隔：全场演示按秒讲，6 行 ≈ 1.1 秒走完 */
 const OA_LOG_REVEAL_MS = 180
 
+const OA_MENU_ITEMS = [
+  { label: '我的待办工作台', active: false, done: false },
+  { label: '利益冲突检索', active: false, done: true },
+  { label: '案件立项填报', active: true, done: false },
+  { label: '合同用印审批', active: false, done: false },
+  { label: '财务开票登记', active: false, done: false },
+]
+
+const OA_FORM_FIELDS = [
+  { label: '案件名称', value: '恒晟五金诉雅居家具买卖合同纠纷' }, // privacy-allow
+  { label: '委托当事人', value: '广州恒晟五金制品有限公司（原告）' }, // privacy-allow
+  { label: '对方当事人', value: '佛山市顺德区雅居家具制造有限公司（被告）' }, // privacy-allow
+  { label: '争议标的额', value: '¥ 374,928.87（本金 348,000 + 违约金 26,928.87）' },
+  { label: '收费模式', value: '半风险代理（前期 ¥18,000 + 回款 10%）' },
+  { label: '主办律师', value: '黄崧（诉讼一部）' }, // privacy-allow
+]
+
 interface OaSiteMockProps {
-  /** 站点名，如「金诚同达OA」 */  // privacy-allow
   site: string
-  /** 本系统阶段 → OA 页面的映射表 */
   stages: { label: string; value: string }[]
-  /** 完整执行日志；`running` 时由本组件逐行揭示 */
   log: OaLogLine[]
-  /** OA 回填的案号（`done` 之后才出现） */
   caseNumber: string
   running: boolean
   done: boolean
@@ -64,133 +62,154 @@ export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaS
     return () => window.clearTimeout(timer)
   }, [done, running, revealed, log.length])
 
-  /** `done` 走全长，其余按揭示进度截断（父级把 log 切短也不会渲染出界） */
   const visible = done ? log : log.slice(0, Math.min(revealed, log.length))
   const inFlight = running && !done && visible.length < log.length
+  const filledCount = done ? OA_FORM_FIELDS.length : running ? Math.min(OA_FORM_FIELDS.length, revealed + 1) : 2
 
   return (
-    <div className="rounded-[6px] border border-border bg-secondary/60 p-3 font-serif text-[12px] leading-[1.7] text-foreground">
-      {/* 上方站点卡 */}
-      <div className="overflow-hidden rounded-[3px] border border-border bg-card">
-        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-secondary/60 px-3 py-1.5">
-          <span className="size-2 flex-none rounded-full bg-status-green" aria-hidden />
-          <span className="font-semibold">{site}</span>
-          <span className="rounded-[2px] border border-border bg-card px-1 text-[11px] text-muted-foreground">
-            演示占位站点
-          </span>
-          <span className="ml-auto rounded-[2px] border border-border bg-status-red-bg px-1.5 text-[11px] font-semibold text-status-red">
-            外部系统演示页 · 未连接真实 OA · 不点提交
-          </span>
+    <div className="overflow-hidden rounded-[10px] border border-border bg-card shadow-sm text-[12px] text-foreground">
+      {/* 仿真浏览器顶栏 */}
+      <div className="flex items-center gap-2 border-b border-border bg-secondary/70 px-3 py-1.5">
+        <div className="flex items-center gap-1.5">
+          <span className="size-2.5 rounded-full bg-status-red/80" aria-hidden />
+          <span className="size-2.5 rounded-full bg-status-yellow/80" aria-hidden />
+          <span className="size-2.5 rounded-full bg-status-green/80" aria-hidden />
         </div>
-        <table className="w-full border-collapse text-[12px]">
-          <tbody>
-            <tr>
-              <th className="w-[96px] border border-border bg-secondary/60 px-2 py-1 text-left font-normal text-muted-foreground">
-                站点地址
-              </th>
-              <td className="border border-border px-2 py-1 text-status-blue underline underline-offset-2">
-                https://oa.example.internal/filing
-              </td>
-            </tr>
-            <tr>
-              <th className="border border-border bg-secondary/60 px-2 py-1 text-left font-normal text-muted-foreground">
-                当前会话
-              </th>
-              <td className="border border-border px-2 py-1">演示占位（未连真实 OA，无凭证）</td>
-            </tr>
-            <tr>
-              <th className="border border-border bg-secondary/60 px-2 py-1 text-left font-normal text-muted-foreground">
-                本次动作
-              </th>
-              <td className="border border-border px-2 py-1">按右侧映射表逐页填报，停在提交前</td>
-            </tr>
-          </tbody>
-        </table>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-[5px] border border-border bg-background px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+          <Lock className="size-3 shrink-0 text-status-green" aria-hidden />
+          <span className="truncate">https://oa.firm-internal.example/CaseFiling/CaseAdd.aspx?mode=bot</span>
+        </div>
+        <span className="shrink-0 rounded-[4px] border border-status-red/30 bg-status-red-bg px-2 py-0.5 text-[10.5px] font-medium text-status-red">
+          外部系统演示页 · 未连接真实 OA
+        </span>
       </div>
 
-      <div className="mt-3 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
-        {/* 左：阶段映射表 */}
-        <div className="overflow-hidden rounded-[3px] border border-border bg-card">
-          <div className="border-b border-border bg-secondary/60 px-2 py-1 font-semibold">阶段映射</div>
-          <table className="w-full border-collapse text-[12px]">
-            <thead>
-              <tr className="bg-secondary/60 text-[11px] text-muted-foreground">
-                <th className="border border-border px-2 py-1 text-left font-normal">本系统阶段</th>
-                <th className="border border-border px-2 py-1 text-left font-normal">OA 页面</th>
-              </tr>
-            </thead>
-            <tbody>
-              {stages.map((stage) => (
-                <tr key={stage.label}>
-                  <td className="border border-border px-2 py-1 align-top">{stage.label}</td>
-                  <td className="border border-border px-2 py-1 align-top text-status-blue underline underline-offset-2">
-                    {stage.value}
-                  </td>
-                </tr>
+      {/* 经典深蓝企业 OA 抬头栏 */}
+      <div className="flex flex-wrap items-center gap-2.5 bg-[#1b365d] px-3.5 py-2 text-white">
+        <Globe className="size-4 shrink-0 text-sky-200" aria-hidden />
+        <span className="text-[13.5px] font-semibold tracking-wide">{site} · 案件立项中心</span>
+        <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10.5px] text-sky-100">ASP.NET 业务内网</span>
+        <span className="ml-auto flex items-center gap-1.5 text-[11px] text-sky-100">
+          <span className="size-2 rounded-full bg-emerald-400" aria-hidden />
+          主办律师：黄崧 · 会话已就绪 {/* privacy-allow */}
+        </span>
+      </div>
+
+      {/* 主体：左菜单树 + 中自动填报表单 + 右 BOT 终端日志 */}
+      <div className="grid grid-cols-1 lg:grid-cols-[150px_minmax(0,1fr)_minmax(0,1.05fr)]">
+        {/* 经典左侧导航树 */}
+        <aside className="hidden border-r border-border bg-[#f4f6f9] p-2 dark:bg-secondary/40 lg:block">
+          <div className="px-2 py-1 text-[10.5px] font-semibold text-muted-foreground">业务导航</div>
+          <ul className="mt-1 space-y-0.5">
+            {OA_MENU_ITEMS.map((item) => (
+              <li
+                key={item.label}
+                className={cn(
+                  'flex items-center justify-between rounded-[4px] px-2 py-1.5 text-[11.5px]',
+                  item.active
+                    ? 'bg-[#1b365d] font-semibold text-white'
+                    : 'text-foreground/80',
+                )}
+              >
+                <span className="truncate">{item.label}</span>
+                {item.done ? <Check className="size-3 text-status-green" aria-hidden /> : null}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 border-t border-border pt-2 px-1">
+            <div className="text-[10px] font-medium text-muted-foreground">OA 映射路由</div>
+            <ul className="mt-1 space-y-1">
+              {stages.slice(0, 4).map((st) => (
+                <li key={st.label} className="truncate font-mono text-[9.5px] text-status-blue">
+                  {st.label} → {st.value}
+                </li>
               ))}
-            </tbody>
-          </table>
-          <p className="px-2 py-1 text-[11px] text-muted-foreground">表里只有页面映射，没有凭证，也没有提交动作。</p>
+            </ul>
+          </div>
+        </aside>
+
+        {/* 中栏：实时自动填报表单 */}
+        <div className="border-b border-border p-3 lg:border-r lg:border-b-0">
+          <div className="flex items-center justify-between border-b border-border pb-1.5">
+            <span className="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
+              <FileText className="size-3.5 text-[#1b365d] dark:text-sky-400" aria-hidden />
+              新案立项登记表（BOT 自动填报）
+            </span>
+            <span className="font-mono text-[10.5px] text-muted-foreground">
+              {filledCount}/{OA_FORM_FIELDS.length} 字段
+            </span>
+          </div>
+          <dl className="mt-2 divide-y divide-border/70 border border-border text-[11.5px]">
+            {OA_FORM_FIELDS.map((field, idx) => {
+              const filled = idx < filledCount
+              return (
+                <div key={field.label} className="grid grid-cols-[84px_1fr] items-center">
+                  <dt className="border-r border-border bg-secondary/50 px-2 py-1.5 text-[11px] text-muted-foreground">
+                    {field.label}
+                  </dt>
+                  <dd className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                    <span className={cn('truncate font-medium', !filled && 'text-muted-foreground/40')}>
+                      {filled ? field.value : '等待 BOT 写入…'}
+                    </span>
+                    {filled ? (
+                      <CheckCircle2 className="size-3.5 shrink-0 text-status-green" aria-hidden />
+                    ) : null}
+                  </dd>
+                </div>
+              )
+            })}
+          </dl>
+          {done ? (
+            <div className="mt-2.5 flex items-center gap-2 rounded-[6px] border border-status-green/50 bg-status-green-bg px-3 py-2">
+              <Check className="size-4 shrink-0 text-status-green" aria-hidden />
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold text-status-green">立项审核通过 · 案号已自动回填</div>
+                <div className="text-[10.5px] text-muted-foreground">同步写入项目卡片与次日定时核对台账</div>
+              </div>
+              <span className="ml-auto rounded-[5px] border border-status-green/40 bg-card px-2 py-0.5 font-mono text-[13px] font-bold text-foreground tabular-nums">
+                {caseNumber}
+              </span>
+            </div>
+          ) : null}
         </div>
 
-        {/* 右：执行日志 */}
-        <div className="flex min-h-[220px] flex-col overflow-hidden rounded-[3px] border border-border bg-card">
-          <div className="flex items-center gap-1.5 border-b border-border bg-secondary/60 px-2 py-1">
-            <FileText className="size-3 flex-none text-muted-foreground" aria-hidden />
-            <span className="font-semibold">执行日志</span>
-            <span className="text-[11px] tabular-nums text-muted-foreground">
-              {visible.length} / {log.length} 行
+        {/* 右栏：自动化执行终端 */}
+        <div className="flex min-h-[230px] flex-col bg-[#0f172a] text-slate-100">
+          <div className="flex items-center gap-1.5 border-b border-slate-800 px-3 py-1.5 text-[11px]">
+            <Terminal className="size-3.5 text-emerald-400" aria-hidden />
+            <span className="font-mono font-semibold text-slate-200">OA-BOT 执行轨迹</span>
+            <span className="ml-auto font-mono text-[10.5px] tabular-nums text-slate-400">
+              {visible.length}/{log.length} 步
             </span>
-            {running && !done && (
-              <span className="ml-auto flex items-center gap-1 text-[11px] text-status-blue">
+            {running && !done ? (
+              <span className="inline-flex items-center gap-1 text-sky-400">
                 <Loader2 className="size-3 animate-spin" aria-hidden />
                 执行中
               </span>
-            )}
+            ) : null}
           </div>
 
-          <ul className="flex-1 px-2 py-1.5">
+          <ul className="flex-1 space-y-1.5 p-3 font-mono text-[11px] leading-[1.55]">
             {visible.map((line, index) => (
-              <li key={`${line.stage}-${index}`} className="flex items-baseline gap-1.5">
-                <span
-                  className={cn(
-                    'size-1.5 flex-none rounded-[1px]',
-                    line.ok ? 'bg-status-green' : 'bg-status-red',
-                  )}
-                  aria-hidden
-                />
-                <span className="w-[84px] flex-none text-muted-foreground">{line.stage}</span>
-                <span className={cn('min-w-0 flex-1', line.ok ? 'text-foreground' : 'text-status-red')}>
-                  {line.message}
+              <li key={`${line.stage}-${index}`} className="flex items-baseline gap-2">
+                <span className={cn('shrink-0', line.ok ? 'text-emerald-400' : 'text-rose-400')}>
+                  {line.ok ? '✓' : '✕'}
                 </span>
-                <span className="flex-none tabular-nums text-muted-foreground">{line.ms}ms</span>
+                <span className="w-[74px] shrink-0 text-sky-300">[{line.stage}]</span>
+                <span className="min-w-0 flex-1 text-slate-200">{line.message}</span>
+                <span className="shrink-0 tabular-nums text-slate-500">{line.ms}ms</span>
               </li>
             ))}
-
-            {inFlight && (
-              <li className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            {inFlight ? (
+              <li className="flex items-center gap-1.5 text-sky-300">
                 <Loader2 className="size-3 animate-spin" aria-hidden />
-                下一行还在跑…
+                正在提交表单并等待 OA 返回案号…
               </li>
-            )}
-
-            {!running && !done && (
-              <li className="text-[11px] text-muted-foreground">尚未开始：等主持人按「开始演示」。</li>
-            )}
+            ) : null}
+            {!running && !done ? (
+              <li className="text-slate-400">待命中 · 点击上方「派 BOT 去 OA 立案」或按空格立即执行。</li>
+            ) : null}
           </ul>
-
-          {done && (
-            <div className="border-t border-border bg-status-green-bg px-2 py-1.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Check className="size-3 flex-none text-status-green" aria-hidden />
-                <span className="font-semibold text-status-green">案号已回填</span>
-                <span className="ml-auto rounded-[2px] border border-border bg-card px-1.5 font-semibold tabular-nums">
-                  {caseNumber}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">案号取自演示响应，不写入真实案件。</p>
-            </div>
-          )}
         </div>
       </div>
     </div>

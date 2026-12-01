@@ -7,7 +7,7 @@
 
 import { useState } from 'react'
 
-import { ExternalLink, FileText, Loader2, Play } from 'lucide-react'
+import { Clock, ExternalLink, Loader2, Play, ShieldCheck } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
@@ -20,7 +20,7 @@ import { SourceAnchor } from '../frames/SourceAnchor'
 import { VerifySideBySide } from '../frames/VerifySideBySide'
 import { OaSiteMock } from '../mocks/OaSiteMock'
 import { CourtPreviewMock } from '../mocks/CourtPreviewMock'
-import { WechatMock } from '../mocks/WechatMock'
+import { ArchiveBody, DeliveryBody, RunFallbackBanner, SectionTitle } from './LateStationPanels'
 
 const PACK = HS_YJ_PACK
 
@@ -36,11 +36,34 @@ export interface StationBodyProps {
 }
 
 export function SkipCard({ station }: { station: Station }) {
+  const milestones = ['收材拆分', '建案立冲', '起诉递交', '受理送达', '调解结案', '卷宗归档']
+  const currentIdx = station.id === 'skip-served' ? 3 : 4
   return (
-    <div className="grid h-[320px] place-items-center rounded-[12px] border border-border bg-card">
-      <div className="text-center">
-        <div className="text-[16px] font-semibold text-foreground">{station.caption}</div>
-        <div className="mt-1.5 text-[12px] text-muted-foreground">时间跳板 · 一句话带过，按空格直接进入下一站</div>
+    <div className="relative overflow-hidden rounded-[14px] border border-border bg-card px-8 py-14 shadow-xs">
+      <div className="mx-auto max-w-[680px] text-center">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary px-3 py-1 font-mono text-[11px] font-semibold text-muted-foreground">
+          <Clock className="size-3.5" aria-hidden />
+          诉讼时间轴快进
+        </span>
+        <div className="mt-4 text-[24px] font-bold tracking-tight text-foreground">{station.caption}</div>
+        <p className="mt-2 text-[13px] text-muted-foreground">
+          按空格或「下一步」立即进入下一业务现场
+        </p>
+        <div className="mt-8 grid grid-cols-6 gap-2">
+          {milestones.map((m, idx) => (
+            <div key={m} className="flex flex-col items-center gap-1.5">
+              <div
+                className={cn(
+                  'h-1.5 w-full rounded-full transition-colors',
+                  idx < currentIdx ? 'bg-status-green' : idx === currentIdx ? 'bg-foreground' : 'bg-secondary',
+                )}
+              />
+              <span className={cn('text-[11px]', idx === currentIdx ? 'font-semibold text-foreground' : 'text-muted-foreground')}>
+                {m}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   )
@@ -59,41 +82,18 @@ export function StationBody(props: StationBodyProps) {
   return null
 }
 
-function RunFallbackBanner({ result }: { result?: DemoRunResult }) {
-  if (!result) return null
-  if (result.timedOut && result.fallbackImage) {
-    return (
-      <div className="rounded-[10px] border border-status-yellow bg-status-yellow-bg/60 p-2.5">
-        <div className="text-[11px] font-medium text-foreground">{result.summary}</div>
-        <img
-          src={result.fallbackImage}
-          alt={result.summary}
-          className="mt-2 max-h-[260px] w-full rounded-[8px] border border-border object-contain bg-background"
-        />
-      </div>
-    )
-  }
-  return (
-    <div className="flex items-center gap-2 rounded-[8px] border border-status-green/40 bg-status-green-bg px-3 py-1.5 text-[11px] text-status-green">
-      <span className="font-semibold">真执行完成</span>
-      <span>{result.summary}</span>
-      <span className="ml-auto font-mono text-[10px] opacity-80">{result.elapsed_ms} ms</span>
-    </div>
-  )
-}
-
 function PrepBody({ subview }: { subview?: string }) {
   const [active, setActive] = useState<string | null>(PACK.prep.review[0]?.id ?? null)
   const highlightReview = subview === 'review'
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_360px] gap-3">
-      <section className={cn('rounded-[12px] border bg-card transition-all', !highlightReview ? 'border-foreground/40' : 'border-border')}>
-        <SectionTitle title="分段结果" note="15 类 33 份 · 产品里是一段段冒出来，演示补一张能一眼扫完的表" />
+    <div className="grid grid-cols-[minmax(0,1fr)_380px] gap-3">
+      <section className={cn('rounded-[12px] border bg-card transition-all', !highlightReview ? 'border-foreground/40 shadow-xs' : 'border-border')}>
+        <SectionTitle title="分段结果" note="45 页混装一键拆为 15 类 33 份 · 页段无缝覆盖" />
         <SplitTable rows={PACK.prep.segments} totalPages={PACK.prep.totalPages} />
       </section>
       <div className="flex flex-col gap-3">
-        <section className={cn('rounded-[12px] border bg-card transition-all', highlightReview ? 'border-foreground/50 ring-1 ring-foreground/20' : 'border-border')}>
-          <SectionTitle title="复核清单" note="ReviewItem 数据齐、产品没组件 → 这一帧是新增" />
+        <section className={cn('rounded-[12px] border bg-card transition-all', highlightReview ? 'border-foreground/50 shadow-sm ring-1 ring-foreground/20' : 'border-border')}>
+          <SectionTitle title="复核清单" note="双引擎分歧自动归集 · 律师一键裁决" />
           <ReviewList
             items={PACK.prep.review.map((r) => ({ ...r, detail: r.detail ?? r.title }))}
             activeId={active}
@@ -101,14 +101,17 @@ function PrepBody({ subview }: { subview?: string }) {
           />
         </section>
         <section className={cn('rounded-[12px] border bg-card p-3 transition-all', highlightReview ? 'border-foreground/50' : 'border-border')}>
-          <div className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-muted-foreground">双引擎 · P{PACK.prep.engine.page}</div>
-          <ul className="mt-1.5 space-y-1">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
+            <span>双引擎文本对照 · 第 {PACK.prep.engine.page} 页</span>
+            <span className="font-mono text-[10px]">绿=引擎 A / 黄=引擎 B</span>
+          </div>
+          <ul className="mt-2 space-y-1">
             {PACK.prep.engine.lines.map((l) => (
-              <li key={l.line} className={cn('grid grid-cols-[24px_1fr] gap-1 rounded px-1 py-0.5 text-[10.5px]', !l.same && 'bg-status-red-bg')}>
-                <span className="text-right font-mono text-[9px] text-muted-foreground">{l.line}</span>
+              <li key={l.line} className={cn('grid grid-cols-[26px_1fr] gap-1.5 rounded px-1.5 py-1 text-[11px]', !l.same && 'bg-status-red-bg ring-1 ring-status-red/30')}>
+                <span className="text-right font-mono text-[10px] text-muted-foreground">{l.line}</span>
                 <span className="min-w-0">
-                  <span className={cn('block truncate', l.same ? 'text-foreground' : 'text-status-green')}>{l.a}</span>
-                  {l.same ? null : <span className="block truncate text-status-yellow">{l.b}</span>}
+                  <span className={cn('block truncate', l.same ? 'text-foreground' : 'font-semibold text-status-green')}>{l.a}</span>
+                  {l.same ? null : <span className="block truncate font-medium text-status-yellow">{l.b}</span>}
                 </span>
               </li>
             ))}
@@ -196,38 +199,53 @@ function BackofficeBody({ contractId }: { contractId: number }) {
   const cards = [
     {
       title: '所函 · 送 OA 用印',
-      status: '已生成',
-      lines: ['民事委托代理合同 → 所函.docx', '落点 2-案件材料/4-通用材料/1-授权委托材料', '用印规则：公章 · 落款处 · 注明承办律师与执业证号'],
+      status: '已生成 · 待用印',
+      tone: 'bg-status-yellow-bg text-foreground border-status-yellow/40',
+      metric: '所函.docx',
+      lines: ['依据《委托代理合同》自动生成标准所函', '归位路径：2-案件材料 / 4-通用材料 / 1-授权委托材料', '用印规范：公章落款处 + 承办律师执业证号'],
     },
     {
       title: '到账扫描 · 邮箱',
       status: '高度匹配 0.95',
-      lines: [`客户付款 ¥${PACK.project.fee.fixed.toLocaleString('zh-CN')}（前期律师费）`, '实名命中 + 金额 = 前期固定费（佐证）', '入池待认领 → 律师确认才建收款'],
+      tone: 'bg-status-green-bg text-status-green border-status-green/40',
+      metric: `¥${PACK.project.fee.fixed.toLocaleString('zh-CN')}`,
+      lines: ['银行到账通知自动解析付款人、金额与附言', '付款人精准命中委托人 + 金额匹配前期固定费', '入池待认领 → 律师一键确认才建收款台账'],
     },
     {
       title: '申请开票 · OA',
-      status: '直开 OA',
-      lines: ['已解析 oaGuid，秒开 FapiaoRequestReg.aspx', '开票成功后不改缓存：票要回传识别才算已开票', '无 guid 才降级服务端 Playwright（较慢）'],
+      status: 'GUID 秒开 OA',
+      tone: 'bg-status-blue-bg text-status-blue border-status-blue/40',
+      metric: 'FapiaoRequestReg.aspx',
+      lines: ['已自动解析 oaGuid，点击即直开律所开票表单', '严格账实口径：电子发票回传识别后才记已开票', '无 guid 时自动降级 Playwright 辅助填报'],
     },
   ]
   return (
-    <div className="grid grid-cols-3 gap-3">
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
       {cards.map((c) => (
-        <section key={c.title} className="rounded-[12px] border border-border bg-card p-3">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[12px] font-semibold">{c.title}</span>
-            <span className="ml-auto rounded-full border border-border bg-secondary/60 px-1.5 py-[1px] text-[9.5px] text-muted-foreground">{c.status}</span>
+        <section key={c.title} className="flex flex-col rounded-[12px] border border-border bg-card p-4 shadow-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-[13.5px] font-semibold text-foreground">{c.title}</span>
+            <span className={cn('ml-auto rounded-full border px-2 py-0.5 text-[10.5px] font-semibold', c.tone)}>{c.status}</span>
           </div>
-          <ul className="mt-2 space-y-1">
+          <div className="mt-2.5 rounded-[8px] bg-secondary/60 px-3 py-2 font-mono text-[13px] font-semibold text-foreground">
+            {c.metric}
+          </div>
+          <ul className="mt-3 space-y-1.5">
             {c.lines.map((l) => (
-              <li key={l} className="text-[10.5px] leading-relaxed text-muted-foreground">{l}</li>
+              <li key={l} className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
+                <ShieldCheck className="mt-[3px] size-3.5 shrink-0 text-status-green" aria-hidden />
+                <span>{l}</span>
+              </li>
             ))}
           </ul>
         </section>
       ))}
-      <p className="col-span-3 text-[10.5px] text-muted-foreground">
-        这一站的真页面在 <a href={`/projects/${contractId}`} className="font-mono underline underline-offset-2">/projects/{contractId}</a> 的收费节与「办理」抽屉；三个动作都走真接口，只是落地页是外部系统。
-      </p>
+      <div className="col-span-full flex items-center justify-between rounded-[10px] border border-border bg-card px-4 py-2.5 text-[12px] text-muted-foreground">
+        <span>以上三项均已接入真实项目详情收费节与首页「待认领」工作台。</span>
+        <a href={`/projects/${contractId}`} className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">
+          查看项目 #{contractId} 收费节 <ExternalLink className="size-3" />
+        </a>
+      </div>
     </div>
   )
 }
@@ -316,133 +334,6 @@ function CourtBody() {
           </tbody>
         </table>
       </section>
-    </div>
-  )
-}
-
-function DeliveryBody({ runningAction, runResults, onTriggerRun }: StationBodyProps) {
-  const syncResult = runResults?.court_inbox_sync
-  const bridgeResult = runResults?.court_sms_bridge
-  return (
-    <div className="grid grid-cols-[minmax(0,1fr)_400px] gap-3">
-      <section className="rounded-[12px] border border-border bg-card p-3">
-        <SectionTitle title="两个入口，一条流水线" note="一张网收件箱与法院短信最终都进 CourtSMS；同一送达跨来源只处理一次" />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onTriggerRun?.('court_inbox_sync')}
-            disabled={runningAction === 'court_inbox_sync'}
-            className="inline-flex items-center gap-1 rounded-[7px] bg-foreground px-2.5 py-1 text-[11px] font-medium text-background hover:opacity-90 disabled:opacity-60"
-          >
-            {runningAction === 'court_inbox_sync' ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
-            同步一张网（新增 2 条）
-          </button>
-          <button
-            type="button"
-            onClick={() => onTriggerRun?.('court_sms_bridge')}
-            disabled={runningAction === 'court_sms_bridge'}
-            className="inline-flex items-center gap-1 rounded-[7px] border border-border bg-secondary px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-secondary/80 disabled:opacity-60"
-          >
-            {runningAction === 'court_sms_bridge' ? <Loader2 className="size-3 animate-spin" /> : <Play className="size-3" />}
-            执行四步桥接
-          </button>
-          <a href="/material-prep" className="ml-auto text-[10.5px] underline underline-offset-2">去真收件箱</a>
-        </div>
-        <div className="mt-2 space-y-1.5">
-          <RunFallbackBanner result={syncResult} />
-          <RunFallbackBanner result={bridgeResult} />
-        </div>
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          <div className="rounded-[8px] border border-border px-2 py-1.5">
-            <div className="text-[11px] font-medium">一张网收件箱</div>
-            <p className="mt-0.5 text-[10px] text-muted-foreground">四步：解析材料 → 匹配案件 → 重命名归档 → 发送通知</p>
-          </div>
-          <div className="rounded-[8px] border border-border px-2 py-1.5">
-            <div className="text-[11px] font-medium">法院短信 12368</div>
-            <p className="mt-0.5 text-[10px] text-muted-foreground">五步：解析短信 → 下载文书 → 匹配 → 重命名 → 通知</p>
-          </div>
-        </div>
-        <div className="mt-2 space-y-1">
-          {PACK.delivery.docs.map((d) => (
-            <div key={d.name} className="text-[10px]">
-              <span className="text-muted-foreground line-through">{d.name}</span>
-              <span className="mx-1 text-muted-foreground">→</span>
-              <span className="font-mono text-foreground">{d.renamed}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-      <WechatMock chat={PACK.delivery.wechat.chat} bubbles={PACK.delivery.wechat.bubbles} job={PACK.delivery.wechat.job} />
-    </div>
-  )
-}
-
-function ArchiveBody({ subview, ctx, finalPdfUrl, onOpenFinalPdf }: StationBodyProps) {
-  const done = PACK.archive.items.filter((i) => i.done).length
-  const showPdf = subview === 'final-pdf'
-  const realFiles = ctx?.archive_files ?? []
-
-  return (
-    <div className="grid grid-cols-[310px_minmax(0,1fr)] gap-3">
-      <section className="rounded-[12px] border border-border bg-card p-3">
-        <div className="flex items-center justify-between">
-          <span className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-muted-foreground">归档产物</span>
-          <button
-            type="button"
-            onClick={() => onOpenFinalPdf?.()}
-            className="inline-flex items-center gap-1 rounded-full bg-foreground px-2.5 py-0.5 text-[10.5px] font-medium text-background hover:opacity-90"
-          >
-            <FileText className="size-3" />
-            打开 Final PDF
-            <ExternalLink className="size-2.5" />
-          </button>
-        </div>
-        <ul className="mt-2 space-y-1">
-          {(realFiles.length > 0 ? realFiles : PACK.archive.products.map((p) => ({ name: p.name, size_bytes: p.pages * 12_000, is_final_pdf: p.name.startsWith('5-') }))).map((p) => (
-            <li key={p.name} className="flex items-center gap-1.5 text-[10.5px]">
-              <span className={cn('truncate font-mono', p.is_final_pdf && 'font-semibold text-foreground')}>{p.name}</span>
-              <span className="ml-auto shrink-0 font-mono text-[9.5px] text-muted-foreground">
-                {Math.max(1, Math.round(p.size_bytes / 1024))} KB
-              </span>
-            </li>
-          ))}
-        </ul>
-        <p className="mt-2.5 text-[10px] leading-relaxed text-muted-foreground">
-          由 `ArchiveGenerationService.generate_archive_folder` 在演示库真实生成落盘，不伪造空行。
-        </p>
-      </section>
-
-      {showPdf && finalPdfUrl ? (
-        <section className="overflow-hidden rounded-[12px] border border-border bg-card">
-          <SectionTitle title={ctx?.final_archive_pdf_name ?? '5-Final案卷材料.pdf（真实生成）'} note="内嵌直览真实 PDF" />
-          <iframe src={finalPdfUrl} title="Final 案卷 PDF" className="h-[440px] w-full bg-background" />
-        </section>
-      ) : (
-        <section className="rounded-[12px] border border-border bg-card">
-          <SectionTitle title={`归档清单 ${done}/20 已就位`} note="清单照搬后端常量，不自拟第二份" />
-          <ul className="grid max-h-[420px] grid-cols-2 gap-x-3 gap-y-0.5 overflow-y-auto px-3 py-2">
-            {PACK.archive.items.map((i) => (
-              <li key={i.code} className="flex items-center gap-1.5 text-[10.5px]">
-                <span className={cn('grid size-3 place-items-center rounded-[3px] text-[7px]', i.done ? 'bg-status-green text-white' : 'border border-dashed border-border text-muted-foreground')}>
-                  {i.done ? '✓' : ''}
-                </span>
-                <span className={cn('truncate', i.done ? 'text-foreground' : 'text-muted-foreground')}>{i.name}</span>
-                {i.required ? <span className="text-[8px] text-status-red">*</span> : null}
-                <span className="ml-auto shrink-0 text-[9px] text-muted-foreground">{i.source}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-    </div>
-  )
-}
-
-function SectionTitle({ title, note }: { title: string; note?: string }) {
-  return (
-    <div className="flex items-baseline gap-2 border-b border-border px-3 py-2">
-      <h3 className="text-[12px] font-semibold">{title}</h3>
-      {note ? <span className="truncate text-[10px] text-muted-foreground">{note}</span> : null}
     </div>
   )
 }

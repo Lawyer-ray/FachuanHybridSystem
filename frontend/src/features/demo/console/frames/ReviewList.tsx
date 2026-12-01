@@ -23,7 +23,8 @@
  * - **列表与详情分栏滚动**：详情可能两三行，跟列表一起滚会让人以为它属于最后一行。
  */
 
-import { ExternalLink } from 'lucide-react'
+import { useState } from 'react'
+import { Check, ExternalLink } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
@@ -67,70 +68,103 @@ const JUMP_BTN_CLS =
   'mt-1.5 flex h-[24px] flex-none items-center gap-1 rounded-[7px] border border-border px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45'
 
 export function ReviewList({ items, activeId, onPick }: ReviewListProps) {
+  const [resolvedIds, setResolvedIds] = useState<Record<string, boolean>>({})
   const active = items.find((item) => item.id === activeId) ?? null
+  const activeResolved = active ? Boolean(resolvedIds[active.id]) : false
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-[12px] border border-border bg-card">
-      <p className="flex-none border-b border-border px-3 py-1.5 text-[10.5px] text-muted-foreground">
-        这类信号只做提示，裁决权在律师。
+      <p className="flex-none border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+        双引擎分歧自动归集，最终裁决权归主办律师。
       </p>
 
       {items.length === 0 ? (
-        <p className="min-h-0 flex-1 px-3 py-4 text-[11.5px] text-muted-foreground">
+        <p className="min-h-0 flex-1 px-3 py-4 text-[12px] text-muted-foreground">
           还没有待复核的信号：分段与识别都没报出分歧时，这里保持空白。
         </p>
       ) : (
         <ul className="min-h-0 flex-1 space-y-[2px] overflow-y-auto px-1.5 py-1.5">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button
-                type="button"
-                onClick={() => onPick(item.id)}
-                aria-current={item.id === activeId ? 'true' : undefined}
-                className={cn(
-                  'flex w-full items-start gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors',
-                  item.id === activeId ? 'bg-secondary' : 'hover:bg-secondary/60',
-                )}
-              >
-                <span
-                  aria-hidden
-                  className={cn('mt-[6px] h-[6px] w-[6px] flex-none rounded-full', SEVERITY_DOT_CLS[item.severity])}
-                />
-                <span className="sr-only">严重度：{SEVERITY_TEXT[item.severity]}。</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[11.5px] font-medium text-foreground">{item.title}</span>
-                  <span className="mt-[1px] block truncate text-[10.5px] text-muted-foreground">
-                    P{item.page} · {item.action}
+          {items.map((item) => {
+            const done = Boolean(resolvedIds[item.id])
+            return (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  onClick={() => onPick(item.id)}
+                  aria-current={item.id === activeId ? 'true' : undefined}
+                  className={cn(
+                    'flex w-full items-start gap-2 rounded-[8px] px-2.5 py-2 text-left transition-colors',
+                    item.id === activeId ? 'bg-secondary ring-1 ring-border' : 'hover:bg-secondary/60',
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'mt-[6px] h-[7px] w-[7px] flex-none rounded-full',
+                      done ? 'bg-status-green' : SEVERITY_DOT_CLS[item.severity],
+                    )}
+                  />
+                  <span className="sr-only">严重度：{SEVERITY_TEXT[item.severity]}。</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate text-[12px] font-medium text-foreground">{item.title}</span>
+                      {done ? (
+                        <span className="ml-auto shrink-0 rounded-full bg-status-green-bg px-1.5 py-0.5 text-[9.5px] font-semibold text-status-green">
+                          已裁决
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="mt-[2px] block truncate text-[11px] text-muted-foreground">
+                      P{item.page} · {item.action}
+                    </span>
                   </span>
-                </span>
-              </button>
-            </li>
-          ))}
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
 
-      <div className="flex-none border-t border-border px-3 py-2">
+      <div className="flex-none border-t border-border bg-secondary/25 px-3 py-2.5">
         {active ? (
           <>
-            <div className="text-[10.5px] text-muted-foreground">选中项依据 · P{active.page}</div>
-            <p className="mt-1 text-[11.5px] leading-[1.5] text-foreground">{active.detail}</p>
+            <div className="text-[11px] font-medium text-muted-foreground">选中项依据 · 第 {active.page} 页</div>
+            <p className="mt-1 text-[12px] leading-[1.55] text-foreground">{active.detail}</p>
           </>
         ) : (
           <p className="text-[11.5px] text-muted-foreground">点上面任一条，这里给出它的依据原文。</p>
         )}
-        <button
-          type="button"
-          disabled={!active}
-          onClick={() => {
-            if (!active) return
-            // 演示帧不碰阅读器：真页面按 page 定位，这里只留一条可核对的控制台回执
-            console.log('[demo/litigation] 跳到原页', active.id, `P${active.page}`)
-          }}
-          className={JUMP_BTN_CLS}
-        >
-          <ExternalLink className="h-3 w-3" aria-hidden />
-          跳到原页
-        </button>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={!active}
+            onClick={() => {
+              if (!active) return
+              setResolvedIds((prev) => ({ ...prev, [active.id]: !prev[active.id] }))
+            }}
+            className={cn(
+              'inline-flex h-[26px] items-center gap-1 rounded-[7px] px-2.5 text-[11px] font-medium transition-colors disabled:opacity-45',
+              activeResolved
+                ? 'border border-status-green/40 bg-status-green-bg text-status-green'
+                : 'bg-foreground text-background hover:opacity-90',
+            )}
+          >
+            <Check className="size-3" aria-hidden />
+            {activeResolved ? '已采纳引擎 A（可撤销）' : '采纳引擎 A 并确认'}
+          </button>
+          <button
+            type="button"
+            disabled={!active}
+            onClick={() => {
+              if (!active) return
+              console.log('[demo/litigation] 跳到原页', active.id, `P${active.page}`)
+            }}
+            className={cn(JUMP_BTN_CLS, 'mt-0 h-[26px]')}
+          >
+            <ExternalLink className="h-3 w-3" aria-hidden />
+            跳到原页
+          </button>
+        </div>
       </div>
     </div>
   )

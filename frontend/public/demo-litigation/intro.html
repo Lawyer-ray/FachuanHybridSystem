@@ -90,7 +90,7 @@
 </div>
 
 <script>
-  // 投屏自适应：1280×720 舞台按窗口等比缩放（与旧版演示同一套做法）
+  // 投屏自适应 + 静默预登录（仅 *_demo 演示栈生效，生产库 403 静默忽略）
   (function () {
     var stage = document.getElementById('stage')
     function fit() {
@@ -99,6 +99,31 @@
     }
     fit()
     window.addEventListener('resize', fit)
+
+    var authPromise = fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
+      .then(function (r) {
+        return r.ok ? r.json() : null
+      })
+      .then(function (data) {
+        if (data && data.access && data.refresh) {
+          localStorage.setItem('access_token', data.access)
+          localStorage.setItem('refresh_token', data.refresh)
+          sessionStorage.setItem('fachuan.demo', '1')
+          sessionStorage.setItem('fachuan.demo.step', '0')
+        }
+      })
+      .catch(function () {})
+
+    var cta = document.querySelector('a.cta')
+    if (cta) {
+      cta.addEventListener('click', function (e) {
+        if (localStorage.getItem('access_token')) return
+        e.preventDefault()
+        authPromise.finally(function () {
+          window.location.assign(cta.getAttribute('href') || '/demo/litigation')
+        })
+      })
+    }
   })()
 </script>
 <script src="/demo-litigation/timer.js"></script>

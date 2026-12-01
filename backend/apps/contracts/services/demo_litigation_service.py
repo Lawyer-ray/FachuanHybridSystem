@@ -66,6 +66,29 @@ class DemoLitigationService:
             raise HttpError(403, f"演示接口仅允许在 *{DEMO_DB_SUFFIX} 演示库执行（当前库：{db_name or '未知'}）")
         return db_name
 
+    def issue_demo_tokens(self) -> dict[str, Any]:
+        """演示库免手输自动登录：签发与 /token/pair 完全同源的 JWT 对（仅 *_demo 库放行）。"""
+        from typing import cast
+
+        from ninja_jwt import tokens
+
+        from apps.core.security.jwt_password_binding import bind_password_claim
+        from apps.organization.models import Lawyer
+
+        self.ensure_demo_db()
+        lawyer = Lawyer.objects.filter(username="黄崧", is_active=True).first()  # privacy-allow
+        if lawyer is None:
+            raise HttpError(404, "演示账号尚未预置，请先运行 make demo-seed")
+        refresh = cast(tokens.RefreshToken, tokens.RefreshToken.for_user(lawyer))  # type: ignore[misc]
+        bind_password_claim(refresh, lawyer)
+        logger.info("演示库自动登录成功: username=%s", lawyer.username)
+        return {
+            "access": str(refresh.access_token),
+            "refresh": str(refresh),
+            "username": lawyer.username,
+            "real_name": lawyer.real_name,
+        }
+
     def get_context(self) -> dict[str, Any]:
         """返回演示主案的实时 ID、真实归档产物列表与环境信息。"""
         db_name = self.ensure_demo_db()

@@ -245,8 +245,8 @@ def _register_app_routers() -> None:
     # 演示域（demo-session / demo/<sid>/file / demo/<sid>/evidence）：
     # 只读写 MEDIA_ROOT 下的会话副本，不进入任何真实业务域
     api_v1.add_router("/onlyoffice", onlyoffice_demo_router)
-    # 诉讼线演示接口（仅 *_demo 库放行，生产/开发库返回 403）
-    api_v1.add_router("/demo/litigation", demo_litigation_router, auth=JWTOrSessionAuth())
+    # 诉讼线演示接口（各端点自带 auth，auto-login 为 auth=None，全线严格仅 *_demo 库放行）
+    api_v1.add_router("/demo/litigation", demo_litigation_router)
 
     # 文档工作面：以「项目文件夹里的那一份文件」为坐标的写通道。
     # 与 /contract-review/direct-edit 的区别：不要 task_id、不产生第二份产物 docx。

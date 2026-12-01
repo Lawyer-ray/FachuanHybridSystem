@@ -110,23 +110,37 @@ function FrameHead({ title, right }: { title: string; right?: ReactNode }) {
   )
 }
 
-/** 一页的缩略方块：页号写在格内的小方块里，观众靠它数页 */
+/** 仿真微缩文书页：内含微型版心横纹与签署页红章标记，让评委一眼区分完整页/篡改页/缺页 */
 function PageCell({ page, returned }: { page: number; returned: boolean }) {
+  const isTampered = returned && (page === 1 || page === 5 || page === 8)
+  const hasSeal = returned && (page === 4 || page === 6 || page === 14)
   return (
     <div
       className={cn(
-        'flex aspect-[3/4] items-start rounded-[3px] border p-[2px]',
-        returned ? 'border-status-green/40 bg-status-green-bg' : 'border-border bg-secondary/60',
+        'relative flex aspect-[3/4] flex-col justify-between rounded-[3px] border p-[3px] shadow-2xs',
+        isTampered
+          ? 'border-status-red/60 bg-status-red-bg'
+          : returned
+            ? 'border-status-green/45 bg-card'
+            : 'border-border bg-background',
       )}
     >
       <span
         className={cn(
-          'rounded-[2px] bg-card px-[2px] font-mono text-[8.5px] leading-[1.4] tabular-nums',
-          returned ? 'text-status-green' : 'text-muted-foreground',
+          'w-fit rounded-[2px] px-[2px] font-mono text-[8px] leading-[1.2] font-semibold tabular-nums',
+          isTampered ? 'bg-status-red text-white' : returned ? 'bg-status-green-bg text-status-green' : 'bg-secondary text-muted-foreground',
         )}
       >
         {page}
       </span>
+      <div className="space-y-[2px] opacity-40" aria-hidden>
+        <div className="h-[1.5px] w-full rounded bg-foreground/60" />
+        <div className="h-[1.5px] w-[82%] rounded bg-foreground/50" />
+        <div className="h-[1.5px] w-[68%] rounded bg-foreground/40" />
+      </div>
+      {hasSeal ? (
+        <span className="absolute right-[3px] bottom-[3px] size-[6px] rounded-full border border-status-red bg-status-red/25" aria-hidden />
+      ) : null}
     </div>
   )
 }

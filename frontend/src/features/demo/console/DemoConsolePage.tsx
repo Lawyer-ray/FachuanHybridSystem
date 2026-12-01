@@ -234,6 +234,12 @@ export function DemoConsolePage() {
   return (
     <div className="min-h-screen bg-secondary/30 pb-20">
       <header className="border-b border-border bg-background">
+        <div className="h-[3px] w-full bg-secondary">
+          <div
+            className="h-full bg-foreground transition-all duration-300"
+            style={{ width: `${Math.round((currentStep.stepNo / DEMO_STEPS.length) * 100)}%` }}
+          />
+        </div>
         <div className="mx-auto flex w-[min(1380px,96vw)] flex-wrap items-center gap-2.5 py-2.5">
           <div className="grid size-7 place-items-center rounded-[7px] bg-foreground text-[11px] font-bold text-background">法</div>
           <div className="min-w-0">

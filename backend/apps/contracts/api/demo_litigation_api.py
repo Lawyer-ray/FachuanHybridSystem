@@ -12,8 +12,16 @@ from django.http import FileResponse, HttpRequest
 from ninja import Router, Schema
 
 from apps.contracts.services.demo_litigation_service import DemoLitigationService
+from apps.core.security.auth import JWTOrSessionAuth
 
 router = Router(tags=["诉讼线演示"])
+
+
+class DemoAutoLoginOut(Schema):
+    access: str
+    refresh: str
+    username: str
+    real_name: str
 
 
 class DemoRunOut(Schema):
@@ -33,21 +41,28 @@ class DemoRunOut(Schema):
     records: list[dict[str, Any]] | None = None
 
 
-@router.get("/context")
+@router.post("/auto-login", auth=None, response=DemoAutoLoginOut)
+def demo_auto_login(request: HttpRequest) -> dict[str, Any]:
+    """演示库自动登录（仅 *_demo 库返回 200 JWT，生产/开发库返回 403）。"""
+    service = DemoLitigationService()
+    return service.issue_demo_tokens()
+
+
+@router.get("/context", auth=JWTOrSessionAuth())
 def get_demo_context(request: HttpRequest) -> dict[str, Any]:
     """返回演示库主案实时 ID 与归档产物元信息。"""
     service = DemoLitigationService()
     return service.get_context()
 
 
-@router.post("/run/{action}", response=DemoRunOut)
+@router.post("/run/{action}", auth=JWTOrSessionAuth(), response=DemoRunOut)
 def run_demo_action(request: HttpRequest, action: str) -> dict[str, Any]:
     """执行 20 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。"""
     service = DemoLitigationService()
     return service.run_action(action, request.auth)
 
 
-@router.get("/archive-pdf")
+@router.get("/archive-pdf", auth=JWTOrSessionAuth())
 def preview_final_archive_pdf(request: HttpRequest) -> FileResponse:
     """浏览器内嵌打开真实生成的 Final 案卷 PDF。"""
     service = DemoLitigationService()

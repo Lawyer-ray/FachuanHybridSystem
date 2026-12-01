@@ -22,6 +22,10 @@ def test_demo_service_rejects_non_demo_database() -> None:
         with pytest.raises(HttpError) as exc_info:
             service.ensure_demo_db()
     assert exc_info.value.status_code == 403
+    with patch.dict("django.db.connection.settings_dict", {"NAME": "fachuan_dev"}):
+        with pytest.raises(HttpError) as login_exc:
+            service.issue_demo_tokens()
+    assert login_exc.value.status_code == 403
 
 
 def test_demo_service_allows_demo_database() -> None:
