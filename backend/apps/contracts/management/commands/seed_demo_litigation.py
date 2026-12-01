@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 from django.core.management.base import BaseCommand, CommandError
@@ -28,8 +29,15 @@ from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
-from apps.cases.models import Case, CaseAssignment, CaseAssignmentSource, CaseParty, SupervisingAuthority
+from apps.cases.models import Case, CaseAssignment, CaseAssignmentSource, CaseNumber, CaseParty, SupervisingAuthority
 from apps.client.models import Client
+from apps.contracts.management.commands._demo_litigation_final import (
+    EXTRA_CLIENT_NAMES,
+    EXTRA_SOURCE_CLIENT_UPLOAD,
+    EXTRA_SOURCE_IMAP,
+    materialize_primary_scan_pdf,
+    seed_final_state,
+)
 from apps.contracts.models import Contract, ContractAssignment, ContractParty, FeeMode, PartyRole
 from apps.core.models.enums import AuthorityType, CaseStage, CaseStatus, CaseType, LegalStatus, SimpleCaseType
 from apps.evidence.models import EvidenceDirection, EvidenceItem, EvidenceList, EvidenceType, ListType
@@ -48,10 +56,13 @@ DEFENDANT_NAME = "佛山市顺德区雅居家具制造有限公司"  # privacy-a
 CASE_CAUSE = "买卖合同纠纷"
 CASE_NAME = f"{PLAINTIFF_NAME}诉{DEFENDANT_NAME}{CASE_CAUSE}"
 COURT_NAME = "广州市黄埔区人民法院"
-TARGET_AMOUNT = Decimal("386500.00")
-CASE_START_DATE = date(2026, 9, 18)
+# 金额一条线（唯一真值：HS_YJ_PACK / 测试集 02-诉讼线）：本金 348,000.00 + 违约金 26,928.87 = 374,928.87
+TARGET_AMOUNT = Decimal("374928.87")
+DEMO_CASE_NUMBER = "（2026）粤0112民初10427号"  # privacy-allow
+# 时间一条线：原始材料 11-24 到 → 11-27 签约/收案 → 12-08 法院受理送达
 CONTRACT_NAME = "恒晟五金诉雅居家具买卖合同纠纷委托代理合同"  # privacy-allow
-CONTRACT_DATE = date(2026, 9, 15)
+CONTRACT_DATE = date(2026, 11, 27)
+CASE_START_DATE = date(2026, 11, 27)
 # 律所 OA 的 keyid 只能由 OA 按案号反查，这里填「全 0f」假 GUID：形态合法、肉眼可辨、不撞真实值。
 LAW_FIRM_OA_GUID = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"
 
@@ -148,85 +159,57 @@ class EvidenceSeed(NamedTuple):
     order: int
     name: str
     purpose: str
-    page_count: int
+    page_start: int
+    page_end: int
     evidence_type: str
 
 
+# 与 HS_YJ_PACK（法穿测试集 02-诉讼线）严格对齐：14 组共 45 页，精确映射到 45 页整包 PDF
 EVIDENCE_SEEDS: tuple[EvidenceSeed, ...] = (
     EvidenceSeed(
         1,
-        "原告营业执照及法定代表人身份证明",
-        "证明原告依法设立、主体适格、有权提起本案诉讼",
-        3,
-        EvidenceType.DOCUMENTARY,
-    ),
-    EvidenceSeed(
-        2,
-        "《五金配件年度采购框架协议》（2025年3月11日）",
-        "证明买卖关系成立及单价、结算方式、违约金标准",
-        12,
-        EvidenceType.DOCUMENTARY,
-    ),
-    EvidenceSeed(
-        3,
-        "采购订单 27 份（2025年3月至2026年7月）",
-        "证明逐笔下单的数量、规格、单价与应付货款形成",
-        27,
-        EvidenceType.DOCUMENTARY,
-    ),
-    EvidenceSeed(4, "送货单及签收记录 31 份", "证明原告已按约交付全部货物、被告员工签收", 31, EvidenceType.DOCUMENTARY),
-    EvidenceSeed(
-        5,
-        "月度对账单 6 份（2025年6月至2026年8月）",
-        "证明双方逐月核对并确认应付、已付与结欠",
-        9,
-        EvidenceType.DOCUMENTARY,
-    ),
-    EvidenceSeed(
-        6, "增值税专用发票 18 张及发票清单", "证明原告已足额开票、被告已认证抵扣", 20, EvidenceType.DOCUMENTARY
-    ),
-    EvidenceSeed(
-        7,
-        "对公账户流水（2025年3月至2026年9月）",
-        "证明被告历次付款金额与时间，据此计算欠款",
-        24,
-        EvidenceType.DOCUMENTARY,
-    ),
-    EvidenceSeed(
-        8,
-        "微信催款记录（2026年6月至2026年8月）",
-        "证明原告持续催告、被告承认欠款并承诺付款",
-        15,
-        EvidenceType.ELECTRONIC,
-    ),
-    EvidenceSeed(
-        9,
-        "《对账确认函》及邮件往来（2026年9月2日）",
-        "证明被告书面确认结欠金额，债权数额无争议",
-        6,
-        EvidenceType.ELECTRONIC,
-    ),
-    EvidenceSeed(
-        10,
-        "律师函及 EMS 送达凭证（2026年9月10日）",
-        "证明起诉前已书面催告并送达、被告仍未履行",
+        "《五金配件采购合同》（HS-YJ-2025-0063）",
+        "证明买卖合同关系；月结 60 天、日 0.05% 违约金",
+        1,
         5,
         EvidenceType.DOCUMENTARY,
     ),
+    EvidenceSeed(2, "供应商报价单", "证明各品类单价与规格标准", 9, 9, EvidenceType.DOCUMENTARY),
+    EvidenceSeed(3, "采购订单（3 份）", "证明被告分三次下单采购的数量与单价", 6, 8, EvidenceType.DOCUMENTARY),
+    EvidenceSeed(4, "送货单（6 张）", "证明 6 次送货签收，货款合计 386,000.00 元", 10, 15, EvidenceType.DOCUMENTARY),
+    EvidenceSeed(5, "出库单（汇总）", "证明原告内部仓储出库与送货单相互印证", 16, 17, EvidenceType.DOCUMENTARY),
+    EvidenceSeed(6, "物流运单及签收凭证", "证明 6 次送货均由被告签收", 18, 20, EvidenceType.DOCUMENTARY),
+    EvidenceSeed(7, "往来对账单（3 期）", "证明各期金额与到期日，未回签亦未提出异议", 21, 23, EvidenceType.DOCUMENTARY),
     EvidenceSeed(
-        11, "被告企业信用信息公示报告", "证明被告主体存续、注册地址与股东出资情况", 8, EvidenceType.DOCUMENTARY
+        8, "增值税专用发票（3 张）", "证明价税合计 386,000.00 元，被告已认证抵扣", 24, 26, EvidenceType.DOCUMENTARY
     ),
+    EvidenceSeed(
+        9,
+        "微信聊天记录（102 条）",
+        "证明确认送货对账、承认欠款、质量异议协商与持续催告",
+        29,
+        36,
+        EvidenceType.ELECTRONIC,
+    ),
+    EvidenceSeed(10, "银行收款回单及流水", "证明被告于 2026-06-28 支付 30,000.00 元", 27, 28, EvidenceType.DOCUMENTARY),
+    EvidenceSeed(11, "质量异议函（被告出具）", "证明质量异议提出时间与争议范围", 37, 37, EvidenceType.DOCUMENTARY),
     EvidenceSeed(
         12,
-        "《质量异议处理记录》（2026年4月）",
-        "证明质量异议已协商折价处理、被告未主张退货",
-        7,
+        "质量折让协议",
+        "证明双方达成折让 8,000.00 元合意（剩余本金 348,000.00 元）",
+        38,
+        39,
         EvidenceType.DOCUMENTARY,
     ),
+    EvidenceSeed(13, "货款催收函、律师函及邮寄凭证", "证明原告起诉前已正式书面催告", 40, 42, EvidenceType.DOCUMENTARY),
     EvidenceSeed(
-        13, "被告仓库库存照片及视频光盘", "证明涉案货物已交付入库并投入使用、未退货", 4, EvidenceType.AUDIOVISUAL
+        14,
+        "原告营业执照、法定代表人身份证明、被告企业信用信息",
+        "证明双方诉讼主体资格",
+        43,
+        45,
+        EvidenceType.DOCUMENTARY,
     ),
-    EvidenceSeed(14, "证人证言（送货司机王某）", "证明送货与签收事实，与送货单相互印证", 3, EvidenceType.WITNESS),
 )
 
 #: 刻意不预置的字段/模型及原因，命令末尾原样打印，避免「以为种上了」。
@@ -259,9 +242,22 @@ class Command(BaseCommand):
             action="store_true",
             help="先删本命令预置的业务数据（案件/合同/收件箱消息/当事人）再重建；库名必须以 _demo 结尾",
         )
+        parser.add_argument(
+            "--final",
+            action="store_true",
+            help="补全终态演示数据（7 项目/程序链/收款/红字发票/待认领/庭期提醒/核对 Run/真实 45 页 PDF 与真归档卷宗）",
+        )
+        parser.add_argument(
+            "--dataset-dir",
+            default="",
+            help="法穿测试集 02-诉讼线目录路径（不传则使用本机默认比赛目录；缺席时自动生成可读兜底 PDF）",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:  # pragma: no cover
         reset = bool(options.get("reset"))
+        final_mode = bool(options.get("final"))
+        raw_dir = str(options.get("dataset_dir") or "").strip()
+        dataset_dir = Path(raw_dir) if raw_dir else None
         db_name = str(connection.settings_dict.get("NAME") or "")
         self.stdout.write(self.style.SUCCESS(f"诉讼线演示预置 —— 目标库：{db_name or '(未命名)'}"))
         if reset and not db_name.endswith(DEMO_DB_SUFFIX):
@@ -273,13 +269,23 @@ class Command(BaseCommand):
         with transaction.atomic():
             if reset:
                 self._reset()
-            self._seed()
+            seeded = self._seed(dataset_dir=dataset_dir)
+            if final_mode:
+                seed_final_state(
+                    primary_contract=seeded["contract"],
+                    primary_case=seeded["case"],
+                    primary_plaintiff=seeded["plaintiff"],
+                    primary_defendant=seeded["defendant"],
+                    lawyer=seeded["lawyer"],
+                    dataset_dir=dataset_dir,
+                    stdout=self.stdout,
+                )
         self.stdout.write("")
         self.stdout.write(self.style.WARNING("未预置项（刻意留空，附原因）："))
         for field, reason in NOT_SEEDED:
             self.stdout.write(f"  · {field} —— {reason}")
 
-    def _seed(self) -> None:
+    def _seed(self, dataset_dir: Path | None = None) -> dict[str, Any]:
         """按依赖顺序建：身份 → 当事人 → 合同 → 案件 → 关系（当事人/指派）→ 收件箱 → 证据。"""
         lawyer = self._seed_organization()
         # Client 没有数据库唯一约束，名称就是本命令口径下的业务键：同名复用。
@@ -295,23 +301,41 @@ class Command(BaseCommand):
         contract = self._seed_contract()
         case = self._seed_case(contract)
         self._seed_relations(contract, case, (plaintiff, defendant), lawyer)
-        self._seed_inbox(lawyer)
+        self._seed_inbox(lawyer, dataset_dir=dataset_dir)
         self._seed_evidence(case, lawyer)
+        return {
+            "lawyer": lawyer,
+            "plaintiff": plaintiff,
+            "defendant": defendant,
+            "contract": contract,
+            "case": case,
+        }
 
     def _seed_demo_password(self, lawyer: Lawyer) -> None:
-        """演示库把演示律师设成可登录。
+        """演示库把演示律师设成可登录并开放全站演示查看权限。
 
         真机演示要人在浏览器里登录；而种子默认不写口令（unusable）。
         只在库名以 _demo 结尾时设置：与 --reset 同一道硬校验，真库一律不碰。
         """
         if not str(connection.settings_dict["NAME"]).endswith(DEMO_DB_SUFFIX):
             return
-        if lawyer.has_usable_password():
+        changed_fields: list[str] = []
+        if not lawyer.has_usable_password():
+            lawyer.set_password(DEMO_LOGIN_PASSWORD)
+            changed_fields.append("password")
+        if not lawyer.is_staff:
+            lawyer.is_staff = True
+            changed_fields.append("is_staff")
+        if not lawyer.is_superuser:
+            lawyer.is_superuser = True
+            changed_fields.append("is_superuser")
+        if changed_fields:
+            lawyer.save(update_fields=changed_fields)
+            self.stdout.write(
+                self.style.SUCCESS(f"[NEW ] 演示账号口令与权限 -> {lawyer.username} / {DEMO_LOGIN_PASSWORD}")
+            )
+        else:
             self.stdout.write(f"[KEEP] 演示账号口令（已可登录）-> {lawyer.username}")
-            return
-        lawyer.set_password(DEMO_LOGIN_PASSWORD)
-        lawyer.save(update_fields=["password"])
-        self.stdout.write(self.style.SUCCESS(f"[NEW ] 演示账号口令 -> {lawyer.username} / {DEMO_LOGIN_PASSWORD}"))
 
     def _seed_organization(self) -> Lawyer:
         law_firm, created = LawFirm.objects.get_or_create(name=LAW_FIRM_NAME)
@@ -359,6 +383,7 @@ class Command(BaseCommand):
                 "target_amount": TARGET_AMOUNT,
             },
         )
+        CaseNumber.objects.get_or_create(case=case, number=DEMO_CASE_NUMBER, defaults={"is_active": True})
         self._report(created, "案件（一审在办）", case)
         return case
 
@@ -395,13 +420,20 @@ class Command(BaseCommand):
         self._report(created, "案件指派", case_assignment)
         self._seed_demo_password(lawyer)
 
-    def _seed_inbox(self, lawyer: Lawyer) -> None:
+    def _seed_inbox(self, lawyer: Lawyer, dataset_dir: Path | None = None) -> None:
         source, created = MessageSource.objects.get_or_create(
             source_type=SourceType.MANUAL_UPLOAD,
             display_name=INBOX_SOURCE_NAME,
             defaults={"sync_since": timezone.make_aware(INBOX_RECEIVED_AT), "poll_interval_minutes": 60},
         )
         self._report(created, "消息来源", source)
+        local_rel, pdf_size, pdf_pages = materialize_primary_scan_pdf(dataset_dir)
+        att_meta = {
+            **SCAN_ATTACHMENT_META,
+            "size": pdf_size,
+            "page_count": pdf_pages,
+            "local_path": local_rel,
+        }
         message, created = InboxMessage.objects.get_or_create(
             source=source,
             message_id=INBOX_MESSAGE_ID,
@@ -411,11 +443,16 @@ class Command(BaseCommand):
                 "received_at": timezone.make_aware(INBOX_RECEIVED_AT),
                 "body_text": "李经理：合同原件、送货单、对账单和发票都在附件里，共 45 页，麻烦查收。",
                 "has_attachments": True,
-                "attachments_meta": [SCAN_ATTACHMENT_META],
+                "attachments_meta": [att_meta],
                 "uploaded_by": lawyer,
             },
         )
-        self._report(created, f"收件箱消息（{SCAN_PAGE_COUNT} 页扫描件）", message)
+        if not created:
+            existing_meta = message.attachments_meta or []
+            if not existing_meta or not existing_meta[0].get("local_path"):
+                message.attachments_meta = [att_meta]
+                message.save(update_fields=["attachments_meta"])
+        self._report(created, f"收件箱消息（真实 {pdf_pages} 页 PDF -> {local_rel}）", message)
         self._seed_draft_state(message)
         self._seed_court_inbox(lawyer)
 
@@ -506,47 +543,82 @@ class Command(BaseCommand):
             self._report(created, f"一张网送达（{spec['filename']}）", message)
 
     def _seed_evidence(self, case: Case, lawyer: Lawyer) -> None:
+        total_pages = sum(seed.page_end - seed.page_start + 1 for seed in EVIDENCE_SEEDS)
+        if total_pages != SCAN_PAGE_COUNT:
+            raise CommandError(f"证据总页数 {total_pages} 与 45 页扫描件不一致")
         evidence_list, created = EvidenceList.objects.get_or_create(
             case=case,
             list_type=ListType.LIST_1,
             defaults={
                 "title": "证据清单（一）",
-                "total_pages": sum(seed.page_count for seed in EVIDENCE_SEEDS),
+                "total_pages": total_pages,
                 "created_by": lawyer,
             },
         )
         self._report(created, "证据清单", evidence_list)
-        page_cursor = 1
         for seed in EVIDENCE_SEEDS:
-            page_end = page_cursor + seed.page_count - 1
+            page_count = seed.page_end - seed.page_start + 1
             item, created = EvidenceItem.objects.get_or_create(
                 evidence_list=evidence_list,
                 order=seed.order,
                 defaults={
                     "name": seed.name,
                     "purpose": seed.purpose,
-                    "page_count": seed.page_count,
-                    "page_start": page_cursor,
-                    "page_end": page_end,
+                    "page_count": page_count,
+                    "page_start": seed.page_start,
+                    "page_end": seed.page_end,
                     "direction": EvidenceDirection.OUR,
                     "evidence_type": seed.evidence_type,
                 },
             )
             self._report(created, f"证据 {seed.order:>2}", item)
-            page_cursor = page_end + 1
 
     def _reset(self) -> None:
-        cases = Case.objects.filter(name=CASE_NAME)
-        contracts = Contract.objects.filter(name=CONTRACT_NAME)
+        from apps.automation.models import CourtSMS
+        from apps.automation.models.automation_report import AutomationReport
+        from apps.contracts.models.finalized_material import FinalizedMaterial
+        from apps.contracts.models.invoice import Invoice
+        from apps.contracts.models.invoice_intake import InvoiceIntake
+        from apps.contracts.models.payment import ContractPayment
+        from apps.contracts.models.payment_intake import PaymentIntake
+        from apps.doc_verify.models import OutboundArtifact
+        from apps.reminders.models import Reminder
+
+        all_demo_contract_names = [
+            CONTRACT_NAME,
+            "广诚机电诉南山建材承揽合同纠纷（全程序代理）",  # privacy-allow
+            "粤海银行诉明远科技金融借款合同纠纷",  # privacy-allow
+            "宏泰物流诉盛达贸易公路货物运输合同纠纷",  # privacy-allow
+            "深蓝智造泰国货物买卖合同中英文审查专项",  # privacy-allow
+            "星海新能源 A 轮融资法律尽职调查（待签约）",  # privacy-allow
+            "广州恒晟五金制品有限公司 2026 年度常年法律顾问",  # privacy-allow
+        ]
+        contracts = Contract.objects.filter(name__in=all_demo_contract_names)
+        cases = Case.objects.filter(Q(name=CASE_NAME) | Q(contract__in=contracts))
         messages = InboxMessage.objects.filter(
-            Q(source__display_name=INBOX_SOURCE_NAME, message_id=INBOX_MESSAGE_ID)
-            | Q(source__display_name=COURT_INBOX_SOURCE_NAME)
+            source__display_name__in=[
+                INBOX_SOURCE_NAME,
+                COURT_INBOX_SOURCE_NAME,
+                EXTRA_SOURCE_IMAP,
+                EXTRA_SOURCE_CLIENT_UPLOAD,
+            ]
         )
         lawyers = Lawyer.objects.filter(username=LAWYER_USERNAME)
-        clients = Client.objects.filter(name__in=[PLAINTIFF_NAME, DEFENDANT_NAME])
-        # 顺序不能改：Case.contract、CaseParty.client、ContractParty.client 都是 PROTECT，
-        # 先删合同或当事人会被 ProtectedError 挡住；MessageSource 刻意不删（真实邮件也挂在源上）。
+        clients = Client.objects.filter(name__in=[PLAINTIFF_NAME, DEFENDANT_NAME, *EXTRA_CLIENT_NAMES])
+        # 严格逆依赖顺序，避免 PROTECT 报错
         for label, queryset in (
+            ("待认领发票", InvoiceIntake.objects.filter(inbox_message__in=messages)),
+            ("待认领到账", PaymentIntake.objects.filter(inbox_message__in=messages)),
+            ("回传件核对台账", OutboundArtifact.objects.filter(case__in=cases)),
+            ("机器人汇报", AutomationReport.objects.filter(owner__in=lawyers)),
+            (
+                "法院送达记录",
+                CourtSMS.objects.filter(Q(case__in=cases) | Q(inbox_message_id__in=messages.values("id"))),
+            ),
+            ("庭期与期限提醒", Reminder.objects.filter(Q(case__in=cases) | Q(created_by__in=lawyers))),
+            ("归档材料行", FinalizedMaterial.objects.filter(contract__in=contracts)),
+            ("发票记录", Invoice.objects.filter(Q(contract__in=contracts) | Q(payment__contract__in=contracts))),
+            ("收款记录", ContractPayment.objects.filter(contract__in=contracts)),
             ("案件（连带当事人/指派/主管机关/证据清单）", cases),
             ("合同（连带合同当事人/合同指派）", contracts),
             ("收件箱消息", messages),

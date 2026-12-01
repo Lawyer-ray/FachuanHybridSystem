@@ -75,27 +75,32 @@ backend: ## 启动后端开发服务器（Uvicorn，热重载，默认端口 800
 DEMO_DB ?= fachuan_demo
 DEMO_PORT ?= 8004
 DEMO_WEB_PORT ?= 5092
+DEMO_MEDIA_ROOT ?= $(CURDIR)/backend/apiSystem/media_demo
+DEMO_FINAL ?= 1
 # 演示栈必须与 dev / 公网栈**完全隔离**，否则会互相抢活：
 #   · Q_CLUSTER.name 由 SECRET_KEY 派生 —— 共用 Redis db0 时两个 worker 会抢同一批任务，
 #     prod worker 可能拿走 demo 的任务、跑在 prod 库上（反之亦然）；
-#   · SystemConfig 有缓存 —— 共用 cache 时 demo 改配置会立刻影响 prod。
-# 所以演示栈整体切到 Redis db15，并显式给队列改名（双保险）。
-DEMO_ENV = DB_NAME=$(DEMO_DB) REDIS_URL=redis://127.0.0.1:6379/15 DJANGO_Q_CLUSTER_NAME=fachuan_demo
+#   · SystemConfig 有缓存 —— 共用 cache 时 demo 改配置会立刻影响 prod；
+#   · MEDIA_ROOT 独立到 media_demo —— 避免演示生成的卷宗/附件污染开发库 media/。
+# 所以演示栈整体切到 Redis db15，显式给队列改名，并挂载独立 MEDIA_ROOT。
+DEMO_ENV = DB_NAME=$(DEMO_DB) MEDIA_ROOT=$(DEMO_MEDIA_ROOT) REDIS_URL=redis://127.0.0.1:6379/15 DJANGO_Q_CLUSTER_NAME=fachuan_demo
 
 demo: ## 打印演示栈的启动顺序（三个前台进程，各开一个终端）
 	@echo "$(GREEN)诉讼线演示栈$(NC)：前端 $(DEMO_WEB_PORT) → 后端 $(DEMO_PORT) → 库 $(DEMO_DB)"
-	@echo "  终端 1：make demo-seed       # 预置演示数据（幂等；RESET=1 才清库重建）"
+	@echo "  终端 1：make demo-seed       # 预置演示数据（默认终态+真卷宗；RESET=1 清库重建）"
 	@echo "  终端 2：make demo-backend    # 后端 runserver $(DEMO_PORT)，连 $(DEMO_DB)"
 	@echo "  终端 3：make demo-worker     # django-q worker（⑥ 送达必须：同步/桥接/微信投递都是异步任务）"
 	@echo "  终端 4：make demo-frontend   # Vite $(DEMO_WEB_PORT)，/api 代理到 $(DEMO_PORT)"
 	@echo "  开场页：http://localhost:$(DEMO_WEB_PORT)/demo-litigation/intro.html"
+	@echo "  控制台：http://localhost:$(DEMO_WEB_PORT)/demo/litigation"
+	@echo "  自由看：http://localhost:$(DEMO_WEB_PORT)/demo/live"
 	@echo "  账号：黄崧 / 1234qwer（登录框填用户名）"  # privacy-allow
 
-demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；仅库名以 _demo 结尾允许）
-	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py seed_demo_litigation $(if $(RESET),--reset,)
+demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；DEMO_FINAL=0 仅跑基础集；仅库名以 _demo 结尾允许）
+	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py seed_demo_litigation $(if $(RESET),--reset,) $(if $(filter 1 true yes,$(DEMO_FINAL)),--final,)
 
-demo-backend: ## 启动演示后端（Uvicorn，端口 8004，库 fachuan_demo）
-	cd backend && $(DEMO_ENV) PORT=$(DEMO_PORT) $(MAKE) run-dev
+demo-backend: ## 启动演示后端（Uvicorn 无热重载稳态模式，端口 8004，库 fachuan_demo）
+	cd backend && $(DEMO_ENV) PORT=$(DEMO_PORT) $(MAKE) run-port
 
 demo-worker: ## 启动演示 worker（django-q；⑥ 送达的同步/桥接/微信投递全靠它）
 	cd backend && $(DEMO_ENV) $(MAKE) qcluster-dev

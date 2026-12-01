@@ -44,6 +44,8 @@ export const ROUTES = {
   demoCollab: '/demo/cn-th',
   /** 诉讼线演示控制台（真机演示：讲稿 + 直达真页面 + 4 个展示帧 + 3 个外部系统 mock） */
   demoLitigation: '/demo/litigation',
+  /** 诉讼线演示自由查看入口（/demo/live 终态展厅，直达真路由 + 软闸门） */
+  demoLive: '/demo/live',
   /** 指定案件的立案工作台（`:id` = 案件 id） */
   bankLitigationCase: '/bank-litigation/:id',
 } as const
@@ -182,4 +184,9 @@ export function demoCollabPath(): string {
 /** 诉讼线演示控制台（开场页在 public/demo-litigation/intro.html） */
 export function demoLitigationPath(): string {
   return ROUTES.demoLitigation
+}
+
+/** 诉讼线演示自由查看入口 */
+export function demoLivePath(): string {
+  return ROUTES.demoLive
 }

@@ -121,7 +121,9 @@ export function CaseActionsSheet({
 
   const { run, statusOf } = useActionSession()
   const [toolsOpen, setToolsOpen] = useState(false)
-  const [workbenchOpen, setWorkbenchOpen] = useState(false)
+  const [workbenchOpen, setWorkbenchOpen] = useState(
+    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoSection') === 'archive',
+  )
   const [oaLinkOpen, setOaLinkOpen] = useState(false)
 
   const startOA = () =>

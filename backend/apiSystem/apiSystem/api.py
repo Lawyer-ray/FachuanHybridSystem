@@ -178,6 +178,7 @@ def _register_app_routers() -> None:
     from apps.contacts.api import router as contacts_router
     from apps.contract_review.api.review_api import router as contract_review_router
     from apps.contracts.api import router as contracts_router
+    from apps.contracts.api.demo_litigation_api import router as demo_litigation_router
     from apps.core.api import router as config_router
     from apps.core.api.ninja_llm_api import llm_router
     from apps.doc_verify.api import artifact_router as doc_verify_artifact_router
@@ -244,6 +245,8 @@ def _register_app_routers() -> None:
     # 演示域（demo-session / demo/<sid>/file / demo/<sid>/evidence）：
     # 只读写 MEDIA_ROOT 下的会话副本，不进入任何真实业务域
     api_v1.add_router("/onlyoffice", onlyoffice_demo_router)
+    # 诉讼线演示接口（仅 *_demo 库放行，生产/开发库返回 403）
+    api_v1.add_router("/demo/litigation", demo_litigation_router, auth=JWTOrSessionAuth())
 
     # 文档工作面：以「项目文件夹里的那一份文件」为坐标的写通道。
     # 与 /contract-review/direct-edit 的区别：不要 task_id、不产生第二份产物 docx。

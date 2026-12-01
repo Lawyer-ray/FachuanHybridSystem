@@ -1,0 +1,59 @@
+"""诉讼线演示专用 API 路由（仅 `_demo` 结尾数据库可用）。
+
+薄接口层：只做参数接收与委托服务，不直接操作 Model.objects、不写 try/except。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+from django.http import FileResponse, HttpRequest
+from ninja import Router, Schema
+
+from apps.contracts.services.demo_litigation_service import DemoLitigationService
+
+router = Router(tags=["诉讼线演示"])
+
+
+class DemoRunOut(Schema):
+    success: bool
+    action: str
+    elapsed_ms: int
+    summary: str
+    case_number: str | None = None
+    stages: list[str] | None = None
+    lanes: list[dict[str, Any]] | None = None
+    synthesis: str | None = None
+    new_count: int | None = None
+    message_ids: list[int] | None = None
+    source_id: int | None = None
+    steps: list[str] | None = None
+    wechat_job_id: str | None = None
+    records: list[dict[str, Any]] | None = None
+
+
+@router.get("/context")
+def get_demo_context(request: HttpRequest) -> dict[str, Any]:
+    """返回演示库主案实时 ID 与归档产物元信息。"""
+    service = DemoLitigationService()
+    return service.get_context()
+
+
+@router.post("/run/{action}", response=DemoRunOut)
+def run_demo_action(request: HttpRequest, action: str) -> dict[str, Any]:
+    """执行 20 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。"""
+    service = DemoLitigationService()
+    return service.run_action(action, request.auth)
+
+
+@router.get("/archive-pdf")
+def preview_final_archive_pdf(request: HttpRequest) -> FileResponse:
+    """浏览器内嵌打开真实生成的 Final 案卷 PDF。"""
+    service = DemoLitigationService()
+    pdf_path = service.resolve_final_archive_pdf()
+    response = FileResponse(pdf_path.open("rb"), content_type="application/pdf")
+    encoded_name = quote(pdf_path.name)
+    response["Content-Disposition"] = f"inline; filename*=UTF-8''{encoded_name}"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response

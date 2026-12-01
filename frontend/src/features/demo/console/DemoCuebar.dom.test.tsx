@@ -17,9 +17,9 @@ import { render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { TOTAL_SECONDS } from './stations'
+import { DEMO_STEPS } from './stations'
 import { DemoCuebar } from './DemoCuebar'
-import { disableDemoMode, enableDemoMode } from './demo-mode'
+import { disableDemoMode, enableDemoMode, setDemoMode } from './demo-mode'
 
 function renderAt(path: string) {
   return render(
@@ -43,17 +43,22 @@ describe('DemoCuebar', () => {
     expect(container.textContent).toBe('')
   })
 
-  it('演示模式打开时渲染站表与预算计时', () => {
+  it('step 模式打开时渲染当前步数（1/20）与站名', () => {
     enableDemoMode()
     const { container } = renderAt('/projects/1')
     expect(container.textContent).toContain('读纸')
-    const budget = `${Math.floor(TOTAL_SECONDS / 60)}:${String(TOTAL_SECONDS % 60).padStart(2, '0')}`
-    expect(container.textContent).toContain(budget)
+    expect(container.textContent).toContain(`1/${DEMO_STEPS.length}`)
   })
 
-  it('在控制台路由上不渲染（控制台自带导航，避免两套导航打架）', () => {
-    enableDemoMode()
-    const { container } = renderAt('/demo/litigation')
+  it('live 模式下不渲染遥控条（业务页面零演示条视觉干扰）', () => {
+    setDemoMode('live')
+    const { container } = renderAt('/projects/1')
     expect(container.textContent).toBe('')
+  })
+
+  it('在控制台与 live 展厅路由上不渲染', () => {
+    enableDemoMode()
+    expect(renderAt('/demo/litigation').container.textContent).toBe('')
+    expect(renderAt('/demo/live').container.textContent).toBe('')
   })
 })

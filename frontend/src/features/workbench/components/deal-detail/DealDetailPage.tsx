@@ -165,8 +165,10 @@ export function DealDetailPage() {
    * - 从页头打开 → `null`，只给项目级（OA 立案 / 归档）。
    * 两处共用同一个抽屉和同一份运行态，区别只在作用域，不在两套代码。
    */
-  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string; numbers: string[] } | null>(
-    null,
+  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string; numbers: string[] } | null>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoSection') === 'archive'
+      ? { id: null, label: '项目归档', numbers: [] }
+      : null,
   )
   /**
    * 「关联前序案件」正在补血缘的案件（null = 弹窗关闭）。

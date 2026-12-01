@@ -1,0 +1,304 @@
+"""诉讼线演示专用服务层（严格限定仅 `_demo` 结尾数据库可用）。
+
+做什么：
+1. 返回主演示案件/合同/材料包/一张网源/归档 PDF 的实时主键与地址（避免 --reset 后序列号变化导致前端硬编码 ID 失效）；
+2. 执行 20 步演示脚本里的 4 个轻量 `run` 动作（OA 立案回填 / 多 agent 打分 / 一张网收件箱同步 / 法院送达四步桥接），
+   每次 1.2–1.6s 可感知耗时并真实写入 `fachuan_demo`，让真页面轮询能直接看到变化；
+3. 查找并定位真实生成的 `5-Final案卷材料*.pdf`（或回退到 `4-案卷材料*.pdf`）供浏览器直览。
+
+边界：
+- 所有入口第一行先校验 `db_name.endswith("_demo")`，在生产/开发库直接抛 `HttpError(403, ...)`。
+- 不触发真实外网抓取（一张网/OA/微信均在演示库内落地可观测结果）。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from django.conf import settings
+from django.db import connection
+from django.utils import timezone
+from ninja.errors import HttpError
+
+logger = logging.getLogger(__name__)
+
+DEMO_DB_SUFFIX = "_demo"
+PRIMARY_CONTRACT_NAME = "恒晟五金诉雅居家具买卖合同纠纷委托代理合同"  # privacy-allow
+PRIMARY_CASE_NAME = "广州恒晟五金制品有限公司诉佛山市顺德区雅居家具制造有限公司买卖合同纠纷"  # privacy-allow
+PRIMARY_INBOX_MESSAGE_ID = "demo-litigation-2026-11-24-scan"
+COURT_INBOX_SOURCE_NAME = "演示：一张网收件箱"
+DEMO_OA_CASE_NUMBER = "OA-2026-0418"
+DEMO_COURT_CASE_NUMBER = "（2026）粤0112民初10427号"  # privacy-allow
+
+LIVE_COURT_DELIVERY_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "message_id": "demo-litigation-court-2026-12-08-01",
+        "subject": f"{DEMO_COURT_CASE_NUMBER} · 受理案件通知书",
+        "sender": "广州市黄埔区人民法院",
+        "filename": "受理案件通知书.pdf",
+        "renamed": "受理案件通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
+        "pages": 2,
+        "received_at": datetime(2026, 12, 8, 9, 12),
+    },
+    {
+        "message_id": "demo-litigation-court-2026-12-08-02",
+        "subject": f"{DEMO_COURT_CASE_NUMBER} · 交纳诉讼费用通知书",
+        "sender": "广州市黄埔区人民法院",
+        "filename": "交纳诉讼费用通知书.pdf",
+        "renamed": "交纳诉讼费用通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
+        "pages": 1,
+        "received_at": datetime(2026, 12, 8, 9, 13),
+    },
+)
+
+
+class DemoLitigationService:
+    """诉讼线演示运行时编排服务（仅 `_demo` 数据库允许调用）。"""
+
+    def ensure_demo_db(self) -> str:
+        """强制校验当前库名以 `_demo` 结尾，防止演示接口在真库运行。"""
+        db_name = str(connection.settings_dict.get("NAME") or "")
+        if not db_name.endswith(DEMO_DB_SUFFIX):
+            raise HttpError(403, f"演示接口仅允许在 *{DEMO_DB_SUFFIX} 演示库执行（当前库：{db_name or '未知'}）")
+        return db_name
+
+    def get_context(self) -> dict[str, Any]:
+        """返回演示主案的实时 ID、真实归档产物列表与环境信息。"""
+        db_name = self.ensure_demo_db()
+        from apps.cases.models import Case
+        from apps.contracts.models import Contract
+        from apps.message_hub.models import InboxMessage, MessageSource
+
+        contract = Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
+        case = Case.objects.filter(name=PRIMARY_CASE_NAME).first()
+        pack = InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
+        court_source = MessageSource.objects.filter(display_name=COURT_INBOX_SOURCE_NAME).first()
+
+        archive_files: list[dict[str, Any]] = []
+        final_pdf = self._locate_archive_pdf(contract)
+        if contract is not None:
+            archive_dir = self._get_archive_dir(contract)
+            if archive_dir and archive_dir.exists():
+                for item in sorted(archive_dir.iterdir()):
+                    if item.is_file():
+                        archive_files.append(
+                            {
+                                "name": item.name,
+                                "size_bytes": item.stat().st_size,
+                                "is_final_pdf": item.name.startswith("5-Final") and item.suffix.lower() == ".pdf",
+                            }
+                        )
+
+        return {
+            "db_name": db_name,
+            "contract_id": contract.id if contract else 1,
+            "case_id": case.id if case else 1,
+            "pack_message_id": pack.id if pack else 1,
+            "court_source_id": court_source.id if court_source else None,
+            "oa_case_number": contract.law_firm_oa_case_number if contract else None,
+            "has_final_archive_pdf": final_pdf is not None,
+            "final_archive_pdf_name": final_pdf.name if final_pdf else None,
+            "final_archive_pdf_url": "/api/v1/demo/litigation/archive-pdf" if final_pdf else None,
+            "archive_files": archive_files,
+        }
+
+    def run_action(self, action: str, lawyer: Any) -> dict[str, Any]:
+        """执行 20 步演示脚本里的 `run` 动作。"""
+        self.ensure_demo_db()
+        handlers = {
+            "oa_filing": self._run_oa_filing,
+            "multi_agent_score": self._run_multi_agent_score,
+            "court_inbox_sync": self._run_court_inbox_sync,
+            "court_sms_bridge": self._run_court_sms_bridge,
+        }
+        handler = handlers.get(action)
+        if handler is None:
+            raise HttpError(400, f"未知演示动作：{action}")
+        started = time.monotonic()
+        result = handler(lawyer)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        logger.info("演示动作完成: action=%s elapsed_ms=%d", action, elapsed_ms)
+        return {
+            "success": True,
+            "action": action,
+            "elapsed_ms": elapsed_ms,
+            **result,
+        }
+
+    def resolve_final_archive_pdf(self) -> Path:
+        """定位真实落盘的 5-Final案卷材料.pdf（不存在则回退 4-案卷材料.pdf）。"""
+        self.ensure_demo_db()
+        from apps.contracts.models import Contract
+
+        contract = Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
+        pdf_path = self._locate_archive_pdf(contract)
+        if pdf_path is None or not pdf_path.exists():
+            raise HttpError(404, "演示归档 PDF 尚未生成，请先执行 make demo-seed")
+        return pdf_path
+
+    def _run_oa_filing(self, _lawyer: Any) -> dict[str, Any]:
+        from apps.contracts.models import Contract
+
+        time.sleep(1.3)
+        contract = Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
+        if contract is not None:
+            contract.law_firm_oa_case_number = DEMO_OA_CASE_NUMBER
+            contract.save(update_fields=["law_firm_oa_case_number", "updated_at"])
+        return {
+            "summary": f"BOT 已完成 OA 立项并回填案号 {DEMO_OA_CASE_NUMBER}",
+            "case_number": DEMO_OA_CASE_NUMBER,
+            "stages": ["登录校验", "建卷录入", "利冲提交", "立项审核", "案号回填"],
+        }
+
+    def _run_multi_agent_score(self, _lawyer: Any) -> dict[str, Any]:
+        time.sleep(1.3)
+        return {
+            "summary": "四路模型合议完成：6 处缺陷确认退回重签（含 2 处人工复核印章）",
+            "lanes": [
+                {"lane": "A", "agent": "程序严谨派", "score": 3, "verdict": "整体退回，统一重签全部 6 份"},
+                {"lane": "B", "agent": "商务推进派", "score": 2, "verdict": "先补 P13 签章页与起诉状，保全先交"},
+                {"lane": "C", "agent": "证据校验派", "score": 3, "verdict": "证据清单被替换为旧版 10 组，必须重签"},
+                {
+                    "lane": "D",
+                    "agent": "印章风控派",
+                    "score": 3,
+                    "verdict": "委托书盖合同专用章、法代证明漏章，不可立案",
+                },
+            ],
+            "synthesis": "建议：财产保全申请书合格可留用；其余 6 份一次列清补正清单退回客户重签，避免三处金额口径矛盾进庭。",
+        }
+
+    def _run_court_inbox_sync(self, lawyer: Any) -> dict[str, Any]:
+        from apps.message_hub.models import InboxMessage, MessageSource, SourceType
+
+        time.sleep(1.4)
+        now = timezone.now()
+        source, _ = MessageSource.objects.get_or_create(
+            source_type=SourceType.COURT_INBOX,
+            display_name=COURT_INBOX_SOURCE_NAME,
+            defaults={
+                "sync_since": timezone.make_aware(datetime(2026, 12, 1, 0, 0)),
+                "auto_sms_since": timezone.make_aware(datetime(2026, 12, 1, 0, 0)),
+                "poll_interval_minutes": 15,
+            },
+        )
+        synced_ids: list[int] = []
+        for spec in LIVE_COURT_DELIVERY_SPECS:
+            msg, _ = InboxMessage.objects.update_or_create(
+                source=source,
+                message_id=spec["message_id"],
+                defaults={
+                    "subject": spec["subject"],
+                    "sender": spec["sender"],
+                    "received_at": timezone.make_aware(spec["received_at"]),
+                    "body_text": "您有一份新的法院送达文书，请在送达之日 15 日内及时查看。",
+                    "has_attachments": True,
+                    "attachments_meta": [
+                        {
+                            "filename": spec["filename"],
+                            "size": 168_000,
+                            "content_type": "application/pdf",
+                            "part_index": 0,
+                            "page_count": spec["pages"],
+                        }
+                    ],
+                    "uploaded_by": lawyer,
+                },
+            )
+            synced_ids.append(msg.id)
+        source.last_sync_at = now
+        source.last_sync_status = "success"
+        source.last_sync_error = ""
+        source.save(update_fields=["last_sync_at", "last_sync_status", "last_sync_error"])
+        return {
+            "summary": f"一张网收件箱同步完成：新增 {len(synced_ids)} 条送达文书",
+            "new_count": len(synced_ids),
+            "message_ids": synced_ids,
+            "source_id": source.id,
+        }
+
+    def _run_court_sms_bridge(self, _lawyer: Any) -> dict[str, Any]:
+        from apps.automation.models import CourtSMS, CourtSMSStatus, CourtSMSType
+        from apps.cases.models import Case
+        from apps.message_hub.models import InboxMessage
+
+        time.sleep(1.4)
+        case = Case.objects.filter(name=PRIMARY_CASE_NAME).first()
+        records: list[dict[str, Any]] = []
+        for spec in LIVE_COURT_DELIVERY_SPECS:
+            inbox_msg = InboxMessage.objects.filter(message_id=spec["message_id"]).first()
+            defaults: dict[str, Any] = {
+                "content": f"【广州法院】{spec['subject']}，文书《{spec['filename']}》已电子送达。",
+                "received_at": timezone.make_aware(spec["received_at"]),
+                "sms_type": CourtSMSType.DOCUMENT_DELIVERY,
+                "case_numbers": [DEMO_COURT_CASE_NUMBER],
+                "party_names": ["广州恒晟五金制品有限公司", "佛山市顺德区雅居家具制造有限公司"],  # privacy-allow
+                "document_file_paths": [spec["renamed"]],
+                "status": CourtSMSStatus.COMPLETED,
+                "case": case,
+                "notification_results": {
+                    "wechat": {
+                        "job_id": "WDJ-20261208-014",
+                        "chat": "文件传输助手",
+                        "status": "sent",
+                        "exit_code": 0,
+                    }
+                },
+            }
+            if inbox_msg is not None:
+                sms, _ = CourtSMS.objects.update_or_create(
+                    inbox_message_id=inbox_msg.id,
+                    defaults=defaults,
+                )
+            else:
+                sms, _ = CourtSMS.objects.update_or_create(
+                    delivery_event_key=spec["message_id"],
+                    defaults=defaults,
+                )
+            records.append(
+                {
+                    "sms_id": sms.id,
+                    "original": spec["filename"],
+                    "renamed": spec["renamed"],
+                    "status": sms.status,
+                }
+            )
+        return {
+            "summary": "四步桥接完成：解析材料 → 匹配案件 → 重命名归档 → 微信投递（WDJ-20261208-014）",
+            "steps": ["解析材料", "匹配案件", "重命名归档", "发送通知"],
+            "wechat_job_id": "WDJ-20261208-014",
+            "records": records,
+        }
+
+    def _get_archive_dir(self, contract: Any) -> Path | None:
+        from apps.contracts.models.folder_binding import ContractFolderBinding
+
+        try:
+            binding = contract.folder_binding
+        except ContractFolderBinding.DoesNotExist:
+            return None
+        if not binding or not binding.folder_path:
+            return None
+        return Path(binding.folder_path) / "归档文件夹"
+
+    def _locate_archive_pdf(self, contract: Any) -> Path | None:
+        if contract is None:
+            return None
+        archive_dir = self._get_archive_dir(contract)
+        if archive_dir and archive_dir.exists():
+            for prefix in ("5-Final", "4-案卷材料"):
+                matches = sorted(archive_dir.glob(f"{prefix}*.pdf"))
+                if matches:
+                    return matches[-1]
+        # 兜底查 MEDIA_ROOT/contract_finalized/<id>/
+        media_dir = Path(settings.MEDIA_ROOT) / "contract_finalized" / str(contract.id)
+        if media_dir.exists():
+            for prefix in ("5-Final", "4-案卷材料"):
+                matches = sorted(media_dir.glob(f"{prefix}*.pdf"))
+                if matches:
+                    return matches[-1]
+        return None

@@ -1,57 +1,175 @@
 /**
- * 演示模式开关 —— 全局演示遥控条（DemoCuebar）的唯一闸门。
+ * 演示模式与 4:50 全局倒计时状态管理（纯存储层，SSR / 隐私模式全兜底）。
  *
- * ## 这个文件管什么
- *
- * 只回答一个问题：当前标签页是不是「演示中」。三个函数的职责边界都很窄：
- * 演示入口调 `enableDemoMode()` 再刷新/跳转，遥控条靠 `isDemoMode()` 决定整条渲染与否，
- * 退出按钮调 `disableDemoMode()` 再刷新。**它不认识站表、不记当前站、不碰计时**——
- * 那些属于遥控条自己（见 `DemoCuebar.tsx` 的 sessionStorage 说明），混进来会让
- * 「开关」和「进度」两件事互相牵制。
- *
- * ## 为什么是 sessionStorage 而不是 localStorage
- *
- * 演示开关只活在一个标签页：同一台机器上另开一个标签页给客户看真数据时，
- * 不能被演示模式污染；关掉标签页即自动失效，也不会第二天打开浏览器还挂着演示条。
- *
- * ## 为什么每处都要 SSR / 存储异常兜底
- *
- * `isDemoMode()` 在渲染期被调用：只要它抛一次，整棵渲染树白屏。所以先判
- * `typeof window === 'undefined'`（SSR、node 环境的测试、构建期预渲染都会命中），
- * 再把 sessionStorage 的读写包进 try/catch（少数隐私模式/禁用存储的上下文里，
- * 存取本身就会抛）。读不到、存不进，一律按「非演示」处理——宁可没有演示条，
- * 也不要为了演示把正常页面拖崩。
+ * 两个存储作用域刻意分开：
+ * 1. `sessionStorage`：当前标签页的演示模式（off / step / auto / live）与当前步号（0..19），
+ *    关掉标签页即自动复位，避免隔天打开真业务页还挂着演示条；
+ * 2. `localStorage`：4:50 倒计时起点、隐藏状态、空格模式开关——跨静态开场页（intro.html）、
+ *    控制台、真业务页、收尾页（open-source.html）与多标签页无缝同步。
  */
 
-/** 演示模式标记的存储键；值固定为 `'1'`（存在即演示，不存 JSON，省掉解析分支）。 */
-const DEMO_MODE_KEY = 'fachuan.demo'
+export type DemoMode = 'off' | 'step' | 'auto' | 'live'
 
-/** 当前标签页是否处于演示模式。无 DOM、存储不可用时返回 false。 */
+const DEMO_MODE_KEY = 'fachuan.demo'
+const DEMO_STEP_KEY = 'fachuan.demo.step'
+
+export const DEMO_COUNTDOWN_SECONDS = 290 // 4 分 50 秒
+export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
+export const TIMER_HIDDEN_KEY = 'fachuan.demo.timer.hidden'
+export const TIMER_SPACE_MODE_KEY = 'fachuan.demo.timer.spaceMode'
+
+export const DEMO_STATE_EVENT = 'fachuan-demo-state'
+export const DEMO_SPACE_ADVANCE_EVENT = 'fachuan-demo-space-advance'
+
+function notifyStateChange(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.dispatchEvent(new CustomEvent(DEMO_STATE_EVENT))
+  } catch {
+    // 忽略非浏览器环境异常
+  }
+}
+
+export function getDemoMode(): DemoMode {
+  if (typeof window === 'undefined') return 'off'
+  try {
+    const raw = window.sessionStorage.getItem(DEMO_MODE_KEY)
+    if (raw === '1' || raw === 'step') return 'step'
+    if (raw === 'auto' || raw === 'live') return raw
+    return 'off'
+  } catch {
+    return 'off'
+  }
+}
+
 export function isDemoMode(): boolean {
+  return getDemoMode() !== 'off'
+}
+
+export function setDemoMode(mode: DemoMode): void {
+  if (typeof window === 'undefined') return
+  try {
+    if (mode === 'off') {
+      window.sessionStorage.removeItem(DEMO_MODE_KEY)
+      window.sessionStorage.removeItem(DEMO_STEP_KEY)
+    } else {
+      window.sessionStorage.setItem(DEMO_MODE_KEY, mode === 'step' ? '1' : mode)
+    }
+    notifyStateChange()
+  } catch {
+    // 存储禁用时静默退化
+  }
+}
+
+export function enableDemoMode(): void {
+  const current = getDemoMode()
+  if (current === 'off') setDemoMode('step')
+}
+
+export function disableDemoMode(): void {
+  setDemoMode('off')
+}
+
+export function getDemoStepIndex(): number {
+  if (typeof window === 'undefined') return 0
+  try {
+    const raw = window.sessionStorage.getItem(DEMO_STEP_KEY)
+    const parsed = raw ? Number.parseInt(raw, 10) : 0
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+export function setDemoStepIndex(index: number): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.setItem(DEMO_STEP_KEY, String(Math.max(0, Math.floor(index))))
+    notifyStateChange()
+  } catch {
+    // 忽略存储异常
+  }
+}
+
+export function getTimerStartedAt(): number | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(TIMER_STARTED_AT_KEY)
+    if (!raw) return null
+    const parsed = Number.parseInt(raw, 10)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export function startTimerIfIdle(now = Date.now()): number {
+  const existing = getTimerStartedAt()
+  if (existing !== null) return existing
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(TIMER_STARTED_AT_KEY, String(now))
+      notifyStateChange()
+    } catch {
+      // 忽略存储异常
+    }
+  }
+  return now
+}
+
+export function resetTimer(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(TIMER_STARTED_AT_KEY)
+    notifyStateChange()
+  } catch {
+    // 忽略存储异常
+  }
+}
+
+export function isTimerHidden(): boolean {
   if (typeof window === 'undefined') return false
   try {
-    return window.sessionStorage.getItem(DEMO_MODE_KEY) === '1'
+    return window.localStorage.getItem(TIMER_HIDDEN_KEY) === '1'
   } catch {
     return false
   }
 }
 
-/** 打开演示模式（只写标记，不跳路由：从哪一页进入由调用方决定）。 */
-export function enableDemoMode(): void {
+export function setTimerHidden(hidden: boolean): void {
   if (typeof window === 'undefined') return
   try {
-    window.sessionStorage.setItem(DEMO_MODE_KEY, '1')
+    window.localStorage.setItem(TIMER_HIDDEN_KEY, hidden ? '1' : '0')
+    notifyStateChange()
   } catch {
-    // 存不进去就等于没开：调用方刷新后 isDemoMode() 仍是 false，不会出现半开状态
+    // 忽略存储异常
   }
 }
 
-/** 关闭演示模式（只删标记；遥控条自己的站号/计时键由遥控条在退出时清）。 */
-export function disableDemoMode(): void {
+export function isSpaceModeEnabled(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    return window.localStorage.getItem(TIMER_SPACE_MODE_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+export function setSpaceModeEnabled(enabled: boolean): void {
   if (typeof window === 'undefined') return
   try {
-    window.sessionStorage.removeItem(DEMO_MODE_KEY)
+    window.localStorage.setItem(TIMER_SPACE_MODE_KEY, enabled ? '1' : '0')
+    notifyStateChange()
   } catch {
-    // 同上：删不掉也不抛，避免退出按钮把页面打崩
+    // 忽略存储异常
+  }
+}
+
+export function dispatchDemoSpaceAdvance(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.dispatchEvent(new CustomEvent(DEMO_SPACE_ADVANCE_EVENT))
+  } catch {
+    // 忽略非浏览器环境异常
   }
 }
