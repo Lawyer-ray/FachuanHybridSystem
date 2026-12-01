@@ -21,7 +21,8 @@ def merge_evidence_pdf_task(list_id: int) -> Any:  # pragma: no cover
 #
 # 每天一次，扫留痕里「措施快到期」的记录，自动生成带附录的申请书并往 bot 面板投通知。
 # 注册走 `_register_schedule()`（本仓库的硬约定，见 docs/harness/backend/code-style.md），
-# 由 `AppConfig.ready()` 摆渡到 allow_startup_db 里执行。
+# 由 `AppConfig.ready()` 经 `run_startup_db_sync` 摆渡到**非事件循环线程**执行
+# （只包 `allow_startup_db()` 不够：那只抑制 RuntimeWarning，不同步摆渡）。
 
 RENEWAL_SCAN_TASK_NAME = "documents:scan_preservation_renewals"
 RENEWAL_SCAN_TASK_FUNC = "apps.documents.tasks.scan_preservation_renewals"
@@ -58,7 +59,11 @@ def preservation_renewal_watchdog(*_args: Any) -> dict[str, Any]:
 
 
 def _register_schedule() -> None:  # pragma: no cover
-    """注册/校正每日扫描任务（幂等；间隔或函数名变了就地校正）。"""
+    """注册/校正每日扫描任务（幂等；间隔或函数名变了就地校正）。
+
+    即使调用方忘了摆渡也不能把进程带走：下面 `except RECOVERABLE_ERRORS` 已经覆盖
+    `SynchronousOnlyOperation`（见 services/generation/preservation_renewal/errors.py）。
+    """
     try:
         from apps.core.tasking import ScheduleQueryService
 

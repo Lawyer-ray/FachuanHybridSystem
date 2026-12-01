@@ -26,15 +26,25 @@ class CloudStorageConfig(AppConfig):
         if "migrate" in sys.argv or "makemigrations" in sys.argv or "test" in sys.argv:
             return
         # ASGI（uvicorn）下 AppConfig.ready 运行在事件循环内，同步 ORM 会抛
-        # SynchronousOnlyOperation——原 core 版以宽 except 静默跳过该场景，此处保持一致。
+        # SynchronousOnlyOperation。原 core 版以宽 except 静默跳过该场景，于是
+        # 「runserver 重载后未完成的 device code 轮询永不恢复」——比报错更难发现。
+        # 现在经 run_startup_db_sync 摆渡到非事件循环线程（allow_startup_db
+        # 只抑制 RuntimeWarning，不同步摆渡）。
         try:
+            from apps.core.utils.startup_db import allow_startup_db as _allow_startup_db
+            from apps.core.utils.startup_db import run_startup_db_sync
+
             from .admin import resume_pending_device_code_polls
 
-            with allow_startup_db():
-                resume_pending_device_code_polls()
-        except Exception:
-            # 数据库未就绪（如 migrate 阶段）或运行在异步上下文时静默跳过
-            logger.debug("跳过 device code 恢复（数据库可能未就绪或处于异步上下文）")
+            def _resume_device_code_polls() -> None:
+                with _allow_startup_db():
+                    resume_pending_device_code_polls()
+
+            run_startup_db_sync(_resume_device_code_polls)
+        except Exception as exc:
+            # 数据库未就绪（首次 migrate / 容器刚起）时跳过恢复，下次启动再试。
+            # 升到 warning：debug 在生产的 apps.* 级别（INFO）下等于永久静默。
+            logger.warning("跳过 device code 恢复（数据库未就绪）: %s: %s", type(exc).__name__, exc)
 
 
 def allow_startup_db() -> AbstractContextManager[None]:
