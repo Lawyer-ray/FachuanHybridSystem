@@ -59,7 +59,9 @@ def get_demo_context(request: HttpRequest) -> dict[str, Any]:
 def run_demo_action(request: HttpRequest, action: str) -> dict[str, Any]:
     """执行 20 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。"""
     service = DemoLitigationService()
-    return service.run_action(action, request.auth)
+    # Django 的 HttpRequest 没有 auth 属性（JWT 模式才挂），静态检查要显式 getattr
+    user = getattr(request, "auth", None) or getattr(request, "user", None)
+    return service.run_action(action, user)
 
 
 @router.get("/archive-pdf", auth=JWTOrSessionAuth())

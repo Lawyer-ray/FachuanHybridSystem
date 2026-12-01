@@ -20409,6 +20409,109 @@
         ]
       }
     },
+    "/api/v1/demo/litigation/auto-login": {
+      "post": {
+        "operationId": "apps_contracts_api_demo_litigation_api_demo_auto_login",
+        "summary": "Demo Auto Login",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoAutoLoginOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "演示库自动登录（仅 *_demo 库返回 200 JWT，生产/开发库返回 403）。",
+        "tags": [
+          "诉讼线演示"
+        ]
+      }
+    },
+    "/api/v1/demo/litigation/context": {
+      "get": {
+        "operationId": "apps_contracts_api_demo_litigation_api_get_demo_context",
+        "summary": "Get Demo Context",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "返回演示库主案实时 ID 与归档产物元信息。",
+        "tags": [
+          "诉讼线演示"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/demo/litigation/run/{action}": {
+      "post": {
+        "operationId": "apps_contracts_api_demo_litigation_api_run_demo_action",
+        "summary": "Run Demo Action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "action",
+            "schema": {
+              "title": "Action",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoRunOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "执行 20 步演示脚本里的轻量后端动作（仅 `_demo` 库放行）。",
+        "tags": [
+          "诉讼线演示"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/demo/litigation/archive-pdf": {
+      "get": {
+        "operationId": "apps_contracts_api_demo_litigation_api_preview_final_archive_pdf",
+        "summary": "Preview Final Archive Pdf",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "浏览器内嵌打开真实生成的 Final 案卷 PDF。",
+        "tags": [
+          "诉讼线演示"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/doc-workspace/apply-batch": {
       "post": {
         "operationId": "apps_doc_workspace_api_write_api_apply_batch",
@@ -54835,6 +54938,189 @@
           "items"
         ],
         "title": "DemoEvidenceOut",
+        "type": "object"
+      },
+      "DemoAutoLoginOut": {
+        "properties": {
+          "access": {
+            "title": "Access",
+            "type": "string"
+          },
+          "refresh": {
+            "title": "Refresh",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "real_name": {
+            "title": "Real Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access",
+          "refresh",
+          "username",
+          "real_name"
+        ],
+        "title": "DemoAutoLoginOut",
+        "type": "object"
+      },
+      "DemoRunOut": {
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "elapsed_ms": {
+            "title": "Elapsed Ms",
+            "type": "integer"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "case_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Number"
+          },
+          "stages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stages"
+          },
+          "lanes": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lanes"
+          },
+          "synthesis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Synthesis"
+          },
+          "new_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Count"
+          },
+          "message_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Ids"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "wechat_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wechat Job Id"
+          },
+          "records": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Records"
+          }
+        },
+        "required": [
+          "success",
+          "action",
+          "elapsed_ms",
+          "summary"
+        ],
+        "title": "DemoRunOut",
         "type": "object"
       },
       "DocWriteResultOut": {
