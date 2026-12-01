@@ -25,6 +25,26 @@ LITIGATION_SUBDIRS = ["1-起诉状", "2-当事人身份证明", "4-证据目录"
 PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
 
 
+def _real_pdf(pages: list[str]) -> tuple[bytes, list[list[float]]]:
+    """造一份**真能渲染**的 PDF 并算逐页指纹。
+
+    跨运行判重要读卷宗里已落盘的那份文件算指纹，假字节（`PDF`）渲染不出来，
+    所以这类用例必须用真 PDF；指纹直接用同一份文件的，比对必然一致。
+    """
+    import pymupdf
+
+    from apps.pdf_splitting.services.split.page_fingerprint import page_signature
+
+    document = pymupdf.open()
+    for text in pages:
+        page = document.new_page()
+        page.insert_text((60, 72), text, fontsize=14)
+    content = document.tobytes()
+    signatures = [[float(value) for value in page_signature(page)] for page in document]
+    document.close()
+    return content, signatures
+
+
 @pytest.fixture
 def svc() -> CaseMaterialArchiveService:
     return CaseMaterialArchiveService()
@@ -155,6 +175,92 @@ class TestArchivePlacement:
         # 「少写了一份」必须能看见：进 skipped 与核对说明，不静默丢
         assert [entry["reason"] for entry in result.skipped] == ["重复件（第2份），与正本同一份材料，未写入"]
         assert not (complaint_dir / DUPLICATE_SUBDIR).exists()
+
+    def test_same_document_already_in_volume_is_not_written_again(self, svc, tmp_path):
+        """跨运行判重：一式三份常常是三封邮件、三个归档任务，第二被看到时卷宗里已有一份。
+
+        再写一遍就是卷宗里出现 `…合同.pdf` 与 `…合同_2.pdf`（真实卷宗里就是这样）。
+        """
+        material, case_id = _bound_case(tmp_path)
+        content, signatures = _real_pdf(["CONTRACT page one", "CONTRACT page two"])
+        first = ArchiveItem(
+            doc_type="传统起诉状",
+            material_type="complaint",
+            content=content,
+            page_signatures=signatures,
+        )
+        svc.archive(case_id=case_id, items=[first], date=DATE, perm_open_access=True)
+        written_first = list((material / "1-起诉状").glob("*.pdf"))
+
+        # 第二封邮件：同一份材料（另一次扫描，指纹细微不同），另起一次归档调用
+        second = ArchiveItem(
+            doc_type="传统起诉状",
+            material_type="complaint",
+            content=content,
+            page_signatures=signatures,
+        )
+        result = CaseMaterialArchiveService().archive(
+            case_id=case_id, items=[second], date="20261201", perm_open_access=True
+        )
+
+        assert result.written == []
+        assert "是同一份材料" in result.skipped[0]["reason"]
+        # 卷宗里的文件没有多出来（只是旧的那一份）
+        assert list((material / "1-起诉状").glob("*.pdf")) == written_first
+
+    def test_same_name_but_different_content_is_written(self, svc, tmp_path):
+        """同名但内容不同（另一次修改稿）照常写：判重看的是逐页比对，不是名字。"""
+        material, case_id = _bound_case(tmp_path)
+        content_a, sig_a = _real_pdf(["CONTRACT page one"])
+        svc.archive(
+            case_id=case_id,
+            items=[
+                ArchiveItem(
+                    doc_type="传统起诉状",
+                    material_type="complaint",
+                    content=content_a,
+                    page_signatures=sig_a,
+                )
+            ],
+            date=DATE,
+            perm_open_access=True,
+        )
+
+        # 内容确实不同：整页不同的正文（同一行位置写一行字的两页在 8×8 块口径下会很像，
+        # 那属于判据的已知边界，不是这个用例要证的事）
+        content_b, sig_b = _real_pdf(["COMPLETELY DIFFERENT document 12345", "line two", "line three", "line four"])
+        result = svc.archive(
+            case_id=case_id,
+            items=[
+                ArchiveItem(
+                    doc_type="传统起诉状",
+                    material_type="complaint",
+                    content=content_b,
+                    page_signatures=sig_b,
+                )
+            ],
+            date=DATE,
+            perm_open_access=True,
+        )
+
+        assert len(result.written) == 1
+        assert result.written[0].filename.endswith("_2.pdf")
+
+    def test_write_duplicates_true_skips_the_cross_run_check(self, svc, tmp_path):
+        """律师明确要留多份时（write_duplicates=True）不做跨运行判重。"""
+        material, case_id = _bound_case(tmp_path)
+        content, signatures = _real_pdf(["CONTRACT page one"])
+        item = lambda: ArchiveItem(  # noqa: E731 - 用例内联构造，保持断言集中
+            doc_type="传统起诉状",
+            material_type="complaint",
+            content=content,
+            page_signatures=signatures,
+        )
+        svc.archive(case_id=case_id, items=[item()], date=DATE, perm_open_access=True, write_duplicates=True)
+
+        result = svc.archive(case_id=case_id, items=[item()], date=DATE, perm_open_access=True, write_duplicates=True)
+
+        assert len(result.written) == 1
 
     def test_items_without_signature_are_all_primary(self, svc, tmp_path):
         """没有页指纹一律当正本：第二份不覆盖第一份，只追加 _2。"""
@@ -355,6 +461,28 @@ class TestLawyerZone:
 
         assert result.written[0].subdir == "1-律师资料/1-合同"
         assert (zone / "1-合同" / result.written[0].filename).exists()
+
+    def test_binding_root_at_stage_dir_finds_lawyer_zone_one_level_up(self, svc, tmp_path):
+        """真实卷宗形状：绑定根是**阶段目录** `…/案名/3-一审`，`1-律师资料` 在案名下一层。
+
+        按「绑定根下一层」找律师资料区会一律落空，律师资料类材料就全被判
+        「未找到律师资料目录，未归档」——实测本案第一次重跑就是这么失败的。
+        """
+        case_root = tmp_path / "案名"
+        (case_root / "1-律师资料" / "1-合同").mkdir(parents=True)
+        material = case_root / "3-一审" / "1-立案材料"
+        material.mkdir(parents=True)
+        for name in LITIGATION_SUBDIRS:
+            (material / name).mkdir()
+        case = CaseFactory(name=CASE_NAME)
+        CaseFolderBinding.objects.create(case=case, folder_path=str(case_root / "3-一审"))
+
+        result = svc.archive(case_id=case.id, items=[_lawyer_contract()], date=DATE, perm_open_access=True)
+
+        assert result.written[0].subdir == "1-律师资料/1-合同"
+        # 核对说明也跟着进那个目录（整批都在立案材料之外）
+        assert result.notice_path == str(case_root / "1-律师资料" / "1-合同" / "00-拆分与核对说明.md")
+        assert list(material.rglob("*.pdf")) == []
 
     def test_authorization_letter_stays_in_filing_materials(self, svc, tmp_path):
         """授权委托书 / 所函 的 segment_type 也是「委托材料」，不能被律师资料规则抢走。"""
