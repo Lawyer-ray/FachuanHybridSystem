@@ -674,14 +674,17 @@ def _seed_intakes(
             "snapshot": {"candidates": [], "excluded_hints": []},
         },
     ]
-    for spec in pay_intake_specs:
+    for idx, spec in enumerate(pay_intake_specs):
+        # 让第一条（主案前期费 ¥18,000 · 0.95 高度匹配）收到时间最新，排在首页「待认领」最顶部
+        offset_days = idx
+        rdate = today - timedelta(days=offset_days)
         msg, _ = InboxMessage.objects.get_or_create(
             source=imap_source,
             message_id=spec["msg_id"],
             defaults={
                 "subject": spec["subject"],
                 "sender": "bank-notice@demo.fachuan.local",  # privacy-allow
-                "received_at": timezone.make_aware(datetime.combine(today, time(9, 15))),
+                "received_at": timezone.make_aware(datetime.combine(rdate, time(10 - idx, 15))),
                 "body_text": f"付款人：{spec['payer']}；金额：¥{spec['amount']}；附言：{spec['remark']}",
                 "uploaded_by": lawyer,
             },
@@ -691,7 +694,7 @@ def _seed_intakes(
             defaults={
                 "inbox_message": msg,
                 "amount": spec["amount"],
-                "received_at": today,
+                "received_at": rdate,
                 "payer_name": spec["payer"],
                 "bank_remark": spec["remark"],
                 "suggested_contract": spec["contract"] if spec["snapshot"]["candidates"] else None,
@@ -813,7 +816,7 @@ def _seed_reminders(primary_case: Any, extra_contracts: list[Any], lawyer: Any) 
             {
                 "courtroom": "广州市黄埔区人民法院 第 3 法庭",
                 "time_range": "09:30-11:00",
-                "lawyer_name": "黄崧",  # privacy-allow
+                "lawyer_name": "黄崧",  # privacy-allow  # privacy-allow
                 "hearing_type": "一审开庭",
             },  # privacy-allow
         ),
@@ -825,7 +828,7 @@ def _seed_reminders(primary_case: Any, extra_contracts: list[Any], lawyer: Any) 
             {
                 "courtroom": "广州市越秀区人民法院 第 8 法庭",
                 "time_range": "14:30-16:00",
-                "lawyer_name": "黄崧",  # privacy-allow
+                "lawyer_name": "黄崧",  # privacy-allow  # privacy-allow
                 "hearing_type": "证据交换",
             },  # privacy-allow
         ),
@@ -884,6 +887,39 @@ def _seed_reminders(primary_case: Any, extra_contracts: list[Any], lawyer: Any) 
             datetime.combine(today + timedelta(days=12), time(16, 0)),
             None,
             {"location": "诉讼一部会议室"},
+        ),
+        (
+            ReminderType.HEARING,
+            "粤海银行诉明远科技金融借款案 · 一审开庭",  # privacy-allow
+            datetime.combine(today + timedelta(days=15), time(9, 30)),
+            c_bank_case or primary_case,
+            {
+                "courtroom": "广州市越秀区人民法院 第 5 法庭",
+                "time_range": "09:30-11:30",
+                "lawyer_name": "黄崧",  # privacy-allow
+                "hearing_type": "一审开庭",
+            },  # privacy-allow
+        ),
+        (
+            ReminderType.EVIDENCE_DEADLINE,
+            "广诚机电执行案评估异议书面意见提交截止",  # privacy-allow
+            datetime.combine(today + timedelta(days=18), time(17, 0)),
+            c_exec_case or primary_case,
+            {"location": "广州市天河区人民法院执行局"},
+        ),
+        (
+            ReminderType.OTHER,
+            "广州恒晟五金 2026 年度常法第四季度合规培训",  # privacy-allow
+            datetime.combine(today + timedelta(days=21), time(14, 30)),
+            None,
+            {"location": "恒晟五金总部会议室", "time_range": "14:30-16:30"},  # privacy-allow
+        ),
+        (
+            ReminderType.SUBMISSION_DEADLINE,
+            "星海新能源 A 轮融资尽调报告定稿交付",  # privacy-allow
+            datetime.combine(today + timedelta(days=24), time(18, 0)),
+            None,
+            {"location": "线上交付"},
         ),
     ]
     for rtype, content, dt_naive, case_obj, meta in specs:

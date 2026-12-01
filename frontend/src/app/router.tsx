@@ -177,12 +177,51 @@ const UiActionProbeLazy = import.meta.env.DEV
   ? lazy(() => import('../features/copilot/dev/UiActionProbe'))
   : null
 
+function DemoAwareLoginRoute() {
+  const location = useLocation()
+  const onDemoStack =
+    typeof window !== 'undefined' &&
+    (window.location.port === '5092' || window.sessionStorage.getItem('fachuan.demo') !== null)
+  const [status, setStatus] = useState<'trying' | 'ok' | 'form'>(() =>
+    hasUsableSession() ? 'ok' : onDemoStack ? 'trying' : 'form',
+  )
+
+  useEffect(() => {
+    if (status !== 'trying') return
+    let alive = true
+    void fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
+      .then((res) => (res.ok ? (res.json() as Promise<{ access?: string; refresh?: string }>) : null))
+      .then((data) => {
+        if (!alive) return
+        if (data?.access && data?.refresh) {
+          setTokens({ access: data.access, refresh: data.refresh })
+          setStatus('ok')
+        } else {
+          setStatus('form')
+        }
+      })
+      .catch(() => {
+        if (alive) setStatus('form')
+      })
+    return () => {
+      alive = false
+    }
+  }, [status])
+
+  if (status === 'ok') {
+    const state = location.state as { from?: string } | null
+    return <Navigate to={state?.from && state.from !== ROUTES.login ? state.from : ROUTES.home} replace />
+  }
+  if (status === 'trying') return <RouteFallback />
+  return <LoginRoute />
+}
+
 export function AppRouter() {
   return (
     <ErrorBoundary>
       <Routes>
-        {/* 登录页：带可用凭证时由 LoginRoute 直接放行（不重复登录），否则渲染表单 */}
-        <Route path={ROUTES.login} element={<LoginRoute />} />
+        {/* 登录页：演示栈自动免登录放行；正式库正常渲染登录表单 */}
+        <Route path={ROUTES.login} element={<DemoAwareLoginRoute />} />
         {/* 社交登录回调：飞书/微信授权后由后端 302 到此，用一次性码换 JWT */}
         <Route path={ROUTES.socialCallback} element={<SocialCallbackPage />} />
         {/* 客户材料上传（公开）：链接即凭证，不进 RequireAuth */}

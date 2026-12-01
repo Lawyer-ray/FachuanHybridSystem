@@ -105,8 +105,8 @@ demo-backend: ## 启动演示后端（Uvicorn 无热重载稳态模式，端口 
 demo-worker: ## 启动演示 worker（django-q；⑥ 送达的同步/桥接/微信投递全靠它）
 	cd backend && $(DEMO_ENV) $(MAKE) qcluster-dev
 
-demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004）
-	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev
+demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004，不自动弹浏览器避免早于后端就绪）
+	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev -- --no-open
 
 # ── 共享 MCP 运维（agent 的工具面，:8011；改了 mcp_server 工具后必跑 mcp）──
 mcp: ## 重启共享 MCP：杀旧拉新 + 工具面核对（改 mcp_server 代码后必跑，否则模型拿到旧工具面且无报错）
