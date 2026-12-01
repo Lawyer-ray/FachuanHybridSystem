@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
@@ -196,8 +196,16 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
     void rootKidsQuery.refetch()
   }, [stagesQuery, rootQuery, rootKidsQuery])
 
-  /** 阶段目录的落盘执行器（建 / 改名，串行 + 失败汇总） */
-  const syncDirs = usePhaseDirSync(kind, ownerId)
+  /** 阶段目录的落盘执行器（建 / 改名 / 清孤儿，串行 + 失败汇总） */
+  const { syncDirs, cleanupOrphanDirs } = usePhaseDirSync(kind, ownerId)
+  /**
+   * 保存前的树快照（用 ref 而不是把 `tree` 放进依赖）：删阶段后要拿它比出
+   * “哪些目录不再对应任何阶段”，而那些目录只存在旧树里。
+   */
+  const beforeRef = useRef<PhaseNode[]>([])
+  useEffect(() => {
+    beforeRef.current = tree
+  }, [tree])
 
   /**
    * 保存阶段树：先落本地（UI 立即生效，不等网络），再试后端。
@@ -207,6 +215,9 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
    */
   const saveStages = useCallback(
     async (next: PhaseNode[]) => {
+      // 先抢一份保存前的树：下面 setLocalTree 会立刻重渲染并刷掉 ref，删掉的阶段
+      // 就不在树上了，孤儿目录也就无从比对
+      const before = beforeRef.current
       const derived = derivePhaseStates(normalizeTree(next))
       setLocalTree(derived)
       if (ownerId === null) return
@@ -232,6 +243,16 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
               /* 目录已经同步成功，落点下次保存再写（比丢掉律师刚设计的阶段好） */
             }
           }
+          /**
+           * 删阶段留下的目录：空的顺手删、有文件的一律保留并报出来。
+           * 只算“旧树里有 `dir`、新树里不再有”的那些；编号回收改名后的旧路径
+           * 已经不存在了，列目录会 404，在 cleanup 里被跳过。
+           */
+          const alive = new Set(flattenTree(landed).map((x) => x.node.dir))
+          const orphans = flattenTree(before)
+            .map((x) => x.node.dir)
+            .filter((d): d is string => !!d && !alive.has(d))
+          if (orphans.length > 0) await cleanupOrphanDirs(orphans)
         }
         setLocalTree(landed)
         toast.success(`阶段已保存（${landed.length} 个）`)
@@ -241,7 +262,7 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
         setSaving(false)
       }
     },
-    [ownerId, dirRoot, syncDirs],
+    [ownerId, dirRoot, syncDirs, cleanupOrphanDirs],
   )
 
   /**

@@ -21,10 +21,11 @@ const apiMock = vi.hoisted(() => ({
   listFolderEntries: vi.fn(),
   createFolderEntry: vi.fn(),
   renameFolderEntry: vi.fn(),
+  deleteFolderEntry: vi.fn(),
 }))
 
 vi.mock('../../api', () => apiMock)
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 import { toast } from 'sonner'
 
@@ -59,6 +60,7 @@ beforeEach(() => {
   apiMock.getContractStages.mockResolvedValue([])
   apiMock.createFolderEntry.mockResolvedValue({})
   apiMock.renameFolderEntry.mockResolvedValue({})
+  apiMock.deleteFolderEntry.mockResolvedValue({})
   // 默认：根层三个夹，「办案」里还是空的（各用例自己往里放阶段目录）
   apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
     Promise.resolve(subpath === '' ? folderEntries(ROOTS) : folderEntries()),
@@ -258,6 +260,45 @@ describe('保存阶段树', () => {
     })
     expect(apiMock.createFolderEntry).not.toHaveBeenCalled()
     expect(apiMock.renameFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/尽职调查', '1-尽职调查')
+  })
+
+  it('删掉一个阶段：它留下的空目录顺手删掉', async () => {
+    apiMock.getContractStages.mockResolvedValue([
+      { key: 'a', name: '尽调', acceptance: '', open: false, startDate: '', folders: [], deliverables: [], dir: '3-办案/1-尽调' },
+      { key: 'b', name: '废弃阶段', acceptance: '', open: false, startDate: '', folders: [], deliverables: [], dir: '3-办案/2-废弃' },
+    ])
+    apiMock.putContractStages.mockImplementation((_id: number, stages: unknown) => Promise.resolve(stages))
+    const { result } = render()
+    await waitFor(() => expect(result.current.tree).toHaveLength(2))
+    const onlyFirst = result.current.tree.filter((n) => n.key === 'a')
+    await act(async () => {
+      await result.current.saveStages(onlyFirst)
+    })
+    await waitFor(() => expect(apiMock.deleteFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/2-废弃'))
+  })
+
+  it('删掉一个阶段：目录里还有文件就绝不删，报出来让律师自己定', async () => {
+    apiMock.getContractStages.mockResolvedValue([
+      { key: 'a', name: '尽调', acceptance: '', open: false, startDate: '', folders: [], deliverables: [], dir: '3-办案/1-尽调' },
+      { key: 'b', name: '废弃阶段', acceptance: '', open: false, startDate: '', folders: [], deliverables: [], dir: '3-办案/2-废弃' },
+    ])
+    apiMock.putContractStages.mockImplementation((_id: number, stages: unknown) => Promise.resolve(stages))
+    apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
+      Promise.resolve(
+        subpath === ''
+          ? folderEntries(ROOTS)
+          : subpath === '3-办案/2-废弃'
+            ? folderEntries([], [{ name: '正在改的稿.docx', subpath: '3-办案/2-废弃/正在改的稿.docx' }])
+            : folderEntries(),
+      ),
+    )
+    const { result } = render()
+    await waitFor(() => expect(result.current.tree).toHaveLength(2))
+    await act(async () => {
+      await result.current.saveStages(result.current.tree.filter((n) => n.key === 'a'))
+    })
+    expect(apiMock.deleteFolderEntry).not.toHaveBeenCalled()
+    expect(toast.info).toHaveBeenCalledWith('1 个阶段目录里还有文件，已保留', expect.objectContaining({ description: expect.any(String) }))
   })
 
   it('编号回收：删掉中间一步，后面的目录跟着改名', async () => {

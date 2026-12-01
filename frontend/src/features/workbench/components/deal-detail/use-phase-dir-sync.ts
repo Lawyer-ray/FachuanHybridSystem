@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 
 import { errMessage } from '@/lib/errors'
 
-import { createFolderEntry, listFolderEntries, renameFolderEntry, type FolderOwnerKind } from '../../api'
+import { createFolderEntry, deleteFolderEntry, listFolderEntries, renameFolderEntry, type FolderOwnerKind } from '../../api'
 import { stripOrderPrefix } from './service-items'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { leafOf, parentDirOf, type StageDirPlan } from './special-phase-dirs'
@@ -35,7 +35,45 @@ const ALREADY_THERE = /已存在|exists|already/i
 export function usePhaseDirSync(kind: FolderOwnerKind, ownerId: number | null) {
   const qc = useQueryClient()
 
-  return useCallback(
+  /**
+  * 阶段被删掉后它留下的目录：**空的才删，有文件的一律保留**。
+  *
+  * 删阶段是个纯前端动作（树上少一个节点），但磁盘上的夹子会变成孤儿。三种情况：
+  * - 目录已经不在了（编号回收时 rename 走了）→ 列目录会 404，跳过；
+  * - 目录空了（刚设计完、还没来得及放文件）→ 删掉，不让办案目录越用越脏；
+  * - 目录里有文件 → **绝不删**，报出来让律师自己决定（可能有正在用的稿子）。
+  */
+  const cleanupOrphanDirs = useCallback(
+    async (dirs: string[]): Promise<{ removed: number; kept: string[] }> => {
+      let removed = 0
+      const kept: string[] = []
+      if (ownerId === null || dirs.length === 0) return { removed, kept }
+      for (const dir of dirs) {
+        try {
+          const res = await listFolderEntries(kind, ownerId, dir)
+          const empty = (res.folders ?? []).length === 0 && (res.files ?? []).length === 0
+          if (!empty) {
+            kept.push(dir)
+            continue
+          }
+          await deleteFolderEntry(kind, ownerId, dir)
+          removed += 1
+        } catch {
+          /* 已经不在了（删除前先 rename 走了等）：跳过 */
+        }
+      }
+      if (removed > 0) void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries(kind, ownerId) })
+      if (kept.length > 0) {
+        toast.info(`${kept.length} 个阶段目录里还有文件，已保留`, {
+          description: `${kept.join('、')}——不再对应任何阶段，不需要就自己去删除或挪走。`,
+        })
+      }
+      return { removed, kept }
+    },
+    [kind, ownerId, qc],
+  )
+
+  const syncDirs = useCallback(
     async (plan: StageDirPlan): Promise<DirSyncResult> => {
       const ok = new Map<string, string>()
       const failed: string[] = []
@@ -119,4 +157,6 @@ export function usePhaseDirSync(kind: FolderOwnerKind, ownerId: number | null) {
     },
     [kind, ownerId, qc],
   )
+
+  return { syncDirs, cleanupOrphanDirs }
 }
