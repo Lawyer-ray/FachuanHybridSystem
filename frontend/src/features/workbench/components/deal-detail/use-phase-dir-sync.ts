@@ -4,7 +4,14 @@ import { toast } from 'sonner'
 
 import { errMessage } from '@/lib/errors'
 
-import { createFolderEntry, deleteFolderEntry, listFolderEntries, renameFolderEntry, type FolderOwnerKind } from '../../api'
+import {
+  copyFolderEntry,
+  createFolderEntry,
+  deleteFolderEntry,
+  listFolderEntries,
+  renameFolderEntry,
+  type FolderOwnerKind,
+} from '../../api'
 import { stripOrderPrefix } from './service-items'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { leafOf, parentDirOf, type StageDirPlan } from './special-phase-dirs'
@@ -103,10 +110,6 @@ export function usePhaseDirSync(kind: FolderOwnerKind, ownerId: number | null) {
       }
 
       for (const op of plan.ops) {
-        if (op.kind === 'manual') {
-          failed.push(`${op.name}（要换父目录，需手动移动）`)
-          continue
-        }
         try {
           if (op.kind === 'mkdir') {
             const parent = parentDirOf(op.to)
@@ -130,8 +133,21 @@ export function usePhaseDirSync(kind: FolderOwnerKind, ownerId: number | null) {
             }
             await createFolderEntry(kind, ownerId, parent, leaf)
             made += 1
-          } else {
+          } else if (op.kind === 'rename') {
             await renameFolderEntry(kind, ownerId, op.from!, leafOf(op.to))
+            moved += 1
+          } else {
+            /**
+             * 换父目录（平铺 ↔ 嵌套切换）：后端没有 move 路由，用已提交的
+             * 「复制 + 软删除」拼——`folder-delete` 是把目录移进 `_已删除/`，
+             * 所以中途失败也只是多一份副本，不会丢文件。复制过来可能被
+             * "同名加序号"，再 rename 回目标名。
+             */
+            const copied = await copyFolderEntry(kind, ownerId, op.from!, parentDirOf(op.to))
+            if (copied.name !== leafOf(op.to)) {
+              await renameFolderEntry(kind, ownerId, copied.subpath, leafOf(op.to))
+            }
+            await deleteFolderEntry(kind, ownerId, op.from!)
             moved += 1
           }
           ok.set(op.key, op.to)
@@ -144,7 +160,7 @@ export function usePhaseDirSync(kind: FolderOwnerKind, ownerId: number | null) {
 
       if (ok.size > 0) void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries(kind, ownerId) })
 
-      const parts = [made > 0 ? `新建 ${made} 个` : '', moved > 0 ? `改编号/改名 ${moved} 个` : ''].filter(Boolean)
+      const parts = [made > 0 ? `新建 ${made} 个` : '', moved > 0 ? `改名/搬移 ${moved} 个` : ''].filter(Boolean)
       if (parts.length > 0) {
         toast.success('阶段目录已同步', { description: parts.join(' · ') })
       }

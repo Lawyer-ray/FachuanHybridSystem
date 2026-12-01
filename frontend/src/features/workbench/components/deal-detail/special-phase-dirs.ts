@@ -19,8 +19,8 @@
  *    `dir` 与"期望路径"，一致则什么都不做，不一致才 rename——所以重排、删中间
  *    阶段（编号回收）都不会把已落盘的文件读丢。
  *
- * 唯一做不到的动作单独标成 `manual`：**跨父目录移动**（平铺 ↔ 嵌套切换）需要
- * move 语义，后端只有"同层改名"，所以宁可明确报"需手动移动"，也不假装成功。
+ * **跨父目录移动**（平铺 ↔ 嵌套切换）单独标成 `move`：后端没有 shutil.move 的路由，
+ * 执行器用已提交的「复制 + 软删除」拼出来（删除是移进 `_已删除/`，可恢复）。
  */
 
 import type { PhaseNode } from './phase-tree'
@@ -51,7 +51,7 @@ export function leafOf(dir: string): string {
   return i < 0 ? dir : dir.slice(i + 1)
 }
 
-export type DirOpKind = 'mkdir' | 'rename' | 'manual'
+export type DirOpKind = 'mkdir' | 'rename' | 'move'
 
 export interface DirOp {
   kind: DirOpKind
@@ -105,9 +105,9 @@ export function planStageDirs(tree: PhaseNode[], container: string | null): Stag
       const cur = n.dir && moved && n.dir.startsWith(`${moved.from}/`) ? `${moved.to}${n.dir.slice(moved.from.length)}` : n.dir
       if (!cur) ops.push({ kind: 'mkdir', key: n.key, name: n.name, to })
       else if (cur !== to) {
-        // 同层改名（含编号回收）能直接 rename；跨父目录只能人工搬
+        // 同层改名（含编号回收）能直接 rename；换父目录走 move（复制 + 软删除）
         const sameParent = parentDirOf(cur) === parentDirOf(to)
-        ops.push({ kind: sameParent ? 'rename' : 'manual', key: n.key, name: n.name, from: cur, to })
+        ops.push({ kind: sameParent ? 'rename' : 'move', key: n.key, name: n.name, from: cur, to })
       }
       dirs.set(n.key, to)
       // 子阶段：父节点声明了 nest 才落进父目录，否则继续与父同级
@@ -119,9 +119,9 @@ export function planStageDirs(tree: PhaseNode[], container: string | null): Stag
   return { ops, dirs }
 }
 
-/** 这次计划里要建几个、改几个（给 toast 用） */
-export function countOps(plan: StageDirPlan): { mkdir: number; rename: number; manual: number } {
-  const out = { mkdir: 0, rename: 0, manual: 0 }
+/** 这次计划里要建几个、改几个、搬几个（给 toast 用） */
+export function countOps(plan: StageDirPlan): { mkdir: number; rename: number; move: number } {
+  const out = { mkdir: 0, rename: 0, move: 0 }
   for (const op of plan.ops) out[op.kind] += 1
   return out
 }

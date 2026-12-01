@@ -22,6 +22,7 @@ const apiMock = vi.hoisted(() => ({
   createFolderEntry: vi.fn(),
   renameFolderEntry: vi.fn(),
   deleteFolderEntry: vi.fn(),
+  copyFolderEntry: vi.fn(),
 }))
 
 vi.mock('../../api', () => apiMock)
@@ -61,6 +62,7 @@ beforeEach(() => {
   apiMock.createFolderEntry.mockResolvedValue({})
   apiMock.renameFolderEntry.mockResolvedValue({})
   apiMock.deleteFolderEntry.mockResolvedValue({})
+  apiMock.copyFolderEntry.mockResolvedValue({ subpath: 'x/copied', name: 'copied' })
   // 默认：根层三个夹，「办案」里还是空的（各用例自己往里放阶段目录）
   apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
     Promise.resolve(subpath === '' ? folderEntries(ROOTS) : folderEntries()),
@@ -299,6 +301,33 @@ describe('保存阶段树', () => {
     })
     expect(apiMock.deleteFolderEntry).not.toHaveBeenCalled()
     expect(toast.info).toHaveBeenCalledWith('1 个阶段目录里还有文件，已保留', expect.objectContaining({ description: expect.any(String) }))
+  })
+
+  it('平铺→嵌套：跨父目录用「复制 + 软删除」搬移，不丢文件', async () => {
+    apiMock.getContractStages.mockResolvedValue([
+      {
+        key: 'a',
+        name: '尽调',
+        acceptance: '',
+        open: false,
+        startDate: '',
+        folders: [{ key: 'a1', name: '职工安置', acceptance: '', open: false, startDate: '', folders: [], deliverables: [], dir: '3-办案/1.1-职工安置' }],
+        deliverables: [],
+        dir: '3-办案/1-尽调',
+        nest: true,
+      },
+    ])
+    apiMock.putContractStages.mockImplementation((_id: number, stages: unknown) => Promise.resolve(stages))
+    apiMock.copyFolderEntry.mockResolvedValue({ subpath: '3-办案/1-尽调/1.1-职工安置', name: '1.1-职工安置' })
+    const { result } = render()
+    await waitFor(() => expect(result.current.tree).toHaveLength(1))
+    await act(async () => {
+      await result.current.saveStages(result.current.tree)
+    })
+    expect(apiMock.copyFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/1.1-职工安置', '3-办案/1-尽调')
+    // 复制过来名字已对 → 不再 rename；源目录走软删除（移进 _已删除/）
+    expect(apiMock.renameFolderEntry).not.toHaveBeenCalled()
+    expect(apiMock.deleteFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/1.1-职工安置')
   })
 
   it('编号回收：删掉中间一步，后面的目录跟着改名', async () => {

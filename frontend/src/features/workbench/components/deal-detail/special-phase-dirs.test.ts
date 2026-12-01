@@ -51,7 +51,7 @@ describe('新建：整棵树都还没落盘', () => {
       '3-办案/2.1-职工安置文书',
     ])
     expect(plan.ops.map((o) => o.kind)).toEqual(['mkdir', 'mkdir', 'mkdir'])
-    expect(countOps(plan)).toEqual({ mkdir: 3, rename: 0, manual: 0 })
+    expect(countOps(plan)).toEqual({ mkdir: 3, rename: 0, move: 0 })
   })
 
   it('嵌套：父阶段开了 nest，子阶段落进父目录里', () => {
@@ -112,14 +112,14 @@ describe('改名 / 编号回收：只在 dir 与期望路径不一致时动磁�
 })
 
 describe('做不到的动作要显式标出来', () => {
-  it('平铺 ↔ 嵌套切换 = 跨父目录，标 manual 而不是假装能 rename', () => {
+  it('平铺 ↔ 嵌套切换 = 跨父目录，标 move（不是同层 rename）', () => {
     const tree = [
       node('尽调', { key: 'a', dir: '3-办案/1-尽调', nest: true, folders: [node('职工安置', { key: 'a1', dir: '3-办案/1.1-职工安置' })] }),
     ]
     const plan = planStageDirs(tree, CASE)
     expect(plan.ops).toEqual([
       {
-        kind: 'manual',
+        kind: 'move',
         key: 'a1',
         name: '职工安置',
         from: '3-办案/1.1-职工安置',
