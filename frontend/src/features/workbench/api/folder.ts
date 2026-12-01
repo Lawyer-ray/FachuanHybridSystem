@@ -257,6 +257,18 @@ export async function copyFolderEntry(
     .json<{ subpath: string; name: string }>()
 }
 
+/** 移动文件/文件夹到另一个目录（保留原名，同名自动加序号）——与复制不同，源会消失 */
+export async function moveFolderEntry(
+  kind: FolderOwnerKind,
+  ownerId: number,
+  subpath: string,
+  destSubpath: string,
+) {
+  return folderApi(kind)
+    .post(String(ownerId) + '/folder-move', { json: { subpath, dest_subpath: destSubpath } })
+    .json<{ subpath: string; name: string }>()
+}
+
 /** 删除 = 移入绑定根下 _已删除/（带时间戳可恢复，非物理删除） */
 export async function deleteFolderEntry(kind: FolderOwnerKind, ownerId: number, subpath: string) {
   return folderApi(kind)

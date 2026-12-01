@@ -178,6 +178,15 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
     })),
   })
 
+  /**
+   * 读不到文件的阶段目录（`retry: false` + 失败即空态 = 静默）。
+   *
+   * 这是「阶段在、交付物 0 个」最容易被误判成"还没交东西"的地方：目录刚被改名/
+   * 搬走、权限变了、绑定根没了，界面都长得一模一样。所以把这些路径收集起来交给
+   * 卡片显式提示一句，并告诉律师"保存一次会自动对齐目录名"。
+   */
+  const dirErrors = useMemo(() => dirs.filter((_, i) => fileQueries[i]?.isError), [dirs, fileQueries])
+
   const filesByDir = useMemo(() => {
     const map = new Map<string, PhaseDeliverable[]>()
     dirs.forEach((subpath, i) => {
@@ -233,7 +242,8 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
          * 就不知道往哪儿建，宁可只存结构，也不要在合同根下撒一排编号夹。
          */
         if (dirRoot) {
-          const res = await syncDirs(planStageDirs(landed, dirRoot))
+          const plan = planStageDirs(landed, dirRoot)
+          const res = await syncDirs(plan)
           if (res.ok.size > 0) {
             landed = withDirs(landed, res.ok)
             // 落点要入库：否则刷新后节点上没 `dir`，会按派生路径去重命名一个不存在的目录
@@ -249,9 +259,11 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
            * 已经不存在了，列目录会 404，在 cleanup 里被跳过。
            */
           const alive = new Set(flattenTree(landed).map((x) => x.node.dir))
+          // 本轮被改名/搬走的旧路径也算"已处理"，不能当孤儿去删（那会白删一次/白报一次）
+          const handled = new Set(plan.ops.filter((o) => o.kind !== 'mkdir').map((o) => o.from))
           const orphans = flattenTree(before)
             .map((x) => x.node.dir)
-            .filter((d): d is string => !!d && !alive.has(d))
+            .filter((d): d is string => !!d && !alive.has(d) && !handled.has(d))
           if (orphans.length > 0) await cleanupOrphanDirs(orphans)
         }
         setLocalTree(landed)
@@ -284,6 +296,8 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
     rootCandidates: rootFolders,
     /** 手动指定阶段根目录（null 回到自动） */
     setStageRoot,
+    /** 读不到的阶段目录（页面据此提示，不再把"读失败"画成"还没交东西"） */
+    dirErrors,
     /** 阶段接口读失败的原因（页面据此提示「接口暂不可用，改动仅在本页」） */
     stagesError: stagesQuery.error ? errMessage(stagesQuery.error, '合同阶段接口暂不可用') : null,
     isLoading: stagesQuery.isLoading || rootQuery.isLoading || rootKidsQuery.isLoading,

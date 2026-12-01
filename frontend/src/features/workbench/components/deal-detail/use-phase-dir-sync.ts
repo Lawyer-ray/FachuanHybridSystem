@@ -5,10 +5,10 @@ import { toast } from 'sonner'
 import { errMessage } from '@/lib/errors'
 
 import {
-  copyFolderEntry,
   createFolderEntry,
   deleteFolderEntry,
   listFolderEntries,
+  moveFolderEntry,
   renameFolderEntry,
   type FolderOwnerKind,
 } from '../../api'
@@ -138,16 +138,14 @@ export function usePhaseDirSync(kind: FolderOwnerKind, ownerId: number | null) {
             moved += 1
           } else {
             /**
-             * 换父目录（平铺 ↔ 嵌套切换）：后端没有 move 路由，用已提交的
-             * 「复制 + 软删除」拼——`folder-delete` 是把目录移进 `_已删除/`，
-             * 所以中途失败也只是多一份副本，不会丢文件。复制过来可能被
-             * "同名加序号"，再 rename 回目标名。
+             * 换父目录（平铺 ↔ 嵌套切换）：`folder-move` 一次搬完（shutil.move），
+             * 不再像上一版那样「复制 + 软删除」（那份副本还会留在 _已删除/ 里）。
+             * 被"同名加序号"时再改回目标名。
              */
-            const copied = await copyFolderEntry(kind, ownerId, op.from!, parentDirOf(op.to))
-            if (copied.name !== leafOf(op.to)) {
-              await renameFolderEntry(kind, ownerId, copied.subpath, leafOf(op.to))
+            const movedTo = await moveFolderEntry(kind, ownerId, op.from!, parentDirOf(op.to))
+            if (movedTo.name !== leafOf(op.to)) {
+              await renameFolderEntry(kind, ownerId, movedTo.subpath, leafOf(op.to))
             }
-            await deleteFolderEntry(kind, ownerId, op.from!)
             moved += 1
           }
           ok.set(op.key, op.to)

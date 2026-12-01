@@ -234,6 +234,16 @@ async def copy_contract_folder_entry(request: HttpRequest, contract_id: int, dat
     return await _call_service("copy_entry", request, contract_id, subpath=data.subpath, dest_subpath=data.dest_subpath)
 
 
+@router.post("/{contract_id}/folder-move")
+async def move_contract_folder_entry(request: HttpRequest, contract_id: int, data: ContractFolderCopyIn) -> Any:
+    """把文件/文件夹移到另一个目录（保留原名，同名自动加序号）。
+
+    与 folder-rename 的区别：那个只在同一层改名；这个是换父目录。
+    带完整路径校验：不能移绑定根、不能移进自己内部（那会把目录递归搬空）。
+    """
+    return await _call_service("move_entry", request, contract_id, subpath=data.subpath, dest_subpath=data.dest_subpath)
+
+
 @router.post("/{contract_id}/folder-delete")
 async def delete_contract_folder_entry(request: HttpRequest, contract_id: int, data: ContractFolderPathIn) -> Any:
     """删除 = 移入绑定根下 _已删除/（带时间戳，可恢复），不做物理删除。"""

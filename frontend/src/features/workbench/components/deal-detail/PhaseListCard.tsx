@@ -43,6 +43,7 @@ export function PhaseListCard({
   stageRoot = null,
   stageRootCandidates = [],
   onChangeStageRoot,
+  dirErrors = [],
 }: {
   tree: PhaseNode[]
   saving: boolean
@@ -64,6 +65,8 @@ export function PhaseListCard({
   stageRootCandidates?: Array<{ name: string; subpath: string }>
   /** 手动指定阶段根目录（null 回到自动） */
   onChangeStageRoot?: (subpath: string | null) => void
+  /** 读不到的阶段目录（读失败不能画成「还没交东西」） */
+  dirErrors?: string[]
 }) {
   const [designOpen, setDesignOpen] = useState(false)
   const [draftOpen, setDraftOpen] = useState(false)
@@ -129,6 +132,14 @@ export function PhaseListCard({
           </StatStrip>
         )}
       </div>
+
+      {dirErrors.length > 0 && !isLoading && (
+        <div className="mx-5 mt-2 rounded-[7px] border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-[11.5px] leading-[1.6] text-destructive">
+          {dirErrors.length} 个阶段目录读不到：{dirErrors.slice(0, 3).join('、')}
+          {dirErrors.length > 3 ? ' 等' : ''}——目录可能被改名/移走，或绑定根已失效。
+          核对后在「设计阶段」里再保存一次，会按阶段名自动对齐目录。
+        </div>
+      )}
 
       {endpointNote && (
         <div className="mx-5 mt-2.5 rounded-[7px] border border-border-light bg-secondary/40 px-2.5 py-1.5 text-[11.5px] leading-[1.6] text-muted-foreground">

@@ -22,7 +22,7 @@ const apiMock = vi.hoisted(() => ({
   createFolderEntry: vi.fn(),
   renameFolderEntry: vi.fn(),
   deleteFolderEntry: vi.fn(),
-  copyFolderEntry: vi.fn(),
+  moveFolderEntry: vi.fn(),
 }))
 
 vi.mock('../../api', () => apiMock)
@@ -62,7 +62,7 @@ beforeEach(() => {
   apiMock.createFolderEntry.mockResolvedValue({})
   apiMock.renameFolderEntry.mockResolvedValue({})
   apiMock.deleteFolderEntry.mockResolvedValue({})
-  apiMock.copyFolderEntry.mockResolvedValue({ subpath: 'x/copied', name: 'copied' })
+  apiMock.moveFolderEntry.mockResolvedValue({ subpath: 'x/moved', name: 'moved' })
   // 默认：根层三个夹，「办案」里还是空的（各用例自己往里放阶段目录）
   apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
     Promise.resolve(subpath === '' ? folderEntries(ROOTS) : folderEntries()),
@@ -303,7 +303,7 @@ describe('保存阶段树', () => {
     expect(toast.info).toHaveBeenCalledWith('1 个阶段目录里还有文件，已保留', expect.objectContaining({ description: expect.any(String) }))
   })
 
-  it('平铺→嵌套：跨父目录用「复制 + 软删除」搬移，不丢文件', async () => {
+  it('平铺→嵌套：跨父目录调一次 move（同名时再改名），不再复制', async () => {
     apiMock.getContractStages.mockResolvedValue([
       {
         key: 'a',
@@ -318,16 +318,16 @@ describe('保存阶段树', () => {
       },
     ])
     apiMock.putContractStages.mockImplementation((_id: number, stages: unknown) => Promise.resolve(stages))
-    apiMock.copyFolderEntry.mockResolvedValue({ subpath: '3-办案/1-尽调/1.1-职工安置', name: '1.1-职工安置' })
+    apiMock.moveFolderEntry.mockResolvedValue({ subpath: '3-办案/1-尽调/1.1-职工安置', name: '1.1-职工安置' })
     const { result } = render()
     await waitFor(() => expect(result.current.tree).toHaveLength(1))
     await act(async () => {
       await result.current.saveStages(result.current.tree)
     })
-    expect(apiMock.copyFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/1.1-职工安置', '3-办案/1-尽调')
-    // 复制过来名字已对 → 不再 rename；源目录走软删除（移进 _已删除/）
+    expect(apiMock.moveFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/1.1-职工安置', '3-办案/1-尽调')
+    // 搬过去名字已对 → 不再 rename；也不再走"复制 + 软删除"
     expect(apiMock.renameFolderEntry).not.toHaveBeenCalled()
-    expect(apiMock.deleteFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/1.1-职工安置')
+    expect(apiMock.deleteFolderEntry).not.toHaveBeenCalled()
   })
 
   it('编号回收：删掉中间一步，后面的目录跟着改名', async () => {
