@@ -270,6 +270,18 @@ function PhaseDetail({
           <span className="text-[11px] text-muted-foreground">已达 {MAX_DEPTH} 级上限</span>
         )}
         {phase.folders.length > 0 && (
+          <label className="flex w-full items-center gap-1.5 text-[11.5px] text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={!!phase.nest}
+              onChange={(e) => onChange(patchPhase(draft, key, { nest: e.target.checked }))}
+              className="size-3.5 shrink-0 accent-foreground"
+            />
+            子阶段目录放进本阶段目录内
+            <span className="text-muted-foreground/60">（默认与它平铺在办案下）</span>
+          </label>
+        )}
+        {phase.folders.length > 0 && (
           <div className="flex w-full flex-wrap gap-1.5">
             {phase.folders.map((c) => (
               <span

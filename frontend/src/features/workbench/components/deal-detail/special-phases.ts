@@ -67,7 +67,7 @@ export interface FolderPhase {
  * 状态判定：有文件=已完成；第一个空目录=进行中；其后=未开始。这套判定只用磁盘事实，
  * 不猜合同工期。
  */
-export function buildPhases(folders: FolderKid[]): FolderPhase[] {
+export function buildPhases(folders: FolderKid[], opts?: { numberedOnly?: boolean }): FolderPhase[] {
   const rows = folders
     .map((f) => {
       const { no, rest } = stripOrder(f.name)
@@ -76,6 +76,12 @@ export function buildPhases(folders: FolderKid[]): FolderPhase[] {
     })
     // 只认有实际名字的目录；纯日期目录（`2026.06.05`）不是阶段，是事项
     .filter((r) => r.title.length > 0 && !ARCHIVE_DIR.test(r.title))
+    /**
+     * 专项的办案目录下同时住两种东西：编号的阶段（`1-尽职调查`）与日期开头
+     * 的临时事项（`2026.04.27-草拟付款确认书`）。**只认编号的**才是阶段——
+     * 否则律师临时办的一件事会被升成阶段（顾问页反之，见 useServiceItems）。
+     */
+    .filter((r) => !opts?.numberedOnly || r.no !== null)
 
   if (rows.length === 0) return []
 
@@ -107,6 +113,9 @@ export function phaseFromFolder(p: FolderPhase): PhaseNode {
     startDate: p.startDate,
     folders: [],
     deliverables: [],
+    /* 扫出来的目录就是它的落点（律师自己起的名，可能不带编号）——记进 `dir`
+       后，读文件、起草都能直接用它，也**不会**被目录计划当成"该改名了"。 */
+    dir: p.subpath,
   }
 }
 

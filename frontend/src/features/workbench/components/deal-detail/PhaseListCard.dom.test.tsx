@@ -141,11 +141,11 @@ describe('空态', () => {
     expect(screen.getByText('正在读取阶段…')).toBeTruthy()
   })
 
-  it('无阶段且不读取中时引导两种起手方式（在阶段根目录下建）', () => {
+  it('无阶段且不读取中时引导起手方式（并说明目录会自动建在阶段根下）', () => {
     setup({ tree: [] })
     expect(screen.getByText(/这份专项还没有阶段/)).toBeTruthy()
     // 文案要说清建在哪一层，否则律师会去合同根下建（那只会多出两个"阶段"）
-    expect(screen.getByText(/在「3-办案」下按「序号-阶段名」建子文件夹/)).toBeTruthy()
+    expect(screen.getByText(/自动在「3-办案」下按「序号-阶段名」建好各自的目录/)).toBeTruthy()
   })
 
   it('认不出「办案」目录时不猜阶段，改为让律师指定', () => {

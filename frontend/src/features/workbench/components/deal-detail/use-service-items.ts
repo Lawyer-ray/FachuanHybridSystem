@@ -3,7 +3,14 @@ import { useMemo } from 'react'
 
 import { listFolderEntries, type FolderOwnerKind } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
-import { byDateDescThenTitle, looksLikeCaseFolder, parseDatedFolder, pickServiceItems, serviceItemStatus } from './service-items'
+import {
+  byDateDescThenTitle,
+  looksLikeCaseFolder,
+  looksLikeStageFolder,
+  parseDatedFolder,
+  pickServiceItems,
+  serviceItemStatus,
+} from './service-items'
 import type { ServiceItem } from './ServiceItemStream'
 
 /**
@@ -59,6 +66,8 @@ export function useServiceItems(
     if (!autoSource || !itemsQuery.data) return []
     const kids = itemsQuery.data.folders ?? []
     return kids
+      // 编号目录是专项的阶段（同一层办案目录下两套命名共存），不进事项流
+      .filter((kid) => !looksLikeStageFolder(kid.name))
       .map((kid) => {
         const { date, title } = parseDatedFolder(kid.name)
         return { kid, date, title }

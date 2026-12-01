@@ -2,6 +2,7 @@
 // `folderNameOf`，从出口引回来会绕成环。
 import { cloneTree, type PhaseDeliverable, type PhaseNode, type PhaseState, type DeliverableState } from './phase-tree'
 import { flattenTree, walk, type FlatPhase } from './phase-tree-query'
+import { stageLeaf } from './special-phase-dirs'
 
 /**
  * 阶段状态：有**实际文件**的叶子 = 已完成（docx 撰写中按实际文件也算推进过）；
@@ -94,6 +95,8 @@ export function phaseMetaText(childCount: number, fileCount: number): string {
  * 根层建了 `1-尽职调查` 并放了文件——那时硬加前缀会把它们全部读空。
  */
 export function folderNameOf(item: FlatPhase, root?: string | null): string {
-  const name = `${item.no}-${item.node.name}`
+  // 末段拼法只有一处（`stageLeaf`）：读写两边用同一份，否则改名字时会出现
+  // “读的路径”与“建的路径”差一个字符，表现为阶段永远 0 个文件
+  const name = stageLeaf(item.no, item.node.name)
   return root ? `${root.replace(/\/+$/, '')}/${name}` : name
 }

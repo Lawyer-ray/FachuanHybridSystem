@@ -58,6 +58,9 @@ function fromBackendNode(p: Record<string, unknown>): Record<string, unknown> {
     name: p.name,
     acceptance: p.acceptance,
     startDate: p.date ?? p.startDate,
+    // 落盘锚点 + 子阶段是否嵌进父目录：两者都是自由字段，后端原样存
+    dir: p.dir,
+    nest: p.nest,
     open: p.open,
     folders: (kids ?? []).map(fromBackendNode),
     deliverables: docs.map((d) => ({
@@ -87,6 +90,8 @@ function toBackendNode(p: PhaseNode): Record<string, unknown> {
      * 就是「文件无法展开」）。后端按自由 JSON 存着即可，不参与任何校验。
      */
     open: p.open,
+    dir: p.dir,
+    nest: p.nest,
     children: p.folders.map(toBackendNode),
     deliverables: p.deliverables.map((d) => ({
       date: d.date,

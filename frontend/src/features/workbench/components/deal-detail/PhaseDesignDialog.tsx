@@ -116,7 +116,7 @@ export function PhaseDesignDialog({
 
         <div className="flex items-center gap-2.5 px-[22px] pt-3 pb-[18px]">
           <span className="text-[11.5px] leading-[1.6] text-muted-foreground/80">
-            保存后回到阶段表：设计出的交付物是「计划」，在编辑器里起草或上传后才变成实际文件。
+            保存后回到阶段表：按阶段在办案目录下建好文件夹（已存在的不动），交付物仍是「计划」。
           </span>
           <button
             type="button"

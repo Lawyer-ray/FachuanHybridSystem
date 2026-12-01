@@ -19,6 +19,8 @@ const apiMock = vi.hoisted(() => ({
   getContractStages: vi.fn(),
   putContractStages: vi.fn(),
   listFolderEntries: vi.fn(),
+  createFolderEntry: vi.fn(),
+  renameFolderEntry: vi.fn(),
 }))
 
 vi.mock('../../api', () => apiMock)
@@ -55,6 +57,8 @@ function render(kind: 'case' | 'contract' = 'contract', ownerId: number | null =
 beforeEach(() => {
   vi.clearAllMocks()
   apiMock.getContractStages.mockResolvedValue([])
+  apiMock.createFolderEntry.mockResolvedValue({})
+  apiMock.renameFolderEntry.mockResolvedValue({})
   // 默认：根层三个夹，「办案」里还是空的（各用例自己往里放阶段目录）
   apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
     Promise.resolve(subpath === '' ? folderEntries(ROOTS) : folderEntries()),
@@ -223,6 +227,65 @@ describe('保存阶段树', () => {
   const subtree = (open: boolean) => [
     { key: 'ph_1', name: '尽职调查', acceptance: '', open, startDate: '', folders: [], deliverables: [] },
   ]
+
+  it('保存后自动建目录：<办案>/<编号>-<阶段名>，并把 dir 回写落库', async () => {
+    apiMock.putContractStages.mockImplementation((_id: number, stages: unknown) => Promise.resolve(stages))
+    const { result } = render()
+    await waitFor(() => expect(result.current.stageRoot).toBe('3-办案'))
+    await act(async () => {
+      await result.current.saveStages(subtree(true) as never)
+    })
+    expect(apiMock.createFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案', '1-尽职调查')
+    // 第二次 PUT 把落点写回去：不然刷新后节点上没 dir，会去改一个不存在的路径
+    const lastPut = apiMock.putContractStages.mock.calls.at(-1)![1] as Array<{ dir?: string }>
+    expect(lastPut[0]?.dir).toBe('3-办案/1-尽职调查')
+  })
+
+  it('律师早就在 Finder 里建了同名但不带编号的目录 → 认领并改成编号式，不重复建', async () => {
+    apiMock.getContractStages.mockResolvedValue([
+      { key: 'ph_1', name: '尽职调查', acceptance: '', open: false, startDate: '', folders: [], deliverables: [] },
+    ])
+    apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
+      Promise.resolve(
+        subpath === '' ? folderEntries(ROOTS) : subpath === '3-办案' ? folderEntries([{ name: '尽职调查' }]) : folderEntries(),
+      ),
+    )
+    apiMock.putContractStages.mockImplementation((_id: number, stages: unknown) => Promise.resolve(stages))
+    const { result } = render()
+    await waitFor(() => expect(result.current.tree).toHaveLength(1))
+    await act(async () => {
+      await result.current.saveStages(result.current.tree)
+    })
+    expect(apiMock.createFolderEntry).not.toHaveBeenCalled()
+    expect(apiMock.renameFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/尽职调查', '1-尽职调查')
+  })
+
+  it('编号回收：删掉中间一步，后面的目录跟着改名', async () => {
+    apiMock.getContractStages.mockResolvedValue([
+      { key: 'a', name: '尽调', acceptance: '', open: false, startDate: '', folders: [], deliverables: [], dir: '3-办案/1-尽调' },
+      { key: 'c', name: '文件起草', acceptance: '', open: false, startDate: '', folders: [], deliverables: [], dir: '3-办案/3-文件起草' },
+    ])
+    apiMock.putContractStages.mockImplementation((_id: number, stages: unknown) => Promise.resolve(stages))
+    const { result } = render()
+    await waitFor(() => expect(result.current.tree).toHaveLength(2))
+    await act(async () => {
+      await result.current.saveStages(result.current.tree)
+    })
+    expect(apiMock.renameFolderEntry).toHaveBeenCalledWith('contract', 9, '3-办案/3-文件起草', '2-文件起草')
+    expect(apiMock.createFolderEntry).not.toHaveBeenCalled()
+  })
+
+  it('没认到「办案」目录就不建目录（不在合同根下撒编号夹）', async () => {
+    apiMock.listFolderEntries.mockImplementation((_kind: string, _id: number, subpath: string) =>
+      Promise.resolve(subpath === '' ? folderEntries([{ name: '1-律师资料' }]) : folderEntries()),
+    )
+    const { result } = render()
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    await act(async () => {
+      await result.current.saveStages(subtree(true) as never)
+    })
+    expect(apiMock.createFolderEntry).not.toHaveBeenCalled()
+  })
 
   it('ownerId 为 null 时只落本地，不发 PUT', async () => {
     const { result } = render('contract', null)

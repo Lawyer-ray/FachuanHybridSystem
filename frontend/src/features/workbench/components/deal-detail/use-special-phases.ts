@@ -7,30 +7,19 @@ import { errMessage } from '@/lib/errors'
 import { getContractStages, listFolderEntries, putContractStages, type FolderOwnerKind } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { looksLikeCaseFolder, stripOrderPrefix } from './service-items'
-import { buildDeliverables, buildPhases, FOLDER_KEY_PREFIX, phaseFromFolder, type FolderKid } from './special-phases'
+import { planStageDirs } from './special-phase-dirs'
+import { buildDeliverables, buildPhases, phaseFromFolder, type FolderKid } from './special-phases'
 import { derivePhaseStates } from './special-phase-state'
-import {
-  flattenTree,
-  folderNameOf,
-  normalizeTree,
-  type FlatPhase,
-  type PhaseDeliverable,
-  type PhaseNode,
-} from './special-phase-tree'
+import { flattenTree, normalizeTree, type PhaseDeliverable, type PhaseNode } from './special-phase-tree'
+import { usePhaseDirSync } from './use-phase-dir-sync'
 
-/**
- * 阶段 → 它在合同文件夹里的目录（相对合同文件夹根，`3-办案/1-尽职调查`）。
- *
- * 扫描兜底出来的节点，key 里就带着**真实**目录路径（`folder:<subpath>`）——律师
- * 建的可能叫「尽调」而不是「1-尽职调查」，按编号派生会读空，只有真实路径才读
- * 得到里面的文件。结构化阶段的目录可能还没建，按 `<目录前缀>/<编号>-<名称>` 派生。
- *
- * `dirRoot` 为 null 时就是**合同根口径**（不加前缀）：没认到「办案」目录，
- * 或该合同的阶段目录确实建在根层（见 `dirRoot` 那个 memo 里老数据的判据）。
- */
-function dirOfNode(item: FlatPhase, dirRoot: string | null): string {
-  if (item.node.key.startsWith(FOLDER_KEY_PREFIX)) return item.node.key.slice(FOLDER_KEY_PREFIX.length)
-  return folderNameOf(item, dirRoot)
+/** 把同步成功的目录回写到树上（失败的保留旧 `dir`，界面继续显示真实路径） */
+function withDirs(tree: PhaseNode[], ok: Map<string, string>): PhaseNode[] {
+  return tree.map((n) => ({
+    ...n,
+    ...(ok.has(n.key) ? { dir: ok.get(n.key) } : {}),
+    folders: withDirs(n.folders, ok),
+  }))
 }
 
 /**
@@ -131,7 +120,11 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
   const [saving, setSaving] = useState(false)
 
   const folderPhases = useMemo(
-    () => (stageRoot ? buildPhases((rootKidsQuery.data?.folders ?? []) as FolderKid[]) : []),
+    () =>
+      stageRoot
+        ? // 只认编号目录：办案下也会躺临时事项（`2026.04.27-…`），那是顾问口径的东西
+          buildPhases((rootKidsQuery.data?.folders ?? []) as FolderKid[], { numberedOnly: true })
+        : [],
     [stageRoot, rootKidsQuery.data],
   )
 
@@ -164,9 +157,15 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
     return atContractRoot && !atStageRoot ? null : stageRoot
   }, [stageRoot, remoteTree, rootKidsQuery.data, rootFolders])
 
+  /**
+   * 阶段 → 目录的计划（纯函数）：读文件用它的 `dirs`，保存后拿同一份计划去落盘。
+   * 节点上有 `dir`（已建过 / 扫描认领来的）时以它为准——那是磁盘事实。
+   */
+  const dirPlan = useMemo(() => planStageDirs(baseTree, dirRoot), [baseTree, dirRoot])
+
   const dirs = useMemo(
-    () => flattenTree(baseTree).map((item) => dirOfNode(item, dirRoot)),
-    [baseTree, dirRoot],
+    () => flattenTree(baseTree).map((item) => item.node.dir ?? dirPlan.dirs.get(item.node.key) ?? ''),
+    [baseTree, dirPlan],
   )
 
   const fileQueries = useQueries({
@@ -197,6 +196,9 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
     void rootKidsQuery.refetch()
   }, [stagesQuery, rootQuery, rootKidsQuery])
 
+  /** 阶段目录的落盘执行器（建 / 改名，串行 + 失败汇总） */
+  const syncDirs = usePhaseDirSync(kind, ownerId)
+
   /**
    * 保存阶段树：先落本地（UI 立即生效，不等网络），再试后端。
    *
@@ -213,15 +215,33 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
         const saved = await putContractStages(ownerId, derived)
         // 后端返回的树不一定带 `open`（它是 UI 状态）。合并时以本地为准，
         // 否则一次保存会把所有展开行缩回去——表现为「阶段点不开」。
-        setLocalTree(saved.length > 0 ? keepOpenState(derived, saved) : derived)
-        toast.success(`阶段已保存（${saved.length || derived.length} 个）`)
+        let landed = saved.length > 0 ? keepOpenState(derived, saved) : derived
+        /**
+         * 让磁盘追上树：建缺的目录、改编号/改名的目录（`planStageDirs` 出计划，
+         * `usePhaseDirSync` 串行执行）。**只在认到阶段根时做**——没有「办案」目录
+         * 就不知道往哪儿建，宁可只存结构，也不要在合同根下撒一排编号夹。
+         */
+        if (dirRoot) {
+          const res = await syncDirs(planStageDirs(landed, dirRoot))
+          if (res.ok.size > 0) {
+            landed = withDirs(landed, res.ok)
+            // 落点要入库：否则刷新后节点上没 `dir`，会按派生路径去重命名一个不存在的目录
+            try {
+              await putContractStages(ownerId, landed)
+            } catch {
+              /* 目录已经同步成功，落点下次保存再写（比丢掉律师刚设计的阶段好） */
+            }
+          }
+        }
+        setLocalTree(landed)
+        toast.success(`阶段已保存（${landed.length} 个）`)
       } catch (e) {
         toast.error('阶段只保存在本页，未写入服务器', { description: errMessage(e, '合同阶段接口暂不可用') })
       } finally {
         setSaving(false)
       }
     },
-    [ownerId],
+    [ownerId, dirRoot, syncDirs],
   )
 
   /**
