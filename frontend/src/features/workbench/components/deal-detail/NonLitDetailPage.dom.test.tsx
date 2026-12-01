@@ -4,8 +4,9 @@
  *
  * 这一层最难也最该被钉住的是**非诉内部的三种工作脊椎**怎么分流，
  * 因为判错会让泰国租赁审查落到「设计阶段 / 校验交付物」卡上，律师看不到逐条审查：
- * - case_type=advisor          → 常法顾问工作台；左栏是**服务事项流**，右栏带文件夹
- * - case_type=special          → 专项工作台；左栏是**阶段与交付物表**，右栏是阶段目录
+ * - case_type=advisor          → 常法顾问工作台；左栏是**服务事项流**，事实卡里带文件夹
+ * - case_type=special          → 专项工作台；左栏是**阶段与交付物表**，右栏顶端是
+ *   真实的合同文件夹卡（可绑定 / 可浏览 / 可新建——见下面「文件夹卡」一节）
  * - case_type=special + 合同名含「合同审查」→ 跨境工作台（后端只有两个 code，
  *   跨境只能靠合同名区分）
  * - 其它未知 case_type         → 兜底跨境
@@ -33,7 +34,6 @@ const h = vi.hoisted(() => ({
   phaseList: vi.fn(),
   advisorWb: vi.fn(),
   crossBorderWb: vi.fn(),
-  specialProgress: vi.fn(),
   header: vi.fn(),
   listFolderEntries: vi.fn(),
 }))
@@ -112,12 +112,16 @@ vi.mock('./DetailRail', () => ({
     return <div>DETAIL_RAIL</div>
   },
 }))
-vi.mock('./PhaseFoldersCard', () => ({
-  PhaseFoldersCard: (props: { rows: Array<{ no: string; name: string; depth: number }>; onOpenDir: (f: string) => void }) => {
+vi.mock('./ContractFolderSection', () => ({
+  ContractFolderSection: (props: {
+    contractId: number
+    standalone?: boolean
+    onOpenFile?: (f: { subpath: string; name: string }) => void
+  }) => {
     h.folders(props)
     return (
-      <button type="button" onClick={() => props.onOpenDir('1-尽职调查')}>
-        FOLDERS:{props.rows.length}
+      <button type="button" onClick={() => props.onOpenFile?.({ subpath: '1-律师资料/律师函.docx', name: '律师函.docx' })}>
+        FOLDER_SECTION:{props.contractId}
       </button>
     )
   },
@@ -142,12 +146,6 @@ vi.mock('./nonlit-workbench', () => ({
   CrossBorderWorkbench: (props: Record<string, unknown>) => {
     h.crossBorderWb(props)
     return <div>CROSSBORDER_WB</div>
-  },
-}))
-vi.mock('./nonlit/special-progress-card', () => ({
-  SpecialProgressCard: (props: Record<string, unknown>) => {
-    h.specialProgress(props)
-    return <div>SPECIAL_PROGRESS</div>
   },
 }))
 vi.mock('./ContractFileOverlays', () => ({ ContractFileOverlays: () => <div>OVERLAYS</div> }))
@@ -254,24 +252,30 @@ describe('NonLitDetailPage · 工作台分流', () => {
     expect(Object.keys(props).sort()).toEqual(['deal', 'items', 'today'])
   })
 
-  it('special → 阶段进度读数 + 阶段与交付物表 + 右栏让位给阶段目录', () => {
+  it('special → 只有阶段与交付物表（读数在其卡头，不再另挂汇总卡）+ 右栏顶端是真实文件夹卡', () => {
     h.page = basePage({ deal: deal({ caseType: 'special' }) })
     h.special = { ...h.special, tree: [{ key: 'a', name: '尽职调查', acceptance: '', open: false, startDate: '', folders: [], deliverables: [] }] }
     renderPage()
-    // 专项线不套演示工作台：主交互就是下面那张真表，上面只给只读读数
-    expect(screen.getByText('SPECIAL_PROGRESS')).toBeTruthy()
+    // 专项线不套演示工作台：主交互就是下面那张真表，读数已经长在它的卡头上
     expect(screen.getByText('PHASE_LIST')).toBeTruthy()
     expect(screen.queryByText('SERVICE_STREAM')).toBeNull()
-    expect(h.specialProgress.mock.calls[0]![0]).toMatchObject({ tree: h.special.tree })
+    expect(h.advisorWb).not.toHaveBeenCalled()
+    expect(h.crossBorderWb).not.toHaveBeenCalled()
+    expect(h.phaseList.mock.calls[0]![0]).toMatchObject({ tree: h.special.tree })
+    // 文件夹卡挂在 aside（右栏顶端）且独占一张卡；事实卡里的那一节关掉，不重复两份
+    expect(h.folders.mock.calls[0]![0]).toMatchObject({ contractId: 318, standalone: true })
     expect(h.rail.mock.calls[0]![0]).toMatchObject({ showFolder: false })
-    expect(screen.getByText('FOLDERS:1')).toBeTruthy()
+  })
+
+  it('advisor → 不渲染独立的文件夹卡（文件夹在事实卡里，见 DetailRail）', () => {
+    renderPage()
+    expect(screen.queryByText(/FOLDER_SECTION/)).toBeNull()
   })
 
   it('special + 合同名含「合同审查」→ 跨境工作台（后端 case_type 分不出跨境）', () => {
     h.page = basePage({ deal: deal({ caseType: 'special', client: '泰国工厂租赁合同审查' }) })
     renderPage()
     expect(screen.getByText('CROSSBORDER_WB')).toBeTruthy()
-    expect(screen.queryByText('SPECIAL_PROGRESS')).toBeNull()
     // 跨境页仍属专项：阶段表照常渲染
     expect(screen.getByText('PHASE_LIST')).toBeTruthy()
   })
@@ -365,51 +369,26 @@ describe('NonLitDetailPage · 右栏与下一程序', () => {
   })
 })
 
-describe('NonLitDetailPage · 阶段目录与文件预览', () => {
-  it('点阶段目录：取到文件就进预览态，并把布局切到「文档在右」', async () => {
+describe('NonLitDetailPage · 文件夹卡与文件预览', () => {
+  it('文件夹卡点文件 → 进预览态，并把布局切到「文档在右」', async () => {
     h.page = basePage({ deal: deal({ caseType: 'special' }) })
-    h.special = { ...h.special, tree: [{ key: 'a', name: '尽职调查', folders: [], deliverables: [] }] }
-    h.listFolderEntries.mockResolvedValue({
-      files: [{ name: '报告.pdf', subpath: '1-尽职调查/报告.pdf', size: 10, modified_at: '2026-05-01' }],
-    })
     renderPage()
     expect(h.layout.mock.calls[0]![0]).toMatchObject({ picked: null, docSideBySide: false })
 
-    fireEvent.click(screen.getByText('FOLDERS:1'))
+    fireEvent.click(screen.getByText('FOLDER_SECTION:318'))
     expect(await screen.findByText(/LAYOUT:picked=true\/side=true\/immersive=false/)).toBeTruthy()
-    const props = h.layout.mock.calls.at(-1)![0]
-    expect(props.picked).toEqual({
-      subpath: '1-尽职调查/报告.pdf',
-      name: '报告.pdf',
-      size: 10,
-      modified_at: '2026-05-01',
+    expect(h.layout.mock.calls.at(-1)![0].picked).toEqual({
+      subpath: '1-律师资料/律师函.docx',
+      name: '律师函.docx',
     })
-    expect(h.listFolderEntries).toHaveBeenCalledWith('contract', 318, '1-尽职调查')
   })
 
-  it('目录里没有文件：给一句「还没有文件」而不是静默', async () => {
+  it('当前预览的文件回传给文件夹卡（树里那一行高亮）', async () => {
     h.page = basePage({ deal: deal({ caseType: 'special' }) })
-    h.special = { ...h.special, tree: [{ key: 'a', name: '尽职调查', folders: [], deliverables: [] }] }
-    h.listFolderEntries.mockResolvedValue({ files: [] })
     renderPage()
-    fireEvent.click(screen.getByText('FOLDERS:1'))
+    fireEvent.click(screen.getByText('FOLDER_SECTION:318'))
     await waitFor(() =>
-      expect(h.toast.info).toHaveBeenCalledWith('「1-尽职调查」目录里还没有文件', {
-        description: '把交付物拖进合同文件夹后即可点开',
-      }),
-    )
-  })
-
-  it('目录还不存在：读失败也有一句明确的解释（保存阶段后才会建目录）', async () => {
-    h.page = basePage({ deal: deal({ caseType: 'special' }) })
-    h.special = { ...h.special, tree: [{ key: 'a', name: '尽职调查', folders: [], deliverables: [] }] }
-    h.listFolderEntries.mockRejectedValue(new Error('404'))
-    renderPage()
-    fireEvent.click(screen.getByText('FOLDERS:1'))
-    await waitFor(() =>
-      expect(h.toast.info).toHaveBeenCalledWith('「1-尽职调查」目录还不存在', {
-        description: '保存阶段后系统会在合同文件夹里建同名目录',
-      }),
+      expect(h.folders.mock.calls.at(-1)![0]).toMatchObject({ selectedSubpath: '1-律师资料/律师函.docx' }),
     )
   })
 })

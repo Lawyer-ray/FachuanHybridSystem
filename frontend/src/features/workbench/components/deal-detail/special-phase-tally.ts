@@ -1,19 +1,25 @@
 /**
  * 专项阶段树的**只读汇总**（纯函数，无 React）。
  *
- * 从 `special-progress-card.tsx` 拆出来是因为那边同时导出组件与函数会破
- * `react-refresh/only-export-components`（Fast refresh 只认「一个文件只导出组件」）。
- * 顺带好处是口径可单测：汇总规则长在这里，卡片只负责画。
+ * 口径的唯一落点：`PhaseListCard` 卡头那排数字（阶段 / 已完成 / 进行中 / 交付物 /
+ * 阶段完成度）全部由这里数出来。原先这是独立一张「阶段进度」卡（`SpecialProgressCard`），
+ * 2026-12 整体并入表格卡头——那张卡在 5 个数字之外还画了一遍**逐阶段清单**，
+ * 而清单与下方 `PhaseTable` 是同一棵树、同一批名字与状态，逐行重复且不可点。
+ * 合并后一屏只剩一份阶段清单，「表在哪、读数就在哪」。
+ *
+ * 与 `special-phase-tree.ts` / `special-phase-state.ts` 同层：都是从阶段树派生事实，
+ * 都不认识 React，所以口径可以单独单测（`special-phase-tally.test.ts`）。
  *
  * ═══ 口径 ═══
  * - `phases` / `done` / `doing` 递归统计**含子阶段**：子阶段也是一步验收，
  *   漏掉它就会出现「父阶段 1/1 完成、点开发现子阶段还没做」。
  * - `deliverables` 含计划项；`delivered` 只认**真有文件**的（`planned === false`
  *   且有 `subpath`），因为 `state` 已经是按文件事实推出来的，计划项恒为 todo。
- * - 空树 → 全 0，`pct` 也是 0 而不是 NaN。
+ * - 空树 → 全 0，`pct` 也是 0 而不是 NaN（但调用方**不该**在空树上画这排数字：
+ *   0% 会被读成「有阶段、一个都没做完」，与「还没设计阶段」是两件事）。
  */
 
-import type { PhaseNode } from '../special-phase-tree'
+import type { PhaseNode } from './special-phase-tree'
 
 export interface PhaseTally {
   /** 全部阶段节点数（含子阶段） */

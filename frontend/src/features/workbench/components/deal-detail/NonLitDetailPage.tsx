@@ -14,10 +14,9 @@ import { DetailRail } from './DetailRail'
 import { ContractFileOverlays } from './ContractFileOverlays'
 import { ServiceItemStream } from './ServiceItemStream'
 import { PhaseListCard } from './PhaseListCard'
-import { PhaseFoldersCard } from './PhaseFoldersCard'
+import { ContractFolderSection } from './ContractFolderSection'
 import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
 import { ClientUploadCard } from './ClientUploadCard'
-import { SpecialProgressCard } from './nonlit/special-progress-card'
 import { useServiceItems } from './use-service-items'
 import { useSpecialPhases } from './use-special-phases'
 import { listFolderEntries } from '../../api'
@@ -26,7 +25,6 @@ import { NonLitTermBar } from './NonLitTermBar'
 import { soonToast, useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
 import { usePhaseFileActions } from './use-phase-file-actions'
-import { flattenTree } from './special-phase-tree'
 import { Card, DetailError, RailSection } from './ui'
 
 /**
@@ -50,13 +48,18 @@ const NONLIT_STACK = 'flex flex-col gap-[18px] mb-[18px]'
  * **非诉内部还有两种工作脊椎**（54 号原型的结论：推进方式本质不同）：
  * - 常法顾问（caseType=advisor）：按「哪天做了什么」推进 → **服务事项流**
  * - 专项服务（caseType=special）：按合同约定的阶段交付 → **阶段与交付物表**
- *   阶段可设计（含层级与验收标准），交付物就地编辑，右栏目录名由阶段树派生。
+ *   阶段可设计（含层级与验收标准），交付物就地编辑；右栏顶端是**真实的合同
+ *   文件夹卡**（绑定 / 改绑定 / 新建子夹 / 拖入上传 / 点文件就地预览）。
  *
  * 判据是后端 case_type 代码值，不是页面里的猜测：阶段接口未上线时专项页仍给出
  * 「阶段与交付物」的空态（并告诉律师怎么建阶段），而不是默默退回流水视图。
  *
  * 右栏（期限 / 当事人 / 律师 / 收费 / 合同要素 / 文件夹）完全复用——那些都是合同
  * 层面的事实，与诉讼非诉无关。数据组装与助手上下文绑定在 use-deal-detail-page。
+ *
+ * **文件夹卡为什么在 aside 而不是事实卡里**（专项页）：这类项目的主产物就是那棵
+ * 目录树，放在期限/当事人/收费之后要滚过两屏才看得到；而它的能力（绑定、浏览、
+ * 新建、上传、点开预览）与位置无关——用的仍是 ContractFolderSection 同一份实现。
  */
 export function NonLitDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -132,8 +135,7 @@ export function NonLitDetailPage() {
   useDealCopilotContext(deal, '非诉项目详情')
 
   const tree = special.tree
-  const { fileCountOf, draftIntoPhase, openFolderFromTree } = usePhaseFileActions({
-    deal,
+  const { fileCountOf, draftIntoPhase } = usePhaseFileActions({
     tree,
     saveStages: special.saveStages,
     openPreview,
@@ -194,10 +196,21 @@ export function NonLitDetailPage() {
         onDirtyChange={markDirty}
         aside={
           isSpecial ? (
-            <PhaseFoldersCard
-              rows={flattenTree(tree).map((x) => ({ no: x.no, name: x.node.name, depth: x.depth }))}
-              onOpenDir={(folder) => void openFolderFromTree(folder)}
-            />
+            /* 专项项目的**真实**合同文件夹：绑定 / 改绑定 / 新建子夹 / 拖入上传 /
+               点文件就地预览，全在这一张卡里。放在右栏顶端而不是事实卡底部：
+               这类项目的主产物就是文件夹，律师一进页就该看见它（此前这里是
+               一棵「由阶段树派生」的只读清单，「＋ 新建文件夹」只弹一句
+               「正在开发中」——磁盘上有绑定、有目录，界面上却既不能设也不能看）。 */
+            <Card>
+              <ContractFolderSection
+                contractId={deal.id}
+                standalone
+                selectedSubpath={picked?.subpath ?? null}
+                onOpenFile={openPreview}
+                onReviewFile={(f) => setReviewTarget(f)}
+                onFolderMutated={onFolderMutated}
+              />
+            </Card>
           ) : null
         }
         rail={
@@ -215,13 +228,16 @@ export function NonLitDetailPage() {
             与下层之间，管不到本层内部的兄弟卡，漏写就是两张卡贴死（实测 bottom === top）。
 
             专项服务**没有工作台**：那一屏的主交互就是下面的阶段与交付物表，
-            汇总读数由只读的 `SpecialProgressCard` 给，不再套一层演示版面。 */}
+            读数（阶段 / 已完成 / 进行中 / 交付物 / 完成度）已经并进那张表的卡头——
+            原先这里另挂一张只读的「阶段进度」卡，下半截又把同一棵阶段树列了一遍，
+            与下面的 `PhaseTable` 逐行重复，2026-12 整体并表、不再套一层版面。 */}
         <div className={NONLIT_STACK}>
           <ClientUploadCard deal={deal} />
           {isCrossBorder ? (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           ) : isSpecial ? (
-            <SpecialProgressCard tree={tree} isLoading={special.isLoading} />
+            /* 专项没有工作台卡：主交互就是下方的阶段与交付物表（读数在它的卡头） */
+            null
           ) : deal.caseType === 'advisor' ? (
             <AdvisorWorkbench deal={deal} items={serviceItems} today={todayStr} />
           ) : (

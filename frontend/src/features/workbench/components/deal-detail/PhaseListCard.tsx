@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
 
+import { StatCell, StatStrip } from './nonlit/nonlit-stat'
+import { phaseTally } from './special-phase-tally'
 import { addDeliverable } from './special-phase-crud'
 import { PhaseAddDeliverableDialog, PhaseDraftDialog } from './PhaseCreateDialogs'
 import { PhaseDesignDialog } from './PhaseDesignDialog'
@@ -9,7 +11,14 @@ import { flattenTree, renamePhase, toggleOpen, type PhaseDeliverable, type Phase
 import { Card } from './ui'
 
 /**
- * 「阶段与交付物」卡：卡片头（计数 + 三个创建动作）+ 真表格 + 脚注。
+ * 「阶段与交付物」卡：卡片头（读数条 + 三个创建动作）+ 真表格 + 脚注。
+ *
+ * **读数条为什么在这里**：原先屏上另有一张只读的「阶段进度」卡
+ * （`SpecialProgressCard`），它在上半截画 5 个数字、下半截又画了一遍逐阶段清单——
+ * 那截清单与下面的 `PhaseTable` 是同一棵树（同名字 / 同状态 / 同一批交付物），
+ * 且不可点不可改，等于同一屏两份阶段清单；更糟的是它的「交付物 0/0」与表脚注的
+ * 「已完成 0/2」（数的是**阶段**）并排出现，同一个位置两种分母。
+ * 2026-12 整体并入这里：数字挂在表头上，一屏只剩一份清单，「表在哪、读数就在哪」。
  *
  * 三个动作都是**创建**，没有导航型按钮（项目红线：按钮只剩创建）：
  * - 设计阶段 → 960 宽的两栏编辑器（手工 / AI 对话两页签）；
@@ -49,7 +58,8 @@ export function PhaseListCard({
   /** 起草 / 新增交付物的默认目标阶段（「＋ 起草」在自己行上时选自己） */
   const [targetKey, setTargetKey] = useState<string | null>(null)
   const flat = flattenTree(tree)
-  const done = flat.filter((x) => x.node.state === 'done').length
+  /** 读数与表格同源于 `tree`（同一个 `phaseTally`），所以永远不会「上面 5 个、下面 7 行」 */
+  const t = phaseTally(tree)
 
   const openCreate = (key: string | null, which: 'draft' | 'add') => {
     const leaves = flat.filter((x) => x.node.folders.length === 0)
@@ -60,15 +70,32 @@ export function PhaseListCard({
 
   return (
     <Card>
-      <div className="flex items-center gap-2.5 px-5 pt-3.5 pb-0">
-        <b className="text-[14px] font-[680]">阶段与交付物</b>
-        <span className="text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">{flat.length} 阶段</span>
-        <span className="text-[11.5px] text-muted-foreground/70">双击改名 · 与合同文件夹同步</span>
-        <span className="ml-auto flex gap-1.5">
-          <CardBtn onClick={() => setDesignOpen(true)}>✎ 设计阶段</CardBtn>
-          <CardBtn onClick={() => openCreate(null, 'draft')}>✦ 从 0 起草</CardBtn>
-          <CardBtn onClick={() => openCreate(null, 'add')}>＋ 新增交付物</CardBtn>
-        </span>
+      <div className="px-5 pt-3.5 pb-0">
+        <div className="flex items-center gap-2.5">
+          <b className="text-[14px] font-[680]">阶段与交付物</b>
+          <span className="text-[11.5px] text-muted-foreground/70">双击改名 · 与合同文件夹同步</span>
+          <span className="ml-auto flex gap-1.5">
+            <CardBtn onClick={() => setDesignOpen(true)}>✎ 设计阶段</CardBtn>
+            <CardBtn onClick={() => openCreate(null, 'draft')}>✦ 从 0 起草</CardBtn>
+            <CardBtn onClick={() => openCreate(null, 'add')}>＋ 新增交付物</CardBtn>
+          </span>
+        </div>
+
+        {/* 空树 / 读取中都不画读数条：`0%` 会被读成「有阶段、一个都没做完」，
+            而真相是「还没设计阶段」——那是下面空态文案要说的事。 */}
+        {!isLoading && t.phases > 0 && (
+          <StatStrip className="mt-2.5 grid-cols-2 sm:grid-cols-5">
+            <StatCell label="阶段" value={String(t.phases)} />
+            <StatCell label="已完成" value={String(t.done)} tone={t.done > 0 ? 'green' : undefined} />
+            <StatCell label="进行中" value={String(t.doing)} tone={t.doing > 0 ? 'blue' : undefined} />
+            <StatCell
+              label="交付物"
+              value={`${t.delivered}/${t.deliverables}`}
+              tone={t.deliverables > 0 && t.delivered === t.deliverables ? 'green' : undefined}
+            />
+            <StatCell label="阶段完成度" value={`${t.pct}%`} tone={t.pct === 100 ? 'green' : t.pct > 0 ? 'blue' : undefined} />
+          </StatStrip>
+        )}
       </div>
 
       {endpointNote && (
@@ -102,8 +129,10 @@ export function PhaseListCard({
       {note && (
         <div className="mt-1 flex items-center gap-1 border-t border-border-light px-5 py-2.5 text-[11.5px] text-muted-foreground">
           {note}
+          {/* 明确写「阶段已完成」：这一格数的是**阶段**，与上方读数条的「交付物 x/y」
+              不是一个分母，标签不写清就会被读成同一个指标的两个值。 */}
           <span className="ml-auto text-[11px] text-muted-foreground/70 tabular-nums">
-            已完成 {done} / {flat.length}
+            阶段已完成 {t.done} / {t.phases}
           </span>
         </div>
       )}
