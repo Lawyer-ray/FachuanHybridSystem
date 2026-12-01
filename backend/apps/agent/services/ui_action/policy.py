@@ -36,10 +36,9 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import Protocol, cast
 
-if TYPE_CHECKING:
-    from .manifest import UiActionRisk
+from .risk import UiActionRisk
 
 logger = logging.getLogger(__name__)
 

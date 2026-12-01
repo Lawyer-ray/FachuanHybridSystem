@@ -63,10 +63,11 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from . import policy
+from .risk import UiActionRisk
 
 #: 三档风险（不是两档）：``safe`` 无外部副作用；``confirm`` 单次写库/上传/触发 LLM，
 #: 走后端审批；``guarded`` 对外系统/不可逆/涉及凭证，审批 + 前端本地二次确认。
-UiActionRisk = Literal["safe", "confirm", "guarded"]
+#: 类型定义下沉在 ``risk.py``（叶子模块），打断 policy ↔ manifest 的 import 环。
 #: 工具面分层：``direct`` 直接声明给模型，``deferred`` 由 ``tool_search`` 加载后仍以真名调用。
 UiActionTier = Literal["direct", "deferred"]
 #: 撤销能力：``nav`` 浏览器前进/后退，``toggle`` 复位到动作前的值，``none`` 不可撤。

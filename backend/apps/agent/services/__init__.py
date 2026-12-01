@@ -20,7 +20,12 @@ apps.agent.services.ui_action --ts``（UI 动作清单 → 前端 ``generated.ts
 from __future__ import annotations
 
 import importlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    # 运行时由下面的 __getattr__ 惰性导入（避免把 Django 拉进纯数据 CLI）；
+    # 静态分析需要一个真实定义，否则 __all__ 里的名字会被判成「导出未定义」。
+    from . import memory as memory_service
 
 __all__ = ["memory_service"]
 

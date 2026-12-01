@@ -8,7 +8,6 @@ naive end_at 补时区、case_log 描述、location 防注入（"missing value"�
 
 from __future__ import annotations
 
-from calendar import monthrange
 from datetime import datetime, timedelta
 
 import pytest
@@ -26,17 +25,23 @@ def _safe_offset(now: datetime, days: int) -> timedelta:
     `now ± N 天` 的写法在月末（如 10-31）会把提醒推到下个月 → 被滤掉 →
     断言全空（实测：2026-10-31 的 CI 就是这条红的）。
 
-    - 本月剩余天数 > days：用原偏移（原始意图，行为不变）；
-    - 已贴近月末：退化为分钟级偏移，仍能区分「早/晚」与「已过期/未到期」。
+    - 两个方向都还留在本月：用原偏移（原始意图，行为不变）；
+    - 任一侧会跨月（月末**或月初**）：退化为分钟/秒级偏移，仍能区分
+      「早/晚」与「已过期/未到期」。
+
+    ⚠️ 只防月末是不够的：2026-12-01 实测这条红过——月初 `now - 1 天`
+    落到 11-30，被月份过滤掉，`overdue` 恒为空。所以两侧都要按真实
+    `now ± offset` 判断同月，而不是只看「距月末还剩几天」。
 
     不能用「跳到本月 15 日」代替：`status=overdue/upcoming` 是拿**真实 now**
     当分水岭的，锚点跳到月中会让两条记录全落在同一侧。
     """
     local = timezone.localtime(now)
-    last_day = monthrange(local.year, local.month)[1]
-    if last_day - local.day > days:
-        return timedelta(days=days)
-    return timedelta(minutes=10)
+    for candidate in (timedelta(days=days), timedelta(minutes=10), timedelta(seconds=5)):
+        early, late = local - candidate, local + candidate
+        if (early.year, early.month) == (local.year, local.month) and (late.year, late.month) == (local.year, local.month):
+            return candidate
+    return timedelta(seconds=1)
 
 
 def _reminder(**kwargs) -> Reminder:

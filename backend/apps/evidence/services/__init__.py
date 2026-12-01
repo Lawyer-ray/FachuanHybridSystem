@@ -7,7 +7,12 @@ if TYPE_CHECKING:
     from .admin.evidence_list_placeholder_service import EvidenceListPlaceholderService
     from .checks.evidence_audit_service import EvidenceAuditService
     from .core.evidence_case_view_service import EvidenceCaseViewService
+    from .core.evidence_query_service import EvidenceQueryService
     from .core.evidence_service import EvidenceService
+
+    # 别名导出（与 __getattr__ 的 _map 同源：EvidenceBasicQueryService 指向同一个类）；
+    # 不写这一行，__all__ 里的这个名字会被判成「导出未定义」。
+    EvidenceBasicQueryService = EvidenceQueryService
     from .mutation.evidence_item_write_service import EvidenceItemWriteService
 
 

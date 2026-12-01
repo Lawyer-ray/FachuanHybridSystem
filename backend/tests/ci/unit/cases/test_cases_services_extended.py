@@ -262,6 +262,8 @@ class TestCaseCommandService:
         from apps.cases.services.case.case_command_service import CaseCommandService
 
         contract_svc = MagicMock()
+        # 同上：is_contract_active 是 light 短路，显式 False 才走完整校验
+        contract_svc.is_contract_active.return_value = False
         access_policy = MagicMock()
         return (
             CaseCommandService(contract_service=contract_svc, access_policy=access_policy),

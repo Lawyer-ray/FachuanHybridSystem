@@ -124,7 +124,8 @@ def _install_fake_httpx(
 
     class _Client:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            del args, kwargs
+            # 显式吞掉构造参数：假 client 不接受 httpx 的位置/关键字参数
+            _ = (args, kwargs)
 
         async def __aenter__(self) -> Any:
             return self

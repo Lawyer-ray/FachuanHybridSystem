@@ -189,8 +189,6 @@ class BaseCourtDocumentScraper(BaseScraper):
                 except Exception:
                     logger.exception("base_court_scraper._analyze_page_elements: 收集 iframe 信息失败")
 
-                    pass
-
         except Exception as e:
             logger.exception("base_court_scraper._analyze_page_elements: 页面元素分析失败")
             analysis["error"] = str(e)

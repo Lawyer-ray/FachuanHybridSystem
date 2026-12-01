@@ -116,11 +116,13 @@ def _registered_tools() -> dict[str, Any]:
     与 ``test_tool_registration.py`` 对账用的是同一份注册表：``_t`` 是唯一注册口
     （裸 ``mcp.tool()`` 被 ``test_tool_annotations`` 禁掉了），所以它就是全集。
     """
+    mcp = None
     try:
-        from mcp_server.server import mcp
+        from mcp_server.server import mcp as _mcp
     except ImportError as exc:  # pragma: no cover - 裁剪过的环境里才有
         # 导入不出来就明说跳过，让第 2 层（前缀探针）顶上；**不能**静默当成通过。
         pytest.skip(f"mcp_server 不可导入，本层跳过（前缀探针层仍然生效）：{exc}")
+    mcp = _mcp
     manager = getattr(mcp, "_tool_manager", None)
     tools = getattr(manager, "_tools", None)
     if not isinstance(tools, dict) or not tools:
@@ -361,7 +363,7 @@ class TestTrialBackendCanInjectSkillIndex:
         _ensure_builtin_backends()
         kind = "trial-invariant-tool-only"
         backend = SimpleNamespace(kind=kind, capabilities=SimpleNamespace(skill_delivery=SkillDelivery.TOOL_ONLY))
-        monkeypatch.setitem(registry._BACKENDS, kind, backend)  # type: ignore[arg-type]
+        monkeypatch.setitem(registry._BACKENDS, kind, backend)
 
         assert kind not in _injectable_kinds(), "tool_only 的后端被当成了可注入——可注入集合的判据坏了"
         with pytest.raises(SkillInvalid):
