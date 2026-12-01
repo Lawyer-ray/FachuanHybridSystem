@@ -7,8 +7,10 @@ import { errMessage } from '@/lib/errors'
 import {
   createContractLog,
   createFolderEntry,
+  deleteContractLog,
   listContractLogs,
   listFolderEntries,
+  updateContractLog,
   uploadFolderFiles,
   type ContractLogRow,
 } from '../../api'
@@ -112,11 +114,51 @@ export function useContractLogs(contractId: number | null) {
     [contractId, qc],
   )
 
+  /** 改一条：只改日期/事项/内容，磁盘上的往来素材不动 */
+  const update = useCallback(
+    async (id: number, input: { date: string; title: string; content: string }) => {
+      if (contractId === null) return
+      const title = input.title.trim()
+      if (!title) {
+        toast.error('事项不能为空')
+        return
+      }
+      setSaving(true)
+      try {
+        await updateContractLog(contractId, id, { event_date: input.date, title, content: input.content.trim() })
+        void qc.invalidateQueries({ queryKey: LOGS_KEY(contractId) })
+        toast.success('事项已改')
+      } catch (e) {
+        toast.error('修改失败', { description: errMessage(e, '请稍后重试') })
+      } finally {
+        setSaving(false)
+      }
+    },
+    [contractId, qc],
+  )
+
+  /** 删一条：**只删记录**（磁盘上的往来素材留在「邮件往来」里） */
+  const remove = useCallback(
+    async (id: number) => {
+      if (contractId === null) return
+      try {
+        await deleteContractLog(contractId, id)
+        void qc.invalidateQueries({ queryKey: LOGS_KEY(contractId) })
+        toast.success('事项已删', { description: '磁盘上的往来素材没有动' })
+      } catch (e) {
+        toast.error('删除失败', { description: errMessage(e, '请稍后重试') })
+      }
+    },
+    [contractId, qc],
+  )
+
   return {
     logs,
     isLoading: query.isLoading,
     saving,
     add,
+    update,
+    remove,
     /** 日志 → 事项流的一行（与目录派生的事项同形，按日期倒序混排） */
     items: useMemo(() => logsToItems(logs), [logs]),
   }

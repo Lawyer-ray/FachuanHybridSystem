@@ -171,6 +171,7 @@ export function ServiceItemStream({
   sourceSubpath,
   candidates,
   onChangeSource,
+  error,
   isLoading,
   loadFiles,
   onOpenDeliverable,
@@ -185,6 +186,8 @@ export function ServiceItemStream({
   candidates?: Array<{ name: string; subpath: string }>
   /** 换一个事项源目录；传 null 表示回到自动识别 */
   onChangeSource?: (subpath: string | null) => void
+  /** 目录读失败的原因（与「目录是空的」必须分开显示） */
+  error?: string | null
   isLoading?: boolean
   /**
    * 展开某事项时取交付物（懒加载）。不传则事项行不可展开。
@@ -232,6 +235,12 @@ export function ServiceItemStream({
           </button>
         )}
       </div>
+
+      {error && (
+        <div className="mx-5 mt-2 rounded-[7px] border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-[11.5px] leading-[1.6] text-destructive">
+          目录读取失败：{error}——这不等于「没有事项」，先看绑定根是否还在、目录是否被移走。
+        </div>
+      )}
 
       {items.length === 0 ? (
         <EmptyBlock className="px-5 py-6 text-[12.5px] leading-relaxed">

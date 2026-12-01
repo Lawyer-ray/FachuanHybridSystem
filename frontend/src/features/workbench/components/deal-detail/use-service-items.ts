@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
+
+import { errMessage } from '@/lib/errors'
 
 import { listFolderEntries, type FolderOwnerKind } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
@@ -62,47 +64,84 @@ export function useServiceItems(
     retry: false,
   })
 
-  const items: ServiceItem[] = useMemo(() => {
-    if (!autoSource || !itemsQuery.data) return []
-    const kids = itemsQuery.data.folders ?? []
-    return kids
-      // 编号目录是专项的阶段（同一层办案目录下两套命名共存），不进事项流
-      .filter((kid) => !looksLikeStageFolder(kid.name))
-      .map((kid) => {
-        const { date, title } = parseDatedFolder(kid.name)
-        return { kid, date, title }
-      })
-      .sort(byDateDescThenTitle)
-      .map<ServiceItem>(({ kid, date, title }) => {
-        // 交付状态看事项目录里**有没有文件**（后端在列目录时顺手算了 file_count）：
-        // 空目录 = 事情还没产出东西 → 待办/进行中。判据本身在 serviceItemStatus
-        // 里（唯一真身，测试引同一份）。
-        const n = kid.file_count ?? 0
-        const status = serviceItemStatus(n, date !== '')
-        return {
-          date,
-          kind: '办案',
-          title,
-          // 不再重复目录名：日期已在左列完整显示、事项名就在主行，把
-          // `2026.06.09-租赁合同` 再贴一行只是把同一信息说两遍。
-          // 唯一例外：目录只有日期没有事项名（`2026.06.09-`），此时事项名
-          // 回退成原名＝重复了日期，也就不需要再显示。
-          detail: undefined,
-          subpath: kid.subpath,
-          fileCount: n,
-          status,
-        }
-      })
-  }, [autoSource, itemsQuery.data])
+  /**
+   * 往来源：「邮件往来」目录（合同根下，序号不定：`4-邮件往来` / `5-邮件往来`）。
+   *
+   * **往来只展示、不导入**：目录就是那一笔往来，读出来就能看、能展开附件、
+   * 能就地预览。不需要把它抄成一条记录再存一遍——一导入就有两份真相，
+   * 目录改名/挪动后两边就开始漂。手记的日志（`ContractLog`）另说，那是
+   * 给没素材的电话答复用的。
+   */
+  const mailSource = useMemo(() => {
+    const hit = rootEntries.find((f) => /邮件往来/.test(f.name))
+    return hit?.subpath ?? null
+  }, [rootEntries])
+
+  const mailQuery = useQuery({
+    queryKey: [...workbenchKeys.folderEntriesItem(kind, ownerId ?? 0, mailSource ?? ''), 'mail-items'],
+    queryFn: () => listFolderEntries(kind, ownerId!, mailSource!),
+    enabled: ownerId !== null && mailSource !== null,
+    staleTime: 30_000,
+    retry: false,
+  })
+
+  /** 办案 / 邮件往来 的同一套解析：子目录名 = `<日期>-<事项名>` */
+  const toItems = useCallback(
+    (folders: Array<{ name: string; subpath: string; file_count?: number }>, kindLabel: string): ServiceItem[] =>
+      folders
+        .filter((kid) => !looksLikeStageFolder(kid.name))
+        .map((kid) => {
+          const { date, title } = parseDatedFolder(kid.name)
+          return { kid, date, title }
+        })
+        .sort(byDateDescThenTitle)
+        .map<ServiceItem>(({ kid, date, title }) => {
+          const n = kid.file_count ?? 0
+          return {
+            date,
+            kind: kindLabel,
+            title,
+            subpath: kid.subpath,
+            fileCount: n,
+            status: serviceItemStatus(n, date !== ''),
+          }
+        }),
+    [],
+  )
+
+  /** 办案下的产物（**周期轴上只上这些**） */
+  const workItems: ServiceItem[] = useMemo(
+    () => (itemsQuery.data ? toItems(itemsQuery.data.folders ?? [], '办案') : []),
+    [itemsQuery.data, toItems],
+  )
+
+  /** 往来（邮件往来下的子目录）：**只进事项流，不上周期轴** */
+  const mailItems: ServiceItem[] = useMemo(
+    () => toItems(mailQuery.data?.folders ?? [], '往来'),
+    [mailQuery.data, toItems],
+  )
 
   return {
-    items,
+    /** 事项流用：办案产物 + 往来（页面上再与手记的日志合并） */
+    items: [...workItems, ...mailItems].sort(byDateDescThenTitle),
+    /** 周期轴用：**只有办案产物**（往来又多又碎，上轴会把刻度挤满） */
+    workItems,
     /** 实际使用的事项源目录（自动识别或手动指定） */
     sourceSubpath: autoSource,
+    /** 邮件往来目录（没有则不展示往来的空态） */
+    mailSource,
     /** 根层里可选的候选源目录（供页面「换个目录」下拉） */
     candidates: rootEntries,
-    isLoading: roots.isLoading || itemsQuery.isLoading,
-    error: roots.error ?? itemsQuery.error ?? null,
+    isLoading: roots.isLoading || itemsQuery.isLoading || mailQuery.isLoading,
+    error: roots.error ?? itemsQuery.error ?? mailQuery.error ?? null,
+    /** 读失败要显示出来：否则「目录读不到」与「目录是空的」在界面上长得一样 */
+    errorText: roots.error
+      ? errMessage(roots.error, '读不到合同文件夹')
+      : itemsQuery.error
+        ? errMessage(itemsQuery.error, '读不到办案目录')
+        : mailQuery.error
+          ? errMessage(mailQuery.error, '读不到邮件往来目录')
+          : null,
   }
 }
 

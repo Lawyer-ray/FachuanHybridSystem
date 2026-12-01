@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import type { ContractLogRow } from '../../api'
 
 /**
  * 「＋记事项」：一条往来记录（诉讼那边是案件卡的「＋记日志」，同一个东西）。
@@ -13,20 +14,30 @@ export function ServiceLogDialog({
   open,
   onOpenChange,
   saving,
+  initial,
   onSubmit,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   saving?: boolean
+  /** 给了就是「改一条」（不再上传素材，只改日期/事项/内容） */
+  initial?: ContractLogRow | null
   onSubmit: (input: { date: string; title: string; content: string; files: File[] }) => void
 }) {
-  const today = new Date()
-  const [date, setDate] = useState(
-    `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`,
-  )
+  const editing = !!initial
+  const [date, setDate] = useState(todayStr())
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [files, setFiles] = useState<File[]>([])
+
+  // 打开时把要改的那条灌进来（关掉再打开必须重新灌，否则会看到上一条）
+  useEffect(() => {
+    if (!open) return
+    setDate(initial?.event_date ?? todayStr())
+    setTitle(initial?.title ?? '')
+    setContent(initial?.content ?? '')
+    setFiles([])
+  }, [open, initial])
 
   const reset = () => {
     setTitle('')
@@ -37,13 +48,13 @@ export function ServiceLogDialog({
   const submit = () => {
     if (!title.trim()) return
     onSubmit({ date, title, content, files })
-    reset()
+    if (!editing) reset()
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(520px,calc(100vw-40px))] max-w-none gap-3 p-5 sm:max-w-none">
-        <DialogTitle className="text-[15px] font-[680]">记事项</DialogTitle>
+        <DialogTitle className="text-[15px] font-[680]">{editing ? '改事项' : '记事项'}</DialogTitle>
         <p className="text-[12px] leading-[1.7] text-muted-foreground">
           记的是「往来」——客户哪天来问、我们答复了什么。带上的文件放进合同根下的「邮件往来」，自己做的稿子仍放办案目录。
         </p>
@@ -72,14 +83,16 @@ export function ServiceLogDialog({
             className="w-full resize-y rounded-[7px] border border-border bg-card px-2.5 py-2 text-[13px] leading-[1.65] outline-none focus:border-input"
           />
         </Field>
-        <Field label="往来素材" note="可选：客户发来的合同/邮件/截图">
-          <input
+        {!editing && (
+          <Field label="往来素材" note="可选：客户发来的合同/邮件/截图">
+            <input
             type="file"
             multiple
             onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
-            className="w-full text-[12px] text-muted-foreground file:mr-2 file:cursor-pointer file:rounded-[6px] file:border file:border-border file:bg-card file:px-2 file:py-1 file:text-[11.5px]"
-          />
-        </Field>
+              className="w-full text-[12px] text-muted-foreground file:mr-2 file:cursor-pointer file:rounded-[6px] file:border file:border-border file:bg-card file:px-2 file:py-1 file:text-[11.5px]"
+            />
+          </Field>
+        )}
         <div className="mt-1 flex items-center justify-end gap-2">
           <button
             type="button"
@@ -94,12 +107,17 @@ export function ServiceLogDialog({
             disabled={saving || !title.trim()}
             className="inline-flex h-[27px] cursor-pointer items-center rounded-[7px] border border-foreground bg-foreground px-3 text-[11.5px] font-[600] text-background transition-opacity hover:opacity-85 disabled:opacity-50"
           >
-            {saving ? '保存中…' : '记下来'}
+            {saving ? '保存中…' : editing ? '保存修改' : '记下来'}
           </button>
         </div>
       </DialogContent>
     </Dialog>
   )
+}
+
+function todayStr(): string {
+  const n = new Date()
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
 }
 
 function Field({ label, note, children }: { label: string; note?: string; children: React.ReactNode }) {

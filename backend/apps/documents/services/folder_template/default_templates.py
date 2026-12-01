@@ -28,6 +28,10 @@ def get_default_folder_templates() -> list[dict[str, Any]]:
                         ],
                     },
                     {"id": "folder_1767248312320_4vivqk7yv", "name": "2-客户资料", "children": []},
+                    # 往来单独一夹（与案件模板的 `N-邮件往来` 同构）：客户发来的合同、
+                    # 邮件、微信截图按 `<日期>-<主题>` 子目录归档；项目页「记事项」
+                    # 上传的往来素材也落这里。
+                    {"id": "folder_1772000000000_mailfldr01", "name": "3-邮件往来", "children": []},
                 ]
             },
             "is_default": True,

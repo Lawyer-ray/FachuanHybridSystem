@@ -33,8 +33,23 @@ const h = vi.hoisted(() => ({
     setTreeLocal: vi.fn(),
     saveStages: vi.fn(),
   },
-  svc: { items: [] as unknown[], sourceSubpath: '3-办案', candidates: [] as unknown[], isLoading: false },
-  cl: { items: [] as unknown[], logs: [] as unknown[], isLoading: false, saving: false, add: vi.fn() },
+  svc: {
+    items: [] as unknown[],
+    workItems: [] as unknown[],
+    sourceSubpath: '3-办案',
+    mailSource: null as string | null,
+    candidates: [] as unknown[],
+    isLoading: false,
+  },
+  cl: {
+    items: [] as unknown[],
+    logs: [] as unknown[],
+    isLoading: false,
+    saving: false,
+    add: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+  },
   netWidth: 1440,
   toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
   termBar: vi.fn(),
@@ -220,8 +235,8 @@ beforeEach(() => {
     setTreeLocal: vi.fn(),
     saveStages: vi.fn(),
   }
-  h.svc = { items: [], sourceSubpath: '3-办案', candidates: [], isLoading: false }
-  h.cl = { items: [], logs: [], isLoading: false, saving: false, add: vi.fn() }
+  h.svc = { items: [], workItems: [], sourceSubpath: '3-办案', mailSource: null, candidates: [], isLoading: false }
+  h.cl = { items: [], logs: [], isLoading: false, saving: false, add: vi.fn(), update: vi.fn(), remove: vi.fn() }
   h.netWidth = 1440
 })
 
@@ -316,6 +331,7 @@ describe('NonLitDetailPage · 周期轴', () => {
     h.svc = {
       ...h.svc,
       items: [{ date: '2026-03-01', kind: '合同', title: '租赁合同审查', status: 'done' }],
+      workItems: [{ date: '2026-03-01', kind: '合同', title: '租赁合同审查', status: 'done' }],
     }
     renderPage()
     const props = h.termBar.mock.calls[0]![0]
@@ -398,6 +414,29 @@ describe('NonLitDetailPage · 右栏与下一程序', () => {
     expect(await screen.findByText('记事项')).toBeTruthy()
     // 文案要说清落点：往来进「邮件往来」，产物才放办案
     expect(screen.getByText(/放进合同根下的「邮件往来」/)).toBeTruthy()
+  })
+
+  it('手记可改可删：点铅笔打开「改事项」，点垃圾桶调删除', async () => {
+    h.page = basePage({ deal: deal({ caseType: 'advisor' }) })
+    h.cl = {
+      ...h.cl,
+      logs: [
+        {
+          id: 7,
+          event_date: '2026-05-01',
+          title: '电话答复租金调整',
+          content: '',
+          source_subfolder: '',
+          actor_name: '',
+          created_at: '2026-05-01T10:00:00',
+        },
+      ],
+    }
+    renderPage()
+    fireEvent.click(screen.getByLabelText('改：电话答复租金调整'))
+    expect(await screen.findByText('改事项')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('删：电话答复租金调整'))
+    expect(h.cl.remove).toHaveBeenCalledWith(7)
   })
 })
 

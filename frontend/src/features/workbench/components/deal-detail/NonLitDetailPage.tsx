@@ -18,8 +18,10 @@ import { ContractFolderSection } from './ContractFolderSection'
 import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
 import { ClientUploadCard } from './ClientUploadCard'
 import { useContractLogs } from './use-contract-logs'
+import type { ContractLogRow } from '../../api'
 import { byDateDescThenTitle } from './service-items'
 import { ServiceLogDialog } from './ServiceLogDialog'
+import { ServiceLogList } from './ServiceLogList'
 import { useServiceItems } from './use-service-items'
 import { useSpecialPhases } from './use-special-phases'
 import { listFolderEntries } from '../../api'
@@ -79,6 +81,8 @@ export function NonLitDetailPage() {
   const [payOpen, setPayOpen] = useState(false)
   /** 「记事项」弹窗（常法：写一条日志 + 可选的往来素材） */
   const [logOpen, setLogOpen] = useState(false)
+  /** 正在改的那条手记（null = 新建） */
+  const [editingLog, setEditingLog] = useState<ContractLogRow | null>(null)
   /** 新增期限弹窗（非诉没有案件卡，期限一律挂合同） */
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   /** 新建下一程序案件（非诉项目通常没有阶段，只有数据漂移时才会出现这一行） */
@@ -192,7 +196,8 @@ export function NonLitDetailPage() {
         today={todayStr}
         isSpecial={isSpecial}
         tree={tree}
-        serviceItems={serviceItems}
+        /* 周期轴只上办案产物：往来（邮件往来里那些）又多又碎，上轴会把刻度挤满 */
+        serviceItems={svc.workItems}
       />
 
       {/* 栅格三态（就地编辑）：① 左内容 + 右事实卡；② 净宽≥1100 时文档在右、事实卡退左栏底部；
@@ -256,6 +261,17 @@ export function NonLitDetailPage() {
           ) : (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           )}
+          {/* 手记（没有素材的往来）与事项流分开：事项流是磁盘目录的镜像，手记不对应目录 */}
+          {!isSpecial && (
+            <ServiceLogList
+              logs={cl.logs}
+              onEdit={(l) => {
+                setEditingLog(l)
+                setLogOpen(true)
+              }}
+              onRemove={(l) => void cl.remove(l.id)}
+            />
+          )}
         </div>
 
         {isSpecial ? (
@@ -280,6 +296,7 @@ export function NonLitDetailPage() {
             onDraftInto={draftIntoPhase}
             /* 阶段只认「办案」子树：自动识别不到时，卡头下拉让律师自己指定
                （传的都是 hook 的现值，页面不自己算目录） */
+            dirErrors={special.dirErrors}
             stageRoot={special.stageRoot}
             stageRootCandidates={special.rootCandidates}
             onChangeStageRoot={special.setStageRoot}
@@ -292,6 +309,7 @@ export function NonLitDetailPage() {
             candidates={svc.candidates}
             onChangeSource={setManualSource}
             isLoading={svc.isLoading}
+            error={svc.errorText}
             note={
               deal.from && deal.to
                 ? `本服务期 ${deal.from} 至 ${deal.to} 内的服务事项与交付物`
@@ -306,11 +324,20 @@ export function NonLitDetailPage() {
         {/* 记事项：一条日志 + 可选的往来素材（落进合同根的「邮件往来」，不建办案目录） */}
         <ServiceLogDialog
           open={logOpen}
-          onOpenChange={setLogOpen}
+          initial={editingLog}
+          onOpenChange={(o) => {
+            setLogOpen(o)
+            if (!o) setEditingLog(null)
+          }}
           saving={cl.saving}
           onSubmit={(input) => {
             setLogOpen(false)
-            void cl.add(input)
+            if (editingLog) {
+              void cl.update(editingLog.id, input)
+              setEditingLog(null)
+            } else {
+              void cl.add(input)
+            }
           }}
         />
 

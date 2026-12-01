@@ -50,6 +50,43 @@ async def list_contract_logs(request: HttpRequest, contract_id: int, limit: int 
     return {"logs": logs}
 
 
+@router.put("/contracts/{contract_id}/logs/{log_id}", response=ContractLogOut)
+async def update_contract_log(  # pragma: no cover
+    request: HttpRequest, contract_id: int, log_id: int, payload: ContractLogIn
+) -> Any:
+    """改一条事项（记错了就地改，不用去 admin）。"""
+    service = _get_log_service()
+    ctx = await sync_to_async(extract_request_context)(request)
+    await _get_access_policy().aensure_access(
+        contract_id=contract_id,
+        user=ctx.user,
+        org_access=ctx.org_access,
+        perm_open_access=ctx.perm_open_access,
+    )
+    return await sync_to_async(service.update_log)(
+        contract_id,
+        log_id,
+        event_date=payload.event_date,
+        title=payload.title,
+        content=payload.content,
+    )
+
+
+@router.delete("/contracts/{contract_id}/logs/{log_id}")
+async def delete_contract_log(request: HttpRequest, contract_id: int, log_id: int) -> Any:  # pragma: no cover
+    """删一条事项。只删记录，**不动磁盘**（往来素材在「邮件往来」目录里）。"""
+    service = _get_log_service()
+    ctx = await sync_to_async(extract_request_context)(request)
+    await _get_access_policy().aensure_access(
+        contract_id=contract_id,
+        user=ctx.user,
+        org_access=ctx.org_access,
+        perm_open_access=ctx.perm_open_access,
+    )
+    await sync_to_async(service.delete_log)(contract_id, log_id)
+    return {"success": True}
+
+
 @router.post("/contracts/{contract_id}/logs", response=ContractLogOut)
 async def create_contract_log(
     request: HttpRequest, contract_id: int, payload: ContractLogIn

@@ -46,6 +46,37 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
+describe('两套源：办案（产物）+ 邮件往来（往来）', () => {
+  it('往来只进事项流，不上周期轴（workItems 只含办案）', async () => {
+    apiMock.listFolderEntries.mockImplementation((_k: string, _id: number, subpath: string) => {
+      if (subpath === '') return Promise.resolve(entries([{ name: '3-办案' }, { name: '4-邮件往来' }]))
+      if (subpath === '3-办案') return Promise.resolve(entries([{ name: '2026.04.27-草拟付款确认书', file_count: 2 }]))
+      if (subpath === '4-邮件往来') return Promise.resolve(entries([{ name: '2026.05.11-客户发来租赁合同', file_count: 1 }]))
+      return Promise.resolve(entries([]))
+    })
+    const { result } = render()
+    await waitFor(() => expect(result.current.items).toHaveLength(2))
+    // 倒序：往来的 05.11 排在办案的 04.27 前面
+    expect(result.current.items.map((i) => i.kind)).toEqual(['往来', '办案'])
+    expect(result.current.items.map((i) => i.title)).toEqual(['客户发来租赁合同', '草拟付款确认书'])
+    // 周期轴只吃办案产物
+    expect(result.current.workItems.map((i) => i.kind)).toEqual(['办案'])
+    expect(result.current.mailSource).toBe('4-邮件往来')
+  })
+
+  it('没有「邮件往来」目录时只有办案产物，不报错', async () => {
+    apiMock.listFolderEntries.mockImplementation((_k: string, _id: number, subpath: string) =>
+      Promise.resolve(
+        subpath === '' ? entries([{ name: '3-办案' }]) : entries([{ name: '2026.04.27-草拟付款确认书' }]),
+      ),
+    )
+    const { result } = render()
+    await waitFor(() => expect(result.current.items).toHaveLength(1))
+    expect(result.current.mailSource).toBeNull()
+    expect(result.current.items[0]?.kind).toBe('办案')
+  })
+})
+
 describe('事项源目录识别', () => {
   it('根层有「办案」目录时自动认作事项源', async () => {
     apiMock.listFolderEntries.mockImplementation((_k: string, _id: number, subpath: string) =>

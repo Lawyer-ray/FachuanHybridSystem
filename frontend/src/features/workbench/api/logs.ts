@@ -41,3 +41,17 @@ export async function createContractLog(contractId: number, input: ContractLogIn
     })
     .json<ContractLogRow>()
 }
+
+/** 改一条：日期 / 事项 / 内容（来源子目录不跟改——那是磁盘事实） */
+export async function updateContractLog(
+  contractId: number,
+  logId: number,
+  input: Omit<ContractLogInput, 'source_subfolder'>,
+): Promise<ContractLogRow> {
+  return contractsApi.put(`contracts/${contractId}/logs/${logId}`, { json: input }).json<ContractLogRow>()
+}
+
+/** 删一条：只删记录，不动磁盘上的往来素材 */
+export async function deleteContractLog(contractId: number, logId: number): Promise<void> {
+  await contractsApi.delete(`contracts/${contractId}/logs/${logId}`)
+}
