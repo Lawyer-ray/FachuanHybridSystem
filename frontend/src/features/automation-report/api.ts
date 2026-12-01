@@ -18,11 +18,23 @@ export const automationReportApi = createApiClient({ prefix: '/api/v1/automation
 /** 调门：决定首页圆点配色与「人要不要看」的优先级（正常 / 待处理 / 失败） */
 export type AutomationReportLevel = 'info' | 'attention' | 'error'
 
-/** 汇报里的可点条目（机器人自己给的标签 + 跳转目标） */
+/**
+ * 条目要做哪件事。缺省（以及 `page`）= 站内跳转；`download` = 下载直链。
+ *
+ * 为什么需要这个字段而不是让前端猜 href 前缀：下载直链要先换一次性票据（JWT 存在
+ * localStorage，裸链接必然 401，见 `lib/download-ticket`），与路由跳转是两条完全
+ * 不同的路径。让后端显式声明意图，比嗅探 `/api/` 前缀可靠。
+ * 老汇报没有这个键 → 按 `page` 处理，行为与改造前逐字一致。
+ */
+export type AutomationReportLinkKind = 'page' | 'download'
+
+/** 汇报里的可点条目（机器人自己给的标签 + 跳转/下载目标） */
 export interface AutomationReportLink {
   label: string
-  /** 站内路由。缺省时这条汇报只展示不跳转（例如纯结论型汇报） */
+  /** `page` 是站内路由；`download` 是下载直链（纯路径，前端换票后点下载） */
   href?: string
+  /** 缺省 = `page`（兼容没有这个键的老汇报） */
+  kind?: AutomationReportLinkKind
   level?: string
 }
 

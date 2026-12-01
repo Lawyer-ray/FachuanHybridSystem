@@ -3,11 +3,12 @@
  * AutomationReportsCard 测试（jsdom）。
  *
  * 这张卡在首页只有两种结局：要么渲染「一行一台机器人」，要么**整块消失**。
- * 这里锁死五件事：
+ * 这里锁死六件事：
  * - 没有汇报 → 不渲染（首页不给附属模块留空态占位）
  * - 有汇报 → 行文案 = 机器名 · 今天/昨天/日期 + 一句话结论
  * - 未读 → 整行文字加重 + 行尾小圆点
  * - 点行 → 先发已读回执（失败也照跳），再按 items[0].href 跳转
+ * - 汇报里**带可下载文件**（扫描件拆分的产物）→ 点行开详情抽屉逐份下载，不跳页
  * - 请求失败 → 不渲染（不弹错、不留红条）
  * 外加超过 3 行时的折叠、「全部已读」走向 ack-all，以及**右键删除**。
  */
@@ -138,6 +139,39 @@ describe('AutomationReportsCard', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'OA 案号回填 回填 3 个项目的 OA 案号' }))
     expect(apiMock.ackAutomationReport).toHaveBeenCalledWith(42)
     await waitFor(() => expect(navMock.navigate).toHaveBeenCalledWith('/workbench/projects?oa=1'))
+  })
+
+  it('带可下载文件的汇报（扫描件拆分）：点行开详情抽屉，不直接跳页', async () => {
+    apiMock.fetchAutomationReports.mockResolvedValue({
+      items: [
+        report({
+          id: 9,
+          kind: 'pdf_split_ready',
+          source_label: '扫描件拆分',
+          title: '拆出 2 份材料（10 页）',
+          counts: { materials: 2, pages: 10 },
+          items: [
+            { label: '打开拆分结果，逐份核对', href: '/material-prep/77?stage=todo', kind: 'page' },
+            {
+              label: '起诉状（p1-7）',
+              href: '/api/v1/pdf-splitting/jobs/job-1/segments/12/pdf',
+              kind: 'download',
+            },
+          ],
+        }),
+      ],
+      unread: 1,
+    })
+    render(wrap(<AutomationReportsCard />))
+
+    fireEvent.click(await screen.findByRole('button', { name: '扫描件拆分 拆出 2 份材料（10 页）' }))
+
+    // 抽屉里逐份列出可下载文件：这是「首页汇报 → 直接下载」的落点
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
+    expect(screen.getByRole('button', { name: '下载 起诉状（p1-7）' })).toBeTruthy()
+    // 不允许把律师直接甩去别的页面（老行为只对没有可下载文件的汇报保留）
+    expect(navMock.navigate).not.toHaveBeenCalled()
+    expect(apiMock.ackAutomationReport).toHaveBeenCalledWith(9)
   })
 
   it('回执失败：静默，不拦跳转也不弹错', async () => {
