@@ -47,6 +47,19 @@ def _bound_case(tmp_path: Path, subdirs: list[str] | None = None) -> tuple[Path,
     return material, case.id
 
 
+def _lawyer_zone(tmp_path: Path, *, with_contract_subdir: bool = True) -> Path:
+    """律师资料区：`<tmp>/1-律师资料/{1-合同,…}`（案件根下一层，模板固定名）。"""
+    zone = tmp_path / "1-律师资料"
+    zone.mkdir(parents=True)
+    for name in ["1-合同", "2-补充协议", "3-发票"] if with_contract_subdir else ["3-发票"]:
+        (zone / name).mkdir()
+    return zone
+
+
+def _lawyer_contract() -> ArchiveItem:
+    return ArchiveItem(doc_type="诉讼_仲裁_案件专项代理合同", material_type="诉讼_仲裁_案件专项代理合同", content=PDF)
+
+
 def _complaint(content: bytes = PDF, **kwargs) -> ArchiveItem:
     return ArchiveItem(doc_type="传统起诉状", material_type="complaint", content=content, **kwargs)
 
@@ -226,6 +239,107 @@ class TestArchivePlacement:
             svc.archive(case_id=case.id, items=[_complaint()], date=DATE, perm_open_access=True)
 
         assert not gone.exists()
+
+
+@pytest.mark.django_db
+class TestJunkPages:
+    """信封 / 包装袋 / 空白页不是材料：不落盘，但要出现在核对说明的「未归档条目」里。"""
+
+    def test_junk_items_are_not_written(self, svc, tmp_path):
+        material, case_id = _bound_case(tmp_path)
+        junk = [
+            ArchiveItem(doc_type="信封", material_type="信封", content=PDF),
+            ArchiveItem(doc_type="包装袋_快递袋", material_type="包装袋_快递袋", content=PDF),
+            ArchiveItem(doc_type="空白页_未取到文字", material_type="空白页_未取到文字", content=PDF),
+        ]
+
+        result = svc.archive(case_id=case_id, items=junk, date=DATE, perm_open_access=True)
+
+        assert result.written == []
+        assert [entry["doc_type"] for entry in result.skipped] == ["信封", "包装袋_快递袋", "空白页_未取到文字"]
+        assert all("废页" in entry["reason"] for entry in result.skipped)
+        assert list(material.rglob("*.pdf")) == []
+        assert "## 未归档条目" in (material / "00-拆分与核对说明.md").read_text(encoding="utf-8")
+
+    def test_real_material_in_the_same_batch_still_written(self, svc, tmp_path):
+        """废页跳过不能牵连同批的真材料（实测那批里还有监督卡与代理合同）。"""
+        _, case_id = _bound_case(tmp_path)
+        items = [ArchiveItem(doc_type="信封", material_type="信封", content=PDF), _complaint()]
+
+        result = svc.archive(case_id=case_id, items=items, date=DATE, perm_open_access=True)
+
+        assert len(result.written) == 1
+        assert "传统起诉状" in result.written[0].filename
+        assert [entry["doc_type"] for entry in result.skipped] == ["信封"]
+
+
+@pytest.mark.django_db
+class TestLawyerZone:
+    """委托代理合同 / 风险告知书 / 监督卡 → `<案件根>/1-律师资料/1-合同`，不进立案材料。"""
+
+    def test_contract_goes_to_lawyer_contract_dir(self, svc, tmp_path):
+        material, case_id = _bound_case(tmp_path)
+        zone = _lawyer_zone(tmp_path)
+
+        result = svc.archive(case_id=case_id, items=[_lawyer_contract()], date=DATE, perm_open_access=True)
+
+        assert result.written[0].subdir == "1-律师资料/1-合同"
+        assert (zone / "1-合同" / result.written[0].filename).read_bytes() == PDF
+        assert list(material.rglob("*.pdf")) == []
+
+    def test_notice_follows_a_batch_that_landed_entirely_outside(self, svc, tmp_path):
+        """整批都在律师资料 → 核对说明也写进那个目录，否则律师核对时看不到它。"""
+        material, case_id = _bound_case(tmp_path)
+        zone = _lawyer_zone(tmp_path)
+
+        result = svc.archive(case_id=case_id, items=[_lawyer_contract()], date=DATE, perm_open_access=True)
+
+        assert result.notice_path == str(zone / "1-合同" / "00-拆分与核对说明.md")
+        assert not (material / "00-拆分与核对说明.md").exists()
+
+    def test_mixed_batch_keeps_notice_in_material_dir(self, svc, tmp_path):
+        """两边都有 → 仍只写一份在立案材料，不在案件根与律师资料里各流失一份。"""
+        material, case_id = _bound_case(tmp_path)
+        _lawyer_zone(tmp_path)
+
+        result = svc.archive(
+            case_id=case_id, items=[_lawyer_contract(), _complaint()], date=DATE, perm_open_access=True
+        )
+
+        assert result.notice_path == str(material / "00-拆分与核对说明.md")
+        assert {item.subdir for item in result.written} == {"1-律师资料/1-合同", "3-一审/1-立案材料/1-起诉状"}
+
+    def test_missing_lawyer_zone_is_skipped_not_dumped_into_filing_materials(self, svc, tmp_path):
+        """没有律师资料区 → 跳过并给原因；绝不默默塞进 9-其他立案材料（这正是要修的错）。"""
+        material, case_id = _bound_case(tmp_path)
+
+        result = svc.archive(case_id=case_id, items=[_lawyer_contract()], date=DATE, perm_open_access=True)
+
+        assert result.written == []
+        assert "律师资料" in result.skipped[0]["reason"]
+        assert list(material.rglob("*.pdf")) == []
+
+    def test_missing_contract_subdir_is_created(self, svc, tmp_path):
+        zone = _lawyer_zone(tmp_path, with_contract_subdir=False)
+        _, case_id = _bound_case(tmp_path)
+
+        result = svc.archive(case_id=case_id, items=[_lawyer_contract()], date=DATE, perm_open_access=True)
+
+        assert result.written[0].subdir == "1-律师资料/1-合同"
+        assert (zone / "1-合同" / result.written[0].filename).exists()
+
+    def test_authorization_letter_stays_in_filing_materials(self, svc, tmp_path):
+        """授权委托书 / 所函 的 segment_type 也是「委托材料」，不能被律师资料规则抢走。"""
+        _lawyer_zone(tmp_path)
+        _, case_id = _bound_case(tmp_path, subdirs=["1-起诉状", "3-委托材料", "9-其他立案材料"])
+        items = [
+            ArchiveItem(doc_type="授权委托书", material_type="authorization_materials", content=PDF),
+            ArchiveItem(doc_type="所函", material_type="authorization_materials", content=PDF),
+        ]
+
+        result = svc.archive(case_id=case_id, items=items, date=DATE, perm_open_access=True)
+
+        assert [item.subdir for item in result.written] == ["3-一审/1-立案材料/3-委托材料"] * 2
 
 
 @pytest.mark.django_db

@@ -15,8 +15,11 @@ from apps.cases.services.material.scan_archive_naming import (
     fallback_subdir,
     group_copies,
     infer_target_name,
+    is_junk_document,
+    is_lawyer_material,
     pages_match,
     parse_document_name,
+    resolve_lawyer_subdir,
     resolve_subdir,
     signature_distance,
 )
@@ -160,6 +163,86 @@ class TestResolveSubdir:
         assert fallback_subdir(LITIGATION_SUBDIRS) == "9-其他立案材料"
         assert fallback_subdir(["2-庭审准备", "6-其他材料"]) == "6-其他材料"
         assert fallback_subdir(["1-起诉状"]) is None
+
+
+class TestIsJunkDocument:
+    """废页：信封 / 包装物 / 空白页不应当被当成材料落盘（真实案例的五段里占了三段）。"""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "信封",
+            "5-信封",
+            "包装袋_快递袋",
+            "快递封套",
+            "空白页_未取到文字",
+            " 空白页 ",
+        ],
+    )
+    def test_junk_names_are_recognized(self, name):
+        assert is_junk_document(name)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "传统起诉状",
+            "民事诉讼风险告知书",
+            # 「未取到文字」本身不能当废页：身份证复印件与盖章页同样取不到字
+            "未取到文字",
+            "负责人身份证明书",
+            "律师办案服务质量监督卡",
+        ],
+    )
+    def test_real_materials_are_not_junk(self, name):
+        assert not is_junk_document(name)
+
+    def test_looks_at_doc_type_and_material_type_together(self):
+        """拆解侧两个字段常常同值，但人工填的材料库记录可能只填了一个。"""
+        assert is_junk_document("材料_5-5", "信封")
+        assert not is_junk_document("材料_5-5", "证据清单")
+
+
+class TestIsLawyerMaterial:
+    """律师资料区（律所与委托人之间的合同档案）的判定。"""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "诉讼_仲裁_案件专项代理合同",
+            "委托代理合同",
+            "委托协议",
+            "法律服务委托合同",
+            "民商事合同",
+            "民事诉讼风险告知书",
+            "律师办案服务质量监督卡",
+        ],
+    )
+    def test_lawyer_docs_are_recognized(self, name):
+        assert is_lawyer_material(name)
+
+    @pytest.mark.parametrize(
+        "name",
+        ["授权委托书", "律师事务所所函", "所函", "证据清单", "送达地址确认书", "传统起诉状"],
+    )
+    def test_filing_materials_are_not_lawyer_docs(self, name):
+        """授权委托书 / 所函 的 segment_type 也是「委托材料」，但它们确实属于立案材料。"""
+        assert not is_lawyer_material(name)
+
+    def test_segment_type_alone_does_not_decide(self):
+        """只看类型会把所有「委托材料」都拽出立案材料——必须按文书名判。"""
+        assert not is_lawyer_material("authorization_materials")
+
+
+class TestResolveLawyerSubdir:
+    def test_picks_contract_subdir(self):
+        assert resolve_lawyer_subdir(["1-合同", "2-补充协议", "3-发票", "4-其他资料"]) == "1-合同"
+
+    def test_matches_unnumbered_name(self):
+        assert resolve_lawyer_subdir(["2-补充协议", "合同"]) == "合同"
+
+    def test_returns_none_without_contract_subdir(self):
+        assert resolve_lawyer_subdir(["2-补充协议", "3-发票"]) is None
+        assert resolve_lawyer_subdir([]) is None
 
 
 # ── 副本识别 ────────────────────────────────────────────────────────────────

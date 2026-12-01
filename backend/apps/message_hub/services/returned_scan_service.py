@@ -41,6 +41,7 @@ from apps.cases.services.material.case_material_archive_service import (
     ArchiveResult,
     CaseMaterialArchiveService,
 )
+from apps.cases.services.material.scan_archive_naming import is_lawyer_material
 from apps.core.dto.cases import CaseDTO
 from apps.core.exceptions import ForbiddenError, NotFoundError, PermissionDenied, ValidationException
 from apps.message_hub.models import InboxMessage, MessageSource, ReturnedFiling
@@ -743,6 +744,13 @@ def _target_subdir(root: Path, label: str) -> str:
     「二审」，于是「授权委托材料」永远匹配不上，整批文书会被判成「未找到匹配的子目录」。
     这里按关键词做一次**限深 3 层**的搜索，命中即用相对路径（``ArchiveItem.subdir`` 支持嵌套）。
     """
+    # 律师资料类（委托代理合同 / 风险告知书 / 办案质量监督卡）的家属不在这里：
+    # 它们要落 `<案件根>/1-律师资料/1-合同`，而 `subdir` 只能表达「相对材料目录」的路径。
+    # 返回空串把定子目录交给归档服务（它先按文书名判律师资料，再走 "立案材料" 子目录），
+    # 否则「代理合同」会按下面那张表的「委托」关键词进立案材料的委托材料目录。
+    if is_lawyer_material(label):
+        return ""
+
     base = root
     try:
         for candidate in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
