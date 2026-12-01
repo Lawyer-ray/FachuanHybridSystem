@@ -105,11 +105,23 @@ export interface CreateProjectInput {
   representationStages?: readonly string[]
   lawyerId: number
   parties?: { clientId: number; role: 'PRINCIPAL' | 'OPPOSING' | 'BENEFICIARY' }[]
+  /** 从项目名认出的案由，落到初始案件的 `cause_of_action` */
+  causeOfAction?: string
 }
 
 export async function createProject(input: CreateProjectInput): Promise<{ contractId: number | null }> {
   const today = new Date().toISOString().slice(0, 10)
-  const parties = (input.parties ?? []).filter((p) => p.clientId != null)
+  /**
+   * 当事人要**换成后端的字段名** `client_id` 再发。
+   *
+   * 这里曾经直接把 `{ clientId, role }` 塞进请求体，后端 `ContractPartyIn.client_id`
+   * 是必填 → 只要名字匹配到了客户库就 422「数据校验失败」，而且只有点「创建项目」才暴露
+   * （演示走到第 2 步才踩到）。调用方用 camelCase、线上一律 snake_case，转换就放在这一行，
+   * 别让它散在组件里。
+   */
+  const parties = (input.parties ?? [])
+    .filter((p) => p.clientId != null)
+    .map((p) => ({ client_id: Number(p.clientId), role: p.role }))
 
   const contract = await contractsApi
     .post('contracts/full', {
@@ -127,6 +139,20 @@ export async function createProject(input: CreateProjectInput): Promise<{ contra
           : {}),
         lawyer_ids: [input.lawyerId],
         ...(parties.length ? { parties } : {}),
+        /**
+         * 必须同时建一个初始案件：`contracts/full` 不会替你建。
+         * 少了这一段，项目建出来只有合同没有案件——项目页推不出「下一步」，
+         * 等于建了个死项目（实测：点完「创建项目」落到项目页是一片空）。
+         */
+        cases: [
+          {
+            name: `${input.name.trim()}·案件`,
+            case_type: input.caseType,
+            status: 'active',
+            current_stage: DEFAULT_CASE_STAGE,
+            cause_of_action: input.causeOfAction ?? '',
+          },
+        ],
       },
     })
     .json<{ id?: number }>()

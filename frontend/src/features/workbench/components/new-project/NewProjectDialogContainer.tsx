@@ -51,6 +51,7 @@ export function NewProjectDialogContainer({
       const { contractId } = await createProject({
         name: payload.name,
         caseType: payload.caseType,
+        causeOfAction: payload.causeOfAction,
         feeMode: payload.feeMode,
         fixedAmount: payload.fixedAmount,
         riskRate: payload.riskRate,

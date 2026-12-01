@@ -58,6 +58,8 @@ export interface NewProjectParty {
 export interface NewProjectPayload {
   name: string
   caseType: string
+  /** 从项目名里认出的案由（认不出就是空串）；落到案件的 `cause_of_action` 上 */
+  causeOfAction: string
   feeMode: 'FIXED' | 'SEMI_RISK' | 'FULL_RISK' | 'CUSTOM'
   fixedAmount: number | null
   riskRate: number | null
@@ -298,6 +300,7 @@ export function NewProjectDialog({
       await onSubmit({
         name: name.trim(),
         caseType: activeCaseType,
+        causeOfAction: parsed.cause,
         feeMode: fee.mode,
         fixedAmount: toAmount(fee.fixedAmount),
         riskRate: toAmount(fee.riskRate),

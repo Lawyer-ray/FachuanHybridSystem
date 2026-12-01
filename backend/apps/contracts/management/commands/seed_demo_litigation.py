@@ -780,7 +780,14 @@ class Command(BaseCommand):
             "星海新能源 A 轮融资法律尽职调查（待签约）",  # privacy-allow
             "广州恒晟五金制品有限公司 2026 年度常年法律顾问",  # privacy-allow
         ]
-        contracts = Contract.objects.filter(name__in=all_demo_contract_names)
+        # 除了按名字认领，还要按**当事人**认领：演示里主持人点「创建项目」建出来的合同
+        # 名字是整句案名（不在上面那张表里），但它的当事人就是这两个演示客户。
+        # 漏掉它们，删客户时会被 ContractParty.client 的 PROTECT 挡住，整条 --reset 失败
+        # （实测：点过一次「创建项目」之后 `make demo-seed RESET=1` 直接 CommandError）。
+        demo_client_names = [PLAINTIFF_NAME, DEFENDANT_NAME, *EXTRA_CLIENT_NAMES]
+        contracts = Contract.objects.filter(
+            Q(name__in=all_demo_contract_names) | Q(contract_parties__client__name__in=demo_client_names)
+        ).distinct()
         cases = Case.objects.filter(Q(name=CASE_NAME) | Q(contract__in=contracts))
         messages = InboxMessage.objects.filter(
             source__display_name__in=[
@@ -791,7 +798,7 @@ class Command(BaseCommand):
             ]
         )
         lawyers = Lawyer.objects.filter(username=LAWYER_USERNAME)
-        clients = Client.objects.filter(name__in=[PLAINTIFF_NAME, DEFENDANT_NAME, *EXTRA_CLIENT_NAMES])
+        clients = Client.objects.filter(name__in=demo_client_names)
         # 严格逆依赖顺序，避免 PROTECT 报错
         for label, queryset in (
             ("待认领发票", InvoiceIntake.objects.filter(inbox_message__in=messages)),
