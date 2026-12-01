@@ -7,15 +7,22 @@ import sys
 from typing import Any
 
 from django.apps import AppConfig
+from django.core.exceptions import SynchronousOnlyOperation
 from django.db import Error as DatabaseError
 
 logger = logging.getLogger(__name__)
 
 #: `AppConfig.ready()` 跑在 app registry 装配期，此刻**不能** import
 #: `apps.documents.services.*`（会触发 AppRegistryNotReady），所以这里就地写一份。
-#: 语义与 `services/generation/preservation_renewal/errors.py` 的 `RECOVERABLE_ERRORS` 一致。
+#: 语义与 `services/generation/preservation_renewal/errors.py` 的 `RECOVERABLE_ERRORS` 一致
+#: （改这里必须同步改那边）。
+#:
+#: `SynchronousOnlyOperation` 必须在内：Django 6.1 里它直接继承 `Exception`，
+#: **不是** `DatabaseError`，所以 `except _RECOVERABLE` 接不住它——接不住就意味着
+#: 它冒出 `ready()`，在 app 装配期把整个 ASGI worker 打死（2026-12-01 实测）。
 _RECOVERABLE = (
     DatabaseError,
+    SynchronousOnlyOperation,
     OSError,
     ConnectionError,
     RuntimeError,
@@ -46,17 +53,31 @@ class DocumentsConfig(AppConfig):
 
         post_migrate.connect(self._on_post_migrate, sender=self)
 
-        # 每日自动续封扫描（必须在 allow_startup_db 里注册：ASGI 下 ready() 直接查表
-        # 会抛 SynchronousOnlyOperation，而它会被 except 吞掉，调度就永远不落库）
+        # 每日自动续封扫描 + 每小时看门狗：**必须经 run_startup_db_sync 摆渡**。
+        #
+        # ASGI（uvicorn）下 get_asgi_application() 在事件循环线程构造，ready() 随之在
+        # 该线程执行，直接查调度表抛 SynchronousOnlyOperation。而 allow_startup_db()
+        # 只抑制「ready() 访问数据库」的 RuntimeWarning，**它不同步摆渡**（见
+        # apps/core/utils/startup_db.py 的模块 docstring）——两者一起用才成立。
+        #
+        # 2026-12-01 实测：只包 allow_startup_db 时，SynchronousOnlyOperation 冒出
+        # ready() → uvicorn 每个 worker 启动即死（Process SpawnProcess-1 直接崩）。
         try:
-            from apps.core.utils.startup_db import allow_startup_db
+            from apps.core.utils.startup_db import allow_startup_db, run_startup_db_sync
 
             from .tasks import _register_schedule
 
-            with allow_startup_db():
-                _register_schedule()
-        except _RECOVERABLE:
-            logger.warning("注册续封扫描调度失败（已忽略）", exc_info=True)
+            def _register_renewal_schedules() -> None:
+                with allow_startup_db():
+                    _register_schedule()
+
+            run_startup_db_sync(_register_renewal_schedules)
+        except _RECOVERABLE as exc:
+            # 不打异常栈（刻意不用 exc_info=True）：ready() 阶段「无数据库」的
+            # django.setup() 都会走到这里（CI 的 mypy 全量扫描 / 只读诊断命令），
+            # 栈里的 `Traceback (most recent call last)` 会被 CI 的 mypy fail-closed
+            # 门禁误判成「mypy 崩了」。异常类型+消息内联成一行，诊断信息不丢。
+            logger.warning("注册续封扫描调度失败（已忽略）: %s: %s", type(exc).__name__, exc)
 
     def _on_post_migrate(self, sender: Any, **kwargs: Any) -> None:
         """
