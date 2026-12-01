@@ -44,7 +44,20 @@ const RENDER_WIDTH = 1400
 const NAV_BUTTON =
   'inline-flex items-center gap-0.5 rounded-[6px] border border-border px-1.5 py-1 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-35'
 
-export function FinalPdfViewer({ pdfUrl }: { pdfUrl: string }) {
+/**
+ * @param autoTour 演示用「自动巡览」：按给定页序自己翻，每页停留 `stepMs`。
+ *   为什么要它：第 15 步的论点是「25 页卷宗**成型**了」，而打开只看第 1 页（封面）
+ *   等于给观众看一张表格。巡览会依次翻到封面 → 登记表 → 目录 → 正文首几页，
+ *   让人看到里面真的装着起诉状与证据，而不是只有一张皮。
+ *   主持人的讲稿节奏与它无关：条上有「暂停 / 继续」，也可以直接点页码接管。
+ */
+export function FinalPdfViewer({
+  pdfUrl,
+  autoTour,
+}: {
+  pdfUrl: string
+  autoTour?: { pages: number[]; stepMs?: number }
+}) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const [doc, setDoc] = useState<PdfDoc | null>(null)
   const [numPages, setNumPages] = useState(0)
@@ -109,6 +122,23 @@ export function FinalPdfViewer({ pdfUrl }: { pdfUrl: string }) {
 
   const totalPages = Math.max(numPages, 1)
 
+  // 自动巡览：只在文档解析出来之后开始，逐页走完就停（不循环——循环会让人以为没走完）
+  const [touring, setTouring] = useState(Boolean(autoTour))
+  useEffect(() => {
+    if (!autoTour || !touring || numPages === 0) return
+    const stepMs = autoTour.stepMs ?? 2_200
+    const idx = autoTour.pages.indexOf(page)
+    if (idx < 0 || idx >= autoTour.pages.length - 1) return
+    const timer = window.setTimeout(() => {
+      const next = autoTour.pages[idx + 1]
+      if (next != null && next <= numPages) {
+        setPage(next)
+        setPageInput(String(next))
+      }
+    }, stepMs)
+    return () => window.clearTimeout(timer)
+  }, [autoTour, page, numPages, touring])
+
   const gotoPage = (raw: string) => {
     const parsed = Number.parseInt(raw, 10)
     if (!Number.isFinite(parsed)) {
@@ -124,6 +154,17 @@ export function FinalPdfViewer({ pdfUrl }: { pdfUrl: string }) {
   return (
     <div>
       <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5">
+        {autoTour ? (
+          <button
+            type="button"
+            className={NAV_BUTTON}
+            onClick={() => setTouring((v) => !v)}
+            aria-pressed={touring}
+            title="自动巡览：按封面 → 登记表 → 目录 → 正文依次翻页"
+          >
+            {touring ? '暂停巡览' : '继续巡览'}
+          </button>
+        ) : null}
         <button type="button" className={NAV_BUTTON} onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={!doc || page <= 1}>
           <ChevronLeft className="size-3" aria-hidden />
           上一页

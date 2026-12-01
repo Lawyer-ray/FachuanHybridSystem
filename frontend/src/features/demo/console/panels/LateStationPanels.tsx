@@ -185,7 +185,8 @@ export function ArchiveBody({ subview, ctx, runningAction, runResults, onTrigger
         <section className="overflow-hidden rounded-[12px] border border-border bg-card shadow-xs">
           <SectionTitle title={ctx?.final_archive_pdf_name ?? '5-Final案卷材料.pdf（真实生成）'} note="真实合订卷宗 · pdf.js 逐页渲染，不是浏览器插件" />
           <div className="h-[460px] w-full bg-background">
-            <FinalPdfViewer pdfUrl={finalPdfUrl} />
+            {/* 自动巡览：封面 → 登记表 → 目录 → 正文首几页，证明 25 页里装的是真材料 */}
+            <FinalPdfViewer pdfUrl={finalPdfUrl} autoTour={{ pages: [1, 2, 3, 4, 5, 6, 7, 8] }} />
           </div>
         </section>
       ) : (
