@@ -50,8 +50,8 @@ export interface SplitTableProps {
 const LOW_CONFIDENCE = 0.98
 
 const TH_CLS =
-  'sticky top-0 z-10 border-b border-border bg-card px-1.5 py-1.5 text-left text-[10.5px] font-semibold text-muted-foreground'
-const TD_CLS = 'px-1.5 py-[5px] text-[11.5px]'
+  'sticky top-0 z-10 border-b border-border bg-card px-2 py-1.5 text-left text-[11px] font-normal text-muted-foreground'
+const TD_CLS = 'px-2 py-[6px] text-[11.5px]'
 
 /** 0.973 → `97.3%`：律师看百分比比看小数快 */
 function formatConfidence(value: number): string {
