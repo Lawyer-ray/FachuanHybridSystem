@@ -102,8 +102,16 @@ demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；DEM
 demo-backend: ## 启动演示后端（Uvicorn 无热重载稳态模式，端口 8004，库 fachuan_demo）
 	cd backend && $(DEMO_ENV) PORT=$(DEMO_PORT) $(MAKE) run-port
 
-demo-worker: ## 启动演示 worker（django-q；⑥ 送达的同步/桥接/微信投递全靠它）
-	cd backend && $(DEMO_ENV) $(MAKE) qcluster-dev
+# 为什么不用 qcluster-dev：它挂 watchfiles，**改任何 .py 都会强制重启 worker**，
+# 正在跑的任务被打断。演示栈恰恰是在「一边改代码一边演」的场景里用，实测踩过：
+# 编辑一个文件 → worker 重启 → 刚入队的回填/送达任务被中断 → 弹窗里那条进度条
+# 永远停在「已入队，等待执行」。与 demo-backend 用 run-port 而不用 --reload 同一个理由。
+# 为什么不用 `make qcluster`：它开头会 `pkill -9 -f 'manage.py qcluster'`——
+# 那是「开发机只该有一个 worker」的假设，而演示栈要求它与 dev/公网 worker **并行**：
+# 在这台机器上跑一次 demo-worker 会把别人的 worker 一起杀掉。所以这里直接起进程，
+# 不 pkill、不 watchfiles（理由见上）。
+demo-worker: ## 启动演示 worker（django-q 稳态，不监视文件变化；⑥ 送达的同步/桥接/微信投递全靠它）
+	cd backend && $(DEMO_ENV) OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES .venv/bin/python apiSystem/manage.py qcluster
 
 demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004，不自动弹浏览器避免早于后端就绪）
 	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev -- --no-open

@@ -759,6 +759,13 @@ class Command(BaseCommand):
             )
             self._report(created, f"证据 {seed.order:>2}", item)
 
+    @staticmethod
+    def _host_sync_sessions() -> Any:
+        """演示库里的 OA 案号同步会话（含别人点过「立即跑一次」留下的排队记录）。"""
+        from apps.contracts.models import ContractOASyncSession
+
+        return ContractOASyncSession.objects.all()
+
     def _reset(self) -> None:
         from apps.automation.models import CourtSMS
         from apps.automation.models.automation_report import AutomationReport
@@ -798,6 +805,9 @@ class Command(BaseCommand):
             ]
         )
         lawyers = Lawyer.objects.filter(username=LAWYER_USERNAME)
+        # 同步会话不在任何业务对象的级联里：不清它的话，重建后「OA 案号回填机器人」
+        # 弹窗会挂着一轮上一场遗留的「已入队，等待执行」，进度条永远 0%（实测踩到）。
+        sync_sessions = self._host_sync_sessions()
         clients = Client.objects.filter(name__in=demo_client_names)
         # 严格逆依赖顺序，避免 PROTECT 报错
         for label, queryset in (
@@ -814,6 +824,7 @@ class Command(BaseCommand):
             ("归档材料行", FinalizedMaterial.objects.filter(contract__in=contracts)),
             ("发票记录", Invoice.objects.filter(Q(contract__in=contracts) | Q(payment__contract__in=contracts))),
             ("收款记录", ContractPayment.objects.filter(contract__in=contracts)),
+            ("OA 同步会话（上一场遗留的排队/运行中记录）", sync_sessions),
             ("案件（连带当事人/指派/主管机关/证据清单）", cases),
             ("合同（连带合同当事人/合同指派）", contracts),
             ("收件箱消息", messages),
