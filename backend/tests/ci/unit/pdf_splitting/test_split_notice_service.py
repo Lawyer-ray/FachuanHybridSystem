@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -151,6 +152,96 @@ class TestJunkPages:
 
         split_notice_service.notify_split_ready(job.id)
 
+        assert AutomationReport.objects.count() == 0
+
+
+class TestReturnedScanReport:
+    """邮箱回传件那条路：没有 job、没有分段主键，汇报给的是「材料名 + 落进哪一层」。
+
+    实测：重跑今天的回传件后首页只有 OA 回填那条——因为这条链路不建 `PdfSplitJob`，
+    挂在 `pdf_splitting/tasks.py` 的钩子永远不触发。
+    """
+
+    def test_lists_materials_with_case_link(self) -> None:
+        owner = LawyerFactory()
+        written = [
+            SimpleNamespace(filename="2-诉讼_仲裁_案件专项代理合同（某案）V1_20261201.pdf", subdir="1-律师资料/1-合同"),
+            SimpleNamespace(filename="3-银行卡复印件（某案）V1_20261201.pdf", subdir="3-一审/1-立案材料/3-委托材料"),
+        ]
+
+        split_notice_service.notify_returned_split_filed(
+            owner=owner,
+            case_id=490,
+            case_name="张某诉某公司合同纠纷一案",
+            written=written,
+            skipped=[{"doc_type": "信封", "reason": "废页（信封/包装物/空白页），不归档"}],
+        )
+
+        report = _only_report()
+        assert report.kind == split_notice_service.REPORT_KIND_RETURNED
+        assert report.source_label == "回传件拆分"
+        assert report.title.startswith("拆出 2 份材料，已归入「张某诉某公司合同纠纷一案」")
+        assert "另有 1 项未写入" in report.title
+        assert report.items[0] == {
+            "label": "打开案件「张某诉某公司合同纠纷一案」",
+            "href": "/bank-litigation/490",
+            "kind": "page",
+        }
+        # 材料名去掉序号/案名括号/版本日期；落位作为补充说明
+        assert [item["label"] for item in report.items[1:]] == ["诉讼_仲裁_案件专项代理合同", "银行卡复印件"]
+        assert [item["kind"] for item in report.items[1:]] == ["material", "material"]
+        assert report.items[1]["hint"] == "1-律师资料/1-合同"
+
+    def test_two_messages_same_day_keep_both_material_lists(self) -> None:
+        owner = LawyerFactory()
+        split_notice_service.notify_returned_split_filed(
+            owner=owner,
+            case_id=490,
+            case_name="案甲",
+            written=[SimpleNamespace(filename="1-起诉状（案甲）V1_20261201.pdf", subdir="3-一审/1-立案材料/1-起诉状")],
+            skipped=[],
+        )
+        split_notice_service.notify_returned_split_filed(
+            owner=owner,
+            case_id=490,
+            case_name="案甲",
+            written=[
+                SimpleNamespace(filename="1-证据清单（案甲）V1_20261201.pdf", subdir="3-一审/1-立案材料/4-证据目录")
+            ],
+            skipped=[],
+        )
+
+        report = _only_report()
+        assert report.run_count == 2
+        labels = [item["label"] for item in report.items]
+        assert "起诉状" in labels and "证据清单" in labels
+        # page 条目只留一条（按本次重算），不重复堆
+        assert sum(1 for item in report.items if item["kind"] == "page") == 1
+
+    def test_no_owner_or_nothing_written_is_a_noop(self) -> None:
+        split_notice_service.notify_returned_split_filed(
+            owner=None, case_id=1, case_name="案甲", written=[], skipped=[]
+        )
+        owner = LawyerFactory()
+        split_notice_service.notify_returned_split_filed(
+            owner=owner, case_id=1, case_name="案甲", written=[], skipped=[]
+        )
+        assert AutomationReport.objects.count() == 0
+
+    def test_report_failure_never_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.automation.services.automation_report_service import AutomationReportService
+
+        def boom(self: Any, **kwargs: Any) -> None:
+            raise RuntimeError("汇报表写不进去")
+
+        monkeypatch.setattr(AutomationReportService, "upsert_daily", boom)
+        split_notice_service.notify_returned_split_filed(
+            owner=LawyerFactory(),
+            case_id=490,
+            case_name="案甲",
+            written=[SimpleNamespace(filename="1-起诉状（案甲）V1_20261201.pdf", subdir="x")],
+            skipped=[],
+        )
         assert AutomationReport.objects.count() == 0
 
 

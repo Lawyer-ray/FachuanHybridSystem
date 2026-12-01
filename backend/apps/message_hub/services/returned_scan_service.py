@@ -367,6 +367,12 @@ class ReturnedScanService:
             result.root,
             len(result.written),
         )
+        self._notify_split(
+            owner=user or self._source_lawyer(msg),
+            case_id=case_id,
+            case_name=str(case.name or ""),
+            result=result,
+        )
         return filing
 
     # ------------------------------------------------------------------
@@ -627,6 +633,26 @@ class ReturnedScanService:
         )
         return ReturnedFilingResult(filing=filing, created=True)
 
+    def _notify_split(self, *, owner: Any, case_id: int, case_name: str, result: ArchiveResult) -> None:
+        """把「这次拆出哪几份、归进哪个案子」写进首页机器人汇报。
+
+        ⚠️ 必须挂在这里而不是 `pdf_splitting/tasks.py`：邮箱回传件这条路**不建
+        `PdfSplitJob`**（见 `_analyze` 直接调 `pipeline.analyze_pdf`），
+        任务链路上的钩子对它永远不触发——实测重跑回传件后首页只有 OA 回填那条。
+
+        汇报是附属品：`notify_returned_split_filed` 内部已经兜住全部具名异常，
+        这里不再加一层 try（加了只会把编程错误也吞掉）。
+        """
+        from apps.pdf_splitting.services.split_notice_service import notify_returned_split_filed
+
+        notify_returned_split_filed(
+            owner=owner,
+            case_id=case_id,
+            case_name=case_name,
+            written=result.written,
+            skipped=result.skipped,
+        )
+
     def _record_filed(
         self,
         msg: InboxMessage,
@@ -660,6 +686,7 @@ class ReturnedScanService:
             result.root,
             len(result.written),
         )
+        self._notify_split(owner=self._source_lawyer(msg), case_id=case_id, case_name=case_name, result=result)
         return ReturnedFilingResult(filing=filing, created=True)
 
     def _record_failure(self, msg: InboxMessage, *, trigger: str, error: BaseException) -> None:

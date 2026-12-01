@@ -174,6 +174,38 @@ describe('AutomationReportsCard', () => {
     expect(apiMock.ackAutomationReport).toHaveBeenCalledWith(9)
   })
 
+  it('材料清单型汇报（回传件拆分）：点行开抽屉看拆出了哪几份，不直接跳走', async () => {
+    apiMock.fetchAutomationReports.mockResolvedValue({
+      items: [
+        report({
+          id: 11,
+          kind: 'inbox_returned_split',
+          source_label: '回传件拆分',
+          title: '拆出 2 份材料，已归入「某案」，另有 1 项未写入',
+          counts: { materials: 2, skipped: 1 },
+          items: [
+            { label: '打开案件「某案」', href: '/bank-litigation/490', kind: 'page' },
+            { label: '诉讼_仲裁_案件专项代理合同', hint: '1-律师资料/1-合同', kind: 'material' },
+            { label: '律师办案服务质量监督卡', hint: '1-律师资料/1-合同', kind: 'material' },
+          ],
+        }),
+      ],
+      unread: 1,
+    })
+    render(wrap(<AutomationReportsCard />))
+
+    fireEvent.click(await screen.findByRole('button', { name: /回传件拆分/ }))
+
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
+    // 材料名与落位都在抽屉里；点「打开案件」才跳页
+    expect(screen.getByText('诉讼_仲裁_案件专项代理合同')).toBeTruthy()
+    expect(screen.getAllByText('1-律师资料/1-合同')).toHaveLength(2)
+    expect(navMock.navigate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /打开案件/ }))
+    expect(navMock.navigate).toHaveBeenCalledWith('/bank-litigation/490')
+  })
+
   it('回执失败：静默，不拦跳转也不弹错', async () => {
     apiMock.ackAutomationReport.mockRejectedValue(new Error('ack 挂了'))
     apiMock.fetchAutomationReports.mockResolvedValue({

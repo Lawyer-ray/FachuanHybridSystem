@@ -7,6 +7,17 @@
 （`apps.automation.models.AutomationReport`）就是为这种「无人值守跑完了要说一声」
 的场景准备的，本模块是第三台接进去的机器人（前两台：邮箱回传件归位、OA 案号回填）。
 
+## 两条拆分路径，都要报
+
+拆分有两条**互不相通**的路：
+
+1. 「材料预处理」页上传 → `PdfSplitJob` + django-q 任务 → 有 job、有分段主键，
+   所以汇报的条目能给**单段下载直链**（`notify_split_ready`）；
+2. 邮箱回传件（`ReturnedScanService`）→ 直接调 `pipeline.analyze_pdf()` 就地把材料
+   拆进卷宗，**没有 job、没有分段主键**，也没有导出产物——它的「结果」就是刚写进
+   案件目录的那几份文件（`notify_returned_split_filed`）。只挂任务链路上的钩子，
+   邮箱那条路就永远不会有汇报（实测：重跑回传件后首页只有 OA 回填那条）。
+
 ## 汇报里放什么（以及为什么不放别的）
 
 一句话结论讲清「拆出了几份、共几页、几份要核对」，可点条目分两类：
@@ -57,6 +68,10 @@ REPORT_SOURCE_LABEL = "扫描件拆分"
 #: 一份 40 页卷宗能拆出 20+ 段，全挂上去首页那一行就变成日志流。
 MAX_MATERIAL_ITEMS = 12
 
+#: 邮箱回传件那条路（无 job）的稳定标识与展示名
+REPORT_KIND_RETURNED = "inbox_returned_split"
+REPORT_SOURCE_LABEL_RETURNED = "回传件拆分"
+
 #: 一句话结论里最多点几个材料名（再多就只是噪声，且标题有 255 上限）
 MAX_TITLE_NAMES = 3
 #: 单个材料名在标题里最多留几个字（超长名字会把标题挤爆）
@@ -101,7 +116,7 @@ def _write_report(job_id: Any) -> None:
     from apps.automation.services.automation_report_service import AutomationReportService
 
     downloads = _download_items(job, segments)
-    merged = _merge_with_today(owner_id=owner.pk, fresh=downloads)
+    merged = _merge_with_today(owner_id=owner.pk, kind=REPORT_KIND, fresh=downloads)
 
     AutomationReportService().upsert_daily(
         owner=owner,
@@ -118,6 +133,78 @@ def _write_report(job_id: Any) -> None:
         items=[_page_item(job), *merged],
     )
     logger.info("拆分完成汇报已写入: job_id=%s materials=%s", job_id, len(segments))
+
+
+def notify_returned_split_filed(
+    *,
+    owner: Any,
+    case_id: int,
+    case_name: str,
+    written: Any,
+    skipped: Any = (),
+) -> None:
+    """邮箱回传件那条路的汇报：**拆出哪几份、归进了哪个案子**。
+
+    与 `notify_split_ready` 的区别：那条路没有 `PdfSplitJob`（`ReturnedScanService`
+    直接调 `pipeline.analyze_pdf()` 把材料写进卷宗），所以没有分段主键可拼下载直链。
+    这里给的是「材料名 + 落进哪个子目录」，以及一条打开案件的站内路由；文件已经在
+    卷宗里了，需要下载时打开案件即可。
+
+    参数用鸭子类型（`written` 只要每项有 `.filename` / `.subdir`）：本模块不 import
+    归档服务的 dataclass，避免 pdf_splitting 反向依赖 cases 的具体类型。
+    """
+    try:
+        _write_returned_report(
+            owner=owner,
+            case_id=case_id,
+            case_name=case_name,
+            written=list(written or []),
+            skipped=list(skipped or []),
+        )
+    except (ImportError, OSError, ValueError, RuntimeError, DatabaseError) as exc:
+        logger.warning("回传件拆分汇报写入失败（不影响归位）: case_id=%s error=%s", case_id, exc)
+
+
+def _write_returned_report(*, owner: Any, case_id: int, case_name: str, written: list[Any], skipped: list[Any]) -> None:
+    if owner is None or owner.pk is None or not written:
+        return
+    from apps.automation.services.automation_report_service import AutomationReportService
+
+    items: list[dict[str, Any]] = [
+        {"label": f"打开案件「{_clip(str(case_name or ''))}」", "href": f"/bank-litigation/{case_id}", "kind": "page"}
+    ]
+    for file in written[:MAX_MATERIAL_ITEMS]:
+        items.append(
+            {
+                "label": _doc_type_of(getattr(file, "filename", "")),
+                "hint": str(getattr(file, "subdir", "") or ""),
+                "kind": "material",
+            }
+        )
+    merged = _merge_with_today(owner_id=owner.pk, kind=REPORT_KIND_RETURNED, fresh=items[1:])
+
+    title = f"拆出 {len(written)} 份材料，已归入「{_clip(str(case_name or ''), limit=24)}」"
+    if skipped:
+        title += f"，另有 {len(skipped)} 项未写入"
+
+    AutomationReportService().upsert_daily(
+        owner=owner,
+        kind=REPORT_KIND_RETURNED,
+        source_label=REPORT_SOURCE_LABEL_RETURNED,
+        level="info",
+        title=title,
+        counts={"materials": len(written), "skipped": len(skipped)},
+        items=[items[0], *merged],
+    )
+    logger.info("回传件拆分汇报已写入: case_id=%s materials=%s", case_id, len(written))
+
+
+def _doc_type_of(filename: str) -> str:
+    """归档文件名 → 给人看的文书名（去掉序号、案名括号与版本日期）。"""
+    from apps.cases.services.material.scan_archive_naming import parse_document_name
+
+    parsed = parse_document_name(str(filename or ""))
+    return parsed.doc_type if parsed is not None else _stem(filename)
 
 
 # ── 汇报内容 ────────────────────────────────────────────────────────────────
@@ -161,8 +248,8 @@ def _title_of(segments: list[PdfSplitSegment]) -> str:
     return title
 
 
-def _clip(name: str) -> str:
-    return name if len(name) <= TITLE_NAME_MAX_CHARS else f"{name[:TITLE_NAME_MAX_CHARS]}{_ELLIPSIS}"
+def _clip(name: str, *, limit: int = TITLE_NAME_MAX_CHARS) -> str:
+    return name if len(name) <= limit else f"{name[:limit]}{_ELLIPSIS}"
 
 
 def _level_of(segments: list[PdfSplitSegment]) -> str:
@@ -198,21 +285,32 @@ def _download_items(job: PdfSplitJob, segments: list[PdfSplitSegment]) -> list[d
 # ── 当天条目合并 ────────────────────────────────────────────────────────────
 
 
-def _merge_with_today(*, owner_id: int, fresh: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """今天早些时候拆的那几份，下载条目要留着（`upsert_daily` 会整块替换 items）。"""
+def _merge_with_today(*, owner_id: int, kind: str, fresh: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """今天早些时候拆的那几份，条目要留着（`upsert_daily` 会整块替换 items）。
+
+    只复用**成果条目**（`download` 下载直链 / `material` 材料名）：`page` 条目是
+    「打开这次的结果」，每次按当前这批重算，复用它只会把入口指回上一批。
+    """
     kept: list[dict[str, Any]] = []
-    seen = {str(item.get("href") or "") for item in fresh}
-    for item in _today_download_items(owner_id=owner_id):
-        href = str(item.get("href") or "")
-        if not href or href in seen:
+    seen = {_item_key(item) for item in fresh}
+    for item in _today_items(owner_id=owner_id, kind=kind):
+        key = _item_key(item)
+        if not key or key in seen:
             continue
-        seen.add(href)
+        seen.add(key)
         kept.append(item)
     return [*fresh, *kept][:MAX_MATERIAL_ITEMS]
 
 
-def _today_download_items(*, owner_id: int) -> list[dict[str, Any]]:
-    """读当天这条汇报里已挂的**下载**条目（页面条目按任务重算，不复用）。
+def _item_key(item: dict[str, Any]) -> str:
+    """条目的稳定身份：下载看 href，材料名看 kind+label。"""
+    kind = str(item.get("kind") or "")
+    href = str(item.get("href") or "")
+    return f"{kind}:{href}" if href else f"{kind}:{item.get('label') or ''}"
+
+
+def _today_items(*, owner_id: int, kind: str) -> list[dict[str, Any]]:
+    """读当天这条汇报里已挂的成果条目（`page` 条目不复用）。
 
     直接读模型而不是经 `AutomationReportService`：那边没有「按 (owner, kind, date)
     取一条」的公开方法，而这里要的正是「上一条我自己写的内容」。读失败按空处理——
@@ -221,10 +319,14 @@ def _today_download_items(*, owner_id: int) -> list[dict[str, Any]]:
     from apps.automation.models import AutomationReport
 
     report = (
-        AutomationReport.objects.filter(owner_id=owner_id, kind=REPORT_KIND, report_date=timezone.localdate())
+        AutomationReport.objects.filter(owner_id=owner_id, kind=kind, report_date=timezone.localdate())
         .only("items")
         .first()
     )
     if report is None or not isinstance(report.items, list):
         return []
-    return [item for item in report.items if isinstance(item, dict) and str(item.get("kind") or "") == "download"]
+    return [
+        item
+        for item in report.items
+        if isinstance(item, dict) and str(item.get("kind") or "") in {"download", "material"}
+    ]

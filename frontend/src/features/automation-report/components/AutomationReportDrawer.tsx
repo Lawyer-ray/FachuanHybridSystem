@@ -116,16 +116,32 @@ function ReportItemRow({
 }) {
   const isDownload = item.kind === 'download' && Boolean(item.href)
 
+  // 没有 href 的条目是**纯记录**（如「这份材料落进了案件的哪个子目录」）：
+  // 渲染成不可点的行，不画箭头——画了就是在承诺一个不存在的跳转。
+  if (!item.href) {
+    return (
+      <div className="flex w-full items-center gap-[9px] rounded-[9px] px-2.5 py-2">
+        <span className="min-w-0 flex-1 truncate text-[12.5px]" title={item.label}>
+          {item.label}
+        </span>
+        {item.hint ? (
+          <span className="max-w-[45%] flex-none truncate text-[11px] text-muted-foreground" title={item.hint}>
+            {item.hint}
+          </span>
+        ) : null}
+      </div>
+    )
+  }
+
   if (!isDownload) {
     return (
       <button
         type="button"
-        disabled={!item.href}
-        onClick={() => item.href && onOpenPage(item.href)}
-        className="flex w-full items-center gap-[9px] rounded-[9px] px-2.5 py-2 text-left transition-colors hover:bg-secondary/60 disabled:cursor-default disabled:hover:bg-transparent"
+        onClick={() => onOpenPage(item.href as string)}
+        className="flex w-full items-center gap-[9px] rounded-[9px] px-2.5 py-2 text-left transition-colors hover:bg-secondary/60"
       >
         <span className="min-w-0 flex-1 truncate text-[12.5px]">{item.label}</span>
-        {item.href ? <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-none text-muted-foreground" /> : null}
+        <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-none text-muted-foreground" />
       </button>
     )
   }

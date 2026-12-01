@@ -27,9 +27,14 @@ import { AutomationReportDrawer } from './AutomationReportDrawer'
 /** 最多显示几行。首页第 4 块内容，超过就只报数，不允许它把侧栏撑长 */
 const MAX_ROWS = 3
 
-/** 这条汇报里有没有「要下载的文件」——有就改成开抽屉（一行根本列不下几份材料） */
-function hasDownloadItems(report: AutomationReport): boolean {
-  return report.items.some((item) => item.kind === 'download' && Boolean(item.href))
+/**
+ * 这条汇报里有没有「材料清单」——有就开抽屉（一行根本列不下几份材料）。
+ *
+ * 两种都算：`download`（材料预处理那条路，带单段下载直链）与 `material`
+ * （邮箱回传件那条路，文件已经在卷宗里，只列名字与落位）。
+ */
+function hasMaterialItems(report: AutomationReport): boolean {
+  return report.items.some((item) => item.kind === 'download' || item.kind === 'material')
 }
 
 /**
@@ -71,7 +76,7 @@ export function AutomationReportsCard() {
   const openRow = (r: AutomationReport) => {
     // 回执故意不 await：它只是顺带记一笔，慢或失败都不该把跳转拖住
     void ackAutomationReport(r.id).catch(() => {})
-    if (hasDownloadItems(r)) {
+    if (hasMaterialItems(r)) {
       setDetail(r)
       return
     }
@@ -151,7 +156,7 @@ export function AutomationReportsCard() {
             {r.is_unread && <span aria-hidden className="h-[5px] w-[5px] flex-none rounded-full bg-status-blue" />}
             {/* 箭头 =「点进去有下一层」。只有真带目标时才画（路由条目或可下载文件）：
                 没目标却画箭头，就是在承诺一个不存在的跳转（用户实测反馈「点不开呀」）。 */}
-            {r.items[0]?.href || hasDownloadItems(r) ? (
+            {r.items[0]?.href || hasMaterialItems(r) ? (
               <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-none text-muted-foreground" />
             ) : null}
               </button>
