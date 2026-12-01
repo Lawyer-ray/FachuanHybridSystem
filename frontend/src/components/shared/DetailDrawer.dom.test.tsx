@@ -130,9 +130,24 @@ describe('DetailDrawer · 模态行为', () => {
   })
 
   it('层级取阶梯里的 z-[110]：高于 dock、低于菜单与弹窗基线', () => {
-    const { container } = setup()
-    const layer = container.firstChild as HTMLElement
-    expect(layer.className).toContain('z-[110]')
-    expect(layer.className).not.toContain('z-[80]')
+    // portal 之后不再挂在 container 下，按 body 里的浮层找
+    setup()
+    const layer = document.querySelector('.fixed.inset-0.z-\\[110\\]') as HTMLElement | null
+    expect(layer).not.toBeNull()
+    expect(layer?.className).toContain('z-[110]')
+    expect(layer?.className).not.toContain('z-[80]')
+  })
+
+  it('挂到 body 上而不是调用方的 DOM 树里（否则 ancestor 的 transform 会把 fixed 带偏）', () => {
+    const { container } = render(
+      // 模拟页面 <main> 上的入场动画：transform 会让 fixed 相对它定位
+      <div style={{ transform: 'translateZ(0)' }}>
+        <DetailDrawer open title="材料详情" onClose={vi.fn()}>
+          <p>正文</p>
+        </DetailDrawer>
+      </div>,
+    )
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.body.querySelector('[aria-modal="true"]')).not.toBeNull()
   })
 })

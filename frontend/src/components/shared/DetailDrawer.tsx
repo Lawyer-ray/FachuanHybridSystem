@@ -35,6 +35,8 @@
  */
 
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+
 import { X } from 'lucide-react'
 
 import { useFocusTrap } from '@/hooks/use-focus-trap'
@@ -68,7 +70,22 @@ export function DetailDrawer({
 
   if (!open) return null
 
-  return (
+  /**
+   * **必须挂到 body 上，不能留在调用方的 DOM 树里。**
+   *
+   * 原因是一条实测过的坑：`position: fixed` 只相对**视口**定位，前提是祖先链上没有
+   * 建立包含块的元素。页面的 `<main>` 带着入场动画 `app-page-enter`（`transform`
+   * 即便算出来是 `matrix(1,0,0,1,0,0)` 单位矩阵，也算「有 transform」），于是抽屉
+   * 的 `inset-0` 变成相对那个 `<main>`，`right-0` 落在 `<main>` 的右边缘——1600px 的
+   * 屏幕上实测抽屉 left=1140 / right=**1700**，右侧整块内容被切到屏幕外（证据明细
+   * 抽屉就是这样：方向、原件存放位置、三性说明全被切掉）。
+   * portal 到 body 之后，包含块重新是视口，滚动容器与 transform 都不再影响它。
+   *
+   * 顺带解决另一类问题：调用方若在 `overflow-hidden` 或 `contain` 的容器里放抽屉，
+   * 现在也不会被裁。焦点陷阱、ESC、层级（z-[110]）都不受影响——它们只看 DOM 事件，
+   * 不看挂在哪。
+   */
+  return createPortal(
     <div className="fixed inset-0 z-[110] h-screen w-screen overflow-hidden">
       {/* 遮罩 */}
       <div className="absolute inset-0 bg-foreground/20 backdrop-blur-[1px]" onClick={onClose} aria-hidden />
@@ -114,6 +131,7 @@ export function DetailDrawer({
         {/* 底部动作 */}
         {footer ? <footer className="flex flex-none items-center gap-2 border-t border-border px-5 py-3">{footer}</footer> : null}
       </aside>
-    </div>
+    </div>,
+    document.body,
   )
 }
