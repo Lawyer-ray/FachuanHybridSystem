@@ -37,7 +37,6 @@ import {
   useInboxList,
   useReturnedFilings,
   useSetReadState,
-  useSubmitToSms,
 } from './use-inbox'
 
 function wrapper({ children }: { children: ReactNode }) {
