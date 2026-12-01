@@ -24,7 +24,7 @@ dependencies = [
     # --- 数据库 ---
     "psycopg[binary,pool]==3.3.9",
     # --- HTTP 客户端 ---
-    "httpx[http2]==0.28.1",
+    "httpx[http2]==0.29.0",
     "h2>=4.4.1",
     # 同步 HTTP：labor_arbitration 爬虫、法院文书 scraper、WebDAV provider 运行时直用
     "requests>=2.34",
@@ -87,13 +87,13 @@ dependencies = [
     # 体积代价：wheel 68–99MB（随包分发 165MB 的 ``qodercli`` 二进制），只有
     # macosx / manylinux / musllinux / win 轮子；且**必须能连 Qoder 鉴权**，纯离线部署
     # 用不了（``/agent/backends`` 会如实标不可用）。
-    "qoder-agent-sdk==1.0.17",
+    "qoder-agent-sdk==1.0.18",
     # --- 文档处理 ---
     "docxtpl==0.20.2",
     "python-docx==1.2.0",
-    "reportlab==5.1.0",
+    "reportlab==5.1.2",
     "pdfplumber==0.11.11",
-    "pikepdf==10.18.2",
+    "pikepdf==10.18.3",
     "pymupdf==2.1",
     "openpyxl==3.1.5",
     "xlrd>=2.0.1",
@@ -187,7 +187,7 @@ test = [
     "pytest-xdist==3.8.0",
     "pytest-timeout==2.4.0",
     # --- Property-Based Testing ---
-    "hypothesis==6.170.17",
+    "hypothesis==6.170.23",
     # --- 测试工厂 ---
     "factory-boy==3.3.3",
     # --- Temporal workflow 测试 ---
