@@ -55,6 +55,30 @@ class OaLoginStatus:
     updated_at: float
 
 
+def start_oa_login_for_lawyer(lawyer_id: int) -> dict[str, Any]:
+    """取该律师登记的 OA 账号，拉起一次扫码登录（服务层持有 ORM，API 层不碰 Model）。
+
+    Raises:
+        ValidationException: 该律师没有登记律所 OA 账号（无法扫码登录）。
+    """
+    from apps.core.exceptions import ValidationException
+    from apps.organization.models.credential import AccountCredential
+
+    from .jtn import JTN_OA_SITE_NAME
+
+    credential = (
+        AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=JTN_OA_SITE_NAME)
+        .order_by("-last_login_success_at", "-id")
+        .first()
+    )
+    if credential is None:
+        raise ValidationException(
+            message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
+            code="OA_CREDENTIAL_MISSING",
+        )
+    return OaLoginManager.instance().start(account=credential.account, password=credential.password)
+
+
 class OaLoginManager:
     """进程内的 OA 登录会话管理器。"""
 

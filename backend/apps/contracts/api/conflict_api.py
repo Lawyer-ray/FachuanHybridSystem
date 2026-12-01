@@ -127,27 +127,11 @@ def _lawyer_id_of(request: HttpRequest) -> int:
 @router.post("/conflicts/oa-login", response=OaLoginStatusOut)
 async def start_oa_login(request: HttpRequest) -> Any:
     """拉起一次 OA 扫码登录（有头浏览器）；已有窗口在等扫码时返回当前状态。"""
-    from apps.contracts.services.contract.conflict.jtn import JTN_OA_SITE_NAME
-    from apps.contracts.services.contract.conflict.oa_login import OaLoginManager
-    from apps.core.exceptions import ValidationException
-    from apps.organization.models.credential import AccountCredential
+    from apps.contracts.services.contract.conflict.oa_login import start_oa_login_for_lawyer
 
     lawyer_id = _lawyer_id_of(request)
-
-    def _do() -> dict[str, Any]:
-        credential = (
-            AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=JTN_OA_SITE_NAME)
-            .order_by("-last_login_success_at", "-id")
-            .first()
-        )
-        if credential is None:
-            raise ValidationException(
-                message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
-                code="OA_CREDENTIAL_MISSING",
-            )
-        return OaLoginManager.instance().start(account=credential.account, password=credential.password)
-
-    return await sync_to_async(_do)()
+    # ORM 查询与「拉起窗口」都在服务层（four-layer：API 层不得出现 Model.objects）
+    return await sync_to_async(start_oa_login_for_lawyer)(lawyer_id)
 
 
 @router.get("/conflicts/oa-login", response=OaLoginStatusOut)
