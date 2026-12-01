@@ -74,7 +74,7 @@ backend: ## 启动后端开发服务器（Uvicorn，热重载，默认端口 800
 # 三个变量都可用环境覆盖，例如 `make demo-backend DEMO_PORT=8013`。
 DEMO_DB ?= fachuan_demo
 DEMO_PORT ?= 8003
-DEMO_WEB_PORT ?= 5091
+DEMO_WEB_PORT ?= 5092
 
 demo: ## 打印演示栈的启动顺序（两个前台进程，各开一个终端）
 	@echo "$(GREEN)诉讼线演示栈$(NC)：前端 $(DEMO_WEB_PORT) → 后端 $(DEMO_PORT) → 库 $(DEMO_DB)"

@@ -583,6 +583,8 @@ _SAFE_CORS_ORIGINS = [
     "http://localhost:5090",
     # 诉讼线演示栈（make demo-frontend 起的 Vite）：与日常开发栈 5090 并行跑，
     # 两个栈各自连不同的后端（8002 dev / 8003 demo），互不踢端口。
+    "http://localhost:5092",
+    "http://127.0.0.1:5092",
     "http://localhost:5091",
     "http://127.0.0.1:5091",
     "http://localhost:3000",
