@@ -3,7 +3,8 @@
  *
  * 严格遵循比赛演示 9 大场景，凡产品已有真实页面/弹窗的环节一律直入**真实前端 UI**：
  * 1. ① 预处理：真三栏阅读器 `/material-prep/{packId}?demoFlow=preprocess`（歪页纠偏 → 15类33份 → MD → 行级复核）
- * 2. ② 新建与利冲：首页真 `NewProjectDialog` `/?demoAction=new-project`（半风险 18,000+10% + 实时利冲）
+ * 2. ② 新建与利冲：**预处理页上**开真 `NewProjectDialog` `/material-prep/{packId}?demoAction=new-project`
+ *    （项目名逐字填 → 自动拆当事人/案由 → 实时利冲 → 半风险 18,000+10%）
  * 3. ③ 合同与OA：真后端生成委托代理合同 + 律所 OA 立案 mock + 真 `/projects?oaBot=1` 每日案号回填机器人
  * 4. ④ AI起草：法穿 SI Copilot 律师-AI 交互起草起诉状 / 计算表 / 保全申请书
  * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 + P33 第 6 行行级回源
@@ -80,10 +81,10 @@ export const STATIONS: Station[] = [
   {
     id: 'project',
     label: '② 新建与利冲',
-    caption: '自动填当事人 + 半风险收费（18,000 + 10%）+ 实时利冲',
-    cue: '真实新建项目弹窗：填入当事人与半风险收费，系统当场跑利益冲突预检。',
+    caption: '就在预处理页写一句话建项目：逐字填名 → 自动拆当事人 → 实时利冲',
+    cue: '不算不离开预处理页，就在这里把材料变成项目：写一句话，自动拆当事人与案由，当场跑利冲。',
     seconds: 22,
-    path: '/?demoAction=new-project',
+    path: '/material-prep/{packId}?demoAction=new-project',
     kind: 'scene',
   },
   {
@@ -169,11 +170,11 @@ export const DEMO_STEPS: DemoStep[] = [
     stepNo: 2,
     id: 'project-new-dialog',
     stationId: 'project',
-    title: '真实新建项目弹窗：半风险收费 + 实时利冲',
-    cue: '在真实新建项目弹窗填入当事人与半风险收费（18,000 + 10%），系统实时触发利益冲突检索并亮出结论。',
+    title: '预处理页上一句话建项目：逐字填名 → 拆当事人 → 实时利冲',
+    cue: '不离开预处理页：项目名逐字填进去，系统边打边拆出原告、被告与案由，随后当场跑利益冲突检索亮出双绿结论。',
     action: 'goto',
     seconds: 22,
-    routeTemplate: '/?demoAction=new-project',
+    routeTemplate: '/material-prep/{packId}?demoAction=new-project',
   },
   // ③ 委托合同 + 律所 OA + 每日案号回填
   {

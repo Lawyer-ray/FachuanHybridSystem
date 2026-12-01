@@ -18,6 +18,7 @@ import { parseProjectName } from '../../project-name-parse'
 import { ProjectNameInput } from '../ProjectNameInput'
 import type { ConflictLookup, ConflictResultLike } from '../ConflictPanel'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
+import { usePrefillStaging } from './use-prefill-staging'
 import {
   PartyChips,
   type CompanyHit,
@@ -83,6 +84,11 @@ export interface NewProjectDialogProps {
   onImportFromOa?: () => void
   /** 演示自动预填（仅在 URL 显式带 ?demoAction=new-project 时注入） */
   prefill?: NewProjectPrefill | null
+  /**
+   * 预填是否「一步到位」（单测用；默认 false = 逐字填，观众看得到填写过程）。
+   * 走 `prefers-reduced-motion` 时也会自动一步到位，不必由调用方判断。
+   */
+  prefillInstant?: boolean
 }
 
 /** 名字还在变的时候不发利冲请求；600ms 没有新输入才真正查一次 */
@@ -150,6 +156,7 @@ export function NewProjectDialog({
   onImportFromFile,
   onImportFromOa,
   prefill,
+  prefillInstant = false,
 }: NewProjectDialogProps) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -164,16 +171,15 @@ export function NewProjectDialog({
   /* ── 收费 ── */
   const [fee, setFee] = useState<FeeDraft>({ mode: 'FIXED', fixedAmount: '', riskRate: '', customTerms: '' })
 
-  useEffect(() => {
-    if (!open || !prefill) return
-    setName(prefill.name)
-    setFee({
-      mode: prefill.feeMode,
-      fixedAmount: prefill.fixedAmount ?? '',
-      riskRate: prefill.riskRate ?? '',
-      customTerms: '',
-    })
-  }, [open, prefill])
+  // 演示预填：分步填进去（项目名逐字 → 半风险 → 金额按位长），具体时序见该 hook 头注释。
+  // 非演示路径传 prefill=null，hook 只负责把表单复位成空表。
+  const { typing: prefillTyping } = usePrefillStaging({
+    prefill,
+    open,
+    instant: prefillInstant,
+    onName: setName,
+    onFee: setFee,
+  })
 
   /* ── 项目名 → 当事人 / 案由 ── */
   // 与 ProjectNameInput 共用同一个 queryKey（['cause-dict']），不会多打一次接口
@@ -406,8 +412,9 @@ export function NewProjectDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button disabled={!canSubmit} onClick={() => void submit()}>
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {/* 演示逐字填的过程中禁用创建：名字只敲到一半就点，建出来的是半截项目名 */}
+          <Button disabled={!canSubmit || prefillTyping} onClick={() => void submit()}>
+            {busy || prefillTyping ? <Loader2 className="size-3.5 animate-spin" /> : null}
             创建项目
           </Button>
         </DialogFooter>

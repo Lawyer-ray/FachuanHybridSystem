@@ -83,6 +83,19 @@ describe('步号反推（主持人手动跳页后遥控条自己对齐）', () =
     expect(container.textContent).toContain(`4/${DEMO_STEPS.length}`)
   })
 
+  it('第 2 步改成在预处理页上开弹窗后，仍能按 URL 认领（query 区分同一路径的两步）', async () => {
+    enableDemoMode()
+    setDemoStepIndex(8)
+    const { container } = renderAt('/material-prep/111?demoAction=new-project')
+    await Promise.resolve()
+    expect(container.textContent).toContain(`2/${DEMO_STEPS.length}`)
+    // 同一个 pathname、但带 demoFlow 的那一条属于第 1 步，不能被第 2 步抢走
+    setDemoStepIndex(8)
+    const other = renderAt('/material-prep/111?demoFlow=preprocess')
+    await Promise.resolve()
+    expect(other.container.textContent).toContain(`1/${DEMO_STEPS.length}`)
+  })
+
   it('认领不到任何一步时保持原步号（不退回第 1 步）', async () => {
     enableDemoMode()
     setDemoStepIndex(9)

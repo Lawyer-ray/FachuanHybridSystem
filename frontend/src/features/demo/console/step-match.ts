@@ -11,7 +11,7 @@
  * ## 判据为什么不是「pathname 相等」
  *
  * 若干步共用同一个 pathname（`/`、`/projects`、`/material-prep`），区分它们的只有 query：
- * 第 2 步是 `/?demoAction=new-project`、第 12 步是 `/?demoCourtSmsId=…`；第 6 步与
+ * 第 2 步是 `/material-prep/{id}?demoAction=new-project`、第 12 步是 `/?demoCourtSmsId=…`；第 6 步与
  * 第 14 步都在 `/projects/{id}`，只看路径会让「回源/归档」互抢。所以 query 必须参与匹配。
  *
  * ## 边界（刻意不做的三件事）

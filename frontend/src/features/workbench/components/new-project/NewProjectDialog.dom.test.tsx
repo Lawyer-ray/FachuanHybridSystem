@@ -247,6 +247,7 @@ describe('开场焦点：预填不许替用户「输入」', () => {
         onOpenChange={vi.fn()}
         onCheckConflicts={api.onCheckConflicts}
         prefill={DEMO_PREFILL}
+        prefillInstant
       />,
     )
 
@@ -281,5 +282,56 @@ describe('开场焦点：预填不许替用户「输入」', () => {
     wrap(<NewProjectDialog open onOpenChange={vi.fn()} />)
 
     expect(document.activeElement).toBe(screen.getByLabelText('项目名称'))
+  })
+})
+
+describe('演示预填：把「填写过程」演出来', () => {
+  // 为什么要演：原实现一开弹窗就是填满的，评委一眼看出是写死的截图。
+  // 现在项目名逐字进、收费按位长，观众看得到「这句话是怎么变成项目的」。
+  it('逐字填名 → 按位填金额 → 落到完整预填', async () => {
+    vi.useFakeTimers()
+    try {
+      wrap(<NewProjectDialog open onOpenChange={vi.fn()} prefill={DEMO_PREFILL} />)
+      const input = screen.getByLabelText('项目名称') as HTMLInputElement
+
+      // 起手必须是空表：先给一眼「从无到有」
+      expect(input.value).toBe('')
+
+      act(() => {
+        vi.advanceTimersByTime(380 + 42 * 6)
+      })
+      const halfway = input.value
+      expect(halfway.length).toBeGreaterThan(0)
+      expect(halfway.length).toBeLessThan(DEMO_PREFILL.name.length)
+      expect(DEMO_PREFILL.name.startsWith(halfway)).toBe(true)
+
+      act(() => {
+        vi.advanceTimersByTime(6_000)
+      })
+      expect(input.value).toBe(DEMO_PREFILL.name)
+      expect((screen.getByLabelText(/固定 \/ 前期律师费/) as HTMLInputElement).value).toBe('18000')
+      expect((screen.getByLabelText(/风险比例/) as HTMLInputElement).value).toBe('10')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('逐字过程中「创建项目」禁用且转圈，填完就交还（不许把半截名字建出来）', () => {
+    vi.useFakeTimers()
+    try {
+      wrap(<NewProjectDialog open onOpenChange={vi.fn()} prefill={DEMO_PREFILL} />)
+      const create = screen.getByRole('button', { name: /创建项目/ }) as HTMLButtonElement
+      // 转圈是「正在填」的可见证据：禁用可能还有别的原因（利冲没查完等），
+      // 所以这里判的是「填字期间它一定在转、填完一定不转」
+      expect(create.disabled).toBe(true)
+      expect(create.querySelector('.animate-spin')).toBeTruthy()
+
+      act(() => {
+        vi.advanceTimersByTime(8_000)
+      })
+      expect(create.querySelector('.animate-spin')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
