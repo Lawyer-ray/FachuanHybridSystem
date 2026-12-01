@@ -73,10 +73,10 @@ export function DemoLivePage() {
     },
     {
       id: 'reader',
-      title: '45 页整包扫描件阅读器',
-      subtitle: '真实 45 页 PDF 原件 + 15 类 33 份无缝分段，支持翻页与校对',
+      title: '45 页整包扫描件阅读器（含自动分段演练）',
+      subtitle: '真实 45 页 PDF 原件 + 歪页纠偏 + 15 类 33 份无缝分段 + 双引擎行级核验',
       badge: '真 PDF',
-      href: `/material-prep/${ctx.pack_message_id}`,
+      href: `/material-prep/${ctx.pack_message_id}?demoFlow=preprocess`,
       icon: 'reader',
     },
     {

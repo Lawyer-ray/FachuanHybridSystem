@@ -64,6 +64,13 @@ export interface NewProjectPayload {
   parties: NewProjectParty[]
 }
 
+export interface NewProjectPrefill {
+  name: string
+  feeMode: 'FIXED' | 'SEMI_RISK' | 'FULL_RISK' | 'CUSTOM'
+  fixedAmount?: string
+  riskRate?: string
+}
+
 export interface NewProjectDialogProps {
   open: boolean
   onOpenChange: (v: boolean) => void
@@ -74,6 +81,8 @@ export interface NewProjectDialogProps {
   onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
   onImportFromFile?: () => void
   onImportFromOa?: () => void
+  /** 演示自动预填（仅在 URL 显式带 ?demoAction=new-project 时注入） */
+  prefill?: NewProjectPrefill | null
 }
 
 /** 名字还在变的时候不发利冲请求；600ms 没有新输入才真正查一次 */
@@ -122,6 +131,7 @@ export function NewProjectDialog({
   onCreateClient,
   onImportFromFile,
   onImportFromOa,
+  prefill,
 }: NewProjectDialogProps) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -135,6 +145,17 @@ export function NewProjectDialog({
 
   /* ── 收费 ── */
   const [fee, setFee] = useState<FeeDraft>({ mode: 'FIXED', fixedAmount: '', riskRate: '', customTerms: '' })
+
+  useEffect(() => {
+    if (!open || !prefill) return
+    setName(prefill.name)
+    setFee({
+      mode: prefill.feeMode,
+      fixedAmount: prefill.fixedAmount ?? '',
+      riskRate: prefill.riskRate ?? '',
+      customTerms: '',
+    })
+  }, [open, prefill])
 
   /* ── 项目名 → 当事人 / 案由 ── */
   // 与 ProjectNameInput 共用同一个 queryKey（['cause-dict']），不会多打一次接口

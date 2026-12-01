@@ -67,6 +67,7 @@ export function DemoConsolePage() {
   const [runResults, setRunResults] = useState<Partial<Record<DemoRunAction, DemoRunResult>>>({})
   const [finalPdfUrl, setFinalPdfUrl] = useState<string | null>(null)
   const pdfUrlRef = useRef<string | null>(null)
+  const autoRanStepRef = useRef<string | null>(null)
 
   const currentStep = DEMO_STEPS[stepIdx] ?? DEMO_STEPS[0]!
   const currentStation = STATIONS.find((s) => s.id === currentStep.stationId) ?? STATIONS[0]!
@@ -112,6 +113,7 @@ export function DemoConsolePage() {
         contractId: ctx.contract_id,
         caseId: ctx.case_id,
         packId: ctx.pack_message_id,
+        courtSmsId: ctx.court_sms_id,
       }),
     [ctx],
   )
@@ -123,6 +125,19 @@ export function DemoConsolePage() {
     setRunningAction(null)
     return res
   }, [])
+
+  // 从真实业务页按空格回到 `/demo/litigation?step=N` 的 run 步骤时自动触发后端演示动作
+  useEffect(() => {
+    if (currentStep.action !== 'run' || !currentStep.runAction) return
+    if (autoRanStepRef.current === currentStep.id) return
+    autoRanStepRef.current = currentStep.id
+    void (async () => {
+      if (currentStep.id === 'oa-contract-filing') {
+        await triggerRun('generate_contract')
+      }
+      await triggerRun(currentStep.runAction!)
+    })()
+  }, [currentStep.action, currentStep.id, currentStep.runAction, triggerRun])
 
   const executeStep = useCallback(
     async (targetIdx: number, opts?: { stayInConsole?: boolean }) => {
@@ -141,6 +156,10 @@ export function DemoConsolePage() {
         return
       }
       if (step.action === 'run' && step.runAction) {
+        autoRanStepRef.current = step.id
+        if (step.id === 'oa-contract-filing') {
+          await triggerRun('generate_contract')
+        }
         await triggerRun(step.runAction)
       }
     },
@@ -373,9 +392,14 @@ export function DemoConsolePage() {
               {directHref ? (
                 <a
                   href={directHref}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-secondary"
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    currentStep.action === 'goto'
+                      ? 'bg-status-blue text-white hover:opacity-90'
+                      : 'border border-border text-foreground hover:bg-secondary',
+                  )}
                 >
-                  打开真页面 <ExternalLink className="size-3" />
+                  进入真实产品页 <ExternalLink className="size-3" />
                 </a>
               ) : null}
             </div>

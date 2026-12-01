@@ -133,6 +133,9 @@ def seed_final_state(
     _seed_automation_reports(primary_contract, primary_case, lawyer)
     stdout.write("[DONE] 首页机器人汇报（3 条）")
 
+    _seed_court_sms_and_oa_bot(primary_case, lawyer)
+    stdout.write("[DONE] 真实法院短信处理记录 + OA 每日拿案号机器人配置")
+
     archive_summary = _seed_real_archive(primary_contract, primary_case, src_dir)
     stdout.write(f"[DONE] 真实归档卷宗 -> {archive_summary}")
 
@@ -1206,7 +1209,7 @@ def _seed_doc_verify_runs(primary_case: Any, lawyer: Any) -> None:
                     "page": 7,
                 },
             ],
-            "coverage": {"pages_compared": 14, "outgoing_pages": 15},
+            "coverage": {"pages_total": 15, "pages_with_text": 14, "pages_no_text": 1},
         },
     )
 
@@ -1342,6 +1345,75 @@ def _seed_automation_reports(primary_contract: Any, primary_case: Any, lawyer: A
                 "run_count": 2,
             },
         )
+
+
+def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
+    """预置真实已完成的法院短信记录（供首页真 CourtSmsFlowDialog 打开）与 OA 每日回填机器人。"""
+    from apps.automation.models import CourtSMS, CourtSMSStatus, CourtSMSType
+    from apps.contracts.models.contract_oa_backfill_bot import ContractOaBackfillBot
+
+    media_root = Path(settings.MEDIA_ROOT)
+    doc_dir = media_root / "automation_uploads" / "demo"
+    p1 = ensure_pdf_file(
+        doc_dir / "受理案件通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
+        "广州市黄埔区人民法院 · 受理案件通知书",
+        [
+            "案号：（2026）粤0112民初10427号",  # privacy-allow
+            "原告：广州恒晟五金制品有限公司",  # privacy-allow
+            "被告：佛山市顺德区雅居家具制造有限公司",  # privacy-allow
+            "本院已于 2026 年 12 月 8 日正式立案受理，请于 7 日内预交受理费 6,923.93 元。",
+        ],
+        pages=2,
+    )
+    p2 = ensure_pdf_file(
+        doc_dir / "交纳诉讼费用通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
+        "广州市黄埔区人民法院 · 交纳诉讼费用通知书",
+        [
+            "案号：（2026）粤0112民初10427号",  # privacy-allow
+            "应预交案件受理费：6,923.93 元（简易程序减半收取）。",
+        ],
+        pages=1,
+    )
+    now = timezone.now()
+    CourtSMS.objects.get_or_create(
+        delivery_event_key="demo-litigation-sms-20261208-main",
+        defaults={
+            "content": (
+                "【广东法院12368】广州市黄埔区人民法院向您电子送达（2026）粤0112民初10427号"  # privacy-allow
+                "（广州恒晟五金制品有限公司诉佛山市顺德区雅居家具制造有限公司买卖合同纠纷）"  # privacy-allow
+                "《受理案件通知书》《交纳诉讼费用通知书》，请及时查收。"
+            ),
+            "received_at": now - timedelta(hours=2),
+            "sms_type": CourtSMSType.DOCUMENT_DELIVERY,
+            "case_numbers": ["（2026）粤0112民初10427号"],  # privacy-allow
+            "party_names": ["广州恒晟五金制品有限公司", "佛山市顺德区雅居家具制造有限公司"],  # privacy-allow
+            "document_file_paths": [str(p1), str(p2)],
+            "status": CourtSMSStatus.COMPLETED,
+            "case": primary_case,
+            "notification_results": {
+                "wechat_local": {
+                    "success": True,
+                    "chat_id": "文件传输助手",
+                    "sent_at": now.isoformat(),
+                    "file_count": 2,
+                    "sent_file_count": 2,
+                    "provider_summary": "已自动推送至微信「文件传输助手」（G1/G2/G3 校验通过）",
+                }
+            },
+        },
+    )
+
+    ContractOaBackfillBot.objects.get_or_create(
+        owner=lawyer,
+        defaults={
+            "is_enabled": True,
+            "watch_since": timezone.make_aware(datetime(2026, 11, 1, 0, 0)),
+            "interval_minutes": 1440,
+            "last_run_at": now - timedelta(hours=4),
+            "last_finished_at": now - timedelta(hours=4) + timedelta(seconds=18),
+            "last_summary": {"filled": 2, "pending": 0, "not_found": 0, "failed": 0},
+        },
+    )
 
 
 def _seed_real_archive(primary_contract: Any, primary_case: Any, src_dir: Path) -> str:

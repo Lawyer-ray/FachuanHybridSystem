@@ -64,7 +64,7 @@ export function DeliveryBody({ runningAction, runResults, onTriggerRun }: LatePa
   const syncDone = Boolean(syncResult?.success)
 
   return (
-    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_440px]">
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_520px]">
       <section className="rounded-[12px] border border-border bg-card p-3.5 shadow-xs">
         <SectionTitle title="两个入口，一条流水线" note="一张网收件箱与 12368 法院短信统一归口处理，跨来源三级去重" />
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -175,8 +175,17 @@ export function ArchiveBody({ subview, ctx, finalPdfUrl, onOpenFinalPdf }: LateP
           ))}
         </ul>
         <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-          依据律所诉讼归档规范由后端真实合订生成落盘，封面、登记表、目录与合订 PDF 一次齐备。
+          依据律所诉讼归档规范由后端极速合订生成，封面、登记表、目录与 25 页合订 PDF 一次成型。
         </p>
+        <div className="mt-3 rounded-[8px] border border-status-green/35 bg-status-green-bg px-2.5 py-2 text-[11px]">
+          <div className="flex items-center gap-1.5 font-semibold text-status-green">
+            <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
+            支持一键自动提交至律所 OA 归档
+          </div>
+          <p className="mt-0.5 text-[10.5px] text-status-green/85">
+            绑定案号 {ctx?.oa_case_number ?? 'OA-2026-0418'} · 自动回传 5 类归档包并写入 OA 结案归档单。
+          </p>
+        </div>
       </section>
 
       {showPdf && finalPdfUrl ? (

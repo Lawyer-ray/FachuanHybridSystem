@@ -482,18 +482,172 @@ class Command(BaseCommand):
                 "pages": SCAN_PAGE_COUNT,
             }
         ]
-        segs = [
-            {
+        segs: list[dict[str, Any]] = []
+        for index, (start, end, title) in enumerate(SCAN_SEGMENT_SPECS):
+            is_p29 = start <= 29 <= end
+            seg: dict[str, Any] = {
                 "id": f"seg-{index}",
                 "t": title,
                 "fn": f"{title}{SEGMENT_FILENAME_SUFFIX}",
+                "fnAuto": None,
                 "refs": [{"mi": 0, "p": page} for page in range(start, end + 1)],
                 "manual": False,
-                "confidence": 0.99,
+                "confidence": 0.72 if is_p29 else 0.99,
             }
-            for index, (start, end, title) in enumerate(SCAN_SEGMENT_SPECS)
+            if index == 0:
+                seg["md"] = (
+                    "## 五金配件采购合同（HS-YJ-2025-0063）\n\n"
+                    f"- 供方（原告）：{PLAINTIFF_NAME}\n"
+                    f"- 需方（被告）：{DEFENDANT_NAME}\n"
+                    "- 合同金额：人民币 500,000.00 元\n"
+                    "- 结算与违约条款：月结 60 天，逾期按日万分之五计收违约金；争议由原告所在地广州市黄埔区人民法院管辖。"
+                )
+                seg["blocks"] = [
+                    {
+                        "page": 1,
+                        "type": "title",
+                        "text": "五金配件采购合同（合同编号：HS-YJ-2025-0063）",
+                        "rect": {"x": 0.16, "y": 0.08, "w": 0.68, "h": 0.045, "approx": False, "precision": "exact"},
+                    },
+                    {
+                        "page": 1,
+                        "type": "text",
+                        "text": f"供方：{PLAINTIFF_NAME}  需方：{DEFENDANT_NAME}",
+                        "rect": {"x": 0.10, "y": 0.17, "w": 0.80, "h": 0.05, "approx": False, "precision": "exact"},
+                    },
+                    {
+                        "page": 5,
+                        "type": "text",
+                        "text": "第八条 争议解决：因本合同引起的争议，由供方所在地广州市黄埔区人民法院管辖。",
+                        "rect": {"x": 0.10, "y": 0.62, "w": 0.80, "h": 0.055, "approx": False, "precision": "exact"},
+                    },
+                ]
+            elif is_p29:
+                # 第 29 页微信聊天记录：双引擎在此页金额行产生 386,000 vs 368,000 分歧，供现场行级核验
+                seg["reviewFlag"] = "low_confidence"
+                seg["reviewFlagLabel"] = "双引擎金额分歧 · 建议复核"
+                seg["md"] = (
+                    "## 微信聊天记录（第 1 部分 · P29）\n\n"
+                    "- 梁淑贞：上个月的货款还差多少？\n"  # privacy-allow
+                    "- 何锦荣：我让财务核一下，明天回你。\n"  # privacy-allow
+                    "- 何锦荣：核完了，欠款 386,000 元。\n"  # privacy-allow
+                    "- 梁淑贞：折让那 8000 要扣掉吗？\n"  # privacy-allow
+                    "- 何锦荣：扣吧，扣完我这边走付款流程。"  # privacy-allow
+                )
+                seg["blocks"] = [
+                    {
+                        "page": 29,
+                        "type": "text",
+                        "text": "梁淑贞：上个月的货款还差多少？",  # privacy-allow
+                        "rect": {"x": 0.11, "y": 0.34, "w": 0.62, "h": 0.038, "approx": False, "precision": "exact"},
+                    },
+                    {
+                        "page": 29,
+                        "type": "text",
+                        "text": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
+                        "rect": {"x": 0.11, "y": 0.44, "w": 0.66, "h": 0.042, "approx": False, "precision": "exact"},
+                    },
+                    {
+                        "page": 29,
+                        "type": "text",
+                        "text": "何锦荣：扣吧，扣完我这边走付款流程。",  # privacy-allow
+                        "rect": {"x": 0.11, "y": 0.54, "w": 0.68, "h": 0.038, "approx": False, "precision": "exact"},
+                    },
+                ]
+            segs.append(seg)
+
+        infos = [
+            {
+                "k": "委托人",
+                "v": PLAINTIFF_NAME,
+                "src": "五金配件采购合同 P1",
+                "srcRef": {"mi": 0, "p": 1, "rect": {"x": 0.10, "y": 0.17, "w": 0.45, "h": 0.04}},
+                "ph": "姓名或单位",
+            },
+            {
+                "k": "对方当事人",
+                "v": DEFENDANT_NAME,
+                "src": "五金配件采购合同 P1",
+                "srcRef": {"mi": 0, "p": 1, "rect": {"x": 0.10, "y": 0.22, "w": 0.48, "h": 0.04}},
+                "ph": "姓名或单位",
+            },
+            {
+                "k": "案由",
+                "v": CASE_CAUSE,
+                "src": "自动识别",
+                "srcRef": None,
+                "ph": "案由",
+            },
+            {
+                "k": "争议标的",
+                "v": "374,928.87 元（本金 348,000 + 违约金 26,928.87）",
+                "src": "微信对账 P29 + 折让协议 P38",
+                "srcRef": {"mi": 0, "p": 29, "rect": {"x": 0.11, "y": 0.44, "w": 0.66, "h": 0.042}},
+                "ph": "金额",
+            },
         ]
-        message.draft_state = {"mats": mats, "segs": segs, "infos": [], "status": "todo"}
+        engine_disagreements = [
+            {
+                "page_no": 29,
+                "kind": "char",
+                "severity": "high",
+                "anchor_hit": True,
+                "similarity": 0.91,
+                "context": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
+                "variants": [
+                    {
+                        "engine": "mineru",
+                        "text": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
+                        "full_text": "何锦荣：核完了，欠款 386,000 元。",  # privacy-allow
+                    },
+                    {
+                        "engine": "paddleocr_vl",
+                        "text": "何锦荣：核完了，欠款 368,000 元。",  # privacy-allow
+                        "full_text": "何锦荣：核完了，欠款 368,000 元。",  # privacy-allow
+                    },
+                ],
+                "blocks": [
+                    {
+                        "engine": "mineru",
+                        "page_no": 29,
+                        "text": "欠款 386,000 元",
+                        "rect": {"x": 0.11, "y": 0.44, "w": 0.66, "h": 0.042, "approx": False},
+                        "block_type": "text",
+                        "approx": False,
+                    },
+                    {
+                        "engine": "paddleocr_vl",
+                        "page_no": 29,
+                        "text": "欠款 368,000 元",
+                        "rect": {"x": 0.105, "y": 0.442, "w": 0.67, "h": 0.046, "approx": False},
+                        "block_type": "text",
+                        "approx": False,
+                    },
+                ],
+            }
+        ]
+        message.draft_state = {
+            "mats": mats,
+            "segs": segs,
+            "infos": infos,
+            "status": "todo",
+            "engineDisagreements": engine_disagreements,
+            "engineChecked": [],
+            "judgeState": {
+                "requested": True,
+                "enabled": True,
+                "reason": "enabled",
+                "annotated": 1,
+                "accepted": 0,
+                "human": 1,
+            },
+            "recognition": {
+                "layoutMode": "layout",
+                "engines": ["mineru", "paddleocr_vl"],
+                "segmentStrategy": "wholebook_cross",
+                "judge": True,
+            },
+        }
         message.save(update_fields=["draft_state"])
         covered = sum(end - start + 1 for start, end, _ in SCAN_SEGMENT_SPECS)
         if covered != SCAN_PAGE_COUNT:
@@ -576,6 +730,7 @@ class Command(BaseCommand):
     def _reset(self) -> None:
         from apps.automation.models import CourtSMS
         from apps.automation.models.automation_report import AutomationReport
+        from apps.contracts.models.contract_oa_backfill_bot import ContractOaBackfillBot
         from apps.contracts.models.finalized_material import FinalizedMaterial
         from apps.contracts.models.invoice import Invoice
         from apps.contracts.models.invoice_intake import InvoiceIntake
@@ -611,6 +766,7 @@ class Command(BaseCommand):
             ("待认领到账", PaymentIntake.objects.filter(inbox_message__in=messages)),
             ("回传件核对台账", OutboundArtifact.objects.filter(case__in=cases)),
             ("机器人汇报", AutomationReport.objects.filter(owner__in=lawyers)),
+            ("OA 案号回填机器人", ContractOaBackfillBot.objects.filter(owner__in=lawyers)),
             (
                 "法院送达记录",
                 CourtSMS.objects.filter(Q(case__in=cases) | Q(inbox_message_id__in=messages.values("id"))),

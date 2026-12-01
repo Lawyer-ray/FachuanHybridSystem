@@ -100,6 +100,7 @@
     fit()
     window.addEventListener('resize', fit)
 
+    var nextUrl = '/demo/litigation'
     var authPromise = fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
       .then(function (r) {
         return r.ok ? r.json() : null
@@ -110,6 +111,17 @@
           localStorage.setItem('refresh_token', data.refresh)
           sessionStorage.setItem('fachuan.demo', '1')
           sessionStorage.setItem('fachuan.demo.step', '0')
+          return fetch('/api/v1/demo/litigation/context', {
+            headers: { Authorization: 'Bearer ' + data.access },
+          })
+            .then(function (r) { return r.ok ? r.json() : null })
+            .then(function (ctx) {
+              if (ctx && ctx.pack_message_id) {
+                nextUrl = '/material-prep/' + ctx.pack_message_id + '?demoFlow=preprocess'
+                var ctaEl = document.querySelector('a.cta')
+                if (ctaEl) ctaEl.setAttribute('href', nextUrl)
+              }
+            })
         }
       })
       .catch(function () {})
@@ -117,10 +129,11 @@
     var cta = document.querySelector('a.cta')
     if (cta) {
       cta.addEventListener('click', function (e) {
-        if (localStorage.getItem('access_token')) return
         e.preventDefault()
         authPromise.finally(function () {
-          window.location.assign(cta.getAttribute('href') || '/demo/litigation')
+          sessionStorage.setItem('fachuan.demo', '1')
+          sessionStorage.setItem('fachuan.demo.step', '0')
+          window.location.assign(nextUrl)
         })
       })
     }

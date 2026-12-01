@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { History, MessageSquare } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -72,7 +73,19 @@ export function CourtSmsCard() {
   const [note, setNote] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [searchParams] = useSearchParams()
+  const demoSmsOpenedRef = useRef<number | null>(null)
   const flow = useCourtSms()
+
+  // 演示模式带 `?demoCourtSmsId=<id>` 时自动打开真实法院短信处理弹窗（五步流程 + 已重命名文书）
+  useEffect(() => {
+    const raw = searchParams.get('demoCourtSmsId')
+    const id = raw ? Number.parseInt(raw, 10) : NaN
+    if (!Number.isFinite(id) || id <= 0 || demoSmsOpenedRef.current === id) return
+    demoSmsOpenedRef.current = id
+    flow.openExisting(id)
+    setDialogOpen(true)
+  }, [flow, searchParams])
 
   const busy = flow.phase === 'submitting' || flow.phase === 'processing'
   const flowActive = flow.phase !== 'idle'

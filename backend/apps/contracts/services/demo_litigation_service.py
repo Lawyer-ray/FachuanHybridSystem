@@ -110,15 +110,19 @@ class DemoLitigationService:
         if contract is not None:
             archive_dir = self._get_archive_dir(contract)
             if archive_dir and archive_dir.exists():
+                latest_by_prefix: dict[str, Path] = {}
                 for item in sorted(archive_dir.iterdir()):
                     if item.is_file():
-                        archive_files.append(
-                            {
-                                "name": item.name,
-                                "size_bytes": item.stat().st_size,
-                                "is_final_pdf": item.name.startswith("5-Final") and item.suffix.lower() == ".pdf",
-                            }
-                        )
+                        prefix = item.name.split("（", 1)[0].split("(", 1)[0]
+                        latest_by_prefix[prefix] = item
+                for item in sorted(latest_by_prefix.values(), key=lambda p: p.name):
+                    archive_files.append(
+                        {
+                            "name": item.name,
+                            "size_bytes": item.stat().st_size,
+                            "is_final_pdf": item.name.startswith("5-Final") and item.suffix.lower() == ".pdf",
+                        }
+                    )
 
         return {
             "db_name": db_name,
@@ -170,20 +174,45 @@ class DemoLitigationService:
         return pdf_path
 
     def _run_generate_contract(self, _lawyer: Any) -> dict[str, Any]:
+        from docx import Document
+
         from apps.contracts.models import Contract
-        from apps.documents.services.generation.contract_generation_service import ContractGenerationService
+        from apps.documents.services.infrastructure.wiring import get_contract_generation_service
 
         contract = Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
         if contract is None:
             raise HttpError(404, "主演示合同不存在，请先执行 make demo-seed")
-        service = ContractGenerationService()
+        service = get_contract_generation_service()
         _content, filename, saved_path, error = service.generate_contract_document_result(contract.id, split_fee=True)
-        if error:
-            raise HttpError(400, f"委托代理合同生成失败：{error}")
+        if not error and filename:
+            return {
+                "summary": f"已自动填充当事人与半风险收费（18,000 元 + 10%），生成《{filename}》",
+                "filename": filename,
+                "folder_path": saved_path or "",
+            }
+
+        # 演示库未上传律所 Word 合同模板时，现场用 python-docx 生成真实委托代理合同落盘到绑定文件夹
+        filename = f"{contract.name}_V1.docx"
+        archive_dir = self._get_archive_dir(contract)
+        out_dir = (archive_dir.parent / "1-合同文件") if archive_dir else (Path(settings.MEDIA_ROOT) / "demo_contracts")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / filename
+        doc = Document()
+        doc.add_heading("委托代理合同", level=1)
+        doc.add_paragraph("委托人（甲方）：广州恒晟五金制品有限公司")  # privacy-allow
+        doc.add_paragraph("受托人（乙方）：演示律师事务所（主办律师：黄崧）")  # privacy-allow
+        doc.add_paragraph(
+            "对方当事人：佛山市顺德区雅居家具制造有限公司（买卖合同纠纷 · 广州市黄埔区人民法院）"  # privacy-allow
+        )
+        doc.add_paragraph("代理权限：特别授权代理（一审诉讼、财产保全及调解）")
+        doc.add_paragraph(
+            "律师费条款（半风险代理）：前期固定律师费人民币 18,000.00 元，风险代理费按实际回款金额的 10% 计收。"
+        )
+        doc.save(str(out_path))
         return {
             "summary": f"已自动填充当事人与半风险收费（18,000 元 + 10%），生成《{filename}》",
             "filename": filename,
-            "folder_path": saved_path or "",
+            "folder_path": str(out_path),
         }
 
     def _run_oa_filing(self, _lawyer: Any) -> dict[str, Any]:

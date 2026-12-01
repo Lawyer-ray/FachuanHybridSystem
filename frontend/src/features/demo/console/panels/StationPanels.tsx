@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
 import type { DemoContext, DemoRunResult } from '../demo-api'
 import type { DemoRunAction, Station } from '../stations'
 import { HS_YJ_PACK } from '../packs/hs-yj'
+import { AiDraftingStage } from '../frames/AiDraftingStage'
 import { SplitTable } from '../frames/SplitTable'
 import { ReviewList } from '../frames/ReviewList'
 import { SourceAnchor } from '../frames/SourceAnchor'
@@ -72,7 +73,8 @@ export function SkipCard({ station }: { station: Station }) {
 export function StationBody(props: StationBodyProps) {
   const { id } = props
   if (id === 'prep') return <PrepBody subview={props.subview} />
-  if (id === 'project') return <ProjectBody {...props} />
+  if (id === 'project' || id === 'oa') return <ProjectBody {...props} />
+  if (id === 'drafting') return <AiDraftingStage />
   if (id === 'backoffice') return <BackofficeBody contractId={props.ctx?.contract_id ?? 1} />
   if (id === 'evidence') return <EvidenceBody />
   if (id === 'verify') return <VerifyBody {...props} />
@@ -123,66 +125,55 @@ function PrepBody({ subview }: { subview?: string }) {
 }
 
 function ProjectBody({ runningAction, runResults, onTriggerRun }: StationBodyProps) {
+  const contractResult = runResults?.generate_contract
   const oaResult = runResults?.oa_filing
+  const generatingContract = runningAction === 'generate_contract'
   const running = runningAction === 'oa_filing'
   const done = Boolean(oaResult?.success)
   const caseNumber = oaResult?.case_number ?? PACK.oa.caseNumber
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="grid grid-cols-[minmax(0,1fr)_340px] gap-3">
-        <section className="rounded-[12px] border border-border bg-card">
-          <SectionTitle title="建案要素（12 项，逐项可回溯）" note="真页面：首页「新建项目」→ 富表单已接线（利冲 / AI 起草收费条款 / 建项目）" />
-          <div className="max-h-[360px] overflow-y-auto px-3 py-2">
-            <table className="w-full table-fixed border-collapse text-[11.5px]">
-              <tbody>
-                {PACK.project.elements.map((e) => (
-                  <tr key={e.field} className="border-b border-border/60 last:border-0">
-                    <td className="w-[104px] py-[6px] text-[10.5px] text-muted-foreground">{e.field}</td>
-                    <td className="truncate py-[6px] font-medium">{e.value}</td>
-                    <td className="w-[120px] truncate py-[6px] text-[10px] text-muted-foreground">{e.source}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-        <div className="flex flex-col gap-3">
-          <section className="rounded-[12px] border border-border bg-card p-3">
-            <div className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-muted-foreground">收费方式</div>
-            <div className="mt-1 flex items-baseline gap-1">
-              <span className="text-[20px] font-semibold tabular-nums">¥{PACK.project.fee.fixed.toLocaleString('zh-CN')}</span>
-              <span className="text-[10.5px] text-muted-foreground">前期</span>
-              <span className="mx-0.5 text-muted-foreground">+</span>
-              <span className="text-[20px] font-semibold tabular-nums">{Math.round(PACK.project.fee.ratio * 100)}%</span>
-              <span className="text-[10.5px] text-muted-foreground">风险</span>
-            </div>
-            <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">{PACK.project.fee.note}</p>
-          </section>
-          <section className="rounded-[12px] border border-status-green/40 bg-status-green-bg p-3">
-            <div className="text-[11.5px] font-semibold text-status-green">未发现利益冲突</div>
-            <p className="mt-0.5 text-[10.5px] text-status-green/80">{PACK.project.conflict.basis}</p>
-            <p className="mt-1.5 text-[10px] text-status-green/70">阻断式前置：不确认无冲突，不生成委托合同、不进入成文。</p>
-          </section>
-        </div>
-      </div>
+      {/* 自动生成委托代理合同 + 派 BOT 去律所 OA 立案 */}
+      <div className="flex flex-wrap items-center gap-2 rounded-[12px] border border-border bg-card px-3.5 py-2.5 shadow-xs">
+        <button
+          type="button"
+          onClick={() => onTriggerRun?.('generate_contract')}
+          disabled={generatingContract}
+          className="inline-flex items-center gap-1.5 rounded-[8px] border border-border bg-secondary px-3 py-1.5 text-[11.5px] font-medium text-foreground hover:bg-secondary/80 disabled:opacity-60"
+        >
+          {generatingContract ? <Loader2 className="size-3.5 animate-spin" /> : <ShieldCheck className="size-3.5 text-status-green" />}
+          {generatingContract
+            ? '正在生成委托代理合同…'
+            : contractResult?.filename
+              ? `已生成：${contractResult.filename}`
+              : '自动生成委托代理合同（填入当事人 + 18,000+10%）'}
+        </button>
 
-      <div className="flex items-center gap-2">
         <button
           type="button"
           onClick={() => onTriggerRun?.('oa_filing')}
           disabled={running}
           className={cn(
             'inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[11.5px] font-medium',
-            !done ? 'bg-foreground text-background hover:opacity-90' : 'bg-secondary text-foreground',
+            !done ? 'bg-foreground text-background hover:opacity-90' : 'bg-status-green-bg text-status-green',
           )}
         >
           {running ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3" />}
-          {running ? '正在执行 OA 立案…' : done ? `已取回案号 ${caseNumber}` : '派 BOT 去 OA 立案'}
+          {running ? 'BOT 正在 OA 立案…' : done ? `OA 已立项 · 案号 ${caseNumber}` : '派 BOT 去律所 OA 立案'}
         </button>
-        <span className="text-[10.5px] text-muted-foreground">用主办律师本人凭证建卷 → 利冲 → 立项 → 审核；案号自动回填演示库</span>
+
+        <a
+          href="/projects?oaBot=1"
+          className="ml-auto inline-flex items-center gap-1 text-[11.5px] font-medium text-foreground underline underline-offset-4"
+        >
+          查看每日 OA 案号回填机器人 <ExternalLink className="size-3" />
+        </a>
       </div>
+
+      <RunFallbackBanner result={contractResult} />
       <RunFallbackBanner result={oaResult} />
+
       <OaSiteMock
         site={PACK.oa.site}
         stages={PACK.oa.stages}

@@ -55,6 +55,14 @@ export interface AppNavbarProps {
 /** 补拉当前用户信息的 query key（本组件独用，就地定义） */
 const ORG_ME_KEY = ['organization-me'] as const
 
+/** 演示步进 `?demoAction=new-project` 专用预填常量（引用稳定，避免重渲染覆写输入） */
+const DEMO_NEW_PROJECT_PREFILL = {
+  name: '广州恒晟五金制品有限公司诉佛山市顺德区雅居家具制造有限公司买卖合同纠纷', // privacy-allow
+  feeMode: 'SEMI_RISK' as const,
+  fixedAmount: '18000',
+  riskRate: '10',
+}
+
 /** 与 react-router Link 相同的判定：只有不带修饰键的左键点击才会站内导航 */
 function isPlainLeftClick(e: React.MouseEvent): boolean {
   return e.button === 0 && !e.metaKey && !e.altKey && !e.ctrlKey && !e.shiftKey
@@ -73,7 +81,13 @@ export function AppNavbar({
   // 新建项目对话框：走真实建项目流程（含「从示例开始」模板），
   // 不再只是一句 toast 占位
   const [newProjectOpen, setNewProjectOpen] = useState(false)
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
+  const demoNewProject = new URLSearchParams(search).get('demoAction') === 'new-project'
+  const demoPrefill = demoNewProject ? DEMO_NEW_PROJECT_PREFILL : null
+
+  useEffect(() => {
+    if (demoNewProject) setNewProjectOpen(true)
+  }, [demoNewProject])
   // 点击导航后、目标页面 chunk 到达前，react-router 的导航 transition 尚未提交，
   // pathname 还停在旧值（React 保住旧页面不退回 fallback）。useOptimistic 让
   // 被点的标签在这段时间里先行高亮给即时反馈；transition 提交后自动回落到
@@ -316,7 +330,7 @@ export function AppNavbar({
 
       {/* 新建项目：真实建项目流程（空白 / 从示例模板开始）。
           此前这个按钮只弹一句 toast 占位，等于告诉用户「这里做不了」。 */}
-      <NewProjectDialog open={newProjectOpen} onOpenChange={setNewProjectOpen} />
+      <NewProjectDialog open={newProjectOpen} onOpenChange={setNewProjectOpen} prefill={demoPrefill} />
     </header>
   )
 }

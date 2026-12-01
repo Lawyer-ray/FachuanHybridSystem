@@ -12,7 +12,7 @@ import { draftFeeClause } from '../../api/fee-clause'
 import { createProject, currentLawyerId } from '../../api/project'
 import type { CreateClientInput, PartyRole } from './PartyChips'
 import type { FeeClauseDraftInput } from './FeeClauseField'
-import { NewProjectDialog, type NewProjectPayload } from './NewProjectDialog'
+import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from './NewProjectDialog'
 
 /**
  * 新建项目对话框的**接线层**：把纯展示的 `NewProjectDialog` 接到真实接口上。
@@ -31,9 +31,11 @@ import { NewProjectDialog, type NewProjectPayload } from './NewProjectDialog'
 export function NewProjectDialogContainer({
   open,
   onOpenChange,
+  prefill,
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
+  prefill?: NewProjectPrefill | null
 }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
@@ -106,6 +108,7 @@ export function NewProjectDialogContainer({
       onDraftFeeClause={handleDraftFeeClause}
       onSearchCompany={handleSearchCompany}
       onCreateClient={handleCreateClient}
+      prefill={prefill}
     />
   )
 }

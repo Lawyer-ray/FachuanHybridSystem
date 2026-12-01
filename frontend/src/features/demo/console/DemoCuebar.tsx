@@ -87,6 +87,7 @@ function DemoCuebarLive() {
           contractId: ctx.contract_id,
           caseId: ctx.case_id,
           packId: ctx.pack_message_id,
+          courtSmsId: ctx.court_sms_id,
         })
         if (url !== window.location.pathname + window.location.search) {
           window.location.assign(url)

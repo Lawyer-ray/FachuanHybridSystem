@@ -39,6 +39,8 @@ class DemoRunOut(Schema):
     steps: list[str] | None = None
     wechat_job_id: str | None = None
     records: list[dict[str, Any]] | None = None
+    filename: str | None = None
+    folder_path: str | None = None
 
 
 @router.post("/auto-login", auth=None, response=DemoAutoLoginOut)

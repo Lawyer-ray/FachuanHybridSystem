@@ -1,24 +1,30 @@
 /**
- * 诉讼线演示的**站表 + 20 步剧本**——全场唯一节奏来源。
+ * 诉讼线演示的**9 步主线站表 + 16 步单屏剧本**——全场唯一节奏来源。
  *
- * ## 四种动作（严禁模拟点击真实按钮）
- * - `goto`  ：跳真实路由（可用 `?demoSection=...` 直达目标面板）
- * - `reveal`：切控制台内的帧 / mock 视图
- * - `run`   ：调用轻量演示后端接口（1–2s 真实等待，超 3s 切兜底截图）
- * - `wait`  ：时间跳板 / 显式停留
- *
- * ## 时间口径
- * 8 站 + 2 跳板 = 215s；加开场 15s + 收尾 20s = 250s ≈ 4:10，
- * 倒计时表盘 4:50（290s），到 5 分钟场次硬截止留足 40s 冗余。
+ * 严格遵循比赛演示 9 大场景，凡产品已有真实页面/弹窗的环节一律直入**真实前端 UI**：
+ * 1. ① 预处理：真三栏阅读器 `/material-prep/{packId}?demoFlow=preprocess`（歪页纠偏 → 15类33份 → MD → 行级复核）
+ * 2. ② 新建与利冲：首页真 `NewProjectDialog` `/?demoAction=new-project`（半风险 18,000+10% + 实时利冲）
+ * 3. ③ 合同与OA：真后端生成委托代理合同 + 律所 OA 立案 mock + 真 `/projects?oaBot=1` 每日案号回填机器人
+ * 4. ④ AI起草：法穿 SI Copilot 律师-AI 交互起草起诉状 / 计算表 / 保全申请书
+ * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 + P29 第 12 行行级回源
+ * 6. ⑥ 回传验真：真 `/material-prep?demoOpenVerify=1` 邮箱回传红标弹窗 + 15P vs 14P 六缺陷对比与四路合议
+ * 7. ⑦ 一张网立案：真 `/bank-litigation/{caseId}?demoSection=court` + 1:1 真实代码一张网 6 步预览页（不代点提交）
+ * 8. ⑧ 法院送达：真首页 `/?demoCourtSmsId={courtSmsId}` 法院短信五步流程弹窗 + 微信桌面端转发客户
+ * 9. ⑨ 极速归档：真 `/projects/{contractId}?demoSection=archive` 归档工作台 + 真 25 页 Final PDF & 自动交 OA
  */
 
 export type StationKind = 'scene' | 'skip'
 export type DemoActionKind = 'goto' | 'reveal' | 'run' | 'wait'
-export type DemoRunAction = 'oa_filing' | 'multi_agent_score' | 'court_inbox_sync' | 'court_sms_bridge'
+export type DemoRunAction =
+  | 'generate_contract'
+  | 'oa_filing'
+  | 'multi_agent_score'
+  | 'court_inbox_sync'
+  | 'court_sms_bridge'
 
 export interface Station {
   id: string
-  /** 站号与名字，如 `① 读纸` */
+  /** 站号与名字，如 `① 预处理` */
   label: string
   /** 一句话说这一站在演什么 */
   caption: string
@@ -26,13 +32,13 @@ export interface Station {
   cue: string
   /** 讲解预算（秒） */
   seconds: number
-  /** 真页面路由；null = 这一站没有独立页面（首页弹窗 / 时间跳板） */
+  /** 真页面路由；null = 这一站以展示/交互面板为主 */
   path: string | null
   kind: StationKind
 }
 
 export interface DemoStep {
-  /** 1..20 序号 */
+  /** 1..16 序号 */
   stepNo: number
   /** 唯一标识 */
   id: string
@@ -46,7 +52,7 @@ export interface DemoStep {
   action: DemoActionKind
   /** 讲解建议秒数 */
   seconds: number
-  /** `goto` 目标路径模板（支持 `{contractId}` / `{caseId}` / `{packId}`） */
+  /** `goto` 目标路径模板（支持 `{contractId}` / `{caseId}` / `{packId}` / `{courtSmsId}`） */
   routeTemplate?: string
   /** `reveal` 时控制台子视图标识 */
   subview?: string
@@ -56,328 +62,285 @@ export interface DemoStep {
   afterRunRoute?: string
 }
 
-/** 素材包里的默认占位 id：运行时优先由 `/api/v1/demo/litigation/context` 动态替换 */
+/** 素材包里的默认占位 id：运行时由 `/api/v1/demo/litigation/context` 动态替换 */
 export const DEMO_CONTRACT_ID = '1'
 export const DEMO_CASE_ID = '1'
 
 export const STATIONS: Station[] = [
   {
     id: 'prep',
-    label: '① 读纸',
-    caption: '45 页混装 → 15 类 33 份 · 双引擎 · 行级核验',
-    cue: '45 页混装拆成 33 份；两个引擎读得不一样的地方，它自己标出来。',
-    seconds: 38,
-    path: `/material-prep/${DEMO_CONTRACT_ID}`,
+    label: '① 预处理',
+    caption: '45 页乱材料 → 歪页旋正 · 15 类 33 份 · Markdown · 行级复核',
+    cue: '真实三栏阅读器：双引擎把歪页旋正、自动分段重命名转 Markdown，分歧标到具体那一行。',
+    seconds: 34,
+    path: `/material-prep/${DEMO_CONTRACT_ID}?demoFlow=preprocess`,
     kind: 'scene',
   },
   {
     id: 'project',
-    label: '② 写纸',
-    caption: '抽 12 项要素建案 · 利冲预检 · 半风险收费',
-    cue: '案子是抽出来的，利冲先过闸，合同是生成的。',
-    seconds: 28,
-    path: null,
+    label: '② 新建与利冲',
+    caption: '自动填当事人 + 半风险收费（18,000 + 10%）+ 实时利冲',
+    cue: '真实新建项目弹窗：填入当事人与半风险收费，系统当场跑利益冲突预检。',
+    seconds: 22,
+    path: '/?demoAction=new-project',
     kind: 'scene',
   },
   {
-    id: 'backoffice',
-    label: '②b 后台',
-    caption: '所函送用印 · 邮箱到账扫描 · 申请开票',
-    cue: '手续和钱，后台自己跑。',
+    id: 'oa',
+    label: '③ 合同与 OA',
+    caption: '自动生成委托代理合同 → BOT 去律所 OA 立案 → 每日自动回填案号',
+    cue: '委托合同自动填当事人与律师费；BOT 自动进律所 OA 立案，每天定时把案号抓回系统。',
+    seconds: 28,
+    path: '/projects?oaBot=1',
+    kind: 'scene',
+  },
+  {
+    id: 'drafting',
+    label: '④ AI 起草',
+    caption: '律师与 AI 多轮交互，结合预处理坐标生成起诉状 / 计算表 / 保全',
+    cue: '结合预处理拿到的事实与金额，律师和 AI 交互起草起诉状、违约金计算表与保全申请书。',
     seconds: 22,
-    path: `/projects/${DEMO_CONTRACT_ID}`,
+    path: null,
     kind: 'scene',
   },
   {
     id: 'evidence',
-    label: '③ 回源',
-    caption: '证据 14 组 · 锚点回到原件第几页第几行',
-    cue: '它说的每一句，都能指回原件第几页第几行。',
-    seconds: 14,
-    path: `/projects/${DEMO_CONTRACT_ID}`,
+    label: '⑤ 证据回源',
+    caption: '14 组证据清单与明细 · 精准回源定位原件第 29 页第 12 行',
+    cue: '14 组证据清单完整呈现，每一句证明目的都能借助预处理坐标精准回到原件那一行。',
+    seconds: 24,
+    path: `/projects/${DEMO_CONTRACT_ID}?demoSection=evidence`,
     kind: 'scene',
   },
   {
     id: 'verify',
-    label: '④ 验纸',
-    caption: '回传 14 页 vs 发出 15 页 · 6 处缺陷 · 多 agent 处置',
-    cue: '客户只改了一处，还有两处没改；退不退、退几份，四个模型各给一套。',
-    seconds: 42,
-    path: `/projects/${DEMO_CONTRACT_ID}`,
+    label: '⑥ 回传验真',
+    caption: '客户盖章回传进邮箱 → BOT 分类再预处理拆分 → 检出盖错版本预警',
+    cue: '客户回传扫描件一进邮箱，BOT 自动下载拆分并核验版本，发现漏页与误改立刻标红提醒。',
+    seconds: 36,
+    path: '/material-prep?demoOpenVerify=1',
     kind: 'scene',
   },
   {
     id: 'court',
-    label: '⑤ 递纸',
-    caption: '一张网 21 字段全部填报 · 停在预览页',
-    cue: '21 个字段都填好了，就差他点那一下——我们不代点。',
-    seconds: 14,
-    path: `/bank-litigation/${DEMO_CASE_ID}`,
+    label: '⑦ 一张网立案',
+    caption: '按真实一张网 6 步代码自动填报 21 字段与 6 槽位 · 停在预览页',
+    cue: '按全国法院一张网真实 6 步流程自动填完 21 字段与 6 槽材料，严格停在预览页不代点提交。',
+    seconds: 22,
+    path: `/bank-litigation/${DEMO_CASE_ID}?demoSection=court`,
     kind: 'scene',
-  },
-  {
-    id: 'skip-served',
-    label: '⏭ 受理',
-    caption: '第 3 天 · 法院受理并短信送达',
-    cue: '',
-    seconds: 3,
-    path: null,
-    kind: 'skip',
   },
   {
     id: 'delivery',
-    label: '⑥ 送达',
-    caption: '一张网抓取中 → 收件箱 → 四步/五步流程 → 微信 → 转发',
-    cue: '法院的东西自己进案卷，自己推到律师微信。',
-    seconds: 33,
-    path: '/material-prep',
+    label: '⑧ 法院送达',
+    caption: '手机转发法院短信 / 一张网送达 → 自动处理 → 微信传输助手 → 转发客户',
+    cue: '法院短信与一张网送达自动进案卷并规范重命名，推送到微信文件传输助手，核验无误一键转客户。',
+    seconds: 32,
+    path: '/',
     kind: 'scene',
   },
   {
-    id: 'skip-closed',
-    label: '⏭ 结案',
-    caption: '两个月后 · 调解结案',
-    cue: '',
-    seconds: 3,
-    path: null,
-    kind: 'skip',
-  },
-  {
     id: 'archive',
-    label: '⑦ 归档',
-    caption: '5 类产物一次成型 · 20 项清单 · 停在交 OA 前',
-    cue: '卷宗是长出来的，不是拼出来的。',
-    seconds: 18,
-    path: `/projects/${DEMO_CONTRACT_ID}`,
+    label: '⑨ 极速归档',
+    caption: '20 项规范一键生成 25 页 Final 案卷 PDF · 自动提交律所 OA 归档',
+    cue: '结案后极速生成 5 类归档产物与 25 页合订卷宗，并支持自动提交律所 OA 完成归档。',
+    seconds: 26,
+    path: `/projects/${DEMO_CONTRACT_ID}?demoSection=archive`,
     kind: 'scene',
   },
 ]
 
-/** 20 步可执行脚本（单屏镜像下按空格一步步推进） */
+/** 16 步可执行脚本（单屏镜像下按空格一步步推进，优先切入真实产品页面） */
 export const DEMO_STEPS: DemoStep[] = [
-  // ① 读纸（3 步，38s）
+  // ① 预处理（真三栏阅读器）
   {
     stepNo: 1,
     id: 'prep-reader',
     stationId: 'prep',
-    title: '打开 45 页真阅读器',
-    cue: '客户发来 45 页混装 PDF，直接打开真实三栏阅读器，每页可翻。',
+    title: '真实预处理阅读器：歪页旋正 → 33 份 → 行级复核',
+    cue: '收到 45 页乱序扫描件，在真实三栏阅读器里点击自动分段：歪页自动旋正、拆成 15 类 33 份转 Markdown，并定位 P29 双引擎分歧由律师确认。',
     action: 'goto',
-    seconds: 12,
-    routeTemplate: '/material-prep/{packId}',
+    seconds: 34,
+    routeTemplate: '/material-prep/{packId}?demoFlow=preprocess',
   },
+  // ② 新建项目 + 利冲（真弹窗）
   {
     stepNo: 2,
-    id: 'prep-split',
-    stationId: 'prep',
-    title: '33 份分段结果一览',
-    cue: '45 页自动拆成 15 类 33 份，页段无缝覆盖 1–45 页。',
-    action: 'reveal',
-    seconds: 13,
-    subview: 'split',
+    id: 'project-new-dialog',
+    stationId: 'project',
+    title: '真实新建项目弹窗：半风险收费 + 实时利冲',
+    cue: '在真实新建项目弹窗填入当事人与半风险收费（18,000 + 10%），系统实时触发利益冲突检索并亮出结论。',
+    action: 'goto',
+    seconds: 22,
+    routeTemplate: '/?demoAction=new-project',
   },
+  // ③ 委托合同 + 律所 OA + 每日案号回填
   {
     stepNo: 3,
-    id: 'prep-review',
-    stationId: 'prep',
-    title: '双引擎分歧 + 复核裁决',
-    cue: '两个引擎读得不一样的地方自己标红，律师只裁这一条。',
-    action: 'reveal',
-    seconds: 13,
-    subview: 'review',
-  },
-  // ② 写纸（2 步，28s）
-  {
-    stepNo: 4,
-    id: 'project-elements',
-    stationId: 'project',
-    title: '12 项要素 + 利冲预检通过',
-    cue: '案子要素直接从材料抽出来，利冲先过闸，半风险合同同步成形。',
-    action: 'reveal',
-    seconds: 14,
-    subview: 'elements',
-  },
-  {
-    stepNo: 5,
-    id: 'project-oa-bot',
-    stationId: 'project',
-    title: '派 BOT 去 OA 立案回填案号',
-    cue: '用主办律师凭证进 OA 建卷立项，自动回填案号 OA-2026-0418。',
+    id: 'oa-contract-filing',
+    stationId: 'oa',
+    title: '生成委托代理合同 + BOT 去律所 OA 立案',
+    cue: '自动填充当事人与律师费生成委托代理合同，随后派 BOT 进律所 OA 建卷立项并拿回案号 OA-2026-0418。',
     action: 'run',
-    seconds: 14,
+    seconds: 16,
     runAction: 'oa_filing',
     subview: 'oa',
   },
-  // ②b 后台（1 步，22s）
   {
-    stepNo: 6,
-    id: 'backoffice-cards',
-    stationId: 'backoffice',
-    title: '所函用印 / 到账 0.95 / 开票直开',
-    cue: '所函送印、邮箱扫描到账 0.95 命中、带 GUID 直开 OA 开票，手续后台跑。',
+    stepNo: 4,
+    id: 'oa-backfill-bot',
+    stationId: 'oa',
+    title: '真实项目页：每日 OA 案号自动回填机器人',
+    cue: '打开真实项目列表的「OA 案号回填机器人」面板，每天定时从律所 OA 拉取最新案号自动回写系统。',
+    action: 'goto',
+    seconds: 12,
+    routeTemplate: '/projects?oaBot=1',
+  },
+  // ④ 律师与 AI 交互生成起诉材料
+  {
+    stepNo: 5,
+    id: 'ai-drafting-stage',
+    stationId: 'drafting',
+    title: '律师与 AI 交互起草起诉状 / 计算表 / 保全',
+    cue: '律师和法穿 SI Copilot 多轮交互，直接引用预处理 P1/P29/P38 坐标生成起诉状、计算明细表与保全申请书。',
     action: 'reveal',
     seconds: 22,
-    subview: 'cards',
+    subview: 'drafting',
   },
-  // ③ 回源（2 步，14s）
+  // ⑤ 证据清单 + 精准回源某一行
   {
-    stepNo: 7,
+    stepNo: 6,
     id: 'evidence-page',
     stationId: 'evidence',
-    title: '进入项目真证据清单',
-    cue: '切回真实项目页的 14 组证据清单，与 45 页原件页段一一对应。',
+    title: '真实项目页：14 组证据清单与明细',
+    cue: '切到真实项目详情页查看后端已生成的 14 组证据清单与证明目的，页段与 45 页原件严丝合缝。',
     action: 'goto',
-    seconds: 7,
+    seconds: 12,
     routeTemplate: '/projects/{contractId}?demoSection=evidence',
   },
   {
-    stepNo: 8,
+    stepNo: 7,
     id: 'evidence-anchor',
     stationId: 'evidence',
-    title: '行级回源高亮第 12 行',
-    cue: '它说的每一句话，都能指回原件第几页第几行。',
+    title: '行级回源核验：精准定位第 29 页第 12 行',
+    cue: '得益于预处理带坐标的识别能力，证据清单的每一项依据都能一键高亮回到原件第几页第几行。',
     action: 'reveal',
-    seconds: 7,
+    seconds: 12,
     subview: 'anchor',
   },
-  // ④ 验纸（2 步，42s）
+  // ⑥ 客户盖章回传 → 邮箱 BOT → 核验盖错版本预警
   {
-    stepNo: 9,
-    id: 'verify-diff',
+    stepNo: 8,
+    id: 'verify-inbox-real',
     stationId: 'verify',
-    title: '发出 15 页 vs 回传 14 页（6 处缺陷）',
-    cue: '客户把起诉状违约金改成了 2 万，但委托合同和保全还是 26,928.87，还缺第 13 页。',
-    action: 'reveal',
-    seconds: 22,
-    subview: 'diff',
+    title: '真实收件箱：BOT 分类拆分 + 回传件待核对红标',
+    cue: '客户盖章回传进邮箱后，常驻 BOT 自动识别案件材料、整包下载再预处理拆分，并弹出红色「回传件待核对」预警。',
+    action: 'goto',
+    seconds: 16,
+    routeTemplate: '/material-prep?demoOpenVerify=1',
   },
   {
-    stepNo: 10,
-    id: 'verify-agents',
+    stepNo: 9,
+    id: 'verify-diff-agents',
     stationId: 'verify',
-    title: '四路模型合议打分 → 综合建议',
-    cue: '退不退、退几份，四个模型各给方案和打分，最终决定权归律师。',
+    title: '15 页 vs 14 页 6 处缺陷比对 + 四路模型合议',
+    cue: '精准检出客户盖错旧版证据清单、漏页及违约金三处不一致，四路模型给出退回重签建议，最终裁决归律师。',
     action: 'run',
     seconds: 20,
     runAction: 'multi_agent_score',
     subview: 'agents',
   },
-  // ⑤ 一张网（2 步，14s）
+  // ⑦ 一张网自动立案（真实工作台 + 1:1 真实代码预览页）
   {
-    stepNo: 11,
+    stepNo: 10,
     id: 'court-real',
     stationId: 'court',
-    title: '进入一张网立案真工作台',
-    cue: '切到真实一张网递交台，要素、当事人与风控闸门全部就位。',
+    title: '真实一张网立案工作台',
+    cue: '打开真实立案面板，案件要素、原被告法人主体与电子材料清单已全部就位。',
     action: 'goto',
-    seconds: 7,
+    seconds: 10,
     routeTemplate: '/bank-litigation/{caseId}?demoSection=court',
   },
   {
-    stepNo: 12,
+    stepNo: 11,
     id: 'court-preview',
     stationId: 'court',
-    title: '21 字段核对 → 停在预览页不代点',
-    cue: '21 个字段和三处金额全核平了，就差最后提交那一下——我们不代点。',
+    title: '一张网 6 步自动填报 → 停在预览页不代点提交',
+    cue: '按本仓库一张网真实 6 步代码完成 21 字段与 6 个材料槽位填报，停在提交前预览页把最后一步留给律师。',
     action: 'reveal',
-    seconds: 7,
+    seconds: 12,
     subview: 'preview',
   },
-  // ⏭ 受理（1 步，3s）
+  // ⑧ 法院短信 / 一张网送达 → 自动处理 → 微信文件传输助手 → 转发客户
+  {
+    stepNo: 12,
+    id: 'delivery-sms-real',
+    stationId: 'delivery',
+    title: '真实法院短信处理弹窗（五步自动归档 + 日期抓取）',
+    cue: '手机监听转发法院短信或一张网送达后，服务端自动完成解析、匹配案件、规范重命名与缴费/开庭日期提取。',
+    action: 'goto',
+    seconds: 16,
+    routeTemplate: '/?demoCourtSmsId={courtSmsId}',
+  },
   {
     stepNo: 13,
-    id: 'skip-served-beat',
-    stationId: 'skip-served',
-    title: '第 3 天 · 法院受理并短信送达',
-    cue: '时间快进到第 3 天：法院正式受理，一张网与 12368 短信同时送达。',
-    action: 'wait',
-    seconds: 3,
-  },
-  // ⑥ 送达（3 步，33s）
-  {
-    stepNo: 14,
-    id: 'delivery-sync',
-    stationId: 'delivery',
-    title: '同步一张网收件箱（新增 2 条）',
-    cue: '同步一张网收件箱，受理案件通知书与交费通知书自动落库。',
-    action: 'run',
-    seconds: 11,
-    runAction: 'court_inbox_sync',
-    afterRunRoute: '/material-prep',
-  },
-  {
-    stepNo: 15,
-    id: 'delivery-bridge',
-    stationId: 'delivery',
-    title: '自动桥接四步流程（重命名归档）',
-    cue: '解析材料 → 匹配案件 → 规范重命名归档 → 触发通知，跨来源不重复处理。',
-    action: 'run',
-    seconds: 11,
-    runAction: 'court_sms_bridge',
-    subview: 'bridge',
-  },
-  {
-    stepNo: 16,
     id: 'delivery-wechat',
     stationId: 'delivery',
-    title: '推送律师微信 + 投递留痕',
-    cue: '法院文书自己进案卷，自己推到律师微信并留下 WDJ 投递证据。',
-    action: 'reveal',
-    seconds: 11,
+    title: '推送微信文件传输助手 → 核验无误一键转发客户',
+    cue: '自动推送到律师微信「文件传输助手」并留存 G1-G3 投递证据，律师核对无误即可直接转发给客户。',
+    action: 'run',
+    seconds: 16,
+    runAction: 'court_sms_bridge',
     subview: 'wechat',
   },
-  // ⏭ 结案（1 步，3s）
+  // ⑨ 极速归档 + 自动交律所 OA
   {
-    stepNo: 17,
-    id: 'skip-closed-beat',
-    stationId: 'skip-closed',
-    title: '两个月后 · 调解结案',
-    cue: '时间快进两个月：案件调解结案，进入最后一步卷宗归档。',
-    action: 'wait',
-    seconds: 3,
-  },
-  // ⑦ 归档（2 步，18s）
-  {
-    stepNo: 18,
+    stepNo: 14,
     id: 'archive-workbench',
     stationId: 'archive',
-    title: '打开真归档工作台（20 项清单）',
-    cue: '直接打开真实归档工作台，必填项全部就位，5 类归档产物一次成型。',
+    title: '真实归档工作台（20 项规范一次齐备）',
+    cue: '办结后打开真实项目归档工作台，20 项归档清单自动齐备，数秒即可生成整套合订卷宗。',
     action: 'goto',
-    seconds: 9,
+    seconds: 12,
     routeTemplate: '/projects/{contractId}?demoSection=archive',
   },
   {
-    stepNo: 19,
+    stepNo: 15,
     id: 'archive-final-pdf',
     stationId: 'archive',
-    title: '直览 Final 案卷材料（真 PDF）',
-    cue: '点开真实生成的 5-Final 案卷 PDF——卷宗是长出来的，不是拼出来的。',
+    title: '直览 25 页真 Final 案卷 PDF + 自动交律所 OA',
+    cue: '实时翻阅后端真实生成的 25 页 5-Final 案卷材料，并可一键自动回传提交至律所 OA 完成归档。',
     action: 'reveal',
-    seconds: 9,
+    seconds: 14,
     subview: 'final-pdf',
   },
-  // 收尾（1 步，20s）
+  // 收尾
   {
-    stepNo: 20,
+    stepNo: 16,
     id: 'outro-open-source',
     stationId: 'outro',
-    title: '收尾 · 开源成果页',
-    cue: '法穿开源派：全部工程真代码开源，欢迎评委与同行指正。',
+    title: '收尾 · 开源成果与复现入口',
+    cue: '法穿开源派：全部工程真代码开源，欢迎评委在 Live 展厅自由点击检验。',
     action: 'goto',
-    seconds: 20,
+    seconds: 15,
     routeTemplate: '/demo-litigation/open-source.html',
   },
 ]
 
 export function resolveStepRoute(
   template: string,
-  ids: { contractId: number | string; caseId: number | string; packId: number | string },
+  ids: {
+    contractId: number | string
+    caseId: number | string
+    packId: number | string
+    courtSmsId?: number | string | null
+  },
 ): string {
   return template
     .replace('{contractId}', String(ids.contractId))
     .replace('{caseId}', String(ids.caseId))
     .replace('{packId}', String(ids.packId))
+    .replace('{courtSmsId}', String(ids.courtSmsId ?? 1))
 }
 
 /** 讲解预算合计（秒） */

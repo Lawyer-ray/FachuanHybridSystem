@@ -23,6 +23,7 @@ export interface DemoContext {
   case_id: number
   pack_message_id: number
   court_source_id: number | null
+  court_sms_id: number | null
   oa_case_number: string | null
   has_final_archive_pdf: boolean
   final_archive_pdf_name: string | null
@@ -47,6 +48,8 @@ export interface DemoRunResult {
   steps?: string[] | null
   wechat_job_id?: string | null
   records?: Array<{ sms_id: number; original: string; renamed: string; status: string }> | null
+  filename?: string | null
+  folder_path?: string | null
 }
 
 export const DEFAULT_DEMO_CONTEXT: DemoContext = {
@@ -55,6 +58,7 @@ export const DEFAULT_DEMO_CONTEXT: DemoContext = {
   case_id: 1,
   pack_message_id: 1,
   court_source_id: null,
+  court_sms_id: null,
   oa_case_number: null,
   has_final_archive_pdf: false,
   final_archive_pdf_name: null,
@@ -63,6 +67,7 @@ export const DEFAULT_DEMO_CONTEXT: DemoContext = {
 }
 
 export const FALLBACK_SCREENSHOT_MAP: Record<DemoRunAction, string> = {
+  generate_contract: '/demo-litigation/fallbacks/oa-filing.png',
   oa_filing: '/demo-litigation/fallbacks/oa-filing.png',
   multi_agent_score: '/demo-litigation/fallbacks/multi-agent-score.png',
   court_inbox_sync: '/demo-litigation/fallbacks/court-inbox-sync.png',

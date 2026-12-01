@@ -4,6 +4,7 @@ import type { DraftState, Inconsistency, OcrPending, PageKey, PageQualityByMi } 
 import { groupBySeverity, judgeGateNotice, uniqueDisagreementKeys } from '../../draft'
 import { useEngineAdopt } from './use-engine-adopt'
 import type { useReaderOcr } from './use-ocr'
+import { DemoPreprocessReplay } from './DemoPreprocessReplay'
 import { HintBar } from './HintBar'
 import { JudgeGateHint } from './JudgeGateHint'
 import { ReaderColumns } from './ReaderColumns'
@@ -205,8 +206,18 @@ export function ReaderBody({
     if (first) onJumpEngineDisagreement(first.page_no, engineKeys[idx === -1 ? 0 : idx]!)
   }
 
+  const demoPreprocess =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoFlow') === 'preprocess'
+
   return (
     <>
+      {demoPreprocess && (
+        <DemoPreprocessReplay
+          onFocusSeg={onFocusSeg}
+          onOpenEngineDisagreements={onOpenEngineDisagreements}
+          onOpenMeta={onOpenMeta}
+        />
+      )}
       {/* 取字 / 选页 顶部提示横条（原型 .pickhint：琥珀底 + Esc）。退出按钮与 Esc 同口径
           （use-reader-keys）：取字态清掉待确认 OCR 与取字目标；选页态清选区并退出模式 */}
       {(pickInfo >= 0 || selMode) && (

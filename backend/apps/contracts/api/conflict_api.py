@@ -29,6 +29,7 @@ from __future__ import annotations
 from typing import Any
 
 from asgiref.sync import sync_to_async
+from django.db import connection
 from django.http import HttpRequest
 from ninja import Router, Schema
 
@@ -66,6 +67,38 @@ def _degraded(reason: str) -> dict[str, Any]:
     }
 
 
+def _demo_conflict_check(*, names: list[str], side: str) -> dict[str, Any]:
+    """仅 *_demo 演示库专用利冲结论：不连接外部 OA，基于演示案库给出真实结构回执。"""
+    if side == "PRINCIPAL" and any("恒晟五金" in n for n in names):  # privacy-allow
+        return {
+            "verdict": "none",
+            "advice": "未发现利益冲突：广州恒晟五金制品有限公司为本所常年法律顾问客户，可正常立项。",  # privacy-allow
+            "total": 1,
+            "hits": [
+                {
+                    "role": "本所客户",
+                    "project_name": "广州恒晟五金制品有限公司 2026 年度常年法律顾问",  # privacy-allow
+                    "project_no": "OA-2026-0019",
+                    "customer_name": "广州恒晟五金制品有限公司",  # privacy-allow
+                    "status": "在办",
+                    "status_open": True,
+                    "manager_name": "黄崧",  # privacy-allow
+                    "relation": "委托人",
+                    "apptype": "常年法律顾问",
+                    "card_no": "",
+                }
+            ],
+            "degraded_reason": None,
+        }
+    return {
+        "verdict": "none",
+        "advice": "未发现利益冲突：本所历史案库与在办案件中无冲突代理记录，可通过利冲预检。",
+        "total": 0,
+        "hits": [],
+        "degraded_reason": None,
+    }
+
+
 @router.post("/conflicts/check")
 async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckIn) -> dict[str, Any]:
     """按当事人名称批量检索利益冲突（律所 OA「案件预检」）。"""
@@ -79,6 +112,11 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
         return _degraded("未提供当事人名称")
     if len(names) > MAX_NAMES:
         names = names[:MAX_NAMES]
+
+    # 仅 *_demo 演示库在无外网律所 OA Cookie 时返回演示库预检结论（绝不影响真库）
+    db_name = str(connection.settings_dict.get("NAME") or "")
+    if db_name.endswith("_demo"):
+        return _demo_conflict_check(names=names, side=payload.side or "PRINCIPAL")
 
     service = ContractConflictCheckService()
     try:

@@ -43,10 +43,10 @@ describe('DemoCuebar', () => {
     expect(container.textContent).toBe('')
   })
 
-  it('step 模式打开时渲染当前步数（1/20）与站名', () => {
+  it('step 模式打开时渲染当前步数（1/16）与站名', () => {
     enableDemoMode()
     const { container } = renderAt('/projects/1')
-    expect(container.textContent).toContain('读纸')
+    expect(container.textContent).toContain('预处理')
     expect(container.textContent).toContain(`1/${DEMO_STEPS.length}`)
   })
 

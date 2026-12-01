@@ -44,6 +44,9 @@ const POLL_INTERVAL_MS = 30_000
 export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
   // 首页「机器人汇报」点「处理」跳过来时带 `?oaBot=1`，由页面把 defaultOpen 传进来
   const [open, setOpen] = useState(defaultOpen)
+  useEffect(() => {
+    if (defaultOpen) setOpen(true)
+  }, [defaultOpen])
   const [bot, setBot] = useState<OaBackfillBotState | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, ShieldAlert } from 'lucide-react'
 
@@ -37,6 +38,8 @@ import { PendingRuns } from './PendingRuns'
  */
 export function PendingEntry() {
   const [open, setOpen] = useState(false)
+  const [searchParams] = useSearchParams()
+  const demoOpenedRef = useRef(false)
   const { data } = useQuery({
     queryKey: ['doc-verify-pending-entry'],
     queryFn: ({ signal }) => listPending(50, signal),
@@ -44,6 +47,15 @@ export function PendingEntry() {
     refetchOnWindowFocus: true,
   })
   const count = data?.length ?? 0
+
+  // 演示模式带 `?demoOpenVerify=1` 时自动展开真实「回传件待核对」弹窗
+  useEffect(() => {
+    if (demoOpenedRef.current) return
+    if (searchParams.get('demoOpenVerify') === '1' && count > 0) {
+      demoOpenedRef.current = true
+      setOpen(true)
+    }
+  }, [count, searchParams])
 
   return (
     <>
