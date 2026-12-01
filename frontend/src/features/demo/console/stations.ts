@@ -8,7 +8,8 @@
  * 3. ③ 合同与OA：真后端生成委托代理合同 + 律所 OA 立案 mock + 真 `/projects?oaBot=1` 每日案号回填机器人
  * 4. ④ AI 起草：**真实项目页 + 真实 AI 助手侧栏**（`/projects/{contractId}?demoCopilot=draft`）：
  *    四个 agent 同题并答 → 合成合议 → 出稿《民事起诉状》.docx
- * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 + P33 第 6 行行级回源
+ * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 →
+ *    点锚点回到**真阅读器** `/material-prep/{packId}?demoAnchor=evidence`（滚到原页 + 高亮那一行）
  * 6. ⑥ 回传验真：真 `/material-prep?demoOpenVerify=1` 邮箱回传红标弹窗 + 15P vs 14P 六缺陷对比与四路合议
  * 7. ⑦ 一张网立案：真 `/bank-litigation/{caseId}?demoSection=court` + 1:1 真实代码一张网 6 步预览页（不代点提交）
  * 8. ⑧ 法院送达：真首页 `/?demoCourtSmsId={courtSmsId}` 法院短信五步流程弹窗 + 微信桌面端转发客户
@@ -225,11 +226,11 @@ export const DEMO_STEPS: DemoStep[] = [
     stepNo: 7,
     id: 'evidence-anchor',
     stationId: 'evidence',
-    title: '行级回源核验：精准定位第 33 页第 6 行',
-    cue: '得益于预处理带坐标的识别能力，证据清单的每一项依据都能一键高亮回到原件第几页第几行。',
-    action: 'reveal',
+    title: '真阅读器里的证据回源：点锚点 → 滚到原页并高亮那一行',
+    cue: '证据清单里每一条依据都带预处理坐标：点一下，直接回到原件那一页、框住那一行。',
+    action: 'goto',
     seconds: 12,
-    subview: 'anchor',
+    routeTemplate: '/material-prep/{packId}?demoAnchor=evidence&demoPage=33',
   },
   // ⑥ 客户盖章回传 → 邮箱 BOT → 核验盖错版本预警
   {

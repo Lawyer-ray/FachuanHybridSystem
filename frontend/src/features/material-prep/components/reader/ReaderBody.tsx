@@ -1,15 +1,17 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { DraftState, Inconsistency, OcrPending, PageKey, PageQualityByMi } from '../../types'
 import { groupBySeverity, judgeGateNotice, uniqueDisagreementKeys } from '../../draft'
 import { useEngineAdopt } from './use-engine-adopt'
 import type { useReaderOcr } from './use-ocr'
+import { DemoEvidenceAnchor, type EvidenceAnchorChip } from './DemoEvidenceAnchor'
 import { DemoPreprocessReplay } from './DemoPreprocessReplay'
 import { HintBar } from './HintBar'
 import { JudgeGateHint } from './JudgeGateHint'
 import { ReaderColumns } from './ReaderColumns'
 import { ReaderOverlays, type AutoSplitTaskView } from './ReaderOverlays'
 import type { buildFlowOps, buildMetaOps } from './reader-ops'
+import { blockKeyOf } from '../../draft/block-keys'
 import { useGotoPage } from './use-goto-page'
 
 /**
@@ -208,9 +210,46 @@ export function ReaderBody({
 
   const demoPreprocess =
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoFlow') === 'preprocess'
+  /**
+   * 第 7 步「证据回源」：在真阅读器里把当前段的块坐标摆成一排锚点，点一下 `onLocateBlock`
+   * 就滚到原页并高亮那一行（与右栏 Markdown 点击同一条路径）。
+   * 块键按 `blockKeyOf` 的口径算（`<segId>:<page>:<页内序号>`），与编辑/定位共用一套。
+   */
+  const demoParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null
+  const demoEvidenceAnchor = demoParams?.get('demoAnchor') === 'evidence'
+  /** 演示指定先落到哪一页所在的段（第 7 步要落在微信对账那一页，而不是第 1 段） */
+  const demoPage = Number(demoParams?.get('demoPage') ?? 0)
+  const focusedBlockSource = draft.segs[focusedSeg] ?? null
+  // 演示：进页面就聚焦到 demoPage 所在的那一段（一次性，用户之后自己切段不受影响）
+  const demoFocusDone = useRef(false)
+  useEffect(() => {
+    if (!demoEvidenceAnchor || !demoPage || demoFocusDone.current) return
+    const si = draft.segs.findIndex((seg) => seg.refs.some((ref) => ref.p === demoPage))
+    if (si < 0 || si === focusedSeg) {
+      demoFocusDone.current = si >= 0
+      return
+    }
+    demoFocusDone.current = true
+    onFocusSeg(si)
+  }, [demoEvidenceAnchor, demoPage, draft.segs, focusedSeg, onFocusSeg])
+  const evidenceChips: EvidenceAnchorChip[] = demoEvidenceAnchor && focusedBlockSource
+    ? (focusedBlockSource.blocks ?? []).map((block, index) => ({
+        key: blockKeyOf(focusedBlockSource, block, index),
+        page: block.page,
+        text: block.text.replace(/\s+/g, ' ').slice(0, 34),
+      }))
+    : []
 
   return (
     <>
+      {demoEvidenceAnchor && (
+        <DemoEvidenceAnchor
+          segmentName={focusedBlockSource?.t ?? '当前材料'}
+          chips={evidenceChips}
+          activeKey={focusedBlockKey}
+          onLocate={onLocateBlock}
+        />
+      )}
       {demoPreprocess && (
         <DemoPreprocessReplay
           onFocusSeg={onFocusSeg}
