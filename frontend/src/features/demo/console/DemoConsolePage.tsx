@@ -31,17 +31,11 @@ import {
   startTimerIfIdle,
 } from './demo-mode'
 import { SkipCard, StationBody } from './panels/StationPanels'
+import { StationTrack } from './panels/StationTrack'
 import { HS_YJ_PACK } from './packs/hs-yj'
-import { DEMO_STEPS, resolveStepRoute, STATIONS, type DemoRunAction, type DemoStep, type Station } from './stations'
+import { DEMO_STEPS, resolveStepRoute, STATIONS, type DemoRunAction, type Station } from './stations'
 
 const PACK = HS_YJ_PACK
-const ACTION_BADGE: Record<DemoStep['action'], string> = {
-  goto: '真页面',
-  reveal: '展示帧',
-  run: '真执行',
-  wait: '跳板',
-}
-
 function initialStepIndex(): number {
   if (typeof window !== 'undefined') {
     const raw = new URLSearchParams(window.location.search).get('step')
@@ -305,56 +299,14 @@ export function DemoConsolePage() {
       </header>
 
       <div className="mx-auto grid w-[min(1380px,96vw)] grid-cols-[232px_minmax(0,1fr)] gap-3 pt-3">
-        <nav className="flex flex-col gap-1">
-          {STATIONS.map((s) => {
-            const stationSteps = DEMO_STEPS.filter((st) => st.stationId === s.id)
-            const active = s.id === currentStation.id
-            return (
-              <div key={s.id} className={cn('rounded-[8px] transition-colors', active && 'bg-card shadow-xs ring-1 ring-border')}>
-                <button
-                  type="button"
-                  onClick={() => jumpToStation(s)}
-                  className={cn(
-                    'flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[11.5px] transition-colors',
-                    active ? 'bg-foreground text-background' : 'text-muted-foreground hover:bg-card hover:text-foreground',
-                  )}
-                >
-                  <span className="truncate font-medium">{s.label}</span>
-                  <span className={cn('ml-auto tabular-nums text-[10px]', active ? 'text-background/70' : 'text-muted-foreground/60')}>
-                    {s.seconds}s
-                  </span>
-                </button>
-                {active && stationSteps.length > 0 ? (
-                  <div className="flex flex-col gap-0.5 px-1.5 py-1.5">
-                    {stationSteps.map((st) => {
-                      const isCur = st.stepNo === currentStep.stepNo
-                      return (
-                        <button
-                          key={st.id}
-                          type="button"
-                          onClick={() => void executeStep(st.stepNo - 1)}
-                          className={cn(
-                            'flex items-center gap-1.5 rounded-[6px] px-2 py-1 text-left text-[10.5px] transition-colors',
-                            isCur ? 'bg-secondary font-semibold text-foreground' : 'text-muted-foreground hover:bg-secondary/50 hover:text-foreground',
-                          )}
-                        >
-                          <span className="font-mono text-[9.5px] opacity-70">{String(st.stepNo).padStart(2, '0')}</span>
-                          <span className="truncate">{st.title}</span>
-                          <span className="ml-auto shrink-0 rounded bg-background/80 px-1 text-[9px] text-muted-foreground">
-                            {ACTION_BADGE[st.action]}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-                ) : null}
-              </div>
-            )
-          })}
-          <p className="mt-1 px-2 text-[10px] leading-relaxed text-muted-foreground">
-            空格 / → 下一步 · ← 上一步 · A 自动 · L 展厅 · Esc 回单步
-          </p>
-        </nav>
+        <StationTrack
+          stations={STATIONS}
+          steps={DEMO_STEPS}
+          currentStationId={currentStation.id}
+          currentStepNo={currentStep.stepNo}
+          onJumpStation={jumpToStation}
+          onJumpStep={(stepNo) => void executeStep(stepNo)}
+        />
 
         <main className="min-w-0">
           {autoNote ? (

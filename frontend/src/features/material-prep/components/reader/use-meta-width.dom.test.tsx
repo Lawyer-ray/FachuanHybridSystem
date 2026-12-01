@@ -9,7 +9,9 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  META_DEFAULT_WIDTH,
+  META_PROSE_MAX_WIDTH,
+  META_PROSE_MIN_WIDTH,
+  defaultMetaWidth,
   META_WIDTH_STORAGE_KEY,
   META_MAX_WIDTH,
   META_MIN_WIDTH,
@@ -51,9 +53,20 @@ describe('useMetaWidth', () => {
     expect(result.current.width).toBe(420)
   })
 
-  it('无存档时宽屏用默认宽、窄屏用抽屉默认宽', () => {
-    expect(renderHook(() => useMetaWidth(false)).result.current.width).toBe(META_DEFAULT_WIDTH)
+  it('无存档时宽屏按视口给、窄屏用抽屉默认宽', () => {
+    // 默认宽随视口走，所以断言「落在那对上下限之间」，而不是钉死一个数字——
+    // 钉死数字的话，换个视口跑这条用例就会假红
+    const wide = renderHook(() => useMetaWidth(false)).result.current.width
+    expect(wide).toBe(defaultMetaWidth(false))
+    expect(wide).toBeGreaterThanOrEqual(META_PROSE_MIN_WIDTH)
+    expect(wide).toBeLessThanOrEqual(META_PROSE_MAX_WIDTH)
     expect(renderHook(() => useMetaWidth(true)).result.current.width).toBe(META_WIDE_DEFAULT)
+  })
+
+  it('默认宽装得下一整句对账原文（128px 时代这条会红）', () => {
+    // 「对账单发您邮箱了，三个结算期一共386,000。」22 个字，12px 字号约 264px；
+    // 加上右栏左右内边距，360 是它落在两行内的下限
+    expect(defaultMetaWidth(false)).toBeGreaterThanOrEqual(360)
   })
 
   it('拖拽期间只更新宽度，pointerup 才落盘', () => {
