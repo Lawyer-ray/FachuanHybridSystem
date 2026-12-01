@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 
 import { AppNavbar } from '@/components/shared/AppNavbar'
 import { PageErrorBoundary } from '@/components/shared/ErrorBoundary'
+import { DemoCuebarLazy } from '@/features/demo'
 import { CopilotPanelLazy, preloadAllRoutes, preloadRoute, whenIdle } from '../preload'
 import { bot, botSession, isBotPath, ROUTES } from '../paths'
 import { RouteFallback } from './route-fallback'
@@ -187,6 +188,12 @@ export function AppShell() {
           <Sparkles className="size-4" />
         </span>
       </button>
+
+      {/* 演示遥控条：只在演示模式（sessionStorage fachuan.demo）下渲染，
+          组件自己判空，未开启时返回 null、不占位、不打请求。 */}
+      <Suspense fallback={null}>
+        <DemoCuebarLazy />
+      </Suspense>
     </div>
   )
 }
