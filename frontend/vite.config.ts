@@ -3,6 +3,16 @@ import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react-swc"
 import { defineConfig } from "vitest/config"
 
+/**
+ * 端口与后端目标允许用环境变量覆盖，**默认值不变**（5090 → 8002）。
+ *
+ * 为什么要这一步：诉讼线演示要跟日常开发栈并行跑（演示库 fachuan_demo 在 8003，
+ * 前端在 5091），否则演到一半有人开了 dev 栈就会互踢端口。默认值仍是 5090/8002，
+ * 不影响任何人现有习惯。
+ */
+const DEV_PORT = Number(process.env.VITE_PORT ?? 5090)
+const API_TARGET = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:8002'
+
 export default defineConfig({
   test: {
     globals: true,
@@ -141,7 +151,7 @@ export default defineConfig({
     // "::" = 双栈监听（IPv6 + IPv4），外网可用 IPv6 直连
     // http://[2409:...]:5090 ；若只想 IPv4 改回 "0.0.0.0"
     host: "::",
-    port: 5090,
+    port: DEV_PORT,
     open: true,
     strictPort: false,
     // Cloudflare Tunnel 外网访问经 app.xlaw.top 进来，Vite 8 默认拒绝非
@@ -149,13 +159,13 @@ export default defineConfig({
     allowedHosts: ["app.xlaw.top", "mac.xlaw.top"],
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8002',
+        target: API_TARGET,
         changeOrigin: true,
       },
       // 后端 media（文书识别预览等）：相对链接 /media/... 由前端渲染（iframe/img），
       // 不代理会打到 Vite SPA 兜底路由被重定向回首页
       '/media': {
-        target: 'http://127.0.0.1:8002',
+        target: API_TARGET,
         changeOrigin: true,
       },
       // 社交登录：授权页/回调走 Django View，需与后端同源才能带 session cookie
@@ -165,7 +175,7 @@ export default defineConfig({
       // key 是**前缀匹配**，写成 '/social' 会把前端路由 /social-callback 也转发给
       // Django，导致回调页 404。
       '^/social/': {
-        target: 'http://127.0.0.1:8002',
+        target: API_TARGET,
         changeOrigin: true,
       },
     },
