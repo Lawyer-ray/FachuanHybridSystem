@@ -8,6 +8,7 @@ Contracts App Admin模块主文件
 from .archive_classification_rule_admin import ArchiveClassificationRuleAdmin
 from .client_payment_admin import ClientPaymentRecordAdmin
 from .contract_admin import ContractAdmin
+from .contract_log_admin import ContractLogAdmin
 from .contract_oa_backfill_bot_admin import ContractOaBackfillBotAdmin
 from .contractpayment_admin import ContractPaymentAdmin, ContractPaymentInline
 from .invoice_intake_admin import InvoiceIntakeAdmin
@@ -21,6 +22,7 @@ __all__ = [
     "ArchiveClassificationRuleAdmin",
     "ClientPaymentRecordAdmin",
     "ContractAdmin",
+    "ContractLogAdmin",
     "ContractOaBackfillBotAdmin",
     "ContractPaymentAdmin",
     "ContractPaymentInline",

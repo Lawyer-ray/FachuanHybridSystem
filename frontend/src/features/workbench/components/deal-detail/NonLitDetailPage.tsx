@@ -17,12 +17,15 @@ import { PhaseListCard } from './PhaseListCard'
 import { ContractFolderSection } from './ContractFolderSection'
 import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
 import { ClientUploadCard } from './ClientUploadCard'
+import { useContractLogs } from './use-contract-logs'
+import { byDateDescThenTitle } from './service-items'
+import { ServiceLogDialog } from './ServiceLogDialog'
 import { useServiceItems } from './use-service-items'
 import { useSpecialPhases } from './use-special-phases'
 import { listFolderEntries } from '../../api'
 import { NonLitDetailDialogs } from './NonLitDetailDialogs'
 import { NonLitTermBar } from './NonLitTermBar'
-import { soonToast, useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
+import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
 import { usePhaseFileActions } from './use-phase-file-actions'
 import { Card, DetailError, RailSection } from './ui'
@@ -74,6 +77,8 @@ export function NonLitDetailPage() {
     return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
   }, [])
   const [payOpen, setPayOpen] = useState(false)
+  /** 「记事项」弹窗（常法：写一条日志 + 可选的往来素材） */
+  const [logOpen, setLogOpen] = useState(false)
   /** 新增期限弹窗（非诉没有案件卡，期限一律挂合同） */
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   /** 新建下一程序案件（非诉项目通常没有阶段，只有数据漂移时才会出现这一行） */
@@ -116,7 +121,15 @@ export function NonLitDetailPage() {
   const markDirty = doc.markDirty
 
   const svc = useServiceItems('contract', deal?.id ?? null, { sourceSubpath: manualSource })
-  const serviceItems = svc.items
+  /**
+   * 事务（往来）= 一条日志（与诉讼的 CaseLog 同构）。它与目录派生的事项**并列**：
+   * 目录是「有产的活」，日志是「记的一笔」——两者都要进事项流，按日期倒序混排。
+   */
+  const cl = useContractLogs(deal?.id ?? null)
+  const serviceItems = useMemo(
+    () => [...cl.items, ...svc.items].sort(byDateDescThenTitle),
+    [cl.items, svc.items],
+  )
   /**
    * 专项服务：阶段树 + 交付物（54 号原型脊椎）。两类非诉都调它（就是两次读请求），
    * 但只有专项页渲染——放在组件顶层是为了让分流不靠条件 Hook。
@@ -286,9 +299,20 @@ export function NonLitDetailPage() {
             }
             loadFiles={(subpath) => listFolderEntries('contract', deal.id, subpath).then((r) => r.files ?? [])}
             onOpenDeliverable={(f) => setPicked(f)}
-            onAdd={() => soonToast('记服务事项')}
+            onAdd={() => setLogOpen(true)}
           />
         )}
+
+        {/* 记事项：一条日志 + 可选的往来素材（落进合同根的「邮件往来」，不建办案目录） */}
+        <ServiceLogDialog
+          open={logOpen}
+          onOpenChange={setLogOpen}
+          saving={cl.saving}
+          onSubmit={(input) => {
+            setLogOpen(false)
+            void cl.add(input)
+          }}
+        />
 
         {next && (
           <Card>

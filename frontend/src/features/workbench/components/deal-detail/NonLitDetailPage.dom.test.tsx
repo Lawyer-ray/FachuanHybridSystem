@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
     saveStages: vi.fn(),
   },
   svc: { items: [] as unknown[], sourceSubpath: '3-办案', candidates: [] as unknown[], isLoading: false },
+  cl: { items: [] as unknown[], logs: [] as unknown[], isLoading: false, saving: false, add: vi.fn() },
   netWidth: 1440,
   toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
   termBar: vi.fn(),
@@ -61,6 +62,7 @@ vi.mock('./use-deal-detail-page', () => ({
   useDealCopilotContext: vi.fn(),
 }))
 vi.mock('./use-service-items', () => ({ useServiceItems: () => h.svc }))
+vi.mock('./use-contract-logs', () => ({ useContractLogs: () => h.cl }))
 vi.mock('./use-special-phases', () => ({ useSpecialPhases: () => h.special }))
 vi.mock('./use-net-width', () => ({
   useNetWidth: () => h.netWidth,
@@ -219,6 +221,7 @@ beforeEach(() => {
     saveStages: vi.fn(),
   }
   h.svc = { items: [], sourceSubpath: '3-办案', candidates: [], isLoading: false }
+  h.cl = { items: [], logs: [], isLoading: false, saving: false, add: vi.fn() }
   h.netWidth = 1440
 })
 
@@ -386,6 +389,15 @@ describe('NonLitDetailPage · 右栏与下一程序', () => {
   it('没有 next 时不渲染「下一程序」', () => {
     renderPage()
     expect(screen.queryByText('下一程序')).toBeNull()
+  })
+
+  it('常法「＋记事项」打开记事项弹窗（写一条日志，不建办案目录）', async () => {
+    h.page = basePage({ deal: deal({ caseType: 'advisor' }) })
+    renderPage()
+    act(() => h.svcStream.mock.calls[0]![0].onAdd())
+    expect(await screen.findByText('记事项')).toBeTruthy()
+    // 文案要说清落点：往来进「邮件往来」，产物才放办案
+    expect(screen.getByText(/放进合同根下的「邮件往来」/)).toBeTruthy()
   })
 })
 
