@@ -401,6 +401,76 @@ class DemoLitigationService:
             "folder_path": str(final_pdf.parent),
         }
 
+    def build_complaint_docx(self) -> Path:
+        """生成一份《民事起诉状》.docx，格式对齐律所真实出稿（见 /Users/.../test 里的样张）。
+
+        为什么要真生成文件而不是在面板里摆一段文字：第 5 站的论点是「AI 起草完直接出稿」。
+        一段写在气泡里的文字证明不了「出稿」，一份能下载、能打开的 .docx 才能。
+        版式照律所现用的传统起诉状：标题 → 当事人（含地址/信用代码）→ 诉讼请求（编号）
+        → 事实与理由（编号 + 分段）→ 此致法院 → 具状人 + 日期。
+
+        边界：这是**演示库**里的文书生成（`ensure_demo_db()` 先挡一道），数据取自本演示
+        案件的真实金额与当事人；它复刻的是版式，不走律所的 DocumentTemplate 填槽管线
+        （演示库里没有那套模板与规格）。
+        """
+        from docx import Document
+        from docx.shared import Pt
+
+        self.ensure_demo_db()
+        out_path = (
+            Path(settings.MEDIA_ROOT)
+            / "demo_drafts"
+            / f"传统起诉状（恒晟五金诉雅居家具）V1_{timezone.localdate():%Y%m%d}.docx"  # privacy-allow
+        )
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        doc = Document()
+        style = doc.styles["Normal"]
+        style.font.name = "宋体"
+        style.font.size = Pt(12)
+
+        doc.add_heading("民事起诉状", level=1)
+        for line in (
+            "原告：广州恒晟五金制品有限公司",  # privacy-allow
+            "地址：广州市黄埔区永和街新业路26号（住所申报）",  # privacy-allow
+            "统一社会信用代码：91440101MA5XXXXXXX",  # privacy-allow
+            "被告：佛山市顺德区雅居家具制造有限公司",  # privacy-allow
+            "地址：佛山市顺德区乐从镇罗沙工业区兴业三路11号",  # privacy-allow
+            "统一社会信用代码：91440606MA5XXXXXXX",  # privacy-allow
+        ):
+            doc.add_paragraph(line)
+
+        doc.add_paragraph("诉讼请求：")
+        for line in (
+            "一、判令被告向原告支付拖欠货款本金人民币348,000.00元；",
+            "二、判令被告向原告支付逾期付款违约金暂计人民币26,928.87元（以348,000.00元为基数，"
+            "自2026年6月20日起按日万分之五计算至实际清偿之日止，暂计至2026年11月24日）；",
+            "三、判令本案诉讼费、保全费由被告负担。",
+            "以上暂合计人民币374,928.87元。",
+        ):
+            doc.add_paragraph(line)
+
+        doc.add_paragraph("事实与理由：")
+        for line in (
+            "一、双方存在真实的买卖合同关系",
+            "2025年12月，原告与被告签订《五金配件采购合同》（编号 HS-YJ-2025-0063），约定由原告向被告"
+            "供应滑轨、铰链等五金配件，月结60天付款，逾期按日万分之五计收违约金。原告已按约完成全部"
+            "6批次交付，并开具3张增值税专用发票，价税合计386,000.00元。",
+            "二、被告已对账确认欠款，仅支付30,000.00元",
+            "2026年5月22日，被告通过微信对账确认三个结算期欠款合计386,000.00元（第33页第6行）；"
+            "此后双方签订《质量折让协议》，被告以质量异议为由折让8,000.00元；2026年6月28日被告"
+            "支付30,000.00元，其余款项经多次催告至今未付，尚欠本金348,000.00元。",
+            "综上，为维护原告的合法权益，特向贵院提起诉讼，恳请依法判如所请。",
+        ):
+            doc.add_paragraph(line)
+
+        doc.add_paragraph("此致")
+        doc.add_paragraph("广州市黄埔区人民法院")
+        doc.add_paragraph("具状人：广州恒晟五金制品有限公司")  # privacy-allow
+        doc.add_paragraph(f"{timezone.localdate():%Y年%m月%d日}")
+        doc.save(str(out_path))
+        return out_path
+
     def _get_archive_dir(self, contract: Any) -> Path | None:
         from apps.contracts.models.folder_binding import ContractFolderBinding
 

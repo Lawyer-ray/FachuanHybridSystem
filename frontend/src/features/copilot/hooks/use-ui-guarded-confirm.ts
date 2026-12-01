@@ -149,8 +149,19 @@ function createGuardedConfirmHost(): GuardedConfirmHost {
 
   const dispose = (): void => {
     finish(false)
-    root.unmount()
+    /**
+     * 卸载要**延后一拍**。
+     *
+     * StrictMode 的「挂载 → 清理 → 再挂载」会把 dispose 安排在 React 正在渲染/提交的
+     * 同一拍里；此时同步 `root.unmount()` 会打出
+     * 「Attempted to synchronously unmount a root while React was already rendering」——
+     * 面板一开一关就冒一条红色 console.error，演示巡检的「零报错」直接挂掉
+     * （实测：⌘J 正常开面板也会触发，与演示脚本无关）。
+     * 延后到下一个宏任务，root 与容器都还是自己的那一份，卸载语义不变。
+     */
+    // 容器可以立刻摘掉（摘 DOM 不触碰 React 的渲染相位），只有 root.unmount() 要延后
     container.remove()
+    window.setTimeout(() => root.unmount(), 0)
   }
 
   root.render(null)

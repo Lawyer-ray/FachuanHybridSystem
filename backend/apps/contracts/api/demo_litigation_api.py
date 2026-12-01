@@ -78,3 +78,17 @@ def preview_final_archive_pdf(request: HttpRequest) -> FileResponse:
     response["Content-Disposition"] = f"inline; filename*=UTF-8''{encoded_name}"
     response["X-Content-Type-Options"] = "nosniff"
     return response
+
+
+@router.get("/draft-doc", auth=JWTOrSessionAuth())
+def download_demo_draft_doc(request: HttpRequest) -> FileResponse:
+    """下载演示起草的《民事起诉状》.docx（真实生成、可打开、可再编辑）。"""
+    service = DemoLitigationService()
+    docx_path = service.build_complaint_docx()
+    response = FileResponse(
+        docx_path.open("rb"),
+        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    response["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(docx_path.name)}"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response

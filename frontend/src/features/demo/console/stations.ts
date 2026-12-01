@@ -6,7 +6,8 @@
  * 2. ② 新建与利冲：**预处理页上**开真 `NewProjectDialog` `/material-prep/{packId}?demoAction=new-project`
  *    （项目名逐字填 → 自动拆当事人/案由 → 实时利冲 → 半风险 18,000+10%）
  * 3. ③ 合同与OA：真后端生成委托代理合同 + 律所 OA 立案 mock + 真 `/projects?oaBot=1` 每日案号回填机器人
- * 4. ④ AI起草：法穿 SI Copilot 律师-AI 交互起草起诉状 / 计算表 / 保全申请书
+ * 4. ④ AI 起草：**真实项目页 + 真实 AI 助手侧栏**（`/projects/{contractId}?demoCopilot=draft`）：
+ *    四个 agent 同题并答 → 合成合议 → 出稿《民事起诉状》.docx
  * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 + P33 第 6 行行级回源
  * 6. ⑥ 回传验真：真 `/material-prep?demoOpenVerify=1` 邮箱回传红标弹窗 + 15P vs 14P 六缺陷对比与四路合议
  * 7. ⑦ 一张网立案：真 `/bank-litigation/{caseId}?demoSection=court` + 1:1 真实代码一张网 6 步预览页（不代点提交）
@@ -203,11 +204,11 @@ export const DEMO_STEPS: DemoStep[] = [
     stepNo: 5,
     id: 'ai-drafting-stage',
     stationId: 'drafting',
-    title: '律师与 AI 交互起草起诉状 / 计算表 / 保全',
-    cue: '律师和法穿 SI Copilot 多轮交互，直接引用预处理 P1/P33/P38 坐标生成起诉状、计算明细表与保全申请书。',
-    action: 'reveal',
+    title: '真实项目页 + AI 助手：四路同题并答 → 合议 → 出稿',
+    cue: '在真实项目页唤起右侧 AI 助手：四个 agent 同题并答（要件/证据/金额/格式），随后合成一份合议意见并出稿。',
+    action: 'goto',
     seconds: 22,
-    subview: 'drafting',
+    routeTemplate: '/projects/{contractId}?demoCopilot=draft',
   },
   // ⑤ 证据清单 + 精准回源某一行
   {

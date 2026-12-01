@@ -22,6 +22,11 @@ export const DemoLivePageLazy = lazy(() => preloadDemoLivePage().then((m) => ({ 
 
 /** 全局演示遥控条：step 模式下挂在 AppShell 上，跟着真页面走 */
 export const DemoCuebarLazy = lazy(() => import('./console/DemoCuebar').then((m) => ({ default: m.DemoCuebar })))
+/** 第 5 步：在真实项目页上唤起真实 AI 助手并注入脚本化的一轮对话（详见组件头注释） */
+export const CopilotDraftSeedLazy = lazy(() =>
+  import('./console/CopilotDraftSeed').then((m) => ({ default: m.CopilotDraftSeed })),
+)
+
 
 /** 全局 4:50 悬浮倒计时：全站所有页面右下角常驻（可隐藏 + 空格模式） */
 export const DemoCountdownOverlayLazy = lazy(() =>
