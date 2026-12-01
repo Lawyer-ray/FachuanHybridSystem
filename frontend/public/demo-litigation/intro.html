@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>广东省律师AI技能大赛 · 法穿 SI Copilot</title>
+<style>
+  :root{
+    --bg:#ffffff; --surface:#fafafa; --surface2:#f4f4f5;
+    --line:#e4e4e7; --fg:#18181b; --dim:#52525b; --faint:#a1a1aa;
+    --gold:#b45309; --gold-bg:#fef3c7;
+    --mono:"SF Mono","Menlo","Consolas","PingFang SC",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:#e9e9ec;display:flex;align-items:center;justify-content:center;
+    font-family:-apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
+    color:var(--fg);-webkit-font-smoothing:antialiased;
+  }
+  #stage{
+    width:1280px;height:720px;background:var(--bg);position:relative;overflow:hidden;
+    border-radius:10px;box-shadow:0 18px 60px rgba(24,24,27,.14),0 2px 8px rgba(24,24,27,.08);
+    outline:1px solid var(--line);padding:56px 72px;display:flex;flex-direction:column;
+    transform-origin:center center;
+  }
+  .kicker{font-family:var(--mono);font-size:14px;letter-spacing:.06em;color:var(--gold);display:flex;align-items:center;gap:10px}
+  .kicker::before{content:"";width:26px;height:2px;background:var(--gold)}
+  h1{font-size:64px;line-height:1.05;letter-spacing:-.03em;font-weight:700;margin-top:22px}
+  .sub{margin-top:14px;font-size:19px;color:var(--dim)}
+  .rule{height:1px;background:var(--line);margin:30px 0 26px}
+  .lead{font-size:22px;line-height:1.7;color:var(--fg);max-width:760px}
+  .lead b{background:linear-gradient(transparent 62%,var(--gold-bg) 62%)}
+  .team{display:flex;gap:14px;margin-top:30px}
+  .member{
+    flex:1;border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--surface);
+  }
+  .member .name{font-size:22px;font-weight:650;letter-spacing:-.01em}
+  .member .firm{margin-top:6px;font-size:14px;color:var(--dim)}
+  .member .role{margin-top:10px;font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--gold)}
+  .bottom{margin-top:auto;display:flex;align-items:flex-end;gap:24px}
+  .squad{font-family:var(--mono);font-size:12px;letter-spacing:.16em;color:var(--faint)}
+  .squad b{display:block;font-family:-apple-system,"PingFang SC";font-size:17px;letter-spacing:0;color:var(--fg);margin-top:4px}
+  .cta{
+    margin-left:auto;display:inline-flex;align-items:center;gap:12px;text-decoration:none;
+    background:var(--fg);color:#fff;border-radius:999px;padding:16px 30px;font-size:19px;font-weight:600;
+    transition:transform .16s ease,opacity .16s ease;
+  }
+  .cta:hover{transform:translateY(-1px);opacity:.92}
+  .cta span.arrow{font-size:22px}
+  .hint{margin-top:14px;text-align:right;font-size:12.5px;color:var(--faint)}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="kicker">广东省律师AI技能大赛</div>
+
+  <h1>法穿 SI Copilot</h1>
+  <div class="sub">一线执业律师主导研发 · 源码公开 · 私有化部署 · 数据自持</div>
+
+  <div class="rule"></div>
+
+  <p class="lead">
+    律师的一天被切成三段互不相通的工作——<b>收材料、办案件、归档</b>。<br />
+    同一份信息要在律所 OA、法院平台、自己的文件夹里各录一遍。<br />
+    我们把它接成一条线，按「要不要打官司」分成两条主线。
+  </p>
+
+  <div class="team">
+    <div class="member">
+      <div class="name">黄崧</div>  <!-- privacy-allow -->
+      <div class="firm">北京金诚同达（广州）律师事务所</div>  <!-- privacy-allow -->
+      <div class="role">产品 / 架构 / 后端</div>
+    </div>
+    <div class="member">
+      <div class="name">许园园</div>  <!-- privacy-allow -->
+      <div class="firm">北京市天元（广州）律师事务所</div>  <!-- privacy-allow -->
+      <div class="role">业务 / 评测 / 场景</div>
+    </div>
+  </div>
+
+  <div class="bottom">
+    <div class="squad">队伍<b>法穿开源派</b></div>
+    <div style="flex:1"></div>
+    <div>
+      <a class="cta" href="/demo/litigation">进入演示 <span class="arrow">→</span></a>
+      <div class="hint">接下来 4 分 30 秒，你看到的是这台机器上真跑的系统，不是录屏</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // 投屏自适应：1280×720 舞台按窗口等比缩放（与旧版演示同一套做法）
+  (function () {
+    var stage = document.getElementById('stage')
+    function fit() {
+      var s = Math.min(window.innerWidth / 1280, window.innerHeight / 720)
+      stage.style.transform = 'scale(' + s + ')'
+    }
+    fit()
+    window.addEventListener('resize', fit)
+  })()
+</script>
+</body>
+</html>

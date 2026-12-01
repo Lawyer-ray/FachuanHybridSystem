@@ -258,3 +258,111 @@ class TestMergeContinuationSegments:
         assert segment_merge.merge_continuation_segments([], {}) == []
         one = [_Seg(1, 3, "x", "a.pdf")]
         assert segment_merge.merge_continuation_segments(one, {}) == one
+
+
+class TestMergeAttachmentSegments:
+    """随附件合并：风险告知书这类「签合同时一并签的附件」要并回主件。
+
+    真实背景：36 页律师资料快件（客户寄回签章原件），LLM 切成
+    p1-7 代理合同 / p8-10 风险告知书 / p11 监督卡，三份副本因此出现 7/8/7 三种页数。
+    代理合同与风险告知书是同一份材料，监督卡是独立文书。
+    """
+
+    def test_合同与随后的风险告知书合并(self) -> None:
+        segs = [
+            _Seg(1, 7, "unrecognized", "诉讼_仲裁_案件专项代理合同.pdf", 0),
+            _Seg(8, 10, "unrecognized", "民事诉讼风险告知书.pdf", 1),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert len(merged) == 1
+        assert (merged[0].page_start, merged[0].page_end) == (1, 10)
+        # 沿用主件名字：卷宗习惯是一份合同一份文件，附件在里面
+        assert merged[0].filename == "诉讼_仲裁_案件专项代理合同.pdf"
+
+    def test_监督卡独立成段不并(self) -> None:
+        """监督卡是独立文书，不是合同的随附件（用户明确要求单独一份）。"""
+        segs = [
+            _Seg(1, 7, "unrecognized", "诉讼_仲裁_案件专项代理合同.pdf", 0),
+            _Seg(8, 10, "unrecognized", "民事诉讼风险告知书.pdf", 1),
+            _Seg(11, 11, "unrecognized", "律师办案服务质量监督卡.pdf", 2),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert [(item.page_start, item.page_end) for item in merged] == [(1, 10), (11, 11)]
+
+    def test_三份副本各自并成十页(self) -> None:
+        """实测三份副本的切分不一致（7+3 / 8+2 / 7+3），合并后应齐整成三份十页。"""
+        segs = [
+            _Seg(1, 8, "unrecognized", "诉讼_仲裁_案件专项代理合同.pdf", 0),
+            _Seg(9, 10, "unrecognized", "民事诉讼风险告知书.pdf", 1),
+            _Seg(11, 17, "unrecognized", "诉讼_仲裁_案件专项代理合同.pdf", 2),
+            _Seg(18, 20, "unrecognized", "民事诉讼风险告知书.pdf", 3),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert [(item.page_start, item.page_end) for item in merged] == [(1, 10), (11, 20)]
+
+    def test_页不相邻不并(self) -> None:
+        """中间隔着别的材料（p8-9）时不能把附件跨过它并进合同。"""
+        segs = [
+            _Seg(1, 7, "unrecognized", "诉讼_仲裁_案件专项代理合同.pdf", 0),
+            _Seg(8, 9, "unrecognized", "律师办案服务质量监督卡.pdf", 1),
+            _Seg(10, 12, "unrecognized", "民事诉讼风险告知书.pdf", 2),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert len(merged) == 3
+
+    def test_授权委托书在前时不并(self) -> None:
+        """授权委托书不是「主件」：风险告知书跟在它后面时不能当成它的附件。"""
+        segs = [
+            _Seg(1, 3, "authorization_materials", "授权委托书.pdf", 0),
+            _Seg(4, 6, "unrecognized", "民事诉讼风险告知书.pdf", 1),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert len(merged) == 2
+
+    def test_两份不同合同相邻不并(self) -> None:
+        """两条规则都要求名字成对，绝不是「相邻就并」或「同名就并」。"""
+        segs = [
+            _Seg(1, 5, "unrecognized", "诉讼_仲裁_案件专项代理合同.pdf", 0),
+            _Seg(6, 9, "unrecognized", "法律服务委托合同.pdf", 1),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert len(merged) == 2
+
+    def test_合并继承更差的复核标记与更低置信度(self) -> None:
+        segs = [
+            _Seg(1, 7, "unrecognized", "委托代理合同.pdf", 0, confidence=0.95, review_flag="normal"),
+            _Seg(8, 10, "unrecognized", "民事诉讼风险告知书.pdf", 1, confidence=0.4, review_flag="low_confidence"),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert merged[0].confidence == 0.4
+        assert merged[0].review_flag == "low_confidence"
+
+    def test_合并后重排序号(self) -> None:
+        segs = [
+            _Seg(1, 7, "unrecognized", "委托代理合同.pdf", 0),
+            _Seg(8, 10, "unrecognized", "民事诉讼风险告知书.pdf", 1),
+            _Seg(11, 11, "party_identity", "身份证.pdf", 2),
+        ]
+
+        merged = segment_merge.merge_attachment_segments(segs)
+
+        assert [item.order for item in merged] == [0, 1]
+
+    def test_空与单段原样返回(self) -> None:
+        assert segment_merge.merge_attachment_segments([]) == []
+        one = [_Seg(1, 3, "unrecognized", "代理合同.pdf")]
+        assert segment_merge.merge_attachment_segments(one) == one

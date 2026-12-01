@@ -68,6 +68,41 @@ frontend: ## 启动前端开发服务器（Vite，热重载，端口 5090）
 backend: ## 启动后端开发服务器（Uvicorn，热重载，默认端口 8002，可用 PORT=8003 覆盖）
 	cd backend && $(MAKE) run-dev
 
+# ── 诉讼线演示栈（独立库 + 独立端口：前端 5092 → 后端 8004）──────────────
+# 为什么要单独一套：演示要跟日常开发栈并行跑（dev 栈仍占 5090/8002），
+# 且演示数据在独立库 fachuan_demo 里，演完一条命令重建，不碰工作库。
+# 三个变量都可用环境覆盖，例如 `make demo-backend DEMO_PORT=8013`。
+DEMO_DB ?= fachuan_demo
+DEMO_PORT ?= 8004
+DEMO_WEB_PORT ?= 5092
+# 演示栈必须与 dev / 公网栈**完全隔离**，否则会互相抢活：
+#   · Q_CLUSTER.name 由 SECRET_KEY 派生 —— 共用 Redis db0 时两个 worker 会抢同一批任务，
+#     prod worker 可能拿走 demo 的任务、跑在 prod 库上（反之亦然）；
+#   · SystemConfig 有缓存 —— 共用 cache 时 demo 改配置会立刻影响 prod。
+# 所以演示栈整体切到 Redis db15，并显式给队列改名（双保险）。
+DEMO_ENV = DB_NAME=$(DEMO_DB) REDIS_URL=redis://127.0.0.1:6379/15 DJANGO_Q_CLUSTER_NAME=fachuan_demo
+
+demo: ## 打印演示栈的启动顺序（三个前台进程，各开一个终端）
+	@echo "$(GREEN)诉讼线演示栈$(NC)：前端 $(DEMO_WEB_PORT) → 后端 $(DEMO_PORT) → 库 $(DEMO_DB)"
+	@echo "  终端 1：make demo-seed       # 预置演示数据（幂等；RESET=1 才清库重建）"
+	@echo "  终端 2：make demo-backend    # 后端 runserver $(DEMO_PORT)，连 $(DEMO_DB)"
+	@echo "  终端 3：make demo-worker     # django-q worker（⑥ 送达必须：同步/桥接/微信投递都是异步任务）"
+	@echo "  终端 4：make demo-frontend   # Vite $(DEMO_WEB_PORT)，/api 代理到 $(DEMO_PORT)"
+	@echo "  开场页：http://localhost:$(DEMO_WEB_PORT)/demo-litigation/intro.html"
+	@echo "  账号：黄崧 / 1234qwer（登录框填用户名）"  # privacy-allow
+
+demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；仅库名以 _demo 结尾允许）
+	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py seed_demo_litigation $(if $(RESET),--reset,)
+
+demo-backend: ## 启动演示后端（Uvicorn，端口 8004，库 fachuan_demo）
+	cd backend && $(DEMO_ENV) PORT=$(DEMO_PORT) $(MAKE) run-dev
+
+demo-worker: ## 启动演示 worker（django-q；⑥ 送达的同步/桥接/微信投递全靠它）
+	cd backend && $(DEMO_ENV) $(MAKE) qcluster-dev
+
+demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004）
+	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev
+
 # ── 共享 MCP 运维（agent 的工具面，:8011；改了 mcp_server 工具后必跑 mcp）──
 mcp: ## 重启共享 MCP：杀旧拉新 + 工具面核对（改 mcp_server 代码后必跑，否则模型拿到旧工具面且无报错）
 	@bash scripts/shared_mcp.sh restart

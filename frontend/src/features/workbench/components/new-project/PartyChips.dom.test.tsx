@@ -9,7 +9,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('./ConflictPanel', () => ({
+vi.mock('../ConflictPanel', () => ({
   ConflictBadge: ({ name }: { name: string }) => <span data-testid="conflict-badge">{name}</span>,
 }))
 
@@ -79,7 +79,7 @@ describe('PartyChips', () => {
     await waitFor(() => expect(onClientCreated).toHaveBeenCalledWith({ id: 11, name: '张三', partyName: '张三' }))
   })
 
-  it('单位建档：必须选中一条企业，名称取企业信息', async () => {
+  it('法人建档：必须选中一条企业，名称取企业信息', async () => {
     const hit: CompanyHit = { company_id: '1', company_name: '某乙有限公司', phone: '000' }
     const onCreateClient = vi.fn().mockResolvedValue({ id: 12, name: '某乙有限公司' })
     const onSearchCompany = vi.fn().mockResolvedValue([hit])
@@ -95,7 +95,7 @@ describe('PartyChips', () => {
     )
 
     fireEvent.click(screen.getByLabelText('给「张三」建档'))
-    fireEvent.click(screen.getByText('单位'))
+    fireEvent.click(screen.getByText('法人'))
     fireEvent.click(screen.getByText('查企业'))
 
     await waitFor(() => expect(onSearchCompany).toHaveBeenCalledWith('张三'))
@@ -121,7 +121,7 @@ describe('PartyChips', () => {
     )
 
     fireEvent.click(screen.getByLabelText('给「张三」建档'))
-    fireEvent.click(screen.getByText('单位'))
+    fireEvent.click(screen.getByText('法人'))
     fireEvent.click(screen.getByText('查企业'))
 
     expect(await screen.findByText(/网关超时/)).toBeTruthy()

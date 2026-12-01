@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { parseISO } from 'date-fns'
 import { ChevronRight } from 'lucide-react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { CardHead } from '@/components/shared/CardHead'
@@ -12,7 +12,6 @@ import {
 } from '@/components/ui/context-menu'
 import { PANEL } from '@/components/shared/panel-styles'
 import { useToday } from '@/hooks/use-today'
-import { todayKey } from '@/lib/date'
 import { cn } from '@/lib/utils'
 import {
   AUTOMATION_REPORTS_KEY,
@@ -21,38 +20,21 @@ import {
   ackAutomationReport,
   fetchAutomationReports,
   type AutomationReport,
-  type AutomationReportLevel,
 } from '../api'
+import { levelDot, reportDayLabel } from '../report-display'
+import { AutomationReportDrawer } from './AutomationReportDrawer'
 
 /** 最多显示几行。首页第 4 块内容，超过就只报数，不允许它把侧栏撑长 */
 const MAX_ROWS = 3
 
-/** 调门 → 行首圆点配色：info 灰 / attention 琥珀 / error 红 */
-const LEVEL_DOT: Record<AutomationReportLevel, string> = {
-  info: 'bg-muted-foreground/40',
-  attention: 'bg-status-yellow',
-  error: 'bg-status-red',
-}
-
-/** 后端将来新增档位时别让圆点凭空消失，按 info 画（故入参按 string 收） */
-function levelDot(level: string): string {
-  return LEVEL_DOT[level as AutomationReportLevel] ?? LEVEL_DOT.info
-}
-
 /**
- * 汇报日期 → 「今天 / 昨天 / 11月28日」。
+ * 这条汇报里有没有「材料清单」——有就开抽屉（一行根本列不下几份材料）。
  *
- * 不用 `@/lib/format` 的 friendlyTime：它的口径是「今天 09:30」，而 report_date 是**日期**
- * （无时刻，parseISO 得本地零点），拼出来是「今天 00:00」，看着像凌晨跑的。
- * 这里只到天；今天/昨天的判定与首页其余部分同源（`@/lib/date` 的 dateKey 口径）。
+ * 两种都算：`download`（材料预处理那条路，带单段下载直链）与 `material`
+ * （邮箱回传件那条路，文件已经在卷宗里，只列名字与落位）。
  */
-function reportDayLabel(reportDate: string, today: Date): string {
-  const yesterday = new Date(today)
-  yesterday.setDate(today.getDate() - 1)
-  if (reportDate === todayKey(today)) return '今天'
-  if (reportDate === todayKey(yesterday)) return '昨天'
-  const d = parseISO(reportDate)
-  return Number.isNaN(d.getTime()) ? reportDate : `${d.getMonth() + 1}月${d.getDate()}日`
+function hasMaterialItems(report: AutomationReport): boolean {
+  return report.items.some((item) => item.kind === 'download' || item.kind === 'material')
 }
 
 /**
@@ -65,13 +47,19 @@ function reportDayLabel(reportDate: string, today: Date): string {
  *
  * ## 一行 = 一条汇报
  * 后端口径是「一天一台机器一条」，所以行 = 汇报：`机器人 · 日期` + 一句话结论。
- * 点行先发已读回执（**不 await、失败静默**），再按 `items[0].href` 跳转——
- * 没有 href 的行点了只会被标已读，不跳页。
+ * 点行先发已读回执（**不 await、失败静默**），然后：
+ * - 这条汇报带**可下载文件**（扫描件拆分的产物）→ 开详情抽屉，逐份下载；
+ * - 否则按 `items[0].href` 跳转（老行为）；没有 href 的行点了只会被标已读。
+ *
+ * 为什么拆分的汇报不直接跳页：律师拿到汇报的第一需求是「把文件存下来」，
+ * 抽屉里一行一份、点了就下载；要逐份核对再走抽屉里的「打开拆分结果」。
  */
 export function AutomationReportsCard() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const today = useToday()
+  /** 当前展开详情的汇报（null = 抽屉关着） */
+  const [detail, setDetail] = useState<AutomationReport | null>(null)
   const { data, isLoading, isError } = useQuery({
     queryKey: AUTOMATION_REPORTS_KEY,
     queryFn: () => fetchAutomationReports(),
@@ -88,8 +76,18 @@ export function AutomationReportsCard() {
   const openRow = (r: AutomationReport) => {
     // 回执故意不 await：它只是顺带记一笔，慢或失败都不该把跳转拖住
     void ackAutomationReport(r.id).catch(() => {})
+    if (hasMaterialItems(r)) {
+      setDetail(r)
+      return
+    }
     const href = r.items[0]?.href
     if (href) void navigate(href)
+  }
+
+  /** 抽屉里的站内路由条目：先关抽屉再跳，否则回来时抽屉还盖着 */
+  const openPageFromDrawer = (href: string) => {
+    setDetail(null)
+    void navigate(href)
   }
 
   /**
@@ -156,9 +154,9 @@ export function AutomationReportsCard() {
             {/* 未读标记：行尾小蓝点。与行首的调门圆点分工不同（那是严重度，这是未读），
                 也不取红色——红色已被 error 档占住，两个红点会分不清哪个是出事 */}
             {r.is_unread && <span aria-hidden className="h-[5px] w-[5px] flex-none rounded-full bg-status-blue" />}
-            {/* 箭头 =「点进去有下一层」。只有真带 href 时才画：没目标却画箭头，
-                就是在承诺一个不存在的跳转（用户实测反馈「点不开呀」）。 */}
-            {r.items[0]?.href ? (
+            {/* 箭头 =「点进去有下一层」。只有真带目标时才画（路由条目或可下载文件）：
+                没目标却画箭头，就是在承诺一个不存在的跳转（用户实测反馈「点不开呀」）。 */}
+            {r.items[0]?.href || hasMaterialItems(r) ? (
               <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-none text-muted-foreground" />
             ) : null}
               </button>
@@ -175,6 +173,7 @@ export function AutomationReportsCard() {
           还有 {rest} 条
         </div>
       )}
+      <AutomationReportDrawer report={detail} onClose={() => setDetail(null)} onOpenPage={openPageFromDrawer} />
     </section>
   )
 }

@@ -296,6 +296,113 @@ def _worse_review_flag(left: Any, right: Any) -> str:
     return b if _REVIEW_FLAG_SEVERITY.get(b, 1) > _REVIEW_FLAG_SEVERITY.get(a, 1) else a
 
 
+# ── 随附件合并（附件跟着主件走）──────────────────────────────────────────────
+#
+# 为什么需要：续页合并只救「同类型 + 条款号连续推进」的被切开材料，救不了
+# **随附件**。实测一份 36 页的律师资料扫描件（客户/法院把签章原件快递回来）：
+#
+#   p1-7  诉讼_仲裁_案件专项代理合同   ← 合同正文 + 签署页
+#   p8-10 民事诉讼风险告知书            ← 签合同时一并签的附件
+#   p11   律师办案服务质量监督卡        ← 独立卡片，该单独成段
+#
+# 风险告知书与代理合同被切成两段，三份副本于是变成 7/8/7 三种页数——同一份材料
+# 在三份里切得不一样，律师分不清哪份是完整的。
+#
+# 为什么续页判据拦不住：这类附件首页是**新文件标题**（「民事诉讼风险告知书」），
+# 边界二审的 keep 判据（上一页有落款 + 下一页新标题）恰好把它们判成两份材料——
+# 所以必须在二审**之后**用一条单独的业务规则把它们并回去。
+#
+# 为什么看文件名而不看 segment_type：模板枚举里没有「风险告知书」，这类附件
+# 一律落 `unrecognized`，与主件同类型——按类型配只会把无关的两段也粘上。
+# 名字（`filename`，来自模型按页上标题写的 label）才是这段材料身份的稳定来源。
+
+#: 随附件的文书名特征：紧跟在主件后面、本身就是主件的一部分
+ATTACHMENT_DOC_KEYWORDS: tuple[str, ...] = (
+    "风险告知书",
+    "收费告知",
+    "收费标准",
+    "委托须知",
+    "代理须知",
+)
+
+#: 主件的文书名特征：上面那些附件只会跟在这些材料后面
+BUNDLE_MAIN_DOC_KEYWORDS: tuple[str, ...] = (
+    "代理合同",
+    "委托合同",
+    "委托协议",
+    "法律服务合同",
+    "民商事合同",
+)
+
+
+def _compact_doc_name(text: str) -> str:
+    """文书名归一：抹掉空白与下划线。
+
+    模型写的 label 先过了 `sanitize_upload_filename`：「诉讼/仲裁案件专项代理合同」
+    落库时已变成「诉讼_仲裁_案件专项代理合同」。关键字匹配靠子串仍能命中，
+    但人工改过的名字常带全角空格或下划线（「委托 代理合同」），不归一就会漏。
+    """
+    return re.sub(r"[\s_]+", "", str(text or ""))
+
+
+def _is_attachment_of(name: str, main_name: str) -> bool:
+    """后段（名字 `name`）是不是前段（名字 `main_name`）的随附件。"""
+    # 附件表只收「签合同时一并签的那几份」；把它扩到「告知书」这类泛词会把
+    # 法院的《受理案件告知书》也并进合同段。
+    attachment = _compact_doc_name(name)
+    owner = _compact_doc_name(main_name)
+    if not attachment or not owner:
+        return False
+    if not any(keyword in attachment for keyword in ATTACHMENT_DOC_KEYWORDS):
+        return False
+    return any(keyword in owner for keyword in BUNDLE_MAIN_DOC_KEYWORDS)
+
+
+def merge_attachment_segments(segments: list[Any]) -> list[Any]:
+    """把紧跟在主件后面的「随附件」并回主件（不改 page_start，只改 page_end）。
+
+    三条判据同时成立才合并：
+
+    1. **页相邻**：`current.page_start == prev.page_end + 1`（中间没有别的材料隔着）；
+    2. **后段是随附件**：名字命中 `ATTACHMENT_DOC_KEYWORDS`；
+    3. **前段是主件**：名字命中 `BUNDLE_MAIN_DOC_KEYWORDS`。
+
+    取向与续页合并相反：这条规则合并的是**已知成对**的主件/附件，不靠序号证据，
+    所以反过来更要守住边界——只看相邻、只看名字、只认固定几类附件，
+    绝不「同名就并」或「相邻就并」。监督卡、送达地址确认书这类独立文书不在附件表里，
+    它们会继续单独成段。
+
+    合并后**沿用主件名字**（卷宗习惯是一个合同一份文件，附件在里面），不另起新名。
+    页数上限沿用 `MAX_MERGED_PAGES`：主件的页数已接近上限时不再塞附件，宁可不合。
+    """
+    if len(segments) <= 1:
+        return list(segments)
+
+    merged: list[Any] = [segments[0]]
+    merges: list[tuple[int, int]] = []
+    for current in segments[1:]:
+        prev = merged[-1]
+        adjacent = int(current.page_start) == int(prev.page_end) + 1
+        pages = int(current.page_end) - int(prev.page_start) + 1
+        if (
+            adjacent
+            and pages <= MAX_MERGED_PAGES
+            and _is_attachment_of(getattr(current, "filename", ""), getattr(prev, "filename", ""))
+        ):
+            merged[-1] = _merged_draft(prev, current)
+            merges.append((int(prev.page_start), int(current.page_end)))
+            continue
+        merged.append(current)
+
+    if merges:
+        logger.info(
+            "pdf_split_attachments_merged",
+            extra={"before": len(segments), "after": len(merged), "merges": merges[:10]},
+        )
+
+    return [replace(item, order=index) for index, item in enumerate(merged)]
+
+
 # ── 边界二审（P2-9a）────────────────────────────────────────────
 #
 # 为什么需要它：序号判据只能救「条款号连续推进」的合同。实测最典型的

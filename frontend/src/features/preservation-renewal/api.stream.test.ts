@@ -28,7 +28,7 @@ describe('extractDraftStream', () => {
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
         if (i >= chunks.length) return controller.close()
-        controller.enqueue(chunks[i++])
+        controller.enqueue(chunks[i++]!)
       },
     })
     kyMock.post.mockResolvedValue(new Response(body, { status: 200 }))

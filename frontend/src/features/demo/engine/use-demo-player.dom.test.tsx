@@ -29,8 +29,8 @@ function setup(steps: Array<Record<string, unknown>>, opts: { actions?: Partial<
   return { ...hook, onSay }
 }
 
-async function runToEnd(result: { current: { start: () => Promise<void> } }) {
-  let running: Promise<void> | undefined
+async function runToEnd(result: { current: { start: () => unknown } }) {
+  let running: unknown
   act(() => {
     running = result.current.start()
   })
@@ -108,7 +108,7 @@ describe('useDemoPlayer', () => {
   it('目标不存在时进 error 态并说明缺谁', async () => {
     const { result } = setup([{ do: 'click', to: 'nope' }])
 
-    let running: Promise<void> | undefined
+    let running: unknown
     act(() => {
       running = result.current.start()
     })

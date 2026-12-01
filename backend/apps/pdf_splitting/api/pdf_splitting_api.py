@@ -247,9 +247,10 @@ class ArchiveToCaseFolderIn(BaseModel):
     segments: list[ArchiveSegmentIn]
     #: 文件名里的日期段（YYYYMMDD）；null/缺省取今天
     date: str | None = None
-    #: False = 副本**不落盘**，但仍出现在响应的 duplicates 里（调用方据此提示
-    #: 「另有 N 份未写入」）
-    write_duplicates: bool = True
+    #: 缺省 False = 一式三份的扫描件**只留正本**（律师口径：重复的材料只拿 1 份）。
+    #: 不落盘的副本仍出现在响应的 duplicates 里，并写进核对说明的「未归档条目」。
+    #: 显式传 True 才把第 2、3 份写进 `其余副本（第2、3份）/`。
+    write_duplicates: bool = False
 
 
 class ArchiveWrittenOut(BaseModel):

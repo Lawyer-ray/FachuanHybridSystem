@@ -150,8 +150,8 @@ function makeContract(over: Partial<ContractListItem> = {}): ContractListItem {
     total_invoiced: 0,
     unpaid_amount: null,
     contract_parties: [
-      { id: 1, contract: 7, client: 1, role: 'principal', role_label: '委托人', client_detail: clientBrief(1, '某银行', true) },
-      { id: 2, contract: 7, client: 2, role: 'opponent', role_label: '对方当事人', client_detail: clientBrief(2, '某公司', false) },
+      { id: 1, contract_id: 7, client_id: 1, role: 'principal', role_label: '委托人', client_detail: clientBrief(1, '某银行', true) },
+      { id: 2, contract_id: 7, client_id: 2, role: 'opponent', role_label: '对方当事人', client_detail: clientBrief(2, '某公司', false) },
     ],
     assignments: [{ id: 1, lawyer_id: 1, lawyer_name: '黄某', is_primary: true, order: 0 }],
     primary_lawyer: { id: 1, username: 'hs', real_name: '黄某', phone: '138', law_firm_name: '某律所' },

@@ -78,6 +78,10 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     reason: '演示场景页：数据全是虚构样例，且需要演示会话 sid',
   },
   {
+    key: 'demoLitigation',
+    reason: '诉讼线演示控制台：主持人的讲台（站导航 + 讲稿 + 外部系统 mock），只有演示素材',
+  },
+  {
     key: 'legacyAssistant',
     reason: 'Bot 页改名前的旧路径，只做 302 前转：AI 应直接去 /bot，不该把律师送到一个会又跳一次的地址',
   },

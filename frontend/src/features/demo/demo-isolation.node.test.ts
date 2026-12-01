@@ -56,7 +56,7 @@ describe('演示数据隔离', () => {
   })
 
   it('演示路由不会被 AI 导航打开', () => {
-    for (const path of [ROUTES.demo, ROUTES.demoCollab]) {
+    for (const path of [ROUTES.demo, ROUTES.demoCollab, ROUTES.demoLitigation]) {
       expect(pathForNavigate(path), path).toBeNull()
     }
   })

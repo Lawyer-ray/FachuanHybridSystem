@@ -1,0 +1,142 @@
+"""律所 OA 扫码登录会话（进程内单例）。
+
+═══ 这条链路解决什么 ═══
+利冲预查用的是**律师自己的 OA 登录态**（cookie 文件）。cookie 过期时后端只能回
+「没查成：OA 登录态已失效」——但这句话对律师没有可执行性：他既不知道去哪里登录，
+也不知道登录完要回来重查。于是把「拉起扫码登录窗口」做成一个可被界面调用的动作：
+点一下 → 后端开一个有头浏览器 → 扫企业微信 → cookie 落盘 → 界面自动重查。
+
+═══ 为什么是进程内单例 ═══
+浏览器窗口必须由**真正在跑登录的那个 worker** 持有，跨 worker 共享状态没有意义
+（另一个 worker 弹不出窗口）。同进程并发点两次不该开出两个浏览器，所以用互斥锁 +
+单线程收口；dev（uvicorn 单进程）与 gunicorn 单 worker 都成立，多 worker 时最多
+是「每个 worker 各有一个窗口」——比把这个状态塞进 Redis 再互相抢要简单得多。
+
+═══ 不吞错 ═══
+登录失败（超时没人扫、账密错、网关拦）要能被界面读到：`failed` + 具体原因，
+前端据此给「重新打开登录窗口」而不是干等。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+import time
+from dataclasses import asdict, dataclass
+from typing import Any, Literal
+
+logger = logging.getLogger(__name__)
+
+OaLoginState = Literal["idle", "running", "success", "failed"]
+
+#: 扫码窗口的等待上限（与 `JtnAuthService.perform_sso_login` 的 180s 对齐，留一点余量）
+_WAIT_HINT_SECONDS = 180
+
+#: 登录线程可能抛出的异常：超时没人扫（asyncio/Playwright 的 TimeoutError）、
+#: 账密错 / 网关拦（RuntimeError）、浏览器起不来（OSError / Playwright Error）。
+#: 不用 `except Exception`：仓库有宽 except 棘轮门禁（pre-commit 的
+#: `forbid-new-broad-except` + `tests/ci/structure/test_exception_ratchet.py`）。
+_LOGIN_ERRORS: tuple[type[BaseException], ...] = (RuntimeError, OSError, asyncio.TimeoutError)
+try:  # pragma: no cover - playwright 是 oa_filing 的既有依赖
+    from playwright.async_api import Error as _PlaywrightError
+
+    _LOGIN_ERRORS = (*_LOGIN_ERRORS, _PlaywrightError)
+except ImportError:  # pragma: no cover
+    pass
+
+
+@dataclass
+class OaLoginStatus:
+    """一次登录会话的对外状态（原样序列化给 API）。"""
+
+    state: OaLoginState
+    message: str
+    updated_at: float
+
+
+def start_oa_login_for_lawyer(lawyer_id: int) -> dict[str, Any]:
+    """取该律师登记的 OA 账号，拉起一次扫码登录（服务层持有 ORM，API 层不碰 Model）。
+
+    Raises:
+        ValidationException: 该律师没有登记律所 OA 账号（无法扫码登录）。
+    """
+    from apps.core.exceptions import ValidationException
+    from apps.organization.models.credential import AccountCredential
+
+    from .jtn import JTN_OA_SITE_NAME
+
+    credential = (
+        AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=JTN_OA_SITE_NAME)
+        .order_by("-last_login_success_at", "-id")
+        .first()
+    )
+    if credential is None:
+        raise ValidationException(
+            message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
+            code="OA_CREDENTIAL_MISSING",
+        )
+    return OaLoginManager.instance().start(account=credential.account, password=credential.password)
+
+
+class OaLoginManager:
+    """进程内的 OA 登录会话管理器。"""
+
+    _instance: OaLoginManager | None = None
+    _instance_lock = threading.Lock()
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._status = OaLoginStatus(state="idle", message="", updated_at=0.0)
+        self._thread: threading.Thread | None = None
+
+    @classmethod
+    def instance(cls) -> OaLoginManager:
+        if cls._instance is None:
+            with cls._instance_lock:
+                if cls._instance is None:
+                    cls._instance = cls()
+        return cls._instance
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return asdict(self._status)
+
+    def start(self, *, account: str, password: str) -> dict[str, Any]:
+        """拉起一次扫码登录；已在跑就直接返回当前状态（不开第二个窗口）。"""
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return asdict(self._status)
+            self._status = OaLoginStatus(
+                state="running",
+                message=f"已弹出 OA 登录窗口，请用企业微信扫码（最多 {_WAIT_HINT_SECONDS} 秒）",
+                updated_at=time.time(),
+            )
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(account, password),
+                name="oa-sso-login",
+                daemon=True,
+            )
+            self._thread.start()
+            return asdict(self._status)
+
+    # ------------------------------------------------------------------
+    # 内部
+    # ------------------------------------------------------------------
+
+    def _set(self, state: OaLoginState, message: str) -> None:
+        with self._lock:
+            self._status = OaLoginStatus(state=state, message=message, updated_at=time.time())
+        logger.info("OA 扫码登录状态 → %s: %s", state, message)
+
+    def _run(self, account: str, password: str) -> None:
+        try:
+            # 延迟导入：browser / playwright 依赖较重，只在真正要登录时才加载
+            from apps.oa_filing.services.oa_scripts.jtn.auth.service import JtnAuthService
+
+            cookies = asyncio.run(JtnAuthService(account, password).sso_login())
+            self._set("success", f"登录成功（{len(cookies)} 个 cookie），可以重查利冲了")
+        except _LOGIN_ERRORS as exc:  # 任何失败都要落成状态给界面看
+            logger.warning("OA 扫码登录失败: %s", exc)
+            self._set("failed", f"登录失败：{exc}")
