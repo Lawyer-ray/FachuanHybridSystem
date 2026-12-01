@@ -54,6 +54,33 @@ CONTRACT_DATE = date(2026, 9, 15)
 # 律所 OA 的 keyid 只能由 OA 按案号反查，这里填「全 0f」假 GUID：形态合法、肉眼可辨、不撞真实值。
 LAW_FIRM_OA_GUID = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f"
 
+#: 一张网收件箱：⑥ 送达那一站的「抓取中」就发生在这个来源上。
+#: 不给它建源，演示时收件箱里只有「客户扫描件」一个手动上传源，
+#: 同步按钮就是空的——「法院的东西自己进来」这句话当场无法证明。
+COURT_INBOX_SOURCE_NAME = "演示：一张网收件箱"
+COURT_INBOX_MESSAGES: list[dict[str, Any]] = [
+    {
+        "message_id": "demo-litigation-court-2026-12-08-01",
+        "subject": "（2026）粤0112民初10427号 · 受理案件通知书",  # privacy-allow
+        "sender": "广州市黄埔区人民法院",
+        "filename": "受理案件通知书.pdf",
+        "pages": 2,
+        "received_at": datetime(2026, 12, 8, 9, 12),
+    },
+    {
+        "message_id": "demo-litigation-court-2026-12-08-02",
+        "subject": "（2026）粤0112民初10427号 · 交纳诉讼费用通知书",  # privacy-allow
+        "sender": "广州市黄埔区人民法院",
+        "filename": "交纳诉讼费用通知书.pdf",
+        "pages": 1,
+        "received_at": datetime(2026, 12, 8, 9, 13),
+    },
+]
+
+#: 演示账号口令：**只在库名以 _demo 结尾时写入**（与 --reset 同一道硬校验）。
+#: 真库里绝不下发可登录的弱口令；演示库演完就重建，口令写死反而好记。
+DEMO_LOGIN_PASSWORD = "fachuan-demo"  # pragma: allowlist secret —— 演示库专用口令，非生产凭证
+
 INBOX_SOURCE_NAME = "演示：诉讼线客户扫描件"
 INBOX_MESSAGE_ID = "demo-litigation-2026-11-24-scan"
 INBOX_SUBJECT = "恒晟五金——采购合同、送货单与对账单扫描件（45 页）"  # privacy-allow
@@ -69,6 +96,49 @@ SCAN_ATTACHMENT_META: dict[str, Any] = {
     "part_index": 0,
     "page_count": SCAN_PAGE_COUNT,
 }
+
+
+#: 45 页整包的分段结果（法穿测试集 02-诉讼线 · 「自动拆分结果（15 类 33 份）」）：
+#: 页段起、页段止、段名。页段必须覆盖 1..45 无缝——前端 applyAutoSplit 会整份校验
+#: 覆盖完整性，漏一页整份丢弃、界面毫无变化（draft/auto-split.ts 的硬约束）。
+SCAN_SEGMENT_SPECS: list[tuple[int, int, str]] = [
+    (1, 5, "五金配件采购合同"),
+    (6, 8, "采购订单"),
+    (9, 9, "供应商报价单"),
+    (10, 10, "送货单（SH-2026-0318-01）"),
+    (11, 11, "送货单（SH-2026-0327-02）"),
+    (12, 12, "送货单（SH-2026-0409-01）"),
+    (13, 13, "送货单（SH-2026-0418-02）"),
+    (14, 14, "送货单（SH-2026-0506-01）"),
+    (15, 15, "送货单（SH-2026-0520-02）"),
+    (16, 17, "出库单（汇总）"),
+    (18, 20, "物流运单及签收凭证"),
+    (21, 21, "往来对账单（第1结算期）"),
+    (22, 22, "往来对账单（第2结算期）"),
+    (23, 23, "往来对账单（第3结算期）"),
+    (24, 24, "增值税专用发票（09187342）"),
+    (25, 25, "增值税专用发票（09187343）"),
+    (26, 26, "增值税专用发票（09187344）"),
+    (27, 28, "银行收款回单及流水"),
+    (29, 29, "微信聊天记录（第 1 部分）"),
+    (30, 30, "微信聊天记录（第 2 部分）"),
+    (31, 31, "微信聊天记录（第 3 部分）"),
+    (32, 32, "微信聊天记录（第 4 部分）"),
+    (33, 33, "微信聊天记录（第 5 部分）"),
+    (34, 34, "微信聊天记录（第 6 部分）"),
+    (35, 35, "微信聊天记录（第 7 部分）"),
+    (36, 36, "微信聊天记录（第 8 部分）"),
+    (37, 37, "质量异议函（被告出具）"),
+    (38, 39, "质量折让协议"),
+    (40, 40, "货款催收函"),
+    (41, 42, "律师函及邮寄凭证"),
+    (43, 43, "原告营业执照"),
+    (44, 44, "原告法定代表人身份证"),
+    (45, 45, "被告企业信用信息"),
+]
+
+#: 规范命名的后缀（与真实拆分器同形：名称（案件简称）版本.pdf）
+SEGMENT_FILENAME_SUFFIX = "（恒晟五金诉雅居家具）V1_20261126.pdf"  # privacy-allow
 
 
 class EvidenceSeed(NamedTuple):
@@ -169,7 +239,6 @@ NOT_SEEDED: tuple[tuple[str, str], ...] = (
         "真实主体信息不可编造；Client.clean() 要求法人必填法定代表人",
     ),
     ("Lawyer.phone / email", "两者都是 unique 字段，假值会占掉真实律师的唯一位置"),
-    ("Lawyer.password", "不写口令，演示律师默认不可登录；要登录请跑 changepassword demo_litigation"),
     ("CaseMaterial", "材料行没有来源附件就没有文件，凭空造行会在材料面板留下点不开的空条目"),
     ("ReturnedFiling", "回传件台账是真实归位动作的审计记录，造行等于声称磁盘上有并不存在的文件"),
     ("FinalizedMaterial", "file_path 必须指向 MEDIA_ROOT 下的真实文件，否则归档列表点开即 404"),
@@ -227,6 +296,21 @@ class Command(BaseCommand):
         self._seed_relations(contract, case, (plaintiff, defendant), lawyer)
         self._seed_inbox(lawyer)
         self._seed_evidence(case, lawyer)
+
+    def _seed_demo_password(self, lawyer: Lawyer) -> None:
+        """演示库把演示律师设成可登录。
+
+        真机演示要人在浏览器里登录；而种子默认不写口令（unusable）。
+        只在库名以 _demo 结尾时设置：与 --reset 同一道硬校验，真库一律不碰。
+        """
+        if not str(connection.settings_dict["NAME"]).endswith(DEMO_DB_SUFFIX):
+            return
+        if lawyer.has_usable_password():
+            self.stdout.write(f"[KEEP] 演示账号口令（已可登录）-> {lawyer.username}")
+            return
+        lawyer.set_password(DEMO_LOGIN_PASSWORD)
+        lawyer.save(update_fields=["password"])
+        self.stdout.write(self.style.SUCCESS(f"[NEW ] 演示账号口令 -> {lawyer.username} / {DEMO_LOGIN_PASSWORD}"))
 
     def _seed_organization(self) -> Lawyer:
         law_firm, created = LawFirm.objects.get_or_create(name=LAW_FIRM_NAME)
@@ -308,6 +392,7 @@ class Command(BaseCommand):
             case=case, lawyer=lawyer, defaults={"source": CaseAssignmentSource.MANUAL}
         )
         self._report(created, "案件指派", case_assignment)
+        self._seed_demo_password(lawyer)
 
     def _seed_inbox(self, lawyer: Lawyer) -> None:
         source, created = MessageSource.objects.get_or_create(
@@ -330,6 +415,94 @@ class Command(BaseCommand):
             },
         )
         self._report(created, f"收件箱消息（{SCAN_PAGE_COUNT} 页扫描件）", message)
+        self._seed_draft_state(message)
+        self._seed_court_inbox(lawyer)
+
+    def _seed_draft_state(self, message: InboxMessage) -> None:
+        """给那封扫描件写一份「已分段」草稿，让演示直接落在阅读器的成品态。
+
+        为什么要预置：材料预处理页是**草稿驱动**的——没有 draft_state 就没有 mats/segs，
+        阅读器进去是空的，演示要么先等一次真识别（几十秒），要么当场点「自动分段」。
+        演示要的是「打开就是 33 份」，所以把分段结果按真实形状序列化落库。
+
+        为什么只写 mats/segs/infos/status：其余键（pageQualityByMi / engineDisagreements /
+        pageRot / recognition）描述的是「这次识别产出了什么」，本命令没有任何识别产物，
+        写进去就是凭空断言。缺省时前端按旧草稿口径兼容（提示整块不渲染）。
+
+        为什么已存在就跳过：这份草稿在演示中会被律师手工改（改名、切段），重跑命令把它
+        打回原样，等于把演示前的调整抹掉。
+        """
+        state = message.draft_state or {}
+        if state.get("segs"):
+            self._report(False, f"拆分草稿（已有 {len(state.get('segs', []))} 段，未覆盖）", message)
+            return
+        mats = [
+            {
+                "partIndex": 0,
+                "n": SCAN_FILENAME,
+                "k": "pdf",
+                "pages": SCAN_PAGE_COUNT,
+            }
+        ]
+        segs = [
+            {
+                "id": f"seg-{index}",
+                "t": title,
+                "fn": f"{title}{SEGMENT_FILENAME_SUFFIX}",
+                "refs": [{"mi": 0, "p": page} for page in range(start, end + 1)],
+                "manual": False,
+                "confidence": 0.99,
+            }
+            for index, (start, end, title) in enumerate(SCAN_SEGMENT_SPECS)
+        ]
+        message.draft_state = {"mats": mats, "segs": segs, "infos": [], "status": "todo"}
+        message.save(update_fields=["draft_state"])
+        covered = sum(end - start + 1 for start, end, _ in SCAN_SEGMENT_SPECS)
+        if covered != SCAN_PAGE_COUNT:
+            raise CommandError(f"分段页段覆盖 {covered} 页，与扫描件 {SCAN_PAGE_COUNT} 页不符")
+        self._report(True, f"拆分草稿（{len(segs)} 段 / 覆盖 1–{SCAN_PAGE_COUNT} 页）", message)
+
+    def _seed_court_inbox(self, lawyer: Lawyer) -> None:
+        """一张网收件箱：源 + 两条法院专递。
+
+        为什么 auto_sms_since 要设：它才是「消息自动进法院短信处理流程」的闸门，
+        留空 = 不自动。演示要演「抓取完自己就开始处理」，所以把起点设在过去。
+
+        为什么只造两条：单轮同步的观感比一次刷出十几条好；也够演「四步流程 + 跨来源去重」。
+        """
+        source, created = MessageSource.objects.get_or_create(
+            source_type=SourceType.COURT_INBOX,
+            display_name=COURT_INBOX_SOURCE_NAME,
+            defaults={
+                "sync_since": timezone.make_aware(datetime(2026, 12, 1, 0, 0)),
+                "auto_sms_since": timezone.make_aware(datetime(2026, 12, 1, 0, 0)),
+                "poll_interval_minutes": 15,
+            },
+        )
+        self._report(created, "消息来源（一张网收件箱）", source)
+        for spec in COURT_INBOX_MESSAGES:
+            message, created = InboxMessage.objects.get_or_create(
+                source=source,
+                message_id=spec["message_id"],
+                defaults={
+                    "subject": spec["subject"],
+                    "sender": spec["sender"],
+                    "received_at": timezone.make_aware(spec["received_at"]),
+                    "body_text": "您有一份新的法院送达文书，请在送达之日 15 日内及时查看。",
+                    "has_attachments": True,
+                    "attachments_meta": [
+                        {
+                            "filename": spec["filename"],
+                            "size": 168_000,
+                            "content_type": "application/pdf",
+                            "part_index": 0,
+                            "page_count": spec["pages"],
+                        }
+                    ],
+                    "uploaded_by": lawyer,
+                },
+            )
+            self._report(created, f"一张网送达（{spec['filename']}）", message)
 
     def _seed_evidence(self, case: Case, lawyer: Lawyer) -> None:
         evidence_list, created = EvidenceList.objects.get_or_create(
