@@ -20,6 +20,7 @@ from ninja import File, Form, Router
 from ninja.files import UploadedFile
 from ninja.pagination import PageNumberPagination, paginate
 
+from apps.automation.models.court_sms import CourtSMSSource
 from apps.automation.schemas import (
     CourtSMSAbortOut,
     CourtSMSAssignCaseIn,
@@ -212,7 +213,15 @@ async def submit_sms_from_device(
 
     logger.info("设备通道收到短信: sender=%s device=%s len=%s", payload.sender, payload.device, len(payload.content))
     service = _get_court_sms_service()
-    sms = await sync_to_async(service.submit_sms)(content=payload.content, received_at=payload.received_at)
+    # sender / device 不只是日志：历史弹窗要按号码区分「法院 / 仲裁 / 测试短信」，
+    # 所以随正文一起入库（source_channel 让列表能按来源筛选）。
+    sms = await sync_to_async(service.submit_sms)(
+        content=payload.content,
+        received_at=payload.received_at,
+        source_channel=CourtSMSSource.DEVICE_FORWARDER,
+        sender=payload.sender,
+        device_mark=payload.device,
+    )
 
     return CourtSMSSubmitOut(
         success=True,
@@ -287,6 +296,7 @@ async def submit_materials(  # pragma: no cover
         content=_form_optional(request, "content"),
         received_at=_form_optional_datetime(request, "received_at"),
         materials=list(files),
+        source_channel=CourtSMSSource.MATERIALS,
     )
 
     raw_intake = getattr(sms, "material_intake_result", None)
@@ -372,6 +382,7 @@ async def list_sms(  # pragma: no cover
     status: str | None = None,
     status_group: str | None = None,
     sms_type: str | None = None,
+    source: str | None = None,
     has_case: bool | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
@@ -379,8 +390,10 @@ async def list_sms(  # pragma: no cover
     """
     查询短信列表
 
-    支持按状态、类型、是否关联案件、日期范围筛选；
+    支持按状态、类型、来源通道、是否关联案件、日期范围筛选；
     status_group 为前端状态组视图（needs_action / completed），优先于 status。
+    source 取 CourtSMSSource 的枚举值（device_forwarder / court_sms / inbox / materials），
+    用于「只看手机转发器进来的」或排查某条通道是否在漏收。
     """
     service = _get_court_sms_service()
 
@@ -399,6 +412,7 @@ async def list_sms(  # pragma: no cover
             status=status,
             status_group=status_group,
             sms_type=sms_type,
+            source=source,
             has_case=has_case,
             date_from=date_from,
             date_to=date_to,

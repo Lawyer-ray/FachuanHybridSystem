@@ -304,6 +304,11 @@ def test_get_sms_detail(mock_build, mock_doc_ref, authenticated_client):
     mock_sms.case = None
     mock_sms.error_message = None
     mock_sms.retry_count = 0
+    # 来源溯源（v27.43）：detail schema 透出 source_channel/sender/device_mark，
+    # MagicMock 的属性会被 pydantic 的 str 校验拒绝，必须给真实值。
+    mock_sms.source_channel = "device_forwarder"
+    mock_sms.sender = "12368"
+    mock_sms.device_mark = "pixel-7"
     # CourtSMSDetailOut 透出下载子任务状态（v27.1.9），MagicMock 会被
     # pydantic 的 str 校验拒绝，须给真实值
     mock_sms.scraper_task = None

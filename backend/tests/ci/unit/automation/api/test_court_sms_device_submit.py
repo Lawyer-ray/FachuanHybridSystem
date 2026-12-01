@@ -38,8 +38,8 @@ class _FakeService:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    def submit_sms(self, *, content: str, received_at: Any = None) -> _Sms:
-        self.calls.append({"content": content, "received_at": received_at})
+    def submit_sms(self, *, content: str, received_at: Any = None, **provenance: Any) -> _Sms:
+        self.calls.append({"content": content, "received_at": received_at, **provenance})
         return _Sms()
 
 
@@ -145,8 +145,17 @@ class TestDeviceSubmitRoute:
         )
         assert out.success is True
         assert out.data.id == 42
-        # 正文被 strip、received_at 交给服务层取当前时间
-        assert service.calls == [{"content": "【人民法院】文书待签收", "received_at": None}]
+        # 正文被 strip、received_at 交给服务层取当前时间；
+        # 来源/号码/设备必须一起落库（历史弹窗靠它们区分法院/仲裁/测试短信）
+        assert service.calls == [
+            {
+                "content": "【人民法院】文书待签收",
+                "received_at": None,
+                "source_channel": "device_forwarder",
+                "sender": "12368",
+                "device_mark": "",
+            }
+        ]
 
     def test_rejects_bad_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(court_sms_api.DEVICE_KEY_ENV, "k")

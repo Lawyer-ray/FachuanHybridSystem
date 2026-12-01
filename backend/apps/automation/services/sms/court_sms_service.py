@@ -12,7 +12,7 @@ from django.db import DatabaseError, IntegrityError, OperationalError, transacti
 from django.db.models import F, Q
 from django.utils import timezone
 
-from apps.automation.models import CourtSMS, CourtSMSStatus
+from apps.automation.models import CourtSMS, CourtSMSSource, CourtSMSStatus
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.exceptions.error_codes import CASE_ASSIGNMENT_FAILED, SMS_RETRY_FAILED, SMS_SUBMIT_FAILED
 from apps.core.tasking import submit_task
@@ -182,6 +182,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         status: str | None = None,
         status_group: str | None = None,
         sms_type: str | None = None,
+        source: str | None = None,
         has_case: bool | None = None,
         date_from: Any = None,
         date_to: Any = None,
@@ -213,6 +214,8 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             qs = qs.filter(status=status)
         if sms_type:
             qs = qs.filter(sms_type=sms_type)
+        if source:
+            qs = qs.filter(source_channel=source)
         if has_case is True:
             qs = qs.filter(case__isnull=False)
         elif has_case is False:
@@ -241,6 +244,9 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         content: str,
         received_at: datetime | None = None,
         materials: list[Any] | None = None,
+        source_channel: str = CourtSMSSource.COURT_SMS,
+        sender: str = "",
+        device_mark: str = "",
     ) -> CourtSMS:  # pragma: no cover
         """提交短信/客户转交材料，创建记录并触发异步处理
 
@@ -250,6 +256,12 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         - **客户转交通道**：``content`` 可留空，材料由 ``materials``（UploadedFile
           列表）落盘后直接写入 ``document_file_paths``。无下载链接时流程自动跳过
           下载阶段进入匹配，重命名/归档/通知与短信通道完全一致。
+
+        来源溯源（2026-12-01）：`source_channel` / `sender` / `device_mark` 只做记录，
+        不参与任何判定分支——它们的用途是让历史弹窗与 admin 能区分「网页提交 / 手机转发器 /
+        收件箱桥接 / 客户转交材料」，从而筛掉转发器误送的测试短信与验证码、并按发送方
+        号码排查漏转。幂等命中既有记录时**不改写**其来源（首见者为准，避免同一送达事件
+        在通道间反复改写溯源字段）。
 
         幂等保护：同一内容短时间内重复提交（转发器重试/重复点击）直接返回
         已有记录，不重复触发处理，避免重复下载/CaseLog/群通知等副作用。
@@ -293,6 +305,9 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 status=CourtSMSStatus.PENDING,
                 document_file_paths=[],
                 delivery_event_key=build_delivery_event_key(normalized_content, received_at),
+                source_channel=source_channel or CourtSMSSource.COURT_SMS,
+                sender=(sender or "").strip()[:64],
+                device_mark=(device_mark or "").strip()[:64],
             )
 
             logger.info("创建短信记录成功: ID=%s, 长度=%s", sms.id, len(normalized_content))

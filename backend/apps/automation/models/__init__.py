@@ -15,7 +15,7 @@ from .base import AutomationTool, NamerTool, TestCourt, TestToolsHub
 from .court_document import CourtDocument, DocumentDownloadStatus
 
 # Court SMS
-from .court_sms import CourtSMS, CourtSMSStatus, CourtSMSType
+from .court_sms import CourtSMS, CourtSMSSource, CourtSMSStatus, CourtSMSType
 
 # GSXT Report
 from .gsxt_report import GsxtReportStatus, GsxtReportTask
@@ -69,6 +69,7 @@ __all__ = [
     "CourtDocument",
     # Court SMS
     "CourtSMSStatus",
+    "CourtSMSSource",
     "CourtSMSType",
     "CourtSMS",
     # Invoice Recognition

@@ -109,6 +109,11 @@ class CourtSMSDetailOut(BaseModel):
     content: str = Field(..., description="短信内容")
     received_at: datetime = Field(..., description="收到时间")
 
+    # 来源溯源
+    source_channel: str | None = Field(None, description="来源通道")
+    sender: str | None = Field(None, description="发送方号码（仅设备转发通道有值）")
+    device_mark: str | None = Field(None, description="来源设备标识（仅设备转发通道有值）")
+
     # 解析结果
     sms_type: str | None = Field(None, description="短信类型")
     download_links: list[str] = Field(default_factory=list, description="下载链接列表")
@@ -145,6 +150,9 @@ class CourtSMSDetailOut(BaseModel):
             id=cast(int, obj.id),
             content=obj.content,
             received_at=obj.received_at,
+            source_channel=obj.source_channel or None,
+            sender=obj.sender or None,
+            device_mark=obj.device_mark or None,
             sms_type=obj.sms_type,
             download_links=obj.download_links,
             case_numbers=obj.case_numbers,
@@ -203,6 +211,9 @@ class CourtSMSListOut(BaseModel):
     sms_type: str | None = Field(None, description="短信类型")
     status: str = Field(..., description="处理状态")
     case_name: str | None = Field(None, description="关联案件名称")
+    source_channel: str | None = Field(None, description="来源通道（device_forwarder/court_sms/inbox/materials）")
+    sender: str | None = Field(None, description="发送方号码（仅设备转发通道有值）")
+    error_message: str | None = Field(None, description="失败/待人工原因摘要（无则 null）")
     has_documents: bool = Field(..., description="是否有关联文书")
     feishu_sent: bool = Field(..., description="是否已发送飞书通知")
     created_at: datetime = Field(..., description="创建时间")
@@ -217,6 +228,11 @@ class CourtSMSListOut(BaseModel):
             sms_type=obj.sms_type,
             status=obj.status,
             case_name=obj.case.name if obj.case else None,
+            source_channel=obj.source_channel or None,
+            sender=obj.sender or None,
+            # 列表只给摘要：完整 error_message 可能很长（含 traceback 片段），
+            # 前端行内只显示前 80 字，详情接口给全文。
+            error_message=(obj.error_message or "")[:80] or None,
             has_documents=CourtSMSDocumentReferenceService().has_any_references(obj),
             feishu_sent=bool(obj.feishu_sent_at)
             or any(v.get("success", False) for v in (obj.notification_results or {}).values() if isinstance(v, dict)),
