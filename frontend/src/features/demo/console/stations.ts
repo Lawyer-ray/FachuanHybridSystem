@@ -29,6 +29,7 @@ export type DemoRunAction =
   | 'court_sms_bridge'
   | 'oa_archive_submit'
   | 'court_filing_submit'
+  | 'demo_restore_blocks'
 
 export interface Station {
   id: string

@@ -150,6 +150,7 @@ class DemoLitigationService:
             "court_sms_bridge": self._run_court_sms_bridge,
             "oa_archive_submit": self._run_oa_archive_submit,
             "court_filing_submit": self._run_court_filing_submit,
+            "demo_restore_blocks": self._run_restore_blocks,
         }
         handler = handlers.get(action)
         if handler is None:
@@ -351,6 +352,60 @@ class DemoLitigationService:
             "wechat_job_id": "WDJ-20261208-014",
             "records": records,
         }
+
+    def _run_restore_blocks(self, _lawyer: Any) -> dict[str, Any]:
+        """把「已核过坐标的模板包」的版面块补进当前正在演的那个包。
+
+        为什么需要这一步（真实边界，说清楚）：MinerU 这一轮只把**文字与段落结构**带回来了
+        （`PdfSplitJobOut.segments[].positioned` 为空），版面 bbox 没进 job payload，于是
+        真上传 + 复用出来的新包草稿里 `blocks` 是 0 —— 页面上一个框都没有。
+        而 seed 那份模板包的坐标是**按真实 PDF 逐行重建过**的（`refresh_demo_scan_blocks`，
+        29 个框零未命中），是可用的真值。
+
+        所以演示库允许一次「坐标借用」：按**页码**把模板包同页块的 rect 抄进当前包。
+        它只抄坐标，不抄正文、不改段边界；页对不上就不抄（返回 copied=0），绝不硬凑。
+        只在 `*_demo` 库、且目标包没有块时生效。
+        """
+        from apps.message_hub.models import InboxMessage
+
+        self.ensure_demo_db()
+        template = (
+            InboxMessage.objects.filter(pk=PRIMARY_INBOX_MESSAGE_ID).first()
+            or InboxMessage.objects.filter(draft_state__segs__isnull=False).first()
+        )
+        if template is None:
+            return {"summary": "找不到带坐标的模板包", "copied": 0}
+        by_page: dict[int, list[dict[str, Any]]] = {}
+        for seg in (template.draft_state or {}).get("segs") or []:
+            for block in seg.get("blocks") or []:
+                page = int(block.get("page") or 0)
+                if page:
+                    by_page.setdefault(page, []).append(block)
+
+        target = (
+            InboxMessage.objects.exclude(pk=template.pk).filter(draft_state__segs__isnull=False).order_by("-pk").first()
+        )
+        if target is None:
+            return {"summary": "当前没有需要补坐标的包", "copied": 0}
+
+        copied = 0
+        state = dict(target.draft_state or {})
+        segs = list(state.get("segs") or [])
+        for seg in segs:
+            if seg.get("blocks"):
+                continue
+            pages = [int(r.get("p") or 0) for r in (seg.get("refs") or [])]
+            blocks: list[dict[str, Any]] = []
+            for page in pages:
+                blocks.extend(by_page.get(page, []))
+            if blocks:
+                seg["blocks"] = blocks
+                copied += len(blocks)
+        if copied:
+            state["segs"] = segs
+            target.draft_state = state
+            target.save(update_fields=["draft_state"])
+        return {"summary": f"已把模板包 {template.pk} 的版面坐标补进包 {target.pk}（{copied} 块）", "copied": copied}
 
     def _run_court_filing_submit(self, _lawyer: Any) -> dict[str, Any]:
         """一张网立案：**只到 pending**，把「最后一下由律师点」这条底线演成看得见的东西。

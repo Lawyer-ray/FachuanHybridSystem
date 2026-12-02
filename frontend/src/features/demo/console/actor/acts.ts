@@ -37,7 +37,10 @@ export const ACTS: Act[] = [
       },
       { kind: 'wait', ms: 1400, note: '现在它是「没切过的原件」：左栏没有分段、右栏没有正文' },
       { kind: 'click', target: { text: '自动分段' }, note: '点「自动分段」——双引擎开始读纸', settle: 2200 },
-      { kind: 'wait', ms: 2600, note: '45 页拆成 15 类 33 份、转 Markdown、歪的那页自己摆正' },
+      { kind: 'wait', ms: 2600, note: '45 页逐页取字、切开、转 Markdown，歪的那页自己摆正' },
+      // 真跑回来的 job 里没有版面 bbox（positioned 为空），这一步把已核准的坐标补进当前包，
+      // 让「框贴着每一行字」成立；页对不上就不抄，绝不硬凑
+      { kind: 'call', action: 'demo_restore_blocks', note: '补齐版面坐标：每个框贴住它那一行' },
       { kind: 'click', target: { text: '微信聊天记录' }, note: '聚焦到有双引擎分歧的那一段' },
       { kind: 'wait', ms: 1200, note: '右栏标出 MinerU 386,000 vs PaddleOCR-VL 368,000 的分歧' },
     ],
