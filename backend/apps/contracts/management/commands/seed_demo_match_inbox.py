@@ -41,6 +41,10 @@ from django.utils import timezone
 
 DEMO_DB_SUFFIX = "_demo"
 
+#: 第一幕的主角（45 页混装扫描件）；它的 source 必须与讲稿一致（邮箱）
+DEMO_PACK_MESSAGE_ID = "demo-litigation-2026-11-24-scan"
+IMAP_SOURCE_TYPE = "imap"
+
 #: 演示 IMAP 凭证（`_demo_litigation_extra._ensure_imap_credential` 的同一账号口径）
 DEMO_IMAP_CREDENTIAL_ACCOUNT = "finance@demo.fachuan.local"  # privacy-allow
 #: 兜底来源名：库里既没有该凭证的源、也没有老 seed 的演示 IMAP 源时才新建
@@ -305,6 +309,13 @@ class Command(BaseCommand):
         self.stdout.write(f"   新增 {created_count} 条 / 保留 {len(MESSAGE_SPECS) - created_count} 条")
         self.stdout.write(f"   消息数 by source_type：before={before} after={after}")
 
+        # 第一幕讲的是「邮箱收到扫描件 → 系统自动导入预处理」，而 45 页那个包原本挂在
+        # 「手动上传」源上——讲稿与画面直接打架（邮箱档里根本看不到它）。把它归到邮箱源，
+        # 这样「收件箱 → 邮箱 → 那条 45 页」与讲稿一致；只改 source 一个字段，不动草稿。
+        moved = self._attach_demo_pack_to_imap()
+        if moved:
+            self.stdout.write(f"   [MOVED] 45 页演示包 #{moved} 已归到邮箱源（讲稿第一幕：「邮箱收到扫描件」）")
+
     @staticmethod
     def _count_by_source_type() -> dict[str, int]:
         """按来源类型统计收件箱消息数（只读，用于对照 before/after）。"""
@@ -386,3 +397,23 @@ class Command(BaseCommand):
                 "attachments_meta": list(attachments),
             },
         )
+
+    @staticmethod
+    def _attach_demo_pack_to_imap() -> int | None:
+        """把 45 页演示包（第一幕主角）挂到邮箱源上；已经是邮箱源就返回 None。
+
+        为什么必须做：讲稿第一幕是「邮箱收到扫描后的材料，系统自动导入预处理」，
+        而 seed_demo_litigation 建的包默认在「手动上传」源上——邮箱档里看不到它，
+        主持人翻到邮箱只能看到 5 条无关邮件，与台词相反。
+        """
+        from apps.message_hub.models import InboxMessage, MessageSource
+
+        pack = InboxMessage.objects.filter(message_id=DEMO_PACK_MESSAGE_ID).first()
+        if pack is None:
+            return None
+        source = MessageSource.objects.filter(source_type=IMAP_SOURCE_TYPE).order_by("id").first()
+        if source is None or pack.source_id == source.id:
+            return None
+        pack.source = source
+        pack.save(update_fields=["source"])
+        return int(pack.pk)
