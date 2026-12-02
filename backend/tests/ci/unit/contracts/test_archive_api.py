@@ -3,8 +3,6 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import pytest
-
 from apps.contracts.api.archive_api import (
     ChecklistItemOut,
     ChecklistOut,

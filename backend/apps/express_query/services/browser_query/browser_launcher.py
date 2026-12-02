@@ -28,7 +28,7 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from playwright.async_api import BrowserContext, Page
+    pass
 
 logger = logging.getLogger("apps.express_query")
 

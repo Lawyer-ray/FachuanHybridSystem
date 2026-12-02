@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import override_settings
 
 from apps.message_hub.models import InboxMessage
 from apps.message_hub.services.attachment_thumbnail_service import purge_message_thumbnails, thumbnail_dir

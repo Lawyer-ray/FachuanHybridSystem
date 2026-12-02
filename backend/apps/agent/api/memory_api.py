@@ -23,7 +23,7 @@ pi 扩展（``pi/memory-inject.ts``）在 ``session_start`` 拉一次快照并�
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 from asgiref.sync import sync_to_async
 from ninja import Router

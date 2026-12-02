@@ -30,7 +30,6 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from docx.opc.constants import CONTENT_TYPE as CT
@@ -41,7 +40,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
-from .revision import DEFAULT_AUTHOR, _document_root
+from .revision import DEFAULT_AUTHOR
 
 logger = logging.getLogger(__name__)
 

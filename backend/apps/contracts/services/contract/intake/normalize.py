@@ -29,7 +29,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from apps.contracts.models import FeeMode
-from apps.contracts.services.contract.intake.extract_schema import ContractExtraction, ExtractedLawyer, ExtractedParty
+from apps.contracts.services.contract.intake.extract_schema import ContractExtraction, ExtractedParty
 from apps.core.models.enums import CaseType
 
 logger = logging.getLogger(__name__)

@@ -21,7 +21,6 @@ from collections import OrderedDict
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.db import DatabaseError

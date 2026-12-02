@@ -9,8 +9,6 @@ Requirements: 2.3, 4.1, 4.3, 4.4
 import logging
 from typing import Any
 
-from asgiref.sync import sync_to_async
-
 logger = logging.getLogger("apps.litigation_ai")
 
 #: 检索摘录上限（字符）。旧值 500 会把法律条款拦腰切断（一个完整条款常逾千字）；

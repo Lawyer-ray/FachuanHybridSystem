@@ -9,8 +9,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from .text_signals import (
     date_keys_in_text,
     date_mentions,

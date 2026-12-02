@@ -15,10 +15,10 @@ import pytest
 
 from apps.contracts.services.contract.integrations.folder_organize_service import (
     ContractFolderOrganizeService,
+    FileBrief,
     _build_prompt,
     _clean_name,
     _extract_json_array,
-    FileBrief,
 )
 from apps.core.exceptions import ValidationException
 

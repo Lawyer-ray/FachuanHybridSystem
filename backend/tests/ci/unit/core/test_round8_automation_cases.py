@@ -152,6 +152,11 @@ class TestCaseCommandService:
 
     def test_validate_contract_not_found(self):
         mock_cs = MagicMock()
+        # `_validate_contract` 先走**轻量判定** `is_contract_active`（只取一条合同行），
+        # 失败后才 `get_contract()` 重查询去区分「不存在 / 未激活」。`MagicMock` 会自动
+        # 生成该属性并返回**真值** → 轻量判定直接通过、根本走不到 get_contract，
+        # 用例就变成 “DID NOT RAISE”。所以必须显式把它压成 False（旧口径没有这条）。
+        mock_cs.is_contract_active.return_value = False
         mock_cs.get_contract.return_value = None
         svc = CaseCommandService(contract_service=mock_cs)
         with pytest.raises(Exception):
@@ -159,6 +164,7 @@ class TestCaseCommandService:
 
     def test_validate_contract_inactive(self):
         mock_cs = MagicMock()
+        mock_cs.is_contract_active.return_value = False  # 同上：不压 False 就短路返回
         mock_cs.get_contract.return_value = MagicMock()
         mock_cs.validate_contract_active.return_value = False
         svc = CaseCommandService(contract_service=mock_cs)

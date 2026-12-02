@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from apps.document_parsing.services.parser_factory import ParserFactory, create_parser, resolve_auto_backend
+from apps.document_parsing.services.parser_factory import create_parser, resolve_auto_backend
 
 
 def _fake_provider(

@@ -32,7 +32,7 @@ from apps.contracts.models import ContractFinanceLog, ContractPayment, IntakeSta
 from apps.contracts.services.payment.intake_eligibility import eligible_contract_qs, with_paid_total
 
 if TYPE_CHECKING:
-    from apps.organization.models import Lawyer
+    pass
 
 logger = logging.getLogger("apps.contracts")
 

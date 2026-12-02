@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.models.enums import CaseType
 from apps.core.services.filename_template_service import FilenameTemplateService
-from apps.documents.services.generation.path_utils import safe_arcname
 
 if TYPE_CHECKING:
     from apps.core.interfaces import IContractService
@@ -368,7 +367,7 @@ class FolderGenerationService:
         Requirements: 2.6, 2.7
         """
         # 延迟导入,避免循环依赖
-        from .contract_generation_service import ContractDataWrapper, ContractGenerationService
+        from .contract_generation_service import ContractDataWrapper
 
         contract_data = self.contract_service.get_contract_with_details_internal(contract_id)
         if not contract_data:
@@ -748,7 +747,6 @@ class FolderGenerationService:
         """
         from pathlib import Path
 
-        from apps.documents.services.generation.pipeline import DocxRenderer
         from apps.documents.services.placeholders import EnhancedContextBuilder
         from apps.documents.services.template.slot_resolution_service import SlotResolutionService
 

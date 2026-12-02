@@ -53,7 +53,7 @@ from apps.contracts.services.payment.intake_eligibility import (
 from apps.contracts.services.payment.invoice_filename import mask_personal_name
 
 if TYPE_CHECKING:
-    from apps.contracts.models import Contract
+    pass
 
 logger = logging.getLogger("apps.contracts")
 

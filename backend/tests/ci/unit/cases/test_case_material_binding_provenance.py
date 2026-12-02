@@ -19,7 +19,7 @@ from django.test import override_settings
 from apps.cases.models import CaseLogAttachment, CaseMaterial
 from apps.cases.services.material.case_material_binding_workflow import CaseMaterialBindingWorkflow
 from apps.cases.services.material.case_material_service import CaseMaterialService
-from apps.testing.factories import CaseFactory, CaseLogFactory
+from apps.testing.factories import CaseLogFactory
 
 _BYTES = b"%PDF-1.4 synthetic evidence bytes"
 _HASH = hashlib.sha256(_BYTES).hexdigest()

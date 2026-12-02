@@ -3,7 +3,7 @@
 提供 Django Admin 界面来管理系统配置项，包括飞书、钉钉等第三方服务配置。
 """
 
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 from django.contrib import admin, messages
 from django.core.cache import cache
@@ -12,7 +12,6 @@ from django.urls import path, reverse
 from django.utils.html import format_html
 
 from apps.core.models import SystemConfig
-from apps.core.security.secret_codec import SecretCodec
 from apps.core.security.secret_display import value_cell
 
 from ._system_config_data import get_default_configs

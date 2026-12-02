@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -97,19 +96,16 @@ class TestCacheMixin:
         assert ExecutorCacheMixin._build_case_detail_cache_key(source="weike", doc_id="") == ""
 
     def test_extract_item_doc_id(self) -> None:
-        from apps.legal_research.services.executor_components.cache_mixin import ExecutorCacheMixin
 
         item = self._make_item("test_doc")
         assert _extract_item_doc_id(item) == "test_doc"
 
     def test_extract_item_doc_id_fallback_to_raw(self) -> None:
-        from apps.legal_research.services.executor_components.cache_mixin import ExecutorCacheMixin
 
         item = SimpleNamespace(doc_id_unquoted="", doc_id_raw="raw_id")
         assert _extract_item_doc_id(item) == "raw_id"
 
     def test_serialize_case_detail(self) -> None:
-        from apps.legal_research.services.executor_components.cache_mixin import ExecutorCacheMixin
 
         detail = self._make_detail()
         payload = _serialize_case_detail(detail)
@@ -118,7 +114,6 @@ class TestCacheMixin:
         assert payload["raw_meta"] == {"key": "value"}
 
     def test_serialize_case_detail_no_raw_meta(self) -> None:
-        from apps.legal_research.services.executor_components.cache_mixin import ExecutorCacheMixin
 
         detail = SimpleNamespace(
             doc_id_raw="r",
@@ -137,7 +132,6 @@ class TestCacheMixin:
         assert "raw_meta" not in payload
 
     def test_deserialize_case_detail_payload(self) -> None:
-        from apps.legal_research.services.executor_components.cache_mixin import ExecutorCacheMixin
 
         payload = {"doc_id_raw": "r1", "doc_id_unquoted": "u1", "title": "Test", "raw_meta": {"k": "v"}}
         detail = _deserialize_case_detail_payload(payload)
@@ -146,7 +140,6 @@ class TestCacheMixin:
         assert detail.doc_id_unquoted == "u1"
 
     def test_deserialize_no_doc_id(self) -> None:
-        from apps.legal_research.services.executor_components.cache_mixin import ExecutorCacheMixin
 
         assert _deserialize_case_detail_payload({"title": "x"}) is None
 
@@ -156,13 +149,11 @@ class TestCacheMixin:
 
 class TestResultPersistence:
     def test_build_content_excerpt_empty(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         assert _build_content_excerpt("") == ""
         assert _build_content_excerpt(None) == ""  # type: ignore[arg-type]
 
     def test_build_content_excerpt_normalizes(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         text = "line1\r\nline2\rline3\n\n\n\nline4"
         result = _build_content_excerpt(text)
@@ -177,24 +168,20 @@ class TestResultPersistence:
         assert len(result) == ExecutorResultPersistenceMixin.CONTENT_EXCERPT_MAX_CHARS
 
     def test_sanitize_pdf_filename_basic(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         assert _sanitize_pdf_filename("test.pdf", fallback="fb") == "test.pdf"
 
     def test_sanitize_pdf_filename_adds_extension(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         result = _sanitize_pdf_filename("test", fallback="fb")
         assert result.endswith(".pdf")
 
     def test_sanitize_pdf_filename_strips_path(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         result = _sanitize_pdf_filename("/path/to/file.pdf", fallback="fb")
         assert result == "file.pdf"
 
     def test_sanitize_pdf_filename_sanitizes_special_chars(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         result = _sanitize_pdf_filename("file name@#.pdf", fallback="fb")
         assert "@" not in result
@@ -202,13 +189,11 @@ class TestResultPersistence:
         assert result.endswith(".pdf")
 
     def test_sanitize_pdf_filename_empty_uses_fallback(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         result = _sanitize_pdf_filename("", fallback="fallback_id")
         assert "fallback" in result.lower()
 
     def test_extract_similarity_metadata_dict(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         sim = MagicMock()
         sim.metadata = {"keyword_score": 0.8, "vector_score": 0.7}
@@ -217,7 +202,6 @@ class TestResultPersistence:
         assert result["similarity_structured"]["keyword_score"] == 0.8
 
     def test_extract_similarity_metadata_empty(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         sim = MagicMock()
         sim.metadata = {}
@@ -225,7 +209,6 @@ class TestResultPersistence:
         assert result == {}
 
     def test_extract_similarity_metadata_none(self) -> None:
-        from apps.legal_research.services.executor_components.result_persistence import ExecutorResultPersistenceMixin
 
         sim = MagicMock()
         sim.metadata = None
@@ -238,7 +221,6 @@ class TestResultPersistence:
 
 class TestPolicyMixin:
     def test_resolve_effective_min_similarity_no_tuning(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
         from apps.legal_research.services.similarity.tuning_config import LegalResearchTuningConfig
 
         tuning = LegalResearchTuningConfig(online_tuning_enabled=False)
@@ -246,7 +228,6 @@ class TestPolicyMixin:
         assert result == 0.7
 
     def test_resolve_effective_min_similarity_with_delta(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
         from apps.legal_research.services.similarity.tuning_config import LegalResearchTuningConfig
 
         tuning = LegalResearchTuningConfig(online_tuning_enabled=True, online_min_similarity_delta=0.05)
@@ -254,7 +235,6 @@ class TestPolicyMixin:
         assert result == pytest.approx(0.75)
 
     def test_resolve_effective_min_similarity_clamped(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
         from apps.legal_research.services.similarity.tuning_config import LegalResearchTuningConfig
 
         tuning = LegalResearchTuningConfig(online_tuning_enabled=True, online_min_similarity_delta=1.0)
@@ -262,7 +242,6 @@ class TestPolicyMixin:
         assert result == pytest.approx(0.99)
 
     def test_build_dual_review_policy_defaults(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
         from apps.legal_research.services.similarity.tuning_config import LegalResearchTuningConfig
 
         tuning = LegalResearchTuningConfig()
@@ -272,7 +251,6 @@ class TestPolicyMixin:
         assert policy.review_model == "Qwen/Qwen2.5-14B-Instruct"
 
     def test_build_dual_review_policy_with_model(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
         from apps.legal_research.services.similarity.tuning_config import LegalResearchTuningConfig
 
         tuning = LegalResearchTuningConfig(dual_review_enabled=True, dual_review_model="gpt-4")
@@ -281,7 +259,6 @@ class TestPolicyMixin:
         assert policy.review_model == "gpt-4"
 
     def test_build_adaptive_threshold_policy_disabled(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
         from apps.legal_research.services.similarity.tuning_config import LegalResearchTuningConfig
 
         tuning = LegalResearchTuningConfig(adaptive_threshold_enabled=False)
@@ -289,7 +266,6 @@ class TestPolicyMixin:
         assert policy.enabled is False
 
     def test_build_adaptive_threshold_policy_enabled(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
         from apps.legal_research.services.similarity.tuning_config import LegalResearchTuningConfig
 
         tuning = LegalResearchTuningConfig(adaptive_threshold_enabled=True, adaptive_threshold_floor=0.5)
@@ -298,10 +274,7 @@ class TestPolicyMixin:
         assert policy.floor < 0.7
 
     def test_maybe_decay_disabled(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import (
-            AdaptiveThresholdPolicy,
-            ExecutorPolicyMixin,
-        )
+        from apps.legal_research.services.executor_components.policy_mixin import AdaptiveThresholdPolicy
 
         policy = AdaptiveThresholdPolicy(enabled=False, floor=0.5, step=0.01, scan_interval=100)
         result = _maybe_decay_min_similarity_threshold(
@@ -315,10 +288,7 @@ class TestPolicyMixin:
         assert result[3] is False  # changed flag
 
     def test_maybe_decay_below_floor(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import (
-            AdaptiveThresholdPolicy,
-            ExecutorPolicyMixin,
-        )
+        from apps.legal_research.services.executor_components.policy_mixin import AdaptiveThresholdPolicy
 
         policy = AdaptiveThresholdPolicy(enabled=True, floor=0.6, step=0.01, scan_interval=10)
         result = _maybe_decay_min_similarity_threshold(
@@ -332,10 +302,7 @@ class TestPolicyMixin:
         assert result[3] is False
 
     def test_maybe_decay_new_matches(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import (
-            AdaptiveThresholdPolicy,
-            ExecutorPolicyMixin,
-        )
+        from apps.legal_research.services.executor_components.policy_mixin import AdaptiveThresholdPolicy
 
         policy = AdaptiveThresholdPolicy(enabled=True, floor=0.5, step=0.01, scan_interval=10)
         result = _maybe_decay_min_similarity_threshold(
@@ -349,10 +316,7 @@ class TestPolicyMixin:
         assert result[3] is False
 
     def test_maybe_decay_not_enough_scans(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import (
-            AdaptiveThresholdPolicy,
-            ExecutorPolicyMixin,
-        )
+        from apps.legal_research.services.executor_components.policy_mixin import AdaptiveThresholdPolicy
 
         policy = AdaptiveThresholdPolicy(enabled=True, floor=0.5, step=0.01, scan_interval=100)
         result = _maybe_decay_min_similarity_threshold(
@@ -366,10 +330,7 @@ class TestPolicyMixin:
         assert result[3] is False
 
     def test_maybe_decay_lowers_threshold(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import (
-            AdaptiveThresholdPolicy,
-            ExecutorPolicyMixin,
-        )
+        from apps.legal_research.services.executor_components.policy_mixin import AdaptiveThresholdPolicy
 
         policy = AdaptiveThresholdPolicy(enabled=True, floor=0.5, step=0.05, scan_interval=10)
         result = _maybe_decay_min_similarity_threshold(
@@ -384,12 +345,10 @@ class TestPolicyMixin:
         assert result[0] < 0.7  # lowered
 
     def test_build_adaptive_threshold_suffix_no_change(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
 
         assert _build_adaptive_threshold_suffix(baseline=0.7, lowered_to=0.7) == ""
 
     def test_build_adaptive_threshold_suffix_with_change(self) -> None:
-        from apps.legal_research.services.executor_components.policy_mixin import ExecutorPolicyMixin
 
         result = _build_adaptive_threshold_suffix(baseline=0.7, lowered_to=0.65)
         assert "0.70" in result
