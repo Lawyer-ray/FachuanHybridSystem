@@ -7,7 +7,7 @@
 <style>
   :root{
     --bg:#ffffff; --surface:#fafafa; --line:#e4e4e7; --fg:#18181b; --dim:#52525b; --faint:#a1a1aa;
-    --gold:#b45309; --gold-bg:#fef3c7; --green:#059669;
+    --gold:#b45309;
     --mono:"SF Mono","Menlo","Consolas","PingFang SC",monospace;
   }
   *{box-sizing:border-box;margin:0;padding:0}
@@ -20,31 +20,40 @@
   #stage{
     width:1280px;height:720px;background:var(--bg);position:relative;overflow:hidden;
     border-radius:10px;box-shadow:0 18px 60px rgba(24,24,27,.14),0 2px 8px rgba(24,24,27,.08);
-    outline:1px solid var(--line);padding:60px 76px;display:flex;flex-direction:column;justify-content:center;
-    transform-origin:center center;
+    outline:1px solid var(--line);padding:56px 68px;display:flex;flex-direction:column;
+    justify-content:center;transform-origin:center center;
   }
-  .kicker{font-family:var(--mono);font-size:13px;letter-spacing:.22em;color:var(--gold);display:flex;align-items:center;gap:10px}
-  .kicker::before{content:"";width:26px;height:2px;background:var(--gold)}
-  h1{font-size:64px;letter-spacing:-.035em;font-weight:700;margin-top:20px;line-height:1.05}
-  .lead{margin-top:18px;font-size:21px;color:var(--fg);letter-spacing:-.01em}
-  .lead .sep{color:var(--faint);margin:0 8px}
-  .fine{margin-top:14px;font-size:14px;color:var(--faint)}
+  .kicker{font-family:var(--mono);font-size:15px;letter-spacing:.22em;color:var(--gold);display:flex;align-items:center;gap:12px}
+  .kicker::before{content:"";width:28px;height:2px;background:var(--gold)}
+  h1{font-size:80px;letter-spacing:-.04em;font-weight:700;margin-top:16px;line-height:1.02}
+  .lead{margin-top:18px;font-size:26px;letter-spacing:-.015em}
+  .lead .sep{color:#d4d4d8;margin:0 10px}
+  .fine{margin-top:12px;font-size:17px;color:var(--faint)}
   .fine b{color:var(--dim);font-weight:600}
-  .stats{display:flex;align-items:baseline;gap:34px;margin-top:34px;padding-top:22px;border-top:1px solid var(--line)}
-  .stat{display:flex;align-items:baseline;gap:9px}
-  .stat .v{font-size:30px;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1}
-  .stat .k{font-size:12.5px;color:var(--faint);letter-spacing:.04em}
-  .bottom{margin-top:64px;display:flex;align-items:flex-end;gap:40px}
-  .repo{min-width:0}
-  .repo .u{font-family:var(--mono);font-size:24px;letter-spacing:-.01em;word-break:break-all}
-  .repo .note{margin-top:10px;font-size:13.5px;color:var(--faint)}
-  .qr{margin-left:auto;display:flex;align-items:center;gap:16px}
-  .qr img{
-    width:148px;height:148px;display:block;border-radius:10px;
-    border:1px solid var(--line);background:#fff;padding:5px;
+
+  .stats{display:flex;align-items:baseline;gap:44px;margin-top:30px;padding-top:22px;border-top:1px solid var(--line)}
+  .stat{display:flex;align-items:baseline;gap:10px}
+  .stat .v{font-size:40px;font-weight:700;letter-spacing:-.035em;font-variant-numeric:tabular-nums;line-height:1}
+  .stat .k{font-size:14px;color:var(--faint);letter-spacing:.04em}
+
+  .stack{margin-top:26px;display:flex;flex-direction:column;gap:12px}
+  .row{display:flex;gap:16px;align-items:baseline;font-size:17px;line-height:1.5}
+  .row .lb{
+    flex:none;width:104px;font-family:var(--mono);font-size:12.5px;letter-spacing:.14em;
+    color:var(--gold);padding-top:3px;
   }
-  .qr .cap{text-align:left;font-size:13px;color:var(--faint);line-height:1.7}
-  .qr .cap b{display:block;font-size:15px;color:var(--fg);font-weight:600;letter-spacing:-.01em}
+  .row .val{color:var(--dim)}
+  .row .val b{color:var(--fg);font-weight:600}
+
+  .bottom{margin-top:34px;display:flex;align-items:flex-end;gap:36px}
+  .repo{min-width:0}
+  .repo .u{font-family:var(--mono);font-size:27px;letter-spacing:-.02em;word-break:break-all}
+  .repo .note{margin-top:9px;font-size:15px;color:var(--faint)}
+  .qr{margin-left:auto;flex:none}
+  .qr img{
+    width:164px;height:164px;display:block;border-radius:10px;
+    border:1px solid var(--line);background:#fff;padding:6px;
+  }
 </style>
 </head>
 <body>
@@ -54,13 +63,24 @@
   <div class="lead">
     自用<span class="sep">·</span>内部用<span class="sep">·</span>修改<span class="sep">·</span>私有化部署<span class="sep">·</span>内部商用 —— 免费，无需申请
   </div>
-  <div class="fine"><b>OEM、对外提供服务</b>需事先取得书面许可。</div>
+  <div class="fine"><b>OEM 与对外提供服务</b>：联系我们取得授权即可。</div>
 
   <div class="stats">
     <div class="stat"><span class="v">357</span><span class="k">Stars</span></div>
     <div class="stat"><span class="v">76</span><span class="k">Forks</span></div>
     <div class="stat"><span class="v">3,114</span><span class="k">次提交</span></div>
-    <div class="stat"><span class="v">450</span><span class="k">MCP 工具</span></div>
+    <div class="stat"><span class="v">460</span><span class="k">MCP 工具</span></div>
+  </div>
+
+  <div class="stack">
+    <div class="row">
+      <span class="lb">技术架构</span>
+      <span class="val"><b>Django 6.1 + Ninja</b> · <b>React 19 + Vite</b> · <b>PostgreSQL 16</b> · <b>FastMCP :8011</b></span>
+    </div>
+    <div class="row">
+      <span class="lb">Agent 接入</span>
+      <span class="val"><b>Qoder</b> · <b>Antigravity</b>（反重力）· <b>Claude Code</b> · <b>Codex</b> · <b>Cline</b> · OpenCode · pi · pydantic-ai · dsh</span>
+    </div>
   </div>
 
   <div class="bottom">
@@ -70,7 +90,6 @@
     </div>
     <div class="qr">
       <img src="/demo-litigation/wechat-qr.jpg" alt="公众号二维码" />
-      <div class="cap"><b>扫码关注</b>「法穿」公众号</div>
     </div>
   </div>
 </div>
