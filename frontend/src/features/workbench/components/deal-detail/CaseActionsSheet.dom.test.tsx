@@ -167,7 +167,7 @@ describe('本案级（从案件卡打开）', () => {
     expect(await screen.findByText('到法院办理（一审）')).toBeTruthy()
     expect(screen.getByText('一张网立案')).toBeTruthy()
     expect(screen.getAllByText('申请担保').length).toBeGreaterThan(0)
-    expect(screen.getByText('同步一张网案号')).toBeTruthy()
+    expect(screen.getAllByText('同步一张网案号').length).toBeGreaterThan(0)
     expect(screen.getByText('本案文书与用印（一审）')).toBeTruthy()
     expect(screen.getByText('生成所函')).toBeTruthy()
     expect(screen.getAllByText('申请所函盖章').length).toBeGreaterThan(0)
@@ -193,8 +193,8 @@ describe('本案级（从案件卡打开）', () => {
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
     await screen.findByText('到法院办理（一审）')
 
-    expect(screen.getByRole('button', { name: '同步案号' })).toBeTruthy()
-    expect(screen.getByText('同步一张网案号')).toBeTruthy()
+    // 按钮上就写全称：截图 / tooltip 里脱离上下文也不会有歧义
+    expect(screen.getByRole('button', { name: '同步一张网案号' })).toBeTruthy()
     // 旧的两段解释文案不再出现
     expect(screen.queryByText(/立案提交到法院后才有案号/)).toBeNull()
     expect(screen.queryByText(/顺序只是建议/)).toBeNull()
@@ -314,7 +314,7 @@ describe('项目级（从页头打开）', () => {
     expect(screen.getByText('OA 立案')).toBeTruthy()
     expect(screen.getByText('打开 OA 归档页')).toBeTruthy()
     // 项目级也有自己的「同步案号」，但写的是 OA 那一边
-    expect(screen.getByText('同步 OA 案号')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '同步 OA 案号' })).toBeTruthy()
     expect(screen.queryByText('同步一张网案号')).toBeNull()
     // 本案级的两组不进项目抽屉
     expect(screen.queryByText('生成所函')).toBeNull()

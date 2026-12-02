@@ -126,7 +126,7 @@ export function ProjectOaGroup({
             ? `当前卷号 ${oaCaseNumber} · 按案号重查会覆盖它`
             : 'OA 里已经建好卷了：按案号把 OA 案件绑到本委托（不用再从本系统建一次）'
         }
-        action="同步案号"
+        action="同步 OA 案号"
         actionTitle="按 OA 案号查律所 OA，把案号 / 详情链接 / 律所ID 写回本委托"
         onAction={onImportCaseNo}
       />

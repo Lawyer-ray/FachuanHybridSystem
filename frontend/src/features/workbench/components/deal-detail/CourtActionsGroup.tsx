@@ -182,7 +182,7 @@ export function CourtActionsGroup({
           icon={<RefreshCw className="size-[14px]" />}
           title="同步一张网案号"
           meta="从一张网回填本案的案号与审判组织成员（幂等，可重复点；法院分案后才拉得到）"
-          action="同步案号"
+          action="同步一张网案号"
           actionTitle="按案件上的一张网ID 同步；缺一张网ID / 缺一张网账号会在这里直接说清"
           run={syncRun}
           onAction={doSync}
