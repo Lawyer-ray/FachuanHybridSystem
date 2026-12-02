@@ -93,7 +93,8 @@ const RUN_TIMEOUT_MS = 3_000
  * 演示数据没就绪时给主持人看的那一句。四个入口（放映单 / 控制台 / Live 展厅 / 遥控条）
  * 共用这一处措辞：现场读到的必须就是修复动作，而不是各页自编一句。
  */
-export const DEMO_CONTEXT_MISSING_MESSAGE = '演示数据未就绪：请在 fachuan_demo 库跑 make demo-seed'
+export const DEMO_CONTEXT_MISSING_MESSAGE =
+  '演示数据未就绪：请在演示库跑 make match-demo-seed（fachuan_match_demo；老栈跑 make demo-seed）'
 
 /**
  * 取演示上下文。**失败返回 `null`，不回退占位 ID。**

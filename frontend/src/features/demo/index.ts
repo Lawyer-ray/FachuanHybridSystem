@@ -12,7 +12,7 @@ export const DemoPageLazy = lazy(() => preloadDemoPage().then((m) => ({ default:
 export const preloadDemoCollabPage = () => import('./components/DemoCollabPage')
 export const DemoCollabPageLazy = lazy(() => preloadDemoCollabPage().then((m) => ({ default: m.DemoCollabPage })))
 
-/** 诉讼线演示控制台（真机演示 · 20 步单屏镜像） */
+/** 诉讼线演示控制台（真机演示 · 17 步单屏镜像） */
 export const preloadDemoConsolePage = () => import('./console/DemoConsolePage')
 export const DemoConsolePageLazy = lazy(() => preloadDemoConsolePage().then((m) => ({ default: m.DemoConsolePage })))
 

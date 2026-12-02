@@ -1,16 +1,17 @@
 /**
- * 倒数第二页 · MCP 工具面（演讲第七幕「454 个工具、任何 agent 零学习成本调用」的唯一画面）。
+ * 倒数第二页 · MCP 工具面（演讲第七幕「450 个工具、任何 agent 零学习成本调用」的唯一画面）。
  *
  * ## 为什么它是一页而不是一个站
  *
  * 控制台的 9 站表已经排到 254s，加第 10 站会把 4:55 的现场预算挤爆（冷启余量只剩几秒）。
- * 但「454 个工具」是全场最容易被追问、却最没有画面的一句话——光靠口述，评委记住的只是
+ * 但「450 个工具」是全场最容易被追问、却最没有画面的一句话——光靠口述，评委记住的只是
  * 一个数字。所以它做成收尾站里的一个 `subview`：**翻到它，停在开源页之前**，一句话讲完。
  *
  * ## 数字从哪来（不许在这里编）
  *
- * - **454**：`README.md:15/110/153` 的对内口径 —— 导入 `mcp_server.server` 后
- *   `asyncio.run(mcp.list_tools())` 计数（含内置 430 条 `_t(...)` 注册、UI 动作工具与插件工具）。
+ * - **450**：`backend/mcp_server/server.py` 里 `_t(...)` 的注册条数（`grep -cE '^[[:space:]]*_t\('` = 450），
+ *   基线由门禁 `backend/tests/ci/unit/mcp_server/test_tool_registration.py` 钉死；
+ *   README 里的 454 是 2026-11-29 的旧数，此后加过工具已过期。插件工具（`register_plugin_tools`）另计。
  * - 实测性能（3.4s / 71MB @ 8 并发）：`README.md:110` 与共享 MCP 压测记录。
  * - **线上核对**只认一条命令：`make mcp-verify`（MCP 真握手 + 工具面指纹），
  *   本页不重复实现计数逻辑——两份口径必然漂移。
@@ -38,8 +39,8 @@ const FACTS: { icon: typeof Boxes; label: string; value: string; note: string }[
   {
     icon: Boxes,
     label: '工具总数',
-    value: '454',
-    note: '内置 430 条 `_t(...)` 注册 + UI 动作工具 + 插件工具；口径见 README（`list_tools()` 计数）',
+    value: '450',
+    note: '内置 `_t(...)` 注册 450 条（门禁测试钉死基线）+ 插件工具另计；线上总数以 `make mcp-verify` 为准',
   },
   {
     icon: Plug,
@@ -49,9 +50,9 @@ const FACTS: { icon: typeof Boxes; label: string; value: string; note: string }[
   },
   {
     icon: Terminal,
-    label: '现场自证',
+    label: '核对口径',
     value: 'make mcp-verify',
-    note: '真握手 + 工具面指纹；评委要核数字就当场跑这一条',
+    note: '真握手 + 工具面指纹；需要核数字时跑这一条（要求 :8011 常驻与 :8002 服务账号）',
   },
 ]
 
@@ -88,12 +89,12 @@ export function McpSurfacePanel() {
               {name}
             </code>
           ))}
-          <span className="self-center text-[11px] text-muted-foreground">… 其余 446 个同构注册</span>
+          <span className="self-center text-[11px] text-muted-foreground">… 其余 442 个同构注册</span>
         </div>
       </section>
 
       <p className="rounded-[10px] border border-border bg-card px-4 py-2.5 text-[12px] leading-relaxed text-muted-foreground">
-        口径边界：454 是「导入 server 后 list_tools() 的计数」，不是营销数字；本页不自己数，线上核对一律走
+        口径边界：450 是「`server.py` 里 `_t(...)` 的注册条数（插件工具另计）」，不是营销数字；本页不自己数，线上核对一律走
         <code className="mx-1 rounded bg-muted px-1 font-mono text-[11px]">make mcp-verify</code>
         ——同一件事维护两份计数，迟早对不上。
       </p>

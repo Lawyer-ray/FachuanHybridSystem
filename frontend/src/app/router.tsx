@@ -243,7 +243,7 @@ export function AppRouter() {
           {/* 中泰全流程演示：律师侧复用真实 AppShell 导航栏；客户上传链接视图
               在页面内用全屏浮层盖住导航栏（公开页本来就没有应用导航）。 */}
           <Route path={ROUTES.demoCollab} element={<DemoCollabPageLazy />} />
-          {/* 诉讼线演示控制台：20 步单屏镜像 + 三档模式 + 4 个展示帧 + 3 个外部系统 mock。
+          {/* 诉讼线演示控制台：17 步单屏镜像 + 三档模式 + 4 个展示帧 + 3 个外部系统 mock。
               开场/收尾页在 public/demo-litigation/ 下（静态 HTML，不经路由）。 */}
           <Route path={ROUTES.demoLitigation} element={<DemoConsolePageLazy />} />
           <Route path={ROUTES.demoDeck} element={<DemoDeckPageLazy />} />

@@ -234,8 +234,8 @@ export function DemoCountdownOverlay() {
           <button
             type="button"
             onClick={handleBackToStep}
-            title="回到 20 步演示台"
-            aria-label="回到 20 步演示台"
+            title="回到 17 步演示台"
+            aria-label="回到 17 步演示台"
             className="grid size-6 place-items-center rounded-full border border-border bg-foreground/80 text-[10px] font-semibold text-background shadow-md backdrop-blur hover:bg-foreground"
           >
             演

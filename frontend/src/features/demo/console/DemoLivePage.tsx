@@ -77,8 +77,8 @@ export function DemoLivePage() {
     {
       id: 'home',
       title: '首页 · 今日工作台',
-      subtitle: '今日庭期、未来 7 天期限、待认领到账（0.95 命中）与红字发票、机器人汇报',
-      badge: '终态全满',
+      subtitle: '今日庭期、未来 7 天期限与 3 条机器人汇报',
+      badge: '真实数据',
       href: '/',
       icon: 'home',
     },
@@ -108,8 +108,8 @@ export function DemoLivePage() {
     },
     {
       id: 'inbox',
-      title: '收件箱与 5 类材料包',
-      subtitle: '一张网 5 条送达（含未识别/已归位）、IMAP 5 条、5 种状态材料包',
+      title: '收件箱与材料包',
+      subtitle: '主案 45 页材料包 1 个 + 一张网法院专递 2 条',
       badge: '三来源',
       href: '/material-prep',
       icon: 'inbox',
@@ -117,15 +117,15 @@ export function DemoLivePage() {
     {
       id: 'projects',
       title: '项目总览与程序链',
-      subtitle: '7 个项目覆盖一审→二审→执行程序链、已归档、非诉未签/在办与常法顾问',
-      badge: '7 项目',
+      subtitle: '主案 1 个项目：一审程序链、证据与归档',
+      badge: '1 项目',
       href: '/projects',
       icon: 'projects',
     },
     {
       id: 'archive',
       title: '归档工作台（特批 2 层）',
-      subtitle: '20 项诉讼归档清单、必填项全绿与 5 类真实归档产物',
+      subtitle: '20 项诉讼归档清单、5 类真实归档产物（生成后必填项齐备）',
       badge: '20 项清单',
       href: `/projects/${ctx.contract_id}?demoSection=archive`,
       icon: 'archive',
@@ -176,7 +176,7 @@ export function DemoLivePage() {
               法穿 SI Copilot · 诉讼线终态展厅
             </h1>
             <p className="mt-0.5 text-[12px] text-muted-foreground">
-              点击任意卡片直接进入真实业务页面（无演示条遮挡）；按 Esc 或右下角「回演示」随时回到 20 步讲台。
+              点击任意卡片直接进入真实业务页面（无演示条遮挡）；按 Esc 或右下角「回演示」随时回到 17 步讲台。
             </p>
           </div>
           <button
@@ -185,7 +185,7 @@ export function DemoLivePage() {
             className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-foreground px-4 py-2 text-[12px] font-medium text-background hover:opacity-90"
           >
             <ArrowLeft className="size-3.5" />
-            返回 20 步演示台
+            返回 17 步演示台
           </button>
         </div>
 

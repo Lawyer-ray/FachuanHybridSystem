@@ -1,5 +1,5 @@
 /**
- * 全局演示遥控条（20 步单屏镜像模式，挂在 AppShell 底部）。
+ * 全局演示遥控条（17 步单屏镜像模式，挂在 AppShell 底部）。
  *
  * 边界：
  * - 只在 `getDemoMode() === 'step'` 且非 `/demo/litigation`、`/demo/live` 时渲染；

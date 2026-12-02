@@ -124,7 +124,7 @@ demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004，不自�
 
 # ── 比赛专用数据集（第二套 mock：与上面那套**并存**，互不覆盖）────────────
 # 「并存」的含义：老库 fachuan_demo / media_demo / 5092+8004 原样保留，
-# 这套新数据落在 fachuan_match_demo / media_match_demo / 5094+8005 / Redis db14，
+# 这套新数据落在 fachuan_match_demo / media_match_demo / 5095+8005 / Redis db14，
 # 两套可以同时起，靠端口区分；`make match-demo` 打印入口。
 # 为什么库名是 fachuan_match_demo 而不是 fachuan_demo_match：演示接口的唯一闸门是
 # `db_name.endswith("_demo")`（demo_litigation_service.ensure_demo_db），后缀必须留在最后。

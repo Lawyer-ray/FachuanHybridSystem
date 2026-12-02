@@ -255,8 +255,8 @@ export function DemoDeckPage() {
             className="mb-3 rounded-[10px] border border-status-red/40 bg-status-red-bg px-3.5 py-2.5 text-[12px] text-status-red"
           >
             {DEMO_CONTEXT_MISSING_MESSAGE}（自动登录也失败了）——下面的链接会指向不存在的材料包。
-            先确认 <code className="font-mono">make demo-seed</code> /{' '}
-            <code className="font-mono">make demo-backend</code> 都已跑过，再刷新本页。
+            先确认 <code className="font-mono">make match-demo-seed</code> /{' '}
+            <code className="font-mono">make match-demo-backend</code>（老栈为 demo-seed / demo-backend）都已跑过，再刷新本页。
           </div>
         ) : null}
 
