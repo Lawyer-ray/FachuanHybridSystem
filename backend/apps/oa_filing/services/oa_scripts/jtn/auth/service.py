@@ -19,6 +19,10 @@ from .constants import _HTTP_HEADERS, _LOGIN_URL, cookie_path
 
 logger = logging.getLogger("apps.oa_filing.jtn_auth")
 
+#: 等企业微信扫码的上限（毫秒）。单独抽常量：日志文案里的秒数必须由它派生，
+#: 否则调大调小之后「日志说 180 秒、实际等 300 秒」这种漂移没人会发现。
+SSO_SCAN_TIMEOUT_MS = 180_000
+
 
 class JtnAuthService:  # pragma: no cover
     """金诚同达 OA 统一登录服务。
@@ -94,10 +98,10 @@ class JtnAuthService:  # pragma: no cover
             await asyncio.sleep(2)
         except RuntimeError:
             logger.warning("未自动找到扫码图标，请在浏览器中手动点击扫码")
-        logger.info("SSO 登录: 请用企业微信扫码（等待 180 秒）")
+        logger.info("SSO 登录: 请用企业微信扫码（等待 %d 秒）", SSO_SCAN_TIMEOUT_MS // 1000)
 
         # 3. 等待扫码完成，跳转回 OA 登录页
-        await page.wait_for_url("**/ims.jtn.com/**", timeout=180_000)
+        await page.wait_for_url("**/ims.jtn.com/**", timeout=SSO_SCAN_TIMEOUT_MS)
         await asyncio.sleep(3)
         logger.info("SSO 登录: 扫码完成，回到 OA 登录页")
 
@@ -127,6 +131,14 @@ class JtnAuthService:  # pragma: no cover
         """
         from apps.core.services.browser import create_browser_async
 
+        # 这一行**必须**在起浏览器之前记：以前第一行日志在 perform_sso_login 里，
+        # 2026-12-02 那次线程在「起浏览器」那几秒里被杀，于是日志只停在调用方的
+        # 「SSO 登录 OA（需要扫码）」，看上去像什么都没发生，排障时无法区分
+        # 「没扫码」与「进程已经被换掉」（见 services/session_heartbeat.py 的事故说明）。
+        logger.info(
+            "SSO 登录: 正在启动有头浏览器（窗口会弹在本机桌面），随后请用企业微信扫码，最多等 %d 秒",
+            SSO_SCAN_TIMEOUT_MS // 1000,
+        )
         async with create_browser_async("default", headless=False) as (page, context):
             return await self.perform_sso_login(page, context)
 

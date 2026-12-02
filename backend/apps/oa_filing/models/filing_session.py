@@ -72,6 +72,16 @@ class FilingSession(models.Model):
         auto_now=True,
         verbose_name="更新时间",
     )
+    # ↓↓ 执行心跳：后台线程每 10 秒刷一次，用于区分「还在跑」与「进程已经没了」。
+    #
+    # 为什么不能复用 updated_at：进度/状态回写走 `QuerySet.update()`，而 `auto_now`
+    # 只在 `Model.save()` 时生效；更根本的是「没人再写这一行」正是要判定的症状本身，
+    # 用它判死只能靠猜。
+    #
+    # NULL 的语义是**尚未开始执行**（还在共享池里排队）：任务真正拿到 worker 时第一件
+    # 事就是刷一拍，所以「NULL 且创建很久」= 排队任务随池子一起没了。判定逻辑见
+    # `apps/oa_filing/services/session_heartbeat.py`。
+    heartbeat_at: Any = models.DateTimeField(null=True, blank=True, verbose_name="执行心跳", db_index=True)
 
     class Meta:
         verbose_name = "立案记录"
