@@ -7,38 +7,32 @@ import { ActionButton } from './ui'
 /**
  * 「办理」抽屉里的两件小原件：**分组抬头** 与 **动作行**。
  *
- * ═══ 分组抬头为什么必须带 scope 标 ═══
- * 四件事分属两个层级，而这层区别在数据模型里是明确的、在旧界面上是看不见的：
- *   - **项目级**（合同）：OA 立案按委托建卷，一审/二审/执行**共用同一个 OA 卷**；
- *     项目归档整个委托一起结案。所以它们**跟当前审级无关**。
- *   - **本案级**（案件）：一张网立案、申请担保都是**这个审级**的事，换审级要重做。
+ * ═══ 层级说明为什么只剩在抽屉抬头，不在分组上 ═══
+ * 这些动作分属两个层级，而这层区别在数据模型里是明确的：
+ *   - **项目级**（合同）：OA 建卷按委托建，一审/二审/执行**共用同一个 OA 卷**；
+ *     开票按合同走、项目归档整个委托一起结案。所以它们**跟当前审级无关**。
+ *   - **本案级**（案件）：一张网立案、申请担保、所函与用印都是**这个审级**的事，换审级要重做。
  * 旧版把四行平铺在一个标题叫「办理 · 一审」的抽屉里，读起来像「OA 立案也是一审
  * 的动作、二审要再立一次 OA」——那是错的，且错得会导致重复建卷。
- * 所以抬头不是装饰：`scope` 是这套界面的语义锚点。
+ * 曾经靠每个分组头上的一枚 `项目级 / 本案级` 小标来兜这个区别；现在作用域由**抽屉本身**
+ * 表达（从案件卡进 = 只有本案级，从页头进 = 只有项目级，见 `CaseActionsSheet`），
+ * 一枚「一屏里全都是本案级」的标签就成了纯噪点，所以删掉了。
  */
 
-/** 分组：浅底卡包住若干动作行，抬头写明「作用在谁身上」 */
+/** 分组：浅底卡包住若干动作行；抬头一行标题 + 一句话说明（不要说明就传 `desc={null}`） */
 export function ActionGroup({
-  scope,
   title,
   desc,
   children,
 }: {
-  /** 项目级 / 本案级 —— 见上方注释 */
-  scope: string
   title: string
-  desc: string
+  desc: string | null
   children: ReactNode
 }) {
   return (
     <section className="mt-[18px] first:mt-0">
-      <div className="mb-1.5 flex items-center gap-2">
-        <span className="rounded-[5px] border border-border bg-secondary px-1.5 py-[1px] text-[10px] leading-[1.5] font-[700] tracking-[0.04em] text-secondary-foreground">
-          {scope}
-        </span>
-        <h3 className="text-[12.5px] font-[660] tracking-[-0.005em]">{title}</h3>
-      </div>
-      <p className="mb-2.5 text-[11.5px] leading-[1.65] text-muted-foreground">{desc}</p>
+      <h3 className="mb-1.5 text-[12.5px] font-[660] tracking-[-0.005em]">{title}</h3>
+      {desc && <p className="mb-2.5 text-[11.5px] leading-[1.65] text-muted-foreground">{desc}</p>}
       {/* 行分隔用 --border（#e4e4e7）而不是 --border-light（#f4f4f5）：卡内四行挤在
           520px 宽的抽屉里，分隔线淡到看不见时整块就糊成一坨（旧版就是这个毛病） */}
       <div className="divide-y divide-border overflow-hidden rounded-[12px] border border-border bg-card">

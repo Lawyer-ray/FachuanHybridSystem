@@ -77,9 +77,8 @@ export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; case
 
   return (
     <ActionGroup
-      scope="本案级"
       title={`本案文书与用印${caseLabel ? `（${caseLabel}）` : ''}`}
-      desc="所函按案件出：案号、法院都写进函里，换审级要重新出函、重新盖印。先出函，再去 OA 走用印审批。"
+      desc="先出函，再去 OA 走用印审批。"
     >
       <ActionRow
         icon={<FileSignature className="size-[14px]" />}
@@ -95,7 +94,7 @@ export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; case
       <ActionRow
         icon={<Stamp className="size-[14px]" />}
         title="申请所函盖章"
-        meta="本机直开用印登记页（进去后搜本案案号）；也可以让服务端自动搜案填表"
+        meta="本机直开用印登记页（进去后搜本案案号）"
         action="打开用印页"
         actionTitle="在本机浏览器直接打开 OA 用印登记页（无参数通用页，秒开）"
         secondary={{

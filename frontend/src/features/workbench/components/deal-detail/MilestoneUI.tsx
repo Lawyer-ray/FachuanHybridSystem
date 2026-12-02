@@ -16,18 +16,19 @@ export interface MilestoneAction {
 }
 
 /**
- * 「办理」抽屉的两个展示件：**建议下一步卡** 与 **里程碑线**（每行可操作）。
+ * 「办理」抽屉**项目级**那一半的两个展示件：**建议下一步卡** 与 **里程碑线**（每行可操作）。
  *
  * 视觉上刻意只让一张卡「亮」：下一步卡有底色 + 边框强调，里程碑线是安静的列表。
  * 旧版七个按钮平权，人得自己推演先做哪个；现在先给结论，再给依据。
+ * 本案级的抽屉不用这两个件：它只剩一排「卡片上没有的动作」，不需要再推一次先后（见 CaseActionsSheet）。
  */
 
 /**
  * 建议下一步：**推荐**，不是唯一入口。
  *
- * 顺序是建议（见 next-action.ts）：律师可能已经在 OA 立好案、只差导入，也可能先立案后补建卷。
- * 所以这张卡只回答「如果你不知道先做哪个，就做这个」；真正动手的按钮在下面的里程碑行上，
- * 每一行都有。
+ * 顺序是建议（见 next-action.ts）：建卷 → 归档只是常见顺序，律师常先在 OA 把卷建好、
+ * 回本系统补数据。所以这张卡只回答「如果你不知道先做哪个，就做这个」；真正动手的按钮
+ * 在下面的里程碑行上，每一行都有。
  *
  * ═══ 为什么这里没有进度条（2026-11-30 删掉）═══
  * 原来卡底有一条「已完成里程碑数 / 总数」的细进度条（形如 `0/2`）。它是把**下面那张
@@ -62,7 +63,7 @@ export function NextActionCard({
           <div className="min-w-0 flex-1">
             <p className="text-[12.5px] font-[640]">没有待办</p>
             <p className="mt-[1px] text-[11px] leading-[1.55] text-muted-foreground">
-              建卷 / 立案 / 归档都已就绪。需要时可以在下面「按需办理」里重跑或补充。
+              建卷 / 归档都已就绪。需要时可以在下面「按需办理」里重跑。
             </p>
           </div>
         </div>
@@ -74,12 +75,7 @@ export function NextActionCard({
     <div className="rounded-[12px] border border-foreground/15 bg-foreground/[0.035] px-3.5 py-3">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-1.5">
-            <span className="text-[10px] font-[700] tracking-[0.06em] text-muted-foreground/80">建议下一步</span>
-            <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] leading-[1.6] text-muted-foreground">
-              {milestone.scope}
-            </span>
-          </div>
+          <span className="block text-[10px] font-[700] tracking-[0.06em] text-muted-foreground/80">建议下一步</span>
           <p className="mt-[2px] text-[13.5px] leading-[1.5] font-[680] tracking-[-0.01em]">{milestone.title}</p>
           <p className="mt-[2px] text-[11.5px] leading-[1.55] text-muted-foreground">{milestone.fact}</p>
           {disabledReason && (
@@ -116,8 +112,8 @@ export function NextActionCard({
 /**
  * 里程碑线：做完的安静下来，没做的说清现状，**每一行都能自己动手**。
  *
- * 顺序只是建议（见 next-action.ts）：律师可能已经在 OA 立好案，只差在前端导入；
- * 也可能先立案后补建卷。所以每行右侧都有自己的按钮，不把人锁在「下一步」上。
+ * 顺序只是建议（见 next-action.ts）：律师可能已经在 OA 立好卷、只差在本系统导入案号。
+ * 所以每行右侧都有自己的按钮，不把人锁在「下一步」上。
  */
 export function MilestoneList({
   milestones,
@@ -136,12 +132,9 @@ export function MilestoneList({
         >
           <MilestoneIcon state={m.state} />
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-1.5">
-              <span className={cn('text-[12.5px] leading-[1.5] font-[600]', m.state === 'done' && 'font-[550]')}>
-                {m.title}
-              </span>
-              <span className="text-[10px] text-muted-foreground/70">{m.scope}</span>
-            </div>
+            <span className={cn('block text-[12.5px] leading-[1.5] font-[600]', m.state === 'done' && 'font-[550]')}>
+              {m.title}
+            </span>
             <p
               className={cn(
                 'mt-[1px] text-[11px] leading-[1.5]',

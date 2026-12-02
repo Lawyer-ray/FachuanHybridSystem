@@ -86,10 +86,10 @@ export function CourtActionsGroup({
       )}
     >
       <ActionGroup
-        scope="本案级"
         title={`到法院办理${caseLabel ? `（${caseLabel}）` : ''}`}
-        desc="只作用于这一个审判程序：二审、执行要各自再立一次，不会沿用本案的立案与担保。"
+        desc="只作用于这一个审判程序；二审、执行要各自再立一次。"
       >
+        {/* 两种「现在做不了」都在这行说清：本案级的抽屉里没有别的诊断位了（见 CaseActionsSheet） */}
         <ActionRow
           icon={<Landmark className="size-[14px]" />}
           title="一张网立案"
@@ -111,7 +111,9 @@ export function CourtActionsGroup({
           warn={
             filing && !filing.has_court_credential
               ? '缺这个法院的一张网账号：先在后台「账号凭证」配好再立案'
-              : undefined
+              : filing && !filing.court_name
+                ? '未设管辖法院：先在案件的「主管机关」里填受理法院'
+                : undefined
           }
           dark
           action="开始立案"
@@ -131,7 +133,7 @@ export function CourtActionsGroup({
                 : guarantee
                   ? [
                       guarantee.preserve_category,
-                      guarantee.has_case_number ? '已有案号' : '无案号（诉前保全）',
+                      guarantee.has_case_number ? '已有案号' : '无案号',
                       guarantee.insurance_company_name,
                     ]
                       .filter(Boolean)

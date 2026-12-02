@@ -87,9 +87,8 @@ export function ProjectOaGroup({
 
   return (
     <ActionGroup
-      scope="项目级"
       title="在律所 OA 办理"
-      desc="一个委托只建一个卷、开票按合同走；建错了可以在这里重跑。"
+      desc="一个委托只建一个卷，开票按合同走。"
     >
       <ActionRow
         icon={<Building2 className="size-[14px]" />}

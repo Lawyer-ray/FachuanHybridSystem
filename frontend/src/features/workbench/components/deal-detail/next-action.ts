@@ -1,38 +1,42 @@
 /**
- * 「办理」抽屉的**状态推导**：把一个项目/案件的事实，推成一条里程碑线 + 一个下一步。
+ * 「办理」抽屉里**项目级**那半边的状态推导：把一个委托的事实，推成一条里程碑线 + 一个下一步。
  *
  * ═══ 为什么要这么推，而不是继续摆按钮 ═══
- * OA 立案、一张网立案、归档——这些**一个项目一辈子各做一次**。把一次性动作做成
- * 7 个常驻按钮，等于每次打开都让人重读一遍已经做完的事。正确的形态是里程碑：
- * 做完的收起来显示结果（卷号 / 案号 / 已归档），没做的成为「下一步」。
+ * OA 建卷、项目归档——这些**一个委托一辈子各做一次**。把一次性动作做成常驻按钮，
+ * 等于每次打开都让人重读一遍已经做完的事。正确的形态是里程碑：
+ * 做完的收起来显示结果（卷号 / 已归档），没做的成为「下一步」。
  *
- * ═══ 只推**真的有状态**的三件事 ═══
+ * ═══ 只推**真的有状态**的两件事 ═══
  * 状态必须来自后端事实，不能为了界面好看编：
  * | 里程碑 | 完成判据 | 数据来源 |
  * | --- | --- | --- |
  * | 建卷 | 合同上有律所 OA 卷号 | `deal.no`（`law_firm_oa_case_number`） |
- * | 立案 | 案件上有案号 | 案件行的 `numbers[]`（法院给的案号） |
  * | 归档 | 项目状态 = 已归档 | `deal.status === 'archived'` |
  *
- * 「申请担保 / 所函 / 用印 / 开票」**没有可读的完成状态**（OA 侧不回写、可以重复做），
- * 所以它们不进里程碑——硬塞进去就只能靠猜，猜错比不显示更糟。它们留在「按需」组里。
+ * 「申请开票」没有可读的完成状态（OA 侧不回写、合同可以分次开票），所以它不进里程碑——
+ * 硬塞进去就只能靠猜，猜错比不显示更糟。它留在「按需」组里。
+ *
+ * ═══ 本案级的动作**不进**里程碑 ═══
+ * 「一张网立案 / 同步案号 / 申请担保 / 所函与用印」曾经也推过一条里程碑，现已删掉：
+ * - 它们的入口和结果**本来就在案件卡上**（立案 / 同步案号两个按钮 + 案号 chips + 在办/已结）。
+ *   抽屉里再推一条「到法院立案 · 未立案」，只是把卡上那句话换个位置抄第二遍；
+ * - 一旦允许两层里程碑同处一屏，就会忍不住把「建卷 / 开票 / 归档」也摆进案件抽屉，
+ *   而那三件是**合同级**一次性动作——摆在某个审级的抽屉里，读起来就是「二审还要再建一次卷」。
+ * 所以本案级的抽屉（`CaseActionsSheet` 的 `hasCase` 分支）直接就是两排可点的动作行。
  *
  * ═══ 顺序是**建议**，不是闸门 ═══
- * 建卷 → 立案 → 归档 是常见顺序，但**现实里不由系统定**：律师常常先在 OA 把案立好
- * （行政在 OA 建卷），回本系统只是补数据；也可能先立案后补建卷。所以：
+ * 建卷 → 归档 是常见顺序，但**现实里不由系统定**：律师常常先在 OA 把案立好
+ * （行政在 OA 建卷），回本系统只是补数据。所以：
  * - 每一件的 state 只看**自己的前置条件**（凭证有没有），不看别人的完成度；
  * - 「建议下一步」= 第一个 current，只是**推荐**，界面必须在同一屏给出每一件的入口，
  *   让人自己选（见 MilestoneList 的 actions）。
- * 早先版本把第二个 current 降级成 todo，等于把「顺序」变成了闸门——那是错的。
  */
 
 export type MilestoneState = 'done' | 'current' | 'blocked' | 'todo'
-export type MilestoneKey = 'oa' | 'filing' | 'archive'
-export type MilestoneScope = '项目级' | '本案级'
+export type MilestoneKey = 'oa' | 'archive'
 
 export interface Milestone {
   key: MilestoneKey
-  scope: MilestoneScope
   title: string
   state: MilestoneState
   /** 一句话事实：done=结果；current/todo=现状；blocked=为什么现在做不了 */
@@ -40,18 +44,10 @@ export interface Milestone {
 }
 
 export interface MilestoneInput {
-  /** 诉讼类项目才有「到法院立案」这一步 */
-  litigation: boolean
-  /** 抽屉是否带着某个具体案件打开（从案件卡进 = true，从页头进 = false） */
-  hasCase: boolean
   /** 律所 OA 卷号；空 = 未建卷 */
   oaCaseNumber: string | null | undefined
-  /** 本案已有案号；非空 = 已立案 */
-  caseNumbers: string[] | null | undefined
   /** 当前律师有没有该站点的 OA 凭证；`null` = 还没读回来（别急着说「缺」） */
   oaCredentialReady: boolean | null
-  /** 当前律师有没有该法院的一张网账号；`null` = 还没读回来 */
-  courtCredentialReady: boolean | null
   /** 归档清单进度；null = 还在读 */
   archive: { ready: boolean; done: number; total: number; missingRequired: number } | null
   /** 项目是否已归档 */
@@ -61,13 +57,11 @@ export interface MilestoneInput {
 export function deriveMilestones(input: MilestoneInput): Milestone[] {
   const oaCaseNumber = (input.oaCaseNumber ?? '').trim()
   const oaDone = oaCaseNumber.length > 0
-  const caseNumbers = input.caseNumbers ?? []
-  const filed = caseNumbers.length > 0
+  const a = input.archive
 
-  const list: Milestone[] = [
+  return [
     {
       key: 'oa',
-      scope: '项目级',
       title: '在律所 OA 建卷',
       state: oaDone ? 'done' : input.oaCredentialReady === false ? 'blocked' : 'current',
       fact: oaDone
@@ -76,42 +70,19 @@ export function deriveMilestones(input: MilestoneInput): Milestone[] {
           ? '缺 OA 登录凭证（后台「账号凭证」）'
           : '未建卷 · 整个委托只建一个卷，换审级不用再立',
     },
+    {
+      key: 'archive',
+      title: '结案归档',
+      state: input.archived ? 'done' : a?.ready ? 'current' : 'todo',
+      fact: input.archived
+        ? '已归档 · 名下在办案件已一并结案'
+        : a == null
+          ? '归档清单读取中…'
+          : a.ready
+            ? `案卷 ${a.done}/${a.total} 齐备，可以归档`
+            : `案卷 ${a.done}/${a.total} · 缺 ${a.missingRequired} 项必填`,
+    },
   ]
-
-  // 非诉 / 顾问项目没有审判程序，也就没有「到法院立案」这一步
-  if (input.litigation && input.hasCase) {
-    list.push({
-      key: 'filing',
-      scope: '本案级',
-      title: '到法院立案（一张网）',
-      state: filed ? 'done' : input.courtCredentialReady === false ? 'blocked' : 'current',
-      fact: filed
-        ? `案号 ${caseNumbers[0]}`
-        : input.courtCredentialReady === false
-          ? '缺这个法院的一张网账号（后台「账号凭证」）'
-          : oaDone
-            ? '未立案 · 本审级各立各的，二审要再立一次'
-            : '未立案 · 若已在 OA 建好卷，用「导入案号」同步过来即可',
-    })
-  }
-
-  const a = input.archive
-  list.push({
-    key: 'archive',
-    scope: '项目级',
-    title: '结案归档',
-    state: input.archived ? 'done' : a?.ready ? 'current' : 'todo',
-    fact: input.archived
-      ? '已归档 · 名下在办案件已一并结案'
-      : a == null
-        ? '归档清单读取中…'
-        : a.ready
-          ? `案卷 ${a.done}/${a.total} 齐备，可以归档`
-          : `案卷 ${a.done}/${a.total} · 缺 ${a.missingRequired} 项必填`,
-  })
-
-  // 顺序只用于「建议下一步」，**不再压制**其它可做的事（见文件头「顺序是建议不是闸门」）
-  return list
 }
 
 /** 下一步 = 第一个 current；没有就返回 null（「没有待办」是合法状态） */
