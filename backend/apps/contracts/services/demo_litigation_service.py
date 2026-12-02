@@ -370,7 +370,7 @@ class DemoLitigationService:
 
         self.ensure_demo_db()
         template = (
-            InboxMessage.objects.filter(pk=PRIMARY_INBOX_MESSAGE_ID).first()
+            InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
             or InboxMessage.objects.filter(draft_state__segs__isnull=False).first()
         )
         if template is None:
