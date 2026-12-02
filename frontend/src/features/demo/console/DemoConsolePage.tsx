@@ -30,6 +30,7 @@ import {
   setDemoStepIndex,
   startTimerIfIdle,
 } from './demo-mode'
+import { DemoDeckPage } from './DemoDeckPage'
 import { SkipCard, StationBody } from './panels/StationPanels'
 import { StationTrack } from './panels/StationTrack'
 import { HS_YJ_PACK } from './packs/hs-yj'
@@ -52,7 +53,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable
 }
 
-export function DemoConsolePage() {
+function ConsoleInner() {
   const [stepIdx, setStepIdx] = useState<number>(initialStepIndex)
   const [autoPlay, setAutoPlay] = useState(false)
   const [autoNote, setAutoNote] = useState<string | null>(null)
@@ -375,4 +376,21 @@ export function DemoConsolePage() {
       </div>
     </div>
   )
+}
+
+/**
+ * 控制台入口：默认是 16 步讲台；带 `?deck=1` 时**同一个路由**渲染放映单。
+ *
+ * 为什么不给放映单单独开一条路由：单独那条 `/demo/litigation/deck` 实测**时灵时不灵**
+ * （旧 bundle 里没有这条路由 → 命中兜底跳到首页，且不报错）。放映单是现场第一个打开的
+ * 页面，绝不能有这种不确定性。挂到控制台这条**已经跑了整场演示**的路由下，用参数分流，
+ * 就绕开了新路由的所有不确定性。
+ */
+export function DemoConsolePage() {
+  // 直接读 window.location，不用 useSearchParams：控制台在既有 DOM 测试里是裸 render（没有
+  // Router 上下文），用 hook 会让那一整组用例直接抛错。参数只在挂载时读一次就够了。
+  const deckView =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('deck') === '1'
+  if (deckView) return <DemoDeckPage />
+  return <ConsoleInner />
 }
