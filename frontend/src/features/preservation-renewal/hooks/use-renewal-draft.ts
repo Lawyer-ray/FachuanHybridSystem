@@ -13,8 +13,8 @@ export interface UseRenewalDraftResult {
   /** 识别阶段与百分比（只有 extracting 时有值） */
   progress: RenewalProgress | null
   error: string | null
-  /** 上传并识别；成功进 preview，失败进 error 并保留原因 */
-  extract: (files: File[]) => Promise<void>
+  /** 上传并识别；成功进 preview，失败进 error 并保留原因。`caseId` = 关联案件，带了才有法院联系人 */
+  extract: (files: File[], caseId?: number | null) => Promise<void>
   /** 用当前（可能已被编辑过的）草稿生成并下载 */
   render: (draft: RenewalDraft) => Promise<void>
   /** 律师在预览里改字段：直接替换本地草稿，不触发请求 */
@@ -42,16 +42,22 @@ export function useRenewalDraft(): UseRenewalDraftResult {
   //: 识别那条留痕的行 id；生成时回传，历史里就一行（已识别 → 已生成）而不是两行
   const recordIdRef = useRef<number | null>(null)
 
-  const extract = useCallback(async (files: File[]) => {
+  const extract = useCallback(async (files: File[], caseId?: number | null) => {
     const session = ++sessionRef.current
     setPhase('extracting')
     setError(null)
     filesRef.current = files
     setProgress({ stage: '上传文书…', percent: 2 })
     try {
-      const result = await extractDraftStream(files, (next) => {
-        if (session === sessionRef.current) setProgress(next)
-      })
+      // 关联案件只在识别这一拍有效：法院联系人是后端在识别时从案件档案拉的，
+      // 生成时不再回查，所以 caseId 不需要存 ref
+      const result = await extractDraftStream(
+        files,
+        (next) => {
+          if (session === sessionRef.current) setProgress(next)
+        },
+        caseId,
+      )
       if (session !== sessionRef.current) return
       recordIdRef.current = result.recordId
       setDraft(result.draft)

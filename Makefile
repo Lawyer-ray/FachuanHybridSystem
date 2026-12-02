@@ -99,6 +99,12 @@ demo: ## 打印演示栈的启动顺序（三个前台进程，各开一个终�
 demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；DEMO_FINAL=0 仅跑基础集；仅库名以 _demo 结尾允许）
 	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py seed_demo_litigation $(if $(RESET),--reset,) $(if $(filter 1 true yes,$(DEMO_FINAL)),--final,)
 
+# 演示当天手动跑一轮。**auto_due_date 写一次后就不再处理同一条记录**（扫描靠
+# `next_due_date` 落窗口 + `auto_due_date is null` 判「还没处理过」），所以这里可以放心
+# 连点：第二遍会全部计为 skipped，不会重复出稿。库/端口与 demo-seed 同一套 DEMO_ENV。
+demo-renewal-scan: ## 手动跑一轮续封申请书扫描（演示当天跑一次；auto_due_date 写一次后不再处理）
+	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py scan_preservation_renewals --limit 20
+
 demo-backend: ## 启动演示后端（Uvicorn 无热重载稳态模式，端口 8004，库 fachuan_demo）
 	cd backend && $(DEMO_ENV) PORT=$(DEMO_PORT) $(MAKE) run-port
 

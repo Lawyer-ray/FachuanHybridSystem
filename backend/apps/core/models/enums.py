@@ -86,6 +86,8 @@ class ContactRole(models.TextChoices):
     JUDGE = "judge", "审判员/法官"
     CLERK = "clerk", "书记员"
     JUDGE_ASSISTANT = "judge_assistant", "法官助理"
+    #: 执行阶段的承办人。续封申请书要寄回的正是这位，此前只能记成「其他」
+    EXECUTION_OFFICER = "execution_officer", "执行员"
     PROSECUTOR = "prosecutor", "检察官"
     POLICE = "police", "警官"
     ARBITRATOR = "arbitrator", "仲裁员"

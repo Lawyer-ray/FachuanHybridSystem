@@ -25,7 +25,13 @@ import { ArrowRight, Timer } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-import { DEFAULT_DEMO_CONTEXT, fetchDemoContext, type DemoContext } from './demo-api'
+import {
+  DEFAULT_DEMO_CONTEXT,
+  DEMO_CONTEXT_MISSING_MESSAGE,
+  fetchDemoContext,
+  isDemoContextReady,
+  type DemoContext,
+} from './demo-api'
 import { resolveStepRoute } from './stations'
 
 /** 一页 = 一条。`path` 里的占位符在渲染时用实时 ID 解析。 */
@@ -56,11 +62,11 @@ const PAGES: readonly DeckPage[] = [
   {
     no: 1,
     title: '预处理 · 收到 45 页乱序扫描件',
-    cue: '歪页纠偏 → 15 类 33 份 → 转 Markdown，四帧自动演（可暂停/跳过）。',
+    cue: '真阅读器里已是 33 份成品态（1–45 页无缝、带坐标的 Markdown）。',
     path: '/material-prep/{packId}?demoFlow=preprocess',
-    seconds: 34,
+    seconds: 24,
     kind: 'page',
-    then: '演完点「定位 P33 分歧」看双引擎框',
+    then: '想再看机器跑一遍：点右上「自动分段」；看金额分歧：点「定位 P33 分歧」',
   },
   {
     no: 2,
@@ -115,11 +121,11 @@ const PAGES: readonly DeckPage[] = [
   {
     no: 8,
     title: '回传件待核对（客户盖错版本）',
-    cue: '红色待裁决弹窗；点任一差异的「看差异」并排对照、红框圈出改动。',
+    cue: '收件箱里点红色「回传件待核对」开清单：14/15 页 · 1 页无文本层 · 6 处缺陷。',
     path: '/material-prep?demoOpenVerify=1',
     seconds: 20,
     kind: 'page',
-    then: '点「看差异」展开对照',
+    then: '点红标开清单 → 点任一差异的「看差异」并排对照（红框标出改动）',
   },
   {
     no: 9,
@@ -178,34 +184,33 @@ function deckHref(page: DeckPage, ctx: DemoContext): string {
  * 取本案实时 ID，**取不到就自己补登录再取一次**。
  *
  * 为什么放映单不能依赖「先打开第 00 页」：它是现场第一个被打开的页面（主持人往往直接
- * 把这一页钉成标签页）。而 `fetchDemoContext()` 在没有有效 token 时会**静默返回默认占位
- * ID（1,1,1）**——于是列表里每条链接都指向不存在的材料包，点下去只会跳首页/404，看起来
- * 就是「放映单坏了」。所以这里自愈一次：直接打演示库自动登录，把 token 写进与产品同一处
- * 存储（localStorage 的 access/refresh），再重取一次上下文。
+ * 把这一页钉成标签页）。而演示库没 seed、或没有有效 token 时 `fetchDemoContext()` 回
+ * `null`，库里没主案时后端还会回 200 + 占位 ID 1,1,1——两种都由 `isDemoContextReady()`
+ * 判为不可用（不再静默冒充真 ID）。于是列表里每条链接都没有真实 ID，点下去只会跳
+ * 空包/404，看起来就是「放映单坏了」。所以这里自愈一次：直接打演示库自动登录，把
+ * token 写进与产品同一处存储（localStorage 的 access/refresh），再重取一次上下文。
  *
- * 边界：只在拿到**占位 ID** 时自愈；已经取到真 ID 就一次网络请求都不多发。
- * 自愈失败也不抛：页面照常渲染，并在顶部明说「未取到本案 ID」——宁可显式报错，也不给出
+ * 边界：只在**不可用**时自愈；已经取到真 ID 就一次网络请求都不多发。
+ * 自愈失败也不抛：页面照常渲染，并在顶部明说「演示数据未就绪」——宁可显式报警，也不给出
  * 一组看起来正常、点下去全错的链接。
  */
 async function loadDeckContext(): Promise<{ ctx: DemoContext; resolved: boolean }> {
   let ctx = await fetchDemoContext()
-  const placeholder =
-    ctx.contract_id === DEFAULT_DEMO_CONTEXT.contract_id && ctx.pack_message_id === DEFAULT_DEMO_CONTEXT.pack_message_id
-  if (!placeholder) return { ctx, resolved: true }
-  try {
-    const res = await fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
-    if (res.ok) {
-      const tokens = (await res.json()) as { access?: string; refresh?: string }
-      if (tokens.access) window.localStorage.setItem('access_token', tokens.access)
-      if (tokens.refresh) window.localStorage.setItem('refresh_token', tokens.refresh)
-      ctx = await fetchDemoContext()
+  if (!isDemoContextReady(ctx)) {
+    try {
+      const res = await fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
+      if (res.ok) {
+        const tokens = (await res.json()) as { access?: string; refresh?: string }
+        if (tokens.access) window.localStorage.setItem('access_token', tokens.access)
+        if (tokens.refresh) window.localStorage.setItem('refresh_token', tokens.refresh)
+        ctx = await fetchDemoContext()
+      }
+    } catch {
+      /* 后端没起：保持「不可用」状态，由界面显式报警 */
     }
-  } catch {
-    /* 后端没起：保持占位上下文，由界面提示「未取到本案 ID」 */
   }
-  const stillPlaceholder =
-    ctx.contract_id === DEFAULT_DEMO_CONTEXT.contract_id && ctx.pack_message_id === DEFAULT_DEMO_CONTEXT.pack_message_id
-  return { ctx, resolved: !stillPlaceholder }
+  if (isDemoContextReady(ctx)) return { ctx, resolved: true }
+  return { ctx: DEFAULT_DEMO_CONTEXT, resolved: false }
 }
 
 export function DemoDeckPage() {
@@ -249,8 +254,9 @@ export function DemoDeckPage() {
             role="alert"
             className="mb-3 rounded-[10px] border border-status-red/40 bg-status-red-bg px-3.5 py-2.5 text-[12px] text-status-red"
           >
-            未取到本案实时 ID（演示后端可能没起，或自动登录失败）——下面的链接会指向不存在的材料包。
-            先确认 <code className="font-mono">make demo-backend</code> 在跑，再刷新本页。
+            {DEMO_CONTEXT_MISSING_MESSAGE}（自动登录也失败了）——下面的链接会指向不存在的材料包。
+            先确认 <code className="font-mono">make demo-seed</code> /{' '}
+            <code className="font-mono">make demo-backend</code> 都已跑过，再刷新本页。
           </div>
         ) : null}
 

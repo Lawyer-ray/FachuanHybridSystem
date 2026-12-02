@@ -1,5 +1,11 @@
 import { useState } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 
+import { errMessage } from '@/lib/errors'
+
+import { generateCaseFolder } from '../../api'
+import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { CaseFolderBindingInfo } from '../../types'
 import { FolderBindDialog } from './FolderBindDialog'
 import type { FolderEntryMutation } from './folder-tree-types'
@@ -16,6 +22,9 @@ import { RailAction } from './ui'
  * - **绑定了** → 目录树 + 「改绑」（树自己带「新建」，两个都是节级动作，同行）
  *
  * 绑定后自动切回本视图（`onBound`）：绑了就是要看它，不然还得再点一次「文件夹」。
+ *
+ * 「生成文件夹」两个入口（树头与未绑定态都有）都走同一个 mutation：它落盘到**合同**
+ * 绑定的文件夹，所以「案件还没绑、合同已经绑」时先生成、再绑到生成出来的那一层也成立。
  *
  * 从 `CaseSection` 拆出来的原因：案件卡本体（段头 / meta / 当事人 / 时间轴）已经很长，
  * 这一段是独立的关注点（绑定态三态 + 弹窗），混在一起两边都难读。
@@ -38,6 +47,34 @@ export function CaseFolderPane({
   onBound?: () => void
 }) {
   const [bindOpen, setBindOpen] = useState(false)
+  const qc = useQueryClient()
+
+  /**
+   * 生成案件文件夹（模板文书按卷宗结构落盘到合同文件夹里）。
+   *
+   * 失败也是 200 + `success: false`，所以判定在返回值里；未绑定合同文件夹时后端回的是
+   * ZIP 二进制，`generateCaseFolder` 已把那条分支转成「请先绑定文件夹」的错，不会冒出
+   * 「Unexpected token」这种读不懂的 JSON 解析错。
+   */
+  const generate = useMutation({
+    mutationFn: () => generateCaseFolder(caseId),
+    onSuccess: (r) => {
+      if (!r.success) {
+        toast.error(r.message || '生成文件夹失败', { duration: 8000 })
+        return
+      }
+      // 生成落在合同文件夹里：案件若正好绑到那一层，刷新后树里就能看到新目录
+      void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries('case', caseId) })
+      toast.success(r.message || '已生成案件文件夹', { duration: 6000 })
+    },
+    onError: (e) => toast.error(errMessage(e, '生成文件夹失败'), { duration: 8000 }),
+  })
+  const generating = generate.isPending
+  /** 生成是长动作：pending 期间重入会开第二条生成（重复建目录），直接忽略 */
+  const runGenerate = () => {
+    if (generating) return
+    generate.mutate()
+  }
 
   return (
     <>
@@ -59,7 +96,12 @@ export function CaseFolderPane({
             kind="case"
             ownerId={caseId}
             newFolderLabel="新建"
-            headerActions={<RailAction onClick={() => setBindOpen(true)}>改绑</RailAction>}
+            headerActions={
+              <>
+                <RailAction onClick={runGenerate}>{generating ? '生成中…' : '生成文件夹'}</RailAction>
+                <RailAction onClick={() => setBindOpen(true)}>改绑</RailAction>
+              </>
+            }
             onOpenFile={onOpenFile}
             selectedSubpath={selectedSubpath ?? null}
             onEntryMutated={onFolderMutated}
@@ -77,6 +119,16 @@ export function CaseFolderPane({
             className="w-full rounded-[8px] border border-dashed border-border py-2 text-[11.5px] text-muted-foreground/80 transition-colors hover:border-ring/50 hover:bg-secondary/40"
           >
             ＋ 绑定文件夹
+          </button>
+          {/* 没绑案件文件夹 ≠ 生成不了：生成落的是**合同**文件夹那一层，
+              案件生成后再绑进它里面即可，所以这里保留第二个入口 */}
+          <button
+            type="button"
+            disabled={generating}
+            onClick={runGenerate}
+            className="mt-1 w-full rounded-[8px] py-1.5 text-[11.5px] text-muted-foreground/70 transition-colors hover:bg-secondary/40 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {generating ? '正在生成案件文件夹…' : '生成文件夹'}
           </button>
         </>
       )}

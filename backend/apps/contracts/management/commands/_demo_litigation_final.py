@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import shutil
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +21,13 @@ from typing import Any
 
 from django.conf import settings
 from django.utils import timezone
+
+from apps.contracts.management.commands._demo_litigation_extra import (
+    ensure_imap_source,
+    ensure_pdf_file,
+    materialize_court_delivery_docs,
+    materialize_execution_ruling,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,26 +63,6 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def ensure_pdf_file(target: Path, title: str, lines: list[str], source_pdf: Path | None = None, pages: int = 1) -> Path:
-    """优先复制测试集真实 PDF；测试集缺失时用 PyMuPDF 现造可读 PDF，绝不留 404 坏链接。"""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if source_pdf is not None and source_pdf.exists():
-        shutil.copy2(source_pdf, target)
-        return target
-    if target.exists() and target.stat().st_size > 200:
-        return target
-    import fitz
-
-    doc = fitz.open()
-    for page_idx in range(max(1, pages)):
-        page = doc.new_page(width=595, height=842)
-        text = f"{title}\n\nPage {page_idx + 1} / {max(1, pages)}\n\n" + "\n".join(lines)
-        page.insert_text((56, 72), text, fontsize=11, fontname="china-s")
-    doc.save(str(target))
-    doc.close()
-    return target
-
-
 def materialize_primary_scan_pdf(dataset_dir: Path | None) -> tuple[str, int, int]:
     """把测试集真实 45 页整包 PDF 复制到 MEDIA_ROOT，返回 (相对 local_path, size_bytes, page_count)。"""
     media_root = Path(settings.MEDIA_ROOT)
@@ -106,6 +92,7 @@ def seed_final_state(
     primary_plaintiff: Any,
     primary_defendant: Any,
     lawyer: Any,
+    case_number: str,
     dataset_dir: Path | None,
     stdout: Any,
 ) -> None:
@@ -133,7 +120,13 @@ def seed_final_state(
     _seed_automation_reports(primary_contract, primary_case, lawyer)
     stdout.write("[DONE] 首页机器人汇报（3 条）")
 
-    _seed_court_sms_and_oa_bot(primary_case, lawyer)
+    _seed_court_sms_and_oa_bot(
+        primary_case,
+        lawyer,
+        case_number=case_number,
+        applicant_name=primary_plaintiff.name,
+        respondent_name=primary_defendant.name,
+    )
     stdout.write("[DONE] 真实法院短信处理记录 + OA 每日拿案号机器人配置")
 
     archive_summary = _seed_real_archive(primary_contract, primary_case, src_dir)
@@ -601,17 +594,11 @@ def _seed_intakes(
 ) -> None:
     from apps.contracts.models.invoice_intake import InvoiceIntake, InvoiceIntakeStatus
     from apps.contracts.models.payment_intake import IntakeStatus, PaymentIntake
-    from apps.message_hub.models import InboxMessage, MessageSource, SourceType
+    from apps.message_hub.models import InboxMessage
 
-    imap_source, _ = MessageSource.objects.get_or_create(
-        source_type=SourceType.IMAP,
-        display_name=EXTRA_SOURCE_IMAP,
-        defaults={
-            "sync_since": timezone.make_aware(datetime(2026, 11, 1, 0, 0)),
-            "imap_host": "imap.demo.fachuan.local",
-            "imap_account": "finance@demo.fachuan.local",  # privacy-allow
-        },
-    )
+    # 源本身的定义（主机 / 账号 / 自动归位起点）收在 `_demo_litigation_extra`：基础模式也会建它，
+    # 两处各写一份 defaults 时字段迟早劈叉
+    imap_source, _created, _applied = ensure_imap_source(EXTRA_SOURCE_IMAP)
     today = timezone.localdate()
     c_bank = extra_contracts[1]
     c_archived = extra_contracts[2]
@@ -960,11 +947,8 @@ def _seed_extra_inbox_and_packs(lawyer: Any, src_dir: Path) -> None:
             "auto_sms_since": timezone.make_aware(datetime(2026, 12, 1, 0, 0)),
         },
     )
-    imap_source, _ = MessageSource.objects.get_or_create(
-        source_type=SourceType.IMAP,
-        display_name=EXTRA_SOURCE_IMAP,
-        defaults={"sync_since": timezone.make_aware(datetime(2026, 11, 1, 0, 0))},
-    )
+    # IMAP 源的唯一建法在 `_demo_litigation_extra`（含主机/账号/自动归位起点），这里只取用
+    imap_source, _created, _applied = ensure_imap_source(EXTRA_SOURCE_IMAP)
 
     media_root = Path(settings.MEDIA_ROOT)
     # 4 个额外材料包（与主 45 页包合计 5 个：未处理 / 处理中 / 已归案 / 不接归档 / 客户链接上传）
@@ -1347,33 +1331,28 @@ def _seed_automation_reports(primary_contract: Any, primary_case: Any, lawyer: A
         )
 
 
-def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
+def _seed_court_sms_and_oa_bot(
+    primary_case: Any,
+    lawyer: Any,
+    *,
+    case_number: str,
+    applicant_name: str,
+    respondent_name: str,
+) -> None:
     """预置真实已完成的法院短信记录（供首页真 CourtSmsFlowDialog 打开）与 OA 每日回填机器人。"""
     from apps.automation.models import CourtSMS, CourtSMSStatus, CourtSMSType
     from apps.cases.models import CaseLog
     from apps.contracts.models.contract_oa_backfill_bot import ContractOaBackfillBot
 
-    media_root = Path(settings.MEDIA_ROOT)
-    doc_dir = media_root / "automation_uploads" / "demo"
-    p1 = ensure_pdf_file(
-        doc_dir / "受理案件通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
-        "广州市黄埔区人民法院 · 受理案件通知书",
-        [
-            "案号：（2026）粤0112民初10427号",  # privacy-allow
-            "原告：广州恒晟五金制品有限公司",  # privacy-allow
-            "被告：佛山市顺德区雅居家具制造有限公司",  # privacy-allow
-            "本院已于 2026 年 12 月 8 日正式立案受理，请于 7 日内预交受理费 6,923.93 元。",
-        ],
-        pages=2,
+    # 这两份送达文书与一张网收件箱那两条消息的附件是**同一份**文件（同一个落盘路径），
+    # 两份各写一遍会变成同内容两个文件，演示里改其中一份另一处不会跟着变
+    delivery_docs = materialize_court_delivery_docs(
+        case_number=case_number, plaintiff=applicant_name, defendant=respondent_name
     )
-    p2 = ensure_pdf_file(
-        doc_dir / "交纳诉讼费用通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
-        "广州市黄埔区人民法院 · 交纳诉讼费用通知书",
-        [
-            "案号：（2026）粤0112民初10427号",  # privacy-allow
-            "应预交案件受理费：6,923.93 元（简易程序减半收取）。",
-        ],
-        pages=1,
+    # 执行裁定书：续封链路的保全到期日规则就是从这里读日期的（类型 → asset_preservation_expires），
+    # 与续封留痕的 source_files 指向同一份文件
+    execution_ruling = materialize_execution_ruling(
+        plaintiff=applicant_name, defendant=respondent_name, today=timezone.localdate()
     )
     # 短信必须挂一条真实 CaseLog：首页弹窗底部「记一笔」靠 source.case_log_id 判日期归属，
     # 只填 case 不填 case_log 时 date_capture_service 会直接跳过识别并回「无案件日志」。
@@ -1397,13 +1376,16 @@ def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
             "content": (
                 "【广东法院12368】广州市黄埔区人民法院向您电子送达（2026）粤0112民初10427号"  # privacy-allow
                 "（广州恒晟五金制品有限公司诉佛山市顺德区雅居家具制造有限公司买卖合同纠纷）"  # privacy-allow
-                "《受理案件通知书》《交纳诉讼费用通知书》，请及时查收。"
+                "《受理案件通知书》《交纳诉讼费用通知书》及财产保全执行裁定书，请及时查收。"
             ),
             "received_at": now - timedelta(hours=2),
             "sms_type": CourtSMSType.DOCUMENT_DELIVERY,
-            "case_numbers": ["（2026）粤0112民初10427号"],  # privacy-allow
-            "party_names": ["广州恒晟五金制品有限公司", "佛山市顺德区雅居家具制造有限公司"],  # privacy-allow
-            "document_file_paths": [str(p1), str(p2)],
+            "case_numbers": [case_number],
+            "party_names": [applicant_name, respondent_name],
+            "document_file_paths": [
+                *(doc.abs_path.as_posix() for doc in delivery_docs),
+                execution_ruling.abs_path.as_posix(),
+            ],
             "status": CourtSMSStatus.COMPLETED,
             "case": primary_case,
             "case_log": case_log,
@@ -1419,11 +1401,15 @@ def _seed_court_sms_and_oa_bot(primary_case: Any, lawyer: Any) -> None:
             },
         },
     )
-    # 非 --reset 重跑时本条短信已在库里（旧种子没挂 case_log），就地补挂空值；
+    # 非 --reset 重跑时本条短信已在库里（旧种子没挂 case_log / 没有执行裁定书），就地补挂；
     # 不整行覆盖，免得把演示中手工调过的状态打回原样
     if court_sms.case_log_id is None:
         court_sms.case_log = case_log
         court_sms.save(update_fields=["case_log", "updated_at"])
+    ruling_path = execution_ruling.abs_path.as_posix()
+    if ruling_path not in (court_sms.document_file_paths or []):
+        court_sms.document_file_paths = [*(court_sms.document_file_paths or []), ruling_path]
+        court_sms.save(update_fields=["document_file_paths", "updated_at"])
 
     ContractOaBackfillBot.objects.get_or_create(
         owner=lawyer,
@@ -1539,6 +1525,19 @@ def _seed_real_archive(primary_contract: Any, primary_case: Any, src_dir: Path) 
                 "content_hash": sha256_file(abs_p),
             },
         )
+
+    # 生成前先清空产物目录：解压落盘对同名文件会加 `_1/_2` 序号（不是覆盖），
+    # 不清就会每跑一次多五份「已生成」旧件——实测一个演示库积到 65 个文件，
+    # 现场打开归档文件夹全是带序号的重复件。只清本命令自己的产物目录（不递归、不碰上级）。
+    purge_dir = bound_root / "归档文件夹"
+    if purge_dir.is_dir():
+        for stale in purge_dir.iterdir():
+            if not stale.is_file():
+                continue
+            try:
+                stale.unlink()
+            except OSError:
+                pass
 
     # 真跑产品级归档生成服务
     service = ArchiveGenerationService()

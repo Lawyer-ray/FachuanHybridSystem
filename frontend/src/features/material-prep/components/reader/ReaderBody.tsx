@@ -5,7 +5,6 @@ import { groupBySeverity, judgeGateNotice, uniqueDisagreementKeys } from '../../
 import { useEngineAdopt } from './use-engine-adopt'
 import type { useReaderOcr } from './use-ocr'
 import { DemoEvidenceAnchor, type EvidenceAnchorChip } from './DemoEvidenceAnchor'
-import { DemoPreprocessReplay } from './DemoPreprocessReplay'
 import { HintBar } from './HintBar'
 import { JudgeGateHint } from './JudgeGateHint'
 import { ReaderColumns } from './ReaderColumns'
@@ -208,8 +207,6 @@ export function ReaderBody({
     if (first) onJumpEngineDisagreement(first.page_no, engineKeys[idx === -1 ? 0 : idx]!)
   }
 
-  const demoPreprocess =
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoFlow') === 'preprocess'
   /**
    * 第 7 步「证据回源」：在真阅读器里把当前段的块坐标摆成一排锚点，点一下 `onLocateBlock`
    * 就滚到原页并高亮那一行（与右栏 Markdown 点击同一条路径）。
@@ -248,13 +245,6 @@ export function ReaderBody({
           chips={evidenceChips}
           activeKey={focusedBlockKey}
           onLocate={onLocateBlock}
-        />
-      )}
-      {demoPreprocess && (
-        <DemoPreprocessReplay
-          onFocusSeg={onFocusSeg}
-          onOpenEngineDisagreements={onOpenEngineDisagreements}
-          onOpenMeta={onOpenMeta}
         />
       )}
       {/* 取字 / 选页 顶部提示横条（原型 .pickhint：琥珀底 + Esc）。退出按钮与 Esc 同口径

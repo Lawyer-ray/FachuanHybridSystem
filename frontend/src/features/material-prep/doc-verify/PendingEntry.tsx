@@ -5,7 +5,6 @@ import { ChevronRight, ShieldAlert } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 
-import { DemoInboxBotReplay } from '../inbox/components/DemoInboxBotReplay'
 import { listPending } from './api'
 import { PendingRuns } from './PendingRuns'
 
@@ -31,18 +30,6 @@ import { PendingRuns } from './PendingRuns'
  *
  * 本组件仍然自己取数、自己开弹窗：它跨案件、不归任何页面状态管，改成受控组件
  * 只会把 queryKey 和打开态一路往上抛。换成「只渲染节点」的是位置，不是职责。
- *
- * ## 演示（第 8 步）：动效演完才弹窗
- *
- * `?demoOpenVerify=1` 进来原来是一落地就弹出这个弹窗（终态），现场看不到
- * 「邮箱 BOT 自己在动」。现在这件事交给 `DemoInboxBotReplay`：它自己判断 URL、
- * 演完 4 帧「收到回传邮件 → 整包下载 → 自动二次预处理 → 与出稿比对」再回调
- * `onFinished`，由本组件打开真实弹窗。动效条与弹窗因此**不同时占屏**，主持人
- * 一定点得到弹窗里的三个裁决按钮（为什么不叠着显示，见那个组件的头注释）。
- *
- * 演示参数只在挂载时读一次，所以这里不再需要 `useSearchParams`：控制台是整页
- * 带参跳进来的，进页面后参数不会变；而把组件绑到 Router 上下文上会让它的用例
- * 必须先搭一个 Router（这个入口的测试只关心 chip 与弹窗本身）。
  *
  * ## 为什么数据取 `listPending()` 而不是按案查
  *
@@ -80,10 +67,6 @@ export function PendingEntry() {
         <span className="tabular-nums">{count}</span>
         {count > 0 && <ChevronRight className="h-3.5 w-3.5" aria-hidden data-testid="pending-entry-chevron" />}
       </button>
-
-      {/* `?demoOpenVerify=1` 才演；`count === 0` 时不演（演完没有真弹窗可开）。
-          `suspended` 用打开态：主持人自己先点开 chip 时动效条立刻让位。 */}
-      <DemoInboxBotReplay pending={count > 0} suspended={open} onFinished={() => setOpen(true)} />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-2xl">

@@ -6603,6 +6603,37 @@
         ]
       }
     },
+    "/api/v1/cases/cases/{case_id}/sync-yizhangwang": {
+      "post": {
+        "operationId": "apps_cases_api_yizhangwang_sync_api_sync_yizhangwang",
+        "summary": "Sync Yizhangwang",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "schema": {
+              "title": "Case Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "把一张网的案号 / 审判组织成员回填到本案（幂等，可重复点）。",
+        "tags": [
+          "案件一张网同步"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contacts/contacts": {
       "get": {
         "operationId": "apps_contacts_api_contact_api_list_contacts",
@@ -9691,6 +9722,61 @@
         "tags": [
           "文件夹绑定"
         ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/folder-binding/ensure": {
+      "post": {
+        "operationId": "apps_contracts_api_folder_binding_api_ensure_folder_binding",
+        "summary": "Ensure Folder Binding",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderBindingEnsureOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "在服务端允许的根目录下「找到或创建」`<root>/<name>` 并绑定为该合同文件夹（幂等）。\n\n前端「自动建文件夹」的数据源：body 可空（`name` 省略 = 用合同名），已绑定且目录在\n就原样返回（`created=false`），所以重复点不会建出第二层目录。\n\n权限口径与 bind 完全一致（管理员 + 合同行级 ACL）：演示律师是 superuser，普通律师仍 403。\n建目录 / 路径校验全在 `FolderBindingService.ensure_binding_for_contract`。",
+        "tags": [
+          "文件夹绑定"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/FolderBindingEnsureIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
+        },
         "security": [
           {
             "JWTOrSessionAuth": []
@@ -20887,6 +20973,27 @@
         ]
       }
     },
+    "/api/v1/demo/litigation/draft-doc": {
+      "get": {
+        "operationId": "apps_contracts_api_demo_litigation_api_download_demo_draft_doc",
+        "summary": "Download Demo Draft Doc",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "下载演示起草的《民事起诉状》.docx（真实生成、可打开、可再编辑）。",
+        "tags": [
+          "诉讼线演示"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/doc-workspace/apply-batch": {
       "post": {
         "operationId": "apps_doc_workspace_api_write_api_apply_batch",
@@ -23820,7 +23927,7 @@
             }
           }
         },
-        "description": "多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。\n\n只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。",
+        "description": "多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。\n\n只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就从\n案件档案取书记员/法官/执行员的电话与收件地址写进草稿（正文要写联系人），留痕也挂上案件。\n``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，档案字段一列也不下发。",
         "tags": [
           "续封申请书"
         ],
@@ -23836,12 +23943,23 @@
                     },
                     "title": "Files",
                     "type": "array"
+                  },
+                  "case_id": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Case Id"
                   }
                 },
                 "required": [
                   "files"
                 ],
-                "title": "FileParams",
+                "title": "MultiPartBodyParams",
                 "type": "object"
               }
             }
@@ -23865,7 +23983,7 @@
             "description": "OK"
           }
         },
-        "description": "与 ``/extract`` 同样的结果，但边做边报阶段（NDJSON 一行一个事件）。\n\n为什么单独一个端点而不是把 ``/extract`` 改成流式：MCP 工具与脚本要的是一口一个 JSON，\n流式对他们只有坏处。前端要的是「别让律师盯着转圈猜是不是卡死」，所以两条路并存，\n共用同一个 ``extract_draft``。\n\n事件形态：``{\"stage\": \"...\", \"percent\": 62}`` → 最终 ``{\"draft\": {...}}``，\n或 ``{\"error\": \"...\"}``。抽取放在守护线程里跑，主线程只负责把队列里的阶段转发出去——\nDjango 的同步 ORM 调用不能直接写在生成器里，否则整个响应会被 worker 线程锁住。",
+        "description": "与 ``/extract`` 同样的结果，但边做边报阶段（NDJSON 一行一个事件）。\n\n为什么单独一个端点而不是把 ``/extract`` 改成流式：MCP 工具与脚本要的是一口一个 JSON，\n流式对他们只有坏处。前端要的是「别让律师盯着转圈猜是不是卡死」，所以两条路并存，\n共用同一个 ``extract_draft``。\n\n事件形态：``{\"stage\": \"...\", \"percent\": 62}`` → 最终 ``{\"draft\": {...}}``，\n或 ``{\"error\": \"...\"}``。抽取放在守护线程里跑，主线程只负责把队列里的阶段转发出去——\nDjango 的同步 ORM 调用不能直接写在生成器里，否则整个响应会被 worker 线程锁住。\n\n``case_id`` 的访问权在**开流之前**校验（与 ``/extract`` 同一口径）：无权就直接 403，\n而不是流里回一个看起来像业务失败的 error 行。",
         "tags": [
           "续封申请书"
         ],
@@ -23881,12 +23999,23 @@
                     },
                     "title": "Files",
                     "type": "array"
+                  },
+                  "case_id": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Case Id"
                   }
                 },
                 "required": [
                   "files"
                 ],
-                "title": "FileParams",
+                "title": "MultiPartBodyParams",
                 "type": "object"
               }
             }
@@ -24034,7 +24163,7 @@
             "description": "OK"
           }
         },
-        "description": "multipart：``draft`` 是 JSON 字符串，``files`` 是原件（PDF/图片会被逐页转图贴上）。\n\n为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），\n而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。",
+        "description": "multipart：``draft`` 是 JSON 字符串，``files`` 是原件（PDF/图片会被逐页转图贴上）。\n\n为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），\n而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。\n\n``record_id`` 指向识别时那条留痕：没带原件时从它取回原件，草稿里没有法院联系人时\n用它的案件兜底（前端页面路径从不传 ``case_id``）。别人的记录与不存在的记录一样 404。",
         "tags": [
           "续封申请书"
         ],
@@ -24198,6 +24327,54 @@
             "description": "OK"
           }
         },
+        "tags": [
+          "续封申请书"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/documents/preservation-renewal/records/{record_id}/send-wechat": {
+      "post": {
+        "operationId": "apps_documents_api_preservation_renewal_api_send_renewal_record_to_wechat",
+        "summary": "把留痕里的续封申请书发到本机微信",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "record_id",
+            "schema": {
+              "title": "Record Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "chat_id",
+            "schema": {
+              "default": "",
+              "title": "Chat Id",
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenewalSendWeChatOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把产物 docx 经本机微信通道发到指定会话（不传 ``chat_id`` 就发「文件传输助手」）。\n\n只入队，**不在请求线程里操作微信**：真实投递由后台 worker 调本机 helper 完成（三道 OCR\n闸门结果回写到微信投递任务）。通道不可用（总开关关闭 / helper 未就绪 / 非 macOS）返回\n``success=false`` + 具体原因，这种情况下不落任何任务。",
         "tags": [
           "续封申请书"
         ],
@@ -45430,6 +45607,53 @@
         "title": "FolderBindingCreateSchema",
         "type": "object"
       },
+      "FolderBindingEnsureOut": {
+        "description": "「找到或创建」结果。\n\n失败也是异常（403/400），`success` 恒为 True，保留它是为了前端统一处理\n「建目录 + 绑定」类响应的形状。`created` 只表示目录是不是**本次新建**的。",
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "folder_path": {
+            "title": "Folder Path",
+            "type": "string"
+          },
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "folder_path",
+          "created",
+          "message"
+        ],
+        "title": "FolderBindingEnsureOut",
+        "type": "object"
+      },
+      "FolderBindingEnsureIn": {
+        "description": "`POST /{contract_id}/folder-binding/ensure` 的请求体（整体可空）。\n\n`name` 省略 = 用合同名当文件夹名；只在服务端允许的根目录下生效，不接受任何路径。",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "FolderBindingEnsureIn",
+        "type": "object"
+      },
       "ContractFolderScanStartOut": {
         "properties": {
           "session_id": {
@@ -54318,6 +54542,18 @@
             ],
             "title": "Auto Case File Since"
           },
+          "auto_convert_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Convert Since"
+          },
           "imap_host": {
             "title": "Imap Host",
             "type": "string"
@@ -54369,6 +54605,7 @@
           "auto_archive_root",
           "auto_archive_since",
           "auto_case_file_since",
+          "auto_convert_since",
           "imap_host",
           "imap_account",
           "sender_whitelist",
@@ -54527,6 +54764,18 @@
               }
             ],
             "title": "Auto Case File Since"
+          },
+          "auto_convert_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Convert Since"
           },
           "imap_host": {
             "anyOf": [
@@ -58863,6 +59112,38 @@
         "title": "CombinedPowerOfAttorneyIn",
         "type": "object"
       },
+      "CourtContact": {
+        "description": "法院侧联系人（书记员 / 法官 / 执行员）。\n\n``role`` 存 ``apps.core.models.enums.ContactRole`` 的**值**（``clerk`` / ``judge`` /\n``execution_officer``）；``role_label`` 是它的中文标签，直接给前端显示——只发 ``role``\n的话前端原样渲染就是 ``clerk``。标签一律由 :func:`court_contact_role_label` 推导，\n历史的 ``draft_json`` 没有这个字段时在校验阶段补齐。\n``name`` / ``phone`` / ``address`` 直接来自案件档案 ``CaseContact``，空值表示档案没录，\n渲染时对应那一段整段不写（不留「电话：」这种空标签）。",
+        "properties": {
+          "role": {
+            "default": "",
+            "title": "Role",
+            "type": "string"
+          },
+          "role_label": {
+            "default": "",
+            "title": "Role Label",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "phone": {
+            "default": "",
+            "title": "Phone",
+            "type": "string"
+          },
+          "address": {
+            "default": "",
+            "title": "Address",
+            "type": "string"
+          }
+        },
+        "title": "CourtContact",
+        "type": "object"
+      },
       "Measure": {
         "description": "一笔被保全的财产（= 台账里的一行）。\n\n``term_months=0`` 表示文书没期限、调用方也没指定，由 ``term_rules`` 按\n``asset_type`` 带出法定上限。之所以允许 0 而不是直接给默认值，是为了让\n「文书明写了期限」和「我们按法定上限猜的」在数据上可区分。",
         "properties": {
@@ -59044,6 +59325,13 @@
             "title": "Facts Paragraph",
             "type": "string"
           },
+          "court_contacts": {
+            "items": {
+              "$ref": "#/components/schemas/CourtContact"
+            },
+            "title": "Court Contacts",
+            "type": "array"
+          },
           "missing": {
             "items": {
               "type": "string"
@@ -59203,6 +59491,40 @@
         "title": "PartySyncItemIn",
         "type": "object"
       },
+      "RenewalCourtContactOut": {
+        "description": "文书里写进去的一位法院联系人。\n\n``role`` 是 ``ContactRole`` 的值（如 ``clerk``，库里存值、docx 按它翻中文）；\n``role_label`` 是它的中文标签（如 ``书记员``），前端直接显示这个——只发 ``role``\n的话页面会原样渲染出 ``clerk``。两个都发：前端不必再维护一套枚举映射，历史\n``draft_json`` 里没有 label 的旧记录也能按 ``role`` 现算。",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "role_label": {
+            "title": "Role Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "phone": {
+            "title": "Phone",
+            "type": "string"
+          },
+          "address": {
+            "title": "Address",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "role_label",
+          "name",
+          "phone",
+          "address"
+        ],
+        "title": "RenewalCourtContactOut",
+        "type": "object"
+      },
       "RenewalRecordListOut": {
         "description": "留痕列表响应。``total`` 是筛选后的总数，前端据此显示「共 N 条」。",
         "properties": {
@@ -59226,7 +59548,7 @@
         "type": "object"
       },
       "RenewalRecordOut": {
-        "description": "留痕列表项，与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应。",
+        "description": "留痕列表项。前五个字段与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应；\n\n``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` / ``contacts`` 是\n后加的**可选**字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。",
         "properties": {
           "id": {
             "title": "Id",
@@ -59251,6 +59573,53 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "case_name": {
+            "default": "",
+            "title": "Case Name",
+            "type": "string"
+          },
+          "next_due_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Due Date"
+          },
+          "auto_generated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Generated At"
+          },
+          "contacts": {
+            "items": {
+              "$ref": "#/components/schemas/RenewalCourtContactOut"
+            },
+            "title": "Contacts",
+            "type": "array"
           }
         },
         "required": [
@@ -59261,6 +59630,35 @@
           "created_at"
         ],
         "title": "RenewalRecordOut",
+        "type": "object"
+      },
+      "RenewalSendWeChatOut": {
+        "description": "本机微信投递结果。\n\n``success=True`` 只代表**已入队**：真实投递由后台 worker 调本机 helper 完成，送达与否看\n微信投递任务的 G1/G2/G3 三道闸门。通道不可用 / 入队失败都是可预期结果，返回 200 +\n``success=false`` + 具体原因，不是服务器错误。",
+        "properties": {
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "chat_id": {
+            "title": "Chat Id",
+            "type": "string"
+          },
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "message",
+          "chat_id",
+          "file_count"
+        ],
+        "title": "RenewalSendWeChatOut",
         "type": "object"
       },
       "FillRequestSchema": {

@@ -1,5 +1,5 @@
 import type { NormRect } from '@/lib/pdf'
-import type { PageRotMap, RotDeg } from '../types'
+import type { PageRotMap, RotDeg, RotationSuggestion, RotationSuggestions } from '../types'
 
 /**
  * 页旋转（人工前置）的纯领域逻辑。
@@ -132,6 +132,74 @@ export function countRotated(map: PageRotMap | undefined, refs?: readonly PageRe
     return Object.keys(map).filter((key) => normalizeDeg(Number(map[key] ?? 0)) !== 0).length
   }
   return refs.reduce((n, ref) => (getPageRot(map, ref) === 0 ? n : n + 1), 0)
+}
+
+/**
+ * `summary.page_rotation_suggestions` → 页引用表；空块 / 旧任务 / 形状漂移返回 `null`。
+ *
+ * 后端那个键是一个**区块**（`{angles, sources, total, engines}`，见
+ * `backend/apps/pdf_splitting/services/split/page_rotation_suggestions.py`），页号在 JSON 里是
+ * 字符串键、角度可能是 0 或脏值，旧任务则整个键都不存在。组件各自去 `summary as ...` 取值的话，
+ * 漏判一处就是打开旧材料包白屏——所以收窄只在这里做一次。
+ *
+ * `partIndex` 必须由调用方传入：双引擎一次只跑**一份附件**，它报的页号是那份 PDF 内的
+ * 1 起页号，而草稿的键是 `partIndex:page`。这里不做「第几份就第几个 part」的推断——
+ * `mats` 下标会随「追加附件」漂移（见上方「为什么 key 用 partIndex」）。
+ */
+export function readRotationSuggestions(raw: unknown, partIndex: number): RotationSuggestions | null {
+  if (!raw || typeof raw !== 'object') return null
+  const block = raw as Record<string, unknown>
+  const angles = block.angles
+  if (!angles || typeof angles !== 'object') return null
+  const sourceMap =
+    block.sources && typeof block.sources === 'object' ? (block.sources as Record<string, unknown>) : {}
+  const pages: RotationSuggestion[] = []
+  const sources = new Set<string>()
+  for (const [key, value] of Object.entries(angles as Record<string, unknown>)) {
+    const page = Number(key)
+    const deg = Number(value)
+    if (!Number.isInteger(page) || page < 1) continue
+    // 只认非 0 直角：0 = 这页不用转；其它值说明后端区块形状漂了，宁可不写
+    if (deg !== 90 && deg !== 180 && deg !== 270) continue
+    pages.push({ partIndex, page, deg })
+    const engines = sourceMap[key]
+    for (const engine of Array.isArray(engines) ? engines : []) {
+      if (typeof engine === 'string' && engine) sources.add(engine)
+    }
+  }
+  if (pages.length === 0) return null
+  return { pages, sources: [...sources] }
+}
+
+/**
+ * 把建议角度写进草稿的 `pageRot`，**只写律师没动过的页**。
+ *
+ * 为什么只填空页：`pageRot` 是律师亲手调过的方向覆盖，引擎的建议不该把他刚转正的页再
+ * 转一次（重跑自动分段时尤其明显——旧行为是把整份草稿的方向回退成后端意见）。
+ *
+ * 返回 `applied`（真正写进去的页数）：收尾提示说的「本次自动摆正 N 页」必须是**真的
+ * 改了**的页数，而不是后端建议总数——两者在律师手改过几页之后就不再相等了。
+ */
+export function applySuggestedRotation(
+  map: PageRotMap | undefined,
+  suggestions: readonly RotationSuggestion[],
+): { map: PageRotMap; applied: number } {
+  const byDeg = new Map<RotDeg, PageRefKey[]>()
+  let applied = 0
+  for (const suggestion of suggestions) {
+    const ref = { partIndex: suggestion.partIndex, page: suggestion.page }
+    if (getPageRot(map, ref) !== 0) continue
+    // 不拿 `normalizeDeg` 收：它会把 45 四舍五入成 90。引擎报的不是直角就是不肯定，
+    // 这里必须**跳过**而不是替它选一个最近的直角。
+    const deg = suggestion.deg
+    if (deg !== 90 && deg !== 180 && deg !== 270) continue
+    byDeg.set(deg, [...(byDeg.get(deg) ?? []), ref])
+    applied += 1
+  }
+  if (applied === 0) return { map: map ?? {}, applied: 0 }
+  let next = map
+  for (const [deg, refs] of byDeg) next = setRefsRotation(next, refs, deg)
+  return { map: next ?? {}, applied }
 }
 
 /**

@@ -68,6 +68,20 @@ describe('归档清单与整备动作', () => {
     expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/clear-all' })
   })
 
+  // 后端这三种动作都是逐文件真干活：生成归档要 docx→PDF 三次（LibreOffice 单次上限 60s）
+  // 再加合并，同步与 A4 缩放也要遍文件。ky 默认 10s 必被误杀，而界面上只表现为
+  // 「请求超时」，后端其实还在落盘（见 folder.test.ts 里 generateCaseFolder 的同款坑）。
+  for (const [name, run] of [
+    ['generateArchiveFolder', () => archive.generateArchiveFolder(448)],
+    ['syncCaseMaterials', () => archive.syncCaseMaterials(448)],
+    ['scaleArchiveToA4', () => archive.scaleArchiveToA4(448)],
+  ] as const) {
+    it(`${name} 传 180s 超时（不吃 ky 默认的 10s）`, async () => {
+      await run()
+      expect((lastCall().opts as { timeout: number }).timeout).toBe(180_000)
+    })
+  }
+
   it('确认归档走 /archive/confirm（不是改合同 status，那个不会把案件一起结案）', async () => {
     await archive.confirmArchive(448)
     expect(lastCall()).toMatchObject({ method: 'post', path: '448/archive/confirm' })

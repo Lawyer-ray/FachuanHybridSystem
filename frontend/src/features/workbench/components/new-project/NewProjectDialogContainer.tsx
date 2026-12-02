@@ -9,6 +9,7 @@ import { DEFAULT_STAGES_BY_CASE_TYPE } from '../../contract-enums'
 import { createClient, searchCompanies } from '../../api/client-enterprise'
 import { checkConflicts } from '../../api/conflict'
 import { draftFeeClause } from '../../api/fee-clause'
+import { ensureContractFolder, generateCaseFolder } from '../../api/folder'
 import { createProject, currentLawyerId } from '../../api/project'
 import type { CreateClientInput, PartyRole } from './PartyChips'
 import type { FeeClauseDraftInput } from './FeeClauseField'
@@ -27,6 +28,15 @@ import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from
  * ═══ 建完跳哪 ═══
  * 只建了**项目**（合同），没有子项目 —— 所以跳 `projectDetail(contractId)`（`/projects/:id`），
  * 而不是办案工作台。案由/阶段/标的额那一层在项目页里由「＋ 新建子项目」补。
+ *
+ * ═══ 建完自动建文件夹（用户第 3 步）═══
+ * 新建出来的合同没有 `ContractFolderBinding`，而 `POST /cases/{id}/generate-folder` 未绑定时
+ * 只回 ZIP（前端按「请先绑定文件夹」报错，卷宗根本落不了盘）。所以建完项目先调
+ * `POST /contracts/{id}/folder-binding/ensure`（服务端在允许的根目录下找到或创建
+ * `<根>/<合同名>` 并绑定，幂等），再按案件 id 生成卷宗。
+ *
+ * **任一步失败只 toast、不阻塞进项目页**：合同已经建好了，文件夹没建出来不该把律师
+ * 卡在对话框前面——他可以在项目页手动绑定后重生成。
  */
 export function NewProjectDialogContainer({
   open,
@@ -40,6 +50,47 @@ export function NewProjectDialogContainer({
   const navigate = useNavigate()
   const qc = useQueryClient()
 
+  /** 建文件夹 + 生成卷宗：每步自己吞失败，只 toast（见文件头「建完自动建文件夹」） */
+  const autoCreateCaseFolder = useCallback(async (contractId: number, caseId: number | null, name: string) => {
+    toast.loading('正在建项目文件夹…', { id: 'newproj-folder' })
+    try {
+      const ensured = await ensureContractFolder(contractId, name)
+      if (!ensured.success || !ensured.folder_path) {
+        toast.warning(ensured.message || '自动建项目文件夹没成功，可在项目页手动绑定', { id: 'newproj-folder' })
+        return
+      }
+    } catch (e) {
+      /**
+       * 404 = 这个端点还没部署（后端在并行加）：说清楚是「没部署」而不是「建失败」，
+       * 否则律师会一直点重试。其它错误按可读文案给。
+       */
+      const status = (e as { response?: { status?: number } })?.response?.status
+      toast.warning(
+        status === 404
+          ? '自动建文件夹接口未部署，可稍后在项目页手动绑定'
+          : errMessage(e, '自动建项目文件夹失败，可在项目页手动绑定'),
+        { id: 'newproj-folder' },
+      )
+      return
+    }
+
+    if (caseId == null) {
+      toast.warning('已建项目文件夹，但找不到初始案件，卷宗未生成', { id: 'newproj-folder' })
+      return
+    }
+    try {
+      // 后端失败也是 200 + success:false（无匹配模板 / 绑定目录不存在），必须看 success
+      const generated = await generateCaseFolder(caseId)
+      if (!generated.success) {
+        toast.warning(`项目文件夹已建，卷宗没生成：${generated.message}`, { id: 'newproj-folder' })
+        return
+      }
+      toast.success('项目文件夹与卷宗已生成', { id: 'newproj-folder' })
+    } catch (e) {
+      toast.warning(errMessage(e, '项目文件夹已建，卷宗没生成，可在项目页重试'), { id: 'newproj-folder' })
+    }
+  }, [])
+
   const handleSubmit = useCallback(
     async (payload: NewProjectPayload) => {
       const lawyerId = await currentLawyerId()
@@ -48,7 +99,7 @@ export function NewProjectDialogContainer({
         .map((p) => ({ clientId: Number(p.clientId), role: p.role }))
 
       toast.loading('正在建项目…', { id: 'newproj' })
-      const { contractId } = await createProject({
+      const { contractId, caseId } = await createProject({
         name: payload.name,
         caseType: payload.caseType,
         causeOfAction: payload.causeOfAction,
@@ -56,17 +107,21 @@ export function NewProjectDialogContainer({
         fixedAmount: payload.fixedAmount,
         riskRate: payload.riskRate,
         customTerms: payload.customTerms,
-        // 代理阶段**必须**给默认集：空集时项目页推不出「下一步」，等于建了个死项目
-        representationStages: DEFAULT_STAGES_BY_CASE_TYPE[payload.caseType] ?? [],
+        // 弹窗里手选的阶段优先；用户没动过那一排 chip 时就落默认集——空集时项目页推不出
+        // 「下一步」，等于建了个死项目（案型 intl/special/advisor 没有可用阶段，两边都是空）
+        representationStages: payload.representationStages ?? DEFAULT_STAGES_BY_CASE_TYPE[payload.caseType] ?? [],
         lawyerId,
         parties,
       })
       await qc.invalidateQueries({ queryKey: ['cases'] })
       toast.success('项目已创建', { id: 'newproj', duration: 4000 })
       onOpenChange(false)
-      if (contractId != null) void navigate(projectDetail(contractId))
+      if (contractId != null) {
+        await autoCreateCaseFolder(contractId, caseId, payload.name)
+        void navigate(projectDetail(contractId))
+      }
     },
-    [navigate, onOpenChange, qc],
+    [autoCreateCaseFolder, navigate, onOpenChange, qc],
   )
 
   const handleCheckConflicts = useCallback(
@@ -87,8 +142,20 @@ export function NewProjectDialogContainer({
         const created = await createClient({
           name: input.name,
           client_type: input.client_type,
-          is_our_client: true,
+          /**
+           * 只能按当事人身份推，不能一律传 true：对方当事人的档案一旦标成「本所客户」，
+           * 后端 `ContractParty.save()` 会按它反向校正 role，利冲从此把这名对方当老客户。
+           */
+          is_our_client: input.role !== 'OPPOSING',
           phone: input.phone,
+          /**
+           * 法代**必须原样透传**：后端 `ClientMutationService._validate_create_data`
+           * 对 `client_type == legal` 且法代为空的载荷直接 400（`MISSING_LEGAL_REPRESENTATIVE`）。
+           * 面板已经把「不填法代」拦在按钮上，这里再漏传就等于把手填的那一格扔掉。
+           */
+          ...(input.legal_representative ? { legal_representative: input.legal_representative } : {}),
+          ...(input.id_number ? { id_number: input.id_number } : {}),
+          ...(input.address ? { address: input.address } : {}),
         })
         toast.success(`已建档：${created.name}`)
         return created

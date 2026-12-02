@@ -16,7 +16,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from django.db import transaction
@@ -151,13 +151,14 @@ def _list_root(*, contract_id: int, user: Any) -> dict[str, Any]:
     或无权访问」，律师看不出该去绑定还是该去查磁盘。这里按原因分开报。
     """
     try:
-        return _browse_service().list_entries(
+        entries = _browse_service().list_entries(
             owner_id=contract_id,
             subpath="",
             user=user,
             org_access=getattr(user, "org_access", None),
             perm_open_access=False,
         )
+        return cast("dict[str, Any]", entries)
     except NotFoundError as exc:
         if getattr(exc, "code", "") == "FOLDER_BINDING_NOT_FOUND":
             raise ValidationException(
@@ -503,9 +504,7 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
             locked.used_bytes += total_bytes
             locked.pack_count += 1
             locked.last_uploaded_at = now
-            locked.save(
-                update_fields=["used_bytes", "pack_count", "last_uploaded_at", "uploaded_files", "updated_at"]
-            )
+            locked.save(update_fields=["used_bytes", "pack_count", "last_uploaded_at", "uploaded_files", "updated_at"])
             logger.info(
                 "链接上传落项目文件夹: link=%s contract=%s subpath=%s files=%d",
                 locked.pk,

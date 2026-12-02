@@ -8,10 +8,15 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   deleteRecord,
+  dueHint,
   listRecords,
   loadRecordDraft,
   recordDownloadUrl,
+  RenewalCasePicker,
   RenewalPreviewDialog,
+  sendRenewalToWechat,
+  type DueHint,
+  type LinkedCase,
   type RenewalDraft,
   type RenewalRecord,
   useRenewalDraft,
@@ -36,6 +41,9 @@ const ACCEPT = '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff'
 export function RenewalCard() {
   const [previewOpen, setPreviewOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  //: 关联案件（可选）。只有带上它，后端才会去案件档案取书记员/法官/执行员写进续封书
+  const [linkedCase, setLinkedCase] = useState<LinkedCase | null>(null)
+  const [casePickerOpen, setCasePickerOpen] = useState(false)
   const { phase, draft, error, progress, extract, render, update, load } = useRenewalDraft()
 
   const busy = phase === 'extracting'
@@ -47,9 +55,9 @@ export function RenewalCard() {
   const onFiles = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return
-      await extract(files)
+      await extract(files, linkedCase?.id ?? null)
     },
-    [extract],
+    [extract, linkedCase],
   )
 
   const onDrop = useCallback(
@@ -76,6 +84,42 @@ export function RenewalCard() {
         disabled={busy}
         onPick={onDrop}
       />
+
+      {/* 关联案件可留空：留空只是「法院联系人得手工核对」，不影响识别与生成。
+          默认收起——多数场景手上就一个案子，不必先选一遍 */}
+      <div className="mt-2 flex items-baseline gap-1.5 text-[11px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate">
+          {linkedCase ? `关联案件：${linkedCase.label}` : '未关联案件（法院联系人需手工核对）'}
+        </span>
+        {linkedCase ? (
+          <button
+            type="button"
+            className="flex-none underline underline-offset-2 hover:text-foreground"
+            onClick={() => setLinkedCase(null)}
+          >
+            取消关联
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            className="flex-none underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+            onClick={() => setCasePickerOpen(true)}
+          >
+            关联案件
+          </button>
+        )}
+      </div>
+
+      {casePickerOpen && !linkedCase && (
+        <RenewalCasePicker
+          onPick={(item) => {
+            setLinkedCase(item)
+            setCasePickerOpen(false)
+          }}
+          onCancel={() => setCasePickerOpen(false)}
+        />
+      )}
 
       {busy && (
         <div className="mt-2.5" data-testid="renewal-progress">
@@ -114,6 +158,7 @@ export function RenewalCard() {
         open={previewOpen}
         rendering={phase === 'rendering'}
         error={error}
+        caseLinked={linkedCase !== null}
         onChange={update}
         onClose={() => setPreviewOpen(false)}
         onSubmit={(value) => {
@@ -124,9 +169,16 @@ export function RenewalCard() {
       <RenewalHistoryDialog
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
-        onOpenDraft={(value) => {
+        onOpenDraft={(value, record) => {
           setHistoryOpen(false)
           load(value)
+          // 历史留痕带着当时关联的案件：据此决定预览里法院联系人的空态文案，
+          // 否则自动生成的记录会被说成「未关联案件」
+          setLinkedCase(
+            record.case_id != null
+              ? { id: record.case_id, label: record.case_name || `案件 ${record.case_id}` }
+              : null,
+          )
           setPreviewOpen(true)
         }}
       />
@@ -141,6 +193,13 @@ const STATUS_LABEL: Record<RenewalRecord['status'], string> = {
   failed: '失败',
 }
 
+/** 到期语气 → 徽章配色：已过期红、45 天内（后端续封窗口）黄、其余灰。 */
+const DUE_TONE_CLASS: Record<DueHint['tone'], string> = {
+  past: 'border-status-red/40 bg-status-red-bg text-status-red',
+  soon: 'border-status-amber/40 bg-status-amber-bg text-status-amber',
+  later: 'border-border bg-secondary text-muted-foreground',
+}
+
 function RenewalHistoryDialog({
   open,
   onClose,
@@ -148,8 +207,11 @@ function RenewalHistoryDialog({
 }: {
   open: boolean
   onClose: () => void
-  onOpenDraft: (draft: RenewalDraft) => void
+  /** 带上整条留痕：卡片需要它的 `case_id` 才知道这条当时有没有关联案件 */
+  onOpenDraft: (draft: RenewalDraft, record: RenewalRecord) => void
 }) {
+  //: 正在投递的那条；投递不可撤销且不幂等（同一份文书会再进一次传输助手），所以要挡住连点
+  const [sendingId, setSendingId] = useState<number | null>(null)
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['preservation-renewal', 'records'],
     queryFn: () => listRecords(),
@@ -158,7 +220,7 @@ function RenewalHistoryDialog({
 
   const openDraft = async (record: RenewalRecord) => {
     try {
-      onOpenDraft(await loadRecordDraft(record.id))
+      onOpenDraft(await loadRecordDraft(record.id), record)
     } catch (err) {
       toast.error(errMessage(err, '打不开这条记录'))
     }
@@ -181,6 +243,30 @@ function RenewalHistoryDialog({
     }
   }
 
+  /**
+   * 推到律师本机微信「文件传输助手」。
+   *
+   * 文案口径：后端回执的 `success=true` 只代表**已入队**，真实投递由后台 worker 调本机
+   * helper 完成（送达与否看「微信本机投递任务」）。所以要点成功只说「已提交投递」，
+   * 不许说「已发到」——那会让律师去微信里找一份还不存在的东西。
+   * 会话名与文件数原样报出来：只报一句「成功」也会让人再点一次，同一份文书就进两次
+   * 传输助手。失败文案走后端 message（`sendRenewalToWechat` 已在 api 层把 `{success:false}`
+   * 转成 Error）。
+   */
+  const sendWechat = async (record: RenewalRecord) => {
+    setSendingId(record.id)
+    try {
+      const result = await sendRenewalToWechat(record.id)
+      const chat = result.chat_id ? ` →「${result.chat_id}」` : ''
+      const count = typeof result.file_count === 'number' ? `，共 ${result.file_count} 个文件` : ''
+      toast.success(`已提交投递（后台发送）${chat}${count}`)
+    } catch (err) {
+      toast.error(errMessage(err, '发到传输助手失败'))
+    } finally {
+      setSendingId(null)
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
       <DialogContent className="max-h-[80vh] w-[min(880px,94vw)] overflow-y-auto sm:max-w-[880px]">
@@ -193,27 +279,58 @@ function RenewalHistoryDialog({
           <p className="text-[12.5px] text-muted-foreground">还没有记录。</p>
         )}
         <ul className="flex flex-col gap-1.5">
-          {data?.items.map((record) => (
-            <li key={record.id} className="flex items-center gap-2 rounded-[8px] border border-border px-2.5 py-2">
-              <span className="min-w-0 flex-1 truncate text-[12.5px]">{record.original_names.join('、') || '（无文件名）'}</span>
-              <span className="rounded-[5px] bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                {STATUS_LABEL[record.status]}
-              </span>
-              <span className="text-[11.5px] text-muted-foreground">{record.created_at.slice(0, 16).replace('T', ' ')}</span>
-              {/* 「已识别」也有东西可看：当时抽出来的要素还在，打开就能接着改、重新生成 */}
-              <Button size="sm" variant="outline" onClick={() => void openDraft(record)}>
-                打开
-              </Button>
-              {record.status === 'success' && (
-                <Button size="sm" variant="outline" onClick={() => void download(record)}>
-                  下载
+          {data?.items.map((record) => {
+            // `next_due_date` 由自动续封扫描补齐，可能还没导出：缺就不渲染这一片，
+            // 退化成「剩 NaN 天」比不显示更糟
+            const due = record.next_due_date ? dueHint(record.next_due_date) : null
+            return (
+              <li key={record.id} className="flex items-center gap-2 rounded-[8px] border border-border px-2.5 py-2">
+                <span className="min-w-0 flex-1 truncate text-[12.5px]">
+                  {record.original_names.join('、') || '（无文件名）'}
+                </span>
+                {/* 自动生成的那几条是扫描任务夜里跑出来的，律师要先看它一眼再决定信不信 */}
+                {record.auto_generated_at && (
+                  <span className="flex-none rounded-[5px] border border-status-blue/40 bg-status-blue-bg px-1.5 py-0.5 text-[11px] text-status-blue">
+                    自动生成
+                  </span>
+                )}
+                {due && (
+                  <span className={`flex-none rounded-[5px] border px-1.5 py-0.5 text-[11px] ${DUE_TONE_CLASS[due.tone]}`}>
+                    {due.label}
+                  </span>
+                )}
+                <span className="flex-none rounded-[5px] bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                  {STATUS_LABEL[record.status]}
+                </span>
+                <span className="flex-none text-[11.5px] text-muted-foreground">
+                  {record.created_at.slice(0, 16).replace('T', ' ')}
+                </span>
+                {/* 「已识别」也有东西可看：当时抽出来的要素还在，打开就能接着改、重新生成 */}
+                <Button size="sm" variant="outline" onClick={() => void openDraft(record)}>
+                  打开
                 </Button>
-              )}
-              <Button size="sm" variant="ghost" onClick={() => void remove(record)}>
-                删除
-              </Button>
-            </li>
-          ))}
+                {record.status === 'success' && (
+                  <Button size="sm" variant="outline" onClick={() => void download(record)}>
+                    下载
+                  </Button>
+                )}
+                {/* 投递需要真的产物文件，所以和「下载」同一档可见性 */}
+                {record.status === 'success' && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={sendingId !== null}
+                    onClick={() => void sendWechat(record)}
+                  >
+                    {sendingId === record.id ? '发送中…' : '发到传输助手'}
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => void remove(record)}>
+                  删除
+                </Button>
+              </li>
+            )
+          })}
         </ul>
       </DialogContent>
     </Dialog>

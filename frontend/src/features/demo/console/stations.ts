@@ -2,7 +2,8 @@
  * 诉讼线演示的**9 步主线站表 + 16 步单屏剧本**——全场唯一节奏来源。
  *
  * 严格遵循比赛演示 9 大场景，凡产品已有真实页面/弹窗的环节一律直入**真实前端 UI**：
- * 1. ① 预处理：真三栏阅读器 `/material-prep/{packId}?demoFlow=preprocess`（歪页纠偏 → 15类33份 → MD → 行级复核）
+ * 1. ① 预处理：真三栏阅读器 `/material-prep/{packId}?demoFlow=preprocess`（点「自动分段」→ 引擎角度回写自动旋正 → 15类33份 → MD → 行级复核）
+ *    —— 这里**没有任何假动画**：画面全部来自 seed 的真数据（45 页 PDF + 33 段草稿 + 双引擎分歧）
  * 2. ② 新建与利冲：**预处理页上**开真 `NewProjectDialog` `/material-prep/{packId}?demoAction=new-project`
  *    （项目名逐字填 → 自动拆当事人/案由 → 实时利冲 → 半风险 18,000+10%）
  * 3. ③ 合同与OA：真后端生成委托代理合同 + 律所 OA 立案 mock + 真 `/projects?oaBot=1` 每日案号回填机器人
@@ -10,7 +11,8 @@
  *    四个 agent 同题并答 → 合成合议 → 出稿《民事起诉状》.docx
  * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 →
  *    点锚点回到**真阅读器** `/material-prep/{packId}?demoAnchor=evidence`（滚到原页 + 高亮那一行）
- * 6. ⑥ 回传验真：真 `/material-prep?demoOpenVerify=1` 邮箱回传红标弹窗 + 15P vs 14P 六缺陷对比与四路合议
+ * 6. ⑥ 回传验真：真 `/material-prep?demoOpenVerify=1` 收件箱里**人工点开**「回传件待核对」红标弹窗（15P vs 14P 六缺陷对比与四路合议）
+ *    —— 原「BOT 自动演完再弹窗」的假动画已删除，弹窗改由律师点红标打开（与真实交互一致）
  * 7. ⑦ 一张网立案：**项目详情页** `/projects/{contractId}?demoSection=court`（自动开「办理」抽屉并定位到一张网立案）
  *    + 1:1 真实代码一张网 6 步预览页（不代点提交）
  * 8. ⑧ 法院送达：真首页 `/?demoCourtSmsId={courtSmsId}` 法院短信五步流程弹窗 + 微信桌面端转发客户
@@ -75,8 +77,8 @@ export const STATIONS: Station[] = [
   {
     id: 'prep',
     label: '① 预处理',
-    caption: '45 页乱材料 → 歪页旋正 · 15 类 33 份 · Markdown · 行级复核',
-    cue: '真实三栏阅读器：双引擎把歪页旋正、自动分段重命名转 Markdown，分歧标到具体那一行。',
+    caption: '45 页乱材料 → 点自动分段即自动旋正 · 15 类 33 份 · Markdown · 行级复核',
+    cue: '真实三栏阅读器：点自动分段，引擎回写的角度把歪页摆正、拆段重命名转 Markdown，分歧标到具体那一行。',
     seconds: 34,
     path: `/material-prep/${DEMO_CONTRACT_ID}?demoFlow=preprocess`,
     kind: 'scene',
@@ -120,8 +122,8 @@ export const STATIONS: Station[] = [
   {
     id: 'verify',
     label: '⑥ 回传验真',
-    caption: '客户盖章回传进邮箱 → BOT 分类再预处理拆分 → 检出盖错版本预警',
-    cue: '客户回传扫描件一进邮箱，BOT 自动下载拆分并核验版本，发现漏页与误改立刻标红提醒。',
+    caption: '客户盖章回传进邮箱 → BOT 分类预处理 → 律师点开红标看待核对清单',
+    cue: '客户回传扫描件一进邮箱，BOT 自动下载拆分并核验版本；点开右侧红标，漏页与盖错版本逐条列在这里。',
     seconds: 36,
     path: '/material-prep?demoOpenVerify=1',
     kind: 'scene',
@@ -162,8 +164,8 @@ export const DEMO_STEPS: DemoStep[] = [
     stepNo: 1,
     id: 'prep-reader',
     stationId: 'prep',
-    title: '真实预处理阅读器：歪页旋正 → 33 份 → 行级复核',
-    cue: '收到 45 页乱序扫描件，在真实三栏阅读器里点击自动分段：歪页自动旋正、拆成 15 类 33 份转 Markdown，并定位 P33 双引擎分歧由律师确认。',
+    title: '真实预处理阅读器：点自动分段 → 33 份 → 行级复核',
+    cue: '收到 45 页乱序扫描件，在真实三栏阅读器里点自动分段：引擎角度回写自动摆正歪页、拆成 15 类 33 份转 Markdown，并定位 P33 双引擎分歧由律师确认。',
     action: 'goto',
     seconds: 34,
     routeTemplate: '/material-prep/{packId}?demoFlow=preprocess',
@@ -238,8 +240,8 @@ export const DEMO_STEPS: DemoStep[] = [
     stepNo: 8,
     id: 'verify-inbox-real',
     stationId: 'verify',
-    title: '真实收件箱：BOT 分类拆分 + 回传件待核对红标',
-    cue: '客户盖章回传进邮箱后，常驻 BOT 自动识别案件材料、整包下载再预处理拆分，并弹出红色「回传件待核对」预警。',
+    title: '真实收件箱：BOT 分类拆分 + 手动点开回传件待核对红标',
+    cue: '客户盖章回传进邮箱后，常驻 BOT 自动识别案件材料、整包下载再预处理拆分；点右侧「回传件待核对」红标打开核对弹窗。',
     action: 'goto',
     seconds: 16,
     routeTemplate: '/material-prep?demoOpenVerify=1',

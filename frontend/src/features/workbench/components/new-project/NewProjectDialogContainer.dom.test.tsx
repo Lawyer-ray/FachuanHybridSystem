@@ -1,0 +1,249 @@
+// @vitest-environment jsdom
+/**
+ * 新建项目容器的「当场建档」接线。
+ *
+ * 这一层最容易写死的是**口径**：`createClient` 的 `is_our_client` 曾经恒传 true，于是给
+ * 「对方」chip 建档时也把对方当事人写成本所客户——后端 `ContractParty.save()` 又会按
+ * `is_our_client` 反向校正当事人身份，利冲从此把这名对方当成老客户。身份由 chip 那一行
+ * 带下来（`role`），这里钉住换算方向：PRINCIPAL → true，OPPOSING → false。
+ *
+ * 第二条：法人的**法定代表人必须原样透传**——后端 `_validate_create_data` 对
+ * `client_type == legal` 且法代为空的载荷直接 400，面板填了不传等于白填。
+ *
+ * 第三条：建完项目要**自动建文件夹再生成卷宗**（`ensureContractFolder` → `generateCaseFolder`），
+ * 且任一步失败都只 toast、照旧跳项目页——合同已经建好了，文件夹没建出来不该把人卡住。
+ *
+ * 弹窗本体的交互由 `NewProjectDialog.dom.test.tsx` 覆盖，所以这里把它换成一排按钮：
+ * 容器与弹窗之间的契约就是那几个 `onXxx` 回调，替身足够，也不必 mock 解析/查询链路。
+ */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { CreateClientInput } from './PartyChips'
+
+const apiMock = vi.hoisted(() => ({
+  createClient: vi.fn(),
+  searchCompanies: vi.fn(),
+  createProject: vi.fn(),
+  currentLawyerId: vi.fn(),
+  checkConflicts: vi.fn(),
+  draftFeeClause: vi.fn(),
+  ensureContractFolder: vi.fn(),
+  generateCaseFolder: vi.fn(),
+}))
+const toastMock = vi.hoisted(() => ({ loading: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() }))
+const navigateMock = vi.hoisted(() => vi.fn())
+
+vi.mock('sonner', () => ({ toast: toastMock }))
+vi.mock('react-router', () => ({ useNavigate: () => navigateMock }))
+vi.mock('../../api/client-enterprise', () => ({
+  createClient: apiMock.createClient,
+  searchCompanies: apiMock.searchCompanies,
+}))
+vi.mock('../../api/project', () => ({
+  createProject: apiMock.createProject,
+  currentLawyerId: apiMock.currentLawyerId,
+}))
+vi.mock('../../api/conflict', () => ({ checkConflicts: apiMock.checkConflicts }))
+vi.mock('../../api/fee-clause', () => ({ draftFeeClause: apiMock.draftFeeClause }))
+vi.mock('../../api/folder', () => ({
+  ensureContractFolder: apiMock.ensureContractFolder,
+  generateCaseFolder: apiMock.generateCaseFolder,
+}))
+
+vi.mock('./NewProjectDialog', () => ({
+  NewProjectDialog: ({
+    onCreateClient,
+    onSubmit,
+  }: {
+    onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
+    onSubmit?: (payload: NewProjectPayload) => Promise<void>
+  }) => (
+    <>
+      <button
+        type="button"
+        onClick={() => void onCreateClient?.({ name: '甲商贸', client_type: 'natural', phone: '', role: 'PRINCIPAL' })}
+      >
+        给我方建档
+      </button>
+      <button
+        type="button"
+        onClick={() => void onCreateClient?.({ name: '乙实业', client_type: 'natural', phone: '', role: 'OPPOSING' })}
+      >
+        给对方建档
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void onCreateClient?.({
+            name: '丙建设有限公司', // privacy-allow 虚构企业 // privacy-allow 虚构企业
+            client_type: 'legal',
+            phone: '',
+            legal_representative: '孙八',
+            id_number: '91440101MA5YYYYYYY',
+            address: '广州市越秀区某某路 2 号',
+            role: 'PRINCIPAL',
+          })
+        }
+      >
+        给法人建档
+      </button>
+      <button type="button" onClick={() => void onSubmit?.({ ...BASE_PAYLOAD })}>
+        创建项目（默认阶段）
+      </button>
+      <button type="button" onClick={() => void onSubmit?.({ ...BASE_PAYLOAD, representationStages: ['first_trial'] })}>
+        创建项目（手选阶段）
+      </button>
+    </>
+  ),
+}))
+
+import { projectDetail } from '@/app/paths'
+
+import { DEFAULT_STAGES_BY_CASE_TYPE } from '../../contract-enums'
+import type { NewProjectPayload } from './NewProjectDialog'
+import { NewProjectDialogContainer } from './NewProjectDialogContainer'
+
+/** 不带 `representationStages`：用来验证容器会落默认集 */
+const BASE_PAYLOAD: NewProjectPayload = {
+  name: '甲商贸诉乙实业买卖合同纠纷', // privacy-allow 虚构案名
+  caseType: 'civil',
+  causeOfAction: '买卖合同纠纷',
+  feeMode: 'FIXED',
+  fixedAmount: null,
+  riskRate: null,
+  customTerms: '',
+  parties: [],
+}
+
+function renderContainer() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <NewProjectDialogContainer open onOpenChange={() => {}} />
+    </QueryClientProvider>,
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // 建档成功回包用入参里的名称，免得两个用例的 toast 文案串味
+  apiMock.createClient.mockImplementation((input: CreateClientInput) => Promise.resolve({ id: 1, name: input.name }))
+  apiMock.currentLawyerId.mockResolvedValue(7)
+  apiMock.createProject.mockResolvedValue({ contractId: 9, caseId: 901 })
+  apiMock.ensureContractFolder.mockResolvedValue({
+    success: true,
+    folder_path: '/Users/x/Downloads/甲商贸诉乙实业买卖合同纠纷', // privacy-allow 虚构案名
+    created: true,
+    message: '已创建',
+  })
+  apiMock.generateCaseFolder.mockResolvedValue({ success: true, message: '文件已保存到: /Users/x', folder_path: '/Users/x' })
+})
+
+describe('NewProjectDialogContainer 建完自动建文件夹', () => {
+  it('创建成功 → 先建/绑文件夹，再生成卷宗，最后进项目页', async () => {
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（默认阶段）'))
+
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(projectDetail(9)))
+    expect(apiMock.ensureContractFolder).toHaveBeenCalledWith(9, BASE_PAYLOAD.name)
+    expect(apiMock.generateCaseFolder).toHaveBeenCalledWith(901)
+  })
+
+  it('没手选阶段时落该案型的默认集（不让项目变成推不出下一步的死项目）', async () => {
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（默认阶段）'))
+
+    await waitFor(() => expect(apiMock.createProject).toHaveBeenCalledTimes(1))
+    expect(apiMock.createProject.mock.calls[0]?.[0]?.representationStages).toEqual(
+      DEFAULT_STAGES_BY_CASE_TYPE.civil,
+    )
+  })
+
+  it('手选过阶段就用手选的，不再被默认集覆盖', async () => {
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（手选阶段）'))
+
+    await waitFor(() => expect(apiMock.createProject).toHaveBeenCalledTimes(1))
+    expect(apiMock.createProject.mock.calls[0]?.[0]?.representationStages).toEqual(['first_trial'])
+  })
+
+  it('建文件夹接口没部署（404）：toast 说清楚，不生成卷宗，但照旧进项目页', async () => {
+    apiMock.ensureContractFolder.mockRejectedValue(Object.assign(new Error('Not Found'), { response: { status: 404 } }))
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（默认阶段）'))
+
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(projectDetail(9)))
+    expect(toastMock.warning).toHaveBeenCalledWith('自动建文件夹接口未部署，可稍后在项目页手动绑定', {
+      id: 'newproj-folder',
+    })
+    expect(apiMock.generateCaseFolder).not.toHaveBeenCalled()
+  })
+
+  it('卷宗生成返回 success:false：只 toast 原因，照旧进项目页', async () => {
+    apiMock.generateCaseFolder.mockResolvedValue({ success: false, message: '无匹配的文件夹模板' })
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（默认阶段）'))
+
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(projectDetail(9)))
+    expect(toastMock.warning).toHaveBeenCalledWith('项目文件夹已建，卷宗没生成：无匹配的文件夹模板', {
+      id: 'newproj-folder',
+    })
+  })
+})
+
+describe('NewProjectDialogContainer 建档', () => {
+  it('我方当事人建档 → is_our_client: true', async () => {
+    renderContainer()
+
+    fireEvent.click(screen.getByText('给我方建档'))
+
+    await waitFor(() =>
+      expect(apiMock.createClient).toHaveBeenCalledWith({
+        name: '甲商贸',
+        client_type: 'natural',
+        is_our_client: true,
+        phone: '',
+      }),
+    )
+  })
+
+  it('法人建档 → 法定代表人/信用代码/地址一并透传（后端法人为空必 400）', async () => {
+    renderContainer()
+
+    fireEvent.click(screen.getByText('给法人建档'))
+
+    await waitFor(() =>
+      expect(apiMock.createClient).toHaveBeenCalledWith({
+        name: '丙建设有限公司', // privacy-allow 虚构企业
+        client_type: 'legal',
+        is_our_client: true,
+        phone: '',
+        legal_representative: '孙八',
+        id_number: '91440101MA5YYYYYYY',
+        address: '广州市越秀区某某路 2 号',
+      }),
+    )
+  })
+
+  it('对方当事人建档 → is_our_client: false（不许把对方写成本所客户）', async () => {
+    renderContainer()
+
+    fireEvent.click(screen.getByText('给对方建档'))
+
+    await waitFor(() =>
+      expect(apiMock.createClient).toHaveBeenCalledWith({
+        name: '乙实业',
+        client_type: 'natural',
+        is_our_client: false,
+        phone: '',
+      }),
+    )
+  })
+})

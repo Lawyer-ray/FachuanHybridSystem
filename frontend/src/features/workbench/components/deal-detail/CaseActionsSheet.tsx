@@ -5,7 +5,7 @@ import { ChevronDown, Info, Wrench } from 'lucide-react'
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 
-import { getFilingInfo, getFilingSession, getOaFilingSession, listOaFilingConfigs, startFiling, startOaFiling } from '../../api'
+import { getFilingInfo, getFilingSession, getOaFilingSession, listOaFilingConfigs, startFiling, startOaFiling, syncYizhangwangCase } from '../../api'
 import { ArchiveSummaryCard } from './archive/ArchiveSummaryCard'
 import { useArchiveChecklist } from './archive/use-archive-checklist'
 import { CaseDocumentsGroup } from './CaseDocumentsGroup'
@@ -16,6 +16,7 @@ import { useDemoSection } from './use-demo-section'
 import { MilestoneList, NextActionCard } from './MilestoneUI'
 import { deriveMilestones, deriveNextAction, type Milestone } from './next-action'
 import { statusLabel, useActionSession, type ActionRun } from './use-action-session'
+import { ActionButton } from './ui'
 
 /**
  * 「办理」抽屉 —— **一条里程碑线 + 一个下一步**，而不是七个平权按钮。
@@ -142,6 +143,13 @@ export function CaseActionsSheet({
       (id) => getOaFilingSession(id),
     )
 
+  /** 同步案号：一张网回填案号 + 审判组织成员（幂等）。成功要 `onChanged()`：案号与成员都不在本地算 */
+  const startSync = () =>
+    void run('sync', async () => {
+      const r = await syncYizhangwangCase(caseId as number)
+      onChanged()
+      return { done: true, text: r.message }
+    }, () => Promise.resolve({}))
 
   const startFilingAction = () =>
     run(
@@ -173,13 +181,18 @@ export function CaseActionsSheet({
       }
     }
     if (m.key === 'filing') {
+      const info = filingQ.data
       return {
         text: '开始立案',
         reason: filingQ.isPending
           ? '正在读取立案信息…'
-          : filingQ.data && !filingQ.data.has_court_credential
-            ? '缺这个法院的一张网账号：先去后台「账号凭证」配一条'
-            : undefined,
+          : !info
+            ? '立案信息读不到：法院自动化插件可能没装（后端未加载 plugins/court_automation）'
+            : !info.has_court_credential
+              ? '缺这个法院的一张网账号：先去后台「账号凭证」配一条'
+              : !info.court_name
+                ? '未设管辖法院：先在案件的「主管机关」里填受理法院'
+                : undefined,
         onAction: () => void startFilingAction(),
       }
     }
@@ -242,6 +255,12 @@ export function CaseActionsSheet({
                 },
               }}
             />
+            {hasCase && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1">
+                <span className="min-w-0 flex-1 text-[11px] leading-[1.5] text-muted-foreground/80">{statusOf('sync')?.text ?? '立案提交到法院后才有案号：点「同步案号」从一张网把案号与审判组织成员拉回来（幂等，可重复点）'}</span>
+                <ActionButton sm onClick={startSync} disabled={statusOf('sync')?.running} title="按案件上的一张网ID 同步；缺一张网ID / 缺一张网账号会在这里直接说清">同步案号</ActionButton>
+              </div>
+            )}
             <p className="mt-1.5 px-1 text-[11px] leading-[1.55] text-muted-foreground/80">
               顺序只是建议：任何一项都能先做。已经在 OA 建好卷了？用下面 OA 那行的「导入案号」同步过来。
             </p>
@@ -282,7 +301,13 @@ export function CaseActionsSheet({
               />
 
               {!litigation ? null : hasCase ? (
-                <CourtActionsGroup caseId={caseId} caseLabel={caseLabel} run={run} statusOf={statusOf} />
+                <CourtActionsGroup
+                  caseId={caseId}
+                  caseLabel={caseLabel}
+                  run={run}
+                  statusOf={statusOf}
+                  focus={demoSection === 'court'}
+                />
               ) : null}
 
               {hasCase ? <CaseDocumentsGroup caseId={caseId} caseLabel={caseLabel} /> : null}

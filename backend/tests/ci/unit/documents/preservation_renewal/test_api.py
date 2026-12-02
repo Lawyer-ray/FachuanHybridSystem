@@ -33,12 +33,15 @@ from django.utils.datastructures import MultiValueDict
 from ninja import NinjaAPI
 from ninja.testing import TestAsyncClient
 
+from apps.cases.models import CaseAssignment
+from apps.contacts.models import CaseContact
 from apps.core.exceptions import register_exception_handlers
+from apps.core.models.enums import ContactRole
 from apps.documents.api import preservation_renewal_api as renewal_api
 from apps.documents.models import PreservationRenewalRecord
 from apps.documents.services.generation.preservation_renewal.schema import Measure, Person, RenewalDraft
 from apps.documents.services.preservation_renewal_record_service import create_extract_record, create_failure_record
-from apps.testing.factories import LawyerFactory
+from apps.testing.factories import CaseFactory, LawyerFactory
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -120,8 +123,13 @@ def _pdf(name: str = "示例裁定书.pdf") -> SimpleUploadedFile:
     return SimpleUploadedFile(name, b"%PDF-1.4 example", content_type="application/pdf")
 
 
-def _post_files(client: TestAsyncClient, files: list[SimpleUploadedFile], *, user: Any) -> Any:
-    return async_to_sync(client.post)(f"{PREFIX}/extract", user=user, FILES=MultiValueDict({"files": files}))
+def _post_files(
+    client: TestAsyncClient, files: list[SimpleUploadedFile], *, user: Any, case_id: int | None = None
+) -> Any:
+    data = {"case_id": str(case_id)} if case_id is not None else None
+    return async_to_sync(client.post)(
+        f"{PREFIX}/extract", data=data, user=user, FILES=MultiValueDict({"files": files})
+    )
 
 
 def _post_json(client: TestAsyncClient, path: str, payload: Any, *, user: Any) -> Any:
@@ -508,3 +516,162 @@ def test_render_without_files_uses_stored_originals(
     assert again.status_code == 200, again.content[:400]
     package = zipfile.ZipFile(io.BytesIO(again.content))
     assert any("word/media/" in name for name in package.namelist()), "没带原件时附录丢了"
+
+
+# ──────────────────────────────────────────────
+# 案件访问权 + 记录级兜底 + role_label
+# ──────────────────────────────────────────────
+
+
+def _case_with_clerk(lawyer: Any) -> Any:
+    """一个指派给 ``lawyer`` 的案件，档案里有一位书记员（含电话与收件地址）。"""
+    case = CaseFactory()
+    CaseAssignment.objects.create(case=case, lawyer=lawyer)
+    CaseContact.objects.create(
+        case=case,
+        name="示例书记员",
+        role=ContactRole.CLERK,
+        phone="010-00000000",  # privacy-allow 虚构座机
+        address="示例省示例市示例路1号",
+    )
+    return case
+
+
+def test_extract_rejects_foreign_case_id(client: TestAsyncClient, lawyer: Any, media_root: Any) -> None:
+    """IDOR：他人案件的 case_id 一律 403——拿不到书记员的姓名/手机/收件地址，也不落留痕。"""
+    other = LawyerFactory()
+    case = CaseFactory()
+    CaseAssignment.objects.create(case=case, lawyer=other)
+    CaseContact.objects.create(case=case, name="示例书记员", role=ContactRole.CLERK, phone="010-00000000")
+
+    response = _post_files(client, [_pdf()], user=lawyer, case_id=case.id)
+
+    assert response.status_code == 403, response.content
+    assert response.json().get("code")
+    assert not PreservationRenewalRecord.objects.exists(), "无权限的请求连失败留痕都不该落"
+
+
+def test_extract_stream_rejects_foreign_case_id(
+    client: TestAsyncClient, lawyer: Any, media_root: Any
+) -> None:
+    """流式端点同一口径：访问权在开流之前校验，无权直接 403 而不是流里回 error 行。"""
+    other = LawyerFactory()
+    case = CaseFactory()
+    CaseAssignment.objects.create(case=case, lawyer=other)
+
+    response = async_to_sync(client.post)(
+        f"{PREFIX}/extract/stream",
+        data={"case_id": str(case.id)},
+        user=lawyer,
+        FILES=MultiValueDict({"files": [_pdf()]}),
+    )
+
+    assert response.status_code == 403, response.content
+    assert response.json().get("code")
+
+
+def test_extract_attaches_contacts_with_role_label_for_own_case(
+    client: TestAsyncClient, lawyer: Any, media_root: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """有权限时下发档案联系人，并带中文 role_label——裸枚举值 ``clerk`` 不能直接给前端显示。"""
+    case = _case_with_clerk(lawyer)
+    monkeypatch.setattr(renewal_api, "_extract_draft", lambda files: _draft())
+    monkeypatch.setattr(renewal_api, "_build_facts_paragraph", _facts_returning())
+
+    response = _post_files(client, [_pdf()], user=lawyer, case_id=case.id)
+
+    assert response.status_code == 200, response.content
+    contacts = response.json()["court_contacts"]
+    assert [item["role"] for item in contacts] == [ContactRole.CLERK.value]
+    assert contacts[0]["role_label"] == "书记员"
+    assert contacts[0]["phone"] == "010-00000000"  # privacy-allow 虚构座机
+    assert PreservationRenewalRecord.objects.get().case_id == case.id
+
+
+def test_render_attached_fills_contacts_from_record_case(
+    client: TestAsyncClient, lawyer: Any, media_root: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """页面路径不传 case_id：草稿里没有联系人时，用 record_id 那条留痕绑的案件补。"""
+    case = _case_with_clerk(lawyer)
+    record = create_extract_record(
+        draft=_draft(), original_names=["示例裁定书.pdf"], source_files=[], created_by=lawyer, case_id=case.id
+    )
+    rendered: dict[str, RenewalDraft] = {}
+
+    def _capture(draft: RenewalDraft, attachments: list[tuple[str, bytes]]) -> bytes:
+        rendered["draft"] = draft
+        return b"PK-fake-docx"
+
+    monkeypatch.setattr(renewal_api, "_render_draft_attached", _capture)
+
+    response = async_to_sync(client.post)(
+        f"{PREFIX}/render/attached",
+        data={"draft": json.dumps(_draft().model_dump(mode="json"), ensure_ascii=False), "record_id": str(record.id)},
+        user=lawyer,
+    )
+
+    assert response.status_code == 200, response.content
+    contacts = rendered["draft"].court_contacts
+    assert [item.role for item in contacts] == [ContactRole.CLERK.value]
+    assert contacts[0].role_label == "书记员"
+
+    record.refresh_from_db()
+    assert record.status == PreservationRenewalRecord.Status.SUCCESS, "record_id 应升级原留痕，而不是新开一行"
+    assert record.draft_json["court_contacts"][0]["role_label"] == "书记员"
+    assert PreservationRenewalRecord.objects.count() == 1
+
+
+def test_render_attached_keeps_contacts_already_in_draft(
+    client: TestAsyncClient, lawyer: Any, media_root: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """草稿自带联系人（识别时写进正文的那一版）不覆盖：历史记录不跟着档案现值变。"""
+    case = _case_with_clerk(lawyer)
+    record = create_extract_record(
+        draft=_draft(), original_names=["示例裁定书.pdf"], source_files=[], created_by=lawyer, case_id=case.id
+    )
+    rendered: dict[str, RenewalDraft] = {}
+
+    def _capture(draft: RenewalDraft, attachments: list[tuple[str, bytes]]) -> bytes:
+        rendered["draft"] = draft
+        return b"PK-fake-docx"
+
+    monkeypatch.setattr(renewal_api, "_render_draft_attached", _capture)
+    payload = _draft().model_dump(mode="json")
+    payload["court_contacts"] = [
+        {"role": ContactRole.JUDGE.value, "name": "示例法官", "phone": "", "address": ""}
+    ]
+
+    response = async_to_sync(client.post)(
+        f"{PREFIX}/render/attached",
+        data={"draft": json.dumps(payload, ensure_ascii=False), "record_id": str(record.id)},
+        user=lawyer,
+    )
+
+    assert response.status_code == 200, response.content
+    assert [item.role for item in rendered["draft"].court_contacts] == [ContactRole.JUDGE.value]
+    # 请求里没带 role_label：校验阶段按 role 补齐，不让裸枚举值落到下一条留痕里
+    assert rendered["draft"].court_contacts[0].role_label == ContactRole.JUDGE.label
+
+
+def test_record_list_derives_role_label_for_legacy_draft(
+    client: TestAsyncClient, lawyer: Any, media_root: Any
+) -> None:
+    """老的 draft_json 没有 role_label：列表按 role 现算；认不出的角色降级为空串。"""
+    draft = _draft().model_dump(mode="json")
+    draft["court_contacts"] = [
+        {"role": ContactRole.CLERK.value, "name": "示例书记员", "phone": "", "address": ""},
+        {"role": "unknown_role", "name": "示例其他人", "phone": "", "address": ""},
+    ]
+    record = PreservationRenewalRecord.objects.create(
+        original_names=["示例裁定书.pdf"],
+        source_files=[],
+        draft_json=draft,
+        status=PreservationRenewalRecord.Status.DRAFT,
+        created_by=lawyer,
+    )
+
+    response = _get(client, f"{PREFIX}/records", user=lawyer)
+
+    assert response.status_code == 200, response.content
+    contacts = next(item for item in response.json()["items"] if item["id"] == record.id)["contacts"]
+    assert [item["role_label"] for item in contacts] == ["书记员", ""]

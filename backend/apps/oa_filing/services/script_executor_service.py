@@ -61,6 +61,11 @@ def _submit_session_job(
 
 def _friendly_error_message(exc: Exception) -> str:
     """将技术异常转换为用户友好的错误提示。"""
+    from apps.core.exceptions import BusinessException
+
+    if isinstance(exc, BusinessException):
+        # 业务异常自带用户可读文案；str() 会拼上 CODE 前缀，会话里只展示原文案
+        return str(exc.message)
     raw = str(exc).lower()
     if "timeout" in raw or "connecttimeout" in raw or "timed out" in raw:
         return "连接 OA 系统超时，请检查 VPN 是否已连接后重试"
@@ -83,6 +88,29 @@ def _ensure_case_access(case_id: int, user: Any) -> None:
     from apps.cases.services.case.case_access_policy import CaseAccessPolicy
 
     CaseAccessPolicy().ensure_access(case_id=case_id, user=user, org_access=None)
+
+
+def _ensure_oa_site_ready(user: Any, site_name: str) -> Any:
+    """OA 前置校验：站点插件已注册 + 当前用户有该站点凭证，返回凭证。
+
+    必须在请求线程里跑：凭证为空时后台线程会在 ``credential.account`` 上抛
+    AttributeError，会话里只剩 "'NoneType' object has no attribute 'account'"。
+    缺凭证 → OACredentialMissingError（HTTP 400）；站点插件未注册 → ServiceUnavailableError（503）。
+    """
+    from apps.core.exceptions import ServiceUnavailableError
+    from apps.oa_filing.services.exceptions import OACredentialMissingError
+    from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
+
+    if site_name not in SUPPORTED_SITES:
+        raise ServiceUnavailableError(
+            message=f"OA 插件缺失或未注册（站点：{site_name}），请联系管理员",
+            code="OA_PLUGIN_UNAVAILABLE",
+            service_name="oa_filing",
+        )
+    credential = _find_credential(user, site_name)
+    if credential is None:
+        raise OACredentialMissingError()
+    return credential
 
 
 class ScriptExecutorService:
@@ -260,9 +288,33 @@ class ScriptExecutorService:
     # 归档
     # ------------------------------------------------------------------
 
+    def ensure_open_oa_ready(self, contract_id: int, user: Any, site_name: str = "金诚同达OA") -> None:
+        """「提交归档 / 打开 OA 归档页」前置校验：合同权限 → OA 凭证 → 律所 OA 案号。
+
+        校验放在 service 且发生在请求路径上（不是后台线程）：缺凭证时旧代码要到
+        `_dispatch_archive` 的 ``session.credential.account`` 才炸 AttributeError，
+        缺案号时反查抛裸异常，两者都落成 500「系统错误,请稍后重试」。
+        缺凭证 → OACredentialMissingError(400)，缺案号 → OACaseNumberMissingError(400)，
+        站点插件未注册 → ServiceUnavailableError(503)；API 只按序装配调用。
+        """
+        from apps.contracts.models import Contract
+        from apps.core.exceptions import NotFoundError
+        from apps.oa_filing.services.stamp_lookup_service import OACaseNumberMissingError
+
+        # 安全审计 A-04：校验用户对合同的归属权限
+        _ensure_contract_access(contract_id, user)
+        _ensure_oa_site_ready(user, site_name)
+        contract = Contract.objects.filter(pk=contract_id).first()
+        if contract is None:
+            raise NotFoundError(message="合同不存在", code="CONTRACT_NOT_FOUND")
+        if not str(contract.law_firm_oa_case_number or ""):
+            raise OACaseNumberMissingError()
+
     def execute_archive(self, file_paths: list[str], user: Any, site_name: str = "金诚同达OA") -> Any:
         from apps.oa_filing.models import ArchiveSession, ArchiveSessionStatus
 
+        # 站点插件 / OA 凭证前置校验：没凭证时不再建 session，直接回 400 可读文案
+        credential = _ensure_oa_site_ready(user, site_name)
         # 安全审计：对 file_paths 中每个路径逐一反查校验（含 .. 拒绝与绑定目录收敛），
         # 修复「只校 file_paths[0]、其余路径原样存 session 后被上传到外部 OA」的任意文件外带
         lookups = [lookup_by_file_path(path) for path in file_paths]
@@ -274,7 +326,6 @@ class ScriptExecutorService:
         # 安全审计 A-04：校验反查出的合同归属权限（全部路径均须通过）
         for item in lookups:
             _ensure_contract_access(item.contract_id, user)
-        credential = _find_credential(user, site_name)
 
         session = ArchiveSession.objects.create(
             contract_id=lookup.contract_id,
@@ -314,9 +365,14 @@ class ScriptExecutorService:
 
     async def _dispatch_archive(self, session_id: int, site_name: str) -> None:
         from apps.oa_filing.models import ArchiveSession
+        from apps.oa_filing.services.exceptions import OACredentialMissingError
 
         session = await ArchiveSession.objects.select_related("credential").aget(pk=session_id)
-        adapter = create_adapter(site_name, str(session.credential.account), str(session.credential.password))
+        credential = session.credential
+        if credential is None:
+            # 修复前这里直接走 ``None.account``，会话失败文案变成不可读的 AttributeError
+            raise OACredentialMissingError()
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
         await adapter.execute_archive(session)
 
     # ------------------------------------------------------------------

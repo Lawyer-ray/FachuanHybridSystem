@@ -2,8 +2,8 @@
 /**
  * 续封申请书的两次调用编排（extract → preview → render）。
  *
- * 锁三件事：识别成功进 preview 且记住留痕 id、失败进 error 且清掉进度、
- * 从历史装载时不重新识别也不再带原件。
+ * 锁四件事：识别成功进 preview 且记住留痕 id、失败进 error 且清掉进度、
+ * 关联案件时 caseId 透传给识别、从历史装载时不重新识别也不再带原件。
  */
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -72,6 +72,17 @@ describe('useRenewalDraft', () => {
 
     expect(apiMock.renderDraftAttached).toHaveBeenCalledWith(expect.anything(), expect.any(Array), 9)
     expect(apiMock.saveBlob).toHaveBeenCalledTimes(1)
+  })
+
+  it('关联案件时把 caseId 透传给识别（后端靠它拉法院联系人）', async () => {
+    apiMock.extractDraftStream.mockResolvedValue({ draft: draft(), recordId: 1 })
+
+    const { result } = renderHook(() => useRenewalDraft())
+    await act(async () => {
+      await result.current.extract([new File(['a'], 'x.pdf')], 406)
+    })
+
+    expect(apiMock.extractDraftStream).toHaveBeenCalledWith(expect.any(Array), expect.any(Function), 406)
   })
 
   it('识别失败 → error，进度清空、草稿保持为空', async () => {

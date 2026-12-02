@@ -17,6 +17,7 @@ from django.core.files.storage import default_storage
 from django.utils import timezone
 from django.utils.timezone import make_aware
 
+from apps.core.exceptions import ValidationException
 from apps.message_hub.models import SyncStatus
 from apps.message_hub.services.base import MessageFetcher, resolve_media_attachment_path, resolve_sync_since
 
@@ -112,7 +113,12 @@ class ImapFetcher(MessageFetcher):  # pragma: no cover
         import ssl
 
         cred = source.credential
-        assert cred is not None, "IMAP 消息来源必须绑定账号凭证"
+        if cred is None:
+            # 「没配凭证」是**配置前提不满足**，不是内部不变量被破坏：写成具名异常而不是 assert。
+            # assert 有两个副作用——`python -O` 下被整句抹掉；且 AssertionError 不在
+            # `tasks.sync_source_by_id` 取件块的具名异常族里，一条没配凭证的源会把整条同步任务
+            # 打断在「尾部四条自动通道」之前，与那里的注释（取件失败不该拖垮自动块）直接矛盾。
+            raise ValidationException("邮件源未配置登录凭证：请为该消息来源绑定账号密码后再同步")
         account = source.imap_account or cred.account
         hosts = _build_imap_host_candidates(source.imap_host, cred.url or cred.site_name)
         if not hosts:

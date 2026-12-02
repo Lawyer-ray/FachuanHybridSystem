@@ -1,14 +1,16 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { errMessage } from '@/lib/errors'
 
 import {
+  applyArchive,
   clearAllArchiveMaterials,
   deleteArchiveMaterial,
   generateArchiveFolder,
   getArchiveChecklist,
+  getArchiveSession,
   learnArchiveRules,
   moveArchiveMaterial,
   openArchiveInOA,
@@ -17,7 +19,9 @@ import {
   syncCaseMaterials,
   toggleCompactArchive,
   uploadArchiveItem,
+  type OAArchiveSession,
 } from '../../../api'
+import { readArchiveArtifacts, type ArchiveArtifacts } from './archive-artifacts'
 
 /**
  * 归档检查清单的数据层：一个只读查询 + 一组写动作。
@@ -37,6 +41,36 @@ import {
 /** 清单的 query key：与 `ArchiveConfirmDialog` 的 invalidate 必须是同一个字面量 */
 export const archiveChecklistKey = (contractId: number) => ['workbench', 'archive-checklist', contractId] as const
 
+/**
+ * OA 提交会话的轮询节奏，与 `bank-litigation/hooks/use-auto-run.ts` 同一口径：
+ * 2s 一拍、450 拍 = 15 分钟封顶（开页面 → 搜案 → 传附件是分钟级动作）。
+ */
+const OA_POLL_MS = 2000
+const OA_MAX_POLLS = 450
+/** 连续查询失败宽限：网络抖一下不当场判死 */
+const OA_MAX_QUERY_ERRORS = 10
+/** 终态：`ArchiveSessionStatus` 里除 pending / in_progress 之外的三个 */
+const OA_TERMINAL_STATUS = new Set(['completed', 'failed', 'cancelled'])
+
+export type ArchiveOAPhase = 'idle' | 'submitting' | 'running' | 'done' | 'timeout'
+
+/** 「提交归档到 OA」这一段自己的相位。**不占 `busy` 槽位**：它可能跑十几分钟 */
+export interface ArchiveOASubmitState {
+  phase: ArchiveOAPhase
+  /** 最近一次会话快照（后端原样返回，前端不改语义） */
+  session: OAArchiveSession | null
+  /** 会话状态字符串（pending / in_progress / completed / failed / cancelled） */
+  status: string
+  /** 提交本身失败（连会话都没建出来）的文案 */
+  error: string | null
+  /** 已轮询次数：给「还在跑」一个进度感 */
+  ticks: number
+}
+
+function oaIdle(): ArchiveOASubmitState {
+  return { phase: 'idle', session: null, status: '', error: null, ticks: 0 }
+}
+
 export function useArchiveChecklist(contractId: number, enabled: boolean) {
   return useQuery({
     queryKey: archiveChecklistKey(contractId),
@@ -55,6 +89,17 @@ export function useArchiveChecklist(contractId: number, enabled: boolean) {
 export function useArchiveActions(contractId: number) {
   const qc = useQueryClient()
   const [busy, setBusy] = useState<string | null>(null)
+  /** 最近一次「生成归档文件夹」的产物：目录与 Final PDF 都要留在界面上（不止一条 toast） */
+  const [artifacts, setArtifacts] = useState<ArchiveArtifacts | null>(null)
+  const [oa, setOa] = useState<ArchiveOASubmitState>(oaIdle)
+  /** 组件卸载后不再往状态里写（OA 轮询能跑几分钟，期间用户完全可能关掉抽屉） */
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   const refresh = () =>
     qc.invalidateQueries({ queryKey: archiveChecklistKey(contractId) })
@@ -81,6 +126,8 @@ export function useArchiveActions(contractId: number) {
         'generate',
         async () => {
           const r = await generateArchiveFolder(contractId)
+          // 先落地产物再判成败：失败时 archive_dir 是空串，界面据此显示「还没有最终卷宗」
+          setArtifacts(readArchiveArtifacts(r))
           if (!r.success) throw new Error((r.errors ?? []).join('；') || '生成失败')
           const n = r.generated_docs?.length ?? 0
           // 部分失败不能吞：`success=true` 也可能是「生成了 5 份、2 份报错」
@@ -187,6 +234,70 @@ export function useArchiveActions(contractId: number) {
         },
         '学习分类规则失败（该动作仅管理员可用）',
       ),
+
+    /** 生成出来的东西（目录 / Final PDF / 产物名 / 部分失败）：界面常驻展示，不只 toast */
+    artifacts,
+
+    /** 「提交归档到 OA」的相位与最近会话快照 */
+    oa,
+
+    /**
+     * 把「5-Final案卷材料」提交到律所 OA 的案件业务卷宗（全自动，不弹浏览器）。
+     *
+     * 只传 **Final PDF 一个文件**：OA 归档上传的目标就是最终卷宗
+     * （与 `open_oa_page` 的后端注释同口径：
+     * `oa_filing/services/script_executor_service.py` 的「附带其路径…自动上传到案件业务卷宗」）。
+     * 4-案卷材料 与 1-3 号文书都已经合并进 Final，重复传会让 OA 收到一堆散件。
+     *
+     * 失败分两层：① 提交本身失败（反查不到合同 / 无权 / 没凭证）→ `oa.error`；
+     * ② 会话跑成 failed / cancelled → `oa.status` + `session.error_message`，原样展示。
+     */
+    submitToOA: async () => {
+      const finalPath = artifacts?.finalPdfPath
+      if (!finalPath) return
+      if (oa.phase === 'submitting' || oa.phase === 'running') return
+      setOa({ ...oaIdle(), phase: 'submitting' })
+
+      let sessionId: number | null
+      try {
+        const s = await applyArchive([finalPath])
+        sessionId = s.id ?? null
+        if (sessionId == null) {
+          // 后端没给会话：不假装成功，把它的状态原样落进 done
+          setOa({ ...oaIdle(), phase: 'done', session: s, status: s.status ?? '' })
+          return
+        }
+        setOa({ ...oaIdle(), phase: 'running', session: s, status: s.status ?? '' })
+      } catch (e) {
+        setOa({ ...oaIdle(), phase: 'done', error: errMessage(e, '提交归档到 OA 失败') })
+        return
+      }
+
+      let errors = 0
+      for (let i = 0; i < OA_MAX_POLLS; i++) {
+        await new Promise((r) => setTimeout(r, OA_POLL_MS))
+        if (!alive.current) return
+        try {
+          const s = await getArchiveSession(sessionId)
+          if (!alive.current) return
+          errors = 0
+          setOa((prev) => ({ ...prev, session: s, status: s.status ?? '', ticks: i + 1 }))
+          if (OA_TERMINAL_STATUS.has((s.status ?? '').toLowerCase())) {
+            setOa((prev) => ({ ...prev, phase: 'done' }))
+            return
+          }
+        } catch (e) {
+          errors += 1
+          if (errors >= OA_MAX_QUERY_ERRORS) {
+            if (!alive.current) return
+            setOa((prev) => ({ ...prev, phase: 'done', error: errMessage(e, '归档会话查询失败') }))
+            return
+          }
+        }
+      }
+      if (!alive.current) return
+      setOa((prev) => ({ ...prev, phase: 'timeout' }))
+    },
 
     /** 在服务端浏览器里打开该项目的 OA 归档页（半自动：登录 + 搜案 + 预填小结） */
     openOA: () =>

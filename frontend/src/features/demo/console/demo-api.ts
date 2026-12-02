@@ -85,12 +85,48 @@ export const FALLBACK_SCREENSHOT_MAP: Record<DemoRunAction, string> = {
 
 const RUN_TIMEOUT_MS = 3_000
 
-export async function fetchDemoContext(): Promise<DemoContext> {
+/**
+ * 演示数据没就绪时给主持人看的那一句。四个入口（放映单 / 控制台 / Live 展厅 / 遥控条）
+ * 共用这一处措辞：现场读到的必须就是修复动作，而不是各页自编一句。
+ */
+export const DEMO_CONTEXT_MISSING_MESSAGE = '演示数据未就绪：请在 fachuan_demo 库跑 make demo-seed'
+
+/**
+ * 取演示上下文。**失败返回 `null`，不回退占位 ID。**
+ *
+ * 曾经这里 `catch` 后回 `DEFAULT_DEMO_CONTEXT`（contract/case/pack 全是 1）：演示库没 seed、
+ * 或 token 失效时界面看起来完全正常，于是「进入真实产品页」会打开一个空包，主持人到台上
+ * 才发现。现在把「没取到」交给调用方显式判断——它们先用 `isDemoContextReady()` 判定，
+ * 不可用时用 `DEMO_CONTEXT_MISSING_MESSAGE` 报警。
+ *
+ * 旧调用方兼容：函数本身**不抛错**（`void fetchDemoContext().then(…)` 不会产生未捕获
+ * rejection）；`DEFAULT_DEMO_CONTEXT` 仍导出，用作渲染前的占位状态与取不到时的 href 兜底，
+ * 但不再冒充真实上下文。
+ */
+export async function fetchDemoContext(): Promise<DemoContext | null> {
   try {
     return await demoApi.get('demo/litigation/context').json<DemoContext>()
   } catch {
-    return DEFAULT_DEMO_CONTEXT
+    return null
   }
+}
+
+/**
+ * 上下文是否**真的可用**。两种「不可用」都要拦：
+ *
+ * 1. `null` —— 请求失败（后端没起 / 没 token / 库里没有主案）；
+ * 2. 后端自己也没找到主案时，`/context` 依旧回 200 + `contract_id: 1 / pack_message_id: 1`
+ *    （`demo_litigation_service.get_context` 的 `contract.id if contract else 1`）——
+ *    那不是真 ID，拿它渲染出去就是空包。
+ *
+ * 判据与放映单原先的「占位 ID（1,1,1）」逐字一致，只是收到了一处：四个入口
+ * （放映单 / 控制台 / Live 展厅 / 遥控条）不再各写一遍。
+ */
+export function isDemoContextReady(ctx: DemoContext | null): ctx is DemoContext {
+  if (!ctx) return false
+  const placeholder =
+    ctx.contract_id === DEFAULT_DEMO_CONTEXT.contract_id && ctx.pack_message_id === DEFAULT_DEMO_CONTEXT.pack_message_id
+  return !placeholder
 }
 
 export async function runDemoActionWithFallback(

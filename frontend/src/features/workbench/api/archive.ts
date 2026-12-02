@@ -6,6 +6,15 @@ import { contractFolderApi } from './client'
 /** 律所 OA 的「打开归档页」半自动入口（服务端开浏览器，本机地址，不是前端跳转） */
 const oaArchiveApi = createApiClient({ prefix: '/api/v1/oa-archive' })
 
+/**
+ * 归档整备动作的超时（ky 默认 10s，会被后端**正在做的事**活活掐断）。
+ *
+ * 生成归档文件夹要逐份走 LibreOffice 把 docx 转 PDF（后端单次上限 60s）再合并，
+ * 同步案件材料、整批 A4 缩放同样是逐文件 IO；180s = 三次转换 + 合并的余量。
+ * 超时在界面上只表现为「请求超时」，而后端其实还在落盘——律师会以为没生成，再点一次。
+ */
+const ARCHIVE_LONG_ACTION_TIMEOUT_MS = 180_000
+
 type Schemas = components['schemas']
 
 /**
@@ -74,17 +83,23 @@ export async function getArchiveChecklist(contractId: number): Promise<ArchiveCh
 
 /** 生成归档文件夹：模板文书 + 合并 PDF（需要先绑定文件夹，否则后端回 errors） */
 export async function generateArchiveFolder(contractId: number): Promise<ArchiveFolderResult> {
-  return contractFolderApi.post(`${contractId}/archive/generate-folder`).json<ArchiveFolderResult>()
+  return contractFolderApi
+    .post(`${contractId}/archive/generate-folder`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<ArchiveFolderResult>()
 }
 
 /** 从案件材料同步归档（把案件中已有的起诉状/证据等拷进归档项） */
 export async function syncCaseMaterials(contractId: number): Promise<ArchiveSyncResult> {
-  return contractFolderApi.post(`${contractId}/archive/sync-case-materials`).json<ArchiveSyncResult>()
+  return contractFolderApi
+    .post(`${contractId}/archive/sync-case-materials`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<ArchiveSyncResult>()
 }
 
 /** 把所有非 A4 的 PDF 页面缩放到 A4（打印/入卷规范） */
 export async function scaleArchiveToA4(contractId: number): Promise<ArchiveScaleResult> {
-  return contractFolderApi.post(`${contractId}/archive/scale-to-a4`).json<ArchiveScaleResult>()
+  return contractFolderApi
+    .post(`${contractId}/archive/scale-to-a4`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<ArchiveScaleResult>()
 }
 
 /** 精简视图开关（只显示模板项与已完成项）。返回落库后的新值，不要用本地状态猜 */
@@ -205,6 +220,41 @@ export async function openArchiveInOA(
     .json<{ success: boolean; message: string }>()
 }
 
+/* ============ 全自动提交归档到 OA（apply + 轮询 session） ============ */
+
+/**
+ * 归档会话：`ArchiveSessionOut`。
+ *
+ * `status` 的取值就是后端 `ArchiveSessionStatus` 的五态 ——
+ * pending / in_progress / completed / failed / cancelled
+ * （`backend/apps/oa_filing/models/archive_session.py:10`）。终态只认后三个。
+ */
+export type OAArchiveSession = Schemas['ArchiveSessionOut']
+
+/**
+ * 提交归档材料到律所 OA（后台线程跑 Playwright，立即返回 session，结果靠轮询）。
+ *
+ * ═══ file_paths 必须是**本机绝对路径**，不是下载链接 ═══
+ * 后端先按路径反查合同（`stamp_lookup_service.lookup_by_file_path`：取文件所在目录
+ * 的父链去命中 `CaseFolderBinding` / `ContractFolderBinding`），再由 Playwright
+ * `set_input_files` 上传（`oa_scripts/jtn/archive/playwright_archive.py:234`）——
+ * 两步都只认本机磁盘上的真实文件。所以调用方要用归档文件夹的**绝对路径**拼文件名。
+ *
+ * ⚠️ 反查不到合同、路径越出绑定目录、或该合同没有律所案件编号，后端回的文案各不相同
+ * （前两者一律 404「无法根据文件路径找到关联合同」，无权与不存在同款，防探测他人合同）。
+ * 前端不做猜测，原样展示。
+ */
+export async function applyArchive(filePaths: string[], siteName = '金诚同达OA'): Promise<OAArchiveSession> {
+  return oaArchiveApi
+    .post('apply', { json: { file_paths: filePaths, site_name: siteName } })  // privacy-allow OA 对接名
+    .json<OAArchiveSession>()
+}
+
+/** 轮询归档会话。属主校验在服务端：别人的会话与不存在同样 404（安全审计 A-04） */
+export async function getArchiveSession(sessionId: number): Promise<OAArchiveSession> {
+  return oaArchiveApi.get(`session/${sessionId}`).json<OAArchiveSession>()
+}
+
 /**
  * 申请开票：在服务端浏览器打开律所 OA 的开票申请页（登录 → 查案号 → 跳开票页）。
  *
@@ -214,7 +264,7 @@ export async function openArchiveInOA(
  * 没有才落到本函数这条服务端 Playwright 链路（登录 → 查案号 → 定位案件 → 开票页）。
  *
  * `law_firm_oa_guid` 已在 `ContractOut` 里（`deal.oaGuid`），所以两条链路前端都能走；
- * **判链路 / 开窗只在一处实现**：`components/deal-detail/invoice-oa-open.ts`。
+ * **判链路 / 开窗只在一处实现**：`src/lib/invoice-oa-open.ts`。
  * 这个函数只是那条实现的降级分支，不要在外面直接拼 OA 地址。
  */
 export async function openInvoiceInOA(

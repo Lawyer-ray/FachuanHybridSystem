@@ -2547,6 +2547,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/cases/{case_id}/sync-yizhangwang": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sync Yizhangwang
+         * @description 把一张网的案号 / 审判组织成员回填到本案（幂等，可重复点）。
+         */
+        post: operations["apps_cases_api_yizhangwang_sync_api_sync_yizhangwang"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contacts/contacts": {
         parameters: {
             query?: never;
@@ -3644,6 +3664,32 @@ export interface paths {
          *     Requirements: 9.3, 9.5
          */
         delete: operations["apps_contracts_api_folder_binding_api_delete_folder_binding"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/folder-binding/ensure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ensure Folder Binding
+         * @description 在服务端允许的根目录下「找到或创建」`<root>/<name>` 并绑定为该合同文件夹（幂等）。
+         *
+         *     前端「自动建文件夹」的数据源：body 可空（`name` 省略 = 用合同名），已绑定且目录在
+         *     就原样返回（`created=false`），所以重复点不会建出第二层目录。
+         *
+         *     权限口径与 bind 完全一致（管理员 + 合同行级 ACL）：演示律师是 superuser，普通律师仍 403。
+         *     建目录 / 路径校验全在 `FolderBindingService.ensure_binding_for_contract`。
+         */
+        post: operations["apps_contracts_api_folder_binding_api_ensure_folder_binding"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -8707,6 +8753,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/demo/litigation/draft-doc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Demo Draft Doc
+         * @description 下载演示起草的《民事起诉状》.docx（真实生成、可打开、可再编辑）。
+         */
+        get: operations["apps_contracts_api_demo_litigation_api_download_demo_draft_doc"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/doc-workspace/apply-batch": {
         parameters: {
             query?: never;
@@ -10112,7 +10178,9 @@ export interface paths {
          * 上传法院文书，识别续封申请书要素
          * @description 多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。
          *
-         *     只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。
+         *     只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就从
+         *     案件档案取书记员/法官/执行员的电话与收件地址写进草稿（正文要写联系人），留痕也挂上案件。
+         *     ``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，档案字段一列也不下发。
          */
         post: operations["apps_documents_api_preservation_renewal_api_extract_renewal_draft"];
         delete?: never;
@@ -10141,6 +10209,9 @@ export interface paths {
          *     事件形态：``{"stage": "...", "percent": 62}`` → 最终 ``{"draft": {...}}``，
          *     或 ``{"error": "..."}``。抽取放在守护线程里跑，主线程只负责把队列里的阶段转发出去——
          *     Django 的同步 ORM 调用不能直接写在生成器里，否则整个响应会被 worker 线程锁住。
+         *
+         *     ``case_id`` 的访问权在**开流之前**校验（与 ``/extract`` 同一口径）：无权就直接 403，
+         *     而不是流里回一个看起来像业务失败的 error 行。
          */
         post: operations["apps_documents_api_preservation_renewal_api_extract_renewal_draft_stream"];
         delete?: never;
@@ -10231,6 +10302,9 @@ export interface paths {
          *
          *     为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），
          *     而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。
+         *
+         *     ``record_id`` 指向识别时那条留痕：没带原件时从它取回原件，草稿里没有法院联系人时
+         *     用它的案件兜底（前端页面路径从不传 ``case_id``）。别人的记录与不存在的记录一样 404。
          */
         post: operations["apps_documents_api_preservation_renewal_api_render_renewal_draft_attached"];
         delete?: never;
@@ -10293,6 +10367,30 @@ export interface paths {
         get: operations["apps_documents_api_preservation_renewal_api_download_renewal_record"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/preservation-renewal/records/{record_id}/send-wechat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 把留痕里的续封申请书发到本机微信
+         * @description 把产物 docx 经本机微信通道发到指定会话（不传 ``chat_id`` 就发「文件传输助手」）。
+         *
+         *     只入队，**不在请求线程里操作微信**：真实投递由后台 worker 调本机 helper 完成（三道 OCR
+         *     闸门结果回写到微信投递任务）。通道不可用（总开关关闭 / helper 未就绪 / 非 macOS）返回
+         *     ``success=false`` + 具体原因，这种情况下不落任何任务。
+         */
+        post: operations["apps_documents_api_preservation_renewal_api_send_renewal_record_to_wechat"];
         delete?: never;
         options?: never;
         head?: never;
@@ -19559,6 +19657,33 @@ export interface components {
             /** Storage Account Id */
             storage_account_id?: number | null;
         };
+        /**
+         * FolderBindingEnsureOut
+         * @description 「找到或创建」结果。
+         *
+         *     失败也是异常（403/400），`success` 恒为 True，保留它是为了前端统一处理
+         *     「建目录 + 绑定」类响应的形状。`created` 只表示目录是不是**本次新建**的。
+         */
+        FolderBindingEnsureOut: {
+            /** Success */
+            success: boolean;
+            /** Folder Path */
+            folder_path: string;
+            /** Created */
+            created: boolean;
+            /** Message */
+            message: string;
+        };
+        /**
+         * FolderBindingEnsureIn
+         * @description `POST /{contract_id}/folder-binding/ensure` 的请求体（整体可空）。
+         *
+         *     `name` 省略 = 用合同名当文件夹名；只在服务端允许的根目录下生效，不接受任何路径。
+         */
+        FolderBindingEnsureIn: {
+            /** Name */
+            name?: string | null;
+        };
         /** ContractFolderScanStartOut */
         ContractFolderScanStartOut: {
             /** Session Id */
@@ -24459,6 +24584,8 @@ export interface components {
             auto_archive_since: string | null;
             /** Auto Case File Since */
             auto_case_file_since: string | null;
+            /** Auto Convert Since */
+            auto_convert_since: string | null;
             /** Imap Host */
             imap_host: string;
             /** Imap Account */
@@ -24536,6 +24663,8 @@ export interface components {
             auto_archive_since?: string | null;
             /** Auto Case File Since */
             auto_case_file_since?: string | null;
+            /** Auto Convert Since */
+            auto_convert_since?: string | null;
             /** Imap Host */
             imap_host?: string | null;
             /** Imap Account */
@@ -26567,6 +26696,44 @@ export interface components {
             client_ids: number[];
         };
         /**
+         * CourtContact
+         * @description 法院侧联系人（书记员 / 法官 / 执行员）。
+         *
+         *     ``role`` 存 ``apps.core.models.enums.ContactRole`` 的**值**（``clerk`` / ``judge`` /
+         *     ``execution_officer``）；``role_label`` 是它的中文标签，直接给前端显示——只发 ``role``
+         *     的话前端原样渲染就是 ``clerk``。标签一律由 :func:`court_contact_role_label` 推导，
+         *     历史的 ``draft_json`` 没有这个字段时在校验阶段补齐。
+         *     ``name`` / ``phone`` / ``address`` 直接来自案件档案 ``CaseContact``，空值表示档案没录，
+         *     渲染时对应那一段整段不写（不留「电话：」这种空标签）。
+         */
+        CourtContact: {
+            /**
+             * Role
+             * @default
+             */
+            role: string;
+            /**
+             * Role Label
+             * @default
+             */
+            role_label: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Phone
+             * @default
+             */
+            phone: string;
+            /**
+             * Address
+             * @default
+             */
+            address: string;
+        };
+        /**
          * Measure
          * @description 一笔被保全的财产（= 台账里的一行）。
          *
@@ -26697,6 +26864,8 @@ export interface components {
              * @default
              */
             facts_paragraph: string;
+            /** Court Contacts */
+            court_contacts?: components["schemas"]["CourtContact"][];
             /** Missing */
             missing?: string[];
             /** Warnings */
@@ -26761,6 +26930,27 @@ export interface components {
             };
         };
         /**
+         * RenewalCourtContactOut
+         * @description 文书里写进去的一位法院联系人。
+         *
+         *     ``role`` 是 ``ContactRole`` 的值（如 ``clerk``，库里存值、docx 按它翻中文）；
+         *     ``role_label`` 是它的中文标签（如 ``书记员``），前端直接显示这个——只发 ``role``
+         *     的话页面会原样渲染出 ``clerk``。两个都发：前端不必再维护一套枚举映射，历史
+         *     ``draft_json`` 里没有 label 的旧记录也能按 ``role`` 现算。
+         */
+        RenewalCourtContactOut: {
+            /** Role */
+            role: string;
+            /** Role Label */
+            role_label: string;
+            /** Name */
+            name: string;
+            /** Phone */
+            phone: string;
+            /** Address */
+            address: string;
+        };
+        /**
          * RenewalRecordListOut
          * @description 留痕列表响应。``total`` 是筛选后的总数，前端据此显示「共 N 条」。
          */
@@ -26772,7 +26962,10 @@ export interface components {
         };
         /**
          * RenewalRecordOut
-         * @description 留痕列表项，与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应。
+         * @description 留痕列表项。前五个字段与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应；
+         *
+         *     ``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` / ``contacts`` 是
+         *     后加的**可选**字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。
          */
         RenewalRecordOut: {
             /** Id */
@@ -26788,6 +26981,37 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Case Id */
+            case_id?: number | null;
+            /**
+             * Case Name
+             * @default
+             */
+            case_name: string;
+            /** Next Due Date */
+            next_due_date?: string | null;
+            /** Auto Generated At */
+            auto_generated_at?: string | null;
+            /** Contacts */
+            contacts?: components["schemas"]["RenewalCourtContactOut"][];
+        };
+        /**
+         * RenewalSendWeChatOut
+         * @description 本机微信投递结果。
+         *
+         *     ``success=True`` 只代表**已入队**：真实投递由后台 worker 调本机 helper 完成，送达与否看
+         *     微信投递任务的 G1/G2/G3 三道闸门。通道不可用 / 入队失败都是可预期结果，返回 200 +
+         *     ``success=false`` + 具体原因，不是服务器错误。
+         */
+        RenewalSendWeChatOut: {
+            /** Success */
+            success: boolean;
+            /** Message */
+            message: string;
+            /** Chat Id */
+            chat_id: string;
+            /** File Count */
+            file_count: number;
         };
         /**
          * FillRequestSchema
@@ -36791,6 +37015,26 @@ export interface operations {
             };
         };
     };
+    apps_cases_api_yizhangwang_sync_api_sync_yizhangwang: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_contacts_api_contact_api_list_contacts: {
         parameters: {
             query?: {
@@ -38341,6 +38585,32 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_contracts_api_folder_binding_api_ensure_folder_binding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["FolderBindingEnsureIn"] | null;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FolderBindingEnsureOut"];
+                };
             };
         };
     };
@@ -44477,6 +44747,24 @@ export interface operations {
             };
         };
     };
+    apps_contracts_api_demo_litigation_api_download_demo_draft_doc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_doc_workspace_api_write_api_apply_batch: {
         parameters: {
             query?: never;
@@ -46131,6 +46419,8 @@ export interface operations {
                 "multipart/form-data": {
                     /** Files */
                     files: string[];
+                    /** Case Id */
+                    case_id?: number | null;
                 };
             };
         };
@@ -46158,6 +46448,8 @@ export interface operations {
                 "multipart/form-data": {
                     /** Files */
                     files: string[];
+                    /** Case Id */
+                    case_id?: number | null;
                 };
             };
         };
@@ -46337,6 +46629,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_documents_api_preservation_renewal_api_send_renewal_record_to_wechat: {
+        parameters: {
+            query?: {
+                chat_id?: string;
+            };
+            header?: never;
+            path: {
+                record_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RenewalSendWeChatOut"];
+                };
             };
         };
     };

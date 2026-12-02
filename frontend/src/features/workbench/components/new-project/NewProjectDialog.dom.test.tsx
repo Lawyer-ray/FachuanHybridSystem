@@ -236,6 +236,47 @@ describe('NewProjectDialog', () => {
   })
 })
 
+describe('NewProjectDialog 代理阶段', () => {
+  it('民商事默认选好一审/二审/执行，并随载荷提交', async () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '某买卖合同纠纷' } })
+    for (const label of ['一审', '二审', '执行']) {
+      expect(screen.getByRole('button', { name: `代理阶段 ${label}` }).getAttribute('aria-pressed')).toBe('true')
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
+
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const [payload] = api.onSubmit.mock.calls[0] ?? []
+    expect(payload?.representationStages).toEqual(['first_trial', 'second_trial', 'enforcement'])
+  })
+
+  it('取消「执行」后载荷里不再有它', async () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '某买卖合同纠纷' } })
+    fireEvent.click(screen.getByRole('button', { name: '代理阶段 执行' }))
+    expect(screen.getByRole('button', { name: '代理阶段 执行' }).getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
+
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const [payload] = api.onSubmit.mock.calls[0] ?? []
+    expect(payload?.representationStages).toEqual(['first_trial', 'second_trial'])
+  })
+
+  it('选项跟着案型走：刑事出「侦查」、不出「执行」（后端按案型校验，不摆会 400 的组合）', () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '刑事' }))
+
+    expect(screen.getByRole('button', { name: '代理阶段 侦查' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '代理阶段 审查起诉' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '代理阶段 执行' })).toBeNull()
+  })
+})
+
 describe('开场焦点：预填不许替用户「输入」', () => {
   // 建议下拉的渲染条件是「聚焦过 + 光标前有查询词」。预填的是整句项目名，光标一旦落进
   // 输入框就落在句尾 → 整句成了查询词 → 必然 0 命中 → 弹出「没有匹配的当事人或案由」

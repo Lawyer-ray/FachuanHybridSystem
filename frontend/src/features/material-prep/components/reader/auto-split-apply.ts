@@ -2,6 +2,7 @@ import {
   applyAutoSplit,
   applyAutoSplitPreservingEdits,
   applyDetectedParties,
+  applySuggestedRotation,
   fillSegmentText,
   judgeOutcomeNote,
   mergeJudgeStates,
@@ -29,6 +30,15 @@ export interface DetectedParties {
   their: string
 }
 
+/** 一次回写的全部结果：当事人 + 这次按引擎方向自动摆正的页（收尾文案要用到后者） */
+export interface AutoSplitApplyOutcome extends DetectedParties {
+  /**
+   * 自动摆正的页数与来源引擎。`count` 只数**真的写进草稿**的页（律师手改过的页会被跳过），
+   * `sources` 为空说明后端没有报出来源（旧任务 / 未开双引擎）。
+   */
+  rotation: { count: number; sources: string[] }
+}
+
 /**
  * 把这次识别的结果全部回写草稿，返回顺带识别出的当事人。
  *
@@ -40,7 +50,7 @@ export async function applyAutoSplitResults(params: {
   photoTexts: ExtractedText[]
   officeTexts: ExtractedText[]
   choice: RerunChoice
-}): Promise<DetectedParties> {
+}): Promise<AutoSplitApplyOutcome> {
   const { results, photoTexts, officeTexts, choice } = params
   const current = useReader.getState()
   // 用户在前面的弹窗里选了「保留我的修改」就走保留版：人工正文搬回新分段；
@@ -51,6 +61,10 @@ export async function applyAutoSplitResults(params: {
   // 折进**已有的**逐份回写里，而不是单独再 update 一次：多一次 update 会改变既有
   // 回写顺序（图片 / Office 两条轨道的用例都取 `update.mock.calls[0]` 断言正文回填）。
   const judgeState = mergeJudgeStates(results.map((item) => item.judgeState))
+  // 自动摆正：后端按页给了顺时针角度（`summary.page_rotation_suggestions`），只填空页。
+  // 累计「真的写了几页」与来源引擎：收尾提示要说「这 N 页是机器摆的，可以手改回」。
+  let rotatedPages = 0
+  const rotationSources = new Set<string>()
   for (const result of results) {
     // 页级质量跟着同一次识别结果一起落到草稿上。
     // 引擎分歧同路：它也是「这次识别产出了什么」，且要随草稿持久化（抽屉与双框都要读它）。
@@ -58,8 +72,8 @@ export async function applyAutoSplitResults(params: {
     // 的时机往往是第二天重开这个包，那时本次 summary 早就不在内存里了。
     // 退化页 / 列数突变页同路（最外层：它们是「这次识别读成什么样」的另一面）。
     // 按 `result.mi` 分槽：一个包多份 PDF 各有自己的页号，整份覆盖会丢页并串源。
-    current.update((value) =>
-      withPageAnomaly(
+    current.update((value) => {
+      const next = withPageAnomaly(
         withJudgeState(
           withEngineDisagreements(
             withPageQuality(applyFor(value, result.mi, result.segments, result.jobId), result.mi, result.pageQuality),
@@ -69,8 +83,16 @@ export async function applyAutoSplitResults(params: {
         ),
         result.mi,
         result.pageAnomaly,
-      ),
-    )
+      )
+      // 页旋转跟同一次 update 落：多一次 update 会改变既有回写顺序
+      // （图片 / Office 两条轨道的用例都取 `update.mock.calls[0]` 断言正文回填）。
+      if (!result.rotation) return next
+      const rotated = applySuggestedRotation(next.pageRot, result.rotation.pages)
+      if (rotated.applied === 0) return next
+      rotatedPages += rotated.applied
+      for (const engine of result.rotation.sources) rotationSources.add(engine)
+      return { ...next, pageRot: rotated.map }
+    })
   }
   // 跨页不一致是全本的：多个源的结果合并进同一份清单
   current.setInconsistencies(results.flatMap((item) => item.inconsistencies))
@@ -109,7 +131,7 @@ export async function applyAutoSplitResults(params: {
     // 不加这层 try，测试环境里 draft 字段不全就会把整条成功路径带崩
     // （实测挂了 6 个用例，toast 一个都没弹）。
   }
-  return detected
+  return { ...detected, rotation: { count: rotatedPages, sources: [...rotationSources] } }
 }
 
 /**
@@ -127,8 +149,10 @@ export function summarizeAutoSplitResults(params: {
   photoFailed: number
   officeFailed: number
   detected: DetectedParties
+  /** 这次自动摆正的页数与来源（缺省 = 一页都没摆，与引入本能力前逐位一致） */
+  rotation?: { count: number; sources: string[] }
 }): { message: string; warned: boolean } {
-  const { results, pdfFailed, photoTexts, officeTexts, photoFailed, officeFailed, detected } = params
+  const { results, pdfFailed, photoTexts, officeTexts, photoFailed, officeFailed, detected, rotation } = params
   const count = results.reduce((sum, item) => sum + item.segments.length, 0)
   // 分段后端可观测：律所 AI 失败会降级规则引擎（summary 三态 llm/mixed/rule），
   // 得让用户知道拿到的是哪种质量、有几段是规则兜的要重点复核
@@ -167,8 +191,15 @@ export function summarizeAutoSplitResults(params: {
     0,
   )
   const columnNote = columnAnomalyPages > 0 ? `；${columnAnomalyPages} 页表格列数与邻页不同，数字表头请核对` : ''
+  // 自动摆正：要说出「机器摆的」+ 谁摆的。不说清的话，第二天律师看到页自己转了，
+  // 只会怀疑文件坏了，而不知道这是识别引擎的方向、也不知道可以手改回来。
+  // **不升级 warned**：这不是失败，染黄会稀释页级取字失败那条真警告。
+  const rotationNote =
+    (rotation?.count ?? 0) > 0
+      ? `；已按${rotation?.sources.length ? rotation.sources.join('/') : '识别引擎'}方向自动摆正 ${rotation?.count} 页，可手动改回`
+      : ''
   return {
-    message: `${parts.join('，')}${filled}${tail}${lost}${judged}${degenerateNote}${columnNote}`,
+    message: `${parts.join('，')}${filled}${tail}${lost}${judged}${degenerateNote}${columnNote}${rotationNote}`,
     warned: failedTotal > 0 || lostPages > 0,
   }
 }

@@ -4,8 +4,12 @@
 一审案件（管辖：广州市黄埔区人民法院）→ 当事人与指派 → 「45 页扫描件」收件箱消息 → 14 组证据清单。
 幂等：全部按业务唯一键 get_or_create。
 
-边界：纯写数据库。不生成任何文件（不造 PDF / 不建案件文件夹 / 不触发解析与 OCR），也不碰由
-业务链路派生的编号、路径与文件实体；这些一律记进命令末尾的「未预置项」。
+边界：只写数据库与**演示用的**磁盘文件，不走任何业务链路：收件箱附件、法院送达文书、执行裁定书
+与拆分任务的源 PDF 都由本命令自己写进 MEDIA_ROOT（记录里每个路径都指向真实文件，点开不是 404），
+但不触发识别 / OCR / 拆分 / 归档，也不产出业务链路派生的编号与路径；这些记进命令末尾的「未预置项」。
+两处例外都是**只读复用产品服务、不伪造产物**：① 默认模板初始化（`DocumentTemplateInitService`，
+否则点「生成文件夹」当场报「无匹配的文件夹模板」）；② 续封申请书真渲染一次 docx（与自动续封
+同一条 `render_draft` + `create_success_record`，否则首页只有一条「未生成」）。
 
 为什么不那样做：
 · 不用 update_or_create 覆盖既有行——跑第二遍会把演示中手工调过的数据（如律师改过的证据证明
@@ -23,6 +27,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 from django.db.models import Q
@@ -31,6 +36,28 @@ from django.utils import timezone
 
 from apps.cases.models import Case, CaseAssignment, CaseAssignmentSource, CaseNumber, CaseParty, SupervisingAuthority
 from apps.client.models import Client
+from apps.contracts.management.commands._demo_litigation_extra import (
+    COURT_DELIVERY_SPECS,
+    DEFENDANT_PROFILE,
+    DEMO_ROTATED_SCAN_PAGE,
+    DEMO_SCAN_PAGE_ROTATION,
+    DUAL_ENGINE_DISAGREEMENT_PAGE,
+    EXECUTION_RULING_SAVED_NAME,
+    PLAINTIFF_PROFILE,
+    PRESERVATION_CASE_NUMBER,
+    ScanSegmentSeed,
+    attach_local_path,
+    ensure_imap_source,
+    fill_client_profile,
+    materialize_court_delivery_docs,
+    placeholder_segment_markdown,
+    rotate_scan_page_copy,
+    rotated_pages_of,
+    rotation_angles_of,
+    seed_case_contacts,
+    seed_pdf_split_job,
+    seed_preservation_renewal,
+)
 from apps.contracts.management.commands._demo_litigation_final import (
     EXTRA_CLIENT_NAMES,
     EXTRA_SOURCE_CLIENT_UPLOAD,
@@ -40,6 +67,7 @@ from apps.contracts.management.commands._demo_litigation_final import (
 )
 from apps.contracts.models import Contract, ContractAssignment, ContractParty, FeeMode, PartyRole
 from apps.core.models.enums import AuthorityType, CaseStage, CaseStatus, CaseType, LegalStatus, SimpleCaseType
+from apps.document_recognition.models import DocumentRecognitionTask
 from apps.evidence.models import EvidenceDirection, EvidenceItem, EvidenceList, EvidenceType, ListType
 from apps.message_hub.models import InboxMessage, MessageSource, SourceType
 from apps.organization.models import LawFirm, Lawyer, Team, TeamType
@@ -113,6 +141,8 @@ SCAN_ATTACHMENT_META: dict[str, Any] = {
 #: 45 页整包的分段结果（法穿测试集 02-诉讼线 · 「自动拆分结果（15 类 33 份）」）：
 #: 页段起、页段止、段名。页段必须覆盖 1..45 无缝——前端 applyAutoSplit 会整份校验
 #: 覆盖完整性，漏一页整份丢弃、界面毫无变化（draft/auto-split.ts 的硬约束）。
+#: 段名/置信度/正文不在这张表里：它们由 `build_scan_segment_seeds()` 从本表渲染成
+#: 草稿与拆分任务共用的**唯一一份**规格（见 `ScanSegmentSeed`），不在这里再手抄一份。
 SCAN_SEGMENT_SPECS: list[tuple[int, int, str]] = [
     (1, 5, "五金配件采购合同"),
     (6, 8, "采购订单"),
@@ -151,6 +181,63 @@ SCAN_SEGMENT_SPECS: list[tuple[int, int, str]] = [
 
 #: 规范命名的后缀（与真实拆分器同形：名称（案件简称）版本.pdf）
 SEGMENT_FILENAME_SUFFIX = "（恒晟五金诉雅居家具）V1_20261126.pdf"  # privacy-allow
+
+#: 段置信度：草稿与拆分任务同一个数（唯一真值就在 `build_scan_segment_seeds()` 里）。
+#: 0.72 是双引擎金额分歧段（P33）的**草稿侧原值**，其余段 0.99；任务侧不再自带 0.58 / 0.94。
+SEGMENT_CONFIDENCE = 0.99
+SEGMENT_DUAL_ENGINE_CONFIDENCE = 0.72
+
+#: 段正文的「真内容」：只有卷宗能逐字对上的两段写正文，其余段全落**带标记的占位**
+#: （`_demo_litigation_extra.placeholder_segment_markdown`）。键与 `SCAN_SEGMENT_SPECS` 的
+#: 段名逐字一致（`build_scan_segment_seeds()` 会校验）——改名后静默退化成占位就没人发现了。
+SEGMENT_BODY_MARKDOWN: dict[str, str] = {
+    "五金配件采购合同": (
+        "## 五金配件采购合同（HS-YJ-2025-0063）\n\n"
+        f"- 供方（原告）：{PLAINTIFF_NAME}\n"
+        f"- 需方（被告）：{DEFENDANT_NAME}\n"
+        "- 合同金额：人民币 500,000.00 元\n"
+        "- 结算与违约条款：月结 60 天，逾期按日万分之五计收违约金；争议由原告所在地广州市黄埔区人民法院管辖。"
+    ),
+    "微信聊天记录（第 5 部分）": (
+        "## 微信聊天记录（第 5 部分 · P33）\n\n"
+        "- [2026-05-22 10:15] 梁淑贞：对账单发您邮箱了，三个结算期一共386,000。\n"  # privacy-allow
+        "- [2026-05-22 11:32] 梁淑贞：发票我20号已经开了，三张，您让财务认证一下。\n"  # privacy-allow
+        "- [2026-06-12 10:00] 梁淑贞：何总，第二期这个月15号也到期了。\n"  # privacy-allow
+        "- [2026-06-20 10:05] 梁淑贞：第二期也到期了，何总这边一共386,000了。\n"  # privacy-allow
+        "- [2026-06-20 15:22] 何锦荣：知道了，这个月先给3万，剩下的下个月。\n"  # privacy-allow
+        "- [2026-06-28 11:08] 梁淑贞：何总，收到3万了，谢谢。剩下的什么时候？"  # privacy-allow
+    ),
+}
+
+
+def build_scan_segment_seeds() -> tuple[ScanSegmentSeed, ...]:
+    """把 `SCAN_SEGMENT_SPECS` 渲染成草稿与拆分任务**共用的唯一一份**段规格。
+
+    一处生成、两处只读：`_seed_draft_state` 写 `draft_state.segs[].fn|confidence|md`，
+    `seed_pdf_split_job` 写 `PdfSplitSegment.filename|confidence` 与 `segments_md.json`。
+    任何一项在两处各推一次都会漂移，而漂移的代价是「点一下『自动分段』（命中种子任务复用），
+    左标那排后缀与置信度当场变样」——观众看得见的数据变样，演示就废了。
+    """
+    titles = {title for _, _, title in SCAN_SEGMENT_SPECS}
+    unknown_titles = sorted(set(SEGMENT_BODY_MARKDOWN) - titles)
+    if unknown_titles:
+        raise CommandError(f"SEGMENT_BODY_MARKDOWN 的键不是 SCAN_SEGMENT_SPECS 里的段名：{unknown_titles}")
+    seeds: list[ScanSegmentSeed] = []
+    for page_start, page_end, title in SCAN_SEGMENT_SPECS:
+        dual_engine = page_start <= DUAL_ENGINE_DISAGREEMENT_PAGE <= page_end
+        seeds.append(
+            ScanSegmentSeed(
+                page_start=page_start,
+                page_end=page_end,
+                title=title,
+                filename=f"{title}{SEGMENT_FILENAME_SUFFIX}",
+                confidence=SEGMENT_DUAL_ENGINE_CONFIDENCE if dual_engine else SEGMENT_CONFIDENCE,
+                # 有真正文就用真正文，没有就落首行带标记的占位——绝不编一段看起来像识别结果的话
+                markdown=SEGMENT_BODY_MARKDOWN.get(title)
+                or placeholder_segment_markdown(title=title, page_start=page_start, page_end=page_end),
+            )
+        )
+    return tuple(seeds)
 
 
 class EvidenceSeed(NamedTuple):
@@ -219,8 +306,8 @@ NOT_SEEDED: tuple[tuple[str, str], ...] = (
     ("Contract.law_firm_oa_case_number / law_firm_oa_url", "只有律所 OA 能给出真实案号与链接，本命令只填 guid"),
     ("Case.filing_number / yz_wid / CaseNumber(案号)", "需要真实立案回执与一张网 ajbh，演示库里没有"),
     (
-        "Client.id_number / address / legal_representative",
-        "真实主体信息不可编造；Client.clean() 要求法人必填法定代表人",
+        "PdfSplitJob.export_zip_relpath / .summary.page_quality",
+        "导出 ZIP 与逐页质量是异步任务真跑出来的产物；草稿里没有对应数据，任务侧就不另编一份",
     ),
     ("Lawyer.phone / email", "两者都是 unique 字段，假值会占掉真实律师的唯一位置"),
     ("CaseMaterial", "材料行没有来源附件就没有文件，凭空造行会在材料面板留下点不开的空条目"),
@@ -269,6 +356,7 @@ class Command(BaseCommand):
         with transaction.atomic():
             if reset:
                 self._reset()
+            self._seed_default_templates()
             seeded = self._seed(dataset_dir=dataset_dir)
             if final_mode:
                 seed_final_state(
@@ -277,13 +365,65 @@ class Command(BaseCommand):
                     primary_plaintiff=seeded["plaintiff"],
                     primary_defendant=seeded["defendant"],
                     lawyer=seeded["lawyer"],
+                    case_number=DEMO_CASE_NUMBER,
                     dataset_dir=dataset_dir,
                     stdout=self.stdout,
                 )
+        self._print_ready_checklist()
         self.stdout.write("")
         self.stdout.write(self.style.WARNING("未预置项（刻意留空，附原因）："))
         for field, reason in NOT_SEEDED:
             self.stdout.write(f"  · {field} —— {reason}")
+
+    def _seed_default_templates(self) -> None:
+        """幂等初始化默认模板：文件夹模板 + 文书模板 + 绑定 + 槽位。
+
+        为什么 seed 要管这件事：空演示库里 `FolderTemplate=0 / DocumentTemplate=0` 时，
+        点「生成文件夹」直接报「无匹配的文件夹模板」——录屏第一站就断，而演示人不会知道
+        得先跑另一条命令。`initialize_default_templates()` 本身就是幂等的（同名即跳过）。
+
+        为什么缺 docx 时退到只灌文件夹模板：文书模板引用的是 docx 文件，缺件时
+        `initialize_default_templates` 整步返回 `success=False`（什么都不写）。而「生成文件夹」
+        只靠文件夹模板，不能因为这台机器少几份 docx 就跟着一起停摆。
+
+        为什么不抛错：模板是演示的前置条件，不是业务数据；这条命令的主职是把项目/案件/材料铺完，
+        模板失败时把实情打到 stdout 比让整个 seed 回滚有价值。
+        """
+        from apps.documents.services.document_template.init_service import DocumentTemplateInitService
+
+        result = DocumentTemplateInitService().initialize_default_templates()
+        if result.get("success"):
+            created = result.get("folder_created", 0) + result.get("doc_created", 0) + result.get("binding_created", 0)
+            if not created:
+                self.stdout.write("[KEEP] 默认模板（文件夹/文书/绑定均已存在）")
+                return
+            self.stdout.write(
+                self.style.SUCCESS(
+                    "[NEW ] 默认模板 -> "
+                    f"文件夹 {result.get('folder_created', 0)} 建 / {result.get('folder_skipped', 0)} 跳过 · "
+                    f"文书 {result.get('doc_created', 0)} 建 / {result.get('doc_skipped', 0)} 跳过 · "
+                    f"绑定 {result.get('binding_created', 0)} 建 / {result.get('binding_skipped', 0)} 跳过"
+                )
+            )
+            return
+
+        from apps.documents.services.template.folder_template.admin_service import FolderTemplateAdminService
+
+        missing = result.get("missing_files") or []
+        self.stderr.write(
+            self.style.WARNING(
+                f"[WARN] 默认模板未完整初始化（缺少 {len(missing)} 份 docx：{', '.join(missing[:3])}），"
+                "退到只灌文件夹模板"
+            )
+        )
+        fallback = FolderTemplateAdminService().initialize_default_templates()
+        if fallback.get("success"):
+            self.stdout.write(
+                f"[{('NEW ' if fallback.get('created_count') else 'KEEP')}] 文件夹模板 -> "
+                f"{fallback.get('created_count', 0)} 建 / {fallback.get('skipped_count', 0)} 跳过（文书模板缺席）"
+            )
+            return
+        self.stderr.write(self.style.ERROR(f"[ERROR] 文件夹模板也初始化失败：{fallback.get('error', '未知错误')}"))
 
     def _seed(self, dataset_dir: Path | None = None) -> dict[str, Any]:
         """按依赖顺序建：身份 → 当事人 → 合同 → 案件 → 关系（当事人/指派）→ 收件箱 → 证据。"""
@@ -294,15 +434,29 @@ class Command(BaseCommand):
             name=PLAINTIFF_NAME, defaults={"client_type": Client.LEGAL, "is_our_client": True}
         )
         self._report(created, "当事人 · 原告（我方）", plaintiff)
+        fill_client_profile(plaintiff, label="原告（我方）", profile=PLAINTIFF_PROFILE, report=self._report)
         defendant, created = Client.objects.get_or_create(
             name=DEFENDANT_NAME, defaults={"client_type": Client.LEGAL, "is_our_client": False}
         )
         self._report(created, "当事人 · 被告（对方）", defendant)
+        fill_client_profile(defendant, label="被告（对方）", profile=DEFENDANT_PROFILE, report=self._report)
         contract = self._seed_contract()
         case = self._seed_case(contract)
-        self._seed_relations(contract, case, (plaintiff, defendant), lawyer)
+        authority = self._seed_relations(contract, case, (plaintiff, defendant), lawyer)
+        seed_case_contacts(case, authority, report=self._report)
         self._seed_inbox(lawyer, dataset_dir=dataset_dir)
         self._seed_evidence(case, lawyer)
+        # 续封留痕要挂在「已经被补全档案的当事人」上：draft_json 里的申请人/被申请人信息取自
+        # 这两个 Client，先补完档案再建留痕，文书正文与当事人档案才是同一份数据
+        seed_preservation_renewal(
+            lawyer=lawyer,
+            applicant=plaintiff,
+            respondent=defendant,
+            primary_case=case,
+            today=timezone.localdate(),
+            report=self._report,
+        )
+        self._seed_imap_source_auto_flags()
         return {
             "lawyer": lawyer,
             "plaintiff": plaintiff,
@@ -387,7 +541,9 @@ class Command(BaseCommand):
         self._report(created, "案件（一审在办）", case)
         return case
 
-    def _seed_relations(self, contract: Contract, case: Case, clients: tuple[Client, Client], lawyer: Lawyer) -> None:
+    def _seed_relations(
+        self, contract: Contract, case: Case, clients: tuple[Client, Client], lawyer: Lawyer
+    ) -> SupervisingAuthority:
         plaintiff, defendant = clients
         for client, role, label in (
             (plaintiff, PartyRole.PRINCIPAL, "合同当事人 · 委托人"),
@@ -419,6 +575,7 @@ class Command(BaseCommand):
         )
         self._report(created, "案件指派", case_assignment)
         self._seed_demo_password(lawyer)
+        return authority
 
     def _seed_inbox(self, lawyer: Lawyer, dataset_dir: Path | None = None) -> None:
         source, created = MessageSource.objects.get_or_create(
@@ -453,22 +610,48 @@ class Command(BaseCommand):
                 message.attachments_meta = [att_meta]
                 message.save(update_fields=["attachments_meta"])
         self._report(created, f"收件箱消息（真实 {pdf_pages} 页 PDF -> {local_rel}）", message)
-        self._seed_draft_state(message)
+        # 先烧「扫倒页」再建拆分任务：任务目录里的源 PDF 是**整份复制**，顺序反了任务那份就是栽正的
+        angle, rotated = rotate_scan_page_copy(
+            Path(settings.MEDIA_ROOT) / local_rel,
+            page_no=DEMO_ROTATED_SCAN_PAGE,
+            rotation=DEMO_SCAN_PAGE_ROTATION,
+        )
+        self._report(
+            rotated,
+            f"扫描件副本第 {DEMO_ROTATED_SCAN_PAGE} 页 /Rotate {angle}°（自动摆正的演示目标）",
+            message,
+        )
+        # 段规格只在这一处生成：草稿与拆分任务读同一份实例，两边不可能各写一套
+        segment_seeds = build_scan_segment_seeds()
+        self._seed_draft_state(message, segment_seeds)
+        job = seed_pdf_split_job(
+            message=message,
+            lawyer=lawyer,
+            segments=segment_seeds,
+            report=self._report,
+        )
+        self._check_split_job_parity(message=message, job=job)
         self._seed_court_inbox(lawyer)
 
-    def _seed_draft_state(self, message: InboxMessage) -> None:
+    def _seed_draft_state(self, message: InboxMessage, seeds: tuple[ScanSegmentSeed, ...]) -> None:
         """给那封扫描件写一份「已分段」草稿，让演示直接落在阅读器的成品态。
 
         为什么要预置：材料预处理页是**草稿驱动**的——没有 draft_state 就没有 mats/segs，
         阅读器进去是空的，演示要么先等一次真识别（几十秒），要么当场点「自动分段」。
         演示要的是「打开就是 33 份」，所以把分段结果按真实形状序列化落库。
 
-        为什么只写 mats/segs/infos/status：其余键（pageQualityByMi / engineDisagreements /
-        pageRot / recognition）描述的是「这次识别产出了什么」，本命令没有任何识别产物，
-        写进去就是凭空断言。缺省时前端按旧草稿口径兼容（提示整块不渲染）。
+        为什么 pageRot 是一张**空表**：它是「律师亲手调过的方向覆盖」，种子不该替他填。副本里被
+        烧成 `/Rotate 90` 的那一页（`DEMO_ROTATED_SCAN_PAGE`）正是留给「自动分段」收尾的「自动摆正
+        1 页」——这里先填 270 的话，`applySuggestedRotation` 会因「这页律师动过」跳过它，演示当场变成
+        「摆正 0 页」。其余页文本方向全部正立，编一个 {n: 180} 只会让真页面在阅读器里躺倒。
+        但键本身必须在：空表 = 「已核过页方向、无需人工转正」，缺键则是「这份草稿从没校验过」。
 
         为什么已存在就跳过：这份草稿在演示中会被律师手工改（改名、切段），重跑命令把它
         打回原样，等于把演示前的调整抹掉。
+
+        为什么段名/置信度/正文全从 `seeds` 里读：它们与拆分任务那边的
+        `PdfSplitSegment.filename|confidence` 是同一批数据的两个投影，见
+        `build_scan_segment_seeds()` 的说明。
         """
         state = message.draft_state or {}
         if state.get("segs"):
@@ -483,25 +666,21 @@ class Command(BaseCommand):
             }
         ]
         segs: list[dict[str, Any]] = []
-        for index, (start, end, title) in enumerate(SCAN_SEGMENT_SPECS):
-            is_p33 = start <= 33 <= end
+        for index, seed in enumerate(seeds):
+            is_p33 = seed.page_start <= DUAL_ENGINE_DISAGREEMENT_PAGE <= seed.page_end
             seg: dict[str, Any] = {
                 "id": f"seg-{index}",
-                "t": title,
-                "fn": f"{title}{SEGMENT_FILENAME_SUFFIX}",
+                "t": seed.title,
+                "fn": seed.filename,
                 "fnAuto": None,
-                "refs": [{"mi": 0, "p": page} for page in range(start, end + 1)],
+                "refs": [{"mi": 0, "p": page} for page in range(seed.page_start, seed.page_end + 1)],
                 "manual": False,
-                "confidence": 0.72 if is_p33 else 0.99,
+                "confidence": seed.confidence,
+                # 正文与拆分任务的 `segments_md.json` 同源：真正文就用真正文，其余段是首行带
+                # 「演示占位」标记的占位句——不拿占位句充识别产物。
+                "md": seed.markdown,
             }
             if index == 0:
-                seg["md"] = (
-                    "## 五金配件采购合同（HS-YJ-2025-0063）\n\n"
-                    f"- 供方（原告）：{PLAINTIFF_NAME}\n"
-                    f"- 需方（被告）：{DEFENDANT_NAME}\n"
-                    "- 合同金额：人民币 500,000.00 元\n"
-                    "- 结算与违约条款：月结 60 天，逾期按日万分之五计收违约金；争议由原告所在地广州市黄埔区人民法院管辖。"
-                )
                 seg["blocks"] = [
                     {
                         "page": 1,
@@ -529,15 +708,6 @@ class Command(BaseCommand):
                 # 原来的 P29 是 2026 年 2 月询价对话，根本没有 386,000，框与字对不上一眼就假。
                 seg["reviewFlag"] = "low_confidence"
                 seg["reviewFlagLabel"] = "双引擎金额分歧 · 建议复核"
-                seg["md"] = (
-                    "## 微信聊天记录（第 5 部分 · P33）\n\n"
-                    "- [2026-05-22 10:15] 梁淑贞：对账单发您邮箱了，三个结算期一共386,000。\n"  # privacy-allow
-                    "- [2026-05-22 11:32] 梁淑贞：发票我20号已经开了，三张，您让财务认证一下。\n"  # privacy-allow
-                    "- [2026-06-12 10:00] 梁淑贞：何总，第二期这个月15号也到期了。\n"  # privacy-allow
-                    "- [2026-06-20 10:05] 梁淑贞：第二期也到期了，何总这边一共386,000了。\n"  # privacy-allow
-                    "- [2026-06-20 15:22] 何锦荣：知道了，这个月先给3万，剩下的下个月。\n"  # privacy-allow
-                    "- [2026-06-28 11:08] 梁淑贞：何总，收到3万了，谢谢。剩下的什么时候？"  # privacy-allow
-                )
                 seg["blocks"] = [
                     {
                         "page": 33,
@@ -663,6 +833,7 @@ class Command(BaseCommand):
             "segs": segs,
             "infos": infos,
             "status": "todo",
+            "pageRot": {},
             "engineDisagreements": engine_disagreements,
             "engineChecked": [],
             "judgeState": {
@@ -681,10 +852,110 @@ class Command(BaseCommand):
             },
         }
         message.save(update_fields=["draft_state"])
-        covered = sum(end - start + 1 for start, end, _ in SCAN_SEGMENT_SPECS)
+        covered = sum(seed.page_end - seed.page_start + 1 for seed in seeds)
         if covered != SCAN_PAGE_COUNT:
             raise CommandError(f"分段页段覆盖 {covered} 页，与扫描件 {SCAN_PAGE_COUNT} 页不符")
         self._report(True, f"拆分草稿（{len(segs)} 段 / 覆盖 1–{SCAN_PAGE_COUNT} 页）", message)
+
+    def _print_ready_checklist(self) -> None:
+        """演示就绪清单：把「开场会不会当场断」的四个硬前提逐条查一遍并打出来。
+
+        查的是**库与磁盘的真值**（不是刚 seed 时手里的对象）：模板在不在、续封产物在不在盘上、
+        建议角度与页面实际 `/Rotate` 加起来是不是 0（回正）、草稿与拆分任务是不是同一份段。
+        """
+        from apps.documents.models import (
+            DocumentTemplate,
+            DocumentTemplateFolderBinding,
+            FolderTemplate,
+            PreservationRenewalRecord,
+        )
+        from apps.pdf_splitting.models import PdfSplitJob, PdfSplitSegment
+
+        self.stdout.write("")
+        self.stdout.write(self.style.MIGRATE_HEADING("演示就绪清单（查的是库与磁盘真值）："))
+        folders = FolderTemplate.objects.count()
+        docs = DocumentTemplate.objects.count()
+        bindings = DocumentTemplateFolderBinding.objects.count()
+        self._check_line(folders > 0, f"模板：文件夹模板 {folders} 个 / 文书模板 {docs} 个 / 绑定 {bindings} 条")
+
+        record = (
+            PreservationRenewalRecord.objects.filter(
+                created_by__username=LAWYER_USERNAME, auto_generated_at__isnull=False
+            )
+            .exclude(output_file="")
+            .order_by("-id")
+            .first()
+        )
+        if record is None:
+            self._check_line(False, "续封产物：没有已生成的 docx（首页只会显示「未生成」）")
+        else:
+            self._check_line(
+                True,
+                f"续封产物：{record.output_file.name}（{record.output_file.size / 1024:.0f} KB · 自动生成于 "
+                f"{timezone.localtime(record.auto_generated_at):%Y-%m-%d %H:%M}）",
+            )
+
+        message = InboxMessage.objects.filter(message_id=INBOX_MESSAGE_ID).first()
+        job = PdfSplitJob.objects.filter(pack_message_id=message.pk).first() if message is not None else None
+        if message is None or job is None:
+            self._check_line(False, "拆分任务：没有种子任务（点自动分段会从零重跑）")
+            return
+        attachment = next((meta for meta in (message.attachments_meta or []) if isinstance(meta, dict)), {})
+        scan_rel = str(attachment.get("local_path") or "")
+        scan_path = Path(settings.MEDIA_ROOT) / scan_rel
+        rotated = rotated_pages_of(scan_path) if scan_rel and scan_path.exists() else {}
+        angles = rotation_angles_of((job.summary_payload or {}).get("page_rotation_suggestions"))
+        if not rotated:
+            self._check_line(False, "至页：源 PDF 里没有烧过 /Rotate（点自动分段会「摆正 0 页」）")
+        for page_no, rotation in sorted(rotated.items()):
+            deg = angles.get(page_no)
+            if deg is None:
+                self._check_line(False, f"至页：第 {page_no} 页 /Rotate {rotation}°，但建议表里没有这一页")
+                continue
+            total = rotation + deg
+            self._check_line(
+                total % 360 == 0,
+                f"至页：第 {page_no} 页 /Rotate {rotation}° + 建议顺时针 {deg}° = {total}°"
+                f"（% 360 = {total % 360}，应回正）",
+            )
+        draft_segs = len((message.draft_state or {}).get("segs") or [])
+        job_segs = PdfSplitSegment.objects.filter(job=job).count()
+        self._check_line(draft_segs == job_segs, f"草稿 ↔ 拆分任务：{draft_segs} 段 / {job_segs} 段")
+
+    def _check_line(self, ok: bool, text: str) -> None:
+        """就绪清单的一行：通过打 ✅、不通过打 ❌ 并往 stderr 留一条 WARN（不阻塞 seed）。"""
+        self.stdout.write((self.style.SUCCESS("  ✅ ") if ok else self.style.ERROR("  ❌ ")) + text)
+        if not ok:
+            self.stderr.write(self.style.WARNING(f"[WARN] 演示就绪检查未通过 —— {text}"))
+
+    def _check_split_job_parity(self, *, message: InboxMessage, job: Any) -> None:
+        """自检：草稿段的「段名 / 置信度」与拆分任务段的「filename / confidence」必须逐段对齐。
+
+        为什么只警告不抛错：演示中律师会手工改名、切段、调置信度，两边不一致可能是**人工意图**；
+        但种子刚写进去就不一致，说明两处各推了一套。后果是观众看得见的：点一下「自动分段」
+        命中种子任务复用，任务这侧回写草稿，左标那排后缀与置信度当场变样（实测 0.72 → 0.58）。
+        因此不一致时必须在本命令的输出里留痕，但不得阻断预置——否则律师改过名的演示库就再也跑不了。
+        """
+        from apps.pdf_splitting.models import PdfSplitSegment
+
+        draft_segs = [seg for seg in ((message.draft_state or {}).get("segs") or []) if isinstance(seg, dict)]
+        job_segs = list(PdfSplitSegment.objects.filter(job=job).order_by("order"))
+        problems: list[str] = []
+        if len(draft_segs) != len(job_segs):
+            problems.append(f"段数 草稿 {len(draft_segs)} ≠ 任务 {len(job_segs)}")
+        for order, (draft_seg, job_seg) in enumerate(zip(draft_segs, job_segs, strict=False), start=1):
+            if str(draft_seg.get("fn") or "") != str(job_seg.filename or ""):
+                problems.append(f"#{order} 段名 草稿「{draft_seg.get('fn')}」≠ 任务「{job_seg.filename}」")
+            draft_confidence = draft_seg.get("confidence")
+            job_confidence = float(job_seg.confidence)
+            if not isinstance(draft_confidence, (int, float)) or abs(float(draft_confidence) - job_confidence) > 1e-6:
+                problems.append(f"#{order} 置信度 草稿 {draft_confidence} ≠ 任务 {job_confidence}")
+        for problem in problems:
+            self.stderr.write(self.style.WARNING(f"[WARN] 草稿与拆分任务不一致 —— {problem}"))
+        if not problems:
+            self.stdout.write(
+                self.style.SUCCESS(f"[OK  ] 自检：草稿 ↔ 拆分任务逐段对齐（段名/置信度 · {len(draft_segs)} 段）")
+            )
 
     def _seed_court_inbox(self, lawyer: Lawyer) -> None:
         """一张网收件箱：源 + 两条法院专递。
@@ -693,6 +964,11 @@ class Command(BaseCommand):
         留空 = 不自动。演示要演「抓取完自己就开始处理」，所以把起点设在过去。
 
         为什么只造两条：单轮同步的观感比一次刷出十几条好；也够演「四步流程 + 跨来源去重」。
+
+        为什么附件要真落盘：`attachments_meta[].local_path` 是「这份材料在本地有原件」的唯一
+        承诺，四条后续链路（附件预览 / 缩略图 / 自动归位 / 转材料包）都按它取字节。只写元信息
+        不写文件，演示里每点一次附件都是 404。两份文书与终态模式的 `CourtSMS.document_file_paths`
+        指向**同一份** PDF。
         """
         source, created = MessageSource.objects.get_or_create(
             source_type=SourceType.COURT_INBOX,
@@ -704,7 +980,12 @@ class Command(BaseCommand):
             },
         )
         self._report(created, "消息来源（一张网收件箱）", source)
+        docs = materialize_court_delivery_docs(
+            case_number=DEMO_CASE_NUMBER, plaintiff=PLAINTIFF_NAME, defendant=DEFENDANT_NAME
+        )
+        docs_by_message = {spec.message_id: doc for spec, doc in zip(COURT_DELIVERY_SPECS, docs, strict=True)}
         for spec in COURT_INBOX_MESSAGES:
+            doc = docs_by_message[spec["message_id"]]
             message, created = InboxMessage.objects.get_or_create(
                 source=source,
                 message_id=spec["message_id"],
@@ -717,16 +998,30 @@ class Command(BaseCommand):
                     "attachments_meta": [
                         {
                             "filename": spec["filename"],
-                            "size": 168_000,
+                            "size": doc.size,
                             "content_type": "application/pdf",
                             "part_index": 0,
-                            "page_count": spec["pages"],
+                            "page_count": doc.page_count,
+                            "local_path": doc.rel_path,
                         }
                     ],
                     "uploaded_by": lawyer,
                 },
             )
-            self._report(created, f"一张网送达（{spec['filename']}）", message)
+            self._report(created, f"一张网送达（{spec['filename']} · {doc.rel_path}）", message)
+            if not created:
+                # 旧库里这两条消息只有「有几个附件、多少页」，没有本地路径——就地补上，不整行覆盖
+                attach_local_path(message, doc, report=self._report)
+
+    def _seed_imap_source_auto_flags(self) -> None:
+        """演示 IMAP 源 + 自动归位/自动转换的起点。
+
+        为什么单独一步：`sync_since` 只决定「拉哪些信」，而「拉完自己认案归档」看的是
+        `auto_case_file_since`——两个开关留空，演示里同步完就停在那儿。
+        """
+        source, created, applied = ensure_imap_source(EXTRA_SOURCE_IMAP)
+        detail = f"自动开关 {', '.join(applied)}" if applied else "自动开关已就绪"
+        self._report(created or bool(applied), f"消息来源（律所工作邮箱 · {detail}）", source)
 
     def _seed_evidence(self, case: Case, lawyer: Lawyer) -> None:
         total_pages = sum(seed.page_end - seed.page_start + 1 for seed in EVIDENCE_SEEDS)
@@ -776,6 +1071,7 @@ class Command(BaseCommand):
         from apps.contracts.models.payment import ContractPayment
         from apps.contracts.models.payment_intake import PaymentIntake
         from apps.doc_verify.models import OutboundArtifact
+        from apps.documents.models import PreservationRenewalRecord
         from apps.reminders.models import Reminder
 
         all_demo_contract_names = [
@@ -805,21 +1101,49 @@ class Command(BaseCommand):
             ]
         )
         lawyers = Lawyer.objects.filter(username=LAWYER_USERNAME)
+        # 续封留痕不在任何业务对象的级联里（`PreservationRenewalRecord.case` 是 SET_NULL），
+        # 不显式清就会每跑一次多一行「已生成」，而旧产物 docx 也永远留在 media 里。
+        # 认领口径是本命令能造出它们的三条业务键：挂在本案上的、原件是那份执行裁定书的、
+        # 案号写在草稿里的——三条都是「这份留痕出自演示」，不靠时间或属主猜。
+        renewal_records = PreservationRenewalRecord.objects.filter(
+            Q(case__in=cases)
+            | Q(original_names__contains=[EXECUTION_RULING_SAVED_NAME])
+            | Q(draft_json__contains={"execution_number": PRESERVATION_CASE_NUMBER})
+        )
+        # 产物是 UUID 命名的 docx：行删了文件就再也找不到（与 `delete_record` 同一条理由）
+        for renewal in renewal_records:
+            if not renewal.output_file:
+                continue
+            try:
+                renewal.output_file.delete(save=False)
+            except OSError:
+                self.stderr.write(self.style.WARNING(f"[WARN] 续封产物删除失败：{renewal.output_file.name}"))
         # 同步会话不在任何业务对象的级联里：不清它的话，重建后「OA 案号回填机器人」
         # 弹窗会挂着一轮上一场遗留的「已入队，等待执行」，进度条永远 0%（实测踩到）。
         sync_sessions = self._host_sync_sessions()
         clients = Client.objects.filter(name__in=demo_client_names)
+        # 拆分任务必须在删消息之前清（下面按 `pack_message_id` 匹配），否则重跑后任务列表里会
+        # 挂着几份指向同一份 45 页 PDF 的旧「已完成」任务
+        self._reset_pdf_split_jobs(messages)
+        # 法院送达记录与它派生出的文书识别任务要一起清：识别任务不在任何业务的级联里
+        # （`source_court_sms` 是 SET_NULL），不显式清就会把上一场的日期候选（比如旧裁定书
+        # 里那个已废弃的起算日）带进新一场演示，律师核对时会多出一条错期限。
+        court_sms_qs = CourtSMS.objects.filter(Q(case__in=cases) | Q(inbox_message_id__in=messages.values("id")))
+        # 两层匹配缺一不可：上一场留下的任务在 CourtSMS 被删后 `source_court_sms` 已置空
+        # （SET_NULL），只按短信反查会漏掉它们，于是旧裁定书的过时候选会一直挂在律师核对列里。
+        recognition_tasks = DocumentRecognitionTask.objects.filter(
+            Q(source_court_sms__in=court_sms_qs) | Q(source_document_path__contains="automation_uploads/demo/")
+        )
         # 严格逆依赖顺序，避免 PROTECT 报错
         for label, queryset in (
             ("待认领发票", InvoiceIntake.objects.filter(inbox_message__in=messages)),
             ("待认领到账", PaymentIntake.objects.filter(inbox_message__in=messages)),
             ("回传件核对台账", OutboundArtifact.objects.filter(case__in=cases)),
+            ("续封留痕（连带产物 docx）", renewal_records),
             ("机器人汇报", AutomationReport.objects.filter(owner__in=lawyers)),
             ("OA 案号回填机器人", ContractOaBackfillBot.objects.filter(owner__in=lawyers)),
-            (
-                "法院送达记录",
-                CourtSMS.objects.filter(Q(case__in=cases) | Q(inbox_message_id__in=messages.values("id"))),
-            ),
+            ("文书识别任务（法院短信，连带日期候选）", recognition_tasks),
+            ("法院送达记录", court_sms_qs),
             ("庭期与期限提醒", Reminder.objects.filter(Q(case__in=cases) | Q(created_by__in=lawyers))),
             ("归档材料行", FinalizedMaterial.objects.filter(contract__in=contracts)),
             ("发票记录", Invoice.objects.filter(Q(contract__in=contracts) | Q(payment__contract__in=contracts))),
@@ -836,6 +1160,24 @@ class Command(BaseCommand):
             except ProtectedError as exc:
                 raise CommandError(f"[RESET] 删除{label}失败：仍被其他数据引用（{exc}）。请人工处理后重跑。") from exc
             self.stdout.write(self.style.WARNING(f"[RESET] {label} 已删 {total} 行"))
+
+    def _reset_pdf_split_jobs(self, messages: Any) -> None:
+        """删掉本命令为演示材料包建的拆分任务（连带分段与磁盘上的任务目录）。
+
+        `PdfSplitJob.pack_message_id` 刻意不建外键（pdf_splitting 不依赖 message_hub），
+        所以消息被删时这些任务与它们的媒体目录都不会跟着走——不显式清就是永久残留。
+        """
+        from apps.pdf_splitting.models import PdfSplitJob
+        from apps.pdf_splitting.services.storage import PdfSplitStorage
+
+        jobs = PdfSplitJob.objects.filter(pack_message_id__in=messages.values("id"))
+        job_ids = list(jobs.values_list("id", flat=True))
+        if not job_ids:
+            return
+        for job_id in job_ids:
+            PdfSplitStorage(job_id).cleanup()
+        total, _ = PdfSplitJob.objects.filter(id__in=job_ids).delete()
+        self.stdout.write(self.style.WARNING(f"[RESET] PDF 拆分任务（连带分段与媒体目录）已删 {total} 行"))
 
     def _report(self, created: bool, label: str, obj: Any) -> None:
         marker = self.style.SUCCESS("[NEW ]") if created else "[KEEP]"

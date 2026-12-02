@@ -31,6 +31,8 @@ function result(overrides: Partial<AutoSplitResult> = {}): AutoSplitResult {
     engineDisagreements: [],
     // 旧任务没有裁定总账：null = 整条提示不渲染（与引入前逐位一致）
     judgeState: null,
+    // 旧任务 / 没开双引擎没有方向建议：null = 一页都不写、提示里不加字
+    rotation: null,
     ...overrides,
   }
 }
@@ -275,5 +277,85 @@ describe('applyAutoSplitResults：页级质量按源回写', () => {
       choice: 'overwrite',
     })
     expect(box.draft.pageQualityByMi).toEqual({ '1': { graphic_pages: [5] } })
+  })
+})
+
+/**
+ * 回写路径：引擎方向 → 草稿的 `pageRot`（「点自动分段就摆正」的落点）。
+ *
+ * 后端已经把引擎报的逆时针 θ 换成顺时针 deg（`summary.page_rotation_suggestions`），
+ * 前端只负责写进草稿，且**只填律师没动过的页**。写错的两个后果都很安静：
+ * 律师手调的方向被机器顶掉、或者页被转反（后者除了 180° 之外肉眼第一眼看不出来）。
+ */
+describe('applyAutoSplitResults：引擎方向写进 pageRot', () => {
+  function setup(draft: DraftState) {
+    let current = draft
+    const setInconsistencies = vi.fn()
+    storeMock.getState.mockReturnValue({
+      draft,
+      update: (fn: (d: DraftState) => DraftState) => {
+        current = fn(current)
+      },
+      setInconsistencies,
+    })
+    return {
+      get draft() {
+        return current
+      },
+    }
+  }
+
+  const mats = [{ partIndex: 3, n: '卷宗.pdf', k: 'pdf' as const, pages: 10 }]
+
+  it('建议角度落到 partIndex:page 上，并把「真的摆了几页 + 来源」回给收尾文案', async () => {
+    const box = setup({ mats, segs: [], infos: [] })
+    const out = await applyAutoSplitResults({
+      results: [
+        result({
+          mi: 0,
+          rotation: { pages: [{ partIndex: 3, page: 2, deg: 270 }], sources: ['paddleocr_vl'] },
+        }),
+      ],
+      photoTexts: [],
+      officeTexts: [],
+      choice: 'overwrite',
+    })
+    expect(box.draft.pageRot).toEqual({ '3:2': 270 })
+    expect(out.rotation).toEqual({ count: 1, sources: ['paddleocr_vl'] })
+  })
+
+  it('律师手改过的页不被顶掉：那一页保他的角度，也不计入「自动摆正」页数', async () => {
+    const box = setup({ mats, segs: [], infos: [], pageRot: { '3:2': 90 } })
+    const out = await applyAutoSplitResults({
+      results: [
+        result({
+          mi: 0,
+          rotation: {
+            pages: [
+              { partIndex: 3, page: 2, deg: 270 },
+              { partIndex: 3, page: 5, deg: 180 },
+            ],
+            sources: ['paddleocr_vl'],
+          },
+        }),
+      ],
+      photoTexts: [],
+      officeTexts: [],
+      choice: 'overwrite',
+    })
+    expect(box.draft.pageRot).toEqual({ '3:2': 90, '3:5': 180 })
+    expect(out.rotation.count).toBe(1)
+  })
+
+  it('旧任务 / 没开双引擎（rotation 为 null）→ 一个键都不写', async () => {
+    const box = setup({ mats, segs: [], infos: [] })
+    const out = await applyAutoSplitResults({
+      results: [result({ mi: 0 })],
+      photoTexts: [],
+      officeTexts: [],
+      choice: 'overwrite',
+    })
+    expect(box.draft.pageRot).toBeUndefined()
+    expect(out.rotation).toEqual({ count: 0, sources: [] })
   })
 })

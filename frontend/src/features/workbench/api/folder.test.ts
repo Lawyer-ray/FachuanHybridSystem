@@ -48,7 +48,9 @@ import {
   copyFolderEntry,
   createFolderEntry,
   deleteFolderEntry,
+  ensureContractFolder,
   folderFileUrl,
+  generateCaseFolder,
   getCaseFolderBinding,
   listFolderEntries,
   registerFolderSaveAsIntent,
@@ -73,6 +75,18 @@ function client(prefix: string) {
 function respond(body: unknown) {
   const p = Promise.resolve(body)
   return Object.assign(p, { json: () => p })
+}
+
+/**
+ * `generateCaseFolder` 先看 Content-Type 再读 JSON，所以桩要给**`await` 之后的 Response**：
+ * ky 的 `post()` 是「resolve 成 Response」的 promise，`await` 下来拿到的是 Response 本身
+ * （带 headers 与 json），不是 thenable——桩若也是 thenable，`await` 会直接拆成 body。
+ */
+function respondJson(body: unknown) {
+  return {
+    headers: { get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null) },
+    json: () => Promise.resolve(body),
+  }
 }
 
 beforeEach(() => {
@@ -199,6 +213,33 @@ describe('服务器目录浏览（改绑选择器）', () => {
   })
 })
 
+describe('ensureContractFolder：建目录 + 绑定一步交给服务端', () => {
+  // 为什么不自己 bind：绑定端点要求目标目录已存在，而前端没有「任意绝对路径 mkdir」的端点。
+  // 所以端点必须是 folder-binding/ensure，路径段一个都不能少（拼成 bind 那个就是另一条语义）。
+  it('POST 到 {id}/folder-binding/ensure，带项目名', async () => {
+    client('/api/v1/contracts').post.mockReturnValue(
+      respond({ success: true, folder_path: '/Users/x/Downloads/某案', created: true, message: '已创建' }),
+    )
+
+    const r = await ensureContractFolder(9, '某案')
+
+    expect(client('/api/v1/contracts').post).toHaveBeenCalledWith('9/folder-binding/ensure', {
+      json: { name: '某案' },
+    })
+    expect(r).toEqual({ success: true, folder_path: '/Users/x/Downloads/某案', created: true, message: '已创建' })
+  })
+
+  it('name 省略时发空对象（服务端用合同名兜底）', async () => {
+    client('/api/v1/contracts').post.mockReturnValue(
+      respond({ success: true, folder_path: '/Users/x/Downloads/旧案', created: false, message: '已绑定' }),
+    )
+
+    await ensureContractFolder(9)
+
+    expect(client('/api/v1/contracts').post).toHaveBeenCalledWith('9/folder-binding/ensure', { json: {} })
+  })
+})
+
 describe('案件文件夹绑定', () => {
   it('getCaseFolderBinding 走 {id}/folder-binding', async () => {
     client('/api/v1/cases').get.mockReturnValue(respond(null))
@@ -228,5 +269,20 @@ describe('案件文件夹绑定', () => {
     client('/api/v1/cases').get.mockReturnValue(respond({ browsable: true, entries: [], path: '/Users/x', parent_path: null }))
     await browseCaseFolders('/Users/x')
     expect(client('/api/v1/cases').get).toHaveBeenCalledWith('folder-browse', { searchParams: { path: '/Users/x' } })
+  })
+})
+
+describe('案件文件夹生成（逐份文书 + ZIP + 解压，是长动作）', () => {
+  // 后端要把模板文书逐份生成、打 ZIP 再解压到绑定目录，耗时远超 ky 默认的 10s；
+  // 不显式传超时，律师点下去看到的就是「请求超时」，而后端其实还在落盘。
+  it('generateCaseFolder 走 {id}/generate-folder，且传 120s 超时', async () => {
+    client('/api/v1/cases').post.mockReturnValue(
+      respondJson({ success: true, message: '已生成 6 份文书', folder_path: '/Users/x/新工作/案' }),
+    )
+    const r = await generateCaseFolder(3)
+    const [path, opts] = client('/api/v1/cases').post.mock.calls[0]!
+    expect(path).toBe('3/generate-folder')
+    expect(opts.timeout).toBe(120_000)
+    expect(r.success).toBe(true)
   })
 })

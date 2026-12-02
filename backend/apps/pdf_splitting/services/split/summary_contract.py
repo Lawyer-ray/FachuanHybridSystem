@@ -42,6 +42,11 @@ UI_SUMMARY_KEYS: dict[str, str] = {
     "inconsistencies": "同一枚章或同一字段被识成两种写法——界面出全卷清单并给「更推荐改成什么」",
     # 双引擎
     "engine_disagreements": "两引擎正文分歧逐页记录——正文内联对照，律师可采用某一侧或进编辑态",
+    "page_rotation_suggestions": (
+        "逐页方向建议（顺时针 deg）——倒着扫的页只有靠它才能自动摆正；不接上界面，"
+        "律师就得在阅读器里逐页手点「转正」，而页数一多必然漏。当前来源只有 paddleocr_vl"
+        "（MinerU 那次调用没开方向分类，恒报空，见 dual_engine_runner.py:503-511,542）"
+    ),
     "engine_disagreements_judge": "分歧自动裁定总账（enabled/requested/reason/条数）——界面据此说清「开了没生效」还是「一条都没裁成」",
     # 分段
     "segment_backend": "本次分段实际后端（llm / rule）——规则降级时段行要标「需重点复核」",

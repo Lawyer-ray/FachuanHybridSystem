@@ -16,7 +16,13 @@ import { ChevronLeft, ChevronRight, Compass, LayoutDashboard, X } from 'lucide-r
 
 import { cn } from '@/lib/utils'
 
-import { DEFAULT_DEMO_CONTEXT, fetchDemoContext, type DemoContext } from './demo-api'
+import {
+  DEFAULT_DEMO_CONTEXT,
+  DEMO_CONTEXT_MISSING_MESSAGE,
+  fetchDemoContext,
+  isDemoContextReady,
+  type DemoContext,
+} from './demo-api'
 import {
   DEMO_SPACE_ADVANCE_EVENT,
   DEMO_STATE_EVENT,
@@ -62,6 +68,8 @@ function DemoCuebarLive() {
   const { pathname, search } = useLocation()
   const [stepIdx, setStepIdx] = useState<number>(() => Math.min(getDemoStepIndex(), DEMO_STEPS.length - 1))
   const [ctx, setCtx] = useState<DemoContext>(DEFAULT_DEMO_CONTEXT)
+  // 遥控条的下一步直接跳真页面：取不到上下文时跳过去的是空包，必须在条上就报警
+  const [ctxMissing, setCtxMissing] = useState(false)
 
   // 主持人手动跳页后，遥控条自己认领「这是第几步」：只写步号，不跳转、不改 URL。
   //
@@ -80,7 +88,9 @@ function DemoCuebarLive() {
   useEffect(() => {
     let alive = true
     void fetchDemoContext().then((data) => {
-      if (alive) setCtx(data)
+      if (!alive) return
+      if (isDemoContextReady(data)) setCtx(data)
+      else setCtxMissing(true)
     })
     return () => {
       alive = false
@@ -166,6 +176,9 @@ function DemoCuebarLive() {
             <span className="shrink-0 text-[12px] font-semibold">{station?.label ?? '收尾'} · {step.title}</span>
           </div>
           <div className="truncate text-[11.5px] text-background/80">{step.cue}</div>
+          {ctxMissing ? (
+            <div className="truncate text-[11px] font-medium text-status-yellow">{DEMO_CONTEXT_MISSING_MESSAGE}</div>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">

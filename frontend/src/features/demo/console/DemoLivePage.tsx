@@ -22,7 +22,14 @@ import {
   Landmark,
 } from 'lucide-react'
 
-import { DEFAULT_DEMO_CONTEXT, fetchDemoContext, fetchFinalArchivePdfUrl, type DemoContext } from './demo-api'
+import {
+  DEFAULT_DEMO_CONTEXT,
+  DEMO_CONTEXT_MISSING_MESSAGE,
+  fetchDemoContext,
+  fetchFinalArchivePdfUrl,
+  isDemoContextReady,
+  type DemoContext,
+} from './demo-api'
 import { setDemoMode } from './demo-mode'
 
 interface LiveDestination {
@@ -49,13 +56,17 @@ function renderIcon(kind: LiveDestination['icon']) {
 
 export function DemoLivePage() {
   const [ctx, setCtx] = useState<DemoContext>(DEFAULT_DEMO_CONTEXT)
+  // 取不到演示上下文时**必须显式报警**：卡片里的 id 会全部是占位值，点进去是空包
+  const [ctxMissing, setCtxMissing] = useState(false)
   const [openingPdf, setOpeningPdf] = useState(false)
 
   useEffect(() => {
     setDemoMode('live')
     let active = true
     void fetchDemoContext().then((data) => {
-      if (active) setCtx(data)
+      if (!active) return
+      if (isDemoContextReady(data)) setCtx(data)
+      else setCtxMissing(true)
     })
     return () => {
       active = false
@@ -177,6 +188,15 @@ export function DemoLivePage() {
             返回 20 步演示台
           </button>
         </div>
+
+        {ctxMissing ? (
+          <div
+            role="alert"
+            className="mt-3 rounded-[10px] border border-status-red/40 bg-status-red-bg px-3.5 py-2.5 text-[12px] text-status-red"
+          >
+            {DEMO_CONTEXT_MISSING_MESSAGE}——下面卡片里的项目/案件/材料包 ID 还是占位值，点进去是空包。
+          </div>
+        ) : null}
 
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {cards.map((card) => (

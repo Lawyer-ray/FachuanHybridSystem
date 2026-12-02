@@ -17,8 +17,10 @@ import { cn } from '@/lib/utils'
 
 import {
   DEFAULT_DEMO_CONTEXT,
+  DEMO_CONTEXT_MISSING_MESSAGE,
   fetchDemoContext,
   fetchFinalArchivePdfUrl,
+  isDemoContextReady,
   runDemoActionWithFallback,
   type DemoContext,
   type DemoRunResult,
@@ -58,6 +60,8 @@ function ConsoleInner() {
   const [autoPlay, setAutoPlay] = useState(false)
   const [autoNote, setAutoNote] = useState<string | null>(null)
   const [ctx, setCtx] = useState<DemoContext>(DEFAULT_DEMO_CONTEXT)
+  // 取不到演示上下文时**必须显式报警**：回退占位 ID 会把「进入真页面」领到空包上
+  const [ctxMissing, setCtxMissing] = useState(false)
   const [runningAction, setRunningAction] = useState<DemoRunAction | null>(null)
   const [runResults, setRunResults] = useState<Partial<Record<DemoRunAction, DemoRunResult>>>({})
   const [finalPdfUrl, setFinalPdfUrl] = useState<string | null>(null)
@@ -75,7 +79,9 @@ function ConsoleInner() {
   useEffect(() => {
     let alive = true
     void fetchDemoContext().then((data) => {
-      if (alive) setCtx(data)
+      if (!alive) return
+      if (isDemoContextReady(data)) setCtx(data)
+      else setCtxMissing(true)
     })
     return () => {
       alive = false
@@ -310,6 +316,15 @@ function ConsoleInner() {
         />
 
         <main className="min-w-0">
+          {ctxMissing ? (
+            <div
+              role="alert"
+              className="mb-2 rounded-[9px] border border-status-red/40 bg-status-red-bg px-3 py-2 text-[11.5px] font-medium text-status-red"
+            >
+              {DEMO_CONTEXT_MISSING_MESSAGE}——「进入真页面」会打开空包，先补数据再演。
+            </div>
+          ) : null}
+
           {autoNote ? (
             <div className="mb-2 rounded-[9px] border border-status-yellow bg-status-yellow-bg px-3 py-1.5 text-[11.5px] font-medium text-foreground">
               {autoNote}

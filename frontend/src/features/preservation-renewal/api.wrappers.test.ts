@@ -27,6 +27,7 @@ import type { RenewalDraft } from './types'
 import {
   EXTRACT_TIMEOUT_MS,
   RENDER_TIMEOUT_MS,
+  WECHAT_SEND_TIMEOUT_MS,
   deleteRecord,
   extractDraft,
   fetchPartyDiff,
@@ -35,6 +36,7 @@ import {
   recordDownloadUrl,
   renderDraft,
   renderDraftAttached,
+  sendRenewalToWechat,
   syncParties,
 } from './api'
 
@@ -62,6 +64,16 @@ describe('续封 API 客户端', () => {
     expect(path).toBe('extract')
     expect(options.timeout).toBe(EXTRACT_TIMEOUT_MS)
     expect((options.body as FormData).getAll('files')).toHaveLength(1)
+    // 没关联案件就不发 case_id：后端看到空值才会跳过案件联系人
+    expect((options.body as FormData).has('case_id')).toBe(false)
+  })
+
+  it('extractDraft：关联了案件就把 case_id 写进表单（后端靠它去拉 CaseContact）', async () => {
+    kyMock.post.mockReturnValue(chain(draft))
+
+    await extractDraft([new File(['a'], '裁定书.pdf')], 406)
+
+    expect((kyMock.post.mock.calls[0]![1].body as FormData).get('case_id')).toBe('406')
   })
 
   it('renderDraft：POST render，拿 blob', async () => {
@@ -135,6 +147,22 @@ describe('续封 API 客户端', () => {
     await deleteRecord(3)
 
     expect(kyMock.delete.mock.calls[0]![0]).toBe('records/3')
+  })
+
+  it('sendRenewalToWechat：POST records/{id}/send-wechat，回执原样返回', async () => {
+    const receipt = { success: true, message: '已投递', chat_id: '文件传输助手', file_count: 1 }
+    kyMock.post.mockReturnValue(chain(receipt))
+
+    expect(await sendRenewalToWechat(7)).toBe(receipt)
+    const [path, options] = kyMock.post.mock.calls[0]!
+    expect(path).toBe('records/7/send-wechat')
+    expect(options.timeout).toBe(WECHAT_SEND_TIMEOUT_MS)
+  })
+
+  it('sendRenewalToWechat：业务失败（200 + success:false）抛后端 message', async () => {
+    kyMock.post.mockReturnValue(chain({ success: false, message: '微信未登录，请先在桌面端扫码' }))
+
+    await expect(sendRenewalToWechat(7)).rejects.toThrow('微信未登录，请先在桌面端扫码')
   })
 
   it('fetchPartyDiff / syncParties：载荷与返回值', async () => {

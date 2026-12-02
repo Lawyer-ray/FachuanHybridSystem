@@ -18,6 +18,8 @@ import { parseProjectName } from '../../project-name-parse'
 import { ProjectNameInput } from '../ProjectNameInput'
 import type { ConflictLookup, ConflictResultLike } from '../ConflictPanel'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
+import { StageChips } from './StageChips'
+import { resolveStages } from './stage-selection'
 import { usePrefillStaging } from './use-prefill-staging'
 import {
   PartyChips,
@@ -64,6 +66,11 @@ export interface NewProjectPayload {
   fixedAmount: number | null
   riskRate: number | null
   customTerms: string
+  /**
+   * 代理阶段（代码值）。没给 = 落该案型的默认集（容器里 `?? DEFAULT_STAGES_BY_CASE_TYPE`）。
+   * 空数组是「明确一个阶段都不要」，与「没选」不是一个意思，所以不用空数组表达后者。
+   */
+  representationStages?: string[]
   parties: NewProjectParty[]
 }
 
@@ -169,6 +176,11 @@ export function NewProjectDialog({
   const [caseTypePicked, setCaseTypePicked] = useState(false)
   const inferredCaseType = useMemo(() => inferCaseType(name), [name])
   const activeCaseType: CaseType = caseTypePicked ? caseType : (inferredCaseType ?? 'civil')
+
+  /* ── 代理阶段：默认给该案型的默认集，律师可增减（选项与默认值见 `StageChips`） ── */
+  /** null = 没动过 chip → 跟默认集；动过之后以手选的为准 */
+  const [pickedStages, setPickedStages] = useState<string[] | null>(null)
+  const activeStages = useMemo(() => resolveStages(activeCaseType, pickedStages), [activeCaseType, pickedStages])
 
   /* ── 收费 ── */
   const [fee, setFee] = useState<FeeDraft>({ mode: 'FIXED', fixedAmount: '', riskRate: '', customTerms: '' })
@@ -305,6 +317,7 @@ export function NewProjectDialog({
         fixedAmount: toAmount(fee.fixedAmount),
         riskRate: toAmount(fee.riskRate),
         customTerms: fee.customTerms.trim(),
+        representationStages: activeStages,
         parties,
       })
       onOpenChange(false)
@@ -400,6 +413,9 @@ export function NewProjectDialog({
               <span className="text-[10.5px] text-muted-foreground">按项目名认出来的，点一下就是手选</span>
             )}
           </div>
+
+          {/* 代理阶段：决定项目页「下一步」推哪些程序案件，默认已按案型选好 */}
+          <StageChips caseType={activeCaseType} value={pickedStages} onChange={setPickedStages} />
 
           <FeeClauseField
             value={fee}

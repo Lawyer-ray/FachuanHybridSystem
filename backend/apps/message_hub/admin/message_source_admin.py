@@ -48,6 +48,7 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
                     "auto_sms_since",
                     "auto_archive_root",
                     "auto_case_file_since",
+                    "auto_convert_since",
                     "auto_archive_since",
                 )
             },

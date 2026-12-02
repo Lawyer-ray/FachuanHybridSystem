@@ -12,11 +12,11 @@ import {
 /**
  * 「邮件自动归档」设置弹窗的取数与写入。
  *
- * 两件事在这里就位：来源配置（`auto_archive_root` / `auto_archive_since` 读改）
- * 与选根目录时的目录浏览。三者都在 /api/v1/inbox 域内，不跨 feature。
+ * 两件事在这里就位：来源配置（`auto_archive_root` / `auto_archive_since` / `auto_convert_since`
+ * 读写，同一个 PUT 一次提交）与选根目录时的目录浏览。三者都在 /api/v1/inbox 域内，不跨 feature。
  */
 
-/** 消息来源（生成物 MessageSourceOut，含 auto_archive_root / auto_archive_since） */
+/** 消息来源（生成物 MessageSourceOut，含 auto_archive_* 与 auto_convert_since） */
 export type InboxSource = components['schemas']['MessageSourceOut']
 
 /**
@@ -50,7 +50,7 @@ export function useArchiveFolderLevel(sourceId: number, path: string) {
 }
 
 /**
- * 保存归档设置（PUT 两个字段，其余不动）。
+ * 保存邮件自动化设置（只 PUT 本次表单碰的字段，其余不动）。
  *
  * 成功后失效来源列表：下次打开弹窗要看到刚落盘的配置，顶栏的来源菜单也读这份数据。
  * 失败不在这里 toast——弹窗要把错误与它自己那句「保存归档设置失败」对齐，见调用方。
