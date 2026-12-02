@@ -42,6 +42,29 @@ from apps.core.dependencies.core import build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.services.bound_folder_scan_service import BoundFolderScanService
 
+from .case_info_extraction_service import apply_case_info_to_contract, extract_case_info_from_candidates
+
+#: 5 个 mixin 的方法体经 `self._host.<name>` 回查本模块 globals（见模块 docstring），
+#: 53 处测试 patch 也打在这些绑定位置上。它们是**间接引用**，肉眼看是「未使用导入」，
+#: 删掉即运行期 AttributeError + 测试全线失效。登记进 `__all__` 让 lint 认识这层契约。
+__all__ = [
+    "Contract",
+    "ContractFolderBinding",
+    "ContractFolderScanService",
+    "ContractFolderScanSession",
+    "ContractFolderScanStatus",
+    "Path",
+    "UUID",
+    "apply_case_info_to_contract",
+    "build_task_submission_service",
+    "collect_archive_item_options",
+    "collect_work_log_suggestions",
+    "extract_case_info_from_candidates",
+    "get_archive_category",
+    "timezone",
+    "transaction",
+]
+
 from ._binding_mixin import _BindingMixin
 from ._candidate_post_processor import CandidatePostProcessor
 from ._import_mixin import _ImportMixin
@@ -49,7 +72,6 @@ from ._import_pipeline import ImportPipeline
 from ._scan_scope_mixin import _ScanScopeMixin
 from ._scan_task_mixin import _ScanTaskMixin
 from ._session_query_mixin import _SessionQueryMixin
-from .case_info_extraction_service import apply_case_info_to_contract, extract_case_info_from_candidates
 
 logger = logging.getLogger(__name__)
 

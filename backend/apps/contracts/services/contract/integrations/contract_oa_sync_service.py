@@ -2,21 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import re
 import sys
-from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
-from django.core.exceptions import ValidationError
-from django.core.validators import URLValidator
-from django.db import transaction
-from django.db.models import Q
 from django.utils import timezone
 
-from apps.contracts.models import Contract, ContractOASyncSession, ContractOASyncStatus, ContractParty
-from apps.core.dependencies.core import build_task_submission_service
+from apps.contracts.models import Contract, ContractOASyncSession, ContractOASyncStatus
 from apps.core.infrastructure.sync_async_bridge import run_sync_isolated
 
 from ._oa_field_mixin import _OAFieldMixin
@@ -25,8 +17,21 @@ from ._oa_session_mixin import _OASessionMixin
 from ._oa_sync_task_mixin import _OASyncTaskMixin
 
 if TYPE_CHECKING:
-    from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript, OAListCaseCandidate
-    from apps.organization.models import AccountCredential
+    pass
+
+#: 4 个 mixin 的方法体不直接引用这些名字，而是经 `self._host.<name>` 回查本模块 globals
+#: （见 `_host` 属性与各 mixin 的模块注释）。因此它们**不是**未使用导入：
+#: 删掉会让 `_host.Contract` / `_host.timezone` 在运行期抛 AttributeError，
+#: 也会让 6 处 `patch("...contract_oa_sync_service.ContractOASyncSession")` 立刻失效。
+#: 登记进 `__all__` 是让 lint 认识这层「间接引用」的标准做法。
+__all__ = [
+    "Contract",
+    "ContractOASyncService",
+    "ContractOASyncSession",
+    "ContractOASyncStatus",
+    "run_contract_oa_sync_task",
+    "timezone",
+]
 
 logger = logging.getLogger(__name__)
 
