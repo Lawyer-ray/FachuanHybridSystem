@@ -5,8 +5,8 @@
 项目 457 的卷宗里已经是 V2：
 
 ```
-甲方一：康炜年（身份证…）
-甲方二：佛山市森莱迪塑料制品有限公司
+甲方一：某某某（身份证…）
+甲方二：某某市某某塑料制品有限公司
 …
 本合同正本一式 4 份，甲方持 2 份
 ```
@@ -14,7 +14,7 @@
 客户寄回来的盖章件却是**改稿之前**那一版：
 
 ```
-甲方：佛山市森莱迪塑料制品有限公司
+甲方：某某市某某塑料制品有限公司
 …
 本合同正本一式 3 份，甲方持 1 份
 ```
@@ -49,11 +49,11 @@ from apps.pdf_splitting.services.split.split_models import PageDescriptor
 #: 卷宗里那一版（V2）：两个甲方 + 正本 4 份
 V2_PARAGRAPHS = [
     "专项法律顾问聘用合同",
-    "甲方一：康炜年",
-    "身份证号码：810000199812260193",
-    "甲方二：佛山市森莱迪塑料制品有限公司",
+    "甲方一：某某某",
+    "身份证号码：000000000000000000",
+    "甲方二：某某市某某塑料制品有限公司",
     "统一社会信用代码：91440606MAKBK5CQ5D",
-    "乙方：北京金诚同达（广州）律师事务所",
+    "乙方：某某律师事务所",
     "本合同正本一式4份，甲方持2份，乙方及乙方律师共持2份，每份具有同等法律效力。",
 ]
 
@@ -61,9 +61,9 @@ V2_PARAGRAPHS = [
 V1_TEXT = "\n".join(
     [
         "专项法律顾问聘用合同",
-        "甲方：佛山市森莱迪塑料制品有限公司",
+        "甲方：某某市某某塑料制品有限公司",
         "统一社会信用代码：91440606MAKBK5CQ5D",
-        "乙方：北京金诚同达（广州）律师事务所",
+        "乙方：某某律师事务所",
         "本合同正本一式3份，甲方持1份，乙方及乙方律师共持2份，每份具有同等法律效力。",
     ]
 )
@@ -126,7 +126,7 @@ class TestDocumentText:
         baseline = _newest_same_doc(root, "专项合同")
         assert baseline is not None
         text = _document_text(baseline)
-        assert "甲方一：康炜年" in text
+        assert "甲方一：某某某" in text
         assert "正本一式4份" in text
 
     def test_unknown_suffix_returns_empty(self, tmp_path: Path) -> None:
@@ -215,3 +215,87 @@ class TestReportTitle:
     def test_clean_run_has_no_waiting_wording(self) -> None:
         title = self._title(filed=2)
         assert "等你确认" not in title
+
+
+class TestNoiseFilters:
+    """比对是「Word 基线 vs OCR 回传」，必须挡住排版噪声，否则真差异会被淹掉。"""
+
+    def _f(self, **kwargs: object) -> dict:
+        from apps.doc_verify.domain.contracts import AssertionKind, Finding
+
+        base: dict = {"kind": AssertionKind.PARAGRAPH, "code": "X", "title": "少了一句", "expected": "", "actual": ""}
+        base.update(kwargs)
+        return Finding(**base)  # type: ignore[arg-type]
+
+    def test_whitespace_only_difference_is_trivial(self) -> None:
+        from apps.message_hub.services.returned_scan_service import _is_trivial_finding
+
+        assert _is_trivial_finding(self._f(title="改了一句", expected="第 号", actual="第号")) is True
+        assert _is_trivial_finding(self._f(title="改了一句", expected="甲方：某某公司", actual="甲方:某某公司")) is True
+
+    def test_real_difference_is_not_trivial(self) -> None:
+        from apps.message_hub.services.returned_scan_service import _is_trivial_finding
+
+        assert _is_trivial_finding(self._f(expected="甲方一：某某某", actual="")) is False
+
+    def test_one_sided_field_is_dropped(self) -> None:
+        """OCR 没认出日期那行 → 不能报「客户改了日期」。"""
+        from apps.doc_verify.domain.contracts import AssertionKind
+        from apps.message_hub.services.returned_scan_service import _is_one_sided_field
+
+        date_finding = self._f(kind=AssertionKind.FIELD, title="日期不一致", expected="2026年12月1日", actual="")
+        assert _is_one_sided_field(date_finding) is True
+        both_sides = self._f(kind=AssertionKind.FIELD, title="金额不一致", expected="1000", actual="100000")
+        assert _is_one_sided_field(both_sides) is False
+        paragraph = self._f(kind=AssertionKind.PARAGRAPH, title="少了一句", expected="甲方一：某某某")
+        assert _is_one_sided_field(paragraph) is False
+
+    def test_missing_lines_rank_before_layout_noise(self) -> None:
+        from apps.message_hub.services.returned_scan_service import _finding_rank
+
+        missing_address = {"severity": "yellow", "title": "少了一句", "expected": "地址：某某市某某路1号"}
+        missing_phone = {"severity": "yellow", "title": "少了一句", "expected": "电话："}
+        changed = {"severity": "yellow", "title": "改了一句", "expected": "某某律师事务所"}
+        red = {"severity": "red", "title": "金额不一致", "expected": "1000"}
+        ordered = sorted([changed, missing_phone, red, missing_address], key=_finding_rank)
+        assert ordered[0] is red
+        assert ordered[1] is missing_address
+        assert ordered[2] is missing_phone
+        assert ordered[3] is changed
+
+
+class TestVersionDriftHint:
+    """首页那一行必须说清「缺的是哪几段」，而不是只说「不一致」。"""
+
+    def _filing(self, findings: list[dict], name: str = "某某律师函项目"):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(review_reason="version_drift", case_name=name, version_findings=findings)
+
+    def test_names_target_and_missing_lines(self) -> None:
+        from apps.message_hub.services.returned_scan_service import _version_drift_hint
+
+        hint = _version_drift_hint(
+            self._filing(
+                [
+                    {"expected": "身份证号码:000000", "actual": ""},
+                    {"expected": "地址:某某市", "actual": ""},
+                    {"expected": "电话:", "actual": ""},
+                ]
+            )
+        )
+        assert "某某律师函项目" in hint
+        assert "身份证号码" in hint and "地址" in hint
+        assert "等 1 处" in hint
+
+    def test_without_name_still_readable(self) -> None:
+        from apps.message_hub.services.returned_scan_service import _version_drift_hint
+
+        hint = _version_drift_hint(self._filing([{"expected": "甲方一：某某某", "actual": ""}], name=""))
+        assert "甲方一" in hint
+        assert "《》" not in hint
+
+    def test_without_findings_does_not_lie(self) -> None:
+        from apps.message_hub.services.returned_scan_service import _version_drift_hint
+
+        assert "缺" not in _version_drift_hint(self._filing([]))

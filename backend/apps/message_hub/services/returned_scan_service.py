@@ -409,6 +409,59 @@ def _contract_target_subdir(root: Path, label: str) -> str:
 # ── 卷宗内容比对（「客户盖的是旧版」的唯一发现手段） ───────────────────────
 
 
+#: 判「只差空白与标点」时要去掉的字符（中文标点 + 空白）。
+_PUNCT_AND_SPACE_RE = re.compile(r"[\s\u00a0，,。.；;：:、（）()\[\]【】<>《》\"'“”‘’\-—～~]")
+
+
+def _is_trivial_finding(finding: Any) -> bool:
+    """两侧内容在「去掉空白与标点」后完全相同 → 不算差异。
+
+    卷宗里的基线是 Word 排版的（`第 号` 中间有个空格、每个段首有缩进），而被核对的是
+    OCR 文本（空格位置完全不同）。不折这一层，一份**一字未改**的合同也会从头红到尾，
+    清单一长，真正的那处改动就没人看了。
+    """
+    expected = _PUNCT_AND_SPACE_RE.sub("", str(getattr(finding, "expected", "") or ""))
+    actual = _PUNCT_AND_SPACE_RE.sub("", str(getattr(finding, "actual", "") or ""))
+    if not expected and not actual:
+        return False
+    return expected == actual
+
+
+def _finding_rank(item: Mapping[str, Any]) -> tuple[int, int, int]:
+    """差异清单的排序：被截断时，被丢掉的必须是噪声而不是真差异。
+
+    三档，越前越可靠：
+
+    1. ``red``（字段级实质不一致）永远在前；
+    2. 其次是**「卷宗里有、盖章件里没有」**——这正是「客户盖的是旧版」的形状
+       （新版加的甲方一、身份证号、地址整段缺席）；
+    3. 最后是「改了一句 / 多了一句」——它们大量来自 OCR 把封面/logo 的版面读散了，
+       一条一字未改的合同也能产出好几条。
+
+    同档内**按文字长度降序**：缺席的那一整段（`地址：广东省佛山市…`）比
+    `电话：` 这种残行有意义得多，清单被截断时留下前者。
+    """
+    severity_rank = 0 if str(item.get("severity")) == "red" else 1
+    missing_half = 0 if str(item.get("title")) == "少了一句" else 1
+    text = str(item.get("expected") or item.get("actual") or "")
+    return severity_rank, missing_half, -len(text)
+
+
+def _is_one_sided_field(finding: Any) -> bool:
+    """字段级断言里「一侧整项为空」的那些——取不到不等于改过。
+
+    ``compare_texts`` 的 ``_multiset_diff`` 把「基线有、回传一个也没有」与「两边都有但值不同」
+    报成同一条 red。在回传件场景这两种的可靠度差一个量级：扫描件是 OCR 出来的，一行没认出来
+    （或印章盖住署名、手写日期）就能造出一条「客户把日期改了」的指控。
+    段落级断言仍会从全文把那处差异揪出来，所以这不是降低灵敏度，是去掉噪声。
+    """
+    if str(getattr(finding, "kind", "")) != "field":
+        return False
+    expected = str(getattr(finding, "expected", "") or "")
+    actual = str(getattr(finding, "actual", "") or "")
+    return not expected.strip() or not actual.strip()
+
+
 def _document_text(path: Path) -> str:
     """从卷宗里已有的基线文书里取文本（DOCX 正文 + 表格；PDF 只取文本层）。
 
@@ -1010,6 +1063,24 @@ class ReturnedScanService:
                 severity = str(finding.severity)
                 if severity not in {"red", "yellow"}:
                     continue
+                if _is_trivial_finding(finding):
+                    continue
+                if _is_one_sided_field(finding):
+                    # 字段级的多重集合比对：一侧**整项取不到**时（扫描件把日期/案号那行
+                    # 没认出来，或印章盖住了署名行），旧逻辑会报「日期不一致」这种**红项**。
+                    # 那是在指控客户改了日期，实际只是 OCR 漏字——回传件这条路上
+                    # 取不到字的概率远高于真的改了一个数字。
+                    # 真正的内容差异由下面的段落级断言（少一句/改一句）接住。
+                    bottom = str(getattr(finding, "detail", "") or "")
+                    logger.info(
+                        "版本核对丢弃「一侧取不到」的字段断言: label=%s code=%s expected=%r actual=%r %s",
+                        label,
+                        finding.code,
+                        finding.expected[:60],
+                        finding.actual[:60],
+                        bottom[:60],
+                    )
+                    continue
                 findings.append(
                     {
                         "label": label,
@@ -1027,6 +1098,7 @@ class ReturnedScanService:
             if len(findings) >= VERSION_FINDING_LIMIT:
                 break
         if findings:
+            findings.sort(key=_finding_rank)
             logger.info("回传件与卷宗版本不一致，转人工: root=%s findings=%d", root, len(findings))
         return findings[:VERSION_FINDING_LIMIT]
 
@@ -1488,6 +1560,27 @@ _REVIEW_REASON_HINTS: dict[str, str] = {
 }
 
 
+def _version_drift_hint(filing: ReturnedFiling) -> str:
+    """「版本不一致」那张卡片的一句话：带上目标名 + 最该看的几处缺席。
+
+    为什么要把具体差异抬到这里：详情清单里有 6~8 条，其中大半是 OCR 读散封面造成的噪声。
+    律师在首页只看得见一行，那一行必须说清「缺的是哪几段」——不然他只会知道「不一致」，
+    然后自己去逐页翻。
+    """
+    name = str(filing.case_name or "").strip()
+    head = f"《{name}》盖章件与卷宗版本对不上" if name else "盖章件与卷宗版本对不上"
+    findings = [item for item in (filing.version_findings or []) if isinstance(item, dict)]
+    if not findings:
+        return head
+    missing = [str(item.get("expected") or "").strip() for item in findings if str(item.get("expected") or "").strip()]
+    shown = "；".join(text[:24] for text in missing[:2])
+    if not shown:
+        return f"{head}（{len(findings)} 处差异）"
+    more = len(findings) - min(len(missing), 2)
+    tail = f" 等 {more} 处" if more > 0 else ""
+    return f"{head}：缺 {shown}{tail}"
+
+
 def _pending_report_item(msg: InboxMessage, filing: ReturnedFiling) -> dict[str, Any]:
     """一条「等你确认」的首页条目。
 
@@ -1501,9 +1594,8 @@ def _pending_report_item(msg: InboxMessage, filing: ReturnedFiling) -> dict[str,
         "level": "attention",
     }
     hint = _REVIEW_REASON_HINTS.get(reason, "")
-    if reason == ReturnedFiling.ReviewReason.VERSION_DRIFT and filing.case_name:
-        # 版本不一致时把目标名字带上：律师要对照的是**哪个项目的**哪一版
-        hint = f"《{filing.case_name}》{hint}"
+    if reason == ReturnedFiling.ReviewReason.VERSION_DRIFT:
+        hint = _version_drift_hint(filing) or hint
     if hint:
         item["hint"] = hint
     return item
