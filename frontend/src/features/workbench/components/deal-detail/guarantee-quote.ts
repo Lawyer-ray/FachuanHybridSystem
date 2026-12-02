@@ -18,12 +18,6 @@ export const QUOTE_STATUS_LABELS: Record<string, string> = {
   failed: '询价失败',
 }
 
-/** 询价还在跑（`pending` / `running`）→ 弹窗要按 3 秒刷新报价 */
-export function quoteInFlight(quote: GuaranteeQuoteContext | null | undefined): boolean {
-  const status = quote?.status ?? ''
-  return status === 'pending' || status === 'running'
-}
-
 /** 一句话概括「询价到哪一步了」——抽屉行与弹窗共用同一句话 */
 export function quoteSummary(quote: GuaranteeQuoteContext | null | undefined): string {
   if (!quote) return '尚未询价'

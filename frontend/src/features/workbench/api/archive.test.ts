@@ -161,12 +161,6 @@ describe('律所 OA 半自动入口（/api/v1/oa-archive）', () => {
     expect((lastCall().opts as { json: unknown }).json).toEqual({ contract_id: 448, site_name: '某分所OA' })
   })
 
-  it('申请所函盖章：入参是 case_id 而不是 contract_id（用印按案件走）', async () => {
-    await archive.openStampInOA(488)
-    expect(lastCall()).toMatchObject({ prefix: OA, path: 'open-stamp' })
-    expect((lastCall().opts as { json: unknown }).json).toEqual({ case_id: 488, site_name: '金诚同达OA' })
-
-    await archive.openStampInOA(488, { siteName: '某分所OA' })
-    expect((lastCall().opts as { json: unknown }).json).toEqual({ case_id: 488, site_name: '某分所OA' })
-  })
+  // 「申请所函盖章」的服务端链路（`open-stamp`）已随用印行的那条慢备选一起下线：
+  // 用印页是无参数通用页，本机直开即可（见 CaseDocumentsGroup 的文件头）。
 })

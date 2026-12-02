@@ -53,6 +53,7 @@ export function ActionRow({
   icon,
   title,
   meta,
+  extras,
   warn,
   run,
   action,
@@ -66,6 +67,15 @@ export function ActionRow({
   title: string
   /** 中立就绪状态（「法院账号已配 · 佛山市顺德区人民法院」），一行灰字 */
   meta?: string
+  /**
+   * 行内附加内容（报价表 / 被申请人多选 / 保险公司下拉）。
+   *
+   * 以前这些只能塞进弹窗：一行里摆不下四个控件，就干脆开个窗让人离开抽屉。但「询价 →
+   * 选公司 → 申请担保」是一条**连续**的链，开到弹窗里等于把一条线切成两屏；抽屉本来就是
+   * 520px 的侧栏，附加内容直接在行下面接着写反而最短。控件仍由调用方持有，
+   * 这里只负责给它们一个和 meta 同宽的落点。
+   */
+  extras?: ReactNode
   /** 前置条件缺失 / 不可逆提醒，琥珀色 —— 这是「为什么点不了」，不能只是灰字 */
   warn?: string
   run?: ActionRun | null
@@ -89,6 +99,7 @@ export function ActionRow({
       <div className="min-w-0 flex-1">
         <span className="text-[13px] leading-[1.5] font-[640]">{title}</span>
         {meta && <p className="mt-[3px] text-[11.5px] leading-[1.55] text-muted-foreground">{meta}</p>}
+        {extras && <div className="mt-2">{extras}</div>}
         {warn && (
           <p className="mt-[3px] flex items-start gap-1 text-[11px] leading-[1.55] text-status-yellow">
             <AlertTriangle className="mt-[2.5px] size-[11px] flex-none" aria-hidden />

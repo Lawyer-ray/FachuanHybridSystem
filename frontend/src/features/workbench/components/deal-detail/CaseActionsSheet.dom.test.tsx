@@ -210,23 +210,22 @@ describe('本案级（从案件卡打开）', () => {
     expect((await screen.findByRole('button', { name: '申请担保' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it('申请担保走弹窗：报价来自询价、可选用，提交时把选定公司带上', async () => {
+  it('询价与担保都在行内（没有弹窗）：报价来自接口、可选用，提交时带上选定公司', async () => {
     api.startGuarantee.mockResolvedValue({ success: true, message: '已提交', session_id: null, status: 'in_progress' })
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
     await screen.findByText('到法院办理（一审）')
-    // 担保行要等 `case-info` 回来才可点（缺凭证 / 读取中一律禁点），所以先等报价状态上屏
-    await screen.findByText(/已获取报价 2\/2/)
 
-    // 打开弹窗（不是直接提交）
-    fireEvent.click(screen.getByRole('button', { name: '申请担保' }))
-    expect(await screen.findByText(/申请担保 · 某案/)).toBeTruthy()
-    expect(api.startGuarantee).not.toHaveBeenCalled()
-
-    // 询价状态与报价表来自后端（含推荐标记），历史询价可绑定
+    // 询价行在担保行上面，报价表直接摊在行内（不是弹窗）
+    expect(await screen.findByText('财产保全询价')).toBeTruthy()
     expect(screen.getAllByText(/已获取报价 2\/2/).length).toBeGreaterThan(0)
-    expect(screen.getByText(/选择同保全金额历史询价记录/)).toBeTruthy()
+    expect(screen.getByRole('list')).toBeTruthy()
     expect(screen.getByRole('button', { name: '发起询价' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '绑定所选' })).toBeTruthy()
+    expect(screen.getByLabelText('同保全金额历史询价记录')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '绑定' })).toBeTruthy()
+    // 用印那条慢备选与两段解释文案都下线了
+    expect(screen.queryByText(/用服务端自动搜案/)).toBeNull()
+    expect(screen.queryByText(/本机直开用印登记页/)).toBeNull()
+    expect(screen.queryByText(/点下去都是真的提交/)).toBeNull()
 
     // 默认选中后端给的阳光，改用推荐（平安）那家
     expect(screen.getAllByRole('button', { name: '已选用' }).length).toBe(1)
@@ -234,7 +233,7 @@ describe('本案级（从案件卡打开）', () => {
     expect(screen.getByRole('button', { name: '已选用' })).toBeTruthy()
 
     // 提交：带上选定的公司；被申请人只有一个 → 不传（后端语义「不传即全选」）
-    fireEvent.click(screen.getByRole('button', { name: '开始申请担保' }))
+    fireEvent.click(screen.getByRole('button', { name: '申请担保' }))
     await waitFor(() =>
       expect(api.startGuarantee).toHaveBeenCalledWith({
         caseId: 488,
@@ -245,7 +244,7 @@ describe('本案级（从案件卡打开）', () => {
     )
   })
 
-  it('没有保全金额：发起询价与提交都被挡住，并写清先去维护什么', async () => {
+  it('没有保全金额：发起询价与申请担保都被挡住，并写清先去维护什么', async () => {
     api.getGuaranteeInfo.mockResolvedValue({
       ...GUARANTEE,
       preserve_amount: null,
@@ -253,13 +252,13 @@ describe('本案级（从案件卡打开）', () => {
       reusable_quotes: [],
     })
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
-    await screen.findByText('到法院办理（一审）')
-    await screen.findByText(/未维护保全金额/)
-    fireEvent.click(screen.getByRole('button', { name: '申请担保' }))
 
-    expect((await screen.findByRole('button', { name: '发起询价' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(await screen.findByText('财产保全询价')).toBeTruthy()
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: '发起询价' }) as HTMLButtonElement).disabled).toBe(true),
+    )
     expect(screen.getAllByText(/保全金额（preservation_amount）/).length).toBeGreaterThan(0)
-    expect((screen.getByRole('button', { name: '开始申请担保' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '申请担保' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
 

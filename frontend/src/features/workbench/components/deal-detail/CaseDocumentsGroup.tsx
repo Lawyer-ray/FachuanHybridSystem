@@ -1,11 +1,10 @@
 import { useState } from 'react'
 import { FileSignature, Stamp } from 'lucide-react'
-import { toast } from 'sonner'
 
 import { withDownloadTicket } from '@/lib/download-ticket'
 import { errMessage } from '@/lib/errors'
 
-import { authorityLetterUrl, OA_STAMP_URL, openExternalTab, openStampInOA } from '../../api'
+import { authorityLetterUrl, OA_STAMP_URL, openExternalTab } from '../../api'
 import { ActionGroup, ActionRow } from './ActionRow'
 import type { ActionRun } from './use-action-session'
 
@@ -20,11 +19,15 @@ import type { ActionRun } from './use-action-session'
  * ═══ 为什么是两个动作、不能合成一个 ═══
  * 顺序是硬的：
  * 1. **生成所函**（本机下载 docx）——套模板出文件，改错字也在这之后；
- * 2. **申请所函盖章**（服务端开 OA 用印页）——把出好的函拿去走用印审批。
+ * 2. **申请所函盖章**（本机直开 OA 用印登记页）——把出好的函拿去走用印审批。
  * 合成一个按钮就无法「先看再盖」，而所函盖错章要撤销重走审批。
  *
- * 这两个动作都不产生会话，所以没有轮询：一个直接开新标签下载，一个 POST 完
- * 服务端自己开浏览器。行内只回显一句话。
+ * ═══ 为什么用印只剩「本机直开」一条路 ═══
+ * 曾经还有一个「服务端自动搜案」的备选（服务端登录 → 搜案 → 填表，慢但不用手选）。
+ * 但两个按钮并排等于让人当场做一次取舍，而用印页是无参数通用页、进去按案号搜两步就到——
+ * 那条慢链路的收益抵不上它占的注意力，已下线（行内也不再写解释性小字）。
+ *
+ * 两个动作都不产生会话，没有轮询：一个开新标签下载，一个开新标签进 OA。行内只回显一句话。
  */
 export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; caseLabel?: string }) {
   const [runs, setRuns] = useState<Record<string, ActionRun>>({})
@@ -61,20 +64,6 @@ export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; case
     })
   }
 
-  /** 服务端链路：登录 → 搜案 → 填表，浏览器停在那一页（慢，但不用手动选案） */
-  const openStamp = async () => {
-    setRun('stamp', { text: '正在让服务端登录并搜案…', running: true })
-    try {
-      const r = await openStampInOA(caseId)
-      setRun('stamp', { text: r.message || '已在服务端浏览器打开用印页', running: false })
-      toast.success(r.message || '已在服务端浏览器打开用印页', { duration: 8000 })
-    } catch (e) {
-      const msg = errMessage(e, '打开用印页失败')
-      setRun('stamp', { text: msg, running: false })
-      toast.error(msg, { duration: 8000 })
-    }
-  }
-
   return (
     <ActionGroup
       title={`本案文书与用印${caseLabel ? `（${caseLabel}）` : ''}`}
@@ -94,15 +83,8 @@ export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; case
       <ActionRow
         icon={<Stamp className="size-[14px]" />}
         title="申请所函盖章"
-        meta="本机直开用印登记页（进去后搜本案案号）"
         action="打开用印页"
-        actionTitle="在本机浏览器直接打开 OA 用印登记页（无参数通用页，秒开）"
-        secondary={{
-          text: '用服务端自动搜案（慢，但不用手动选案）',
-          running: busy('stamp'),
-          onAction: () => void openStamp(),
-        }}
-        disabled={false}
+        actionTitle="在本机浏览器打开 OA 用印登记页（无参数通用页，秒开；进去后按本案案号搜）"
         run={runs.stamp ?? null}
         onAction={openStampLocal}
       />

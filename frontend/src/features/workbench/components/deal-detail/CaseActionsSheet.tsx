@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Info, Wrench } from 'lucide-react'
+import { ChevronDown, Wrench } from 'lucide-react'
 
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -267,10 +267,6 @@ export function CaseActionsSheet({
             </>
           )}
 
-          <p className="mt-4 flex items-start gap-1.5 border-t border-border-light pt-3 text-[11px] leading-[1.6] text-muted-foreground/85">
-            <Info className="mt-[2px] size-[11px] flex-none" aria-hidden />
-            <span>点下去都是真的提交（法院 / OA / 保险公司），不是演练；后台跑几十秒到几分钟，可以关掉抽屉等结果。</span>
-          </p>
         </SheetBody>
       </SheetContent>
     </Sheet>

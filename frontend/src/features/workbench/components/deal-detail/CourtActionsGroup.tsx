@@ -1,32 +1,35 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Landmark, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Landmark, RefreshCw } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
-import { getFilingInfo, getFilingSession, getGuaranteeInfo, getGuaranteeSession, startFiling, startGuarantee, syncYizhangwangCase } from '../../api'
+import { getFilingInfo, getFilingSession, startFiling, syncYizhangwangCase } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { ActionGroup, ActionRow } from './ActionRow'
-import { GuaranteeDialog } from './GuaranteeDialog'
-import { quoteSummary } from './guarantee-quote'
+import { GuaranteeSection } from './GuaranteeSection'
 import { statusLabel, type ActionRunner, type ActionStatusOf, type ActionStarted } from './use-action-session'
 
 /**
- * 「办理」抽屉里的**本案级**那组：一张网立案 / 申请担保 / 同步一张网案号。
+ * 「办理」抽屉里的**本案级**那一组：一张网立案 / 财产保全询价 / 申请担保 / 同步一张网案号。
  *
- * ═══ 为什么这一组只有三行，而且都在抽屉里 ═══
- * 这三件都是**这个审级**的事：二审、执行各立各的，案号也各是各的。但它们**不是高频动作**，
- * 更不是「填个表」——立案与担保都会真的开浏览器提交到法院，所以入口只留在这里，不占
- * 案件卡的按钮位（卡片上那一排留给每天要用的：生成文书 / 记日志 / 看文件夹）。
+ * ═══ 为什么这一组只有四行，而且都在抽屉里 ═══
+ * 这四件都是**这个审级**的事：二审、执行各立各的，案号与保全金额也各是各的。但它们**不是
+ * 高频动作**，更不是「填个表」——立案与担保都会真的开浏览器提交到法院，所以入口只留在这里，
+ * 不占案件卡的按钮位（卡片上那一排留给每天要用的：生成文书 / 记日志 / 看文件夹）。
+ *
+ * ═══ 顺序就是流程顺序 ═══
+ * 立案 →（保全金额要在案件里维护）→ 询价 → 选一家 → 申请担保 → 法院分案后同步案号。
+ * 询价那两行由 `GuaranteeSection` 成对渲染（选择状态两行共用一套），插在立案与同步之间。
  *
  * ═══ 三种回包形状，两个会话 + 一个同步 ═══
  * | 行 | 端点 | 形态 |
  * | --- | --- | --- |
  * | 一张网立案 | `court-filing/execute` → `session/{id}` | 异步会话（几十秒到几分钟） |
- * | 申请担保 | `court-guarantee/execute` → `session/{id}` | 异步会话；询价/选公司在弹窗里 |
+ * | 申请担保 | `court-guarantee/execute` → `session/{id}` | 异步会话；询价与选公司都在行内 |
  * | 同步一张网案号 | `cases/{id}/sync-yizhangwang` | **同步**秒回，没有会话 |
- * 所以前两行走抽屉的 `run` 槽位（同一时间只跑一件），第三行自己持一个运行态。
+ * 前两行走抽屉的 `run` 槽位（同一时间只跑一件），第三行自己持一个运行态。
  *
  * ═══ 同步案号要写清是哪一边 ═══
  * 「同步案号」曾经是一句含糊的话：法院侧（一张网）与律所侧（OA）都有案号，两边都要能同步，
@@ -34,8 +37,8 @@ import { statusLabel, type ActionRunner, type ActionStatusOf, type ActionStarted
  * OA 那一个在**项目级**抽屉里，叫「同步 OA 案号」（见 `ProjectOaGroup`）。
  */
 
-/** 法院侧两个域的回包同形：`{session_id, status, message}` */
-function courtStarted(r: { session_id?: number | null; status?: string | null; message?: string | null; success?: boolean }): ActionStarted {
+/** 法院侧回包同形：`{session_id, status, message}` */
+function courtStarted(r: { session_id?: number | null; status?: string | null; message?: string | null }): ActionStarted {
   // status 是后端英文枚举（`in_progress` / `completed`），直接贴进界面像报错：统一翻中文
   return { sessionId: r.session_id, text: [statusLabel(r.status), r.message].filter(Boolean).join(' · ') }
 }
@@ -53,7 +56,7 @@ export function CourtActionsGroup({
   caseLabel?: string
   run: ActionRunner
   statusOf: ActionStatusOf
-  /** 案号 / 审判组织成员 / 当事人都是后端回填的：同步成功后要重取合同 + 案件 */
+  /** 案号 / 审判组织成员都是后端回填的：同步成功后要重取合同 + 案件 */
   onDone?: () => void
   /**
    * 演示脚本要求「一打开就落在这里」（`?demoSection=court`）：挂载后滚到本组、
@@ -80,18 +83,8 @@ export function CourtActionsGroup({
     queryFn: () => getFilingInfo(caseId),
     staleTime: 60_000,
   })
-  /** 担保行与询价弹窗共用这一个 key：行里显示「报了几家 / 选定哪家」，弹窗里做询价 */
-  const guaranteeQ = useQuery({
-    queryKey: workbenchKeys.guaranteeInfo(caseId),
-    queryFn: () => getGuaranteeInfo(caseId),
-    staleTime: 30_000,
-  })
-
   const filing = filingQ.data
-  const guarantee = guaranteeQ.data
-  const quote = guarantee?.quote_context ?? null
 
-  const [guaranteeOpen, setGuaranteeOpen] = useState(false)
   /** 同步案号是同步调用（没有会话可轮询），运行态自己持一个 */
   const [syncRun, setSyncRun] = useState<{ text: string; running: boolean } | null>(null)
 
@@ -152,32 +145,10 @@ export function CourtActionsGroup({
           run={statusOf('filing')}
           onAction={() => void run('filing', () => startFiling({ caseId }).then(courtStarted), getFilingSession)}
         />
-        <ActionRow
-          icon={<ShieldCheck className="size-[14px]" />}
-          title="申请担保"
-          meta={
-            guaranteeQ.isPending
-              ? '读取中…'
-              : guaranteeQ.isError
-                ? '担保信息读取失败'
-                : guarantee
-                  ? [
-                      guarantee.preserve_category,
-                      guarantee.has_case_number ? '已有案号' : '无案号',
-                      guarantee.preserve_amount ? `保全 ¥${guarantee.preserve_amount}` : '未维护保全金额',
-                      quoteSummary(quote),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : ''
-          }
-          warn={guarantee && !guarantee.has_court_credential ? '缺这个法院的一张网账号' : undefined}
-          action="申请担保"
-          actionTitle="询价 / 选保险公司 / 选被申请人，然后真的提交到法院"
-          disabled={!guarantee?.has_court_credential || guaranteeQ.isError}
-          run={statusOf('guarantee')}
-          onAction={() => setGuaranteeOpen(true)}
-        />
+
+        {/* 询价 → 申请担保：两行成对，选择状态共用（见 GuaranteeSection） */}
+        <GuaranteeSection caseId={caseId} run={run} statusOf={statusOf} />
+
         <ActionRow
           icon={<RefreshCw className="size-[14px]" />}
           title="同步一张网案号"
@@ -188,29 +159,6 @@ export function CourtActionsGroup({
           onAction={doSync}
         />
       </ActionGroup>
-
-      <GuaranteeDialog
-        open={guaranteeOpen}
-        onOpenChange={setGuaranteeOpen}
-        caseId={caseId}
-        running={statusOf('guarantee')?.running}
-        onSubmit={(input) => {
-          // 弹窗关掉、回执贴到行里：会话归抽屉轮询，律师可以同时去干别的
-          setGuaranteeOpen(false)
-          void run(
-            'guarantee',
-            () =>
-              startGuarantee({
-                caseId,
-                insuranceCompanyName: input.insuranceCompanyName,
-                consultantCode: input.consultantCode,
-                selectedRespondentIds: input.selectedRespondentIds,
-              }).then(courtStarted),
-            getGuaranteeSession,
-            '担保提交失败：缺一张网账号、未维护保全金额，或被申请人为空',
-          )
-        }}
-      />
     </div>
   )
 }

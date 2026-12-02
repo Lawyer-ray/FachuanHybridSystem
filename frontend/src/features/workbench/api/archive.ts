@@ -277,19 +277,3 @@ export async function openInvoiceInOA(
     })
     .json<{ success: boolean; message: string }>()
 }
-
-/**
- * 申请所函盖章：在服务端浏览器打开 OA 用印申请页（登录 → 搜案 → 填表，浏览器留给人）。
- *
- * 入参是 **case_id** 而不是 contract_id —— 用印申请按案件走（所函上写的是案号）。
- * 与「生成所函」（`case-documents.ts` 的 `authorityLetterUrl`，出 docx）是两件事：
- * 先出函、再拿去 OA 用印，顺序不能反。
- */
-export async function openStampInOA(
-  caseId: number,
-  input: { siteName?: string } = {},
-): Promise<{ success: boolean; message: string }> {
-  return oaArchiveApi
-    .post('open-stamp', { json: { case_id: caseId, site_name: input.siteName ?? '金诚同达OA' } })  // privacy-allow OA 对接名
-    .json<{ success: boolean; message: string }>()
-}
