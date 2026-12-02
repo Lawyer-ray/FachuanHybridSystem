@@ -80,6 +80,9 @@ from .folder_scan_schemas import (
 # Lawyer, Reminder, Case Schemas
 from .lawyer_schemas import CaseOut, ContractLawyerOut
 
+# Log Schemas（项目事项日志）
+from .log_schemas import ContractLogIn, ContractLogOut, ContractLogsOut
+
 # Party Schemas
 from .party_schemas import ContractPartyIn, ContractPartyOut, ContractPartySourceOut
 
@@ -98,9 +101,6 @@ from .payment_schemas import (
     FinanceStatsItem,
     FinanceStatsOut,
 )
-
-# Log Schemas（项目事项日志）
-from .log_schemas import ContractLogIn, ContractLogOut, ContractLogsOut
 
 # Stages Schemas
 from .stages_schemas import ContractStagesIn, ContractStagesOut
