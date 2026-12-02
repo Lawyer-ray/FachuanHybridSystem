@@ -340,3 +340,157 @@ class TestRematchUsesCurrentMatcher:
         assert rematch_intake(intake) is False
         intake.refresh_from_db()
         assert intake.match_snapshot == frozen
+
+
+def _client(name: str):
+    """我方当事人（``is_our_client=True``）——否则 ContractParty 会把 PRINCIPAL 自动改成 OPPOSING。"""
+    from apps.client.models import Client
+
+    return Client.objects.create(name=name, client_type="LEGAL", is_our_client=True)  # privacy-allow
+
+
+def _contract_with_case(*, name: str, client_name: str, fixed: str, case_status: str = "active") -> Contract:
+    """建一个「挂了在办案件 + 委托人当事人」的项目（匹配器唯一认得的实名证据）。"""
+    from apps.cases.models import Case
+    from apps.contracts.models import ContractParty
+
+    contract = _contract(name=name, fixed=fixed)
+    ContractParty.objects.create(contract=contract, client=_client(client_name), role="PRINCIPAL")
+    Case.objects.create(name=name, contract=contract, case_type="civil", status=case_status)
+    return contract
+
+
+def _transfer_message(message: InboxMessage, *, payer: str, amount: str) -> InboxMessage:
+    message.body_text = f"【测试银行】{payer}12月2日16时37分向贵公司4501账户律师费存入人民币{amount}元。"  # privacy-allow
+    message.save(update_fields=["body_text"])
+    return message
+
+
+@pytest.mark.django_db
+class TestSnapshotFreshness:
+    """数据一改，读接口必须用新数据重算快照——不能等用户去点「重新匹配」。
+
+    2026-12-02 真实事故：扫描之后用户把某项目的律师费从 10000 改成 9000（正好等于
+    到账额），正确项目本该排第一，首页却仍挂着改之前算出的另一个项目。
+    匹配器没错，是结论被冻在旧数据上。
+    """
+
+    def test_fingerprint_changes_when_fixed_amount_changes(self, db):
+        from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+
+        contract = _contract(name="律师费项目", fixed="10000")  # privacy-allow
+        before = evidence_fingerprint()
+        contract.fixed_amount = Decimal("9000")
+        contract.save(update_fields=["fixed_amount"])
+        assert evidence_fingerprint() != before
+
+    def test_fingerprint_changes_when_case_closed_by_bulk_update(self, db):
+        """admin 的「标记为已结案」是 ``QuerySet.update()``：不触发 auto_now。
+
+        所以 ``updated_at`` 看不出这次改动，指纹必须自己数状态分布，否则快照永远不刷。
+        """
+        from apps.cases.models import Case
+        from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+
+        contract = _contract_with_case(name="结案项目", client_name="某电器公司", fixed="9000")
+        before = evidence_fingerprint()
+        Case.objects.filter(contract=contract).update(status="closed")
+        assert evidence_fingerprint() != before
+
+    def test_fingerprint_changes_when_party_added(self, db):
+        from apps.contracts.models import ContractParty
+        from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+
+        contract = _contract(name="当事人项目", fixed="9000")  # privacy-allow
+        before = evidence_fingerprint()
+        ContractParty.objects.create(contract=contract, client=_client("新增委托人公司"), role="PRINCIPAL")  # privacy-allow
+        assert evidence_fingerprint() != before
+
+    def test_fingerprint_stable_when_nothing_changes(self, db):
+        from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+
+        _contract(name="静止项目", fixed="9000")  # privacy-allow
+        assert evidence_fingerprint() == evidence_fingerprint()
+
+    def test_stale_snapshot_picks_up_fee_correction(self, db, lawyer, message):
+        """快照算出「错的项目」后，正确项目的律师费被改成与到账额相等 → 重算后它排第一。"""
+        from apps.contracts.services.payment.intake_service import refresh_stale_intakes
+
+        # 两个项目的委托人都是同一家（真实数据里常见：一个客户多个案子）
+        closed_project = _contract_with_case(name="劳动纠纷二案", client_name="某电器公司", fixed="9000")  # privacy-allow
+        right_project = _contract_with_case(name="买卖合同纠纷", client_name="某电器公司", fixed="10000")  # privacy-allow
+
+        _transfer_message(message, payer="某电器公司", amount="9000")  # privacy-allow
+        intake = _intake(
+            message,
+            amount=Decimal("9000"),
+            payer_name="某电器公司",  # privacy-allow
+            suggested_contract=closed_project,
+            match_snapshot={
+                "matcher_version": "v2",
+                "evidence_fingerprint": "旧指纹",  # privacy-allow
+                "candidates": [{"contract_id": closed_project.pk, "kind": "exact", "score": 1.0}],
+            },
+        )
+
+        # 用户修正正确项目的律师费（扫描之后才改的）
+        right_project.fixed_amount = Decimal("9000")
+        right_project.save(update_fields=["fixed_amount"])
+
+        assert refresh_stale_intakes([intake]) == 1
+        intake.refresh_from_db()
+        assert intake.suggested_contract_id == right_project.pk
+        assert intake.match_snapshot["evidence_fingerprint"] != "旧指纹"  # privacy-allow
+        assert intake.match_snapshot["computed_at"]
+
+    def test_fresh_snapshot_is_not_recomputed(self, db, message):
+        """指纹没变就不重算：首页每次加载都跑一遍全量打分是白烧。"""
+        from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+        from apps.contracts.services.payment.intake_service import refresh_stale_intakes
+
+        contract = _contract(name="未变项目", fixed="9000")  # privacy-allow
+        frozen = {
+            "matcher_version": "v2",
+            "evidence_fingerprint": evidence_fingerprint(),
+            "candidates": [{"contract_id": contract.pk, "kind": "exact", "score": 1.0}],
+        }
+        intake = _intake(message, suggested_contract=contract, match_snapshot=frozen)
+        assert refresh_stale_intakes([intake]) == 0
+        intake.refresh_from_db()
+        assert intake.match_snapshot == frozen
+
+    def test_closing_cases_drops_project_on_next_read(self, db, message):
+        """案件全部结案 → 下一次读就把该项目从候选里去掉（用户硬规则：结案不再匹配）。"""
+        from apps.cases.models import Case
+        from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+        from apps.contracts.services.payment.intake_service import refresh_stale_intakes
+
+        contract = _contract_with_case(name="劳动纠纷二案", client_name="某电器公司", fixed="9000")  # privacy-allow
+        _transfer_message(message, payer="某电器公司", amount="9000")  # privacy-allow
+        intake = _intake(
+            message,
+            amount=Decimal("9000"),
+            payer_name="某电器公司",  # privacy-allow
+            suggested_contract=None,
+            match_snapshot={"matcher_version": "v2", "evidence_fingerprint": evidence_fingerprint(), "candidates": []},
+        )
+
+        Case.objects.filter(contract=contract).update(status="closed")
+        assert refresh_stale_intakes([intake]) == 1
+
+        intake.refresh_from_db()
+        assert intake.suggested_contract_id is None
+        assert intake.match_snapshot["candidates"] == []
+        # 线索仍在：人能看到「系统想到过这个项目，因为案件已结案排除了」
+        hint = next(h for h in intake.match_snapshot["excluded_hints"] if h["contract_id"] == contract.pk)
+        assert hint["excluded_by"] == "case_closed"
+
+    def test_terminal_intake_is_never_refreshed(self, db, message):
+        """已确认/已拒绝的快照是审计凭证，读接口不得改写。"""
+        from apps.contracts.services.payment.intake_service import refresh_stale_intakes
+
+        frozen = {"matcher_version": "v1", "evidence_fingerprint": "旧指纹", "candidates": []}  # privacy-allow
+        intake = _intake(message, status=IntakeStatus.REJECTED, match_snapshot=frozen)
+        assert refresh_stale_intakes([intake]) == 0
+        intake.refresh_from_db()
+        assert intake.match_snapshot == frozen

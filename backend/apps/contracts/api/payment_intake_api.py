@@ -161,12 +161,19 @@ def list_pending(request: HttpRequest, limit: int = 20) -> list[Any]:  # pragma:
     """首页「待认领款项」模块：与我相关、待确认的到账。
 
     按「与我相关」收敛（收件人 / 主办律师 / 管理员），见 intake_service 模块文档。
+
+    返回前会先把**快照已过期**的那几条按当前数据重算（
+    ``intake_service.refresh_stale_intakes``）：项目律师费/当事人/案件状态改了之后，
+    用户一进首页就能看到新结论，不需要找那个「重新匹配」按钮。
     """
     from apps.contracts.models import IntakeStatus
-    from apps.contracts.services.payment.intake_service import visible_intakes_qs
+    from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+    from apps.contracts.services.payment.intake_service import refresh_stale_intakes, visible_intakes_qs
 
-    qs = visible_intakes_qs(request.user).filter(status=IntakeStatus.PENDING)[: max(1, min(limit, 100))]
-    return [_to_out(x) for x in qs]
+    rows = list(visible_intakes_qs(request.user).filter(status=IntakeStatus.PENDING)[: max(1, min(limit, 100))])
+    # 指纹只算一次，给这一页的记录共用
+    refresh_stale_intakes(rows, fingerprint=evidence_fingerprint())
+    return [_to_out(x) for x in rows]
 
 
 @router.get("/pending/count", response=IntakeCountOut)
@@ -258,12 +265,14 @@ def rematch(request: HttpRequest) -> Any:  # pragma: no cover
 @router.get("/{intake_id}", response=IntakeOut)
 def get_intake(request: HttpRequest, intake_id: int) -> Any:  # pragma: no cover
     """详情：完整候选 + 被排除线索 + 银行备注原文。"""
-    from apps.contracts.services.payment.intake_service import visible_intakes_qs
+    from apps.contracts.services.payment.intake_service import refresh_stale_intakes, visible_intakes_qs
     from apps.core.exceptions import NotFoundError
 
     intake = visible_intakes_qs(request.user).filter(pk=intake_id).first()
     if intake is None:
         raise NotFoundError(f"待认领款项 {intake_id} 不存在")
+    # 详情页看的就是「为什么选它 / 还考虑过谁」，同样必须拿最新数据
+    refresh_stale_intakes([intake])
     return _to_out(intake, with_candidates=True, limit=None)
 
 
