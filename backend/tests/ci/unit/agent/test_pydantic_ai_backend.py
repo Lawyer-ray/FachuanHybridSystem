@@ -261,7 +261,7 @@ class TestGatewayFallbackAndThinking:
 
         fb_ok = ModelFallback(
             TestModel(custom_output_text="来自备用通道的法务答复"),
-            fallback_on=lambda exc: gw_mod.should_fallback_error(exc),
+            fallback_on=gw_mod.should_fallback_error,
             sticky=True,
         )
         agent_429: Agent[None, str] = Agent(FunctionModel(_raise_429), capabilities=[fb_ok])
@@ -270,7 +270,7 @@ class TestGatewayFallbackAndThinking:
 
         fb_400 = ModelFallback(
             TestModel(custom_output_text="绝不应触发"),
-            fallback_on=lambda exc: gw_mod.should_fallback_error(exc),
+            fallback_on=gw_mod.should_fallback_error,
             sticky=True,
         )
         agent_400: Agent[None, str] = Agent(FunctionModel(_raise_400), capabilities=[fb_400])

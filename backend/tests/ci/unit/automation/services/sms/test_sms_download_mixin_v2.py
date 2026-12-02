@@ -794,7 +794,7 @@ class TestProcessDownloadingOrMatching:
         task = _make_task()
         mock_create.return_value = task
         sms = _make_sms(download_links=["http://x.com"])
-        result = mixin._process_downloading_or_matching(sms)
+        mixin._process_downloading_or_matching(sms)
         assert sms.status == "downloading"
         assert sms.scraper_task is task
 
@@ -805,7 +805,7 @@ class TestProcessDownloadingOrMatching:
         mixin = SMSDownloadMixin()
         mock_create.return_value = None
         sms = _make_sms(download_links=["http://x.com"])
-        result = mixin._process_downloading_or_matching(sms)
+        mixin._process_downloading_or_matching(sms)
         assert sms.status == "matching"
 
     def test_no_download_links_goes_to_matching(self):
@@ -813,7 +813,7 @@ class TestProcessDownloadingOrMatching:
 
         mixin = SMSDownloadMixin()
         sms = _make_sms(download_links=[])
-        result = mixin._process_downloading_or_matching(sms)
+        mixin._process_downloading_or_matching(sms)
         assert sms.status == "matching"
 
     @patch(f"{_MOD}.SMSDownloadMixin._create_download_task")

@@ -307,7 +307,6 @@ class PageTextExtractor:
             "cache_degenerate_pages": [],
         }
         with fitz.open(pdf_path) as doc:
-            total_pages = int(doc.page_count)
             # 抽样判定材料类别（只读首/中/尾几页）：写进 summary 让「这份为什么
             # 走了云端 / 为什么没坐标」可回溯，也供前端提示用。判定不改变下面
             # 的逐页决策——逐页才是真相，抽样只是为了给出一个可读标签。

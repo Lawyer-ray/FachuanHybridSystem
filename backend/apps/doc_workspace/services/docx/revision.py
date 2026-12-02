@@ -36,7 +36,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
 from .locate import span_in_paragraph
-from .text import run_has_complex_child, run_text, visible_text
+from .text import run_has_complex_child, run_text
 
 #: AI 落笔的修订署名。
 #:
@@ -196,7 +196,6 @@ def apply_revision(
     if not (replacement or "").strip():
         return RevisionResult(ok=False, reason="改写为空：如需删除请保留一个占位表述")
 
-    body = visible_text(paragraph)
     span = _span_of(paragraph, original)
     if span is None:
         return RevisionResult(ok=False, reason="本段内未找到原文片段（可能已被改写或跨段落）")
@@ -217,7 +216,6 @@ def apply_revision(
             )
 
     deleted_chars: list[str] = []
-    ins_touched = False
     anchor: Any | None = None
     stripped_runs: list[tuple[Any, Any]] = []
 
@@ -226,7 +224,6 @@ def apply_revision(
         local_end = min(end, tok.end) - tok.start
         whole = local_start == 0 and local_end == len(tok.text)
         if tok.in_ins:
-            ins_touched = True
             # 撤回别人刚插入的内容：不写删除痕迹（Word 行为）
             if not whole:
                 deleted_chars.append(tok.text[local_start:local_end])

@@ -573,7 +573,6 @@ class WeikeDocumentMixin:
             if _response_status(doc_resp) != 200:
                 continue
 
-            headers = _response_headers(doc_resp)
             doc_bytes = _response_body(doc_resp)
             if doc_bytes and len(doc_bytes) > 0:
                 return doc_bytes, filename

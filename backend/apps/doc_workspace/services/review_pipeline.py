@@ -127,12 +127,6 @@ def create_run(
     **为什么拆开**：一次审查要几十秒，同步 HTTP 会超时。而且律师需要先看到
     「正在审查」这个状态，而不是转圈 60 秒。
     """
-    from io import BytesIO
-
-    from docx import Document
-
-    from .docx.text import full_text
-
     code = playbook_service.normalise_jurisdiction(jurisdiction)
     book = playbook or playbook_service.resolve(contract_type=contract_type, stance=stance, jurisdiction=code)
     rules = playbook_service.snapshot_rules(book)
@@ -141,8 +135,6 @@ def create_run(
         raw_bytes = write_service.read_bytes(
             kind=kind, owner_id=owner_id, subpath=subpath, user=user, org_access=org_access
         )
-    text = full_text(Document(BytesIO(raw_bytes)))
-
     run = ReviewRun.objects.create(
         owner_kind=kind,
         owner_id=owner_id,

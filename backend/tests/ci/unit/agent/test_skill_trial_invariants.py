@@ -116,12 +116,15 @@ def _registered_tools() -> dict[str, Any]:
     与 ``test_tool_registration.py`` 对账用的是同一份注册表：``_t`` 是唯一注册口
     （裸 ``mcp.tool()`` 被 ``test_tool_annotations`` 禁掉了），所以它就是全集。
     """
-    mcp = None
     try:
         from mcp_server.server import mcp as _mcp
     except ImportError as exc:  # pragma: no cover - 裁剪过的环境里才有
         # 导入不出来就明说跳过，让第 2 层（前缀探针）顶上；**不能**静默当成通过。
         pytest.skip(f"mcp_server 不可导入，本层跳过（前缀探针层仍然生效）：{exc}")
+        # `pytest.skip()` 一定会抛 `Skipped`，这行运行不到；写出来只为让静态分析
+        # 看见「except 分支不会落到下面」，否则 CodeQL `py/uninitialized-local-variable`
+        # 会判 `_mcp` 可能未绑定（main 上曾因此挂着一条 error 级告警，卡住 Alerts gate）。
+        raise
     mcp = _mcp
     manager = getattr(mcp, "_tool_manager", None)
     tools = getattr(manager, "_tools", None)

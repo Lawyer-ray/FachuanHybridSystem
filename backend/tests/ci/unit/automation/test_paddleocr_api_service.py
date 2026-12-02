@@ -850,22 +850,18 @@ class TestExtractProgress:
         return engine
 
     def test_read_extract_progress(self):
-        engine = self._engine()
         payload = {"data": {"extractProgress": {"startTime": 1, "endTime": 2, "totalPages": 5, "extractedPages": 2}}}
         assert _read_extract_progress(payload) == (2, 5)
 
     def test_read_extract_progress_without_total(self):
-        engine = self._engine()
         payload = {"data": {"extractProgress": {"extractedPages": 3}}}
         assert _read_extract_progress(payload) == (3, None)
 
     def test_read_extract_progress_missing(self):
-        engine = self._engine()
         assert _read_extract_progress({"data": {"state": "running"}}) is None
         assert _read_extract_progress({}) is None
 
     def test_read_extract_progress_garbage(self):
-        engine = self._engine()
         assert _read_extract_progress({"data": {"extractProgress": {"extractedPages": "x"}}}) is None
 
     def test_on_progress_called_with_progress(self):

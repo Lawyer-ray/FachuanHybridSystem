@@ -149,7 +149,8 @@ class TestVerifyInboundOcrWiring:
         fill_calls = _patch_fill(monkeypatch, _ocr_result(text=BASELINE_TEXT))
         compare_calls = _patch_compare(monkeypatch)
 
-        run = run_service.verify_inbound(artifact=artifact, data=INBOUND_BYTES, file_name="回传件.pdf")
+        # 返回值不用：断言看的是下面两个注入桩的 call 记录
+        run_service.verify_inbound(artifact=artifact, data=INBOUND_BYTES, file_name="回传件.pdf")
 
         assert len(fill_calls) == 1
         assert fill_calls[0].data == INBOUND_BYTES

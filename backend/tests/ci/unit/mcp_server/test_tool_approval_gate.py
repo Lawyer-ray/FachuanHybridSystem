@@ -27,8 +27,8 @@ import pytest
 from django.core.cache import cache
 from pydantic import BaseModel
 
-import mcp_server.tool_approval_gate as gate_module
 from apps.agent.services.approval import RiskLevel, classify_risk
+from mcp_server import tool_approval_gate as gate_module
 from mcp_server.identity import request_authorization, request_session_id
 from mcp_server.tool_approval_gate import (
     GATE_ENV,

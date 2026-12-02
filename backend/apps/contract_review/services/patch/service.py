@@ -329,7 +329,8 @@ def _split_duplicates(
     for conflict in conflicts:
         if conflict.kind != "duplicate":
             continue
-        first, *rest = conflict.patch_ids
+        # 第一条留作本组代表（不参与去重），从第二条起逐条从 keep 里抹掉
+        rest = conflict.patch_ids[1:]
         for patch_id in rest:
             if patch_id in keep:
                 keep.remove(patch_id)

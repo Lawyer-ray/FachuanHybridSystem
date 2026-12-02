@@ -747,7 +747,7 @@ def build_model_and_fallback(plan: GatewayPlan, *, http_client: Any) -> tuple[An
             # on_model_request_error 里按当前失败的 ctx.model 精确归因。
             super().__init__(
                 *models,
-                fallback_on=lambda exc: should_fallback_error(exc),
+                fallback_on=should_fallback_error,
                 sticky=True,
             )
             self._provider_name = provider_name
