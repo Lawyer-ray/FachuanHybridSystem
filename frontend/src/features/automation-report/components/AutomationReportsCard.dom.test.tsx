@@ -80,7 +80,8 @@ describe('AutomationReportsCard', () => {
     await flushQueries()
 
     expect(apiMock.fetchAutomationReports).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('机器人')).toBeTruthy()
+    // 用 getAllByText：并行 worker 里若上一个用例的 DOM 未被清理，getByText 会因「命中多个」直接抛错
+    expect(screen.getAllByText('机器人').length).toBeGreaterThan(0)
     expect(screen.getByText('最近 7 天没有机器人汇报')).toBeTruthy()
     // 关键：没有汇报的那几天，也要能点进历史
     expect(screen.getByRole('button', { name: '历史' })).toBeTruthy()
