@@ -126,7 +126,7 @@ class TestCourtDocumentParties:
         pages = [
             "专项法律顾问聘用合同",
             "甲方：佛山市某某塑料制品有限公司",
-            "统一社会信用代码：91440606MAKBK5CQ5D",
+            "统一社会信用代码：91440606MAKBK5CQ5D",  # privacy-allow 虚构信用代码
             "乙方：北京金诚同达（广州）律师事务所",  # privacy-allow 本所名称
             "鉴于：甲方拟就江门市某某灯饰配件有限公司 拖欠 款项 之事宜",
         ]
