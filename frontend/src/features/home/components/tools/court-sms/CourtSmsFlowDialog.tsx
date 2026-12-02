@@ -341,7 +341,7 @@ export function CourtSmsFlowDialog({
       title={isMaterial ? '客户材料归档' : '收法院短信'}
       tone={dialogTone}
       headline={headline[dialogTone]}
-      subline={subline[dialogTone]}
+      subline={demoPrelude ? '短信已自动转发，服务器正在解析与归位' : subline[dialogTone]}
       wide={demoPrelude || tone === 'success' || tone === 'manual'}
       footer={
         <>

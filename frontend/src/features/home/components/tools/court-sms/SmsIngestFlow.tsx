@@ -254,7 +254,7 @@ export function SmsIngestFlow({
                     done
                       ? 'border-status-green bg-status-green text-white'
                       : active
-                        ? 'animate-pulse border-status-blue bg-status-blue-bg'
+                        ? 'border-status-blue bg-status-blue text-white ring-2 ring-status-blue/25'
                         : 'border-border bg-card',
                   )}
                 >
@@ -263,7 +263,7 @@ export function SmsIngestFlow({
                 <span
                   className={cn(
                     'whitespace-nowrap text-[10.5px] leading-none',
-                    done || active ? 'text-foreground' : 'text-muted-foreground',
+                    active ? 'font-medium text-status-blue' : done ? 'text-foreground' : 'text-muted-foreground',
                   )}
                 >
                   {label}
