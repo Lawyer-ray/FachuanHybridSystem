@@ -194,3 +194,29 @@ export function dispatchDemoSpaceAdvance(): void {
     // 忽略非浏览器环境异常
   }
 }
+
+/**
+ * 从 localStorage 的启动时间算出当前倒计时状态（胶囊与悬浮条共用同一份口径）。
+ *
+ * 为什么放这里而不是各自算：现场只有**一条**右下角控件（第 5095 演示栈），
+ * 数字与"是否超时"必须同源；两份实现迟早一个显示 -21:18、一个显示 04:55。
+ */
+export function countdownState(now: number = Date.now()): { remaining: number; started: boolean } {
+  let startedAt = 0
+  try {
+    startedAt = Number(window.localStorage.getItem(TIMER_STARTED_AT_KEY) || '0')
+  } catch {
+    startedAt = 0
+  }
+  if (!startedAt) return { remaining: DEMO_COUNTDOWN_SECONDS, started: false }
+  const elapsed = Math.floor((now - startedAt) / 1000)
+  return { remaining: DEMO_COUNTDOWN_SECONDS - elapsed, started: true }
+}
+
+export function resetCountdown(now: number = Date.now()): void {
+  try {
+    window.localStorage.setItem(TIMER_STARTED_AT_KEY, String(now))
+  } catch {
+    // 存储禁用：记不住就算了
+  }
+}

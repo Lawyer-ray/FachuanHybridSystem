@@ -14,6 +14,7 @@
  * 5. live 模式下收起态兼作「回演示台」小圆点，不干扰业务页面视觉。
  */
 
+import { isDemoStack } from './demo-mode'
 import { useEffect, useState } from 'react'
 
 import { Eye, EyeOff, Keyboard, RotateCcw, Timer } from 'lucide-react'
@@ -197,6 +198,10 @@ export function DemoCountdownOverlay() {
   }, [])
 
   const elapsedSeconds = startedAt === null ? 0 : Math.floor((nowMs - startedAt) / 1000)
+  // 演示栈（5095/5092）上右下角只留**一条**控件：数字由 ActsCapsule 画。
+  // 本组件仍然挂载并跑完所有 hooks（空格推进、首次交互启动都靠它），只是不再画自己那条。
+  const mergedIntoActor = isDemoStack()
+
   const remaining = DEMO_COUNTDOWN_SECONDS - elapsedSeconds
   const warn = remaining <= 30 && remaining > 10
   const urgent = remaining <= 10
@@ -261,6 +266,8 @@ export function DemoCountdownOverlay() {
       </div>
     )
   }
+
+  if (mergedIntoActor) return null
 
   return (
     <div

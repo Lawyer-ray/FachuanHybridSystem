@@ -125,7 +125,7 @@ export function DemoLivePage() {
     {
       id: 'archive',
       title: '归档工作台（特批 2 层）',
-      subtitle: '20 项诉讼归档清单、5 类真实归档产物（生成后必填项齐备）',
+      subtitle: '20 项清单模板 · 5 类真实归档产物可在工作台生成',
       badge: '20 项清单',
       href: `/projects/${ctx.contract_id}?demoSection=archive`,
       icon: 'archive',

@@ -11,10 +11,13 @@
  * 这种「存在但不可见」最难查，所以这里留一行把它钉死。
  */
 
-import { Gauge, MousePointerClick, Play, RotateCcw } from 'lucide-react'
+import { useEffect, useState } from 'react'
+
+import { Gauge, MousePointerClick, Play, RotateCcw, Timer } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
+import { DEMO_COUNTDOWN_SECONDS, countdownState, resetCountdown } from '../demo-mode'
 import type { ActorPhase } from './useActor'
 
 const SPEEDS = [0.75, 1, 1.5] as const
@@ -35,6 +38,17 @@ export interface ActsCapsuleProps {
 
 export function ActsCapsule(props: ActsCapsuleProps) {
   const { actNo, total, title, phase, note, speed, cursorHidden } = props
+  // 倒计时并进同一条：演示栈上原来有两条悬浮控件（胶囊 + 倒计时条），
+  // 视觉上很突兀。现在数字由这里画，DemoCountdownOverlay 只保留空格/启动逻辑不画条。
+  const [remaining, setRemaining] = useState(() => countdownState().remaining)
+  useEffect(() => {
+    const timer = window.setInterval(() => setRemaining(countdownState().remaining), 500)
+    return () => window.clearInterval(timer)
+  }, [])
+  const over = remaining <= 0
+  const mm = Math.floor(Math.abs(remaining) / 60)
+  const ss = Math.abs(remaining) % 60
+  const clock = `${over ? '-' : ''}${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
   const running = phase === 'running'
   const paused = phase === 'paused'
   const label = actNo <= 0 ? '开始演示' : running ? `演 ${actNo}/${total}…` : `下一幕 ${Math.min(actNo + 1, total)}/${total}`
@@ -67,6 +81,17 @@ export function ActsCapsule(props: ActsCapsuleProps) {
 
         <span className="max-w-[150px] truncate px-1 text-[11px] text-muted-foreground">{actNo > 0 ? title : '按一下开始'}</span>
 
+        <span
+          className={cn(
+            'inline-flex items-center gap-1 rounded-full px-2 py-1 font-mono text-[12px] font-semibold tabular-nums',
+            over ? 'bg-status-red/10 text-status-red' : remaining <= 30 ? 'bg-status-yellow/15 text-foreground' : 'text-muted-foreground',
+          )}
+          title={over ? '已超时（点旁边的 ↻ 重开计时）' : `剩余 ${clock}（总长 ${DEMO_COUNTDOWN_SECONDS / 60} 分）`}
+        >
+          <Timer className="size-3.5" aria-hidden />
+          {clock}
+        </span>
+
         <button
           type="button"
           onClick={() => props.onSpeed(SPEEDS[(SPEEDS.indexOf(speed as (typeof SPEEDS)[number]) + 1) % SPEEDS.length] ?? 1)}
@@ -92,7 +117,7 @@ export function ActsCapsule(props: ActsCapsuleProps) {
 
         <button
           type="button"
-          onClick={props.onRestart}
+          onClick={() => { resetCountdown(); props.onRestart() }}
           className="inline-flex size-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
           title="回到第一幕之前"
           aria-label="重来"
