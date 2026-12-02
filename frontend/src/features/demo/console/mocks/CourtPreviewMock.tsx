@@ -44,7 +44,7 @@ function groupFields(fields: { label: string; value: string }[]) {
   const used = new Set([...caseInfo, ...parties, ...claims].map((f) => f.label))
   const rest = fields.filter((f) => !used.has(f.label))
   return [
-    { title: '一、案件基本信息（_step1 / _step3 / _step5）', items: [...caseInfo, ...rest] },
+    { title: '一、案件基本信息', items: [...caseInfo, ...rest] },
     { title: '二、诉讼标的与费用核算', items: claims },
     { title: '三、原被告（法人）与执业律师代理人信息（同意电子送达：是）', items: parties },
   ].filter((g) => g.items.length > 0)
@@ -123,7 +123,7 @@ export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
         {/* 与 _step4_upload_materials 严格对齐的 6 个上传槽位 */}
         <section>
           <div className="mb-1 flex items-center gap-2 border-l-2 border-foreground/50 pl-2 text-[11.5px] font-semibold text-foreground">
-            <span>四、已上传诉讼材料（_step4_upload_materials · 6 槽位）</span>
+            <span title="1:1 对应真实脚本 _step4_upload_materials 的 6 个槽位">四、已上传诉讼材料（6 个槽位）</span>
             <span className="font-mono text-[10.5px] font-normal text-status-green">6/6 已上传</span>
           </div>
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -148,7 +148,7 @@ export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
         <div className="flex items-center gap-2 rounded-[6px] border border-border bg-zinc-950 px-3 py-1.5 font-mono text-[11px] text-emerald-300">
           <Terminal className="size-3.5 shrink-0" aria-hidden />
           <span className="truncate">
-            [playwright_filing] _step6_preview_submit: 立案流程执行完成（已到预览页，未提交）
+            立案流程执行完成（已到预览页，未提交）
           </span>
         </div>
       </div>
