@@ -154,7 +154,7 @@ def test_one_engine_failure_does_not_break_the_other(tmp_path: Path) -> None:
 
     outcome = runner.run_dual_engine(
         pdf,
-        engine_factories={runner.ENGINE_MINERU: lambda: _FakeMineru(), runner.ENGINE_PADDLEOCR_VL: _boom},
+        engine_factories={runner.ENGINE_MINERU: _FakeMineru, runner.ENGINE_PADDLEOCR_VL: _boom},
     )
 
     assert sorted(outcome.engine_pages[runner.ENGINE_MINERU]) == [1, 2, 3]
@@ -178,7 +178,7 @@ def test_engine_error_message_is_sanitized(tmp_path: Path) -> None:
 
     outcome = runner.run_dual_engine(
         pdf,
-        engine_factories={runner.ENGINE_MINERU: _boom, runner.ENGINE_PADDLEOCR_VL: lambda: _FakeVL()},
+        engine_factories={runner.ENGINE_MINERU: _boom, runner.ENGINE_PADDLEOCR_VL: _FakeVL},
     )
 
     error = outcome.summary["dual_engine"]["engines"][runner.ENGINE_MINERU]["error"]
@@ -303,7 +303,7 @@ def test_single_engine_never_reports_disagreements(tmp_path: Path) -> None:
     """只给一个引擎也能跑，但没有「分歧」这个概念（可比引擎不足 2 个）。"""
     pdf = _make_pdf(tmp_path / "sample.pdf", 2)
 
-    outcome = runner.run_dual_engine(pdf, engine_factories={runner.ENGINE_MINERU: lambda: _FakeMineru()})
+    outcome = runner.run_dual_engine(pdf, engine_factories={runner.ENGINE_MINERU: _FakeMineru})
 
     assert sorted(outcome.engine_pages[runner.ENGINE_MINERU]) == [1, 2]
     assert outcome.disagreements == []
@@ -326,7 +326,7 @@ def test_runner_reads_no_configuration(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.setenv("PDF_SPLIT_DUAL_ENGINE_PAGES", "1")
     pdf = _make_pdf(tmp_path / "sample.pdf", 2)
 
-    outcome = runner.run_dual_engine(pdf, engine_factories={runner.ENGINE_MINERU: lambda: _FakeMineru()})
+    outcome = runner.run_dual_engine(pdf, engine_factories={runner.ENGINE_MINERU: _FakeMineru})
 
     assert sorted(outcome.engine_pages[runner.ENGINE_MINERU]) == [1, 2]
 

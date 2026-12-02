@@ -565,26 +565,23 @@ def create_file(
     if not name.lower().endswith(".docx"):
         name = f"{name}.docx"
 
-    if raw_docx is not None:
-        # 起草链路：成稿已经是渲染好的 docx（模板骨架 + 填好的槽），不能再拆成段落
-        paragraphs = []
-        heading_flags = []
-    elif not paragraphs:
-        blocks: list[tuple[str, str]] = []
-        for chunk in (markdown or "").split("\n\n"):
-            text = chunk.strip()
-            if not text:
-                continue
-            if text.startswith("#"):
-                level = len(text) - len(text.lstrip("#"))
-                blocks.append(("heading", text.lstrip("# ").strip() or "（无标题）"))
-                del level
-            else:
-                blocks.append(("body", text))
-        paragraphs = [t for _kind, t in blocks]
-        heading_flags = [k == "heading" for k, _t in blocks]
-    else:
-        heading_flags = [False] * len(paragraphs)
+    # 只有「按段落写」的路径才需要 paragraphs/heading_flags：起草链路（raw_docx 非空）的
+    # 成稿已经是渲染好的 docx（模板骨架 + 填好的槽），既不需要也不允许再拆成段落。
+    if raw_docx is None:
+        if not paragraphs:
+            blocks: list[tuple[str, str]] = []
+            for chunk in (markdown or "").split("\n\n"):
+                text = chunk.strip()
+                if not text:
+                    continue
+                if text.startswith("#"):
+                    blocks.append(("heading", text.lstrip("# ").strip() or "（无标题）"))
+                else:
+                    blocks.append(("body", text))
+            paragraphs = [t for _kind, t in blocks]
+            heading_flags = [k == "heading" for k, _t in blocks]
+        else:
+            heading_flags = [False] * len(paragraphs)
 
     if raw_docx is not None:
         buffer = BytesIO(raw_docx)

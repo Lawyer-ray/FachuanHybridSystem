@@ -9,9 +9,52 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+#: 固定时间戳：断言只看「有值/无值」，不用真实 now() 让失败不可复现。
+_NOW = datetime(2026, 12, 2, 10, 0, 0)
+
+
+def _sms(**overrides: Any) -> SimpleNamespace:
+    """一条「长得像 model」的短信对象（不落库、不连库）。
+
+    **这里的键集必须与 `from_model` 实际读的属性同步。** 两个 schema 的
+    `from_model` 读的是 model 属性而不是 dict key，所以模型加字段而这里漏加时，
+    症状不是断言失败，而是 `AttributeError: 'types.SimpleNamespace' object has no
+    attribute '...'` —— 2026-12-02 就因 `source_channel` / `sender` / `device_mark`
+    三个来源溯源字段漏加，让 CI 的 `backend-unit-coverage` 连红两次（5 条用例）。
+
+    改 `apps/automation/schemas/court_sms.py` 的 `from_model` 新增读取属性时，
+    同步在这里补默认值；用例只写自己关心的差异项（`**overrides`）。
+    """
+    base: dict[str, Any] = {
+        # CourtSMSDetailOut.from_model 读到的全部属性
+        "id": 1,
+        "content": "test content",
+        "received_at": _NOW,
+        "source_channel": "court_sms",
+        "sender": "",
+        "device_mark": "",
+        "sms_type": None,
+        "download_links": [],
+        "case_numbers": [],
+        "party_names": [],
+        "status": "completed",
+        "error_message": None,
+        "retry_count": 0,
+        "scraper_task": None,
+        "case": None,
+        "feishu_sent_at": None,
+        "feishu_error": None,
+        "notification_results": None,
+        "created_at": _NOW,
+        "updated_at": _NOW,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
 
 
 class TestCourtSMSSubmitIn:
@@ -74,52 +117,47 @@ class TestCourtSMSDetailOutFromModel:
     def test_from_model_basic(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSDetailOut
 
-        obj = SimpleNamespace(
-            id=1,
-            content="test content",
-            received_at=datetime.now(),
-            sms_type="document",
-            download_links=[],
-            case_numbers=[],
-            party_names=[],
-            status="completed",
-            error_message=None,
-            retry_count=0,
-            scraper_task=None,
-            case=None,
-            feishu_sent_at=None,
-            notification_results=None,
-            feishu_error=None,
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
-        )
+        obj = _sms(id=1, sms_type="document")
         with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
             MockSvc.return_value.collect.return_value = []
             result = CourtSMSDetailOut.from_model(obj)
             assert result.id == 1
             assert result.case is None
 
+    def test_from_model_carries_provenance(self) -> None:
+        """来源溯源三字段必须透传（漏一个就是这条路 500）。"""
+        from apps.automation.schemas.court_sms import CourtSMSDetailOut
+
+        obj = _sms(source_channel="device_forwarder", sender="10690000", device_mark="mi-14")
+        with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
+            MockSvc.return_value.collect.return_value = []
+            result = CourtSMSDetailOut.from_model(obj)
+            assert result.source_channel == "device_forwarder"
+            assert result.sender == "10690000"
+            assert result.device_mark == "mi-14"
+
+    def test_from_model_blank_provenance_becomes_none(self) -> None:
+        """model 存的是空串（CharField default=""），对外必须是 null（前端判空只认 null）。"""
+        from apps.automation.schemas.court_sms import CourtSMSDetailOut
+
+        obj = _sms(source_channel="", sender="", device_mark="")
+        with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
+            MockSvc.return_value.collect.return_value = []
+            result = CourtSMSDetailOut.from_model(obj)
+            assert result.source_channel is None
+            assert result.sender is None
+            assert result.device_mark is None
+
     def test_from_model_with_case(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSDetailOut
 
-        obj = SimpleNamespace(
+        obj = _sms(
             id=2,
             content="test",
-            received_at=datetime.now(),
-            sms_type=None,
-            download_links=[],
-            case_numbers=[],
-            party_names=[],
             status="pending",
-            error_message=None,
             retry_count=1,
-            scraper_task=None,
             case=SimpleNamespace(id=10, name="Test Case"),
-            feishu_sent_at=datetime.now(),
-            notification_results=None,
-            feishu_error=None,
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
+            feishu_sent_at=_NOW,
         )
         with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
             MockSvc.return_value.collect.return_value = []
@@ -132,17 +170,7 @@ class TestCourtSMSListOutFromModel:
     def test_short_content(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSListOut
 
-        obj = SimpleNamespace(
-            id=1,
-            content="short",
-            received_at=datetime.now(),
-            sms_type=None,
-            status="completed",
-            case=None,
-            feishu_sent_at=None,
-            notification_results=None,
-            created_at=datetime.now(),
-        )
+        obj = _sms(id=1, content="short")
         with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
             MockSvc.return_value.has_any_references.return_value = False
             result = CourtSMSListOut.from_model(obj)
@@ -151,16 +179,11 @@ class TestCourtSMSListOutFromModel:
     def test_long_content_truncated(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSListOut
 
-        obj = SimpleNamespace(
+        obj = _sms(
             id=1,
             content="x" * 150,
-            received_at=datetime.now(),
-            sms_type=None,
-            status="completed",
             case=SimpleNamespace(id=1, name="Case"),
-            feishu_sent_at=datetime.now(),
-            notification_results=None,
-            created_at=datetime.now(),
+            feishu_sent_at=_NOW,
         )
         with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
             MockSvc.return_value.has_any_references.return_value = True
@@ -168,20 +191,21 @@ class TestCourtSMSListOutFromModel:
             assert len(result.content) < 150
             assert result.has_documents is True
 
+    def test_list_carries_provenance(self) -> None:
+        """列表项也要给出来源通道与发送方：弹窗靠它区分「网页提交 / 手机转发」。"""
+        from apps.automation.schemas.court_sms import CourtSMSListOut
+
+        obj = _sms(source_channel="device_forwarder", sender="10690000")
+        with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
+            MockSvc.return_value.has_any_references.return_value = False
+            result = CourtSMSListOut.from_model(obj)
+            assert result.source_channel == "device_forwarder"
+            assert result.sender == "10690000"
+
     def test_feishu_sent_from_notification_results(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSListOut
 
-        obj = SimpleNamespace(
-            id=1,
-            content="test",
-            received_at=datetime.now(),
-            sms_type=None,
-            status="completed",
-            case=None,
-            feishu_sent_at=None,
-            notification_results={"feishu": {"success": True}},
-            created_at=datetime.now(),
-        )
+        obj = _sms(id=1, content="test", notification_results={"feishu": {"success": True}})
         with patch("apps.automation.schemas.court_sms.CourtSMSDocumentReferenceService") as MockSvc:
             MockSvc.return_value.has_any_references.return_value = False
             result = CourtSMSListOut.from_model(obj)

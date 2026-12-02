@@ -34,9 +34,8 @@ def _extract_credit_code(text: str) -> str | None:
         if not any(ch.isalpha() for ch in code):
             continue
         # 排除身份证号：如果编码附近有"身份证"关键词，跳过
-        # 计算编码在文本中的位置
+        # 只需编码的起点：下面只取它前面 20 个字符做上下文
         start_pos = fallback_match.start()
-        end_pos = fallback_match.end()
         # 检查前面 20 个字符内是否有"身份证"
         context_before = text[max(0, start_pos - 20) : start_pos].lower()
         if "身份证" in context_before:

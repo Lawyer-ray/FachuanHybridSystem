@@ -146,7 +146,7 @@ def pi_acquire_kwargs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("apps.agent.backends.pi_backend.chat_pool.get_pool", fake_get_pool)
     monkeypatch.setattr("apps.agent.backends.pi_backend.chat_pool._resolve_model", fake_model)
     monkeypatch.setattr("apps.agent.backends.pi_backend.stream_events", fake_stream)
-    monkeypatch.setattr("apps.agent.backends.pi_backend.get_live_registry", lambda: _FakeLiveRegistry())
+    monkeypatch.setattr("apps.agent.backends.pi_backend.get_live_registry", _FakeLiveRegistry)
     monkeypatch.setattr("apps.agent.backends.pi_backend.register_live_route", lambda *a, **k: None)
     monkeypatch.setattr("apps.agent.backends.pi_backend.unregister_live_route", lambda *a, **k: None)
     return pool.kwargs

@@ -103,7 +103,8 @@ class GsxtReportTaskInline(admin.TabularInline[Any]):  # type: ignore[type-arg] 
         change: bool,
     ) -> None:
         """保存表单集，使用端口处理报告上传。"""
-        instances = formset.save(commit=False)
+        # 返回值不用：下面逐行从 `form.instance` 取待上传的报告，不走返回的实例列表。
+        formset.save(commit=False)
         admin_service = _get_admin_service()
 
         for f in formset.forms:

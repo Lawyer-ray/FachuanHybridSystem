@@ -602,6 +602,7 @@ class OpenAICompatibleBackend:
             fallbacks = self._fallback_models_for(model)
             if not fallbacks:
                 raise
+            last_error: Exception | None = None
             for candidate in fallbacks:
                 logger.warning(
                     "主模型失败，按 fallback_models 重试: %s → %s（原因 %s）",
@@ -615,8 +616,14 @@ class OpenAICompatibleBackend:
                     # 备选模型也按同一判定：不可重试（400 / 429 / 鉴权）立即抛，不把整条链打完。
                     if not gateway_profile.is_retryable(candidate_error):
                         raise
+                    last_error = candidate_error
                     continue
-            raise
+            # 链走完仍无结果：抛**最后一个**候选的真实错误。原来的裸 `raise` 到这里已经没有
+            # 活动异常，会变成 `RuntimeError: No active exception to re-raise`，把 5xx/超时的
+            # 原始原因整条丢掉（CodeQL py/mixed-returns 也报在这一行）。
+            if last_error is not None:
+                raise last_error
+            raise RuntimeError("fallback 链为空：未尝试任何候选模型")
 
     def _chat_primary(
         self,
@@ -737,6 +744,7 @@ class OpenAICompatibleBackend:
             fallbacks = self._fallback_models_for(model)
             if not fallbacks:
                 raise
+            last_error: Exception | None = None
             for candidate in fallbacks:
                 logger.warning(
                     "主模型失败，按 fallback_models 重试: %s → %s（原因 %s）",
@@ -749,8 +757,13 @@ class OpenAICompatibleBackend:
                 except gateway_profile.RETRYABLE_EXCEPTIONS as candidate_error:
                     if not gateway_profile.is_retryable(candidate_error):
                         raise
+                    last_error = candidate_error
                     continue
-            raise
+            # 同 `chat()`：链走完必须抛最后一个候选的真实错误，而不是裸 `raise`
+            # （那会变成 `RuntimeError: No active exception to re-raise`）。
+            if last_error is not None:
+                raise last_error
+            raise RuntimeError("fallback 链为空：未尝试任何候选模型")
 
     async def _achat_primary(
         self,

@@ -71,7 +71,9 @@ class Command(BaseCommand):
             f"立场 {options['stance']} | {len(text)} 字"
         )
         if options["no_foreign_law"]:
-            foreign_law.register_verifier(lambda citation, *, country_code: _skipped(citation))
+            # 直接传函数：`_skipped` 用 `**_ignored` 吃掉协议里的 `country_code` 关键字参数，
+            # 不必再包一层 lambda（CodeQL py/unnecessary-lambda）。
+            foreign_law.register_verifier(_skipped)
         try:
             run = review_pipeline.run_review(
                 kind=options["kind"],
@@ -135,7 +137,7 @@ class Command(BaseCommand):
         self.stdout.write(f"  {summary.get('gates')}")
 
 
-def _skipped(citation: Any) -> Any:
+def _skipped(citation: Any, **_ignored: Any) -> Any:
     return foreign_law.CitationEvidence(citation=citation, status=foreign_law.STATUS_SKIPPED, reason="--no-foreign-law")
 
 

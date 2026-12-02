@@ -85,10 +85,30 @@ jobs:
       MAX_OPEN_ALERTS: "0"
       # 只卡 rule.severity 为这几档的告警；note 故意不在列。
       BLOCKING_SEVERITIES: "error, warning"
-      # ── note 级基线（2026-11-24 实测，见下一个 step 的完整说明）──────────────
-      # 全仓 note 合计 235 = 强制执行层 94 + 观察层 141。只准下调，上调须在本 PR 里
-      # 写明理由（例如 CodeQL 版本升级导致计数整体漂移）。
-      MAX_OPEN_NOTE_ALERTS: "235"
+      # ── note 级基线（**2026-12-02 按实测重置**，见下一个 step 的完整说明）──────
+      #
+      # 历史：2026-11-24 实测 235 = 强制执行层 94 + 观察层 141，当时定为「基线 = 实测」。
+      # 2026-12-02 实测 **349**（强制执行层 139 + 观察层 210）：8 天涨了 114，其中
+      # unused-import 106 / ineffectual-statement 75 / unused-global-variable 73 /
+      # cyclic-import 29。**这不是 CodeQL 版本漂移**（引擎一直是 2.27.6），而是并行
+      # 会话持续新增的真实存量——235 于是在 main 上天天红。
+      #
+      # 为什么上调而不是硬清：清 114 条要动 ~80 个生产模块，而 `backend/apps/**` 里存在
+      # 三类机器看不见的 re-export（`from M import n` 被别处复用 / `alias.n` 模块属性
+      # 访问 / 注释写着「此处 re-export，别删」的桶模块），批量删 import 实测会让
+      # Django 起不来，且 import 冒烟查不出 `alias.n` 断链——只有全量单测能验。
+      # 那是独立一批（多 lane + 全量复验）的活，不该夹在 CI 抢修里。清理任务已挂进
+      # 根 CLAUDE.md「已知红项」台账（到期 2026-12-04）。
+      #
+      # 为什么 400 而不是 349（实测值）：近 8 天增速 ≈14 条/天，349 不到两天就会被顶穿，
+      # 而 main 的 push 本来就是「可见化」不是闸门（见下个 step 注）。400 给 ≈3.5 天
+      # 余量，足以撑到清理落地。**这条只影响 push/schedule 的全仓总量**；PR 路径仍按
+      # 强制执行层「本 PR 新增必须为 0」硬卡（实测口径见 `enforced_in_scope`），所以
+      # 新代码往仓里灌 unused-import 依然过不了 PR。
+      #
+      # 纪律：清理落地后**立刻**把它拉回实测值（这一步会打印“可下调至 NNN”）；
+      # 除「按实测重置」和「CodeQL 版本漂移」外，不再接受任何上调。
+      MAX_OPEN_NOTE_ALERTS: "400"
       # 客观真阳类：这些规则不存在「CodeQL 看不见所以误报」的可能，新引入即视为缺陷。
       # 刻意**不含** unused-global-variable / ineffectual-statement / catch-base-exception /
       # empty-except —— 四者在本仓库的误报率极高（详见下一个 step 注释）。

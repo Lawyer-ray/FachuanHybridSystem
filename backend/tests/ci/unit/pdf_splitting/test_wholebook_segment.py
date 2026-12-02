@@ -73,7 +73,7 @@ def stub_wholebook(monkeypatch: pytest.MonkeyPatch) -> Any:
     """把整本检测器换成桩（策略层用真类，只是不真调 LLM）。"""
 
     def _install(detector: _Detector) -> _Detector:
-        import apps.pdf_splitting.services.split.wholebook_segment_detector as module
+        from apps.pdf_splitting.services.split import wholebook_segment_detector as module
 
         monkeypatch.setattr(module, "WholeBookSegmentDetector", lambda *a, **k: detector)
         return detector

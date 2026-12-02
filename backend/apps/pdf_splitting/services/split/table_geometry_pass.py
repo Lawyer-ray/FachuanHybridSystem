@@ -1150,7 +1150,7 @@ def _page_reason_counts(artifact: dict[str, Any], *, processed: set[int]) -> dic
         if not skipped:
             continue
         # 取版面下标最小的那个块的 reason：同一页两块可能原因不同，页级只记最靠前的一条
-        first_block = min(skipped, key=lambda item: _block_sort_key(item))
+        first_block = min(skipped, key=_block_sort_key)
         counts[skipped[first_block]] += 1
     return dict(sorted(counts.items()))
 

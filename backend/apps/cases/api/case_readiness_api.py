@@ -58,7 +58,8 @@ def case_material_status(request: HttpRequest, case_id: int) -> Any:  # pragma: 
     返回每类材料的 ok/stale/miss/na 状态与齐备计数。
     律师最常问的是「这件能不能递」，所以单独给 `ready`（只看 miss，stale 不阻塞）。
     """
-    ctx = get_request_access_context(request)  # 非法用户直接 401/403
+    # 返回值不用：这一行只为触发鉴权（非法用户直接 401/403）。
+    get_request_access_context(request)
     _ensure_case_access(request, case_id)
     # 槽位按案件当前阶段自动选：一审问「合同/借据/流水/催收」，
     # 二审问「一审判决书/上诉状/答辩状/一审卷宗」。两套不可混用，

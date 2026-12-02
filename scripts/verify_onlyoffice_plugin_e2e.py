@@ -150,6 +150,60 @@ HARNESS_HTML = """<!doctype html>
 """
 
 
+#: 只允许回写「本机 DS」：DS 容器默认把结果放在自己的 80 端口缓存目录里，
+#: 宿主经 published 端口可达，所以地址形态只有这一种白名单形态。
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _loopback_download_url(raw: str) -> str | None:
+    """把回调体里的 `url` 收窄成「只可能指向本机 DS」的下载地址；不合规返回 None。
+
+    ## 为什么需要这一层
+
+    回调体来自**外部服务**（DS）的 POST，里面的 `url` 是可控字符串，直接喂给 httpx
+    就是 SSRF。四道约束缺一不可：
+
+    1. scheme 只允许 `http`（本机 DS 不开 TLS，放开 https 只扩大攻击面）；
+    2. host 必须是回环字面量（`127.0.0.1` / `localhost` / `::1`）；
+    3. 不许带 userinfo（把账号段插在主机名之前的混淆写法：解析出来的 hostname 已经
+       不是回环字面量，会被第 2 条拦住，显式拒绝只是不让它显得「像过了」）；
+    4. path 必须以 `/` 开头（相对地址一律不重建成绝对 URL）。
+
+    端口缺省时补 `80`（与 httpx 自身行为一致）—— DS 在容器里回给自己的地址常常是
+    `http://127.0.0.1/cache/...` 这种省略端口的形态，拒绝它会直接让 harness 收不到产物。
+
+    ## 真正的漏洞在下一行，而不在这个校验
+
+    旧实现在回环校验之后仍然用 `follow_redirects=True` 取文件：只要 DS（或任何能看到
+    回调地址的一方）回一个 302 指向外部主机，请求就跟着出去了，回环白名单被整体绕过。
+    所以调用点必须 `follow_redirects=False`，并把 3xx 显性打出来。
+
+    ## 与 CodeQL 的关系
+
+    CodeQL `py/full-ssrf` **不认这种白名单校验**（2026-12-02 实测：加了回环校验仍报
+    error 级告警）。本仓对该告警按「dev-only 脚本 + 回环白名单 + 不跟随重定向」在
+    Security tab 登记豁免；不要为了消警把它改成与常量 URL 无关的写法——那只会让这段
+    代码读起来更难验证。
+    """
+    try:
+        parts = urlsplit(raw)
+        port = parts.port  # 非法端口（非数字 / 超范围）在这里抛 ValueError
+    except ValueError:
+        return None
+    if parts.scheme != "http":
+        return None
+    host = (parts.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        return None
+    if parts.username is not None or parts.password is not None:
+        return None
+    if not parts.path.startswith("/"):
+        return None
+    host_literal = f"[{host}]" if ":" in host else host
+    query = f"?{parts.query}" if parts.query else ""
+    return f"http://{host_literal}:{port if port is not None else 80}{parts.path}{query}"
+
+
 class _Handler(BaseHTTPRequestHandler):
     docx_bytes = b""
     config: dict[str, Any] = {}
@@ -219,17 +273,23 @@ class _Handler(BaseHTTPRequestHandler):
             if url and self.out_path is not None:
                 import httpx
 
-                # DS 在容器里给的 url 可能是 127.0.0.1，宿主能直连。
-                # 只允许回环地址：这个 url 来自外部服务的回调体，不校验就是 SSRF
-                # （CodeQL py/full-ssrf）。本脚本的验收对象就是本机 DS，回环够用。
-                host = (urlsplit(url).hostname or "").lower()
-                if host not in {"127.0.0.1", "localhost", "::1"}:
-                    print(f"[callback] 拒绝下载非回环地址: {url}", flush=True)
+                # 本脚本的验收对象就是本机 DS，回环白名单够用；重定向一律不跟
+                # （旧实现 follow_redirects=True 会把回环校验绕过去，详见
+                # `_loopback_download_url` 的注释）。
+                target = _loopback_download_url(url)
+                if target is None:
+                    print(f"[callback] 拒绝下载非回环/非 http 地址: {url}", flush=True)
                 else:
-                    resp = httpx.get(url, timeout=60, trust_env=False, follow_redirects=True)
-                    resp.raise_for_status()
-                    self.out_path.write_bytes(resp.content)
-                    print(f"[callback] saved {len(resp.content)} bytes -> {self.out_path}", flush=True)
+                    resp = httpx.get(target, timeout=60, trust_env=False, follow_redirects=False)
+                    if resp.is_redirect:
+                        print(
+                            f"[callback] 拒绝跟随重定向（需人工确认是否放宽）: {resp.headers.get('location')}",
+                            flush=True,
+                        )
+                    else:
+                        resp.raise_for_status()
+                        self.out_path.write_bytes(resp.content)
+                        print(f"[callback] saved {len(resp.content)} bytes -> {self.out_path}", flush=True)
         self._send(200, b'{"error":0}', "application/json")
 
 

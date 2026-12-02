@@ -120,12 +120,42 @@ def _template_of(node: ast.expr, constants: dict[str, str]) -> tuple[str, str]:
     return "dynamic", ast.unparse(node)
 
 
+def _external_http_client_names(tree: ast.AST) -> set[str]:
+    """``with httpx.Client(...) as client:`` / ``AsyncClient`` 绑定的局部名。
+
+    这些是打**外部站点**（元宝、法院搜索页……）的 httpx 客户端，不是后端
+    ``FachuanClient``，不参与「路径必须存在于自家 OpenAPI」的契约。
+
+    为什么必须排除（2026-12-02 实测）：``web_search._yb_fetch`` 里的
+    ``with httpx.Client(...) as client:`` + ``client.get(f"{_YB_SEARCH_URL}?{query}")``
+    被本契约把路径静态求值成 ``{}?{}``，报「后端不存在该端点」——一个真实存在的
+    端点被误判成漂移，契约红而代码无辜。把口子按「接收者是谁」而非「变量叫什么」
+    收窄，才不会再被下一个同名局部变量撞一次。
+    """
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.With):
+            continue
+        for item in node.items:
+            ctor = item.context_expr
+            if not isinstance(ctor, ast.Call):
+                continue
+            func = ctor.func
+            ctor_name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if ctor_name not in {"Client", "AsyncClient"}:
+                continue
+            if isinstance(item.optional_vars, ast.Name):
+                names.add(item.optional_vars.id)
+    return names
+
+
 def _extract_calls() -> Extraction:
     """AST 全量扫描 tools/**，提取每一处 client.<verb>(path) 调用。"""
     result = Extraction()
     for path in sorted(_MCP_TOOLS.glob("**/*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         constants = _module_str_constants(tree)
+        external_clients = _external_http_client_names(tree)
         rel = str(path.relative_to(_BACKEND / "mcp_server"))
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -133,6 +163,8 @@ def _extract_calls() -> Extraction:
             if node.func.attr not in _VERBS:
                 continue
             if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "client"):
+                continue
+            if node.func.value.id in external_clients:
                 continue
             arg: ast.expr | None = node.args[0] if node.args else None
             if arg is None:
