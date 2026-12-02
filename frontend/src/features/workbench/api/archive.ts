@@ -95,6 +95,40 @@ export async function syncCaseMaterials(contractId: number): Promise<ArchiveSync
     .json<ArchiveSyncResult>()
 }
 
+/**
+ * 重置并重新同步案件材料（admin「重置并重新同步案件材料」的同名端点）。
+ *
+ * 与 `syncCaseMaterials` 的差别：它先清掉按案件材料同步进来的旧条目再整批重建，
+ * 用来收拾「同步规则改过 / 案件材料删过」之后堆出来的僵尸条目。代价是重扫一遍，
+ * 所以放在「更多」菜单里，不做成常驻按钮。
+ */
+export async function resetAndResyncCaseMaterials(contractId: number): Promise<ArchiveSyncResult> {
+  return contractFolderApi
+    .post(`${contractId}/archive/reset-and-resync`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<ArchiveSyncResult>()
+}
+
+/** 监督卡自动检测的回执：`found` 才是判据，`error` 只是原因 */
+export interface SupervisionCardResult {
+  success: boolean
+  found: boolean
+  page_number: number | null
+  material_id: number | null
+  error: string | null
+}
+
+/**
+ * 检测并提取「办案质量监督卡」（与 admin 的同名动作同一个服务）。
+ *
+ * 这一项在清单里是**必填**、且只能从合同 PDF 末页里认出来——没有这个入口，
+ * 律师就得回后台点一下再刷新，而工作台本身已经能做完其余全部步骤。
+ */
+export async function detectSupervisionCard(contractId: number): Promise<SupervisionCardResult> {
+  return contractFolderApi
+    .post(`${contractId}/archive/detect-supervision-card`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<SupervisionCardResult>()
+}
+
 /** 把所有非 A4 的 PDF 页面缩放到 A4（打印/入卷规范） */
 export async function scaleArchiveToA4(contractId: number): Promise<ArchiveScaleResult> {
   return contractFolderApi

@@ -15,6 +15,7 @@ from apps.contracts.schemas.archive_schemas import (
     ChecklistOut,
     ClearAllOut,
     ConfirmArchiveOut,
+    DetectSupervisionCardOut,
     GenerateArchiveFolderOut,
     LearnRulesOut,
     MoveIn,
@@ -207,6 +208,30 @@ async def reset_and_resync_case_materials(request: HttpRequest, contract_id: int
         success=True,
         synced_count=synced_count,
         message=f"重置并重新同步完成，{synced_count} 个文件",
+    )
+
+
+@router.post("/{contract_id}/archive/detect-supervision-card", response=DetectSupervisionCardOut)
+async def detect_supervision_card(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
+    """检测并提取办案质量监督卡（把合同 PDF 里那一页归入「办案质量监督卡」归档项）
+
+    与 admin 的同名动作同一个服务（`SupervisionCardExtractor`）：
+    前端工作台原先只在这一项上挂一句「可从监督卡自动识别（在后台执行）」，
+    等于把律师赶回后台点一下——这就是补的那个端点。
+    """
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from apps.contracts.services.archive import SupervisionCardExtractor
+
+    result = await sync_to_async(SupervisionCardExtractor().detect_and_extract)(contract)
+    return DetectSupervisionCardOut(
+        success=True,
+        found=bool(result.get("found")),
+        page_number=result.get("page_number"),
+        material_id=result.get("material_id"),
+        error=result.get("error"),
     )
 
 

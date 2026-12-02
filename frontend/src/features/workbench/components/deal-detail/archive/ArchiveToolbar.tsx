@@ -33,6 +33,7 @@ export function ArchiveToolbar({
   canSubmitOA,
   oaRunning,
   onSyncCaseMaterials,
+  onResetResync,
   onScaleA4,
   onLearnRules,
   onOpenOA,
@@ -48,6 +49,8 @@ export function ArchiveToolbar({
   /** OA 会话还在跑（提交中 / 轮询中）：按钮转圈并禁用，允许再点会建出第二个会话 */
   oaRunning: boolean
   onSyncCaseMaterials: () => void
+  /** 重置并重新同步：清掉按案件材料同步的旧条目再整批重建（admin 同名动作） */
+  onResetResync: () => void
   onScaleA4: () => void
   onLearnRules: () => void
   onOpenOA: () => void
@@ -94,6 +97,9 @@ export function ArchiveToolbar({
           </DropdownMenuLabel>
           <MenuItem running={busy === 'sync'} onClick={onSyncCaseMaterials}>
             同步案件材料
+          </MenuItem>
+          <MenuItem running={busy === 'reset-resync'} onClick={onResetResync}>
+            重置并重新同步
           </MenuItem>
           <MenuItem running={busy === 'a4'} onClick={onScaleA4}>
             A4 缩放

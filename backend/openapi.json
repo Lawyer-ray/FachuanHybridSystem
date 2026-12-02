@@ -8547,7 +8547,7 @@
             }
           }
         },
-        "description": "首页「待认领款项」模块：与我相关、待确认的到账。\n\n按「与我相关」收敛（收件人 / 主办律师 / 管理员），见 intake_service 模块文档。",
+        "description": "首页「待认领款项」模块：与我相关、待确认的到账。\n\n按「与我相关」收敛（收件人 / 主办律师 / 管理员），见 intake_service 模块文档。\n\n返回前会先把**快照已过期**的那几条按当前数据重算（\n``intake_service.refresh_stale_intakes``）：项目律师费/当事人/案件状态改了之后，\n用户一进首页就能看到新结论，不需要找那个「重新匹配」按钮。",
         "tags": [
           "到账待认领"
         ],
@@ -10455,6 +10455,44 @@
           }
         },
         "description": "重置并重新同步案件材料到归档",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/archive/detect-supervision-card": {
+      "post": {
+        "operationId": "apps_contracts_api_archive_api_detect_supervision_card",
+        "summary": "Detect Supervision Card",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectSupervisionCardOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "检测并提取办案质量监督卡（把合同 PDF 里那一页归入「办案质量监督卡」归档项）\n\n与 admin 的同名动作同一个服务（`SupervisionCardExtractor`）：\n前端工作台原先只在这一项上挂一句「可从监督卡自动识别（在后台执行）」，\n等于把律师赶回后台点一下——这就是补的那个端点。",
         "tags": [
           "归档材料管理"
         ],
@@ -46337,6 +46375,56 @@
           }
         },
         "title": "SyncCaseMaterialsOut",
+        "type": "object"
+      },
+      "DetectSupervisionCardOut": {
+        "description": "监督卡自动检测输出（办案质量监督卡：从合同 PDF 里找出这一页并归入归档项）\n\n口径与 admin 的 `detect-supervision-card` 一致：`found` 才是判据，`error` 只是原因。",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "found": {
+            "default": false,
+            "title": "Found",
+            "type": "boolean"
+          },
+          "page_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Number"
+          },
+          "material_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "title": "DetectSupervisionCardOut",
         "type": "object"
       },
       "ScaleToA4Out": {

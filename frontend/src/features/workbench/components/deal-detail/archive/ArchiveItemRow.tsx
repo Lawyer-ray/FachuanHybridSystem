@@ -34,6 +34,7 @@ export function ArchiveItemRow({
   index,
   item,
   busy,
+  onDetectCard,
   onPickUpload,
   onPreviewMaterial,
   onRequestDeleteMaterial,
@@ -44,6 +45,8 @@ export function ArchiveItemRow({
   item: ArchiveChecklistItem
   /** 当前正在跑的按钮 key（`upload:<code>` / `delete:<id>`），用来转圈与禁用 */
   busy: string | null
+  /** 监督卡项：从合同 PDF 里认出那一页（admin 的「检测监督卡」） */
+  onDetectCard?: () => void
   onPickUpload: (itemCode: string) => void
   onPreviewMaterial: (m: ArchiveMaterial) => void
   onRequestDeleteMaterial: (m: ArchiveMaterial) => void
@@ -123,6 +126,11 @@ export function ArchiveItemRow({
             </>
           ) : (
             <>
+              {item.auto_detect === 'supervision_card' && onDetectCard && (
+                <IconButton title="从合同文件里检测办案质量监督卡（自动认页并归入本项）" onClick={onDetectCard}>
+                  <ScanSearch className="size-[12px]" />
+                </IconButton>
+              )}
               <IconButton title={uploading ? '上传中…' : '上传文件到这一项'} onClick={() => onPickUpload(item.code)}>
                 {uploading ? <Loader2 className="size-[12px] animate-spin" /> : <Upload className="size-[12px]" />}
               </IconButton>
@@ -165,7 +173,7 @@ function StatusBadge({ item }: { item: ArchiveChecklistItem }) {
   }
   if (item.auto_detect === 'supervision_card') {
     return (
-      <span className={cn(base, 'border-border bg-secondary text-muted-foreground')} title="可从监督卡自动识别（在后台执行）">
+      <span className={cn(base, 'border-border bg-secondary text-muted-foreground')} title="可从监督卡自动识别（点右侧扫描图标）">
         <ScanSearch className="size-[9px]" aria-hidden />
       </span>
     )

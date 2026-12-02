@@ -83,6 +83,19 @@ class ConfirmArchiveOut(Schema):
     message: str = ""
 
 
+class DetectSupervisionCardOut(Schema):
+    """监督卡自动检测输出（办案质量监督卡：从合同 PDF 里找出这一页并归入归档项）
+
+    口径与 admin 的 `detect-supervision-card` 一致：`found` 才是判据，`error` 只是原因。
+    """
+
+    success: bool = True
+    found: bool = False
+    page_number: int | None = None
+    material_id: int | None = None
+    error: str | None = None
+
+
 class SyncCaseMaterialsOut(Schema):
     """同步案件材料输出"""
 

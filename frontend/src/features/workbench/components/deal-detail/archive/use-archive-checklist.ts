@@ -15,6 +15,8 @@ import {
   moveArchiveMaterial,
   openArchiveInOA,
   reorderArchiveMaterials,
+  detectSupervisionCard,
+  resetAndResyncCaseMaterials,
   scaleArchiveToA4,
   syncCaseMaterials,
   toggleCompactArchive,
@@ -144,6 +146,27 @@ export function useArchiveActions(contractId: number) {
           return r.message || `同步完成，${r.synced_count} 个文件`
         },
         '同步案件材料失败',
+      ),
+    /** 重置并重新同步：清掉按案件材料同步的旧条目后整批重建 */
+    resetResync: () =>
+      run(
+        'reset-resync',
+        async () => {
+          const r = await resetAndResyncCaseMaterials(contractId)
+          return r.message || `重置并重新同步完成，${r.synced_count} 个文件`
+        },
+        '重置并重新同步失败',
+      ),
+    /** 监督卡检测：认出合同 PDF 末页那张卡并归入必填项 */
+    detectSupervisionCard: () =>
+      run(
+        'detect-card',
+        async () => {
+          const r = await detectSupervisionCard(contractId)
+          if (!r.found) throw new Error(r.error || '没在合同文件里找到办案质量监督卡')
+          return r.page_number ? `已识别监督卡（第 ${r.page_number} 页）` : '已识别监督卡'
+        },
+        '监督卡检测失败',
       ),
     scaleToA4: () =>
       run(

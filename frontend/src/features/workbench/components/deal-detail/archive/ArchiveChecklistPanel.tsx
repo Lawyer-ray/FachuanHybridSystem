@@ -236,6 +236,7 @@ export function ArchiveChecklistPanel({
               canSubmitOA={a.artifacts?.finalPdfPath != null}
               oaRunning={a.oa.phase === 'submitting' || a.oa.phase === 'running'}
               onSyncCaseMaterials={() => void a.syncCaseMaterials()}
+              onResetResync={() => void a.resetResync()}
               onScaleA4={() => void a.scaleToA4()}
               onLearnRules={() => void a.learnRules()}
               onOpenOA={() => void a.openOA()}
@@ -253,6 +254,7 @@ export function ArchiveChecklistPanel({
                     index={i + 1}
                     item={item}
                     busy={a.busy}
+                    onDetectCard={() => void a.detectSupervisionCard()}
                     onPickUpload={(code) => {
                       pendingCode.current = code
                       fileRef.current?.click()
