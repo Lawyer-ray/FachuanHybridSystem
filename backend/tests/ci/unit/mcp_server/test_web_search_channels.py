@@ -1,4 +1,4 @@
-"""搜索三通道（桌面 → 手机 → 兜底引擎）与韧性状态的行为测试。
+"""搜索四通道（桌面 → 元宝 → 手机 → 兜底引擎）与韧性状态的行为测试。
 
 ## 这些用例守的是什么
 
@@ -22,10 +22,12 @@ from __future__ import annotations
 import collections
 import importlib
 import json
+import pathlib
 import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -158,6 +160,173 @@ MOBILE_OK = """
   </div>
 </body></html>
 """
+
+
+class _YbFakeClient:
+    """元宝通道专用的替身客户端（要暴露 ``cookies.jar``——共享 ``_FakeClient`` 没这个）。
+
+    ``steps`` 是 ``(响应, 本次响应的 Set-Cookie 列表)`` 序列：用来验证「先 /ihome
+    自举 cuid → 再带 cookie 请求分栏」这条顺序，那条顺序错了就静默 0 条。
+    """
+
+    def __init__(self, steps: list[tuple[httpx.Response, list[tuple[str, str]]]]) -> None:
+        self._steps = list(steps)
+        self.jar: list[SimpleNamespace] = []
+        self.cookies = SimpleNamespace(jar=self.jar)
+        self.get_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __enter__(self) -> _YbFakeClient:
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+    def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        self.get_calls.append((url, kwargs))
+        if not self._steps:
+            raise AssertionError("预置响应已用尽——调用次数超出预期")
+        response, set_cookies = self._steps.pop(0)
+        self.jar.extend(SimpleNamespace(name=n, value=v) for n, v in set_cookies)
+        return response
+
+
+#: 真实的抓取函数：autouse fixture 会把它换成空页，需要验证抓取逻辑的用例据此还原。
+_REAL_YB_FETCH = _module()._yb_fetch
+
+_FIXTURES = pathlib.Path(__file__).parent / "fixtures"
+
+
+def _fixture(name: str) -> str:
+    return (_FIXTURES / name).read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _offline_yuanbao(monkeypatch: pytest.MonkeyPatch) -> None:
+    """全局断网：元宝通道默认返回空页（解析 0 条 → 快速跳下一条通道）。
+
+    不加这层，只要某个用例让搜狗通道失败，就会真的向 ``so.qq.com`` 发请求——
+    单测不该联网，更不该因此把共享出口 IP 搜进验证码。
+    需要真实页面的用例自己再 ``monkeypatch.setattr(module, "_yb_fetch", ...)``。
+    """
+    monkeypatch.setattr(_module(), "_yb_fetch", lambda params: "<html></html>")
+
+
+class TestYuanbaoChannel:
+    """元宝通道：公众号卡片解析、cookie 自举、验证码弹浏览器、source 路由。
+
+    守的四个真坑（2026-12-01 实测，改前请先读）：
+
+    1. 同一个公众号分栏 URL，**带 SNUID cookie 是 312KB / 28 条**，裸请求是 56KB / 0 条，
+       且不报错——不守就会变成「公众号搜不到，但没任何错误」。
+    2. 空格被编码成 ``+`` 时分栏页也返回 0 条（而「全部」分栏因为 SSR 反而正常）。
+    3. 验证码是 IP 级，必须能弹浏览器让律师人工解封，并把通道熔断住不许刷。
+    4. ``source="articles"`` 不得隐式回落到搜狗——否则「搜公众号」会搜出一堆网页。
+    """
+
+    def test_cookie_bootstrap_then_percent20_encoding(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _module()
+        module._YB_COOKIES.clear()
+        monkeypatch.setattr(module, "_YB_COOKIE_AT", 0.0)
+        fake = _YbFakeClient(
+            [
+                (_response("<html>home</html>", module._YB_HOME_URL), [("cuid", "CUID123")]),
+                (_response(_fixture("yuanbao_articles.html"), module._YB_SEARCH_URL), [("SNUID", "SN1")]),
+            ]
+        )
+        ctor_kwargs: list[dict[str, Any]] = []
+
+        def _factory(*args: Any, **kwargs: Any) -> _YbFakeClient:
+            ctor_kwargs.append(kwargs)
+            return fake
+
+        monkeypatch.setattr(module, "_yb_fetch", _REAL_YB_FETCH)  # 还原被 autouse 换掉的真实抓取
+        monkeypatch.setattr(module.httpx, "Client", _factory)
+
+        html = module._yb_fetch({"query": "股东 知情权", "tab": "weixin_article", "page": 1})
+
+        assert "card30010612" in html
+        assert fake.get_calls[0][0] == module._YB_HOME_URL, "第一次请求必须是 /ihome 自举 cookie"
+        search_url = fake.get_calls[1][0]
+        assert "%E8%82%A1%E4%B8%9C%20%E7%9F%A5%E6%83%85%E6%9D%83" in search_url
+        assert "+" not in search_url.split("?", 1)[1], "空格必须是 %20，+ 会让分栏页静默返回 0 条"
+        assert ctor_kwargs[-1]["cookies"].get("cuid") == "CUID123", "自举到的 cookie 必须带进检索请求"
+
+    def test_articles_fixture_parses_wechat_fields(self) -> None:
+        module = _module()
+
+        rows = module._yb_collect(_fixture("yuanbao_articles.html"), articles=True, max_results=10)
+
+        assert len(rows) == 3
+        assert rows[0].source == "法穿", "source 应是公众号名"
+        assert rows[0].freshness == "2026-11-30", "应有绝对发布日期（不是「1天前」）"
+        assert rows[0].url.startswith("http://mp.weixin.qq.com/s?"), "url 应是原文地址而非跳转壳"
+        assert rows[0].snippet
+
+    def test_web_mode_excludes_wechat_cards(self) -> None:
+        module = _module()
+        html = _fixture("yuanbao_all.html")
+
+        web = module._yb_collect(html, articles=False, max_results=10)
+        articles = module._yb_collect(html, articles=True, max_results=10)
+
+        assert len(web) == 2 and len(articles) == 1
+        assert all("mp.weixin.qq.com" not in r.url for r in web)
+
+    def test_captcha_pops_browser_and_trips_breaker(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _module()
+        module._BREAKER.reset()
+        monkeypatch.setattr(module, "_rate_limit", lambda: None)
+        monkeypatch.setattr(module, "_yb_fetch", lambda params: "<html>请输入下方验证码完成安全验证 tcaptcha</html>")
+        popped: list[str] = []
+        monkeypatch.setattr(module.webbrowser, "open", lambda url, new=0: popped.append(url) or True)
+        monkeypatch.setenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "1")
+
+        # 走 _do_search：熔断是链路的职责，通道只负责报 cooldown
+        text = module._do_search("验证码触发用例-公众号", 5, 1, "articles")
+
+        assert "验证码" in text and "手动完成验证" in text
+        assert popped == [module._YB_SEARCH_URL], "验证码必须弹浏览器让律师人工解封"
+        remaining, reason = module._BREAKER.info(module.CHANNEL_YUANBAO_ARTICLES)
+        assert remaining > 300 and "验证码" in reason, "验证码后必须熔断，不许刷"
+
+    def test_articles_source_does_not_fall_back_to_sogou(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        module = _module()
+        module._BREAKER.reset()
+        monkeypatch.setattr(module, "_rate_limit", lambda: None)
+        monkeypatch.setattr(module, "_yb_fetch", lambda params: _fixture("yuanbao_articles.html"))
+
+        def _forbidden(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("source=articles 不得调用搜狗通道")
+
+        monkeypatch.setattr(module, "_desktop_search", _forbidden)
+        monkeypatch.setattr(module, "_mobile_search", _forbidden)
+        monkeypatch.setattr(module, "_firm_search_outcome", _forbidden)
+
+        text = module._do_search("黄崧律师公众号文章", 3, 1, "articles")  # privacy-allow
+
+        assert "找到 3 条搜索结果" in text, text[:300]
+        assert "元宝·公众号" in text
+        assert "不得直接作为法源" in text, "自媒体结果必须有显式声明"
+        assert "mp.weixin.qq.com" in text
+
+    def test_web_source_falls_back_to_yuanbao_when_sogou_blocked(
+        self, fake_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = _module()
+        module._BREAKER.reset()
+        fake_http["responses"] = [_response(ANTISPIDER)]
+        monkeypatch.setattr(module, "_yb_fetch", lambda params: _fixture("yuanbao_all.html"))
+
+        text = module._do_search("股东知情权救济路径", 5)
+
+        assert "（元宝）" in text, text[:400]
+        remaining, _ = module._BREAKER.info(module.CHANNEL_DESKTOP)
+        assert remaining > 300, "桌面通道仍应被熔断"
+
+    def test_cache_key_separates_sources(self) -> None:
+        cache = _resilience().ResultCache()
+
+        assert cache.key("合同", 1, 5, "web") != cache.key("合同", 1, 5, "articles")
 
 
 class TestBreaker:
