@@ -266,8 +266,9 @@ describe('归档清单交互', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(api.getArchiveTemplatePreview).toHaveBeenCalledWith(448, 'case_cover')
 
-    // 「返回归档摘要」回到摘要，弹窗数仍为一
-    fireEvent.click(screen.getByRole('button', { name: /返回归档摘要/ }))
+    // 「收起预览」把右栏整个收掉（不预览就不占位），弹窗数仍为一
+    fireEvent.click(screen.getByRole('button', { name: /收起预览/ }))
+    expect(screen.queryByText(/替换词预览/)).toBeNull()
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 })

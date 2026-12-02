@@ -246,6 +246,11 @@ export function ArchiveChecklistPanel({
               onExportRules={() => void a.exportRules()}
               onOpenOA={() => void a.openOA()}
               onRequestClearAll={() => setAskClearAll(true)}
+              canArchive={canArchive}
+              archiveHint={
+                canArchive ? undefined : `必填案卷还缺 ${missingRequired.length} 项：${missingRequired.map((i) => i.name).join('、')}`
+              }
+              onConfirmArchive={() => setAskArchive(true)}
             />
 
             {/* 产物与 OA 提交进度：生成完不再是「一条 toast 就没了」，见 ArchiveOASubmit 头注 */}

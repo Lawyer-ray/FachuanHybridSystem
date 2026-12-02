@@ -40,6 +40,9 @@ export function ArchiveToolbar({
   onExportRules,
   onOpenOA,
   onRequestClearAll,
+  canArchive,
+  archiveHint,
+  onConfirmArchive,
 }: {
   busy: string | null
   onGenerateFolder: () => void
@@ -61,6 +64,10 @@ export function ArchiveToolbar({
   onExportRules: () => void
   onOpenOA: () => void
   onRequestClearAll: () => void
+  /** 确认归档（终局动作）：右端主按钮，缺项时禁用并把原因挂 tooltip */
+  canArchive: boolean
+  archiveHint?: string
+  onConfirmArchive: () => void
 }) {
   return (
     // flex-wrap：清单窄到放不下这几个按钮时**换行**，而不是把按钮压到按字竖排（按钮标签不可读）
@@ -86,6 +93,15 @@ export function ArchiveToolbar({
       </SecondaryButton>
 
       <span className="flex-1" />
+
+      {/* 终局动作放右端：它原来是右侧「归档准入」侧栏的底部按钮，而那条侧栏在
+          不预览时整条都是空的（2026-12-03 用户实指）——概览信息清单头部已经有了，
+          真正需要常驻的只有这一个按钮。 */}
+      <span className="flex-none" title={canArchive ? '确认归档这个项目（不可逆）' : archiveHint}>
+        <PrimaryButton running={false} disabled={!canArchive} onClick={onConfirmArchive}>
+          确认归档
+        </PrimaryButton>
+      </span>
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -142,17 +158,20 @@ export function ArchiveToolbar({
 
 function PrimaryButton({
   running,
+  disabled,
   onClick,
   children,
 }: {
   running: boolean
+  /** 额外禁用（例如必填项没齐时的「确认归档」）；原因由外层 title 说 */
+  disabled?: boolean
   onClick: () => void
   children: React.ReactNode
 }) {
   return (
     <button
       type="button"
-      disabled={running}
+      disabled={running || disabled}
       onClick={onClick}
       className="inline-flex h-[26px] items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11.5px] font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
     >
