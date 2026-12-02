@@ -102,7 +102,7 @@ class ChannelBreaker:
 
 
 class ResultCache:
-    """``(query, page, max_results)`` → 已格式化输出的 TTL+LRU 缓存。
+    """``(query, page, max_results, variant)`` → 已格式化输出的 TTL+LRU 缓存。
 
     缓存的是**格式化后的完整文本**，不是结构化结果：命中路径不重新格式化，
     连注入包裹标注都逐字节一致，模型看到的与首次检索完全相同。
@@ -119,14 +119,17 @@ class ResultCache:
         self._ttl = ttl
         self._max = max_entries
         self._clock = clock
-        self._entries: dict[tuple[str, int, int], tuple[float, str]] = {}
+        self._entries: dict[tuple[str, int, int, str], tuple[float, str]] = {}
         self._lock = threading.Lock()
 
     @staticmethod
-    def key(query: str, page: int, max_results: int) -> tuple[str, int, int]:
-        return (query.strip().lower(), page, max_results)
+    def key(query: str, page: int, max_results: int, variant: str = "") -> tuple[str, int, int, str]:
+        """``variant`` 区分同一查询的**不同数据源**（如公众号分栏 vs 普通网页），
+        不能漏——否则先跑的网页结果会被当成公众号结果直接返回。
+        """
+        return (query.strip().lower(), page, max_results, variant)
 
-    def get(self, key: tuple[str, int, int]) -> str | None:
+    def get(self, key: tuple[str, int, int, str]) -> str | None:
         now = self._clock()
         with self._lock:
             hit = self._entries.get(key)
