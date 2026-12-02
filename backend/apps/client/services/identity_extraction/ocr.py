@@ -21,7 +21,15 @@ logger = logging.getLogger(__name__)
 
 
 def _is_pdf_file(file_bytes: bytes) -> bool:  # pragma: no cover
-    """检测文件是否为 PDF（魔数优先，fitz 试开兜底）。"""
+    """检测文件是否为 PDF（魔数优先，fitz 试开兜底）。
+
+    **必须按 auto 打开并校验 ``doc.is_pdf``**：早先写的是
+    ``fitz.open(stream=..., filetype="pdf")``，而 PyMuPDF 对**图片**也照开不误
+    （实测传 PNG 字节仍返回 1 页），于是每一张身份证照片都被判成 PDF，绕到
+    ``_extract_from_pdf`` 再按 300 DPI 重排成图去 OCR——多一步光栅化、上传体积更大
+    （2026-12-01 实测 2.8MB）、还会损失清晰度。改用 auto 探测 + ``is_pdf`` 后，
+    图片直走 ``_extract_from_image``。
+    """
     if not file_bytes or len(file_bytes) < 8:
         return False
 
@@ -33,8 +41,9 @@ def _is_pdf_file(file_bytes: bytes) -> bool:  # pragma: no cover
     try:
         import pymupdf as fitz
 
-        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
-            return len(doc) > 0
+        with fitz.open(stream=file_bytes) as doc:
+            # 不看 is_pdf 就等于把图片当 PDF（见 docstring）
+            return bool(doc.is_pdf) and len(doc) > 0
     except Exception:
         return False
 

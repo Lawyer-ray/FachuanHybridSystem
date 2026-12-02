@@ -1,10 +1,81 @@
 """证件信息提取服务测试。"""
 
+import io
 from unittest.mock import MagicMock, patch
 
 import pytest
+from PIL import Image
 
-from apps.client.services.identity_extraction.extraction_service import IdentityExtractionService, _parse_llm_json
+from apps.client.services.identity_extraction.extraction_service import (
+    IdentityExtractionService,
+    _parse_llm_json,
+    _strip_layout_markup,
+)
+from apps.client.services.identity_extraction.text_cleaning import _prepare_text_for_llm
+
+
+class TestLayoutMarkupStripping:
+    """OCR 版面标记清洗（PaddleOCR-VL 夹带的 HTML / Markdown）。
+
+    2026-12-01 实测：身份证照片区被版面模型输出成
+    ``<div style="text-align:center;"><img src="imgs/img_in_image_box_699_346_950_645.jpg"
+    alt="Image" width="21%"/></div>``，粘在住址尾部；前端「新增当事人」把整串标记
+    原样预填进了住址输入框（律师只能手动删）。
+    """
+
+    PHOTO_BLOCK = (
+        '<div style="text-align:center;">'
+        '<img src="imgs/img_in_image_box_699_346_950_645.jpg" alt="Image" width="21%"/>'
+        "</div>"
+    )
+
+    def test_address_does_not_swallow_photo_block(self):
+        text = "住址广东省某某市某某区某某街道某某路1号" + self.PHOTO_BLOCK + "\n公民身份号码44068119970825001X"  # privacy-allow 虚构地址
+        cleaned = _strip_layout_markup(text)
+        assert "<" not in cleaned
+        assert "imgs/" not in cleaned
+        # 块级标签换行：字段边界信号保留，不把「公民身份号码」并进住址那一行
+        assert "\n" in cleaned
+
+    def test_id_card_fields_have_no_markup(self):
+        svc = IdentityExtractionService(recognizer=None)
+        text = (
+            "姓名张某某\n性别男民族汉\n出生1997年8月25日\n"
+            "住址广东省某某市某某区某某街道某某路1号" + self.PHOTO_BLOCK + "\n"  # privacy-allow 虚构地址
+            "公民身份号码44068119970825001X"
+        )
+        result = svc._extract_by_rules(text, "id_card")
+        assert result is not None
+        assert result["address"] == "广东省某某市某某区某某街道某某路1号"  # privacy-allow 虚构地址
+        assert result["name"] == "张某某"
+        assert result["id_number"] == "44068119970825001X"
+
+    def test_business_license_table_cells_survive(self):
+        svc = IdentityExtractionService(recognizer=None)
+        text = (
+            "# 营业执照\n"
+            "<table><tr><td>名称</td><td>某某电器有限公司</td></tr></table>\n"
+            "![](imgs/page_1_block_2.jpg)\n"
+            "统一社会信用代码91440101MA5D12345X"  # privacy-allow 虚构测试用信用代码
+        )
+        result = svc._extract_by_rules(text, "business_license")
+        assert result is not None
+        assert result["company_name"] == "某某电器有限公司"
+        assert "<" not in str(result)
+        assert "imgs/" not in str(result)
+
+    def test_markdown_heading_and_emphasis_removed(self):
+        assert _prepare_text_for_llm("## 营业执照\n**名称**广州测试有限公司") == "营业执照\n名称广州测试有限公司"
+
+    def test_plain_angle_brackets_kept(self):
+        # 要求 `<` 后紧跟字母或 `/` 才算标签，避免吃掉正文里的比较符
+        assert _strip_layout_markup("3<5 且 a<b") == "3<5 且 a<b"
+
+    def test_html_entities_unescaped(self):
+        assert _strip_layout_markup("张&amp;李&quot;公司&quot;") == '张&李"公司"'
+
+    def test_empty_text(self):
+        assert _strip_layout_markup("") == ""
 
 
 class TestIdentityExtractionServiceTextProcessing:
@@ -39,6 +110,23 @@ class TestIdentityExtractionServiceTextProcessing:
         svc = self._make_service()
         data = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
         assert svc._is_pdf_file(data) is False
+
+    def test_is_pdf_file_real_png_is_not_pdf(self):
+        """回归（2026-12-01）：PyMuPDF **连 PNG 也照开**（`filetype="pdf"` 强制时仍返回 1 页），
+        早先实现因此把每张身份证照片都判成 PDF，绕到 `_extract_from_pdf` 再按 300 DPI 重排
+        去 OCR——多一步光栅化、上传体积更大（实测 2.8MB）、清晰度还掉一档。
+        现在按 auto 打开并校验 `doc.is_pdf`，图片必须落到 `_extract_from_image`。
+        """
+        svc = self._make_service()
+        buf = io.BytesIO()
+        Image.new("RGB", (80, 40), (200, 30, 30)).save(buf, format="PNG")
+        assert svc._is_pdf_file(buf.getvalue()) is False
+
+    def test_is_pdf_file_real_pdf(self):
+        svc = self._make_service()
+        buf = io.BytesIO()
+        Image.new("RGB", (80, 40), (200, 30, 30)).save(buf, format="PDF")
+        assert svc._is_pdf_file(buf.getvalue()) is True
 
     # ── _looks_like_json_noise ──
 

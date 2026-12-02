@@ -39,6 +39,8 @@ from .text_cleaning import (
     _looks_like_json_noise,
     _normalize_ocr_text,
     _prepare_text_for_llm,
+    _sanitize_pii_for_log,
+    _strip_layout_markup,
 )
 from .validators import _validate_credit_code, _validate_id_number
 
@@ -46,17 +48,50 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "IdentityExtractionService",
+    "_EMPTY_EXTRACTION_MESSAGE",
     "_MAX_LLM_OCR_CHARS",
     "_MAX_LLM_OCR_LINES",
+    "_has_any_extracted_field",
     "_normalize_ocr_text",
     "_parse_llm_json",
+    "_strip_layout_markup",
     "_validate_credit_code",
     "_validate_id_number",
 ]
 
+# 「零字段」时的用户可读提示。
+#
+# 为什么需要：判型在认不出时会**回退成身份证**（`_resolve_doc_type`），规则再全空时
+# 旧实现仍回 `success=True / confidence=0.0 / extracted_data={…全空}`。前端看到
+# success 就报「已识别：身份证」，表单却一格都没填（2026-12-01 实测：用户贴了一张
+# OCR 认不出任何证件字段的图，弹窗提示"已识别"但姓名/号码/住址全空）。
+# 现在零字段一律报「没读出」，前端才会把人引到「换一张 / 手填」。
+_EMPTY_EXTRACTION_MESSAGE = _(
+    "这张图里没读出证件信息（可能太小、模糊、倾斜，或不是证件照）。请换一张清晰的证件照片，或直接手填。"
+)
+
 # 「有效期限」是**起止区间**的证件类型：到期日是区间末日，正则极易错拿签发日。
 # 此类证件即使规则命中关键字段，也必须同时跑 LLM 交叉校验。
 _DOC_TYPES_WITH_EXPIRY_RANGE = frozenset({"id_card", "legal_rep_id_card"})
+
+
+def _has_any_extracted_field(extracted_data: dict[str, Any]) -> bool:
+    """`extracted_data` 里是否**真的**有可回填的值。
+
+    `field_confidence` 是元字段（每张图都有，哪怕全 0），不能算「读到了东西」；
+    其余键只要有非空值就算命中——身份证反面只有 `expiry_date` 也算读到了，
+    只是前端没有对应输入框（那种情况由前端自己提示「没读出可填字段」）。
+    """
+    for key, value in (extracted_data or {}).items():
+        if key == "field_confidence":
+            continue
+        if isinstance(value, str):
+            if value.strip():
+                return True
+            continue
+        if value not in (None, [], {}):
+            return True
+    return False
 
 
 class IdentityExtractionService:
@@ -104,7 +139,10 @@ class IdentityExtractionService:
 
         try:
             # 1. OCR 提取文字
-            raw_text = self._ocr_extract(image_bytes)
+            # 先在源头剥掉版面模型的 HTML/Markdown 标记：`raw_text` 要回给 admin 预览、
+            # 还要参与判型打分，没有任何消费方需要 `<div style=…><img src="imgs/…"/></div>`。
+            # 规则/LLM 两条支路在各自入口还会再剥一次（幂等，见 text_cleaning）。
+            raw_text = _strip_layout_markup(self._ocr_extract(image_bytes))
             resolved_doc_type = self._resolve_doc_type(doc_type, raw_text, source_name=source_name)
 
             # 2. 优先规则提取（身份证场景稳定且低延迟）
@@ -231,11 +269,25 @@ class IdentityExtractionService:
                 model=model,
                 source_name=source_name,
             )
-            result["success"] = True
             result["doc_type"] = extraction.doc_type
             result["extracted_data"] = extraction.extracted_data
             result["confidence"] = extraction.confidence
             result["raw_text"] = extraction.raw_text
+            if not _has_any_extracted_field(extraction.extracted_data or {}):
+                # 一个字都没读出来：这不是「成功」，报成功等于让前端弹出
+                # 「已识别：身份证」却一格不填（前端没法区分，只能照 success 走）。
+                # 日志里留 OCR 原文（脱敏 + 截断），否则「为什么没认出来」永远查不到。
+                logger.warning(
+                    "证件识别未提取到任何字段: doc_type=%s, confidence=%s, ocr_chars=%s, ocr_text=%s",
+                    extraction.doc_type,
+                    extraction.confidence,
+                    len(extraction.raw_text or ""),
+                    _sanitize_pii_for_log(_prepare_text_for_llm(extraction.raw_text or "")),
+                )
+                result["success"] = False
+                result["error"] = str(_EMPTY_EXTRACTION_MESSAGE)
+                return result
+            result["success"] = True
         except (OCRExtractionError, LLMExtractionError) as e:
             result["error"] = str(e)
         except ServiceUnavailableError as e:

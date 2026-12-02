@@ -31,6 +31,12 @@ const TYPE_OPTIONS: ReadonlyArray<{ value: PartyClientType; label: string }> = [
   { value: 'non_legal_org', label: '非法人组织' },
 ]
 
+/** 识别结果里有没有能填进表单的值：`success` ≠ 「填得进去」（只剩到期日的证件也是 success） */
+function hasFillableField(result: IdentityRecognizeResult): boolean {
+  const m = partyFromIdDoc(result)
+  return Boolean(m.name || m.idNumber || m.legalRepresentative || m.phone || m.address)
+}
+
 const DOC_TYPE_LABEL: Record<string, string> = {
   id_card: '身份证',
   passport: '护照',
@@ -91,6 +97,8 @@ export function NewPartyDialog({
   const [recognizing, setRecognizing] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
   const previewUrlRef = useRef<string | null>(null)
+  /** 在途识别请求：换图 / 关窗要能把它掐掉（见 recognize 里的注释） */
+  const recognizeAbortRef = useRef<AbortController | null>(null)
   const [recognized, setRecognized] = useState<IdentityRecognizeResult | null>(null)
   const [error, setError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
@@ -110,6 +118,9 @@ export function NewPartyDialog({
     setPreview(null)
     setRecognized(null)
     setError('')
+    // 上一次识别可能还在飞（关窗时会被 abort）：重开时必须把「识别中」归零，
+    // 否则 canSubmit 恒为 false，「建档并添加」永远灰着
+    setRecognizing(false)
   }, [open, defaultName, defaultRole])
 
   const isNatural = clientType === 'natural'
@@ -118,11 +129,15 @@ export function NewPartyDialog({
 
   const recognize = useCallback(
     async (file: File | Blob) => {
+      // 连贴两张 / 换图时作废上一张：否则先发的那次晚回来会覆盖后一张的结果
+      recognizeAbortRef.current?.abort()
+      const controller = new AbortController()
+      recognizeAbortRef.current = controller
       setRecognizing(true)
       setError('')
       setRecognized(null)
       try {
-        const result = await recognizeIdentityDoc(file)
+        const result = await recognizeIdentityDoc(file, { signal: controller.signal })
         setRecognized(result)
         if (!result.success) {
           setError(result.error || '这张图没认出来，可以手填，或换一张更清楚的')
@@ -138,9 +153,22 @@ export function NewPartyDialog({
         if (mapped.legalRepresentativeIdNumber) setLegalRepId(mapped.legalRepresentativeIdNumber)
         if (mapped.address) setAddress(mapped.address)
       } catch (e) {
-        setError(errMessage(e, '证件识别没成功，可以手填'))
+        // 自己掐掉的不算失败（换图 / 关窗），别在预览图下糊一行红字
+        if (controller.signal.aborted) return
+        setError(
+          errMessage(
+            e,
+            '证件识别没成功，可以手填',
+            // 云端 OCR 排队超时：说清楚「还能怎么办」，不要只说「请稍后重试」
+            '识别用时过长已中断：可以先手填，或换一张更清晰的照片再识别一次',
+          ),
+        )
       } finally {
-        setRecognizing(false)
+        // 只认「最后一次请求」的收尾：早先那次的 finally 晚到会把新一轮的「识别中」关掉
+        if (recognizeAbortRef.current === controller) {
+          recognizeAbortRef.current = null
+          setRecognizing(false)
+        }
       }
     },
     [typeTouched],
@@ -166,10 +194,17 @@ export function NewPartyDialog({
   // 关弹窗时释放预览图
   useEffect(
     () => () => {
+      recognizeAbortRef.current?.abort()
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
     },
     [],
   )
+
+  // 关弹窗时掐掉在途识别：后端那份识别要跑几十秒，用户已经放弃等待了就别再占着连接
+  useEffect(() => {
+    if (open) return
+    recognizeAbortRef.current?.abort()
+  }, [open])
 
   // 弹窗打开时接住整页的粘贴事件：律师手上就是一张截图/照片，Ctrl+V 最省事
   useEffect(() => {
@@ -261,7 +296,13 @@ export function NewPartyDialog({
           <div className="min-w-0 flex-1">
             {recognizing ? (
               <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-                <LoaderCircle className="size-3.5 animate-spin" /> 识别中…（首次约 10–30 秒）
+                <LoaderCircle className="size-3.5 animate-spin" /> 识别中…（云端 OCR 通常 10–80 秒，别关弹窗）
+              </p>
+            ) : recognized?.success && !hasFillableField(recognized) ? (
+              // 认出了证件类型但没读出能填的字段：直说，否则人对着空表单以为功能坏了
+              <p className="text-[12px] text-status-red">
+                认出是{DOC_TYPE_LABEL[recognized.doc_type] ?? recognized.doc_type}，但没读出能填的字段。
+                换一张更清晰的，或直接手填。
               </p>
             ) : recognized?.success ? (
               <p className="text-[12px] text-foreground">

@@ -24,10 +24,27 @@ export interface IdentityRecognizeResult {
   raw_text?: string
 }
 
+/**
+ * 证件识别请求超时：**不能吃 ky 的 10s 默认值**（2026-12-01 实测踩坑）。
+ *
+ * 这条链路在后端是「提交云端 Job → 轮询取结果」（`OCR_PROVIDER=paddleocr_api`，
+ * PaddleOCR-VL-1.6），不是本地 RapidOCR。`logs/api.log` 里那次真实失败：
+ * `16:54:41` 收到请求 → `16:54:46` job=pending → `16:55:58` job=done，**整条 77 秒**；
+ * ky 默认 10s 一到就抛 `TimeoutError`，`errMessage` 把它翻成「请求超时，请稍后重试」——
+ * 用户以为识别失败，其实后端还在跑、最后是成功的，结果被白扔（弹窗里字段一个都没填）。
+ * 本地 RapidOCR 兜底冷启动也要 20s 上下（模型加载），同样过不了 10s。
+ *
+ * 给 120s：覆盖实测最坏值并留余量。真要更久（云端排队）就中断并让人手填——
+ * 识别只是**预填**，不是建档的必经路径，无限等下去比超时更糟。
+ */
+export const IDENTITY_RECOGNIZE_TIMEOUT_MS = 120_000
+
 export interface RecognizeOptions {
   /** 默认 `auto`：让后端判型 */
   docType?: string
   signal?: AbortSignal
+  /** 覆盖默认超时（单测与特殊入口用；正常调用请用 `IDENTITY_RECOGNIZE_TIMEOUT_MS`） */
+  timeoutMs?: number
 }
 
 export async function recognizeIdentityDoc(
@@ -37,9 +54,17 @@ export async function recognizeIdentityDoc(
   const form = new FormData()
   // 后端按 UploadedFile 取，文件名要有（类型判型会看后缀）
   form.append('file', file, file instanceof File ? file.name : 'paste.png')
-  form.append('doc_type', opts.docType ?? 'auto')
   return clientApi
-    .post('identity-doc/recognize', { body: form, signal: opts.signal, retry: 0 })
+    .post('identity-doc/recognize', {
+      body: form,
+      // `doc_type` 是**查询参数**，不是表单字段：后端签名是 `doc_type: str = "auto"`
+      // （Django Ninja 把非 File 参数一律当 query），admin 侧也是拼在 URL 上
+      // （`?doc_type=`）。早先塞进 FormData 会被静默忽略，恒等于 auto。
+      searchParams: { doc_type: opts.docType ?? 'auto' },
+      timeout: opts.timeoutMs ?? IDENTITY_RECOGNIZE_TIMEOUT_MS,
+      signal: opts.signal,
+      retry: 0,
+    })
     .json<IdentityRecognizeResult>()
 }
 

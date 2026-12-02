@@ -144,25 +144,34 @@ def _extract_expiry_date(lines: list[str]) -> str | None:
 
 
 def _extract_address(lines: list[str]) -> str | None:
+    """从「住址」标签往下收行，收到「公民身份号码」等标记就停。
+
+    2026-12-01 实测的坑：**正反面同拍的一张照片**里，「签发机关 / 有效期限」排在
+    「住址」**前面**，旧实现一见 stop_keywords 就 `break`，于是一张正常的身份证
+    永远只能拿到姓名 + 号码，住址恒为空（前端新增当事人里那一格怎么都不回填）。
+    停止条件只在**已经开始收地址**之后才生效；标签之前的行一律跳过。
+    """
     address_parts: list[str] = []
     collecting = False
     stop_keywords = ("公民身份号码", "有效期限", "签发机关", "机关")
+    # 标签抖动：OCR 会把「住址」写成「住 址」「住址：」或「地址」，也常把内容粘在标签后
+    address_labels = ("住址", "地址")
 
     for line in lines:
-        if any(keyword in line for keyword in stop_keywords):
-            break
-
-        if line.startswith("住址"):
+        label = next((lb for lb in address_labels if line.startswith(lb)), None)
+        if label is not None:
             collecting = True
-            tail = line.replace("住址", "", 1).strip(" :：")
+            tail = line[len(label) :].strip(" :：")
             if tail:
                 address_parts.append(tail)
             continue
 
-        if collecting:
-            if re.fullmatch(r"\d{17}[\dXx]", line):
-                break
-            address_parts.append(line)
+        if not collecting:
+            continue
+
+        if any(keyword in line for keyword in stop_keywords) or re.fullmatch(r"\d{17}[\dXx]", line):
+            break
+        address_parts.append(line)
 
     if not address_parts:
         return None
