@@ -8,7 +8,8 @@ import { cn } from '@/lib/utils'
 import { getFilingInfo, getFilingSession, getGuaranteeInfo, getGuaranteeSession, startFiling, startGuarantee, syncYizhangwangCase } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { ActionGroup, ActionRow } from './ActionRow'
-import { GuaranteeDialog, quoteSummary } from './GuaranteeDialog'
+import { GuaranteeDialog } from './GuaranteeDialog'
+import { quoteSummary } from './guarantee-quote'
 import { statusLabel, type ActionRunner, type ActionStatusOf, type ActionStarted } from './use-action-session'
 
 /**

@@ -6,14 +6,9 @@ import { toast } from 'sonner'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { errMessage } from '@/lib/errors'
 
-import {
-  bindGuaranteeQuote,
-  ensureGuaranteeQuote,
-  getGuaranteeInfo,
-  retryGuaranteeQuote,
-  type GuaranteeQuoteContext,
-} from '../../api'
+import { bindGuaranteeQuote, ensureGuaranteeQuote, getGuaranteeInfo, retryGuaranteeQuote } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
+import { maxApplyAmountYi, quoteInFlight, quoteRange, quoteSummary } from './guarantee-quote'
 import { ActionButton } from './ui'
 
 /**
@@ -40,48 +35,6 @@ import { ActionButton } from './ui'
  * 所以 `refetchInterval` 挂在这个弹窗的 observer 上：关掉弹窗即停，不空转。
  */
 const QUOTE_POLL_MS = 3000
-
-/** 后端英文枚举 → 中文（未收录原样透出，不吞未知状态） */
-const QUOTE_STATUS_LABELS: Record<string, string> = {
-  pending: '等待中',
-  running: '询价中',
-  success: '询价成功',
-  partial_success: '部分成功',
-  failed: '询价失败',
-}
-
-/**
- * 一行话概括「询价到哪一步了」——抽屉的行与弹窗共用同一句话，避免两处各编一套口径。
- * 未询价时**不写"未询价"就完事**：告诉律师下一步点哪里。
- */
-export function quoteSummary(quote: GuaranteeQuoteContext | null | undefined): string {
-  if (!quote) return '尚未询价（在「申请担保」里发起）'
-  const label = QUOTE_STATUS_LABELS[quote.status] ?? quote.status
-  const parts = [`${label} · 已获取报价 ${quote.success_count}/${quote.total_companies}`]
-  if (quote.recommended_company) parts.push(`推荐 ${quote.recommended_company}`)
-  return parts.join(' · ')
-}
-
-function quoteInFlight(q: GuaranteeQuoteContext | null | undefined): boolean {
-  const s = q?.status ?? ''
-  return s === 'pending' || s === 'running'
-}
-
-/** 报价区间：`¥1000 ~ ¥2000` / 单价时只显示一个 */
-function quoteRange(min: string, max: string): string {
-  const lo = String(min || '').trim()
-  const hi = String(max || '').trim()
-  if (lo && hi) return lo === hi ? `¥${lo}` : `¥${lo} ~ ¥${hi}`
-  if (lo) return `¥${lo}`
-  return hi ? `~ ¥${hi}` : '-'
-}
-
-/** 最高可申请金额按「亿」显示（法院侧口径，与 admin 一致） */
-function maxApplyAmountYi(raw: string): string {
-  const v = Number(raw)
-  if (!raw || !Number.isFinite(v)) return '-'
-  return `¥${(v / 100000000).toFixed(2)}亿`
-}
 
 type Busy = 'quote' | 'bind' | 'retry' | null
 
@@ -150,6 +103,8 @@ export function GuaranteeDialog({
           : multiRespondent && respondentIds.length === 0
             ? '至少选择一个被申请人'
             : null
+  /** 与上面那句一模一样时不再重复一遍（保全金额缺失就是同一句） */
+  const executeHint = cannotExecute && cannotExecute !== cannotQuote ? cannotExecute : null
 
   /** 询价三件（发起 / 绑定 / 重试）回包同形：成功就重拉，失败把后端原话上屏 */
   const runQuoteOp = async (key: Exclude<Busy, null>, fn: () => Promise<{ success: boolean; message: string }>) => {
@@ -362,7 +317,7 @@ export function GuaranteeDialog({
                   {running ? '提交中…' : '开始申请担保'}
                 </ActionButton>
               </div>
-              {cannotExecute && <p className="mt-2 text-[11px] text-status-yellow">{cannotExecute}</p>}
+              {executeHint && <p className="mt-2 text-[11px] text-status-yellow">{executeHint}</p>}
               {error && <p className="mt-2 text-[11px] text-status-red">{error}</p>}
             </section>
           </div>
