@@ -18,6 +18,27 @@ export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
 export const TIMER_HIDDEN_KEY = 'fachuan.demo.timer.hidden'
 export const TIMER_SPACE_MODE_KEY = 'fachuan.demo.timer.spaceMode'
 
+/**
+ * 「当前是不是跑在演示栈上」——按**端口**判断，因为演示栈和 dev 栈是同一个前端产物，
+ * 只有端口能区分（后端代理目标由 VITE_API_TARGET 决定，前端在运行时看不到）。
+ *
+ * 为什么是白名单而不是「非 5090 就算」：5091 被 nginx 占、5093 被 prototypes 仿真机占，
+ * 误判成演示栈会让那些实例在打开 /login 时静默去打 auto-login（开发库会 403），
+ * 诊断起来极其费劲。加一个新演示端口时**必须**同时加进这里，否则新端口上
+ * `/demo/*` 之外的真业务页不会自动补登录态，现场会看到登录框。
+ */
+export const DEMO_STACK_PORTS: readonly string[] = ['5092', '5095']
+
+export function isDemoStack(): boolean {
+  if (typeof window === 'undefined') return false
+  if (DEMO_STACK_PORTS.includes(window.location.port)) return true
+  try {
+    return window.sessionStorage.getItem(DEMO_MODE_KEY) !== null
+  } catch {
+    return false
+  }
+}
+
 export const DEMO_STATE_EVENT = 'fachuan-demo-state'
 export const DEMO_SPACE_ADVANCE_EVENT = 'fachuan-demo-space-advance'
 

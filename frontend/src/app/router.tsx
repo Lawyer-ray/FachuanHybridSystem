@@ -12,6 +12,7 @@ import {
   DemoCountdownOverlayLazy,
   DemoLivePageLazy,
   DemoPageLazy,
+  isDemoStack,
 } from '@/features/demo'
 import { AppShell } from './shell/AppShell'
 import {
@@ -49,9 +50,7 @@ import { ROUTES, botSession, settings } from './paths'
 function shouldTryDemoAutoLogin(pathname: string): boolean {
   if (typeof window === 'undefined') return false
   return (
-    pathname.startsWith('/demo') ||
-    window.location.port === '5092' ||
-    window.sessionStorage.getItem('fachuan.demo') !== null
+    pathname.startsWith('/demo') || isDemoStack()
   )
 }
 
@@ -180,9 +179,7 @@ const UiActionProbeLazy = import.meta.env.DEV
 
 function DemoAwareLoginRoute() {
   const location = useLocation()
-  const onDemoStack =
-    typeof window !== 'undefined' &&
-    (window.location.port === '5092' || window.sessionStorage.getItem('fachuan.demo') !== null)
+  const onDemoStack = isDemoStack()
   const [status, setStatus] = useState<'trying' | 'ok' | 'form'>(() =>
     hasUsableSession() ? 'ok' : onDemoStack ? 'trying' : 'form',
   )

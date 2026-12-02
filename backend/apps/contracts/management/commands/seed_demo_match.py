@@ -9,7 +9,7 @@
 
 为什么不加 `--profile` 参数到老命令里：老文件的 `RESET` 会删库重建，把它改成「看参数决定删什么」
 等于让两套数据共用一份删除清单——一次误删就会把另一套演示的数据清掉。**两条命令两套库**，
-隔离是最便宜的保险（库名 `fachuan_match_demo`，端口 5094/8005，Redis db14）。
+隔离是最便宜的保险（库名 `fachuan_match_demo`，端口 5095/8005，Redis db14）。
 
 ## 库名为什么要以 `_demo` 结尾
 
@@ -86,7 +86,7 @@ class Command(BaseCommand):
         self.stdout.write("")
         self.stdout.write(self.style.SUCCESS("比赛专用数据集就绪"))
         self.stdout.write("  起栈：make match-demo-backend / match-demo-worker / match-demo-frontend")
-        self.stdout.write("  前端：http://localhost:5094/demo-litigation/intro.html")
+        self.stdout.write("  前端：http://localhost:5095/demo-litigation/intro.html")
 
     def _print_sms_command(self) -> None:
         """打印一条**现场可直接跑**的短信注入命令（走真设备接口，不预置 pending 行）。

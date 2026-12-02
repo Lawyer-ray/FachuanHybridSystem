@@ -130,7 +130,7 @@ demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004，不自�
 # `db_name.endswith("_demo")`（demo_litigation_service.ensure_demo_db），后缀必须留在最后。
 MATCH_DB ?= fachuan_match_demo
 MATCH_PORT ?= 8005
-MATCH_WEB_PORT ?= 5094
+MATCH_WEB_PORT ?= 5095
 MATCH_MEDIA_ROOT ?= $(CURDIR)/backend/apiSystem/media_match_demo
 MATCH_ENV = DB_NAME=$(MATCH_DB) MEDIA_ROOT=$(MATCH_MEDIA_ROOT) REDIS_URL=redis://127.0.0.1:6379/14 DJANGO_Q_CLUSTER_NAME=fachuan_match
 
