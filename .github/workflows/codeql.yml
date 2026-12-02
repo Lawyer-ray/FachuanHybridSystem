@@ -74,6 +74,11 @@ jobs:
   alerts-gate:
     name: Alerts gate
     needs: analyze
+    # ⚠️ 这里必须加 job 级 `always()`（2026-12-02 补）：job 的 `if` 默认带隐式 success()，于是
+    # `Analyze (python)` 失败/取消时本 job 直接判成 **skipped**——而“被跳过的 required check”
+    # 在分支保护里**不算失败**，结果就是扫描炸了反而放行（本文件反复在防的那种假绿灯）。
+    # 加 always() 让本 job 一定跑起来，再由第一个 step 显式把「分析没成功」判红：宁可红，不可绿。
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -102,6 +107,9 @@ jobs:
       # ⚠️ 上一版这里写的「实测 349」**已经过期**，别再拿它推算：2026-12-02 07:00 的清
       # 理批次已经干掉 115 条，**当前实测 247**。
       #
+      # ⚠️ 别把 300 看成又一轮上调：**上一版实际是 400**（2026-12-02 为遮红临时上调），
+      # 本次是**下调**到 300。
+      #
       # 为什么 300 而不是 247（实测值）：存量增速 ≈14 条/天，把基线钉在实测值等于
       # **次日就再红**——一个天天红、于是没人再看的信号，和「门禁一上线即全红 = 等于
       # 没上线」（#564 踩过的坑）是同一种失败。300 给 ≈3.5 天余量。
@@ -117,10 +125,26 @@ jobs:
       # 刻意**不含** unused-global-variable / ineffectual-statement / catch-base-exception /
       # empty-except —— 四者在本仓库的误报率极高（详见下一个 step 注释）。
       NOTE_RULES_ENFORCED: "py/unused-import, py/unused-local-variable, py/import-and-import-from, py/unnecessary-lambda, py/mixed-returns"
+      # ── PR 差集的**减数**：默认分支，而不是硬编码 refs/heads/main ──────────────
+      # 本 workflow 的 `pull_request:` 刻意不加 branches 过滤（见文件头注释），指向 dev/master
+      # 的 PR 一样会跑；硬编码 main 会让基准错位：dev 上已有的告警被算成“本 PR 新增”→ 假红，
+      # main 独有而 dev 没有的又被减掉 → 假绿。默认分支名只有 GitHub 知道，必须从 event 取。
+      # push / schedule 路径**不用**它（那里查的是全仓存量，不带 ref），行为保持不变。
+      BASE_REF: refs/heads/${{ github.event.repository.default_branch }}
       EVENT_NAME: ${{ github.event_name }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      # 上面那颗 always() 的**配套断言**：always() 只负责让 job 不再被 skip，真正把
+      # 「analyze 没成功」变成红色的是这里。为什么宁可红不可绿：analyze 失败/取消时，本轮
+      # commit 根本没有扫描结果，下面的差集必然算出 0 条并打印“通过”——那正是本文件反复
+      # 在防的假绿灯（比没有闸门更糟：没人会去查一个绿着的闸门）。
+      - name: Assert analyze succeeded
+        if: needs.analyze.result != 'success'
+        run: |
+          echo "::error title=CodeQL alerts gate::Analyze (python) 未成功（result=${{ needs.analyze.result }}），告警数据不可信，拒绝放行。"
+          exit 1
+
       - name: Report open CodeQL alerts
         run: |
           set -uo pipefail
@@ -166,7 +190,7 @@ jobs:
           # **从来没拦过一次**，一直在发假绿灯（比没有门禁更糟：没人会去查一个绿着的闸门）。
           #
           # 现在的口径（PR 路径）= **number 集合差集**，两个 step 必须完全一致：
-          #   本 PR 新增 = (ref=refs/pull/N/merge 的 number 集合) − (ref=refs/heads/main 的 number 集合)
+          #   本 PR 新增 = (ref=refs/pull/N/merge 的 number 集合) − (ref=${BASE_REF} 的 number 集合)
           # 为什么不「裸加 `ref=`」：`ref=refs/pull/N/merge` 会把 main 的存量一并返回
           # （实测 refs/pull/721/merge 返回 350 条，绝大多数是 main 早已有的），直接用等于
           # 「每个 PR 都必须先把 main 全清干净」；而 `enforce_admins: true` + `Alerts gate`
@@ -184,7 +208,7 @@ jobs:
           fi
 
           if [ -n "$PR_REF" ]; then
-            echo "事件=pull_request，仅统计本 PR（${PR_REF}）相对 main 的新增告警；main 存量不计入本门禁。"
+            echo "事件=pull_request，仅统计本 PR（${PR_REF}）相对默认分支（${BASE_REF}）的新增告警；默认分支存量不计入本门禁。"
           else
             echo "事件=${EVENT_NAME:-unknown}，按默认分支存量基线校验（阈值 ${MAX_OPEN_ALERTS}）。"
           fi
@@ -217,18 +241,25 @@ jobs:
           # 「多个顶层 JSON 值」，`.[]` 只吃得到第一页（#564 已经记过这个坑）。
           # `jq -s 'add'` 先 slurp 成 [p1, p2, ...] 再 add，拼成一个数组；空输入时 add 得到
           # null，用 `// []` 兜成空数组，免得下游拿到 null 崩掉。
+          # 为什么还要 unique_by(.number)（2026-12-02 补）：`--paginate` 只保证“逐页取”，**不保证
+          # 跨页不重复**——翻页期间有新告警落库时，同一个 number 会在相邻两页各出现一次。重复项
+          # 既会进差集、又被 `length` 各数一次，报出来的条数于是**大于**真实值。按 number 去重
+          # （同仓库内唯一）消掉这种抖动；`if type=="array"` 是为了在响应不是数组时原样放行，把
+          # “结构异常”留给下面的 require_array 去降级，而不是在这里静默吞成 []。
           normalize_alerts() {
-            jq -s 'add // []' "$1" >"$2"
+            jq -s 'add // [] | if type=="array" then unique_by(.number) else . end' "$1" >"$2"
           }
 
           # 结构护栏（和下面 `Enforce note-level alerts` 同款，这里补上是为了防**假绿灯**）：
           # 正常返回一定是 JSON 数组（`[]` 或 `[{...}]`，分页时是多个顶层数组）。如果返回
           # `{}` 或 `{"message": ...}` 这类对象，`jq -s 'add'` 会得到 null → `// []` → 空数组
-          # → 最后打印「0 条，通过」。文件里连一个 `[` 都没有就降级：宁可不卡，也不能假通。
+          # → 最后打印「0 条，通过」。
+          # 为什么不用 `grep -q '\['`（2026-12-02 补）：那只是在问“文本里出现过 `[`”，
+          # `{"errors":[...]}` 甚至 `{"message": "见文档 [..."}` 都能过，护栏形同虚设。
+          # 改成用 jq 判顶层值的**类型**（分页时 jq 逐个处理每个顶层值）：不是数组就让 `-e`
+          # 以非 0 退出，当即降级。宁可不卡，也不能假通。
           require_array() {
-            if ! grep -q '\[' "$1"; then
-              degrade "$2（响应里没有数组，原始内容开头：$(head -c 120 "$1" | tr '\n' ' ')），跳过校验（请人工确认 Security tab）。"
-            fi
+            jq -e 'type=="array"' "$1" >/dev/null 2>&1 || degrade "$2（响应不是 JSON 数组，原始内容开头：$(head -c 120 "$1" | tr '\n' ' ')），跳过校验（请人工确认 Security tab）。"
           }
 
           # scope_file = 本次统计范围（PR 路径 = 差集结果；push/schedule = 全仓存量）。
@@ -241,9 +272,9 @@ jobs:
             pr_norm="$(mktemp)"
             main_norm="$(mktemp)"
             fetch_alerts "$pr_raw" "$PR_REF" || degrade "查询 code-scanning alerts 失败（${PR_REF}；多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：${FETCH_ERR}"
-            fetch_alerts "$main_raw" "refs/heads/main" || degrade "查询 code-scanning alerts 失败（refs/heads/main），跳过校验。原始错误：${FETCH_ERR}"
+            fetch_alerts "$main_raw" "$BASE_REF" || degrade "查询 code-scanning alerts 失败（${BASE_REF}），跳过校验。原始错误：${FETCH_ERR}"
             require_array "$pr_raw" "PR ref（${PR_REF}）的告警查询失败或返回结构异常"
-            require_array "$main_raw" "main ref（refs/heads/main）的告警查询失败或返回结构异常"
+            require_array "$main_raw" "默认分支 ref（${BASE_REF}）的告警查询失败或返回结构异常"
             normalize_alerts "$pr_raw" "$pr_norm"
             normalize_alerts "$main_raw" "$main_norm"
             # 差集。用 number 做键：同仓库内唯一；一条老告警只是换了行号时 GitHub 保持同一个
@@ -291,7 +322,7 @@ jobs:
             echo "## CodeQL alerts gate"
             echo ""
             if [ -n "$PR_REF" ]; then
-              echo "- 统计范围：本 PR（\`${PR_REF}\`）相对 main 的**新增**告警（按 number 差集）；main 上的既有存量不计入"
+              echo "- 统计范围：本 PR（\`${PR_REF}\`）相对默认分支（\`${BASE_REF}\`）的**新增**告警（按 number 差集）；默认分支上的存量不计入"
             else
               echo "- 统计范围：默认分支存量（全仓 open 告警）"
             fi
@@ -394,8 +425,8 @@ jobs:
           # note 还按 `most_recent_instance.ref` 算，就会出现「前面说本 PR 新增 0 条、后面说
           # 本 PR 新增 N 条」的自相矛盾报告，而且 note 侧会继续恒 0（PR #722 那个假绿灯缺陷）。
           # 取数/规整/护栏三个函数在**上一个 step 里有完整注释**（为什么不用 `-s` 单用、为什么
-          # 要查 `[`）；两个 step 是两套独立 shell，函数无法共享，只能复制——**改这里必须同步
-          # 改上一个 step**，否则口径又劈叉。
+          # 用 `jq -e 'type=="array"'` 判数组类型而不是 grep `[`）；两个 step 是两套独立
+          # shell，函数无法共享，只能复制——**改这里必须同步改上一个 step**，否则口径又劈叉。
           FETCH_ERR=""
           fetch_alerts() {
             local out="$1" ref="${2:-}" err url
@@ -415,18 +446,18 @@ jobs:
             return 0
           }
 
+          # 同上一个 step：多页 add 成一个数组 + 按 number 去重（重复项原因见那边的注释）。
           normalize_alerts() {
-            jq -s 'add // []' "$1" >"$2"
+            jq -s 'add // [] | if type=="array" then unique_by(.number) else . end' "$1" >"$2"
           }
 
           # 结构护栏：正常返回一定是 JSON 数组（`[]` 或 `[{...}]`，分页时是多个顶层数组）。
           # 如果返回 `{}` 或 `{"message": ...}` 这类对象，`jq -s 'add'` 会把它归零后**静默判
-          # 通过**（实测：喂 `{}` 得到「0 条，通过」），那就是一个会发假绿灯的门。看到里面根本
-          # 没有 `[` 就降级，宁可不卡也不能假通。
+          # 通过**（实测：喂 `{}` 得到「0 条，通过」），那就是一个会发假绿灯的门。
+          # 用 jq 判顶层值类型（`grep -q '\['` 连 `{"errors":[...]}` 都放行，太弱），
+          # 不是数组就降级，宁可不卡也不能假通。
           require_array() {
-            if ! grep -q '\[' "$1"; then
-              degrade "$2（响应里没有数组，原始内容开头：$(head -c 120 "$1" | tr '\n' ' ')），跳过校验（请人工确认 Security tab）。"
-            fi
+            jq -e 'type=="array"' "$1" >/dev/null 2>&1 || degrade "$2（响应不是 JSON 数组，原始内容开头：$(head -c 120 "$1" | tr '\n' ' ')），跳过校验（请人工确认 Security tab）。"
           }
 
           PR_REF=""
@@ -444,9 +475,9 @@ jobs:
             pr_norm="$(mktemp)"
             main_norm="$(mktemp)"
             fetch_alerts "$pr_raw" "$PR_REF" || degrade "查询 code-scanning alerts 失败（${PR_REF}；多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：${FETCH_ERR}"
-            fetch_alerts "$main_raw" "refs/heads/main" || degrade "查询 code-scanning alerts 失败（refs/heads/main），跳过校验。原始错误：${FETCH_ERR}"
+            fetch_alerts "$main_raw" "$BASE_REF" || degrade "查询 code-scanning alerts 失败（${BASE_REF}），跳过校验。原始错误：${FETCH_ERR}"
             require_array "$pr_raw" "PR ref（${PR_REF}）的告警查询失败或返回结构异常"
-            require_array "$main_raw" "main ref（refs/heads/main）的告警查询失败或返回结构异常"
+            require_array "$main_raw" "默认分支 ref（${BASE_REF}）的告警查询失败或返回结构异常"
             normalize_alerts "$pr_raw" "$pr_norm"
             normalize_alerts "$main_raw" "$main_norm"
             jq -n --slurpfile pr "$pr_norm" --slurpfile m "$main_norm" '
@@ -523,7 +554,7 @@ jobs:
             echo "### CodeQL note 级棘轮"
             echo ""
             if [ -n "$PR_REF" ]; then
-              echo "- 统计范围：本 PR（\`${PR_REF}\`）相对 main **新增**的 note 告警（number 差集）；main 上 ${repo_total} 条 note 不归本 PR 负责"
+              echo "- 统计范围：本 PR（\`${PR_REF}\`）相对默认分支（\`${BASE_REF}\`）**新增**的 note 告警（number 差集）；默认分支上 ${repo_total} 条 note 不归本 PR 负责"
             else
               echo "- 统计范围：全仓 open note 告警（事件=\`${EVENT_NAME:-unknown}\`）"
             fi

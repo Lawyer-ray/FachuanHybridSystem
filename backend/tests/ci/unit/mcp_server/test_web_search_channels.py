@@ -313,7 +313,11 @@ class TestYuanbaoChannel:
         # （子串命中不等于 host 相等，`mp.weixin.qq.com.evil.tld` 也会命中）。
         # 用 any 而非只看第一条：要断言的是「至少一条链接来自公众号」，
         # 只看 links[0] 会把原意窄化成「第一条必须是公众号」。
-        links = [ln.split("链接: ", 1)[1].strip() for ln in text.splitlines() if "链接: " in ln]
+        # 用 strip().startswith 而非子串 `in`：`compose` 出的链接行固定是 4 空格缩进 + `链接: `
+        # （web_search.py 的 `f"   链接: {r.url}"`），而标题/摘要里出现「链接: 」字面时子串过滤
+        # 会把整行当链接行，split 取到的是标题尾巴，urlparse 后 hostname 为 None，
+        # 断言失败时给出的是误导性信息。
+        links = [ln.split("链接: ", 1)[1].strip() for ln in text.splitlines() if ln.strip().startswith("链接: ")]
         assert links, text[:300]
         assert any(urlparse(u).hostname == "mp.weixin.qq.com" for u in links), links
 

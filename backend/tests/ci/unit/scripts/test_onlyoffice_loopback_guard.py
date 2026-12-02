@@ -44,6 +44,11 @@ from types import ModuleType
 
 import pytest
 
+# 与同目录的 test_onlyoffice_callback_no_redirect.py 保持一致：仓内 unit 用例普遍打这个标。
+# CI 走目录收集（backend-ci.yml 的 `pytest ... tests/ci/unit/`，不带 -m），漏标不会漏跑；
+# 但任何人用 `-m unit` 选择时，缺标会让整个守卫文件被静默跳过。
+pytestmark = pytest.mark.unit
+
 #: 被测脚本在**仓库根**的 ``scripts/``（``backend/scripts/`` 被 gitignore，验收交付物
 #: 不放那儿）。``parents[5]`` 从本文件往上数：``unit/scripts`` → ``unit`` → ``ci`` →
 #: ``tests`` → ``backend`` → 仓库根。
