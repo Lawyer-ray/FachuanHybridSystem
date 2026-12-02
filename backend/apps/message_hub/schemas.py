@@ -93,9 +93,15 @@ class ReturnedFilingSegmentOut(Schema):
 
 
 class ReturnedFilingCandidateOut(Schema):
-    """一条认案候选（人工确认时按它点）。"""
+    """一条归位目标候选（人工确认时按它点）。
 
-    case_id: int
+    ``target_kind`` 决定该看 ``case_id`` 还是 ``contract_id``：库里「案件」与「委托合同
+    （项目）」是两张表，非诉专项（如发律师函）只有合同、没有案件。前端不得假定两者同表。
+    """
+
+    target_kind: str = "case"
+    case_id: int = 0
+    contract_id: int | None = None
     name: str
     reason: str
     score: float
@@ -116,9 +122,13 @@ class ReturnedFilingOut(SchemaMixin, Schema):
     inbox_message_id: int
     status: str
     status_label: str
+    target_kind: str = ""
     case_id: int | None = None
+    contract_id: int | None = None
     case_name: str = ""
     matched_by: str = ""
+    review_reason: str = ""
+    version_findings: list[dict[str, Any]] = []
     folder_path: str = ""
     files: list[str] = []
     segments: list[ReturnedFilingSegmentOut] = []
@@ -142,9 +152,14 @@ class ReturnedFilingListOut(Schema):
 
 
 class ReturnedFilingConfirmIn(Schema):
-    """人工确认归位：指定这批回传件属于哪个案件。"""
+    """人工确认归位：指定这批回传件属于哪个案件或哪个项目（委托合同）。
 
-    case_id: int
+    ``case_id`` 与 ``contract_id`` **必须且只能给一个**：两者都缺省就不知道往哪落盘，
+    同时给则无法判定以谁为准。校验在 service 层（API 层只负责装配入参）。
+    """
+
+    case_id: int | None = None
+    contract_id: int | None = None
 
 
 class FolderBrowseEntryOut(Schema):

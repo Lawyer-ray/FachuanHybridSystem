@@ -453,7 +453,62 @@ _PARTY_LABELS: tuple[str, ...] = (
 #: 地址行里的机构名不是当事人（真机抽到过「地址：某市某路5号某国际中心」这种楼宇名）。
 _ADDRESS_LINE_TOKENS: tuple[str, ...] = ("地址", "住所", "住址", "层", "楼层", "室")
 
-_ORG_RE = re.compile(r"[\u4e00-\u9fffA-Za-z（）()]{2,25}?(?:" + "|".join(_ORG_SUFFIXES) + ")")
+#: 机构名内部可能出现的「非正文字符」：半角 / 全角 / 不间断空格、阿拉伯数字。
+#:
+#: 为什么必须放进字符类：扫描件走 OCR 后，名字经常被**断行或断词**（`…制品有限 公司`、
+#: `…制品\u3000股份有限公司`），字符类一旦不含空白，真名就永远拼不回来——而断下来的
+#: 那截尾巴（`股份有限公司`）却能独立过闸，于是碎片取代了真名。数字同理（`…制品2有限公司`）。
+_ORG_INNER_CHARS = r"\u4e00-\u9fffA-Za-z（）()\s\d\u00a0"
+
+_ORG_RE = re.compile(r"[" + _ORG_INNER_CHARS + r"]{2,25}?(?:" + "|".join(_ORG_SUFFIXES) + ")")
+
+#: 匹配文本里出现了几个机构后缀。>1 说明这段跨过了两个名字的边界（`甲公司 乙公司` 被拼成了
+#: 一个），必须当碎片丢掉——否则两个当事人会被粘成一个不存在的名字。
+_ORG_SUFFIX_COUNT_RE = re.compile("|".join(_ORG_SUFFIXES))
+
+#: 机构名内部的空白（半角 / 全角 / 不间断），匹配后一律删掉。
+_ORG_INNER_SPACE_RE = re.compile(r"[\s\u00a0]+")
+
+#: 正则没有左边界锚，正文里紧贴着名字的过渡词会被一起吃进名字（实测抽到过
+#: 「拟就江门市鹏达灯饰配件有限公司」「甲方拟就…」）。这样的名字去 `icontains`
+#: 查库一条也查不到，而真名就在里面。
+#: **只收多字、且不可能出现在字号开头的词**：单字（「向」「和」）会误伤
+#: 「向荣集团有限公司」「和平集团有限公司」这类真名。
+_ORG_LEAD_NOISE: tuple[str, ...] = (
+    "委托人名称",
+    "被申请人",
+    "申请人",
+    "委托人",
+    "当事人",
+    "第三人",
+    "原告",
+    "被告",
+    "甲方",
+    "乙方",
+    "丙方",
+    "拟就",
+    "现就",
+    "兹就",
+)
+
+
+def _strip_org_lead_noise(name: str) -> str:
+    """删掉名字开头粘进来的过渡词（`拟就某某有限公司` → `某某有限公司`）。
+
+    反复删直到不再命中（`甲方拟就某某有限公司` 这种双重粘料也要剥干净）。
+    删完不足 4 字就原样返回：宁可留一个查不到的长名，也不要把名字削成碎片。
+    """
+    current = name
+    for _ in range(4):
+        stripped = current
+        for token in _ORG_LEAD_NOISE:
+            if stripped.startswith(token) and len(stripped) > len(token) + 3:
+                stripped = stripped[len(token) :]
+                break
+        if stripped == current:
+            break
+        current = stripped
+    return current if len(current) >= 4 else name
 
 
 def _party_candidates(page_texts: list[str], limit: int = 5) -> list[str]:
@@ -473,9 +528,11 @@ def _party_candidates(page_texts: list[str], limit: int = 5) -> list[str]:
                 label in line for label in _PARTY_LABELS
             ):
                 continue
-            for match in _ORG_RE.finditer(line):
-                name = match.group(0)
-                if _is_usable_party(name):
+            # 在**空白已删掉**的那份行文本上找：OCR 会把名字连同后缀拆成两行/两段
+            # （`…制品有限 公司`），不先把空白去掉，`有限公司` 这个后缀永远拼不起来。
+            for match in _ORG_RE.finditer(_collapse_org_whitespace(line)):
+                name = _normalize_party(match.group(0))
+                if name:
                     counts[name] = counts.get(name, 0) + 1
 
     ordered = list(labeled)
@@ -510,25 +567,75 @@ def _labeled_party_names(page_texts: list[str]) -> list[str]:
     for label in _PARTY_LABELS:
         for text in page_texts:
             for line in (text or "").splitlines():
-                if label not in line:
+                # 标签本身也可能被 OCR 拆开（`甲　方：…`），所以用一个「字间允许空白」的
+                # 模式去定位，再按 match.end() 在**原文**上切——不用折叠后的文本算下标，
+                # 折叠会删字符，下标会整体前移（第一版就是这么错的）。
+                pattern = _label_pattern(label)
+                found = pattern.search(line)
+                if found is None:
                     continue
-                value = line.split(label, 1)[1].lstrip("名称:： \t")
+                value = line[found.end() :].lstrip("名称:： \t")
                 value = re.split(r"[（(，,；;\s]", value, maxsplit=1)[0].strip(" ：:）)")
-                if _is_usable_party(value) and value not in names:
-                    names.append(value)
+                # 名字本身被 OCR 断开时（`…制品有限 公司`），按拆前的原样判不过，
+                # 再去掉内部空白试一次——两个写法指向同一个主体，不能只认得出其中一种。
+                for candidate in (value, _collapse_org_whitespace(value)):
+                    cleaned = _normalize_party(candidate)
+                    if cleaned:
+                        if cleaned not in names:
+                            names.append(cleaned)
+                        break
     return names
 
 
-def _is_usable_party(value: str) -> bool:
-    """够长、不是我方、不是条款碎片的机构名。"""
-    name = (value or "").strip().strip("（）()：:，,。；;")
+#: 标签在 OCR 文本里可能被拆开（`甲　方` / `甲 方`），所以每个标签都编一个
+#: 「字间允许任意空白」的模式。懒构造并缓存，模块导入时不算这些正则。
+_LABEL_PATTERNS: dict[str, re.Pattern[str]] = {}
+
+
+def _label_pattern(label: str) -> re.Pattern[str]:
+    """`委托人名称` → 允许字间空白的模式（命中位置在**原文**上，可直接拿来切片）。"""
+    cached = _LABEL_PATTERNS.get(label)
+    if cached is None:
+        cached = re.compile(r"[\s\u00a0]*".join(re.escape(char) for char in label))
+        _LABEL_PATTERNS[label] = cached
+    return cached
+
+
+def _collapse_org_whitespace(name: str) -> str:
+    """删掉机构名内部的空白（OCR 断行/断词的副产物）。"""
+    return _ORG_INNER_SPACE_RE.sub("", name or "")
+
+
+def _normalize_party(value: str) -> str:
+    """把一段候选文本收成可用的机构名；不合格返回空串。
+
+    **返回值就是该写进候选清单的名字**（不是原始切片）：正文里粘进来的过渡词会被剥掉，
+    OCR 断行产生的内部空白会被删掉。判定与清洗必须是同一个函数——否则会出现
+    「`_is_usable_party('拟就某某有限公司')` 判 True，但清单里存的是带 `拟就` 的原串，
+    拿去 `icontains` 查库一条也命中不了」这种静默失效。
+    """
+    name = _collapse_org_whitespace((value or "").strip().strip("（）()：:，,。；;"))
+    name = _strip_org_lead_noise(name)
     if len(name) < 4:
-        return False
+        return ""
     if any(token in name for token in _OWN_FIRM_TOKENS):
-        return False
+        return ""
     if any(token in name for token in _PARTY_NOISE_TOKENS):
-        return False
-    return bool(_ORG_RE.fullmatch(name))
+        return ""
+    # 裸后缀碎片：「股份有限公司」能拆成 `前缀=股份` + `后缀=有限公司` 通过 fullmatch，
+    # 因为 `_ORG_SUFFIXES` 自己就后缀套后缀（股份有限公司 ⊃ 有限公司）。这种名字去
+    # `icontains` 等于「全库所有股份公司」，实测一条碎片能捞出 11 个无关案件。
+    # 判据：整名不得以任一后缀**开头**——真名的开头一定是行政区划或字号。
+    if any(name.startswith(suffix) for suffix in _ORG_SUFFIXES):
+        return ""
+    if len(_ORG_SUFFIX_COUNT_RE.findall(name)) > 1:
+        return ""
+    return name if _ORG_RE.fullmatch(name) else ""
+
+
+def _is_usable_party(value: str) -> bool:
+    """够长、不是我方、不是条款碎片、也**不是一个裸后缀**的机构名。"""
+    return bool(_normalize_party(value))
 
 
 def _compose_excerpt(page_texts: list[str], candidates: list[str]) -> str:

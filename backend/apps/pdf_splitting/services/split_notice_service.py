@@ -138,10 +138,11 @@ def _write_report(job_id: Any) -> None:
 def notify_returned_split_filed(
     *,
     owner: Any,
-    case_id: int,
+    case_id: int | None = None,
     case_name: str,
     written: Any,
     skipped: Any = (),
+    contract_id: int | None = None,
 ) -> None:
     """邮箱回传件那条路的汇报：**拆出哪几份、归进了哪个案子**。
 
@@ -160,19 +161,34 @@ def notify_returned_split_filed(
             case_name=case_name,
             written=list(written or []),
             skipped=list(skipped or []),
+            contract_id=contract_id,
         )
     except (ImportError, OSError, ValueError, RuntimeError, DatabaseError) as exc:
         logger.warning("回传件拆分汇报写入失败（不影响归位）: case_id=%s error=%s", case_id, exc)
 
 
-def _write_returned_report(*, owner: Any, case_id: int, case_name: str, written: list[Any], skipped: list[Any]) -> None:
+def _write_returned_report(
+    *,
+    owner: Any,
+    case_id: int | None,
+    case_name: str,
+    written: list[Any],
+    skipped: list[Any],
+    contract_id: int | None = None,
+) -> None:
     if owner is None or owner.pk is None or not written:
         return
     from apps.automation.services.automation_report_service import AutomationReportService
 
-    items: list[dict[str, Any]] = [
-        {"label": f"打开案件「{_clip(str(case_name or ''))}」", "href": f"/bank-litigation/{case_id}", "kind": "page"}
-    ]
+    # 落点两套路由：案件进立案工作台，项目（非诉专项）进项目详情页。
+    # 拼错会让“打开…”点出一个 404，而首页汇报是无人值守的入口，不会有人去校对。
+    if contract_id is not None:
+        open_label = f"打开项目「{_clip(str(case_name or ''))}」"
+        open_href = f"/projects/{contract_id}"
+    else:
+        open_label = f"打开案件「{_clip(str(case_name or ''))}」"
+        open_href = f"/bank-litigation/{case_id}"
+    items: list[dict[str, Any]] = [{"label": open_label, "href": open_href, "kind": "page"}]
     for file in written[:MAX_MATERIAL_ITEMS]:
         items.append(
             {
@@ -196,7 +212,12 @@ def _write_returned_report(*, owner: Any, case_id: int, case_name: str, written:
         counts={"materials": len(written), "skipped": len(skipped)},
         items=[items[0], *merged],
     )
-    logger.info("回传件拆分汇报已写入: case_id=%s materials=%s", case_id, len(written))
+    logger.info(
+        "回传件拆分汇报已写入: case_id=%s contract_id=%s materials=%s",
+        case_id,
+        contract_id,
+        len(written),
+    )
 
 
 def _doc_type_of(filename: str) -> str:

@@ -13,7 +13,6 @@ from __future__ import annotations
 from decimal import Decimal
 from types import SimpleNamespace
 
-import pytest
 
 from apps.message_hub.services.contract_match import (
     CONFIDENT_THRESHOLD,

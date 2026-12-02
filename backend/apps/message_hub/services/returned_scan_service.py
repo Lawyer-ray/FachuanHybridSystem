@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import imaplib
 import logging
+import re
 import tempfile
 from dataclasses import dataclass
 from datetime import timedelta
@@ -41,9 +42,10 @@ from apps.cases.services.material.case_material_archive_service import (
     ArchiveResult,
     CaseMaterialArchiveService,
 )
-from apps.cases.services.material.scan_archive_naming import is_lawyer_material
+from apps.cases.services.material.scan_archive_naming import contract_subdir_keyword, is_lawyer_material
 from apps.core.dto.cases import CaseDTO
 from apps.core.exceptions import ForbiddenError, NotFoundError, PermissionDenied, ValidationException
+from apps.doc_verify.domain.compare import compare_texts
 from apps.message_hub.models import InboxMessage, MessageSource, ReturnedFiling
 from apps.message_hub.services.base import resolve_media_attachment_path
 from apps.message_hub.services.inbox_archive_service import _party_candidates
@@ -69,6 +71,25 @@ FAILED_RETRY_COOLDOWN = timedelta(hours=6)
 #: 认案分数：写进台账是让人一眼看出这条是「确定」还是「猜的」。
 CASE_NUMBER_MATCH_SCORE = 1.0
 PARTY_MATCH_SCORE = 0.6
+#: 项目（委托合同）命中。比当事人命中高：合同当事人是**这一个项目独有的**，而案件当事人
+#: 常常是一家公司在多个案子里的重复出现。
+CONTRACT_PARTY_MATCH_SCORE = 0.9
+CONTRACT_NAME_MATCH_SCORE = 0.8
+
+#: 合同项目兜底时最多试几个候选名。比 `PARTY_NAME_LIMIT` 宽，因为合同表比案件表小得多，
+#: 多试一个名字的代价可以接受，而少试一个真名就可能整个认不出（非诉专项没有案号，
+#: 当事人名是唯一线索）。
+CONTRACT_NAME_LIMIT = 5
+
+#: 版本核对里最多报几条差异。台账是给人看的清单，不是 diff 全文。
+VERSION_FINDING_LIMIT = 8
+
+#: 能读成文本的基线文件后缀（DOCX 的正文 + 表格，PDF 的文本层）。
+#: 扫描件 PDF 没有文本层，读出来是空串——那种情况直接跳过比对，不当作「没有差异」。
+_BASELINE_TEXT_SUFFIXES: tuple[str, ...] = (".docx", ".pdf")
+
+#: 文件名里的版本号（`…V2_20261201.docx` → 2）。没写版本号的文件返回 0，排在 V1 之前。
+_VERSION_IN_NAME_RE = re.compile(r"V(\d+)_")
 
 #: 台账 ``candidates`` 最多留几条。候选项是给人点的，多于 5 条只是噪声。
 CANDIDATE_LIMIT = 5
@@ -112,6 +133,23 @@ FILING_ERROR_TYPES: tuple[type[BaseException], ...] = (
     DatabaseError,
     imaplib.IMAP4.error,
 )
+
+
+@dataclass(frozen=True)
+class _MatchOutcome:
+    """认归位目标的结论。
+
+    ``target_id is None`` 就是没认出来；这时 ``review_reason`` 区分
+    「真的没认出」(``target_not_found``) 与「认出好几个，猜一个会塞错卷宗」
+    (``ambiguous_target``)——两者给人的处置完全不同，不能都写成「认不出案件」。
+    """
+
+    target_kind: str
+    target_id: int | None
+    target_name: str
+    matched_by: str
+    candidates: list[dict[str, Any]]
+    review_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -204,9 +242,43 @@ def _page_case_numbers(page_texts: Sequence[str]) -> list[str]:
     return numbers
 
 
-def _candidate(case: CaseDTO, *, reason: str, score: float) -> dict[str, Any]:
-    """一条认案候选（台账 ``candidates`` 的元素形状）。"""
-    return {"case_id": int(case.id), "name": str(case.name or ""), "reason": reason, "score": float(score)}
+def _candidate(
+    *,
+    target_kind: str,
+    target_id: int,
+    name: str,
+    reason: str,
+    score: float,
+) -> dict[str, Any]:
+    """一条归位目标候选（台账 ``candidates`` 的元素形状）。
+
+    ``case_id`` 对合同候选显式写 0：出参 schema 里它有默认值，缺了也会被序列化成 0，
+    与其让前端拿到一个「有时有、有时无」的键，不如每条都带上，前端只看 ``target_kind``
+    决定读哪个 id（禁止用「case_id 是不是 0」去嗅探类型）。
+    """
+    entry: dict[str, Any] = {
+        "target_kind": target_kind,
+        "name": str(name or ""),
+        "reason": reason,
+        "score": float(score),
+    }
+    if target_kind == ReturnedFiling.TargetKind.CONTRACT:
+        entry["contract_id"] = int(target_id)
+        entry["case_id"] = 0
+    else:
+        entry["case_id"] = int(target_id)
+    return entry
+
+
+def _candidate_target_key(entry: Mapping[str, Any]) -> tuple[str, int]:
+    """候选的去重键：``(target_kind, id)``。
+
+    不能只按 ``case_id`` 去重：案件与合同是两张表，id 会撞（案件 2 与合同 2 是两回事），
+    拿单一 id 去重会把一半候选静默吐掉。
+    """
+    kind = str(entry.get("target_kind") or ReturnedFiling.TargetKind.CASE)
+    key = "contract_id" if kind == ReturnedFiling.TargetKind.CONTRACT else "case_id"
+    return kind, _safe_int(entry.get(key, 0), default=0)
 
 
 def _dedupe_candidates(
@@ -214,28 +286,221 @@ def _dedupe_candidates(
     *,
     limit: int = CANDIDATE_LIMIT,
 ) -> list[dict[str, Any]]:
-    """按 ``case_id`` 去重（同案保留分数最高的那条），按 case_id 升序截断到 ``limit``。
+    """按 ``(target_kind, id)`` 去重（同一个目标保留分数最高的那条），按 id 升序截断。
 
-    为什么按 case_id 升序而不是按分数排：候选是给人点的清单，顺序稳定（同输入同输出）
-    才方便对比「这次比上次多了/少了一个案件」；分数本身写在每一项里，人看得见。
+    为什么按 id 升序而不是按分数排：候选是给人点的清单，顺序稳定（同输入同输出）
+    才方便对比「这次比上次多了/少了一个」；分数本身写在每一项里，人看得见。
     """
-    best: dict[int, dict[str, Any]] = {}
+    best: dict[tuple[str, int], dict[str, Any]] = {}
     for entry in entries:
-        case_id = _safe_int(entry.get("case_id", 0), default=0)
-        if case_id <= 0:
+        key = _candidate_target_key(entry)
+        if key[1] <= 0:
             continue
-        kept = best.get(case_id)
+        kept = best.get(key)
         if kept is None or float(entry.get("score") or 0.0) > float(kept.get("score") or 0.0):
-            best[case_id] = dict(entry)
-    return [best[case_id] for case_id in sorted(best)][:limit]
+            best[key] = dict(entry)
+    return [best[key] for key in sorted(best, key=lambda k: (k[0], k[1]))][:limit]
 
 
 def _case_name_of(candidates: Sequence[Mapping[str, Any]], case_id: int) -> str:
-    """从候选里取该案件的名字（``_match_case`` 只回 id，名字本来就写在候选里，少查一次库）。"""
+    """从候选里取该目标的名字（``_match_target`` 只回 id，名字本来就写在候选里，少查一次库）。"""
     for item in candidates:
         if _safe_int(item.get("case_id", 0), default=0) == case_id:
             return str(item.get("name") or "")
     return ""
+
+
+def _contract_name_of(candidates: Sequence[Mapping[str, Any]], contract_id: int) -> str:
+    """从候选里取该合同的名字（与 `_case_name_of` 同口径，只是键不同）。"""
+    for item in candidates:
+        if _safe_int(item.get("contract_id", 0), default=0) == contract_id:
+            return str(item.get("name") or "")
+    return ""
+
+
+def _matched_by_of(candidates: Sequence[Mapping[str, Any]], contract_id: int) -> str:
+    """命中依据：从候选里挑中的那条自己就写明是「当事人命中」还是「项目名命中」。"""
+    for item in candidates:
+        if _safe_int(item.get("contract_id", 0), default=0) != contract_id:
+            continue
+        reason = str(item.get("reason") or "")
+        if reason.startswith("项目当事人命中"):
+            return ReturnedFiling.MatchedBy.CONTRACT_PARTY
+        if reason.startswith("项目名命中"):
+            return ReturnedFiling.MatchedBy.CONTRACT_NAME
+    return ReturnedFiling.MatchedBy.CONTRACT_PARTY
+
+
+# ── 项目（委托合同）候选 ─────────────────────────────────────────────────────
+
+#: 单次查询最多取几个合同行。候选清单本来只留 5 条，多取几行是为了「去重后仍有富余」。
+_CONTRACT_QUERY_LIMIT = 20
+
+
+def _active_contract_rows(**filters: Any) -> list[dict[str, Any]]:
+    """查在办合同，返回 ``[{"id", "name"}]``。
+
+    为什么限定在办：客户盖章回传的东西一定是手上正在跑的项目，把已结案的合同也拖进
+    候选只会把真候选挤到 ``CANDIDATE_LIMIT`` 之外。
+    """
+    from apps.contracts.models import Contract
+    from apps.contracts.models.contract import ContractStatus
+
+    rows = (
+        Contract.objects.filter(status=ContractStatus.ACTIVE, **filters)
+        .order_by("id")
+        .values("id", "name")[:_CONTRACT_QUERY_LIMIT]
+    )
+    return [{"id": int(row["id"]), "name": str(row.get("name") or "")} for row in rows]
+
+
+def _contracts_matching_party(name: str) -> list[dict[str, Any]]:
+    """合同当事人名 → 合同行（``contract_parties__client__name`` 子串匹配）。"""
+    return _active_contract_rows(contract_parties__client__name__icontains=name)
+
+
+def _contracts_matching_name(name: str) -> list[dict[str, Any]]:
+    """当事人口中的名字也常常直接写在项目名里（「…向某公司发送律师函」）。"""
+    return _active_contract_rows(name__icontains=name)
+
+
+def _contract_name(contract_id: int) -> str:
+    """取项目名（文件名里要带）。取不到返回空串：名字缺了还能落盘，报错则是白丢一次归位。"""
+    from apps.contracts.models import Contract
+
+    row = Contract.objects.filter(id=contract_id).values("name").first()
+    return str((row or {}).get("name") or "")
+
+
+def _contract_target_subdir(root: Path, label: str) -> str:
+    """在**合同卷宗**里给一份文书挑目标子目录，返回相对绑定根的路径（找不到就空串）。
+
+    合同卷宗的布局固定为三个区：`1-律师资料/1-合同`、`2-客户资料`、`3-办案`（序号/写法
+    各家模板不同，所以按关键字找而不是写死）。「该进哪个区」由
+    ``scan_archive_naming.contract_subdir_keyword`` 回答，本函数只负责把它落到真实目录上。
+    """
+    wanted = contract_subdir_keyword(label)
+    if not wanted:
+        return ""
+    matches: list[tuple[int, int, str]] = []
+    try:
+        dirs = [path for path in root.rglob("*") if path.is_dir() and not path.is_symlink()]
+    except OSError:
+        return ""
+    for directory in dirs:
+        try:
+            relative = directory.relative_to(root)
+        except ValueError:
+            continue
+        if len(relative.parts) > 2:
+            continue
+        name = directory.name
+        for index, keyword in enumerate(wanted):
+            if keyword in name:
+                # 关键词越靠前越优先；同样命中时挑更深那层（`1-律师资料/1-合同` 优于 `1-律师资料`）
+                matches.append((index, -len(relative.parts), str(relative)))
+                break
+    if not matches:
+        return ""
+    matches.sort()
+    return matches[0][2]
+
+
+# ── 卷宗内容比对（「客户盖的是旧版」的唯一发现手段） ───────────────────────
+
+
+def _document_text(path: Path) -> str:
+    """从卷宗里已有的基线文书里取文本（DOCX 正文 + 表格；PDF 只取文本层）。
+
+    扫描件 PDF 没有文本层，返回空串——调用方据此**跳过**比对，而不是当作「没有差异」：
+    「没测」与「没改」是两件事。
+    """
+    suffix = path.suffix.lower()
+    if suffix not in _BASELINE_TEXT_SUFFIXES:
+        return ""
+    if suffix == ".docx":
+        try:
+            import docx
+        except ImportError:  # pragma: no cover - 部署缺依赖时不阻断归位
+            logger.warning("python-docx 不可用，跳过版本核对: %s", path.name)
+            return ""
+        try:
+            document = docx.Document(str(path))
+        except (OSError, ValueError, RuntimeError, KeyError):
+            logger.warning("基线 DOCX 读不出文本，跳过版本核对: %s", path.name)
+            return ""
+        parts = [paragraph.text for paragraph in document.paragraphs]
+        for table in document.tables:
+            for row in table.rows:
+                parts.extend(cell.text for cell in row.cells)
+        return "\n".join(part for part in parts if part and part.strip())
+
+    try:
+        import pymupdf
+    except ImportError:  # pragma: no cover
+        return ""
+    try:
+        with pymupdf.open(str(path)) as document:
+            return "\n".join(page.get_text() for page in document)
+    except (OSError, ValueError, RuntimeError):
+        logger.warning("基线 PDF 读不出文本，跳过版本核对: %s", path.name)
+        return ""
+
+
+def _version_of(stem: str) -> int:
+    """文件名里的 ``V<n>``；没有就 0（区别于「V1」）。"""
+    match = _VERSION_IN_NAME_RE.search(stem)
+    return int(match.group(1)) if match else 0
+
+
+def _iter_document_files(root: Path, *, max_depth: int = 3) -> Iterable[Path]:
+    """限深枚举卷宗里的可读文书（不跟符号链接，异常目录跳过）。"""
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack:
+        current, depth = stack.pop()
+        try:
+            children = sorted(current.iterdir(), key=lambda item: item.name)
+        except OSError:
+            continue
+        for child in children:
+            if child.is_symlink():
+                continue
+            if child.is_dir():
+                if depth < max_depth:
+                    stack.append((child, depth + 1))
+                continue
+            if child.suffix.lower() in _BASELINE_TEXT_SUFFIXES:
+                found.append(child)
+    return found
+
+
+def _newest_same_doc(root: Path, label: str) -> Path | None:
+    """在卷宗里找与 ``label`` **同一身份**的文书里最新的那份（版本号优先，其次 mtime）。
+
+    「同一身份」用 ``canonical_doc_type`` 判：拆解侧叫「专项法律顾问聘用合同」、卷宗里叫
+    「专项合同」，只看字符串永远对不上。
+    """
+    from apps.cases.services.material.scan_archive_naming import canonical_doc_type
+
+    wanted = canonical_doc_type(label)
+    if not wanted:
+        return None
+    best: tuple[int, float] | None = None
+    best_path: Path | None = None
+    for path in _iter_document_files(root):
+        if canonical_doc_type(path.stem) != wanted:
+            continue
+        try:
+            stamp = path.stat().st_mtime
+        except OSError:
+            continue
+        key = (_version_of(path.stem), stamp)
+        if best is None or key > best:
+            best, best_path = key, path
+    return best_path
 
 
 def _archive_date(msg: InboxMessage) -> str:
@@ -254,10 +519,12 @@ class ReturnedScanService:
         但会多出 ``_2`` 副本，把卷宗搞脏）。``created`` 直接来自返回值
         （``ReturnedFilingResult.created``），不再单开一个「只查幂等」的方法。
 
-        结论三档：
-        - 认到案件 → 归档 + ``status=filed``；
-        - 认不到（案号无命中/命中多个、当事人不唯一）→ ``status=needs_confirm`` +
-          候选清单，等人用 :meth:`confirm` 指定案件；
+        结论四档：
+        - 认到目标且内容对得上 → 归档 + ``status=filed``；
+        - 认不到（案号无命中/命中多个、当事人与项目都不唯一）→ ``status=needs_confirm``
+          + ``review_reason=target_not_found`` / ``ambiguous_target`` + 候选清单；
+        - **认到了但盖章件与卷宗当前版本对不上** → ``status=needs_confirm`` +
+          ``review_reason=version_drift`` + 逐条差异（``version_findings``），等人拍；
         - 出错 → 先写 ``status=failed`` + error，再把原异常**原样上抛**（由 task/api 层兜）。
 
         Args:
@@ -290,30 +557,53 @@ class ReturnedScanService:
                 pdf_path = self._stage_pdf(msg, Path(work_dir))
                 drafts, pages = self._analyze(pdf_path)
                 segments = _segment_summaries(drafts)
-                case_id, matched_by, candidates = self._match_case(pages)
-                if case_id is None:
-                    return self._record_needs_confirm(msg, segments=segments, candidates=candidates)
+                match = self._match_target(pages)
+                if match.target_id is None:
+                    return self._record_needs_confirm(msg, segments=segments, match=match)
+                # 认出了目标 ≠ 可以直接落盘：客户盖的往往是**我们改稿之前**那一版。
+                # 内容对不上时停下等人拍，而不是把旧版按新版的名字安进卷宗。
+                drift = self._version_drift(
+                    pages=pages,
+                    segments=segments,
+                    root=self._target_folder_root(match=match, msg=msg),
+                )
+                if drift:
+                    return self._record_needs_confirm(
+                        msg,
+                        segments=segments,
+                        match=match,
+                        review_reason=ReturnedFiling.ReviewReason.VERSION_DRIFT,
+                        version_findings=drift,
+                    )
                 result = self._archive(
                     msg=msg,
-                    case_id=case_id,
+                    match=match,
                     pdf_path=pdf_path,
                     segments=segments,
                 )
                 return self._record_filed(
                     msg,
-                    case_id=case_id,
-                    case_name=_case_name_of(candidates, case_id),
-                    matched_by=matched_by,
+                    match=match,
                     segments=segments,
-                    candidates=candidates,
                     result=result,
                 )
         except FILING_ERROR_TYPES as exc:
             self._record_failure(msg, trigger=trigger, error=exc)
             raise
 
-    def confirm(self, filing: ReturnedFiling, case_id: int, *, user: Any | None = None) -> ReturnedFiling:
-        """人工指定案件后归档，把「待确认」的台账改成已归位。
+    def confirm(
+        self,
+        filing: ReturnedFiling,
+        case_id: int | None = None,
+        *,
+        contract_id: int | None = None,
+        user: Any | None = None,
+    ) -> ReturnedFiling:
+        """人工指定案件或项目后归档，把「待确认」的台账改成已归位。
+
+        ``case_id`` 与 ``contract_id`` **必须且只能给一个**：非诉专项（发律师函、法律顾问）
+        在库里只有 ``contracts_contract``，没有对应案件，只给案件入参的旧签名永远无法
+        把这类回传件归位。
 
         **重放而不是重跑分段**：用的是台账里存下来的 ``page_start/page_end``（临时 PDF 早随
         上一轮的 ``TemporaryDirectory`` 删掉了，所以重新取一次附件字节）。律师点的就是
@@ -324,18 +614,23 @@ class ReturnedScanService:
 
         Args:
             filing: 待确认的台账记录（``segments`` 必须有内容）。
-            case_id: 人工指定的案件。
-            user: 执行确认的律师（同时用于案件权限校验）；缺省回落到来源凭证的律师。
+            case_id: 人工指定的案件（与 ``contract_id`` 二选一）。
+            contract_id: 人工指定的项目（委托合同）（与 ``case_id`` 二选一）。
+            user: 执行确认的律师（同时用于权限校验）；缺省回落到来源凭证的律师。
 
         Raises:
             NotFoundError: 案件不存在（``CASE_NOT_FOUND``）。
-            ValidationException: 台账没有分段信息（``NO_SEGMENTS``）/ 卷宗里一份都没写进去。
+            ValidationException: 两个目标都没给 / 两个都给 / 台账没分段 / 卷宗里一份都没写进去。
             ForbiddenError, PermissionDenied: 该律师无权访问这个案件。
         """
-        case = CaseInternalQueryService().get_case_internal(case_id)
-        if case is None:
-            raise NotFoundError(message="案件不存在", code="CASE_NOT_FOUND", errors={"case_id": case_id})
+        if (case_id is None) == (contract_id is None):
+            raise ValidationException(
+                "指定归位目标时必须且只能给一个：案件或项目",
+                code="TARGET_REQUIRED",
+                errors={"case_id": case_id, "contract_id": contract_id},
+            )
 
+        match = self._confirm_target(case_id=case_id, contract_id=contract_id)
         segments = list(filing.segments or [])
         if not segments:
             raise ValidationException(
@@ -348,32 +643,81 @@ class ReturnedScanService:
         try:
             with tempfile.TemporaryDirectory(prefix="returned-scan-") as work_dir:
                 pdf_path = self._stage_pdf(msg, Path(work_dir))
-                result = self._archive(msg=msg, case_id=case_id, pdf_path=pdf_path, segments=segments, user=user)
+                result = self._archive(msg=msg, match=match, pdf_path=pdf_path, segments=segments, user=user)
         except FILING_ERROR_TYPES as exc:
             self._mark(filing, status=ReturnedFiling.Status.FAILED, error=str(exc))
             raise
 
         filing.status = ReturnedFiling.Status.FILED
-        filing.case_id = int(case_id)
-        filing.case_name = str(case.name or "")
+        filing.target_kind = match.target_kind
+        filing.case_id = int(case_id) if case_id is not None else None
+        filing.contract_id = int(contract_id) if contract_id is not None else None
+        filing.case_name = match.target_name[:255]
+        filing.review_reason = ""
+        filing.version_findings = []
         filing.folder_path = result.root
         filing.files = [item.filename for item in result.written]
         filing.error = ""
-        filing.save(update_fields=["status", "case_id", "case_name", "folder_path", "files", "error"])
+        filing.save(
+            update_fields=[
+                "status",
+                "target_kind",
+                "case_id",
+                "contract_id",
+                "case_name",
+                "review_reason",
+                "version_findings",
+                "folder_path",
+                "files",
+                "error",
+            ]
+        )
         logger.info(
-            "回传件人工确认归位: filing_id=%s case_id=%s folder=%s files=%d",
+            "回传件人工确认归位: filing_id=%s target=%s:%s folder=%s files=%d",
             filing.pk,
-            case_id,
+            match.target_kind,
+            match.target_id,
             result.root,
             len(result.written),
         )
         self._notify_split(
             owner=user or self._source_lawyer(msg),
             case_id=case_id,
-            case_name=str(case.name or ""),
+            case_name=match.target_name,
             result=result,
+            contract_id=contract_id,
         )
         return filing
+
+    def _confirm_target(self, *, case_id: int | None, contract_id: int | None) -> _MatchOutcome:
+        """人工指定的目标 → 统一的 :class:`_MatchOutcome`（后续落盘与通知都走同一份形状）。"""
+        if contract_id is not None:
+            name = _contract_name(int(contract_id))
+            if not name:
+                raise NotFoundError(
+                    message="项目不存在",
+                    code="CONTRACT_NOT_FOUND",
+                    errors={"contract_id": contract_id},
+                )
+            return _MatchOutcome(
+                target_kind=ReturnedFiling.TargetKind.CONTRACT,
+                target_id=int(contract_id),
+                target_name=name,
+                # 人工指定不改写 matched_by 的语义：它记录的是**自动**认案的判断。
+                matched_by=ReturnedFiling.MatchedBy.NONE,
+                candidates=[],
+            )
+
+        case = CaseInternalQueryService().get_case_internal(int(case_id or 0))
+        if case is None:
+            raise NotFoundError(message="案件不存在", code="CASE_NOT_FOUND", errors={"case_id": case_id})
+        return _MatchOutcome(
+            target_kind=ReturnedFiling.TargetKind.CASE,
+            target_id=int(case.id),
+            target_name=str(case.name or ""),
+            matched_by=ReturnedFiling.MatchedBy.NONE,
+            candidates=[],
+        )
 
     # ------------------------------------------------------------------
     # 校验 / 取件 / 分段
@@ -462,12 +806,19 @@ class ReturnedScanService:
     # 认案
     # ------------------------------------------------------------------
 
-    def _match_case(self, pages: Sequence[PageDescriptor]) -> tuple[int | None, str, list[dict[str, Any]]]:
-        """认案：案号精确命中优先，当事人唯一命中兜底。
+    def _match_target(self, pages: Sequence[PageDescriptor]) -> _MatchOutcome:
+        """认归位目标：案号 → 案件当事人 → 项目（委托合同）当事人 / 项目名。
 
-        Returns:
-            ``(case_id, matched_by, candidates)``。``case_id`` 为 None 表示没认出来
-            （``matched_by`` 一定是 ``none``），此时 candidates 就是给人点的清单。
+        **这个顺序是硬的**，四层各有理由：
+
+        1. **案号**唯一标识一个案件，命中即确定；
+        2. **案件当事人**只用来兜底，且**唯一命中才认**（同名当事人分布在多个案件时猜错，
+           等于把材料塞进别人的卷宗）；
+        3. **项目（委托合同）排最后**：诉讼类项目本来就有案件，材料该进案件卷宗。
+           只有**没有任何案件命中**时才落到合同——非诉专项（发律师函、法律顾问）就是这样，
+           它们在 ``cases_case`` 里根本没有行，只认案件时这类项目寄回来的盖章件 100% 认不出。
+
+        ``target_id is None`` 时，``review_reason`` 区分「真没认出」与「认出好几个」。
         """
         page_texts = [page.text or "" for page in pages]
         case_service = CaseInternalQueryService()
@@ -475,17 +826,62 @@ class ReturnedScanService:
         number_candidates = self._candidates_by_case_number(case_service, _page_case_numbers(page_texts))
         number_case_ids = {_safe_int(item.get("case_id", 0), default=0) for item in number_candidates}
         if len(number_case_ids) == 1:
-            return next(iter(number_case_ids)), ReturnedFiling.MatchedBy.CASE_NUMBER, number_candidates
+            case_id = next(iter(number_case_ids))
+            return _MatchOutcome(
+                target_kind=ReturnedFiling.TargetKind.CASE,
+                target_id=case_id,
+                target_name=_case_name_of(number_candidates, case_id),
+                matched_by=ReturnedFiling.MatchedBy.CASE_NUMBER,
+                candidates=number_candidates,
+            )
         if number_case_ids:
             # 同一份附件里出现多个案号：多半混进了别的案子的材料，猜一个就是塞错卷宗。
             logger.info("回传件命中多个案号，转人工: cases=%s", sorted(number_case_ids))
-            return None, ReturnedFiling.MatchedBy.NONE, number_candidates
+            return _MatchOutcome(
+                target_kind="",
+                target_id=None,
+                target_name="",
+                matched_by=ReturnedFiling.MatchedBy.NONE,
+                candidates=number_candidates,
+                review_reason=ReturnedFiling.ReviewReason.AMBIGUOUS_TARGET,
+            )
 
         party_candidates = self._candidates_by_party(case_service, page_texts)
         party_case_ids = {_safe_int(item.get("case_id", 0), default=0) for item in party_candidates}
         if len(party_case_ids) == 1:
-            return next(iter(party_case_ids)), ReturnedFiling.MatchedBy.PARTY, party_candidates
-        return None, ReturnedFiling.MatchedBy.NONE, party_candidates
+            case_id = next(iter(party_case_ids))
+            return _MatchOutcome(
+                target_kind=ReturnedFiling.TargetKind.CASE,
+                target_id=case_id,
+                target_name=_case_name_of(party_candidates, case_id),
+                matched_by=ReturnedFiling.MatchedBy.PARTY,
+                candidates=party_candidates,
+            )
+
+        contract_candidates = self._candidates_by_contract(page_texts)
+        contract_ids = {_safe_int(item.get("contract_id", 0), default=0) for item in contract_candidates}
+        if len(contract_ids) == 1:
+            contract_id = next(iter(contract_ids))
+            return _MatchOutcome(
+                target_kind=ReturnedFiling.TargetKind.CONTRACT,
+                target_id=contract_id,
+                target_name=_contract_name_of(contract_candidates, contract_id),
+                matched_by=_matched_by_of(contract_candidates, contract_id),
+                candidates=contract_candidates,
+            )
+
+        # 候选清单把两类合并给人看：律师点的时候不该被迫先去选「案件还是项目」。
+        merged = _dedupe_candidates([*party_candidates, *contract_candidates])
+        return _MatchOutcome(
+            target_kind="",
+            target_id=None,
+            target_name="",
+            matched_by=ReturnedFiling.MatchedBy.NONE,
+            candidates=merged,
+            review_reason=(
+                ReturnedFiling.ReviewReason.AMBIGUOUS_TARGET if merged else ReturnedFiling.ReviewReason.TARGET_NOT_FOUND
+            ),
+        )
 
     def _candidates_by_case_number(
         self, case_service: CaseInternalQueryService, numbers: Sequence[str]
@@ -494,7 +890,15 @@ class ReturnedScanService:
         entries: list[dict[str, Any]] = []
         for number in numbers:
             for case in case_service.search_cases_by_case_number_internal(number):
-                entries.append(_candidate(case, reason=f"案号命中 {number}", score=CASE_NUMBER_MATCH_SCORE))
+                entries.append(
+                    _candidate(
+                        target_kind=ReturnedFiling.TargetKind.CASE,
+                        target_id=int(case.id),
+                        name=str(case.name or ""),
+                        reason=f"案号命中 {number}",
+                        score=CASE_NUMBER_MATCH_SCORE,
+                    )
+                )
         return _dedupe_candidates(entries)
 
     def _candidates_by_party(
@@ -504,14 +908,186 @@ class ReturnedScanService:
         entries: list[dict[str, Any]] = []
         for name in _party_candidates(list(page_texts), PARTY_NAME_LIMIT):
             for case in case_service.search_cases_by_party_internal([name]):
-                entries.append(_candidate(case, reason=f"当事人命中 {name}", score=PARTY_MATCH_SCORE))
+                entries.append(
+                    _candidate(
+                        target_kind=ReturnedFiling.TargetKind.CASE,
+                        target_id=int(case.id),
+                        name=str(case.name or ""),
+                        reason=f"当事人命中 {name}",
+                        score=PARTY_MATCH_SCORE,
+                    )
+                )
+        return _dedupe_candidates(entries)
+
+    def _candidates_by_contract(self, page_texts: Sequence[str]) -> list[dict[str, Any]]:
+        """当事人名 / 项目名 → 项目（委托合同）候选。
+
+        为什么需要这一条：非诉专项（发律师函、法律顾问）在 ``cases_case`` 里**没有行**，
+        只有 ``contracts_contract``。归位只认案件时，这类项目寄回来的盖章件不是「猜错」，
+        而是**永远认不出**——系统里根本没有那个实体。
+
+        名额用 ``CONTRACT_NAME_LIMIT``（比案件的 3 宽）：非诉专项没有案号，当事人名是
+        唯一线索，少试一个真名就可能整个认不出；合同表本身就比案件表小得多。
+        """
+        names = _party_candidates(list(page_texts), CONTRACT_NAME_LIMIT)
+        if not names:
+            return []
+        entries: list[dict[str, Any]] = []
+        for name in names:
+            for row in _contracts_matching_party(name):
+                entries.append(
+                    _candidate(
+                        target_kind=ReturnedFiling.TargetKind.CONTRACT,
+                        target_id=row["id"],
+                        name=row["name"],
+                        reason=f"项目当事人命中 {name}",
+                        score=CONTRACT_PARTY_MATCH_SCORE,
+                    )
+                )
+            for row in _contracts_matching_name(name):
+                entries.append(
+                    _candidate(
+                        target_kind=ReturnedFiling.TargetKind.CONTRACT,
+                        target_id=row["id"],
+                        name=row["name"],
+                        reason=f"项目名命中 {name}",
+                        score=CONTRACT_NAME_MATCH_SCORE,
+                    )
+                )
         return _dedupe_candidates(entries)
 
     # ------------------------------------------------------------------
     # 落盘
     # ------------------------------------------------------------------
 
+    def _version_drift(
+        self,
+        *,
+        pages: Sequence[PageDescriptor],
+        segments: Sequence[Mapping[str, Any]],
+        root: Path | None,
+    ) -> list[dict[str, Any]]:
+        """逐段比对「这本盖章件」与「卷宗里同名文书的当前版本」，返回实质差异清单。
+
+        ## 为什么要这一层
+
+        客户手上的往往是**我们改稿之前**那一版：稿子发出去、客户打印签章、寄回来时
+        卷宗里已经是 V2。落盘时旧版会被安上卷宗里的版本号（或者被当一份全新文书），
+        卷宗里就多一份「看起来是最新、实际不是」的材料——**没有报错、没有任何告警**，
+        只有真的打开比对才能发现。
+
+        两条「不许瞎报」的约束：
+        - 卷宗里没有同名文书 / 同名文书取不到文本（扫描件 PDF 没有文本层）→ 跳过，
+          不当作「没有差异」。没测 ≠ 没改。
+        - 只收 red/yellow（字段级实质不一致 / 段落级差异）；gray 是「取不到文本」，
+          那种情况上面那条已经跳过了。
+
+        本方法**只读**：不建基线、不写 VerificationRun，也不依赖那份能力是否被接入。
+        绑定根的解析（需要查库 / 走 ACL）留在调用方，这里只收一个已解析好的目录，
+        纯函数式才好直接单测。
+        """
+        if root is None:
+            return []
+        page_texts = [page.text or "" for page in pages]
+        findings: list[dict[str, Any]] = []
+        for segment in segments:
+            label = str(segment.get("label") or "").strip()
+            if not label:
+                continue
+            baseline_path = _newest_same_doc(root, label)
+            if baseline_path is None:
+                continue
+            baseline_text = _document_text(baseline_path)
+            if not baseline_text.strip():
+                logger.info("基线文书取不到文本，跳过版本核对: label=%s file=%s", label, baseline_path.name)
+                continue
+            page_start = _safe_int(segment.get("page_start", 0), default=0)
+            page_end = _safe_int(segment.get("page_end", 0), default=0)
+            inbound_text = "\n".join(
+                page_texts[index - 1] for index in range(page_start, page_end + 1) if 0 < index <= len(page_texts)
+            )
+            for finding in compare_texts(baseline_text, inbound_text):
+                severity = str(finding.severity)
+                if severity not in {"red", "yellow"}:
+                    continue
+                findings.append(
+                    {
+                        "label": label,
+                        "baseline": baseline_path.name,
+                        "code": finding.code,
+                        "title": finding.title,
+                        "severity": severity,
+                        "detail": finding.detail,
+                        "expected": finding.expected[:300],
+                        "actual": finding.actual[:300],
+                    }
+                )
+                if len(findings) >= VERSION_FINDING_LIMIT:
+                    break
+            if len(findings) >= VERSION_FINDING_LIMIT:
+                break
+        if findings:
+            logger.info("回传件与卷宗版本不一致，转人工: root=%s findings=%d", root, len(findings))
+        return findings[:VERSION_FINDING_LIMIT]
+
+    def _target_folder_root(self, *, match: _MatchOutcome, msg: InboxMessage) -> Path | None:
+        """取归位目标已绑定的卷宗根（读不到就返回 None，从不抛错）。
+
+        版本核对是**附加信号**，不能因为读取失败而把一次本可以成功的归位搞挂；真正的
+        权限与绑定校验留在 :meth:`_archive`，那里缺绑定必须报错。
+        """
+        if match.target_id is None:
+            return None
+        lawyer = self._source_lawyer(msg)
+        try:
+            if match.target_kind == ReturnedFiling.TargetKind.CONTRACT:
+                from apps.contracts.services.folder.folder_binding_service import FolderBindingService
+
+                binding = FolderBindingService().get_binding(owner_id=int(match.target_id), user=lawyer)
+            else:
+                from apps.cases.services.template.folder_binding_service import CaseFolderBindingService
+
+                binding = CaseFolderBindingService().get_binding(case_id=int(match.target_id), user=lawyer)
+        except FILING_ERROR_TYPES as exc:
+            logger.info("版本核对跳过（取绑定失败）: target=%s:%s error=%s", match.target_kind, match.target_id, exc)
+            return None
+        path = str(getattr(binding, "resolved_folder_path", None) or getattr(binding, "folder_path", "") or "")
+        root = Path(path).expanduser() if path.strip() else None
+        return root if root is not None and root.is_dir() else None
+
     def _archive(
+        self,
+        *,
+        msg: InboxMessage,
+        match: _MatchOutcome,
+        pdf_path: Path,
+        segments: Sequence[Mapping[str, Any]],
+        user: Any | None = None,
+    ) -> ArchiveResult:
+        """按台账里的 segments 切出单份 PDF 写进目标卷宗，返回 ``ArchiveResult``。
+
+        「切份 → ``ArchiveItem`` → 落盘」只有这一份实现：自动认定与人工确认走的是同一条
+        路，确认后的落盘结果因此与自动那条完全等价。两类目标的差别只在「去哪拿绑定根」，
+        写盘本身都交给 ``CaseMaterialArchiveService``（唯一写磁盘的一方）。
+        """
+        lawyer = user or self._source_lawyer(msg)
+        if match.target_kind == ReturnedFiling.TargetKind.CONTRACT:
+            return self._archive_to_contract(
+                msg=msg,
+                contract_id=int(match.target_id or 0),
+                pdf_path=pdf_path,
+                segments=segments,
+                user=lawyer,
+            )
+        return self._archive_to_case(
+            msg=msg,
+            case_id=int(match.target_id or 0),
+            pdf_path=pdf_path,
+            segments=segments,
+            user=lawyer,
+        )
+
+    def _archive_to_case(
         self,
         *,
         msg: InboxMessage,
@@ -520,16 +1096,11 @@ class ReturnedScanService:
         segments: Sequence[Mapping[str, Any]],
         user: Any | None = None,
     ) -> ArchiveResult:
-        """按台账里的 segments 切出单份 PDF 写进案件卷宗，返回 ``ArchiveResult``。
-
-        「切份 → ``ArchiveItem`` → ``archive()``」只有这一份实现：自动认案与人工确认走的是
-        同一条路，确认后的落盘结果因此与自动那条完全等价。
-        """
+        """落案件卷宗（原有路径，行为不变）。"""
         from apps.cases.services.template.folder_binding_service import CaseFolderBindingService
 
-        lawyer = user or self._source_lawyer(msg)
         # 绑定查询本身也走行级 ACL：不传 user 会直接 403（与 archive() 同一口径）
-        binding = CaseFolderBindingService().get_binding(case_id=case_id, user=lawyer)
+        binding = CaseFolderBindingService().get_binding(case_id=case_id, user=user)
         binding_path = getattr(binding, "resolved_folder_path", None) or getattr(binding, "folder_path", "") or ""
         root_path = Path(str(binding_path))
         items = self._build_items(pdf_path, segments, root=root_path)
@@ -537,7 +1108,7 @@ class ReturnedScanService:
             case_id=case_id,
             items=items,
             date=_archive_date(msg),
-            user=lawyer,
+            user=user,
             # 核对说明必须写：一份多页扫描件被切成 N 份、各去了哪个子目录，律师事后只能
             # 靠这张表对上原始附件。
             write_notice=True,
@@ -551,10 +1122,61 @@ class ReturnedScanService:
             )
         return result
 
+    def _archive_to_contract(
+        self,
+        *,
+        msg: InboxMessage,
+        contract_id: int,
+        pdf_path: Path,
+        segments: Sequence[Mapping[str, Any]],
+        user: Any | None = None,
+    ) -> ArchiveResult:
+        """落**项目（委托合同）**的合同卷宗。
+
+        与案件卷宗共用同一套落盘实现（``archive_to_bound_folder``），差别只有两处：
+        绑定根从 ``FolderBindingService`` 拿；子目录按合同卷宗的三个区（`1-律师资料` /
+        `2-客户资料` / `3-办案`）判，而案件认的是「立案材料」下的子目录。
+        """
+        from apps.contracts.services.folder.folder_binding_service import FolderBindingService
+
+        binding = FolderBindingService().get_binding(owner_id=contract_id, user=user)
+        binding_path = getattr(binding, "resolved_folder_path", None) or getattr(binding, "folder_path", "") or ""
+        if not str(binding_path).strip():
+            raise ValidationException(
+                "这个项目还没有绑定文件夹，回传件无处落地",
+                code="CONTRACT_FOLDER_NOT_BOUND",
+                errors={"contract_id": contract_id},
+            )
+        root_path = Path(str(binding_path))
+        items = self._build_items(pdf_path, segments, root=root_path, contract_layout=True)
+        result = CaseMaterialArchiveService().archive_to_bound_folder(
+            folder_path=str(binding_path),
+            owner_name=_contract_name(contract_id),
+            items=items,
+            date=_archive_date(msg),
+            write_notice=True,
+        )
+        if not result.written:
+            raise ValidationException(
+                "项目卷宗里一份文书都没写进去",
+                code="ARCHIVE_WRITTEN_NONE",
+                errors={"skipped": result.skipped[:20]},
+            )
+        return result
+
     def _build_items(
-        self, pdf_path: Path, segments: Sequence[Mapping[str, Any]], *, root: Path | None = None
+        self,
+        pdf_path: Path,
+        segments: Sequence[Mapping[str, Any]],
+        *,
+        root: Path | None = None,
+        contract_layout: bool = False,
     ) -> list[ArchiveItem]:
-        """按台账里的页区间切 PDF，逐份构造 ``ArchiveItem``（doc_type = 文书名去后缀）。"""
+        """按台账里的页区间切 PDF，逐份构造 ``ArchiveItem``（doc_type = 文书名去后缀）。
+
+        ``contract_layout=True`` 时按**合同卷宗**三区（律师资料 / 客户资料 / 办案）定子目录；
+        否则按**案件卷宗**的「立案材料」子目录。两套布局的判据完全不同，不能共用一份。
+        """
         import pymupdf
 
         from apps.pdf_splitting.services.split.export_utils import export_segment_pdf
@@ -584,7 +1206,7 @@ class ReturnedScanService:
                         # 多留一份，也不会把两份不同材料合成一份。
                         page_signatures=(),
                         # 目标子目录在这里定：归档服务只看直接子级，认不出「二审/1-答辩材料/1-授权委托材料」
-                        subdir=_target_subdir(root, label) if root is not None else "",
+                        subdir=_item_subdir(root, label, contract_layout=contract_layout),
                     )
                 )
         return items
@@ -614,27 +1236,53 @@ class ReturnedScanService:
         msg: InboxMessage,
         *,
         segments: Sequence[Mapping[str, Any]],
-        candidates: Sequence[Mapping[str, Any]],
+        match: _MatchOutcome,
+        review_reason: str = "",
+        version_findings: Sequence[Mapping[str, Any]] = (),
     ) -> ReturnedFilingResult:
-        """认不到案件：把切法（segments）与候选（candidates）都存下来，等人点一下。"""
+        """停在「待确认」：把切法、目标（认到时）与逐条差异都存下来，等人点一下。
+
+        ``review_reason`` 缺省用 ``match.review_reason``（认不出 / 多个候选），
+        ``version_drift`` 由调用方传——那一档是「认出来了但内容对不上」，
+        ``match`` 里带的是已命中的目标，不是候选。
+        """
+        reason = review_reason or match.review_reason or ReturnedFiling.ReviewReason.TARGET_NOT_FOUND
         filing = ReturnedFiling.objects.create(
             inbox_message=msg,
             status=ReturnedFiling.Status.NEEDS_CONFIRM,
-            matched_by=ReturnedFiling.MatchedBy.NONE,
+            target_kind=match.target_kind,
+            case_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CASE else None,
+            contract_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CONTRACT else None,
+            case_name=match.target_name[:255],
+            # 已命中的目标（版本不一致那档）记录真实的命中依据；真没认出才是 none
+            matched_by=match.matched_by,
+            review_reason=reason,
             segments=list(segments),
-            candidates=list(candidates),
+            candidates=list(match.candidates),
+            version_findings=list(version_findings),
         )
         logger.info(
-            "回传件认不出案件，进待归位队列: inbox_pk=%s filing_id=%s segments=%d candidates=%d",
+            "回传件进待归位队列: inbox_pk=%s filing_id=%s reason=%s target=%s:%s segments=%d candidates=%d",
             msg.pk,
             filing.pk,
+            reason,
+            match.target_kind or "-",
+            match.target_id,
             len(segments),
-            len(candidates),
+            len(match.candidates),
         )
         return ReturnedFilingResult(filing=filing, created=True)
 
-    def _notify_split(self, *, owner: Any, case_id: int, case_name: str, result: ArchiveResult) -> None:
-        """把「这次拆出哪几份、归进哪个案子」写进首页机器人汇报。
+    def _notify_split(
+        self,
+        *,
+        owner: Any,
+        case_id: int | None,
+        case_name: str,
+        result: ArchiveResult,
+        contract_id: int | None = None,
+    ) -> None:
+        """把「这次拆出哪几份、归进哪个案件 / 项目」写进首页机器人汇报。
 
         ⚠️ 必须挂在这里而不是 `pdf_splitting/tasks.py`：邮箱回传件这条路**不建
         `PdfSplitJob`**（见 `_analyze` 直接调 `pipeline.analyze_pdf`），
@@ -651,42 +1299,49 @@ class ReturnedScanService:
             case_name=case_name,
             written=result.written,
             skipped=result.skipped,
+            contract_id=contract_id,
         )
 
     def _record_filed(
         self,
         msg: InboxMessage,
         *,
-        case_id: int,
-        case_name: str,
-        matched_by: str,
+        match: _MatchOutcome,
         segments: Sequence[Mapping[str, Any]],
-        candidates: Sequence[Mapping[str, Any]],
         result: ArchiveResult,
     ) -> ReturnedFilingResult:
         filing = ReturnedFiling.objects.create(
             inbox_message=msg,
             status=ReturnedFiling.Status.FILED,
-            case_id=int(case_id),
-            case_name=case_name[:255],
-            matched_by=matched_by,
-            # 存案件绑定根而不是某个子目录：各份文书会按材料类型落进不同子目录
+            target_kind=match.target_kind,
+            case_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CASE else None,
+            contract_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CONTRACT else None,
+            case_name=match.target_name[:255],
+            matched_by=match.matched_by,
+            # 存绑定根而不是某个子目录：各份文书会按材料类型落进不同子目录
             # （起诉状 / 委托书…），root 是它们唯一的共同祖先；具体文件名都在 files 里。
             folder_path=result.root[:1024],
             files=[item.filename for item in result.written],
             segments=list(segments),
-            candidates=list(candidates),
+            candidates=list(match.candidates),
         )
         logger.info(
-            "回传件已归位: inbox_pk=%s filing_id=%s case_id=%s matched_by=%s folder=%s files=%d",
+            "回传件已归位: inbox_pk=%s filing_id=%s target=%s:%s matched_by=%s folder=%s files=%d",
             msg.pk,
             filing.pk,
-            case_id,
-            matched_by,
+            match.target_kind,
+            match.target_id,
+            match.matched_by,
             result.root,
             len(result.written),
         )
-        self._notify_split(owner=self._source_lawyer(msg), case_id=case_id, case_name=case_name, result=result)
+        self._notify_split(
+            owner=self._source_lawyer(msg),
+            case_id=match.target_id if match.target_kind == ReturnedFiling.TargetKind.CASE else None,
+            case_name=match.target_name,
+            result=result,
+            contract_id=match.target_id if match.target_kind == ReturnedFiling.TargetKind.CONTRACT else None,
+        )
         return ReturnedFilingResult(filing=filing, created=True)
 
     def _record_failure(self, msg: InboxMessage, *, trigger: str, error: BaseException) -> None:
@@ -763,6 +1418,15 @@ _SUBDIR_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 
+def _item_subdir(root: Path | None, label: str, *, contract_layout: bool) -> str:
+    """按卷宗类型选子目录计算器（两套布局的判据不同，不能混用）。"""
+    if root is None:
+        return ""
+    if contract_layout:
+        return _contract_target_subdir(root, label)
+    return _target_subdir(root, label)
+
+
 def _target_subdir(root: Path, label: str) -> str:
     """给一份文书挑目标子目录，返回**相对「材料目录」的路径**（找不到就空串，交给归档服务兜底）。
 
@@ -816,8 +1480,107 @@ def _target_subdir(root: Path, label: str) -> str:
 #: 首页汇报里最多挂几条可点条目（首页不是日志流）。
 _REPORT_MAX_ITEMS = 5
 
+#: 待确认缘由 → 首页条目里那行灰色小字。空缺（旧台账没有 review_reason）就什么都不写。
+_REVIEW_REASON_HINTS: dict[str, str] = {
+    ReturnedFiling.ReviewReason.VERSION_DRIFT: "盖章件与卷宗里的当前版本对不上",
+    ReturnedFiling.ReviewReason.AMBIGUOUS_TARGET: "认出多个候选，需要你指定",
+    ReturnedFiling.ReviewReason.TARGET_NOT_FOUND: "认不出属于哪个案件或项目",
+}
 
-def _write_run_report(*, source: MessageSource, stats: dict[str, int], filed: list[dict[str, str]]) -> None:
+
+def _pending_report_item(msg: InboxMessage, filing: ReturnedFiling) -> dict[str, Any]:
+    """一条「等你确认」的首页条目。
+
+    ``hint`` 是抽屉里那行灰色说明：只看 ``label``（邮件主题 + 日期）永远看不出
+    为什么悬着——是没认出目标，还是认出了但盖章件是旧版。
+    """
+    reason = str(filing.review_reason or "")
+    item: dict[str, Any] = {
+        "label": f"{msg.subject or '（无主题）'}（{msg.received_at:%m-%d}）",
+        "href": f"/material-prep?stage=inbox&message={msg.pk}",
+        "level": "attention",
+    }
+    hint = _REVIEW_REASON_HINTS.get(reason, "")
+    if reason == ReturnedFiling.ReviewReason.VERSION_DRIFT and filing.case_name:
+        # 版本不一致时把目标名字带上：律师要对照的是**哪个项目的**哪一版
+        hint = f"《{filing.case_name}》{hint}"
+    if hint:
+        item["hint"] = hint
+    return item
+
+
+def _pending_key(item: Mapping[str, Any]) -> str:
+    """待办条目的稳定身份：同一封邮件永远同一个 key（href 里带着 message pk）。"""
+    return str(item.get("href") or item.get("label") or "")
+
+
+def _today_pending_items(*, owner_id: int) -> list[dict[str, Any]]:
+    """读当天这条汇报里已挂的**待处理**条目（没有 ``href`` 的纯记录不算）。
+
+    为什么要留：``upsert_daily`` 是**整条覆盖**（同 owner + kind + 日期只有一行，
+    后写的那次把 title/level/items 全换掉）。于是当天第二轮同步只要没再发现待办，
+    早上那条「1 封回传件认不出」就会被静默抹成「扫了 N 封，没有可归位的回传件」——
+    律师下午打开首页就再也看不到这件事了。待办是**未决项台账**，不是日志，不能这样消失。
+    """
+    from apps.automation.models import AutomationReport
+
+    report = (
+        AutomationReport.objects.filter(owner_id=owner_id, kind=REPORT_KIND, report_date=timezone.localdate())
+        .only("items")
+        .first()
+    )
+    if report is None or not isinstance(report.items, list):
+        return []
+    return [
+        item
+        for item in report.items
+        if isinstance(item, dict) and str(item.get("href") or "") and str(item.get("level") or "") == "attention"
+    ]
+
+
+def _merge_pending_items(*, owner_id: int, fresh: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """本轮的待办 + 今天早些时候还悬着的待办（按 ``href`` 去重，本轮在前）。"""
+    merged = list(fresh)
+    seen = {_pending_key(item) for item in merged}
+    for item in _today_pending_items(owner_id=owner_id):
+        key = _pending_key(item)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+    return merged[:_REPORT_MAX_ITEMS]
+
+
+def _report_title(*, stats: dict[str, int], pending: int) -> str:
+    """一句话结论。**三种「等你确认」必须分开说**——它们的处置完全不同。
+
+    把「版本不一致」写成「认不出案件」，等于让律师去建一个根本不缺的案件；
+    反过来把「认不出」写成「版本不一致」，他会去比对一份找不到的稿子。
+    """
+    drift = stats.get("version_drift", 0)
+    ambiguous = stats.get("ambiguous", 0)
+    waiting = stats["needs_confirm"]
+    filed_count = stats["filed"]
+    not_found = max(waiting - drift - ambiguous, 0)
+
+    parts: list[str] = []
+    if drift:
+        parts.append(f"{drift} 封盖章件与卷宗版本不一致")
+    if ambiguous:
+        parts.append(f"{ambiguous} 封认出多个候选")
+    if not_found:
+        parts.append(f"{not_found} 封认不出属于哪个案件或项目")
+
+    if parts:
+        head = "，".join(parts)
+        tail = f"归位 {filed_count} 封，" if filed_count else ""
+        return f"{tail}{head}，等你确认（今日待处理 {pending} 封）"
+    if filed_count:
+        return f"归位 {filed_count} 封回传件到卷宗"
+    return f"扫了 {stats['examined']} 封，没有可归位的回传件"
+
+
+def _write_run_report(*, source: MessageSource, stats: dict[str, int], pending_items: list[dict[str, Any]]) -> None:
     """把这一轮归位写进首页「机器人汇报」（同一天同一来源合并成一条）。
 
     汇报是附属品：写失败绝不能让同步任务失败（同步尾部已经把本函数兜在具名异常族里，
@@ -828,25 +1591,27 @@ def _write_run_report(*, source: MessageSource, stats: dict[str, int], filed: li
         return
     from apps.automation.services.automation_report_service import AutomationReportService
 
-    filed_count = stats["filed"]
-    waiting = stats["needs_confirm"]
-    if filed_count and waiting:
-        title = f"归位 {filed_count} 封回传件，{waiting} 封等你指定案件"
-    elif filed_count:
-        title = f"归位 {filed_count} 封回传件到案件文件夹"
-    elif waiting:
-        title = f"{waiting} 封回传件认不出案件，等你指定"
-    else:
-        title = f"扫了 {stats['examined']} 封，没有可归位的回传件"
+    try:
+        pending = _merge_pending_items(owner_id=int(lawyer.pk), fresh=pending_items)
+    except (ImportError, OSError, ValueError, RuntimeError, DatabaseError) as exc:
+        # 读不到今天的旧条目就只报本轮（宁少勿错：把上一次的待办当成本轮结论更糟）
+        logger.warning("回传件汇报合并旧条目失败，只写本轮: source=%s error=%s", source.display_name, exc)
+        pending = list(pending_items)[:_REPORT_MAX_ITEMS]
+
+    counts = dict(stats)
+    counts["pending"] = len(pending)
+    # 用合并后的待办数（而不是本轮 needs_confirm）决定调门：早上悬着的尚未处置时，
+    # 当天第二轮即使“什么也没发现”也不能把卡片降成 info。
+    level = "attention" if pending else "info"
     try:
         AutomationReportService().upsert_daily(
             owner=lawyer,
             kind=REPORT_KIND,
             source_label=REPORT_SOURCE_LABEL,
-            level="attention" if waiting else "info",
-            title=title,
-            counts=dict(stats),
-            items=filed,
+            level=level,
+            title=_report_title(stats=stats, pending=len(pending)),
+            counts=counts,
+            items=pending,
         )
     except (ImportError, OSError, ValueError, RuntimeError, DatabaseError) as exc:
         logger.warning("回传件归位汇报写入失败（不影响归位）: source=%s error=%s", source.display_name, exc)
@@ -873,7 +1638,14 @@ def auto_case_file_for_source(source: MessageSource) -> dict[str, int]:
     Returns:
         ``{"examined", "filed", "needs_confirm", "skipped"}`` 计数。
     """
-    stats = {"examined": 0, "filed": 0, "needs_confirm": 0, "skipped": 0}
+    stats: dict[str, int] = {
+        "examined": 0,
+        "filed": 0,
+        "needs_confirm": 0,
+        "skipped": 0,
+        "version_drift": 0,
+        "ambiguous": 0,
+    }
     since = source.auto_case_file_since
     # since 单独取一次是为了给类型收窄（auto_case_file_ready 已保证它非空）
     if since is None or not auto_case_file_ready(source):
@@ -917,23 +1689,23 @@ def auto_case_file_for_source(source: MessageSource) -> dict[str, int]:
                 exc,
             )
             continue
-        if result.filing.status == ReturnedFiling.Status.FILED:
+        filing = result.filing
+        if filing.status == ReturnedFiling.Status.FILED:
             stats["filed"] += 1
-        else:
-            stats["needs_confirm"] += 1
-            # 首页只挂「等你确认」的：已归位的挂上去，汇报就退化成日志流
-            if len(needs_items) < _REPORT_MAX_ITEMS:
-                needs_items.append(
-                    {
-                        "label": f"{msg.subject or '（无主题）'}（{msg.received_at:%m-%d}）",
-                        "href": f"/material-prep?stage=inbox&message={msg.pk}",
-                        "level": "attention",
-                    }
-                )
+            continue
+        stats["needs_confirm"] += 1
+        reason = str(filing.review_reason or "")
+        if reason == ReturnedFiling.ReviewReason.VERSION_DRIFT:
+            stats["version_drift"] = stats.get("version_drift", 0) + 1
+        elif reason == ReturnedFiling.ReviewReason.AMBIGUOUS_TARGET:
+            stats["ambiguous"] = stats.get("ambiguous", 0) + 1
+        # 首页只挂「等你确认」的：已归位的挂上去，汇报就退化成日志流
+        if len(needs_items) < _REPORT_MAX_ITEMS:
+            needs_items.append(_pending_report_item(msg, filing))
 
     if stats["examined"]:
         logger.info("回传件自动归位: source=%s %s", source.display_name, stats)
-        _write_run_report(source=source, stats=stats, filed=needs_items)
+        _write_run_report(source=source, stats=stats, pending_items=needs_items)
     return stats
 
 

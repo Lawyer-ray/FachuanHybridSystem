@@ -110,6 +110,42 @@ def compare_documents(baseline: Baseline, inbound: Inbound, *, tier: int = 0) ->
     return Report(findings=findings, coverage=_coverage(text, fields), tier=tier)
 
 
+def compare_texts(baseline_text: str, inbound_text: str) -> list[Finding]:
+    """只跑**字段级 + 段落级**的纯文本比对，不碰份数/页数/页指纹。
+
+    ## 为什么不直接用 `compare_documents`
+
+    回传件是一本装订在一起的「信封 + 合同 + 监督卡」，它的页数天生与卷宗里**某一份**
+    文书不等。走 `compare_documents` 会先被 `_package_findings` 的「页数不一致」红线
+    拦住，真正该报的「甲方从 1 个变成 2 个」反而没人看见。调用方（回传件归位）已经
+    按段切好，每段与卷宗里同名文书一对一，页数这一维在那里没有意义。
+
+    两条「不许瞎报」的约束照旧：
+    - 任一侧取不到文本 → 一条断言都不算（没证据不等于没改）；
+    - 段落门槛（≥0.92 视为同一段）与字段多重集合口径与主比对完全一致，不另立一套。
+
+    返回的是原始 `Finding` 列表（red = 字段级实质不一致，yellow = 段落级差异），
+    状态不由本函数拍——要不要因此拦住落盘，是调用方的决定。
+    """
+    left = normalize_text(baseline_text)
+    right = normalize_text(inbound_text)
+    if not left or not right:
+        logger.debug("compare_texts：一侧无文本，跳过（基=%d 字，回传=%d 字）", len(left), len(right))
+        return []
+    text = _TextComparison(
+        baseline_text=left,
+        inbound_text=right,
+        pages_total=1,
+        pages_with_text=1,
+        pages_no_text=0,
+        pages_without_text=(),
+    )
+    findings: list[Finding] = []
+    findings.extend(_field_findings(text).findings)
+    findings.extend(_paragraph_findings(text))
+    return findings
+
+
 # ── 包级 / 页级 ─────────────────────────────────────────────────────────────
 
 
