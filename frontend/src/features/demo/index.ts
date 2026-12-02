@@ -30,6 +30,11 @@ export const CopilotDraftSeedLazy = lazy(() =>
 
 export { isDemoStack, DEMO_STACK_PORTS } from './console/demo-mode'
 
+/** 一幕一个按钮：按一下自动演下一幕（假光标 + 真点击），演示栈专用 */
+export const DemoActorLazy = lazy(() =>
+  import('./console/actor/DemoActor').then((m) => ({ default: m.DemoActor })),
+)
+
 /** 全局 4:55 悬浮倒计时：全站所有页面右下角常驻（可隐藏 + 空格模式） */
 export const DemoCountdownOverlayLazy = lazy(() =>
   import('./console/DemoCountdownOverlay').then((m) => ({ default: m.DemoCountdownOverlay })),

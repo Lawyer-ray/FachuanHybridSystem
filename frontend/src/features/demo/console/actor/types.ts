@@ -1,0 +1,60 @@
+/**
+ * 「一幕一个按钮」的剧本类型：每一幕 = 若干**分镜（cue）**，按顺序自动播放。
+ *
+ * 设计底线（改这里之前先读）：
+ * 1. **每一拍都必须可缺省**：页面结构随时会变，某个选择器找不到时只能记一条 note 然后继续，
+ *    绝不能让演示卡死。所以 cue 的 `target` 允许同时给 selector 与中文文案兜底。
+ * 2. **不搬业务逻辑**：cue 只做「移过去 / 点一下 / 打几个字 / 等一会儿 / 调一次演示接口」，
+ *    真实结果一律由页面自己去请求后端产生——演示要证明的是「系统能做」，不是「脚本能演」。
+ * 3. **等待要能被打断**：所有 `wait` 都走带令牌的 sleep，用户按胶囊或动真鼠标即刻作废。
+ */
+
+import type { DemoRunAction } from '../stations'
+
+/** 目标定位：优先 selector，其次按可见文案（比 nth-of-type 稳，中文界面里文案就是最好的钩子）。 */
+export interface CueTarget {
+  /** CSS 选择器；给了就先用它 */
+  selector?: string
+  /** 按可见文案找元素（button / [role=button] / a 里包含这段文字） */
+  text?: string
+  /** 命中多个时取第几个（默认 0） */
+  nth?: number
+}
+
+export type Cue =
+  /** 跳到某一幕的落地路由（在幕首几乎总有一条） */
+  | { kind: 'goto'; path: string; note: string }
+  /** 光标飞过去点一下（真实 DOM click，会触发 React 处理器与真接口） */
+  | { kind: 'click'; target: CueTarget; note: string; settle?: number }
+  /** 往输入框里逐字打字（走原生 setter，React 受控组件才认） */
+  | { kind: 'type'; target: CueTarget; text: string; note: string }
+  /** 原地等（页面正在真跑：生成卷宗 / 解析短信 / 归档 …） */
+  | { kind: 'wait'; ms: number; note: string }
+  /** 直接调演示接口（仅限「本来就要等 20–40s」的三处：自动分段 / 归档生成 / 短信提交） */
+  | { kind: 'call'; action: DemoRunAction; note: string }
+  /** 把某个区域滚到视野中间（讲「机器人说了什么」之前必备） */
+  | { kind: 'scroll'; target: CueTarget; note: string }
+
+export interface Act {
+  /** 幕号（1 起，显示成 3/9） */
+  no: number
+  id: string
+  /** 胶囊上的一句话标题 */
+  title: string
+  /** 幕首落地路由（可以是函数：要用运行时拿到的 contractId / packId） */
+  route: (ids: ActRouteIds) => string
+  cues: Cue[]
+}
+
+export interface ActRouteIds {
+  contractId: number | string
+  packId: number | string
+  caseId: number | string
+}
+
+export interface ActorCursorState {
+  x: number
+  y: number
+  /** 点击涟漪的触发序号：每次真点 +1，光标组件据此重放动画 */
+  pulse: number
+}
