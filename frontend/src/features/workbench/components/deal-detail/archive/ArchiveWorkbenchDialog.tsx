@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronLeft } from 'lucide-react'
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { cn } from '@/lib/utils'
 
 import { ArchiveChecklistPanel } from './ArchiveChecklistPanel'
 import { ArchiveFolderSyncDialog } from './ArchiveFolderSyncDialog'
@@ -47,6 +48,12 @@ import { useArchiveChecklist } from './use-archive-checklist'
  */
 type Pane = { kind: 'template'; name: string; template: string } | { kind: 'sync' } | null
 
+/**
+ * 侧栏收放动画时长（毫秒）。JS 里那个「动画结束后卸载内容」的定时器与 CSS 过渡
+ * **必须同源**：两处各写一个数字，改一个漏一个就会出现「内容先没、框还在」的抖动。
+ */
+const RAIL_ANIM_MS = 300
+
 export function ArchiveWorkbenchDialog({
   open,
   onOpenChange,
@@ -67,6 +74,22 @@ export function ArchiveWorkbenchDialog({
   scanReplay?: boolean
 }) {
   const [pane, setPane] = useState<Pane>(null)
+  /**
+   * 收起动画期间**继续渲染上一份预览**，动画结束才卸载。
+   *
+   * 不这么做的话：点「收起预览」→ 内容瞬间消失、侧栏再慢慢收窄，看起来像闪了一下。
+   * 这里让 `open`（动画开关）与 `displayPane`（内容）分开：延时 300ms 与过渡同长。
+   */
+  const [displayPane, setDisplayPane] = useState<Pane>(null)
+  const railOpen = pane != null
+  useEffect(() => {
+    if (pane) {
+      setDisplayPane(pane)
+      return
+    }
+    const t = window.setTimeout(() => setDisplayPane(null), RAIL_ANIM_MS)
+    return () => window.clearTimeout(t)
+  }, [pane])
   /** 只为了让「扫描回放」拿到总项数（演示用；产品路径不渲染它） */
   const q = useArchiveChecklist(contractId, open && scanReplay)
 
@@ -112,39 +135,62 @@ export function ArchiveWorkbenchDialog({
             />
           </div>
 
-          {/* 右：**只在预览时出现**（模板替换词 / 文件夹同步）。不预览就一点都不占位。 */}
-          {pane && (
-            <aside className="order-1 flex flex-none flex-col border-b border-border-light duration-200 animate-in fade-in slide-in-from-right-2 @[900px]:order-2 @[900px]:w-[380px] @[900px]:border-b-0 @[900px]:border-l">
+          {/*
+            右：**只在预览时占位**。收起不是「消失」，是收窄 —— 所以这个元素常驻 DOM：
+            · 宽容器（≥900px）：定宽侧栏，`width` 0 ↔ 380 过渡；
+            · 窄容器（单栏竖排）：整块高度用 `max-height` 收放（内层 min-h 只在展开时给，
+              否则 min-height 会顶住 max-height，永远收不回去）。
+            两处都配 `overflow-hidden` + 内容淡入淡出，收/放都跟手。
+          */}
+          <aside
+            aria-hidden={!railOpen}
+            className={cn(
+              'order-1 flex flex-none flex-col overflow-hidden border-border-light',
+              'transition-[width,max-height] duration-300 ease-out motion-reduce:transition-none',
+              '@[900px]:order-2 @[900px]:max-h-none @[900px]:border-l',
+              railOpen
+                ? 'max-h-[calc(60vh+56px)] border-b opacity-100 @[900px]:w-[380px] @[900px]:border-b-0'
+                : 'max-h-0 border-b-0 opacity-0 @[900px]:w-0 @[900px]:border-l-0',
+            )}
+          >
+            <div
+              className={cn(
+                'flex min-h-0 flex-1 flex-col transition-opacity duration-200 motion-reduce:transition-none',
+                railOpen ? 'opacity-100' : 'opacity-0',
+              )}
+            >
               <button
                 type="button"
+                tabIndex={railOpen ? 0 : -1}
                 onClick={() => setPane(null)}
                 className="flex flex-none items-center gap-1 border-b border-border-light px-3 py-2 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
               >
                 <ChevronLeft className="size-3.5" aria-hidden />
                 收起预览
               </button>
-              {/* 内嵌面板自己有 `h-full` 滚动区：窄容器没有确定高度，给一个 60vh 下限免得被压成一条 */}
-              <div className="min-h-[60vh] overflow-hidden @[900px]:min-h-0 @[900px]:flex-1">
-                {pane.kind === 'template' ? (
+              {/* 内嵌面板自己有 `h-full` 滚动区：窄容器没有确定高度，展开时给一个 60vh 下限免得被压成一条 */}
+              <div
+                className={cn(
+                  'overflow-hidden @[900px]:min-h-0 @[900px]:flex-1',
+                  railOpen ? 'min-h-[60vh]' : 'min-h-0',
+                )}
+              >
+                {displayPane?.kind === 'template' && (
                   <ArchiveTemplatePreviewDialog
                     inline
                     open
                     onOpenChange={() => setPane(null)}
                     contractId={contractId}
-                    itemName={pane.name}
-                    templateSubtype={pane.template}
-                  />
-                ) : (
-                  <ArchiveFolderSyncDialog
-                    inline
-                    open
-                    onOpenChange={() => setPane(null)}
-                    contractId={contractId}
+                    itemName={displayPane.name}
+                    templateSubtype={displayPane.template}
                   />
                 )}
+                {displayPane?.kind === 'sync' && (
+                  <ArchiveFolderSyncDialog inline open onOpenChange={() => setPane(null)} contractId={contractId} />
+                )}
               </div>
-            </aside>
-          )}
+            </div>
+          </aside>
         </div>
       </DialogContent>
     </Dialog>

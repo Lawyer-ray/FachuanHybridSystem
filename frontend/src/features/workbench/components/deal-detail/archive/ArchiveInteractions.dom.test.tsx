@@ -266,9 +266,10 @@ describe('归档清单交互', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(api.getArchiveTemplatePreview).toHaveBeenCalledWith(448, 'case_cover')
 
-    // 「收起预览」把右栏整个收掉（不预览就不占位），弹窗数仍为一
+    // 「收起预览」把右栏收回去：内容在 300ms 的收起动画结束后才卸载（动画期间继续渲染，
+    // 否则会出现「内容瞬间消失、框再慢慢收窄」的抖动）——所以这里等它真的卸载
     fireEvent.click(screen.getByRole('button', { name: /收起预览/ }))
-    expect(screen.queryByText(/替换词预览/)).toBeNull()
+    await waitFor(() => expect(screen.queryByText(/替换词预览/)).toBeNull())
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 })
