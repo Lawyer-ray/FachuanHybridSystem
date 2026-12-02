@@ -139,7 +139,10 @@ def client() -> TestClient:
 # ── 四种回传件 ──────────────────────────────────────────────────────────────
 
 
-@pytest.mark.django_db
+# transaction=True：这条用例会真跑一遍 OCR，事务型用例（整条测试一直开着事务）会把连接
+# 空挂到 Postgres 的 idle-in-transaction 超时上（CI 实测 60s 就掐），表现为
+# `IdleInTransactionSessionTimeout`——那是测试写法的问题，不是被测代码开事务。
+@pytest.mark.django_db(transaction=True)
 class TestInboundScenarios:
     def test_original_bytes_are_identical(self, artifact: OutboundArtifact) -> None:
         """客户把数字件原样传回：字节相同就是硬事实，一条断言都不用跑。"""

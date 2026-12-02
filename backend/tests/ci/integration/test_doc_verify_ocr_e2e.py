@@ -177,7 +177,9 @@ def _skip_if_engine_unavailable(run: VerificationRun) -> None:
 # ── 真 OCR 端到端 ───────────────────────────────────────────────────────────
 
 
-@pytest.mark.django_db
+# 同上（本文件 `TestFullDocumentCoverage` 已是 transaction=True）：12 页真 OCR 跑一两分钟，
+# 事务型用例会把连接空挂到 idle-in-transaction 超时。
+@pytest.mark.django_db(transaction=True)
 class TestRealScanOcr:
     @pytest.mark.timeout(240)
     @pytest.mark.skipif(not _RAPIDOCR_INSTALLED, reason="本地 OCR 引擎 rapidocr 未安装：tier≥1 必然报 unavailable")
