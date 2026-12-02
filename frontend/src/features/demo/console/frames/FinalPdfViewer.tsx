@@ -18,7 +18,7 @@
  *
  * 1. **只有「适配宽度」一种缩放**：canvas 按固定像素宽渲染、CSS 撑满容器。多一个缩放档就
  *    要多一套「渲染宽度 vs 显示宽度」的状态，而演示只要求「看得清 + 能翻页」。
- * 2. **不注册任何全局键盘监听**：空格与左右方向键由 `DemoCuebar` / `DemoCountdownOverlay`
+ * 2. **不注册任何全局键盘监听**：回车与左右方向键由 `DemoCuebar` / `DemoCountdownOverlay`
  *    统一推进演示步骤（见 `demo-mode.ts`），这里抢走一个就会把现场剧本打乱——翻页只认
  *    本组件内的按钮与页码输入框（回车跳页）。
  * 3. **不碰 blob URL 的生命周期**：`pdfUrl` 由父级 `DemoConsolePage` 创建并在卸载时 revoke，
@@ -33,6 +33,9 @@ import { ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
 import { Skeleton, SkeletonStatus } from '@/components/shared/Skeleton'
 import { errMessage } from '@/lib/errors'
 
+import { pacedMs } from '../demo-mode'
+import { useDemoPace } from '../use-demo-pace'
+
 /** pdf.js 的公开出口只从 `@/lib/pdf` 取（worker/wasm 初始化在它里面，绕不过去）。
  *  这里只用 `type` 位置的 `import()` 借类型，不产生运行时依赖。 */
 type PdfLib = typeof import('@/lib/pdf')
@@ -41,11 +44,14 @@ type PdfDoc = Awaited<ReturnType<PdfLib['loadPdfDocument']>>
 /** 渲染位图宽度：面板在投屏上是整列宽（约 1400 CSS px），按 900 的默认宽画再撑上去字会发虚 */
 const RENDER_WIDTH = 1400
 
+/** 巡览每页停留（正常档）：翻页太快像闪光弹，慢放档经 `pacedMs` 拉到 4400ms 才像人在翻 */
+const AUTO_TOUR_STEP_MS = 2_200
+
 const NAV_BUTTON =
   'inline-flex items-center gap-0.5 rounded-[6px] border border-border px-1.5 py-1 text-[11px] font-medium text-foreground hover:bg-secondary disabled:opacity-35'
 
 /**
- * @param autoTour 演示用「自动巡览」：按给定页序自己翻，每页停留 `stepMs`。
+ * @param autoTour 演示用「自动巡览」：按给定页序自己翻，每页停留 `stepMs`（按当前慢放档换算）。
  *   为什么要它：第 15 步的论点是「25 页卷宗**成型**了」，而打开只看第 1 页（封面）
  *   等于给观众看一张表格。巡览会依次翻到封面 → 登记表 → 目录 → 正文首几页，
  *   让人看到里面真的装着起诉状与证据，而不是只有一张皮。
@@ -122,11 +128,12 @@ export function FinalPdfViewer({
 
   const totalPages = Math.max(numPages, 1)
 
+  const pace = useDemoPace()
   // 自动巡览：只在文档解析出来之后开始，逐页走完就停（不循环——循环会让人以为没走完）
   const [touring, setTouring] = useState(Boolean(autoTour))
   useEffect(() => {
     if (!autoTour || !touring || numPages === 0) return
-    const stepMs = autoTour.stepMs ?? 2_200
+    const stepMs = pacedMs(autoTour.stepMs ?? AUTO_TOUR_STEP_MS, pace)
     const idx = autoTour.pages.indexOf(page)
     if (idx < 0 || idx >= autoTour.pages.length - 1) return
     const timer = window.setTimeout(() => {
@@ -137,7 +144,7 @@ export function FinalPdfViewer({
       }
     }, stepMs)
     return () => window.clearTimeout(timer)
-  }, [autoTour, page, numPages, touring])
+  }, [autoTour, page, numPages, touring, pace])
 
   const gotoPage = (raw: string) => {
     const parsed = Number.parseInt(raw, 10)

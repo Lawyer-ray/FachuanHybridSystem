@@ -5,7 +5,7 @@
  *
  * 自动串联的问题是「每一步都要替主持人想好下一步怎么来」：定时器一旦和语速错开，
  * 画面就突兀（这轮所有"出戏"反馈都指向这一点）。拆成独立页面后，每一页都是**终态**，
- * 点进去就能讲，讲完点下一条；右下角 4:50 跨页连续，时间由人掌握。
+ * 点进去就能讲，讲完点下一条；右下角 4:55 跨页连续，时间由人掌握。
  *
  * ## 为什么不做成静态 HTML
  *
@@ -54,7 +54,7 @@ const PAGES: readonly DeckPage[] = [
   {
     no: 0,
     title: '开场页 · 静默登录',
-    cue: '自动登录并读取本案实时 ID；点击或敲空格进入第 1 页。',
+    cue: '自动登录并读取本案实时 ID；按回车进入第 1 页。',
     path: '/demo-litigation/intro.html',
     seconds: 5,
     kind: 'page',
@@ -131,7 +131,9 @@ const PAGES: readonly DeckPage[] = [
     no: 9,
     title: '一张网 · 6 步自动填报（停在预览页）',
     cue: '21 字段 + 6 个材料槽位全填好，系统不代点提交。',
-    path: '/projects/{contractId}?demoSection=court',
+    // 这是展示帧（CourtPreviewMock），不是真页面：真项目页的「办理」抽屉里没有 6 步预览，
+    // 指过去只会看到一行「缺法院账号」。所以回到控制台那一帧（step 从 0 数，第 11 步 = 10）。
+    path: '/demo/litigation?step=10',
     seconds: 12,
     kind: 'frame',
   },
@@ -244,7 +246,7 @@ export function DemoDeckPage() {
               按顺序点下面每一条
             </span>
             <span className="ml-1 text-muted-foreground">
-              每页进去就是终态，讲完点下一条；右下角 4:50 跨页连续，时间你自己掌握。
+              每页进去就是终态，讲完点下一条；右下角 4:55 跨页连续，时间你自己掌握。
             </span>
           </div>
         </header>
@@ -255,8 +257,8 @@ export function DemoDeckPage() {
             className="mb-3 rounded-[10px] border border-status-red/40 bg-status-red-bg px-3.5 py-2.5 text-[12px] text-status-red"
           >
             {DEMO_CONTEXT_MISSING_MESSAGE}（自动登录也失败了）——下面的链接会指向不存在的材料包。
-            先确认 <code className="font-mono">make demo-seed</code> /{' '}
-            <code className="font-mono">make demo-backend</code> 都已跑过，再刷新本页。
+            先确认 <code className="font-mono">make match-demo-seed</code> /{' '}
+            <code className="font-mono">make match-demo-backend</code>（老栈为 demo-seed / demo-backend）都已跑过，再刷新本页。
           </div>
         ) : null}
 

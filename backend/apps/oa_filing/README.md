@@ -48,6 +48,30 @@ oa_filing/
 - **浏览器生命周期**：半自动模式返回 `(playwright, browser)`，adapter 存入 `_active_browser_sessions` 防 GC；`_cleanup_stale_sessions` 清理断连会话
 - 导入服务先 `connections.close_all()` 再进 Playwright 事件循环，规避 Django 同步 ORM 限制
 
+## 接入其他使用 IMS 的律所（大成 / 泰和泰 / 中银 / 德恒等）<!-- privacy-allow -->
+
+**现状要说清**：`oa_firm_registry.py` 里目前只注册了一家 —— 金诚同达 IMS。所谓「支持多所」指的是<!-- privacy-allow -->
+**架构上按所隔离**（Protocol + 注册表 + 每家一个 `oa_scripts/<firm>/` 目录），不是已经适配了多家。
+抹掉这个区别只会在对接现场变成事故。
+
+同样是 IMS 底座的所（大成、泰和泰、中银、德恒等）想把本项目这套跑起来，按下面四步改即可：<!-- privacy-allow -->
+
+1. **整目录复制**：`cp -R oa_scripts/jtn oa_scripts/<firm>`，改目录内的登录 URL、`site_name`、
+   page 选择器与错误文案。**不要**抽公共引擎去改 `jtn/`——那会让在用的一家的每次改动都变成
+   两家的回归（理由与止损线见 `docs/analysis/oa-firm-multi-isolation-2026-11-26/SUMMARY.md`）。
+2. **跨所 import 是一条硬红线**：`oa_scripts/<firm>` 不许 import `oa_scripts/jtn` 的任何模块；
+   要共享的东西上提到中性模块，不要横向借。
+3. **注册一行**：在 `oa_firm_registry.py` 的 `_ADAPTERS` 里加 `"<所名>OA": "apps.oa_filing.services.oa_scripts.<firm>.adapter.<Firm>Adapter"`，
+   调度器与前端站点下拉都靠这一行，别处不用改。
+4. **验收**：按 `oa_scripts/jtn` 的既有链路逐条跑通（登录 / 立案 / 案号查 GUID / 客户导入 / 案件导入 /
+   归档 / 开票入口），每一项都要在真账号上验过再上台；`site_name` 的默认值、cookie 前缀、
+   marker 都不许留着 `jtn` 的。
+
+对接时最容易踩的三件事：① IMS 各所的域名与入口页不同（同一份 Playwright 脚本搬过去必然跑不通）；
+② 有的所只支持扫码登录，会话复用要看 `http_login_cookies` 那条兼容路径；③ 反检测浏览器的手工
+会话（半自动模式）需要有人盯着，不能当全自动用。欢迎把改好的 adapter 提 PR，我们按所隔离合并，
+互不影响。
+
 ## API 端点
 
 前缀 `/api/v1/oa-filing`、`/oa-stamp`、`/oa-archive`、`/case-import`、`/client-import`：

@@ -11,6 +11,7 @@ import re
 import tempfile
 import time
 import zipfile
+from functools import lru_cache
 from html import unescape
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,6 @@ import httpx
 
 from apps.core.exceptions import ValidationException
 from apps.core.filesystem.filesystem_service import ensure_zip_within_limits
-from apps.core.http.httpx_clients import get_sync_http_client
 from apps.core.services.document_parse_provider_service import ParseProviderService
 from apps.document_parsing.exceptions import MineruAPIError, ParsingTimeoutError
 from apps.document_parsing.protocols.document_parser_protocol import (
@@ -168,6 +168,40 @@ def _content_block_text(block: dict[str, Any]) -> str:
         text = " ".join(str(item).strip() for item in [*captions, *footnotes] if str(item).strip())
 
     return text
+
+
+@lru_cache(maxsize=1)
+def _mineru_direct_client() -> httpx.Client:
+    """MinerU 专用出网客户端：**不继承宿主代理**（``trust_env=False``）。
+
+    ## 为什么这一个参数就能决定演示有没有版面块
+
+    ``mineru.net`` 是境内服务，开发机 / 容器上的 ``HTTPS_PROXY``（本机是本地 Clash 的
+    ``127.0.0.1:7897``）对它毫无用处。一旦那个代理没在跑，所有请求都变成
+    ``httpcore.ConnectError: [Errno 61] Connection refused``，而报错文本里**完全看不出是代理**——
+    2026-12-02 演示库里三个拆分任务就是这样：45 页全部回落文本层、``layout=None``、
+    ``blocks=0``、``positioned=[]``，页面上一个框也画不出来，日志只有「返回空结果」。
+
+    改 ``.env`` 的 ``NO_PROXY`` 修不了：``load_dotenv`` **不覆盖**已存在的同名环境变量，
+    而宿主机 / 启动脚本往往已经带了一份 ``NO_PROXY``（本机实测就是这样），
+    所以那条改动会被静默忽略。真正的闸门只能在客户端这一层。
+
+    同一失败家族已在本仓记录多次：``docs/harness/pitfalls.md`` PIT-027、
+    ``court_client`` / ``conflict/jtn.py`` / ``broker.py`` 都是「内网或境内必须直连」，
+    这里与它们对齐，不再逐个调用点写一遍 ``trust_env``。
+
+    ## 为什么不复用 ``get_sync_http_client()``
+
+    那个工厂的意义是「全仓共享长连接」，但它默认 ``trust_env=True``；
+    而断连后的半死长连接正是本文件 72 分钟阻塞事故的土壤（见 ``_poll_job`` 的注释），
+    所以 MinerU 路径本来就该有自己的一条干净连接。
+    """
+    return httpx.Client(
+        timeout=httpx.Timeout(60.0),
+        limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+        follow_redirects=True,
+        trust_env=False,
+    )
 
 
 class MineruBackend:
@@ -527,7 +561,8 @@ class MineruBackend:
           · 省掉「靠默认值碰对」的隐式依赖。
         """
         # 见上：vlm 下无实际作用，是为 pipeline 兼容与显式意图，不是性能开关。
-        client = get_sync_http_client()
+        # **必须用直连客户端**（理由见 _mineru_direct_client 的 docstring）。
+        client = _mineru_direct_client()
         suffix = Path(file_name).suffix.lower()
         file_entry: dict[str, Any] = {"name": file_name, "data_id": uuid4().hex}
         if suffix in _OCR_REQUIRED_SUFFIXES:
@@ -688,7 +723,8 @@ class MineruBackend:
             try:
                 # 每次都新建客户端：共享工厂客户端的长连接经历一次 SSL 断连后会处于
                 # 半死状态，而复用它正是上面那次 72 分钟阻塞的直接土壤。
-                with httpx.Client(timeout=self.POLL_REQUEST_TIMEOUT, follow_redirects=True) as client:
+                # trust_env=False 与上传口径一致（理由见 _mineru_direct_client 的 docstring）。
+                with httpx.Client(timeout=self.POLL_REQUEST_TIMEOUT, follow_redirects=True, trust_env=False) as client:
                     response = client.get(url, headers=headers)
                 response.raise_for_status()
                 result = response.json()
@@ -746,14 +782,17 @@ class MineruBackend:
         """流式下载结果 ZIP 到 ``zip_path``（8192 块写盘，不整包入内存）。
 
         重试策略（沿用既有行为）：
-        - 奇数轮按环境默认（可能走代理），偶数轮 ``trust_env=False`` 绕开代理直连：
+        - **偶数轮 ``trust_env=False`` 直连，奇数轮按环境默认（可能走代理）**：
           结果存储 CDN 经代理隧道偶发 TLS 掐断（UNEXPECTED_EOF），直连可绕过；
           必须经代理出网的环境则由奇数轮承担。两路交替保证至少各试一次。
         - 每次重试新建连接池，避免复用被对象存储关闭的 TLS keep-alive 连接
           （刻意不走共享工厂客户端）。
         """
         for attempt in range(1, self.RESULT_DOWNLOAD_ATTEMPTS + 1):
-            trust_env = attempt % 2 == 1
+            # **直连优先**：奇数轮走代理在代理没开的机器上是稳定失败的（实测每个批次都要白跑
+            # 一轮 + sleep(1)）；而需要经代理出网的环境由偶数轮承担，两种部署都还能跑。
+            # 与 _mineru_direct_client 同口径：mineru.net 直连才是常态。
+            trust_env = attempt % 2 == 0
             try:
                 with httpx.Client(
                     timeout=max(self.timeout, 60), follow_redirects=True, trust_env=trust_env

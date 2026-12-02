@@ -29,7 +29,7 @@ export {
   wouldCycle,
 } from './detail/chain-domain'
 
-export type { MetaPart, TimelineEntry } from './detail/case-section-domain'
+export type { MetaPart, PartyGroup, TimelineEntry } from './detail/case-section-domain'
 export { caseMetaParts, legalStatusGroups, timelineEntries } from './detail/case-section-domain'
 
 export type { Deadline } from './detail/rail-domain'

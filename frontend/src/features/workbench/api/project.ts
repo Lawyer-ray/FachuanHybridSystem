@@ -236,7 +236,7 @@ export async function uploadSampleMaterial(template: ProjectTemplate): Promise<v
 /**
  * 用 OA 案件详情（`previewOaProject` 的回填数据）直接建一个项目。
  *
- * ═══ 为什么先建项目、再「导入案号」，而不是一次带上 OA 字段 ═══
+ * ═══ 为什么先建项目、再「同步 OA 案号」，而不是一次带上 OA 字段 ═══
  * 建项目走的是 `POST /contracts/full`（合同 + 初始案件，已验证的链路）。OA 三个字段
  * （案号 / 详情链接 / 律所ID）由 `POST /{id}/oa/link` 写回——那条链路顺带做了
  * GUID 校验与「多命中不猜」，比在创建载荷里塞三个裸字段更稳。

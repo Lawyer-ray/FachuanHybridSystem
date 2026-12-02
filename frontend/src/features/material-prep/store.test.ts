@@ -728,14 +728,14 @@ describe('识别成本选择按包持久化', () => {
     return { ...detail(1, [pdfAtt({ part_index: 0, page_count: 2 })]), draft_state: ds } as unknown as InboxMessageDetail
   }
 
-  it('新建包：默认双引擎（MinerU+VL）+ 仅文本层，并写进草稿', async () => {
+  it('新建包：默认双引擎（MinerU+VL）+ 补版面，并写进草稿', async () => {
     getPackDetailMock.mockResolvedValue(packB())
     await useReader.getState().open(2)
 
     expect(useReader.getState().cloudSelection).toEqual(['mineru', 'paddleocr_vl'])
-    expect(useReader.getState().layoutMode).toBe('fast_text')
+    expect(useReader.getState().layoutMode).toBe('layout')
     expect(useReader.getState().draft?.recognition).toEqual({
-      layoutMode: 'fast_text',
+      layoutMode: 'layout',
       engines: ['mineru', 'paddleocr_vl'],
       // 分段默认分批（稳），判定默认开（用户要求默认开；只有双引擎分歧时才有事可做）
       segmentStrategy: 'batch',
@@ -743,12 +743,12 @@ describe('识别成本选择按包持久化', () => {
     })
   })
 
-  it('存量草稿没有 recognition：回到自动容灾 + 仅文本层（不追溯双倍计费）', async () => {
+  it('存量草稿没有 recognition：回到自动容灾 + 补版面', async () => {
     getPackDetailMock.mockResolvedValue(storedDetail())
     await useReader.getState().open(1)
 
     expect(useReader.getState().cloudSelection).toEqual([])
-    expect(useReader.getState().layoutMode).toBe('fast_text')
+    expect(useReader.getState().layoutMode).toBe('layout')
   })
 
   it('重开同一包：读回草稿里记住的选择', async () => {
@@ -803,8 +803,8 @@ describe('识别成本选择按包持久化', () => {
 
     getPackDetailMock.mockResolvedValue(packB())
     await useReader.getState().open(2)
-    // 新包按自己的默认（双引擎 + 仅文本层），不继承 A 包的 layout
-    expect(useReader.getState().layoutMode).toBe('fast_text')
+    // 新包按自己的默认（双引擎 + 补版面）；A 包改过的「仅文本层」不跨包继承
+    expect(useReader.getState().layoutMode).toBe('layout')
     expect(useReader.getState().cloudSelection).toEqual(['mineru', 'paddleocr_vl'])
   })
 

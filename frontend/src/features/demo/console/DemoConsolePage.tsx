@@ -1,8 +1,8 @@
 /**
- * 诉讼线演示控制台（20 步单屏镜像 step 引擎 + 三档模式切换）。
+ * 诉讼线演示控制台（17 步单屏镜像 step 引擎 + 三档模式切换）。
  *
  * 三档模式（交接说明 §6）：
- * - `step`（默认）：主持人点一下 / 敲空格 = 机器走一步（全 20 步，跨控制台与真页面）；
+ * - `step`（默认）：主持人点一下 / 敲空格 = 机器走一步（全 17 步，跨控制台与真页面）；
  * - `auto`：机器自动推进，**仅限控制台内**（帧 / mock / 跳板），遇到 `goto` 真页面自动暂停交回主持人；
  * - `live`：跳转 `/demo/live` 终态展厅自由点击，激活软闸门。
  *
@@ -62,6 +62,11 @@ function ConsoleInner() {
   const [ctx, setCtx] = useState<DemoContext>(DEFAULT_DEMO_CONTEXT)
   // 取不到演示上下文时**必须显式报警**：回退占位 ID 会把「进入真页面」领到空包上
   const [ctxMissing, setCtxMissing] = useState(false)
+  // 上下文是否已真正就绪（`ctx` 初值是占位（contract/case/pack = 1），不能拿它拼路由）
+  const [ctxReady, setCtxReady] = useState(false)
+  // 还没就绪就按了回车：先把目标步记下来，就绪后立刻执行——
+  // 否则「按下没反应」或更糟：用占位 id 路由到 /projects/1 打 404（实测踩到过）。
+  const pendingStepRef = useRef<number | null>(null)
   const [runningAction, setRunningAction] = useState<DemoRunAction | null>(null)
   const [runResults, setRunResults] = useState<Partial<Record<DemoRunAction, DemoRunResult>>>({})
   const [finalPdfUrl, setFinalPdfUrl] = useState<string | null>(null)
@@ -80,8 +85,12 @@ function ConsoleInner() {
     let alive = true
     void fetchDemoContext().then((data) => {
       if (!alive) return
-      if (isDemoContextReady(data)) setCtx(data)
-      else setCtxMissing(true)
+      if (isDemoContextReady(data)) {
+        setCtx(data)
+        setCtxReady(true)
+      } else {
+        setCtxMissing(true)
+      }
     })
     return () => {
       alive = false
@@ -145,6 +154,14 @@ function ConsoleInner() {
       const clamped = Math.max(0, Math.min(DEMO_STEPS.length - 1, targetIdx))
       const step = DEMO_STEPS[clamped]
       if (!step) return
+      // 只有「要拼真实 id 的路由」才需要等上下文；纯控制台的步骤（subview / reveal /
+      // run / 指向 /demo/litigation 的帧）不依赖它，照常推进——否则单测与离线彩排
+      // 会在没有后端的情况下寸步难行。
+      const needsIds = step.action === 'goto' && Boolean(step.routeTemplate?.includes('{'))
+      if (needsIds && !ctxReady) {
+        pendingStepRef.current = clamped
+        return
+      }
       startTimerIfIdle()
       setStepIdx(clamped)
       setDemoStepIndex(clamped)
@@ -164,8 +181,17 @@ function ConsoleInner() {
         await triggerRun(step.runAction)
       }
     },
-    [resolveUrl, triggerRun],
+    [ctxReady, resolveUrl, triggerRun],
   )
+
+  // 上下文就绪前按下的那一次回车，补执行
+  useEffect(() => {
+    if (!ctxReady) return
+    const pending = pendingStepRef.current
+    if (pending === null) return
+    pendingStepRef.current = null
+    void executeStep(pending)
+  }, [ctxReady, executeStep])
 
   const goNext = useCallback(() => {
     if (stepIdx >= DEMO_STEPS.length - 1) return
@@ -196,7 +222,7 @@ function ConsoleInner() {
     return () => window.clearTimeout(timer)
   }, [autoPlay, executeStep, stepIdx])
 
-  // 监听来自全局 4:50 倒计时组件的「空格推进」事件
+  // 监听来自全局 4:55 倒计时组件的「空格推进」事件
   useEffect(() => {
     const onSpaceAdvance = () => goNext()
     window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, onSpaceAdvance)

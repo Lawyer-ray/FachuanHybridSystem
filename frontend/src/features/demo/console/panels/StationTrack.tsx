@@ -39,8 +39,8 @@ const ACTION_BADGE: Record<DemoStep['action'], string> = {
 /** 圈码 → 空：站名的可访问名保留圈码，视觉上由节点里的数字承担序号。 */
 const CIRCLED_PREFIX = /^[①②③④⑤⑥⑦⑧⑨⑩]\s*/u
 
-/** 现场总预算（秒），与右下角 4:50 倒计时同源。 */
-const SHOW_BUDGET_SECONDS = 290
+/** 现场总预算（秒），与右下角 4:55 倒计时同源。 */
+const SHOW_BUDGET_SECONDS = 295
 
 export interface StationTrackProps {
   stations: Station[]
@@ -68,7 +68,7 @@ export function StationTrack({
 
   return (
     <aside className="flex flex-col overflow-hidden rounded-[12px] border border-border bg-card/70">
-      {/* 预算计：把「4:50 够不够」变成一根能看的进度条，而不是脑算 9 个秒数 */}
+      {/* 预算计：把「4:55 够不够」变成一根能看的进度条，而不是脑算 9 个秒数 */}
       <div className="border-b border-border/80 px-3 pb-2.5 pt-3">
         <div className="flex items-baseline gap-1.5">
           <span className="text-[9.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Run of show</span>
@@ -195,7 +195,7 @@ export function StationTrack({
       </ol>
 
       <p className="border-t border-border/70 px-3 py-2 text-[9.5px] leading-relaxed text-muted-foreground">
-        空格 / → 下一步 · ← 上一步 · A 自动 · L 展厅 · Esc 回单步
+        回车 / → 下一步 · ← 上一步 · A 自动 · L 展厅 · Esc 回单步
       </p>
     </aside>
   )

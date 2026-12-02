@@ -339,7 +339,7 @@ class TestFallbackToPolling:
         client = MagicMock()
         client.post.return_value = response
 
-        with patch("apps.document_parsing.services.backends.mineru_backend.get_sync_http_client", return_value=client):
+        with patch("apps.document_parsing.services.backends.mineru_backend._mineru_direct_client", return_value=client):
             backend._request_upload_url("a.pdf", callback=None, seed=None)
 
         payload = client.post.call_args.kwargs["json"]
@@ -356,7 +356,7 @@ class TestFallbackToPolling:
         client = MagicMock()
         client.post.return_value = response
 
-        with patch("apps.document_parsing.services.backends.mineru_backend.get_sync_http_client", return_value=client):
+        with patch("apps.document_parsing.services.backends.mineru_backend._mineru_direct_client", return_value=client):
             backend._request_upload_url("a.pdf", callback="https://cb/mineru", seed="s1")
 
         payload = client.post.call_args.kwargs["json"]

@@ -51,8 +51,11 @@ from decimal import Decimal
 from difflib import SequenceMatcher
 from typing import Any
 
+from django.utils import timezone
+
 from apps.contracts.services.payment.intake_eligibility import (
     eligible_contract_qs,
+    evidence_fingerprint,
     excluded_note,
     ineligible_reason,
     with_paid_total,
@@ -654,6 +657,11 @@ def suggest_contracts_for_transfer(
         mail_text = html_to_text(body_html)
     mail_case_numbers = extract_case_numbers(mail_text)
 
+    # 指纹必须在打分**之前**取：只要读完数据后又有改动，写进快照的指纹就会比当前值旧，
+    # 读接口下一回合自然会再算一次（宁可多算一次，不可漏算）。
+    fingerprint = evidence_fingerprint()
+    computed_at = timezone.now().isoformat()
+
     eligible = list(
         eligible_contract_qs().prefetch_related("cases__case_numbers", "contract_parties__client", "payments")
     )
@@ -710,6 +718,9 @@ def suggest_contracts_for_transfer(
 
     return {
         "matcher_version": "v2",
+        # 什么时候算的 / 算的时候数据是什么样子——两者一起决定这份快照还能不能用
+        "computed_at": computed_at,
+        "evidence_fingerprint": fingerprint,
         "ai_fallback_used": ai_used,
         "parsed": {
             "amount": str(notice.amount) if notice.amount is not None else None,

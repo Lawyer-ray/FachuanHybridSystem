@@ -66,6 +66,7 @@ backend/apiSystem/db.sqlite3-shm
 backend/apiSystem/db.sqlite3-wal
 backend/apiSystem/media/
 backend/apiSystem/media_demo/
+backend/apiSystem/media_match_demo/
 backend/apiSystem/htmlcov/
 # Environment
 .env
@@ -372,7 +373,11 @@ audit/
 # AI agent instructions
 AGENTS.md
 
-# Skills 本地配置（含账号密码等敏感信息，不入库）
+# Skills 技能目录（根目录 /skills/）：本地维护的技能脚本与文档，只留在本机、不随仓库公开
+# 注意只锚定仓库根目录；backend/apps/agent/pi/skills/ 等运行时内置技能仍然入库
+/skills/
+
+# Skills 本地配置（含账号密码等敏感信息，不入库；下面的细粒度规则作为兜底保留）
 skills/**/config.py
 skills/**/.env
 skills/**/*.env

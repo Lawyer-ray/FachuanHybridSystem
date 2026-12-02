@@ -95,6 +95,96 @@ export async function syncCaseMaterials(contractId: number): Promise<ArchiveSync
     .json<ArchiveSyncResult>()
 }
 
+/** 单项生成归档文书的回执（模板项单独重出一份） */
+export interface GenerateSingleDocResult {
+  success: boolean
+  template_subtype: string | null
+  filename: string | null
+  material_id: number | null
+  error: string | null
+}
+
+/** 单独重出某一个模板项的归档文书（admin 行内「生成」的同名动作） */
+export async function generateArchiveItemDoc(
+  contractId: number,
+  itemCode: string,
+): Promise<GenerateSingleDocResult> {
+  return contractFolderApi
+    .post(`${contractId}/archive/generate-doc/${encodeURIComponent(itemCode)}`, {
+      timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS,
+    })
+    .json<GenerateSingleDocResult>()
+}
+
+/** 案件材料 → 归档项 的映射预览：同步之前先看会落到哪一项 */
+export async function getCaseMaterialMatchMap(contractId: number): Promise<Record<string, unknown>> {
+  return contractFolderApi
+    .get(`${contractId}/archive/case-material-match-map`)
+    .json<Record<string, unknown>>()
+}
+
+/** 生成「律师办案工作日记」正文（落成替换词覆盖；仅常法顾问合同） */
+export async function generateWorkLogContent(
+  contractId: number,
+): Promise<{ success: boolean; content_preview: string; is_real: boolean }> {
+  return contractFolderApi
+    .post(`${contractId}/archive/generate-work-log`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<{ success: boolean; content_preview: string; is_real: boolean }>()
+}
+
+/** 把学到的分类规则导出成数据文件（全局 + 仅管理员） */
+export async function exportArchiveRulesCode(): Promise<{
+  success: boolean
+  message: string
+  rule_count: number
+  category_count: number
+  path: string | null
+}> {
+  return contractFolderApi
+    .post('archive/export-rules-code', { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<{
+      success: boolean
+      message: string
+      rule_count: number
+      category_count: number
+      path: string | null
+    }>()
+}
+
+/**
+ * 重置并重新同步案件材料（admin「重置并重新同步案件材料」的同名端点）。
+ *
+ * 与 `syncCaseMaterials` 的差别：它先清掉按案件材料同步进来的旧条目再整批重建，
+ * 用来收拾「同步规则改过 / 案件材料删过」之后堆出来的僵尸条目。代价是重扫一遍，
+ * 所以放在「更多」菜单里，不做成常驻按钮。
+ */
+export async function resetAndResyncCaseMaterials(contractId: number): Promise<ArchiveSyncResult> {
+  return contractFolderApi
+    .post(`${contractId}/archive/reset-and-resync`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<ArchiveSyncResult>()
+}
+
+/** 监督卡自动检测的回执：`found` 才是判据，`error` 只是原因 */
+export interface SupervisionCardResult {
+  success: boolean
+  found: boolean
+  page_number: number | null
+  material_id: number | null
+  error: string | null
+}
+
+/**
+ * 检测并提取「办案质量监督卡」（与 admin 的同名动作同一个服务）。
+ *
+ * 这一项在清单里是**必填**、且只能从合同 PDF 末页里认出来——没有这个入口，
+ * 律师就得回后台点一下再刷新，而工作台本身已经能做完其余全部步骤。
+ */
+export async function detectSupervisionCard(contractId: number): Promise<SupervisionCardResult> {
+  return contractFolderApi
+    .post(`${contractId}/archive/detect-supervision-card`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<SupervisionCardResult>()
+}
+
 /** 把所有非 A4 的 PDF 页面缩放到 A4（打印/入卷规范） */
 export async function scaleArchiveToA4(contractId: number): Promise<ArchiveScaleResult> {
   return contractFolderApi
@@ -275,21 +365,5 @@ export async function openInvoiceInOA(
     .post('open-invoice', {
       json: { contract_id: contractId, site_name: input.siteName ?? '金诚同达OA' },  // privacy-allow OA 对接名
     })
-    .json<{ success: boolean; message: string }>()
-}
-
-/**
- * 申请所函盖章：在服务端浏览器打开 OA 用印申请页（登录 → 搜案 → 填表，浏览器留给人）。
- *
- * 入参是 **case_id** 而不是 contract_id —— 用印申请按案件走（所函上写的是案号）。
- * 与「生成所函」（`case-documents.ts` 的 `authorityLetterUrl`，出 docx）是两件事：
- * 先出函、再拿去 OA 用印，顺序不能反。
- */
-export async function openStampInOA(
-  caseId: number,
-  input: { siteName?: string } = {},
-): Promise<{ success: boolean; message: string }> {
-  return oaArchiveApi
-    .post('open-stamp', { json: { case_id: caseId, site_name: input.siteName ?? '金诚同达OA' } })  // privacy-allow OA 对接名
     .json<{ success: boolean; message: string }>()
 }

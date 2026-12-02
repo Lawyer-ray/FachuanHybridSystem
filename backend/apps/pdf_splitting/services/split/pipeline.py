@@ -87,6 +87,25 @@ class PdfAnalysisOutcome:
     table_geometry: dict[str, Any] = field(default_factory=dict)
 
 
+
+def _resolve_bbox_backend(extraction_summary: dict[str, Any], cloud_backend: str | None) -> str:
+    """坐标换算用的后端名：先认取字摘要里**实际生效**的平台，再退回用户**锁定的**平台。
+
+    为什么要这一跳：单任务入口（没走两阶段）不落 extract summary，于是
+    `ocr_provider` 为空 → `resolve_bbox_unit("")` = unknown → `build_positioned_blocks`
+    直接返回 []，表现就是「真跑了一遍 MinerU，页面上一个框都没有」。
+    而用户锁定平台时（`cloud_backend='mineru'`）语义上不允许容灾换平台，
+    所以「锁定的那个」就是实际生效的那个，可以安全地拿来当坐标依据。
+    `auto` 仍然不猜：容灾后到底是哪家跑完的，只有摘要知道。
+    """
+    provider = str(extraction_summary.get("ocr_provider") or "").strip().lower()
+    if provider and provider != "auto":
+        return provider
+    locked = str(cloud_backend or "").strip().lower()
+    if locked and locked != "auto":
+        return locked
+    return ""
+
 def extract_pages(
     pdf_path: Path,
     *,
@@ -217,7 +236,7 @@ def analyze_pdf(
     inconsistencies = detect_inconsistencies(pages)
     # 坐标换算依赖后端坐标系（MinerU 千分比 / Textin 绝对坐标），必须在构建
     # 时就告诉 markdown_builder：事后再猜会算出错位的绿框。
-    bbox_backend = str(extraction_summary.get("ocr_provider") or "")
+    bbox_backend = _resolve_bbox_backend(extraction_summary, cloud_backend)
     artifact, geometry, geometry_summary = _measure_table_geometry(
         pdf_path=pdf_path, pages=pages, bbox_backend=bbox_backend
     )

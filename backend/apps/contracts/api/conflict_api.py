@@ -69,6 +69,29 @@ def _degraded(reason: str) -> dict[str, Any]:
 
 def _demo_conflict_check(*, names: list[str], side: str) -> dict[str, Any]:
     """仅 *_demo 演示库专用利冲结论：不连接外部 OA，基于演示案库给出真实结构回执。"""
+    # 命中方（对方当事人）：演示要「一对一通过」，让律师自己判断能不能接。
+    # 只用文号/状态这类结构信息，不编造具体案由细节——现场被追问时能答得上来。
+    if any("雅居家具" in n for n in names):  # privacy-allow
+        return {
+            "verdict": "block",
+            "advice": "命中在办冲突：本所正在代理该主体的另一起案件，接案前请先做书面豁免或回避决定。",
+            "total": 1,
+            "hits": [
+                {
+                    "role": "对方当事人在办",
+                    "project_name": "佛山市顺德区雅居家具制造有限公司 买卖合同纠纷（本所代理对方）",  # privacy-allow
+                    "project_no": "OA-2026-0113",
+                    "customer_name": "佛山市顺德区雅居家具制造有限公司",  # privacy-allow
+                    "status": "在办",
+                    "status_open": True,
+                    "manager_name": "黄崧",  # privacy-allow
+                    "relation": "对方当事人",
+                    "apptype": "民事诉讼",
+                    "card_no": "",
+                }
+            ],
+            "degraded_reason": None,
+        }
     if side == "PRINCIPAL" and any("恒晟五金" in n for n in names):  # privacy-allow
         return {
             "verdict": "none",

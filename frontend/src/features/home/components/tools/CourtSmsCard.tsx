@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+
+import { isDemoStack } from '@/features/demo'
 import { useSearchParams } from 'react-router'
 import { History, MessageSquare } from 'lucide-react'
 import { toast } from 'sonner'
@@ -66,9 +68,25 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
  * - 客户材料：客户先收到材料再微信转给律师的场景，拖入多个文件直接走后续流程
  *   （无下载链接时后端自动跳过下载阶段）。
  */
+/**
+ * 演示栈（5092 / 5095）打开首页时**预填**的短信样本：默认值只在这里出现一次，
+ * 现场点「提交短信」即可，不用手打。
+ *
+ * 为什么用 `isDemoStack()` 而不是再判一遍库名：它已经是「这台实例是不是演示栈」的
+ * 单一判据（见 `features/demo/console/demo-mode.ts` 的白名单注释），生产/开发库永远
+ * 拿不到这段预填；再写一套判断，两处迟早分叉。
+ *
+ * 文案与 `backend/apps/contracts/management/commands/seed_demo_match.py` 里打印的
+ * curl 同源（案号、当事人、法院都取自主案），改一处必须改另一处。
+ */
+export const DEMO_SMS_PREFILL =
+  '【广州市黄埔区人民法院】（2026）粤0112民初10431号 恒晟五金诉雅居家具买卖合同纠纷一案，' +  // privacy-allow
+  '本院已立案受理。定于2026年12月8日9时30分在本院第3法庭公开开庭审理，' +
+  '请双方准时到庭。受理案件通知书已送达，请登录广东法院诉讼服务网查看并下载。' // privacy-allow
+
 export function CourtSmsCard() {
   const [mode, setMode] = useState<CardMode>('sms')
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => (isDemoStack() ? DEMO_SMS_PREFILL : ''))
   const [files, setFiles] = useState<File[]>([])
   const [note, setNote] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)

@@ -163,17 +163,19 @@ export function DealDetailPage() {
   /** 新建下一程序案件弹窗 */
   const [caseOpen, setCaseOpen] = useState(false)
   /**
-   * 「办理」抽屉。`id` 是当前案件：
-   * - 从案件卡打开 → 有 id，抽屉同时给出「本案级」（一张网立案 / 担保）与「项目级」（OA 立案 / 归档）；
-   * - 从页头打开 → `null`，只给项目级（OA 立案 / 归档）。
+   * 「办理」抽屉。`id` 是当前案件，也是**作用域开关**：
+   * - 从案件卡打开 → 有 id，抽屉只摆「本案级」（立案 / 担保 / 所函与用印）；
+   * - 从页头打开 → `null`，只摆项目级（OA 立案 / 开票 / 归档）。
    * 两处共用同一个抽屉和同一份运行态，区别只在作用域，不在两套代码。
+   * 合同级的一次性动作（建卷 / 开票 / 归档）**不进案件抽屉**：一个委托只做一次，
+   * 摆在某个审级的抽屉里会让人以为二审要再做一遍。
    */
-  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string; numbers: string[] } | null>(
-    () => (demoSection === 'archive' ? { id: null, label: '项目归档', numbers: [] } : null),
+  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string } | null>(() =>
+    demoSection === 'archive' ? { id: null, label: '项目归档' } : null,
   )
   /**
-   * 演示第 ⑦ 站 `?demoSection=court`：停在「一张网立案」上。它在办理抽屉的「按需办理」
-   * 里，所以得先把抽屉开到这个**本案**（展开与滚动见 CaseActionsSheet / CourtActionsGroup）。
+   * 演示第 ⑦ 站 `?demoSection=court`：停在「一张网立案」上。它是**本案级**的一行，
+   * 所以得先把抽屉开到这个**本案**（滚动与高亮见 CourtActionsGroup 的 `focus`）。
    *
    * 用例效而不是首帧初始化：案件是异步到齐的（合同先到、案件后到），首帧还没有案件可给。
    * `courtOpened` 保证只开一次——主持人关掉抽屉后不该被再弹回来。
@@ -184,7 +186,7 @@ export function DealDetailPage() {
     // 「本案」= 在办的那一案（法院侧动作按审级各做一次）；全结了才退到最后一案
     const c = ordered.find((x) => !x.done) ?? ordered.at(-1)
     if (!c) return
-    setActionsFor({ id: c.id, label: c.proc, numbers: c.numbers })
+    setActionsFor({ id: c.id, label: c.proc })
     setCourtOpened(true)
   }, [demoSection, courtOpened, ordered])
   /**
@@ -257,7 +259,7 @@ export function DealDetailPage() {
       <DetailHeader
         deal={deal}
         stageChips={showStepper ? undefined : stageChips}
-        onOpenActions={() => setActionsFor({ id: null, label: '', numbers: [] })}
+        onOpenActions={() => setActionsFor({ id: null, label: '' })}
       />
 
       {showOverview ? (
@@ -344,16 +346,18 @@ export function DealDetailPage() {
                     <div
                       key={c.id}
                       className={
-                        'grid grid-cols-[40px_minmax(0,1fr)] ' +
-                        (i > 0 ? 'border-t border-border-light ' : '') +
-                        // 已结这一段整段压一档灰：一屏看下来，「翻篇的」与「还在走的」
-                        // 先靠底色分开，再靠审级名与时间轴点确认
-                        (c.done ? 'bg-secondary/70 ' : '')
+                        'grid grid-cols-[40px_minmax(0,1fr)] ' + (i > 0 ? 'border-t border-border ' : '')
                       }
                     >
                       {/* 时间轴：点 + 上下连接线（首段不画上线、末段不画下线）。
-                          点对齐段头标题的行盒中心，不按段头块中心——见 ChainDot */}
-                      <ChainDot state={c.done ? 'done' : 'cur'} size={c.done ? 10 : 13} top={i > 0} bottom={i < group.length - 1} />
+                          点对齐段头标题的行盒中心，不按段头块中心——见 ChainDot。
+                          「已结 / 在办」的区分全部落在这一列：点的大小与颜色（在办=蓝环）、
+                          段间线的轻重、以及段头标题的字号字重——**不再给整段铺底色**。
+                          一层底色看起来是「区分」，实际上是给卡里又加了一个面：
+                          卡(白) → 段(灰) → 当事人块(近白) 三层叠起来，一屏三段就是九层面，
+                          这正是「灰得累」的真正来源（参考项目 visual-style.md:30-31
+                          把灰白深浅定为自由审美而非语义，分层交给字号与线）。 */}
+                      <ChainDot state={c.done ? 'done' : 'cur'} size={c.done ? 9 : 13} top={i > 0} bottom={i < group.length - 1} />
                       <div className="min-w-0">
                         <CaseSection
                           c={c}
@@ -425,13 +429,12 @@ export function DealDetailPage() {
         onSaved={() => refetchContractAndCases(queryClient, contractId)}
       />
 
-      {/* 办理（分两层）：项目级 OA 立案 / 项目归档；本案级 一张网立案 / 申请担保 */}
+      {/* 办理：两个互斥作用域，进哪个看 `actionsFor.id`（见 CaseActionsSheet 抬头） */}
       <CaseActionsSheet
         open={actionsFor !== null}
         onClose={() => setActionsFor(null)}
         caseId={actionsFor?.id ?? null}
         caseLabel={actionsFor?.label ?? ''}
-        caseNumbers={actionsFor?.numbers ?? []}
         contractId={contractId}
         contractName={deal.client}
         litigation={deal.lit}

@@ -12,6 +12,9 @@
  * 末行那句「会话结束」严格同源，讲多慢它就走多慢；中间那个 6.4s 的「等待所内审核」也
  * 真的等 6.4s——那正是台词最有戏的一拍。
  *
+ * 慢放旋钮（`pacedMs`）作用在**总时长与每行 ms 的换算**上（slow 档 16.4s → 32.7s），
+ * 100ms 的推进粒度保持原样：把 tick 本身也乘 2 只会让帧率掉一半，时间并不会更准。
+ *
  * 与之配套的三件控制：暂停/继续（讲慢了按住）、跳过（讲快了推到终态）、重播。
  * 「立项审核通过 · 案号已自动回填」这块绿色盖章条只在轨迹**播完**才出现，
  * 不再跟着后端返回提前剧透。
@@ -22,6 +25,9 @@ import { Check, CheckCircle2, FileText, Globe, Loader2, Lock, Terminal } from 'l
 
 import { cn } from '@/lib/utils'
 
+import { pacedMs } from '../demo-mode'
+import { useDemoPace } from '../use-demo-pace'
+
 export interface OaLogLine {
   stage: string
   message: string
@@ -29,7 +35,7 @@ export interface OaLogLine {
   ok: boolean
 }
 
-/** 播放器推进粒度：100ms 一跳，足够把 6.4s 那行切得平滑 */
+/** 播放器推进粒度：100ms 一跳，足够把 6.4s 那行切得平滑。慢放只改总时长，不改这一跳 */
 const TICK_MS = 100
 
 const OA_MENU_ITEMS = [
@@ -59,9 +65,10 @@ interface OaSiteMockProps {
 }
 
 export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaSiteMockProps) {
-  /** 轨迹全程 = 每行 ms 之和（末行「会话结束」不再写死秒数，避免与数据漂移） */
-  const totalMs = log.reduce((sum, line) => sum + line.ms, 0)
-  /** 已播放毫秒。按每行自带的 ms 推进，所以屏幕上「16.4s」是走出来的，不是印上去的 */
+  const pace = useDemoPace()
+  /** 轨迹全程 = 每行 ms 之和（末行「会话结束」不再写死秒数，避免与数据漂移），再按当前档位换算 */
+  const totalMs = pacedMs(log.reduce((sum, line) => sum + line.ms, 0), pace)
+  /** 已播放毫秒（已按当前档位换算）。屏幕上「16.4s / 32.7s」是走出来的，不是印上去的 */
   const [playedMs, setPlayedMs] = useState(0)
   const [paused, setPaused] = useState(false)
   /** 后端点了「派 BOT」才开演；先到页面就空转一遍等于剧透 */
@@ -73,11 +80,11 @@ export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaS
     return () => window.clearInterval(timer)
   }, [started, paused, playedMs, totalMs])
 
-  // 按「累计 ms 已经走到的位置」决定露出几行
+  // 按「累计 ms 已经走到的位置」决定露出几行。行边界与全程同源：都先换算成实际档位的 ms
   let acc = 0
   let revealed = 0
   for (const line of log) {
-    acc += line.ms
+    acc += pacedMs(line.ms, pace)
     if (playedMs >= acc) revealed += 1
   }
   const visible = log.slice(0, revealed)
@@ -272,7 +279,7 @@ export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaS
               </li>
             ) : null}
             {!running && !done ? (
-              <li className="text-slate-400">待命中 · 点击上方「派 BOT 去 OA 立案」或按空格立即执行。</li>
+              <li className="text-slate-400">待命中 · 点击上方「派 BOT 去 OA 立案」或按回车立即执行。</li>
             ) : null}
           </ul>
         </div>

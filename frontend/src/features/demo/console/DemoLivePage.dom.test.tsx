@@ -21,6 +21,6 @@ describe('DemoLivePage', () => {
     expect(screen.getByText(/45 页整包扫描件阅读器/)).toBeTruthy()
     expect(screen.getByText('归档工作台（特批 2 层）')).toBeTruthy()
     expect(screen.getByText('Final 案卷合订本（真 PDF）')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /返回 20 步演示台/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /返回 17 步演示台/ })).toBeTruthy()
   })
 })

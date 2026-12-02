@@ -266,8 +266,10 @@ describe('归档清单交互', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(api.getArchiveTemplatePreview).toHaveBeenCalledWith(448, 'case_cover')
 
-    // 「返回归档摘要」回到摘要，弹窗数仍为一
-    fireEvent.click(screen.getByRole('button', { name: /返回归档摘要/ }))
+    // 「收起预览」把右栏收回去：内容在 300ms 的收起动画结束后才卸载（动画期间继续渲染，
+    // 否则会出现「内容瞬间消失、框再慢慢收窄」的抖动）——所以这里等它真的卸载
+    fireEvent.click(screen.getByRole('button', { name: /收起预览/ }))
+    await waitFor(() => expect(screen.queryByText(/替换词预览/)).toBeNull())
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 })

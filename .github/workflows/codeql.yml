@@ -74,6 +74,11 @@ jobs:
   alerts-gate:
     name: Alerts gate
     needs: analyze
+    # ⚠️ 这里必须加 job 级 `always()`（2026-12-02 补）：job 的 `if` 默认带隐式 success()，于是
+    # `Analyze (python)` 失败/取消时本 job 直接判成 **skipped**——而“被跳过的 required check”
+    # 在分支保护里**不算失败**，结果就是扫描炸了反而放行（本文件反复在防的那种假绿灯）。
+    # 加 always() 让本 job 一定跑起来，再由第一个 step 显式把「分析没成功」判红：宁可红，不可绿。
+    if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -88,7 +93,7 @@ jobs:
       # ── note 级基线（**2026-12-02 按实测重置**，见下一个 step 的完整说明）──────
       #
       # 历史：2026-11-24 实测 235 = 强制执行层 94 + 观察层 141，当时定为「基线 = 实测」。
-      # 2026-12-02 实测 **349**（强制执行层 139 + 观察层 210）：8 天涨了 114，其中
+      # 2026-12-02 早先实测 349（强制执行层 139 + 观察层 210）：8 天涨了 114，其中
       # unused-import 106 / ineffectual-statement 75 / unused-global-variable 73 /
       # cyclic-import 29。**这不是 CodeQL 版本漂移**（引擎一直是 2.27.6），而是并行
       # 会话持续新增的真实存量——235 于是在 main 上天天红。
@@ -97,26 +102,49 @@ jobs:
       # 三类机器看不见的 re-export（`from M import n` 被别处复用 / `alias.n` 模块属性
       # 访问 / 注释写着「此处 re-export，别删」的桶模块），批量删 import 实测会让
       # Django 起不来，且 import 冒烟查不出 `alias.n` 断链——只有全量单测能验。
-      # 那是独立一批（多 lane + 全量复验）的活，不该夹在 CI 抢修里。清理任务已挂进
-      # 根 CLAUDE.md「已知红项」台账（到期 2026-12-04）。
+      # 那是独立一批（多 lane + 全量复验）的活，不该夹在 CI 抢修里。
       #
-      # 为什么 400 而不是 349（实测值）：近 8 天增速 ≈14 条/天，349 不到两天就会被顶穿，
-      # 而 main 的 push 本来就是「可见化」不是闸门（见下个 step 注）。400 给 ≈3.5 天
-      # 余量，足以撑到清理落地。**这条只影响 push/schedule 的全仓总量**；PR 路径仍按
-      # 强制执行层「本 PR 新增必须为 0」硬卡（实测口径见 `enforced_in_scope`），所以
-      # 新代码往仓里灌 unused-import 依然过不了 PR。
+      # ⚠️ 上一版这里写的「实测 349」**已经过期**，别再拿它推算：2026-12-02 07:00 的清
+      # 理批次已经干掉 115 条，**当前实测 247**。
       #
-      # 纪律：清理落地后**立刻**把它拉回实测值（这一步会打印“可下调至 NNN”）；
-      # 除「按实测重置」和「CodeQL 版本漂移」外，不再接受任何上调。
-      MAX_OPEN_NOTE_ALERTS: "400"
+      # ⚠️ 别把 300 看成又一轮上调：**上一版实际是 400**（2026-12-02 为遮红临时上调），
+      # 本次是**下调**到 300。
+      #
+      # 为什么 300 而不是 247（实测值）：存量增速 ≈14 条/天，把基线钉在实测值等于
+      # **次日就再红**——一个天天红、于是没人再看的信号，和「门禁一上线即全红 = 等于
+      # 没上线」（#564 踩过的坑）是同一种失败。300 给 ≈3.5 天余量。
+      # **这条只影响 push/schedule 的全仓总量**；PR 路径仍按「本 PR 新增必须为 0」硬卡
+      # （口径见 `enforced_in_scope` 的 number 差集），所以新代码往仓里灌 unused-import
+      # 依然过不了 PR。
+      #
+      # 纪律：清完 unused-import 那批后**必须继续下调**（这一步会打印“可下调至 NNN”），
+      # 不许因为“反正还绿”就放着；除「按实测重置」和「CodeQL 版本漂移」外，不再接受
+      # 任何上调。
+      MAX_OPEN_NOTE_ALERTS: "300"
       # 客观真阳类：这些规则不存在「CodeQL 看不见所以误报」的可能，新引入即视为缺陷。
       # 刻意**不含** unused-global-variable / ineffectual-statement / catch-base-exception /
       # empty-except —— 四者在本仓库的误报率极高（详见下一个 step 注释）。
       NOTE_RULES_ENFORCED: "py/unused-import, py/unused-local-variable, py/import-and-import-from, py/unnecessary-lambda, py/mixed-returns"
+      # ── PR 差集的**减数**：默认分支，而不是硬编码 refs/heads/main ──────────────
+      # 本 workflow 的 `pull_request:` 刻意不加 branches 过滤（见文件头注释），指向 dev/master
+      # 的 PR 一样会跑；硬编码 main 会让基准错位：dev 上已有的告警被算成“本 PR 新增”→ 假红，
+      # main 独有而 dev 没有的又被减掉 → 假绿。默认分支名只有 GitHub 知道，必须从 event 取。
+      # push / schedule 路径**不用**它（那里查的是全仓存量，不带 ref），行为保持不变。
+      BASE_REF: refs/heads/${{ github.event.repository.default_branch }}
       EVENT_NAME: ${{ github.event_name }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      # 上面那颗 always() 的**配套断言**：always() 只负责让 job 不再被 skip，真正把
+      # 「analyze 没成功」变成红色的是这里。为什么宁可红不可绿：analyze 失败/取消时，本轮
+      # commit 根本没有扫描结果，下面的差集必然算出 0 条并打印“通过”——那正是本文件反复
+      # 在防的假绿灯（比没有闸门更糟：没人会去查一个绿着的闸门）。
+      - name: Assert analyze succeeded
+        if: needs.analyze.result != 'success'
+        run: |
+          echo "::error title=CodeQL alerts gate::Analyze (python) 未成功（result=${{ needs.analyze.result }}），告警数据不可信，拒绝放行。"
+          exit 1
+
       - name: Report open CodeQL alerts
         run: |
           set -uo pipefail
@@ -135,39 +163,8 @@ jobs:
             degrade "GITHUB_TOKEN 不可用，跳过告警数校验（不会阻塞本次运行）。"
           fi
 
-          alerts_file="$(mktemp)"
-          alerts_err="$(mktemp)"
-          # 分页取全（--paginate）；失败时把 HTTP 错误写进 alerts_err 再做判断。
-          if ! gh api \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100" \
-              --paginate >"$alerts_file" 2>"$alerts_err"; then
-            degrade "查询 code-scanning alerts 失败（多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：$(tr '\n' ' ' < "$alerts_err")"
-          fi
-
-          # ── PR 事件：只卡「本 PR 自己引入」的告警 ───────────────────────────
-          #
-          # 历史缺陷：本门禁原先不分场景，统一查 `state=open` 全仓告警。而 GitHub 的
-          # open 告警基线是**默认分支（main）**上的存量，于是出现一个悖论：
-          # 「专门去修某条告警」的 PR，因为 main 上那条告警还没合入消失，自己这一关
-          # 永远红——门禁名不副实（注释写的是「不得新增」，行为却是「main 必须已经干净」）。
-          #
-          # 现在按事件分流：
-          #   - pull_request：只统计 most_recent_instance.ref 指向本 PR（refs/pull/N/merge）
-          #     的告警，即「本 PR 的分析新引入的」。main 上的既有存量不归本 PR 负责。
-          #   - push / schedule：保持原语义，卡默认分支存量基线 MAX_OPEN_ALERTS。
-          PR_REF=""
-          if [ "${EVENT_NAME:-}" = "pull_request" ] && [ -n "${PR_NUMBER:-}" ]; then
-            PR_REF="refs/pull/${PR_NUMBER}/merge"
-          fi
-
-          if [ -n "$PR_REF" ]; then
-            echo "事件=pull_request，仅统计本 PR（${PR_REF}）引入的告警；main 存量不计入本门禁。"
-          else
-            echo "事件=${EVENT_NAME:-unknown}，按默认分支存量基线校验（阈值 ${MAX_OPEN_ALERTS}）。"
-          fi
-
+          # jq 校验必须在取数之前：下面的 fetch_alerts / normalize_alerts 依赖 jq，缺 jq 时
+          # 若不提前降级，取数函数会以「空输出」的形式失败，最后变成假绿灯。
           if ! command -v jq >/dev/null 2>&1; then
             degrade "runner 上没有 jq，跳过告警数校验。"
           fi
@@ -177,23 +174,131 @@ jobs:
             '' | *[!0-9]*) degrade "MAX_OPEN_ALERTS 不是非负整数（当前：'${MAX_OPEN_ALERTS}'），跳过告警数校验。" ;;
           esac
 
+          # ── PR 事件：只卡「本 PR 自己引入」的告警 ───────────────────────────
+          #
+          # 历史缺陷 1（已修）：本门禁原先不分场景，统一查 `state=open` 全仓告警。而 GitHub
+          # 的 open 告警基线是**默认分支（main）**上的存量，于是出现一个悖论：「专门去修某条
+          # 告警」的 PR，因为 main 上那条告警还没合入消失，自己这一关永远红——门禁名不副实
+          # （注释写的是「不得新增」，行为却是「main 必须已经干净」）。
+          #
+          # 历史缺陷 2（2026-12-02 修复，PR #722 实证）：为修缺陷 1，PR 路径改成按
+          # `most_recent_instance.ref == refs/pull/N/merge` 过滤，但两处取数都**没带 `ref=`**。
+          # 不带 ref 时 API 只返回默认分支的结果，每条告警的 `most_recent_instance.ref` 恒为
+          # `refs/heads/main`（实测 249/249 条），于是那个相等判断永远 false → PR 路径
+          # `blocking_count` 恒 0。铁证：PR #722 的日志写「本 PR 新引入 0 条…通过」
+          # 「现存 0 条 note」，而该 PR 实际动了 4 条告警所在的文件。也就是说这个门禁对 PR
+          # **从来没拦过一次**，一直在发假绿灯（比没有门禁更糟：没人会去查一个绿着的闸门）。
+          #
+          # 现在的口径（PR 路径）= **number 集合差集**，两个 step 必须完全一致：
+          #   本 PR 新增 = (ref=refs/pull/N/merge 的 number 集合) − (ref=${BASE_REF} 的 number 集合)
+          # 为什么不「裸加 `ref=`」：`ref=refs/pull/N/merge` 会把 main 的存量一并返回
+          # （实测 refs/pull/721/merge 返回 350 条，绝大多数是 main 早已有的），直接用等于
+          # 「每个 PR 都必须先把 main 全清干净」；而 `enforce_admins: true` + `Alerts gate`
+          # 是本仓唯一 required check，那会让**每个 PR 一律红**，仓库当场锁死。差集是唯一
+          # 既能拦住新引入、又不惩罚存量继承者的口径。
+          # 为什么弃用 `most_recent_instance.ref`：它在**不带 ref= 的响应**里恒为 main
+          # （拿不到真实 ref），在**带 ref= 的响应**里又分不清「本 PR 新引入」和「main 老告警
+          # 重新落到 merge ref 上」——两种用途都不可靠。现在 ref 只用来决定「查哪个 ref 的
+          # 子集」，哪条算新增由 number 差集说了算。
+          #
+          # push / schedule 路径保持原语义：卡默认分支存量基线 MAX_OPEN_ALERTS。
+          PR_REF=""
+          if [ "${EVENT_NAME:-}" = "pull_request" ] && [ -n "${PR_NUMBER:-}" ]; then
+            PR_REF="refs/pull/${PR_NUMBER}/merge"
+          fi
+
+          if [ -n "$PR_REF" ]; then
+            echo "事件=pull_request，仅统计本 PR（${PR_REF}）相对默认分支（${BASE_REF}）的新增告警；默认分支存量不计入本门禁。"
+          else
+            echo "事件=${EVENT_NAME:-unknown}，按默认分支存量基线校验（阈值 ${MAX_OPEN_ALERTS}）。"
+          fi
+
+          # ── 取数 ────────────────────────────────────────────────────────────
+          FETCH_ERR=""
+          # fetch_alerts <out> [ref]：分页取全 state=open 的告警，原始多页输出落 <out>。
+          # ref 为空 = 默认分支（push/schedule 的老语义）；非空 = 只取该 ref 的子集。
+          # 失败时把 HTTP 错误留在 FETCH_ERR 并返回 1，由调用方决定怎么降级。
+          fetch_alerts() {
+            local out="$1" ref="${2:-}" err url
+            err="$(mktemp)"
+            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100"
+            if [ -n "$ref" ]; then
+              url="${url}&ref=${ref}"
+            fi
+            if ! gh api \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "$url" \
+                --paginate >"$out" 2>"$err"; then
+              FETCH_ERR="$(tr '\n' ' ' < "$err")"
+              return 1
+            fi
+            return 0
+          }
+
+          # normalize_alerts <raw> <out>：把 `--paginate` 的多页输出规整成**单个 JSON 数组**。
+          # 为什么不能只写 `jq '.[]'`：--paginate 是逐页把顶层数组**追加**进文件，文件里是
+          # 「多个顶层 JSON 值」，`.[]` 只吃得到第一页（#564 已经记过这个坑）。
+          # `jq -s 'add'` 先 slurp 成 [p1, p2, ...] 再 add，拼成一个数组；空输入时 add 得到
+          # null，用 `// []` 兜成空数组，免得下游拿到 null 崩掉。
+          # 为什么还要 unique_by(.number)（2026-12-02 补）：`--paginate` 只保证“逐页取”，**不保证
+          # 跨页不重复**——翻页期间有新告警落库时，同一个 number 会在相邻两页各出现一次。重复项
+          # 既会进差集、又被 `length` 各数一次，报出来的条数于是**大于**真实值。按 number 去重
+          # （同仓库内唯一）消掉这种抖动；`if type=="array"` 是为了在响应不是数组时原样放行，把
+          # “结构异常”留给下面的 require_array 去降级，而不是在这里静默吞成 []。
+          normalize_alerts() {
+            jq -s 'add // [] | if type=="array" then unique_by(.number) else . end' "$1" >"$2"
+          }
+
+          # 结构护栏（和下面 `Enforce note-level alerts` 同款，这里补上是为了防**假绿灯**）：
+          # 正常返回一定是 JSON 数组（`[]` 或 `[{...}]`，分页时是多个顶层数组）。如果返回
+          # `{}` 或 `{"message": ...}` 这类对象，`jq -s 'add'` 会得到 null → `// []` → 空数组
+          # → 最后打印「0 条，通过」。
+          # 为什么不用 `grep -q '\['`（2026-12-02 补）：那只是在问“文本里出现过 `[`”，
+          # `{"errors":[...]}` 甚至 `{"message": "见文档 [..."}` 都能过，护栏形同虚设。
+          # 改成用 jq 判顶层值的**类型**（分页时 jq 逐个处理每个顶层值）：不是数组就让 `-e`
+          # 以非 0 退出，当即降级。宁可不卡，也不能假通。
+          require_array() {
+            jq -e 'type=="array"' "$1" >/dev/null 2>&1 || degrade "$2（响应不是 JSON 数组，原始内容开头：$(head -c 120 "$1" | tr '\n' ' ')），跳过校验（请人工确认 Security tab）。"
+          }
+
+          # scope_file = 本次统计范围（PR 路径 = 差集结果；push/schedule = 全仓存量）。
+          # 后续 severity 过滤与计数**全部**从它出发，避免「列表用 A 口径、计数用 B 口径」
+          # 这种自相矛盾的报告。
+          scope_file="$(mktemp)"
+          if [ -n "$PR_REF" ]; then
+            pr_raw="$(mktemp)"
+            main_raw="$(mktemp)"
+            pr_norm="$(mktemp)"
+            main_norm="$(mktemp)"
+            fetch_alerts "$pr_raw" "$PR_REF" || degrade "查询 code-scanning alerts 失败（${PR_REF}；多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：${FETCH_ERR}"
+            fetch_alerts "$main_raw" "$BASE_REF" || degrade "查询 code-scanning alerts 失败（${BASE_REF}），跳过校验。原始错误：${FETCH_ERR}"
+            require_array "$pr_raw" "PR ref（${PR_REF}）的告警查询失败或返回结构异常"
+            require_array "$main_raw" "默认分支 ref（${BASE_REF}）的告警查询失败或返回结构异常"
+            normalize_alerts "$pr_raw" "$pr_norm"
+            normalize_alerts "$main_raw" "$main_norm"
+            # 差集。用 number 做键：同仓库内唯一；一条老告警只是换了行号时 GitHub 保持同一个
+            # number，天然不算新增——这正是「不惩罚存量」想要的语义。
+            jq -n --slurpfile pr "$pr_norm" --slurpfile m "$main_norm" '
+              ($m[0] | map(.number)) as $n
+              | [ $pr[0][] | select(.number as $x | ($n | index($x)) | not) ]
+            ' >"$scope_file"
+          else
+            repo_raw="$(mktemp)"
+            fetch_alerts "$repo_raw" || degrade "查询 code-scanning alerts 失败（多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：${FETCH_ERR}"
+            require_array "$repo_raw" "告警查询失败或返回结构异常"
+            normalize_alerts "$repo_raw" "$scope_file"
+          fi
+
           # 只看 state=open（API 已按 state=open 过滤）且 rule.severity 为 error/warning 的告警。
           # 用 rule.severity 而不是 rule.security_severity_level：后者是 CVSS 分值字符串（如 "8.0"），
           # 不是 error/warning/note 三档，拿它做等级筛选会把所有告警都漏掉。
-          #
-          # GitHub 把 code-scanning alerts 以「分页数组」返回，gh --paginate 逐页追加成多个
-          # 顶层 JSON 值（不是合并成一个数组）。所以必须用 [inputs] 而不是 -s：-s 只 slurp
-          # 第一个值，多页时会静默丢掉后面所有页。
-          blocking_json="$(jq -n --arg blocking "${BLOCKING_SEVERITIES}" --arg pr_ref "$PR_REF" '
+          blocking_json="$(jq --arg blocking "${BLOCKING_SEVERITIES}" '
             ( $blocking | split(",") | map(gsub("^\\s+|\\s+$"; "")) ) as $levels
-            | [ inputs | .[] ]
             | map(
                 . as $a
                 | ($a.rule.severity // "") as $sev
-                # PR 场景：只保留「最近一次实例就落在本 PR ref 上」的告警。
-                | ($a.most_recent_instance.ref // "") as $inst_ref
-                | if ($pr_ref != "" and $inst_ref != $pr_ref) then empty
-                  elif ($levels | index($sev)) != null
+                | if ($levels | index($sev)) != null
                   then {
                       number: $a.number,
                       rule: $a.rule.id,
@@ -204,28 +309,24 @@ jobs:
                   else empty
                   end
               )
-          ' "$alerts_file" 2>/dev/null)"
+          ' "$scope_file" 2>/dev/null)"
 
           if [ -z "$blocking_json" ]; then
             degrade "告警列表解析失败或返回结构异常，跳过校验（请人工确认 Security tab）。"
           fi
 
-          if [ -n "$PR_REF" ]; then
-            total_open="$(jq -n --arg pr_ref "$PR_REF" '[ inputs | .[] | select((.most_recent_instance.ref // "") == $pr_ref) ] | length' "$alerts_file")"
-          else
-            total_open="$(jq -n '[ inputs | .[] ] | length' "$alerts_file")"
-          fi
+          total_open="$(jq 'length' "$scope_file")"
           blocking_count="$(printf '%s' "$blocking_json" | jq 'length')"
 
           {
             echo "## CodeQL alerts gate"
             echo ""
             if [ -n "$PR_REF" ]; then
-              echo "- 统计范围：仅本 PR（\`${PR_REF}\`）的分析；main 上的既有存量不计入"
+              echo "- 统计范围：本 PR（\`${PR_REF}\`）相对默认分支（\`${BASE_REF}\`）的**新增**告警（按 number 差集）；默认分支上的存量不计入"
             else
               echo "- 统计范围：默认分支存量（全仓 open 告警）"
             fi
-            echo "- open 告警总数：${total_open}（note 级不参与门禁）"
+            echo "- 本次范围内 open 告警总数：${total_open}（note 级不参与门禁）"
             echo "- error/warning 告警数：${blocking_count}"
             echo "- 阈值 MAX_OPEN_ALERTS：${MAX_OPEN_ALERTS}"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -278,14 +379,22 @@ jobs:
       #     一律全卡 = 上线即全红 = 等于没上线（#564 已经踩过这个坑），所以只报告。
       #
       # 失败口径（两条路径的语义**不同**，别弄混）：
-      #   pull_request  —— 只算「落在本 PR merge ref 上」的执行层告警，必须为 0。
-      #                    main 上的 94 条存量不归本 PR 负责，否则任何 PR 都永远红。
-      #                    ← 这是**真拦截点**，前提是 `Alerts gate` 已被配进 main 的
-      #                      required status checks（未配置时本 step 只是变红，不拦合并）。
+      #   pull_request  —— 只算「本 PR 相对 main 新增的」执行层告警（number 差集，口径与上一个
+      #                    step 完全一致），必须为 0。main 上的存量不归本 PR 负责，否则任何
+      #                    PR 都永远红。← 这是**真拦截点**，前提是 `Alerts gate` 已被配进
+      #                    main 的 required status checks（未配置时本 step 只是变红，不拦合并）。
       #   push / schedule —— 全仓 note 总量比对 MAX_OPEN_NOTE_ALERTS。注意 main 上的
       #                    push **不受 required status checks 约束**，所以这条路径是
       #                    「可见化」而非「拦截」；不要把它当成合并闸门。
+      #
+      # ⚠️ `if: always()` 不是装饰（2026-12-02 补）：step 默认的隐式 success() 会在上一个
+      # step 变红时把本 step 直接判成 `skipped`，于是 note 棘轮 **从上线起一次都没真正跑过**
+      # ——error/warning 门禁一红，note 层就失去可见性，而 note 恰恰是「无声再生」的那一层。
+      # 加 always() 是为了让两个 step **各自独立判定**：上面红只代表上面的事。
+      # 预期行为：若上一步失败、本步通过，**整个 job 仍然是红的**——always() 只负责让它跑起来，
+      # 不负责给上一步洗白；看到「红 job + 绿的 note step」不要以为是 bug。
       - name: Enforce note-level alerts
+        if: always()
         run: |
           set -uo pipefail
 
@@ -311,46 +420,95 @@ jobs:
             '' | *[!0-9]*) degrade "MAX_OPEN_NOTE_ALERTS 不是非负整数（当前：'${MAX_OPEN_NOTE_ALERTS}'），跳过 note 级校验。" ;;
           esac
 
-          alerts_file="$(mktemp)"
-          alerts_err="$(mktemp)"
-          if ! gh api \
-              -H "Accept: application/vnd.github+json" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100" \
-              --paginate >"$alerts_file" 2>"$alerts_err"; then
-            degrade "查询 code-scanning alerts 失败（多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：$(tr '\n' ' ' < "$alerts_err")"
-          fi
+          # ── 取数：口径与上一个 step **完全一致**（PR 路径 = number 差集）──────
+          # 为什么必须一致：两个 step 报的是同一件事的两个严重度层。如果 error/warning 按差集算、
+          # note 还按 `most_recent_instance.ref` 算，就会出现「前面说本 PR 新增 0 条、后面说
+          # 本 PR 新增 N 条」的自相矛盾报告，而且 note 侧会继续恒 0（PR #722 那个假绿灯缺陷）。
+          # 取数/规整/护栏三个函数在**上一个 step 里有完整注释**（为什么不用 `-s` 单用、为什么
+          # 用 `jq -e 'type=="array"'` 判数组类型而不是 grep `[`）；两个 step 是两套独立
+          # shell，函数无法共享，只能复制——**改这里必须同步改上一个 step**，否则口径又劈叉。
+          FETCH_ERR=""
+          fetch_alerts() {
+            local out="$1" ref="${2:-}" err url
+            err="$(mktemp)"
+            url="repos/${GITHUB_REPOSITORY}/code-scanning/alerts?state=open&per_page=100"
+            if [ -n "$ref" ]; then
+              url="${url}&ref=${ref}"
+            fi
+            if ! gh api \
+                -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "$url" \
+                --paginate >"$out" 2>"$err"; then
+              FETCH_ERR="$(tr '\n' ' ' < "$err")"
+              return 1
+            fi
+            return 0
+          }
 
-          # 结构护栏：code-scanning API 正常返回一定是 JSON 数组（`[]` 或 `[{...}]`，分页时
-          # 是多个顶层数组）。如果返回 `{}` 或 `{"message": ...}` 这类对象，下面的
-          # `[inputs | .[]]` 会把它归零后**静默判通过**（实测：喂 `{}` 得到「0 条，通过」），
-          # 那就是一个会发假绿灯的门。看到里面根本没有 `[` 就降级，宁可不卡也不能假通。
-          if ! grep -q '\[' "$alerts_file"; then
-            degrade "alerts 响应里没有数组（原始内容开头：$(head -c 120 "$alerts_file" | tr '\n' ' ')），跳过校验（请人工确认 Security tab）。"
-          fi
+          # 同上一个 step：多页 add 成一个数组 + 按 number 去重（重复项原因见那边的注释）。
+          normalize_alerts() {
+            jq -s 'add // [] | if type=="array" then unique_by(.number) else . end' "$1" >"$2"
+          }
+
+          # 结构护栏：正常返回一定是 JSON 数组（`[]` 或 `[{...}]`，分页时是多个顶层数组）。
+          # 如果返回 `{}` 或 `{"message": ...}` 这类对象，`jq -s 'add'` 会把它归零后**静默判
+          # 通过**（实测：喂 `{}` 得到「0 条，通过」），那就是一个会发假绿灯的门。
+          # 用 jq 判顶层值类型（`grep -q '\['` 连 `{"errors":[...]}` 都放行，太弱），
+          # 不是数组就降级，宁可不卡也不能假通。
+          require_array() {
+            jq -e 'type=="array"' "$1" >/dev/null 2>&1 || degrade "$2（响应不是 JSON 数组，原始内容开头：$(head -c 120 "$1" | tr '\n' ' ')），跳过校验（请人工确认 Security tab）。"
+          }
 
           PR_REF=""
           if [ "${EVENT_NAME:-}" = "pull_request" ] && [ -n "${PR_NUMBER:-}" ]; then
             PR_REF="refs/pull/${PR_NUMBER}/merge"
           fi
 
-          # 注意 jq 用法与上一个 step 一致：--paginate 产出「多个顶层数组」，必须用 [inputs] 拼；
-          # 用 -s 只 slurp 第一个值，多页会静默丢页（#564 记录过的坑）。
+          # scope_file = 本次统计范围（PR 路径 = 差集结果；push/schedule = 全仓存量）。
+          # all_file = 全仓 note 告警，只用来出规则分布表（PR 路径下取 main，即“仓库既有存量”）。
+          scope_file="$(mktemp)"
+          all_file="$(mktemp)"
+          if [ -n "$PR_REF" ]; then
+            pr_raw="$(mktemp)"
+            main_raw="$(mktemp)"
+            pr_norm="$(mktemp)"
+            main_norm="$(mktemp)"
+            fetch_alerts "$pr_raw" "$PR_REF" || degrade "查询 code-scanning alerts 失败（${PR_REF}；多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：${FETCH_ERR}"
+            fetch_alerts "$main_raw" "$BASE_REF" || degrade "查询 code-scanning alerts 失败（${BASE_REF}），跳过校验。原始错误：${FETCH_ERR}"
+            require_array "$pr_raw" "PR ref（${PR_REF}）的告警查询失败或返回结构异常"
+            require_array "$main_raw" "默认分支 ref（${BASE_REF}）的告警查询失败或返回结构异常"
+            normalize_alerts "$pr_raw" "$pr_norm"
+            normalize_alerts "$main_raw" "$main_norm"
+            jq -n --slurpfile pr "$pr_norm" --slurpfile m "$main_norm" '
+              ($m[0] | map(.number)) as $n
+              | [ $pr[0][] | select(.number as $x | ($n | index($x)) | not) ]
+            ' >"$scope_file"
+            jq '[ .[] | select(.rule.severity == "note") ]' "$main_norm" >"$all_file"
+          else
+            repo_raw="$(mktemp)"
+            repo_norm="$(mktemp)"
+            fetch_alerts "$repo_raw" || degrade "查询 code-scanning alerts 失败（多为 fork PR 上 security-events 权限不足），跳过校验。原始错误：${FETCH_ERR}"
+            require_array "$repo_raw" "告警查询失败或返回结构异常"
+            normalize_alerts "$repo_raw" "$repo_norm"
+            jq '[ .[] | select(.rule.severity == "note") ]' "$repo_norm" >"$all_file"
+            # push/schedule 的统计范围就是全仓 note 存量。
+            cp "$all_file" "$scope_file"
+          fi
+
+          # $scope 是本次范围里的 note 告警，$all_notes 是全仓 note（用于分布表）。
           # $enf 是规则名数组；inside select 里先 `as $n` 绑定，否则 `.rule.id` 会落到 $enf 上取到 null。
-          report="$(jq -n --arg enforced "${NOTE_RULES_ENFORCED}" --arg pr_ref "$PR_REF" '
+          report="$(jq -n --arg enforced "${NOTE_RULES_ENFORCED}" --slurpfile scope "$scope_file" --slurpfile all "$all_file" '
             ( $enforced | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) ) as $enf
-            | [ inputs | .[] | select(.rule.severity == "note") ] as $all
-            | (if $pr_ref == ""
-               then $all
-               else [ $all[] | select((.most_recent_instance.ref // "") == $pr_ref) ]
-               end) as $scope
-            | [ $scope[] | select(. as $n | $enf | index($n.rule.id)) ] as $enf_hits
+            | [ $scope[0][] | select(.rule.severity == "note") ] as $scope_notes
+            | $all[0] as $all_notes
+            | [ $scope_notes[] | select(. as $n | $enf | index($n.rule.id)) ] as $enf_hits
             | {
-                total_in_scope: ($scope | length),
+                total_in_scope: ($scope_notes | length),
                 enforced_in_scope: ($enf_hits | length),
-                repo_total: ($all | length),
+                repo_total: ($all_notes | length),
                 by_rule: (
-                  $all
+                  $all_notes
                   | group_by(.rule.id)
                   | map({ rule: .[0].rule.id, n: length })
                   | sort_by(-.n)
@@ -366,7 +524,7 @@ jobs:
                   | sort_by(.rule, .path, .line)
                 )
               }
-          ' "$alerts_file" 2>/dev/null)"
+          ' 2>/dev/null)"
 
           if [ -z "$report" ]; then
             degrade "note 告警解析失败或返回结构异常，跳过校验（请人工确认 Security tab）。"
@@ -396,7 +554,7 @@ jobs:
             echo "### CodeQL note 级棘轮"
             echo ""
             if [ -n "$PR_REF" ]; then
-              echo "- 统计范围：仅本 PR（\`${PR_REF}\`）；main 上的 ${repo_total} 条 note 不归本 PR 负责"
+              echo "- 统计范围：本 PR（\`${PR_REF}\`）相对默认分支（\`${BASE_REF}\`）**新增**的 note 告警（number 差集）；默认分支上 ${repo_total} 条 note 不归本 PR 负责"
             else
               echo "- 统计范围：全仓 open note 告警（事件=\`${EVENT_NAME:-unknown}\`）"
             fi
@@ -445,7 +603,7 @@ jobs:
           fi
 
           if [ -n "$PR_REF" ]; then
-            echo "本 PR 未引入执行层 note 告警，通过（现存 ${scoped_total} 条 note 均不在本 PR 范围内或属观察层）。"
+            echo "本 PR 未引入执行层 note 告警，通过（本 PR 新增的 ${scoped_total} 条 note 均属观察层）。"
           else
             echo "全仓 note 告警 ${repo_total} 条，未超过基线 ${MAX_OPEN_NOTE_ALERTS}，通过。"
           fi

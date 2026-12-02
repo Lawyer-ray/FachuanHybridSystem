@@ -14,6 +14,13 @@ export interface ArchiveArtifacts {
    * 本次生成没产出最终卷宗时为 null —— 那种情况不该给出「提交」按钮。
    */
   finalPdfPath: string | null
+  /**
+   * 「生成了，但不完整」的提示（例如案卷材料里某些文件丢了、没能并入）。
+   *
+   * 必须显示出来：产物在，但**不能就这么入卷**——2026-12-02 项目 10 的实况是
+   * 20 份材料丢了 18 份的文件，卷宗只剩 2 页，而回包当时是 success + errors:[]。
+   */
+  warnings: string[]
 }
 
 /**
@@ -36,5 +43,6 @@ export function readArchiveArtifacts(result: ArchiveFolderResult): ArchiveArtifa
   return {
     archiveDir,
     finalPdfPath: archiveDir && finalName ? `${archiveDir}/${finalName}.pdf` : null,
+    warnings: result.warnings ?? [],
   }
 }

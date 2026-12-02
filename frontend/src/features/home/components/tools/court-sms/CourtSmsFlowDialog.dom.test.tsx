@@ -6,8 +6,9 @@
  * 并在处理中与超时时给出可读的错误提示。这里覆盖：
  * - stageForDisplay 的三条分支（无详情 / 完成 / 失败阶段 / 单调递增）
  * - 弹窗在各 phase 下的标题与操作区（重试、人工分配、下载、停止删除）
+ * - 五段阶段条逐段推进：到后端真实阶段即停，不把还没发生的阶段演成已发生
  */
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,6 +30,8 @@ vi.mock('./copy-files', () => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 
 import { toast } from 'sonner'
+
+import { setDemoPace } from '@/features/demo'
 
 import type { CourtSmsDetail } from '../../../api'
 import { CourtSmsFlowDialog } from './CourtSmsFlowDialog'
@@ -326,6 +329,136 @@ describe('CourtSmsFlowDialog：成功态操作', () => {
     await waitFor(() => expect(document.body.textContent).toContain('全部复制'))
     expect(document.body.textContent).not.toContain('打包下载')
     container.remove()
+  })
+})
+
+// ============ 五段逐段推进（受演示慢放旋钮控速） ============
+
+/** 与组件里 `STAGE_REVEAL_MS` 同一个节拍（900ms）：演出节奏的契约，不是实现细节。 */
+const STAGE_REVEAL_MS = 900
+
+/** 垂直步进器里「正在走」的那一段（`StageSteps` 的 current 行带「进行中…」） */
+function activeStage(): string | null {
+  const row = screen.getAllByRole('listitem').find((el) => (el.textContent ?? '').includes('进行中…'))
+  return row ? (row.textContent ?? '').replace('进行中…', '') : null
+}
+
+/** 某段那一行（锚在行上而不是全局文本：提示条里也有「失败」「下载」字样） */
+function stageRow(label: string): HTMLElement | undefined {
+  return screen.getAllByRole('listitem').find((el) => (el.textContent ?? '').startsWith(label))
+}
+
+/** 该段是否已「亮起」：完成（打勾）/ 当前（转圈）都带 svg，未到的只是一个空心点（span） */
+function isLit(label: string): boolean {
+  return Boolean(stageRow(label)?.querySelector('svg'))
+}
+
+function advanceStages(n: number, ms = STAGE_REVEAL_MS) {
+  for (let i = 0; i < n; i += 1) {
+    act(() => {
+      vi.advanceTimersByTime(ms)
+    })
+  }
+}
+
+describe('CourtSmsFlowDialog：五段逐段推进', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // 慢放档存在 localStorage，用例之间必须清干净（否则上一例的 fast 会带到下一例）
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+  })
+
+  it('打开时停在第一段，每 900ms 推进一段，到后端真实阶段（下载文书）即停', () => {
+    renderDialog({ flow: flow({ phase: 'processing', detail: detail({ status: 'downloading' }), stage: 1 }) })
+
+    expect(activeStage()).toBe('解析短信')
+    expect(isLit('下载文书')).toBe(false)
+
+    advanceStages(1)
+    expect(activeStage()).toBe('下载文书')
+    expect(isLit('解析短信')).toBe(true)
+
+    // 真实阶段就是「下载文书」：再多等三拍也不许演到匹配 / 重命名 / 通知
+    advanceStages(3)
+    expect(activeStage()).toBe('下载文书')
+    expect(isLit('匹配案件')).toBe(false)
+    expect(isLit('重命名归档')).toBe(false)
+    expect(isLit('发送通知')).toBe(false)
+  })
+
+  it('后端阶段往前走时动画跟着推进（不跳段）', () => {
+    const running = flow({ phase: 'processing', detail: detail({ status: 'downloading' }), stage: 1 })
+    const { rerender, onOpenChange } = renderDialog({ flow: running })
+    advanceStages(1)
+    expect(activeStage()).toBe('下载文书')
+
+    rerender(
+      <CourtSmsFlowDialog
+        open
+        flow={flow({ phase: 'processing', detail: detail({ status: 'matching' }), stage: 2 })}
+        onOpenChange={onOpenChange}
+      />,
+    )
+    // 真实阶段到了「匹配案件」，动画仍要一段一段地走到那里
+    expect(activeStage()).toBe('下载文书')
+    advanceStages(1)
+    expect(activeStage()).toBe('匹配案件')
+    expect(isLit('重命名归档')).toBe(false)
+  })
+
+  it('失败红标跟着推进走：到站才标红，未到的那一段仍是空心点', () => {
+    const f = flow({
+      phase: 'processing',
+      detail: detail({ status: 'download_failed', error_message: '爬虫超时', retry_count: 1 }),
+    })
+    renderDialog({ flow: f })
+
+    expect(stageRow('下载文书')?.textContent).toBe('下载文书')
+
+    advanceStages(1)
+    expect(stageRow('下载文书')?.textContent).toBe('下载文书失败')
+  })
+
+  it('慢放旋钮控速：fast 档单段 450ms（经 pacedMs ×0.5）', () => {
+    setDemoPace('fast')
+    renderDialog({ flow: flow({ phase: 'processing', detail: detail({ status: 'downloading' }), stage: 1 }) })
+
+    act(() => {
+      vi.advanceTimersByTime(STAGE_REVEAL_MS / 2 - 1)
+    })
+    expect(activeStage()).toBe('解析短信')
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(activeStage()).toBe('下载文书')
+  })
+
+  it('减少动效：直接铺到真实阶段，不播', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    renderDialog({ flow: flow({ phase: 'processing', detail: detail({ status: 'downloading' }), stage: 1 }) })
+
+    expect(activeStage()).toBe('下载文书')
+    expect(isLit('匹配案件')).toBe(false)
+  })
+
+  it('关掉再打开：从第一段重演一遍', () => {
+    const f = flow({ phase: 'processing', detail: detail({ status: 'downloading' }), stage: 1 })
+    const { rerender, onOpenChange } = renderDialog({ flow: f })
+    advanceStages(2)
+    expect(activeStage()).toBe('下载文书')
+
+    rerender(<CourtSmsFlowDialog open={false} flow={f} onOpenChange={onOpenChange} />)
+    rerender(<CourtSmsFlowDialog open flow={f} onOpenChange={onOpenChange} />)
+    expect(activeStage()).toBe('解析短信')
   })
 })
 

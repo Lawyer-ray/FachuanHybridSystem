@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query'
 
 import { toast } from 'sonner'
 
-import { EmptyBlock } from '@/components/shared/AsyncState'
 import { EvidenceCasePanel } from '@/features/evidence'
 import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
@@ -11,11 +10,11 @@ import { getCaseFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { DealCase } from '../../types'
 import { caseLogCapture } from './case-log-capture'
-import { CaseCourtActions } from './CaseCourtActions'
-import { caseMetaParts, legalStatusGroups, shortDocName, splitLinkText, timelineEntries } from './detail-domain'
+import { CaseLogTimeline } from './CaseLogTimeline'
+import { caseMetaParts, legalStatusGroups, timelineEntries } from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { CaseFolderPane } from './CaseFolderPane'
-import { ActionButton, Card, Chip, MetaLine, SegBtn } from './ui'
+import { ActionButton, Card, CaseNo, MetaLine, SegBtn } from './ui'
 
 /**
  * 附件新标签预览：media 走一次性 ticket（60s 单次），失败时后端 403 兜底。
@@ -71,10 +70,12 @@ export function CaseSection({
    */
   onLogSaved?: () => void
   /**
-   * 「办理」：一张网立案 / 申请担保 / OA 立案 / 项目归档。
+   * 「办理」：一张网立案 / 申请担保 / 同步一张网案号 / 所函与用印。
    *
-   * 四件事都不是高频动作，各摆一个按钮会把案件卡变成工具栏——只给这一个入口，
-   * 点开是抽屉里的四行。
+   * 这几件都不是每天做的事（立案与担保还会真的提交到法院），各摆一个按钮会把案件卡
+   * 变成工具栏——**只给这一个入口**，卡片上不放它们。
+   * 抽屉**只摆本案级**的动作：建卷 / 开票 / 归档 / 同步 OA 案号都是合同级的，不进这一层
+   * （否则读起来就是「二审还要再建一次卷」）。
    */
   onOpenActions?: (c: { id: number; label: string; numbers: string[] }) => void
   /**
@@ -159,7 +160,7 @@ export function CaseSection({
       {/* 段头的上内边距要比下大：卡片顶边到标题只有 8px 时，圆角旁的 27px 按钮跟卡边黏在
           一起，看着像标题被顶到框外（律师的原话：「顶部空间太挤」）。上 14 / 下 8 与右栏
           各节（pt-3.5）同一套节奏；多段卡片里每一段统一，不会第二段比第一段紧。 */}
-      <div className="flex flex-wrap items-baseline gap-2.5 pt-3.5 pb-2 pr-5 pl-2.5 max-[680px]:pr-3.5">
+      <div className="flex flex-wrap items-baseline gap-2.5 pt-[18px] pb-2 pr-5 pl-2.5 max-[680px]:pr-3.5">
         <b
           className={
             'tracking-[-0.015em] ' +
@@ -169,18 +170,18 @@ export function CaseSection({
         >
           {c.proc}
         </b>
-        <span
-          className={
-            'rounded-[6px] border px-2 text-[11px] leading-[1.6] font-semibold whitespace-nowrap ' +
-            (c.done
-              ? 'border-border-light bg-secondary text-muted-foreground'
-              : 'border-foreground/20 bg-foreground/[0.07] text-foreground')
-          }
-        >
+        {/* 状态不再是一个描边+底色的 pill：它本来就是「一个点的意思」，
+            框起来只多两层灰。点用蓝（`--status-blue` = 进行中），与左侧时间轴同一套语汇 */}
+        <span className="flex flex-none items-center gap-1 text-[11px] font-[550] whitespace-nowrap text-muted-foreground">
+          <span
+            className={
+              'size-[5px] rounded-full ' + (c.done ? 'bg-muted-foreground/50' : 'bg-status-blue')
+            }
+          />
           {c.done ? '已结' : '在办'}
         </span>
         {c.numbers.map((n) => (
-          <Chip key={n}>{n}</Chip>
+          <CaseNo key={n}>{n}</CaseNo>
         ))}
         <span className="relative top-[-2px] ml-auto flex items-center gap-2">
           {onDraft && (
@@ -188,16 +189,16 @@ export function CaseSection({
               ＋ 生成文书
             </ActionButton>
           )}
-          {/* 法院侧两步摆在卡上：立案真提交、同步案号拉回法院分的案号；`onLogSaved` = 页面现成的「重取合同+案件」回调。
-              在途锁在组件里（双击不能变成两次真提交），这里只传案件 id 与重取回调 */}
-          <CaseCourtActions caseId={c.id} onDone={onLogSaved} />
+          {/* 立案与同步一张网案号**不摆在卡上**：两件都是低频、且会真的提交到法院的动作，
+              入口只在「办理」抽屉里（见 CourtActionsGroup）。卡片这一排留给每天要用的
+              生成文书 / 看文件夹 / 记日志，少两个按钮也少两次误点真提交的机会。 */}
           {onOpenActions && (
             <ActionButton
               sm
               onClick={() => onOpenActions({ id: c.id, label: c.proc, numbers: c.numbers })}
-              /* 入口在案件卡上，但抽屉里分两层：本案级（一张网立案 / 担保，按审级各做一次）
-                 与项目级（OA 立案 / 在 OA 里按委托建卷、归档，一审/二审/执行共用） */
-              title={`本案办理（${c.proc}）：一张网立案 / 申请担保；另含项目级的 OA 立案 / 项目归档`}
+              /* 抽屉只摆本案级：立案 / 担保 / 同步一张网案号 / 所函与用印，按审级各做一次。
+                 合同级的建卷 / 开票 / 归档 / 同步 OA 案号走页头的「项目办理」，不混进案件这一层 */
+              title={`本案办理（${c.proc}）：一张网立案 / 申请担保 / 同步一张网案号 / 所函与用印`}
             >
               办理
             </ActionButton>
@@ -220,13 +221,16 @@ export function CaseSection({
               而默认视图是「文件夹」——等于默认看不到记日志的入口。
               点开的是卡内的一行输入（QuickCapture），不是弹窗：写日志就是「打一句话」，
               弹窗那套标题/说明/提示文案全是重复的。 */}
-          <ActionButton
-            sm
+          {/* 记日志降为文字动作：它是「对这张卡」的写操作，频次高但不需要一个描边按钮
+              与「生成文书 / 办理」抢同一级视觉重量。少一个白面，一排按钮就不再压过标题 */}
+          <button
+            type="button"
             onClick={() => setLogOpen((v) => !v)}
             title="记一条项目日志（写清日期会一并生成期限）"
+            className="cursor-pointer rounded-[5px] px-2 py-[3px] text-[11px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             ＋ 记日志
-          </ActionButton>
+          </button>
         </span>
       </div>
       {logOpen && (
@@ -243,7 +247,7 @@ export function CaseSection({
         </div>
       )}
       {(ambiguous || (c.groupName && !hideGroupName)) && (
-        <div className="truncate pr-5 pt-1 text-xs text-muted-foreground max-[680px]:pr-3.5" title={c.name}>
+        <div className="truncate pr-5 pt-1 text-[11px] text-muted-foreground/85 max-[680px]:pr-3.5" title={c.name}>
           {/* 案组子案名（系列案才有）优先：系列案里十几个案子的 name 都很长且互相盖脸，
               group_name 是人自己起的短名。没有案组时退回「同阶段多案」的消歧用案名 */}
           {c.groupName && !hideGroupName ? c.groupName : c.name}
@@ -254,7 +258,9 @@ export function CaseSection({
       {/* 血缘缺口就摆在这一案自己的卡上（不藏进菜单）：顶部把它算成一条独立程序线，
           这里就是补它的地方。已接上的不显示——那不是待办。 */}
       {showLineageHint && onLinkPrevious && !c.prev && (
-        <div className="pr-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:pr-3.5">
+        // 待办提示，退到背景：它不是这一案的信息，而是「这里还缺一条血缘」。
+        // 字号降到 10.5、色彩降到 /60，需要的人找得到，不需要的人不会被它打断阅读
+        <div className="pr-5 pt-1.5 text-[10.5px] text-muted-foreground/60 max-[680px]:pr-3.5">
           未关联前序案件
           <span className="mx-1 text-border">·</span>
           <button
@@ -273,11 +279,38 @@ export function CaseSection({
       />
 
       {legGroups.length > 0 && (
-        <div className="mr-5 mt-[9px] flex flex-col gap-px rounded-[9px] border border-border-light bg-background px-3 py-2 text-[12.5px] leading-[1.9] text-muted-foreground max-[680px]:mr-3.5">
+        /* 当事人原来是「圆角 9 + 描边 + #fafafa 底」的一个盒子，是卡里最大的一片灰：
+           卡(白) → 已结段(灰) → 这个盒子(近白)，三层近白面叠在一起。现在只留一条上发丝线，
+           面全部去掉，靠「地位小字 + 名字 + 实心/空心点」把信息说清。
+           两列自适应：两个当事人的案子（最常见）从两行变一行，三段卡少 60~80px。 */
+        <div className="mr-5 mt-2 grid grid-cols-[repeat(auto-fit,minmax(232px,1fr))] gap-x-6 gap-y-1 border-t border-border-light pt-2 text-[12.5px] max-[680px]:mr-3.5">
           {/* 一行一个地位，判决书逻辑顺序（原告 → 被告 → 第三人），排序在 legalStatusGroups */}
           {legGroups.map((g) => (
-            <div key={g.status}>
-              <b className="font-[620] text-secondary-foreground">{g.status}</b> {g.names.join('、')}
+            <div key={g.status} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+              <span className="flex-none text-[10.5px] text-muted-foreground">{g.status}</span>
+              {g.people.map((p) => (
+                <span key={p.name} className="flex min-w-0 items-center gap-1" title={p.ours ? '我方当事人' : '对方当事人'}>
+                  {/* 我方 = 实心墨点，对方 = 空心圈：形状差，不占色位。两者在灰阶里同重，
+                      区分的活交给「名字 600 墨色 vs 400 灰色」。 */}
+                  <span
+                    aria-hidden
+                    className={
+                      'size-[6px] flex-none ' +
+                      (p.ours
+                        ? 'rounded-full bg-foreground'
+                        : 'rounded-[2px] border border-muted-foreground/55')
+                    }
+                  />
+                  <span
+                    className={
+                      'truncate ' +
+                      (p.ours ? 'font-[620] text-foreground' : 'text-muted-foreground')
+                    }
+                  >
+                    {p.name}
+                  </span>
+                </span>
+              ))}
             </div>
           ))}
         </div>
@@ -315,118 +348,10 @@ export function CaseSection({
         </div>
       ) : (
         <div className="pr-5 pt-3.5 pb-1.5 max-[680px]:pr-3.5">
-          {entries.length === 0 ? (
-            <EmptyBlock className="justify-start px-0 py-2 text-left text-xs text-muted-foreground/70">
-              还没有项目日志
-            </EmptyBlock>
-          ) : (
-            entries.map((e, i) => (
-              <div
-                key={e.key}
-                className={
-                  'relative grid grid-cols-[80px_16px_1fr] pb-[15px] max-[680px]:grid-cols-[66px_14px_1fr] ' +
-                  (i === entries.length - 1 ? 'pb-2' : '')
-                }
-              >
-                {/* 竖线贯穿到下一条（最后一条不画），点用元素而非伪元素便于对齐 */}
-                {i < entries.length - 1 && (
-                  <span className="absolute top-3.5 -bottom-1 left-[87px] w-px bg-border-light max-[680px]:left-[72px]" />
-                )}
-                <span className="pt-px text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">{e.date}</span>
-                <span className="relative">
-                  <span className="absolute top-[6px] left-[5px] size-[7px] rounded-full bg-border" />
-                </span>
-                <span className="min-w-0 pl-1.5">
-                  {/* 日志正文可能含法院短信里的长 URL：切分段渲染，URL 显示为
-                      「查看链接」超链接（新标签打开）；纯文本段仍 break-words
-                      防止不可断行串撑破窄屏 */}
-                  <span className="block text-[13.5px] leading-[1.55] break-words text-secondary-foreground">
-                    {splitLinkText(e.text).map((seg, si) =>
-                      seg.kind === 'url' ? (
-                        <a
-                          key={si}
-                          href={seg.value}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={seg.value}
-                          className="cursor-pointer text-primary underline decoration-primary/40 underline-offset-3 hover:decoration-primary"
-                        >
-                          查看链接 ↗
-                        </a>
-                      ) : (
-                        <span key={si}>{seg.value}</span>
-                      ),
-                    )}
-                  </span>
-                  {(e.who || e.n > 1) && (
-                    <span className="mt-0.5 block text-[11.5px] text-muted-foreground/80 tabular-nums">
-                      {e.who}
-                      {e.n > 1 && <MergedTimes dates={e.dates} />}
-                    </span>
-                  )}
-                  {e.atts.length > 0 && (
-                    <span className="mt-1 flex flex-wrap gap-1.5">
-                      {e.atts.map((a) => {
-                        // 没有原件（media_url 为空）就别装成按钮：点开只会得到空白页
-                        const clickable = Boolean(a.mediaUrl)
-                        const Tag = clickable ? 'button' : 'span'
-                        return (
-                        <Tag
-                          key={a.id}
-                          {...(clickable ? { type: 'button' as const, onClick: () => void openAttachment(a.mediaUrl) } : {})}
-                          title={clickable ? '预览 ' + a.name : a.name + '（原件未上传）'}
-                          className={
-                            'inline-flex max-w-full min-w-0 items-center rounded-[6px] border border-border-light bg-background px-2 py-[1px] text-[11px] text-muted-foreground ' +
-                            (clickable ? 'cursor-pointer transition-colors hover:border-input hover:text-foreground' : 'opacity-70')
-                          }
-                        >
-                          {/* 左列在 AI 工作区展开时压到 ~300px：宽度全部交给容器
-                              （max-w-full），flex 子项 min-w-0 才能让 truncate 生效。
-                              chip 用短名（去 _ 后缀与扩展名），委托人尾巴在时间轴
-                              里是噪音；hover title 看全名 */}
-                          <span className="min-w-0 truncate" title={a.name}>
-                            📎 {shortDocName(a.name)}
-                          </span>
-                        </Tag>
-                        )
-                      })}
-                    </span>
-                  )}
-                </span>
-              </div>
-            ))
-          )}
+          <CaseLogTimeline entries={entries} onOpenAttachment={openAttachment} />
         </div>
       )}
     </div>
-  )
-}
-
-/**
- * 合并日志的「×N」：点开看每次发生的日期。
- *
- * 合并行显示的是最新一次，`×N` 只说明次数——律师要的往往是**第一次**是什么时候
- * （比如「对方已经催了三次」的起点），所以把日期清单挂在 ×N 上，点一下展开。
- */
-function MergedTimes({ dates }: { dates: string[] }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <span className="ml-2">
-      <button
-        type="button"
-        className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-foreground"
-        title={open ? '收起每次日期' : '相同内容的日志已合并，点开看每次日期'}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        ×{dates.length}
-      </button>
-      {open && (
-        <span className="mt-0.5 block text-[11px] text-muted-foreground/70">
-          各次：{dates.join('、')}
-        </span>
-      )}
-    </span>
   )
 }
 

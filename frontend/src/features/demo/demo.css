@@ -70,3 +70,9 @@
     animation: none;
   }
 }
+
+/* 演示假光标的点击涟漪：一圈散开到消失，700ms——再长就像"点了很多下" */
+@keyframes demo-actor-ping {
+  0% { opacity: 0.55; transform: translate(-50%, -50%) scale(0.35); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.6); }
+}

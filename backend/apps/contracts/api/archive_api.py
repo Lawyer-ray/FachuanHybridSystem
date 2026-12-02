@@ -11,11 +11,16 @@ from django.http import HttpRequest, HttpResponse
 from ninja import Router
 
 from apps.contracts.schemas.archive_schemas import (
+    CaseMaterialMatchMapOut,
     ChecklistItemOut,
     ChecklistOut,
     ClearAllOut,
     ConfirmArchiveOut,
+    DetectSupervisionCardOut,
+    ExportRulesCodeOut,
     GenerateArchiveFolderOut,
+    GenerateSingleDocOut,
+    GenerateWorkLogOut,
     LearnRulesOut,
     MoveIn,
     ReorderIn,
@@ -71,6 +76,28 @@ async def learn_archive_rules(request: HttpRequest) -> Any:  # pragma: no cover
         updated=result.get("updated", 0),
         skipped=result.get("skipped", 0),
         message=result["message"],
+    )
+
+
+@router.post("/archive/export-rules-code", response=ExportRulesCodeOut)
+async def export_archive_rules_code(request: HttpRequest) -> Any:  # pragma: no cover
+    """把学到的分类规则导出成数据文件（`_learned_rules.json`），供提交后共享。
+
+    与 admin 的 `export-to-code` 同一个服务；同样是**全局 + 仅管理员**（写出的是仓内文件）。
+    """
+    from apps.contracts.services.archive.wiring import build_archive_learning_service
+    from apps.core.security.admin_access import ensure_admin_request
+
+    ensure_admin_request(request, message="仅管理员可导出归档分类规则", code="PERMISSION_DENIED")
+
+    service = build_archive_learning_service()
+    result = await sync_to_async(service.export_rules_to_code)()
+    return ExportRulesCodeOut(
+        success=True,
+        message=f"导出完成：{result.get('rule_count', 0)} 条规则，{result.get('category_count', 0)} 个分类",
+        rule_count=result.get("rule_count", 0),
+        category_count=result.get("category_count", 0),
+        path=str(result.get("path") or "") or None,
     )
 
 
@@ -148,6 +175,9 @@ async def generate_archive_folder(request: HttpRequest, contract_id: int) -> Any
         generated_docs=result.get("generated_docs", []),
         archive_dir=result.get("archive_dir", ""),
         errors=result.get("errors", []),
+        # 「生成了但不完整」必须原样往上传（案卷材料缺文件时卷宗是残的），
+        # 这一行漏了就等于把警告丢在了服务层
+        warnings=result.get("warnings", []),
     )
 
 
@@ -207,6 +237,92 @@ async def reset_and_resync_case_materials(request: HttpRequest, contract_id: int
         success=True,
         synced_count=synced_count,
         message=f"重置并重新同步完成，{synced_count} 个文件",
+    )
+
+
+@router.post("/{contract_id}/archive/generate-doc/{archive_item_code}", response=GenerateSingleDocOut)
+async def generate_single_archive_doc(
+    request: HttpRequest, contract_id: int, archive_item_code: str
+) -> Any:  # pragma: no cover
+    """单独重出某一个模板项的归档文书（admin 行内「生成」的同名动作）。"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    await ensure_request_not_multi_lane(request, endpoint="contracts.archive.generate_single_doc")
+
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from apps.contracts.services.archive.wiring import build_archive_generation_service
+
+    service = build_archive_generation_service()
+    result = await sync_to_async(service.generate_single_archive_document)(contract, archive_item_code)
+    if result.get("error"):
+        return GenerateSingleDocOut(success=False, error=str(result["error"]))
+    return GenerateSingleDocOut(
+        success=True,
+        template_subtype=result.get("template_subtype"),
+        filename=result.get("filename"),
+        material_id=result.get("material_id"),
+    )
+
+
+@router.get("/{contract_id}/archive/case-material-match-map", response=CaseMaterialMatchMapOut)
+async def case_material_match_map(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
+    """案件材料 → 归档项的映射预览：同步之前先让人看清会落到哪一项。"""
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from apps.contracts.services.archive.wiring import build_archive_checklist_service
+
+    service = build_archive_checklist_service()
+    data = await sync_to_async(service.get_case_material_match_map)(contract)
+    return CaseMaterialMatchMapOut(success=True, data=data)
+
+
+@router.post("/{contract_id}/archive/generate-work-log", response=GenerateWorkLogOut)
+async def generate_work_log(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
+    """生成「律师办案工作日记」正文并落成替换词覆盖（仅常法顾问合同）。"""
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from django.core.exceptions import ValidationError
+
+    from apps.contracts.services.archive.override_service import generate_lawyer_work_log_override
+
+    try:
+        result = await sync_to_async(generate_lawyer_work_log_override)(contract)
+    except (ValueError, ValidationError) as exc:
+        # 前置条件不满足（非常法 / 缺起止日期）是**用户可修**的，报 400 并把原话说清
+        from ninja.errors import HttpError
+
+        raise HttpError(400, str(exc)) from exc
+    return GenerateWorkLogOut(success=True, content_preview=result["content_preview"], is_real=result["is_real"])
+
+
+@router.post("/{contract_id}/archive/detect-supervision-card", response=DetectSupervisionCardOut)
+async def detect_supervision_card(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
+    """检测并提取办案质量监督卡（把合同 PDF 里那一页归入「办案质量监督卡」归档项）
+
+    与 admin 的同名动作同一个服务（`SupervisionCardExtractor`）：
+    前端工作台原先只在这一项上挂一句「可从监督卡自动识别（在后台执行）」，
+    等于把律师赶回后台点一下——这就是补的那个端点。
+    """
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from apps.contracts.services.archive import SupervisionCardExtractor
+
+    result = await sync_to_async(SupervisionCardExtractor().detect_and_extract)(contract)
+    return DetectSupervisionCardOut(
+        success=True,
+        found=bool(result.get("found")),
+        page_number=result.get("page_number"),
+        material_id=result.get("material_id"),
+        error=result.get("error"),
     )
 
 

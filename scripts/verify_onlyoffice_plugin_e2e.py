@@ -172,7 +172,7 @@ def _loopback_download_url(raw: str) -> str | None:
     端口缺省时补 `80`（与 httpx 自身行为一致）—— DS 在容器里回给自己的地址常常是
     `http://127.0.0.1/cache/...` 这种省略端口的形态，拒绝它会直接让 harness 收不到产物。
 
-    ## 真正的漏洞在下一行，而不在这个校验
+    ## 真正的漏洞在 `_Handler.do_POST` 的下载调用处，而不在这个校验
 
     旧实现在回环校验之后仍然用 `follow_redirects=True` 取文件：只要 DS（或任何能看到
     回调地址的一方）回一个 302 指向外部主机，请求就跟着出去了，回环白名单被整体绕过。
@@ -182,8 +182,20 @@ def _loopback_download_url(raw: str) -> str | None:
 
     CodeQL `py/full-ssrf` **不认这种白名单校验**（2026-12-02 实测：加了回环校验仍报
     error 级告警）。本仓对该告警按「dev-only 脚本 + 回环白名单 + 不跟随重定向」在
-    Security tab 登记豁免；不要为了消警把它改成与常量 URL 无关的写法——那只会让这段
+    Security tab 登记过豁免；不要为了消警把它改成与常量 URL 无关的写法——那只会让这段
     代码读起来更难验证。
+
+    sink 处另有源码内抑制：`_Handler.do_POST` 里紧贴下载调用的那一行写着
+    `# codeql[py/full-ssrf]`（CodeQL 的抑制按行生效）。口径从 Security tab 挪进源码，
+    是因为告警行号随代码移动、dismiss 不跟代码走——同一个 sink 已换代三次
+    （#7306 → #7447 → #7459）。抑制等于让扫描对这条线永久闭嘴，所以它的保证不在扫描器
+    那边，而是由两组用例买回：`test_onlyoffice_loopback_guard.py` 把白名单四道约束
+    逐条钉死（scheme 只允许 http、host 必须是回环字面量、拒 userinfo、path 必须绝对，
+    另含 `::1` 方括号形态、端口缺省补 `80`、query 保留），
+    `test_onlyoffice_callback_no_redirect.py` 把行为钉死（`follow_redirects is False` /
+    `trust_env is False`、302 不落盘、非回环 url 一次请求都不发）。改这两处的任何一条
+    断言前，先想清楚谁在替这条抑制兜底——删掉一条断言，就是静态扫描和运行时守卫同时
+    松开。
     """
     try:
         parts = urlsplit(raw)
@@ -280,6 +292,10 @@ class _Handler(BaseHTTPRequestHandler):
                 if target is None:
                     print(f"[callback] 拒绝下载非回环/非 http 地址: {url}", flush=True)
                 else:
+                    # dev-only harness 豁免：target 已由 `_loopback_download_url` 收窄到回环、
+                    # 且 `follow_redirects=False`。CodeQL 不认这种自定义白名单（见该函数
+                    # docstring「与 CodeQL 的关系」），故按仓库既有口径在源码内登记豁免。
+                    # codeql[py/full-ssrf]
                     resp = httpx.get(target, timeout=60, trust_env=False, follow_redirects=False)
                     if resp.is_redirect:
                         print(

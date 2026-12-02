@@ -53,7 +53,20 @@ export function AdvisorWorkbench({ deal, items, today }: { deal: WorkbenchDeal; 
   return (
     <div className="flex flex-col gap-3">
       <Card className="px-[18px] py-[15px]">
-        <SectionHead title="顾问工作台" hint="服务期 · 事项量 · 交付率 · 续签" />
+        {/* 数据口径从卡内正文挪进 `title`：那一段「2-办案/ 下的日期目录…系统里还没有工时台账」
+            是写给维护者看的实现说明，占掉卡里一整行、还把读者的注意力从五个数字上引开。 */}
+        <SectionHead
+          title="顾问工作台"
+          hint="服务期 · 事项量 · 交付率 · 续签"
+          action={
+            <span
+              className="text-[10.5px] text-muted-foreground/70"
+              title="事项与交付物从合同文件夹读取（2-办案/ 下的日期目录），与下方「服务事项」同一数据源；合同起止日与收费取自合同本身。本页不显示工时与配额——系统里还没有工时台账。"
+            >
+              数据口径
+            </span>
+          }
+        />
         <StatStrip className="mt-3 grid-cols-2 sm:grid-cols-5">
           <StatCell
             label="合同剩余"
@@ -72,11 +85,6 @@ export function AdvisorWorkbench({ deal, items, today }: { deal: WorkbenchDeal; 
           />
           <StatCell label="待交付" value={`${tally.doing} 项`} tone={tally.doing > 0 ? 'yellow' : undefined} />
         </StatStrip>
-
-        <p className="mt-2 text-[10.5px] leading-[1.65] text-muted-foreground">
-          事项与交付物从合同文件夹读取（<code>2-办案/</code> 下的日期目录），与下方「服务事项」同一数据源；
-          合同起止日与收费取自合同本身。本页不显示工时与配额——系统里还没有工时台账。
-        </p>
       </Card>
 
       <AdvisorTermCard term={term} from={from} to={to} bars={bars} totalItems={tally.total} inferredEnd={inferredEnd} />

@@ -32,11 +32,17 @@ export function ArchiveToolbar({
   onSubmitOA,
   canSubmitOA,
   oaRunning,
+  onOpenMatchMap,
   onSyncCaseMaterials,
+  onResetResync,
   onScaleA4,
   onLearnRules,
+  onExportRules,
   onOpenOA,
   onRequestClearAll,
+  canArchive,
+  archiveHint,
+  onConfirmArchive,
 }: {
   busy: string | null
   onGenerateFolder: () => void
@@ -47,11 +53,21 @@ export function ArchiveToolbar({
   canSubmitOA: boolean
   /** OA 会话还在跑（提交中 / 轮询中）：按钮转圈并禁用，允许再点会建出第二个会话 */
   oaRunning: boolean
+  /** 同步前看映射（案件材料 → 归档项），确认后才真写 */
+  onOpenMatchMap: () => void
   onSyncCaseMaterials: () => void
+  /** 重置并重新同步：清掉按案件材料同步的旧条目再整批重建（admin 同名动作） */
+  onResetResync: () => void
   onScaleA4: () => void
   onLearnRules: () => void
+  /** 把学到的分类规则导出成数据文件（全局，仅管理员） */
+  onExportRules: () => void
   onOpenOA: () => void
   onRequestClearAll: () => void
+  /** 确认归档（终局动作）：右端主按钮，缺项时禁用并把原因挂 tooltip */
+  canArchive: boolean
+  archiveHint?: string
+  onConfirmArchive: () => void
 }) {
   return (
     // flex-wrap：清单窄到放不下这几个按钮时**换行**，而不是把按钮压到按字竖排（按钮标签不可读）
@@ -78,6 +94,15 @@ export function ArchiveToolbar({
 
       <span className="flex-1" />
 
+      {/* 终局动作放右端：它原来是右侧「归档准入」侧栏的底部按钮，而那条侧栏在
+          不预览时整条都是空的（2026-12-03 用户实指）——概览信息清单头部已经有了，
+          真正需要常驻的只有这一个按钮。 */}
+      <span className="flex-none" title={canArchive ? '确认归档这个项目（不可逆）' : archiveHint}>
+        <PrimaryButton running={false} disabled={!canArchive} onClick={onConfirmArchive}>
+          确认归档
+        </PrimaryButton>
+      </span>
+
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -92,8 +117,14 @@ export function ArchiveToolbar({
           <DropdownMenuLabel className="text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/80">
             材料
           </DropdownMenuLabel>
+          <MenuItem running={busy === 'sync'} onClick={onOpenMatchMap}>
+            同步案件材料…（先看映射）
+          </MenuItem>
           <MenuItem running={busy === 'sync'} onClick={onSyncCaseMaterials}>
-            同步案件材料
+            直接同步案件材料
+          </MenuItem>
+          <MenuItem running={busy === 'reset-resync'} onClick={onResetResync}>
+            重置并重新同步
           </MenuItem>
           <MenuItem running={busy === 'a4'} onClick={onScaleA4}>
             A4 缩放
@@ -104,6 +135,9 @@ export function ArchiveToolbar({
           </DropdownMenuLabel>
           <MenuItem running={busy === 'learn-rules'} onClick={onLearnRules} icon={<Sparkles className="size-3" />}>
             学习分类规则
+          </MenuItem>
+          <MenuItem running={busy === 'export-rules'} onClick={onExportRules} icon={<Sparkles className="size-3" />}>
+            导出分类规则
           </MenuItem>
           <MenuItem running={busy === 'open-oa'} onClick={onOpenOA} icon={<Globe className="size-3" />}>
             打开 OA 归档页
@@ -124,17 +158,20 @@ export function ArchiveToolbar({
 
 function PrimaryButton({
   running,
+  disabled,
   onClick,
   children,
 }: {
   running: boolean
+  /** 额外禁用（例如必填项没齐时的「确认归档」）；原因由外层 title 说 */
+  disabled?: boolean
   onClick: () => void
   children: React.ReactNode
 }) {
   return (
     <button
       type="button"
-      disabled={running}
+      disabled={running || disabled}
       onClick={onClick}
       className="inline-flex h-[26px] items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11.5px] font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
     >

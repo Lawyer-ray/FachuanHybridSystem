@@ -12,7 +12,7 @@ export const DemoPageLazy = lazy(() => preloadDemoPage().then((m) => ({ default:
 export const preloadDemoCollabPage = () => import('./components/DemoCollabPage')
 export const DemoCollabPageLazy = lazy(() => preloadDemoCollabPage().then((m) => ({ default: m.DemoCollabPage })))
 
-/** 诉讼线演示控制台（真机演示 · 20 步单屏镜像） */
+/** 诉讼线演示控制台（真机演示 · 17 步单屏镜像） */
 export const preloadDemoConsolePage = () => import('./console/DemoConsolePage')
 export const DemoConsolePageLazy = lazy(() => preloadDemoConsolePage().then((m) => ({ default: m.DemoConsolePage })))
 
@@ -28,7 +28,25 @@ export const CopilotDraftSeedLazy = lazy(() =>
 )
 
 
-/** 全局 4:50 悬浮倒计时：全站所有页面右下角常驻（可隐藏 + 空格模式） */
+/**
+ * 演示慢放三件套。
+ *
+ * 为什么必须走桶出口：归档回放 / 回传核对 / 法院短信五段这些动画都长在**别的 feature**
+ * 里，而跨 feature 深导入被 `no-restricted-imports` 拦着（边界门禁，不是习惯问题）。
+ * 导出这三样，等于把「现场讲多快」交给演示 feature 统一持有。
+ */
+export { pacedMs, DEMO_PACE_FACTOR, DEMO_PACE_LABEL, getDemoPace, setDemoPace } from './console/demo-mode'
+export type { DemoPace } from './console/demo-mode'
+export { useDemoPace } from './console/use-demo-pace'
+
+export { isDemoStack, DEMO_STACK_PORTS } from './console/demo-mode'
+
+/** 一幕一个按钮：按一下自动演下一幕（假光标 + 真点击），演示栈专用 */
+export const DemoActorLazy = lazy(() =>
+  import('./console/actor/DemoActor').then((m) => ({ default: m.DemoActor })),
+)
+
+/** 全局 4:55 悬浮倒计时：全站所有页面右下角常驻（可隐藏） */
 export const DemoCountdownOverlayLazy = lazy(() =>
   import('./console/DemoCountdownOverlay').then((m) => ({ default: m.DemoCountdownOverlay })),
 )

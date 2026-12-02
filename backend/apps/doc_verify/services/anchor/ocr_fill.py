@@ -16,6 +16,18 @@
    灰色「无法核对」，不能给绿灯，也不该 500）；单页失败 → 只记 ``pages_failed``，
    其它页照常识别。OCR 是这一层唯一会「抖动」的东西，抖动不该让整次核对崩掉。
 
+## 引擎顺序：PaddleOCR-VL 优先，本地兜底（可用环境变量切换）
+
+取字有两个引擎，**默认仍是本地 rapidocr**，靠 ``FACHUAN_DOC_VERIFY_OCR_ENGINE`` 显式切：
+
+- ``local``（默认）：本地 rapidocr（``OCRService.recognize_bytes``）——毫秒级、无网络、无额度；
+- ``paddleocr_vl`` / ``auto``：先交给 PaddleOCR-VL（云端作业 API，``PaddleOCRApiEngine``），
+  **单页云端失败或返回空就当场回落本地**，并把回落记进日志。
+
+为什么不默认开云端：那是个**作业式**接口（提交 + 轮询，单页最坏几十秒），而回传件核对是
+「点一下等结果」的交互；默认切过去会把十几页的核对从十几秒拖成分钟级。要精度优先时由运维
+显式打开即可，兜底链保证「云端不可用也不会让整次核对变成灰色」。
+
 ## 只覆盖 PDF 的栅格化
 
 :func:`_ocr_page` 按 PDF 语义渲染。图片 / docx 回传件不属本层范围：它们会落进
@@ -30,6 +42,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import pymupdf
 
 from apps.doc_verify.services.anchor.extract import PAGE_TEXT_SEPARATOR
@@ -54,14 +67,26 @@ PAGE_BUDGET_ENV = "FACHUAN_DOC_VERIFY_OCR_PAGES"
 
 #: 引擎跑通了本地 OCR
 ENGINE_LOCAL = "local"
+#: 本次以 PaddleOCR-VL（云端作业 API）为主引擎（单页失败自动回落本地，日志有记）
+ENGINE_PADDLEOCR_VL = "paddleocr_vl"
 #: 引擎不可用（import 失败 / 初始化异常 / 模型缺失）：上层只能报灰色「无法核对」
 ENGINE_UNAVAILABLE = "unavailable"
+
+#: 主引擎开关：``local``（默认，不设即此）| ``paddleocr_vl`` | ``auto``。
+#: 写错值一律按 ``local`` 跑并告警——配错一个字符串不该让核对停掉。
+OCR_ENGINE_ENV = "FACHUAN_DOC_VERIFY_OCR_ENGINE"
+_CLOUD_ENGINE_VALUES = frozenset({ENGINE_PADDLEOCR_VL, "auto", "vl"})
 
 #: OCR 链路上可能抛的具体异常族，直接写在 ``except`` 里（仓库禁止宽 ``except Exception``）：
 #: ``ImportError`` = rapidocr 没装；``RuntimeError`` / ``OSError`` = onnxruntime 会话、
 #: 模型文件或输入数据有问题；``ValueError`` = 引擎参数 / 图像不认。pymupdf 的
 #: ``FileDataError`` 也继承 ``RuntimeError``（同一条事实见 extract.py 的 ``_PYMUPDF_ERRORS``）
 _OCR_ERRORS = (ImportError, RuntimeError, ValueError, OSError)
+
+#: 云端链路可能抛的异常：在本地那族之外再加 httpx 的传输 / 超时 / 状态码错。
+#: 不吞 ``Exception``（仓库禁令），所以要把这一族显式列出来——否则云端一抖，
+#: 整次核对就会 500，而契约要求的是「回落本地照常核」。
+_CLOUD_OCR_ERRORS = (*_OCR_ERRORS, httpx.HTTPError)
 
 
 class _OcrUnavailable(Exception):
@@ -122,7 +147,11 @@ class OcrFillResult:
     """还有需要 OCR 的页没轮到（页数上限用尽）；``engine="unavailable"`` 时恒为 False"""
 
     engine: str
-    """``"local"`` | ``"unavailable"``"""
+    """``"local"`` | ``"paddleocr_vl"`` | ``"unavailable"``
+
+    ``paddleocr_vl`` 表示本次**以云端为主引擎**；单页云端没认出时已就地回落本地，
+    回落明细在日志里（这里是本次策略，不是逐页引擎台账）。
+    """
 
 
 def fill_text_with_ocr(
@@ -168,6 +197,20 @@ def fill_text_with_ocr(
     )
 
 
+def engine_label() -> str:
+    """本次核对采用的**主引擎**（只读配置，不探测云端可达性）。
+
+    写错的取值按 ``local`` 处理并告警：配置错误必须可见，但不能把核对拦下来。
+    """
+    raw = os.environ.get(OCR_ENGINE_ENV, "").strip().lower()
+    if not raw or raw == ENGINE_LOCAL:
+        return ENGINE_LOCAL
+    if raw in _CLOUD_ENGINE_VALUES:
+        return ENGINE_PADDLEOCR_VL
+    logger.warning("%s=%r 不是已知取值（local/paddleocr_vl/auto），按 local 跑", OCR_ENGINE_ENV, raw)
+    return ENGINE_LOCAL
+
+
 def _fill_pages(
     *,
     data: bytes,
@@ -203,7 +246,7 @@ def _fill_pages(
         pages_filled=tuple(filled),
         pages_failed=tuple(failed),
         budget_exhausted=len(selected) < pending_count,
-        engine=ENGINE_LOCAL,
+        engine=engine_label(),
     )
 
 
@@ -295,8 +338,33 @@ def _ocr_page(data: bytes, page_index: int) -> str:
     没必要去建（首次约 20s 的）ONNX 会话。
     """
     image_png = _render_page_png(data, page_index)
+    if engine_label() == ENGINE_PADDLEOCR_VL:
+        # 在**调用点**再 strip 一次：helper 自己会 strip，但换人实现/被替换时不能指望它，
+        # 而「空白串也算认出来了」会让这一页静默变成「有字但空」——比报错更难查。
+        cloud_text = _recognize_png_cloud(image_png, page_index=page_index).strip()
+        if cloud_text:
+            return cloud_text
+        # 空串 = 云端没认出（未配置 / Key 全冷却 / 作业失败 / 这一页真没字）。
+        # 一律走本地兜底：宁可多花几百毫秒，也不把「能比」降级成「比不了」。
+        logger.info("第 %d 页 PaddleOCR-VL 未返回文本，回落本地 OCR", page_index)
     ocr_service = _ocr_service()
     return str(ocr_service.recognize_bytes(image_png) or "").strip()
+
+
+def _recognize_png_cloud(image_png: bytes, *, page_index: int) -> str:
+    """PaddleOCR-VL（云端作业 API）识别一张 PNG；**任何失败都返回空串**，由调用方回落本地。
+
+    引擎本身按进程单例缓存凭据池与 Key 冷却状态，这里只负责取一次结果。
+    不抛异常是刻意的：契约里「云端挂了」属于「可以退而用本地」，不是「这次核对不可用」。
+    """
+    try:
+        from apps.automation.services.ocr.paddleocr_api_service import PaddleOCRApiEngine
+
+        result = PaddleOCRApiEngine().recognize_bytes(image_png)
+    except _CLOUD_OCR_ERRORS as exc:
+        logger.warning("第 %d 页 PaddleOCR-VL 识别失败，回落本地 OCR：%s", page_index, exc)
+        return ""
+    return str(getattr(result, "text", "") or "").strip()
 
 
 def _ocr_service() -> Any:

@@ -112,6 +112,8 @@ def _generate_archive_folder_inner(
     today_str = timezone.localdate().strftime("%Y%m%d")
     generated_docs: list[str] = []
     errors: list[str] = []
+    # 「生成了，但不完整」的单子：与 errors 分开，界面上是琥珀色提示而不是失败
+    warnings: list[str] = []
 
     # 写入1-3号模板文书（仅 docx）
     for seq_num, (template_subtype, doc_name) in ARCHIVE_FILE_NUMBERING.items():
@@ -138,6 +140,11 @@ def _generate_archive_folder_inner(
     case_materials_pdf_exists = False
     try:
         mat_result = compile_case_materials_pdf(contract, staging_dir)
+        missing_materials = mat_result.get("missing") or []
+        if missing_materials:
+            names = "、".join(m["filename"] for m in missing_materials[:3])
+            more = f" 等 {len(missing_materials)} 份" if len(missing_materials) > 3 else ""
+            warnings.append(f"4-案卷材料：{names}{more}材料文件缺失/无法合并，未并入本卷（请补传后再生成）")
         if mat_result.get("written"):
             generated_docs.append(case_materials_name)
             case_materials_pdf_exists = True
@@ -183,6 +190,7 @@ def _generate_archive_folder_inner(
         "archive_dir": archive_dir_target,
         "generated_docs": generated_docs,
         "errors": errors,
+        "warnings": warnings,
         "folder_path": folder_path_display,
         "doc_results": doc_results,
     }

@@ -122,6 +122,51 @@ demo-worker: ## 启动演示 worker（django-q 稳态，不监视文件变化；
 demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004，不自动弹浏览器避免早于后端就绪）
 	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev -- --no-open
 
+# ── 比赛专用数据集（第二套 mock：与上面那套**并存**，互不覆盖）────────────
+# 「并存」的含义：老库 fachuan_demo / media_demo / 5092+8004 原样保留，
+# 这套新数据落在 fachuan_match_demo / media_match_demo / 5095+8005 / Redis db14，
+# 两套可以同时起，靠端口区分；`make match-demo` 打印入口。
+# 为什么库名是 fachuan_match_demo 而不是 fachuan_demo_match：演示接口的唯一闸门是
+# `db_name.endswith("_demo")`（demo_litigation_service.ensure_demo_db），后缀必须留在最后。
+MATCH_DB ?= fachuan_match_demo
+MATCH_PORT ?= 8005
+MATCH_WEB_PORT ?= 5095
+MATCH_MEDIA_ROOT ?= $(CURDIR)/backend/apiSystem/media_match_demo
+MATCH_ENV = DB_NAME=$(MATCH_DB) MEDIA_ROOT=$(MATCH_MEDIA_ROOT) REDIS_URL=redis://127.0.0.1:6379/14 DJANGO_Q_CLUSTER_NAME=fachuan_match
+
+match-demo: ## 打印「比赛专用」数据集的启动顺序
+	@echo "$(GREEN)比赛专用演示栈$(NC)：前端 $(MATCH_WEB_PORT) → 后端 $(MATCH_PORT) → 库 $(MATCH_DB)"
+	@echo "  终端 1：make match-demo-seed    # 预置比赛点单数据（RESET=1 清库重建）"
+	@echo "  终端 2：make match-demo-backend # 后端 $(MATCH_PORT)"
+	@echo "  终端 3：make match-demo-worker  # worker（db14 / 队列 fachuan_match）"
+	@echo "  终端 4：make match-demo-frontend# 前端 $(MATCH_WEB_PORT)"
+
+match-demo-seed: ## 预置「比赛专用」数据（RESET=1 清库重建；仅库名以 _demo 结尾允许）
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match $(if $(RESET),--reset,)
+
+# 基线 seed 刻意不铺"终态集"（避免 6 个补充项目等干扰），但 17 步剧本仍要演终态。
+# 这 8 条命令专补那部分缺失，全部幂等、只写 *_demo 库，所以**比赛前随便重跑几次都安全**。
+match-demo-seed-extra: ## 补比赛演示的终态细节（一张网凭证/归档产物/回传核对/财务/邮箱/证据文件/案件材料/保全询价）
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_ai
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_ops
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_archive
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_verify
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_finance
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_inbox
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_casefiles
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_evidence_files
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_guarantee
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_courtdocs
+
+match-demo-backend: ## 启动比赛专用后端（$(MATCH_PORT)）
+	cd backend && $(MATCH_ENV) PORT=$(MATCH_PORT) $(MAKE) run-port
+
+match-demo-worker: ## 启动比赛专用 worker（db14 稳态，不 pkill、不 watchfiles）
+	cd backend && $(MATCH_ENV) OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES .venv/bin/python apiSystem/manage.py qcluster
+
+match-demo-frontend: ## 启动比赛专用前端（Vite $(MATCH_WEB_PORT) → $(MATCH_PORT)）
+	cd frontend && VITE_PORT=$(MATCH_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(MATCH_PORT) pnpm dev -- --no-open
+
 # ── 共享 MCP 运维（agent 的工具面，:8011；改了 mcp_server 工具后必跑 mcp）──
 mcp: ## 重启共享 MCP：杀旧拉新 + 工具面核对（改 mcp_server 代码后必跑，否则模型拿到旧工具面且无报错）
 	@bash scripts/shared_mcp.sh restart

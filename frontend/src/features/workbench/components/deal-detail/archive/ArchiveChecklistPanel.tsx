@@ -20,6 +20,7 @@ import { ArchiveDndProvider } from './ArchiveDnd'
 import type { ArchiveDragging, ArchiveDropTarget } from './archive-dnd'
 import { ArchiveFolderSyncDialog } from './ArchiveFolderSyncDialog'
 import { ArchiveItemRow } from './ArchiveItemRow'
+import { ArchiveMatchMapDialog } from './ArchiveMatchMapDialog'
 import { ArchiveOASubmit } from './ArchiveOASubmit'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
 import { ArchiveToolbar } from './ArchiveToolbar'
@@ -75,6 +76,8 @@ export function ArchiveChecklistPanel({
   const [expanded, setExpanded] = useState(wide)
   const [askArchive, setAskArchive] = useState(false)
   const [askClearAll, setAskClearAll] = useState(false)
+  /** 「同步前看映射」弹窗 */
+  const [matchOpen, setMatchOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<ArchiveMaterial | null>(null)
   const [syncOpen, setSyncOpen] = useState(false)
   /** 正在看替换词的模板项（null = 弹窗关闭） */
@@ -235,11 +238,19 @@ export function ArchiveChecklistPanel({
               onSubmitOA={() => void a.submitToOA()}
               canSubmitOA={a.artifacts?.finalPdfPath != null}
               oaRunning={a.oa.phase === 'submitting' || a.oa.phase === 'running'}
+              onOpenMatchMap={() => setMatchOpen(true)}
               onSyncCaseMaterials={() => void a.syncCaseMaterials()}
+              onResetResync={() => void a.resetResync()}
               onScaleA4={() => void a.scaleToA4()}
               onLearnRules={() => void a.learnRules()}
+              onExportRules={() => void a.exportRules()}
               onOpenOA={() => void a.openOA()}
               onRequestClearAll={() => setAskClearAll(true)}
+              canArchive={canArchive}
+              archiveHint={
+                canArchive ? undefined : `必填案卷还缺 ${missingRequired.length} 项：${missingRequired.map((i) => i.name).join('、')}`
+              }
+              onConfirmArchive={() => setAskArchive(true)}
             />
 
             {/* 产物与 OA 提交进度：生成完不再是「一条 toast 就没了」，见 ArchiveOASubmit 头注 */}
@@ -253,6 +264,9 @@ export function ArchiveChecklistPanel({
                     index={i + 1}
                     item={item}
                     busy={a.busy}
+                    onDetectCard={() => void a.detectSupervisionCard()}
+                    onGenerateDoc={() => void a.generateItem(item.code, item.name)}
+                    onGenerateWorkLog={() => void a.generateWorkLog()}
                     onPickUpload={(code) => {
                       pendingCode.current = code
                       fileRef.current?.click()
@@ -353,6 +367,14 @@ export function ArchiveChecklistPanel({
       </AlertDialog>
 
       {/* 清空全部材料：破坏性最大，单独一次确认 */}
+      <ArchiveMatchMapDialog
+        open={matchOpen}
+        onOpenChange={setMatchOpen}
+        contractId={contractId}
+        syncing={a.busy === 'sync'}
+        onSync={() => void a.syncCaseMaterials()}
+      />
+
       <AlertDialog open={askClearAll} onOpenChange={setAskClearAll}>
         <AlertDialogContent>
           <AlertDialogHeader>

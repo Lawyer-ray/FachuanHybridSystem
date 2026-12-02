@@ -1,28 +1,24 @@
 // @vitest-environment jsdom
 /**
- * 4:50 全局悬浮倒计时 + 空格模式契约测试。
+ * 4:55 全局悬浮倒计时 + **回车单键**推进的契约测试。
+ *
+ * 现场只认回车（空格已删除）：第一次回车开倒计时，之后每次回车推进一幕。
+ * 这里钉的就是这条节奏，以及两个真踩过的坑：
+ * - 弹窗自动聚焦的空输入框，回车不能被吞（第 2/4 幕会"按回车没反应"）；
+ * - 正在打字的输入框，回车归输入框（不能把人家输入的内容提交/跳走）。
  */
 
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoCountdownOverlay } from './DemoCountdownOverlay'
-import {
-  DEMO_SPACE_ADVANCE_EVENT,
-  disableDemoMode,
-  enableDemoMode,
-  getTimerStartedAt,
-  resetTimer,
-  setSpaceModeEnabled,
-  setTimerHidden,
-} from './demo-mode'
+import { DEMO_SPACE_ADVANCE_EVENT, disableDemoMode, enableDemoMode, getTimerStartedAt, resetTimer, setTimerHidden } from './demo-mode'
 
 beforeEach(() => {
   window.localStorage.clear()
   window.sessionStorage.clear()
   resetTimer()
   setTimerHidden(false)
-  setSpaceModeEnabled(true)
   disableDemoMode()
 })
 
@@ -31,11 +27,17 @@ afterEach(() => {
   disableDemoMode()
 })
 
+function listenAdvance() {
+  const spy = vi.fn()
+  window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, spy)
+  return { spy, stop: () => window.removeEventListener(DEMO_SPACE_ADVANCE_EVENT, spy) }
+}
+
 describe('DemoCountdownOverlay', () => {
-  it('默认显示 04:50 倒计时（待启动状态）', () => {
+  it('默认显示 04:55 倒计时（待启动状态，提示按回车）', () => {
     render(<DemoCountdownOverlay />)
-    expect(screen.getByText('04:50')).toBeTruthy()
-    expect(screen.getByText('点击/空格开始')).toBeTruthy()
+    expect(screen.getByText('04:55')).toBeTruthy()
+    expect(screen.getByText('按回车开始')).toBeTruthy()
     expect(getTimerStartedAt()).toBeNull()
   })
 
@@ -46,24 +48,44 @@ describe('DemoCountdownOverlay', () => {
     expect(screen.getByText('倒计时')).toBeTruthy()
   })
 
-  it('空格模式默认开启：敲空格启动倒计时并在 step 模式下派发推进事件', () => {
+  it('第一次回车只开倒计时，**不**推进演示', () => {
     enableDemoMode()
-    const onAdvance = vi.fn()
-    window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
+    const { spy, stop } = listenAdvance()
     render(<DemoCountdownOverlay />)
 
-    fireEvent.keyDown(window, { key: ' ', code: 'Space' })
+    fireEvent.keyDown(window, { key: 'Enter' })
     expect(getTimerStartedAt()).not.toBeNull()
-    expect(onAdvance).toHaveBeenCalledTimes(1)
-    window.removeEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
+    expect(spy).not.toHaveBeenCalled()
+    stop()
   })
 
-  it('演示态下输入框只是被自动聚焦、还没改过内容时，空格仍然推进演示', () => {
-    // 第 2 步的真实新建项目弹窗会自动聚焦案由输入框；旧实现按「目标是否可编辑」一刀切，
-    // 结果主持人在这一步按空格完全没反应（2026-12-01 实跑复现）。
+  it('倒计时已启动后，每次回车推进一幕', () => {
     enableDemoMode()
-    const onAdvance = vi.fn()
-    window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
+    const { spy, stop } = listenAdvance()
+    render(<DemoCountdownOverlay />)
+
+    fireEvent.keyDown(window, { key: 'Enter' }) // 开倒计时
+    fireEvent.keyDown(window, { key: 'Enter' }) // 推进一次
+    fireEvent.keyDown(window, { key: 'Enter' }) // 再推进一次
+    expect(spy).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('空格不再推进演示（已彻底删除）', () => {
+    enableDemoMode()
+    const { spy, stop } = listenAdvance()
+    render(<DemoCountdownOverlay />)
+
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: 'mouse' })
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' })
+    expect(spy).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('演示态下输入框只是被自动聚焦、还没改过内容时，回车仍然推进', () => {
+    // 第 2 步的真实新建项目弹窗会自动聚焦案由输入框；一刀切会让主持人"按回车没反应"。
+    enableDemoMode()
+    const { spy, stop } = listenAdvance()
     render(<DemoCountdownOverlay />)
 
     const input = document.createElement('input')
@@ -71,17 +93,17 @@ describe('DemoCountdownOverlay', () => {
     document.body.appendChild(input)
     input.focus()
     fireEvent.focusIn(input)
-    fireEvent.keyDown(input, { key: ' ', code: 'Space' })
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: 'mouse' })
+    fireEvent.keyDown(input, { key: 'Enter' })
 
-    expect(onAdvance).toHaveBeenCalledTimes(1)
-    window.removeEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
+    expect(spy).toHaveBeenCalledTimes(1)
+    stop()
     input.remove()
   })
 
-  it('演示态下真在打字的输入框，空格归输入框（不推进、不吞键）', () => {
+  it('演示态下真在打字的输入框，回车归输入框（不推进、不吞键）', () => {
     enableDemoMode()
-    const onAdvance = vi.fn()
-    window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
+    const { spy, stop } = listenAdvance()
     render(<DemoCountdownOverlay />)
 
     const input = document.createElement('input')
@@ -90,45 +112,11 @@ describe('DemoCountdownOverlay', () => {
     input.focus()
     fireEvent.focusIn(input)
     input.value = '甲商贸' // 聚焦后改过内容 = 真在输入
-    fireEvent.keyDown(input, { key: ' ', code: 'Space' })
+    fireEvent.pointerDown(document.body, { button: 0, pointerType: 'mouse' })
+    fireEvent.keyDown(input, { key: 'Enter' })
 
-    expect(onAdvance).not.toHaveBeenCalled()
-    window.removeEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
-    input.remove()
-  })
-
-  it('演示态下勾选框/单选框的空格仍归控件本体（不去抢）', () => {
-    enableDemoMode()
-    const onAdvance = vi.fn()
-    window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
-    render(<DemoCountdownOverlay />)
-
-    const box = document.createElement('input')
-    box.type = 'checkbox'
-    document.body.appendChild(box)
-    box.focus()
-    fireEvent.focusIn(box)
-    fireEvent.keyDown(box, { key: ' ', code: 'Space' })
-
-    expect(onAdvance).not.toHaveBeenCalled()
-    window.removeEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
-    box.remove()
-  })
-
-  it('非演示态下输入框里的空格永远不推进（旧行为不变）', () => {
-    disableDemoMode()
-    const onAdvance = vi.fn()
-    window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
-    render(<DemoCountdownOverlay />)
-
-    const input = document.createElement('input')
-    document.body.appendChild(input)
-    input.focus()
-    fireEvent.focusIn(input)
-    fireEvent.keyDown(input, { key: ' ', code: 'Space' })
-
-    expect(onAdvance).not.toHaveBeenCalled()
-    window.removeEventListener(DEMO_SPACE_ADVANCE_EVENT, onAdvance)
+    expect(spy).not.toHaveBeenCalled()
+    stop()
     input.remove()
   })
 
@@ -136,9 +124,9 @@ describe('DemoCountdownOverlay', () => {
     render(<DemoCountdownOverlay />)
     fireEvent.click(screen.getByRole('button', { name: '隐藏倒计时' }))
     expect(getTimerStartedAt()).toBeNull()
-    expect(screen.getByRole('button', { name: '显示 4:50 倒计时' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '显示 4:55 倒计时' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '显示 4:50 倒计时' }))
+    fireEvent.click(screen.getByRole('button', { name: '显示 4:55 倒计时' }))
     expect(screen.getByRole('button', { name: '隐藏倒计时' })).toBeTruthy()
   })
 })

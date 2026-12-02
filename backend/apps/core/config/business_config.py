@@ -71,6 +71,11 @@ CASE_STAGES: list[StageConfig] = [
     StageConfig("petition", "申诉", [CaseTypeCode.CIVIL, CaseTypeCode.CRIMINAL, CaseTypeCode.ADMINISTRATIVE]),
     StageConfig("apply_protest", "申请抗诉", [CaseTypeCode.CRIMINAL]),
     StageConfig("petition_protest", "申诉抗诉", [CaseTypeCode.CRIMINAL]),
+    # 破产：借贷、买卖、担保这类民事债权的破产申报，以及行政征收类债权的申报。
+    # **显式列案型而不留空列表**——空列表在这里等于「全部类型放行」
+    # （`is_stage_valid_for_case_type` 的 `if not config.applicable_case_types: return True`），
+    # 会让涉外/专项/常法合同也能建出一个破产债权申报案件。
+    StageConfig("bankruptcy_claim", "破产债权申报", [CaseTypeCode.CIVIL, CaseTypeCode.ADMINISTRATIVE]),
 ]
 
 # 诉讼地位配置

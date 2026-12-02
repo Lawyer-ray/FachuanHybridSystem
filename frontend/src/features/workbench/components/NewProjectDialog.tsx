@@ -82,7 +82,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
         return
       }
       if (guids.length > 1) {
-        setOaError(`这个案号在 OA 里命中 ${guids.length} 个案件，先去「办理 → 导入案号」里选定一个`)
+        setOaError(`这个案号在 OA 里命中 ${guids.length} 个案件，先去「项目办理 → 同步 OA 案号」里选定一个`)
         return
       }
       const payload = await previewOaProject(guids[0]!)

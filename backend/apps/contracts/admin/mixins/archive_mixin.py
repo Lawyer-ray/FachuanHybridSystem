@@ -727,37 +727,17 @@ class ContractArchiveMixin:  # pragma: no cover
             admin_service = _get_contract_admin_service()
             contract = admin_service.query_service.get_contract_detail(object_id)
 
-            # 校验：仅常法顾问 + 日期齐全
-            if contract.case_type != "advisor":
-                return JsonResponse({"success": False, "error": "仅适用于常法顾问合同"}, status=400)
-            if not contract.start_date or not contract.end_date:
-                return JsonResponse({"success": False, "error": "请先填写开始日期和结束日期"}, status=400)
-            if contract.start_date > contract.end_date:
-                return JsonResponse({"success": False, "error": "开始日期不能晚于结束日期"}, status=400)
+            # 校验 + 取内容 + 落 override 都在服务层：API 端点用的是同一份
+            # （`apps.contracts.services.archive.override_service.generate_lawyer_work_log_override`），
+            # 这里只负责把 ValueError 变成 400
+            from apps.contracts.services.archive.override_service import generate_lawyer_work_log_override
 
-            # 尝试真实 CaseLog（contract.cases 已在 get_contract_detail 中 prefetch_related）
-            has_real_log = False
-            content = ""
-            for case in contract.cases.all():
-                content = get_lawyer_work_log_content(case)
-                if content:
-                    has_real_log = True
-                    break
+            try:
+                result = generate_lawyer_work_log_override(contract)
+            except ValueError as exc:
+                return JsonResponse({"success": False, "error": str(exc)}, status=400)
 
-            # Fallback：随机生成
-            if not content:
-                content = random_work_log_content(contract.start_date, contract.end_date)
-
-            if not content:
-                return JsonResponse({"success": False, "error": "无法生成内容"}, status=500)
-
-            # 持久化为 override
-            from apps.contracts.services.archive.override_service import save_override
-
-            save_override(contract.id, "lawyer_work_log", {"律师工作日志内容": content})
-
-            logger.info("已生成工作日志内容: contract_id=%s, is_real=%s", object_id, has_real_log)
-            return JsonResponse({"success": True, "content_preview": content[:200]})
+            return JsonResponse({"success": True, "content_preview": result["content_preview"]})
         except Exception as e:
             logger.exception("生成工作日志失败: contract_id=%s", object_id)
             return JsonResponse({"success": False, "error": str(e)}, status=500)

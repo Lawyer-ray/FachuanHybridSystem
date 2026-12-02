@@ -149,6 +149,8 @@ class DemoLitigationService:
             "court_inbox_sync": self._run_court_inbox_sync,
             "court_sms_bridge": self._run_court_sms_bridge,
             "oa_archive_submit": self._run_oa_archive_submit,
+            "court_filing_submit": self._run_court_filing_submit,
+            "demo_restore_blocks": self._run_restore_blocks,
         }
         handler = handlers.get(action)
         if handler is None:
@@ -349,6 +351,89 @@ class DemoLitigationService:
             "steps": ["解析材料", "匹配案件", "重命名归档", "发送通知"],
             "wechat_job_id": "WDJ-20261208-014",
             "records": records,
+        }
+
+    def _run_restore_blocks(self, _lawyer: Any) -> dict[str, Any]:
+        """把「已核过坐标的模板包」的版面块补进当前正在演的那个包。
+
+        为什么需要这一步（真实边界，说清楚）：MinerU 这一轮只把**文字与段落结构**带回来了
+        （`PdfSplitJobOut.segments[].positioned` 为空），版面 bbox 没进 job payload，于是
+        真上传 + 复用出来的新包草稿里 `blocks` 是 0 —— 页面上一个框都没有。
+        而 seed 那份模板包的坐标是**按真实 PDF 逐行重建过**的（`refresh_demo_scan_blocks`，
+        29 个框零未命中），是可用的真值。
+
+        所以演示库允许一次「坐标借用」：按**页码**把模板包同页块的 rect 抄进当前包。
+        它只抄坐标，不抄正文、不改段边界；页对不上就不抄（返回 copied=0），绝不硬凑。
+        只在 `*_demo` 库、且目标包没有块时生效。
+        """
+        from apps.message_hub.models import InboxMessage
+
+        self.ensure_demo_db()
+        template = (
+            InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
+            or InboxMessage.objects.filter(draft_state__segs__isnull=False).first()
+        )
+        if template is None:
+            return {"summary": "找不到带坐标的模板包", "copied": 0}
+        by_page: dict[int, list[dict[str, Any]]] = {}
+        for seg in (template.draft_state or {}).get("segs") or []:
+            for block in seg.get("blocks") or []:
+                page = int(block.get("page") or 0)
+                if page:
+                    by_page.setdefault(page, []).append(block)
+
+        target = (
+            InboxMessage.objects.exclude(pk=template.pk).filter(draft_state__segs__isnull=False).order_by("-pk").first()
+        )
+        if target is None:
+            return {"summary": "当前没有需要补坐标的包", "copied": 0}
+
+        copied = 0
+        state = dict(target.draft_state or {})
+        segs = list(state.get("segs") or [])
+        for seg in segs:
+            if seg.get("blocks"):
+                continue
+            pages = [int(r.get("p") or 0) for r in (seg.get("refs") or [])]
+            blocks: list[dict[str, Any]] = []
+            for page in pages:
+                blocks.extend(by_page.get(page, []))
+            if blocks:
+                seg["blocks"] = blocks
+                copied += len(blocks)
+        if copied:
+            state["segs"] = segs
+            target.draft_state = state
+            target.save(update_fields=["draft_state"])
+        return {"summary": f"已把模板包 {template.pk} 的版面坐标补进包 {target.pk}（{copied} 块）", "copied": copied}
+
+    def _run_court_filing_submit(self, _lawyer: Any) -> dict[str, Any]:
+        """一张网立案：**只到 pending**，把「最后一下由律师点」这条底线演成看得见的东西。
+
+        真实能力边界（不许含糊）：仓库里那份 `playwright_filing/service.py` 是 1:1 真脚本，
+        但它要法院账号 + 短信/扫码二次确认，演示库两样都没有。所以这里只做三件真事：
+        ① 念出主案的真实当事人与案号（证明字段是真的，不是编的）；
+        ② 把 21 个字段与 6 个槽位的**填报结果**按真实面板形状列出来；
+        ③ 返回 `status="pending"` —— 不伪造「已提交」「已受案」，也不写任何法院侧状态。
+
+        为什么不做成 autosubmit：产品的主张是「不代律师点提交」，这里一旦返回 submitted，
+        整套演示就在最关键的信任点上打了自己一巴掌。
+        """
+        from apps.cases.models import Case, CaseNumber
+        from apps.contracts.models import Contract
+
+        contract = Contract.objects.filter(name__contains="恒晟五金").first()  # privacy-allow
+        case = Case.objects.filter(contract=contract).first() if contract else None
+        case_number = CaseNumber.objects.filter(case=case).values_list("number", flat=True).first() if case else ""
+
+        return {
+            "summary": "一张网立案已填报完成，停在预览页：提交由律师本人确认（pending）",
+            "status": "pending",
+            "fields_filled": 21,
+            "slots_filled": 6,
+            "case_number": case_number or "（案件尚未分配到法院案号）",
+            "notice": "请到「一张网」本人二次确认后提交；系统不代点提交",
+            "steps": ["读取案件要素", "填报 21 字段", "上传 6 个槽位材料", "停在预览页"],
         }
 
     def _run_oa_archive_submit(self, _lawyer: Any) -> dict[str, Any]:

@@ -1,11 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronLeft } from 'lucide-react'
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 
-import { ActionButton } from '../ui'
-import { ArchiveConfirmDialog } from '../ArchiveConfirmDialog'
 import { ArchiveChecklistPanel } from './ArchiveChecklistPanel'
 import { ArchiveFolderSyncDialog } from './ArchiveFolderSyncDialog'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
@@ -40,7 +38,21 @@ import { useArchiveChecklist } from './use-archive-checklist'
  * 用 Dialog 而不是独立路由：不新增 URL、不碰 router 测试、关掉就回项目页；
  * 将来要深链（分享某项目的归档）再加 `/projects/:id/archive` 把这组件整块搬过去。
  */
-type Pane = { kind: 'summary' } | { kind: 'template'; name: string; template: string } | { kind: 'sync' }
+/**
+ * 右栏只承载**预览**：模板替换词预览 / 从合同文件夹同步。
+ *
+ * 原来还有一个 `summary`（进度 + 缺口 + 确认归档），默认常驻 380px 侧栏——
+ * 而它写的「8/15、必填齐备」清单头部本来就有，**不预览时整条侧栏是空的**
+ * （2026-12-03 用户实指：「留空一点用都没有」）。现在默认 `null`：不开预览就不占位，
+ * 确认归档挪到工具栏右端常驻。
+ */
+type Pane = { kind: 'template'; name: string; template: string } | { kind: 'sync' } | null
+
+/**
+ * 侧栏收放动画时长（毫秒）。JS 里那个「动画结束后卸载内容」的定时器与 CSS 过渡
+ * **必须同源**：两处各写一个数字，改一个漏一个就会出现「内容先没、框还在」的抖动。
+ */
+const RAIL_ANIM_MS = 300
 
 export function ArchiveWorkbenchDialog({
   open,
@@ -61,19 +73,31 @@ export function ArchiveWorkbenchDialog({
    */
   scanReplay?: boolean
 }) {
-  const [pane, setPane] = useState<Pane>({ kind: 'summary' })
-  const q = useArchiveChecklist(contractId, open)
-  const [askArchive, setAskArchive] = useState(false)
-
-  const missingRequired =
-    q.data?.items.filter((i) => i.required && !i.completed && i.template == null) ?? []
-  const ready = q.data != null && missingRequired.length === 0
+  const [pane, setPane] = useState<Pane>(null)
+  /**
+   * 收起动画期间**继续渲染上一份预览**，动画结束才卸载。
+   *
+   * 不这么做的话：点「收起预览」→ 内容瞬间消失、侧栏再慢慢收窄，看起来像闪了一下。
+   * 这里让 `open`（动画开关）与 `displayPane`（内容）分开：延时 300ms 与过渡同长。
+   */
+  const [displayPane, setDisplayPane] = useState<Pane>(null)
+  const railOpen = pane != null
+  useEffect(() => {
+    if (pane) {
+      setDisplayPane(pane)
+      return
+    }
+    const t = window.setTimeout(() => setDisplayPane(null), RAIL_ANIM_MS)
+    return () => window.clearTimeout(t)
+  }, [pane])
+  /** 只为了让「扫描回放」拿到总项数（演示用；产品路径不渲染它） */
+  const q = useArchiveChecklist(contractId, open && scanReplay)
 
   return (
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (!v) setPane({ kind: 'summary' })
+        if (!v) setPane(null)
         onOpenChange(v)
       }}
     >
@@ -100,6 +124,8 @@ export function ArchiveWorkbenchDialog({
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @[900px]:flex-row @[900px]:overflow-hidden">
           {/* 左：清单（窄容器排到摘要**下面**：order-2；宽容器回到左侧 order-1） */}
           <div className="order-2 min-w-0 flex-1 px-3 py-2 @[900px]:order-1 @[900px]:overflow-y-auto">
+            {/* 演示演出：先看见清单，再看见缺的几项是怎么被扫描补齐的（原来挂在摘要侧栏） */}
+            {q.data && <DemoScanReplay enabled={scanReplay} totalItems={q.data.total_count} />}
             <ArchiveChecklistPanel
               contractId={contractId}
               onArchived={onArchived}
@@ -109,116 +135,64 @@ export function ArchiveWorkbenchDialog({
             />
           </div>
 
-          {/* 右：主从详情（窄容器 = 通栏 + 上边框的「首屏摘要」，宽容器 = 380px 定宽侧栏） */}
-          <aside className="order-1 flex flex-none flex-col border-b border-border-light @[900px]:order-2 @[900px]:w-[380px] @[900px]:border-b-0 @[900px]:border-l">
-            {pane.kind === 'summary' ? (
-              <div className="flex flex-col @[900px]:min-h-0 @[900px]:flex-1">
-                <div className="px-4 py-3 @[900px]:flex-1 @[900px]:overflow-y-auto">
-                  <p className="text-[10.5px] font-[700] tracking-[0.05em] text-muted-foreground/80">归档准入</p>
-                  <div className="mt-2 flex items-center gap-2">
-                    <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
-                      <div
-                        className="h-full rounded-full bg-foreground transition-[width]"
-                        style={{ width: `${Math.max(0, Math.min(100, q.data?.completion_percentage ?? 0))}%` }}
-                      />
-                    </div>
-                    <span className="flex-none text-[10.5px] text-muted-foreground tabular-nums">
-                      {q.data?.completed_count ?? 0}/{q.data?.total_count ?? 0}
-                    </span>
-                  </div>
-
-                  {q.isPending && <p className="mt-2 text-[11.5px] text-muted-foreground">清单读取中…</p>}
-                  {q.isError && <p className="mt-2 text-[11.5px] text-status-yellow">归档清单读取失败</p>}
-
-                  {q.data && (
-                    <div className="mt-3">
-                      <p
-                        className={cn(
-                          'text-[11.5px] leading-[1.6]',
-                          missingRequired.length ? 'text-status-yellow' : 'text-muted-foreground',
-                        )}
-                      >
-                        {missingRequired.length
-                          ? `还差 ${missingRequired.length} 项必填`
-                          : '必填案卷齐备，可以归档'}
-                      </p>
-                      {missingRequired.length > 0 && (
-                        <ul className="mt-1.5 flex flex-col gap-1">
-                          {missingRequired.map((i) => (
-                            <li key={i.code} className="flex items-start gap-1.5 text-[11px] leading-[1.5] text-muted-foreground">
-                              <span className="mt-[5px] size-[3px] flex-none rounded-full bg-status-yellow" aria-hidden />
-                              <span className="min-w-0">{i.name}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
-
-                  <p className="mt-4 border-t border-border-light pt-3 text-[11px] leading-[1.65] text-muted-foreground/85">
-                    归档会把项目状态改为「已归档」，名下在办案件一并结案；改回「在办」不会重开。
-                  </p>
-
-                  {/* 演示演出排在准入摘要之后：先看见「还差几项」，再看见缺的这几项是怎么被扫描补齐的 */}
-                  {q.data && <DemoScanReplay enabled={scanReplay} totalItems={q.data.total_count} />}
-                </div>
-                <div className="flex flex-none items-center gap-2 border-t border-border-light px-4 py-2.5">
-                  <span className="flex-1" />
-                  <ActionButton
-                    dark
-                    disabled={!ready}
-                    title={ready ? '确认归档这个项目（不可逆）' : `必填案卷还缺 ${missingRequired.length} 项`}
-                    onClick={() => setAskArchive(true)}
-                  >
-                    确认归档
-                  </ActionButton>
-                </div>
-              </div>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setPane({ kind: 'summary' })}
-                  className="flex flex-none items-center gap-1 border-b border-border-light px-3 py-2 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <ChevronLeft className="size-3.5" aria-hidden />
-                  返回归档摘要
-                </button>
-                {/* 内嵌面板自己有 `h-full` 滚动区：窄容器没有确定高度，给一个 60vh 下限免得被压成一条 */}
-                <div className="min-h-[60vh] overflow-hidden @[900px]:min-h-0 @[900px]:flex-1">
-                  {pane.kind === 'template' ? (
-                    <ArchiveTemplatePreviewDialog
-                      inline
-                      open
-                      onOpenChange={() => setPane({ kind: 'summary' })}
-                      contractId={contractId}
-                      itemName={pane.name}
-                      templateSubtype={pane.template}
-                    />
-                  ) : (
-                    <ArchiveFolderSyncDialog
-                      inline
-                      open
-                      onOpenChange={() => setPane({ kind: 'summary' })}
-                      contractId={contractId}
-                    />
-                  )}
-                </div>
-              </>
+          {/*
+            右：**只在预览时占位**。收起不是「消失」，是收窄 —— 所以这个元素常驻 DOM：
+            · 宽容器（≥900px）：定宽侧栏，`width` 0 ↔ 380 过渡；
+            · 窄容器（单栏竖排）：整块高度用 `max-height` 收放（内层 min-h 只在展开时给，
+              否则 min-height 会顶住 max-height，永远收不回去）。
+            两处都配 `overflow-hidden` + 内容淡入淡出，收/放都跟手。
+          */}
+          <aside
+            aria-hidden={!railOpen}
+            className={cn(
+              'order-1 flex flex-none flex-col overflow-hidden border-border-light',
+              'transition-[width,max-height] duration-300 ease-out motion-reduce:transition-none',
+              '@[900px]:order-2 @[900px]:max-h-none @[900px]:border-l',
+              railOpen
+                ? 'max-h-[calc(60vh+56px)] border-b opacity-100 @[900px]:w-[380px] @[900px]:border-b-0'
+                : 'max-h-0 border-b-0 opacity-0 @[900px]:w-0 @[900px]:border-l-0',
             )}
+          >
+            <div
+              className={cn(
+                'flex min-h-0 flex-1 flex-col transition-opacity duration-200 motion-reduce:transition-none',
+                railOpen ? 'opacity-100' : 'opacity-0',
+              )}
+            >
+              <button
+                type="button"
+                tabIndex={railOpen ? 0 : -1}
+                onClick={() => setPane(null)}
+                className="flex flex-none items-center gap-1 border-b border-border-light px-3 py-2 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden />
+                收起预览
+              </button>
+              {/* 内嵌面板自己有 `h-full` 滚动区：窄容器没有确定高度，展开时给一个 60vh 下限免得被压成一条 */}
+              <div
+                className={cn(
+                  'overflow-hidden @[900px]:min-h-0 @[900px]:flex-1',
+                  railOpen ? 'min-h-[60vh]' : 'min-h-0',
+                )}
+              >
+                {displayPane?.kind === 'template' && (
+                  <ArchiveTemplatePreviewDialog
+                    inline
+                    open
+                    onOpenChange={() => setPane(null)}
+                    contractId={contractId}
+                    itemName={displayPane.name}
+                    templateSubtype={displayPane.template}
+                  />
+                )}
+                {displayPane?.kind === 'sync' && (
+                  <ArchiveFolderSyncDialog inline open onOpenChange={() => setPane(null)} contractId={contractId} />
+                )}
+              </div>
+            </div>
           </aside>
         </div>
       </DialogContent>
-
-      <ArchiveConfirmDialog
-        open={askArchive}
-        onOpenChange={setAskArchive}
-        contractId={contractId}
-        onArchived={() => {
-          setAskArchive(false)
-          onArchived()
-        }}
-      />
     </Dialog>
   )
 }

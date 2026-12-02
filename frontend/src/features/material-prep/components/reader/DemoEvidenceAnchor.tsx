@@ -6,9 +6,17 @@
  * 之前那一版演示帧是另画的：左边列锚点、右边排一份带行号的高亮文本，底部还写着
  * 「行级锚点是本次演示的展示层」。它把「回源」这件事讲成了一张图，而产品里回源真正的
  * 样子就是**打开预处理那份材料、滚到那一页、把那一行框出来**——同一个阅读器、同一份
- * PDF、同一套坐标。所以这里只加一条窄条：把证据清单里的锚点摆出来，点哪条，
- * 阅读器就 `onLocateBlock(key)` 滚到原页并高亮对应块（复用右栏 Markdown ↔ 页面那套
- * 现成的双向定位，一行新逻辑都不用写）。
+ * PDF、同一套坐标。所以这里只加一个窄侧栏：把当前段的锚点摆出来，点哪条，
+ * 阅读器就 `onLocate(key)` 滚到原页并高亮对应块（复用右栏 Markdown ↔ 页面那套
+ * 现成的双向定位）。
+ *
+ * ## 为什么是浮在右侧的窄栏，而不是页头的一条横条
+ *
+ * 横条试过，是真机缺陷：锚点**按块**列（一页对账单就是几十个块），`flex-wrap` 横条会
+ * 折成十几行，而它是 `FixedReader`（`fixed inset-0 flex flex-col`）里的一个普通 flex
+ * 子项——高度撑起来后把中栏页面流（`flex-1 min-h-0`）压成 0 高：锚点面板铺满视口，
+ * 阅读器整个看不见，「回到那一行」也就无从看起。所以这里改成**不参与布局**的
+ * `absolute` 窄栏（定宽 + `max-h` + 自己滚动），无论锚点多少都只占右缘一小块。
  *
  * ## 数据从哪来
  *
@@ -47,19 +55,21 @@ export function DemoEvidenceAnchor({
   activeKey: string | null
   onLocate: (key: string) => void
 }) {
+  // `absolute`：不占 FixedReader 的高度分配，锚点再多也压不到中栏页面流；
+  // `top-[62px]` 贴在 54px 的阅读器顶栏下方，不压顶栏按钮。
   return (
     <div
       role="status"
       aria-label="证据回源锚点"
-      className="flex flex-wrap items-center gap-2 border-b border-border bg-status-yellow-bg/45 px-4 py-2 text-[12px]"
+      className="absolute right-3 top-[62px] z-20 flex max-h-[58vh] w-[248px] flex-col gap-1.5 rounded-[10px] border border-border bg-card/95 p-2.5 text-[12px] shadow-[0_10px_28px_rgba(0,0,0,0.14)] backdrop-blur"
     >
       <div className="flex shrink-0 items-center gap-1.5 font-semibold text-foreground">
-        <FileSearch className="size-4 text-status-amber" aria-hidden />
-        证据回源
-        <span className="max-w-[220px] truncate font-normal text-muted-foreground">{segmentName}</span>
+        <FileSearch className="size-4 shrink-0 text-status-amber" aria-hidden />
+        <span className="shrink-0">证据回源</span>
+        <span className="min-w-0 flex-1 truncate text-right font-normal text-muted-foreground">{segmentName}</span>
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto">
         {chips.length === 0 ? (
           <span className="text-[11.5px] text-muted-foreground">本段没有可回源的块坐标</span>
         ) : (
@@ -72,7 +82,7 @@ export function DemoEvidenceAnchor({
                 onClick={() => onLocate(chip.key)}
                 title={chip.text}
                 className={cn(
-                  'inline-flex max-w-[420px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors',
+                  'flex w-full items-center gap-1.5 rounded-[7px] border px-2 py-1 text-left text-[11px] transition-colors',
                   active
                     ? 'border-status-amber/60 bg-status-yellow-bg font-medium text-foreground'
                     : 'border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground',
@@ -87,7 +97,7 @@ export function DemoEvidenceAnchor({
         )}
       </div>
 
-      <span className="shrink-0 text-[10.5px] text-muted-foreground">点锚点 → 滚到原页并高亮该行</span>
+      <span className="shrink-0 text-[10.5px] leading-4 text-muted-foreground">点锚点 → 滚到原页并高亮该行</span>
     </div>
   )
 }

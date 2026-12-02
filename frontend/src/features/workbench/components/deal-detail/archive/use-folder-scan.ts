@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { errMessage } from '@/lib/errors'
+import { isDemoStack } from '@/features/demo'
 
 import {
   aiClassifyFolderScan,
@@ -76,6 +77,16 @@ export function useFolderScan(contractId: number, open: boolean) {
       run(
         input.rescan ? 'rescan' : 'scan',
         async () => {
+          // 演示栈：库里已有一条「已完成」的扫描会话（seed 预置，候选来自合同文件夹里的真实文件），
+          // 点「开始扫描」直接复用它，不再真跑 AI 分类（那要几十秒 + 花 token）。
+          // 判据复用 isDemoStack()：5090 这类开发实例行为一格不动。
+          if (isDemoStack()) {
+            const existing = await getLatestFolderScan(contractId)
+            if (existing?.status === 'completed' && (existing.candidates?.length ?? 0) > 0) {
+              await refreshScan()
+              return '已复用预置的扫描结果'
+            }
+          }
           await startFolderScan(contractId, input)
           await refreshScan()
           return input.rescan ? '已重新开始扫描' : '已开始扫描'

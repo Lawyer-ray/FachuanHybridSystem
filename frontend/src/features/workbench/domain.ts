@@ -73,7 +73,11 @@ export function buildDealCases(cases: CaseListItem[], today: Date): DealCase[] {
     preserv: x.preservation_amount != null ? Number(x.preservation_amount) : null,
     from: x.start_date || '',
     partyRows: x.parties.map((p) => (p.legal_status || '') + '：' + (p.client_detail?.name || '')),
-    parties: x.parties.map((p) => ({ status: p.legal_status || '', name: p.client_detail?.name || '' })),
+    parties: x.parties.map((p) => ({
+      status: p.legal_status || '',
+      name: p.client_detail?.name || '',
+      ours: Boolean(p.client_detail?.is_our_client),
+    })),
     logs: [...x.logs]
       .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
       .map((l) => ({

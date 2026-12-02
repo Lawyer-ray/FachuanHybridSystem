@@ -1,24 +1,30 @@
 /**
- * 全局 4 分 50 秒悬浮倒计时（固定右下角，所有页面默认出现，支持一键隐藏与空格模式）。
+ * 全局 4 分 55 秒悬浮倒计时（固定右下角，所有页面默认出现，支持一键隐藏）。
  *
- * 行为契约：
- * 1. 默认可见，未启动时停在 `04:50`（290s）；
- * 2. 任意鼠标首次点击（capture 阶段 `pointerdown`，排除倒计时自身控制按钮）自动开始倒计时；
- * 3. 开启「空格模式」（默认开启）时，敲击 `Space`（输入框外）等同于一次点击：
- *    - 倒计时未启动则立即启动；
- *    - 若处于演示 step 模式，派发 `DEMO_SPACE_ADVANCE_EVENT` 推进到下一步；
- *    - 否则若存在标记 `[data-demo-space-target]` 或当前焦点按钮，触发点击；
- *    - 输入框里**正在打字**（聚焦后改过内容）时空格归输入框；只是被自动聚焦、
- *      还没改过内容的输入框仍然推进演示（见 `isUntouchedEditable` 的原因说明）；
- * 4. 倒计时起点落 `localStorage`，跨静态页（intro/open-source）、控制台、真页面与多标签页无缝续接；
- * 5. live 模式下收起态兼作「回演示台」小圆点，不干扰业务页面视觉。
+ * ## 三条行为
+ *
+ * 1. 任意鼠标首次点击（capture 阶段 `pointerdown`，排除倒计时自身控制按钮）自动开始倒计时；
+ * 2. **回车是现场唯一要记的键**：计时器还没启动时，第一次回车只开倒计时；启动之后，
+ *    每按一次回车推进一幕（派发 `DEMO_SPACE_ADVANCE_EVENT`，控制台与遥控条都听它）。
+ *    —— 空格已按要求彻底删除，不再参与演示推进。
+ * 3. 速度三档旋钮（慢放 / 正常 / 快）在胶囊正下方，只影响动画时长。
+ *
+ * ## 为什么回车要 `preventDefault`
+ *
+ * 焦点在按钮上时回车会激活那个按钮（"创建项目"/"确认日期"…），现场只想推进演示。
+ * 只有两种情况让出回车：焦点在速度旋钮里（那一下是确认档位）、或输入框里**已经打字**
+ * （被弹窗自动聚焦的空输入框仍可推进，否则第 2/4 幕会"按回车没反应"）。
  */
 
+import { isDemoStack } from './demo-mode'
 import { useEffect, useState } from 'react'
 
-import { Eye, EyeOff, Keyboard, RotateCcw, Timer } from 'lucide-react'
+import { Eye, EyeOff, RotateCcw, Timer } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+
+import { DemoPaceSwitch } from './DemoPaceSwitch'
+import { isInsidePaceSwitch } from './demo-pace-keys'
 
 import {
   DEMO_COUNTDOWN_SECONDS,
@@ -26,11 +32,9 @@ import {
   dispatchDemoSpaceAdvance,
   getDemoMode,
   getTimerStartedAt,
-  isSpaceModeEnabled,
   isTimerHidden,
   resetTimer,
   setDemoMode,
-  setSpaceModeEnabled,
   setTimerHidden,
   startTimerIfIdle,
   type DemoMode,
@@ -108,10 +112,10 @@ function triggerSpaceClickFallback(): void {
   }
 }
 
+/** 三档的顺序按「观众感知」从慢到快排，不跟存储枚举的顺序走 */
 export function DemoCountdownOverlay() {
   const [startedAt, setStartedAt] = useState<number | null>(getTimerStartedAt)
   const [hidden, setHidden] = useState<boolean>(isTimerHidden)
-  const [spaceMode, setSpaceMode] = useState<boolean>(isSpaceModeEnabled)
   const [mode, setMode] = useState<DemoMode>(getDemoMode)
   const [nowMs, setNowMs] = useState<number>(() => Date.now())
 
@@ -120,7 +124,6 @@ export function DemoCountdownOverlay() {
     const sync = () => {
       setStartedAt(getTimerStartedAt())
       setHidden(isTimerHidden())
-      setSpaceMode(isSpaceModeEnabled())
       setMode(getDemoMode())
       setNowMs(Date.now())
     }
@@ -139,7 +142,7 @@ export function DemoCountdownOverlay() {
     return () => window.clearInterval(timer)
   }, [startedAt])
 
-  // 首次鼠标点击自动启动 4:50 倒计时
+  // 首次鼠标点击自动启动 4:55 倒计时
   useEffect(() => {
     if (startedAt !== null) return
     const onPointerDown = (event: PointerEvent) => {
@@ -153,19 +156,23 @@ export function DemoCountdownOverlay() {
     return () => window.removeEventListener('pointerdown', onPointerDown, true)
   }, [startedAt])
 
-  // 空格模式：敲空格等同鼠标点击（首次启动倒计时 + 推进下一步或点击主目标）
+  // 回车 = 现场唯一要记的键：**第一次回车开倒计时，之后每次回车推进一幕**。
+  //
+  // 为什么只在这一处实现：控制台与遥控条都监听 `DEMO_SPACE_ADVANCE_EVENT`，
+  // 在它们各自那里再挂一次 Enter 会变成「一次回车走两步」。这里统一派发，
+  // 谁挂在页面上谁响应。
+  //
+  // 为什么 `preventDefault()`：回车在焦点按钮上会触发那个按钮（"创建项目"/"确认日期"…），
+  // 现场只想让回车推进演示，不想顺手点到别的动作。
+  // 例外：输入框里的回车归输入框（正在填案由/备注时不能被抢）。
   useEffect(() => {
-    if (!spaceMode) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== 'Space' && event.key !== ' ') return
-      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
-
-      const currentMode = getDemoMode()
-      const demoAdvancing = currentMode === 'step' || currentMode === 'auto'
+      if (event.key !== 'Enter' || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
+      if (isInsidePaceSwitch(event.target)) return
+      // 输入框里的回车归输入框——但「被弹窗自动聚焦、还没打字」的空框例外：
+      // 第 2 幕新建项目、第 4 幕 OA 机器人面板都会自动聚焦输入框，不放开的话
+      // 回车在那两幕就"没反应"（实测卡在 step 3）。判据与空格那条同源。
       if (isEditableElement(event.target)) {
-        // 非演示态：输入框里的空格永远归输入框（与旧行为一致）
-        if (!demoAdvancing) return
-        // 演示态：只有「真在打字」的输入框才让出空格，自动聚焦的空框照样推进
         if (!(event.target instanceof HTMLElement) || !isUntouchedEditable(event.target)) return
       }
       event.preventDefault()
@@ -174,9 +181,11 @@ export function DemoCountdownOverlay() {
         const ts = startTimerIfIdle(Date.now())
         setStartedAt(ts)
         setNowMs(ts)
+        return
       }
 
-      if (demoAdvancing) {
+      const currentMode = getDemoMode()
+      if (currentMode === 'step' || currentMode === 'auto') {
         dispatchDemoSpaceAdvance()
       } else {
         triggerSpaceClickFallback()
@@ -184,7 +193,8 @@ export function DemoCountdownOverlay() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [spaceMode])
+  }, [])
+
 
   // 记住每个输入框「刚聚焦时」的内容，空格判据全靠它（capture：焦点事件不冒泡到 window 的冒泡阶段）
   useEffect(() => {
@@ -197,6 +207,11 @@ export function DemoCountdownOverlay() {
   }, [])
 
   const elapsedSeconds = startedAt === null ? 0 : Math.floor((nowMs - startedAt) / 1000)
+  // 演示栈（5095/5092）上右下角只留**一簇**控件：倒计时数字由 ActsCapsule 画。
+  // 本组件仍然挂载并跑完所有 hooks（空格推进、首次交互启动都靠它），自己那条不再画数字，
+  // 只保留速度旋钮（见 `DemoPaceSwitch`）。
+  const mergedIntoActor = isDemoStack()
+
   const remaining = DEMO_COUNTDOWN_SECONDS - elapsedSeconds
   const warn = remaining <= 30 && remaining > 10
   const urgent = remaining <= 10
@@ -207,11 +222,6 @@ export function DemoCountdownOverlay() {
     setHidden(next)
   }
 
-  const handleToggleSpace = () => {
-    const next = !spaceMode
-    setSpaceModeEnabled(next)
-    setSpaceMode(next)
-  }
 
   const handleReset = () => {
     resetTimer()
@@ -234,8 +244,8 @@ export function DemoCountdownOverlay() {
           <button
             type="button"
             onClick={handleBackToStep}
-            title="回到 20 步演示台"
-            aria-label="回到 20 步演示台"
+            title="回到 17 步演示台"
+            aria-label="回到 17 步演示台"
             className="grid size-6 place-items-center rounded-full border border-border bg-foreground/80 text-[10px] font-semibold text-background shadow-md backdrop-blur hover:bg-foreground"
           >
             演
@@ -244,8 +254,8 @@ export function DemoCountdownOverlay() {
         <button
           type="button"
           onClick={handleToggleHidden}
-          title="显示 4:50 倒计时"
-          aria-label="显示 4:50 倒计时"
+          title="显示 4:55 倒计时"
+          aria-label="显示 4:55 倒计时"
           className={cn(
             'inline-flex items-center gap-1 rounded-full border border-border px-2 py-1 font-mono text-[11px] font-semibold tabular-nums shadow-md backdrop-blur transition-colors',
             urgent
@@ -258,6 +268,18 @@ export function DemoCountdownOverlay() {
           <Eye className="size-3" />
           <span>{formatCountdown(remaining)}</span>
         </button>
+        {/* 倒计时收起了，速度旋钮仍要留着：现场讲快讲慢是另一件事 */}
+        {mergedIntoActor ? <DemoPaceSwitch /> : null}
+      </div>
+    )
+  }
+
+  if (mergedIntoActor) {
+    // 演示栈上数字已并进胶囊，这里只剩贴着胶囊下方的速度旋钮；
+    // 外层仍挂 `data-demo-timer-root`，让点击旋钮不被当成「首次交互」去启动 4:55。
+    return (
+      <div data-demo-timer-root="1" className="fixed right-4 bottom-4 z-[110] flex items-center gap-1.5">
+        <DemoPaceSwitch />
       </div>
     )
   }
@@ -286,28 +308,8 @@ export function DemoCountdownOverlay() {
           urgent ? 'text-white/85' : warn ? 'text-foreground/70' : 'text-background/55',
         )}
       >
-        {startedAt === null ? '点击/空格开始' : remaining < 0 ? '已超时' : '倒计时'}
+        {startedAt === null ? '按回车开始' : remaining < 0 ? '已超时' : '倒计时'}
       </span>
-
-      <button
-        type="button"
-        onClick={handleToggleSpace}
-        title={spaceMode ? '空格模式已开：按空格等同鼠标点击/下一步' : '空格模式已关'}
-        aria-pressed={spaceMode}
-        className={cn(
-          'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors',
-          spaceMode
-            ? urgent
-              ? 'bg-white/20 text-white'
-              : warn
-                ? 'bg-foreground text-background'
-                : 'bg-background/20 text-background'
-            : 'opacity-45 hover:opacity-80',
-        )}
-      >
-        <Keyboard className="size-3" />
-        <span>空格</span>
-      </button>
 
       {mode === 'live' ? (
         <button
@@ -325,7 +327,7 @@ export function DemoCountdownOverlay() {
       <button
         type="button"
         onClick={handleReset}
-        title="重置 4:50 倒计时"
+        title="重置 4:55 倒计时"
         aria-label="重置倒计时"
         className="grid size-6 place-items-center rounded-full opacity-75 hover:bg-white/15 hover:opacity-100"
       >

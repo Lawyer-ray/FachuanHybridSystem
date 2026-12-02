@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 
 import { listPending } from './api'
 import { PendingRuns } from './PendingRuns'
+import { useDemoOpenVerify } from './use-demo-open-verify'
 
 /**
  * 材料准备页顶部的**全局**待核对入口。
@@ -31,6 +32,12 @@ import { PendingRuns } from './PendingRuns'
  * 本组件仍然自己取数、自己开弹窗：它跨案件、不归任何页面状态管，改成受控组件
  * 只会把 queryKey 和打开态一路往上抛。换成「只渲染节点」的是位置，不是职责。
  *
+ * ## 演示直达
+ *
+ * 首页机器人卡第一项 / 演示控制台 ⑥ 指向 `/material-prep?demoOpenVerify=1`，进来就把这个
+ * 弹窗打开（见 `useDemoOpenVerify`）。打开态仍归本组件管，所以参数消费也住在域内，
+ * 不把 `open` 抛给页面——与上面「不改受控组件」的理由同源。
+ *
  * ## 为什么数据取 `listPending()` 而不是按案查
  *
  * 这一层不知道（也不该知道）当前在办哪个案子；后端按可见性收窄，前端只负责显示。
@@ -44,6 +51,9 @@ export function PendingEntry() {
     refetchOnWindowFocus: true,
   })
   const count = data?.length ?? 0
+  // 演示栈直达 `?demoOpenVerify=1`：进来自动打开下面这个弹窗并把参数摘掉。
+  // 有货（count > 0）才弹，与「0 份不可点」同口径——细节见 hook 的注释。
+  useDemoOpenVerify(count, setOpen)
 
   return (
     <>

@@ -231,6 +231,14 @@ export interface DealContact {
 export interface DealCaseParty {
   status: string
   name: string
+  /**
+   * 是不是我方当事人（后端 `client_detail.is_our_client`）。
+   *
+   * 律师扫一案第一眼要分清「谁替谁说话」，而这个区别**在文案里是读不出来的**：
+   * 「原告/被告」只说明诉讼地位，不说明我们站在哪边（同一案里我方既可能是原告也可能是被告）。
+   * 拿它渲染成实心点 / 空心圈，不新增任何颜色档位。
+   */
+  ours: boolean
 }
 
 /** 合同名下的个案（程序链节点） */

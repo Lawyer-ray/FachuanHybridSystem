@@ -21,15 +21,21 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.db import DatabaseError, transaction
 from django.db.models import Q, QuerySet, Sum
 from django.utils import timezone
 
 from apps.contracts.models import ContractFinanceLog, ContractPayment, IntakeStatus, LogLevel, PaymentIntake
-from apps.contracts.services.payment.intake_eligibility import eligible_contract_qs, with_paid_total
+from apps.contracts.services.payment.intake_eligibility import (
+    eligible_contract_qs,
+    evidence_fingerprint,
+    with_paid_total,
+)
 
 if TYPE_CHECKING:
     pass
@@ -258,6 +264,76 @@ def reopen_intake(*, intake_id: int, user: Any) -> PaymentIntake:
                 payload={"intake_id": intake.pk, "removed_payment_id": payment_id, "operator_id": user.pk},
             )
     return intake
+
+
+#: 读路径上重算单条可能抛的「数据/推导」类异常。
+#:
+#: 为什么不写 ``except Exception``：仓库对宽 except 有**提交级净额棘轮**
+#: （``devtools/security_guard.py`` 的 ``forbid-new-broad-except`` + 全局 1602 基线），
+#: 新增一条就必须同时删一条。这里列具体类型也更准确：能真正炸掉重算的就是
+#: 「库写失败 / 约束不满足 / 解析与算钱出错」三类，其余（编程错）应该叫起来。
+_REMATCH_ERRORS: tuple[type[BaseException], ...] = (
+    DatabaseError,
+    ValidationError,
+    ValueError,
+    TypeError,
+    ArithmeticError,
+    KeyError,
+)
+
+
+def refresh_stale_intakes(intakes: Iterable[PaymentIntake], *, fingerprint: str | None = None) -> int:
+    """读接口用：把**快照已过期**的待确认记录按当前数据重算一遍，返回重算条数。
+
+    ## 为什么必须在读的时候做
+
+    ``match_snapshot`` 是扫描当时算出来的结论，而它依赖的数据随时在变：律师费、
+    当事人、案件状态、已收合计。2026-12-02 真实事故：扫描之后用户把某项目的律师费
+    从 10000 改成 9000（正好等于到账额），正确项目本该排第一，首页卡片却仍挂着
+    改之前算出的另一个项目——用户问「为什么没找到那个项目」，而匹配器本身没错。
+    这类「数据改了、结论冻在旧值上」的问题，人工点「重新匹配」是不可接受的解法：
+    用户根本不知道有这个按钮，更不知道什么时候该点。
+
+    同一个机制也把用户提的硬规则变成了实时的：项目的案件一旦全部标为已结案（或项目
+    归档、费用收齐），下一次读首页就会把它从候选里去掉，不需要任何手动动作。
+
+    ## 为什么用指纹而不是 TTL
+
+    TTL（例如「超过 5 分钟就重算」）有两个坏处：数据没变也照算（每次首页都白跑
+    一遍全量打分），数据变了却要最多等一个 TTL 才生效。指纹直接回答「输入变了吗」，
+    两边都占全。指纹漏算的形态是「用户看到过期结论且系统没有提示」，
+    所以 ``evidence_fingerprint`` 宁可多算不可漏算（含批量 ``update()`` 改出来的状态）。
+
+    ## 只动 pending
+
+    终态（已确认/已拒绝/已忽略）的快照是审计凭证，重写它等于篡改历史——
+    ``rematch_intake`` 内部也会再挡一道。
+
+    Args:
+        fingerprint: 已算好的当前指纹（批量读取时传进来，避免每条都算一遍）。
+    """
+    pending = [intake for intake in intakes if intake.status == IntakeStatus.PENDING]
+    if not pending:
+        return 0
+
+    from apps.contracts.services.payment.intake_scanner import rematch_intake
+
+    current = fingerprint or evidence_fingerprint()
+    refreshed = 0
+    for intake in pending:
+        snapshot = intake.match_snapshot or {}
+        if snapshot.get("evidence_fingerprint") == current:
+            continue
+        try:
+            # 读路径上绝不调模型：宁可少一个 ai_suggested 兜底候选，
+            # 也不能让首页加载等一次 LLM（见 rematch_intake 的文档）
+            if rematch_intake(intake, allow_ai_fallback=False):
+                refreshed += 1
+        except _REMATCH_ERRORS:  # 单条重算失败不能让整页待认领打不开
+            logger.warning("读接口重算待认领匹配失败: intake=%s", intake.pk, exc_info=True)
+    if refreshed:
+        logger.info("待认领快照已按最新数据重算: %s 条（数据指纹变化）", refreshed)
+    return refreshed
 
 
 def selectable_contracts(*, search: str = "", exclude_fully_paid: bool = True) -> QuerySet[Any]:

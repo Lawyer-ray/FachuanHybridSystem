@@ -80,22 +80,29 @@ export function Pill({ children }: { children: ReactNode }) {
   )
 }
 
-/** 案号 chip */
-export function Chip({ children }: { children: ReactNode }) {
+/**
+ * 案号：**不再是 chip**（无底色、无描边、无圆角）。
+ *
+ * 一屏里每个已结段都带 chip，chip 又自带一层 `#fafafa` 底和一条边——卡、段、chip
+ * 三层近白面叠起来，就是「灰得累」的来源。案号靠 tabular 对齐 + 加粗已经够认，
+ * 不需要再框一个盒子（参考 AGPL 项目 new-litigation-visualization 的
+ * `visual-style.md:30-31`：灰白深浅是自由审美，不承载语义；分层的活交给字号与线）。
+ */
+export function CaseNo({ children }: { children: ReactNode }) {
   return (
-    <span className="rounded-[6px] border border-border-light bg-background px-2 text-[11.5px] leading-[1.7] font-semibold text-secondary-foreground tabular-nums">
-      {children}
-    </span>
+    <span className="text-[11.5px] leading-[1.6] font-[600] text-secondary-foreground tabular-nums">{children}</span>
   )
 }
 
 /**
  * 段头标题（「一审 / 二审 / 执行」那行）的行盒中心，距段头行顶的像素数。
  *
- * = 段头 `pt-3.5`(14) + 标题行盒（16px × 1.5 = 24）的一半(12)。`ChainDot` 按它把圆圈居中。
- * 段头的内边距或标题字号一变，这里要跟着改（段头 className 在 `CaseSection`）。
+ * = 段头 `pt-[18px]`(18) + 标题行盒（16px × 1.5 = 24）的一半(12)。`ChainDot` 按它把圆圈居中。
+ * 段头的内边距或标题字号一变，这里必须跟着改（段头 className 在 `CaseSection`）。
+ * 2026-12-02：段头上内边距从 14 提到 18（去掉整段底色后，靠留白与加重的段间线分层），
+ * 这个常数同步 26 → 30；不同步的后果是时间轴圆点比标题矮半行，一眼看得出没对齐。
  */
-const SEG_TITLE_CENTER = 26
+const SEG_TITLE_CENTER = 30
 
 /**
  * 程序链的时间轴点 + 上下连接线（几段靠它连成一条链，而不是几张互不相干的卡）。
@@ -134,13 +141,20 @@ export function ChainDot({
   )
 }
 
-/** 程序状态点：已结=灰实心、在办=黑空心、未启动=虚线圈 */
+/**
+ * 程序状态点：已结 = 灰实心、在办 = **蓝空心环**、未启动 = 虚线圈。
+ *
+ * 「在办」用 `--status-blue`（`lib/tone.ts` 的「进行中·提示」档）而不是近黑：一个案件卡里
+ * 八成的元素是灰的，读者找不到「现在在跑哪一段」。全站能用的彩色只有 `--status-*` 这一套，
+ * 红被「今天」占着，蓝是唯一语义对得上的档位；而且**一屏里只在办的那一两段是蓝**，
+ * 数量天然封顶（参考项目「红只标 1–2 处，超了就整体降灰」的同一纪律）。
+ */
 export function StateDot({ state, size = 11 }: { state: StepState; size?: number }) {
   const cls =
     state === 'done'
-      ? 'bg-muted-foreground/60'
+      ? 'bg-muted-foreground/55'
       : state === 'cur'
-        ? 'border-[2.5px] border-foreground'
+        ? 'border-[2.5px] border-status-blue'
         : 'border-[1.5px] border-dashed border-border'
   return <span className={'inline-block flex-none rounded-full ' + cls} style={{ width: size, height: size }} />
 }

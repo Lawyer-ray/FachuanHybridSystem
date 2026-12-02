@@ -80,6 +80,23 @@ def _dedupe_key(message_id: int, amount: Any, received_at: Any) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+def suggested_id_of(snapshot: dict[str, Any]) -> int | None:
+    """从匹配快照里取出「可以预选为系统建议」的项目 id。
+
+    只认排第一的那个，且**不能**是 ``amount_only`` / ``ai_suggested``——预选这两类
+    等于暗示「系统已经帮你选好了」，使用者会直接点确认。扫描与重算必须走同一个
+    函数，否则会出现「扫描时不预选、重算后预选」这种自相矛盾。
+    """
+    candidates = snapshot.get("candidates") or []
+    if not candidates:
+        return None
+    top = candidates[0]
+    if not isinstance(top, dict) or top.get("kind") in _NON_EVIDENCE_KINDS:
+        return None
+    contract_id = top.get("contract_id")
+    return int(contract_id) if contract_id is not None else None
+
+
 def _looks_like_transfer(message: InboxMessage) -> bool:
     haystack = f"{message.subject or ''}\n{message.body_text or ''}"
     if not haystack.strip() and message.body_html:
@@ -109,15 +126,9 @@ def _build_intake(message: InboxMessage) -> PaymentIntake | None:
         body_text=message.body_text or "",
         body_html=message.body_html or "",
     )
-    candidates = snapshot.get("candidates") or []
-    # 建议项目：只认排第一的候选。没有候选就留空（不硬塞）
-    suggested_id = candidates[0].get("contract_id") if candidates else None
-
-    # 有实名证据的候选 = 可信 → pending（等人确认归属）
-    # 没有实名证据的候选（amount_only / ai_suggested）→ 仍是 pending，但不预选：
-    # 预选等于暗示「系统已经帮你选好了」，而这两类都必须人工核对。
-    if suggested_id is not None and candidates[0].get("kind") in _NON_EVIDENCE_KINDS:
-        suggested_id = None
+    # 建议项目：只认排第一且**有实名证据**的候选（见 ``suggested_id_of``）。
+    # 没有候选就留空，不硬塞。
+    suggested_id = suggested_id_of(snapshot)
 
     from apps.message_hub.services.transfer_notice import html_to_text
 
@@ -215,12 +226,16 @@ def scan_new_messages(message_ids: list[int]) -> int:
     return created
 
 
-def rematch_intake(intake: PaymentIntake) -> bool:
+def rematch_intake(intake: PaymentIntake, *, allow_ai_fallback: bool = True) -> bool:
     """按**当前**匹配器逻辑重算一条待认领的候选快照。
 
-    为什么需要这个：``match_snapshot`` 是扫描当时存下的不可变快照（便于事后追责），
-    所以匹配器改进后（例如案号信号修复、排除规则调整）**存量记录不会自动更新**。
-    没有这个能力，库里会长期留着按旧逻辑算出的结论。
+    两种触发场景，对 AI 兜底的要求完全相反：
+
+    1. **手动重算**（``/rematch`` 端点）：允许 AI 兜底，口径与初次扫描一致。
+    2. **读接口发现快照过期**（``allow_ai_fallback=False``）：绝不能在这条路径上
+       调模型——首页每次加载都要等一次 LLM 是灾难。代价是这一类重算不会产生新的
+       ``ai_suggested`` 候选；但 AI 候选从不被预选、只作参考，且原快照里已有的
+       规则证据不受影响（实测：整个路径只有 ``amount_only`` 兜底会用到 AI）。
 
     只重算 ``pending``：``confirmed`` 的快照是"当时系统怎么想 + 人怎么判"的审计
     凭证，事后改写它等于篡改历史；其余终态（rejected/ignored）同理不动。
@@ -233,16 +248,10 @@ def rematch_intake(intake: PaymentIntake) -> bool:
         subject=message.subject or "",
         body_text=message.body_text or "",
         body_html=message.body_html or "",
+        allow_ai_fallback=allow_ai_fallback,
     )
-    candidates = snapshot.get("candidates") or []
-    suggested_id = candidates[0].get("contract_id") if candidates else None
-    # 与 _build_intake 同口径：amount_only / ai_suggested 的建议不预选
-    # （不暗示人直接点确认；ai_suggested 是模型推断，同样不能预设为答案）
-    if suggested_id is not None and candidates[0].get("kind") in _NON_EVIDENCE_KINDS:
-        suggested_id = None
-
     intake.match_snapshot = snapshot
-    intake.suggested_contract_id = suggested_id
+    intake.suggested_contract_id = suggested_id_of(snapshot)
     intake.save(update_fields=["match_snapshot", "suggested_contract_id", "updated_at"])
     return True
 

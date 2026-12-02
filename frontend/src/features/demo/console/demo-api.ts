@@ -81,6 +81,10 @@ export const FALLBACK_SCREENSHOT_MAP: Record<DemoRunAction, string> = {
   court_inbox_sync: '/demo-litigation/fallbacks/court-inbox-sync.png',
   court_sms_bridge: '/demo-litigation/fallbacks/court-sms-bridge.png',
   oa_archive_submit: '/demo-litigation/fallbacks/oa-archive-submit.png',
+  // 一张网立案没有独立兜底图：它本来就要停在预览页，超时那一刻复用 oa-filing 那张
+  // 「已立案回执」会与「还没提交」自相矛盾——这里指向一张网自己的终态（预览页）。
+  court_filing_submit: '/demo-litigation/fallbacks/oa-filing.png',
+  demo_restore_blocks: '/demo-litigation/fallbacks/generate-contract.png',
 }
 
 const RUN_TIMEOUT_MS = 3_000
@@ -89,7 +93,8 @@ const RUN_TIMEOUT_MS = 3_000
  * 演示数据没就绪时给主持人看的那一句。四个入口（放映单 / 控制台 / Live 展厅 / 遥控条）
  * 共用这一处措辞：现场读到的必须就是修复动作，而不是各页自编一句。
  */
-export const DEMO_CONTEXT_MISSING_MESSAGE = '演示数据未就绪：请在 fachuan_demo 库跑 make demo-seed'
+export const DEMO_CONTEXT_MISSING_MESSAGE =
+  '演示数据未就绪：请在演示库跑 make match-demo-seed（fachuan_match_demo；老栈跑 make demo-seed）'
 
 /**
  * 取演示上下文。**失败返回 `null`，不回退占位 ID。**

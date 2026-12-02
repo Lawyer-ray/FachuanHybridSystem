@@ -71,8 +71,8 @@ export const HS_YJ_FILING: Part = {
       { name: '1-案卷封面.docx', pages: 1 },
       { name: '2-结案归档登记表.docx', pages: 1 },
       { name: '3-案卷目录.docx', pages: 2 },
-      { name: '4-案卷材料.pdf', pages: 62 },
-      { name: '5-Final案卷材料.pdf', pages: 64 },
+      { name: '4-案卷材料.pdf', pages: 22 },
+      { name: '5-Final案卷材料.pdf', pages: 25 },
     ],
     items: [
       { code: 'lt_1', name: '案卷封面', required: true, source: '模板生成', done: true },

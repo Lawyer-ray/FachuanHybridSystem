@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { calendarKeys } from '../../../api'
+import { isDemoStack, pacedMs, useDemoPace } from '@/features/demo'
 import { preloadRecognizeDialog, RecognizeDialogLazy } from '@/features/document-recognition'
 import { errMessage } from '@/lib/errors'
 
@@ -13,6 +14,7 @@ import { BTN, BTN_DANGER, BTN_PRIMARY } from '../../../ui'
 import { FlowNotice, TaskFlowDialog, type FlowTone } from '../dialog/TaskFlowDialog'
 import { StageSteps } from '../dialog/StageSteps'
 import { StageStrip } from '../dialog/StageStrip'
+import { SmsIngestFlow } from './SmsIngestFlow'
 import { CaseAssignPicker } from './CaseAssignPicker'
 import { copyAllDocFiles } from './copy-files'
 import { SMS_STATUS_LABEL, stagesFor } from './stages'
@@ -20,6 +22,54 @@ import { SmsSuccessBody } from './SmsSuccessBody'
 import { useDateCapture } from './use-date-capture'
 import { stageForDisplay } from './stage-display'
 import type { UseCourtSmsResult } from './types'
+
+/**
+ * 逐段推进的停留时长（正常速度）。经 `pacedMs` 乘慢放倍率：
+ * 第 0 段到第 4 段 = 4 次推进 ⇒ 3.6s（慢放 7.2s / 快档 1.8s）。
+ *
+ * 为什么是 900ms：这五句（解析 → 下载 → 匹配 → 重命名 → 通知）主持人每段一句话，
+ * 0.9 秒刚好跟得上；再快观众只看到一片同时亮起。
+ */
+const STAGE_REVEAL_MS = 900
+
+/** jsdom 没有 matchMedia（`undefined`）：裸调用会炸测试，必须走可选链。 */
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
+
+/**
+ * 展示闸门：`shown` 从第 0 段逐段推进到后端**真实阶段** `target`，到站即停。
+ *
+ * 为什么需要它：后端可能一开弹窗就回 `completed`（重新打开历史记录 / 演示库预置那条），
+ * `stageForDisplay` 当帧给出终值，五段一次性全亮——“解析→下载→匹配→重命名→通知”这条
+ * 链路一点没演出来。
+ *
+ * 三条硬性质：
+ * 1. 只升到 `target`，绝不越过：不能把还没发生的「发送通知」演成已发生；
+ * 2. 弹窗一关就复位到 0，重开时重演（主持人可能重讲一遍）；
+ * 3. 系统要求减少动效时直接铺满 `target`，不播。
+ */
+function useStageRamp(target: number, enabled: boolean): number {
+  const pace = useDemoPace()
+  const [reduced] = useState(prefersReducedMotion)
+  const [shown, setShown] = useState(() => (prefersReducedMotion() ? target : 0))
+
+  // 目标变动（后端推进 / 换记录 / 关窗）只降不升：往上一律交给下一段定时器，避免跳过中间段
+  useEffect(() => {
+    if (!enabled) setShown(0)
+    else if (reduced) setShown(target)
+    else setShown((n) => Math.min(n, target))
+  }, [enabled, reduced, target])
+
+  // 一次只排一段：慢放旋钮中途改档，下一段立刻按新节奏走，不从头再来
+  useEffect(() => {
+    if (!enabled || reduced || shown >= target) return
+    const id = window.setTimeout(() => setShown((n) => Math.min(n + 1, target)), pacedMs(STAGE_REVEAL_MS, pace))
+    return () => window.clearTimeout(id)
+  }, [enabled, pace, reduced, shown, target])
+
+  return reduced ? target : shown
+}
 
 /** phase/outcome → 弹窗基调 */
 function toneOf(flow: UseCourtSmsResult): FlowTone {
@@ -76,6 +126,21 @@ export function CourtSmsFlowDialog({
   // 客户转交通道没有下载环节，步进器用四步表（下标映射见 stages.ts）
   const stageLabels = stagesFor(flow.source)
   const steps = stageForDisplay(detail, flow.stage, flow.source)
+  // 演示栈：先演「短信到手机 → 转发服务器 → 五段解析」，演完才把真实成功态交出来。
+  // 非演示栈 ingestDone 恒为 true，行为与以前完全一致（零变化）。
+  const isDemo = isDemoStack()
+  const [ingestDone, setIngestDone] = useState(() => !isDemo)
+  useEffect(() => {
+    if (open && isDemo) setIngestDone(false)
+  }, [open, isDemo])
+  // 只要还在演示序列里就先不交真实 body：否则「五段自己跑 + 真实处理中」会先闪一下，
+  // 再被手机动画顶掉，观众会以为画面抽了帧。内容没到就显示一句等待，到了再开播。
+  const demoPrelude = isDemo && !ingestDone
+  const demoIngestPlaying = demoPrelude && Boolean(detail?.content)
+  // 阶段条只在 running / timeout / error / manual 里出现；成功态没有阶段条，不必走动画
+  const shownStage = useStageRamp(steps.current, open && tone !== 'success' && !demoPrelude)
+  // 失败红标跟着推进走：还没演到的那一段不能先标红（那是提前剧透结论）
+  const failedAt = shownStage >= steps.current ? steps.failedAt : null
   const canRetry = flow.smsId !== null && !flow.submitError
   const canAbort = canRetry && (tone === 'running' || tone === 'timeout' || tone === 'error')
   const docs = detail?.documents ?? []
@@ -213,7 +278,7 @@ export function CourtSmsFlowDialog({
     const notice = tone === 'running' ? runningNotice(detail) : timeoutNotice(detail)
     body = (
       <div className="flex flex-col gap-2.5">
-        <StageSteps steps={stageLabels} current={steps.current} failedAt={steps.failedAt} />
+        <StageSteps steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
         {notice && <FlowNotice kind={notice.kind}>{notice.text}</FlowNotice>}
       </div>
@@ -230,7 +295,7 @@ export function CourtSmsFlowDialog({
   } else if (tone === 'error') {
     body = (
       <div className="flex flex-col gap-2.5">
-        <StageStrip steps={stageLabels} current={steps.current} failedAt={steps.failedAt} />
+        <StageStrip steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
         <FlowNotice kind="error">
           {flow.submitError || detail?.error_message || detail?.download_task_error || '处理失败，可重试或稍后到后台查看'}
@@ -241,7 +306,7 @@ export function CourtSmsFlowDialog({
     body = (
       <div className="flex flex-col gap-3">
         {/* 横向紧凑进度条：竖版步进器太占高，会把案件选择区挤到折叠线以下 */}
-        <StageStrip steps={stageLabels} current={steps.current} failedAt={steps.failedAt} />
+        <StageStrip steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
         {detail.case_numbers.length > 0 && (
           <div className="rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
@@ -265,25 +330,28 @@ export function CourtSmsFlowDialog({
     )
   }
 
+  // 演示序列还在跑时，标题不能先说「处理完成」——否则同一屏里"已完成"和"解析中"互相打脸。
+  const dialogTone = demoPrelude ? 'running' : tone
+
   return (
     <TaskFlowDialog
       open={open}
       onOpenChange={onOpenChange}
       icon={<MessageSquare className="h-5 w-5" />}
       title={isMaterial ? '客户材料归档' : '收法院短信'}
-      tone={tone}
-      headline={headline[tone]}
-      subline={subline[tone]}
-      wide={tone === 'success' || tone === 'manual'}
+      tone={dialogTone}
+      headline={headline[dialogTone]}
+      subline={demoPrelude ? '短信已自动转发，服务器正在解析与归位' : subline[dialogTone]}
+      wide={demoPrelude || tone === 'success' || tone === 'manual'}
       footer={
         <>
-          {tone === 'success' && docs.length > 0 && flow.smsId !== null && (
+          {tone === 'success' && !demoPrelude && docs.length > 0 && flow.smsId !== null && (
             <button type="button" className={BTN + ' mr-auto'} disabled={copyAllBusy} onClick={() => void copyAll()}>
               {copyAllBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Copy className="h-3.5 w-3.5" />}
               全部复制
             </button>
           )}
-          {tone === 'success' && docs.length > 1 && flow.smsId !== null && (
+          {tone === 'success' && !demoPrelude && docs.length > 1 && flow.smsId !== null && (
             <button type="button" className={BTN_PRIMARY} onClick={() => void triggerDownload(() => courtSmsDownloadAllUrl(flow.smsId!))}>
               打包下载 {docs.length} 件
             </button>
@@ -315,7 +383,22 @@ export function CourtSmsFlowDialog({
         </>
       }
     >
-      {body}
+      {demoPrelude ? (
+        detail?.content ? (
+          <SmsIngestFlow
+            smsText={String(detail.content)}
+            stages={stageLabels}
+            playing={demoIngestPlaying}
+            onSettled={() => setIngestDone(true)}
+          />
+        ) : (
+          <div className="rounded-[12px] border border-border bg-secondary/25 px-3 py-6 text-center text-[12px] text-muted-foreground">
+            正在接收并读取这条短信…
+          </div>
+        )
+      ) : (
+        body
+      )}
 
       {/* 日期确认弹窗（懒加载）：接管旁线已建好的识别任务，不重传文件；
           案件已由短信绑定，弹窗内不出案件选择器。写入成功后刷新日历。 */}

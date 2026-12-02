@@ -334,6 +334,32 @@ class PdfSplitJobService:
         # 自己是哪个包提交的（`PdfSplitJob.pack_message_id`），同包才允许复用。
         # 属主收敛仍然保留——它管的是「跨账号」，包过滤管的是「跨材料包」，两件事。
         latest = queryset.order_by("-created_at").first()
+
+        # 演示库专用的第二跳：带包过滤没命中时，退回「文件名 + 页数」再找一次。
+        #
+        # 为什么只在 *_demo 库做：生产库里这一跳正是 2026-11-26 补包维度时要根治的
+        # 「两个包各有一份同名同页数的文件，A 包的识别结果被交给 B 包」。演示库要的
+        # 恰恰相反——现场会**真上传**同一份 45 页扫描件（新包、无任务），如果只认包，
+        # 点「自动分段」就得重跑几分钟模型，第 1 幕当场开天窗。
+        # 所以这里用库名做闸门：演示库允许跨包复用，其余库行为一格不动。
+        if latest is None and pack_message_id is not None:
+            from django.db import connection
+
+            db_name = str(connection.settings_dict.get("NAME") or "")
+            if db_name.endswith("_demo"):
+                fallback = PdfSplitJob.objects.filter(
+                    source_original_name__in=_source_name_variants(source_name),
+                    status__in=(PdfSplitJobStatus.REVIEW_REQUIRED, PdfSplitJobStatus.COMPLETED),
+                )
+                if total_pages is not None:
+                    fallback = fallback.filter(total_pages=total_pages)
+                # 优先**已完成**的任务：演示库里同一份文件可能既有彩排时留下的
+                # `review_required` 半成品（少几段），也有预跑好的 completed（33 段）。
+                # 直接取最新会把半成品端上桌——现场看到的分段数与台词对不上。
+                latest = fallback.filter(status=PdfSplitJobStatus.COMPLETED).order_by("-created_at").first()
+                if latest is None:
+                    latest = fallback.order_by("-created_at").first()
+
         if latest is None or user is None:
             return None
         if latest.created_by_id == getattr(user, "id", None):

@@ -150,7 +150,17 @@ def rebuild_confirmed_segments_md(storage: PdfSplitStorage, normalized: list[dic
     from apps.pdf_splitting.services.split import table_geometry_switches, two_stage
 
     raw_pages = two_stage.load_pages(storage)
-    bbox_backend = str(two_stage.load_extract_summary(storage).get("ocr_provider") or "")
+    # 摘要缺失时退回任务上锁定的平台（单任务入口不落摘要，否则确认完就丢框）
+    summary = two_stage.load_extract_summary(storage)
+    locked = ""
+    job_id = getattr(storage, "job_id", None)
+    if job_id:
+        from apps.pdf_splitting.models import PdfSplitJob
+
+        locked = str(PdfSplitJob.objects.filter(id=job_id).values_list("cloud_backend", flat=True).first() or "")
+    bbox_backend = str(summary.get("ocr_provider") or "").strip().lower()
+    if not bbox_backend or bbox_backend == "auto":
+        bbox_backend = locked.strip().lower() if locked and locked != "auto" else bbox_backend
     previous = _read_segments_md_entries(storage.segments_md_path)
     geometry = two_stage.load_table_geometry(storage)
     return build_confirmed_segments_md(

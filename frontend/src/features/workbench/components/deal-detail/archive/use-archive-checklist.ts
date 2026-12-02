@@ -15,6 +15,11 @@ import {
   moveArchiveMaterial,
   openArchiveInOA,
   reorderArchiveMaterials,
+  detectSupervisionCard,
+  exportArchiveRulesCode,
+  generateArchiveItemDoc,
+  generateWorkLogContent,
+  resetAndResyncCaseMaterials,
   scaleArchiveToA4,
   syncCaseMaterials,
   toggleCompactArchive,
@@ -132,6 +137,8 @@ export function useArchiveActions(contractId: number) {
           const n = r.generated_docs?.length ?? 0
           // 部分失败不能吞：`success=true` 也可能是「生成了 5 份、2 份报错」
           if (r.errors?.length) return `已生成 ${n} 份，另有 ${r.errors.length} 份失败：${r.errors[0]}`
+          // 「生成了但不完整」同样不能吞：案卷材料缺文件时卷宗是残的
+          if (r.warnings?.length) return `已生成 ${n} 份，但卷宗不完整：${r.warnings[0]}`
           return `已生成 ${n} 份归档文书`
         },
         '生成归档文件夹失败',
@@ -144,6 +151,61 @@ export function useArchiveActions(contractId: number) {
           return r.message || `同步完成，${r.synced_count} 个文件`
         },
         '同步案件材料失败',
+      ),
+    /** 单项生成：某一模板项单独重出一份（整批「生成归档文件夹」之外的粒度） */
+    generateItem: (itemCode: string, itemName: string) =>
+      run(
+        `generate:${itemCode}`,
+        async () => {
+          const r = await generateArchiveItemDoc(contractId, itemCode)
+          if (!r.success) throw new Error(r.error || '生成失败')
+          return `已重新生成「${itemName}」`
+        },
+        '生成归档文书失败',
+      ),
+    /**
+     * 生成「律师办案工作日记」正文（落成替换词覆盖）。
+     * 后端只允许常法顾问合同，前置条件不满足时给 400 原话，这里直接上屏。
+     */
+    generateWorkLog: () =>
+      run(
+        'work-log',
+        async () => {
+          const r = await generateWorkLogContent(contractId)
+          return r.is_real ? '已用本案真实日志生成工作日记内容' : '已按服务期生成工作日记内容'
+        },
+        '生成工作日记内容失败',
+      ),
+    /** 把学到的分类规则导出成数据文件（全局动作，仅管理员） */
+    exportRules: () =>
+      run(
+        'export-rules',
+        async () => {
+          const r = await exportArchiveRulesCode()
+          return r.message || `已导出 ${r.rule_count} 条规则`
+        },
+        '导出分类规则失败',
+      ),
+    /** 重置并重新同步：清掉按案件材料同步的旧条目后整批重建 */
+    resetResync: () =>
+      run(
+        'reset-resync',
+        async () => {
+          const r = await resetAndResyncCaseMaterials(contractId)
+          return r.message || `重置并重新同步完成，${r.synced_count} 个文件`
+        },
+        '重置并重新同步失败',
+      ),
+    /** 监督卡检测：认出合同 PDF 末页那张卡并归入必填项 */
+    detectSupervisionCard: () =>
+      run(
+        'detect-card',
+        async () => {
+          const r = await detectSupervisionCard(contractId)
+          if (!r.found) throw new Error(r.error || '没在合同文件里找到办案质量监督卡')
+          return r.page_number ? `已识别监督卡（第 ${r.page_number} 页）` : '已识别监督卡'
+        },
+        '监督卡检测失败',
       ),
     scaleToA4: () =>
       run(

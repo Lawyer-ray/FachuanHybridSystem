@@ -85,7 +85,7 @@ export type { ServiceItem } from './components/deal-detail/ServiceItemStream'
  * 整个详情页拖进首屏 barrel；用 lazy 包装后各占独立 chunk，演示页（本身 lazy）
  * 首次渲染时按需拉取，首屏零增量。`ui` 是 223 行的纯样式原语，静态导出无重依赖。
  */
-export { ActionButton, Card, Chip, KV, Pill, RailSection, StateDot } from './components/deal-detail/ui'
+export { ActionButton, Card, CaseNo, KV, Pill, RailSection, StateDot } from './components/deal-detail/ui'
 
 /**
  * 开票触发（`lib/invoice-oa-open.ts`）与首页「待认领发票」行的「去开票」要用的原语/端点。

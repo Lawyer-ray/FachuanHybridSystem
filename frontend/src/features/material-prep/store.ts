@@ -55,9 +55,9 @@ function resetState(over: Partial<ReaderState>): Partial<ReaderState> {
     pickInfo: -1,
     zoom: 1,
     cols: 1,
-    // 换包/关闭先复位成不计费的默认值；open 拿到草稿后再按包覆盖（recognitionOf）。
+    // 换包/关闭先复位成默认值；open 拿到草稿后再按包覆盖（recognitionOf）。
     // 成本选择不跨材料包继承——双引擎意味着同一份 PDF 付两次云端费用。
-    layoutMode: 'fast_text',
+    layoutMode: 'layout',
     cloudSelection: [],
     segmentStrategy: 'batch',
     judgeOn: true,
@@ -75,14 +75,15 @@ function resetState(over: Partial<ReaderState>): Partial<ReaderState> {
 /**
  * 草稿里的按包识别选择 → 会话态。
  *
- * 存量草稿没有 recognition 键时回到「仅文本层 + 自动容灾」，**不**套用新建包的
- * 双引擎默认：老包突然开始双倍计费是用户没同意过的变更。
+ * 存量草稿没有 recognition 键时回到「补版面 + 自动容灾」，**不**套用新建包的
+ * 双引擎默认：老包突然开始双倍计费是用户没同意过的变更（版面策略不在此列——
+ * 它是默认值本身，补版面见 constants.defaultRecognition 的说明）。
  */
 function recognitionOf(
   d: DraftState,
 ): Pick<ReaderState, 'layoutMode' | 'cloudSelection' | 'segmentStrategy' | 'judgeOn'> {
   return {
-    layoutMode: d.recognition?.layoutMode ?? 'fast_text',
+    layoutMode: d.recognition?.layoutMode ?? 'layout',
     cloudSelection: normalizeCloudSelection(d.recognition?.engines ?? []),
     segmentStrategy: normalizeSegmentStrategy(d.recognition?.segmentStrategy),
     judgeOn: d.recognition?.judge ?? true,
@@ -99,7 +100,7 @@ export const useReader = create<ReaderState>((set, get) => ({
   pickInfo: -1,
   zoom: 1,
   cols: 1,
-  layoutMode: 'fast_text',
+  layoutMode: 'layout',
   cloudSelection: [],
   segmentStrategy: 'batch',
   judgeOn: true,

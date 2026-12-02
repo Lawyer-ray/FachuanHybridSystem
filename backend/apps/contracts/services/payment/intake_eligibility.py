@@ -28,14 +28,22 @@
 
 候选要遍历上百份合同，逐份访问 ``payments`` 会打出 N+1。本模块统一用一次
 ``annotate(Sum)`` 把 ``paid_total`` 挂到 QuerySet 上，调用方直接读注解字段。
+
+## 本模块还持有「匹配输入的数据指纹」
+
+``evidence_fingerprint()`` 让「已存快照是否过期」可以机械判定（快照里存当时的
+指纹，读接口比对当前指纹）。它和资格规则共用同一批表，所以放在同一模块，
+避免第二份「哪些数据会影响匹配」的口径。
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from django.db.models import DecimalField, Exists, F, OuterRef, Q, QuerySet, Sum, Value
+from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
 
 if TYPE_CHECKING:
@@ -96,6 +104,92 @@ def _case_scope_conditions() -> tuple[Exists, Exists]:
 
 def _archived_or_unsigned_q() -> Q:
     return Q(status="archived") | Q(status="unsigned")
+
+
+# ── 数据指纹：判断「已存的匹配快照是否已过期」 ──────────────────────
+#
+# 为什么需要（2026-12-02 真实事故）：``match_snapshot`` 是**扫描当时**算出来的快照。
+# 用户在扫描之后把某项目的律师费从 10000 改成 9000（正好等于到账额），正确项目本该
+# 排第一，可首页卡片仍摆着改之前算出的另一个项目，用户的第一个问题就是
+# 「为什么没有找到那个项目」。匹配器本身没错——错在结论被冻在旧数据上。
+#
+# 指纹只做**变更检测**，不解释变更内容：只要有任何可能影响候选集合或排序的数据动了，
+# 它就必须变。宁可多算一次（一次全量打分约 0.1s，109 份合格合同实测），
+# 也不能漏算——漏算的形态是「用户看到过期结论且系统没有任何提示」。
+#
+# 特别注意 ``QuerySet.update()``：它**不触发** ``auto_now``，所以 ``updated_at`` 看不
+# 出这类改动。实测踩点：admin 的「标记为已结案」正是批量 ``update(status=...)``。
+# 因此状态类字段必须单独计数（``closed`` / ``archived``），不能只靠 ``updated_at``。
+
+
+def _contract_fingerprint_parts() -> list[Any]:
+    from apps.contracts.models import Contract, ContractParty
+
+    parts: list[Any] = []
+    parts.append(
+        sorted(
+            Contract.objects.aggregate(
+                n=Count("id"),
+                mx=Max("updated_at"),
+                active=Count("id", filter=Q(status="active")),
+                archived=Count("id", filter=Q(status="archived")),
+                fixed_sum=Sum("fixed_amount"),
+            ).items()
+        )
+    )
+    # 当事人：没有时间戳字段，用 id 上界 + 条数（新增/删除/重挂都会变）
+    parts.append(sorted(ContractParty.objects.aggregate(n=Count("id"), mx=Max("id")).items()))
+    return parts
+
+
+def _payment_fingerprint_parts() -> list[Any]:
+    from apps.contracts.models import ContractPayment
+
+    return sorted(
+        ContractPayment.objects.aggregate(n=Count("id"), mx=Max("updated_at"), amount_sum=Sum("amount")).items()
+    )
+
+
+def _case_fingerprint_parts() -> list[Any]:
+    from apps.cases.models import Case
+
+    return sorted(
+        Case.objects.aggregate(
+            n=Count("id"),
+            mx=Max("updated_at"),
+            active=Count("id", filter=Q(status="active")),
+            closed=Count("id", filter=Q(status="closed")),
+        ).items()
+    )
+
+
+def _client_fingerprint_parts() -> list[Any]:
+    """客户改名会改变「付款人命中委托人」的结论，必须计入。"""
+    from apps.client.models import Client
+
+    return sorted(Client.objects.aggregate(n=Count("id"), mx=Max("updated_at")).items())
+
+
+def evidence_fingerprint() -> str:
+    """匹配输入的数据指纹（十六进制串）。
+
+    消费方：
+
+    1. 匹配器把当时的指纹写进 ``match_snapshot['evidence_fingerprint']``；
+    2. 首页 / 详情读接口拿当前指纹与快照里的比对，不一致就重算
+       （见 ``intake_service.refresh_stale_intakes``）。
+
+    用 ``sha256`` 而不是直接存字典：快照是 JSON 字段，短串更好比对、也不会因为
+    字典序列化顺序（``datetime`` 格式差异）误报。
+    """
+    payload = [
+        _contract_fingerprint_parts(),
+        _payment_fingerprint_parts(),
+        _case_fingerprint_parts(),
+        _client_fingerprint_parts(),
+    ]
+    raw = json.dumps(payload, default=str, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 def eligible_contract_qs(*, include_expired: bool = True, exclude_fully_paid: bool = True) -> QuerySet[Contract]:

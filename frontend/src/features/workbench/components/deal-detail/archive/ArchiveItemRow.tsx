@@ -4,7 +4,9 @@ import {
   ClipboardList,
   Download,
   Eye,
+  FileSignature,
   Loader2,
+  RefreshCw,
   ScanSearch,
   Upload,
   Zap,
@@ -34,6 +36,9 @@ export function ArchiveItemRow({
   index,
   item,
   busy,
+  onDetectCard,
+  onGenerateDoc,
+  onGenerateWorkLog,
   onPickUpload,
   onPreviewMaterial,
   onRequestDeleteMaterial,
@@ -44,6 +49,12 @@ export function ArchiveItemRow({
   item: ArchiveChecklistItem
   /** 当前正在跑的按钮 key（`upload:<code>` / `delete:<id>`），用来转圈与禁用 */
   busy: string | null
+  /** 监督卡项：从合同 PDF 里认出那一页（admin 的「检测监督卡」） */
+  onDetectCard?: () => void
+  /** 模板项：单独重出这一份（admin 行内的「生成」） */
+  onGenerateDoc?: () => void
+  /** 律师办案工作日记：生成正文并落成替换词覆盖（仅常法顾问合同） */
+  onGenerateWorkLog?: () => void
   onPickUpload: (itemCode: string) => void
   onPreviewMaterial: (m: ArchiveMaterial) => void
   onRequestDeleteMaterial: (m: ArchiveMaterial) => void
@@ -113,6 +124,17 @@ export function ArchiveItemRow({
         <span className="flex flex-none items-center gap-0.5">
           {isTemplate ? (
             <>
+              {/* 工作日记的正文不是模板套出来的（要从日志/服务期生成），给它单独一个入口 */}
+              {item.template === 'lawyer_work_log' && onGenerateWorkLog && (
+                <IconButton title="生成律师办案工作日记正文（落成替换词，仅常法顾问合同）" onClick={onGenerateWorkLog}>
+                  <FileSignature className="size-[12px]" />
+                </IconButton>
+              )}
+              {onGenerateDoc && (
+                <IconButton title="单独重新生成这一份归档文书" onClick={onGenerateDoc}>
+                  <RefreshCw className="size-[12px]" />
+                </IconButton>
+              )}
               {/* 模板项还没生成文件，能「预览」的是模板的**替换词**（占位符 → 值） */}
               <IconButton title="预览替换词（看模板里的占位符会填成什么）" onClick={() => onPreviewTemplate(item)}>
                 <Eye className="size-[12px]" />
@@ -123,6 +145,11 @@ export function ArchiveItemRow({
             </>
           ) : (
             <>
+              {item.auto_detect === 'supervision_card' && onDetectCard && (
+                <IconButton title="从合同文件里检测办案质量监督卡（自动认页并归入本项）" onClick={onDetectCard}>
+                  <ScanSearch className="size-[12px]" />
+                </IconButton>
+              )}
               <IconButton title={uploading ? '上传中…' : '上传文件到这一项'} onClick={() => onPickUpload(item.code)}>
                 {uploading ? <Loader2 className="size-[12px] animate-spin" /> : <Upload className="size-[12px]" />}
               </IconButton>
@@ -165,7 +192,7 @@ function StatusBadge({ item }: { item: ArchiveChecklistItem }) {
   }
   if (item.auto_detect === 'supervision_card') {
     return (
-      <span className={cn(base, 'border-border bg-secondary text-muted-foreground')} title="可从监督卡自动识别（在后台执行）">
+      <span className={cn(base, 'border-border bg-secondary text-muted-foreground')} title="可从监督卡自动识别（点右侧扫描图标）">
         <ScanSearch className="size-[9px]" aria-hidden />
       </span>
     )
