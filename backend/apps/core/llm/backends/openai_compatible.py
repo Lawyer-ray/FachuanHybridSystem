@@ -7,7 +7,7 @@ import inspect
 import logging
 import time
 from collections.abc import AsyncIterator, Iterator
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import httpx2 as httpx
 import openai
@@ -616,7 +616,9 @@ class OpenAICompatibleBackend:
                     # 备选模型也按同一判定：不可重试（400 / 429 / 鉴权）立即抛，不把整条链打完。
                     if not gateway_profile.is_retryable(candidate_error):
                         raise
-                    last_error = candidate_error
+                    # RETRYABLE_EXCEPTIONS 都是 Exception 子类，但 `except <tuple>` 把捕获变量
+                    # 推成 BaseException；显式收窄，避免 last_error 的声明类型被穿透。
+                    last_error = cast("Exception", candidate_error)
                     continue
             # 链走完仍无结果：抛**最后一个**候选的真实错误。原来的裸 `raise` 到这里已经没有
             # 活动异常，会变成 `RuntimeError: No active exception to re-raise`，把 5xx/超时的
@@ -757,7 +759,9 @@ class OpenAICompatibleBackend:
                 except gateway_profile.RETRYABLE_EXCEPTIONS as candidate_error:
                     if not gateway_profile.is_retryable(candidate_error):
                         raise
-                    last_error = candidate_error
+                    # RETRYABLE_EXCEPTIONS 都是 Exception 子类，但 `except <tuple>` 把捕获变量
+                    # 推成 BaseException；显式收窄，避免 last_error 的声明类型被穿透。
+                    last_error = cast("Exception", candidate_error)
                     continue
             # 同 `chat()`：链走完必须抛最后一个候选的真实错误，而不是裸 `raise`
             # （那会变成 `RuntimeError: No active exception to re-raise`）。
