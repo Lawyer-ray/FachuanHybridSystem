@@ -38,6 +38,7 @@ from typing import Any
 import psycopg
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
+from psycopg import sql
 from psycopg.rows import dict_row
 
 DEMO_DB_SUFFIX = "_demo"
@@ -113,13 +114,20 @@ def _fetch_source_config(params: dict[str, Any]) -> tuple[list[dict[str, Any]], 
         # 服务端级只读：即使后续误加了写语句也会被 PostgreSQL 拒绝。
         conn.read_only = True
         with conn.cursor(row_factory=dict_row) as cursor:
+            # 列名用 `sql.Identifier` 组合、不拼字符串：bandit B608 分不清「常量列名」与
+            # 「用户输入」，而这些语句确实在给 SQL 做字符串插值——用驱动自带的标识符
+            # 引用既消除告警，也让「列名不是参数」这件事在类型上就成立。
             cursor.execute(
-                f"SELECT {', '.join(LLM_PROVIDER_FIELDS)} FROM core_llmprovider ORDER BY name",
+                sql.SQL("SELECT {cols} FROM core_llmprovider ORDER BY name").format(
+                    cols=sql.SQL(", ").join(sql.Identifier(field) for field in LLM_PROVIDER_FIELDS)
+                )
             )
             providers = list(cursor.fetchall())
 
             cursor.execute(
-                f"SELECT {', '.join(SYSTEM_CONFIG_FIELDS)} FROM core_systemconfig WHERE key = ANY(%s) ORDER BY key",
+                sql.SQL("SELECT {cols} FROM core_systemconfig WHERE key = ANY(%s) ORDER BY key").format(
+                    cols=sql.SQL(", ").join(sql.Identifier(field) for field in SYSTEM_CONFIG_FIELDS)
+                ),
                 (list(SYSTEM_CONFIG_KEYS),),
             )
             configs = list(cursor.fetchall())
@@ -136,11 +144,12 @@ def _write_raw_api_keys(model: Any, name: str, api_keys: str) -> None:
     field = model._meta.get_field("api_keys")
     if api_keys and not api_keys.startswith(field.prefix):
         raise CommandError(f"源库 {name} 的 api_keys 不是 {field.prefix} 密文，拒绝明文落库")
-    quoted_table = connection.ops.quote_name(model._meta.db_table)
-    quoted_column = connection.ops.quote_name("api_keys")
     with connection.cursor() as cursor:
         cursor.execute(
-            f"UPDATE {quoted_table} SET {quoted_column} = %s WHERE name = %s",
+            sql.SQL("UPDATE {tbl} SET {col} = %s WHERE name = %s").format(
+                tbl=sql.Identifier(model._meta.db_table),
+                col=sql.Identifier("api_keys"),
+            ),
             [api_keys, name],
         )
 

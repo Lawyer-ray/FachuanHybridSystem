@@ -41,6 +41,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 from django.utils import timezone
+from psycopg import sql
 
 from apps.contracts.management.commands._demo_litigation_extra import ensure_pdf_file
 from apps.contracts.management.commands.seed_demo_litigation import DEFENDANT_NAME, DEMO_CASE_NUMBER, PLAINTIFF_NAME
@@ -282,7 +283,13 @@ class Command(BaseCommand):
                 if (table, column) not in existing:
                     continue
                 is_json = column in ("document_file_paths", "attachments_meta")
-                cursor.execute(f'SELECT id, "{column}"::text AS raw FROM "{table}"')
+                # 表名/列名走 `sql.Identifier` 而非字符串拼接：bandit B608 不区分
+                # 「常量名」与「用户输入」，这里本身也确实在做 SQL 插值。
+                cursor.execute(
+                    sql.SQL("SELECT id, {col}::text AS raw FROM {tbl}").format(
+                        col=sql.Identifier(column), tbl=sql.Identifier(table)
+                    )
+                )
                 for row_id, raw in cursor.fetchall():
                     if not raw:
                         continue
@@ -293,9 +300,11 @@ class Command(BaseCommand):
                         continue
                     # jsonb 列要显式 cast：直接给字符串会被当成 JSON 文本解析而报错
                     cursor.execute(
-                        f'UPDATE "{table}" SET "{column}" = %s::jsonb WHERE id = %s'
-                        if is_json
-                        else f'UPDATE "{table}" SET "{column}" = %s WHERE id = %s',
+                        (
+                            sql.SQL("UPDATE {tbl} SET {col} = %s::jsonb WHERE id = %s")
+                            if is_json
+                            else sql.SQL("UPDATE {tbl} SET {col} = %s WHERE id = %s")
+                        ).format(tbl=sql.Identifier(table), col=sql.Identifier(column)),
                         [fixed, row_id],
                     )
                     changed += cursor.rowcount
@@ -315,10 +324,10 @@ class Command(BaseCommand):
         if sms is None:
             raise CommandError(f"演示库没有法院短信 #{COURT_SMS_ID}，请先跑 seed_demo_match_ops")
 
-        log = (
-            CaseLog.objects.filter(content__contains="交纳诉讼费用通知书").order_by("event_date", "pk").first()
-            or CaseLog.objects.filter(case_id=sms.case_id).order_by("-event_date", "-pk").first()
-        )
+        log = CaseLog.objects.filter(content__contains="交纳诉讼费用通知书").order_by("event_date", "pk").first()
+        if log is None and sms.case_id is not None:
+            # `CourtSMS.case_id` 可空（短信可能还没挂到案上），None 直接进 filter 会被 mypy 拦
+            log = CaseLog.objects.filter(case_id=sms.case_id).order_by("-event_date", "-pk").first()
         if log is None:
             raise CommandError("演示库没有可挂的案件日志，请先跑 seed_demo_match_casefiles")
 
