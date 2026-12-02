@@ -151,9 +151,17 @@
     true,
   )
 
+  /**
+   * 回车是现场唯一要记的键：第一次回车 = 开倒计时并进入第 1 幕；
+   * 之后在应用内每按一次回车就推进一幕（那条逻辑在 DemoCountdownOverlay 里）。
+   * 空格保留为备用键（可在悬浮条上关掉），但不再是必须的。
+   */
+  function isAdvanceKey(e) {
+    return e.key === 'Enter' || ((e.code === 'Space' || e.key === ' ') && isSpaceOn())
+  }
+
   window.addEventListener('keydown', function (e) {
-    if (!isSpaceOn()) return
-    if (e.code !== 'Space' && e.key !== ' ') return
+    if (!isAdvanceKey(e)) return
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return
     e.preventDefault()
     startIfIdle()

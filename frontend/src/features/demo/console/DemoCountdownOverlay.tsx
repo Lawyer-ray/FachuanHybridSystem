@@ -21,10 +21,11 @@ import { Eye, EyeOff, Keyboard, RotateCcw, Timer } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
+import { DemoPaceSwitch } from './DemoPaceSwitch'
+import { isInsidePaceSwitch } from './demo-pace-keys'
+
 import {
   DEMO_COUNTDOWN_SECONDS,
-  DEMO_PACE_FACTOR,
-  DEMO_PACE_LABEL,
   DEMO_STATE_EVENT,
   dispatchDemoSpaceAdvance,
   getDemoMode,
@@ -33,14 +34,11 @@ import {
   isTimerHidden,
   resetTimer,
   setDemoMode,
-  setDemoPace,
   setSpaceModeEnabled,
   setTimerHidden,
   startTimerIfIdle,
   type DemoMode,
-  type DemoPace,
 } from './demo-mode'
-import { useDemoPace } from './use-demo-pace'
 
 function formatCountdown(remainingSeconds: number): string {
   const negative = remainingSeconds < 0
@@ -115,62 +113,6 @@ function triggerSpaceClickFallback(): void {
 }
 
 /** 三档的顺序按「观众感知」从慢到快排，不跟存储枚举的顺序走 */
-const DEMO_PACE_ORDER: readonly DemoPace[] = ['slow', 'normal', 'fast']
-
-/** 速度旋钮组的 DOM 标记（下面的选择器与 JSX 上的属性必须一致） */
-const PACE_SWITCH_SELECTOR = '[data-demo-pace-root="1"]'
-
-function isInsidePaceSwitch(target: EventTarget | null): boolean {
-  return target instanceof HTMLElement && target.closest(PACE_SWITCH_SELECTOR) !== null
-}
-
-/**
- * 「现场讲多快」的三档旋钮：慢放 / 正常 / 快，**只在演示栈**渲染。
- *
- * 为什么挂在这条悬浮条的 DOM 里而不是新开一层：演示栈上倒计时数字已经并进
- * `actor/ActsCapsule` 那条胶囊（见 `mergedIntoActor`），右下角那一簇就只剩胶囊本身；
- * 速度旋钮贴在胶囊正下方（胶囊 `bottom-16`，这里 `bottom-4`），视觉上仍是同一簇。
- *
- * 键盘：空格与 ←→ 是推进演示的全局快捷键（本文件的 window keydown、DemoCuebar 各有一条）。
- * 这组按钮必须是一块「键盘孤岛」：焦点在组内时把这三个键的冒泡截断，否则主持人按空格
- * 确认档位会顺手把演示推进一步；更糟的是全局那条还会 `preventDefault()`，把按钮自己的
- * 空格点击吃掉——现场表现为「档没切，反而前进了一幕」。本文件的空格监听另有
- * `isInsidePaceSwitch` 早退兜底；←→ 那条监听在 DemoCuebar 里，只能靠截断。
- */
-function DemoPaceSwitch() {
-  const pace = useDemoPace()
-  return (
-    <div
-      role="group"
-      aria-label="演示速度"
-      data-demo-pace-root="1"
-      onKeyDown={(event) => {
-        if (event.key === ' ' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-          event.stopPropagation()
-        }
-      }}
-      className="inline-flex items-center gap-0.5 rounded-full border border-border bg-card/95 p-0.5 shadow-md backdrop-blur"
-    >
-      {DEMO_PACE_ORDER.map((option) => (
-        <button
-          key={option}
-          type="button"
-          onClick={() => setDemoPace(option)}
-          aria-pressed={pace === option}
-          aria-label={`演示速度：${DEMO_PACE_LABEL[option]}`}
-          title={`演示速度 ${DEMO_PACE_LABEL[option]}（时长 ×${DEMO_PACE_FACTOR[option]}）`}
-          className={cn(
-            'rounded-full px-1.5 py-[3px] text-[10px] font-medium leading-none transition-colors duration-100',
-            pace === option ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
-          {DEMO_PACE_LABEL[option]}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 export function DemoCountdownOverlay() {
   const [startedAt, setStartedAt] = useState<number | null>(getTimerStartedAt)
   const [hidden, setHidden] = useState<boolean>(isTimerHidden)
@@ -215,6 +157,45 @@ export function DemoCountdownOverlay() {
     window.addEventListener('pointerdown', onPointerDown, true)
     return () => window.removeEventListener('pointerdown', onPointerDown, true)
   }, [startedAt])
+
+  // 回车 = 现场唯一要记的键：**第一次回车开倒计时，之后每次回车推进一幕**。
+  //
+  // 为什么只在这一处实现：控制台与遥控条都监听 `DEMO_SPACE_ADVANCE_EVENT`，
+  // 在它们各自那里再挂一次 Enter 会变成「一次回车走两步」。这里统一派发，
+  // 谁挂在页面上谁响应。
+  //
+  // 为什么 `preventDefault()`：回车在焦点按钮上会触发那个按钮（"创建项目"/"确认日期"…），
+  // 现场只想让回车推进演示，不想顺手点到别的动作。
+  // 例外：输入框里的回车归输入框（正在填案由/备注时不能被抢）。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' || event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
+      if (isInsidePaceSwitch(event.target)) return
+      // 输入框里的回车归输入框——但「被弹窗自动聚焦、还没打字」的空框例外：
+      // 第 2 幕新建项目、第 4 幕 OA 机器人面板都会自动聚焦输入框，不放开的话
+      // 回车在那两幕就"没反应"（实测卡在 step 3）。判据与空格那条同源。
+      if (isEditableElement(event.target)) {
+        if (!(event.target instanceof HTMLElement) || !isUntouchedEditable(event.target)) return
+      }
+      event.preventDefault()
+
+      if (getTimerStartedAt() === null) {
+        const ts = startTimerIfIdle(Date.now())
+        setStartedAt(ts)
+        setNowMs(ts)
+        return
+      }
+
+      const currentMode = getDemoMode()
+      if (currentMode === 'step' || currentMode === 'auto') {
+        dispatchDemoSpaceAdvance()
+      } else {
+        triggerSpaceClickFallback()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   // 空格模式：敲空格等同鼠标点击（首次启动倒计时 + 推进下一步或点击主目标）
   useEffect(() => {
@@ -368,13 +349,13 @@ export function DemoCountdownOverlay() {
           urgent ? 'text-white/85' : warn ? 'text-foreground/70' : 'text-background/55',
         )}
       >
-        {startedAt === null ? '点击/空格开始' : remaining < 0 ? '已超时' : '倒计时'}
+        {startedAt === null ? '按回车开始' : remaining < 0 ? '已超时' : '倒计时'}
       </span>
 
       <button
         type="button"
         onClick={handleToggleSpace}
-        title={spaceMode ? '空格模式已开：按空格等同鼠标点击/下一步' : '空格模式已关'}
+        title={spaceMode ? '按回车：第一次开倒计时，之后每次回车推进一幕（空格为备用）' : '按回车推进演示'}
         aria-pressed={spaceMode}
         className={cn(
           'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors',

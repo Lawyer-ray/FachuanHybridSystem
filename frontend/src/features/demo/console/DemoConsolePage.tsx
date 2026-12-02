@@ -62,6 +62,11 @@ function ConsoleInner() {
   const [ctx, setCtx] = useState<DemoContext>(DEFAULT_DEMO_CONTEXT)
   // 取不到演示上下文时**必须显式报警**：回退占位 ID 会把「进入真页面」领到空包上
   const [ctxMissing, setCtxMissing] = useState(false)
+  // 上下文是否已真正就绪（`ctx` 初值是占位（contract/case/pack = 1），不能拿它拼路由）
+  const [ctxReady, setCtxReady] = useState(false)
+  // 还没就绪就按了回车：先把目标步记下来，就绪后立刻执行——
+  // 否则「按下没反应」或更糟：用占位 id 路由到 /projects/1 打 404（实测踩到过）。
+  const pendingStepRef = useRef<number | null>(null)
   const [runningAction, setRunningAction] = useState<DemoRunAction | null>(null)
   const [runResults, setRunResults] = useState<Partial<Record<DemoRunAction, DemoRunResult>>>({})
   const [finalPdfUrl, setFinalPdfUrl] = useState<string | null>(null)
@@ -80,8 +85,12 @@ function ConsoleInner() {
     let alive = true
     void fetchDemoContext().then((data) => {
       if (!alive) return
-      if (isDemoContextReady(data)) setCtx(data)
-      else setCtxMissing(true)
+      if (isDemoContextReady(data)) {
+        setCtx(data)
+        setCtxReady(true)
+      } else {
+        setCtxMissing(true)
+      }
     })
     return () => {
       alive = false
@@ -145,6 +154,10 @@ function ConsoleInner() {
       const clamped = Math.max(0, Math.min(DEMO_STEPS.length - 1, targetIdx))
       const step = DEMO_STEPS[clamped]
       if (!step) return
+      if (!ctxReady) {
+        pendingStepRef.current = clamped
+        return
+      }
       startTimerIfIdle()
       setStepIdx(clamped)
       setDemoStepIndex(clamped)
@@ -164,8 +177,17 @@ function ConsoleInner() {
         await triggerRun(step.runAction)
       }
     },
-    [resolveUrl, triggerRun],
+    [ctxReady, resolveUrl, triggerRun],
   )
+
+  // 上下文就绪前按下的那一次回车，补执行
+  useEffect(() => {
+    if (!ctxReady) return
+    const pending = pendingStepRef.current
+    if (pending === null) return
+    pendingStepRef.current = null
+    void executeStep(pending)
+  }, [ctxReady, executeStep])
 
   const goNext = useCallback(() => {
     if (stepIdx >= DEMO_STEPS.length - 1) return
