@@ -185,11 +185,10 @@ def _loopback_download_url(raw: str) -> str | None:
     Security tab 登记过豁免；不要为了消警把它改成与常量 URL 无关的写法——那只会让这段
     代码读起来更难验证。
 
-    sink 处另有源码内抑制：`_Handler.do_POST` 里下载调用**那一行的行尾**写着
-    `# codeql[py/full-ssrf]`（单独占一行的写法 CodeQL 不认，见该处注释）。口径从 Security tab 挪进源码，
-    是因为告警行号随代码移动、dismiss 不跟代码走——同一个 sink 已换代三次
-    （#7306 → #7447 → #7459）。抑制等于让扫描对这条线永久闭嘴，所以它的保证不在扫描器
-    那边，而是由两组用例买回：`test_onlyoffice_loopback_guard.py` 把白名单四道约束
+    sink 处**没有**源码内抑制：`# codeql[py/full-ssrf]` 写上一行与写行尾都不被 CodeQL 认
+    （2026-12-02 两次实测；同一个 sink 的告警号因此一路换代 #7306 → #7447 → #7459 → #7468，
+    每次改到这一行都按新位置生成新告警）。豁免登记在 Security tab（dismissed）。
+    扫描器那边既然不能永久闭嘴，这条线的保证就只能由用例买回：`test_onlyoffice_loopback_guard.py` 把白名单四道约束
     逐条钉死（scheme 只允许 http、host 必须是回环字面量、拒 userinfo、path 必须绝对，
     另含 `::1` 方括号形态、端口缺省补 `80`、query 保留），
     `test_onlyoffice_callback_no_redirect.py` 把行为钉死（`follow_redirects is False` /
@@ -294,13 +293,14 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     # dev-only harness 豁免：target 已由 `_loopback_download_url` 收窄到回环、
                     # 且 `follow_redirects=False`。CodeQL 不认这种自定义白名单（见该函数
-                    # docstring「与 CodeQL 的关系」），故在源码内登记豁免。
+                    # docstring「与 CodeQL 的关系」）。
                     #
-                    # 抑制注释**必须贴在被报的那一行里**，不能单独占一行再往下：
-                    # 写成上一行时 CodeQL 不认（告警号因此换代三次 #7306 → #7447 → #7459）。
-                    resp = httpx.get(  # codeql[py/full-ssrf]
-                        target, timeout=60, trust_env=False, follow_redirects=False
-                    )
+                    # 这个 sink **没有源码内抑制**：`# codeql[py/full-ssrf]` 无论写上一行还是
+                    # 写行尾，CodeQL 都不认（2026-12-02 实测两次；这也是同一个 sink 的告警号
+                    # 一路换代 #7306 → #7447 → #7459 → #7468 的原因——每次改到这一行都会
+                    # 按新位置生成一条新告警）。豁免只登记在 Security tab（dismissed，理由
+                    # 与保证写在那里），不要为了消警改写这段——那只会让回环守卫更难验证。
+                    resp = httpx.get(target, timeout=60, trust_env=False, follow_redirects=False)
                     if resp.is_redirect:
                         print(
                             f"[callback] 拒绝跟随重定向（需人工确认是否放宽）: {resp.headers.get('location')}",
