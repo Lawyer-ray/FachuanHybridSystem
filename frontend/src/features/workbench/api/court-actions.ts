@@ -1,7 +1,4 @@
-import { toast } from 'sonner'
-
 import { createApiClient } from '@/lib/api'
-import { errMessage } from '@/lib/errors'
 
 /**
  * 项目页「办理」里**要开浏览器跑**的那三个动作（一张网立案 / 申请担保 / OA 立案）的接口层。
@@ -9,6 +6,8 @@ import { errMessage } from '@/lib/errors'
  * 归档不在这里：它是项目级、且是「清单 + 一堆材料增删」的形态，整组落在 `./archive`。
  * 文件末尾的 `syncYizhangwangCase` 是**同一条法院线**上的另一件事：立案提交完，案号与审判
  * 组织成员要等法院分案才产生，这一步从一张网把它们回填回来（同步调用，不是异步会话）。
+ * 三条 `*GuaranteeQuote` 是担保前的那一步：向各家保险公司询价 / 复用同金额的历史询价。
+ * 它们此前只有后台 Django admin 的「一张网申请担保」页在用。
  *
  * 三条共同形状（照后端实现，不要"优化"）：
  * 1. **先读 `case-info` 再动手**：法院账号有没有、目录齐不齐、OA 凭证配没配，
@@ -41,6 +40,66 @@ export interface FilingInfo {
   default_filing_engine: string | null
 }
 
+/** 一条担保公司报价（`quote_context.items[]`，只含询价成功的那些） */
+export interface GuaranteeQuoteItem {
+  id: number
+  company_name: string
+  premium: string
+  min_amount: string
+  max_amount: string
+  /** 最高可申请保全金额（元，字符串） */
+  max_apply_amount: string
+  status: string
+  error_message: string
+  /** 最低报价那家（后端算的，不在前端排序） */
+  is_recommended: boolean
+}
+
+/**
+ * 本案当前的询价上下文（`case-info` 里带回）。
+ *
+ * `null` = 还没询价 / 没填保全金额。有值时它是「**本案已绑定哪一次询价**」这件事的唯一真源：
+ * 报价条目、推荐公司、能不能重试都在这里，前端不再自己推导。
+ */
+export interface GuaranteeQuoteContext {
+  binding_id: number
+  quote_id: number
+  /** pending / running / success / partial_success / failed…（后端英文枚举） */
+  status: string
+  error_message: string
+  preserve_amount_snapshot: string
+  recommended_company: string | null
+  can_retry: boolean
+  created_at: string | null
+  finished_at: string | null
+  success_count: number
+  failed_count: number
+  total_companies: number
+  items: GuaranteeQuoteItem[]
+}
+
+/** 同保全金额的历史询价（可整条绑定过来，省一次真询价） */
+export interface GuaranteeReusableQuote {
+  quote_id: number
+  status: string
+  success_count: number
+  total_companies: number
+  created_at: string | null
+  /** 已按东八区格式化的 `YYYY-MM-DD HH:mm` */
+  created_at_display: string | null
+  preserve_amount: string
+  is_bound: boolean
+}
+
+/** 被申请人候选（案件当事人里的对方） */
+export interface GuaranteeRespondentOption {
+  party_id: number
+  name: string
+  legal_status: string
+  legal_status_display: string
+  is_our_client: boolean
+}
+
 export interface GuaranteeInfo {
   case_id: number
   case_name: string
@@ -54,6 +113,22 @@ export interface GuaranteeInfo {
   our_party_is_plaintiff_side: boolean
   insurance_company_name: string | null
   insurance_company_options: string[]
+  /** 咨询员编号（阳光财险要带，后端给默认值，允许改） */
+  consultant_code?: string
+  /** 本案已绑定的询价；`null` = 还没询价 */
+  quote_context?: GuaranteeQuoteContext | null
+  /** 同保全金额的历史询价（最多 30 条） */
+  reusable_quotes?: GuaranteeReusableQuote[]
+  /** 被申请人候选；多于 1 个时前端要让人选 */
+  respondent_options?: GuaranteeRespondentOption[]
+  plugin_available?: boolean
+}
+
+/** 询价操作（发起 / 绑定 / 重试）的回执：`quote_context` 是操作后的最新状态 */
+export interface GuaranteeQuoteOperationOut {
+  success: boolean
+  message: string
+  quote_context?: GuaranteeQuoteContext | null
 }
 
 /** 异步会话的即时回执（立案 / 担保共用） */
@@ -96,15 +171,45 @@ export async function getGuaranteeInfo(caseId: number): Promise<GuaranteeInfo> {
 export async function startGuarantee(input: {
   caseId: number
   insuranceCompanyName?: string | null
+  /** 咨询员编号（阳光财险要带；留空由后端取默认） */
+  consultantCode?: string | null
+  /** 被申请人：不传 = 全选（后端语义「None 即全部」）；只传 >1 个时才需要显式给 */
+  selectedRespondentIds?: number[] | null
 }): Promise<CourtSessionOut> {
   return courtGuaranteeApi
     .post('execute', {
       json: {
         case_id: input.caseId,
         ...(input.insuranceCompanyName ? { insurance_company_name: input.insuranceCompanyName } : {}),
+        ...(input.consultantCode ? { consultant_code: input.consultantCode } : {}),
+        ...(input.selectedRespondentIds ? { selected_respondent_ids: input.selectedRespondentIds } : {}),
       },
     })
     .json<CourtSessionOut>()
+}
+
+/**
+ * 发起财产保全询价（幂等：同保全金额已有可用询价时后端直接复用，不重复外呼）。
+ *
+ * 这是后台 Django admin「一张网申请担保」页里那个「发起询价」的同一个端点——
+ * 以前只有 admin 能用，律师在项目页要报价就得绕去后台。
+ */
+export async function ensureGuaranteeQuote(caseId: number): Promise<GuaranteeQuoteOperationOut> {
+  return courtGuaranteeApi.post('quote/ensure', { json: { case_id: caseId } }).json<GuaranteeQuoteOperationOut>()
+}
+
+/** 把一条**同保全金额的历史询价**绑到本案（不重新外呼，几十秒省下来） */
+export async function bindGuaranteeQuote(caseId: number, quoteId: number): Promise<GuaranteeQuoteOperationOut> {
+  return courtGuaranteeApi
+    .post(`quote/${quoteId}/bind`, { json: { case_id: caseId } })
+    .json<GuaranteeQuoteOperationOut>()
+}
+
+/** 重试失败/部分成功的询价（后端只允许这两种状态重试，其余会 400） */
+export async function retryGuaranteeQuote(caseId: number, quoteId: number): Promise<GuaranteeQuoteOperationOut> {
+  return courtGuaranteeApi
+    .post(`quote/${quoteId}/retry`, { json: { case_id: caseId } })
+    .json<GuaranteeQuoteOperationOut>()
 }
 
 export async function getGuaranteeSession(sessionId: number): Promise<CourtSessionOut> {
@@ -178,35 +283,4 @@ export interface SyncYizhangwangOut {
  */
 export async function syncYizhangwangCase(caseId: number): Promise<SyncYizhangwangOut> {
   return casesApi.post(`cases/${caseId}/sync-yizhangwang`).json<SyncYizhangwangOut>()
-}
-
-/** 路由未注册（插件缺失）时 Django 回的是 HTML 错误页，别把 `<!doctype …>` 贴给律师 */
-function readableError(e: unknown, fallback: string): string {
-  const text = errMessage(e, fallback)
-  return text.trimStart().startsWith('<') ? fallback : text
-}
-
-/**
- * 法院两步（立案 / 同步案号）**点下去之后统一做什么**：回执上屏 + 通知页面重取。
- *
- * 为什么回执口径不写在按钮里：案件卡上的这两个入口与本文件其它动作同一套纪律 ——「后端原话
- * 就是给律师看的那句话」（文件头第 3 条），而两步的回包**不同形**：
- * 1. **立案的失败也是 HTTP 200**：缺一张网凭证 / 未设管辖法院时后端把原话放在
- *    `success:false` 的 `message` 里（`court-filing/execute` 的既有契约），判据是 `success`；
- * 2. **同步的失败是抛出来的**：503 插件缺失 / 400 一张网侧失败，经 `errMessage` 取原话；
- * 3. 成功后必须 `onDone()`（重取合同 + 案件）：案号与审判组织成员是后端回填的，不重取界面不变。
- */
-export function runCourtStep(
-  step: () => Promise<{ success?: boolean; message?: string | null }>,
-  fallback: string,
-  onDone?: () => void,
-): void {
-  void step()
-    .then((r) => {
-      const text = r.message || fallback
-      if (r.success === false) return toast.error(text)
-      toast.success(text)
-      onDone?.()
-    })
-    .catch((e) => toast.error(readableError(e, fallback)))
 }

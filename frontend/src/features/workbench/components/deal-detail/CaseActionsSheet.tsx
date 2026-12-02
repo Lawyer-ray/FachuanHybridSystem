@@ -6,6 +6,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTit
 import { cn } from '@/lib/utils'
 
 import { getOaFilingSession, listOaFilingConfigs, startOaFiling } from '../../api'
+import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { ArchiveSummaryCard } from './archive/ArchiveSummaryCard'
 import { useArchiveChecklist } from './archive/use-archive-checklist'
 import { CaseDocumentsGroup } from './CaseDocumentsGroup'
@@ -22,8 +23,8 @@ import { statusLabel, useActionSession, type ActionRun } from './use-action-sess
  *
  * | 从哪进 | 作用域 | 抽屉里有什么 |
  * | --- | --- | --- |
- * | 案件卡「办理」（`caseId` 有值） | **本案级** | 到法院立案 / 申请担保 / 生成所函 / 申请用印 |
- * | 页头「项目办理」（`caseId=null`） | **项目级** | 建议下一步 + 建卷/归档里程碑 + OA 建卷·开票·归档页 + 归档摘要 |
+ * | 案件卡「办理」（`caseId` 有值） | **本案级** | 一张网立案 / 申请担保（含询价）/ 同步一张网案号 / 所函与用印 |
+ * | 页头「项目办理」（`caseId=null`） | **项目级** | 建议下一步 + 建卷/归档里程碑 + OA 建卷·同步 OA 案号·开票·归档页 + 归档摘要 |
  *
  * ═══ 为什么本案级只有两排动作行，没有里程碑也没有「建议下一步」═══
  * 立案与同步案号的入口**已经在案件卡上**（卡片右上两个按钮 + 案号 chips + 在办/已结），
@@ -84,7 +85,7 @@ export function CaseActionsSheet({
 
   /** OA 配置只有项目级（建卷）用；本案级不读，就少发一个请求 */
   const oaQ = useQuery({
-    queryKey: ['workbench', 'oa-filing-configs'],
+    queryKey: workbenchKeys.oaFilingConfigs,
     queryFn: listOaFilingConfigs,
     enabled: open && !hasCase,
     staleTime: 10 * 60_000,
@@ -171,6 +172,7 @@ export function CaseActionsSheet({
                 caseLabel={caseLabel}
                 run={run}
                 statusOf={statusOf}
+                onDone={onChanged}
                 focus={demoSection === 'court'}
               />
               <CaseDocumentsGroup caseId={caseId} caseLabel={caseLabel} />
@@ -220,7 +222,7 @@ export function CaseActionsSheet({
                 <span className="min-w-0 flex-1">
                   <span className="block text-[12.5px] leading-[1.5] font-[620]">按需办理</span>
                   <span className="mt-[1px] block text-[11px] leading-[1.5] text-muted-foreground">
-                    重跑建卷 · 导入案号 · 申请开票 · OA 归档页
+                    重跑建卷 · 同步 OA 案号 · 申请开票 · OA 归档页
                   </span>
                 </span>
                 <ChevronDown className={cn('size-4 flex-none text-muted-foreground transition-transform', toolsOpen && 'rotate-180')} aria-hidden />
@@ -233,6 +235,7 @@ export function CaseActionsSheet({
                   oaPending={oaQ.isPending}
                   oaError={oaQ.isError}
                   invoicedAmount={invoicedAmount}
+                  oaCaseNumber={oaCaseNumber}
                   oaUrl={oaUrl}
                   oaGuid={oaGuid}
                   oaRun={statusOf('oa')}

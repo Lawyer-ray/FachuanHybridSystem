@@ -2,14 +2,15 @@
 /**
  * 「办理」抽屉：**一个入口、两个互斥的作用域**。
  *
- * 钉住五条（都是这次改动的判据）：
- * 1. 从**案件卡**打开 → 只摆本案级（立案 / 同步案号 / 担保 / 所函用印）；
- *    「在律所 OA 建卷」「结案归档」「申请开票」是合同级的一次性动作，**一个都不许出现**
+ * 钉住六条（都是这几轮改动的判据）：
+ * 1. 从**案件卡**打开 → 只摆本案级（一张网立案 / 申请担保 / 同步一张网案号 / 所函用印）；
+ *    「在律所 OA 建卷」「结案归档」「申请开票」「同步 OA 案号」是合同级的，**一个都不许出现**
  *    （摆出来读起来就是「二审还要再建一次卷、再开一次票」）。
- * 2. 本案级不叠「建议下一步」卡：只剩一件一次性动作，一条里程碑就够。
- * 3. 从**页头**打开（`caseId=null`）→ 只有项目级：OA 建卷 / 开票 / 归档，没有立案。
- * 4. 「按需办理」默认折叠——低频动作不占常驻空间，展开后仍然全都在。
- * 5. 归档清单本体在工作台，抽屉里只留进度与「确认归档」（明细不在这里）。
+ * 2. 两个案号来源各说各的：本案级叫「同步一张网案号」，项目级叫「同步 OA 案号」。
+ * 3. 立案与同步案号**不在案件卡上**重复出现（卡片只留「办理」一个入口）。
+ * 4. 申请担保走弹窗：询价（发起 / 绑定历史 / 选用报价）+ 被申请人 + 保险公司，最后提交。
+ * 5. 从**页头**打开（`caseId=null`）→ 只有项目级，没有立案。
+ * 6. 「按需办理」默认折叠；归档清单本体在工作台，抽屉里只留进度与「确认归档」。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -29,6 +30,10 @@ const api = vi.hoisted(() => ({
   getOaFilingSession: vi.fn(),
   openInvoiceInOA: vi.fn(),
   openStampInOA: vi.fn(),
+  // 询价三件（发起 / 绑定历史 / 重试）
+  ensureGuaranteeQuote: vi.fn(),
+  bindGuaranteeQuote: vi.fn(),
+  retryGuaranteeQuote: vi.fn(),
   // 归档工作台里的动作（抽屉不展开时不该被调用）
   generateArchiveFolder: vi.fn(),
   syncCaseMaterials: vi.fn(),
@@ -73,6 +78,47 @@ const FILING = {
   default_filing_engine: 'api',
 }
 
+/** 担保信息：已绑过一次成功的询价（两家报价，平安最低=推荐），一个被申请人 */
+const GUARANTEE = {
+  case_id: 488,
+  case_name: '某案',
+  court_name: '佛山市顺德区人民法院',
+  cause_of_action: '买卖合同纠纷',
+  preserve_amount: '1000000.00',
+  preserve_category: '诉前保全',
+  has_case_number: false,
+  has_court_credential: true,
+  our_party_is_plaintiff_side: true,
+  insurance_company_name: '阳光财产保险股份有限公司',
+  insurance_company_options: ['阳光财产保险股份有限公司', '中国平安财产保险股份有限公司'],
+  consultant_code: '',
+  quote_context: {
+    binding_id: 1,
+    quote_id: 9,
+    status: 'success',
+    error_message: '',
+    preserve_amount_snapshot: '1000000.00',
+    recommended_company: '中国平安财产保险股份有限公司',
+    can_retry: false,
+    created_at: null,
+    finished_at: null,
+    success_count: 2,
+    failed_count: 0,
+    total_companies: 2,
+    items: [
+      { id: 1, company_name: '中国平安财产保险股份有限公司', premium: '500', min_amount: '500', max_amount: '800', max_apply_amount: '100000000', status: 'success', error_message: '', is_recommended: true },
+      { id: 2, company_name: '阳光财产保险股份有限公司', premium: '600', min_amount: '600', max_amount: '900', max_apply_amount: '100000000', status: 'success', error_message: '', is_recommended: false },
+    ],
+  },
+  reusable_quotes: [
+    { quote_id: 9, status: 'success', success_count: 2, total_companies: 2, created_at: null, created_at_display: '2026-11-01 10:00', preserve_amount: '1000000', is_bound: true },
+  ],
+  respondent_options: [
+    { party_id: 11, name: '乙公司', legal_status: 'defendant', legal_status_display: '被告', is_our_client: false },
+  ],
+  plugin_available: true,
+}
+
 /** 清单：2 项里 1 项必填未完成 → 不能归档 */
 function checklist(over: Record<string, unknown> = {}) {
   return {
@@ -95,18 +141,13 @@ function checklist(over: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   api.getFilingInfo.mockResolvedValue(FILING)
-  api.getGuaranteeInfo.mockResolvedValue({
-    case_id: 488, case_name: '某案', court_name: '佛山市顺德区人民法院', cause_of_action: null,
-    preserve_amount: null, preserve_category: '诉前保全', has_case_number: false,
-    has_court_credential: true, our_party_is_plaintiff_side: true,
-    insurance_company_name: '阳光财险', insurance_company_options: ['阳光财险'],
-  })
+  api.getGuaranteeInfo.mockResolvedValue(GUARANTEE)
   api.listOaFilingConfigs.mockResolvedValue([{ id: 'OA1', oa_system_name: '金诚同达OA', has_credential: true }])  // privacy-allow OA 对接名
   api.getArchiveChecklist.mockResolvedValue(checklist())
 })
 
 describe('本案级（从案件卡打开）', () => {
-  it('只摆本案级：案件抽屉里没有「在律所 OA 建卷」「结案归档」「申请开票」', async () => {
+  it('只摆本案级：案件抽屉里没有「在律所 OA 建卷」「结案归档」「申请开票」「同步 OA 案号」', async () => {
     wrap(
       <CaseActionsSheet
         open
@@ -122,10 +163,11 @@ describe('本案级（从案件卡打开）', () => {
     )
 
     expect(await screen.findByText('办理')).toBeTruthy()
-    // 卡片上没有的那几件：担保 + 所函与用印（立案那一行留着当「为什么点不了」的诊断位）
+    // 两组合起来就是本案的全部动作
     expect(await screen.findByText('到法院办理（一审）')).toBeTruthy()
     expect(screen.getByText('一张网立案')).toBeTruthy()
     expect(screen.getAllByText('申请担保').length).toBeGreaterThan(0)
+    expect(screen.getByText('同步一张网案号')).toBeTruthy()
     expect(screen.getByText('本案文书与用印（一审）')).toBeTruthy()
     expect(screen.getByText('生成所函')).toBeTruthy()
     expect(screen.getAllByText('申请所函盖章').length).toBeGreaterThan(0)
@@ -135,6 +177,7 @@ describe('本案级（从案件卡打开）', () => {
     expect(screen.queryByText('结案归档')).toBeNull()
     expect(screen.queryByText('申请开票')).toBeNull()
     expect(screen.queryByText('OA 立案')).toBeNull()
+    expect(screen.queryByText('同步 OA 案号')).toBeNull()
     expect(screen.queryByText('建议下一步')).toBeNull()
     // 也不该顺手去读归档清单 / OA 配置——它们只服务于项目级
     expect(api.getArchiveChecklist).not.toHaveBeenCalled()
@@ -142,25 +185,81 @@ describe('本案级（从案件卡打开）', () => {
     // 只是打开看一看，不能自己发提交
     expect(api.startFiling).not.toHaveBeenCalled()
     expect(api.startGuarantee).not.toHaveBeenCalled()
+    expect(api.ensureGuaranteeQuote).not.toHaveBeenCalled()
     expect(api.startOaFiling).not.toHaveBeenCalled()
   })
 
-  it('立案 / 同步案号不在抽屉里重复一遍（它们在案件卡上）', async () => {
+  it('两个案号来源各说各的：本案级只有「同步一张网案号」', async () => {
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
     await screen.findByText('到法院办理（一审）')
 
-    expect(screen.queryByRole('button', { name: '同步案号' })).toBeNull()
+    expect(screen.getByRole('button', { name: '同步案号' })).toBeTruthy()
+    expect(screen.getByText('同步一张网案号')).toBeTruthy()
+    // 旧的两段解释文案不再出现
     expect(screen.queryByText(/立案提交到法院后才有案号/)).toBeNull()
-    // 「顺序只是建议……」那段也不该再出现
     expect(screen.queryByText(/顺序只是建议/)).toBeNull()
   })
 
-  it('缺法院账号：立案行说清原因，按钮点不动', async () => {
+  it('缺法院账号：立案行与担保行都说清原因，按钮点不动', async () => {
     api.getFilingInfo.mockResolvedValue({ ...FILING, has_court_credential: false })
+    api.getGuaranteeInfo.mockResolvedValue({ ...GUARANTEE, has_court_credential: false })
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
 
     expect(await screen.findByText('缺这个法院的一张网账号：先在后台「账号凭证」配好再立案')).toBeTruthy()
     expect((screen.getByRole('button', { name: '开始立案' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((await screen.findByRole('button', { name: '申请担保' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('申请担保走弹窗：报价来自询价、可选用，提交时把选定公司带上', async () => {
+    api.startGuarantee.mockResolvedValue({ success: true, message: '已提交', session_id: null, status: 'in_progress' })
+    wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
+    await screen.findByText('到法院办理（一审）')
+    // 担保行要等 `case-info` 回来才可点（缺凭证 / 读取中一律禁点），所以先等报价状态上屏
+    await screen.findByText(/已获取报价 2\/2/)
+
+    // 打开弹窗（不是直接提交）
+    fireEvent.click(screen.getByRole('button', { name: '申请担保' }))
+    expect(await screen.findByText(/申请担保 · 某案/)).toBeTruthy()
+    expect(api.startGuarantee).not.toHaveBeenCalled()
+
+    // 询价状态与报价表来自后端（含推荐标记），历史询价可绑定
+    expect(screen.getAllByText(/已获取报价 2\/2/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/选择同保全金额历史询价记录/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '发起询价' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '绑定所选' })).toBeTruthy()
+
+    // 默认选中后端给的阳光，改用推荐（平安）那家
+    expect(screen.getAllByRole('button', { name: '已选用' }).length).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: '选用' }))
+    expect(screen.getByRole('button', { name: '已选用' })).toBeTruthy()
+
+    // 提交：带上选定的公司；被申请人只有一个 → 不传（后端语义「不传即全选」）
+    fireEvent.click(screen.getByRole('button', { name: '开始申请担保' }))
+    await waitFor(() =>
+      expect(api.startGuarantee).toHaveBeenCalledWith({
+        caseId: 488,
+        insuranceCompanyName: '中国平安财产保险股份有限公司',
+        consultantCode: '',
+        selectedRespondentIds: null,
+      }),
+    )
+  })
+
+  it('没有保全金额：发起询价与提交都被挡住，并写清先去维护什么', async () => {
+    api.getGuaranteeInfo.mockResolvedValue({
+      ...GUARANTEE,
+      preserve_amount: null,
+      quote_context: null,
+      reusable_quotes: [],
+    })
+    wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
+    await screen.findByText('到法院办理（一审）')
+    await screen.findByText(/未维护保全金额/)
+    fireEvent.click(screen.getByRole('button', { name: '申请担保' }))
+
+    expect((await screen.findByRole('button', { name: '发起询价' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getAllByText(/保全金额（preservation_amount）/).length).toBeGreaterThan(0)
+    expect((screen.getByRole('button', { name: '开始申请担保' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
 
@@ -186,7 +285,8 @@ describe('项目级（从页头打开）', () => {
     expect(screen.getAllByText('在律所 OA 建卷').length).toBeGreaterThan(1)
     expect(screen.getAllByText('结案归档').length).toBeGreaterThan(1)
     // 页头没有具体案件 → 不出立案（法院侧动作只从案件卡进）
-    expect(screen.queryByText('到法院立案（一张网）')).toBeNull()
+    expect(screen.queryByText('一张网立案')).toBeNull()
+    expect(screen.queryByText('同步一张网案号')).toBeNull()
     expect(api.getFilingInfo).not.toHaveBeenCalled()
     // 归档摘要：抽屉里只留进度，清单本体不在
     expect((await screen.findAllByText(/缺 1 项必填/)).length).toBeGreaterThan(0)
@@ -202,7 +302,7 @@ describe('项目级（从页头打开）', () => {
     expect(screen.getByText('没有待办')).toBeTruthy()
   })
 
-  it('按需办理展开：OA 建卷 / 导入案号 / 开票 / OA 归档页都在，没有所函与担保', async () => {
+  it('按需办理展开：OA 建卷 / 同步 OA 案号 / 开票 / OA 归档页都在，没有所函与担保', async () => {
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={null} litigation oaCaseNumber="" onChanged={vi.fn()} />)
     await screen.findByText('建议下一步')
 
@@ -213,7 +313,9 @@ describe('项目级（从页头打开）', () => {
     expect(await screen.findByText('申请开票')).toBeTruthy()
     expect(screen.getByText('OA 立案')).toBeTruthy()
     expect(screen.getByText('打开 OA 归档页')).toBeTruthy()
-    expect(screen.getByText('OA 里已经建好卷了？导入案号')).toBeTruthy()
+    // 项目级也有自己的「同步案号」，但写的是 OA 那一边
+    expect(screen.getByText('同步 OA 案号')).toBeTruthy()
+    expect(screen.queryByText('同步一张网案号')).toBeNull()
     // 本案级的两组不进项目抽屉
     expect(screen.queryByText('生成所函')).toBeNull()
     expect(screen.queryByText('申请担保')).toBeNull()
@@ -225,7 +327,7 @@ describe('项目级（从页头打开）', () => {
 
     expect(screen.getAllByText('在律所 OA 建卷').length).toBeGreaterThan(0)
     expect(screen.getAllByText('结案归档').length).toBeGreaterThan(0)
-    expect(screen.queryByText('到法院立案（一张网）')).toBeNull()
+    expect(screen.queryByText('一张网立案')).toBeNull()
     expect(api.getFilingInfo).not.toHaveBeenCalled()
   })
 

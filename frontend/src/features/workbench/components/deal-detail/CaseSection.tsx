@@ -11,7 +11,6 @@ import { getCaseFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { DealCase } from '../../types'
 import { caseLogCapture } from './case-log-capture'
-import { CaseCourtActions } from './CaseCourtActions'
 import { caseMetaParts, legalStatusGroups, shortDocName, splitLinkText, timelineEntries } from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { CaseFolderPane } from './CaseFolderPane'
@@ -71,10 +70,11 @@ export function CaseSection({
    */
   onLogSaved?: () => void
   /**
-   * 「办理」：一张网立案 / 同步案号 / 申请担保 / 所函与用印。
+   * 「办理」：一张网立案 / 申请担保 / 同步一张网案号 / 所函与用印。
    *
-   * 这几件都不是每天做的事，各摆一个按钮会把案件卡变成工具栏——只给这一个入口。
-   * 抽屉**只摆本案级**的动作：建卷 / 开票 / 归档都是合同级的，不进这一层
+   * 这几件都不是每天做的事（立案与担保还会真的提交到法院），各摆一个按钮会把案件卡
+   * 变成工具栏——**只给这一个入口**，卡片上不放它们。
+   * 抽屉**只摆本案级**的动作：建卷 / 开票 / 归档 / 同步 OA 案号都是合同级的，不进这一层
    * （否则读起来就是「二审还要再建一次卷」）。
    */
   onOpenActions?: (c: { id: number; label: string; numbers: string[] }) => void
@@ -189,16 +189,16 @@ export function CaseSection({
               ＋ 生成文书
             </ActionButton>
           )}
-          {/* 法院侧两步摆在卡上：立案真提交、同步案号拉回法院分的案号；`onLogSaved` = 页面现成的「重取合同+案件」回调。
-              在途锁在组件里（双击不能变成两次真提交），这里只传案件 id 与重取回调 */}
-          <CaseCourtActions caseId={c.id} onDone={onLogSaved} />
+          {/* 立案与同步一张网案号**不摆在卡上**：两件都是低频、且会真的提交到法院的动作，
+              入口只在「办理」抽屉里（见 CourtActionsGroup）。卡片这一排留给每天要用的
+              生成文书 / 看文件夹 / 记日志，少两个按钮也少两次误点真提交的机会。 */}
           {onOpenActions && (
             <ActionButton
               sm
               onClick={() => onOpenActions({ id: c.id, label: c.proc, numbers: c.numbers })}
-              /* 抽屉只摆本案级：立案 / 担保 / 所函与用印，按审级各做一次。
-                 合同级的建卷 / 开票 / 归档走页头的「项目办理」，不混进案件这一层 */
-              title={`本案办理（${c.proc}）：一张网立案 / 同步案号 / 申请担保 / 所函与用印`}
+              /* 抽屉只摆本案级：立案 / 担保 / 同步一张网案号 / 所函与用印，按审级各做一次。
+                 合同级的建卷 / 开票 / 归档 / 同步 OA 案号走页头的「项目办理」，不混进案件这一层 */
+              title={`本案办理（${c.proc}）：一张网立案 / 申请担保 / 同步一张网案号 / 所函与用印`}
             >
               办理
             </ActionButton>

@@ -33,6 +33,12 @@ export const workbenchKeys = {
     ['workbench', kind + '-folder-entries', ownerId] as const,
   folderEntriesItem: (kind: 'case' | 'contract', ownerId: number, subpath: string) =>
     ['workbench', kind + '-folder-entries', ownerId, subpath] as const,
+  /** 一张网立案的就绪信息（办理抽屉的立案行要「法院账号/管辖法院/插件」才能说清为什么点不了） */
+  filingInfo: (caseId: number) => ['workbench', 'filing-info', caseId] as const,
+  /** 担保就绪信息 + 本案已绑定的询价（行与询价弹窗共用同一份缓存，只发一次请求） */
+  guaranteeInfo: (caseId: number) => ['workbench', 'guarantee-info', caseId] as const,
+  /** OA 立案配置（每条 = 一个 OA 系统 + 凭证是否配好），十分钟内不重取 */
+  oaFilingConfigs: ['workbench', 'oa-filing-configs'] as const,
 }
 
 export interface WorkbenchData {

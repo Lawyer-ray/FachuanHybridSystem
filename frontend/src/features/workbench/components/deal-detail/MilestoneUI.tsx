@@ -112,7 +112,7 @@ export function NextActionCard({
 /**
  * 里程碑线：做完的安静下来，没做的说清现状，**每一行都能自己动手**。
  *
- * 顺序只是建议（见 next-action.ts）：律师可能已经在 OA 立好卷、只差在本系统导入案号。
+ * 顺序只是建议（见 next-action.ts）：律师可能已经在 OA 立好卷、只差在本系统同步一次卷号。
  * 所以每行右侧都有自己的按钮，不把人锁在「下一步」上。
  */
 export function MilestoneList({

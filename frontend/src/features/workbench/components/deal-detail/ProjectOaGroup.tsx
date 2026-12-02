@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Building2, Globe, ReceiptText } from 'lucide-react'
+import { Building2, Globe, ReceiptText, RefreshCw } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
 
@@ -32,6 +32,7 @@ export function ProjectOaGroup({
   oaPending,
   oaError,
   invoicedAmount,
+  oaCaseNumber,
   oaUrl,
   oaGuid,
   oaRun,
@@ -43,6 +44,8 @@ export function ProjectOaGroup({
   oaPending: boolean
   oaError: boolean
   invoicedAmount?: string | null
+  /** 合同上的 OA 卷号（`deal.no`）：非空时「同步 OA 案号」要说清重查会覆盖它 */
+  oaCaseNumber?: string | null
   /** 合同上的律所 OA 链接（`deal.oaUrl`）：里面带 `keyid=<GUID>` */
   oaUrl?: string | null
   /** 律所ID（`deal.oaGuid`）：契约字段，比从 URL 抠 keyid 可靠；为空才退回抠 URL */
@@ -50,7 +53,7 @@ export function ProjectOaGroup({
   /** 建卷会话的运行态（来自抽屉里共享的 `useActionSession`） */
   oaRun: ActionRun | null
   onSubmitOA: () => void
-  /** 打开「OA 里已经建好卷了，导入案号」弹窗 */
+  /** 打开「同步 OA 案号」弹窗（按案号查 OA 并绑到本委托） */
   onImportCaseNo: () => void
 }) {
   const [invoiceRun, setInvoiceRun] = useState<ActionRun | null>(null)
@@ -111,11 +114,21 @@ export function ProjectOaGroup({
         actionTitle="在律所 OA 里为这个委托建卷（外部副作用，真的提交）"
         disabled={!oaConfig?.has_credential}
         run={oaRun}
-        secondary={{
-          text: 'OA 里已经建好卷了？导入案号',
-          onAction: onImportCaseNo,
-        }}
         onAction={onSubmitOA}
+      />
+      {/* 与「同步一张网案号」成对：那一张网的是**本案**的案号（本案级抽屉），
+          这一个 OA 的是**委托**的卷号（这里）。两句话不能混成一句「同步案号」。 */}
+      <ActionRow
+        icon={<RefreshCw className="size-[14px]" />}
+        title="同步 OA 案号"
+        meta={
+          oaCaseNumber
+            ? `当前卷号 ${oaCaseNumber} · 按案号重查会覆盖它`
+            : 'OA 里已经建好卷了：按案号把 OA 案件绑到本委托（不用再从本系统建一次）'
+        }
+        action="同步案号"
+        actionTitle="按 OA 案号查律所 OA，把案号 / 详情链接 / 律所ID 写回本委托"
+        onAction={onImportCaseNo}
       />
       <ActionRow
         icon={<ReceiptText className="size-[14px]" />}
