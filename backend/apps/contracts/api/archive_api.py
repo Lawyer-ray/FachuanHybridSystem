@@ -175,6 +175,9 @@ async def generate_archive_folder(request: HttpRequest, contract_id: int) -> Any
         generated_docs=result.get("generated_docs", []),
         archive_dir=result.get("archive_dir", ""),
         errors=result.get("errors", []),
+        # 「生成了但不完整」必须原样往上传（案卷材料缺文件时卷宗是残的），
+        # 这一行漏了就等于把警告丢在了服务层
+        warnings=result.get("warnings", []),
     )
 
 

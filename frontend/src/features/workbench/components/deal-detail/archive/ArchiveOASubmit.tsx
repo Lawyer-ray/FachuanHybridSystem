@@ -32,6 +32,14 @@ export function ArchiveOASubmit({ artifacts, oa }: { artifacts: ArchiveArtifacts
       )}
 
       {finalPath && <PathLine label="最终卷宗" path={finalPath} />}
+      {/* 「生成了但不完整」：产物在，但卷宗是残的（案卷材料有文件没能并入）。
+          这条不能只做一次性 toast —— 它必须留在界面上，否则关掉提示就以为可以入卷了。 */}
+      {(artifacts?.warnings ?? []).map((w) => (
+        <p key={w} className="mt-1 text-[11px] leading-[1.55] text-status-yellow">
+          ⚠ {w}
+        </p>
+      ))}
+
       {artifacts?.archiveDir && !finalPath && (
         <p className="mt-1 text-[11px] leading-[1.55] text-status-yellow">
           本次没有产出「5-Final案卷材料」（通常因为 4-案卷材料为空），暂无可提交的最终卷宗。

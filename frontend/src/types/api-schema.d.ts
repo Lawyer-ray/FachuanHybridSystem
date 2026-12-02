@@ -20225,6 +20225,11 @@ export interface components {
              * @default []
              */
             errors: string[];
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
         };
         /**
          * ToggleCompactOut

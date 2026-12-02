@@ -31,6 +31,9 @@ class GenerateArchiveFolderOut(Schema):
     generated_docs: list[str] = []
     archive_dir: str = ""
     errors: list[str] = []
+    """「生成了但不完整」：例如案卷材料里的文件丢失、没能并入最终卷宗。
+    与 errors 分开——这时产物是在的，但**不能就这么入卷**。"""
+    warnings: list[str] = []
 
 
 class ToggleCompactOut(Schema):

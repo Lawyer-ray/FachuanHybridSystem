@@ -46522,6 +46522,14 @@
             },
             "title": "Errors",
             "type": "array"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "title": "GenerateArchiveFolderOut",

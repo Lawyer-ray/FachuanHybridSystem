@@ -137,6 +137,8 @@ export function useArchiveActions(contractId: number) {
           const n = r.generated_docs?.length ?? 0
           // 部分失败不能吞：`success=true` 也可能是「生成了 5 份、2 份报错」
           if (r.errors?.length) return `已生成 ${n} 份，另有 ${r.errors.length} 份失败：${r.errors[0]}`
+          // 「生成了但不完整」同样不能吞：案卷材料缺文件时卷宗是残的
+          if (r.warnings?.length) return `已生成 ${n} 份，但卷宗不完整：${r.warnings[0]}`
           return `已生成 ${n} 份归档文书`
         },
         '生成归档文件夹失败',

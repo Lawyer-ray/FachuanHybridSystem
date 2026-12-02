@@ -308,7 +308,12 @@ def compile_case_materials_pdf(
     由 folder_builder 统一经 save_file_to_bound_folder 写入绑定目录。
 
     Returns:
-        {"written": bool, "page_count": int, "skipped": bool, "error": str|None}
+        {"written": bool, "page_count": int, "skipped": bool, "error": str|None,
+         "missing": [{"filename": str, "reason": str}], "material_count": int}
+
+    `missing` 是**真实存在但没能并进去**的材料（文件丢失 / 路径越界 / 类型不支持 / 合并报错）。
+    它不能只写日志：案卷材料是最终入卷的正本，少 18 份却回 `success: true` 等于让人
+    拿着一份两页的「案卷材料」去归档（2026-12-02 项目 10 实况）。
     """
     import pymupdf as fitz
 
@@ -319,6 +324,7 @@ def compile_case_materials_pdf(
     checklist_items = checklist.get("items", [])
 
     materials_to_merge: list[FinalizedMaterial] = []
+    missing: list[dict[str, str]] = []
     seen_ids: set[int] = set()
 
     for item in checklist_items:
@@ -352,21 +358,25 @@ def compile_case_materials_pdf(
         for material in materials_to_merge:
             if not material.file_path:
                 logger.warning("案卷材料文件路径缺失: %s", material.original_filename)
+                missing.append({"filename": material.original_filename, "reason": "文件路径缺失"})
                 continue
 
             try:
                 file_path = to_media_abs(material.file_path)
             except ValidationException as e:
                 logger.warning("案卷材料文件路径无效: %s (%s)", material.original_filename, e.message)
+                missing.append({"filename": material.original_filename, "reason": "文件路径无效"})
                 continue
 
             if not file_path.exists():
                 logger.warning("案卷材料文件不存在: %s", material.original_filename)
+                missing.append({"filename": material.original_filename, "reason": "文件不存在"})
                 continue
 
             pdf_path, is_temp = to_temp_pdf(file_path)
             if pdf_path is None:
                 logger.warning("不支持的文件类型或转换失败: %s", material.original_filename)
+                missing.append({"filename": material.original_filename, "reason": "类型不支持或转换失败"})
                 continue
 
             try:
@@ -375,6 +385,7 @@ def compile_case_materials_pdf(
                 src_doc.close()
             except Exception as e:
                 logger.warning("合并PDF失败: %s, error: %s", material.original_filename, e)
+                missing.append({"filename": material.original_filename, "reason": f"合并失败：{e}"})
             finally:
                 if is_temp:
                     try:
@@ -383,7 +394,14 @@ def compile_case_materials_pdf(
                         logger.debug("清理合并用临时PDF失败（已忽略）: path=%s", pdf_path, exc_info=True)
 
         if len(merged_doc) == 0:
-            return {"written": False, "skipped": True, "page_count": 0, "error": "没有可合并的文件"}
+            return {
+                "written": False,
+                "skipped": True,
+                "page_count": 0,
+                "error": "没有可合并的文件",
+                "missing": missing,
+                "material_count": len(materials_to_merge),
+            }
 
         add_page_numbers(merged_doc)
 
@@ -402,7 +420,14 @@ def compile_case_materials_pdf(
             extra={"contract_id": contract.id, "dest": str(dest_pdf)},
         )
 
-        return {"written": True, "page_count": page_count, "skipped": False, "error": None}
+        return {
+            "written": True,
+            "page_count": page_count,
+            "skipped": False,
+            "error": None,
+            "missing": missing,
+            "material_count": len(materials_to_merge),
+        }
 
     except Exception as e:
         logger.exception("合并案卷材料PDF失败")
