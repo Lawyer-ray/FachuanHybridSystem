@@ -6,103 +6,88 @@
 <title>法穿 SI Copilot · MIT 许可证</title>
 <style>
   :root{
-    --bg:#ffffff; --line:#e4e4e7; --fg:#18181b; --dim:#52525b; --faint:#a1a1aa;
+    --bg:#ffffff; --line:#e9e9ec; --fg:#18181b; --dim:#5b5b62; --faint:#9c9ca3;
     --gold:#b45309;
     --mono:"SF Mono","Menlo","Consolas","PingFang SC",monospace;
-    /* GitHub 贡献图同款绿 */
     --l0:#ebedf0; --l1:#9be9a8; --l2:#40c463; --l3:#30a14e; --l4:#216e39;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%}
   body{
-    background:#e9e9ec;display:flex;align-items:center;justify-content:center;
+    background:#ececef;display:flex;align-items:center;justify-content:center;
     font-family:-apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
     color:var(--fg);-webkit-font-smoothing:antialiased;
   }
   #stage{
     width:1280px;height:720px;background:var(--bg);position:relative;overflow:hidden;
-    border-radius:10px;box-shadow:0 18px 60px rgba(24,24,27,.14),0 2px 8px rgba(24,24,27,.08);
-    outline:1px solid var(--line);padding:52px 64px;display:flex;flex-direction:column;
-    justify-content:space-between;transform-origin:center center;
+    border-radius:12px;box-shadow:0 20px 64px rgba(24,24,27,.13),0 2px 8px rgba(24,24,27,.06);
+    outline:1px solid var(--line);padding:52px 72px;
+    display:flex;flex-direction:column;justify-content:flex-start;
+    transform-origin:center center;
   }
-  .kicker{font-family:var(--mono);font-size:15px;letter-spacing:.22em;color:var(--gold);display:flex;align-items:center;gap:12px}
-  .kicker::before{content:"";width:28px;height:2px;background:var(--gold)}
-  h1{font-size:72px;letter-spacing:-.04em;font-weight:700;margin-top:12px;line-height:1.02}
-  .lead{margin-top:14px;font-size:23px;letter-spacing:-.015em}
-  .lead .sep{color:#d4d4d8;margin:0 9px}
-  .fine{margin-top:9px;font-size:16px;color:var(--faint)}
-  .fine b{color:var(--dim);font-weight:600}
 
-  .stats{display:flex;align-items:baseline;gap:40px;padding-top:16px}
-  .stat{display:flex;align-items:baseline;gap:9px}
-  .stat .v{font-size:36px;font-weight:700;letter-spacing:-.035em;font-variant-numeric:tabular-nums;line-height:1}
-  .stat .k{font-size:13.5px;color:var(--faint);letter-spacing:.04em}
-  .arch{margin-top:12px;display:flex;gap:14px;align-items:baseline;font-size:16px;color:var(--dim)}
-  .arch .lb{flex:none;width:96px;font-family:var(--mono);font-size:12px;letter-spacing:.14em;color:var(--gold)}
-  .arch b{color:var(--fg);font-weight:600}
+  /* ── ①② 标题区：只有三行，行距给足 ── */
+  .kicker{font-family:var(--mono);font-size:12.5px;letter-spacing:.26em;color:var(--gold);
+           display:flex;align-items:center;gap:12px}
+  .kicker::before{content:"";width:26px;height:2px;background:var(--gold)}
+  h1{font-size:70px;letter-spacing:-.045em;font-weight:700;line-height:1;margin-top:14px}
+  .free{margin-top:18px;font-size:21px;letter-spacing:-.012em;color:var(--dim)}
+  .free b{color:var(--fg);font-weight:600}
 
-  .cal{margin-top:16px}
-  .cal-head{display:flex;align-items:baseline;gap:12px;font-size:15px;color:var(--dim);width:1057px;max-width:100%}
-  .cal-head b{font-size:26px;letter-spacing:-.02em;color:var(--fg);font-variant-numeric:tabular-nums}
-  .grid{
-    margin-top:2px;display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,17px);
-    gap:3px;justify-content:start;
-  }
+  /* ── ③ 贡献热力图：图自己就是主角，不加外框、不加图例 ── */
+  .cal{margin-top:34px}
+  .cal-label{display:flex;align-items:baseline;gap:11px;font-size:15px;color:var(--faint)}
+  .cal-label b{font-size:21px;letter-spacing:-.02em;color:var(--fg);font-variant-numeric:tabular-nums}
   .months{
-    display:grid;grid-template-columns:repeat(53,17px);gap:3px;font-size:11.5px;color:var(--faint);line-height:1;
+    margin-top:10px;display:grid;grid-template-columns:repeat(53,16px);gap:3px;
+    font-size:11px;color:var(--faint);line-height:1;
   }
   .months span{grid-row:1}
-  .d{width:17px;height:17px;border-radius:3px;background:var(--l0);display:block}
-  .d.l1{background:var(--l1)} .d.l2{background:var(--l2)} .d.l3{background:var(--l3)} .d.l4{background:var(--l4)}
-  .legend{display:flex;align-items:center;gap:5px;margin-left:auto;font-size:11.5px;color:var(--faint)}
-  .legend .d{width:12px;height:12px;border-radius:2px}
+  .grid{margin-top:4px;display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,16px);
+         gap:3px;justify-content:start}
+  .d{width:16px;height:16px;border-radius:3px;background:var(--l0);display:block}
+  .d.l1{background:var(--l1)} .d.l2{background:var(--l2)}
+  .d.l3{background:var(--l3)} .d.l4{background:var(--l4)}
 
-  .bottom{display:flex;align-items:flex-end;gap:36px;padding-top:12px}
+  /* ── ④ 数字与栈：一行数字 + 一行淡字，不再挂小标题 ── */
+  .stats{margin-top:30px;display:flex;align-items:baseline;gap:40px}
+  .stat{display:flex;align-items:baseline;gap:8px}
+  .stat .v{font-size:30px;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums;line-height:1}
+  .stat .k{font-size:13px;color:var(--faint)}
+  .tech{margin-top:12px;font-size:15px;color:var(--faint);letter-spacing:.01em}
+  .tech b{color:var(--dim);font-weight:600}
+
+  /* ── ⑤ 收口：仓库地址 + 二维码 ── */
+  .bottom{margin-top:28px;padding-top:18px;border-top:1px solid var(--line);display:flex;align-items:flex-end;gap:36px}
   .repo{min-width:0}
-  .repo .u{font-family:var(--mono);font-size:26px;letter-spacing:-.02em;word-break:break-all}
-  .repo .note{margin-top:8px;font-size:14.5px;color:var(--faint)}
+  .repo .u{font-family:var(--mono);font-size:23px;letter-spacing:-.02em;word-break:break-all}
   .qr{margin-left:auto;flex:none}
-  .qr img{
-    width:150px;height:150px;display:block;border-radius:10px;
-    border:1px solid var(--line);background:#fff;padding:6px;
-  }
+  .qr img{width:96px;height:96px;display:block;border-radius:9px;border:1px solid var(--line);padding:5px;background:#fff}
 </style>
 </head>
 <body>
 <div id="stage">
-  <div>
-    <div class="kicker">开源成果</div>
-    <h1>MIT 许可证</h1>
-    <div class="lead">
-      自用<span class="sep">·</span>内部用<span class="sep">·</span>修改<span class="sep">·</span>私有化部署<span class="sep">·</span>内部商用 —— 免费，无需申请
-    </div>
-    <div class="fine"><b>OEM 与对外提供服务</b>：联系我们取得授权即可。</div>
-
-    <div class="stats">
-      <div class="stat"><span class="v">357</span><span class="k">Stars</span></div>
-      <div class="stat"><span class="v">76</span><span class="k">Forks</span></div>
-      <div class="stat"><span class="v">3,114</span><span class="k">次提交</span></div>
-      <div class="stat"><span class="v">460</span><span class="k">MCP 工具</span></div>
-    </div>
-    <div class="arch">
-      <span class="lb">技术架构</span>
-      <span><b>Django 6.1 + Ninja</b> · <b>React 19 + Vite</b> · <b>PostgreSQL 16</b> · <b>FastMCP :8011</b></span>
-    </div>
-  </div>
+  <div class="kicker">开源成果</div>
+  <h1>MIT 许可证</h1>
+  <div class="free">自用 · 内部用 · 修改 · 私有化部署 · 内部商用 <b>全部免费，无需申请</b></div>
 
   <div class="cal">
-    <div class="cal-head">
-      <b>7,258</b> 次贡献 · 近一年（GitHub 主页实时数据）
-      <span class="legend">Less <i class="d l0"></i><i class="d l1"></i><i class="d l2"></i><i class="d l3"></i><i class="d l4"></i> More</span>
-    </div>
+    <div class="cal-label"><b>7,258</b> 次贡献 · 近一年</div>
     <div class="months"><span style="grid-column:1">Dec</span><span style="grid-column:5">Jan</span><span style="grid-column:10">Feb</span><span style="grid-column:14">Mar</span><span style="grid-column:18">Apr</span><span style="grid-column:22">May</span><span style="grid-column:27">Jun</span><span style="grid-column:31">Jul</span><span style="grid-column:35">Aug</span><span style="grid-column:40">Sep</span><span style="grid-column:44">Oct</span><span style="grid-column:49">Nov</span></div>
     <div class="grid"><i class="d l0" title="2025-11-30 · 0"></i><i class="d l0" title="2025-12-01 · 0"></i><i class="d l0" title="2025-12-02 · 0"></i><i class="d l0" title="2025-12-03 · 0"></i><i class="d l0" title="2025-12-04 · 0"></i><i class="d l0" title="2025-12-05 · 0"></i><i class="d l0" title="2025-12-06 · 0"></i><i class="d l0" title="2025-12-07 · 0"></i><i class="d l0" title="2025-12-08 · 0"></i><i class="d l0" title="2025-12-09 · 0"></i><i class="d l0" title="2025-12-10 · 0"></i><i class="d l0" title="2025-12-11 · 0"></i><i class="d l0" title="2025-12-12 · 0"></i><i class="d l0" title="2025-12-13 · 0"></i><i class="d l0" title="2025-12-14 · 0"></i><i class="d l0" title="2025-12-15 · 0"></i><i class="d l0" title="2025-12-16 · 0"></i><i class="d l0" title="2025-12-17 · 0"></i><i class="d l0" title="2025-12-18 · 0"></i><i class="d l0" title="2025-12-19 · 0"></i><i class="d l0" title="2025-12-20 · 0"></i><i class="d l0" title="2025-12-21 · 0"></i><i class="d l0" title="2025-12-22 · 0"></i><i class="d l0" title="2025-12-23 · 0"></i><i class="d l1" title="2025-12-24 · 1"></i><i class="d l0" title="2025-12-25 · 0"></i><i class="d l0" title="2025-12-26 · 0"></i><i class="d l0" title="2025-12-27 · 0"></i><i class="d l0" title="2025-12-28 · 0"></i><i class="d l0" title="2025-12-29 · 0"></i><i class="d l0" title="2025-12-30 · 0"></i><i class="d l1" title="2025-12-31 · 1"></i><i class="d l0" title="2026-01-01 · 0"></i><i class="d l0" title="2026-01-02 · 0"></i><i class="d l0" title="2026-01-03 · 0"></i><i class="d l0" title="2026-01-04 · 0"></i><i class="d l0" title="2026-01-05 · 0"></i><i class="d l0" title="2026-01-06 · 0"></i><i class="d l0" title="2026-01-07 · 0"></i><i class="d l0" title="2026-01-08 · 0"></i><i class="d l0" title="2026-01-09 · 0"></i><i class="d l0" title="2026-01-10 · 0"></i><i class="d l0" title="2026-01-11 · 0"></i><i class="d l0" title="2026-01-12 · 0"></i><i class="d l0" title="2026-01-13 · 0"></i><i class="d l0" title="2026-01-14 · 0"></i><i class="d l0" title="2026-01-15 · 0"></i><i class="d l0" title="2026-01-16 · 0"></i><i class="d l0" title="2026-01-17 · 0"></i><i class="d l0" title="2026-01-18 · 0"></i><i class="d l0" title="2026-01-19 · 0"></i><i class="d l0" title="2026-01-20 · 0"></i><i class="d l0" title="2026-01-21 · 0"></i><i class="d l0" title="2026-01-22 · 0"></i><i class="d l0" title="2026-01-23 · 0"></i><i class="d l0" title="2026-01-24 · 0"></i><i class="d l0" title="2026-01-25 · 0"></i><i class="d l0" title="2026-01-26 · 0"></i><i class="d l0" title="2026-01-27 · 0"></i><i class="d l0" title="2026-01-28 · 0"></i><i class="d l0" title="2026-01-29 · 0"></i><i class="d l0" title="2026-01-30 · 0"></i><i class="d l0" title="2026-01-31 · 0"></i><i class="d l0" title="2026-02-01 · 0"></i><i class="d l0" title="2026-02-02 · 0"></i><i class="d l0" title="2026-02-03 · 0"></i><i class="d l0" title="2026-02-04 · 0"></i><i class="d l0" title="2026-02-05 · 0"></i><i class="d l0" title="2026-02-06 · 0"></i><i class="d l0" title="2026-02-07 · 0"></i><i class="d l0" title="2026-02-08 · 0"></i><i class="d l0" title="2026-02-09 · 0"></i><i class="d l0" title="2026-02-10 · 0"></i><i class="d l0" title="2026-02-11 · 0"></i><i class="d l0" title="2026-02-12 · 0"></i><i class="d l0" title="2026-02-13 · 0"></i><i class="d l0" title="2026-02-14 · 0"></i><i class="d l0" title="2026-02-15 · 0"></i><i class="d l1" title="2026-02-16 · 1"></i><i class="d l3" title="2026-02-17 · 3"></i><i class="d l2" title="2026-02-18 · 2"></i><i class="d l1" title="2026-02-19 · 1"></i><i class="d l4" title="2026-02-20 · 4"></i><i class="d l2" title="2026-02-21 · 2"></i><i class="d l4" title="2026-02-22 · 4"></i><i class="d l4" title="2026-02-23 · 4"></i><i class="d l3" title="2026-02-24 · 3"></i><i class="d l3" title="2026-02-25 · 3"></i><i class="d l1" title="2026-02-26 · 1"></i><i class="d l1" title="2026-02-27 · 1"></i><i class="d l1" title="2026-02-28 · 1"></i><i class="d l1" title="2026-03-01 · 1"></i><i class="d l1" title="2026-03-02 · 1"></i><i class="d l4" title="2026-03-03 · 4"></i><i class="d l2" title="2026-03-04 · 2"></i><i class="d l1" title="2026-03-05 · 1"></i><i class="d l1" title="2026-03-06 · 1"></i><i class="d l1" title="2026-03-07 · 1"></i><i class="d l1" title="2026-03-08 · 1"></i><i class="d l1" title="2026-03-09 · 1"></i><i class="d l1" title="2026-03-10 · 1"></i><i class="d l1" title="2026-03-11 · 1"></i><i class="d l1" title="2026-03-12 · 1"></i><i class="d l1" title="2026-03-13 · 1"></i><i class="d l1" title="2026-03-14 · 1"></i><i class="d l1" title="2026-03-15 · 1"></i><i class="d l1" title="2026-03-16 · 1"></i><i class="d l1" title="2026-03-17 · 1"></i><i class="d l1" title="2026-03-18 · 1"></i><i class="d l1" title="2026-03-19 · 1"></i><i class="d l1" title="2026-03-20 · 1"></i><i class="d l1" title="2026-03-21 · 1"></i><i class="d l1" title="2026-03-22 · 1"></i><i class="d l1" title="2026-03-23 · 1"></i><i class="d l1" title="2026-03-24 · 1"></i><i class="d l1" title="2026-03-25 · 1"></i><i class="d l1" title="2026-03-26 · 1"></i><i class="d l1" title="2026-03-27 · 1"></i><i class="d l1" title="2026-03-28 · 1"></i><i class="d l1" title="2026-03-29 · 1"></i><i class="d l1" title="2026-03-30 · 1"></i><i class="d l1" title="2026-03-31 · 1"></i><i class="d l1" title="2026-04-01 · 1"></i><i class="d l1" title="2026-04-02 · 1"></i><i class="d l1" title="2026-04-03 · 1"></i><i class="d l1" title="2026-04-04 · 1"></i><i class="d l2" title="2026-04-05 · 2"></i><i class="d l1" title="2026-04-06 · 1"></i><i class="d l1" title="2026-04-07 · 1"></i><i class="d l2" title="2026-04-08 · 2"></i><i class="d l4" title="2026-04-09 · 4"></i><i class="d l3" title="2026-04-10 · 3"></i><i class="d l3" title="2026-04-11 · 3"></i><i class="d l2" title="2026-04-12 · 2"></i><i class="d l2" title="2026-04-13 · 2"></i><i class="d l2" title="2026-04-14 · 2"></i><i class="d l1" title="2026-04-15 · 1"></i><i class="d l1" title="2026-04-16 · 1"></i><i class="d l1" title="2026-04-17 · 1"></i><i class="d l1" title="2026-04-18 · 1"></i><i class="d l2" title="2026-04-19 · 2"></i><i class="d l3" title="2026-04-20 · 3"></i><i class="d l4" title="2026-04-21 · 4"></i><i class="d l4" title="2026-04-22 · 4"></i><i class="d l2" title="2026-04-23 · 2"></i><i class="d l2" title="2026-04-24 · 2"></i><i class="d l1" title="2026-04-25 · 1"></i><i class="d l2" title="2026-04-26 · 2"></i><i class="d l1" title="2026-04-27 · 1"></i><i class="d l1" title="2026-04-28 · 1"></i><i class="d l1" title="2026-04-29 · 1"></i><i class="d l2" title="2026-04-30 · 2"></i><i class="d l1" title="2026-05-01 · 1"></i><i class="d l1" title="2026-05-02 · 1"></i><i class="d l1" title="2026-05-03 · 1"></i><i class="d l1" title="2026-05-04 · 1"></i><i class="d l2" title="2026-05-05 · 2"></i><i class="d l2" title="2026-05-06 · 2"></i><i class="d l2" title="2026-05-07 · 2"></i><i class="d l1" title="2026-05-08 · 1"></i><i class="d l1" title="2026-05-09 · 1"></i><i class="d l3" title="2026-05-10 · 3"></i><i class="d l1" title="2026-05-11 · 1"></i><i class="d l1" title="2026-05-12 · 1"></i><i class="d l2" title="2026-05-13 · 2"></i><i class="d l2" title="2026-05-14 · 2"></i><i class="d l2" title="2026-05-15 · 2"></i><i class="d l1" title="2026-05-16 · 1"></i><i class="d l1" title="2026-05-17 · 1"></i><i class="d l1" title="2026-05-18 · 1"></i><i class="d l1" title="2026-05-19 · 1"></i><i class="d l1" title="2026-05-20 · 1"></i><i class="d l1" title="2026-05-21 · 1"></i><i class="d l1" title="2026-05-22 · 1"></i><i class="d l1" title="2026-05-23 · 1"></i><i class="d l3" title="2026-05-24 · 3"></i><i class="d l2" title="2026-05-25 · 2"></i><i class="d l0" title="2026-05-26 · 0"></i><i class="d l1" title="2026-05-27 · 1"></i><i class="d l1" title="2026-05-28 · 1"></i><i class="d l0" title="2026-05-29 · 0"></i><i class="d l1" title="2026-05-30 · 1"></i><i class="d l2" title="2026-05-31 · 2"></i><i class="d l2" title="2026-06-01 · 2"></i><i class="d l1" title="2026-06-02 · 1"></i><i class="d l1" title="2026-06-03 · 1"></i><i class="d l2" title="2026-06-04 · 2"></i><i class="d l2" title="2026-06-05 · 2"></i><i class="d l1" title="2026-06-06 · 1"></i><i class="d l1" title="2026-06-07 · 1"></i><i class="d l1" title="2026-06-08 · 1"></i><i class="d l1" title="2026-06-09 · 1"></i><i class="d l2" title="2026-06-10 · 2"></i><i class="d l2" title="2026-06-11 · 2"></i><i class="d l1" title="2026-06-12 · 1"></i><i class="d l1" title="2026-06-13 · 1"></i><i class="d l1" title="2026-06-14 · 1"></i><i class="d l1" title="2026-06-15 · 1"></i><i class="d l1" title="2026-06-16 · 1"></i><i class="d l1" title="2026-06-17 · 1"></i><i class="d l1" title="2026-06-18 · 1"></i><i class="d l3" title="2026-06-19 · 3"></i><i class="d l2" title="2026-06-20 · 2"></i><i class="d l2" title="2026-06-21 · 2"></i><i class="d l2" title="2026-06-22 · 2"></i><i class="d l1" title="2026-06-23 · 1"></i><i class="d l1" title="2026-06-24 · 1"></i><i class="d l1" title="2026-06-25 · 1"></i><i class="d l1" title="2026-06-26 · 1"></i><i class="d l2" title="2026-06-27 · 2"></i><i class="d l1" title="2026-06-28 · 1"></i><i class="d l1" title="2026-06-29 · 1"></i><i class="d l1" title="2026-06-30 · 1"></i><i class="d l2" title="2026-07-01 · 2"></i><i class="d l2" title="2026-07-02 · 2"></i><i class="d l1" title="2026-07-03 · 1"></i><i class="d l0" title="2026-07-04 · 0"></i><i class="d l0" title="2026-07-05 · 0"></i><i class="d l1" title="2026-07-06 · 1"></i><i class="d l1" title="2026-07-07 · 1"></i><i class="d l1" title="2026-07-08 · 1"></i><i class="d l1" title="2026-07-09 · 1"></i><i class="d l1" title="2026-07-10 · 1"></i><i class="d l0" title="2026-07-11 · 0"></i><i class="d l0" title="2026-07-12 · 0"></i><i class="d l1" title="2026-07-13 · 1"></i><i class="d l1" title="2026-07-14 · 1"></i><i class="d l1" title="2026-07-15 · 1"></i><i class="d l0" title="2026-07-16 · 0"></i><i class="d l0" title="2026-07-17 · 0"></i><i class="d l0" title="2026-07-18 · 0"></i><i class="d l1" title="2026-07-19 · 1"></i><i class="d l2" title="2026-07-20 · 2"></i><i class="d l1" title="2026-07-21 · 1"></i><i class="d l0" title="2026-07-22 · 0"></i><i class="d l1" title="2026-07-23 · 1"></i><i class="d l1" title="2026-07-24 · 1"></i><i class="d l1" title="2026-07-25 · 1"></i><i class="d l0" title="2026-07-26 · 0"></i><i class="d l1" title="2026-07-27 · 1"></i><i class="d l2" title="2026-07-28 · 2"></i><i class="d l2" title="2026-07-29 · 2"></i><i class="d l1" title="2026-07-30 · 1"></i><i class="d l1" title="2026-07-31 · 1"></i><i class="d l1" title="2026-08-01 · 1"></i><i class="d l0" title="2026-08-02 · 0"></i><i class="d l1" title="2026-08-03 · 1"></i><i class="d l1" title="2026-08-04 · 1"></i><i class="d l1" title="2026-08-05 · 1"></i><i class="d l1" title="2026-08-06 · 1"></i><i class="d l1" title="2026-08-07 · 1"></i><i class="d l1" title="2026-08-08 · 1"></i><i class="d l1" title="2026-08-09 · 1"></i><i class="d l1" title="2026-08-10 · 1"></i><i class="d l1" title="2026-08-11 · 1"></i><i class="d l0" title="2026-08-12 · 0"></i><i class="d l0" title="2026-08-13 · 0"></i><i class="d l1" title="2026-08-14 · 1"></i><i class="d l0" title="2026-08-15 · 0"></i><i class="d l0" title="2026-08-16 · 0"></i><i class="d l1" title="2026-08-17 · 1"></i><i class="d l0" title="2026-08-18 · 0"></i><i class="d l1" title="2026-08-19 · 1"></i><i class="d l0" title="2026-08-20 · 0"></i><i class="d l1" title="2026-08-21 · 1"></i><i class="d l0" title="2026-08-22 · 0"></i><i class="d l0" title="2026-08-23 · 0"></i><i class="d l0" title="2026-08-24 · 0"></i><i class="d l1" title="2026-08-25 · 1"></i><i class="d l0" title="2026-08-26 · 0"></i><i class="d l1" title="2026-08-27 · 1"></i><i class="d l1" title="2026-08-28 · 1"></i><i class="d l0" title="2026-08-29 · 0"></i><i class="d l0" title="2026-08-30 · 0"></i><i class="d l0" title="2026-08-31 · 0"></i><i class="d l0" title="2026-09-01 · 0"></i><i class="d l1" title="2026-09-02 · 1"></i><i class="d l1" title="2026-09-03 · 1"></i><i class="d l0" title="2026-09-04 · 0"></i><i class="d l0" title="2026-09-05 · 0"></i><i class="d l1" title="2026-09-06 · 1"></i><i class="d l1" title="2026-09-07 · 1"></i><i class="d l1" title="2026-09-08 · 1"></i><i class="d l1" title="2026-09-09 · 1"></i><i class="d l1" title="2026-09-10 · 1"></i><i class="d l1" title="2026-09-11 · 1"></i><i class="d l1" title="2026-09-12 · 1"></i><i class="d l0" title="2026-09-13 · 0"></i><i class="d l1" title="2026-09-14 · 1"></i><i class="d l2" title="2026-09-15 · 2"></i><i class="d l1" title="2026-09-16 · 1"></i><i class="d l1" title="2026-09-17 · 1"></i><i class="d l0" title="2026-09-18 · 0"></i><i class="d l1" title="2026-09-19 · 1"></i><i class="d l0" title="2026-09-20 · 0"></i><i class="d l1" title="2026-09-21 · 1"></i><i class="d l1" title="2026-09-22 · 1"></i><i class="d l1" title="2026-09-23 · 1"></i><i class="d l1" title="2026-09-24 · 1"></i><i class="d l1" title="2026-09-25 · 1"></i><i class="d l1" title="2026-09-26 · 1"></i><i class="d l1" title="2026-09-27 · 1"></i><i class="d l1" title="2026-09-28 · 1"></i><i class="d l1" title="2026-09-29 · 1"></i><i class="d l1" title="2026-09-30 · 1"></i><i class="d l1" title="2026-10-01 · 1"></i><i class="d l1" title="2026-10-02 · 1"></i><i class="d l1" title="2026-10-03 · 1"></i><i class="d l1" title="2026-10-04 · 1"></i><i class="d l1" title="2026-10-05 · 1"></i><i class="d l2" title="2026-10-06 · 2"></i><i class="d l1" title="2026-10-07 · 1"></i><i class="d l1" title="2026-10-08 · 1"></i><i class="d l1" title="2026-10-09 · 1"></i><i class="d l1" title="2026-10-10 · 1"></i><i class="d l1" title="2026-10-11 · 1"></i><i class="d l1" title="2026-10-12 · 1"></i><i class="d l0" title="2026-10-13 · 0"></i><i class="d l0" title="2026-10-14 · 0"></i><i class="d l0" title="2026-10-15 · 0"></i><i class="d l1" title="2026-10-16 · 1"></i><i class="d l1" title="2026-10-17 · 1"></i><i class="d l0" title="2026-10-18 · 0"></i><i class="d l1" title="2026-10-19 · 1"></i><i class="d l2" title="2026-10-20 · 2"></i><i class="d l1" title="2026-10-21 · 1"></i><i class="d l1" title="2026-10-22 · 1"></i><i class="d l2" title="2026-10-23 · 2"></i><i class="d l1" title="2026-10-24 · 1"></i><i class="d l0" title="2026-10-25 · 0"></i><i class="d l1" title="2026-10-26 · 1"></i><i class="d l1" title="2026-10-27 · 1"></i><i class="d l1" title="2026-10-28 · 1"></i><i class="d l0" title="2026-10-29 · 0"></i><i class="d l1" title="2026-10-30 · 1"></i><i class="d l1" title="2026-10-31 · 1"></i><i class="d l0" title="2026-11-01 · 0"></i><i class="d l1" title="2026-11-02 · 1"></i><i class="d l1" title="2026-11-03 · 1"></i><i class="d l1" title="2026-11-04 · 1"></i><i class="d l1" title="2026-11-05 · 1"></i><i class="d l1" title="2026-11-06 · 1"></i><i class="d l1" title="2026-11-07 · 1"></i><i class="d l1" title="2026-11-08 · 1"></i><i class="d l1" title="2026-11-09 · 1"></i><i class="d l1" title="2026-11-10 · 1"></i><i class="d l1" title="2026-11-11 · 1"></i><i class="d l1" title="2026-11-12 · 1"></i><i class="d l1" title="2026-11-13 · 1"></i><i class="d l1" title="2026-11-14 · 1"></i><i class="d l1" title="2026-11-15 · 1"></i><i class="d l1" title="2026-11-16 · 1"></i><i class="d l1" title="2026-11-17 · 1"></i><i class="d l1" title="2026-11-18 · 1"></i><i class="d l1" title="2026-11-19 · 1"></i><i class="d l1" title="2026-11-20 · 1"></i><i class="d l1" title="2026-11-21 · 1"></i><i class="d l1" title="2026-11-22 · 1"></i><i class="d l1" title="2026-11-23 · 1"></i><i class="d l1" title="2026-11-24 · 1"></i><i class="d l1" title="2026-11-25 · 1"></i><i class="d l1" title="2026-11-26 · 1"></i><i class="d l2" title="2026-11-27 · 2"></i><i class="d l4" title="2026-11-28 · 4"></i><i class="d l2" title="2026-11-29 · 2"></i><i class="d l1" title="2026-11-30 · 1"></i><i class="d l1" title="2026-12-01 · 1"></i><i class="d l1" title="2026-12-02 · 1"></i></div>
   </div>
 
+  <div class="stats">
+    <div class="stat"><span class="v">357</span><span class="k">Stars</span></div>
+    <div class="stat"><span class="v">76</span><span class="k">Forks</span></div>
+    <div class="stat"><span class="v">3,114</span><span class="k">次提交</span></div>
+    <div class="stat"><span class="v">460</span><span class="k">MCP 工具</span></div>
+  </div>
+  <div class="tech"><b>Django 6.1 + Ninja</b> · <b>React 19 + Vite</b> · <b>PostgreSQL 16</b> · <b>FastMCP :8011</b></div>
+
   <div class="bottom">
     <div class="repo">
       <div class="u">github.com/Lawyer-ray/FachuanHybridSystem</div>
-      <div class="note">源码、文档与复现步骤都在这个仓库里。</div>
     </div>
     <div class="qr">
       <img src="/demo-litigation/wechat-qr.jpg" alt="公众号二维码" />
