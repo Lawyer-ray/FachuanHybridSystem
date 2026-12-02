@@ -280,6 +280,10 @@ class _Handler(BaseHTTPRequestHandler):
                 if target is None:
                     print(f"[callback] 拒绝下载非回环/非 http 地址: {url}", flush=True)
                 else:
+                    # dev-only harness 豁免：target 已由 `_loopback_download_url` 收窄到回环、
+                    # 且 `follow_redirects=False`。CodeQL 不认这种自定义白名单（见该函数
+                    # docstring「与 CodeQL 的关系」），故按仓库既有口径在源码内登记豁免。
+                    # codeql[py/full-ssrf]
                     resp = httpx.get(target, timeout=60, trust_env=False, follow_redirects=False)
                     if resp.is_redirect:
                         print(
