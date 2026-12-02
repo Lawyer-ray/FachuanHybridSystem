@@ -45,6 +45,11 @@ export function PhaseHandoffPane({
                 {item.node.acceptance && (
                   <span className="text-muted-foreground">｜验收：{item.node.acceptance}</span>
                 )}
+                {item.node.deliverables.length > 0 && (
+                  <span className="text-muted-foreground">
+                    ｜交付物：{item.node.deliverables.map((d) => d.name).join('、')}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

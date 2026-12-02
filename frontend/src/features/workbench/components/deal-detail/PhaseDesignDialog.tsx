@@ -57,6 +57,8 @@ export function PhaseDesignDialog({
     // Bot 刚写回一版：即使弹窗已经开着，也要用它重起稿（否则律师看不到改动）
     if (seeded && seedRef.current === seed) return
     const base = seed && seed.length > 0 ? seed : tree
+    // Bot 写回时切回左栏可编辑视图：他接下来要做的是核对/修改，不是在「交给 Bot」页看摘要
+    if (seed && seed.length > 0) setPane('design')
     setDraft(base)
     setSelKey(base[0]?.key ?? null)
     seedRef.current = seed
