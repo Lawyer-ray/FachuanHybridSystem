@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { calendarKeys } from '../../../api'
+import { pacedMs, useDemoPace } from '@/features/demo'
 import { preloadRecognizeDialog, RecognizeDialogLazy } from '@/features/document-recognition'
 import { errMessage } from '@/lib/errors'
 
@@ -20,6 +21,54 @@ import { SmsSuccessBody } from './SmsSuccessBody'
 import { useDateCapture } from './use-date-capture'
 import { stageForDisplay } from './stage-display'
 import type { UseCourtSmsResult } from './types'
+
+/**
+ * 逐段推进的停留时长（正常速度）。经 `pacedMs` 乘慢放倍率：
+ * 第 0 段到第 4 段 = 4 次推进 ⇒ 3.6s（慢放 7.2s / 快档 1.8s）。
+ *
+ * 为什么是 900ms：这五句（解析 → 下载 → 匹配 → 重命名 → 通知）主持人每段一句话，
+ * 0.9 秒刚好跟得上；再快观众只看到一片同时亮起。
+ */
+const STAGE_REVEAL_MS = 900
+
+/** jsdom 没有 matchMedia（`undefined`）：裸调用会炸测试，必须走可选链。 */
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
+
+/**
+ * 展示闸门：`shown` 从第 0 段逐段推进到后端**真实阶段** `target`，到站即停。
+ *
+ * 为什么需要它：后端可能一开弹窗就回 `completed`（重新打开历史记录 / 演示库预置那条），
+ * `stageForDisplay` 当帧给出终值，五段一次性全亮——“解析→下载→匹配→重命名→通知”这条
+ * 链路一点没演出来。
+ *
+ * 三条硬性质：
+ * 1. 只升到 `target`，绝不越过：不能把还没发生的「发送通知」演成已发生；
+ * 2. 弹窗一关就复位到 0，重开时重演（主持人可能重讲一遍）；
+ * 3. 系统要求减少动效时直接铺满 `target`，不播。
+ */
+function useStageRamp(target: number, enabled: boolean): number {
+  const pace = useDemoPace()
+  const [reduced] = useState(prefersReducedMotion)
+  const [shown, setShown] = useState(() => (prefersReducedMotion() ? target : 0))
+
+  // 目标变动（后端推进 / 换记录 / 关窗）只降不升：往上一律交给下一段定时器，避免跳过中间段
+  useEffect(() => {
+    if (!enabled) setShown(0)
+    else if (reduced) setShown(target)
+    else setShown((n) => Math.min(n, target))
+  }, [enabled, reduced, target])
+
+  // 一次只排一段：慢放旋钮中途改档，下一段立刻按新节奏走，不从头再来
+  useEffect(() => {
+    if (!enabled || reduced || shown >= target) return
+    const id = window.setTimeout(() => setShown((n) => Math.min(n + 1, target)), pacedMs(STAGE_REVEAL_MS, pace))
+    return () => window.clearTimeout(id)
+  }, [enabled, pace, reduced, shown, target])
+
+  return reduced ? target : shown
+}
 
 /** phase/outcome → 弹窗基调 */
 function toneOf(flow: UseCourtSmsResult): FlowTone {
@@ -76,6 +125,10 @@ export function CourtSmsFlowDialog({
   // 客户转交通道没有下载环节，步进器用四步表（下标映射见 stages.ts）
   const stageLabels = stagesFor(flow.source)
   const steps = stageForDisplay(detail, flow.stage, flow.source)
+  // 阶段条只在 running / timeout / error / manual 里出现；成功态没有阶段条，不必走动画
+  const shownStage = useStageRamp(steps.current, open && tone !== 'success')
+  // 失败红标跟着推进走：还没演到的那一段不能先标红（那是提前剧透结论）
+  const failedAt = shownStage >= steps.current ? steps.failedAt : null
   const canRetry = flow.smsId !== null && !flow.submitError
   const canAbort = canRetry && (tone === 'running' || tone === 'timeout' || tone === 'error')
   const docs = detail?.documents ?? []
@@ -213,7 +266,7 @@ export function CourtSmsFlowDialog({
     const notice = tone === 'running' ? runningNotice(detail) : timeoutNotice(detail)
     body = (
       <div className="flex flex-col gap-2.5">
-        <StageSteps steps={stageLabels} current={steps.current} failedAt={steps.failedAt} />
+        <StageSteps steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
         {notice && <FlowNotice kind={notice.kind}>{notice.text}</FlowNotice>}
       </div>
@@ -230,7 +283,7 @@ export function CourtSmsFlowDialog({
   } else if (tone === 'error') {
     body = (
       <div className="flex flex-col gap-2.5">
-        <StageStrip steps={stageLabels} current={steps.current} failedAt={steps.failedAt} />
+        <StageStrip steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
         <FlowNotice kind="error">
           {flow.submitError || detail?.error_message || detail?.download_task_error || '处理失败，可重试或稍后到后台查看'}
@@ -241,7 +294,7 @@ export function CourtSmsFlowDialog({
     body = (
       <div className="flex flex-col gap-3">
         {/* 横向紧凑进度条：竖版步进器太占高，会把案件选择区挤到折叠线以下 */}
-        <StageStrip steps={stageLabels} current={steps.current} failedAt={steps.failedAt} />
+        <StageStrip steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
         {detail.case_numbers.length > 0 && (
           <div className="rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">

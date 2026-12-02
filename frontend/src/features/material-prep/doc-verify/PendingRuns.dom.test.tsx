@@ -6,14 +6,16 @@
  * 的 URL / 查询参数 / 请求体也一并被验证（`.json()` 之外没有别的活，形状由后端
  * schema 保证）。
  *
- * 锁五件事（每一件错了律师都会做出错误处置）：
+ * 锁六件事（每一件错了律师都会做出错误处置）：
  * 1. 三档 severity 都渲染出来且档位可分（红线 / 疑似 / 无法核对）；
  * 2. `pages_no_text > 0` 必须显式写「N 页无文本层，未核对」——否则律师以为整份都比过了；
  * 3. 「采纳改动」真的是 `action=accept`、「退回重签」是 `reject`（两个按钮调反了
  *    等于把客户改错的地方直接放行）；
  * 4. 空白清单说的是「本案没有待核对的回传件」，不是静默不渲染；
  * 5. 批量与「要求重出」各自的口径：批量一次提交这一批 `run_ids` 并把 decided/skipped
- *    都报出来；`reissue` **不**把条从清单里拿掉（后端只把 accept/reject 当已裁决）。
+ *    都报出来；`reissue` **不**把条从清单里拿掉（后端只把 accept/reject 当已裁决）；
+ * 6. 逐条揭示：第一节拍替主持人念完一条前不出第二条；揭示没走完（含「还有 N 条未显示」
+ *    没展开）裁决按钮不可点；点一下区域 / Esc / reduced-motion 都能跳过节拍直接铺满。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -109,6 +111,55 @@ function runOf(over: Partial<VerifyRunOut> = {}): VerifyRunOut {
   }
 }
 
+/** 三条缺陷：不到 `FINDINGS_SHOWN`，揭示完就走得到裁决按钮（逐条节拍的最小用例）。 */
+function threeFindings() {
+  return [
+    finding({ code: 'page_missing', title: '缺少第 5 页', severity: 'red', page: 5 }),
+    finding({
+      code: 'amount_changed',
+      title: '借款金额被改',
+      severity: 'red',
+      expected: '100000',
+      actual: '120000',
+      page: 2,
+    }),
+    finding({ code: 'seal_missing', title: '缺少签章', severity: 'yellow', page: 8 }),
+  ]
+}
+
+/** 六条缺陷（真机验收时的样子：缺页 / 金额 / 签章 …）：前三条先揭示，三条折起来。 */
+function sixFindings() {
+  return [
+    ...threeFindings(),
+    finding({ code: 'date_changed', title: '落款日期被改', severity: 'yellow', page: 4 }),
+    finding({ code: 'paragraph_missing', title: '诉请第二项缺失', severity: 'yellow', page: 3 }),
+    finding({ code: 'page_no_text', title: '第 9 页无文本层', severity: 'gray', page: 9 }),
+  ]
+}
+
+/**
+ * 「跳过」逐条揭示：点一下清单区（现场主持人快进就是这个动作）。
+ * 已经铺满的清单区没有 onClick，这几下是空操作。
+ */
+function skipReveal() {
+  for (const area of screen.queryAllByTestId('findings-reveal')) fireEvent.click(area)
+}
+
+/** 铺满 + 展开每一行的「还有 N 条未显示」，直到这一件的全部发现项都在场（= 裁决按钮可点）。 */
+function revealEverything() {
+  for (let round = 0; round < 3; round += 1) {
+    skipReveal()
+    const more = screen.queryAllByRole('button', { name: /还有 \d+ 条未显示/ })
+    if (more.length === 0) return
+    for (const button of more) fireEvent.click(button)
+  }
+}
+
+/** 裁决按钮当前是否可点（揭示闸门的断言都走它，免得每条用例各写一遍断言）。 */
+function decideDisabled(name: '采纳改动' | '退回重签' | '要求重出'): boolean {
+  return (screen.getByRole('button', { name }) as HTMLButtonElement).disabled
+}
+
 /** 第二件待裁决（不同文书名、不同 id）：批量要按条分清这一批到底是哪几条。 */
 function otherRunOf(): VerifyRunOut {
   return runOf({
@@ -133,6 +184,8 @@ function renderPending(caseId = 7) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // 慢放档存在 localStorage（`fachuan.demo.pace`）：不清会让上一个用例设的 slow 漏下去
+  window.localStorage.clear()
   kyMock.get.mockReturnValue(jsonOf([]))
   kyMock.post.mockReturnValue(
     jsonOf({
@@ -178,6 +231,8 @@ describe('PendingRuns：清单渲染', () => {
     const { container } = renderPending()
 
     await screen.findByText('起诉状')
+    // 缺陷是逐条揭示的（见下面的「逐条揭示」）：先把这一批铺满再看三档
+    skipReveal()
     const body = within(document.body)
     expect(body.getByText('红线')).toBeTruthy()
     expect(body.getByText('借款金额被改')).toBeTruthy()
@@ -198,12 +253,121 @@ describe('PendingRuns：清单渲染', () => {
   })
 })
 
+describe('PendingRuns：逐条揭示（现场跟着念）', () => {
+  it('展开后一条条出现：第一条立刻在场，全部揭示完才放开裁决按钮', async () => {
+    kyMock.get.mockReturnValue(jsonOf([runOf({ findings: threeFindings() })]))
+    const { container } = renderPending()
+
+    await screen.findByText('起诉状')
+    // 第一条立刻在场（否则点开先空白一拍，现场像没反应），第二、三条还在路上
+    expect(screen.getByText('缺少第 5 页')).toBeTruthy()
+    expect(screen.queryByText('借款金额被改')).toBeNull()
+    expect(decideDisabled('采纳改动')).toBe(true)
+    // 每条带 120ms 淡入（节拍是 700ms，慢放 ×2 = 1.4s，见下一用例）
+    const firstLine = screen.getByTestId('findings-reveal').firstElementChild as HTMLElement
+    expect(firstLine.className).toContain('fade-in')
+    expect(firstLine.style.animationDuration).toBe('120ms')
+
+    await waitFor(() => expect(screen.getByText('借款金额被改')).toBeTruthy(), { timeout: 1500 })
+    await waitFor(() => expect(screen.getByText('缺少签章')).toBeTruthy(), { timeout: 1500 })
+    // 揭示完了：按钮放开，"为什么不能点"的提示也跟着撤掉
+    await waitFor(() => expect(decideDisabled('采纳改动')).toBe(false))
+    expect(screen.getByRole('button', { name: '采纳改动' }).title).toBe('')
+    container.remove()
+  })
+
+  it('慢放档：节拍×2——900ms 时第二条还没出来', async () => {
+    window.localStorage.setItem('fachuan.demo.pace', 'slow')
+    kyMock.get.mockReturnValue(jsonOf([runOf({ findings: threeFindings() })]))
+    const { container } = renderPending()
+
+    await screen.findByText('起诉状')
+    expect(screen.getByText('缺少第 5 页')).toBeTruthy()
+    // 正常档 700ms 早该出第二条了；慢放是 1.4s，所以 900ms 还只有一条
+    await new Promise((resolve) => setTimeout(resolve, 900))
+    expect(screen.queryByText('借款金额被改')).toBeNull()
+    await waitFor(() => expect(screen.getByText('借款金额被改')).toBeTruthy(), { timeout: 1500 })
+    container.remove()
+  })
+
+  it('跳过：点一下清单区铺满首批，剩下一批按 Esc 也立刻铺满', async () => {
+    kyMock.get.mockReturnValue(jsonOf([runOf({ findings: sixFindings() })]))
+    const { container } = renderPending()
+
+    await screen.findByText('起诉状')
+    skipReveal()
+    // 前三批一次到位，不等节拍
+    expect(screen.getByText('缺少第 5 页')).toBeTruthy()
+    expect(screen.getByText('借款金额被改')).toBeTruthy()
+    expect(screen.getByText('缺少签章')).toBeTruthy()
+    // 还有 3 条没看全 → 裁决按钮仍然不可点
+    expect(decideDisabled('采纳改动')).toBe(true)
+    expect(decideDisabled('退回重签')).toBe(true)
+    expect(decideDisabled('要求重出')).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '还有 3 条未显示' }))
+    // 展开后继续逐条：第四条还没到
+    expect(screen.queryByText('落款日期被改')).toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.getByText('落款日期被改')).toBeTruthy()
+    expect(screen.getByText('诉请第二项缺失')).toBeTruthy()
+    expect(screen.getByText('第 9 页无文本层')).toBeTruthy()
+    expect(decideDisabled('采纳改动')).toBe(false)
+    container.remove()
+  })
+
+  it('没展开「还有 N 条未显示」也算没看完：裁决按钮继续不可点', async () => {
+    kyMock.get.mockReturnValue(jsonOf([runOf()]))
+    const { container } = renderPending()
+
+    await screen.findByText('起诉状')
+    skipReveal()
+    expect(screen.getByText('还有 1 条未显示')).toBeTruthy()
+    expect(decideDisabled('采纳改动')).toBe(true)
+    // 展开并铺满剩下那条才放开
+    revealEverything()
+    expect(decideDisabled('采纳改动')).toBe(false)
+    container.remove()
+  })
+
+  it('prefers-reduced-motion: reduce → 直接铺满，不排节拍也不加淡入', async () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => ({ matches: true })),
+    })
+    kyMock.get.mockReturnValue(jsonOf([runOf({ findings: sixFindings() })]))
+    const { container } = renderPending()
+
+    try {
+      await screen.findByText('起诉状')
+      // 首批三条同步在场，没有等待
+      expect(screen.getByText('缺少第 5 页')).toBeTruthy()
+      expect(screen.getByText('借款金额被改')).toBeTruthy()
+      expect(screen.getByText('缺少签章')).toBeTruthy()
+      // 减少动效不是减信息：折叠的 3 条照旧要点开，只是点开后一步到位
+      expect(screen.getByTestId('findings-reveal').firstElementChild?.className).toBeFalsy()
+      fireEvent.click(screen.getByRole('button', { name: '还有 3 条未显示' }))
+      expect(screen.getByText('落款日期被改')).toBeTruthy()
+      expect(screen.getByText('第 9 页无文本层')).toBeTruthy()
+      expect(decideDisabled('采纳改动')).toBe(false)
+    } finally {
+      container.remove()
+      // jsdom 本来没有 matchMedia：清掉，别漏给后面的用例
+      Reflect.deleteProperty(window, 'matchMedia')
+    }
+  })
+})
+
 describe('PendingRuns：裁决', () => {
   it('点「采纳改动」：POST decision 且 action=accept，成功后 toast 并重拉清单', async () => {
     kyMock.get.mockReturnValue(jsonOf([runOf()]))
     const { container } = renderPending()
 
-    fireEvent.click(await screen.findByRole('button', { name: '采纳改动' }))
+    await screen.findByRole('button', { name: '采纳改动' })
+    // 揭示没走完时按钮不可点（点了会直接跳屏，动画白演），先铺满
+    revealEverything()
+    fireEvent.click(screen.getByRole('button', { name: '采纳改动' }))
 
     await waitFor(() =>
       expect(kyMock.post).toHaveBeenCalledWith(
@@ -221,7 +385,9 @@ describe('PendingRuns：裁决', () => {
     kyMock.get.mockReturnValue(jsonOf([runOf()]))
     const { container } = renderPending()
 
-    fireEvent.click(await screen.findByRole('button', { name: '退回重签' }))
+    await screen.findByRole('button', { name: '退回重签' })
+    revealEverything()
+    fireEvent.click(screen.getByRole('button', { name: '退回重签' }))
 
     await waitFor(() =>
       expect(kyMock.post).toHaveBeenCalledWith(
@@ -238,7 +404,9 @@ describe('PendingRuns：裁决', () => {
     kyMock.post.mockReturnValue(jsonFailed({ name: 'HTTPError', data: { message: '该件已有裁决' } }))
     const { container } = renderPending()
 
-    fireEvent.click(await screen.findByRole('button', { name: '采纳改动' }))
+    await screen.findByRole('button', { name: '采纳改动' })
+    revealEverything()
+    fireEvent.click(screen.getByRole('button', { name: '采纳改动' }))
 
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith('裁决失败：该件已有裁决'),
@@ -254,7 +422,9 @@ describe('PendingRuns：要求重出', () => {
     kyMock.get.mockReturnValueOnce(jsonOf([runOf()])).mockReturnValue(jsonOf([runOf()]))
     const { container } = renderPending()
 
-    fireEvent.click(await screen.findByRole('button', { name: '要求重出' }))
+    await screen.findByRole('button', { name: '要求重出' })
+    revealEverything()
+    fireEvent.click(screen.getByRole('button', { name: '要求重出' }))
 
     await waitFor(() =>
       expect(kyMock.post).toHaveBeenCalledWith(

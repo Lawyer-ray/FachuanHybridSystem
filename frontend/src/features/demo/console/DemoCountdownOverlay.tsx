@@ -23,6 +23,8 @@ import { cn } from '@/lib/utils'
 
 import {
   DEMO_COUNTDOWN_SECONDS,
+  DEMO_PACE_FACTOR,
+  DEMO_PACE_LABEL,
   DEMO_STATE_EVENT,
   dispatchDemoSpaceAdvance,
   getDemoMode,
@@ -31,11 +33,14 @@ import {
   isTimerHidden,
   resetTimer,
   setDemoMode,
+  setDemoPace,
   setSpaceModeEnabled,
   setTimerHidden,
   startTimerIfIdle,
   type DemoMode,
+  type DemoPace,
 } from './demo-mode'
+import { useDemoPace } from './use-demo-pace'
 
 function formatCountdown(remainingSeconds: number): string {
   const negative = remainingSeconds < 0
@@ -109,6 +114,63 @@ function triggerSpaceClickFallback(): void {
   }
 }
 
+/** 三档的顺序按「观众感知」从慢到快排，不跟存储枚举的顺序走 */
+const DEMO_PACE_ORDER: readonly DemoPace[] = ['slow', 'normal', 'fast']
+
+/** 速度旋钮组的 DOM 标记（下面的选择器与 JSX 上的属性必须一致） */
+const PACE_SWITCH_SELECTOR = '[data-demo-pace-root="1"]'
+
+function isInsidePaceSwitch(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.closest(PACE_SWITCH_SELECTOR) !== null
+}
+
+/**
+ * 「现场讲多快」的三档旋钮：慢放 / 正常 / 快，**只在演示栈**渲染。
+ *
+ * 为什么挂在这条悬浮条的 DOM 里而不是新开一层：演示栈上倒计时数字已经并进
+ * `actor/ActsCapsule` 那条胶囊（见 `mergedIntoActor`），右下角那一簇就只剩胶囊本身；
+ * 速度旋钮贴在胶囊正下方（胶囊 `bottom-16`，这里 `bottom-4`），视觉上仍是同一簇。
+ *
+ * 键盘：空格与 ←→ 是推进演示的全局快捷键（本文件的 window keydown、DemoCuebar 各有一条）。
+ * 这组按钮必须是一块「键盘孤岛」：焦点在组内时把这三个键的冒泡截断，否则主持人按空格
+ * 确认档位会顺手把演示推进一步；更糟的是全局那条还会 `preventDefault()`，把按钮自己的
+ * 空格点击吃掉——现场表现为「档没切，反而前进了一幕」。本文件的空格监听另有
+ * `isInsidePaceSwitch` 早退兜底；←→ 那条监听在 DemoCuebar 里，只能靠截断。
+ */
+function DemoPaceSwitch() {
+  const pace = useDemoPace()
+  return (
+    <div
+      role="group"
+      aria-label="演示速度"
+      data-demo-pace-root="1"
+      onKeyDown={(event) => {
+        if (event.key === ' ' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          event.stopPropagation()
+        }
+      }}
+      className="inline-flex items-center gap-0.5 rounded-full border border-border bg-card/95 p-0.5 shadow-md backdrop-blur"
+    >
+      {DEMO_PACE_ORDER.map((option) => (
+        <button
+          key={option}
+          type="button"
+          onClick={() => setDemoPace(option)}
+          aria-pressed={pace === option}
+          aria-label={`演示速度：${DEMO_PACE_LABEL[option]}`}
+          title={`演示速度 ${DEMO_PACE_LABEL[option]}（时长 ×${DEMO_PACE_FACTOR[option]}）`}
+          className={cn(
+            'rounded-full px-1.5 py-[3px] text-[10px] font-medium leading-none transition-colors duration-100',
+            pace === option ? 'bg-foreground text-background' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {DEMO_PACE_LABEL[option]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function DemoCountdownOverlay() {
   const [startedAt, setStartedAt] = useState<number | null>(getTimerStartedAt)
   const [hidden, setHidden] = useState<boolean>(isTimerHidden)
@@ -160,6 +222,8 @@ export function DemoCountdownOverlay() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code !== 'Space' && event.key !== ' ') return
       if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return
+      // 焦点在「演示速度」旋钮上：这一下空格是确认档位，不能再顺手推进一步
+      if (isInsidePaceSwitch(event.target)) return
 
       const currentMode = getDemoMode()
       const demoAdvancing = currentMode === 'step' || currentMode === 'auto'
@@ -198,8 +262,9 @@ export function DemoCountdownOverlay() {
   }, [])
 
   const elapsedSeconds = startedAt === null ? 0 : Math.floor((nowMs - startedAt) / 1000)
-  // 演示栈（5095/5092）上右下角只留**一条**控件：数字由 ActsCapsule 画。
-  // 本组件仍然挂载并跑完所有 hooks（空格推进、首次交互启动都靠它），只是不再画自己那条。
+  // 演示栈（5095/5092）上右下角只留**一簇**控件：倒计时数字由 ActsCapsule 画。
+  // 本组件仍然挂载并跑完所有 hooks（空格推进、首次交互启动都靠它），自己那条不再画数字，
+  // 只保留速度旋钮（见 `DemoPaceSwitch`）。
   const mergedIntoActor = isDemoStack()
 
   const remaining = DEMO_COUNTDOWN_SECONDS - elapsedSeconds
@@ -263,11 +328,21 @@ export function DemoCountdownOverlay() {
           <Eye className="size-3" />
           <span>{formatCountdown(remaining)}</span>
         </button>
+        {/* 倒计时收起了，速度旋钮仍要留着：现场讲快讲慢是另一件事 */}
+        {mergedIntoActor ? <DemoPaceSwitch /> : null}
       </div>
     )
   }
 
-  if (mergedIntoActor) return null
+  if (mergedIntoActor) {
+    // 演示栈上数字已并进胶囊，这里只剩贴着胶囊下方的速度旋钮；
+    // 外层仍挂 `data-demo-timer-root`，让点击旋钮不被当成「首次交互」去启动 4:55。
+    return (
+      <div data-demo-timer-root="1" className="fixed right-4 bottom-4 z-[110] flex items-center gap-1.5">
+        <DemoPaceSwitch />
+      </div>
+    )
+  }
 
   return (
     <div

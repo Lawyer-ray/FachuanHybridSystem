@@ -9,9 +9,18 @@
  *   4. 上传诉讼材料（真实 6 槽位，含送达地址确认书引入签章）
  *   5. 填写案件信息（标的金额 / 原告法人 / 被告法人 / 执业律师代理人·同意电子送达=是）
  *   6. 预览核对（`_step6_preview_submit`：停在预览页，绝不代点提交）
+ *
+ * 顶部那条 6 步进度**一步一步点**（见 `PREVIEW_STEP_MS`）：讲稿里「它会先把法院、案由、
+ * 材料、案件要素一项项填好，最后停在预览页」这句话，只有逐点点亮才有对应画面。
+ * 走满 6 步就停在「预览核对」——不自动提交，正文与底部红线锁止栏保持原样。
  */
 
+import { useEffect, useState } from 'react'
+
 import { CheckCircle2, FileText, Landmark, Lock, ShieldAlert, Terminal } from 'lucide-react'
+
+import { DEMO_STATE_EVENT, getDemoStepIndex, pacedMs } from '../demo-mode'
+import { useDemoPace } from '../use-demo-pace'
 
 const PLAYWRIGHT_STEPS = [
   { no: 1, title: '选择法院', detail: '为他人或公司等组织申请 · 广州市黄埔区人民法院' },
@@ -31,6 +40,41 @@ const REAL_UPLOAD_SLOTS = [
   { idx: 4, slot: '送达地址确认书（引入签章）', file: '送达地址确认书_已引入电子签章.pdf', pages: 2 },
   { idx: 5, slot: '其他材料', file: '财产保全申请书及计算明细表.pdf', pages: 4 },
 ]
+
+const TOTAL_STEPS = PLAYWRIGHT_STEPS.length
+
+/**
+ * 单步停留时长（正常速度）。第 1 步挂载即亮，往后 5 次跳步 = 4.5s（慢放档 9s、快档 2.25s）。
+ *
+ * 为什么是 900ms：这 6 项要念出「选择法院 → 立案须知 → 案由 → 材料 → 案件信息 → 预览」，
+ * 每项一句短语，0.9 秒够主持人指一下；再快就成了一闪而过，讲稿失去落点。
+ */
+const PREVIEW_STEP_MS = 900
+
+/** jsdom 没有 matchMedia（`undefined`）：裸调用会炸测试，必须走可选链。 */
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
+
+/**
+ * 「重演纪元」：控制台每翻一步就变一次。
+ *
+ * 为什么需要它：第 10/11 步都落在同一站（`court`），`StationBody` 不重挂组件——只在挂载时
+ * 演一遍的话，讲到「6 步自动填报 → 停在预览页」那一步时画面早就走完了。调用点
+ * （`panels/StationPanels.tsx`）不在本次改动范围内，所以拿演示步号当 key：步号一变
+ * （含切 subview 回来）就重演一遍。慢放旋钮只改节奏、不改步号，不会误触发重演。
+ */
+function useDemoStepEpoch(): number {
+  const [epoch, setEpoch] = useState(getDemoStepIndex)
+
+  useEffect(() => {
+    const sync = () => setEpoch(getDemoStepIndex())
+    window.addEventListener(DEMO_STATE_EVENT, sync)
+    return () => window.removeEventListener(DEMO_STATE_EVENT, sync)
+  }, [])
+
+  return epoch
+}
 
 interface CourtPreviewMockProps {
   fields: { label: string; value: string }[]
@@ -52,6 +96,23 @@ function groupFields(fields: { label: string; value: string }[]) {
 
 export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
   const groups = groupFields(fields)
+  const pace = useDemoPace()
+  const stepEpoch = useDemoStepEpoch()
+  const [reduced] = useState(prefersReducedMotion)
+  // 已点亮到第几步（1..6）。第 6 步 = 预览核对，到站即停，不往下演提交
+  const [litStep, setLitStep] = useState(() => (reduced ? TOTAL_STEPS : 1))
+
+  // 重新进入（控制台翻回这一步）从头演：主持人可能把这一段重讲一遍
+  useEffect(() => {
+    setLitStep(reduced ? TOTAL_STEPS : 1)
+  }, [reduced, stepEpoch])
+
+  // 一次只排下一步：慢放旋钮中途改档，下一步立刻按新节奏走，不从头再来
+  useEffect(() => {
+    if (reduced || litStep >= TOTAL_STEPS) return
+    const id = window.setTimeout(() => setLitStep((n) => n + 1), pacedMs(PREVIEW_STEP_MS, pace))
+    return () => window.clearTimeout(id)
+  }, [litStep, pace, reduced])
 
   return (
     <div className="overflow-hidden rounded-[8px] border border-border bg-card text-[12px] text-foreground shadow-sm">
@@ -82,18 +143,23 @@ export function CourtPreviewMock({ fields, stopNote }: CourtPreviewMockProps) {
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-1 text-[10.5px] text-sky-100">
           {PLAYWRIGHT_STEPS.map((step) => {
-            const current = step.no === 6
+            const done = step.no < litStep
+            const current = step.no === litStep
             return (
               <span
                 key={step.no}
                 title={step.detail}
+                aria-current={current ? 'step' : undefined}
+                data-step-state={done ? 'done' : current ? 'current' : 'todo'}
                 className={
                   current
                     ? 'rounded-full bg-white/95 px-2 py-0.5 text-[10px] font-semibold text-[#0f4c81]'
-                    : 'hidden items-center gap-1 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] sm:inline-flex'
+                    : done
+                      ? 'hidden items-center gap-1 rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] text-sky-100 transition-colors sm:inline-flex'
+                      : 'hidden items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] text-sky-100/45 transition-colors sm:inline-flex'
                 }
               >
-                {!current ? <CheckCircle2 className="size-2.5 text-emerald-300" aria-hidden /> : null}
+                {done ? <CheckCircle2 className="size-2.5 text-emerald-300" aria-hidden /> : null}
                 {step.no}.{step.title}
               </span>
             )

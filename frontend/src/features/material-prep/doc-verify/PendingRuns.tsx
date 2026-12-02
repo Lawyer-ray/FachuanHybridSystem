@@ -8,6 +8,12 @@
  * 排过序，顺序不再重排），其余折成「还有 N 条未显示」——**那一行是按钮，必须能点开看全**：
  * 真机验收时 6 条缺陷只露 3 条、剩下 3 条只是一行读不出「能点」的纯文字，律师会以为总共就 3 条。
  *
+ * 为什么缺陷要**逐条揭示**而不是一次性摊出来（详见 `FINDING_REVEAL_MS`）：现场这一段
+ * 要跟着念「缺页 / 金额 / 签章」，一次全摆上来观众的视线无处落，讲稿里「它一条一条
+ * 指给你看」就没有对应画面。揭示没走完之前裁决按钮不可点：手快点下去会直接切到下一屏，
+ * 后面几条等于白演。要抢时间就点一下清单区或按 Esc 直接铺满——那一下是主持人自己按的，
+ * 不算替用户做决定。
+ *
  * 为什么裁决后要失效整个清单：后端「待裁决」的口径是「没有 accept/reject 裁决」，
  * 裁完这一条就该从清单里消失；本地删行只能骗自己，刷新回来还在。
  *
@@ -27,6 +33,7 @@ import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
+import { pacedMs, useDemoPace } from '@/features/demo'
 import { errMessage } from '@/lib/errors'
 import {
   decideBatch,
@@ -42,6 +49,24 @@ import { FindingLine } from './run-display'
 
 /** 每件最多摊开几条发现项：三条足够判断「这份到底改了什么」，再多就把清单变成一篇报告。 */
 const FINDINGS_SHOWN = 3
+
+/**
+ * 逐条揭示的节拍（正常档）：700ms 一条 ≈ 主持人念一句「第 5 页缺页」的时间，
+ * 六条缺陷走完约 4.2s；慢放档由 `pacedMs` 乘成 1.4s（六条约 8.4s），正好覆盖讲稿
+ * 里逐条点名那一段。写在「正常时长」上、由节奏层统一乘系数，这样现场切慢放不用改代码。
+ */
+const FINDING_REVEAL_MS = 700
+
+/** 每条出现的淡入时长：只负责「点到一个是一个」，不参与节拍计算（节拍才是讲稿的锚）。 */
+const FINDING_FADE_MS = 120
+
+/** 揭示未完时裁决按钮的提示：按钮为什么不能点，必须当场说得出来。 */
+const REVEAL_BLOCKED_HINT = '先看完这件的全部发现项（点一下清单区或按 Esc 可跳过逐条揭示）'
+
+/** jsdom 没有 matchMedia（`undefined`）：裸调用会炸测试，必须走可选链。 */
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+}
 
 /** 批量条只给两个**了结**动作：reissue 不把行拿掉，攒成一批没有意义。 */
 type BatchAction = Extract<DecisionAction, 'accept' | 'reject'>
@@ -111,12 +136,51 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
     onError: (error) => toast.error(`裁决失败：${errMessage(error, '未知错误')}`),
   })
 
+  const pace = useDemoPace()
+
   // 哪一条差异被展开看对照（同一时刻只展开一条：并排对照很占高度）
   const [openKey, setOpenKey] = useState<string | null>(null)
   // 折叠只是默认态，不能是终点：「还有 N 条未显示」点开就把剩余的全摊出来。
   const [showAll, setShowAll] = useState(false)
-  const shown = showAll ? run.findings : run.findings.slice(0, FINDINGS_SHOWN)
-  const hidden = run.findings.length - shown.length
+  // 已经揭示到第几条。从 1 起：第一条立刻在场，否则点开先空白一拍，像没反应。
+  const [revealed, setRevealed] = useState(1)
+  // 减少动效只在挂载时读一次：它是系统级偏好，本次停留期间不会变（与 DemoScanReplay 同口径）。
+  const [reduced] = useState(prefersReducedMotion)
+
+  const total = run.findings.length
+  // 这一批该揭示到第几条：没展开就到 FINDINGS_SHOWN 为止，展开后是全量。
+  const target = showAll ? total : Math.min(FINDINGS_SHOWN, total)
+  // 减少动效时没有过渡态，可见条数直接等于目标条数（一次铺满，不留节拍）。
+  const visibleCount = reduced ? target : Math.min(revealed, target)
+  const shown = run.findings.slice(0, visibleCount)
+  const revealing = visibleCount < target
+  // 「全部揭示」= 这件回传件的每一条都在场：没展开的清单不算看全，裁决按钮继续不可点。
+  const allRevealed = visibleCount >= total
+
+  // 一次只排一条：`visibleCount` 变了才排下一拍，档位一改（慢放↔正常）当帧换新节拍。
+  useEffect(() => {
+    if (reduced || revealing === false) return
+    const id = window.setTimeout(() => setRevealed((n) => n + 1), pacedMs(FINDING_REVEAL_MS, pace))
+    return () => window.clearTimeout(id)
+  }, [pace, reduced, revealing, visibleCount])
+
+  /**
+   * 「跳过」的键盘入口：Esc 与「点一下清单区」是同一个动作——铺满这一批，不再等节拍。
+   *
+   * 挂 window 的**捕获**阶段 + preventDefault：本清单常常长在弹窗里，Radix 的 Dialog
+   * 在 document 捕获阶段处理 Esc（看到 defaultPrevented 就不再关窗），否则一按 Esc
+   * 弹窗先没了，刚要铺满的内容也跟着消失。
+   */
+  useEffect(() => {
+    if (reduced || revealing === false) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setRevealed(target)
+    }
+    window.addEventListener('keydown', onKey, { capture: true })
+    return () => window.removeEventListener('keydown', onKey, { capture: true })
+  }, [reduced, revealing, target])
 
   return (
     <div className="mt-2 rounded-lg border border-border bg-card p-2.5">
@@ -136,20 +200,35 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
         {coverageTextOf(pageCoverageOf(run.coverage))}
       </div>
       {shown.length > 0 && (
-        <div className="mt-1.5 flex flex-col gap-1">
+        <div
+          className="mt-1.5 flex flex-col gap-1"
+          data-testid="findings-reveal"
+          // 揭示途中点一下整块区域 = 铺满（评委想快进时不用去找按钮）
+          onClick={revealing ? () => setRevealed(target) : undefined}
+          title={revealing ? '点一下直接显示全部（Esc 同）' : undefined}
+        >
           {shown.map((finding, i) => {
             const key = `${finding.code}-${finding.page ?? 'x'}-${i}`
             const comparable = Boolean(finding.expected || finding.actual)
             return (
-              <FindingLine
+              // key 稳定，只有新揭示的那一条播淡入，已经念过的不闪；
+              // 时长走行内（`animate-in` 的 animation 简写会被 animation-duration 覆盖），
+              // 这样 120ms 就只有 FINDING_FADE_MS 一处口径。
+              <div
                 key={key}
-                finding={finding}
-                expanded={openKey === key}
-                onOpen={comparable ? () => setOpenKey((cur) => (cur === key ? null : key)) : undefined}
-              />
+                className={reduced ? undefined : 'animate-in fade-in'}
+                style={reduced ? undefined : { animationDuration: `${FINDING_FADE_MS}ms` }}
+              >
+                <FindingLine
+                  finding={finding}
+                  expanded={openKey === key}
+                  onOpen={comparable ? () => setOpenKey((cur) => (cur === key ? null : key)) : undefined}
+                />
+              </div>
             )
           })}
-          {hidden > 0 && (
+          {/* 等这一批揭示完才出现：数字得稳（边看边变的「还有 3 条」会让人不敢点） */}
+          {!showAll && revealing === false && total > target && (
             <Button
               type="button"
               variant="ghost"
@@ -158,19 +237,25 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
               className="h-auto justify-start px-0 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:underline"
               onClick={() => setShowAll(true)}
             >
-              还有 {hidden} 条未显示
+              还有 {total - target} 条未显示
             </Button>
           )}
         </div>
       )}
       <div className="mt-2 flex items-center gap-2">
-        <Button size="sm" disabled={decide.isPending} onClick={() => decide.mutate('accept')}>
+        <Button
+          size="sm"
+          disabled={decide.isPending || !allRevealed}
+          title={allRevealed ? undefined : REVEAL_BLOCKED_HINT}
+          onClick={() => decide.mutate('accept')}
+        >
           采纳改动
         </Button>
         <Button
           size="sm"
           variant="outline"
-          disabled={decide.isPending}
+          disabled={decide.isPending || !allRevealed}
+          title={allRevealed ? undefined : REVEAL_BLOCKED_HINT}
           onClick={() => decide.mutate('reject')}
         >
           退回重签
@@ -179,7 +264,8 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={decide.isPending}
+          disabled={decide.isPending || !allRevealed}
+          title={allRevealed ? undefined : REVEAL_BLOCKED_HINT}
           onClick={() => decide.mutate('reissue')}
         >
           要求重出
