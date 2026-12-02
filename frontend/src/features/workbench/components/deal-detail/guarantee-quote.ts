@@ -3,10 +3,9 @@ import type { GuaranteeQuoteContext } from '../../api'
 /**
  * 询价（财产保全担保报价）的**纯展示口径**：状态词、一句话摘要、金额格式。
  *
- * 抽成独立文件有两个原因：
- * 1. 抽屉的行（`CourtActionsGroup`）与弹窗（`GuaranteeDialog`）都要说「报了几家 / 推荐哪家」，
- *    两处各编一套必然漂成两种说法；
- * 2. `GuaranteeDialog.tsx` 只导出组件（react-refresh 的 `only-export-components`）。
+ * 抽成独立文件的原因：询价行与担保行（`GuaranteeSection`）都要说「报了几家 / 推荐哪家」，
+ * 两处各编一套必然漂成两种说法。这里只有纯函数，组件文件才可以只导出组件
+ * （react-refresh 的 `only-export-components`）。
  */
 
 /** 后端英文枚举 → 中文（未收录原样透出，不吞未知状态） */
