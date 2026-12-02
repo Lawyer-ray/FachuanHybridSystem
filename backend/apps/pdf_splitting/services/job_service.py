@@ -353,7 +353,12 @@ class PdfSplitJobService:
                 )
                 if total_pages is not None:
                     fallback = fallback.filter(total_pages=total_pages)
-                latest = fallback.order_by("-created_at").first()
+                # 优先**已完成**的任务：演示库里同一份文件可能既有彩排时留下的
+                # `review_required` 半成品（少几段），也有预跑好的 completed（33 段）。
+                # 直接取最新会把半成品端上桌——现场看到的分段数与台词对不上。
+                latest = fallback.filter(status=PdfSplitJobStatus.COMPLETED).order_by("-created_at").first()
+                if latest is None:
+                    latest = fallback.order_by("-created_at").first()
 
         if latest is None or user is None:
             return None
