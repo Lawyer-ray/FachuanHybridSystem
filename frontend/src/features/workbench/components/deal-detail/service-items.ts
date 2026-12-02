@@ -72,6 +72,20 @@ export function looksLikeCaseFolder(name: string): boolean {
 }
 
 /**
+ * 该目录名是否是**编号式阶段目录**（专项：`1-尽职调查` / `2.1-职工安置文书`）。
+ *
+ * 两个非诉子类共用同一个办案目录，只是命名规矩不同：专项是编号（律师说的
+ * “1/2/3/4”），顾问是 `日期-事项`。顾问页要把编号目录挑出去，否则专项阶段会
+ * 以“无日期事项”的身份混进服务事项流。
+ *
+ * **只看开头两个字符以内是不是数字 + 分隔符**：`2026.04.27-草拟付款确认书`
+ * 开头是 4 位年，永远不会命中（否则全部事项都会被当成阶段）。
+ */
+export function looksLikeStageFolder(name: string): boolean {
+  return /^\s*\d{1,2}(\.\d{1,2})?\s*[-.、_]\s*\S/.test(name)
+}
+
+/**
  * 事项排序：有日期的按日期倒序（最近的在前），无日期的沉底按名字排。
  *
  * hook 与 `pickServiceItems` 引同一个比较器：两边各手写一份时，任一处改了排序
@@ -120,6 +134,7 @@ export function pickServiceItems(roots: FolderEntry[], childrenOf: (subpath: str
   for (const src of sources) {
     for (const kid of childrenOf(src.subpath)) {
       if (/\.[a-z0-9]{1,5}$/i.test(kid.name)) continue // 事项层的散文件不算事项
+      if (looksLikeStageFolder(kid.name)) continue // 编号式阶段目录属于专项，不是事项
       const { date, title } = parseDatedFolder(kid.name)
       out.push({ title, date, subpath: kid.subpath, rawName: kid.name })
     }

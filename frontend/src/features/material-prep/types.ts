@@ -211,6 +211,27 @@ export type RotDeg = 0 | 90 | 180 | 270
  */
 export type PageRotMap = Record<string, RotDeg>
 
+/**
+ * 后端给的逐页方向建议（`summary.page_rotation_suggestions` 收窄后的单页形状）。
+ *
+ * 角度是**顺时针增量**（与 `pageRot` 同口径）：后端把引擎报的逆时针 θ 换成了
+ * `(360 - θ) % 360` 才给出（见 `backend/.../split/page_rotation_suggestions.py`）。
+ */
+export interface RotationSuggestion {
+  /** 素材的稳定标识（`mats[mi].partIndex`）：后端的页号是**这一份 PDF** 内的页号 */
+  partIndex: number
+  /** 1 起的页号，与 `pageRot` 的键同口径 */
+  page: number
+  deg: RotDeg
+}
+
+/** 一份任务的方向建议：页引用表 + 这些建议的来源引擎（收尾提示要说清「机器摆的」） */
+export interface RotationSuggestions {
+  pages: RotationSuggestion[]
+  /** 如 `['paddleocr_vl']`：当前 MinerU 不报方向，来源只有它 */
+  sources: string[]
+}
+
 /** 拆分草稿本体（持久化到后端 draft_state） */
 export interface DraftState {
   mats: BundleMat[]

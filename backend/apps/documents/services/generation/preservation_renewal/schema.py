@@ -12,7 +12,9 @@ from __future__ import annotations
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from apps.core.models.enums import ContactRole
 
 #: 财产类型。顺序即前端下拉顺序，也是《民诉法解释》487 条的三档期限来源。
 AssetType = Literal["bank_deposit", "online_funds", "real_estate", "movable", "equity", "other"]
@@ -61,6 +63,43 @@ class Measure(BaseModel):
     derivation: Derivation = "manual"
 
 
+def court_contact_role_label(role: str) -> str:
+    """``clerk`` → ``书记员``；认不出的角色降级为空串（前端按空标签处理）。
+
+    枚举值与中文的对应只在 ``ContactRole`` 一处维护：库里存值、展示翻标签，
+    docx 渲染与 API 出参都调这里，各拼一遍中文必然漂移。
+    """
+    try:
+        return str(ContactRole(role).label)
+    except ValueError:
+        return ""
+
+
+class CourtContact(BaseModel):
+    """法院侧联系人（书记员 / 法官 / 执行员）。
+
+    ``role`` 存 ``apps.core.models.enums.ContactRole`` 的**值**（``clerk`` / ``judge`` /
+    ``execution_officer``）；``role_label`` 是它的中文标签，直接给前端显示——只发 ``role``
+    的话前端原样渲染就是 ``clerk``。标签一律由 :func:`court_contact_role_label` 推导，
+    历史的 ``draft_json`` 没有这个字段时在校验阶段补齐。
+    ``name`` / ``phone`` / ``address`` 直接来自案件档案 ``CaseContact``，空值表示档案没录，
+    渲染时对应那一段整段不写（不留「电话：」这种空标签）。
+    """
+
+    role: str = ""
+    role_label: str = ""
+    name: str = ""
+    phone: str = ""
+    address: str = ""
+
+    @model_validator(mode="after")
+    def _fill_role_label(self) -> CourtContact:
+        """``role_label`` 是派生字段：没填就按 ``role`` 补，调用方不会漏。"""
+        if not self.role_label:
+            self.role_label = court_contact_role_label(self.role)
+        return self
+
+
 class RenewalDraft(BaseModel):
     """一份（或一批）文书抽出来的全部填表要素。
 
@@ -79,6 +118,9 @@ class RenewalDraft(BaseModel):
     measures: list[Measure] = Field(default_factory=list)
     #: 「事实和理由」正文。BOT 生成，用户可在预览里改，改后原样回传给 /render。
     facts_paragraph: str = ""
+    #: 「此致」段之后的法院联系人，按「书记员 → 法官 → 执行员」排列。只有 ``/extract``
+    #: 带了 ``case_id`` 时才有值（从案件档案 ``CaseContact`` 取），没有就是空列表。
+    court_contacts: list[CourtContact] = Field(default_factory=list)
     #: 缺项 key 表见 CONTRACT.md §2.7，前后端按同一批字符串定位标红字段。
     missing: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)

@@ -21,11 +21,12 @@ import logging
 from typing import Any
 
 from django.core.files.base import ContentFile
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from apps.core.exceptions import ValidationException
-from apps.message_hub.models import InboxMessage
+from apps.message_hub.models import InboxMessage, MessageSource
+from apps.message_hub.services.base import resolve_media_attachment_path
 from apps.message_hub.services.manual_upload_service import save_upload_files_as_metas
 
 logger = logging.getLogger("apps.message_hub")
@@ -33,6 +34,24 @@ logger = logging.getLogger("apps.message_hub")
 # 转换只搬运文件，不搬运 draft_state：拆分草稿是拆包会话的一部分，
 # 新包应从「未拆」开始（draft_state={} 即 isEmptyDraft）。
 CONVERTIBLE_SOURCE_TYPES = frozenset({"imap", "court_inbox", "court_sms", "court_schedule"})
+
+#: 允许**自动**转材料包的来源类型。只有 IMAP：一张网送达 / 庭审日程的附件会走认案与
+#: 短信流程，材料包与客户上传本身就是终点，它们再自动生成一条材料包只是重复。
+AUTO_CONVERT_SOURCE_TYPES: frozenset[str] = frozenset({"imap"})
+
+#: 同步尾部单轮最多转多少条。转换只复制本地字节（无 OCR、不问模型），20 条是秒级；
+#: 上限是给「刚打开开关、起始时间又被回填到很早」兜底的，不是耗时预算。
+AUTO_CONVERT_BATCH_LIMIT = 20
+
+#: 自动链路单条转换的兜底异常族（只兜具名族，新代码不许新增宽 except）：转换本身抛
+#: ValidationException（无附件 / 附件全取不回），落盘与存储层分别抛 OSError / RuntimeError / ValueError。
+CONVERT_ERROR_TYPES: tuple[type[BaseException], ...] = (
+    ValidationException,
+    DatabaseError,
+    OSError,
+    RuntimeError,
+    ValueError,
+)
 
 
 def _download_source_attachment(msg: InboxMessage, part_index: int, filename: str) -> ContentFile:
@@ -49,10 +68,32 @@ def _download_source_attachment(msg: InboxMessage, part_index: int, filename: st
     return ContentFile(content, name=served_name or filename or f"attachment_{part_index}")
 
 
+def _resolve_uploader(uploaded_by: Any) -> Any:
+    """把调用方传的用户对象收窄成能写进 ``uploaded_by`` 外键的值（匿名用户 → None）。"""
+    return uploaded_by if getattr(uploaded_by, "is_authenticated", False) else None
+
+
+def _backfill_pack_owner(pack: InboxMessage, uploaded_by: Any) -> None:
+    """复用已有材料包时补写缺失的归属，否则这个包对谁都不可见。
+
+    包落在 manual_upload 来源上（没有凭证），``inbox_access`` 的判据是
+    「``uploaded_by`` 非空看上传人，否则看来源凭证属主」。早期自动链路没带上传人，
+    包就是 ``uploaded_by=None`` 且来源无凭证 —— 两条判据都不命中，只有管理员看得见，
+    而原邮件已被标成「已转」，律师点进去直达 404。只补 ``None``，不覆盖已有归属。
+    """
+    uploader = _resolve_uploader(uploaded_by)
+    if uploader is None or pack.uploaded_by_id is not None:
+        return
+    pack.uploaded_by = uploader
+    pack.save(update_fields=["uploaded_by"])
+    logger.info("材料包 %s 补写归属律师 %s（原 uploaded_by 为空）", pack.pk, uploader.pk)
+
+
 def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> InboxMessage:
     """把一条外部来源消息转成材料包，返回 manual_upload 消息（幂等）。
 
-    已有 converted_message 且该包仍存在 → 直接返回（重复点击不复制第二份字节）。
+    已有 converted_message 且该包仍存在 → 直接返回（重复点击不复制第二份字节），
+    该包若没有归属则顺手补写成 ``uploaded_by``（见 ``_backfill_pack_owner``）。
     没有附件 → 明确报 VALIDATION_ERROR，让前端提示「先下载附件再拆分」，
     而不是生成一个空材料包（空包在桌面上是纯噪音）。
     """
@@ -76,6 +117,7 @@ def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> I
             existing = InboxMessage.objects.filter(pk=locked.converted_message_id).first()
             if existing is not None:
                 logger.info("收件箱消息 %s 已转过材料包 %s，直接复用", locked.pk, existing.pk)
+                _backfill_pack_owner(existing, uploaded_by)
                 return existing
 
         # 逐附件下载 → 落盘。单个附件失败不应让整次转换白忙：跳过并计数，
@@ -154,5 +196,102 @@ def _create_manual_message_from_uploads(
         has_attachments=bool(attachment_metas),
         attachments_meta=attachment_metas,
         draft_state={},
-        uploaded_by=uploaded_by if getattr(uploaded_by, "is_authenticated", False) else None,
+        uploaded_by=_resolve_uploader(uploaded_by),
     )
+
+
+def _source_owner_lawyer(source: MessageSource) -> Any:
+    """来源凭证的属主律师：自动转出的材料包必须归给他。
+
+    与 ``inbox_access`` 对「外部来源消息」的判据同源——凭证属主就是这批邮件的可见人。
+    不带上传人时包落成 ``uploaded_by=None``，而包的来源是 manual_upload（无凭证），
+    两份判据都不命中 → 律师看不到自己的邮件转出来的包。
+    """
+    return getattr(getattr(source, "credential", None), "lawyer", None)
+
+
+def auto_convert_ready(source: MessageSource) -> bool:
+    """该来源是否开了自动转材料包（起始时间配了、来源类型在 ``AUTO_CONVERT_SOURCE_TYPES`` 内）。
+
+    同步每轮都会问一次，所以必须是**纯内存**判断：没配的时候一次 DB 往返都不该有。
+    """
+    return source.auto_convert_since is not None and source.source_type in AUTO_CONVERT_SOURCE_TYPES
+
+
+def _has_local_attachments(msg: InboxMessage) -> bool:
+    """消息的附件是否**全部**已在本机落地。
+
+    自动链路不联网取附件：IMAP fetcher 的 ``download_attachment`` 在本地文件缺失时会
+    重新连服务器拉整封邮件（分钟级，且历史附件可能已过期）。所以只转「每一条附件都能
+    按 attachments_meta[].local_path 命中真实文件」的消息，缺一条就等下一轮；单封消息
+    仍可人工点「转材料包」联网取回。
+    """
+    metas = msg.attachments_meta
+    if not isinstance(metas, list) or not metas:
+        return False
+    for att in metas:
+        if not isinstance(att, dict):
+            return False
+        if resolve_media_attachment_path(str(att.get("local_path") or "")) is None:
+            return False
+    return True
+
+
+def auto_convert_for_source(source: MessageSource) -> dict[str, int]:
+    """把一个来源新到的邮件附件自动转成材料包（同步任务尾部调用）。
+
+    ``auto_convert_since`` 为空即「不自动」，**一次查询都不做**。否则取该时刻之后、有附件、
+    还没有转过包的消息，按收到时间**降序**（新邮件优先）最多 ``AUTO_CONVERT_BATCH_LIMIT`` 条，
+    附件已在本地的逐条调用 ``convert_to_material_pack``；单条失败只记 warning 计入 ``skipped``。
+
+    **为什么降序而不是升序**：附件不在本地 / 转换失败的行**不落任何标记**，下一轮仍是候选。
+    升序 + 固定窗口时，积压里只要卡着 ``AUTO_CONVERT_BATCH_LIMIT`` 条这样的行，它们就永远
+    占满窗口最前 N 位，之后到达的邮件再也进不了窗口（永久饿死）。降序下新邮件必然落在
+    窗口内，卡住的行只会占名额、不会把后来者挡在外面。
+
+    **幂等判据**：原消息的 ``converted_message`` 非空即「已转过」，候选查询直接排除；
+    包本身是否存在由 ``convert_to_material_pack`` 的行锁 + 复用保证（并发双击不会建第二个包）。
+    包被删掉时 FK 是 SET NULL，那条消息会重新进入候选，下一次同步补转——这正是想要的。
+
+    Returns:
+        ``{"examined", "converted", "skipped"}`` 计数。
+    """
+    stats = {"examined": 0, "converted": 0, "skipped": 0}
+    since = source.auto_convert_since
+    # since 单独取一次是为了给类型收窄（auto_convert_ready 已保证它非空）
+    if since is None or not auto_convert_ready(source):
+        return stats
+
+    candidates = (
+        InboxMessage.objects.filter(
+            source=source,
+            has_attachments=True,
+            received_at__gte=since,
+            converted_message__isnull=True,
+        )
+        .select_related("source", "source__credential")
+        .order_by("-received_at")[:AUTO_CONVERT_BATCH_LIMIT]
+    )
+
+    for msg in candidates:
+        stats["examined"] += 1
+        if not _has_local_attachments(msg):
+            stats["skipped"] += 1
+            continue
+        try:
+            # 归属必须跟着来源凭证走：不然包只有管理员看得见（见 _source_owner_lawyer）
+            convert_to_material_pack(msg, uploaded_by=_source_owner_lawyer(source))
+        except CONVERT_ERROR_TYPES as exc:
+            stats["skipped"] += 1
+            logger.warning(
+                "邮件附件自动转材料包失败（已跳过）: source=%s inbox_pk=%s error=%s",
+                source.display_name,
+                msg.pk,
+                exc,
+            )
+            continue
+        stats["converted"] += 1
+
+    if stats["examined"]:
+        logger.info("邮件附件自动转材料包: source=%s %s", source.display_name, stats)
+    return stats

@@ -25,13 +25,26 @@ export interface RenewalProgress {
 }
 export const RENDER_TIMEOUT_MS = 120_000
 
-/** 上传一批法院文书，返回识别出的要素（多份一起识别，跨文书合并同一账户）。 */
-export async function extractDraft(files: File[]): Promise<RenewalDraft> {
-  const body = new FormData()
-  for (const file of files) body.append('files', file)
+/**
+ * 上传一批法院文书，返回识别出的要素（多份一起识别，跨文书合并同一账户）。
+ *
+ * `caseId` 可选：带上后端会去案件档案取该案的书记员/法官/执行员写进 `court_contacts`
+ * （续封书要寄回法院，收件人与电话得跟着案件走）；不带就是「没关联案件」，
+ * 联系人只能律师手工核对。表单字段名是 `case_id`（后端 `Form(default=None)`）。
+ */
+export async function extractDraft(files: File[], caseId?: number | null): Promise<RenewalDraft> {
+  const body = draftFormData(files, caseId)
   return preservationRenewalApi
     .post('extract', { body, timeout: EXTRACT_TIMEOUT_MS })
     .json<RenewalDraft>()
+}
+
+/** `/extract` 与 `/extract/stream` 共用的 multipart 体：文件 + 可选 `case_id`。 */
+function draftFormData(files: File[], caseId?: number | null): FormData {
+  const body = new FormData()
+  for (const file of files) body.append('files', file)
+  if (caseId != null) body.append('case_id', String(caseId))
+  return body
 }
 
 /**
@@ -47,12 +60,13 @@ export interface ExtractedDraft {
   recordId: number | null
 }
 
+/** 流式版的 `/extract`；`caseId` 口径与它完全一致（带了才去查案件联系人）。 */
 export async function extractDraftStream(
   files: File[],
   onProgress: (progress: RenewalProgress) => void,
+  caseId?: number | null,
 ): Promise<ExtractedDraft> {
-  const body = new FormData()
-  for (const file of files) body.append('files', file)
+  const body = draftFormData(files, caseId)
   const response = await preservationRenewalApi.post('extract/stream', {
     body,
     timeout: STREAM_TIMEOUT_MS,
@@ -173,6 +187,38 @@ export async function recordDownloadUrl(recordId: number): Promise<string> {
 
 export async function deleteRecord(recordId: number): Promise<void> {
   await preservationRenewalApi.delete(`records/${recordId}`)
+}
+
+/** 发到律师本机微信「文件传输助手」的回执。
+ *
+ * `chat_id` / `file_count` 写成可选：后端这条端点与前端并行落地，回执字段可能晚一步
+ * 出现（或旧部署里根本没有）。前端只用它们做提示文案，缺了也得能报成功。
+ */
+export interface SendRenewalWechatResult {
+  success: boolean
+  message: string
+  /** 投递目标会话标识（后端回执原文，通常是「文件传输助手」） */
+  chat_id?: string
+  /** 本次实际投递的文件数 */
+  file_count?: number
+}
+
+/** 投递要把 docx 真的写进本机微信，比普通请求慢得多，给 60s。 */
+export const WECHAT_SEND_TIMEOUT_MS = 60_000
+
+/**
+ * 把某条留痕的产物推到律师本机的微信「文件传输助手」。
+ *
+ * 业务失败是 HTTP 200 + `{ success: false, message }`（与本域其它端点同一套信封），
+ * 这里直接 throw 掉：调用方只需要一条 `catch → toast.error(errMessage(...))` 的路，
+ * 后端文案会经 `Error.message` 原样透出去。
+ */
+export async function sendRenewalToWechat(recordId: number): Promise<SendRenewalWechatResult> {
+  const result = await preservationRenewalApi
+    .post(`records/${recordId}/send-wechat`, { timeout: WECHAT_SEND_TIMEOUT_MS })
+    .json<SendRenewalWechatResult>()
+  if (!result.success) throw new Error(result.message || '发到传输助手失败')
+  return result
 }
 
 /** 触发浏览器下载并释放 object URL。抽成函数是为了让「用完必须 revoke」只有一处。 */

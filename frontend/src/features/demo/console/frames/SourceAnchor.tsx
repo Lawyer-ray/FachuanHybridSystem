@@ -113,42 +113,59 @@ export function SourceAnchor({ anchors, itemName, purpose }: SourceAnchorProps) 
           )}
         </section>
 
-        <section className="flex min-w-0 flex-col rounded-[12px] border border-border bg-card">
-          <div className="border-b border-border px-3 py-2">
-            <span className="text-[12.5px] font-semibold text-foreground">
-              {active === undefined ? '原件' : `原件 · 第 ${active.page} 页`}
-            </span>
-            <p className="mt-0.5 text-[10.5px] leading-[1.6] text-muted-foreground">
-              高亮那一行就是依据，其余行只是上下文
-            </p>
+        <section className="flex min-w-0 flex-col overflow-hidden rounded-[12px] border border-border bg-secondary/45">
+          <div className="flex items-center justify-between border-b border-border bg-card px-3.5 py-2.5">
+            <div>
+              <span className="text-[13px] font-semibold text-foreground">
+                {active === undefined ? '原件' : `原件 · 第 ${active.page} 页`}
+              </span>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                扫描件 OCR 文本层 · 高亮行即为证据摘录出处
+              </p>
+            </div>
+            {active ? (
+              <span className="rounded-full bg-status-yellow-bg px-2.5 py-0.5 font-mono text-[11px] font-semibold text-foreground ring-1 ring-status-yellow/50">
+                定位第 {active.line} 行
+              </span>
+            ) : null}
           </div>
 
-          <div ref={scrollerRef} className="max-h-[320px] overflow-auto px-2 py-2">
+          <div ref={scrollerRef} className="max-h-[380px] overflow-auto p-3.5">
             {active === undefined ? (
-              <p className="px-1.5 text-[11.5px] text-muted-foreground">（没有可显示的原件页）</p>
+              <p className="px-1.5 text-[12px] text-muted-foreground">（没有可显示的原件页）</p>
             ) : (
-              active.context.map((text, i) => {
-                const lineNo = i + 1
-                const hit = lineNo === active.line
-                return (
-                  <div
-                    key={lineNo}
-                    data-source-line={lineNo}
-                    className={cn(
-                      'flex items-start gap-2 rounded-[4px] px-1.5',
-                      hit && 'bg-status-yellow-bg ring-1 ring-status-yellow/60',
-                    )}
-                  >
-                    <span className="w-[16px] flex-none select-none text-right font-mono text-[9px] leading-[1.9] text-muted-foreground/60">
-                      {lineNo}
-                    </span>
-                    {/* 空行只留行号、不渲染文字；min-h 撑住行高，避免行号列在空行处错位 */}
-                    <span className="min-h-[1.7em] min-w-0 flex-1 whitespace-pre-wrap text-[11.5px] leading-[1.7] text-foreground">
-                      {text}
-                    </span>
-                  </div>
-                )
-              })
+              <div className="rounded-[6px] border border-border bg-background px-4 py-4 font-serif shadow-sm">
+                <div className="mb-2.5 flex items-center justify-between border-b border-dashed border-border pb-1.5 font-sans text-[10.5px] text-muted-foreground">
+                  <span>{itemName}</span>
+                  <span className="font-mono">PAGE {String(active.page).padStart(2, '0')} / 45</span>
+                </div>
+                {active.context.map((text, i) => {
+                  const lineNo = i + 1
+                  const hit = lineNo === active.line
+                  return (
+                    <div
+                      key={lineNo}
+                      data-source-line={lineNo}
+                      className={cn(
+                        'flex items-start gap-2.5 rounded-[4px] px-2 py-[2px] transition-colors',
+                        hit && 'bg-status-yellow-bg ring-1 ring-status-yellow/70',
+                      )}
+                    >
+                      <span className="w-[20px] flex-none select-none text-right font-mono text-[10px] leading-[1.9] text-muted-foreground/60">
+                        {lineNo}
+                      </span>
+                      <span className={cn('min-h-[1.8em] min-w-0 flex-1 whitespace-pre-wrap text-[12.5px] leading-[1.8] text-foreground', hit && 'font-semibold')}>
+                        {text}
+                      </span>
+                      {hit ? (
+                        <span className="mt-1 shrink-0 rounded bg-status-yellow px-1.5 py-0.5 font-sans text-[9.5px] font-semibold text-foreground">
+                          锚点命中
+                        </span>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
             )}
           </div>
         </section>

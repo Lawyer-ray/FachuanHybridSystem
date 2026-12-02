@@ -110,6 +110,8 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
     onError: (error) => toast.error(`裁决失败：${errMessage(error, '未知错误')}`),
   })
 
+  // 哪一条差异被展开看对照（同一时刻只展开一条：并排对照很占高度）
+  const [openKey, setOpenKey] = useState<string | null>(null)
   const shown = run.findings.slice(0, FINDINGS_SHOWN)
   const hidden = run.findings.length - shown.length
 
@@ -132,9 +134,18 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
       </div>
       {shown.length > 0 && (
         <div className="mt-1.5 flex flex-col gap-1">
-          {shown.map((finding, i) => (
-            <FindingLine key={`${finding.code}-${finding.page ?? 'x'}-${i}`} finding={finding} />
-          ))}
+          {shown.map((finding, i) => {
+            const key = `${finding.code}-${finding.page ?? 'x'}-${i}`
+            const comparable = Boolean(finding.expected || finding.actual)
+            return (
+              <FindingLine
+                key={key}
+                finding={finding}
+                expanded={openKey === key}
+                onOpen={comparable ? () => setOpenKey((cur) => (cur === key ? null : key)) : undefined}
+              />
+            )
+          })}
           {hidden > 0 && (
             <div className="text-[11px] text-muted-foreground">还有 {hidden} 条未显示</div>
           )}

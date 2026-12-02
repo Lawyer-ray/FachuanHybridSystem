@@ -274,11 +274,8 @@ async def promote_memory(request: Any, payload: PromoteIn) -> MemoryOut:  # prag
 async def my_scopes(request: Any) -> dict[str, Any]:  # pragma: no cover
     """当前律师可策展的作用域（前端据此显示/隐藏「提升到团队」入口）。"""
     lawyer = _current_user(request)
-    # service 侧无返回注解（返回 Any）：显式收窄，否则全量 mypy 门报 no-any-return
-    return cast(
-        "dict[str, Any]",
-        await sync_to_async(memory_service.curatable_scopes_payload, thread_sensitive=True)(lawyer),
-    )
+    # service 侧已有返回注解，直接返回（再 cast 会被判 redundant-cast）
+    return await sync_to_async(memory_service.curatable_scopes_payload, thread_sensitive=True)(lawyer)
 
 
 # ── 动态段路由（必须放最后）─────────────────────────────────────────────

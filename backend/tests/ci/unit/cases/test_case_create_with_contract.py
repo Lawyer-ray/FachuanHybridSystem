@@ -30,7 +30,15 @@ def _contract_stub(contract: Contract) -> Any:
         # 案件只能挂到 active 合同上（后端另有 CONTRACT_INACTIVE 分支，这里给 True）
         return cid == contract.id
 
-    return SimpleNamespace(get_contract=get_contract, validate_contract_active=validate_contract_active)
+    def is_contract_active(cid: int) -> bool:
+        # 与 validate_contract_active 同口径：代码优先走这条轻量判定
+        return cid == contract.id
+
+    return SimpleNamespace(
+        get_contract=get_contract,
+        validate_contract_active=validate_contract_active,
+        is_contract_active=is_contract_active,
+    )
 
 
 @pytest.mark.django_db()
@@ -85,6 +93,13 @@ def test_create_case_rejects_stage_outside_contract(contract: Contract) -> None:
 
 @pytest.mark.django_db()
 def test_create_case_rejects_unknown_contract() -> None:
-    svc = CaseCommandService(contract_service=SimpleNamespace(get_contract=lambda _cid: None))
+    # 合同服务至少要有「取合同 + 判激活」两项能力：_validate_contract 先走
+    # is_contract_active 轻量短路，再回落到 get_contract 区分「不存在 / 未激活」
+    svc = CaseCommandService(
+        contract_service=SimpleNamespace(
+            get_contract=lambda _cid: None,
+            is_contract_active=lambda _cid: False,
+        )
+    )
     with pytest.raises(ValidationException, match="合同不存在"):
         svc.create_case({"name": "孤儿案件", "contract_id": 999999}, perm_open_access=True)

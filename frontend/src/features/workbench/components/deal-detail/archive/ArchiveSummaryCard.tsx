@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Archive, Maximize2 } from 'lucide-react'
 
 import { ActionButton } from '../ui'
 import { ArchiveConfirmDialog } from '../ArchiveConfirmDialog'
+import { useDemoSection } from '../use-demo-section'
 import { ArchiveWorkbenchDialog } from './ArchiveWorkbenchDialog'
 import { useArchiveChecklist } from './use-archive-checklist'
 
@@ -23,6 +24,7 @@ export function ArchiveSummaryCard({
   onArchived,
   workbenchOpen,
   onWorkbenchOpenChange,
+  defaultOpen = false,
 }: {
   contractId: number
   /** 归档成功：父组件负责刷新项目/案件并关掉抽屉 */
@@ -33,9 +35,24 @@ export function ArchiveSummaryCard({
    */
   workbenchOpen: boolean
   onWorkbenchOpenChange: (open: boolean) => void
+  /**
+   * 挂载后自动打开一次工作台（深链进入时用），之后仍由 `workbenchOpen` 受控。
+   * 只开一次：主持人自己关掉后不再弹回来（`autoOpenedRef` 门槛）。
+   */
+  defaultOpen?: boolean
 }) {
   const q = useArchiveChecklist(contractId, true)
   const [askArchive, setAskArchive] = useState(false)
+
+  /** 演示深链 `?demoSection=archive` 才演工作台右栏的「扫描导入」（钩子只在挂载时读一次）。 */
+  const scanReplay = useDemoSection() === 'archive'
+
+  const autoOpenedRef = useRef(false)
+  useEffect(() => {
+    if (!defaultOpen || autoOpenedRef.current) return
+    autoOpenedRef.current = true
+    onWorkbenchOpenChange(true)
+  }, [defaultOpen, onWorkbenchOpenChange])
 
   const data = q.data
   const missingRequired = data?.items.filter((i) => i.required && !i.completed && i.template == null) ?? []
@@ -131,6 +148,7 @@ export function ArchiveSummaryCard({
         open={workbenchOpen}
         onOpenChange={onWorkbenchOpenChange}
         contractId={contractId}
+        scanReplay={scanReplay}
         onArchived={() => {
           onWorkbenchOpenChange(false)
           onArchived()

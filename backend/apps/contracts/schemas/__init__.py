@@ -99,6 +99,9 @@ from .payment_schemas import (
     FinanceStatsOut,
 )
 
+# Log Schemas（项目事项日志）
+from .log_schemas import ContractLogIn, ContractLogOut, ContractLogsOut
+
 # Stages Schemas
 from .stages_schemas import ContractStagesIn, ContractStagesOut
 
@@ -160,6 +163,10 @@ __all__ = [
     "ContractFolderSaveOut",
     "ContractFolderSaveAsIntentIn",
     "ContractFolderSaveAsIntentOut",
+    # Logs（项目事项日志）
+    "ContractLogIn",
+    "ContractLogOut",
+    "ContractLogsOut",
     # Stages
     "ContractStagesIn",
     "ContractStagesOut",

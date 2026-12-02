@@ -5,6 +5,7 @@ import {
   readJudgeState,
   readPageAnomaly,
   readPageQuality,
+  readRotationSuggestions,
 } from '../../draft'
 import type {
   BundleMat,
@@ -14,6 +15,7 @@ import type {
   PageAnomaly,
   PageQuality,
   PdfSplitSegmentSuggestion,
+  RotationSuggestions,
 } from '../../types'
 import type { CloudBackend } from '../../api'
 import type { PollLease } from '@/hooks/use-poll-session'
@@ -59,6 +61,14 @@ export interface AutoSplitResult {
   engineDisagreements: EngineDisagreement[]
   /** 分歧裁定的门禁结果；旧任务为 null（那时没有这个键） */
   judgeState: JudgeState | null
+  /**
+   * 引擎报的逐页方向（顺时针增量），**已按这份素材的 `partIndex` 换好键**。
+   *
+   * 为什么在这里就换：后端的页号是「这一份 PDF 内的 1 起页号」，草稿的键是
+   * `partIndex:page`，而 `mi`（mats 下标）会随追加附件漂移——转换只用一次，
+   * 且必须用 `mat.partIndex`，不能拿 `mi` 顶替。旧任务 / 没开双引擎为 null。
+   */
+  rotation: RotationSuggestions | null
 }
 
 /** 一条旁路轨道的产物：哪份素材 + 取到的正文（空正文不入列） */
@@ -130,7 +140,7 @@ export async function runPdfTrack(args: {
       })
       if (reusable?.segments?.length) {
         setProgress(`${mat.n}：复用已有识别结果`)
-        return { mi, jobId: reusable.job_id, prefetched: reusable }
+        return { mi, partIndex: mat.partIndex, jobId: reusable.job_id, prefetched: reusable }
       }
 
       const bytes = await fetchAttachmentBytes(openId, mat.partIndex)
@@ -141,6 +151,8 @@ export async function runPdfTrack(args: {
       // 版面策略跟着当前会话走：开了补版面才让电子页上云端拿坐标
       return {
         mi,
+        // 方向建议的键要的是**这份素材自己的 partIndex**（不是 mi），与 pageRot 同口径
+        partIndex: mat.partIndex,
         jobId: await createPdfSplitJob(file, {
           packMessageId: openId,
           layoutMode,
@@ -163,7 +175,7 @@ export async function runPdfTrack(args: {
 
   const settled: PromiseSettledResult<AutoSplitResult>[] = []
   let finished = 0
-  for (const { mi, jobId, prefetched } of jobs) {
+  for (const { mi, partIndex, jobId, prefetched } of jobs) {
     if (isStale()) break
     try {
       // 复用的任务已经是 review_required/completed，不必再轮询一轮
@@ -183,6 +195,7 @@ export async function runPdfTrack(args: {
           engineDisagreements: readEngineDisagreements(result.summary.engine_disagreements),
           judgeState: readJudgeState(result.summary.engine_disagreements_judge),
           pageAnomaly: readPageAnomaly(result.summary),
+          rotation: readRotationSuggestions(result.summary.page_rotation_suggestions, partIndex),
         },
       })
     } catch (error) {

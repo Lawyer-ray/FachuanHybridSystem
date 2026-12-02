@@ -34,17 +34,22 @@ const LABEL_CLASS =
   'mb-1 inline-flex min-w-0 items-center rounded-[6px] border border-border bg-secondary/60 px-1.5 py-0.5 text-[11px] text-muted-foreground'
 
 /**
- * 栏数 → 宽屏下的列数。
+ * 栏数 → 宽屏下的列数。**按容器宽度而不是视口宽度**分栏。
  *
- * 写死 `sm:grid-cols-2` 会把三、四栏硬塞成两列两行：同一轮的几份回答被折成
- * 「上面一对、下面一个」，对照关系就散了。Tailwind 只认字面量类名，所以这里
- * 枚举而不能拼字符串。
+ * 为什么从 `sm:` 换成 `@sm:`：`sm:` 量的是**视口**，而这个面板宽度与视口无关——
+ * 1600px 的屏幕上把 AI 助手停靠在右侧时，面板只有 ~370px，`sm:grid-cols-4` 照样生效，
+ * 四栏各分到 80px，每栏变成一行三个字的薯条（实测截图就是这个样子）。
+ * 容器查询量的是面板自己的宽度，窄了就塌成上下堆叠，宽了才并排——
+ * 这正是这段注释开头想要的效果，只是当初选错了断点类型。
+ *
+ * 依赖：**父级容器要带 `@container`**（面板消息区已加，见 `MessageList` 的滚动容器）。
+ * Tailwind 只认字面量类名，所以这里枚举而不能拼字符串。
  */
 const GRID_BY_COLUMNS: Record<number, string> = {
-  2: 'sm:grid-cols-2',
-  3: 'sm:grid-cols-3',
-  4: 'sm:grid-cols-4',
-  5: 'sm:grid-cols-5',
+  2: '@xl:grid-cols-2',
+  3: '@2xl:grid-cols-3',
+  4: '@3xl:grid-cols-4',
+  5: '@4xl:grid-cols-5',
 }
 
 /** 一栏的外层：主栏无装饰；**子 agent** 的栏缩进一级 + 左侧竖线，一眼看出层级 */

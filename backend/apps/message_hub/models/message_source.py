@@ -70,6 +70,14 @@ class MessageSource(models.Model):
         verbose_name="自动归位起始时间",
         help_text="收到时间不早于该时刻的扫描件邮件会自动认案并归档到案件文件夹；留空=不自动",
     )
+    # 同样与前两个起点分开配：自动转材料包会在收件箱里**新建一条材料包**并复制附件
+    # 字节，它不落案件卷宗、也不认案，想试的代价最小，不该被归位的开关绑住。
+    auto_convert_since = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="自动转材料包起始时间",
+        help_text="收到时间不早于该时刻、附件已在本地的邮箱邮件会自动转成材料包；留空=不自动",
+    )
 
     # IMAP 专用：主机名（覆盖从 credential.url 推断的值）和最后同步 UID
     imap_host = models.CharField(

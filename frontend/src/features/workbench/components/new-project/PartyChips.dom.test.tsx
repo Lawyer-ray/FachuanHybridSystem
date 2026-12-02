@@ -2,9 +2,13 @@
 /**
  * 当事人 chip 区与「当场建档」浮层。
  *
- * 这里的风险不是样式，是**两个口径**：
+ * 这里的风险不是样式，是**三个口径**：
  * - 没接建档副作用时**不许出 ＋**（绝不假装建好了）；
- * - 建档名称必须取自项目名那一段（自然人）或选中的企业（单位），否则 chip 与客户库对不上。
+ * - 建档名称必须取自项目名那一段（自然人）或选中的企业（单位），否则 chip 与客户库对不上；
+ * - 建档必须带上 chip 那一行的身份（`role`）：容器只凭它定 `is_our_client`，漏传就分不出
+ *   我方/对方（见 `NewProjectDialogContainer.dom.test.tsx`）；
+ * - 法人**不填法定代表人就不让建档**：后端 `_validate_create_data` 对法人为空的载荷直接
+ *   400，把这一下发现在按钮上，律师就不会拿到一条看不懂的报错。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -70,17 +74,22 @@ describe('PartyChips', () => {
     )
 
     fireEvent.click(screen.getByLabelText('给「张三」建档'))
-    fireEvent.change(screen.getByPlaceholderText(/手机号/), { target: { value: '138****0001' } })
+    fireEvent.change(screen.getByLabelText('联系电话'), { target: { value: '138****0001' } })
     fireEvent.click(screen.getByText('建档'))
 
     await waitFor(() =>
-      expect(onCreateClient).toHaveBeenCalledWith({ name: '张三', client_type: 'natural', phone: '138****0001' }),
+      expect(onCreateClient).toHaveBeenCalledWith({
+        name: '张三',
+        client_type: 'natural',
+        phone: '138****0001',
+        role: 'PRINCIPAL',
+      }),
     )
     await waitFor(() => expect(onClientCreated).toHaveBeenCalledWith({ id: 11, name: '张三', partyName: '张三' }))
   })
 
-  it('法人建档：必须选中一条企业，名称取企业信息', async () => {
-    const hit: CompanyHit = { company_id: '1', company_name: '某乙有限公司', phone: '000' }
+  it('法人建档：名称/法代取企业信息，成功后回传', async () => {
+    const hit: CompanyHit = { company_id: '1', company_name: '某乙有限公司', phone: '000', legal_person: '赵六' }
     const onCreateClient = vi.fn().mockResolvedValue({ id: 12, name: '某乙有限公司' })
     const onSearchCompany = vi.fn().mockResolvedValue([hit])
 
@@ -103,7 +112,76 @@ describe('PartyChips', () => {
     fireEvent.click(screen.getByText('建档'))
 
     await waitFor(() =>
-      expect(onCreateClient).toHaveBeenCalledWith({ name: '某乙有限公司', client_type: 'legal', phone: '000' }),
+      expect(onCreateClient).toHaveBeenCalledWith({
+        name: '某乙有限公司',
+        client_type: 'legal',
+        phone: '000',
+        legal_representative: '赵六',
+        role: 'PRINCIPAL',
+      }),
+    )
+  })
+
+  it('法人不填法定代表人：「建档」不可点（后端必 400，不把报错丢给律师）', async () => {
+    const hit: CompanyHit = { company_id: '2', company_name: '某丁有限公司' }
+    const onCreateClient = vi.fn().mockResolvedValue({ id: 13, name: '某丁有限公司' })
+
+    render(
+      <PartyChips
+        parties={parties}
+        cause=""
+        conflicts={{}}
+        onCreateClient={onCreateClient}
+        onSearchCompany={vi.fn().mockResolvedValue([hit])}
+      />,
+    )
+
+    fireEvent.click(screen.getByLabelText('给「张三」建档'))
+    fireEvent.click(screen.getByText('法人'))
+    fireEvent.click(screen.getByText('查企业'))
+    fireEvent.click(await screen.findByText('某丁有限公司'))
+
+    const submit = screen.getByRole('button', { name: '建档' })
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('法定代表人'), { target: { value: '钱七' } })
+    expect((submit as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(submit)
+
+    await waitFor(() =>
+      expect(onCreateClient).toHaveBeenCalledWith({
+        name: '某丁有限公司',
+        client_type: 'legal',
+        phone: '',
+        legal_representative: '钱七',
+        role: 'PRINCIPAL',
+      }),
+    )
+  })
+
+  it('对方当事人建档：带上 chip 那一行的身份，建档方才能按身份定 is_our_client', async () => {
+    const onCreateClient = vi.fn().mockResolvedValue({ id: 21, name: '某丙公司' })
+
+    render(
+      <PartyChips
+        parties={[{ name: '某丙公司', clientId: null, role: 'OPPOSING' }]}
+        cause=""
+        conflicts={{}}
+        onCreateClient={onCreateClient}
+      />,
+    )
+
+    fireEvent.click(screen.getByLabelText('给「某丙公司」建档'))
+    fireEvent.change(screen.getByLabelText('联系电话'), { target: { value: '139****0002' } })
+    fireEvent.click(screen.getByText('建档'))
+
+    await waitFor(() =>
+      expect(onCreateClient).toHaveBeenCalledWith({
+        name: '某丙公司',
+        client_type: 'natural',
+        phone: '139****0002',
+        role: 'OPPOSING',
+      }),
     )
   })
 

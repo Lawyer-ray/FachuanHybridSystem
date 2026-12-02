@@ -168,6 +168,8 @@ def _generate(record: PreservationRenewalRecord, draft: RenewalDraft, due: date)
         content=content,
         output_name=name,
         created_by=record.created_by,
+        # 自动生成的是**另一条**记录：案件归属要跟着走，否则这条文书在历史里没有案件可按
+        case_id=record.case_id,
     )
     generated.auto_generated_at = timezone.now()
     generated.auto_due_date = due

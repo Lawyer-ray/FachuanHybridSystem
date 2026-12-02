@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
 /**
- * PhaseListCard：「阶段与交付物」卡（卡片头计数 + 三个创建动作 + 真表格 + 脚注）。
+ * PhaseListCard：「阶段与交付物」卡（读数条 + 三个创建动作 + 真表格 + 脚注）。
+ *
+ * 读数条是 2026-12 从独立一张「阶段进度」卡并过来的（那张卡下半截又把同一棵
+ * 阶段树列了一遍，与下面的 PhaseTable 逐行重复）。口径本身在
+ * `special-phase-tally.test.ts`，这里只钉「何时画 / 画在哪 / 与表同源」。
  *
  * 薄编排层，但两条落库口径必须守住：
  * - **折叠/展开** 是纯 UI 位置 → 走 `onTreeChange`（本地即时生效）
  * - **改名** 是业务数据 → 走 `onSave`（必须提交后端）
  * 三个按钮也只是创建，没有任何导航型按钮（项目红线）。
  */
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
@@ -30,6 +34,17 @@ const TREE: PhaseNode[] = [
   }),
 ]
 
+/* 两个阶段一交付物：表格行与读数条必须读出同一批数 */
+const TWO_PHASES: PhaseNode[] = [
+  TREE[0]!,
+  node({
+    key: 'b',
+    name: '方案设计',
+    state: 'doing',
+    deliverables: [{ id: 'd2', date: '', name: '《方案稿》', version: '', state: 'todo', subpath: undefined, planned: true }],
+  }),
+]
+
 function setup(over: Partial<Parameters<typeof PhaseListCard>[0]> = {}) {
   const handlers = {
     saving: false,
@@ -40,6 +55,13 @@ function setup(over: Partial<Parameters<typeof PhaseListCard>[0]> = {}) {
     onSave: vi.fn(),
     onOpenDeliverable: vi.fn(),
     onDraftInto: vi.fn(),
+    /* 阶段根：默认已认到「办案」，与真实非诉项目一致 */
+    stageRoot: '3-办案' as string | null,
+    stageRootCandidates: [
+      { name: '1-律师资料', subpath: '1-律师资料' },
+      { name: '3-办案', subpath: '3-办案' },
+    ],
+    onChangeStageRoot: vi.fn(),
     ...over,
   }
   const view = render(<PhaseListCard tree={TREE} {...handlers} />)
@@ -51,11 +73,46 @@ beforeEach(() => {
 })
 
 describe('卡片头', () => {
-  it('显示阶段数与操作提示', () => {
+  it('标题与操作提示', () => {
     setup()
     expect(screen.getByText('阶段与交付物')).toBeTruthy()
-    expect(screen.getByText('1 阶段')).toBeTruthy()
-    expect(screen.getByText('双击改名 · 与合同文件夹同步')).toBeTruthy()
+    expect(screen.getByText('双击改名 · 目录名即文件夹名')).toBeTruthy()
+  })
+
+  it('阶段根下拉：默认选「办案」，候选来自根层目录，选了就上报', () => {
+    const { onChangeStageRoot } = setup()
+    const select = screen.getByLabelText('阶段所在目录') as HTMLSelectElement
+    expect(select.value).toBe('3-办案')
+    expect(within(select).getByText('自动（找「办案」目录）')).toBeTruthy()
+    expect(within(select).getByText('1-律师资料')).toBeTruthy()
+    fireEvent.change(select, { target: { value: '1-律师资料' } })
+    expect(onChangeStageRoot).toHaveBeenCalledWith('1-律师资料')
+    // 选回「自动」= null（hook 里回落到自动识别）
+    fireEvent.change(select, { target: { value: '' } })
+    expect(onChangeStageRoot).toHaveBeenLastCalledWith(null)
+  })
+
+  it('读数条就在表头上：5 个数字全部由同一棵阶段树数出', () => {
+    setup({ tree: TWO_PHASES })
+    // 限定在读数条里找：「进行中 / 已完成」在下方的表格状态列里也有同名字样
+    const strip = screen.getByText('阶段完成度').parentElement!.parentElement!
+    for (const label of ['阶段', '已完成', '进行中', '交付物']) {
+      expect(within(strip).getByText(label)).toBeTruthy()
+    }
+    expect(within(strip).getByText('2')).toBeTruthy() // 阶段
+    expect(within(strip).getByText('50%')).toBeTruthy() // 完成度 = 已完成阶段 / 阶段 = 1/2
+    // 交付物 1/2：已落盘的 1 份算 delivered，计划项算总数但不算已交付
+    expect(within(strip).getByText('1/2')).toBeTruthy()
+    // 与表格同源：表里也是这 2 行
+    expect(document.querySelectorAll('tr[data-phase-row]')).toHaveLength(2)
+  })
+
+  it('空树 / 读取中都不画读数条（不拿 0% 冒充「还没设计阶段」）', () => {
+    setup({ tree: [] })
+    expect(screen.queryByText('阶段完成度')).toBeNull()
+    expect(screen.queryByText('0%')).toBeNull()
+    setup({ tree: [], isLoading: true })
+    expect(screen.queryByText('阶段完成度')).toBeNull()
   })
 
   it('三个按钮都是创建动作（没有导航按钮）', () => {
@@ -84,9 +141,23 @@ describe('空态', () => {
     expect(screen.getByText('正在读取阶段…')).toBeTruthy()
   })
 
-  it('无阶段且不读取中时引导两种起手方式', () => {
+  it('无阶段且不读取中时引导起手方式（并说明目录会自动建在阶段根下）', () => {
     setup({ tree: [] })
     expect(screen.getByText(/这份专项还没有阶段/)).toBeTruthy()
+    // 文案要说清建在哪一层，否则律师会去合同根下建（那只会多出两个"阶段"）
+    expect(screen.getByText(/自动在「3-办案」下按「序号-阶段名」建好各自的目录/)).toBeTruthy()
+  })
+
+  it('有阶段目录读不到 → 显式提示，不画成「还没交东西」', () => {
+    setup({ tree: TWO_PHASES, dirErrors: ['3-办案/9-临时', '3-办案/8-废弃'] })
+    expect(screen.getByText(/2 个阶段目录读不到/)).toBeTruthy()
+    expect(screen.getByText(/3-办案\/9-临时/)).toBeTruthy()
+  })
+
+  it('认不出「办案」目录时不猜阶段，改为让律师指定', () => {
+    setup({ tree: [], stageRoot: null })
+    expect(screen.getByText(/没找到「办案」目录/)).toBeTruthy()
+    expect(screen.queryByText(/这份专项还没有阶段/)).toBeNull()
   })
 })
 
@@ -156,23 +227,25 @@ describe('创建动作', () => {
     expect(onDraftInto).toHaveBeenCalledWith('a', '职工安置方案')
   })
 
-  it('「设计阶段」打开 960 宽的两栏编辑器（含两个页签）', () => {
+  it('「设计阶段」打开 960 宽的两栏编辑器（手工设计 + 交给 Bot）', () => {
     setup()
     fireEvent.click(screen.getByRole('button', { name: /设计阶段/ }))
     expect(screen.getByText('手工设计')).toBeTruthy()
-    expect(screen.getByText('✦ AI 设计（对话）')).toBeTruthy()
+    // AI 页签不再自带对话（那套规则引擎已删），只把草稿交给 Bot
+    expect(screen.getByText('✦ 交给 Bot')).toBeTruthy()
   })
 })
 
 describe('脚注', () => {
-  it('有 note 时同时给出完成计数', () => {
+  it('有 note 时同时给出完成计数，且写明数的是阶段', () => {
     setup({ note: '与合同文件夹同步' })
     expect(screen.getByText('与合同文件夹同步')).toBeTruthy()
-    expect(screen.getByText('已完成 1 / 1')).toBeTruthy()
+    // 「已完成」不够：上方读数条里还有「交付物 x/y」，不写清分母就会被读成同一个指标
+    expect(screen.getByText('阶段已完成 1 / 1')).toBeTruthy()
   })
 
   it('无 note 时不渲染脚注', () => {
     setup()
-    expect(screen.queryByText(/已完成 \d/)).toBeNull()
+    expect(screen.queryByText(/阶段已完成/)).toBeNull()
   })
 })

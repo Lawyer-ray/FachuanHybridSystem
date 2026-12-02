@@ -34,11 +34,19 @@ export interface FolderKid {
   file_count?: number
 }
 
-/** 根层目录认出的阶段骨架（合同还没有结构化阶段时的兜底内容） */
+/**
+ * 目录兜底节点的 key 前缀：`folder:<该目录相对路径>`。
+ *
+ * 路径藏在 key 里是有意的：扫描出来的目录名可能与派生编号不同（律师建的是
+ * `尽调` 而不是 `1-尽职调查`），只有真实 subpath 才读得到里面的文件。
+ */
+export const FOLDER_KEY_PREFIX = 'folder:'
+
+/** 阶段根目录（「办案」）的下一层目录认出的阶段骨架（合同还没有结构化阶段时的兜底内容） */
 export interface FolderPhase {
   /** 阶段名（目录名去掉序号与日期） */
   name: string
-  /** 阶段目录在合同文件夹中的相对路径 */
+  /** 阶段目录相对合同文件夹根的路径（含阶段根，如 `3-办案/1-尽职调查`） */
   subpath: string
   /** 阶段开始日 yyyy-mm-dd；解析不出为空串 */
   startDate: string
@@ -48,7 +56,10 @@ export interface FolderPhase {
 }
 
 /**
- * 根层目录 → 阶段骨架。
+ * 阶段根目录（「办案」）的下一层 → 阶段骨架。
+ *
+ * 入参**不是**合同根那一层：`1-律师资料` / `2-客户资料` 是收材料的档案夹，不是
+ * 阶段（把它们升成阶段，这张表就成了右栏「合同文件夹」的平铺镜像）。
  *
  * 排序按目录名开头的序号（律师自己的排序习惯），认不出序号时退回名称序；日期只用来
  * 标注「阶段开始日」，不参与排序——律师排阶段看的是序号。
@@ -56,7 +67,7 @@ export interface FolderPhase {
  * 状态判定：有文件=已完成；第一个空目录=进行中；其后=未开始。这套判定只用磁盘事实，
  * 不猜合同工期。
  */
-export function buildPhases(folders: FolderKid[]): FolderPhase[] {
+export function buildPhases(folders: FolderKid[], opts?: { numberedOnly?: boolean }): FolderPhase[] {
   const rows = folders
     .map((f) => {
       const { no, rest } = stripOrder(f.name)
@@ -65,6 +76,12 @@ export function buildPhases(folders: FolderKid[]): FolderPhase[] {
     })
     // 只认有实际名字的目录；纯日期目录（`2026.06.05`）不是阶段，是事项
     .filter((r) => r.title.length > 0 && !ARCHIVE_DIR.test(r.title))
+    /**
+     * 专项的办案目录下同时住两种东西：编号的阶段（`1-尽职调查`）与日期开头
+     * 的临时事项（`2026.04.27-草拟付款确认书`）。**只认编号的**才是阶段——
+     * 否则律师临时办的一件事会被升成阶段（顾问页反之，见 useServiceItems）。
+     */
+    .filter((r) => !opts?.numberedOnly || r.no !== null)
 
   if (rows.length === 0) return []
 
@@ -89,13 +106,16 @@ export function buildPhases(folders: FolderKid[]): FolderPhase[] {
 /** 目录口径的阶段骨架 → 阶段树节点（结构化契约未上线时页面仍有内容） */
 export function phaseFromFolder(p: FolderPhase): PhaseNode {
   return {
-    key: `folder:${p.subpath}`,
+    key: `${FOLDER_KEY_PREFIX}${p.subpath}`,
     name: p.name,
     acceptance: '',
     open: p.state === 'doing',
     startDate: p.startDate,
     folders: [],
     deliverables: [],
+    /* 扫出来的目录就是它的落点（律师自己起的名，可能不带编号）——记进 `dir`
+       后，读文件、起草都能直接用它，也**不会**被目录计划当成"该改名了"。 */
+    dir: p.subpath,
   }
 }
 

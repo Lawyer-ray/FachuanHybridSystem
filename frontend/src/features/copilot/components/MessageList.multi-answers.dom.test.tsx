@@ -295,7 +295,7 @@ describe('MessageList：多答并排', () => {
     expect(screen.queryByTestId('multi-answers')).toBeNull()
   })
 
-  it('五栏并排使用 sm:grid-cols-5（匹配 MAX_ANSWERS = 5）', () => {
+  it('五栏并排使用容器查询 @4xl:grid-cols-5（匹配 MAX_ANSWERS = 5）', () => {
     renderWithMessages([
       { id: 'a1', role: 'assistant', content: '1', agentKind: 'pi' },
       { id: 'a2', role: 'assistant', content: '2', agentKind: 'dsh' },
@@ -307,7 +307,7 @@ describe('MessageList：多答并排', () => {
 
     const grid = screen.getByTestId('multi-answers')
     expect(grid.getAttribute('data-columns')).toBe('5')
-    expect(grid.className).toContain('sm:grid-cols-5')
+    expect(grid.className).toContain('@4xl:grid-cols-5')
     expect(screen.getByText('Pydantic AI')).toBeTruthy()
   })
 })

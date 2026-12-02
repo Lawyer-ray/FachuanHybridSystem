@@ -29,21 +29,29 @@ import { BackfillBotSummary } from './oa-bot/BackfillBotSummary'
  *
  * ═══ 为什么手动触发后要轮询 ═══
  * `POST .../run` 是**异步起会话**，立刻返回；真正的进度在 GET 的 `active_session` 里。
- * 轮询有硬上限（`POLL_TIMES` 次 × 30 秒）：到点就停，绝不把后端当心跳源；
+ * 轮询有硬上限（`POLL_TIMES` 次 × 2 秒 ≈ 5 分钟）：到点就停，绝不把后端当心跳源；
  * 会话消失（跑完）也停，组件卸载时 `clearInterval`。
+ *
+ * **为什么是 2 秒而不是 30 秒**：这轮同步在演示库里是**逐条推进**的（每条 0.8s），
+ * 30 秒的轮询在这个尺度上等于只取首尾两帧——主持人点了「立即跑一次」，屏幕上那条
+ * 进度条看着就是不动。要求是「点了就能看到它在走」，而整段也就几秒，2 秒一次够用、
+ * 也不会把后端当心跳源（有硬上限）。
  *
  * ═══ 这个文件只管数据与副作用 ═══
  * 读取状态、三个写操作（创建 / 开关 / 保存）、手动触发后的轮询都在这里；
  * 展示拆到 `./oa-bot/`（外壳 / 设置区 / 结果区），纯口径在 `../utils/backfill-bot.ts`。
  */
 
-/** 手动触发后的轮询上限：20 次 × 30 秒 ≈ 10 分钟 */
-const POLL_TIMES = 20
-const POLL_INTERVAL_MS = 30_000
+/** 手动触发后的轮询上限：150 次 × 2 秒 ≈ 5 分钟 */
+const POLL_TIMES = 150
+const POLL_INTERVAL_MS = 2_000
 
 export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
   // 首页「机器人汇报」点「处理」跳过来时带 `?oaBot=1`，由页面把 defaultOpen 传进来
   const [open, setOpen] = useState(defaultOpen)
+  useEffect(() => {
+    if (defaultOpen) setOpen(true)
+  }, [defaultOpen])
   const [bot, setBot] = useState<OaBackfillBotState | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -233,7 +241,15 @@ export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: bool
     }
 
     const active = bot.active_session
-    const runBusy = running || Boolean(active)
+    /**
+     * 只有「真在跑」才禁用，`pending`（已入队、还没被领取）不禁用。
+     *
+     * 为什么：执行器没起时，那个 pending 会话会一直挂着，旧实现把按钮永久变灰——
+     * 现场正好落在这里（进度条不动、按钮点不了，只能刷新页面重来）。而再点一次是安全的：
+     * 后端对同一条活动会话是幂等的（3 分钟内返回原会话、不重复起任务；超过 3 分钟按
+     * 「陈旧会话」重置后重开），所以给主持人留一条「再推一次」的路，比灰掉按钮更对。
+     */
+    const runBusy = running || Boolean(active && active.status !== 'pending')
     const scheduleDirty = isScheduleDirty(
       { watchSince, intervalMinutes },
       { watchSince: bot.watch_since, intervalMinutes: bot.interval_minutes },

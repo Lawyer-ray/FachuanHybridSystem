@@ -10,6 +10,9 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from apps.core.exceptions import ValidationException
+from apps.oa_filing.services.exceptions import OA_CASE_NUMBER_MISSING_MESSAGE
+
 logger = logging.getLogger("apps.oa_filing.stamp_lookup")
 
 # 最多向上查找的父目录层级
@@ -26,8 +29,24 @@ class StampLookupResult:
     file_path: str
 
 
-class StampLookupError(Exception):
-    """文件路径反查失败。"""
+class StampLookupError(ValidationException):
+    """文件路径反查失败。
+
+    继承 ValidationException（HTTP 400）：反查失败是用户可修正的业务问题（路径为空 /
+    越出绑定目录 / 合同缺律所 OA 案号），直接抛到 API 时必须给出可读 400，不能落到
+    全局兜底 handler 变成 500「系统错误,请稍后重试」。仍是 StampLookupError，
+    /lookup 端点保持「无权与未命中同款 404」的旧口径。
+    """
+
+    def __init__(self, message: str = "文件路径反查失败", code: str = "STAMP_LOOKUP_FAILED") -> None:
+        super().__init__(message=message, code=code)
+
+
+class OACaseNumberMissingError(StampLookupError):
+    """命中了合同但合同没有 law_firm_oa_case_number，无法定位 OA 归档目录。"""
+
+    def __init__(self, message: str = OA_CASE_NUMBER_MISSING_MESSAGE) -> None:
+        super().__init__(message=message, code="OA_CASE_NUMBER_MISSING")
 
 
 # 模块级服务函数（四层架构棘轮：Service 层不得用静态方法装饰器）
@@ -39,7 +58,8 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
     2. 生成该目录的所有父路径（最多 6 级）
     3. 用 IN 查询 CaseFolderBinding（优先，更具体）
     4. 回退到 ContractFolderBinding
-    5. 均未找到则抛出 StampLookupError
+    5. 都没有可用案号时：命中过合同但合同缺案号 → OACaseNumberMissingError（可读 400），
+       否则 → StampLookupError
 
     安全审计 B-18：拒绝含 ``..`` 的输入，且命中绑定后强制
     ``resolve()`` 收敛在绑定目录内——防止 pathlib 不归一化 ``..``
@@ -66,6 +86,9 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
             return False
         return resolved == base or base in resolved.parents
 
+    # 命中过绑定但合同缺案号时记下 contract_id：两条绑定都走完后按这个事实报可读错误
+    missing_case_number_contract_id: int | None = None
+
     # 1. CaseFolderBinding（case 级别，更具体）
     case_binding = CaseFolderBinding.objects.filter(folder_path__in=parents).select_related("case__contract").first()
     if case_binding and case_binding.case and case_binding.case.contract:
@@ -84,6 +107,7 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
                 contract_name=contract.name or "",
                 file_path=file_path,
             )
+        missing_case_number_contract_id = contract.id
 
     # 2. ContractFolderBinding（contract 级别）
     contract_binding = ContractFolderBinding.objects.filter(folder_path__in=parents).select_related("contract").first()
@@ -103,5 +127,10 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
                 contract_name=contract.name or "",
                 file_path=file_path,
             )
+        missing_case_number_contract_id = missing_case_number_contract_id or contract.id
+
+    if missing_case_number_contract_id is not None:
+        logger.info("命中文件夹绑定但合同缺律所 OA 案号: contract=%d", missing_case_number_contract_id)
+        raise OACaseNumberMissingError()
 
     raise StampLookupError(f"无法根据文件路径找到关联合同: {file_path}")

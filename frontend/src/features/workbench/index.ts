@@ -87,6 +87,18 @@ export type { ServiceItem } from './components/deal-detail/ServiceItemStream'
  */
 export { ActionButton, Card, Chip, KV, Pill, RailSection, StateDot } from './components/deal-detail/ui'
 
+/**
+ * 开票触发（`lib/invoice-oa-open.ts`）与首页「待认领发票」行的「去开票」要用的原语/端点。
+ *
+ * 为什么从桶出口放出去：这两处一个在 `lib/`、一个在 `invoice-intake` feature，都不许
+ * 深引本域内部文件（跨 feature 只走桶出口，见 `frontend/CLAUDE.md` 红线 2）。
+ * **判链路 / 开窗仍然只有一处**（`lib/invoice-oa-open.ts`）——这几个只是它脚下的零件，
+ * 调用方不要自己拼 OA 地址或直接调 `openInvoiceInOA`。
+ */
+export { getContract } from './api/contract'
+export { oaGuidFromUrl, oaInvoiceUrl, openExternalTab } from './api/oa-links'
+export { openInvoiceInOA } from './api'
+
 export const DetailHeaderLazy = lazy(() =>
   import('./components/deal-detail/DetailHeader').then((m) => ({ default: m.DetailHeader })),
 )

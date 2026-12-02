@@ -35,6 +35,27 @@ export const ASSET_TYPES: AssetType[] = [
   'other',
 ]
 
+/**
+ * 法院联系人角色的本地兜底标签。
+ *
+ * 后端 `CourtContact.role` 存的是 `ContactRole` 的枚举值，中文标签由后端 `role_label`
+ * 带出（docx 渲染也走那一份）。但历史留痕快照与旧部署里没有 `role_label`，直接渲染
+ * `role` 会把 `clerk` 原样给律师看——所以这里留一份**只覆盖续封会取的三类**的兜底，
+ * 其它值原样透出（法院侧岗位名各院叫法不一，硬映射一定会漏，不能瞎翻）。
+ */
+export const COURT_CONTACT_ROLE_LABEL: Record<string, string> = {
+  clerk: '书记员',
+  judge: '法官',
+  execution_officer: '执行员',
+}
+
+/** 联系人的展示岗位名：后端 `role_label` 优先 → 本地映射 → 原样枚举值（不猜、不吞）。 */
+export function courtContactRoleLabel(contact: { role: string; role_label?: string | null }): string {
+  const fromBackend = contact.role_label?.trim()
+  if (fromBackend) return fromBackend
+  return COURT_CONTACT_ROLE_LABEL[contact.role] ?? contact.role
+}
+
 /** 加 N 个月，月末溢出夹到目标月最后一天（2025-01-31 + 1 月 → 2025-02-28）。
  *
  * 用 `Date` 的 `setMonth` 会溢出到 3 月 3 日——保全期限跨 2 月极常见，差三天就是错的日期，
@@ -60,6 +81,54 @@ export function resolveEndDate(measure: Measure): string | null {
   if (!measure.freeze_start) return null
   const term = measure.term_months || TERM_MONTHS_BY_ASSET[measure.asset_type] || 12
   return addMonths(measure.freeze_start, term)
+}
+
+/** 到期提示的语气档：已过期 / 45 天内（后端续封窗口）/ 还早。颜色由组件决定，域内不写 class。 */
+export type DueTone = 'past' | 'soon' | 'later'
+
+export interface DueHint {
+  /** 距今天数：负=已过期，0=今天到期 */
+  days: number
+  /** 人话文案，如「剩 12 天」（超过两个月折算成月，与 workbench 的到期口径一致） */
+  label: string
+  tone: DueTone
+}
+
+/** 后端约定的续封窗口（天）：落在窗口内的到期日算「快了」。 */
+const RENEWAL_WINDOW_DAYS = 45
+
+/**
+ * 历史列表的「还剩几天」：按留痕的 `next_due_date`（YYYY-MM-DD）算到 `today` 的天数。
+ *
+ * 日期先过 4-2-2 数字段再交给 `Date`：脏值（`"0-0-0"` / 缺字段）会让 `Date` 得到
+ * 1899 年或 NaN，渲染成「已到期 46000 天」比不显示更糟，所以一律返回 `null` 由调用方
+ * 决定不渲染。口径对齐 `workbench/domain.ts` 的 `relDue`（今日到期 / 已到期 N 天 /
+ * 剩 N 天，超 60 天折成月）——同一批到期日不该因为在哪张卡上看而给出两种说法。
+ */
+export function dueHint(nextDueDate: string | null | undefined, today: Date = new Date()): DueHint | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(nextDueDate ?? '')
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  const target = new Date(year, month - 1, day)
+  if (Number.isNaN(target.getTime())) return null
+
+  const rounded = Math.round((target.getTime() - today.getTime()) / 86_400_000)
+  // `-0` 归一成 `0`：两者 `===` 相等但 `Object.is` 不等，留着会在等值断言与序列化里
+  // 冒出诡异差异（"今日到期"那一天算出来的正是 `-0`）
+  const days = rounded === 0 ? 0 : rounded
+  const label =
+    days === 0
+      ? '今日到期'
+      : days < 0
+        ? `已到期 ${-days} 天`
+        : days <= 60
+          ? `剩 ${days} 天`
+          : `剩 ${Math.round(days / 30)} 个月`
+  const tone: DueTone = days < 0 ? 'past' : days <= RENEWAL_WINDOW_DAYS ? 'soon' : 'later'
+  return { days, label, tone }
 }
 
 /** 缺项 key 是否落在 `missing` 里。支持 `respondents[2].id_number` 这种带下标的形态。 */

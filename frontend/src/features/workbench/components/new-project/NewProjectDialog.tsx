@@ -18,6 +18,9 @@ import { parseProjectName } from '../../project-name-parse'
 import { ProjectNameInput } from '../ProjectNameInput'
 import type { ConflictLookup, ConflictResultLike } from '../ConflictPanel'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
+import { StageChips } from './StageChips'
+import { resolveStages } from './stage-selection'
+import { usePrefillStaging } from './use-prefill-staging'
 import {
   PartyChips,
   type CompanyHit,
@@ -57,11 +60,25 @@ export interface NewProjectParty {
 export interface NewProjectPayload {
   name: string
   caseType: string
+  /** 从项目名里认出的案由（认不出就是空串）；落到案件的 `cause_of_action` 上 */
+  causeOfAction: string
   feeMode: 'FIXED' | 'SEMI_RISK' | 'FULL_RISK' | 'CUSTOM'
   fixedAmount: number | null
   riskRate: number | null
   customTerms: string
+  /**
+   * 代理阶段（代码值）。没给 = 落该案型的默认集（容器里 `?? DEFAULT_STAGES_BY_CASE_TYPE`）。
+   * 空数组是「明确一个阶段都不要」，与「没选」不是一个意思，所以不用空数组表达后者。
+   */
+  representationStages?: string[]
   parties: NewProjectParty[]
+}
+
+export interface NewProjectPrefill {
+  name: string
+  feeMode: 'FIXED' | 'SEMI_RISK' | 'FULL_RISK' | 'CUSTOM'
+  fixedAmount?: string
+  riskRate?: string
 }
 
 export interface NewProjectDialogProps {
@@ -74,6 +91,13 @@ export interface NewProjectDialogProps {
   onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
   onImportFromFile?: () => void
   onImportFromOa?: () => void
+  /** 演示自动预填（仅在 URL 显式带 ?demoAction=new-project 时注入） */
+  prefill?: NewProjectPrefill | null
+  /**
+   * 预填是否「一步到位」（单测用；默认 false = 逐字填，观众看得到填写过程）。
+   * 走 `prefers-reduced-motion` 时也会自动一步到位，不必由调用方判断。
+   */
+  prefillInstant?: boolean
 }
 
 /** 名字还在变的时候不发利冲请求；600ms 没有新输入才真正查一次 */
@@ -104,6 +128,24 @@ function inferCaseType(text: string): CaseType | null {
   return null
 }
 
+/**
+ * 项目名已经是一整句时的开场焦点：**不交给项目名输入框**。
+ *
+ * 建议下拉的渲染条件是「聚焦过 + 光标前有查询词」（`ProjectNameInput` 的 `open && keyword`）。
+ * 输入框里已经是一整句「甲诉乙买卖合同纠纷」时，光标落在句尾 → 所谓「查询词」就是整句 →
+ * 当事人库与案由词库都命中不了 → 下拉里只剩一行「没有匹配的当事人或案由」，正好压住下面
+ * 的「当事人」标题。演示预填（`/?demoAction=new-project`）走的就是这条路径，而且 React
+ * StrictMode 下挂载副作用会重跑一次、第二次才夺到焦点，此时值已经填好，必然弹出来。
+ *
+ * 所以修的是「开场谁拿焦点」，不是事后 blur：焦点落到 DialogContent 自己身上（Radix
+ * FocusScope 的容器，tabIndex=-1），焦点陷阱、Esc 关闭、Tab 进第一个输入框全部照旧。
+ */
+function focusDialogRatherThanName(event: Event) {
+  event.preventDefault()
+  const container = event.currentTarget
+  if (container instanceof HTMLElement) container.focus()
+}
+
 /** 空串 / 非数字 → null（金额允许空，但不把 NaN 写进库） */
 function toAmount(text: string): number | null {
   const trimmed = text.trim()
@@ -122,6 +164,8 @@ export function NewProjectDialog({
   onCreateClient,
   onImportFromFile,
   onImportFromOa,
+  prefill,
+  prefillInstant = false,
 }: NewProjectDialogProps) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -133,8 +177,23 @@ export function NewProjectDialog({
   const inferredCaseType = useMemo(() => inferCaseType(name), [name])
   const activeCaseType: CaseType = caseTypePicked ? caseType : (inferredCaseType ?? 'civil')
 
+  /* ── 代理阶段：默认给该案型的默认集，律师可增减（选项与默认值见 `StageChips`） ── */
+  /** null = 没动过 chip → 跟默认集；动过之后以手选的为准 */
+  const [pickedStages, setPickedStages] = useState<string[] | null>(null)
+  const activeStages = useMemo(() => resolveStages(activeCaseType, pickedStages), [activeCaseType, pickedStages])
+
   /* ── 收费 ── */
   const [fee, setFee] = useState<FeeDraft>({ mode: 'FIXED', fixedAmount: '', riskRate: '', customTerms: '' })
+
+  // 演示预填：分步填进去（项目名逐字 → 半风险 → 金额按位长），具体时序见该 hook 头注释。
+  // 非演示路径传 prefill=null，hook 只负责把表单复位成空表。
+  const { typing: prefillTyping } = usePrefillStaging({
+    prefill,
+    open,
+    instant: prefillInstant,
+    onName: setName,
+    onFee: setFee,
+  })
 
   /* ── 项目名 → 当事人 / 案由 ── */
   // 与 ProjectNameInput 共用同一个 queryKey（['cause-dict']），不会多打一次接口
@@ -253,10 +312,12 @@ export function NewProjectDialog({
       await onSubmit({
         name: name.trim(),
         caseType: activeCaseType,
+        causeOfAction: parsed.cause,
         feeMode: fee.mode,
         fixedAmount: toAmount(fee.fixedAmount),
         riskRate: toAmount(fee.riskRate),
         customTerms: fee.customTerms.trim(),
+        representationStages: activeStages,
         parties,
       })
       onOpenChange(false)
@@ -270,9 +331,16 @@ export function NewProjectDialog({
   const ourParty = parties.filter((p) => p.role === 'PRINCIPAL').map((p) => p.name).join('、')
   const otherParty = parties.filter((p) => p.role === 'OPPOSING').map((p) => p.name).join('、')
 
+  // 项目名里已经有整句内容（演示预填，或上次打开留下的输入）时不抢焦点，理由见上方
+  // focusDialogRatherThanName：空输入框照旧自动聚焦，打了字才开始查候选
+  const nameHasText = prefill != null || name.trim().length > 0
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[620px]">
+      <DialogContent
+        className="sm:max-w-[620px]"
+        onOpenAutoFocus={nameHasText ? focusDialogRatherThanName : undefined}
+      >
         <DialogHeader>
           <DialogTitle>新建项目</DialogTitle>
           <DialogDescription>当事人和案由从这个句子里认出来，利冲当场给结论。</DialogDescription>
@@ -346,6 +414,9 @@ export function NewProjectDialog({
             )}
           </div>
 
+          {/* 代理阶段：决定项目页「下一步」推哪些程序案件，默认已按案型选好 */}
+          <StageChips caseType={activeCaseType} value={pickedStages} onChange={setPickedStages} />
+
           <FeeClauseField
             value={fee}
             onChange={setFee}
@@ -360,8 +431,9 @@ export function NewProjectDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button disabled={!canSubmit} onClick={() => void submit()}>
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {/* 演示逐字填的过程中禁用创建：名字只敲到一半就点，建出来的是半截项目名 */}
+          <Button disabled={!canSubmit || prefillTyping} onClick={() => void submit()}>
+            {busy || prefillTyping ? <Loader2 className="size-3.5 animate-spin" /> : null}
             创建项目
           </Button>
         </DialogFooter>

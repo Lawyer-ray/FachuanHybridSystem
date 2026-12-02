@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   looksLikeCaseFolder,
+  looksLikeStageFolder,
   parseDatedFolder,
   pickServiceItems,
   serviceItemStatus,
@@ -80,6 +81,31 @@ describe('looksLikeCaseFolder', () => {
     expect(looksLikeCaseFolder('1-合同发票')).toBe(false)
     expect(looksLikeCaseFolder('2-邮寄')).toBe(false)
     expect(looksLikeCaseFolder('归档文件夹')).toBe(false)
+  })
+})
+
+describe('looksLikeStageFolder：办案目录下两套命名共存', () => {
+  it('编号式是专项的阶段（1 / 1.1 / 3）', () => {
+    expect(looksLikeStageFolder('1-尽职调查')).toBe(true)
+    expect(looksLikeStageFolder('2.1-职工安置文书')).toBe(true)
+    expect(looksLikeStageFolder('3-文件起草')).toBe(true)
+    expect(looksLikeStageFolder('1_合作合同')).toBe(true)
+  })
+
+  it('日期开头的事项、无前缀的参考夹都不算阶段', () => {
+    expect(looksLikeStageFolder('2026.04.27-草拟付款确认书')).toBe(false)
+    expect(looksLikeStageFolder('2026.06.05')).toBe(false)
+    expect(looksLikeStageFolder('参考')).toBe(false)
+    expect(looksLikeStageFolder('imgs')).toBe(false)
+  })
+
+  it('pickServiceItems 不再把编号阶段目录当事项', () => {
+    const roots = [f('3-办案')]
+    const kids = {
+      '3-办案': [f('1-尽职调查'), f('2026.04.27-草拟付款确认书')],
+    }
+    const items = pickServiceItems(roots, (p) => kids[p as keyof typeof kids] ?? [])
+    expect(items.map((i) => i.title)).toEqual(['草拟付款确认书'])
   })
 })
 

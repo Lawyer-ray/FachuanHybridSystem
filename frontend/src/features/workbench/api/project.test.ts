@@ -74,6 +74,7 @@ vi.mock('@/lib/api', () => ({ UPLOAD_TIMEOUT_MS: 600_000 }))
 
 import {
   createBlankProject,
+  createProject,
   createProjectFromDraft,
   createProjectFromOa,
   createProjectFromTemplate,
@@ -148,6 +149,58 @@ describe('createBlankProject：建合同 + 回查案件 id', () => {
     h.responses['contracts:contracts/full'] = { id: 900 }
     h.responses['cases:cases'] = [{ id: 5, contract_id: 999 }]
     await expect(createBlankProject('某项目', 7)).rejects.toThrow('建完案件后查不到')
+  })
+})
+
+describe('createProject：当事人字段名必须是后端的 client_id', () => {
+  // 这条是补漏：曾经这里直接把 `{ clientId, role }` 发出去，后端 `ContractPartyIn.client_id`
+  // 必填 → 名字一旦匹配到客户库就 422「数据校验失败」。演示走到第 2 步点「创建项目」
+  // 才踩到，而当时没有任何用例覆盖这条路径。
+  it('已匹配的当事人按 client_id / role 发出，未匹配的整条略过', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases'] = [{ id: 901, contract_id: 900 }]
+
+    await expect(
+      createProject({
+        name: '某市百货有限公司诉乙某买卖合同纠纷',
+        caseType: 'civil',
+        feeMode: 'SEMI_RISK',
+        fixedAmount: 18000,
+        riskRate: 10,
+        lawyerId: 7,
+        parties: [
+          { clientId: 31, role: 'PRINCIPAL' },
+          { clientId: 32, role: 'OPPOSING' },
+        ],
+      }),
+    ).resolves.toEqual({ contractId: 900, caseId: 901 })
+
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    // 关键断言：发出去的是 client_id，不是 clientId
+    expect(body.parties).toEqual([
+      { client_id: 31, role: 'PRINCIPAL' },
+      { client_id: 32, role: 'OPPOSING' },
+    ])
+    expect(JSON.stringify(body)).not.toContain('clientId')
+  })
+})
+
+describe('createProject：回查初始案件 id（建完自动生成卷宗要用）', () => {
+  it('按 ?contract_id= 窄过滤查出刚建的案件；查不到也只是 caseId: null，不让建项目失败', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases'] = [{ id: 902, contract_id: 900 }]
+    await expect(
+      createProject({ name: '某案', caseType: 'civil', feeMode: 'FIXED', lawyerId: 7 }),
+    ).resolves.toEqual({ contractId: 900, caseId: 902 })
+
+    // 必须窄过滤：不过滤时后端只回前 200 条，客户一多刚建的案件就落在窗口外
+    expect(callTo('cases', 'cases').opts).toEqual({ searchParams: { contract_id: '900', limit: '5' } })
+
+    // 回查抛错：合同已经建好了，不能因为查不到案件就报「建项目失败」
+    h.failures['cases:cases'] = new Error('网关超时')
+    await expect(
+      createProject({ name: '某案', caseType: 'civil', feeMode: 'FIXED', lawyerId: 7 }),
+    ).resolves.toEqual({ contractId: 900, caseId: null })
   })
 })
 

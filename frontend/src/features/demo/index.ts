@@ -12,12 +12,36 @@ export const DemoPageLazy = lazy(() => preloadDemoPage().then((m) => ({ default:
 export const preloadDemoCollabPage = () => import('./components/DemoCollabPage')
 export const DemoCollabPageLazy = lazy(() => preloadDemoCollabPage().then((m) => ({ default: m.DemoCollabPage })))
 
-/** 诉讼线演示控制台（真机演示 · 4:10 收口 + 20 秒冗余） */
+/** 诉讼线演示控制台（真机演示 · 20 步单屏镜像） */
 export const preloadDemoConsolePage = () => import('./console/DemoConsolePage')
 export const DemoConsolePageLazy = lazy(() => preloadDemoConsolePage().then((m) => ({ default: m.DemoConsolePage })))
 
-/** 全局演示遥控条：演示模式下挂在 AppShell 上，跟着真页面走 */
+/** 诉讼线演示自由查看入口（/demo/live 终态展厅） */
+export const preloadDemoLivePage = () => import('./console/DemoLivePage')
+export const DemoLivePageLazy = lazy(() => preloadDemoLivePage().then((m) => ({ default: m.DemoLivePage })))
+
+/** 全局演示遥控条：step 模式下挂在 AppShell 上，跟着真页面走 */
 export const DemoCuebarLazy = lazy(() => import('./console/DemoCuebar').then((m) => ({ default: m.DemoCuebar })))
+/** 第 5 步：在真实项目页上唤起真实 AI 助手并注入脚本化的一轮对话（详见组件头注释） */
+export const CopilotDraftSeedLazy = lazy(() =>
+  import('./console/CopilotDraftSeed').then((m) => ({ default: m.CopilotDraftSeed })),
+)
+
+
+/** 全局 4:50 悬浮倒计时：全站所有页面右下角常驻（可隐藏 + 空格模式） */
+export const DemoCountdownOverlayLazy = lazy(() =>
+  import('./console/DemoCountdownOverlay').then((m) => ({ default: m.DemoCountdownOverlay })),
+)
+
+/** Live 模式软闸门：越界 3 秒黄条提示 + 写库二次确认 */
+export const DemoLiveGuardLazy = lazy(() =>
+  import('./console/DemoLiveGuard').then((m) => ({ default: m.DemoLiveGuard })),
+)
 
 
 export type { EvidenceItem } from './types'
+
+/** 放映单：现场按顺序翻页，不自动推进（详见组件头注释） */
+export const DemoDeckPageLazy = lazy(() =>
+  import('./console/DemoDeckPage').then((m) => ({ default: m.DemoDeckPage })),
+)

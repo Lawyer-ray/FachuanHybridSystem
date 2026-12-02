@@ -6,13 +6,47 @@
  * - 无建议 / 非 pending 时「确认绑定」禁用（canConfirm 的两道闸门都要生效）；
  * - 预选收款确定性里「金额与收款不符」单独染黄，其余走灰；
  * - 被排除线索按「原因在前、项目名在后」，因为项目名很长，单行截断时
- *   先丢掉的是最重要的原因（实测踩过）。
+ *   先丢掉的是最重要的原因（实测踩过）；
+ * - 「去开票」按本行合同取律所ID：无合同 / 无 guid 时禁用并把原因写在 title
+ *   （不静默失败），有 guid 时走的仍是 `lib/invoice-oa-open.ts` 那一条触发。
  */
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactElement, ReactNode } from 'react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { InvoiceIntakeRow } from './InvoiceIntakeRow'
 import type { InvoiceCandidate, InvoiceIntake } from '../types'
+
+const contractMock = vi.hoisted(() => ({ getContract: vi.fn() }))
+const oaMock = vi.hoisted(() => ({ openInvoiceRequest: vi.fn() }))
+
+/* 行里「去开票」要按合同取律所ID（intake 行没有这两个字段）。走办案域桶出口，
+   与组件同一入口。真实 guid 解析 / OA 地址拼装由 `workbench/api/oa-links.test.ts`
+   覆盖，这里只给最小桩，让桶不被整个拖进 jsdom。 */
+vi.mock('@/features/workbench', () => ({
+  getContract: contractMock.getContract,
+  oaGuidFromUrl: () => null,
+  oaInvoiceUrl: (guid: string) => `https://oa.example/invoice?ProjectID=${guid}`,
+  openExternalTab: () => true,
+  openInvoiceInOA: vi.fn(),
+}))
+/* 真实现里的 resolveOaGuid 保留：本文件的断言依赖它「契约字段优先」的口径。 */
+vi.mock('@/lib/invoice-oa-open', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/invoice-oa-open')>()
+  return { ...actual, openInvoiceRequest: oaMock.openInvoiceRequest }
+})
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
+/** 行内有一个「按合同取律所ID」的 react-query 查询，渲染必须包一层 Provider */
+function renderRow(ui: ReactElement) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  return render(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  })
+}
 
 function candidate(over: Partial<InvoiceCandidate> = {}): InvoiceCandidate {
   return {
@@ -67,9 +101,15 @@ function intake(over: Partial<InvoiceIntake> = {}): InvoiceIntake {
 
 const noop = () => {}
 
+beforeEach(() => {
+  vi.clearAllMocks()
+  contractMock.getContract.mockResolvedValue({ law_firm_oa_guid: 'guid-160', law_firm_oa_url: null })
+  oaMock.openInvoiceRequest.mockResolvedValue({ ok: true, via: 'direct', message: '已在新标签页打开 OA 申请开票页' })
+})
+
 describe('invoice-intake InvoiceIntakeRow', () => {
   it('展示金额、开票日期、购买方与匹配信号徽标', () => {
-    render(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText('¥2,400.00')).toBeTruthy()
     expect(screen.getByText('2026-11-04')).toBeTruthy()
     expect(screen.getByText('张三')).toBeTruthy()
@@ -77,7 +117,7 @@ describe('invoice-intake InvoiceIntakeRow', () => {
   })
 
   it('金额未识别 / 日期缺失给占位而不是空白', () => {
-    render(
+    renderRow(
       <InvoiceIntakeRow
         intake={intake({ total_amount: null, invoice_date: null })}
         busy={false}
@@ -91,19 +131,19 @@ describe('invoice-intake InvoiceIntakeRow', () => {
   })
 
   it('购买方缺失给占位', () => {
-    render(<InvoiceIntakeRow intake={intake({ buyer_name: '' })} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={intake({ buyer_name: '' })} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText('购买方未识别')).toBeTruthy()
   })
 
   it('有建议：结论带项目名，确认按钮可点', () => {
-    render(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText('确定性匹配：张某与某公司合同纠纷')).toBeTruthy()
     expect((screen.getByRole('button', { name: /确认绑定/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('无建议：结论提示需人工选择，确认按钮禁用且 title 指路「换个项目」', () => {
     const row = intake({ suggested_contract_id: null, suggested_contract_name: null, candidates: [] })
-    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
 
     expect(screen.getByText('无可匹配的在办项目，需人工选择')).toBeTruthy()
     const btn = screen.getByRole('button', { name: /确认绑定/ }) as HTMLButtonElement
@@ -112,7 +152,7 @@ describe('invoice-intake InvoiceIntakeRow', () => {
   })
 
   it('非 pending 状态：即使有建议也不能确认（canConfirm 第二道闸门）', () => {
-    render(
+    renderRow(
       <InvoiceIntakeRow intake={intake({ status: 'confirmed' })} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />,
     )
     expect((screen.getByRole('button', { name: /确认绑定/ }) as HTMLButtonElement).disabled).toBe(true)
@@ -120,13 +160,13 @@ describe('invoice-intake InvoiceIntakeRow', () => {
 
   it('金额与收款不符：该提示单独染色并带出附注', () => {
     const row = intake({ payment_pick_confidence: 'amount_mismatch', payment_pick_note: '发票比收款多 400.00' })
-    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText('金额与收款不符（发票比收款多 400.00）')).toBeTruthy()
   })
 
   it('exact 档不重复附注（预选本就是确定的，无需解释）', () => {
     const row = intake({ payment_pick_confidence: 'exact', payment_pick_note: '不该出现' })
-    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText('已预选收款')).toBeTruthy()
     expect(screen.queryByText(/不该出现/)).toBeNull()
   })
@@ -137,7 +177,7 @@ describe('invoice-intake InvoiceIntakeRow', () => {
       suggested_contract_name: null,
       excluded_hints: [{ contract_id: 9, contract_name: '已结案的某施工合同纠纷', excluded_by: 'case_closed', note: '案件已结案' }],
     })
-    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText(/案件已结案：已结案的某施工合同纠纷/)).toBeTruthy()
   })
 
@@ -145,7 +185,7 @@ describe('invoice-intake InvoiceIntakeRow', () => {
     const row = intake({
       excluded_hints: [{ contract_id: 9, contract_name: '已结案的某施工合同纠纷', excluded_by: 'case_closed', note: '案件已结案' }],
     })
-    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.queryByText(/已结案的某施工合同纠纷/)).toBeNull()
   })
 
@@ -163,7 +203,7 @@ describe('invoice-intake InvoiceIntakeRow', () => {
         folder_subpath: '合同/发票',
       },
     })
-    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
 
     // 绿色「确定性匹配」会把红票读成「可以入账」，这是 D5 要杜绝的误读
     expect(screen.queryByText('确定性匹配')).toBeNull()
@@ -180,18 +220,55 @@ describe('invoice-intake InvoiceIntakeRow', () => {
 
   it('红票金额未识别：占位直说是红票，不是笼统的「金额未识别」', () => {
     const row = intake({ is_red: true, total_amount: null, red_against_number: '264420000368336', offset_invoice: null })
-    render(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
     expect(screen.getByText('红票金额未识别')).toBeTruthy()
     expect(screen.getByText('冲销 …368336（原票不在系统里）')).toBeTruthy()
   })
 
   it('busy 时两个绑定按钮都禁用，详情仍可点', () => {
     const onDetail = vi.fn()
-    render(<InvoiceIntakeRow intake={intake()} busy onConfirm={noop} onChange={noop} onDetail={onDetail} />)
+    renderRow(<InvoiceIntakeRow intake={intake()} busy onConfirm={noop} onChange={noop} onDetail={onDetail} />)
 
     expect((screen.getByRole('button', { name: /确认绑定/ }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: /换个项目/ }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '详情' }))
     expect(onDetail).toHaveBeenCalledTimes(1)
+  })
+})
+
+/* 「去开票」出口（首页「待认领发票」行）：目标合同 = 本行的建议合同（没有才看已确认），
+   没有合同或合同上没有律所ID 时**禁用并把原因写在 title 里**——静默失败会让人以为
+   「按钮点了没反应」，而这正是财务线里最容易被忽略的一类卡点。 */
+describe('invoice-intake InvoiceIntakeRow：去开票', () => {
+  it('行上没有合同：禁用并说明「尚未匹配项目」，也不去读项目', () => {
+    const row = intake({ suggested_contract_id: null, suggested_contract_name: null, candidates: [] })
+    renderRow(<InvoiceIntakeRow intake={row} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+
+    const btn = screen.getByRole('button', { name: /去开票/ }) as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    expect(btn.title).toBe('尚未匹配项目，先确认绑定')
+    expect(contractMock.getContract).not.toHaveBeenCalled()
+  })
+
+  it('合同上没有律所ID：禁用并说明「未关联律所 OA」', async () => {
+    contractMock.getContract.mockResolvedValue({ law_firm_oa_guid: null, law_firm_oa_url: null })
+    renderRow(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+
+    const btn = screen.getByRole('button', { name: /去开票/ }) as HTMLButtonElement
+    await waitFor(() => expect(btn.title).toContain('未关联律所 OA'))
+    expect(btn.disabled).toBe(true)
+    expect(contractMock.getContract).toHaveBeenCalledWith(160)
+  })
+
+  it('合同有律所ID：按钮可用，点了走同一个开票触发（带合同 id 与 guid）', async () => {
+    renderRow(<InvoiceIntakeRow intake={intake()} busy={false} onConfirm={noop} onChange={noop} onDetail={noop} />)
+
+    const btn = screen.getByRole('button', { name: '去开票' }) as HTMLButtonElement
+    // 合同那一路读回来之前是禁用态（title 说「正在读取…」），读到 guid 才可点
+    await waitFor(() => expect(btn.disabled).toBe(false))
+    fireEvent.click(btn)
+    await waitFor(() =>
+      expect(oaMock.openInvoiceRequest).toHaveBeenCalledWith({ id: 160, oaGuid: 'guid-160', oaUrl: null }),
+    )
   })
 })

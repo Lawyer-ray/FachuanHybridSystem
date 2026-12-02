@@ -22,6 +22,9 @@ from .client_payment import ClientPaymentRecord
 # contract.py - 合同核心模型和枚举
 from .contract import Contract, ContractStatus, FeeMode
 
+# contract_log.py - 项目事项日志（常法的「服务事项」）
+from .contract_log import ContractLog
+
 # contract_oa_backfill_bot.py - OA案号回填机器人
 from .contract_oa_backfill_bot import ContractOaBackfillBot
 
@@ -97,6 +100,8 @@ __all__ = [
     # archive_classification_rule.py
     "ArchiveClassificationRule",
     "RuleSource",
+    # contract_log.py
+    "ContractLog",
     # invoice.py
     "Invoice",
     # invoice_intake.py

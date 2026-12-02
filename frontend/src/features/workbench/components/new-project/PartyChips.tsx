@@ -1,12 +1,7 @@
 import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
-
-import { errMessage } from '@/lib/errors'
-import { cn } from '@/lib/utils'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 
 import { ConflictBadge, type ConflictLookup } from '../ConflictPanel'
+import { NewClientPanel, type CompanyHit, type CreateClientInput, type PartyRole } from './NewClientPanel'
 
 /**
  * 当事人区：把项目名解析出来的当事人渲染成「我方 / 对方」两行，每行是带利冲徽标的 chip。
@@ -18,38 +13,23 @@ import { ConflictBadge, type ConflictLookup } from '../ConflictPanel'
  *
  * ═══ 未建档的 ＋ ═══
  * 名字认出来了、本地客户库里没有（`clientId == null`），就让人**当场建档**，不再跳去客户页
- * 建完再回来重打一遍名字：
- * - 自然人：名称（取项目名里的那段，不可改——改名要改项目名）+ 电话；
- * - 法人：先「查企业」按关键词搜，选中一条再建档（名称/法人取企业信息，不用手抄）。
+ * 建完再回来重打一遍名字：自然人名称取项目名里的那段（不可改——改名要改项目名），
+ * 法人名称取营业执照识别结果或选中的企业；两个入口都支持粘贴证件自动填表。
  *
  * 建档是**注入进来的副作用**（`onCreateClient` / `onSearchCompany`）：没接后端时按钮不出，
  * 绝不假装建好了。建档成功把 id 回传给上层，chip 立刻从「未建档」变成已建档。
+ *
+ * 浮层本体（字段、证件识别、法人必填校验）在 `NewClientPanel`：本文件只负责 chip 与徽标。
+ * `PartyRole` / `CompanyHit` / `CreateClientInput` 同名再导出，调用方的 import 不用改。
  */
 
-/** 当事人法律地位（与后端 CaseParty 的 role 一致）：我方 / 对方 */
-export type PartyRole = 'PRINCIPAL' | 'OPPOSING'
+export type { CompanyHit, CreateClientInput, PartyRole }
 
 /** 当事人草稿：名称来自项目名解析，clientId 为 null = 本地还没档案 */
 export interface ProjectPartyDraft {
   name: string
   clientId: number | null
   role: PartyRole
-}
-
-/** 企业搜索命中的一条，字段与后端 `EnterpriseCompanyCandidateOut` 同形 */
-export interface CompanyHit {
-  company_id: string
-  company_name: string
-  legal_person?: string
-  status?: string
-  phone?: string
-}
-
-/** 建档入参：字段名与后端 `ClientIn` 对齐（`client_type` 取 natural / legal） */
-export interface CreateClientInput {
-  name: string
-  client_type: 'natural' | 'legal'
-  phone: string
 }
 
 const ROWS: ReadonlyArray<{ role: PartyRole; label: string }> = [
@@ -129,6 +109,7 @@ export function PartyChips({
                   {adding === party.name && canAdd && (
                     <NewClientPanel
                       partyName={party.name}
+                      role={party.role}
                       onSearchCompany={onSearchCompany}
                       onCreateClient={onCreateClient}
                       onCreated={(created) => {
@@ -154,186 +135,6 @@ export function PartyChips({
           </span>
         </div>
       )}
-    </div>
-  )
-}
-
-/**
- * 建档浮层（挂在 chip 里，绝对定位）。
- *
- * 名称一律**取自项目名那一段**（自然人）或**选中的企业**（法人）：建档后当事人名与
- * 项目名里写的名字必须一致，否则解析出来的 chip 与库里的客户对不上。
- */
-function NewClientPanel({
-  partyName,
-  onSearchCompany,
-  onCreateClient,
-  onCreated,
-  onClose,
-}: {
-  partyName: string
-  onSearchCompany?: (keyword: string) => Promise<CompanyHit[]>
-  onCreateClient: (input: CreateClientInput) => Promise<{ id: number; name: string }>
-  onCreated: (created: { name: string; id: number }) => void
-  onClose: () => void
-}) {
-  const [kind, setKind] = useState<'natural' | 'legal'>('natural')
-  const [phone, setPhone] = useState('')
-  const [keyword, setKeyword] = useState(partyName)
-  const [hits, setHits] = useState<CompanyHit[] | null>(null)
-  const [picked, setPicked] = useState<CompanyHit | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  async function search() {
-    if (!onSearchCompany) return
-    const kw = keyword.trim()
-    if (!kw) return
-    setBusy(true)
-    setError(null)
-    setHits(null)
-    setPicked(null)
-    try {
-      setHits(await onSearchCompany(kw))
-    } catch (e) {
-      setError(errMessage(e, '查企业失败，可以直接填名称建档'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function create() {
-    const input: CreateClientInput =
-      kind === 'natural'
-        ? { name: partyName, client_type: 'natural', phone: phone.trim() }
-        : { name: picked?.company_name ?? '', client_type: 'legal', phone: picked?.phone ?? '' }
-    if (!input.name) return
-    setBusy(true)
-    setError(null)
-    try {
-      onCreated(await onCreateClient(input))
-    } catch (e) {
-      setError(errMessage(e, '建档失败'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[320px] max-w-[80vw] rounded-[9px] border border-border bg-popover p-2.5 text-left shadow-md">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11.5px] font-[620] text-foreground">给「{partyName}」建档</span>
-        <button type="button" className="text-[10.5px] text-muted-foreground hover:text-foreground" onClick={onClose}>
-          关闭
-        </button>
-      </div>
-
-      <div className="mt-1.5 flex gap-1">
-        {[
-          { value: 'natural' as const, label: '自然人' },
-          { value: 'legal' as const, label: '法人' },
-        ].map((tab) => (
-          <button
-            key={tab.value}
-            type="button"
-            aria-pressed={kind === tab.value}
-            onClick={() => setKind(tab.value)}
-            className={cn(
-              'rounded-[5px] border px-1.5 py-[1px] text-[10.5px]',
-              kind === tab.value
-                ? 'border-foreground/40 bg-secondary font-[620] text-foreground'
-                : 'border-border text-muted-foreground hover:border-foreground/25',
-            )}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      {kind === 'natural' ? (
-        <div className="mt-1.5 flex flex-col gap-1">
-          <span className="text-[10.5px] text-muted-foreground">名称取项目名里的这一段，改名请改项目名</span>
-          <Input
-            className="h-8 text-[12px]"
-            value={partyName}
-            readOnly
-            aria-label="当事人名称"
-          />
-          <Input
-            className="h-8 text-[12px]"
-            value={phone}
-            placeholder="手机号（可空）"
-            aria-label="联系电话"
-            onChange={(e) => setPhone(e.target.value)}
-          />
-        </div>
-      ) : (
-        <div className="mt-1.5 flex flex-col gap-1">
-          <div className="flex gap-1">
-            <Input
-              className="h-8 text-[12px]"
-              value={keyword}
-              placeholder="企业名称关键词"
-              aria-label="企业名称关键词"
-              onChange={(e) => setKeyword(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void search()
-              }}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 flex-none text-[11.5px]"
-              disabled={!onSearchCompany || busy || !keyword.trim()}
-              onClick={() => void search()}
-            >
-              {busy ? <Loader2 className="size-3 animate-spin" /> : '查企业'}
-            </Button>
-          </div>
-          {hits != null && hits.length === 0 && (
-            <span className="text-[10.5px] text-muted-foreground">没搜到企业；名称可直接按项目名建</span>
-          )}
-          {hits != null && hits.length > 0 && (
-            <div className="flex max-h-[140px] flex-col overflow-y-auto">
-              {hits.map((hit) => (
-                <button
-                  key={hit.company_id}
-                  type="button"
-                  aria-pressed={picked?.company_id === hit.company_id}
-                  onClick={() => setPicked(hit)}
-                  className={cn(
-                    'flex flex-col rounded-[5px] px-1.5 py-1 text-left text-[11px]',
-                    picked?.company_id === hit.company_id ? 'bg-secondary text-foreground' : 'hover:bg-secondary/70',
-                  )}
-                >
-                  <span className="truncate font-[560]">{hit.company_name}</span>
-                  {(hit.legal_person || hit.status) && (
-                    <span className="truncate text-[10px] text-muted-foreground">
-                      {[hit.legal_person, hit.status].filter(Boolean).join(' · ')}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {error && <p className="mt-1 text-[10.5px] leading-[1.5] text-status-yellow">{error}</p>}
-
-      <div className="mt-1.5 flex justify-end">
-        <Button
-          type="button"
-          size="sm"
-          className="h-7 text-[11.5px]"
-          disabled={busy || (kind === 'legal' && picked == null)}
-          onClick={() => void create()}
-        >
-          {busy ? <Loader2 className="size-3 animate-spin" /> : null}
-          建档
-        </Button>
-      </div>
     </div>
   )
 }

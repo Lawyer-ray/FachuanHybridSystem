@@ -43,6 +43,9 @@ const draftMock = vi.hoisted(() => ({
   mergeJudgeStates: vi.fn((states: unknown[]) => states.find(Boolean) ?? null),
   withJudgeState: vi.fn((v: unknown) => v),
   judgeOutcomeNote: vi.fn(() => null),
+  // 页方向建议：收窄穿过去（真实实现在 draft/page-rotation.ts）、落草稿穿过去
+  readRotationSuggestions: vi.fn(() => null),
+  applySuggestedRotation: vi.fn((map: unknown) => ({ map, applied: 0 })),
 }))
 const storeMock = vi.hoisted(() => ({
   getState: vi.fn(),

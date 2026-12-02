@@ -34,7 +34,7 @@ describe('extractDraftStream', () => {
     kyMock.post.mockResolvedValue(new Response(body, { status: 200 }))
 
     const seen: string[] = []
-    const result = await extractDraftStream([new File(['a'], 'a.pdf')], (p) => seen.push(p.stage))
+    const result = await extractDraftStream([new File(['a'], 'a.pdf')], (p) => seen.push(p.stage), 12)
 
     expect(seen).toEqual(['读取文书…'])
     expect(result.recordId).toBe(3)
@@ -42,6 +42,22 @@ describe('extractDraftStream', () => {
     // multipart 字段名必须是 files（后端按列表收）
     const body2 = kyMock.post.mock.calls[0]![1].body as FormData
     expect(body2.getAll('files')).toHaveLength(1)
+    // 关联案件走 case_id 表单字段（与 /extract 同口径）；不传的时候不带这个键
+    expect(body2.get('case_id')).toBe('12')
+  })
+
+  it('没传 caseId 时不带 case_id（后端就不会去查案件联系人）', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"draft":{"court_name":"X"}}\n'))
+        controller.close()
+      },
+    })
+    kyMock.post.mockResolvedValue(new Response(body, { status: 200 }))
+
+    await extractDraftStream([new File(['a'], 'a.pdf')], () => undefined)
+
+    expect((kyMock.post.mock.calls[0]![1].body as FormData).has('case_id')).toBe(false)
   })
 
   it('浏览器不支持流式读取时明确报错', async () => {

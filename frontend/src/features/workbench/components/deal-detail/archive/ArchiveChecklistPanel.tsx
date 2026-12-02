@@ -20,6 +20,7 @@ import { ArchiveDndProvider } from './ArchiveDnd'
 import type { ArchiveDragging, ArchiveDropTarget } from './archive-dnd'
 import { ArchiveFolderSyncDialog } from './ArchiveFolderSyncDialog'
 import { ArchiveItemRow } from './ArchiveItemRow'
+import { ArchiveOASubmit } from './ArchiveOASubmit'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
 import { ArchiveToolbar } from './ArchiveToolbar'
 import { useArchiveActions, useArchiveChecklist } from './use-archive-checklist'
@@ -231,12 +232,18 @@ export function ArchiveChecklistPanel({
               busy={a.busy}
               onGenerateFolder={() => void a.generateFolder()}
               onOpenSync={() => (onRequestSync ? onRequestSync() : setSyncOpen(true))}
+              onSubmitOA={() => void a.submitToOA()}
+              canSubmitOA={a.artifacts?.finalPdfPath != null}
+              oaRunning={a.oa.phase === 'submitting' || a.oa.phase === 'running'}
               onSyncCaseMaterials={() => void a.syncCaseMaterials()}
               onScaleA4={() => void a.scaleToA4()}
               onLearnRules={() => void a.learnRules()}
               onOpenOA={() => void a.openOA()}
               onRequestClearAll={() => setAskClearAll(true)}
             />
+
+            {/* 产物与 OA 提交进度：生成完不再是「一条 toast 就没了」，见 ArchiveOASubmit 头注 */}
+            <ArchiveOASubmit artifacts={a.artifacts} oa={a.oa} />
 
             <ArchiveDndProvider onDrop={handleDrop}>
               <ul>

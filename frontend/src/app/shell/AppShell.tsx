@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 
 import { AppNavbar } from '@/components/shared/AppNavbar'
 import { PageErrorBoundary } from '@/components/shared/ErrorBoundary'
-import { DemoCuebarLazy } from '@/features/demo'
+import { CopilotDraftSeedLazy, DemoCuebarLazy, DemoLiveGuardLazy } from '@/features/demo'
 import { CopilotPanelLazy, preloadAllRoutes, preloadRoute, whenIdle } from '../preload'
 import { bot, botSession, isBotPath, ROUTES } from '../paths'
 import { RouteFallback } from './route-fallback'
@@ -189,10 +189,12 @@ export function AppShell() {
         </span>
       </button>
 
-      {/* 演示遥控条：只在演示模式（sessionStorage fachuan.demo）下渲染，
-          组件自己判空，未开启时返回 null、不占位、不打请求。 */}
+      {/* 演示遥控条 + live 模式软闸门：各自按 sessionStorage 模式自判空，非演示态返回 null。 */}
       <Suspense fallback={null}>
         <DemoCuebarLazy />
+        <DemoLiveGuardLazy />
+        {/* 第 5 步：?demoCopilot=draft 时把脚本化的一轮对话喂给真实 AI 助手面板 */}
+        <CopilotDraftSeedLazy />
       </Suspense>
     </div>
   )

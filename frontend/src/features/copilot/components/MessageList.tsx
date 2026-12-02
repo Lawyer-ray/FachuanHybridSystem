@@ -163,7 +163,7 @@ export function MessageList({
 
   return (
     // data-copilot-scroll：选区浮条要靠它算可见框（见 SelectionBar.visibleBoundsOf）
-    <div ref={scrollRef} onScroll={handleScroll} data-copilot-scroll className="copilot-messages flex-1 overflow-y-auto px-3.5 py-3">
+    <div ref={scrollRef} onScroll={handleScroll} data-copilot-scroll className="@container copilot-messages flex-1 overflow-y-auto px-3.5 py-3">
       {/* 内容限宽居中：避免超宽屏一行长到难读，但同时别把面板里的可用宽度
           白白让出去。原先写死 max-w-3xl（768px）是按「全屏对话页」定的，可这里是
           **侧边栏面板**——面板拉到 1200px 时两侧各空 200px 以上，纯亏。

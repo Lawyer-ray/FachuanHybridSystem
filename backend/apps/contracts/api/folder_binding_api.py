@@ -7,7 +7,7 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest
-from ninja import Router
+from ninja import Router, Schema
 
 from apps.contracts.schemas import (
     FolderBindingCreateSchema,
@@ -19,6 +19,28 @@ from apps.core.security import get_request_access_context
 
 logger = logging.getLogger("apps.contracts.api")
 router = Router()
+
+
+class FolderBindingEnsureIn(Schema):
+    """`POST /{contract_id}/folder-binding/ensure` 的请求体（整体可空）。
+
+    `name` 省略 = 用合同名当文件夹名；只在服务端允许的根目录下生效，不接受任何路径。
+    """
+
+    name: str | None = None
+
+
+class FolderBindingEnsureOut(Schema):
+    """「找到或创建」结果。
+
+    失败也是异常（403/400），`success` 恒为 True，保留它是为了前端统一处理
+    「建目录 + 绑定」类响应的形状。`created` 只表示目录是不是**本次新建**的。
+    """
+
+    success: bool
+    folder_path: str
+    created: bool
+    message: str
 
 
 def _get_folder_binding_service() -> Any:
@@ -108,6 +130,48 @@ async def create_folder_binding(
         is_accessible=is_accessible,
         display_path=display_path,
         path_auto_repaired=False,
+    )
+
+
+@router.post("/{contract_id}/folder-binding/ensure", response=FolderBindingEnsureOut)
+async def ensure_folder_binding(
+    request: HttpRequest, contract_id: int, data: FolderBindingEnsureIn | None = None
+) -> Any:  # pragma: no cover
+    """在服务端允许的根目录下「找到或创建」`<root>/<name>` 并绑定为该合同文件夹（幂等）。
+
+    前端「自动建文件夹」的数据源：body 可空（`name` 省略 = 用合同名），已绑定且目录在
+    就原样返回（`created=false`），所以重复点不会建出第二层目录。
+
+    权限口径与 bind 完全一致（管理员 + 合同行级 ACL）：演示律师是 superuser，普通律师仍 403。
+    建目录 / 路径校验全在 `FolderBindingService.ensure_binding_for_contract`。
+    """
+    _require_admin(request)
+    await sync_to_async(_require_contract_access)(request, contract_id)
+    service = _get_folder_binding_service()
+    ctx = await sync_to_async(get_request_access_context)(request)
+
+    result = await sync_to_async(service.ensure_binding_for_contract)(
+        contract_id=contract_id,
+        name=data.name if data else None,
+    )
+    binding = result.binding
+
+    logger.info(
+        "contract_folder_binding_ensure",
+        extra={
+            "action": "contract_folder_binding_ensure",
+            "contract_id": contract_id,
+            "folder_path": str(getattr(binding, "folder_path", "") or ""),
+            "folder_created": bool(result.created),
+            "user_id": getattr(getattr(ctx, "user", None), "id", None),
+        },
+    )
+
+    return FolderBindingEnsureOut(
+        success=True,
+        folder_path=binding.folder_path,
+        created=bool(result.created),
+        message=result.message,
     )
 
 

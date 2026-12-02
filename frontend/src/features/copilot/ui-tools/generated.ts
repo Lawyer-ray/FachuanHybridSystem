@@ -16,6 +16,7 @@ export type UiToolName =
   | 'ui_material_prep_set_stage'
   | 'ui_material_prep_judge'
   | 'ui_material_prep_delete_pack'
+  | 'ui_phase_design_apply'
 
 /**
  * 三档风险：`safe` 无外部副作用直接执行；`confirm` 走后端审批；
@@ -174,6 +175,58 @@ export const UI_TOOL_SPECS: readonly UiToolSpec[] = [
     tier: 'direct',
     handler: 'material_prep_delete_pack',
     idempotent: false,
+    undo: 'none',
+  },
+  {
+    name: 'ui_phase_design_apply',
+    title: '改阶段设计草稿',
+    describe:
+      '把一整棵阶段树写进项目页「设计阶段」弹窗的草稿（阶段 / 验收标准 / 交付物）。只在律师要你调整阶段设计时用；它**不保存、不建目录**（保存与建文件夹仍由律师点）。参数是整棵树，会覆盖草稿；不是增量补丁。律师没打开弹窗时会自动帮他打开。',
+    argsSchema: {
+      additionalProperties: false,
+      properties: {
+        stages: {
+          description: '完整阶段树（顶层几个阶段就给几个）；不是「只给改动的那几条」',
+          items: {
+            additionalProperties: false,
+            properties: {
+              acceptance: {
+                description: '验收标准：到什么程度算这一步做完；不知道就留空串',
+                type: 'string',
+              },
+              children: {
+                description: '子阶段，结构同本对象（最多两级，整体不超过 3 层）',
+                items: {
+                  type: 'object',
+                },
+                type: 'array',
+              },
+              deliverables: {
+                description: '本阶段要交的文书名（带书名号），如「《尽职调查报告》」',
+                items: {
+                  type: 'string',
+                },
+                type: 'array',
+              },
+              name: {
+                description: '阶段名，如「尽职调查」',
+                type: 'string',
+              },
+            },
+            required: ['name'],
+            type: 'object',
+          },
+          type: 'array',
+        },
+      },
+      required: ['stages'],
+      type: 'object',
+    },
+    route: '/projects',
+    risk: 'safe',
+    tier: 'direct',
+    handler: 'phase_design_apply',
+    idempotent: true,
     undo: 'none',
   },
 ]

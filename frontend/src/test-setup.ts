@@ -14,9 +14,20 @@
  * 点过「一张网」之后，后面所有断言"默认是邮箱"的用例都会莫名其妙失败。
  * 统一在每个用例前清空，让每个用例都从"首次进入"的状态起步。
  */
-import { beforeEach } from 'vitest'
+import { afterEach, beforeEach } from 'vitest'
 import { resetInboxSourcePreference } from './features/material-prep/inbox/default-source'
 import { resetViewModePreference } from './features/material-prep/components/view-mode-pref'
+
+/**
+ * jsdom 用例之间必须显式卸载 DOM：`globals: true` 下 testing-library 的自动 cleanup
+ * 只在它自己注册到全局 `afterEach` 时才生效，实测 CI（Node 24 + 并行 worker）里会出现
+ * 「上一个用例的卡片没卸」→ 下个用例 `getByText` 命中多个 → 整条 frontend job 红。
+ * node 环境（默认）没有 window，这里直接跳过，不影响纯逻辑单测。
+ */
+if (typeof window !== 'undefined') {
+  const { cleanup } = await import('@testing-library/react')
+  afterEach(() => cleanup())
+}
 
 beforeEach(() => {
   resetInboxSourcePreference()

@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { PhaseAiDesignPane, type AiDesignMessage } from './PhaseAiDesignPane'
+import { prefillCopilot } from '@/features/copilot/launch'
+
 import { PhaseDesignPane } from './PhaseDesignPane'
-import type { PhaseDesignAssistant } from './special-design-assistant'
+import { PhaseHandoffPane } from './PhaseHandoffPane'
 import type { PhaseNode } from './special-phase-tree'
 
 /**
@@ -26,7 +27,9 @@ export function PhaseDesignDialog({
   onOpenChange,
   onSave,
   saving,
-  assistant,
+  contractId = null,
+  dealTitle = '',
+  seed = null,
 }: {
   open: boolean
   /** 打开时的阶段树（每次打开取最新；关弹窗再打开应接着谈，消息由调用方保留） */
@@ -34,23 +37,31 @@ export function PhaseDesignDialog({
   onOpenChange: (open: boolean) => void
   onSave: (next: PhaseNode[]) => void
   saving?: boolean
-  assistant?: PhaseDesignAssistant
+  /** 项目名与合同 id：交给 Bot 时带过去，免得它再问一次「哪个项目」 */
+  contractId?: number | null
+  dealTitle?: string
+  /** Bot 写回来的草稿（`ui_phase_design_apply`）：非空时以它为起稿底稿 */
+  seed?: PhaseNode[] | null
 }) {
   const [pane, setPane] = useState<'design' | 'ai'>('design')
   const [draft, setDraft] = useState<PhaseNode[]>(tree)
   const [selKey, setSelKey] = useState<string | null>(tree[0]?.key ?? null)
-  const [messages, setMessages] = useState<AiDesignMessage[]>([])
   /** 本次打开是否已经把最新树 seed 进草稿（关弹窗再打开要重新起稿，但对话历史不清） */
   const [seeded, setSeeded] = useState(false)
 
   // 每次打开都从最新树重新起稿（草稿是副本，取消即丢弃）。effect 里 seed 而不是
   // 渲染期 —— Dialog 关闭时内容不渲染，首帧闪旧草稿的问题不存在。
+  const seedRef = useRef<PhaseNode[] | null>(null)
   useEffect(() => {
-    if (!open || seeded) return
-    setDraft(tree)
-    setSelKey(tree[0]?.key ?? null)
+    if (!open) return
+    // Bot 刚写回一版：即使弹窗已经开着，也要用它重起稿（否则律师看不到改动）
+    if (seeded && seedRef.current === seed) return
+    const base = seed && seed.length > 0 ? seed : tree
+    setDraft(base)
+    setSelKey(base[0]?.key ?? null)
+    seedRef.current = seed
     setSeeded(true)
-  }, [open, seeded, tree])
+  }, [open, seeded, tree, seed])
 
   const save = () => {
     // 剪掉没填名字的节点（加了行没填名字 = 不要这一行）
@@ -73,7 +84,7 @@ export function PhaseDesignDialog({
       >
         <div className="flex items-baseline gap-2 px-[22px] pt-[18px] pb-3.5">
           <DialogTitle className="text-[15px] leading-none font-[680]">设计阶段</DialogTitle>
-          <span className="text-[11.5px] text-muted-foreground/80">阶段即合同文件夹，改名/重排后目录名同步</span>
+          <span className="text-[11.5px] text-muted-foreground/80">阶段即办案目录下的子文件夹，改名/重排后目录名同步</span>
           <button
             type="button"
             onClick={() => {
@@ -93,31 +104,34 @@ export function PhaseDesignDialog({
               手工设计
             </PaneTab>
             <PaneTab on={pane === 'ai'} onClick={() => setPane('ai')}>
-              ✦ AI 设计（对话）
+              ✦ 交给 Bot
             </PaneTab>
             <span className="ml-auto text-[11.5px] text-muted-foreground">
-              {pane === 'ai' ? '聊一句改一处，左边草稿实时更新' : '双击阶段名可改 · →/← 调整层级'}
+              {pane === 'ai' ? '对话在右侧 Bot 里进行，agent 与模型在那边选' : '双击阶段名可改 · →/← 调整层级'}
             </span>
           </div>
 
           {pane === 'design' ? (
             <PhaseDesignPane draft={draft} selKey={selKey} onChange={setDraft} onSelect={setSelKey} />
           ) : (
-            <PhaseAiDesignPane
+            <PhaseHandoffPane
               draft={draft}
-              selKey={selKey}
-              messages={messages}
-              onMessages={setMessages}
-              onChangeDraft={setDraft}
-              assistant={assistant}
+              title={dealTitle ?? ''}
+              onHandoff={(prompt) => {
+                // 草稿带过去 → 关掉本弹窗，让 Bot 面板成为唯一的活动对话界面
+                prefillCopilot(
+                  prompt,
+                  contractId ? { origin: 'contract', refId: contractId, title: dealTitle ?? '' } : undefined,
+                )
+                setSeeded(false)
+                onOpenChange(false)
+              }}
             />
           )}
         </div>
 
+        {/* 页脚只留两个动作：这类"保存后会发生什么"的说明说完一次就够了，常驻反而噪 */}
         <div className="flex items-center gap-2.5 px-[22px] pt-3 pb-[18px]">
-          <span className="text-[11.5px] leading-[1.6] text-muted-foreground/80">
-            保存后回到阶段表：设计出的交付物是「计划」，在编辑器里起草或上传后才变成实际文件。
-          </span>
           <button
             type="button"
             onClick={() => {

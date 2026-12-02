@@ -105,7 +105,12 @@ export function DealDocLayout({
   children: ReactNode
   /** 档案卡（未展开时在右栏；展开后沉到内容列底部） */
   rail: ReactNode
-  /** 右栏在未预览时的额外节（专项页的阶段派生目录） */
+  /**
+   * 右栏在未预览时的额外节（专项页的真实合同文件夹卡）。
+   *
+   * 展开文档后它**不消失**：②态右栏被文档占满，它就沉到内容列顶端——一张
+   * 看不见的文件夹树等于没有，律师想看下一份文件还得先关掉当前文档。
+   */
   aside?: ReactNode
 }) {
   const panel = useResizablePanel({
@@ -164,6 +169,9 @@ export function DealDocLayout({
           的事实条，不该和文档抢横向空间（此前档案卡被整列拉宽到 720–780px，
           期限/当事人被摊成一排空行，就是这个布局的锅）。 */}
       <div className={cn('min-w-0 space-y-[18px]', docBeside && 'flex-1')}>
+        {/* ②态：aside 从右栏沉到内容列顶端（见 aside 的注释）。Content 之下
+            仍是档案卡——这两份的位置关系与①态一致，只是整体让给文档一列。 */}
+        {docBeside && aside}
         {children}
         {picked && rail}
       </div>

@@ -60,9 +60,8 @@ def extract_session_memories(session_id: str) -> dict[str, Any]:
     from . import memory_service
 
     try:
-        # ``memory_service`` 那个函数没有返回注解（返回 Any）；这里显式收窄，
-        # 否则 mypy 全量门会以 no-any-return 报错（该红项在 main 上已存在）。
-        return cast("dict[str, Any]", memory_service.extract_memories_from_session(session_id))
+        # 该函数已有返回注解，不需要再 cast（mypy 会报 redundant-cast）
+        return memory_service.extract_memories_from_session(session_id)
     # worker 必须收口所有异常，否则任务状态永远卡在 running
     except Exception as exc:
         logger.exception("记忆抽取任务失败 session=%s", session_id)

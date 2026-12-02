@@ -3,34 +3,52 @@ import { useCallback, useRef, useState } from 'react'
 /**
  * 右栏宽度的 localStorage 键（跨会话保留：律师的屏幕与阅读习惯是稳定的）。
  *
- * ## 为什么从 `mp.meta.width` 换成了 v2
+ * ## 为什么已经到了 v3
  *
- * 默认宽从 256 改成 128 之后，老用户存档里那个 256 会**盖住**新默认值——
- * 表现为「改了默认宽但看起来没生效」。换键等于让旧值失效一次，
- * 用户重新拖一次就会写下自己的偏好。这是唯一能把新默认值真正交付给老用户的办法
- * （在 `readMetaWidth` 里比较数值来「迁就」旧值会让语义变复杂，且分不清
- * 「用户主动设的 256」与「旧默认值的 256」）。
+ * 每次改默认宽都得换键，否则老用户存档里的旧值会**盖住**新默认值——表现为
+ * 「改了默认宽但看起来没生效」。v1→v2 是把 256 砍成 128；v2→v3 是把 128 换回
+ * 「装得下正文」的宽：128 那次直接砍掉一半，砍完右栏一行只剩六七个字，
+ * 一整句对账原文被弓成一条竖线，双引擎对照卡变成两根柱状条。
+ *
+ * 换键的代价是用户要重拖一次，所以只在默认值真的变了时才换；
+ * 在 `readMetaWidth` 里拿数值去「迁就」旧值会让语义变复杂，且分不清
+ * 「用户主动设的 128」与「旧默认值的 128」。
  */
-export const META_WIDTH_STORAGE_KEY = 'mp.meta.width.v2'
+export const META_WIDTH_STORAGE_KEY = 'mp.meta.width.v3'
 const KEY = META_WIDTH_STORAGE_KEY
 
 /**
- * 默认宽。
+ * 正文可读下限 / 上限。
  *
- * 从 256 收到 128（用户要求「比现在小一半」）：右栏装的是「正文 / 本段分歧 /
- * 字段便签」，默认窄一点能让中栏的页面图占更大面积——核对分歧时看的是原件，
- * 右栏是辅助。需要看长文本时往左拖即可，宽度会记在 localStorage。
+ * 128px 只够「字段便签」（两三个汉字 + 一个页码）。右栏真正的内容是**成句文本**：
+ * 「对账单发您邮箱了，三个结算期一共386,000。」一句 22 个字，在 128px 里断成七行、
+ * 每行六七个字——这不是紧凑，是读不了。360 是这句话能落在两行内的宽度下限，
+ * 480 是再宽就开始白占中栏的原件面积。
  */
-export const META_DEFAULT_WIDTH = 128
+export const META_PROSE_MIN_WIDTH = 360
+export const META_PROSE_MAX_WIDTH = 480
+
+/**
+ * 默认宽：随视口给，不写死一个数。
+ *
+ * 同一份界面会跑在笔记本（1366）、投屏（1600）与 2K 屏上。写死的值在窄屏上吃掉
+ * 原件面积、在宽屏上又让右栏空荡荡；按视口 26% 取，再夹进上面那对上下限，
+ * 三种屏观感一致。仍可从接缝处拖窄（下限仍是 `META_MIN_WIDTH`）——这里改的只是默认值。
+ */
+export function defaultMetaWidth(narrow: boolean): number {
+  if (narrow) return META_WIDE_DEFAULT
+  const vw = typeof window === 'undefined' ? 1440 : window.innerWidth
+  return Math.min(META_PROSE_MAX_WIDTH, Math.max(META_PROSE_MIN_WIDTH, Math.round(vw * 0.26)))
+}
 /** 窄屏（浮层）下的默认宽：浮层盖在中栏上，太窄反而看不清，保持一屏可读 */
 export const META_WIDE_DEFAULT = 296
 
 /**
- * 最小宽。
+ * 拖动下限 / 上限。
  *
- * 必须 ≤ 默认宽 128，否则 `clamp()` 会立刻把默认值弹回旧值——
- * 这正是「改了默认值但看起来没生效」的典型原因。
- * 100 是「还能放下一个页码按钮 + 两三个汉字」的下限。
+ * 下限必须 ≤ 默认宽，否则 `clamp()` 会把默认值立刻弹回去——这正是
+ * 「改了默认值但看起来没生效」的典型原因。100 是「还能放一个页码按钮 +
+ * 两三个汉字」的下限，留给「我就想让它极窄」的那部分用户。
  */
 export const META_MIN_WIDTH = 100
 export const META_MAX_WIDTH = 640
@@ -71,7 +89,7 @@ export function readMetaWidth(): number | null {
  */
 export function useMetaWidth(narrow: boolean) {
   // 初始值：存档优先；没有存档时给默认（窄屏抽屉另有一套固定宽，由 CSS 管）
-  const [width, setWidth] = useState<number>(() => readMetaWidth() ?? (narrow ? META_WIDE_DEFAULT : META_DEFAULT_WIDTH))
+  const [width, setWidth] = useState<number>(() => readMetaWidth() ?? defaultMetaWidth(narrow))
   const draggingRef = useRef(false)
   const startRef = useRef({ x: 0, w: 0 })
 

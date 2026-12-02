@@ -109,7 +109,7 @@ class CaseEvidence:
         lines = [
             "## 类案要点（真实检索结果，不是模型记忆）",
             "下表是围绕本标的/争议点检索到的类案裁判要点。**只有在下面确实出现时**"
-            "才可以把某条结论的 `risk_source` 标为 `case`，并在 `case_ref` 里写上对应案号；"
+            + "才可以把某条结论的 `risk_source` 标为 `case`，并在 `case_ref` 里写上对应案号；"
             "**没有案号就不要标 case**——编案号比不提类案严重得多。",
         ]
         lines.extend(hit.to_text() for hit in self.hits)

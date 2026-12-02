@@ -305,7 +305,6 @@ class OCRService:
                 return result
         except Exception:
             logger.exception("ocr_service._to_list: ndarray.tolist() 转换失败")
-            pass
         try:
             return list(x)
         except Exception:

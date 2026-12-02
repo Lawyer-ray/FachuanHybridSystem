@@ -182,7 +182,7 @@ describe('ClientUploadPage', () => {
 
   it('项目文件夹链接：展示「律师回复的文件」并可下载，不混入客户上传', async () => {
     getLinkInfo.mockResolvedValue({ ...info, folder_mode: true, target_subpath: '客户来稿' })
-    listUploadedFiles.mockResolvedValue([{ filename: '保安服务合同-律师定稿.docx', size: 2048 }])
+    listUploadedFiles.mockResolvedValue([{ filename: '保安服务合同-律师定稿.docx', size: 2048, source: 'reply' }])
     render(<ClientUploadPage />)
 
     await waitFor(() => expect(screen.getByText('律师回复的文件（1）')).toBeTruthy())

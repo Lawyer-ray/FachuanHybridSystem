@@ -31,6 +31,22 @@ class CourtSMSStatus(models.TextChoices):
     FAILED = "failed", "处理失败"
 
 
+class CourtSMSSource(models.TextChoices):
+    """短信来源通道。
+
+    为什么要单列：同一条法院短信可能从四条路进来（手机转发器 / 网页手工提交 /
+    收件箱桥接 / 客户转交材料），而历史弹窗与 admin 需要能把它们分开看：
+    - 手机转发器可能把**非法院**短信（测试短信、验证码）一起送进来，需要能筛掉；
+    - 排查「为什么这条没自动归档」时，第一件事就是确认它从哪条通道进来；
+    - 仲裁等其他机构的短信同样从转发器进来，来源是一期区分它们的最低成本手段。
+    """
+
+    COURT_SMS = "court_sms", "网页提交"
+    DEVICE_FORWARDER = "device_forwarder", "手机转发器"
+    INBOX = "inbox", "收件箱桥接"
+    MATERIALS = "materials", "客户转交材料"
+
+
 class CourtSMSType(models.TextChoices):
     """短信类型"""
 
@@ -71,6 +87,18 @@ class CourtSMS(models.Model):
         db_index=True,
         verbose_name="送达事件去重键",
     )
+    # 来源溯源：哪条通道送进来的 + 原始发送方号码（仅设备通道有）。
+    # sender 加索引是为了「按某个法院号码排查漏转」和「一键清理某来源的垃圾短信」。
+    source_channel = models.CharField(
+        max_length=32,
+        choices=CourtSMSSource.choices,
+        blank=True,
+        default=CourtSMSSource.COURT_SMS,
+        verbose_name="来源通道",
+    )
+    sender = models.CharField(max_length=64, blank=True, default="", db_index=True, verbose_name="发送方号码")
+    device_mark = models.CharField(max_length=64, blank=True, default="", verbose_name="来源设备")
+
     # 收件箱桥接溯源：一张网 / IMAP 消息提交进短信流程时回指 InboxMessage.pk。
     # 不用 FK——inbox 消息可硬删，这里只做历史指针与幂等键，查找侧容忍消息已删。
     inbox_message_id = models.PositiveBigIntegerField(

@@ -87,6 +87,9 @@ async def get_archive_session(request: HttpRequest, session_id: int) -> Any:
 async def open_oa_page(request: HttpRequest, payload: OpenOAIn) -> dict[str, Any]:
     """打开 OA 归档页面，自动填写案件编号和小结，保持浏览器打开。"""
     service = _get_task_executor_service()
+    # 前置校验走 service（缺凭证 / 缺律所 OA 案号 → 400，插件缺失 → 503）；
+    # thread_sensitive 用默认 True：纯短 DB 查询，理由同 get_archive_session。
+    await sync_to_async(service.ensure_open_oa_ready)(payload.contract_id, request.user, payload.site_name)
     await sync_to_async(service.open_oa_page, thread_sensitive=False)(
         payload.contract_id,
         request.user,

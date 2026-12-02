@@ -34,6 +34,12 @@ describe('ServiceItemStream · 表头与空态', () => {
     expect(screen.getByText('2')).toBeTruthy()
   })
 
+  it('目录读取失败要显示出来（与「目录是空的」分开）', () => {
+    render(<ServiceItemStream items={[]} error="绑定根不存在" />)
+    expect(screen.getByText(/目录读取失败/)).toBeTruthy()
+    expect(screen.getByText(/绑定根不存在/)).toBeTruthy()
+  })
+
   it('读取中：空态文案说明正在读目录', () => {
     render(<ServiceItemStream items={[]} isLoading />)
     expect(screen.getByText('正在读取事项目录…')).toBeTruthy()

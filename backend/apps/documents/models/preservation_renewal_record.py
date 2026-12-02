@@ -52,6 +52,16 @@ class PreservationRenewalRecord(models.Model):
         related_name="preservation_renewal_records",
         verbose_name="发起人",
     )
+    #: 这份申请书属于哪个案件。识别时带 ``case_id`` 才有值——有了它才能从案件档案取
+    #: 法院联系人写进正文，历史列表也能按案件归属。案件被删时置空（留痕本身不能跟着没）。
+    case = models.ForeignKey(
+        "cases.Case",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="renewal_records",
+        verbose_name="关联案件",
+    )
     #: 自动续封扫描「已为这条记录处理过的到期日」。有值即不再重复生成——
     #: 扫描每天跑一次，没有这个标记同一份文书会被生成几十次。
     #: 识别时算好的「窗口内最早到期日」，扫描任务直接按它做 range 查询（走索引）。

@@ -47,6 +47,8 @@ class CourtSMSAdminBase(admin.ModelAdmin):  # pragma: no cover
         "status_display",
         "case_display",
         "content_preview",
+        "sender",
+        "source_channel",
         "received_at",
         "has_download_links",
         "case_numbers_display",
@@ -58,6 +60,7 @@ class CourtSMSAdminBase(admin.ModelAdmin):  # pragma: no cover
     # 列表筛选器
     list_filter = [
         "status",
+        "source_channel",
         date_filter("received_at", title="接收时间"),
         "scraper_task__status",
     ]
@@ -66,6 +69,8 @@ class CourtSMSAdminBase(admin.ModelAdmin):  # pragma: no cover
     search_fields = [
         "content",
         "case__name",
+        # 按发送方号码搜（排查某法院号码的消息是否漏收）
+        "sender",
     ]
 
     # 自动完成字段（搜索+下拉）

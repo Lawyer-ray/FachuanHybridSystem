@@ -141,8 +141,8 @@ export function useAutoSplit() {
       }
 
       if (useReader.getState().openId !== openId) return
-      // 回写：分段结果 / 页级质量 / 引擎分歧 / 跨页不一致 / 图片与 Office 正文 / 当事人
-      const detected = await applyAutoSplitResults({
+      // 回写：分段结果 / 页级质量 / 引擎分歧 / 跨页不一致 / 页方向 / 图片与 Office 正文 / 当事人
+      const applied = await applyAutoSplitResults({
         results: pdf.results,
         photoTexts: photo.texts,
         officeTexts: office.texts,
@@ -156,7 +156,8 @@ export function useAutoSplit() {
         officeTexts: office.texts,
         photoFailed: photo.failed,
         officeFailed: office.failed,
-        detected,
+        detected: applied,
+        rotation: applied.rotation,
       })
       if (warned) toast.warning(message)
       else toast.success(message)

@@ -92,14 +92,15 @@ class TestSyncSourceById:
             # 于是报 TypeError: fromisoformat: argument must be str。这两条用例考的是
             # window_days 透传，把该字段显式置 None（= 不自动补投）即可。
             mock_source.auto_sms_since = None
-            # 同一个坑已经踩到第三遍：同步尾部现在挂了三条自动通道，各有自己的
-            # DateTimeField（auto_sms_since / auto_archive_since / auto_case_file_since）。
-            # MagicMock 的嵌套属性会被当成 received_at__gte 的值塞进 ORM，于是每个新通道
-            # 都会让这两条「考 window_days 透传」的用例当场 TypeError。
-            # 所以三条一次性全置空——**下次再加通道，这里也要加一行**。
+            # 同一个坑已经踩到第四遍：同步尾部现在挂了四条自动通道，各有自己的
+            # DateTimeField（auto_sms_since / auto_archive_since / auto_case_file_since /
+            # auto_convert_since）。MagicMock 的嵌套属性会被当成 received_at__gte 的值
+            # 塞进 ORM，于是每个新通道都会让这两条「考 window_days 透传」的用例当场
+            # TypeError。所以四条一次性全置空——**下次再加通道，这里也要加一行**。
             mock_source.auto_archive_since = None
             mock_source.auto_archive_root = ""
             mock_source.auto_case_file_since = None
+            mock_source.auto_convert_since = None
             MockSource.objects.select_related.return_value.filter.return_value.first.return_value = mock_source
 
             mock_fetcher = MagicMock()

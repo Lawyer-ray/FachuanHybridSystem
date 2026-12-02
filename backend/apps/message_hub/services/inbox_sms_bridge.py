@@ -314,13 +314,16 @@ class InboxSmsBridgeService:
         case_numbers: list[str],
     ) -> CourtSMS:
         """建短信记录并进入匹配阶段（``delivery_event_id`` 复活为跨来源去重键）。"""
-        from apps.automation.models import CourtSMS, CourtSMSStatus
+        from apps.automation.models import CourtSMS, CourtSMSSource, CourtSMSStatus
         from apps.automation.services.sms.court_sms_delivery_dedup import build_delivery_event_key
 
         return CourtSMS.objects.create(
             content=content,
             received_at=msg.received_at,
             status=CourtSMSStatus.MATCHING,
+            # 收件箱（一张网 / IMAP）不是手机转发器，来源要分开：
+            # 排查「短信没进来」时要能判断是哪条通道断的。
+            source_channel=CourtSMSSource.INBOX,
             document_file_paths=abs_paths,
             case_numbers=case_numbers,
             delivery_event_id=_delivery_event_id(msg),

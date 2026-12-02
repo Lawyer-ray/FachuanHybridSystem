@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import imaplib
 import logging
 import socket
 from datetime import datetime, timedelta
@@ -97,6 +98,7 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
     的守门测试停在旧签名上长期变红也没人发现——分支不可见的代价
     比“少写几条测试”大得多。
     """
+    from apps.core.exceptions import ValidationException
     from apps.message_hub.models import MessageSource
     from apps.message_hub.services import get_fetcher
 
@@ -105,14 +107,23 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
         logger.info("消息来源 #%s 已不存在，跳过同步", source_id)
         return
     fetcher = get_fetcher(source.source_type)
-    count = fetcher.fetch_new_messages(source, window_days=window_days)
-    logger.info("同步完成: source=%s, 新消息=%d, window_days=%s", source.display_name, count, window_days)
+    # 取件失败不能连带把尾部四条自动通道一起拖下水：它们处理的是**已入库**的消息
+    # （上一轮同步已建好的行），与本次取件是否成功无关。原实现让 fetch 的异常直接冒泡，
+    # 整条任务在「同步完成」之前中断，自动成包 / 归档 / 归位一条都不执行，日志里只有一句
+    # 「同步失败」。只兜具名族（与尾部各块同口径，见 CLAUDE.md 红线）：OSError 覆盖
+    # socket.gaierror / TimeoutError / ConnectionError，也覆盖一张网适配器的
+    # PermissionError（Token 过期）；IMAP 协议错误 imaplib.IMAP4.error 不是 OSError，单列。
+    try:
+        count = fetcher.fetch_new_messages(source, window_days=window_days)
+    except (ValidationException, DatabaseError, OSError, RuntimeError, ValueError, imaplib.IMAP4.error) as exc:
+        logger.warning("同步取件失败（尾部自动通道仍对已入库消息执行）: source=%s error=%s", source.display_name, exc)
+    else:
+        logger.info("同步完成: source=%s, 新消息=%d, window_days=%s", source.display_name, count, window_days)
 
     # 自动通道只能挂在这里：一张网 fetcher 用 bulk_create 建消息，post_save 信号
     # 根本不会触发；手动同步与定时同步又都汇聚到本函数。桥接失败绝不能让同步失败，
     # 所以整段兜住——但只兜具名异常族（CLAUDE.md 新代码不许新增宽 except）。
     try:
-        from apps.core.exceptions import ValidationException
         from apps.message_hub.services.inbox_sms_bridge import auto_submit_for_source
 
         auto_submit_for_source(source)
@@ -121,7 +132,7 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
 
     # 归档必须独立成块：它要 OCR + 问模型，一轮最坏几十秒。塞进上面那个 try 里，
     # 归档一慢就把短信投递一起拖住，归档一炸还会把「已投递」的结果吞掉。
-    # ValidationException / DatabaseError 复用上面那个 try 里已绑定的名字（try 不引入新作用域）。
+    # ValidationException / DatabaseError 由函数顶部的导入绑定（try 不引入新作用域）。
     try:
         from apps.message_hub.services.inbox_archive_service import auto_archive_for_source
 
@@ -133,13 +144,23 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
     # 一条就要整本 OCR + AI 分段（分钟级），单轮上限 AUTO_CASE_FILE_BATCH_LIMIT(=5) 条。
     # 同步任务的提交超时已把这份预算算进去（见 _returned_scan_budget_seconds），
     # 否则归位链路会被 django-q 在半途 KILL。
-    # ValidationException / DatabaseError 仍复用上面第一个 try 里已绑定的名字。
+    # ValidationException / DatabaseError 复用函数顶部的导入（try 不引入新作用域）。
     try:
         from apps.message_hub.services.returned_scan_service import auto_case_file_for_source
 
         auto_case_file_for_source(source)
     except (ValidationException, DatabaseError, OSError, RuntimeError, ValueError) as exc:
         logger.warning("回传件自动归位失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
+
+    # 邮件附件自动转材料包（进预处理台）同样独立成块：它只复制本地字节、秒级，但把
+    # 「文件落盘 + 建消息」塞进上面任一块，一次失败就会连带把已完成的归档/归位结果吞掉。
+    # ValidationException / DatabaseError 复用函数顶部的导入（try 不引入新作用域）。
+    try:
+        from apps.message_hub.services.inbox_convert_service import auto_convert_for_source
+
+        auto_convert_for_source(source)
+    except (ValidationException, DatabaseError, OSError, RuntimeError, ValueError) as exc:
+        logger.warning("邮件附件自动转材料包失败（不影响本轮同步）: source=%s error=%s", source.display_name, exc)
 
 
 def file_returned_scan(message_id: int) -> None:

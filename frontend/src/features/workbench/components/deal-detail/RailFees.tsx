@@ -177,12 +177,14 @@ export function RailFees({
   return (
     <div
       onDragEnter={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return
+        // jsdom 里合成的 DragEvent 可能没有 dataTransfer（真实浏览器一定有）：
+        // 少一个可选链就是「测试全绿但抛未处理异常 → 整条 CI 红」。
+        if (!e.dataTransfer?.types?.includes('Files')) return
         e.preventDefault()
         setDragDepth((d) => d + 1)
       }}
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) e.preventDefault()
+        if (e.dataTransfer?.types?.includes('Files')) e.preventDefault()
       }}
       onDragLeave={() => setDragDepth((d) => Math.max(0, d - 1))}
       onDrop={onDrop}

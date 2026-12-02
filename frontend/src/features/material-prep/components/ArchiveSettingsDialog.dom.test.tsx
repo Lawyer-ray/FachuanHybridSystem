@@ -28,6 +28,7 @@ const source = {
   imap_account: 'a@example.com',
   auto_archive_root: '',
   auto_archive_since: null as string | null,
+  auto_convert_since: null as string | null,
 }
 
 function sourcesState(over: Record<string, unknown> = {}) {
@@ -88,7 +89,7 @@ describe('ArchiveSettingsDialog', () => {
     expect(screen.getByText('选这个文件夹').closest('button')?.disabled).toBe(true)
   })
 
-  it('保存：空根目录发 null，起始时间转 ISO', async () => {
+  it('保存：空根目录发 null，起始时间转 ISO，未开的转材料包也发 null', async () => {
     const mutateAsync = vi.fn().mockResolvedValue({})
     hooksMock.useSaveArchiveSettings.mockReturnValue({ mutateAsync, isPending: false })
     const onOpenChange = vi.fn()
@@ -102,7 +103,31 @@ describe('ArchiveSettingsDialog', () => {
     const body = mutateAsync.mock.calls[0]![0].body
     expect(body.auto_archive_root).toBeNull()
     expect(typeof body.auto_archive_since).toBe('string')
+    // 关掉开关必须显式发 null：后端靠 model_fields_set 区分「清空」与「没传」
+    expect(body.auto_convert_since).toBeNull()
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('自动转材料包：默认关；打开后显示起始时间（默认现在），保存发 ISO', async () => {
+    const mutateAsync = vi.fn().mockResolvedValue({})
+    hooksMock.useSaveArchiveSettings.mockReturnValue({ mutateAsync, isPending: false })
+
+    render(<ArchiveSettingsDialog open onOpenChange={vi.fn()} />)
+
+    const toggle = screen.getByLabelText('附件自动转材料包') as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+    expect(screen.queryByLabelText('转材料包起始时间')).toBeNull()
+
+    fireEvent.click(toggle)
+    const since = screen.getByLabelText('转材料包起始时间') as HTMLInputElement
+    // 打开开关默认「现在」：不回灌历史邮件，先默认只转新的
+    expect(since.value).not.toBe('')
+    fireEvent.change(since, { target: { value: '2026-12-01T09:00' } })
+    fireEvent.click(screen.getByText('保存'))
+
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('已保存归档设置'))
+    const body = mutateAsync.mock.calls[0]![0].body
+    expect(new Date(body.auto_convert_since as string).getFullYear()).toBe(2026)
   })
 
   it('保存失败贴后端原话，不关弹窗', async () => {

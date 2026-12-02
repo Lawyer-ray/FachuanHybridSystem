@@ -1,11 +1,18 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
-import { hasUsableSession } from '@/lib/token'
+import { hasUsableSession, setTokens } from '@/lib/token'
 import { LoginRoute, SocialCallbackPage } from '@/features/auth'
-import { DemoCollabPageLazy, DemoConsolePageLazy, DemoPageLazy } from '@/features/demo'
+import {
+  DemoCollabPageLazy,
+  DemoConsolePageLazy,
+  DemoDeckPageLazy,
+  DemoCountdownOverlayLazy,
+  DemoLivePageLazy,
+  DemoPageLazy,
+} from '@/features/demo'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
@@ -39,13 +46,61 @@ import { ROUTES, botSession, settings } from './paths'
  * 同时把原地址放进 `state.from`：登录（手输/通行密钥/静默恢复）成功后回到这一页，
  * 而不是一律回首页。
  */
+function shouldTryDemoAutoLogin(pathname: string): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    pathname.startsWith('/demo') ||
+    window.location.port === '5092' ||
+    window.sessionStorage.getItem('fachuan.demo') !== null
+  )
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation()
-  if (!hasUsableSession()) {
-    const from = `${location.pathname}${location.search}${location.hash}`
-    return <Navigate to={ROUTES.login} replace state={{ from }} />
+  const authed = hasUsableSession()
+  const canAutoLogin = !authed && shouldTryDemoAutoLogin(location.pathname)
+  const [status, setStatus] = useState<'idle' | 'trying' | 'ok' | 'failed'>(() =>
+    authed ? 'ok' : canAutoLogin ? 'trying' : 'failed',
+  )
+
+  useEffect(() => {
+    if (authed) {
+      setStatus('ok')
+      return
+    }
+    if (!canAutoLogin) {
+      setStatus('failed')
+      return
+    }
+    let alive = true
+    setStatus('trying')
+    void fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
+      .then((res) => (res.ok ? (res.json() as Promise<{ access?: string; refresh?: string }>) : null))
+      .then((data) => {
+        if (!alive) return
+        if (data?.access && data?.refresh) {
+          setTokens({ access: data.access, refresh: data.refresh })
+          setStatus('ok')
+        } else {
+          setStatus('failed')
+        }
+      })
+      .catch(() => {
+        if (alive) setStatus('failed')
+      })
+    return () => {
+      alive = false
+    }
+  }, [authed, canAutoLogin])
+
+  if (authed || status === 'ok') {
+    return <>{children}</>
   }
-  return <>{children}</>
+  if (status === 'trying') {
+    return <RouteFallback />
+  }
+  const from = `${location.pathname}${location.search}${location.hash}`
+  return <Navigate to={ROUTES.login} replace state={{ from }} />
 }
 
 /** /settings/bindings → /settings：账号绑定页并入设置页后的旧路径前转（保留 query） */
@@ -123,12 +178,51 @@ const UiActionProbeLazy = import.meta.env.DEV
   ? lazy(() => import('../features/copilot/dev/UiActionProbe'))
   : null
 
+function DemoAwareLoginRoute() {
+  const location = useLocation()
+  const onDemoStack =
+    typeof window !== 'undefined' &&
+    (window.location.port === '5092' || window.sessionStorage.getItem('fachuan.demo') !== null)
+  const [status, setStatus] = useState<'trying' | 'ok' | 'form'>(() =>
+    hasUsableSession() ? 'ok' : onDemoStack ? 'trying' : 'form',
+  )
+
+  useEffect(() => {
+    if (status !== 'trying') return
+    let alive = true
+    void fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
+      .then((res) => (res.ok ? (res.json() as Promise<{ access?: string; refresh?: string }>) : null))
+      .then((data) => {
+        if (!alive) return
+        if (data?.access && data?.refresh) {
+          setTokens({ access: data.access, refresh: data.refresh })
+          setStatus('ok')
+        } else {
+          setStatus('form')
+        }
+      })
+      .catch(() => {
+        if (alive) setStatus('form')
+      })
+    return () => {
+      alive = false
+    }
+  }, [status])
+
+  if (status === 'ok') {
+    const state = location.state as { from?: string } | null
+    return <Navigate to={state?.from && state.from !== ROUTES.login ? state.from : ROUTES.home} replace />
+  }
+  if (status === 'trying') return <RouteFallback />
+  return <LoginRoute />
+}
+
 export function AppRouter() {
   return (
     <ErrorBoundary>
       <Routes>
-        {/* 登录页：带可用凭证时由 LoginRoute 直接放行（不重复登录），否则渲染表单 */}
-        <Route path={ROUTES.login} element={<LoginRoute />} />
+        {/* 登录页：演示栈自动免登录放行；正式库正常渲染登录表单 */}
+        <Route path={ROUTES.login} element={<DemoAwareLoginRoute />} />
         {/* 社交登录回调：飞书/微信授权后由后端 302 到此，用一次性码换 JWT */}
         <Route path={ROUTES.socialCallback} element={<SocialCallbackPage />} />
         {/* 客户材料上传（公开）：链接即凭证，不进 RequireAuth */}
@@ -151,9 +245,12 @@ export function AppRouter() {
           {/* 中泰全流程演示：律师侧复用真实 AppShell 导航栏；客户上传链接视图
               在页面内用全屏浮层盖住导航栏（公开页本来就没有应用导航）。 */}
           <Route path={ROUTES.demoCollab} element={<DemoCollabPageLazy />} />
-          {/* 诉讼线演示控制台：站导航 + 讲稿计时 + 4 个展示帧 + 3 个外部系统 mock。
+          {/* 诉讼线演示控制台：20 步单屏镜像 + 三档模式 + 4 个展示帧 + 3 个外部系统 mock。
               开场/收尾页在 public/demo-litigation/ 下（静态 HTML，不经路由）。 */}
           <Route path={ROUTES.demoLitigation} element={<DemoConsolePageLazy />} />
+          <Route path={ROUTES.demoDeck} element={<DemoDeckPageLazy />} />
+          {/* 诉讼线演示自由查看入口（/demo/live 终态展厅，直达真路由 + 软闸门） */}
+          <Route path={ROUTES.demoLive} element={<DemoLivePageLazy />} />
           {/* 首页 · 今日工作台（home 域含工具坞弹窗全家桶，懒加载拆出首屏包） */}
           <Route path={ROUTES.home} element={<HomePageLazy />} />
           {/* 收件箱已并入预处理页的「收件箱」阶段（流水线第一段）。旧路径保留
@@ -201,6 +298,10 @@ export function AppRouter() {
         </Route>
         <Route path="*" element={<Navigate to={ROUTES.home} replace />} />
       </Routes>
+      {/* 全站所有页面右下角 4:50 悬浮倒计时（默认可见、可隐藏、首次点击/空格启动） */}
+      <Suspense fallback={null}>
+        <DemoCountdownOverlayLazy />
+      </Suspense>
     </ErrorBoundary>
   )
 }

@@ -55,6 +55,42 @@ export async function bindContractFolder(
 }
 
 /**
+ * 「找到或创建并绑定」合同文件夹的结果（`POST /contracts/{id}/folder-binding/ensure`）。
+ *
+ * `created:false` 不是失败：已经绑过且目录还在时直接回现有绑定（幂等），律师重跑一次
+ * 也不会得到第二个同名目录。
+ */
+export interface EnsureContractFolderResult {
+  success: boolean
+  /** 服务端找到/建好并绑上的绝对路径（空串 = 没绑上，看 `message`） */
+  folder_path: string
+  /** true = 这次真新建了目录；false = 幂等命中已有绑定 */
+  created: boolean
+  message: string
+}
+
+/**
+ * 让**服务端**在它允许的根目录下找到或创建 `<根>/<name>`，并把它绑成该合同的文件夹。
+ *
+ * 为什么不自己拼路径 + `bindContractFolder`：绑定端点要求目标目录**已存在**
+ * （`FolderBrowsePolicy.resolve_under_allowed_roots` 的 `isdir()` 校验），而前端没有任何
+ * 「在任意绝对路径建目录」的端点（`folder-mkdir` 只能建在**已绑定目录**的 subpath 下）。
+ * 先绑父目录再 mkdir 再改绑会留下一段「合同绑着整个根目录」的中间态，比不做更危险：
+ * 那期间任何写卷宗的动作都会摊到根目录里。所以建目录 + 绑定的原子性交给服务端。
+ *
+ * `name` 省略 = 用合同名；服务端负责文件名规范化与去重。失败（400/403）带可读 message，
+ * 由调用方 toast 后继续——建文件夹失败不该拦住律师进项目页。
+ */
+export async function ensureContractFolder(
+  contractId: number,
+  name?: string,
+): Promise<EnsureContractFolderResult> {
+  return contractsApi
+    .post(String(contractId) + '/folder-binding/ensure', { json: name ? { name } : {} })
+    .json<EnsureContractFolderResult>()
+}
+
+/**
  * 案件所属**合同**文件夹的路径（null = 合同没绑或案件没挂合同）。
  *
  * 用来把「绑定案件文件夹」的选择器**直接落在项目文件夹那一层**：律师的卷宗就在
@@ -86,6 +122,41 @@ export async function bindCaseFolder(
       json: { folder_path: folderPath, storage_type: storageType },
     })
     .json<CaseFolderBindingInfo>()
+}
+
+/**
+ * `POST /cases/{id}/generate-folder` 的 **JSON 分支**结果。
+ *
+ * 失败也是 200 + `success: false`（无匹配的文件夹模板 / 合同绑定文件夹不存在 /
+ * ZIP 解压失败），所以调用方**必须看 `success`**，不能只认 HTTP 状态码。
+ */
+export type CaseFolderGenerationResult =
+  | { success: true; message: string; folder_path: string }
+  | { success: false; message: string }
+
+/**
+ * 生成案件文件夹（模板文书按卷宗结构落盘到**合同**绑定的文件夹里）。
+ *
+ * 后端有两条形态完全不同的响应（`backend/apps/cases/api/folder_generation_api.py` 末尾）：
+ * - 合同已绑定文件夹 → JSON（见 `CaseFolderGenerationResult`）
+ * - 合同没绑文件夹 → **直接回 ZIP 二进制**（`build_download_response`）
+ *
+ * 所以必须先看 `Content-Type` 再决定怎么读：直接 `.json()` 会把 ZIP 字节喂给
+ * JSON.parse，界面上变成「Unexpected token 'P' in JSON at position 0」——律师读不懂，
+ * 也不知道下一步该做什么。ZIP 分支一律按「还没绑定文件夹」报错，因为那正是后端走
+ * 这条分支的唯一原因；这里**不下载那个 ZIP**：卷宗要落到绑定目录里，落进浏览器
+ * 下载夹的副本下次就找不到了。
+ */
+export async function generateCaseFolder(caseId: number): Promise<CaseFolderGenerationResult> {
+  const res = await casesApi.post(String(caseId) + '/generate-folder', {
+    // ky 默认 10s：后端要逐份生成模板文书、打包 ZIP 再解压到绑定目录，按默认值必被误杀
+    timeout: 120_000,
+  })
+  const contentType = res.headers.get('content-type') ?? ''
+  if (!contentType.includes('json')) {
+    throw new Error('请先绑定文件夹（未绑定时后端只返回 ZIP 下载）')
+  }
+  return res.json<CaseFolderGenerationResult>()
 }
 
 /**
@@ -254,6 +325,18 @@ export async function copyFolderEntry(
 ) {
   return folderApi(kind)
     .post(String(ownerId) + '/folder-copy', { json: { subpath, dest_subpath: destSubpath } })
+    .json<{ subpath: string; name: string }>()
+}
+
+/** 移动文件/文件夹到另一个目录（保留原名，同名自动加序号）——与复制不同，源会消失 */
+export async function moveFolderEntry(
+  kind: FolderOwnerKind,
+  ownerId: number,
+  subpath: string,
+  destSubpath: string,
+) {
+  return folderApi(kind)
+    .post(String(ownerId) + '/folder-move', { json: { subpath, dest_subpath: destSubpath } })
     .json<{ subpath: string; name: string }>()
 }
 

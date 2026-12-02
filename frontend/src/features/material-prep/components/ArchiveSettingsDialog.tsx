@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CornerLeftUp, FolderClosed, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
@@ -15,18 +15,17 @@ import {
 import { Input } from '@/components/ui/input'
 import { errMessage } from '@/lib/errors'
 import type { components } from '@/types/api-schema'
-import {
-  useArchiveFolderLevel,
-  useInboxSources,
-  useSaveArchiveSettings,
-  type InboxSource,
-} from '../inbox/hooks/use-archive-settings'
+import { useInboxSources, useSaveArchiveSettings, type InboxSource } from '../inbox/hooks/use-archive-settings'
+import { ArchiveFolderBrowser } from './ArchiveFolderBrowser'
 
 /**
- * 「邮件自动归档」设置弹窗：给邮箱来源指定本地根目录 + 起始时间。
+ * 「邮件自动归档」设置弹窗：给邮箱来源指定本地根目录 + 起始时间，以及是否自动转材料包。
  *
- * 两个字段回答同一件事的两半——**往哪写**（根目录）与**从哪封开始写**（起始时间）：
+ * 归档的两个字段回答同一件事的两半——**往哪写**（根目录）与**从哪封开始写**（起始时间）：
  * 任一为空即「不自动归档」（后端 `auto_archive_ready` 就是这么判的）。
+ *
+ * 自动转材料包是另一件事，开关也独立：它在收件箱里新建材料包、只复制附件字节，
+ * 不认案也不写案件卷宗；关掉时发 `auto_convert_since: null`（后端「留空=不自动」）。
  *
  * 根目录不让手抄：`/Users/xxx/新工作/200-诉讼/2026.11.25-[民商事]…` 这种路径抄错
  * 一个字就是「保存了但永远不生效」，所以走 `folder-browse` 逐层点进去。
@@ -47,6 +46,7 @@ export function ArchiveSettingsDialog({
           <DialogTitle>邮件自动归档</DialogTitle>
           <DialogDescription>
             为邮箱来源指定一个本地根目录：符合条件的邮件会自动在其中新建「日期-事由」文件夹，并把附件复制进去。
+            同一个来源也可以开启「附件自动转材料包」，直接进预处理台等待拆分。
           </DialogDescription>
         </DialogHeader>
         {/* 内容层只在弹窗打开时挂载（radix 关闭时不渲染 Content 子节点），
@@ -66,11 +66,16 @@ function isoToLocalInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-/** `datetime-local`（本地时间、无时区）→ ISO；空/非法 → null（= 不自动归档） */
+/** `datetime-local`（本地时间、无时区）→ ISO；空/非法 → null（= 不自动归档 / 不自动转材料包） */
 function localInputToIso(value: string): string | null {
   if (!value) return null
   const d = new Date(value)
   return Number.isNaN(d.getTime()) ? null : d.toISOString()
+}
+
+/** 当前时刻的 `datetime-local` 值：开关刚打开时用它，即「从现在起的新邮件」 */
+function nowLocalInput(): string {
+  return isoToLocalInput(new Date().toISOString())
 }
 
 /** 来源选择 + 选中来源的表单；来源列表的三态（载入 / 失败 / 空）也在这里 */
@@ -128,17 +133,29 @@ function ArchiveSettingsForm({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** 单个来源的归档配置表单（草稿 + 保存） */
+/** 单个来源的自动化配置表单（归档根目录/起始时间 + 自动转材料包开关） */
 function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose: () => void }) {
   const save = useSaveArchiveSettings()
   const [rootPath, setRootPath] = useState(source.auto_archive_root)
   const [sinceLocal, setSinceLocal] = useState(isoToLocalInput(source.auto_archive_since))
+  const [convertEnabled, setConvertEnabled] = useState(source.auto_convert_since != null)
+  // 已存过就回填，没存过就给「现在」：打开开关时默认只转从现在起的新邮件，不回灌历史
+  const [convertSinceLocal, setConvertSinceLocal] = useState(
+    isoToLocalInput(source.auto_convert_since) || nowLocalInput(),
+  )
 
   const submit = () => {
+    const convertSince = convertEnabled ? localInputToIso(convertSinceLocal) : null
+    if (convertEnabled && convertSince === null) {
+      toast.error('请先选择自动转材料包的起始时间')
+      return
+    }
     const body: components['schemas']['MessageSourceUpdateIn'] = {
       // 空串 = 清空（后端把 null 折成空串），不要发一个空格串当路径
       auto_archive_root: rootPath.trim() ? rootPath.trim() : null,
       auto_archive_since: localInputToIso(sinceLocal),
+      // 关掉开关必须显式发 null：后端靠 model_fields_set 区分「清空」与「没传」
+      auto_convert_since: convertSince,
     }
     save
       .mutateAsync({ id: source.id, body })
@@ -176,7 +193,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
           </div>
         </div>
 
-        <FolderBrowser sourceId={source.id} onPick={setRootPath} />
+        <ArchiveFolderBrowser sourceId={source.id} onPick={setRootPath} />
 
         <div className="space-y-1.5">
           <label className="text-sm font-medium" htmlFor="archive-since">
@@ -191,6 +208,46 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
           />
           <p className="text-[11.5px] text-muted-foreground">早于该时间的邮件不处理（留空 = 不自动）</p>
         </div>
+
+        {/* 与上面的归档是两件事：归档复制到本地文件夹；转材料包是在收件箱里新建一条
+            材料包（manual_upload），只复制字节、不认案。开关独立，见过的坑是
+            「想试转包就必须先开归档」，所以这里单独一段。 */}
+        <div className="space-y-2 border-t border-border pt-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <label className="text-sm font-medium" htmlFor="auto-convert-enabled">
+                附件自动转材料包
+              </label>
+              <p className="text-[11.5px] text-muted-foreground">
+                附件已在本机的邮件会自动生成材料包，出现在「材料包」页签里等待拆分（不认案、不写入案件卷宗）。
+              </p>
+            </div>
+            <input
+              id="auto-convert-enabled"
+              type="checkbox"
+              checked={convertEnabled}
+              onChange={(e) => setConvertEnabled(e.target.checked)}
+              className="mt-0.5 size-4 flex-none"
+            />
+          </div>
+          {convertEnabled && (
+            <div className="space-y-1.5">
+              <label className="text-sm font-medium" htmlFor="convert-since">
+                转材料包起始时间
+              </label>
+              <input
+                id="convert-since"
+                type="datetime-local"
+                value={convertSinceLocal}
+                onChange={(e) => setConvertSinceLocal(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+              />
+              <p className="text-[11.5px] text-muted-foreground">
+                早于该时间的邮件不转（默认从现在开始，不回灌历史邮件）
+              </p>
+            </div>
+          )}
+        </div>
       </div>
 
       <DialogFooter>
@@ -203,98 +260,5 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
         </Button>
       </DialogFooter>
     </>
-  )
-}
-
-/**
- * 目录浏览：一层一层往前走（不预取整棵树，也不从已存根目录起跳）。
- *
- * - 点一行 = **进入**该目录，不是选中它——选中的动作单独给一个按钮，
- *   这样「先看看里面有什么再决定」不必反复改选中态；
- * - 「选这个文件夹」把**当前这一层**写进草稿；根列表（path 为空）没有可选的路径，
- *   此时按钮禁点（后端此时返回的 path 就是空串）；
- * - 「上一级」只在后端给了 parent 时出现：已在允许范围的根上时 parent 是 null。
- */
-function FolderBrowser({ sourceId, onPick }: { sourceId: number; onPick: (path: string) => void }) {
-  const [path, setPath] = useState('')
-  const level = useArchiveFolderLevel(sourceId, path)
-
-  const data = level.data
-  const parent = data?.parent ?? null
-  const dirs = data?.dirs ?? []
-
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium">选择文件夹</span>
-        <button
-          type="button"
-          onClick={() => onPick(path)}
-          disabled={!path}
-          className="text-[12px] text-secondary-foreground underline underline-offset-2 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          选这个文件夹
-        </button>
-      </div>
-      <div className="overflow-hidden rounded-md border border-border">
-        {level.isLoading && <LoadingBlock size="sm" text="读取目录…" className="py-4" />}
-        {level.isError && (
-          <div className="space-y-1 p-2">
-            <ErrorBlock
-              error={level.error}
-              fallback="目录读取失败"
-              retryText="重试"
-              className="px-2 py-3"
-              onRetry={() => void level.refetch()}
-            />
-            {/* 越界 / 目录被删时重试也没用：留一条回到根列表的出口，
-                否则弹窗只能关掉重开 */}
-            {path && (
-              <button
-                type="button"
-                onClick={() => setPath('')}
-                className="text-[11.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
-              >
-                回到根目录
-              </button>
-            )}
-          </div>
-        )}
-        {!level.isLoading && !level.isError && (
-          <>
-            {parent != null && (
-              <button
-                type="button"
-                title={parent}
-                onClick={() => setPath(parent)}
-                className="flex w-full items-center gap-1.5 border-b border-border px-2 py-1.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-              >
-                <CornerLeftUp className="size-3.5 flex-none" aria-hidden />
-                上一级
-              </button>
-            )}
-            {dirs.length === 0 ? (
-              <p className="px-2 py-2 text-[11.5px] text-muted-foreground">（这一层没有子文件夹）</p>
-            ) : (
-              <ul className="max-h-52 overflow-y-auto">
-                {dirs.map((dir) => (
-                  <li key={dir.path}>
-                    <button
-                      type="button"
-                      title={dir.path}
-                      onClick={() => setPath(dir.path)}
-                      className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-secondary"
-                    >
-                      <FolderClosed className="size-3.5 flex-none text-muted-foreground" aria-hidden />
-                      <span className="min-w-0 flex-1 truncate">{dir.name}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-      </div>
-    </div>
   )
 }

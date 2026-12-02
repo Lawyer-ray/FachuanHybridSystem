@@ -29,13 +29,13 @@ from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from ninja import File, Form, Router, Schema
 from ninja.files import UploadedFile
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.documents.models import PreservationRenewalRecord
 from apps.documents.services.generation.preservation_renewal.errors import RECOVERABLE_ERRORS
-from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft
+from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft, court_contact_role_label
 from apps.documents.services.preservation_renewal_record_service import (
     DEFAULT_LIMIT,
     create_extract_record,
@@ -111,8 +111,28 @@ class PartySyncOut(Schema):
     updated: int
 
 
+class RenewalCourtContactOut(Schema):
+    """文书里写进去的一位法院联系人。
+
+    ``role`` 是 ``ContactRole`` 的值（如 ``clerk``，库里存值、docx 按它翻中文）；
+    ``role_label`` 是它的中文标签（如 ``书记员``），前端直接显示这个——只发 ``role``
+    的话页面会原样渲染出 ``clerk``。两个都发：前端不必再维护一套枚举映射，历史
+    ``draft_json`` 里没有 label 的旧记录也能按 ``role`` 现算。
+    """
+
+    role: str
+    role_label: str
+    name: str
+    phone: str
+    address: str
+
+
 class RenewalRecordOut(Schema):
-    """留痕列表项，与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应。"""
+    """留痕列表项。前五个字段与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应；
+
+    ``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` / ``contacts`` 是
+    后加的**可选**字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。
+    """
 
     id: int
     original_names: list[str]
@@ -120,6 +140,15 @@ class RenewalRecordOut(Schema):
     """draft / success / failed"""
     error_message: str
     created_at: datetime
+    case_id: int | None = None
+    """识别时带了 case_id 才有值"""
+    case_name: str = ""
+    next_due_date: date | None = None
+    """窗口内最早到期日（自动续封按它扫，律师据此看还剩几天）"""
+    auto_generated_at: datetime | None = None
+    """只有自动生成出来的记录才有值"""
+    contacts: list[RenewalCourtContactOut] = Field(default_factory=list)
+    """这份文书当时写进去的法院联系人（取自 draft_json，不是案件档案的现值）"""
 
 
 class RenewalRecordListOut(Schema):
@@ -127,6 +156,22 @@ class RenewalRecordListOut(Schema):
 
     items: list[RenewalRecordOut]
     total: int
+
+
+class RenewalSendWeChatOut(Schema):
+    """本机微信投递结果。
+
+    ``success=True`` 只代表**已入队**：真实投递由后台 worker 调本机 helper 完成，送达与否看
+    微信投递任务的 G1/G2/G3 三道闸门。通道不可用 / 入队失败都是可预期结果，返回 200 +
+    ``success=false`` + 具体原因，不是服务器错误。
+    """
+
+    success: bool
+    message: str
+    chat_id: str
+    """目标微信会话名（默认「文件传输助手」）"""
+    file_count: int
+    """实际入队的文件数：成功 1，失败 0"""
 
 
 # ──────────────────────────────────────────────
@@ -162,9 +207,31 @@ def _render_draft(draft: RenewalDraft) -> bytes:
     return render_draft(draft)
 
 
+def _attach_court_contacts(
+    draft: RenewalDraft, case_id: int | None = None, record: PreservationRenewalRecord | None = None
+) -> None:
+    """法院联系人接缝：``case_id`` 优先，为空时退回 ``record`` 已绑的案件。"""
+    from apps.documents.services.preservation_renewal_court_contact_service import attach_court_contacts
+
+    attach_court_contacts(draft, case_id, record=record)
+
+
 # ──────────────────────────────────────────────
 # 内部工具
 # ──────────────────────────────────────────────
+
+
+async def _ensure_case_access(request: Any, case_id: int) -> None:
+    """校验当前用户对该案件的访问权（与 ``case_template_download_api`` 同口径）。
+
+    ``case_id`` 是请求方随便填的：不校验就等于把他人案件的书记员姓名、手机号与收件
+    地址按 id 开放给任何登录律师。无权时抛 ``ForbiddenError``（403）。
+    """
+    from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+    from apps.core.security import get_request_access_context
+
+    ctx = get_request_access_context(request)
+    await sync_to_async(CaseAccessPolicy().ensure_access_ctx)(case_id=case_id, ctx=ctx)
 
 
 def _request_user(request: Any) -> Any:
@@ -241,6 +308,30 @@ def _stored_file_name(record: PreservationRenewalRecord) -> str:
     return _output_file_name(draft, timezone.localdate(record.created_at))
 
 
+def _draft_court_contacts(record: PreservationRenewalRecord) -> list[RenewalCourtContactOut]:
+    """列表里的联系人取自 ``draft_json["court_contacts"]``——那是**这份文书当时写进去的**
+    联系人，而不是案件档案里的现值（档案后来改了，历史记录不该跟着变）。"""
+    raw = (record.draft_json or {}).get("court_contacts") or []
+    if not isinstance(raw, list):
+        return []
+    contacts: list[RenewalCourtContactOut] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        contacts.append(
+            RenewalCourtContactOut(
+                role=role,
+                # 老记录的 draft_json 里没有 role_label：按 role 现算，不把裸枚举值发给前端
+                role_label=court_contact_role_label(role),
+                name=str(item.get("name") or ""),
+                phone=str(item.get("phone") or ""),
+                address=str(item.get("address") or ""),
+            )
+        )
+    return contacts
+
+
 def _record_out(record: PreservationRenewalRecord) -> RenewalRecordOut:
     return RenewalRecordOut(
         id=record.id,
@@ -248,6 +339,11 @@ def _record_out(record: PreservationRenewalRecord) -> RenewalRecordOut:
         status=record.status,
         error_message=record.error_message or "",
         created_at=record.created_at,
+        case_id=record.case_id,
+        case_name=record.case.name if record.case else "",
+        next_due_date=record.next_due_date,
+        auto_generated_at=record.auto_generated_at,
+        contacts=_draft_court_contacts(record),
     )
 
 
@@ -256,7 +352,7 @@ def _record_out(record: PreservationRenewalRecord) -> RenewalRecordOut:
 # ──────────────────────────────────────────────
 
 
-def _run_extract(files: list[UploadedFile], user: Any) -> RenewalDraft:
+def _run_extract(files: list[UploadedFile], user: Any, case_id: int | None = None) -> RenewalDraft:
     original_names = [upload.name or "未命名文书" for upload in files]
     source_files = [_file_digest(upload) for upload in files]
 
@@ -271,12 +367,15 @@ def _run_extract(files: list[UploadedFile], user: Any) -> RenewalDraft:
             draft.facts_paragraph = paragraph
             draft.warnings = [*draft.warnings, *warnings]
             draft.degraded = draft.degraded or degraded
+        # 有 case_id 时把法院联系人写进草稿：文书要寄回法院，收件人与电话得跟着走
+        _attach_court_contacts(draft, case_id)
 
     record = create_extract_record(
         draft=draft,
         original_names=original_names,
         source_files=source_files,
         created_by=user,
+        case_id=case_id,
     )
     # 原件落盘：从历史记录重新生成时前端已经没有 File 对象，靠这里取回才能带上附录
     store_sources(record, payload)
@@ -305,13 +404,19 @@ def _run_render_attached(
     draft: RenewalDraft,
     attachments: list[tuple[str, bytes]],
     user: Any,
-    record_id: int | None = None,
+    record: PreservationRenewalRecord | None = None,
 ) -> HttpResponse:
     """渲染并在末尾附上原始文书（逐页转图），供法官翻阅。
 
     与 ``/render`` 的唯一差别就是这两行 attachments——留痕、文件名、异常口径完全一致，
     所以刻意复用 ``_render_draft_attached`` 而不是再写一套。
+
+    ``record`` 是这次生成所依据的留痕（前端识别完会把 record_id 带回来）：草稿里没有
+    联系人时用它的案件兜底——前端页面路径从不传 ``case_id``。
     """
+    if not draft.court_contacts:
+        # 已经带了联系人的草稿不覆盖：那是识别时写进正文的那一版，历史记录不该跟着档案现值变
+        _attach_court_contacts(draft, record=record)
     output_name = _output_file_name(draft, timezone.localdate())
     source_files = [{"name": name, "size": len(content)} for name, content in attachments]
 
@@ -325,7 +430,7 @@ def _run_render_attached(
         content=content,
         output_name=output_name,
         created_by=user,
-        record_id=record_id,
+        record_id=record.id if record is not None else None,
     )
     return _docx_response(content, output_name)
 
@@ -365,6 +470,19 @@ def _run_download(record_id: int, user: Any) -> HttpResponse:
     return _docx_response(content, _stored_file_name(record))
 
 
+def _run_send_wechat(record_id: int, chat_id: str, user: Any) -> RenewalSendWeChatOut:
+    """本机微信投递接缝：查询、通道探测、入队都在服务层，API 只装配响应。"""
+    from apps.documents.services.preservation_renewal_wechat_service import send_record_to_wechat
+
+    result = send_record_to_wechat(record_id, chat_id=chat_id, user=user)
+    return RenewalSendWeChatOut(
+        success=bool(result.get("success")),
+        message=str(result.get("message") or ""),
+        chat_id=str(result.get("chat_id") or ""),
+        file_count=int(result.get("file_count") or 0),
+    )
+
+
 # ──────────────────────────────────────────────
 # 端点
 # ──────────────────────────────────────────────
@@ -374,20 +492,25 @@ def _run_download(record_id: int, user: Any) -> HttpResponse:
 async def extract_renewal_draft(
     request: HttpRequest,
     files: list[UploadedFile] = File(...),
+    case_id: int | None = Form(default=None),
 ) -> RenewalDraft:
     """多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。
 
-    只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。
+    只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就从
+    案件档案取书记员/法官/执行员的电话与收件地址写进草稿（正文要写联系人），留痕也挂上案件。
+    ``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，档案字段一列也不下发。
     """
+    if case_id is not None:
+        await _ensure_case_access(request, case_id)
     # 抽取要过 OCR + LLM，是长任务：走显式 executor，不占 thread_sensitive 串行队列，
     # 也不用 thread_sensitive=False（那个和连接池叠加会漏连接）。
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_EXTRACT_EXECUTOR, _run_extract, files, _request_user(request))
+    return await loop.run_in_executor(_EXTRACT_EXECUTOR, _run_extract, files, _request_user(request), case_id)
 
 
 @router.post("/extract/stream", summary="上传法院文书，流式回报进度并返回要素")
 async def extract_renewal_draft_stream(
-    request: HttpRequest, files: list[UploadedFile] = File(...)
+    request: HttpRequest, files: list[UploadedFile] = File(...), case_id: int | None = Form(default=None)
 ) -> StreamingHttpResponse:
     """与 ``/extract`` 同样的结果，但边做边报阶段（NDJSON 一行一个事件）。
 
@@ -398,7 +521,12 @@ async def extract_renewal_draft_stream(
     事件形态：``{"stage": "...", "percent": 62}`` → 最终 ``{"draft": {...}}``，
     或 ``{"error": "..."}``。抽取放在守护线程里跑，主线程只负责把队列里的阶段转发出去——
     Django 的同步 ORM 调用不能直接写在生成器里，否则整个响应会被 worker 线程锁住。
+
+    ``case_id`` 的访问权在**开流之前**校验（与 ``/extract`` 同一口径）：无权就直接 403，
+    而不是流里回一个看起来像业务失败的 error 行。
     """
+    if case_id is not None:
+        await _ensure_case_access(request, case_id)
     user = _request_user(request)
     original_names = [upload.name or "未命名文书" for upload in files]
 
@@ -420,11 +548,14 @@ async def extract_renewal_draft_stream(
                     draft.facts_paragraph = paragraph
                     draft.warnings = [*draft.warnings, *warnings]
                     draft.degraded = draft.degraded or degraded
+                # 与 /extract 同一口径：带了 case_id 才去取法院联系人
+                _attach_court_contacts(draft, case_id)
             record = create_extract_record(
                 draft=draft,
                 original_names=original_names,
                 source_files=source_files,
                 created_by=user,
+                case_id=case_id,
             )
             store_sources(record, payload)
             # record_id 一起发回去：之后 render 靠它把这条「已识别」升级成「已生成」，
@@ -507,6 +638,9 @@ async def render_renewal_draft_attached(
 
     为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），
     而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。
+
+    ``record_id`` 指向识别时那条留痕：没带原件时从它取回原件，草稿里没有法院联系人时
+    用它的案件兜底（前端页面路径从不传 ``case_id``）。别人的记录与不存在的记录一样 404。
     """
     try:
         parsed = RenewalDraft.model_validate_json(draft)
@@ -515,13 +649,14 @@ async def render_renewal_draft_attached(
 
     def _do() -> HttpResponse:
         user = _request_user(request)
+        # record_id 先过属主/管理员可见性：既拿它兜底法院联系人，也避免升级别人的留痕
+        record = get_visible_record(record_id, user=user) if record_id is not None else None
         attachments = _read_uploaded_files(files) if files else []
-        if not attachments and record_id is not None:
+        if not attachments and record is not None:
             # 前端没带原件（多半是从历史记录点进来的）：从留痕里把当时存的原件读回来，
             # 否则这份要寄给法院的文书会**悄悄少掉附件**。
-            record = get_visible_record(record_id, user=user)
             attachments = load_sources(record)
-        return _run_render_attached(parsed, attachments, user, record_id)
+        return _run_render_attached(parsed, attachments, user, record)
 
     return await sync_to_async(_do)()
 
@@ -561,6 +696,23 @@ async def get_renewal_record_draft(request: HttpRequest, record_id: int) -> Rene
 @router.get("/records/{record_id}/download", summary="下载留痕里的续封申请书")
 async def download_renewal_record(request: HttpRequest, record_id: int) -> HttpResponse:
     return await sync_to_async(_run_download)(record_id, _request_user(request))
+
+
+@router.post(
+    "/records/{record_id}/send-wechat", response=RenewalSendWeChatOut, summary="把留痕里的续封申请书发到本机微信"
+)
+async def send_renewal_record_to_wechat(
+    request: HttpRequest,
+    record_id: int,
+    chat_id: str = "",
+) -> RenewalSendWeChatOut:
+    """把产物 docx 经本机微信通道发到指定会话（不传 ``chat_id`` 就发「文件传输助手」）。
+
+    只入队，**不在请求线程里操作微信**：真实投递由后台 worker 调本机 helper 完成（三道 OCR
+    闸门结果回写到微信投递任务）。通道不可用（总开关关闭 / helper 未就绪 / 非 macOS）返回
+    ``success=false`` + 具体原因，这种情况下不落任何任务。
+    """
+    return await sync_to_async(_run_send_wechat)(record_id, chat_id, _request_user(request))
 
 
 @router.delete("/records/{record_id}", summary="删除一条续封申请书留痕")

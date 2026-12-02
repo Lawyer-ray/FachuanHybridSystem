@@ -42,6 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
 sys.path.insert(0, str(BACKEND_DIR))
@@ -166,7 +167,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         if self.path.startswith("/test.docx"):
             self._send(200, self.docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         elif self.path.startswith("/config.json"):
@@ -202,7 +203,7 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(length) if length else b""
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         raw = self._read_body()
         try:
             body = json.loads(raw or b"{}")
@@ -218,11 +219,17 @@ class _Handler(BaseHTTPRequestHandler):
             if url and self.out_path is not None:
                 import httpx
 
-                # DS 在容器里给的 url 可能是 127.0.0.1，宿主能直连
-                resp = httpx.get(url, timeout=60, trust_env=False, follow_redirects=True)
-                resp.raise_for_status()
-                self.out_path.write_bytes(resp.content)
-                print(f"[callback] saved {len(resp.content)} bytes -> {self.out_path}", flush=True)
+                # DS 在容器里给的 url 可能是 127.0.0.1，宿主能直连。
+                # 只允许回环地址：这个 url 来自外部服务的回调体，不校验就是 SSRF
+                # （CodeQL py/full-ssrf）。本脚本的验收对象就是本机 DS，回环够用。
+                host = (urlsplit(url).hostname or "").lower()
+                if host not in {"127.0.0.1", "localhost", "::1"}:
+                    print(f"[callback] 拒绝下载非回环地址: {url}", flush=True)
+                else:
+                    resp = httpx.get(url, timeout=60, trust_env=False, follow_redirects=True)
+                    resp.raise_for_status()
+                    self.out_path.write_bytes(resp.content)
+                    print(f"[callback] saved {len(resp.content)} bytes -> {self.out_path}", flush=True)
         self._send(200, b'{"error":0}', "application/json")
 
 

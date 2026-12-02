@@ -19,7 +19,11 @@ def svc():
 
 @pytest.fixture
 def mock_contract_service():
-    return MagicMock()
+    m = MagicMock()
+    # 代码先走 is_contract_active 轻量短路（case_command_service.py 的 _validate_contract）；
+    # 这里显式给 False，让用例走到「取合同 + 判激活」的原分支
+    m.is_contract_active.return_value = False
+    return m
 
 
 # ──────────── _validate_stage ────────────

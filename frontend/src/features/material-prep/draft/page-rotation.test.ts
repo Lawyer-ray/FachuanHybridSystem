@@ -14,11 +14,13 @@ import { describe, expect, it } from 'vitest'
 
 import type { PageRotMap } from '../types'
 import {
+  applySuggestedRotation,
   countRotated,
   getPageRot,
   normalizeDeg,
   pageRotKey,
   parsePageRotKey,
+  readRotationSuggestions,
   resetRefsRotation,
   rotateNormRect,
   rotateRefs,
@@ -231,5 +233,93 @@ describe('joinRotationEncodings（整包下载合并多段）', () => {
   it('全空回空串：URL 保持与不带旋转时逐字相同', () => {
     expect(joinRotationEncodings([])).toBe('')
     expect(joinRotationEncodings(['', '  '])).toBe('')
+  })
+})
+
+// ── 引擎方向建议 → 草稿（「点自动分段就摆正」的写入端） ──────────────
+
+/**
+ * 后端 `summary.page_rotation_suggestions` 的形状是
+ * `{angles: {页号: 顺时针deg}, sources: {页号: [引擎]}, total, engines}`（见
+ * `backend/apps/pdf_splitting/services/split/page_rotation_suggestions.py`）。
+ *
+ * 这两条函数错了不会报错，只会让律师看到「页被机器转反了」——所以每条断言都按后果写：
+ * 1. 收窄只认非 0 直角（0 = 不用转，其它值 = 后端形状漂了，都不是能写进草稿的角度）；
+ * 2. 页号必须挂到**调用方给的 partIndex** 上，不能用「第几份 = 第几个 part」猜；
+ * 3. 律师手改过的页绝不被覆盖（他的判断优先于引擎）。
+ */
+describe('readRotationSuggestions（后端区块 → 页引用表）', () => {
+  it('按传入的 partIndex 换键，只留非 0 直角', () => {
+    const out = readRotationSuggestions(
+      { angles: { 3: 270, 7: 90, 9: 0 }, sources: { 3: ['paddleocr_vl'], 7: ['paddleocr_vl', 'mineru'] } },
+      5,
+    )
+    expect(out).toEqual({
+      pages: [
+        { partIndex: 5, page: 3, deg: 270 },
+        { partIndex: 5, page: 7, deg: 90 },
+      ],
+      // 去重：同一份建议来自同一个引擎时不会重复出现
+      sources: ['paddleocr_vl', 'mineru'],
+    })
+  })
+
+  it('空块 / 旧任务 / 形状漂移一律回 null（不猜、不写草稿）', () => {
+    expect(readRotationSuggestions(undefined, 0)).toBeNull()
+    expect(readRotationSuggestions({ angles: {}, sources: {}, total: 0 }, 0)).toBeNull()
+    // 该键在旧任务里整个不存在
+    expect(readRotationSuggestions({}, 0)).toBeNull()
+    // 只剩 0 度 = 没有可写的页
+    expect(readRotationSuggestions({ angles: { 2: 0 } }, 0)).toBeNull()
+    // 非直角 / 脏页号都不能漏进来（后端已滤一遍，这里防的是形状漂移）
+    expect(readRotationSuggestions({ angles: { 2: 45, x: 90 } }, 0)).toBeNull()
+  })
+
+  it('缺 sources 时仍给出角度，只是来源为空（文案退回「识别引擎」）', () => {
+    expect(readRotationSuggestions({ angles: { 1: 180 } }, 0)).toEqual({
+      pages: [{ partIndex: 0, page: 1, deg: 180 }],
+      sources: [],
+    })
+  })
+})
+
+describe('applySuggestedRotation（只填律师没动过的页）', () => {
+  const suggestions = [
+    { partIndex: 0, page: 1, deg: 90 as const },
+    { partIndex: 0, page: 2, deg: 180 as const },
+    { partIndex: 0, page: 3, deg: 270 as const },
+  ]
+
+  it('空表时全部写入，键是 partIndex:page', () => {
+    const { map, applied } = applySuggestedRotation(undefined, suggestions)
+    expect(applied).toBe(3)
+    expect(map).toEqual({ '0:1': 90, '0:2': 180, '0:3': 270 })
+  })
+
+  it('律师手改过的页不动（重跑自动分段不能把他的方向改回去）', () => {
+    const { map, applied } = applySuggestedRotation({ '0:2': 90 }, suggestions)
+    // P2 律师转了 90，引擎说 180 → 保留律师的 90
+    expect(map).toEqual({ '0:1': 90, '0:2': 90, '0:3': 270 })
+    // 只有真正写进去的两页计入计数（收尾文案要报「真的摆正了几页」）
+    expect(applied).toBe(2)
+  })
+
+  it('已有旋转但不受建议影响的页原样保留（不删键、不重排）', () => {
+    const { map, applied } = applySuggestedRotation({ '1:9': 270 }, [{ partIndex: 0, page: 1, deg: 90 }])
+    expect(map).toEqual({ '1:9': 270, '0:1': 90 })
+    expect(applied).toBe(1)
+  })
+
+  it('一页都没写时原对象返回（调用方据此跳过 update，不产生无意义的草稿变更）', () => {
+    const before: PageRotMap = { '0:1': 90 }
+    const { map, applied } = applySuggestedRotation(before, [{ partIndex: 0, page: 1, deg: 90 }])
+    expect(map).toBe(before)
+    expect(applied).toBe(0)
+  })
+
+  it('非直角建议不写（即使绕过 readRotationSuggestions 直接传进来）', () => {
+    const { map, applied } = applySuggestedRotation(undefined, [{ partIndex: 0, page: 4, deg: 45 as never }])
+    expect(map).toEqual({})
+    expect(applied).toBe(0)
   })
 })

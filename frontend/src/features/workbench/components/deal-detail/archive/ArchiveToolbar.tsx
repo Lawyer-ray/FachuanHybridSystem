@@ -1,4 +1,4 @@
-import { FolderInput, Globe, Loader2, MoreHorizontal, Sparkles, Trash2 } from 'lucide-react'
+import { FolderInput, Globe, Loader2, MoreHorizontal, Send, Sparkles, Trash2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import {
@@ -17,7 +17,9 @@ import {
  * admin 那排是 7 个同尺寸按钮，一眼看去没有主次：律师真正天天点的只有前两个
  * （生成归档文件夹 / 从合同文件夹同步），其余是「偶尔补一次」的动作。
  * 所以这里：
- * - **常驻 2 个**：生成归档文件夹（主，实心）+ 从合同文件夹同步（次，描边）；
+ * - **常驻 3 个**：生成归档文件夹（主，实心）+ 从合同文件夹同步 + 提交归档到 OA（次，描边）；
+ *   第三个是这条链路的终点（把 Final PDF 交给律所 OA），且**只在本次真的生成了 Final PDF
+ *   之后才可用**（`canSubmitOA`）；不可用的原因写在它下面那条产物条里，不由按钮自己解释；
  * - **收进「⋯」**：同步案件材料 / A4 缩放 / 学习分类规则 / 打开 OA / 清空材料；
  * - 清空材料在菜单里单独一段、红字——它和「生成」长得一样是危险的。
  *
@@ -27,6 +29,9 @@ export function ArchiveToolbar({
   busy,
   onGenerateFolder,
   onOpenSync,
+  onSubmitOA,
+  canSubmitOA,
+  oaRunning,
   onSyncCaseMaterials,
   onScaleA4,
   onLearnRules,
@@ -36,6 +41,12 @@ export function ArchiveToolbar({
   busy: string | null
   onGenerateFolder: () => void
   onOpenSync: () => void
+  /** 把 Final PDF 提交到律所 OA（全自动，轮询会话，不弹浏览器） */
+  onSubmitOA: () => void
+  /** 本次生成真的产出了「5-Final案卷材料」才为 true */
+  canSubmitOA: boolean
+  /** OA 会话还在跑（提交中 / 轮询中）：按钮转圈并禁用，允许再点会建出第二个会话 */
+  oaRunning: boolean
   onSyncCaseMaterials: () => void
   onScaleA4: () => void
   onLearnRules: () => void
@@ -43,13 +54,26 @@ export function ArchiveToolbar({
   onRequestClearAll: () => void
 }) {
   return (
-    // flex-wrap：清单窄到放不下两个按钮时**换行**，而不是把按钮压到按字竖排（脚本标签不可读）
+    // flex-wrap：清单窄到放不下这几个按钮时**换行**，而不是把按钮压到按字竖排（按钮标签不可读）
     <div className="flex flex-wrap items-center gap-1.5 border-b border-border-light px-3.5 py-2">
       <PrimaryButton running={busy === 'generate'} onClick={onGenerateFolder}>
         生成归档文件夹
       </PrimaryButton>
       <SecondaryButton running={busy === 'sync-folder'} onClick={onOpenSync} icon={<FolderInput className="size-[11px]" />}>
         从合同文件夹同步
+      </SecondaryButton>
+      <SecondaryButton
+        running={oaRunning}
+        disabled={!canSubmitOA}
+        onClick={onSubmitOA}
+        icon={<Send className="size-[11px]" />}
+        title={
+          canSubmitOA
+            ? '把「5-Final案卷材料」提交到律所 OA 的案件业务卷宗（后台跑，不弹浏览器）'
+            : '先生成归档文件夹：只有产出了「5-Final案卷材料」才能提交'
+        }
+      >
+        提交归档到 OA
       </SecondaryButton>
 
       <span className="flex-1" />
@@ -122,11 +146,16 @@ function PrimaryButton({
 
 function SecondaryButton({
   running,
+  disabled = false,
+  title,
   onClick,
   icon,
   children,
 }: {
   running: boolean
+  /** 条件不满足时**仍然渲染**、只降透明度（原因写在旁边，不由按钮自己扛） */
+  disabled?: boolean
+  title?: string
   onClick: () => void
   icon?: React.ReactNode
   children: React.ReactNode
@@ -134,7 +163,8 @@ function SecondaryButton({
   return (
     <button
       type="button"
-      disabled={running}
+      disabled={running || disabled}
+      title={title}
       onClick={onClick}
       className={cn(
         'inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-border bg-card px-2.5 text-[11.5px] font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-55',

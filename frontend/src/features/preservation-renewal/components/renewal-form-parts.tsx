@@ -2,8 +2,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 
-import { ASSET_TYPES, ASSET_TYPE_LABEL, TERM_MONTHS_BY_ASSET, resolveEndDate } from '../domain'
-import type { Measure, PartyDiff, Person } from '../types'
+import { ASSET_TYPES, ASSET_TYPE_LABEL, TERM_MONTHS_BY_ASSET, courtContactRoleLabel, resolveEndDate } from '../domain'
+import type { CourtContact, Measure, PartyDiff, Person } from '../types'
 
 /**
  * 预览弹窗里的表单零件。
@@ -96,6 +96,49 @@ export function PersonFields({
           />
         </Field>
       )}
+    </div>
+  )
+}
+
+/**
+ * 法院联系人只读块（书记员 / 法官 / 执行员 · 电话 · 收件地址）。
+ *
+ * 为什么是只读而不是输入框：这几个值来自**案件联系人**同步，改这里只能改掉这一份草稿，
+ * 下次识别又是旧的——律师以为改了、寄过去才发现地址没变。真要改就去案件里改联系人。
+ *
+ * 岗位名走 `courtContactRoleLabel`（后端 `role_label` 优先，缺失时本地映射）：后端给的是
+ * 枚举值 `clerk`，直接渲染就是 bug。
+ * 没同步上时不显示空表格，而是一句话：**没关联案件**和**关联了但档案没录**是两回事，
+ * 前者要律师去关联，后者要律师去案件里补，提示混着只会让人挂着等一个不会来的数据。
+ */
+export function CourtContactsBlock({
+  contacts,
+  caseLinked,
+}: {
+  contacts: CourtContact[] | null | undefined
+  /** 本次识别是否带了 case_id（没带 = 后端根本没去查案件档案） */
+  caseLinked: boolean
+}) {
+  const rows = (contacts ?? []).filter((contact) => contact.name || contact.phone || contact.address)
+  if (rows.length === 0) {
+    return (
+      <p className="text-[12.5px] text-muted-foreground">
+        {caseLinked ? '尚未从案件联系人同步' : '尚未关联案件，联系人需手工确认'}
+      </p>
+    )
+  }
+  return (
+    <div className="grid grid-cols-1 gap-2 xl:grid-cols-2" data-testid="court-contacts">
+      {rows.map((contact, index) => (
+        <div key={`${contact.role}-${index}`} className="rounded-[8px] border border-border px-2.5 py-1.5">
+          <div className="flex min-w-0 items-baseline gap-1.5">
+            <span className="flex-none text-[11px] text-muted-foreground">{courtContactRoleLabel(contact) || '联系人'}</span>
+            <span className="truncate text-[13px] font-medium text-foreground">{contact.name || '—'}</span>
+          </div>
+          <p className="text-[12px] leading-5 text-muted-foreground">电话：{contact.phone || '未填'}</p>
+          <p className="text-[12px] leading-5 text-muted-foreground">收件地址：{contact.address || '未填'}</p>
+        </div>
+      ))}
     </div>
   )
 }

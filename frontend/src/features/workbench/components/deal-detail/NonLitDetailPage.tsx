@@ -4,6 +4,7 @@ import { Navigate, useParams } from 'react-router'
 import { toast } from 'sonner'
 
 import { LoadingBlock } from '@/components/shared/AsyncState'
+import { useUiPendingAction } from '@/features/copilot/ui-tools/contract'
 
 import { DealDocLayout, type PickedFile } from './DealDocLayout'
 import type { FolderEntryMutation } from './folder-tree-types'
@@ -14,19 +15,24 @@ import { DetailRail } from './DetailRail'
 import { ContractFileOverlays } from './ContractFileOverlays'
 import { ServiceItemStream } from './ServiceItemStream'
 import { PhaseListCard } from './PhaseListCard'
-import { PhaseFoldersCard } from './PhaseFoldersCard'
+import { ContractFolderSection } from './ContractFolderSection'
 import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
 import { ClientUploadCard } from './ClientUploadCard'
-import { SpecialProgressCard } from './nonlit/special-progress-card'
+import { parseDraftStages } from './phase-draft-from-stages'
+import { PHASE_DESIGN_APPLY_EVENT } from './phase-design-events'
+import { useContractLogs } from './use-contract-logs'
+import type { ContractLogRow } from '../../api'
+import { byDateDescThenTitle } from './service-items'
+import { ServiceLogDialog } from './ServiceLogDialog'
+import { ServiceLogList } from './ServiceLogList'
 import { useServiceItems } from './use-service-items'
 import { useSpecialPhases } from './use-special-phases'
 import { listFolderEntries } from '../../api'
 import { NonLitDetailDialogs } from './NonLitDetailDialogs'
 import { NonLitTermBar } from './NonLitTermBar'
-import { soonToast, useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
+import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
 import { refetchContractAndCases } from './refetch-contract'
 import { usePhaseFileActions } from './use-phase-file-actions'
-import { flattenTree } from './special-phase-tree'
 import { Card, DetailError, RailSection } from './ui'
 
 /**
@@ -50,13 +56,18 @@ const NONLIT_STACK = 'flex flex-col gap-[18px] mb-[18px]'
  * **非诉内部还有两种工作脊椎**（54 号原型的结论：推进方式本质不同）：
  * - 常法顾问（caseType=advisor）：按「哪天做了什么」推进 → **服务事项流**
  * - 专项服务（caseType=special）：按合同约定的阶段交付 → **阶段与交付物表**
- *   阶段可设计（含层级与验收标准），交付物就地编辑，右栏目录名由阶段树派生。
+ *   阶段可设计（含层级与验收标准），交付物就地编辑；右栏顶端是**真实的合同
+ *   文件夹卡**（绑定 / 改绑定 / 新建子夹 / 拖入上传 / 点文件就地预览）。
  *
  * 判据是后端 case_type 代码值，不是页面里的猜测：阶段接口未上线时专项页仍给出
  * 「阶段与交付物」的空态（并告诉律师怎么建阶段），而不是默默退回流水视图。
  *
  * 右栏（期限 / 当事人 / 律师 / 收费 / 合同要素 / 文件夹）完全复用——那些都是合同
  * 层面的事实，与诉讼非诉无关。数据组装与助手上下文绑定在 use-deal-detail-page。
+ *
+ * **文件夹卡为什么在 aside 而不是事实卡里**（专项页）：这类项目的主产物就是那棵
+ * 目录树，放在期限/当事人/收费之后要滚过两屏才看得到；而它的能力（绑定、浏览、
+ * 新建、上传、点开预览）与位置无关——用的仍是 ContractFolderSection 同一份实现。
  */
 export function NonLitDetailPage() {
   const { id } = useParams<{ id: string }>()
@@ -71,6 +82,10 @@ export function NonLitDetailPage() {
     return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`
   }, [])
   const [payOpen, setPayOpen] = useState(false)
+  /** 「记事项」弹窗（常法：写一条日志 + 可选的往来素材） */
+  const [logOpen, setLogOpen] = useState(false)
+  /** 正在改的那条手记（null = 新建） */
+  const [editingLog, setEditingLog] = useState<ContractLogRow | null>(null)
   /** 新增期限弹窗（非诉没有案件卡，期限一律挂合同） */
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   /** 新建下一程序案件（非诉项目通常没有阶段，只有数据漂移时才会出现这一行） */
@@ -113,7 +128,15 @@ export function NonLitDetailPage() {
   const markDirty = doc.markDirty
 
   const svc = useServiceItems('contract', deal?.id ?? null, { sourceSubpath: manualSource })
-  const serviceItems = svc.items
+  /**
+   * 事务（往来）= 一条日志（与诉讼的 CaseLog 同构）。它与目录派生的事项**并列**：
+   * 目录是「有产的活」，日志是「记的一笔」——两者都要进事项流，按日期倒序混排。
+   */
+  const cl = useContractLogs(deal?.id ?? null)
+  const serviceItems = useMemo(
+    () => [...cl.items, ...svc.items].sort(byDateDescThenTitle),
+    [cl.items, svc.items],
+  )
   /**
    * 专项服务：阶段树 + 交付物（54 号原型脊椎）。两类非诉都调它（就是两次读请求），
    * 但只有专项页渲染——放在组件顶层是为了让分流不靠条件 Hook。
@@ -131,9 +154,24 @@ export function NonLitDetailPage() {
 
   useDealCopilotContext(deal, '非诉项目详情')
 
+  /**
+   * Bot 的「改阶段设计草稿」在本页落地。
+   *
+   * 正常路径：执行器直接广播 window 事件（页面已挂载，`PhaseListCard` 收到就起稿）。
+   * 这条 hook 兜的是**排队**那一路——动作落在还没挂载的项目页上时，`runUiTool`
+   * 先排队再跳转，页面挂载后由这里把同一份载荷重新广播出去。两条路都走同一个
+   * 事件名，页面侧只认那一个。
+   */
+  useUiPendingAction('/projects', (request) => {
+    if (request.action !== 'ui_phase_design_apply') return
+    const stages = parseDraftStages(request.args?.stages)
+    if (stages && stages.length > 0) {
+      window.dispatchEvent(new CustomEvent(PHASE_DESIGN_APPLY_EVENT, { detail: { stages } }))
+    }
+  })
+
   const tree = special.tree
-  const { fileCountOf, draftIntoPhase, openFolderFromTree } = usePhaseFileActions({
-    deal,
+  const { fileCountOf, draftIntoPhase } = usePhaseFileActions({
     tree,
     saveStages: special.saveStages,
     openPreview,
@@ -177,7 +215,8 @@ export function NonLitDetailPage() {
         today={todayStr}
         isSpecial={isSpecial}
         tree={tree}
-        serviceItems={serviceItems}
+        /* 周期轴只上办案产物：往来（邮件往来里那些）又多又碎，上轴会把刻度挤满 */
+        serviceItems={svc.workItems}
       />
 
       {/* 栅格三态（就地编辑）：① 左内容 + 右事实卡；② 净宽≥1100 时文档在右、事实卡退左栏底部；
@@ -194,10 +233,21 @@ export function NonLitDetailPage() {
         onDirtyChange={markDirty}
         aside={
           isSpecial ? (
-            <PhaseFoldersCard
-              rows={flattenTree(tree).map((x) => ({ no: x.no, name: x.node.name, depth: x.depth }))}
-              onOpenDir={(folder) => void openFolderFromTree(folder)}
-            />
+            /* 专项项目的**真实**合同文件夹：绑定 / 改绑定 / 新建子夹 / 拖入上传 /
+               点文件就地预览，全在这一张卡里。放在右栏顶端而不是事实卡底部：
+               这类项目的主产物就是文件夹，律师一进页就该看见它（此前这里是
+               一棵「由阶段树派生」的只读清单，「＋ 新建文件夹」只弹一句
+               「正在开发中」——磁盘上有绑定、有目录，界面上却既不能设也不能看）。 */
+            <Card>
+              <ContractFolderSection
+                contractId={deal.id}
+                standalone
+                selectedSubpath={picked?.subpath ?? null}
+                onOpenFile={openPreview}
+                onReviewFile={(f) => setReviewTarget(f)}
+                onFolderMutated={onFolderMutated}
+              />
+            </Card>
           ) : null
         }
         rail={
@@ -215,17 +265,31 @@ export function NonLitDetailPage() {
             与下层之间，管不到本层内部的兄弟卡，漏写就是两张卡贴死（实测 bottom === top）。
 
             专项服务**没有工作台**：那一屏的主交互就是下面的阶段与交付物表，
-            汇总读数由只读的 `SpecialProgressCard` 给，不再套一层演示版面。 */}
+            读数（阶段 / 已完成 / 进行中 / 交付物 / 完成度）已经并进那张表的卡头——
+            原先这里另挂一张只读的「阶段进度」卡，下半截又把同一棵阶段树列了一遍，
+            与下面的 `PhaseTable` 逐行重复，2026-12 整体并表、不再套一层版面。 */}
         <div className={NONLIT_STACK}>
           <ClientUploadCard deal={deal} />
           {isCrossBorder ? (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           ) : isSpecial ? (
-            <SpecialProgressCard tree={tree} isLoading={special.isLoading} />
+            /* 专项没有工作台卡：主交互就是下方的阶段与交付物表（读数在它的卡头） */
+            null
           ) : deal.caseType === 'advisor' ? (
             <AdvisorWorkbench deal={deal} items={serviceItems} today={todayStr} />
           ) : (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
+          )}
+          {/* 手记（没有素材的往来）与事项流分开：事项流是磁盘目录的镜像，手记不对应目录 */}
+          {!isSpecial && (
+            <ServiceLogList
+              logs={cl.logs}
+              onEdit={(l) => {
+                setEditingLog(l)
+                setLogOpen(true)
+              }}
+              onRemove={(l) => void cl.remove(l.id)}
+            />
           )}
         </div>
 
@@ -238,9 +302,11 @@ export function NonLitDetailPage() {
             fileCountOf={fileCountOf}
             onTreeChange={(next) => special.setTreeLocal(next)}
             onSave={(next) => void special.saveStages(next)}
+            contractId={deal.id}
+            dealTitle={deal.client}
             onOpenDeliverable={(deliverable) => {
               if (!deliverable.subpath) {
-                toast.info('计划中的交付物还没有文件', { description: '先起草或把文件放进合同文件夹' })
+                toast.info('计划中的交付物还没有文件', { description: '先起草，或把文件放进该阶段目录' })
                 return
               }
               openPreview({
@@ -249,6 +315,12 @@ export function NonLitDetailPage() {
               })
             }}
             onDraftInto={draftIntoPhase}
+            /* 阶段只认「办案」子树：自动识别不到时，卡头下拉让律师自己指定
+               （传的都是 hook 的现值，页面不自己算目录） */
+            dirErrors={special.dirErrors}
+            stageRoot={special.stageRoot}
+            stageRootCandidates={special.rootCandidates}
+            onChangeStageRoot={special.setStageRoot}
             note={deal.from && deal.to ? `项目周期 ${deal.from} 至 ${deal.to} 内按阶段验收的交付物` : '按阶段验收的交付物'}
           />
         ) : (
@@ -258,6 +330,7 @@ export function NonLitDetailPage() {
             candidates={svc.candidates}
             onChangeSource={setManualSource}
             isLoading={svc.isLoading}
+            error={svc.errorText}
             note={
               deal.from && deal.to
                 ? `本服务期 ${deal.from} 至 ${deal.to} 内的服务事项与交付物`
@@ -265,9 +338,29 @@ export function NonLitDetailPage() {
             }
             loadFiles={(subpath) => listFolderEntries('contract', deal.id, subpath).then((r) => r.files ?? [])}
             onOpenDeliverable={(f) => setPicked(f)}
-            onAdd={() => soonToast('记服务事项')}
+            onAdd={() => setLogOpen(true)}
           />
         )}
+
+        {/* 记事项：一条日志 + 可选的往来素材（落进合同根的「邮件往来」，不建办案目录） */}
+        <ServiceLogDialog
+          open={logOpen}
+          initial={editingLog}
+          onOpenChange={(o) => {
+            setLogOpen(o)
+            if (!o) setEditingLog(null)
+          }}
+          saving={cl.saving}
+          onSubmit={(input) => {
+            setLogOpen(false)
+            if (editingLog) {
+              void cl.update(editingLog.id, input)
+              setEditingLog(null)
+            } else {
+              void cl.add(input)
+            }
+          }}
+        />
 
         {next && (
           <Card>

@@ -46,9 +46,10 @@ const DENIED_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
   // 且 demo 会话（sid）是临时创建的，AI 跳过去大概率落在一个空会话上。
   ROUTES.demo,
   ROUTES.demoCollab,
-  // 诉讼线演示控制台同理：它是主持人的讲台（站导航 + 讲稿 + 外部系统 mock），
-  // 只有演示素材，AI 跳过去只会把律师带到一屏假数据上。
+  // 诉讼线演示控制台与自由查看入口：主持人讲台与展厅导航，AI 不应将律师带离真实工作。
   ROUTES.demoLitigation,
+  ROUTES.demoDeck,
+  ROUTES.demoLive,
   // 旧路径只做 302 前转，AI 应直接去 /bot，
   // 不应把律师送到一个会又跳一次的地址。
   ROUTES.legacyAssistant,

@@ -13,7 +13,8 @@
 
 import { UPLOAD_TIMEOUT_MS } from '@/lib/api'
 
-import { DEFAULT_CASE_STAGE, DEFAULT_CASE_TYPE, DEFAULT_FIXED_FEE_AMOUNT } from '../constants'
+import { DEFAULT_CASE_TYPE, DEFAULT_FIXED_FEE_AMOUNT } from '../constants'
+import { DEFAULT_STAGES_BY_CASE_TYPE } from '../contract-enums'
 import { createFromTemplate, fetchSampleFile, type ProjectTemplate } from '../templates'
 import { casesApi, clientApi, contractsApi, inboxApi, organizationApi } from './client'
 
@@ -34,6 +35,21 @@ export async function currentLawyerId(): Promise<number> {
   const arr = Array.isArray(list) ? list : (list.items ?? [])
   if (arr[0]?.id != null) return Number(arr[0].id)
   throw new Error('无法确定当前律师，请重新登录后重试')
+}
+
+/**
+ * 初始案件的 `current_stage` 必须按案型推，**不能写死 `first_trial`**：
+ * 后端 `business_config.is_stage_valid_for_case_type` 会拒掉不适用的阶段，
+ * 而劳动仲裁 / 涉外商事 / 专项服务 / 常年顾问根本没有 `first_trial` ——
+ * 写死会让这四类「建项目」直接 400 并整笔回滚（合同也建不出来）。
+ * 有代理阶段集合时优先取其中第一个合法阶段；整型无可用阶段时**不下发该字段**，
+ * 交给后端默认值，而不是送一个必被拒的值。
+ */
+function caseStageField(caseType: string, representationStages?: readonly string[]): { current_stage?: string } {
+  const allowed = DEFAULT_STAGES_BY_CASE_TYPE[caseType] ?? []
+  const picked = (representationStages ?? []).find((stage) => allowed.includes(stage))
+  const stage = picked ?? allowed[0]
+  return stage ? { current_stage: stage } : {}
 }
 
 /**
@@ -62,7 +78,7 @@ export async function createBlankProject(
             name: `${name}·案件`,
             case_type: DEFAULT_CASE_TYPE,
             status: 'active',
-            current_stage: DEFAULT_CASE_STAGE,
+            ...caseStageField(DEFAULT_CASE_TYPE),
             cause_of_action: '',
           },
         ],
@@ -105,11 +121,25 @@ export interface CreateProjectInput {
   representationStages?: readonly string[]
   lawyerId: number
   parties?: { clientId: number; role: 'PRINCIPAL' | 'OPPOSING' | 'BENEFICIARY' }[]
+  /** 从项目名认出的案由，落到初始案件的 `cause_of_action` */
+  causeOfAction?: string
 }
 
-export async function createProject(input: CreateProjectInput): Promise<{ contractId: number | null }> {
+export async function createProject(
+  input: CreateProjectInput,
+): Promise<{ contractId: number | null; caseId: number | null }> {
   const today = new Date().toISOString().slice(0, 10)
-  const parties = (input.parties ?? []).filter((p) => p.clientId != null)
+  /**
+   * 当事人要**换成后端的字段名** `client_id` 再发。
+   *
+   * 这里曾经直接把 `{ clientId, role }` 塞进请求体，后端 `ContractPartyIn.client_id`
+   * 是必填 → 只要名字匹配到了客户库就 422「数据校验失败」，而且只有点「创建项目」才暴露
+   * （演示走到第 2 步才踩到）。调用方用 camelCase、线上一律 snake_case，转换就放在这一行，
+   * 别让它散在组件里。
+   */
+  const parties = (input.parties ?? [])
+    .filter((p) => p.clientId != null)
+    .map((p) => ({ client_id: Number(p.clientId), role: p.role }))
 
   const contract = await contractsApi
     .post('contracts/full', {
@@ -127,11 +157,45 @@ export async function createProject(input: CreateProjectInput): Promise<{ contra
           : {}),
         lawyer_ids: [input.lawyerId],
         ...(parties.length ? { parties } : {}),
+        /**
+         * 必须同时建一个初始案件：`contracts/full` 不会替你建。
+         * 少了这一段，项目建出来只有合同没有案件——项目页推不出「下一步」，
+         * 等于建了个死项目（实测：点完「创建项目」落到项目页是一片空）。
+         */
+        cases: [
+          {
+            name: `${input.name.trim()}·案件`,
+            case_type: input.caseType,
+            status: 'active',
+            ...caseStageField(input.caseType, input.representationStages),
+            cause_of_action: input.causeOfAction ?? '',
+          },
+        ],
       },
     })
     .json<{ id?: number }>()
 
-  return { contractId: contract?.id != null ? Number(contract.id) : null }
+  const contractId = contract?.id != null ? Number(contract.id) : null
+  if (contractId == null) return { contractId: null, caseId: null }
+
+  /**
+   * 回查刚建的**初始案件** id：
+   * - `contracts/full` 只回合同 id，而「建完项目自动生成卷宗文件夹」要调
+   *   `POST /cases/{id}/generate-folder`（案件口径）；
+   * - 必须用 `?contract_id=` **窄过滤**去查（`GET /cases/cases` 支持）：不过滤时后端默认
+   *   只回前 200 条，客户一多刚建的案件就落在窗口外，回查恒为 null。
+   *
+   * 回查失败**不算建项目失败**：合同已经建好了，返回 `caseId: null`，自动建文件夹
+   * 那一步会跳过并 toast（律师可在项目页再生成一次）。
+   */
+  try {
+    const cases = await casesApi
+      .get('cases', { searchParams: { contract_id: String(contractId), limit: '5' } })
+      .json<{ id?: number }[]>()
+    return { contractId, caseId: cases[0]?.id != null ? Number(cases[0].id) : null }
+  } catch {
+    return { contractId, caseId: null }
+  }
 }
 
 /**
@@ -212,7 +276,7 @@ export async function createProjectFromOa(
             name: `${name}·案件`,
             case_type: caseType,
             status: 'active',
-            current_stage: DEFAULT_CASE_STAGE,
+            ...caseStageField(caseType, payload.representation_stages),
             cause_of_action: '',
           },
         ],
@@ -270,7 +334,7 @@ export async function createProjectFromDraft(
             name: `${name}·案件`,
             case_type: caseType,
             status: 'active',
-            current_stage: DEFAULT_CASE_STAGE,
+            ...caseStageField(caseType, f.representation_stages),
             cause_of_action: '',
           },
         ],

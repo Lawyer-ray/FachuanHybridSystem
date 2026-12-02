@@ -55,6 +55,24 @@ export interface PhaseNode {
   deliverables: PhaseDeliverable[]
   /** 状态由 derivePhaseStates 推导，只读消费 */
   state?: PhaseState
+  /**
+   * 这一阶段在磁盘上的目录（相对合同文件夹根，如 `3-办案/1-尽职调查`）。
+   *
+   * **它是磁盘事实，不是派生值**：编号与名字都从树上推，但律师可能重排、改名、
+   * 甚至自己在 Finder 里建好目录再认领。所以记住“建的时候叫这个”才能：
+   * - 重排后知道该把 `2-方案设计` 改成什么，而不是直接读空；
+   * - 改名/改编号时知道从哪里 rename、失败了也能退回旧路径继续显示。
+   * 未建过（刚设计的阶段）= undefined。入参是后端 `stages` JSONField 里的自由字段。
+   */
+  dir?: string
+  /**
+   * 子阶段的目录是否放进**本阶段目录里**（默认 false：与父阶段平铺在办案下）。
+   *
+   * 实测两派都有：多数律师把 1 / 1.1 / 2 平铺在同一层（Findler 里一眼扫完），
+   * 也有项目要真嵌套（`1-尽职调查/1.1-职工安置文书`）。所以这是**每个父阶段**
+   * 自己的开关，而不是全局设置——同一份方案里可以两者共存。
+   */
+  nest?: boolean
 }
 
 /* ---------------- 构造与规范 ---------------- */
@@ -105,6 +123,9 @@ export function normalizeTree(list: readonly LoosePhaseNode[] | null | undefined
     startDate: p.startDate || '',
     folders: depth < MAX_DEPTH ? normalizeTree(p.folders, depth + 1) : [],
     deliverables: (p.deliverables ?? []).map((d) => ({ ...d, planned: d.planned ?? !d.subpath })),
+    // 两个都是可选自由字段：没值就不带上（避免把 undefined 写进 JSON）
+    ...(p.dir ? { dir: p.dir } : {}),
+    ...(p.nest ? { nest: true } : {}),
   }))
 }
 

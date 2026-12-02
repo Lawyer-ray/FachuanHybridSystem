@@ -26,6 +26,8 @@ export {
   rotationsForRange,
   firstRotationOf,
   joinRotationEncodings,
+  readRotationSuggestions,
+  applySuggestedRotation,
 } from './page-rotation'
 export type { PageRefKey } from './page-rotation'
 export { nextSegId, ensureSegIds } from './seg-id'

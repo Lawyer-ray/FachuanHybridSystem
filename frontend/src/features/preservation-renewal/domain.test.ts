@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { addMonths, canSubmit, isMissing, missingLabel, resolveEndDate } from './domain'
+import { addMonths, canSubmit, courtContactRoleLabel, dueHint, isMissing, missingLabel, resolveEndDate } from './domain'
 import type { RenewalDraft } from './types'
 import { emptyMeasure, emptyPerson } from './types'
 
@@ -55,6 +55,34 @@ function draft(overrides: Partial<RenewalDraft> = {}): RenewalDraft {
   }
 }
 
+describe('dueHint', () => {
+  // 固定「今天」= 2026-03-01 09:00（本地）：历史列表的到期提示是纯日期运算，不能依赖真今天
+  const today = new Date(2026, 2, 1, 9, 0)
+
+  it('按本地日历算剩余天数，45 天内标为 soon', () => {
+    expect(dueHint('2026-03-11', today)).toEqual({ days: 10, label: '剩 10 天', tone: 'soon' })
+    expect(dueHint('2026-05-01', today)?.tone).toBe('later')
+  })
+
+  it('今天到期与已过期各有说法', () => {
+    expect(dueHint('2026-03-01', today)).toEqual({ days: 0, label: '今日到期', tone: 'soon' })
+    expect(dueHint('2026-02-26', today)).toEqual({ days: -3, label: '已到期 3 天', tone: 'past' })
+  })
+
+  it('超过两个月折算成月，不显示三位数天', () => {
+    expect(dueHint('2027-03-01', today)?.label).toBe('剩 12 个月')
+  })
+
+  it('空值与脏数据返回 null（不能渲染成「剩 NaN 天」）', () => {
+    expect(dueHint(null, today)).toBeNull()
+    expect(dueHint(undefined, today)).toBeNull()
+    expect(dueHint('', today)).toBeNull()
+    expect(dueHint('abc-def-ghi', today)).toBeNull()
+    expect(dueHint('0-0-0', today)).toBeNull()
+    expect(dueHint('2026-13-01', today)).toBeNull()
+  })
+})
+
 describe('isMissing / canSubmit', () => {
   it('带下标的 key 能被识别', () => {
     const value = draft({ missing: ['respondents[0].id_number', 'measures[2].freeze_end'] })
@@ -76,5 +104,22 @@ describe('isMissing / canSubmit', () => {
   it('缺项 key 有人话标签，未知 key 原样显示（暴露前后端漂移）', () => {
     expect(missingLabel('measures[1].account_tail')).toBe('账号尾号')
     expect(missingLabel('unknown.key')).toBe('unknown.key')
+  })
+})
+
+describe('courtContactRoleLabel', () => {
+  it('后端 role_label 优先（各院岗位叫法不一，前端不抢着翻）', () => {
+    expect(courtContactRoleLabel({ role: 'clerk', role_label: '执行局内勤' })).toBe('执行局内勤')
+  })
+
+  it('没有 role_label 时用本地映射（后端给的是枚举值 clerk/judge/execution_officer）', () => {
+    expect(courtContactRoleLabel({ role: 'clerk' })).toBe('书记员')
+    expect(courtContactRoleLabel({ role: 'judge' })).toBe('法官')
+    expect(courtContactRoleLabel({ role: 'execution_officer' })).toBe('执行员')
+    expect(courtContactRoleLabel({ role: 'judge', role_label: '  ' })).toBe('法官')
+  })
+
+  it('映射没覆盖的值原样透出，不吞成空串', () => {
+    expect(courtContactRoleLabel({ role: 'bailiff' })).toBe('bailiff')
   })
 })

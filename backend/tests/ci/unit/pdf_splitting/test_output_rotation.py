@@ -134,7 +134,6 @@ class TestApplyPageRotations:
         import pymupdf as fitz
 
         doc = _open(_pdf(rotations=[0]))
-        page = doc.load_page(0)
         apply_page_rotations(doc, {1: 90})
         page = doc.load_page(0)
         # rotation_matrix 把原页坐标映射到显示坐标；顺时针 90° 时 (x, y) → (H-y, x)

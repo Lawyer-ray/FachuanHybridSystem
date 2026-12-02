@@ -89,8 +89,12 @@ export function BankLitigationPage({ initialCaseId }: { initialCaseId?: number |
 // ───────────────────────── 案件工作区 ─────────────────────────
 
 function CaseWorkspace({ caseId, onBack }: { caseId: number; onBack: () => void }) {
-  // 默认落在「① 收案」：这是律师打开案件后的第一个动作。
-  const [section, setSection] = useState<Section>('intake')
+  // 默认落在「① 收案」，演示模式带 `?demoSection=court` 时直达「一张网提交」。
+  const [section, setSection] = useState<Section>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoSection') === 'court'
+      ? 'court'
+      : 'intake',
+  )
   const c = useCase(caseId)
 
   if (c.loading) {

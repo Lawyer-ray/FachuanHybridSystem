@@ -43,6 +43,28 @@ class CourtSMSSubmitIn(BaseModel):
         return v.strip()
 
 
+class CourtSMSDeviceSubmitIn(BaseModel):
+    """手机短信转发器（设备通道）提交的法院短信。
+
+    与用户通道的 ``CourtSMSSubmitIn`` 分离的理由：设备端没有用户会话、不能带 JWT，
+    且需要承载审计字段（发送方号码 / 设备标识）。``content`` 上限与运营商单条短信
+    拼接后的实际长度对齐，超长直接 422，避免公网端点被当成任意文本上传接口。
+    """
+
+    content: str = Field(..., min_length=1, max_length=4000, description="短信原文")
+    received_at: datetime | None = Field(None, description="收到时间，省略则由服务器取当前时间")
+    sender: str = Field("", max_length=64, description="发送方号码（用于白名单校验与审计日志）")
+    device: str = Field("", max_length=64, description="设备标识（仅审计日志，如 android-14 备注名）")
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, v: str) -> str:
+        """短信原文不能是空白（单空格也会被下游解析器判为无内容）。"""
+        if not v or not v.strip():
+            raise ValueError("短信内容不能为空")
+        return v.strip()
+
+
 class CourtSMSMaterialSkipOut(BaseModel):
     """被跳过的材料（格式不支持 / 超限 / 落盘失败）"""
 
@@ -87,6 +109,11 @@ class CourtSMSDetailOut(BaseModel):
     content: str = Field(..., description="短信内容")
     received_at: datetime = Field(..., description="收到时间")
 
+    # 来源溯源
+    source_channel: str | None = Field(None, description="来源通道")
+    sender: str | None = Field(None, description="发送方号码（仅设备转发通道有值）")
+    device_mark: str | None = Field(None, description="来源设备标识（仅设备转发通道有值）")
+
     # 解析结果
     sms_type: str | None = Field(None, description="短信类型")
     download_links: list[str] = Field(default_factory=list, description="下载链接列表")
@@ -123,6 +150,9 @@ class CourtSMSDetailOut(BaseModel):
             id=cast(int, obj.id),
             content=obj.content,
             received_at=obj.received_at,
+            source_channel=obj.source_channel or None,
+            sender=obj.sender or None,
+            device_mark=obj.device_mark or None,
             sms_type=obj.sms_type,
             download_links=obj.download_links,
             case_numbers=obj.case_numbers,
@@ -181,6 +211,9 @@ class CourtSMSListOut(BaseModel):
     sms_type: str | None = Field(None, description="短信类型")
     status: str = Field(..., description="处理状态")
     case_name: str | None = Field(None, description="关联案件名称")
+    source_channel: str | None = Field(None, description="来源通道（device_forwarder/court_sms/inbox/materials）")
+    sender: str | None = Field(None, description="发送方号码（仅设备转发通道有值）")
+    error_message: str | None = Field(None, description="失败/待人工原因摘要（无则 null）")
     has_documents: bool = Field(..., description="是否有关联文书")
     feishu_sent: bool = Field(..., description="是否已发送飞书通知")
     created_at: datetime = Field(..., description="创建时间")
@@ -195,6 +228,11 @@ class CourtSMSListOut(BaseModel):
             sms_type=obj.sms_type,
             status=obj.status,
             case_name=obj.case.name if obj.case else None,
+            source_channel=obj.source_channel or None,
+            sender=obj.sender or None,
+            # 列表只给摘要：完整 error_message 可能很长（含 traceback 片段），
+            # 前端行内只显示前 80 字，详情接口给全文。
+            error_message=(obj.error_message or "")[:80] or None,
             has_documents=CourtSMSDocumentReferenceService().has_any_references(obj),
             feishu_sent=bool(obj.feishu_sent_at)
             or any(v.get("success", False) for v in (obj.notification_results or {}).values() if isinstance(v, dict)),

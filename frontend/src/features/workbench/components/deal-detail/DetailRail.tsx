@@ -51,11 +51,13 @@ export function DetailRail({
   /** 收费节里的写操作（发票关联/解除/上传）完成后刷新合同：开票金额与统计格都来自合同数据 */
   onMoneyChanged: () => void
   /**
-   * 是否渲染合同文件夹树。
+   * 是否渲染事实卡里的「合同文件夹」一节。
    *
-   * 非诉页传 false：那份文件夹是左栏的主角（独占整栏、可展开预览），
-   * 右栏再画一棵同样的树就是同屏两份同样的内容，且 320px 高度下几乎没法用。
-   * 诉讼页保持 true——左栏是案件程序链，文件夹作次要信息放右栏合适。
+   * 诉讼页与常法非诉页传 true——文件夹是次要信息（主内容分别是程序链、服务事项流），
+   * 放事实卡里合适。
+   * 专项非诉页传 false：那份文件夹**独占右栏顶端一张卡**
+   * （NonLitDetailPage 的 aside，ContractFolderSection 的 standalone 形态），
+   * 事实卡里再画一棵就是同屏两份同样的树。
    */
   showFolder?: boolean
   /** 点文件夹里的文件 → 由详情页交给 DealDocLayout 的文档栏打开 */
@@ -188,8 +190,8 @@ export function DetailRail({
       />
       <RailSupps deal={deal} />
 
-      {/* 合同文件夹：绑定目录的树形浏览；标题行自带「新建文件夹」，未绑定时树内提示。
-          非诉页不渲染（那份树在左栏独占，见 NonLitDetailPage）。
+      {/* 合同文件夹：绑定目录的树形浏览；标题行自带「新建」与「改绑定」，未绑定时给绑定入口。
+          专项非诉页不在这里渲染（那份树在右栏顶端独占一张卡，见 NonLitDetailPage）。
           点文件 = 交给详情页的文档栏打开（DealDocLayout），不再就地长在这张卡里。 */}
       {showFolder && (
         <ContractFolderSection

@@ -54,6 +54,7 @@ from .exporter import (
 from .markdown_builder import build_segments_markdown
 from .ocr_handler import OCRHandler, cloud_backend_of_method
 from .page_quality_summary import attach_page_quality_flags, qualities_by_page
+from .page_rotation_suggestions import summary_block as page_rotation_block
 from .pipeline import (
     PdfAnalysisOutcome,
     PipelineCancelled,
@@ -82,6 +83,9 @@ def _dual_engine_summary(payload: dict[str, Any]) -> dict[str, Any]:
         # 转正页回填的记账（cross_check 阶段写好并落盘）：哪几页被 VL 换过、每页跳过原因。
         # 空 dict = 这次没开双引擎 / 没被转正页命中——不能省这个键，否则前端要写分支。
         "rotated_backfill": dict(payload.get("rotated_backfill") or {}),
+        # 逐页方向建议（双引擎报的角度 → 界面「自动摆正」的唯一来源）。形状固定：
+        # 没开双引擎 / 旧任务也给空区块，前端不必为「键缺失」写分支。
+        "page_rotation_suggestions": dict(payload.get("page_rotation_suggestions") or {}) or page_rotation_block(None),
         # 分歧裁定的总账。形状固定（没跑过也是这套零值）：前端要显示
         # 「332 条分歧里自动裁定 12 条」，缺键就得写 `?? 0`，而 `?? 0` 会把
         # 「功能关着」与「跑了但一条都没判成」显示成同一个样子。
@@ -339,6 +343,10 @@ class PdfSplitService:
         dual["unavailable"] = unavailable
         summary["dual_engine"] = dual
         summary["rotated_backfill"] = self._apply_rotated_page_backfill(job=job, storage=storage, outcome=outcome)
+        # 逐页方向建议：双引擎各自报的「为识别把该页转正了多少度」合成界面用的顺时针增量。
+        # 放在这里是因为本阶段是唯一拿得到 ``DualEngineOutcome`` 的位置（与上面回填同源），
+        # 而 summary 要到分段阶段才写库，所以键还要经 tasks 落盘（见 run_cross_check_stage）。
+        summary["page_rotation_suggestions"] = page_rotation_block(getattr(outcome, "engine_page_angles", None))
         return summary
 
     def segment_stage(self, job: PdfSplitJob) -> None:

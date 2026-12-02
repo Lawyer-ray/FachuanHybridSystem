@@ -55,8 +55,9 @@ def visible_records(user: Any) -> QuerySet[PreservationRenewalRecord]:
 
     口径与 ``apps/express_query/services/task_service.py::list_visible_tasks`` 一致，
     判定收敛在 ``core.security.admin_access.is_admin_user``（``is_staff`` 不算管理员）。
+    恒定 ``select_related("case")``：列表要显示案件名，不预取就是每行一次查询。
     """
-    queryset = PreservationRenewalRecord.objects.all()
+    queryset = PreservationRenewalRecord.objects.select_related("case")
     if is_admin_user(user):
         return queryset
     return queryset.filter(created_by=user)
@@ -68,8 +69,13 @@ def create_extract_record(
     original_names: list[str],
     source_files: list[dict[str, Any]],
     created_by: Any = None,
+    case_id: int | None = None,
 ) -> PreservationRenewalRecord:
-    """``/extract`` 成功：要素已识别，还没有产物文件。"""
+    """``/extract`` 成功：要素已识别，还没有产物文件。
+
+    ``case_id`` 有值时才挂案件（请求没带就留空）：留痕挂上案件后，历史列表能显示案件名，
+    从历史重新生成时也能回到案件档案取法院联系人。
+    """
     record = PreservationRenewalRecord.objects.create(
         original_names=original_names,
         source_files=source_files,
@@ -77,6 +83,7 @@ def create_extract_record(
         next_due_date=_next_due(draft),
         status=PreservationRenewalRecord.Status.DRAFT,
         created_by=created_by,
+        case_id=case_id,
     )
     logger.info(
         "续封申请书识别落库: record_id=%s, files=%s, measures=%s",
@@ -96,6 +103,7 @@ def create_success_record(
     output_name: str,
     created_by: Any = None,
     record_id: int | None = None,
+    case_id: int | None = None,
 ) -> PreservationRenewalRecord:
     """``/render`` 成功：draft 是用户最终确认的版本，``content`` 是产出的 docx。
 
@@ -105,6 +113,9 @@ def create_success_record(
     ``record_id`` 有值时**升级那条识别记录**而不是新建：历史里同一份文书应该只有一行
     （从「已识别」变成「已生成」），否则会出现一条「(无文件名) 已生成」的孤儿行——
     render 是纯 JSON 调用，本来就没有文件名可显示。
+
+    ``case_id`` 只对**新建**生效：自动续封会拿识别记录再出一份新记录，那条也要挂在同一个
+    案件上，否则自动生成的那份文书在历史里就丢了案件归属。升级路径保留原记录的案件不动。
     """
     if record_id is not None:
         record = PreservationRenewalRecord.objects.filter(id=record_id).first()
@@ -128,6 +139,7 @@ def create_success_record(
         next_due_date=_next_due(draft),
         status=PreservationRenewalRecord.Status.SUCCESS,
         created_by=created_by,
+        case_id=case_id,
     )
     record.output_file.save(output_name, ContentFile(content), save=True)
     logger.info("续封申请书生成落库: record_id=%s, name=%s, bytes=%s", record.id, output_name, len(content))

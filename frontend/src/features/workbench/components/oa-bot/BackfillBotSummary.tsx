@@ -18,6 +18,14 @@ export interface BackfillBotSummaryProps {
 
 export function BackfillBotSummary({ lastRunAt, lastSummary, activeSession }: BackfillBotSummaryProps) {
   const progressPct = progressPercent(activeSession)
+  /**
+   * 「排队中」与「还没数出总数」这两种状态都没有可算的百分比：
+   * 后端要等活动开始才会写 `total_count`，而活动在等执行器领取任务。
+   * 旧实现把这两种情形一律画成 0% 静止条——现场看到的是一条永远不动的进度条，
+   * 谁也分不清是「在排队」还是「卡死了」。所以这两种状态改成**流动条**，
+   * 并在排队时明说可能在等什么。
+   */
+  const queued = activeSession != null && progressPct === 0
 
   return (
     <>
@@ -37,9 +45,36 @@ export function BackfillBotSummary({ lastRunAt, lastSummary, activeSession }: Ba
               {activeSession.processed_count} / {activeSession.total_count || '—'}
             </span>
           </div>
-          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-border">
-            <div className="h-full rounded-full bg-foreground transition-all" style={{ width: `${progressPct}%` }} />
-          </div>
+          {queued ? (
+            <div
+              className="mt-1.5 h-1 overflow-hidden rounded-full bg-border"
+              role="progressbar"
+              aria-label="进度（尚无可计算的百分比）"
+              aria-valuetext="排队中，等待执行器领取任务"
+            >
+              {/* 流动条：不从 0 长到 100，但一直在动——「在排队」与「卡死」因此一眼可分 */}
+              <div className="h-full w-1/3 animate-pulse rounded-full bg-foreground/70" />
+            </div>
+          ) : (
+            <div
+              className="mt-1.5 h-1 overflow-hidden rounded-full bg-border"
+              role="progressbar"
+              aria-label="同步进度"
+              aria-valuenow={progressPct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="h-full rounded-full bg-foreground transition-all duration-500"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+          )}
+          {queued ? (
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              停在这里不动，通常是演示队列的执行器没在跑：确认 <code className="font-mono">make demo-worker</code> 已在另一个终端启动。
+            </p>
+          ) : null}
           {activeSession.error_message ? <p className="mt-1 text-status-red">{activeSession.error_message}</p> : null}
         </div>
       ) : null}

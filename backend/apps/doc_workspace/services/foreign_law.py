@@ -348,10 +348,10 @@ class ForeignLawEvidence:
             "下面是合同里出现的域外法引用及其查明结论。三条硬规则：",
             "1. **只能引用本节列出的法条**；本节没列出的外国法条文一律不许出现在 `legal_basis` 里；",
             "2. 标「查无此法 / 查无此条号」的引用，必须报一条 `rule_key=foreign_law.citation_invalid` "
-            "的 mandatory 结论（`severity=high`，`delivery=list_only`）；",
+            + "的 mandatory 结论（`severity=high`，`delivery=list_only`）；",
             "3. 标「已查明到条文原文」的，请**逐字比对**合同对该条的表述与下面的原文："
-            "把上限写成下限、把例外写成原则、引用了已修订版本，都要按 "
-            "`rule_key=foreign_law.citation_verified` 报出来。",
+            + "把上限写成下限、把例外写成原则、引用了已修订版本，都要按 "
+            + "`rule_key=foreign_law.citation_verified` 报出来。",
             "",
         ]
         lines.extend(item.to_text() for item in self.items)

@@ -75,33 +75,52 @@ backend: ## 启动后端开发服务器（Uvicorn，热重载，默认端口 800
 DEMO_DB ?= fachuan_demo
 DEMO_PORT ?= 8004
 DEMO_WEB_PORT ?= 5092
+DEMO_MEDIA_ROOT ?= $(CURDIR)/backend/apiSystem/media_demo
+DEMO_FINAL ?= 1
 # 演示栈必须与 dev / 公网栈**完全隔离**，否则会互相抢活：
 #   · Q_CLUSTER.name 由 SECRET_KEY 派生 —— 共用 Redis db0 时两个 worker 会抢同一批任务，
 #     prod worker 可能拿走 demo 的任务、跑在 prod 库上（反之亦然）；
-#   · SystemConfig 有缓存 —— 共用 cache 时 demo 改配置会立刻影响 prod。
-# 所以演示栈整体切到 Redis db15，并显式给队列改名（双保险）。
-DEMO_ENV = DB_NAME=$(DEMO_DB) REDIS_URL=redis://127.0.0.1:6379/15 DJANGO_Q_CLUSTER_NAME=fachuan_demo
+#   · SystemConfig 有缓存 —— 共用 cache 时 demo 改配置会立刻影响 prod；
+#   · MEDIA_ROOT 独立到 media_demo —— 避免演示生成的卷宗/附件污染开发库 media/。
+# 所以演示栈整体切到 Redis db15，显式给队列改名，并挂载独立 MEDIA_ROOT。
+DEMO_ENV = DB_NAME=$(DEMO_DB) MEDIA_ROOT=$(DEMO_MEDIA_ROOT) REDIS_URL=redis://127.0.0.1:6379/15 DJANGO_Q_CLUSTER_NAME=fachuan_demo
 
 demo: ## 打印演示栈的启动顺序（三个前台进程，各开一个终端）
 	@echo "$(GREEN)诉讼线演示栈$(NC)：前端 $(DEMO_WEB_PORT) → 后端 $(DEMO_PORT) → 库 $(DEMO_DB)"
-	@echo "  终端 1：make demo-seed       # 预置演示数据（幂等；RESET=1 才清库重建）"
+	@echo "  终端 1：make demo-seed       # 预置演示数据（默认终态+真卷宗；RESET=1 清库重建）"
 	@echo "  终端 2：make demo-backend    # 后端 runserver $(DEMO_PORT)，连 $(DEMO_DB)"
 	@echo "  终端 3：make demo-worker     # django-q worker（⑥ 送达必须：同步/桥接/微信投递都是异步任务）"
 	@echo "  终端 4：make demo-frontend   # Vite $(DEMO_WEB_PORT)，/api 代理到 $(DEMO_PORT)"
 	@echo "  开场页：http://localhost:$(DEMO_WEB_PORT)/demo-litigation/intro.html"
+	@echo "  控制台：http://localhost:$(DEMO_WEB_PORT)/demo/litigation"
+	@echo "  自由看：http://localhost:$(DEMO_WEB_PORT)/demo/live"
 	@echo "  账号：黄崧 / 1234qwer（登录框填用户名）"  # privacy-allow
 
-demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；仅库名以 _demo 结尾允许）
-	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py seed_demo_litigation $(if $(RESET),--reset,)
+demo-seed: ## 预置/重建诉讼线演示数据（RESET=1 先清库再建；DEMO_FINAL=0 仅跑基础集；仅库名以 _demo 结尾允许）
+	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py seed_demo_litigation $(if $(RESET),--reset,) $(if $(filter 1 true yes,$(DEMO_FINAL)),--final,)
 
-demo-backend: ## 启动演示后端（Uvicorn，端口 8004，库 fachuan_demo）
-	cd backend && $(DEMO_ENV) PORT=$(DEMO_PORT) $(MAKE) run-dev
+# 演示当天手动跑一轮。**auto_due_date 写一次后就不再处理同一条记录**（扫描靠
+# `next_due_date` 落窗口 + `auto_due_date is null` 判「还没处理过」），所以这里可以放心
+# 连点：第二遍会全部计为 skipped，不会重复出稿。库/端口与 demo-seed 同一套 DEMO_ENV。
+demo-renewal-scan: ## 手动跑一轮续封申请书扫描（演示当天跑一次；auto_due_date 写一次后不再处理）
+	cd backend/apiSystem && $(DEMO_ENV) ../.venv/bin/python manage.py scan_preservation_renewals --limit 20
 
-demo-worker: ## 启动演示 worker（django-q；⑥ 送达的同步/桥接/微信投递全靠它）
-	cd backend && $(DEMO_ENV) $(MAKE) qcluster-dev
+demo-backend: ## 启动演示后端（Uvicorn 无热重载稳态模式，端口 8004，库 fachuan_demo）
+	cd backend && $(DEMO_ENV) PORT=$(DEMO_PORT) $(MAKE) run-port
 
-demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004）
-	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev
+# 为什么不用 qcluster-dev：它挂 watchfiles，**改任何 .py 都会强制重启 worker**，
+# 正在跑的任务被打断。演示栈恰恰是在「一边改代码一边演」的场景里用，实测踩过：
+# 编辑一个文件 → worker 重启 → 刚入队的回填/送达任务被中断 → 弹窗里那条进度条
+# 永远停在「已入队，等待执行」。与 demo-backend 用 run-port 而不用 --reload 同一个理由。
+# 为什么不用 `make qcluster`：它开头会 `pkill -9 -f 'manage.py qcluster'`——
+# 那是「开发机只该有一个 worker」的假设，而演示栈要求它与 dev/公网 worker **并行**：
+# 在这台机器上跑一次 demo-worker 会把别人的 worker 一起杀掉。所以这里直接起进程，
+# 不 pkill、不 watchfiles（理由见上）。
+demo-worker: ## 启动演示 worker（django-q 稳态，不监视文件变化；⑥ 送达的同步/桥接/微信投递全靠它）
+	cd backend && $(DEMO_ENV) OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES .venv/bin/python apiSystem/manage.py qcluster
+
+demo-frontend: ## 启动演示前端（Vite 5092，/api 代理到 8004，不自动弹浏览器避免早于后端就绪）
+	cd frontend && VITE_PORT=$(DEMO_WEB_PORT) VITE_API_TARGET=http://127.0.0.1:$(DEMO_PORT) pnpm dev -- --no-open
 
 # ── 共享 MCP 运维（agent 的工具面，:8011；改了 mcp_server 工具后必跑 mcp）──
 mcp: ## 重启共享 MCP：杀旧拉新 + 工具面核对（改 mcp_server 代码后必跑，否则模型拿到旧工具面且无报错）
@@ -207,6 +226,25 @@ start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.s
 
 prod-logs: ## 跟随公网栈日志（key-broker + gunicorn + nginx + qcluster）
 	@tail -f $(HOME)/Library/Logs/fachuan-key-broker.log $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
+
+# ── Cloudflare Tunnel（app/mac/orca.xlaw.top + 法院短信转发入口；掉线时全站 Error 1033）──
+tunnel-check: ## 一条命令自检隧道：/ready + 活跃连接 + 边缘域名解析是否被 fake-ip 污染
+	@printf 'ready(20241): '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)OK$(NC)" || echo "$(YELLOW)DOWN → make tunnel-restart$(NC)"
+	@printf 'ingress:      '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:5091/ && echo "$(GREEN)nginx 5091 OK$(NC)" || echo "$(YELLOW)nginx 未响应$(NC)"
+	@printf 'edge dns:     '; ip=$$(dig +short region1.v2.argotunnel.com | head -n1); case "$$ip" in 198.18.*) echo "$(YELLOW)$$ip 是 CorpLink fake-ip（见 docs/10-运维 11.10）$(NC)";; "") echo "$(YELLOW)解析失败$(NC)";; *) echo "$(GREEN)$$ip$(NC)";; esac
+	@printf 'watchdog:     '; launchctl list | grep -q com.user.fachuan-tunnel-watchdog && echo "$(GREEN)已装载$(NC)" || echo "$(YELLOW)未装载 → bash deploy/install.sh$(NC)"
+
+tunnel-status: ## 看隧道活跃连接 + 看门狗最近动作
+	@cloudflared tunnel info $$(awk '/^tunnel:/{print $$2}' $(HOME)/.cloudflared/config.yml) 2>&1 | tail -n 5
+	@echo "--- 看门狗日志（尾 5 行）---"
+	@tail -n 5 $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log 2>/dev/null || echo "- 无日志（未装载或尚未触发）"
+
+tunnel-restart: ## 重启 cloudflared 隧道（公网入口断约 10s；文档见 docs/10-运维 11.8）
+	@launchctl kickstart -k gui/$(shell id -u)/com.user.cloudflared-fachuan 2>/dev/null && echo "$(GREEN)✓ cloudflared 已重启$(NC)" || echo "$(YELLOW)! plist 未装载？检查 launchctl list | grep cloudflared$(NC)"
+	@sleep 8; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)✓ 隧道已就绪$(NC)" || echo "$(YELLOW)! 8s 内未就绪，跑 make tunnel-status 看日志$(NC)"
+
+tunnel-logs: ## 跟随 cloudflared + 看门狗日志
+	@tail -f $(HOME)/.cloudflared/tunnel.log $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log
 
 # ── 每日备份（launchd com.user.fachuan-backup，每天 02:30；安装: bash deploy/install.sh）──
 backup: ## 立刻跑一次备份（pg_dump + media 全量包 + 云端同步；云端失败即非 0 退出）

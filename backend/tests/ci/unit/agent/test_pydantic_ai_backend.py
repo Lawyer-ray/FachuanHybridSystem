@@ -1635,7 +1635,6 @@ class TestHardeningRegressions:
                 await client.close()
         finally:
             await http.aclose()
-        del json
 
     @pytest.mark.asyncio
     async def test_multimodal_skip_notice_and_model_context_window_and_multi_lane_registry(

@@ -21,8 +21,13 @@ from apps.contracts.schemas import (
 )
 from apps.core.dto.request_context import extract_request_context
 
+from .contract_log_api import router as contract_log_router
+
 logger = logging.getLogger("apps.contracts.api")
 router = Router()
+# 项目事项日志：`/contracts/{id}/logs`（与 `/stages` 同形）。单独成模块，挂在合同路由下
+# ——不放进 api/__init__.py 的注册表，是因为常法事项属于合同本体的一部分。
+router.add_router("", contract_log_router, tags=["项目事项日志"])
 
 # slim（列表）视图跳过的重关系：代理对这些名字抛 AttributeError，schema 字段落默认
 # 值（ContractOut 上两组字段本就带 [] 默认）——from_orm 既不触发未预取关系的补查，

@@ -81,6 +81,13 @@ class ContractWorkflowService:
                     "case_type": case_data.get("case_type"),
                     "target_amount": case_data.get("target_amount"),
                 }
+                # 案由与代理阶段也是「建案时就该落下」的字段：前端一句话建项目时，
+                # 名字里认出的案由就装在这两个键里。`cases[]` 是裸 dict，不显式转发
+                # 就等于把调用方给的案由与阶段悄悄丢掉——建出来的案件两栏都是空。
+                if case_data.get("cause_of_action"):
+                    case_create_data["cause_of_action"] = case_data["cause_of_action"]
+                if case_data.get("current_stage"):
+                    case_create_data["current_stage"] = case_data["current_stage"]
                 case_dto = self.case_service.create_case(case_create_data)
 
                 for lawyer_id in all_lawyer_ids:

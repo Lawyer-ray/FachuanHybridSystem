@@ -14,12 +14,23 @@ const publicApi = createApiClient({ prefix: '/api/v1/public' })
 
 const tokenHeaders = (token: string): Record<string, string> => ({ [TOKEN_HEADER]: token })
 
+/**
+ * 链接页文件条目：`PublicUploadFileOut` 新增的 `source` / `subpath` 尚未进生成物
+ * （src/types/api-schema.d.ts），先在本地补齐；字段口径与后端 schema 一致。
+ * - source: "uploaded" = 客户经本链接上传，"reply" = 律师放进「律师回复」的文件
+ * - subpath: 仅客户上传项有值，是落地的日期子目录名
+ */
+export type LinkFileItem = PublicFileItem & {
+  source: 'uploaded' | 'reply'
+  subpath: string
+}
+
 export async function getLinkInfo(token: string): Promise<PublicLinkInfo> {
   return publicApi.get('material-link', { headers: tokenHeaders(token) }).json<PublicLinkInfo>()
 }
 
-export async function listUploadedFiles(token: string): Promise<PublicFileItem[]> {
-  return publicApi.get('material-link/files', { headers: tokenHeaders(token) }).json<PublicFileItem[]>()
+export async function listUploadedFiles(token: string): Promise<LinkFileItem[]> {
+  return publicApi.get('material-link/files', { headers: tokenHeaders(token) }).json<LinkFileItem[]>()
 }
 
 /**

@@ -11,6 +11,7 @@ import { getCaseFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { DealCase } from '../../types'
 import { caseLogCapture } from './case-log-capture'
+import { CaseCourtActions } from './CaseCourtActions'
 import { caseMetaParts, legalStatusGroups, shortDocName, splitLinkText, timelineEntries } from './detail-domain'
 import type { FolderEntryMutation } from './folder-tree-types'
 import { CaseFolderPane } from './CaseFolderPane'
@@ -117,7 +118,11 @@ export function CaseSection({
     retry: false,
   })
   const binding = bindingQ.data ?? null
-  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | 'evidence' | null>(null)
+  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | 'evidence' | null>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoSection') === 'evidence'
+      ? 'evidence'
+      : null,
+  )
   /**
    * 默认落在哪个视图。
    *
@@ -183,6 +188,9 @@ export function CaseSection({
               ＋ 生成文书
             </ActionButton>
           )}
+          {/* 法院侧两步摆在卡上：立案真提交、同步案号拉回法院分的案号；`onLogSaved` = 页面现成的「重取合同+案件」回调。
+              在途锁在组件里（双击不能变成两次真提交），这里只传案件 id 与重取回调 */}
+          <CaseCourtActions caseId={c.id} onDone={onLogSaved} />
           {onOpenActions && (
             <ActionButton
               sm

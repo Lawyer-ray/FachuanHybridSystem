@@ -220,11 +220,12 @@ def test_public_info_and_upload_flow(authenticated_client, law_firm, tmp_path, s
         assert msg.body_text == "第一批材料"
         assert msg.sender == "张三"
 
-        # 已传名录（仅文件名+大小）
+        # 已传名录（仅文件名+大小；收件箱模式全是客户自己上传的）
         listing = authenticated_client.get(PUBLIC_FILES, headers={"X-Upload-Token": token})
         assert listing.status_code == 200
         names = [f["filename"] for f in listing.json()]
         assert names == ["起诉状.pdf", "微信记录.png"]
+        assert [f["source"] for f in listing.json()] == ["uploaded", "uploaded"]
 
         # 桌面列表：多值过滤收得到，单值 manual_upload 收不到
         both = authenticated_client.get("/api/v1/inbox/messages", {"source_type": "manual_upload,client_upload"}).json()
@@ -394,12 +395,9 @@ def test_project_folder_link_exposes_lawyer_reply_files(authenticated_client, la
     (root / "客户来稿").mkdir(parents=True)
     ContractFolderBinding.objects.create(contract=contract, folder_path=str(root))
 
-    body, token = _create_link(
-        authenticated_client,
-        contract_id=contract.pk,
-        folder_mode=True,
-        target_subpath="客户来稿",
-    )
+    body, token = _create_link(authenticated_client, contract_id=contract.pk, folder_mode=True)
+    # 落点固定「客户资料」：调用方给的子目录不再生效（外部客户没有判断该放哪一栏的上下文）
+    assert body["target_subpath"] == "客户资料"
     # 建链接时自动创建「律师回复」目录（空目录不展示）
     result_dir = root / "律师回复"
     assert result_dir.is_dir()
@@ -408,7 +406,7 @@ def test_project_folder_link_exposes_lawyer_reply_files(authenticated_client, la
     revised = "保安服务合同-律师定稿.docx"
     (result_dir / revised).write_bytes(b"REVISED DOCX CONTENT")
 
-    # 客户上传：落 客户来稿，不混进结果目录
+    # 客户上传：落 客户资料/<日期>-备注，不混进结果目录
     upload = SimpleUploadedFile(
         "客户原件.docx",
         b"CLIENT UPLOAD",
@@ -419,8 +417,14 @@ def test_project_folder_link_exposes_lawyer_reply_files(authenticated_client, la
     listing = authenticated_client.get(PUBLIC_FILES, headers={"X-Upload-Token": token})
     assert listing.status_code == 200
     rows = listing.json()
-    assert [row["filename"] for row in rows] == [revised]
-    assert rows[0]["size"] == len(b"REVISED DOCX CONTENT")
+    # 两组：客户经本链接上传的在前，律师回复的在后，source 区分来源
+    assert [row["filename"] for row in rows] == ["客户原件.docx", revised]
+    assert [row["source"] for row in rows] == ["uploaded", "reply"]
+    # 客户上传项只暴露日期目录名（不泄露「客户资料」等内部目录树），回复项留空
+    assert rows[0]["subpath"] == f"{timezone.localdate():%Y.%m.%d}-客户上传材料"
+    assert rows[0]["size"] == len(b"CLIENT UPLOAD")
+    assert rows[1]["size"] == len(b"REVISED DOCX CONTENT")
+    assert rows[1]["subpath"] == ""
 
     download = authenticated_client.get(
         PUBLIC_RESULT_FILE,
@@ -452,9 +456,13 @@ def test_project_folder_link_exposes_lawyer_reply_files(authenticated_client, la
     assert not InboxMessage.objects.filter(upload_link_id=body["id"]).exists()
 
 
-def test_project_folder_link_upload_lands_in_folder(authenticated_client, law_firm, tmp_path, settings):
-    """项目页生成的上传链接：文件直接落进合同文件夹，且不产生收件箱材料包。"""
+def test_project_folder_link_upload_lands_in_client_materials_with_date_dir(
+    authenticated_client, law_firm, tmp_path, settings
+):
+    """项目页生成的上传链接：一律落 `客户资料/<YYYY.MM.DD>-<备注>`，且不产生收件箱材料包。"""
     settings.MEDIA_ROOT = str(tmp_path / "media")
+    from django.utils import timezone
+
     from apps.contracts.models import Contract, ContractAssignment, ContractFolderBinding
     from apps.organization.models import Lawyer
 
@@ -462,17 +470,22 @@ def test_project_folder_link_upload_lands_in_folder(authenticated_client, law_fi
     contract = Contract.objects.create(name="2026 常法 HT-2026-011 某精密制造", case_type="advisor")
     ContractAssignment.objects.create(contract=contract, lawyer=creator, is_primary=True)
     root = tmp_path / "contract-folder"
-    (root / "客户来稿").mkdir(parents=True)
+    (root / "1-律师资料").mkdir(parents=True)
+    # 模板建出来的目录带序号前缀：认目录要按「去掉前缀的名字」，不能新建一个重复的
+    (root / "2-客户资料").mkdir()
     ContractFolderBinding.objects.create(contract=contract, folder_path=str(root))
 
     body, token = _create_link(
         authenticated_client,
         contract_id=contract.pk,
         folder_mode=True,
-        target_subpath="客户来稿",
+        # 老前端仍可能带子目录：后端忽略它，不报错也照旧落客户资料
+        target_subpath="1-律师资料",
     )
     assert body["folder_mode"] is True
-    assert body["target_subpath"] == "客户来稿"
+    # 存的是**磁盘上真实的名字**（带序号前缀），后续批次目录挂在它下面
+    assert body["target_subpath"] == "2-客户资料"
+    assert not (root / "客户资料").exists(), "已有 2-客户资料 时不该再建一个不带号的重名目录"
 
     info = authenticated_client.get(PUBLIC_INFO, headers={"X-Upload-Token": token})
     assert info.status_code == 200
@@ -480,22 +493,78 @@ def test_project_folder_link_upload_lands_in_folder(authenticated_client, law_fi
     assert info.json()["contract_name"] == contract.name
 
     upload = SimpleUploadedFile(
-        "保安服务合同.docx",
-        b"PK\x03\x04 demo content",
-        content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "7712.jpg",
+        b"\xff\xd8\xff demo",
+        content_type="image/jpeg",
     )
-    resp = _upload(token, authenticated_client, [upload])
+    resp = _upload(token, authenticated_client, [upload], remark="微信截图")
     assert resp.status_code == 201, resp.content
-    assert (root / "客户来稿" / "保安服务合同.docx").exists()
 
-    # 项目文件夹模式不进收件箱，也不给客户回读已传列表（只上传，不看结果）
+    today = timezone.localdate()
+    batch = root / "2-客户资料" / f"{today:%Y.%m.%d}-微信截图"
+    assert batch.is_dir(), "客户上传要按日期自动建子目录"
+    assert (batch / "7712.jpg").exists()
+
+    # 同一天再传一批（备注相同）→ 复用同一个日期目录，不再错开 _1
+    # 每批都用新构造的上传对象：复用同一个 SimpleUploadedFile 时流已被读空，第二批会是 0 字节
+    upload_again = SimpleUploadedFile("7712.jpg", b"\xff\xd8\xff demo", content_type="image/jpeg")
+    assert _upload(token, authenticated_client, [upload_again], remark="微信截图").status_code == 201
+    assert sorted(p.name for p in batch.iterdir()) == ["7712.jpg", "7712_1.jpg"]
+
+    # 项目文件夹模式不进收件箱；但客户要能在原链接页回读「我提交的材料」
     assert not InboxMessage.objects.filter(upload_link_id=body["id"]).exists()
     listing = authenticated_client.get(PUBLIC_FILES, headers={"X-Upload-Token": token})
     assert listing.status_code == 200
-    assert listing.json() == []
+    rows = listing.json()
+    # 按时间倒序：后传的一批在前
+    assert [row["filename"] for row in rows] == ["7712_1.jpg", "7712.jpg"]
+    assert all(row["source"] == "uploaded" for row in rows)
+    # 公开页只给日期目录名，不暴露「2-客户资料」这类内部目录树
+    assert {row["subpath"] for row in rows} == {f"{today:%Y.%m.%d}-微信截图"}
+    assert all(row["size"] == len(b"\xff\xd8\xff demo") for row in rows)
 
     link = ClientUploadLink.objects.get(pk=body["id"])
     assert link.folder_mode is True
-    assert link.target_subpath == "客户来稿"
-    assert link.pack_count == 1
+    assert link.target_subpath == "2-客户资料"
+    assert link.pack_count == 2
     assert link.used_bytes > 0
+    assert [entry["filename"] for entry in link.uploaded_files] == ["7712.jpg", "7712_1.jpg"]
+    assert all(entry["at"] for entry in link.uploaded_files)
+
+    # 台账只留最近 200 条：超出上限丢最早的（磁盘文件不动）
+    ClientUploadLink.objects.filter(pk=body["id"]).update(
+        uploaded_files=[
+            {"filename": f"历史{i}.pdf", "size": 1, "subpath": "客户资料/2020.01.01-历史", "at": "2020-01-01T00:00:00+00:00"}
+            for i in range(200)
+        ]
+    )
+    upload_third = SimpleUploadedFile("7712.jpg", b"\xff\xd8\xff demo", content_type="image/jpeg")
+    assert _upload(token, authenticated_client, [upload_third], remark="微信截图").status_code == 201
+    link.refresh_from_db()
+    assert len(link.uploaded_files) == 200
+    assert link.uploaded_files[-1]["filename"] == "7712_2.jpg"
+    assert not any(entry["filename"] == "历史0.pdf" for entry in link.uploaded_files)
+    assert link.pack_count == 3
+
+
+def test_project_folder_link_requires_bound_folder(authenticated_client, law_firm, tmp_path, settings):
+    """没绑定文件夹 → 不允许客户上传：建链接这一步就拒，并说清该去做什么。"""
+    settings.MEDIA_ROOT = str(tmp_path / "media")
+    from apps.contracts.models import Contract, ContractAssignment
+    from apps.organization.models import Lawyer
+
+    creator = Lawyer.objects.get(username="testuser")
+    contract = Contract.objects.create(name="2026 常法 HT-2026-013 未绑定项目", case_type="advisor")
+    ContractAssignment.objects.create(contract=contract, lawyer=creator, is_primary=True)
+
+    resp = authenticated_client.post(
+        "/api/v1/inbox/upload-links",
+        data=__import__("json").dumps(
+            {"title": "未绑定", "contract_id": contract.pk, "folder_mode": True, "expires_days": 30}
+        ),
+        content_type="application/json",
+    )
+    assert resp.status_code == 400
+    payload = resp.json()
+    assert payload.get("code") == "LINK_FOLDER_REQUIRED"
+    assert "绑定" in payload.get("message", "")

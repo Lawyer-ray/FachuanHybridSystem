@@ -410,6 +410,10 @@ class TestCrossCheckWiring:
         assert block["skipped"] == {}
         assert block["skipped_counts"] == {}
 
+        # 逐页方向也得进 summary：界面「自动摆正」只认这一个键（MinerU 弃权，只用 VL 的角度）。
+        # VL 报 θ=270（逆时针）→ 界面用的顺时针 deg=90；θ=0 的两页不进建议表。
+        assert summary["page_rotation_suggestions"]["angles"] == {2: 90}
+
         raw_after = json.loads(storage.pages_json_path.read_text(encoding="utf-8"))
         assert raw_after[1]["text"] == good_text
         assert raw_after[1]["source_method"] == rb.SOURCE_METHOD_VL_ROTATION

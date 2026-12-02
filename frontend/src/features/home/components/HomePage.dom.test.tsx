@@ -12,7 +12,8 @@
  * - 材料包类收件箱项走 SPA 跳转，其余给提示
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { NetworkError } from 'ky'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -344,13 +345,50 @@ describe('HomePage：右键菜单', () => {
   })
 })
 
+/* 日历失败口径（三条一起钉，缺一条就退回「把原始请求串怼给律师」）：
+ * ① 首轮失败不立刻报警——retry: 2 的两次重试跑完（0.8s + 1.6s）才轮到红条；
+ * ② 红条只显示人话文案，**不含方法 / URL / 英文原文**；
+ * ③ 「重试」按钮仍在，且点了真的重新拉（invalidate 对应 query）。
+ * 失败用真实的 ky NetworkError 构造：它的 message 就是线上那条
+ * `Request failed due to a network error: GET http://…`，即本次要屏蔽的原文。 */
 describe('HomePage：视图月错误', () => {
-  it('日历拉取失败时显示错误条与重试', async () => {
-    apiMock.fetchCalendarMonth.mockRejectedValue(new Error('日历挂了'))
-    const { container } = render(wrap(<HomePage />))
+  it('一次抖动先自愈；重试用尽才显示人话错误条，且「重试」能重新拉', async () => {
+    vi.useFakeTimers()
+    try {
+      const calendarUrl = 'http://localhost:5092/api/v1/reminders/calendar?year=2026&month=11'
+      apiMock.fetchCalendarMonth.mockRejectedValue(new NetworkError(new Request(calendarUrl), {}))
+      const { container } = render(wrap(<HomePage />))
 
-    await waitFor(() => expect(container.textContent).toContain('日历'))
-    container.remove()
+      // 首轮失败后、retryDelay(0)=800ms 之前：不给任何错误条
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(700)
+      })
+      expect(container.textContent).not.toContain('日历暂时读不到')
+
+      // 推过 800ms + 1600ms 两次重试：三次都失败才报错
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_500)
+      })
+      expect(apiMock.fetchCalendarMonth).toHaveBeenCalledTimes(3)
+
+      const bar = screen.getByRole('alert')
+      expect(bar.textContent).toContain('日历暂时读不到，稍后会自动刷新')
+      // 红线：原始请求串（METHOD + URL）与 ky 英文原文都不许出现
+      expect(bar.textContent).not.toContain('/api/v1/reminders/calendar')
+      expect(bar.textContent).not.toMatch(/GET|network error/)
+
+      // 重试按钮：点了重新拉（invalidate 日历 query 域）
+      apiMock.fetchCalendarMonth.mockResolvedValue({ days: {}, stats: {} })
+      fireEvent.click(within(bar).getByRole('button', { name: '重试' }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50)
+      })
+      expect(apiMock.fetchCalendarMonth).toHaveBeenCalledTimes(4)
+
+      container.remove()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
