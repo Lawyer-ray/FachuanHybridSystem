@@ -35,8 +35,13 @@ export function ActorCursor({ cursor, hidden }: { cursor: ActorCursorState; hidd
   return (
     <div className="pointer-events-none fixed inset-0 z-[125]" aria-hidden data-demo-actor-cursor>
       <div
-        className="absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground shadow-[0_0_0_2px_rgba(255,255,255,0.9),0_2px_6px_rgba(0,0,0,0.35)] transition-transform duration-[650ms] ease-out"
-        style={{ transform: `translate3d(${cursor.x}px, ${cursor.y}px, 0) translate(-50%, -50%)` }}
+        // 只动 transform（合成层内跑，不掉帧）；780ms + 轻微回弹的曲线，比匀速/线性"飞线"
+        // 更像一只手在移动。will-change 提前把层提起来，投影仪 60Hz 上不会抖。
+        className="absolute size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground shadow-[0_0_0_2px_rgba(255,255,255,0.9),0_2px_6px_rgba(0,0,0,0.35)] will-change-transform"
+        style={{
+          transform: `translate3d(${cursor.x}px, ${cursor.y}px, 0) translate(-50%, -50%) scale(${ripples.length ? 0.92 : 1})`,
+          transition: 'transform 780ms cubic-bezier(0.2, 0.9, 0.2, 1)',
+        }}
       />
       {ripples.map((id) => (
         <span
