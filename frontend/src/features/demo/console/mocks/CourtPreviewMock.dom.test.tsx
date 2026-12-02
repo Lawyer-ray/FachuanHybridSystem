@@ -21,8 +21,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setDemoPace, setDemoStepIndex } from '../demo-mode'
 import { CourtPreviewMock } from './CourtPreviewMock'
 
-/** 与组件里 `PREVIEW_STEP_MS` 同一个节拍（900ms）：演出节奏的契约，不是实现细节。 */
-const PREVIEW_STEP_MS = 900
+/** 与组件里 `PREVIEW_STEP_MS` 同一个节拍（260ms）：轻量扫过，不占讲稿节奏。 */
+const PREVIEW_STEP_MS = 260
 
 const FIELDS = [
   { label: '案件类型', value: '民事一审' },

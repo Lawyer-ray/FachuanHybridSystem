@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { calendarKeys } from '../../../api'
-import { pacedMs, useDemoPace } from '@/features/demo'
+import { isDemoStack, pacedMs, useDemoPace } from '@/features/demo'
 import { preloadRecognizeDialog, RecognizeDialogLazy } from '@/features/document-recognition'
 import { errMessage } from '@/lib/errors'
 
@@ -14,6 +14,7 @@ import { BTN, BTN_DANGER, BTN_PRIMARY } from '../../../ui'
 import { FlowNotice, TaskFlowDialog, type FlowTone } from '../dialog/TaskFlowDialog'
 import { StageSteps } from '../dialog/StageSteps'
 import { StageStrip } from '../dialog/StageStrip'
+import { SmsIngestFlow } from './SmsIngestFlow'
 import { CaseAssignPicker } from './CaseAssignPicker'
 import { copyAllDocFiles } from './copy-files'
 import { SMS_STATUS_LABEL, stagesFor } from './stages'
@@ -125,8 +126,19 @@ export function CourtSmsFlowDialog({
   // 客户转交通道没有下载环节，步进器用四步表（下标映射见 stages.ts）
   const stageLabels = stagesFor(flow.source)
   const steps = stageForDisplay(detail, flow.stage, flow.source)
+  // 演示栈：先演「短信到手机 → 转发服务器 → 五段解析」，演完才把真实成功态交出来。
+  // 非演示栈 ingestDone 恒为 true，行为与以前完全一致（零变化）。
+  const isDemo = isDemoStack()
+  const [ingestDone, setIngestDone] = useState(() => !isDemo)
+  useEffect(() => {
+    if (open && isDemo) setIngestDone(false)
+  }, [open, isDemo])
+  // 只要还在演示序列里就先不交真实 body：否则「五段自己跑 + 真实处理中」会先闪一下，
+  // 再被手机动画顶掉，观众会以为画面抽了帧。内容没到就显示一句等待，到了再开播。
+  const demoPrelude = isDemo && !ingestDone
+  const demoIngestPlaying = demoPrelude && Boolean(detail?.content)
   // 阶段条只在 running / timeout / error / manual 里出现；成功态没有阶段条，不必走动画
-  const shownStage = useStageRamp(steps.current, open && tone !== 'success')
+  const shownStage = useStageRamp(steps.current, open && tone !== 'success' && !demoPrelude)
   // 失败红标跟着推进走：还没演到的那一段不能先标红（那是提前剧透结论）
   const failedAt = shownStage >= steps.current ? steps.failedAt : null
   const canRetry = flow.smsId !== null && !flow.submitError
@@ -318,25 +330,28 @@ export function CourtSmsFlowDialog({
     )
   }
 
+  // 演示序列还在跑时，标题不能先说「处理完成」——否则同一屏里"已完成"和"解析中"互相打脸。
+  const dialogTone = demoPrelude ? 'running' : tone
+
   return (
     <TaskFlowDialog
       open={open}
       onOpenChange={onOpenChange}
       icon={<MessageSquare className="h-5 w-5" />}
       title={isMaterial ? '客户材料归档' : '收法院短信'}
-      tone={tone}
-      headline={headline[tone]}
-      subline={subline[tone]}
-      wide={tone === 'success' || tone === 'manual'}
+      tone={dialogTone}
+      headline={headline[dialogTone]}
+      subline={subline[dialogTone]}
+      wide={demoPrelude || tone === 'success' || tone === 'manual'}
       footer={
         <>
-          {tone === 'success' && docs.length > 0 && flow.smsId !== null && (
+          {tone === 'success' && !demoPrelude && docs.length > 0 && flow.smsId !== null && (
             <button type="button" className={BTN + ' mr-auto'} disabled={copyAllBusy} onClick={() => void copyAll()}>
               {copyAllBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Copy className="h-3.5 w-3.5" />}
               全部复制
             </button>
           )}
-          {tone === 'success' && docs.length > 1 && flow.smsId !== null && (
+          {tone === 'success' && !demoPrelude && docs.length > 1 && flow.smsId !== null && (
             <button type="button" className={BTN_PRIMARY} onClick={() => void triggerDownload(() => courtSmsDownloadAllUrl(flow.smsId!))}>
               打包下载 {docs.length} 件
             </button>
@@ -368,7 +383,22 @@ export function CourtSmsFlowDialog({
         </>
       }
     >
-      {body}
+      {demoPrelude ? (
+        detail?.content ? (
+          <SmsIngestFlow
+            smsText={String(detail.content)}
+            stages={stageLabels}
+            playing={demoIngestPlaying}
+            onSettled={() => setIngestDone(true)}
+          />
+        ) : (
+          <div className="rounded-[12px] border border-border bg-secondary/25 px-3 py-6 text-center text-[12px] text-muted-foreground">
+            正在接收并读取这条短信…
+          </div>
+        )
+      ) : (
+        body
+      )}
 
       {/* 日期确认弹窗（懒加载）：接管旁线已建好的识别任务，不重传文件；
           案件已由短信绑定，弹窗内不出案件选择器。写入成功后刷新日历。 */}
