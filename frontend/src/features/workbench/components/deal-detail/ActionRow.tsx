@@ -55,6 +55,7 @@ export function ActionRow({
   meta,
   extras,
   warn,
+  disabledHint,
   run,
   action,
   actionTitle,
@@ -76,8 +77,21 @@ export function ActionRow({
    * 这里只负责给它们一个和 meta 同宽的落点。
    */
   extras?: ReactNode
-  /** 前置条件缺失 / 不可逆提醒，琥珀色 —— 这是「为什么点不了」，不能只是灰字 */
+  /**
+   * 前置条件缺失 / 不可逆提醒，琥珀色 —— 这是「为什么点不了」。
+   *
+   * **能用 `disabledHint` 就别用它**：一行里再挂一段黄字，窄抽屉里必然折行，
+   * 而它要回答的只是「鼠标为什么点不动」。只有「不点也要知道」的事（例如不可逆提醒）
+   * 才值得占一行正文。
+   */
   warn?: string
+  /**
+   * 按钮为什么点不了：**只进 tooltip，不占行内文字**。
+   *
+   * 禁用的 `<button>` 在 Chrome 里既不派发 mouse 事件、也不显示 `title`，所以这里由
+   * 外层 `<span>` 挂 `title` —— 悬浮在灰按钮上照样能看到原因。
+   */
+  disabledHint?: string
   run?: ActionRun | null
   action: string
   /** 按钮 tooltip：把被截断的长原因（缺哪几份案卷）完整放这里 */
@@ -129,15 +143,18 @@ export function ActionRow({
           </p>
         )}
       </div>
-      <ActionButton
-        sm
-        dark={dark}
-        disabled={disabled || run?.running}
-        title={actionTitle}
-        onClick={onAction}
-      >
-        {action}
-      </ActionButton>
+      {/* 禁用的 button 不吃 hover、也不显示 title：原因挂在外层 span 上才看得见 */}
+      <span className="flex-none" title={disabled ? (disabledHint ?? actionTitle) : undefined}>
+        <ActionButton
+          sm
+          dark={dark}
+          disabled={disabled || run?.running}
+          title={actionTitle}
+          onClick={onAction}
+        >
+          {action}
+        </ActionButton>
+      </span>
     </div>
   )
 }

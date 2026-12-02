@@ -72,7 +72,6 @@ export function CaseDocumentsGroup({ caseId, caseLabel }: { caseId: number; case
       <ActionRow
         icon={<FileSignature className="size-[14px]" />}
         title="生成所函"
-        meta="按本案当事人、法院、案号套模板生成 docx，直接下载"
         dark
         action="下载所函"
         actionTitle="生成本案所函并下载（不会提交到任何外部系统）"

@@ -200,14 +200,21 @@ describe('本案级（从案件卡打开）', () => {
     expect(screen.queryByText(/顺序只是建议/)).toBeNull()
   })
 
-  it('缺法院账号：立案行与担保行都说清原因，按钮点不动', async () => {
+  it('缺法院账号：按钮点不动，原因只在悬浮提示里（行内不写黄字）', async () => {
     api.getFilingInfo.mockResolvedValue({ ...FILING, has_court_credential: false })
     api.getGuaranteeInfo.mockResolvedValue({ ...GUARANTEE, has_court_credential: false })
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
+    await screen.findByText('到法院办理（一审）')
 
-    expect(await screen.findByText('缺这个法院的一张网账号：先在后台「账号凭证」配好再立案')).toBeTruthy()
-    expect((screen.getByRole('button', { name: '开始立案' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((await screen.findByRole('button', { name: '申请担保' }) as HTMLButtonElement).disabled).toBe(true)
+    const filingBtn = screen.getByRole('button', { name: '开始立案' }) as HTMLButtonElement
+    const guaranteeBtn = await screen.findByRole('button', { name: '申请担保' })
+    await waitFor(() => expect((guaranteeBtn as HTMLButtonElement).disabled).toBe(true))
+    expect(filingBtn.disabled).toBe(true)
+    // 原因挂在外层 span 的 title 上（禁用的 button 自己不吃 hover，也不显示 title）
+    expect(filingBtn.closest('span')?.getAttribute('title')).toMatch(/缺这个法院的一张网账号/)
+    expect(guaranteeBtn.closest('span')?.getAttribute('title')).toMatch(/缺这个法院的一张网账号/)
+    // 行内没有那段黄字
+    expect(screen.queryByText(/先去后台「账号凭证」配一条/)).toBeNull()
   })
 
   it('询价与担保都在行内（没有弹窗）：报价来自接口、可选用，提交时带上选定公司', async () => {
@@ -222,10 +229,14 @@ describe('本案级（从案件卡打开）', () => {
     expect(screen.getByRole('button', { name: '发起询价' })).toBeTruthy()
     expect(screen.getByLabelText('同保全金额历史询价记录')).toBeTruthy()
     expect(screen.getByRole('button', { name: '绑定' })).toBeTruthy()
-    // 用印那条慢备选与两段解释文案都下线了
+    // 用印那条慢备选、生成所函的 meta、同步案号那句解释、底部说明都下线了
     expect(screen.queryByText(/用服务端自动搜案/)).toBeNull()
     expect(screen.queryByText(/本机直开用印登记页/)).toBeNull()
     expect(screen.queryByText(/点下去都是真的提交/)).toBeNull()
+    expect(screen.queryByText(/套模板生成 docx/)).toBeNull()
+    expect(screen.queryByText(/从一张网回填本案的案号与审判组织成员/)).toBeNull()
+    // 担保行的 meta 只留「类别 · 保全金额」，公司名在下拉里，不重复进 meta
+    expect(screen.queryByText(/未维护保全金额/)).toBeNull()
 
     // 默认选中后端给的阳光，改用推荐（平安）那家
     expect(screen.getAllByRole('button', { name: '已选用' }).length).toBe(1)
@@ -244,7 +255,7 @@ describe('本案级（从案件卡打开）', () => {
     )
   })
 
-  it('没有保全金额：发起询价与申请担保都被挡住，并写清先去维护什么', async () => {
+  it('没有保全金额：两个按钮都禁用，原因只在悬浮提示里', async () => {
     api.getGuaranteeInfo.mockResolvedValue({
       ...GUARANTEE,
       preserve_amount: null,
@@ -254,11 +265,14 @@ describe('本案级（从案件卡打开）', () => {
     wrap(<CaseActionsSheet open onClose={vi.fn()} contractId={448} caseId={488} caseLabel="一审" litigation onChanged={vi.fn()} />)
 
     expect(await screen.findByText('财产保全询价')).toBeTruthy()
-    await waitFor(() =>
-      expect((screen.getByRole('button', { name: '发起询价' }) as HTMLButtonElement).disabled).toBe(true),
-    )
-    expect(screen.getAllByText(/保全金额（preservation_amount）/).length).toBeGreaterThan(0)
-    expect((screen.getByRole('button', { name: '申请担保' }) as HTMLButtonElement).disabled).toBe(true)
+    const quoteBtn = screen.getByRole('button', { name: '发起询价' })
+    const submitBtn = screen.getByRole('button', { name: '申请担保' })
+    await waitFor(() => expect((quoteBtn as HTMLButtonElement).disabled).toBe(true))
+    expect((submitBtn as HTMLButtonElement).disabled).toBe(true)
+    expect(quoteBtn.closest('span')?.getAttribute('title')).toMatch(/保全金额（preservation_amount）/)
+    expect(submitBtn.closest('span')?.getAttribute('title')).toMatch(/保全金额（preservation_amount）/)
+    // 行内不写这段原因（只留 tooltip）
+    expect(screen.queryByText(/保全金额（preservation_amount）/)).toBeNull()
   })
 })
 

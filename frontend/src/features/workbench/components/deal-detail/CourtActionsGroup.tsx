@@ -131,9 +131,9 @@ export function CourtActionsGroup({
                       .join(' · ')
                   : ''
           }
-          warn={
+          disabledHint={
             filing && !filing.has_court_credential
-              ? '缺这个法院的一张网账号：先在后台「账号凭证」配好再立案'
+              ? '缺这个法院的一张网账号：先去后台「账号凭证」配一条'
               : filing && !filing.court_name
                 ? '未设管辖法院：先在案件的「主管机关」里填受理法院'
                 : undefined
@@ -152,7 +152,6 @@ export function CourtActionsGroup({
         <ActionRow
           icon={<RefreshCw className="size-[14px]" />}
           title="同步一张网案号"
-          meta="从一张网回填本案的案号与审判组织成员（幂等，可重复点；法院分案后才拉得到）"
           action="同步一张网案号"
           actionTitle="按案件上的一张网ID 同步；缺一张网ID / 缺一张网账号会在这里直接说清"
           run={syncRun}

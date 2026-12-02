@@ -17,7 +17,7 @@ import {
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { ActionRow } from './ActionRow'
 import { maxApplyAmountYi, quoteRange, quoteSummary } from './guarantee-quote'
-import { statusLabel, type ActionRunner, type ActionStatusOf, type ActionStarted } from './use-action-session'
+import { statusLabel, type ActionRun, type ActionRunner, type ActionStatusOf, type ActionStarted } from './use-action-session'
 
 /**
  * 本案级的两行：**财产保全询价**（上）与**申请担保**（下）。
@@ -78,7 +78,8 @@ export function GuaranteeSection({
   const [idsOverride, setIdsOverride] = useState<number[] | null>(null)
   const [pickedQuoteId, setPickedQuoteId] = useState('')
   const [busy, setBusy] = useState<Busy>(null)
-  const [error, setError] = useState<string | null>(null)
+  /** 询价操作的回执（后端原话）：贴在同一行的 run 槽里，不再往行内挤黄字 */
+  const [quoteRun, setQuoteRun] = useState<ActionRun | null>(null)
 
   const company = companyOverride ?? info?.insurance_company_name ?? ''
   const code = codeOverride ?? info?.consultant_code ?? ''
@@ -108,20 +109,17 @@ export function GuaranteeSection({
             ? '至少选择一个被申请人'
             : null
 
-  /** 两行挨着时同一句原因只说一次（保全金额缺失两行都挡住，重复两遍就成了噪音） */
-  const submitWarn = cannotExecute && cannotExecute !== cannotQuote ? cannotExecute : null
-
   /** 询价三件（发起 / 绑定 / 重试）回包同形：成功就重拉，失败把后端原话上屏 */
   const runQuoteOp = async (key: Exclude<Busy, null>, fn: () => Promise<{ success: boolean; message: string }>) => {
     setBusy(key)
-    setError(null)
+    setQuoteRun({ text: key === 'bind' ? '正在绑定所选询价…' : '正在发起询价…', running: true })
     try {
       const r = await fn()
-      if (!r.success) setError(r.message || '询价失败')
-      else toast.success(r.message || '已发起询价', { duration: 5000 })
+      setQuoteRun({ text: r.message || (r.success ? '已发起询价' : '询价失败'), running: false })
+      if (r.success) toast.success(r.message || '已发起询价', { duration: 5000 })
       await q.refetch()
     } catch (e) {
-      setError(errMessage(e, '询价失败'))
+      setQuoteRun({ text: errMessage(e, '询价失败'), running: false })
     } finally {
       setBusy(null)
     }
@@ -147,17 +145,12 @@ export function GuaranteeSection({
       <ActionRow
         icon={<FileSearch className="size-[14px]" />}
         title="财产保全询价"
-        meta={
-          q.isPending
-            ? '读取中…'
-            : q.isError
-              ? '询价信息读取失败'
-              : [quoteSummary(quote), quote?.recommended_company ? null : error].filter(Boolean).join(' · ')
-        }
-        warn={quote?.error_message || (busy == null ? error : null) || cannotQuote || undefined}
+        meta={q.isPending ? '读取中…' : q.isError ? '询价信息读取失败' : quoteSummary(quote)}
+        disabledHint={cannotQuote ?? undefined}
         action={quote?.can_retry ? '重试询价' : busy === 'quote' ? '询价中…' : '发起询价'}
-        actionTitle={cannotQuote ?? '让各家保险公司报价（异步，几十秒到几分钟）；同金额已有询价会自动复用'}
+        actionTitle="让各家保险公司报价（异步，几十秒到几分钟）；同金额已有询价会自动复用"
         disabled={busy != null || cannotQuote != null}
+        run={quoteRun}
         onAction={() =>
           void runQuoteOp(
             quote?.can_retry ? 'retry' : 'quote',
@@ -245,17 +238,12 @@ export function GuaranteeSection({
           q.isPending
             ? '读取中…'
             : info
-              ? [
-                  info.preserve_category,
-                  info.has_case_number ? '已有案号' : '无案号',
-                  info.preserve_amount ? `保全 ¥${info.preserve_amount}` : '未维护保全金额',
-                  company,
-                ]
+              ? [info.preserve_category, info.preserve_amount ? `保全 ¥${info.preserve_amount}` : null]
                   .filter(Boolean)
                   .join(' · ')
               : '担保信息读取失败'
         }
-        warn={submitWarn ?? undefined}
+        disabledHint={cannotExecute ?? undefined}
         action={guaranteeRunning ? '提交中…' : '申请担保'}
         actionTitle="把本案的保全担保申请真的提交到法院（外部副作用）"
         disabled={cannotExecute != null || q.isError}
