@@ -97,7 +97,7 @@ export { ActionButton, Card, Chip, KV, Pill, RailSection, StateDot } from './com
  */
 export { getContract } from './api/contract'
 export { oaGuidFromUrl, oaInvoiceUrl, openExternalTab } from './api/oa-links'
-export { openInvoiceInOA } from './api/archive'
+export { openInvoiceInOA } from './api'
 
 export const DetailHeaderLazy = lazy(() =>
   import('./components/deal-detail/DetailHeader').then((m) => ({ default: m.DetailHeader })),
