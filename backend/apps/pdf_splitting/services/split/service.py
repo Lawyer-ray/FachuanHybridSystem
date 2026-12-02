@@ -66,6 +66,8 @@ from .pipeline import (
 from .segment_detector import SegmentDetector
 from .split_models import PageDescriptor, SegmentDraft
 
+from .bbox import resolve_bbox_unit
+
 logger = logging.getLogger("apps.pdf_splitting")
 
 
@@ -386,7 +388,9 @@ class PdfSplitService:
 
         # 跨页一致性校对与段级质量标记：与 analyze_pdf 走同一条路径（同一份判据、
         # 同一份文案），避免「单任务入口有、两阶段入口没有」的劈叉。
-        bbox_backend = self._bbox_backend(job_id=job.id, storage=storage, pages=pages)
+        bbox_backend = self._bbox_backend(
+            job_id=job.id, storage=storage, pages=pages, cloud_backend=getattr(job, "cloud_backend", "")
+        )
         table_geometry_payload, geometry, geometry_summary = self._ensure_table_geometry(
             job=job, storage=storage, pages=pages, bbox_backend=bbox_backend
         )
@@ -595,7 +599,9 @@ class PdfSplitService:
                 item[field_name] = getattr(page, field_name)
         storage.write_json(storage.pages_json_path, raw_pages)
 
-    def _bbox_backend(self, *, job_id: Any, storage: PdfSplitStorage, pages: list[PageDescriptor]) -> str:
+    def _bbox_backend(
+        self, *, job_id: Any, storage: PdfSplitStorage, pages: list[PageDescriptor], cloud_backend: str = ""
+    ) -> str:
         """两阶段任务的坐标系来源：读**实际引擎**，不是任务上的平台偏好。
 
         ``job.cloud_backend`` 可能是 ``auto``（容灾偏好，不是平台名），
@@ -613,6 +619,18 @@ class PdfSplitService:
         provider = str(two_stage.load_extract_summary(storage).get("ocr_provider") or "")
         if provider and provider != "auto":
             return provider
+
+        # 用户**锁定**了某个平台时，它就是实际生效的平台（锁定语义不允许容灾换平台，
+        # 见 resolve_cloud_backends 的注释）。这时不必依赖取字摘要：单任务入口
+        # （没走两阶段）根本不落 summary，按摘要判会一路 unknown → positioned 恒空，
+        # 表现就是「真跑了一遍，框一个都没有」。
+        locked = str(cloud_backend or "").strip().lower()
+        if locked and locked != "auto" and resolve_bbox_unit(locked) != "unknown":
+            logger.info(
+                "pdf_split_bbox_backend_locked",
+                extra={"job_id": str(job_id), "provider": locked, "pages": len(pages)},
+            )
+            return locked
 
         inferred = _provider_from_pages(pages)
         if inferred:
