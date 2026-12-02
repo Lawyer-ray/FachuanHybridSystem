@@ -20,7 +20,7 @@ function DemoActorInner() {
   const current = actor.actIdx >= 0 ? actor.acts[actor.actIdx] : undefined
   return (
     <>
-      <ActorCursor cursor={actor.cursor} hidden={actor.cursorHidden} />
+      <ActorCursor cursor={actor.cursor} hidden={actor.cursorHidden} ghost={actor.ghost} />
       <ActsCapsule
         actNo={current?.no ?? 0}
         total={actor.acts.length}

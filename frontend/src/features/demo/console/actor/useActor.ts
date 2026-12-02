@@ -15,12 +15,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
+import { getAccessToken } from '@/lib/token'
+
 import { fetchDemoContext, runDemoActionWithFallback } from '../demo-api'
 import { ACTS } from './acts'
 import { centerOf, clickElement, pressKey, resolveTarget, sleep, typeInto } from './dom'
 import type { Act, ActRouteIds, ActorCursorState, Cue } from './types'
 
 export type ActorPhase = 'idle' | 'running' | 'paused' | 'done'
+
+/** 拖拽中的「文件卡片」：只在 drag 这一拍存在，落点后消失（纯视觉，上传是真请求） */
+export interface DragGhost {
+  label: string
+  active: boolean
+}
 
 const CURSOR_POS_KEY = 'fachuan.demo.actor.cursorPos'
 const CURSOR_HIDDEN_KEY = 'fachuan.demo.actor.cursorHidden'
@@ -44,6 +52,43 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+/**
+ * 把一份演示 PDF **真上传**成材料包，返回新包 id。
+ *
+ * 为什么走 `fetch` 而不是复用 `inboxApi`：actor 属于 demo feature，跨 feature 引
+ * `features/material-prep/api` 会踩仓库「禁止跨 feature 深路径 import」的红线；
+ * 这里只借共享的 `getAccessToken()`，URL 与字段名照抄 `inbox-packs.ts`（`messages/upload` + `files`）。
+ *
+ * 失败返回 null：演示里宁可少演一次上传，也不能把整幕卡死。
+ */
+async function uploadDemoPdf(
+  fileUrl: string,
+  filename: string,
+  subject: string | undefined,
+  alive: () => boolean,
+): Promise<number | null> {
+  try {
+    const res = await fetch(fileUrl)
+    if (!res.ok) return null
+    const blob = await res.blob()
+    if (!alive()) return null
+    const form = new FormData()
+    form.append('files', new File([blob], filename, { type: 'application/pdf' }))
+    if (subject) form.append('subject', subject)
+    const token = getAccessToken()
+    const created = await fetch('/api/v1/inbox/messages/upload', {
+      method: 'POST',
+      body: form,
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    })
+    if (!created.ok) return null
+    const data = (await created.json()) as { id?: number; data?: { id?: number } }
+    return data.id ?? data.data?.id ?? null
+  } catch {
+    return null
+  }
+}
+
 export function useActor() {
   const navigate = useNavigate()
   const [actIdx, setActIdx] = useState(-1)
@@ -51,6 +96,7 @@ export function useActor() {
   const [note, setNote] = useState('')
   const [speed, setSpeedState] = useState(() => Number(readStorage(SPEED_KEY, '1')) || 1)
   const [cursorHidden, setCursorHidden] = useState(() => readStorage(CURSOR_HIDDEN_KEY, '0') === '1')
+  const [ghost, setGhost] = useState<DragGhost>({ label: '', active: false })
   const [cursor, setCursor] = useState<ActorCursorState>(() => ({
     x: Number(readStorage(CURSOR_POS_KEY, '1200').split(',')[0]) || 1200,
     y: Number(readStorage(CURSOR_POS_KEY, '1200,600').split(',')[1]) || 600,
@@ -134,6 +180,27 @@ export function useActor() {
       if (cue.kind === 'press') {
         pressKey(cue.key)
         await sleep(pace(500), alive)
+        return
+      }
+      if (cue.kind === 'drag') {
+        // 光标先飞到「材料区」右上角 → 亮出文件卡片 → 松手（真上传）→ 跳进新材料包
+        setGhost({ label: cue.filename, active: true })
+        moveCursorTo(window.innerWidth - 260, window.innerHeight - 220)
+        await sleep(pace(420), alive)
+        moveCursorTo(window.innerWidth / 2 - 120, 260)
+        await sleep(pace(760), alive)
+        moveCursorTo(window.innerWidth / 2, 300)
+        await sleep(pace(360), alive)
+        pulse()
+        const uploaded = await uploadDemoPdf(cue.fileUrl, cue.filename, cue.subject, alive)
+        setGhost({ label: '', active: false })
+        if (!uploaded) {
+          setNote(`${cue.note}（上传失败，跳过）`)
+          await sleep(pace(320), alive)
+          return
+        }
+        void navigate(`/material-prep/${uploaded}`)
+        await sleep(pace(1500), alive)
         return
       }
 
@@ -255,6 +322,7 @@ export function useActor() {
     phase,
     note,
     cursor,
+    ghost,
     cursorHidden,
     speed,
     next,

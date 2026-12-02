@@ -23,15 +23,23 @@ export const ACTS: Act[] = [
   {
     no: 1,
     id: 'preprocess',
-    title: '读纸 · 45 页混装 → 33 份',
-    route: (ids) => PACK_ROUTE(ids.packId),
+    title: '读纸 · 拖进来 → 没切过 → 自动分段',
+    route: () => '/material-prep',
     cues: [
-      { kind: 'wait', ms: 1400, note: '三栏阅读器：左栏 33 段、中栏 45 页、右栏正文' },
-      { kind: 'click', target: { text: '自动分段' }, note: '点工具栏「自动分段」', settle: 1600 },
-      { kind: 'wait', ms: 1800, note: '引擎回写的角度把第 5 页摆正，其余段名/置信度不变' },
-      // 双击右栏正文 → 回原页并框出那一块（产品已有能力，见 SegmentRow.tsx）
+      { kind: 'wait', ms: 1200, note: '材料预处理：这里只有收件箱，还没有任何已切分的材料' },
+      // 真上传同一份 45 页扫描件（文件名与页数和预跑过的那份一致 → 点自动分段会命中复用，秒出结果）
+      {
+        kind: 'drag',
+        fileUrl: '/media/inbox_attachments/demo/hs-yj-45p-scan.pdf',
+        filename: '恒晟五金-证据材料扫描件-45页.pdf',
+        subject: '客户提交材料（45页整包扫描件）',
+        note: '拖入客户发来的整包扫描件',
+      },
+      { kind: 'wait', ms: 1400, note: '现在它是「没切过的原件」：左栏没有分段、右栏没有正文' },
+      { kind: 'click', target: { text: '自动分段' }, note: '点「自动分段」——双引擎开始读纸', settle: 2200 },
+      { kind: 'wait', ms: 2600, note: '45 页拆成 15 类 33 份、转 Markdown、歪的那页自己摆正' },
       { kind: 'click', target: { text: '微信聊天记录' }, note: '聚焦到有双引擎分歧的那一段' },
-      { kind: 'wait', ms: 1200, note: '右栏出现 MinerU 386,000 vs PaddleOCR-VL 368,000 的分歧' },
+      { kind: 'wait', ms: 1200, note: '右栏标出 MinerU 386,000 vs PaddleOCR-VL 368,000 的分歧' },
     ],
   },
   {

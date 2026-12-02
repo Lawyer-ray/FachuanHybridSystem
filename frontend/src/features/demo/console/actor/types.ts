@@ -36,6 +36,12 @@ export type Cue =
   | { kind: 'scroll'; target: CueTarget; note: string }
   /** 敲一个键（Escape 关弹窗：演完一幕要留给下一幕一个干净的页面） */
   | { kind: 'press'; key: string; note: string }
+  /**
+   * 拖一份文件进材料区：**真上传**（fetch 取字节 → POST /api/v1/inbox/messages/upload），
+   * 成功后就地跳到返回的材料包。fileUrl 用后端 /media 下那份 45 页扫描件，保证与
+   * 已算好的拆分任务同名同页数，点「自动分段」时能命中复用、秒出结果。
+   */
+  | { kind: 'drag'; fileUrl: string; filename: string; note: string; subject?: string }
 
 export interface Act {
   /** 幕号（1 起，显示成 3/9） */

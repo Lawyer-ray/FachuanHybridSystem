@@ -14,9 +14,10 @@ import { useEffect, useRef, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 
+import type { DragGhost } from './useActor'
 import type { ActorCursorState } from './types'
 
-export function ActorCursor({ cursor, hidden }: { cursor: ActorCursorState; hidden: boolean }) {
+export function ActorCursor({ cursor, hidden, ghost }: { cursor: ActorCursorState; hidden: boolean; ghost: DragGhost }) {
   const [ripples, setRipples] = useState<number[]>([])
   const lastPulse = useRef(cursor.pulse)
 
@@ -43,6 +44,18 @@ export function ActorCursor({ cursor, hidden }: { cursor: ActorCursorState; hidd
           transition: 'transform 780ms cubic-bezier(0.2, 0.9, 0.2, 1)',
         }}
       />
+      {/* 拖拽中的文件卡片：跟着光标走，落点后淡出。纯装饰，真上传在 useActor 里 */}
+      <div
+        className={cn(
+          'absolute flex items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1 text-[11px] font-medium text-foreground shadow-lg',
+          'transition-[opacity,transform] duration-300 ease-out',
+          ghost.active ? 'opacity-100' : 'pointer-events-none opacity-0',
+        )}
+        style={{ left: cursor.x + 14, top: cursor.y + 12, transform: 'scale(1)' }}
+      >
+        <span className="rounded bg-status-red/15 px-1 py-0.5 text-[9px] font-bold text-status-red">PDF</span>
+        <span className="max-w-[180px] truncate">{ghost.label}</span>
+      </div>
       {ripples.map((id) => (
         <span
           key={id}
