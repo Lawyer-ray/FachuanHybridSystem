@@ -52,6 +52,12 @@ class Command(BaseCommand):
             help="先删本命令预置的业务数据再重建（库名必须以 _demo 结尾）",
         )
         parser.add_argument(
+            "--final",
+            action="store_true",
+            help="连基线终态集一起铺（6 个补充项目/收款/发票/待认领/庭期提醒……）；默认**不铺**，"
+            "比赛点单只走 9 步主线，其余全是干扰",
+        )
+        parser.add_argument(
             "--dataset-dir",
             default="",
             help="法穿测试集目录（不传则用老 seed 的本机默认比赛目录）",
@@ -67,7 +73,9 @@ class Command(BaseCommand):
         dataset_dir = str(options.get("dataset_dir") or "").strip()
 
         # ① 基线：直接复用老 seed（同一案件、同一 45 页素材、同一终态卷宗）
-        seed_args: list[str] = ["--final"]
+        seed_args: list[str] = []
+        if bool(options.get("final")):
+            seed_args.append("--final")
         if reset:
             seed_args.append("--reset")
         if dataset_dir:
