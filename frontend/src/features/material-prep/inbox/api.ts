@@ -310,12 +310,20 @@ export async function listReturnedFilings({ messageIds }: { messageIds: number[]
 /**
  * POST /inbox/returned-filings/{id}/confirm —— 按台账里存的分段人工归位（**同步**）。
  *
+ * 目标二选一：`caseId`（案件）或 `contractId`（委托合同 = 项目）。后端
+ * `ReturnedFilingConfirmIn` 两个字段都可选、但**必须且只能给一个**，所以 body 只发
+ * **有值的那个键**：同时带两个会被拒，带 `null` 也不算「没给」。
+ *
  * ``timeout`` 不能沿默认 10s：确认要重放切份并把 N 份 PDF 写进案件卷宗，
  * 卷宗绑定到网络盘时十几秒是常态；超时后后端仍在写，用户重试反而容易叠副本。
  */
-export async function confirmReturnedFiling(filingId: number, caseId: number): Promise<ReturnedFiling> {
+export async function confirmReturnedFiling(
+  filingId: number,
+  target: { caseId?: number; contractId?: number },
+): Promise<ReturnedFiling> {
+  const body = target.contractId == null ? { case_id: target.caseId } : { contract_id: target.contractId }
   return inboxApi
-    .post(`returned-filings/${filingId}/confirm`, { json: { case_id: caseId }, timeout: 120_000 })
+    .post(`returned-filings/${filingId}/confirm`, { json: body, timeout: 120_000 })
     .json<ReturnedFiling>()
 }
 

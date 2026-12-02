@@ -136,7 +136,10 @@ export function useReturnedFilings(messageIds: number[]) {
 }
 
 /**
- * 人工指定案件并归位（同步）。
+ * 人工指定案件或项目并归位（同步）。
+ *
+ * 目标二选一：`caseId`（案件）或 `contractId`（委托合同 = 项目）——非诉专项只有合同、
+ * 没有案件，所以两者都得能传；具体发哪个键由 `confirmReturnedFiling` 决定（后端只收一个）。
  *
  * 成功文案带案件名：律师点的是「放进这个案子」，回显的必须是同一个案名，
  * 否则把材料塞错卷宗这件事在界面上完全看不出来。
@@ -146,10 +149,12 @@ export function useReturnedFilings(messageIds: number[]) {
 export function useConfirmReturnedFiling() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ filingId, caseId }: { filingId: number; caseId: number }) =>
-      confirmReturnedFiling(filingId, caseId),
+    mutationFn: ({ filingId, caseId, contractId }: { filingId: number; caseId?: number; contractId?: number }) =>
+      confirmReturnedFiling(filingId, { caseId, contractId }),
     onSuccess: (filing) => {
-      toast.success(`已归位到《${filing.case_name || '所选案件'}》`)
+      // 回显的是**台账里的目标名**（案件名或项目名）：律师点的是「放进这个案子 / 项目」，
+      // 这里显示成别的名字，等于把「塞错卷宗」这件事在界面上抹平了。
+      toast.success(`已归位到《${filing.case_name || '所选目标'}》`)
       void qc.invalidateQueries({ queryKey: RETURNED_FILINGS_KEY })
     },
     onError: (error) => toast.error(errMessage(error, '归位失败')),

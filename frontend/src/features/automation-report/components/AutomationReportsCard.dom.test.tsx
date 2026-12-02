@@ -9,6 +9,7 @@
  * - 未读 → 整行文字加重 + 行尾小圆点
  * - 点行 → 先发已读回执（失败也照跳），再按 items[0].href 跳转
  * - 汇报里**带可下载文件**（扫描件拆分的产物）→ 点行开详情抽屉逐份下载，不跳页
+ * - 汇报里**条目多于一条**（回传件汇报那种，items 不带 kind）→ 也开抽屉，不再只落进 items[0]
  * - 请求失败 → 不渲染（不弹错、不留红条）
  * 外加超过 3 行时的折叠、「全部已读」走向 ack-all，以及**右键已阅**（不再是删除）。
  */
@@ -60,10 +61,17 @@ function report(over: Partial<AutomationReport> = {}): AutomationReport {
   }
 }
 
-/** 让 query 走完一轮（含 react-query 的通知批处理）后再断言 DOM 终态 */
+/**
+ * 让 query 走完一轮（含 react-query 的通知批处理）后再断言 DOM 终态。
+ *
+ * 只等**一个**宏任务不够：mock 的 `resolve` 落进微任务后，react-query 还要再排一次
+ * 通知才重渲染。机器负载高的时候（并行 worker / 另一个会话在跑 tsc）断言会落在
+ * 「正在读取…」那一帧上，同一个用例时绿时红——实测 load≈20 时本文件 6 跑 4 红。
+ * 连跑几轮宏任务把「解析 → 通知 → 重渲染」全部放完，断言不依赖调度运气。
+ */
 async function flushQueries() {
   await act(async () => {
-    await new Promise((r) => setTimeout(r, 0))
+    for (let i = 0; i < 5; i += 1) await new Promise((r) => setTimeout(r, 0))
   })
 }
 
@@ -267,6 +275,43 @@ describe('AutomationReportsCard', () => {
     await waitFor(() => expect(navMock.navigate).toHaveBeenCalledWith('/projects/9'))
     // 跳转前先把弹层关掉，回来时不被盖住
     await waitFor(() => expect(screen.queryByText('机器人汇报 · 最近 30 天')).toBeNull())
+  })
+
+  // 追加在 `AutomationReportsCard` 这个 describe 的末尾（「历史」之后、「请求失败」之前）。
+  // 与「材料清单型汇报」同为「点行开抽屉」，但这一条**一个 download / material 条目都没有**
+  // （items 不带 kind），锁的是新判据「items.length > 1 也开抽屉」。
+  // 单条仍然直跳 items[0].href，由上面「点行：先发已读回执，再按 items[0].href 跳转」那条锁着。
+  it('多条条目但都不带 kind（回传件汇报）：点行开抽屉，第 2 条起不再不可达', async () => {
+    apiMock.fetchAutomationReports.mockResolvedValue({
+      items: [
+        report({
+          id: 12,
+          kind: 'inbox_returned_filing',
+          source_label: '回传件归位',
+          title: '3 封回传件等你确认',
+          items: [
+            { label: '打开案件「某案」', href: '/bank-litigation/491' },
+            { label: '打开项目「某某合同」', href: '/projects/88' },
+            { label: '待归位：2026-11-28 扫描件.pdf', hint: '认不出案件' },
+          ],
+        }),
+      ],
+      unread: 1,
+    })
+    render(wrap(<AutomationReportsCard />))
+
+    fireEvent.click(await screen.findByRole('button', { name: '回传件归位 3 封回传件等你确认' }))
+
+    // 抽屉把三条都列出来：卡片那一行只装得下 items[0]
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
+    expect(screen.getByText('打开项目「某某合同」')).toBeTruthy()
+    expect(screen.getByText('待归位：2026-11-28 扫描件.pdf')).toBeTruthy()
+    // 不再是「只跳 items[0].href」
+    expect(navMock.navigate).not.toHaveBeenCalled()
+
+    // 抽屉里的第 2 条能点：这才是「3 封邮件都能打开」的实际落点
+    fireEvent.click(screen.getByRole('button', { name: '打开项目「某某合同」' }))
+    expect(navMock.navigate).toHaveBeenCalledWith('/projects/88')
   })
 
   it('请求失败：卡仍常驻，写一行小字，不弹错也不透出原始报错', async () => {

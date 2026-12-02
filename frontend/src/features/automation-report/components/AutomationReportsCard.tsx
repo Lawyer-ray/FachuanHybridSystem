@@ -38,6 +38,20 @@ function hasMaterialItems(report: AutomationReport): boolean {
 }
 
 /**
+ * 点这一行是开抽屉还是直接跳页。
+ *
+ * 两个条件任一成立开抽屉：
+ * - 带材料清单条目（见 `hasMaterialItems`）；
+ * - **条目多于一条**：首页那一行只落得进 `items[0]`，第 2..N 条在卡片上完全不可达。
+ *   回传件汇报就是这种（它写的 items 不带 `kind`，只有抽屉能把每一条都列出来）。
+ *
+ * 单条仍然直接跳 `items[0].href`——那是旧行为，也是绝大多数汇报的形状。
+ */
+function opensDrawer(report: AutomationReport): boolean {
+  return hasMaterialItems(report) || report.items.length > 1
+}
+
+/**
  * 首页「机器人」卡：所有自动化机器人当天的结果（这是首页第 4 块内容，**刻意极小**）。
  *
  * ## 常驻，不再「没汇报就消失」（2026-12 改）
@@ -52,11 +66,13 @@ function hasMaterialItems(report: AutomationReport): boolean {
  * ## 一行 = 一条汇报
  * 后端口径是「一天一台机器一条」，所以行 = 汇报：`机器人 · 日期` + 一句话结论。
  * 点行先发已读回执（**不 await、失败静默**），然后：
- * - 这条汇报带**可下载文件**（扫描件拆分的产物）→ 开详情抽屉，逐份下载；
+ * - 这条汇报带**材料清单条目**（可下载文件 / 已落位的材料）→ 开详情抽屉；
+ * - 或者**条目多于一条** → 也开详情抽屉（见 `opensDrawer`）；
  * - 否则按 `items[0].href` 跳转（老行为）；没有 href 的行点了只会被标已读。
  *
  * 为什么拆分的汇报不直接跳页：律师拿到汇报的第一需求是「把文件存下来」，
  * 抽屉里一行一份、点了就下载；要逐份核对再走抽屉里的「打开拆分结果」。
+ * 多条汇报同理：卡片一行装不下第 2 条起的内容，不给抽屉就等于把它们藏起来。
  */
 export function AutomationReportsCard() {
   const navigate = useNavigate()
@@ -81,7 +97,7 @@ export function AutomationReportsCard() {
   const openRow = (r: AutomationReport) => {
     // 回执故意不 await：它只是顺带记一笔，慢或失败都不该把跳转拖住
     void ackAutomationReport(r.id).catch(() => {})
-    if (hasMaterialItems(r)) {
+    if (opensDrawer(r)) {
       setDetail(r)
       return
     }
@@ -189,9 +205,9 @@ export function AutomationReportsCard() {
             {/* 未读标记：行尾小蓝点。与行首的调门圆点分工不同（那是严重度，这是未读），
                 也不取红色——红色已被 error 档占住，两个红点会分不清哪个是出事 */}
             {r.is_unread && <span aria-hidden className="h-[5px] w-[5px] flex-none rounded-full bg-status-blue" />}
-            {/* 箭头 =「点进去有下一层」。只有真带目标时才画（路由条目或可下载文件）：
+            {/* 箭头 =「点进去有下一层」。只有真带目标时才画（路由条目或抽屉）：
                 没目标却画箭头，就是在承诺一个不存在的跳转（用户实测反馈「点不开呀」）。 */}
-            {r.items[0]?.href || hasMaterialItems(r) ? (
+            {r.items[0]?.href || opensDrawer(r) ? (
               <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-none text-muted-foreground" />
             ) : null}
               </button>

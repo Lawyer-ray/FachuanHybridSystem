@@ -25,8 +25,24 @@ export type ReadStateResult = components['schemas']['ReadStateOut']
 /** 转材料包接口的返回（生成物 ConvertOut）：pack_id 即新生成（或已存在）的材料包消息 id */
 export type ConvertResult = components['schemas']['ConvertOut']
 
-/** 回传件归位台账的一条（生成物 ReturnedFilingOut） */
-export type ReturnedFiling = components['schemas']['ReturnedFilingOut']
+/**
+ * 台账里的一条认案候选（生成物 ReturnedFilingCandidateOut）。
+ *
+ * 生成物只声明了 `case_id`：后端的候选已经能指向「项目 / 合同」
+ * （`target_kind='contract'` + `contract_id`），否则律师看到的候选清单里那几项
+ * 既点不中、也提交不了。这两个字段是**本地扩展的可选字段**，不改原有字段名与类型。
+ */
+export type ReturnedFilingCandidate = components['schemas']['ReturnedFilingCandidateOut'] & {
+  /** `case`（缺省）/ `contract`：这一项该归到案件还是项目 */
+  target_kind?: string
+  /** `target_kind='contract'` 时的项目 id */
+  contract_id?: number | null
+}
+
+/** 回传件归位台账的一条（生成物 ReturnedFilingOut；candidates 项本地扩了 target_kind/contract_id） */
+export type ReturnedFiling = Omit<components['schemas']['ReturnedFilingOut'], 'candidates'> & {
+  candidates: ReturnedFilingCandidate[]
+}
 
 /**
  * 收件箱的来源筛选档位。
