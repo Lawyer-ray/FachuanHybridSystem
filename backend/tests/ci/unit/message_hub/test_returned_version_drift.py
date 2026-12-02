@@ -38,13 +38,13 @@ import pytest
 
 docx = pytest.importorskip("docx")
 
-from apps.message_hub.services.returned_scan_service import (  # noqa: E402
+from apps.message_hub.services.returned_scan_service import (
     ReturnedScanService,
     _document_text,
     _newest_same_doc,
     _version_of,
 )
-from apps.pdf_splitting.services.split.split_models import PageDescriptor  # noqa: E402
+from apps.pdf_splitting.services.split.split_models import PageDescriptor
 
 #: 卷宗里那一版（V2）：两个甲方 + 正本 4 份
 V2_PARAGRAPHS = [
