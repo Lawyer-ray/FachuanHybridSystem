@@ -7,12 +7,21 @@
  * 一打开就是「处理完成」，观众看不到两件最关键的事：短信是**怎么进来的**、机器人是
  * **在服务器上**处理的。现场主持人也没有任何可点的东西——这段动画就是那句话的画面。
  *
+ * ## 版式（为什么长这样）
+ *
+ * 三个节点必须读成**一条从左到右的流水线**，所以：
+ * - 用固定三列网格 `手机 | 链路 | 服务器`，**不允许换行**（早期版本用 flex-wrap，
+ *   弹窗一窄就把服务器折到第二行，中间那条线孤零零悬在空白里，像三个不相干的盒子）；
+ * - 手机/服务器都是**紧凑卡片**，高度由内容决定、垂直居中，不拉满；
+ * - 五段处理是**横向流水线**（点 + 连接线），不是竖排大块列表——它是"服务器里的加工顺序"，
+ *   横向才读得出"顺着往后走"，也把纵向空间还给下面的正文。
+ *
  * ## 三段的时间线（全部经演示慢放旋钮）
  *
- * 1. `phone`：手机卡片 + 「新短信」气泡（发送人 12368），正文先出「正在接收…」再落字；
- * 2. `forward`：三个数据包从手机滑向服务器节点，进度条 0→100%，文案「自动转发 · 无需律师操作」；
- * 3. `process`：服务器节点亮绿后，复用真实弹窗同款 `StageSteps` 把五段逐段推完，
- *    到「发送通知」即停（**不会**把通知演成律师发的），随后 `onSettled()` 交回真实成功态。
+ * 1. `phone`：手机收到 12368 短信，正文先「正在接收…」再落字；
+ * 2. `forward`：三个数据包沿链路滑向服务器，连接线由灰变蓝、进度填充；
+ * 3. `process`：服务器亮绿后，五段横向流水线逐段点亮，到「发送通知」即停
+ *    （**不会**把通知演成律师发的），随后 `onSettled()` 交回真实成功态。
  *
  * ## 边界
  *
@@ -22,12 +31,10 @@
  */
 import { useEffect, useRef, useState } from 'react'
 
-import { Check, MessageSquare, Server, Smartphone, Wifi } from 'lucide-react'
+import { Check, MessageSquare, Server, Smartphone } from 'lucide-react'
 
 import { pacedMs, useDemoPace } from '@/features/demo'
 import { cn } from '@/lib/utils'
-
-import { StageSteps } from '../dialog/StageSteps'
 
 /** 手机接收（正常速度）：够念出「短信刚到律师手机上」 */
 const PHONE_MS = 2200
@@ -53,14 +60,12 @@ const PHASE_LABEL: Record<Exclude<Phase, 'done'>, string> = {
 export function SmsIngestFlow({
   smsText,
   sender = '12368',
-  courtName,
   stages,
   playing,
   onSettled,
 }: {
   smsText: string
   sender?: string
-  courtName?: string
   /** 与真实弹窗同一份阶段表（`stagesFor(source)`），保证画面和产品口径一致 */
   stages: readonly string[]
   /** true = 从第一帧重演；false = 不动（由父组件在弹窗打开时置 true） */
@@ -109,8 +114,6 @@ export function SmsIngestFlow({
 
     at(pacedMs(TEXT_REVEAL_MS, pace), () => setTextShown(true))
     at(phone, () => setPhase('forward'))
-
-    // 服务器阶段：逐段推进到最后一格就停（不越到「已发送」之后）
     for (let i = 0; i < stages.length; i += 1) {
       at(phone + forward + i * stageMs, () => {
         setPhase('process')
@@ -122,12 +125,12 @@ export function SmsIngestFlow({
     return () => {
       for (const id of timers) window.clearTimeout(id)
     }
-    // settle 是幂等的（settledRef 守门），故意不进依赖表：它每次渲染都是新函数，
+    // settle 幂等（settledRef 守门），故意不进依赖表：它每次渲染都是新函数，
     // 进依赖表会让动画在每次 setState 后重排定时器。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing, pace, stages.length])
 
-  const stageIndex = Math.min(stage, stages.length)
+  const reachedServer = phase === 'process' || phase === 'done'
   const label = phase === 'done' ? '处理完成' : PHASE_LABEL[phase]
 
   return (
@@ -135,59 +138,54 @@ export function SmsIngestFlow({
       aria-label="短信通知链路演示"
       title="点一下可直接跳到结果"
       onClick={settle}
-      className="cursor-pointer rounded-[12px] border border-border bg-secondary/25 p-3"
+      className="cursor-pointer rounded-[12px] border border-border bg-secondary/20 px-3 py-2.5"
     >
-      <div className="mb-2.5 flex flex-wrap items-center gap-2">
+      {/* ── 头部：一行读完「这是什么 + 谁在动 + 现在到哪」 ── */}
+      <div className="flex items-center gap-2">
         <MessageSquare className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
         <b className="text-[12.5px] font-semibold text-foreground">短信通知链路</b>
         <span className="rounded-full border border-border bg-card px-1.5 py-[1px] text-[10px] text-muted-foreground">
           自动 · 无需律师操作
         </span>
-        <span aria-live="polite" className="ml-auto text-[11px] text-muted-foreground">
+        <span aria-live="polite" className="ml-auto shrink-0 text-[11px] text-muted-foreground">
           {label}
         </span>
       </div>
 
-      <div className="flex flex-wrap items-stretch gap-3">
-        {/* ── 手机 ── */}
-        <div className="flex w-[240px] flex-none flex-col rounded-[18px] border border-border bg-card px-2.5 pb-2 pt-1.5 shadow-xs">
-          <div className="mb-1 flex items-center justify-between text-[9.5px] text-muted-foreground">
-            <span>09:41</span>
-            <span className="flex items-center gap-1">
-              <Wifi className="h-2.5 w-2.5" aria-hidden /> 中国移动
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+      {/* ── 流水线：手机 → 链路 → 服务器（三列固定，永不换行） ── */}
+      <div className="mt-2.5 grid grid-cols-[minmax(0,1fr)_64px_minmax(0,1fr)] items-center gap-2">
+        {/* 手机 */}
+        <div className="flex flex-col rounded-[12px] border border-border bg-card px-2.5 py-2 shadow-xs">
+          <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             <Smartphone className="h-3 w-3" aria-hidden />
             短信息
-            <span className="ml-auto rounded-full bg-status-red-bg px-1.5 text-[9.5px] text-status-red">1 条未读</span>
+            <span className="ml-auto rounded-full bg-status-red-bg px-[6px] py-[1px] text-[9.5px] font-medium text-status-red">
+              1 条未读
+            </span>
           </div>
-          <div
-            className={cn(
-              'mt-1.5 rounded-[10px] rounded-tl-[3px] border border-border bg-secondary/60 px-2 py-1.5 transition-opacity duration-200',
-              phase === 'phone' ? 'opacity-100' : 'opacity-90',
-            )}
-          >
-            <div className="text-[10px] text-muted-foreground">
-              {sender}
-              {courtName ? ` · ${courtName}` : ''}
-            </div>
-            <p className="mt-0.5 line-clamp-4 text-[11px] leading-[1.5] text-foreground">
+          <div className="mt-1.5 rounded-[9px] rounded-tl-[3px] bg-secondary/70 px-2 py-1.5">
+            <div className="text-[9.5px] text-muted-foreground">{sender}</div>
+            <p className="mt-0.5 line-clamp-3 min-h-[4.65em] text-[10.5px] leading-[1.55] text-foreground">
               {textShown ? smsText : '正在接收…'}
             </p>
           </div>
-          <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            <span className={cn('h-1.5 w-1.5 rounded-full', phase === 'phone' ? 'animate-pulse bg-status-blue' : 'bg-status-green')} />
+          <div className="mt-1.5 flex items-center gap-1.5 text-[9.5px] text-muted-foreground">
+            <span
+              className={cn(
+                'h-1.5 w-1.5 flex-none rounded-full',
+                phase === 'phone' ? 'animate-pulse bg-status-blue' : 'bg-status-green',
+              )}
+            />
             {phase === 'phone' ? '机器人正在监听短信' : '已接收'}
           </div>
         </div>
 
-        {/* ── 转发链路 ── */}
-        <div className="flex min-w-[150px] flex-1 flex-col justify-center gap-1.5">
-          <div className="relative h-6">
+        {/* 链路：一条横线 + 三个数据包；下方一句两行以内的短文案 */}
+        <div className="flex flex-col items-center gap-1">
+          <div className="relative h-5 w-full">
             <div className="absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 rounded bg-border" />
             <div
-              className="absolute top-1/2 h-[2px] -translate-y-1/2 rounded bg-status-blue transition-all duration-700 ease-out"
+              className="absolute left-0 top-1/2 h-[2px] -translate-y-1/2 rounded bg-status-blue transition-all duration-700 ease-out"
               style={{ width: phase === 'phone' ? '0%' : '100%' }}
             />
             {[0, 1, 2].map((i) => (
@@ -197,44 +195,100 @@ export function SmsIngestFlow({
                   'absolute top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-status-blue transition-all duration-700 ease-out',
                   phase === 'phone' ? 'opacity-0' : 'opacity-100',
                 )}
-                style={{ left: phase === 'phone' ? '0%' : `${34 + i * 26}%`, transitionDelay: `${i * 90}ms` }}
+                style={{
+                  left: phase === 'phone' ? '0%' : `${20 + i * 30}%`,
+                  transitionDelay: `${i * 90}ms`,
+                }}
               />
             ))}
           </div>
-          <p className="text-center text-[10.5px] leading-[1.5] text-muted-foreground">
-            {phase === 'phone' ? '等待转发…' : '自动转发到服务器 · 无需律师操作'}
-          </p>
+          <span className="text-center text-[9.5px] leading-[1.4] text-muted-foreground">
+            {phase === 'phone' ? '转发中' : '自动转发'}
+          </span>
         </div>
 
-        {/* ── 服务器 ── */}
+        {/* 服务器 */}
         <div
           className={cn(
-            'flex w-[190px] flex-none items-center gap-2 rounded-[10px] border px-2.5 py-2 transition-colors',
-            phase === 'process' || phase === 'done'
-              ? 'border-status-green/40 bg-status-green-bg'
-              : 'border-border bg-card',
+            'flex items-center gap-2 rounded-[12px] border px-2.5 py-2 transition-colors',
+            reachedServer ? 'border-status-green/45 bg-status-green-bg' : 'border-border bg-card',
           )}
         >
           <Server
-            className={cn('h-4 w-4 flex-none', phase === 'process' || phase === 'done' ? 'text-status-green' : 'text-muted-foreground')}
+            className={cn('h-4 w-4 flex-none', reachedServer ? 'text-status-green' : 'text-muted-foreground')}
             aria-hidden
           />
-          <div className="min-w-0">
-            <div className="text-[11.5px] font-medium text-foreground">法穿服务器</div>
-            <div className="text-[10px] text-muted-foreground">
-              {phase === 'phone' ? '等待接收' : phase === 'forward' ? '接收中…' : '已接收 · 开始解析'}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[11.5px] font-medium text-foreground">法穿服务器</div>
+            <div className="truncate text-[9.5px] text-muted-foreground">
+              {phase === 'phone'
+                ? '等待接收'
+                : phase === 'forward'
+                  ? '接收中…'
+                  : phase === 'done'
+                    ? `已处理 ${stages.length} 段`
+                    : `已接收 · 解析 ${Math.min(stage + 1, stages.length)}/${stages.length}`}
             </div>
           </div>
-          {phase === 'done' && <Check className="ml-auto h-4 w-4 flex-none text-status-green" aria-hidden />}
+          {phase === 'done' && <Check className="h-4 w-4 flex-none text-status-green" aria-hidden />}
         </div>
       </div>
 
-      {/* ── 服务器里的五段（与真实弹窗同款步进器） ── */}
-      {phase === 'process' || phase === 'done' ? (
-        <div className="mt-2.5 rounded-[10px] border border-border bg-card px-2 py-1.5">
-          <StageSteps steps={stages} current={stageIndex} />
-        </div>
-      ) : null}
+      {/* ── 服务器里的五段：横向流水线（点 + 连接线），不是竖排清单 ── */}
+      <ol
+        className={cn(
+          'mt-2.5 flex items-start transition-opacity duration-300',
+          reachedServer ? 'opacity-100' : 'opacity-45',
+        )}
+      >
+        {stages.map((label, i) => {
+          const done = i < stage || phase === 'done'
+          const active = !done && i === stage && phase === 'process'
+          const last = i === stages.length - 1
+          return (
+            <li key={label} className={cn('flex min-w-0 items-start', last ? 'flex-none' : 'flex-1')}>
+              <div className="flex w-[56px] shrink-0 flex-col items-center gap-1">
+                <span
+                  className={cn(
+                    'flex h-[15px] w-[15px] flex-none items-center justify-center rounded-full border transition-colors',
+                    done
+                      ? 'border-status-green bg-status-green text-white'
+                      : active
+                        ? 'animate-pulse border-status-blue bg-status-blue-bg'
+                        : 'border-border bg-card',
+                  )}
+                >
+                  {done ? <Check className="h-2.5 w-2.5" aria-hidden /> : null}
+                </span>
+                <span
+                  className={cn(
+                    'whitespace-nowrap text-[10.5px] leading-none',
+                    done || active ? 'text-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  {label}
+                </span>
+              </div>
+              {last ? null : (
+                <span className="relative mt-[7px] h-[2px] flex-1 overflow-hidden rounded bg-border">
+                  <span
+                    className={cn(
+                      'absolute inset-y-0 left-0 rounded bg-status-green transition-all duration-500 ease-out',
+                      done ? 'w-full' : 'w-0',
+                    )}
+                  />
+                </span>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+
+      {phase === 'done' ? null : (
+        <p className="mt-2 text-[10.5px] leading-[1.5] text-muted-foreground">
+          演完后这里会列出机器人已按案件规范重命名、并归位好的文书。
+        </p>
+      )}
     </section>
   )
 }
