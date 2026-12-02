@@ -31,7 +31,7 @@ make match-demo-seed RESET=1    # 清库重建
 from __future__ import annotations
 
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from django.core.management import call_command
@@ -87,6 +87,10 @@ class Command(BaseCommand):
         self.stdout.write(self.style.MIGRATE_HEADING("② 比赛点单：首页 bot 汇报 3 条…"))
         created = _seed_match_reports()
         self.stdout.write(f"   [DONE] bot 汇报 -> 新增或保留 {created} 条")
+
+        # ③ 比赛点单：首页日历的几个开庭（空白日历看着像没在用的系统）
+        hearings = _seed_match_hearings()
+        self.stdout.write(f"   [DONE] 开庭提醒 -> 新增或保留 {hearings} 个")
 
         # ③ 现场造短信的现成命令（不写库：真走设备接口，链路与生产一致）
         self._print_sms_command()
@@ -183,4 +187,80 @@ def _seed_match_reports() -> int:
     AutomationReport.objects.filter(owner=lawyer, kind="match_renewal_draft").update(
         created_at=timezone.now() - timedelta(minutes=3)
     )
+    return created
+
+
+def _seed_match_hearings() -> int:
+    """首页日历上的几个开庭/期限（锚定演示当天与未来一周）。
+
+    为什么必须锚定「今天」而不是写死某个日期：首页卡片按 `due_at` 落在今天/7 日内计数，
+    写死日期在演示当天就变成「本月 0 个庭期」，一眼看出是死数据。
+    """
+    from datetime import time
+
+    from apps.cases.models import Case
+    from apps.contracts.models import Contract
+    from apps.reminders.models import Reminder, ReminderType
+
+    contract = Contract.objects.filter(name__contains="恒晟五金").first()  # privacy-allow
+    case = Case.objects.filter(contract=contract).first() if contract else None
+    if contract is None or case is None:
+        raise CommandError("基线数据缺失：找不到主合同或主案件，请先确认 ① 步是否成功")
+
+    today = timezone.localdate()
+    courtroom = "广州市黄埔区人民法院 第 3 法庭"
+    lawyer_name = "黄崧"  # privacy-allow
+    specs: list[tuple[str, str, Any, dict[str, Any]]] = [
+        (
+            "恒晟五金诉雅居家具买卖合同纠纷 · 一审开庭",  # privacy-allow
+            ReminderType.HEARING,
+            datetime.combine(today, time(9, 30)),
+            {
+                "courtroom": courtroom,
+                "time_range": "09:30-11:00",
+                "lawyer_name": lawyer_name,
+                "hearing_type": "一审开庭",
+            },
+        ),
+        (
+            "恒晟五金案 · 庭前证据交换",  # privacy-allow
+            ReminderType.HEARING,
+            datetime.combine(today + timedelta(days=1), time(14, 30)),
+            {
+                "courtroom": courtroom,
+                "time_range": "14:30-16:00",
+                "lawyer_name": lawyer_name,
+                "hearing_type": "证据交换",
+            },
+        ),
+        (
+            "恒晟五金案 · 举证期限届满（14 组证据定稿）",  # privacy-allow
+            ReminderType.EVIDENCE_DEADLINE,
+            datetime.combine(today + timedelta(days=3), time(17, 0)),
+            {"location": "广东法院诉讼服务网", "lawyer_name": lawyer_name},
+        ),
+        (
+            "恒晟五金案 · 一审宣判",  # privacy-allow
+            ReminderType.HEARING,
+            datetime.combine(today + timedelta(days=6), time(10, 0)),
+            {"courtroom": courtroom, "time_range": "10:00-10:30", "lawyer_name": lawyer_name, "hearing_type": "宣判"},
+        ),
+    ]
+
+    created = 0
+    for content, reminder_type, due_at, metadata in specs:
+        _, made = Reminder.objects.update_or_create(
+            case=case,
+            reminder_type=reminder_type,
+            content=content,
+            defaults={
+                # 只绑 case：Reminder 有 check 约束「contract / case / case_log 至多绑一个」
+                # （reminders_reminder_bind_at_most_one），同时给两个直接 IntegrityError。
+                "due_at": timezone.make_aware(due_at),
+                "metadata": metadata,
+                "include_in_important_time": True,
+                "is_completed": False,
+            },
+        )
+        created += int(made)
     return created
