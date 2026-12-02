@@ -47,6 +47,37 @@ const STATUS_CLS: Record<ServiceItem['status'], string> = {
   todo: 'text-muted-foreground/60',
 }
 
+/**
+ * 状态格：**正常态（已交付）只留一个灰点，只有例外才写字**。
+ *
+ * 一张 13 行的表如果 13 行全是「已交付」，那一列的信息量是 0，而且是**双重编码**——
+ * 左边的「N 个文件」已经说过同一件事（`serviceItemStatus` 的判据就是 fileCount > 0）。
+ * 参考 new-litigation-visualization 的两条纪律：默认态用最少墨（`skin.css:110` 未确认态
+ * 是一个 13px 空心环、连字都不写），只有偏离默认才出带底 pill（`:111`）；
+ * 计数只在表头说一次，行里不重复（`skin.js:101`）。
+ *
+ * 文字没有丢：`sr-only` 保证读屏与既有断言照旧读到「已交付」。
+ */
+function StatusCell({ status }: { status: ServiceItem['status'] }) {
+  if (status === 'done') {
+    return (
+      <td className="px-5 py-2.5 text-right align-baseline">
+        <span className="sr-only">{STATUS_LABEL.done}</span>
+        <span
+          aria-hidden
+          title={STATUS_LABEL.done}
+          className="inline-block size-[5px] rounded-full bg-muted-foreground/35 align-middle"
+        />
+      </td>
+    )
+  }
+  return (
+    <td className={'px-5 py-2.5 text-right align-baseline text-[11.5px] font-[600] ' + STATUS_CLS[status]}>
+      {STATUS_LABEL[status]}
+    </td>
+  )
+}
+
 /** 单行：事项 + 可展开的交付物清单 */
 function ItemRow({
   it,
@@ -84,7 +115,7 @@ function ItemRow({
     <>
       <tr
         className={
-          'border-t border-border-light ' +
+          'border-t border-border/60 ' +
           (expandable ? 'cursor-pointer hover:bg-secondary/40' : 'hover:bg-secondary/20')
         }
         onClick={() => void toggle()}
@@ -103,9 +134,10 @@ function ItemRow({
           {it.today && <div className="text-[10.5px]">今天</div>}
         </td>
         <td className="py-2.5 align-baseline">
-          <span className="whitespace-nowrap rounded-[5px] border border-border bg-secondary px-1.5 py-[1px] text-[10.5px] font-[620] text-secondary-foreground">
-            {it.kind}
-          </span>
+          {/* 原来每行一个 `border + bg-secondary` 的小 chip：13 行就是 13 个灰盒子，
+              而这一列只有「办案 / 往来」两种值时，盒子并不增加任何信息。降为纯文字，
+              表格的分隔交给行线——参考 build_brief 大事记简表「表内只画横线、不画竖线」 */}
+          <span className="whitespace-nowrap text-[10.5px] text-muted-foreground">{it.kind}</span>
         </td>
         <td className="py-2.5 align-baseline">
           <div className="flex items-center gap-1 font-[620]">
@@ -125,9 +157,7 @@ function ItemRow({
             <span className="text-[11.5px] text-muted-foreground/50">—</span>
           )}
         </td>
-        <td className={'px-5 py-2.5 text-right align-baseline text-[11.5px] font-[600] ' + STATUS_CLS[it.status]}>
-          {STATUS_LABEL[it.status]}
-        </td>
+        <StatusCell status={it.status} />
       </tr>
 
       {open && (
@@ -199,6 +229,8 @@ export function ServiceItemStream({
   /** 点交付物文件 → 就地预览 */
   onOpenDeliverable?: (f: { subpath: string; name: string }) => void
 }) {
+  /** 全部同一状态时把「已交付」收到表头说一次（见 StatusCell 的注释） */
+  const allDelivered = items.length > 0 && items.every((i) => i.status === 'done')
   return (
     <div className="rounded-[12px] border border-border bg-card shadow-sm">
       <div className="flex items-center gap-2.5 px-5 pt-3.5">
@@ -206,6 +238,9 @@ export function ServiceItemStream({
         <span className="rounded-full bg-secondary px-2 text-[11px] font-[600] leading-[18px] text-muted-foreground tabular-nums">
           {items.length}
         </span>
+        {/* 全部同一状态时在这里说一次，行里就不再重复——参考 `skin.js:101`「计数在表头出现一次、
+            行里不重复」。这是把状态列清空成灰点的前提：信息没有丢，只是搬到了更该在的位置 */}
+        {allDelivered && <span className="text-[11px] text-muted-foreground/70">全部已交付</span>}
         {/* 标题区只留选择器：目录名已在选择器里显示，再写一遍「本年度 · 3-办案」
             是同一信息说两遍；「本年度」由下方 note 的服务期范围表达更准确 */}
 
@@ -259,7 +294,9 @@ export function ServiceItemStream({
       ) : (
         <table className="mt-1 w-full table-fixed border-collapse text-[13px]">
           <thead>
-            <tr className="text-[11px] text-muted-foreground/70">
+            {/* 表头下线 `border-border` 比行间线 `border-border/60` 重一档：
+                参考 table.chron 的做法（表头 .16 黑、行间 .08 黑），层次靠线的两档，不靠底色 */}
+            <tr className="border-b border-border text-[11px] text-muted-foreground/70">
               <th className="w-[116px] px-5 py-2 text-left font-[600] tracking-[0.03em]">日期</th>
               <th className="w-[68px] py-2 text-left font-[600] tracking-[0.03em]">类型</th>
               <th className="py-2 text-left font-[600] tracking-[0.03em]">事项</th>

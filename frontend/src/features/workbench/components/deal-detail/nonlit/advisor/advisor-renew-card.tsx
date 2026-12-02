@@ -12,17 +12,22 @@
  * 由律师自己决定。
  */
 
-import { ArrowRight, ShieldCheck, Sparkles } from 'lucide-react'
+import { ArrowRight, ShieldCheck } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
 import { Card } from '../../ui'
 import type { RenewSuggestion, RenewVerdict } from './advisor-domain'
 
-const VERDICT_TONE: Record<RenewVerdict, { box: string; text: string; label: string }> = {
-  renew: { box: 'border-status-green/40 bg-status-green-bg/60', text: 'text-status-green', label: '原价续签' },
-  renegotiate: { box: 'border-status-yellow/40 bg-status-yellow-bg/60', text: 'text-status-yellow', label: '调价续签' },
-  hold: { box: 'border-border bg-secondary/60', text: 'text-secondary-foreground', label: '暂缓续签' },
+const VERDICT_TONE: Record<RenewVerdict, { box: string; bar: string; text: string; label: string }> = {
+  renew: { box: 'border-status-green/40 bg-status-green-bg/60', bar: 'border-l-status-green', text: 'text-status-green', label: '原价续签' },
+  renegotiate: {
+    box: 'border-status-yellow/40 bg-status-yellow-bg/60',
+    bar: 'border-l-status-yellow',
+    text: 'text-status-yellow',
+    label: '调价续签',
+  },
+  hold: { box: 'border-border bg-secondary/60', bar: 'border-l-border', text: 'text-secondary-foreground', label: '暂缓续签' },
 }
 
 export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion | null }) {
@@ -59,10 +64,12 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
         </span>
       </div>
 
-      {/* 两条检测信号（值全部来自真实合同与真实事项） */}
-      <div className="mt-2.5 grid grid-cols-2 gap-1.5 max-[820px]:grid-cols-1">
+      {/* 三条检测信号（值全部来自真实合同与真实事项）。原来写死 `grid-cols-2` 而信号恒为
+          3 条 → 第三格独占左半边、右边留一个空洞，看着像少画了一格。改成三列，
+          格与格之间只留一条竖线，不再每格套一个近白的小盒子。 */}
+      <div className="mt-2.5 grid grid-cols-3 divide-x divide-border max-[900px]:grid-cols-1 max-[900px]:divide-x-0 max-[900px]:divide-y">
         {suggestion.signals.map((sig) => (
-          <div key={sig.key} className="rounded-[8px] border border-border-light bg-background px-2.5 py-1.5">
+          <div key={sig.key} className="min-w-0 px-3 py-0.5 first:pl-0 last:pr-0">
             <div className="flex items-baseline gap-2">
               <span className="text-[10px] text-muted-foreground">{sig.label}</span>
               <span
@@ -85,11 +92,13 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
         ))}
       </div>
 
-      {/* 结论 */}
-      <div className={cn('mt-2.5 rounded-[9px] border px-3 py-2', tone.box)}>
+      {/* 结论：只留左侧一道 2px 竖条，不铺整块底色。
+          原来这里是半个卡宽的浅绿面（`bg-status-green-bg/60` + 绿边 + 绿字三层绿），
+          一屏里最抢眼的一块却说着一件"还没有发生"的建议。字号也顺带提上来——
+          11.5px 比下面服务事项表的 13px 还小，最该被读的一句反而最小。 */}
+      <div className={cn('mt-3 border-l-2 pl-2.5', tone.bar)}>
         <div className="flex items-baseline gap-2">
-          <Sparkles className={cn('size-3 flex-none', tone.text)} />
-          <span className={cn('text-[11.5px] font-[620] leading-[1.6]', tone.text)}>{suggestion.headline}</span>
+          <span className={cn('text-[12.5px] font-[650] leading-[1.6]', tone.text)}>{suggestion.headline}</span>
           {suggestion.suggestedFee != null ? (
             <span className="ml-auto flex-none text-[11px] tabular-nums text-secondary-foreground">
               建议报价 {suggestion.suggestedFee.toLocaleString('zh-CN')} 元
@@ -98,7 +107,7 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
         </div>
         <ul className="mt-1.5 flex flex-col gap-[3px]">
           {suggestion.actions.map((a) => (
-            <li key={a} className="flex items-start gap-1.5 text-[10.5px] leading-[1.6] text-secondary-foreground">
+            <li key={a} className="flex items-start gap-1.5 text-[11.5px] leading-[1.6] text-secondary-foreground">
               <ArrowRight className="mt-[3px] size-2.5 flex-none opacity-60" />
               <span>{a}</span>
             </li>

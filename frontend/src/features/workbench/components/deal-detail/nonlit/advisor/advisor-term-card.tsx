@@ -132,19 +132,49 @@ export function AdvisorTermCard({
         </div>
 
         {bars.length > 0 ? (
-          <div className="relative flex h-[92px] items-end gap-[3px] rounded-[8px] border border-border-light bg-background px-2 pt-2 pb-0">
-            {bars.map((b) => (
-              <div key={b.month} className="group relative flex h-full min-w-0 flex-1 flex-col justify-end">
-                <div
-                  className={cn('w-full rounded-t-[2px] transition-[height] duration-500', b.count > 0 ? 'bg-foreground/45' : 'bg-border')}
-                  style={{ height: b.count > 0 ? `${b.ratio * 100}%` : '2px' }}
-                  title={`${b.month} · ${b.count} 项`}
-                />
-                <div className="mt-[2px] flex-none text-center text-[8.5px] leading-none tabular-nums text-muted-foreground">
+          <div className="mt-1.5">
+            {/* 柱状图**不套框**：原来外面是 `rounded-[8px] border bg-background`，在白卡里
+                又开一个近白面。参考 new-litigation-visualization 的 `render_bar`
+                （`charts.py:178-215`）：图只有一条基线、没有外框、没有竖轴；
+                非重音柱全部同一个中灰，只有"那根要被看见的柱"上重音——一图一处重音。 */}
+            <div className="flex h-[76px] items-end gap-[3px] border-b border-border">
+              {bars.map((b) => {
+                const isPeak = peak > 0 && b.count === peak
+                return (
+                  <div key={b.month} className="relative flex h-full min-w-0 flex-1 flex-col justify-end">
+                    {/* 峰值柱上方标数值：一张图只标这一处，其余靠基线读高度 */}
+                    {isPeak && (
+                      <span className="mb-[1px] text-center text-[9.5px] leading-none font-[650] text-secondary-foreground tabular-nums">
+                        {b.count}
+                      </span>
+                    )}
+                    <div
+                      className={cn(
+                        'w-full rounded-t-[2px] transition-[height] duration-500',
+                        isPeak ? 'bg-secondary-foreground' : b.count > 0 ? 'bg-secondary-foreground/25' : 'bg-border',
+                      )}
+                      style={{ height: b.count > 0 ? `${b.ratio * 100}%` : '2px' }}
+                      title={`${b.label} · ${b.count} 项`}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+            {/* 月份标签挪到基线之下、单独一行：原来挤在 92px 里、只有 8.5px，
+                低于参考项目的 11px 字号地板（`charts.py:23` FLOOR），实测读不出来 */}
+            <div className="mt-1 flex gap-[3px]">
+              {bars.map((b) => (
+                <span
+                  key={b.month}
+                  className={cn(
+                    'min-w-0 flex-1 text-center text-[10.5px] tabular-nums',
+                    peak > 0 && b.count === peak ? 'font-[650] text-secondary-foreground' : 'text-muted-foreground',
+                  )}
+                >
                   {b.month.slice(5)}
-                </div>
-              </div>
-            ))}
+                </span>
+              ))}
+            </div>
           </div>
         ) : (
           <div className="rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-4 text-center text-[10.5px] text-muted-foreground">

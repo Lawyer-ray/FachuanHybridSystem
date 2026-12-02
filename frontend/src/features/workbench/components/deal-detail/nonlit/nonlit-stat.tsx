@@ -31,16 +31,30 @@ export function SectionHead({
   )
 }
 
-/** 分格统计条（格子由调用方用 grid-cols-* 定；这里只管边框与底色的收口） */
+/**
+ * 分格统计条：**没有底、没有外框**，只有格与格之间的一条竖线。
+ *
+ * 原来这里是 `rounded-[10px] border border-border-light bg-secondary/30`——一个铺在
+ * 白卡上的圆角灰盒，装五组数字。而 `bg-secondary/30` 落在 `#ffffff` 上约等于
+ * `#fcfcfc`，与白卡只差 3 个 hex：既读不出"这是另一层"，又凭空多出一个框。
+ *
+ * 参考 new-litigation-visualization 的大数字排版（`charts.py:328-354` 的百点方阵图例）：
+ * 标签在上、数字在下、**全部左对齐、零底色、零边框、零分隔块**，层次只靠字号与灰阶跳档。
+ * 分隔改用一条竖线（`divide-x divide-border`）——线的分量远小于一个面。
+ */
 export function StatStrip({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={cn('grid divide-x divide-border-light overflow-hidden rounded-[10px] border border-border-light bg-secondary/30', className)}>
-      {children}
-    </div>
-  )
+  return <div className={cn('grid divide-x divide-border', className)}>{children}</div>
 }
 
-/** 单格：小标签 + 大数字，数值可带语气色 */
+/**
+ * 单格：小标签在上、大数字在下，左对齐。
+ *
+ * 字号从 14 提到 17：这五组数字是整屏最先该被读到的信息，而原来它们和白卡上
+ * 任何一行正文一样大。参考项目的比例是 `label 16 / value 46`（约 1:2.9），
+ * 我们这里 10.5 / 17 ≈ 1:1.6，是"版面里放得下的最大比例"。
+ *
+ * 语气色只上在数字上，标签一律灰——一个格子里只有一个彩色元素。
+ */
 export function StatCell({ label, value, tone }: { label: string; value: ReactNode; tone?: 'green' | 'red' | 'yellow' | 'blue' }) {
   const map = {
     green: 'text-status-green',
@@ -49,9 +63,11 @@ export function StatCell({ label, value, tone }: { label: string; value: ReactNo
     blue: 'text-status-blue',
   } as const
   return (
-    <div className="px-3 py-2 text-center">
-      <div className="text-[10px] text-muted-foreground">{label}</div>
-      <div className={cn('mt-0.5 text-[14px] font-[620] tabular-nums', tone ? map[tone] : 'text-foreground')}>{value}</div>
+    <div className="min-w-0 px-3 first:pl-0 last:pr-0">
+      <div className="truncate text-[10.5px] leading-[1.5] text-muted-foreground">{label}</div>
+      <div className={cn('mt-[3px] text-[17px] leading-[1.25] font-[650] tabular-nums', tone ? map[tone] : 'text-foreground')}>
+        {value}
+      </div>
     </div>
   )
 }
