@@ -144,6 +144,19 @@ match-demo: ## 打印「比赛专用」数据集的启动顺序
 match-demo-seed: ## 预置「比赛专用」数据（RESET=1 清库重建；仅库名以 _demo 结尾允许）
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match $(if $(RESET),--reset,)
 
+# 基线 seed 刻意不铺"终态集"（避免 6 个补充项目等干扰），但 17 步剧本仍要演终态。
+# 这 8 条命令专补那部分缺失，全部幂等、只写 *_demo 库，所以**比赛前随便重跑几次都安全**。
+match-demo-seed-extra: ## 补比赛演示的终态细节（一张网凭证/归档产物/回传核对/财务/邮箱/证据文件/案件材料/保全询价）
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_ai
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_ops
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_archive
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_verify
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_finance
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_inbox
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_casefiles
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_evidence_files
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_guarantee
+
 match-demo-backend: ## 启动比赛专用后端（$(MATCH_PORT)）
 	cd backend && $(MATCH_ENV) PORT=$(MATCH_PORT) $(MAKE) run-port
 
