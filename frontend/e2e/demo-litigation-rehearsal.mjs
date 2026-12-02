@@ -1,10 +1,10 @@
 /**
- * 诉讼线演示 · 16 步空走彩排（自动压表 + 零报错巡检）。
+ * 诉讼线演示 · 17 步空走彩排（自动压表 + 零报错巡检）。
  *
  * ═══ 这个脚本证明什么、不证明什么 ═══
- * 证明：从开场页起，**只敲空格**真能把 16 步走完，每一步都落在预期路由上，全程零
+ * 证明：从开场页起，**只敲空格**真能把 17 步走完，每一步都落在预期路由上，全程零
  * pageerror / 零 console.error / 零 4xx-5xx 业务接口报错，并给出每步的**真实机器耗时**。
- * 不证明：主持人语速能否装进 4:50 —— 机器耗时只是"翻页 + 渲染"的下限，讲解预算要靠
+ * 不证明：主持人语速能否装进 4:55 —— 机器耗时只是"翻页 + 渲染"的下限，讲解预算要靠
  * 真人彩排。所以脚本把机器耗时和现场预算并排列出来，差额是留给说话的余量，不是
  * "这一步要讲这么久"。
  *
@@ -30,7 +30,7 @@
  *   --shots   每步落一张截图到 SHOT_DIR（默认 /tmp/demo-rehearsal）
  *   --keep    不重置演示步号（默认每轮先把 sessionStorage 里的倒计时/步号清干净）
  *
- * 退出码：0 = 16 步全部落地且零报错；1 = 有步骤没走通或有报错（明细见输出）。
+ * 退出码：0 = 17 步全部落地且零报错；1 = 有步骤没走通或有报错（明细见输出）。
  */
 
 import { mkdirSync } from 'node:fs'
@@ -47,11 +47,11 @@ const KEEP_STATE = ARGS.has('--keep')
 const ENTRY = `${BASE}/demo-litigation/intro.html`
 /** 同源的静态文件：只借它的 origin 清 sessionStorage，不加载整个应用。 */
 const ORIGIN_PROBE = `${BASE}/demo-litigation/timer.js`
-const TOTAL_STEPS = 16
+const TOTAL_STEPS = 17
 /** 单步上限：超过就算"卡住"，不是"慢"。真机冷启动最慢的一步约 4s。 */
 const STEP_TIMEOUT_MS = 20_000
-/** 4:50 现场预算（秒）——与 DemoCountdownOverlay 的 290s 对齐。 */
-const SHOW_BUDGET_S = 290
+/** 4:55 现场预算（秒）——与 DemoCountdownOverlay 的 295s 对齐。 */
+const SHOW_BUDGET_S = 295
 
 const problems = []
 const timeline = []
@@ -102,7 +102,7 @@ async function main() {
 
   if (TAKE_SHOTS) mkdirSync(SHOT_DIR, { recursive: true })
 
-  note(`\n=== 诉讼线演示 16 步空走彩排 @ ${BASE} ===`)
+  note(`\n=== 诉讼线演示 17 步空走彩排 @ ${BASE} ===`)
 
   // ── 复位：借同源静态文件拿 origin，把上一轮的步号与倒计时清掉 ──
   if (!KEEP_STATE) {
@@ -130,7 +130,7 @@ async function main() {
   if (!landed) fail('第 1 步：开场页按空格/点击后都没进到第 1 步')
   if (TAKE_SHOTS) await page.screenshot({ path: `${SHOT_DIR}/01.png` })
 
-  // ── 第 2..16 步：每步都是"先读现场 → 按空格 → 等落地" ──
+  // ── 第 2..17 步：每步都是"先读现场 → 按空格 → 等落地" ──
   for (let stepNo = 2; stepNo <= TOTAL_STEPS; stepNo += 1) {
     const prevUrl = page.url()
     const started = Date.now()
@@ -154,7 +154,7 @@ async function main() {
   note('\n=== 结果 ===')
   note(`  走通步数：${okSteps}/${TOTAL_STEPS}`)
   note(`  机器耗时合计：${machineSec.toFixed(1)}s（只是翻页+渲染的下限，不含讲解）`)
-  note(`  现场预算：${SHOW_BUDGET_S}s（4:50），留给讲解的余量 ≈ ${(SHOW_BUDGET_S - machineSec).toFixed(1)}s`)
+  note(`  现场预算：${SHOW_BUDGET_S}s（4:55），留给讲解的余量 ≈ ${(SHOW_BUDGET_S - machineSec).toFixed(1)}s`)
   note(`  报错数：${problems.length}`)
   if (problems.length > 0) {
     note('\n=== 报错明细 ===')

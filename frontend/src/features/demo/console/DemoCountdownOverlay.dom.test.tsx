@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 4:50 全局悬浮倒计时 + 空格模式契约测试。
+ * 4:55 全局悬浮倒计时 + 空格模式契约测试。
  */
 
 import { fireEvent, render, screen } from '@testing-library/react'
@@ -32,9 +32,9 @@ afterEach(() => {
 })
 
 describe('DemoCountdownOverlay', () => {
-  it('默认显示 04:50 倒计时（待启动状态）', () => {
+  it('默认显示 04:55 倒计时（待启动状态）', () => {
     render(<DemoCountdownOverlay />)
-    expect(screen.getByText('04:50')).toBeTruthy()
+    expect(screen.getByText('04:55')).toBeTruthy()
     expect(screen.getByText('点击/空格开始')).toBeTruthy()
     expect(getTimerStartedAt()).toBeNull()
   })
@@ -136,9 +136,9 @@ describe('DemoCountdownOverlay', () => {
     render(<DemoCountdownOverlay />)
     fireEvent.click(screen.getByRole('button', { name: '隐藏倒计时' }))
     expect(getTimerStartedAt()).toBeNull()
-    expect(screen.getByRole('button', { name: '显示 4:50 倒计时' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '显示 4:55 倒计时' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '显示 4:50 倒计时' }))
+    fireEvent.click(screen.getByRole('button', { name: '显示 4:55 倒计时' }))
     expect(screen.getByRole('button', { name: '隐藏倒计时' })).toBeTruthy()
   })
 })

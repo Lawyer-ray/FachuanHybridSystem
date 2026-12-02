@@ -2,7 +2,7 @@
  * 全局 4 分 50 秒悬浮倒计时（固定右下角，所有页面默认出现，支持一键隐藏与空格模式）。
  *
  * 行为契约：
- * 1. 默认可见，未启动时停在 `04:50`（290s）；
+ * 1. 默认可见，未启动时停在 `04:55`（295s）；
  * 2. 任意鼠标首次点击（capture 阶段 `pointerdown`，排除倒计时自身控制按钮）自动开始倒计时；
  * 3. 开启「空格模式」（默认开启）时，敲击 `Space`（输入框外）等同于一次点击：
  *    - 倒计时未启动则立即启动；
@@ -139,7 +139,7 @@ export function DemoCountdownOverlay() {
     return () => window.clearInterval(timer)
   }, [startedAt])
 
-  // 首次鼠标点击自动启动 4:50 倒计时
+  // 首次鼠标点击自动启动 4:55 倒计时
   useEffect(() => {
     if (startedAt !== null) return
     const onPointerDown = (event: PointerEvent) => {
@@ -244,8 +244,8 @@ export function DemoCountdownOverlay() {
         <button
           type="button"
           onClick={handleToggleHidden}
-          title="显示 4:50 倒计时"
-          aria-label="显示 4:50 倒计时"
+          title="显示 4:55 倒计时"
+          aria-label="显示 4:55 倒计时"
           className={cn(
             'inline-flex items-center gap-1 rounded-full border border-border px-2 py-1 font-mono text-[11px] font-semibold tabular-nums shadow-md backdrop-blur transition-colors',
             urgent
@@ -325,7 +325,7 @@ export function DemoCountdownOverlay() {
       <button
         type="button"
         onClick={handleReset}
-        title="重置 4:50 倒计时"
+        title="重置 4:55 倒计时"
         aria-label="重置倒计时"
         className="grid size-6 place-items-center rounded-full opacity-75 hover:bg-white/15 hover:opacity-100"
       >

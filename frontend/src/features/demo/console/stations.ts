@@ -155,6 +155,15 @@ export const STATIONS: Station[] = [
     path: `/projects/${DEMO_CONTRACT_ID}?demoSection=archive`,
     kind: 'scene',
   },
+  {
+    id: 'mcp',
+    label: '⑩ MCP 工具面',
+    caption: '454 个 MCP 工具一份常驻共享 · 任何 agent 配一条连接就能用（不读源码）',
+    cue: '全部能力已经开放成 454 个 MCP 工具，任何 AI agent 配一条连接就能调用，不需要读我们的代码。',
+    seconds: 15,
+    path: null,
+    kind: 'scene',
+  },
 ]
 
 /** 16 步可执行脚本（单屏镜像下按空格一步步推进，优先切入真实产品页面） */
@@ -321,9 +330,20 @@ export const DEMO_STEPS: DemoStep[] = [
     seconds: 14,
     subview: 'final-pdf',
   },
-  // 收尾
+  // ⑦b MCP 工具面（收尾的倒数第二页：一句话讲完「454 个工具、零学习成本」）
   {
     stepNo: 16,
+    id: 'outro-mcp-surface',
+    stationId: 'mcp',
+    title: '454 个 MCP 工具：任何 agent 零学习成本调用',
+    cue: '数一下：454 个工具，一份常驻进程共享，任何 agent 配一条连接即可调用；现场可以用 make mcp-verify 核。',
+    action: 'reveal',
+    seconds: 15,
+    subview: 'surface',
+  },
+  // 收尾
+  {
+    stepNo: 17,
     id: 'outro-open-source',
     stationId: 'outro',
     title: '收尾 · 开源成果与复现入口',

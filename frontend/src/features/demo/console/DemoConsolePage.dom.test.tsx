@@ -34,11 +34,14 @@ describe('DemoConsolePage：9 站全部能正常渲染', () => {
     expect(screen.getByText(/民 事 起 诉 状/)).toBeTruthy()
   })
 
-  it('⑤ 证据回源：行级锚点帧渲染出原件与页码', () => {
+  it('⑤ 证据回源：锚点帧渲染出原件与页码，且口径与产品真实能力一致（块级，不是「只到页级」）', () => {
     render(<DemoConsolePage />)
     goTo('⑤ 证据回源')
     expect(screen.getByText(/原件 · 第 \d+ 页/)).toBeTruthy()
-    expect(screen.getByText(/行级锚点是本次演示/)).toBeTruthy()
+    // 产品已到块级：双击右栏正文 → 回原页 + 框出对应块（SegmentRow.tsx 的双击定位）
+    expect(screen.getAllByText(/双击右栏正文的那一行/).length).toBeGreaterThan(0)
+    // 旧口径「产品当前只到页级」是低估，不能再出现
+    expect(screen.queryByText(/只到页级/)).toBeNull()
   })
 
   it('⑥ 回传验真：并排对照 + 多答裁决', () => {

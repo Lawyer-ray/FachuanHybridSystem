@@ -28,7 +28,7 @@ export const CopilotDraftSeedLazy = lazy(() =>
 )
 
 
-/** 全局 4:50 悬浮倒计时：全站所有页面右下角常驻（可隐藏 + 空格模式） */
+/** 全局 4:55 悬浮倒计时：全站所有页面右下角常驻（可隐藏 + 空格模式） */
 export const DemoCountdownOverlayLazy = lazy(() =>
   import('./console/DemoCountdownOverlay').then((m) => ({ default: m.DemoCountdownOverlay })),
 )

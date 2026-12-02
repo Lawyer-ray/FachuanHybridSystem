@@ -1,10 +1,10 @@
 /**
- * 演示模式与 4:50 全局倒计时状态管理（纯存储层，SSR / 隐私模式全兜底）。
+ * 演示模式与 4:55 全局倒计时状态管理（纯存储层，SSR / 隐私模式全兜底）。
  *
  * 两个存储作用域刻意分开：
  * 1. `sessionStorage`：当前标签页的演示模式（off / step / auto / live）与当前步号（0..19），
  *    关掉标签页即自动复位，避免隔天打开真业务页还挂着演示条；
- * 2. `localStorage`：4:50 倒计时起点、隐藏状态、空格模式开关——跨静态开场页（intro.html）、
+ * 2. `localStorage`：4:55 倒计时起点、隐藏状态、空格模式开关——跨静态开场页（intro.html）、
  *    控制台、真业务页、收尾页（open-source.html）与多标签页无缝同步。
  */
 
@@ -13,7 +13,7 @@ export type DemoMode = 'off' | 'step' | 'auto' | 'live'
 const DEMO_MODE_KEY = 'fachuan.demo'
 const DEMO_STEP_KEY = 'fachuan.demo.step'
 
-export const DEMO_COUNTDOWN_SECONDS = 290 // 4 分 50 秒
+export const DEMO_COUNTDOWN_SECONDS = 295 // 4 分 55 秒
 export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
 export const TIMER_HIDDEN_KEY = 'fachuan.demo.timer.hidden'
 export const TIMER_SPACE_MODE_KEY = 'fachuan.demo.timer.spaceMode'

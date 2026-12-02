@@ -196,7 +196,7 @@ function ConsoleInner() {
     return () => window.clearTimeout(timer)
   }, [autoPlay, executeStep, stepIdx])
 
-  // 监听来自全局 4:50 倒计时组件的「空格推进」事件
+  // 监听来自全局 4:55 倒计时组件的「空格推进」事件
   useEffect(() => {
     const onSpaceAdvance = () => goNext()
     window.addEventListener(DEMO_SPACE_ADVANCE_EVENT, onSpaceAdvance)

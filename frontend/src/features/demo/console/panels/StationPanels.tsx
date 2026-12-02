@@ -22,6 +22,7 @@ import { VerifySideBySide } from '../frames/VerifySideBySide'
 import { OaSiteMock } from '../mocks/OaSiteMock'
 import { CourtPreviewMock } from '../mocks/CourtPreviewMock'
 import { ArchiveBody, DeliveryBody, RunFallbackBanner, SectionTitle } from './LateStationPanels'
+import { McpSurfacePanel } from './McpSurfacePanel'
 
 const PACK = HS_YJ_PACK
 
@@ -76,11 +77,12 @@ export function StationBody(props: StationBodyProps) {
   if (id === 'project' || id === 'oa') return <ProjectBody {...props} />
   if (id === 'drafting') return <AiDraftingStage />
   if (id === 'backoffice') return <BackofficeBody contractId={props.ctx?.contract_id ?? 1} />
-  if (id === 'evidence') return <EvidenceBody />
+  if (id === 'evidence') return <EvidenceBody ctx={props.ctx} />
   if (id === 'verify') return <VerifyBody {...props} />
   if (id === 'court') return <CourtBody />
   if (id === 'delivery') return <DeliveryBody {...props} />
   if (id === 'archive') return <ArchiveBody {...props} />
+  if (id === 'mcp') return <McpSurfacePanel />
   return null
 }
 
@@ -241,13 +243,30 @@ function BackofficeBody({ contractId }: { contractId: number }) {
   )
 }
 
-function EvidenceBody() {
+function EvidenceBody({ ctx }: { ctx?: DemoContext }) {
+  const packId = ctx?.pack_message_id
   return (
-    <SourceAnchor
-      anchors={PACK.evidence.anchors}
-      itemName={PACK.evidence.items.find((i) => i.no === PACK.evidence.anchors[0]?.itemNo)?.name ?? ''}
-      purpose={PACK.evidence.items.find((i) => i.no === PACK.evidence.anchors[0]?.itemNo)?.purpose ?? ''}
-    />
+    <div className="flex flex-col gap-3">
+      <SourceAnchor
+        anchors={PACK.evidence.anchors}
+        itemName={PACK.evidence.items.find((i) => i.no === PACK.evidence.anchors[0]?.itemNo)?.name ?? ''}
+        purpose={PACK.evidence.items.find((i) => i.no === PACK.evidence.anchors[0]?.itemNo)?.purpose ?? ''}
+      />
+      {/* 这一帧只是「这句话落在原件哪一行」的展示；真页面里同一件事走的是右栏正文的双击
+          （`SegmentRow.tsx:176`）→ 回原页并框出对应块。两句口径必须同源，否则现场
+          说的和点的不是同一件事。 */}
+      <div className="flex items-center justify-between gap-3 rounded-[10px] border border-border bg-card px-4 py-2.5 text-[12px] text-muted-foreground">
+        <span>真页面里更直接：双击右栏正文的那一行，就回到原件那一页并框出对应块（产品到块级，不做印刷行号）。</span>
+        {packId ? (
+          <a
+            href={`/material-prep/${packId}?demoAnchor=evidence&demoPage=33`}
+            className="inline-flex shrink-0 items-center gap-1 font-medium text-foreground underline underline-offset-4"
+          >
+            在真阅读器里双击定位 <ExternalLink className="size-3" />
+          </a>
+        ) : null}
+      </div>
+    </div>
   )
 }
 

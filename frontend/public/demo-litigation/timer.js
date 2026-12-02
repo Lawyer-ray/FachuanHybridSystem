@@ -1,12 +1,12 @@
 /**
- * 静态开场/收尾页共用的 4:50 右下角悬浮倒计时脚本。
+ * 静态开场/收尾页共用的 4:55 右下角悬浮倒计时脚本。
  * 与 React 端 DemoCountdownOverlay 共享完全一致的 localStorage 键：
  *   - fachuan.demo.timer.startedAt
  *   - fachuan.demo.timer.hidden
  *   - fachuan.demo.timer.spaceMode
  */
 ;(function () {
-  var TOTAL = 290
+  var TOTAL = 295
   var KEY_START = 'fachuan.demo.timer.startedAt'
   var KEY_HIDDEN = 'fachuan.demo.timer.hidden'
   var KEY_SPACE = 'fachuan.demo.timer.spaceMode'
@@ -116,7 +116,7 @@
       ';opacity:' +
       (spaceOn ? '1' : '0.45') +
       '">空格</button>' +
-      '<button type="button" data-act="reset" title="重置 4:50" style="cursor:pointer;border:none;background:transparent;color:' +
+      '<button type="button" data-act="reset" title="重置 4:55" style="cursor:pointer;border:none;background:transparent;color:' +
       fg +
       ';opacity:.75;font-size:12px">↺</button>' +
       '<button type="button" data-act="hide" title="隐藏" style="cursor:pointer;border:none;background:transparent;color:' +
