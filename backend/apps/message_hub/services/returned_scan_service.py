@@ -368,7 +368,7 @@ def _contract_name(contract_id: int) -> str:
     """取项目名（文件名里要带）。取不到返回空串：名字缺了还能落盘，报错则是白丢一次归位。"""
     from apps.contracts.models import Contract
 
-    row = Contract.objects.filter(id=contract_id).values("name").first()
+    row: Mapping[str, Any] | None = Contract.objects.filter(id=contract_id).values("name").first()
     return str((row or {}).get("name") or "")
 
 
@@ -1323,8 +1323,16 @@ class ReturnedScanService:
             inbox_message=msg,
             status=ReturnedFiling.Status.NEEDS_CONFIRM,
             target_kind=match.target_kind,
-            case_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CASE else None,
-            contract_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CONTRACT else None,
+            case_id=(
+                int(match.target_id)
+                if match.target_kind == ReturnedFiling.TargetKind.CASE and match.target_id is not None
+                else None
+            ),
+            contract_id=(
+                int(match.target_id)
+                if match.target_kind == ReturnedFiling.TargetKind.CONTRACT and match.target_id is not None
+                else None
+            ),
             case_name=match.target_name[:255],
             # 已命中的目标（版本不一致那档）记录真实的命中依据；真没认出才是 none
             matched_by=match.matched_by,
@@ -1386,8 +1394,16 @@ class ReturnedScanService:
             inbox_message=msg,
             status=ReturnedFiling.Status.FILED,
             target_kind=match.target_kind,
-            case_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CASE else None,
-            contract_id=int(match.target_id) if match.target_kind == ReturnedFiling.TargetKind.CONTRACT else None,
+            case_id=(
+                int(match.target_id)
+                if match.target_kind == ReturnedFiling.TargetKind.CASE and match.target_id is not None
+                else None
+            ),
+            contract_id=(
+                int(match.target_id)
+                if match.target_kind == ReturnedFiling.TargetKind.CONTRACT and match.target_id is not None
+                else None
+            ),
             case_name=match.target_name[:255],
             matched_by=match.matched_by,
             # 存绑定根而不是某个子目录：各份文书会按材料类型落进不同子目录
