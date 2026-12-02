@@ -25,7 +25,42 @@ import type { EngineBlockRect } from '../../types'
  * 调用方已先做了「只跳页」，这里直接返回即可。
  */
 const PAGE_TOP_DELAY_MS = 260
+/** 元素还没挂上时的重试间隔（切段后页卡要等一帧才进 DOM） */
+const RETRY_DELAY_MS = 220
 const VIEWPORT_HEADROOM_RATIO = 1 / 3
+
+/**
+ * 找**真正在滚的那个祖先**。
+ *
+ * 为什么要这一层：阅读器根节点是 `fixed inset-0`，中栏页流自己 `overflow-y-auto`，
+ * 所以 `window.scrollTo()` **什么都不会发生**（window 根本不滚）。旧实现用的就是
+ * window.scrollTo，症状正是「双击引擎分歧只跳页、不落到那一行 / 看着像点了没反应」。
+ */
+function scrollableAncestor(el: HTMLElement): HTMLElement | null {
+  let node: HTMLElement | null = el.parentElement
+  while (node) {
+    const style = getComputedStyle(node)
+    if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 8) return node
+    node = node.parentElement
+  }
+  return null
+}
+
+/** 把「某页上某个块框」滚到可视区偏上位置（留 1/3 视口上下文） */
+function scrollToBox(el: HTMLElement, topY: number): void {
+  const container = scrollableAncestor(el)
+  if (container) {
+    const box = el.getBoundingClientRect()
+    const cbox = container.getBoundingClientRect()
+    const target = container.scrollTop + (box.top - cbox.top) + box.height * topY - container.clientHeight * VIEWPORT_HEADROOM_RATIO
+    container.scrollTo({ top: Math.max(0, target), behavior: 'smooth' })
+    return
+  }
+  // 兜底：没有内滚容器（例如将来改成整页滚动）时仍按窗口滚
+  const box = el.getBoundingClientRect()
+  const target = window.scrollY + box.top + box.height * topY - window.innerHeight * VIEWPORT_HEADROOM_RATIO
+  window.scrollTo({ top: Math.max(0, target), behavior: 'smooth' })
+}
 
 export function scrollToEngineRects(mi: number, page: number, rects: EngineBlockRect[]): void {
   const usable = rects.map((r) => r.rect).filter((r): r is NonNullable<typeof r> => !!r)
@@ -34,12 +69,16 @@ export function scrollToEngineRects(mi: number, page: number, rects: EngineBlock
   const topY = Math.min(...usable.map((r) => r.y))
 
   // 延后一拍：调用方通常先 scrollIntoView(页)，两次滚动立刻连发会互相打断，
-  // 最终停在页顶而不是框上。等第一次落位后再按坐标微调。
-  window.setTimeout(() => {
-    const el = document.querySelector<HTMLElement>(`[data-mi="${mi}"][data-p="${page}"]`)
-    if (!el) return
-    const box = el.getBoundingClientRect()
-    const target = window.scrollY + box.top + box.height * topY - window.innerHeight * VIEWPORT_HEADROOM_RATIO
-    window.scrollTo({ top: Math.max(0, target), behavior: 'smooth' })
-  }, PAGE_TOP_DELAY_MS)
+  // 最终停在页顶而不是框上。等第一次落位后再按坐标微调；页卡还没挂上时再来一拍。
+  const attempt = (extra: number): void => {
+    window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-mi="${mi}"][data-p="${page}"]`)
+      if (!el) {
+        if (extra === 0) attempt(1)
+        return
+      }
+      scrollToBox(el, topY)
+    }, PAGE_TOP_DELAY_MS + extra * RETRY_DELAY_MS)
+  }
+  attempt(0)
 }
