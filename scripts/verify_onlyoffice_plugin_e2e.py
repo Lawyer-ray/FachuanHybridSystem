@@ -185,8 +185,8 @@ def _loopback_download_url(raw: str) -> str | None:
     Security tab 登记过豁免；不要为了消警把它改成与常量 URL 无关的写法——那只会让这段
     代码读起来更难验证。
 
-    sink 处另有源码内抑制：`_Handler.do_POST` 里紧贴下载调用的那一行写着
-    `# codeql[py/full-ssrf]`（CodeQL 的抑制按行生效）。口径从 Security tab 挪进源码，
+    sink 处另有源码内抑制：`_Handler.do_POST` 里下载调用**那一行的行尾**写着
+    `# codeql[py/full-ssrf]`（单独占一行的写法 CodeQL 不认，见该处注释）。口径从 Security tab 挪进源码，
     是因为告警行号随代码移动、dismiss 不跟代码走——同一个 sink 已换代三次
     （#7306 → #7447 → #7459）。抑制等于让扫描对这条线永久闭嘴，所以它的保证不在扫描器
     那边，而是由两组用例买回：`test_onlyoffice_loopback_guard.py` 把白名单四道约束
@@ -294,9 +294,13 @@ class _Handler(BaseHTTPRequestHandler):
                 else:
                     # dev-only harness 豁免：target 已由 `_loopback_download_url` 收窄到回环、
                     # 且 `follow_redirects=False`。CodeQL 不认这种自定义白名单（见该函数
-                    # docstring「与 CodeQL 的关系」），故按仓库既有口径在源码内登记豁免。
-                    # codeql[py/full-ssrf]
-                    resp = httpx.get(target, timeout=60, trust_env=False, follow_redirects=False)
+                    # docstring「与 CodeQL 的关系」），故在源码内登记豁免。
+                    #
+                    # 抑制注释**必须贴在被报的那一行里**，不能单独占一行再往下：
+                    # 写成上一行时 CodeQL 不认（告警号因此换代三次 #7306 → #7447 → #7459）。
+                    resp = httpx.get(  # codeql[py/full-ssrf]
+                        target, timeout=60, trust_env=False, follow_redirects=False
+                    )
                     if resp.is_redirect:
                         print(
                             f"[callback] 拒绝跟随重定向（需人工确认是否放宽）: {resp.headers.get('location')}",

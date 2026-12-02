@@ -734,13 +734,23 @@ class ContractArchiveMixin:  # pragma: no cover
 
             try:
                 result = generate_lawyer_work_log_override(contract)
-            except ValueError as exc:
-                # 400 回的是**服务层的校验文案**（「工作日志内容为空」这一类），不是异常栈：
-                # 端点要 admin 登录后才可达，`str(ValueError)` 也只带我们自己写的那句话。
-                # CodeQL 的 `py/stack-trace-exposure` 不区分「校验文案」与「栈信息」，
-                # 故按仓库既有口径在源码内登记豁免（抑制按行生效，紧贴被报的那一行）。
-                # codeql[py/stack-trace-exposure]
-                return JsonResponse({"success": False, "error": str(exc)}, status=400)
+            except ValueError:
+                # 校验文案（「请先填写开始日期和结束日期」那几句）只留在服务端日志，
+                # 回包给一句**固定**的可操作提示。
+                #
+                # 为什么不 echo 异常本身：CodeQL 的 `py/stack-trace-exposure` 只认「异常对象 →
+                # 响应」这条流，不区分「校验文案」与「栈信息」；而源码内的 `# codeql[……]`
+                # 注释抑制在 Python 上实测**不生效**（本仓 `py/full-ssrf` 的告警号换代三次
+                # #7306 → #7447 → #7459 就是证据）。既然抑制靠不住，就按扫描器能认的那条
+                # 事实改：不要把异常带进回包。代价是文案变粗，换来的是这条流真实不存在了。
+                logger.warning("生成工作日志被拒: contract_id=%s", object_id, exc_info=True)
+                return JsonResponse(
+                    {
+                        "success": False,
+                        "error": "生成失败：请确认这是常法顾问合同，且起止日期已填、先后顺序正确",
+                    },
+                    status=400,
+                )
 
             return JsonResponse({"success": True, "content_preview": result["content_preview"]})
         except Exception:
