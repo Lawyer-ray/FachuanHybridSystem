@@ -36,15 +36,26 @@ const STATUS_RANK: string[] = [
   '当事人',
 ]
 
-/** 诉讼地位行：按地位分组并按判决书逻辑排序（原告 → 被告 → 第三人），无地位的归「当事人」 */
-export function legalStatusGroups(c: DealCase): Array<{ status: string; names: string[] }> {
-  const groups: Array<{ status: string; names: string[] }> = []
+/** 一组当事人在同一诉讼地位下的人名；`ours` 逐人带，因为同地位下可能既有我方也有对方 */
+export interface PartyGroup {
+  status: string
+  people: Array<{ name: string; ours: boolean }>
+}
+
+/**
+ * 诉讼地位行：按地位分组并按判决书逻辑排序（原告 → 被告 → 第三人），无地位的归「当事人」。
+ *
+ * 每个人的 `ours` 一路带到渲染层——「我方 / 对方」是律师看一案的第一个问题，
+ * 而「原告 / 被告」回答不了它（我方既可能当原告也可能当被告）。
+ */
+export function legalStatusGroups(c: DealCase): PartyGroup[] {
+  const groups: PartyGroup[] = []
   for (const p of c.parties) {
     if (!p.name) continue
     const status = p.status || '当事人'
     const g = groups.find((x) => x.status === status)
-    if (g) g.names.push(p.name)
-    else groups.push({ status, names: [p.name] })
+    if (g) g.people.push({ name: p.name, ours: p.ours })
+    else groups.push({ status, people: [{ name: p.name, ours: p.ours }] })
   }
   const rank = (status: string) => {
     const i = STATUS_RANK.indexOf(status)

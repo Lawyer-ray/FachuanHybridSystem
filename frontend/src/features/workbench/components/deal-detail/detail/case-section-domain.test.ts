@@ -52,18 +52,18 @@ describe('案件节', () => {
       legalStatusGroups(
         makeCase({
           parties: [
-            { status: '原告', name: '甲' },
-            { status: '被告', name: '乙' },
-            { status: '被告', name: '丙' },
-            { status: '', name: '丁' },
-            { status: '被告', name: '' },
+            { status: '原告', name: '甲', ours: true },
+            { status: '被告', name: '乙', ours: false },
+            { status: '被告', name: '丙', ours: false },
+            { status: '', name: '丁', ours: false },
+            { status: '被告', name: '', ours: false },
           ],
         }),
       ),
     ).toEqual([
-      { status: '原告', names: ['甲'] },
-      { status: '被告', names: ['乙', '丙'] },
-      { status: '当事人', names: ['丁'] },
+      { status: '原告', people: [{ name: '甲', ours: true }] },
+      { status: '被告', people: [{ name: '乙', ours: false }, { name: '丙', ours: false }] },
+      { status: '当事人', people: [{ name: '丁', ours: false }] },
     ])
   })
 
@@ -72,19 +72,19 @@ describe('案件节', () => {
       legalStatusGroups(
         makeCase({
           parties: [
-            { status: '被告', name: '乙' },
-            { status: '第三人', name: '丙' },
-            { status: '原告', name: '甲' },
-            { status: '案外人', name: '戊' },
-            { status: '案外人', name: '己' },
+            { status: '被告', name: '乙', ours: false },
+            { status: '第三人', name: '丙', ours: false },
+            { status: '原告', name: '甲', ours: true },
+            { status: '案外人', name: '戊', ours: false },
+            { status: '案外人', name: '己', ours: false },
           ],
         }),
       ),
     ).toEqual([
-      { status: '原告', names: ['甲'] },
-      { status: '被告', names: ['乙'] },
-      { status: '第三人', names: ['丙'] },
-      { status: '案外人', names: ['戊', '己'] },
+      { status: '原告', people: [{ name: '甲', ours: true }] },
+      { status: '被告', people: [{ name: '乙', ours: false }] },
+      { status: '第三人', people: [{ name: '丙', ours: false }] },
+      { status: '案外人', people: [{ name: '戊', ours: false }, { name: '己', ours: false }] },
     ])
   })
 

@@ -346,16 +346,18 @@ export function DealDetailPage() {
                     <div
                       key={c.id}
                       className={
-                        'grid grid-cols-[40px_minmax(0,1fr)] ' +
-                        (i > 0 ? 'border-t border-border-light ' : '') +
-                        // 已结这一段整段压一档灰：一屏看下来，「翻篇的」与「还在走的」
-                        // 先靠底色分开，再靠审级名与时间轴点确认
-                        (c.done ? 'bg-secondary/70 ' : '')
+                        'grid grid-cols-[40px_minmax(0,1fr)] ' + (i > 0 ? 'border-t border-border ' : '')
                       }
                     >
                       {/* 时间轴：点 + 上下连接线（首段不画上线、末段不画下线）。
-                          点对齐段头标题的行盒中心，不按段头块中心——见 ChainDot */}
-                      <ChainDot state={c.done ? 'done' : 'cur'} size={c.done ? 10 : 13} top={i > 0} bottom={i < group.length - 1} />
+                          点对齐段头标题的行盒中心，不按段头块中心——见 ChainDot。
+                          「已结 / 在办」的区分全部落在这一列：点的大小与颜色（在办=蓝环）、
+                          段间线的轻重、以及段头标题的字号字重——**不再给整段铺底色**。
+                          一层底色看起来是「区分」，实际上是给卡里又加了一个面：
+                          卡(白) → 段(灰) → 当事人块(近白) 三层叠起来，一屏三段就是九层面，
+                          这正是「灰得累」的真正来源（参考项目 visual-style.md:30-31
+                          把灰白深浅定为自由审美而非语义，分层交给字号与线）。 */}
+                      <ChainDot state={c.done ? 'done' : 'cur'} size={c.done ? 9 : 13} top={i > 0} bottom={i < group.length - 1} />
                       <div className="min-w-0">
                         <CaseSection
                           c={c}
