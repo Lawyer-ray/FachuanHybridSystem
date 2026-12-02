@@ -102,3 +102,12 @@ export async function typeInto(
   }
   el.dispatchEvent(new Event('change', { bubbles: true }))
 }
+
+/** 敲一个键：项目里的弹窗/抽屉普遍监听 Escape（Dialog / Sheet 都挂在 document 上） */
+export function pressKey(key: string): void {
+  const target = document.activeElement ?? document.body
+  for (const type of ['keydown', 'keyup'] as const) {
+    target.dispatchEvent(new KeyboardEvent(type, { key, code: key, bubbles: true, cancelable: true }))
+  }
+  document.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }))
+}

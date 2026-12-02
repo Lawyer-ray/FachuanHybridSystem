@@ -40,7 +40,7 @@ export function ActsCapsule(props: ActsCapsuleProps) {
   const label = actNo <= 0 ? '开始演示' : running ? `演 ${actNo}/${total}…` : `下一幕 ${Math.min(actNo + 1, total)}/${total}`
 
   return (
-    <div className="fixed bottom-16 right-4 z-[115] flex max-w-[min(420px,calc(100vw-2rem))] flex-col items-end gap-1.5">
+    <div className="fixed bottom-16 right-4 z-[130] flex max-w-[min(420px,calc(100vw-2rem))] flex-col items-end gap-1.5">
       {note ? (
         <div
           className={cn(
@@ -59,7 +59,7 @@ export function ActsCapsule(props: ActsCapsuleProps) {
           type="button"
           onClick={props.onNext}
           className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-3 py-1.5 text-[12px] font-medium text-background transition-opacity hover:opacity-90"
-          title={title ? `下一幕：${title}` : '开始演示'}
+          title={title ? `下一幕：${title}（快捷键 n）` : '开始演示（快捷键 n）'}
         >
           <Play className="size-3.5" aria-hidden />
           {label}

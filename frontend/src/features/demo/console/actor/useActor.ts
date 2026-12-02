@@ -17,7 +17,7 @@ import { useNavigate } from 'react-router'
 
 import { fetchDemoContext, runDemoActionWithFallback } from '../demo-api'
 import { ACTS } from './acts'
-import { centerOf, clickElement, resolveTarget, sleep, typeInto } from './dom'
+import { centerOf, clickElement, pressKey, resolveTarget, sleep, typeInto } from './dom'
 import type { Act, ActRouteIds, ActorCursorState, Cue } from './types'
 
 export type ActorPhase = 'idle' | 'running' | 'paused' | 'done'
@@ -131,6 +131,11 @@ export function useActor() {
         await sleep(pace(cue.ms), alive)
         return
       }
+      if (cue.kind === 'press') {
+        pressKey(cue.key)
+        await sleep(pace(500), alive)
+        return
+      }
 
       const el = resolveTarget(cue.target)
       if (!el) {
@@ -201,6 +206,29 @@ export function useActor() {
     const act = ACTS[nextIdx]
     if (act) void playAct(act)
   }, [actIdx, playAct])
+
+  /**
+   * 键盘兜底：`n` = 下一幕。
+   *
+   * 为什么必须有一条键盘通路：原生 `<dialog showModal()>` 走的是浏览器 **top layer**，
+   * 任何 z-index（哪怕 9999）都压不过它——幕里一旦留下一个模态框，胶囊就点不动了
+   * （实测第 2 幕「新建项目」弹窗就是这个情形：点击超时、胶囊被遮罩吃掉）。
+   * 键盘不受 top layer 影响，所以「按了必进下一幕」这条承诺由它兜底。
+   * 在输入框里打字时不触发（否则用户打 n 就跳幕了）。
+   */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'n' && e.key !== 'N') return
+      const el = document.activeElement
+      const typing =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el as HTMLElement)?.isContentEditable
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return
+      e.preventDefault()
+      next()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [next])
 
   const restart = useCallback(() => {
     tokenRef.current += 1

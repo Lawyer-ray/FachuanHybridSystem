@@ -34,6 +34,8 @@ export type Cue =
   | { kind: 'call'; action: DemoRunAction; note: string }
   /** 把某个区域滚到视野中间（讲「机器人说了什么」之前必备） */
   | { kind: 'scroll'; target: CueTarget; note: string }
+  /** 敲一个键（Escape 关弹窗：演完一幕要留给下一幕一个干净的页面） */
+  | { kind: 'press'; key: string; note: string }
 
 export interface Act {
   /** 幕号（1 起，显示成 3/9） */

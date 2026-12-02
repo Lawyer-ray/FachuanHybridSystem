@@ -45,6 +45,7 @@ export const ACTS: Act[] = [
       { kind: 'wait', ms: 1600, note: '当事人已回填；其中一位命中利冲（红标）' },
       { kind: 'click', target: { text: '新建项目' }, note: '把材料变成项目（写一句话即可）', settle: 1500 },
       { kind: 'wait', ms: 1800, note: '自动拆当事人与案由，当场跑利冲，全绿才放行' },
+      { kind: 'press', key: 'Escape', note: '收起弹窗，把干净页面留给下一幕' },
     ],
   },
   {
@@ -58,6 +59,7 @@ export const ACTS: Act[] = [
       { kind: 'click', target: { text: 'OA 立案' }, note: '点「OA 立案」（本页直接返回结果，不打开 OA 页面）', settle: 600 },
       { kind: 'call', action: 'oa_filing', note: '真跑 OA 立案编排（演示库返回成功与回执）' },
       { kind: 'wait', ms: 1200, note: '回执与案号回填到本项目' },
+      { kind: 'press', key: 'Escape', note: '收起办理抽屉' },
     ],
   },
   {
@@ -81,6 +83,7 @@ export const ACTS: Act[] = [
       { kind: 'click', target: { text: '办理' }, note: '打开办理抽屉', settle: 900 },
       { kind: 'click', target: { text: '一张网' }, note: '进入一张网立案面板', settle: 1500 },
       { kind: 'wait', ms: 1600, note: '严格停在预览页：提交由律师本人点，机器不代点' },
+      { kind: 'press', key: 'Escape', note: '收起一张网面板（不代点提交）' },
     ],
   },
   {
@@ -105,6 +108,7 @@ export const ACTS: Act[] = [
       { kind: 'wait', ms: 1600, note: '扫描动画：纸质卷宗 OCR 识别归类 → 逐项落到清单位置' },
       { kind: 'click', target: { text: '生成' }, note: '点「生成归档文件夹」→ 真跑 docx→PDF', settle: 1800 },
       { kind: 'wait', ms: 2600, note: '出 5-Final 合订卷宗，可直接下载给客户看' },
+      { kind: 'press', key: 'Escape', note: '收起归档工作台' },
     ],
   },
   {
@@ -116,6 +120,7 @@ export const ACTS: Act[] = [
       { kind: 'wait', ms: 1200, note: '首页机器人：财产保全 45 天后到期' },
       { kind: 'scroll', target: { text: '续封' }, note: '机器人已自动生成《续封申请书》（含法院联系人）' },
       { kind: 'click', target: { text: '续封' }, note: '打开续封申请书给评委看', settle: 1600 },
+      { kind: 'press', key: 'Escape', note: '收起续封面板' },
     ],
   },
   {
