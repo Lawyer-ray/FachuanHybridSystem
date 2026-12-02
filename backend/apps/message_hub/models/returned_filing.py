@@ -56,6 +56,7 @@ class ReturnedFiling(models.Model):
         TARGET_NOT_FOUND = "target_not_found", "认不出案件或项目"
         AMBIGUOUS_TARGET = "ambiguous_target", "多个候选，等你指定"
         VERSION_DRIFT = "version_drift", "盖章件与卷宗版本不一致"
+
     inbox_message = models.ForeignKey(
         "message_hub.InboxMessage",
         on_delete=models.CASCADE,
