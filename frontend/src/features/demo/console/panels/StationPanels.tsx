@@ -49,7 +49,7 @@ export function SkipCard({ station }: { station: Station }) {
         </span>
         <div className="mt-4 text-[24px] font-bold tracking-tight text-foreground">{station.caption}</div>
         <p className="mt-2 text-[13px] text-muted-foreground">
-          按空格或「下一步」立即进入下一业务现场
+          按回车或「下一步」立即进入下一业务现场
         </p>
         <div className="mt-8 grid grid-cols-6 gap-2">
           {milestones.map((m, idx) => (

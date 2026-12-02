@@ -18,10 +18,10 @@ import { useDemoPace } from './use-demo-pace'
  * `actor/ActsCapsule` 那条胶囊（见 `mergedIntoActor`），右下角那一簇就只剩胶囊本身；
  * 速度旋钮贴在胶囊正下方（胶囊 `bottom-16`，这里 `bottom-4`），视觉上仍是同一簇。
  *
- * 键盘：空格与 ←→ 是推进演示的全局快捷键（本文件的 window keydown、DemoCuebar 各有一条）。
- * 这组按钮必须是一块「键盘孤岛」：焦点在组内时把这三个键的冒泡截断，否则主持人按空格
+ * 键盘：回车与 ←→ 是推进演示的全局快捷键（回车在 DemoCountdownOverlay，←→ 在 DemoCuebar）。
+ * 这组按钮必须是一块「键盘孤岛」：焦点在组内时把方向键的冒泡截断，否则主持人按 ←→
  * 确认档位会顺手把演示推进一步；更糟的是全局那条还会 `preventDefault()`，把按钮自己的
- * 空格点击吃掉——现场表现为「档没切，反而前进了一幕」。本文件的空格监听另有
+ * 点击吃掉——现场表现为「档没切，反而前进了一幕」。
  * `isInsidePaceSwitch` 早退兜底；←→ 那条监听在 DemoCuebar 里，只能靠截断。
  */
 export function DemoPaceSwitch() {
@@ -32,7 +32,7 @@ export function DemoPaceSwitch() {
       aria-label="演示速度"
       data-demo-pace-root="1"
       onKeyDown={(event) => {
-        if (event.key === ' ' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.stopPropagation()
         }
       }}

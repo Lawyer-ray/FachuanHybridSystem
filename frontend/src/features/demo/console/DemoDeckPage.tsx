@@ -54,7 +54,7 @@ const PAGES: readonly DeckPage[] = [
   {
     no: 0,
     title: '开场页 · 静默登录',
-    cue: '自动登录并读取本案实时 ID；点击或敲空格进入第 1 页。',
+    cue: '自动登录并读取本案实时 ID；按回车进入第 1 页。',
     path: '/demo-litigation/intro.html',
     seconds: 5,
     kind: 'page',

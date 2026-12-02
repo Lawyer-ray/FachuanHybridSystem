@@ -4,7 +4,7 @@
  * 两个存储作用域刻意分开：
  * 1. `sessionStorage`：当前标签页的演示模式（off / step / auto / live）与当前步号（0..19），
  *    关掉标签页即自动复位，避免隔天打开真业务页还挂着演示条；
- * 2. `localStorage`：4:55 倒计时起点、隐藏状态、空格模式开关——跨静态开场页（intro.html）、
+ * 2. `localStorage`：4:55 倒计时起点、隐藏状态、演示速度档位——跨静态开场页（intro.html）、
  *    控制台、真业务页、收尾页（open-source.html）与多标签页无缝同步。
  */
 
@@ -16,7 +16,6 @@ const DEMO_STEP_KEY = 'fachuan.demo.step'
 export const DEMO_COUNTDOWN_SECONDS = 295 // 4 分 55 秒
 export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
 export const TIMER_HIDDEN_KEY = 'fachuan.demo.timer.hidden'
-export const TIMER_SPACE_MODE_KEY = 'fachuan.demo.timer.spaceMode'
 
 /**
  * 「当前是不是跑在演示栈上」——按**端口**判断，因为演示栈和 dev 栈是同一个前端产物，
@@ -161,25 +160,6 @@ export function setTimerHidden(hidden: boolean): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(TIMER_HIDDEN_KEY, hidden ? '1' : '0')
-    notifyStateChange()
-  } catch {
-    // 忽略存储异常
-  }
-}
-
-export function isSpaceModeEnabled(): boolean {
-  if (typeof window === 'undefined') return true
-  try {
-    return window.localStorage.getItem(TIMER_SPACE_MODE_KEY) !== '0'
-  } catch {
-    return true
-  }
-}
-
-export function setSpaceModeEnabled(enabled: boolean): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(TIMER_SPACE_MODE_KEY, enabled ? '1' : '0')
     notifyStateChange()
   } catch {
     // 忽略存储异常

@@ -279,7 +279,7 @@ export function OaSiteMock({ site, stages, log, caseNumber, running, done }: OaS
               </li>
             ) : null}
             {!running && !done ? (
-              <li className="text-slate-400">待命中 · 点击上方「派 BOT 去 OA 立案」或按空格立即执行。</li>
+              <li className="text-slate-400">待命中 · 点击上方「派 BOT 去 OA 立案」或按回车立即执行。</li>
             ) : null}
           </ul>
         </div>

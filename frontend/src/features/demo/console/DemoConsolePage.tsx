@@ -154,7 +154,11 @@ function ConsoleInner() {
       const clamped = Math.max(0, Math.min(DEMO_STEPS.length - 1, targetIdx))
       const step = DEMO_STEPS[clamped]
       if (!step) return
-      if (!ctxReady) {
+      // 只有「要拼真实 id 的路由」才需要等上下文；纯控制台的步骤（subview / reveal /
+      // run / 指向 /demo/litigation 的帧）不依赖它，照常推进——否则单测与离线彩排
+      // 会在没有后端的情况下寸步难行。
+      const needsIds = step.action === 'goto' && Boolean(step.routeTemplate?.includes('{'))
+      if (needsIds && !ctxReady) {
         pendingStepRef.current = clamped
         return
       }

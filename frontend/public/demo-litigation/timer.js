@@ -41,18 +41,6 @@
       localStorage.setItem(KEY_HIDDEN, v ? '1' : '0')
     } catch (_) {}
   }
-  function isSpaceOn() {
-    try {
-      return localStorage.getItem(KEY_SPACE) !== '0'
-    } catch (_) {
-      return true
-    }
-  }
-  function setSpaceOn(v) {
-    try {
-      localStorage.setItem(KEY_SPACE, v ? '1' : '0')
-    } catch (_) {}
-  }
   function fmt(sec) {
     var neg = sec < 0
     var a = Math.abs(sec)
@@ -74,7 +62,6 @@
     var urgent = rem <= 10
     var warn = rem <= 30 && rem > 10
     var hidden = isHidden()
-    var spaceOn = isSpaceOn()
 
     var bg = urgent ? '#dc2626' : warn ? '#fef3c7' : 'rgba(17,24,39,0.94)'
     var fg = urgent ? '#ffffff' : warn ? '#111827' : '#ffffff'
@@ -94,7 +81,7 @@
       return
     }
 
-    var status = started === null ? '点击/空格开始' : rem < 0 ? '已超时' : '倒计时'
+    var status = started === null ? '按回车开始' : rem < 0 ? '已超时' : '倒计时'
     root.innerHTML =
       '<div style="display:flex;align-items:center;gap:8px;border:1px solid ' +
       border +
@@ -109,13 +96,6 @@
       '<span style="font-family:system-ui,-apple-system,sans-serif;font-size:10px;opacity:.7">' +
       status +
       '</span>' +
-      '<button type="button" data-act="space" style="cursor:pointer;border:none;border-radius:999px;padding:2px 8px;font:500 10px/1.4 system-ui,sans-serif;background:' +
-      (spaceOn ? 'rgba(255,255,255,0.22)' : 'transparent') +
-      ';color:' +
-      fg +
-      ';opacity:' +
-      (spaceOn ? '1' : '0.45') +
-      '">空格</button>' +
       '<button type="button" data-act="reset" title="重置 4:55" style="cursor:pointer;border:none;background:transparent;color:' +
       fg +
       ';opacity:.75;font-size:12px">↺</button>' +
@@ -132,7 +112,6 @@
     var act = btn.getAttribute('data-act')
     if (act === 'hide') setHidden(true)
     else if (act === 'show') setHidden(false)
-    else if (act === 'space') setSpaceOn(!isSpaceOn())
     else if (act === 'reset') {
       try {
         localStorage.removeItem(KEY_START)
@@ -154,10 +133,10 @@
   /**
    * 回车是现场唯一要记的键：第一次回车 = 开倒计时并进入第 1 幕；
    * 之后在应用内每按一次回车就推进一幕（那条逻辑在 DemoCountdownOverlay 里）。
-   * 空格保留为备用键（可在悬浮条上关掉），但不再是必须的。
+   * 空格已彻底删除，不再参与演示推进。
    */
   function isAdvanceKey(e) {
-    return e.key === 'Enter' || ((e.code === 'Space' || e.key === ' ') && isSpaceOn())
+    return e.key === 'Enter'
   }
 
   window.addEventListener('keydown', function (e) {

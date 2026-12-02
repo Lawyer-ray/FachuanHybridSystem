@@ -195,7 +195,7 @@ export function StationTrack({
       </ol>
 
       <p className="border-t border-border/70 px-3 py-2 text-[9.5px] leading-relaxed text-muted-foreground">
-        空格 / → 下一步 · ← 上一步 · A 自动 · L 展厅 · Esc 回单步
+        回车 / → 下一步 · ← 上一步 · A 自动 · L 展厅 · Esc 回单步
       </p>
     </aside>
   )
