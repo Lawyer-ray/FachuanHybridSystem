@@ -112,10 +112,13 @@ function returnedFiling(over: Partial<ReturnedFiling> & { inbox_message_id: numb
   return {
     id: 1,
     status: 'needs_confirm',
+    target_kind: 'case',
     status_label: '待归位',
     case_id: null,
     case_name: '',
     matched_by: 'none',
+    review_reason: '',
+    version_findings: [],
     folder_path: '',
     files: [],
     segments: [],
@@ -167,7 +170,7 @@ describe('MessageContent：待归位回传件的「指定案件并归位」', ()
       returnedFiling: returnedFiling({
         inbox_message_id: 31,
         status: 'needs_confirm',
-        candidates: [{ case_id: 3, name: '某案', reason: '当事人命中', score: 0.6 }],
+        candidates: [{ target_kind: 'case', case_id: 3, name: '某案', reason: '当事人命中', score: 0.6 }],
       }),
     })
     expect(await screen.findByRole('button', { name: /指定案件并归位/ })).toBeTruthy()

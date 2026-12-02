@@ -92,10 +92,13 @@ function filing(over: Partial<ReturnedFiling> & { inbox_message_id: number }): R
   return {
     id: 1,
     status: 'needs_confirm',
+    target_kind: 'case',
     status_label: '待归位',
     case_id: null,
     case_name: '',
     matched_by: 'none',
+    review_reason: '',
+    version_findings: [],
     folder_path: '',
     files: [],
     segments: [],
@@ -170,8 +173,8 @@ describe('InboxRowItem：归位状态徽标', () => {
         inbox_message_id: 6,
         status: 'needs_confirm',
         candidates: [
-          { case_id: 1, name: '案件A', reason: '案号命中', score: 1 },
-          { case_id: 2, name: '案件B', reason: '当事人命中', score: 0.6 },
+          { target_kind: 'case', case_id: 1, name: '案件A', reason: '案号命中', score: 1 },
+          { target_kind: 'case', case_id: 2, name: '案件B', reason: '当事人命中', score: 0.6 },
         ],
       }),
     )
