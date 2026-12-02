@@ -7,10 +7,36 @@ import { cn } from '@/lib/utils'
 import { searchCases } from '../../api'
 import type { CaseRow } from '../../types'
 import { useConfirmReturnedFiling } from '../hooks/use-inbox'
-import type { ReturnedFiling } from '../types'
+import type { ReturnedFiling, ReturnedFilingCandidate } from '../types'
+
+/** 归位目标：案件或项目（合同）。候选清单与检索结果共用这一个选中态 */
+interface PickedTarget {
+  kind: 'case' | 'contract'
+  id: number
+  name: string
+}
 
 /**
- * 「指定案件并归位」弹窗：认不出案件的回传件由律师点一个案件，按台账里的分段写进卷宗。
+ * 一条台账候选 → 可点的归位目标；点不动时返回 null。
+ *
+ * `target_kind` 缺省按 `case` 走（老台账的候选只有 `case_id`）；写成 `contract`
+ * 却没带 `contract_id` 的候选不给点——点下去只会提交一个空 id。
+ */
+function targetOf(candidate: ReturnedFilingCandidate): PickedTarget | null {
+  if (candidate.target_kind !== 'contract') {
+    return { kind: 'case', id: candidate.case_id, name: candidate.name }
+  }
+  if (candidate.contract_id == null) return null
+  return { kind: 'contract', id: candidate.contract_id, name: candidate.name }
+}
+
+/**
+ * 「指定案件或项目并归位」弹窗：认不出归位目标的回传件，由律师点一个案件或项目，
+ * 按台账里的分段写进卷宗。
+ *
+ * **先给候选、再给检索**：台账的 `candidates` 就是后台已经猜到的那几项（每项带 `reason`），
+ * 律师第一眼该看见「系统猜的是什么」，而不是面对一个空检索框从头搜一遍。
+ * 检索框保留为手动兜底：候选都不对时自己找（行为与旧版一致）。
  *
  * **为什么就地检索而不是跳去办案页选案**：认不出案件时，这封回传件还只是收件箱里的一行；
  * 跳走会把「我是在给哪封邮件选案子」的上下文丢掉，回来还要再找一遍那条消息。
@@ -23,7 +49,7 @@ import type { ReturnedFiling } from '../types'
  * 每次打开都是新实例（与 AssignModal 的 `if (!open) return null` 同效，但少一个 open 参数）。
  */
 export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling; onClose: () => void }) {
-  const [picked, setPicked] = useState<CaseRow | null>(null)
+  const [picked, setPicked] = useState<PickedTarget | null>(null)
   const confirm = useConfirmReturnedFiling()
   const search = useTypeaheadSearch<CaseRow[]>({
     queryKey: (keyword) => ['inbox-confirm-case-search', keyword],
@@ -35,17 +61,69 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
 
   const submit = () => {
     if (!picked) return
-    // 成功 toast 与台账失效都在 hook 里；这里只负责关弹窗
-    confirm.mutate({ filingId: filing.id, caseId: picked.id }, { onSuccess: onClose })
+    // 成功 toast 与台账失效都在 hook 里；这里只负责关弹窗。
+    // 案件与项目走同一个确认端点，只是入参不同（后端 `case_id` / `contract_id` 二选一）
+    confirm.mutate(
+      picked.kind === 'case'
+        ? { filingId: filing.id, caseId: picked.id }
+        : { filingId: filing.id, contractId: picked.id },
+      { onSuccess: onClose },
+    )
   }
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-[420px]">
-        <DialogTitle className="text-[15px]">指定案件并归位</DialogTitle>
+        <DialogTitle className="text-[15px]">指定案件或项目并归位</DialogTitle>
         <DialogDescription className="text-[12px] leading-relaxed text-muted-foreground">
-          这批回传件认不出属于哪个案件。选中后按已有的分段切份，写进该案卷宗。
+          这批回传件认不出属于哪个案件或项目。选中后按已有的分段切份，写进对应的卷宗。
         </DialogDescription>
+
+        {/* 系统已经猜过的目标：律师先看这几项，命中就直接点，不必自己搜 */}
+        {filing.candidates.length > 0 && (
+          <section className="space-y-1">
+            <h3 className="text-[11px] font-semibold text-muted-foreground">系统候选</h3>
+            <ul className="max-h-[160px] space-y-1 overflow-y-auto" aria-label="系统候选">
+              {filing.candidates.map((candidate, index) => {
+                const target = targetOf(candidate)
+                const active = target != null && picked?.kind === target.kind && picked.id === target.id
+                const body = (
+                  <>
+                    <span className="block truncate text-[12.5px] text-foreground" title={candidate.name}>
+                      {candidate.name}
+                    </span>
+                    {candidate.reason && (
+                      <span className="block truncate text-[10.5px] text-muted-foreground" title={candidate.reason}>
+                        {candidate.reason}
+                      </span>
+                    )}
+                  </>
+                )
+                return (
+                  <li key={`${candidate.target_kind ?? 'case'}-${candidate.case_id}-${index}`}>
+                    {target ? (
+                      <button
+                        type="button"
+                        onClick={() => setPicked(target)}
+                        className={cn(
+                          'w-full rounded-[7px] border px-2.5 py-1.5 text-left transition-colors',
+                          active ? 'border-status-blue bg-status-blue-bg' : 'border-border hover:bg-secondary/60',
+                        )}
+                      >
+                        {body}
+                      </button>
+                    ) : (
+                      // 候选自己没带目标 id：仍然列出来（律师要知道系统猜的是这个），但不能点
+                      <div className="w-full rounded-[7px] border border-border px-2.5 py-1.5 text-left opacity-60">
+                        {body}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
 
         <label className="flex items-center gap-2 rounded-[7px] border border-input bg-background px-2.5">
           <Search className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
@@ -53,7 +131,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
             value={search.keyword}
             onChange={(event) => {
               search.setKeyword(event.target.value)
-              // 关键词变了，之前选中的案件可能已经不在结果里，必须作废
+              // 关键词变了，之前选中的目标可能已经不在结果里，必须作废
               setPicked(null)
             }}
             placeholder="输入案号 / 案件名 / 当事人"
@@ -66,12 +144,12 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
         <ul className="max-h-[240px] min-h-[64px] space-y-1 overflow-y-auto" aria-label="案件检索结果">
           {cases.map((item) => {
             const caseNo = item.filing_number || item.case_numbers[0]?.number || ''
-            const active = picked?.id === item.id
+            const active = picked?.kind === 'case' && picked.id === item.id
             return (
               <li key={item.id}>
                 <button
                   type="button"
-                  onClick={() => setPicked(item)}
+                  onClick={() => setPicked({ kind: 'case', id: item.id, name: item.name })}
                   className={cn(
                     'w-full rounded-[7px] border px-2.5 py-1.5 text-left transition-colors',
                     active ? 'border-status-blue bg-status-blue-bg' : 'border-border hover:bg-secondary/60',

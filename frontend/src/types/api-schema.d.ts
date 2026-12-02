@@ -7784,11 +7784,14 @@ export interface paths {
         put?: never;
         /**
          * Confirm Returned Filing
-         * @description 人工指定案件，把这批回传件归档进该案卷宗（**同步执行**）。
+         * @description 人工指定**案件或项目（委托合同）**，把这批回传件归档进对应卷宗（**同步执行**）。
          *
-         *     同步而不是入队：律师点的就是「放进这个案子」，落到哪个目录要立刻看得见。用的是台账里
-         *     存的分段页区间，不再重跑分段——重跑会让结果与队列里看到的不一致。
+         *     同步而不是入队：律师点的就是「放进这个案子 / 项目」，落到哪个目录要立刻看得见。
+         *     用的是台账里存的分段页区间，不再重跑分段——重跑会让结果与队列里看到的不一致。
          *     台账按 ``inbox_message`` 的来源判权限（请求人必须是来源的拥有者）。
+         *
+         *     ``case_id`` 与 ``contract_id`` 二选一：非诉专项（发律师函、法律顾问）在库里只有
+         *     ``contracts_contract``、没有对应案件，只收案件入参的旧契约永远无法把这类回传件归位。
          */
         post: operations["apps_message_hub_api_inbox_api_confirm_returned_filing"];
         delete?: never;
@@ -20900,7 +20903,7 @@ export interface components {
              *
              *     5.  **命名示例**：
              *         *   输入文件标题为“交纳诉讼费用通知书”，当事人为“王开心”与“汪猪猪” -> `交纳诉讼费用通知书（王开心与汪猪猪案件）_20251113收` # noqa: E501
-             *         *   输入文件标题为“民事判决书”，当事人为“广州市西山咀百货有限公司”诉“佛山市浦满贸易有限公司、梁伟龙、张俊萱” -> `民事判决书（广州市西山咀百货有限公司与佛山市浦满贸易有限公司、梁伟龙、张俊萱案件）_20251111收` # noqa: E501
+             *         *   输入文件标题为“民事判决书”，当事人为“甲公司”诉“乙公司、张某、李某” -> `民事判决书（甲公司与乙公司、张某、李某案件）_20251111收` # noqa: E501
              *
              *     6.  **输出要求**：
              *         *   请严格按照上述规则生成一个唯一的文件名。
@@ -24346,11 +24349,24 @@ export interface components {
         };
         /**
          * ReturnedFilingCandidateOut
-         * @description 一条认案候选（人工确认时按它点）。
+         * @description 一条归位目标候选（人工确认时按它点）。
+         *
+         *     ``target_kind`` 决定该看 ``case_id`` 还是 ``contract_id``：库里「案件」与「委托合同
+         *     （项目）」是两张表，非诉专项（如发律师函）只有合同、没有案件。前端不得假定两者同表。
          */
         ReturnedFilingCandidateOut: {
-            /** Case Id */
+            /**
+             * Target Kind
+             * @default case
+             */
+            target_kind: string;
+            /**
+             * Case Id
+             * @default 0
+             */
             case_id: number;
+            /** Contract Id */
+            contract_id?: number | null;
             /** Name */
             name: string;
             /** Reason */
@@ -24389,8 +24405,15 @@ export interface components {
             status: string;
             /** Status Label */
             status_label: string;
+            /**
+             * Target Kind
+             * @default
+             */
+            target_kind: string;
             /** Case Id */
             case_id?: number | null;
+            /** Contract Id */
+            contract_id?: number | null;
             /**
              * Case Name
              * @default
@@ -24401,6 +24424,18 @@ export interface components {
              * @default
              */
             matched_by: string;
+            /**
+             * Review Reason
+             * @default
+             */
+            review_reason: string;
+            /**
+             * Version Findings
+             * @default []
+             */
+            version_findings: {
+                [key: string]: unknown;
+            }[];
             /**
              * Folder Path
              * @default
@@ -24447,11 +24482,16 @@ export interface components {
         };
         /**
          * ReturnedFilingConfirmIn
-         * @description 人工确认归位：指定这批回传件属于哪个案件。
+         * @description 人工确认归位：指定这批回传件属于哪个案件或哪个项目（委托合同）。
+         *
+         *     ``case_id`` 与 ``contract_id`` **必须且只能给一个**：两者都缺省就不知道往哪落盘，
+         *     同时给则无法判定以谁为准。校验在 service 层（API 层只负责装配入参）。
          */
         ReturnedFilingConfirmIn: {
             /** Case Id */
-            case_id: number;
+            case_id?: number | null;
+            /** Contract Id */
+            contract_id?: number | null;
         };
         /**
          * FolderBrowseEntryOut

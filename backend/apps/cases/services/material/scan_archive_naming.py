@@ -84,12 +84,21 @@ LAWYER_CONTRACT_SUBDIR_DEFAULT = "1-合同"
 #:
 #: 判据只看文书名，不看 `segment_type`：授权委托书、所函的 segment_type 同样是
 #: 「委托材料」，但它们确实是立案时要交的材料，必须留在 `3-委托材料`。
+#: 因此「委托」本身不能当特征词（那会把授权委托书一起拽出立案材料），只收
+#: 合同 / 告知书这类完整名词。
 LAWYER_DOC_KEYWORDS: tuple[str, ...] = (
     "代理合同",
     "委托合同",
     "委托协议",
     "法律服务合同",
     "民商事合同",
+    # 律所自有档案的第二族叫法：卷宗里的既有文件叫《专项合同》，客户盖章回传的
+    # 签章件抬头写「专项法律顾问聘用合同」——这两个名字里没有「代理 / 委托」，
+    # 只收上面那几个词就会掉进兜底目录。
+    "聘用合同",
+    "顾问合同",
+    "专项合同",
+    "法律顾问",
     "风险告知书",
     "收费告知",
     "委托须知",
@@ -109,6 +118,43 @@ SUBDIR_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("service_address", "delivery_address", "送达地址"), ("送达地址",)),
     (("refund", "退费"), ("退费",)),
 )
+
+# ── 合同卷宗（回传件）的分支 ────────────────────────────────────────
+#
+# 回传件要按段落到**合同**卷宗时，只有三个固定分支：`1-律师资料/1-合同`、`2-客户资料`、
+# `3-办案`。
+#
+# 与案件卷宗的 `_target_subdir`（`message_hub/services/returned_scan_service.py`）的区别：
+# 那边在「立案材料」目录树里做限深 3 层的**关键词搜索**、返回一个相对路径，因为它要适配
+# `二审/1-答辩材料/1-授权委托材料` 这种多层模板；这边只回答「该进哪个分支」，不碰文件系统——
+# 返回分支关键字，目录名与是否补建由调用方决定（换模板改了序号也照样命中）。
+# 两边的文书名→类别判据也不同：那边按「委托 / 答辩 / 证据」分立案材料，这边按
+# 「律所自有档案 / 委托人主体材料 / 办案过程材料」三分。
+
+#: 律所自有档案的分支：`<根>/1-律师资料/1-合同`（章节名与 `LAWYER_ZONE_KEYWORD` 同源）
+CONTRACT_LAWYER_SUBDIR_KEYWORDS: tuple[str, ...] = (LAWYER_ZONE_KEYWORD, LAWYER_CONTRACT_SUBDIR_KEYWORD)
+#: 委托人主体材料的分支
+CONTRACT_CUSTOMER_SUBDIR_KEYWORDS: tuple[str, ...] = ("客户资料",)
+#: 办案过程材料的分支（兜底）
+CONTRACT_CASE_SUBDIR_KEYWORDS: tuple[str, ...] = ("办案",)
+
+#: 合同卷宗里归「客户资料」的**文书名**特征（委托人的身份 / 主体资格证明）
+CUSTOMER_DOC_KEYWORDS: tuple[str, ...] = ("身份证明", "主体信息", "身份材料", "营业执照")
+
+
+def contract_subdir_keyword(label: str) -> tuple[str, ...]:
+    """文书名 → 合同卷宗子目录关键字（按顺序命中即止）。纯函数，可直接单测。
+
+    律所自有档案优先：合同附件里提到「身份证明」也不能把合同本身挪去客户资料。
+    与 ``resolve_subdir`` 一样只给关键字、不校验目录是否存在（模板节点名各家不同）。
+    """
+    if is_lawyer_material(label):
+        return CONTRACT_LAWYER_SUBDIR_KEYWORDS
+    text = _compact_name(label)
+    if any(keyword in text for keyword in CUSTOMER_DOC_KEYWORDS):
+        return CONTRACT_CUSTOMER_SUBDIR_KEYWORDS
+    return CONTRACT_CASE_SUBDIR_KEYWORDS
+
 
 _FILENAME_RE = re.compile(
     r"^(?P<ordinal>\d+)" + re.escape(ORDINAL_SEP) + r"(?P<doc_type>.+?)"
@@ -172,6 +218,29 @@ _RETAINER_DOC_ALIASES: tuple[str, ...] = (
 #: 上面那些叫法统一认成卷宗里的写法
 _RETAINER_DOC_CANONICAL = "民商事合同"
 
+#: 同一份「专项合同」的不同叫法 → 同一个身份键。
+#:
+#: 卷宗里既有文件叫《专项合同》（`专项合同（案名）V2_20261201.docx`），客户盖章回传的
+#: 签章件抬头写「专项法律顾问聘用合同」——不归一，扫描件就认不出卷宗里那份 docx：
+#: 序号、版本、文书名三样全错，还会另起一份同名文书。
+#:
+#: 三个词都带「专项」是刻意的：只收「顾问合同 / 聘用合同」会把常年法律顾问合同、
+#: 客户公司的劳动聘用合同并进同一份文书。
+_SPECIAL_CONTRACT_DOC_ALIASES: tuple[str, ...] = (
+    "专项合同",
+    "专项法律顾问合同",
+    "专项法律顾问聘用合同",
+)
+#: 上面那些叫法统一认成卷宗里的写法
+_SPECIAL_CONTRACT_DOC_CANONICAL = "专项合同"
+
+#: 同义叫法归一的查表顺序：**按组命中即止**，所以「专项代理合同」先被
+#: `_RETAINER_DOC_ALIASES` 认成《民商事合同》，不会被后面的专项合同组抢走。
+_DOC_TYPE_ALIAS_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (_RETAINER_DOC_ALIASES, _RETAINER_DOC_CANONICAL),
+    (_SPECIAL_CONTRACT_DOC_ALIASES, _SPECIAL_CONTRACT_DOC_CANONICAL),
+)
+
 #: 拆解侧名字里纯粹来自 `sanitize_upload_filename` 的填充符：`/`、`（`、`·`、空格
 #: 都被换成了 `_`。卷宗里的文书名不用这个字符，落盘前抹掉（「诉讼_仲裁_案件专项
 #: 代理合同」→「诉讼仲裁案件专项代理合同」）。
@@ -183,9 +252,9 @@ def canonical_doc_type(doc_type: str) -> str:
     text = _nfkc(doc_type).replace(" ", "")
     for token in _GENERIC_DOC_TYPE_TOKENS:
         text = text.replace(token, "")
-    for alias in _RETAINER_DOC_ALIASES:
-        if alias in text:
-            return _RETAINER_DOC_CANONICAL
+    for aliases, canonical in _DOC_TYPE_ALIAS_GROUPS:
+        if any(alias in text for alias in aliases):
+            return canonical
     return text
 
 

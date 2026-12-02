@@ -196,6 +196,38 @@ class CaseMaterialArchiveService:
             )
 
         case = self._load_case(case_id)
+        return self.archive_to_bound_folder(
+            folder_path=folder_path,
+            owner_name=str(case.name or ""),
+            items=items,
+            date=date,
+            write_duplicates=write_duplicates,
+            write_notice=write_notice,
+        )
+
+    def archive_to_bound_folder(
+        self,
+        *,
+        folder_path: str,
+        owner_name: str,
+        items: Sequence[ArchiveItem],
+        date: str,
+        write_duplicates: bool = False,
+        write_notice: bool = True,
+    ) -> ArchiveResult:
+        """把 `items` 写进**任意已绑定的卷宗根**（案件与合同项目共用这一份落盘实现）。
+
+        ## 为什么从 `archive()` 里抽出来
+
+        非诉专项（如发律师函）只有委托合同、没有案件，但客户盖章寄回的材料要落的目录形状
+        与案件卷宗完全一样（`1-律师资料/1-合同`、`2-客户资料`、`3-办案`）。再写第二份落盘
+        代码，等于把「不覆盖 / 副本目录 / 核对说明」三件规矩各写两遍，迟早分叉（文件头已
+        写过这条约束：「真正 `open(..., "wb")` 的只有本服务」）。
+
+        所以这里只收**已解析好的绑定根与目标名**，不碰权限、不查库：谁的绑定谁来解析
+        （案件走 `archive()`，合同由调用方拿 `FolderBindingService` 取到 `resolved_folder_path`
+        后传进来）。`owner_name` 只用于文件名里的案名/项目名。
+        """
         # resolve() 之后所有派生路径都在同一个坐标系里，`relative_to(root)` 才可靠
         root = Path(folder_path).expanduser().resolve()
         material_dir = self._locate_material_dir(root)
@@ -247,7 +279,7 @@ class CaseMaterialArchiveService:
                 material_dir=material_dir,
                 lawyer_dir=lawyer_dir,
                 subdir_names=subdir_names,
-                case_name=case.name,
+                owner_name=owner_name,
                 date=date,
                 claimed=claimed,
                 write_duplicates=write_duplicates,
@@ -271,8 +303,8 @@ class CaseMaterialArchiveService:
         notice_dir = self._notice_dir(tree_root, material_dir, [Path(item.absolute_path).parent for item in written])
         notice_path = self._write_notice(notice_dir, date=date, rows=rows, skipped=skipped) if write_notice else None
         logger.info(
-            "扫描件归档完成: case_id=%s, 目录=%s, 写入=%s, 跳过=%s",
-            case_id,
+            "扫描件归档完成: 目标=%s, 目录=%s, 写入=%s, 跳过=%s",
+            owner_name or root.name,
             material_dir,
             len(written),
             len(skipped),
@@ -296,7 +328,7 @@ class CaseMaterialArchiveService:
         material_dir: Path,
         lawyer_dir: Path | None,
         subdir_names: Sequence[str],
-        case_name: str,
+        owner_name: str,
         date: str,
         claimed: dict[Path, set[str]],
         write_duplicates: bool = False,
@@ -329,7 +361,7 @@ class CaseMaterialArchiveService:
         target = infer_target_name(
             self._known_names(target_dir, claimed),
             doc_type=item.doc_type,
-            case_name=case_name,
+            case_name=owner_name,
         )
         filename = build_archive_name(
             ordinal=target.ordinal,
@@ -337,7 +369,7 @@ class CaseMaterialArchiveService:
             # 「诉讼费用退费账户确认书」），避免同一份材料在卷宗里出现两种叫法
             # 落盘的文书名一律去掉清洗时换出来的下划线（卷宗里不用那个字符）
             doc_type=clean_doc_type(target.doc_type or item.doc_type),
-            case_name=case_name,
+            case_name=owner_name,
             version=target.version,
             # 命中同名文书时用它的版本日期（V4_20261106 的草稿 → 签章件也是
             # V4_20261106）；未命中才是新文书，用调用方给的归档日期
