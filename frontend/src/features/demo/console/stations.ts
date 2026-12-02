@@ -28,6 +28,7 @@ export type DemoRunAction =
   | 'court_inbox_sync'
   | 'court_sms_bridge'
   | 'oa_archive_submit'
+  | 'court_filing_submit'
 
 export interface Station {
   id: string

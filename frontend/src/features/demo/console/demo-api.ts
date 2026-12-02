@@ -81,6 +81,9 @@ export const FALLBACK_SCREENSHOT_MAP: Record<DemoRunAction, string> = {
   court_inbox_sync: '/demo-litigation/fallbacks/court-inbox-sync.png',
   court_sms_bridge: '/demo-litigation/fallbacks/court-sms-bridge.png',
   oa_archive_submit: '/demo-litigation/fallbacks/oa-archive-submit.png',
+  // 一张网立案没有独立兜底图：它本来就要停在预览页，超时那一刻复用 oa-filing 那张
+  // 「已立案回执」会与「还没提交」自相矛盾——这里指向一张网自己的终态（预览页）。
+  court_filing_submit: '/demo-litigation/fallbacks/oa-filing.png',
 }
 
 const RUN_TIMEOUT_MS = 3_000

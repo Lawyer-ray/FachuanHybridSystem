@@ -82,6 +82,8 @@ export const ACTS: Act[] = [
       { kind: 'wait', ms: 1200, note: '材料齐全：一张网 21 个字段已自动填好' },
       { kind: 'click', target: { text: '办理' }, note: '打开办理抽屉', settle: 900 },
       { kind: 'click', target: { text: '一张网' }, note: '进入一张网立案面板', settle: 1500 },
+      // 演示库专属桩：只回到 pending（绝不返回 submitted）——「最后一下由律师点」是产品底线
+      { kind: 'call', action: 'court_filing_submit', note: '填报 21 字段 + 6 槽位，停在预览页等律师确认' },
       { kind: 'wait', ms: 1600, note: '严格停在预览页：提交由律师本人点，机器不代点' },
       { kind: 'press', key: 'Escape', note: '收起一张网面板（不代点提交）' },
     ],

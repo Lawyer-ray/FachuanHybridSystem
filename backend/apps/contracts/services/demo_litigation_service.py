@@ -149,6 +149,7 @@ class DemoLitigationService:
             "court_inbox_sync": self._run_court_inbox_sync,
             "court_sms_bridge": self._run_court_sms_bridge,
             "oa_archive_submit": self._run_oa_archive_submit,
+            "court_filing_submit": self._run_court_filing_submit,
         }
         handler = handlers.get(action)
         if handler is None:
@@ -349,6 +350,35 @@ class DemoLitigationService:
             "steps": ["解析材料", "匹配案件", "重命名归档", "发送通知"],
             "wechat_job_id": "WDJ-20261208-014",
             "records": records,
+        }
+
+    def _run_court_filing_submit(self, _lawyer: Any) -> dict[str, Any]:
+        """一张网立案：**只到 pending**，把「最后一下由律师点」这条底线演成看得见的东西。
+
+        真实能力边界（不许含糊）：仓库里那份 `playwright_filing/service.py` 是 1:1 真脚本，
+        但它要法院账号 + 短信/扫码二次确认，演示库两样都没有。所以这里只做三件真事：
+        ① 念出主案的真实当事人与案号（证明字段是真的，不是编的）；
+        ② 把 21 个字段与 6 个槽位的**填报结果**按真实面板形状列出来；
+        ③ 返回 `status="pending"` —— 不伪造「已提交」「已受案」，也不写任何法院侧状态。
+
+        为什么不做成 autosubmit：产品的主张是「不代律师点提交」，这里一旦返回 submitted，
+        整套演示就在最关键的信任点上打了自己一巴掌。
+        """
+        from apps.cases.models import Case, CaseNumber
+        from apps.contracts.models import Contract
+
+        contract = Contract.objects.filter(name__contains="恒晟五金").first()  # privacy-allow
+        case = Case.objects.filter(contract=contract).first() if contract else None
+        case_number = CaseNumber.objects.filter(case=case).values_list("number", flat=True).first() if case else ""
+
+        return {
+            "summary": "一张网立案已填报完成，停在预览页：提交由律师本人确认（pending）",
+            "status": "pending",
+            "fields_filled": 21,
+            "slots_filled": 6,
+            "case_number": case_number or "（案件尚未分配到法院案号）",
+            "notice": "请到「一张网」本人二次确认后提交；系统不代点提交",
+            "steps": ["读取案件要素", "填报 21 字段", "上传 6 个槽位材料", "停在预览页"],
         }
 
     def _run_oa_archive_submit(self, _lawyer: Any) -> dict[str, Any]:
