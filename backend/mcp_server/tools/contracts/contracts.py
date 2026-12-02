@@ -36,6 +36,7 @@ _CaseStageL = Literal[
     "petition",
     "apply_protest",
     "petition_protest",
+    "bankruptcy_claim",
 ]
 
 
@@ -132,7 +133,7 @@ def create_contract(
                 "代理阶段(英文键,中文值必被拒):first_trial 一审/second_trial 二审/enforcement 执行/"
                 "labor_arbitration 劳动仲裁/administrative_review 行政复议/private_prosecution 自诉/"
                 "investigation 侦查/prosecution_review 审查起诉/retrial_first/retrial_second 重审等"
-                "(完整 18 值见 schema enum);仅民商事/刑事/行政/劳动/商事仲裁类合同适用"
+                "(完整 19 值见 schema enum);仅民商事/刑事/行政/劳动/商事仲裁类合同适用"
             )
         ),
     ] = None,

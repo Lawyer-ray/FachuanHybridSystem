@@ -85,7 +85,7 @@ const CIVIL_ADMIN = ['civil', 'administrative'] as const
 const CRIMINAL = ['criminal'] as const
 
 /**
- * 18 个代理阶段。`caseTypes` 对齐后端 `business_config.CASE_STAGES` 的可用集：
+ * 19 个代理阶段。`caseTypes` 对齐后端 `business_config.CASE_STAGES` 的可用集：
  * - 涉外 / 专项 / 常法**没有**任何可用阶段（传非空数组必 400）
  * - 劳动只有劳动仲裁
  */
@@ -108,6 +108,7 @@ export const STAGE_OPTIONS: readonly StageOption[] = [
   { code: 'apply_protest', label: '申请抗诉', caseTypes: CRIMINAL },
   { code: 'petition_protest', label: '申诉抗诉', caseTypes: CRIMINAL },
   { code: 'enforcement', label: '执行', caseTypes: CIVIL_ADMIN },
+  { code: 'bankruptcy_claim', label: '破产债权申报', caseTypes: CIVIL_ADMIN },
 ]
 
 /** 某类案子可选的阶段（空数组 = 这类案子不该出现阶段选择器） */

@@ -68,6 +68,11 @@ class CaseStage(models.TextChoices):
     PETITION = "petition", "申诉"
     APPLY_PROTEST = "apply_protest", "申请抗诉"
     PETITION_PROTEST = "petition_protest", "申诉抗诉"
+    # 破产（2026-12-02 补）：被告被裁定受理破产后，我方作为债权人的程序。
+    # 它既不在「审判 → 再审 → 执行」这条链上，也不与其中的某一段互斥——
+    # 破产受理后原执行程序中止、债权改为向管理人申报，所以必须是一个独立阶段，
+    # 塞进 ENFORCEMENT 会让「在执行」和「在申报债权」共用一个值。
+    BANKRUPTCY_CLAIM = "bankruptcy_claim", "破产债权申报"
 
 
 class AuthorityType(models.TextChoices):
