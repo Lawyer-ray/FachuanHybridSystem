@@ -67,6 +67,9 @@ class ArchiveSession(models.Model):
         auto_now=True,
         verbose_name="更新时间",
     )
+    # ↓↓ 执行心跳；NULL = 尚未开始执行（排队中）。口径与 FilingSession.heartbeat_at 同源，
+    # 判定逻辑见 `apps/oa_filing/services/session_heartbeat.py`。
+    heartbeat_at: Any = models.DateTimeField(null=True, blank=True, verbose_name="执行心跳", db_index=True)
 
     class Meta:
         verbose_name = "归档申请记录"

@@ -14,6 +14,7 @@ from typing import Any
 from django.apps import apps as django_apps
 
 from apps.core.infrastructure.sync_async_bridge import run_coro_sync
+from apps.oa_filing.services.session_heartbeat import heartbeat, reap_if_stale
 from apps.oa_filing.services.stamp_lookup_service import lookup_by_file_path
 
 from .oa_firm_registry import create_adapter
@@ -53,10 +54,23 @@ def _submit_session_job(
         fn(*a)
 
     try:
-        _executor.submit(_run, *args)
+        future = _executor.submit(_run, *args)
     except Exception:
         _queued_slots.release()
         raise
+    # 为什么留这个观察者：future 以前被直接丢掉，于是从 _run 里逃出来的异常（例如
+    # 落库那一步自己撞上 DB 抖动）连一行日志都没有。任务体已经自己落库，这里只补可观测。
+    future.add_done_callback(lambda fut: _log_escaped_job_error(fut, session_id, label))
+
+
+def _log_escaped_job_error(future: Any, session_id: int, label: str) -> None:
+    """记录从任务包装层逃到 Future 的异常（正常情况下不应该发生）。"""
+    if future.cancelled():
+        logger.warning("%s任务被取消: session=%s", label, session_id)
+        return
+    exc = future.exception()
+    if exc is not None:
+        logger.error("%s任务逃逸异常（已不再上抛）: session=%s, error=%r", label, session_id, exc, exc_info=exc)
 
 
 def _friendly_error_message(exc: Exception) -> str:
@@ -74,6 +88,40 @@ def _friendly_error_message(exc: Exception) -> str:
     if "connection refused" in raw or "connectionreset" in raw:
         return "OA 服务器拒绝连接，请检查 VPN 是否已连接或 OA 系统是否正在维护"
     return str(exc)
+
+
+#: 单个 OA 会话任务的硬超时（秒）。
+#:
+#: 取值口径：正常流程的最长路径是「SSO 扫码 180s + 建卷表单 + 上传合同附件」，
+#: 实测几分钟；30 分钟只是**病态挂死**的安全网（等一个永远不会来的选择器、
+#: TCP 半开）。不设它时挂死的 await 会把共享池的 2 个 worker 永久占走，
+#: 之后所有 OA 动作都只剩「排队已满」——比任务失败更糟。
+_JOB_MAX_SECONDS = 1800
+
+
+def _mark_session(session_model: Any, session_id: int, status: Any, *, error_message: str | None = None) -> None:
+    """写终态。必须显式给 `updated_at`：`auto_now` 不服管 `QuerySet.update()`。"""
+    from django.utils import timezone
+
+    fields: dict[str, Any] = {"status": status, "updated_at": timezone.now()}
+    if error_message is not None:
+        # `error_message` 是 TextField，但超时堆栈可能很长；会话行只装人话摘要
+        fields["error_message"] = error_message[:4000]
+    session_model.objects.filter(pk=session_id).update(**fields)
+
+
+def _failure_text(exc: BaseException, label: str) -> str:
+    """把任意异常（含 BaseException）变成会话里那句可读的失败原因。
+
+    `TimeoutError` 单独说：`_friendly_error_message` 会把它读成「连 OA 超时，检查 VPN」，
+    而这里超时其实是「整个任务跑了 30 分钟没结束」，两者排查方向完全不同。
+    """
+    if isinstance(exc, TimeoutError):
+        return f"{label}超过 {_JOB_MAX_SECONDS // 60} 分钟仍未结束，已主动中断；请重试（若反复卡住，先确认 OA 是否能正常打开）"
+    text = _friendly_error_message(exc).strip() if isinstance(exc, Exception) else str(exc).strip()
+    # 空消息真会发生：`asyncio.CancelledError()` 的 str() 就是空串——那正是「进程被换掉」
+    # 的典型现场，不能让用户只看到一个没有原因的红点。
+    return text or f"{label}被中断（执行线程提前退出，通常是后端进程重启），请重试"
 
 
 def _ensure_contract_access(contract_id: int, user: Any) -> None:
@@ -120,27 +168,61 @@ class ScriptExecutorService:
     # Session 查询（公共）
     # ------------------------------------------------------------------
 
-    def _get_session_with_owner_check(self, session_model: Any, session_id: int, user: Any) -> Any:
-        """按属主过滤查询会话，属主不匹配与会话不存在同样抛 DoesNotExist（安全审计 A-04）。"""
+    def _get_session_with_owner_check(
+        self, session_model: Any, session_id: int, user: Any, *, in_progress: str, failed: str
+    ) -> Any:
+        """按属主过滤查询会话，属主不匹配与会话不存在同样抛 DoesNotExist（安全审计 A-04）。
+
+        顺带做**懒判死**：`in_progress` 但心跳已冻结（进程被 reload / OOM / 硬杀）的
+        会话在这里当场置失败并带上可读原因，前端下一次轮询就能收尾，不必一直转圈。
+        判据与阈值见 `services/session_heartbeat.py`；这里只负责“读到旧会话时再看一眼”。
+        """
         qs = session_model.objects.filter(pk=session_id)
         if user is not None and not _can_view_all_sessions(user):
             qs = qs.filter(user_id=getattr(user, "id", None))
-        return qs.get()
+        session = qs.get()
+        if session.status == in_progress and reap_if_stale(
+            model=session_model,
+            session_id=session_id,
+            in_progress=in_progress,
+            failed=failed,
+        ):
+            # 只多查一次，且只在“真的判死了”的罕见路径上发生
+            session = qs.get()
+        return session
 
     def get_session(self, session_id: int, user: Any = None) -> Any:
-        from apps.oa_filing.models import FilingSession
+        from apps.oa_filing.models import FilingSession, SessionStatus
 
-        return self._get_session_with_owner_check(FilingSession, session_id, user)
+        return self._get_session_with_owner_check(
+            FilingSession,
+            session_id,
+            user,
+            in_progress=SessionStatus.IN_PROGRESS,
+            failed=SessionStatus.FAILED,
+        )
 
     def get_stamp_session(self, session_id: int, user: Any = None) -> Any:
-        from apps.oa_filing.models import StampSession
+        from apps.oa_filing.models import StampSession, StampSessionStatus
 
-        return self._get_session_with_owner_check(StampSession, session_id, user)
+        return self._get_session_with_owner_check(
+            StampSession,
+            session_id,
+            user,
+            in_progress=StampSessionStatus.IN_PROGRESS,
+            failed=StampSessionStatus.FAILED,
+        )
 
     def get_archive_session(self, session_id: int, user: Any = None) -> Any:
-        from apps.oa_filing.models import ArchiveSession
+        from apps.oa_filing.models import ArchiveSession, ArchiveSessionStatus
 
-        return self._get_session_with_owner_check(ArchiveSession, session_id, user)
+        return self._get_session_with_owner_check(
+            ArchiveSession,
+            session_id,
+            user,
+            in_progress=ArchiveSessionStatus.IN_PROGRESS,
+            failed=ArchiveSessionStatus.FAILED,
+        )
 
     # ------------------------------------------------------------------
     # 业务归属校验（安全审计 A-04）：_ensure_contract_access / _ensure_case_access
@@ -198,6 +280,61 @@ class ScriptExecutorService:
         )
         return FilingSession.objects.get(pk=session.id)
 
+    def _execute_session_job(
+        self,
+        *,
+        session_model: Any,
+        session_id: int,
+        completed: str,
+        failed: str,
+        label: str,
+        coro_factory: Any,
+    ) -> None:
+        """跑一个 OA 会话任务，全程刷心跳，并把**任何**退出路径都落到库里。
+
+        ## 为什么 `except BaseException` 而不是 `except Exception`
+
+        `asyncio.CancelledError` 在 3.8+ 继承 `BaseException`，而「事件循环被拆、协程被取消」
+        正是进程重启时最常见的死法。只捕 `Exception` 时它一路穿透：线程静默结束，
+        Future 里的异常没人看，会话永远停在 `in_progress`（2026-12-02 立案会话 112）。
+        心跳线程能复现同样的效果：任何不走 `with heartbeat` 收尾的退出都不写库，
+        所以心跳冻结后由 `services.session_heartbeat` 判死兜底。
+
+        `KeyboardInterrupt` / `SystemExit` 是真正要求停下来的信号：先落库再继续上抛，
+        既不让会话卡死，也不吞掉进程退出意图。
+
+        ## 维护约束（未变）
+
+        `coro_factory` 返回的协程链内禁止 sync ORM（须 aget/aupdate 或 sync_to_async 包裹），
+        否则运行中的事件循环会立刻抛 `SynchronousOnlyOperation`；`run_coro_sync` 返回后
+        事件循环已关闭，下面的 sync update 在普通工作线程上执行，安全。
+        """
+        with heartbeat(session_model, session_id):
+            try:
+                # 硬超时是**病态挂死**的安全网，不是 UX 手段：挂死的 await（Playwright
+                # 等一个永远不来的选择器 / TCP 半开）会把共享池的 worker 永久占走，
+                # 2 个都挂上后整条 OA 链路只剩「排队已满」。
+                run_coro_sync(coro_factory(), timeout=_JOB_MAX_SECONDS)
+            except BaseException as exc:  # 见 docstring：取消/中断也必须落库
+                _mark_session(
+                    session_model,
+                    session_id,
+                    failed,
+                    error_message=_failure_text(exc, label),
+                )
+                logger.error(
+                    "%s失败: session=%d, error=%r",
+                    label,
+                    session_id,
+                    exc,
+                    exc_info=not isinstance(exc, Exception),
+                )
+                if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    raise
+                return
+            _mark_session(session_model, session_id, completed)
+            logger.info("%s完成: session=%d", label, session_id)
+
     def _run_in_thread(
         self,
         session_id: int,
@@ -208,22 +345,14 @@ class ScriptExecutorService:
     ) -> None:
         from apps.oa_filing.models import FilingSession, SessionStatus
 
-        # 协程链已全量 async 化，无需 allow_async_unsafe（本批次已清偿）：
-        # - _dispatch_filing → adapter.execute_filing 的 ORM 全部走 aget/afirst/aiterator，
-        #   JTN 脚本只用 async Playwright/HTTP（create_browser_async），Cookie 持久化在磁盘；
-        # - run_coro_sync 返回后事件循环已关闭，下方 sync update 在普通线程池工作线程上
-        #   执行，不触发 Django 的 async 上下文保护。
-        # 维护约束：新增律所 adapter 的 execute_* 协程内禁止 sync ORM（须 aget/aupdate
-        # 或 sync_to_async 包裹），否则运行中的循环会立刻抛 SynchronousOnlyOperation。
-        try:
-            run_coro_sync(self._dispatch_filing(site_name, credential, contract_id, case_id))
-            FilingSession.objects.filter(pk=session_id).update(status=SessionStatus.COMPLETED)
-            logger.info("立案完成: session=%d", session_id)
-        except Exception as exc:
-            FilingSession.objects.filter(pk=session_id).update(
-                status=SessionStatus.FAILED, error_message=_friendly_error_message(exc)
-            )
-            logger.error("立案失败: session=%d, error=%s", session_id, exc)
+        self._execute_session_job(
+            session_model=FilingSession,
+            session_id=session_id,
+            completed=SessionStatus.COMPLETED,
+            failed=SessionStatus.FAILED,
+            label="立案",
+            coro_factory=lambda: self._dispatch_filing(site_name, credential, contract_id, case_id),
+        )
 
     async def _dispatch_filing(self, site_name: str, credential: Any, contract_id: int, case_id: int | None) -> None:
         adapter = create_adapter(site_name, str(credential.account), str(credential.password))
@@ -264,18 +393,14 @@ class ScriptExecutorService:
     def _run_stamp_in_thread(self, session_id: int, site_name: str) -> None:
         from apps.oa_filing.models import StampSession, StampSessionStatus
 
-        # 协程链已全量 async 化，无需 allow_async_unsafe：_dispatch_stamp 用 aget 预取
-        # session（含 select_related credential），adapter/脚本纯 async Playwright，链内
-        # 无 sync ORM；run_coro_sync 返回后循环已关闭，下方 sync update 安全。
-        try:
-            run_coro_sync(self._dispatch_stamp(session_id, site_name))
-            StampSession.objects.filter(pk=session_id).update(status=StampSessionStatus.COMPLETED)
-            logger.info("盖章完成: session=%d", session_id)
-        except Exception as exc:
-            StampSession.objects.filter(pk=session_id).update(
-                status=StampSessionStatus.FAILED, error_message=_friendly_error_message(exc)
-            )
-            logger.error("盖章失败: session=%d, error=%s", session_id, exc)
+        self._execute_session_job(
+            session_model=StampSession,
+            session_id=session_id,
+            completed=StampSessionStatus.COMPLETED,
+            failed=StampSessionStatus.FAILED,
+            label="盖章",
+            coro_factory=lambda: self._dispatch_stamp(session_id, site_name),
+        )
 
     async def _dispatch_stamp(self, session_id: int, site_name: str) -> None:
         from apps.oa_filing.models import StampSession
@@ -350,18 +475,14 @@ class ScriptExecutorService:
     def _run_archive_in_thread(self, session_id: int, site_name: str) -> None:
         from apps.oa_filing.models import ArchiveSession, ArchiveSessionStatus
 
-        # 协程链已全量 async 化，无需 allow_async_unsafe：_dispatch_archive 用 aget 预取
-        # session（含 select_related credential），adapter/脚本纯 async Playwright，链内
-        # 无 sync ORM；run_coro_sync 返回后循环已关闭，下方 sync update 安全。
-        try:
-            run_coro_sync(self._dispatch_archive(session_id, site_name))
-            ArchiveSession.objects.filter(pk=session_id).update(status=ArchiveSessionStatus.COMPLETED)
-            logger.info("归档完成: session=%d", session_id)
-        except Exception as exc:
-            ArchiveSession.objects.filter(pk=session_id).update(
-                status=ArchiveSessionStatus.FAILED, error_message=_friendly_error_message(exc)
-            )
-            logger.error("归档失败: session=%d, error=%s", session_id, exc)
+        self._execute_session_job(
+            session_model=ArchiveSession,
+            session_id=session_id,
+            completed=ArchiveSessionStatus.COMPLETED,
+            failed=ArchiveSessionStatus.FAILED,
+            label="归档",
+            coro_factory=lambda: self._dispatch_archive(session_id, site_name),
+        )
 
     async def _dispatch_archive(self, session_id: int, site_name: str) -> None:
         from apps.oa_filing.models import ArchiveSession

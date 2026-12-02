@@ -29,6 +29,15 @@ from apps.oa_filing.services.script_executor_service import (
 # ──────────── 工具 ────────────
 
 
+#: 会话行替身：只要求“读到就不在 in_progress”，这样不会触发懒判死分支
+#: （懒判死的真实行为由 test_session_heartbeat.py 用真实行覆盖）。
+_STATES = {"in_progress": "in_progress", "failed": "failed"}
+
+
+def _row(status: str = "completed") -> SimpleNamespace:
+    return SimpleNamespace(status=status)
+
+
 def _bridge(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None) -> dict[str, Any]:
     """替换 run_coro_sync：消费并关闭协程（避免 never-awaited 告警），可选抛错。"""
     captured: dict[str, Any] = {"coros": []}
@@ -109,12 +118,12 @@ class TestSessionOwnerCheck:
         model.objects.filter.return_value = qs
         owned_qs = MagicMock()
         qs.filter.return_value = owned_qs
-        owned_qs.get.return_value = "session-row"
+        owned_qs.get.return_value = _row()
         user = SimpleNamespace(is_superuser=False, is_admin=False, id=77)
 
-        result = svc._get_session_with_owner_check(model, 5, user)
+        result = svc._get_session_with_owner_check(model, 5, user, **_STATES)
 
-        assert result == "session-row"
+        assert result.status == "completed"
         model.objects.filter.assert_called_once_with(pk=5)
         qs.filter.assert_called_once_with(user_id=77)
 
@@ -123,12 +132,12 @@ class TestSessionOwnerCheck:
         model = MagicMock()
         qs = MagicMock()
         model.objects.filter.return_value = qs
-        qs.get.return_value = "session-row"
+        qs.get.return_value = _row()
         user = SimpleNamespace(is_superuser=True, id=1)
 
-        result = svc._get_session_with_owner_check(model, 5, user)
+        result = svc._get_session_with_owner_check(model, 5, user, **_STATES)
 
-        assert result == "session-row"
+        assert result.status == "completed"
         qs.filter.assert_not_called()
 
     def test_owner_check_none_user_skips_filter(self):
@@ -136,9 +145,9 @@ class TestSessionOwnerCheck:
         model = MagicMock()
         qs = MagicMock()
         model.objects.filter.return_value = qs
-        qs.get.return_value = "session-row"
+        qs.get.return_value = _row()
 
-        assert svc._get_session_with_owner_check(model, 5, None) == "session-row"
+        assert svc._get_session_with_owner_check(model, 5, None, **_STATES).status == "completed"
         qs.filter.assert_not_called()
 
     @pytest.mark.parametrize(
@@ -152,10 +161,10 @@ class TestSessionOwnerCheck:
     def test_get_session_helpers_delegate(self, method_name: str, model_name: str):
         svc = ScriptExecutorService()
         with patch(f"apps.oa_filing.models.{model_name}") as model:
-            model.objects.filter.return_value.get.return_value = "row"
+            model.objects.filter.return_value.get.return_value = _row()
             # admin 豁免属主过滤；常规用户的过滤路径已在 owner_check 用例覆盖
             result = getattr(svc, method_name)(9, SimpleNamespace(is_superuser=True, id=1))
-        assert result == "row"
+        assert result.status == "completed"
         model.objects.filter.assert_called_once_with(pk=9)
 
 
