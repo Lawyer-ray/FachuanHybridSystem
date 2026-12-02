@@ -237,7 +237,7 @@ export const ACTS: Act[] = [
       // StationPanels.tsx:85 直接渲染 McpSurfacePanel，450 可 `make mcp-verify` 复核
       { kind: 'wait', ms: 1800, note: '450 个 MCP 工具，一份常驻进程共享，任何 agent 配一条连接就能用' },
       // 收尾页是 public 下的静态 HTML：不匹配任何 Route，只能整页跳转（见 useActor 的 goto 分支）
-      { kind: 'goto', path: '/demo-litigation/open-source.html', note: '收尾：开源成果与复现入口' },
+      { kind: 'goto', path: '/demo-litigation/open-source.html', note: '收尾：MIT 许可、仓库地址与公众号二维码' },
     ],
   },
 ]
