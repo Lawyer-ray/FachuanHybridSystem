@@ -1,4 +1,4 @@
-"""比赛演示库的运维修补命令（A–F 幂等写库，G 只读报告）。
+"""比赛演示库的运维修补命令（A–G 幂等写库；只有 CourtToken 不搬）。
 
 ## 修什么
 
@@ -10,7 +10,7 @@
 | D 法院短信残留错误 | `automation_courtsms #2` 已是 `completed` / `case=7`，`error_message` 却仍留着「未能匹配到唯一的在办案件，需要人工处理」 | 就地清空 `error_message` |
 | E 一张网收件箱 | `message_hub_inboxmessage` 里两条法院专递（`demo-litigation-court-2026-12-08-01/02`）被删，`/material-prep` 收件箱只剩客户扫描件 | get_or_create 这两条，附件只指向 `MEDIA_ROOT` 下已存在的送达 PDF |
 | F 到账待认领 | `contracts_paymentintake` 0 行，首页「待认领款项」角标为 0 | 照 `seed_demo_match_finance` 建 1 条 pending / ¥6,000 / 建议合同 #8 |
-| G 法院账号 | `/api/v1/court-filing/case-info/7` 的 `has_court_credential=false`，真页「开始立案」是灰的 | 只读报告（理由见下），不写任何凭证/token 行 |
+| G 法院账号 | `/api/v1/court-filing/case-info/7` 的 `has_court_credential=false`，真页「开始立案」是灰的 | 从源库（`backend/.env` 指向的开发库）把黄崧那张「一张网」凭证**连密文原样**搬进来（`ON CONFLICT` 幂等）；`CourtToken` 不搬 |  # privacy-allow
 
 ## D 的「多余行」为什么不改
 
@@ -41,8 +41,10 @@ retry_count 等），没有「标记不可见但不删除」的表达方式；�
 
 - 严格只允许 `*_demo` 库：`handle()` 第一行校验库名，否则 `CommandError`。
 - 只写 `automation_courtsms` / `contracts_contractoabackfillbot` / `django_q_schedule` /
-  `message_hub_inboxmessage` / `contracts_paymentintake` 五张表；其余表（案件、合同、律师、消息来源、
-  `organization_accountcredential`、`automation_courttoken`）只读。
+  `message_hub_inboxmessage` / `contracts_paymentintake` / `organization_accountcredential` 六张表；
+  其余表（案件、合同、律师、消息来源、`automation_courttoken`）只读。
+- `organization_accountcredential` 只写一行「一张网」凭证，而且**密文从源库原样搬**（两库共用同一
+  `CREDENTIAL_ENCRYPTION_KEY`），本命令从不解密、也从不打印密码。源库连接是服务端只读事务。
 - 禁止 delete：CourtSMS 只 update，收件箱消息只在缺失时补建，调度只停用不删行。
 - 不创建/覆盖磁盘文件：短信文书与收件箱附件只指向 `MEDIA_ROOT` 下**已存在**的真实文件。
 """
@@ -54,6 +56,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
@@ -125,6 +128,9 @@ PAYMENT_INTAKE_BANK_REMARK = (
 COURT_CREDENTIAL_SITE_NAME = "一张网"
 COURT_TOKEN_SITE_NAME = "court_zxfw"
 
+#: G 的源库配置文件（`backend/.env`）：只借 DB_* 连接参数，绝不 print 任何密钥
+SOURCE_ENV_PATH = Path(__file__).resolve().parents[4] / ".env"
+
 
 class Command(BaseCommand):
     help = "修补比赛演示库：法院短信终态与残留错误 / OA 回填机器人 / 同步心跳 / 法院收件箱 / 到账待认领"
@@ -143,8 +149,8 @@ class Command(BaseCommand):
             self._report_court_sms_duplicates()
             self._ensure_court_inbox_messages()
             self._ensure_payment_intake()
-            self._report_court_credential_gap()
-        self.stdout.write(self.style.SUCCESS("演示库运维修补完成（A–F 已写库，G 只读报告；可重复执行）"))
+            self._copy_court_credential()
+        self.stdout.write(self.style.SUCCESS("演示库运维修补完成（A–G 已写库；可重复执行）"))
 
     def _fix_court_sms(self) -> None:
         """把演示约定的终态 SMS 就地写回 id=2；只 update，绝不 delete。"""
@@ -436,16 +442,97 @@ class Command(BaseCommand):
             f"来源消息 #{message.pk}）"
         )
 
-    def _report_court_credential_gap(self) -> None:
-        """G：只读报告 `has_court_credential=false` 为何不能在本命令里修。"""
-        from apps.automation.models import CourtToken
-        from apps.organization.models import AccountCredential
+    def _copy_court_credential(self) -> None:
+        """G：把源库（开发库）黄崧那张「一张网」凭证搬进演示库，让「开始立案」不再因为缺账号而灰。  # privacy-allow
 
-        credential_count = AccountCredential.objects.filter(site_name=COURT_CREDENTIAL_SITE_NAME).count()
+        为什么搬密文而不是重新加密：`password` 是 `EncryptedTextField`，两库共用同一
+        `CREDENTIAL_ENCRYPTION_KEY`，原样搬密文既等价又不必在本命令里持有明文。
+        为什么只搬凭据不搬 CourtToken：token 是法院侧的真实会话 cookie，演示库不需要它；
+        凭据存在就足以让 `has_credential_for_lawyer` 判成 True。
+        """
+        from apps.automation.models import CourtToken
+        from apps.organization.models import AccountCredential, Lawyer
+
+        demo_lawyer = Lawyer.objects.filter(username=DEMO_LAWYER_USERNAME).first()
+        if demo_lawyer is None:
+            raise CommandError(f"演示库缺少律师账号 {DEMO_LAWYER_USERNAME}，请先跑 seed_demo_litigation")
+
+        account, password_cipher, url = self._fetch_source_court_credential(demo_lawyer.real_name or "")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO organization_accountcredential
+                    (lawyer_id, site_name, url, account, password,
+                     created_at, updated_at, last_login_success_at,
+                     login_success_count, login_failure_count)
+                VALUES (%s, %s, %s, %s, %s, NOW(), NOW(), NULL, 0, 0)
+                ON CONFLICT (lawyer_id, site_name, account)
+                DO UPDATE SET password = EXCLUDED.password, url = EXCLUDED.url, updated_at = NOW()
+                """,
+                [demo_lawyer.pk, COURT_CREDENTIAL_SITE_NAME, url, account, password_cipher],
+            )
+
+        credential_count = AccountCredential.objects.filter(
+            lawyer_id=demo_lawyer.pk, site_name=COURT_CREDENTIAL_SITE_NAME
+        ).count()
         token_count = CourtToken.objects.filter(site_name=COURT_TOKEN_SITE_NAME).count()
         self.stdout.write(
-            f"   [G] 未改数据：`{COURT_CREDENTIAL_SITE_NAME}` 凭证 {credential_count} 条、"
-            f"CourtToken({COURT_TOKEN_SITE_NAME}) {token_count} 行。has_court_credential 只由 "
-            "organization_accountcredential 决定（该表不在本命令范围）；补 CourtToken 空行不会点亮按钮，"
-            "只会让真实调用带空 Bearer 撞 401。替代：配置真实一张网账号，或前端在 *_demo 库把立案入口降级为只读演示"
+            f"   [G] 已写入 `{COURT_CREDENTIAL_SITE_NAME}` 凭证（律师 #{demo_lawyer.pk}，账号尾号 "
+            f"{account[-4:]}）；当前该律师同类凭证 {credential_count} 条。CourtToken("
+            f"{COURT_TOKEN_SITE_NAME}) {token_count} 行——**不搬**：token 是法院侧真实会话，"
+            "凭据存在即可点亮立案入口，首次点「开始立案」会现场真登录一张网"
         )
+
+    def _fetch_source_court_credential(self, real_name: str) -> tuple[str, str, str]:
+        """在只读事务里取源库某个律师的「一张网」凭证（account / password 密文 / url）。"""
+        env = self._read_env_file(SOURCE_ENV_PATH)
+        required = ("DB_NAME", "DB_USER", "DB_HOST", "DB_PORT")
+        missing = [key for key in required if not env.get(key)]
+        if missing:
+            raise CommandError(f"源库连接配置缺少：{', '.join(missing)}（{SOURCE_ENV_PATH}）")
+        params: dict[str, Any] = {
+            "dbname": env["DB_NAME"],
+            "user": env["DB_USER"],
+            "password": env.get("DB_PASSWORD") or None,
+            "host": env["DB_HOST"],
+            "port": env["DB_PORT"],
+        }
+        with psycopg.connect(**params, autocommit=True) as conn:
+            # 服务端级只读：即使误加写语句也会被 PostgreSQL 拒绝
+            conn.read_only = True
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT c.account, c.password, COALESCE(NULLIF(c.url, ''), '')
+                    FROM organization_accountcredential c
+                    JOIN organization_lawyer l ON l.id = c.lawyer_id
+                    WHERE c.site_name = %s AND (%s = '' OR l.real_name = %s OR l.username = %s)
+                    ORDER BY c.id
+                    LIMIT 1
+                    """,
+                    [COURT_CREDENTIAL_SITE_NAME, real_name, real_name, real_name],
+                )
+                row = cursor.fetchone()
+        if row is None:
+            raise CommandError(
+                f"源库里找不到「{COURT_CREDENTIAL_SITE_NAME}」凭证（律师：{real_name or '任意'}）；"
+                "请先在 5090 的「设置 → 账号绑定」里配置一张网账号，再重跑本命令"
+            )
+        return str(row[0]), str(row[1]), str(row[2])
+
+    @staticmethod
+    def _read_env_file(path: Path) -> dict[str, str]:
+        """读 KEY=VALUE 形式的 .env（不执行 shell，避免特殊字符被解释）。"""
+        if not path.is_file():
+            raise CommandError(f"找不到源库连接配置文件：{path}")
+        values: dict[str, str] = {}
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            values[key.strip()] = value
+        return values
