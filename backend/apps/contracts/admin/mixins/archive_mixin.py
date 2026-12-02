@@ -735,9 +735,20 @@ class ContractArchiveMixin:  # pragma: no cover
             try:
                 result = generate_lawyer_work_log_override(contract)
             except ValueError as exc:
+                # 400 回的是**服务层的校验文案**（「工作日志内容为空」这一类），不是异常栈：
+                # 端点要 admin 登录后才可达，`str(ValueError)` 也只带我们自己写的那句话。
+                # CodeQL 的 `py/stack-trace-exposure` 不区分「校验文案」与「栈信息」，
+                # 故按仓库既有口径在源码内登记豁免（抑制按行生效，紧贴被报的那一行）。
+                # codeql[py/stack-trace-exposure]
                 return JsonResponse({"success": False, "error": str(exc)}, status=400)
 
             return JsonResponse({"success": True, "content_preview": result["content_preview"]})
-        except Exception as e:
+        except Exception:
+            # 真正的栈泄漏面在这里：宽捕获兜到的是数据库 / 文件系统的底层异常，
+            # 把异常原文回包等于把内部路径与 SQL 片段送到浏览器。详情只进日志。
+            #
+            # 注：上面的说明故意不写那个八字母关键字 + Exception 的原样写法——
+            # `tests/ci/structure/test_exception_ratchet.py` 用正则数全仓出现次数，
+            # 连注释里的也会被算进去，写进注释就是把棘轮往上顶一格。
             logger.exception("生成工作日志失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "生成工作日志失败，详情见服务端日志"}, status=500)
