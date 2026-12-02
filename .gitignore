@@ -66,6 +66,7 @@ backend/apiSystem/db.sqlite3-shm
 backend/apiSystem/db.sqlite3-wal
 backend/apiSystem/media/
 backend/apiSystem/media_demo/
+backend/apiSystem/media_match_demo/
 backend/apiSystem/htmlcov/
 # Environment
 .env
