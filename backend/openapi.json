@@ -10235,6 +10235,34 @@
         ]
       }
     },
+    "/api/v1/contracts/archive/export-rules-code": {
+      "post": {
+        "operationId": "apps_contracts_api_archive_api_export_archive_rules_code",
+        "summary": "Export Archive Rules Code",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportRulesCodeOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把学到的分类规则导出成数据文件（`_learned_rules.json`），供提交后共享。\n\n与 admin 的 `export-to-code` 同一个服务；同样是**全局 + 仅管理员**（写出的是仓内文件）。",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/{contract_id}/archive/download-item/{archive_item_code}": {
       "get": {
         "operationId": "apps_contracts_api_archive_api_download_archive_item",
@@ -10455,6 +10483,129 @@
           }
         },
         "description": "重置并重新同步案件材料到归档",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/archive/generate-doc/{archive_item_code}": {
+      "post": {
+        "operationId": "apps_contracts_api_archive_api_generate_single_archive_doc",
+        "summary": "Generate Single Archive Doc",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "archive_item_code",
+            "schema": {
+              "title": "Archive Item Code",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateSingleDocOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "单独重出某一个模板项的归档文书（admin 行内「生成」的同名动作）。",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/archive/case-material-match-map": {
+      "get": {
+        "operationId": "apps_contracts_api_archive_api_case_material_match_map",
+        "summary": "Case Material Match Map",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseMaterialMatchMapOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "案件材料 → 归档项的映射预览：同步之前先让人看清会落到哪一项。",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/archive/generate-work-log": {
+      "post": {
+        "operationId": "apps_contracts_api_archive_api_generate_work_log",
+        "summary": "Generate Work Log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateWorkLogOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "生成「律师办案工作日记」正文并落成替换词覆盖（仅常法顾问合同）。",
         "tags": [
           "归档材料管理"
         ],
@@ -46170,6 +46321,44 @@
         "title": "LearnRulesOut",
         "type": "object"
       },
+      "ExportRulesCodeOut": {
+        "description": "分类规则导出成数据文件",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "rule_count": {
+            "default": 0,
+            "title": "Rule Count",
+            "type": "integer"
+          },
+          "category_count": {
+            "default": 0,
+            "title": "Category Count",
+            "type": "integer"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          }
+        },
+        "title": "ExportRulesCodeOut",
+        "type": "object"
+      },
       "ChecklistItemOut": {
         "description": "检查清单项输出",
         "properties": {
@@ -46375,6 +46564,102 @@
           }
         },
         "title": "SyncCaseMaterialsOut",
+        "type": "object"
+      },
+      "GenerateSingleDocOut": {
+        "description": "单项生成归档文书（模板项单独重出一份）",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "template_subtype": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Subtype"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "material_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "title": "GenerateSingleDocOut",
+        "type": "object"
+      },
+      "CaseMaterialMatchMapOut": {
+        "description": "案件材料 → 归档项的映射预览（同步前先看会落到哪）",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "data": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Data",
+            "type": "object"
+          }
+        },
+        "title": "CaseMaterialMatchMapOut",
+        "type": "object"
+      },
+      "GenerateWorkLogOut": {
+        "description": "律师办案工作日记正文生成（已落成替换词覆盖）",
+        "properties": {
+          "success": {
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          },
+          "content_preview": {
+            "default": "",
+            "title": "Content Preview",
+            "type": "string"
+          },
+          "is_real": {
+            "default": false,
+            "title": "Is Real",
+            "type": "boolean"
+          }
+        },
+        "title": "GenerateWorkLogOut",
         "type": "object"
       },
       "DetectSupervisionCardOut": {

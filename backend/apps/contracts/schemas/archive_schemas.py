@@ -83,6 +83,41 @@ class ConfirmArchiveOut(Schema):
     message: str = ""
 
 
+class GenerateSingleDocOut(Schema):
+    """单项生成归档文书（模板项单独重出一份）"""
+
+    success: bool = True
+    template_subtype: str | None = None
+    filename: str | None = None
+    material_id: int | None = None
+    error: str | None = None
+
+
+class CaseMaterialMatchMapOut(Schema):
+    """案件材料 → 归档项的映射预览（同步前先看会落到哪）"""
+
+    success: bool = True
+    data: dict[str, Any] = {}
+
+
+class GenerateWorkLogOut(Schema):
+    """律师办案工作日记正文生成（已落成替换词覆盖）"""
+
+    success: bool = True
+    content_preview: str = ""
+    is_real: bool = False
+
+
+class ExportRulesCodeOut(Schema):
+    """分类规则导出成数据文件"""
+
+    success: bool = True
+    message: str = ""
+    rule_count: int = 0
+    category_count: int = 0
+    path: str | None = None
+
+
 class DetectSupervisionCardOut(Schema):
     """监督卡自动检测输出（办案质量监督卡：从合同 PDF 里找出这一页并归入归档项）
 

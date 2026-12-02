@@ -95,6 +95,62 @@ export async function syncCaseMaterials(contractId: number): Promise<ArchiveSync
     .json<ArchiveSyncResult>()
 }
 
+/** 单项生成归档文书的回执（模板项单独重出一份） */
+export interface GenerateSingleDocResult {
+  success: boolean
+  template_subtype: string | null
+  filename: string | null
+  material_id: number | null
+  error: string | null
+}
+
+/** 单独重出某一个模板项的归档文书（admin 行内「生成」的同名动作） */
+export async function generateArchiveItemDoc(
+  contractId: number,
+  itemCode: string,
+): Promise<GenerateSingleDocResult> {
+  return contractFolderApi
+    .post(`${contractId}/archive/generate-doc/${encodeURIComponent(itemCode)}`, {
+      timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS,
+    })
+    .json<GenerateSingleDocResult>()
+}
+
+/** 案件材料 → 归档项 的映射预览：同步之前先看会落到哪一项 */
+export async function getCaseMaterialMatchMap(contractId: number): Promise<Record<string, unknown>> {
+  return contractFolderApi
+    .get(`${contractId}/archive/case-material-match-map`)
+    .json<Record<string, unknown>>()
+}
+
+/** 生成「律师办案工作日记」正文（落成替换词覆盖；仅常法顾问合同） */
+export async function generateWorkLogContent(
+  contractId: number,
+): Promise<{ success: boolean; content_preview: string; is_real: boolean }> {
+  return contractFolderApi
+    .post(`${contractId}/archive/generate-work-log`, { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<{ success: boolean; content_preview: string; is_real: boolean }>()
+}
+
+/** 把学到的分类规则导出成数据文件（全局 + 仅管理员） */
+export async function exportArchiveRulesCode(): Promise<{
+  success: boolean
+  message: string
+  rule_count: number
+  category_count: number
+  path: string | null
+}> {
+  return contractFolderApi
+    .post('archive/export-rules-code', { timeout: ARCHIVE_LONG_ACTION_TIMEOUT_MS })
+    .json<{
+      success: boolean
+      message: string
+      rule_count: number
+      category_count: number
+      path: string | null
+    }>()
+}
+
 /**
  * 重置并重新同步案件材料（admin「重置并重新同步案件材料」的同名端点）。
  *

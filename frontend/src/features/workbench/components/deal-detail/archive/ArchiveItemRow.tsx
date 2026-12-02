@@ -4,7 +4,9 @@ import {
   ClipboardList,
   Download,
   Eye,
+  FileSignature,
   Loader2,
+  RefreshCw,
   ScanSearch,
   Upload,
   Zap,
@@ -35,6 +37,8 @@ export function ArchiveItemRow({
   item,
   busy,
   onDetectCard,
+  onGenerateDoc,
+  onGenerateWorkLog,
   onPickUpload,
   onPreviewMaterial,
   onRequestDeleteMaterial,
@@ -47,6 +51,10 @@ export function ArchiveItemRow({
   busy: string | null
   /** 监督卡项：从合同 PDF 里认出那一页（admin 的「检测监督卡」） */
   onDetectCard?: () => void
+  /** 模板项：单独重出这一份（admin 行内的「生成」） */
+  onGenerateDoc?: () => void
+  /** 律师办案工作日记：生成正文并落成替换词覆盖（仅常法顾问合同） */
+  onGenerateWorkLog?: () => void
   onPickUpload: (itemCode: string) => void
   onPreviewMaterial: (m: ArchiveMaterial) => void
   onRequestDeleteMaterial: (m: ArchiveMaterial) => void
@@ -116,6 +124,17 @@ export function ArchiveItemRow({
         <span className="flex flex-none items-center gap-0.5">
           {isTemplate ? (
             <>
+              {/* 工作日记的正文不是模板套出来的（要从日志/服务期生成），给它单独一个入口 */}
+              {item.template === 'lawyer_work_log' && onGenerateWorkLog && (
+                <IconButton title="生成律师办案工作日记正文（落成替换词，仅常法顾问合同）" onClick={onGenerateWorkLog}>
+                  <FileSignature className="size-[12px]" />
+                </IconButton>
+              )}
+              {onGenerateDoc && (
+                <IconButton title="单独重新生成这一份归档文书" onClick={onGenerateDoc}>
+                  <RefreshCw className="size-[12px]" />
+                </IconButton>
+              )}
               {/* 模板项还没生成文件，能「预览」的是模板的**替换词**（占位符 → 值） */}
               <IconButton title="预览替换词（看模板里的占位符会填成什么）" onClick={() => onPreviewTemplate(item)}>
                 <Eye className="size-[12px]" />

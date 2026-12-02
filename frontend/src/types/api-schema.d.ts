@@ -3884,6 +3884,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/archive/export-rules-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Archive Rules Code
+         * @description 把学到的分类规则导出成数据文件（`_learned_rules.json`），供提交后共享。
+         *
+         *     与 admin 的 `export-to-code` 同一个服务；同样是**全局 + 仅管理员**（写出的是仓内文件）。
+         */
+        post: operations["apps_contracts_api_archive_api_export_archive_rules_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contracts/{contract_id}/archive/download-item/{archive_item_code}": {
         parameters: {
             query?: never;
@@ -3998,6 +4020,66 @@ export interface paths {
          * @description 重置并重新同步案件材料到归档
          */
         post: operations["apps_contracts_api_archive_api_reset_and_resync_case_materials"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/archive/generate-doc/{archive_item_code}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Single Archive Doc
+         * @description 单独重出某一个模板项的归档文书（admin 行内「生成」的同名动作）。
+         */
+        post: operations["apps_contracts_api_archive_api_generate_single_archive_doc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/archive/case-material-match-map": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Case Material Match Map
+         * @description 案件材料 → 归档项的映射预览：同步之前先让人看清会落到哪一项。
+         */
+        get: operations["apps_contracts_api_archive_api_case_material_match_map"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/archive/generate-work-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Work Log
+         * @description 生成「律师办案工作日记」正文并落成替换词覆盖（仅常法顾问合同）。
+         */
+        post: operations["apps_contracts_api_archive_api_generate_work_log"];
         delete?: never;
         options?: never;
         head?: never;
@@ -20009,6 +20091,34 @@ export interface components {
             message: string;
         };
         /**
+         * ExportRulesCodeOut
+         * @description 分类规则导出成数据文件
+         */
+        ExportRulesCodeOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            /**
+             * Rule Count
+             * @default 0
+             */
+            rule_count: number;
+            /**
+             * Category Count
+             * @default 0
+             */
+            category_count: number;
+            /** Path */
+            path?: string | null;
+        };
+        /**
          * ChecklistItemOut
          * @description 检查清单项输出
          */
@@ -20152,6 +20262,64 @@ export interface components {
              * @default
              */
             message: string;
+        };
+        /**
+         * GenerateSingleDocOut
+         * @description 单项生成归档文书（模板项单独重出一份）
+         */
+        GenerateSingleDocOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /** Template Subtype */
+            template_subtype?: string | null;
+            /** Filename */
+            filename?: string | null;
+            /** Material Id */
+            material_id?: number | null;
+            /** Error */
+            error?: string | null;
+        };
+        /**
+         * CaseMaterialMatchMapOut
+         * @description 案件材料 → 归档项的映射预览（同步前先看会落到哪）
+         */
+        CaseMaterialMatchMapOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /**
+             * Data
+             * @default {}
+             */
+            data: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * GenerateWorkLogOut
+         * @description 律师办案工作日记正文生成（已落成替换词覆盖）
+         */
+        GenerateWorkLogOut: {
+            /**
+             * Success
+             * @default true
+             */
+            success: boolean;
+            /**
+             * Content Preview
+             * @default
+             */
+            content_preview: string;
+            /**
+             * Is Real
+             * @default false
+             */
+            is_real: boolean;
         };
         /**
          * DetectSupervisionCardOut
@@ -38938,6 +39106,26 @@ export interface operations {
             };
         };
     };
+    apps_contracts_api_archive_api_export_archive_rules_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportRulesCodeOut"];
+                };
+            };
+        };
+    };
     apps_contracts_api_archive_api_download_archive_item: {
         parameters: {
             query?: never;
@@ -39065,6 +39253,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncCaseMaterialsOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_archive_api_generate_single_archive_doc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+                archive_item_code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerateSingleDocOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_archive_api_case_material_match_map: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseMaterialMatchMapOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_archive_api_generate_work_log: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerateWorkLogOut"];
                 };
             };
         };

@@ -32,10 +32,12 @@ export function ArchiveToolbar({
   onSubmitOA,
   canSubmitOA,
   oaRunning,
+  onOpenMatchMap,
   onSyncCaseMaterials,
   onResetResync,
   onScaleA4,
   onLearnRules,
+  onExportRules,
   onOpenOA,
   onRequestClearAll,
 }: {
@@ -48,11 +50,15 @@ export function ArchiveToolbar({
   canSubmitOA: boolean
   /** OA 会话还在跑（提交中 / 轮询中）：按钮转圈并禁用，允许再点会建出第二个会话 */
   oaRunning: boolean
+  /** 同步前看映射（案件材料 → 归档项），确认后才真写 */
+  onOpenMatchMap: () => void
   onSyncCaseMaterials: () => void
   /** 重置并重新同步：清掉按案件材料同步的旧条目再整批重建（admin 同名动作） */
   onResetResync: () => void
   onScaleA4: () => void
   onLearnRules: () => void
+  /** 把学到的分类规则导出成数据文件（全局，仅管理员） */
+  onExportRules: () => void
   onOpenOA: () => void
   onRequestClearAll: () => void
 }) {
@@ -95,8 +101,11 @@ export function ArchiveToolbar({
           <DropdownMenuLabel className="text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/80">
             材料
           </DropdownMenuLabel>
+          <MenuItem running={busy === 'sync'} onClick={onOpenMatchMap}>
+            同步案件材料…（先看映射）
+          </MenuItem>
           <MenuItem running={busy === 'sync'} onClick={onSyncCaseMaterials}>
-            同步案件材料
+            直接同步案件材料
           </MenuItem>
           <MenuItem running={busy === 'reset-resync'} onClick={onResetResync}>
             重置并重新同步
@@ -110,6 +119,9 @@ export function ArchiveToolbar({
           </DropdownMenuLabel>
           <MenuItem running={busy === 'learn-rules'} onClick={onLearnRules} icon={<Sparkles className="size-3" />}>
             学习分类规则
+          </MenuItem>
+          <MenuItem running={busy === 'export-rules'} onClick={onExportRules} icon={<Sparkles className="size-3" />}>
+            导出分类规则
           </MenuItem>
           <MenuItem running={busy === 'open-oa'} onClick={onOpenOA} icon={<Globe className="size-3" />}>
             打开 OA 归档页

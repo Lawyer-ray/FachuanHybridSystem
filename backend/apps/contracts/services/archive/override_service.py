@@ -42,3 +42,40 @@ def delete_override(contract_id: int, template_subtype: str) -> int:
         template_subtype=template_subtype,
     ).delete()
     return deleted_count
+
+
+def generate_lawyer_work_log_override(contract: Any) -> dict[str, Any]:
+    """为常法顾问合同生成「律师办案工作日记」正文，并落成替换词覆盖。
+
+    admin 的 `generate-work-log-content` 与 API 端点共用这一份：
+    校验（仅常法顾问 + 起止日期齐备）→ 优先取真实 CaseLog → 没有就按日期区间生成 →
+    存成 `lawyer_work_log` 的 override（模板预览 / 生成立刻能看到）。
+
+    前置条件不满足时抛 `ValueError`，调用方按 400 报（admin 与 API 同一句话）。
+    """
+    if contract.case_type != "advisor":
+        raise ValueError("仅适用于常法顾问合同")
+    if not contract.start_date or not contract.end_date:
+        raise ValueError("请先填写开始日期和结束日期")
+    if contract.start_date > contract.end_date:
+        raise ValueError("开始日期不能晚于结束日期")
+
+    from apps.contracts.adapters.documents_placeholder_adapter import (
+        get_lawyer_work_log_content,
+        random_work_log_content,
+    )
+
+    content = ""
+    is_real = False
+    for case in contract.cases.all():
+        content = get_lawyer_work_log_content(case)
+        if content:
+            is_real = True
+            break
+    if not content:
+        content = random_work_log_content(contract.start_date, contract.end_date)
+    if not content:
+        raise ValueError("无法生成内容")
+
+    save_override(contract.id, "lawyer_work_log", {"律师工作日志内容": content})
+    return {"content_preview": content[:200], "is_real": is_real}
