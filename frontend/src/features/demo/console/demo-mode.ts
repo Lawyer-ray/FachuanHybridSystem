@@ -206,7 +206,9 @@ export function countdownState(now: number = Date.now()): { remaining: number; s
   try {
     startedAt = Number(window.localStorage.getItem(TIMER_STARTED_AT_KEY) || '0')
   } catch {
-    startedAt = 0
+    // localStorage 被禁用（隐私模式 / 站点数据清理）时保持初值 0 = 未启动。
+    // 这里**不能**再写 `startedAt = 0`：初值已是 0，赋值是原子的，catch 看不到半写状态，
+    // eslint 的 no-useless-assignment 会把它当成死赋值（v10 起是 error）。
   }
   if (!startedAt) return { remaining: DEMO_COUNTDOWN_SECONDS, started: false }
   const elapsed = Math.floor((now - startedAt) / 1000)
@@ -219,4 +221,64 @@ export function resetCountdown(now: number = Date.now()): void {
   } catch {
     // 存储禁用：记不住就算了
   }
+}
+
+/* ────────────────────────────── 演示慢放（讲解节奏） ────────────────────────────── */
+
+/**
+ * 「现场要跟着讲」这件事的唯一旋钮。
+ *
+ * 为什么必须有它：多数演示动画是按"没人看"的节奏写的（扫描回放 450ms/页 → 12 页
+ * 4.4 秒演完），而主持人这一段要讲 20-30 秒。没有慢放，观众只能看到结果闪一下，
+ * 讲稿里"它会一页一页识别"这句话没有对应画面。
+ *
+ * 为什么是**倍率**而不是给每处写死第二个常量：所有动画都以「正常速度的毫秒数」
+ * 为唯一真相（`SCAN_PAGE_MS = 450` 之类），慢放只在这一层乘一个系数。否则每加一处
+ * 动画就要记得再加一个"慢速版常量"，迟早有一处忘了改、现场快得像没演。
+ */
+export type DemoPace = 'slow' | 'normal' | 'fast'
+
+const DEMO_PACE_KEY = 'fachuan.demo.pace'
+
+/** 慢放档位 → 时长系数（`slow` = 时长 ×2）。数字越小越慢，名字按"观众视角"起 */
+export const DEMO_PACE_FACTOR: Readonly<Record<DemoPace, number>> = {
+  slow: 2,
+  normal: 1,
+  fast: 0.5,
+}
+
+export const DEMO_PACE_LABEL: Readonly<Record<DemoPace, string>> = {
+  slow: '慢放',
+  normal: '正常',
+  fast: '快',
+}
+
+/**
+ * 当前档位。演示栈默认**慢放**——现场第一件事不是点按钮，是开口讲。
+ * 非演示栈（开发/生产）默认正常，避免把真实业务的过渡动画拖慢。
+ */
+export function getDemoPace(): DemoPace {
+  if (typeof window === 'undefined') return 'normal'
+  try {
+    const raw = window.localStorage.getItem(DEMO_PACE_KEY)
+    if (raw === 'slow' || raw === 'normal' || raw === 'fast') return raw
+  } catch {
+    // 存储禁用：退回默认
+  }
+  return isDemoStack() ? 'slow' : 'normal'
+}
+
+export function setDemoPace(pace: DemoPace): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(DEMO_PACE_KEY, pace)
+    notifyStateChange()
+  } catch {
+    // 存储禁用：这一次会话内不生效，但不该炸页面
+  }
+}
+
+/** 按当前档位把「正常时长」换算成「实际时长」（动画都用它，别自己乘） */
+export function pacedMs(normalMs: number, pace: DemoPace = getDemoPace()): number {
+  return Math.round(normalMs * DEMO_PACE_FACTOR[pace])
 }
