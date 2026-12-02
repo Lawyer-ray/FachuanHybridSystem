@@ -8,6 +8,7 @@ import { LoginRoute, SocialCallbackPage } from '@/features/auth'
 import {
   DemoCollabPageLazy,
   DemoConsolePageLazy,
+  DemoDeckPageLazy,
   DemoCountdownOverlayLazy,
   DemoLivePageLazy,
   DemoPageLazy,
@@ -247,6 +248,7 @@ export function AppRouter() {
           {/* 诉讼线演示控制台：20 步单屏镜像 + 三档模式 + 4 个展示帧 + 3 个外部系统 mock。
               开场/收尾页在 public/demo-litigation/ 下（静态 HTML，不经路由）。 */}
           <Route path={ROUTES.demoLitigation} element={<DemoConsolePageLazy />} />
+          <Route path={ROUTES.demoDeck} element={<DemoDeckPageLazy />} />
           {/* 诉讼线演示自由查看入口（/demo/live 终态展厅，直达真路由 + 软闸门） */}
           <Route path={ROUTES.demoLive} element={<DemoLivePageLazy />} />
           {/* 首页 · 今日工作台（home 域含工具坞弹窗全家桶，懒加载拆出首屏包） */}

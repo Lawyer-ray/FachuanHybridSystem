@@ -40,3 +40,8 @@ export const DemoLiveGuardLazy = lazy(() =>
 
 
 export type { EvidenceItem } from './types'
+
+/** 放映单：现场按顺序翻页，不自动推进（详见组件头注释） */
+export const DemoDeckPageLazy = lazy(() =>
+  import('./console/DemoDeckPage').then((m) => ({ default: m.DemoDeckPage })),
+)
