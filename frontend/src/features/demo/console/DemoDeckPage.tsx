@@ -174,12 +174,49 @@ function deckHref(page: DeckPage, ctx: DemoContext): string {
   })
 }
 
+/**
+ * 取本案实时 ID，**取不到就自己补登录再取一次**。
+ *
+ * 为什么放映单不能依赖「先打开第 00 页」：它是现场第一个被打开的页面（主持人往往直接
+ * 把这一页钉成标签页）。而 `fetchDemoContext()` 在没有有效 token 时会**静默返回默认占位
+ * ID（1,1,1）**——于是列表里每条链接都指向不存在的材料包，点下去只会跳首页/404，看起来
+ * 就是「放映单坏了」。所以这里自愈一次：直接打演示库自动登录，把 token 写进与产品同一处
+ * 存储（localStorage 的 access/refresh），再重取一次上下文。
+ *
+ * 边界：只在拿到**占位 ID** 时自愈；已经取到真 ID 就一次网络请求都不多发。
+ * 自愈失败也不抛：页面照常渲染，并在顶部明说「未取到本案 ID」——宁可显式报错，也不给出
+ * 一组看起来正常、点下去全错的链接。
+ */
+async function loadDeckContext(): Promise<{ ctx: DemoContext; resolved: boolean }> {
+  let ctx = await fetchDemoContext()
+  const placeholder =
+    ctx.contract_id === DEFAULT_DEMO_CONTEXT.contract_id && ctx.pack_message_id === DEFAULT_DEMO_CONTEXT.pack_message_id
+  if (!placeholder) return { ctx, resolved: true }
+  try {
+    const res = await fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
+    if (res.ok) {
+      const tokens = (await res.json()) as { access?: string; refresh?: string }
+      if (tokens.access) window.localStorage.setItem('access_token', tokens.access)
+      if (tokens.refresh) window.localStorage.setItem('refresh_token', tokens.refresh)
+      ctx = await fetchDemoContext()
+    }
+  } catch {
+    /* 后端没起：保持占位上下文，由界面提示「未取到本案 ID」 */
+  }
+  const stillPlaceholder =
+    ctx.contract_id === DEFAULT_DEMO_CONTEXT.contract_id && ctx.pack_message_id === DEFAULT_DEMO_CONTEXT.pack_message_id
+  return { ctx, resolved: !stillPlaceholder }
+}
+
 export function DemoDeckPage() {
   const [ctx, setCtx] = useState<DemoContext>(DEFAULT_DEMO_CONTEXT)
+  const [resolved, setResolved] = useState(true)
   useEffect(() => {
     let alive = true
-    void fetchDemoContext().then((data) => {
-      if (alive) setCtx(data)
+    void loadDeckContext().then(({ ctx: data, resolved: ok }) => {
+      if (!alive) return
+      setCtx(data)
+      setResolved(ok)
     })
     return () => {
       alive = false
@@ -206,6 +243,16 @@ export function DemoDeckPage() {
             </span>
           </div>
         </header>
+
+        {!resolved ? (
+          <div
+            role="alert"
+            className="mb-3 rounded-[10px] border border-status-red/40 bg-status-red-bg px-3.5 py-2.5 text-[12px] text-status-red"
+          >
+            未取到本案实时 ID（演示后端可能没起，或自动登录失败）——下面的链接会指向不存在的材料包。
+            先确认 <code className="font-mono">make demo-backend</code> 在跑，再刷新本页。
+          </div>
+        ) : null}
 
         <ol className="space-y-2">
           {PAGES.map((page) => {
