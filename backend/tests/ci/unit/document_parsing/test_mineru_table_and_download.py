@@ -32,7 +32,8 @@ _PATCH_PREFIX = "apps.document_parsing.services.backends.mineru_backend"
 
 
 def _make_backend() -> MineruBackend:
-    with patch(f"{_PATCH_PREFIX}.get_sync_http_client"):
+    # MinerU 的 POST 走专用直连客户端（trust_env=False），不再是共享工厂客户端。
+    with patch(f"{_PATCH_PREFIX}._mineru_direct_client"):
         return MineruBackend(api_key="test-key")  # pragma: allowlist secret
 
 
@@ -251,7 +252,8 @@ class TestTableCaptionFallback:
 class TestDownloadResultZipRetry:
     """``_download_result_zip`` 的重试链。
 
-    设计（见源码 docstring）：奇数轮 ``trust_env=True``（走环境代理），偶数轮直连。
+    设计（见源码 docstring）：偶数轮直连，奇数轮 ``trust_env=True``（走环境代理）——
+    即**第一轮直连**、第二轮才走代理。
     结果存储 CDN 经代理隧道偶发 TLS 掐断，直连能绕过；必须经代理出网的环境则由
     奇数轮承担。两路交替保证至少各试一次。
     """
@@ -296,7 +298,11 @@ class TestDownloadResultZipRetry:
         sleep.assert_called_once_with(1), "重试间隔按第几次尝试递增（这里是第 1 次）"
 
     def test_重试轮换绕过代理(self, tmp_path: Path) -> None:
-        """奇偶轮必须交替 trust_env——两轮都走代理就绕不过那个 TLS 掐断。"""
+        """奇偶轮必须交替 trust_env，且**直连在前**。
+
+        直连在前是 2026-12-02 的教训：代理没开的机器上「奇数轮走代理」是稳定失败，
+        每个批次都要白跑一轮 + sleep(1)。必须经代理出网的环境由第二轮承担。
+        """
         backend = _make_backend()
         ok = MagicMock()
         ok.iter_bytes.return_value = [b"x"]
@@ -309,7 +315,7 @@ class TestDownloadResultZipRetry:
             backend._download_result_zip("https://example.com/result.zip", tmp_path / "r.zip")
 
         trust_env = [call.kwargs["trust_env"] for call in client_cls.call_args_list]
-        assert trust_env == [True, False], "奇数轮走环境代理，偶数轮直连"
+        assert trust_env == [False, True], "第一轮就直连（代理没开的机器上走代理必然失败），第二轮留给必须经代理的环境"
 
     def test_最后一次仍失败时把原始异常抛出去(self, tmp_path: Path) -> None:
         """最后一次不再吞异常：上层 ``_parse_result_zip`` 靠它区分下载失败与解析失败。"""

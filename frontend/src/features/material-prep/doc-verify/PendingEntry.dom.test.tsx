@@ -13,17 +13,24 @@
  * 3. 两种态都挂着稳定的 `data-testid`：它的位置会被挪，可访问名文案也会变，
  *    测试不该把锚点押在某句中文上。
  *
- * 为什么 mock `./PendingRuns` 而不是让它真跑：本文件的被测单元是「入口」，
+ * 演示直达 `?demoOpenVerify=1` 的两条边界也在这里锁（与入口的「有货才弹」是同一条口径）：
+ * 演示栈上真能弹出来，非演示栈上参数在也不弹。参数消费本身的细节（replace / 保留其它
+ * 参数 / 0 份不摘参数）见 `use-demo-open-verify.dom.test.tsx`。
+ *
+ * 为什么 mock `./PendingRuns` 而不是让它真跑：本文件的被测单元是「入口」,
  * 清单内部的口径由 `PendingRuns.dom.test.tsx` 锁。混在一起会让本文件在
  * 清单改动时跟着红，而那与入口无关。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const apiMock = vi.hoisted(() => ({ listPending: vi.fn() }))
+const demoModeMock = vi.hoisted(() => ({ isDemoStack: vi.fn(() => false) }))
 vi.mock('./api', () => ({ listPending: apiMock.listPending }))
 vi.mock('./PendingRuns', () => ({ PendingRuns: () => <div data-testid="pending-runs-stub" /> }))
+vi.mock('@/features/demo', () => ({ isDemoStack: demoModeMock.isDemoStack }))
 
 import { PendingEntry } from './PendingEntry'
 import type { VerifyRunOut } from './api'
@@ -39,23 +46,35 @@ function pendingRun(id: number): VerifyRunOut {
  * 不等的话，“加载中”（`data === undefined` → `count = 0`）与“确认 0 条”在测试里是
  * 同一个状态：用例绿着，但验的是一个还没发生的渲染。
  */
-async function renderAndSettle() {
-  const utils = renderEntry()
+async function renderAndSettle(initialEntry?: string) {
+  const utils = renderEntry(initialEntry)
   await waitFor(() => expect(apiMock.listPending).toHaveBeenCalled())
   return utils
 }
 
-function renderEntry() {
+/** 当前 URL search：入口消费 `?demoOpenVerify=1` 后会把它摘掉，要看得到这一下 */
+const searchRef: { current: string } = { current: '' }
+function SearchProbe() {
+  searchRef.current = useLocation().search
+  return null
+}
+
+/** 必带 Router：入口经 `useDemoOpenVerify` 读 / 写 search（stage、demo 参数都在 query 上） */
+function renderEntry(initialEntry = '/material-prep') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={client}>
-      <PendingEntry />
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <SearchProbe />
+        <PendingEntry />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  demoModeMock.isDemoStack.mockReturnValue(false)
   apiMock.listPending.mockResolvedValue([])
 })
 
@@ -109,6 +128,30 @@ describe('PendingEntry：0 份', () => {
     chip.removeAttribute('disabled')
     fireEvent.click(chip)
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('PendingEntry：演示栈直达 ?demoOpenVerify=1', () => {
+  it('演示栈 + 参数在 + 有货：进来就把「回传件待核对」弹窗打开，并把参数摘掉', async () => {
+    demoModeMock.isDemoStack.mockReturnValue(true)
+    apiMock.listPending.mockResolvedValue([pendingRun(4)])
+    renderEntry('/material-prep?demoOpenVerify=1')
+
+    const dialog = await screen.findByRole('dialog', { name: '回传件待核对' })
+    expect(dialog).toBeTruthy()
+    expect(screen.getByTestId('pending-runs-stub')).toBeTruthy()
+    // 摘参数（replace）：弹窗已经开着，刷新不该再弹一次
+    await waitFor(() => expect(searchRef.current).toBe(''))
+  })
+
+  it('非演示栈：参数在也不弹（顺手确认它不会替律师点开）', async () => {
+    apiMock.listPending.mockResolvedValue([pendingRun(4)])
+    renderEntry('/material-prep?demoOpenVerify=1')
+
+    // 先等数据真落到 DOM（chip 显示 1 份）再断言不弹——否则验的是「还没加载完」
+    await screen.findByRole('button', { name: '回传件待核对 1 份' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(searchRef.current).toBe('?demoOpenVerify=1')
   })
 })
 

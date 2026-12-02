@@ -59,7 +59,7 @@ def _mock_stream_response(status_code: int = 200, content: bytes = b""):
 
 
 def _make_backend(api_key: str = "test-key") -> MineruBackend:
-    with patch(f"{_PATCH_PREFIX}.get_sync_http_client"):
+    with patch(f"{_PATCH_PREFIX}._mineru_direct_client"):
         return MineruBackend(api_key=api_key)
 
 
@@ -78,16 +78,17 @@ def _make_zip_bytes(files: dict[str, str]) -> bytes:
 def _patch_http(mock_client, content: bytes = b""):
     """同时 patch API 客户端工厂与结果 ZIP 流式下载所用的独立 ``httpx.Client``。
 
-    ``_download_result_zip`` 的结果下载刻意每次新建连接池 + ``client.stream``
-    流式写盘（规避对象存储关闭的 TLS keep-alive 连接），因此**不走**
-    ``get_sync_http_client``。若不一并 patch，测试会真实请求
-    ``https://example.com/result.zip`` 并拿到 404。
+    ``_request_upload_url`` 走的是 MinerU 专用直连客户端 ``_mineru_direct_client``
+    （``trust_env=False``，见该函数 docstring：宿主代理没开时会让所有请求变成
+    ``[Errno 61] Connection refused``）；``_download_result_zip`` 的结果下载刻意每次
+    新建连接池 + ``client.stream`` 流式写盘，因此**不走**任何共享客户端。
+    若不一并 patch，测试会真实请求 ``https://example.com/result.zip`` 并拿到 404。
     """
     client_cls = MagicMock()
     client_cls.return_value.__enter__.return_value = mock_client
     mock_client.stream.return_value.__enter__.return_value = _mock_stream_response(content=content)
     with (
-        patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client),
+        patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client),
         patch(f"{_PATCH_PREFIX}.httpx.Client", client_cls),
     ):
         yield mock_client
@@ -106,13 +107,13 @@ def _mock_provider(creds: list[str], concurrency: int = 3, name: str = "MinerU")
 
 class TestInit:
     def test_api_key_from_param(self) -> None:
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client"):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client"):
             backend = MineruBackend(api_key="my-key")  # pragma: allowlist secret
         assert backend.api_key == "my-key"  # pragma: allowlist secret
 
     def test_api_key_from_config(self) -> None:
         with (
-            patch(f"{_PATCH_PREFIX}.get_sync_http_client"),
+            patch(f"{_PATCH_PREFIX}._mineru_direct_client"),
             patch(
                 "apps.core.services.document_parse_provider_service.ParseProviderService.get_provider",
                 return_value=_mock_provider(["cfg-key-1", "cfg-key-2"]),
@@ -124,7 +125,7 @@ class TestInit:
 
     def test_no_provider_raises(self) -> None:
         with (
-            patch(f"{_PATCH_PREFIX}.get_sync_http_client"),
+            patch(f"{_PATCH_PREFIX}._mineru_direct_client"),
             patch(
                 "apps.core.services.document_parse_provider_service.ParseProviderService.get_provider",
                 return_value=None,
@@ -135,7 +136,7 @@ class TestInit:
 
     def test_provider_no_credentials_raises(self) -> None:
         with (
-            patch(f"{_PATCH_PREFIX}.get_sync_http_client"),
+            patch(f"{_PATCH_PREFIX}._mineru_direct_client"),
             patch(
                 "apps.core.services.document_parse_provider_service.ParseProviderService.get_provider",
                 return_value=_mock_provider([]),
@@ -145,7 +146,7 @@ class TestInit:
                 MineruBackend()
 
     def test_custom_timeout(self) -> None:
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client"):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client"):
             backend = MineruBackend(api_key="k", timeout=60)
         assert backend.timeout == 60
 
@@ -188,7 +189,7 @@ class TestUploadFile:
         upload_ctx, upload_client = _mock_upload_client()
 
         with (
-            patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client),
+            patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client),
             patch(f"{_PATCH_PREFIX}.httpx.Client", return_value=upload_ctx),
         ):
             batch_id = backend._upload_file(str(pdf))
@@ -212,7 +213,7 @@ class TestUploadFile:
             },
         )
 
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client):
             with pytest.raises(MineruAPIError, match="获取上传 URL 失败"):
                 backend._upload_file(str(pdf))
 
@@ -230,7 +231,7 @@ class TestUploadFile:
             },
         )
 
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client):
             with pytest.raises(MineruAPIError, match="未获取到上传 URL"):
                 backend._upload_file(str(pdf))
 
@@ -244,7 +245,7 @@ class TestUploadFile:
 
         mock_client.post.side_effect = httpx.ConnectError("connection refused")
 
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client):
             with pytest.raises(MineruAPIError, match="HTTP 请求失败"):
                 backend._upload_file(str(pdf))
 
@@ -258,7 +259,7 @@ class TestPollBatchResult:
     ⚠️ 轮询现在**每次新建** `httpx.Client`（不再复用共享工厂客户端）——
     共享客户端的长连接经历一次 SSL 断连后会处于半死状态，而「复用半死连接」
     正是 2026-11-16 那次 164 页全量跑 72 分钟的土壤。
-    所以这些用例必须 patch `httpx.Client` 而不是 `get_sync_http_client`。
+    所以这些用例必须 patch `httpx.Client`（上传走的是 `_mineru_direct_client`，与它无关）。
     """
 
     @staticmethod
@@ -440,7 +441,7 @@ class TestPollBatchResult:
         monkeypatch.setattr(f"{_PATCH_PREFIX}.time.time", lambda: original_time() + 999)
         monkeypatch.setattr(f"{_PATCH_PREFIX}.time.sleep", lambda _: None)
 
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client):
             with pytest.raises(ParsingTimeoutError, match="超时"):
                 backend._poll_batch_result("batch-123")
 
@@ -1279,7 +1280,7 @@ class TestParseDocument:
             },
         )
 
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client):
             with pytest.raises(MineruAPIError, match="api error"):
                 backend.parse_document(str(pdf))
 
@@ -1559,7 +1560,7 @@ class TestBatchUploadPayload:
         mock_client = MagicMock()
         mock_client.post.return_value = self._batch_ok_response()
 
-        with patch(f"{_PATCH_PREFIX}.get_sync_http_client", return_value=mock_client):
+        with patch(f"{_PATCH_PREFIX}._mineru_direct_client", return_value=mock_client):
             batch_id, upload_url = backend._request_upload_url(file_name)
 
         assert batch_id == "batch-ocr"

@@ -161,6 +161,12 @@ export function useActor() {
       const pace = (ms: number) => Math.round(ms / speedRef.current)
 
       if (cue.kind === 'goto') {
+        // `public/` 下的静态页（`.html`）不匹配任何 `<Route>`：走 navigate() 会被
+        // `router.tsx` 的 `path="*"` 兜底扔回首页。这类目标只能整页跳转。
+        if (cue.path.endsWith('.html') || cue.path.startsWith('/demo-litigation/')) {
+          window.location.assign(cue.path)
+          return
+        }
         void navigate(cue.path)
         await sleep(pace(900), alive)
         return
