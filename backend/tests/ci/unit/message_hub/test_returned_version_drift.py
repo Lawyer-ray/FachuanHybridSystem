@@ -179,3 +179,39 @@ class TestVersionDriftDetection:
         pages = [_page(V1_TEXT, 1)]
         segments = [{"order": 0, "page_start": 5, "page_end": 9, "label": "专项法律顾问聘用合同"}]
         assert self._drift(root, pages, segments) == []
+
+
+class TestReportTitle:
+    """首页那句话必须说清是**哪一种**「等你确认」。
+
+    「认不出案件」与「盖章件是旧版」的处置完全不同：前者去找案件，后者去比对稿子。
+    混成一句话，律师就会朝错的方向查。
+    """
+
+    def _title(self, **stats: int) -> str:
+        from apps.message_hub.services.returned_scan_service import _report_title
+
+        base = {"examined": 1, "filed": 0, "needs_confirm": 0, "skipped": 0, "version_drift": 0, "ambiguous": 0}
+        base.update(stats)
+        return _report_title(stats=base, pending=stats.get("pending", base["needs_confirm"]))
+
+    def test_version_drift_is_named(self) -> None:
+        title = self._title(needs_confirm=1, version_drift=1)
+        assert "版本不一致" in title
+        assert "认不出" not in title
+
+    def test_ambiguous_is_named(self) -> None:
+        title = self._title(needs_confirm=1, ambiguous=1)
+        assert "多个候选" in title
+
+    def test_not_found_is_named(self) -> None:
+        title = self._title(needs_confirm=2)
+        assert "认不出" in title
+
+    def test_mixed_counts_are_all_mentioned(self) -> None:
+        title = self._title(needs_confirm=3, version_drift=1, ambiguous=1)
+        assert "版本不一致" in title and "多个候选" in title and "认不出" in title
+
+    def test_clean_run_has_no_waiting_wording(self) -> None:
+        title = self._title(filed=2)
+        assert "等你确认" not in title
