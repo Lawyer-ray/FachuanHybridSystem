@@ -156,6 +156,7 @@ match-demo-seed-extra: ## 补比赛演示的终态细节（一张网凭证/归�
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_casefiles
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_evidence_files
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_guarantee
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_courtdocs
 
 match-demo-backend: ## 启动比赛专用后端（$(MATCH_PORT)）
 	cd backend && $(MATCH_ENV) PORT=$(MATCH_PORT) $(MAKE) run-port

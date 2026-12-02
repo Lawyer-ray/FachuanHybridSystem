@@ -528,17 +528,21 @@ def _iter_relative_deadlines(text: str) -> list[tuple[re.Match[str], int, int, i
         pos = sent_start + sent_len + 1  # 跳过单字符分隔符
         if not sentence:
             continue
-        m = _RELATIVE_ANCHOR_RE.search(sentence) or _RELATIVE_ACTION_RE.search(sentence)
-        if m is None:
-            continue
-        days = _parse_cn_number(m.group(1))
-        if days is None or not 1 <= days <= 365:
-            continue
-        # 锚点必须指向**本**文书：跳过他案引用与商业函件
-        if _anchor_points_to_other_matter(sentence, m):
-            logger.info("跳过锚点指向他案/函件的相对期限: %s", sentence[:60])
-            continue
-        results.append((m, days, sent_start, sent_len))
+        # 一句里可能有**多处**期限：PDF 文本层丢标点时两句会并成一句
+        # （实测「…七日内向本院交纳二、财产保全费 5,000.00 元，…次日起两日内…」
+        #  并成一句，旧实现每句只 `search` 一次，保全费那条直接被吞）。
+        # 先试「收到/送达」锚版；该句一个锚版都没有时，才整句退回动作版，
+        # 保持「同句不被两个模式重复推算」的既有语义。
+        matches = list(_RELATIVE_ANCHOR_RE.finditer(sentence)) or list(_RELATIVE_ACTION_RE.finditer(sentence))
+        for m in matches:
+            days = _parse_cn_number(m.group(1))
+            if days is None or not 1 <= days <= 365:
+                continue
+            # 锚点必须指向**本**文书：跳过他案引用与商业函件
+            if _anchor_points_to_other_matter(sentence, m):
+                logger.info("跳过锚点指向他案/函件的相对期限: %s", sentence[:60])
+                continue
+            results.append((m, days, sent_start, sent_len))
     return results
 
 
