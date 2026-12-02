@@ -6,9 +6,8 @@ import io
 import logging
 from typing import Any
 
-from django.db import transaction
 from django.http import FileResponse, HttpRequest, HttpResponse, JsonResponse
-from ninja import Form, Query, Router, Schema
+from ninja import Form, Router, Schema
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.http.download import content_disposition
@@ -358,11 +357,14 @@ def list_returned_filings(
 
 @router.post("/returned-filings/{filing_id}/confirm", response=ReturnedFilingOut)
 def confirm_returned_filing(request: HttpRequest, filing_id: int, payload: ReturnedFilingConfirmIn) -> ReturnedFiling:
-    """人工指定案件，把这批回传件归档进该案卷宗（**同步执行**）。
+    """人工指定**案件或项目（委托合同）**，把这批回传件归档进对应卷宗（**同步执行**）。
 
-    同步而不是入队：律师点的就是「放进这个案子」，落到哪个目录要立刻看得见。用的是台账里
-    存的分段页区间，不再重跑分段——重跑会让结果与队列里看到的不一致。
+    同步而不是入队：律师点的就是「放进这个案子 / 项目」，落到哪个目录要立刻看得见。
+    用的是台账里存的分段页区间，不再重跑分段——重跑会让结果与队列里看到的不一致。
     台账按 ``inbox_message`` 的来源判权限（请求人必须是来源的拥有者）。
+
+    ``case_id`` 与 ``contract_id`` 二选一：非诉专项（发律师函、法律顾问）在库里只有
+    ``contracts_contract``、没有对应案件，只收案件入参的旧契约永远无法把这类回传件归位。
     """
     from apps.message_hub.services.returned_scan_service import ReturnedScanService, get_returned_filing_or_none
 
@@ -375,7 +377,7 @@ def confirm_returned_filing(request: HttpRequest, filing_id: int, payload: Retur
     msg = _get_message_or_404(request, filing.inbox_message_id)
     _ensure_source_manageable(request, msg.source)
     actor = request.user if request.user and request.user.is_authenticated else None
-    return ReturnedScanService().confirm(filing, payload.case_id, user=actor)
+    return ReturnedScanService().confirm(filing, payload.case_id, contract_id=payload.contract_id, user=actor)
 
 
 @router.get("/folder-browse", response=FolderBrowseOut)

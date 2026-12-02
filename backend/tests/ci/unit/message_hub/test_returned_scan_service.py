@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from apps.core.dto.cases import CaseDTO
+from apps.message_hub.models import ReturnedFiling
 from apps.message_hub.services.returned_scan_service import (
     CANDIDATE_LIMIT,
     PARTY_MATCH_SCORE,
@@ -93,8 +93,20 @@ class TestCandidates:
     """候选清单：给人点的，必须稳定、去重、可控长度。"""
 
     def test_candidate_shape_matches_ledger_contract(self) -> None:
-        entry = _candidate(CaseDTO(id=7, name="某某饲料诉某某公司案"), reason="案号命中 X", score=1.0)
-        assert entry == {"case_id": 7, "name": "某某饲料诉某某公司案", "reason": "案号命中 X", "score": 1.0}
+        entry = _candidate(
+            target_kind=ReturnedFiling.TargetKind.CASE,
+            target_id=7,
+            name="某某饲料诉某某公司案",
+            reason="案号命中 X",
+            score=1.0,
+        )
+        assert entry == {
+            "target_kind": "case",
+            "case_id": 7,
+            "name": "某某饲料诉某某公司案",
+            "reason": "案号命中 X",
+            "score": 1.0,
+        }
 
     def test_dedupes_same_case_keeping_higher_score(self) -> None:
         """同一案件既被案号命中（1.0）又被当事人命中（0.6）时，只留案号那条。"""
@@ -105,12 +117,28 @@ class TestCandidates:
         assert _dedupe_candidates(entries) == [{"case_id": 7, "name": "某案", "reason": "案号命中 某号", "score": 1.0}]
 
     def test_orders_by_case_id_ascending(self) -> None:
-        entries = [_candidate(CaseDTO(id=i, name=f"案{i}"), reason="候选", score=PARTY_MATCH_SCORE) for i in (9, 3)]
+        entries = [
+            _candidate(
+                target_kind=ReturnedFiling.TargetKind.CASE,
+                target_id=i,
+                name=f"案{i}",
+                reason="候选",
+                score=PARTY_MATCH_SCORE,
+            )
+            for i in (9, 3)
+        ]
         assert [item["case_id"] for item in _dedupe_candidates(entries)] == [3, 9]
 
     def test_truncates_to_limit(self) -> None:
         entries = [
-            _candidate(CaseDTO(id=i, name=f"案{i}"), reason="候选", score=PARTY_MATCH_SCORE) for i in range(1, 9)
+            _candidate(
+                target_kind=ReturnedFiling.TargetKind.CASE,
+                target_id=i,
+                name=f"案{i}",
+                reason="候选",
+                score=PARTY_MATCH_SCORE,
+            )
+            for i in range(1, 9)
         ]
         kept = _dedupe_candidates(entries)
         assert len(kept) == CANDIDATE_LIMIT
@@ -121,7 +149,15 @@ class TestCandidates:
         assert _dedupe_candidates(entries) == []
 
     def test_case_name_lookup_by_case_id(self) -> None:
-        entries = [_candidate(CaseDTO(id=7, name="某案"), reason="候选", score=1.0)]
+        entries = [
+            _candidate(
+                target_kind=ReturnedFiling.TargetKind.CASE,
+                target_id=7,
+                name="某案",
+                reason="候选",
+                score=1.0,
+            )
+        ]
         assert _case_name_of(entries, 7) == "某案"
         assert _case_name_of(entries, 8) == ""
 
@@ -208,4 +244,6 @@ class TestAutoCaseFileGate:
             "filed": 0,
             "needs_confirm": 0,
             "skipped": 0,
+            "version_drift": 0,
+            "ambiguous": 0,
         }

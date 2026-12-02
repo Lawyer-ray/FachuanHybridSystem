@@ -1,0 +1,181 @@
+"""回传件归位的「版本漂移」检测（2026-12-02 真机事故的直接回归）。
+
+## 现场
+
+项目 457 的卷宗里已经是 V2：
+
+```
+甲方一：康炜年（身份证…）
+甲方二：佛山市森莱迪塑料制品有限公司
+…
+本合同正本一式 4 份，甲方持 2 份
+```
+
+客户寄回来的盖章件却是**改稿之前**那一版：
+
+```
+甲方：佛山市森莱迪塑料制品有限公司
+…
+本合同正本一式 3 份，甲方持 1 份
+```
+
+旧行为下这份旧版会被静默落盘：要么被安上卷宗里的版本号（看起来是最新），要么被当成
+一份全新文书。**没有报错、没有任何告警**。本文件锁定的是：这种差异必须被识别出来，
+并作为「待确认（version_drift）」交给律师。
+
+## 为什么不用 compare_documents
+
+回传件是一本装订在一起的「信封 + 合同 + 监督卡」，页数天生与卷宗里某一份文书不等，
+`_package_findings` 的「页数不一致」会先开一条红线盖住真正该报的字段差异。
+归位链路按段比对，页数这一维没有意义，所以只跑 `compare_texts`。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+docx = pytest.importorskip("docx")
+
+from apps.message_hub.services.returned_scan_service import (  # noqa: E402
+    ReturnedScanService,
+    _document_text,
+    _newest_same_doc,
+    _version_of,
+)
+from apps.pdf_splitting.services.split.split_models import PageDescriptor  # noqa: E402
+
+#: 卷宗里那一版（V2）：两个甲方 + 正本 4 份
+V2_PARAGRAPHS = [
+    "专项法律顾问聘用合同",
+    "甲方一：康炜年",
+    "身份证号码：810000199812260193",
+    "甲方二：佛山市森莱迪塑料制品有限公司",
+    "统一社会信用代码：91440606MAKBK5CQ5D",
+    "乙方：北京金诚同达（广州）律师事务所",
+    "本合同正本一式4份，甲方持2份，乙方及乙方律师共持2份，每份具有同等法律效力。",
+]
+
+#: 客户盖章寄回的那一版（V1）：只有一个甲方 + 正本 3 份
+V1_TEXT = "\n".join(
+    [
+        "专项法律顾问聘用合同",
+        "甲方：佛山市森莱迪塑料制品有限公司",
+        "统一社会信用代码：91440606MAKBK5CQ5D",
+        "乙方：北京金诚同达（广州）律师事务所",
+        "本合同正本一式3份，甲方持1份，乙方及乙方律师共持2份，每份具有同等法律效力。",
+    ]
+)
+
+
+def _page(text: str, page_no: int) -> PageDescriptor:
+    return PageDescriptor(
+        page_no=page_no,
+        text=text,
+        normalized_text=text,
+        head_text=text[:50],
+        source_method="ocr",
+        ocr_failed=False,
+        top_candidates=[],
+    )
+
+
+def _contract_root(tmp_path: Path, *, name: str = "专项合同（某项目）V2_20261201.docx") -> Path:
+    """搭一个合同卷宗目录：`1-律师资料/1-合同/<基线文书>`。"""
+    contract_dir = tmp_path / "1-律师资料" / "1-合同"
+    contract_dir.mkdir(parents=True)
+    document = docx.Document()
+    for line in V2_PARAGRAPHS:
+        document.add_paragraph(line)
+    document.save(str(contract_dir / name))
+    return tmp_path
+
+
+class TestBaselineLookup:
+    def test_version_parsed_from_file_name(self) -> None:
+        assert _version_of("专项合同（某项目）V2_20261201") == 2
+        assert _version_of("专项合同（某项目）") == 0
+
+    def test_finds_baseline_by_canonical_doc_type(self, tmp_path: Path) -> None:
+        """拆解侧叫「专项法律顾问聘用合同」，卷宗里叫「专项合同」，要是同一身份。"""
+        root = _contract_root(tmp_path)
+        found = _newest_same_doc(root, "专项法律顾问聘用合同")
+        assert found is not None
+        assert found.parent.name == "1-合同"
+
+    def test_returns_none_when_folder_has_nothing_comparable(self, tmp_path: Path) -> None:
+        (tmp_path / "1-律师资料" / "1-合同").mkdir(parents=True)
+        assert _newest_same_doc(tmp_path, "专项法律顾问聘用合同") is None
+
+    def test_picks_the_newest_version(self, tmp_path: Path) -> None:
+        contract_dir = tmp_path / "1-律师资料" / "1-合同"
+        contract_dir.mkdir(parents=True)
+        for suffix in ("V1_20261130.docx", "V3_20261201.docx"):
+            document = docx.Document()
+            document.add_paragraph("专项合同")
+            document.save(str(contract_dir / f"专项合同（某项目）{suffix}"))
+        found = _newest_same_doc(tmp_path, "专项合同")
+        assert found is not None
+        assert "V3_" in found.name
+
+
+class TestDocumentText:
+    def test_reads_docx_paragraphs(self, tmp_path: Path) -> None:
+        root = _contract_root(tmp_path)
+        baseline = _newest_same_doc(root, "专项合同")
+        assert baseline is not None
+        text = _document_text(baseline)
+        assert "甲方一：康炜年" in text
+        assert "正本一式4份" in text
+
+    def test_unknown_suffix_returns_empty(self, tmp_path: Path) -> None:
+        path = tmp_path / "随便.txt"
+        path.write_text("甲方：某某公司", encoding="utf-8")
+        assert _document_text(path) == ""
+
+
+class TestVersionDriftDetection:
+    """旧版盖章件必须被拦下来。"""
+
+    def _drift(self, root: Path, pages: list[PageDescriptor], segments: list[dict[str, object]]) -> list[dict]:
+        return ReturnedScanService()._version_drift(pages=pages, segments=segments, root=root)
+
+    def test_old_version_is_flagged(self, tmp_path: Path) -> None:
+        root = _contract_root(tmp_path)
+        pages = [_page(V1_TEXT, 1)]
+        segments = [{"order": 0, "page_start": 1, "page_end": 1, "label": "专项法律顾问聘用合同"}]
+        findings = self._drift(root, pages, segments)
+        assert findings, "旧版盖章件必须被识别出来，否则会被静默当新版落盘"
+        assert all(item["label"] == "专项法律顾问聘用合同" for item in findings)
+        assert all(item["severity"] in {"red", "yellow"} for item in findings)
+        # 差异要能指到具体字段/句子，而不是一句「不一样」
+        assert any(item["expected"] or item["actual"] or item["detail"] for item in findings)
+
+    def test_same_version_is_not_flagged(self, tmp_path: Path) -> None:
+        root = _contract_root(tmp_path)
+        pages = [_page("\n".join(V2_PARAGRAPHS), 1)]
+        segments = [{"order": 0, "page_start": 1, "page_end": 1, "label": "专项法律顾问聘用合同"}]
+        assert self._drift(root, pages, segments) == []
+
+    def test_no_baseline_is_not_a_finding(self, tmp_path: Path) -> None:
+        """卷宗里没有同名文书 → 没测，不是「没改」。"""
+        (tmp_path / "1-办案").mkdir(parents=True)
+        pages = [_page(V1_TEXT, 1)]
+        segments = [{"order": 0, "page_start": 1, "page_end": 1, "label": "专项法律顾问聘用合同"}]
+        assert self._drift(tmp_path, pages, segments) == []
+
+    def test_missing_text_is_not_a_finding(self, tmp_path: Path) -> None:
+        """基线取不到文本（扫描件 PDF 没文本层）→ 跳过，不当作没有差异。"""
+        contract_dir = tmp_path / "1-律师资料" / "1-合同"
+        contract_dir.mkdir(parents=True)
+        (contract_dir / "专项合同（某项目）V2_20261201.pdf").write_bytes(b"%PDF-1.4 not a real pdf")
+        pages = [_page(V1_TEXT, 1)]
+        segments = [{"order": 0, "page_start": 1, "page_end": 1, "label": "专项法律顾问聘用合同"}]
+        assert self._drift(tmp_path, pages, segments) == []
+
+    def test_out_of_range_segment_pages_do_not_crash(self, tmp_path: Path) -> None:
+        root = _contract_root(tmp_path)
+        pages = [_page(V1_TEXT, 1)]
+        segments = [{"order": 0, "page_start": 5, "page_end": 9, "label": "专项法律顾问聘用合同"}]
+        assert self._drift(root, pages, segments) == []
