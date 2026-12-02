@@ -11,7 +11,7 @@ import { ReaderColumns } from './ReaderColumns'
 import { ReaderOverlays, type AutoSplitTaskView } from './ReaderOverlays'
 import type { buildFlowOps, buildMetaOps } from './reader-ops'
 import { blockKeyOf } from '../../draft/block-keys'
-import { useGotoPage } from './use-goto-page'
+import { scrollToPage, useGotoPage } from './use-goto-page'
 
 /**
  * 阅读器三栏主体 + 取字/选页提示条 + 抽屉/浮条。
@@ -217,18 +217,46 @@ export function ReaderBody({
   /** 演示指定先落到哪一页所在的段（第 7 步要落在微信对账那一页，而不是第 1 段） */
   const demoPage = Number(demoParams?.get('demoPage') ?? 0)
   const focusedBlockSource = draft.segs[focusedSeg] ?? null
-  // 演示：进页面就聚焦到 demoPage 所在的那一段（一次性，用户之后自己切段不受影响）
+  /**
+   * 演示：进页面就翻到 `demoPage` 那一页（一次性，用户之后自己切段 / 滚动不受影响）。
+   *
+   * 只 `onFocusSeg` 是不够的——这是「带 demoPage 仍从第 1 页开始」的根因：
+   *   · `focusSeg` 滚的是**段头**（`use-reader-actions.ts` 的 focusSeg），不是段内的第 N 页；
+   *   · 目标页正好落在当前段时（`si === focusedSeg`）旧代码直接 return，连段头都不滚。
+   * 所以这里自己按页号滚页，并且必须排在 `focusSeg` 排的那一帧**之后**：它内部也排了
+   * 一个 rAF 滚段头，同步滚页会被那一帧盖回段首。
+   * 页卡此刻已在 DOM 里（`Flow` 渲染全部段，不只聚焦段），所以查得到。
+   */
   const demoFocusDone = useRef(false)
   useEffect(() => {
     if (!demoEvidenceAnchor || !demoPage || demoFocusDone.current) return
     const si = draft.segs.findIndex((seg) => seg.refs.some((ref) => ref.p === demoPage))
-    if (si < 0 || si === focusedSeg) {
-      demoFocusDone.current = si >= 0
-      return
-    }
+    if (si < 0) return
     demoFocusDone.current = true
-    onFocusSeg(si)
+    if (si !== focusedSeg) onFocusSeg(si)
+    requestAnimationFrame(() => {
+      const ref = draft.segs[si]?.refs.find((r) => r.p === demoPage)
+      if (ref) scrollToPage(ref.mi, ref.p)
+    })
   }, [demoEvidenceAnchor, demoPage, draft.segs, focusedSeg, onFocusSeg])
+
+  /**
+   * 点一条证据锚点：先走右栏同一条定位路径（高亮那一块 + 滚到它所在的页），再把
+   * **那一块框**滚到视口中间。页卡上千像素高，只滚到页心时高亮框可能仍在屏幕外——
+   * 律师看到的就是「点了没反应」。框元素带 `data-hit-key`（见 PageCell），键与
+   * `blockKeyOf` 同源，所以按 key 就能查到；没有坐标的块查不到，此时只剩滚页，不伪造精度。
+   */
+  const onLocateDemoChip = useCallback(
+    (key: string) => {
+      onLocateBlock(key)
+      requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement>(`[data-hit-key="${key}"]`)
+          ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+    },
+    [onLocateBlock],
+  )
   const evidenceChips: EvidenceAnchorChip[] = demoEvidenceAnchor && focusedBlockSource
     ? (focusedBlockSource.blocks ?? []).map((block, index) => ({
         key: blockKeyOf(focusedBlockSource, block, index),
@@ -244,7 +272,7 @@ export function ReaderBody({
           segmentName={focusedBlockSource?.t ?? '当前材料'}
           chips={evidenceChips}
           activeKey={focusedBlockKey}
-          onLocate={onLocateBlock}
+          onLocate={onLocateDemoChip}
         />
       )}
       {/* 取字 / 选页 顶部提示横条（原型 .pickhint：琥珀底 + Esc）。退出按钮与 Esc 同口径

@@ -4,8 +4,9 @@
  * 得由我方重新出）。也可以勾上几条一次批量处置。
  *
  * 为什么逐条列 findings 而不是只报一个状态：律师要判断的是「这个改动我认不认」，
- * 而状态标签只能说「有差异」。所以每条至少给出前三项（红线优先——后端已按 severity
- * 排过序，顺序不再重排），其余折成一句「还有 N 条」。
+ * 而状态标签只能说「有差异」。所以每条先摊开前三项（红线优先——后端已按 severity
+ * 排过序，顺序不再重排），其余折成「还有 N 条未显示」——**那一行是按钮，必须能点开看全**：
+ * 真机验收时 6 条缺陷只露 3 条、剩下 3 条只是一行读不出「能点」的纯文字，律师会以为总共就 3 条。
  *
  * 为什么裁决后要失效整个清单：后端「待裁决」的口径是「没有 accept/reject 裁决」，
  * 裁完这一条就该从清单里消失；本地删行只能骗自己，刷新回来还在。
@@ -112,7 +113,9 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
 
   // 哪一条差异被展开看对照（同一时刻只展开一条：并排对照很占高度）
   const [openKey, setOpenKey] = useState<string | null>(null)
-  const shown = run.findings.slice(0, FINDINGS_SHOWN)
+  // 折叠只是默认态，不能是终点：「还有 N 条未显示」点开就把剩余的全摊出来。
+  const [showAll, setShowAll] = useState(false)
+  const shown = showAll ? run.findings : run.findings.slice(0, FINDINGS_SHOWN)
   const hidden = run.findings.length - shown.length
 
   return (
@@ -147,7 +150,16 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
             )
           })}
           {hidden > 0 && (
-            <div className="text-[11px] text-muted-foreground">还有 {hidden} 条未显示</div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              title="展开全部发现项"
+              className="h-auto justify-start px-0 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:underline"
+              onClick={() => setShowAll(true)}
+            >
+              还有 {hidden} 条未显示
+            </Button>
           )}
         </div>
       )}

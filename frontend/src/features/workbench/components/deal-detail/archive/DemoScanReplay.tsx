@@ -176,7 +176,7 @@ export function DemoScanReplay({ enabled = false, totalItems }: { enabled?: bool
         <p className="mt-2 flex items-start gap-1.5 border-t border-border-light pt-1.5 text-[11px] text-status-green">
           <CheckCircle2 className="mt-[1px] size-3 flex-none" aria-hidden />
           <span aria-live="polite">
-            {totalItems}/{totalItems} 必填项齐备，可以归档
+            回放结束：材料已识别并归位（清单共 {totalItems} 项，以左侧实际状态为准）
           </span>
         </p>
       )}

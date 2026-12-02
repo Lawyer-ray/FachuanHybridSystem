@@ -101,7 +101,7 @@ export function DemoLivePage() {
     {
       id: 'court',
       title: '一张网立案递交台',
-      subtitle: '21 字段要素、三处金额核对（374,928.87）与「不代点提交」人工闸门',
+      subtitle: '14 项字段映射（11 已映射 · 3 待确认）、三处金额核对（374,928.87）与「不代点提交」人工闸门',
       badge: `案件 #${ctx.case_id}`,
       href: `/bank-litigation/${ctx.case_id}?demoSection=court`,
       icon: 'court',

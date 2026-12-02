@@ -221,6 +221,9 @@ export const PageCell = memo(function PageCell({
           return (
           <div
             key={h.key}
+            // 定位框随身带块键：跳转方（如证据回源锚点）据此把**这一块**滚进视口。
+            // 用属性而不是 ref 数组：框随页数/段数增删，数组要跟着重建，容易错位。
+            data-hit-key={h.key}
             role={onActivateHit ? 'button' : undefined}
             onDoubleClick={
               onActivateHit

@@ -1,19 +1,38 @@
-"""比赛演示库的运维修补命令（只动三张表，幂等）。
+"""比赛演示库的运维修补命令（A–F 幂等写库，G 只读报告）。
 
 ## 修什么
 
 | 项 | 现状 | 目标 |
 | --- | --- | --- |
-| 法院短信终态 | `automation_courtsms #2` 的 `case_id=NULL`、`delivery_event_key` 与演示约定值不符、`pending_manual`，导致 `/api/v1/demo/litigation/context` 的 `court_sms_id=null` | 就地 update：case=7、约定 key、`completed`、真实案号、既存真实文书路径 |
-| OA 案号回填机器人 | `contracts_contractoabackfillbot` 0 行，`/projects?oaBot=1` 只显示「创建机器人」 | 为合同 #8 的主办律师造 1 条已启用机器人 |
-| 消息同步队列失败 | `django_q_schedule #1` 每分钟派发 `sync_all_sources`，其中一张网来源没有凭证，`CourtInboxFetcher` 取 `source.credential.pk` 抛 `AttributeError`，队列每分钟 +1 条失败 | 停掉这条调度（`repeats=0` + `next_run=NULL`，不删行） |
+| A 法院短信终态 | `automation_courtsms #2` 的 `case_id=NULL`、`delivery_event_key` 与演示约定值不符、`pending_manual`，导致 `/api/v1/demo/litigation/context` 的 `court_sms_id=null` | 就地 update：case=7、约定 key、`completed`、真实案号、既存真实文书路径 |
+| B OA 案号回填机器人 | `contracts_contractoabackfillbot` 0 行，`/projects?oaBot=1` 只显示「创建机器人」 | 为合同 #8 的主办律师造 1 条已启用机器人 |
+| C 消息同步队列失败 | `django_q_schedule #1` 每分钟派发 `sync_all_sources`，其中一张网来源没有凭证，`CourtInboxFetcher` 取 `source.credential.pk` 抛 `AttributeError`，队列每分钟 +1 条失败 | 停掉这条调度（`repeats=0` + `next_run=NULL`，不删行） |
+| D 法院短信残留错误 | `automation_courtsms #2` 已是 `completed` / `case=7`，`error_message` 却仍留着「未能匹配到唯一的在办案件，需要人工处理」 | 就地清空 `error_message` |
+| E 一张网收件箱 | `message_hub_inboxmessage` 里两条法院专递（`demo-litigation-court-2026-12-08-01/02`）被删，`/material-prep` 收件箱只剩客户扫描件 | get_or_create 这两条，附件只指向 `MEDIA_ROOT` 下已存在的送达 PDF |
+| F 到账待认领 | `contracts_paymentintake` 0 行，首页「待认领款项」角标为 0 | 照 `seed_demo_match_finance` 建 1 条 pending / ¥6,000 / 建议合同 #8 |
+| G 法院账号 | `/api/v1/court-filing/case-info/7` 的 `has_court_credential=false`，真页「开始立案」是灰的 | 只读报告（理由见下），不写任何凭证/token 行 |
+
+## D 的「多余行」为什么不改
+
+当前 `automation_courtsms` 只有 3 行：#2 是演示约定的终态（`delivery_event_key=demo-litigation-sms-20261208-main`），
+#3/#4 是「法院送达四步桥接」按两条法院专递 `message_id` 建的两个**独立**送达事件（`…-01/02`），不是 #2 的副本。
+更有决定性的是 `CourtSMS` **没有可见性字段**（`apps/automation/models/court_sms.py` 只有 status / error_message /
+retry_count 等），没有「标记不可见但不删除」的表达方式；把 #3/#4 的 `case_id` 清空只会让两个送达事件从案件 7 的
+短信历史里消失，四步桥接的产物也不再可复现。因此本命令对 #3/#4 只报告不改。
+
+## G 为什么不能补一行
+
+`has_court_credential` 由插件 `plugins/court_automation/filing/api_endpoint.py` 调
+`organization_service.has_credential_for_lawyer(user_id, "一张网")` 得出，只查 `organization_accountcredential`；
+`automation_courttoken` 不参与这个判定。前者不在本命令允许触碰的表内，后者补一行空/假 token 只会让真实立案调用
+带着空 Bearer 去撞 401（按钮照样是灰的）。演示库现状：一张网凭证 0 条、CourtToken 0 行。
 
 ## C 项为什么是「停调度」而不是「绑凭证」
 
 `message_hub_messagesource #2`（一张网）的 `credential_id` 为空，而库里唯一的
 `organization_accountcredential` 是 IMAP 演示邮箱（#2），不是一张网账号。把 IMAP 凭证
 挂给一张网来源语义就是错的，下一次同步仍会失败；而写 `message_hub_messagesource`
-也超出本命令允许触碰的三张表。停掉心跳调度是唯一既在数据层、又不改 plugin/fetcher
+也超出本命令允许触碰的表清单。停掉心跳调度是唯一既在数据层、又不改 plugin/fetcher
 代码、也不伪造凭证的选择。`repeats=0` 会被 django-q 调度器直接排除（见
 `django_q/scheduler.py` 的 `.exclude(repeats=0)`），再叠加 `next_run=NULL`，即使有
 正在执行的调度器把 `next_run` 写回未来时间，`repeats=0` 也不会被重新拾取。
@@ -21,22 +40,24 @@
 ## 边界
 
 - 严格只允许 `*_demo` 库：`handle()` 第一行校验库名，否则 `CommandError`。
-- 只写 `automation_courtsms` / `contracts_contractoabackfillbot` / `django_q_schedule`
-  三张表；其余表（案件、合同、律师、凭证）只读。
-- 禁止 delete：CourtSMS 只 update，调度只停用不删行。
-- 不创建/覆盖磁盘文件：短信文书路径只指向 `MEDIA_ROOT` 下**已存在**的真实文件。
+- 只写 `automation_courtsms` / `contracts_contractoabackfillbot` / `django_q_schedule` /
+  `message_hub_inboxmessage` / `contracts_paymentintake` 五张表；其余表（案件、合同、律师、消息来源、
+  `organization_accountcredential`、`automation_courttoken`）只读。
+- 禁止 delete：CourtSMS 只 update，收件箱消息只在缺失时补建，调度只停用不删行。
+- 不创建/覆盖磁盘文件：短信文书与收件箱附件只指向 `MEDIA_ROOT` 下**已存在**的真实文件。
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 DEMO_DB_SUFFIX = "_demo"
@@ -63,9 +84,50 @@ OA_BACKFILL_INTERVAL_MINUTES = 1440
 MESSAGE_HUB_SCHEDULE_FUNC = "apps.message_hub.tasks.sync_all_sources"
 MESSAGE_HUB_SCHEDULE_NAME = "message_hub:sync_all_sources"
 
+#: E：被删掉的两条法院专递。口径与 `seed_demo_litigation._seed_court_inbox` 一致：
+#: 来源固定、案号固定、附件指向 `automation_uploads/demo/` 下**已落盘**的那两份 PDF。
+COURT_INBOX_SOURCE_NAME = "演示：一张网收件箱"
+COURT_INBOX_BODY_TEXT = "您有一份新的法院送达文书，请在送达之日 15 日内及时查看。"
+COURT_INBOX_MESSAGE_SPECS: tuple[dict[str, Any], ...] = (
+    {
+        "message_id": "demo-litigation-court-2026-12-08-01",
+        "subject": "（2026）粤0112民初10427号 · 受理案件通知书",  # privacy-allow
+        "sender": "广州市黄埔区人民法院",
+        "filename": "受理案件通知书.pdf",
+        "saved_name": COURT_SMS_DOCUMENT_FILENAMES[0],
+        "pages": 2,
+        "received_at": datetime(2026, 12, 8, 9, 12),
+    },
+    {
+        "message_id": "demo-litigation-court-2026-12-08-02",
+        "subject": "（2026）粤0112民初10427号 · 交纳诉讼费用通知书",  # privacy-allow
+        "sender": "广州市黄埔区人民法院",
+        "filename": "交纳诉讼费用通知书.pdf",
+        "saved_name": COURT_SMS_DOCUMENT_FILENAMES[1],
+        "pages": 1,
+        "received_at": datetime(2026, 12, 8, 9, 13),
+    },
+)
+
+#: 收件箱消息的归属律师（演示账号，与 `DemoLitigationService._run_court_inbox_sync` 同口径）
+DEMO_LAWYER_USERNAME = "黄崧"  # privacy-allow
+
+#: F：照 `seed_demo_match_finance` 的到账待认领（同一 dedupe_key / 金额 / 建议合同）
+PAYMENT_INTAKE_MESSAGE_ID = "demo-litigation-court-2026-12-08-02"
+PAYMENT_INTAKE_DEDUPE_KEY = "demo-match-finance-payment-intake-6000"
+PAYMENT_INTAKE_AMOUNT = Decimal("6000.00")
+PAYMENT_INTAKE_PAYER_NAME = "广州恒晟五金制品有限公司"  # privacy-allow
+PAYMENT_INTAKE_BANK_REMARK = (
+    "付款人：广州恒晟五金制品有限公司；金额：¥6,000.00；附言：半风险前期固定律师费尾款"  # privacy-allow
+)
+
+#: G：`has_court_credential` 判定用的站点名（AccountCredential）与 CourtToken 的站点标识
+COURT_CREDENTIAL_SITE_NAME = "一张网"
+COURT_TOKEN_SITE_NAME = "court_zxfw"
+
 
 class Command(BaseCommand):
-    help = "修补比赛演示库：法院短信终态 / OA 案号回填机器人 / 停用会刷失败的消息同步心跳"
+    help = "修补比赛演示库：法院短信终态与残留错误 / OA 回填机器人 / 同步心跳 / 法院收件箱 / 到账待认领"
 
     def handle(self, *args: Any, **options: Any) -> None:
         db_name = str(connection.settings_dict.get("NAME") or "")
@@ -77,7 +139,12 @@ class Command(BaseCommand):
             self._fix_court_sms()
             self._ensure_oa_backfill_bot()
             self._stop_message_hub_schedule()
-        self.stdout.write(self.style.SUCCESS("三项修补完成（可重复执行）"))
+            self._clear_court_sms_error()
+            self._report_court_sms_duplicates()
+            self._ensure_court_inbox_messages()
+            self._ensure_payment_intake()
+            self._report_court_credential_gap()
+        self.stdout.write(self.style.SUCCESS("演示库运维修补完成（A–F 已写库，G 只读报告；可重复执行）"))
 
     def _fix_court_sms(self) -> None:
         """把演示约定的终态 SMS 就地写回 id=2；只 update，绝不 delete。"""
@@ -215,3 +282,170 @@ class Command(BaseCommand):
             self.stdout.write(
                 f"   [C] 调度 #{schedule.id}（{schedule.name}）已停用（{previous} -> repeats=0, next_run=NULL）"
             )
+
+    def _clear_court_sms_error(self) -> None:
+        """D：清空 #2 的残留错误串——它与 `completed` / `case=7` 自相矛盾。"""
+        from apps.automation.models import CourtSMS
+
+        sms = CourtSMS.objects.filter(id=COURT_SMS_ID).first()
+        if sms is None:
+            raise CommandError(f"CourtSMS #{COURT_SMS_ID} 不存在：本命令只就地修复该行，不新建")
+        if not sms.error_message:
+            self.stdout.write(f"   [D] CourtSMS #{COURT_SMS_ID} 的 error_message 已为空，无需改动")
+            return
+        previous = sms.error_message.strip().replace("\n", " ")
+        sms.error_message = ""
+        sms.save(update_fields=["error_message", "updated_at"])
+        self.stdout.write(f"   [D] CourtSMS #{COURT_SMS_ID} 已清空 error_message（原值：「{previous}」）")
+
+    def _report_court_sms_duplicates(self) -> None:
+        """D：多余行只报告不改——CourtSMS 没有可见性字段，无法「标记不可见」。"""
+        from apps.automation.models import CourtSMS
+
+        def _row(sms: Any) -> str:
+            return f"#{sms.id}(key={sms.delivery_event_key or 'NULL'}, case={sms.case_id}, status={sms.status})"
+
+        expected_keys = {spec["message_id"] for spec in COURT_INBOX_MESSAGE_SPECS}
+        others = list(CourtSMS.objects.exclude(id=COURT_SMS_ID).order_by("id"))
+        if not others:
+            self.stdout.write("   [D] automation_courtsms 没有其它行，无需处理")
+            return
+        bridge_rows = [sms for sms in others if sms.delivery_event_key in expected_keys]
+        leftover_rows = [sms for sms in others if sms.delivery_event_key not in expected_keys]
+        if bridge_rows:
+            self.stdout.write(
+                f"   [D] 保持原样：{'、'.join(_row(sms) for sms in bridge_rows)}。CourtSMS 无可见性字段，"
+                "不能「标记不可见」；它们是四步桥接的两个独立送达事件而非 #2 的副本，故不改"
+            )
+        if leftover_rows:
+            self.stdout.write(
+                f"   [D] 另有非演示约定的短信 {'、'.join(_row(sms) for sms in leftover_rows)}，不在本命令范围，不改"
+            )
+
+    def _ensure_court_inbox_messages(self) -> None:
+        """E：补回一张网收件箱的两条法院专递（只在缺失时新建，已有则不动）。"""
+        from apps.message_hub.models import InboxMessage, MessageSource, SourceType
+        from apps.organization.models import Lawyer
+
+        source = MessageSource.objects.filter(
+            source_type=SourceType.COURT_INBOX, display_name=COURT_INBOX_SOURCE_NAME
+        ).first()
+        if source is None:
+            raise CommandError(f"消息来源「{COURT_INBOX_SOURCE_NAME}」不存在：本命令只补消息，不新建来源")
+        lawyer = Lawyer.objects.filter(username=DEMO_LAWYER_USERNAME).first()
+        if lawyer is None:
+            raise CommandError(f"演示律师 {DEMO_LAWYER_USERNAME} 不存在，无法确定收件箱消息的归属")
+
+        for spec in COURT_INBOX_MESSAGE_SPECS:
+            attachment = self._court_inbox_attachment(spec)
+            message, created = InboxMessage.objects.get_or_create(
+                source=source,
+                message_id=spec["message_id"],
+                defaults={
+                    "subject": spec["subject"],
+                    "sender": spec["sender"],
+                    "received_at": timezone.make_aware(spec["received_at"]),
+                    "body_text": COURT_INBOX_BODY_TEXT,
+                    "has_attachments": True,
+                    "attachments_meta": [attachment],
+                    "uploaded_by": lawyer,
+                },
+            )
+            state = "NEW " if created else "KEEP"
+            self.stdout.write(f"   [E] [{state}] 一张网收件箱消息 #{message.id}（{spec['filename']}）")
+
+    def _court_inbox_attachment(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """收件箱附件元信息指向 `MEDIA_ROOT` 下**已存在**的送达 PDF，不落盘新文件。"""
+        rel_path = f"{COURT_SMS_DOCUMENT_DIR}/{spec['saved_name']}"
+        path = Path(settings.MEDIA_ROOT) / rel_path
+        if not path.is_file():
+            raise CommandError(f"收件箱附件指向的原件不存在：{path}（拒绝写入会 404 的 local_path）")
+        return {
+            "filename": spec["filename"],
+            "size": path.stat().st_size,
+            "content_type": "application/pdf",
+            "part_index": 0,
+            "page_count": spec["pages"],
+            "local_path": rel_path,
+        }
+
+    def _ensure_payment_intake(self) -> None:
+        """F：照 `seed_demo_match_finance` 补 1 条到账待认领（pending / ¥6,000 / 建议合同 #8）。"""
+        from apps.cases.models import Case
+        from apps.contracts.models import Contract, IntakeStatus, PaymentIntake
+        from apps.contracts.services.payment.intake_eligibility import evidence_fingerprint
+        from apps.message_hub.models import InboxMessage
+        from apps.message_hub.services.contract_match import compute_outstanding
+
+        contract = Contract.objects.filter(pk=DEMO_CONTRACT_ID).first()
+        case = Case.objects.filter(pk=DEMO_CASE_ID).first()
+        if contract is None or case is None or case.contract_id != contract.pk:
+            raise CommandError(f"基线数据缺失：合同 #{DEMO_CONTRACT_ID} 或案件 #{DEMO_CASE_ID} 不匹配")
+        message = InboxMessage.objects.filter(message_id=PAYMENT_INTAKE_MESSAGE_ID).first()
+        if message is None:
+            raise CommandError(f"来源邮件 {PAYMENT_INTAKE_MESSAGE_ID!r} 缺失：应先由 [E] 补回法院收件箱消息")
+
+        paid_total = contract.payments.aggregate(total=Sum("amount")).get("total") or Decimal("0")
+        outstanding, _outstanding_explain = compute_outstanding(contract, [case.target_amount], paid_total=paid_total)
+        outstanding_text = str(outstanding.quantize(Decimal("0.01"))) if outstanding is not None else None
+
+        payment_snapshot: dict[str, Any] = {
+            "matcher_version": "demo-seed",
+            "computed_at": timezone.now().isoformat(),
+            # 指纹取「收款已落库后」的当前值：首页读接口因此不会立刻重算快照
+            "evidence_fingerprint": evidence_fingerprint(),
+            "parsed": {
+                "amount": "6000.00",
+                "payer_name": PAYMENT_INTAKE_PAYER_NAME,
+                "on_behalf_of": "",
+                "received_at": timezone.localdate().isoformat(),
+            },
+            "candidates": [
+                {
+                    "contract_id": contract.pk,
+                    "contract_name": contract.name,
+                    "kind": "exact",
+                    "score": 0.95,
+                    "reasons": [
+                        "付款人精准命中委托人",
+                        "金额与半风险前期固定费尾款 ¥6,000.00 一致",
+                    ],
+                    "outstanding_amount": outstanding_text,
+                    "fee_mode": contract.fee_mode,
+                    "caveat": "半风险合同的应收余额含风险尾款；¥6,000.00 为前期固定费未付部分",
+                }
+            ],
+            "excluded_hints": [],
+        }
+        intake, created = PaymentIntake.objects.get_or_create(
+            dedupe_key=PAYMENT_INTAKE_DEDUPE_KEY,
+            defaults={
+                "inbox_message": message,
+                "amount": PAYMENT_INTAKE_AMOUNT,
+                "received_at": timezone.localdate(),
+                "payer_name": PAYMENT_INTAKE_PAYER_NAME,
+                "bank_remark": PAYMENT_INTAKE_BANK_REMARK,
+                "suggested_contract": contract,
+                "match_snapshot": payment_snapshot,
+                "status": IntakeStatus.PENDING,
+            },
+        )
+        state = "NEW " if created else "KEEP"
+        self.stdout.write(
+            f"   [F] [{state}] 到账待认领 #{intake.pk}（¥6,000.00 pending，建议合同 #{contract.pk}，"
+            f"来源消息 #{message.pk}）"
+        )
+
+    def _report_court_credential_gap(self) -> None:
+        """G：只读报告 `has_court_credential=false` 为何不能在本命令里修。"""
+        from apps.automation.models import CourtToken
+        from apps.organization.models import AccountCredential
+
+        credential_count = AccountCredential.objects.filter(site_name=COURT_CREDENTIAL_SITE_NAME).count()
+        token_count = CourtToken.objects.filter(site_name=COURT_TOKEN_SITE_NAME).count()
+        self.stdout.write(
+            f"   [G] 未改数据：`{COURT_CREDENTIAL_SITE_NAME}` 凭证 {credential_count} 条、"
+            f"CourtToken({COURT_TOKEN_SITE_NAME}) {token_count} 行。has_court_credential 只由 "
+            "organization_accountcredential 决定（该表不在本命令范围）；补 CourtToken 空行不会点亮按钮，"
+            "只会让真实调用带空 Bearer 撞 401。替代：配置真实一张网账号，或前端在 *_demo 库把立案入口降级为只读演示"
+        )

@@ -164,7 +164,7 @@ export function WechatMock({ chat, bubbles, job }: WechatMockProps) {
                   <>
                     <div className="flex items-start justify-end gap-2">
                       <div className="max-w-[280px] rounded-[6px] bg-[#95ec69] px-3 py-2 text-[12px] leading-[1.55] text-neutral-900 shadow-xs">
-                        梁总您好，黄埔法院已正式受理立案（案号（2026）粤0112民初10427号）。受理通知书和缴费通知书发您，请在 7 日内按通知书缴清一审受理费 6,924 元，我方已同步登记日历提醒。{/* privacy-allow */}
+                        梁总您好，黄埔法院已正式受理立案（案号（2026）粤0112民初10427号）。受理通知书和缴费通知书发您，请在 7 日内按通知书缴清一审受理费 6,923.93 元，我方已同步登记日历提醒。{/* privacy-allow */}
                       </div>
                       <span className="grid size-7 flex-none place-items-center rounded-[4px] bg-sky-600 text-[11px] font-bold text-white">
                         黄

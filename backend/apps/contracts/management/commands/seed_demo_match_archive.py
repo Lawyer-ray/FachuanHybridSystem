@@ -16,6 +16,10 @@ post_delete 钩子）。于是演示库会出现「盘上归档产物都在、�
 - **只写数据库**：不生成、不复制、不删除文件。每条 `FinalizedMaterial.file_path` 都先
   验证是 MEDIA_ROOT 下真实存在的文件，找不到就跳过并打印原因——宁可清单留红，也不留
   「点开即 404」的行（判据同 `seed_demo_litigation.NOT_SEEDED`）。
+- **lt_4 / lt_17 / lt_18 / lt_20 登记的是抽页节选**：盘上只有合并卷宗
+  `4-案卷材料（…）.pdf`，这四项没有独立落盘件；`4-案卷材料-节选-*.pdf` 是按卷宗页码
+  抽页（poppler `pdfseparate` + `pdfunite`）落在同一归档文件夹的派生件。本命令**不抽页**，
+  节选件缺失时照常 SKIP 留红。
 - 归档文件夹里的 1-封面 / 2-登记表 / 3-目录 / 4-案卷 / 5-Final 是
   `generate_archive_folder()` 的**产物**，不是清单材料，不建 `FinalizedMaterial` 行；
   `/context` 与 `/archive-pdf` 通过 `binding.folder_path` 直接读盘，不看材料表。
@@ -49,6 +53,7 @@ DEMO_DB_SUFFIX = "_demo"
 CONTRACT_NAME = "恒晟五金诉雅居家具买卖合同纠纷委托代理合同"  # privacy-allow
 BOUND_FOLDER_REL = Path("demo_folders") / "恒晟五金诉雅居家具买卖合同纠纷"  # privacy-allow
 ARCHIVE_FOLDER_NAME = "归档文件夹"
+ARCHIVE_DIR_REL = BOUND_FOLDER_REL / ARCHIVE_FOLDER_NAME
 FINAL_PDF_PREFIX = "5-Final"
 
 
@@ -62,13 +67,24 @@ class MaterialSeed(NamedTuple):
     name_glob: str
 
 
-# 只列盘上**有独立文件**的四项；合并卷宗里内嵌的 lt_4/lt_8/lt_10/lt_16/lt_17/lt_18/lt_20
-# 没有独立落盘件，不建行（见模块文档「边界」）。glob 取最新一份，兼容重跑换日期后缀。
+# order 沿用 `_demo_litigation_final._seed_real_archive` 的 1..11 序号，缺项留空号。
+# lt_4/lt_17/lt_18/lt_20 的落盘件是合并卷宗 `4-案卷材料（…）.pdf` 的抽页节选（同一归档
+# 文件夹），页码对应：lt_4 = p1-3 委托代理合同、lt_20 = p4 授权委托书、
+# lt_17 = p20 民事调解书、lt_18 = p21 办案服务质量监督卡；lt_8/lt_10/lt_16 非必填且无独立
+# 节选件，不建行（见模块文档「边界」）。glob 取最新一份，兼容重跑换日期后缀。
 MATERIAL_SEEDS: tuple[MaterialSeed, ...] = (
+    MaterialSeed("lt_4", MaterialCategory.CONTRACT_ORIGINAL, 1, ARCHIVE_DIR_REL, "4-案卷材料-节选-委托代理合同.pdf"),
     MaterialSeed("lt_5", MaterialCategory.INVOICE, 2, BOUND_FOLDER_REL / "2-案件材料", "*发票*.pdf"),
     MaterialSeed("lt_7", MaterialCategory.CASE_MATERIAL, 3, Path("demo_drafts"), "传统起诉状*.docx"),
     MaterialSeed("lt_11", MaterialCategory.CASE_MATERIAL, 6, Path("automation_uploads/demo"), "执行裁定书*.pdf"),
     MaterialSeed("lt_14", MaterialCategory.CASE_MATERIAL, 7, Path("automation_uploads/demo"), "受理案件通知书*.pdf"),
+    MaterialSeed("lt_17", MaterialCategory.CASE_MATERIAL, 9, ARCHIVE_DIR_REL, "4-案卷材料-节选-民事调解书.pdf"),
+    MaterialSeed(
+        "lt_18", MaterialCategory.SUPERVISION_CARD, 10, ARCHIVE_DIR_REL, "4-案卷材料-节选-办案服务质量监督卡.pdf"
+    ),
+    MaterialSeed(
+        "lt_20", MaterialCategory.AUTHORIZATION_MATERIAL, 11, ARCHIVE_DIR_REL, "4-案卷材料-节选-授权委托书.pdf"
+    ),
 )
 
 
@@ -89,7 +105,7 @@ class Command(BaseCommand):
             raise CommandError(f"演示主合同不存在（{CONTRACT_NAME}），请先跑 make match-demo-seed")
 
         self.stdout.write(f"   主合同 #{contract.id}：{contract.name}")
-        self.stdout.write(f"   归档文件夹：{bound_root / ARCHIVE_FOLDER_NAME}")
+        self.stdout.write(f"   归档文件夹：{media_root / ARCHIVE_DIR_REL}")
         self.stdout.write(f"   5-Final 案卷：{final_pdf.name}（{final_pdf.stat().st_size:,} bytes）")
 
         with transaction.atomic():
@@ -162,7 +178,7 @@ def _media_root() -> Path:
 def _verify_archive_folder(media_root: Path) -> tuple[Path, Path]:
     """先验证归档目录与 5-Final 就绪再动数据库：缺 5-Final 时 /archive-pdf 仍会 404，本命令不兜底生成。"""
     bound_root = media_root / BOUND_FOLDER_REL
-    archive_dir = bound_root / ARCHIVE_FOLDER_NAME
+    archive_dir = media_root / ARCHIVE_DIR_REL
     if not archive_dir.is_dir():
         raise CommandError(
             f"归档文件夹不存在：{archive_dir}。本命令只补数据库行、不生成文件；"

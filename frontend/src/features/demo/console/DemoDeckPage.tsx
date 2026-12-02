@@ -131,7 +131,9 @@ const PAGES: readonly DeckPage[] = [
     no: 9,
     title: '一张网 · 6 步自动填报（停在预览页）',
     cue: '21 字段 + 6 个材料槽位全填好，系统不代点提交。',
-    path: '/projects/{contractId}?demoSection=court',
+    // 这是展示帧（CourtPreviewMock），不是真页面：真项目页的「办理」抽屉里没有 6 步预览，
+    // 指过去只会看到一行「缺法院账号」。所以回到控制台那一帧（step 从 0 数，第 11 步 = 10）。
+    path: '/demo/litigation?step=10',
     seconds: 12,
     kind: 'frame',
   },

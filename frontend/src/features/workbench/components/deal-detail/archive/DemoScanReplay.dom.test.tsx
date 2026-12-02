@@ -56,7 +56,7 @@ describe('DemoScanReplay：扫描导入演出', () => {
     // 推到第 7 页：重复件不进清单，只留一行说明
     advancePages(5)
     expect(screen.getByText('第 7 页与已有电子件重复，已跳过')).toBeTruthy()
-    expect(screen.queryByText(/必填项齐备，可以归档/)).toBeNull()
+    expect(screen.queryByText(/回放结束：材料已识别并归位/)).toBeNull()
 
     // 推到第 9 页：无文本层转人工
     advancePages(2)
@@ -65,7 +65,7 @@ describe('DemoScanReplay：扫描导入演出', () => {
     // 走完 12 页：终态句用的是调用方给的 totalItems
     advancePages(3)
     expect(screen.getByText('扫描仪 · 12 页 / 已识别 12/12')).toBeTruthy()
-    expect(screen.getByText('15/15 必填项齐备，可以归档')).toBeTruthy()
+    expect(screen.getByText('回放结束：材料已识别并归位（清单共 15 项，以左侧实际状态为准）')).toBeTruthy()
     expect(screen.getByText('第 12 页 → 识别为：办案质量监督卡（0.92）→ 已归位到第 19 项')).toBeTruthy()
   })
 
@@ -87,7 +87,7 @@ describe('DemoScanReplay：扫描导入演出', () => {
     fireEvent.click(screen.getByRole('button', { name: '跳过' }))
 
     expect(screen.getByText('扫描仪 · 12 页 / 已识别 12/12')).toBeTruthy()
-    expect(screen.getByText('20/20 必填项齐备，可以归档')).toBeTruthy()
+    expect(screen.getByText('回放结束：材料已识别并归位（清单共 20 项，以左侧实际状态为准）')).toBeTruthy()
     expect(screen.getByText('第 7 页与已有电子件重复，已跳过')).toBeTruthy()
     expect(screen.getByText('第 9 页无文本层，转人工')).toBeTruthy()
   })
@@ -97,7 +97,7 @@ describe('DemoScanReplay：扫描导入演出', () => {
     render(<DemoScanReplay enabled totalItems={15} />)
 
     expect(screen.getByText('扫描仪 · 12 页 / 已识别 12/12')).toBeTruthy()
-    expect(screen.getByText('15/15 必填项齐备，可以归档')).toBeTruthy()
+    expect(screen.getByText('回放结束：材料已识别并归位（清单共 15 项，以左侧实际状态为准）')).toBeTruthy()
     expect(screen.queryAllByRole('button')).toHaveLength(0)
   })
 })
