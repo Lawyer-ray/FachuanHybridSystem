@@ -38,9 +38,8 @@ export const ACTS: Act[] = [
       { kind: 'wait', ms: 1400, note: '现在它是「没切过的原件」：左栏没有分段、右栏没有正文' },
       { kind: 'click', target: { text: '自动分段' }, note: '点「自动分段」——双引擎开始读纸', settle: 2200 },
       { kind: 'wait', ms: 2600, note: '45 页逐页取字、切开、转 Markdown，歪的那页自己摆正' },
-      // 真跑回来的 job 里没有版面 bbox（positioned 为空），这一步把已核准的坐标补进当前包，
-      // 让「框贴着每一行字」成立；页对不上就不抄，绝不硬凑
-      { kind: 'call', action: 'demo_restore_blocks', note: '补齐版面坐标：每个框贴住它那一行' },
+      // 主办方要求：**不要自己造框**。真跑回来的 job 里没有版面 bbox（positioned 为空），
+      // 与其用别处的坐标糊上去，不如不画框——所以这里不再调用 demo_restore_blocks。
       { kind: 'click', target: { text: '微信聊天记录' }, note: '聚焦到有双引擎分歧的那一段' },
       { kind: 'wait', ms: 1200, note: '右栏标出 MinerU 386,000 vs PaddleOCR-VL 368,000 的分歧' },
     ],
@@ -142,7 +141,7 @@ export const ACTS: Act[] = [
     title: '工具面与开源',
     route: () => '/demo/litigation?step=15',
     cues: [
-      { kind: 'wait', ms: 1500, note: '454 个 MCP 工具，一份常驻进程共享，任何 agent 配一条连接就能用' },
+      { kind: 'wait', ms: 1500, note: '450 个 MCP 工具，一份常驻进程共享，任何 agent 配一条连接就能用' },
       { kind: 'goto', path: '/demo-litigation/open-source.html', note: '收尾：开源成果与复现入口' },
     ],
   },
