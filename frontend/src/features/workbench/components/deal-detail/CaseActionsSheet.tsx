@@ -12,6 +12,7 @@ import { CaseDocumentsGroup } from './CaseDocumentsGroup'
 import { OaLinkDialog } from './OaLinkDialog'
 import { ProjectOaGroup } from './ProjectOaGroup'
 import { CourtActionsGroup } from './CourtActionsGroup'
+import { useDemoSection } from './use-demo-section'
 import { MilestoneList, NextActionCard } from './MilestoneUI'
 import { deriveMilestones, deriveNextAction, type Milestone } from './next-action'
 import { statusLabel, useActionSession, type ActionRun } from './use-action-session'
@@ -120,10 +121,14 @@ export function CaseActionsSheet({
   const next = deriveNextAction(milestones)
 
   const { run, statusOf } = useActionSession()
-  const [toolsOpen, setToolsOpen] = useState(false)
-  const [workbenchOpen, setWorkbenchOpen] = useState(
-    () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoSection') === 'archive',
-  )
+  /** 演示定位参数（见 use-demo-section）；产品路径上是 null，下面三处初始化因此都不变 */
+  const demoSection = useDemoSection()
+  /**
+   * 「按需办理」默认折叠（低频动作不占常驻空间）。演示第 ⑦ 站要停在一张网立案上，
+   * 而那一组就在折叠区里——不展开的话它根本不会挂载，也就无从定位。
+   */
+  const [toolsOpen, setToolsOpen] = useState(() => demoSection === 'court')
+  const [workbenchOpen, setWorkbenchOpen] = useState(() => demoSection === 'archive')
   const [oaLinkOpen, setOaLinkOpen] = useState(false)
 
   const startOA = () =>

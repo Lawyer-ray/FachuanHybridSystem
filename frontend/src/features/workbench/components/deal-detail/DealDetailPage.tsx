@@ -29,6 +29,7 @@ import type { FolderEntryMutation } from './folder-tree-types'
 import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
+import { useDemoSection } from './use-demo-section'
 import { refetchContractAndCases } from './refetch-contract'
 import { Card, ChainDot, DetailError } from './ui'
 import type { FolderOwnerKind } from '../../api'
@@ -63,6 +64,8 @@ export function DealDetailPage() {
    */
   const [reviewTarget, setReviewTarget] = useState<{ subpath: string; name: string } | null>(null)
   const { contractId, valid, d, deal, plan, ordered, deadlines, contacts, money, next } = useDealDetailPage(id)
+  /** 演示脚本要求 URL 上指定的那一块（`?demoSection=`）；产品路径上是 null */
+  const demoSection = useDemoSection()
   /** stepper 跳转后的短暂高亮环（案件 id） */
   const [hl, setHl] = useState<number | null>(null)
   /**
@@ -165,11 +168,25 @@ export function DealDetailPage() {
    * - 从页头打开 → `null`，只给项目级（OA 立案 / 归档）。
    * 两处共用同一个抽屉和同一份运行态，区别只在作用域，不在两套代码。
    */
-  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string; numbers: string[] } | null>(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoSection') === 'archive'
-      ? { id: null, label: '项目归档', numbers: [] }
-      : null,
+  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string; numbers: string[] } | null>(
+    () => (demoSection === 'archive' ? { id: null, label: '项目归档', numbers: [] } : null),
   )
+  /**
+   * 演示第 ⑦ 站 `?demoSection=court`：停在「一张网立案」上。它在办理抽屉的「按需办理」
+   * 里，所以得先把抽屉开到这个**本案**（展开与滚动见 CaseActionsSheet / CourtActionsGroup）。
+   *
+   * 用例效而不是首帧初始化：案件是异步到齐的（合同先到、案件后到），首帧还没有案件可给。
+   * `courtOpened` 保证只开一次——主持人关掉抽屉后不该被再弹回来。
+   */
+  const [courtOpened, setCourtOpened] = useState(false)
+  useEffect(() => {
+    if (demoSection !== 'court' || courtOpened || ordered.length === 0) return
+    // 「本案」= 在办的那一案（法院侧动作按审级各做一次）；全结了才退到最后一案
+    const c = ordered.find((x) => !x.done) ?? ordered.at(-1)
+    if (!c) return
+    setActionsFor({ id: c.id, label: c.proc, numbers: c.numbers })
+    setCourtOpened(true)
+  }, [demoSection, courtOpened, ordered])
   /**
    * 「关联前序案件」正在补血缘的案件（null = 弹窗关闭）。
    *

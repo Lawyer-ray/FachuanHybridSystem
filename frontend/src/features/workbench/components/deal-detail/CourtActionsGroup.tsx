@@ -1,5 +1,8 @@
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Landmark, ShieldCheck } from 'lucide-react'
+
+import { cn } from '@/lib/utils'
 
 import { getFilingInfo, getFilingSession, getGuaranteeInfo, getGuaranteeSession, startFiling, startGuarantee } from '../../api'
 import { ActionGroup, ActionRow } from './ActionRow'
@@ -31,13 +34,33 @@ export function CourtActionsGroup({
   caseLabel,
   run,
   statusOf,
+  focus = false,
 }: {
   caseId: number
   /** 审级名（一审 / 二审 / 执行…）：这一组的作用范围就是它 */
   caseLabel?: string
   run: ActionRunner
   statusOf: ActionStatusOf
+  /**
+   * 演示脚本要求「一打开就落在这里」（`?demoSection=court`）：挂载后滚到本组、
+   * 亮一个环，2s 后淡出。**默认 false** —— 产品路径没有这段副作用。
+   */
+  focus?: boolean
 }) {
+  /**
+   * 滚动目标。抽屉是 Radix Sheet：内容在 `open` 之后才挂载，所以「等挂载完成」
+   * 就是本组件的 effect——不用 setTimeout 猜抽屉什么时候出来。
+   */
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const [lit, setLit] = useState(focus)
+
+  useEffect(() => {
+    if (!focus) return
+    rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    const t = window.setTimeout(() => setLit(false), 2000)
+    return () => window.clearTimeout(t)
+  }, [focus])
+
   const filingQ = useQuery({
     queryKey: ['workbench', 'filing-info', caseId],
     queryFn: () => getFilingInfo(caseId),
@@ -53,66 +76,76 @@ export function CourtActionsGroup({
   const guarantee = guaranteeQ.data
 
   return (
-    <ActionGroup
-      scope="本案级"
-      title={`到法院办理${caseLabel ? `（${caseLabel}）` : ''}`}
-      desc="只作用于这一个审判程序：二审、执行要各自再立一次，不会沿用本案的立案与担保。"
+    <div
+      ref={rootRef}
+      className={cn(
+        // 间距留在外层（与 ActionGroup 的 section 同一套）：包一层只为了给这一组挂环，
+        // 若把 mt 留在里层，section 就成了 wrapper 的 first-child，first:mt-0 会把间距吃掉
+        'mt-[18px] first:mt-0 rounded-[16px] transition-shadow duration-700',
+        lit && 'ring-2 ring-foreground/30',
+      )}
     >
-      <ActionRow
-        icon={<Landmark className="size-[14px]" />}
-        title="一张网立案"
-        meta={
-          filingQ.isPending
-            ? '读取中…'
-            : filingQ.isError
-              ? '立案信息读取失败'
-              : filing
-                ? [
-                    filing.has_court_credential ? '法院账号已配' : '缺法院账号',
-                    filing.court_name,
-                    filing.has_http_plugin ? '插件可用' : '仅浏览器自动化',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : ''
-        }
-        warn={
-          filing && !filing.has_court_credential
-            ? '缺这个法院的一张网账号：先在后台「账号凭证」配好再立案'
-            : undefined
-        }
-        dark
-        action="开始立案"
-        actionTitle={`通过一张网把「${caseLabel || '本案'}」提交到法院（外部副作用，真的提交）`}
-        disabled={!filing?.has_court_credential || filingQ.isError}
-        run={statusOf('filing')}
-        onAction={() => void run('filing', () => startFiling({ caseId }).then(courtStarted), getFilingSession)}
-      />
-      <ActionRow
-        icon={<ShieldCheck className="size-[14px]" />}
-        title="申请担保"
-        meta={
-          guaranteeQ.isPending
-            ? '读取中…'
-            : guaranteeQ.isError
-              ? '担保信息读取失败'
-              : guarantee
-                ? [
-                    guarantee.preserve_category,
-                    guarantee.has_case_number ? '已有案号' : '无案号（诉前保全）',
-                    guarantee.insurance_company_name,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : ''
-        }
-        warn={guarantee && !guarantee.has_court_credential ? '缺这个法院的一张网账号' : undefined}
-        action="申请担保"
-        actionTitle="向保险公司申请本案的保全担保（外部副作用，真的提交）"
-        disabled={!guarantee?.has_court_credential || guaranteeQ.isError}
-        run={statusOf('guarantee')}
-        onAction={() => void run('guarantee', () => startGuarantee({ caseId }).then(courtStarted), getGuaranteeSession)}
-      />
-    </ActionGroup>
+      <ActionGroup
+        scope="本案级"
+        title={`到法院办理${caseLabel ? `（${caseLabel}）` : ''}`}
+        desc="只作用于这一个审判程序：二审、执行要各自再立一次，不会沿用本案的立案与担保。"
+      >
+        <ActionRow
+          icon={<Landmark className="size-[14px]" />}
+          title="一张网立案"
+          meta={
+            filingQ.isPending
+              ? '读取中…'
+              : filingQ.isError
+                ? '立案信息读取失败'
+                : filing
+                  ? [
+                      filing.has_court_credential ? '法院账号已配' : '缺法院账号',
+                      filing.court_name,
+                      filing.has_http_plugin ? '插件可用' : '仅浏览器自动化',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : ''
+          }
+          warn={
+            filing && !filing.has_court_credential
+              ? '缺这个法院的一张网账号：先在后台「账号凭证」配好再立案'
+              : undefined
+          }
+          dark
+          action="开始立案"
+          actionTitle={`通过一张网把「${caseLabel || '本案'}」提交到法院（外部副作用，真的提交）`}
+          disabled={!filing?.has_court_credential || filingQ.isError}
+          run={statusOf('filing')}
+          onAction={() => void run('filing', () => startFiling({ caseId }).then(courtStarted), getFilingSession)}
+        />
+        <ActionRow
+          icon={<ShieldCheck className="size-[14px]" />}
+          title="申请担保"
+          meta={
+            guaranteeQ.isPending
+              ? '读取中…'
+              : guaranteeQ.isError
+                ? '担保信息读取失败'
+                : guarantee
+                  ? [
+                      guarantee.preserve_category,
+                      guarantee.has_case_number ? '已有案号' : '无案号（诉前保全）',
+                      guarantee.insurance_company_name,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : ''
+          }
+          warn={guarantee && !guarantee.has_court_credential ? '缺这个法院的一张网账号' : undefined}
+          action="申请担保"
+          actionTitle="向保险公司申请本案的保全担保（外部副作用，真的提交）"
+          disabled={!guarantee?.has_court_credential || guaranteeQ.isError}
+          run={statusOf('guarantee')}
+          onAction={() => void run('guarantee', () => startGuarantee({ caseId }).then(courtStarted), getGuaranteeSession)}
+        />
+      </ActionGroup>
+    </div>
   )
 }

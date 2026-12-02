@@ -11,7 +11,8 @@
  * 5. ⑤ 证据回源：真 `/projects/{contractId}?demoSection=evidence` 14 组证据清单 →
  *    点锚点回到**真阅读器** `/material-prep/{packId}?demoAnchor=evidence`（滚到原页 + 高亮那一行）
  * 6. ⑥ 回传验真：真 `/material-prep?demoOpenVerify=1` 邮箱回传红标弹窗 + 15P vs 14P 六缺陷对比与四路合议
- * 7. ⑦ 一张网立案：真 `/bank-litigation/{caseId}?demoSection=court` + 1:1 真实代码一张网 6 步预览页（不代点提交）
+ * 7. ⑦ 一张网立案：**项目详情页** `/projects/{contractId}?demoSection=court`（自动开「办理」抽屉并定位到一张网立案）
+ *    + 1:1 真实代码一张网 6 步预览页（不代点提交）
  * 8. ⑧ 法院送达：真首页 `/?demoCourtSmsId={courtSmsId}` 法院短信五步流程弹窗 + 微信桌面端转发客户
  * 9. ⑨ 极速归档：真 `/projects/{contractId}?demoSection=archive` 归档工作台 + 真 25 页 Final PDF & 自动交 OA
  */
@@ -131,7 +132,7 @@ export const STATIONS: Station[] = [
     caption: '按真实一张网 6 步代码自动填报 21 字段与 6 槽位 · 停在预览页',
     cue: '按全国法院一张网真实 6 步流程自动填完 21 字段与 6 槽材料，严格停在预览页不代点提交。',
     seconds: 22,
-    path: `/bank-litigation/${DEMO_CASE_ID}?demoSection=court`,
+    path: `/projects/${DEMO_CONTRACT_ID}?demoSection=court`,
     kind: 'scene',
   },
   {
@@ -263,7 +264,7 @@ export const DEMO_STEPS: DemoStep[] = [
     cue: '打开真实立案面板，案件要素、原被告法人主体与电子材料清单已全部就位。',
     action: 'goto',
     seconds: 10,
-    routeTemplate: '/bank-litigation/{caseId}?demoSection=court',
+    routeTemplate: '/projects/{contractId}?demoSection=court',
   },
   {
     stepNo: 11,

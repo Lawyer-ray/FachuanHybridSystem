@@ -35,6 +35,25 @@ function defaultTimeFor(day: string, today: string): string {
 }
 
 /**
+ * 日历查询的重试口径：重试 2 次，间隔 0.8s → 1.6s（封顶 3s）。
+ *
+ * 首页首屏只有日历这一路实时数据，而它偶发瞬时失败（vite 代理到后端的连接被掐、
+ * 后端重启窗口）——那时一次抖动就会把整块日历换成红条，律师以为系统坏了。留两次
+ * 重试：抖动在 3s 内自愈，真故障也只是晚 3s 报错。
+ */
+const CALENDAR_RETRY = 2
+const calendarRetryDelay = (attempt: number) => Math.min(800 * 2 ** attempt, 3000)
+
+/**
+ * 日历拉取失败时给律师看的话。**故意不把 error 对象交给 ErrorBlock**：
+ * ky 的 NetworkError 的 message 原文是
+ * `Request failed due to a network error: GET http://…/reminders/calendar?year=…`
+ * （errMessage 只把人话化 HTTPError / TimeoutError），直接透传就会把一条带端口的
+ * 英文请求串怼到首页顶部。横条只负责说「读不到、会自愈」，不说请求细节。
+ */
+const CALENDAR_ERROR_TEXT = '日历暂时读不到，稍后会自动刷新'
+
+/**
  * 首页 · 今日工作台。
  * 布局：左栏（大日历 + 快捷工具坞）、右栏（今日 + 待处理），窄屏单列。
  *
@@ -77,11 +96,17 @@ export function HomePage() {
     queryFn: () => fetchCalendarMonth(view.year, view.month + 1),
     staleTime: 60_000,
     placeholderData: keepPreviousData, // 切月时保留上月格子，避免整版闪空
+    retry: CALENDAR_RETRY,
+    retryDelay: calendarRetryDelay,
   })
   const todayQuery = useQuery({
     queryKey: calendarKeys.month(todayParts.year, todayParts.month),
     queryFn: () => fetchCalendarMonth(todayParts.year, todayParts.month),
     staleTime: 60_000,
+    // 同一个后端接口、同一次抖动：重试口径与视图月查询保持一致，否则左侧日历还在
+    // 自愈，右上「今日」已经先弹出错误行
+    retry: CALENDAR_RETRY,
+    retryDelay: calendarRetryDelay,
   })
 
   const viewEventsByDay = useMemo(() => viewQuery.data?.days ?? {}, [viewQuery.data])
@@ -207,10 +232,12 @@ export function HomePage() {
               /* 视图月拉取失败：整块日历换错误条（占位旧数据/空格子都会被误读成「没安排」）。
                  竖直留白与日历卡相当，避免错误条把下方工具坞顶上去了 */
               <ErrorBlock
-                error={viewQuery.error}
-                fallback="日历加载失败"
+                // 固定人话文案（理由见 CALENDAR_ERROR_TEXT）：不显示原始 URL / 方法
+                error={CALENDAR_ERROR_TEXT}
                 retryText="重试"
-                onRetry={() => void viewQuery.refetch()}
+                // 重试 = 失效整个日历域：同一接口的「今日」与统计一起重取，
+                // 不只补视图月那一张卡
+                onRetry={invalidateCalendar}
                 className="rounded-[14px] px-5 py-[90px] text-sm"
               />
             ) : (

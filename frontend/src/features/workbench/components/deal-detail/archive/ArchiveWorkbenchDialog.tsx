@@ -9,6 +9,7 @@ import { ArchiveConfirmDialog } from '../ArchiveConfirmDialog'
 import { ArchiveChecklistPanel } from './ArchiveChecklistPanel'
 import { ArchiveFolderSyncDialog } from './ArchiveFolderSyncDialog'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
+import { DemoScanReplay } from './DemoScanReplay'
 import { useArchiveChecklist } from './use-archive-checklist'
 
 /**
@@ -47,12 +48,18 @@ export function ArchiveWorkbenchDialog({
   contractId,
   contractName,
   onArchived,
+  scanReplay = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   contractId: number
   contractName?: string
   onArchived: () => void
+  /**
+   * 右栏「扫描导入」演出开关（演示深链 `?demoSection=archive` 才为 true，由外层判定）。
+   * 默认 false：正常办案路径不渲染这一段，也不起任何定时器。
+   */
+  scanReplay?: boolean
 }) {
   const [pane, setPane] = useState<Pane>({ kind: 'summary' })
   const q = useArchiveChecklist(contractId, open)
@@ -151,6 +158,9 @@ export function ArchiveWorkbenchDialog({
                   <p className="mt-4 border-t border-border-light pt-3 text-[11px] leading-[1.65] text-muted-foreground/85">
                     归档会把项目状态改为「已归档」，名下在办案件一并结案；改回「在办」不会重开。
                   </p>
+
+                  {/* 演示演出排在准入摘要之后：先看见「还差几项」，再看见缺的这几项是怎么被扫描补齐的 */}
+                  {q.data && <DemoScanReplay enabled={scanReplay} totalItems={q.data.total_count} />}
                 </div>
                 <div className="flex flex-none items-center gap-2 border-t border-border-light px-4 py-2.5">
                   <span className="flex-1" />
