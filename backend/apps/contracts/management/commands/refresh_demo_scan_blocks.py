@@ -138,8 +138,8 @@ class Command(BaseCommand):
 
         for message in InboxMessage.objects.all():
             segs = (message.draft_state or {}).get("segs") or []
-            blocks_total = sum(len(seg.get("blocks") or []) for seg in segs)
-            if blocks_total == 0:
+            # 不再用「有没有块」做前置门槛：blocks 被清空过之后仍然要能从 PDF 重新建出来
+            if not segs:
                 continue
             attachments = message.attachments_meta or []
             rel = str(
@@ -159,7 +159,10 @@ class Command(BaseCommand):
             first_page_no = 1
             rebuilt = 0
             for seg in segs:
-                if any(int(b.get("page") or 1) == first_page_no for b in (seg.get("blocks") or [])):
+                # blocks 被清空过也要能重建：判据用「这一段覆盖不覆盖第 1 页」，
+                # 而不是「这一页有没有块」——否则清空之后就再也重建不回来。
+                covers_first = any(int(r.get("p") or 0) == first_page_no for r in (seg.get("refs") or []))
+                if covers_first:
                     rebuilt += self._rebuild_page_blocks(doc.load_page(first_page_no - 1), seg, first_page_no)
                     fixed += rebuilt
                     continue
