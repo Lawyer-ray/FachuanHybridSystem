@@ -12,16 +12,14 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
 
 if TYPE_CHECKING:
     from apps.contracts.models import ContractFolderScanSession
 
 from django.utils import timezone
 
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import ValidationException
 
 from ._scan_service_contract import _ScanServiceContract
 

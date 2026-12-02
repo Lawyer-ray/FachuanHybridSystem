@@ -15,8 +15,8 @@ from typing import Any
 import pytest
 
 from apps.agent.backends import BackendCapabilities, RunContext, SkillDelivery, registry
-from apps.agent.models import AgentMessage, AgentSkill, AgentSkillTrial
-from apps.agent.services.skills import prompt_block, trial, trial_ledger
+from apps.agent.models import AgentMessage, AgentSkill
+from apps.agent.services.skills import trial
 from apps.organization.models import LawFirm, Lawyer, Team
 
 TEST_PASSWORD = "x-test-12345678"  # pragma: allowlist secret

@@ -122,6 +122,13 @@ class TestEnsureMcpPatch:
 class TestConfigWiring:
     @pytest.fixture(autouse=True)
     def _stub_mcp(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 本类只验「patch 文本形状 + 接线顺序」，不验 profile 引导。
+        # 但 `dsh_home_for()` 会在 `_shared_profile` 不存在时**真去跑 `dsh` 装
+        # mcp-client**（`dsh_config._install_shared_profile` 里的 subprocess）：
+        # 无网络/装得慢时三个用例全撞 pytest-timeout，症状看上去像“代码坏了”。
+        # `FACHUAN_DSH_AUTO_PROFILE=0` 是 `_ensure_profile` 自带的关闭开关
+        # （容器里依赖已预装时运维也用它），关掉才能让本类变成离线可重复的纯接线测试。
+        monkeypatch.setenv("FACHUAN_DSH_AUTO_PROFILE", "0")
         monkeypatch.setattr(dsh_mcp, "ensure_shared_server", lambda *a, **kw: _endpoint())
         monkeypatch.setattr(dsh_mcp, "_port_open", lambda endpoint: True)
         monkeypatch.setattr(dsh_mcp, "_resolve_endpoint", _endpoint)

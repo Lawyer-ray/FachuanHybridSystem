@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from datetime import date as _date
 from unittest.mock import MagicMock, patch
 

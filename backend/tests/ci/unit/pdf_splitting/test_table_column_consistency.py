@@ -20,8 +20,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from apps.pdf_splitting.services.split import table_geometry_pass
 from apps.pdf_splitting.services.split.table_geometry import DENSE_TABLE_MIN_ROWS, column_count_anomalies
 

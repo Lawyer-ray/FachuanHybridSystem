@@ -11,11 +11,10 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Avg, Count, Q, QuerySet, Sum
 from django.db.models.functions import TruncDate
-from django.http import HttpResponse
 from django.utils import timezone
 
-from apps.automation.models import CourtDocument, CourtSMS, DocumentDownloadStatus, ScraperTask
-from apps.core.exceptions import BusinessException, NotFoundError, ValidationException
+from apps.automation.models import CourtDocument, CourtSMS, DocumentDownloadStatus
+from apps.core.exceptions import BusinessException, ValidationException
 from apps.core.services.storage_service import resolve_media_path
 
 

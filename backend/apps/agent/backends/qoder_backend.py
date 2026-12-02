@@ -48,7 +48,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import os
@@ -69,7 +68,7 @@ if TYPE_CHECKING:
 from asgiref.sync import sync_to_async
 
 from .base import BackendCapabilities, BackendError, BackendErrorKind, RunContext, SkillDelivery, StreamFrame
-from .gateway_cache import GatewaySettings, get_gateway_settings, resolve_gateway_target
+from .gateway_cache import get_gateway_settings, resolve_gateway_target
 from .qoder_accounts import account_config_dir, mark_error, mark_ok, mark_used, pick_account, usable_accounts
 from .qoder_login import config_dir as login_config_dir
 from .qoder_login import is_authenticated

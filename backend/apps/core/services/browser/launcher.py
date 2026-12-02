@@ -12,8 +12,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import httpx
-
 from .anti_detection import anti_detection
 from .profiles import BrowserProfile
 

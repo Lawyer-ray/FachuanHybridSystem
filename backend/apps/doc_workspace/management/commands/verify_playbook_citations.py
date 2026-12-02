@@ -37,7 +37,7 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandParser
 
-from apps.doc_workspace.services import foreign_law, playbook_asean, playbook_service
+from apps.doc_workspace.services import foreign_law, playbook_asean
 
 #: 从 `legal_basis` 里抠条号：`Section 8` / `Article 21` / `Section 77/1` / `Section 19 bis`
 _SECTION_RE = re.compile(r"(?:Section|Article|Sec\.|Art\.)\s*([0-9]+(?:\s*(?:bis|ter|/[0-9]+))?)", re.IGNORECASE)

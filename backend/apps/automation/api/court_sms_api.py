@@ -11,7 +11,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.db.models import QuerySet

@@ -32,7 +32,6 @@ from apps.contracts.services.payment.invoice_match import (
     CONFIDENCE_RED_OFFSET,
     CONFIDENCE_RED_UNMATCHED,
     NOTE_RED_OFFSET,
-    NOTE_RED_UNMATCHED,
     choose_payment,
 )
 

@@ -10,7 +10,6 @@ from .archive_api import router as archive_router
 from .conflict_api import router as conflict_router
 from .contract_api import router as contract_router
 from .contract_folder_browse_api import router as contract_folder_browse_router
-from .folder_organize_api import router as folder_organize_router
 from .contractfinance_api import router as contractfinance_router
 from .contractpayment_api import router as contractpayment_router
 
@@ -19,6 +18,7 @@ from .contractpayment_api import router as contractpayment_router
 from .contractpayment_enhance_api import router as contractpayment_enhance_router
 from .fee_clause_api import router as fee_clause_router
 from .folder_binding_api import router as folder_binding_router
+from .folder_organize_api import router as folder_organize_router
 from .folder_scan_api import router as folder_scan_router
 from .intake_api import router as intake_router
 from .invoice_intake_api import router as invoice_intake_router

@@ -25,7 +25,7 @@ pi 进程、用完即关，取消路径走 ``abort_running=True``，``session_sh
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from typing import Any
 
 logger = logging.getLogger(__name__)
 

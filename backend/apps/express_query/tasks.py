@@ -17,7 +17,6 @@ from apps.express_query.services import ExpressBrowserQueryService, TrackingExtr
 from apps.express_query.services.session_service import (
     SessionUnavailableError,
     mark_login_expired,
-    mark_verified,
     resolve_session,
     session_lock,
 )
