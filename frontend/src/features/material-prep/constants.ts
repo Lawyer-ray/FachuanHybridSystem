@@ -73,8 +73,9 @@ export const PACK_LEAVE_REMOVAL_MS = 540
  * 默认关闭时多数包根本拿不到它（实测那个 164 页包是律师手动开的）。代价是同一份
  * PDF 付两次云端费用——所以设置菜单里明示计费、给一键关闭，且选择随包持久化。
  *
- * 版面策略仍默认 fast_text：电子页不上云、不计费。要不要让电子页也上云（更准但
- * 更慢更贵）由律师**按包**决定，不改全局默认。
+ * 版面策略默认 layout（补版面）：电子页也送云端解析，拿得到坐标与版面结构——
+ * 分段、证据定位、PDF 高亮都要它，省下的钱不抵「读不出位置」的返工。更慢更贵（按页计费）
+ * 这件事在设置菜单里写明，律师可以**按包**改回仅文本层，选择随包持久化。
  *
  * 存量草稿没有 recognition 键时不套用本默认（避免老包突然开始双倍计费），
  * 回到「仅文本层 + 自动容灾」——见 store 的 recognitionOf。
@@ -83,7 +84,7 @@ export const PACK_LEAVE_REMOVAL_MS = 540
  */
 export function defaultRecognition(): RecognitionPrefs {
   return {
-    layoutMode: 'fast_text',
+    layoutMode: 'layout',
     engines: ['mineru', 'paddleocr_vl'],
     // 分段策略与判定都按包持久化：前者决定分段 LLM 调用次数，后者只在双引擎下有分歧可判。
     segmentStrategy: 'batch',
