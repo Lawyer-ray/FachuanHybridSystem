@@ -308,12 +308,14 @@ class TestYuanbaoChannel:
         assert "找到 3 条搜索结果" in text, text[:300]
         assert "元宝·公众号" in text
         assert "不得直接作为法源" in text, "自媒体结果必须有显式声明"
-        # 比 host 而非域名子串：裸域名 `in` 断言会被 CodeQL
+        # 逐条比 host 而非域名子串：裸域名 `in` 断言会被 CodeQL
         # `py/incomplete-url-substring-sanitization` 判成不完整的 URL 净化
         # （子串命中不等于 host 相等，`mp.weixin.qq.com.evil.tld` 也会命中）。
+        # 用 any 而非只看第一条：要断言的是「至少一条链接来自公众号」，
+        # 只看 links[0] 会把原意窄化成「第一条必须是公众号」。
         links = [ln.split("链接: ", 1)[1].strip() for ln in text.splitlines() if "链接: " in ln]
         assert links, text[:300]
-        assert urlparse(links[0]).hostname == "mp.weixin.qq.com", links[0]
+        assert any(urlparse(u).hostname == "mp.weixin.qq.com" for u in links), links
 
     def test_web_source_falls_back_to_yuanbao_when_sogou_blocked(
         self, fake_http: dict[str, Any], monkeypatch: pytest.MonkeyPatch
