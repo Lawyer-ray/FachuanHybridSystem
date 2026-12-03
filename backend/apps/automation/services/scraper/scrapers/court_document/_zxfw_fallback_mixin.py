@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from apps.core.services.storage_service import sanitize_upload_filename
 
 from .base_court_scraper import media_download_target
+from .errors import ZXFW_BROWSER_UNAVAILABLE, CourtDocumentDownloadError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -118,7 +119,8 @@ class ZxfwFallbackMixin:  # pragma: no cover
             logger.error(
                 error_msg, extra={"operation_type": "fallback_no_page", "timestamp": __import__("time").time()}
             )
-            raise ValueError(error_msg)
+            # 明确写成「浏览器不可用」而不是笼统 ValueError：上层要按类型判断能否再降级
+            raise CourtDocumentDownloadError(ZXFW_BROWSER_UNAVAILABLE, error_msg, retriable=False, degradable=False)
         downloaded_files: list[str] = []
         success_count = 0
         failed_count = 0

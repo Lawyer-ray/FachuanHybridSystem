@@ -57,24 +57,200 @@ class TestFetchDocumentsViaDirectApiRetry:
     @patch(f"{_ZXFW_MOD}.time.sleep")
     @patch("httpx.Client")
     def test_all_attempts_exhausted_raises_with_detail(self, mock_client_cls, mock_sleep):
+        """3 次传输层重试耗尽 → ZXFW_TRANSPORT_ERROR（可重试、可降级），detail 带原始错误。"""
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_TRANSPORT_ERROR,
+            CourtDocumentDownloadError,
+        )
+
         mock_client_cls.return_value.__enter__.return_value.post.side_effect = TimeoutError("read timeout")
 
-        with pytest.raises(ValueError, match=r"连续 3 次.*read timeout"):
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
             self._mixin()._fetch_documents_via_direct_api({"sdbh": "s", "qdbh": "q", "sdsin": "t"})
 
+        exc = exc_info.value
+        assert exc.code == ZXFW_TRANSPORT_ERROR
+        assert exc.retriable is True
+        assert exc.degradable is True, "网络层失败换浏览器可能换得通，值得降级"
+        assert "连续 3 次" in str(exc) and "read timeout" in str(exc)
         assert mock_client_cls.return_value.__enter__.return_value.post.call_count == 3
 
     @patch(f"{_ZXFW_MOD}.time.sleep")
     @patch("httpx.Client")
-    def test_business_code_error_not_retried(self, mock_client_cls, mock_sleep):
-        # code != 200 是服务端明确答复而非瞬态超时，拿到即失败，不应消耗重试
+    def test_business_code_error_retriable_but_not_degradable(self, mock_client_cls, mock_sleep):
+        """非 401 的业务码：不消耗传输层重试，但可排队重跑、**不**降级（浏览器只会拿到同一个业务答复）。
+
+        旧用例名 ``test_business_code_error_not_retried`` 与现语义相反（当时一刀切「不重试」），
+        改名以免误导：现在的判据是 `retriable=True` + `degradable=False`。
+        """
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_API_ERROR,
+            CourtDocumentDownloadError,
+        )
+
         mock_client_cls.return_value.__enter__.return_value.post.return_value = _api_response_mock(code=500, data=[])
 
-        with pytest.raises(ValueError, match="API 响应错误"):
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
             self._mixin()._fetch_documents_via_direct_api({"sdbh": "s", "qdbh": "q", "sdsin": "t"})
 
+        exc = exc_info.value
+        assert exc.code == ZXFW_API_ERROR
+        assert exc.retriable is True
+        assert exc.degradable is False
+        assert "code=500" in str(exc)
         assert mock_client_cls.return_value.__enter__.return_value.post.call_count == 1
         mock_sleep.assert_not_called()
+
+
+class TestDirectApiErrorClassification:
+    """直接 API 的失败形态必须一一对应到固定错误码（``errors.py`` 的码位表）。
+
+    2026-12-03 事故：``code=401``「校验失败,对路径进行了修改」被当成可降级的传输错误，
+    于是去开浏览器；浏览器没装，BrowserInstallError 把真因顶掉。这里把每种形态锁死。
+    """
+
+    def _mixin(self) -> object:
+        from apps.automation.services.scraper.scrapers.court_document._zxfw_direct_api_mixin import ZxfwDirectApiMixin
+
+        return ZxfwDirectApiMixin()
+
+    @patch(f"{_ZXFW_MOD}.time.sleep")
+    @patch("httpx.Client")
+    def test_link_invalid_401_is_not_retriable_and_not_degradable(self, mock_client_cls, mock_sleep):
+        """code=401：链接参数被服务端判死——换浏览器、排队重跑都不会好。"""
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_LINK_INVALID,
+            CourtDocumentDownloadError,
+        )
+
+        resp = _api_response_mock(code=401, data=[])
+        resp.json.return_value = {"code": 401, "msg": "校验失败,对路径进行了修改", "data": None}
+        mock_client_cls.return_value.__enter__.return_value.post.return_value = resp
+
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
+            self._mixin()._fetch_documents_via_direct_api({"sdbh": "s", "qdbh": "q", "sdsin": "t"})
+
+        exc = exc_info.value
+        assert exc.code == ZXFW_LINK_INVALID
+        assert exc.retriable is False
+        assert exc.degradable is False
+        assert "链接参数可能已失效" in str(exc)
+        mock_sleep.assert_not_called()
+
+    @patch(f"{_ZXFW_MOD}.time.sleep")
+    @patch("httpx.Client")
+    def test_empty_document_list_is_retriable_not_degradable(self, mock_client_cls, mock_sleep):
+        """列表为空：可能尚未生成，可稍后重试；浏览器拿的是同一个列表，降级无意义。"""
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_NO_DOCUMENTS,
+            CourtDocumentDownloadError,
+        )
+
+        mock_client_cls.return_value.__enter__.return_value.post.return_value = _api_response_mock(data=[])
+        mixin = self._mixin()
+        mixin._confirm_receipt_via_direct_api = MagicMock()  # type: ignore[attr-defined]
+
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
+            mixin._download_via_direct_api(  # type: ignore[attr-defined]
+                "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?sdbh=s&qdbh=q&sdsin=t", MagicMock()
+            )
+
+        exc = exc_info.value
+        assert exc.code == ZXFW_NO_DOCUMENTS
+        assert exc.retriable is True
+        assert exc.degradable is False
+
+    @patch(f"{_ZXFW_MOD}.time.sleep")
+    @patch("httpx.Client")
+    def test_non_dict_payload_raises_api_error_not_attribute_error(self, mock_client_cls, mock_sleep):
+        """响应是 list 时不得抛 AttributeError（旧实现 ``api_data.get()`` 会）。"""
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_API_ERROR,
+            CourtDocumentDownloadError,
+        )
+
+        resp = _api_response_mock()
+        resp.json.return_value = [1, 2, 3]
+        mock_client_cls.return_value.__enter__.return_value.post.return_value = resp
+
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
+            self._mixin()._fetch_documents_via_direct_api({"sdbh": "s", "qdbh": "q", "sdsin": "t"})
+
+        assert exc_info.value.code == ZXFW_API_ERROR
+        assert "list" in str(exc_info.value)
+
+    @patch(f"{_ZXFW_MOD}.time.sleep")
+    @patch("httpx.Client")
+    def test_non_json_body_raises_api_error(self, mock_client_cls, mock_sleep):
+        """网关错误页（非 JSON）：属 API 层答复，重试无益、降级无益。"""
+        import json
+
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_API_ERROR,
+            CourtDocumentDownloadError,
+        )
+
+        resp = _api_response_mock()
+        resp.json.side_effect = json.JSONDecodeError("Expecting value", "<html>", 0)
+        mock_client_cls.return_value.__enter__.return_value.post.return_value = resp
+
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
+            self._mixin()._fetch_documents_via_direct_api({"sdbh": "s", "qdbh": "q", "sdsin": "t"})
+
+        assert exc_info.value.code == ZXFW_API_ERROR
+        assert exc_info.value.degradable is False
+
+    @patch(f"{_ZXFW_MOD}.time.sleep")
+    def test_all_files_failed_raises_file_download_failed(self, mock_sleep):
+        """列表拿到了但一份文件都没落盘：不再「假成功」，抛可降级的文件失败。"""
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_FILE_DOWNLOAD_FAILED,
+            CourtDocumentDownloadError,
+        )
+
+        mixin = self._mixin()
+        documents = [
+            {"c_wsmc": "告知书", "wjlj": "https://oss/a.pdf"},
+            {"c_wsmc": "传票", "wjlj": "https://oss/b.pdf"},
+        ]
+        mixin._confirm_receipt_via_direct_api = MagicMock()  # type: ignore[attr-defined]
+        mixin._fetch_documents_via_direct_api = MagicMock(return_value=documents)  # type: ignore[attr-defined]
+        mixin._download_document_directly = MagicMock(return_value=(False, None, "403 Forbidden"))  # type: ignore[attr-defined]
+        mixin._save_documents_batch = MagicMock(return_value={})  # type: ignore[attr-defined]
+
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
+            mixin._download_via_direct_api(  # type: ignore[attr-defined]
+                "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?sdbh=s&qdbh=q&sdsin=t", MagicMock()
+            )
+
+        exc = exc_info.value
+        assert exc.code == ZXFW_FILE_DOWNLOAD_FAILED
+        assert exc.retriable is True
+        assert exc.degradable is True, "文件直链失败可能是缺页面会话，浏览器点击值得一试"
+        assert "403 Forbidden" in str(exc)
+
+    @patch(f"{_ZXFW_MOD}.time.sleep")
+    def test_partial_success_keeps_result_and_reports_failed_details(self, mock_sleep):
+        """部分成功：不抛错（有文件落盘就是成功），失败摘要进 ``failed_details``。"""
+        mixin = self._mixin()
+        documents = [
+            {"c_wsmc": "告知书", "wjlj": "https://oss/a.pdf"},
+            {"c_wsmc": "传票", "wjlj": "https://oss/b.pdf"},
+        ]
+        mixin._confirm_receipt_via_direct_api = MagicMock()  # type: ignore[attr-defined]
+        mixin._fetch_documents_via_direct_api = MagicMock(return_value=documents)  # type: ignore[attr-defined]
+        mixin._download_document_directly = MagicMock(  # type: ignore[attr-defined]
+            side_effect=[(True, "/tmp/a.pdf", None), (False, None, "timeout")]
+        )
+        mixin._save_documents_batch = MagicMock(return_value={})  # type: ignore[attr-defined]
+
+        result = mixin._download_via_direct_api(  # type: ignore[attr-defined]
+            "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?sdbh=s&qdbh=q&sdsin=t", MagicMock()
+        )
+
+        assert result["downloaded_count"] == 1
+        assert result["failed_count"] == 1
+        assert result["failed_details"] == [{"name": "传票", "error": "timeout"}]
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -224,7 +400,7 @@ def _make_task(*, status: str = "failed") -> MagicMock:
     task.id = 313
     task.pk = 313
     task.status = status
-    task.error_message = "DOWNLOAD_ALL_METHODS_FAILED"
+    task.error_message = "[ZXFW_ALL_METHODS_FAILED] 三条下载路径全部失败（直连 / Playwright 拦截 / 页面点击）"
     return task
 
 
@@ -258,29 +434,28 @@ class TestHandleSmsDownloadFailedRetryDedup:
 
     @patch("apps.core.tasking.ScheduleQueryService.create_once_schedule")
     @patch(f"{_SMS_MIXIN_MOD}.ScraperTask.objects.filter")
-    def test_schedules_sms_retry_on_terminal_failure(self, mock_filter, mock_schedule):
-        """任务终态 FAILED（任务级重试耗尽）才触发 SMS 级重试。"""
+    def test_terminal_failure_marks_sms_failed_with_real_reason(self, mock_filter, mock_schedule):
+        """任务终态失败 → SMS 直接 FAILED，并**原样保留真因**，不再排 SMS 级重试。
+
+        旧用例 ``test_schedules_sms_retry_on_terminal_failure`` 断言的行为已被取消：
+        任务级已有 3 次指数退避，SMS 级再排 3 次 = 同一条送达最多 16 次执行；且
+        ``sms.retry_count`` 与匹配熔断共用，下载重试会把匹配误判成反复失败。
+        旧用例 ``test_marks_sms_failed_when_retry_exhausted`` 同时删除——它断言的
+        「retry_count 用尽」分支已不存在，终态唯一，被本用例取代。
+        """
+        task = _make_task(status="failed")
         mock_filter.return_value.first.return_value = _make_task(status="failed")
         sms = _make_sms(retry_count=0)
 
-        result = self._mixin()._handle_sms_download_failed(sms, _make_task())
+        result = self._mixin()._handle_sms_download_failed(sms, task)
 
         assert result is False
-        assert sms.status == "download_failed"
+        assert sms.status == "failed", "终态必须是 FAILED，不再经过 download_failed"
         sms.save.assert_called()
-        mock_schedule.assert_called_once()
-
-    @patch("apps.core.tasking.ScheduleQueryService.create_once_schedule")
-    @patch(f"{_SMS_MIXIN_MOD}.ScraperTask.objects.filter")
-    def test_marks_sms_failed_when_retry_exhausted(self, mock_filter, mock_schedule):
-        mock_filter.return_value.first.return_value = _make_task(status="failed")
-        sms = _make_sms(retry_count=3)
-
-        result = self._mixin()._handle_sms_download_failed(sms, _make_task())
-
-        assert result is False
-        assert sms.status == "failed"
         mock_schedule.assert_not_called()
+        assert sms.error_message.startswith("下载失败：")
+        assert "[ZXFW_ALL_METHODS_FAILED]" in sms.error_message, "真因（含错误码）必须原样保留"
+        assert str(sms.retry_count) not in sms.error_message, "不许再把真因换成重试计数文案"
 
 
 class TestCreateDownloadTaskDedup:

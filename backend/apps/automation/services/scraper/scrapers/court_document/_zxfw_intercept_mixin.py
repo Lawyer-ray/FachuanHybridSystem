@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .errors import ZXFW_BROWSER_UNAVAILABLE, CourtDocumentDownloadError
+
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
@@ -68,7 +70,8 @@ class ZxfwInterceptMixin:
                 "缺少浏览器上下文无法降级到 Playwright API 拦截。"
             )
             logger.error(error_msg, extra={"operation_type": "api_intercept_no_page", "timestamp": time.time()})
-            raise RuntimeError(error_msg)
+            # 明确写成「浏览器不可用」而不是笼统 RuntimeError：上层要按类型判断能否再降级
+            raise CourtDocumentDownloadError(ZXFW_BROWSER_UNAVAILABLE, error_msg, retriable=False, degradable=False)
         api_url = "https://zxfw.court.gov.cn/yzw/yzw-zxfw-sdfw/api/v1/sdfw/getWsListBySdbhNew"
         intercepted_data: dict[str, Any] | None = None
         start_time = time.time()

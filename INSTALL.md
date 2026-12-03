@@ -97,7 +97,7 @@ cp .env.example .env
 # 必须修改 DJANGO_SECRET_KEY，生成命令：
 #   python3 -c "import secrets; print(secrets.token_urlsafe(50))"
 
-# 3) 构建并启动（首次会下载 Playwright 浏览器）
+# 3) 构建并启动（Playwright Chromium 在镜像构建阶段已装好，不需要首次运行再下）
 docker compose up -d
 
 # 4) 等待服务就绪（migrate 完成后自动通过健康检查）
@@ -207,18 +207,27 @@ source .venv/bin/activate
 # 5) 安装依赖
 make install
 
-# 6) 配置环境变量
+# 6) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包，不装浏览器二进制）
+uv run python -m playwright install chromium
+
+# 7) 配置环境变量
 cp .env.example .env
 
-# 7) 应用已提交的数据库迁移
+# 8) 应用已提交的数据库迁移
 make migrate
 
-# 8) 收集静态文件
+# 9) 收集静态文件
 make collectstatic
 
-# 9) 创建管理员
+# 10) 创建管理员
 make superuser
 ```
+
+> **第 6 步不能省。** 缺浏览器二进制时 `import playwright` 仍会成功，所有「Playwright 可用性」判定都会
+> 假阳性放行，直到真正启动浏览器才报错，且报错会把真正的原因（例如法院链接失效）盖掉。
+> 自检命令：`uv run python apiSystem/manage.py ensure_browser`；只想跳过这步时，只有
+> 「一张网（zxfw.court.gov.cn）短信下载 + 道律平台账号模式」两类功能可用，湖北免账号/广东/简易送达/
+> 司法送达网一律不可用。
 
 ### 2.5 启动服务
 
@@ -315,23 +324,27 @@ sudo apt-get install -y libgl1 libglib2.0-0t64 || sudo apt-get install -y libgl1
 # 4) 创建虚拟环境并安装依赖
 uv sync
 
-# 5) 激活虚拟环境
+# 5) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包）
+#    国内网络慢可加 --with-deps 一并装系统库，或预置 PLAYWRIGHT_BROWSERS_PATH 指定位置
+uv run python -m playwright install chromium
+
+# 6) 激活虚拟环境
 source .venv/bin/activate
 
-# 6) 配置环境变量
+# 7) 配置环境变量
 cp .env.example .env
 
-# 7) 确保 PostgreSQL 已启动并可连接
+# 8) 确保 PostgreSQL 已启动并可连接
 # systemctl start postgresql
 
-# 8) 数据库迁移
+# 9) 数据库迁移
 cd apiSystem
 uv run python manage.py migrate
 
-# 9) 创建管理员
+# 10) 创建管理员
 uv run python manage.py createsuperuser
 
-# 10) 收集静态文件
+# 11) 收集静态文件
 uv run python manage.py collectstatic --noinput
 ```
 
@@ -411,22 +424,35 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 # 3) 创建虚拟环境并安装依赖
 uv sync
 
-# 4) 激活虚拟环境
+# 4) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包，不装浏览器二进制）
+#    注意 Windows 没有 .venv/bin/playwright，用 python -m 调
+.venv\Scripts\python.exe -m playwright install chromium
+
+# 4b) 自检：应打印 chrome.exe 的绝对路径；报「未安装」就是第 4 步没成功
+uv run python apiSystem\manage.py ensure_browser
+
+# 5) 激活虚拟环境
 .venv\Scripts\activate
 
-# 5) 配置环境变量
+# 6) 配置环境变量
 copy .env.example .env
 
-# 6) 数据库迁移
+# 7) 数据库迁移
 cd apiSystem
 uv run python manage.py migrate
 
-# 7) 创建管理员
+# 8) 创建管理员
 uv run python manage.py createsuperuser
 
-# 8) 收集静态文件
+# 9) 收集静态文件
 uv run python manage.py collectstatic --noinput
 ```
+
+> **Windows 上最常见的两个坑**：
+> 1. 浏览器落到 `C:\Users\<你>\AppData\Local\ms-playwright`（约 150MB）。若该盘有杀软/过滤驱动，
+>    安装会巨慢——可先设环境变量 `PLAYWRIGHT_BROWSERS_PATH=D:\playwright` 再执行第 4 步。
+> 2. 装了也仍报「Chromium 未安装」时，多半是 `.venv` 与执行命令的不是同一个 Python：
+>    统一用 `.venv\Scripts\python.exe -m playwright install chromium`，不要用全局 `playwright`。
 
 ### 4.5 启动服务
 

@@ -81,7 +81,9 @@ export function smsStageInfo(status: string): SmsStageInfo {
     case 'completed':
       return { stage: SMS_STAGES.length, terminal: 'completed', failedAt: null }
     case 'failed':
-      // failed 可能发生在任意阶段（错误细节看 error_message），阶段由调用方用观测到的最大阶段兜底
+      // failed 可能发生在任意阶段（错误细节看 error_message）：这里只给个保守阶段，
+      // **失败位由 `stage-display.ts` 的 stageForDisplay 用观测到的最大阶段补**
+      // （后端 failed 不带阶段，只有轮询累计的 maxStage 记得停在哪一步）。
       return { stage: 2, terminal: 'failed', failedAt: null }
     default:
       return { stage: 0, terminal: null, failedAt: null }

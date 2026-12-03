@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
-from apps.automation.models import ScraperTaskStatus
+from apps.automation.models import CourtSMSStatus, ScraperTaskStatus
 
 _MOD = "apps.automation.services.sms._sms_download_mixin"
 
@@ -280,6 +280,27 @@ class TestGetRequiredPlatformName:
 
         assert SMSDownloadMixin._get_required_platform_name("https://example.com") is None
 
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://sd.gdems.com/something", "广东电子送达"),
+            ("https://jysd.10102368.com/sd?key=abc", "简易送达"),
+            ("https://sfpt.cdfy12368.gov.cn/r/download", "司法送达网"),
+            ("https://dzsd.hbfy.gov.cn/sfsddz", "湖北电子送达"),
+            ("https://zxfw.court.gov.cn/portal", None),
+            ("https://court.example.gov.cn/unlisted", None),
+        ],
+    )
+    def test_platform_name_table(self, url, expected):
+        """白名单四平台给中文名；zxfw 与白名单外未知平台一律 None。
+
+        未知平台必须返回 None：认平台是 scraper 层 HTTP 探针的职责。SMS 层若把未知
+        域名当成「需要浏览器」，会把本可纯 HTTP 下载的链接在建任务阶段提前判死。
+        """
+        from apps.automation.services.sms._sms_download_mixin import SMSDownloadMixin
+
+        assert SMSDownloadMixin._get_required_platform_name(url) == expected
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # _is_playwright_available
@@ -287,11 +308,30 @@ class TestGetRequiredPlatformName:
 
 
 class TestIsPlaywrightAvailable:
-    def test_returns_bool(self):
+    """`_is_playwright_available` 是 `browser_binary_available()` 的薄委托。
+
+    不断言「本机装了 Chromium」——那种断言在不同开发机/CI 上取值不同，等于把环境
+    差异写进用例。把探测函数打成 True / False 各断言一次，证明结果完全由它决定
+    （即不是自己 `import playwright` 就返回 True）。
+
+    打桩位置必须是 `_sms_download_mixin.browser_binary_available`：生产代码用
+    `from apps.core.services.browser import browser_binary_available`，名字已绑进本
+    模块，patch 源模块的同名属性对本模块不生效。
+    """
+
+    def test_returns_true_when_browser_binary_available(self):
         from apps.automation.services.sms._sms_download_mixin import SMSDownloadMixin
 
-        # playwright is installed in this env; just verify the method returns bool
-        assert SMSDownloadMixin._is_playwright_available() is True
+        with patch(f"{_MOD}.browser_binary_available", return_value=True) as mock_available:
+            assert SMSDownloadMixin._is_playwright_available() is True
+        mock_available.assert_called_once_with()
+
+    def test_returns_false_when_browser_binary_missing(self):
+        from apps.automation.services.sms._sms_download_mixin import SMSDownloadMixin
+
+        with patch(f"{_MOD}.browser_binary_available", return_value=False) as mock_available:
+            assert SMSDownloadMixin._is_playwright_available() is False
+        mock_available.assert_called_once_with()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -431,6 +471,11 @@ class TestCreateDownloadTask:
             task = mixin._create_download_task(sms)
             assert task is mock_task
             assert task.status == "failed"
+            # 浏览器不可用即不排下载：submit_task 一次都不该发生（区分“真的走进了
+            # 预检分支”与“patch 没生效、实际走了正常建任务分支”）
+            mock_submit.assert_not_called()
+            create_kw = MockScraperTask.objects.create.call_args
+            assert create_kw[1]["status"] == ScraperTaskStatus.FAILED
 
     @patch(f"{_MOD}.ScraperTask")
     @patch(f"{_MOD}.submit_task")
@@ -753,18 +798,29 @@ class TestHandleSmsDownloadFailed:
     @patch(f"{_MOD}.ScraperTask")
     @patch("apps.core.tasking.ScheduleQueryService")
     @patch(f"{_MOD}.submit_task")
-    def test_downloading_retries(self, mock_submit, MockSchedule, MockScraperTask):
+    def test_download_terminal_failure_marks_failed(self, mock_submit, MockSchedule, MockScraperTask):
+        """SMS 级自动重试已取消：任务级重试也放弃后直接落终态 FAILED。
+
+        retry_count=0（未用满）也不再排重试：任务级 3 次指数退避已覆盖，SMS 级再排
+        会把同一条送达放大到十几次执行，且把与匹配熔断共用的 retry_count 推高。
+        """
         from apps.automation.services.sms._sms_download_mixin import SMSDownloadMixin
 
-        # 任务终态 FAILED（无任务级自重试）才触发 SMS 级重试
+        # 库内任务仍是 FAILED = 任务级自重试也没有在跑了
         MockScraperTask.objects.filter.return_value.first.return_value = _make_task(status="failed")
+        scraper_task_error = "[ZXFW_TRANSPORT_ERROR] 连接超时"
         mixin = SMSDownloadMixin()
-        task = _make_task(status="failed", error_message="timeout")
+        task = _make_task(status="failed", error_message=scraper_task_error)
         sms = _make_sms(status="downloading", retry_count=0)
         result = mixin._handle_sms_download_failed(sms, task)
         assert result is False
-        assert sms.status == "download_failed"
-        MockSchedule.return_value.create_once_schedule.assert_called_once()
+        assert sms.status == CourtSMSStatus.FAILED
+        assert sms.status != CourtSMSStatus.DOWNLOAD_FAILED
+        mock_submit.assert_not_called()
+        MockSchedule.return_value.create_once_schedule.assert_not_called()
+        # 真因原样搬运（含 scraper 层的 [CODE] 前缀），不被重试计数文案洗掉
+        assert sms.error_message.startswith("下载失败：")
+        assert scraper_task_error in sms.error_message
 
     @patch(f"{_MOD}.ScraperTask")
     @patch(f"{_MOD}.submit_task")

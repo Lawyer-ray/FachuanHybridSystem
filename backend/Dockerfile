@@ -32,11 +32,15 @@ RUN pip install --no-cache-dir uv -i https://pypi.org/simple/
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 
-# 安装 CloakBrowser 浏览器二进制（替代 Playwright chromium，内置 C++ 级反检测）
-RUN uv run python -m cloakbrowser install
-
-# 自动安装 Chromium 所需的系统库（libnspr4 等 NSS 套件）
-RUN uv run playwright install-deps chromium
+# 安装 Playwright Chromium 浏览器二进制 + 其系统依赖（libnspr4 等 NSS 套件）
+#
+# 为什么必须在这里显式装：`uv sync` 只装 Python 包，不含浏览器二进制。
+# 缺二进制时所有 `import playwright` 判定都会假阳性放行，直到真正
+# `create_context()` 才炸，且报错会把「HTTP 直连失败」的真因覆盖成
+# 「Chromium 未安装」（详见 docs/analysis/court-sms-playwright-2026-12-03/）。
+# 镜像内用 PLAYWRIGHT_BROWSERS_PATH 固定到 /ms-playwright，避免落到 root 家目录。
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN uv run python -m playwright install --with-deps chromium
 
 # 复制项目代码
 COPY . .

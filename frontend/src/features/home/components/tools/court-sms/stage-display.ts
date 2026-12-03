@@ -41,5 +41,19 @@ export function stageForDisplay(
   // maxStage 记的是后端原始下标，同样经 stageIndexFromRaw 换算。
   const observed = stageIndexFor(detail.status, source)
   const remembered = stageIndexFromRaw(maxStage, source)
-  return { current: Math.min(total, Math.max(observed, remembered)), failedAt: null }
+  const progressed = Math.min(total, Math.max(observed, remembered))
+
+  // 失败终态必须把失败位标在**停下来**的那一格，否则 StageStrip 会把 current
+  // 画成蓝色转圈（Loader2）、前一格画成绿色 ✓——用户看到的是「正在匹配案件」
+  // 而不是「失败了」。后端取消 SMS 级自动重试后 `failed` 是唯一的失败终态
+  // （`download_failed` 只剩 `recover_court_sms_tasks` 会置），这个误导态不再有
+  // 中间态可以对冲，所以必须补上。
+  // 定位优先用观测到的最大阶段（maxStage 是轮询累计的，记得停在哪一步）；
+  // 没有观测记录（remembered=0）时退回状态换算值，宁可保守也不乱标。
+  if (info.terminal === 'failed') {
+    const stoppedAt = remembered > 0 ? Math.min(total - 1, remembered) : progressed
+    return { current: stoppedAt, failedAt: stoppedAt }
+  }
+
+  return { current: progressed, failedAt: null }
 }

@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from apps.automation.models import CourtSMS, CourtSMSStatus, ScraperTask, ScraperTaskStatus, ScraperTaskType
+from apps.core.services.browser import browser_binary_available
 from apps.core.tasking import submit_task
 
 logger = logging.getLogger("apps.automation")
@@ -68,7 +69,11 @@ class SMSDownloadMixin:
         """获取 URL 对应的平台名称，如果该平台需要 Playwright 则返回名称，否则返回 None。
 
         一张网(zxfw)支持纯 API 模式，不需要 Playwright，返回 None。
-        其他平台都需要 Playwright，返回平台中文名。
+        白名单内的其他平台都需要 Playwright，返回平台中文名。
+
+        返回 None 有两种：zxfw（纯 API 可下载）与白名单外的未知平台。未知平台**不在
+        这里预检**——认平台是 scraper 层的职责，由它的 HTTP 探针识别；这里只挡
+        「白名单已知平台 + 浏览器不可用」这类建任务必然失败的组合。
         """
         if cls._is_zxfw_url(url):
             return None  # 一张网支持纯 API，不强制要求 Playwright
@@ -83,18 +88,18 @@ class SMSDownloadMixin:
         host = (parsed.hostname or "").lower()
         if cls._host_equals_or_subdomain(host, "sd.gdems.com"):
             return "广东电子送达"
-        # 未知平台，保守地不要求 Playwright（后续结构探测时会检查）
+        # 未知平台不在此预检：交给 scraper 层的 HTTP 探针识别（探不到再开浏览器）
         return None
 
     @classmethod
     def _is_playwright_available(cls) -> bool:
-        """检查 Playwright 是否已安装"""
-        try:
-            import playwright
+        """浏览器是否真可用：Playwright 包 + Chromium 二进制都在。
 
-            return True
-        except ImportError:
-            return False
+        委托 ``apps.core.services.browser.browser_binary_available()``：只判断
+        ``import playwright`` 成功是不够的——二进制缺失时建出来的任务必然失败。
+        本方法只做薄委托，调用点（含测试的可打桩面）保持不变。
+        """
+        return browser_binary_available()
 
     def _collect_lawyer_phone_tail6_candidates(self, sms: CourtSMS) -> list[str]:
         """基于现有律师手机号优先级，提取后6位候选并去重。"""
@@ -437,7 +442,23 @@ class SMSDownloadMixin:
         logger.info("提交后续处理任务（从匹配阶段）: SMS ID=%s, Queue Task ID=%s", sms.id, task_id)
 
     def _handle_sms_download_failed(self, sms: CourtSMS, scraper_task: ScraperTask) -> bool:  # pragma: no cover
-        """处理下载失败的 SMS，返回是否需要 continue（跳过重试逻辑）"""
+        """处理下载失败的 SMS，返回是否需要 continue（跳过后续处理）。
+
+        **不在 SMS 级自动重试，直接落终态 FAILED**，理由三条：
+
+        1. 任务级已有 3 次指数退避重试（``apps.automation.tasks.scraping_tasks``）。
+           SMS 级再排 3 次 ``retry_download_task``，同一条送达最多执行 16 次：
+           只放大法院接口压力，成功率不涨。
+        2. ``sms.retry_count`` 与匹配熔断共用（``court_sms_service._process_matching``
+           的 ``retry_count >= 3`` → 待人工）。下载重试会把它推到 3，于是**下载成功后
+           也会被误判成「匹配反复失败」**，把人推去做无意义的人工处理。
+        3. ``retry_download_task`` worker 仍然保留——``recover_court_sms_tasks`` 与
+           人工「重试处理」都还在用它，只是不再由这里自动排程。
+
+        ``error_message`` 原样搬运 ``scraper_task.error_message``（含 scraper 层可能带的
+        ``[CODE]`` 前缀）：把它替换成重试计数文案会把真因洗掉，而前端
+        ``CourtSmsFlowDialog`` 优先展示 ``sms.error_message``。
+        """
         if sms.status == CourtSMSStatus.MATCHING:
             logger.info("下载失败但继续匹配流程: SMS ID=%s", sms.id)
             task_id = submit_task(
@@ -450,48 +471,27 @@ class SMSDownloadMixin:
 
         # 任务级自重试已接管时交还给它：BaseScraper.execute 失败先落 FAILED（触发本
         # hook），execute_scraper_task 随即将任务翻回 PENDING 并排程指数退避重试。
-        # 此处以最新库内状态为准——若任务仍会自重试，就不叠加 SMS 级重试，
-        # 否则两层重试并发会重复创建下载任务、重复下载同一送达（2026-10-27 实发）。
+        # 此处以最新库内状态为准——任务仍会自重试时不落终端失败，否则一条还在
+        # 重试的送达会被提前判死（真因看到的是半路那次的错误）。
         fresh_task = ScraperTask.objects.filter(pk=scraper_task.pk).first()
         if fresh_task is not None and fresh_task.status != ScraperTaskStatus.FAILED:
             logger.info(
-                "下载任务 %s 已回到 %s 状态（任务级自重试已排程），等待其自行重试，不触发 SMS 级重试: SMS ID=%s",
+                "下载任务 %s 已回到 %s 状态（任务级自重试已排程），等待其自行重试，不落终端失败: SMS ID=%s",
                 scraper_task.id,
                 fresh_task.status,
                 sms.id,
             )
             return False
 
-        sms.status = CourtSMSStatus.DOWNLOAD_FAILED
-        sms.error_message = scraper_task.error_message or "下载任务失败"
+        sms.status = CourtSMSStatus.FAILED
+        sms.error_message = f"下载失败：{scraper_task.error_message or '下载任务失败'}"
         sms.save()
-        logger.warning(
-            "⚠️ 下载任务失败: SMS ID=%s, Task ID=%s, 错误: %s",
+        logger.error(
+            "⚠️ 下载任务终态失败，不再自动重试: SMS ID=%s, Task ID=%s, 错误: %s",
             sms.id,
             scraper_task.id,
-            scraper_task.error_message,
+            sms.error_message,
         )
-
-        if sms.retry_count < 3:
-            from datetime import timedelta
-
-            from django.utils import timezone
-
-            from apps.core.tasking import ScheduleQueryService
-
-            next_run = timezone.now() + timedelta(seconds=60)
-            ScheduleQueryService().create_once_schedule(
-                func="apps.automation.workers.court_sms_tasks.retry_download_task",
-                args=str(sms.id),
-                name=f"court_sms_retry_download_{sms.id}",
-                next_run=next_run,
-            )
-            logger.info("提交重试下载任务: SMS ID=%s, 计划执行时间=%s", sms.id, next_run)
-        else:
-            sms.status = CourtSMSStatus.FAILED
-            sms.error_message = f"下载失败，已重试{sms.retry_count}次"
-            sms.save()
-            logger.error("下载重试次数用完，标记为失败: SMS ID=%s", sms.id)
         return False
 
     def _process_downloading_or_matching(

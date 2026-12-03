@@ -486,7 +486,8 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             has_manual_case = sms.case_id is not None
 
             sms.status = CourtSMSStatus.PENDING
-            sms.error_message = ""
+            # 不清空 error_message：清空会让用户点了「重试」就再也不知道上次为什么失败。
+            # 新一次失败会覆盖它，展示层（CourtSmsFlowDialog）只在失败终态读它。
             sms.scraper_task = None
             sms.notification_results = None
             if has_manual_case:
@@ -684,6 +685,8 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
 
             # 匹配重试次数保护：人工重试达到阈值后转待人工处理，
             # 避免无限循环（OCR → OOM → 人工重试 → OCR → OOM → ...）
+            # 语义已确认：retry_count 现只由人工 retry_processing 自增（下载失败已不再自动排程重试），
+            # 故这里的阈值就是「人工重试次数」上限，不会再被下载重试污染。
             matching_retry_limit = 3
             if sms.retry_count >= matching_retry_limit:
                 logger.warning(

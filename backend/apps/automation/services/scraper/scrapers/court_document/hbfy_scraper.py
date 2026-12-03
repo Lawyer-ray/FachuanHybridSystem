@@ -20,15 +20,23 @@ from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 
+from apps.core.services.browser import BrowserInstallError, browser_binary_available
+
 from ._http import court_client
 from .base_court_scraper import as_sync_page
 from .daolv_sifa_songda_scraper import DaolvSifaSongdaScraper
+from .errors import CourtDocumentDownloadError
 
 logger = logging.getLogger("apps.automation")
 
 
 class HbfyCourtScraper(DaolvSifaSongdaScraper):  # pragma: no cover
     """湖北电子送达爬虫"""
+
+    # 账号模式（/sfsddz）与免账号 HTTP 分支全程只用 httpx（验证码走 OCR + 前端哈希，
+    # 纯 HTTP 即可复现），不需要在任务开始前预建浏览器；只有免账号 HTTP 分支
+    # 拿不到文书、降级 Playwright 时才按需懒建（见 _ensure_browser_context）。
+    requires_browser = False
 
     # ── 道律平台域名配置 ────────────────────────────────────────
     _DOMAIN = "dzsd.hbfy.gov.cn"
@@ -95,7 +103,7 @@ class HbfyCourtScraper(DaolvSifaSongdaScraper):  # pragma: no cover
             }
 
         logger.warning("湖北免账号HTTP链路未下载到文书，降级Playwright重试")
-        return self._run_public_mode_playwright()
+        return self._run_public_mode_playwright(http_failure_reason="HTTP 分支未下载到任何文书")
 
     def _extract_public_msg_code(self, url: str) -> str:
         match = re.search(r"/hb/msg=([A-Za-z0-9]+)", url)
@@ -236,7 +244,38 @@ class HbfyCourtScraper(DaolvSifaSongdaScraper):  # pragma: no cover
 
         return files
 
-    def _run_public_mode_playwright(self) -> dict[str, Any]:  # pragma: no cover
+    def _ensure_browser_context(self) -> bool:  # pragma: no cover
+        """确保浏览器上下文可用，返回是否由本次调用新建。
+
+        requires_browser=False 下任务链路不会预建浏览器，免账号 HTTP 分支失败降级
+        到 Playwright 时需要在这里按需创建，否则 self.page 为 None 直接死路。
+        创建前先真探测 Chromium 二进制，不可用就抛 BrowserInstallError，不盲建。
+        """
+        if self.page is not None:
+            return False
+        if not browser_binary_available():
+            raise BrowserInstallError(
+                "Playwright Chromium 不可用，无法降级到浏览器模式；"
+                "修复：uv add playwright && .venv/bin/playwright install chromium"
+            )
+        logger.info("湖北免账号模式无浏览器上下文，按需创建用于 Playwright 降级")
+        context = self.browser_service.create_context(use_anti_detection=True)
+        self.context = context
+        self.page = context.new_page()
+        return True
+
+    def _run_public_mode_playwright(self, http_failure_reason: str = "") -> dict[str, Any]:  # pragma: no cover
+        try:
+            self._ensure_browser_context()
+        except BrowserInstallError as exc:
+            reason = http_failure_reason or "HTTP 分支失败原因见上游日志"
+            raise CourtDocumentDownloadError(
+                "ZXFW_BROWSER_UNAVAILABLE",
+                f"免账号模式 HTTP 分支已失败（{reason}），且浏览器不可用：{exc}",
+                retriable=False,
+                degradable=False,
+            ) from exc
+
         page = as_sync_page(self.page)
         logger.info("开始处理湖北免账号链接: %s", self.task.url)
         download_dir = self._prepare_download_dir()

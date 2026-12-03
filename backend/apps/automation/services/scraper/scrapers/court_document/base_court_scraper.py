@@ -15,13 +15,16 @@ from typing import TYPE_CHECKING, Any, cast
 
 from django.conf import settings
 from django.db import DatabaseError
-from playwright.sync_api import BrowserContext, Page
 
 from apps.automation.services.scraper.scrapers.base import BaseScraper
 from apps.core.filesystem.upload_paths import MediaEntity
 from apps.core.services.storage_service import resolve_media_path, to_media_abs
 
 if TYPE_CHECKING:
+    # 仅用于类型标注（本文件已有 `from __future__ import annotations`，运行期不求值）。
+    # 放模块顶层会让纯 HTTP 平台（一张网等）在没装 playwright 包时连 import 都失败。
+    from playwright.sync_api import BrowserContext, Page
+
     from apps.core.interfaces import ICourtDocumentService
 
 logger = logging.getLogger("apps.automation")

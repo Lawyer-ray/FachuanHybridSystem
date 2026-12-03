@@ -96,6 +96,23 @@ def execute_scraper_task(task_id: int, **kwargs: Any) -> None:
             # 读改写 retry_count 会互相覆盖导致计数丢失。先刷新拿最新计数
             # 再判断 can_retry()，最后用条件原子更新抢占（旧值未变才生效）
             task.refresh_from_db(fields=["retry_count"])
+
+            # 不可重试错误（契约 C：只靠鸭子类型，不 import 任何 court_document 模块）：
+            # 重试只会重复同一个结果（如链接被服务端判死、浏览器没装），直接落终态，
+            # 跳过指数退避——否则用户要多等三轮才看到真因
+            if getattr(e, "retriable", True) is False:
+                task.status = ScraperTaskStatus.FAILED
+                task.error_message = str(e)
+                task.finished_at = timezone.now()
+                task.save(update_fields=["status", "error_message", "finished_at"])
+                logger.warning(
+                    "任务 %s 的错误不可重试（%s: %s），标记为不可重试，跳过指数退避",
+                    task_id,
+                    type(e).__name__,
+                    e,
+                )
+                return
+
             if task.can_retry():
                 updated = ScraperTask.objects.filter(pk=task.pk, retry_count=task.retry_count).update(
                     retry_count=F("retry_count") + 1,
