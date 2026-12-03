@@ -115,11 +115,12 @@
             headers: { Authorization: 'Bearer ' + data.access },
           })
             .then(function (r) { return r.ok ? r.json() : null })
+            // 读完上下文**不再改指预处理页**：第 1 页固定是控制台的开场介绍，
+            // 由那里按回车进第 1 幕（否则观众没听到案情就在看 45 页扫描件了）。
             .then(function (ctx) {
               if (ctx && ctx.pack_message_id) {
-                nextUrl = '/material-prep/' + ctx.pack_message_id + '?demoFlow=preprocess'
-                var ctaEl = document.querySelector('a.cta')
-                if (ctaEl) ctaEl.setAttribute('href', nextUrl)
+                // 只把 id 留给控制台用，路由仍是开场介绍
+                sessionStorage.setItem('fachuan.demo.packId', String(ctx.pack_message_id))
               }
             })
         }

@@ -19,7 +19,6 @@ import {
   DEFAULT_DEMO_CONTEXT,
   DEMO_CONTEXT_MISSING_MESSAGE,
   fetchDemoContext,
-  fetchFinalArchivePdfUrl,
   isDemoContextReady,
   runDemoActionWithFallback,
   type DemoContext,
@@ -33,6 +32,9 @@ import {
   startTimerIfIdle,
 } from './demo-mode'
 import { DemoDeckPage } from './DemoDeckPage'
+import { DemoOpeningPanel } from './panels/DemoOpeningPanel'
+import { useDemoFinalPdf } from './use-demo-final-pdf'
+import { useDemoOpening } from './use-demo-opening'
 import { SkipCard, StationBody } from './panels/StationPanels'
 import { StationTrack } from './panels/StationTrack'
 import { HS_YJ_PACK } from './packs/hs-yj'
@@ -69,12 +71,11 @@ function ConsoleInner() {
   const pendingStepRef = useRef<number | null>(null)
   const [runningAction, setRunningAction] = useState<DemoRunAction | null>(null)
   const [runResults, setRunResults] = useState<Partial<Record<DemoRunAction, DemoRunResult>>>({})
-  const [finalPdfUrl, setFinalPdfUrl] = useState<string | null>(null)
-  const pdfUrlRef = useRef<string | null>(null)
   const autoRanStepRef = useRef<string | null>(null)
 
   const currentStep = DEMO_STEPS[stepIdx] ?? DEMO_STEPS[0]!
   const currentStation = STATIONS.find((s) => s.id === currentStep.stationId) ?? STATIONS[0]!
+  const { finalPdfUrl, openFinalPdf } = useDemoFinalPdf(currentStep.subview)
 
   useEffect(() => {
     setDemoMode('step')
@@ -97,25 +98,7 @@ function ConsoleInner() {
     }
   }, [])
 
-  // Step 19 自动预取真 Final 案卷 PDF blob URL
-  useEffect(() => {
-    if (currentStep.subview !== 'final-pdf' || pdfUrlRef.current) return
-    let alive = true
-    void fetchFinalArchivePdfUrl().then((url) => {
-      if (!alive || !url) return
-      pdfUrlRef.current = url
-      setFinalPdfUrl(url)
-    })
-    return () => {
-      alive = false
-    }
-  }, [currentStep.subview])
 
-  useEffect(() => {
-    return () => {
-      if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current)
-    }
-  }, [])
 
   const resolveUrl = useCallback(
     (template: string) =>
@@ -193,10 +176,17 @@ function ConsoleInner() {
     void executeStep(pending)
   }, [ctxReady, executeStep])
 
+  const { opening, startFromOpening } = useDemoOpening(() => void executeStep(0))
+
   const goNext = useCallback(() => {
+    // 开场介绍还没过：这一次回车就是"开始第 1 幕"
+    if (opening) {
+      startFromOpening()
+      return
+    }
     if (stepIdx >= DEMO_STEPS.length - 1) return
     void executeStep(stepIdx + 1)
-  }, [executeStep, stepIdx])
+  }, [opening, startFromOpening, executeStep, stepIdx])
 
   const goPrev = useCallback(() => {
     if (stepIdx <= 0) return
@@ -256,13 +246,6 @@ function ConsoleInner() {
     return () => window.removeEventListener('keydown', onKey)
   }, [goNext, goPrev])
 
-  const openFinalPdf = async () => {
-    const url = pdfUrlRef.current ?? (await fetchFinalArchivePdfUrl())
-    if (!url) return
-    pdfUrlRef.current = url
-    setFinalPdfUrl(url)
-    window.open(url, '_blank', 'noopener,noreferrer')
-  }
 
   const jumpToStation = (station: Station) => {
     const foundIdx = DEMO_STEPS.findIndex((s) => s.stationId === station.id)
@@ -399,7 +382,14 @@ function ConsoleInner() {
             </div>
           </div>
 
-          {currentStation.kind === 'skip' ? (
+          {opening ? (
+            <DemoOpeningPanel
+              caseName={HS_YJ_PACK.title}
+              targetAmount={HS_YJ_PACK.amount.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
+              courtName={HS_YJ_PACK.court}
+              onStart={startFromOpening}
+            />
+          ) : currentStation.kind === 'skip' ? (
             <SkipCard station={currentStation} />
           ) : (
             <StationBody
