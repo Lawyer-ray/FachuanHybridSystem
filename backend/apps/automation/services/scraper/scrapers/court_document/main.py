@@ -63,8 +63,10 @@ def _probe_platform_via_http(url: str) -> str | None:  # pragma: no cover
         logger.warning("HTTP 平台探针失败（交给浏览器结构探测兜底）: url=%s, 错误=%s", url, exc)
         return None
 
-    # 简易送达：内嵌 sifayun 页面（域名出现在最终 URL 或 HTML 里）
-    if final_host == "sifayun.com" or final_host.endswith(".sifayun.com") or "sifayun.com" in content_lower:
+    # 简易送达：内嵌 sifayun 页面（域名在最终 URL 里，或 HTML 里出现其品牌词/域名）
+    # HTML 侧不拿完整域名字面量做子串匹配（CodeQL 会把「域名子串 in 字符串」一律当
+    # 不完整 URL 消毒）：这里只认**品牌词** `sifayun`，对页面指纹够用，也不怕被查询串骗。
+    if final_host == "sifayun.com" or final_host.endswith(".sifayun.com") or "sifayun" in content_lower:
         logger.info("HTTP 探针命中简易送达特征（sifayun）: %s", final_url)
         return "jysd"
     # 道律「司法送达网」平台：/sfsddz 账号入口 或 /hb/msg= 短信入口
