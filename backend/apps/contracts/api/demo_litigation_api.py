@@ -52,6 +52,34 @@ def demo_auto_login(request: HttpRequest) -> dict[str, Any]:
     return service.issue_demo_tokens()
 
 
+class DemoResetOut(Schema):
+    db_name: str
+    pack_message_id: int
+    reset_draft: bool
+    purged_uploads: int
+    purged_files: int
+    #: 彩排真提交攒下的法院短信（行 / 落盘文书 / 它建的案件日志）
+    purged_sms: int
+    purged_sms_files: int
+    purged_case_logs: int
+    #: 基线短信被修回的字段名（空 = 本来就是最佳状态）
+    baseline_sms_repaired: list[str]
+
+
+@router.post("/reset", auth=JWTOrSessionAuth(), response=DemoResetOut)
+def reset_demo_show_state(request: HttpRequest) -> dict[str, Any]:
+    """把演示起跑线复位（幂等；开场页进入演示、胶囊 ↻、第一幕开演前各调一次）。
+
+    复位种子包草稿 + 清彩排真上传的一次性包 + **清彩排真提交的法院短信**
+    （连同它建出的「收到法院短信：…」案件日志与落盘文书）+ 把**基线短信**修回
+    「最佳状态」（案号 / 正文 / 当事人 / 类型 / 通知结果与预填、种子案件一致）；
+    **不删 seed 基线行、不删识别任务**——「自动分段」仍命中复用、秒出结果。
+    理由见 `DemoLitigationService.reset_show_state`。
+    """
+    service = DemoLitigationService()
+    return service.reset_show_state()
+
+
 @router.get("/context", auth=JWTOrSessionAuth())
 def get_demo_context(request: HttpRequest) -> dict[str, Any]:
     """返回演示库主案实时 ID 与归档产物元信息。"""

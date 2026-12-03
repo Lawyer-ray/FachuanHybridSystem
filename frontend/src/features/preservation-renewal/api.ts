@@ -28,9 +28,9 @@ export const RENDER_TIMEOUT_MS = 120_000
 /**
  * 上传一批法院文书，返回识别出的要素（多份一起识别，跨文书合并同一账户）。
  *
- * `caseId` 可选：带上后端会去案件档案取该案的书记员/法官/执行员写进 `court_contacts`
- * （续封书要寄回法院，收件人与电话得跟着案件走）；不带就是「没关联案件」，
- * 联系人只能律师手工核对。表单字段名是 `case_id`（后端 `Form(default=None)`）。
+ * `caseId` 可选：带上就把这条留痕挂到那个案件上（历史里能显示案件名、自动续封按案件归属）。
+ * **不会**往下发任何法院联系人——续封申请书正文到法院名称就结束，不写收件人 / 电话 / 地址。
+ * 表单字段名是 `case_id`（后端 `Form(default=None)`）。
  */
 export async function extractDraft(files: File[], caseId?: number | null): Promise<RenewalDraft> {
   const body = draftFormData(files, caseId)

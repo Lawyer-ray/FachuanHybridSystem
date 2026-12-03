@@ -28,6 +28,7 @@ export function AdvisorTermCard({
   bars,
   totalItems,
   inferredEnd = false,
+  topBarShown = false,
 }: {
   /** null = 合同没有可用的起止日 */
   term: TermProgress | null
@@ -37,6 +38,8 @@ export function AdvisorTermCard({
   totalItems: number
   /** 到期日是从合同名称推断来的（字段空着）——必须在界面上说清楚 */
   inferredEnd?: boolean
+  /** 页顶周期轴是否已经画了这条服务期（`canDrawTermBar` 判的）。true 时本卡不再画第二条 */
+  topBarShown?: boolean
 }) {
   const tone = !term ? 'neutral' : term.expired ? 'red' : term.remainDays < 90 ? 'yellow' : 'green'
   const peak = bars.reduce((m, b) => (b.count > m ? b.count : m), 0)
@@ -94,24 +97,31 @@ export function AdvisorTermCard({
         </div>
 
         {term ? (
-          <>
-            <div
-              className="relative h-[9px] overflow-hidden rounded-full bg-secondary"
-              role="img"
-              aria-label={`年度服务期已用 ${term.usedDays} 天，共 ${term.contractDays} 天`}
-            >
+          /* 进度条只在**页顶那条周期轴画不出来的时候**才补一条。
+             页顶 `NonLitTermBar` 要求合同起止日齐全，缺一个就整条不渲染；而这里能靠
+             合同名里的区间兜底（并挂「名称推断」标签）。两条从不同时出现——
+             同一个事实画两遍，读者会先去找它俩的差别（高度还差 1px：8 / 9）。
+             页顶已经在画时，这一行只保留上面的文字读数，不再重复一条横条。 */
+          topBarShown ? null : (
+            <>
               <div
-                className="h-full rounded-full bg-foreground/70 transition-[width] duration-500"
-                style={{ width: `${term.pct}%` }}
-              />
-              {/* 今天：与 TermBar 同口径的红竖线 */}
-              <span className="absolute inset-y-0 w-[2px] bg-status-red" style={{ left: `calc(${term.pct}% - 1px)` }} />
-            </div>
-            <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
-              <span>{term.pct}%</span>
-              <span>{term.expired ? '服务期已结束' : `剩 ${term.remainDays} 天`}</span>
-            </div>
-          </>
+                className="relative h-[9px] overflow-hidden rounded-full bg-secondary"
+                role="img"
+                aria-label={`年度服务期已用 ${term.usedDays} 天，共 ${term.contractDays} 天`}
+              >
+                <div
+                  className="h-full rounded-full bg-foreground/70 transition-[width] duration-500"
+                  style={{ width: `${term.pct}%` }}
+                />
+                {/* 今天：与 TermBar 同口径的红竖线 */}
+                <span className="absolute inset-y-0 w-[2px] bg-status-red" style={{ left: `calc(${term.pct}% - 1px)` }} />
+              </div>
+              <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
+                <span>{term.pct}%</span>
+                <span>{term.expired ? '服务期已结束' : `剩 ${term.remainDays} 天`}</span>
+              </div>
+            </>
+          )
         ) : (
           <div className="rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-2 text-[10.5px] text-muted-foreground">
             填上合同的起始日与到期日后，这里会显示服务期进度与续签窗口。

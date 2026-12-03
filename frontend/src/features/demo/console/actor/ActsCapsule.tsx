@@ -1,16 +1,38 @@
 /**
- * 右下角的小胶囊：**按一下演下一幕**。
+ * 右下角的小胶囊：**一颗 ▶ 按钮，播当前页面的内容**（速度恒为现场档，不提供三档切换）。
  *
- * 为什么不做成控制台/站表：主办方明确说「导航看起来太假」。所以这里只有一个胶囊 +
- * 一行提示，不列站表、不露讲稿；台上看不出是演示系统，只看得出「点了下一步」。
+ * 按钮原来印的是「下一幕 2/7」。主办方要的是「播我眼前这一页」，不是「接下来第几幕」：
+ * 幕名与幕数归右边的幕次导航（点了才换页），胶囊里只留一颗播放键——台上也看不出
+ * 这是个带编号的演示系统。具体演哪一幕在 `useActor.next()`：光标这一幕没演过就演它，
+ * 演过了再按才顺下去一幕。
  *
- * 速度三档（慢/常/快）直接长在这条胶囊里，不再单独浮一块——现场只有一簇控件。
+ * 为什么不做成控制台/站表：主办方明确说「导航看起来太假」。所以这里只有一个胶囊，
+ * **不列站表、不露讲稿**；台上看不出是演示系统，只看得出「点了下一步」。
+ *
+ * 原来胶囊上方还挂着一条提示（拍注 / 「演完（再按 ▶ 继续）」）：主办方 2026-12-06 说
+ * 「播放演示的时候不需要这个说明文案」——它把讲稿进度摆到镜头前，已整条删掉。
+ * 以后要加“提示”先想清楚：**这颗胶囊在台上只应该是一个播放键**。
+ *
+ * 速度：**台下不可调**。演示栈固定走「正常」（`getDemoPace()` 在演示栈上直接返回 normal，
+ * 连 localStorage 都不看；动画里的 `pacedMs` 因此是 ×1，别按旧注释算成 ×2），
+ * 胶囊上不再摆 慢放/正常/快 三档——现场只有一簇控件，
+ * 而一颗可以直接读懂的东西比三个要现场判断的按钮更可靠。
  *
  * 位置与层级：贴在 4:55 倒计时的上方（倒计时 bottom-4，高约 40px，两者错开 56px）。
- * z-index 必须比倒计时（`z-[110]`）、比预处理阅读器那层 `fixed z-[80]` 都高：
+ * z-index 必须比倒计时（`z-[110]`）、比预处理阅读器那层 `fixed z-[80]`、
+ * **比幕前过场卡（`z-[140]`）与应用里的对话框（`z-[130]`）都高**——否则卡一亮，
+ * 胶囊那颗 ▶ 就被盖住，"按 ▶ = 开始" 这条现场捷径就没了：
  * 实测第一次写成 `z-[65]` 时，胶囊在预处理页被阅读器整层盖住——DOM 在、坐标对、
  * `visibility: visible`，就是看不见（`elementFromPoint` 命中的是阅读器的 aside）。
  * 这种「存在但不可见」最难查，所以这里留一行把它钉死。
+ *
+ * 指针事件：**外壳 `pointer-events-none`，胶囊自己 `pointer-events-auto`**。
+ * 原因不是审美：模态弹窗（Radix Dialog → dismissable-layer）开着时会把 `document.body`
+ * 设成 `pointer-events: none`，只给弹窗内容那一层恢复 auto；胶囊是 body 的直接子节点 →
+ * 整颗按钮被判成「点不动」，现场表现就是「▶ 按了没反应」。
+ * 第 4 幕（法院短信）演完**故意不关**短信弹窗（见 `acts.ts` 的 court-sms 幕），
+ * 主持人要靠这颗 ▶ 往下走，所以事件必须由胶囊自己接回来；外壳保持 none，
+ * 胶囊旁边那点空白才不会挡住页面本身的点击。
  */
 
 import { useEffect, useState } from 'react'
@@ -19,9 +41,7 @@ import { MousePointerClick, Play, RotateCcw, Timer } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-import { DEMO_COUNTDOWN_SECONDS, DEMO_PACE_FACTOR, DEMO_PACE_LABEL, countdownState, resetCountdown, setDemoPace } from '../demo-mode'
-import { DEMO_PACE_ORDER } from '../demo-pace-keys'
-import { useDemoPace } from '../use-demo-pace'
+import { DEMO_COUNTDOWN_SECONDS, countdownState, resetTimer } from '../demo-mode'
 import type { ActorPhase } from './useActor'
 
 export interface ActsCapsuleProps {
@@ -29,96 +49,55 @@ export interface ActsCapsuleProps {
   total: number
   title: string
   phase: ActorPhase
-  note: string
-  speed: number
   cursorHidden: boolean
   onNext: () => void
   onRestart: () => void
-  onSpeed: (v: number) => void
   onToggleCursor: () => void
 }
 
 export function ActsCapsule(props: ActsCapsuleProps) {
-  const { actNo, total, title, phase, note, cursorHidden } = props
-  const pace = useDemoPace()
+  const { actNo, total, title, phase, cursorHidden } = props
   // 倒计时并进同一条：演示栈上原来有两条悬浮控件（胶囊 + 倒计时条），
-  // 视觉上很突兀。现在数字由这里画，DemoCountdownOverlay 只保留空格/启动逻辑不画条。
+  // 视觉上很突兀。现在**全场只有这一处**画倒计时：原来的 DemoCountdownOverlay 已删
+  // （它在非演示栈 5090 上也画一条，登录页上就挂着个 04:55，2026-12-05 按要求摘掉）。
   const [remaining, setRemaining] = useState(() => countdownState().remaining)
   useEffect(() => {
     const timer = window.setInterval(() => setRemaining(countdownState().remaining), 500)
     return () => window.clearInterval(timer)
   }, [])
-  const over = remaining <= 0
-  const mm = Math.floor(Math.abs(remaining) / 60)
-  const ss = Math.abs(remaining) % 60
-  const clock = `${over ? '-' : ''}${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+  // 归零即停：`countdownState()` 已把负值钳成 0（见 demo-mode.ts），这里不再有「-00:35」的画法
+  const mm = Math.floor(remaining / 60)
+  const ss = remaining % 60
+  const clock = `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
   const running = phase === 'running'
-  const paused = phase === 'paused'
-  const label = actNo <= 0 ? '开始演示' : running ? `演 ${actNo}/${total}…` : `下一幕 ${Math.min(actNo + 1, total)}/${total}`
+  const playLabel = running ? `正在播放第 ${actNo}/${total} 幕` : '播放当前页面'
 
   return (
-    <div className="fixed bottom-14 right-3 z-[130] flex max-w-[min(560px,calc(100vw-1.5rem))] flex-col items-end gap-1">
-      {note ? (
-        <div
-          className={cn(
-            'max-w-full rounded-[8px] border px-2 py-[3px] text-[10.5px] leading-snug shadow-sm backdrop-blur',
-            paused
-              ? 'border-status-yellow/60 bg-status-yellow-bg/90 text-foreground'
-              : 'border-border bg-card/95 text-muted-foreground',
-          )}
-        >
-          {note}
-        </div>
-      ) : null}
-
-      <div className="flex items-center gap-0.5 rounded-[9px] border border-border bg-card/95 px-1 py-[3px] shadow-md backdrop-blur">
+    <div className="pointer-events-none fixed bottom-14 right-3 z-[150]">
+      <div className="pointer-events-auto flex items-center gap-0.5 rounded-[9px] border border-border bg-card/95 px-1 py-[3px] shadow-md backdrop-blur">
         <button
           type="button"
           onClick={props.onNext}
-          className="inline-flex items-center gap-1 rounded-[6px] bg-foreground px-2 py-[3px] text-[11.5px] font-medium leading-4 text-background transition-opacity hover:opacity-90"
-          title={title ? `下一幕：${title}（快捷键 n）` : '开始演示（快捷键 n）'}
+          // 稳定的机器钩子：aria-label 会随"播放中"变（屏幕阅读器要听到进度），
+          // 彩排脚本/E2E 按名字抓会时中时不中，所以另给一个不变的 data-act。
+          data-act="play"
+          aria-label={playLabel}
+          title={title ? `播放：${title}（快捷键 n）` : '播放当前页面（快捷键 n）'}
+          className="grid size-[22px] place-items-center rounded-[6px] bg-foreground text-background transition-opacity hover:opacity-90"
         >
-          <Play className="size-3" aria-hidden />
-          {label}
+          <Play className="size-3" fill="currentColor" aria-hidden />
         </button>
 
         <span
           className={cn(
             'inline-flex items-center gap-1 px-1 font-mono text-[11px] font-semibold leading-4 tabular-nums',
-            over ? 'text-status-red' : remaining <= 30 ? 'text-foreground' : 'text-muted-foreground',
+            remaining <= 30 ? 'text-foreground' : 'text-muted-foreground',
           )}
-          title={over ? '已超时（点旁边的 ↻ 重开计时）' : `剩余 ${clock}（总长 ${DEMO_COUNTDOWN_SECONDS / 60} 分）`}
+          title={`剩余 ${clock}（总长 ${Math.floor(DEMO_COUNTDOWN_SECONDS / 60)}:${String(DEMO_COUNTDOWN_SECONDS % 60).padStart(2, '0')}）`}
         >
           <Timer className="size-3" aria-hidden />
           {clock}
         </span>
-
-        {/* 速度三档：与胶囊同一块，不再单独浮一层 */}
-        <div
-          role="group"
-          aria-label="演示速度"
-          data-demo-pace-root="1"
-          className="flex items-center rounded-[6px] bg-secondary/70 p-[1px]"
-        >
-          {DEMO_PACE_ORDER.map((option) => (
-            <button
-              key={option}
-              type="button"
-              onClick={() => setDemoPace(option)}
-              aria-pressed={pace === option}
-              aria-label={`演示速度：${DEMO_PACE_LABEL[option]}`}
-              title={`${DEMO_PACE_LABEL[option]}（动画时长 ×${DEMO_PACE_FACTOR[option]}）`}
-              className={cn(
-                'rounded-[5px] px-1.5 py-[1px] text-[10px] leading-4 transition-colors',
-                pace === option
-                  ? 'bg-card font-medium text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              {DEMO_PACE_LABEL[option]}
-            </button>
-          ))}
-        </div>
 
         <button
           type="button"
@@ -135,9 +114,13 @@ export function ActsCapsule(props: ActsCapsuleProps) {
 
         <button
           type="button"
-          onClick={() => { resetCountdown(); props.onRestart() }}
+          onClick={() => {
+            // 计时退回「未开始」：再按 ▶ 才起表（一场重新开演不该带着上一场的剩余时间）
+            resetTimer()
+            props.onRestart()
+          }}
           className="inline-flex size-5 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
-          title="回到第一幕之前"
+          title="回到开场首页（重置计时与材料）"
           aria-label="重来"
         >
           <RotateCcw className="size-3" aria-hidden />

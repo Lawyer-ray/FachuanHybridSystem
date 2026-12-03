@@ -75,6 +75,12 @@ export function ArchiveToolbar({
       <PrimaryButton running={busy === 'generate'} onClick={onGenerateFolder}>
         生成归档文件夹
       </PrimaryButton>
+
+      {/* 主次分层照 admin：**主按钮靠左，次要动作整组靠右**，中间留白。
+          原来三个按钮挤在左边、右边只有「确认归档」，视线从左扫到右要跨过一整片空白，
+          看不出「哪些是日常动作、哪些是收尾动作」（用户实指 admin 更干净）。 */}
+      <span className="flex-1" />
+
       <SecondaryButton running={busy === 'sync-folder'} onClick={onOpenSync} icon={<FolderInput className="size-[11px]" />}>
         从合同文件夹同步
       </SecondaryButton>
@@ -91,8 +97,6 @@ export function ArchiveToolbar({
       >
         提交归档到 OA
       </SecondaryButton>
-
-      <span className="flex-1" />
 
       {/* 终局动作放右端：它原来是右侧「归档准入」侧栏的底部按钮，而那条侧栏在
           不预览时整条都是空的（2026-12-03 用户实指）——概览信息清单头部已经有了，

@@ -259,6 +259,61 @@
   @keyframes drawer-in { from { opacity: 1; } to { opacity: 1; } }
 }
 
+/* 「回传件核对」的差异对照展开（`features/material-prep/doc-verify/run-display.tsx`）。
+   高度用 grid-template-rows 0fr → 1fr 过渡：height: auto 不能过渡，量一遍高度再写死
+   又会在换行/字号变化时错位。收起时面板仍挂载（行高收到 0，内容用 inert 摘出
+   可访问性树），所以再点开是从 0 长出来的，不是「先跳一下再淡入」。 */
+.dv-diff-reveal {
+  display: grid;
+  /* 必须显式写列：隐式列是 auto，会按子元素的 max-content 撑宽，
+     于是面板比所在的行宽出一截、贴着卡片右边框才被裁掉（"右边没空间"）。
+     minmax(0, 1fr) 才能让两栏随容器缩。 */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 0fr;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.16s ease-out;
+}
+.dv-diff-reveal[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.dv-diff-reveal > * {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+/* 差异段（红框圈住的那一截）在展开时闪一下：先让眼睛落在「改了什么」，再读整句。
+   只播一次、不循环——它是入场提示，不是「正在发生」的状态灯。
+   只动背景色、**不动 box-shadow**：红框本身是 Tailwind 的 `ring-1`（也是 box-shadow），
+   在这里给 box-shadow 写终态会把框整个盖掉，框就只剩一块淡背景。 */
+@keyframes dv-diff-hit-in {
+  from {
+    background-color: color-mix(in srgb, var(--status-red) 32%, transparent);
+  }
+  to {
+    background-color: var(--status-red-bg);
+  }
+}
+.dv-diff-reveal[data-open='true'] .dv-diff-hit {
+  animation: dv-diff-hit-in 0.62s cubic-bezier(0.16, 1, 0.3, 1) 0.1s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dv-diff-reveal {
+    transition: none;
+  }
+  .dv-diff-reveal[data-open='true'] .dv-diff-hit {
+    animation: none;
+  }
+}
+
 /* 翻页/切视图时重放的淡入：附件 key={page} 触发重挂载。
    幅度只到透明度，避免表格/版式内容位移导致读起来"跳"。 */
 @keyframes page-fade {

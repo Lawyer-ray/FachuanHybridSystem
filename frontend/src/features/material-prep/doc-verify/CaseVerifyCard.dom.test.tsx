@@ -286,3 +286,69 @@ describe('CaseVerifyCard：状态筛选', () => {
     container.remove()
   })
 })
+
+describe('CaseVerifyCard：点开差异对照', () => {
+  /**
+   * 历史卡以前只把 `expected → actual` 压成一行文字，点不动：律师看不出「改的是哪一截」。
+   * 现在整行是按钮，同一点击位置长出并排对照（面板常挂、收起时行高为 0）。
+   */
+  it('点一条发现项：并排摊出「出站基线 / 客户回传」，再点收起', async () => {
+    kyMock.get.mockReturnValue(jsonOf(pageOf([runOf()])))
+    const { container } = renderCard()
+
+    const toggle = await screen.findByRole('button', { name: /借款金额被改/ })
+    // 默认收起：语义上（aria-expanded / aria-hidden）与视觉上（data-open）都要说「没开」
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    const reveal = toggle.parentElement?.querySelector('.dv-diff-reveal') as HTMLElement
+    expect(reveal.dataset.open).toBe('false')
+    expect(reveal.getAttribute('aria-hidden')).toBe('true')
+
+    fireEvent.click(toggle)
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(reveal.dataset.open).toBe('true')
+    expect(reveal.hasAttribute('aria-hidden')).toBe(false)
+    // 两栏各写清「谁的那一版」，差异段（纯数值整段）仍在红框里
+    const diff = within(reveal)
+    expect(diff.getByText('出站基线')).toBeTruthy()
+    expect(diff.getByText('我们发出的')).toBeTruthy()
+    expect(diff.getByText('客户回传')).toBeTruthy()
+    expect(diff.getByText('客户签回的')).toBeTruthy()
+    expect(diff.getByText('第 2 页')).toBeTruthy()
+    expect(diff.getByText('100000')).toBeTruthy()
+    expect(diff.getByText('120000')).toBeTruthy()
+    expect(diff.getByText('与基线不一致')).toBeTruthy()
+
+    // 再点同一条：收起（不用去别处点）
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(reveal.dataset.open).toBe('false')
+    container.remove()
+  })
+
+  it('「还有 N 条未显示」是按钮：点开后剩下的发现项全渲染，提示消失', async () => {
+    const many = runOf({
+      id: 5,
+      findings: Array.from({ length: 5 }, (_, i) =>
+        finding({
+          code: `c${i}`,
+          title: `问题${i + 1}`,
+          expected: `${i + 1}00`,
+          actual: `${i + 1}99`,
+          page: i + 1,
+        }),
+      ),
+    })
+    kyMock.get.mockReturnValue(jsonOf(pageOf([many])))
+    renderCard()
+
+    await screen.findByText('问题1')
+    // 默认只摊两条：第三条及以后连字都不出现
+    expect(screen.queryByText('问题3')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '还有 3 条未显示' }))
+
+    expect(await screen.findByText('问题5')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /还有 \d+ 条未显示/ })).toBeNull()
+  })
+})

@@ -13,6 +13,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({
   getArchiveChecklist: vi.fn(),
+  // 归档产物（读盘）+ A4 体检：不 mock 就会真的去 fetch——jsdom 里没有后端
+  getArchiveProducts: vi.fn(),
+  getArchiveA4Report: vi.fn(),
   reorderArchiveMaterials: vi.fn(),
   moveArchiveMaterial: vi.fn(),
   clearAllArchiveMaterials: vi.fn(),
@@ -66,6 +69,18 @@ function item(over: Record<string, unknown>) {
   return { template: null, auto_detect: null, material_ids: [], materials: [], has_case_material: false, ...over }
 }
 
+/** 「盘上还没有任何归档产物」——工作台默认形态 */
+const EMPTY_PRODUCTS = {
+  has_folder: false,
+  archive_dir: '',
+  is_cloud: false,
+  files: [],
+  final_pdf_name: null,
+  final_pdf_page_count: null,
+  final_pdf_size_bytes: null,
+  final_pdf_modified_at: null,
+}
+
 /** 两个清单项，各自挂着可拖的材料 */
 function checklist() {
   return {
@@ -101,9 +116,129 @@ function checklist() {
 beforeEach(() => {
   vi.clearAllMocks()
   api.getArchiveChecklist.mockResolvedValue(checklist())
+  api.getArchiveProducts.mockResolvedValue({ ...EMPTY_PRODUCTS })
+  api.getArchiveA4Report.mockResolvedValue({ checked: 0, unreadable: 0, total_pages: 0, non_a4_pages: 0, non_a4: [] })
   api.reorderArchiveMaterials.mockResolvedValue(undefined)
   api.moveArchiveMaterial.mockResolvedValue(undefined)
   api.clearAllArchiveMaterials.mockResolvedValue({ deleted_count: 3 })
+})
+
+/** 盘上已经有一份 19 页的整卷（＝演示库 project 8 的真实形态） */
+const WITH_FINAL_PDF = {
+  has_folder: true,
+  archive_dir: '/media/demo/归档文件夹',
+  is_cloud: false,
+  files: [
+    { name: '5-Final案卷材料（甲）_20261203.pdf', size_bytes: 1035844, is_final_pdf: true, modified_at: '2026-12-03T12:50:00+08:00' },
+  ],
+  final_pdf_name: '5-Final案卷材料（甲）_20261203.pdf',
+  final_pdf_page_count: 19,
+  final_pdf_size_bytes: 1035844,
+  final_pdf_modified_at: '2026-12-03T12:50:00+08:00',
+}
+
+describe('归档产物：看得到、打得开完整卷宗', () => {
+  it('盘上已有 Final 卷宗 → 产物栏直接给入口（不用先点「生成」），点开走 final-pdf 端点', async () => {
+    api.getArchiveProducts.mockResolvedValue({ ...WITH_FINAL_PDF })
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} />)
+    await screen.findByText('诉讼/仲裁')
+    fireEvent.click(screen.getByRole('button', { name: /清单 2/ }))
+
+    // 文件名与页数都要上屏：「完整」是靠页数（19 页 vs 残卷 2 页）看出来的
+    await screen.findByText('5-Final案卷材料（甲）_20261203.pdf')
+    expect(screen.getByText(/19 页/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /查看完整卷宗/ }))
+    await waitFor(() => expect(open).toHaveBeenCalled())
+    // 换票失败时 withDownloadTicket 原样返回路径（jsdom 里没有后端），这里钉「打的是哪个端点」
+    expect(String(open.mock.calls[0]?.[0])).toContain('/api/v1/contracts/448/archive/final-pdf?preview=1')
+    open.mockRestore()
+  })
+
+  it('盘上没有产物 → 说「还没有生成」，且不给查看入口', async () => {
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} />)
+    await screen.findByText('诉讼/仲裁')
+    fireEvent.click(screen.getByRole('button', { name: /清单 2/ }))
+
+    expect(await screen.findByText(/还没有生成归档文件夹/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /查看完整卷宗/ })).toBeNull()
+  })
+})
+
+describe('A4 体检：生成之前就看见「哪份不是 A4」', () => {
+  it('被体检标出来的材料行挂「非 A4」小签，其余行不挂', async () => {
+    api.getArchiveA4Report.mockResolvedValue({
+      checked: 2,
+      unreadable: 0,
+      total_pages: 3,
+      non_a4_pages: 1,
+      non_a4: [
+        { material_id: 11, filename: '甲.pdf', kind: 'pdf', pages: 2, non_a4_pages: 1, sizes: ['612×792'] },
+      ],
+    })
+
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} />)
+    await screen.findByText('诉讼/仲裁')
+    fireEvent.click(screen.getByRole('button', { name: /清单 2/ }))
+
+    // 甲.pdf 挂小签，乙.pdf 不挂（都取材料行那个 <li>，不是外层清单项）
+    const jia = (await screen.findByText('甲.pdf')).closest('li') as HTMLElement
+    const yi = (await screen.findByText('乙.pdf')).closest('li') as HTMLElement
+    expect(jia.textContent).toContain('非 A4')
+    expect(yi.textContent).not.toContain('非 A4')
+    // 小签只是提示：一句话都不改后端（体检是只读的）
+    expect(api.uploadArchiveItem).not.toHaveBeenCalled()
+  })
+
+  it('全部是 A4 时不挂任何小签（常态不该有噪音）', async () => {
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} />)
+    await screen.findByText('诉讼/仲裁')
+    fireEvent.click(screen.getByRole('button', { name: /清单 2/ }))
+    expect(screen.queryByText('非 A4')).toBeNull()
+  })
+})
+
+describe('演示回放：识别结果直接长在清单里', () => {
+  it('扫描归位把材料插进对应项、点亮该行、完成度跟着涨（面板不刷日志）', async () => {
+    const base = checklist()
+    // 造一个「还没完成」的项：扫描归位要能在它身上看出变化
+    api.getArchiveChecklist.mockResolvedValue({
+      ...base,
+      items: [
+        ...base.items,
+        item({ code: 'lt_8', name: '阅卷笔录', required: false, completed: false, source: 'case' }),
+      ],
+      total_count: 3,
+      completion_percentage: 67,
+    })
+
+    wrap(
+      <ArchiveChecklistPanel
+        contractId={448}
+        onArchived={vi.fn()}
+        scanFiledByItemNo={new Map([[3, ['阅卷笔录（扫描件）.pdf']]])}
+      />,
+    )
+    await screen.findByText('诉讼/仲裁')
+    fireEvent.click(screen.getByRole('button', { name: /清单 3/ }))
+
+    // 材料行出现在那一项里，并标着「扫描归位」
+    expect(await screen.findByText('阅卷笔录（扫描件）.pdf')).toBeTruthy()
+    expect(screen.getByText('扫描归位')).toBeTruthy()
+    // 完成度按「服务端 2 + 演出补的 1」= 3/3
+    expect(screen.getByText('3/3')).toBeTruthy()
+    // 演出绝不冒充后端：不写库、不请求
+    expect(api.uploadArchiveItem).not.toHaveBeenCalled()
+    expect(api.generateArchiveFolder).not.toHaveBeenCalled()
+  })
+
+  it('没有扫描归位时清单一动不动（产品路径零影响）', async () => {
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} />)
+    await screen.findByText('诉讼/仲裁')
+    expect(screen.queryByText('扫描归位')).toBeNull()
+  })
 })
 
 describe('归档清单交互', () => {

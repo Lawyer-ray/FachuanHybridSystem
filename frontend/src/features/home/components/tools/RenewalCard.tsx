@@ -158,7 +158,6 @@ export function RenewalCard() {
         open={previewOpen}
         rendering={phase === 'rendering'}
         error={error}
-        caseLinked={linkedCase !== null}
         onChange={update}
         onClose={() => setPreviewOpen(false)}
         onSubmit={(value) => {

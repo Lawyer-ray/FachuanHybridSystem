@@ -140,6 +140,14 @@ match-demo: ## 打印「比赛专用」数据集的启动顺序
 	@echo "  终端 2：make match-demo-backend # 后端 $(MATCH_PORT)"
 	@echo "  终端 3：make match-demo-worker  # worker（db14 / 队列 fachuan_match）"
 	@echo "  终端 4：make match-demo-frontend# 前端 $(MATCH_WEB_PORT)"
+	@echo "  开演前：make match-demo-check   # 只读体检：种子包未切分 / 复用任务在 / 归档 PDF 在"
+	@echo "  预生成：make match-demo-archive # 提前生成归档文件夹 + 5-Final 完整卷宗（演示时不用现场点「生成」）"
+
+match-demo-archive: ## 预生成比赛演示的归档产物（1~5 号 docx/pdf + 5-Final 完整卷宗；慢，需 LibreOffice）
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_archive --generate
+
+match-demo-check: ## 开演前 10 秒只读体检（起跑线是否干净：种子包未切分 / 无残留上传 / 复用任务在 / 归档 PDF 在）
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py check_demo_match_show
 
 match-demo-seed: ## 预置「比赛专用」数据（RESET=1 清库重建；仅库名以 _demo 结尾允许）
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match $(if $(RESET),--reset,)

@@ -88,6 +88,82 @@ export async function generateArchiveFolder(contractId: number): Promise<Archive
     .json<ArchiveFolderResult>()
 }
 
+/**
+ * 归档文件夹里**已经生成**的一份产物（1-封面 / 2-登记表 / 3-目录 / 4-案卷材料 / 5-Final…）。
+ *
+ * 后端按「前缀 + 最新修改时间」去重后才返回：同一个前缀会有多份日期变体
+ * （`_20261202` / `_20261202_1` / `_20261203`），列表里只留每类最新的一份。
+ */
+export interface ArchiveProductFile {
+  name: string
+  size_bytes: number
+  /** 是不是「5-Final案卷材料」整卷 PDF */
+  is_final_pdf: boolean
+  /** ISO 时间串（服务端时区）；后端读不到时为 null */
+  modified_at: string | null
+}
+
+/**
+ * 归档文件夹里已经生成的产物（**读盘，不生成**）。
+ *
+ * 为什么不能只靠 `generateArchiveFolder` 的回包：那份回包只活在这一次请求里，
+ * 组件状态一刷新就没了——盘上的 5-Final 明明在，界面却写着「还没有生成归档文件夹」。
+ * 工作台打开时用这个接口把「上次生成了什么」读回来，才谈得上「查看完整卷宗」。
+ */
+export interface ArchiveProducts {
+  has_folder: boolean
+  /** 本地存储是磁盘绝对路径；云存储是 provider 路径 */
+  archive_dir: string
+  is_cloud: boolean
+  files: ArchiveProductFile[]
+  final_pdf_name: string | null
+  /** 整卷页数（只有本地存储才算得出来；云端为 null） */
+  final_pdf_page_count: number | null
+  final_pdf_size_bytes: number | null
+  final_pdf_modified_at: string | null
+}
+
+/** 读归档文件夹里已经生成的产物（只读盘，不触发生成；没绑定/没生成时 has_folder=false） */
+export async function getArchiveProducts(contractId: number): Promise<ArchiveProducts> {
+  return contractFolderApi.get(`${contractId}/archive/products`).json<ArchiveProducts>()
+}
+
+/** 一份「不是 A4」的材料（A4 体检结果） */
+export interface ArchiveA4Miss {
+  material_id: number
+  filename: string
+  /** `pdf` = 逐页量出来的；`docx` = 读文档页面设置（`sectPr/pgSz`） */
+  kind: string
+  /** PDF 总页数；docx 恒为 0（不渲染数不出页数） */
+  pages: number
+  /** PDF 里非 A4 的页数；docx 恒为 0 */
+  non_a4_pages: number
+  /** 出现过的非 A4 尺寸，如 `612×792` */
+  sizes: string[]
+}
+
+/**
+ * 归档材料的 A4 体检（**只读**：打开数页面尺寸 / 读 docx 的页面设置，不改文件、不写库）。
+ *
+ * 用途是「让律师在生成之前就看见」：上传/同步进来的 Letter 扫描件、按 Letter 排版的 Word，
+ * 清单上当场就该有小签。生成卷宗时这些页会被自动缩进 A4 画布（回包 `a4_normalized_pages` 报页数）。
+ */
+export interface ArchiveA4Report {
+  /** 体检过几份材料（PDF + DOCX） */
+  checked: number
+  /** 打不开/路径失效的份数（不算成非 A4，也不让整份体检失败） */
+  unreadable: number
+  /** PDF 总页数（docx 不渲染，数不出页数） */
+  total_pages: number
+  non_a4_pages: number
+  non_a4: ArchiveA4Miss[]
+}
+
+/** 读归档材料的 A4 体检结果 */
+export async function getArchiveA4Report(contractId: number): Promise<ArchiveA4Report> {
+  return contractFolderApi.get(`${contractId}/archive/a4-report`).json<ArchiveA4Report>()
+}
+
 /** 从案件材料同步归档（把案件中已有的起诉状/证据等拷进归档项） */
 export async function syncCaseMaterials(contractId: number): Promise<ArchiveSyncResult> {
   return contractFolderApi
@@ -227,21 +303,9 @@ export async function confirmArchive(contractId: number): Promise<{ success: boo
   return contractFolderApi.post(`${contractId}/archive/confirm`).json<{ success: boolean; message: string }>()
 }
 
-/**
- * 清单项合并后的下载/预览地址（多文件由后端合并成一个 PDF）。
- *
- * 返回的是**站点内相对路径**，不能直接 `window.open`：路由要 JWT，得先经
- * `withDownloadTicket()` 换 60 秒一次性票据再拼 `?ticket=`（见 `lib/download-ticket`）。
- */
-export function archiveItemUrl(contractId: number, itemCode: string, preview = false): string {
-  const q = preview ? '?preview=1' : ''
-  return `/api/v1/contracts/${contractId}/archive/download-item/${encodeURIComponent(itemCode)}${q}`
-}
-
-/** 单条材料的原文件预览地址（同样要换票后打开） */
-export function archiveMaterialUrl(contractId: number, materialId: number): string {
-  return `/api/v1/contracts/${contractId}/archive/materials/${materialId}/preview`
-}
+/* 下载 / 预览地址搬到 `archive-urls.ts`：三个纯字符串拼接连同注释要 40 行，把本文件顶过
+   ESLint 的 `max-lines: 450`。这里原样 re-export，调用方的 import 路径不用改。 */
+export { archiveFinalPdfUrl, archiveItemUrl, archiveMaterialUrl } from './archive-urls'
 
 /* ============ 材料排序 / 移动 / 批量动作（对标 admin 的拖拽与工具栏） ============ */
 

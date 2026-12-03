@@ -10379,6 +10379,113 @@
         ]
       }
     },
+    "/api/v1/contracts/{contract_id}/archive/products": {
+      "get": {
+        "operationId": "apps_contracts_api_archive_api_get_archive_products",
+        "summary": "Get Archive Products",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveProductsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "归档文件夹里**已经生成**的产物（只读盘，不生成）。\n\n为什么不能只看 `generate-folder` 的回包：回包只活在这一次请求里，前端把它放组件状态，\n刷新/重开工作台就只剩「还没有生成归档文件夹」——而盘上的 `5-Final案卷材料…pdf` 明明在。\n工作台打开时必须能自己读到「上次生成了什么、最新那份多少页」，否则想核对完整卷宗\n就得先跑一次几十秒的生成（还会覆盖绑定目录里的同名产物）。",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/archive/a4-report": {
+      "get": {
+        "operationId": "apps_contracts_api_archive_api_get_archive_a4_report",
+        "summary": "Get Archive A4 Report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveA4ReportOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "归档材料的 A4 体检：哪几份 PDF 里混着非 A4 页。\n\n**只读**（打开数页面尺寸，不改文件、不写库）。生成卷宗时这些页会被自动缩进 A4 画布；\n这个端点存在的意义是「让律师在生成之前就看见」——上传/同步进来一份 Letter 扫描件，\n清单上当场就该有小签，而不是等生成完才在一个数字里猜。",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/contracts/{contract_id}/archive/final-pdf": {
+      "get": {
+        "operationId": "apps_contracts_api_archive_api_download_final_archive_pdf",
+        "summary": "Download Final Archive Pdf",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contract_id",
+            "schema": {
+              "title": "Contract Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "打开/下载归档文件夹里最新的「5-Final案卷材料」整卷 PDF。\n\n`?preview=1` 走 inline（新建标签页里直接看整卷），否则 attachment（落盘）。\n与 `download-item` 同一口径：前端不能直接 open，要先经 `withDownloadTicket()` 换票据。\n\n定位沿用 OA 提交那一条链路的 `resolve_latest_final_archive_file()`：\n本地读盘、云存储先取回本地，所以「界面看到的」与「提交到 OA 的」永远是同一份文件。",
+        "tags": [
+          "归档材料管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contracts/{contract_id}/archive/toggle-compact": {
       "post": {
         "operationId": "apps_contracts_api_archive_api_toggle_compact_archive",
@@ -21082,6 +21189,34 @@
         ]
       }
     },
+    "/api/v1/demo/litigation/reset": {
+      "post": {
+        "operationId": "apps_contracts_api_demo_litigation_api_reset_demo_show_state",
+        "summary": "Reset Demo Show State",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoResetOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "把演示起跑线复位（幂等；开场页进入演示、胶囊 ↻、第一幕开演前各调一次）。\n\n复位种子包草稿 + 清彩排真上传的一次性包 + **清彩排真提交的法院短信**\n（连同它建出的「收到法院短信：…」案件日志与落盘文书）+ 把**基线短信**修回\n「最佳状态」（案号 / 正文 / 当事人 / 类型 / 通知结果与预填、种子案件一致）；\n**不删 seed 基线行、不删识别任务**——「自动分段」仍命中复用、秒出结果。\n理由见 `DemoLitigationService.reset_show_state`。",
+        "tags": [
+          "诉讼线演示"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/demo/litigation/context": {
       "get": {
         "operationId": "apps_contracts_api_demo_litigation_api_get_demo_context",
@@ -24116,7 +24251,7 @@
             }
           }
         },
-        "description": "多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。\n\n只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就从\n案件档案取书记员/法官/执行员的电话与收件地址写进草稿（正文要写联系人），留痕也挂上案件。\n``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，档案字段一列也不下发。",
+        "description": "多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。\n\n只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就把\n留痕挂到那个案件上（历史里能显示案件名，也供到期扫描用）；正文不取任何法院联系人\n——续封申请书正文到法院名称就结束。\n``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，一条记录也不落。",
         "tags": [
           "续封申请书"
         ],
@@ -24352,7 +24487,7 @@
             "description": "OK"
           }
         },
-        "description": "multipart：``draft`` 是 JSON 字符串，``files`` 是原件（PDF/图片会被逐页转图贴上）。\n\n为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），\n而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。\n\n``record_id`` 指向识别时那条留痕：没带原件时从它取回原件，草稿里没有法院联系人时\n用它的案件兜底（前端页面路径从不传 ``case_id``）。别人的记录与不存在的记录一样 404。",
+        "description": "multipart：``draft`` 是 JSON 字符串，``files`` 是原件（PDF/图片会被逐页转图贴上）。\n\n为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），\n而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。\n\n``record_id`` 指向识别时那条留痕：没带原件时从它取回原件（前端页面路径从不传\n``case_id``）。别人的记录与不存在的记录一样 404。",
         "tags": [
           "续封申请书"
         ],
@@ -46530,9 +46665,200 @@
             },
             "title": "Warnings",
             "type": "array"
+          },
+          "a4_normalized_pages": {
+            "default": 0,
+            "title": "A4 Normalized Pages",
+            "type": "integer"
           }
         },
         "title": "GenerateArchiveFolderOut",
+        "type": "object"
+      },
+      "ArchiveProductFileOut": {
+        "description": "归档文件夹里的一份**已生成**产物（1-封面 / 2-登记表 / 3-目录 / 4-案卷材料 / 5-Final…）",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "size_bytes": {
+            "default": 0,
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "is_final_pdf": {
+            "default": false,
+            "title": "Is Final Pdf",
+            "type": "boolean"
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modified At"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ArchiveProductFileOut",
+        "type": "object"
+      },
+      "ArchiveProductsOut": {
+        "description": "归档文件夹里已经生成的产物（读盘，不触发生成）。\n\n工作台一打开就拿它渲染「归档产物」：`5-Final` 在盘上就能直接查看完整卷宗，\n不需要先点一次「生成归档文件夹」（回包只活在那一会话里，刷新即丢）。",
+        "properties": {
+          "has_folder": {
+            "default": false,
+            "title": "Has Folder",
+            "type": "boolean"
+          },
+          "archive_dir": {
+            "default": "",
+            "title": "Archive Dir",
+            "type": "string"
+          },
+          "is_cloud": {
+            "default": false,
+            "title": "Is Cloud",
+            "type": "boolean"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArchiveProductFileOut"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "final_pdf_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Pdf Name"
+          },
+          "final_pdf_page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Pdf Page Count"
+          },
+          "final_pdf_size_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Pdf Size Bytes"
+          },
+          "final_pdf_modified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Pdf Modified At"
+          }
+        },
+        "title": "ArchiveProductsOut",
+        "type": "object"
+      },
+      "ArchiveA4MissOut": {
+        "description": "一份材料「不是 A4」（A4 体检结果）",
+        "properties": {
+          "material_id": {
+            "title": "Material Id",
+            "type": "integer"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "kind": {
+            "default": "pdf",
+            "title": "Kind",
+            "type": "string"
+          },
+          "pages": {
+            "default": 0,
+            "title": "Pages",
+            "type": "integer"
+          },
+          "non_a4_pages": {
+            "default": 0,
+            "title": "Non A4 Pages",
+            "type": "integer"
+          },
+          "sizes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Sizes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "material_id",
+          "filename"
+        ],
+        "title": "ArchiveA4MissOut",
+        "type": "object"
+      },
+      "ArchiveA4ReportOut": {
+        "description": "归档材料的 A4 体检：哪几份不是 A4（只读）。\n\n生成卷宗时会**自动**把非 A4 页缩进 A4 画布，所以这份报告的作用是\n「让律师在生成之前就看见」。docx 不参与体检（我们自己的渲染器转出来就是 A4）。",
+        "properties": {
+          "checked": {
+            "default": 0,
+            "title": "Checked",
+            "type": "integer"
+          },
+          "unreadable": {
+            "default": 0,
+            "title": "Unreadable",
+            "type": "integer"
+          },
+          "total_pages": {
+            "default": 0,
+            "title": "Total Pages",
+            "type": "integer"
+          },
+          "non_a4_pages": {
+            "default": 0,
+            "title": "Non A4 Pages",
+            "type": "integer"
+          },
+          "non_a4": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArchiveA4MissOut"
+            },
+            "title": "Non A4",
+            "type": "array"
+          }
+        },
+        "title": "ArchiveA4ReportOut",
         "type": "object"
       },
       "ToggleCompactOut": {
@@ -56431,6 +56757,62 @@
         "title": "DemoAutoLoginOut",
         "type": "object"
       },
+      "DemoResetOut": {
+        "properties": {
+          "db_name": {
+            "title": "Db Name",
+            "type": "string"
+          },
+          "pack_message_id": {
+            "title": "Pack Message Id",
+            "type": "integer"
+          },
+          "reset_draft": {
+            "title": "Reset Draft",
+            "type": "boolean"
+          },
+          "purged_uploads": {
+            "title": "Purged Uploads",
+            "type": "integer"
+          },
+          "purged_files": {
+            "title": "Purged Files",
+            "type": "integer"
+          },
+          "purged_sms": {
+            "title": "Purged Sms",
+            "type": "integer"
+          },
+          "purged_sms_files": {
+            "title": "Purged Sms Files",
+            "type": "integer"
+          },
+          "purged_case_logs": {
+            "title": "Purged Case Logs",
+            "type": "integer"
+          },
+          "baseline_sms_repaired": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Baseline Sms Repaired",
+            "type": "array"
+          }
+        },
+        "required": [
+          "db_name",
+          "pack_message_id",
+          "reset_draft",
+          "purged_uploads",
+          "purged_files",
+          "purged_sms",
+          "purged_sms_files",
+          "purged_case_logs",
+          "baseline_sms_repaired"
+        ],
+        "title": "DemoResetOut",
+        "type": "object"
+      },
       "DemoRunOut": {
         "properties": {
           "success": {
@@ -59554,38 +59936,6 @@
         "title": "CombinedPowerOfAttorneyIn",
         "type": "object"
       },
-      "CourtContact": {
-        "description": "法院侧联系人（书记员 / 法官 / 执行员）。\n\n``role`` 存 ``apps.core.models.enums.ContactRole`` 的**值**（``clerk`` / ``judge`` /\n``execution_officer``）；``role_label`` 是它的中文标签，直接给前端显示——只发 ``role``\n的话前端原样渲染就是 ``clerk``。标签一律由 :func:`court_contact_role_label` 推导，\n历史的 ``draft_json`` 没有这个字段时在校验阶段补齐。\n``name`` / ``phone`` / ``address`` 直接来自案件档案 ``CaseContact``，空值表示档案没录，\n渲染时对应那一段整段不写（不留「电话：」这种空标签）。",
-        "properties": {
-          "role": {
-            "default": "",
-            "title": "Role",
-            "type": "string"
-          },
-          "role_label": {
-            "default": "",
-            "title": "Role Label",
-            "type": "string"
-          },
-          "name": {
-            "default": "",
-            "title": "Name",
-            "type": "string"
-          },
-          "phone": {
-            "default": "",
-            "title": "Phone",
-            "type": "string"
-          },
-          "address": {
-            "default": "",
-            "title": "Address",
-            "type": "string"
-          }
-        },
-        "title": "CourtContact",
-        "type": "object"
-      },
       "Measure": {
         "description": "一笔被保全的财产（= 台账里的一行）。\n\n``term_months=0`` 表示文书没期限、调用方也没指定，由 ``term_rules`` 按\n``asset_type`` 带出法定上限。之所以允许 0 而不是直接给默认值，是为了让\n「文书明写了期限」和「我们按法定上限猜的」在数据上可区分。",
         "properties": {
@@ -59767,13 +60117,6 @@
             "title": "Facts Paragraph",
             "type": "string"
           },
-          "court_contacts": {
-            "items": {
-              "$ref": "#/components/schemas/CourtContact"
-            },
-            "title": "Court Contacts",
-            "type": "array"
-          },
           "missing": {
             "items": {
               "type": "string"
@@ -59933,40 +60276,6 @@
         "title": "PartySyncItemIn",
         "type": "object"
       },
-      "RenewalCourtContactOut": {
-        "description": "文书里写进去的一位法院联系人。\n\n``role`` 是 ``ContactRole`` 的值（如 ``clerk``，库里存值、docx 按它翻中文）；\n``role_label`` 是它的中文标签（如 ``书记员``），前端直接显示这个——只发 ``role``\n的话页面会原样渲染出 ``clerk``。两个都发：前端不必再维护一套枚举映射，历史\n``draft_json`` 里没有 label 的旧记录也能按 ``role`` 现算。",
-        "properties": {
-          "role": {
-            "title": "Role",
-            "type": "string"
-          },
-          "role_label": {
-            "title": "Role Label",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "phone": {
-            "title": "Phone",
-            "type": "string"
-          },
-          "address": {
-            "title": "Address",
-            "type": "string"
-          }
-        },
-        "required": [
-          "role",
-          "role_label",
-          "name",
-          "phone",
-          "address"
-        ],
-        "title": "RenewalCourtContactOut",
-        "type": "object"
-      },
       "RenewalRecordListOut": {
         "description": "留痕列表响应。``total`` 是筛选后的总数，前端据此显示「共 N 条」。",
         "properties": {
@@ -59990,7 +60299,7 @@
         "type": "object"
       },
       "RenewalRecordOut": {
-        "description": "留痕列表项。前五个字段与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应；\n\n``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` / ``contacts`` 是\n后加的**可选**字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。",
+        "description": "留痕列表项。前五个字段与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应；\n\n``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` 是后加的**可选**\n字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。",
         "properties": {
           "id": {
             "title": "Id",
@@ -60055,13 +60364,6 @@
               }
             ],
             "title": "Auto Generated At"
-          },
-          "contacts": {
-            "items": {
-              "$ref": "#/components/schemas/RenewalCourtContactOut"
-            },
-            "title": "Contacts",
-            "type": "array"
           }
         },
         "required": [

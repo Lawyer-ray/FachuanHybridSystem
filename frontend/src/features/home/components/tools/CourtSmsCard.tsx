@@ -78,9 +78,15 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
  *
  * 文案与 `backend/apps/contracts/management/commands/seed_demo_match.py` 里打印的
  * curl 同源（案号、当事人、法院都取自主案），改一处必须改另一处。
+ *
+ * ⚠ **案号必须与种子案件的案号逐字一致**（取 `seed_demo_litigation.DEMO_CASE_NUMBER`
+ * 的值，此处不重复抄写）：后端匹配第一优先级就是案号精确匹配
+ * （`case_matcher.py` 的 `_match_by_case_number_exact`），而这条短信里只有简称、
+ * 提取不出完整当事人（实测 `party_names=[]`，兜底的当事人匹配也走不通）。案号一对不上，
+ * 真实链路每次都会落 `pending_manual`，现场就是「演完自动归档，紧接着让你人工选案件」。
  */
 export const DEMO_SMS_PREFILL =
-  '【广州市黄埔区人民法院】（2026）粤0112民初10431号 恒晟五金诉雅居家具买卖合同纠纷一案，' +  // privacy-allow
+  '【广州市黄埔区人民法院】（2026）粤0112民初10427号 恒晟五金诉雅居家具买卖合同纠纷一案，' +  // privacy-allow
   '本院已立案受理。定于2026年12月8日9时30分在本院第3法庭公开开庭审理，' +
   '请双方准时到庭。受理案件通知书已送达，请登录广东法院诉讼服务网查看并下载。' // privacy-allow
 

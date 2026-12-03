@@ -113,8 +113,11 @@ class Command(BaseCommand):
         key = (raw_key[:6] + "…" + raw_key[-4:]) if len(raw_key) > 12 else (raw_key or "<与后端一致的口令>")
         port = os.environ.get("PORT", "8005")
         body = (
+            # 案号必须与 seed_demo_litigation.DEMO_CASE_NUMBER 逐字一致：后端匹配的第一优先级是
+            # 案号精确匹配，这条短信又提不出完整当事人（实测 party_names 为空）。
+            # 写错一位数，真实链路每次都会落 pending_manual → 演示里“自动归档”后面跟一张人工分配表单。
             '{"content":"【广州市黄埔区人民法院】恒晟五金诉雅居家具买卖合同纠纷一案'  # privacy-allow
-            '（2026）粤0112民初10431号，本院已立案受理，请于收到本通知之日起七日内缴纳诉讼费。",'  # privacy-allow
+            '（2026）粤0112民初10427号，本院已立案受理，请于收到本通知之日起七日内缴纳诉讼费。",'  # privacy-allow
             '"sender":"12368","device":"演示短信机"}'
         )
         self.stdout.write(self.style.MIGRATE_HEADING("③ 现场造短信（真设备接口，跑这一条即可）"))

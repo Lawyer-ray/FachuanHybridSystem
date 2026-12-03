@@ -519,30 +519,22 @@ def test_render_without_files_uses_stored_originals(
 
 
 # ──────────────────────────────────────────────
-# 案件访问权 + 记录级兜底 + role_label
+# 案件访问权 + 「正文不写收件人」
 # ──────────────────────────────────────────────
 
 
-def _case_with_clerk(lawyer: Any) -> Any:
-    """一个指派给 ``lawyer`` 的案件，档案里有一位书记员（含电话与收件地址）。"""
+def _assigned_case(lawyer: Any) -> Any:
+    """一个指派给 ``lawyer`` 的案件（续封留痕挂案件用，正文不取任何联系人）。"""
     case = CaseFactory()
     CaseAssignment.objects.create(case=case, lawyer=lawyer)
-    CaseContact.objects.create(
-        case=case,
-        name="示例书记员",
-        role=ContactRole.CLERK,
-        phone="010-00000000",  # privacy-allow 虚构座机
-        address="示例省示例市示例路1号",
-    )
     return case
 
 
 def test_extract_rejects_foreign_case_id(client: TestAsyncClient, lawyer: Any, media_root: Any) -> None:
-    """IDOR：他人案件的 case_id 一律 403——拿不到书记员的姓名/手机/收件地址，也不落留痕。"""
+    """IDOR：他人案件的 case_id 一律 403，也不落留痕。"""
     other = LawyerFactory()
     case = CaseFactory()
     CaseAssignment.objects.create(case=case, lawyer=other)
-    CaseContact.objects.create(case=case, name="示例书记员", role=ContactRole.CLERK, phone="010-00000000")
 
     response = _post_files(client, [_pdf()], user=lawyer, case_id=case.id)
 
@@ -570,98 +562,95 @@ def test_extract_stream_rejects_foreign_case_id(
     assert response.json().get("code")
 
 
-def test_extract_attaches_contacts_with_role_label_for_own_case(
+def test_extract_writes_no_court_contacts(
     client: TestAsyncClient, lawyer: Any, media_root: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """有权限时下发档案联系人，并带中文 role_label——裸枚举值 ``clerk`` 不能直接给前端显示。"""
-    case = _case_with_clerk(lawyer)
+    """草稿里不存在法院联系人——正文不写收件人，这个字段就不该出现在契约里。
+
+    ``case_id`` 仍然只负责「留痕挂哪个案件」，不负责往下发档案里的人。
+    """
+    case = _assigned_case(lawyer)
+    CaseContact.objects.create(case=case, name="示例书记员", role=ContactRole.CLERK)
+    CaseContact.objects.create(case=case, name="示例法官", role=ContactRole.JUDGE)
     monkeypatch.setattr(renewal_api, "_extract_draft", lambda files: _draft())
     monkeypatch.setattr(renewal_api, "_build_facts_paragraph", _facts_returning())
 
     response = _post_files(client, [_pdf()], user=lawyer, case_id=case.id)
 
     assert response.status_code == 200, response.content
-    contacts = response.json()["court_contacts"]
-    assert [item["role"] for item in contacts] == [ContactRole.CLERK.value]
-    assert contacts[0]["role_label"] == "书记员"
-    assert contacts[0]["phone"] == "010-00000000"  # privacy-allow 虚构座机
-    assert PreservationRenewalRecord.objects.get().case_id == case.id
+    body = response.json()
+    assert "court_contacts" not in body, "续封草稿不该再带法院联系人"
+    assert "示例书记员" not in response.text and "示例法官" not in response.text
+    assert PreservationRenewalRecord.objects.get().case_id == case.id, "case_id 仍要落到留痕上"
 
 
-def test_render_attached_fills_contacts_from_record_case(
-    client: TestAsyncClient, lawyer: Any, media_root: Any, monkeypatch: pytest.MonkeyPatch
+def _docx_paragraphs(content: bytes) -> list[str]:
+    """docx 正文段落文本（只取 ``word/document.xml`` 的段落，不含附录图片）。"""
+    from docx import Document
+
+    return [paragraph.text for paragraph in Document(io.BytesIO(content)).paragraphs]
+
+
+def test_render_attached_never_prints_court_contacts(
+    lawyer: Any, media_root: Any
 ) -> None:
-    """页面路径不传 case_id：草稿里没有联系人时，用 record_id 那条留痕绑的案件补。"""
-    case = _case_with_clerk(lawyer)
-    record = create_extract_record(
-        draft=_draft(), original_names=["示例裁定书.pdf"], source_files=[], created_by=lawyer, case_id=case.id
+    """正文到法院名称就结束：**不写收件人 / 电话 / 收件地址**（2026-12-03 用户定）。
+
+    锁的是**文本级**断言：以前只有「contacts 必须被补齐」的字段级断言，把这行印进
+    寄回法院的纸质文书这件事，一直没有一条会红的回归。
+    """
+    from django.test import Client
+
+    draft = _draft().model_dump(mode="json")
+    draft["facts_paragraph"] = "示例正文。"
+    draft["measures"][0]["freeze_end"] = (date.today() + timedelta(days=20)).isoformat()
+
+    client = Client()
+    client.force_login(lawyer)
+    response = client.post(
+        f"/api/v1{PREFIX}/render/attached",
+        data={"draft": json.dumps(draft, ensure_ascii=False)},
     )
-    rendered: dict[str, RenewalDraft] = {}
 
-    def _capture(draft: RenewalDraft, attachments: list[tuple[str, bytes]]) -> bytes:
-        rendered["draft"] = draft
-        return b"PK-fake-docx"
-
-    monkeypatch.setattr(renewal_api, "_render_draft_attached", _capture)
-
-    response = async_to_sync(client.post)(
-        f"{PREFIX}/render/attached",
-        data={"draft": json.dumps(_draft().model_dump(mode="json"), ensure_ascii=False), "record_id": str(record.id)},
-        user=lawyer,
-    )
-
-    assert response.status_code == 200, response.content
-    contacts = rendered["draft"].court_contacts
-    assert [item.role for item in contacts] == [ContactRole.CLERK.value]
-    assert contacts[0].role_label == "书记员"
-
-    record.refresh_from_db()
-    assert record.status == PreservationRenewalRecord.Status.SUCCESS, "record_id 应升级原留痕，而不是新开一行"
-    assert record.draft_json["court_contacts"][0]["role_label"] == "书记员"
-    assert PreservationRenewalRecord.objects.count() == 1
+    assert response.status_code == 200, response.content[:400]
+    paragraphs = _docx_paragraphs(response.content)
+    body = "".join(paragraphs)
+    assert "示例人民法院" in body, "法院名称本身要写"
+    for banned in ("联系人", "收件地址", "电话："):
+        assert banned not in body, f"续封申请书正文不该出现「{banned}」"
 
 
-def test_render_attached_keeps_contacts_already_in_draft(
-    client: TestAsyncClient, lawyer: Any, media_root: Any, monkeypatch: pytest.MonkeyPatch
+def test_render_attached_ignores_legacy_court_contacts_in_draft(
+    lawyer: Any, media_root: Any
 ) -> None:
-    """草稿自带联系人（识别时写进正文的那一版）不覆盖：历史记录不跟着档案现值变。"""
-    case = _case_with_clerk(lawyer)
-    record = create_extract_record(
-        draft=_draft(), original_names=["示例裁定书.pdf"], source_files=[], created_by=lawyer, case_id=case.id
-    )
-    rendered: dict[str, RenewalDraft] = {}
+    """老草稿里残留的 ``court_contacts`` 一律不渲染：字段已从契约删除，历史数据不能漏进正文。"""
+    from django.test import Client
 
-    def _capture(draft: RenewalDraft, attachments: list[tuple[str, bytes]]) -> bytes:
-        rendered["draft"] = draft
-        return b"PK-fake-docx"
-
-    monkeypatch.setattr(renewal_api, "_render_draft_attached", _capture)
-    payload = _draft().model_dump(mode="json")
-    payload["court_contacts"] = [
-        {"role": ContactRole.JUDGE.value, "name": "示例法官", "phone": "", "address": ""}
+    draft = _draft().model_dump(mode="json")
+    draft["facts_paragraph"] = "示例正文。"
+    draft["measures"][0]["freeze_end"] = (date.today() + timedelta(days=20)).isoformat()
+    draft["court_contacts"] = [
+        {"role": ContactRole.CLERK.value, "name": "示例书记员", "phone": "010-00000000", "address": "示例路1号"}
     ]
 
-    response = async_to_sync(client.post)(
-        f"{PREFIX}/render/attached",
-        data={"draft": json.dumps(payload, ensure_ascii=False), "record_id": str(record.id)},
-        user=lawyer,
+    client = Client()
+    client.force_login(lawyer)
+    response = client.post(
+        f"/api/v1{PREFIX}/render/attached",
+        data={"draft": json.dumps(draft, ensure_ascii=False)},
     )
 
-    assert response.status_code == 200, response.content
-    assert [item.role for item in rendered["draft"].court_contacts] == [ContactRole.JUDGE.value]
-    # 请求里没带 role_label：校验阶段按 role 补齐，不让裸枚举值落到下一条留痕里
-    assert rendered["draft"].court_contacts[0].role_label == ContactRole.JUDGE.label
+    assert response.status_code == 200, response.content[:400]
+    body = "".join(_docx_paragraphs(response.content))
+    assert "示例书记员" not in body and "联系人" not in body
 
 
-def test_record_list_derives_role_label_for_legacy_draft(
+def test_record_list_has_no_court_contacts(
     client: TestAsyncClient, lawyer: Any, media_root: Any
 ) -> None:
-    """老的 draft_json 没有 role_label：列表按 role 现算；认不出的角色降级为空串。"""
+    """留痕列表不再下发 ``contacts``；老 ``draft_json`` 里存过也不发、不报错。"""
     draft = _draft().model_dump(mode="json")
-    draft["court_contacts"] = [
-        {"role": ContactRole.CLERK.value, "name": "示例书记员", "phone": "", "address": ""},
-        {"role": "unknown_role", "name": "示例其他人", "phone": "", "address": ""},
-    ]
+    draft["court_contacts"] = [{"role": ContactRole.CLERK.value, "name": "示例书记员"}]
     record = PreservationRenewalRecord.objects.create(
         original_names=["示例裁定书.pdf"],
         source_files=[],
@@ -673,5 +662,6 @@ def test_record_list_derives_role_label_for_legacy_draft(
     response = _get(client, f"{PREFIX}/records", user=lawyer)
 
     assert response.status_code == 200, response.content
-    contacts = next(item for item in response.json()["items"] if item["id"] == record.id)["contacts"]
-    assert [item["role_label"] for item in contacts] == ["书记员", ""]
+    item = next(entry for entry in response.json()["items"] if entry["id"] == record.id)
+    assert "contacts" not in item
+    assert "示例书记员" not in response.text

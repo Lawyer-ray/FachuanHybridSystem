@@ -35,7 +35,7 @@ export const CopilotDraftSeedLazy = lazy(() =>
  * 里，而跨 feature 深导入被 `no-restricted-imports` 拦着（边界门禁，不是习惯问题）。
  * 导出这三样，等于把「现场讲多快」交给演示 feature 统一持有。
  */
-export { pacedMs, DEMO_PACE_FACTOR, DEMO_PACE_LABEL, getDemoPace, setDemoPace } from './console/demo-mode'
+export { pacedMs, DEMO_PACE_FACTOR, getDemoPace, setDemoPace } from './console/demo-mode'
 export type { DemoPace } from './console/demo-mode'
 export { useDemoPace } from './console/use-demo-pace'
 
@@ -47,9 +47,6 @@ export const DemoActorLazy = lazy(() =>
 )
 
 /** 全局 4:55 悬浮倒计时：全站所有页面右下角常驻（可隐藏） */
-export const DemoCountdownOverlayLazy = lazy(() =>
-  import('./console/DemoCountdownOverlay').then((m) => ({ default: m.DemoCountdownOverlay })),
-)
 
 /** Live 模式软闸门：越界 3 秒黄条提示 + 写库二次确认 */
 export const DemoLiveGuardLazy = lazy(() =>

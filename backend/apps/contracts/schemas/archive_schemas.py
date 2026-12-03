@@ -34,6 +34,68 @@ class GenerateArchiveFolderOut(Schema):
     """「生成了但不完整」：例如案卷材料里的文件丢失、没能并入最终卷宗。
     与 errors 分开——这时产物是在的，但**不能就这么入卷**。"""
     warnings: list[str] = []
+    """合并时自动转成 A4 的页数（非 A4 的扫描件/截图页按比例缩放居中）。
+
+    0 = 全卷本来就是 A4（最常见），界面不该为它多说一句话；>0 时在生成成功的提示里
+    带上「N 页已规范化」，让律师知道机器悄悄顺手做了这件事。"""
+    a4_normalized_pages: int = 0
+
+
+class ArchiveA4MissOut(Schema):
+    """一份材料「不是 A4」（A4 体检结果）"""
+
+    material_id: int
+    filename: str
+    """`pdf` = 逐页量出来的；`docx` = 读文档页面设置（`sectPr/pgSz`）"""
+    kind: str = "pdf"
+    pages: int = 0
+    """PDF 总页数；docx 恒为 0（不渲染数不出）"""
+    non_a4_pages: int = 0
+    """PDF 里非 A4 的页数；docx 恒为 0"""
+    sizes: list[str] = []
+    """出现过的非 A4 尺寸（如 `612×792`），界面直接显示，不再自己算"""
+
+
+class ArchiveA4ReportOut(Schema):
+    """归档材料的 A4 体检：哪几份不是 A4（只读）。
+
+    生成卷宗时会**自动**把非 A4 页缩进 A4 画布，所以这份报告的作用是
+    「让律师在生成之前就看见」。docx 不参与体检（我们自己的渲染器转出来就是 A4）。
+    """
+
+    checked: int = 0
+    """体检过几份 PDF"""
+    unreadable: int = 0
+    """打不开/路径失效的份数（不算成非 A4，也不让整份体检失败）"""
+    total_pages: int = 0
+    non_a4_pages: int = 0
+    non_a4: list[ArchiveA4MissOut] = []
+
+
+class ArchiveProductFileOut(Schema):
+    """归档文件夹里的一份**已生成**产物（1-封面 / 2-登记表 / 3-目录 / 4-案卷材料 / 5-Final…）"""
+
+    name: str
+    size_bytes: int = 0
+    is_final_pdf: bool = False
+    modified_at: str | None = None
+
+
+class ArchiveProductsOut(Schema):
+    """归档文件夹里已经生成的产物（读盘，不触发生成）。
+
+    工作台一打开就拿它渲染「归档产物」：`5-Final` 在盘上就能直接查看完整卷宗，
+    不需要先点一次「生成归档文件夹」（回包只活在那一会话里，刷新即丢）。
+    """
+
+    has_folder: bool = False
+    archive_dir: str = ""
+    is_cloud: bool = False
+    files: list[ArchiveProductFileOut] = []
+    final_pdf_name: str | None = None
+    final_pdf_page_count: int | None = None
+    final_pdf_size_bytes: int | None = None
+    final_pdf_modified_at: str | None = None
 
 
 class ToggleCompactOut(Schema):

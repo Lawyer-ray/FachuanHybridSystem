@@ -35,27 +35,6 @@ export const ASSET_TYPES: AssetType[] = [
   'other',
 ]
 
-/**
- * 法院联系人角色的本地兜底标签。
- *
- * 后端 `CourtContact.role` 存的是 `ContactRole` 的枚举值，中文标签由后端 `role_label`
- * 带出（docx 渲染也走那一份）。但历史留痕快照与旧部署里没有 `role_label`，直接渲染
- * `role` 会把 `clerk` 原样给律师看——所以这里留一份**只覆盖续封会取的三类**的兜底，
- * 其它值原样透出（法院侧岗位名各院叫法不一，硬映射一定会漏，不能瞎翻）。
- */
-export const COURT_CONTACT_ROLE_LABEL: Record<string, string> = {
-  clerk: '书记员',
-  judge: '法官',
-  execution_officer: '执行员',
-}
-
-/** 联系人的展示岗位名：后端 `role_label` 优先 → 本地映射 → 原样枚举值（不猜、不吞）。 */
-export function courtContactRoleLabel(contact: { role: string; role_label?: string | null }): string {
-  const fromBackend = contact.role_label?.trim()
-  if (fromBackend) return fromBackend
-  return COURT_CONTACT_ROLE_LABEL[contact.role] ?? contact.role
-}
-
 /** 加 N 个月，月末溢出夹到目标月最后一天（2025-01-31 + 1 月 → 2025-02-28）。
  *
  * 用 `Date` 的 `setMonth` 会溢出到 3 月 3 日——保全期限跨 2 月极常见，差三天就是错的日期，

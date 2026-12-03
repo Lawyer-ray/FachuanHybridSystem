@@ -13,7 +13,8 @@ post_delete 钩子）。于是演示库会出现「盘上归档产物都在、�
 
 ## 边界（比 seed_demo_match 更窄）
 
-- **只写数据库**：不生成、不复制、不删除文件。每条 `FinalizedMaterial.file_path` 都先
+- **默认只写数据库**：不生成、不复制、不删除文件（唯一的例外是显式传 `--generate`，见下）。
+  每条 `FinalizedMaterial.file_path` 都先
   验证是 MEDIA_ROOT 下真实存在的文件，找不到就跳过并打印原因——宁可清单留红，也不留
   「点开即 404」的行（判据同 `seed_demo_litigation.NOT_SEEDED`）。
 - **lt_4 / lt_17 / lt_18 / lt_20 登记的是抽页节选**：盘上只有合并卷宗
@@ -32,7 +33,16 @@ post_delete 钩子）。于是演示库会出现「盘上归档产物都在、�
 ```bash
 cd backend/apiSystem && DJANGO_DEBUG=1 DB_NAME=fachuan_match_demo \\
   MEDIA_ROOT=<...>/media_match_demo python manage.py seed_demo_match_archive
+
+# 演示前「提前生成好完整卷宗」：先跑一次真实生成，再补数据库行
+cd backend/apiSystem && DJANGO_DEBUG=1 DB_NAME=fachuan_match_demo \\
+  MEDIA_ROOT=<...>/media_match_demo python manage.py seed_demo_match_archive --generate
+# 等价入口：make match-demo-archive
 ```
+
+`--generate` 调的是产品路径同一个 `generate_archive_folder()`（逐份 docx→PDF + 合并整卷），
+所以预生成的 `5-Final案卷材料…pdf` 与工作台点「生成归档文件夹」产出的是同一套文件。
+它必须跑在 `_verify_archive_folder()` **之前**——新库清过 media 时 `5-Final` 原本就不存在。
 """
 
 from __future__ import annotations
@@ -89,7 +99,17 @@ MATERIAL_SEEDS: tuple[MaterialSeed, ...] = (
 
 
 class Command(BaseCommand):
-    help = "补回比赛演示库的归档终态（ContractFolderBinding + 真实材料的 FinalizedMaterial 行；不生成文件）"
+    help = "补回比赛演示库的归档终态（ContractFolderBinding + 真实材料的 FinalizedMaterial 行；默认不生成文件，--generate 才重出产物）"
+
+    def add_arguments(self, parser: Any) -> None:
+        parser.add_argument(
+            "--generate",
+            action="store_true",
+            help=(
+                "先调 generate_archive_folder() 现场重出 1~5 号产物（含 5-Final 完整卷宗）。"
+                "慢（逐份 docx→PDF，需 LibreOffice），但演示前跑一次就不用现场点「生成」。"
+            ),
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         db_name = str(connection.settings_dict.get("NAME") or "")
@@ -99,10 +119,16 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(f"比赛演示归档终态 —— 目标库：{db_name}"))
 
         media_root = _media_root()
-        bound_root, final_pdf = _verify_archive_folder(media_root)
         contract = Contract.objects.filter(name=CONTRACT_NAME).first()
         if contract is None:
             raise CommandError(f"演示主合同不存在（{CONTRACT_NAME}），请先跑 make match-demo-seed")
+
+        # --generate 必须在 `_verify_archive_folder` **之前**：那条校验会因为「还没有 5-Final」
+        # 直接 CommandError，而「还没有」恰恰是需要先生成的情形（新库 / 清过 media）。
+        if options.get("generate"):
+            self._generate_products(contract, media_root)
+
+        bound_root, final_pdf = _verify_archive_folder(media_root)
 
         self.stdout.write(f"   主合同 #{contract.id}：{contract.name}")
         self.stdout.write(f"   归档文件夹：{media_root / ARCHIVE_DIR_REL}")
@@ -126,6 +152,38 @@ class Command(BaseCommand):
                 f"材料新增 {material_created} / 保留 {material_kept}"
             )
         )
+
+    def _generate_products(self, contract: Contract, media_root: Path) -> None:
+        """现场重出归档产物（1-封面 / 2-登记表 / 3-目录 / 4-案卷材料 / 5-Final）。
+
+        走的是产品路径同一个 `generate_archive_folder()`：产物落在绑定目录的「归档文件夹」，
+        与工作台点「生成归档文件夹」、与 OA 提交读的是**同一批文件**——演示预生成不是另一套数据。
+        """
+        from apps.contracts.services.archive.wiring import build_archive_generation_service
+
+        bound_root = media_root / BOUND_FOLDER_REL
+        if not bound_root.is_dir():
+            raise CommandError(f"绑定文件夹不存在：{bound_root}")
+
+        # 生成要读 binding.folder_path：先确保绑定在（幂等，后面的事务再调一次只是「保留」）
+        self._ensure_binding(contract, bound_root)
+
+        service = build_archive_generation_service()
+        result = service.generate_archive_folder(contract)
+        if not result.get("success"):
+            raise CommandError(f"生成归档文件夹失败：{result.get('error', '未知错误')}")
+
+        docs = result.get("generated_docs") or []
+        a4 = int(result.get("a4_normalized_pages") or 0)
+        self.stdout.write(f"   [生成] {len(docs)} 份产物 -> {result.get('archive_dir')}")
+        if a4:
+            self.stdout.write(f"   [A4] 非 A4 页已按比例缩进 A4 画布：{a4} 页")
+        for name in docs:
+            self.stdout.write(f"      + {name}")
+        for warning in result.get("warnings") or []:
+            self.stdout.write(self.style.WARNING(f"   [WARN] {warning}"))
+        for error in result.get("errors") or []:
+            self.stdout.write(self.style.ERROR(f"   [ERR] {error}"))
 
     def _ensure_binding(self, contract: Contract, bound_root: Path) -> bool:
         binding, created = ContractFolderBinding.objects.update_or_create(

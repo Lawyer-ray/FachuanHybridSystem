@@ -80,11 +80,16 @@ export function useFolderScan(contractId: number, open: boolean) {
           // 演示栈：库里已有一条「已完成」的扫描会话（seed 预置，候选来自合同文件夹里的真实文件），
           // 点「开始扫描」直接复用它，不再真跑 AI 分类（那要几十秒 + 花 token）。
           // 判据复用 isDemoStack()：5090 这类开发实例行为一格不动。
+          //
+          // ⚠ **不弹 toast**（2026-12-06 按主办方要求改）：原来这里 toast「已复用预置的扫描结果」，
+          // 投影上等于自曝这是预置数据（原话：「太假了」）。复用后右栏候选清单本来就是秒出，
+          // 那本身就是反馈，不需要再拿一句话把幕后的机制摆在台上。`run()` 只在 msg 非空时 toast，
+          // 所以这里返回空串。
           if (isDemoStack()) {
             const existing = await getLatestFolderScan(contractId)
             if (existing?.status === 'completed' && (existing.candidates?.length ?? 0) > 0) {
               await refreshScan()
-              return '已复用预置的扫描结果'
+              return ''
             }
           }
           await startFolderScan(contractId, input)

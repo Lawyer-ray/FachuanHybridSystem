@@ -1,8 +1,8 @@
-import { FileText, GripVertical, Loader2, Trash2 } from 'lucide-react'
+import { Eye, FileText, GripVertical, Loader2, Trash2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-import type { ArchiveMaterial } from '../../../api'
+import type { ArchiveA4Miss, ArchiveMaterial } from '../../../api'
 import { dragPropsFor, useArchiveDnd } from './archive-dnd'
 
 /**
@@ -12,7 +12,18 @@ import { dragPropsFor, useArchiveDnd } from './archive-dnd'
  * 拖拽 props 来自 `ArchiveDnd` 的 reducer（见那个文件的取舍说明）。这里只做三件事：
  * 报告「我被拖了」「我悬在第几位」，以及自己被拖时降透明度——**落点提示用一条
  * 插入线**而不是整行高亮，50 条材料里整行高亮会分不清是「替换」还是「插入」。
+ *
+ * ═══ 右侧三列定宽（2026-12-03 用户实指「右边都没对齐」）═══
+ * 来源（`自动生成` / `合同正本` / `发票` …）做成药丸并按 admin 的口径放在名称右边，
+ * 但**列宽固定 52px、右对齐**：字数不同（2 字到 4 字）不固定就会把后面的预览 / 删除
+ * 图标一行一个 x。预览 18px、删除 18px 也是定宽槽 —— 加上 `ScanFiledRow` 用同一套列，
+ * 真材料与「扫描归位」行在同一块里左右对齐。
+ *
+ * ═══ 为什么这里也有预览 ═══
+ * admin 的子项行就有 `👁`，而名称本身也可点（点名称 = 同一个预览）。名称在窄屏会被
+ * 截断成「4-案卷材料-节选-委…」，那颗眼睛是给「只想看一眼、不想找名字」的场景。
  */
+
 export function ArchiveMaterialRow({
   material,
   code,
@@ -20,6 +31,7 @@ export function ArchiveMaterialRow({
   busy,
   onPreview,
   onRequestDelete,
+  a4,
 }: {
   material: ArchiveMaterial
   /** 所属清单项 code（拖拽要有「从哪来」才能判断是排序还是移动） */
@@ -30,6 +42,11 @@ export function ArchiveMaterialRow({
   onPreview: () => void
   /** 删除走确认弹窗（React 状态驱动的 AlertDialog，不是 window.confirm） */
   onRequestDelete: () => void
+  /**
+   * 这份材料「不是 A4」（A4 体检结果，只读）。挂一枚小签让人**在生成之前**就看见——
+   * 生成卷宗时会自动缩进 A4 画布，但那是事后；这里管的是事前。
+   */
+  a4?: ArchiveA4Miss
 }) {
   const dnd = useArchiveDnd()
   const dragging = dnd.state.dragging?.materialId === material.id
@@ -40,8 +57,8 @@ export function ArchiveMaterialRow({
     <li
       {...dragPropsFor(dnd, material, code, index)}
       className={cn(
-        'group relative flex items-center gap-1.5 rounded-[6px] px-1 py-[1px]',
-        dragging ? 'opacity-40' : 'hover:bg-secondary/70',
+        'group relative flex items-center gap-1.5 rounded-[5px] px-1 py-[2px]',
+        dragging ? 'opacity-40' : 'hover:bg-secondary/60',
       )}
     >
       {/* 插入线只画左侧 40%：横跨整行会压在材料名上（旧版就是那样，看着像划掉了一行） */}
@@ -63,16 +80,46 @@ export function ArchiveMaterialRow({
       >
         {material.original_filename}
       </button>
-      <span className="flex-none text-[10px] text-muted-foreground/80">{material.source_label}</span>
-      <button
-        type="button"
-        className="flex-none text-muted-foreground/50 transition-colors hover:text-status-red disabled:opacity-40"
-        title={`删除 ${material.original_filename}`}
-        disabled={deleting}
-        onClick={onRequestDelete}
-      >
-        {deleting ? <Loader2 className="size-[11px] animate-spin" aria-hidden /> : <Trash2 className="size-[11px]" aria-hidden />}
-      </button>
+      {a4 && (
+        <span
+          className="flex-none rounded-[4px] border border-status-yellow/30 bg-status-yellow-bg px-1 text-[10px] leading-[1.6] whitespace-nowrap text-status-yellow"
+          title={
+            a4.kind === 'docx'
+              ? `这份 Word 的页面设置不是 A4（${a4.sizes.join('、')}）；生成卷宗时会自动缩成 A4`
+              : `这份材料有 ${a4.non_a4_pages}/${a4.pages} 页不是 A4（${a4.sizes.join('、')}）；生成卷宗时会自动缩成 A4`
+          }
+        >
+          非 A4
+        </span>
+      )}
+      <span className="flex w-[52px] flex-none justify-end">
+        <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] leading-[1.6] whitespace-nowrap text-muted-foreground">
+          {material.source_label}
+        </span>
+      </span>
+      <span className="grid size-[18px] flex-none place-items-center">
+        <button
+          type="button"
+          aria-label={`预览 ${material.original_filename}`}
+          title={`预览 ${material.original_filename}`}
+          className="grid size-[18px] place-items-center rounded-[4px] text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-foreground"
+          onClick={onPreview}
+        >
+          <Eye className="size-[12px]" aria-hidden />
+        </button>
+      </span>
+      <span className="grid size-[18px] flex-none place-items-center">
+        <button
+          type="button"
+          aria-label={`删除 ${material.original_filename}`}
+          title={`删除 ${material.original_filename}`}
+          className="grid size-[18px] place-items-center rounded-[4px] text-muted-foreground/50 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-40"
+          disabled={deleting}
+          onClick={onRequestDelete}
+        >
+          {deleting ? <Loader2 className="size-[11px] animate-spin" aria-hidden /> : <Trash2 className="size-[11px]" aria-hidden />}
+        </button>
+      </span>
     </li>
   )
 }

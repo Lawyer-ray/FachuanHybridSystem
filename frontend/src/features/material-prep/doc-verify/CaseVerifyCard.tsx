@@ -26,19 +26,11 @@ import { materialPrep } from '@/app/paths'
 import { errMessage } from '@/lib/errors'
 
 import { listCaseRuns, type VerifyRunOut } from './api'
-import { coverageTextOf, pageCoverageOf } from './run-coverage'
-import { FindingLine } from './run-display'
-import { dedupeRuns, newestFirst, runTimeText } from './run-list'
+import { CaseRunRow } from './CaseRunRow'
+import { dedupeRuns, newestFirst } from './run-list'
 
 /** 每页条数：20 条够看清「核过几次」，再多首屏就该滚了。 */
 const PAGE_SIZE = 20
-
-/**
- * 每行最多摊开几条发现项。取 2（待裁决清单那边是 3）：这张卡是**历史**，
- * 一行要同时放结论、时间、覆盖率；发现项多摊一条，列表就少看见一条记录。
- * 折掉的条数显式写「还有 N 条未显示」，不假装这就是全部。
- */
-const FINDINGS_SHOWN = 2
 
 /**
  * 需律师裁决的两个状态（与后端 `domain/states.py` 的 `BLOCKING_STATES` 逐字对应）。
@@ -124,44 +116,6 @@ async function fetchRunsPage(
     total: pages.reduce((sum, page) => sum + page.total, 0),
     hasMore: pages.some((page) => offset + page.items.length < page.total),
   }
-}
-
-/** 一次核对：文书名 + 当时的结论 + 时间 + 覆盖率，再摊开前两条发现项。 */
-function RunRow({ run }: { run: VerifyRunOut }) {
-  const shown = run.findings.slice(0, FINDINGS_SHOWN)
-  const hidden = run.findings.length - shown.length
-  return (
-    <div className="mt-2 rounded-[9px] border border-border-light bg-background p-2.5">
-      <div className="flex items-baseline gap-2">
-        <span className="min-w-0 flex-1 truncate text-[13px] font-[550]" title={run.doc_type}>
-          {run.doc_type}
-        </span>
-        <span className="flex-none text-[11px] text-muted-foreground">{run.state_label}</span>
-        {run.last_decision_action === 'accept' && (
-          <span className="flex-none rounded bg-status-green-bg px-1 text-[10px] leading-4 text-status-green">
-            已采纳
-          </span>
-        )}
-        {run.last_decision_action === 'reject' && (
-          <span className="flex-none rounded bg-secondary px-1 text-[10px] leading-4 text-muted-foreground">
-            已退回
-          </span>
-        )}
-        <span className="flex-none text-[11px] text-muted-foreground/80 tabular-nums">
-          {runTimeText(run.created_at)}
-        </span>
-      </div>
-      <div className="mt-0.5 text-[11.5px] text-muted-foreground">{coverageTextOf(pageCoverageOf(run.coverage))}</div>
-      {shown.length > 0 && (
-        <div className="mt-1.5 flex flex-col gap-1">
-          {shown.map((finding, i) => (
-            <FindingLine key={`${finding.code}-${finding.page ?? 'x'}-${i}`} finding={finding} />
-          ))}
-          {hidden > 0 && <div className="text-[11px] text-muted-foreground">还有 {hidden} 条未显示</div>}
-        </div>
-      )}
-    </div>
-  )
 }
 
 /** 筛选小段按钮：与案件卡里「日志 / 文件夹」的段按钮同一套尺寸与配色。 */
@@ -254,7 +208,11 @@ export function CaseVerifyCard({ caseId }: { caseId: number }) {
   return (
     <section
       aria-label="回传件核对"
-      className="mt-2.5 rounded-[12px] border border-border bg-card px-5 py-3 shadow-sm max-[680px]:px-3.5"
+      /* 这一块是 `CaseSection` 的**兄弟**，而外层案件卡的内边距只加在 `CaseSection`
+         自己的内容上（`pr-5`）。所以本卡的右边框、下边框会直接贴住外层案件卡的边框：
+         - `mr-5`：补右侧留白（左边有 40px 时间轴列挡着，不会贴边）；
+         - `mb-5`：本卡是那一段的**最后一个子节点**，不补就贴底边（手机档同口径）。 */
+      className="mt-2.5 mr-5 mb-5 rounded-[12px] border border-border bg-card px-5 py-3 shadow-sm max-[680px]:mr-3.5 max-[680px]:mb-3.5 max-[680px]:px-3.5"
     >
       <div className="flex flex-wrap items-center gap-2">
         <b className="text-[13px] font-[680]">回传件核对</b>
@@ -291,7 +249,7 @@ export function CaseVerifyCard({ caseId }: { caseId: number }) {
       )}
 
       {runs.map((run) => (
-        <RunRow key={run.id} run={run} />
+        <CaseRunRow key={run.id} run={run} />
       ))}
 
       {query.data && (

@@ -162,8 +162,10 @@ def seed_case_contacts(case: Any, authority: Any, report: Report) -> None:
     """主案的法院联系人（法官 / 书记员 / 执行员各一位）。
 
     幂等键是「案件 + 姓名 + 角色」：同一案件里同名同角色不会重复建，换了承办人则会新增一条
-    ——续封文书侧取「同类角色 latest」（见 `preservation_renewal_court_contact_service`），
-    新建的行自动成为当前承办人。
+    ——案件联系人页按阶段/角色展示，新建的行自动成为当前承办人。
+
+    ⚠ 这批人**不进续封申请书正文**（2026-12-03 用户定：正文到法院名称就结束，不收件人、
+    不电话、不地址），他们只存在于案件档案，供案件联系人页与打电话核对用。
     """
     from apps.contacts.models import CaseContact
 
@@ -516,34 +518,6 @@ def _renewal_record_has_case() -> bool:
     return any(getattr(field, "name", "") == "case" for field in PreservationRenewalRecord._meta.get_fields())
 
 
-#: 续封文书「此致」之后的联系人顺序（口径同 `preservation_renewal_court_contact_service`：
-#: 书记员 → 法官 → 执行员）。
-RENEWAL_CONTACT_ROLE_ORDER: tuple[str, ...] = ("CLERK", "JUDGE", EXECUTION_OFFICER_ATTR)
-
-
-def renewal_court_contacts() -> list[dict[str, str]]:
-    """写进续封草稿的法院联系人（与 ② 建的是同一批人，顺序按文书口径排）。
-
-    `role` 存枚举**值**（`clerk` / `judge` / `execution_officer`），中文标签由渲染层带出；
-    枚举里没有执行员那一档时它退化成 `OTHER`，这里直接跳过——文书不该写「其他」。
-    """
-    contacts: list[dict[str, str]] = []
-    for role_attr in RENEWAL_CONTACT_ROLE_ORDER:
-        spec = next((item for item in CASE_CONTACT_SPECS if item.role_attr == role_attr), None)
-        role = getattr(ContactRole, role_attr, ContactRole.OTHER)
-        if spec is None or role == ContactRole.OTHER:
-            continue
-        contacts.append({"role": role.value, "name": spec.name, "phone": spec.phone, "address": spec.address})
-    return contacts
-
-
-def _renewal_draft_has_court_contacts() -> bool:
-    """`RenewalDraft` 是否已有 `court_contacts`（该字段仍在并行改动中）。"""
-    from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft
-
-    return "court_contacts" in RenewalDraft.model_fields
-
-
 def build_renewal_draft(*, applicant: Any, respondent: Any, today: date) -> dict[str, Any]:
     """一份与执行裁定书逐字对齐的 `RenewalDraft`（JSON 形态，日期一律 ISO 字符串）。
 
@@ -603,10 +577,6 @@ def build_renewal_draft(*, applicant: Any, respondent: Any, today: date) -> dict
         "warnings": [],
         "degraded": False,
     }
-    if _renewal_draft_has_court_contacts():
-        # 历史列表读的正是 `draft_json["court_contacts"]`（「这份文书当时写进去的是谁」），
-        # 不填就等于是记录了「当时的文书上没有联系人」
-        draft["court_contacts"] = renewal_court_contacts()
     return draft
 
 

@@ -15,15 +15,18 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from django.conf import settings
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.utils import timezone
 from ninja.errors import HttpError
+
+from apps.core.exceptions import NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +34,63 @@ DEMO_DB_SUFFIX = "_demo"
 PRIMARY_CONTRACT_NAME = "恒晟五金诉雅居家具买卖合同纠纷委托代理合同"  # privacy-allow
 PRIMARY_CASE_NAME = "广州恒晟五金制品有限公司诉佛山市顺德区雅居家具制造有限公司买卖合同纠纷"  # privacy-allow
 PRIMARY_INBOX_MESSAGE_ID = "demo-litigation-2026-11-24-scan"
+#: 第一幕「拖入客户发来的整包扫描件」真上传时用的 subject。
+#: 只有这个 subject 的消息会被 `reset_show_state` 当作"彩排残留"清掉，别手改成通用词。
+DEMO_SCAN_UPLOAD_SUBJECT = "客户提交材料（45页整包扫描件）"
+#: 真提交（`CourtSMSService.submit_sms`）落库的每一行都带这个形状的幂等键：
+#: `build_delivery_event_key` = sha256 十六进制（64 位）；seed 铺的基线行要么是
+#: `demo-litigation-*` 语义键、要么根本没有键。
+#: `reset_show_state` 只按这条界线清「彩排真提交攒下的短信」，基线一行不动——
+#: 认正文是不行的：同一条预填短信彩排十遍就是十行一样的正文，而基线里也有一条同正文的。
+DEMO_REHEARSAL_SMS_KEY_PATTERN = r"^[0-9a-f]{64}$"
+#: auto-login 用的演示账号（`*_demo` 库里预置）。体检脚本要用**同一个人**去问复用，
+#: 因为 `find_reusable_job` 对 `user is None` 直接返回 None（会让体检误报）。
+DEMO_LAWYER_USERNAME = "黄崧"  # privacy-allow
 COURT_INBOX_SOURCE_NAME = "演示：一张网收件箱"
 DEMO_OA_CASE_NUMBER = "OA-2026-0418"
 DEMO_COURT_CASE_NUMBER = "（2026）粤0112民初10427号"  # privacy-allow
+
+#: 基线法院短信（`?demoCourtSmsId=` 打开、短信历史里要现场展开的那条）的「最佳状态」。
+#: **文案只在这里写一次**：seed（`_demo_litigation_final._seed_court_sms_and_oa_bot`）与
+#: 重置（`_ensure_baseline_court_sms`）都引这几个常量。
+#: 为什么需要它：旧基线行是「10431 号时代的真实提交被 seed 收编」的，正文/案号/当事人/类型/
+#: 通知结果全停在那个版本；预填改回 10427 之后，同一个案子在屏幕上会出现两个案号。
+BASELINE_COURT_SMS_EVENT_KEY = "demo-litigation-sms-20261208-main"
+BASELINE_COURT_SMS_CONTENT = (
+    "【广东法院12368】广州市黄埔区人民法院向您电子送达（2026）粤0112民初10427号"  # privacy-allow
+    "（广州恒晟五金制品有限公司诉佛山市顺德区雅居家具制造有限公司买卖合同纠纷）"  # privacy-allow
+    "《受理案件通知书》《交纳诉讼费用通知书》及财产保全执行裁定书，请及时查收。"
+)
+BASELINE_COURT_SMS_PARTIES = ["广州恒晟五金制品有限公司", "佛山市顺德区雅居家具制造有限公司"]  # privacy-allow
+BASELINE_COURT_SMS_LOG_CONTENT = (
+    "收到广州市黄埔区人民法院电子送达的《受理案件通知书》《交纳诉讼费用通知书》："
+    "（2026）粤0112民初10427号已于 2026-12-08 立案受理（原告广州恒晟五金制品有限公司、"  # privacy-allow
+    "被告佛山市顺德区雅居家具制造有限公司，买卖合同纠纷），应于送达之日起 7 日内预交"  # privacy-allow
+    "案件受理费 6,923.93 元（简易程序减半收取）。"
+)
+
+#: 送达文书文件名里的收件戳（`…_20261203收.pdf`）。同一份文书可能同时存在多个收件戳的副本
+#: （`seed_demo_match_courtdocs` 按运行当天重新生成并改指），去重不能按完整文件名判。
+_COURT_DOC_RECEIPT_STAMP_RE = re.compile(r"_\d{8}收\.pdf$")
+
+
+def court_doc_stem(path: str) -> str:
+    """取「同一份文书」的身份：文件名去掉收件戳（`_20261203收.pdf`）。"""
+    return _COURT_DOC_RECEIPT_STAMP_RE.sub("", Path(path).name)
+
+
+def dedupe_court_docs(paths: list[str]) -> list[str]:
+    """按文书身份去重（保留先出现的那份），顺序不变。"""
+    seen: set[str] = set()
+    result: list[str] = []
+    for path in paths:
+        stem = court_doc_stem(path)
+        if stem in seen:
+            continue
+        seen.add(stem)
+        result.append(path)
+    return result
+
 
 LIVE_COURT_DELIVERY_SPECS: tuple[dict[str, Any], ...] = (
     {
@@ -57,6 +114,32 @@ LIVE_COURT_DELIVERY_SPECS: tuple[dict[str, Any], ...] = (
 )
 
 
+def reuse_demo_contract_by_name(name: str | None) -> Any | None:
+    """演示库：新建项目撞上**种子项目名**时，直接返回种子项目（其余名字照常新建）。
+
+    ## 为什么需要这一跳
+
+    第 2 幕要演「新建项目 → 当场拆当事人 → 实时利冲 → 创建」，但后面几幕的证据回源、
+    一张网立案、法院送达、极速归档全都挂在**种子项目**上（合同 id 与 Final 卷宗都是 seed
+    铺好的）。如果真建一个新合同，故事立刻断掉：观众刚建完的案子，下一幕却跳到另一个项目。
+    每跑一遍多一个空项目，库也一路脏（和以前「第一幕真上传」是同一个坑）。
+
+    ## 口径（宁可 miss 也不误吞）
+
+    只有**库名以 `_demo` 结尾**、且传入名字是种子项目名的**前缀**时才复用——
+    主持人打「恒晟五金诉雅居家具买卖合同纠纷」，命中；任何人建别的项目，一律照常新建。  # privacy-allow：种子演示项目名（虚构案例，与 AppNavbar 同一套）
+    """
+    db_name = str(connection.settings_dict.get("NAME") or "")
+    if not db_name.endswith(DEMO_DB_SUFFIX):
+        return None
+    wanted = (name or "").strip()
+    if not wanted or not PRIMARY_CONTRACT_NAME.startswith(wanted):
+        return None
+    from apps.contracts.models import Contract
+
+    return Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
+
+
 class DemoLitigationService:
     """诉讼线演示运行时编排服务（仅 `_demo` 数据库允许调用）。"""
 
@@ -77,7 +160,7 @@ class DemoLitigationService:
         from apps.organization.models import Lawyer
 
         self.ensure_demo_db()
-        lawyer = Lawyer.objects.filter(username="黄崧", is_active=True).first()  # privacy-allow
+        lawyer = Lawyer.objects.filter(username=DEMO_LAWYER_USERNAME, is_active=True).first()
         if lawyer is None:
             raise HttpError(404, "演示账号尚未预置，请先运行 make demo-seed")
         refresh = cast(tokens.RefreshToken, tokens.RefreshToken.for_user(lawyer))  # type: ignore[misc]
@@ -165,6 +248,277 @@ class DemoLitigationService:
             "elapsed_ms": elapsed_ms,
             **result,
         }
+
+    def reset_show_state(self) -> dict[str, Any]:
+        """把**起跑线**复位到「45 页原件、未切分」——幂等、毫秒级、不清库。
+
+        「不清库」指的是**不动 seed 铺的基线**（种子包 / 基线短信 / 基线案件日志）；
+        彩排真跑出来的东西（真上传的一次性包、真提交的法院短信）会一并清掉——
+        否则按 ↺ 重来一遍，屏幕上还挂着上一场的短信历史与「待人工处理」记录。
+        两条界线都是「seed 不会长成那样」：材料包认 `manual-` 前缀 + 固定 subject，
+        短信认 64 位十六进制幂等键（真提交才有）。
+
+        ## 为什么只复位种子包的草稿
+
+        第一幕讲的是「客户刚发来一包 45 页扫描件，还没切过」。旧流程是当场**真上传**：
+        每跑一遍就新建一个包（彩排 12 遍 = 收件箱里 12 封同名消息，包 id 已到 86）。
+        现在改成复用种子包（`PRIMARY_INBOX_MESSAGE_ID`），但种子包一旦被上一场点过
+        「自动分段」，`draft_state` 里就躺着 33 段——第二场开场就是"已经切完了"，
+        台词对不上画面。所以开演前必须把它的草稿清回空占位 `{}`：那是前端
+        `isEmptyDraft()`（`draft/state.ts`）认定"从未存过草稿"的唯一判据。
+
+        ## 为什么不清 `pdf_splitting` 任务表（关键）
+
+        「自动分段」走 `find_reusable_job`（同包 → 退回文件名+页数，仅 `*_demo` 库），
+        识别结果都在任务里。草稿清空后点下去仍是秒出；把任务也删了才是真跑几分钟
+        （双引擎 OCR + LLM 分段），现场不能接受。
+
+        ## 顺带清历史残留
+
+        老流程真上传出来的一次性包（`subject` 精确匹配 `DEMO_SCAN_UPLOAD_SUBJECT`）
+        连同落盘附件一起清掉，**绝不碰种子包**。
+        """
+        db_name = self.ensure_demo_db()
+        from apps.message_hub.models import InboxMessage
+
+        pack = InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
+        if pack is None:
+            raise HttpError(404, "演示主材料包不存在，请先运行 make match-demo-seed")
+
+        reset_draft = bool(pack.draft_state)
+        update_fields: list[str] = []
+        if reset_draft:
+            pack.draft_state = {}
+            update_fields.append("draft_state")
+        if pack.read_at is not None:
+            # 未读圆点也属于"起手画面一致"的一部分：刚收到的材料包不该是已读状态
+            pack.read_at = None
+            update_fields.append("read_at")
+        if update_fields:
+            pack.save(update_fields=update_fields)
+
+        purged_uploads, purged_files = self._purge_demo_scan_uploads(InboxMessage, keep_id=pack.pk)
+        purged_sms = self._purge_rehearsal_court_sms()
+        baseline_repaired = self._ensure_baseline_court_sms()
+        logger.info(
+            "演示起跑线复位: db=%s pack=%s reset_draft=%s purged_uploads=%d purged_files=%d "
+            "purged_sms=%d purged_sms_files=%d purged_case_logs=%d baseline_sms_repaired=%s",
+            db_name,
+            pack.pk,
+            reset_draft,
+            purged_uploads,
+            purged_files,
+            purged_sms["purged_sms"],
+            purged_sms["purged_sms_files"],
+            purged_sms["purged_case_logs"],
+            baseline_repaired or "无",
+        )
+        return {
+            "db_name": db_name,
+            "pack_message_id": pack.pk,
+            "reset_draft": reset_draft,
+            "purged_uploads": purged_uploads,
+            "purged_files": purged_files,
+            "baseline_sms_repaired": baseline_repaired,
+            **purged_sms,
+        }
+
+    def _purge_demo_scan_uploads(self, messages: Any, *, keep_id: int) -> tuple[int, int]:
+        """删历史彩排真上传出来的一次性材料包（连附件文件）。返回（包数, 文件数）。"""
+        media_root = Path(settings.MEDIA_ROOT).resolve()
+        # 两道校验都要：subject 认"这是第一幕那份上传"，`manual-` 前缀认"这是前端真上传生成的"
+        # （`create_manual_message` 统一用 `manual-{ts}-{uuid}` 做 message_id）。
+        # 只按 subject 匹配总有一天会误删 seed 里同名的一封；两个都中才动手。
+        stale = messages.objects.filter(subject=DEMO_SCAN_UPLOAD_SUBJECT, message_id__startswith="manual-").exclude(
+            pk=keep_id
+        )
+        pending_paths: list[Path] = []
+        for message in stale.only("id", "attachments_meta"):
+            metas = message.attachments_meta
+            if not isinstance(metas, list):
+                continue
+            for item in metas:
+                rel = item.get("local_path") if isinstance(item, dict) else None
+                if isinstance(rel, str) and rel:
+                    pending_paths.append(media_root / rel)
+        purged = stale.count()
+        if purged:
+            stale.delete()
+        removed = 0
+        for path in pending_paths:
+            try:
+                resolved = path.resolve()
+                # 只删自己上传目录（MEDIA_ROOT/message_hub/manual/...）里的文件：
+                # local_path 是数据里的字符串，不校验就越过 MEDIA_ROOT 删到别处去
+                if media_root not in resolved.parents or "message_hub" not in resolved.parts:
+                    continue
+                if resolved.is_file():
+                    resolved.unlink()
+                    removed += 1
+            except OSError:
+                continue
+        return purged, removed
+
+    def _ensure_baseline_court_sms(self) -> list[str]:
+        """把基线法院短信修回「最佳状态」（幂等，返回被改动的字段名）。
+
+        为什么 reset 要管这一条：它是 `?demoCourtSmsId=` 打开、短信历史里要现场展开的那条。
+        旧库里它是「10431 号时代的真实提交被 seed 收编」的——正文、案号、当事人、类型、通知
+        结果全停在那个版本，而预填已经是 10427 号，同一个案子会在屏幕上出现两个案号。
+
+        只按字段对照修，**不重建**：文书路径保留（文件已经被 reset 以外的链路准备好），
+        头像已经排好的 case_log 也不动，缺了才补一条。
+        """
+        from datetime import date
+
+        from apps.automation.models import CourtSMS, CourtSMSStatus, CourtSMSType
+        from apps.cases.models import Case, CaseLog
+        from apps.organization.models import Lawyer
+
+        sms = CourtSMS.objects.filter(delivery_event_key=BASELINE_COURT_SMS_EVENT_KEY).first()
+        if sms is None:
+            return []
+
+        case = Case.objects.filter(name=PRIMARY_CASE_NAME).first()
+        if case is None:
+            raise HttpError(404, "演示主案不存在，无法修复基线短信")
+
+        changes: list[str] = []
+        if sms.status != CourtSMSStatus.COMPLETED:
+            sms.status = CourtSMSStatus.COMPLETED
+            changes.append("status")
+        if sms.case_id != case.id:
+            sms.case = case
+            changes.append("case")
+        if sms.sms_type != CourtSMSType.DOCUMENT_DELIVERY:
+            sms.sms_type = CourtSMSType.DOCUMENT_DELIVERY
+            changes.append("sms_type")
+        if list(sms.case_numbers or []) != [DEMO_COURT_CASE_NUMBER]:
+            sms.case_numbers = [DEMO_COURT_CASE_NUMBER]
+            changes.append("case_numbers")
+        if list(sms.party_names or []) != BASELINE_COURT_SMS_PARTIES:
+            sms.party_names = list(BASELINE_COURT_SMS_PARTIES)
+            changes.append("party_names")
+        if (sms.content or "") != BASELINE_COURT_SMS_CONTENT:
+            sms.content = BASELINE_COURT_SMS_CONTENT
+            changes.append("content")
+        docs = list(sms.document_file_paths or [])
+        deduped_docs = dedupe_court_docs(docs)
+        if deduped_docs != docs:
+            sms.document_file_paths = deduped_docs
+            changes.append("document_file_paths")
+        if not sms.notification_results:
+            sms.notification_results = {
+                "wechat_local": {
+                    "success": True,
+                    "chat_id": "文件传输助手",
+                    "sent_at": timezone.now().isoformat(),
+                    "provider_summary": "已自动推送至微信「文件传输助手」（G1/G2/G3 校验通过）",
+                }
+            }
+            changes.append("notification_results")
+        if sms.case_log_id is None:
+            lawyer = Lawyer.objects.filter(username=DEMO_LAWYER_USERNAME, is_active=True).first()
+            if lawyer is not None:
+                log, _ = CaseLog.objects.get_or_create(
+                    case=case,
+                    actor=lawyer,
+                    content=BASELINE_COURT_SMS_LOG_CONTENT,
+                    defaults={"event_date": date(2026, 12, 8)},
+                )
+                sms.case_log = log
+                changes.append("case_log")
+
+        if changes:
+            sms.save(update_fields=[*changes, "updated_at"])
+        return changes
+
+    def _purge_rehearsal_court_sms(self) -> dict[str, int]:
+        """删掉彩排真提交攒下的法院短信（行 + 案件日志 + 落盘文书），返回各项计数。
+
+        认**幂等键**而不是认正文：同一条预填短信彩排十遍就是十行、正文一模一样，
+        而 seed 的基线里**也有同一条正文**（`demo-litigation-sms-20261208-main` 那条就是
+        早先的真实提交被 seed 收编的）。认正文会连基线一起删。
+
+        删除动作复用 `CourtSmsAbortService`（与前端弹窗「停止并删除」同一条路）：
+        先撤掉 Django-Q 的排队/重试调度再删行；彩排演到一半按 ↺ 也不会留下
+        “任务还在跑、记录已经没了”的互相打架。
+        """
+        from apps.automation.models import CourtSMS
+        from apps.automation.services.sms.court_sms_abort_service import CourtSmsAbortService
+
+        rows = list(
+            CourtSMS.objects.filter(delivery_event_key__regex=DEMO_REHEARSAL_SMS_KEY_PATTERN)
+            .only("id", "case_log_id", "document_file_paths")
+            .order_by("id")
+        )
+        if not rows:
+            return {"purged_sms": 0, "purged_sms_files": 0, "purged_case_logs": 0}
+
+        case_log_ids = {row.case_log_id for row in rows if row.case_log_id}
+        file_paths = [str(path) for row in rows for path in (row.document_file_paths or [])]
+
+        abort = CourtSmsAbortService()
+        purged = 0
+        for row in rows:
+            try:
+                abort.abort_and_delete(row.id)
+                purged += 1
+            # 单行失败不该把整场重置拖垮；失败面就是这两类——记录已被别处删掉
+            # （`NotFoundError`），或删行时撞上数据库约束/连接问题（`DatabaseError`）。
+            # 写宽了会把编程错误一起吞掉，重置看起来“成功”却漏清了彩排短信。
+            except (NotFoundError, DatabaseError) as exc:
+                logger.warning("清理彩排短信失败，跳过: SMS ID=%s 错误=%s", row.id, exc)
+
+        return {
+            "purged_sms": purged,
+            "purged_sms_files": self._purge_demo_sms_files(file_paths),
+            "purged_case_logs": self._purge_rehearsal_case_logs(case_log_ids),
+        }
+
+    def _purge_demo_sms_files(self, paths: list[str]) -> int:
+        """删短信落盘的文书原件（只删 MEDIA_ROOT 里的文件）。"""
+        media_root = Path(settings.MEDIA_ROOT).resolve()
+        removed = 0
+        for raw in paths:
+            try:
+                resolved = Path(raw).resolve()
+            except OSError:
+                continue
+            # 路径是数据里的字符串，不校验就越过 MEDIA_ROOT 删到别处去
+            if media_root not in resolved.parents:
+                continue
+            try:
+                if resolved.is_file():
+                    resolved.unlink()
+                    removed += 1
+            except OSError:
+                continue
+        return removed
+
+    def _purge_rehearsal_case_logs(self, case_log_ids: set[int]) -> int:
+        """删掉这些短信建出来的「收到法院短信：…」案件日志（没人再引用才删）。
+
+        `CourtSMS.case_log` 是 SET_NULL：删短信会把日志留在案件里，不清就会在
+        案卷日志里越攒越多条「收到法院短信：…」——彩排五遍，现场就有五条。
+        """
+        if not case_log_ids:
+            return 0
+
+        from apps.automation.models import CourtSMS
+        from apps.cases.models import CaseLog
+
+        still_used = set(CourtSMS.objects.filter(case_log_id__in=case_log_ids).values_list("case_log_id", flat=True))
+        targets = [log_id for log_id in case_log_ids if log_id not in still_used]
+        if not targets:
+            return 0
+
+        # 只认短信绑定自己写的那类日志（前缀由 `_create_case_binding` 写死），别误删同期手写的日志
+        stale = CaseLog.objects.filter(id__in=targets, content__startswith="收到法院短信：")
+        removed = stale.count()
+        if removed:
+            stale.delete()
+        return removed
 
     def resolve_final_archive_pdf(self) -> Path:
         """定位真实落盘的 5-Final案卷材料.pdf（不存在则回退 4-案卷材料.pdf）。"""

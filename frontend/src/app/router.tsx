@@ -10,7 +10,6 @@ import {
   DemoConsolePageLazy,
   DemoDeckPageLazy,
   DemoActorLazy,
-  DemoCountdownOverlayLazy,
   DemoLivePageLazy,
   DemoPageLazy,
   isDemoStack,
@@ -298,7 +297,6 @@ export function AppRouter() {
       </Routes>
       {/* 全站所有页面右下角 4:50 悬浮倒计时（默认可见、可隐藏、首次点击/空格启动） */}
       <Suspense fallback={null}>
-        <DemoCountdownOverlayLazy />
         <DemoActorLazy />
       </Suspense>
     </ErrorBoundary>

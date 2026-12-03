@@ -36,24 +36,6 @@ export interface Measure {
   derivation: Derivation
 }
 
-/** 法院联系人（书记员 / 法官 / 执行员）：续封申请书要寄给谁、电话多少、寄到哪。
- *
- * 这一组是**同步来的只读数据**（来源是案件联系人），弹窗里只展示不改——律师在预览里
- * 改一份草稿不会也不该反向改案件档案。
- *
- * `role` 是后端 `ContactRole` 的**枚举值**（`clerk` / `judge` / `execution_officer`），
- * 不是中文：渲染一律走 `courtContactRoleLabel`（优先后端 `role_label`，缺失时用本地
- * 映射兜底），**禁止在组件里直接显示 `role`**——那样律师会看到 `clerk`。
- */
-export interface CourtContact {
-  role: string
-  /** 后端带出的中文标签。历史快照与旧部署可能没有 → 前端用本地映射兜底 */
-  role_label?: string | null
-  name: string
-  phone: string
-  address: string
-}
-
 export interface RenewalDraft {
   court_name: string
   execution_number: string
@@ -66,14 +48,16 @@ export interface RenewalDraft {
   missing: string[]
   warnings: string[]
   degraded: boolean
-  /** 法院联系人。后端尚未从案件联系人同步时字段缺省或为 `null`，渲染层必须两者都容忍。 */
-  court_contacts?: CourtContact[] | null
 }
+
+// 续封申请书正文到法院名称就结束：**不写收件人 / 电话 / 收件地址**（2026-12-03 用户定）。
+// 以前这里有 `court_contacts`（从案件档案 `CaseContact` 同步），现已从契约删除；
+// 历史 `draft_json` 里残留的键后端直接忽略，不进文书也不下发。
 
 /** 一次续封申请书调用的留痕。
  *
- * `case_*` / `next_due_date` / `auto_generated_at` / `contacts` 都是**可选**：它们由自动续封
- * 扫描链路补齐，后端还在并行落地中。缺字段时历史列表照常渲染（只是少一行提示），
+ * `case_*` / `next_due_date` / `auto_generated_at` 都是**可选**：它们由自动续封扫描链路补齐，
+ * 后端还在并行落地中。缺字段时历史列表照常渲染（只是少一行提示），
  * 不要写成必填——那会让先发布的前端在当天就白屏。
  */
 export interface RenewalRecord {
@@ -90,8 +74,6 @@ export interface RenewalRecord {
   next_due_date?: string | null
   /** 非空 = 这条是**自动生成**的（人工生成的留空），据此打「自动生成」徽标 */
   auto_generated_at?: string | null
-  /** 法院联系人快照。同步不上时后端可能给 `null`，渲染层一律当「没有」处理 */
-  contacts?: CourtContact[] | null
 }
 
 export interface RenewalRecordList {

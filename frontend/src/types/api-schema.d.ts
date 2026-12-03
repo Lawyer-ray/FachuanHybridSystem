@@ -3966,6 +3966,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/contracts/{contract_id}/archive/products": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Archive Products
+         * @description 归档文件夹里**已经生成**的产物（只读盘，不生成）。
+         *
+         *     为什么不能只看 `generate-folder` 的回包：回包只活在这一次请求里，前端把它放组件状态，
+         *     刷新/重开工作台就只剩「还没有生成归档文件夹」——而盘上的 `5-Final案卷材料…pdf` 明明在。
+         *     工作台打开时必须能自己读到「上次生成了什么、最新那份多少页」，否则想核对完整卷宗
+         *     就得先跑一次几十秒的生成（还会覆盖绑定目录里的同名产物）。
+         */
+        get: operations["apps_contracts_api_archive_api_get_archive_products"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/archive/a4-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Archive A4 Report
+         * @description 归档材料的 A4 体检：哪几份 PDF 里混着非 A4 页。
+         *
+         *     **只读**（打开数页面尺寸，不改文件、不写库）。生成卷宗时这些页会被自动缩进 A4 画布；
+         *     这个端点存在的意义是「让律师在生成之前就看见」——上传/同步进来一份 Letter 扫描件，
+         *     清单上当场就该有小签，而不是等生成完才在一个数字里猜。
+         */
+        get: operations["apps_contracts_api_archive_api_get_archive_a4_report"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/contracts/{contract_id}/archive/final-pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Final Archive Pdf
+         * @description 打开/下载归档文件夹里最新的「5-Final案卷材料」整卷 PDF。
+         *
+         *     `?preview=1` 走 inline（新建标签页里直接看整卷），否则 attachment（落盘）。
+         *     与 `download-item` 同一口径：前端不能直接 open，要先经 `withDownloadTicket()` 换票据。
+         *
+         *     定位沿用 OA 提交那一条链路的 `resolve_latest_final_archive_file()`：
+         *     本地读盘、云存储先取回本地，所以「界面看到的」与「提交到 OA 的」永远是同一份文件。
+         */
+        get: operations["apps_contracts_api_archive_api_download_final_archive_pdf"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contracts/{contract_id}/archive/toggle-compact": {
         parameters: {
             query?: never;
@@ -8806,6 +8881,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/demo/litigation/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Demo Show State
+         * @description 把演示起跑线复位（幂等；开场页进入演示、胶囊 ↻、第一幕开演前各调一次）。
+         *
+         *     复位种子包草稿 + 清彩排真上传的一次性包 + **清彩排真提交的法院短信**
+         *     （连同它建出的「收到法院短信：…」案件日志与落盘文书）+ 把**基线短信**修回
+         *     「最佳状态」（案号 / 正文 / 当事人 / 类型 / 通知结果与预填、种子案件一致）；
+         *     **不删 seed 基线行、不删识别任务**——「自动分段」仍命中复用、秒出结果。
+         *     理由见 `DemoLitigationService.reset_show_state`。
+         */
+        post: operations["apps_contracts_api_demo_litigation_api_reset_demo_show_state"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/demo/litigation/context": {
         parameters: {
             query?: never;
@@ -10291,9 +10392,10 @@ export interface paths {
          * 上传法院文书，识别续封申请书要素
          * @description 多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。
          *
-         *     只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就从
-         *     案件档案取书记员/法官/执行员的电话与收件地址写进草稿（正文要写联系人），留痕也挂上案件。
-         *     ``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，档案字段一列也不下发。
+         *     只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就把
+         *     留痕挂到那个案件上（历史里能显示案件名，也供到期扫描用）；正文不取任何法院联系人
+         *     ——续封申请书正文到法院名称就结束。
+         *     ``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，一条记录也不落。
          */
         post: operations["apps_documents_api_preservation_renewal_api_extract_renewal_draft"];
         delete?: never;
@@ -10416,8 +10518,8 @@ export interface paths {
          *     为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），
          *     而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。
          *
-         *     ``record_id`` 指向识别时那条留痕：没带原件时从它取回原件，草稿里没有法院联系人时
-         *     用它的案件兜底（前端页面路径从不传 ``case_id``）。别人的记录与不存在的记录一样 404。
+         *     ``record_id`` 指向识别时那条留痕：没带原件时从它取回原件（前端页面路径从不传
+         *     ``case_id``）。别人的记录与不存在的记录一样 404。
          */
         post: operations["apps_documents_api_preservation_renewal_api_render_renewal_draft_attached"];
         delete?: never;
@@ -20230,6 +20332,132 @@ export interface components {
              * @default []
              */
             warnings: string[];
+            /**
+             * A4 Normalized Pages
+             * @default 0
+             */
+            a4_normalized_pages: number;
+        };
+        /**
+         * ArchiveProductFileOut
+         * @description 归档文件夹里的一份**已生成**产物（1-封面 / 2-登记表 / 3-目录 / 4-案卷材料 / 5-Final…）
+         */
+        ArchiveProductFileOut: {
+            /** Name */
+            name: string;
+            /**
+             * Size Bytes
+             * @default 0
+             */
+            size_bytes: number;
+            /**
+             * Is Final Pdf
+             * @default false
+             */
+            is_final_pdf: boolean;
+            /** Modified At */
+            modified_at?: string | null;
+        };
+        /**
+         * ArchiveProductsOut
+         * @description 归档文件夹里已经生成的产物（读盘，不触发生成）。
+         *
+         *     工作台一打开就拿它渲染「归档产物」：`5-Final` 在盘上就能直接查看完整卷宗，
+         *     不需要先点一次「生成归档文件夹」（回包只活在那一会话里，刷新即丢）。
+         */
+        ArchiveProductsOut: {
+            /**
+             * Has Folder
+             * @default false
+             */
+            has_folder: boolean;
+            /**
+             * Archive Dir
+             * @default
+             */
+            archive_dir: string;
+            /**
+             * Is Cloud
+             * @default false
+             */
+            is_cloud: boolean;
+            /**
+             * Files
+             * @default []
+             */
+            files: components["schemas"]["ArchiveProductFileOut"][];
+            /** Final Pdf Name */
+            final_pdf_name?: string | null;
+            /** Final Pdf Page Count */
+            final_pdf_page_count?: number | null;
+            /** Final Pdf Size Bytes */
+            final_pdf_size_bytes?: number | null;
+            /** Final Pdf Modified At */
+            final_pdf_modified_at?: string | null;
+        };
+        /**
+         * ArchiveA4MissOut
+         * @description 一份材料「不是 A4」（A4 体检结果）
+         */
+        ArchiveA4MissOut: {
+            /** Material Id */
+            material_id: number;
+            /** Filename */
+            filename: string;
+            /**
+             * Kind
+             * @default pdf
+             */
+            kind: string;
+            /**
+             * Pages
+             * @default 0
+             */
+            pages: number;
+            /**
+             * Non A4 Pages
+             * @default 0
+             */
+            non_a4_pages: number;
+            /**
+             * Sizes
+             * @default []
+             */
+            sizes: string[];
+        };
+        /**
+         * ArchiveA4ReportOut
+         * @description 归档材料的 A4 体检：哪几份不是 A4（只读）。
+         *
+         *     生成卷宗时会**自动**把非 A4 页缩进 A4 画布，所以这份报告的作用是
+         *     「让律师在生成之前就看见」。docx 不参与体检（我们自己的渲染器转出来就是 A4）。
+         */
+        ArchiveA4ReportOut: {
+            /**
+             * Checked
+             * @default 0
+             */
+            checked: number;
+            /**
+             * Unreadable
+             * @default 0
+             */
+            unreadable: number;
+            /**
+             * Total Pages
+             * @default 0
+             */
+            total_pages: number;
+            /**
+             * Non A4 Pages
+             * @default 0
+             */
+            non_a4_pages: number;
+            /**
+             * Non A4
+             * @default []
+             */
+            non_a4: components["schemas"]["ArchiveA4MissOut"][];
         };
         /**
          * ToggleCompactOut
@@ -25413,6 +25641,27 @@ export interface components {
             /** Real Name */
             real_name: string;
         };
+        /** DemoResetOut */
+        DemoResetOut: {
+            /** Db Name */
+            db_name: string;
+            /** Pack Message Id */
+            pack_message_id: number;
+            /** Reset Draft */
+            reset_draft: boolean;
+            /** Purged Uploads */
+            purged_uploads: number;
+            /** Purged Files */
+            purged_files: number;
+            /** Purged Sms */
+            purged_sms: number;
+            /** Purged Sms Files */
+            purged_sms_files: number;
+            /** Purged Case Logs */
+            purged_case_logs: number;
+            /** Baseline Sms Repaired */
+            baseline_sms_repaired: string[];
+        };
         /** DemoRunOut */
         DemoRunOut: {
             /** Success */
@@ -26961,44 +27210,6 @@ export interface components {
             client_ids: number[];
         };
         /**
-         * CourtContact
-         * @description 法院侧联系人（书记员 / 法官 / 执行员）。
-         *
-         *     ``role`` 存 ``apps.core.models.enums.ContactRole`` 的**值**（``clerk`` / ``judge`` /
-         *     ``execution_officer``）；``role_label`` 是它的中文标签，直接给前端显示——只发 ``role``
-         *     的话前端原样渲染就是 ``clerk``。标签一律由 :func:`court_contact_role_label` 推导，
-         *     历史的 ``draft_json`` 没有这个字段时在校验阶段补齐。
-         *     ``name`` / ``phone`` / ``address`` 直接来自案件档案 ``CaseContact``，空值表示档案没录，
-         *     渲染时对应那一段整段不写（不留「电话：」这种空标签）。
-         */
-        CourtContact: {
-            /**
-             * Role
-             * @default
-             */
-            role: string;
-            /**
-             * Role Label
-             * @default
-             */
-            role_label: string;
-            /**
-             * Name
-             * @default
-             */
-            name: string;
-            /**
-             * Phone
-             * @default
-             */
-            phone: string;
-            /**
-             * Address
-             * @default
-             */
-            address: string;
-        };
-        /**
          * Measure
          * @description 一笔被保全的财产（= 台账里的一行）。
          *
@@ -27129,8 +27340,6 @@ export interface components {
              * @default
              */
             facts_paragraph: string;
-            /** Court Contacts */
-            court_contacts?: components["schemas"]["CourtContact"][];
             /** Missing */
             missing?: string[];
             /** Warnings */
@@ -27195,27 +27404,6 @@ export interface components {
             };
         };
         /**
-         * RenewalCourtContactOut
-         * @description 文书里写进去的一位法院联系人。
-         *
-         *     ``role`` 是 ``ContactRole`` 的值（如 ``clerk``，库里存值、docx 按它翻中文）；
-         *     ``role_label`` 是它的中文标签（如 ``书记员``），前端直接显示这个——只发 ``role``
-         *     的话页面会原样渲染出 ``clerk``。两个都发：前端不必再维护一套枚举映射，历史
-         *     ``draft_json`` 里没有 label 的旧记录也能按 ``role`` 现算。
-         */
-        RenewalCourtContactOut: {
-            /** Role */
-            role: string;
-            /** Role Label */
-            role_label: string;
-            /** Name */
-            name: string;
-            /** Phone */
-            phone: string;
-            /** Address */
-            address: string;
-        };
-        /**
          * RenewalRecordListOut
          * @description 留痕列表响应。``total`` 是筛选后的总数，前端据此显示「共 N 条」。
          */
@@ -27229,8 +27417,8 @@ export interface components {
          * RenewalRecordOut
          * @description 留痕列表项。前五个字段与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应；
          *
-         *     ``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` / ``contacts`` 是
-         *     后加的**可选**字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。
+         *     ``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` 是后加的**可选**
+         *     字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。
          */
         RenewalRecordOut: {
             /** Id */
@@ -27257,8 +27445,6 @@ export interface components {
             next_due_date?: string | null;
             /** Auto Generated At */
             auto_generated_at?: string | null;
-            /** Contacts */
-            contacts?: components["schemas"]["RenewalCourtContactOut"][];
         };
         /**
          * RenewalSendWeChatOut
@@ -39196,6 +39382,70 @@ export interface operations {
             };
         };
     };
+    apps_contracts_api_archive_api_get_archive_products: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveProductsOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_archive_api_get_archive_a4_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveA4ReportOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_archive_api_download_final_archive_pdf: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                contract_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_contracts_api_archive_api_toggle_compact_archive: {
         parameters: {
             query?: never;
@@ -45059,6 +45309,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DemoAutoLoginOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_demo_litigation_api_reset_demo_show_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoResetOut"];
                 };
             };
         };

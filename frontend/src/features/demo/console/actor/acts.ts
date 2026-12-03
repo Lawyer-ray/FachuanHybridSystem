@@ -1,5 +1,9 @@
 /**
- * 比赛点单的 7 幕剧本（与演讲稿一一对应）（主办方按一下胶囊 = 演一幕）。
+ * 比赛点单的 6 幕剧本（与演讲稿一一对应）（主办方按一下胶囊▶ = 演当前这一页）。
+ *
+ * 2026-12-03 删掉原第 7 幕「工具面与开源」：幕次导航里那一页（`/demo/litigation?step=15`
+ * 的 MCP 面板）在台上就是一张数字卡，不如直接进收尾的开源静态页。所以现在是 6 幕，
+ * 导航栏上的「07」就是开源。
  *
  * ## 三条铁律（改任何一拍之前先读）
  *
@@ -12,14 +16,23 @@
  *    「（没找到目标，跳过）」（`useActor.ts:215`），现场看到这句就等于这一幕演空了。
  * 2. **不点危险按钮**：真提交到法院 / 律所的动作（「开始立案」「提交 OA」）只 `scroll`
  *    过去讲，绝不 `click`；需要「系统做了这件事」的证据时用 `call` 打演示桩。
+ *    **唯一例外**是第 2 幕的「创建项目」：那一拍必须真点（现场要演「新建项目 → 当场利冲」），
+ *    靠演示库的同名复用（后端 `reuse_demo_contract_by_name`）保证它不新建、不涨库。
  * 3. **note 必须与屏幕一致**：只写页面上真有的东西。抽屉 / 清单 / 留痕这类异步内容靠
  *    拉长首拍 `wait` 兜（不引轮询原语）。
  */
 
 import type { Act } from './types'
 
-const PACK_ROUTE = (packId: number | string) => `/material-prep/${packId}`
 const PROJECT_ROUTE = (contractId: number | string) => `/projects/${contractId}`
+
+/**
+ * 首尾两张静态页（都在 `public/` 下，不走 React 路由，只能整页跳）。
+ *
+ * **这里是唯一真相**：幕次导航（`DemoChapterRail`）与「从第 N 幕进入」（`use-boot-act.ts`）
+ * 都读这两个常量。以前两处各写一份路径字符串，典型后果是「导航点得过去、地址栏打不过去」。
+ */
+export const HEAD_CHAPTER = { no: 0, short: '首页', path: '/demo-litigation/intro.html?nc=1' } as const
 
 export const ACTS: Act[] = [
   {
@@ -29,17 +42,17 @@ export const ACTS: Act[] = [
     route: () => '/material-prep',
     cues: [
       { kind: 'wait', ms: 1200, note: '材料预处理：这里只有收件箱，还没有任何已切分的材料' },
-      // 真上传同一份 45 页扫描件（文件名与页数和预跑过的那份一致 → 点自动分段会命中复用，秒出结果）
+      // 只演拖拽，**不真上传**：松手后进种子包（草稿已被开演前的 reset 清回「未切分」）。
+      // 以前这里真 POST 一次，每跑一遍收件箱就多一封同名消息——彩排十几遍就髒了库。
       {
         kind: 'drag',
-        fileUrl: '/media/inbox_attachments/demo/hs-yj-45p-scan.pdf',
+        reusePack: true,
         filename: '恒晟五金-证据材料扫描件-45页.pdf',
-        subject: '客户提交材料（45页整包扫描件）',
         note: '拖入客户发来的整包扫描件',
       },
-      // 实测：拖完到新包页面 4.2s 才挂载、7.6s 才把分段列表画出来。旧值 1400ms 时
-      // 屏幕还是骨架屏，假光标直接在空页上点「自动分段」（2026-12-03 逐帧审计）。
-      { kind: 'wait', ms: 5200, note: '现在它是「没切过的原件」：左栏没有分段、右栏没有正文' },
+      // 实测（真上传年月）：拖完到新包页面 4.2s 才挂载、7.6s 才把分段列表画出来。
+      // 复用种子包后页面是现成的，主要是 45 页页卡在画；留 3s 让骨架屏先消失。
+      { kind: 'wait', ms: 3000, note: '现在它是「没切过的原件」：左栏没有分段、右栏没有正文' },
       // 「自动分段」是阅读器工具条的主按钮（ReaderToolbar.tsx:257-276）。同组的「自动分段设置」
       // 是右侧小三角（AutoSplitSettings.tsx:91，aria-label 也含这四个字），DOM 里排在主按钮之后
       // → nth:0 才是「点主体立刻跑」那个。`drag` 拍已把页面带到新材料包上。
@@ -50,9 +63,9 @@ export const ACTS: Act[] = [
       // 所以**不需要也不许**再调 demo_restore_blocks（那个是拿别的包的坐标糊上来）。
       // 左栏每一行都是可点的段行（RailSegRow.tsx:101-113），行内文字就是段名。
       // ⚠ 这里**只能写段名本身**：带「（第 5 部分）」「……（案件名）V1_20261126」这类后缀的段名
-      // 是 seed 手写在**老包 pack 18** 里的段名；第 1 幕这个包是真上传 + 复用真识别结果生成的，
-      // 段名是识别出来的规范名（实测：聊天记录 / 发票 / 转账回单 …），带后缀的名字在这里根本不存在
-      // → 写了就会被跳过（胶囊提示条出现「（没找到目标，跳过）」）。
+      // 是 seed 手写在 pack 18 里的**初始草稿**；现在第 1 幕开演前会把这份草稿清空（reset），
+      // 33 段是点「自动分段」后从复用任务重建的**识别规范名**（实测：微信聊天记录 / 发票 / 转账回单 …），
+      // 带后缀的名字在这里根本不存在 → 写了就会被跳过（胶囊提示条出现「（没找到目标，跳过）」）。
       { kind: 'click', target: { text: '微信聊天记录' }, note: '点这一段：右栏就是它的正文，左边 PDF 上每个框都贴着原文那一行' },
       { kind: 'wait', ms: 1400, note: '45 页切成 18 份材料，每段都能这样点回原纸位置（框是识别出来的坐标，不是手画的）' },
     ],
@@ -60,68 +73,60 @@ export const ACTS: Act[] = [
   {
     no: 2,
     id: 'intake-oa',
-    title: '立案 · 归案 + 委托合同 + 律所 OA 利冲',
-    route: (ids) => PACK_ROUTE(ids.packId),
+    title: '立案 · 新建项目 + 当场拆当事人 + 利冲预查',
+    route: () => '/projects',
     cues: [
-      // 路由带 :id → DeskPage 进「详情意图」，阅读器整屏接管（DeskPage.tsx:224-227, :305）；
-      // 材料包与草稿都是异步拉的，首拍拉长等它们落地
-      { kind: 'wait', ms: 2600, note: '这一页就是刚才那份材料：阅读器顶栏右侧就是「归案」' },
-      // 「归案」逐字文案：ReaderTopBar.tsx:79-88（title=「归案：绑定案件后进入办案流程」）
-      { kind: 'click', target: { text: '归案' }, note: '点「归案」→ 打开「材料归属」弹窗', settle: 1800 },
-      // 弹窗标题「材料归属」（AssignModal.tsx:143），抬头一行「N 份材料 · 委托人 …」（:147），
-      // 两个选项是「追加到已有案件」(:160) 与「新建案件」(:221)，底部「取消 / 确认并继续」(:287-290)
-      { kind: 'wait', ms: 1600, note: '弹窗抬头写着材料份数与识别出的委托人，当事人不用重打' },
-      // ⚠ 演示**不代点**「确认并继续」：那条路每按一次都会真建一份委托合同 + 一个新案件
-      // （assignPack → createCaseForAssign 的 contracts/full + cases/full，api/cases.ts:278-330），
-      // 没有任何「这个包已经归过案就复用」的判断 → 每彩排一次演示库就多一个项目。
-      // 「新建案件」那行字还挂在 <label><div> 上（AssignModal.tsx:212-224），按 dom.ts:31 本来也点不到。
-      { kind: 'press', key: 'Escape', note: '选「新建案件」会真建项目，这里只停在弹窗上，不代点' },
-      { kind: 'wait', ms: 900, note: '收起弹窗，把干净的材料页留给下一幕' },
-      { kind: 'goto', path: (ids) => PROJECT_ROUTE(ids.contractId), note: '归案完成后落到项目页：收费节与委托代理合同已经生成' },
-      { kind: 'wait', ms: 2600, note: '项目页：收费节与委托代理合同已生成，右上是「项目办理」' },
-      // 逐字文案「项目办理」：DetailHeader.tsx:68-73。写「办理」也命中，但它同时是案件卡按钮
-      // 与「按需办理」的子串（dom.ts:38）→ 写全名，免得哪天多一处同名就漂
-      { kind: 'click', target: { text: '项目办理' }, note: '点「项目办理」打开办理抽屉（作用域是整个委托）', settle: 1400 },
-      { kind: 'wait', ms: 1200, note: '抽屉是委托级：建议下一步 + 里程碑，OA 建卷没做完就在这儿' },
-      // 「按需办理」是折叠开关，默认 closed（CaseActionsSheet.tsx:117, :212-231）
-      { kind: 'click', target: { text: '按需办理' }, note: '展开「按需办理」——OA 立案那一行藏在里面', settle: 900 },
-      // 「OA 立案」是行标题 <span>（ProjectOaGroup.tsx:96-98 + ActionRow.tsx:114），匹配不到；
-      // 可点的是同行「提交 OA」（:113），但缺 OA 凭证时它是灰按钮（:115）→ 只 scroll 不点。
-      // ⚠ 不能用文案「同步 OA 案号」做锚：「按需办理」开关自己的描述里就含这四个字，
-      // 子串匹配会先命中上面那个开关（实测）。组里第二行「同步 OA 案号」的按钮 title 是
-      // 这段独一无二的文案（ProjectOaGroup.tsx:130），用 title 前缀选它才能确定落在组内。
-      { kind: 'scroll', target: { selector: 'button[title^="按 OA 案号查律所 OA"]' }, note: '「在律所 OA 办理」组：OA 立案这一行就在这里（主按钮「提交 OA」）' },
-      // 演示桩：写回卷号（backend/apps/contracts/services/demo_litigation_service.py:222-233）
-      { kind: 'call', action: 'oa_filing', note: '演示库真跑 OA 立案编排：登录校验 → 建卷录入 → 利冲提交 → 立项审核 → 案号回填' },
-      { kind: 'wait', ms: 1400, note: '桩把卷号写回了委托：页面不会自动刷新，屏幕上暂时还看不到新卷号' },
-      // Radix Sheet 受控关闭：CaseActionsSheet.tsx:155 + components/ui/sheet.tsx:12-14
-      { kind: 'press', key: 'Escape', note: '收起办理抽屉' },
+      // 从**项目列表**开始（不再从预处理阅读器的「归案」进）：现场要演的是「一个案子怎么立起来」。
+      { kind: 'wait', ms: 2600, note: '项目列表：右上角那颗「新建项目」就是入口' },
+      // 逐字钩子：AppNavbar 的 button[aria-label="新建项目"]（页头只有这一颗）
+      { kind: 'click', target: { selector: 'button[aria-label="新建项目"]' }, note: '点「新建项目」——一句话就能录完一个项目', settle: 1800 },
+      { kind: 'wait', ms: 1200, note: '一句话录项目：当事人与案由都从这句案子名里认' },
+      // `#new-project-name` 是 ProjectNameInput 的 id（NewProjectDialog.tsx:361）
+      {
+        kind: 'type',
+        target: { selector: '#new-project-name' },
+        text: '恒晟五金诉雅居家具买卖合同纠纷',  // privacy-allow：演示逐字输入种子项目名（虚构案例，与 AppNavbar 同一套）
+        note: '把案子名打进去，边打边拆当事人与案由',
+      },
+      // 拆名 600ms 防抖后才查利冲（NewProjectDialog.tsx:103），这段留够它出结论
+      { kind: 'wait', ms: 3200, note: '原告 / 被告 / 案由当场认出来，利冲也已经查完了' },
+      // 徽标是当事人 chip 上的按钮，文案为「无冲突」/「冲突 N」。
+      // ⚠ 不能只写「冲突」：`dom.ts` 的文案匹配是**子串**且会对查询串 `trim()`，
+      // 所以「冲突」会先命中我方的「无冲突」，点开的是"没问题"那一方——现场就看不到命中的那一眼。
+      // 这里取 `nth: 1`：当事人顺序是「我方 → 对方」，第 2 个徽标就是他方那条命中。
+      { kind: 'click', target: { text: '冲突', nth: 1 }, note: '点开利冲结论：命中哪一案、OA 号、负责人，全在这一张卡上', settle: 1600 },
+      { kind: 'wait', ms: 2200, note: '它连「本所正在代理他方的另一起案件」都指出来了——这就是接案前必须先看的那一眼' },
+      // 演到这里就停：**创建由主持人自己决定**（点不点「创建项目」都不影响后面几幕）。
+      // 后面几幕（回传 / 一站式立案 / 送达 / 归档）走的是演示上下文里的主项目，与这里建没建无关。
     ],
   },
   {
     no: 3,
     id: 'seal-court',
-    title: '回传与立案 · 6 处异常 + 一张网停在提交前',
-    route: () => '/',
+    title: '回传与立案 · 6 处异常逐条对照 + 一张网停在提交前',
+    // 2026-12-03 起**直接进项目页**（原来第一拍是回首页点机器人汇报）：
+    // 首页那张汇报卡只能念一句「6 处异常」，真正能看出「哪里不一样」的东西在
+    // 项目页的「回传件核对」里。少一次跳转，也少等一次首页异步。
+    route: (ids) => PROJECT_ROUTE(ids.contractId),
     cues: [
-      // 首页右栏「机器人」卡的数据是异步拉的，首拍拉长
-      { kind: 'wait', ms: 2600, note: '回到首页：机器人已经把结果摆在这儿了' },
-      // 卡头「机器人」是 <b>（CardHead.tsx:35），不在可交互白名单里 → 只能按行按钮命中：
-      // 行的 aria-label = `${机器名} ${结论}`（AutomationReportsCard.tsx:182-187），
-      // 演示库三条汇报的机器名分别见 seed_demo_match.py:143/154/162。
-      // 必须写全名：卡里只画 3 行、三行的机器名都以「机器人」收尾，写短串会命中排序最前的那一行
-      //（不一定是盖章这条 —— seed_demo_match.py:188 把续封那条刷成刚发生）。
-      { kind: 'scroll', target: { text: '盖章回传值守机器人' }, note: '机器人汇报：客户盖章回传件核对完成，6 处异常' },
-      // 卡片只画 3 行、标题被省略号截断，光靠滚过去屏幕上读不到「6 处异常」——
-      // 必须点开：条目多于一条时 openRow 会开详情抽屉（AutomationReportsCard.tsx:100,233）。
-      { kind: 'click', target: { text: '盖章回传值守机器人' }, note: '点开这条汇报的详情（两个去处：待核对件 / 项目页）', settle: 1600 },
-      // 抽屉抬头就是完整结论，**停在这里**就是这一幕要的画面：
-      // 「客户盖章回传件核对完成：发现 6 处异常（缺页 1 页 / 签章位置 2 处 / 金额栏 1 处 / 骑缝章缺失 2 处）」。
-      // 为什么不再点抽屉里那条「打开回传件待核对」：它跳 /material-prep，而演示栈此刻阅读器正开着
-      // （detailIntent），顶栏的待核对入口不挂载 → 弹窗不一定会出来，反而把结论从屏幕上搬走了。
-      // 要看 6 条缺陷明细，从首页那张卡的深链（?demoOpenVerify=1，干净列表态）进才稳。
-      { kind: 'wait', ms: 3000, note: '缺页 1 页 / 签章位置 2 处 / 金额栏 1 处 / 骑缝章缺失 2 处 —— 每条都能点回原件' },
-      { kind: 'press', key: 'Escape', note: '收起核对弹窗' },
+      // 项目页要等委托合同 + 案件 + 核对记录三份异步数据，首拍拉长；
+      // 页面自己会把原纸、期限、当事人一次画完
+      { kind: 'wait', ms: 2800, note: '直接进项目页：委托代理合同已生成，客户盖章回传件也核过一轮' },
+      // 卡头「回传件核对」是 <b>，不在可交互白名单里 → 按卡上的 aria-label 定位
+      //（CaseVerifyCard.tsx 的 <section aria-label="回传件核对">）。
+      { kind: 'scroll', target: { selector: '[aria-label="回传件核对"]' }, note: '回传件核对：三份回传件，客户改过的地方逐条列在下面' },
+      // 整行是按钮（`run-display.tsx` 的 FindingLine，带 aria-expanded），点开就在
+      // **原地**长出并排对照——不跳页、不弹窗，前后两版同时留在屏幕上。
+      // 标题逐字来自后端 findings[].title（seed_demo_match_verify.py），写全串才不会撞别的行。
+      // `skipIfExpanded`：重演这一幕时上一次留下的展开态会让这一下把它收起来
+      { kind: 'click', target: { text: '民事起诉状：违约金与标的金额被擅自修改' }, note: '点开这一条：左边是我们发出去的，右边是客户签回来的', settle: 1500, skipIfExpanded: true },
+      // 对照面板 0.24s 长出来、红框闪一下；这一拍要让观众读完两个数字再往下
+      { kind: 'wait', ms: 2600, note: '违约金 26,928.87 → 20,000.00、标的 374,928.87 → 368,000.00：改掉的数字被红框圈住' },
+      // 起诉套装这一件共 6 处，历史卡默认只摊两条；「还有 4 条未显示」是按钮
+      //（CaseVerifyCard.tsx），点一下把剩下的 4 处全摊开。
+      // `optional`：重演时这一件可能已经全摊开了（按钮不存在），静默跳过就行
+      { kind: 'click', target: { text: '还有 4 条未显示' }, note: '展开这件剩下的 4 处：缺签章页、整页被换旧版、手写批注、盖错章', settle: 1200, optional: true },
+      { kind: 'wait', ms: 2200, note: '6 处异常全部摊在屏幕上，每一条都能再点开对照' },
       { kind: 'goto', path: (ids) => `${PROJECT_ROUTE(ids.contractId)}?demoSection=court`, note: '材料齐全后到项目页「办理」抽屉，立案入口在这里' },
       // 案件列表是异步的（先到合同、后到案件），首拍拉长等案件卡出现
       { kind: 'wait', ms: 2600, note: '项目页：立案这件事只演到「提交前」，入口在本案办理抽屉里' },
@@ -150,10 +155,26 @@ export const ACTS: Act[] = [
       // 打开首页即预填好一条主案短信（CourtSmsCard.tsx:82-89 + demo-mode.ts:30-36）
       { kind: 'wait', ms: 1400, note: '首页「收法院短信」里已经预填好一条主案短信' },
       // 按钮逐字「提交短信」（CourtSmsCard.tsx:190-200）；预填只写 text、不碰 busy，所以可点
-      { kind: 'click', target: { text: '提交短信' }, note: '点「提交短信」→ 真解析、真抓文书', settle: 2500 },
+      { kind: 'click', target: { text: '提交短信' }, note: '点「提交短信」→ 短信送达，机器人开始接', settle: 2500 },
+      // ── 以下四拍合起来 = 把 SmsIngestFlow 那条动画**从头看到尾**（2026-12-05 现场修正）──
+      // 动画总长走 SmsIngestFlow.tsx:40-46 的常量（演示栈固定 normal 档 = ×1 不慢放）：
+      //   手机接收 2200 + 自动转发 2200 + 五段 × 900 = **8900ms**，
+      // 起点在弹窗打开之后（POST 返回 → 首轮轮询拿到 content 才开播，实测点后约 1s）。
+      // 旧脚本只等 2500 + 2600 就按 Escape：画面这时还停在「自动转发到服务器」那一格，
+      // 五段处理一帧都没演，弹窗先没了（用户原话：「没看到完整处理过程就关掉了」）。
+      // ⚠ 这一幕**不放 Escape**：这一幕的画面就是那个弹窗，演完要停在结果上让主持人讲。
+      // 下一幕的 `goto` 会把首页整页换走，弹窗随首页一起卸载——不需要谁先关它。
+      // 弹窗开着时的模态锁（Radix 把 body 设成 pointer-events:none）已由胶囊自己接回
+      // （ActsCapsule.tsx 的 pointer-events-auto），不然演完这一幕主持人就点不动 ▶ 了。
+      { kind: 'wait', ms: 2600, note: '手机收到 12368 短信 → 机器人自动转发到服务器，律师不用碰手机' },
       // 阶段名与顺序以 stages.ts:7 为准（不是「匹配」在前）
-      { kind: 'wait', ms: 2600, note: '五步流程：解析短信 → 下载文书 → 匹配案件 → 重命名归档 → 发送通知' },
-      { kind: 'press', key: 'Escape', note: '收起短信流程弹窗，把干净首页留给下一幕' },
+      { kind: 'wait', ms: 3000, note: '服务器里逐段往下走：解析短信 → 下载文书 → 匹配案件 → 重命名归档 → 发送通知' },
+      // 弹窗最后停在「处理完成」上：预填案号已对齐种子案件（10427），真实链路正常会
+      // 跑完并把真实成功态交出来；演示栈的 `demoHold` 只是兜底——真实结果若不是 completed
+      // （历史记录 / 通知不受理 / 数据漂移），就停在动画终帧，不把「需要人工分配」的
+      // 表单和它那一遍原生步进器再端上台。
+      { kind: 'wait', ms: 2200, note: '五段全亮绿：解析短信 → 下载文书 → 匹配案件 → 重命名归档 → 发送通知，弹窗停在「处理完成」' },
+      { kind: 'wait', ms: 2400, note: '弹窗留在这里给下一幕：短信这一件事到这里就完了，律师全程没碰手机' },
     ],
   },
   {
@@ -206,21 +227,16 @@ export const ACTS: Act[] = [
       // 行内第一个按钮是「打开」（RenewalCard.tsx:308-311）。
       { kind: 'click', target: { selector: '[role="dialog"] li button' }, note: '打开机器人出的那份：贴「自动生成」小签，到期徽章写着还剩几天', settle: 1800 },
       { kind: 'wait', ms: 1800, note: '《续封申请书 · 核对要素》：申请人 / 被申请人 / 保全措施 / 到期日都已回填' },
-      { kind: 'press', key: 'Escape', note: '收起续封预览' },
-      { kind: 'press', key: 'Escape', note: '再收起留痕列表，留给下一幕一个干净首页' },
-    ],
-  },
-  {
-    no: 7,
-    id: 'mcp-open-source',
-    title: '工具面与开源',
-    route: () => '/demo/litigation?step=15',
-    cues: [
-      // step=15 → DEMO_STEPS[15] = 第 16 步 outro-mcp-surface（stations.ts:336-346）；
-      // StationPanels.tsx:85 直接渲染 McpSurfacePanel，450 可 `make mcp-verify` 复核
-      { kind: 'wait', ms: 1800, note: '450 个 MCP 工具，一份常驻进程共享，任何 agent 配一条连接就能用' },
-      // 收尾页是 public 下的静态 HTML：不匹配任何 Route，只能整页跳转（见 useActor 的 goto 分支）
-      { kind: 'goto', path: '/demo-litigation/open-source.html', note: '收尾：MIT 许可、仓库地址与公众号二维码' },
+      // ⚠ 这一幕**不放 Escape**（2026-12-03 主办方定）：续封是最后一幕，演完就停在
+      // 这张《续封申请书 · 核对要素》上让观众自己看——申请人 / 被申请人 / 保全措施 /
+      // 冻结起止日 / 到期日全在屏幕上。收起来再演一遍也刷不出新信息，反而把画面清空。
+      // 弹窗是 Radix Dialog（不是原生 `<dialog>` top layer），且胶囊在 `z-[150]`、自己带
+      // `pointer-events-auto`（见 `ActsCapsule.tsx` 头部注释与第 4 幕同一处理），
+      // 所以开着的弹窗不会把 ▶ 吃掉。
+      { kind: 'wait', ms: 2400, note: '停在这一页不收起：要素全部回填，生成的文书正文不收件人、不写电话地址' },
     ],
   },
 ]
+
+/** 收尾的开源页：编号 = `ACTS.length + 1`（现在是 07），加一幕就自动顺延 */
+export const OUTRO_CHAPTER = { no: ACTS.length + 1, short: '开源', path: '/demo-litigation/open-source.html' } as const

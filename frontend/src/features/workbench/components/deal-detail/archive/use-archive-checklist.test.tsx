@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const h = vi.hoisted(() => ({
   getArchiveChecklist: vi.fn(),
+  getArchiveProducts: vi.fn(),
   generateArchiveFolder: vi.fn(),
   syncCaseMaterials: vi.fn(),
   scaleArchiveToA4: vi.fn(),
@@ -32,6 +33,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('../../../api', () => ({
   getArchiveChecklist: h.getArchiveChecklist,
+  getArchiveProducts: h.getArchiveProducts,
   generateArchiveFolder: h.generateArchiveFolder,
   syncCaseMaterials: h.syncCaseMaterials,
   scaleArchiveToA4: h.scaleArchiveToA4,
@@ -60,8 +62,36 @@ function wrapper({ children }: { children: ReactNode }) {
 
 const renderActions = () => renderHook(() => useArchiveActions(CONTRACT), { wrapper })
 
+/** 「盘上还没有任何归档产物」：所有用例的默认底座，专测产物的用例再改 */
+const NO_PRODUCTS = {
+  has_folder: false,
+  archive_dir: '',
+  is_cloud: false,
+  files: [],
+  final_pdf_name: null,
+  final_pdf_page_count: null,
+  final_pdf_size_bytes: null,
+  final_pdf_modified_at: null,
+}
+
+/** 盘上已经有一份 19 页的整卷（＝演示库 project 8 的真实形态） */
+const WITH_FINAL_PDF = {
+  has_folder: true,
+  archive_dir: '/media/demo/归档文件夹',
+  is_cloud: false,
+  files: [
+    { name: '1-案卷封面（甲）_20261203.docx', size_bytes: 14414, is_final_pdf: false, modified_at: null },
+    { name: '5-Final案卷材料（甲）_20261203.pdf', size_bytes: 1035844, is_final_pdf: true, modified_at: '2026-12-03T12:50:00+08:00' },
+  ],
+  final_pdf_name: '5-Final案卷材料（甲）_20261203.pdf',
+  final_pdf_page_count: 19,
+  final_pdf_size_bytes: 1035844,
+  final_pdf_modified_at: '2026-12-03T12:50:00+08:00',
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
+  h.getArchiveProducts.mockResolvedValue({ ...NO_PRODUCTS })
 })
 afterEach(() => vi.restoreAllMocks())
 
@@ -78,6 +108,49 @@ describe('useArchiveChecklist：只读查询', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(h.getArchiveChecklist).toHaveBeenCalledWith(CONTRACT)
     expect(archiveChecklistKey(CONTRACT)).toEqual(['workbench', 'archive-checklist', CONTRACT])
+  })
+})
+
+describe('归档产物：读盘上已经生成的东西（不必先点「生成」）', () => {
+  it('工作台一打开就能拿到完整卷宗：文件名 / 页数 / 绝对路径 / 生成时间', async () => {
+    h.getArchiveProducts.mockResolvedValue({ ...WITH_FINAL_PDF })
+    const { result } = renderActions()
+
+    await waitFor(() => expect(result.current.artifacts).not.toBeNull())
+    const artifacts = result.current.artifacts
+    expect(h.getArchiveProducts).toHaveBeenCalledWith(CONTRACT)
+    expect(artifacts?.finalPdfName).toBe('5-Final案卷材料（甲）_20261203.pdf')
+    expect(artifacts?.finalPdfPageCount).toBe(19)
+    // 路径要拼成 OA 提交用的绝对路径（后端按它反查文件夹绑定）
+    expect(artifacts?.finalPdfPath).toBe('/media/demo/归档文件夹/5-Final案卷材料（甲）_20261203.pdf')
+    expect(artifacts?.docCount).toBe(2)
+    expect(artifacts?.generatedAt).toBe('2026-12-03T12:50:00+08:00')
+    // 读盘读不出「谁没并进卷宗」，警告必须为空（不能凭空造一条残卷警告）
+    expect(artifacts?.warnings).toEqual([])
+  })
+
+  it('本次生成带回来的 warnings 要盖在盘上产物上（残卷警告不能只活在 toast 里）', async () => {
+    h.getArchiveProducts.mockResolvedValue({ ...WITH_FINAL_PDF })
+    h.generateArchiveFolder.mockResolvedValue({
+      success: true,
+      generated_docs: ['5-Final案卷材料（甲）_20261203.pdf'],
+      archive_dir: '/media/demo/归档文件夹',
+      warnings: ['4-案卷材料：乙.pdf 材料文件缺失/无法合并，未并入本卷（请补传后再生成）'],
+    })
+    const { result } = renderActions()
+
+    await act(() => result.current.generateFolder())
+    await waitFor(() => expect(result.current.artifacts?.warnings).toHaveLength(1))
+    expect(result.current.artifacts?.warnings[0]).toContain('乙.pdf')
+    // 其余字段仍以盘上为准（生成后 invalidate 重取，不会因为回包缺字段就清空）
+    expect(result.current.artifacts?.finalPdfPageCount).toBe(19)
+  })
+
+  it('盘上还没有产物时 artifacts 为空：界面要说「还没生成」而不是挂着旧状态', async () => {
+    const { result } = renderActions()
+    await waitFor(() => expect(h.getArchiveProducts).toHaveBeenCalled())
+    await waitFor(() => expect(result.current.artifacts).not.toBeNull())
+    expect(result.current.artifacts?.finalPdfName).toBeNull()
   })
 })
 
@@ -112,6 +185,30 @@ describe('生成归档文件夹：部分失败必须说出来', () => {
     h.generateArchiveFolder.mockResolvedValue({ success: false })
     await act(() => result.current.generateFolder())
     expect(h.toast.error).toHaveBeenCalledWith('生成失败', { duration: 8000 })
+  })
+})
+
+describe('生成归档文件夹：自动转 A4', () => {
+  it('非 A4 页被自动规范化时，成功提示里带上页数', async () => {
+    h.generateArchiveFolder.mockResolvedValue({
+      success: true,
+      generated_docs: ['1.docx', '2.docx', '3.docx', '4.pdf', '5.pdf'],
+      a4_normalized_pages: 2,
+    })
+    const { result } = renderActions()
+    await act(() => result.current.generateFolder())
+    expect(h.toast.success).toHaveBeenCalledWith('已生成 5 份归档文书，A4 规范化 2 页', { duration: 6000 })
+  })
+
+  it('全卷本来就是 A4（0 页）时不多说一句', async () => {
+    h.generateArchiveFolder.mockResolvedValue({
+      success: true,
+      generated_docs: ['1.docx', '2.docx'],
+      a4_normalized_pages: 0,
+    })
+    const { result } = renderActions()
+    await act(() => result.current.generateFolder())
+    expect(h.toast.success).toHaveBeenCalledWith('已生成 2 份归档文书', { duration: 6000 })
   })
 })
 

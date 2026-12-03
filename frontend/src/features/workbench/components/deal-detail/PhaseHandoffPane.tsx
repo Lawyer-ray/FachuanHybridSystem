@@ -26,17 +26,15 @@ export function PhaseHandoffPane({
   return (
     <div className="flex flex-col gap-3 pb-2">
       <p className="text-[12.5px] leading-[1.7] text-muted-foreground">
-        对话交给右侧的 <b className="font-[620] text-foreground">Bot</b> 进行——它有自己的 agent 与模型选择器、
-        审批与会话历史，这里不再另做一份。点下面这个按钮会把当前草稿带过去，你在 Bot 里接着说
-        「职工安置单独拆一步」这类话即可。
+        把草稿带进右侧 <b className="font-[620] text-foreground">Bot</b>，接着说「职工安置单独拆一步」这类话即可。
       </p>
 
       <div className="rounded-[8px] border border-border-light bg-secondary/40 px-3 py-2.5">
         <div className="mb-1 text-[11.5px] font-[650] text-muted-foreground">
-          会带过去的草稿（{flat.length} 个阶段）
+          草稿（{flat.length} 个阶段）
         </div>
         {flat.length === 0 ? (
-          <div className="text-[12.5px] text-muted-foreground">还没有阶段：先聊出骨架，再回左边手工改。</div>
+          <div className="text-[12.5px] text-muted-foreground">还没有阶段，可以让 Bot 先出骨架。</div>
         ) : (
           <ul className="flex flex-col gap-0.5 text-[12.5px] leading-[1.6]">
             {flat.map((item) => (
@@ -64,7 +62,6 @@ export function PhaseHandoffPane({
         >
           把草稿交给 Bot
         </button>
-        <span className="ml-2 text-[11.5px] text-muted-foreground">也可以先在左边手工改，改完再交过去。</span>
       </div>
     </div>
   )

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
@@ -19,6 +19,7 @@ import {
   exportArchiveRulesCode,
   generateArchiveItemDoc,
   generateWorkLogContent,
+  getArchiveProducts,
   resetAndResyncCaseMaterials,
   scaleArchiveToA4,
   syncCaseMaterials,
@@ -26,7 +27,8 @@ import {
   uploadArchiveItem,
   type OAArchiveSession,
 } from '../../../api'
-import { readArchiveArtifacts, type ArchiveArtifacts } from './archive-artifacts'
+import { readArchiveProducts, type ArchiveArtifacts } from './archive-artifacts'
+import { useArchiveA4Report, archiveA4Key } from './use-a4-report'
 
 /**
  * 归档检查清单的数据层：一个只读查询 + 一组写动作。
@@ -45,6 +47,15 @@ import { readArchiveArtifacts, type ArchiveArtifacts } from './archive-artifacts
 
 /** 清单的 query key：与 `ArchiveConfirmDialog` 的 invalidate 必须是同一个字面量 */
 export const archiveChecklistKey = (contractId: number) => ['workbench', 'archive-checklist', contractId] as const
+
+/**
+ * 「盘上已生成的归档产物」的 query key。
+ *
+ * 单独一条 query，不塞进清单回包：清单是**材料准入判定**（服务器每次都要算完成度），
+ * 产物是**读盘列目录**（毫秒级、30s 内不需要重读）。两件事的频率与代价差一个数量级，
+ * 合在一起会让每次清单刷新都多扫一遍归档文件夹。
+ */
+export const archiveProductsKey = (contractId: number) => ['workbench', 'archive-products', contractId] as const
 
 /**
  * OA 提交会话的轮询节奏，与 `bank-litigation/hooks/use-auto-run.ts` 同一口径：
@@ -94,8 +105,21 @@ export function useArchiveChecklist(contractId: number, enabled: boolean) {
 export function useArchiveActions(contractId: number) {
   const qc = useQueryClient()
   const [busy, setBusy] = useState<string | null>(null)
-  /** 最近一次「生成归档文件夹」的产物：目录与 Final PDF 都要留在界面上（不止一条 toast） */
-  const [artifacts, setArtifacts] = useState<ArchiveArtifacts | null>(null)
+  /**
+   * 盘上**已经生成**的产物（工作台一打开就读）：目录、最终卷宗、页数、生成时间。
+   *
+   * 以前这里只放「本次生成」的状态，刷新一次就退回「还没有生成归档文件夹」——
+   * 而盘上的 `5-Final` 明明在，用户想核对完整卷宗就得先白跑一遍生成。
+   * 现在的真相源是这条 query，生成完只需 invalidate 它。
+   */
+  const products = useQuery({
+    queryKey: archiveProductsKey(contractId),
+    queryFn: () => getArchiveProducts(contractId),
+    staleTime: 30_000,
+  })
+  const { report: a4Report, pending: a4Pending, byMaterialId: a4ByMaterialId } = useArchiveA4Report(contractId)
+  /** 本次生成的「不完整」警告：盘上读不出「谁没并进卷宗」，只能由生成动作带来 */
+  const [generateWarnings, setGenerateWarnings] = useState<string[]>([])
   const [oa, setOa] = useState<ArchiveOASubmitState>(oaIdle)
   /** 组件卸载后不再往状态里写（OA 轮询能跑几分钟，期间用户完全可能关掉抽屉） */
   const alive = useRef(true)
@@ -106,8 +130,27 @@ export function useArchiveActions(contractId: number) {
     }
   }, [])
 
-  const refresh = () =>
-    qc.invalidateQueries({ queryKey: archiveChecklistKey(contractId) })
+  /** 写完一律重拉：清单（完成度）+ 产物（目录/整卷）。invalidate 会等活跃查询重取完才 resolve */
+  const refresh = async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: archiveChecklistKey(contractId) }),
+      qc.invalidateQueries({ queryKey: archiveProductsKey(contractId) }),
+      // 体检跟着写动作走：上传/同步/删除/生成都会改变「哪份不是 A4」
+      qc.invalidateQueries({ queryKey: archiveA4Key(contractId) }),
+    ])
+  }
+
+  /**
+   * 界面拿到的产物 = 盘上状态 + 本次生成的警告。
+   *
+   * 为什么以盘上状态为准而不是以回包为准：回包只描述**这一次**，而界面要回答的是
+   * 「现在归档文件夹里有什么」（重开工作台、换一台机器、别人生成过，都得对得上）。
+   */
+  const artifacts = useMemo<ArchiveArtifacts | null>(() => {
+    if (!products.data) return null
+    const onDisk = readArchiveProducts(products.data)
+    return generateWarnings.length > 0 ? { ...onDisk, warnings: generateWarnings } : onDisk
+  }, [products.data, generateWarnings])
 
   /** 统一的「跑一个动作 → 重拉清单 → 报告结果」外壳 */
   async function run(key: string, fn: () => Promise<string>, failText: string) {
@@ -130,16 +173,21 @@ export function useArchiveActions(contractId: number) {
       run(
         'generate',
         async () => {
+          // 上一次的警告不能粘到这一次：生成失败时盘上可能还是旧的整卷
+          setGenerateWarnings([])
           const r = await generateArchiveFolder(contractId)
-          // 先落地产物再判成败：失败时 archive_dir 是空串，界面据此显示「还没有最终卷宗」
-          setArtifacts(readArchiveArtifacts(r))
+          // 警告（「生成了但不完整」）要从回包抄进状态：盘上只看得见「有什么」
+          setGenerateWarnings(r.warnings ?? [])
           if (!r.success) throw new Error((r.errors ?? []).join('；') || '生成失败')
           const n = r.generated_docs?.length ?? 0
+          // 自动转 A4 是顺手做的，不抢警告的位置：只在「一路成功」的口径后面带一句
+          const a4 = r.a4_normalized_pages ?? 0
+          const a4Note = a4 > 0 ? `，A4 规范化 ${a4} 页` : ''
           // 部分失败不能吞：`success=true` 也可能是「生成了 5 份、2 份报错」
           if (r.errors?.length) return `已生成 ${n} 份，另有 ${r.errors.length} 份失败：${r.errors[0]}`
           // 「生成了但不完整」同样不能吞：案卷材料缺文件时卷宗是残的
           if (r.warnings?.length) return `已生成 ${n} 份，但卷宗不完整：${r.warnings[0]}`
-          return `已生成 ${n} 份归档文书`
+          return `已生成 ${n} 份归档文书${a4Note}`
         },
         '生成归档文件夹失败',
       ),
@@ -299,6 +347,13 @@ export function useArchiveActions(contractId: number) {
 
     /** 生成出来的东西（目录 / Final PDF / 产物名 / 部分失败）：界面常驻展示，不只 toast */
     artifacts,
+    /** 产物还在读盘：界面别把「还没读到」说成「还没生成」 */
+    productsPending: products.isPending,
+    /** A4 体检结果（null = 还没读到 / 整体失败） */
+    a4Report,
+    a4Pending,
+    /** 按材料 id 查「这份不是 A4」：清单行用它挂小签 */
+    a4ByMaterialId,
 
     /** 「提交归档到 OA」的相位与最近会话快照 */
     oa,

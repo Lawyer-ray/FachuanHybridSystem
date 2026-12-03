@@ -15,7 +15,6 @@ const DEMO_STEP_KEY = 'fachuan.demo.step'
 
 export const DEMO_COUNTDOWN_SECONDS = 295 // 4 分 55 秒
 export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
-export const TIMER_HIDDEN_KEY = 'fachuan.demo.timer.hidden'
 
 /**
  * 「当前是不是跑在演示栈上」——按**端口**判断，因为演示栈和 dev 栈是同一个前端产物，
@@ -47,16 +46,90 @@ export function isDemoStack(): boolean {
 export const DEMO_STATE_EVENT = 'fachuan-demo-state'
 
 /**
- * 「下一幕」全局事件：开场介绍页上的按钮与右下角胶囊按的是**同一个动作**。
+ * 「下一幕」全局事件：任何长在 actor 之外的按钮（控制台、外部脚本）与右下角胶囊
+ * 按的是**同一个动作**。
  *
- * 为什么不用键盘/直接调 hook：按钮长在控制台里，胶囊长在 actor 里，两边各有自己的
- * React 树；用一个自定义事件把它们接到同一条 `next()` 上，避免出现「点封面按钮只
- * 翻控制台的步、胶囊却在数 7 幕」两套计数器。
+ * 为什么不用键盘/直接调 hook：按钮长在 actor 之外的 React 树里，用一个自定义事件
+ * 把它们接到同一条 `next()` 上，避免出现「外部按钮只翻控制台的步、胶囊却在数 7 幕」
+ * 两套计数器。开场介绍页删掉之后，它的主力调用点没了，但入口保留：
+ * 现场临时脚本 / 控制台按钮都还能靠它推进一幕。
  */
 export const DEMO_ACT_NEXT_EVENT = 'fachuan-demo-act-next'
 
-/** 导航栏点了某一幕：只把 actor 的"当前幕"对齐过去（不播动画） */
-export const DEMO_ACT_GOTO_EVENT = 'fachuan-demo-act-goto'
+/** 导航栏点了某一幕：**演那一幕**（先亮幕布，卡背后开始加载那一幕的真页面） */
+export const DEMO_ACT_PLAY_EVENT = 'fachuan-demo-act-play'
+
+/**
+ * 「从第几幕进入」的两种入口：
+ *
+ * | 入口 | 谁用 | 怎么写 |
+ * |:--|:--|:--|
+ * | URL `?demoAct=0` | **回到开场**（第一幕之前那张封面页） | `/?demoAct=0` |
+ * | URL `?demoAct=N`（1–6） | **排练单幕 / 现场救场** | 地址栏里直接打，比如 `/?demoAct=5` |
+ * | URL `?demoAct=7` | **收尾的开源页**（= 幕次导航上的「07 开源」） | `/?demoAct=7` |
+ * | sessionStorage | 开场页点「进入演示」（静态页没法带内存态） | `requestActAutostart(1)` |
+ *
+ * 两者读一次就消费（`bootedRef` + 读删），所以 StrictMode 双挂载、刷新页面都不会重播第一幕。
+ * 注意 `?demoAct=N` **活不过开演那一刻**：每一幕开演都会 `navigate()` 到自己的落地路由，
+ * 查询参数随之消失。要重演这一幕就再打一次地址（或按胶囊的 ↻）。
+ *
+ * 为什么开场页那条走 sessionStorage 而不是也拼 URL：那一页 `intro.html` 是静态 HTML，
+ * 拼参数也能做，但存储这条路可以随手带一个幕号（以后要加「从归档开始看」的按钮就只改这页），
+ * 而 URL 参数是给人在地址栏里打的，两者语义不同。
+ */
+const AUTOSTART_KEY = 'fachuan.demo.autostart'
+
+/**
+ * 幕号解析。**0 是合法值**：它是「第一幕之前」，也就是开场封面页
+ * （和 `fachuan.demo.step = '0'`、胶囊上那颗 ↻ 的语义完全一致，不是新发明）。
+ *
+ * 非法输入一律当作「没要求」，**不做 clamp**——clamp 会让 `/reg?demoAct=99` 默默开演最后一幕。
+ */
+function parseActNo(raw: string | null): number | null {
+  if (!raw) return null
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
+/** 开场页点「进入演示」时调用（存储被禁用时静默忽略） */
+export function requestActAutostart(actNo = 1): void {
+  try {
+    window.sessionStorage.setItem(AUTOSTART_KEY, String(actNo))
+  } catch {
+    // 隐私模式：记不住就只是不自动播，人按一下 ▶ 照旧
+  }
+}
+
+/** 读一次就删；返回要开演的幕号（1 起），没要求返回 null */
+export function consumeActAutostart(): number | null {
+  try {
+    const raw = window.sessionStorage.getItem(AUTOSTART_KEY)
+    if (raw === null) return null
+    window.sessionStorage.removeItem(AUTOSTART_KEY)
+    return parseActNo(raw)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 地址栏里的 `?demoAct=N`：直接落到第 N 幕的过场卡（没做卡的幕就直接开演）。
+ * `0` = 回到开场封面、`ACTS.length + 1` = 收尾开源页（边界值都在 `use-boot-act.ts` 里判）。
+ *
+ * 为什么用查询参数而不是 `/demo-litigation/act/3` 这种真路由：第 2–5 幕的落地地址
+ * 带运行时 id（`/projects/{contractId}`、`/material-prep/{packId}`），静态路由拼不出来，
+ * 只能由 actor 拿到 `/demo/litigation/context` 后再算。`?demoAct=` 可以搭在任何页面上。
+ */
+export function demoActFromLocation(search?: string): number | null {
+  if (typeof window === 'undefined') return null
+  const query = search ?? window.location.search
+  if (!query) return null
+  try {
+    return parseActNo(new URLSearchParams(query).get('demoAct'))
+  } catch {
+    return null
+  }
+}
 export const DEMO_SPACE_ADVANCE_EVENT = 'fachuan-demo-space-advance'
 
 function notifyStateChange(): void {
@@ -165,25 +238,6 @@ export function resetTimer(): void {
   }
 }
 
-export function isTimerHidden(): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    return window.localStorage.getItem(TIMER_HIDDEN_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function setTimerHidden(hidden: boolean): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(TIMER_HIDDEN_KEY, hidden ? '1' : '0')
-    notifyStateChange()
-  } catch {
-    // 忽略存储异常
-  }
-}
-
 export function dispatchDemoSpaceAdvance(): void {
   if (typeof window === 'undefined') return
   try {
@@ -197,7 +251,11 @@ export function dispatchDemoSpaceAdvance(): void {
  * 从 localStorage 的启动时间算出当前倒计时状态（胶囊与悬浮条共用同一份口径）。
  *
  * 为什么放这里而不是各自算：现场只有**一条**右下角控件（第 5095 演示栈），
- * 数字与"是否超时"必须同源；两份实现迟早一个显示 -21:18、一个显示 04:55。
+ * 数字必须同源；两份实现迟早一个显示 00:00、一个显示 04:55。
+ *
+ * **归零即停（2026-12-05）**：`remaining` 永远不返回负值。以前超时后屏幕上会是
+ * 「-00:35 已超时」——那两样东西观众都能看见，尤其收尾页往往在 5 分钟之后才展示。
+ * 现在到 0 就冻结在 00:00，超不超时由主持人自己的表心里有数。
  */
 export function countdownState(now: number = Date.now()): { remaining: number; started: boolean } {
   let startedAt = 0
@@ -210,15 +268,7 @@ export function countdownState(now: number = Date.now()): { remaining: number; s
   }
   if (!startedAt) return { remaining: DEMO_COUNTDOWN_SECONDS, started: false }
   const elapsed = Math.floor((now - startedAt) / 1000)
-  return { remaining: DEMO_COUNTDOWN_SECONDS - elapsed, started: true }
-}
-
-export function resetCountdown(now: number = Date.now()): void {
-  try {
-    window.localStorage.setItem(TIMER_STARTED_AT_KEY, String(now))
-  } catch {
-    // 存储禁用：记不住就算了
-  }
+  return { remaining: Math.max(0, DEMO_COUNTDOWN_SECONDS - elapsed), started: true }
 }
 
 /* ────────────────────────────── 演示慢放（讲解节奏） ────────────────────────────── */
@@ -245,25 +295,23 @@ export const DEMO_PACE_FACTOR: Readonly<Record<DemoPace, number>> = {
   fast: 0.5,
 }
 
-export const DEMO_PACE_LABEL: Readonly<Record<DemoPace, string>> = {
-  slow: '慢放',
-  normal: '正常',
-  fast: '快',
-}
-
 /**
- * 当前档位。演示栈默认**慢放**——现场第一件事不是点按钮，是开口讲。
- * 非演示栈（开发/生产）默认正常，避免把真实业务的过渡动画拖慢。
+ * 当前档位。**演示栈固定「正常」，连 localStorage 都不看**（2026-12-03 由固定慢放改为正常）。
+ *
+ * 为什么不读存储：胶囊上那三档按钮已经删了（台上只留一颗 ▶），键值一旦被点过就永远留在
+ * 那台机器的浏览器里，而屏幕上**没有任何地方能看出来**——固定值比"记得点回来的可调项"可靠。
+ * 以后要调快慢，只改这一行的返回值（`'slow'` = 时长 ×2，`'fast'` = ×0.5），不要恢复三档按钮。
  */
 export function getDemoPace(): DemoPace {
   if (typeof window === 'undefined') return 'normal'
+  if (isDemoStack()) return 'normal'
   try {
     const raw = window.localStorage.getItem(DEMO_PACE_KEY)
     if (raw === 'slow' || raw === 'normal' || raw === 'fast') return raw
   } catch {
     // 存储禁用：退回默认
   }
-  return isDemoStack() ? 'slow' : 'normal'
+  return 'normal'
 }
 
 export function setDemoPace(pace: DemoPace): void {

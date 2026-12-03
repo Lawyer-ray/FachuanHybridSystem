@@ -27,6 +27,7 @@ import { SectionHead, StatCell, StatStrip } from './nonlit/nonlit-stat'
 import { AdvisorRenewCard } from './nonlit/advisor/advisor-renew-card'
 import { AdvisorTermCard } from './nonlit/advisor/advisor-term-card'
 import { buildRenewSuggestion, itemTally, monthCounts, serviceTerm, termMonths } from './nonlit/advisor/advisor-domain'
+import { canDrawTermBar } from './detail/term-domain'
 import { parseTermFromName } from './term-from-name'
 import { Card } from './ui'
 
@@ -87,7 +88,17 @@ export function AdvisorWorkbench({ deal, items, today }: { deal: WorkbenchDeal; 
         </StatStrip>
       </Card>
 
-      <AdvisorTermCard term={term} from={from} to={to} bars={bars} totalItems={tally.total} inferredEnd={inferredEnd} />
+      <AdvisorTermCard
+        term={term}
+        from={from}
+        to={to}
+        bars={bars}
+        totalItems={tally.total}
+        inferredEnd={inferredEnd}
+        /* 页顶周期轴画得出来时，卡内不再画第二条进度条（同一件事两遍）。
+           判据取自 NonLitTermBar 自己的渲染条件，避免两处口径漂移 */
+        topBarShown={canDrawTermBar(deal.from, deal.to)}
+      />
 
       <AdvisorRenewCard suggestion={suggestion} />
     </div>
