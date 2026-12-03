@@ -94,6 +94,28 @@ _PATCH_CEILING_RULE_FROM = (27, 21)
 #: 「历史改号要人拍板，且先算一遍会不会撞别的守卫」。
 _MINOR_ORDER_RULE_FROM = 33
 
+#: 次版本下号顺序的**逐提交**豁免（键是 `git log` 打出的 7 位短号）。
+#:
+#: **2026-12-03 事故（文件已回填，历史不动）**：`40f3a697a`（立项加当事人）写下
+#: `v27.55.0`、`8e85f68f2`（法院短信下载）写下 `v27.57.0`，各自比当时的最大次版本大
+#: 一格以上。成因还是**基线取自工作区**这条老路：归档线先在工作区写了未提交的
+#: `v27.54.0`，立项线看见这个影子号就手写成 55（54 因此整格空缺）；随后又有一个未提交
+#: 的 56 占位把法院短信顶到 57。
+#:
+#: **处置**：三份文件按**提交顺序**回填成 `v27.54.0` / `v27.55.0` / `v27.56.0`
+#: （见 `f437258f1`，未提交的归档线保持 56），`ls` 与读者看到的口径于是连续无洞。
+#: **不改写那两个提交**：重排历史要在共享 worktree 里 rebase 别人正在使用的提交，
+#: 而当时工作区里还压着别的会话未提交的改动（`git stash` 明确禁止），风险远大于收益——
+#: 与「历史改号要人拍板」同一条纪律。
+#:
+#: 所以这里**逐提交**放行，而不是抬高 `_MINOR_ORDER_RULE_FROM`：后者会把整段历史一起
+#: 赦免，闸门对**新增**的跳号必须继续生效（自证见
+#: `test_guards_catch_the_two_documented_pitfalls`）。
+_MINOR_ORDER_EXEMPT: dict[str, str] = {
+    "40f3a697a": "写下 v27.55.0 的原提交；文件已按提交顺序回填为 v27.54.0（2026-12-03 治理）",
+    "8e85f68f2": "写下 v27.57.0 的原提交；文件已按提交顺序回落为 v27.55.0（2026-12-03 治理）",
+}
+
 #: 补丁号「0..max 连续」的豁免格，按 (主, 次) 整格放行。
 #:
 #: **2026-11-29 事故（`v27.34`，已修复，故不在此表）**：`changelog/v27/v27.34/` 里曾只剩
@@ -259,16 +281,20 @@ def _minor_order_problems(sequence: list[tuple[int, int, str]]) -> list[str]:
     两类问题：
     - **跳号**：写下 minor 时，它比当时的最大次版本还大 1 以上（PIT-026）；
     - **同线倒退**：同一条线里补丁号比先前已提交的更小（v27.28.5 之后又提交 v27.28.3）。
+
+    `_MINOR_ORDER_EXEMPT` 里的提交逐条放行（2026-12-03 那次：文件已回填、历史不改写）。
     """
     problems: list[str] = []
     max_minor: int | None = None
     max_patch: dict[int, int] = {}
     for minor, patch, commit in sequence:
+        # 存量豁免只跳过「报错」，不跳过水位推进：否则它后面那些真实跳号会被漏判。
+        exempt = commit in _MINOR_ORDER_EXEMPT
         if max_minor is None:
             max_minor = minor
             max_patch[minor] = patch
             continue
-        if minor > max_minor + 1 and minor >= _MINOR_ORDER_RULE_FROM:
+        if not exempt and minor > max_minor + 1 and minor >= _MINOR_ORDER_RULE_FROM:
             problems.append(
                 f"{commit} 写下 v27.{minor}.{patch}，但当时最大次版本是 v27.{max_minor}"
                 f"——应写 v27.{max_minor + 1}.0（跳过了 v27.{max_minor + 1}）"
