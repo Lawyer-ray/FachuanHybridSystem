@@ -16,12 +16,18 @@ export function DemoOpeningPanel({
   caseName,
   targetAmount,
   courtName,
+  started,
+  onStartTimer,
   onStart,
 }: {
   caseName: string
   targetAmount?: string
   courtName?: string
-  /** 回车 / 点「开始」都走这里：进第 1 幕 */
+  /** 倒计时是否已经起表（起表前按钮是「开始」，起表后才是「下一幕」） */
+  started: boolean
+  /** 第一次点击：只启动 4:55，仍停在开场页 */
+  onStartTimer: () => void
+  /** 第二次点击：进第 1 幕 */
   onStart: () => void
 }): React.ReactElement {
   return (
@@ -56,11 +62,11 @@ export function DemoOpeningPanel({
 
           <button
             type="button"
-            onClick={onStart}
+            onClick={started ? onStart : onStartTimer}
             className="mt-5 inline-flex items-center gap-2 self-start rounded-[8px] bg-foreground px-3 py-1.5 text-[12px] font-medium text-background transition-opacity hover:opacity-90"
           >
             <CornerDownLeft className="size-3.5" aria-hidden />
-            回车开始第 1 幕
+            {started ? '下一幕：进入第一幕' : '开始（启动 4:55）'}
           </button>
         </section>
 

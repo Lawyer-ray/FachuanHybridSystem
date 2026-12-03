@@ -18,6 +18,7 @@ import { useNavigate } from 'react-router'
 import { getAccessToken } from '@/lib/token'
 
 import { fetchDemoContext, runDemoActionWithFallback } from '../demo-api'
+import { DEMO_ACT_NEXT_EVENT } from '../demo-mode'
 import { ACTS } from './acts'
 import { centerOf, clickElement, pressKey, resolveTarget, sleep, typeInto } from './dom'
 import type { Act, ActRouteIds, ActorCursorState, Cue } from './types'
@@ -156,18 +157,19 @@ export function useActor() {
 
   /** 执行一拍；返回 false 表示「这一拍没找到目标，已跳过」 */
   const playCue = useCallback(
-    async (cue: Cue, alive: () => boolean): Promise<void> => {
+    async (cue: Cue, alive: () => boolean, ids: ActRouteIds): Promise<void> => {
       setNote(cue.note)
       const pace = (ms: number) => Math.round(ms / speedRef.current)
 
       if (cue.kind === 'goto') {
+        const path = typeof cue.path === 'function' ? cue.path(ids) : cue.path
         // `public/` 下的静态页（`.html`）不匹配任何 `<Route>`：走 navigate() 会被
         // `router.tsx` 的 `path="*"` 兜底扔回首页。这类目标只能整页跳转。
-        if (cue.path.endsWith('.html') || cue.path.startsWith('/demo-litigation/')) {
-          window.location.assign(cue.path)
+        if (path.endsWith('.html') || path.startsWith('/demo-litigation/')) {
+          window.location.assign(path)
           return
         }
-        void navigate(cue.path)
+        void navigate(path)
         await sleep(pace(900), alive)
         return
       }
@@ -259,7 +261,7 @@ export function useActor() {
       await sleep(900, alive)
       for (const cue of act.cues) {
         if (!alive()) return
-        await playCue(cue, alive)
+        await playCue(cue, alive, ids)
       }
       if (!alive()) return
       setPhase('done')
@@ -300,7 +302,11 @@ export function useActor() {
       next()
     }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener(DEMO_ACT_NEXT_EVENT, next)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener(DEMO_ACT_NEXT_EVENT, next)
+    }
   }, [next])
 
   const restart = useCallback(() => {

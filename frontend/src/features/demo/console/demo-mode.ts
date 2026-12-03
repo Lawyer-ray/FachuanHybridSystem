@@ -39,6 +39,15 @@ export function isDemoStack(): boolean {
 }
 
 export const DEMO_STATE_EVENT = 'fachuan-demo-state'
+
+/**
+ * 「下一幕」全局事件：开场介绍页上的按钮与右下角胶囊按的是**同一个动作**。
+ *
+ * 为什么不用键盘/直接调 hook：按钮长在控制台里，胶囊长在 actor 里，两边各有自己的
+ * React 树；用一个自定义事件把它们接到同一条 `next()` 上，避免出现「点封面按钮只
+ * 翻控制台的步、胶囊却在数 7 幕」两套计数器。
+ */
+export const DEMO_ACT_NEXT_EVENT = 'fachuan-demo-act-next'
 export const DEMO_SPACE_ADVANCE_EVENT = 'fachuan-demo-space-advance'
 
 function notifyStateChange(): void {

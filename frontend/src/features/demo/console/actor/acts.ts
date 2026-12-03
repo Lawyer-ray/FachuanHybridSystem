@@ -1,5 +1,5 @@
 /**
- * 比赛点单的 9 幕剧本（主办方按一下胶囊 = 演一幕）。
+ * 比赛点单的 7 幕剧本（与演讲稿一一对应）（主办方按一下胶囊 = 演一幕）。
  *
  * ## 三条铁律（改任何一拍之前先读）
  *
@@ -57,8 +57,8 @@ export const ACTS: Act[] = [
   },
   {
     no: 2,
-    id: 'intake',
-    title: '归案 · 材料归属与当事人回填',
+    id: 'intake-oa',
+    title: '立案 · 归案 + 委托合同 + 律所 OA 利冲',
     route: (ids) => PACK_ROUTE(ids.packId),
     cues: [
       // 路由带 :id → DeskPage 进「详情意图」，阅读器整屏接管（DeskPage.tsx:224-227, :305）；
@@ -75,14 +75,7 @@ export const ACTS: Act[] = [
       // 「新建案件」那行字还挂在 <label><div> 上（AssignModal.tsx:212-224），按 dom.ts:31 本来也点不到。
       { kind: 'press', key: 'Escape', note: '选「新建案件」会真建项目，这里只停在弹窗上，不代点' },
       { kind: 'wait', ms: 900, note: '收起弹窗，把干净的材料页留给下一幕' },
-    ],
-  },
-  {
-    no: 3,
-    id: 'oa-filing',
-    title: '手续 · 委托合同 + 律所 OA 立案',
-    route: (ids) => PROJECT_ROUTE(ids.contractId),
-    cues: [
+      { kind: 'goto', path: (ids) => PROJECT_ROUTE(ids.contractId), note: '归案完成后落到项目页：收费节与委托代理合同已经生成' },
       { kind: 'wait', ms: 2600, note: '项目页：收费节与委托代理合同已生成，右上是「项目办理」' },
       // 逐字文案「项目办理」：DetailHeader.tsx:68-73。写「办理」也命中，但它同时是案件卡按钮
       // 与「按需办理」的子串（dom.ts:38）→ 写全名，免得哪天多一处同名就漂
@@ -104,9 +97,9 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    no: 4,
-    id: 'seal-verify',
-    title: '验纸 · 盖章回传件 6 处异常',
+    no: 3,
+    id: 'seal-court',
+    title: '回传与立案 · 6 处异常 + 一张网停在提交前',
     route: () => '/',
     cues: [
       // 首页右栏「机器人」卡的数据是异步拉的，首拍拉长
@@ -127,21 +120,7 @@ export const ACTS: Act[] = [
       // 要看 6 条缺陷明细，从首页那张卡的深链（?demoOpenVerify=1，干净列表态）进才稳。
       { kind: 'wait', ms: 3000, note: '缺页 1 页 / 签章位置 2 处 / 金额栏 1 处 / 骑缝章缺失 2 处 —— 每条都能点回原件' },
       { kind: 'press', key: 'Escape', note: '收起核对弹窗' },
-    ],
-  },
-  {
-    no: 5,
-    id: 'court-filing',
-    title: '递纸 · 一张网立案停在提交前',
-    // `?demoSection=court` 会把办理抽屉直接开到本案级并亮 2s 高亮环
-    // （DealDetailPage.tsx:185-190 + CourtActionsGroup.tsx:57-77）。
-    // 但它只在**挂载时**读一次（use-demo-section.ts:32-36），而第 3 幕停在同一条路径上、
-    // 同路径只改 query 不会重挂 → 下一拍留了一个点案件卡「办理」的兜底。
-    route: (ids) => `${PROJECT_ROUTE(ids.contractId)}?demoSection=court`,
-    // 真页面没有「一张网 6 步预览页」：仓库里唯一一处是 /demo/console 的展示帧
-    // （mocks/CourtPreviewMock.tsx + DemoDeckPage.tsx:134 自己写明「不是真页面」）。
-    // 这一幕只演「停在提交前」，最后一下由律师本人点。
-    cues: [
+      { kind: 'goto', path: (ids) => `${PROJECT_ROUTE(ids.contractId)}?demoSection=court`, note: '材料齐全后到项目页「办理」抽屉，立案入口在这里' },
       // 案件列表是异步的（先到合同、后到案件），首拍拉长等案件卡出现
       { kind: 'wait', ms: 2600, note: '项目页：立案这件事只演到「提交前」，入口在本案办理抽屉里' },
       // 页头是「项目办理」（→ 项目级抽屉，里面没有一张网立案），案件卡上的「办理」才是本案级
@@ -160,7 +139,7 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    no: 6,
+    no: 4,
     id: 'court-sms',
     title: '送达 · 短信进案卷并推微信',
     route: () => '/',
@@ -176,7 +155,7 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    no: 7,
+    no: 5,
     id: 'archive',
     title: '归档 · 文件夹同步 → 生成卷宗',
     // demoSection=archive 被三处消费：抽屉开在项目级 / 归档工作台首帧 open / 右栏扫描回放开启
@@ -208,7 +187,7 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    no: 8,
+    no: 6,
     id: 'renewal',
     title: '续封 · 保全到期自动出稿',
     route: () => '/',
@@ -230,7 +209,7 @@ export const ACTS: Act[] = [
     ],
   },
   {
-    no: 9,
+    no: 7,
     id: 'mcp-open-source',
     title: '工具面与开源',
     route: () => '/demo/litigation?step=15',

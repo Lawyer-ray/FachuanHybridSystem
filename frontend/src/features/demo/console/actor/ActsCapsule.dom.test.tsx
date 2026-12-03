@@ -12,6 +12,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { getDemoPace } from '../demo-mode'
 import { ActsCapsule, type ActsCapsuleProps } from './ActsCapsule'
 
 function setup(overrides: Partial<ActsCapsuleProps> = {}) {
@@ -54,10 +55,15 @@ describe('ActsCapsule：一幕一个按钮', () => {
     expect(props.onNext).toHaveBeenCalledTimes(1)
   })
 
-  it('速度与光标开关可点（现场投影上要能调）', () => {
-    const props = setup({ speed: 1.5 })
-    fireEvent.click(screen.getByTitle('切换播放速度'))
-    expect(props.onSpeed).toHaveBeenCalled()
+  it('速度三档与光标开关可点（现场投影上要能调）', () => {
+    const props = setup()
+    // 速度已并进胶囊：三个档位按钮，当前档 aria-pressed
+    const group = screen.getByRole('group', { name: '演示速度' })
+    expect(group.querySelectorAll('button')).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: '演示速度：慢放' }))
+    expect(getDemoPace()).toBe('slow')
+    fireEvent.click(screen.getByRole('button', { name: '演示速度：正常' }))
+    expect(getDemoPace()).toBe('normal')
     fireEvent.click(screen.getByRole('button', { name: '隐藏演示光标' }))
     expect(props.onToggleCursor).toHaveBeenCalled()
   })
