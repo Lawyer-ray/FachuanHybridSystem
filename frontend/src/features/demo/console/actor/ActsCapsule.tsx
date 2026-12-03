@@ -4,6 +4,8 @@
  * 为什么不做成控制台/站表：主办方明确说「导航看起来太假」。所以这里只有一个胶囊 +
  * 一行提示，不列站表、不露讲稿；台上看不出是演示系统，只看得出「点了下一步」。
  *
+ * 速度三档（慢/常/快）直接长在这条胶囊里，不再单独浮一块——现场只有一簇控件。
+ *
  * 位置与层级：贴在 4:55 倒计时的上方（倒计时 bottom-4，高约 40px，两者错开 56px）。
  * z-index 必须比倒计时（`z-[110]`）、比预处理阅读器那层 `fixed z-[80]` 都高：
  * 实测第一次写成 `z-[65]` 时，胶囊在预处理页被阅读器整层盖住——DOM 在、坐标对、
@@ -13,14 +15,14 @@
 
 import { useEffect, useState } from 'react'
 
-import { Gauge, MousePointerClick, Play, RotateCcw, Timer } from 'lucide-react'
+import { MousePointerClick, Play, RotateCcw, Timer } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-import { DEMO_COUNTDOWN_SECONDS, countdownState, resetCountdown } from '../demo-mode'
+import { DEMO_COUNTDOWN_SECONDS, DEMO_PACE_FACTOR, DEMO_PACE_LABEL, countdownState, resetCountdown, setDemoPace } from '../demo-mode'
+import { DEMO_PACE_ORDER } from '../demo-pace-keys'
+import { useDemoPace } from '../use-demo-pace'
 import type { ActorPhase } from './useActor'
-
-const SPEEDS = [0.75, 1, 1.5] as const
 
 export interface ActsCapsuleProps {
   actNo: number
@@ -37,7 +39,8 @@ export interface ActsCapsuleProps {
 }
 
 export function ActsCapsule(props: ActsCapsuleProps) {
-  const { actNo, total, title, phase, note, speed, cursorHidden } = props
+  const { actNo, total, title, phase, note, cursorHidden } = props
+  const pace = useDemoPace()
   // 倒计时并进同一条：演示栈上原来有两条悬浮控件（胶囊 + 倒计时条），
   // 视觉上很突兀。现在数字由这里画，DemoCountdownOverlay 只保留空格/启动逻辑不画条。
   const [remaining, setRemaining] = useState(() => countdownState().remaining)
@@ -54,11 +57,11 @@ export function ActsCapsule(props: ActsCapsuleProps) {
   const label = actNo <= 0 ? '开始演示' : running ? `演 ${actNo}/${total}…` : `下一幕 ${Math.min(actNo + 1, total)}/${total}`
 
   return (
-    <div className="fixed bottom-16 right-4 z-[130] flex max-w-[min(420px,calc(100vw-2rem))] flex-col items-end gap-1.5">
+    <div className="fixed bottom-14 right-3 z-[130] flex max-w-[min(560px,calc(100vw-1.5rem))] flex-col items-end gap-1">
       {note ? (
         <div
           className={cn(
-            'max-w-full rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug shadow-sm backdrop-blur',
+            'max-w-full rounded-[8px] border px-2 py-[3px] text-[10.5px] leading-snug shadow-sm backdrop-blur',
             paused
               ? 'border-status-yellow/60 bg-status-yellow-bg/90 text-foreground'
               : 'border-border bg-card/95 text-muted-foreground',
@@ -68,61 +71,76 @@ export function ActsCapsule(props: ActsCapsuleProps) {
         </div>
       ) : null}
 
-      <div className="flex items-center gap-1.5 rounded-full border border-border bg-card/95 px-1.5 py-1 shadow-lg backdrop-blur">
+      <div className="flex items-center gap-0.5 rounded-[9px] border border-border bg-card/95 px-1 py-[3px] shadow-md backdrop-blur">
         <button
           type="button"
           onClick={props.onNext}
-          className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-3 py-1.5 text-[12px] font-medium text-background transition-opacity hover:opacity-90"
+          className="inline-flex items-center gap-1 rounded-[6px] bg-foreground px-2 py-[3px] text-[11.5px] font-medium leading-4 text-background transition-opacity hover:opacity-90"
           title={title ? `下一幕：${title}（快捷键 n）` : '开始演示（快捷键 n）'}
         >
-          <Play className="size-3.5" aria-hidden />
+          <Play className="size-3" aria-hidden />
           {label}
         </button>
 
-        <span className="max-w-[150px] truncate px-1 text-[11px] text-muted-foreground">{actNo > 0 ? title : '按一下开始'}</span>
-
         <span
           className={cn(
-            'inline-flex items-center gap-1 rounded-full px-2 py-1 font-mono text-[12px] font-semibold tabular-nums',
-            over ? 'bg-status-red/10 text-status-red' : remaining <= 30 ? 'bg-status-yellow/15 text-foreground' : 'text-muted-foreground',
+            'inline-flex items-center gap-1 px-1 font-mono text-[11px] font-semibold leading-4 tabular-nums',
+            over ? 'text-status-red' : remaining <= 30 ? 'text-foreground' : 'text-muted-foreground',
           )}
           title={over ? '已超时（点旁边的 ↻ 重开计时）' : `剩余 ${clock}（总长 ${DEMO_COUNTDOWN_SECONDS / 60} 分）`}
         >
-          <Timer className="size-3.5" aria-hidden />
+          <Timer className="size-3" aria-hidden />
           {clock}
         </span>
 
-        <button
-          type="button"
-          onClick={() => props.onSpeed(SPEEDS[(SPEEDS.indexOf(speed as (typeof SPEEDS)[number]) + 1) % SPEEDS.length] ?? 1)}
-          className="inline-flex items-center gap-1 rounded-full px-1.5 py-1 text-[11px] text-muted-foreground hover:text-foreground"
-          title="切换播放速度"
+        {/* 速度三档：与胶囊同一块，不再单独浮一层 */}
+        <div
+          role="group"
+          aria-label="演示速度"
+          data-demo-pace-root="1"
+          className="flex items-center rounded-[6px] bg-secondary/70 p-[1px]"
         >
-          <Gauge className="size-3.5" aria-hidden />
-          {speed}x
-        </button>
+          {DEMO_PACE_ORDER.map((option) => (
+            <button
+              key={option}
+              type="button"
+              onClick={() => setDemoPace(option)}
+              aria-pressed={pace === option}
+              aria-label={`演示速度：${DEMO_PACE_LABEL[option]}`}
+              title={`${DEMO_PACE_LABEL[option]}（动画时长 ×${DEMO_PACE_FACTOR[option]}）`}
+              className={cn(
+                'rounded-[5px] px-1.5 py-[1px] text-[10px] leading-4 transition-colors',
+                pace === option
+                  ? 'bg-card font-medium text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {DEMO_PACE_LABEL[option]}
+            </button>
+          ))}
+        </div>
 
         <button
           type="button"
           onClick={props.onToggleCursor}
           className={cn(
-            'inline-flex size-6 items-center justify-center rounded-full hover:text-foreground',
-            cursorHidden ? 'text-muted-foreground/50' : 'text-muted-foreground',
+            'inline-flex size-5 items-center justify-center rounded-[6px] hover:bg-secondary',
+            cursorHidden ? 'text-muted-foreground/45' : 'text-muted-foreground',
           )}
           title={cursorHidden ? '显示演示光标' : '隐藏演示光标'}
           aria-label={cursorHidden ? '显示演示光标' : '隐藏演示光标'}
         >
-          <MousePointerClick className="size-3.5" aria-hidden />
+          <MousePointerClick className="size-3" aria-hidden />
         </button>
 
         <button
           type="button"
           onClick={() => { resetCountdown(); props.onRestart() }}
-          className="inline-flex size-6 items-center justify-center rounded-full text-muted-foreground hover:text-foreground"
+          className="inline-flex size-5 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
           title="回到第一幕之前"
           aria-label="重来"
         >
-          <RotateCcw className="size-3.5" aria-hidden />
+          <RotateCcw className="size-3" aria-hidden />
         </button>
       </div>
     </div>

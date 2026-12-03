@@ -23,7 +23,6 @@ import { Eye, EyeOff, RotateCcw, Timer } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
-import { DemoPaceSwitch } from './DemoPaceSwitch'
 import { isInsidePaceSwitch } from './demo-pace-keys'
 
 import {
@@ -209,7 +208,7 @@ export function DemoCountdownOverlay() {
   const elapsedSeconds = startedAt === null ? 0 : Math.floor((nowMs - startedAt) / 1000)
   // 演示栈（5095/5092）上右下角只留**一簇**控件：倒计时数字由 ActsCapsule 画。
   // 本组件仍然挂载并跑完所有 hooks（空格推进、首次交互启动都靠它），自己那条不再画数字，
-  // 只保留速度旋钮（见 `DemoPaceSwitch`）。
+  // 速度旋钮已并进胶囊（见 `actor/ActsCapsule`），这里不再画任何东西。
   const mergedIntoActor = isDemoStack()
 
   const remaining = DEMO_COUNTDOWN_SECONDS - elapsedSeconds
@@ -268,21 +267,12 @@ export function DemoCountdownOverlay() {
           <Eye className="size-3" />
           <span>{formatCountdown(remaining)}</span>
         </button>
-        {/* 倒计时收起了，速度旋钮仍要留着：现场讲快讲慢是另一件事 */}
-        {mergedIntoActor ? <DemoPaceSwitch /> : null}
       </div>
     )
   }
 
-  if (mergedIntoActor) {
-    // 演示栈上数字已并进胶囊，这里只剩贴着胶囊下方的速度旋钮；
-    // 外层仍挂 `data-demo-timer-root`，让点击旋钮不被当成「首次交互」去启动 4:55。
-    return (
-      <div data-demo-timer-root="1" className="fixed right-4 bottom-4 z-[110] flex items-center gap-1.5">
-        <DemoPaceSwitch />
-      </div>
-    )
-  }
+  // 演示栈上数字、速度、光标开关全部并进了胶囊（`actor/ActsCapsule`），本组件只留逻辑。
+  if (mergedIntoActor) return null
 
   return (
     <div
