@@ -89,3 +89,13 @@ def register_service_configs(registry: dict[str, ConfigField]) -> None:
         max_value=100,
         description="保险服务最大连接数",
     )
+    registry["services.insurance.proxy"] = ConfigField(
+        name="services.insurance.proxy",
+        type=str,
+        default="",
+        description=(
+            "保全询价出网代理（如 http://127.0.0.1:7890）。默认空 = 直连："
+            "baoquan.court.gov.cn 是法院域名，走 HTTP(S)_PROXY 环境变量会在代理未开时全挂，"
+            "故客户端固定 trust_env=False，需要代理必须显式配这里"
+        ),
+    )
