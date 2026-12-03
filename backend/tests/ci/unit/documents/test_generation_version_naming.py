@@ -22,11 +22,14 @@ from apps.documents.services.generation.supplementary_agreement_generation_servi
     SupplementaryAgreementGenerationService,
 )
 
-# 与实现同一口径（timezone.localdate，跟随 TIME_ZONE=Asia/Shanghai）。
-# 不能用 date.today()：CI runner 是 UTC，本机是 Asia/Shanghai，
-# 在上海时间 00:00–08:00 之间两者差一天 → 测试造的文件名与实现的探测日期对不上 →
-# 断言 'V1' == 'V2' 偶发失败（main 上真实发生过，只在作业跑过 UTC 16:00 那一刻）。
-_TODAY = _today_compact()
+# 日期必须**在用例执行时**取（`_today_compact()`），不能在模块导入时算成一个常量。
+#
+# 2026-12-03 实证（本 PR 的 backend-unit-coverage 红了两次里的第二次）：
+# pytest 在上海时间 23:45 **收集**测试、跑完 27 分钟、到 00:12 才**执行**到这两条 →
+# 模块级 `_today_compact()` 定格在前一天，而实现调用 `_today_compact()` 拿到新的一天 →
+# 造出来的文件名日期与探测用的 date_str 差一天 → 断言 'V1' == 'V2'。
+# 也就是说：口径对了（都用 timezone.localdate）也照样红，因为**求值时机**不对。
+# 所以这里不再存常量，用例里直接调 `_today_compact()`。
 
 
 def _render_default_template():
@@ -51,33 +54,33 @@ class TestFindMaxDocVersion:
     """共享 helper：全角/半角括号都能解析出版本号"""
 
     def test_fullwidth_parens(self):
-        names = [f"补充协议一（王小三案件）V1_{_TODAY}.docx"]
-        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_TODAY) == 1
+        names = [f"补充协议一（王小三案件）V1_{_today_compact()}.docx"]
+        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_today_compact()) == 1
 
     def test_halfwidth_parens(self):
-        names = [f"补充协议一(王小三案件)V1_{_TODAY}.docx"]
-        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_TODAY) == 1
+        names = [f"补充协议一(王小三案件)V1_{_today_compact()}.docx"]
+        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_today_compact()) == 1
 
     def test_returns_max_version(self):
         names = [
-            f"补充协议一（王小三案件）V1_{_TODAY}.docx",
-            f"补充协议一（王小三案件）V3_{_TODAY}.docx",
-            f"补充协议一（王小三案件）V2_{_TODAY}.docx",
+            f"补充协议一（王小三案件）V1_{_today_compact()}.docx",
+            f"补充协议一（王小三案件）V3_{_today_compact()}.docx",
+            f"补充协议一（王小三案件）V2_{_today_compact()}.docx",
         ]
-        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_TODAY) == 3
+        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_today_compact()) == 3
 
     def test_no_match_returns_zero(self):
-        names = [f"其他协议（别的案件）V5_{_TODAY}.docx", "readme.txt"]
-        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_TODAY) == 0
+        names = [f"其他协议（别的案件）V5_{_today_compact()}.docx", "readme.txt"]
+        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_today_compact()) == 0
 
     def test_different_date_not_counted(self):
         names = ["补充协议一（王小三案件）V9_19990101.docx"]
-        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_TODAY) == 0
+        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_today_compact()) == 0
 
     def test_mixed_parens_within_one_name(self):
         """模板渲染或手工改名可能产出半开全闭等混合形态，也应兼容。"""
-        names = [f"补充协议一(王小三案件）V2_{_TODAY}.docx"]
-        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_TODAY) == 2
+        names = [f"补充协议一(王小三案件）V2_{_today_compact()}.docx"]
+        assert find_max_doc_version(names=names, doc_type="补充协议一", case_name="王小三案件", date_str=_today_compact()) == 2
 
 
 class TestSupplementaryAgreementNextVersion:
@@ -107,7 +110,7 @@ class TestSupplementaryAgreementNextVersion:
     def test_existing_halfwidth_v1_yields_v2(self, tmp_path):
         """历史/手工命名的半角括号文件同样要被识别。"""
         svc = self._svc(tmp_path)
-        (tmp_path / "subdir" / f"补充协议一(王小三案件)V1_{_TODAY}.docx").write_bytes(b"docx")
+        (tmp_path / "subdir" / f"补充协议一(王小三案件)V1_{_today_compact()}.docx").write_bytes(b"docx")
 
         assert svc._get_next_version(1, "补充协议一", "王小三案件", "supplementary_agreements") == "V2"
 
@@ -134,7 +137,7 @@ class TestContractGenerationNextVersion:
 
     def test_existing_halfwidth_v1_yields_v2(self, tmp_path):
         svc = self._svc(tmp_path)
-        (tmp_path / "subdir" / f"聘请合同(王小三案件)V1_{_TODAY}.docx").write_bytes(b"docx")
+        (tmp_path / "subdir" / f"聘请合同(王小三案件)V1_{_today_compact()}.docx").write_bytes(b"docx")
 
         assert svc._get_next_version(1, "聘请合同", "王小三案件", "contract_documents") == "V2"
 
