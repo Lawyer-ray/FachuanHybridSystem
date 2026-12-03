@@ -6,8 +6,8 @@ import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
 import type { ClientPrefill, PartyClientHit } from '../../api'
 import type { ContractParty } from '../../types'
 import { ConflictBadge, type ConflictLookup } from '../ConflictPanel'
-import type { PartyClientType } from './NewPartyDialog'
-import { PartyPicker } from './PartyPicker'
+import type { PartyClientType } from '../party-picker/NewPartyDialog'
+import { PartyPicker } from '../party-picker/PartyPicker'
 
 /**
  * 项目编辑页的「当事人」区：增 / 删 / 改身份，每行带利冲预查徽标。

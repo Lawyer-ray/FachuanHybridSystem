@@ -7,11 +7,12 @@ import { projectDetail } from '@/app/paths'
 import { errMessage } from '@/lib/errors'
 import { DEFAULT_STAGES_BY_CASE_TYPE } from '../../contract-enums'
 import { createClient, searchCompanies } from '../../api/client-enterprise'
-import { checkConflicts } from '../../api/conflict'
+import { searchPartyClients } from '../../api/party'
+import { checkConflicts, type ConflictSide } from '../../api/conflict'
 import { draftFeeClause } from '../../api/fee-clause'
 import { ensureContractFolder, generateCaseFolder } from '../../api/folder'
 import { createProject, currentLawyerId } from '../../api/project'
-import type { CreateClientInput, PartyRole } from './PartyChips'
+import type { CreateClientInput } from './PartyChips'
 import type { FeeClauseDraftInput } from './FeeClauseField'
 import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from './NewProjectDialog'
 
@@ -124,10 +125,13 @@ export function NewProjectDialogContainer({
     [autoCreateCaseFolder, navigate, onOpenChange, qc],
   )
 
+  /** 立场已由弹窗按 `conflictSideOfRole` 推好（委托人 / 受益人都算我方），这里只透传 */
   const handleCheckConflicts = useCallback(
-    (names: string[], side: PartyRole) => checkConflicts({ names, side }),
+    (names: string[], side: ConflictSide) => checkConflicts({ names, side }),
     [],
   )
+
+  const handleSearchPartyClients = useCallback((keyword: string) => searchPartyClients(keyword), [])
 
   const handleDraftFeeClause = useCallback(
     (input: FeeClauseDraftInput) => draftFeeClause({ draft: input }),
@@ -154,6 +158,9 @@ export function NewProjectDialogContainer({
            * 面板已经把「不填法代」拦在按钮上，这里再漏传就等于把手填的那一格扔掉。
            */
           ...(input.legal_representative ? { legal_representative: input.legal_representative } : {}),
+          ...(input.legal_representative_id_number
+            ? { legal_representative_id_number: input.legal_representative_id_number }
+            : {}),
           ...(input.id_number ? { id_number: input.id_number } : {}),
           ...(input.address ? { address: input.address } : {}),
         })
@@ -176,6 +183,7 @@ export function NewProjectDialogContainer({
       onDraftFeeClause={handleDraftFeeClause}
       onSearchCompany={handleSearchCompany}
       onCreateClient={handleCreateClient}
+      onSearchPartyClients={handleSearchPartyClients}
       prefill={prefill}
     />
   )

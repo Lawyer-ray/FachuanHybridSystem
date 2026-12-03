@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQueries, useQuery } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { FileUp, Link2, Loader2 } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
@@ -13,21 +13,21 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
-import { listCauseDictionary, searchClientSuggestions } from '../../api/project-name'
+import type { ConflictSide } from '../../api/conflict'
+import type { PartyClientHit } from '../../api'
+import { listCauseDictionary } from '../../api/project-name'
+import { conflictSideOfRole } from '../../conflict-domain'
 import { parseProjectName } from '../../project-name-parse'
 import { ProjectNameInput } from '../ProjectNameInput'
-import type { ConflictLookup, ConflictResultLike } from '../ConflictPanel'
+import type { ConflictResultLike } from '../ConflictPanel'
+import { OaLoginDialog } from '../OaLoginDialog'
+import { PartyPicker } from '../party-picker/PartyPicker'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
 import { StageChips } from './StageChips'
 import { resolveStages } from './stage-selection'
 import { usePrefillStaging } from './use-prefill-staging'
-import {
-  PartyChips,
-  type CompanyHit,
-  type CreateClientInput,
-  type PartyRole,
-  type ProjectPartyDraft,
-} from './PartyChips'
+import { PartyChips, type CompanyHit, type CreateClientInput, type PartyRole } from './PartyChips'
+import { useNewProjectParties } from './use-new-project-parties'
 import { TypePicker, type CaseType } from './TypePicker'
 
 /**
@@ -39,6 +39,12 @@ import { TypePicker, type CaseType } from './TypePicker'
  * 认出来，利冲**边打边查**，类型/收费各一排 chip，最后只有一个出口：创建项目。
  * 两个导入入口收成输入框右侧的两个图标按钮（语义不变：文件 / OA 案号）。
  *
+ * ═══ 当事人不只能「从句子里认」 ═══
+ * 项目名里根本没写「甲诉乙」的时候（常法、专项、只记得公司名），旧版一个当事人都没有，
+ * 利冲也就无从查起。现在当事人区可以直接**手动添加**（搜客户库 / 查企业 / 新增档案），
+ * 并且和认出来的当事人**同住一张名册**：能改身份、能摘掉，每一个都走同一套利冲预查
+ * （立场规则见 `conflict-domain.conflictSideOfRole`，分批缓存见 `use-party-conflicts`）。
+ *
  * ═══ 为什么副作用全部走 props ═══
  * 这个目录先于后端落地：利冲检索、收费条款 AI 起草、企业检索、客户建档、创建项目
  * 都还没有真实端点。伪造一个本地实现比没有更糟（律师会以为查过了）。所以这一版只定义
@@ -47,7 +53,8 @@ import { TypePicker, type CaseType } from './TypePicker'
  * ═══ 三条不伪造的规则 ═══
  * 1. 没接 `onCheckConflicts` → 当事人 chip 不出现利冲徽标（不出「无冲突」这种没查过的断言）；
  * 2. 利冲没查成 → 徽标是灰的「没查成」，**绝不显示成绿色**；
- * 3. 没接 `onCreateClient` → 未建档当事人不出现 ＋（点了也建不出档案）。
+ * 3. 没接 `onCreateClient` → 未建档当事人不出现 ＋（点了也建不出档案）；
+ * 4. 没同时接 `onSearchPartyClients` 与 `onCreateClient` → 「添加当事人」整块不出现。
  */
 
 export interface NewProjectParty {
@@ -85,10 +92,16 @@ export interface NewProjectDialogProps {
   open: boolean
   onOpenChange: (v: boolean) => void
   onSubmit?: (p: NewProjectPayload) => Promise<void>
-  onCheckConflicts?: (names: string[], side: PartyRole) => Promise<ConflictResultLike>
+  /** `side` 是**利冲立场**（不是法律地位）：只有对方当事人单侧，其余算我方（见 `conflictSideOfRole`） */
+  onCheckConflicts?: (names: string[], side: ConflictSide) => Promise<ConflictResultLike>
   onDraftFeeClause?: (input: FeeClauseDraftInput) => Promise<FeeClauseResultLike>
   onSearchCompany?: (keyword: string) => Promise<CompanyHit[]>
   onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
+  /**
+   * 客户库检索（「添加当事人」用）。与 `onCreateClient` 两者都接上才出现添加入口：
+   * 只能搜不能建档、或只能建档不能搜，都会让律师点了以后无路可走。
+   */
+  onSearchPartyClients?: (keyword: string) => Promise<PartyClientHit[]>
   onImportFromFile?: () => void
   onImportFromOa?: () => void
   /** 演示自动预填（仅在 URL 显式带 ?demoAction=new-project 时注入） */
@@ -99,9 +112,6 @@ export interface NewProjectDialogProps {
    */
   prefillInstant?: boolean
 }
-
-/** 名字还在变的时候不发利冲请求；600ms 没有新输入才真正查一次 */
-const CONFLICT_DEBOUNCE_MS = 600
 
 /**
  * 从项目名里认**明确的**案型线索——认不出就返回 null，不猜。
@@ -162,6 +172,7 @@ export function NewProjectDialog({
   onDraftFeeClause,
   onSearchCompany,
   onCreateClient,
+  onSearchPartyClients,
   onImportFromFile,
   onImportFromOa,
   prefill,
@@ -208,98 +219,16 @@ export function NewProjectDialog({
     return slots
   }, [parsed])
 
-  // 每个当事人回查一次客户库：用来判「已建档 / 未建档」，也拿来填 payload 的 clientId
-  const clientLookups = useQueries({
-    queries: partySlots.map((slot) => ({
-      queryKey: ['name-suggest', 'client', slot.name],
-      queryFn: () => searchClientSuggestions(slot.name),
-      staleTime: 60_000,
-    })),
+  /* ── 当事人：名册（解析出的 + 手动加的）/ 客户库回查 / 利冲预查 / 三种添加方式 ── */
+  // 这一块是对话框里唯一连着四个副作用的地方（见 `use-new-project-parties` 头注释）：
+  // 名册、已建档回查、利冲分批、添加入口都收在那个 hook 里，对话框只负责编排面板。
+  const partyApi = useNewProjectParties({
+    parsedSlots: partySlots,
+    onCheckConflicts,
+    onSearchPartyClients,
+    onCreateClient,
   })
-
-  const [createdClientIds, setCreatedClientIds] = useState<Record<string, number>>({})
-
-  const parties = useMemo<ProjectPartyDraft[]>(
-    () =>
-      partySlots.map((slot, i) => {
-        const rows = clientLookups[i]?.data ?? []
-        // 只认完全同名：模糊命中的候选不自动绑定（「张伟」≠「张伟建材」）
-        const matched = rows.find((row) => row.label === slot.name)
-        return { name: slot.name, role: slot.role, clientId: createdClientIds[slot.name] ?? matched?.id ?? null }
-      }),
-    [partySlots, clientLookups, createdClientIds],
-  )
-
-  /* ── 利冲预查：防抖 600ms，结果按名缓存，不重查 ── */
-  const [conflicts, setConflicts] = useState<Record<string, ConflictLookup>>({})
-  const checkedRef = useRef<Record<string, true>>({})
-
-  // 依赖 partySlots（不是带 clientId 的 parties）：客户回查落地引起的重渲染不该重置防抖
-  /**
-   * 待查批次**按立场分组**：同一批只查一侧。
-   *
-   * 利冲结论是相对于「站哪一边」的——我方主体命中「本所代理过别人打他」才算冲突，
-   * 对方主体命中「他是本所客户」才算冲突。把两侧混在一批里，后端只能给一个口径，
-   * 结论必错一半。
-   */
-  const namesToCheck = useMemo(() => {
-    const bySide = new Map<PartyRole, string[]>()
-    for (const slot of partySlots) {
-      const name = slot.name.trim()
-      if (name.length < 2) continue
-      const arr = bySide.get(slot.role) ?? []
-      if (!arr.includes(name)) arr.push(name)
-      bySide.set(slot.role, arr)
-    }
-    return Array.from(bySide, ([side, names]) => ({ side, names }))
-  }, [partySlots])
-
-  const setLookup = useCallback((names: string[], lookup: ConflictLookup) => {
-    setConflicts((prev) => {
-      const next = { ...prev }
-      for (const n of names) next[n] = lookup
-      return next
-    })
-  }, [])
-
-  const runConflictCheck = useCallback(
-    async (list: string[], side: PartyRole) => {
-      if (!onCheckConflicts) return
-      setLookup(list, { loading: true, result: null, error: null })
-      try {
-        // 一次查一批：后端按批给一个合并结论，所以同批（同一立场）的 chip 共享同一份结果
-        const result = await onCheckConflicts(list, side)
-        setLookup(list, { loading: false, result, error: null })
-      } catch (e) {
-        setLookup(list, { loading: false, result: null, error: errMessage(e, '利冲预查没查成') })
-      }
-    },
-    [onCheckConflicts, setLookup],
-  )
-
-  useEffect(() => {
-    if (!onCheckConflicts) return
-    const groups = namesToCheck
-      .map((g) => ({ side: g.side, pending: g.names.filter((n) => !checkedRef.current[n]) }))
-      .filter((g) => g.pending.length > 0)
-    if (groups.length === 0) return
-    const timer = window.setTimeout(() => {
-      // 先打标记再发请求：期间名字再变也不会对同一批重复发起
-      for (const g of groups) {
-        for (const n of g.pending) checkedRef.current[n] = true
-        void runConflictCheck(g.pending, g.side)
-      }
-    }, CONFLICT_DEBOUNCE_MS)
-    return () => window.clearTimeout(timer)
-  }, [namesToCheck, onCheckConflicts, runConflictCheck])
-
-  const retryConflict = useCallback(
-    (partyName: string, side: PartyRole) => {
-      checkedRef.current[partyName] = true
-      void runConflictCheck([partyName], side)
-    },
-    [runConflictCheck],
-  )
+  const parties = partyApi.parties
 
   /* ── 提交 ── */
   const canSubmit = name.trim().length > 0 && !busy && onSubmit != null
@@ -328,8 +257,16 @@ export function NewProjectDialog({
     }
   }
 
-  const ourParty = parties.filter((p) => p.role === 'PRINCIPAL').map((p) => p.name).join('、')
-  const otherParty = parties.filter((p) => p.role === 'OPPOSING').map((p) => p.name).join('、')
+  // 收费条款里的「我方 / 对方」用**利冲同一套立场**（委托人 + 受益人都是我方），
+  // 否则同一份名册在当事人区算我方、在条款里算对方
+  const ourParty = parties
+    .filter((p) => conflictSideOfRole(p.role) === 'PRINCIPAL')
+    .map((p) => p.name)
+    .join('、')
+  const otherParty = parties
+    .filter((p) => conflictSideOfRole(p.role) === 'OPPOSING')
+    .map((p) => p.name)
+    .join('、')
 
   // 项目名里已经有整句内容（演示预填，或上次打开留下的输入）时不抢焦点，理由见上方
   // focusDialogRatherThanName：空输入框照旧自动聚焦，打了字才开始查候选
@@ -337,13 +274,15 @@ export function NewProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
+      {/* 当事人能加多行，这块表单只增不减：矮屏（笔记本 800px）下必须能滚，
+          否则「创建项目」被顶到视口外——那是唯一出口，不能被撑没 */}
       <DialogContent
-        className="sm:max-w-[620px]"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[620px]"
         onOpenAutoFocus={nameHasText ? focusDialogRatherThanName : undefined}
       >
         <DialogHeader>
           <DialogTitle>新建项目</DialogTitle>
-          <DialogDescription>当事人和案由从这个句子里认出来，利冲当场给结论。</DialogDescription>
+          <DialogDescription>当事人和案由从这个句子里认出来（也可以直接添加），利冲当场给结论。</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-4 pt-1">
@@ -391,13 +330,35 @@ export function NewProjectDialog({
           <PartyChips
             parties={parties}
             cause={parsed.cause}
-            conflicts={conflicts}
+            conflicts={partyApi.conflicts}
             onSearchCompany={onSearchCompany}
             onCreateClient={onCreateClient}
-            onClientCreated={(created) =>
-              setCreatedClientIds((prev) => ({ ...prev, [created.partyName]: created.id }))
+            onClientCreated={partyApi.markClientCreated}
+            onRetryConflict={partyApi.retryConflict}
+            onRoleChange={partyApi.changeRole}
+            onRemove={partyApi.removeParty}
+            addSlot={
+              partyApi.canAdd ? (
+                <PartyPicker
+                  excludeIds={
+                    new Set(
+                      parties
+                        .map((p) => p.clientId)
+                        .filter((id): id is number => id != null),
+                    )
+                  }
+                  placeholder="添加当事人：搜客户库，或建新档案…"
+                  searchClients={partyApi.searchPartyClients}
+                  onPick={partyApi.addExisting}
+                  onAddFromCompany={(input) => {
+                    void partyApi.addFromCompany(input)
+                  }}
+                  onCreateManual={(input) => {
+                    void partyApi.addManual(input)
+                  }}
+                />
+              ) : null
             }
-            onRetryConflict={retryConflict}
           />
 
           <div className="flex flex-col gap-1.5">
@@ -424,6 +385,8 @@ export function NewProjectDialog({
             context={{ caseType: activeCaseType, ourParty, otherParty, cause: parsed.cause }}
           />
 
+          {/* 建档失败（法人缺法代、信用代码撞号…）：就地说明，不把已经填好的表单关掉 */}
+          {partyApi.error && <p className="text-[11.5px] leading-[1.6] text-status-yellow">{partyApi.error}</p>}
           {submitError && <p className="text-[11.5px] leading-[1.6] text-status-yellow">{submitError}</p>}
         </div>
 
@@ -438,6 +401,16 @@ export function NewProjectDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      {/*
+        利冲没查成且原因是 OA 登录态失效时自己弹出来（见 `use-party-conflicts`）。
+        「没查成」若没有下一步，律师只能跳过利冲去立项——那正好是这套预查要防的事。
+      */}
+      <OaLoginDialog
+        open={partyApi.oaLogin != null}
+        onClose={partyApi.dismissOaLogin}
+        onSuccess={partyApi.retryAfterOaLogin}
+      />
     </Dialog>
   )
 }

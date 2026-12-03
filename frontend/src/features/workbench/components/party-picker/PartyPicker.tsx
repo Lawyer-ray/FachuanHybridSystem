@@ -10,7 +10,8 @@ import { CompanyLookupPanel } from './CompanyLookupPanel'
 import { NewPartyDialog, type PartyClientType } from './NewPartyDialog'
 
 /**
- * 「添加当事人」的两条入口（项目编辑页专用）：
+ * 「添加当事人」的两条入口（项目编辑页与新建项目对话框**共用**，所以放在 components 层，
+ * 不让其中一个子域去 import 另一个子域的内部文件）：
  *
  * | 要加的人 | 走哪条 |
  * |---|---|
@@ -33,6 +34,7 @@ export function PartyPicker({
   excludeIds,
   disabled,
   placeholder = '搜索已有客户',
+  searchClients,
   onPick,
   onAddFromCompany,
   onCreateManual,
@@ -42,6 +44,11 @@ export function PartyPicker({
   disabled?: boolean
   /** 输入框占位 */
   placeholder?: string
+  /**
+   * 客户库检索。默认用本域接口层（`api/party.ts`）；新建项目对话框注入自己的那份，
+   * 这样弹窗的 dom 测试不必 mock 整个 `../../api` barrel。
+   */
+  searchClients?: (keyword: string, signal?: AbortSignal) => Promise<PartyClientHit[]>
   onPick: (hit: PartyClientHit, role: string) => void
   onAddFromCompany: (input: {
     prefill: ClientPrefill
@@ -67,9 +74,11 @@ export function PartyPicker({
   const wrapRef = useRef<HTMLDivElement>(null)
   const listId = useId()
 
+  const search = searchClients ?? searchPartyClients
+
   const { keyword, setKeyword, data: hits = [], isSearching } = useTypeaheadSearch<PartyClientHit[]>({
     queryKey: (kw) => ['wb-party-search', kw],
-    queryFn: ({ keyword: kw, signal }) => searchPartyClients(kw, signal),
+    queryFn: ({ keyword: kw, signal }) => search(kw, signal),
   })
   const kw = keyword.trim()
   const expanded = open && kw !== ''

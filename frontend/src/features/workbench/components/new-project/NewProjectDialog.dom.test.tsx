@@ -7,7 +7,9 @@
  * 2. 类型 chip 点一下就换选中态（并且这是**手选**，之后不被名称推断覆盖）；
  * 3. 只有风险模式才展开「收费条款」textarea（固定收费不展开）；
  * 4. 当事人为空、金额为空也能提交（不许因为「没填完」把创建按钮锁住）；
- * 5. 利冲预查防抖 600ms、按名缓存——打一行字只查一次，之后不再重查。
+ * 5. 利冲预查防抖 600ms、按名缓存——打一行字只查一次，之后不再重查；
+ * 6. 当事人不只能从句子里认：客户库加进来就进名册、按**立场**（不是法律地位）查利冲，
+ *    改身份要按新立场重查（旧立场的结论不复用），移除后不再提交、也不自动爬回来。
  *
  * 副作用全部是注入的 props，所以这里断言的也是「对话框有没有按契约调用注入方」，
  * 不发任何真实请求。案由词库与客户检索是既有接口，mock 掉。
@@ -22,12 +24,19 @@ const api = vi.hoisted(() => ({
   searchCauseSuggestions: vi.fn(),
   onSubmit: vi.fn(),
   onCheckConflicts: vi.fn(),
+  onSearchPartyClients: vi.fn(),
 }))
 
 vi.mock('../../api/project-name', () => ({
   listCauseDictionary: api.listCauseDictionary,
   searchClientSuggestions: api.searchClientSuggestions,
   searchCauseSuggestions: api.searchCauseSuggestions,
+}))
+
+// OA 扫码窗在「登录态失效」时会自己弹出来：这里只验它弹得出来，不真拉后端浏览器
+vi.mock('../../api/conflict', () => ({
+  startOaLogin: vi.fn().mockResolvedValue({ state: 'running', message: '正在打开登录窗口…', updated_at: 0 }),
+  getOaLoginStatus: vi.fn().mockResolvedValue({ state: 'running', message: '正在打开登录窗口…', updated_at: 0 }),
 }))
 
 import { NewProjectDialog } from './NewProjectDialog'
@@ -53,6 +62,7 @@ beforeEach(() => {
   api.listCauseDictionary.mockResolvedValue(['买卖合同纠纷'])
   api.searchClientSuggestions.mockResolvedValue([])
   api.searchCauseSuggestions.mockResolvedValue([])
+  api.onSearchPartyClients.mockResolvedValue([])
   api.onSubmit.mockResolvedValue(undefined)
   api.onCheckConflicts.mockResolvedValue({
     verdict: 'none',
@@ -221,6 +231,23 @@ describe('NewProjectDialog', () => {
     expect(screen.getByText(/没查成：该律师尚未登录律所 OA/)).toBeTruthy()
   })
 
+  it('利冲因 OA 登录态失效没查成 → 自动弹扫码登录窗（否则律师只能跳过利冲去立项）', async () => {
+    api.onCheckConflicts.mockResolvedValue({
+      verdict: 'unknown',
+      advice: '',
+      total: 0,
+      hits: [],
+      degraded_reason: 'JTN_OA_COOKIE_MISSING: OA 登录态已失效',
+    })
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onCheckConflicts={api.onCheckConflicts} />)
+
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: NAME } })
+
+    expect(await screen.findByText('登录律所 OA', {}, { timeout: 3000 })).toBeTruthy()
+    // 徽标仍必须说「没查成」，不能因为弹了登录窗就变成「无冲突」
+    expect(screen.queryByText('无冲突')).toBeNull()
+  })
+
   it('手选过类型后，改项目名不再被自动推断覆盖', () => {
     wrap(<NewProjectDialog open onOpenChange={vi.fn()} />)
 
@@ -233,6 +260,84 @@ describe('NewProjectDialog', () => {
 
     expect(screen.getByRole('button', { name: '刑事' }).getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: '劳动仲裁' }).getAttribute('aria-pressed')).toBe('false')
+  })
+})
+
+describe('当事人不只能从句子里认', () => {
+  it('没同时接客户库检索与建档 → 不出添加入口（不伪造能力）', () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onCreateClient={vi.fn()} />)
+    expect(screen.queryByLabelText('搜索当事人')).toBeNull()
+  })
+
+  it('从客户库加当事人 → 进名册、按我方立场查利冲、提交时带上 clientId', async () => {
+    api.onSearchPartyClients.mockResolvedValue([{ id: 31, name: '某丙建设有限公司', is_our_client: true }])
+    wrap(
+      <NewProjectDialog
+        open
+        onOpenChange={vi.fn()}
+        onSubmit={api.onSubmit}
+        onCreateClient={vi.fn()}
+        onSearchPartyClients={api.onSearchPartyClients}
+        onCheckConflicts={api.onCheckConflicts}
+      />,
+    )
+
+    // 项目名里没有任何当事人（不是「甲诉乙」句式），当事人完全靠手动加
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '某公司常法顾问项目' } })
+    fireEvent.change(screen.getByLabelText('搜索当事人'), { target: { value: '丙建设' } })
+    fireEvent.click(await screen.findByRole('option', { name: /某丙建设有限公司/ }))
+
+    expect(await screen.findByLabelText('移除当事人 某丙建设有限公司')).toBeTruthy()
+    // 添加入口的默认身份是委托人 → 利冲口径属于我方一侧
+    await waitFor(
+      () => expect(api.onCheckConflicts).toHaveBeenCalledWith(['某丙建设有限公司'], 'PRINCIPAL'),
+      { timeout: 3000 },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const [payload] = api.onSubmit.mock.calls[0] ?? []
+    expect(payload?.parties).toEqual([{ name: '某丙建设有限公司', clientId: 31, role: 'PRINCIPAL' }])
+  })
+
+  it('改身份后按新立场重查利冲（旧立场的结论不复用）', async () => {
+    vi.useFakeTimers()
+    try {
+      wrap(<NewProjectDialog open onOpenChange={vi.fn()} onCheckConflicts={api.onCheckConflicts} />)
+
+      fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: NAME } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600)
+      })
+      expect(api.onCheckConflicts).toHaveBeenCalledTimes(2)
+
+      // 「乙实业」原本是对方一侧；改成委托人后，同一名字的结论完全不同，必须重查
+      fireEvent.change(screen.getByLabelText('乙实业 的身份'), { target: { value: 'PRINCIPAL' } })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600)
+      })
+
+      const calls = api.onCheckConflicts.mock.calls as unknown as [string[], string][]
+      expect(calls.some(([names, side]) => side === 'PRINCIPAL' && names.includes('乙实业'))).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('移除当事人后不再提交它，项目名里还写着也不自动爬回来', async () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: NAME } })
+    fireEvent.click(await screen.findByLabelText('移除当事人 乙实业'))
+    expect(screen.queryByLabelText('移除当事人 乙实业')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const [payload] = api.onSubmit.mock.calls[0] ?? []
+    expect(payload?.parties.map((p: { name: string }) => p.name)).toEqual(['甲商贸'])
   })
 })
 
