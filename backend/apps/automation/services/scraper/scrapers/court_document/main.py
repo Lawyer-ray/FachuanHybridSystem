@@ -53,20 +53,26 @@ def _probe_platform_via_http(url: str) -> str | None:  # pragma: no cover
             resp.raise_for_status()
             final_url = str(resp.url).lower()
             content_lower = resp.text.lower()
+            # 只把 URL 拆成 host / path 再判：对整串做 `"x.com" in url` 属于
+            # 「不完整 URL 子串消毒」（CodeQL py/incomplete-url-substring-sanitization），
+            # 既能被 `?u=sifayun.com` 这类查询串骗过，也是本仓 Alerts gate 的硬门之一。
+            parsed_final = urlparse(final_url)
+            final_host = (parsed_final.hostname or "").lower()
+            final_path = parsed_final.path.lower()
     except (httpx.HTTPError, OSError, ValueError) as exc:
         logger.warning("HTTP 平台探针失败（交给浏览器结构探测兜底）: url=%s, 错误=%s", url, exc)
         return None
 
     # 简易送达：内嵌 sifayun 页面（域名出现在最终 URL 或 HTML 里）
-    if "sifayun.com" in final_url or "sifayun.com" in content_lower:
+    if final_host == "sifayun.com" or final_host.endswith(".sifayun.com") or "sifayun.com" in content_lower:
         logger.info("HTTP 探针命中简易送达特征（sifayun）: %s", final_url)
         return "jysd"
     # 道律「司法送达网」平台：/sfsddz 账号入口 或 /hb/msg= 短信入口
-    if "/hb/msg=" in final_url or "/sfsddz" in final_url:
+    if final_path.startswith("/hb/msg=") or final_path.startswith("/sfsddz"):
         logger.info("HTTP 探针命中道律司法送达网特征: %s", final_url)
         return "daolv"
     # 人民法院在线服务网：wssd 路由 或 getwslistbysdbhnew 接口名
-    if "/pagesajkj/app/wssd/index" in final_url or "getwslistbysdbhnew" in content_lower:
+    if final_path.startswith("/pagesajkj/app/wssd/index") or "getwslistbysdbhnew" in content_lower:
         logger.info("HTTP 探针命中人民法院在线服务网特征: %s", final_url)
         return "zxfw"
     # 司法送达网：验证码方法名与文书列表方法名同时出现
@@ -405,7 +411,9 @@ def _create_daolv_scraper_class(host: str) -> type[BaseCourtDocumentScraper]:  #
     # run() 方法：仅支持 /sfsddz 账号模式
     def _run(self_inner: Any) -> dict[str, Any]:
         url = self_inner.task.url
-        if f"{host}/sfsddz" in url:
+        task_url = urlparse(str(url).lower())
+        # 同一条纪律：不拿 `f"{host}/sfsddz" in url` 判平台入口（可被查询串/路径前缀骗过）
+        if (task_url.hostname or "").lower() == host and task_url.path.lower().startswith("/sfsddz"):
             result: dict[str, Any] = self_inner._run_account_mode(source_domain=host)
             return result
         raise CourtDocumentDownloadError(
