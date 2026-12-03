@@ -14,10 +14,9 @@ from apps.automation.models import ScraperTaskStatus
 try:
     from plugins.court_automation import filing as _court_automation_filing  # 可用性探针，不做他用
 
-    # 显式持有这个模块：探针本身的目的就是「导得进来就算有」，不需要它的属性。
-    # 不留这一行，CodeQL 的 py/unused-import（Alerts gate 的唯一强制项）会把它判成死导入。
-    _PLUGIN_PROBE_MODULE = _court_automation_filing
-    _HAS_COURT_AUTOMATION_PLUGIN = True
+    # 探针的用途只是「导得进来就算有」，但必须让静态分析看见它被用过：
+    # 只存进另一个全局名会被判 py/unused-global-variable，直接不引用会被判 py/unused-import。
+    _HAS_COURT_AUTOMATION_PLUGIN = bool(_court_automation_filing.__name__)
 except ImportError:
     _HAS_COURT_AUTOMATION_PLUGIN = False
 

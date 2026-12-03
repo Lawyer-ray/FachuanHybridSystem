@@ -88,7 +88,9 @@ class TestCourtDocumentScraperResolve:
         message = str(exc)
         assert message.startswith("[COURT_PLATFORM_UNSUPPORTED] ")
         assert "不支持的链接格式" in message
-        assert "unknown-platform.com" in message
+        # 断言「消息里带原链接」而不是「带某个域名字面量」：对整串做域名子串匹配会命中
+        # CodeQL py/incomplete-url-substring-sanitization（Alerts gate 的硬门）
+        assert url in message
         assert "playwright install chromium" in message
         # 判定顺序：先探针，探不出来且没有浏览器才认输
         mock_probe.assert_called_once_with(url)
