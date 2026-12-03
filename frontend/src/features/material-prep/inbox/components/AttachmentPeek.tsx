@@ -1,8 +1,7 @@
 import { ChevronDown, Paperclip } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
-import { formatBytes } from '@/lib/format'
-import { attachmentDisplayName, attachmentPagesLabel } from '../domain'
+import { attachmentDisplayName, attachmentMetaLabel } from '../domain'
 import { useAttachmentThumbnail } from '../hooks/use-attachment-thumbnail'
 import type { InboxAttachment } from '../types'
 
@@ -102,7 +101,7 @@ export function AttachmentStrip({
                 {attachmentDisplayName(att)}
               </span>
               <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                {attachmentPagesLabel(att) || formatBytes(att.size)}
+                {attachmentMetaLabel(att)}
               </span>
             </span>
           </button>

@@ -644,15 +644,15 @@ def _serve_attachment(msg: InboxMessage, part_index: int, *, inline: bool) -> Fi
     inline 仅对白名单 Content-Type（PDF / 常见位图图片）生效，其余（含邮件
     自报的 text/html、image/svg+xml）一律 ``application/octet-stream`` + 附件下载，
     防止外部邮件以附件形式注入同源可执行脚本。
-    """
-    from apps.message_hub.services import get_fetcher
 
-    fetcher = get_fetcher(msg.source.source_type)
-    content, filename, content_type = fetcher.download_attachment(
-        msg.source,
-        msg.message_id,
-        part_index,
-    )
+    取字节的失败由 ``attachment_fetch_service.load_attachment`` 翻成可读业务异常
+    （404 附件已不在 / 503 来源暂时取不到）——**这里不写 try/except**：API 层只装配
+    响应，异常翻译属于服务层（四层架构），而且漏到全局兜底就是那句无信息的
+    「系统错误,请稍后重试」（2026-12-03 一张网附件预览 500 事故）。
+    """
+    from apps.message_hub.services.attachment_fetch_service import load_attachment
+
+    content, filename, content_type = load_attachment(msg, part_index)
     download_filename = _resolve_download_filename(msg, part_index, filename)
     disposition = "inline" if inline else "attachment"
     if inline and str(content_type or "").split(";")[0].strip().lower() not in _INLINE_SAFE_CONTENT_TYPES:

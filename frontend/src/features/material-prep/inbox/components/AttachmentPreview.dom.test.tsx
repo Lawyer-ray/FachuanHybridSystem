@@ -154,3 +154,33 @@ describe('AttachmentPreview：下载', () => {
     expect(document.querySelectorAll('a[href*="/attachments/"]')).toHaveLength(0)
   })
 })
+
+describe('AttachmentPreview：体积未知', () => {
+  it('size=0 的附件写「大小未知」，不写会让人以为文件空了的 0B', async () => {
+    // 一张网 / IMAP 来源的附件在第一次预览/下载前 size 就是 0（字节还没落盘）
+    renderPreview([att(0, '交纳诉讼费用通知书.pdf', { size: 0 })])
+    await screen.findByText('1 / 3')
+    expect(screen.getAllByText(/大小未知/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/^0B$/)).toBeNull()
+  })
+})
+
+describe('AttachmentPreview：取字节失败', () => {
+  it('显示后端给的可读文案，并给「重试」把字节重新取一遍', async () => {
+    const toastError = '附件暂时取不到：连接法院/邮件服务器失败，请稍后重试'
+    bytesMock.fetchAttachmentBytes.mockRejectedValueOnce(
+      Object.assign(new Error('Request failed'), { data: { message: toastError } }),
+    )
+
+    renderPreview([att(0, '起诉状.pdf')])
+
+    expect(await screen.findByText(toastError)).toBeTruthy()
+    expect(bytesMock.fetchAttachmentBytes).toHaveBeenCalledTimes(1)
+
+    // 重试：失败是临时的（OSS 抖一下 / 代理没起），不该逼用户关弹窗再点开
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await waitFor(() => expect(bytesMock.fetchAttachmentBytes).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(pdfMock.renderPdfPage).toHaveBeenCalled())
+    expect(screen.queryByText(toastError)).toBeNull()
+  })
+})

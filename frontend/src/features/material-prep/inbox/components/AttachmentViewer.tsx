@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Loader2, RefreshCw } from 'lucide-react'
 
 import { loadPdfDocument, renderPdfPage } from '@/lib/pdf'
 import { errMessage } from '@/lib/errors'
@@ -58,6 +58,9 @@ export function AttachmentViewer({
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [loading, setLoading] = useState(kind !== 'other')
   const [error, setError] = useState<string | null>(null)
+  // 重试计数：取字节失败多是**临时**的（法院 OSS 抖一下、代理没起），只给一句
+  // 错误文案等于让用户关掉弹窗再点开一次。计数进 effect 依赖即可重跑取字节。
+  const [attempt, setAttempt] = useState(0)
 
   // 取字节 → 按类型转为 pdf.js 文档或图片 object URL
   useEffect(() => {
@@ -75,6 +78,8 @@ export function AttachmentViewer({
     setError(null)
     setDoc(null)
     setImageUrl(null)
+    // 重试时 reset 掉父级记的页数，否则「共 N 页」会停在上一份/上一轮的数字上
+    onDocLoaded?.(0)
 
     fetchAttachmentBytes(messageId, partIndex)
       .then(async (bytes) => {
@@ -105,7 +110,7 @@ export function AttachmentViewer({
     // onDocLoaded 故意不进依赖：父级每次渲染都可能传新函数，进依赖会把整份
     // PDF 重新加载一遍（这是本仓库踩过的「effect 依赖写成内联函数」类问题）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messageId, partIndex, kind, attachment.content_type])
+  }, [messageId, partIndex, kind, attachment.content_type, attempt])
 
   // 页码 / 缩放变化 → 重画当前页（重新挂 canvas，不重建文档）
   useEffect(() => {
@@ -142,8 +147,16 @@ export function AttachmentViewer({
   return (
     <div className="relative h-full w-full overflow-auto bg-secondary/40 p-3">
       {error && (
-        <div className="flex h-full items-center justify-center px-6 text-center">
-          <p className="text-[12.5px] text-status-red">{error}</p>
+        <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+          <p className="max-w-[360px] text-[12.5px] leading-relaxed text-status-red">{error}</p>
+          <button
+            type="button"
+            onClick={() => setAttempt((n) => n + 1)}
+            className="flex h-7 items-center gap-1.5 rounded-[7px] border border-border px-2.5 text-[12px] text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+            重试
+          </button>
         </div>
       )}
       {!error && loading && (

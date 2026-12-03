@@ -5,9 +5,8 @@ import { useQuery } from '@tanstack/react-query'
 
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { errMessage } from '@/lib/errors'
-import { formatBytes } from '@/lib/format'
 import { getInboxMessage } from '../api'
-import { attachmentDisplayName, attachmentPagesLabel } from '../domain'
+import { attachmentDisplayName, attachmentMetaLabel } from '../domain'
 import { useArchiveMessage, useConvertToPack, useFileToCase, useSubmitToSms } from '../hooks/use-inbox'
 import { useAttachmentOpener } from '../hooks/use-attachment-opener'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
@@ -245,7 +244,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                 >
                   <span className="block truncate text-[12px]">{attachmentDisplayName(att)}</span>
                   <span className="block text-[10.5px] text-muted-foreground">
-                    {attachmentPagesLabel(att) || formatBytes(att.size)}
+                    {attachmentMetaLabel(att)}
                   </span>
                 </button>
                 <button
