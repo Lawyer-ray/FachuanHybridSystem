@@ -410,7 +410,10 @@ def _create_daolv_scraper_class(host: str) -> type[BaseCourtDocumentScraper]:  #
             return result
         raise CourtDocumentDownloadError(
             "COURT_PLATFORM_UNSUPPORTED",
-            f"不支持的道律平台链接: {url}（host={host}）：道律动态适配子类只支持 /sfsddz 账号入口，",  # privacy-allow
+            # 两截是**同一个 detail**，必须隐式拼成一个参数：中间那个逗号会把第二截
+            # 变成第三个位置参数，而 `__init__(code, detail, *, retriable, ...)` 不收它
+            # —— 真触发这条路径时抛的是 TypeError，把「平台不支持」变成「下载崩了」。
+            f"不支持的道律平台链接: {url}（host={host}）：道律动态适配子类只支持 /sfsddz 账号入口，"  # privacy-allow：第三方平台产品名，非当事人信息
             "短信入口 /hb/msg= 走不了这一层。",
             retriable=False,
             degradable=False,

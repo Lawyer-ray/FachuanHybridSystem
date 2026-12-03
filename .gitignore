@@ -68,6 +68,11 @@ backend/apiSystem/media/
 backend/apiSystem/media_demo/
 backend/apiSystem/media_match_demo/
 backend/apiSystem/htmlcov/
+# 归档产物文件夹（`generate_archive_folder()` 的 1-封面 / 2-登记表 / 3-目录 / 4-案卷材料 / 5-Final）。
+# 默认落在上面那三个已被忽略的 media_* 根下；这条兜住「MEDIA_ROOT 换到仓内其它目录 /
+# 合同绑定了仓内文件夹」的情形——`*.docx` 虽然全局忽略，但 `*.pdf` 不是，漏进来就是大二进制。
+# 仓内没有任何被追踪的「归档文件夹」路径，所以按名字整目录忽略不会误伤模板或夹具。
+**/归档文件夹/
 # Environment
 .env
 .env.local

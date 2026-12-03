@@ -13,7 +13,7 @@ from typing import Any
 from apps.contracts.models import Contract
 
 from . import document_generator as doc_gen
-from . import download_handler, folder_builder, pdf_utils, template_finder
+from . import download_handler, folder_builder, pdf_utils, products, template_finder
 
 
 class ArchiveGenerationService:
@@ -63,6 +63,10 @@ class ArchiveGenerationService:
     def resolve_latest_final_archive_file(self, contract: Contract) -> Path | None:
         """解析归档文件夹中最新的 "5-Final案卷材料" 本地路径（无则 None）。"""
         return folder_builder.resolve_latest_final_archive_file(contract)
+
+    def list_archive_products(self, contract: Contract) -> dict[str, Any]:
+        """列出归档文件夹里**已经生成**的产物（只读盘，不触发生成）。"""
+        return products.list_archive_products(contract)
 
     async def agenerate_archive_folder(self, contract: Contract) -> dict[str, Any]:
         """异步版归档文件夹生成（CPU 密集，卸载到线程池）。"""

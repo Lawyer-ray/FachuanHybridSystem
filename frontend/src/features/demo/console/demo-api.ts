@@ -134,6 +134,40 @@ export function isDemoContextReady(ctx: DemoContext | null): ctx is DemoContext 
   return !placeholder
 }
 
+export interface DemoResetResult {
+  db_name: string
+  pack_message_id: number
+  reset_draft: boolean
+  purged_uploads: number
+  purged_files: number
+  /** 彩排真提交攒下的法院短信（行 / 落盘文书 / 它建的案件日志） */
+  purged_sms: number
+  purged_sms_files: number
+  purged_case_logs: number
+  /** 基线短信被修回的字段名（空数组 = 本来就是最佳状态） */
+  baseline_sms_repaired: string[]
+}
+
+/**
+ * 把演示**起跑线**复位（幂等、毫秒级；开场页进入演示、胶囊 ↻、第一幕开演前各调一次）。
+ *
+ * 三件事：种子包的 `draft_state` 清回空占位（前端 `isEmptyDraft()` 的唯一判据，
+ * 否则第二场开场就是"已经切完了"）+ 清掉彩排真上传攒的一次性材料包 +
+ * **清掉彩排真提交攒的法院短信**（连同它建出的「收到法院短信：…」案件日志与落盘文书），
+ * 并把**基线短信**修回「最佳状态」（案号 / 正文 / 当事人 / 类型 / 通知结果）。
+ * seed 铺的基线一行不动（认幂等键不认正文，见 `demo_litigation_service.reset_show_state`）。
+ * 刻意**不碰 `pdf_splitting` 任务表**：「自动分段」靠它命中复用、秒出结果。
+ *
+ * 失败一律吞掉：复位失败最多是开场画面变脏（还能演），不能因此卡住「进入演示」/「↺」。
+ */
+export async function resetDemoShowState(): Promise<DemoResetResult | null> {
+  try {
+    return await demoApi.post('demo/litigation/reset').json<DemoResetResult>()
+  } catch {
+    return null
+  }
+}
+
 export async function runDemoActionWithFallback(
   action: DemoRunAction,
   timeoutMs = RUN_TIMEOUT_MS,

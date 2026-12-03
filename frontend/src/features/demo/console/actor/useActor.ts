@@ -5,22 +5,38 @@
  *
  * 1. **按了必进下一幕**：不管当前在跑、在暂停、还是刚被你手动点乱，`next()` 都先作废
  *    当前这一轮（令牌失效），再从头播下一幕。不做「继续 / 重播」的歧义选择。
- * 2. **真鼠标随时接管**：监听 `pointermove`（位移 > 40px）与 `pointerdown` → 就地暂停，
- *    胶囊显示「已暂停·你接管」。脚本自己的点击走 `element.click()`，**不会触发
- *    pointerdown**，所以不会被自己误判成「用户动了」。
- * 3. **找不到目标只跳过、不卡死**：页面结构会变，某一拍找不到元素就记一条 note 继续下一拍。
+ * 2. **鼠标默认不接管**（2026-12-05 起）：现场误触一下鼠标，一幕就停在中途；而「已暂停」
+ *    之后按 ▶ 是**往下翻一幕**（不是续播），等于误触一下就废掉这一幕。所以默认**不听**
+ *    `pointermove` / `pointerdown`（开关：下面的 `MOUSE_TAKEOVER`）。脚本自己的点击走
+ *    `element.click()`，本来就不会触发 pointerdown。
+ * 3. **找不到目标只跳过、不卡死**：页面结构会变，某一拍找不到元素就打一条 `console.warn`
+ *    （拍注另进 `window.__demoCues` 审计数组）然后继续下一拍。
  *    演示宁可少演一下，也不能停在半路等人按 F5。
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
-import { getAccessToken } from '@/lib/token'
-
-import { fetchDemoContext, runDemoActionWithFallback } from '../demo-api'
-import { DEMO_ACT_GOTO_EVENT, DEMO_ACT_NEXT_EVENT } from '../demo-mode'
+import { fetchDemoContext, resetDemoShowState, runDemoActionWithFallback } from '../demo-api'
+import { DEMO_ACT_NEXT_EVENT, DEMO_ACT_PLAY_EVENT, startTimerIfIdle } from '../demo-mode'
 import { ACTS } from './acts'
-import { centerOf, clickElement, pressKey, waitForMedia, waitForSettled, waitForTarget, sleep, typeInto } from './dom'
+import { cardForAct } from './cards'
+import { returnToOpening } from './return-to-opening'
+import { useActCard } from './use-act-card'
+import { useBootAct } from './use-boot-act'
+import { useMouseTakeover } from './use-mouse-takeover'
+import { uploadDemoPdf } from './upload-demo-pdf'
+import {
+  centerOf,
+  clickElement,
+  closeOpenDialogs,
+  pressKey,
+  sleep,
+  typeInto,
+  waitForMedia,
+  waitForSettled,
+  waitForTarget,
+} from './dom'
 import type { Act, ActRouteIds, ActorCursorState, Cue } from './types'
 
 export type ActorPhase = 'idle' | 'running' | 'paused' | 'done'
@@ -34,9 +50,6 @@ export interface DragGhost {
 const CURSOR_POS_KEY = 'fachuan.demo.actor.cursorPos'
 const CURSOR_HIDDEN_KEY = 'fachuan.demo.actor.cursorHidden'
 const SPEED_KEY = 'fachuan.demo.actor.speed'
-/** 真鼠标位移超过这个距离就认为「人要接手了」（触控板抖动远小于它） */
-const INTERRUPT_PX = 40
-
 function readStorage(key: string, fallback: string): string {
   try {
     return window.localStorage.getItem(key) ?? fallback
@@ -53,48 +66,10 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-/**
- * 把一份演示 PDF **真上传**成材料包，返回新包 id。
- *
- * 为什么走 `fetch` 而不是复用 `inboxApi`：actor 属于 demo feature，跨 feature 引
- * `features/material-prep/api` 会踩仓库「禁止跨 feature 深路径 import」的红线；
- * 这里只借共享的 `getAccessToken()`，URL 与字段名照抄 `inbox-packs.ts`（`messages/upload` + `files`）。
- *
- * 失败返回 null：演示里宁可少演一次上传，也不能把整幕卡死。
- */
-async function uploadDemoPdf(
-  fileUrl: string,
-  filename: string,
-  subject: string | undefined,
-  alive: () => boolean,
-): Promise<number | null> {
-  try {
-    const res = await fetch(fileUrl)
-    if (!res.ok) return null
-    const blob = await res.blob()
-    if (!alive()) return null
-    const form = new FormData()
-    form.append('files', new File([blob], filename, { type: 'application/pdf' }))
-    if (subject) form.append('subject', subject)
-    const token = getAccessToken()
-    const created = await fetch('/api/v1/inbox/messages/upload', {
-      method: 'POST',
-      body: form,
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    })
-    if (!created.ok) return null
-    const data = (await created.json()) as { id?: number; data?: { id?: number } }
-    return data.id ?? data.data?.id ?? null
-  } catch {
-    return null
-  }
-}
-
 export function useActor() {
   const navigate = useNavigate()
   const [actIdx, setActIdx] = useState(-1)
   const [phase, setPhase] = useState<ActorPhase>('idle')
-  const [note, setNote] = useState('')
   const [speed, setSpeedState] = useState(() => Number(readStorage(SPEED_KEY, '1')) || 1)
   const [cursorHidden, setCursorHidden] = useState(() => readStorage(CURSOR_HIDDEN_KEY, '0') === '1')
   const [ghost, setGhost] = useState<DragGhost>({ label: '', active: false })
@@ -103,9 +78,23 @@ export function useActor() {
     y: Number(readStorage(CURSOR_POS_KEY, '1200,600').split(',')[1]) || 600,
     pulse: 0,
   }))
+  /** 幕前过场卡（状态 + 闸门都在这个 hook 里，见 `use-act-card.ts`） */
+  const {
+    card: actCard,
+    cardRef: actCardRef,
+    dismiss: dismissActCard,
+    show: showActCard,
+  } = useActCard()
 
   /** 令牌：每次 next() 自增；所有 await 之后都要 `alive()` 校验，过期就整段作废 */
   const tokenRef = useRef(0)
+  /**
+   * 光标所在的这一幕是否已经演过。
+   * - 按 ▶ = **播当前页**：没演过就演它；演过了再按才往下走一幕；
+   * - 重来（`↺`）把它清回 -1——
+   *   "你点名了哪一页，▶ 就演那一页"，不靠隐形的计数器猜。
+   */
+  const lastPlayedRef = useRef(-1)
   const speedRef = useRef(speed)
   // 写入放 effect：render 期改 ref 会让「同一帧渲染两次」这类未来优化出现读旧值的坑
   useEffect(() => {
@@ -117,36 +106,9 @@ export function useActor() {
   const pause = useCallback(() => {
     tokenRef.current += 1
     setPhase('paused')
-    setNote('已暂停 · 你接管')
   }, [])
 
-  // 真鼠标接管：位移 / 按下即为「人来了」
-  useEffect(() => {
-    let last: { x: number; y: number } | null = null
-    const onMove = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return
-      if (!last) {
-        last = { x: e.clientX, y: e.clientY }
-        return
-      }
-      const dist = Math.hypot(e.clientX - last.x, e.clientY - last.y)
-      if (dist >= INTERRUPT_PX && tokenRef.current !== 0) {
-        last = { x: e.clientX, y: e.clientY }
-        pause()
-      } else {
-        last = { x: e.clientX, y: e.clientY }
-      }
-    }
-    const onDown = () => {
-      if (tokenRef.current !== 0) pause()
-    }
-    window.addEventListener('pointermove', onMove, { passive: true })
-    window.addEventListener('pointerdown', onDown, { passive: true })
-    return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerdown', onDown)
-    }
-  }, [pause])
+  useMouseTakeover({ onTakeover: pause, suspended: actCardRef })
 
   const moveCursorTo = useCallback((x: number, y: number) => {
     setCursor((prev) => ({ ...prev, x, y }))
@@ -158,7 +120,8 @@ export function useActor() {
   /** 执行一拍；返回 false 表示「这一拍没找到目标，已跳过」 */
   const playCue = useCallback(
     async (cue: Cue, alive: () => boolean, ids: ActRouteIds): Promise<void> => {
-      setNote(cue.note)
+      // ⚠ 台上**不显示**任何说明/讲稿文案（2026-12-06 主办方要求：演示时那条提示条多余）。
+      // 拍注只落审计数组与 devtools，画面上只剩光标、过场卡和那颗 ▶。
       // 审计用：把每一拍的开始时间挂到 window，事后能对出「哪一拍在页面还没画完时就跑了」
       const audit = (window as unknown as { __demoCues?: { t: number; kind: string; note: string }[] }).__demoCues ?? []
       audit.push({ t: Date.now(), kind: cue.kind, note: cue.note })
@@ -197,7 +160,7 @@ export function useActor() {
         return
       }
       if (cue.kind === 'drag') {
-        // 光标先飞到「材料区」右上角 → 亮出文件卡片 → 松手（真上传）→ 跳进新材料包
+        // 光标先飞到「材料区」右上角 → 亮出文件卡片 → 松手
         setGhost({ label: cue.filename, active: true })
         moveCursorTo(window.innerWidth - 260, window.innerHeight - 220)
         await sleep(pace(420), alive)
@@ -206,10 +169,17 @@ export function useActor() {
         moveCursorTo(window.innerWidth / 2, 300)
         await sleep(pace(360), alive)
         pulse()
-        const uploaded = await uploadDemoPdf(cue.fileUrl, cue.filename, cue.subject, alive)
         setGhost({ label: '', active: false })
+        if (cue.reusePack) {
+          // 只演拖拽，不真上传：落到种子包（开演前 reset 已把它清回「未切分」）
+          void navigate(`/material-prep/${ids.packId}`)
+          await waitForSettled(alive, 12000)
+          await sleep(pace(300), alive)
+          return
+        }
+        const uploaded = cue.fileUrl ? await uploadDemoPdf(cue.fileUrl, cue.filename, cue.subject, alive) : null
         if (!uploaded) {
-          setNote(`${cue.note}（上传失败，跳过）`)
+          console.warn('[demo] 上传失败，跳过这一拍：', cue.note)
           await sleep(pace(320), alive)
           return
         }
@@ -221,9 +191,15 @@ export function useActor() {
 
       // 点之前先等页面真的画出来：阅读器的页卡是图片，正文为空时它也可能"已经稳定"
       if (cue.kind === 'click' || cue.kind === 'scroll') await waitForMedia(alive, 4000)
-      const el = await waitForTarget(cue.target, alive, 5000)
+      // optional 的那一拍只等 1.5s：它本来就可能不存在（上一场已经点过），
+      // 等满 5s 只会让「重演同一幕」多出一次没必要的停顿。
+      const el = await waitForTarget(cue.target, alive, cue.kind === 'click' && cue.optional ? 1500 : 5000)
       if (!el) {
-        setNote(`${cue.note}（没找到目标，跳过）`)
+        if (cue.kind === 'click' && cue.optional) {
+          await sleep(pace(250), alive)
+          return
+        }
+        console.warn('[demo] 没找到目标，跳过这一拍：', cue.note)
         await sleep(pace(320), alive)
         return
       }
@@ -236,6 +212,13 @@ export function useActor() {
       moveCursorTo(x, y)
       await sleep(pace(650), alive)
       if (cue.kind === 'click') {
+        // 已经摊开着就不再点：这一下本意是「点开」，再点会把它收起来（重演同一幕时会遇到）。
+        // 光标已经飞到这一行上了（`centerOf` 也把它滚进了视野），观众看到的仍是「停在
+        // 这一条上」，只是不会再点出一个反面效果。
+        if (cue.skipIfExpanded && el.getAttribute('aria-expanded') === 'true') {
+          await sleep(pace(250), alive)
+          return
+        }
         if (!alive()) return
         pulse()
         clickElement(el)
@@ -255,8 +238,22 @@ export function useActor() {
       const token = ++tokenRef.current
       const alive = aliveOf(token)
       setPhase('running')
-      let ids: ActRouteIds = { contractId: 1, packId: 1, caseId: 1 }
+      // ① 过场卡**先亮**，在任何 await 之前：开场页「进入演示」要直接落到卡上。
+      //    卡要是等上下文/路由回来才亮，观众第一屏看到的就是收件箱骨架。
+      const cardSpec = cardForAct(act.id)
+      const cardWait = cardSpec ? showActCard(cardSpec) : null
+      // ① 第一幕的**起跑线**：把种子包的草稿清回「未切分」（`draft_state = {}`）。
+      //    和取上下文并发，卡盖着，观众看不到这一段。
+      //    幂等、毫秒级、**不删识别任务** —— 「自动分段」照样命中复用、秒出 33 段
+      //    （见 `demo_litigation_service.reset_show_state` 的「为什么不清任务表」）。
+      //    放在这里而不是只放在 ↻ 上：从开场页「进入演示」、幕次导航跳回 01 再按 ▶，
+      //    也都得回到「它还没切过」的画面，否则台词对着已经切好的 33 段说。
+      const startLine = act.no === 1 ? resetDemoShowState() : null
       const ctx = await fetchDemoContext()
+      // 复位必须**在下一次读草稿之前完成**（第一拍 drag 要过 ~1.2s 才把包点开），
+      // 所以这里 await，而不是 fire-and-forget。
+      if (startLine) await startLine
+      let ids: ActRouteIds = { contractId: 1, packId: 1, caseId: 1 }
       if (ctx) {
         ids = {
           contractId: ctx.contract_id ?? 1,
@@ -265,10 +262,20 @@ export function useActor() {
         }
       }
       if (!alive()) return
+      // 上一幕可能刻意停在弹窗/抽屉上（如第 2 幕的新建项目）：先收干净再走。
+      // 不收的话，`z-[130]` 的 Radix 对话框会把整幕盖住——观众看到的是上一幕的画面。
+      await closeOpenDialogs(alive)
+      if (!alive()) return
       // 幕首路由：剧本自己写 goto 也照样能过（这里只兜「忘了写」的幕）。
       // 落地后**必须等页面把内容画出来**再开演——原来只 sleep(900)，实测项目页/阅读器
       // 要 1.5–8s 才出数据，于是假光标在空白页上就开始动（用户原话：很诡异）。
+      // ② 卡盖的就是这段加载——卡不增加时长，它是替换；反过来做（卡先、导航后）
+      //    会把空白屏从卡前面挪到卡后面，等于白加一次等待。
       void navigate(act.route(ids))
+      if (cardWait) {
+        await cardWait
+        if (!alive()) return
+      }
       await waitForSettled(alive, 12000)
       await sleep(Math.round(350 / speedRef.current), alive)
       for (const cue of act.cues) {
@@ -277,22 +284,56 @@ export function useActor() {
       }
       if (!alive()) return
       setPhase('done')
-      setNote(`${act.title} · 演完（按胶囊进下一幕）`)
     },
-    [aliveOf, navigate, playCue],
+    [aliveOf, navigate, playCue, showActCard],
   )
 
+  /**
+   * 开演第 `index` 幕（0 起）：对齐游标 + 起表 + 跑。
+   *
+   * ▶ 与「从第 N 幕进入」（`?demoAct=N` / 开场页 autostart）共用这一条路，
+   * 免得两处各写一份「谁改 actIdx、谁起表」的账（双份真相）。
+   */
+  const startAct = useCallback(
+    (index: number) => {
+      const act = ACTS[index]
+      if (!act) return
+      // 播放就是起表：控制台那张开场页删掉之后，从静态开场页直进真页面的人
+      // 可能忘了先点 ▶；这一下补上，不让 4:55 停在待开始上空转。已起表则原样返回。
+      startTimerIfIdle()
+      lastPlayedRef.current = index
+      setActIdx(index)
+      void playAct(act)
+    },
+    [playAct],
+  )
+
+  /**
+   * ▶ = 「播放当前页面的内容」。
+   *
+   * 以前这里是「下一幕 N/M」：主办方看到的是"接下来播第几幕"，而不是"播我眼前这一页"。
+   * 现在的三条规则（光标 `actIdx` 由幕次导航对齐）：
+   * 1. 光标还没落在任何一幕（刚进演示，`-1`）→ 演第一幕；
+   * 2. 光标这一幕**还没演**（导航刚跳到 05 归档）→ 演它；
+   * 3. 光标这一幕**刚演完**（`lastPlayedRef === actIdx`）→ 再按就顺下去演下一幕。
+   * 这样「一个按钮演到底」和「跳哪页演哪页」都不打架，也不会把已经演过的一幕重播一遍
+   * （第 1 幕重播会再上传一份 45 页扫描件）。
+   */
   const next = useCallback(() => {
-    const nextIdx = actIdx + 1
-    if (nextIdx >= ACTS.length) {
-      setPhase('done')
-      setNote('已经是最后一幕了')
+    // 过场卡在屏上：这一下 ▶ 就是「开始」，只散场、不换幕。
+    // 不这样拦的话，主持人为了散场按的那一下会顺带把整幕跳过去
+    // （`next` 见 `lastPlayedRef === actIdx` 就走 +1 分支）。
+    if (actCardRef.current) {
+      dismissActCard()
       return
     }
-    setActIdx(nextIdx)
-    const act = ACTS[nextIdx]
-    if (act) void playAct(act)
-  }, [actIdx, playAct])
+    const target = actIdx < 0 ? 0 : lastPlayedRef.current === actIdx ? actIdx + 1 : actIdx
+    if (target >= ACTS.length) {
+      setPhase('done')
+      return
+    }
+    startAct(target)
+  }, [actCardRef, actIdx, dismissActCard, startAct])
 
   /**
    * 键盘兜底：`n` = 下一幕。
@@ -315,28 +356,44 @@ export function useActor() {
     }
     window.addEventListener('keydown', onKey)
     window.addEventListener(DEMO_ACT_NEXT_EVENT, next)
-    const onGoto = (e: Event) => {
+    /**
+     * 幕次导航点第 N 幕 = **演第 N 幕**，与按 ▶ 完全同一条路（`startAct`）。
+     *
+     * 以前的语义是"只对齐游标、不跑拍"，然后由导航栏自己 `navigate` 到那一幕的产品页：
+     * 屏幕上直接出现真页面，**幕布被整个跳过**——主持人刚点完页码，画面已经跳到产品里了，
+     * 没有那一页讲"以前这事是怎么干的"的空档。现在先亮幕布（`startAct → playAct` 里 show 卡），
+     * 真页面在卡背后加载，点掉卡才开始演。
+     */
+    const onPlayAct = (e: Event) => {
       const no = Number((e as CustomEvent<{ no?: number }>).detail?.no ?? 0)
-      if (!Number.isFinite(no) || no <= 0) return
-      // 手动跳幕：只把游标挪过去，不跑拍（现场问答/回看用）
-      setActIdx(Math.min(ACTS.length, no) - 1)
-      setPhase('idle')
-      setNote('')
+      if (!Number.isFinite(no) || no <= 0 || no > ACTS.length) return
+      // 先作废上一轮再开新的：卡还亮着就换幕时，只收卡不作废的话 `playAct` 的 await 会立刻
+      // 放行，旧那一幕的拍接着往下演，画面和高亮的那一幕对不上。
+      tokenRef.current += 1
+      dismissActCard()
+      startAct(no - 1)
     }
-    window.addEventListener(DEMO_ACT_GOTO_EVENT, onGoto)
+    window.addEventListener(DEMO_ACT_PLAY_EVENT, onPlayAct)
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener(DEMO_ACT_NEXT_EVENT, next)
-      window.removeEventListener(DEMO_ACT_GOTO_EVENT, onGoto)
+      window.removeEventListener(DEMO_ACT_PLAY_EVENT, onPlayAct)
     }
-  }, [next])
+  }, [dismissActCard, next, startAct])
+
+  useBootAct(startAct)
 
   const restart = useCallback(() => {
+    // 卡还亮着就重来：先把卡收掉，否则 `playAct` 那个 await 永远等不到人点，卡会留在屏上
+    dismissActCard()
     tokenRef.current += 1
+    lastPlayedRef.current = -1
     setActIdx(-1)
     setPhase('idle')
-    setNote('')
-  }, [])
+    // ↻ = **回到开场首页**（第一幕之前那张封面）：倒计时退回未开始、草稿复位、
+    // 整页跳回 `intro.html`。以前是原地复位（停在原页、表还在走），主持人按了会以为没生效。
+    void returnToOpening()
+  }, [dismissActCard])
 
   const setSpeed = useCallback((v: number) => {
     setSpeedState(v)
@@ -354,7 +411,8 @@ export function useActor() {
     acts: ACTS,
     actIdx,
     phase,
-    note,
+    card: actCard,
+    dismissCard: dismissActCard,
     cursor,
     ghost,
     cursorHidden,

@@ -25,7 +25,7 @@ from docx.shared import Cm, Pt
 
 from .errors import RECOVERABLE_ERRORS
 from .party_format import applicant_lines, cn_date, respondents_lines
-from .schema import CourtContact, RenewalDraft, court_contact_role_label
+from .schema import RenewalDraft
 
 logger = logging.getLogger("apps.documents")
 
@@ -118,38 +118,6 @@ def _signature_label(draft: RenewalDraft) -> str:
     return "申请人（签名+指模）" if draft.applicant.client_type == "natural" else "申请人（盖章）"
 
 
-def _role_label(role: str) -> str:
-    """``clerk`` → ``书记员``；认不出的角色原样返回（不猜、不吞）。
-
-    映射表在 ``schema.court_contact_role_label``（与 API 出参同一个来源）；
-    这里只比它多一条：认不出时把原值写进文书，而不是留空。
-    """
-    return court_contact_role_label(role) or (role or "").strip()
-
-
-def court_contact_lines(contacts: Sequence[CourtContact]) -> list[str]:
-    """法院联系人行：``联系人：张三（书记员） 电话：138… 收件地址：…``。
-
-    电话 / 收件地址没录就不写那一段（与 ``party_format._lines`` 同一口径：不留空标签）；
-    没有姓名的一律不出行——只有角色的「联系人：」对寄件毫无用处。
-    """
-    lines: list[str] = []
-    for contact in contacts:
-        name = (contact.name or "").strip()
-        if not name:
-            continue
-        label = _role_label(contact.role)
-        parts = [f"联系人：{name}{f'（{label}）' if label else ''}"]
-        phone = (contact.phone or "").strip()
-        if phone:
-            parts.append(f"电话：{phone}")
-        address = (contact.address or "").strip()
-        if address:
-            parts.append(f"收件地址：{address}")
-        lines.append(" ".join(parts))
-    return lines
-
-
 def build_document(draft: RenewalDraft, *, sign_date: date | None = None) -> DocxDocument:
     """按参考件的段落顺序与属性，逐段拼出文书（不含附件）。"""
     document = _new_document()
@@ -182,11 +150,10 @@ def build_document(draft: RenewalDraft, *, sign_date: date | None = None) -> Doc
     _add_paragraph(document, "事实和理由：")
     _add_paragraph(document, draft.facts_paragraph or "/", first_line_indent_twips=BODY_FIRST_LINE_TWIPS)
     _add_paragraph(document, "此 致", first_line_indent_twips=BODY_FIRST_LINE_TWIPS)
+    # 正文到法院名称就结束：**不写收件人 / 联系电话 / 收件地址**（2026-12-03 用户定）。
+    # 这是寄回法院的正式文书，不是快递单——收件人由信封 / 送达信息承担，
+    # 印在正文里既不属于申请事项，也会把某位承办人的私人电话留在纸质卷宗上。
     _add_paragraph(document, draft.court_name or "/")
-    # 联系人紧跟在法院名称之后：这份文书是寄回法院的，收件人与联系电话要一眼能抄下来。
-    # 没有联系人时一行都不写（不是留一行空白）。
-    for line in court_contact_lines(draft.court_contacts):
-        _add_paragraph(document, line, first_line_indent_twips=BODY_FIRST_LINE_TWIPS)
 
     _blank(document, 3)
     _add_paragraph(document, f"{_signature_label(draft)}：{draft.applicant.name or ''}", bold=True)

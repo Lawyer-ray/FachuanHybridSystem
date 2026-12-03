@@ -13,7 +13,7 @@ from apps.contracts.models.finalized_material import FinalizedMaterial
 from ..category_mapping import get_archive_category
 from ..constants import ARCHIVE_CHECKLIST, ARCHIVE_FILE_NUMBERING, ARCHIVE_FOLDER_NAME
 from .document_generator import generate_archive_documents, generate_single_archive_document
-from .pdf_utils import add_page_numbers, compile_case_materials_pdf
+from .pdf_utils import add_page_numbers, compile_case_materials_pdf, to_a4_document
 
 logger = logging.getLogger("apps.contracts.archive")
 
@@ -138,6 +138,9 @@ def _generate_archive_folder_inner(
     # 生成"4-案卷材料.pdf"
     case_materials_name = f"4-案卷材料（{contract_name}）_{today_str}"
     case_materials_pdf_exists = False
+    # 先给一个空结果：下面的 try 一旦抛异常，`mat_result` 就不会被赋值，
+    # 而「自动 A4」那一行要读它（否则生成失败时反而抛 NameError 把真错盖掉）
+    mat_result: dict[str, Any] = {}
     try:
         mat_result = compile_case_materials_pdf(contract, staging_dir)
         missing_materials = mat_result.get("missing") or []
@@ -156,6 +159,9 @@ def _generate_archive_folder_inner(
         errors.append(f"{case_materials_name}: {e}")
         logger.exception("生成案卷材料PDF失败")
 
+    # 自动 A4：4-案卷材料那一步转掉的页数（Final 只会补 1-3 号里的非 A4 页，两者不重叠）
+    a4_normalized_pages = int(mat_result.get("a4_pages") or 0)
+
     # 生成"5-Final案卷材料.pdf"
     final_name = f"5-Final案卷材料（{contract_name}）_{today_str}"
     try:
@@ -166,6 +172,7 @@ def _generate_archive_folder_inner(
         )
         if final_result.get("written"):
             generated_docs.append(final_name)
+            a4_normalized_pages += int(final_result.get("a4_pages") or 0)
         elif final_result.get("skipped"):
             logger.info("跳过%s.pdf: %s", final_name, final_result.get("reason", ""))
         else:
@@ -193,6 +200,8 @@ def _generate_archive_folder_inner(
         "warnings": warnings,
         "folder_path": folder_path_display,
         "doc_results": doc_results,
+        # 自动转成 A4 的页数：>0 时界面会说一句「N 页已规范化」，0 就不提
+        "a4_normalized_pages": a4_normalized_pages,
     }
 
 
@@ -341,6 +350,13 @@ def _compile_final_archive_pdf(
         if len(merged_doc) == 0:
             return {"written": False, "skipped": True, "page_count": 0, "error": "合并后PDF为空"}
 
+        # 保险丝：4-案卷材料 已经转过了，但 1-3 号是 docx→PDF（模板/渲染器换了就可能出 Letter），
+        # 所以 Final 这一层再无条件过一遍——全 A4 时是零成本的 no-op（见 to_a4_document）
+        a4_doc, a4_pages = to_a4_document(merged_doc)
+        if a4_doc is not merged_doc:
+            merged_doc.close()
+            merged_doc = a4_doc
+
         dest_pdf = archive_dir / f"5-Final案卷材料（{contract_name}）_{today_str}.pdf"
         merged_doc.save(str(dest_pdf))
         page_count = len(merged_doc)
@@ -352,7 +368,7 @@ def _compile_final_archive_pdf(
             extra={"contract_id": contract.id, "dest": str(dest_pdf)},
         )
 
-        return {"written": True, "page_count": page_count, "skipped": False, "error": None}
+        return {"written": True, "page_count": page_count, "skipped": False, "error": None, "a4_pages": a4_pages}
 
     except Exception as e:
         logger.exception("合并Final案卷材料PDF失败")

@@ -164,6 +164,13 @@ async def create_contract_with_cases(request: HttpRequest, payload: ContractWith
     lawyer_ids = data.pop("lawyer_ids", [])
 
     def _do() -> Any:
+        from apps.contracts.services.demo_litigation_service import reuse_demo_contract_by_name
+
+        # 演示库专用：名字撞上种子项目就复用它（理由见 `reuse_demo_contract_by_name`）。
+        # 非演示库、或名字对不上，一律走下面的真实创建。
+        reused = reuse_demo_contract_by_name(data.get("name"))
+        if reused is not None:
+            return _serialize_contract(reused)
         contract = service.create_contract_with_cases(
             contract_data=data,
             cases_data=cases_data,

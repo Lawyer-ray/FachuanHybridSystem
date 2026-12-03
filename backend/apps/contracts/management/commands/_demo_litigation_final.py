@@ -1344,6 +1344,16 @@ def _seed_court_sms_and_oa_bot(
     from apps.cases.models import CaseLog
     from apps.contracts.models.contract_oa_backfill_bot import ContractOaBackfillBot
 
+    # 正文/案号/当事人/事件键**只写在 service 那一边**（reset 修基线时用同一份），
+    # 这里不再另抄一套——两处各写一份的后果就是「历史里同一案子两个案号」。
+    from apps.contracts.services.demo_litigation_service import (
+        BASELINE_COURT_SMS_CONTENT,
+        BASELINE_COURT_SMS_EVENT_KEY,
+        BASELINE_COURT_SMS_LOG_CONTENT,
+        BASELINE_COURT_SMS_PARTIES,
+        DEMO_COURT_CASE_NUMBER,
+    )
+
     # 这两份送达文书与一张网收件箱那两条消息的附件是**同一份**文件（同一个落盘路径），
     # 两份各写一遍会变成同内容两个文件，演示里改其中一份另一处不会跟着变
     delivery_docs = materialize_court_delivery_docs(
@@ -1361,27 +1371,18 @@ def _seed_court_sms_and_oa_bot(
     case_log, _ = CaseLog.objects.get_or_create(
         case=primary_case,
         actor=lawyer,
-        content=(
-            "收到广州市黄埔区人民法院电子送达的《受理案件通知书》《交纳诉讼费用通知书》："
-            "（2026）粤0112民初10427号已于 2026-12-08 立案受理（原告广州恒晟五金制品有限公司、"  # privacy-allow
-            "被告佛山市顺德区雅居家具制造有限公司，买卖合同纠纷），应于送达之日起 7 日内预交"  # privacy-allow
-            "案件受理费 6,923.93 元（简易程序减半收取）。"
-        ),
+        content=BASELINE_COURT_SMS_LOG_CONTENT,
         defaults={"event_date": date(2026, 12, 8)},
     )
     now = timezone.now()
     court_sms, _ = CourtSMS.objects.get_or_create(
-        delivery_event_key="demo-litigation-sms-20261208-main",
+        delivery_event_key=BASELINE_COURT_SMS_EVENT_KEY,
         defaults={
-            "content": (
-                "【广东法院12368】广州市黄埔区人民法院向您电子送达（2026）粤0112民初10427号"  # privacy-allow
-                "（广州恒晟五金制品有限公司诉佛山市顺德区雅居家具制造有限公司买卖合同纠纷）"  # privacy-allow
-                "《受理案件通知书》《交纳诉讼费用通知书》及财产保全执行裁定书，请及时查收。"
-            ),
+            "content": BASELINE_COURT_SMS_CONTENT,
             "received_at": now - timedelta(hours=2),
             "sms_type": CourtSMSType.DOCUMENT_DELIVERY,
-            "case_numbers": [case_number],
-            "party_names": [applicant_name, respondent_name],
+            "case_numbers": [DEMO_COURT_CASE_NUMBER],
+            "party_names": list(BASELINE_COURT_SMS_PARTIES),
             "document_file_paths": [
                 *(doc.abs_path.as_posix() for doc in delivery_docs),
                 execution_ruling.abs_path.as_posix(),

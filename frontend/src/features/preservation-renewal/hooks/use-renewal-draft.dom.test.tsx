@@ -74,7 +74,7 @@ describe('useRenewalDraft', () => {
     expect(apiMock.saveBlob).toHaveBeenCalledTimes(1)
   })
 
-  it('关联案件时把 caseId 透传给识别（后端靠它拉法院联系人）', async () => {
+  it('关联案件时把 caseId 透传给识别（后端靠它把留痕挂到案件上）', async () => {
     apiMock.extractDraftStream.mockResolvedValue({ draft: draft(), recordId: 1 })
 
     const { result } = renderHook(() => useRenewalDraft())

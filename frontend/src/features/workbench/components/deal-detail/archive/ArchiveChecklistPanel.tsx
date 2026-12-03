@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Archive, ChevronDown, ChevronUp } from 'lucide-react'
+import { ChevronDown, ChevronUp, ListFilter } from 'lucide-react'
 
 import {
   AlertDialog,
@@ -12,8 +12,14 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { withDownloadTicket } from '@/lib/download-ticket'
+import { cn } from '@/lib/utils'
 
-import { archiveItemUrl, archiveMaterialUrl, type ArchiveMaterial } from '../../../api'
+import {
+  archiveFinalPdfUrl,
+  archiveItemUrl,
+  archiveMaterialUrl,
+  type ArchiveMaterial,
+} from '../../../api'
 import { ActionButton } from '../ui'
 import { ArchiveConfirmDialog } from '../ArchiveConfirmDialog'
 import { ArchiveDndProvider } from './ArchiveDnd'
@@ -24,6 +30,7 @@ import { ArchiveMatchMapDialog } from './ArchiveMatchMapDialog'
 import { ArchiveOASubmit } from './ArchiveOASubmit'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
 import { ArchiveToolbar } from './ArchiveToolbar'
+import { useScanOverlay } from './use-scan-overlay'
 import { useArchiveActions, useArchiveChecklist } from './use-archive-checklist'
 
 /**
@@ -52,6 +59,8 @@ export function ArchiveChecklistPanel({
   wide = false,
   onPreviewTemplate,
   onRequestSync,
+  scanFiledByItemNo = null,
+  scanStrip = null,
 }: {
   contractId: number
   /** 归档成功：父组件负责刷新项目/案件并关掉抽屉 */
@@ -70,6 +79,20 @@ export function ArchiveChecklistPanel({
    */
   onPreviewTemplate?: (item: { name: string; template: string }) => void
   onRequestSync?: () => void
+  /**
+   * 演示回放的「扫描归位」结果：清单**展示序号**（1 基）→ 该页归进去的扫描件。
+   *
+   * 只在 `?demoSection=archive` 的演出里传（见 `DemoScanReplay`）：让识别结果长在清单上
+   * （材料出现、行变绿、进度推进），而不是在面板里刷一串日志。**不写库、不发请求**，
+   * 关掉工作台即消失；`canArchive` 仍然只认服务端数据（演出不能解锁不可逆动作）。
+   */
+  scanFiledByItemNo?: ReadonlyMap<number, readonly string[]> | null
+  /**
+   * 演示回放的**那一行**（由外层持有播放状态，见 `ArchiveWorkbenchDialog`）。
+   * 放在卡片内部、工具栏下面：以前它是卡片上方的一块独立面板，删掉日志与进度条后
+   * 只剩一行字，看起来就是一个空盒子（用户实指「上面显得很空」）。
+   */
+  scanStrip?: React.ReactNode
 }) {
   const q = useArchiveChecklist(contractId, true)
   const a = useArchiveActions(contractId)
@@ -97,7 +120,15 @@ export function ArchiveChecklistPanel({
     const byId = new Map(it.materials.map((m) => [m.id, m]))
     return { ...it, materials: order.map((id) => byId.get(id)).filter((m): m is ArchiveMaterial => m != null) }
   })
-  const visibleItems = data ? items.filter((i) => !data.compact_archive || i.template != null || i.completed) : []
+  // 演出叠在清单上的「显示完成度」（按 code 落、只算非模板项、不碰 canArchive）
+  const { scanDocsOf, isDone, doneCount, totalCount, donePercent, requiredDoneCount } = useScanOverlay(
+    data,
+    scanFiledByItemNo,
+  )
+
+  /** 可见项：精简视图只留模板项与已完成（「已完成」含演出补进来的扫描归位） */
+  const visibleItems = data ? items.filter((i) => !data.compact_archive || i.template != null || isDone(i)) : []
+  // 缺口 / 能否归档**只认服务端**：演出可以演「补齐了」，但不能解锁不可逆动作
   const missingRequired = items.filter((i) => i.required && !i.completed && i.template == null)
   const canArchive = data != null && missingRequired.length === 0
 
@@ -134,97 +165,80 @@ export function ArchiveChecklistPanel({
   return (
     <>
       <div className="overflow-hidden rounded-[12px] border border-border bg-card">
-        {/* ── 抬头：进度常驻 ── */}
-        <div className="flex items-start gap-3 px-3.5 py-3">
-          <span className="mt-[1px] grid size-[26px] flex-none place-items-center rounded-[8px] border border-border-light bg-secondary/60 text-secondary-foreground">
-            <Archive className="size-[14px]" aria-hidden />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-              <span className="text-[13px] leading-[1.5] font-[640]">归档检查清单</span>
-              {data && (
-                <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] leading-[1.6] whitespace-nowrap text-muted-foreground">
-                  {data.archive_category_label}
-                </span>
-              )}
-              {data && (
-                <label
-                  className="ml-auto flex cursor-pointer items-center gap-1 text-[10.5px] text-muted-foreground"
-                  title="只显示模板项与已完成的项"
-                >
-                  <input
-                    type="checkbox"
-                    className="size-3 accent-foreground"
-                    checked={data.compact_archive}
-                    disabled={a.busy === 'compact'}
-                    onChange={() => void a.toggleCompact()}
-                  />
-                  精简
-                </label>
-              )}
-            </div>
-
-            {q.isPending && <p className="mt-[3px] text-[11.5px] text-muted-foreground">读取中…</p>}
-            {q.isError && (
-              <p className="mt-[3px] text-[11.5px] text-status-yellow">
-                归档清单读取失败
-                <button type="button" className="ml-1.5 underline underline-offset-2" onClick={() => void q.refetch()}>
-                  重试
-                </button>
-              </p>
-            )}
-
+        {/*
+          抬头：**一行标题 + 一行进度**（口径照 admin，2026-12-03 用户实指「admin 更干净」）。
+          去掉了三样东西：装饰性图标方块、「精简」文字勾选框、以及单占一行的「必填项已齐备」——
+          它们把抬头撑成四行，而信息只有「标题 / 分类 / 进度 / 缺几项」四件。缺项名单进 title。
+        */}
+        <div className="px-3.5 pt-2.5">
+          <div className="flex items-center gap-2">
+            <span className="text-[13px] leading-[1.5] font-[640]">归档检查清单</span>
             {data && (
-              <>
-                {/* 进度条**独占一行**：与文案挤同一行时（旧版）条和数字会压在字上 */}
-                <div className="mt-2 flex items-center gap-2">
-                  <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
-                    <div
-                      className="h-full rounded-full bg-foreground transition-[width] duration-300"
-                      style={{ width: `${Math.max(0, Math.min(100, data.completion_percentage))}%` }}
-                    />
-                  </div>
-                  <span className="flex-none text-[10.5px] text-muted-foreground tabular-nums">
-                    {data.completed_count}/{data.total_count}
-                  </span>
-                </div>
-                {/* 缺口只说「几项 + 前两项」，完整名单进 title（悬浮可看） */}
-                <p
-                  className="mt-1 text-[11px] leading-[1.55] text-muted-foreground"
-                  title={missingRequired.map((i) => i.name).join('、')}
-                >
-                  {missingRequired.length > 0 ? (
-                    <span className="text-status-yellow">
-                      缺 {missingRequired.length} 项必填
-                      {missingRequired.length > 0 ? `：${missingRequired.slice(0, 2).map((i) => i.name).join('、')}` : ''}
-                      {missingRequired.length > 2 ? ' 等' : ''}
-                    </span>
-                  ) : (
-                    <>
-                      必填项已齐备
-                      {data.required_completed_count < data.required_total_count
-                        ? `（${data.required_completed_count}/${data.required_total_count}）`
-                        : ''}
-                    </>
-                  )}
-                </p>
-              </>
+              <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] leading-[1.6] whitespace-nowrap text-muted-foreground">
+                {data.archive_category_label}
+              </span>
             )}
+            <span className="ml-auto flex flex-none items-center gap-1">
+              {data && (
+                <button
+                  type="button"
+                  disabled={a.busy === 'compact'}
+                  aria-pressed={data.compact_archive}
+                  title={data.compact_archive ? '当前只显示模板项与已完成项（点一下显示全部）' : '精简视图：只显示模板项与已完成项'}
+                  onClick={() => void a.toggleCompact()}
+                  className={cn(
+                    'grid size-[24px] place-items-center rounded-[6px] border transition-colors',
+                    data.compact_archive
+                      ? 'border-foreground/20 bg-secondary text-foreground'
+                      : 'border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground',
+                  )}
+                >
+                  <ListFilter className="size-[13px]" aria-hidden />
+                </button>
+              )}
+              {data && !wide && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  title="展开完整的归档检查清单"
+                  className="inline-flex h-[24px] items-center gap-0.5 rounded-[6px] border border-border bg-card px-1.5 text-[10.5px] text-secondary-foreground transition-colors hover:bg-secondary"
+                >
+                  {expanded ? '收起' : `清单 ${visibleItems.length}`}
+                  {expanded ? <ChevronUp className="size-3" aria-hidden /> : <ChevronDown className="size-3" aria-hidden />}
+                </button>
+              )}
+            </span>
           </div>
 
-          {data && !wide && (
-            <ActionButton sm onClick={() => setExpanded((v) => !v)} title="展开完整的归档检查清单">
-              {expanded ? (
-                <>
-                  收起 <ChevronUp className="ml-0.5 inline size-3" aria-hidden />
-                </>
-              ) : (
-                <>
-                  清单 {visibleItems.length}
-                  <ChevronDown className="ml-0.5 inline size-3" aria-hidden />
-                </>
-              )}
-            </ActionButton>
+          {q.isPending && <p className="mt-[3px] text-[11.5px] text-muted-foreground">读取中…</p>}
+          {q.isError && (
+            <p className="mt-[3px] text-[11.5px] text-status-yellow">
+              归档清单读取失败
+              <button type="button" className="ml-1.5 underline underline-offset-2" onClick={() => void q.refetch()}>
+                重试
+              </button>
+            </p>
+          )}
+
+          {data && (
+            <div className="mt-1.5 flex items-center gap-2">
+              <div className="h-[4px] min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
+                <div
+                  className="h-full rounded-full bg-foreground transition-[width] duration-300 motion-reduce:transition-none"
+                  style={{ width: `${donePercent}%` }}
+                />
+              </div>
+              {/* 数字 + 必需项提示同一行（admin 的 `5/15（必需项: 3/5）`）；缺项名单进 title */}
+              <span
+                className="flex-none text-[10.5px] text-muted-foreground tabular-nums"
+                title={missingRequired.length > 0 ? `还缺：${missingRequired.map((i) => i.name).join('、')}` : '必填项已齐备'}
+              >
+                {doneCount}/{totalCount}
+                <span className={missingRequired.length > 0 ? 'text-status-yellow' : 'text-muted-foreground/70'}>
+                  （必需项: {requiredDoneCount}/{data.required_total_count}）
+                </span>
+              </span>
+            </div>
           )}
         </div>
 
@@ -253,17 +267,33 @@ export function ArchiveChecklistPanel({
               onConfirmArchive={() => setAskArchive(true)}
             />
 
-            {/* 产物与 OA 提交进度：生成完不再是「一条 toast 就没了」，见 ArchiveOASubmit 头注 */}
-            <ArchiveOASubmit artifacts={a.artifacts} oa={a.oa} />
+            {/* 产物与 OA 提交进度：生成完不再是「一条 toast 就没了」，见 ArchiveOASubmit 头注。
+                「查看完整卷宗」走 /archive/final-pdf：和列表里的材料一样要先换 60s 一次性票据，
+                不能把磁盘路径直接 window.open（后端按票据 + 权限判，路径本身不是 URL）。 */}
+            <ArchiveOASubmit
+              artifacts={a.artifacts}
+              oa={a.oa}
+              loading={a.productsPending}
+              a4={a.a4Report}
+              a4Busy={a.busy === 'a4'}
+              onScaleA4={() => void a.scaleToA4()}
+              onPreviewFinalPdf={() => void openSigned(archiveFinalPdfUrl(contractId, true))}
+              onDownloadFinalPdf={() => void openSigned(archiveFinalPdfUrl(contractId))}
+            />
+
+            {/* 演示回放：**一行计数**，没有卡片外壳/进度条/逐页日志（识别结果直接长在下面的清单里） */}
+            {scanStrip}
 
             <ArchiveDndProvider onDrop={handleDrop}>
-              <ul>
+              <ul className="flex flex-col gap-1 px-2.5 pb-2.5">
                 {visibleItems.map((item, i) => (
                   <ArchiveItemRow
                     key={item.code}
                     index={i + 1}
                     item={item}
                     busy={a.busy}
+                    scanDocs={scanDocsOf(item)}
+                    a4ByMaterialId={a.a4ByMaterialId}
                     onDetectCard={() => void a.detectSupervisionCard()}
                     onGenerateDoc={() => void a.generateItem(item.code, item.name)}
                     onGenerateWorkLog={() => void a.generateWorkLog()}
@@ -300,7 +330,12 @@ export function ArchiveChecklistPanel({
           </div>
         )}
 
-        {/* ── 底栏：主按钮常驻（收起也能点） ── */}
+        {/*
+          底栏只在**抽屉收起**这一种形态出现：那时工具栏是折叠的，不给底栏就没法归档。
+          宽屏工作台与已展开的抽屉里，工具栏右端已经有了同一颗「确认归档」——两处各摆一颗
+          只会让人犹豫点哪个（admin 也只有一个）。
+        */}
+        {!(wide || expanded) && (
         <div className="flex items-center gap-2 border-t border-border bg-secondary/20 px-3.5 py-2.5">
           <span className="min-w-0 flex-1 text-[11px] leading-[1.5] text-muted-foreground">
             {canArchive ? '必填案卷齐备，可以归档' : `还差 ${missingRequired.length} 项必填才能归档`}
@@ -318,6 +353,7 @@ export function ArchiveChecklistPanel({
             确认归档
           </ActionButton>
         </div>
+        )}
       </div>
 
       <ArchiveConfirmDialog

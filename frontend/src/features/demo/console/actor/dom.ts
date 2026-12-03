@@ -78,7 +78,21 @@ export function clickElement(el: HTMLElement): void {
  * 而且脱离原型调用本就容易把 this 弄丢。
  */
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  Reflect.set(el, 'value', value)
+  /**
+   * 必须用**原型上的原生 setter**。
+   *
+   * 这里原来是 `Reflect.set(el, 'value', value)`——看着等价，实际是错的：React 会给受控
+   * input **在实例上**装一个 value 存取器（value tracker）。`Reflect.set` 命中的是那个实例
+   * setter，于是 DOM 里字写进去了、tracker 的记账也同步改了，React 收到 input 事件时发现
+   * 「tracker 的值 == 当前值」，判定"没变化"→ **onChange 不触发**。
+   * 症状极隐蔽（第 2 幕实测）：输入框里明明有案子名，弹窗却显示「还没认出当事人」，
+   * 利冲一个请求都没发。走原型 setter 才能让 React 的 tracker 记旧值、让事件被认成一次真变更。
+   */
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- 就是要拿原生 setter 再 call，不能绑 this
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  if (setter) setter.call(el, value)
+  else el.value = value
 }
 
 /**
@@ -101,6 +115,22 @@ export async function typeInto(
     await sleep(cpsMs, alive)
   }
   el.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+/**
+ * 收掉屏上还开着的弹窗 / 抽屉（最多两下 Escape：抽屉里还套一层时也要收干净）。
+ *
+ * 为什么开演前必须先收：第 2 幕刻意**停在「新建项目」弹窗上**（创建由主持人自己决定），
+ * 于是下一幕开演时那张 Radix 对话框还在，`z-[130]` 会把整幕盖住——观众看到的是上一幕的弹窗，
+ * 而主持人讲的是这一幕。收干净再走，才谈得上「点不点下一步都不影响后面几幕」。
+ */
+export async function closeOpenDialogs(alive: () => boolean, paceMs = 260): Promise<void> {
+  for (let round = 0; round < 2; round += 1) {
+    const open = document.querySelector('[role="dialog"][data-state="open"], dialog[open]')
+    if (!open) return
+    pressKey('Escape')
+    await sleep(paceMs, alive)
+  }
 }
 
 /** 敲一个键：项目里的弹窗/抽屉普遍监听 Escape（Dialog / Sheet 都挂在 document 上） */

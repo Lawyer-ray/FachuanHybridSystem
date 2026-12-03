@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ChevronLeft } from 'lucide-react'
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -8,7 +8,7 @@ import { ArchiveChecklistPanel } from './ArchiveChecklistPanel'
 import { ArchiveFolderSyncDialog } from './ArchiveFolderSyncDialog'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
 import { DemoScanReplay } from './DemoScanReplay'
-import { useArchiveChecklist } from './use-archive-checklist'
+import { EMPTY_SCAN_FILED, type ScanFiledState } from './scan-replay'
 
 /**
  * 归档**工作台**：左清单 + 右详情（主从），不再叠弹窗。
@@ -90,8 +90,20 @@ export function ArchiveWorkbenchDialog({
     const t = window.setTimeout(() => setDisplayPane(null), RAIL_ANIM_MS)
     return () => window.clearTimeout(t)
   }, [pane])
-  /** 只为了让「扫描回放」拿到总项数（演示用；产品路径不渲染它） */
-  const q = useArchiveChecklist(contractId, open && scanReplay)
+  /**
+   * 演示「扫描回放」的归位结果：交给清单去长出来（材料行、变绿、进度）。
+   *
+   * 为什么放在这里：回放面板与清单是同一个容器里的**兄弟**（面板在上、清单在下），
+   * 归位结果要同时影响两边，只能提上来。为什么不让回放面板直接改清单查询：
+   * 那是服务端数据，演出**不写库**（关掉工作台就没了），只能叠一层只读的显示态。
+   */
+  const [scanFiled, setScanFiled] = useState<ScanFiledState>(EMPTY_SCAN_FILED)
+  /** 引用要稳：回放那边按引用比较决定要不要回调（每次渲染传新函数会变成每帧 setState） */
+  const onScanFiled = useCallback((state: ScanFiledState) => setScanFiled(state), [])
+  // 关掉 / 切走演示开关就清空：下次打开不该还挂着上一场扫出来的那份材料
+  useEffect(() => {
+    if (!open || !scanReplay) setScanFiled(EMPTY_SCAN_FILED)
+  }, [open, scanReplay])
 
   return (
     <Dialog
@@ -124,12 +136,12 @@ export function ArchiveWorkbenchDialog({
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @[900px]:flex-row @[900px]:overflow-hidden">
           {/* 左：清单（窄容器排到摘要**下面**：order-2；宽容器回到左侧 order-1） */}
           <div className="order-2 min-w-0 flex-1 px-3 py-2 @[900px]:order-1 @[900px]:overflow-y-auto">
-            {/* 演示演出：先看见清单，再看见缺的几项是怎么被扫描补齐的（原来挂在摘要侧栏） */}
-            {q.data && <DemoScanReplay enabled={scanReplay} totalItems={q.data.total_count} />}
             <ArchiveChecklistPanel
               contractId={contractId}
               onArchived={onArchived}
               wide
+              scanFiledByItemNo={scanReplay ? scanFiled.byItemNo : null}
+              scanStrip={scanReplay ? <DemoScanReplay enabled onFiled={onScanFiled} /> : null}
               onRequestSync={() => setPane({ kind: 'sync' })}
               onPreviewTemplate={(it) => setPane({ kind: 'template', name: it.name, template: it.template })}
             />

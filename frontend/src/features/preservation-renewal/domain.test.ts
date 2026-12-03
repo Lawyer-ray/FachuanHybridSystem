@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { addMonths, canSubmit, courtContactRoleLabel, dueHint, isMissing, missingLabel, resolveEndDate } from './domain'
+import { addMonths, canSubmit, dueHint, isMissing, missingLabel, resolveEndDate } from './domain'
 import type { RenewalDraft } from './types'
 import { emptyMeasure, emptyPerson } from './types'
 
@@ -104,22 +104,5 @@ describe('isMissing / canSubmit', () => {
   it('缺项 key 有人话标签，未知 key 原样显示（暴露前后端漂移）', () => {
     expect(missingLabel('measures[1].account_tail')).toBe('账号尾号')
     expect(missingLabel('unknown.key')).toBe('unknown.key')
-  })
-})
-
-describe('courtContactRoleLabel', () => {
-  it('后端 role_label 优先（各院岗位叫法不一，前端不抢着翻）', () => {
-    expect(courtContactRoleLabel({ role: 'clerk', role_label: '执行局内勤' })).toBe('执行局内勤')
-  })
-
-  it('没有 role_label 时用本地映射（后端给的是枚举值 clerk/judge/execution_officer）', () => {
-    expect(courtContactRoleLabel({ role: 'clerk' })).toBe('书记员')
-    expect(courtContactRoleLabel({ role: 'judge' })).toBe('法官')
-    expect(courtContactRoleLabel({ role: 'execution_officer' })).toBe('执行员')
-    expect(courtContactRoleLabel({ role: 'judge', role_label: '  ' })).toBe('法官')
-  })
-
-  it('映射没覆盖的值原样透出，不吞成空串', () => {
-    expect(courtContactRoleLabel({ role: 'bailiff' })).toBe('bailiff')
   })
 })

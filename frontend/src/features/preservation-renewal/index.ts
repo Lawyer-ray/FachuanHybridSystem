@@ -11,11 +11,9 @@ export { useRenewalDraft } from './hooks/use-renewal-draft'
 export {
   ASSET_TYPE_LABEL,
   ASSET_TYPES,
-  COURT_CONTACT_ROLE_LABEL,
   TERM_MONTHS_BY_ASSET,
   addMonths,
   canSubmit,
-  courtContactRoleLabel,
   dueHint,
   isMissing,
   missingCount,
@@ -25,7 +23,6 @@ export {
 export type { DueHint, DueTone } from './domain'
 export type {
   AssetType,
-  CourtContact,
   Measure,
   PartyDiff,
   PartySyncItem,

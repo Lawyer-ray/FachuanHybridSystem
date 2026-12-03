@@ -43,6 +43,7 @@ export {
   railParties,
 } from './detail/rail-domain'
 
+export { canDrawTermBar, contractTermFilled } from './detail/term-domain'
 export { crumbName, headerMetaParts } from './detail/header-domain'
 
 export type { TextSegment } from './detail/filename-text'

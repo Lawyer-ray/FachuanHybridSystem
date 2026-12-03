@@ -1,6 +1,12 @@
 /**
  * 诉讼线演示控制台（17 步单屏镜像 step 引擎 + 三档模式切换）。
  *
+ * **这里没有「开场介绍页」了**（2026-12-03 删）：原来第 1 页是一张「演示案件 + 今天的九站」
+ * 的封面，"进入演示"要先进这张卡、再按「下一幕」才到真页面。现场看它就是多余的一页——
+ * 案情与今天演什么已经印在静态开场页上，第一幕直接落到真 `/material-prep`（收件箱）就好。
+ * 现在开场页的「进入演示」**直进第一幕落地面**（`/material-prep`），控制台只剩主持人
+ * 主动打开的 backstage（含 ⑩ MCP 工具面这类只在控制台里看的站）。
+ *
  * 三档模式（交接说明 §6）：
  * - `step`（默认）：主持人点一下 / 敲空格 = 机器走一步（全 17 步，跨控制台与真页面）；
  * - `auto`：机器自动推进，**仅限控制台内**（帧 / mock / 跳板），遇到 `goto` 真页面自动暂停交回主持人；
@@ -29,14 +35,10 @@ import {
   getDemoStepIndex,
   setDemoMode,
   setDemoStepIndex,
-  DEMO_ACT_NEXT_EVENT,
-  getTimerStartedAt,
   startTimerIfIdle,
 } from './demo-mode'
 import { DemoDeckPage } from './DemoDeckPage'
-import { DemoOpeningPanel } from './panels/DemoOpeningPanel'
 import { useDemoFinalPdf } from './use-demo-final-pdf'
-import { useDemoOpening } from './use-demo-opening'
 import { SkipCard, StationBody } from './panels/StationPanels'
 import { StationTrack } from './panels/StationTrack'
 import { HS_YJ_PACK } from './packs/hs-yj'
@@ -78,8 +80,6 @@ function ConsoleInner() {
   const currentStep = DEMO_STEPS[stepIdx] ?? DEMO_STEPS[0]!
   const currentStation = STATIONS.find((s) => s.id === currentStep.stationId) ?? STATIONS[0]!
   const { finalPdfUrl, openFinalPdf } = useDemoFinalPdf(currentStep.subview)
-  // 开场页按钮是两步：先起表（仍停在开场页），再进第一幕
-  const [timerOn, setTimerOn] = useState(() => getTimerStartedAt() !== null)
 
   useEffect(() => {
     setDemoMode('step')
@@ -180,29 +180,10 @@ function ConsoleInner() {
     void executeStep(pending)
   }, [ctxReady, executeStep])
 
-  // 开场封面的「下一幕」= 与胶囊同一个动作（派事件给 actor 演 act 1），
-  // 而不是翻控制台的步——屏幕上真正在演的动画归 actor 管。
-  const { opening, startFromOpening, dismiss } = useDemoOpening(() => {
-    window.dispatchEvent(new CustomEvent(DEMO_ACT_NEXT_EVENT))
-  })
-
-  // 演员每推进一步（胶囊或封面按钮都会派这个事件），封面就算过了——
-  // 否则第 7 幕回到控制台时封面会重新出现，把 MCP 面板挡住。
-  useEffect(() => {
-    const onActNext = () => dismiss()
-    window.addEventListener(DEMO_ACT_NEXT_EVENT, onActNext)
-    return () => window.removeEventListener(DEMO_ACT_NEXT_EVENT, onActNext)
-  }, [dismiss])
-
   const goNext = useCallback(() => {
-    // 开场介绍还没过：这一次回车就是"开始第 1 幕"
-    if (opening) {
-      startFromOpening()
-      return
-    }
     if (stepIdx >= DEMO_STEPS.length - 1) return
     void executeStep(stepIdx + 1)
-  }, [opening, startFromOpening, executeStep, stepIdx])
+  }, [executeStep, stepIdx])
 
   const goPrev = useCallback(() => {
     if (stepIdx <= 0) return
@@ -398,16 +379,7 @@ function ConsoleInner() {
             </div>
           </div>
 
-          {opening ? (
-            <DemoOpeningPanel
-              caseName={HS_YJ_PACK.title}
-              targetAmount={HS_YJ_PACK.amount.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
-              courtName={HS_YJ_PACK.court}
-              started={timerOn}
-              onStartTimer={() => { startTimerIfIdle(); setTimerOn(true) }}
-              onStart={startFromOpening}
-            />
-          ) : currentStation.kind === 'skip' ? (
+          {currentStation.kind === 'skip' ? (
             <SkipCard station={currentStation} />
           ) : (
             <StationBody

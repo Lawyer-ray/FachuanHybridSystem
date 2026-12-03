@@ -183,7 +183,7 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
   }, [reduced, revealing, target])
 
   return (
-    <div className="mt-2 rounded-lg border border-border bg-card p-2.5">
+    <div className="mt-2 @container rounded-lg border border-border bg-card p-2.5">
       <div className="flex items-center gap-2">
         <input
           type="checkbox"

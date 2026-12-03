@@ -30,9 +30,6 @@ import { DemoConsolePage } from './DemoConsolePage'
  */
 function renderAtStep(stepNo: number) {
   window.history.replaceState({}, '', `?step=${stepNo - 1}`)
-  // 开场介绍页（第 1 页）会挡住站内容：这些用例测的是「这一站长什么样」，
-  // 直接标记本场已过开场，别让封面参与断言。
-  sessionStorage.setItem('fachuan.demo.opening', 'done')
   return render(<DemoConsolePage />)
 }
 

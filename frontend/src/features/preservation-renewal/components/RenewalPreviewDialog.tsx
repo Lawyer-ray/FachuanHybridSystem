@@ -11,7 +11,7 @@ import { fetchPartyDiff, syncParties } from '../api'
 import { canSubmit, missingLabel, recomputeMissing } from '../domain'
 import type { Measure, PartyDiff, Person, RenewalDraft } from '../types'
 import { emptyMeasure, emptyPerson } from '../types'
-import { COMPACT_INPUT, CourtContactsBlock, Field, MeasureRow, PartyDiffLine, PersonFields } from './renewal-form-parts'
+import { COMPACT_INPUT, Field, MeasureRow, PartyDiffLine, PersonFields } from './renewal-form-parts'
 
 /**
  * 识别结果的可编辑预览。
@@ -30,7 +30,6 @@ export function RenewalPreviewDialog({
   open,
   rendering,
   error,
-  caseLinked = false,
   onClose,
   onChange,
   onSubmit,
@@ -39,8 +38,6 @@ export function RenewalPreviewDialog({
   open: boolean
   rendering: boolean
   error: string | null
-  /** 本次识别是否关联了案件。只影响「法院联系人」段的空态文案：没关联就没有联系人可查 */
-  caseLinked?: boolean
   onClose: () => void
   onChange: (draft: RenewalDraft) => void
   onSubmit: (draft: RenewalDraft) => void
@@ -170,15 +167,6 @@ export function RenewalPreviewDialog({
               />
             </Field>
           </div>
-        </Section>
-
-        {/* 送达信息放在当事人之前：续封书最后要寄给法院，先让律师确认「寄给谁」有没有同步上。
-            只读——见 `CourtContactsBlock` 的注释，这里不该提供编辑入口。 */}
-        <Section
-          title="法院联系人"
-          action={<span className="text-[11px] text-muted-foreground">来自案件联系人，不在此处修改</span>}
-        >
-          <CourtContactsBlock contacts={local.court_contacts} caseLinked={caseLinked} />
         </Section>
 
         <Section title="申请人">

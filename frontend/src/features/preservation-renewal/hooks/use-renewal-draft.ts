@@ -13,7 +13,7 @@ export interface UseRenewalDraftResult {
   /** 识别阶段与百分比（只有 extracting 时有值） */
   progress: RenewalProgress | null
   error: string | null
-  /** 上传并识别；成功进 preview，失败进 error 并保留原因。`caseId` = 关联案件，带了才有法院联系人 */
+  /** 上传并识别；成功进 preview，失败进 error 并保留原因。`caseId` = 关联案件，带了留痕才挂案件 */
   extract: (files: File[], caseId?: number | null) => Promise<void>
   /** 用当前（可能已被编辑过的）草稿生成并下载 */
   render: (draft: RenewalDraft) => Promise<void>
@@ -49,8 +49,8 @@ export function useRenewalDraft(): UseRenewalDraftResult {
     filesRef.current = files
     setProgress({ stage: '上传文书…', percent: 2 })
     try {
-      // 关联案件只在识别这一拍有效：法院联系人是后端在识别时从案件档案拉的，
-      // 生成时不再回查，所以 caseId 不需要存 ref
+      // 关联案件只在识别这一拍有效：它决定留痕挂哪个案件，生成时不再回查，
+      // 所以 caseId 不需要存 ref
       const result = await extractDraftStream(
         files,
         (next) => {

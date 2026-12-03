@@ -24,32 +24,42 @@
   #stage{
     width:1280px;height:720px;background:var(--bg);position:relative;overflow:hidden;
     border-radius:10px;box-shadow:0 18px 60px rgba(24,24,27,.14),0 2px 8px rgba(24,24,27,.08);
-    outline:1px solid var(--line);padding:56px 72px;display:flex;flex-direction:column;
+    outline:1px solid var(--line);
+    /* 底部留 84：右下角那颗 4:55 计时胶囊是 viewport 固定的，进演示前就压在舞台右角上 */
+    padding:56px 72px 84px;display:flex;flex-direction:column;
     transform-origin:center center;
   }
   .kicker{font-family:var(--mono);font-size:14px;letter-spacing:.06em;color:var(--gold);display:flex;align-items:center;gap:10px}
   .kicker::before{content:"";width:26px;height:2px;background:var(--gold)}
-  h1{font-size:64px;line-height:1.05;letter-spacing:-.03em;font-weight:700;margin-top:22px}
-  .sub{margin-top:14px;font-size:19px;color:var(--dim)}
-  .rule{height:1px;background:var(--line);margin:30px 0 26px}
-  .lead{font-size:22px;line-height:1.7;color:var(--fg);max-width:760px}
-  .lead b{background:linear-gradient(transparent 62%,var(--gold-bg) 62%)}
-  .team{display:flex;gap:14px;margin-top:30px}
+  /* 去掉那一句演示提要后，标题区+队伍卡自己成一整块，用剩余空间垂直居中——
+     否则题头贴顶、卡片悬在中间、右下角又空一大块，看起来像少了内容的半成品 */
+  .main{flex:1;min-height:0;display:flex;flex-direction:column;justify-content:center}
+  h1{font-size:80px;line-height:1.02;letter-spacing:-.035em;font-weight:700;margin-top:24px}
+  .sub{margin-top:16px;font-size:20px;color:var(--dim)}
+  .rule{height:1px;background:var(--line);margin:38px 0 30px}
+  .team{display:grid;grid-template-columns:1fr 1fr;gap:16px}
   .member{
-    flex:1;border:1px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--surface);
+    display:flex;flex-direction:column;align-items:flex-start;
+    border:1px solid var(--line);border-radius:14px;padding:22px 24px;
+    background:linear-gradient(180deg,#fff 0%,var(--surface) 100%);
   }
-  .member .name{font-size:22px;font-weight:650;letter-spacing:-.01em}
-  .member .firm{margin-top:6px;font-size:14px;color:var(--dim)}
-  .member .role{margin-top:10px;font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--gold)}
-  .bottom{margin-top:auto;display:flex;align-items:flex-end;gap:24px}
+  .member .name{font-size:26px;font-weight:650;letter-spacing:-.015em}
+  .member .firm{margin-top:8px;font-size:14.5px;color:var(--dim)}
+  .member .role{
+    margin-top:20px;padding:5px 11px;border-radius:999px;background:var(--gold-bg);color:var(--gold);
+    font-family:var(--mono);font-size:11px;letter-spacing:.12em;white-space:nowrap;
+  }
+  /* 页脚也拉一条细线：不然标题下那条线下面是一大片白，队伍/CTA 像浮在半空 */
+  .bottom{display:flex;align-items:flex-end;gap:24px;padding-top:24px;border-top:1px solid var(--line)}
   .squad{font-family:var(--mono);font-size:12px;letter-spacing:.16em;color:var(--faint)}
   .squad b{display:block;font-family:-apple-system,"PingFang SC";font-size:17px;letter-spacing:0;color:var(--fg);margin-top:4px}
   .cta{
     margin-left:auto;display:inline-flex;align-items:center;gap:12px;text-decoration:none;
-    background:var(--fg);color:#fff;border-radius:999px;padding:16px 30px;font-size:19px;font-weight:600;
-    transition:transform .16s ease,opacity .16s ease;
+    background:var(--fg);color:#fff;border-radius:999px;padding:17px 32px;font-size:20px;font-weight:600;
+    box-shadow:0 10px 26px rgba(24,24,27,.20);
+    transition:transform .16s ease,opacity .16s ease,box-shadow .16s ease;
   }
-  .cta:hover{transform:translateY(-1px);opacity:.92}
+  .cta:hover{transform:translateY(-1px);opacity:.94;box-shadow:0 14px 30px rgba(24,24,27,.24)}
   .cta span.arrow{font-size:22px}
 </style>
 </head>
@@ -57,25 +67,23 @@
 <div id="stage">
   <div class="kicker">广东省律师AI技能大赛</div>
 
-  <h1>法穿 SI Copilot</h1>
-  <div class="sub">一线执业律师主导研发 · 源码公开 · 私有化部署 · 数据自持</div>
+  <div class="main">
+    <h1>法穿 SI Copilot</h1>
+    <div class="sub">一线执业律师主导研发 · 源码公开 · 私有化部署 · 数据自持</div>
 
-  <div class="rule"></div>
+    <div class="rule"></div>
 
-  <p class="lead">
-    把<b>收材料、办案件、归档</b>接成一条线，按「要不要打官司」分两条主线。
-  </p>
-
-  <div class="team">
-    <div class="member">
-      <div class="name">黄崧</div>  <!-- privacy-allow -->
-      <div class="firm">北京金诚同达（广州）律师事务所</div>  <!-- privacy-allow -->
-      <div class="role">产品 / 架构 / 后端</div>
-    </div>
-    <div class="member">
-      <div class="name">许园园</div>  <!-- privacy-allow -->
-      <div class="firm">北京市天元（广州）律师事务所</div>  <!-- privacy-allow -->
-      <div class="role">业务 / 评测 / 场景</div>
+    <div class="team">
+      <div class="member">
+        <div class="name">黄崧</div>  <!-- privacy-allow -->
+        <div class="firm">北京金诚同达（广州）律师事务所</div>  <!-- privacy-allow -->
+        <div class="role">产品 / 架构 / 后端</div>
+      </div>
+      <div class="member">
+        <div class="name">许园园</div>  <!-- privacy-allow -->
+        <div class="firm">北京市天元（广州）律师事务所</div>  <!-- privacy-allow -->
+        <div class="role">业务 / 评测 / 场景</div>
+      </div>
     </div>
   </div>
 
@@ -83,7 +91,7 @@
     <div class="squad">队伍<b>法穿开源派</b></div>
     <div style="flex:1"></div>
     <div>
-      <a class="cta" href="/demo/litigation">进入演示 <span class="arrow">→</span></a>
+      <a class="cta" href="/material-prep">进入演示 <span class="arrow">→</span></a>
     </div>
   </div>
 </div>
@@ -99,7 +107,10 @@
     fit()
     window.addEventListener('resize', fit)
 
-    var nextUrl = '/demo/litigation'
+    // 「进入演示」= 直进第一幕的落地面（真材料预处理页）。
+    // 不再进 /demo/litigation 那张控制台开场页：先看一页「演示案件 + 今天的九站」，
+    // 再按「下一幕」才到真页面，现场就是多出来的一页（观众要看的是产品，不是目录）。
+    var nextUrl = '/material-prep'
     var authPromise = fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
       .then(function (r) {
         return r.ok ? r.json() : null
@@ -110,18 +121,17 @@
           localStorage.setItem('refresh_token', data.refresh)
           sessionStorage.setItem('fachuan.demo', '1')
           sessionStorage.setItem('fachuan.demo.step', '0')
-          return fetch('/api/v1/demo/litigation/context', {
-            headers: { Authorization: 'Bearer ' + data.access },
-          })
-            .then(function (r) { return r.ok ? r.json() : null })
-            // 读完上下文**不再改指预处理页**：第 1 页固定是控制台的开场介绍，
-            // 由那里按回车进第 1 幕（否则观众没听到案情就在看 45 页扫描件了）。
-            .then(function (ctx) {
-              if (ctx && ctx.pack_message_id) {
-                // 只把 id 留给控制台用，路由仍是开场介绍
-                sessionStorage.setItem('fachuan.demo.packId', String(ctx.pack_message_id))
-              }
-            })
+          // 进入演示 = 默认重置一次起跑线：
+          // 把种子包（45 页原件）的草稿清回「未切分」、清掉彩排真上传攒的一次性包、
+          // 并清掉彩排真提交攒的法院短信（含它建的「收到法院短信」案件日志）。
+          // 不动 seed 基线、不碰识别任务，所以第 1 幕点「自动分段」依旧秒出；失败不拦路。
+          // 顺带预热一次上下文（证明登录态与演示数据都在），路由不依赖它的返回值：
+          // 第一幕是收件箱 /material-prep，不需要拼包 id。
+          var h = { Authorization: 'Bearer ' + data.access }
+          return Promise.all([
+            fetch('/api/v1/demo/litigation/context', { headers: h }).catch(function () {}),
+            fetch('/api/v1/demo/litigation/reset', { method: 'POST', headers: h }).catch(function () {}),
+          ])
         }
       })
       .catch(function () {})
@@ -133,6 +143,11 @@
         authPromise.finally(function () {
           sessionStorage.setItem('fachuan.demo', '1')
           sessionStorage.setItem('fachuan.demo.step', '0')
+          // 落地就播第一幕：观众看到的第一屏是第一幕的过场卡，而不是一张空收件箱。
+          // 由 SPA 里的 useActor 读一次就删（demo-mode.ts:consumeActAutostart）。
+          // 这一页也认 ?demoAct=N（排练第 N 幕时不用先绕回首页）。
+          var bootAct = new URLSearchParams(location.search).get('demoAct')
+          sessionStorage.setItem('fachuan.demo.autostart', /^[1-9]\d*$/.test(bootAct || '') ? bootAct : '1')
           window.location.assign(nextUrl)
         })
       })

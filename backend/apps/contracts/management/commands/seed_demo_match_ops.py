@@ -63,14 +63,18 @@ from django.db import connection, transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
+from apps.contracts.services.demo_litigation_service import dedupe_court_docs
+
 DEMO_DB_SUFFIX = "_demo"
 
-#: 演示约定的法院短信终态（delivery_event_key 与 `_demo_litigation_final._seed_court_sms_and_oa_bot` 同口径；
-#: 案号沿用本库 #2 行已载明的 10431，不改写短信正文）
+#: 演示约定的法院短信终态（delivery_event_key 与 `_demo_litigation_final._seed_court_sms_and_oa_bot` 同口径）。
+#: 案号必须与种子案件 `seed_demo_litigation.DEMO_CASE_NUMBER` 逐字一致：旧库里 #2 是
+#: 「10431 号时代的真实提交被收编」的行，拿 10431 当终态就让历史里同一案子出现两个案号；
+#: 正文/当事人由 `DemoLitigationService._ensure_baseline_court_sms` 一并修回。
 COURT_SMS_ID = 2
 DEMO_CASE_ID = 7
 COURT_SMS_DELIVERY_EVENT_KEY = "demo-litigation-sms-20261208-main"
-COURT_SMS_CASE_NUMBER = "（2026）粤0112民初10431号"  # privacy-allow
+COURT_SMS_CASE_NUMBER = "（2026）粤0112民初10427号"  # privacy-allow
 COURT_SMS_DOCUMENT_DIR = "automation_uploads/demo"
 COURT_SMS_DOCUMENT_FILENAMES = (
     "受理案件通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
@@ -170,8 +174,14 @@ class Command(BaseCommand):
                 f"#{conflict.values_list('id', flat=True).first()} 占用，不能重复挂到 #{COURT_SMS_ID}"
             )
 
+        # **只增不减、且按文书身份去重**：常量里那几个文件名带收件戳（`_20261208收`），
+        # 而 `seed_demo_match_courtdocs` 会按运行当天重新生成并改指（`_20261203收` …）。
+        # 旧实现直接拿「找到的几份」覆盖 —— 3 份变 1 份（只有执行裁定书同时存在两种戳）；
+        # 而只看完整文件名又会把同一份文书的两个收件戳副本都收进来 —— 于是按 stem 判重。
         doc_paths = self._existing_court_sms_docs()
-        if not doc_paths:
+        current_docs = list(sms.document_file_paths or [])
+        merged_docs = dedupe_court_docs([*current_docs, *doc_paths])
+        if not merged_docs:
             raise CommandError(f"MEDIA_ROOT 下找不到任何演示送达文书（{COURT_SMS_DOCUMENT_DIR}），拒绝写空路径")
 
         changes: list[str] = []
@@ -187,21 +197,21 @@ class Command(BaseCommand):
         if list(sms.case_numbers or []) != [COURT_SMS_CASE_NUMBER]:
             sms.case_numbers = [COURT_SMS_CASE_NUMBER]
             changes.append("case_numbers")
-        if list(sms.document_file_paths or []) != doc_paths:
-            sms.document_file_paths = doc_paths
+        if merged_docs != current_docs:
+            sms.document_file_paths = merged_docs
             changes.append("document_file_paths")
 
         if changes:
             sms.save(update_fields=[*changes, "updated_at"])
             self.stdout.write(
                 f"   [A] CourtSMS #{COURT_SMS_ID} 已更新：{', '.join(changes)}（case={DEMO_CASE_ID}，"
-                f"key={COURT_SMS_DELIVERY_EVENT_KEY}，status=completed，文书 {len(doc_paths)} 份）"
+                f"key={COURT_SMS_DELIVERY_EVENT_KEY}，status=completed，文书 {len(merged_docs)} 份）"
             )
         else:
-            self.stdout.write(f"   [A] CourtSMS #{COURT_SMS_ID} 已是目标终态，无需改动（文书 {len(doc_paths)} 份）")
+            self.stdout.write(f"   [A] CourtSMS #{COURT_SMS_ID} 已是目标终态，无需改动（文书 {len(merged_docs)} 份）")
 
     def _existing_court_sms_docs(self) -> list[str]:
-        """返回 MEDIA_ROOT 下**已存在**的送达文书绝对路径（按固定顺序）。"""
+        """返回 MEDIA_ROOT 下**已存在**的送达文书绝对路径（按固定顺序；同一份文书只留第一份）。"""
         doc_dir = Path(settings.MEDIA_ROOT) / COURT_SMS_DOCUMENT_DIR
         paths: list[str] = []
         for filename in COURT_SMS_DOCUMENT_FILENAMES:

@@ -19,6 +19,6 @@ API 层（``apps/documents/api/preservation_renewal_api.py``）是唯一的组�
 
 from __future__ import annotations
 
-from .schema import CourtContact, Measure, Person, RenewalDraft
+from .schema import Measure, Person, RenewalDraft
 
-__all__ = ["CourtContact", "Measure", "Person", "RenewalDraft"]
+__all__ = ["Measure", "Person", "RenewalDraft"]

@@ -11,6 +11,8 @@ from django.http import HttpRequest, HttpResponse
 from ninja import Router
 
 from apps.contracts.schemas.archive_schemas import (
+    ArchiveA4ReportOut,
+    ArchiveProductsOut,
     CaseMaterialMatchMapOut,
     ChecklistItemOut,
     ChecklistOut,
@@ -178,7 +180,78 @@ async def generate_archive_folder(request: HttpRequest, contract_id: int) -> Any
         # 「生成了但不完整」必须原样往上传（案卷材料缺文件时卷宗是残的），
         # 这一行漏了就等于把警告丢在了服务层
         warnings=result.get("warnings", []),
+        a4_normalized_pages=int(result.get("a4_normalized_pages") or 0),
     )
+
+
+@router.get("/{contract_id}/archive/products", response=ArchiveProductsOut)
+async def get_archive_products(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
+    """归档文件夹里**已经生成**的产物（只读盘，不生成）。
+
+    为什么不能只看 `generate-folder` 的回包：回包只活在这一次请求里，前端把它放组件状态，
+    刷新/重开工作台就只剩「还没有生成归档文件夹」——而盘上的 `5-Final案卷材料…pdf` 明明在。
+    工作台打开时必须能自己读到「上次生成了什么、最新那份多少页」，否则想核对完整卷宗
+    就得先跑一次几十秒的生成（还会覆盖绑定目录里的同名产物）。
+    """
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from apps.contracts.services.archive.wiring import build_archive_generation_service
+
+    gen_service = build_archive_generation_service()
+    result = await sync_to_async(gen_service.list_archive_products)(contract)
+    return ArchiveProductsOut(**result)
+
+
+@router.get("/{contract_id}/archive/a4-report", response=ArchiveA4ReportOut)
+async def get_archive_a4_report(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
+    """归档材料的 A4 体检：哪几份 PDF 里混着非 A4 页。
+
+    **只读**（打开数页面尺寸，不改文件、不写库）。生成卷宗时这些页会被自动缩进 A4 画布；
+    这个端点存在的意义是「让律师在生成之前就看见」——上传/同步进来一份 Letter 扫描件，
+    清单上当场就该有小签，而不是等生成完才在一个数字里猜。
+    """
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from apps.contracts.services.archive.generation.pdf_utils import scan_materials_a4
+
+    result = await sync_to_async(scan_materials_a4)(contract)
+    return ArchiveA4ReportOut(**result)
+
+
+@router.get("/{contract_id}/archive/final-pdf")
+async def download_final_archive_pdf(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
+    """打开/下载归档文件夹里最新的「5-Final案卷材料」整卷 PDF。
+
+    `?preview=1` 走 inline（新建标签页里直接看整卷），否则 attachment（落盘）。
+    与 `download-item` 同一口径：前端不能直接 open，要先经 `withDownloadTicket()` 换票据。
+
+    定位沿用 OA 提交那一条链路的 `resolve_latest_final_archive_file()`：
+    本地读盘、云存储先取回本地，所以「界面看到的」与「提交到 OA 的」永远是同一份文件。
+    """
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
+        return HttpResponse(status=404)
+
+    from apps.contracts.services.archive.generation.folder_builder import resolve_latest_final_archive_file
+
+    pdf_path = await sync_to_async(resolve_latest_final_archive_file)(contract)
+    if pdf_path is None:
+        # 还没生成过（或云侧列不出目录）：让界面自己去说「先生成」
+        return HttpResponse(status=404)
+
+    content = await asyncio.to_thread(pdf_path.read_bytes)
+
+    import urllib.parse
+
+    response = HttpResponse(content, content_type="application/pdf")
+    encoded_filename = urllib.parse.quote(pdf_path.name.encode("utf-8"))
+    disposition = "inline" if request.GET.get("preview") == "1" else "attachment"
+    response["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{encoded_filename}"
+    return response
 
 
 @router.post("/{contract_id}/archive/toggle-compact", response=ToggleCompactOut)

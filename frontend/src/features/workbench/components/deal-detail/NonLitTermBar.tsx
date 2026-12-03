@@ -1,6 +1,7 @@
 import type { ServiceItem } from './ServiceItemStream'
 import type { PhaseNode } from './special-phase-tree'
 import { flattenTree } from './special-phase-tree'
+import { canDrawTermBar } from './detail/term-domain'
 import { TermBar } from './TermBar'
 
 /**
@@ -30,7 +31,7 @@ export function NonLitTermBar({
   /** 常法服务事项：只有日期 + 标题上轴 */
   serviceItems: ServiceItem[]
 }) {
-  if (!from || !to) return null
+  if (!canDrawTermBar(from, to)) return null
 
   const phases = isSpecial ? flattenTree(tree) : []
 

@@ -29,13 +29,13 @@ from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from ninja import File, Form, Router, Schema
 from ninja.files import UploadedFile
-from pydantic import Field, ValidationError
+from pydantic import ValidationError
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.documents.models import PreservationRenewalRecord
 from apps.documents.services.generation.preservation_renewal.errors import RECOVERABLE_ERRORS
-from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft, court_contact_role_label
+from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft
 from apps.documents.services.preservation_renewal_record_service import (
     DEFAULT_LIMIT,
     create_extract_record,
@@ -111,27 +111,11 @@ class PartySyncOut(Schema):
     updated: int
 
 
-class RenewalCourtContactOut(Schema):
-    """文书里写进去的一位法院联系人。
-
-    ``role`` 是 ``ContactRole`` 的值（如 ``clerk``，库里存值、docx 按它翻中文）；
-    ``role_label`` 是它的中文标签（如 ``书记员``），前端直接显示这个——只发 ``role``
-    的话页面会原样渲染出 ``clerk``。两个都发：前端不必再维护一套枚举映射，历史
-    ``draft_json`` 里没有 label 的旧记录也能按 ``role`` 现算。
-    """
-
-    role: str
-    role_label: str
-    name: str
-    phone: str
-    address: str
-
-
 class RenewalRecordOut(Schema):
     """留痕列表项。前五个字段与前端 ``types.ts`` 的 ``RenewalRecord`` 一一对应；
 
-    ``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` / ``contacts`` 是
-    后加的**可选**字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。
+    ``case_id`` / ``case_name`` / ``next_due_date`` / ``auto_generated_at`` 是后加的**可选**
+    字段（前端 ``types.ts`` 尚未声明，未声明不影响反序列化，只是前端暂时不显示）。
     """
 
     id: int
@@ -147,8 +131,6 @@ class RenewalRecordOut(Schema):
     """窗口内最早到期日（自动续封按它扫，律师据此看还剩几天）"""
     auto_generated_at: datetime | None = None
     """只有自动生成出来的记录才有值"""
-    contacts: list[RenewalCourtContactOut] = Field(default_factory=list)
-    """这份文书当时写进去的法院联系人（取自 draft_json，不是案件档案的现值）"""
 
 
 class RenewalRecordListOut(Schema):
@@ -207,15 +189,6 @@ def _render_draft(draft: RenewalDraft) -> bytes:
     return render_draft(draft)
 
 
-def _attach_court_contacts(
-    draft: RenewalDraft, case_id: int | None = None, record: PreservationRenewalRecord | None = None
-) -> None:
-    """法院联系人接缝：``case_id`` 优先，为空时退回 ``record`` 已绑的案件。"""
-    from apps.documents.services.preservation_renewal_court_contact_service import attach_court_contacts
-
-    attach_court_contacts(draft, case_id, record=record)
-
-
 # ──────────────────────────────────────────────
 # 内部工具
 # ──────────────────────────────────────────────
@@ -224,7 +197,7 @@ def _attach_court_contacts(
 async def _ensure_case_access(request: Any, case_id: int) -> None:
     """校验当前用户对该案件的访问权（与 ``case_template_download_api`` 同口径）。
 
-    ``case_id`` 是请求方随便填的：不校验就等于把他人案件的书记员姓名、手机号与收件
+    ``case_id`` 是请求方随便填的：不校验就等于把他人案件的承办人姓名、手机号与收件
     地址按 id 开放给任何登录律师。无权时抛 ``ForbiddenError``（403）。
     """
     from apps.cases.services.case.case_access_policy import CaseAccessPolicy
@@ -308,30 +281,6 @@ def _stored_file_name(record: PreservationRenewalRecord) -> str:
     return _output_file_name(draft, timezone.localdate(record.created_at))
 
 
-def _draft_court_contacts(record: PreservationRenewalRecord) -> list[RenewalCourtContactOut]:
-    """列表里的联系人取自 ``draft_json["court_contacts"]``——那是**这份文书当时写进去的**
-    联系人，而不是案件档案里的现值（档案后来改了，历史记录不该跟着变）。"""
-    raw = (record.draft_json or {}).get("court_contacts") or []
-    if not isinstance(raw, list):
-        return []
-    contacts: list[RenewalCourtContactOut] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get("role") or "")
-        contacts.append(
-            RenewalCourtContactOut(
-                role=role,
-                # 老记录的 draft_json 里没有 role_label：按 role 现算，不把裸枚举值发给前端
-                role_label=court_contact_role_label(role),
-                name=str(item.get("name") or ""),
-                phone=str(item.get("phone") or ""),
-                address=str(item.get("address") or ""),
-            )
-        )
-    return contacts
-
-
 def _record_out(record: PreservationRenewalRecord) -> RenewalRecordOut:
     return RenewalRecordOut(
         id=record.id,
@@ -343,7 +292,6 @@ def _record_out(record: PreservationRenewalRecord) -> RenewalRecordOut:
         case_name=record.case.name if record.case else "",
         next_due_date=record.next_due_date,
         auto_generated_at=record.auto_generated_at,
-        contacts=_draft_court_contacts(record),
     )
 
 
@@ -367,8 +315,6 @@ def _run_extract(files: list[UploadedFile], user: Any, case_id: int | None = Non
             draft.facts_paragraph = paragraph
             draft.warnings = [*draft.warnings, *warnings]
             draft.degraded = draft.degraded or degraded
-        # 有 case_id 时把法院联系人写进草稿：文书要寄回法院，收件人与电话得跟着走
-        _attach_court_contacts(draft, case_id)
 
     record = create_extract_record(
         draft=draft,
@@ -411,12 +357,8 @@ def _run_render_attached(
     与 ``/render`` 的唯一差别就是这两行 attachments——留痕、文件名、异常口径完全一致，
     所以刻意复用 ``_render_draft_attached`` 而不是再写一套。
 
-    ``record`` 是这次生成所依据的留痕（前端识别完会把 record_id 带回来）：草稿里没有
-    联系人时用它的案件兜底——前端页面路径从不传 ``case_id``。
+    ``record`` 是这次生成所依据的留痕（前端识别完会把 record_id 带回来）。
     """
-    if not draft.court_contacts:
-        # 已经带了联系人的草稿不覆盖：那是识别时写进正文的那一版，历史记录不该跟着档案现值变
-        _attach_court_contacts(draft, record=record)
     output_name = _output_file_name(draft, timezone.localdate())
     source_files = [{"name": name, "size": len(content)} for name, content in attachments]
 
@@ -496,9 +438,10 @@ async def extract_renewal_draft(
 ) -> RenewalDraft:
     """多份文书一起看，跨文书合并要素，返回带 ``missing`` / ``degraded`` 的草稿。
 
-    只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就从
-    案件档案取书记员/法官/执行员的电话与收件地址写进草稿（正文要写联系人），留痕也挂上案件。
-    ``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，档案字段一列也不下发。
+    只识别不落产物；本次调用会留一条 ``status=draft`` 的记录。``case_id`` 可选：带了就把
+    留痕挂到那个案件上（历史里能显示案件名，也供到期扫描用）；正文不取任何法院联系人
+    ——续封申请书正文到法院名称就结束。
+    ``case_id`` 是调用方随便填的，所以先过案件访问权：无权就 403，一条记录也不落。
     """
     if case_id is not None:
         await _ensure_case_access(request, case_id)
@@ -548,8 +491,6 @@ async def extract_renewal_draft_stream(
                     draft.facts_paragraph = paragraph
                     draft.warnings = [*draft.warnings, *warnings]
                     draft.degraded = draft.degraded or degraded
-                # 与 /extract 同一口径：带了 case_id 才去取法院联系人
-                _attach_court_contacts(draft, case_id)
             record = create_extract_record(
                 draft=draft,
                 original_names=original_names,
@@ -639,8 +580,8 @@ async def render_renewal_draft_attached(
     为什么要单独一个端点：``/render`` 的请求体是纯 JSON（MCP 工具与脚本在用），
     而附件必须是二进制。两条路产出同一份文书，区别只在有没有附录。
 
-    ``record_id`` 指向识别时那条留痕：没带原件时从它取回原件，草稿里没有法院联系人时
-    用它的案件兜底（前端页面路径从不传 ``case_id``）。别人的记录与不存在的记录一样 404。
+    ``record_id`` 指向识别时那条留痕：没带原件时从它取回原件（前端页面路径从不传
+    ``case_id``）。别人的记录与不存在的记录一样 404。
     """
     try:
         parsed = RenewalDraft.model_validate_json(draft)
@@ -649,7 +590,7 @@ async def render_renewal_draft_attached(
 
     def _do() -> HttpResponse:
         user = _request_user(request)
-        # record_id 先过属主/管理员可见性：既拿它兜底法院联系人，也避免升级别人的留痕
+        # record_id 先过属主/管理员可见性：避免升级别人的留痕
         record = get_visible_record(record_id, user=user) if record_id is not None else None
         attachments = _read_uploaded_files(files) if files else []
         if not attachments and record is not None:
