@@ -122,24 +122,21 @@ export function pressKey(key: string): void {
  */
 function pageBusy(): boolean {
   if (document.readyState !== 'complete') return true
-  // 覆盖层（阅读器）也在 body 下；但胶囊/倒计时自己带脉冲，要排除掉，否则永远"忙"
-  const scoped = Array.from(
+  // 只数**视口内**的骨架：阅读器的 45 张页卡是懒渲染，屏幕外的骨架永远不消失
+  // （实测 4s 时仍有 41 个），把它们算进来会让"就绪判定"永远超时。
+  const busy = Array.from(
     document.body.querySelectorAll(
-      '[class*="animate-pulse"], [class*="animate-spin"], [class*="Skeleton"], [class*="skeleton"], [role="status"]',
+      '[class*="animate-pulse"], [class*="animate-spin"], [class*="Skeleton"], [role="status"]',
     ),
-  ).filter(
-    (el) => !el.closest('[data-demo-timer-root], [data-demo-pace-root], [data-demo-note]'),
-  )
-  return scoped.length > 0
+  ).filter((el) => {
+    if (el.closest('[data-demo-timer-root], [data-demo-pace-root]')) return false
+    const r = el.getBoundingClientRect()
+    const inViewport = r.bottom > 0 && r.top < window.innerHeight && r.width > 0 && r.height > 0
+    return inViewport
+  })
+  return busy.length > 0
 }
 
-/**
- * 等页面稳定（骨架消失）。
- *
- * 2026-12-03 实测：点击「下一幕」后 77–117ms 路由就换了，但阅读器/项目页还要 4–8 秒
- * 才把数据画出来——旧实现只 `sleep(900)` 就继续演，假光标于是飘到**骨架屏**上点，
- * 观众看到的就是「页面还没加载完就开始动画」。这里改成等真数据，超时再兜底。
- */
 export async function waitForSettled(alive: () => boolean, timeoutMs = 9000, minWaitMs = 900): Promise<void> {
   const started = Date.now()
   let lastLen = -1
