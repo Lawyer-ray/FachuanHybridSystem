@@ -424,8 +424,9 @@ frontend/prototype/
 # PPT Master 生成目录（演讲 PPT 产物：素材/设计稿/SVG/导出文件，不入库）
 projects/
 
-# 贡献与致谢名单（含真实姓名/投资人信息，属本机记录，不入库）
-CONTRIBUTING.md
+# 本地贡献与致谢名单（含真实姓名/投资人信息，属本机记录，不入库）
+# 对外的 CONTRIBUTING.md（贡献方式 + 打赏 + 开源项目致谢）已入库，不在此列。
+CONTRIBUTING.local.md
 
 # vibe 生成的图片/视频素材（AI 产出的演示与宣传素材，体积大且可重新生成，不入库）
 /vibe_images/

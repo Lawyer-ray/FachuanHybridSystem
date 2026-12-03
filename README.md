@@ -23,7 +23,6 @@
   <a href="#快速开始">快速开始</a> ·
   <a href="#规模与口径">规模与口径</a> ·
   <a href="#部署方式">部署方式</a> ·
-  <a href="#支持项目">支持项目</a> ·
   <a href="#许可证">许可证</a>
 </p>
 
@@ -205,39 +204,6 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 
 </details>
 
-## 支持项目
-
-<table>
-<tr>
-<td align="center">
-  <strong>微信赞赏</strong><br>
-  <img src="backend/apps/core/static/core/images/赞赏码.png" width="120">
-</td>
-<td align="center">
-  <strong>关注公众号</strong><br>
-  <img src="backend/apps/core/static/core/images/法穿公众号.jpg" width="120">
-</td>
-</tr>
-</table>
-
-<details>
-<summary><b>加密货币捐赠</b>（USDT-TRC20 / 比特币）</summary>
-
-| 币种 | 地址 |
-|:---|:---|
-| USDT (TRC20) | `TYs89x2uz1Qf7vALBboKcSFsZiP3J5T4h2` |
-| 比特币 | `bc1p39an4kulcgl8celc23zd6yjv3j29uctgkt7szaxlljwjlfsq6eqll7kk8` |
-
-</details>
-
-贡献方式：欢迎提交 PR、提供业务场景与合规可复现的测试素材——贡献人、投资人致谢与开源项目致谢名单见 **[CONTRIBUTING.md](CONTRIBUTING.md)**。
-
-## 参考与致谢
-
-感谢奇川律师（GitHub [MiaoQichuan](https://github.com/MiaoQichuan)）的开源项目 **[new-litigation-visualization](https://github.com/MiaoQichuan/new-litigation-visualization)**。<!-- privacy-allow：开源作者公开署名，非当事人信息 -->
-
-项目详情页（`/projects/:id`）顶部那张「诉讼程序图」——**案组（泳道）× 程序阶段（列）**的二维网格——在信息组织与视觉语言上参考了该项目：用泳道承载语义而不画斜向树枝、让同一列只表示同一件事、用发丝线而不是加粗来表达层级、每个符号都必须配图例。它那套「把法律画出来」的取舍也直接影响了本系统程序图的降级规则——**宁可换形态，不截断文字；宁可留白，不编造数据**。
-
 ## 许可证
 
 **MIT + 附加限制条款**（source-available）：自己用、内部用、改代码、私有化部署、内部商用**都无需付费、无需申请**；**不得打包对外提供服务、不得转售、不得向他人收费**。
@@ -247,5 +213,6 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 ---
 
 <p align="center">
-  <sub>由一线执业律师主导研发 · 源码公开（MIT + 附加限制条款）· 私有化部署 · 数据自持</sub>
+  <sub>由一线执业律师主导研发 · 源码公开（MIT + 附加限制条款）· 私有化部署 · 数据自持</sub><br>
+  <sub>贡献方式 · 打赏 · 开源项目致谢 → <a href="CONTRIBUTING.md">CONTRIBUTING.md</a></sub>
 </p>
