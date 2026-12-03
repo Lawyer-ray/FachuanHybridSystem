@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from .daolv_sifa_songda_scraper import DaolvSifaSongdaScraper
+from .errors import CourtDocumentDownloadError
 
 
 class JxfyCourtScraper(DaolvSifaSongdaScraper):  # pragma: no cover
@@ -43,4 +44,9 @@ class JxfyCourtScraper(DaolvSifaSongdaScraper):  # pragma: no cover
         url = self.task.url
         if "sfsd.jxfy.gov.cn/sfsddz" in url:
             return self._run_account_mode(source_domain="sfsd.jxfy.gov.cn")
-        raise ValueError(f"不支持的江西送达链接: {url}")
+        raise CourtDocumentDownloadError(
+            "COURT_PLATFORM_UNSUPPORTED",
+            f"江西当前只支持账号入口 /sfsddz（如 http://sfsd.jxfy.gov.cn/sfsddz），不支持的江西送达链接: {url}",
+            retriable=False,
+            degradable=False,
+        )

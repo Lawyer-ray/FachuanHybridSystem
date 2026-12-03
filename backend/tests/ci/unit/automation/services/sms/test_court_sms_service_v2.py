@@ -529,6 +529,26 @@ class TestRetryProcessing:
         sms_obj.save.assert_called_once()
         sms_obj.refresh_from_db.assert_called_once_with(fields=["retry_count"])
 
+    @patch(f"{_MOD}.submit_task")
+    @patch(f"{_MOD}.CourtSMS")
+    @patch(f"{_MOD}.SMSParserService")
+    @patch(f"{_MOD}.CaseMatcher")
+    def test_empty_failure_reason_stays_empty(self, MockMatcher, MockParser, MockCourtSMS, mock_submit):
+        """上次没有失败原因时重试照常进行：空串保持空串，不报错也不被写值。"""
+        from apps.automation.services.sms.court_sms_service import CourtSMSService
+
+        svc = CourtSMSService()
+        sms_obj = _make_sms(retry_count=0, error_message="")
+        MockCourtSMS.objects.get.return_value = sms_obj
+        mock_submit.return_value = "retry-task"
+
+        svc.retry_processing(1)
+
+        assert sms_obj.error_message == ""
+        assert sms_obj.status == "pending"
+        sms_obj.save.assert_called_once()
+        mock_submit.assert_called_once()
+
     @patch(f"{_MOD}.CourtSMS")
     @patch(f"{_MOD}.SMSParserService")
     @patch(f"{_MOD}.CaseMatcher")

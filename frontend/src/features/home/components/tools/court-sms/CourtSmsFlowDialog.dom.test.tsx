@@ -118,6 +118,21 @@ describe('stageForDisplay', () => {
     expect(r.failedAt).toBeNull()
     expect(r.current).toBeGreaterThanOrEqual(0)
   })
+
+  // 后端取消 SMS 级自动重试后 `failed` 是唯一失败终态（不再经过 download_failed）。
+  // 不带失败位时 StageStrip 会把 current 画成蓝色转圈 + 前一格绿色 ✓，等于告诉用户
+  // 「正在匹配案件」。这里锁住「失败位 = 停下来的那一格」。
+  it('failed 终态：失败位落在停下来的那一格（不再空转）', () => {
+    const r = stageForDisplay(detail({ status: 'failed' }), 1)
+    expect(r.failedAt).toBe(1)
+    expect(r.current).toBe(1)
+  })
+
+  it('failed 终态且无观测记录：失败位落在状态换算的阶段上', () => {
+    const r = stageForDisplay(detail({ status: 'failed' }), 0)
+    expect(r.failedAt).not.toBeNull()
+    expect(r.current).toBe(r.failedAt)
+  })
 })
 
 describe('CourtSmsFlowDialog：关闭态', () => {

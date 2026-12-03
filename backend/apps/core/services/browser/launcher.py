@@ -25,12 +25,20 @@ class BrowserInstallError(RuntimeError):
     """Playwright Chromium 不可用，携带可操作的修复指引。"""
 
 
+# 安装指引的唯一出处：所有报错文案都引用它，避免各处写死 Linux/macOS 专用路径。
+# 用 `python -m playwright` 而不是 `.venv/bin/playwright`：后者在 Windows 上不存在
+# （对应的是 `.venv\Scripts\python.exe`），跨平台可照抄的只有模块形式。
+_BROWSER_INSTALL_HINT = (
+    "安装命令：python -m playwright install chromium\n"
+    "Windows（python 不在 PATH 时）：.venv\\Scripts\\python.exe -m playwright install chromium\n"
+    "想装到非默认位置：先设 PLAYWRIGHT_BROWSERS_PATH=<目录> 再执行上面的安装命令"
+)
+
+
 def _assert_installed(executable: str | None) -> str:
     """校验 Playwright 报出的 Chromium 路径确实存在，否则给出修复指引。"""
     if not executable or not Path(executable).exists():
-        raise BrowserInstallError(
-            f"Playwright Chromium 未安装。\n期望位置: {executable}\n修复：.venv/bin/playwright install chromium"
-        )
+        raise BrowserInstallError(f"Playwright Chromium 未安装。\n期望位置: {executable}\n{_BROWSER_INSTALL_HINT}")
     return str(executable)
 
 
@@ -54,7 +62,7 @@ def ensure_browser_binary() -> str:
     except Exception as exc:  # playwright 自身不可用（缺依赖/驱动损坏）
         raise BrowserInstallError(
             "Playwright 初始化失败，无法获取 Chromium 路径。\n"
-            "修复：uv add playwright && .venv/bin/playwright install chromium\n"
+            f"修复：uv add playwright，然后安装浏览器二进制\n{_BROWSER_INSTALL_HINT}\n"
             f"原始错误: {exc}"
         ) from exc
     return _assert_installed(executable)
@@ -69,13 +77,37 @@ async def ensure_browser_binary_async() -> str:
     except Exception as exc:
         raise BrowserInstallError(
             "Playwright 初始化失败，无法获取 Chromium 路径。\n"
-            "修复：uv add playwright && .venv/bin/playwright install chromium\n"
+            f"修复：uv add playwright，然后安装浏览器二进制\n{_BROWSER_INSTALL_HINT}\n"
             f"原始错误: {exc}"
         ) from exc
     try:
         return _assert_installed(pw.chromium.executable_path)
     finally:
         await pw.stop()
+
+
+def browser_binary_available() -> bool:
+    """探测 Playwright 是否真的能用：Python 包与 Chromium 二进制**都**在位。
+
+    **同步 API**：内部走 ``ensure_browser_binary()`` → ``sync_playwright()``，不能在
+    asyncio 事件循环线程里调用（Playwright 会直接抛 "Sync API inside the asyncio
+    loop"）。异步场景请用 ``ensure_browser_binary_async()``。
+
+    为什么不能只判 ``import playwright``：导入成功不代表 Chromium 装过。Windows 上
+    这种假阳性会让预检放行，随后在 ``create_context`` 才炸，真实的 HTTP 失败原因被
+    彻底掩盖。
+
+    任何不可用形态都记 warning 并返回 False，绝不外抛——调用方（系统检查、爬虫预检）
+    只需要一个布尔结论。捕获集合是三个**具体**类型，覆盖已知失败面：
+    ``BrowserInstallError``（二进制缺失/初始化失败）、``ImportError``（包没装或
+    ``playwright.sync_api`` 导入失败）、``OSError``（驱动与文件系统层故障）。
+    """
+    try:
+        ensure_browser_binary()
+    except (BrowserInstallError, ImportError, OSError) as exc:
+        logger.warning("Playwright Chromium 不可用：%s", exc)
+        return False
+    return True
 
 
 def launch_browser_instance(profile: BrowserProfile) -> Browser:

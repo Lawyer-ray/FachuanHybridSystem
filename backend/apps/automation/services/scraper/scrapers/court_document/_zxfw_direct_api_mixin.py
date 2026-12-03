@@ -2,18 +2,85 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 
+from .errors import (
+    ZXFW_API_ERROR,
+    ZXFW_FILE_DOWNLOAD_FAILED,
+    ZXFW_LINK_INVALID,
+    ZXFW_NO_DOCUMENTS,
+    ZXFW_TRANSPORT_ERROR,
+    ZXFW_URL_PARAMS_MISSING,
+    CourtDocumentDownloadError,
+)
+
 logger = logging.getLogger("apps.automation")
+
+# 一张网前端与接口同源，列表接口 / 文件下载 / 签收确认共用同一套浏览器头。
+# 抽成常量是因为文件 GET 以前完全裸奔（不带任何头），与列表接口不一致，
+# 两处各写一份又必然漂移。GET 下载也带着 Content-Type：
+# 服务端不解析 GET 请求体，带上无副作用，胜过再分出一套头。
+_ZXFW_BROWSER_HEADERS: Final[dict[str, str]] = {
+    "Accept": "*/*",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Connection": "keep-alive",
+    "Content-Type": "application/json",
+    "DNT": "1",
+    "Origin": "https://zxfw.court.gov.cn",
+    "Referer": "https://zxfw.court.gov.cn/zxfw/",
+    "Sec-Fetch-Dest": "empty",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Site": "same-origin",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        " AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+    ),
+}
+
+# 一条送达链接必须带的三个参数（缺任意一个就没法走直连 API）
+_ZXFW_URL_PARAM_NAMES: Final[tuple[str, str, str]] = ("sdbh", "qdbh", "sdsin")
+
+_FAILED_DETAILS_PREVIEW_COUNT = 3
+_FAILED_DETAILS_PREVIEW_CHARS = 200
+
+
+def _parse_zxfw_url_params(url: str) -> dict[str, str]:
+    """解析链接里的 sdbh/qdbh/sdsin，只返回确实带值的参数（缺的不出现在结果里）。"""
+    parsed_url = urlparse(url)
+    query_part = parsed_url.query if parsed_url.query else parsed_url.fragment
+    if "?" in query_part:
+        query_part = query_part.split("?", 1)[1]
+    params = parse_qs(query_part)
+    return {name: values[0] for name in _ZXFW_URL_PARAM_NAMES if (values := params.get(name)) and values[0]}
+
+
+def _missing_url_param_names(url: str) -> list[str]:
+    """返回链接里缺失的必需参数名（只给名字，不带值——错误 detail 不该带链接参数值）。"""
+    try:
+        present = _parse_zxfw_url_params(url)
+    except ValueError:
+        # 链接本身畸形（比如 netloc 里的 [] 不配对）时按「一个都没解析出来」处理
+        return list(_ZXFW_URL_PARAM_NAMES)
+    return [name for name in _ZXFW_URL_PARAM_NAMES if name not in present]
+
+
+def _summarize_failed_details(failed_details: list[dict[str, str]]) -> str:
+    """把前 3 条失败原因压成一句（整体截断到 ~200 字），用于错误 detail。"""
+    preview = "；".join(f"{item['name']}: {item['error']}" for item in failed_details[:_FAILED_DETAILS_PREVIEW_COUNT])
+    if len(preview) <= _FAILED_DETAILS_PREVIEW_CHARS:
+        return preview
+    return f"{preview[:_FAILED_DETAILS_PREVIEW_CHARS]}…"
 
 
 class ZxfwDirectApiMixin:  # pragma: no cover
@@ -22,22 +89,17 @@ class ZxfwDirectApiMixin:  # pragma: no cover
     def _extract_url_params(self, url: str) -> dict[str, str] | None:  # pragma: no cover
         """从 URL 中提取 sdbh, qdbh, sdsin 参数"""
         try:
-            parsed_url = urlparse(url)
-            query_part = parsed_url.query if parsed_url.query else parsed_url.fragment
-            if "?" in query_part:
-                query_part = query_part.split("?", 1)[1]
-            params = parse_qs(query_part)
-            sdbh = params.get("sdbh", [None])[0]
-            qdbh = params.get("qdbh", [None])[0]
-            sdsin = params.get("sdsin", [None])[0]
-            if sdbh and qdbh and sdsin:
-                logger.info("提取 URL 参数成功: sdbh=%s, qdbh=%s, sdsin=%s", sdbh, qdbh, sdsin)
-                return {"sdbh": sdbh, "qdbh": qdbh, "sdsin": sdsin}
-            logger.warning("URL 参数不完整: sdbh=%s, qdbh=%s, sdsin=%s", sdbh, qdbh, sdsin)
-            return None
-        except Exception as e:
+            params = _parse_zxfw_url_params(url)
+        except ValueError as e:
             logger.error("解析 URL 参数失败: %s", e)
             return None
+        if len(params) == len(_ZXFW_URL_PARAM_NAMES):
+            logger.info(
+                "提取 URL 参数成功: sdbh=%s, qdbh=%s, sdsin=%s", params["sdbh"], params["qdbh"], params["sdsin"]
+            )
+            return params
+        logger.warning("URL 参数不完整，缺少: %s", ", ".join(_missing_url_param_names(url)))
+        return None
 
     # 列表接口对新生成的送达首次请求可能极慢（实测超 30s，之后 <1s），保留单次
     # 30s 超时但做运行内重试，避免偶发慢响应直接判死并落入浏览器降级
@@ -50,22 +112,6 @@ class ZxfwDirectApiMixin:  # pragma: no cover
         from ._http import court_client
 
         api_url = "https://zxfw.court.gov.cn/yzw/yzw-zxfw-sdfw/api/v1/sdfw/getWsListBySdbhNew"
-        headers = {
-            "Accept": "*/*",
-            "Accept-Language": "zh-CN,zh;q=0.9",
-            "Connection": "keep-alive",
-            "Content-Type": "application/json",
-            "DNT": "1",
-            "Origin": "https://zxfw.court.gov.cn",
-            "Referer": "https://zxfw.court.gov.cn/zxfw/",
-            "Sec-Fetch-Dest": "empty",
-            "Sec-Fetch-Mode": "cors",
-            "Sec-Fetch-Site": "same-origin",
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-                " AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
-            ),
-        }
         payload = {"sdbh": params.get("sdbh"), "qdbh": params.get("qdbh"), "sdsin": params.get("sdsin")}
         logger.info("直接调用 API: %s, payload: %s", api_url, payload)
         last_error: Exception | None = None
@@ -73,10 +119,23 @@ class ZxfwDirectApiMixin:  # pragma: no cover
         for attempt in range(1, self._LIST_API_ATTEMPTS + 1):
             start_time = time.time()
             try:
-                with court_client(headers=headers, timeout=self._LIST_API_TIMEOUT_S) as client:
+                with court_client(headers=_ZXFW_BROWSER_HEADERS, timeout=self._LIST_API_TIMEOUT_S) as client:
                     response = client.post(api_url, json=payload)
                     response.raise_for_status()
-                    api_data = response.json()
+                    try:
+                        api_data = response.json()
+                    except json.JSONDecodeError as exc:
+                        # 服务端回了非 JSON（网关错误页等）：属于 API 层答复，重试无益
+                        raise CourtDocumentDownloadError(
+                            ZXFW_API_ERROR,
+                            f"API 响应不是合法 JSON: {exc}",
+                            retriable=True,
+                            degradable=False,
+                            context={
+                                "content_type": response.headers.get("content-type", ""),
+                                "status_code": response.status_code,
+                            },
+                        ) from exc
                 response_time = (time.time() - start_time) * 1000
                 logger.info(
                     "API 响应成功",
@@ -89,7 +148,9 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                     },
                 )
                 break
-            except Exception as e:
+            # 只重试网络/协议层失败：httpx.HTTPError 覆盖连接、超时与 HTTP 状态错误，
+            # 内置 TimeoutError 覆盖 socket / 线程池超时（不经 httpx 包装的那类）
+            except (httpx.HTTPError, TimeoutError) as e:
                 last_error = e
                 if attempt < self._LIST_API_ATTEMPTS:
                     delay = self._LIST_API_RETRY_DELAYS_S[min(attempt - 1, len(self._LIST_API_RETRY_DELAYS_S) - 1)]
@@ -103,12 +164,48 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                     )
                     time.sleep(delay)
         if api_data is None:
-            raise ValueError(f"直接 API 连续 {self._LIST_API_ATTEMPTS} 次调用失败: {last_error}")
-        if not isinstance(api_data, dict) or api_data.get("code") != 200:
-            raise ValueError(f"API 响应错误: code={api_data.get('code')}, msg={api_data.get('msg')}")
+            raise CourtDocumentDownloadError(
+                ZXFW_TRANSPORT_ERROR,
+                f"直接 API 连续 {self._LIST_API_ATTEMPTS} 次调用失败: {type(last_error).__name__}: {last_error}",
+                retriable=True,
+                degradable=True,
+                context={"attempts": self._LIST_API_ATTEMPTS, "last_error_type": type(last_error).__name__},
+            )
+        # 先做类型防护：响应是 list / 字符串时 .get() 会抛 AttributeError，把真因洗成解析崩溃
+        if not isinstance(api_data, dict):
+            raise CourtDocumentDownloadError(
+                ZXFW_API_ERROR,
+                f"API 响应不是预期对象: {type(api_data).__name__}",
+                retriable=True,
+                degradable=False,
+            )
+        if api_data.get("code") != 200:
+            code = api_data.get("code")
+            msg = api_data.get("msg")
+            if code == 401:
+                raise CourtDocumentDownloadError(
+                    ZXFW_LINK_INVALID,
+                    f"API 拒绝该链接参数: code={code}, msg={msg}。"
+                    "链接参数可能已失效：该送达可能已在别处签收或链接已过期",
+                    retriable=False,
+                    degradable=False,
+                    context={"code": code, "msg": msg},
+                )
+            raise CourtDocumentDownloadError(
+                ZXFW_API_ERROR,
+                f"API 返回业务错误: code={code}, msg={msg}",
+                retriable=True,
+                degradable=False,
+                context={"code": code, "msg": msg},
+            )
         documents = api_data.get("data", [])
         if not isinstance(documents, list):
-            raise ValueError(f"API 响应 data 字段格式错误: {type(documents)}")
+            raise CourtDocumentDownloadError(
+                ZXFW_API_ERROR,
+                f"API 响应 data 字段格式错误: {type(documents).__name__}",
+                retriable=True,
+                degradable=False,
+            )
         logger.info("直接 API 获取到 %s 个文书", len(documents))
         return documents
 
@@ -146,7 +243,9 @@ class ZxfwDirectApiMixin:  # pragma: no cover
             try:
                 from ._http import court_client
 
-                with court_client(timeout=download_timeout / 1000.0, follow_redirects=True) as client:
+                with court_client(
+                    headers=_ZXFW_BROWSER_HEADERS, timeout=download_timeout / 1000.0, follow_redirects=True
+                ) as client:
                     response = client.get(url)
                     response.raise_for_status()
                     rel_path = filepath.relative_to(settings.MEDIA_ROOT).as_posix()
@@ -193,26 +292,10 @@ class ZxfwDirectApiMixin:  # pragma: no cover
         from ._http import court_client
 
         api_url = "https://zxfw.court.gov.cn/yzw/yzw-zxfw-sdfw/api/v1/sdfw/updateSdxxBySdzt"
-        headers = {
-            "Accept": "*/*",
-            "Accept-Language": "zh-CN,zh;q=0.9",
-            "Connection": "keep-alive",
-            "Content-Type": "application/json",
-            "DNT": "1",
-            "Origin": "https://zxfw.court.gov.cn",
-            "Referer": "https://zxfw.court.gov.cn/zxfw/",
-            "Sec-Fetch-Dest": "empty",
-            "Sec-Fetch-Mode": "cors",
-            "Sec-Fetch-Site": "same-origin",
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-                " AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
-            ),
-        }
         payload = {"sdbh": params.get("sdbh"), "qdbh": params.get("qdbh"), "sdsin": params.get("sdsin")}
         logger.info("发送签收确认: %s, payload: %s", api_url, payload)
         try:
-            with court_client(headers=headers, timeout=30.0) as client:
+            with court_client(headers=_ZXFW_BROWSER_HEADERS, timeout=30.0) as client:
                 resp = client.post(api_url, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
@@ -231,12 +314,23 @@ class ZxfwDirectApiMixin:  # pragma: no cover
         """通过直接调用 API 下载文书（无需浏览器，速度最快）"""
         params = self._extract_url_params(url)
         if not params:
-            raise ValueError("无法从 URL 中提取必要参数 (sdbh, qdbh, sdsin)")
+            # 缺参数时页面本身可能仍能打开，所以 degradable=True（值得试浏览器）
+            raise CourtDocumentDownloadError(
+                ZXFW_URL_PARAMS_MISSING,
+                f"链接缺少必需参数: {', '.join(_missing_url_param_names(url))}",
+                retriable=False,
+                degradable=True,
+            )
         # 先签收确认，再下载
         self._confirm_receipt_via_direct_api(params)
         documents = self._fetch_documents_via_direct_api(params)
         if len(documents) == 0:
-            raise ValueError("API 返回的文书列表为空")
+            raise CourtDocumentDownloadError(
+                ZXFW_NO_DOCUMENTS,
+                "API 返回的文书列表为空，可能尚未生成，可稍后重试",
+                retriable=True,
+                degradable=False,
+            )
         logger.info("直接 API 获取到 %s 个文书,开始下载", len(documents))
         downloaded_files: list[str] = []
         documents_with_results: list[tuple[dict[str, Any], tuple[bool, str | None, str | None]]] = []
@@ -260,6 +354,11 @@ class ZxfwDirectApiMixin:  # pragma: no cover
 
                 time.sleep(random.uniform(0.5, 1.5))
         db_save_result = self._save_documents_batch(documents_with_results)  # type: ignore
+        failed_details = [
+            {"name": str(document_data.get("c_wsmc") or "未命名文书"), "error": error or "未知错误"}
+            for document_data, (success, _filepath, error) in documents_with_results
+            if not success
+        ]
         logger.info(
             "直接 API 方式下载完成",
             extra={
@@ -270,6 +369,20 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                 "failed_count": failed_count,
             },
         )
+        if success_count == 0:
+            # 列表拿到了但一个文件都没落盘：浏览器可能换得到文件，值得降级再试
+            raise CourtDocumentDownloadError(
+                ZXFW_FILE_DOWNLOAD_FAILED,
+                f"{len(documents)} 份文书文件全部下载失败，前 {min(len(failed_details), _FAILED_DETAILS_PREVIEW_COUNT)} 条原因: "
+                f"{_summarize_failed_details(failed_details)}",
+                retriable=True,
+                degradable=True,
+                context={
+                    "document_count": len(documents),
+                    "failed_count": failed_count,
+                    "db_save_result": db_save_result,
+                },
+            )
         return {
             "source": "zxfw.court.gov.cn",
             "method": "direct_api",
@@ -277,6 +390,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
             "downloaded_count": success_count,
             "failed_count": failed_count,
             "files": downloaded_files,
+            "failed_details": failed_details,
             "db_save_result": db_save_result,
             "message": f"直接 API 方式:成功下载 {success_count}/{len(documents)} 份文书",
         }

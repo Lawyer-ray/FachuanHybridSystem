@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 from django.utils import timezone
 
-from apps.automation.models import CourtSMS, CourtSMSStatus
+from apps.automation.models import CourtSMS, CourtSMSStatus, ScraperTask, ScraperTaskStatus, ScraperTaskType
 
 _MOD = "apps.automation.services.sms.court_sms_service"
 
@@ -64,12 +64,29 @@ def test_retry_twice_increments_to_two(mock_submit: object) -> None:
 
 @pytest.mark.django_db
 @patch(f"{_MOD}.submit_task", return_value="task-x")
-def test_retry_clears_transient_fields(mock_submit: object) -> None:
+def test_retry_keeps_last_failure_reason(mock_submit: object) -> None:
+    """重试只重置瞬时状态，保留上次失败原因供用户排查。
+
+    `error_message` 是用户在失败弹窗里唯一的线索，重试时清掉就再也看不出
+    上次为什么失败；它由下一次失败覆盖，不靠重试清空。
+    """
     from apps.automation.services.sms.court_sms_service import CourtSMSService
 
-    sms = _make_sms(retry_count=3, error_message="上次失败")
+    failed_task = ScraperTask.objects.create(
+        task_type=ScraperTaskType.COURT_DOCUMENT,
+        status=ScraperTaskStatus.FAILED,
+        url="https://example.com/court-document",
+    )
+    sms = _make_sms(
+        retry_count=3,
+        status=CourtSMSStatus.FAILED,
+        error_message="上次失败",
+        scraper_task=failed_task,
+    )
     CourtSMSService().retry_processing(sms.id)
 
     sms.refresh_from_db()
-    assert sms.error_message == ""
+    assert sms.error_message == "上次失败"
+    assert sms.status == CourtSMSStatus.PENDING
+    assert sms.scraper_task is None
     assert sms.retry_count == 4

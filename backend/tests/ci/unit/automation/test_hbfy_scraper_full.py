@@ -25,6 +25,19 @@ def _make_scraper(url: str = "", config: dict | None = None):
 
 
 # ======================================================================
+# requires_browser
+# ======================================================================
+
+
+class TestRequiresBrowserFlag:
+    def test_requires_browser_is_false(self):
+        """账号模式与免账号 HTTP 分支全程只用 httpx，任务链路不该在开始前预建浏览器。"""
+        from apps.automation.services.scraper.scrapers.court_document.hbfy_scraper import HbfyCourtScraper
+
+        assert HbfyCourtScraper.requires_browser is False
+
+
+# ======================================================================
 # run()
 # ======================================================================
 
@@ -970,6 +983,23 @@ class TestRunPublicModePlaywright:
         ):
             with pytest.raises(ValueError, match="未下载到任何文书"):
                 scraper._run_public_mode_playwright()
+
+    def test_browser_unavailable_raises_classified_error(self):
+        """page 为 None 且 Chromium 不可用：抛可分类错误，不做注定失败的懒建。"""
+        from apps.automation.services.scraper.scrapers.court_document.errors import CourtDocumentDownloadError
+
+        scraper = _make_scraper("http://dzsd.hbfy.gov.cn/hb/msg=ABC")
+        scraper.page = None
+        with patch(
+            "apps.automation.services.scraper.scrapers.court_document.hbfy_scraper.browser_binary_available",
+            return_value=False,
+        ):
+            with pytest.raises(CourtDocumentDownloadError) as exc_info:
+                scraper._run_public_mode_playwright(http_failure_reason="HTTP 分支未下载到任何文书")
+        assert exc_info.value.code == "ZXFW_BROWSER_UNAVAILABLE"
+        assert exc_info.value.retriable is False
+        assert exc_info.value.degradable is False
+        assert "HTTP 分支未下载到任何文书" in str(exc_info.value)
 
 
 # ======================================================================

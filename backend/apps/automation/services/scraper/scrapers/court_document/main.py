@@ -10,7 +10,13 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
+import httpx
+
+from apps.core.services.browser import BrowserInstallError, browser_binary_available
+
+from ._http import court_client
 from .base_court_scraper import BaseCourtDocumentScraper, as_sync_context, as_sync_page
+from .errors import CourtDocumentDownloadError
 from .zxfw_scraper import ZxfwCourtScraper
 
 if TYPE_CHECKING:
@@ -18,15 +24,62 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("apps.automation")
 
+# 跨平台安装命令：Windows 上没有 .venv/bin/playwright 这种路径，统一用 python -m
+_PLAYWRIGHT_INSTALL_CMD = "python -m playwright install chromium"
 
-def _is_playwright_available() -> bool:  # pragma: no cover
-    """检查 Playwright 是否已安装"""
+
+def _probe_platform_via_http(url: str) -> str | None:  # pragma: no cover
+    """用一次普通 HTTP GET 识别未知域名平台；命中就返回平台标识，不必启动浏览器。
+
+    为什么静态探针能覆盖大多数情况：这些平台「我是谁」的痕迹多数直接写死在服务端返回的
+    HTML 或跳转后的 URL 里——一张网的 ``getwslistbysdbhnew`` 接口名、道律短信入口的
+    ``/hb/msg=``、简易送达页面里的 ``sifayun.com``、司法送达网的 ``checkyzm`` + ``wslist``、
+    广东电子送达的 ``downloadpackclass``，都在首屏文本内，不必执行 JS 就能读到。
+    相比之下开一次浏览器是秒级启动 + 常驻内存，还要求机器上确实装着 Chromium 二进制。
+
+    探不出来的情况（留给 ``_detect_platform_by_structure`` 兜底）：
+    - 特征字符串由 XHR/前端路由渲染后才出现，匿名 GET 的首屏 HTML 里没有；
+    - 特征只体现在 ``page.frames`` 这类由 JS 注入的 iframe 结构上；
+    - 特征只以 CSS 选择器形式成立（如 ``#checkCode``），HTML 里没有对应字面量；
+    - 站点要求登录/鉴权，匿名 GET 被重定向到登录页；
+    - 网络层直接失败（DNS、超时、TLS、状态码异常），连内容都拿不到。
+
+    判定顺序固定：先 URL 硬特征（入口路径/域名），再 HTML 关键字；平台标识与浏览器结构探测
+    共用同一套取值（jysd/daolv/zxfw/sfdw/gdems），避免同一页面在两条路径上得出不同结论。
+    """
     try:
-        import playwright
+        with court_client(follow_redirects=True, timeout=20.0) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            final_url = str(resp.url).lower()
+            content_lower = resp.text.lower()
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        logger.warning("HTTP 平台探针失败（交给浏览器结构探测兜底）: url=%s, 错误=%s", url, exc)
+        return None
 
-        return True
-    except ImportError:
-        return False
+    # 简易送达：内嵌 sifayun 页面（域名出现在最终 URL 或 HTML 里）
+    if "sifayun.com" in final_url or "sifayun.com" in content_lower:
+        logger.info("HTTP 探针命中简易送达特征（sifayun）: %s", final_url)
+        return "jysd"
+    # 道律「司法送达网」平台：/sfsddz 账号入口 或 /hb/msg= 短信入口
+    if "/hb/msg=" in final_url or "/sfsddz" in final_url:
+        logger.info("HTTP 探针命中道律司法送达网特征: %s", final_url)
+        return "daolv"
+    # 人民法院在线服务网：wssd 路由 或 getwslistbysdbhnew 接口名
+    if "/pagesajkj/app/wssd/index" in final_url or "getwslistbysdbhnew" in content_lower:
+        logger.info("HTTP 探针命中人民法院在线服务网特征: %s", final_url)
+        return "zxfw"
+    # 司法送达网：验证码方法名与文书列表方法名同时出现
+    if "checkyzm" in content_lower and "wslist" in content_lower:
+        logger.info("HTTP 探针命中司法送达网特征: %s", final_url)
+        return "sfdw"
+    # 广东电子送达：确认按钮 / 打包下载入口
+    if "#submit-btn" in content_lower or "downloadpackclass" in content_lower:
+        logger.info("HTTP 探针命中广东电子送达特征: %s", final_url)
+        return "gdems"
+
+    logger.info("HTTP 探针未命中任何已知平台特征: %s", final_url)
+    return None
 
 
 class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
@@ -35,13 +88,15 @@ class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
     平台识别策略：
     1. 优先使用已知域名快速识别（性能最好）
-    2. 域名未命中时使用 Playwright 打开页面进行结构探测（需 Playwright 已安装）
-    3. Playwright 未安装时跳过结构探测，仅依赖域名识别
+    2. 域名未命中时先用一次普通 HTTP GET 做静态探针（平台特征多数写在静态 HTML/最终 URL 里，不必开浏览器）
+    3. HTTP 探针没结论、且本机确实有可用浏览器时，才打开页面做结构探测兜底
+    4. 两条路都没结论 → COURT_PLATFORM_UNSUPPORTED（retriable=False），detail 带 host 与安装命令
 
     浏览器创建策略：
-    - 如果目标子爬虫 requires_browser=True，在执行前创建浏览器上下文
+    - 如果目标子爬虫 requires_browser=True，在执行前创建浏览器上下文（探针已建则复用，不重建）
     - 如果目标子爬虫 requires_browser=False（如一张网纯 API），跳过浏览器创建
-    - 当子爬虫需要浏览器但 Playwright 未安装时，抛出明确错误
+    - 探针/执行期间建的 context/page 一律挂在 self 上，由 BaseScraper.execute() 的 finally 统一关闭
+    - 本机没有可用浏览器二进制时抛 ZXFW_BROWSER_UNAVAILABLE（环境问题，retriable=False）
     """
 
     # 浏览器创建由 _run() 根据子爬虫类型动态决定
@@ -57,17 +112,20 @@ class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
         scraper_cls = self._resolve_scraper_class(self.task.url)
 
-        # 根据子爬虫是否需要浏览器，决定是否创建浏览器上下文
+        # 根据子爬虫是否需要浏览器，决定是否创建浏览器上下文。
+        # 注意：_resolve_scraper_class 里的结构探测可能已经建好 context/page 并挂在 self 上。
+        # 这里必须判 None 复用而不是重建——重建会把手里的 context 变成没人关的悬空实例
+        # （Chromium 进程跟着泄漏）；复用的这些资源最终由 BaseScraper.execute() 的
+        # finally → _cleanup() 关闭，所以探针建的浏览器不会因为子爬虫 requires_browser=False
+        # （如一张网纯 API）而遗留。
         scraper_requires_browser = getattr(scraper_cls, "requires_browser", True)
         if scraper_requires_browser:
-            if not _is_playwright_available():
-                raise RuntimeError(
-                    "当前任务需要 Playwright 浏览器，但 Playwright 未安装。"
-                    "请运行: uv add playwright && playwright install chromium"
-                )
-            # 创建独立的浏览器上下文（启用反检测）
-            self.context = self.browser_service.create_context(use_anti_detection=True)
-            self.page = as_sync_context(self.context).new_page()
+            # 不在这里额外 probe 一次：``create_context()`` 内部本来就过
+            # ``ensure_browser_binary()``，缺二进制会抛 ``BrowserInstallError``，
+            # 由 ``_ensure_browser_context`` 转成 ZXFW_BROWSER_UNAVAILABLE。
+            # 提前再 probe 一次等于每个任务多起一次 Node 驱动（几百毫秒），
+            # 而结论完全一样——已知域名路径已经 probe 过（``_ensure_playwright``）。
+            self._ensure_browser_context(f"「{scraper_cls.__name__}」需要浏览器执行")
 
         return self._dispatch_to_scraper(scraper_cls)
 
@@ -117,48 +175,100 @@ class CourtDocumentScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
             return SfdwCourtScraper
 
-        # 第二层：结构识别兜底（需要 Playwright）
-        if _is_playwright_available():
-            # 结构探测需要浏览器，按需创建
+        # 第二层：HTTP 探针优先。未知域名下平台特征多数已写死在静态 HTML / 最终 URL 里，
+        # 一次普通 GET 就能认出来，不必为「识别平台」启动一个 Chromium。
+        probed_platform = _probe_platform_via_http(url)
+        if probed_platform is not None:
+            probed_scraper_cls = self._scraper_class_for_platform(probed_platform, host)
+            if probed_scraper_cls is not None:
+                logger.info("未知域名 %s 由 HTTP 探针识别为 %s（本次未启动浏览器）", host, probed_platform)
+                return probed_scraper_cls
+
+        # 第三层：探针没结论、且本机真有可用浏览器二进制时，才打开页面做结构探测兜底
+        if browser_binary_available():
+            self._ensure_browser_context(f"未知域名 {host} 需要浏览器结构探测")
+            structure_platform = self._detect_platform_by_structure()
+            if structure_platform is not None:
+                structure_scraper_cls = self._scraper_class_for_platform(structure_platform, host)
+                if structure_scraper_cls is not None:
+                    logger.info("未知域名 %s 由浏览器结构探测识别为 %s", host, structure_platform)
+                    return structure_scraper_cls
+            probe_conclusion = "HTTP 探针与浏览器结构探测都未命中任何已知平台特征"
+        else:
+            probe_conclusion = "HTTP 探针未命中静态特征，且本机没有可用的 Playwright Chromium，无法再做结构探测"
+            logger.warning("未知域名 %s：%s", host, probe_conclusion)
+
+        raise CourtDocumentDownloadError(
+            "COURT_PLATFORM_UNSUPPORTED",
+            f"不支持的链接格式: {url}（host={host}）：{probe_conclusion}。"
+            f"若确属已知平台，装浏览器后可重试：{_PLAYWRIGHT_INSTALL_CMD}",
+            retriable=False,
+            degradable=False,
+            context={"url": url, "host": host, "probed_platform": probed_platform},
+        )
+
+    def _scraper_class_for_platform(  # pragma: no cover
+        self, platform: str, host: str
+    ) -> type[BaseCourtDocumentScraper] | None:
+        """平台标识 → 子爬虫类；未知标识返回 None（调用方按「认不出该平台」处理）。
+
+        HTTP 探针与浏览器结构探测共用这一张映射表，两条识别路径不会各自漂移。
+        """
+        if platform == "zxfw":
+            return ZxfwCourtScraper
+        if platform == "daolv":
+            return self._resolve_daolv_scraper(host)
+        if platform == "gdems":
+            from .gdems_scraper import GdemsCourtScraper
+
+            return GdemsCourtScraper
+        if platform == "jysd":
+            from .jysd_scraper import JysdCourtScraper
+
+            return JysdCourtScraper
+        if platform == "sfdw":
+            from .sfdw_scraper import SfdwCourtScraper
+
+            return SfdwCourtScraper
+        logger.warning("平台标识 %s 没有对应的子爬虫类（探针取值超出已知集合）", platform)
+        return None
+
+    def _ensure_browser_context(self, reason: str) -> None:  # pragma: no cover
+        """确保 self.context/self.page 就绪；已存在则复用，绝不重建。
+
+        浏览器实例必须挂在 self 上：结构探测开的那个 Chromium 会被随后的执行复用，
+        最终由 ``BaseScraper.execute()`` 的 finally → ``_cleanup()`` 统一关闭
+        （本方法不关：关了执行阶段就没页面可用了）。
+
+        Args:
+            reason: 触发建浏览器的原因，写进错误 detail，便于定位是哪条路径缺环境
+        """
+        if self.context is not None and self.page is not None:
+            return
+        try:
             if self.context is None:
                 self.context = self.browser_service.create_context(use_anti_detection=True)
             if self.page is None:
                 self.page = as_sync_context(self.context).new_page()
-
-            detected_platform = self._detect_platform_by_structure()
-            if detected_platform == "zxfw":
-                return ZxfwCourtScraper
-            if detected_platform == "gdems":
-                from .gdems_scraper import GdemsCourtScraper
-
-                return GdemsCourtScraper
-            if detected_platform == "daolv":
-                return self._resolve_daolv_scraper(host)
-            if detected_platform == "jysd":
-                from .jysd_scraper import JysdCourtScraper
-
-                return JysdCourtScraper
-            if detected_platform == "sfdw":
-                from .sfdw_scraper import SfdwCourtScraper
-
-                return SfdwCourtScraper
-        else:
-            logger.warning(
-                "Playwright 未安装，无法进行页面结构探测。"
-                "仅支持一张网(zxfw.court.gov.cn)的纯 API 下载，其他平台请安装 Playwright"
-            )
-
-        raise ValueError(
-            f"不支持的链接格式: {url}。"
-            "如需使用结构探测识别平台，请安装 Playwright: uv add playwright && playwright install chromium"
-        )
+        except BrowserInstallError as exc:
+            raise CourtDocumentDownloadError(
+                "ZXFW_BROWSER_UNAVAILABLE",
+                f"{reason}，但本机 Playwright Chromium 不可用。修复：{_PLAYWRIGHT_INSTALL_CMD}",
+                retriable=False,
+                degradable=False,
+                context={"reason": reason},
+            ) from exc
 
     def _ensure_playwright(self, platform_name: str) -> None:  # pragma: no cover
-        """确保 Playwright 已安装，否则抛出明确错误"""
-        if not _is_playwright_available():
-            raise RuntimeError(
-                f"「{platform_name}」平台需要 Playwright 浏览器支持，但 Playwright 未安装。"
-                "请运行: uv add playwright && playwright install chromium"
+        """确保本机有可用的 Playwright Chromium，否则抛出明确错误"""
+        if not browser_binary_available():
+            raise CourtDocumentDownloadError(
+                "ZXFW_BROWSER_UNAVAILABLE",
+                f"「{platform_name}」平台需要 Playwright 浏览器支持，但本机没有可用的 Chromium。"
+                f"修复：{_PLAYWRIGHT_INSTALL_CMD}",
+                retriable=False,
+                degradable=False,
+                context={"platform": platform_name},
             )
 
     def _dispatch_to_scraper(self, scraper_cls: type[BaseCourtDocumentScraper]) -> dict[str, Any]:  # pragma: no cover
@@ -298,7 +408,14 @@ def _create_daolv_scraper_class(host: str) -> type[BaseCourtDocumentScraper]:  #
         if f"{host}/sfsddz" in url:
             result: dict[str, Any] = self_inner._run_account_mode(source_domain=host)
             return result
-        raise ValueError(f"不支持的道律平台链接: {url}")
+        raise CourtDocumentDownloadError(
+            "COURT_PLATFORM_UNSUPPORTED",
+            f"不支持的道律平台链接: {url}（host={host}）：道律动态适配子类只支持 /sfsddz 账号入口，",  # privacy-allow
+            "短信入口 /hb/msg= 走不了这一层。",
+            retriable=False,
+            degradable=False,
+            context={"url": url, "host": host},
+        )
 
     cls.run = _run  # type: ignore[attr-defined]
     return cls

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
+from apps.automation.services.scraper.scrapers.court_document.errors import CourtDocumentDownloadError
 from apps.automation.services.scraper.scrapers.court_document.jysd_scraper import _mask_phone
 
 # ============================================================
@@ -32,6 +33,9 @@ class TestCourtDocumentScraperResolve:
         scraper.context = None
         scraper.page = None
         scraper.browser = None
+        # __new__ 绕过了 __init__，这里补上真实浏览器服务的替身，既能断言「未建 context」，
+        # 也保证没有任何用例真的去连 Playwright。
+        scraper.browser_service = MagicMock()
         return scraper
 
     def test_extract_host(self):
@@ -59,18 +63,108 @@ class TestCourtDocumentScraperResolve:
 
         assert result is ZxfwCourtScraper
 
-    @patch("apps.automation.services.scraper.scrapers.court_document.main._is_playwright_available", return_value=False)
-    def test_resolve_unsupported_url_raises(self, mock_pw):
-        scraper = self._make_scraper()
-        with pytest.raises(ValueError, match="不支持的链接格式"):
-            scraper._resolve_scraper_class("https://unknown-platform.com/doc")
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main._probe_platform_via_http",
+        return_value=None,
+    )
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main.browser_binary_available",
+        return_value=False,
+    )
+    def test_resolve_unsupported_url_raises_classified_error(self, mock_browser_available, mock_probe):
+        """未知域名 + HTTP 探针无结论 + 本机无 Chromium → 分类错误（不再是裸 ValueError）。
 
-    @patch("apps.automation.services.scraper.scrapers.court_document.main._is_playwright_available", return_value=False)
-    def test_resolve_ensures_playwright_for_gdems(self, mock_pw):
+        ``_probe_platform_via_http`` 必须 patch：它会对入参 URL 发真实 HTTP GET。
+        """
+        scraper = self._make_scraper()
+        url = "https://unknown-platform.com/doc"
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
+            scraper._resolve_scraper_class(url)
+
+        exc = exc_info.value
+        assert exc.code == "COURT_PLATFORM_UNSUPPORTED"
+        assert exc.retriable is False
+        assert exc.degradable is False
+        message = str(exc)
+        assert message.startswith("[COURT_PLATFORM_UNSUPPORTED] ")
+        assert "不支持的链接格式" in message
+        assert "unknown-platform.com" in message
+        assert "playwright install chromium" in message
+        # 判定顺序：先探针，探不出来且没有浏览器才认输
+        mock_probe.assert_called_once_with(url)
+        mock_browser_available.assert_called_once_with()
+
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main._probe_platform_via_http",
+        return_value=None,
+    )
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main.browser_binary_available",
+        return_value=False,
+    )
+    def test_resolve_ensures_playwright_for_gdems(self, mock_browser_available, mock_probe):
+        """已知域名 gdems 走 _ensure_playwright：本机没 Chromium 就抛 ZXFW_BROWSER_UNAVAILABLE。"""
         scraper = self._make_scraper()
         scraper.task.url = "https://sd.gdems.com/page"
-        with pytest.raises(RuntimeError, match="Playwright"):
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
             scraper._resolve_scraper_class(scraper.task.url)
+
+        exc = exc_info.value
+        assert exc.code == "ZXFW_BROWSER_UNAVAILABLE"
+        assert exc.retriable is False
+        assert exc.degradable is False
+        assert "广东电子送达" in exc.detail
+        assert "playwright install chromium" in exc.detail
+        mock_browser_available.assert_called_once_with()
+        # 已知域名在第一层直接命中，不会为「识别平台」发 HTTP 探针
+        mock_probe.assert_not_called()
+        scraper.browser_service.create_context.assert_not_called()
+
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main._probe_platform_via_http",
+        return_value="zxfw",
+    )
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main.browser_binary_available",
+        return_value=False,
+    )
+    def test_resolve_unknown_domain_probe_detects_zxfw_without_browser(self, mock_browser_available, mock_probe):
+        """HTTP 探针返回 zxfw → 直接定到 ZxfwCourtScraper，识别平台不再开浏览器。"""
+        from apps.automation.services.scraper.scrapers.court_document.zxfw_scraper import ZxfwCourtScraper
+
+        scraper = self._make_scraper()
+        url = "https://unknown-platform.com/yzw/index"
+        result = scraper._resolve_scraper_class(url)
+
+        assert result is ZxfwCourtScraper
+        mock_probe.assert_called_once_with(url)
+        mock_browser_available.assert_not_called()
+        scraper.browser_service.create_context.assert_not_called()
+        assert scraper.context is None
+        assert scraper.page is None
+
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main._probe_platform_via_http",
+        return_value="gdems",
+    )
+    @patch(
+        "apps.automation.services.scraper.scrapers.court_document.main.browser_binary_available",
+        return_value=False,
+    )
+    def test_resolve_unknown_domain_probe_detects_gdems_without_browser(self, mock_browser_available, mock_probe):
+        """HTTP 探针返回 gdems → 直接定到 GdemsCourtScraper，识别平台不再开浏览器。"""
+        from apps.automation.services.scraper.scrapers.court_document.gdems_scraper import GdemsCourtScraper
+
+        scraper = self._make_scraper()
+        url = "https://unknown-platform.com/sd/index"
+        result = scraper._resolve_scraper_class(url)
+
+        assert result is GdemsCourtScraper
+        mock_probe.assert_called_once_with(url)
+        mock_browser_available.assert_not_called()
+        scraper.browser_service.create_context.assert_not_called()
+        assert scraper.context is None
+        assert scraper.page is None
 
 
 # ============================================================

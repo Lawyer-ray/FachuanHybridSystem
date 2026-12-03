@@ -45,13 +45,15 @@ def _safe_save_task(task: ScraperTask) -> None:  # pragma: no cover
 
 
 def is_playwright_available() -> bool:
-    """检查 Playwright 是否已安装且可用"""
-    try:
-        import playwright
+    """检查 Playwright 浏览器是否真的可用（Python 包 + Chromium 二进制都在）。
 
-        return True
-    except ImportError:
-        return False
+    不能只判 ``import playwright``：导入成功但 Chromium 没装时，预检会放行，
+    随后在 ``create_context`` 才炸并掩盖真实失败原因。判定逻辑统一由
+    ``apps.core.services.browser.browser_binary_available()`` 提供。
+    """
+    from apps.core.services.browser import browser_binary_available
+
+    return browser_binary_available()
 
 
 class BaseScraper:
@@ -113,8 +115,10 @@ class BaseScraper:
                 # 需要浏览器：创建独立的浏览器上下文（启用反检测）
                 if not is_playwright_available():
                     raise RuntimeError(
-                        "当前任务需要 Playwright 浏览器，但 Playwright 未安装。"
-                        "请运行: uv add playwright && playwright install chromium"
+                        "当前任务需要 Playwright 浏览器，但 Chromium 不可用。"
+                        "修复：python -m playwright install chromium"
+                        "（Windows: .venv\\Scripts\\python.exe -m playwright install chromium；"
+                        "想装到非默认位置先设 PLAYWRIGHT_BROWSERS_PATH）"
                     )
                 self.context = self.browser_service.create_context(use_anti_detection=True)
                 assert self.context is not None
