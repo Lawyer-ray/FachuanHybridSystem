@@ -8,7 +8,7 @@ import { useCallback, useState } from 'react'
  */
 const OPENING_KEY = 'fachuan.demo.opening'
 
-export function useDemoOpening(onStart: () => void): { opening: boolean; startFromOpening: () => void } {
+export function useDemoOpening(onStart: () => void): { opening: boolean; startFromOpening: () => void; dismiss: () => void } {
   const [opening, setOpening] = useState(() => {
     try {
       return sessionStorage.getItem(OPENING_KEY) !== 'done'
@@ -27,5 +27,14 @@ export function useDemoOpening(onStart: () => void): { opening: boolean; startFr
     onStart()
   }, [onStart])
 
-  return { opening, startFromOpening }
+  const dismiss = useCallback(() => {
+    try {
+      sessionStorage.setItem(OPENING_KEY, 'done')
+    } catch {
+      // 存不住就只在本次生效
+    }
+    setOpening(false)
+  }, [])
+
+  return { opening, startFromOpening, dismiss }
 }

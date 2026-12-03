@@ -182,9 +182,17 @@ function ConsoleInner() {
 
   // 开场封面的「下一幕」= 与胶囊同一个动作（派事件给 actor 演 act 1），
   // 而不是翻控制台的步——屏幕上真正在演的动画归 actor 管。
-  const { opening, startFromOpening } = useDemoOpening(() => {
+  const { opening, startFromOpening, dismiss } = useDemoOpening(() => {
     window.dispatchEvent(new CustomEvent(DEMO_ACT_NEXT_EVENT))
   })
+
+  // 演员每推进一步（胶囊或封面按钮都会派这个事件），封面就算过了——
+  // 否则第 7 幕回到控制台时封面会重新出现，把 MCP 面板挡住。
+  useEffect(() => {
+    const onActNext = () => dismiss()
+    window.addEventListener(DEMO_ACT_NEXT_EVENT, onActNext)
+    return () => window.removeEventListener(DEMO_ACT_NEXT_EVENT, onActNext)
+  }, [dismiss])
 
   const goNext = useCallback(() => {
     // 开场介绍还没过：这一次回车就是"开始第 1 幕"

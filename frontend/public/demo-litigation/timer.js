@@ -81,7 +81,7 @@
       return
     }
 
-    var status = started === null ? '按回车开始' : rem < 0 ? '已超时' : '倒计时'
+    var status = started === null ? '进演示页点「开始」计时' : rem < 0 ? '已超时' : '倒计时'
     root.innerHTML =
       '<div style="display:flex;align-items:center;gap:8px;border:1px solid ' +
       border +
