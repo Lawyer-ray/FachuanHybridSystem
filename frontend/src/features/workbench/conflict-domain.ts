@@ -1,4 +1,4 @@
-import type { ConflictVerdict } from './api/conflict'
+import type { ConflictSide, ConflictVerdict } from './api/conflict'
 
 /**
  * 利冲结论的展示层（纯函数，不引 React、不发请求）。
@@ -18,6 +18,21 @@ import type { ConflictVerdict } from './api/conflict'
 
 /** 语义色标（具体 className 交给组件映射，这里只说「意思」） */
 export type ConflictTone = 'red' | 'orange' | 'yellow' | 'green' | 'muted'
+
+/**
+ * 当事人身份 → 利冲口径（**唯一一份实现**）。
+ *
+ * 利冲结论永远是「相对于本所站哪一边」的：`OPPOSING` 单独一侧，委托人 / 受益人
+ * 都算我方（后端 `conflict/verdict.py` 的第三条第事实与 `ConflictCheckIn.side` 同一口径）。
+ * 两处界面（新建项目对话框的当事人区、项目编辑页的当事人行）必须用同一个映射：
+ * 一处把受益人当对方、另一处当我方，同一个名字就会查出两个相反的结论。
+ *
+ * 参数收 `string` 而不收 `PartyRole`：当事人身份在后端是可扩展的 `TextChoices`，
+ * 这里只关心「是不是对方」，多一个身份值不该让这个函数编译不过。
+ */
+export function conflictSideOfRole(role: string): ConflictSide {
+  return role === 'OPPOSING' ? 'OPPOSING' : 'PRINCIPAL'
+}
 
 export interface ConflictTier {
   tone: ConflictTone

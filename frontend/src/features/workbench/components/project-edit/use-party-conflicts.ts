@@ -3,7 +3,12 @@ import { useCallback, useState } from 'react'
 import { errMessage } from '@/lib/errors'
 
 import { checkConflicts, type ConflictCheckResult } from '../../api/conflict'
+import { conflictSideOfRole } from '../../conflict-domain'
 import type { ConflictLookup } from '../ConflictPanel'
+
+// 口径的唯一实现在 `conflict-domain`：新建项目对话框的当事人区用的是同一个函数，
+// 两处各写一份就会出现「同一个受益人一边算我方、一边算对方」的静默分叉。
+export { conflictSideOfRole }
 
 /**
  * 项目编辑页的利冲预查——**只在新增当事人时查**，开页不查。
@@ -28,11 +33,6 @@ import type { ConflictLookup } from '../ConflictPanel'
  * `checkConflicts` 最坏 60 秒、失败还会降级成 unknown。把它做成写操作的前置闸门，
  * 等于让律师为一个只作参考的预查等一分钟。所以：先挂、立刻查、结论用 toast 顶到面前。
  */
-
-/** 身份 → 利冲口径：对方当事人单独一侧，委托人/受益人都算我方 */
-export function conflictSideOfRole(role: string): 'PRINCIPAL' | 'OPPOSING' {
-  return role === 'OPPOSING' ? 'OPPOSING' : 'PRINCIPAL'
-}
 
 export interface PartyConflicts {
   /** 按当事人名索引的查询态（没有条目 = 没查过，不渲染徽标） */

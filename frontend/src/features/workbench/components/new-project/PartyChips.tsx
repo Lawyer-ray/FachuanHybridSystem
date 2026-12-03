@@ -1,15 +1,24 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { X } from 'lucide-react'
 
+import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
+import { conflictSideOfRole } from '../../conflict-domain'
 import { ConflictBadge, type ConflictLookup } from '../ConflictPanel'
 import { NewClientPanel, type CompanyHit, type CreateClientInput, type PartyRole } from './NewClientPanel'
 
 /**
- * 当事人区：把项目名解析出来的当事人渲染成「我方 / 对方」两行，每行是带利冲徽标的 chip。
+ * 当事人区：把名册（项目名认出来的 + 律师手动加的）按**利冲立场**分两行渲染，
+ * 每行是带利冲徽标的 chip；身份可在 chip 上直接改，也能整行摘掉。
  *
- * ═══ 为什么我方 = 「诉」左边 ═══
- * 律师写项目名的句式是「甲诉乙买卖合同纠纷」，左边甲是起诉方，绝大多数情况就是委托人。
- * 接被告方（左右反了）时，法律地位要在项目页改——这里不猜第二遍，只按句式给默认归属，
- * 免得同一个名字在两处被判成不同的角色。
+ * ═══ 为什么按「我方 / 对方」分行，而不是按委托人 / 受益人 / 对方当事人分三行 ═══
+ * 利冲结论只认两侧（`conflictSideOfRole`：只有对方当事人单列，委托人 / 受益人都算我方，
+ * 与后端 `verdict.py` 同一口径）。分行如果按三个身份切，受益人那一行就会让人误以为
+ * 它是一条独立的立场，查利冲时还得自己推「它其实算我方」。所以：**行 = 立场，chip 内
+ * 的身份下拉 = 法律地位**，两个维度各归各位。
+ *
+ * ═══ 添加当事人为什么不在这里 ═══
+ * 添加要检索客户库、查企业、建档（都是副作用），契约在 `party-picker/PartyPicker`。
+ * 这里只留一个 `addSlot`：chip 区不认识那些契约，测试也不必为它 mock 三个接口。
  *
  * ═══ 未建档的 ＋ ═══
  * 名字认出来了、本地客户库里没有（`clientId == null`），就让人**当场建档**，不再跳去客户页
@@ -18,27 +27,29 @@ import { NewClientPanel, type CompanyHit, type CreateClientInput, type PartyRole
  *
  * 建档是**注入进来的副作用**（`onCreateClient` / `onSearchCompany`）：没接后端时按钮不出，
  * 绝不假装建好了。建档成功把 id 回传给上层，chip 立刻从「未建档」变成已建档。
- *
- * 浮层本体（字段、证件识别、法人必填校验）在 `NewClientPanel`：本文件只负责 chip 与徽标。
- * `PartyRole` / `CompanyHit` / `CreateClientInput` 同名再导出，调用方的 import 不用改。
  */
 
 export type { CompanyHit, CreateClientInput, PartyRole }
 
-/** 当事人草稿：名称来自项目名解析，clientId 为 null = 本地还没档案 */
+/** 当事人草稿：名称来自项目名解析或手动添加，clientId 为 null = 本地还没档案 */
 export interface ProjectPartyDraft {
   name: string
   clientId: number | null
   role: PartyRole
 }
 
-const ROWS: ReadonlyArray<{ role: PartyRole; label: string }> = [
-  { role: 'PRINCIPAL', label: '我方' },
-  { role: 'OPPOSING', label: '对方' },
+const ROWS: ReadonlyArray<{ side: 'PRINCIPAL' | 'OPPOSING'; label: string }> = [
+  { side: 'PRINCIPAL', label: '我方' },
+  { side: 'OPPOSING', label: '对方' },
 ]
 
-const CHIP = 'relative inline-flex items-center gap-1 rounded-[5px] border border-border-light bg-secondary px-1.5 py-[1px] text-[10.5px]'
+const CHIP =
+  'relative inline-flex items-center gap-1 rounded-[5px] border border-border-light bg-secondary px-1.5 py-[1px] text-[10.5px]'
 const ADD_BUTTON = 'flex-none rounded-[3px] px-0.5 text-muted-foreground/70 hover:bg-secondary-foreground/10 hover:text-foreground'
+const REMOVE_BUTTON = 'flex-none rounded-[3px] p-[1px] text-muted-foreground/60 hover:bg-secondary-foreground/10 hover:text-foreground'
+/** chip 里的身份下拉：比表单控件轻两档，别把 chip 撑成一格输入框 */
+const ROLE_SELECT =
+  'max-w-[86px] flex-none cursor-pointer appearance-none rounded-[3px] bg-transparent text-[10.5px] text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline'
 
 export function PartyChips({
   parties,
@@ -48,6 +59,9 @@ export function PartyChips({
   onCreateClient,
   onClientCreated,
   onRetryConflict,
+  onRoleChange,
+  onRemove,
+  addSlot,
 }: {
   parties: ProjectPartyDraft[]
   /** 解析出的案由；空串 = 词库里没匹配上（不硬切） */
@@ -58,6 +72,12 @@ export function PartyChips({
   onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
   onClientCreated?: (created: { name: string; id: number; partyName: string }) => void
   onRetryConflict?: (name: string, side: PartyRole) => void
+  /** 改法律地位：改完立刻按新立场重查利冲（结论是相对立场的，旧结论不能就近复用） */
+  onRoleChange?: (name: string, role: PartyRole) => void
+  /** 从本次立项里摘掉（客户档案不受影响；项目名里还写着就手动删一次，别再自动爬回来） */
+  onRemove?: (name: string) => void
+  /** 添加当事人的入口（`PartyPicker`）：以插槽传入，chip 区不认识它的契约 */
+  addSlot?: ReactNode
 }) {
   const [adding, setAdding] = useState<string | null>(null)
 
@@ -67,15 +87,16 @@ export function PartyChips({
 
       {parties.length === 0 && (
         <p className="text-[11.5px] leading-[1.6] text-muted-foreground">
-          还没认出当事人 —— 写成「甲诉乙买卖合同纠纷」这样的句子，我方 / 对方会自动认出来；留空也行，建好项目再补。
+          还没认出当事人 —— 写成「甲诉乙买卖合同纠纷」这样的句子，我方 / 对方会自动认出来；
+          也可以直接在下面添加，留空也行，建好项目再补。
         </p>
       )}
 
       {ROWS.map((row) => {
-        const list = parties.filter((p) => p.role === row.role)
+        const list = parties.filter((p) => conflictSideOfRole(p.role) === row.side)
         if (list.length === 0) return null
         return (
-          <div key={row.role} className="flex flex-wrap items-center gap-1.5">
+          <div key={row.side} className="flex flex-wrap items-center gap-1.5">
             <span className="flex-none text-[11px] text-muted-foreground">{row.label}</span>
             {list.map((party) => {
               const lookup = conflicts[party.name]
@@ -84,6 +105,23 @@ export function PartyChips({
                 // chip 用 div（不是 span）：里面要挂建浮层与利冲面板，span 装 block 子元素是无效 HTML
                 <div key={party.name} className={CHIP}>
                   <span className="min-w-0 truncate font-[560] text-secondary-foreground">{party.name}</span>
+
+                  {/* 无原生箭头（appearance-none）：靠 title + hover 下划线告知可改 */}
+                  {onRoleChange && (
+                    <select
+                      aria-label={`${party.name} 的身份`}
+                      title="改法律地位：委托人 / 受益人 / 对方当事人（换身份会按新立场重查利冲）"
+                      className={ROLE_SELECT}
+                      value={party.role}
+                      onChange={(e) => onRoleChange(party.name, e.target.value as PartyRole)}
+                    >
+                      {PARTY_ROLE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
 
                   {canAdd && (
                     <button
@@ -106,6 +144,18 @@ export function PartyChips({
                     />
                   )}
 
+                  {onRemove && (
+                    <button
+                      type="button"
+                      className={REMOVE_BUTTON}
+                      aria-label={`移除当事人 ${party.name}`}
+                      title="从本次立项里摘掉（客户档案不受影响）"
+                      onClick={() => onRemove(party.name)}
+                    >
+                      <X className="size-2.5" />
+                    </button>
+                  )}
+
                   {adding === party.name && canAdd && (
                     <NewClientPanel
                       partyName={party.name}
@@ -125,6 +175,8 @@ export function PartyChips({
           </div>
         )
       })}
+
+      {addSlot}
 
       {cause && (
         <div className="flex flex-wrap items-center gap-1.5">

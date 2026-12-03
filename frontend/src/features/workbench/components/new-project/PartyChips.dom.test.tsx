@@ -8,7 +8,9 @@
  * - 建档必须带上 chip 那一行的身份（`role`）：容器只凭它定 `is_our_client`，漏传就分不出
  *   我方/对方（见 `NewProjectDialogContainer.dom.test.tsx`）；
  * - 法人**不填法定代表人就不让建档**：后端 `_validate_create_data` 对法人为空的载荷直接
- *   400，把这一下发现在按钮上，律师就不会拿到一条看不懂的报错。
+ *   400，把这一下发现在按钮上，律师就不会拿到一条看不懂的报错；
+ * - 分行按**利冲立场**而不是法律地位：受益人算我方（`conflictSideOfRole`），否则同一份
+ *   名册会在当事人区算一方、在利冲里算另一方。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -203,6 +205,48 @@ describe('PartyChips', () => {
     fireEvent.click(screen.getByText('查企业'))
 
     expect(await screen.findByText(/网关超时/)).toBeTruthy()
+  })
+
+  it('身份可以在 chip 上直接改：回调带上名字与新身份（改完按新立场重查）', () => {
+    const onRoleChange = vi.fn()
+    render(<PartyChips parties={parties} cause="" conflicts={{}} onRoleChange={onRoleChange} />)
+
+    fireEvent.change(screen.getByLabelText('某乙公司 的身份'), { target: { value: 'PRINCIPAL' } })
+
+    expect(onRoleChange).toHaveBeenCalledWith('某乙公司', 'PRINCIPAL')
+  })
+
+  it('可以整行摘掉当事人（客户档案不受影响）', () => {
+    const onRemove = vi.fn()
+    render(<PartyChips parties={parties} cause="" conflicts={{}} onRemove={onRemove} />)
+
+    fireEvent.click(screen.getByLabelText('移除当事人 张三'))
+
+    expect(onRemove).toHaveBeenCalledWith('张三')
+  })
+
+  it('受益人归到「我方」行：分行按利冲立场，不按法律地位', () => {
+    render(
+      <PartyChips parties={[{ name: '某丙', clientId: 5, role: 'BENEFICIARY' }]} cause="" conflicts={{}} />,
+    )
+
+    // 我方行存在、对方行不出现（只有一个受益人）
+    expect(screen.getByText('我方')).toBeTruthy()
+    expect(screen.queryByText('对方')).toBeNull()
+    expect(screen.getByText('某丙')).toBeTruthy()
+  })
+
+  it('添加当事人入口以插槽传入：chip 区不认识检索/建档契约', () => {
+    render(
+      <PartyChips
+        parties={parties}
+        cause=""
+        conflicts={{}}
+        addSlot={<button type="button">添加当事人</button>}
+      />,
+    )
+
+    expect(screen.getByText('添加当事人')).toBeTruthy()
   })
 
   it('有冲突查询态时挂徽标，并能触发重查', () => {

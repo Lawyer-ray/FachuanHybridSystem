@@ -9,8 +9,14 @@ import { Input } from '@/components/ui/input'
 import type { PartyFromIdDoc } from '../../api'
 import { IdentityDocDrop } from './IdentityDocDrop'
 
-/** 当事人法律地位（与后端 CaseParty 的 role 一致）：我方 / 对方 */
-export type PartyRole = 'PRINCIPAL' | 'OPPOSING'
+/**
+ * 当事人法律地位（与后端 `PartyRole` 同一值域）。
+ *
+ * 注意：**利冲的「立场」不是这三档**——委托人 / 受益人都算我方，只有对方当事人单独一侧，
+ * 换算的唯一实现在 `conflict-domain.conflictSideOfRole`。别在这里加「我方/对方」之类的
+ * 二元字段，那会和后端 `ContractParty.save()` 的校正规则分叉。
+ */
+export type PartyRole = 'PRINCIPAL' | 'BENEFICIARY' | 'OPPOSING'
 
 /** 企业搜索命中的一条，字段与后端 `EnterpriseCompanyCandidateOut` 同形 */
 export interface CompanyHit {
@@ -35,10 +41,13 @@ export interface CompanyHit {
  */
 export interface CreateClientInput {
   name: string
-  client_type: 'natural' | 'legal'
+  /** 与后端 `Client.client_type` 同一值域：`non_legal_org` 只从「新增当事人」弹窗来 */
+  client_type: 'natural' | 'legal' | 'non_legal_org'
   phone: string
   /** 法人必填；自然人留空（字段不出现） */
   legal_representative?: string
+  /** 法定代表人身份证号：可空，与法人档案一起落库 */
+  legal_representative_id_number?: string
   /** 身份证号 / 统一社会信用代码（可空） */
   id_number?: string
   /** 住址 / 注册地址（可空） */
