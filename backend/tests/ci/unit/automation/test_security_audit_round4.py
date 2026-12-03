@@ -239,7 +239,11 @@ class TestCourtSmsWriteAdminOnly:
 class TestCaptchaRateLimit:
     @pytest.mark.django_db
     def test_recognize_rate_limited_after_bucket_exhausted(self) -> None:
-        limit, _window = get_rate_limit_config("UPLOAD", fallback_requests=20, fallback_window=60)
+        # fallback 必须与实现同口径：装饰器 `rate_limit_from_settings("UPLOAD")` 在**导入时**
+        # 求值，用的是 `fallback_requests=100`；这里若写 20，在「settings 里没配 UPLOAD 限额」的
+        # 环境（CI 就是）就会出现「实现放行 100 次、用例只打 20 次就期待 429」→ DID NOT RAISE
+        # 的偶发红（2026-12-03 backend-unit-coverage 实测）。
+        limit, _window = get_rate_limit_config("UPLOAD", fallback_requests=100, fallback_window=60)
         # 限流 key 是 ip:<客户端IP>（rate_limit_by_user，不含 path），混跑隔离必须用独立 IP
         request = _request(None, path=f"/api/v1/automation/captcha/recognize/{uuid4().hex}")
         request.META["REMOTE_ADDR"] = f"10.77.{secrets.randbelow(254) + 1}.{secrets.randbelow(254) + 1}"
