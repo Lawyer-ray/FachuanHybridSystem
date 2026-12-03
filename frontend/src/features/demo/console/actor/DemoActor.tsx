@@ -7,6 +7,7 @@
 
 import { isDemoStack } from '../demo-mode'
 import { ActsCapsule } from './ActsCapsule'
+import { DemoChapterRail } from './DemoChapterRail'
 import { ActorCursor } from './ActorCursor'
 import { useActor } from './useActor'
 
@@ -21,6 +22,7 @@ function DemoActorInner() {
   return (
     <>
       <ActorCursor cursor={actor.cursor} hidden={actor.cursorHidden} ghost={actor.ghost} />
+      <DemoChapterRail />
       <ActsCapsule
         actNo={current?.no ?? 0}
         total={actor.acts.length}

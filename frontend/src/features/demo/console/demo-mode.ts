@@ -54,6 +54,9 @@ export const DEMO_STATE_EVENT = 'fachuan-demo-state'
  * 翻控制台的步、胶囊却在数 7 幕」两套计数器。
  */
 export const DEMO_ACT_NEXT_EVENT = 'fachuan-demo-act-next'
+
+/** 导航栏点了某一幕：只把 actor 的"当前幕"对齐过去（不播动画） */
+export const DEMO_ACT_GOTO_EVENT = 'fachuan-demo-act-goto'
 export const DEMO_SPACE_ADVANCE_EVENT = 'fachuan-demo-space-advance'
 
 function notifyStateChange(): void {
