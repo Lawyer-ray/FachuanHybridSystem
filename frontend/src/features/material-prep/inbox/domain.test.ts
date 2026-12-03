@@ -14,7 +14,9 @@ import { describe, expect, it } from 'vitest'
 import {
   attachmentDisplayName,
   attachmentKind,
+  attachmentMetaLabel,
   attachmentPagesLabel,
+  attachmentSizeLabel,
   countUnread,
   filterRows,
   groupByTime,
@@ -238,5 +240,34 @@ describe('attachmentPagesLabel', () => {
 
   it('图片即使后端给了 1 也不写（恒为 1 页是噪音）', () => {
     expect(attachmentPagesLabel(att({ content_type: 'image/png', filename: 'a.png', page_count: 1 }))).toBe('')
+  })
+})
+
+describe('attachmentSizeLabel', () => {
+  it('有体积就按人类可读档位写', () => {
+    expect(attachmentSizeLabel(att({ size: 2048 }))).toBe('2KB')
+    expect(attachmentSizeLabel(att({ size: 1 }))).toBe('1B')
+  })
+
+  it('size 为 0 写「大小未知」而不是 0B（一张网/IMAP 附件在首次预览前就是 0）', () => {
+    // 这类来源同步时只拿到元信息 + 预签名链接，字节要等第一次预览/下载才落盘。
+    // 显示「0B」会被读成「文件是空的 / 下载坏了」。
+    expect(attachmentSizeLabel(att({ size: 0 }))).toBe('大小未知')
+  })
+
+  it('负数 / NaN 同样当未知（后端异常值不该渲染成体积）', () => {
+    expect(attachmentSizeLabel(att({ size: -1 }))).toBe('大小未知')
+    expect(attachmentSizeLabel(att({ size: Number.NaN }))).toBe('大小未知')
+  })
+})
+
+describe('attachmentMetaLabel', () => {
+  it('PDF 有页数时页数优先（页数比体积更能说明「这份要不要读」）', () => {
+    expect(attachmentMetaLabel(att({ page_count: 12, size: 2048 }))).toBe('12 页')
+  })
+
+  it('没有页数就退回体积；体积也未知时写「大小未知」', () => {
+    expect(attachmentMetaLabel(att({ content_type: 'image/png', filename: 'a.png', size: 2048 }))).toBe('2KB')
+    expect(attachmentMetaLabel(att({ content_type: 'image/png', filename: 'a.png', size: 0 }))).toBe('大小未知')
   })
 })

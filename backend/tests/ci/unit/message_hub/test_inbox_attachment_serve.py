@@ -151,3 +151,74 @@ class TestFetcherStillServesBytes:
             assert content_type == "application/pdf"
         finally:
             _cleanup(msg)
+
+
+class TestFetchFailureBecomesReadable:
+    """取字节失败必须翻成可读业务异常，不能漏成 500「系统错误,请稍后重试」。
+
+    真实事故（2026-12-03）：收件箱预览一条一张网消息，三份附件全部 500，
+    用户只看到一句「系统错误,请稍后重试」；真实错因是 ``.env`` 里的
+    ``HTTPS_PROXY`` 指向的本机代理没开（``httpx.ConnectError``）。
+    """
+
+    @pytest.mark.django_db
+    def test_network_failure_is_503_and_retryable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import httpx as _httpx
+
+        from apps.core.exceptions import ServiceUnavailableError
+        from apps.message_hub.services import attachment_fetch_service
+
+        class _BoomFetcher:
+            def download_attachment(self, *_args: object, **_kwargs: object) -> object:
+                raise _httpx.ConnectError("[Errno 61] Connection refused")
+
+        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: _BoomFetcher())
+
+        msg = _make_message_with_attachment("application/pdf", filename="att.pdf")
+        try:
+            with pytest.raises(ServiceUnavailableError) as err:
+                attachment_fetch_service.load_attachment(msg, 0)
+            assert err.value.code == "INBOX_ATTACHMENT_FETCH_FAILED"
+            # 文案必须说人话：既指出是「取不到」，也指出可以重试
+            assert "稍后重试" in str(err.value.message)
+        finally:
+            _cleanup(msg)
+
+    @pytest.mark.django_db
+    def test_missing_attachment_is_404(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.core.exceptions import NotFoundError
+        from apps.message_hub.services import attachment_fetch_service
+
+        class _MissingFetcher:
+            def download_attachment(self, *_args: object, **_kwargs: object) -> object:
+                raise ValueError("附件不存在: source=1, message=m, part=9")
+
+        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: _MissingFetcher())
+
+        msg = _make_message_with_attachment("application/pdf", filename="att.pdf")
+        try:
+            with pytest.raises(NotFoundError) as err:
+                attachment_fetch_service.load_attachment(msg, 9)
+            assert err.value.code == "INBOX_ATTACHMENT_MISSING"
+        finally:
+            _cleanup(msg)
+
+    @pytest.mark.django_db
+    def test_api_layer_raises_business_error_instead_of_generic_500(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``_serve_attachment`` 不该自己 try/except，而是让业务异常往上冒。"""
+        import httpx as _httpx
+
+        from apps.core.exceptions import ServiceUnavailableError
+
+        class _BoomFetcher:
+            def download_attachment(self, *_args: object, **_kwargs: object) -> object:
+                raise _httpx.ReadTimeout("timed out")
+
+        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: _BoomFetcher())
+
+        msg = _make_message_with_attachment("application/pdf", filename="att.pdf")
+        try:
+            with pytest.raises(ServiceUnavailableError):
+                _serve_attachment(msg, 0, inline=True)
+        finally:
+            _cleanup(msg)

@@ -1,3 +1,5 @@
+import { formatBytes } from '@/lib/format'
+
 import type { InboxAttachment, InboxRow } from './types'
 
 /**
@@ -131,4 +133,24 @@ export function attachmentPagesLabel(att: InboxAttachment): string {
   const pages = att.page_count ?? 0
   if (attachmentKind(att) !== 'pdf' || pages <= 0) return ''
   return `${pages} 页`
+}
+
+/**
+ * 体积文案：**还没取到字节时写「大小未知」，不写「0B」**。
+ *
+ * 一张网 / IMAP 的附件是「引用」而非「副本」——消息同步时只拿到元信息 +
+ * 预签名链接，字节要等第一次预览/下载才真正落盘（见
+ * `plugins.message_hub.services.court.court_fetcher`）。在那之前 `size` 是 0，
+ * 直接 `formatBytes(0)` 会显示「0B」：用户看到的第一反应是「这份文件是空的 /
+ * 下载坏了」，而真相只是「还没下」（2026-12-03 收件箱三份附件全显示 0B）。
+ *
+ * 空文件在收件箱里几乎不存在（上传侧就拒空），所以 0 一律当「未知」处理。
+ */
+export function attachmentSizeLabel(att: InboxAttachment): string {
+  return att.size > 0 ? formatBytes(att.size) : '大小未知'
+}
+
+/** 附件副标题：页数优先，否则体积（两者都没有时给「大小未知」而不是 0B） */
+export function attachmentMetaLabel(att: InboxAttachment): string {
+  return attachmentPagesLabel(att) || attachmentSizeLabel(att)
 }

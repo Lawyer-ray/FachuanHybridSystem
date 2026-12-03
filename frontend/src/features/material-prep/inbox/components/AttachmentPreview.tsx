@@ -3,8 +3,13 @@ import { ChevronLeft, ChevronRight, Download, Loader2, ZoomIn, ZoomOut } from 'l
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { formatBytes } from '@/lib/format'
-import { attachmentDisplayName, attachmentKind, attachmentPagesLabel } from '../domain'
+import {
+  attachmentDisplayName,
+  attachmentKind,
+  attachmentMetaLabel,
+  attachmentPagesLabel,
+  attachmentSizeLabel,
+} from '../domain'
 import { useAttachmentOpener } from '../hooks/use-attachment-opener'
 import type { AttachmentPreviewTarget } from '../hooks/use-attachment-preview'
 import type { InboxAttachment } from '../types'
@@ -172,7 +177,7 @@ function PreviewHeader({
 }) {
   const name = attachment ? attachmentDisplayName(attachment) : '附件'
   const pages = attachment ? attachmentPagesLabel(attachment) : ''
-  const meta = [attachment ? formatBytes(attachment.size) : '', pages].filter(Boolean).join(' · ')
+  const meta = [attachment ? attachmentSizeLabel(attachment) : '', pages].filter(Boolean).join(' · ')
 
   return (
     <header className="flex flex-none items-start gap-3 border-b border-border px-4 py-3">
@@ -239,7 +244,7 @@ function PreviewRail({
                   {attachmentDisplayName(att)}
                 </span>
                 <span className="text-[10px] text-muted-foreground">
-                  {attachmentPagesLabel(att) || formatBytes(att.size)}
+                  {attachmentMetaLabel(att)}
                 </span>
               </span>
             </button>
