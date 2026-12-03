@@ -120,34 +120,7 @@
     render()
   })
 
-  window.addEventListener(
-    'pointerdown',
-    function (e) {
-      if (e.target && e.target.closest && e.target.closest('[data-demo-timer-root="1"]')) return
-      startIfIdle()
-      render()
-    },
-    true,
-  )
 
-  /**
-   * 回车是现场唯一要记的键：第一次回车 = 开倒计时并进入第 1 幕；
-   * 之后在应用内每按一次回车就推进一幕（那条逻辑在 DemoCountdownOverlay 里）。
-   * 空格已彻底删除，不再参与演示推进。
-   */
-  function isAdvanceKey(e) {
-    return e.key === 'Enter'
-  }
-
-  window.addEventListener('keydown', function (e) {
-    if (!isAdvanceKey(e)) return
-    if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return
-    e.preventDefault()
-    startIfIdle()
-    render()
-    var cta = document.querySelector('a.cta, [data-demo-space-target="1"]')
-    if (cta) cta.click()
-  })
 
   window.addEventListener('storage', render)
   setInterval(render, 250)

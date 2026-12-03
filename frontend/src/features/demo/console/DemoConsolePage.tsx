@@ -29,6 +29,8 @@ import {
   getDemoStepIndex,
   setDemoMode,
   setDemoStepIndex,
+  DEMO_ACT_NEXT_EVENT,
+  getTimerStartedAt,
   startTimerIfIdle,
 } from './demo-mode'
 import { DemoDeckPage } from './DemoDeckPage'
@@ -76,6 +78,8 @@ function ConsoleInner() {
   const currentStep = DEMO_STEPS[stepIdx] ?? DEMO_STEPS[0]!
   const currentStation = STATIONS.find((s) => s.id === currentStep.stationId) ?? STATIONS[0]!
   const { finalPdfUrl, openFinalPdf } = useDemoFinalPdf(currentStep.subview)
+  // 开场页按钮是两步：先起表（仍停在开场页），再进第一幕
+  const [timerOn, setTimerOn] = useState(() => getTimerStartedAt() !== null)
 
   useEffect(() => {
     setDemoMode('step')
@@ -176,7 +180,11 @@ function ConsoleInner() {
     void executeStep(pending)
   }, [ctxReady, executeStep])
 
-  const { opening, startFromOpening } = useDemoOpening(() => void executeStep(0))
+  // 开场封面的「下一幕」= 与胶囊同一个动作（派事件给 actor 演 act 1），
+  // 而不是翻控制台的步——屏幕上真正在演的动画归 actor 管。
+  const { opening, startFromOpening } = useDemoOpening(() => {
+    window.dispatchEvent(new CustomEvent(DEMO_ACT_NEXT_EVENT))
+  })
 
   const goNext = useCallback(() => {
     // 开场介绍还没过：这一次回车就是"开始第 1 幕"
@@ -387,6 +395,8 @@ function ConsoleInner() {
               caseName={HS_YJ_PACK.title}
               targetAmount={HS_YJ_PACK.amount.toLocaleString('zh-CN', { minimumFractionDigits: 2 })}
               courtName={HS_YJ_PACK.court}
+              started={timerOn}
+              onStartTimer={() => { startTimerIfIdle(); setTimerOn(true) }}
               onStart={startFromOpening}
             />
           ) : currentStation.kind === 'skip' ? (

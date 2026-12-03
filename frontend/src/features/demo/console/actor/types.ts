@@ -23,7 +23,7 @@ export interface CueTarget {
 
 export type Cue =
   /** 跳到某一幕的落地路由（在幕首几乎总有一条） */
-  | { kind: 'goto'; path: string; note: string }
+  | { kind: 'goto'; path: string | ((ids: ActRouteIds) => string); note: string }
   /** 光标飞过去点一下（真实 DOM click，会触发 React 处理器与真接口） */
   | { kind: 'click'; target: CueTarget; note: string; settle?: number }
   /** 往输入框里逐字打字（走原生 setter，React 受控组件才认） */
