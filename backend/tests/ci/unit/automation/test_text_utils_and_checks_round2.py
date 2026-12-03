@@ -132,19 +132,54 @@ class TestCheckScraperDependencies:
     """Cover check_scraper_dependencies branches."""
 
     def test_no_errors(self):
+        """依赖齐全、**且 Chromium 二进制真存在**时才该零告警。
+
+        2026-12-03 修：本仓把这条检查从「import playwright 成功就算齐」改成了
+        **真探测 Chromium 二进制**（8e85f68f2，Windows 上踩过「包在、二进制没装 →
+        假阳性放行 → create_context 才炸并把真实 HTTP 失败原因盖掉」）。于是本用例必须把
+        探测一起打成 True，否则在没装浏览器的 CI 里必定收到 W002 警告，红的是用例而不是代码。
+        """
         from apps.automation.checks import check_scraper_dependencies
 
         with patch.dict("sys.modules", {"playwright": MagicMock()}):
-            with patch("apps.automation.checks.settings") as mock_settings:
-                mock_settings.SCRAPER_ENCRYPTION_KEY = "test_key"
-                mock_settings.MEDIA_ROOT = "/tmp/media"
-                result = check_scraper_dependencies(None)
+            with patch("apps.automation.checks.browser_binary_available", return_value=True):
+                with patch("apps.automation.checks.settings") as mock_settings:
+                    mock_settings.SCRAPER_ENCRYPTION_KEY = "test_key"
+                    mock_settings.MEDIA_ROOT = "/tmp/media"
+                    result = check_scraper_dependencies(None)
         assert len(result) == 0
 
-    def test_playwright_not_installed(self):
+    def test_warns_when_chromium_binary_missing(self):
+        """包在、二进制不在 → 只给 W002 **警告**（不是 error）：一张网仍可纯 API 下载。
+
+        这条正是上面那条「真探测」的护栏：有人把探测退回成 `import playwright` 时，
+        这里会立刻变红。
+        """
         from apps.automation.checks import check_scraper_dependencies
 
-        with patch.dict("sys.modules", {"playwright": None}):
+        with patch.dict("sys.modules", {"playwright": MagicMock()}):
+            with patch("apps.automation.checks.browser_binary_available", return_value=False):
+                with patch("apps.automation.checks.settings") as mock_settings:
+                    mock_settings.SCRAPER_ENCRYPTION_KEY = "test_key"
+                    mock_settings.MEDIA_ROOT = "/tmp/media"
+                    result = check_scraper_dependencies(None)
+
+        w002 = [msg for msg in result if getattr(msg, "id", "") == "automation.W002"]
+        assert len(w002) == 1
+        assert w002[0].level >= 30  # warning 级，不阻断启动
+        assert "Chromium" in str(w002[0])
+
+    def test_playwright_not_installed(self):
+        """Playwright 包 / 浏览器缺失 → 必须报出这条告警。
+
+        造法 2026-12-03 改：检查已统一走 `browser_binary_available()`（真探测），
+        不再看 `sys.modules` 里有没有 playwright——所以「模拟没装」= 把探测打成 False。
+        原来的 `patch.dict("sys.modules", {"playwright": None})` 对本函数已无影响，
+        且在有 Chromium 的开发机上会**假失败**（探测为真 → 没有任何告警）。
+        """
+        from apps.automation.checks import check_scraper_dependencies
+
+        with patch("apps.automation.checks.browser_binary_available", return_value=False):
             with patch("apps.automation.checks.settings") as mock_settings:
                 mock_settings.SCRAPER_ENCRYPTION_KEY = "test_key"
                 mock_settings.MEDIA_ROOT = "/tmp/media"
