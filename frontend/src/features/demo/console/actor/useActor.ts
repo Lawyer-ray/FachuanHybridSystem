@@ -18,7 +18,7 @@ import { useNavigate } from 'react-router'
 import { getAccessToken } from '@/lib/token'
 
 import { fetchDemoContext, runDemoActionWithFallback } from '../demo-api'
-import { DEMO_ACT_NEXT_EVENT } from '../demo-mode'
+import { DEMO_ACT_GOTO_EVENT, DEMO_ACT_NEXT_EVENT } from '../demo-mode'
 import { ACTS } from './acts'
 import { centerOf, clickElement, pressKey, waitForMedia, waitForSettled, waitForTarget, sleep, typeInto } from './dom'
 import type { Act, ActRouteIds, ActorCursorState, Cue } from './types'
@@ -315,9 +315,19 @@ export function useActor() {
     }
     window.addEventListener('keydown', onKey)
     window.addEventListener(DEMO_ACT_NEXT_EVENT, next)
+    const onGoto = (e: Event) => {
+      const no = Number((e as CustomEvent<{ no?: number }>).detail?.no ?? 0)
+      if (!Number.isFinite(no) || no <= 0) return
+      // 手动跳幕：只把游标挪过去，不跑拍（现场问答/回看用）
+      setActIdx(Math.min(ACTS.length, no) - 1)
+      setPhase('idle')
+      setNote('')
+    }
+    window.addEventListener(DEMO_ACT_GOTO_EVENT, onGoto)
     return () => {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener(DEMO_ACT_NEXT_EVENT, next)
+      window.removeEventListener(DEMO_ACT_GOTO_EVENT, onGoto)
     }
   }, [next])
 
