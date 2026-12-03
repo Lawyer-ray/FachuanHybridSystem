@@ -28,6 +28,7 @@ import {
   DEMO_STATE_EVENT,
   disableDemoMode,
   getDemoMode,
+  isDemoPort,
   getDemoStepIndex,
   setDemoMode,
   setDemoStepIndex,
@@ -59,6 +60,9 @@ export function DemoCuebar() {
     return () => window.removeEventListener(DEMO_STATE_EVENT, sync)
   }, [])
 
+  // 5095 的驱动线已收敛成"胶囊按下一幕"（7 幕 / actor）。遥控条是 17 步主台的旧入口，
+  // 两条一起挂在真页面上时，屏幕左下角一条「1/17」、右下角一条「演 2/7」，观众会看混。
+  if (isDemoPort()) return null
   if (mode !== 'step') return null
   if (pathname === DEMO_CONSOLE_PATH || pathname === DEMO_LIVE_PATH) return null
   return <DemoCuebarLive />

@@ -28,6 +28,12 @@ export const TIMER_HIDDEN_KEY = 'fachuan.demo.timer.hidden'
  */
 export const DEMO_STACK_PORTS: readonly string[] = ['5092', '5095']
 
+/** 只看端口白名单（不看 sessionStorage 里的演示模式）：用于"这台实例是不是 5095/5092" */
+export function isDemoPort(): boolean {
+  if (typeof window === 'undefined') return false
+  return DEMO_STACK_PORTS.includes(window.location.port)
+}
+
 export function isDemoStack(): boolean {
   if (typeof window === 'undefined') return false
   if (DEMO_STACK_PORTS.includes(window.location.port)) return true

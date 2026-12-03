@@ -20,7 +20,7 @@ import { getAccessToken } from '@/lib/token'
 import { fetchDemoContext, runDemoActionWithFallback } from '../demo-api'
 import { DEMO_ACT_NEXT_EVENT } from '../demo-mode'
 import { ACTS } from './acts'
-import { centerOf, clickElement, pressKey, resolveTarget, sleep, typeInto } from './dom'
+import { centerOf, clickElement, pressKey, waitForMedia, waitForSettled, waitForTarget, sleep, typeInto } from './dom'
 import type { Act, ActRouteIds, ActorCursorState, Cue } from './types'
 
 export type ActorPhase = 'idle' | 'running' | 'paused' | 'done'
@@ -159,6 +159,10 @@ export function useActor() {
   const playCue = useCallback(
     async (cue: Cue, alive: () => boolean, ids: ActRouteIds): Promise<void> => {
       setNote(cue.note)
+      // 审计用：把每一拍的开始时间挂到 window，事后能对出「哪一拍在页面还没画完时就跑了」
+      const audit = (window as unknown as { __demoCues?: { t: number; kind: string; note: string }[] }).__demoCues ?? []
+      audit.push({ t: Date.now(), kind: cue.kind, note: cue.note })
+      ;(window as unknown as { __demoCues?: unknown }).__demoCues = audit
       const pace = (ms: number) => Math.round(ms / speedRef.current)
 
       if (cue.kind === 'goto') {
@@ -170,7 +174,9 @@ export function useActor() {
           return
         }
         void navigate(path)
-        await sleep(pace(900), alive)
+        // 路由 100ms 就换了，但数据可能还要几秒：等骨架退场再演下一拍
+        await waitForSettled(alive, 9000)
+        await sleep(pace(250), alive)
         return
       }
       if (cue.kind === 'call') {
@@ -208,11 +214,14 @@ export function useActor() {
           return
         }
         void navigate(`/material-prep/${uploaded}`)
-        await sleep(pace(1500), alive)
+        await waitForSettled(alive, 9000)
+        await sleep(pace(300), alive)
         return
       }
 
-      const el = resolveTarget(cue.target)
+      // 点之前先等页面真的画出来：阅读器的页卡是图片，正文为空时它也可能"已经稳定"
+      if (cue.kind === 'click' || cue.kind === 'scroll') await waitForMedia(alive, 4000)
+      const el = await waitForTarget(cue.target, alive, 5000)
       if (!el) {
         setNote(`${cue.note}（没找到目标，跳过）`)
         await sleep(pace(320), alive)
