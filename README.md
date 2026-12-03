@@ -6,13 +6,25 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Lawyer-ray/FachuanHybridSystem/actions"><img src="https://img.shields.io/github/actions/workflow/status/Lawyer-ray/FachuanHybridSystem/backend-ci.yml?label=Backend%20CI" alt="Backend CI"></a>
-  <a href="https://github.com/Lawyer-ray/FachuanHybridSystem/actions"><img src="https://img.shields.io/github/actions/workflow/status/Lawyer-ray/FachuanHybridSystem/frontend-ci.yml?label=Frontend%20CI" alt="Frontend CI"></a>
-  <a href="https://github.com/Lawyer-ray/FachuanHybridSystem/stargazers"><img src="https://img.shields.io/github/stars/Lawyer-ray/FachuanHybridSystem?style=social" alt="Stars"></a>
+  <a href="https://github.com/Lawyer-ray/FachuanHybridSystem/actions"><img alt="Backend CI" src="https://img.shields.io/github/actions/workflow/status/Lawyer-ray/FachuanHybridSystem/backend-ci.yml?label=Backend%20CI&labelColor=18181b&style=flat-square"></a>
+  <a href="https://github.com/Lawyer-ray/FachuanHybridSystem/actions"><img alt="Frontend CI" src="https://img.shields.io/github/actions/workflow/status/Lawyer-ray/FachuanHybridSystem/frontend-ci.yml?label=Frontend%20CI&labelColor=18181b&style=flat-square"></a>
+  <a href="https://github.com/Lawyer-ray/FachuanHybridSystem/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Lawyer-ray/FachuanHybridSystem?label=%E2%98%85&labelColor=18181b&color=3f3f46&style=flat-square"></a>
 </p>
 
 <p align="center">
   <code>38</code> 个业务模块 · <code>201</code> 个模型 · <code>771</code> 个 API 端点 · <code>454</code> 个 MCP 工具
+</p>
+
+<p align="center">
+  <a href="#30-秒了解">30 秒了解</a> ·
+  <a href="#两条主线诉讼与非诉">两条主线</a> ·
+  <a href="#ai能操作整个系统而不只是聊天">AI 能力</a> ·
+  <a href="#技术栈">技术栈</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#规模与口径">规模与口径</a> ·
+  <a href="#部署方式">部署方式</a> ·
+  <a href="#支持项目">支持项目</a> ·
+  <a href="#许可证">许可证</a>
 </p>
 
 ---
@@ -154,10 +166,15 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 | 数据库迁移 | 461 | `find backend/apps -path '*/migrations/*.py' ! -name '__init__.py' \| wc -l` |
 | 测试文件 | 1753 / 532 | 后端 `find backend/tests -name 'test_*.py'`；前端 `find frontend/src -name '*.test.ts*'` |
 
-> 数字会随迭代增长，以「复核命令」列的实测结果为准（本轮 2026-11-28 实测）。
+<details>
+<summary><b>数字口径</b>：2026-11-28 实测；API 端点与 MCP 工具数含 <code>backend/plugins</code> 私有子模块（公开克隆少 16 条路由 + 17 个工具）</summary>
+
+> 数字会随迭代增长，以「复核命令」列的实测结果为准。
 >
 > **API 端点与 MCP 工具数含 `backend/plugins` 私有子模块**：网上立案 / 诉讼保全 / 财产保全询价三族共 16 条路由 + 16 个 MCP 工具，另加 `weike_advanced_search` 1 个。
 > 公开克隆拿不到该子模块，这些能力**静默缺席**（启动日志各一行 WARNING，服务照常起）：实测 API 端点 **755**（757 减两条调试路由）、MCP 工具 **437**。
+
+</details>
 
 ---
 
@@ -171,6 +188,9 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 
 不想折腾环境（依赖版本、模型接通、数据库迁移、法院平台对接）的，作者提供**一对一定制部署服务**：
 
+<details>
+<summary><b>价格、范围、这笔钱买的是什么</b>（一次性专业服务费，不是授权费；不买服务同样能自行部署）</summary>
+
 - 作者亲自远程部署，边部署边讲解，交付即可投入使用
 - **每台机器 10000 元（一万元）** · 一次性专业服务费（**不是**软件授权费、不是订阅）
 - **理论上每个团队 / 每个律所部署一台即可**：它是单体应用（Django + PostgreSQL + 前端静态资源），
@@ -182,6 +202,8 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 收入全部投入两件事：项目持续迭代，以及一套给中小律所的**免费律所 OA**（全国超 95% 的中小律所没有自己的 OA）。
 
 需要部署服务，可通过公众号「法穿」联系作者。
+
+</details>
 
 ## 支持项目
 
@@ -198,12 +220,15 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 </tr>
 </table>
 
-**加密货币捐赠**
+<details>
+<summary><b>加密货币捐赠</b>（USDT-TRC20 / 比特币）</summary>
 
 | 币种 | 地址 |
 |:---|:---|
 | USDT (TRC20) | `TYs89x2uz1Qf7vALBboKcSFsZiP3J5T4h2` |
 | 比特币 | `bc1p39an4kulcgl8celc23zd6yjv3j29uctgkt7szaxlljwjlfsq6eqll7kk8` |
+
+</details>
 
 贡献方式：欢迎提交 PR、提供业务场景与合规可复现的测试素材。
 
@@ -240,7 +265,8 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 
 需要突破上述限制（商业授权、OEM、对外提供服务），须事先取得作者的**书面许可**（微信公众号「法穿」联系）。违者依 LICENSE 取得的全部权利即时终止。
 
-**几件需要说清楚的事**：
+<details>
+<summary><b>几件需要说清楚的事</b>：第三方依赖许可 / 付费部署不是授权费 / 「开源」的含义 / 不溯及既往</summary>
 
 - **唯一的要求**：保留版权声明与许可声明（MIT 原文那段），以及不要求作者承担担保责任。
 - **第三方依赖不适用本许可**：`backend/pyproject.toml`、`frontend/package.json` 里的依赖各按自己的许可证（其中 `pymupdf` 是 AGPL-3.0/商业双许可，商用分发前请自行确认）。
@@ -249,6 +275,8 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 - **「开源」的含义**：源码公开可取、可读、可改、可自用；因附加了上述三条禁止性条款，本许可**不再等同于 OSI 定义的标准开源许可**（属于 source-available），请按 LICENSE 全文理解，不要按「标准 MIT」理解。
 
 > **不溯及既往**：2026-11-29 之前发布的版本（含各 fork）仍按其发布时随附的许可条款授权（PolyForm Noncommercial 1.0.0 + 例外条款 → MIT 的变更过程见 LICENSE 历史），**不因本次附加条款而改变**；附加限制条款只适用于该日及之后发布的版本。
+
+</details>
 
 ---
 
