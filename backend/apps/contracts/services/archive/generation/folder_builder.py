@@ -13,7 +13,7 @@ from apps.contracts.models.finalized_material import FinalizedMaterial
 from ..category_mapping import get_archive_category
 from ..constants import ARCHIVE_CHECKLIST, ARCHIVE_FILE_NUMBERING, ARCHIVE_FOLDER_NAME
 from .document_generator import generate_archive_documents, generate_single_archive_document
-from .pdf_utils import add_page_numbers, compile_case_materials_pdf, to_a4_document
+from .pdf_utils import compile_case_materials_pdf, to_a4_document
 
 logger = logging.getLogger("apps.contracts.archive")
 
