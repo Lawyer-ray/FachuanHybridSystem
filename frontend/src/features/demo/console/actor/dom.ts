@@ -111,3 +111,91 @@ export function pressKey(key: string): void {
   }
   document.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }))
 }
+
+/* ─────────────────────── 等页面真正就绪（现场最容易翻车的地方） ─────────────────────── */
+
+/**
+ * 页面是不是还在"加载中"：正文区还有骨架/转圈，或者文档没到 complete。
+ *
+ * 为什么只看 `<main>`：右下角胶囊自己的脉冲、倒计时图标都在 main 之外；把它们算进来
+ * 会永远判定"忙"，这套等待就退化成了固定超时。
+ */
+function pageBusy(): boolean {
+  if (document.readyState !== 'complete') return true
+  // 覆盖层（阅读器）也在 body 下；但胶囊/倒计时自己带脉冲，要排除掉，否则永远"忙"
+  const scoped = Array.from(
+    document.body.querySelectorAll(
+      '[class*="animate-pulse"], [class*="animate-spin"], [class*="Skeleton"], [class*="skeleton"], [role="status"]',
+    ),
+  ).filter(
+    (el) => !el.closest('[data-demo-timer-root], [data-demo-pace-root], [data-demo-note]'),
+  )
+  return scoped.length > 0
+}
+
+/**
+ * 等页面稳定（骨架消失）。
+ *
+ * 2026-12-03 实测：点击「下一幕」后 77–117ms 路由就换了，但阅读器/项目页还要 4–8 秒
+ * 才把数据画出来——旧实现只 `sleep(900)` 就继续演，假光标于是飘到**骨架屏**上点，
+ * 观众看到的就是「页面还没加载完就开始动画」。这里改成等真数据，超时再兜底。
+ */
+export async function waitForSettled(alive: () => boolean, timeoutMs = 9000, minWaitMs = 900): Promise<void> {
+  const started = Date.now()
+  let lastLen = -1
+  let stableSince = 0
+  while (Date.now() - started < timeoutMs) {
+    if (!alive()) return
+    // 用整页正文长度：阅读器是 fixed 覆盖层，不在 <main> 里（实测 main 恒为 0）
+    const len = (document.body.innerText || '').length
+    if (Date.now() - started < minWaitMs) {
+      // 刚 navigate 完的头 900ms 里页面可能「稳定地空着」，这段时间不能算稳定
+    } else if (len !== lastLen) {
+      lastLen = len
+      stableSince = Date.now()
+    } else if (!pageBusy() || Date.now() - stableSince > 600) {
+      // 正文长度连续 600ms 没变 = 数据已经画完（阅读器那种懒渲染的页卡骨架不影响这个判据）
+      return
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 150))
+  }
+}
+
+/**
+ * 等目标出现再返回（找不到才放弃）。
+ *
+ * 同样是实测产物：项目页/归档工作台的按钮是数据回来后才挂上的，旧实现只查一次 DOM，
+ * 查不到就写「（没找到目标，跳过）」——现场看到的是一次空演。
+ */
+export async function waitForTarget(
+  target: CueTarget,
+  alive: () => boolean,
+  timeoutMs = 5000,
+): Promise<HTMLElement | null> {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    const el = resolveTarget(target)
+    if (el) return el
+    if (!alive()) return null
+    await new Promise((resolve) => window.setTimeout(resolve, 150))
+  }
+  return resolveTarget(target)
+}
+
+/**
+ * 等可见的图片/画布画出来（PDF 阅读器那种一页一图的地方）。
+ *
+ * 为什么单独一条：阅读器的页卡是 `<img>`/`<canvas>`，**正文文字在切分完成前几乎为空**，
+ * 只按"正文长度稳定"判会认为它早就好了——观众看到的却是骨架方框 + 假光标。
+ */
+export async function waitForMedia(alive: () => boolean, timeoutMs = 4000): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (!alive()) return
+    const imgs = Array.from(document.querySelectorAll<HTMLImageElement>('main img, [data-mi] img'))
+    const pending = imgs.filter((img) => !img.complete || img.naturalWidth === 0).length
+    const blanks = document.querySelectorAll('[data-mi] [class*="animate-pulse"]').length
+    if (pending === 0 && blanks === 0) return
+    await new Promise((resolve) => window.setTimeout(resolve, 150))
+  }
+}
