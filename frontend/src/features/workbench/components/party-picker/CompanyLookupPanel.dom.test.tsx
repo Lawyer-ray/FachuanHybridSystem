@@ -1,0 +1,406 @@
+// @vitest-environment jsdom
+/**
+ * 「查企业」面板（`CompanyLookupPanel`）：法人建档的唯一数据来源。
+ *
+ * 钉住四条不能破的规矩：
+ * 1. **候选必须人工点选**：同名不同分公司极常见（「某某公司」vs「…第一分公司」），自动取
+ *    第一条等于替律师认错了主体。所以下面每个用例都是「点哪一条就取哪一条」。
+ * 2. **`existing_client` 不是错误**：命中的是库里同一个信用代码，此时按钮应当是「挂到本项目」，
+ *    而不是再建一条重复客户档案（多出来的是一条假客户，后面查利冲会把它当老客户）。
+ * 3. **不吞错误**：企业接口没配 / 网络不通时要原样透出原因，并给「重试」这条下一步。
+ * 4. **数据源一次只查一个，且选择会被记住**：企查查与天眼查收录范围不同，混查对不上档案。
+ *    切换数据源时，上一次慢查询晚回来**不许**覆盖新数据源的结果（否则律师点选的是天眼查
+ *    的候选、取回的却是企查查的档案）。
+ *
+ * 只把两个 api 函数换成桩（`searchPartyCompanies` / `prefillPartyCompany`），
+ * 数据源常量用真实的，免得测试替身自己编一套 provider 值。
+ */
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const api = vi.hoisted(() => ({ searchPartyCompanies: vi.fn(), prefillPartyCompany: vi.fn() }))
+
+vi.mock('../../api', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  searchPartyCompanies: api.searchPartyCompanies,
+  prefillPartyCompany: api.prefillPartyCompany,
+}))
+
+import type { ClientPrefill, CompanyPrefillResult } from '../../api'
+import { CompanyLookupPanel } from './CompanyLookupPanel'
+
+const PREFILL: ClientPrefill = {
+  client_type: 'legal',
+  name: '某乙贸易有限公司',
+  id_number: '91440101MA5CCCCCCC',
+  legal_representative: '周某某',
+  address: '广州市海珠区某某路 9 号',
+  phone: '020-11111111',  // privacy-allow：测试夹具（虚构数据，非真实当事人/案号/电话）
+}
+
+const prefillResult = (existing: CompanyPrefillResult['existing_client']): CompanyPrefillResult => ({
+  provider: 'qichacha',
+  prefill: PREFILL,
+  existing_client: existing,
+})
+
+function renderPanel(over: { keyword?: string; disabled?: boolean } = {}) {
+  const onPick = vi.fn()
+  const onBack = vi.fn()
+  render(
+    <CompanyLookupPanel keyword={over.keyword ?? '某乙'} disabled={over.disabled} onPick={onPick} onBack={onBack} />,
+  )
+  return { onPick, onBack }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  localStorage.clear()
+  api.searchPartyCompanies.mockResolvedValue([
+    {
+      company_id: 'c1',
+      company_name: '某乙贸易有限公司',
+      legal_person: '周某某',
+      status: '在营',
+      establish_date: '',
+      registered_capital: '',
+      phone: '',
+    },
+  ])
+})
+
+describe('CompanyLookupPanel 查询', () => {
+  it('默认查企查查，先给「查询中…」再给候选（一次只查一个数据源）', async () => {
+    renderPanel()
+
+    expect(screen.getByText(/查询中…/)).toBeTruthy()
+    expect(await screen.findByText('某乙贸易有限公司')).toBeTruthy()
+
+    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'qichacha')
+    expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('qichacha')
+    expect(screen.getByText('查企业 · 某乙')).toBeTruthy()
+  })
+
+  it('记住上次选的数据源：localStorage 里是天眼查就直接用天眼查查', async () => {
+    localStorage.setItem('wb-enterprise-provider', 'tianyancha')
+    renderPanel()
+
+    await screen.findByText('某乙贸易有限公司')
+
+    expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('tianyancha')
+    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'tianyancha')
+  })
+
+  it('localStorage 里是脏值：回落企查查（不把未知 provider 发给后端）', async () => {
+    localStorage.setItem('wb-enterprise-provider', 'qcc-legacy')
+    renderPanel()
+
+    await screen.findByText('某乙贸易有限公司')
+
+    expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('qichacha')
+    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'qichacha')
+  })
+
+  it('切换数据源：写回 localStorage，并按新数据源重查一次', async () => {
+    renderPanel()
+    await screen.findByText('某乙贸易有限公司')
+
+    fireEvent.change(screen.getByLabelText('企业数据源'), { target: { value: 'tianyancha' } })
+
+    await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'tianyancha'))
+    expect(localStorage.getItem('wb-enterprise-provider')).toBe('tianyancha')
+  })
+
+  it('切数据源时上一次慢查询晚回来，不许覆盖新数据源的结果', async () => {
+    const pending: Record<string, (v: never[]) => void> = {}
+    api.searchPartyCompanies.mockImplementation(
+      (_kw: string, provider: string) => new Promise((resolve) => (pending[provider] = resolve)),
+    )
+    renderPanel()
+
+    fireEvent.change(screen.getByLabelText('企业数据源'), { target: { value: 'tianyancha' } })
+
+    await act(async () => {
+      pending.tianyancha?.([
+        {
+          company_id: 't1',
+          company_name: '天眼查回来的某丁厂',
+          legal_person: '',
+          status: '',
+          establish_date: '',
+          registered_capital: '',
+          phone: '',
+        },
+      ] as never[])
+    })
+    expect(screen.getByText('天眼查回来的某丁厂')).toBeTruthy()
+
+    await act(async () => {
+      pending.qichacha?.([
+        {
+          company_id: 'c9',
+          company_name: '企查查的旧结果',
+          legal_person: '',
+          status: '',
+          establish_date: '',
+          registered_capital: '',
+          phone: '',
+        },
+      ] as never[])
+    })
+
+    expect(screen.getByText('天眼查回来的某丁厂')).toBeTruthy()
+    expect(screen.queryByText('企查查的旧结果')).toBeNull()
+  })
+
+  it('旧数据源晚到的**失败**同样被丢掉（不能把已切走的源的报错贴在当前结果上）', async () => {
+    const pending: Record<string, { resolve: (v: never[]) => void; reject: (e: Error) => void }> = {}
+    api.searchPartyCompanies.mockImplementation(
+      (_kw: string, provider: string) =>
+        new Promise((resolve, reject) => (pending[provider] = { resolve, reject })),
+    )
+    renderPanel()
+
+    fireEvent.change(screen.getByLabelText('企业数据源'), { target: { value: 'tianyancha' } })
+
+    await act(async () => {
+      pending.tianyancha?.resolve([
+        {
+          company_id: 't1',
+          company_name: '天眼查回来的某丁厂',
+          legal_person: '',
+          status: '',
+          establish_date: '',
+          registered_capital: '',
+          phone: '',
+        },
+      ] as never[])
+    })
+
+    await act(async () => {
+      pending.qichacha?.reject(new Error('企查查网关超时'))
+    })
+
+    expect(screen.getByText('天眼查回来的某丁厂')).toBeTruthy()
+    expect(screen.queryByText(/没查成：/)).toBeNull()
+  })
+
+  it('候选行把法人 / 状态拼成一行；缺名称时说「（无名称）」；两者都没有就不出第二行', async () => {
+    api.searchPartyCompanies.mockResolvedValue([
+      {
+        company_id: 'c1',
+        company_name: '某乙贸易有限公司',
+        legal_person: '周某某',
+        status: '在营',
+        establish_date: '',
+        registered_capital: '',
+        phone: '',
+      },
+      {
+        company_id: 'c2',
+        company_name: '',
+        legal_person: '',
+        status: '',
+        establish_date: '',
+        registered_capital: '',
+        phone: '',
+      },
+    ])
+    renderPanel()
+
+    expect(await screen.findByText('法人 周某某 · 在营')).toBeTruthy()
+    expect(screen.getByText('（无名称）')).toBeTruthy()
+    // 只有一条候选带法人/状态：第二行不该为「空信息」也占一行
+    expect(screen.queryAllByText(/^法人 /)).toHaveLength(1)
+  })
+
+  it('只有状态没有法人 / 没有 company_id 的候选也能正常列出', async () => {
+    api.searchPartyCompanies.mockResolvedValue([
+      {
+        company_id: '',
+        company_name: '某乙第一分公司',
+        legal_person: '',
+        status: '注销',
+        establish_date: '',
+        registered_capital: '',
+        phone: '',
+      },
+    ])
+    renderPanel()
+
+    expect(await screen.findByText('注销')).toBeTruthy()
+    expect(screen.getByText('某乙第一分公司')).toBeTruthy()
+  })
+
+  it('存储不可用（SSR / 隐私模式）：照旧查企业，切数据源也不崩', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: undefined })
+    try {
+      renderPanel()
+      expect(await screen.findByText('某乙贸易有限公司')).toBeTruthy()
+      expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('qichacha')
+
+      // 写回偏好会直接跳过：没有存储不等于不能切源
+      fireEvent.change(screen.getByLabelText('企业数据源'), { target: { value: 'tianyancha' } })
+      await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'tianyancha'))
+    } finally {
+      if (descriptor) Object.defineProperty(window, 'localStorage', descriptor)
+    }
+  })
+
+  it('一条都没搜到：给出「换个短一点的关键词」而不是空白', async () => {
+    api.searchPartyCompanies.mockResolvedValue([])
+    renderPanel()
+
+    expect(await screen.findByText('没查到，换个短一点的关键词试试')).toBeTruthy()
+  })
+
+  it('接口失败：原样透出原因并可重试（重试成功后回到候选列表）', async () => {
+    api.searchPartyCompanies.mockRejectedValueOnce(new Error('企业数据源未配置'))
+    renderPanel()
+
+    expect(await screen.findByText('没查成：企业数据源未配置')).toBeTruthy()
+
+    api.searchPartyCompanies.mockResolvedValueOnce([
+      {
+        company_id: 'c1',
+        company_name: '某乙贸易有限公司',
+        legal_person: '',
+        status: '',
+        establish_date: '',
+        registered_capital: '',
+        phone: '',
+      },
+    ])
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+
+    expect(await screen.findByText('某乙贸易有限公司')).toBeTruthy()
+    expect(screen.queryByText('没查成：企业数据源未配置')).toBeNull()
+  })
+})
+
+describe('CompanyLookupPanel 取企业资料', () => {
+  it('库里已有同一法人：说清「直接挂上」，按钮是「挂到本项目」，不再建重复档案', async () => {
+    api.prefillPartyCompany.mockResolvedValue(prefillResult({ id: 12, name: '某乙贸易有限公司' }))
+    const { onPick } = renderPanel()
+
+    fireEvent.click(await screen.findByText('某乙贸易有限公司'))
+
+    expect(api.prefillPartyCompany).toHaveBeenCalledWith('c1', 'qichacha')
+    expect(await screen.findByText('库里已有该法人，直接挂上')).toBeTruthy()
+    expect(screen.getByText(/法人 周某某/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '挂到本项目' }))
+
+    expect(onPick).toHaveBeenCalledWith({
+      prefill: PREFILL,
+      existingClientId: 12,
+      companyName: '某乙贸易有限公司',
+    })
+  })
+
+  it('库里没有：按钮是「建档并添加」，existingClientId 传 null', async () => {
+    api.prefillPartyCompany.mockResolvedValue(prefillResult(null))
+    const { onPick } = renderPanel()
+
+    fireEvent.click(await screen.findByText('某乙贸易有限公司'))
+    fireEvent.click(await screen.findByRole('button', { name: '建档并添加' }))
+
+    expect(onPick).toHaveBeenCalledWith({
+      prefill: PREFILL,
+      existingClientId: null,
+      companyName: '某乙贸易有限公司',
+    })
+  })
+
+  it('预填回来是空资料：明说「企业资料为空」，不亮一行空白', async () => {
+    api.prefillPartyCompany.mockResolvedValue({
+      provider: 'qichacha',
+      prefill: { ...PREFILL, name: '某乙贸易有限公司', legal_representative: '', id_number: '', address: '' },
+      existing_client: null,
+    })
+    renderPanel()
+
+    fireEvent.click(await screen.findByText('某乙贸易有限公司'))
+
+    expect(await screen.findByText('企业资料为空')).toBeTruthy()
+  })
+
+  // 注：`pick` 失败的原因目前**不会**显示（只有 `phase === 'error'` 分支渲染 error，而取资料
+  // 失败时 phase 仍是 'list'）。这里只锁可观察的那一半：不许假装取到了资料，且候选要恢复可点。
+  // 「失败原因不可见」已作为需源码改动登记在交付报告里，没有在测试里迁就它。
+  it('取资料失败：不出预填卡片（不假装取到了资料），候选恢复可点、能换一条', async () => {
+    api.prefillPartyCompany.mockRejectedValue(new Error('企查查返回异常'))
+    renderPanel()
+
+    const row = () => screen.getByText('某乙贸易有限公司').closest('button') as HTMLButtonElement
+    fireEvent.click(await screen.findByText('某乙贸易有限公司'))
+
+    await waitFor(() => expect(row().disabled).toBe(false))
+    expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
+    expect(screen.queryByText('库里已有该法人，直接挂上')).toBeNull()
+  })
+
+  it('取资料期间其它候选不可点（避免连点两条，档案建到别人身上）', async () => {
+    let resolve: (v: CompanyPrefillResult) => void = () => {}
+    api.prefillPartyCompany.mockReturnValue(new Promise((r) => (resolve = r)))
+    api.searchPartyCompanies.mockResolvedValue([
+      {
+        company_id: 'c1',
+        company_name: '某乙贸易有限公司',
+        legal_person: '',
+        status: '',
+        establish_date: '',
+        registered_capital: '',
+        phone: '',
+      },
+      {
+        company_id: 'c2',
+        company_name: '某乙第一分公司',
+        legal_person: '',
+        status: '',
+        establish_date: '',
+        registered_capital: '',
+        phone: '',
+      },
+    ])
+    renderPanel()
+
+    fireEvent.click(await screen.findByText('某乙贸易有限公司'))
+
+    const other = () => screen.getByText('某乙第一分公司').closest('button') as HTMLButtonElement
+    expect(other().disabled).toBe(true)
+
+    await act(async () => {
+      resolve(prefillResult(null))
+    })
+    expect(await screen.findByRole('button', { name: '建档并添加' })).toBeTruthy()
+
+    // 「换一个」回来之后 busy 已复位，不会把候选列表永久锁死
+    fireEvent.click(screen.getByText('换一个'))
+    expect(other().disabled).toBe(false)
+  })
+
+  it('「换一个」回到候选列表，「返回检索」把控制权交回搜索', async () => {
+    api.prefillPartyCompany.mockResolvedValue(prefillResult(null))
+    const { onBack } = renderPanel()
+
+    fireEvent.click(await screen.findByText('某乙贸易有限公司'))
+    expect(await screen.findByRole('button', { name: '建档并添加' })).toBeTruthy()
+
+    fireEvent.click(screen.getByText('换一个'))
+    expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
+    expect(screen.getByText('某乙贸易有限公司')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('返回检索'))
+    expect(onBack).toHaveBeenCalledTimes(1)
+  })
+
+  it('disabled 时数据源下拉与候选都不可操作', async () => {
+    renderPanel({ disabled: true })
+
+    expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).disabled).toBe(true)
+    const candidate = (await screen.findByText('某乙贸易有限公司')).closest('button') as HTMLButtonElement
+    expect(candidate.disabled).toBe(true)
+  })
+})

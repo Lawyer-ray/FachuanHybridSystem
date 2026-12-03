@@ -279,3 +279,107 @@ describe('waitForSettled', () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(240)
   })
 })
+
+/**
+ * 残差分支持（第二轮补测）。
+ *
+ * 这些分支之所以单独列出来，是因为它们**只有在异常/降级路径上才成立**，正常渲染永远走不到：
+ * 元素没有 innerText 只好读 aria-label、页面还没 readyState=complete、骨架被胶囊自己的根节点包着、
+ * 播放器里 img 已 complete 但 naturalWidth 仍是 0（解码失败/占位图）……
+ * 演示现场最怕的正是「正常路径全好，一进降级路径就空演」，所以它们值得各钉一条。
+ */
+describe('dom.ts 降级分支', () => {
+  it('元素没有 innerText 时读 aria-label（图标按钮只有 aria-label）', () => {
+    document.body.innerHTML = '<button id="icon" aria-label="关闭预览"><svg></svg></button>'
+    const el = document.getElementById('icon') as HTMLElement
+    visible(el)
+    Object.defineProperty(el, 'innerText', { get: () => '', configurable: true })
+
+    expect(resolveTarget({ text: '关闭预览' })?.id).toBe('icon')
+  })
+
+  it('innerText 与 aria-label 都没有时按空串处理，不会误命中', () => {
+    document.body.innerHTML = '<button id="blank"></button>'
+    const el = document.getElementById('blank') as HTMLElement
+    visible(el)
+    Object.defineProperty(el, 'innerText', { get: () => '', configurable: true })
+
+    expect(resolveTarget({ text: '任何文案' })).toBeNull()
+  })
+
+  it('没有焦点元素时按键派发到 body（弹窗里没输入框的场合）', () => {
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, 'activeElement')
+    Object.defineProperty(document, 'activeElement', { get: () => null, configurable: true })
+    const onBody = vi.fn()
+    document.body.addEventListener('keydown', onBody)
+
+    try {
+      pressKey('Escape')
+      expect(onBody).toHaveBeenCalled()
+    } finally {
+      document.body.removeEventListener('keydown', onBody)
+      if (original) Object.defineProperty(Document.prototype, 'activeElement', original)
+      delete (document as unknown as Record<string, unknown>).activeElement
+    }
+  })
+
+  it('readyState 还没 complete 时判定「忙」，绝不提前开演', async () => {
+    const original = Object.getOwnPropertyDescriptor(Document.prototype, 'readyState')
+    Object.defineProperty(document, 'readyState', { get: () => 'loading', configurable: true })
+    try {
+      const started = Date.now()
+      await waitForSettled(() => true, 260, 0)
+      // 全程 busy → 只能等满超时，不会因为「正文稳定」提前返回
+      expect(Date.now() - started).toBeGreaterThanOrEqual(240)
+    } finally {
+      if (original) Object.defineProperty(Document.prototype, 'readyState', original)
+      delete (document as unknown as Record<string, unknown>).readyState
+    }
+  })
+
+  it('胶囊自己的脉冲不算「忙」（只看 main 之外的计时器根节点要排除）', async () => {
+    document.body.innerHTML =
+      '<main><div data-demo-timer-root><span class="animate-pulse">表</span></div></main>'
+    const started = Date.now()
+    await waitForSettled(() => true, 900, 0)
+    // 唯一骨架在 timer-root 里被排除 → 页面判定不忙 → 稳定后立刻返回（不等到超时）
+    expect(Date.now() - started).toBeLessThan(880)
+  })
+
+  it('视口外的骨架也不算「忙」（阅读器懒渲染的页面卡）', async () => {
+    document.body.innerHTML = '<main><div class="animate-pulse" id="off">骨架</div></main>'
+    const el = document.getElementById('off') as HTMLElement
+    visible(el, { top: window.innerHeight + 500 })
+    const started = Date.now()
+    await waitForSettled(() => true, 900, 0)
+    expect(Date.now() - started).toBeLessThan(880)
+  })
+
+  it('页面一直有视口内骨架时，靠「正文 600ms 不再变化」放行（不无限等）', async () => {
+    document.body.innerHTML = '<main>正文<div class="animate-pulse">骨架</div></main>'
+    const el = document.querySelector('.animate-pulse') as HTMLElement
+    visible(el)
+    const started = Date.now()
+    await waitForSettled(() => true, 2000, 0)
+    // 稳定判据生效：远早于 2000ms 上限返回
+    expect(Date.now() - started).toBeLessThan(1900)
+  })
+
+  it('waitForMedia 里令牌失效立刻退出（用户接管后不再等图）', async () => {
+    mount('<main><img id="p" src="x" /></main>')
+    const started = Date.now()
+    await waitForMedia(() => false, 3000)
+    expect(Date.now() - started).toBeLessThan(200)
+  })
+
+  it('图片已 complete 但 naturalWidth 为 0（解码失败/占位）仍算没画出来', async () => {
+    mount('<main><img id="broken" src="x" /></main>')
+    const img = document.getElementById('broken') as HTMLImageElement
+    Object.defineProperty(img, 'complete', { value: true, configurable: true })
+    Object.defineProperty(img, 'naturalWidth', { value: 0, configurable: true })
+
+    const started = Date.now()
+    await waitForMedia(() => true, 60)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(50)
+  })
+})

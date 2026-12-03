@@ -164,3 +164,74 @@ describe('律所 OA 半自动入口（/api/v1/oa-archive）', () => {
   // 「申请所函盖章」的服务端链路（`open-stamp`）已随用印行的那条慢备选一起下线：
   // 用印页是无参数通用页，本机直开即可（见 CaseDocumentsGroup 的文件头）。
 })
+
+describe('本 PR 新增的整备端点（产物读盘 / A4 体检 / 单项生成 / 监督卡）', () => {
+  it('产物读盘走 /archive/products（工作台一打开就读「上次生成了什么」）', async () => {
+    await archive.getArchiveProducts(448)
+    expect(lastCall()).toMatchObject({ prefix: FOLDER, method: 'get', path: '448/archive/products' })
+  })
+
+  it('A4 体检走 /archive/a4-report（只读，不触发生成）', async () => {
+    await archive.getArchiveA4Report(448)
+    expect(lastCall()).toMatchObject({ method: 'get', path: '448/archive/a4-report' })
+  })
+
+  it('案件材料映射预览走 /archive/case-material-match-map', async () => {
+    await archive.getCaseMaterialMatchMap(448)
+    expect(lastCall()).toMatchObject({ method: 'get', path: '448/archive/case-material-match-map' })
+  })
+
+  // 清单项 code 可能带斜杠与空格（后端用的是常量里的 code，不是展示名）。不编码就会被当成
+  // 多一层路径，后端回 404「找不到清单项」——而界面上只表现为「生成失败」。
+  it('单项重出模板文书：code 要编码，且同样吃 180s 超时', async () => {
+    await archive.generateArchiveItemDoc(448, 'archive_document/a b')
+    expect(lastCall()).toMatchObject({
+      method: 'post',
+      path: '448/archive/generate-doc/archive_document%2Fa%20b',
+    })
+    expect((lastCall().opts as { timeout: number }).timeout).toBe(180_000)
+  })
+
+  it('工作日记正文 / 导出规则 / 重置重同步 / 监督卡检测 各走一条端点，且都放宽超时', async () => {
+    const cases = [
+      ['generate-work-log', () => archive.generateWorkLogContent(448)],
+      ['reset-and-resync', () => archive.resetAndResyncCaseMaterials(448)],
+      ['detect-supervision-card', () => archive.detectSupervisionCard(448)],
+    ] as const
+    for (const [path, run] of cases) {
+      await run()
+      expect(lastCall()).toMatchObject({ method: 'post', path: `448/archive/${path}` })
+      expect((lastCall().opts as { timeout: number }).timeout).toBe(180_000)
+    }
+
+    // 导出规则是**全局**动作（不带 contract_id）：多带一段就是 404
+    await archive.exportArchiveRulesCode()
+    expect(lastCall()).toMatchObject({ method: 'post', path: 'archive/export-rules-code' })
+    expect((lastCall().opts as { timeout: number }).timeout).toBe(180_000)
+  })
+})
+
+describe('OA 全自动提交（apply + 会话轮询）', () => {
+  // file_paths 必须是**本机绝对路径**：后端按路径反查合同绑定再交给 Playwright 上传
+  // （见 applyArchive 的注释）。传下载链接不会报错，只会「上传了个空文件」。
+  it('提交只传 5-Final 的绝对路径，站点名可省略（默认金诚同达OA）', async () => {
+    const finalPath = '/media/demo/归档文件夹/5-Final案卷材料（甲）_20261203.pdf'
+    await archive.applyArchive([finalPath])
+    expect(lastCall()).toMatchObject({ prefix: OA, method: 'post', path: 'apply' })
+    expect((lastCall().opts as { json: unknown }).json).toEqual({
+      file_paths: [finalPath],
+      site_name: '金诚同达OA',
+    })
+
+    await archive.applyArchive([finalPath], '某分所OA')
+    expect((lastCall().opts as { json: unknown }).json).toEqual({
+      file_paths: [finalPath],
+      site_name: '某分所OA',
+    })
+  })
+
+  it('轮询会话走 session/<id>（属主校验在服务端，路径里不能带 contract_id）', async () => {
+    await archive.getArchiveSession(77)
+    expect(lastCall()).toMatchObject({ prefix: OA, method: 'get', path: 'session/77' })
+  })
+})

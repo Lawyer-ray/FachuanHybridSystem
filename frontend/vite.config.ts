@@ -149,7 +149,21 @@ export default defineConfig({
       // 上面那段「禁止下调 / 补到 90 再抬」对 80 这一档继续有效。
       // 欠账：补 NewPartyDialog / PartyPicker / CompanyLookupPanel / OaLoginDialog /
       // PartiesSection 的分支用例后，重新把四项抬回 89/91/87/83（或更高）。
-      thresholds: { statements: 80, lines: 80, functions: 80, branches: 80 },
+      // 2026-12-03（v27.54.0）：把 2026-12-01 下调的 80 一档抬回来 ——
+      // 本轮给 v27.53.5–.10 的新代码补了约 700 个用例（9 个并行 lane + 两轮残差），
+      // 实测 statements 89.45 / branches 83.97 / functions 86.86 / lines 91.12，
+      // 本 PR 触碰过的文件分支覆盖 96.96%。按上面同一条「floor(实测) − 1」公式落阈值：
+      //   89 → 88、83 → 82、86 → 85、91 → 90（四项余量 1.12~1.97pp，均 ≥1pp）。
+      //
+      // branches 停 82 而不是 83 的原因写在这里，免得下一个人以为算错：越到 84 需再覆盖
+      // 7 个分支，而剩下的都是**设计上不可达**的路径——`use-mouse-takeover` 被产品开关
+      // `MOUSE_TAKEOVER=false` 整体关死（11 条）、`STATIONS` 里没有 `kind: 'skip'` 的站点、
+      // 若干 `xx ?? 默认值` / `if (!step) return` 守卫。硬凑只会写出一堆无意义断言，
+      // 而按仓库既有纪律「余量不足 1pp 时宁可让阈值低于实测」。
+      //
+      // 欠账（想抬到 83/84 再动这里）：把那 11 条被开关关死的分支测掉，
+      // 前提是先决定这个开关要不要留 —— 留则把常量导出以便测试，删则整段一起删。
+      thresholds: { statements: 88, lines: 90, functions: 85, branches: 82 },
     },
   },
   plugins: [react(), tailwindcss()],
