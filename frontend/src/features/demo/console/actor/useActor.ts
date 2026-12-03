@@ -265,9 +265,12 @@ export function useActor() {
         }
       }
       if (!alive()) return
-      // 幕首路由：剧本自己写 goto 也照样能过（这里只兜「忘了写」的幕）
+      // 幕首路由：剧本自己写 goto 也照样能过（这里只兜「忘了写」的幕）。
+      // 落地后**必须等页面把内容画出来**再开演——原来只 sleep(900)，实测项目页/阅读器
+      // 要 1.5–8s 才出数据，于是假光标在空白页上就开始动（用户原话：很诡异）。
       void navigate(act.route(ids))
-      await sleep(900, alive)
+      await waitForSettled(alive, 12000)
+      await sleep(Math.round(350 / speedRef.current), alive)
       for (const cue of act.cues) {
         if (!alive()) return
         await playCue(cue, alive, ids)
