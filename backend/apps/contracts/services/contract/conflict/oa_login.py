@@ -61,7 +61,7 @@ class OaLoginStatus:
     qr_png: str | None = None
 
 
-def start_oa_login_for_lawyer(lawyer_id: int) -> dict[str, Any]:
+def start_oa_login_for_lawyer(lawyer_id: int, refresh: bool = False) -> dict[str, Any]:
     """取该律师登记的 OA 账号，拉起一次扫码登录（服务层持有 ORM，API 层不碰 Model）。
 
     Raises:
@@ -82,7 +82,7 @@ def start_oa_login_for_lawyer(lawyer_id: int) -> dict[str, Any]:
             message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
             code="OA_CREDENTIAL_MISSING",
         )
-    return OaLoginManager.instance().start(account=credential.account, password=credential.password)
+    return OaLoginManager.instance().start(account=credential.account, password=credential.password, refresh=refresh)
 
 
 class OaLoginManager:
@@ -95,6 +95,8 @@ class OaLoginManager:
         self._lock = threading.Lock()
         self._status = OaLoginStatus(state="idle", message="", updated_at=0.0)
         self._thread: threading.Thread | None = None
+        #: 界面点「刷新二维码」时置位：登录线程在等扫码的循环里看到就重截一张
+        self._refresh = threading.Event()
 
     @classmethod
     def instance(cls) -> OaLoginManager:
@@ -108,11 +110,18 @@ class OaLoginManager:
         with self._lock:
             return asdict(self._status)
 
-    def start(self, *, account: str, password: str) -> dict[str, Any]:
-        """拉起一次扫码登录；已在跑就直接返回当前状态（不开第二个窗口）。"""
+    def start(self, *, account: str, password: str, refresh: bool = False) -> dict[str, Any]:
+        """拉起一次扫码登录；已在跑就直接返回当前状态（不开第二个窗口）。
+
+        `refresh=True` 表示「二维码过期了，换一张」：不重启浏览器，只让等待扫码的
+        循环立刻重截一张推上来——重启的代价是重新走一遍同意/一键登录，慢且不稳。
+        """
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
+                if refresh:
+                    self._refresh.set()
                 return asdict(self._status)
+            self._refresh.clear()
             self._status = OaLoginStatus(
                 state="running",
                 message=f"已弹出 OA 登录窗口，请用企业微信扫码（最多 {_WAIT_HINT_SECONDS} 秒）",

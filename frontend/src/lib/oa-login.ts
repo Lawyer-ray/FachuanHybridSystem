@@ -34,9 +34,16 @@ export function qrDataUrl(status: OaLoginStatus | null): string | null {
 
 const contractsApi = createApiClient({ prefix: '/api/v1/contracts' })
 
-/** 拉起（或复用）一次扫码登录窗口 */
-export function startOaLogin(): Promise<OaLoginStatus> {
-  return contractsApi.post('conflicts/oa-login').json<OaLoginStatus>()
+/**
+ * 拉起（或复用）一次扫码登录。
+ *
+ * `refresh=true`：二维码过期时换一张——后端不重启浏览器，只让等待中的会话
+ * 立刻重截一张推上来（重启要重走同意/一键登录，慢且容易失败）。
+ */
+export function startOaLogin(refresh = false): Promise<OaLoginStatus> {
+  return contractsApi
+    .post('conflicts/oa-login', refresh ? { searchParams: { refresh: 'true' } } : undefined)
+    .json<OaLoginStatus>()
 }
 
 /** 查询登录进展 */
