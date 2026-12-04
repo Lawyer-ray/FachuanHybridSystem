@@ -48,6 +48,21 @@ DEMO_REHEARSAL_SMS_KEY_PATTERN = r"^[0-9a-f]{64}$"
 DEMO_LAWYER_USERNAME = "黄崧"  # privacy-allow
 COURT_INBOX_SOURCE_NAME = "演示：一张网收件箱"
 DEMO_OA_CASE_NUMBER = "OA-2026-0418"
+
+
+def _primary_pack() -> Any:
+    """第一幕那包 45 页材料包（全仓唯一的取法）。
+
+    排序显式写到主键：`InboxMessage.Meta.ordering` 只有 `-received_at`，**多行并列时顺序未定义**。
+    2026-12-04 实际踩过：同一 `message_id` 落在两个来源（IMAP 那封 18 段 / 手动上传那封 33 段），
+    两行 `received_at` 完全相同 → 「谁是种子包」由物理行序决定，`↺` 与体检可能各挑一行。
+    重复行本身由 `check_demo_match_show` 的「种子包唯一性」在开演前拦；这里只保证**取值确定**。
+    """
+    from apps.message_hub.models import InboxMessage
+
+    return InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).order_by("-received_at", "-pk").first()
+
+
 DEMO_COURT_CASE_NUMBER = "（2026）粤0112民初10427号"  # privacy-allow
 
 #: 基线法院短信（`?demoCourtSmsId=` 打开、短信历史里要现场展开的那条）的「最佳状态」。
@@ -183,7 +198,7 @@ class DemoLitigationService:
 
         contract = Contract.objects.filter(name=PRIMARY_CONTRACT_NAME).first()
         case = Case.objects.filter(name=PRIMARY_CASE_NAME).first()
-        pack = InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
+        pack = _primary_pack()
         court_source = MessageSource.objects.filter(display_name=COURT_INBOX_SOURCE_NAME).first()
         court_sms = CourtSMS.objects.filter(delivery_event_key="demo-litigation-sms-20261208-main").first()
         if court_sms is None and case is not None:
@@ -281,7 +296,7 @@ class DemoLitigationService:
         db_name = self.ensure_demo_db()
         from apps.message_hub.models import InboxMessage
 
-        pack = InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
+        pack = _primary_pack()
         if pack is None:
             raise HttpError(404, "演示主材料包不存在，请先运行 make match-demo-seed")
 
@@ -723,10 +738,7 @@ class DemoLitigationService:
         from apps.message_hub.models import InboxMessage
 
         self.ensure_demo_db()
-        template = (
-            InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
-            or InboxMessage.objects.filter(draft_state__segs__isnull=False).first()
-        )
+        template = _primary_pack() or InboxMessage.objects.filter(draft_state__segs__isnull=False).first()
         if template is None:
             return {"summary": "找不到带坐标的模板包", "copied": 0}
         by_page: dict[int, list[dict[str, Any]]] = {}
