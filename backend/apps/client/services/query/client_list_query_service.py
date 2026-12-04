@@ -1,12 +1,12 @@
 """当事人列表查询服务。"""
 
+import math
 from typing import Any
 
 from django.db.models import QuerySet
 
 from apps.client.models import Client
 from apps.client.services.client_query_builder import ClientQueryBuilder
-from apps.core.api.pagination import paginate_queryset
 
 
 class ClientListQueryService:
@@ -38,19 +38,33 @@ class ClientListQueryService:
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
-        """当事人库分页列表：服务端分页 + 全库 facets（与合同列表同口径）。"""
-        queryset = self.query_builder.build_party_list_queryset(
+        """当事人库分页列表：服务端分页 + 全库 facets（与合同列表同口径）。
+
+        两段式：先在**不带派生列**的查询上分页（快），再只给这一页补
+        case_count / identity_doc_status / duplicate_group（20 行 × 两个 EXISTS）。
+        旧写法把注解和分页放同一条 SQL，`.count()` 被包成带 EXISTS 的子查询，
+        497 条当事人实测 520ms —— 分母只是页头一行字。
+        """
+        base = self.query_builder.build_party_base_queryset(
             keyword=keyword,
             side=side,
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
-        )
-        page_data = paginate_queryset(queryset, page=page, page_size=page_size)
+        ).order_by("-id")
+        # 计数走不带派生列的查询；取页时才补派生列，且 LIMIT 先生效——
+        # 两个 EXISTS 只对**这一页的 20 行**求值，而不是对全库。
+        page = max(1, page)
+        page_size = max(1, min(page_size, 100))
+        total = base.count()
+        offset = (page - 1) * page_size
+        display_qs = self.query_builder.annotate_party_fields(base).distinct()
+        items = list(display_qs[offset : offset + page_size])
         return {
-            "items": page_data["items"],
-            "total": page_data["total"],
-            "page": page_data["page"],
-            "page_size": page_data["page_size"],
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": max(1, math.ceil(total / page_size)),
             "facets": self.query_builder.build_party_facets(),
         }

@@ -125,7 +125,7 @@ class ClientQueryBuilder:
         """
         return queryset.filter(**lookup)
 
-    def build_party_list_queryset(
+    def build_party_base_queryset(
         self,
         *,
         keyword: str | None = None,
@@ -134,24 +134,61 @@ class ClientQueryBuilder:
         has_cases: bool = False,
         duplicates: bool = False,
     ) -> QuerySet[Client, Client]:
-        """当事人库列表：标注 + 过滤 + 固定 -id（最新建的在前）。"""
+        """**不带派生列**的筛选查询：只做分页取 Id 与计数用。
+
+        为什么拆出来：`annotate_party_fields` 里两个相关子查询（证件状态、重复组）
+        是**每行一次** EXISTS。把它和分页放在一条 SQL 上，django 的 `.count()` 会
+        包成 `COUNT(*) FROM (带 EXISTS 的子查询)` —— 497 条当事人实测 520ms，
+        而这一页只显示 20 行。所以：先在最便宜的查询上分页，再只对**这一页的 20 行**
+        补派生列（见 `ClientListQueryService`）。
+        """
         queryset = self.build_party_queryset()
-        queryset = self.annotate_party_fields(queryset)
-        queryset = self.apply_party_filters(
-            queryset,
-            keyword=keyword,
-            side=side,
-            client_type=client_type,
-            has_cases=has_cases,
-            duplicates=duplicates,
+        keyword = (keyword or "").strip()
+        if keyword:
+            queryset = queryset.filter(
+                Q(name__icontains=keyword) | Q(phone__icontains=keyword) | Q(id_number__icontains=keyword)
+            )
+        if side == "ours":
+            queryset = queryset.filter(is_our_client=True)
+        elif side == "theirs":
+            queryset = queryset.filter(is_our_client=False)
+        if client_type:
+            queryset = queryset.filter(client_type=client_type)
+        if has_cases:
+            # 不借 case_count 注解：EXISTS 语义用 JOIN + DISTINCT 表达，代价小得多
+            queryset = queryset.filter(case_parties__isnull=False).distinct()
+        if duplicates:
+            queryset = queryset.annotate(name_key=Lower(Trim("name"))).filter(
+                name_key__in=self.duplicate_name_keys()
+            )
+        return queryset
+
+    def duplicate_name_keys(self) -> list[str]:
+        """同名（归一化后）且不止一条的姓名键。一次 GROUP BY，供筛选与 facets 复用。"""
+        rows = (
+            self.build_party_queryset()
+            .annotate(name_key=Lower(Trim("name")))
+            .values("name_key")
+            .annotate(n=Count("id"))
+            .filter(n__gt=1)
         )
-        return queryset.order_by("-id")
+        return [row["name_key"] for row in rows]
+
+    def annotate_display_fields(self, ids: list[int]) -> list[Client]:
+        """只给「这一页」的若干行补派生列，并保持传入顺序。"""
+        if not ids:
+            return []
+        rows = {c.pk: c for c in self.annotate_party_fields(Client.objects.filter(pk__in=ids))}
+        return [rows[i] for i in ids if i in rows]
 
     def build_party_facets(self) -> dict[str, Any]:
         """chips 计数：全库口径，与合同列表一致。
 
-        facets 与页码/筛选词无关，前端首屏取一次即可；不接受其它筛选条件是为了
-        让「我方 12 / 对方 7」始终是库内总数，不会跟着关键词抖动。
+        **不要复用 `annotate_party_fields`**：那一套带两个相关子查询（证件状态、
+        重复组），每行都要跑一遍。实测 497 条当事人上，用它算 facets 要 1.1 秒
+        （三次全表扫描 × 每行 EXISTS），而这个数字只是页头四个 chip 上的计数。
+        四个数各自走最便宜的那条路：阵营用一次聚合，有子项目用一次 DISTINCT 计数，
+        重复组用一次 GROUP BY。
         """
         scope = self.build_party_queryset()
         counts = scope.aggregate(
@@ -159,13 +196,27 @@ class ClientQueryBuilder:
             ours=Count("id", filter=Q(is_our_client=True)),
             theirs=Count("id", filter=Q(is_our_client=False)),
         )
-        annotated = self.annotate_party_fields(scope)
+        with_cases = (
+            self.build_party_queryset()
+            .filter(case_parties__isnull=False)
+            .values("id")
+            .distinct()
+            .count()
+        )
+        duplicate_rows = (
+            self.build_party_queryset()
+            .annotate(name_key=Lower(Trim("name")))
+            .values("name_key")
+            .annotate(n=Count("id"))
+            .filter(n__gt=1)
+        )
+        duplicates = sum(row["n"] for row in duplicate_rows)
         return {
             "total": counts["total"],
             "ours": counts["ours"],
             "theirs": counts["theirs"],
-            "with_cases": self._filter_annotation(annotated, case_count__gt=0).count(),
-            "duplicates": self._filter_annotation(annotated, duplicate_group__isnull=False).count(),
+            "with_cases": with_cases,
+            "duplicates": duplicates,
         }
 
     def build_party_detail_queryset(self) -> QuerySet[Client, Client]:

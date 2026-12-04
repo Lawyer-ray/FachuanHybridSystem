@@ -157,12 +157,12 @@ class JtnAuthService:  # pragma: no cover
     async def sso_login_publish_qr(self, on_qr: Any) -> list[dict[str, Any]]:
         """无头 SSO 登录，并把**二维码截帧**通过 `on_qr(png_bytes, note)` 推给调用方。
 
-        与 `sso_login()` 的区别只有一个：浏览器不开窗口，二维码从页面里截出来交给
-        界面渲染。这样律师在网页上扫码即可，不需要「转头去看后端弹出来的那个窗口」——
-        远程/服务器部署时那个窗口根本看不见。
+        与 `sso_login()` 的区别：浏览器不开窗口，二维码从页面里截出来交给界面渲染，
+        律师在网页上扫码即可（远程部署时后端的窗口根本看不见）。
 
-        流程：打开登录页 → 勾同意 + 一键登录（或退到右上角扫码图标）→ 截二维码 →
-        等扫码（每 45 秒重截一次，二维码会过期）→ 填账密 → 落 cookie。
+        真实页面流程（按 2026-12-04 的实测截图）：先勾「我已阅读并同意」→ 点「一键登录」
+        → **往往在新标签页**打开企业微信扫码页。所以每一步都要：
+        点得动、点了有效果、截的是**最新那个标签页**。
         """
         from apps.core.services.browser import create_browser_async
 
@@ -170,18 +170,20 @@ class JtnAuthService:  # pragma: no cover
         async with create_browser_async("default", headless=True) as (page, context):
             await page.goto(_LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
             await asyncio.sleep(3)
-            await _agree_and_open_qr(page)
+            await _agree_and_click_login(page, context)
+            qr_page = _latest_page(context, page)
             await asyncio.sleep(2)
-            on_qr(await _capture_qr(page), "请用企业微信扫码登录")
-            await _wait_scan_refreshing_qr(page, on_qr)
-            await asyncio.sleep(3)
+            on_qr(*await _capture_qr(qr_page))
+            done_page = await _wait_scan_refreshing_qr(context, on_qr)
+            await asyncio.sleep(2)
 
-            await page.fill('input[name="userid"]', self._account)
-            await page.fill('input[name="password"]', self._password)
+            target = done_page or _latest_page(context, page)
+            await target.fill('input[name="userid"]', self._account)
+            await target.fill('input[name="password"]', self._password)
             await asyncio.sleep(0.5)
-            await page.click("button.input_btn")
+            await target.click("button.input_btn")
             await asyncio.sleep(5)
-            if "login" in page.url.lower():
+            if "login" in target.url.lower():
                 raise RuntimeError("OA 登录失败，请检查账号密码")
 
             cookies = await self._capture_cookies(context)
@@ -263,20 +265,12 @@ class JtnAuthService:  # pragma: no cover
 
 
 # ↓↓ 由 JtnAuthService 下沉的模块级纯函数（四层架构静态方法棘轮）
-#: 页面上的「我已阅读并同意」勾选框（企业微信快捷登录页）
-_AGREE_SELECTORS: tuple[str, ...] = (
-    'input[type="checkbox"]',
-    'label:has-text("我已阅读") input',
-    ".agree input",
-    ".el-checkbox__original",
-)
-
 #: 「一键登录」主按钮（点了才跳二维码页）
 _ONE_CLICK_SELECTORS: tuple[str, ...] = (
     'button:has-text("一键登录")',
     'a:has-text("一键登录")',
     'div[role="button"]:has-text("一键登录")',
-    ".one-click-login",
+    "text=一键登录",
 )
 
 #: 二维码元素（企业微信 / 通用 SSO）
@@ -284,6 +278,7 @@ _QR_SELECTORS: tuple[str, ...] = (
     'img[src*="qrcode"]',
     'img[src*="qr"]',
     'img[src*="ewm"]',
+    'img[src^="data:image"]',
     "canvas",
     ".qrcode img",
     ".qr-code img",
@@ -293,11 +288,7 @@ _QR_SELECTORS: tuple[str, ...] = (
 
 
 async def _first_visible(page: Any, selectors: tuple[str, ...]) -> Any | None:
-    """按顺序找第一个可见元素；全找不到返回 None（不抛错）。
-
-    用 `locator.count()` 而不是 `query_selector`：前者对「页面已跳转」是安全的，
-    不会在等待扫码的过程中因为一次导航把异常抛到外层。
-    """
+    """按顺序找第一个可见元素；全找不到返回 None（不抛错）。"""
     for sel in selectors:
         loc = page.locator(sel)
         if await loc.count() == 0:
@@ -308,49 +299,122 @@ async def _first_visible(page: Any, selectors: tuple[str, ...]) -> Any | None:
     return None
 
 
-async def _agree_and_open_qr(page: Any) -> None:
+def _latest_page(context: Any, fallback: Any) -> Any:
+    """最新打开的标签页。企业微信扫码页常常是新标签，截错页面就截成登录页。"""
+    pages = list(context.pages)
+    return pages[-1] if len(pages) > 1 else fallback
+
+
+async def _agree_and_click_login(page: Any, context: Any) -> None:
     """把登录页推进到「二维码可见」：勾同意 → 点一键登录，退路是右上角扫码图标。"""
-    agree = await _first_visible(page, _AGREE_SELECTORS)
-    if agree is not None and not await agree.is_checked():
-        await agree.check()
-        logger.info("SSO 登录: 已自动勾选「我已阅读并同意」")
+    await _check_agreement(page)
 
-    one_click = await _first_visible(page, _ONE_CLICK_SELECTORS)
-    if one_click is not None:
-        await one_click.click()
-        logger.info("SSO 登录: 已点击「一键登录」，等待二维码页")
+    clicked = False
+    for sel in _ONE_CLICK_SELECTORS:
+        loc = page.locator(sel)
+        if await loc.count() == 0:
+            continue
+        first = loc.first
+        if await first.is_visible():
+            await first.click()
+            logger.info("SSO 登录: 已点击「一键登录」（%s）", sel)
+            clicked = True
+            break
+    if not clicked:
+        logger.warning("SSO 登录: 没找到「一键登录」，改点右上角扫码图标")
+        try:
+            await _click_qr_icon(page)
+        except RuntimeError:
+            logger.warning("SSO 登录: 扫码图标也没找到，按当前页面继续")
+
+    # 未勾选同意时，点「一键登录」会先弹「协议与告知说明（取消 / 同意）」；
+    # 点同意后页面才跳到 qrcode-login.html（2026-12-04 实测）
+    await asyncio.sleep(1.5)
+    if await _click_agree_dialog(page):
+        await asyncio.sleep(2)
+
+    # 等可能弹出的新标签页（最多 10 秒）；没有新标签就继续用当前页
+    for _ in range(20):
+        if len(context.pages) > 1:
+            logger.info("SSO 登录: 已打开新标签页（共 %d 个）", len(context.pages))
+            return
+        await asyncio.sleep(0.5)
+
+
+async def _check_agreement(page: Any) -> None:
+    """勾上「我已阅读并同意」（只在它是原生 checkbox 时才点）。
+
+    这页的勾选框是自绘的（input 被藏起来，只露一个方块），按坐标去猜会误点到
+    「用户协议」链接、开出新标签。**不强求勾上**：不勾就点「一键登录」时，
+    OA 自己会弹「协议与告知说明」，点「同意」效果相同且稳定（见 `_click_agree_dialog`）。
+    """
+    boxes = page.locator('input[type="checkbox"]')
+    if await boxes.count() == 0:
         return
+    first = boxes.first
+    if await first.is_visible():
+        if not await first.is_checked():
+            await first.check()
+            logger.info("SSO 登录: 已勾选同意事项（原生 checkbox）")
 
-    try:
-        await _click_qr_icon(page)
-    except RuntimeError:
-        logger.warning("SSO 登录: 既没找到「一键登录」也没找到扫码图标，按当前页面继续")
+
+async def _click_agree_dialog(page: Any) -> bool:
+    """点掉「协议与告知说明」弹窗里的「同意」。
+
+    这是本页真正的同意入口：点完页面会跳到 `multiple-pages/qrcode-login.html`，
+    二维码是页面里 240×240 的 `<canvas>`（没有 `<img>`、没有 iframe）。
+    """
+    for sel in ('button:has-text("同意")', 'div[role="button"]:has-text("同意")'):
+        loc = page.locator(sel)
+        if await loc.count() == 0:
+            continue
+        first = loc.first
+        if await first.is_visible():
+            await first.click()
+            logger.info("SSO 登录: 已点「协议与告知说明」里的同意（%s）", sel)
+            return True
+    return False
 
 
-async def _capture_qr(page: Any) -> bytes:
-    """截二维码：优先截二维码元素本身，找不到就退回整页截图（仍能扫）。"""
-    qr = await _first_visible(page, _QR_SELECTORS)
+async def _capture_qr(page: Any) -> tuple[bytes, str]:
+    """截二维码，返回 `(png_bytes, 提示语)`。
+
+    优先截二维码元素本身；找不到就退回整页截图——**并在提示里说清是整页**，
+    否则界面上一张缩小版的登录页会被当成二维码。
+    """
+    # 同意之后页面要跳一次（qrcode-login.html），canvas 不是立刻就有
+    qr = None
+    for _ in range(20):
+        qr = await _first_visible(page, _QR_SELECTORS)
+        if qr is not None:
+            break
+        await asyncio.sleep(0.5)
     if qr is not None:
         box = await qr.bounding_box()
-        if box and box["width"] >= 80 and box["height"] >= 80:
-            return await qr.screenshot(type="png")
-    return await page.screenshot(type="png")
+        if box and box["width"] >= 100 and box["height"] >= 100:
+            return await qr.screenshot(type="png"), "请用企业微信扫码登录"
+    shot = await page.screenshot(type="png")
+    logger.warning("SSO 登录: 没找到二维码元素，已截整页（url=%s）", page.url)
+    return shot, "没定位到二维码元素，下面是登录页截图（二维码应在其中）"
 
 
-async def _wait_scan_refreshing_qr(page: Any, on_qr: Any) -> None:
-    """等扫码，同时每 45 秒重截一次二维码（二维码会过期，界面上的图不能一直不变）。"""
+async def _wait_scan_refreshing_qr(context: Any, on_qr: Any) -> Any:
+    """等扫码：轮询所有标签页是否已回到 OA；期间每 45 秒重截一次二维码。"""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SSO_SCAN_TIMEOUT_MS / 1000
-    while True:
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            raise TimeoutError("等待扫码超时（没有人扫码）")
-        try:
-            await page.wait_for_url("**/ims.jtn.com/**", timeout=min(QR_REFRESH_MS, int(remaining * 1000)))
-            logger.info("SSO 登录: 扫码完成，已回到 OA 登录页")
-            return
-        except _PW_TIMEOUT:
-            on_qr(await _capture_qr(page), "二维码已刷新，请用企业微信扫码")
+    last_refresh = loop.time()
+    while loop.time() < deadline:
+        for candidate in context.pages:
+            if "ims.jtn.com" in candidate.url:
+                logger.info("SSO 登录: 扫码完成，已回到 OA（%s）", candidate.url)
+                return candidate
+        if loop.time() - last_refresh > QR_REFRESH_MS / 1000:
+            pages = list(context.pages)
+            if pages:
+                on_qr(*(await _capture_qr(pages[-1])))
+            last_refresh = loop.time()
+        await asyncio.sleep(1)
+    raise TimeoutError("等待扫码超时（没有人扫码）")
 
 
 async def _click_qr_icon(page: Any) -> None:
