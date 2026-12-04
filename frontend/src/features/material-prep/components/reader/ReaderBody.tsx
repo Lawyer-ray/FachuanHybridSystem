@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { DraftState, Inconsistency, OcrPending, PageKey, PageQualityByMi } from '../../types'
-import { groupBySeverity, judgeGateNotice, uniqueDisagreementKeys } from '../../draft'
+import { groupBySeverity, injectionNotice, judgeGateNotice, uniqueDisagreementKeys } from '../../draft'
 import { useEngineAdopt } from './use-engine-adopt'
 import type { useReaderOcr } from './use-ocr'
 import { DemoEvidenceAnchor, type EvidenceAnchorChip } from './DemoEvidenceAnchor'
@@ -285,6 +285,9 @@ export function ReaderBody({
           没有这一条时，律师只会看到「开关勾着、分歧全进人工」，而界面不解释原因。
           出不出文案全在 `judgeGateNotice` 里：只有「用户要求了但没生效」才出。 */}
       <JudgeGateHint notice={judgeGateNotice(draft.judgeState)} />
+      {/* 材料里藏指令（OWASP LLM06 间接注入）：识别到并已忽略，灰底事实条而不是报错——
+          材料一个字没改、分段也不受影响，染成红色会让真需要处理的事贬值。 */}
+      <JudgeGateHint notice={injectionNotice(draft.injectionSignals)} />
 
       <ReaderColumns
         narrow={narrow}

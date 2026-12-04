@@ -1,4 +1,4 @@
-import type { DraftState, EngineDisagreement, JudgeState, PageAnomaly, PageQuality } from '../types'
+import type { DraftState, EngineDisagreement, InjectionSignal, JudgeState, PageAnomaly, PageQuality } from '../types'
 
 /**
  * draft_state 的「空占位」判别（store.open 与 api.setPackStatusRemote 共用）。
@@ -75,6 +75,19 @@ export function withEngineDisagreements(
  * `null`（旧任务）不写入，且**清掉旧值**：重跑一次没带这个键时，留着上一次的
  * 「未生效」提示会变成假信息——它描述的是上一次识别。
  */
+/**
+ * 把「材料内的疑似指令」落到草稿上；空清单/缺键不写入（旧任务没有这个键，
+ * 写成 `[]` 会让「这份材料到底扫过没扫过」变得模糊）。
+ */
+export function withInjectionSignals(d: DraftState, signals: InjectionSignal[] | null | undefined): DraftState {
+  if (!signals || signals.length === 0) {
+    if (d.injectionSignals === undefined) return d
+    const { injectionSignals: _drop, ...rest } = d
+    return rest
+  }
+  return { ...d, injectionSignals: signals }
+}
+
 export function withJudgeState(d: DraftState, state: JudgeState | null): DraftState {
   if (!state) {
     if (d.judgeState === undefined) return d

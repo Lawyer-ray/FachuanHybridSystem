@@ -8,6 +8,7 @@ import {
   mergeJudgeStates,
   resolveParties,
   withEngineDisagreements,
+  withInjectionSignals,
   withJudgeState,
   withPageAnomaly,
   withPageQuality,
@@ -75,9 +76,12 @@ export async function applyAutoSplitResults(params: {
     current.update((value) => {
       const next = withPageAnomaly(
         withJudgeState(
-          withEngineDisagreements(
-            withPageQuality(applyFor(value, result.mi, result.segments, result.jobId), result.mi, result.pageQuality),
-            result.engineDisagreements,
+          withInjectionSignals(
+            withEngineDisagreements(
+              withPageQuality(applyFor(value, result.mi, result.segments, result.jobId), result.mi, result.pageQuality),
+              result.engineDisagreements,
+            ),
+            result.injectionSignals,
           ),
           judgeState,
         ),

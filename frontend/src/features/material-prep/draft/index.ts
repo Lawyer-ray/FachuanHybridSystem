@@ -40,6 +40,8 @@ export {
   setEngineChecked,
 } from './state'
 export { adoptLegacyPageQuality } from './state'
+export { withInjectionSignals } from './state'
+export { injectionNotice, readInjectionSignals } from './injection'
 export {
   readJudgeState,
   mergeJudgeStates,

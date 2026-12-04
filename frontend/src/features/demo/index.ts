@@ -46,6 +46,16 @@ export const DemoActorLazy = lazy(() =>
   import('./console/actor/DemoActor').then((m) => ({ default: m.DemoActor })),
 )
 
+/**
+ * 项目页案件卡「标的额」→ 违约金分段精算弹窗（演示栈专用）。
+ *
+ * 走桶出口的原因与下面「慢放三件套」同一条：项目页在 workbench feature 里，
+ * 深导入 `features/demo/**` 会被 `no-restricted-imports` 拦。
+ */
+export const PenaltyCalcDialogLazy = lazy(() =>
+  import('./console/frames/PenaltyCalcDialog').then((m) => ({ default: m.PenaltyCalcDialog })),
+)
+
 /** 全局 4:55 悬浮倒计时：全站所有页面右下角常驻（可隐藏） */
 
 /** Live 模式软闸门：越界 3 秒黄条提示 + 写库二次确认 */
