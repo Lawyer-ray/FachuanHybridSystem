@@ -49,6 +49,20 @@ DEMO_LAWYER_USERNAME = "黄崧"  # privacy-allow
 COURT_INBOX_SOURCE_NAME = "演示：一张网收件箱"
 DEMO_OA_CASE_NUMBER = "OA-2026-0418"
 
+#: 违约金分段的**唯一口径**：`(批次, 本金, 起算日, 截止日)`。
+#: 起算日 = 各结算期付款期限届満次一日；切段点来自两笔本金变动（回款 3 万 / 折让 8 千）。
+#: 截止日按**半开区间**理解（算到前一天），与测试集 4 页计算表的天数逐段一致。
+#: 欠付本金（不是 5 段之和）：386,000 送货单合计 − 30,000 回款 − 8,000 质量折让。
+DEMO_DEFENDANT_PRINCIPAL = "348000.00"
+
+DEMO_PENALTY_SEGMENTS: tuple[tuple[str, str, str, str], ...] = (
+    ("第1批", "98200.00", "2026-05-16", "2026-06-28"),
+    ("第1批", "68200.00", "2026-06-28", "2026-11-20"),
+    ("第2批", "128118.00", "2026-06-16", "2026-08-31"),
+    ("第2批", "120118.00", "2026-08-31", "2026-11-20"),
+    ("第3批", "159682.00", "2026-07-16", "2026-11-20"),
+)
+
 
 def _primary_pack() -> Any:
     """第一幕那包 45 页材料包（全仓唯一的取法）。
@@ -242,6 +256,7 @@ class DemoLitigationService:
         self.ensure_demo_db()
         handlers = {
             "generate_contract": self._run_generate_contract,
+            "calc_table": self._run_calc_table,
             "oa_filing": self._run_oa_filing,
             "multi_agent_score": self._run_multi_agent_score,
             "court_inbox_sync": self._run_court_inbox_sync,
@@ -586,6 +601,73 @@ class DemoLitigationService:
             "summary": f"已自动填充当事人与半风险收费（18,000 元 + 10%），生成《{filename}》",
             "filename": filename,
             "folder_path": str(out_path),
+        }
+
+    def _run_calc_table(self, _lawyer: Any) -> dict[str, Any]:
+        """违约金分段计算表——用**真引擎**算，不当场编数字。
+
+        口径来自合同第七条与 45 页整包：逾期部分 × 日万分之五 × 逆期天数，
+        **本金一变动就切一段**（第 1 批 2026-06-28 回款 3 万、第 2 批 2026-08-31 折让 8 千）。
+        天数用**半开区间**（截止日 − 1 天），与测试集那份 4 页计算表逐段一致；
+        写成闭区间每段多一天，合计会从 26,928.87 变成 27,216.03（差一天就够被当场问到）。
+
+        为什么不用 MCP 的 `calculate_interest`：那是**固定本金**模式，5 段逐段回溯得循环
+        调五次且各自成表；这里直接用 `calculate_with_principal_changes` 的独立基数模式。
+        """
+        from datetime import date, timedelta
+        from decimal import Decimal
+
+        from apps.finance.services.calculator.interest_calculator import InterestCalculator
+        from apps.finance.services.lpr import PrincipalPeriod
+
+        periods = [
+            PrincipalPeriod(
+                start_date=date.fromisoformat(start),
+                end_date=date.fromisoformat(end) - timedelta(days=1),
+                principal=Decimal(principal),
+            )
+            for _batch, principal, start, end in DEMO_PENALTY_SEGMENTS
+        ]
+        result = InterestCalculator().calculate_with_principal_changes(
+            periods,
+            custom_rate_unit="permyriad",
+            custom_rate_value=Decimal("5"),
+            independent_bases=True,
+        )
+        # 引擎会把 periods 按起始日重排，**不能按位置 zip**（实测：第 2 行会串到第 1 批上）。
+        # 用 (起算日, 本金) 作键回查——同一批的“回款前/回款后”两段本金不同，所以键唯一。
+        by_key = {(period.start_date.isoformat(), str(period.principal)): period for period in result.periods}
+        rows: list[dict[str, Any]] = []
+        for batch, principal, start, end in DEMO_PENALTY_SEGMENTS:
+            period = by_key[(start, str(Decimal(principal)))]
+            rows.append(
+                {
+                    "batch": batch,
+                    "principal": principal,
+                    "start": start,
+                    "end": end,
+                    "days": period.days,
+                    "daily": str((Decimal("5") / Decimal("10000") * period.principal).quantize(Decimal("0.01"))),
+                    "interest": str(period.interest),
+                }
+            )
+        # 本金**不能把 5 段相加**：那是同一笔欠款的 5 个计息窗口（回款/折让前与后各一段），
+        # 相加 = 574,318，而真实欠付本金就是 348,000（386,000 − 30,000 − 8,000）。
+        claim_total = Decimal(DEMO_DEFENDANT_PRINCIPAL) + result.total_interest
+        return {
+            "summary": (
+                f"违约金按合同第七条日万分之五分段算出：{len(rows)} 段逐段可回溯，"
+                f"合计 {result.total_interest} 元；加欠付本金 {DEMO_DEFENDANT_PRINCIPAL} 元，标的 {claim_total} 元"
+            ),
+            "calc_rows": rows,
+            "calc_totals": {
+                "principal": DEMO_DEFENDANT_PRINCIPAL,
+                "penalty": str(result.total_interest),
+                "claim": str(claim_total),
+                "segments": len(rows),
+                "rule": "合同第七条：逾期部分日万分之五；本金一变动就切段",
+                "basis": "P21-P23 对账单 / P27-P28 银行回单（06-28 回款 3 万）/ P38-P39 质量折让协议（08-31 折让 8 千）",
+            },
         }
 
     def _run_oa_filing(self, _lawyer: Any) -> dict[str, Any]:

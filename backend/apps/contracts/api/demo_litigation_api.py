@@ -43,6 +43,9 @@ class DemoRunOut(Schema):
     folder_path: str | None = None
     receipt: str | None = None
     archive_records: list[dict[str, Any]] | None = None
+    #: `calc_table` 动作：违约金逐段明细与合计（真引擎算出来的，不是写死的）
+    calc_rows: list[dict[str, Any]] | None = None
+    calc_totals: dict[str, Any] | None = None
 
 
 @router.post("/auto-login", auth=None, response=DemoAutoLoginOut)
