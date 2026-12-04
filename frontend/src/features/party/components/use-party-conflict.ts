@@ -110,10 +110,10 @@ function withOaHint(result: PartyConflictResult): PartyConflictResult {
   const needsOaLogin = OA_LOGIN_MISSING.test(raw)
   return {
     ...result,
-    advice: stripCode(result.advice) ?? result.advice,
-    degraded_reason: needsOaLogin
-      ? 'OA 登录态已失效，这次没查成。扫码登录后会自动重查。'
-      : stripCode(result.degraded_reason),
+    // 登录态失效这一段，界面已经有二维码面板了，结论区只留一句最短的话，
+    // 不再复述「请重新扫码登录后再查利冲…请到 OA 手动检索…」（三句同义）
+    advice: needsOaLogin ? '没查成 ≠ 没有冲突。扫码登录后自动重查。' : (stripCode(result.advice) ?? result.advice),
+    degraded_reason: needsOaLogin ? null : stripCode(result.degraded_reason),
     needs_oa_login: needsOaLogin,
   }
 }

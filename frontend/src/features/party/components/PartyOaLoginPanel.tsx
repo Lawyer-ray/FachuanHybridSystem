@@ -110,7 +110,6 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
       <header className="flex items-center gap-2 border-b border-border-light px-3.5 py-2.5">
         <ScanLine className="size-3.5 text-muted-foreground" aria-hidden />
         <span className="text-[12.5px] font-[600]">登录律所 OA</span>
-        <span className="ml-auto text-[11px] text-muted-foreground">扫完自动登录并重查</span>
       </header>
 
       <div className="flex flex-wrap items-start gap-4 px-3.5 py-3.5">
@@ -130,7 +129,7 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
 
         <div className="min-w-0 flex-1">
           <p className="text-[12.5px] leading-[1.7] text-secondary-foreground">
-            用<b>企业微信</b>扫左边的码。二维码不会自己失效；看不清就点「刷新二维码」。
+            <b>企业微信</b>扫一扫
           </p>
           <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
             <Loader2 className={cn('size-3', state === 'running' && 'animate-spin')} aria-hidden />

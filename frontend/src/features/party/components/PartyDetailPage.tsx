@@ -126,7 +126,7 @@ export function PartyDetailPage() {
 
       <DetailDrawer open={conflictOpen} onClose={() => setConflictOpen(false)}
         title={`利冲检查 · ${party.name}`}
-        subtitle="结论相对「本所站哪一边」；预查只作参考，正式结论以 OA 立项申请的利冲审批为准"
+        subtitle="预查仅供参考，正式结论以 OA 利冲审批为准"
         width={560}
         footer={
           <HeaderAction onClick={runConflict} disabled={conflictLoading}>
@@ -194,11 +194,6 @@ function ConflictResultView({
         <p className="mt-2 text-[13px] leading-[1.8] text-secondary-foreground">
           {result.advice || view.advice}
         </p>
-        {result.verdict === 'unknown' ? (
-          <p className="mt-2 rounded-[8px] border border-dashed border-border bg-card px-3 py-2 text-[12px] leading-relaxed font-[550] text-foreground">
-            无法判定 ≠ 无冲突：没查成时不能把这次结果当成「没有冲突」。
-          </p>
-        ) : null}
       </section>
 
       {/* 登录态失效：二维码就地渲染在这个抽屉里，不另开一层弹窗 */}
@@ -246,10 +241,6 @@ function ConflictResultView({
           </ul>
         </section>
       ) : null}
-
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        预查结果只作参考；正式结论以 OA 立项申请里的利冲审批为准。
-      </p>
     </div>
   )
 }
