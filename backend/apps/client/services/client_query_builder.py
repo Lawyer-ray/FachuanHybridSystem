@@ -42,9 +42,7 @@ class ClientQueryBuilder:
         queryset = Client.objects.all()
         return queryset
 
-    def annotate_party_fields(
-        self, queryset: QuerySet[Client, Client]
-    ) -> QuerySet[Client, Client]:
+    def annotate_party_fields(self, queryset: QuerySet[Client, Client]) -> QuerySet[Client, Client]:
         """一次性标注列表/详情所需的派生列，列表页不再按行回查（无 N+1）。
 
         - case_count / contract_count：两条多值关联同时 Count，必须 distinct，

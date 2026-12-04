@@ -95,5 +95,3 @@ def test_history_pagination_counts_flat_items(authenticated_client):
 def test_history_missing_client_404(authenticated_client):
     resp = authenticated_client.get(HISTORY_TEMPLATE.format(client_id=999999))
     assert resp.status_code == 404
-
-
