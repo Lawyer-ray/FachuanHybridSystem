@@ -13,7 +13,7 @@ export const HS_YJ_HEAD: Part = {
   principal: 348_000,
   penalty: 26_928.87,
   filingFee: 6_923.93,
-  demoNote: '演示数据 · 当事人与案号均为虚构 · 法穿测试集 V1_20261127',
+  demoNote: '演示数据 · 当事人与案号均为虚构 · 法穿测试集（评委修改版）V2_20261204',
 
   parties: [
     {
