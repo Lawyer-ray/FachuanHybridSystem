@@ -15,6 +15,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { PenaltyCalcTable } from './PenaltyCalcTable'
 import { usePenaltyCalc } from './use-penalty-calc'
 
+const money = (v: string) => Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2 })
+
 export function PenaltyCalcDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const calc = usePenaltyCalc()
   return (
@@ -24,7 +26,7 @@ export function PenaltyCalcDialog({ open, onOpenChange }: { open: boolean; onOpe
           <DialogTitle>货款与违约金精算（分段）</DialogTitle>
           <DialogDescription>
             合同第七条日万分之五 · 本金一变动就切一段 · 天数按半开区间（算到截止日前一天）。
-            合计违约金 {calc.totals.penalty} 元，标的 {calc.totals.claim} 元——与起诉状、保全申请书、一张网三处一致。
+            合计违约金 {money(calc.totals.penalty)} 元，标的 {money(calc.totals.claim)} 元——与起诉状、保全申请书、一张网三处一致。
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
