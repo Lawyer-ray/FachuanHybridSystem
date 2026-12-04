@@ -17,7 +17,6 @@ import { cn } from '@/lib/utils'
 
 import { getPartyHistory } from '../api'
 import {
-  CASE_STATUS_LABEL,
   CASE_TYPE_LABEL,
   CONTRACT_STATUS_LABEL,
   FIELD_LABEL,
@@ -35,7 +34,7 @@ import type {
   PartyRelations,
 } from '../types'
 
-type TabKey = 'cases' | 'contracts' | 'docs' | 'clues' | 'history'
+type TabKey = 'projects' | 'docs' | 'clues' | 'history'
 
 /**
  * 界面词表：项目 / 子项目。产品里**没有「合同」「案件」这两个词**——
@@ -43,8 +42,7 @@ type TabKey = 'cases' | 'contracts' | 'docs' | 'clues' | 'history'
  * contract / case，翻译只发生在这里。
  */
 const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'contracts', label: '项目' },
-  { key: 'cases', label: '子项目' },
+  { key: 'projects', label: '项目' },
   { key: 'docs', label: '证件' },
   { key: 'clues', label: '财产线索' },
   { key: 'history', label: '变更历史' },
@@ -53,8 +51,8 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 const ACTION_LABEL: Record<PartyHistoryItem['action'], string> = {
   created: '建档',
   updated: '更新',
-  archived: '归档',
-  unarchived: '取消归档',
+  archived: '停用',
+  unarchived: '恢复',
   merged: '合并',
 }
 
@@ -67,7 +65,7 @@ export function PartyRelationsTabs({
   relations: PartyRelations
   identityDocs: PartyIdentityDoc[]
 }) {
-  const [active, setActive] = useState<TabKey>('contracts')
+  const [active, setActive] = useState<TabKey>('projects')
   const history = useQuery({
     queryKey: partyKeys.history(partyId, 1),
     queryFn: ({ signal }) => getPartyHistory(partyId, 1, signal),
@@ -75,8 +73,7 @@ export function PartyRelationsTabs({
   })
 
   const counts: Record<TabKey, number | undefined> = {
-    cases: relations.cases.length,
-    contracts: relations.contracts.length,
+    projects: relations.contracts.length,
     docs: identityDocs.length,
     clues: relations.property_clues.length,
     history: history.data?.total,
@@ -124,9 +121,12 @@ export function PartyRelationsTabs({
         })}
       </div>
 
-      <div role="tabpanel" aria-label="关联信息内容" className="min-h-[240px]">
-        {active === 'cases' ? <CaseList items={relations.cases} /> : null}
-        {active === 'contracts' ? <ContractList items={relations.contracts} /> : null}
+      {/* 不留 240px 的空框：列表本身就短，空态与真实行都自带 padding，
+          固定 min-height 只会在「只有一条」时留一大片白 */}
+      <div role="tabpanel" aria-label="关联信息内容" className="min-h-[120px]">
+        {active === 'projects' ? (
+          <ProjectsList contracts={relations.contracts} cases={relations.cases} />
+        ) : null}
         {active === 'docs' ? <DocList items={identityDocs} /> : null}
         {active === 'clues' ? <ClueList items={relations.property_clues} /> : null}
         {active === 'history' ? (
@@ -145,54 +145,117 @@ export function PartyRelationsTabs({
   )
 }
 
-function CaseList({ items }: { items: PartyRelationCase[] }) {
-  if (items.length === 0) return <EmptyBlock className="py-10">这个当事人还没有关联子项目</EmptyBlock>
+/**
+ * 项目栏：**项目在前，子项目缩进挂在各自项目下面**。
+ *
+ * 为什么不并排两个 tab：产品里「项目 / 子项目」是父子关系，不是并列的两个类别。
+ * 分成两个 tab 的代价是律师要自己把「（20XX）浙某民初某某号」和它上面那个委托
+ * 对上号，而且两个 tab 里常常一个满、一个空。
+ */
+function ProjectsList({
+  contracts,
+  cases,
+}: {
+  contracts: PartyRelationContract[]
+  cases: PartyRelationCase[]
+}) {
+  if (contracts.length === 0 && cases.length === 0) {
+    return <EmptyBlock className="py-10">这个当事人还没有关联项目</EmptyBlock>
+  }
+
+  const byContract = new Map<number, PartyRelationCase[]>()
+  const orphans: PartyRelationCase[] = []
+  const contractIds = new Set(contracts.map((c) => c.id))
+  for (const item of cases) {
+    if (item.contract_id != null && contractIds.has(item.contract_id)) {
+      const bucket = byContract.get(item.contract_id) ?? []
+      bucket.push(item)
+      byContract.set(item.contract_id, bucket)
+    } else {
+      // 挂在案子、但没挂在该项目合同上：单独列，别把它们悄悄丢掉
+      orphans.push(item)
+    }
+  }
+
   return (
-    <ul className="divide-y divide-border-light">
-      {items.map((item) => (
-        <li key={item.id} className="flex items-start gap-3 px-4 py-2.5">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[13px] font-[550] text-foreground" title={item.name}>
-              {item.name}
-            </div>
-            <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11.5px] text-muted-foreground">
-              {item.case_type ? <span>{item.case_type}</span> : null}
-              {item.legal_status ? <span>{labelOf(LEGAL_STATUS_LABEL, item.legal_status)}</span> : null}
-            </div>
+    <div>
+      <div className="flex flex-wrap items-baseline gap-x-2 px-4 pt-2.5 pb-1 text-[11.5px] text-muted-foreground tabular-nums">
+        <span>{contracts.length} 个项目</span>
+        <span>·</span>
+        <span>{cases.length} 个子项目</span>
+      </div>
+      <ul className="divide-y divide-border-light">
+        {contracts.map((item) => (
+          <li key={`c-${item.id}`} className="px-4 py-2.5">
+            <ContractRow item={item} />
+            {(byContract.get(item.id) ?? []).length > 0 ? (
+              <ul className="mt-1.5 flex flex-col gap-1 border-l border-border-light pl-3">
+                {(byContract.get(item.id) ?? []).map((child) => (
+                  <CaseRow key={`s-${child.id}`} item={child} />
+                ))}
+              </ul>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+
+      {orphans.length > 0 ? (
+        <>
+          <div className="border-t border-border-light px-4 pt-2.5 pb-1 text-[11.5px] text-muted-foreground">
+            未挂在上述项目下的子项目
           </div>
-          {item.status ? (
-            <StatusBadge tone="neutral">{labelOf(CASE_STATUS_LABEL, item.status)}</StatusBadge>
-          ) : null}
-        </li>
-      ))}
-    </ul>
+          <ul className="divide-y divide-border-light">
+            {orphans.map((item) => (
+              <li key={`o-${item.id}`} className="px-4 py-2">
+                <CaseRow item={item} />
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+    </div>
   )
 }
 
-function ContractList({ items }: { items: PartyRelationContract[] }) {
-  if (items.length === 0) return <EmptyBlock className="py-10">这个当事人还没有关联项目</EmptyBlock>
+function ContractRow({ item }: { item: PartyRelationContract }) {
   return (
-    <ul className="divide-y divide-border-light">
-      {items.map((item) => (
-        <li key={item.id} className="flex items-start gap-3 px-4 py-2.5">
-          <div className="min-w-0 flex-1">
-            <Link
-              to={projectDetail(item.id)}
-              className="break-words border-b border-dashed border-muted-foreground/60 text-[13px] font-[550] text-foreground hover:border-foreground"
-            >
-              {item.name}
-            </Link>
-            <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11.5px] text-muted-foreground">
-              {item.role ? <span>{labelOf(PARTY_ROLE_LABEL, item.role)}</span> : null}
-              {item.case_type ? <span>{labelOf(CASE_TYPE_LABEL, item.case_type)}</span> : null}
-            </div>
-          </div>
-          {item.status ? (
-            <StatusBadge tone="neutral">{labelOf(CONTRACT_STATUS_LABEL, item.status)}</StatusBadge>
-          ) : null}
-        </li>
-      ))}
-    </ul>
+    <div className="flex items-start gap-3">
+      <div className="min-w-0 flex-1">
+        <Link
+          to={projectDetail(item.id)}
+          className="break-words border-b border-dashed border-muted-foreground/60 text-[13px] font-[550] text-foreground hover:border-foreground"
+        >
+          {item.name}
+        </Link>
+        <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11.5px] text-muted-foreground">
+          {item.role ? <span>{labelOf(PARTY_ROLE_LABEL, item.role)}</span> : null}
+          {item.case_type ? <span>{labelOf(CASE_TYPE_LABEL, item.case_type)}</span> : null}
+        </div>
+      </div>
+      {item.status ? (
+        <StatusBadge tone="neutral">{labelOf(CONTRACT_STATUS_LABEL, item.status)}</StatusBadge>
+      ) : null}
+    </div>
+  )
+}
+
+function CaseRow({ item }: { item: PartyRelationCase }) {
+  return (
+    <div className="flex items-start gap-2">
+      <span aria-hidden className="mt-[3px] flex-none text-[11px] text-muted-foreground/60">
+        └
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="break-words text-[12.5px] text-secondary-foreground" title={item.name}>
+          {item.name}
+        </div>
+        <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
+          {item.legal_status ? <span>{labelOf(LEGAL_STATUS_LABEL, item.legal_status)}</span> : null}
+          {item.case_type ? <span>{labelOf(CASE_TYPE_LABEL, item.case_type)}</span> : null}
+        </div>
+      </div>
+      {item.status ? <StatusBadge tone="neutral">{item.status}</StatusBadge> : null}
+    </div>
   )
 }
 

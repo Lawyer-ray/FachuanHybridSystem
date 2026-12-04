@@ -121,9 +121,9 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
           onClick={() => onChange({ ...filter, onlyDuplicates: !filter.onlyDuplicates })}
         />
         <Chip
-          label="含已归档"
+          label="含已停用"
           on={filter.includeArchived}
-          title="归档是软下架：默认不参与检索，这里放开"
+          title="停用是软下架：默认不参与列表与检索，这里放开"
           onClick={() => onChange({ ...filter, includeArchived: !filter.includeArchived })}
         />
       </Group>

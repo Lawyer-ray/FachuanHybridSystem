@@ -55,6 +55,8 @@ class ClientRelationService:
             {
                 "id": party.case_id,
                 "name": party.case.name,
+                # 归属项目：界面把子项目挂在项目下面显示，靠它分组
+                "contract_id": party.case.contract_id,
                 "case_type": party.case.case_type or None,
                 # 与 /related-items 同口径：状态回中文显示值，case_type/legal_status 回代码
                 "status": party.case.get_status_display() if party.case.status else None,

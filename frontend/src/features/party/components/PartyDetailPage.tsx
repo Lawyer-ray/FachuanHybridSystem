@@ -45,10 +45,10 @@ export function PartyDetailPage() {
   const archive = useMutation({
     mutationFn: () => (party?.archived_at ? unarchiveParty(id) : archiveParty(id)),
     onSuccess: async () => {
-      toast.success(party?.archived_at ? '已取消归档' : '已归档')
+      toast.success(party?.archived_at ? '已恢复' : '已停用')
       await refetch()
     },
-    onError: (e) => toast.error(errMessage(e, '归档操作失败')),
+    onError: (e) => toast.error(errMessage(e, '停用操作失败')),
   })
 
   const saveParty = useCallback(async (patch: Partial<PartyWriteInput>) => {
@@ -104,7 +104,7 @@ export function PartyDetailPage() {
               <StatusBadge tone="neutral">{SIDE_LABEL[party.is_our_client ? 'ours' : 'theirs']}</StatusBadge>
               <StatusBadge tone="neutral">{party.client_type_label}</StatusBadge>
               <span className="tabular-nums">#{party.id}</span>
-              {party.archived_at ? <StatusBadge tone="neutral">已归档</StatusBadge> : null}
+              {party.archived_at ? <StatusBadge tone="neutral">已停用</StatusBadge> : null}
             </div>
           </div>
 
@@ -124,9 +124,13 @@ export function PartyDetailPage() {
               利冲检查
             </HeaderAction>
             <HeaderAction onClick={() => archive.mutate()} disabled={archive.isPending}
-              title={party.archived_at ? '取消归档：重新参与默认检索、允许新挂载' : '归档：不参与默认检索，也不允许新挂载'}>
+              title={
+                party.archived_at
+                  ? '恢复：重新出现在当事人库的默认列表与检索里'
+                  : '停用：不再出现在默认列表与检索里，已挂的项目、子项目不受影响（删不掉又不再往来时用它）'
+              }>
               {archive.isPending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
-              {party.archived_at ? '取消归档' : '归档'}
+              {party.archived_at ? '恢复' : '停用'}
             </HeaderAction>
             <HeaderAction onClick={() => setDeleteOpen(true)} disabled={!relations.deletable || remove.isPending}
               title={blockersTitle(relations)}>

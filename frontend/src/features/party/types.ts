@@ -71,6 +71,8 @@ export interface PartyDetail {
 export interface PartyRelationCase {
   id: number
   name: string
+  /** 归属项目（委托合同）id：界面据此把子项目嵌在项目下面 */
+  contract_id: number | null
   case_type: string | null
   status: string | null
   legal_status: string | null

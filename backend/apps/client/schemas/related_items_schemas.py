@@ -10,6 +10,8 @@ class RelatedCaseOut(Schema):
 
     id: int
     name: str
+    #: 归属项目（委托合同）id —— 界面把子项目嵌在项目下面显示，靠它分组
+    contract_id: int | None = None
     case_type: str | None = None
     status: str | None = None
     current_stage: str | None = None

@@ -95,8 +95,8 @@ const PARTY: PartyDetail = {
 
 const RELATIONS: PartyRelations = {
   cases: [
-    { id: 11, name: '张某诉某公司劳动争议', case_type: '劳动争议', status: '在办', legal_status: '原告' },
-    { id: 12, name: '某银行诉张某金融借款合同纠纷', case_type: '金融借款', status: '已结案', legal_status: '被告' },
+    { id: 11, contract_id: 21, name: '张某诉某公司劳动争议', case_type: '劳动争议', status: '在办', legal_status: '原告' },
+    { id: 12, contract_id: 21, name: '某银行诉张某金融借款合同纠纷', case_type: '金融借款', status: '已结案', legal_status: '被告' },
   ],
   contracts: [
     { id: 21, name: '张某委托代理合同', case_type: '民事', status: '在办', role: '委托人' },
@@ -147,9 +147,13 @@ describe('PartyDetailPage', () => {
     setup()
     expect(await screen.findByRole('heading', { level: 1, name: '张某' })).toBeTruthy()
 
-    // 界面词表是「项目 / 子项目」：产品里没有「合同」「案件」这两个词
-    expect(within(screen.getByRole('tab', { name: /子项目/ })).getByText('2')).toBeTruthy()
+    // 项目与子项目合并成一个 tab：不再有独立的「子项目」tab
+    expect(screen.queryByRole('tab', { name: /子项目/ })).toBeNull()
     expect(within(screen.getByRole('tab', { name: /^项目/ })).getByText('1')).toBeTruthy()
+    // 子项目以缩进行出现在项目下面，并且带计数摘要
+    expect(await screen.findByText('张某诉某公司劳动争议')).toBeTruthy()
+    expect(screen.getByText('1 个项目')).toBeTruthy()
+    expect(screen.getByText('2 个子项目')).toBeTruthy()
     expect(within(screen.getByRole('tab', { name: /^证件/ })).getByText('1')).toBeTruthy()
     expect(within(screen.getByRole('tab', { name: /财产线索/ })).getByText('1')).toBeTruthy()
   })

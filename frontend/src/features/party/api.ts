@@ -67,7 +67,7 @@ export function getPartyHistory(id: number, page = 1, signal?: AbortSignal): Pro
     .json<PartyHistoryPage>()
 }
 
-/** 归档（软下架）：不参与默认检索，不允许新挂载 */
+/** 停用（后端字段仍叫 archive）：不参与默认列表与检索；已挂的项目、子项目不受影响 */
 export function archiveParty(id: number): Promise<void> {
   return clientApi.post(`clients/${id}/archive`).json<void>()
 }
