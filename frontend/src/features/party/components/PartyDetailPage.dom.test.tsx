@@ -162,13 +162,15 @@ describe('PartyDetailPage', () => {
     expect(updateMock).toHaveBeenCalledWith(7, { phone: '13900139000' }) // privacy-allow
   })
 
-  it('登录态失效（200 + unknown）：结果里必须出现「扫码登录 OA」按钮', async () => {
+  it('登录态失效（200 + unknown）：二维码登录块就地渲染在抽屉里', async () => {
     setup()
     await screen.findByRole('heading', { level: 1, name: '张某' })
 
     fireEvent.click(screen.getByRole('button', { name: '利冲检查' }))
 
-    expect(await screen.findByRole('button', { name: /扫码登录 OA/ })).toBeTruthy()
+    // 不再另开弹窗：登录块（含「刷新二维码」）出现在同一个抽屉里
+    expect(await screen.findByText('登录律所 OA')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /刷新二维码/ })).toBeTruthy()
     // 内部错误码不能原样丢给律师
     expect(screen.queryByText(/JTN_OA_COOKIE_MISSING/)).toBeNull()
   })

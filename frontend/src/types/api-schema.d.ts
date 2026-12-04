@@ -4908,7 +4908,7 @@ export interface paths {
         put?: never;
         /**
          * Start Oa Login
-         * @description 拉起一次 OA 扫码登录（有头浏览器）；已有窗口在等扫码时返回当前状态。
+         * @description 拉起一次 OA 扫码登录；`refresh=true` 只让等待中的会话换一张二维码。
          */
         post: operations["apps_contracts_api_conflict_api_start_oa_login"];
         delete?: never;
@@ -40779,7 +40779,9 @@ export interface operations {
     };
     apps_contracts_api_conflict_api_start_oa_login: {
         parameters: {
-            query?: never;
+            query?: {
+                refresh?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

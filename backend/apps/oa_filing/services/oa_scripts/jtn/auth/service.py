@@ -154,7 +154,7 @@ class JtnAuthService:  # pragma: no cover
         async with create_browser_async("default", headless=False) as (page, context):
             return await self.perform_sso_login(page, context)
 
-    async def sso_login_publish_qr(self, on_qr: Any) -> list[dict[str, Any]]:
+    async def sso_login_publish_qr(self, on_qr: Any, refresh_event: Any = None) -> list[dict[str, Any]]:
         """无头 SSO 登录，并把**二维码截帧**通过 `on_qr(png_bytes, note)` 推给调用方。
 
         与 `sso_login()` 的区别：浏览器不开窗口，二维码从页面里截出来交给界面渲染，
@@ -174,7 +174,7 @@ class JtnAuthService:  # pragma: no cover
             qr_page = _latest_page(context, page)
             await asyncio.sleep(2)
             on_qr(*await _capture_qr(qr_page))
-            done_page = await _wait_scan_refreshing_qr(context, on_qr)
+            done_page = await _wait_scan_refreshing_qr(context, on_qr, refresh_event)
             await asyncio.sleep(2)
 
             target = done_page or _latest_page(context, page)
@@ -398,7 +398,7 @@ async def _capture_qr(page: Any) -> tuple[bytes, str]:
     return shot, "没定位到二维码元素，下面是登录页截图（二维码应在其中）"
 
 
-async def _wait_scan_refreshing_qr(context: Any, on_qr: Any) -> Any:
+async def _wait_scan_refreshing_qr(context: Any, on_qr: Any, refresh_event: Any = None) -> Any:
     """等扫码：轮询所有标签页是否已回到 OA；期间每 45 秒重截一次二维码。"""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SSO_SCAN_TIMEOUT_MS / 1000
@@ -408,7 +408,10 @@ async def _wait_scan_refreshing_qr(context: Any, on_qr: Any) -> Any:
             if "ims.jtn.com" in candidate.url:
                 logger.info("SSO 登录: 扫码完成，已回到 OA（%s）", candidate.url)
                 return candidate
-        if loop.time() - last_refresh > QR_REFRESH_MS / 1000:
+        forced = refresh_event is not None and refresh_event.is_set()
+        if forced:
+            refresh_event.clear()
+        if forced or loop.time() - last_refresh > QR_REFRESH_MS / 1000:
             pages = list(context.pages)
             if pages:
                 on_qr(*(await _capture_qr(pages[-1])))

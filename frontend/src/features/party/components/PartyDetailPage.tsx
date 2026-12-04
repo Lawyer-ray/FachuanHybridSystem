@@ -11,13 +11,12 @@
 
 import { useCallback, useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router'
-import { Loader2, ScanLine } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { clientList } from '@/app/paths'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
-import { OaLoginDialog } from '@/components/shared/OaLoginDialog'
 import { DetailDrawer } from '@/components/shared/DetailDrawer'
 import { StatusBadge } from '@/components/shared/StatusBadge'
 import { SMALL_OUTLINE_BTN } from '@/components/shared/button-styles'
@@ -28,6 +27,7 @@ import { BLOCKER_LABEL, SIDE_LABEL } from '../domain'
 import { usePartyDetail } from '../hooks/use-party-detail'
 import type { PartyRelations, PartyWriteInput } from '../types'
 import { PartyArchiveCard } from './PartyArchiveCard'
+import { PartyOaLoginPanel } from './PartyOaLoginPanel'
 import { PartyRelationsTabs } from './PartyRelationsTabs'
 import { CONFLICT_VERDICT, usePartyConflict, type PartyConflictResult } from './use-party-conflict'
 
@@ -35,7 +35,6 @@ export function PartyDetailPage() {
   const { valid, party, relations, isLoading, error, refetch, update, remove } = usePartyDetail()
   const [editing, setEditing] = useState(false)
   const [conflictOpen, setConflictOpen] = useState(false)
-  const [oaLoginOpen, setOaLoginOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const { loading: conflictLoading, result: conflictResult, check: checkConflict } = usePartyConflict()
   const navigate = useNavigate()
@@ -135,21 +134,9 @@ export function PartyDetailPage() {
           </HeaderAction>
         }>
         {conflictLoading ? <LoadingBlock text="正在查 OA 历史项目…" />
-          : conflictResult ? (
-            <ConflictResultView result={conflictResult} onLoginOa={() => setOaLoginOpen(true)} />
-          )
+          : conflictResult ? <ConflictResultView result={conflictResult} onLoggedIn={runConflict} />
             : <EmptyBlock>还没有利冲检查结果</EmptyBlock>}
       </DetailDrawer>
-
-      {/* 登录成功就自动重查刚失败的那次：不让律师「登完还得自己找回来再点一次」 */}
-      <OaLoginDialog
-        open={oaLoginOpen}
-        onClose={() => setOaLoginOpen(false)}
-        onSuccess={() => {
-          setOaLoginOpen(false)
-          runConflict()
-        }}
-      />
 
       <ConfirmDialog open={deleteOpen} onOpenChange={setDeleteOpen} title="删除当事人"
         description={`删除「${party.name}」后不可恢复，证件档案也会一并清理。`}
@@ -181,58 +168,83 @@ function blockersTitle(relations: PartyRelations): string {
   return detail ? `不可删除：仍有 ${detail}，请先解除关联` : '不可删除：仍有业务关联未清理'
 }
 
-function ConflictResultView({ result, onLoginOa }: { result: PartyConflictResult; onLoginOa: () => void }) {
+function ConflictResultView({
+  result,
+  onLoggedIn,
+}: {
+  result: PartyConflictResult
+  onLoggedIn: () => void
+}) {
   const view = CONFLICT_VERDICT[result.verdict]
-  const countText = result.total > 0 ? `命中 ${result.total} 条`
-    : result.verdict === 'unknown' ? '本次没有结论' : '没有命中记录'
+  const countText =
+    result.total > 0
+      ? `命中 ${result.total} 条`
+      : result.verdict === 'unknown'
+        ? '本次没有结论'
+        : '没有命中记录'
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <StatusBadge tone={view.tone}>{view.label}</StatusBadge>
-        <span className="text-[12px] text-muted-foreground">{countText}</span>
-      </div>
+    <div className="flex flex-col gap-3.5">
+      {/* 结论：徽标 + 一句话处置建议。整块浅底，与下面的「登录 / 命中」分开 */}
+      <section className="rounded-[10px] border border-border bg-secondary/30 px-3.5 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge tone={view.tone}>{view.label}</StatusBadge>
+          <span className="text-[12px] text-muted-foreground">{countText}</span>
+        </div>
+        <p className="mt-2 text-[13px] leading-[1.8] text-secondary-foreground">
+          {result.advice || view.advice}
+        </p>
+        {result.verdict === 'unknown' ? (
+          <p className="mt-2 rounded-[8px] border border-dashed border-border bg-card px-3 py-2 text-[12px] leading-relaxed font-[550] text-foreground">
+            无法判定 ≠ 无冲突：没查成时不能把这次结果当成「没有冲突」。
+          </p>
+        ) : null}
+      </section>
 
-      <p className="text-[13px] leading-[1.8] text-secondary-foreground">{result.advice || view.advice}</p>
+      {/* 登录态失效：二维码就地渲染在这个抽屉里，不另开一层弹窗 */}
+      {result.needs_oa_login ? <PartyOaLoginPanel onSuccess={onLoggedIn} /> : null}
 
-      {result.verdict === 'unknown' ? (
-        <p className="rounded-[8px] border border-dashed border-border bg-secondary/50 px-3 py-2 text-[12.5px] leading-relaxed font-[550] text-foreground">
-          无法判定 ≠ 无冲突：没查成时不能把这次结果当成「没有冲突」。
+      {result.degraded_reason && !result.needs_oa_login ? (
+        <p className="rounded-[8px] border border-status-yellow/40 bg-status-yellow-bg px-3 py-2 text-[12px] leading-relaxed text-secondary-foreground">
+          {result.degraded_reason}
         </p>
       ) : null}
 
-      {result.degraded_reason ? (
-        <div className="rounded-[8px] border border-status-yellow/40 bg-status-yellow-bg px-3 py-2 text-[12px] leading-relaxed text-secondary-foreground">
-          <p>{result.degraded_reason}</p>
-          {result.needs_oa_login ? (
-            <button
-              type="button"
-              onClick={onLoginOa}
-              className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-[7px] bg-foreground px-3 text-[12px] font-semibold text-background transition-opacity hover:opacity-85"
-            >
-              <ScanLine className="size-3.5" aria-hidden />
-              扫码登录 OA
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
       {result.hits.length > 0 ? (
-        <ul className="max-h-[320px] divide-y divide-border-light overflow-y-auto rounded-[8px] border border-border">
-          {result.hits.map((hit, index) => (
-            <li key={`${hit.project_no}-${index}`} className="px-3 py-2">
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <span className="text-[12.5px] font-[550] text-foreground">{hit.project_name || '（项目名为空）'}</span>
-                {hit.project_no ? <span className="text-[10.5px] text-muted-foreground tabular-nums">{hit.project_no}</span> : null}
-              </div>
-              <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
-                <span>{hit.role || '归属未知'}</span>
-                <span>{hit.status || '状态未知'}{hit.status_open ? ' · 在办' : ''}</span>
-                {hit.manager_name ? <span>负责人 {hit.manager_name}</span> : null}
-                {hit.relation ? <span>法律地位 {hit.relation}</span> : null}
-              </div>
-            </li>
-          ))}
-        </ul>
+        <section>
+          <div className="mb-1.5 flex items-baseline gap-2 text-[11.5px] text-muted-foreground">
+            <span>OA 命中记录</span>
+            <span aria-hidden>·</span>
+            <span className="tabular-nums">{result.hits.length} 条</span>
+          </div>
+          <ul className="divide-y divide-border-light overflow-hidden rounded-[10px] border border-border">
+            {result.hits.map((hit, index) => (
+              <li key={`${hit.project_no}-${index}`} className="px-3.5 py-2.5">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="text-[12.5px] font-[550] text-foreground">
+                    {hit.project_name || '（项目名为空）'}
+                  </span>
+                  {hit.project_no ? (
+                    <span className="text-[10.5px] text-muted-foreground tabular-nums">
+                      {hit.project_no}
+                    </span>
+                  ) : null}
+                  {hit.status ? (
+                    <StatusBadge tone={hit.status_open ? 'red' : 'neutral'}>
+                      {hit.status}
+                    </StatusBadge>
+                  ) : null}
+                </div>
+                <div className="mt-1 flex flex-wrap gap-x-2.5 text-[11px] text-muted-foreground">
+                  {hit.role ? <span>{hit.role}</span> : null}
+                  {hit.manager_name ? <span>负责人 {hit.manager_name}</span> : null}
+                  {hit.relation ? <span>法律地位 {hit.relation}</span> : null}
+                  {hit.customer_name ? <span>客户 {hit.customer_name}</span> : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       <p className="text-[11px] leading-relaxed text-muted-foreground">

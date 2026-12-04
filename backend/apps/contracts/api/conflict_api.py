@@ -192,13 +192,13 @@ def _lawyer_id_of(request: HttpRequest) -> int:
 
 
 @router.post("/conflicts/oa-login", response=OaLoginStatusOut)
-async def start_oa_login(request: HttpRequest) -> Any:
-    """拉起一次 OA 扫码登录（有头浏览器）；已有窗口在等扫码时返回当前状态。"""
+async def start_oa_login(request: HttpRequest, refresh: bool = False) -> Any:
+    """拉起一次 OA 扫码登录；`refresh=true` 只让等待中的会话换一张二维码。"""
     from apps.contracts.services.contract.conflict.oa_login import start_oa_login_for_lawyer
 
     lawyer_id = _lawyer_id_of(request)
     # ORM 查询与「拉起窗口」都在服务层（four-layer：API 层不得出现 Model.objects）
-    return await sync_to_async(start_oa_login_for_lawyer)(lawyer_id)
+    return await sync_to_async(start_oa_login_for_lawyer)(lawyer_id, refresh=refresh)
 
 
 @router.get("/conflicts/oa-login", response=OaLoginStatusOut)
