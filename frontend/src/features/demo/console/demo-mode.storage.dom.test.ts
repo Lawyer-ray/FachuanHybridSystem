@@ -11,7 +11,7 @@
  * 2. **`off` 必须同时清掉模式和步号**：只清模式，下一个人打开还停在上一次的第 12 步。
  * 3. **`?demoAct=` 非法值不许 clamp**：`/reg?demoAct=99` 应该「没要求」，不是默默演最后一幕。
  * 4. **autostart 读一次就删**：`bootedRef` + 读删共同保证 StrictMode 双挂载/刷新不重播第一幕。
- * 5. **演示栈固定 normal 档**（2026-12-03 改）：胶囊上三档按钮已删，键值一旦被点过就永远
+ * 5. **演示栈固定 fast 档**（2026-12-04 起；2026-12-03 曾是 normal）：胶囊上三档按钮已删，键值一旦被点过就永远
  *    留在那台机器上、屏幕上又看不出来——所以演示栈必须无视 localStorage。
  * 6. **隐私模式下 getItem/setItem 会抛**：抛出去等于「一开演示就白屏」，一律吞掉。
  */
@@ -368,11 +368,11 @@ describe('慢放档位与全局事件', () => {
     expect(pacedMs(2_200, getDemoPace())).toBe(1_100)
   })
 
-  it('演示栈固定 normal，连 localStorage 都不看（三档按钮已删，旧键值不该偷偷生效）', () => {
+  it('演示栈固定 fast（2026-12-04 起），连 localStorage 都不看（旧键值不该偷偷生效）', () => {
     window.localStorage.setItem(PACE_KEY, 'slow')
     const restore = atPort('5092')
     try {
-      expect(getDemoPace()).toBe('normal')
+      expect(getDemoPace()).toBe('fast')
     } finally {
       restore()
     }
