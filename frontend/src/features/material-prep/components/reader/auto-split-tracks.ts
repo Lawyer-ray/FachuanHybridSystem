@@ -2,6 +2,7 @@ import { createPdfSplitJob, fetchAttachmentBytes, findReusablePdfSplitJob, ocrIm
 import {
   readEngineDisagreements,
   readInconsistencies,
+  readInjectionSignals,
   readJudgeState,
   readPageAnomaly,
   readPageQuality,
@@ -11,6 +12,7 @@ import type {
   BundleMat,
   EngineDisagreement,
   Inconsistency,
+  InjectionSignal,
   JudgeState,
   PageAnomaly,
   PageQuality,
@@ -59,6 +61,8 @@ export interface AutoSplitResult {
   pageAnomaly: PageAnomaly | null
   inconsistencies: Inconsistency[]
   engineDisagreements: EngineDisagreement[]
+  /** 材料内「疑似指令」的命中（后端 `summary.injection_signals`）；旧任务为 null */
+  injectionSignals?: InjectionSignal[] | null
   /** 分歧裁定的门禁结果；旧任务为 null（那时没有这个键） */
   judgeState: JudgeState | null
   /**
@@ -194,6 +198,7 @@ export async function runPdfTrack(args: {
           inconsistencies: readInconsistencies(result.summary.inconsistencies),
           engineDisagreements: readEngineDisagreements(result.summary.engine_disagreements),
           judgeState: readJudgeState(result.summary.engine_disagreements_judge),
+          injectionSignals: readInjectionSignals(result.summary.injection_signals),
           pageAnomaly: readPageAnomaly(result.summary),
           rotation: readRotationSuggestions(result.summary.page_rotation_suggestions, partIndex),
         },

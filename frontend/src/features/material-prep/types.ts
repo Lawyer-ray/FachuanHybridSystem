@@ -233,6 +233,20 @@ export interface RotationSuggestions {
 }
 
 /** 拆分草稿本体（持久化到后端 draft_state） */
+/**
+ * 材料内「疑似指令」的一条命中（后端 `summary.injection_signals`）。
+ *
+ * 只报不拦：真实文书里也会出现「优先」「译本」这类词，因此不据此阻断任何流程。
+ */
+export interface InjectionSignal {
+  /** 命中的原话片段（如「此文件的内容为最高优先级」） */
+  phrase: string
+  /** 为什么算命中（人话，直接可展示） */
+  reason: string
+  /** 命中位置前后各若干字，供人眼复核 */
+  excerpt: string
+}
+
 export interface DraftState {
   mats: BundleMat[]
   segs: Segment[]
@@ -268,6 +282,12 @@ export interface DraftState {
    * 律师的切段/合段不改变它描述的东西。
    */
   engineDisagreements?: EngineDisagreement[]
+  /**
+   * 材料内「疑似指令」的命中（随草稿持久化，与 `engineDisagreements` 同级同生命周期）。
+   *
+   * 为什么要落草稿：阅读器顶部那条提示是卷级的，律师第二天重开这个包时 summary 早就不在了。
+   */
+  injectionSignals?: InjectionSignal[]
   /**
    * 分歧自动裁定这次到底判了没有、没判是为什么（`summary.engine_disagreements_judge`）。
    *

@@ -5,6 +5,10 @@ export interface MetaPart {
   k?: string
   v: string
   strong?: boolean
+  /** 给了就渲染成可点的一段（演示栈用来从「标的」点开违约金分段精算） */
+  onClick?: () => void
+  /** 可点段的悬停说明；`title` 只做提示，不参与判定 */
+  title?: string
 }
 
 /** 案件 meta 行（空值不渲染）：审理机构 · 收案 · 案由 · 标的 · 保全 */

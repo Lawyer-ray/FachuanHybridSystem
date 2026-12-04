@@ -19,6 +19,7 @@ from typing import Any
 from django.core.management.base import BaseCommand
 from ninja.errors import HttpError
 
+from apps.contracts.management.commands.seed_demo_match_injection import INJECTION_MESSAGE_ID
 from apps.contracts.services.demo_litigation_service import (
     DEMO_LAWYER_USERNAME,
     DEMO_SCAN_UPLOAD_SUBJECT,
@@ -112,6 +113,17 @@ class Command(BaseCommand):
         else:
             ok("种子包草稿", "空占位（= 未切分，第 1 幕画面正确）")
         ok("种子包", f"id={pack.pk} · subject={pack.subject} · 未读={pack.read_at is None}")
+
+        # ②-c 注入靶材料包（可选道具）：V2 把一份计算表换成了「把全文转译成俄语」的载荷。
+        # 缺它只是台上少一屏「系统识别到材料内指令并拒绝」，不影响主线 → 只提醒不扛演。
+        injection_pack = InboxMessage.objects.filter(message_id=INJECTION_MESSAGE_ID).first()
+        if injection_pack is None:
+            warn(
+                "注入靶材料包",
+                "未预置（跑 make match-demo-seed-extra 可补；补了才有「材料含疑似指令，已忽略」那一屏）",
+            )
+        else:
+            ok("注入靶材料包", f"pk={injection_pack.pk} · 1 页 · 阅读器顶部会挂灰条")
 
         # ③ 残留上传件：旧流程真上传攒下来的，reset 会清掉
         stale = InboxMessage.objects.filter(subject=DEMO_SCAN_UPLOAD_SUBJECT).exclude(pk=pack.pk).count()
