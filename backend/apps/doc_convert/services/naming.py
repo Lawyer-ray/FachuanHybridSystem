@@ -76,7 +76,7 @@ def _parse_document_name(filename: str) -> ParsedDocumentName | None:
     """
     try:
         from apps.cases.services.material.scan_archive_naming import parse_document_name
-    except Exception:  # pragma: no cover - 理论上不会发生（同仓库纯函数模块）
+    except ImportError:  # pragma: no cover - 懒加载失败只会是 ImportError
         logger.warning("文书命名解析模块不可用，要素式产物退回兜底命名", exc_info=True)
         return None
     return parse_document_name(filename)

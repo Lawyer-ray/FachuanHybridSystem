@@ -79,9 +79,9 @@ class ClientHistoryService:
                     record,
                     _ACTION_UPDATED,
                     field=field,
-                    field_label=self._field_label(field),
-                    old_value=self._format_value(old_value),
-                    new_value=self._format_value(new_value),
+                    field_label=_field_label(field),
+                    old_value=_format_value(old_value),
+                    new_value=_format_value(new_value),
                 )
             )
         return diffs
@@ -98,7 +98,7 @@ class ClientHistoryService:
     ) -> dict[str, Any]:
         return {
             "at": record.history_date,
-            "user": self._user_name(record.history_user),
+            "user": _user_name(record.history_user),
             "action": action,
             "field": field,
             "field_label": field_label,
@@ -106,28 +106,28 @@ class ClientHistoryService:
             "new_value": new_value,
         }
 
-    @staticmethod
-    def _field_label(field: str) -> str | None:
-        try:
-            # ``get_field`` 的返回类型含 ForeignObjectRel；TRACKED_FIELDS 全是具体字段，
-            # 这里只需要 verbose_name，故取出来后再 cast。
-            return str(cast(Any, Client._meta.get_field(field)).verbose_name)
-        except FieldDoesNotExist:
-            return None
 
-    @staticmethod
-    def _format_value(value: Any) -> str | None:
-        if value is None or value == "":
-            return None
-        if isinstance(value, bool):
-            return "是" if value else "否"
-        return str(value)
+def _field_label(field: str) -> str | None:
+    try:
+        # ``get_field`` 的返回类型含 ForeignObjectRel；TRACKED_FIELDS 全是具体字段，
+        # 这里只需要 verbose_name，故取出来后再 cast。
+        return str(cast(Any, Client._meta.get_field(field)).verbose_name)
+    except FieldDoesNotExist:
+        return None
 
-    @staticmethod
-    def _user_name(user: Any | None) -> str | None:
-        if user is None:
-            return None
-        return getattr(user, "real_name", "") or getattr(user, "username", "") or str(user.pk)
+
+def _format_value(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    return str(value)
+
+
+def _user_name(user: Any | None) -> str | None:
+    if user is None:
+        return None
+    return getattr(user, "real_name", "") or getattr(user, "username", "") or str(user.pk)
 
 
 __all__ = ["ClientHistoryService", "TRACKED_FIELDS"]

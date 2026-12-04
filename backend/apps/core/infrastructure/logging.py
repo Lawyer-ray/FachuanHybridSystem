@@ -309,7 +309,7 @@ def get_logging_config(base_dir: Any, debug: bool = True) -> dict[str, Any]:
     # Docker 环境使用 JSON 格式，便于日志聚合
     console_formatter = "json" if is_docker and not debug else "simple"
 
-    config = {
+    config: dict[str, Any] = {
         "version": 1,
         "disable_existing_loggers": False,
         "formatters": {

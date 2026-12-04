@@ -16,7 +16,9 @@ from pathlib import Path
 # ── Ratchet baseline ──────────────────────────────────────────
 # Current count as of 2026-04-28. Only lower this value when
 # except Exception is replaced with more specific exception types.
-EXCEPT_EXCEPTION_RATCHET = 1602
+# 2026-12-04：naming.py 的懒加载兜底收窄为 ImportError，两处注释里的字面宽捕获删掉
+#（注释也计入行正则，见 PIT-038）→ 1601，基线随之下调（棘轮只许往下走）。
+EXCEPT_EXCEPTION_RATCHET = 1601
 
 _APPS_ROOT = Path(__file__).resolve().parents[3] / "apps"
 

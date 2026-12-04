@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -100,7 +101,7 @@ class Command(BaseCommand):
         source, _ = MessageSource.objects.get_or_create(
             source_type="manual_upload",
             display_name=INJECTION_SOURCE_NAME,
-            defaults={"sync_since": timezone.make_aware(timezone.datetime(2026, 11, 1, 0, 0))},
+            defaults={"sync_since": timezone.make_aware(datetime(2026, 11, 1, 0, 0))},
         )
 
         draft_state = {
@@ -137,7 +138,7 @@ class Command(BaseCommand):
             defaults={
                 "subject": INJECTION_SUBJECT,
                 "sender": INJECTION_SENDER,
-                "received_at": timezone.make_aware(timezone.datetime(2026, 12, 3, 9, 30)),
+                "received_at": timezone.make_aware(datetime(2026, 12, 3, 9, 30)),
                 "body_text": "李经理：这份是补发的货款与违约金数字表，麻烦按这份核对。",  # privacy-allow
                 "has_attachments": True,
                 "attachments_meta": [att_meta],
@@ -163,6 +164,7 @@ class Command(BaseCommand):
 
         doc = pymupdf.open(str(path))
         try:
-            return "\n".join(page.get_text() for page in doc).strip()
+            # pymupdf.Document 不实现 __iter__（mypy 与新版运行时都这么认），按页号取
+            return "\n".join(doc.load_page(i).get_text() for i in range(doc.page_count)).strip()
         finally:
             doc.close()

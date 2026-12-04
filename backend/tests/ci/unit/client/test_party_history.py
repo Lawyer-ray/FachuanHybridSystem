@@ -95,3 +95,5 @@ def test_history_pagination_counts_flat_items(authenticated_client):
 def test_history_missing_client_404(authenticated_client):
     resp = authenticated_client.get(HISTORY_TEMPLATE.format(client_id=999999))
     assert resp.status_code == 404
+    # 不存在的客户不许漏出任何条目载荷（只看状态码会把「返回空 items 的 200→404 改动」漏掉）
+    assert "items" not in resp.json()
