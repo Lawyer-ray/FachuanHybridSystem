@@ -69,11 +69,16 @@ export const ENTERPRISE_PROVIDERS = [
 export type EnterpriseProvider = (typeof ENTERPRISE_PROVIDERS)[number]['value']
 
 /**
- * 不传 provider 时的默认值（**故意不是后端默认的 tianyancha**）：
- * 天眼查 MCP 端点（`https://mcp.tianyancha.com/mcp`，见 `enterprise_data` 的
- * `TIANYANCHA_MCP_BASE_URL`）实测对工具调用返回 404，走它只会给律师一条报错；
- * 企查查实测可用（2026-12-01 实测：搜索 + 预填都返回真数据）。
- * 后端修好后改这一行即可；需要临时切天眼查的界面都带了数据源下拉。
+ * 不传 provider 时的默认值（**故意不是后端默认的 tianyancha**）。
+ *
+ * 历史成因已查清（2026-12-04）：当年记的「天眼查 MCP 端点返回 404、`TIANYANCHA_MCP_BASE_URL`
+ * 待修」是**误判**——端点本身是好的（无鉴权直连返回 401），当时的真实故障是
+ * `backend/.env` 的出网代理端口没人监听、而 MCP 客户端默认读进程代理（详见
+ * `backend/apps/enterprise_data/services/clients/mcp_tool_client.py` 的 `_MCP_TRUST_ENV`
+ * 与 `docs/harness/pitfalls.md` PIT-035）。两个 provider 当天均已实测可用。
+ *
+ * 默认仍留给企查查：换默认是产品口径（两家收录范围不同），不是故障遗留。
+ * 真正生效的默认值在 `CompanyLookupPanel.tsx` 的 `savedProvider()`，改默认请改那一处。
  */
 export const DEFAULT_ENTERPRISE_PROVIDER: EnterpriseProvider = 'qichacha'
 

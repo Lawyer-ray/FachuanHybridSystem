@@ -23,9 +23,10 @@ import {
  *
  * ═══ 数据源一次只查一个 ═══
  * 企查查与天眼查收录范围不同（同一家的法人、地址可能不一致），所以给律师一个显式的
- * 数据源选择，**不混查、不合并**。默认企查查：天眼查 MCP 端点当前返回 404
- * （后端 `TIANYANCHA_MCP_BASE_URL` 待修），选它只会得到一条报错；修好后下拉切过去
- * 即可，选择会被记住。
+ * 数据源选择，**不混查、不合并**。默认企查查；选择会被记住（`savedProvider()`）。
+ * 注：旧注释说「天眼查端点返回 404、待修」是误判，已于 2026-12-04 查清并纠正——
+ * 详见 `frontend/src/features/workbench/api/client-enterprise.ts` 的
+ * `DEFAULT_ENTERPRISE_PROVIDER` 注释与 `docs/harness/pitfalls.md` PIT-035。
  *
  * 两个必须守住的规矩（与 admin 端一致）：
  * 1. **候选必须人工点选**：同名不同分公司极常见（「某某公司」vs「…第一分公司」），
