@@ -119,8 +119,8 @@ def test_registration_count_matches_registry() -> None:
     （数字对不上 / 工具注册了但模型看不到）。
     """
     registered = _registered_names()
-    assert len(registered) == 450, (
-        f"注册工具数 {len(registered)} != 450。新增/删除工具时同步更新该基线数"
+    assert len(registered) == 452, (
+        f"注册工具数 {len(registered)} != 452。新增/删除工具时同步更新该基线数"
         "（2026-10-25: 410→409→415，删除 auto_namer_process 后新增 6 个记忆工具；"
         "再新增 ask_user 提问工具 → 416；子 agent 调研 + 引用核查 → 418；"
         "2026-10-26 新增 rewrite_folder_file → 419；新增四个 BARLC 东盟域外法查明工具"
@@ -135,7 +135,8 @@ def test_registration_count_matches_registry() -> None:
         "create_folder_file）→ 439；立案前判断 assess_draft_readiness → 441；"
         "2026-11-28 技能工具面：list_my_skills（读）/ save_user_skill / delete_user_skill / "
         "submit_skill_for_review（写，均 HIGH 审批）→ 445；"
-        "续封申请书五件套（extract/update/resolve/render/list_renewal_*）→ 450（2026-12-04 复算）"
+        "续封申请书五件套（extract/update/resolve/render/list_renewal_*）→ 450（2026-12-04 复算）；"
+        "2026-12-04 当事人三问：get_client_co_parties / get_client_history → 452"
         "；注意基线含 16 个法院族工具，公开克隆无 plugins 时实际注册 434"
         "；插件自带工具（如 weike_advanced_search）不过这条基线，另由 list_tools 计入"
         "（全量工具面 = 本基线 450 + UI 动作 9 + 插件 1 = 460）"

@@ -1,5 +1,5 @@
 /**
- * 当事人库列表页（路由 `/parties`）。
+ * 当事人库列表页（路由 `/clients`）。
  *
  * 页面职责只有编排：筛选栏（受控）+ 服务端分页表格 + 三态 + 多选浮条。
  * 数据与 URL 的往复在 `usePartyList`，勾选在 `usePartySelection`，
@@ -7,6 +7,10 @@
  *
  * 入口不是导航栏（当事人库不是律师每天先看的东西）：⌘K 检索、业务页里的
  * `PartyLink`、以及直接贴 URL 才是它的三个入口。
+ *
+ * **本页没有「新建当事人」按钮**：建档入口已统一到顶部「＋ 新建」菜单
+ * （`components/shared/navbar-new-menu.tsx`）。同一件事在页头和导航栏各有一颗按钮，
+ * 迟早会长成两种能力（2026-12 就是这样：页头那颗少了证件识别与查企业）。
  *
  * ## 为什么首屏上的是 LoadingBlock 而不是骨架屏
  *
@@ -17,30 +21,98 @@
  * `PARTY_ROW_SHELL`，量完直接照着它写 `PartyRowSkeleton` 即可，不必再动这里。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Users } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Users } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 
+import { clientDetail, ROUTES } from '@/app/paths'
+import { useUiPageState, useUiPendingAction } from '@/features/copilot/ui-tools/contract'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 
 import { EMPTY_FILTER } from '../domain'
 import { usePartyList } from '../hooks/use-party-list'
 import { usePartySelection } from '../hooks/use-party-selection'
+import type { PartyListSort } from '../types'
+import { PARTY_UI_ACTION_EVENT, partyActionFromRequest, type PartyUiActionDetail } from '../ui-actions'
 import { PartyCreateDialog } from './PartyCreateDialog'
 import { PartyFilterBar } from './PartyFilterBar'
+import { PartyPagination } from './party-list/PartyPagination'
+import { SortableTh } from './party-list/SortableTh'
+import { PartyPreviewSheet } from './PartyPreviewSheet'
 import { PartyRow } from './PartyRow'
-
-const NEW_PARTY_BTN =
-  'inline-flex h-[33px] flex-none items-center gap-1 rounded-[10px] bg-foreground px-3.5 text-xs font-[550] text-background transition-colors hover:bg-foreground/90'
-
-const GHOST_SM_BTN =
-  'rounded-[9px] px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35'
 
 export function PartyListPage() {
   const { filter, setFilter, setPage, clearFilters, items, total, totalPages, facets, isLoading, isFetching, error, refetch } =
     usePartyList()
   const selection = usePartySelection()
+  const navigate = useNavigate()
+  const location = useLocation()
+  /** BOT 动作「打开新建当事人」用：本页刻意没有常驻按钮，弹窗只由顶部菜单或 BOT 打开 */
   const [createOpen, setCreateOpen] = useState(false)
+  /**
+   * 速览抽屉：`open` 与 `partyId` 分开存（关闭时保留最后一份 id），Radix 才能把滑出
+   * 动画播完再卸载——与项目列表的 `DealSheet` 同一个开关模型。
+   */
+  const [previewId, setPreviewId] = useState<number | null>(null)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  /** 打开抽屉前的焦点元素：关闭后还给它（模态唯一的键盘「回去」路径） */
+  const previewReturnFocus = useRef<HTMLElement | null>(null)
+  const openPreview = useCallback((id: number) => {
+    previewReturnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setPreviewId(id)
+    setPreviewOpen(true)
+  }, [])
+  const closePreview = useCallback((next: boolean) => {
+    setPreviewOpen(next)
+    if (next) return
+    // Radix 在真实浏览器里一般会自己还焦点，但 jsdom 与「换一个模态实现」都不保证；
+    // 兜这一下，键盘用户关掉抽屉后不会掉到 <body>
+    const target = previewReturnFocus.current
+    previewReturnFocus.current = null
+    if (target) window.setTimeout(() => target.focus?.(), 0)
+  }, [])
+
+  /**
+   * BOT 页面动作（`features/party/ui-actions.ts` → 这里）。
+   *
+   * 三条动作共用 `/clients` 前缀，所以 `/clients/:id` 也会收到；本页只认自己那两条，
+   * 分享链接是 360 的事。`openPreview` 顺手记了返回焦点，别绕过它直接改 state。
+   */
+  const handlePartyAction = useCallback(
+    (detail: PartyUiActionDetail | undefined) => {
+      if (!detail) return
+      if (detail.action === 'open-create') setCreateOpen(true)
+      else if (detail.action === 'open-preview' && typeof detail.id === 'number') openPreview(detail.id)
+    },
+    [openPreview],
+  )
+
+  useEffect(() => {
+    const onEvent = (e: Event) =>
+      handlePartyAction((e as CustomEvent<PartyUiActionDetail | undefined>).detail)
+    window.addEventListener(PARTY_UI_ACTION_EVENT, onEvent)
+    return () => window.removeEventListener(PARTY_UI_ACTION_EVENT, onEvent)
+  }, [handlePartyAction])
+
+  // 动作从别的页面发起时先跳过来、再由本页接着做（队列键必须与 manifest.route 同一前缀）
+  useUiPendingAction(ROUTES.clients, (request) => {
+    const detail = partyActionFromRequest(request)
+    if (detail) handlePartyAction(detail)
+  })
+
+  // 让 copilot 读到「这一屏是什么」：只放判断下一步要用的字段，整表不进上下文
+  useUiPageState('party-list', {
+    page: 'party-list',
+    route: location.pathname + location.search,
+    filter,
+    total,
+    totalPages,
+    facets,
+    selectedCount: selection.count,
+    previewId,
+    previewOpen,
+  })
 
   const pageIds = useMemo(() => items.map((p) => p.id), [items])
   const allOnPageSelected = pageIds.length > 0 && pageIds.every((id) => selection.selected.has(id))
@@ -67,6 +139,8 @@ export function PartyListPage() {
     setPage(page)
     window.scrollTo({ top: 0 })
   }
+  /** 排序与每页条数都走 setFilter：`usePartyList` 会顺手把页码带回第 1 页 */
+  const changeSort = (sort: PartyListSort) => setFilter({ ...filter, sort })
 
   return (
     <>
@@ -81,10 +155,6 @@ export function PartyListPage() {
               <b className="font-semibold text-secondary-foreground">{facets.with_cases}</b>
             </span>
           ) : null}
-          <button type="button" className={'ml-auto ' + NEW_PARTY_BTN} onClick={() => setCreateOpen(true)}>
-            <Plus className="size-3.5" aria-hidden />
-            新建当事人
-          </button>
         </div>
 
         <div className="mb-3">
@@ -103,16 +173,8 @@ export function PartyListPage() {
           />
         ) : items.length === 0 ? (
           emptyIsNoData ? (
-            <EmptyBlock
-              icon={<Users className="size-6" aria-hidden />}
-              action={
-                <button type="button" className={NEW_PARTY_BTN} onClick={() => setCreateOpen(true)}>
-                  <Plus className="size-3.5" aria-hidden />
-                  新建当事人
-                </button>
-              }
-            >
-              当事人库里还没有人
+            <EmptyBlock icon={<Users className="size-6" aria-hidden />}>
+              当事人库里还没有人。用顶部菜单里的「新建当事人」建档即可。
             </EmptyBlock>
           ) : (
             <EmptyBlock
@@ -130,9 +192,12 @@ export function PartyListPage() {
             </EmptyBlock>
           )
         ) : (
-          <section className="overflow-hidden rounded-[14px] border border-border bg-card shadow-sm">
+          // sticky 表头：滚动容器必须是页面本身，所以外壳用 overflow-clip 而不是
+          // overflow-hidden——后者会让 section 变成 sticky 的包含块，表头一滚就被吃掉。
+          // top 让开导航栏高度：贴 top-0 会被 z-50 的导航栏盖住，等于没 sticky。
+          <section className="overflow-clip rounded-[14px] border border-border bg-card shadow-sm">
             <table className="w-full table-fixed border-collapse">
-              <thead>
+              <thead className="sticky top-(--app-navbar-h) z-10 bg-card">
                 <tr className="border-b border-border bg-secondary/30 text-[11px] text-muted-foreground">
                   <th className="w-10 py-2 pr-1 pl-4 text-left font-normal">
                     <input
@@ -144,13 +209,13 @@ export function PartyListPage() {
                       className="h-3 w-3 cursor-pointer accent-foreground"
                     />
                   </th>
-                  <th className="py-2 pr-3 text-left font-[550]">姓名</th>
+                  <SortableTh column="name" label="姓名" sort={filter.sort} onSort={changeSort} className="py-2 pr-3 text-left font-[550]" />
                   <th className="w-[72px] px-2 py-2 text-left font-[550]">阵营</th>
                   <th className="w-[92px] px-2 py-2 text-left font-[550]">类型</th>
                   <th className="w-[124px] px-2 py-2 text-left font-[550]">电话</th>
-                  <th className="w-[64px] px-2 py-2 text-left font-[550]">在办</th>
+                  <SortableTh column="cases" label="案件" sort={filter.sort} onSort={changeSort} className="w-[64px] px-2 py-2 text-left font-[550]" />
                   <th className="w-[76px] px-2 py-2 text-left font-[550]">证件</th>
-                  <th className="w-[86px] py-2 pr-4 pl-2 text-right font-[550]">更新</th>
+                  <SortableTh column="updated" label="更新" sort={filter.sort} onSort={changeSort} className="w-[124px] py-2 pr-4 pl-2 text-right font-[550]" />
                 </tr>
               </thead>
               <tbody>
@@ -160,6 +225,7 @@ export function PartyListPage() {
                     party={party}
                     selected={selection.isSelected(party.id)}
                     onToggle={selection.toggle}
+                    onPreview={openPreview}
                   />
                 ))}
               </tbody>
@@ -167,27 +233,17 @@ export function PartyListPage() {
           </section>
         )}
 
-        {!isLoading && !error && totalPages > 1 ? (
-          <div className="mt-7 flex items-center justify-center gap-5 text-xs text-muted-foreground">
-            <button
-              type="button"
-              disabled={filter.page <= 1 || isFetching}
-              className={GHOST_SM_BTN}
-              onClick={() => gotoPage(filter.page - 1)}
-            >
-              ‹ 上一页
-            </button>
-            <span className="tabular-nums">
-              第 {filter.page} / {totalPages} 页 · 共 {total} 人
-            </span>
-            <button
-              type="button"
-              disabled={filter.page >= totalPages || isFetching}
-              className={GHOST_SM_BTN}
-              onClick={() => gotoPage(filter.page + 1)}
-            >
-              下一页 ›
-            </button>
+        {!isLoading && !error && items.length > 0 ? (
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+            <PartyPagination
+              page={filter.page}
+              totalPages={totalPages}
+              total={total}
+              pageSize={filter.pageSize}
+              isFetching={isFetching}
+              onPage={gotoPage}
+              onPageSize={(size) => setFilter({ ...filter, pageSize: size, page: 1 })}
+            />
           </div>
         ) : null}
       </main>
@@ -224,13 +280,25 @@ export function PartyListPage() {
         </div>
       ) : null}
 
-      {/* 新建弹窗由并行的另一个 lane 提供（`{open, onOpenChange, onCreated?}`） */}
+      {/* BOT 动作打开的那张建档弹窗（与顶部「＋ 新建」同一个组件） */}
       <PartyCreateDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        onCreated={() => {
+        onCreated={(created) => {
           setCreateOpen(false)
+          toast.success(`已建档：${created.name}`)
           refetch()
+        }}
+      />
+
+      {/* 行速览：左键行 / 右键行 / 👁 / Enter 都开这一个抽屉；「打开 360 →」同窗跳转 */}
+      <PartyPreviewSheet
+        partyId={previewId}
+        open={previewOpen}
+        onOpenChange={closePreview}
+        onOpenDetail={(id) => {
+          setPreviewOpen(false)
+          void navigate(clientDetail(id))
         }}
       />
     </>

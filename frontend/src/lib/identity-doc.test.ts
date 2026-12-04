@@ -4,7 +4,7 @@
  * 为什么值得单独钉：这一层只有一行调用，但 2026-12-01 的真实事故就死在这里——
  * 后端走云端 PaddleOCR（提交 Job → 轮询），一张身份证实测 **77 秒**，而 `clientApi`
  * 吃的是 ky 默认 10s。前端 10 秒抛 `TimeoutError` 显示「请求超时，请稍后重试」，
- * 后端 77 秒后其实识别成功，结果被白扔（见 `client-identity.ts` 里
+ * 后端 77 秒后其实识别成功，结果被白扔（见 `identity-doc.ts` 里
  * `IDENTITY_RECOGNIZE_TIMEOUT_MS` 的注释）。所以这里要钉死两件事：
  * 1. **超时必须显式给且远大于 10s** —— 谁把它删回去，这条用例当场红；
  * 2. `doc_type` 是**查询参数**（admin 也这么发），塞进 FormData 后端会静默忽略。
@@ -37,9 +37,11 @@ const h = vi.hoisted(() => {
   return { calls, fake }
 })
 
-vi.mock('./client', () => ({ clientApi: h.fake }))
+// 客户端工厂换成桩：实现文件在模块加载期就建好 `/api/v1/client` 客户端，
+// 桩掉 `createApiClient` 即可拦下全部调用，不用碰 ky。
+vi.mock('./api', () => ({ createApiClient: () => h.fake }))
 
-import { IDENTITY_RECOGNIZE_TIMEOUT_MS, partyFromIdDoc, recognizeIdentityDoc } from './client-identity'
+import { IDENTITY_RECOGNIZE_TIMEOUT_MS, partyFromIdDoc, recognizeIdentityDoc } from './identity-doc'
 
 const lastCall = () => h.calls[h.calls.length - 1]!
 

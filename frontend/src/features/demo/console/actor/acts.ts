@@ -77,9 +77,11 @@ export const ACTS: Act[] = [
     route: () => '/projects',
     cues: [
       // 从**项目列表**开始（不再从预处理阅读器的「归案」进）：现场要演的是「一个案子怎么立起来」。
-      { kind: 'wait', ms: 2600, note: '项目列表：右上角那颗「新建项目」就是入口' },
-      // 逐字钩子：AppNavbar 的 button[aria-label="新建项目"]（页头只有这一颗）
-      { kind: 'click', target: { selector: 'button[aria-label="新建项目"]' }, note: '点「新建项目」——一句话就能录完一个项目', settle: 1800 },
+      { kind: 'wait', ms: 2600, note: '项目列表：右上角那颗「＋ 新建」就是入口' },
+      // 逐字钩子：AppNavbar 的 button[aria-label="新建"]（页头只有这一颗）。
+      // 项目与当事人合并进了同一个菜单，点开后**第一项**就是「新建项目」。
+      { kind: 'click', target: { selector: 'button[aria-label="新建"]' }, note: '点「＋ 新建」——项目与当事人都在这一颗里' },
+      { kind: 'click', target: { selector: '[role="menuitem"]' }, note: '第一项是「新建项目」——一句话就能录完一个项目', settle: 1800 },
       { kind: 'wait', ms: 1200, note: '一句话录项目：当事人与案由都从这句案子名里认' },
       // `#new-project-name` 是 ProjectNameInput 的 id（NewProjectDialog.tsx:361）
       {

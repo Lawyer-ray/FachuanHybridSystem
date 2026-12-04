@@ -26,6 +26,18 @@ BLOCKER_SPECS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+def _primary_manager_name(contract: Any) -> str | None:
+    """合同主办律师姓名：``ContractAssignment.is_primary=True`` 的那位。
+
+    没有主办就是 ``None``——不拿非主办律师顶替（那会让「谁接的这单」变成编造）。
+    姓名口径同 ``Lawyer.__str__``（``real_name or username``），两者都空时回 ``None``。
+    """
+    assignment = next((item for item in contract.assignments.all() if item.is_primary), None)
+    if assignment is None:
+        return None
+    return (assignment.lawyer.real_name or assignment.lawyer.username) or None
+
+
 class ClientRelationService:
     def build_blockers(self, client: Client) -> list[dict[str, Any]]:
         """五类业务关联的阻断项（数量为 0 的不出现）。删除守卫的唯一判定口径。"""
@@ -66,7 +78,13 @@ class ClientRelationService:
         ]
 
     def _contracts(self, client: Client) -> list[dict[str, Any]]:
-        parties = client.contracts.select_related("contract").order_by("-contract__specified_date", "-id")
+        parties = (
+            client.contracts.select_related("contract")
+            # 主办律师（ContractAssignment.is_primary）随合同一次取回：合同行要回
+            # 「这单是谁接的」，逐行回查等于 N+1。
+            .prefetch_related("contract__assignments__lawyer")
+            .order_by("-contract__specified_date", "-id")
+        )
         return [
             {
                 "id": party.contract_id,
@@ -74,6 +92,7 @@ class ClientRelationService:
                 "case_type": party.contract.case_type or None,
                 "status": party.contract.get_status_display() if party.contract.status else None,
                 "role": party.role or None,
+                "manager_name": _primary_manager_name(party.contract),
             }
             for party in parties
         ]

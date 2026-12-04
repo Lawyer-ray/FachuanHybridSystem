@@ -1,20 +1,29 @@
 /**
- * 当事人建档弹窗（当事人库与业务页共用的唯一入口）。
+ * 当事人建档弹窗（**全站唯一入口**：当事人库、业务页、顶部「新建」菜单都开这一个）。
  *
- * 三件事是刻意的：
- * - **阵营不在表单里选**：入口自带身份（`defaultSide`）。让用户在弹窗里再选一次，
- *   必然出现「从对方当事人区点进来、却存成了我方」这种语义打架。切阵营是**改档**
- *   才做的事，由 `PartyFormFields` 的 `showSide` 负责。
+ * 四件事是刻意的：
+ * - **两条「自动填表」都在这里，且与项目编辑页共用同一块 UI**：贴证件
+ *   （`components/shared/IdentityDocScan`：粘贴 / 拖入 / 选图）与**查企业**
+ *   （`components/shared/CompanyLookupPanel`：企查查 / 天眼查把工商档案带回来）。
+ *   此前这里比别人少这两整块能力，同一个「新建当事人」在两个入口里能干的事不一样，
+ *   用户只能当作缺陷来报。
+ * - **阵营默认跟入口走，表单里可改**：`defaultSide` 只定初值。从顶部菜单 / 当事人库
+ *   进来时没有声明身份，所以「我方 / 对方」开关必须看得见——否则想建一个对方当事人，
+ *   只能先建错再回 360 改档。
  * - **查重只提示、不阻断**：关键词命中是模糊匹配（同名同姓、同一集团的不同主体都会
- *   算进来）。拿它当闸门，用户只会造出「张三A」「张三B」这类脏数据；真正的拦截点
- *   在库里已有的「重复组」合并流程。
+ *   算进来）。拿它当闸门，用户只会造出「张三A」「张三B」这类脏数据；真正的拦截点在
+ *   库里已有的「重复组」合并流程。
  * - **法人必填法定代表人本地先拦一道**：后端 `ClientIn` 也会 400，但等一趟往返再报，
  *   用户看到的是底部一行红字、光标还停在名称上。本地拦下并聚焦到那一格。
  */
 
 import { useEffect, useRef, useState } from 'react'
 
+import { Building2 } from 'lucide-react'
+
 import { clientDetail } from '@/app/paths'
+import { CompanyLookupPanel } from '@/components/shared/CompanyLookupPanel'
+import { IdentityDocScan } from '@/components/shared/IdentityDocScan'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -25,6 +34,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { errMessage } from '@/lib/errors'
+import type { ClientPrefill } from '@/lib/enterprise-lookup'
+import type { PartyFromIdDoc } from '@/lib/identity-doc'
 
 import { createParty, listParties } from '../api'
 import { CLIENT_TYPE_LABEL, EMPTY_FILTER, SIDE_LABEL, maskIdNumber } from '../domain'
@@ -36,8 +47,8 @@ const DUPLICATE_DEBOUNCE_MS = 400
 /** 提示条只列前 3 条：这里是提醒，不是列表页；看全量去当事人库 */
 const DUPLICATE_LIMIT = 3
 
-function emptyForm(): PartyWriteInput {
-  return { name: '', client_type: 'natural' }
+function emptyForm(side: PartySide): PartyWriteInput {
+  return { name: '', client_type: 'natural', is_our_client: side === 'ours' }
 }
 
 export function PartyCreateDialog({
@@ -48,24 +59,35 @@ export function PartyCreateDialog({
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
-  /** 建档身份：由入口决定（从「对方当事人」区点进来就是 `theirs`） */
+  /** 阵营初值：由入口决定（没有声明身份的入口就给「我方」） */
   defaultSide?: PartySide
   onCreated?: (p: PartyDetail) => void
 }) {
-  const [form, setForm] = useState<PartyWriteInput>(emptyForm)
+  const [form, setForm] = useState<PartyWriteInput>(() => emptyForm(defaultSide))
   const [duplicates, setDuplicates] = useState<PartyListItem[]>([])
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  /** 证件识别在途：不许提交（否则证件还没读完就建了档） */
+  const [recognizing, setRecognizing] = useState(false)
+  /** 手选过主体类型之后，证件识别不许再改它（营业执照 → 法人只兜默认） */
+  const [typeTouched, setTypeTouched] = useState(false)
+  /** 「查企业」面板展开中：法人建档时信用代码 / 法代 / 地址靠它一次带回来 */
+  const [lookupOpen, setLookupOpen] = useState(false)
   /** 「法定代表人」那一格没有 ref 可用（见 focusLegalRepresentative），只能按容器找 */
   const fieldsRef = useRef<HTMLDivElement | null>(null)
 
   // 每次打开都是空白表单：上一次取消前敲了一半的名字不该出现在新一次建档里
   useEffect(() => {
     if (!open) return
-    setForm(emptyForm())
+    setForm(emptyForm(defaultSide))
     setDuplicates([])
     setError('')
-  }, [open])
+    setTypeTouched(false)
+    setLookupOpen(false)
+    // 上一次识别可能还在飞（关窗时会被 abort）：重开必须把「识别中」归零，
+    // 否则「建档」按钮永远灰着
+    setRecognizing(false)
+  }, [open, defaultSide])
 
   // 边输边查重：姓名或证件号任一变化，防抖 400ms 打一次列表。
   // 关键词优先用证件号（更精确），填了证件号就按证件号查。
@@ -92,7 +114,43 @@ export function PartyCreateDialog({
     }
   }, [open, form.name, form.id_number])
 
-  const canSubmit = form.name.trim() !== '' && !submitting
+  const canSubmit = form.name.trim() !== '' && !submitting && !recognizing
+  const side = form.is_our_client === false ? 'theirs' : 'ours'
+
+  /** 证件识别只做预填：字段可改，提交前以表单里看到的值为准 */
+  function fillFromDoc(mapped: PartyFromIdDoc) {
+    setForm((prev) => ({
+      ...prev,
+      ...(mapped.clientType && !typeTouched ? { client_type: mapped.clientType } : {}),
+      ...(mapped.name ? { name: mapped.name } : {}),
+      ...(mapped.idNumber ? { id_number: mapped.idNumber } : {}),
+      ...(mapped.phone ? { phone: mapped.phone } : {}),
+      ...(mapped.address ? { address: mapped.address } : {}),
+      ...(mapped.legalRepresentative ? { legal_representative: mapped.legalRepresentative } : {}),
+      ...(mapped.legalRepresentativeIdNumber
+        ? { legal_representative_id_number: mapped.legalRepresentativeIdNumber }
+        : {}),
+    }))
+  }
+
+  /**
+   * 查企业回来的工商档案 → 表单。
+   *
+   * 与证件识别同一套口径：只做预填。但这里把主体类型一并钉成「法人」并标记
+   * `typeTouched`——数据源给的就是企业档案，之后贴一张身份证不该把它掰回自然人。
+   */
+  function fillFromCompany(prefill: ClientPrefill) {
+    setForm((prev) => ({
+      ...prev,
+      client_type: 'legal',
+      name: prefill.name || prev.name,
+      ...(prefill.id_number ? { id_number: prefill.id_number } : {}),
+      ...(prefill.legal_representative ? { legal_representative: prefill.legal_representative } : {}),
+      ...(prefill.address ? { address: prefill.address } : {}),
+      ...(prefill.phone ? { phone: prefill.phone } : {}),
+    }))
+    setTypeTouched(true)
+  }
 
   async function handleSubmit() {
     if (form.name.trim() === '') {
@@ -107,10 +165,10 @@ export function PartyCreateDialog({
     setSubmitting(true)
     setError('')
     try {
-      const created = await createParty(toPayload(form, defaultSide))
+      const created = await createParty(toPayload(form, side))
       onCreated?.(created)
       onOpenChange(false)
-      setForm(emptyForm())
+      setForm(emptyForm(defaultSide))
     } catch (err) {
       // 后端对法人缺法定代表人、证件号格式等都会给可读文案：原样透出，别盖成「建档失败」
       setError(errMessage(err, '建档失败，请稍后重试'))
@@ -125,9 +183,56 @@ export function PartyCreateDialog({
         <DialogHeader>
           <DialogTitle className="text-[15px]">新建当事人</DialogTitle>
           <DialogDescription className="mt-0.5 text-[12px] text-muted-foreground">
-            以「{SIDE_LABEL[defaultSide]}」身份建档。证件与关联可在当事人 360 里继续补。
+            {`默认以「${SIDE_LABEL[defaultSide]}」建档，下方可改。贴证件照片或查工商档案都能自动填。`}
           </DialogDescription>
         </DialogHeader>
+
+        {/* 证件识别放最前：律师手上通常就是一张照片，先贴完再看还缺哪一格 */}
+        <IdentityDocScan
+          hint={
+            form.client_type === 'natural'
+              ? '按 Ctrl/⌘+V 粘贴身份证照片'
+              : '按 Ctrl/⌘+V 粘贴营业执照照片'
+          }
+          listenPaste={open}
+          disabled={submitting}
+          onRecognized={fillFromDoc}
+          onBusyChange={setRecognizing}
+        />
+
+        {/* 查企业：与贴证件并列的第二条自动填表路径（法人建档靠它拿信用代码与法定代表人） */}
+        {lookupOpen ? (
+          <CompanyLookupPanel
+            keyword={form.name}
+            disabled={submitting}
+            context="library"
+            onBack={() => setLookupOpen(false)}
+            onPick={({ prefill }) => {
+              fillFromCompany(prefill)
+              setLookupOpen(false)
+            }}
+          />
+        ) : (
+          <div className="flex items-center gap-2 rounded-lg border border-border-light bg-secondary/20 px-3 py-2">
+            <span className="min-w-0 flex-1 text-[11.5px] leading-[1.6] text-muted-foreground">
+              {form.name.trim()
+                ? '也可以用企查查 / 天眼查把信用代码、法定代表人、地址一次带回来。'
+                : '先在「名称」里填上企业名，再用企查查 / 天眼查把工商档案带回来。'}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 flex-none gap-1 px-2 text-[12px]"
+              disabled={submitting || form.name.trim() === ''}
+              title={form.name.trim() === '' ? '先填名称' : '查企业工商档案'}
+              onClick={() => setLookupOpen(true)}
+            >
+              <Building2 className="size-3" />
+              查企业
+            </Button>
+          </div>
+        )}
 
         {duplicates.length > 0 && (
           <div className="rounded-lg border border-status-yellow/40 bg-status-yellow-bg px-3 py-2">
@@ -170,7 +275,11 @@ export function PartyCreateDialog({
             <PartyFormFields
               value={form}
               disabled={submitting}
-              onChange={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+              showSide
+              onChange={(patch) => {
+                if ('client_type' in patch) setTypeTouched(true)
+                setForm((prev) => ({ ...prev, ...patch }))
+              }}
             />
           </div>
 

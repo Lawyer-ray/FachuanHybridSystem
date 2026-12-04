@@ -90,6 +90,11 @@ function openUserMenu() {
   fireEvent.pointerDown(screen.getByRole('button', { name: '用户菜单' }), { button: 0, ctrlKey: false })
 }
 
+/** 桌面「＋ 新建」菜单的触发器（radix 在 jsdom 下用 pointerDown(button=0) 打开） */
+function openNewMenu() {
+  fireEvent.pointerDown(screen.getByRole('button', { name: '新建' }), { button: 0, ctrlKey: false })
+}
+
 /** 手机端「…」溢出菜单的触发器（桌面端同名按钮被媒体查询隐藏，但 jsdom 仍找得到） */
 function openMoreMenu() {
   fireEvent.pointerDown(screen.getByRole('button', { name: '更多操作' }), { button: 0, ctrlKey: false })
@@ -144,15 +149,31 @@ describe('AppNavbar 渲染与全局检索', () => {
     expect(apiGetMock).not.toHaveBeenCalled()
   })
 
-  it('新建项目：打开新建对话框（不再是 toast 占位）', async () => {
+  it('「＋ 新建」菜单里的新建项目：打开新建对话框（不再是 toast 占位）', async () => {
     setupUi()
-    fireEvent.click(screen.getByRole('button', { name: /新建项目/ }))
+    openNewMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: '新建项目' }))
     // 此前这个按钮只弹一句「可先把材料上传到材料预处理归案」——等于告诉用户这里做不了。
     expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' })).toBeTruthy()
     // 新版把「AI 导入合同 / OA 案号」两个大区块收成输入框右侧两个图标按钮：
     // 它们只负责回填「项目名这一句话」，不再各占半屏。
     expect(screen.getByLabelText('从合同文件识别')).toBeTruthy()
     expect(screen.getByLabelText('从 OA 案号带出')).toBeTruthy()
+  })
+
+  it('「＋ 新建」菜单里的新建当事人：**就地**弹出建档弹窗（不跳页）', async () => {
+    setupUi()
+    openNewMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: '新建当事人' }))
+
+    // 弹窗按需加载当事人域（lazy），所以等它出现；标题与主按钮都在这一次里
+    expect(await screen.findByText('新建当事人', { selector: '[role="dialog"] *' })).toBeTruthy()
+    // 与项目编辑页同一个建档能力：证件识别三条入口之一（「选择图片」）必须在
+    expect(screen.getByLabelText('选择证件图片')).toBeTruthy()
+    // 阵营：顶部菜单进来时没有声明身份，表单里得给「我方 / 对方」开关
+    expect(screen.getByRole('button', { name: '对方' })).toBeTruthy()
+    // 没有离开当前页（弹窗是原地浮层）
+    expect(screen.queryByText('projects-page')).toBeNull()
   })
 })
 
@@ -176,6 +197,7 @@ describe('AppNavbar 手机端溢出菜单', () => {
       '预处理（菜单）',
       '项目（菜单）',
       '新建项目（菜单）',
+      '新建当事人（菜单）',
       '全局检索（菜单）',
       '设置（菜单）',
       '退出登录（菜单）',
@@ -213,6 +235,13 @@ describe('AppNavbar 手机端溢出菜单', () => {
     openMoreMenu()
     fireEvent.click(await screen.findByRole('menuitem', { name: '新建项目（菜单）' }))
     expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' })).toBeTruthy()
+  })
+
+  it('「新建当事人」打开同一个建档弹窗', async () => {
+    setupUi()
+    openMoreMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: '新建当事人（菜单）' }))
+    expect(await screen.findByText('新建当事人', { selector: '[role="dialog"] *' })).toBeTruthy()
   })
 
   it('「退出登录」走现有确认弹窗（不能点一下直接登出）', async () => {

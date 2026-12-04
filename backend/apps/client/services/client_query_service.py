@@ -10,6 +10,7 @@ if TYPE_CHECKING:
 
     from apps.client.models import Client
 
+    from .client_query_builder import PartyListSort
     from .query import ClientBatchQueryService, ClientGetQueryService, ClientListQueryService
 
 
@@ -71,6 +72,8 @@ class ClientQueryService:
         client_type: str | None = None,
         has_cases: bool = False,
         duplicates: bool = False,
+        # sort 白名单由 API 层 Literal 卡住（越界 422）；这里只透传
+        sort: PartyListSort | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
@@ -80,6 +83,7 @@ class ClientQueryService:
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
+            sort=sort,
             page=page,
             page_size=page_size,
         )

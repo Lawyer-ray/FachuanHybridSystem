@@ -10,7 +10,7 @@
  * 到这里的 `filter.keyword` 已经是「该发的值」，再防抖一次只会让首屏多等一截。
  */
 
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 
@@ -20,8 +20,14 @@ import { listParties } from '../api'
 import { EMPTY_FILTER, filterFromSearch, searchFromFilter } from '../domain'
 import type { PartyFacets, PartyListFilter, PartyListItem } from '../types'
 
-/** 本域 query key 工厂：键里带上整份筛选，任一条件变化即换缓存槽 */
-export const partyKeys = {
+/**
+ * 本域**列表**的 query key 工厂：键里带上整份筛选，任一条件变化即换缓存槽。
+ *
+ * 名字特意带 `List`：详情那一份在 `use-party-detail.ts` 里也叫 `partyKeys`
+ * （`detail` / `relations` / `history`），两个同名导出会让「我引的到底是哪一把」
+ * 只能靠 import 路径猜。两把都挂在 `['party', …]` 前缀下，按前缀失效时一起命中。
+ */
+export const partyListKeys = {
   list: (filter: PartyListFilter) => ['party', 'list', filter] as const,
 }
 
@@ -44,9 +50,6 @@ export interface PartyListState {
   error: string | null
   refetch: () => void
 }
-
-/** 与 `api.ts` 里 `toQuery` 的 page_size 同值；只在响应缺失时兜底，正常走后端回传 */
-const DEFAULT_PAGE_SIZE = 20
 
 export function usePartyList(): PartyListState {
   const [params, setParams] = useSearchParams()
@@ -74,7 +77,7 @@ export function usePartyList(): PartyListState {
   const clearFilters = useCallback(() => setFilter(EMPTY_FILTER), [setFilter])
 
   const query = useQuery({
-    queryKey: partyKeys.list(filter),
+    queryKey: partyListKeys.list(filter),
     queryFn: ({ signal }) => listParties(filter, signal),
     staleTime: 60_000,
     // 翻页时保留上一页：表体不塌成加载块，避免每次翻页整屏闪一下
@@ -82,7 +85,24 @@ export function usePartyList(): PartyListState {
   })
 
   const total = query.data?.total ?? 0
-  const pageSize = query.data?.page_size ?? DEFAULT_PAGE_SIZE
+  // 正常走后端回传的 page_size；响应还没到（首屏）时用 URL 里那份——地址栏的 `?size=`
+  // 已被 `filterFromSearch` 白名单过，比写死一个默认值更贴用户意图
+  const pageSize = query.data?.page_size ?? filter.pageSize
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+
+  /**
+   * 页码越界回夹：删档、改筛选、或直接把 `?page=99` 贴进来，都会让当前页落在最后一页
+   * 之外（表体空白、页码器显示「第 99 / 3 页」）。回夹只在**本轮响应真到了**之后做——
+   * 数据没到时 total 是 0，会把它误夹到第 1 页，把可分享的 `?page=3` 吃掉。
+   *
+   * 写回的仍是 URL（replace），下一次渲染 `filter.page === totalPages`，effect 自然收敛：
+   * 不存在「URL 改 → 回夹 → URL 再变」的循环。也正因为它就是一次 URL 写入，
+   * 留在这个唯一写 URL 的 hook 里，而不是页面层再补一个 effect。
+   */
+  useEffect(() => {
+    if (!query.data || filter.page <= totalPages) return
+    setPage(totalPages)
+  }, [filter.page, query.data, setPage, totalPages])
 
   return {
     filter,
@@ -91,7 +111,7 @@ export function usePartyList(): PartyListState {
     clearFilters,
     items: query.data?.items ?? [],
     total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    totalPages,
     facets: query.data?.facets ?? null,
     isLoading: query.isPending,
     isFetching: query.isFetching,

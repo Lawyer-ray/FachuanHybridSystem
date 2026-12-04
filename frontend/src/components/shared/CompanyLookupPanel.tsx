@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Building2, LoaderCircle } from 'lucide-react'
 
+import { clientDetail } from '@/app/paths'
 import { Button } from '@/components/ui/button'
 import { errMessage } from '@/lib/errors'
 
 import {
   ENTERPRISE_PROVIDERS,
-  prefillPartyCompany,
-  searchPartyCompanies,
+  prefillCompany,
+  searchCompanies,
   type ClientPrefill,
   type CompanyCandidate,
   type EnterpriseProvider,
-} from '../../api'
+} from '@/lib/enterprise-lookup'
 
 /**
  * 「查企业」面板：走后端 `enterprise_data`（企查查 / 天眼查 MCP，与 Django admin
@@ -25,8 +26,13 @@ import {
  * 企查查与天眼查收录范围不同（同一家的法人、地址可能不一致），所以给律师一个显式的
  * 数据源选择，**不混查、不合并**。默认企查查；选择会被记住（`savedProvider()`）。
  * 注：旧注释说「天眼查端点返回 404、待修」是误判，已于 2026-12-04 查清并纠正——
- * 详见 `frontend/src/features/workbench/api/client-enterprise.ts` 的
+ * 详见 `frontend/src/lib/enterprise-lookup.ts` 的
  * `DEFAULT_ENTERPRISE_PROVIDER` 注释与 `docs/harness/pitfalls.md` PIT-035。
+ *
+ * ═══ 为什么在 `components/shared/` ═══
+ * 两个入口都要它：项目编辑页 / 新建项目对话框的当事人检索（挂到项目），以及当事人库的
+ * 建档弹窗（把工商档案**填进表单**）。此前只有工作台这一处有，「新建当事人」在另一个
+ * 入口里就少了天眼查 / 企查查这一整块能力。措辞按 `context` 变，行为只有一份。
  *
  * 两个必须守住的规矩（与 admin 端一致）：
  * 1. **候选必须人工点选**：同名不同分公司极常见（「某某公司」vs「…第一分公司」），
@@ -34,6 +40,29 @@ import {
  * 2. **`existing_client` 不是错误**：命中的是同一信用代码，说明库里已经有这条档案，
  *    此时应当「直接挂到本项目」，再建一条只会多出一个假客户。
  */
+/** 两种入口的措辞：同一套行为，一个「挂到项目」、一个「填进建档表单」 */
+export type CompanyLookupContext = 'project' | 'library'
+
+const COPY: Record<
+  CompanyLookupContext,
+  { pick: string; pickExisting: string; existingNote: string; back: string }
+> = {
+  project: {
+    pick: '建档并添加',
+    pickExisting: '挂到本项目',
+    existingNote: '库里已有该法人，直接挂上',
+    back: '返回检索',
+  },
+  library: {
+    pick: '填入表单',
+    // 命中已有档案时库内入口渲染的是「打开已有档案」链接，这条值不会被渲染，
+    // 留着只是让两种入口的文案表同构，读起来知道「另一种入口在这里会做什么」
+    pickExisting: '挂到本项目',
+    existingNote: '库里已有该法人（信用代码唯一），别重复建档',
+    back: '收起查企业',
+  },
+}
+
 const PROVIDER_KEY = 'wb-enterprise-provider'
 
 function savedProvider(): EnterpriseProvider {
@@ -46,12 +75,21 @@ export function CompanyLookupPanel({
   disabled,
   onPick,
   onBack,
+  context = 'project',
 }: {
   keyword: string
   disabled?: boolean
   onPick: (input: { prefill: ClientPrefill; existingClientId: number | null; companyName: string }) => void
   onBack: () => void
+  /**
+   * 入口决定措辞与「库里已有」时的下一步：
+   * - `project`（默认）：挂到当前合同 / 项目名册上；
+   * - `library`：把工商档案填进建档表单；命中已有档案时只给「打开已有档案」，
+   *   不在弹窗里再建一条（`id_number` 唯一，重复建必 400）。
+   */
+  context?: CompanyLookupContext
 }) {
+  const copy = COPY[context]
   const [provider, setProvider] = useState<EnterpriseProvider>(savedProvider)
   const [phase, setPhase] = useState<'loading' | 'error' | 'list'>('loading')
   const [items, setItems] = useState<CompanyCandidate[]>([])
@@ -68,7 +106,7 @@ export function CompanyLookupPanel({
       setError('')
       setPicked(null)
       try {
-        const list = await searchPartyCompanies(keyword, provider)
+        const list = await searchCompanies(keyword, { provider })
         if (signal.cancelled) return
         setItems(list)
         setPhase('list')
@@ -93,7 +131,7 @@ export function CompanyLookupPanel({
     setBusyId(candidate.company_id)
     setError('')
     try {
-      const res = await prefillPartyCompany(candidate.company_id, provider)
+      const res = await prefillCompany(candidate.company_id, { provider })
       setPicked({ prefill: res.prefill, existing: res.existing_client ?? null })
     } catch (e) {
       setError(errMessage(e, '取企业资料没查成'))
@@ -124,7 +162,7 @@ export function CompanyLookupPanel({
         </select>
         <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">查企业 · {keyword}</span>
         <button type="button" className="flex-none text-[10.5px] underline underline-offset-2" onClick={onBack}>
-          返回检索
+          {copy.back}
         </button>
       </div>
 
@@ -213,26 +251,35 @@ export function CompanyLookupPanel({
           </div>
 
           {picked.existing && (
-            <p className="text-[11px] leading-[1.5] text-status-yellow">库里已有该法人，直接挂上</p>
+            <p className="text-[11px] leading-[1.5] text-status-yellow">{copy.existingNote}</p>
           )}
 
           <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 px-2 text-[12px]"
-              disabled={disabled}
-              onClick={() =>
-                onPick({
-                  prefill: picked.prefill,
-                  existingClientId: picked.existing?.id ?? null,
-                  companyName: picked.prefill.name,
-                })
-              }
-            >
-              {picked.existing ? '挂到本项目' : '建档并添加'}
-            </Button>
+            {picked.existing && context === 'library' ? (
+              // 库里已有同一信用代码的档案：这里只负责把人送到那份档案，不再建第二条
+              <Button asChild type="button" size="sm" variant="outline" className="h-7 px-2 text-[12px]">
+                <a href={clientDetail(picked.existing.id)} target="_blank" rel="noreferrer">
+                  打开已有档案
+                </a>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-[12px]"
+                disabled={disabled}
+                onClick={() =>
+                  onPick({
+                    prefill: picked.prefill,
+                    existingClientId: picked.existing?.id ?? null,
+                    companyName: picked.prefill.name,
+                  })
+                }
+              >
+                {picked.existing ? copy.pickExisting : copy.pick}
+              </Button>
+            )}
             <button
               type="button"
               className="text-[10.5px] underline underline-offset-2 text-muted-foreground"

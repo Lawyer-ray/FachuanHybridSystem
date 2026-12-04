@@ -7,6 +7,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { SHEET_HEADER_ACTION_BTN } from '@/components/shared/button-styles'
 import { safeHttpUrl } from '@/lib/url'
 import { useContractCases } from '../hooks/use-contract-cases'
 import type { WorkbenchDeal } from '../types'
@@ -60,7 +61,7 @@ export function DealSheet({ deal, open, onOpenChange, onOpenDetail }: DealSheetP
           <div className="flow-root">
             <button
               type="button"
-              className="-mt-1 float-right ml-3 mr-[30px] h-[30px] rounded-[9px] bg-foreground px-[13px] text-xs font-semibold text-background transition-opacity hover:opacity-85"
+              className={SHEET_HEADER_ACTION_BTN}
               onClick={() => (onOpenDetail && deal ? onOpenDetail(deal) : toast.info('详情页正在开发中'))}
             >
               详情 →

@@ -3,8 +3,6 @@ import { clientApi, contractsApi } from './client'
 import {
   createClient,
   ENTERPRISE_PROVIDERS,
-  prefillCompany,
-  searchCompanies,
   type ClientPrefill,
   type CompanyCandidate,
   type CompanyPrefillResult,
@@ -64,34 +62,6 @@ export async function addContractParty(
 /** 摘当事人（只解除关联，客户档案本身不动） */
 export async function removeContractParty(contractId: number, clientId: number): Promise<void> {
   await contractsApi.delete(`contracts/${contractId}/parties/${clientId}`)
-}
-
-/**
- * 企业信息查询（`/client/clients/enterprise/search`，后端接天眼查 / 企查查 MCP）。
- *
- * 为什么必须提供这条路：法人客户建档时后端**强制要法定代表人**
- * （`client_mutation_service`：法人客户必须填写法定代表人），光凭名字建不出来。
- * 查企业拿到统一社会信用代码 / 法人 / 地址后再建档，才是一个能用的客户档案。
- * 内部直通 Django admin 那个「企业信息预填」用的同一套服务。
- */
-export function searchPartyCompanies(
-  keyword: string,
-  provider: string,
-  signal?: AbortSignal,
-): Promise<CompanyCandidate[]> {
-  const kw = keyword.trim()
-  if (!kw) return Promise.resolve([])
-  // 一次只查一个数据源（`provider` 必传）：两家收录范围不同，混着查对不上档案
-  return searchCompanies(kw, { provider, signal })
-}
-
-/** 选中企业后的预填（含 `existing_client`：同信用代码已在库里就不重复建档） */
-export function prefillPartyCompany(
-  companyId: string,
-  provider: string,
-  signal?: AbortSignal,
-): Promise<CompanyPrefillResult> {
-  return prefillCompany(companyId, { provider, signal })
 }
 
 /**

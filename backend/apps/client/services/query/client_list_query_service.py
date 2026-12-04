@@ -6,7 +6,7 @@ from typing import Any
 from django.db.models import QuerySet
 
 from apps.client.models import Client
-from apps.client.services.client_query_builder import ClientQueryBuilder
+from apps.client.services.client_query_builder import ClientQueryBuilder, PartyListSort
 
 
 class ClientListQueryService:
@@ -35,6 +35,8 @@ class ClientListQueryService:
         client_type: str | None = None,
         has_cases: bool = False,
         duplicates: bool = False,
+        # sort 白名单由 API 层 Literal 卡住（越界 422）；本层只透传，解释权在 apply_party_list_order
+        sort: PartyListSort | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
@@ -44,6 +46,9 @@ class ClientListQueryService:
         case_count / identity_doc_status / duplicate_group（20 行 × 两个 EXISTS）。
         旧写法把注解和分页放同一条 SQL，`.count()` 被包成带 EXISTS 的子查询，
         497 条当事人实测 520ms —— 分母只是页头一行字。
+
+        排序（``sort``）作用在**补完派生列**的那条查询上：``case_desc`` 排的是 case_count，
+        只有注解之后才存在；排序与取页仍是同一条 SQL。
         """
         base = self.query_builder.build_party_base_queryset(
             keyword=keyword,
@@ -51,14 +56,16 @@ class ClientListQueryService:
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
-        ).order_by("-id")
+        )
         # 计数走不带派生列的查询；取页时才补派生列，且 LIMIT 先生效——
         # 两个 EXISTS 只对**这一页的 20 行**求值，而不是对全库。
         page = max(1, page)
         page_size = max(1, min(page_size, 100))
         total = base.count()
         offset = (page - 1) * page_size
-        display_qs = self.query_builder.annotate_party_fields(base).distinct()
+        display_qs = self.query_builder.apply_party_list_order(
+            self.query_builder.annotate_party_fields(base).distinct(), sort=sort
+        )
         items = list(display_qs[offset : offset + page_size])
         return {
             "items": items,

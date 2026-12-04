@@ -1,4 +1,5 @@
 import { createApiClient, UPLOAD_TIMEOUT_MS } from '@/lib/api'
+import { filenameFromDisposition } from '@/lib/download'
 import type { components } from '@/types/api-schema'
 import { API_BASE_URL, withAuthToken } from './download'
 
@@ -79,11 +80,12 @@ export async function convertDocument(mbid: string, file: File): Promise<Convert
   body.append('mbid', mbid)
   const res = await docConvertApi.post('convert', { body, timeout: DOC_CONVERT_TIMEOUT_MS })
   const blob = await res.blob()
-  const disposition = res.headers.get('content-disposition') || ''
-  const matched = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition)
-  const filename = matched?.[1]
-    ? decodeURIComponent(matched[1])
-    : `${file.name.replace(/\.[^.]+$/, '')}-要素式.docx`
+  // 文件名由后端按卷宗命名约定给（序号-要素式文书名（案名）V1_日期.docx），
+  // 头缺失时才回退「原名去后缀-要素式.docx」
+  const filename = filenameFromDisposition(
+    res.headers.get('content-disposition'),
+    `${file.name.replace(/\.[^.]+$/, '')}-要素式.docx`,
+  )
   return { blob, filename }
 }
 

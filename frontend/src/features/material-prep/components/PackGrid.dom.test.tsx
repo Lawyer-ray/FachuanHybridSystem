@@ -170,6 +170,15 @@ describe('PackGrid：grid 形态', () => {
     unmount()
   })
 
+  it('网格项与触发器都撑满行高（同行卡片等高靠这条链）', () => {
+    const { container, unmount } = renderGrid({ viewMode: 'grid', packs: [pack(1), pack(2)] })
+    const item = container.querySelector('[data-pack-idx]')!
+    // 网格项被 align-items:stretch 拉成行高，触发器（ContextMenuTrigger）再把这高度交给 PackCard；
+    // 断掉 h-full，卡片就只按自身内容高，矮的那张底栏会往上缩
+    expect(item.firstElementChild!.className).toContain('h-full')
+    unmount()
+  })
+
   it('悬停/操作按钮仍在卡内（不接 + 归案）', () => {
     const { unmount } = renderGrid({ viewMode: 'grid', packs: [pack(1, { segs: 2, named: 2 })] })
     const accept = screen.getByRole('button', { name: '归案' }) as HTMLButtonElement

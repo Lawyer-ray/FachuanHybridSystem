@@ -13,21 +13,22 @@
  *    切换数据源时，上一次慢查询晚回来**不许**覆盖新数据源的结果（否则律师点选的是天眼查
  *    的候选、取回的却是企查查的档案）。
  *
- * 只把两个 api 函数换成桩（`searchPartyCompanies` / `prefillPartyCompany`），
- * 数据源常量用真实的，免得测试替身自己编一套 provider 值。
+ * 只把两个 api 函数换成桩（`searchCompanies` / `prefillCompany`），数据源常量用真实的，
+ * 免得测试替身自己编一套 provider 值。实现已下沉到 `@/lib/enterprise-lookup`（当事人库的
+ * 建档弹窗与工作台共用一份），桩就打在那条边界上。
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const api = vi.hoisted(() => ({ searchPartyCompanies: vi.fn(), prefillPartyCompany: vi.fn() }))
+const api = vi.hoisted(() => ({ searchCompanies: vi.fn(), prefillCompany: vi.fn() }))
 
-vi.mock('../../api', async (importOriginal) => ({
+vi.mock('@/lib/enterprise-lookup', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  searchPartyCompanies: api.searchPartyCompanies,
-  prefillPartyCompany: api.prefillPartyCompany,
+  searchCompanies: api.searchCompanies,
+  prefillCompany: api.prefillCompany,
 }))
 
-import type { ClientPrefill, CompanyPrefillResult } from '../../api'
+import type { ClientPrefill, CompanyPrefillResult } from '@/lib/enterprise-lookup'
 import { CompanyLookupPanel } from './CompanyLookupPanel'
 
 const PREFILL: ClientPrefill = {
@@ -57,7 +58,7 @@ function renderPanel(over: { keyword?: string; disabled?: boolean } = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
-  api.searchPartyCompanies.mockResolvedValue([
+  api.searchCompanies.mockResolvedValue([
     {
       company_id: 'c1',
       company_name: '某乙贸易有限公司',
@@ -77,7 +78,7 @@ describe('CompanyLookupPanel 查询', () => {
     expect(screen.getByText(/查询中…/)).toBeTruthy()
     expect(await screen.findByText('某乙贸易有限公司')).toBeTruthy()
 
-    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'qichacha')
+    expect(api.searchCompanies).toHaveBeenCalledWith('某乙', { provider: 'qichacha' })
     expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('qichacha')
     expect(screen.getByText('查企业 · 某乙')).toBeTruthy()
   })
@@ -89,7 +90,7 @@ describe('CompanyLookupPanel 查询', () => {
     await screen.findByText('某乙贸易有限公司')
 
     expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('tianyancha')
-    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'tianyancha')
+    expect(api.searchCompanies).toHaveBeenCalledWith('某乙', { provider: 'tianyancha' })
   })
 
   it('localStorage 里是脏值：回落企查查（不把未知 provider 发给后端）', async () => {
@@ -99,7 +100,7 @@ describe('CompanyLookupPanel 查询', () => {
     await screen.findByText('某乙贸易有限公司')
 
     expect((screen.getByLabelText('企业数据源') as HTMLSelectElement).value).toBe('qichacha')
-    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'qichacha')
+    expect(api.searchCompanies).toHaveBeenCalledWith('某乙', { provider: 'qichacha' })
   })
 
   it('切换数据源：写回 localStorage，并按新数据源重查一次', async () => {
@@ -108,14 +109,15 @@ describe('CompanyLookupPanel 查询', () => {
 
     fireEvent.change(screen.getByLabelText('企业数据源'), { target: { value: 'tianyancha' } })
 
-    await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'tianyancha'))
+    await waitFor(() => expect(api.searchCompanies).toHaveBeenCalledWith('某乙', { provider: 'tianyancha' }))
     expect(localStorage.getItem('wb-enterprise-provider')).toBe('tianyancha')
   })
 
   it('切数据源时上一次慢查询晚回来，不许覆盖新数据源的结果', async () => {
     const pending: Record<string, (v: never[]) => void> = {}
-    api.searchPartyCompanies.mockImplementation(
-      (_kw: string, provider: string) => new Promise((resolve) => (pending[provider] = resolve)),
+    api.searchCompanies.mockImplementation(
+      (_kw: string, opts: { provider?: string }) =>
+        new Promise((resolve) => (pending[opts.provider ?? ''] = resolve)),
     )
     renderPanel()
 
@@ -156,9 +158,9 @@ describe('CompanyLookupPanel 查询', () => {
 
   it('旧数据源晚到的**失败**同样被丢掉（不能把已切走的源的报错贴在当前结果上）', async () => {
     const pending: Record<string, { resolve: (v: never[]) => void; reject: (e: Error) => void }> = {}
-    api.searchPartyCompanies.mockImplementation(
-      (_kw: string, provider: string) =>
-        new Promise((resolve, reject) => (pending[provider] = { resolve, reject })),
+    api.searchCompanies.mockImplementation(
+      (_kw: string, opts: { provider?: string }) =>
+        new Promise((resolve, reject) => (pending[opts.provider ?? ''] = { resolve, reject })),
     )
     renderPanel()
 
@@ -187,7 +189,7 @@ describe('CompanyLookupPanel 查询', () => {
   })
 
   it('候选行把法人 / 状态拼成一行；缺名称时说「（无名称）」；两者都没有就不出第二行', async () => {
-    api.searchPartyCompanies.mockResolvedValue([
+    api.searchCompanies.mockResolvedValue([
       {
         company_id: 'c1',
         company_name: '某乙贸易有限公司',
@@ -216,7 +218,7 @@ describe('CompanyLookupPanel 查询', () => {
   })
 
   it('只有状态没有法人 / 没有 company_id 的候选也能正常列出', async () => {
-    api.searchPartyCompanies.mockResolvedValue([
+    api.searchCompanies.mockResolvedValue([
       {
         company_id: '',
         company_name: '某乙第一分公司',
@@ -243,26 +245,26 @@ describe('CompanyLookupPanel 查询', () => {
 
       // 写回偏好会直接跳过：没有存储不等于不能切源
       fireEvent.change(screen.getByLabelText('企业数据源'), { target: { value: 'tianyancha' } })
-      await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某乙', 'tianyancha'))
+      await waitFor(() => expect(api.searchCompanies).toHaveBeenCalledWith('某乙', { provider: 'tianyancha' }))
     } finally {
       if (descriptor) Object.defineProperty(window, 'localStorage', descriptor)
     }
   })
 
   it('一条都没搜到：给出「换个短一点的关键词」而不是空白', async () => {
-    api.searchPartyCompanies.mockResolvedValue([])
+    api.searchCompanies.mockResolvedValue([])
     renderPanel()
 
     expect(await screen.findByText('没查到，换个短一点的关键词试试')).toBeTruthy()
   })
 
   it('接口失败：原样透出原因并可重试（重试成功后回到候选列表）', async () => {
-    api.searchPartyCompanies.mockRejectedValueOnce(new Error('企业数据源未配置'))
+    api.searchCompanies.mockRejectedValueOnce(new Error('企业数据源未配置'))
     renderPanel()
 
     expect(await screen.findByText('没查成：企业数据源未配置')).toBeTruthy()
 
-    api.searchPartyCompanies.mockResolvedValueOnce([
+    api.searchCompanies.mockResolvedValueOnce([
       {
         company_id: 'c1',
         company_name: '某乙贸易有限公司',
@@ -282,12 +284,12 @@ describe('CompanyLookupPanel 查询', () => {
 
 describe('CompanyLookupPanel 取企业资料', () => {
   it('库里已有同一法人：说清「直接挂上」，按钮是「挂到本项目」，不再建重复档案', async () => {
-    api.prefillPartyCompany.mockResolvedValue(prefillResult({ id: 12, name: '某乙贸易有限公司' }))
+    api.prefillCompany.mockResolvedValue(prefillResult({ id: 12, name: '某乙贸易有限公司' }))
     const { onPick } = renderPanel()
 
     fireEvent.click(await screen.findByText('某乙贸易有限公司'))
 
-    expect(api.prefillPartyCompany).toHaveBeenCalledWith('c1', 'qichacha')
+    expect(api.prefillCompany).toHaveBeenCalledWith('c1', { provider: 'qichacha' })
     expect(await screen.findByText('库里已有该法人，直接挂上')).toBeTruthy()
     expect(screen.getByText(/法人 周某某/)).toBeTruthy()
 
@@ -301,7 +303,7 @@ describe('CompanyLookupPanel 取企业资料', () => {
   })
 
   it('库里没有：按钮是「建档并添加」，existingClientId 传 null', async () => {
-    api.prefillPartyCompany.mockResolvedValue(prefillResult(null))
+    api.prefillCompany.mockResolvedValue(prefillResult(null))
     const { onPick } = renderPanel()
 
     fireEvent.click(await screen.findByText('某乙贸易有限公司'))
@@ -315,7 +317,7 @@ describe('CompanyLookupPanel 取企业资料', () => {
   })
 
   it('预填回来是空资料：明说「企业资料为空」，不亮一行空白', async () => {
-    api.prefillPartyCompany.mockResolvedValue({
+    api.prefillCompany.mockResolvedValue({
       provider: 'qichacha',
       prefill: { ...PREFILL, name: '某乙贸易有限公司', legal_representative: '', id_number: '', address: '' },
       existing_client: null,
@@ -328,7 +330,7 @@ describe('CompanyLookupPanel 取企业资料', () => {
   })
 
   it('取资料失败：原因显示在候选列表里，不出预填卡片，候选仍可点、再点一次能取回资料', async () => {
-    api.prefillPartyCompany.mockRejectedValue(new Error('企查查返回异常'))
+    api.prefillCompany.mockRejectedValue(new Error('企查查返回异常'))
     renderPanel()
 
     const row = () => screen.getByText('某乙贸易有限公司').closest('button') as HTMLButtonElement
@@ -343,18 +345,18 @@ describe('CompanyLookupPanel 取企业资料', () => {
     expect(screen.getByText('某乙贸易有限公司')).toBeTruthy()
     await waitFor(() => expect(row().disabled).toBe(false))
 
-    api.prefillPartyCompany.mockResolvedValueOnce(prefillResult(null))
+    api.prefillCompany.mockResolvedValueOnce(prefillResult(null))
     fireEvent.click(row())
 
     expect(await screen.findByRole('button', { name: '建档并添加' })).toBeTruthy()
     expect(screen.queryByText('没查成：企查查返回异常')).toBeNull()
-    expect(api.prefillPartyCompany).toHaveBeenCalledTimes(2)
+    expect(api.prefillCompany).toHaveBeenCalledTimes(2)
   })
 
   it('取资料期间其它候选不可点（避免连点两条，档案建到别人身上）', async () => {
     let resolve: (v: CompanyPrefillResult) => void = () => {}
-    api.prefillPartyCompany.mockReturnValue(new Promise((r) => (resolve = r)))
-    api.searchPartyCompanies.mockResolvedValue([
+    api.prefillCompany.mockReturnValue(new Promise((r) => (resolve = r)))
+    api.searchCompanies.mockResolvedValue([
       {
         company_id: 'c1',
         company_name: '某乙贸易有限公司',
@@ -392,7 +394,7 @@ describe('CompanyLookupPanel 取企业资料', () => {
   })
 
   it('「换一个」回到候选列表，「返回检索」把控制权交回搜索', async () => {
-    api.prefillPartyCompany.mockResolvedValue(prefillResult(null))
+    api.prefillCompany.mockResolvedValue(prefillResult(null))
     const { onBack } = renderPanel()
 
     fireEvent.click(await screen.findByText('某乙贸易有限公司'))

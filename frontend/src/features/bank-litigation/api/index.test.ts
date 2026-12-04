@@ -90,8 +90,11 @@ function respondWith(body: unknown, headers: Record<string, string> = {}) {
 }
 
 /** 二进制响应桩：可链 .blob() */
-function blobResponse(blob: Blob) {
-  const p = Promise.resolve({ blob: () => Promise.resolve(blob) })
+function blobResponse(blob: Blob, disposition = '') {
+  const p = Promise.resolve({
+    blob: () => Promise.resolve(blob),
+    headers: { get: (k: string) => (k.toLowerCase() === 'content-disposition' ? disposition : null) },
+  })
   return p
 }
 
@@ -231,7 +234,11 @@ describe('要素式转换', () => {
     api.post.mockReturnValueOnce(blobResponse(blob))
     const file = new File(['x'], '起诉状.docx')
 
-    await expect(convertToElemental(file, 'jrjkqsz')).resolves.toBe(blob)
+    await expect(convertToElemental(file, 'jrjkqsz')).resolves.toEqual({
+      blob,
+      // 头缺失时回退本地拼名，保证任何情况下都有可用的下载名
+      filename: '起诉状-要素式.docx',
+    })
 
     const [path, opts] = api.post.mock.calls[0]!
     expect(path).toBe('convert')
@@ -241,6 +248,21 @@ describe('要素式转换', () => {
     expect((opts.body as FormData).get('mbid')).toBe('jrjkqsz')
     expect(((opts.body as FormData).get('file') as File).name).toBe('起诉状.docx')
     expect(opts.timeout).toBe(120_000)
+  })
+
+  it('convertToElemental：用后端 Content-Disposition 的文件名（卷宗命名约定）', async () => {
+    const api = client('/api/v1/doc-convert')
+    const blob = new Blob(['docx'])
+    const name = '2-要素式起诉状（张某诉某公司买卖合同纠纷一案）V1_20261204.docx'
+    api.post.mockReturnValueOnce(
+      blobResponse(blob, `attachment; filename*=UTF-8''${encodeURIComponent(name)}`),
+    )
+
+    const res = await convertToElemental(new File(['x'], '1-传统起诉状（案名）V3_20261204.docx'), 'mmhtqsz')
+
+    expect(res.blob).toBe(blob)
+    // ⚠️ 不能自己拼「要素式-<原名>」：序号/案名/版本只有后端知道
+    expect(res.filename).toBe(name)
   })
 
   it('listConvertRecords：GET records', async () => {

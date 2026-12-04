@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { FileImage, LoaderCircle, Upload } from 'lucide-react'
+import { useEffect, useState } from 'react'
 
+import { IdentityDocScan } from '@/components/shared/IdentityDocScan'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -11,14 +11,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { errMessage } from '@/lib/errors'
+import type { PartyFromIdDoc } from '@/lib/identity-doc'
 
-import {
-  partyFromIdDoc,
-  recognizeIdentityDoc,
-  type IdentityRecognizeResult,
-  type PartyFromIdDoc,
-} from '../../api'
 import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
 import { guessClientType } from './party-client-type'
 
@@ -31,22 +25,6 @@ const TYPE_OPTIONS: ReadonlyArray<{ value: PartyClientType; label: string }> = [
   { value: 'non_legal_org', label: '非法人组织' },
 ]
 
-/** 识别结果里有没有能填进表单的值：`success` ≠ 「填得进去」（只剩到期日的证件也是 success） */
-function hasFillableField(result: IdentityRecognizeResult): boolean {
-  const m = partyFromIdDoc(result)
-  return Boolean(m.name || m.idNumber || m.legalRepresentative || m.phone || m.address)
-}
-
-const DOC_TYPE_LABEL: Record<string, string> = {
-  id_card: '身份证',
-  passport: '护照',
-  hk_macao_permit: '港澳通行证',
-  residence_permit: '居住证',
-  household_register: '户口本',
-  business_license: '营业执照',
-  legal_rep_id_card: '法定代表人身份证',
-}
-
 /**
  * 新增当事人：先选类型，再按类型给**对应的字段**（自然人不问法定代表人，法人必须填）。
  *
@@ -56,10 +34,12 @@ const DOC_TYPE_LABEL: Record<string, string> = {
  * | 法人 | 名称、统一社会信用代码、**法定代表人（后端强制）**、地址 |
  * | 非法人组织 | 名称、统一社会信用代码、负责人（可留空）、地址 |
  *
- * 主路径仍是「**粘贴一张证件照片**」：身份证 → 自然人 + 姓名/证件号/住址；
- * 营业执照 → 法人 + 名称/信用代码/法定代表人/地址。识别只做预填，字段可改，
- * 提交前以表单里看到的值为准。识别走 Django admin 的同一个端点
- * （`api/client-identity.ts`）。
+ * 主路径是「**粘贴一张证件照片**」——那块 UI 与当事人库的建档弹窗**共用**
+ * `components/shared/IdentityDocScan`（粘贴 / 拖入 / 选图三条入口、超时文案、掐掉在途请求
+ * 都在那一个文件里维护）。识别只做预填，字段可改，提交前以表单里看到的值为准。
+ *
+ * 本组件**不发建档请求**：`onSubmit` 由调用方接线（项目编辑页/新建项目对话框要顺手把
+ * 新人挂到项目名册上），所以这里只负责表单与本地校验。
  */
 export function NewPartyDialog({
   open,
@@ -94,14 +74,8 @@ export function NewPartyDialog({
   const [legalRep, setLegalRep] = useState('')
   const [legalRepId, setLegalRepId] = useState('')
   const [address, setAddress] = useState('')
+  /** 「识别中」由共用面板回报：在途时不许提交（否则证件还没读完就建了档） */
   const [recognizing, setRecognizing] = useState(false)
-  const [preview, setPreview] = useState<string | null>(null)
-  const previewUrlRef = useRef<string | null>(null)
-  /** 在途识别请求：换图 / 关窗要能把它掐掉（见 recognize 里的注释） */
-  const recognizeAbortRef = useRef<AbortController | null>(null)
-  const [recognized, setRecognized] = useState<IdentityRecognizeResult | null>(null)
-  const [error, setError] = useState('')
-  const fileRef = useRef<HTMLInputElement>(null)
 
   // 每次打开都以调用方给的名字为准（同一个人可能改完名字再来）
   useEffect(() => {
@@ -115,9 +89,6 @@ export function NewPartyDialog({
     setLegalRep('')
     setLegalRepId('')
     setAddress('')
-    setPreview(null)
-    setRecognized(null)
-    setError('')
     // 上一次识别可能还在飞（关窗时会被 abort）：重开时必须把「识别中」归零，
     // 否则 canSubmit 恒为 false，「建档并添加」永远灰着
     setRecognizing(false)
@@ -127,98 +98,16 @@ export function NewPartyDialog({
   const isLegal = clientType === 'legal'
   const canSubmit = name.trim() !== '' && !recognizing && !(isLegal && legalRep.trim() === '')
 
-  const recognize = useCallback(
-    async (file: File | Blob) => {
-      // 连贴两张 / 换图时作废上一张：否则先发的那次晚回来会覆盖后一张的结果
-      recognizeAbortRef.current?.abort()
-      const controller = new AbortController()
-      recognizeAbortRef.current = controller
-      setRecognizing(true)
-      setError('')
-      setRecognized(null)
-      try {
-        const result = await recognizeIdentityDoc(file, { signal: controller.signal })
-        setRecognized(result)
-        if (!result.success) {
-          setError(result.error || '这张图没认出来，可以手填，或换一张更清楚的')
-          return
-        }
-        const mapped: PartyFromIdDoc = partyFromIdDoc(result)
-        // 类型只在用户没手动选过时才跟着证件走（营业执照 → 法人，身份证 → 自然人）
-        if (mapped.clientType && !typeTouched) setClientType(mapped.clientType)
-        if (mapped.name) setName(mapped.name)
-        if (mapped.idNumber) setIdNumber(mapped.idNumber)
-        if (mapped.phone) setPhone(mapped.phone)
-        if (mapped.legalRepresentative) setLegalRep(mapped.legalRepresentative)
-        if (mapped.legalRepresentativeIdNumber) setLegalRepId(mapped.legalRepresentativeIdNumber)
-        if (mapped.address) setAddress(mapped.address)
-      } catch (e) {
-        // 自己掐掉的不算失败（换图 / 关窗），别在预览图下糊一行红字
-        if (controller.signal.aborted) return
-        setError(
-          errMessage(
-            e,
-            '证件识别没成功，可以手填',
-            // 云端 OCR 排队超时：说清楚「还能怎么办」，不要只说「请稍后重试」
-            '识别用时过长已中断：可以先手填，或换一张更清晰的照片再识别一次',
-          ),
-        )
-      } finally {
-        // 只认「最后一次请求」的收尾：早先那次的 finally 晚到会把新一轮的「识别中」关掉
-        if (recognizeAbortRef.current === controller) {
-          recognizeAbortRef.current = null
-          setRecognizing(false)
-        }
-      }
-    },
-    [typeTouched],
-  )
-
-  const takeFile = useCallback(
-    (file: File | Blob) => {
-      // 换图时把上一张的 object URL 释放掉（不释放会一直占着内存）
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
-      let url: string | null = null
-      try {
-        url = URL.createObjectURL(file)
-      } catch {
-        // jsdom / 老浏览器没有 createObjectURL：预览图不是必需品，留空即可
-      }
-      previewUrlRef.current = url
-      setPreview(url)
-      void recognize(file)
-    },
-    [recognize],
-  )
-
-  // 关弹窗时释放预览图
-  useEffect(
-    () => () => {
-      recognizeAbortRef.current?.abort()
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
-    },
-    [],
-  )
-
-  // 关弹窗时掐掉在途识别：后端那份识别要跑几十秒，用户已经放弃等待了就别再占着连接
-  useEffect(() => {
-    if (open) return
-    recognizeAbortRef.current?.abort()
-  }, [open])
-
-  // 弹窗打开时接住整页的粘贴事件：律师手上就是一张截图/照片，Ctrl+V 最省事
-  useEffect(() => {
-    if (!open) return
-    const onPaste = (e: ClipboardEvent) => {
-      const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))
-      const file = item?.getAsFile()
-      if (!file) return
-      e.preventDefault()
-      takeFile(file)
-    }
-    document.addEventListener('paste', onPaste)
-    return () => document.removeEventListener('paste', onPaste)
-  }, [open, takeFile])
+  /** 识别结果只做预填：手选过类型之后证件不许再改它（营业执照 → 法人只兜默认） */
+  function fillFromDoc(mapped: PartyFromIdDoc) {
+    if (mapped.clientType && !typeTouched) setClientType(mapped.clientType)
+    if (mapped.name) setName(mapped.name)
+    if (mapped.idNumber) setIdNumber(mapped.idNumber)
+    if (mapped.phone) setPhone(mapped.phone)
+    if (mapped.legalRepresentative) setLegalRep(mapped.legalRepresentative)
+    if (mapped.legalRepresentativeIdNumber) setLegalRepId(mapped.legalRepresentativeIdNumber)
+    if (mapped.address) setAddress(mapped.address)
+  }
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
@@ -277,73 +166,12 @@ export function NewPartyDialog({
           </div>
         </div>
 
-        <div
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault()
-            const file = e.dataTransfer.files?.[0]
-            if (file) takeFile(file)
-          }}
-          className="flex items-center gap-3 rounded-lg border border-dashed border-border bg-secondary/30 p-3"
-        >
-          {preview ? (
-            <img src={preview} alt="证件预览" className="size-16 flex-none rounded object-cover" />
-          ) : (
-            <span className="grid size-16 flex-none place-items-center rounded bg-secondary">
-              <FileImage className="size-6 text-muted-foreground" />
-            </span>
-          )}
-          <div className="min-w-0 flex-1">
-            {recognizing ? (
-              <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-                <LoaderCircle className="size-3.5 animate-spin" /> 识别中…（云端 OCR 通常 10–80 秒，别关弹窗）
-              </p>
-            ) : recognized?.success && !hasFillableField(recognized) ? (
-              // 认出了证件类型但没读出能填的字段：直说，否则人对着空表单以为功能坏了
-              <p className="text-[12px] text-status-red">
-                认出是{DOC_TYPE_LABEL[recognized.doc_type] ?? recognized.doc_type}，但没读出能填的字段。
-                换一张更清晰的，或直接手填。
-              </p>
-            ) : recognized?.success ? (
-              <p className="text-[12px] text-foreground">
-                已识别：{DOC_TYPE_LABEL[recognized.doc_type] ?? recognized.doc_type}
-                {recognized.confidence > 0 && (
-                  <span className="ml-1 text-muted-foreground">置信度 {Math.round(recognized.confidence * 100)}%</span>
-                )}
-              </p>
-            ) : (
-              <p className="text-[12px] text-muted-foreground">
-                {isNatural ? '按 Ctrl/⌘+V 粘贴身份证照片' : '按 Ctrl/⌘+V 粘贴营业执照照片'}
-              </p>
-            )}
-            {error && <p className="mt-1 text-[11px] leading-[1.5] text-status-red">{error}</p>}
-            <div className="mt-1.5 flex items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-7 gap-1 px-2 text-[12px]"
-                onClick={() => fileRef.current?.click()}
-              >
-                <Upload className="size-3" />
-                {preview ? '换一张' : '选择图片'}
-              </Button>
-              <span className="text-[10.5px] text-muted-foreground">或把图片拖进来</span>
-            </div>
-          </div>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*"
-            aria-label="选择证件图片"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              if (file) takeFile(file)
-              e.target.value = ''
-            }}
-          />
-        </div>
+        <IdentityDocScan
+          hint={isNatural ? '按 Ctrl/⌘+V 粘贴身份证照片' : '按 Ctrl/⌘+V 粘贴营业执照照片'}
+          listenPaste={open}
+          onRecognized={fillFromDoc}
+          onBusyChange={setRecognizing}
+        />
 
         <div className="grid grid-cols-2 gap-3">
           <label className="col-span-2 flex flex-col gap-1">

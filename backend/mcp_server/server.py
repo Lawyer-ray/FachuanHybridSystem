@@ -197,6 +197,8 @@ from mcp_server.tools import (
     get_case_party,
     get_cause,
     get_client,
+    get_client_co_parties,
+    get_client_history,
     get_client_import_session,
     get_client_related_items,
     get_company_personnel,
@@ -753,6 +755,8 @@ _t(unified_generate)
 # 客户
 _t(list_clients)
 _t(get_client)
+_t(get_client_co_parties)
+_t(get_client_history)
 _t(create_client)
 _t(parse_client_text)
 _t(update_client)

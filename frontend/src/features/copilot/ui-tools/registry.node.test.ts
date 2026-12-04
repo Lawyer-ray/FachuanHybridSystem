@@ -30,6 +30,9 @@ const INVALID_SAMPLES: Record<UiToolName, unknown> = {
   ui_material_prep_judge: { packId: 812, target: 'archived' }, // target 只能 done/filed
   ui_material_prep_delete_pack: { packId: '812' }, // packId 必须是整数（JSON 里 id 常见是字符串）
   ui_phase_design_apply: { stages: 'not-an-array' }, // 整棵树必须是数组
+  ui_party_open_create: { id: 7 }, // 不收参数（additionalProperties:false）
+  ui_party_open_preview: {}, // 缺必填 id
+  ui_party_open_share_link: { id: '12' }, // id 必须是整数
 }
 
 /** 每条 schema 至少一个合法样例（守卫不能把正常参数也拒了） */
@@ -42,6 +45,9 @@ const VALID_SAMPLES: Record<UiToolName, unknown> = {
   ui_phase_design_apply: {
     stages: [{ name: '尽职调查', acceptance: '《尽调报告》定稿', deliverables: ['《尽调报告》'] }],
   },
+  ui_party_open_create: {},
+  ui_party_open_preview: { id: 12 },
+  ui_party_open_share_link: { id: 12 },
 }
 
 describe('双端完备：清单与执行器是同一组名字', () => {

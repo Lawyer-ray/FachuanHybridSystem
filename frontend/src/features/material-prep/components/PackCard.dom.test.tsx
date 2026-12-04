@@ -119,6 +119,31 @@ describe('PackCard：事实链', () => {
   })
 })
 
+describe('PackCard：同行等高与底栏对齐', () => {
+  // jsdom 不做布局，量不到真实高度；这里钉住的是「等高」的实现契约：
+  // 卡片撑满网格行高（flex-col + h-full），「标题 + 事实链」段吃剩余高度，
+  // 进度条用 mt-auto 贴到底栏上方。改掉任何一条，同行卡片的进度条/按钮就会错位
+  // （修复前：事实链多一行的那张把底栏顶下去 20px）。
+  it('卡片是撑满行高的竖向 flex，进度条被 mt-auto 推到卡片底部', () => {
+    const { container, unmount } = renderCard()
+    const article = container.querySelector('article')!
+    expect(article.className).toContain('flex-col')
+    expect(article.className).toContain('h-full')
+
+    // 缩略图带不许被压扁（flex 容器里的固定 148px）
+    const band = container.querySelector('.h-\\[148px\\]')!
+    expect(band.className).toContain('flex-none')
+
+    // 中间段 flex-1 吃剩余高度；进度条外层 mt-auto + pt 保底间距
+    const body = article.querySelector('.flex-1.flex-col')!
+    expect(body).toBeTruthy()
+    const progressWrap = body.querySelector('.mt-auto')!
+    expect(progressWrap).toBeTruthy()
+    expect(progressWrap.className).toContain('pt-[11px]')
+    unmount()
+  })
+})
+
 describe('PackCard：纸堆缩略', () => {
   it('mats<=0 显示占位图标', () => {
     const { container, unmount } = renderCard({ pack: pack({ mats: 0 }) })

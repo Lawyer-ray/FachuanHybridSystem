@@ -76,11 +76,11 @@ export function DocConvertPanel({ caseId }: { caseId: number }) {
     setError(null)
     setDone(null)
     try {
-      const blob = await convertToElemental(file, mbid)
-      // 文件名：原文件名去扩展 + 「要素式」
-      const base = file.name.replace(/\.(docx?|pdf)$/i, '')
-      saveBlob(blob, `要素式-${base}.docx`)
-      setDone(`已生成并下载：要素式-${base}.docx（${fmtSize(blob.size)}）`)
+      const { blob, filename } = await convertToElemental(file, mbid)
+      // 文件名由后端按卷宗命名约定给（序号-要素式文书名（案名）V1_日期.docx），
+      // 前端不再自己拼：下载目录里要能一眼看出是哪份文书、哪个案子。
+      saveBlob(blob, filename)
+      setDone(`已生成并下载：${filename}（${fmtSize(blob.size)}）`)
     } catch (e) {
       setError(errMessage(e, '请求失败'))
     } finally {

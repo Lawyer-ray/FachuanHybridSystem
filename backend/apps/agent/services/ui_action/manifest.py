@@ -37,6 +37,12 @@ P0/P1 登记了 3 条 ``safe`` 动作，之后补了**第一条** ``confirm`` �
 **不是**批准凭据；CopilotKit 的坑正是把客户端那次确认当成授权）+ 服务端核实
 （``material_prep_absent``：声称删掉之后自己回库查一眼）。三件事缺一不可，也互不替代。
 
+当事人域的三条（``ui_party_open_create`` / ``ui_party_open_preview`` /
+``ui_party_open_share_link``）是第一批**只开界面**的页面动作：它们把律师送到已存在的入口
+（建档弹窗 / 速览抽屉 / 补料上传链接弹窗），不建档、不生成链接、不发消息，因此仍留在
+``safe``；也正因为「只是开个门」，它们最容易让模型把「弹窗开了」汇报成「已经做好了」，
+``describe`` 里逐条写了这句反例。
+
 ## 风险与策略（部署级 floor / deny）
 
 **``risk`` 是唯一真相，``ToolAnnotations`` 只是 UX 文案**：MCP spec 明说客户端的
@@ -240,6 +246,40 @@ _JUDGE_ARGS: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+#: ``ui_party_open_preview`` / ``ui_party_open_share_link`` 的参数：只要一个当事人 id。
+#:
+#: ``minimum: 1`` 是**写给人看的契约**，不是执行期守卫：后端 ``schema.py`` 与前端
+#: ``registry.validateArgs`` 都只认 ``type`` / ``enum`` / ``required`` /
+#: ``additionalProperties``（``mcp_server/tools/ui/register.py`` 反射 MCP inputSchema 时
+#: 也只取 type / enum / description），所以这个下界任何一端都不会拦。真正的「正整数」
+#: 守卫在页面执行器里（``features/party/ui-actions.ts`` 的 ``parsePartyId``，与
+#: ``material-prep/ui-actions.ts`` 的 ``typeof`` 收窄同一口径）。留在这里是因为「id 从 1
+#: 开始」属于契约本身——删掉它，下一个读清单的人会以为 ``0`` / 负数合法。
+_PARTY_ID_ARGS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "当事人 id（从当事人检索结果或页面状态里取，不要自己编）。",
+        },
+    },
+    "required": ["id"],
+    "additionalProperties": False,
+}
+
+#: ``ui_party_open_create`` 的参数：**没有参数**。
+#:
+#: 建档弹窗开的是空表单，没有「预填某个当事人」这回事——带一个 id 进来会被页面读成
+#: 「打开这个人」。``additionalProperties=False`` 让多余字段在双端都被拒，所以空参数
+#: 也必须显式声明成 ``{}`` 而不是省掉 ``args_schema``。
+_PARTY_OPEN_CREATE_ARGS: dict[str, Any] = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": False,
+}
+
 #: ``ui_material_prep_set_stage`` 的参数。枚举值来自前端的 ``PrepStage``
 #: （``features/material-prep/stages.ts``：收件箱 + 材料包三态），后端不另立一套词。
 _SET_STAGE_ARGS: dict[str, Any] = {
@@ -362,6 +402,73 @@ UI_ACTIONS: tuple[UiAction, ...] = (
         handler="phase_design_apply",
         route="/projects",
         undo="none",
+        idempotent=True,
+    ),
+    # ── 当事人域：只「打开一个已经存在的入口」 ───────────────────────────────────
+    # 三条都**不写库**（建档弹窗里的字段、链接的生成、消息的发送仍由律师点），所以按三档
+    # 定义（见 :data:`UiActionRisk`）它们就是 ``safe``，也 ``idempotent``（再开一次只是把
+    # 同一个弹窗再打开一次）。
+    #
+    # ``undo="toggle"``：这些动作改的是**弹窗的开合**，复位方式就是把它关掉——与
+    # ``ui_copilot_open`` 同一档语义（打开一个界面，律师能收回去）。写 ``nav`` 是假话
+    # （什么都没跳），写 ``none`` 也是假话（按 Esc 就回去了）：``undo`` 描述的是「能不能
+    # 退回动作前的界面状态」，不是「有没有写库」（后者看 ``side_effects``）。
+    #
+    # ``route="/clients"``（三条都写它，包括只在 360 页有效的分享链接）：
+    # ``registry.isUnderRoute`` 与 ``page-state.availableActionsForPath`` 都是**按段的
+    # 字面量前缀**匹配（``path === route || path.startsWith(route + "/")``），
+    # ``/clients/:id`` 这种占位段永远匹配不到 ``/clients/42``（于是动作永远不会出现在
+    # 那一页的 ``available_actions`` 里，每次调用还会被当成「不在目标页」去排队）；
+    # 更糟的是 ``runUiTool`` 把 ``spec.route`` 原样当队列键与跳转目标，占位段会被当成
+    # 真路径 navigate 出去。所以写段前缀 ``/clients``：它同时覆盖当事人库与当事人 360
+    # （``/clients/42`` 是它的子路径），也与 ``ROUTES.clients`` 逐字相等
+    # （``ui-tools/manifest-route.node.test.ts`` 的门禁口径）。
+    UiAction(
+        name="ui_party_open_create",
+        title="打开新建当事人",
+        describe=(
+            "在当事人库打开「新建当事人」建档弹窗（空表单，等律师自己填）。"
+            "只在律师明确说「新建 / 录入一个当事人」时用；不要用它代替建档接口，"
+            "弹窗开了不等于建好了——也不要对律师说「已建好」。"
+        ),
+        args_schema=_PARTY_OPEN_CREATE_ARGS,
+        risk="safe",
+        tier="direct",
+        handler="party_open_create",
+        route="/clients",
+        undo="toggle",
+        idempotent=True,
+    ),
+    UiAction(
+        name="ui_party_open_preview",
+        title="打开当事人速览",
+        describe=(
+            "按 id 打开某个当事人的右侧速览抽屉（档案卡 + 关联案件/文书，只读）。"
+            "律师在看当事人库或某个人的 360 页、想先扫一眼档案时用；id 从检索结果或"
+            "页面状态里取，不要猜。它只开抽屉，不改任何数据。"
+        ),
+        args_schema=_PARTY_ID_ARGS,
+        risk="safe",
+        tier="direct",
+        handler="party_open_preview",
+        route="/clients",
+        undo="toggle",
+        idempotent=True,
+    ),
+    UiAction(
+        name="ui_party_open_share_link",
+        title="打开补料上传链接",
+        describe=(
+            "在当事人 360 页打开「补料上传链接」弹窗；链接本身**不会**由你生成，"
+            "要律师自己点生成。只在律师要给某个当事人补料、且已经在那个人的 360 页"
+            "（/clients/<id>）时用；先认准人，id 从检索结果或页面状态取，不要猜。"
+        ),
+        args_schema=_PARTY_ID_ARGS,
+        risk="safe",
+        tier="direct",
+        handler="party_open_share_link",
+        route="/clients",
+        undo="toggle",
         idempotent=True,
     ),
 )

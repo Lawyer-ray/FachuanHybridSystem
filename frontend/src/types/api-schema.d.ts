@@ -900,6 +900,8 @@ export interface paths {
          *
          *     - side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，
          *       是库内总数。
+         *     - sort：updated_desc（默认，最近更新在前）/ updated_asc / case_desc（关联案件总数多的在前，
+         *       含已结案，与列表 case_count 列同口径）/ name_asc；未知值 422。
          */
         get: operations["apps_client_api_client_api_list_clients_paged"];
         put?: never;
@@ -993,6 +995,31 @@ export interface paths {
          *     不受当前用户的案件/合同访问范围影响——否则会出现「页面说能删、删时被拦」。
          */
         get: operations["apps_client_api_client_api_get_client_relations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/clients/{client_id}/co-parties": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Client Co Parties
+         * @description 对手方列表：这人跟谁打过官司（同项目里的对方当事人，按合作次数降序）。
+         *
+         *     口径：与该当事人出现在同一个合同里、身份为对方当事人（OPPOSING）的人，按人合并；
+         *     ``shared_contract_count`` 为共同合同数，``last_at`` 为最近一份合同的指定日期
+         *     （缺失回退创建日期）。与 ``/relations`` 同口径**不做权限过滤**——它回答的是
+         *     「这个人的关系网」，不是业务页检索。
+         */
+        get: operations["apps_client_api_client_api_get_client_co_parties"];
         put?: never;
         post?: never;
         delete?: never;
@@ -16749,7 +16776,9 @@ export interface components {
          *     与删除守卫共用 ``ClientRelationService.build_blockers``：deletable=false 时
          *     blockers 就是守卫会拦住删除的那些关联，不存在「页面说能删、删时被拦」。
          *     明细行用 dict 而非独立 Schema：这几个形状只此一处使用，且 OpenAPI 类名
-         *     全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。
+         *     全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。因此字段以
+         *     ``ClientRelationService`` 的输出为准——合同行除 id/name/case_type/status/role
+         *     外还回 ``manager_name``（主办律师姓名，没主办律师时为 null）。
          */
         PartyRelationsOut: {
             /** Cases */
@@ -16778,6 +16807,47 @@ export interface components {
             blockers: {
                 [key: string]: unknown;
             }[];
+        };
+        /**
+         * CoPartyListOut
+         * @description 对手方列表信封（``GET /client/clients/{id}/co-parties``）。
+         *
+         *     不分页：当事人 360 一屏展示全部对手方，故不设 ``total``（等于 ``len(items)``）。
+         */
+        CoPartyListOut: {
+            /** Items */
+            items: components["schemas"]["CoPartyOut"][];
+        };
+        /**
+         * CoPartyOut
+         * @description 对手方行（``GET /client/clients/{id}/co-parties``）。
+         *
+         *     ``id`` 是**对方当事人**（Client）的 id，不是合同 id。
+         *     ``shared_contract_count`` 是双方共同出现的合同数；``last_contract_*`` 与 ``last_at``
+         *     取其中最近的一份合同（``last_at`` = 合同 ``specified_date``，缺失回退 ``created_at`` 的本地日期）。
+         */
+        CoPartyOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Client Type */
+            client_type: string;
+            /** Client Type Label */
+            client_type_label: string;
+            /** Is Our Client */
+            is_our_client: boolean;
+            /** Shared Contract Count */
+            shared_contract_count: number;
+            /** Last Contract Id */
+            last_contract_id: number;
+            /** Last Contract Name */
+            last_contract_name: string;
+            /**
+             * Last At
+             * Format: date
+             */
+            last_at: string;
         };
         /**
          * ClientHistoryOut
@@ -35437,7 +35507,9 @@ export interface operations {
                 client_type?: ("natural" | "legal" | "non_legal_org") | null;
                 has_cases?: boolean;
                 duplicates?: boolean;
+                sort?: ("updated_desc" | "updated_asc" | "case_desc" | "name_asc") | null;
                 page?: number;
+                /** @description 每页条数（上限 100；<1 由服务层夹到 1） */
                 page_size?: number;
             };
             header?: never;
@@ -35595,6 +35667,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PartyRelationsOut"];
+                };
+            };
+        };
+    };
+    apps_client_api_client_api_get_client_co_parties: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoPartyListOut"];
                 };
             };
         };

@@ -20,6 +20,15 @@ export { PartyListPage } from './components/PartyListPage'
 export { PartyDetailPage } from './components/PartyDetailPage'
 
 /**
+ * 当事人建档弹窗（顶部「＋ 新建」菜单与当事人库列表页共用）。
+ *
+ * 消费方是 `components/shared/AppNavbar`，它走的是一次动态 `import('@/features/party')`
+ * （与 `app/preload.ts` 的当事人页预载同一个 `import()`）：壳层是首屏 chunk，静态引本域
+ * 会把两页模块图钉进首屏。**不要在 AppNavbar 里改成静态 import。**
+ */
+export { PartyCreateDialog } from './components/PartyCreateDialog'
+
+/**
  * 当事人在业务页里的唯一点击入口（项目编辑页当事人区、案件详情右栏）。
  * 名字带「当事人 360」的虚线链接样式，`id` 缺失时自己退化成纯文本。
  */

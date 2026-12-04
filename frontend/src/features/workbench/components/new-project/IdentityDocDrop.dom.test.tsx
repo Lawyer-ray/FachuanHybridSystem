@@ -16,7 +16,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ recognizeIdentityDoc: vi.fn() }))
 
-vi.mock('../../api', async (importOriginal) => ({
+// 识别实现已下沉到 `@/lib/identity-doc`（当事人库与工作台共用），mock 边界跟着它走：
+// 只把 `recognizeIdentityDoc` 换成桩，`partyFromIdDoc` 保持真实映射。
+vi.mock('@/lib/identity-doc', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   recognizeIdentityDoc: api.recognizeIdentityDoc,
 }))
