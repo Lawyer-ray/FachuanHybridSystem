@@ -162,6 +162,7 @@ export function buildDeals(
       partiesAll: c.contract_parties.map((p) => {
         const cd = p.client_detail
         return {
+          clientId: cd?.id ?? null,
           name: cd?.name || '',
           role: p.role_label || '',
           idno: cd?.id_number || '',

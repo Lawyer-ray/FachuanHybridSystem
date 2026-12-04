@@ -53,6 +53,8 @@ vi.mock('./preload', () => ({
   WorkbenchPageLazy: () => <div data-testid="workbench" />,
   SettingsPageLazy: () => null,
   ReviewWorkbenchPageLazy: () => null,
+  PartyListPageLazy: () => null,
+  PartyDetailPageLazy: () => null,
   BankLitigationPageLazy: () => null,
 }))
 

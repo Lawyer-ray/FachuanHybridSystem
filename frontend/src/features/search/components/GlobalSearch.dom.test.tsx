@@ -293,14 +293,16 @@ describe('GlobalSearch 键盘导航与选中', () => {
   })
 
   it('未建页类别回车：回调 onPickUnavailable（传类别展示名）并关闭面板', async () => {
-    runSearchMock.mockResolvedValue([makeHit('clients', 1, '王五委托人')])
+    // 当事人（clients）已有 `/parties/:id`，不再走「未建页」分支（见 ../categories），
+    // 所以这条口径改用还没建页的法院短信来锁——否则这个用例验的东西会悄悄消失
+    runSearchMock.mockResolvedValue([makeHit('court_sms', 1, '开庭通知短信')])
     setupUi(true)
-    fireEvent.change(input(), { target: { value: '王五' } })
-    await screen.findByText('王五委托人')
+    fireEvent.change(input(), { target: { value: '开庭' } })
+    await screen.findByText('开庭通知短信')
     expect(screen.getByText('未建页')).toBeTruthy()
 
     fireEvent.keyDown(input(), { key: 'Enter' })
-    expect(onPickUnavailable).toHaveBeenCalledWith('当事人')
+    expect(onPickUnavailable).toHaveBeenCalledWith('法院短信')
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(screen.queryByText('material-reader-page')).toBeNull()
   })

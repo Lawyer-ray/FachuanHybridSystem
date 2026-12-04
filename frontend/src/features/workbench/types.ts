@@ -283,6 +283,8 @@ export interface DealCase {
 
 /** 抽屉里的当事人行（含复制用全字段）。法人/自然人不入模型——名字本身已表达，不再展示 */
 export interface DealParty {
+  /** 当事人 360 的跳转目标（`client_detail.id`）：业务页 PartyLink 用它，缺 id 时退化为纯文本 */
+  clientId?: number | null
   name: string
   role: string
   idno: string
