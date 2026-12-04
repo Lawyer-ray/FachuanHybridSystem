@@ -138,6 +138,7 @@ class Command(BaseCommand):
         with transaction.atomic():
             binding_created = self._ensure_binding(contract, bound_root)
             material_created, material_kept = self._ensure_materials(contract, media_root)
+            scan_candidates = self._ensure_folder_scan_session(contract, bound_root)
 
         from apps.contracts.services.archive.checklist.checklist_query import get_checklist_with_status
 
@@ -150,9 +151,85 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f"归档终态已就绪：binding {'新增' if binding_created else '保留'}，"
-                f"材料新增 {material_created} / 保留 {material_kept}"
+                f"材料新增 {material_created} / 保留 {material_kept}，"
+                f"文件夹扫描候选 {scan_candidates} 条（点「开始扫描」直接复用，秒出）"
             )
         )
+
+    def _ensure_folder_scan_session(self, contract: Contract, bound_root: Path) -> int:
+        """预置一条「已完成 + 有候选」的文件夹扫描会话，让「开始扫描」在台上**秒出**。
+
+        为什么需要：`use-folder-scan.ts` 在演示栈上的复用判据是
+        `status == 'completed' && candidates.length > 0`。库里只有「完成但 0 候选」的会话时
+        （2026-12-04 实测就有这么一条），点下去会**真扫一遍**——几十秒，现场不可接受。
+
+        候选怎么来：扫绑定文件夹里**真实存在的文件**，归档项用**产品分类器**
+        （`classify_archive_material`）判，不在这里另写一套关键词表。这样清单上的
+        「建议归到哪一项」与真跑扫描得到的结论同源。
+        """
+        from datetime import datetime
+
+        from apps.contracts.models.folder_scan_session import ContractFolderScanSession, ContractFolderScanStatus
+        from apps.contracts.services.contract.integrations.archive_classifier import classify_archive_material
+
+        from ._demo_resolve import resolve_demo_lawyer
+
+        # 幂等：先把这家合同的历史会话清掉，只留本次这一条（否则「latest」可能命中旧的那条）
+        ContractFolderScanSession.objects.filter(contract=contract).delete()
+
+        files = sorted(p for p in bound_root.rglob("*") if p.is_file() and not p.name.startswith("."))[:24]
+        candidates: list[dict[str, Any]] = []
+        for path in files:
+            matched = classify_archive_material(
+                filename=path.name,
+                source_path=str(path),
+                archive_category="litigation",
+            )
+            candidates.append(
+                {
+                    "source_path": str(path),
+                    "filename": path.name,
+                    "file_size": path.stat().st_size,
+                    "modified_at": datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds"),
+                    "base_name": path.stem,
+                    "version_token": "",
+                    "extract_method": "demo-seed",
+                    "text_excerpt": "",
+                    "suggested_category": matched.get("category") or "archive_document",
+                    "confidence": float(matched.get("confidence") or 0.0),
+                    "reason": str(matched.get("reason") or ""),
+                    "selected": matched.get("category") != "skip",
+                    "archive_item_code": str(matched.get("archive_item_code") or ""),
+                    "archive_item_name": str(matched.get("archive_item_name") or ""),
+                    "is_docx": path.suffix.lower() == ".docx",
+                    "skip_reason": "" if matched.get("category") != "skip" else str(matched.get("reason") or "跳过"),
+                    "already_imported": False,
+                    "classified_by": "seed",
+                }
+            )
+
+        ContractFolderScanSession.objects.create(
+            contract=contract,
+            status=ContractFolderScanStatus.COMPLETED,
+            progress=100,
+            current_file="",
+            started_by=resolve_demo_lawyer(),
+            result_payload={
+                "summary": {
+                    "total_files": len(candidates),
+                    "deduped_files": len(candidates),
+                    "classified_files": sum(1 for c in candidates if c["archive_item_code"]),
+                    "skipped_voided": 0,
+                },
+                "candidates": candidates,
+                "archive_category": "litigation",
+                "archive_item_options": [],
+                "work_log_suggestions": [],
+                "case_info_extractions": [],
+                "ai_classify_result": {},
+            },
+        )
+        return len(candidates)
 
     def _generate_products(self, contract: Contract, media_root: Path) -> None:
         """现场重出归档产物（1-封面 / 2-登记表 / 3-目录 / 4-案卷材料 / 5-Final）。
