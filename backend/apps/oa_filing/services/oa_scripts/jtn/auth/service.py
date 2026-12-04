@@ -155,29 +155,32 @@ class JtnAuthService:  # pragma: no cover
     async def sso_login_publish_qr(
         self, on_qr: Any, refresh_event: Any = None, abort_event: Any = None
     ) -> list[dict[str, Any]]:
-        """无头 SSO 登录，并把**二维码截帧**通过 `on_qr(png_bytes, note)` 推给调用方。
+        """无头 SSO 登录，并把**二维码截帧**通过 `on_qr(png_bytes, note)` 推给界面。
 
-        与 `sso_login()` 的区别：浏览器不开窗口，二维码从页面里截出来交给界面渲染，
-        律师在网页上扫码即可（远程部署时后端的窗口根本看不见）。
+        ═══ 二维码是怎么来的（2026-12-04 逆向实测）═══
+        页面 JS 调 `GET /api/tpslogin/link?login_scene=feilian&next=…` 拿到
+        `data[0].login_url`，那个 URL 的 query 里带着 `qrscan_url`（企业微信
+        OAuth 地址）和 `token`；二维码就是把 `qrscan_url` 画成 canvas。
 
-        真实页面流程（按 2026-12-04 的实测截图）：先勾「我已阅读并同意」→ 点「一键登录」
-        → **往往在新标签页**打开企业微信扫码页。所以每一步都要：
-        点得动、点了有效果、截的是**最新那个标签页**。
+        这一步**没法搬到浏览器外**：同样的请求头 + 同样的 cookie 用 httpx 重放，
+        接口一律回 `data:null`（csrf-token / session / auth-node-index-web 全带上
+        也不行），只有页面自己的 XHR 能拿到。所以做法是——**不点按钮，直接读页面
+        自己那次请求的响应**，再把页面导到那个 `login_url`。
+
+        好处：省掉「一键登录 → 协议与告知说明 → 同意」这一串点击（那是之前失败的
+        主要来源：按钮没渲染出来就点了图标，于是同意框永远没人点）。实测出码从
+        13~18 秒降到 ~7 秒，而且不再依赖任何按钮文案。
         """
         from apps.core.services.browser import create_browser_async
 
         logger.info("SSO 登录（无头 + 二维码推流）: 打开 %s", _LOGIN_URL)
         async with create_browser_async("default", headless=True) as (page, context):
-            await page.goto(_LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
-            await asyncio.sleep(1.5)
-            await _agree_and_click_login(page, context)
-            qr_page = _latest_page(context, page)
-            await asyncio.sleep(1)
-            on_qr(*await _capture_qr(qr_page))
-            done_page = await _wait_scan_refreshing_qr(context, on_qr, refresh_event, abort_event)
-            await asyncio.sleep(2)
+            await _open_qr_page(page)
+            on_qr(*await _capture_qr(page))
+            await _wait_scan_refreshing_qr(page, context, on_qr, refresh_event, abort_event)
 
-            target = done_page or _latest_page(context, page)
+            await asyncio.sleep(2)
+            target = page
             await target.fill('input[name="userid"]', self._account)
             await target.fill('input[name="password"]', self._password)
             await asyncio.sleep(0.5)
@@ -405,34 +408,6 @@ async def _capture_qr(page: Any) -> tuple[bytes, str]:
     return await qr.screenshot(type="png"), "请用企业微信扫码登录"
 
 
-async def _wait_scan_refreshing_qr(context: Any, on_qr: Any, refresh_event: Any = None, abort_event: Any = None) -> Any:
-    """等扫码：轮询所有标签页，直到**主机名**变成 OA 的。
-
-    注意不能用 `"ims.jtn.com" in url` 这种子串判断：二维码页在 `access.jtn.com` 上，
-    但它的 query 里带着 `redirect_uri=...ims.jtn.com...`，一进来就会误判成「扫码完成」。
-    必须解析主机名。
-
-    二维码**不会自己过期**（2026-12-04 实测）：只有界面点「刷新二维码」时才重截，
-    绝不按时间自动换——那会让律师正对着扫的那张凭空消失。
-    """
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + SSO_SCAN_TIMEOUT_MS / 1000
-    while loop.time() < deadline:
-        for candidate in context.pages:
-            if _is_oa_host(candidate.url):
-                logger.info("SSO 登录: 扫码完成，已回到 OA（%s）", candidate.url)
-                return candidate
-        if abort_event is not None and abort_event.is_set():
-            raise RuntimeError("本次登录已被新的会话替换")
-        if refresh_event is not None and refresh_event.is_set():
-            refresh_event.clear()
-            pages = list(context.pages)
-            if pages:
-                on_qr(*(await _capture_qr(pages[-1])))
-        await asyncio.sleep(1)
-    raise TimeoutError("等待扫码超时（没有人扫码）")
-
-
 def _is_oa_host(url: str) -> bool:
     """URL 的主机名是不是 OA 本体（只看主机，避免被 query 里的 redirect_uri 骗到）。"""
     try:
@@ -440,6 +415,69 @@ def _is_oa_host(url: str) -> bool:
     except ValueError:
         return False
     return host == "ims.jtn.com" or host.endswith(".ims.jtn.com")
+
+
+async def _open_qr_page(page: Any) -> None:
+    """打开二维码页：读页面自己那次 `/api/tpslogin/link` 的响应，再跳到 `login_url`。
+
+    拿不到响应时才退回老的点击路径（一键登录 → 同意），保留作为兜底。
+    """
+    holder: dict[str, str] = {}
+
+    async def on_response(resp: Any) -> None:
+        if "/api/tpslogin/link" not in resp.url or holder.get("login_url"):
+            return
+        try:
+            payload = json.loads(await resp.text())
+        except (ValueError, TypeError):
+            return
+        data = payload.get("data") or []
+        if data and data[0].get("login_url"):
+            holder["login_url"] = data[0]["login_url"]
+
+    page.on("response", lambda resp: asyncio.create_task(on_response(resp)))
+    await page.goto(_LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
+
+    for _ in range(60):
+        if holder.get("login_url"):
+            break
+        await asyncio.sleep(0.3)
+
+    if holder.get("login_url"):
+        logger.info("SSO 登录: 已从页面 XHR 拿到二维码页地址，直接打开")
+        await page.goto(holder["login_url"], wait_until="domcontentloaded", timeout=60_000)
+        return
+
+    logger.warning("SSO 登录: 没截到 /api/tpslogin/link 的响应，退回点击流程")
+    await _agree_and_click_login(page, page.context)
+
+
+async def _wait_scan_refreshing_qr(
+    page: Any,
+    context: Any,
+    on_qr: Any,
+    refresh_event: Any = None,
+    abort_event: Any = None,
+) -> None:
+    """等扫码：每秒看一次主机名有没有回到 OA；手动刷新时重开二维码页。
+
+    二维码**不会自己过期**（实测）：只有界面点「刷新二维码」才换一张。
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SSO_SCAN_TIMEOUT_MS / 1000
+    while loop.time() < deadline:
+        for candidate in context.pages:
+            if _is_oa_host(candidate.url):
+                logger.info("SSO 登录: 扫码完成，已回到 OA（%s）", candidate.url)
+                return
+        if abort_event is not None and abort_event.is_set():
+            raise RuntimeError("本次登录已被新的会话替换")
+        if refresh_event is not None and refresh_event.is_set():
+            refresh_event.clear()
+            await _open_qr_page(page)
+            on_qr(*await _capture_qr(page))
+        await asyncio.sleep(1)
+    raise TimeoutError("等待扫码超时（没有人扫码）")
 
 
 async def _click_qr_icon(page: Any) -> None:
