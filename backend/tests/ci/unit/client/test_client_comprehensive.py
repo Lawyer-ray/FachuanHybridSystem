@@ -257,6 +257,8 @@ class TestClientMutationService:
         client = Client.objects.create(name="旧名称", client_type="natural")
         service = self._make_service()
         service.query_service.get_client.return_value = client
+        # update_client 保存后按标注列重取一次（PUT 响应与详情同形）
+        service.query_service.get_client_with_party_fields.return_value = client
         result = service.update_client(client_id=client.id, data={"name": "新名称"}, user=MagicMock())
         assert result.name == "新名称"
 

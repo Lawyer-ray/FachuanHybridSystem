@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from datetime import datetime
+from typing import Any, ClassVar, Literal
 
 from ninja import ModelSchema, Schema
 
@@ -21,15 +22,89 @@ class PartyListOut(Schema):
     is_our_client: bool = False
 
 
+class ClientListItemOut(Schema):
+    """当事人库列表行（GET /clients/paged）
+
+    刻意不含证件档案：case_count / contract_count / identity_doc_status /
+    duplicate_group 均来自查询侧 annotate，列表页不会因行数增长多打 SQL。
+    """
+
+    id: int
+    name: str
+    phone: str
+    client_type: str
+    is_our_client: bool
+    id_number: str | None = None
+    case_count: int
+    contract_count: int
+    identity_doc_status: Literal["complete", "expiring", "none"]
+    duplicate_group: str | None = None
+    archived_at: datetime | None = None
+    updated_at: datetime
+
+
+class ClientFacetsOut(Schema):
+    """当事人库筛选 chips 计数（与合同列表同口径：全库口径，只受 include_archived 影响）"""
+
+    total: int
+    ours: int
+    theirs: int
+    with_cases: int
+    duplicates: int
+
+
+class ClientPagedOut(Schema):
+    """当事人库分页信封（GET /clients/paged）"""
+
+    items: list[ClientListItemOut]
+    total: int
+    page: int
+    page_size: int
+    facets: ClientFacetsOut
+
+
+class PartyRelationsOut(Schema):
+    """当事人关联影响面（5 类业务关联 + 可删性）
+
+    与删除守卫共用 ``ClientRelationService.build_blockers``：deletable=false 时
+    blockers 就是守卫会拦住删除的那些关联，不存在「页面说能删、删时被拦」。
+    明细行用 dict 而非独立 Schema：这几个形状只此一处使用，且 OpenAPI 类名
+    全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。
+    """
+
+    cases: list[dict[str, Any]]
+    contracts: list[dict[str, Any]]
+    supplementary_agreements: list[dict[str, Any]]
+    gsxt_tasks: list[dict[str, Any]]
+    property_clues: list[dict[str, Any]]
+    deletable: bool
+    blockers: list[dict[str, Any]]
+
+
+class ClientHistoryOut(Schema):
+    """当事人变更历史（SimpleHistory 字段级 old→new）"""
+
+    items: list[dict[str, Any]]
+    total: int
+
+
 class ClientOut(ModelSchema, SchemaMixin):
     """客户输出 Schema
 
     证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，
     此前安全审计加的「前 3 后 4」打码已撤除）。
+
+    2026-12 当事人 360 上线时扩了 case_count / contract_count /
+    identity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，
+    旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，
+    未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。
     """
 
     client_type_label: str
     identity_docs: list[ClientIdentityDocOut]
+    identity_doc_status: Literal["complete", "expiring", "none"] = "none"
+    case_count: int = 0
+    contract_count: int = 0
 
     class Meta:
         model = Client
@@ -43,10 +118,20 @@ class ClientOut(ModelSchema, SchemaMixin):
             "id_number",
             "legal_representative",
             "legal_representative_id_number",
+            "archived_at",
+            "created_at",
+            "updated_at",
         ]
 
     @staticmethod
-    def resolve_client_type_label(obj: Client) -> str:
+    def resolve_client_type_label(obj: Any) -> str:
+        # API 侧先 from_orm(...).model_dump()，Ninja 再拿 dict 校验一次；dict 分支
+        # 直接回填已生成的 label，否则 _get_display 对 dict 取不到属性会退成 ""。
+        if isinstance(obj, dict):
+            label = obj.get("client_type_label")
+            if label:
+                return str(label)
+            return str(dict(Client.CLIENT_TYPE_CHOICES).get(obj.get("client_type", ""), ""))
         return SchemaMixin._get_display(obj, "client_type") or ""
 
     @staticmethod
@@ -62,7 +147,9 @@ class ClientOut(ModelSchema, SchemaMixin):
             ClientIdentityDocOut(
                 id=item.id,
                 doc_type=item.doc_type,
+                doc_type_label=SchemaMixin._get_display(item, "doc_type") or "",
                 file_path=item.file_path,
+                expiry_date=item.expiry_date,
                 uploaded_at=item.uploaded_at,
                 media_url=item.media_url,
             )

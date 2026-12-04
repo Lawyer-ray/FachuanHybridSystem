@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from ninja import Schema
@@ -13,7 +13,10 @@ class ClientIdentityDocOut(Schema):
 
     id: int
     doc_type: str
+    # 当事人 360 的证件清单直接展示类型中文名与到期日，省一次二次请求
+    doc_type_label: str = ""
     file_path: str | None = None
+    expiry_date: date | None = None
     uploaded_at: datetime
     media_url: str | None = None
 
