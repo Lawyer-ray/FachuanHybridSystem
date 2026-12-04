@@ -296,15 +296,20 @@ export const DEMO_PACE_FACTOR: Readonly<Record<DemoPace, number>> = {
 }
 
 /**
- * 当前档位。**演示栈固定「正常」，连 localStorage 都不看**（2026-12-03 由固定慢放改为正常）。
+ * 当前档位。**演示栈固定「快速」，连 localStorage 都不看**。
+ *
+ * 2026-12-03 由固定慢放改为「正常」，2026-12-04 再改为「快速」（×0.5）：整场只有 4:55，
+ * 法院短信五段、归档回放、回传核对这些 pacedMs 动画按 ×1 走会把时间吃掉；台上也没人会说
+ * "请慢一点"。**要调快慢只改这一行的返回值**（`'slow'` = ×2、`'normal'` = ×1、`'fast'` = ×0.5），
+ * 不要恢复三档按钮。
  *
  * 为什么不读存储：胶囊上那三档按钮已经删了（台上只留一颗 ▶），键值一旦被点过就永远留在
  * 那台机器的浏览器里，而屏幕上**没有任何地方能看出来**——固定值比"记得点回来的可调项"可靠。
- * 以后要调快慢，只改这一行的返回值（`'slow'` = 时长 ×2，`'fast'` = ×0.5），不要恢复三档按钮。
+ * 非演示栈（开发调试）仍按 localStorage，方便对着真产品页调动画。
  */
 export function getDemoPace(): DemoPace {
   if (typeof window === 'undefined') return 'normal'
-  if (isDemoStack()) return 'normal'
+  if (isDemoStack()) return 'fast'
   try {
     const raw = window.localStorage.getItem(DEMO_PACE_KEY)
     if (raw === 'slow' || raw === 'normal' || raw === 'fast') return raw
