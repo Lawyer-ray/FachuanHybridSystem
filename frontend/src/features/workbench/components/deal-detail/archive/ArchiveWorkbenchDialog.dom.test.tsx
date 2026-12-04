@@ -317,13 +317,13 @@ describe('演示回放：识别结果长在清单上（工作台只把两边接�
     fireEvent.click(screen.getByRole('button', { name: '跳过' }))
 
     expect(screen.getByText('扫描仪 · 12 页 / 已识别 12/12')).toBeTruthy()
-    // 第 1、3 页都归到第 4 项 → 一项两份材料
-    expect(await screen.findByText('委托代理合同（扫描件）.pdf')).toBeTruthy()
-    expect(screen.getByText('风险告知书（扫描件）.pdf')).toBeTruthy()
-    // 12 页里 2 页没归位 → 9 个落点项、10 份材料
-    expect(screen.getAllByText('扫描归位')).toHaveLength(10)
-    // 完成度按演出补进来（0/19 → 9/19），但**不写库**
-    expect(screen.getByText('9/19')).toBeTruthy()
+    // 只补空项：3 页新文书 → 3 行「扫描归位」，不会和已有正本重复成两行
+    expect(await screen.findByText('会见当事人谈话笔录（扫描件）.pdf')).toBeTruthy()
+    expect(screen.getByText('承办律师代理意见（扫描件）.pdf')).toBeTruthy()
+    expect(screen.getByText('集体讨论记录（扫描件）.pdf')).toBeTruthy()
+    expect(screen.getAllByText('扫描归位')).toHaveLength(3)
+    // 完成度按演出补进来（0/19 → 3/19），但**不写库**
+    expect(screen.getByText('3/19')).toBeTruthy()
     expect(api.uploadArchiveItem).not.toHaveBeenCalled()
     expect(api.generateArchiveFolder).not.toHaveBeenCalled()
   })
@@ -332,7 +332,7 @@ describe('演示回放：识别结果长在清单上（工作台只把两边接�
     const { rerender } = wrap(dialog({ scanReplay: true }))
     await screen.findByText('诉讼/仲裁')
     fireEvent.click(screen.getByRole('button', { name: '跳过' }))
-    expect(await screen.findByText('委托代理合同（扫描件）.pdf')).toBeTruthy()
+    expect(await screen.findByText('会见当事人谈话笔录（扫描件）.pdf')).toBeTruthy()
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     rerender(
@@ -348,7 +348,7 @@ describe('演示回放：识别结果长在清单上（工作台只把两边接�
       </QueryClientProvider>,
     )
 
-    await waitFor(() => expect(screen.queryByText('委托代理合同（扫描件）.pdf')).toBeNull())
+    await waitFor(() => expect(screen.queryByText('会见当事人谈话笔录（扫描件）.pdf')).toBeNull())
     expect(screen.getByText('0/19')).toBeTruthy()
   })
 })

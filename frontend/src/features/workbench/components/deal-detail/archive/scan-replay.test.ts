@@ -24,15 +24,17 @@ describe('scanFiledAt', () => {
     expect(EMPTY_SCAN_FILED.byItemNo.size).toBe(0)
   })
 
-  it('推到第 1 页只归位第 4 项（委托合同）', () => {
+  it('推到第 1 页只归位第 10 项（会见当事人谈话笔录）', () => {
     const { byItemNo } = scanFiledAt(1)
-    expect([...byItemNo.keys()]).toEqual([4])
-    expect(byItemNo.get(4)).toEqual(['委托代理合同（扫描件）.pdf'])
+    expect([...byItemNo.keys()]).toEqual([10])
+    expect(byItemNo.get(10)).toEqual(['会见当事人谈话笔录（扫描件）.pdf'])
   })
 
-  it('同一项被多页命中时文件按页序追加（第 4 项 = 委托合同 + 风险告知书）', () => {
+  it('每个空项只归一份（不再往已有正本的项里塞第二份）', () => {
     const { byItemNo } = scanFiledAt(3)
-    expect(byItemNo.get(4)).toEqual(['委托代理合同（扫描件）.pdf', '风险告知书（扫描件）.pdf'])
+    expect([...byItemNo.keys()]).toEqual([10, 13])
+    expect(byItemNo.get(10)).toEqual(['会见当事人谈话笔录（扫描件）.pdf'])
+    expect(byItemNo.get(13)).toEqual(['承办律师代理意见（扫描件）.pdf'])
   })
 
   it('重复页（第 7 页）与无文本页（第 9 页）不归位任何项', () => {
@@ -51,7 +53,7 @@ describe('scanFiledAt', () => {
     expect(new Set(byItemNo.keys())).toEqual(new Set(filed.map((page) => page.itemNo)))
     const files = [...byItemNo.values()].flat()
     expect(files).toHaveLength(filed.length)
-    expect(files).toContain(toScanFileName('办案质量监督卡'))
+    expect(files).toContain(toScanFileName('集体讨论记录'))
   })
 
   it('推到超出脚本长度也不抛错（重播时页号可能先到结尾再多一步）', () => {

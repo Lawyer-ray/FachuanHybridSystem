@@ -66,46 +66,43 @@ describe('DemoScanReplay：扫描导入演出', () => {
     expect(screen.queryByText(/脚本预置/)).toBeNull()
   })
 
-  it('逐页把归位结果交给上层：同一项多页会累积成多份材料', () => {
+  it('逐页把归位结果交给上层：只补空项，重复页/无文本页不归位', () => {
     const { onFiled, last } = spyFiled()
     render(<DemoScanReplay enabled onFiled={onFiled} />)
     const keys = () => [...(last()?.byItemNo.keys() ?? [])].sort((a, b) => a - b)
 
     expect(keys()).toEqual([])
 
-    advancePages(1) // 第 1 页：委托代理合同 → 第 4 项
-    expect(keys()).toEqual([4])
-    expect([...(last()?.byItemNo.get(4) ?? [])]).toEqual([toScanFileName('委托代理合同')])
+    advancePages(1) // 第 1 页：会见当事人谈话笔录 → 第 10 项
+    expect(keys()).toEqual([10])
+    expect([...(last()?.byItemNo.get(10) ?? [])]).toEqual([toScanFileName('会见当事人谈话笔录')])
 
-    advancePages(2) // 第 3 页：风险告知书 → 还是第 4 项（一项两份材料）
-    expect([...(last()?.byItemNo.get(4) ?? [])]).toEqual([
-      toScanFileName('委托代理合同'),
-      toScanFileName('风险告知书'),
-    ])
-    expect(keys()).toEqual([4, 5])
+    advancePages(2) // 第 3 页：承办律师代理意见 → 第 13 项（各归各的，不叠同名）
+    expect(keys()).toEqual([10, 13])
+    expect([...(last()?.byItemNo.get(13) ?? [])]).toEqual([toScanFileName('承办律师代理意见')])
 
-    advancePages(2) // 第 4 页 → 第 8 项；第 5 页 → 第 11 项
-    expect(keys()).toEqual([4, 5, 8, 11])
-    expect(last()?.byItemNo.get(11)).toEqual([toScanFileName('证据目录')])
+    advancePages(2) // 第 5 页：集体讨论记录 → 第 14 项
+    expect(keys()).toEqual([10, 13, 14])
+    expect(last()?.byItemNo.get(14)).toEqual([toScanFileName('集体讨论记录')])
 
-    // 第 7 页是重复件：只多第 6 项，重复页自己一项都不新增
+    // 第 6–7 页是重复件：一项都不新增（不再往已有正本的项里塞第二份）
     advancePages(2)
-    expect(keys()).toEqual([4, 5, 6, 8, 11])
-    // 第 9 页无文本层：只多第 9 项，那一页同样不归位
+    expect(keys()).toEqual([10, 13, 14])
+    // 第 8–9 页是无文本层：同样不归位
     advancePages(2)
-    expect(keys()).toEqual([4, 5, 6, 8, 9, 11])
+    expect(keys()).toEqual([10, 13, 14])
   })
 
-  it('推到终态：12/12，且 9 个落点项都有材料', () => {
+  it('推到终态：12/12，且 3 个落点项各一份（只补空项，不重复归位）', () => {
     const { onFiled, last } = spyFiled()
     render(<DemoScanReplay enabled onFiled={onFiled} />)
     advancePages(12)
 
     expect(screen.getByText('扫描仪 · 12 页 / 已识别 12/12')).toBeTruthy()
-    expect([...(last()?.byItemNo.keys() ?? [])].sort((a, b) => a - b)).toEqual([4, 5, 6, 8, 9, 11, 17, 18, 19])
-    // 第 4 项两份、其余各一份 = 10 份材料（12 页里两页没归位）
+    expect([...(last()?.byItemNo.keys() ?? [])].sort((a, b) => a - b)).toEqual([10, 13, 14])
+    // 12 页里只有 3 页是新文书（其余是重复件/无文本层），每项一份
     const total = [...(last()?.byItemNo.values() ?? [])].reduce((n, docs) => n + docs.length, 0)
-    expect(total).toBe(10)
+    expect(total).toBe(3)
   })
 
   it('暂停后不再推进，继续后接着走', () => {
@@ -127,7 +124,7 @@ describe('DemoScanReplay：扫描导入演出', () => {
     fireEvent.click(screen.getByRole('button', { name: '跳过' }))
 
     expect(screen.getByText('扫描仪 · 12 页 / 已识别 12/12')).toBeTruthy()
-    expect(last()?.byItemNo.size).toBe(9)
+    expect(last()?.byItemNo.size).toBe(3)
   })
 
   it('减少动效：直接铺满终态，且没有播放控件', () => {
