@@ -90,7 +90,7 @@ export const FIELD_LABEL: Record<string, string> = {
   legal_representative: '法定代表人',
   legal_representative_id_number: '法定代表人证件号',
   is_our_client: '阵营',
-  archived_at: '归档状态',
+  archived_at: '停用状态',
 }
 
 /**
