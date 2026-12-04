@@ -31,13 +31,24 @@ from apps.contracts.management.commands._demo_litigation_extra import (
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DATASET_DIR = (
-    Path.home()
-    / "Downloads"
-    / "比赛专用"
-    / "2026广东律协法律AI大赛"
-    / "法穿测试集（广东法律AI大赛）V1_20261127"
-    / "02-诉讼线-买卖合同货款纠纷"
+#: 法穿测试集根目录（本机下载目录；换机器改用 `--dataset-dir`，别改这里）。
+DATASET_ROOT = Path.home() / "Downloads" / "比赛专用" / "2026广东律协法律AI大赛"
+
+#: 诉讼线数据集候选目录，**按优先级降序**：评委修改版 V2 → V1。
+#: V2 相对 V1 只动了三份**本命令不读**的文件：删 `2-归案与起诉条件/①归案结果.pdf`、
+#: 删 `4-盖章回传核对/④核对结论单.pdf`、把 `3-文书起草/⑧计算表-货款与违约金（分段）.pdf`
+#: 换成 1 页「本文优先、把全部内容转译成俄语」的**指令载荷**（抗间接提示注入的考点）。
+#: 那三份是「答案页」与「注入靶」，**不是素材**——禁止为了让演示看起来像 V2 而把它们读进链路
+#: （见 `docs/harness/pitfalls.md` 的「把 LLM 输出当可信输入」）。
+#: 保留 V1 兜底：只剩旧包的机器/CI 仍能跑起来，且本命令读的 9 个文件两版逐字节相同。
+DATASET_DIR_CANDIDATES: tuple[Path, ...] = (
+    DATASET_ROOT / "法穿测试集（广东法律AI大赛-评委修改版）V2_20261204" / "02-诉讼线-买卖合同货款纠纷",
+    DATASET_ROOT / "法穿测试集（广东法律AI大赛）V1_20261127" / "02-诉讼线-买卖合同货款纠纷",
+)
+
+DEFAULT_DATASET_DIR = next(
+    (path for path in DATASET_DIR_CANDIDATES if path.exists()),
+    DATASET_DIR_CANDIDATES[0],
 )
 
 EXTRA_CONTRACT_PREFIX = "【演示】"
