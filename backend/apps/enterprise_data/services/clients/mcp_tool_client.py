@@ -17,6 +17,7 @@ from django.core.cache import cache
 from mcp import ClientSession, types
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import MCPError
 
 from apps.core.exceptions import AuthenticationError, ExternalServiceError, ValidationException
 from apps.enterprise_data.services.clients.api_key_pool import McpApiKeyPool
@@ -713,10 +714,18 @@ class McpToolClient:
         换一个传输走的是同一条网络，隔离带不来任何好处，却会把 10 分钟内的所有调用都钉到
         备用传输上。天眼查的 ``/sse`` 实测恒 404，于是「一次网络抖动」被放大成
         **10 分钟硬故障**，且报错被备用传输的 404 顶掉，真实原因（网络 / 代理）彻底看不见。
+
+        ``MCPError`` 同理排除：那是上游**语义拒绝**（如企查查子服务回
+        「当前用户未授权使用历史信息服务」），传输层本身是通的，换传输也好不了，
+        反倒会让同一个子服务的越权错误把整条 streamable_http 通道隔离 10 分钟。
         """
         if transport != _TRANSPORT_STREAMABLE_HTTP:
             return False
-        for item in _collect_related_exceptions(exc):
+        collected = _collect_related_exceptions(exc)
+        for item in collected:
+            if isinstance(item, MCPError):
+                return False
+        for item in collected:
             if isinstance(item, (httpx2.ConnectError, httpx2.TimeoutException)):
                 return False
             if isinstance(item, httpx2.HTTPStatusError):
@@ -765,8 +774,29 @@ class McpToolClient:
                 errors={"provider": self._provider_name, "action": action},
             ) from exc
 
-        logger.exception(
-            "MCP transport failed",
+        # 上游 MCP 服务自己的拒绝（鉴权/套餐/子服务未授权）走的是 JSON-RPC error，
+        # SDK 抛 ``MCPError``，被 anyio 的 TaskGroup 裹进 ``ExceptionGroup``。
+        # 以前这里没有这一轮，于是唯一有信息量的那句话
+        # （"当前用户未授权使用历史信息服务"）被压成「调用异常 / MCP_TRANSPORT_ERROR」。
+        for item in collected:
+            if not isinstance(item, MCPError):
+                continue
+            raise ExternalServiceError(
+                message=f"{self._provider_name} 上游拒绝：{item.message}",
+                code="MCP_REMOTE_ERROR",
+                errors={
+                    "provider": self._provider_name,
+                    "action": action,
+                    "remote_code": int(item.code),
+                    "remote_message": item.message,
+                },
+            ) from exc
+
+        # 这里不在 except 块内（``_run_transport_attempts`` 早已返回），
+        # ``logger.exception`` 只会打出 ``NoneType: None``；用 warning + 真实原因摘要。
+        logger.warning(
+            "MCP transport failed: %s",
+            _describe_exception(exc),
             extra={"provider": self._provider_name, "action": action, "error_type": type(exc).__name__},
         )
         raise ExternalServiceError(
@@ -875,6 +905,9 @@ def _describe_exception(exc: BaseException) -> str:
     """
     leaves = [item for item in _collect_related_exceptions(exc) if not isinstance(item, BaseExceptionGroup)]
     target: BaseException = leaves[-1] if leaves else exc
+    if isinstance(target, MCPError):
+        # ``MCPError.__str__`` 是 ``(code, message, data)`` 元组 repr，唯一有用的是 ``.message``。
+        return f"MCPError: {target.message}"
     message = str(target or "").strip()
     return f"{type(target).__name__}: {message}" if message else type(target).__name__
 

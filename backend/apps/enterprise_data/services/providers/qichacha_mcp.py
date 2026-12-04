@@ -15,14 +15,27 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
-from apps.core.exceptions import ExternalServiceError, ValidationException
+from apps.core.exceptions import AuthenticationError, ExternalServiceError, ValidationException
 from apps.enterprise_data.services.clients import McpToolClient
+from apps.enterprise_data.services.clients.mcp_tool_client import _describe_exception
 from apps.enterprise_data.services.providers.adapters import QichachaResponseAdapter
 from apps.enterprise_data.services.types import ProviderConfig, ProviderResponse
 
 logger = logging.getLogger(__name__)
+
+_ToolsT = TypeVar("_ToolsT")
+
+#: 子服务工具面探测只容许这几种失败被跳过：``McpToolClient`` 自己的规范化异常
+#: （网络 / HTTP / 超时 / 上游拒绝 / 鉴权 / 工具错误）+ anyio TaskGroup 包出来的组。
+_PROBE_FAILURES: tuple[type[BaseException], ...] = (
+    ExternalServiceError,
+    AuthenticationError,
+    ValidationException,
+    ExceptionGroup,
+)
 
 # 每个 MCP Server 的路径后缀
 _SERVER_PATHS: dict[str, str] = {
@@ -78,6 +91,11 @@ class QichachaMcpProvider:
     def __init__(self, *, config: ProviderConfig) -> None:
         self.transport = config.transport
         self._adapter = QichachaResponseAdapter()
+        # 最近一次工具面探测里失败的子服务（"server_key: 原因"）。空 = 全部正常。
+        # 为什么保留它：``list_tools`` 现在对部分失败降级（一个子服务未授权不清空整份列表），
+        # 但**降级不等于正常**——上层（provider 描述 / admin 下拉）必须能看到「部分不可用」，
+        # 否则就是 §0.2-1「假成功」：工具面少了 1/6 而界面一片绿。
+        self._tool_probe_warnings: tuple[str, ...] = ()
 
         # 为每个 Server 创建独立的 McpToolClient
         self._clients: dict[str, McpToolClient] = {}
@@ -113,17 +131,77 @@ class QichachaMcpProvider:
     def supported_capabilities(cls) -> list[str]:
         return list(_CAPABILITY_ROUTING.keys())
 
+    @property
+    def last_tool_probe_warnings(self) -> tuple[str, ...]:
+        """最近一次 ``list_tools`` / ``describe_tools`` 被跳过的子服务；全好时为空元组。"""
+        return self._tool_probe_warnings
+
     def list_tools(self) -> list[str]:
-        all_tools: list[str] = []
-        for client in self._clients.values():
-            all_tools.extend(client.list_tools())
-        return all_tools
+        return self._collect_tools_across_servers(action="list_tools", collect=lambda client: client.list_tools())
 
     def describe_tools(self) -> list[dict[str, Any]]:
-        all_descriptions: list[dict[str, Any]] = []
-        for client in self._clients.values():
-            all_descriptions.extend(client.describe_tools())
-        return all_descriptions
+        return self._collect_tools_across_servers(
+            action="describe_tools", collect=lambda client: client.describe_tools()
+        )
+
+    def _collect_tools_across_servers(
+        self, *, action: str, collect: Callable[[McpToolClient], list[_ToolsT]]
+    ) -> list[_ToolsT]:
+        """逐 Server 汇聚工具面，单个 Server 失败只跳过它、不拖垮整份列表。
+
+        2026-12-04 真实事故：``qichacha_history`` 子服务回 MCP 错误
+        「当前用户未授权使用历史信息服务」，异常从本方法原样冒出 →
+        ``EnterpriseDataService._resolve_provider_tools`` 记 ``List provider tools failed`` 并把
+        工具列表降级成 ``[]``。于是「一个子服务没授权」被显示成「企查查没有任何能力」，
+        而 search / prefill 走 ``qichacha_company`` 其实一直是好的。
+
+        现在的口径：**一个 Server 活着就返回它的工具面**，失败原因汇总成一条 warning。
+        """
+        collected: list[_ToolsT] = []
+        failures: dict[str, str] = {}
+        first_error: Exception | None = None
+        for server_key, client in self._clients.items():
+            try:
+                collected.extend(collect(client))
+            except _PROBE_FAILURES as exc:
+                # 探测工具面是旁路调用：单个 Server 失败只跳过它。
+                # 不写宽 ``except Exception``：``McpToolClient`` 已把失败规范化成下面这几类，
+                # 意料之外的异常应当冒出来（仓库的 forbid-new-broad-except 棘轮也不许上调）。
+                failures[server_key] = _describe_exception(exc)
+                if first_error is None:
+                    first_error = exc
+
+        # 先落「谁坏了」：部分降级的调用方（provider 描述 / admin 下拉）靠它把
+        # 「少了一个子服务」摆到台面上，而不是静默返回一份看起来完整的列表。
+        self._tool_probe_warnings = tuple(f"{key}: {reason}" for key, reason in sorted(failures.items()))
+
+        if not failures:
+            return collected
+
+        # 全 Server 失败 ⇒ provider 事实上整体不可用（网络 / 代理 / API Key / 服务端全挂）。
+        # 这里必须原样抛出，**不能**跟上面对称地降级：返回 ``[]`` 会让「整条链路挂了」
+        # 长得和「这个 provider 本来就没有工具」一模一样，registry / API 层的失败提示全部失效。
+        # 只要还有一个 Server 活着，工具面就仍有真实价值，才值得降级。
+        if first_error is not None and len(failures) == len(self._clients):
+            raise first_error
+
+        succeeded_count = len(self._clients) - len(failures)
+        logger.warning(
+            "企查查 MCP 工具面部分 Server 失败（已跳过）: action=%s succeeded=%d/%d failed=%s detail=%s",
+            action,
+            succeeded_count,
+            len(self._clients),
+            sorted(failures),
+            failures,
+            extra={
+                "provider": self.name,
+                "action": action,
+                "failed_servers": sorted(failures),
+                "succeeded_count": succeeded_count,
+                "total_count": len(self._clients),
+            },
+        )
+        return collected
 
     def execute_tool(self, *, tool_name: str, arguments: dict[str, Any]) -> ProviderResponse:
         normalized_tool = str(tool_name or "").strip()
