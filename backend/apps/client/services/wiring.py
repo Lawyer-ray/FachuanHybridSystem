@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from apps.client.adapters import (
     ConflictCheckAdapter,
+    CoPartyAdapter,
     CredentialAdapter,
     FileUploadAdapter,
     FileValidatorAdapter,
@@ -15,6 +16,7 @@ from apps.client.adapters import (
 )
 from apps.client.ports import (
     ConflictCheckPort,
+    CoPartyPort,
     CredentialPort,
     FileUploadPort,
     FileValidatorPort,
@@ -68,3 +70,8 @@ def get_conflict_check_port() -> ConflictCheckPort:
 def get_related_items_port() -> RelatedItemsPort:
     """获取关联案件/合同查询端口。"""
     return RelatedItemsAdapter()
+
+
+def get_co_party_port() -> CoPartyPort:
+    """获取当事人对手方（同合同 OPPOSING 当事人）查询端口。"""
+    return CoPartyAdapter()

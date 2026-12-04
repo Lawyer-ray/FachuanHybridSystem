@@ -1,20 +1,25 @@
 /**
  * 当事人 360：左档案卡（读 / 改）+ 右关联面（项目 / 子项目 / 证件 / 线索 / 历史）。
  *
- * 页面本身不做抽屉：URL `/clients/:id` 就是「这个人的全景」，可以从 ⌘K、业务页
- * 的 PartyLink、聊天里直接外链。把同一份内容再塞进右侧抽屉，会出现「页面里再开
- * 一层页面」的迷路感，且左卡与右栏在抽屉的 520px 里根本并排不下。
+ * ═══ 与「速览抽屉」的分工（2026-12 调整）═══
+ * 页面仍是唯一的「全景」：URL `/clients/:id` 可以从 ⌘K、业务页的 PartyLink、聊天里
+ * 直接外链，改档 / 利冲 / 删除 / 五类关联都在这里。
+ * 列表页另有一个**右侧速览抽屉**（`PartyPreviewSheet`）：它复用本页的档案卡与关联四栏，
+ * 但**上下堆叠**而不是并排、且只做「看一眼 + 就地改档」，不放利冲与删除（那两项要
+ * 二次确认与阻塞项清单，不该出现在随手点开的一层浮层里）。
+ * 所以「页面里再开一层页面」的担心不成立：抽屉是列表的**原地预览**，不是第二份 360。
  *
  * 数据在 `hooks/use-party-detail`，利冲预查在 `use-party-conflict`；本文件只负责
  * 布局、动作编排与两种破坏性操作（删除 / 归档）的二次确认。
  */
 
-import { useCallback, useState, type ReactNode } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { clientList } from '@/app/paths'
+import { clientDetail, clientList, ROUTES } from '@/app/paths'
+import { useUiPageState, useUiPendingAction } from '@/features/copilot/ui-tools/contract'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { DetailDrawer } from '@/components/shared/DetailDrawer'
@@ -28,6 +33,8 @@ import { usePartyDetail } from '../hooks/use-party-detail'
 import type { PartyRelations, PartyWriteInput } from '../types'
 import { PartyArchiveCard } from './PartyArchiveCard'
 import { PartyOaLoginPanel } from './PartyOaLoginPanel'
+import { PartyUploadLinkDialog } from './party-share/PartyUploadLinkDialog'
+import { PARTY_UI_ACTION_EVENT, partyActionFromRequest, type PartyUiActionDetail } from '../ui-actions'
 import { PartyRelationsTabs } from './PartyRelationsTabs'
 import { CONFLICT_VERDICT, usePartyConflict, type PartyConflictResult } from './use-party-conflict'
 
@@ -35,9 +42,12 @@ export function PartyDetailPage() {
   const { valid, party, relations, isLoading, error, refetch, update, remove } = usePartyDetail()
   const [editing, setEditing] = useState(false)
   const [conflictOpen, setConflictOpen] = useState(false)
+  /** 给这位当事人发「补料上传链接」（后端 upload-link 只认 client_name，见 api.ts 注释） */
+  const [shareOpen, setShareOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const { loading: conflictLoading, result: conflictResult, check: checkConflict } = usePartyConflict()
   const navigate = useNavigate()
+  const location = useLocation()
 
   const saveParty = useCallback(async (patch: Partial<PartyWriteInput>) => {
     try {
@@ -65,6 +75,52 @@ export function PartyDetailPage() {
       toast.error(errMessage(e, '删除失败'))
     }
   }, [remove, navigate])
+
+  /**
+   * BOT 页面动作：本页只认「打开发链接」。动作共用 `/clients` 前缀，列表页那两条也会
+   * 落到这里——忽略即可。id 指的不是当前这位时先跳过去，再让新页面自己处理。
+   */
+  const handlePartyAction = useCallback(
+    (detail: PartyUiActionDetail | undefined) => {
+      if (!detail || detail.action !== 'open-share-link') return
+      const target = typeof detail.id === 'number' ? detail.id : null
+      if (target != null && party && target !== party.id) {
+        void navigate(clientDetail(target))
+        return
+      }
+      setShareOpen(true)
+    },
+    [navigate, party],
+  )
+
+  useEffect(() => {
+    const onEvent = (e: Event) =>
+      handlePartyAction((e as CustomEvent<PartyUiActionDetail | undefined>).detail)
+    window.addEventListener(PARTY_UI_ACTION_EVENT, onEvent)
+    return () => window.removeEventListener(PARTY_UI_ACTION_EVENT, onEvent)
+  }, [handlePartyAction])
+
+  useUiPendingAction(ROUTES.clients, (request) => {
+    const detail = partyActionFromRequest(request)
+    if (detail) handlePartyAction(detail)
+  })
+
+  // 让 copilot 读到「在谁的全景上」：只放判断下一步要用的字段
+  useUiPageState('party-detail', {
+    page: 'party-detail',
+    route: location.pathname + location.search,
+    partyId: party?.id ?? null,
+    name: party?.name ?? null,
+    side: party ? (party.is_our_client ? 'ours' : 'theirs') : null,
+    clientType: party?.client_type ?? null,
+    docsCount: party?.identity_docs.length ?? 0,
+    contractCount: relations?.contracts.length ?? 0,
+    caseCount: relations?.cases.length ?? 0,
+    clueCount: relations?.property_clues.length ?? 0,
+    deletable: relations?.deletable ?? null,
+    editing,
+    shareOpen,
+  })
 
   if (!valid) return <Navigate to={clientList()} replace />
   if (isLoading) return <LoadingBlock text="正在加载当事人…" className="min-h-[calc(100vh-100px)]" />
@@ -105,6 +161,12 @@ export function PartyDetailPage() {
               title={editing ? '正在编辑档案' : '改名称 / 主体类型 / 证件 / 联系方式 / 阵营'}>
               编辑
             </HeaderAction>
+            <HeaderAction
+              onClick={() => setShareOpen(true)}
+              title="给这位当事人发一条上传链接：他打开就能补交材料，不用登录"
+            >
+              发上传链接
+            </HeaderAction>
             <HeaderAction onClick={runConflict} disabled={conflictLoading}
               title="到 OA 查历史项目里的利冲记录（只作参考，不阻断改档）">
               {conflictLoading ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
@@ -121,8 +183,21 @@ export function PartyDetailPage() {
       <div className="grid grid-cols-1 items-start gap-[18px] min-[1000px]:grid-cols-[minmax(320px,360px)_minmax(0,1fr)]">
         <PartyArchiveCard party={party} editing={editing} saving={update.isPending}
           onEditingChange={setEditing} onSave={saveParty} />
-        <PartyRelationsTabs partyId={party.id} relations={relations} identityDocs={party.identity_docs} />
+        <PartyRelationsTabs
+          partyId={party.id}
+          party={party}
+          relations={relations}
+          identityDocs={party.identity_docs}
+          onRefresh={() => void refetch()}
+        />
       </div>
+
+      <PartyUploadLinkDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        party={{ id: party.id, name: party.name }}
+        contracts={relations.contracts.map((c) => ({ id: c.id, name: c.name }))}
+      />
 
       <DetailDrawer open={conflictOpen} onClose={() => setConflictOpen(false)}
         title={`利冲检查 · ${party.name}`}

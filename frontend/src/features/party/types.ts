@@ -41,8 +41,54 @@ export interface PartyIdentityDoc {
   doc_type: string
   doc_type_label: string
   file_path: string
+  /** 可直接打开的媒体地址（后端 `media_url`）：file_path 是库内相对路径，拼 URL 会 404 */
+  media_url?: string | null
   expiry_date: string | null
   uploaded_at: string
+}
+
+/** 证件上传/合成结果（后端返回 `success` 或 `{success:false,error,message}`，都是 200） */
+export interface IdentityUploadResult {
+  success: boolean
+  doc_id?: number
+  message?: string
+  error?: string
+}
+
+/** 身份证正反面合并结果：成功给 pdf 路径/URL，自动检测失败时会给两张临时图供手动选角 */
+export interface MergeIdCardResult {
+  success: boolean
+  pdf_path?: string
+  pdf_url?: string
+  error?: string
+  message?: string
+  front_image_url?: string
+  back_image_url?: string
+}
+
+export interface PropertyClueAttachment {
+  id: number
+  file_path: string | null
+  file_name: string
+  uploaded_at: string
+  media_url: string | null
+}
+
+/** 财产线索（后端 `PropertyClueOut`）：类型是后端枚举代码，中文名的 `clue_type_label` 一并回 */
+export interface PropertyClue {
+  id: number
+  client_id: number
+  clue_type: string
+  clue_type_label: string
+  content: string
+  attachments: PropertyClueAttachment[]
+  created_at: string
+  updated_at: string
+}
+
+export interface PropertyClueInput {
+  clue_type: string
+  content: string
 }
 
 /** 详情（`ClientOut` 的超集：保留后端已有字段，避免二次请求） */
@@ -81,6 +127,29 @@ export interface PartyRelationContract {
   case_type: string | null
   status: string | null
   role: string | null
+  /** 主办律师姓名（后端合同 `manager_name`）；老接口 / 未填时为空，界面据此隐藏「主办」 */
+  manager_name?: string | null
+}
+
+/**
+ * 对手方（`GET /clients/{id}/co-parties`）：与这位当事人在同一个项目里站在对面的人。
+ *
+ * 后端已按「同案次数降序、最近时间降序」排好，前端原序渲染。
+ * `last_contract_*` / `last_at` 允许为 null：聚合里某个对方当事人没有可用项目时不至于让整行炸掉。
+ */
+export interface CoParty {
+  /** 对方当事人的 client id（点开新窗口 360 用） */
+  id: number
+  name: string
+  client_type: PartyClientType
+  client_type_label: string
+  /** 阵营：true = 这个对手方**也是我方客户**（接案前要过的利冲信号） */
+  is_our_client: boolean
+  /** 同案次数：共有的项目数 */
+  shared_contract_count: number
+  last_contract_id: number | null
+  last_contract_name: string | null
+  last_at: string | null
 }
 export interface PartyRelationSimple {
   id: number
@@ -128,12 +197,17 @@ export interface PartyWriteInput {
   legal_representative_id_number?: string
 }
 
-/** 列表筛选（全部进 URL） */
+/** 排序档位（后端 `sort` 参数白名单）：最近改过 / 在办最多 / 姓名 */
+export type PartyListSort = 'updated_desc' | 'updated_asc' | 'case_desc' | 'name_asc'
+
+/** 列表筛选（全部进 URL；`sort` / `pageSize` 也一样，链接贴给同事看到的是同一屏） */
 export interface PartyListFilter {
   keyword: string
   side: PartySide | 'all'
   clientType: PartyClientType | 'all'
   hasCases: boolean
   onlyDuplicates: boolean
+  sort: PartyListSort
+  pageSize: number
   page: number
 }

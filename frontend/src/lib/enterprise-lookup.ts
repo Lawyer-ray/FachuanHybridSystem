@@ -1,14 +1,19 @@
-import { clientApi } from './client'
+import { createApiClient } from './api'
 
 /**
  * 当事人建档与「查企业」预填（`/api/v1/client/*`）。
  *
+ * ═══ 为什么放在 `lib/` 而不是某个 feature ═══
+ * 「查企业」现在有两处入口：项目编辑页的当事人检索（`features/workbench`）与当事人库的
+ * 建档弹窗（`features/party`）。端点、超时、数据源默认值各抄一份的下场已经领教过——
+ * 同一个「新建当事人」在两个入口里做的事会慢慢不一样。这里只放**端点 + 类型 + 常量**，
+ * 没有 React、没有 UI，谁都能引；面板 UI 在 `components/shared/CompanyLookupPanel.tsx`。
+ *
  * ═══ 为什么单独一层 ═══
  * 前端此前只有 admin 里的 Alpine 脚本调这两个端点（`client/static/client/enterprise_prefill_app.js`），
- * REST 侧没有 TS 封装。新建项目的当事人 chip 要能「输入企业名 → 查企业 → 一键建档」，
- * 走的就是同一套后端能力：`/clients/enterprise/search` + `/clients/enterprise/prefill`
- * + `POST /clients`。三个端点都在 client 域（前缀单数 `client`、路径段复数 `clients`，
- * 与 `api/client.ts` 的既有实例一致）。
+ * REST 侧没有 TS 封装。前端要能「输入企业名 → 查企业 → 一键建档」，走的就是同一套后端
+ * 能力：`/clients/enterprise/search` + `/clients/enterprise/prefill` + `POST /clients`。
+ * 三个端点都在 client 域（前缀单数 `client`、路径段复数 `clients`）。
  *
  * ═══ 两个必须由调用方守住的规矩 ═══
  * 1. **候选必须人工点选**：同名不同分公司极常见（「某某公司」vs「…第一分公司」），
@@ -16,6 +21,9 @@ import { clientApi } from './client'
  * 2. **`existing_client` 不是错误**：命中同一信用代码说明库里有这条档案，此时应当
  *    「直接关联」而不是再建一条——`id_number` 是唯一键，重复建会 400。
  */
+
+/** 前缀是单数 `client`、路径段是复数 `clients` —— 后端 router 就这么挂的，不是笔误 */
+const clientApi = createApiClient({ prefix: '/api/v1/client' })
 
 /** 企业搜索候选（后端 `EnterpriseCompanyCandidateOut`） */
 export interface CompanyCandidate {
@@ -78,7 +86,8 @@ export type EnterpriseProvider = (typeof ENTERPRISE_PROVIDERS)[number]['value']
  * 与 `docs/harness/pitfalls.md` PIT-035）。两个 provider 当天均已实测可用。
  *
  * 默认仍留给企查查：换默认是产品口径（两家收录范围不同），不是故障遗留。
- * 真正生效的默认值在 `CompanyLookupPanel.tsx` 的 `savedProvider()`，改默认请改那一处。
+ * 真正生效的默认值在 `components/shared/CompanyLookupPanel.tsx` 的 `savedProvider()`，
+ * 改默认请改那一处。
  */
 export const DEFAULT_ENTERPRISE_PROVIDER: EnterpriseProvider = 'qichacha'
 

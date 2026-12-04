@@ -5,7 +5,7 @@
  * 单测直接打**（不渲染组件）。组件里再写一份文案表，三处必然漂。
  */
 
-import type { PartyClientType, PartyListFilter, PartyListItem, PartySide } from './types'
+import type { PartyClientType, PartyListFilter, PartyListItem, PartyListSort, PartySide } from './types'
 
 export const SIDE_LABEL: Record<PartySide, string> = { ours: '我方', theirs: '对方' }
 
@@ -40,12 +40,20 @@ export function maskIdNumber(idNumber: string | null): string {
 }
 
 /** 空筛选的默认值：URL 里没参数时用它，避免每处各写一份默认 */
+/** 排序白名单：地址栏里的值只能落在这几个里，未知值一律回默认（地址栏是用户可编辑的） */
+const SORTS: PartyListSort[] = ['updated_desc', 'updated_asc', 'case_desc', 'name_asc']
+/** 每页条数白名单：50 是默认（20 行一页对一个几百人的库等于十几次翻页） */
+const PAGE_SIZES = [20, 50, 100]
+export const DEFAULT_PAGE_SIZE = 50
+
 export const EMPTY_FILTER: PartyListFilter = {
   keyword: '',
   side: 'all',
   clientType: 'all',
   hasCases: false,
   onlyDuplicates: false,
+  sort: 'updated_desc',
+  pageSize: DEFAULT_PAGE_SIZE,
   page: 1,
 }
 
@@ -54,6 +62,8 @@ export function filterFromSearch(params: URLSearchParams): PartyListFilter {
   const side = params.get('side')
   const type = params.get('client_type')
   const page = Number(params.get('page') ?? '1')
+  const sort = params.get('sort')
+  const size = Number(params.get('size') ?? DEFAULT_PAGE_SIZE)
   return {
     keyword: params.get('q') ?? '',
     side: side === 'ours' || side === 'theirs' ? side : 'all',
@@ -61,6 +71,8 @@ export function filterFromSearch(params: URLSearchParams): PartyListFilter {
       type === 'natural' || type === 'legal' || type === 'non_legal_org' ? type : 'all',
     hasCases: params.get('has') === 'cases',
     onlyDuplicates: params.get('dup') === '1',
+    sort: SORTS.includes(sort as PartyListSort) ? (sort as PartyListSort) : 'updated_desc',
+    pageSize: PAGE_SIZES.includes(size) ? size : DEFAULT_PAGE_SIZE,
     page: Number.isFinite(page) && page > 0 ? Math.floor(page) : 1,
   }
 }
@@ -73,6 +85,8 @@ export function searchFromFilter(filter: PartyListFilter): URLSearchParams {
   if (filter.clientType !== 'all') p.set('client_type', filter.clientType)
   if (filter.hasCases) p.set('has', 'cases')
   if (filter.onlyDuplicates) p.set('dup', '1')
+  if (filter.sort !== 'updated_desc') p.set('sort', filter.sort)
+  if (filter.pageSize !== DEFAULT_PAGE_SIZE) p.set('size', String(filter.pageSize))
   if (filter.page > 1) p.set('page', String(filter.page))
   return p
 }

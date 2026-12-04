@@ -7,8 +7,9 @@
  *   该分类为空时才回落到全部分类。案件详情是异步的（首帧 data 必为 null），
  *   所以自动匹配必须在 data 到达后补做，且不能抢律师手动改过的选择。
  *   相关用例：按案由自动匹配类型（含「返回空串不能清空选择」）。
- * - **转换会真的触发浏览器下载**：文件名必须是「要素式-<原名去扩展>.docx」，
- *   并且从 blob 生成 objectURL。命名错会让律师拿到一堆分不清的文件。
+ * - **转换会真的触发浏览器下载**：文件名用**后端 Content-Disposition 给的那个**
+ *   （卷宗命名约定：`2-要素式起诉状（案名）V1_日期.docx`），并且从 blob 生成
+ *   objectURL。前端自己拼名字会让律师下载目录里堆满「要素式文书 (1).docx」。
  *
  * mock 只打 ../api（转换 / 文书类型 / 历史记录）与 ../hooks/use-cases（案件详情），
  * 下载相关的 URL.createObjectURL / <a>.click 用探桩接住。
@@ -77,12 +78,15 @@ function typesFixture() {
 
 let createdUrls: Blob[]
 let revokedUrls: string[]
+/** 每次点下载时 <a download> 上的文件名（断言下载名用） */
+let downloadedNames: string[]
 let clickSpy: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
   vi.clearAllMocks()
   createdUrls = []
   revokedUrls = []
+  downloadedNames = []
 
   listTypesMock.mockResolvedValue(typesFixture() as never)
   listRecordsMock.mockResolvedValue({ items: [] } as never)
@@ -101,7 +105,11 @@ beforeEach(() => {
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation((u: string) => {
     revokedUrls.push(u)
   })
-  clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  clickSpy = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(function (this: HTMLAnchorElement) {
+      downloadedNames.push(this.download)
+    })
 })
 
 afterEach(() => {
@@ -282,9 +290,10 @@ describe('DocConvertPanel · 转换与下载', () => {
     expect(screen.getByText('先选文件再转换')).toBeTruthy()
   })
 
-  it('选文件后按钮可点，转换成功触发下载且文件名是「要素式-<原名去扩展>.docx」', async () => {
+  it('选文件后按钮可点，转换成功时用后端给的文件名触发下载', async () => {
     const blob = new Blob(['docx-bytes'], { type: 'application/octet-stream' })
-    convertMock.mockResolvedValue(blob as never)
+    const filename = '2-要素式起诉状（民事起诉状）V1_20261204.docx'
+    convertMock.mockResolvedValue({ blob, filename } as never)
 
     render(<DocConvertPanel caseId={406} />)
     await screen.findByLabelText('文书类型')
@@ -302,12 +311,16 @@ describe('DocConvertPanel · 转换与下载', () => {
     expect(createdUrls).toHaveLength(1)
     expect(clickSpy).toHaveBeenCalledTimes(1)
 
+    // 下载名 = 后端给的名字（不是前端拼的「要素式-<原名>」）
+    expect(downloadedNames).toEqual([filename])
+
     // 成功提示带文件名与大小
-    await waitFor(() => expect(screen.getByText(/已生成并下载：要素式-民事起诉状\.docx/)).toBeTruthy())
+    await waitFor(() => expect(screen.getByText(new RegExp(`已生成并下载：2-要素式起诉状`))).toBeTruthy())
   })
 
-  it('pdf 源文件也去掉扩展名（不能出现「要素式-起诉状.pdf.docx」）', async () => {
-    convertMock.mockResolvedValue(new Blob(['x']) as never)
+  it('后端没给文件名时回退「要素式-<原名去扩展>.docx」（不能出现 .pdf.docx）', async () => {
+    const filename = '要素式-起诉状.docx'
+    convertMock.mockResolvedValue({ blob: new Blob(['x']), filename } as never)
     render(<DocConvertPanel caseId={406} />)
     await screen.findByLabelText('文书类型')
 
@@ -316,6 +329,7 @@ describe('DocConvertPanel · 转换与下载', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /转换并下载/ }))
     await waitFor(() => expect(screen.getByText(/要素式-起诉状\.docx/)).toBeTruthy())
+    expect(downloadedNames).toEqual([filename])
   })
 
   it('转换失败时显示后端原话，且不触发下载', async () => {
@@ -332,7 +346,7 @@ describe('DocConvertPanel · 转换与下载', () => {
   })
 
   it('「清空」把已选文件与结果一起清掉，按钮回到禁用', async () => {
-    convertMock.mockResolvedValue(new Blob(['x']) as never)
+    convertMock.mockResolvedValue({ blob: new Blob(['x']), filename: 'x.docx' } as never)
     render(<DocConvertPanel caseId={406} />)
     await screen.findByLabelText('文书类型')
 

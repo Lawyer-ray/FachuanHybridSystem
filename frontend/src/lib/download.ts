@@ -20,6 +20,28 @@ function clickAnchor(href: string, filename?: string): void {
   a.remove()
 }
 
+/**
+ * 从 `Content-Disposition` 里取服务端命名的文件名（RFC 5987 `filename*=UTF-8''…` 优先）。
+ *
+ * 为什么值得单独一个函数：二进制产物（要素式 docx 等）的文件名只有后端知道
+ * （它按卷宗命名约定算出来），前端拿不到就必须自己拼一个——拼出来的名字一律是
+ * 「要素式文书 (1)」这种谁也分不清的东西。两处调用方（home 工具卡、办案详情面板）
+ * 各写一遍正则，早晚一处漏了 `filename*` 的 percent-decode。
+ *
+ * @param disposition 响应头原值
+ * @param fallback 头缺失/解析不出时的兜底名
+ */
+export function filenameFromDisposition(disposition: string | null | undefined, fallback: string): string {
+  const matched = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition ?? '')
+  if (!matched?.[1]) return fallback
+  try {
+    return decodeURIComponent(matched[1])
+  } catch {
+    // 服务端若直接给了裸中文（未编码），decodeURIComponent 会抛 URIError
+    return matched[1]
+  }
+}
+
 /** 下载内存里的 Blob（前端合成：txt / md / docx 等），文件名显式给 */
 export function saveBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)

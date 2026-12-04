@@ -8,3 +8,14 @@
 /** 30px 高的小描边按钮（阅读器工具组 / 首页面板头部同款） */
 export const SMALL_OUTLINE_BTN =
   'flex h-[30px] flex-none items-center gap-1 rounded-[7px] border border-border bg-transparent px-[13px] text-[12.5px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground hover:border-zinc-300'
+
+/**
+ * Sheet 头部右浮动的主动作（「详情 →」/「打开 360 →」）。
+ *
+ * `mr-[30px]` 不是随手写的：`SheetHeader` 自带 `px-6`，而关闭 X 是 `absolute right-4`
+ * + `size-[30px]`，24 + 30 = 54px 才是「按钮右边缘正好让开 X」的位置（DealSheet 的注释
+ * 里的 54px 就是这笔账）。此前这串 class 在两个抽屉里各抄一份，改动只抄一处就会错位。
+ * `inline-flex items-center` 让 `<button>` 与 `<a>` 两种形态高度一致。
+ */
+export const SHEET_HEADER_ACTION_BTN =
+  '-mt-1 float-right mr-[30px] ml-3 inline-flex h-[30px] items-center rounded-[9px] bg-foreground px-[13px] text-xs font-semibold text-background transition-opacity hover:opacity-85'

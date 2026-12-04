@@ -25,8 +25,14 @@ const api = vi.hoisted(() => ({
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   searchPartyClients: api.searchPartyClients,
-  searchPartyCompanies: api.searchPartyCompanies,
-  prefillPartyCompany: api.prefillPartyCompany,
+}))
+
+// 企业面板（`components/shared/CompanyLookupPanel`）直接打 `@/lib/enterprise-lookup`，
+// 桩就落在那条边界上；两个 spy 名字沿用本档既有的叫法。
+vi.mock('@/lib/enterprise-lookup', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  searchCompanies: api.searchPartyCompanies,
+  prefillCompany: api.prefillPartyCompany,
 }))
 
 import type { PartyClientHit } from '../../api'
@@ -232,7 +238,7 @@ describe('PartyPicker 查企业与新增当事人', () => {
     expect(onPick).not.toHaveBeenCalled()
 
     expect(await screen.findByText('查企业 · 某丙')).toBeTruthy()
-    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某丙', 'qichacha')
+    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某丙', { provider: 'qichacha' })
 
     fireEvent.click(screen.getByText('返回检索'))
 

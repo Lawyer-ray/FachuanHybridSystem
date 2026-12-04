@@ -12,6 +12,7 @@ from mcp_server.tools.clients.clients import (
     submit_identity_doc_recognition,
     update_client,
 )
+from mcp_server.tools.clients.co_parties import get_client_co_parties, get_client_history
 from mcp_server.tools.clients.enterprise import enterprise_prefill, enterprise_search
 from mcp_server.tools.clients.identity_docs import delete_identity_doc, get_identity_doc
 from mcp_server.tools.clients.property_clues import (
@@ -32,6 +33,8 @@ __all__ = [
     "update_client",
     "delete_client",
     "list_clients_with_docs",
+    "get_client_co_parties",
+    "get_client_history",
     "get_identity_doc_task",
     "submit_identity_doc_recognition",
     "merge_id_card_manual",

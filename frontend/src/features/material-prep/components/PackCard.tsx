@@ -70,7 +70,10 @@ export const PackCard = memo(function PackCard({
         // 只过渡 hover 真正会变的三项。此前是 transition-all：窗口拉伸时网格重排，
         // 卡片宽度也跟着做 150ms 过渡，键盘高亮框（use-desk-ring）在 resize 事件里
         // 量到的是中间帧，框与卡对不齐——布局尺寸变化本来就该瞬时
-        'mp-packet group relative overflow-hidden rounded-[13px] border border-border bg-card transition-[transform,border-color,box-shadow] hover:-translate-y-px hover:border-zinc-300 hover:shadow-md',
+        // flex + h-full：同一行卡片的行高由最高那张决定（网格拉伸），卡自己撑满该高度，
+        // 卡内再把「标题/事实链」这段设为 flex-1，进度条与底栏压在卡片底部——否则
+        // 事实链多一行的那张会把底栏顶下去，同行两张卡的进度条与「不接/归案」错位
+        'mp-packet group relative flex h-full flex-col overflow-hidden rounded-[13px] border border-border bg-card transition-[transform,border-color,box-shadow] hover:-translate-y-px hover:border-zinc-300 hover:shadow-md',
         leaving === 'right' && 'leave-right',
         leaving === 'left' && 'leave-left',
       )}
@@ -87,7 +90,7 @@ export const PackCard = memo(function PackCard({
       {pack.status === 'done' && stamp()}
 
       {/* 缩略图带（overflow-hidden：纸堆与离场动画都在它里面裁） */}
-      <div className="relative flex h-[148px] items-center justify-center overflow-hidden border-b border-border bg-secondary px-4">
+      <div className="relative flex h-[148px] flex-none items-center justify-center overflow-hidden border-b border-border bg-secondary px-4">
         {/* 纸堆缩略 */}
         <div className="flex items-center">
           {pack.mats <= 0 ? (
@@ -148,8 +151,8 @@ export const PackCard = memo(function PackCard({
         )}
       </div>
 
-      {/* 标题 + 事实链 + 进度条 */}
-      <div className="px-4 pt-[13px]">
+      {/* 标题 + 事实链 + 进度条：flex-1 吃掉等高的多余高度，进度条被 mt-auto 推到底部 */}
+      <div className="flex flex-1 flex-col px-4 pt-[13px]">
         <div className="flex items-baseline gap-1">
           <h3 className="min-w-0 flex-1 truncate text-sm font-medium tracking-tight">
             {pack.subject || `材料包 ${pack.id}`}
@@ -182,16 +185,19 @@ export const PackCard = memo(function PackCard({
           )}
         </div>
 
-        <div
-          className={cn(
-            'mt-[11px] h-[4px] w-full overflow-hidden rounded-[2px] bg-secondary',
-            finished && 'bg-green-100',
-          )}
-        >
-          <i
-            className={cn('block h-full rounded-[2px]', finished ? 'bg-green-500' : 'bg-foreground')}
-            style={{ width: `${finished ? 100 : pct}%` }}
-          />
+        {/* 外层 mt-auto 吸收剩余高度、pt 留 11px 最小间距：同行卡片的进度条齐平 */}
+        <div className="mt-auto pt-[11px]">
+          <div
+            className={cn(
+              'h-[4px] w-full overflow-hidden rounded-[2px] bg-secondary',
+              finished && 'bg-green-100',
+            )}
+          >
+            <i
+              className={cn('block h-full rounded-[2px]', finished ? 'bg-green-500' : 'bg-foreground')}
+              style={{ width: `${finished ? 100 : pct}%` }}
+            />
+          </div>
         </div>
       </div>
 

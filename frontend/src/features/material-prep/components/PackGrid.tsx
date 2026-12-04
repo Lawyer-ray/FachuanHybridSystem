@@ -78,7 +78,10 @@ export function PackGrid({
               )}
             >
               <ContextMenu>
-                <ContextMenuTrigger className="block w-full">
+                {/* h-full：网格项（data-pack-idx）被拉成行高，触发器再把这高度交给
+                    PackCard——卡片等高、底栏对齐靠的就是这条链；ring 量的也是网格项，
+                    卡片不撑满时黑框会比卡片多出一截 */}
+                <ContextMenuTrigger className="block h-full w-full">
                   {viewMode === 'grid' ? (
                     /* 逐卡回调透传父级 props（引用稳定），index/pack 的闭包下沉到 PackCard 内部，memo 才能命中。
                        离场动画由外层容器统一承担，这里不再传 leaving——否则同一动画挂两层 */

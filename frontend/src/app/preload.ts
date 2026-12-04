@@ -54,7 +54,12 @@ export const BankLitigationPageLazy = lazy(() =>
 // 当事人库（/clients）与当事人 360（/clients/:id）：**同一次** import('@/features/party')，
 // 两页共用同一份 api/domain，且从列表点进详情是最高频路径——拆两个 chunk 等于
 // 让每次点进当事人详情都多下一次请求。加载器与悬停预取共用它，浏览器模块缓存保证只下载一次。
-const preloadPartyPages = () => import('@/features/party')
+/**
+ * 当事人域 chunk 加载器：列表页 / 360 详情页 / 顶部「＋ 新建」里的建档弹窗共用这一个
+ * `import()`（弹窗在 `components/shared/new-party-dialog-host.tsx`）。同一模块 id 才会
+ * 落进同一个 chunk —— 点开过一次建档弹窗，随后进「当事人」页就是秒开，不多下一次。
+ */
+export const preloadPartyPages = () => import('@/features/party')
 export const PartyListPageLazy = lazy(() =>
   preloadPartyPages().then((m) => ({ default: m.PartyListPage })),
 )

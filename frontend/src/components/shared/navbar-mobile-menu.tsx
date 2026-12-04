@@ -1,4 +1,4 @@
-import { LogOut, MoreHorizontal, Plus, Search, Settings } from 'lucide-react'
+import { LogOut, MoreHorizontal, Plus, Search, Settings, UserPlus } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import {
@@ -22,10 +22,10 @@ import {
  * 按 导航 / 动作 / 账户 分组收进浮层——注意 Bot 的手机入口不在这里，而是
  * AppShell 底部那枚 composer 形状的 pill（拇指够得到）。
  *
- * ⚠️ 所有条目的可访问名都带「（菜单）」后缀：桌面按钮（全局检索 / 新建项目 /
- * 用户菜单）与 ☰ 的三个导航链接在 DOM 里始终存在，只是被媒体查询隐藏，而
- * jsdom 不跑媒体查询——同名会让 `getByRole` 一次命中两个（同 AppShell 底部
- * pill 注释里的那次教训）。桌面上看不到这张表，后缀只影响读屏与测试。
+ * ⚠️ 所有条目的可访问名都带「（菜单）」后缀：桌面入口（全局检索 / 「＋ 新建」菜单里的
+ * 新建项目与新建当事人 / 用户菜单）与 ☰ 的三个导航链接在 DOM 里始终存在，只是被媒体
+ * 查询隐藏，而 jsdom 不跑媒体查询——同名会让 `getByRole` 一次命中两个（同 AppShell
+ * 底部 pill 注释里的那次教训）。桌面上看不到这张表，后缀只影响读屏与测试。
  */
 
 export interface NavbarNavItem {
@@ -43,6 +43,8 @@ export interface NavbarMobileMenuProps {
   onPrefetch?: (to: string) => void
   onOpenSearch: () => void
   onOpenNewProject: () => void
+  /** 新建当事人：与「新建项目」一起挪进「＋ 新建」菜单后，手机上仍保留独立入口 */
+  onOpenNewParty: () => void
   onOpenSettings: () => void
   /** 打开现有的退出确认弹窗（不能点一下直接登出） */
   onOpenLogout: () => void
@@ -61,6 +63,7 @@ export function NavbarMobileMenu({
   onPrefetch,
   onOpenSearch,
   onOpenNewProject,
+  onOpenNewParty,
   onOpenSettings,
   onOpenLogout,
 }: NavbarMobileMenuProps) {
@@ -100,6 +103,14 @@ export function NavbarMobileMenu({
         >
           <Plus className="size-4" />
           新建项目
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          aria-label="新建当事人（菜单）"
+          className={MENU_ITEM}
+          onSelect={onOpenNewParty}
+        >
+          <UserPlus className="size-4" />
+          新建当事人
         </DropdownMenuItem>
         {/* ⌘K 在触屏上不存在：这里是手机打开全局检索的唯一入口，别删 */}
         <DropdownMenuItem

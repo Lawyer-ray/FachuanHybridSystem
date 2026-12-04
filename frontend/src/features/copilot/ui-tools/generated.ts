@@ -17,6 +17,9 @@ export type UiToolName =
   | 'ui_material_prep_judge'
   | 'ui_material_prep_delete_pack'
   | 'ui_phase_design_apply'
+  | 'ui_party_open_create'
+  | 'ui_party_open_preview'
+  | 'ui_party_open_share_link'
 
 /**
  * 三档风险：`safe` 无外部副作用直接执行；`confirm` 走后端审批；
@@ -228,6 +231,72 @@ export const UI_TOOL_SPECS: readonly UiToolSpec[] = [
     handler: 'phase_design_apply',
     idempotent: true,
     undo: 'none',
+  },
+  {
+    name: 'ui_party_open_create',
+    title: '打开新建当事人',
+    describe:
+      '在当事人库打开「新建当事人」建档弹窗（空表单，等律师自己填）。只在律师明确说「新建 / 录入一个当事人」时用；不要用它代替建档接口，弹窗开了不等于建好了——也不要对律师说「已建好」。',
+    argsSchema: {
+      additionalProperties: false,
+      properties: {},
+      required: [],
+      type: 'object',
+    },
+    route: '/clients',
+    risk: 'safe',
+    tier: 'direct',
+    handler: 'party_open_create',
+    idempotent: true,
+    undo: 'toggle',
+  },
+  {
+    name: 'ui_party_open_preview',
+    title: '打开当事人速览',
+    describe:
+      '按 id 打开某个当事人的右侧速览抽屉（档案卡 + 关联案件/文书，只读）。律师在看当事人库或某个人的 360 页、想先扫一眼档案时用；id 从检索结果或页面状态里取，不要猜。它只开抽屉，不改任何数据。',
+    argsSchema: {
+      additionalProperties: false,
+      properties: {
+        id: {
+          description: '当事人 id（从当事人检索结果或页面状态里取，不要自己编）。',
+          minimum: 1,
+          type: 'integer',
+        },
+      },
+      required: ['id'],
+      type: 'object',
+    },
+    route: '/clients',
+    risk: 'safe',
+    tier: 'direct',
+    handler: 'party_open_preview',
+    idempotent: true,
+    undo: 'toggle',
+  },
+  {
+    name: 'ui_party_open_share_link',
+    title: '打开补料上传链接',
+    describe:
+      '在当事人 360 页打开「补料上传链接」弹窗；链接本身**不会**由你生成，要律师自己点生成。只在律师要给某个当事人补料、且已经在那个人的 360 页（/clients/<id>）时用；先认准人，id 从检索结果或页面状态取，不要猜。',
+    argsSchema: {
+      additionalProperties: false,
+      properties: {
+        id: {
+          description: '当事人 id（从当事人检索结果或页面状态里取，不要自己编）。',
+          minimum: 1,
+          type: 'integer',
+        },
+      },
+      required: ['id'],
+      type: 'object',
+    },
+    route: '/clients',
+    risk: 'safe',
+    tier: 'direct',
+    handler: 'party_open_share_link',
+    idempotent: true,
+    undo: 'toggle',
   },
 ]
 

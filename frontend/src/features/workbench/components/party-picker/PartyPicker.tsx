@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { LoaderCircle, Plus, Search, User } from 'lucide-react'
 
+import { CompanyLookupPanel } from '@/components/shared/CompanyLookupPanel'
 import { Button } from '@/components/ui/button'
 import { useTypeaheadSearch } from '@/hooks/use-typeahead-search'
 
 import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
 import { searchPartyClients, type ClientPrefill, type PartyClientHit } from '../../api'
-import { CompanyLookupPanel } from './CompanyLookupPanel'
 import { NewPartyDialog, type PartyClientType } from './NewPartyDialog'
 
 /**

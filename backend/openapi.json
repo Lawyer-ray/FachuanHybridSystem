@@ -2277,6 +2277,28 @@
           },
           {
             "in": "query",
+            "name": "sort",
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "updated_desc",
+                    "updated_asc",
+                    "case_desc",
+                    "name_asc"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
             "name": "page",
             "schema": {
               "default": 1,
@@ -2290,10 +2312,13 @@
             "name": "page_size",
             "schema": {
               "default": 20,
+              "description": "每页条数（上限 100；<1 由服务层夹到 1）",
+              "maximum": 100,
               "title": "Page Size",
               "type": "integer"
             },
-            "required": false
+            "required": false,
+            "description": "每页条数（上限 100；<1 由服务层夹到 1）"
           }
         ],
         "responses": {
@@ -2308,7 +2333,7 @@
             }
           }
         },
-        "description": "当事人库列表（服务端分页 + 全库 facets）。\n\n- side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，\n  是库内总数。",
+        "description": "当事人库列表（服务端分页 + 全库 facets）。\n\n- side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，\n  是库内总数。\n- sort：updated_desc（默认，最近更新在前）/ updated_asc / case_desc（关联案件总数多的在前，\n  含已结案，与列表 case_count 列同口径）/ name_asc；未知值 422。",
         "tags": [
           "客户管理"
         ],
@@ -2562,6 +2587,44 @@
           }
         },
         "description": "关联影响面：案件/合同/补充协议/企查任务/财产线索 + 可删性。\n\ndeletable/blockers 与 DELETE /clients/{id} 的守卫同源（ClientRelationService），\n不受当前用户的案件/合同访问范围影响——否则会出现「页面说能删、删时被拦」。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/client/clients/{client_id}/co-parties": {
+      "get": {
+        "operationId": "apps_client_api_client_api_get_client_co_parties",
+        "summary": "Get Client Co Parties",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoPartyListOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "对手方列表：这人跟谁打过官司（同项目里的对方当事人，按合作次数降序）。\n\n口径：与该当事人出现在同一个合同里、身份为对方当事人（OPPOSING）的人，按人合并；\n``shared_contract_count`` 为共同合同数，``last_at`` 为最近一份合同的指定日期\n（缺失回退创建日期）。与 ``/relations`` 同口径**不做权限过滤**——它回答的是\n「这个人的关系网」，不是业务页检索。",
         "tags": [
           "客户管理"
         ],
@@ -38012,7 +38075,7 @@
         "type": "object"
       },
       "PartyRelationsOut": {
-        "description": "当事人关联影响面（5 类业务关联 + 可删性）\n\n与删除守卫共用 ``ClientRelationService.build_blockers``：deletable=false 时\nblockers 就是守卫会拦住删除的那些关联，不存在「页面说能删、删时被拦」。\n明细行用 dict 而非独立 Schema：这几个形状只此一处使用，且 OpenAPI 类名\n全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。",
+        "description": "当事人关联影响面（5 类业务关联 + 可删性）\n\n与删除守卫共用 ``ClientRelationService.build_blockers``：deletable=false 时\nblockers 就是守卫会拦住删除的那些关联，不存在「页面说能删、删时被拦」。\n明细行用 dict 而非独立 Schema：这几个形状只此一处使用，且 OpenAPI 类名\n全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。因此字段以\n``ClientRelationService`` 的输出为准——合同行除 id/name/case_type/status/role\n外还回 ``manager_name``（主办律师姓名，没主办律师时为 null）。",
         "properties": {
           "cases": {
             "items": {
@@ -38077,6 +38140,78 @@
           "blockers"
         ],
         "title": "PartyRelationsOut",
+        "type": "object"
+      },
+      "CoPartyListOut": {
+        "description": "对手方列表信封（``GET /client/clients/{id}/co-parties``）。\n\n不分页：当事人 360 一屏展示全部对手方，故不设 ``total``（等于 ``len(items)``）。",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CoPartyOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "CoPartyListOut",
+        "type": "object"
+      },
+      "CoPartyOut": {
+        "description": "对手方行（``GET /client/clients/{id}/co-parties``）。\n\n``id`` 是**对方当事人**（Client）的 id，不是合同 id。\n``shared_contract_count`` 是双方共同出现的合同数；``last_contract_*`` 与 ``last_at``\n取其中最近的一份合同（``last_at`` = 合同 ``specified_date``，缺失回退 ``created_at`` 的本地日期）。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "client_type": {
+            "title": "Client Type",
+            "type": "string"
+          },
+          "client_type_label": {
+            "title": "Client Type Label",
+            "type": "string"
+          },
+          "is_our_client": {
+            "title": "Is Our Client",
+            "type": "boolean"
+          },
+          "shared_contract_count": {
+            "title": "Shared Contract Count",
+            "type": "integer"
+          },
+          "last_contract_id": {
+            "title": "Last Contract Id",
+            "type": "integer"
+          },
+          "last_contract_name": {
+            "title": "Last Contract Name",
+            "type": "string"
+          },
+          "last_at": {
+            "format": "date",
+            "title": "Last At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "client_type",
+          "client_type_label",
+          "is_our_client",
+          "shared_contract_count",
+          "last_contract_id",
+          "last_contract_name",
+          "last_at"
+        ],
+        "title": "CoPartyOut",
         "type": "object"
       },
       "ClientHistoryOut": {

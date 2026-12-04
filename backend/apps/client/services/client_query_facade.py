@@ -17,6 +17,9 @@ if TYPE_CHECKING:
     from apps.client.models import Client
     from apps.client.ports import RelatedItemsPort
 
+    from .client_co_party_service import ClientCoPartyService
+    from .client_query_builder import PartyListSort
+
 
 class ClientQueryFacade:
     def __init__(
@@ -26,12 +29,14 @@ class ClientQueryFacade:
         related_items_port: RelatedItemsPort | None = None,
         relation_service: ClientRelationService | None = None,
         history_service: ClientHistoryService | None = None,
+        co_party_service: ClientCoPartyService | None = None,
     ) -> None:
         self._query_service = query_service
         self._access_policy = access_policy
         self._related_items_port = related_items_port
         self._relation_service = relation_service
         self._history_service = history_service
+        self._co_party_service = co_party_service
 
     @property
     def query_service(self) -> ClientQueryService:
@@ -56,6 +61,14 @@ class ClientQueryFacade:
         if self._history_service is None:
             self._history_service = ClientHistoryService()
         return self._history_service
+
+    @property
+    def co_party_service(self) -> ClientCoPartyService:
+        if self._co_party_service is None:
+            from .client_co_party_service import ClientCoPartyService
+
+            self._co_party_service = ClientCoPartyService()
+        return self._co_party_service
 
     @property
     def related_items_port(self) -> RelatedItemsPort:
@@ -90,6 +103,8 @@ class ClientQueryFacade:
         client_type: str | None = None,
         has_cases: bool = False,
         duplicates: bool = False,
+        # sort 白名单由 API 层 Literal 卡住（越界 422）；这里只透传
+        sort: PartyListSort | None = None,
         page: int = 1,
         page_size: int = 20,
         user: User | None = None,
@@ -102,6 +117,7 @@ class ClientQueryFacade:
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
+            sort=sort,
             page=page,
             page_size=page_size,
         )
@@ -123,6 +139,13 @@ class ClientQueryFacade:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
         client = self.query_service.get_client(client_id=client_id)
         return self.relation_service.build(client)
+
+    def get_party_co_parties(self, *, client_id: int, user: User | None = None) -> dict[str, Any]:
+        """对手方聚合：与本当事人同合同的 OPPOSING 当事人（与 /relations 同口径，不做权限过滤）。"""
+        if user is not None:
+            self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
+        self.query_service.get_client(client_id=client_id)
+        return self.co_party_service.build(client_id=client_id)
 
     def get_party_history(
         self, *, client_id: int, page: int = 1, page_size: int = 20, user: User | None = None

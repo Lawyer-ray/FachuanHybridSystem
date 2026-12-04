@@ -33,6 +33,18 @@ vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
   ...api,
 }))
+// 证件识别的实现已下沉到 `@/lib/identity-doc`（当事人库与工作台共用一份），
+// 弹窗里的识别面板从那里拿端点，桩也要打在那条边界上。
+vi.mock('@/lib/identity-doc', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/identity-doc')>()),
+  recognizeIdentityDoc: api.recognizeIdentityDoc,
+}))
+// 查企业面板同理：`components/shared/CompanyLookupPanel` 直接打 `@/lib/enterprise-lookup`
+vi.mock('@/lib/enterprise-lookup', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/enterprise-lookup')>()),
+  searchCompanies: api.searchPartyCompanies,
+  prefillCompany: api.prefillPartyCompany,
+}))
 
 /** 利冲预查（`api/conflict`）单独 mock：组件自己发请求，不走 barrel */
 const conflict = vi.hoisted(() => ({
@@ -294,8 +306,8 @@ describe('ProjectEditPage · 当事人（即时生效）', () => {
     )
     await waitFor(() => expect(api.addContractParty).toHaveBeenCalledWith(7, 88, 'PRINCIPAL'))
     // 数据源一次只查一个：默认企查查（天眼查 MCP 端点当前 404）
-    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某某塑料制品厂', 'qichacha')
-    expect(api.prefillPartyCompany).toHaveBeenCalledWith('c-1', 'qichacha')
+    expect(api.searchPartyCompanies).toHaveBeenCalledWith('某某塑料制品厂', { provider: 'qichacha' })
+    expect(api.prefillPartyCompany).toHaveBeenCalledWith('c-1', { provider: 'qichacha' })
   })
 
   it('查到的企业客户库里已有 → 直接挂接，不重复建档', async () => {
@@ -343,10 +355,10 @@ describe('ProjectEditPage · 当事人（即时生效）', () => {
 
     await searchAndWait('某某塑料')
     fireEvent.click(await screen.findByRole('button', { name: /查企业/ }))
-    await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某某塑料', 'qichacha'))
+    await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某某塑料', { provider: 'qichacha' }))
 
     fireEvent.change(screen.getByLabelText('企业数据源'), { target: { value: 'tianyancha' } })
-    await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某某塑料', 'tianyancha'))
+    await waitFor(() => expect(api.searchPartyCompanies).toHaveBeenCalledWith('某某塑料', { provider: 'tianyancha' }))
   })
 
   it('手动建档：法人不填法定代表人不能提交（后端 400 的前置拦截）', async () => {

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any, Literal, cast
 
 from asgiref.sync import sync_to_async
-from ninja import File, Router, Status
+from ninja import File, Query, Router, Status
 from ninja.files import UploadedFile
 
 from apps.client.schemas import (
@@ -18,6 +18,7 @@ from apps.client.schemas import (
     ClientOut,
     ClientPagedOut,
     ClientUpdateIn,
+    CoPartyListOut,
     IdCardValidateIn,
     IdCardValidateOut,
     OACredentialCheckOut,
@@ -26,6 +27,7 @@ from apps.client.schemas import (
     PartyRelationsOut,
     RelatedItemsOut,
 )
+from apps.client.services.client_query_builder import PartyListSort
 from apps.client.services.text_parser import parse_client_text as _parse_client
 from apps.client.services.text_parser import parse_multiple_clients_text as _parse_multi
 from apps.core.dto.request_context import extract_request_context
@@ -168,13 +170,17 @@ async def list_clients_paged(  # pragma: no cover
     client_type: Literal["natural", "legal", "non_legal_org"] | None = None,
     has_cases: bool = False,
     duplicates: bool = False,
+    sort: PartyListSort | None = None,
     page: int = 1,
-    page_size: int = 20,
+    # 上限 100 在这里显式声明（越界 422）；未加 ge=1 是因为 page_size=0 由下游夹到 1 是既有契约
+    page_size: int = Query(20, le=100, description="每页条数（上限 100；<1 由服务层夹到 1）"),
 ) -> Any:
     """当事人库列表（服务端分页 + 全库 facets）。
 
     - side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，
       是库内总数。
+    - sort：updated_desc（默认，最近更新在前）/ updated_asc / case_desc（关联案件总数多的在前，
+      含已结案，与列表 case_count 列同口径）/ name_asc；未知值 422。
     """
     facade = _get_query_facade()
     user = getattr(request, "auth", None) or extract_request_context(request).user
@@ -187,6 +193,8 @@ async def list_clients_paged(  # pragma: no cover
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
+            # 白名单由上面的 Literal 卡住；这里只透传
+            sort=sort,
             page=page,
             page_size=page_size,
             user=user,
@@ -313,6 +321,25 @@ async def get_client_relations(request: Any, client_id: int) -> Any:  # pragma: 
     def _fetch() -> dict[str, Any]:
         # facade 工厂返回 Any（延迟 import），出口这里声明真实形状
         return cast(dict[str, Any], facade.get_party_relations(client_id=client_id, user=user))
+
+    return await _fetch()
+
+
+@router.get("/clients/{client_id}/co-parties", response=CoPartyListOut)
+async def get_client_co_parties(request: Any, client_id: int) -> Any:  # pragma: no cover
+    """对手方列表：这人跟谁打过官司（同项目里的对方当事人，按合作次数降序）。
+
+    口径：与该当事人出现在同一个合同里、身份为对方当事人（OPPOSING）的人，按人合并；
+    ``shared_contract_count`` 为共同合同数，``last_at`` 为最近一份合同的指定日期
+    （缺失回退创建日期）。与 ``/relations`` 同口径**不做权限过滤**——它回答的是
+    「这个人的关系网」，不是业务页检索。
+    """
+    facade = _get_query_facade()
+    user = getattr(request, "auth", None) or extract_request_context(request).user
+
+    @sync_to_async
+    def _fetch() -> dict[str, Any]:
+        return cast(dict[str, Any], facade.get_party_co_parties(client_id=client_id, user=user))
 
     return await _fetch()
 

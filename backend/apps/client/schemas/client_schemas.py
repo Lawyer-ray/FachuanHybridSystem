@@ -68,7 +68,9 @@ class PartyRelationsOut(Schema):
     与删除守卫共用 ``ClientRelationService.build_blockers``：deletable=false 时
     blockers 就是守卫会拦住删除的那些关联，不存在「页面说能删、删时被拦」。
     明细行用 dict 而非独立 Schema：这几个形状只此一处使用，且 OpenAPI 类名
-    全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。
+    全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。因此字段以
+    ``ClientRelationService`` 的输出为准——合同行除 id/name/case_type/status/role
+    外还回 ``manager_name``（主办律师姓名，没主办律师时为 null）。
     """
 
     cases: list[dict[str, Any]]

@@ -22,6 +22,7 @@ from .client_schemas import (
     PartyListOut,
     PartyRelationsOut,
 )
+from .co_party_schemas import CoPartyListOut, CoPartyOut
 from .enterprise_schemas import (
     EnterpriseClientPrefillDataOut,
     EnterpriseClientPrefillOut,
@@ -56,6 +57,8 @@ __all__ = [
     "ClientOut",
     "ClientPagedOut",
     "ClientUpdateIn",
+    "CoPartyListOut",
+    "CoPartyOut",
     "ContentTemplateOut",
     "EnterpriseClientPrefillDataOut",
     "EnterpriseClientPrefillOut",

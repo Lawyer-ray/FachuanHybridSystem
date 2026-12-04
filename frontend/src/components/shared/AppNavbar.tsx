@@ -1,15 +1,18 @@
 import { startTransition, useEffect, useOptimistic, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { LogOut, Menu, Plus, Search, Sparkles, User } from 'lucide-react'
+import { LogOut, Menu, Search, Sparkles, User } from 'lucide-react'
 
 import { loginPath, materialPrep, projectList, ROUTES, settings } from '@/app/paths'
+import { preloadPartyPages } from '@/app/preload'
 import { useAuth, type User as AuthUser } from '@/features/auth'
 import { api } from '@/lib/api'
 import { resetAllClientState } from '@/lib/reset-client-state'
 import { Button } from '@/components/ui/button'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { NavbarMobileMenu } from '@/components/shared/navbar-mobile-menu'
+import { NavbarNewMenu } from '@/components/shared/navbar-new-menu'
+import { NewPartyDialogHost } from '@/components/shared/new-party-dialog-host'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -81,6 +84,8 @@ export function AppNavbar({
   // 新建项目对话框：走真实建项目流程（含「从示例开始」模板），
   // 不再只是一句 toast 占位
   const [newProjectOpen, setNewProjectOpen] = useState(false)
+  // 新建当事人：与「新建项目」同在一个「＋ 新建」菜单里（见 navbar-new-menu.tsx）
+  const [newPartyOpen, setNewPartyOpen] = useState(false)
   const { pathname, search } = useLocation()
   const demoNewProject = new URLSearchParams(search).get('demoAction') === 'new-project'
   const demoPrefill = demoNewProject ? DEMO_NEW_PROJECT_PREFILL : null
@@ -247,16 +252,12 @@ export function AppNavbar({
           </kbd>
         </button>
 
-        <button
-          type="button"
-          aria-label="新建项目"
-          title="新建项目"
-          className="hidden h-8 items-center gap-1.5 rounded-[8px] bg-foreground px-3.5 text-[12.5px] font-semibold whitespace-nowrap text-background transition-opacity hover:opacity-85 min-[760px]:flex"
-          onClick={() => setNewProjectOpen(true)}
-        >
-          <Plus className="h-3 w-3" strokeWidth={2.5} />
-          <span>新建项目</span>
-        </button>
+        {/* 「＋ 新建」：项目 / 当事人共用一个入口（此前当事人只在当事人库里建） */}
+        <NavbarNewMenu
+          onNewProject={() => setNewProjectOpen(true)}
+          onNewParty={() => setNewPartyOpen(true)}
+          onPrefetchParty={() => void preloadPartyPages()}
+        />
 
         {/* 用户区：点头像开菜单；退出走确认弹窗——不能点一下就登出 */}
         <DropdownMenu>
@@ -298,6 +299,7 @@ export function AppNavbar({
           onPrefetch={onPrefetch}
           onOpenSearch={() => onSearchOpenChange(true)}
           onOpenNewProject={() => setNewProjectOpen(true)}
+          onOpenNewParty={() => setNewPartyOpen(true)}
           onOpenSettings={() => { void navigate(settings()) }}
           onOpenLogout={() => setLogoutOpen(true)}
         />
@@ -331,6 +333,10 @@ export function AppNavbar({
       {/* 新建项目：真实建项目流程（空白 / 从示例模板开始）。
           此前这个按钮只弹一句 toast 占位，等于告诉用户「这里做不了」。 */}
       <NewProjectDialog open={newProjectOpen} onOpenChange={setNewProjectOpen} prefill={demoPrefill} />
+
+      {/* 新建当事人：与当事人库里那个按钮**同一个弹窗**（含证件识别、查重、阵营选择），
+          建完就地给结论，不把人带到另一个页面。按需加载与缓存刷新的口径见该文件。 */}
+      <NewPartyDialogHost open={newPartyOpen} onOpenChange={setNewPartyOpen} />
     </header>
   )
 }

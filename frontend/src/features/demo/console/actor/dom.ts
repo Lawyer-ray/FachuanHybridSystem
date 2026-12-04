@@ -64,9 +64,21 @@ export function centerOf(el: HTMLElement): { x: number; y: number } {
   return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
 }
 
-/** 真点击（会触发 React 处理器）。 */
+/**
+ * 真点击（会触发 React 处理器）。
+ *
+ * 必须按真实指针序列补发 `pointerdown` / `pointerup`，不能只 `click()`：
+ * Radix 的下拉菜单在 **pointerdown** 上开、菜单项在 **pointerup** 上选中，只发 click 时
+ * 「点「＋ 新建」→ 选一项」这类剧本永远打不开菜单（普通按钮不受影响：它只收到一次 click，
+ * 见 `dom.dom.test.ts` 的 `clickElement` 用例）。
+ */
 export function clickElement(el: HTMLElement): void {
   el.focus?.()
+  const opts = { bubbles: true, cancelable: true, button: 0 } as const
+  // jsdom 早期版本没有 PointerEvent：退化成 MouseEvent，React 监听的仍是同名的原生事件
+  const PointerCtor = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+  el.dispatchEvent(new PointerCtor('pointerdown', opts))
+  el.dispatchEvent(new PointerCtor('pointerup', opts))
   el.click()
 }
 
