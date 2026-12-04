@@ -16,6 +16,20 @@ export interface OaLoginStatus {
   state: 'idle' | 'running' | 'success' | 'failed'
   message: string
   updated_at: number
+  /**
+   * 二维码截帧的 base64（无 `data:` 前缀）。
+   *
+   * 后端跑的是**无头**浏览器：二维码从页面里截出来，由前端直接渲染，律师在网页上
+   * 扫码即可。走状态轮询而不是单开一个图片 URL，是因为 `<img src>` 带不上
+   * Authorization 头——免鉴权的图片端点等于把 OA 登录入口公开。
+   */
+  qr_png?: string | null
+}
+
+/** 拼成可以直接塞进 `<img src>` 的 data URL；没有二维码时返回 null */
+export function qrDataUrl(status: OaLoginStatus | null): string | null {
+  const raw = status?.qr_png
+  return raw ? `data:image/png;base64,${raw}` : null
 }
 
 const contractsApi = createApiClient({ prefix: '/api/v1/contracts' })

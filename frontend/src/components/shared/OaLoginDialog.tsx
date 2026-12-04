@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { errMessage } from '@/lib/errors'
 
-import { getOaLoginStatus, startOaLogin, type OaLoginStatus } from '@/lib/oa-login'
+import { getOaLoginStatus, qrDataUrl, startOaLogin, type OaLoginStatus } from '@/lib/oa-login'
 
 /**
  * 「去登录律所 OA」——利冲没查成且原因是登录态失效时自动弹出。
@@ -94,6 +94,8 @@ export function OaLoginDialog({
   }, [open])
 
   const state = status?.state ?? (error ? 'failed' : 'running')
+  // 二维码由后端截帧推过来（无头浏览器），这里直接渲染 —— 律师不必去桌面找窗口
+  const qr = qrDataUrl(status)
   const message =
     error ||
     status?.message ||
@@ -108,9 +110,20 @@ export function OaLoginDialog({
             登录律所 OA
           </DialogTitle>
           <DialogDescription>
-            利冲预查用的是你本人的 OA 登录态。扫码登录一次，窗口关掉后会自动重查。
+            利冲预查用的是你本人的 OA 登录态。用企业微信扫下面的码，扫完自动登录并重查。
           </DialogDescription>
         </DialogHeader>
+
+        {state === 'running' && qr ? (
+          <div className="flex flex-col items-center gap-2">
+            <img
+              src={qr}
+              alt="律所 OA 登录二维码"
+              className="size-[220px] rounded-lg border border-border bg-white object-contain p-1.5"
+            />
+            <p className="text-[11.5px] text-muted-foreground">企业微信 › 扫一扫</p>
+          </div>
+        ) : null}
 
         <div className="flex items-start gap-2 rounded-md border border-border-light bg-secondary/40 px-3 py-2.5">
           <span className="mt-0.5 flex-none">

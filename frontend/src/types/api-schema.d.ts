@@ -21506,6 +21506,10 @@ export interface components {
         /**
          * OaLoginStatusOut
          * @description OA 扫码登录状态。
+         *
+         *     `qr_png` 是**二维码截帧的 base64**（无前缀，前端拼 `data:image/png;base64,`）。
+         *     为什么走状态接口而不是单独一个图片 URL：`<img src>` 带不上 Authorization 头，
+         *     单独开一个免鉴权的图片端点等于把 OA 登录二维码暴露给任何知道 URL 的人。
          */
         OaLoginStatusOut: {
             /** State */
@@ -21514,6 +21518,8 @@ export interface components {
             message: string;
             /** Updated At */
             updated_at: number;
+            /** Qr Png */
+            qr_png?: string | null;
         };
         /**
          * FeeClauseDraftOut

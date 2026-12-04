@@ -39,6 +39,9 @@ const conflict = vi.hoisted(() => ({
   checkConflicts: vi.fn(),
   startOaLogin: vi.fn(),
   getOaLoginStatus: vi.fn(),
+  // 扫码窗从 `@/lib/oa-login` 取这个纯函数拼 data URL；少一个键会直接 TypeError
+  qrDataUrl: (s: { qr_png?: string | null } | null) =>
+    s?.qr_png ? `data:image/png;base64,${s.qr_png}` : null,
 }))
 vi.mock('../../api/conflict', () => conflict)
 // 扫码窗已上提到 `components/shared/OaLoginDialog`，它直接引 `@/lib/oa-login`，

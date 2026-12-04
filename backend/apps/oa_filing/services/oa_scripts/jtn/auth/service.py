@@ -23,6 +23,18 @@ logger = logging.getLogger("apps.oa_filing.jtn_auth")
 #: 否则调大调小之后「日志说 180 秒、实际等 300 秒」这种漂移没人会发现。
 SSO_SCAN_TIMEOUT_MS = 180_000
 
+#: 等扫码期间「二维码刷新」的节拍：二维码会有有效期，界面上的图得跟着换。
+QR_REFRESH_MS = 45_000
+
+#: Playwright 的 TimeoutError 与 asyncio 的是两个类，捕获时必须写准；
+#: playwright 不在环境里时退化成 asyncio.TimeoutError（不会误吞业务异常）。
+try:  # pragma: no cover - playwright 是既有依赖，但允许缺席
+    from playwright.async_api import TimeoutError as _PWTimeoutError
+
+    _PW_TIMEOUT: tuple[type[BaseException], ...] = (_PWTimeoutError, asyncio.TimeoutError)
+except ImportError:  # pragma: no cover
+    _PW_TIMEOUT = (asyncio.TimeoutError,)
+
 
 class JtnAuthService:  # pragma: no cover
     """金诚同达 OA 统一登录服务。
@@ -142,6 +154,40 @@ class JtnAuthService:  # pragma: no cover
         async with create_browser_async("default", headless=False) as (page, context):
             return await self.perform_sso_login(page, context)
 
+    async def sso_login_publish_qr(self, on_qr: Any) -> list[dict[str, Any]]:
+        """无头 SSO 登录，并把**二维码截帧**通过 `on_qr(png_bytes, note)` 推给调用方。
+
+        与 `sso_login()` 的区别只有一个：浏览器不开窗口，二维码从页面里截出来交给
+        界面渲染。这样律师在网页上扫码即可，不需要「转头去看后端弹出来的那个窗口」——
+        远程/服务器部署时那个窗口根本看不见。
+
+        流程：打开登录页 → 勾同意 + 一键登录（或退到右上角扫码图标）→ 截二维码 →
+        等扫码（每 45 秒重截一次，二维码会过期）→ 填账密 → 落 cookie。
+        """
+        from apps.core.services.browser import create_browser_async
+
+        logger.info("SSO 登录（无头 + 二维码推流）: 打开 %s", _LOGIN_URL)
+        async with create_browser_async("default", headless=True) as (page, context):
+            await page.goto(_LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
+            await asyncio.sleep(3)
+            await _agree_and_open_qr(page)
+            await asyncio.sleep(2)
+            on_qr(await _capture_qr(page), "请用企业微信扫码登录")
+            await _wait_scan_refreshing_qr(page, on_qr)
+            await asyncio.sleep(3)
+
+            await page.fill('input[name="userid"]', self._account)
+            await page.fill('input[name="password"]', self._password)
+            await asyncio.sleep(0.5)
+            await page.click("button.input_btn")
+            await asyncio.sleep(5)
+            if "login" in page.url.lower():
+                raise RuntimeError("OA 登录失败，请检查账号密码")
+
+            cookies = await self._capture_cookies(context)
+            self.save_cookies(cookies)
+            return cookies
+
     async def _capture_cookies(self, context: Any) -> list[dict[str, Any]]:
         """从 Playwright context 捕获 cookies 并转为可序列化格式。"""
         raw_cookies: list[Any] = await context.cookies()
@@ -217,6 +263,96 @@ class JtnAuthService:  # pragma: no cover
 
 
 # ↓↓ 由 JtnAuthService 下沉的模块级纯函数（四层架构静态方法棘轮）
+#: 页面上的「我已阅读并同意」勾选框（企业微信快捷登录页）
+_AGREE_SELECTORS: tuple[str, ...] = (
+    'input[type="checkbox"]',
+    'label:has-text("我已阅读") input',
+    ".agree input",
+    ".el-checkbox__original",
+)
+
+#: 「一键登录」主按钮（点了才跳二维码页）
+_ONE_CLICK_SELECTORS: tuple[str, ...] = (
+    'button:has-text("一键登录")',
+    'a:has-text("一键登录")',
+    'div[role="button"]:has-text("一键登录")',
+    ".one-click-login",
+)
+
+#: 二维码元素（企业微信 / 通用 SSO）
+_QR_SELECTORS: tuple[str, ...] = (
+    'img[src*="qrcode"]',
+    'img[src*="qr"]',
+    'img[src*="ewm"]',
+    "canvas",
+    ".qrcode img",
+    ".qr-code img",
+    "#qrcode img",
+    ".login-qrcode img",
+)
+
+
+async def _first_visible(page: Any, selectors: tuple[str, ...]) -> Any | None:
+    """按顺序找第一个可见元素；全找不到返回 None（不抛错）。
+
+    用 `locator.count()` 而不是 `query_selector`：前者对「页面已跳转」是安全的，
+    不会在等待扫码的过程中因为一次导航把异常抛到外层。
+    """
+    for sel in selectors:
+        loc = page.locator(sel)
+        if await loc.count() == 0:
+            continue
+        first = loc.first
+        if await first.is_visible():
+            return first
+    return None
+
+
+async def _agree_and_open_qr(page: Any) -> None:
+    """把登录页推进到「二维码可见」：勾同意 → 点一键登录，退路是右上角扫码图标。"""
+    agree = await _first_visible(page, _AGREE_SELECTORS)
+    if agree is not None and not await agree.is_checked():
+        await agree.check()
+        logger.info("SSO 登录: 已自动勾选「我已阅读并同意」")
+
+    one_click = await _first_visible(page, _ONE_CLICK_SELECTORS)
+    if one_click is not None:
+        await one_click.click()
+        logger.info("SSO 登录: 已点击「一键登录」，等待二维码页")
+        return
+
+    try:
+        await _click_qr_icon(page)
+    except RuntimeError:
+        logger.warning("SSO 登录: 既没找到「一键登录」也没找到扫码图标，按当前页面继续")
+
+
+async def _capture_qr(page: Any) -> bytes:
+    """截二维码：优先截二维码元素本身，找不到就退回整页截图（仍能扫）。"""
+    qr = await _first_visible(page, _QR_SELECTORS)
+    if qr is not None:
+        box = await qr.bounding_box()
+        if box and box["width"] >= 80 and box["height"] >= 80:
+            return await qr.screenshot(type="png")
+    return await page.screenshot(type="png")
+
+
+async def _wait_scan_refreshing_qr(page: Any, on_qr: Any) -> None:
+    """等扫码，同时每 45 秒重截一次二维码（二维码会过期，界面上的图不能一直不变）。"""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + SSO_SCAN_TIMEOUT_MS / 1000
+    while True:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise TimeoutError("等待扫码超时（没有人扫码）")
+        try:
+            await page.wait_for_url("**/ims.jtn.com/**", timeout=min(QR_REFRESH_MS, int(remaining * 1000)))
+            logger.info("SSO 登录: 扫码完成，已回到 OA 登录页")
+            return
+        except _PW_TIMEOUT:
+            on_qr(await _capture_qr(page), "二维码已刷新，请用企业微信扫码")
+
+
 async def _click_qr_icon(page: Any) -> None:
     """点击 SSO 页面右上角的扫码图标。
 
