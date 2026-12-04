@@ -153,6 +153,14 @@ export function CompanyLookupPanel({
 
       {phase === 'list' && !picked && (
         <>
+          {/* 取资料失败时 phase 仍是 'list'：错误只挂在 `phase === 'error'` 分支的话，
+              这里只会「转圈停掉、什么都不说」。原因必须就近显示，候选不能被顶掉（再点即重试）。 */}
+          {error && (
+            <div className="flex flex-wrap items-center gap-2 py-1">
+              <span className="min-w-0 text-[11px] leading-[1.5] text-status-red">没查成：{error}</span>
+              <span className="text-[10.5px] text-muted-foreground">点候选重试</span>
+            </div>
+          )}
           {items.length === 0 ? (
             <p className="py-1 text-[11px] text-muted-foreground">没查到，换个短一点的关键词试试</p>
           ) : (

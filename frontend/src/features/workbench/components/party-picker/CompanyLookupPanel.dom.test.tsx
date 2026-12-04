@@ -7,7 +7,8 @@
  *    第一条等于替律师认错了主体。所以下面每个用例都是「点哪一条就取哪一条」。
  * 2. **`existing_client` 不是错误**：命中的是库里同一个信用代码，此时按钮应当是「挂到本项目」，
  *    而不是再建一条重复客户档案（多出来的是一条假客户，后面查利冲会把它当老客户）。
- * 3. **不吞错误**：企业接口没配 / 网络不通时要原样透出原因，并给「重试」这条下一步。
+ * 3. **不吞错误**：企业接口没配 / 网络不通时要原样透出原因，并给「重试」这条下一步；
+ *    点选候选后取资料的失败同样要透出原因，且不能把候选列表顶掉（再点即重试）。
  * 4. **数据源一次只查一个，且选择会被记住**：企查查与天眼查收录范围不同，混查对不上档案。
  *    切换数据源时，上一次慢查询晚回来**不许**覆盖新数据源的结果（否则律师点选的是天眼查
  *    的候选、取回的却是企查查的档案）。
@@ -326,19 +327,28 @@ describe('CompanyLookupPanel 取企业资料', () => {
     expect(await screen.findByText('企业资料为空')).toBeTruthy()
   })
 
-  // 注：`pick` 失败的原因目前**不会**显示（只有 `phase === 'error'` 分支渲染 error，而取资料
-  // 失败时 phase 仍是 'list'）。这里只锁可观察的那一半：不许假装取到了资料，且候选要恢复可点。
-  // 「失败原因不可见」已作为需源码改动登记在交付报告里，没有在测试里迁就它。
-  it('取资料失败：不出预填卡片（不假装取到了资料），候选恢复可点、能换一条', async () => {
+  it('取资料失败：原因显示在候选列表里，不出预填卡片，候选仍可点、再点一次能取回资料', async () => {
     api.prefillPartyCompany.mockRejectedValue(new Error('企查查返回异常'))
     renderPanel()
 
     const row = () => screen.getByText('某乙贸易有限公司').closest('button') as HTMLButtonElement
     fireEvent.click(await screen.findByText('某乙贸易有限公司'))
 
-    await waitFor(() => expect(row().disabled).toBe(false))
+    // 失败原因必须看得见：只在 `phase === 'error'` 分支渲染的话，这里只会「转圈停掉、什么都不说」
+    expect(await screen.findByText('没查成：企查查返回异常')).toBeTruthy()
+    // 不许假装取到了资料
     expect(screen.queryByRole('button', { name: '建档并添加' })).toBeNull()
     expect(screen.queryByText('库里已有该法人，直接挂上')).toBeNull()
+    // 错误不许把候选列表顶掉：重试就是再点一次同一条
+    expect(screen.getByText('某乙贸易有限公司')).toBeTruthy()
+    await waitFor(() => expect(row().disabled).toBe(false))
+
+    api.prefillPartyCompany.mockResolvedValueOnce(prefillResult(null))
+    fireEvent.click(row())
+
+    expect(await screen.findByRole('button', { name: '建档并添加' })).toBeTruthy()
+    expect(screen.queryByText('没查成：企查查返回异常')).toBeNull()
+    expect(api.prefillPartyCompany).toHaveBeenCalledTimes(2)
   })
 
   it('取资料期间其它候选不可点（避免连点两条，档案建到别人身上）', async () => {

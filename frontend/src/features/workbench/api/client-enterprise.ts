@@ -83,11 +83,29 @@ export type EnterpriseProvider = (typeof ENTERPRISE_PROVIDERS)[number]['value']
 export const DEFAULT_ENTERPRISE_PROVIDER: EnterpriseProvider = 'qichacha'
 
 /**
+ * 查企业与预填的超时上限（ky 默认 10s，比后端自己的 30s 还短——先放弃的是浏览器）。
+ *
+ * 后端 provider 单次超时是 30s（`apps/enterprise_data/services/types.py` 的
+ * `DEFAULT_TIMEOUT_SECONDS`），这条链路又是 MCP 调企查查/天眼查，慢起来会贴到上限。
+ * 前端若沿用 ky 默认 10s，请求会在后端还没开口时先失败，律师只拿到通用的「请求超时」，
+ * 看不到后端给出的真实原因（key 无效、上游 502、无查询结果……）。
+ * 45s = 后端 30s + 一次网络往返/排队的余量：让后端把话说完，再由前端判失败。
+ *
+ * 搜索与预填各留一个常量：两者耗时来源不同（搜索只有一次列表查询，预填要多拉详情
+ * 再映射），将来只调其中一个时不会连带改另一个。
+ */
+const ENTERPRISE_SEARCH_TIMEOUT_MS = 45_000
+const ENTERPRISE_PREFILL_TIMEOUT_MS = 45_000
+
+/**
  * 按关键词搜企业（后端返回 `items`，这里只取数组，调用方自己截断）。
  *
  * `retry: 0`：ky 默认对 5xx 重试 2 次，而这条链路背后是 MCP 调企查查/天眼查
  * （单次超时 30s），一次失败重试三次就是 90 秒。服务不可用时应当**立刻**把原因
  * 告诉律师（界面上有「重试」或换数据源），再由人决定要不要再试。
+ *
+ * `timeout: ENTERPRISE_SEARCH_TIMEOUT_MS`：不设就退回 ky 默认 10s，比后端 30s
+ * 还短，等于替后端提前放弃、把真实原因换成通用超时提示（见常量处注释）。
  */
 export async function searchCompanies(
   keyword: string,
@@ -101,12 +119,18 @@ export async function searchCompanies(
       searchParams: { keyword: kw, limit: '8', provider },
       signal: opts.signal,
       retry: 0,
+      timeout: ENTERPRISE_SEARCH_TIMEOUT_MS,
     })
     .json<{ items?: CompanyCandidate[] }>()
   return res.items ?? []
 }
 
-/** 按 company_id 拉企业详情并映射成 Client 预填字段（`retry: 0` 理由同上） */
+/**
+ * 按 company_id 拉企业详情并映射成 Client 预填字段。
+ *
+ * `retry: 0` 与 `timeout: ENTERPRISE_PREFILL_TIMEOUT_MS` 的理由同 `searchCompanies`：
+ * 不重试（不给 90 秒的静默等待）、不短于后端的 30s provider 超时（否则真实原因传不回来）。
+ */
 export function prefillCompany(
   companyId: string,
   opts: { provider?: string; signal?: AbortSignal } = {},
@@ -116,6 +140,7 @@ export function prefillCompany(
       searchParams: { company_id: companyId, provider: opts.provider ?? DEFAULT_ENTERPRISE_PROVIDER },
       signal: opts.signal,
       retry: 0,
+      timeout: ENTERPRISE_PREFILL_TIMEOUT_MS,
     })
     .json<CompanyPrefillResult>()
 }
