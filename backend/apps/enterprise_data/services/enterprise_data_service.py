@@ -328,7 +328,12 @@ class EnterpriseDataService:
     def _resolve_provider_tools(self, provider_name: str) -> tuple[list[str], str]:
         try:
             provider = self._registry.get_provider(provider_name)
-            return provider.list_tools(), ""
+            tools = provider.list_tools()
+            # 降级过的工具面必须留痕：企查查 6 个子服务里坏一个仍会返回其余工具，
+            # 若这里给空 note，界面上就是「全部能力都在」——§0.2-1「假成功」。
+            warnings = tuple(getattr(provider, "last_tool_probe_warnings", ()) or ())
+            note = f"部分子服务不可用：{'；'.join(warnings)}" if warnings else ""
+            return tools, note
         except Exception as exc:
             detail = str(exc).strip() or type(exc).__name__
             logger.warning(
