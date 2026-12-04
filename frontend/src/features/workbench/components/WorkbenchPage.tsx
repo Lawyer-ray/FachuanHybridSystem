@@ -1,9 +1,10 @@
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Users } from 'lucide-react'
 
 import { partyList, projectDetail } from '@/app/paths'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
+import { Button } from '@/components/ui/button'
 import { ErrorBlock } from '@/components/shared/AsyncState'
 import { SkeletonStatus } from '@/components/shared/Skeleton'
 import { DEFAULT_FILTER } from '../constants'
@@ -87,15 +88,15 @@ export function WorkbenchPage() {
           {/* OA 案号回填机器人：一个页头入口按钮 + 弹窗，不占列表纵向空间（工具不该跟项目抢视线）。
               它自己管自己的读取与错误态，不跟着列表接口的状态走。 */}
           <OaBackfillBotPanel defaultOpen={searchParams.get('oaBot') === '1'} />
-          {/* 当事人库入口：只占页头右侧一个纯文本链接，不新起一行、不进导航栏。
-              当事人是项目的上游（先有人、再有委托），两个列表页互为上下游，所以入口
-              放在这里而不是导航：导航只放三条主线（首页/预处理/项目）。 */}
-          <Link
-            to={partyList()}
-            className="ml-auto whitespace-nowrap text-[12.5px] text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
-          >
-            当事人库 →
-          </Link>
+          {/* 当事人库入口：与「OA 案号」同排、同一套 ghost 按钮度量，靠在它右侧——
+              两个都是「不属于项目列表本身、但要顺手能到」的工具入口。
+              不新起一行、不进导航栏（导航只放首页/预处理/项目三条主线）。 */}
+          <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
+            <Link to={partyList()}>
+              <Users aria-hidden />
+              <span className="hidden sm:inline">当事人库</span>
+            </Link>
+          </Button>
         </div>
 
         {isLoading ? (
