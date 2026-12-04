@@ -16,9 +16,20 @@
  *   先把旧的那个 await 放掉，不留悬挂 promise（否则上一幕永远停在卡上）。
  */
 
-import { useCallback, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
+import { pacedMs } from '../demo-mode'
 import type { ActCardSpec } from './cards'
+
+/**
+ * 过场卡**自动散场**的时长（正常速度；演示栈上再乘一次倍速 → 1.2s）。
+ *
+ * 为什么要有自动散场（2026-12-04 用户实指「播放键不灵敏、点了重置后要点很多次」）：
+ * 卡是这一幕自己的开场帧，但它会**吞掉一次 ▶**——按一下只散场、不换幕，观感就是
+ * "点了没反应"。一场 6 幕下来主持人要多按 6 次，还容易在卡上狂点。
+ * 现在卡亮起后自动放行，▶ 恢复成「一按就演这一幕」；想多看一会儿卡就点它（点击仍立刻散场）。
+ */
+const ACT_CARD_AUTO_DISMISS_MS = 2400
 
 export interface ActCardGate {
   /** 当前亮着的卡；null = 不在卡上（没登记的幕照旧直接开演） */
@@ -35,24 +46,46 @@ export function useActCard(): ActCardGate {
   const [card, setCard] = useState<ActCardSpec | null>(null)
   const cardRef = useRef<ActCardSpec | null>(null)
   const resolveRef = useRef<(() => void) | null>(null)
+  const timerRef = useRef<number | null>(null)
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
 
   const dismiss = useCallback(() => {
+    clearTimer()
     const resolve = resolveRef.current
     resolveRef.current = null
     cardRef.current = null
     setCard(null)
     resolve?.()
-  }, [])
+  }, [clearTimer])
 
-  const show = useCallback((spec: ActCardSpec) => {
-    return new Promise<void>((resolve) => {
-      // 上一张还没散场就被顶掉：先放掉旧的 await
-      resolveRef.current?.()
-      resolveRef.current = resolve
-      cardRef.current = spec
-      setCard(spec)
-    })
-  }, [])
+  const show = useCallback(
+    (spec: ActCardSpec) => {
+      return new Promise<void>((resolve) => {
+        // 上一张还没散场就被顶掉：先放掉旧的 await
+        resolveRef.current?.()
+        resolveRef.current = resolve
+        cardRef.current = spec
+        setCard(spec)
+        // 自动散场：一次 ▶ 就够演完这一幕（点击卡仍可提前散场）
+        clearTimer()
+        timerRef.current = window.setTimeout(() => dismissRef.current(), pacedMs(ACT_CARD_AUTO_DISMISS_MS))
+      })
+    },
+    [clearTimer],
+  )
+
+  // dismiss 定义在上面、show 要用它 → 用 ref 取最新引用，避免把 dismiss 塞进 show 依赖造成循环
+  const dismissRef = useRef<() => void>(() => {})
+  useEffect(() => {
+    dismissRef.current = dismiss
+  }, [dismiss])
+  useEffect(() => clearTimer, [clearTimer])
 
   return { card, cardRef, dismiss, show }
 }
