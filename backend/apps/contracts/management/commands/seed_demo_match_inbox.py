@@ -366,6 +366,10 @@ class Command(BaseCommand):
         rel_path = f"{DEMO_ATTACHMENT_DIR}/{spec.saved_name}"
         path = Path(settings.MEDIA_ROOT) / rel_path
         if not path.is_file():
+            from ._demo_litigation_extra import ensure_demo_delivery_files
+
+            ensure_demo_delivery_files()
+        if not path.is_file():
             raise CommandError(f"收件箱附件指向的原件不存在：{path}（拒绝写入会 404 的 local_path）")
         return {
             "filename": spec.filename,
