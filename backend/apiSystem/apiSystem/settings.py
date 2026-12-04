@@ -55,6 +55,20 @@ try:
 except ImportError:
     pass
 
+# 出站代理健康闸门（必须在 load_dotenv 之后：要看到 .env 注入的 HTTP(S)_PROXY）：
+# 声明的 loopback 代理没人监听时摘掉代理变量退回直连，避免所有出站调用 ConnectError。
+# 判定逻辑与事故背景见 apps/core/config/outbound_proxy.py。
+try:
+    import logging as _logging
+
+    from apps.core.config.outbound_proxy import apply_outbound_proxy_policy, proxy_policy_summary
+
+    _proxy_report = apply_outbound_proxy_policy()
+    if _proxy_report.applied:
+        _logging.getLogger("api").warning(proxy_policy_summary(_proxy_report))
+except Exception:  # 代理闸门任何异常都不许阻断 settings 导入
+    pass
+
 # ============================================================
 # 核心配置
 # ============================================================

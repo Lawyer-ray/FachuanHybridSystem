@@ -485,4 +485,13 @@ def get_logging_config(base_dir: Any, debug: bool = True) -> dict[str, Any]:
         },
     }
 
+    # 本机 stdout 与 stderr 是同一个终端，双挂 = 每条 ERROR 打两遍（2026-12-04 误判事故）；
+    # Docker 下 stderr 分离是有意的，故仅在 is_docker 时挂。
+    # 统一在收尾处摘掉，上面的 logger 条目因此可以照旧列出完整 handler 组；
+    # console_error 的 handler 定义保留（部署侧仍按名字解析），每条 ERROR 仍由
+    # file_error 落一次 error.log，本机不丢信息。
+    if not is_docker:
+        for logger_config in (*config["loggers"].values(), config["root"]):
+            logger_config["handlers"] = [name for name in logger_config["handlers"] if name != "console_error"]
+
     return config
