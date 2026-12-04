@@ -62,14 +62,16 @@
   .cta:hover{transform:translateY(-1px);opacity:.94;box-shadow:0 14px 30px rgba(24,24,27,.24)}
   .cta span.arrow{font-size:22px}
   /* 彻底重建：给主持人自己用的维护入口，视觉上明确次要（灰字细框，不与「进入演示」抢） */
-  .maintain{display:flex;align-items:center;gap:10px;margin-left:24px}
+  /* 彻底重建：主持人自用的维护入口。刻意做小、做灰——不能和「进入演示」抢注意力。 */
+  .maintain{display:flex;align-items:center;gap:8px;margin-left:20px}
   .maintain button{
-    font:inherit;font-size:13px;color:var(--dim);background:transparent;cursor:pointer;
-    border:1px solid var(--line);border-radius:999px;padding:7px 14px;transition:color .15s,border-color .15s;
+    font:inherit;font-size:11.5px;color:var(--faint);background:transparent;cursor:pointer;
+    border:1px solid var(--line);border-radius:999px;padding:3px 9px;letter-spacing:.02em;
+    transition:color .15s,border-color .15s;
   }
-  .maintain button:hover{color:var(--fg);border-color:#a1a1aa}
+  .maintain button:hover{color:var(--dim);border-color:#d4d4d8}
   .maintain button[disabled]{cursor:wait;opacity:.6}
-  .maintain .msg{font-size:12.5px;color:var(--faint);max-width:320px;line-height:1.4}
+  .maintain .msg{font-size:11px;color:var(--faint);max-width:260px;line-height:1.35}
   .maintain .msg.bad{color:#b91c1c}
 </style>
 </head>
@@ -101,7 +103,7 @@
     <div class="squad">队伍<b>法穿开源派</b></div>
     <div style="flex:1"></div>
     <div class="maintain">
-      <button id="rebuildBtn" type="button">彻底重建演示数据</button>
+      <button id="rebuildBtn" type="button" title="彻底重建演示数据（与 make match-demo-rebuild 同一实现）">重构</button>
       <span class="msg" id="rebuildMsg" role="status" aria-live="polite"></span>
     </div>
     <div>
