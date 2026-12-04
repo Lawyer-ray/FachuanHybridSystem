@@ -165,26 +165,49 @@
     function stopPolling() {
       if (polling) { clearInterval(polling); polling = null }
     }
-    function poll(auth) {
-      var h = { Authorization: 'Bearer ' + auth }
-      fetch('/api/v1/demo/litigation/rebuild/status', { headers: h })
+    // 重建会**连演示律师一起重建**（`_reset` 删行、seed 重新建），旧 JWT 指向的律师 id 不复存在，
+    // 之后所有鉴权请求都会 401。所以这里必须能静默换一次新 token——否则进度条会永远停在
+    // 「[seed] 清库重建基线」上（实测踩过：浏览端 240 秒不见进度，其实后端 86 秒就完成了）。
+    function refreshAuth() {
+      return fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
         .then(function (r) { return r.ok ? r.json() : null })
-        .then(function (st) {
-          if (!st) return
-          if (st.state === 'done') {
-            stopPolling()
-            say('重建完成，起跑线已复位')
-            rebuildBtn.disabled = false
-            setTimeout(function () { location.reload() }, 1500)
-          } else if (st.state === 'failed') {
-            stopPolling()
-            say('重建失败：' + (st.message || '见终端日志'), true)
-            rebuildBtn.disabled = false
-          } else {
-            say('[' + (st.stage || st.state) + '] ' + (st.message || '正在重建…'))
-          }
+        .then(function (d) {
+          if (!d || !d.access) return null
+          localStorage.setItem('access_token', d.access)
+          if (d.refresh) localStorage.setItem('refresh_token', d.refresh)
+          sessionStorage.setItem('fachuan.demo', '1')
+          return d.access
         })
-        .catch(function () {})
+        .catch(function () { return null })
+    }
+    async function fetchStatus(token) {
+      var url = '/api/v1/demo/litigation/rebuild/status'
+      var res = await fetch(url, { headers: { Authorization: 'Bearer ' + token } })
+      if (res.status === 401) {
+        var fresh = await refreshAuth()
+        if (!fresh) return null
+        res = await fetch(url, { headers: { Authorization: 'Bearer ' + fresh } })
+      }
+      return res.ok ? res.json() : null
+    }
+    function poll(token) {
+      fetchStatus(token).then(function (st) {
+        if (!st) return
+        if (st.state === 'done') {
+          stopPolling()
+          // 不自动刷新：刷新会把「完成」这行字冲掉，主持人只看到页面闪一下。
+          // 这一页是静态封面，登录态由页面加载时的 auto-login 负责——不刷新也不影响进演示。
+          say('重建完成 ✅ 起跑线已复位，直接点「进入演示」')
+          rebuildBtn.disabled = false
+          refreshAuth()  // 顺手把失效的 token 换掉，进演示时不再多一次 401
+        } else if (st.state === 'failed') {
+          stopPolling()
+          say('重建失败：' + (st.message || '见终端日志'), true)
+          rebuildBtn.disabled = false
+        } else {
+          say('[' + (st.stage || st.state) + '] ' + (st.message || '正在重建…'))
+        }
+      }).catch(function () {})
     }
     if (rebuildBtn) {
       rebuildBtn.addEventListener('click', function () {
@@ -197,18 +220,17 @@
         if (!ok) return
         rebuildBtn.disabled = true
         say('已提交，等 worker 接单…')
-        authPromise.then(function (auth) {
-          if (!auth) { say('拿不到演示登录态（后端没起？）', true); rebuildBtn.disabled = false; return }
-          var h = { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' }
-          fetch('/api/v1/demo/litigation/rebuild', { method: 'POST', headers: h })
+        refreshAuth().then(function (token) {
+          if (!token) { say('拿不到演示登录态（后端没起？）', true); rebuildBtn.disabled = false; return }
+          fetch('/api/v1/demo/litigation/rebuild', { method: 'POST', headers: { Authorization: 'Bearer ' + token } })
             .then(function (r) { return r.ok ? r.json() : null })
             .then(function (res) {
               if (!res) { say('重建请求失败（看后端日志）', true); rebuildBtn.disabled = false; return }
               say(res.message || '已入队')
               if (!res.started) { say(res.message || '入队失败', true); rebuildBtn.disabled = false; return }
               stopPolling()
-              polling = setInterval(function () { poll(auth) }, 2000)
-              poll(auth)
+              polling = setInterval(function () { poll(token) }, 2000)
+              poll(token)
             })
             .catch(function (e) { say('请求异常：' + e, true); rebuildBtn.disabled = false })
         })

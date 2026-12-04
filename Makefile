@@ -170,6 +170,9 @@ match-demo-seed-extra: ## 补比赛演示的终态细节（一张网凭证/归�
 match-demo-up: ## 缺什么起什么（后端/比赛 worker/前端，幂等；开演前先跑这一条）
 	@bash scripts/match_demo_up.sh
 
+match-demo-guard: ## 守护后端/worker（死了 10 秒内补起来；前台跑，Ctrl-C 停）
+	@bash scripts/match_demo_guard.sh
+
 match-demo-rebuild: ## 彻底重建演示库（清库 + 终态集 + 复位第 1 幕；≈90 秒；控制台也有同名按钮）
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py rebuild_demo_match
 	$(MAKE) match-demo-check
