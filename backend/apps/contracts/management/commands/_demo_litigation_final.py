@@ -1492,10 +1492,13 @@ def _seed_real_archive(primary_contract: Any, primary_case: Any, src_dir: Path) 
             src_dir / "3-文书起草" / "⑦财产保全申请书.pdf",
         ),
         (
+            # 第 15 项「出庭通知书」放的必须是**传票**（lt_14 的分类关键词就是传票/开庭通知）；
+            # 原先这里塞《受理案件通知书》，等于放错材料（2026-12-04 用户实指）。
             "lt_14",
             MaterialCategory.CASE_MATERIAL,
-            "受理案件通知书（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
-            None,
+            "传票（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
+            Path(settings.MEDIA_ROOT)
+            / "automation_uploads/demo/传票（恒晟五金诉雅居家具）_20261208收.pdf",  # privacy-allow
         ),  # privacy-allow
         ("lt_16", MaterialCategory.CASE_MATERIAL, "庭审及调解笔录（广州市黄埔区人民法院）.pdf", None),
         ("lt_17", MaterialCategory.CASE_MATERIAL, "民事调解书（2026粤0112民初10427号）.pdf", None),  # privacy-allow

@@ -87,7 +87,8 @@ MATERIAL_SEEDS: tuple[MaterialSeed, ...] = (
     MaterialSeed("lt_5", MaterialCategory.INVOICE, 2, BOUND_FOLDER_REL / "2-案件材料", "*发票*.pdf"),
     MaterialSeed("lt_7", MaterialCategory.CASE_MATERIAL, 3, Path("demo_drafts"), "传统起诉状*.docx"),
     MaterialSeed("lt_11", MaterialCategory.CASE_MATERIAL, 6, Path("automation_uploads/demo"), "执行裁定书*.pdf"),
-    MaterialSeed("lt_14", MaterialCategory.CASE_MATERIAL, 7, Path("automation_uploads/demo"), "受理案件通知书*.pdf"),
+    # lt_14 出庭通知书：**基线 seed（--final）已经按「传票」建好了**（contract_finalized/lt_14_传票…），
+    # 这里再建一次就是同名两行（2026-12-04 实测：清单上「传票」出现两遍）。所以本命令不再管它。
     MaterialSeed("lt_17", MaterialCategory.CASE_MATERIAL, 9, ARCHIVE_DIR_REL, "4-案卷材料-节选-民事调解书.pdf"),
     MaterialSeed(
         "lt_18", MaterialCategory.SUPERVISION_CARD, 10, ARCHIVE_DIR_REL, "4-案卷材料-节选-办案服务质量监督卡.pdf"
