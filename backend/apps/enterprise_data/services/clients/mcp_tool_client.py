@@ -28,6 +28,35 @@ _TRANSPORT_SSE = "sse"
 _ResultT = TypeVar("_ResultT")
 _TRANSPORT_UNHEALTHY_TTL_SECONDS = 10 * 60
 
+# 企业数据 MCP 服务（天眼查 / 企查查）全在国内、必须直连，**不得继承进程级代理环境变量**。
+#
+# 2026-12-04 真实事故（前端 5090 企业搜索两个 provider 齐挂、只剩一条「502 网络连接失败」）：
+# ``backend/.env`` 把 ``HTTPS_PROXY`` 指向本地代理软件（那是给 GitHub/Google OAuth 用的），
+# 代理没开时端口无监听；httpx 默认 ``trust_env=True`` 会把它读进来，于是每一次 MCP 调用都变成
+# ``ConnectError: All connection attempts failed``，而后端日志里完全看不出是代理导致的。
+#
+# 为什么不能只靠 ``NO_PROXY``：``apiSystem/settings.py`` 里的 ``load_dotenv`` 是 ``override=False``，
+# shell 里已经导出的 ``NO_PROXY``（本机是公司网段列表）会**盖掉** ``.env`` 那一行，
+# 所以往 ``backend/.env`` 的 ``NO_PROXY`` 里加域名在本机根本不生效。``trust_env=False`` 才是确定性的。
+# 与仓库其余出网客户端一致（如 `apps/automation/.../court_document/_http.py` 的 `court_client()`）。
+_MCP_TRUST_ENV = False
+
+
+def _mcp_http_client_factory(
+    headers: dict[str, str] | None = None,
+    timeout: httpx2.Timeout | None = None,
+    auth: httpx2.Auth | None = None,
+) -> httpx2.AsyncClient:
+    """按 MCP SDK 的 ``McpHttpClientFactory`` 签名建客户端，但强制忽略代理环境变量。
+
+    ``mcp.shared._httpx_utils.create_mcp_http_client`` 不传 ``trust_env``，默认 True；
+    SSE 传输只认这个工厂（没有 ``http_client`` 形参），所以要单独做一份。
+    """
+    if timeout is None:
+        timeout = httpx2.Timeout(30.0, read=300.0)
+    return httpx2.AsyncClient(headers=headers, timeout=timeout, auth=auth, trust_env=_MCP_TRUST_ENV)
+
+
 # Persistent event loop for running async coroutines from sync code.
 # Avoids creating a new event loop per MCP tool call (TCP/HTTP setup cost).
 #
@@ -245,6 +274,7 @@ class McpToolClient:
                 headers=headers,
                 timeout=float(self._timeout_seconds),
                 sse_read_timeout=max(60.0, float(self._timeout_seconds) * 3),
+                httpx_client_factory=_mcp_http_client_factory,
             ) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
                     await session.initialize()
@@ -252,7 +282,7 @@ class McpToolClient:
             return
 
         timeout = httpx2.Timeout(float(self._timeout_seconds), read=max(60.0, float(self._timeout_seconds) * 3))
-        async with httpx2.AsyncClient(headers=headers, timeout=timeout) as http_client:
+        async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=_MCP_TRUST_ENV) as http_client:
             async with streamable_http_client(
                 self._base_url,
                 http_client=http_client,
@@ -359,6 +389,10 @@ class McpToolClient:
     ) -> tuple[_ResultT | None, str, int, Exception | None]:
         attempts = self._transport_attempts()
         last_error: Exception | None = None
+        # 主传输（第一个被尝试的传输）的真因。备用传输常常是因为端点根本不存在才报 404，
+        # 若拿「最后一次」异常去分类，真实原因（连不上 / 代理 / 超时）就被它顶掉了——
+        # 天眼查的 SSE 端点恒 404，这条覆盖曾让「网络不通」显示成「调用失败（HTTP 404）」。
+        primary_error: Exception | None = None
         total_attempt_count = 0
         extra = dict(log_context or {})
         for index, transport in enumerate(attempts):
@@ -370,6 +404,8 @@ class McpToolClient:
                     return result, transport, total_attempt_count, None
                 except Exception as exc:
                     last_error = exc
+                    if primary_error is None:
+                        primary_error = exc
                     has_more_retry = retry_index < self._retry_max_attempts - 1
                     if has_more_retry and self._should_retry(exc):
                         delay = self._retry_backoff_seconds * (2**retry_index)
@@ -377,7 +413,7 @@ class McpToolClient:
                             time.sleep(delay)
                         logger.warning(
                             "MCP request failed, retry with same transport: %s",
-                            exc,
+                            _describe_exception(exc),
                             extra={
                                 "provider": self._provider_name,
                                 "action": action,
@@ -396,7 +432,7 @@ class McpToolClient:
                 self._mark_transport_unhealthy(transport=transport, exc=last_error)
                 logger.warning(
                     "MCP request failed on primary transport, retry with fallback: %s",
-                    last_error,
+                    _describe_exception(last_error),
                     extra={
                         "provider": self._provider_name,
                         "action": action,
@@ -407,7 +443,7 @@ class McpToolClient:
                     },
                 )
                 continue
-        return None, self._transport, total_attempt_count, last_error
+        return None, self._transport, total_attempt_count, primary_error if primary_error is not None else last_error
 
     async def _aexecute_with_api_key_failover(
         self,
@@ -489,6 +525,10 @@ class McpToolClient:
         """异步版本的 _run_transport_attempts，使用 asyncio.sleep 替代 time.sleep。"""
         attempts = self._transport_attempts()
         last_error: Exception | None = None
+        # 主传输（第一个被尝试的传输）的真因。备用传输常常是因为端点根本不存在才报 404，
+        # 若拿「最后一次」异常去分类，真实原因（连不上 / 代理 / 超时）就被它顶掉了——
+        # 天眼查的 SSE 端点恒 404，这条覆盖曾让「网络不通」显示成「调用失败（HTTP 404）」。
+        primary_error: Exception | None = None
         total_attempt_count = 0
         extra = dict(log_context or {})
         for index, transport in enumerate(attempts):
@@ -500,6 +540,8 @@ class McpToolClient:
                     return result, transport, total_attempt_count, None
                 except Exception as exc:
                     last_error = exc
+                    if primary_error is None:
+                        primary_error = exc
                     has_more_retry = retry_index < self._retry_max_attempts - 1
                     if has_more_retry and self._should_retry(exc):
                         delay = self._retry_backoff_seconds * (2**retry_index)
@@ -507,7 +549,7 @@ class McpToolClient:
                             await asyncio.sleep(delay)
                         logger.warning(
                             "MCP request failed, retry with same transport: %s",
-                            exc,
+                            _describe_exception(exc),
                             extra={
                                 "provider": self._provider_name,
                                 "action": action,
@@ -526,7 +568,7 @@ class McpToolClient:
                 self._mark_transport_unhealthy(transport=transport, exc=last_error)
                 logger.warning(
                     "MCP request failed on primary transport, retry with fallback: %s",
-                    last_error,
+                    _describe_exception(last_error),
                     extra={
                         "provider": self._provider_name,
                         "action": action,
@@ -537,7 +579,7 @@ class McpToolClient:
                     },
                 )
                 continue
-        return None, self._transport, total_attempt_count, last_error
+        return None, self._transport, total_attempt_count, primary_error if primary_error is not None else last_error
 
     def _mark_transport_unhealthy(self, *, transport: str, exc: Exception) -> None:  # pragma: no cover
         if not self._should_quarantine_transport(transport=transport, exc=exc):
@@ -665,8 +707,22 @@ class McpToolClient:
                     return
 
     def _should_quarantine_transport(self, *, transport: str, exc: Exception) -> bool:
+        """主传输失败后要不要「隔离」它（10 分钟内直接走 SSE）。
+
+        只有**传输层自身**的问题才值得隔离。网络类错误（连不上 / 超时 / 5xx）必须排除：
+        换一个传输走的是同一条网络，隔离带不来任何好处，却会把 10 分钟内的所有调用都钉到
+        备用传输上。天眼查的 ``/sse`` 实测恒 404，于是「一次网络抖动」被放大成
+        **10 分钟硬故障**，且报错被备用传输的 404 顶掉，真实原因（网络 / 代理）彻底看不见。
+        """
         if transport != _TRANSPORT_STREAMABLE_HTTP:
             return False
+        for item in _collect_related_exceptions(exc):
+            if isinstance(item, (httpx2.ConnectError, httpx2.TimeoutException)):
+                return False
+            if isinstance(item, httpx2.HTTPStatusError):
+                status_code = int(getattr(item.response, "status_code", 0) or 0)
+                if status_code >= 500 or status_code == 429:
+                    return False
         return True
 
     def _raise_transport_error(self, *, action: str, exc: Exception) -> None:  # pragma: no cover
@@ -810,6 +866,19 @@ def _flatten_error_payload_text(payload: Any) -> str:
 
 
 # ↓↓ 由 McpToolClient 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _describe_exception(exc: BaseException) -> str:
+    """把异常压成一行「真实原因」摘要，专治 ``ExceptionGroup`` 的废话文案。
+
+    anyio 的 TaskGroup 会把 ConnectError 包成 ``ExceptionGroup``，而组对象的 ``str()`` 只有
+    ``unhandled errors in a TaskGroup (1 sub-exception)``——DNS / 拒连 / 代理全部长得一样，
+    本次排障就卡在这行日志上。这里取组内最具体的叶子异常。
+    """
+    leaves = [item for item in _collect_related_exceptions(exc) if not isinstance(item, BaseExceptionGroup)]
+    target: BaseException = leaves[-1] if leaves else exc
+    message = str(target or "").strip()
+    return f"{type(target).__name__}: {message}" if message else type(target).__name__
+
+
 def _collect_related_exceptions(exc: BaseException) -> list[BaseException]:
     queue: list[BaseException] = [exc]
     seen: set[int] = set()
