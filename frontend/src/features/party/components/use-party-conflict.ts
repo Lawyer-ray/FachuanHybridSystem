@@ -91,6 +91,33 @@ const CONFLICT_TIMEOUT_MS = 60_000
 
 const contractsApi = createApiClient({ prefix: '/api/v1/contracts' })
 
+/** 后端登录态失效的信号：「OA 登录态」出现在降级原因或建议里，外加内部错误码 */
+const OA_LOGIN_MISSING = /JTN_OA_COOKIE_MISSING|OA 登录态/
+
+/** 内部错误码对律师没有意义，展示前剥掉（判定已经做完了，不靠它） */
+function stripCode(text: string | null | undefined): string | null {
+  if (!text) return null
+  return text.replace(/JTN_OA_COOKIE_MISSING:\s*/g, '').trim()
+}
+
+/**
+ * 统一收口「这次失败能不能自己修」：
+ * - 登录态失效 → `needs_oa_login`，界面给扫码按钮，且把文案换成一句人话；
+ * - 其它失败（超时/500）→ 原样透出原因，只删内部错误码。
+ */
+function withOaHint(result: PartyConflictResult): PartyConflictResult {
+  const raw = `${result.degraded_reason ?? ''} ${result.advice ?? ''}`
+  const needsOaLogin = OA_LOGIN_MISSING.test(raw)
+  return {
+    ...result,
+    advice: stripCode(result.advice) ?? result.advice,
+    degraded_reason: needsOaLogin
+      ? 'OA 登录态已失效，这次没查成。扫码登录后会自动重查。'
+      : stripCode(result.degraded_reason),
+    needs_oa_login: needsOaLogin,
+  }
+}
+
 export function usePartyConflict() {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<PartyConflictResult | null>(null)
@@ -106,23 +133,23 @@ export function usePartyConflict() {
           timeout: CONFLICT_TIMEOUT_MS,
         })
         .json<PartyConflictResult>()
-      setResult(next)
+      // 登录态失效走的是**200 + verdict:unknown**，不是抛错：后端故意把「没查成」
+      // 包成与正常结论同形的结构（见 contracts/api/conflict_api.py 的降级说明）。
+      // 所以两条路径都要过一遍同一个判定，否则只有网络层失败才出得来扫码按钮。
+      setResult(withOaHint(next))
     } catch (e) {
       const reason = errMessage(e, '利冲预查请求失败', '利冲预查请求超时')
-      // 登录态失效是**可修复**的失败，和超时/500 不是一类：这一档要给扫码入口，
-      // 且不把后端错误码原样丢给律师看（JTN_OA_COOKIE_MISSING 对他没有意义）
-      const needsOaLogin = /JTN_OA_COOKIE_MISSING|OA 登录态/.test(reason)
-      setResult({
-        verdict: 'unknown',
-        advice: CONFLICT_VERDICT.unknown.advice,
-        total: 0,
-        hits: [],
-        // 前缀「没查成」不能省：没有它，界面会把这行当成「查过了、没有」的说明
-        degraded_reason: needsOaLogin
-          ? 'OA 登录态已失效，这次没查成。扫码登录后会自动重查。'
-          : `没查成：${reason}`,
-        needs_oa_login: needsOaLogin,
-      })
+      setResult(
+        withOaHint({
+          verdict: 'unknown',
+          advice: CONFLICT_VERDICT.unknown.advice,
+          total: 0,
+          hits: [],
+          // 前缀「没查成」不能省：没有它，界面会把这行当成「查过了、没有」的说明
+          degraded_reason: `没查成：${reason}`,
+          needs_oa_login: false,
+        }),
+      )
     } finally {
       setLoading(false)
     }

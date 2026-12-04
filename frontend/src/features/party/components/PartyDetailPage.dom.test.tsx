@@ -17,6 +17,29 @@ vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 
+/**
+ * 利冲预查**走真实 hook**：后端登录态失效时返回的是 200 + `verdict: unknown`，
+ * 不是抛错（见 contracts/api/conflict_api.py 的降级结构）。这里就用这个真实形状
+ * 把「扫码按钮出不出来」钉死——上一版只在 catch 里判，结果线上一个按钮都没有。
+ */
+const degradedConflict = vi.hoisted(() => ({
+  verdict: 'unknown',
+  advice:
+    '没查成：JTN_OA_COOKIE_MISSING: OA 登录态已失效，请重新扫码登录后再查利冲。这不等于没有冲突，请到 OA「案件预检」手动检索一次。',
+  total: 0,
+  hits: [],
+  degraded_reason: 'JTN_OA_COOKIE_MISSING: OA 登录态已失效，请重新扫码登录后再查利冲',
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  const json = async () => degradedConflict
+  return {
+    ...actual,
+    createApiClient: () => ({ post: () => ({ json }), get: () => ({ json }) }),
+  }
+})
+
 vi.mock('../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api')>()
   return {
@@ -142,6 +165,17 @@ describe('PartyDetailPage', () => {
 
     await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1))
     expect(updateMock).toHaveBeenCalledWith(7, { phone: '13900139000' }) // privacy-allow
+  })
+
+  it('登录态失效（200 + unknown）：结果里必须出现「扫码登录 OA」按钮', async () => {
+    setup()
+    await screen.findByRole('heading', { level: 1, name: '张某' })
+
+    fireEvent.click(screen.getByRole('button', { name: '利冲检查' }))
+
+    expect(await screen.findByRole('button', { name: /扫码登录 OA/ })).toBeTruthy()
+    // 内部错误码不能原样丢给律师
+    expect(screen.queryByText(/JTN_OA_COOKIE_MISSING/)).toBeNull()
   })
 
   it('deletable:false 时删除按钮 disabled，title 列出 blockers', async () => {
