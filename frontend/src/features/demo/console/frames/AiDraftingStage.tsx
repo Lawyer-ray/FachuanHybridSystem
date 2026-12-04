@@ -11,6 +11,9 @@ import { Bot, CheckCircle2, FileText, Scale, Send, Sparkles, User } from 'lucide
 
 import { cn } from '@/lib/utils'
 
+import { PenaltyCalcTable } from './PenaltyCalcTable'
+import { usePenaltyCalc } from './use-penalty-calc'
+
 type DocTab = 'complaint' | 'calc' | 'preservation'
 
 interface ChatTurn {
@@ -64,10 +67,15 @@ const QUICK_PROMPTS: ReadonlyArray<{ label: string; tab: DocTab; reply: string; 
   },
 ]
 
+
 export function AiDraftingStage() {
   const [tab, setTab] = useState<DocTab>('complaint')
   const [turns, setTurns] = useState<ChatTurn[]>(INITIAL_TURNS)
   const [asked, setAsked] = useState<Record<string, boolean>>({})
+  // 违约金 5 段由引擎实算（见 `PenaltyCalcTable`）；摘要那几行复用同一份合计。
+  const calc = usePenaltyCalc()
+  const penalty = Number(calc.totals.penalty).toLocaleString('zh-CN', { minimumFractionDigits: 2 })
+  const claimFull = Number(calc.totals.claim).toLocaleString('zh-CN', { minimumFractionDigits: 2 })
 
   const askQuick = (item: (typeof QUICK_PROMPTS)[number]) => {
     setTab(item.tab)
@@ -246,11 +254,12 @@ export function AiDraftingStage() {
                     { item: '扣减：质量折让协议抵扣', amount: '-8,000.00', ref: 'P38 质量折让协议' },
                     { item: '扣减：2026-06-28 部分回款', amount: '-30,000.00', ref: 'P40 银行收款回单' },
                     { item: '欠付货款本金小计', amount: '348,000.00', ref: '本金起算基数', strong: true },
-                    // 金额是本案唯一真值（种子、单测、起诉状三处一致 374,928.87）；这里不写
-                    // 「×N 天」这类可当场被观众乘一遍的算式——天数与金额现在对不上，
-                    // 要修就得改标的本身，不在这一层悄悄动
-                    { item: '逾期违约金（合同第七条日万分之五·5 段暂计）', amount: '+26,928.87', ref: 'P4 合同第七条 + P21-P23 对账单' },
-                    { item: '起诉标的合计', amount: '374,928.87', ref: '与起诉状/保全/一张网三处一致', strong: true },
+                    {
+                      item: '逾期违约金（合同第七条日万分之五·分段计）',
+                      amount: `+${penalty}`,
+                      ref: '逐段见下表 · 引擎实算',
+                    },
+                    { item: '起诉标的合计', amount: claimFull, ref: '与起诉状/保全/一张网三处一致', strong: true },
                   ].map((row) => (
                     <tr key={row.item} className={cn('border-b border-border/70', row.strong && 'bg-secondary/35 font-semibold')}>
                       <td className="px-3 py-2">{row.item}</td>
@@ -260,6 +269,8 @@ export function AiDraftingStage() {
                   ))}
                 </tbody>
               </table>
+
+              <PenaltyCalcTable calc={calc} />
             </div>
           ) : null}
 

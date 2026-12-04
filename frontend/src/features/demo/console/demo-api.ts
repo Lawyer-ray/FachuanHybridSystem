@@ -198,6 +198,50 @@ export async function runDemoActionWithFallback(
   }
 }
 
+export interface DemoCalcRow {
+  batch: string
+  principal: string
+  start: string
+  end: string
+  days: number
+  daily: string
+  interest: string
+}
+
+export interface DemoCalcTotals {
+  principal: string
+  penalty: string
+  claim: string
+  segments: number
+  rule: string
+  basis: string
+}
+
+export interface DemoCalcTableData {
+  rows: DemoCalcRow[]
+  totals: DemoCalcTotals
+}
+
+/**
+ * 违约金分段计算表——**真引擎算的**，不是写死的（测试集 V2 把那份 4 页计算表换成了载荷，
+ * 所以这 5 段必须由系统自己产出、能逐段回溯）。
+ *
+ * 后端 `run/calc_table` 走 `InterestCalculator.calculate_with_principal_changes`
+ * （5 段独立基数、半开区间 = 算到截止日前一天），合计 26,928.87、标的 374,928.87。
+ * 取不到就回 `null`：调用方保留自己的兜底表，绝不让这一屏变空白。
+ */
+export async function fetchDemoCalcTable(): Promise<DemoCalcTableData | null> {
+  try {
+    const res = await demoApi
+      .post('demo/litigation/run/calc_table')
+      .json<{ calc_rows?: DemoCalcRow[]; calc_totals?: DemoCalcTotals }>()
+    if (!res?.calc_rows?.length || !res.calc_totals) return null
+    return { rows: res.calc_rows, totals: res.calc_totals }
+  } catch {
+    return null
+  }
+}
+
 export async function fetchFinalArchivePdfUrl(): Promise<string | null> {
   try {
     const blob = await demoApi.get('demo/litigation/archive-pdf').blob()
