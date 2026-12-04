@@ -210,6 +210,41 @@ SEGMENT_BODY_MARKDOWN: dict[str, str] = {
 }
 
 
+#: 45 页整包的**真识别产物**快照（正文 + 版面坐标），由一次真实 `layout_mode=layout` 任务产出：
+#: `job 38bbc2d8… · 45 页 / 678 块 / 22,143 字`。抓快照而不是 seed 时现跑 OCR，理由：
+#: 演示要的是「打开就是真内容」，而现跑要钥匙、要钱、要几十秒，还可能因为上游 429 变空白。
+SCAN_CONTENT_JSON = Path(__file__).with_name("_demo_scan_content.json")
+
+
+def load_scan_content() -> dict[int, dict[str, Any]]:
+    """`{页号: {text, blocks}}`。文件缺失/损坏返回空表 → 退回占位句（老行为，不会炸）。"""
+    import json
+
+    try:
+        data = json.loads(SCAN_CONTENT_JSON.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {int(page["no"]): page for page in data.get("pages") or [] if page.get("no")}
+
+
+def _range_markdown(pages: dict[int, dict[str, Any]], start: int, end: int) -> str:
+    """把页区间拼成段正文（每页一个小标题 + 真 OCR 正文）。空页跳过。"""
+    chunks: list[str] = []
+    for page_no in range(start, end + 1):
+        text = str((pages.get(page_no) or {}).get("text") or "").strip()
+        if text:
+            chunks.append(f"### 第 {page_no} 页\n\n{text}")
+    return "\n\n".join(chunks)
+
+
+def _range_blocks(pages: dict[int, dict[str, Any]], start: int, end: int) -> list[dict[str, Any]]:
+    """页区间内的真版面块（已归一化 0..1，形状与阅读器 `seg.blocks` 一致）。"""
+    blocks: list[dict[str, Any]] = []
+    for page_no in range(start, end + 1):
+        blocks.extend((pages.get(page_no) or {}).get("blocks") or [])
+    return blocks
+
+
 def build_scan_segment_seeds() -> tuple[ScanSegmentSeed, ...]:
     """把 `SCAN_SEGMENT_SPECS` 渲染成草稿与拆分任务**共用的唯一一份**段规格。
 
@@ -222,6 +257,7 @@ def build_scan_segment_seeds() -> tuple[ScanSegmentSeed, ...]:
     unknown_titles = sorted(set(SEGMENT_BODY_MARKDOWN) - titles)
     if unknown_titles:
         raise CommandError(f"SEGMENT_BODY_MARKDOWN 的键不是 SCAN_SEGMENT_SPECS 里的段名：{unknown_titles}")
+    scan_content = load_scan_content()
     seeds: list[ScanSegmentSeed] = []
     for page_start, page_end, title in SCAN_SEGMENT_SPECS:
         dual_engine = page_start <= DUAL_ENGINE_DISAGREEMENT_PAGE <= page_end
@@ -233,7 +269,10 @@ def build_scan_segment_seeds() -> tuple[ScanSegmentSeed, ...]:
                 filename=f"{title}{SEGMENT_FILENAME_SUFFIX}",
                 confidence=SEGMENT_DUAL_ENGINE_CONFIDENCE if dual_engine else SEGMENT_CONFIDENCE,
                 # 有真正文就用真正文，没有就落首行带标记的占位——绝不编一段看起来像识别结果的话
-                markdown=SEGMENT_BODY_MARKDOWN.get(title)
+                # 优先真识别正文（快照）→ 其次手写正文 → 最后才是带标记的占位句。
+                # 占位句只能当兜底：它在阅读器里与真 OCR 长得一样，现场看不出是假的。
+                markdown=_range_markdown(scan_content, page_start, page_end)
+                or SEGMENT_BODY_MARKDOWN.get(title)
                 or placeholder_segment_markdown(title=title, page_start=page_start, page_end=page_end),
             )
         )
@@ -659,6 +698,7 @@ class Command(BaseCommand):
         `PdfSplitSegment.filename|confidence` 是同一批数据的两个投影，见
         `build_scan_segment_seeds()` 的说明。
         """
+        scan_content = load_scan_content()
         state = message.draft_state or {}
         if state.get("segs"):
             self._report(False, f"拆分草稿（已有 {len(state.get('segs', []))} 段，未覆盖）", message)
@@ -686,7 +726,11 @@ class Command(BaseCommand):
                 # 「演示占位」标记的占位句——不拿占位句充识别产物。
                 "md": seed.markdown,
             }
-            if index == 0:
+            real_blocks = _range_blocks(scan_content, seed.page_start, seed.page_end)
+            if real_blocks:
+                # 真识别块（含每页每行的归一化 rect）——阅读器的框选/行级锚点直接用它。
+                seg["blocks"] = real_blocks
+            elif index == 0:
                 seg["blocks"] = [
                     {
                         "page": 1,
