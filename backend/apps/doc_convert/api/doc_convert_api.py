@@ -18,6 +18,7 @@ from apps.doc_convert.constants import MbidDefinition
 from apps.doc_convert.exceptions import ZnszjDisabledError, ZnszjNotConfiguredError
 from apps.doc_convert.models import DocConvertRecord
 from apps.doc_convert.services.doc_convert_service import DocConvertService
+from apps.doc_convert.services.naming import elemental_output_filename
 from apps.doc_convert.services.record_service import DocConvertRecordService
 
 
@@ -183,8 +184,9 @@ async def convert_document(  # pragma: no cover
 
         records.record_success(original_name=filename, mbid=_mbid, content=result_bytes, created_by=_user)
 
-        # 构造下载文件名
-        encoded_name = urllib.parse.quote("要素式文书.docx", safe="")
+        # 下载文件名走卷宗命名约定（序号-要素式文书名（案名）V1_日期.docx），
+        # 与历史重下、落库文件名同一个函数算出来，三处不会再各叫各的。
+        encoded_name = urllib.parse.quote(elemental_output_filename(original_name=filename), safe="")
         response = HttpResponse(
             content=result_bytes,
             content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -226,11 +228,13 @@ def download_convert_record(request: HttpRequest, record_id: int) -> FileRespons
             code="DOC_CONVERT_RECORD_NO_FILE",
         )
 
-    stem = record.original_name.rsplit(".", 1)[0] if "." in record.original_name else record.original_name
+    # 与 /convert 的下载名同一个函数，日期取这条记录当初的转换日期——
+    # 否则同一条记录隔天下载会变成另一个名字（V1_隔天日期）。
+    date_str = record.created_at.strftime("%Y%m%d") if record.created_at else None
     return FileResponse(
         record.output_file.open("rb"),
         as_attachment=True,
-        filename=f"{stem}-要素式.docx",
+        filename=elemental_output_filename(original_name=record.original_name, date_str=date_str),
         content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     )
 

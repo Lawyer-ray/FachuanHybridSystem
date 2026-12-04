@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -22,9 +23,6 @@ logger = logging.getLogger("apps.oa_filing.jtn_auth")
 #: 等企业微信扫码的上限（毫秒）。单独抽常量：日志文案里的秒数必须由它派生，
 #: 否则调大调小之后「日志说 180 秒、实际等 300 秒」这种漂移没人会发现。
 SSO_SCAN_TIMEOUT_MS = 180_000
-
-#: 等扫码期间「二维码刷新」的节拍：二维码会有有效期，界面上的图得跟着换。
-QR_REFRESH_MS = 45_000
 
 #: Playwright 的 TimeoutError 与 asyncio 的是两个类，捕获时必须写准；
 #: playwright 不在环境里时退化成 asyncio.TimeoutError（不会误吞业务异常）。
@@ -154,7 +152,9 @@ class JtnAuthService:  # pragma: no cover
         async with create_browser_async("default", headless=False) as (page, context):
             return await self.perform_sso_login(page, context)
 
-    async def sso_login_publish_qr(self, on_qr: Any, refresh_event: Any = None) -> list[dict[str, Any]]:
+    async def sso_login_publish_qr(
+        self, on_qr: Any, refresh_event: Any = None, abort_event: Any = None
+    ) -> list[dict[str, Any]]:
         """无头 SSO 登录，并把**二维码截帧**通过 `on_qr(png_bytes, note)` 推给调用方。
 
         与 `sso_login()` 的区别：浏览器不开窗口，二维码从页面里截出来交给界面渲染，
@@ -169,12 +169,12 @@ class JtnAuthService:  # pragma: no cover
         logger.info("SSO 登录（无头 + 二维码推流）: 打开 %s", _LOGIN_URL)
         async with create_browser_async("default", headless=True) as (page, context):
             await page.goto(_LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
-            await asyncio.sleep(3)
+            await asyncio.sleep(1.5)
             await _agree_and_click_login(page, context)
             qr_page = _latest_page(context, page)
-            await asyncio.sleep(2)
+            await asyncio.sleep(1)
             on_qr(*await _capture_qr(qr_page))
-            done_page = await _wait_scan_refreshing_qr(context, on_qr, refresh_event)
+            done_page = await _wait_scan_refreshing_qr(context, on_qr, refresh_event, abort_event)
             await asyncio.sleep(2)
 
             target = done_page or _latest_page(context, page)
@@ -329,9 +329,12 @@ async def _agree_and_click_login(page: Any, context: Any) -> None:
 
     # 未勾选同意时，点「一键登录」会先弹「协议与告知说明（取消 / 同意）」；
     # 点同意后页面才跳到 qrcode-login.html（2026-12-04 实测）
-    await asyncio.sleep(1.5)
-    if await _click_agree_dialog(page):
-        await asyncio.sleep(2)
+    # 弹窗要等：页面首次加载慢时，点完「一键登录」后它可能 3~5 秒才出来
+    for _ in range(16):
+        await asyncio.sleep(0.5)
+        if await _click_agree_dialog(page):
+            await asyncio.sleep(2)
+            break
 
     # 等可能弹出的新标签页（最多 10 秒）；没有新标签就继续用当前页
     for _ in range(20):
@@ -398,26 +401,41 @@ async def _capture_qr(page: Any) -> tuple[bytes, str]:
     return shot, "没定位到二维码元素，下面是登录页截图（二维码应在其中）"
 
 
-async def _wait_scan_refreshing_qr(context: Any, on_qr: Any, refresh_event: Any = None) -> Any:
-    """等扫码：轮询所有标签页是否已回到 OA；期间每 45 秒重截一次二维码。"""
+async def _wait_scan_refreshing_qr(context: Any, on_qr: Any, refresh_event: Any = None, abort_event: Any = None) -> Any:
+    """等扫码：轮询所有标签页，直到**主机名**变成 OA 的。
+
+    注意不能用 `"ims.jtn.com" in url` 这种子串判断：二维码页在 `access.jtn.com` 上，
+    但它的 query 里带着 `redirect_uri=...ims.jtn.com...`，一进来就会误判成「扫码完成」。
+    必须解析主机名。
+
+    二维码**不会自己过期**（2026-12-04 实测）：只有界面点「刷新二维码」时才重截，
+    绝不按时间自动换——那会让律师正对着扫的那张凭空消失。
+    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SSO_SCAN_TIMEOUT_MS / 1000
-    last_refresh = loop.time()
     while loop.time() < deadline:
         for candidate in context.pages:
-            if "ims.jtn.com" in candidate.url:
+            if _is_oa_host(candidate.url):
                 logger.info("SSO 登录: 扫码完成，已回到 OA（%s）", candidate.url)
                 return candidate
-        forced = refresh_event is not None and refresh_event.is_set()
-        if forced:
+        if abort_event is not None and abort_event.is_set():
+            raise RuntimeError("本次登录已被新的会话替换")
+        if refresh_event is not None and refresh_event.is_set():
             refresh_event.clear()
-        if forced or loop.time() - last_refresh > QR_REFRESH_MS / 1000:
             pages = list(context.pages)
             if pages:
                 on_qr(*(await _capture_qr(pages[-1])))
-            last_refresh = loop.time()
         await asyncio.sleep(1)
     raise TimeoutError("等待扫码超时（没有人扫码）")
+
+
+def _is_oa_host(url: str) -> bool:
+    """URL 的主机名是不是 OA 本体（只看主机，避免被 query 里的 redirect_uri 骗到）。"""
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return False
+    return host == "ims.jtn.com" or host.endswith(".ims.jtn.com")
 
 
 async def _click_qr_icon(page: Any) -> None:

@@ -40781,6 +40781,7 @@ export interface operations {
         parameters: {
             query?: {
                 refresh?: boolean;
+                restart?: boolean;
             };
             header?: never;
             path?: never;
