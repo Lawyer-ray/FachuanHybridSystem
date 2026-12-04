@@ -17,7 +17,6 @@ export interface PartyListItem {
   contract_count: number
   identity_doc_status: 'complete' | 'expiring' | 'none'
   duplicate_group: string | null
-  archived_at: string | null
   updated_at: string
 }
 
@@ -62,7 +61,6 @@ export interface PartyDetail {
   identity_doc_status: 'complete' | 'expiring' | 'none'
   case_count: number
   contract_count: number
-  archived_at: string | null
   created_at: string
   updated_at: string
 }
@@ -107,7 +105,7 @@ export interface PartyRelations {
 export interface PartyHistoryItem {
   at: string
   user: string | null
-  action: 'created' | 'updated' | 'archived' | 'unarchived' | 'merged'
+  action: 'created' | 'updated' | 'merged'
   field: string | null
   field_label: string | null
   old_value: string | null
@@ -137,6 +135,5 @@ export interface PartyListFilter {
   clientType: PartyClientType | 'all'
   hasCases: boolean
   onlyDuplicates: boolean
-  includeArchived: boolean
   page: number
 }

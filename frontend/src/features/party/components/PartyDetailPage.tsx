@@ -1,7 +1,7 @@
 /**
  * 当事人 360：左档案卡（读 / 改）+ 右关联面（项目 / 子项目 / 证件 / 线索 / 历史）。
  *
- * 页面本身不做抽屉：URL `/parties/:id` 就是「这个人的全景」，可以从 ⌘K、业务页
+ * 页面本身不做抽屉：URL `/clients/:id` 就是「这个人的全景」，可以从 ⌘K、业务页
  * 的 PartyLink、聊天里直接外链。把同一份内容再塞进右侧抽屉，会出现「页面里再开
  * 一层页面」的迷路感，且左卡与右栏在抽屉的 520px 里根本并排不下。
  *
@@ -10,12 +10,11 @@
  */
 
 import { useCallback, useState, type ReactNode } from 'react'
-import { useMutation } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate } from 'react-router'
 import { Loader2, ScanLine } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { partyList } from '@/app/paths'
+import { clientList } from '@/app/paths'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { OaLoginDialog } from '@/components/shared/OaLoginDialog'
@@ -25,7 +24,6 @@ import { SMALL_OUTLINE_BTN } from '@/components/shared/button-styles'
 import { errMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
-import { archiveParty, unarchiveParty } from '../api'
 import { BLOCKER_LABEL, SIDE_LABEL } from '../domain'
 import { usePartyDetail } from '../hooks/use-party-detail'
 import type { PartyRelations, PartyWriteInput } from '../types'
@@ -34,22 +32,13 @@ import { PartyRelationsTabs } from './PartyRelationsTabs'
 import { CONFLICT_VERDICT, usePartyConflict, type PartyConflictResult } from './use-party-conflict'
 
 export function PartyDetailPage() {
-  const { id, valid, party, relations, isLoading, error, refetch, update, remove } = usePartyDetail()
+  const { valid, party, relations, isLoading, error, refetch, update, remove } = usePartyDetail()
   const [editing, setEditing] = useState(false)
   const [conflictOpen, setConflictOpen] = useState(false)
   const [oaLoginOpen, setOaLoginOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const { loading: conflictLoading, result: conflictResult, check: checkConflict } = usePartyConflict()
   const navigate = useNavigate()
-
-  const archive = useMutation({
-    mutationFn: () => (party?.archived_at ? unarchiveParty(id) : archiveParty(id)),
-    onSuccess: async () => {
-      toast.success(party?.archived_at ? '已恢复' : '已停用')
-      await refetch()
-    },
-    onError: (e) => toast.error(errMessage(e, '停用操作失败')),
-  })
 
   const saveParty = useCallback(async (patch: Partial<PartyWriteInput>) => {
     try {
@@ -72,13 +61,13 @@ export function PartyDetailPage() {
     try {
       await remove.mutateAsync()
       toast.success('当事人已删除')
-      void navigate(partyList(), { replace: true })
+      void navigate(clientList(), { replace: true })
     } catch (e) {
       toast.error(errMessage(e, '删除失败'))
     }
   }, [remove, navigate])
 
-  if (!valid) return <Navigate to={partyList()} replace />
+  if (!valid) return <Navigate to={clientList()} replace />
   if (isLoading) return <LoadingBlock text="正在加载当事人…" className="min-h-[calc(100vh-100px)]" />
   if (error || !party || !relations) {
     return (
@@ -91,7 +80,7 @@ export function PartyDetailPage() {
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] max-[680px]:px-3 max-[680px]:pt-4">
       <nav className="mb-3.5 text-[12.5px] text-muted-foreground">
-        <Link to={partyList()} className="transition-colors hover:text-foreground">← 当事人库</Link>
+        <Link to={clientList()} className="transition-colors hover:text-foreground">← 当事人库</Link>
       </nav>
 
       <header className="mb-4">
@@ -104,7 +93,6 @@ export function PartyDetailPage() {
               <StatusBadge tone="neutral">{SIDE_LABEL[party.is_our_client ? 'ours' : 'theirs']}</StatusBadge>
               <StatusBadge tone="neutral">{party.client_type_label}</StatusBadge>
               <span className="tabular-nums">#{party.id}</span>
-              {party.archived_at ? <StatusBadge tone="neutral">已停用</StatusBadge> : null}
             </div>
           </div>
 
@@ -122,15 +110,6 @@ export function PartyDetailPage() {
               title="到 OA 查历史项目里的利冲记录（只作参考，不阻断改档）">
               {conflictLoading ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
               利冲检查
-            </HeaderAction>
-            <HeaderAction onClick={() => archive.mutate()} disabled={archive.isPending}
-              title={
-                party.archived_at
-                  ? '恢复：重新出现在当事人库的默认列表与检索里'
-                  : '停用：不再出现在默认列表与检索里，已挂的项目、子项目不受影响（删不掉又不再往来时用它）'
-              }>
-              {archive.isPending ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
-              {party.archived_at ? '恢复' : '停用'}
             </HeaderAction>
             <HeaderAction onClick={() => setDeleteOpen(true)} disabled={!relations.deletable || remove.isPending}
               title={blockersTitle(relations)}>

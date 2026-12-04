@@ -3,10 +3,8 @@
 ``simple_history`` 每次 save 落一行快照（history_type: +/~/‑），本服务负责：
 
 - 把相邻两行快照的差异摊平成「每个字段一条」的 old→new 明细；
-- 把归档/反归档从普通更新里分出来：归档只改 ``archived_at``，所以相邻快照的
-  archived_at 空 ↔ 非空即判定为 archived / unarchived；
 - 硬删除前 ``ClientMutationService`` 会清掉历史快照，故 '-' 行不进入契约
-  （前端 action 只有 created/updated/archived/unarchived）。
+  （前端 action 只有 created/updated）。
 
 分页作用在摊平后的明细上（total = 明细条数），因为前端一页 20 行读的是明细。
 """
@@ -19,7 +17,7 @@ from django.core.exceptions import FieldDoesNotExist
 
 from apps.client.models import Client
 
-#: 参与 diff 的业务字段；created_at/updated_at/archived_at 是审计/动作字段，不摊成明细。
+#: 参与 diff 的业务字段；created_at/updated_at 是审计字段，不摊成明细。
 TRACKED_FIELDS: tuple[str, ...] = (
     "name",
     "phone",
@@ -34,8 +32,6 @@ TRACKED_FIELDS: tuple[str, ...] = (
 
 _ACTION_CREATED = "created"
 _ACTION_UPDATED = "updated"
-_ACTION_ARCHIVED = "archived"
-_ACTION_UNARCHIVED = "unarchived"
 
 _MAX_PAGE_SIZE = 100
 
@@ -67,23 +63,9 @@ class ClientHistoryService:
                 previous = record
                 continue
 
-            action = self._transition(previous, record)
-            if action in {_ACTION_ARCHIVED, _ACTION_UNARCHIVED}:
-                items.append(self._item(record, action))
-            else:
-                items.extend(self._field_diffs(previous, record))
+            items.extend(self._field_diffs(previous, record))
             previous = record
         return items
-
-    def _transition(self, previous: Any | None, record: Any) -> str:
-        if previous is not None:
-            was_archived = previous.archived_at is not None
-            is_archived = record.archived_at is not None
-            if not was_archived and is_archived:
-                return _ACTION_ARCHIVED
-            if was_archived and not is_archived:
-                return _ACTION_UNARCHIVED
-        return _ACTION_UPDATED
 
     def _field_diffs(self, previous: Any | None, record: Any) -> list[dict[str, Any]]:
         diffs: list[dict[str, Any]] = []

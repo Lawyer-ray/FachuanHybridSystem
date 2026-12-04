@@ -62,15 +62,6 @@ export const PartyRow = memo(function PartyRow({ party, selected, onToggle }: Pa
               重复候选
             </StatusBadge>
           ) : null}
-          {party.archived_at ? (
-            <StatusBadge
-              tone="neutral"
-              size="xs"
-              title={`停用于 ${friendlyTime(party.archived_at, { else: 'md', fallback: party.archived_at })}`}
-            >
-              已停用
-            </StatusBadge>
-          ) : null}
         </div>
       </td>
 

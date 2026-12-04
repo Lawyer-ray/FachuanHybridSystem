@@ -39,7 +39,6 @@ export function PartyArchiveCard({
     <section className="overflow-hidden rounded-[12px] border border-border bg-card shadow-sm">
       <header className="flex items-center gap-2 border-b border-border px-4 pt-[15px] pb-2.5">
         <b className="text-[13.5px] font-semibold">当事人档案</b>
-        {party.archived_at ? <StatusBadge tone="neutral">已停用</StatusBadge> : null}
       </header>
 
       {editing ? (

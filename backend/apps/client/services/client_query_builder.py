@@ -37,15 +37,13 @@ class ClientQueryBuilder:
 
     # ── 当事人库（分页列表 / 360 详情）────────────────────────────────────
 
-    def build_party_queryset(self, *, include_archived: bool = False) -> QuerySet[Client, Client]:
+    def build_party_queryset(self) -> QuerySet[Client, Client]:
         """当事人库的可见范围：归档是软下架，默认从检索里消失。"""
         queryset = Client.objects.all()
-        if not include_archived:
-            queryset = queryset.filter(archived_at__isnull=True)
         return queryset
 
     def annotate_party_fields(
-        self, queryset: QuerySet[Client, Client], *, include_archived: bool = False
+        self, queryset: QuerySet[Client, Client]
     ) -> QuerySet[Client, Client]:
         """一次性标注列表/详情所需的派生列，列表页不再按行回查（无 N+1）。
 
@@ -56,7 +54,6 @@ class ClientQueryBuilder:
           ``identity_expiry_service.expiring_cutoff`` 统一给出（与到期提醒服务同口径）。
         - duplicate_group：姓名归一化（去首尾空格 + 小写）后同名即同组；身份证号
           本身唯一、手机号可空，都不适合当查重键。重复组只在当前可见范围
-          （include_archived）内比较，归档件不应把在用件标成「重复」。
         """
         cutoff = expiring_cutoff(witness_today())
         has_docs = Exists(ClientIdentityDoc.objects.filter(client_id=OuterRef("pk")))
@@ -69,8 +66,6 @@ class ClientQueryBuilder:
             )
         )
         duplicate_peers = Client.objects.all()
-        if not include_archived:
-            duplicate_peers = duplicate_peers.filter(archived_at__isnull=True)
         duplicate_peer = (
             duplicate_peers.annotate(name_key=Lower(Trim("name")))
             .filter(name_key=OuterRef("duplicate_key"))
@@ -140,11 +135,10 @@ class ClientQueryBuilder:
         client_type: str | None = None,
         has_cases: bool = False,
         duplicates: bool = False,
-        include_archived: bool = False,
     ) -> QuerySet[Client, Client]:
         """当事人库列表：标注 + 过滤 + 固定 -id（最新建的在前）。"""
-        queryset = self.build_party_queryset(include_archived=include_archived)
-        queryset = self.annotate_party_fields(queryset, include_archived=include_archived)
+        queryset = self.build_party_queryset()
+        queryset = self.annotate_party_fields(queryset)
         queryset = self.apply_party_filters(
             queryset,
             keyword=keyword,
@@ -155,19 +149,19 @@ class ClientQueryBuilder:
         )
         return queryset.order_by("-id")
 
-    def build_party_facets(self, *, include_archived: bool = False) -> dict[str, Any]:
-        """chips 计数：全库口径（只受 include_archived 影响），与合同列表一致。
+    def build_party_facets(self) -> dict[str, Any]:
+        """chips 计数：全库口径，与合同列表一致。
 
         facets 与页码/筛选词无关，前端首屏取一次即可；不接受其它筛选条件是为了
         让「我方 12 / 对方 7」始终是库内总数，不会跟着关键词抖动。
         """
-        scope = self.build_party_queryset(include_archived=include_archived)
+        scope = self.build_party_queryset()
         counts = scope.aggregate(
             total=Count("id"),
             ours=Count("id", filter=Q(is_our_client=True)),
             theirs=Count("id", filter=Q(is_our_client=False)),
         )
-        annotated = self.annotate_party_fields(scope, include_archived=include_archived)
+        annotated = self.annotate_party_fields(scope)
         return {
             "total": counts["total"],
             "ours": counts["ours"],
@@ -178,5 +172,5 @@ class ClientQueryBuilder:
 
     def build_party_detail_queryset(self) -> QuerySet[Client, Client]:
         """360 详情：同一套标注 + 证件预取（详情只读一条，不属于列表 N+1 范围）。"""
-        queryset = self.annotate_party_fields(Client.objects.all(), include_archived=True)
+        queryset = self.annotate_party_fields(Client.objects.all())
         return queryset.prefetch_related("identity_docs")

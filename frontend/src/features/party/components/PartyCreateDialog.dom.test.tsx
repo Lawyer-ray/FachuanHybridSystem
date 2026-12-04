@@ -40,7 +40,6 @@ function listItem(over: Partial<PartyListItem> = {}): PartyListItem {
     contract_count: 0,
     identity_doc_status: 'complete',
     duplicate_group: null,
-    archived_at: null,
     updated_at: '2026-12-01T10:00:00Z',
     ...over,
   }
@@ -62,7 +61,6 @@ function detail(over: Partial<PartyDetail> = {}): PartyDetail {
     identity_doc_status: 'none',
     case_count: 0,
     contract_count: 0,
-    archived_at: null,
     created_at: '2026-12-19T09:00:00Z',
     updated_at: '2026-12-19T09:00:00Z',
     ...over,
@@ -165,7 +163,7 @@ describe('PartyCreateDialog：边输边查重', () => {
     // 只列前 3 条，每条都带「查看 360」新窗口入口（新窗口不带走当前填了一半的表单）
     const links = screen.getAllByText('查看 360')
     expect(links).toHaveLength(3)
-    expect(links[0]?.getAttribute('href')).toBe('/parties/7')
+    expect(links[0]?.getAttribute('href')).toBe('/clients/7')
     expect(links[0]?.getAttribute('target')).toBe('_blank')
 
     // 不阻断：提示条还在，提交照样打 createParty 并交回新档案

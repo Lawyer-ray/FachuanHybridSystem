@@ -31,7 +31,6 @@ export function toQuery(filter: PartyListFilter): Record<string, string> {
   if (filter.clientType !== 'all') q.client_type = filter.clientType
   if (filter.hasCases) q.has_cases = 'true'
   if (filter.onlyDuplicates) q.duplicates = 'true'
-  if (filter.includeArchived) q.include_archived = 'true'
   return q
 }
 
@@ -67,16 +66,6 @@ export function getPartyHistory(id: number, page = 1, signal?: AbortSignal): Pro
     .json<PartyHistoryPage>()
 }
 
-/** 停用（后端字段仍叫 archive）：不参与默认列表与检索；已挂的项目、子项目不受影响 */
-export function archiveParty(id: number): Promise<void> {
-  return clientApi.post(`clients/${id}/archive`).json<void>()
-}
-
-export function unarchiveParty(id: number): Promise<void> {
-  return clientApi.delete(`clients/${id}/archive`).json<void>()
-}
-
-/** 证件号校验（纯计算，不落库）：身份证 / 统一社会信用代码 */
 export function validateIdNumber(idNumber: string): Promise<{ valid: boolean; message: string }> {
   return clientApi
     .post('clients/validate-id-card', { json: { id_number: idNumber } })

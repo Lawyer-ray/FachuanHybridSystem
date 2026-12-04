@@ -1,6 +1,6 @@
 import { FolderKanban, Landmark, Mail, Paperclip, Users } from 'lucide-react'
 
-import { materialPrepDetail, partyDetail } from '@/app/paths'
+import { clientDetail, materialPrepDetail } from '@/app/paths'
 
 import { projectRoute } from './domain'
 import type { CategoryKey, Hit } from './types'
@@ -36,12 +36,12 @@ export interface CategoryMeta {
  * 拼出来会落到 App.tsx 的 `*` 通配重定向、静默跳回首页。
  *
  * clients 对外叫「当事人」：后端 Client 表装的是所有当事人（我方 + 对方），
- * 叫「客户」会让人以为只有我方委托人。命中后跳当事人 360（`partyDetail(hit.id)`），
+ * 叫「客户」会让人以为只有我方委托人。命中后跳当事人 360（`clientDetail(hit.id)`），
  * `hit.id` 就是 Client 主键。
  */
 export const CATEGORIES: Record<CategoryKey, CategoryMeta> = {
   projects: { label: '项目', icon: FolderKanban, to: (h) => projectRoute(h) },
-  clients: { label: '当事人', icon: Users, to: (h) => partyDetail(h.id) },
+  clients: { label: '当事人', icon: Users, to: (h) => clientDetail(h.id) },
   inbox: { label: '收件箱', icon: Mail, to: (h) => materialPrepDetail(h.id) },
   court_sms: { label: '法院短信', icon: Landmark },
   contacts: { label: '联系人', icon: Paperclip },

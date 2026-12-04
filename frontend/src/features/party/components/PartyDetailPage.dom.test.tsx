@@ -48,17 +48,13 @@ vi.mock('../api', async (importOriginal) => {
     getPartyRelations: vi.fn(),
     getPartyHistory: vi.fn(),
     updateParty: vi.fn(),
-    archiveParty: vi.fn(),
-    unarchiveParty: vi.fn(),
   }
 })
 
 import {
-  archiveParty,
   getParty,
   getPartyHistory,
   getPartyRelations,
-  unarchiveParty,
   updateParty,
 } from '../api'
 import type { PartyDetail, PartyRelations } from '../types'
@@ -88,7 +84,6 @@ const PARTY: PartyDetail = {
   identity_doc_status: 'complete',
   case_count: 2,
   contract_count: 1,
-  archived_at: null,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
 }
@@ -115,17 +110,15 @@ const getPartyMock = vi.mocked(getParty)
 const relationsMock = vi.mocked(getPartyRelations)
 const historyMock = vi.mocked(getPartyHistory)
 const updateMock = vi.mocked(updateParty)
-const archiveMock = vi.mocked(archiveParty)
-const unarchiveMock = vi.mocked(unarchiveParty)
 
-function setup(path = '/parties/7') {
+function setup(path = '/clients/7') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/parties" element={<div>parties-list</div>} />
-          <Route path="/parties/:id" element={<PartyDetailPage />} />
+          <Route path="/clients/:id" element={<PartyDetailPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -138,8 +131,6 @@ beforeEach(() => {
   relationsMock.mockResolvedValue(RELATIONS)
   historyMock.mockResolvedValue({ items: [], total: 0 })
   updateMock.mockImplementation(async (_id, patch) => ({ ...PARTY, ...patch }) as PartyDetail)
-  archiveMock.mockResolvedValue(undefined)
-  unarchiveMock.mockResolvedValue(undefined)
 })
 
 describe('PartyDetailPage', () => {

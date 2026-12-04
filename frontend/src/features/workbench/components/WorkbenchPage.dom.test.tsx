@@ -187,7 +187,7 @@ describe('WorkbenchPage 列表渲染', () => {
   it('页头带当事人库入口：指向 /parties（不新起一行、不进导航栏）', async () => {
     setupUi()
     const link = await screen.findByRole('link', { name: /当事人库/ })
-    expect(link.getAttribute('href')).toBe('/parties')
+    expect(link.getAttribute('href')).toBe('/clients')
   })
 })
 

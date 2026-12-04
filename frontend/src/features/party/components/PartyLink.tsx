@@ -6,7 +6,7 @@
  * 「即时生效」的，同页其它字段却等「保存」）。
  */
 
-import { partyDetail } from '@/app/paths'
+import { clientDetail } from '@/app/paths'
 
 export function PartyLink({
   id,
@@ -19,7 +19,7 @@ export function PartyLink({
   className?: string
   newTab?: boolean
 }) {
-  const href = id == null ? undefined : partyDetail(id)
+  const href = id == null ? undefined : clientDetail(id)
   const cls = `inline-flex items-center gap-1 border-b border-dashed border-muted-foreground/60 text-[13px] font-[550] hover:border-foreground ${className}`
   if (!href) return <span className={cls}>{name}</span>
   return (

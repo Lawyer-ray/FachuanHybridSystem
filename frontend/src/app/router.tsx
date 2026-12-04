@@ -275,9 +275,9 @@ export function AppRouter() {
           <Route path={ROUTES.bankLitigationCase} element={lazyPage(<BankLitigationCaseRoute />)} />
           {/* 当事人库：**不进导航栏**（入口＝⌘K 检索命中 + 业务页的 PartyLink + 直接 URL），
               但没有导航入口不等于可以不建页——检索与业务页链接都要落到它。 */}
-          <Route path={ROUTES.parties} element={<PartyListPageLazy />} />
+          <Route path={ROUTES.clients} element={<PartyListPageLazy />} />
           {/* 当事人 360：可外链、可收藏。静态段 /parties 由上面那条先匹配，两条不互抢。 */}
-          <Route path={ROUTES.partyDetail} element={<PartyDetailPageLazy />} />
+          <Route path={ROUTES.clientDetail} element={<PartyDetailPageLazy />} />
           {/* 合同复审工作台（发起审查后跳入；参数与 ReviewWorkbenchPage 的 useParams 对齐） */}
           <Route path={ROUTES.projectReview} element={<ReviewWorkbenchPageLazy />} />
           {/* Bot 独立页（全宽）：抽屉面板宽 600~1200px，多 agent 并排时每栏放不下。

@@ -210,37 +210,6 @@ class ClientMutationService:
             )
 
     @transaction.atomic
-    def archive_client(self, *, client_id: int, user: Any | None = None) -> Client:
-        """归档（软下架）：只写 archived_at，历史快照靠 archived_at 空↔非空区分动作。
-
-        已归档再归档是幂等的：保留首次归档时间，不制造重复历史行。
-        """
-        self.access_policy.ensure_has_perm(user, "client.change_client", "无权限归档该客户")
-        client = self.query_service.get_client(client_id=client_id, user=user)
-        if client.archived_at is None:
-            client.archived_at = timezone.now()
-            client.save(update_fields=["archived_at"])
-            logger.info(
-                "客户已归档",
-                extra={"client_id": client.pk, "user_id": getattr(user, "id", None), "action": "archive_client"},
-            )
-        return client
-
-    @transaction.atomic
-    def unarchive_client(self, *, client_id: int, user: Any | None = None) -> Client:
-        """取消归档（恢复检索）：已取消再取消幂等。"""
-        self.access_policy.ensure_has_perm(user, "client.change_client", "无权限取消归档该客户")
-        client = self.query_service.get_client(client_id=client_id, user=user)
-        if client.archived_at is not None:
-            client.archived_at = None
-            client.save(update_fields=["archived_at"])
-            logger.info(
-                "客户已取消归档",
-                extra={"client_id": client.pk, "user_id": getattr(user, "id", None), "action": "unarchive_client"},
-            )
-        return client
-
-    @transaction.atomic
     def create_client_with_docs(
         self,
         *,

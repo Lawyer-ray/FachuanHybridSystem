@@ -71,7 +71,6 @@ class ClientQueryService:
         client_type: str | None = None,
         has_cases: bool = False,
         duplicates: bool = False,
-        include_archived: bool = False,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
@@ -81,7 +80,6 @@ class ClientQueryService:
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
-            include_archived=include_archived,
             page=page,
             page_size=page_size,
         )

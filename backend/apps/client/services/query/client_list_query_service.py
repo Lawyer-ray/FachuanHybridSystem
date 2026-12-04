@@ -35,7 +35,6 @@ class ClientListQueryService:
         client_type: str | None = None,
         has_cases: bool = False,
         duplicates: bool = False,
-        include_archived: bool = False,
         page: int = 1,
         page_size: int = 20,
     ) -> dict[str, Any]:
@@ -46,7 +45,6 @@ class ClientListQueryService:
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
-            include_archived=include_archived,
         )
         page_data = paginate_queryset(queryset, page=page, page_size=page_size)
         return {
@@ -54,5 +52,5 @@ class ClientListQueryService:
             "total": page_data["total"],
             "page": page_data["page"],
             "page_size": page_data["page_size"],
-            "facets": self.query_builder.build_party_facets(include_archived=include_archived),
+            "facets": self.query_builder.build_party_facets(),
         }

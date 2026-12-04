@@ -2277,16 +2277,6 @@
           },
           {
             "in": "query",
-            "name": "include_archived",
-            "schema": {
-              "default": false,
-              "title": "Include Archived",
-              "type": "boolean"
-            },
-            "required": false
-          },
-          {
-            "in": "query",
             "name": "page",
             "schema": {
               "default": 1,
@@ -2318,7 +2308,7 @@
             }
           }
         },
-        "description": "当事人库列表（服务端分页 + 全库 facets）。\n\n- side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，\n  是库内总数（仅受 include_archived 影响）。\n- include_archived 默认 false：归档件不出现在默认检索，显式传 true 才回。",
+        "description": "当事人库列表（服务端分页 + 全库 facets）。\n\n- side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，\n  是库内总数。",
         "tags": [
           "客户管理"
         ],
@@ -2630,66 +2620,6 @@
           }
         },
         "description": "变更历史（SimpleHistory 字段级 old→new，按明细条数分页）",
-        "tags": [
-          "客户管理"
-        ],
-        "security": [
-          {
-            "JWTOrSessionAuth": []
-          }
-        ]
-      }
-    },
-    "/api/v1/client/clients/{client_id}/archive": {
-      "post": {
-        "operationId": "apps_client_api_client_api_archive_client",
-        "summary": "Archive Client",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "client_id",
-            "schema": {
-              "title": "Client Id",
-              "type": "integer"
-            },
-            "required": true
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "description": "归档（软下架）：归档后不参与默认检索；已归档再归档幂等。\n\n回 {\"ok\": true} 而非 204：前端契约用 ``.json<void>()`` 读回执，204 空 body\n会在 JSON 解析处抛（同 apps/agent/api/bot_api.py 的既有约定）。",
-        "tags": [
-          "客户管理"
-        ],
-        "security": [
-          {
-            "JWTOrSessionAuth": []
-          }
-        ]
-      },
-      "delete": {
-        "operationId": "apps_client_api_client_api_unarchive_client",
-        "summary": "Unarchive Client",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "client_id",
-            "schema": {
-              "title": "Client Id",
-              "type": "integer"
-            },
-            "required": true
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "description": "取消归档（恢复检索）；回执形状同 archive。",
         "tags": [
           "客户管理"
         ],
@@ -37419,18 +37349,6 @@
             "default": "",
             "title": "法定代表人/负责人身份证号码"
           },
-          "archived_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "归档时间"
-          },
           "created_at": {
             "format": "date-time",
             "title": "创建时间",
@@ -37675,7 +37593,7 @@
         "type": "object"
       },
       "ClientFacetsOut": {
-        "description": "当事人库筛选 chips 计数（与合同列表同口径：全库口径，只受 include_archived 影响）",
+        "description": "当事人库筛选 chips 计数（与合同列表同口径：全库口径）",
         "properties": {
           "total": {
             "title": "Total",
@@ -37769,18 +37687,6 @@
               }
             ],
             "title": "Duplicate Group"
-          },
-          "archived_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Archived At"
           },
           "updated_at": {
             "format": "date-time",
@@ -37943,6 +37849,17 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
           },
           "case_type": {
             "anyOf": [

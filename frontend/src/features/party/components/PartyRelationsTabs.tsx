@@ -51,8 +51,6 @@ const TABS: Array<{ key: TabKey; label: string }> = [
 const ACTION_LABEL: Record<PartyHistoryItem['action'], string> = {
   created: '建档',
   updated: '更新',
-  archived: '停用',
-  unarchived: '恢复',
   merged: '合并',
 }
 

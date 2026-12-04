@@ -899,8 +899,7 @@ export interface paths {
          * @description 当事人库列表（服务端分页 + 全库 facets）。
          *
          *     - side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，
-         *       是库内总数（仅受 include_archived 影响）。
-         *     - include_archived 默认 false：归档件不出现在默认检索，显式传 true 才回。
+         *       是库内总数。
          */
         get: operations["apps_client_api_client_api_list_clients_paged"];
         put?: never;
@@ -1017,33 +1016,6 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/client/clients/{client_id}/archive": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Archive Client
-         * @description 归档（软下架）：归档后不参与默认检索；已归档再归档幂等。
-         *
-         *     回 {"ok": true} 而非 204：前端契约用 ``.json<void>()`` 读回执，204 空 body
-         *     会在 JSON 解析处抛（同 apps/agent/api/bot_api.py 的既有约定）。
-         */
-        post: operations["apps_client_api_client_api_archive_client"];
-        /**
-         * Unarchive Client
-         * @description 取消归档（恢复检索）；回执形状同 archive。
-         */
-        delete: operations["apps_client_api_client_api_unarchive_client"];
         options?: never;
         head?: never;
         patch?: never;
@@ -16510,8 +16482,6 @@ export interface components {
              * @default
              */
             legal_representative_id_number: string | null;
-            /** 归档时间 */
-            archived_at?: string | null;
             /**
              * 创建时间
              * Format: date-time
@@ -16638,7 +16608,7 @@ export interface components {
         };
         /**
          * ClientFacetsOut
-         * @description 当事人库筛选 chips 计数（与合同列表同口径：全库口径，只受 include_archived 影响）
+         * @description 当事人库筛选 chips 计数（与合同列表同口径：全库口径）
          */
         ClientFacetsOut: {
             /** Total */
@@ -16683,8 +16653,6 @@ export interface components {
             identity_doc_status: "complete" | "expiring" | "none";
             /** Duplicate Group */
             duplicate_group?: string | null;
-            /** Archived At */
-            archived_at?: string | null;
             /**
              * Updated At
              * Format: date-time
@@ -16737,6 +16705,8 @@ export interface components {
             id: number;
             /** Name */
             name: string;
+            /** Contract Id */
+            contract_id?: number | null;
             /** Case Type */
             case_type?: string | null;
             /** Status */
@@ -35467,7 +35437,6 @@ export interface operations {
                 client_type?: ("natural" | "legal" | "non_legal_org") | null;
                 has_cases?: boolean;
                 duplicates?: boolean;
-                include_archived?: boolean;
                 page?: number;
                 page_size?: number;
             };
@@ -35652,46 +35621,6 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ClientHistoryOut"];
                 };
-            };
-        };
-    };
-    apps_client_api_client_api_archive_client: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                client_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    apps_client_api_client_api_unarchive_client: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                client_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };

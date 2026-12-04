@@ -14,7 +14,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 
-import { partyDetail } from '@/app/paths'
+import { clientDetail } from '@/app/paths'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -143,7 +143,7 @@ export function PartyCreateDialog({
                     </span>
                   </span>
                   <a
-                    href={partyDetail(p.id)}
+                    href={clientDetail(p.id)}
                     target="_blank"
                     rel="noreferrer"
                     className="shrink-0 border-b border-dashed border-muted-foreground/60 text-[11.5px] font-[550] hover:border-foreground"

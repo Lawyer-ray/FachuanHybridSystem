@@ -120,12 +120,6 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
           title="同名或同证件号的档案：合并前先在这里核对"
           onClick={() => onChange({ ...filter, onlyDuplicates: !filter.onlyDuplicates })}
         />
-        <Chip
-          label="含已停用"
-          on={filter.includeArchived}
-          title="停用是软下架：默认不参与列表与检索，这里放开"
-          onClick={() => onChange({ ...filter, includeArchived: !filter.includeArchived })}
-        />
       </Group>
     </div>
   )
