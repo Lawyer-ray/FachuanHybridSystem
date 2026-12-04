@@ -13,26 +13,28 @@ type ScanPage =
   | { page: number; kind: 'noText' }
 
 /**
- * 12 页脚本。项号 = 诉讼归档清单的**展示序号**（非精简视图）：
- * 4 委托合同、风险告知书 / 5 授权委托证明材料 / 6 收费凭证 / 8 起诉书 /
- * 9 阅卷笔录 / 11 调查材料等案件关联材料 / 17 庭审笔录 / 18 判决书、调解书 / 19 监督卡。
- * 第 7 页重复、第 9 页无文本层——这两页什么都不归位，是「人只复核两条」那句话的落点。
+ * 12 页脚本。项号 = 诉讼归档清单的**展示序号**（非精简视图）。
  *
- * 同一个项会被多页命中（第 1、3 页都归到第 4 项）——那正是「委托合同、风险告知书」一项两份材料。
+ * ⚠️ **只往「空项」归位**（2026-12-04 用户实指「归档工作台为什么会有重复文件」）：
+ * 原先第 1/3/4/5/6/8/10/11/12 页都往**已有正本**的项里塞一份「xxx（扫描件）.pdf」，
+ * 于是同一份文书在清单里出现两行（合同正本 + 扫描件、发票 + 扫描件…），看着就像系统重复归档。
+ * 现在的脚本只补真正缺的格子：10 会见当事人谈话笔录 / 13 承办律师代理意见 / 14 集体讨论记录。
+ * 其余页是**重复件**与**无文本层**——这恰好是「机器先替人筛一遍」那句话的落点：
+ * 12 页里只有 3 页是新文书，其余 9 页要么已经在卷、要么读不出字，所以人只需复核那两条。
  */
 export const SCAN_PAGES: readonly ScanPage[] = [
-  { page: 1, kind: 'filed', doc: '委托代理合同', itemNo: 4 },
-  { page: 2, kind: 'filed', doc: '授权委托书', itemNo: 5 },
-  { page: 3, kind: 'filed', doc: '风险告知书', itemNo: 4 },
-  { page: 4, kind: 'filed', doc: '民事起诉状', itemNo: 8 },
-  { page: 5, kind: 'filed', doc: '证据目录', itemNo: 11 },
-  { page: 6, kind: 'filed', doc: '律师费电子发票', itemNo: 6 },
+  { page: 1, kind: 'filed', doc: '会见当事人谈话笔录', itemNo: 10 },
+  { page: 2, kind: 'duplicate' },
+  { page: 3, kind: 'filed', doc: '承办律师代理意见', itemNo: 13 },
+  { page: 4, kind: 'noText' },
+  { page: 5, kind: 'filed', doc: '集体讨论记录', itemNo: 14 },
+  { page: 6, kind: 'duplicate' },
   { page: 7, kind: 'duplicate' },
-  { page: 8, kind: 'filed', doc: '阅卷笔录', itemNo: 9 },
-  { page: 9, kind: 'noText' },
-  { page: 10, kind: 'filed', doc: '庭审笔录', itemNo: 17 },
-  { page: 11, kind: 'filed', doc: '民事调解书', itemNo: 18 },
-  { page: 12, kind: 'filed', doc: '办案质量监督卡', itemNo: 19 },
+  { page: 8, kind: 'noText' },
+  { page: 9, kind: 'duplicate' },
+  { page: 10, kind: 'duplicate' },
+  { page: 11, kind: 'duplicate' },
+  { page: 12, kind: 'duplicate' },
 ]
 
 /** 归位后材料行的文件名：扫描件都是扫描 PDF，别在 UI 里编别的扩展名 */
