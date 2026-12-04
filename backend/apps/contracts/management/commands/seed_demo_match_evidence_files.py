@@ -145,6 +145,9 @@ def _page_files(pages_dir: Path) -> list[Path]:
     return sorted(pages_dir.glob("page-*.pdf"), key=_page_number)
 
 
+from ._demo_resolve import resolve_demo_case
+
+
 class Command(BaseCommand):
     help = "给比赛演示库案件 #7 的 14 条证据明细挂上从 45 页扫描件抽出的真实 PDF（幂等）"
 
@@ -155,6 +158,10 @@ class Command(BaseCommand):
 
         from apps.evidence.models import EvidenceItem, OriginalStatus
 
+        demo_case = resolve_demo_case()
+        if demo_case is None:
+            raise CommandError("演示主案不存在（按案名解析失败）：先跑 make match-demo-seed")
+        case_id = demo_case.pk
         media_root = _media_root()
         source_pdf = media_root / SOURCE_PDF_REL
         if not source_pdf.is_file():
@@ -162,18 +169,18 @@ class Command(BaseCommand):
         _require_poppler()
 
         items = list(
-            EvidenceItem.objects.filter(evidence_list__case_id=DEMO_CASE_ID)
+            EvidenceItem.objects.filter(evidence_list__case_id=case_id)
             .select_related("evidence_list")
             .order_by("evidence_list__order", "order")
         )
         if not items:
-            raise CommandError(f"案件 #{DEMO_CASE_ID} 没有任何证据明细，请先跑 seed_demo_litigation / seed_demo_match")
+            raise CommandError(f"案件 #{case_id} 没有任何证据明细，请先跑 seed_demo_litigation / seed_demo_match")
 
         output_dir = media_root / OUTPUT_DIR_REL
         before_attached = sum(1 for item in items if str(getattr(item.file, "name", "") or ""))
         self.stdout.write(
             self.style.SUCCESS(
-                f"演示证据文件 —— 目标库：{db_name}（案件 #{DEMO_CASE_ID} / 明细 {len(items)} 条 / "
+                f"演示证据文件 —— 目标库：{db_name}（案件 #{case_id} / 明细 {len(items)} 条 / "
                 f"已挂文件 {before_attached} 条）"
             )
         )
@@ -253,7 +260,10 @@ class Command(BaseCommand):
         for result in results:
             self.stdout.write(f"   [{result.state}] #{result.order} {result.name} — {result.detail}")
 
-        items = list(EvidenceItem.objects.filter(evidence_list__case_id=DEMO_CASE_ID).order_by("order"))
+        demo_case = resolve_demo_case()
+        if demo_case is None:
+            raise CommandError("演示主案不存在（按案名解析失败）：先跑 make match-demo-seed")
+        items = list(EvidenceItem.objects.filter(evidence_list__case_id=demo_case.pk).order_by("order"))
         attached = [item for item in items if str(getattr(item.file, "name", "") or "")]
         on_disk = [item for item in attached if (media_root / str(item.file.name)).is_file()]
         done = sum(1 for result in results if result.state == "DONE")
@@ -270,4 +280,4 @@ class Command(BaseCommand):
             return
         if len(on_disk) != len(items):
             raise CommandError(f"回写后仍有 {len(items) - len(on_disk)} 条明细的文件不在 MEDIA_ROOT 下")
-        self.stdout.write(self.style.SUCCESS(f"案件 #{DEMO_CASE_ID} 证据文件已就绪：{len(on_disk)}/{len(items)}"))
+        self.stdout.write(self.style.SUCCESS(f"案件 #{demo_case.pk} 证据文件已就绪：{len(on_disk)}/{len(items)}"))

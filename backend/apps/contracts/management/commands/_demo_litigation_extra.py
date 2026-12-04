@@ -308,6 +308,24 @@ def materialize_court_delivery_docs(*, case_number: str, plaintiff: str, defenda
 EXECUTION_RULING_SAVED_NAME = "执行裁定书（恒晟五金诉雅居家具·诉中财产保全）_20261208收.pdf"  # privacy-allow
 
 
+def ensure_demo_delivery_files() -> None:
+    """确保演示送达文书（受理/交费通知书 + 执行裁定书）真的在 MEDIA_ROOT 里。
+
+    为什么要有这个入口：这三份只由 `--final` 那条链（`_seed_court_sms_and_oa_bot`）写，
+    而比赛栈的基线 seed **刻意不带 --final**；再加上 MEDIA 可能被彩排或别的会话清过，
+    「文件不在」是常态而不是事故。原先两个命令各自 `CommandError` 一走了之，于是整条
+    `make match-demo-seed-extra`（= 彻底复原的第二步）永远走不完（2026-12-04 实测）。
+    正文/文件名只在 `COURT_DELIVERY_SPECS` 与 `materialize_execution_ruling` 里写一次，
+    这里只负责「缺了就补」。
+    """
+    from datetime import datetime
+
+    from apps.contracts.management.commands.seed_demo_litigation import DEFENDANT_NAME, DEMO_CASE_NUMBER, PLAINTIFF_NAME
+
+    materialize_court_delivery_docs(case_number=DEMO_CASE_NUMBER, plaintiff=PLAINTIFF_NAME, defendant=DEFENDANT_NAME)
+    materialize_execution_ruling(plaintiff=PLAINTIFF_NAME, defendant=DEFENDANT_NAME, today=datetime.now().date())
+
+
 def materialize_execution_ruling(*, plaintiff: str, defendant: str, today: date) -> MaterializedDoc:
     """把执行裁定书（含冻结止日）真写盘，供续封原件与法院短信文书引用共用。
 

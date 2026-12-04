@@ -254,6 +254,9 @@ LOG_SEEDS: tuple[LogSeed, ...] = (
 )
 
 
+from ._demo_resolve import resolve_demo_case, resolve_demo_contract
+
+
 class Command(BaseCommand):
     help = "补比赛演示库的案件文件夹绑定、案件材料与项目日志（幂等；只引用既有文件）"
 
@@ -271,9 +274,16 @@ class Command(BaseCommand):
             )
 
         case, lawyer, authority = _resolve_context()
-        resolved_files = _resolve_files(media_root)
+        resolved_files, missing_files = _resolve_files(media_root)
 
         self.stdout.write(self.style.SUCCESS(f"案件卷宗与项目日志 —— 目标库：{db_name}"))
+        if missing_files:
+            self.stdout.write(
+                self.style.WARNING(
+                    "   [WARN] 以下演示文件不在 MEDIA_ROOT，对应材料行跳过（不写会 404 的行）："
+                    + "；".join(missing_files)
+                )
+            )
         self.stdout.write(f"   案件 #{case.id}：{case.name}")
         self.stdout.write(f"   绑定目录：{case_folder}")
         self.stdout.write(f"   演示律师：{lawyer.username}（#{lawyer.id}）")
@@ -342,12 +352,15 @@ class Command(BaseCommand):
             )
 
             for attachment_seed in seed.attachments:
+                abs_path = resolved_files.get(attachment_seed.file_key)
+                if abs_path is None:
+                    continue  # 源文件缺席：与其写一条 404 行，不如少一行
                 material_made, material_present = self._ensure_attachment_and_material(
                     log=log,
                     case=case,
                     authority=authority,
                     attachment_seed=attachment_seed,
-                    abs_path=resolved_files[attachment_seed.file_key],
+                    abs_path=abs_path,
                     media_root=media_root,
                 )
                 material_created += int(material_made)
@@ -410,11 +423,18 @@ def _media_root() -> Path:
 
 
 def _resolve_context() -> tuple[Case, Lawyer, SupervisingAuthority | None]:
-    """按固定业务键取演示案件 #7 / 律师 / 主管机关；缺一个就让人先跑基线 seed，不猜。"""
-    case = Case.objects.filter(pk=DEMO_CASE_ID, contract_id=DEMO_CONTRACT_ID).first()
+    """按**业务键**取演示案件 / 律师 / 主管机关；缺一个就让人先跑基线 seed，不猜。
+
+    案件按案名解析、合同按合同名解析——历史 pk（#7 / #8）在 `RESET=1` 后会失效。
+    """
+    case = resolve_demo_case()
+    contract = resolve_demo_contract()
+    if case is None or contract is None or case.contract_id != contract.pk:
+        case = None
     if case is None:
         raise CommandError(
-            f"演示主案件不存在（case #{DEMO_CASE_ID} / contract #{DEMO_CONTRACT_ID}），请先跑 make match-demo-seed"
+            "演示主案件不存在（历史 pk #%d/#%d 已因 RESET 失效，现按案名/合同名解析），请先跑 make match-demo-seed"
+            % (DEMO_CASE_ID, DEMO_CONTRACT_ID)
         )
     lawyer = Lawyer.objects.filter(username=DEMO_LAWYER_USERNAME, is_active=True).first()
     if lawyer is None:
@@ -425,8 +445,29 @@ def _resolve_context() -> tuple[Case, Lawyer, SupervisingAuthority | None]:
     return case, lawyer, authority
 
 
-def _resolve_files(media_root: Path) -> dict[str, Path]:
-    """在写库前把所有附件解析成真实文件；缺一个就整体退出，避免留下半套材料。"""
+def _materialize_generatable() -> None:
+    """先把**本命令能自己生成**的那几份产物补上，别让它依赖「上一场彩排点过某个按钮」。
+
+    《传统起诉状》.docx 只有一个来源：`DemoLitigationService.build_complaint_docx()`
+    （真实走 `/api/v1/demo/litigation/draft-doc` 的那份版式）。不在这里补，`RESET=1`
+    之后它必然缺失——而它还嵌在「案件材料」行里。
+    """
+    from apps.contracts.services.demo_litigation_service import DemoLitigationService
+
+    DemoLitigationService().build_complaint_docx()
+
+
+def _resolve_files(media_root: Path) -> tuple[dict[str, Path], list[str]]:
+    """解析附件真实文件。**缺的只警告跳过，不整体退出。**
+
+    为什么不再 CommandError：这里有两条来源不同的东西——
+    · `draft_complaint` 由本命令的上一步生成；
+    · `invoice`（`demo_folders/.../2-案件材料/1-发票*.pdf`）只有 `--final` 那条归档链会写。
+    比赛栈的基线 seed 刻意不带 `--final`，所以缺它是**常态**而非事故。原来一缺就整条
+    `seed-extra` 中断，等于「彻底复原」走不通（2026-12-04 实测）。缺哪一份就不写哪一行材料，
+    材料列表少一行无害，写一行指向不存在文件才是真 404。
+    """
+    _materialize_generatable()
     resolved: dict[str, Path] = {}
     missing: list[str] = []
     for key, seed in FILE_SEEDS.items():
@@ -438,9 +479,7 @@ def _resolve_files(media_root: Path) -> dict[str, Path]:
             missing.append(f"{key}: {seed.rel_dir / seed.name_glob}")
             continue
         resolved[key] = matches[-1]
-    if missing:
-        raise CommandError("以下演示文件在 MEDIA_ROOT 下不存在，拒绝写入会 404 的材料行：" + "；".join(missing))
-    return resolved
+    return resolved, missing
 
 
 def _verify_material_files(case: Case) -> None:

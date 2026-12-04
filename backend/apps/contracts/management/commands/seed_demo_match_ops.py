@@ -71,6 +71,12 @@ DEMO_DB_SUFFIX = "_demo"
 #: 案号必须与种子案件 `seed_demo_litigation.DEMO_CASE_NUMBER` 逐字一致：旧库里 #2 是
 #: 「10431 号时代的真实提交被收编」的行，拿 10431 当终态就让历史里同一案子出现两个案号；
 #: 正文/当事人由 `DemoLitigationService._ensure_baseline_court_sms` 一并修回。
+#: 历史约定值：**只在按语义键找不到时兜底**。`make match-demo-seed RESET=1` 会重建基线，
+#: 那条短信的 pk 随之变化（实测 2026-12-04 从 #2 变成 #9），写死 pk 会让整条 seed-extra
+#: 在「彻底复原」路径上直接 CommandError。
+#: 三个历史 pk 都只是**兜底**：`RESET=1` 重建后它们全会变（实测 2026-12-04：case 7→?、
+#: 合同 8→?、短信 2→9）。真正的取法是按语义（案件名 / 合同名 / delivery_event_key），
+#: 见 `_resolve_demo_case` / `_resolve_demo_contract` / `_resolve_court_sms`。
 COURT_SMS_ID = 2
 DEMO_CASE_ID = 7
 COURT_SMS_DELIVERY_EVENT_KEY = "demo-litigation-sms-20261208-main"
@@ -156,22 +162,80 @@ class Command(BaseCommand):
             self._copy_court_credential()
         self.stdout.write(self.style.SUCCESS("演示库运维修补完成（A–G 已写库；可重复执行）"))
 
+    def _resolve_demo_case(self) -> Any:
+        """按案件名取演示主案（pk 在 RESET 后会变，名字不会）。"""
+        from apps.cases.models import Case
+
+        from .seed_demo_litigation import CASE_NAME
+
+        return Case.objects.filter(name=CASE_NAME).first() or Case.objects.filter(pk=DEMO_CASE_ID).first()
+
+    def _resolve_demo_contract(self) -> Any:
+        """按合同名取演示主合同（同上：名字是身份，pk 不是）。"""
+        from apps.contracts.models import Contract
+
+        from .seed_demo_litigation import CONTRACT_NAME
+
+        return (
+            Contract.objects.filter(name=CONTRACT_NAME).first() or Contract.objects.filter(pk=DEMO_CONTRACT_ID).first()
+        )
+
+    def _resolve_court_sms(self) -> Any:
+        """按**语义键**取演示基线短信，取不到再退回历史 pk。
+
+        为什么必须先按 `delivery_event_key`：RESET 重建后 pk 会变，而这条短信的身份
+        （「演示约定的那条终态送达」）由 key 唯一确定——pk 只是历史巧合。
+        """
+        from apps.automation.models import CourtSMS
+
+        sms = CourtSMS.objects.filter(delivery_event_key=COURT_SMS_DELIVERY_EVENT_KEY).first()
+        if sms is not None:
+            return sms
+        sms = CourtSMS.objects.filter(id=COURT_SMS_ID).first()
+        if sms is not None:
+            return sms
+        # 基线 seed 只在 `--final` 时建这一行，而 `make match-demo-seed` 刻意不带 --final
+        # （match 栈不铺那 6 个补充项目）。于是"彻底复原"路径上这一行是不存在的——
+        # 这时用**同一个 builder** 补建，正文/事件键/当事人全从 service 那份常量来，
+        # 不在本命令里另抄一遍（两处各写一份的后果就是同一案子两个案号）。
+        from apps.cases.models import Case
+        from apps.organization.models import Lawyer
+
+        from ._demo_litigation_final import _seed_court_sms_and_oa_bot
+        from .seed_demo_litigation import DEFENDANT_NAME, LAWYER_USERNAME, PLAINTIFF_NAME
+
+        case = Case.objects.filter(name=self._resolve_demo_case().name if self._resolve_demo_case() else "").first()
+        lawyer = Lawyer.objects.filter(username=LAWYER_USERNAME).first()
+        if case is None or lawyer is None:
+            return None
+        _seed_court_sms_and_oa_bot(
+            case,
+            lawyer,
+            case_number=COURT_SMS_CASE_NUMBER,
+            applicant_name=PLAINTIFF_NAME,
+            respondent_name=DEFENDANT_NAME,
+        )
+        return CourtSMS.objects.filter(delivery_event_key=COURT_SMS_DELIVERY_EVENT_KEY).first()
+
     def _fix_court_sms(self) -> None:
         """把演示约定的终态 SMS 就地写回 id=2；只 update，绝不 delete。"""
         from apps.automation.models import CourtSMS, CourtSMSStatus
         from apps.cases.models import Case
 
-        sms = CourtSMS.objects.filter(id=COURT_SMS_ID).first()
+        sms = self._resolve_court_sms()
         if sms is None:
-            raise CommandError(f"CourtSMS #{COURT_SMS_ID} 不存在：本命令只就地修复该行，不新建")
-        case = Case.objects.filter(id=DEMO_CASE_ID).first()
+            raise CommandError(
+                f"找不到演示基线短信（delivery_event_key={COURT_SMS_DELIVERY_EVENT_KEY!r} 与 #{COURT_SMS_ID} 都不存在）："
+                "先跑 make match-demo-seed（基线 seed 负责建这一行，本命令只就地修复）"
+            )
+        case = self._resolve_demo_case()
         if case is None:
-            raise CommandError(f"案件 #{DEMO_CASE_ID} 不存在，无法挂接法院短信")
-        conflict = CourtSMS.objects.filter(delivery_event_key=COURT_SMS_DELIVERY_EVENT_KEY).exclude(id=COURT_SMS_ID)
+            raise CommandError(f"演示主案（{DEMO_CASE_ID} 或按案名）不存在，无法挂接法院短信")
+        conflict = CourtSMS.objects.filter(delivery_event_key=COURT_SMS_DELIVERY_EVENT_KEY).exclude(id=sms.id)
         if conflict.exists():
             raise CommandError(
                 f"delivery_event_key={COURT_SMS_DELIVERY_EVENT_KEY!r} 已被 CourtSMS "
-                f"#{conflict.values_list('id', flat=True).first()} 占用，不能重复挂到 #{COURT_SMS_ID}"
+                f"#{conflict.values_list('id', flat=True).first()} 占用，不能重复挂到 #{sms.id}"
             )
 
         # **只增不减、且按文书身份去重**：常量里那几个文件名带收件戳（`_20261208收`），
@@ -185,7 +249,7 @@ class Command(BaseCommand):
             raise CommandError(f"MEDIA_ROOT 下找不到任何演示送达文书（{COURT_SMS_DOCUMENT_DIR}），拒绝写空路径")
 
         changes: list[str] = []
-        if sms.case_id != DEMO_CASE_ID:
+        if sms.case_id != case.id:
             sms.case = case
             changes.append("case")
         if sms.delivery_event_key != COURT_SMS_DELIVERY_EVENT_KEY:
@@ -204,11 +268,11 @@ class Command(BaseCommand):
         if changes:
             sms.save(update_fields=[*changes, "updated_at"])
             self.stdout.write(
-                f"   [A] CourtSMS #{COURT_SMS_ID} 已更新：{', '.join(changes)}（case={DEMO_CASE_ID}，"
+                f"   [A] CourtSMS #{sms.id} 已更新：{', '.join(changes)}（case={case.id}，"
                 f"key={COURT_SMS_DELIVERY_EVENT_KEY}，status=completed，文书 {len(merged_docs)} 份）"
             )
         else:
-            self.stdout.write(f"   [A] CourtSMS #{COURT_SMS_ID} 已是目标终态，无需改动（文书 {len(merged_docs)} 份）")
+            self.stdout.write(f"   [A] CourtSMS #{sms.id} 已是目标终态，无需改动（文书 {len(merged_docs)} 份）")
 
     def _existing_court_sms_docs(self) -> list[str]:
         """返回 MEDIA_ROOT 下**已存在**的送达文书绝对路径（按固定顺序；同一份文书只留第一份）。"""
@@ -226,16 +290,14 @@ class Command(BaseCommand):
         """给合同 #8 的主办律师建 1 条已启用机器人；已存在则只补「启用」这一件事。"""
         from apps.contracts.models import Contract, ContractAssignment, ContractOaBackfillBot
 
-        contract = Contract.objects.filter(id=DEMO_CONTRACT_ID).first()
+        contract = self._resolve_demo_contract()
         if contract is None:
-            raise CommandError(f"合同 #{DEMO_CONTRACT_ID} 不存在，无法确定机器人归属律师")
+            raise CommandError(f"演示主合同（#{DEMO_CONTRACT_ID} 或按合同名）不存在，无法确定机器人归属律师")
         assignment = (
-            ContractAssignment.objects.filter(contract_id=DEMO_CONTRACT_ID, is_primary=True)
-            .select_related("lawyer")
-            .first()
+            ContractAssignment.objects.filter(contract_id=contract.pk, is_primary=True).select_related("lawyer").first()
         )
         if assignment is None:
-            raise CommandError(f"合同 #{DEMO_CONTRACT_ID} 没有主办律师指派，无法建 OA 案号回填机器人")
+            raise CommandError(f"合同 #{contract.pk} 没有主办律师指派，无法建 OA 案号回填机器人")
         lawyer = assignment.lawyer
 
         now = timezone.now()
@@ -303,16 +365,18 @@ class Command(BaseCommand):
         """D：清空 #2 的残留错误串——它与 `completed` / `case=7` 自相矛盾。"""
         from apps.automation.models import CourtSMS
 
-        sms = CourtSMS.objects.filter(id=COURT_SMS_ID).first()
+        sms = self._resolve_court_sms()
         if sms is None:
-            raise CommandError(f"CourtSMS #{COURT_SMS_ID} 不存在：本命令只就地修复该行，不新建")
+            raise CommandError(
+                f"找不到演示基线短信（delivery_event_key={COURT_SMS_DELIVERY_EVENT_KEY!r} 与 #{COURT_SMS_ID} 都不存在）"
+            )
         if not sms.error_message:
-            self.stdout.write(f"   [D] CourtSMS #{COURT_SMS_ID} 的 error_message 已为空，无需改动")
+            self.stdout.write(f"   [D] CourtSMS #{sms.id} 的 error_message 已为空，无需改动")
             return
         previous = sms.error_message.strip().replace("\n", " ")
         sms.error_message = ""
         sms.save(update_fields=["error_message", "updated_at"])
-        self.stdout.write(f"   [D] CourtSMS #{COURT_SMS_ID} 已清空 error_message（原值：「{previous}」）")
+        self.stdout.write(f"   [D] CourtSMS #{sms.id} 已清空 error_message（原值：「{previous}」）")
 
     def _report_court_sms_duplicates(self) -> None:
         """D：多余行只报告不改——CourtSMS 没有可见性字段，无法「标记不可见」。"""
@@ -322,7 +386,8 @@ class Command(BaseCommand):
             return f"#{sms.id}(key={sms.delivery_event_key or 'NULL'}, case={sms.case_id}, status={sms.status})"
 
         expected_keys = {spec["message_id"] for spec in COURT_INBOX_MESSAGE_SPECS}
-        others = list(CourtSMS.objects.exclude(id=COURT_SMS_ID).order_by("id"))
+        baseline = self._resolve_court_sms()
+        others = list(CourtSMS.objects.exclude(id=baseline.id if baseline else -1).order_by("id"))
         if not others:
             self.stdout.write("   [D] automation_courtsms 没有其它行，无需处理")
             return
@@ -375,6 +440,12 @@ class Command(BaseCommand):
         rel_path = f"{COURT_SMS_DOCUMENT_DIR}/{spec['saved_name']}"
         path = Path(settings.MEDIA_ROOT) / rel_path
         if not path.is_file():
+            # 缺了就先按**同一份正文**补（正文只在 `_demo_litigation_extra` 写一份）。
+            # 这三份只由 `--final` 那条链写，而比赛栈基线刻意不带 --final，缺是常态不是事故。
+            from ._demo_litigation_extra import ensure_demo_delivery_files
+
+            ensure_demo_delivery_files()
+        if not path.is_file():
             raise CommandError(f"收件箱附件指向的原件不存在：{path}（拒绝写入会 404 的 local_path）")
         return {
             "filename": spec["filename"],
@@ -393,10 +464,10 @@ class Command(BaseCommand):
         from apps.message_hub.models import InboxMessage
         from apps.message_hub.services.contract_match import compute_outstanding
 
-        contract = Contract.objects.filter(pk=DEMO_CONTRACT_ID).first()
-        case = Case.objects.filter(pk=DEMO_CASE_ID).first()
+        contract = self._resolve_demo_contract()
+        case = self._resolve_demo_case()
         if contract is None or case is None or case.contract_id != contract.pk:
-            raise CommandError(f"基线数据缺失：合同 #{DEMO_CONTRACT_ID} 或案件 #{DEMO_CASE_ID} 不匹配")
+            raise CommandError("基线数据缺失：演示主合同与主案对不上（先跑 make match-demo-seed）")
         message = InboxMessage.objects.filter(message_id=PAYMENT_INTAKE_MESSAGE_ID).first()
         if message is None:
             raise CommandError(f"来源邮件 {PAYMENT_INTAKE_MESSAGE_ID!r} 缺失：应先由 [E] 补回法院收件箱消息")

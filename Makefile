@@ -149,8 +149,8 @@ match-demo-archive: ## 预生成比赛演示的归档产物（1~5 号 docx/pdf +
 match-demo-check: ## 开演前 10 秒只读体检（起跑线是否干净：种子包未切分 / 无残留上传 / 复用任务在 / 归档 PDF 在）
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py check_demo_match_show
 
-match-demo-seed: ## 预置「比赛专用」数据（RESET=1 清库重建；仅库名以 _demo 结尾允许）
-	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match $(if $(RESET),--reset,)
+match-demo-seed: ## 预置「比赛专用」数据（RESET=1 清库重建；FINAL=1 连终态集一起铺——彻底复原必须带它）
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match $(if $(RESET),--reset,) $(if $(filter 1 true yes,$(FINAL)),--final,)
 
 # 基线 seed 刻意不铺"终态集"（避免 6 个补充项目等干扰），但 17 步剧本仍要演终态。
 # 这 8 条命令专补那部分缺失，全部幂等、只写 *_demo 库，所以**比赛前随便重跑几次都安全**。

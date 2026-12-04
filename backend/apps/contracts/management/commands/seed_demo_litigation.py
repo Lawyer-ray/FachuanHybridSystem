@@ -1070,6 +1070,10 @@ class Command(BaseCommand):
     def _reset(self) -> None:
         from apps.automation.models import CourtSMS
         from apps.automation.models.automation_report import AutomationReport
+        from apps.automation.models.gsxt_report import GsxtReportTask
+        from apps.cases.models import CaseMaterial
+        from apps.chat_records.models.project import ChatRecordProject
+        from apps.client.models.property_clue import PropertyClue
         from apps.contracts.models.contract_oa_backfill_bot import ContractOaBackfillBot
         from apps.contracts.models.finalized_material import FinalizedMaterial
         from apps.contracts.models.invoice import Invoice
@@ -1079,6 +1083,7 @@ class Command(BaseCommand):
         from apps.doc_verify.models import OutboundArtifact
         from apps.documents.models import PreservationRenewalRecord
         from apps.reminders.models import Reminder
+        from apps.workflow.models.run import WorkflowRun
 
         all_demo_contract_names = [
             CONTRACT_NAME,
@@ -1155,6 +1160,23 @@ class Command(BaseCommand):
             ("发票记录", Invoice.objects.filter(Q(contract__in=contracts) | Q(payment__contract__in=contracts))),
             ("收款记录", ContractPayment.objects.filter(contract__in=contracts)),
             ("OA 同步会话（上一场遗留的排队/运行中记录）", sync_sessions),
+            # 下面四条都是**别的 app 用 PROTECT 指着演示对象**的入口，不清就删不动目标行。
+            # 2026-12-04 实测连撞两次：先是 `CaseMaterial.supervising_authority`，再是
+            # `PropertyClue.client`。这里一次性把「指向演示案件/当事人/律师的 PROTECT」补齐，
+            # 免得每加一条 seed-extra 命令就把 RESET 弄坏一次。
+            ("财产线索（PropertyClue.client 是 PROTECT）", PropertyClue.objects.filter(client__in=clients)),
+            ("工商报告任务（GsxtReportTask.client 是 PROTECT）", GsxtReportTask.objects.filter(client__in=clients)),
+            ("工作流运行（WorkflowRun.case 是 PROTECT）", WorkflowRun.objects.filter(case__in=cases)),
+            (
+                "聊天记录项目（ChatRecordProject.created_by 是 PROTECT）",
+                ChatRecordProject.objects.filter(created_by__in=lawyers),
+            ),
+            # 案件材料必须先于案件删：`CaseMaterial.supervising_authority → SupervisingAuthority`
+            # 是 PROTECT，而 SupervisingAuthority 随案件 CASCADE 删。顺序反了就会报
+            # 「Cannot delete ... referenced through protected foreign keys: 'SupervisingAuthority.case'」
+            # ——2026-12-04 实测踩到：`seed_demo_match_courtdocs` 把法院送达的两份文书落成了
+            # CaseMaterial，于是只要跑过一次 `seed-extra`，`RESET=1` 就永远失败、彻底复原无从谈起。
+            ("案件材料（先于案件删，supervising_authority 是 PROTECT）", CaseMaterial.objects.filter(case__in=cases)),
             ("案件（连带当事人/指派/主管机关/证据清单）", cases),
             ("合同（连带合同当事人/合同指派）", contracts),
             ("收件箱消息", messages),

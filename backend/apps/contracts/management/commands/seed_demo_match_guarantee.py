@@ -245,6 +245,9 @@ def _ensure_property_clues(case: Any) -> int:
     return count
 
 
+from ._demo_resolve import resolve_demo_case
+
+
 class Command(BaseCommand):
     help = "给比赛演示主案 #7 补保全金额/保全询价/保险公司报价/案件绑定（幂等，只写 demo 库）"
 
@@ -256,9 +259,9 @@ class Command(BaseCommand):
         from apps.automation.models import CasePreservationQuoteBinding
         from apps.cases.models import Case
 
-        case = Case.objects.filter(pk=MAIN_CASE_ID).first()
+        case = resolve_demo_case()
         if case is None:
-            raise CommandError(f"基线数据缺失：案件 #{MAIN_CASE_ID} 不存在")
+            raise CommandError(f"基线数据缺失：演示主案不在（历史 pk #{MAIN_CASE_ID} 已因 RESET 失效，现按案名解析）")
 
         old_amount = case.preservation_amount
         self.stdout.write(self.style.SUCCESS(f"演示担保补数 —— 目标库：{db_name}（案件 #{case.pk}「{case.name}」）"))

@@ -41,6 +41,9 @@ def _split_tax(total_amount: Decimal) -> tuple[Decimal, Decimal]:
     return amount, total_amount - amount
 
 
+from ._demo_resolve import resolve_demo_case, resolve_demo_contract
+
+
 class Command(BaseCommand):
     help = "给比赛演示主合同 #8 / 案件 #7 补收款、发票与两类待认领（幂等）"
 
@@ -64,10 +67,13 @@ class Command(BaseCommand):
         from apps.message_hub.models import InboxMessage
         from apps.message_hub.services.contract_match import compute_outstanding
 
-        contract = Contract.objects.filter(pk=MAIN_CONTRACT_ID).first()
-        case = Case.objects.filter(pk=MAIN_CASE_ID).first()
+        contract = resolve_demo_contract()
+        case = resolve_demo_case()
         if contract is None or case is None or case.contract_id != contract.pk:
-            raise CommandError(f"基线数据缺失：合同 #{MAIN_CONTRACT_ID} 或案件 #{MAIN_CASE_ID} 不匹配")
+            raise CommandError(
+                f"基线数据缺失：演示主合同与主案对不上（历史 pk #{MAIN_CONTRACT_ID}/#{MAIN_CASE_ID} 已因 RESET 失效，"
+                "现按合同名/案名解析）——先跑 make match-demo-seed"
+            )
 
         payment_message = InboxMessage.objects.filter(message_id=PAYMENT_INTAKE_MESSAGE_ID).first()
         invoice_message = InboxMessage.objects.filter(message_id=INVOICE_INTAKE_MESSAGE_ID).first()
