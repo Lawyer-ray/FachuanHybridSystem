@@ -308,6 +308,23 @@ def materialize_court_delivery_docs(*, case_number: str, plaintiff: str, defenda
 EXECUTION_RULING_SAVED_NAME = "执行裁定书（恒晟五金诉雅居家具·诉中财产保全）_20261208收.pdf"  # privacy-allow
 
 
+def ensure_primary_scan_file() -> Path:
+    """确保 MEDIA 里那份「45 页整包扫描件」在；不在就从测试集重新复制（含烧倒页）。
+
+    为什么需要：这份文件被好几个 seed-extra 命令当源（证据文件、案件材料都引用它），
+    而它可能被别的会话/彩排清掉。原先命令直接 `CommandError` 一走了之，把整条
+    `make match-demo-seed-extra`（= 彻底复原的第二步）打断在半路（2026-12-04 实测两次）。
+    取文件用**同一份**实现（`materialize_primary_scan_pdf` + `rotate_scan_page_copy`），不另抄。
+    """
+    from apps.contracts.management.commands._demo_litigation_final import materialize_primary_scan_pdf
+
+    media_root = Path(settings.MEDIA_ROOT)
+    rel_path, _size, _pages = materialize_primary_scan_pdf(None)
+    abs_path = media_root / rel_path
+    rotate_scan_page_copy(abs_path, page_no=DEMO_ROTATED_SCAN_PAGE, rotation=DEMO_SCAN_PAGE_ROTATION)
+    return abs_path
+
+
 def ensure_demo_delivery_files() -> None:
     """确保演示送达文书（受理/交费通知书 + 执行裁定书）真的在 MEDIA_ROOT 里。
 

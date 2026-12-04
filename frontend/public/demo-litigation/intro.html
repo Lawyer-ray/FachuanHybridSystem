@@ -61,6 +61,16 @@
   }
   .cta:hover{transform:translateY(-1px);opacity:.94;box-shadow:0 14px 30px rgba(24,24,27,.24)}
   .cta span.arrow{font-size:22px}
+  /* 彻底重建：给主持人自己用的维护入口，视觉上明确次要（灰字细框，不与「进入演示」抢） */
+  .maintain{display:flex;align-items:center;gap:10px;margin-left:24px}
+  .maintain button{
+    font:inherit;font-size:13px;color:var(--dim);background:transparent;cursor:pointer;
+    border:1px solid var(--line);border-radius:999px;padding:7px 14px;transition:color .15s,border-color .15s;
+  }
+  .maintain button:hover{color:var(--fg);border-color:#a1a1aa}
+  .maintain button[disabled]{cursor:wait;opacity:.6}
+  .maintain .msg{font-size:12.5px;color:var(--faint);max-width:320px;line-height:1.4}
+  .maintain .msg.bad{color:#b91c1c}
 </style>
 </head>
 <body>
@@ -90,6 +100,10 @@
   <div class="bottom">
     <div class="squad">队伍<b>法穿开源派</b></div>
     <div style="flex:1"></div>
+    <div class="maintain">
+      <button id="rebuildBtn" type="button">彻底重建演示数据</button>
+      <span class="msg" id="rebuildMsg" role="status" aria-live="polite"></span>
+    </div>
     <div>
       <a class="cta" href="/material-prep">进入演示 <span class="arrow">→</span></a>
     </div>
@@ -131,10 +145,73 @@
           return Promise.all([
             fetch('/api/v1/demo/litigation/context', { headers: h }).catch(function () {}),
             fetch('/api/v1/demo/litigation/reset', { method: 'POST', headers: h }).catch(function () {}),
-          ])
+          ]).then(function () { return data.access })
         }
       })
       .catch(function () {})
+
+    // ── 彻底重建：与 `make match-demo-rebuild` 同一条后端实现 ──
+    // 为什么放在这一页：这是主持人开演前唯一一定会打开的页面；后台控制台（/demo/litigation）
+    // 在比赛演示里根本不该进，维护入口放那儿等于没有。
+    var rebuildBtn = document.getElementById('rebuildBtn')
+    var rebuildMsg = document.getElementById('rebuildMsg')
+    var polling = null
+    function say(text, bad) {
+      rebuildMsg.textContent = text || ''
+      rebuildMsg.className = bad ? 'msg bad' : 'msg'
+    }
+    function stopPolling() {
+      if (polling) { clearInterval(polling); polling = null }
+    }
+    function poll(auth) {
+      var h = { Authorization: 'Bearer ' + auth }
+      fetch('/api/v1/demo/litigation/rebuild/status', { headers: h })
+        .then(function (r) { return r.ok ? r.json() : null })
+        .then(function (st) {
+          if (!st) return
+          if (st.state === 'done') {
+            stopPolling()
+            say('重建完成，起跑线已复位')
+            rebuildBtn.disabled = false
+            setTimeout(function () { location.reload() }, 1500)
+          } else if (st.state === 'failed') {
+            stopPolling()
+            say('重建失败：' + (st.message || '见终端日志'), true)
+            rebuildBtn.disabled = false
+          } else {
+            say('[' + (st.stage || st.state) + '] ' + (st.message || '正在重建…'))
+          }
+        })
+        .catch(function () {})
+    }
+    if (rebuildBtn) {
+      rebuildBtn.addEventListener('click', function () {
+        var ok = window.confirm(
+          '彻底重建演示数据？\n\n' +
+          '· 会清空演示库所有演示行（含着彩排点出来的项目／核对／归档状态）\n' +
+          '· 重建基线 + 终态集，约 90 秒，中途不能撤\n' +
+          '· 结束后第 1 幕回到「未切分」，点「自动分段」仍秒出'
+        )
+        if (!ok) return
+        rebuildBtn.disabled = true
+        say('已提交，等 worker 接单…')
+        authPromise.then(function (auth) {
+          if (!auth) { say('拿不到演示登录态（后端没起？）', true); rebuildBtn.disabled = false; return }
+          var h = { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' }
+          fetch('/api/v1/demo/litigation/rebuild', { method: 'POST', headers: h })
+            .then(function (r) { return r.ok ? r.json() : null })
+            .then(function (res) {
+              if (!res) { say('重建请求失败（看后端日志）', true); rebuildBtn.disabled = false; return }
+              say(res.message || '已入队')
+              if (!res.started) { say(res.message || '入队失败', true); rebuildBtn.disabled = false; return }
+              stopPolling()
+              polling = setInterval(function () { poll(auth) }, 2000)
+              poll(auth)
+            })
+            .catch(function (e) { say('请求异常：' + e, true); rebuildBtn.disabled = false })
+        })
+      })
+    }
 
     var cta = document.querySelector('a.cta')
     if (cta) {

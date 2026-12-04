@@ -165,7 +165,11 @@ class Command(BaseCommand):
         media_root = _media_root()
         source_pdf = media_root / SOURCE_PDF_REL
         if not source_pdf.is_file():
-            raise CommandError(f"45 页扫描件不存在：{source_pdf}（本命令不生成原件）")
+            from ._demo_litigation_extra import ensure_primary_scan_file
+
+            ensure_primary_scan_file()
+        if not source_pdf.is_file():
+            raise CommandError(f"45 页扫描件不存在（已尝试重建）：{source_pdf}")
         _require_poppler()
 
         items = list(
