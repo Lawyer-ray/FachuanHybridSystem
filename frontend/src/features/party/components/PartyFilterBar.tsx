@@ -107,10 +107,10 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
 
       <Group label="只看">
         <Chip
-          label="有案件"
+          label="有子项目"
           count={facets?.with_cases}
           on={filter.hasCases}
-          title="只看已经挂在案件上的当事人"
+          title="只看已经挂在子项目上的当事人"
           onClick={() => onChange({ ...filter, hasCases: !filter.hasCases })}
         />
         <Chip

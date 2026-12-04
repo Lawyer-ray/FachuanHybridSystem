@@ -78,7 +78,7 @@ export function PartyListPage() {
             <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
               共 <b className="font-semibold text-secondary-foreground">{facets.total}</b> 人 · 我方{' '}
               <b className="font-semibold text-secondary-foreground">{facets.ours}</b> · 对方{' '}
-              <b className="font-semibold text-secondary-foreground">{facets.theirs}</b> · 有案件{' '}
+              <b className="font-semibold text-secondary-foreground">{facets.theirs}</b> · 有子项目{' '}
               <b className="font-semibold text-secondary-foreground">{facets.with_cases}</b>
             </span>
           ) : null}
