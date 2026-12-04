@@ -6,6 +6,7 @@ from django.db.models import QuerySet
 
 from apps.client.models import Client
 from apps.client.services.client_query_builder import ClientQueryBuilder
+from apps.core.api.pagination import paginate_queryset
 
 
 class ClientListQueryService:
@@ -25,3 +26,33 @@ class ClientListQueryService:
             is_our_client=is_our_client,
             search=search,
         )
+
+    def list_parties_paged(
+        self,
+        *,
+        keyword: str | None = None,
+        side: str | None = None,
+        client_type: str | None = None,
+        has_cases: bool = False,
+        duplicates: bool = False,
+        include_archived: bool = False,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        """当事人库分页列表：服务端分页 + 全库 facets（与合同列表同口径）。"""
+        queryset = self.query_builder.build_party_list_queryset(
+            keyword=keyword,
+            side=side,
+            client_type=client_type,
+            has_cases=has_cases,
+            duplicates=duplicates,
+            include_archived=include_archived,
+        )
+        page_data = paginate_queryset(queryset, page=page, page_size=page_size)
+        return {
+            "items": page_data["items"],
+            "total": page_data["total"],
+            "page": page_data["page"],
+            "page_size": page_data["page_size"],
+            "facets": self.query_builder.build_party_facets(include_archived=include_archived),
+        }

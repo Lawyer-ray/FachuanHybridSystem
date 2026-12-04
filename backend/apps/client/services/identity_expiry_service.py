@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 # 默认临期阈值（天）
 DEFAULT_EXPIRING_DAYS = 30
@@ -97,6 +97,15 @@ def aggregate_client_status(
     return worst
 
 
+def expiring_cutoff(today: date, *, expiring_days: int = DEFAULT_EXPIRING_DAYS) -> date:
+    """临期判定的截止日（含当日）。
+
+    与 ``evaluate_expiry`` 的 ``days_left <= expiring_days`` 同口径，供列表页
+    SQL annotate 与 Python 判定共用同一个阀值（当事人口径：30 天）。
+    """
+    return today + timedelta(days=expiring_days)
+
+
 def witness_today() -> date:
     """当前本地日期（集中一处便于测试替换）。"""
     from django.utils import timezone
@@ -121,6 +130,7 @@ __all__ = [
     "ExpiryStatus",
     "aggregate_client_status",
     "evaluate_expiry",
+    "expiring_cutoff",
     "summarize_counts",
     "witness_today",
 ]

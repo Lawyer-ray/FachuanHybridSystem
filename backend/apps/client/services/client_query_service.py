@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AbstractBaseUser as User
@@ -63,8 +63,34 @@ class ClientQueryService:
             user=user,
         )
 
+    def list_parties_paged(
+        self,
+        *,
+        keyword: str | None = None,
+        side: str | None = None,
+        client_type: str | None = None,
+        has_cases: bool = False,
+        duplicates: bool = False,
+        include_archived: bool = False,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        return self.list_query.list_parties_paged(
+            keyword=keyword,
+            side=side,
+            client_type=client_type,
+            has_cases=has_cases,
+            duplicates=duplicates,
+            include_archived=include_archived,
+            page=page,
+            page_size=page_size,
+        )
+
     def get_client(self, *, client_id: int, user: User | None = None) -> Client:
         return self.get_query.get_client(client_id=client_id, user=user)
+
+    def get_client_with_party_fields(self, *, client_id: int) -> Client:
+        return self.get_query.get_client_with_party_fields(client_id=client_id)
 
     def get_clients_by_ids(self, *, client_ids: list[int]) -> list[Client]:
         return self.batch_query.get_clients_by_ids(client_ids=client_ids)
