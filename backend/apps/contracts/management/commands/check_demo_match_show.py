@@ -51,6 +51,10 @@ class Command(BaseCommand):
             failures.append(f"{label}：{detail}")
             self.stdout.write(f"  ❌ {label}：{detail}")
 
+        def seg_count(message: Any) -> int:
+            state = message.draft_state if isinstance(message.draft_state, dict) else {}
+            return len(state.get("segs") or [])
+
         self.stdout.write(self.style.MIGRATE_HEADING("演示起跑线体检（只读）"))
 
         # ① 库名：所有演示接口都靠这一条拦住真库。
@@ -64,8 +68,36 @@ class Command(BaseCommand):
             self._summary(failures, warnings)
             return
 
-        # ② 种子包：空草稿 = 「没切过」；read_at 非空 = 刚打开的假象
-        pack = InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID).first()
+        # ②-a 种子包唯一性：同一 `message_id` 只能有一行。
+        # 为什么单列一条：`reset_show_state` / `get_context` / 本体检三处都靠
+        # `filter(message_id=…).first()` 选行，而排序键 `-received_at` 在多行**并列**时
+        # 是不分胜负的（SQL 标准里并列顺序未定义，PostgreSQL 实务上取决于物理行序/执行计划）。
+        # 2026-12-04 实际出现过两行（IMAP 18 段 / 手动上传 33 段，`received_at` 完全相同），
+        # 那时按 ↺ 只清得了一封，另一封仍挂着 33 段——第 1 幕就「已经切完了」。
+        #
+        # 这里**只报不删**：留哪一行看讲稿与草稿段数，由人拍板；删行前还得先把它被
+        # `InvoiceIntake`（PROTECT 外键）指着的那行改指到保留的那一封。自动删等于把一条
+        # 业务判断（「多渠道同一材料算不算重复」）塞进体检，且删错就删到种子包本身。
+        packs = list(
+            InboxMessage.objects.filter(message_id=PRIMARY_INBOX_MESSAGE_ID)
+            .select_related("source")
+            .order_by("-received_at", "-pk")
+        )
+        if len(packs) > 1:
+            rows = "；".join(
+                f"pk={m.pk}（{getattr(m.source, 'display_name', '未知来源')}·{seg_count(m)} 段）" for m in packs
+            )
+            fail(
+                "种子包唯一性",
+                f"同 message_id 有 {len(packs)} 行：{rows}。reset / context 都只用 .first()，"
+                "排序并列时可能复位错行——留一封，删之前先把 InvoiceIntake 的外键改指到它，"
+                "且附件若与保留的那封共用则只删行不删文件",
+            )
+        else:
+            ok("种子包唯一性", "1 行")
+
+        # ②-b 种子包：空草稿 = 「没切过」；read_at 非空 = 刚打开的假象
+        pack = packs[0] if packs else None
         if pack is None:
             fail("种子包", f"找不到 message_id={PRIMARY_INBOX_MESSAGE_ID}，先跑 make match-demo-seed")
             self._summary(failures, warnings)
