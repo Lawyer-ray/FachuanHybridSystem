@@ -22,6 +22,12 @@ from apps.enterprise_data.services.types import (
 _MULTI_VALUE_SPLIT_PATTERN = re.compile(r"[\r\n,;]+")
 logger = logging.getLogger(__name__)
 
+# 企查查 6 个 MCP Server 的端点全部是 /stream（见 `providers/qichacha_mcp.py` 的 `_SERVER_PATHS`），
+# 没有 SSE 端点，所以 transport 钉死在 streamable_http：不能复用 TIANYANCHA_MCP_TRANSPORT
+# （配成 sse 会让 6 个 client 拿空 sse_url 去连），也不要跟着 DEFAULT_TRANSPORT 漂
+# （那是「未配置时的兜底」，语义不同）。2026-11-23 二轮审计 S33-08。
+_QICHACHA_TRANSPORT = "streamable_http"
+
 
 class EnterpriseProviderRegistry:
     """从 SystemConfig 读取 provider 配置并创建实例。"""
@@ -51,7 +57,7 @@ class EnterpriseProviderRegistry:
                 name=QichachaMcpProvider.name,
                 enabled=qcc_enabled,
                 is_default=False,
-                transport="streamable_http",
+                transport=_QICHACHA_TRANSPORT,
                 capabilities=QichachaMcpProvider.supported_capabilities(),
                 note="企查查 MCP（6 个 Server，181 个工具）" if qcc_enabled else "未配置 API Key",
             ),
@@ -62,6 +68,7 @@ class EnterpriseProviderRegistry:
         if provider_name == TianyanchaMcpProvider.name:
             config = self._build_provider_config(
                 provider_name=provider_name,
+                transport=self.get_tianyancha_transport(),
                 base_url_key="TIANYANCHA_MCP_BASE_URL",
                 base_url_default="https://mcp.tianyancha.com/mcp",
                 sse_url_key="TIANYANCHA_MCP_SSE_URL",
@@ -72,10 +79,10 @@ class EnterpriseProviderRegistry:
         if provider_name == QichachaMcpProvider.name:
             config = self._build_provider_config(
                 provider_name=provider_name,
+                transport=_QICHACHA_TRANSPORT,
                 base_url_key="QCC_MCP_BASE_URL",
                 base_url_default="https://agent.qcc.com",
-                sse_url_key="QCC_MCP_BASE_URL",
-                sse_url_default="https://agent.qcc.com",
+                sse_url_key=None,  # 无 SSE 端点：sse_url 必须为空串
                 config_key_name="QCC_MCP_API_KEY",  # pragma: allowlist secret
             )
             return QichachaMcpProvider(config=config)
@@ -127,12 +134,18 @@ class EnterpriseProviderRegistry:
         self,
         *,
         provider_name: str,
+        transport: str,
         base_url_key: str,
         base_url_default: str,
-        sse_url_key: str,
-        sse_url_default: str,
+        sse_url_key: str | None,
         config_key_name: str,
+        sse_url_default: str = "",
     ) -> ProviderConfig:
+        """按 provider 组装 `ProviderConfig`。
+
+        `transport` 由调用方显式给定（唯一口径），不再在这里读 TIANYANCHA_MCP_TRANSPORT；
+        `sse_url_key=None` 表示该 provider 没有 SSE 端点，`sse_url` 落空串。
+        """
         api_keys = self._read_sensitive_values(
             config_key_name,
             env_keys=(config_key_name, f"{config_key_name}S"),
@@ -148,14 +161,16 @@ class EnterpriseProviderRegistry:
                 },
             )
 
-        transport = self.get_tianyancha_transport()
+        sse_url = ""
+        if sse_url_key:
+            sse_url = str(self._config.get_value(sse_url_key, sse_url_default) or "").strip()
 
         return ProviderConfig(
             name=provider_name,
             enabled=True,
             transport=transport,
             base_url=str(self._config.get_value(base_url_key, base_url_default) or "").strip(),
-            sse_url=str(self._config.get_value(sse_url_key, sse_url_default) or "").strip(),
+            sse_url=sse_url,
             api_key=api_keys[0],
             timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
             api_keys=api_keys,
