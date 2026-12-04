@@ -158,9 +158,7 @@ class ClientQueryBuilder:
             # 不借 case_count 注解：EXISTS 语义用 JOIN + DISTINCT 表达，代价小得多
             queryset = queryset.filter(case_parties__isnull=False).distinct()
         if duplicates:
-            queryset = queryset.annotate(name_key=Lower(Trim("name"))).filter(
-                name_key__in=self.duplicate_name_keys()
-            )
+            queryset = queryset.annotate(name_key=Lower(Trim("name"))).filter(name_key__in=self.duplicate_name_keys())
         return queryset
 
     def duplicate_name_keys(self) -> list[str]:
@@ -196,13 +194,7 @@ class ClientQueryBuilder:
             ours=Count("id", filter=Q(is_our_client=True)),
             theirs=Count("id", filter=Q(is_our_client=False)),
         )
-        with_cases = (
-            self.build_party_queryset()
-            .filter(case_parties__isnull=False)
-            .values("id")
-            .distinct()
-            .count()
-        )
+        with_cases = self.build_party_queryset().filter(case_parties__isnull=False).values("id").distinct().count()
         duplicate_rows = (
             self.build_party_queryset()
             .annotate(name_key=Lower(Trim("name")))
