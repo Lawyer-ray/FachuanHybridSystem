@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import threading
 import time
@@ -48,11 +49,16 @@ except ImportError:  # pragma: no cover
 
 @dataclass
 class OaLoginStatus:
-    """一次登录会话的对外状态（原样序列化给 API）。"""
+    """一次登录会话的对外状态（原样序列化给 API）。
+
+    `qr_png` 是二维码截帧的 base64：登录跑在无头浏览器里，界面拿这张图自己渲染，
+    律师不再需要「去看后端弹出来的那个窗口」。
+    """
 
     state: OaLoginState
     message: str
     updated_at: float
+    qr_png: str | None = None
 
 
 def start_oa_login_for_lawyer(lawyer_id: int) -> dict[str, Any]:
@@ -125,17 +131,25 @@ class OaLoginManager:
     # 内部
     # ------------------------------------------------------------------
 
-    def _set(self, state: OaLoginState, message: str) -> None:
+    def _set(self, state: OaLoginState, message: str, qr_png: str | None = None) -> None:
         with self._lock:
-            self._status = OaLoginStatus(state=state, message=message, updated_at=time.time())
+            self._status = OaLoginStatus(state=state, message=message, updated_at=time.time(), qr_png=qr_png)
         logger.info("OA 扫码登录状态 → %s: %s", state, message)
+
+    def _publish_qr(self, png: bytes, note: str) -> None:
+        """登录线程回调：把二维码截帧挂到状态上，前端轮询即可拿到。"""
+        encoded = base64.b64encode(png).decode("ascii")
+        with self._lock:
+            self._status = OaLoginStatus(state="running", message=note, updated_at=time.time(), qr_png=encoded)
+        logger.info("OA 扫码登录: 已推送二维码（%d bytes）", len(png))
 
     def _run(self, account: str, password: str) -> None:
         try:
             # 延迟导入：browser / playwright 依赖较重，只在真正要登录时才加载
             from apps.oa_filing.services.oa_scripts.jtn.auth.service import JtnAuthService
 
-            cookies = asyncio.run(JtnAuthService(account, password).sso_login())
+            # 无头 + 二维码推流：律师在网页里扫码，不再依赖后端弹窗
+            cookies = asyncio.run(JtnAuthService(account, password).sso_login_publish_qr(self._publish_qr))
             self._set("success", f"登录成功（{len(cookies)} 个 cookie），可以重查利冲了")
         except _LOGIN_ERRORS as exc:  # 任何失败都要落成状态给界面看
             logger.warning("OA 扫码登录失败: %s", exc)

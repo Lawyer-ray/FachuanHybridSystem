@@ -168,11 +168,17 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
 
 
 class OaLoginStatusOut(Schema):
-    """OA 扫码登录状态。"""
+    """OA 扫码登录状态。
+
+    `qr_png` 是**二维码截帧的 base64**（无前缀，前端拼 `data:image/png;base64,`）。
+    为什么走状态接口而不是单独一个图片 URL：`<img src>` 带不上 Authorization 头，
+    单独开一个免鉴权的图片端点等于把 OA 登录二维码暴露给任何知道 URL 的人。
+    """
 
     state: str
     message: str
     updated_at: float
+    qr_png: str | None = None
 
 
 def _lawyer_id_of(request: HttpRequest) -> int:
