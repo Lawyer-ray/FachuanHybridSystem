@@ -287,6 +287,23 @@ _QR_SELECTORS: tuple[str, ...] = (
 )
 
 
+async def _wait_first(page: Any, selectors: tuple[str, ...], timeout_ms: int = 20_000) -> Any | None:
+    """等第一个可见元素出现（页面是 JS 渲染的，一次性 `count()` 会踩空）。
+
+    实测：同一个登录页，有时 1 秒就有「一键登录」，有时 6 秒才渲染出来。
+    以前只查一次，查不到就退回点扫码图标 —— 而那条路不会弹同意框，于是二维码永远
+    出不来（2026-12-04 线上就是这样卡了 3 分钟直到超时）。
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_ms / 1000
+    while loop.time() < deadline:
+        element = await _first_visible(page, selectors)
+        if element is not None:
+            return element
+        await asyncio.sleep(0.4)
+    return None
+
+
 async def _first_visible(page: Any, selectors: tuple[str, ...]) -> Any | None:
     """按顺序找第一个可见元素；全找不到返回 None（不抛错）。"""
     for sel in selectors:
@@ -306,38 +323,32 @@ def _latest_page(context: Any, fallback: Any) -> Any:
 
 
 async def _agree_and_click_login(page: Any, context: Any) -> None:
-    """把登录页推进到「二维码可见」：勾同意 → 点一键登录，退路是右上角扫码图标。"""
+    """把登录页推进到「二维码可见」：点同意 + 一键登录 → 处理协议弹窗。"""
     await _check_agreement(page)
 
-    clicked = False
-    for sel in _ONE_CLICK_SELECTORS:
-        loc = page.locator(sel)
-        if await loc.count() == 0:
-            continue
-        first = loc.first
-        if await first.is_visible():
-            await first.click()
-            logger.info("SSO 登录: 已点击「一键登录」（%s）", sel)
-            clicked = True
-            break
-    if not clicked:
-        logger.warning("SSO 登录: 没找到「一键登录」，改点右上角扫码图标")
+    # 页面是 JS 渲染的，按钮可能要等好几秒才出现
+    clicked = await _wait_first(page, _ONE_CLICK_SELECTORS, 20_000)
+    if clicked is not None:
+        await clicked.click()
+        logger.info("SSO 登录: 已点击「一键登录」")
+    else:
+        logger.warning("SSO 登录: 20 秒内没等到「一键登录」，改点右上角扫码图标")
         try:
             await _click_qr_icon(page)
         except RuntimeError:
             logger.warning("SSO 登录: 扫码图标也没找到，按当前页面继续")
 
-    # 未勾选同意时，点「一键登录」会先弹「协议与告知说明（取消 / 同意）」；
-    # 点同意后页面才跳到 qrcode-login.html（2026-12-04 实测）
-    # 弹窗要等：页面首次加载慢时，点完「一键登录」后它可能 3~5 秒才出来
-    for _ in range(16):
+    # 协议与告知说明：**点完哪个入口都可能弹**，必须等到并点同意，否则页面不会跳二维码
+    for _ in range(30):
         await asyncio.sleep(0.5)
         if await _click_agree_dialog(page):
-            await asyncio.sleep(2)
+            await asyncio.sleep(1.5)
             break
+    else:
+        logger.info("SSO 登录: 没有出现协议弹窗（可能已勾选过同意）")
 
-    # 等可能弹出的新标签页（最多 10 秒）；没有新标签就继续用当前页
-    for _ in range(20):
+    # 等可能弹出的新标签页（最多 5 秒）；没有新标签就继续用当前页
+    for _ in range(10):
         if len(context.pages) > 1:
             logger.info("SSO 登录: 已打开新标签页（共 %d 个）", len(context.pages))
             return
@@ -380,25 +391,18 @@ async def _click_agree_dialog(page: Any) -> bool:
 
 
 async def _capture_qr(page: Any) -> tuple[bytes, str]:
-    """截二维码，返回 `(png_bytes, 提示语)`。
+    """截二维码，返回 `(png_bytes, 提示语)`；**等不到二维码元素就报错**。
 
-    优先截二维码元素本身；找不到就退回整页截图——**并在提示里说清是整页**，
-    否则界面上一张缩小版的登录页会被当成二维码。
+    为什么不再退回整页截图：那会把一张缩小版的登录页推给律师，他对着那张图扫码，
+    永远扫不上，而界面看起来「一切正常」。宁可直接失败并说清原因。
     """
-    # 同意之后页面要跳一次（qrcode-login.html），canvas 不是立刻就有
-    qr = None
-    for _ in range(20):
-        qr = await _first_visible(page, _QR_SELECTORS)
-        if qr is not None:
-            break
-        await asyncio.sleep(0.5)
-    if qr is not None:
-        box = await qr.bounding_box()
-        if box and box["width"] >= 100 and box["height"] >= 100:
-            return await qr.screenshot(type="png"), "请用企业微信扫码登录"
-    shot = await page.screenshot(type="png")
-    logger.warning("SSO 登录: 没找到二维码元素，已截整页（url=%s）", page.url)
-    return shot, "没定位到二维码元素，下面是登录页截图（二维码应在其中）"
+    qr = await _wait_first(page, _QR_SELECTORS, 20_000)
+    if qr is None:
+        raise RuntimeError(f"页面没有出现二维码（当前地址 {page.url}）")
+    box = await qr.bounding_box()
+    if box and box["width"] >= 100 and box["height"] >= 100:
+        return await qr.screenshot(type="png"), "请用企业微信扫码登录"
+    return await qr.screenshot(type="png"), "请用企业微信扫码登录"
 
 
 async def _wait_scan_refreshing_qr(context: Any, on_qr: Any, refresh_event: Any = None, abort_event: Any = None) -> Any:
