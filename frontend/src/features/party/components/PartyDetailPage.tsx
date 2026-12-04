@@ -12,12 +12,13 @@
 import { useCallback, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Link, Navigate, useNavigate } from 'react-router'
-import { Loader2 } from 'lucide-react'
+import { Loader2, ScanLine } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { partyList } from '@/app/paths'
 import { EmptyBlock, ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
+import { OaLoginDialog } from '@/components/shared/OaLoginDialog'
 import { DetailDrawer } from '@/components/shared/DetailDrawer'
 import { StatusBadge } from '@/components/shared/StatusBadge'
 import { SMALL_OUTLINE_BTN } from '@/components/shared/button-styles'
@@ -36,6 +37,7 @@ export function PartyDetailPage() {
   const { id, valid, party, relations, isLoading, error, refetch, update, remove } = usePartyDetail()
   const [editing, setEditing] = useState(false)
   const [conflictOpen, setConflictOpen] = useState(false)
+  const [oaLoginOpen, setOaLoginOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const { loading: conflictLoading, result: conflictResult, check: checkConflict } = usePartyConflict()
   const navigate = useNavigate()
@@ -150,9 +152,21 @@ export function PartyDetailPage() {
           </HeaderAction>
         }>
         {conflictLoading ? <LoadingBlock text="正在查 OA 历史项目…" />
-          : conflictResult ? <ConflictResultView result={conflictResult} />
+          : conflictResult ? (
+            <ConflictResultView result={conflictResult} onLoginOa={() => setOaLoginOpen(true)} />
+          )
             : <EmptyBlock>还没有利冲检查结果</EmptyBlock>}
       </DetailDrawer>
+
+      {/* 登录成功就自动重查刚失败的那次：不让律师「登完还得自己找回来再点一次」 */}
+      <OaLoginDialog
+        open={oaLoginOpen}
+        onClose={() => setOaLoginOpen(false)}
+        onSuccess={() => {
+          setOaLoginOpen(false)
+          runConflict()
+        }}
+      />
 
       <ConfirmDialog open={deleteOpen} onOpenChange={setDeleteOpen} title="删除当事人"
         description={`删除「${party.name}」后不可恢复，证件档案也会一并清理。`}
@@ -184,7 +198,7 @@ function blockersTitle(relations: PartyRelations): string {
   return detail ? `不可删除：仍有 ${detail}，请先解除关联` : '不可删除：仍有业务关联未清理'
 }
 
-function ConflictResultView({ result }: { result: PartyConflictResult }) {
+function ConflictResultView({ result, onLoginOa }: { result: PartyConflictResult; onLoginOa: () => void }) {
   const view = CONFLICT_VERDICT[result.verdict]
   const countText = result.total > 0 ? `命中 ${result.total} 条`
     : result.verdict === 'unknown' ? '本次没有结论' : '没有命中记录'
@@ -204,9 +218,19 @@ function ConflictResultView({ result }: { result: PartyConflictResult }) {
       ) : null}
 
       {result.degraded_reason ? (
-        <p className="rounded-[8px] border border-status-yellow/40 bg-status-yellow-bg px-3 py-2 text-[12px] leading-relaxed text-secondary-foreground">
-          {result.degraded_reason}
-        </p>
+        <div className="rounded-[8px] border border-status-yellow/40 bg-status-yellow-bg px-3 py-2 text-[12px] leading-relaxed text-secondary-foreground">
+          <p>{result.degraded_reason}</p>
+          {result.needs_oa_login ? (
+            <button
+              type="button"
+              onClick={onLoginOa}
+              className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-[7px] bg-foreground px-3 text-[12px] font-semibold text-background transition-opacity hover:opacity-85"
+            >
+              <ScanLine className="size-3.5" aria-hidden />
+              扫码登录 OA
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {result.hits.length > 0 ? (

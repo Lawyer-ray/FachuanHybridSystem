@@ -43,6 +43,12 @@ export interface PartyConflictResult {
   hits: ConflictHit[]
   /** 非 null = 这次是降级结论（超时 / OA 未登录 / 后端报错），原因原样透出 */
   degraded_reason: string | null
+  /**
+   * 失败原因是「OA 登录态失效」：界面别只给一句说明，要给可执行动作
+   * （拉起扫码登录 → 登完自动重查）。律师看到「请重新扫码登录」却找不到扫码入口，
+   * 等于把结论变成了死胡同。
+   */
+  needs_oa_login: boolean
 }
 
 interface VerdictView {
@@ -103,13 +109,19 @@ export function usePartyConflict() {
       setResult(next)
     } catch (e) {
       const reason = errMessage(e, '利冲预查请求失败', '利冲预查请求超时')
+      // 登录态失效是**可修复**的失败，和超时/500 不是一类：这一档要给扫码入口，
+      // 且不把后端错误码原样丢给律师看（JTN_OA_COOKIE_MISSING 对他没有意义）
+      const needsOaLogin = /JTN_OA_COOKIE_MISSING|OA 登录态/.test(reason)
       setResult({
         verdict: 'unknown',
         advice: CONFLICT_VERDICT.unknown.advice,
         total: 0,
         hits: [],
         // 前缀「没查成」不能省：没有它，界面会把这行当成「查过了、没有」的说明
-        degraded_reason: `没查成：${reason}`,
+        degraded_reason: needsOaLogin
+          ? 'OA 登录态已失效，这次没查成。扫码登录后会自动重查。'
+          : `没查成：${reason}`,
+        needs_oa_login: needsOaLogin,
       })
     } finally {
       setLoading(false)
