@@ -12351,6 +12351,16 @@
               "type": "boolean"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "restart",
+            "schema": {
+              "default": false,
+              "title": "Restart",
+              "type": "boolean"
+            },
+            "required": false
           }
         ],
         "responses": {

@@ -37,12 +37,17 @@ const contractsApi = createApiClient({ prefix: '/api/v1/contracts' })
 /**
  * 拉起（或复用）一次扫码登录。
  *
- * `refresh=true`：二维码过期时换一张——后端不重启浏览器，只让等待中的会话
- * 立刻重截一张推上来（重启要重走同意/一键登录，慢且容易失败）。
+ * - `refresh`：二维码看不清时重截一张（后端不重启浏览器）；
+ * - `restart`：**放弃当前会话重来**。卡在「一直在转圈、二维码没出来」时用它。
  */
-export function startOaLogin(refresh = false): Promise<OaLoginStatus> {
+export function startOaLogin(
+  opts: { refresh?: boolean; restart?: boolean } = {},
+): Promise<OaLoginStatus> {
+  const searchParams: Record<string, string> = {}
+  if (opts.refresh) searchParams.refresh = 'true'
+  if (opts.restart) searchParams.restart = 'true'
   return contractsApi
-    .post('conflicts/oa-login', refresh ? { searchParams: { refresh: 'true' } } : undefined)
+    .post('conflicts/oa-login', Object.keys(searchParams).length ? { searchParams } : undefined)
     .json<OaLoginStatus>()
 }
 

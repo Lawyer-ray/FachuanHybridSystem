@@ -11,6 +11,7 @@ from django.core.paginator import Paginator
 from apps.core.exceptions import NotFoundError
 from apps.doc_convert.constants import MBID_DEFINITIONS
 from apps.doc_convert.models import DocConvertRecord
+from apps.doc_convert.services.naming import elemental_output_filename
 
 logger = logging.getLogger("apps.doc_convert")
 
@@ -45,9 +46,10 @@ class DocConvertRecordService:
             created_by=created_by,
         )
         # FileField.save 走 django storage（与 Media 规范的 default_storage 写入等价），
-        # 物理文件名由 DatedUUIDPath 生成 UUID 防冲突
-        stem = original_name.rsplit(".", 1)[0] if "." in original_name else original_name
-        record.output_file.save(f"{stem}-要素式.docx", ContentFile(content), save=True)
+        # 物理文件名由 DatedUUIDPath 生成 UUID 防冲突。这里的名字只用于「历史重下」时
+        # 还原律师看到的文件名，与 /convert 的 Content-Disposition 同一个函数算出来：
+        # 序号-要素式文书名（案名）V1_日期.docx（见 services/naming.py）
+        record.output_file.save(elemental_output_filename(original_name=original_name), ContentFile(content), save=True)
         logger.info("要素式转换成功落库: record_id=%s, file=%s", record.id, original_name)
         return record
 

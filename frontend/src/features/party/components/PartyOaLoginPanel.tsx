@@ -26,6 +26,9 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
   const [status, setStatus] = useState<OaLoginStatus | null>(null)
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
+  const [restarting, setRestarting] = useState(false)
+  // 连续 15 秒没拿到二维码 = 这次会话卡住了，给一个「重新打开登录」的出口
+  const [stuck, setStuck] = useState(false)
   const successRef = useRef(onSuccess)
   useEffect(() => {
     successRef.current = onSuccess
@@ -67,16 +70,38 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
 
   const state = status?.state ?? 'running'
   const qr = qrDataUrl(status)
+
+  useEffect(() => {
+    if (qr || state !== 'running') {
+      setStuck(false)
+      return
+    }
+    // 实测真实链路要 ~20 秒（起浏览器 + 点同意 + 等 canvas），给到 45 秒再提示重来
+    const timer = window.setTimeout(() => setStuck(true), 45_000)
+    return () => window.clearTimeout(timer)
+  }, [qr, state])
   const message = error || status?.message || '正在打开登录页…'
 
   const refreshQr = async () => {
     setRefreshing(true)
     try {
-      setStatus(await startOaLogin(true))
+      setStatus(await startOaLogin({ refresh: true }))
     } catch {
       setError('刷新二维码失败，请重新打开登录')
     } finally {
       setRefreshing(false)
+    }
+  }
+
+  const restart = async () => {
+    setRestarting(true)
+    try {
+      setStatus(await startOaLogin({ restart: true }))
+      setStuck(false)
+    } catch {
+      setError('重新打开登录失败，请稍后重试')
+    } finally {
+      setRestarting(false)
     }
   }
 
@@ -105,7 +130,7 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
 
         <div className="min-w-0 flex-1">
           <p className="text-[12.5px] leading-[1.7] text-secondary-foreground">
-            用<b>企业微信</b>扫左边的码。二维码 45 秒自动换一张，也可以手动刷新。
+            用<b>企业微信</b>扫左边的码。二维码不会自己失效；看不清就点「刷新二维码」。
           </p>
           <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
             <Loader2 className={cn('size-3', state === 'running' && 'animate-spin')} aria-hidden />
@@ -123,6 +148,17 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
               <RefreshCw className={cn('size-3', refreshing && 'animate-spin')} aria-hidden />
               刷新二维码
             </button>
+            {stuck ? (
+              <button
+                type="button"
+                onClick={() => void restart()}
+                disabled={restarting}
+                className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+              >
+                <RefreshCw className={cn('size-3', restarting && 'animate-spin')} aria-hidden />
+                重新打开登录
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

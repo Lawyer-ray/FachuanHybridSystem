@@ -61,7 +61,7 @@ class OaLoginStatus:
     qr_png: str | None = None
 
 
-def start_oa_login_for_lawyer(lawyer_id: int, refresh: bool = False) -> dict[str, Any]:
+def start_oa_login_for_lawyer(lawyer_id: int, refresh: bool = False, restart: bool = False) -> dict[str, Any]:
     """取该律师登记的 OA 账号，拉起一次扫码登录（服务层持有 ORM，API 层不碰 Model）。
 
     Raises:
@@ -97,6 +97,8 @@ class OaLoginManager:
         self._thread: threading.Thread | None = None
         #: 界面点「刷新二维码」时置位：登录线程在等扫码的循环里看到就重截一张
         self._refresh = threading.Event()
+        #: 界面点「重新登录」时置位：等扫码的循环看到就放弃本次会话（可能已卡死）
+        self._abort = threading.Event()
 
     @classmethod
     def instance(cls) -> OaLoginManager:
@@ -110,18 +112,30 @@ class OaLoginManager:
         with self._lock:
             return asdict(self._status)
 
-    def start(self, *, account: str, password: str, refresh: bool = False) -> dict[str, Any]:
+    def start(
+        self,
+        *,
+        account: str,
+        password: str,
+        refresh: bool = False,
+        restart: bool = False,
+    ) -> dict[str, Any]:
         """拉起一次扫码登录；已在跑就直接返回当前状态（不开第二个窗口）。
 
-        `refresh=True` 表示「二维码过期了，换一张」：不重启浏览器，只让等待扫码的
-        循环立刻重截一张推上来——重启的代价是重新走一遍同意/一键登录，慢且不稳。
+        - `refresh=True`：二维码看不清/想换一张时重截一次，**不重启浏览器**；
+        - `restart=True`：**放弃当前会话**并重新开始。用于「卡住了、一直是转圈、
+          二维码压根没出来」——先让等待中的循环退出，再起新会话，否则界面会一直
+          收到那个卡死会话的旧状态。
         """
+        if restart:
+            self._abort_current()
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 if refresh:
                     self._refresh.set()
                 return asdict(self._status)
             self._refresh.clear()
+            self._abort.clear()
             self._status = OaLoginStatus(
                 state="running",
                 message=f"已弹出 OA 登录窗口，请用企业微信扫码（最多 {_WAIT_HINT_SECONDS} 秒）",
@@ -139,6 +153,15 @@ class OaLoginManager:
     # ------------------------------------------------------------------
     # 内部
     # ------------------------------------------------------------------
+
+    def _abort_current(self) -> None:
+        """让正在跑的会话退出（幂等）。等不到就放弃等待，不阻塞界面请求。"""
+        thread = self._thread
+        if thread is None or not thread.is_alive():
+            return
+        self._abort.set()
+        thread.join(timeout=3)
+        logger.info("OA 扫码登录: 已中止上一次会话，准备重新开始")
 
     def _set(self, state: OaLoginState, message: str, qr_png: str | None = None) -> None:
         with self._lock:
