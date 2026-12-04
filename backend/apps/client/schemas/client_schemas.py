@@ -39,12 +39,11 @@ class ClientListItemOut(Schema):
     contract_count: int
     identity_doc_status: Literal["complete", "expiring", "none"]
     duplicate_group: str | None = None
-    archived_at: datetime | None = None
     updated_at: datetime
 
 
 class ClientFacetsOut(Schema):
-    """当事人库筛选 chips 计数（与合同列表同口径：全库口径，只受 include_archived 影响）"""
+    """当事人库筛选 chips 计数（与合同列表同口径：全库口径）"""
 
     total: int
     ours: int
@@ -118,7 +117,6 @@ class ClientOut(ModelSchema, SchemaMixin):
             "id_number",
             "legal_representative",
             "legal_representative_id_number",
-            "archived_at",
             "created_at",
             "updated_at",
         ]

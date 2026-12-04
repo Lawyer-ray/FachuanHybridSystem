@@ -1,6 +1,6 @@
 import { ChevronRight, Users } from 'lucide-react'
 
-import { partyList, projectDetail } from '@/app/paths'
+import { clientList, projectDetail } from '@/app/paths'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 
@@ -92,7 +92,7 @@ export function WorkbenchPage() {
               两个都是「不属于项目列表本身、但要顺手能到」的工具入口。
               不新起一行、不进导航栏（导航只放首页/预处理/项目三条主线）。 */}
           <Button asChild variant="ghost" size="sm" className="text-muted-foreground">
-            <Link to={partyList()}>
+            <Link to={clientList()}>
               <Users aria-hidden />
               <span className="hidden sm:inline">当事人库</span>
             </Link>

@@ -60,8 +60,7 @@ export function PartyListPage() {
     filter.side === EMPTY_FILTER.side &&
     filter.clientType === EMPTY_FILTER.clientType &&
     !filter.hasCases &&
-    !filter.onlyDuplicates &&
-    !filter.includeArchived
+    !filter.onlyDuplicates
   const emptyIsNoData = (facets?.total ?? 0) === 0 || (noFiltersActive && total === 0)
 
   const gotoPage = (page: number) => {

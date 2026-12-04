@@ -51,7 +51,7 @@ export const BankLitigationPageLazy = lazy(() =>
   import('@/features/bank-litigation').then((m) => ({ default: m.BankLitigationPage })),
 )
 
-// 当事人库（/parties）与当事人 360（/parties/:id）：**同一次** import('@/features/party')，
+// 当事人库（/clients）与当事人 360（/clients/:id）：**同一次** import('@/features/party')，
 // 两页共用同一份 api/domain，且从列表点进详情是最高频路径——拆两个 chunk 等于
 // 让每次点进当事人详情都多下一次请求。加载器与悬停预取共用它，浏览器模块缓存保证只下载一次。
 const preloadPartyPages = () => import('@/features/party')
@@ -75,7 +75,7 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   // 当事人库**不在导航栏**（入口＝⌘K 检索命中 + 业务页 PartyLink + 直接 URL），
   // 所以这张表里没有它的悬停预取来源，实际收益是下面 preloadAllRoutes 的登录后
   // 空闲预载：它是检索与业务页链接的高频落点，冷启动点开会有肉眼可见的等待。
-  [ROUTES.parties]: preloadPartyPages,
+  [ROUTES.clients]: preloadPartyPages,
 }
 
 // 其余页面沿用各 feature 的 lazy 出口（chunk 加载器与预取共用同一个 import()）。

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 当事人库列表页（/parties）渲染单测。
+ * 当事人库列表页（/clients）渲染单测。
  *
  * mock 边界：`../api`（只留 listParties）与同域的 `PartyCreateDialog`（另一个
  * lane 在建档弹窗，本页只负责把它挂上去）。
@@ -42,7 +42,6 @@ function makeParty(id: number, over: Partial<PartyListItem> = {}): PartyListItem
     contract_count: 1,
     identity_doc_status: 'complete',
     duplicate_group: null,
-    archived_at: null,
     updated_at: '2026-09-01T09:00:00',
     ...over,
   }
@@ -73,7 +72,7 @@ function LocationProbe() {
   return <span data-testid="search">{location.search}</span>
 }
 
-function renderListPage(entry = '/parties') {
+function renderListPage(entry = '/clients') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   return render(
     <QueryClientProvider client={client}>

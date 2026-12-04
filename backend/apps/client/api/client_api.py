@@ -168,15 +168,13 @@ async def list_clients_paged(  # pragma: no cover
     client_type: Literal["natural", "legal", "non_legal_org"] | None = None,
     has_cases: bool = False,
     duplicates: bool = False,
-    include_archived: bool = False,
     page: int = 1,
     page_size: int = 20,
 ) -> Any:
     """当事人库列表（服务端分页 + 全库 facets）。
 
     - side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，
-      是库内总数（仅受 include_archived 影响）。
-    - include_archived 默认 false：归档件不出现在默认检索，显式传 true 才回。
+      是库内总数。
     """
     facade = _get_query_facade()
     user = getattr(request, "auth", None) or extract_request_context(request).user
@@ -189,7 +187,6 @@ async def list_clients_paged(  # pragma: no cover
             client_type=client_type,
             has_cases=has_cases,
             duplicates=duplicates,
-            include_archived=include_archived,
             page=page,
             page_size=page_size,
             user=user,
@@ -339,25 +336,3 @@ async def get_client_history(  # pragma: no cover
         )
 
     return await _fetch()
-
-
-@router.post("/clients/{client_id}/archive")
-async def archive_client(request: Any, client_id: int) -> dict[str, bool]:  # pragma: no cover
-    """归档（软下架）：归档后不参与默认检索；已归档再归档幂等。
-
-    回 {"ok": true} 而非 204：前端契约用 ``.json<void>()`` 读回执，204 空 body
-    会在 JSON 解析处抛（同 apps/agent/api/bot_api.py 的既有约定）。
-    """
-    service = _get_mutation_service()
-    user = getattr(request, "auth", None) or extract_request_context(request).user
-    await sync_to_async(service.archive_client)(client_id=client_id, user=user)
-    return {"ok": True}
-
-
-@router.delete("/clients/{client_id}/archive")
-async def unarchive_client(request: Any, client_id: int) -> dict[str, bool]:  # pragma: no cover
-    """取消归档（恢复检索）；回执形状同 archive。"""
-    service = _get_mutation_service()
-    user = getattr(request, "auth", None) or extract_request_context(request).user
-    await sync_to_async(service.unarchive_client)(client_id=client_id, user=user)
-    return {"ok": True}

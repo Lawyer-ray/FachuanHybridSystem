@@ -2,8 +2,8 @@
 
 钉四件事：
 1. 信封形状 = ``{items,total,page,page_size,facets}``（与合同列表同口径）；
-2. filters（keyword/side/client_type/has_cases/duplicates/include_archived）真的生效；
-3. facets 是全库口径、只受 include_archived 影响；
+2. filters（keyword/side/client_type/has_cases/duplicates）真的生效；
+3. facets 是全库口径；
 4. 列表 SQL 条数不随行数增长——case_count / contract_count /
    identity_doc_status / duplicate_group 必须走 annotate/子查询，不能逐行回查。
 """
@@ -35,7 +35,6 @@ ITEM_KEYS = {
     "contract_count",
     "identity_doc_status",
     "duplicate_group",
-    "archived_at",
     "updated_at",
 }
 
@@ -187,26 +186,6 @@ def test_identity_doc_status_threshold(authenticated_client):
     assert statuses[complete.pk] == "complete"
     assert statuses[expiring.pk] == "expiring"
     assert statuses[expired.pk] == "expiring"
-
-
-# ──────────── 归档过滤 ────────────
-
-
-@pytest.mark.django_db
-def test_archived_clients_hidden_by_default(authenticated_client):
-    active = ClientFactory(name="在用当事人", client_type=Client.NATURAL)
-    archived = ClientFactory(name="已归档当事人", client_type=Client.NATURAL)
-    Client.objects.filter(pk=archived.pk).update(archived_at=timezone.now())
-
-    visible = _get(authenticated_client)
-    assert {item["id"] for item in visible["items"]} == {active.pk}
-    assert visible["facets"]["total"] == 1
-
-    with_archived = _get(authenticated_client, include_archived=True)
-    assert {item["id"] for item in with_archived["items"]} == {active.pk, archived.pk}
-    archived_item = next(item for item in with_archived["items"] if item["id"] == archived.pk)
-    assert archived_item["archived_at"] is not None
-    assert with_archived["facets"]["total"] == 2
 
 
 # ──────────── 无 N+1 ────────────

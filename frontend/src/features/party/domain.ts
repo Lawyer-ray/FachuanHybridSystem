@@ -46,7 +46,6 @@ export const EMPTY_FILTER: PartyListFilter = {
   clientType: 'all',
   hasCases: false,
   onlyDuplicates: false,
-  includeArchived: false,
   page: 1,
 }
 
@@ -62,7 +61,6 @@ export function filterFromSearch(params: URLSearchParams): PartyListFilter {
       type === 'natural' || type === 'legal' || type === 'non_legal_org' ? type : 'all',
     hasCases: params.get('has') === 'cases',
     onlyDuplicates: params.get('dup') === '1',
-    includeArchived: params.get('archived') === '1',
     page: Number.isFinite(page) && page > 0 ? Math.floor(page) : 1,
   }
 }
@@ -75,7 +73,6 @@ export function searchFromFilter(filter: PartyListFilter): URLSearchParams {
   if (filter.clientType !== 'all') p.set('client_type', filter.clientType)
   if (filter.hasCases) p.set('has', 'cases')
   if (filter.onlyDuplicates) p.set('dup', '1')
-  if (filter.includeArchived) p.set('archived', '1')
   if (filter.page > 1) p.set('page', String(filter.page))
   return p
 }
@@ -90,7 +87,6 @@ export const FIELD_LABEL: Record<string, string> = {
   legal_representative: '法定代表人',
   legal_representative_id_number: '法定代表人证件号',
   is_our_client: '阵营',
-  archived_at: '停用状态',
 }
 
 /**

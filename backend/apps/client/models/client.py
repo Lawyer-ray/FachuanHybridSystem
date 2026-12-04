@@ -52,7 +52,6 @@ class Client(models.Model):
     )
     is_our_client = models.BooleanField(default=False, verbose_name="是否为我方当事人")
     # 归档（软下架）：非空即已归档。列表默认过滤，删除守卫/关联口径不受影响。
-    archived_at = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="归档时间")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
