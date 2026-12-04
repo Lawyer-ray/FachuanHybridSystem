@@ -591,20 +591,26 @@ class Command(BaseCommand):
             "page_count": pdf_pages,
             "local_path": local_rel,
         }
-        message, created = InboxMessage.objects.get_or_create(
-            source=source,
-            message_id=INBOX_MESSAGE_ID,
-            defaults={
-                "subject": INBOX_SUBJECT,
-                "sender": INBOX_SENDER,
-                "received_at": timezone.make_aware(INBOX_RECEIVED_AT),
-                "body_text": "李经理：合同原件、送货单、对账单和发票都在附件里，共 45 页，麻烦查收。",
-                "has_attachments": True,
-                "attachments_meta": [att_meta],
-                "uploaded_by": lawyer,
-            },
-        )
-        if not created:
+        # 幂等键只认 `message_id`，**不含 source**。为什么：`seed_demo_match_inbox` 的
+        # `_rehome_pack_to_mailbox` 会把这一包「搬家」到邮箱源（讲稿里第一幕是从邮箱来的），
+        # 之后若还按 (source, message_id) 找就找不到 → 又建一包，收件箱里就出现**两封**同名
+        # 同页数的 45 页包，而且重复包带着自己那份草稿，↺ 只修得了其中一封（2026-12-04 实测
+        # 踩过：一封 33 段、一封 18 段，靠 `-received_at` 的并列排序决定谁是主角）。
+        message = InboxMessage.objects.filter(message_id=INBOX_MESSAGE_ID).first()
+        created = message is None
+        if message is None:
+            message = InboxMessage.objects.create(
+                source=source,
+                message_id=INBOX_MESSAGE_ID,
+                subject=INBOX_SUBJECT,
+                sender=INBOX_SENDER,
+                received_at=timezone.make_aware(INBOX_RECEIVED_AT),
+                body_text="李经理：合同原件、送货单、对账单和发票都在附件里，共 45 页，麻烦查收。",
+                has_attachments=True,
+                attachments_meta=[att_meta],
+                uploaded_by=lawyer,
+            )
+        else:
             existing_meta = message.attachments_meta or []
             if not existing_meta or not existing_meta[0].get("local_path"):
                 message.attachments_meta = [att_meta]
