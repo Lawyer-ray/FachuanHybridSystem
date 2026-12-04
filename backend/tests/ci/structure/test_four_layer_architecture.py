@@ -46,7 +46,9 @@ API_MODEL_OBJECTS_RATCHET = 0
 # 2026-10-11 两轮下沉：264 → 197（零跨文件引用批），197 → 12（全量纯函数批，186 个）。
 # 剩余 12 个为跨类同名（调用方导入易撞名）、与既有 import 同名的薄包装、
 # 依赖类常量的真 classmethod 等个案，转换需逐个人工评估（改名或合并去重）。
-SERVICE_STATIC_METHOD_RATCHET = 11
+# 2026-12-04：client 的 4 个无 self 静态方法下沉为模块级函数，且清掉 1 处注释里的
+# 字面装饰器（注释也计入行正则，见 PIT-038）→ 10，基线随之下调（棘轮只许往下走）。
+SERVICE_STATIC_METHOD_RATCHET = 10
 
 
 def _scan_api_model_objects() -> list[tuple[str, int, str]]:

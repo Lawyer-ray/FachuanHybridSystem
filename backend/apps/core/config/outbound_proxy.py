@@ -52,7 +52,7 @@ MODE_OFF = "off"
 MODE_ON = "on"
 
 # 只有这些主机允许「没人监听就摘掉」：非回环代理一律保留，绝不静默丢弃企业 LAN 代理
-LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})  # nosec B104 - 主机白名单，不是 bind 地址
 
 # 探测预算：settings 导入期同步阻塞，0.2s 足以判定本机端口有无监听
 DEFAULT_PROBE_TIMEOUT_S = 0.2

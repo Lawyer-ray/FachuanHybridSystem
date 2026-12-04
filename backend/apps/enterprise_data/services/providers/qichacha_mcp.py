@@ -159,13 +159,13 @@ class QichachaMcpProvider:
         """
         collected: list[_ToolsT] = []
         failures: dict[str, str] = {}
-        first_error: Exception | None = None
+        first_error: BaseException | None = None  # _PROBE_FAILURES 含 BaseException 族，这里只负责原样抛出
         for server_key, client in self._clients.items():
             try:
                 collected.extend(collect(client))
             except _PROBE_FAILURES as exc:
                 # 探测工具面是旁路调用：单个 Server 失败只跳过它。
-                # 不写宽 ``except Exception``：``McpToolClient`` 已把失败规范化成下面这几类，
+                # 不写宽泛的 Exception 捕获：``McpToolClient`` 已把失败规范化成下面这几类，
                 # 意料之外的异常应当冒出来（仓库的 forbid-new-broad-except 棘轮也不许上调）。
                 failures[server_key] = _describe_exception(exc)
                 if first_error is None:

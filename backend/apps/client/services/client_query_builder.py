@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from django.db.models import Case, CharField, Count, Exists, F, OuterRef, Q, QuerySet, Value, When
 from django.db.models.functions import Lower, Trim
@@ -10,6 +10,20 @@ from django.db.models.functions import Lower, Trim
 from apps.client.models import Client, ClientIdentityDoc
 
 from .identity_expiry_service import expiring_cutoff, witness_today
+
+# 当事人库列表的排序档位，与 API 层 `sort` 参数（client_api.list_clients_paged 的 Literal）一一对应；
+# 新增档位时两处同步。每个档位都追加 id 作 tiebreaker：updated_at / name / case_count 都可能同值，
+# 同值行没有稳定顺序时翻页会重复或漏行。
+PartyListSort = Literal["updated_desc", "updated_asc", "case_desc", "name_asc"]
+
+PARTY_LIST_ORDERINGS: dict[str, tuple[str, ...]] = {
+    "updated_desc": ("-updated_at", "-id"),
+    "updated_asc": ("updated_at", "id"),
+    "case_desc": ("-case_count", "-id"),
+    "name_asc": ("name", "id"),
+}
+
+PARTY_LIST_DEFAULT_SORT: PartyListSort = "updated_desc"
 
 
 class ClientQueryBuilder:
@@ -89,6 +103,22 @@ class ClientQueryBuilder:
             )
         )
 
+    def apply_party_list_order(
+        self, queryset: QuerySet[Client, Client], *, sort: PartyListSort | None = None
+    ) -> QuerySet[Client, Client]:
+        """按白名单 ``sort`` 排序；**必须在 ``annotate_party_fields`` 之后调用**（case_desc 排的是它注解出的
+        ``case_count``）。
+
+        - ``case_desc`` 排 ``case_count`` = ``Count("case_parties")``，即**关联案件总数（含已结案）**。
+          现有注解区分不出「在办」；要按在办排需另加
+          ``active_case_count=Count(..., filter=Q(case_parties__case__status=ACTIVE))``，本期不做——
+          列表那一列显示的就是这个总数，排序键与用户看到的数字保持一致。
+        - ``None`` / 未知值回落 ``updated_desc``（``-updated_at, -id``）。API 层已用 ``Literal`` 卡白名单，
+          这里再兜一层是为了服务层被直调时不会把任意字符串送进 ``order_by``（未知字段抛 FieldError 而非 422）。
+        """
+        key = sort if sort is not None else PARTY_LIST_DEFAULT_SORT
+        return queryset.order_by(*PARTY_LIST_ORDERINGS.get(key, PARTY_LIST_ORDERINGS[PARTY_LIST_DEFAULT_SORT]))
+
     def apply_party_filters(
         self,
         queryset: QuerySet[Client, Client],
@@ -111,19 +141,10 @@ class ClientQueryBuilder:
         if client_type:
             queryset = queryset.filter(client_type=client_type)
         if has_cases:
-            queryset = self._filter_annotation(queryset, case_count__gt=0)
+            queryset = _filter_annotation(queryset, case_count__gt=0)
         if duplicates:
-            queryset = self._filter_annotation(queryset, duplicate_group__isnull=False)
+            queryset = _filter_annotation(queryset, duplicate_group__isnull=False)
         return queryset
-
-    @staticmethod
-    def _filter_annotation(queryset: QuerySet[Client, Client], **lookup: Any) -> QuerySet[Client, Client]:
-        """按 ``annotate`` 出的派生列过滤。
-
-        派生列不在 ``Client._meta.fields`` 里，django-stubs 的 filter() 关键字校验
-        认不出 case_count / duplicate_group；集中到这一处用 **lookup 传参。
-        """
-        return queryset.filter(**lookup)
 
     def build_party_base_queryset(
         self,
@@ -215,3 +236,12 @@ class ClientQueryBuilder:
         """360 详情：同一套标注 + 证件预取（详情只读一条，不属于列表 N+1 范围）。"""
         queryset = self.annotate_party_fields(Client.objects.all())
         return queryset.prefetch_related("identity_docs")
+
+
+def _filter_annotation(queryset: QuerySet[Client, Client], **lookup: Any) -> QuerySet[Client, Client]:
+    """按 ``annotate`` 出的派生列过滤。
+
+    派生列不在 ``Client._meta.fields`` 里，django-stubs 的 filter() 关键字校验
+    认不出 case_count / duplicate_group；集中到这一处用 **lookup 传参。
+    """
+    return queryset.filter(**lookup)

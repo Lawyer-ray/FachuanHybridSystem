@@ -114,3 +114,5 @@ def test_no_relations_is_deletable(authenticated_client):
 def test_relations_missing_client_404(authenticated_client):
     resp = authenticated_client.get(_url(999999))
     assert resp.status_code == 404
+    # 不存在的客户不许漏出任何关系载荷（只看状态码验不出「空数组冒充 404」）
+    assert "contracts" not in resp.json()

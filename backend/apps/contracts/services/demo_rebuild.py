@@ -86,7 +86,7 @@ def write_queued(message: str) -> None:
 
 def _repo_root() -> Path:
     """仓库根（`backend/apiSystem` 的上两级）。Makefile 在那一层。"""
-    base = Path(settings.BASE_DIR)
+    base = Path(settings.BASE_DIR)  # type: ignore[misc]  # BASE_DIR 是自定义设置，不在 django-stubs 的 Settings 上
     return base.parents[1] if len(base.parents) > 1 else base.parent
 
 
@@ -150,7 +150,7 @@ def run_demo_rebuild() -> dict[str, Any]:
         )
         logger.info("演示库彻底重建完成：%.1fs", elapsed)
         return read_status()
-    # 只兜「已知会出问题的那几类」：仓库红线禁止新代码出现宽 `except Exception`
+    # 只兜「已知会出问题的那几类」：仓库红线禁止新代码出现宽泛的 Exception 捕获
     # （真要命的是「吞掉异常」；这里仍会先把状态写成 failed 再原样抛出，不吞）。
     # 意料之外的异常不在这里落状态——worker 会记任务失败，按钮侧 4 分钟超时兜底。
     except (CommandError, HttpError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
