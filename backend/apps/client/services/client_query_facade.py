@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING, Any
 from django.db.models import QuerySet
 
 from .client_access_policy import ClientAccessPolicy
+from .client_history_service import ClientHistoryService
 from .client_query_service import ClientQueryService
+from .client_relation_service import ClientRelationService
 
 if TYPE_CHECKING:
     from django.contrib.auth.models import AbstractBaseUser as User
@@ -22,10 +24,14 @@ class ClientQueryFacade:
         query_service: ClientQueryService | None = None,
         access_policy: ClientAccessPolicy | None = None,
         related_items_port: RelatedItemsPort | None = None,
+        relation_service: ClientRelationService | None = None,
+        history_service: ClientHistoryService | None = None,
     ) -> None:
         self._query_service = query_service
         self._access_policy = access_policy
         self._related_items_port = related_items_port
+        self._relation_service = relation_service
+        self._history_service = history_service
 
     @property
     def query_service(self) -> ClientQueryService:
@@ -38,6 +44,18 @@ class ClientQueryFacade:
         if self._access_policy is None:
             self._access_policy = ClientAccessPolicy()
         return self._access_policy
+
+    @property
+    def relation_service(self) -> ClientRelationService:
+        if self._relation_service is None:
+            self._relation_service = ClientRelationService()
+        return self._relation_service
+
+    @property
+    def history_service(self) -> ClientHistoryService:
+        if self._history_service is None:
+            self._history_service = ClientHistoryService()
+        return self._history_service
 
     @property
     def related_items_port(self) -> RelatedItemsPort:
@@ -64,10 +82,57 @@ class ClientQueryFacade:
             user=user,
         )
 
+    def list_parties_paged(
+        self,
+        *,
+        keyword: str | None = None,
+        side: str | None = None,
+        client_type: str | None = None,
+        has_cases: bool = False,
+        duplicates: bool = False,
+        include_archived: bool = False,
+        page: int = 1,
+        page_size: int = 20,
+        user: User | None = None,
+    ) -> dict[str, Any]:
+        if user is not None:
+            self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
+        return self.query_service.list_parties_paged(
+            keyword=keyword,
+            side=side,
+            client_type=client_type,
+            has_cases=has_cases,
+            duplicates=duplicates,
+            include_archived=include_archived,
+            page=page,
+            page_size=page_size,
+        )
+
     def get_client(self, *, client_id: int, user: User | None = None) -> Client:
         if user is not None:
             self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
         return self.query_service.get_client(client_id=client_id, user=user)
+
+    def get_client_with_party_fields(self, *, client_id: int, user: User | None = None) -> Client:
+        """360 详情：带计数/证件状态标注的客户（GET/PUT 响应共用同一形状）。"""
+        if user is not None:
+            self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
+        return self.query_service.get_client_with_party_fields(client_id=client_id)
+
+    def get_party_relations(self, *, client_id: int, user: User | None = None) -> dict[str, Any]:
+        """关联影响面：与删除守卫共用 ClientRelationService 的 blocker 口径。"""
+        if user is not None:
+            self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
+        client = self.query_service.get_client(client_id=client_id)
+        return self.relation_service.build(client)
+
+    def get_party_history(
+        self, *, client_id: int, page: int = 1, page_size: int = 20, user: User | None = None
+    ) -> dict[str, Any]:
+        if user is not None:
+            self.access_policy.ensure_has_perm(user, "client.view_client", "无权限查看客户")
+        self.query_service.get_client(client_id=client_id)
+        return self.history_service.list_history(client_id=client_id, page=page, page_size=page_size)
 
     def get_clients_by_ids(self, *, client_ids: list[int], user: User | None = None) -> list[Client]:
         if user is not None:

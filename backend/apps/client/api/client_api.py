@@ -5,21 +5,25 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from asgiref.sync import sync_to_async
 from ninja import File, Router, Status
 from ninja.files import UploadedFile
 
 from apps.client.schemas import (
+    ClientHistoryOut,
     ClientIn,
+    ClientListItemOut,
     ClientOut,
+    ClientPagedOut,
     ClientUpdateIn,
     IdCardValidateIn,
     IdCardValidateOut,
     OACredentialCheckOut,
     ParseTextIn,
     PartyListOut,
+    PartyRelationsOut,
     RelatedItemsOut,
 )
 from apps.client.services.text_parser import parse_client_text as _parse_client
@@ -156,15 +160,60 @@ async def check_oa_credential(request: Any) -> OACredentialCheckOut:  # pragma: 
     return OACredentialCheckOut(has_credential=has_credential)
 
 
+@router.get("/clients/paged", response=ClientPagedOut)
+async def list_clients_paged(  # pragma: no cover
+    request: Any,
+    keyword: str | None = None,
+    side: Literal["ours", "theirs"] | None = None,
+    client_type: Literal["natural", "legal", "non_legal_org"] | None = None,
+    has_cases: bool = False,
+    duplicates: bool = False,
+    include_archived: bool = False,
+    page: int = 1,
+    page_size: int = 20,
+) -> Any:
+    """当事人库列表（服务端分页 + 全库 facets）。
+
+    - side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，
+      是库内总数（仅受 include_archived 影响）。
+    - include_archived 默认 false：归档件不出现在默认检索，显式传 true 才回。
+    """
+    facade = _get_query_facade()
+    user = getattr(request, "auth", None) or extract_request_context(request).user
+
+    @sync_to_async
+    def _fetch() -> dict[str, Any]:
+        data = facade.list_parties_paged(
+            keyword=keyword,
+            side=side,
+            client_type=client_type,
+            has_cases=has_cases,
+            duplicates=duplicates,
+            include_archived=include_archived,
+            page=page,
+            page_size=page_size,
+            user=user,
+        )
+        return {
+            "items": [ClientListItemOut.from_orm(item).model_dump() for item in data["items"]],
+            "total": data["total"],
+            "page": data["page"],
+            "page_size": data["page_size"],
+            "facets": data["facets"],
+        }
+
+    return await _fetch()
+
+
 @router.get("/clients/{client_id}", response=ClientOut)
 async def get_client(request: Any, client_id: int) -> Any:  # pragma: no cover
-    """获取单个客户"""
+    """获取单个客户（当事人 360：含计数/证件状态/归档时间）"""
     facade = _get_query_facade()
     user = getattr(request, "auth", None) or extract_request_context(request).user
 
     @sync_to_async
     def _fetch() -> dict:
-        client = facade.get_client(client_id=client_id, user=user)
+        client = facade.get_client_with_party_fields(client_id=client_id, user=user)
         return ClientOut.from_orm(client).model_dump()
 
     return await _fetch()
@@ -251,3 +300,64 @@ async def get_related_items(request: Any, client_id: int) -> Any:  # pragma: no 
         return facade.get_related_items(client_id=client_id, user=user)
 
     return await _fetch()
+
+
+@router.get("/clients/{client_id}/relations", response=PartyRelationsOut)
+async def get_client_relations(request: Any, client_id: int) -> Any:  # pragma: no cover
+    """关联影响面：案件/合同/补充协议/企查任务/财产线索 + 可删性。
+
+    deletable/blockers 与 DELETE /clients/{id} 的守卫同源（ClientRelationService），
+    不受当前用户的案件/合同访问范围影响——否则会出现「页面说能删、删时被拦」。
+    """
+    facade = _get_query_facade()
+    user = getattr(request, "auth", None) or extract_request_context(request).user
+
+    @sync_to_async
+    def _fetch() -> dict[str, Any]:
+        # facade 工厂返回 Any（延迟 import），出口这里声明真实形状
+        return cast(dict[str, Any], facade.get_party_relations(client_id=client_id, user=user))
+
+    return await _fetch()
+
+
+@router.get("/clients/{client_id}/history", response=ClientHistoryOut)
+async def get_client_history(  # pragma: no cover
+    request: Any,
+    client_id: int,
+    page: int = 1,
+    page_size: int = 20,
+) -> Any:
+    """变更历史（SimpleHistory 字段级 old→new，按明细条数分页）"""
+    facade = _get_query_facade()
+    user = getattr(request, "auth", None) or extract_request_context(request).user
+
+    @sync_to_async
+    def _fetch() -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            facade.get_party_history(client_id=client_id, page=page, page_size=page_size, user=user),
+        )
+
+    return await _fetch()
+
+
+@router.post("/clients/{client_id}/archive")
+async def archive_client(request: Any, client_id: int) -> dict[str, bool]:  # pragma: no cover
+    """归档（软下架）：归档后不参与默认检索；已归档再归档幂等。
+
+    回 {"ok": true} 而非 204：前端契约用 ``.json<void>()`` 读回执，204 空 body
+    会在 JSON 解析处抛（同 apps/agent/api/bot_api.py 的既有约定）。
+    """
+    service = _get_mutation_service()
+    user = getattr(request, "auth", None) or extract_request_context(request).user
+    await sync_to_async(service.archive_client)(client_id=client_id, user=user)
+    return {"ok": True}
+
+
+@router.delete("/clients/{client_id}/archive")
+async def unarchive_client(request: Any, client_id: int) -> dict[str, bool]:  # pragma: no cover
+    """取消归档（恢复检索）；回执形状同 archive。"""
+    service = _get_mutation_service()
+    user = getattr(request, "auth", None) or extract_request_context(request).user
+    await sync_to_async(service.unarchive_client)(client_id=client_id, user=user)
+    return {"ok": True}

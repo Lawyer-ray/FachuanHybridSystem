@@ -1,0 +1,101 @@
+"""当事人关联影响面服务。
+
+``/clients/{id}/relations`` 与删除前的业务关联守卫**共用本服务**：
+``build_blockers`` 是唯一的判定入口，删除守卫只消费它的输出。
+不许可两处各写一份 count 口径——否则「页面说可删、点删除被拦」只是时间问题。
+
+明细行刻意不做权限过滤：本接口回答的是「删掉这条当事人会影响哪些数据」，
+与删除守卫同一口径（守卫本身也不按访问范围裁剪）。业务页检索关联条目走的
+``/related-items`` 才按用户可访问的案件/合同过滤，两者用途不同。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from apps.client.models import Client
+
+#: (kind, label, 反向关系名)。顺序沿用删除守卫的提示顺序，错误文案不因重构而变。
+BLOCKER_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("contract", "合同", "contracts"),
+    ("case", "案件", "case_parties"),
+    ("supplementary", "补充协议", "supplementary_agreements"),
+    ("gsxt", "企查报告任务", "gsxt_report_tasks"),
+    ("clue", "财产线索", "property_clues"),
+)
+
+
+class ClientRelationService:
+    def build_blockers(self, client: Client) -> list[dict[str, Any]]:
+        """五类业务关联的阻断项（数量为 0 的不出现）。删除守卫的唯一判定口径。"""
+        blockers: list[dict[str, Any]] = []
+        for kind, label, relation in BLOCKER_SPECS:
+            count = getattr(client, relation).count()
+            if count:
+                blockers.append({"kind": kind, "label": label, "count": count})
+        return blockers
+
+    def build(self, client: Client) -> dict[str, Any]:
+        """影响面明细 + 可删性。deletable 与 blockers 同源，不会自相矛盾。"""
+        blockers = self.build_blockers(client)
+        return {
+            "cases": self._cases(client),
+            "contracts": self._contracts(client),
+            "supplementary_agreements": self._supplementary_agreements(client),
+            "gsxt_tasks": self._gsxt_tasks(client),
+            "property_clues": self._property_clues(client),
+            "deletable": not blockers,
+            "blockers": blockers,
+        }
+
+    def _cases(self, client: Client) -> list[dict[str, Any]]:
+        parties = client.case_parties.select_related("case").order_by("-case__start_date", "-id")
+        return [
+            {
+                "id": party.case_id,
+                "name": party.case.name,
+                "case_type": party.case.case_type or None,
+                # 与 /related-items 同口径：状态回中文显示值，case_type/legal_status 回代码
+                "status": party.case.get_status_display() if party.case.status else None,
+                "legal_status": party.legal_status or None,
+            }
+            for party in parties
+        ]
+
+    def _contracts(self, client: Client) -> list[dict[str, Any]]:
+        parties = client.contracts.select_related("contract").order_by("-contract__specified_date", "-id")
+        return [
+            {
+                "id": party.contract_id,
+                "name": party.contract.name,
+                "case_type": party.contract.case_type or None,
+                "status": party.contract.get_status_display() if party.contract.status else None,
+                "role": party.role or None,
+            }
+            for party in parties
+        ]
+
+    def _supplementary_agreements(self, client: Client) -> list[dict[str, Any]]:
+        parties = client.supplementary_agreements.select_related("supplementary_agreement").order_by(
+            "-supplementary_agreement__created_at", "-id"
+        )
+        return [
+            {
+                "id": party.supplementary_agreement_id,
+                "name": party.supplementary_agreement.name or "未命名补充协议",
+            }
+            for party in parties
+        ]
+
+    def _gsxt_tasks(self, client: Client) -> list[dict[str, Any]]:
+        return [
+            {"id": task.id, "name": task.company_name}
+            for task in client.gsxt_report_tasks.all().order_by("-created_at", "-id")
+        ]
+
+    def _property_clues(self, client: Client) -> list[dict[str, Any]]:
+        return [
+            {"id": clue.id, "name": (clue.content or "").strip()[:50] or clue.get_clue_type_display()}
+            for clue in client.property_clues.all().order_by("-created_at", "-id")
+        ]

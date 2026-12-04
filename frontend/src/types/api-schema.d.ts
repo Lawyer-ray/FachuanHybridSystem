@@ -887,6 +887,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/client/clients/paged": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Clients Paged
+         * @description 当事人库列表（服务端分页 + 全库 facets）。
+         *
+         *     - side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，
+         *       是库内总数（仅受 include_archived 影响）。
+         *     - include_archived 默认 false：归档件不出现在默认检索，显式传 true 才回。
+         */
+        get: operations["apps_client_api_client_api_list_clients_paged"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/client/clients/{client_id}": {
         parameters: {
             query?: never;
@@ -896,7 +920,7 @@ export interface paths {
         };
         /**
          * Get Client
-         * @description 获取单个客户
+         * @description 获取单个客户（当事人 360：含计数/证件状态/归档时间）
          */
         get: operations["apps_client_api_client_api_get_client"];
         /**
@@ -950,6 +974,76 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/clients/{client_id}/relations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Client Relations
+         * @description 关联影响面：案件/合同/补充协议/企查任务/财产线索 + 可删性。
+         *
+         *     deletable/blockers 与 DELETE /clients/{id} 的守卫同源（ClientRelationService），
+         *     不受当前用户的案件/合同访问范围影响——否则会出现「页面说能删、删时被拦」。
+         */
+        get: operations["apps_client_api_client_api_get_client_relations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/clients/{client_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Client History
+         * @description 变更历史（SimpleHistory 字段级 old→new，按明细条数分页）
+         */
+        get: operations["apps_client_api_client_api_get_client_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/client/clients/{client_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Archive Client
+         * @description 归档（软下架）：归档后不参与默认检索；已归档再归档幂等。
+         *
+         *     回 {"ok": true} 而非 204：前端契约用 ``.json<void>()`` 读回执，204 空 body
+         *     会在 JSON 解析处抛（同 apps/agent/api/bot_api.py 的既有约定）。
+         */
+        post: operations["apps_client_api_client_api_archive_client"];
+        /**
+         * Unarchive Client
+         * @description 取消归档（恢复检索）；回执形状同 archive。
+         */
+        delete: operations["apps_client_api_client_api_unarchive_client"];
         options?: never;
         head?: never;
         patch?: never;
@@ -8881,6 +8975,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/demo/litigation/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Demo Rebuild
+         * @description **彻底重建**演示库（清库 + 终态集 + 复位第 1 幕），交给 worker 跑。
+         *
+         *     与 `make match-demo-rebuild` 是**同一个函数**（`services/demo_rebuild.run_demo_rebuild`），
+         *     不存在"按钮做的事和命令做的事不一样"。
+         *
+         *     为什么异步：重建约 90 秒（含 LibreOffice 生成归档），HTTP 等不起；受理后立刻返回 task_id，
+         *     前端轮询 `GET /rebuild/status`。
+         *
+         *     为什么用 worker 而不是本进程线程：本进程重启/热重载会把重建打断在半路
+         *     （库已清、终态没铺完 = 最难受的中间态）。worker 的 `cluster` 取自
+         *     `DJANGO_Q_CLUSTER_NAME`（比赛栈是 `fachuan_match`），没起 worker 时任务会停在队列里，
+         *     前端会超时提示「改用 make match-demo-rebuild」。
+         */
+        post: operations["apps_contracts_api_demo_litigation_api_start_demo_rebuild"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/demo/litigation/rebuild/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Demo Rebuild Status
+         * @description 重建进度（读 `MEDIA_ROOT/.demo-rebuild-status.json`；从没重建过回 `idle`）。
+         */
+        get: operations["apps_contracts_api_demo_litigation_api_get_demo_rebuild_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/demo/litigation/reset": {
         parameters: {
             query?: never;
@@ -16299,8 +16444,15 @@ export interface components {
             id: number;
             /** Doc Type */
             doc_type: string;
+            /**
+             * Doc Type Label
+             * @default
+             */
+            doc_type_label: string;
             /** File Path */
             file_path?: string | null;
+            /** Expiry Date */
+            expiry_date?: string | null;
             /**
              * Uploaded At
              * Format: date-time
@@ -16315,6 +16467,11 @@ export interface components {
          *
          *     证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，
          *     此前安全审计加的「前 3 后 4」打码已撤除）。
+         *
+         *     2026-12 当事人 360 上线时扩了 case_count / contract_count /
+         *     identity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，
+         *     旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，
+         *     未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。
          */
         ClientOut: {
             /** ID */
@@ -16353,10 +16510,38 @@ export interface components {
              * @default
              */
             legal_representative_id_number: string | null;
+            /** 归档时间 */
+            archived_at?: string | null;
+            /**
+             * 创建时间
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * 更新时间
+             * Format: date-time
+             */
+            updated_at: string;
             /** Client Type Label */
             client_type_label: string;
             /** Identity Docs */
             identity_docs: components["schemas"]["ClientIdentityDocOut"][];
+            /**
+             * Identity Doc Status
+             * @default none
+             * @enum {string}
+             */
+            identity_doc_status: "complete" | "expiring" | "none";
+            /**
+             * Case Count
+             * @default 0
+             */
+            case_count: number;
+            /**
+             * Contract Count
+             * @default 0
+             */
+            contract_count: number;
         };
         /**
          * ClientIn
@@ -16452,6 +16637,76 @@ export interface components {
             has_credential: boolean;
         };
         /**
+         * ClientFacetsOut
+         * @description 当事人库筛选 chips 计数（与合同列表同口径：全库口径，只受 include_archived 影响）
+         */
+        ClientFacetsOut: {
+            /** Total */
+            total: number;
+            /** Ours */
+            ours: number;
+            /** Theirs */
+            theirs: number;
+            /** With Cases */
+            with_cases: number;
+            /** Duplicates */
+            duplicates: number;
+        };
+        /**
+         * ClientListItemOut
+         * @description 当事人库列表行（GET /clients/paged）
+         *
+         *     刻意不含证件档案：case_count / contract_count / identity_doc_status /
+         *     duplicate_group 均来自查询侧 annotate，列表页不会因行数增长多打 SQL。
+         */
+        ClientListItemOut: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Phone */
+            phone: string;
+            /** Client Type */
+            client_type: string;
+            /** Is Our Client */
+            is_our_client: boolean;
+            /** Id Number */
+            id_number?: string | null;
+            /** Case Count */
+            case_count: number;
+            /** Contract Count */
+            contract_count: number;
+            /**
+             * Identity Doc Status
+             * @enum {string}
+             */
+            identity_doc_status: "complete" | "expiring" | "none";
+            /** Duplicate Group */
+            duplicate_group?: string | null;
+            /** Archived At */
+            archived_at?: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ClientPagedOut
+         * @description 当事人库分页信封（GET /clients/paged）
+         */
+        ClientPagedOut: {
+            /** Items */
+            items: components["schemas"]["ClientListItemOut"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            facets: components["schemas"]["ClientFacetsOut"];
+        };
+        /**
          * ClientUpdateIn
          * @description 客户更新输入 Schema
          */
@@ -16516,6 +16771,55 @@ export interface components {
             cases: components["schemas"]["RelatedCaseOut"][];
             /** Contracts */
             contracts: components["schemas"]["RelatedContractOut"][];
+        };
+        /**
+         * PartyRelationsOut
+         * @description 当事人关联影响面（5 类业务关联 + 可删性）
+         *
+         *     与删除守卫共用 ``ClientRelationService.build_blockers``：deletable=false 时
+         *     blockers 就是守卫会拦住删除的那些关联，不存在「页面说能删、删时被拦」。
+         *     明细行用 dict 而非独立 Schema：这几个形状只此一处使用，且 OpenAPI 类名
+         *     全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。
+         */
+        PartyRelationsOut: {
+            /** Cases */
+            cases: {
+                [key: string]: unknown;
+            }[];
+            /** Contracts */
+            contracts: {
+                [key: string]: unknown;
+            }[];
+            /** Supplementary Agreements */
+            supplementary_agreements: {
+                [key: string]: unknown;
+            }[];
+            /** Gsxt Tasks */
+            gsxt_tasks: {
+                [key: string]: unknown;
+            }[];
+            /** Property Clues */
+            property_clues: {
+                [key: string]: unknown;
+            }[];
+            /** Deletable */
+            deletable: boolean;
+            /** Blockers */
+            blockers: {
+                [key: string]: unknown;
+            }[];
+        };
+        /**
+         * ClientHistoryOut
+         * @description 当事人变更历史（SimpleHistory 字段级 old→new）
+         */
+        ClientHistoryOut: {
+            /** Items */
+            items: {
+                [key: string]: unknown;
+            }[];
+            /** Total */
+            total: number;
         };
         /**
          * EnterpriseCompanyCandidateOut
@@ -25641,6 +25945,35 @@ export interface components {
             /** Real Name */
             real_name: string;
         };
+        /**
+         * DemoRebuildOut
+         * @description 彻底重建的受理结果：真正干活的是 worker（约 90 秒），这里只回执。
+         */
+        DemoRebuildOut: {
+            /** Started */
+            started: boolean;
+            /** Task Id */
+            task_id?: string | null;
+            /** Cluster */
+            cluster?: string | null;
+            /** Message */
+            message: string;
+        };
+        /** DemoRebuildStatusOut */
+        DemoRebuildStatusOut: {
+            /** State */
+            state: string;
+            /** Stage */
+            stage?: string | null;
+            /** Message */
+            message?: string | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Tail */
+            tail?: string | null;
+        };
         /** DemoResetOut */
         DemoResetOut: {
             /** Db Name */
@@ -25706,6 +26039,14 @@ export interface components {
             archive_records?: {
                 [key: string]: unknown;
             }[] | null;
+            /** Calc Rows */
+            calc_rows?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Calc Totals */
+            calc_totals?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * DocWriteResultOut
@@ -35112,6 +35453,35 @@ export interface operations {
             };
         };
     };
+    apps_client_api_client_api_list_clients_paged: {
+        parameters: {
+            query?: {
+                keyword?: string | null;
+                side?: ("ours" | "theirs") | null;
+                client_type?: ("natural" | "legal" | "non_legal_org") | null;
+                has_cases?: boolean;
+                duplicates?: boolean;
+                include_archived?: boolean;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientPagedOut"];
+                };
+            };
+        };
+    };
     apps_client_api_client_api_get_client: {
         parameters: {
             query?: never;
@@ -35229,6 +35599,93 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RelatedItemsOut"];
                 };
+            };
+        };
+    };
+    apps_client_api_client_api_get_client_relations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PartyRelationsOut"];
+                };
+            };
+        };
+    };
+    apps_client_api_client_api_get_client_history: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientHistoryOut"];
+                };
+            };
+        };
+    };
+    apps_client_api_client_api_archive_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_client_api_client_api_unarchive_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -45309,6 +45766,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DemoAutoLoginOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_demo_litigation_api_start_demo_rebuild: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoRebuildOut"];
+                };
+            };
+        };
+    };
+    apps_contracts_api_demo_litigation_api_get_demo_rebuild_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoRebuildStatusOut"];
                 };
             };
         };

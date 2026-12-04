@@ -8,14 +8,19 @@ Schema，保持 ``apps.client.schemas`` 的导入面不变。
 from __future__ import annotations
 
 from .client_schemas import (
+    ClientFacetsOut,
+    ClientHistoryOut,
     ClientIn,
+    ClientListItemOut,
     ClientOut,
+    ClientPagedOut,
     ClientUpdateIn,
     IdCardValidateIn,
     IdCardValidateOut,
     OACredentialCheckOut,
     ParseTextIn,
     PartyListOut,
+    PartyRelationsOut,
 )
 from .enterprise_schemas import (
     EnterpriseClientPrefillDataOut,
@@ -43,9 +48,13 @@ from .related_items_schemas import RelatedCaseOut, RelatedContractOut, RelatedIt
 
 __all__ = [
     "BindMergedDocIn",
+    "ClientFacetsOut",
+    "ClientHistoryOut",
     "ClientIdentityDocOut",
     "ClientIn",
+    "ClientListItemOut",
     "ClientOut",
+    "ClientPagedOut",
     "ClientUpdateIn",
     "ContentTemplateOut",
     "EnterpriseClientPrefillDataOut",
@@ -62,6 +71,7 @@ __all__ = [
     "OACredentialCheckOut",
     "ParseTextIn",
     "PartyListOut",
+    "PartyRelationsOut",
     "PropertyClueAttachmentOut",
     "PropertyClueIn",
     "PropertyClueOut",

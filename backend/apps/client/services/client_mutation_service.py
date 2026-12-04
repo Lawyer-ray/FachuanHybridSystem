@@ -7,9 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from apps.client.models import Client
 from apps.core.exceptions import ForbiddenError, ValidationException
+
+from .client_relation_service import ClientRelationService
 
 if TYPE_CHECKING:
     from ninja.files import UploadedFile
@@ -42,11 +45,13 @@ class ClientMutationService:
         query_service: ClientQueryService | None = None,
         deletion_workflow: ClientDeletionWorkflow | None = None,
         identity_doc_service: ClientIdentityDocService | None = None,
+        relation_service: ClientRelationService | None = None,
     ) -> None:
         self._access_policy = access_policy
         self._query_service = query_service
         self._deletion_workflow = deletion_workflow
         self._identity_doc_service = identity_doc_service
+        self._relation_service = relation_service
 
     @property
     def access_policy(self) -> ClientAccessPolicy:
@@ -71,6 +76,12 @@ class ClientMutationService:
 
             self._identity_doc_service = ClientIdentityDocService()
         return self._identity_doc_service
+
+    @property
+    def relation_service(self) -> ClientRelationService:
+        if self._relation_service is None:
+            self._relation_service = ClientRelationService()
+        return self._relation_service
 
     @property
     def deletion_workflow(self) -> ClientDeletionWorkflow:
@@ -136,7 +147,8 @@ class ClientMutationService:
             "客户更新成功",
             extra={"client_id": client.pk, "user_id": getattr(user, "id", None), "action": "update_client"},
         )
-        return client
+        # 返回带标注列的实例：PUT 响应与 GET /clients/{id} 同形（计数不因更新变 0）
+        return self.query_service.get_client_with_party_fields(client_id=client.pk)
 
     @transaction.atomic
     def delete_client(self, *, client_id: int, user: Any | None = None) -> None:
@@ -180,18 +192,12 @@ class ClientMutationService:
         """删除客户前检查业务关联：当事人关系已全部 PROTECT，这里给出可操作的引导信息。
 
         模型层 PROTECT 只能抛裸 ProtectedError（500），守卫层先拦下并说明
-        需要先清理哪些关联，客户才允许删除。
+        需要先清理哪些关联，客户才允许删除。判定口径与
+        ``GET /clients/{id}/relations`` 共用 ``ClientRelationService.build_blockers``。
         """
-        related_counts = {
-            "合同": client.contracts.count(),
-            "案件": client.case_parties.count(),
-            "补充协议": client.supplementary_agreements.count(),
-            "企查报告任务": client.gsxt_report_tasks.count(),
-            "财产线索": client.property_clues.count(),
-        }
-        blocking = {label: count for label, count in related_counts.items() if count > 0}
-        if blocking:
-            detail = "、".join(f"{label} {count} 条" for label, count in blocking.items())
+        blockers = self.relation_service.build_blockers(client)
+        if blockers:
+            detail = "、".join(f"{item['label']} {item['count']} 条" for item in blockers)
             logger.warning(
                 "客户存在业务关联，拒绝删除: client=%s, %s",
                 client.pk,
@@ -202,6 +208,37 @@ class ClientMutationService:
                 message=f"该客户仍有业务关联（{detail}），请先解除或清理相关记录后再删除",
                 code="CLIENT_HAS_BUSINESS_RELATIONS",
             )
+
+    @transaction.atomic
+    def archive_client(self, *, client_id: int, user: Any | None = None) -> Client:
+        """归档（软下架）：只写 archived_at，历史快照靠 archived_at 空↔非空区分动作。
+
+        已归档再归档是幂等的：保留首次归档时间，不制造重复历史行。
+        """
+        self.access_policy.ensure_has_perm(user, "client.change_client", "无权限归档该客户")
+        client = self.query_service.get_client(client_id=client_id, user=user)
+        if client.archived_at is None:
+            client.archived_at = timezone.now()
+            client.save(update_fields=["archived_at"])
+            logger.info(
+                "客户已归档",
+                extra={"client_id": client.pk, "user_id": getattr(user, "id", None), "action": "archive_client"},
+            )
+        return client
+
+    @transaction.atomic
+    def unarchive_client(self, *, client_id: int, user: Any | None = None) -> Client:
+        """取消归档（恢复检索）：已取消再取消幂等。"""
+        self.access_policy.ensure_has_perm(user, "client.change_client", "无权限取消归档该客户")
+        client = self.query_service.get_client(client_id=client_id, user=user)
+        if client.archived_at is not None:
+            client.archived_at = None
+            client.save(update_fields=["archived_at"])
+            logger.info(
+                "客户已取消归档",
+                extra={"client_id": client.pk, "user_id": getattr(user, "id", None), "action": "unarchive_client"},
+            )
+        return client
 
     @transaction.atomic
     def create_client_with_docs(
@@ -221,8 +258,8 @@ class ClientMutationService:
                 uploaded_file=file,
                 user=user,
             )
-        client.refresh_from_db()
-        return client
+        # 证件刚上传完，identity_doc_status 需要重新标注，否则响应会停在默认 none
+        return self.query_service.get_client_with_party_fields(client_id=client.pk)
 
     def _validate_create_data(self, data: dict[str, Any]) -> None:
         if not data.get("name"):

@@ -2193,6 +2193,142 @@
         ]
       }
     },
+    "/api/v1/client/clients/paged": {
+      "get": {
+        "operationId": "apps_client_api_client_api_list_clients_paged",
+        "summary": "List Clients Paged",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "keyword",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Keyword"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "side",
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "ours",
+                    "theirs"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Side"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "client_type",
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "natural",
+                    "legal",
+                    "non_legal_org"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Client Type"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "has_cases",
+            "schema": {
+              "default": false,
+              "title": "Has Cases",
+              "type": "boolean"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "duplicates",
+            "schema": {
+              "default": false,
+              "title": "Duplicates",
+              "type": "boolean"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "include_archived",
+            "schema": {
+              "default": false,
+              "title": "Include Archived",
+              "type": "boolean"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "title": "Page",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 20,
+              "title": "Page Size",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientPagedOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "当事人库列表（服务端分页 + 全库 facets）。\n\n- side/client_type/has_cases/duplicates 只筛选 items；facets 与合同列表同口径，\n  是库内总数（仅受 include_archived 影响）。\n- include_archived 默认 false：归档件不出现在默认检索，显式传 true 才回。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/client/clients/{client_id}": {
       "get": {
         "operationId": "apps_client_api_client_api_get_client",
@@ -2220,7 +2356,7 @@
             }
           }
         },
-        "description": "获取单个客户",
+        "description": "获取单个客户（当事人 360：含计数/证件状态/归档时间）",
         "tags": [
           "客户管理"
         ],
@@ -2398,6 +2534,162 @@
           }
         },
         "description": "获取客户关联的案件和合同",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/client/clients/{client_id}/relations": {
+      "get": {
+        "operationId": "apps_client_api_client_api_get_client_relations",
+        "summary": "Get Client Relations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartyRelationsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "关联影响面：案件/合同/补充协议/企查任务/财产线索 + 可删性。\n\ndeletable/blockers 与 DELETE /clients/{id} 的守卫同源（ClientRelationService），\n不受当前用户的案件/合同访问范围影响——否则会出现「页面说能删、删时被拦」。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/client/clients/{client_id}/history": {
+      "get": {
+        "operationId": "apps_client_api_client_api_get_client_history",
+        "summary": "Get Client History",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "title": "Page",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "default": 20,
+              "title": "Page Size",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientHistoryOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "变更历史（SimpleHistory 字段级 old→new，按明细条数分页）",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/client/clients/{client_id}/archive": {
+      "post": {
+        "operationId": "apps_client_api_client_api_archive_client",
+        "summary": "Archive Client",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "归档（软下架）：归档后不参与默认检索；已归档再归档幂等。\n\n回 {\"ok\": true} 而非 204：前端契约用 ``.json<void>()`` 读回执，204 空 body\n会在 JSON 解析处抛（同 apps/agent/api/bot_api.py 的既有约定）。",
+        "tags": [
+          "客户管理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "apps_client_api_client_api_unarchive_client",
+        "summary": "Unarchive Client",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "schema": {
+              "title": "Client Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "取消归档（恢复检索）；回执形状同 archive。",
         "tags": [
           "客户管理"
         ],
@@ -21189,6 +21481,62 @@
         ]
       }
     },
+    "/api/v1/demo/litigation/rebuild": {
+      "post": {
+        "operationId": "apps_contracts_api_demo_litigation_api_start_demo_rebuild",
+        "summary": "Start Demo Rebuild",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoRebuildOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "**彻底重建**演示库（清库 + 终态集 + 复位第 1 幕），交给 worker 跑。\n\n与 `make match-demo-rebuild` 是**同一个函数**（`services/demo_rebuild.run_demo_rebuild`），\n不存在\"按钮做的事和命令做的事不一样\"。\n\n为什么异步：重建约 90 秒（含 LibreOffice 生成归档），HTTP 等不起；受理后立刻返回 task_id，\n前端轮询 `GET /rebuild/status`。\n\n为什么用 worker 而不是本进程线程：本进程重启/热重载会把重建打断在半路\n（库已清、终态没铺完 = 最难受的中间态）。worker 的 `cluster` 取自\n`DJANGO_Q_CLUSTER_NAME`（比赛栈是 `fachuan_match`），没起 worker 时任务会停在队列里，\n前端会超时提示「改用 make match-demo-rebuild」。",
+        "tags": [
+          "诉讼线演示"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/demo/litigation/rebuild/status": {
+      "get": {
+        "operationId": "apps_contracts_api_demo_litigation_api_get_demo_rebuild_status",
+        "summary": "Get Demo Rebuild Status",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoRebuildStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "重建进度（读 `MEDIA_ROOT/.demo-rebuild-status.json`；从没重建过回 `idle`）。",
+        "tags": [
+          "诉讼线演示"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/demo/litigation/reset": {
       "post": {
         "operationId": "apps_contracts_api_demo_litigation_api_reset_demo_show_state",
@@ -36924,6 +37272,11 @@
             "title": "Doc Type",
             "type": "string"
           },
+          "doc_type_label": {
+            "default": "",
+            "title": "Doc Type Label",
+            "type": "string"
+          },
           "file_path": {
             "anyOf": [
               {
@@ -36934,6 +37287,18 @@
               }
             ],
             "title": "File Path"
+          },
+          "expiry_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiry Date"
           },
           "uploaded_at": {
             "format": "date-time",
@@ -36961,7 +37326,7 @@
         "type": "object"
       },
       "ClientOut": {
-        "description": "客户输出 Schema\n\n证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，\n此前安全审计加的「前 3 后 4」打码已撤除）。",
+        "description": "客户输出 Schema\n\n证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，\n此前安全审计加的「前 3 后 4」打码已撤除）。\n\n2026-12 当事人 360 上线时扩了 case_count / contract_count /\nidentity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，\n旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，\n未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。",
         "properties": {
           "id": {
             "anyOf": [
@@ -37054,6 +37419,28 @@
             "default": "",
             "title": "法定代表人/负责人身份证号码"
           },
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "归档时间"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "创建时间",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "更新时间",
+            "type": "string"
+          },
           "client_type_label": {
             "title": "Client Type Label",
             "type": "string"
@@ -37064,10 +37451,32 @@
             },
             "title": "Identity Docs",
             "type": "array"
+          },
+          "identity_doc_status": {
+            "default": "none",
+            "enum": [
+              "complete",
+              "expiring",
+              "none"
+            ],
+            "title": "Identity Doc Status",
+            "type": "string"
+          },
+          "case_count": {
+            "default": 0,
+            "title": "Case Count",
+            "type": "integer"
+          },
+          "contract_count": {
+            "default": 0,
+            "title": "Contract Count",
+            "type": "integer"
           }
         },
         "required": [
           "name",
+          "created_at",
+          "updated_at",
           "client_type_label",
           "identity_docs"
         ],
@@ -37263,6 +37672,170 @@
           "has_credential"
         ],
         "title": "OACredentialCheckOut",
+        "type": "object"
+      },
+      "ClientFacetsOut": {
+        "description": "当事人库筛选 chips 计数（与合同列表同口径：全库口径，只受 include_archived 影响）",
+        "properties": {
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "ours": {
+            "title": "Ours",
+            "type": "integer"
+          },
+          "theirs": {
+            "title": "Theirs",
+            "type": "integer"
+          },
+          "with_cases": {
+            "title": "With Cases",
+            "type": "integer"
+          },
+          "duplicates": {
+            "title": "Duplicates",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "ours",
+          "theirs",
+          "with_cases",
+          "duplicates"
+        ],
+        "title": "ClientFacetsOut",
+        "type": "object"
+      },
+      "ClientListItemOut": {
+        "description": "当事人库列表行（GET /clients/paged）\n\n刻意不含证件档案：case_count / contract_count / identity_doc_status /\nduplicate_group 均来自查询侧 annotate，列表页不会因行数增长多打 SQL。",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "phone": {
+            "title": "Phone",
+            "type": "string"
+          },
+          "client_type": {
+            "title": "Client Type",
+            "type": "string"
+          },
+          "is_our_client": {
+            "title": "Is Our Client",
+            "type": "boolean"
+          },
+          "id_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id Number"
+          },
+          "case_count": {
+            "title": "Case Count",
+            "type": "integer"
+          },
+          "contract_count": {
+            "title": "Contract Count",
+            "type": "integer"
+          },
+          "identity_doc_status": {
+            "enum": [
+              "complete",
+              "expiring",
+              "none"
+            ],
+            "title": "Identity Doc Status",
+            "type": "string"
+          },
+          "duplicate_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicate Group"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "phone",
+          "client_type",
+          "is_our_client",
+          "case_count",
+          "contract_count",
+          "identity_doc_status",
+          "updated_at"
+        ],
+        "title": "ClientListItemOut",
+        "type": "object"
+      },
+      "ClientPagedOut": {
+        "description": "当事人库分页信封（GET /clients/paged）",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ClientListItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "facets": {
+            "$ref": "#/components/schemas/ClientFacetsOut"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size",
+          "facets"
+        ],
+        "title": "ClientPagedOut",
         "type": "object"
       },
       "ClientUpdateIn": {
@@ -37498,6 +38071,97 @@
           "contracts"
         ],
         "title": "RelatedItemsOut",
+        "type": "object"
+      },
+      "PartyRelationsOut": {
+        "description": "当事人关联影响面（5 类业务关联 + 可删性）\n\n与删除守卫共用 ``ClientRelationService.build_blockers``：deletable=false 时\nblockers 就是守卫会拦住删除的那些关联，不存在「页面说能删、删时被拦」。\n明细行用 dict 而非独立 Schema：这几个形状只此一处使用，且 OpenAPI 类名\n全局唯一（撞名会静默覆盖），不为一次性形状再造顶层类。",
+        "properties": {
+          "cases": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "contracts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Contracts",
+            "type": "array"
+          },
+          "supplementary_agreements": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Supplementary Agreements",
+            "type": "array"
+          },
+          "gsxt_tasks": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Gsxt Tasks",
+            "type": "array"
+          },
+          "property_clues": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Property Clues",
+            "type": "array"
+          },
+          "deletable": {
+            "title": "Deletable",
+            "type": "boolean"
+          },
+          "blockers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Blockers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cases",
+          "contracts",
+          "supplementary_agreements",
+          "gsxt_tasks",
+          "property_clues",
+          "deletable",
+          "blockers"
+        ],
+        "title": "PartyRelationsOut",
+        "type": "object"
+      },
+      "ClientHistoryOut": {
+        "description": "当事人变更历史（SimpleHistory 字段级 old→new）",
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ClientHistoryOut",
         "type": "object"
       },
       "EnterpriseCompanyCandidateOut": {
@@ -56757,6 +57421,115 @@
         "title": "DemoAutoLoginOut",
         "type": "object"
       },
+      "DemoRebuildOut": {
+        "description": "彻底重建的受理结果：真正干活的是 worker（约 90 秒），这里只回执。",
+        "properties": {
+          "started": {
+            "title": "Started",
+            "type": "boolean"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "cluster": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cluster"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "started",
+          "message"
+        ],
+        "title": "DemoRebuildOut",
+        "type": "object"
+      },
+      "DemoRebuildStatusOut": {
+        "properties": {
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "tail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tail"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "DemoRebuildStatusOut",
+        "type": "object"
+      },
       "DemoResetOut": {
         "properties": {
           "db_name": {
@@ -57005,6 +57778,33 @@
               }
             ],
             "title": "Archive Records"
+          },
+          "calc_rows": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calc Rows"
+          },
+          "calc_totals": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calc Totals"
           }
         },
         "required": [
