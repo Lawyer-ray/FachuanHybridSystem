@@ -209,7 +209,7 @@ def test_build_mcp_servers_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     headers = cfg["headers"]
     assert headers["Authorization"] == "Bearer tok"
     assert headers["x-fachuan-session"] == "s-1"
-    # 默认 lite：full 档实测 8.3 万 token/轮，本通道只在 lite 档验过。
+    # 默认 lite：full 档实测 11.5 万 token/轮，本通道只在 lite 档验过。
     assert headers["x-fachuan-tool-tier"] == "lite"
 
 

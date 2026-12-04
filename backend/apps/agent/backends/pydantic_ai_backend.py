@@ -601,7 +601,7 @@ class PydanticAiBackend:
             toolsets = [mcp_surface.toolset] if mcp_surface is not None else []
             instructions_text = await build_system_prompt(ctx)
             # 首轮请求前给水位估算补上固定底噪：系统提示 **+ 工具 schema**。
-            # 工具 schema 每轮都发，eager 档约 1.5 万 token；漏掉它等于把 1/4~1/2 的
+            # 工具 schema 每轮都发，eager 档约 1.9 万 token；漏掉它等于把 1/4~1/2 的
             # 真实占用当空气（拿到真实 input_tokens 后自动以网关上报为准）。
             tool_schema_tokens = estimate_tool_schema_tokens(mcp_surface)
             gauge.baseline_tokens = estimate_text_tokens(instructions_text) + tool_schema_tokens

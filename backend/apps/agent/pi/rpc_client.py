@@ -54,7 +54,7 @@ COMPACTION_EXTENSION_ENV = "FACHUAN_PI_COMPACTION_EXTENSION"
 #: ``mcp_server/tool_tiers.py``）大部分业务工具是 ``deferred`` 暴露——不声明
 #: 给模型，只能由 ``tool_search`` 按需加载。而 ``--tools`` 是**白名单**：
 #: 不显式列出 ``tool_search``，那 350+ 个 deferred 工具就**永远不可达**
-#: （模型说「我去查」，但没有 search 工具，只能用可见的 61 个）。
+#: （模型说「我去查」，但没有 search 工具，只能用可见的 70 个）。
 #: 按 cli.md：「只有 ``tool_search``，如果列出，才能加载它」。
 #:
 #: **安全边界仍然在**：``tool_search`` 只能发现/加载 MCP 工具（它不提供

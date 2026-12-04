@@ -796,8 +796,8 @@ def estimate_tool_schema_tokens(surface: PreparedMcpSurface | None) -> int:
 
     ## 为什么必须计入上下文水位
 
-    工具 schema 是**每轮都发**的固定开销：eager 档 61 个工具约 15k token（全量 434 个
-    约 102k）。以前水位估算只算「系统提示 + 消息」，等于把这 1.5 万 token 当成不存在——
+    工具 schema 是**每轮都发**的固定开销：eager 档 70 个工具约 19k token（全量 460 个
+    约 115k）。以前水位估算只算「系统提示 + 消息」，等于把这 1.9 万 token 当成不存在——
     真实窗口的一半被工具面吃掉时，估算仍显示「才用了一半」，直到上游 400。
 
     取不到工具面（无 MCP / 降级对话）时返回 0，绝不猜。

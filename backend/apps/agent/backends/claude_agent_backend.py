@@ -84,7 +84,7 @@ APPROVAL_ENV = "FACHUAN_CLAUDE_APPROVAL"
 CLI_PATH_ENV = "FACHUAN_CLAUDE_CLI_PATH"
 
 #: 工具面档位（``lite`` / ``full``）。**默认 ``lite``**：Anthropic 协议的
-#: ``tools`` 声明比 OpenAI 通道更占预算（full 档实测 8.3 万 token/轮），而
+#: ``tools`` 声明比 OpenAI 通道更占预算（full 档实测 11.5 万 token/轮），而
 #: 我们只在 ``lite`` 档验证过这条通道能稳定工作。
 TOOL_TIER_ENV = "FACHUAN_CLAUDE_TOOL_TIER"
 

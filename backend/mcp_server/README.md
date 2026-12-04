@@ -1,6 +1,6 @@
 # mcp_server —— 法穿 AI Copilot 的工具面
 
-> 434 个 MCP 工具（2026-11-25，`make mcp-verify` 实测注册表与线上一致；内置 433 + 插件 1），streamable-http :8011 共享一份常驻进程，
+> 460 个 MCP 工具（2026-12-04 实测注册表；内置 459 + 插件 1），streamable-http :8011 共享一份常驻进程，
 > 服务 `apps/agent` 的 pi 会话；也可 stdio 单进程跑（开发/手工）。
 
 ## 架构速览
@@ -57,7 +57,7 @@ primary,已有实例在监听就**拒绝重复启动**(SO_REUSEPORT 下重复启
 
 ### 插件工具：有插件目录就有工具，没有就没有
 
-主仓的 433 个工具是 `server.py` 里的**硬编码 import 清单**；`backend/plugins/` 是
+主仓的 459 个工具是 `server.py` 里的**硬编码 import 清单**；`backend/plugins/` 是
 **独立版本控制**（子模块 + 私有目录），插件能力本来只能被 app 层调用。现在插件可以
 自带 MCP 工具：
 
@@ -145,5 +145,5 @@ def check_available() -> bool:    # 可选：缺凭据时返回 False，工具�
 
 ## 已知规模事实（灰度决策依据）
 
-- 434 工具 `tools/list` 原始 JSON-RPC 响应 **≈314KB ≈ 约 10.2 万 token** 常驻上下文(direct 模式),靠 prompt cache 摊薄。测量口径(三十四轮钉死):initialize→tools/list 的响应体 UTF-8 字节数(2026-11-25 重测:321774 字节 / 434 工具;旧「277KB」「244KB」「217KB」系工具面扩张前的过期数,token 按旧口径 277KB≈9 万反算 ≈325 token/KB)。成分分解(同一轮实测):**docstring 工具描述 ≈130KB(最大头)**、inputSchema 合计 ≈109KB(内含参数级 Field 描述 361 处 ≈17.9KB、enum 列表 ≈2.3KB)、**outputSchema ≈45.6KB**(431 个工具声明,旧分解漏计此项)、annotations ≈18KB(纯 hints 体 ≈11.4KB,其余为每工具键开销)、工具名 ≈12.8KB。若未来需要压体量,docstring 是第一杠杆(deferred/codemode 灰度见下),schema 参数描述是买来的调用准确率,不建议省。注册后统一剥离 schema 冗余自动 title(919 参数 ≈ 20KB 零信息量,`server.py:_slim_registered_tool_schemas`,当时 253KB→217KB)。
+- 460 工具 `tools/list` 原始 JSON-RPC 响应 **≈355KB ≈ 约 11.5 万 token** 常驻上下文(direct 模式),靠 prompt cache 摊薄。测量口径(三十四轮钉死):initialize→tools/list 的响应体 UTF-8 字节数(2026-12-04 复算:363661 字节 / 460 工具;旧「321774 字节 / 434 工具」「277KB」「244KB」「217KB」系工具面扩张前的过期数,token 按旧口径 277KB≈9 万反算 ≈325 token/KB)。成分分解(同口径复算):**docstring 工具描述 ≈148KB(最大头)**、inputSchema 合计 ≈122KB(内含参数级 Field 描述 426 处 ≈23.7KB、enum 列表 ≈1.4KB)、**outputSchema ≈42.6KB**(451 个工具声明,旧分解漏计此项)、annotations ≈12.7KB、工具名 ≈8.7KB。若未来需要压体量,docstring 是第一杠杆(deferred/codemode 灰度见下),schema 参数描述是买来的调用准确率,不建议省。注册后统一剥离 schema 冗余自动 title(1082 个参数 ≈ 24KB 零信息量,`server.py:_slim_registered_tool_schemas`;旧「919 参数 ≈ 20KB / 253KB→217KB」系当时的实测)。
 - 灰度开关 `FACHUAN_MCP_EXPOSURE`(deferred/codemode/hidden)与 per-tool `toolExposure` 混合面备选见 `apps/agent/pi/shared_mcp.py` 注释;deferred 的代价是 OpenAI 兼容网关丢 prompt cache(pi #10940)。
