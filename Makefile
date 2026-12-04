@@ -167,6 +167,13 @@ match-demo-seed-extra: ## 补比赛演示的终态细节（一张网凭证/归�
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_courtdocs
 	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py seed_demo_match_injection
 
+match-demo-up: ## 缺什么起什么（后端/比赛 worker/前端，幂等；开演前先跑这一条）
+	@bash scripts/match_demo_up.sh
+
+match-demo-rebuild: ## 彻底重建演示库（清库 + 终态集 + 复位第 1 幕；≈90 秒；控制台也有同名按钮）
+	cd backend/apiSystem && $(MATCH_ENV) ../.venv/bin/python manage.py rebuild_demo_match
+	$(MAKE) match-demo-check
+
 match-demo-backend: ## 启动比赛专用后端（$(MATCH_PORT)）
 	cd backend && $(MATCH_ENV) PORT=$(MATCH_PORT) $(MAKE) run-port
 
