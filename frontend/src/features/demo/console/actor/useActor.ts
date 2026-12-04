@@ -18,7 +18,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { fetchDemoContext, resetDemoShowState, runDemoActionWithFallback } from '../demo-api'
-import { DEMO_ACT_NEXT_EVENT, DEMO_ACT_PLAY_EVENT, startTimerIfIdle } from '../demo-mode'
+import { DEMO_ACT_NEXT_EVENT, DEMO_ACT_PLAY_EVENT, isDemoStack, startTimerIfIdle } from '../demo-mode'
 import { ACTS } from './acts'
 import { cardForAct } from './cards'
 import { returnToOpening } from './return-to-opening'
@@ -66,11 +66,31 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+/**
+ * 剧本每拍的初始倍速。**演示栈固定 2×**；非演示栈读 localStorage（默认 1）。
+ *
+ * 为什么要单独一个函数：这是「台上快慢」的唯一开关，测试要能直接验，
+ * 而不是靠跑完整一幕去观察耗时。
+ */
+export function initialActorSpeed(): number {
+  if (typeof window !== 'undefined' && isDemoStack()) return 2
+  const raw = Number(readStorage(SPEED_KEY, '1'))
+  return Number.isFinite(raw) && raw > 0 ? raw : 1
+}
+
 export function useActor() {
   const navigate = useNavigate()
   const [actIdx, setActIdx] = useState(-1)
   const [phase, setPhase] = useState<ActorPhase>('idle')
-  const [speed, setSpeedState] = useState(() => Number(readStorage(SPEED_KEY, '1')) || 1)
+  /**
+   * 剧本每一拍的倍速。**演示栈固定 2×**（2026-12-04：pacedMs 那类动画已经是 ×0.5 快档，
+   * 而每拍的 wait/settle 还按 1× 走，整体就偏慢——一场 4:55 装不下）。
+   *
+   * 非演示栈（5090 开发）仍读 localStorage，方便对着真页面调节奏。
+   * 注意：`settle` 也走同一个 `pace()`，所以点击后的等待同样减半；点击本身还有
+   * `waitForTarget(..., 5000)` 兜底——目标没画出来会等，不会点空。
+   */
+  const [speed, setSpeedState] = useState(initialActorSpeed)
   const [cursorHidden, setCursorHidden] = useState(() => readStorage(CURSOR_HIDDEN_KEY, '0') === '1')
   const [ghost, setGhost] = useState<DragGhost>({ label: '', active: false })
   const [cursor, setCursor] = useState<ActorCursorState>(() => ({
