@@ -42,15 +42,15 @@ Python 侧只管配置与事件，真正的 agent 循环在随 wheel 分发的 G
 
 harness 的 MCP 客户端**只有一条通道**：把 ``call_mcp_tool`` 交给模型，或
 ``force_all_tools_eager=True`` 把服务端 ``tools/list`` 的全部工具注册成
-``mcp_<server>_<tool>`` 原生工具。后者在 ``full`` 档是 434 个工具 / 314KB /
-约 10.2 万 token **每轮**（2026-11-25 重测）——四个后端里最贵的一份 prefill。
+``mcp_<server>_<tool>`` 原生工具。后者在 ``full`` 档是 460 个工具 / 355KB /
+约 11.5 万 token **每轮**（2026-12-04 复算）——四个后端里最贵的一份 prefill。
 
 所以：
 
-- 默认请求头 ``x-fachuan-tool-tier: lite``（61 个直连工具 / 44KB / 约 1.5 万 token，
+- 默认请求头 ``x-fachuan-tool-tier: lite``（70 个直连工具 / 58KB / 约 1.9 万 token，
   与 dsh 默认一致，见 ``toolface/constants.py``），模型拿到的是**带 schema 的原生
   工具**（``force_all_tools_eager=True``）；
-- ``FACHUAN_ANTIGRAVITY_TOOL_TIER=full`` 可放开到全量（代价就是上面那 8.3 万 token）；
+- ``FACHUAN_ANTIGRAVITY_TOOL_TIER=full`` 可放开到全量（代价就是上面那 11.5 万 token）；
 - ``delete_case`` 这类「不可逆且不该由模型自主发起」的工具在**工具面**上就摘掉
   （``McpStreamableHttpServer.disabled_tools``），不靠审批兜底——审批拦的是模型
   **已经决定**要调的动作，而这类工具连审批卡都不该弹。
@@ -495,7 +495,7 @@ class _RunSlots:
 
     pi 有进程池（``pi/pool.py``）负责排队与占位，本后端**没有池**——每轮一个
     一次性 Go 进程。缺了闸门，四位律师同时提问就是四个 118MB 进程 + 四份
-    244KB 工具面，机器先倒。用 ``asyncio.Semaphore`` 而不是队列：``acquire``
+    355KB 工具面，机器先倒。用 ``asyncio.Semaphore`` 而不是队列：``acquire``
     的等待语义与"排队"一致，且不需要额外的任务管理。
 
     ``_waiting`` 只用于发 ``activity: queued`` 的位次播报（前端显示「排队中」），

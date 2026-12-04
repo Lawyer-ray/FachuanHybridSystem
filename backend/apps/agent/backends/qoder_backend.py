@@ -98,7 +98,7 @@ APPROVAL_ENV = "FACHUAN_QODER_APPROVAL"
 #: 分发的 ``qodercli``，再退回 PATH 上的 ``qodercli`` / ``qoder``（SDK 自己的查找顺序）。
 CLI_PATH_ENV = "FACHUAN_QODER_CLI_PATH"
 
-#: 工具面档位（``lite`` / ``full``）。**默认 ``lite``**：全量 434 个工具约 10.2 万
+#: 工具面档位（``lite`` / ``full``）。**默认 ``lite``**：全量 460 个工具约 11.5 万
 #: token/轮，且 qoder 未在 full 档验证过。
 TOOL_TIER_ENV = "FACHUAN_QODER_TOOL_TIER"
 

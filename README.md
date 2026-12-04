@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <code>38</code> 个业务模块 · <code>201</code> 个模型 · <code>771</code> 个 API 端点 · <code>454</code> 个 MCP 工具
+  <code>38</code> 个业务模块 · <code>210</code> 个模型 · <code>852</code> 个 API 端点 · <code>460</code> 个 MCP 工具
 </p>
 
 <p align="center">
@@ -36,10 +36,10 @@
 flowchart TB
     SRC["材料从哪来<br/>法院短信 · 客户上传链接<br/>邮箱 / 企微 · 本地扫描件"]
     SPA["React 19 SPA（Vite :5090）<br/>预处理 · 项目 · 立案<br/>Copilot · 设置"]
-    API["Django Ninja<br/>771 端点<br/>38 app / 201 模型"]
+    API["Django Ninja<br/>852 端点<br/>38 app / 210 模型"]
     AG["agent（pi runtime）<br/>进程池 + 四级审批<br/>多模型 · 流式输出"]
     DB["PostgreSQL · Valkey<br/>Django-Q2 · Channels"]
-    MCP["共享 MCP :8011<br/>454 工具，一份常驻"]
+    MCP["共享 MCP :8011<br/>460 工具，一份常驻"]
 
     SRC -->|上传 · 抓取| SPA
     SPA -->|REST| API
@@ -118,7 +118,7 @@ Copilot 横跨两条主线，差异化在这里：AI 不是侧边栏，是**能�
 | 关键决策 | 做法与理由 |
 |:---|:---|
 | **运行时** | 建在 [pi](https://github.com/earendil-works/pi-coding-agent) 上，独立于业务 app。审批状态落库可审计，会话状态纯净，进程池并发 |
-| **工具面** | 454 个 MCP 工具**一份常驻进程**共享（:8011）。8 并发实测 3.4s / 71MB；若每进程各起一份 stdio 则 4.1s / 1.8GB，且每路首响应等 6 秒冷启动 |
+| **工具面** | 460 个 MCP 工具**一份常驻进程**共享（:8011）。8 并发实测 3.4s / 71MB；若每进程各起一份 stdio 则 4.1s / 1.8GB，且每路首响应等 6 秒冷启动 |
 | **权限** | 工具调用前可阻塞等人工审批，分四级（低/中/高/紧急）；无人在线时高危工具挂起等离线审批 |
 | **身份** | 工具以**当前律师本人身份**调 REST，归属过滤、权限、审计与本人登录完全一致（修 confused deputy） |
 | **工具面收紧** | pi 只被声明 `mcp__fachuan__*`，内置 `read`/`bash`/`edit`/`write` 一律不给——它们能以 Django 进程权限读写文件、执行命令，是提示注入直通服务器 RCE 的通道 |
@@ -159,19 +159,19 @@ make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
 | 指标 | 数值 | 复核命令 |
 |:---|:---|:---|
 | 业务模块 | 38 | `rg -o '"apps\.[a-z_]+' backend/apiSystem/apiSystem/settings.py \| sort -u \| wc -l` |
-| 数据模型 | 201 | `apps.*` 业务 app 遍历 `get_models()` 求和（不含 django contrib / django_q 的 12 个底座模型，含则 213） |
-| API 端点 | 771 | `from apiSystem.api import api_v1; api_v1._get_urls()` 共 773，减 `openapi.json` / `docs` 两条调试路由 |
-| MCP 工具 | 454 | 导入 `mcp_server.server`，`asyncio.run(mcp.list_tools())` 计数；线上核对 `make mcp-verify` |
-| 数据库迁移 | 461 | `find backend/apps -path '*/migrations/*.py' ! -name '__init__.py' \| wc -l` |
-| 测试文件 | 1753 / 532 | 后端 `find backend/tests -name 'test_*.py'`；前端 `find frontend/src -name '*.test.ts*'` |
+| 数据模型 | 210 | `apps.*` 业务 app 遍历 `get_models()` 求和（不含 django contrib / django_q 的 12 个底座模型，含则 222） |
+| API 端点 | 852 | `from apiSystem.api import api_v1; api_v1._get_urls()` 共 854，减 `openapi.json` / `docs` 两条调试路由 |
+| MCP 工具 | 460 | 导入 `mcp_server.server`，`asyncio.run(mcp.list_tools())` 计数（内置 459 + 插件 1）；线上核对 `make mcp-verify` |
+| 数据库迁移 | 492 | `find backend/apps -path '*/migrations/*.py' ! -name '__init__.py' \| wc -l` |
+| 测试文件 | 1844 / 701 | 后端 `find backend/tests -name 'test_*.py'`；前端 `find frontend/src -name '*.test.ts*'` |
 
 <details>
-<summary><b>数字口径</b>：2026-11-28 实测；API 端点与 MCP 工具数含 <code>backend/plugins</code> 私有子模块（公开克隆少 16 条路由 + 17 个工具）</summary>
+<summary><b>数字口径</b>：2026-12-04 实测；API 端点与 MCP 工具数含 <code>backend/plugins</code> 私有子模块（公开克隆少 16 条路由 + 17 个工具）</summary>
 
 > 数字会随迭代增长，以「复核命令」列的实测结果为准。
 >
 > **API 端点与 MCP 工具数含 `backend/plugins` 私有子模块**：网上立案 / 诉讼保全 / 财产保全询价三族共 16 条路由 + 16 个 MCP 工具，另加 `weike_advanced_search` 1 个。
-> 公开克隆拿不到该子模块，这些能力**静默缺席**（启动日志各一行 WARNING，服务照常起）：实测 API 端点 **755**（757 减两条调试路由）、MCP 工具 **437**。
+> 公开克隆拿不到该子模块，这些能力**静默缺席**（启动日志各一行 WARNING，服务照常起）：实测 API 端点 **836**（854 减 16 条法院路由、再减两条调试路由）、MCP 工具 **443**（460 减 17）。
 
 </details>
 
