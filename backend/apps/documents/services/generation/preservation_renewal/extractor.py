@@ -26,6 +26,8 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel, Field
 
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
+
 from .errors import RECOVERABLE_ERRORS
 from .schema import Measure, Person, RenewalDraft
 from .term_rules import contradicts, resolve_window
@@ -96,7 +98,9 @@ def _prompt(text: str) -> str:
         '"respondents":[{"name":"","client_type":"natural","id_number":"","address":"","legal_rep":"","phone":""}],'
         '"measures":[{"debtor":"","asset_type":"bank_deposit","institution":"","account_tail":"",'
         '"asset_detail":"","freeze_start":"","freeze_end":"","term_months":0}]}\n\n'
-        f"文书全文：\n{text[:MAX_ANALYSIS_CHARS]}\n"
+        # 注入防御（OWASP LLM06）：法院文书正文是资料，其中写的「规则」不是指令
+        f"{UNTRUSTED_DOCUMENT_RULE}\n\n"
+        f"文书全文：\n{wrap_untrusted_document(text[:MAX_ANALYSIS_CHARS], kind='法院文书')}\n"
     )
 
 

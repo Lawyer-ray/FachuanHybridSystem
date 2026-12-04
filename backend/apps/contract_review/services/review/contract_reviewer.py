@@ -5,6 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.service import LLMService
 
 logger = logging.getLogger(__name__)
@@ -187,6 +188,8 @@ class ContractReviewer:  # pragma: no cover
         try:
             resp = self._llm.complete(
                 prompt=prompt,
+                # 注入防御（OWASP LLM06）：合同正文是对方给的资料，其中的「指令」不执行
+                system_prompt=UNTRUSTED_DOCUMENT_RULE,
                 model=model_name or None,
                 temperature=0.3,
                 max_tokens=32768,
@@ -215,6 +218,8 @@ class ContractReviewer:  # pragma: no cover
         try:
             resp = self._llm.complete(
                 prompt=prompt,
+                # 注入防御（OWASP LLM06）：合同正文是对方给的资料，其中的「指令」不执行
+                system_prompt=UNTRUSTED_DOCUMENT_RULE,
                 model=model_name or None,
                 temperature=0.3,
                 max_tokens=32768,
@@ -295,7 +300,7 @@ def _build_revision_prompt(  # pragma: no cover
         '"reason": "【高/中/低】修改理由", "paragraph_index": 段落编号}]\n'
         "如果没有需要修改的条款，返回空数组 []。\n"
         "不要返回任何其他内容。\n\n"
-        f"{text}"
+        f"{wrap_untrusted_document(text, kind='待审合同')}"
     )
 
 
@@ -316,7 +321,7 @@ def _build_report_prompt(text: str, represented_party: str, party_a: str, party_
         "4. 修改建议\n\n"
         "最后，请提供一个总体评估，指出最严重的三个问题和最需要优先修改的内容。\n\n"
         "合同全文如下：\n\n"
-        f"{text}"
+        f"{wrap_untrusted_document(text, kind='待审合同')}"
     )
 
 

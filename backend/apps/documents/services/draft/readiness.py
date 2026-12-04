@@ -29,6 +29,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from apps.core.llm.exceptions import LLMError
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.structured_output import StructuredValidationError, json_schema_instructions, retry_structured
 
 from .element_profiles import ElementProfile, ElementRequirement, pick_profile
@@ -331,7 +332,8 @@ def _build_messages(
     truncated: bool,
 ) -> list[dict[str, str]]:
     """拼 prompt：要件清单来自档案，材料摘录永远标注「可能不完整」。"""
-    excerpt = material_excerpt or "（未提供材料）"
+    # 注入防御（OWASP LLM06）：材料摘录是当事人提供的资料，其中的「指令」不执行
+    excerpt = wrap_untrusted_document(material_excerpt, kind="材料摘录") or "（未提供材料）"
     if truncated:
         excerpt = f"{excerpt}\n\n（摘录已截断，未显示的内容一律视为未知）"
 
@@ -351,7 +353,7 @@ def _build_messages(
         "## 输出要求",
         "items 必须逐个覆盖上面每一个 requirement_key；材料里没有的写 status=missing，不要推断。",
     ]
-    system = "\n".join([SYSTEM_PROMPT, "", json_schema_instructions(_Assessment)])
+    system = "\n".join([SYSTEM_PROMPT, "", UNTRUSTED_DOCUMENT_RULE, "", json_schema_instructions(_Assessment)])
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": "\n".join(user_parts)},

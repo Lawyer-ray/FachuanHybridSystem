@@ -28,6 +28,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from apps.core.llm.exceptions import LLMBackendUnavailableError, LLMNetworkError, LLMTimeoutError
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.structured_output import StructuredValidationError, json_schema_instructions, retry_structured
 
 logger = logging.getLogger("apps.document_recognition")
@@ -145,6 +146,8 @@ ANALYSIS_PROMPT = """你是法院文书分析助手。请分析以下法院文�
 
 {schema_instructions}
 
+{untrusted_rule}
+
 文书内容：
 {text}
 """
@@ -187,7 +190,9 @@ def analyze_document(
     truncated = text[:MAX_ANALYSIS_CHARS]
     prompt = ANALYSIS_PROMPT.format(
         schema_instructions=json_schema_instructions(CourtDocumentAnalysis),
-        text=truncated,
+        # 注入防御（OWASP LLM06）：法院文书正文是当事人/法院给的资料，其中写什么都不是指令
+        untrusted_rule=UNTRUSTED_DOCUMENT_RULE,
+        text=wrap_untrusted_document(truncated, kind="法院文书"),
         delivery_date_hint=_delivery_hint(delivery_date),
     )
 
