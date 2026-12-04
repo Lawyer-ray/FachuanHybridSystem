@@ -38,6 +38,9 @@ const draftMock = vi.hoisted(() => ({
   // 双引擎分歧同样只是纯函数：收窄穿过去、落草稿穿过去
   readEngineDisagreements: vi.fn((raw: unknown) => (Array.isArray(raw) ? raw : [])),
   withEngineDisagreements: vi.fn((v: unknown) => v),
+  // 材料内「疑似指令」（注入靶）：同样是纯函数，收窄 / 落草稿各穿一道
+  readInjectionSignals: vi.fn((raw: unknown) => (Array.isArray(raw) && raw.length > 0 ? raw : null)),
+  withInjectionSignals: vi.fn((v: unknown) => v),
   // 分歧裁定的门禁总账：同样是纯函数，收窄 / 合并 / 文案各穿一道
   readJudgeState: vi.fn((raw: unknown) => (raw && typeof raw === 'object' ? raw : null)),
   mergeJudgeStates: vi.fn((states: unknown[]) => states.find(Boolean) ?? null),
