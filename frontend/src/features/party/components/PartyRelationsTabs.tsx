@@ -1,7 +1,7 @@
 /**
  * 当事人 360 右栏：五类关联面。
  *
- * 案件 / 合同 / 证件 / 财产线索四栏的数据来自父级已取好的 `relations` 与详情里的
+ * 项目 / 子项目 / 证件 / 财产线索四栏的数据来自父级已取好的 `relations` 与详情里的
  * `identity_docs`；历史单独按需拉（`GET /clients/{id}/history`），点开历史 tab 才发
  * 请求——大多数访问是来核对「这个人还挂着哪些案子」，不该先等一屏变更记录。
  */
@@ -16,7 +16,15 @@ import { StatusBadge } from '@/components/shared/StatusBadge'
 import { cn } from '@/lib/utils'
 
 import { getPartyHistory } from '../api'
-import { FIELD_LABEL } from '../domain'
+import {
+  CASE_STATUS_LABEL,
+  CASE_TYPE_LABEL,
+  CONTRACT_STATUS_LABEL,
+  FIELD_LABEL,
+  LEGAL_STATUS_LABEL,
+  PARTY_ROLE_LABEL,
+  labelOf,
+} from '../domain'
 import { partyKeys } from '../hooks/use-party-detail'
 import type {
   PartyHistoryItem,
@@ -29,9 +37,14 @@ import type {
 
 type TabKey = 'cases' | 'contracts' | 'docs' | 'clues' | 'history'
 
+/**
+ * 界面词表：项目 / 子项目。产品里**没有「合同」「案件」这两个词**——
+ * 委托合同就是项目，挂在它下面的诉讼/非诉程序就是子项目。后端表名仍是
+ * contract / case，翻译只发生在这里。
+ */
 const TABS: Array<{ key: TabKey; label: string }> = [
-  { key: 'cases', label: '关联案件' },
-  { key: 'contracts', label: '关联合同' },
+  { key: 'contracts', label: '项目' },
+  { key: 'cases', label: '子项目' },
   { key: 'docs', label: '证件' },
   { key: 'clues', label: '财产线索' },
   { key: 'history', label: '变更历史' },
@@ -54,7 +67,7 @@ export function PartyRelationsTabs({
   relations: PartyRelations
   identityDocs: PartyIdentityDoc[]
 }) {
-  const [active, setActive] = useState<TabKey>('cases')
+  const [active, setActive] = useState<TabKey>('contracts')
   const history = useQuery({
     queryKey: partyKeys.history(partyId, 1),
     queryFn: ({ signal }) => getPartyHistory(partyId, 1, signal),
@@ -133,7 +146,7 @@ export function PartyRelationsTabs({
 }
 
 function CaseList({ items }: { items: PartyRelationCase[] }) {
-  if (items.length === 0) return <EmptyBlock className="py-10">还没有关联案件</EmptyBlock>
+  if (items.length === 0) return <EmptyBlock className="py-10">这个当事人还没有关联子项目</EmptyBlock>
   return (
     <ul className="divide-y divide-border-light">
       {items.map((item) => (
@@ -144,10 +157,12 @@ function CaseList({ items }: { items: PartyRelationCase[] }) {
             </div>
             <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11.5px] text-muted-foreground">
               {item.case_type ? <span>{item.case_type}</span> : null}
-              {item.legal_status ? <span>{item.legal_status}</span> : null}
+              {item.legal_status ? <span>{labelOf(LEGAL_STATUS_LABEL, item.legal_status)}</span> : null}
             </div>
           </div>
-          {item.status ? <StatusBadge tone="neutral">{item.status}</StatusBadge> : null}
+          {item.status ? (
+            <StatusBadge tone="neutral">{labelOf(CASE_STATUS_LABEL, item.status)}</StatusBadge>
+          ) : null}
         </li>
       ))}
     </ul>
@@ -155,7 +170,7 @@ function CaseList({ items }: { items: PartyRelationCase[] }) {
 }
 
 function ContractList({ items }: { items: PartyRelationContract[] }) {
-  if (items.length === 0) return <EmptyBlock className="py-10">还没有关联合同</EmptyBlock>
+  if (items.length === 0) return <EmptyBlock className="py-10">这个当事人还没有关联项目</EmptyBlock>
   return (
     <ul className="divide-y divide-border-light">
       {items.map((item) => (
@@ -168,11 +183,13 @@ function ContractList({ items }: { items: PartyRelationContract[] }) {
               {item.name}
             </Link>
             <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11.5px] text-muted-foreground">
-              {item.role ? <span>{item.role}</span> : null}
-              {item.case_type ? <span>{item.case_type}</span> : null}
+              {item.role ? <span>{labelOf(PARTY_ROLE_LABEL, item.role)}</span> : null}
+              {item.case_type ? <span>{labelOf(CASE_TYPE_LABEL, item.case_type)}</span> : null}
             </div>
           </div>
-          {item.status ? <StatusBadge tone="neutral">{item.status}</StatusBadge> : null}
+          {item.status ? (
+            <StatusBadge tone="neutral">{labelOf(CONTRACT_STATUS_LABEL, item.status)}</StatusBadge>
+          ) : null}
         </li>
       ))}
     </ul>

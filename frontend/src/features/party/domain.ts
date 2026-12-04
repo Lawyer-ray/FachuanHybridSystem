@@ -92,3 +92,73 @@ export const FIELD_LABEL: Record<string, string> = {
   is_our_client: '阵营',
   archived_at: '归档状态',
 }
+
+/**
+ * 关联面里后端只回代码值（`role` / `case_type` / `status` / `legal_status`），
+ * 中文表在这里补。**与 `workbench/contract-enums.ts` 同源**——那份不能直接 import
+ * （仓库红线：禁止 feature 之间互相 import），所以这里只复制关联面用到的最小集合。
+ * 后端枚举变了，两处都要动；页面上一旦出现裸代码，就是这里漏了一行。
+ */
+export const PARTY_ROLE_LABEL: Record<string, string> = {
+  PRINCIPAL: '委托人',
+  BENEFICIARY: '受益人',
+  OPPOSING: '对方当事人',
+}
+
+/** 项目类型（后端 `CaseType`） */
+export const CASE_TYPE_LABEL: Record<string, string> = {
+  civil: '民商事',
+  criminal: '刑事',
+  administrative: '行政',
+  labor: '劳动仲裁',
+  intl: '商事仲裁',
+  special: '专项服务',
+  advisor: '常法顾问',
+}
+
+/** 项目状态（后端 `ContractStatus`） */
+export const CONTRACT_STATUS_LABEL: Record<string, string> = {
+  unsigned: '未盖章',
+  active: '在办',
+  archived: '已归档',
+}
+
+/** 子项目状态（后端 `CaseStatus`） */
+export const CASE_STATUS_LABEL: Record<string, string> = {
+  active: '在办',
+  closed: '已结案',
+}
+
+/** 诉讼地位（后端 `LegalStatus`） */
+export const LEGAL_STATUS_LABEL: Record<string, string> = {
+  plaintiff: '原告',
+  defendant: '被告',
+  third: '第三人',
+  applicant: '申请人',
+  respondent: '被申请人',
+  criminal_defendant: '被告人',
+  victim: '被害人',
+  appellant: '上诉人',
+  appellee: '被上诉人',
+  orig_plaintiff: '原审原告',
+  orig_defendant: '原审被告',
+  orig_third: '原审第三人',
+}
+
+/**
+ * 删除阻断项的中文名。**不用后端给的 `label`**：后端说的是数据表口径
+ * （合同 / 案件），而界面已经统一成项目 / 子项目，两套词同时出现会让人以为是两件事。
+ */
+export const BLOCKER_LABEL: Record<string, string> = {
+  contract: '项目',
+  case: '子项目',
+  supplementary: '补充协议',
+  gsxt: '企查报告任务',
+  clue: '财产线索',
+}
+
+/** 代码值 → 中文；查不到时原样返回代码，宁可露出英文也不静默吞掉 */
+export function labelOf(map: Record<string, string>, code: string | null | undefined): string {
+  if (!code) return ''
+  return map[code] ?? code
+}

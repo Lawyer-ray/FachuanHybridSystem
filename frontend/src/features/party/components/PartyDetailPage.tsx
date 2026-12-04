@@ -1,5 +1,5 @@
 /**
- * 当事人 360：左档案卡（读 / 改）+ 右关联面（案件 / 合同 / 证件 / 线索 / 历史）。
+ * 当事人 360：左档案卡（读 / 改）+ 右关联面（项目 / 子项目 / 证件 / 线索 / 历史）。
  *
  * 页面本身不做抽屉：URL `/parties/:id` 就是「这个人的全景」，可以从 ⌘K、业务页
  * 的 PartyLink、聊天里直接外链。把同一份内容再塞进右侧抽屉，会出现「页面里再开
@@ -25,7 +25,7 @@ import { errMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
 import { archiveParty, unarchiveParty } from '../api'
-import { SIDE_LABEL } from '../domain'
+import { BLOCKER_LABEL, SIDE_LABEL } from '../domain'
 import { usePartyDetail } from '../hooks/use-party-detail'
 import type { PartyRelations, PartyWriteInput } from '../types'
 import { PartyArchiveCard } from './PartyArchiveCard'
@@ -117,7 +117,7 @@ export function PartyDetailPage() {
               编辑
             </HeaderAction>
             <HeaderAction onClick={runConflict} disabled={conflictLoading}
-              title="到 OA 查历史案件里的利冲记录（只作参考，不阻断改档）">
+              title="到 OA 查历史项目里的利冲记录（只作参考，不阻断改档）">
               {conflictLoading ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
               利冲检查
             </HeaderAction>
@@ -149,7 +149,7 @@ export function PartyDetailPage() {
             {conflictLoading ? '查询中…' : '重新检查'}
           </HeaderAction>
         }>
-        {conflictLoading ? <LoadingBlock text="正在查 OA 历史案件…" />
+        {conflictLoading ? <LoadingBlock text="正在查 OA 历史项目…" />
           : conflictResult ? <ConflictResultView result={conflictResult} />
             : <EmptyBlock>还没有利冲检查结果</EmptyBlock>}
       </DetailDrawer>
@@ -179,7 +179,8 @@ function HeaderAction({ onClick, disabled, title, children }: {
 /** 删除按钮的 title：不可删时把 blockers 逐条列出来，而不是只说「有业务关联」 */
 function blockersTitle(relations: PartyRelations): string {
   if (relations.deletable) return '删除当事人（不可撤销，需二次确认）'
-  const detail = relations.blockers.map((b) => `${b.label} ${b.count}`).join('、')
+  // 用统一词表（项目/子项目），不直出后端的「合同/案件」——两套词会让人以为是两件事
+  const detail = relations.blockers.map((b) => `${BLOCKER_LABEL[b.kind] ?? b.label} ${b.count}`).join('、')
   return detail ? `不可删除：仍有 ${detail}，请先解除关联` : '不可删除：仍有业务关联未清理'
 }
 
@@ -213,7 +214,7 @@ function ConflictResultView({ result }: { result: PartyConflictResult }) {
           {result.hits.map((hit, index) => (
             <li key={`${hit.project_no}-${index}`} className="px-3 py-2">
               <div className="flex flex-wrap items-baseline gap-x-2">
-                <span className="text-[12.5px] font-[550] text-foreground">{hit.project_name || '（案件名为空）'}</span>
+                <span className="text-[12.5px] font-[550] text-foreground">{hit.project_name || '（项目名为空）'}</span>
                 {hit.project_no ? <span className="text-[10.5px] text-muted-foreground tabular-nums">{hit.project_no}</span> : null}
               </div>
               <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">

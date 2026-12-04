@@ -83,8 +83,8 @@ const RELATIONS: PartyRelations = {
   property_clues: [{ id: 31, name: '某银行账户' }],
   deletable: false,
   blockers: [
-    { kind: 'case', label: '关联案件', count: 2 },
-    { kind: 'contract', label: '关联合同', count: 1 },
+    { kind: 'case', label: '案件', count: 2 },
+    { kind: 'contract', label: '合同', count: 1 },
   ],
 }
 
@@ -124,8 +124,9 @@ describe('PartyDetailPage', () => {
     setup()
     expect(await screen.findByRole('heading', { level: 1, name: '张某' })).toBeTruthy()
 
-    expect(within(screen.getByRole('tab', { name: /关联案件/ })).getByText('2')).toBeTruthy()
-    expect(within(screen.getByRole('tab', { name: /关联合同/ })).getByText('1')).toBeTruthy()
+    // 界面词表是「项目 / 子项目」：产品里没有「合同」「案件」这两个词
+    expect(within(screen.getByRole('tab', { name: /子项目/ })).getByText('2')).toBeTruthy()
+    expect(within(screen.getByRole('tab', { name: /^项目/ })).getByText('1')).toBeTruthy()
     expect(within(screen.getByRole('tab', { name: /^证件/ })).getByText('1')).toBeTruthy()
     expect(within(screen.getByRole('tab', { name: /财产线索/ })).getByText('1')).toBeTruthy()
   })
@@ -148,7 +149,8 @@ describe('PartyDetailPage', () => {
     const remove = await screen.findByRole('button', { name: '删除' })
 
     expect((remove as HTMLButtonElement).disabled).toBe(true)
-    expect(remove.getAttribute('title')).toContain('关联案件 2')
-    expect(remove.getAttribute('title')).toContain('关联合同 1')
+    // blockers 的中文名走前端统一词表：后端说「合同/案件」，界面说「项目/子项目」
+    expect(remove.getAttribute('title')).toContain('子项目 2')
+    expect(remove.getAttribute('title')).toContain('项目 1')
   })
 })

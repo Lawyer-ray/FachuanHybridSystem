@@ -130,7 +130,7 @@ export function PartyFormFields({
             ))}
           </div>
           <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-            改为「对方」后，已挂在合同上的「委托人」角色会被后端自动降级为「对方当事人」。
+            改为「对方」后，已挂在项目上的「委托人」角色会被后端自动降级为「对方当事人」。
           </p>
         </div>
       )}
