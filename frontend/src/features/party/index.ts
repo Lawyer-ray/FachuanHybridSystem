@@ -1,0 +1,32 @@
+/**
+ * 当事人库 feature 的对外出口。
+ * 其它 feature / app 层只应从这里引，不穿透内部目录（`eslint.config.js` 的
+ * `no-restricted-imports` 只放行 `@/features/party`）。
+ *
+ * ═══ 为什么页面是静态出口（与 workbench 的 lazy 出口相反）═══
+ * workbench 每个页面各占一个 chunk，所以那边只出 `XxxPageLazy`；这里列表页与
+ * 360 详情页是**同一份数据层**（`api.ts` / `domain.ts` / `types.ts`）的两个视图，
+ * 而「从列表点进某个人」是最高频路径——拆两个 chunk 等于让人每点一次当事人就多
+ * 下一次请求。所以两页共用**一次** `import('@/features/party')`（见
+ * `app/preload.ts` 的 `PartyListPageLazy` / `PartyDetailPageLazy`），本文件如实
+ * 静态导出页面组件，动态入口只留那一处。
+ *
+ * 代价（与 `material-prep` 桶出口同一取舍）：谁静态引了本域（比如只想要 `PartyLink`
+ * 的项目编辑页、案件详情右栏），谁就一并把两页的模块图带进自己的 chunk。这两处都在
+ * 懒加载页里（`EditProjectPageLazy` / `ProjectDetailPageLazy`），首屏 chunk 不受影响。
+ */
+
+export { PartyListPage } from './components/PartyListPage'
+export { PartyDetailPage } from './components/PartyDetailPage'
+
+/**
+ * 当事人在业务页里的唯一点击入口（项目编辑页当事人区、案件详情右栏）。
+ * 名字带「当事人 360」的虚线链接样式，`id` 缺失时自己退化成纯文本。
+ */
+export { PartyLink } from './components/PartyLink'
+
+/**
+ * 当事人档案字段组（主体类型 / 名称 / 证件 / 电话 / 地址 / 法定代表人），
+ * 建档、改档、业务页弹窗共用一份——字段与后端校验规则只在这里维护一遍。
+ */
+export { PartyFormFields } from './components/PartyFormFields'

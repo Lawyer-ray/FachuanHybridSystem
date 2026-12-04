@@ -91,6 +91,8 @@ vi.mock('./preload', () => ({
   WorkbenchPageLazy: () => <div data-testid="workbench">工作台</div>,
   SettingsPageLazy: () => <LocationTag testid="settings" />,
   ReviewWorkbenchPageLazy: () => <div data-testid="review">复审台</div>,
+  PartyListPageLazy: () => <div data-testid="party-list">当事人库</div>,
+  PartyDetailPageLazy: () => <div data-testid="party-detail">当事人</div>,
   BankLitigationPageLazy: ({ initialCaseId }: { initialCaseId?: number | null }) => {
     seen.caseIds.push(initialCaseId ?? null)
     return <div data-testid="bank-litigation">{String(initialCaseId ?? 'null')}</div>

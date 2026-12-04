@@ -1,5 +1,6 @@
 import { fmtCNDate, partyCopyText } from '../../domain'
 import { safeHttpUrl } from '@/lib/url'
+import { PartyLink } from '@/features/party'
 import type { WorkbenchDeal } from '../../types'
 import { CopyButton } from '../CopyButton'
 import { railFacts, railParties } from './detail-domain'
@@ -25,7 +26,10 @@ export function RailParties({ deal }: { deal: WorkbenchDeal }) {
         >
           <div className="flex items-start gap-2">
             <span className="min-w-0 flex-1">
-              <span className="text-[13px] font-[620] tracking-[-0.005em]">{p.name}</span>
+              {/* 名字可点进当事人 360（新窗口：右栏读者常在核对案卷，不想丢掉左栏进度）；
+                  身份 badge、复制按钮与其余版式不动。`clientId` 缺失时 PartyLink 自己
+                  退化成纯文本——演示数据就是这种情形。 */}
+              <PartyLink id={p.clientId} name={p.name} />
               <span className={'ml-1.5 text-[10.5px] ' + (p.ours ? 'text-foreground' : 'text-muted-foreground')}>
                 {p.role || '当事人'}
               </span>

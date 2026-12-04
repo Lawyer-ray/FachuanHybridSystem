@@ -1,0 +1,120 @@
+/**
+ * 当事人 360 的利冲检查入口。
+ *
+ * 为什么不复用 `features/workbench/api/conflict.ts`：本批次的 `party/api.ts` 是
+ * 只读契约，而 `contractsApi` 属于 workbench 的私有客户端；跨 feature 引它会把
+ * 两个域的请求层绑在一起。这里用同一份 `createApiClient` 前缀就地发一次，
+ * 入参与 workbench 那份保持一致（`names` + `side` + 可选 `contract_id`）。
+ *
+ * 失败**绝不返回 none**：没查成把「没查成」显示成「无冲突」，等于把风险提示
+ * 变成免责声明。任何失败都降级为 `unknown`，由界面写明「无法判定 ≠ 无冲突」。
+ */
+
+import { useCallback, useState } from 'react'
+
+import { createApiClient } from '@/lib/api'
+import { errMessage } from '@/lib/errors'
+import type { Tone } from '@/lib/tone'
+
+/** 后端判定引擎的五档（多一档要回来同步这里的文案与色） */
+export type ConflictVerdict = 'block' | 'approve' | 'review' | 'none' | 'unknown'
+
+/** 本次检查站哪一边：当事人是我方 → 委托人；对方 → 对方的代理人 */
+export type ConflictSide = 'PRINCIPAL' | 'OPPOSING'
+
+/** OA 里的一条历史案件（字段与后端返回同形，前端不重算归属） */
+export interface ConflictHit {
+  role: string
+  project_name: string
+  project_no: string
+  customer_name: string
+  status: string
+  status_open: boolean
+  manager_name: string
+  relation: string
+  apptype: string
+  card_no: string
+}
+
+export interface PartyConflictResult {
+  verdict: ConflictVerdict
+  advice: string
+  total: number
+  hits: ConflictHit[]
+  /** 非 null = 这次是降级结论（超时 / OA 未登录 / 后端报错），原因原样透出 */
+  degraded_reason: string | null
+}
+
+interface VerdictView {
+  label: string
+  tone: Tone
+  advice: string
+}
+
+/** 五档唯一映射：徽标文案、颜色、兜底建议都从这里取，页面不再写第二份 */
+export const CONFLICT_VERDICT: Record<ConflictVerdict, VerdictView> = {
+  block: {
+    label: '冲突',
+    tone: 'red',
+    advice: '有在办冲突，不能接：先走 OA 利冲审批，通过前不要接触对方当事人。',
+  },
+  approve: {
+    label: '需审批',
+    tone: 'purple',
+    advice: '命中已结案案件，仍需审批：提交利冲审批通过后再推进。',
+  },
+  review: {
+    label: '待核对',
+    tone: 'yellow',
+    advice: '命中同名或关联记录，逐条核对与本所既有客户/案件是否真的对立。',
+  },
+  none: {
+    label: '无冲突',
+    tone: 'green',
+    advice: '未发现冲突。正式结论仍以 OA 立项申请里的利冲审批为准。',
+  },
+  unknown: {
+    label: '无法判定',
+    tone: 'neutral',
+    advice: '无法判定 ≠ 无冲突：这次没查成，不代表没有冲突，请到 OA 人工核对后再决定。',
+  },
+}
+
+/** 客户端超时单独放宽：后端要逐个名称变体查 OA，最坏路径会超过 ky 默认 10s */
+const CONFLICT_TIMEOUT_MS = 60_000
+
+const contractsApi = createApiClient({ prefix: '/api/v1/contracts' })
+
+export function usePartyConflict() {
+  const [loading, setLoading] = useState(false)
+  const [result, setResult] = useState<PartyConflictResult | null>(null)
+
+  const check = useCallback(async (input: { name: string; side: ConflictSide }) => {
+    const name = input.name.trim()
+    setLoading(true)
+    setResult(null)
+    try {
+      const next = await contractsApi
+        .post('conflicts/check', {
+          json: { names: [name], side: input.side },
+          timeout: CONFLICT_TIMEOUT_MS,
+        })
+        .json<PartyConflictResult>()
+      setResult(next)
+    } catch (e) {
+      const reason = errMessage(e, '利冲预查请求失败', '利冲预查请求超时')
+      setResult({
+        verdict: 'unknown',
+        advice: CONFLICT_VERDICT.unknown.advice,
+        total: 0,
+        hits: [],
+        // 前缀「没查成」不能省：没有它，界面会把这行当成「查过了、没有」的说明
+        degraded_reason: `没查成：${reason}`,
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  return { loading, result, check }
+}

@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+/**
+ * 当事人 360 页面单测（jsdom + 真实 timers）。
+ *
+ * mock 边界：`../api` 里会发请求的详情/关联/历史/改档/归档函数；`clientApi` 与类型
+ * 保持真实导出。覆盖三件会直接影响律师判断的事：
+ * 1. 读态能看见人是谁、关联 tab 各有多少条；
+ * 2. 改档只提交改动字段（后端 exclude_unset，多传会变成显式清空）；
+ * 3. 有关联时删除按钮必须是 disabled，且 title 说清被什么挡住。
+ */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}))
+
+vi.mock('../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api')>()
+  return {
+    ...actual,
+    getParty: vi.fn(),
+    getPartyRelations: vi.fn(),
+    getPartyHistory: vi.fn(),
+    updateParty: vi.fn(),
+    archiveParty: vi.fn(),
+    unarchiveParty: vi.fn(),
+  }
+})
+
+import {
+  archiveParty,
+  getParty,
+  getPartyHistory,
+  getPartyRelations,
+  unarchiveParty,
+  updateParty,
+} from '../api'
+import type { PartyDetail, PartyRelations } from '../types'
+import { PartyDetailPage } from './PartyDetailPage'
+
+const PARTY: PartyDetail = {
+  id: 7,
+  name: '张某',
+  phone: '13800138000', // privacy-allow
+  address: '佛山市南海区桂城街道',
+  client_type: 'natural',
+  client_type_label: '自然人',
+  id_number: '440600199001011233',
+  legal_representative: '',
+  legal_representative_id_number: '',
+  is_our_client: true,
+  identity_docs: [
+    {
+      id: 1,
+      doc_type: 'id_card',
+      doc_type_label: '身份证',
+      file_path: '/media/id-card.jpg',
+      expiry_date: '2030-01-01',
+      uploaded_at: '2026-01-01T00:00:00Z',
+    },
+  ],
+  identity_doc_status: 'complete',
+  case_count: 2,
+  contract_count: 1,
+  archived_at: null,
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+}
+
+const RELATIONS: PartyRelations = {
+  cases: [
+    { id: 11, name: '张某诉某公司劳动争议', case_type: '劳动争议', status: '在办', legal_status: '原告' },
+    { id: 12, name: '某银行诉张某金融借款合同纠纷', case_type: '金融借款', status: '已结案', legal_status: '被告' },
+  ],
+  contracts: [
+    { id: 21, name: '张某委托代理合同', case_type: '民事', status: '在办', role: '委托人' },
+  ],
+  supplementary_agreements: [],
+  gsxt_tasks: [],
+  property_clues: [{ id: 31, name: '某银行账户' }],
+  deletable: false,
+  blockers: [
+    { kind: 'case', label: '关联案件', count: 2 },
+    { kind: 'contract', label: '关联合同', count: 1 },
+  ],
+}
+
+const getPartyMock = vi.mocked(getParty)
+const relationsMock = vi.mocked(getPartyRelations)
+const historyMock = vi.mocked(getPartyHistory)
+const updateMock = vi.mocked(updateParty)
+const archiveMock = vi.mocked(archiveParty)
+const unarchiveMock = vi.mocked(unarchiveParty)
+
+function setup(path = '/parties/7') {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/parties" element={<div>parties-list</div>} />
+          <Route path="/parties/:id" element={<PartyDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getPartyMock.mockResolvedValue(PARTY)
+  relationsMock.mockResolvedValue(RELATIONS)
+  historyMock.mockResolvedValue({ items: [], total: 0 })
+  updateMock.mockImplementation(async (_id, patch) => ({ ...PARTY, ...patch }) as PartyDetail)
+  archiveMock.mockResolvedValue(undefined)
+  unarchiveMock.mockResolvedValue(undefined)
+})
+
+describe('PartyDetailPage', () => {
+  it('读态渲染姓名与关联 tab 计数', async () => {
+    setup()
+    expect(await screen.findByRole('heading', { level: 1, name: '张某' })).toBeTruthy()
+
+    expect(within(screen.getByRole('tab', { name: /关联案件/ })).getByText('2')).toBeTruthy()
+    expect(within(screen.getByRole('tab', { name: /关联合同/ })).getByText('1')).toBeTruthy()
+    expect(within(screen.getByRole('tab', { name: /^证件/ })).getByText('1')).toBeTruthy()
+    expect(within(screen.getByRole('tab', { name: /财产线索/ })).getByText('1')).toBeTruthy()
+  })
+
+  it('点「编辑」改电话后保存：updateParty 只收到 {phone}', async () => {
+    setup()
+    await screen.findByRole('heading', { level: 1, name: '张某' })
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+    const phone = await screen.findByDisplayValue('13800138000') // privacy-allow
+    fireEvent.change(phone, { target: { value: '13900139000' } }) // privacy-allow
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(updateMock).toHaveBeenCalledTimes(1))
+    expect(updateMock).toHaveBeenCalledWith(7, { phone: '13900139000' }) // privacy-allow
+  })
+
+  it('deletable:false 时删除按钮 disabled，title 列出 blockers', async () => {
+    setup()
+    const remove = await screen.findByRole('button', { name: '删除' })
+
+    expect((remove as HTMLButtonElement).disabled).toBe(true)
+    expect(remove.getAttribute('title')).toContain('关联案件 2')
+    expect(remove.getAttribute('title')).toContain('关联合同 1')
+  })
+})

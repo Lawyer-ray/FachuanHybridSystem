@@ -50,6 +50,10 @@ export const ROUTES = {
   demoDeck: '/demo/litigation/deck',
   /** 指定案件的立案工作台（`:id` = 案件 id） */
   bankLitigationCase: '/bank-litigation/:id',
+  /** 当事人库（不进导航栏；入口＝⌘K 检索 + 业务页 PartyLink + 直接 URL） */
+  parties: '/parties',
+  /** 当事人 360（可外链、可收藏） */
+  partyDetail: '/parties/:id',
 } as const
 
 /** 登录页（退出登录后跳这里） */
@@ -86,6 +90,16 @@ export function materialPrepDetail(id: number | string): string {
 /** 项目列表（合同大行流 + 详情抽屉） */
 export function projectList(): string {
   return ROUTES.projects
+}
+
+/** 当事人库：全所当事人的统一入口 */
+export function partyList(): string {
+  return ROUTES.parties
+}
+
+/** 当事人 360：`id` 必填，缺了就回落列表（调用方常拿到「可能没有」的归属 id） */
+export function partyDetail(id: number | string | null | undefined): string {
+  return id == null || id === '' ? ROUTES.parties : `/parties/${id}`
 }
 
 /** 项目编辑页（合同事实 / 收费 / 代理阶段）；缺 id 同样回落列表 */

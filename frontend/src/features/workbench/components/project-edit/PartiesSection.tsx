@@ -1,6 +1,7 @@
 import { Loader2, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { PartyLink } from '@/features/party'
 
 import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
 import type { ClientPrefill, PartyClientHit } from '../../api'
@@ -82,7 +83,14 @@ export function PartiesSection({
                 key={party.client_id}
                 className="flex items-center gap-2 border-b border-border-light py-1.5 last:border-b-0"
               >
-                <span className="min-w-0 shrink truncate text-[13px]">{name}</span>
+                {/* 名字是当事人 360 的唯一入口（新窗口打开：本区「即时生效」，同页其它
+                    字段却等「保存」，带走在途编辑会丢）。`client_detail` 缺 id 时
+                    PartyLink 自己退化成纯文本，不再拼 /parties/undefined。 */}
+                <PartyLink
+                  id={party.client_detail?.id}
+                  name={name}
+                  className="min-w-0 shrink truncate"
+                />
                 {lookup && (
                   <ConflictBadge name={name} lookup={lookup} onRetry={() => onRetryConflict(name, party.role)} />
                 )}
