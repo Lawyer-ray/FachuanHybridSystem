@@ -41,6 +41,9 @@ const conflict = vi.hoisted(() => ({
   getOaLoginStatus: vi.fn(),
 }))
 vi.mock('../../api/conflict', () => conflict)
+// 扫码窗已上提到 `components/shared/OaLoginDialog`，它直接引 `@/lib/oa-login`，
+// 所以同一份 spy 要在两个模块边界上都挂一次
+vi.mock('@/lib/oa-login', () => conflict)
 
 const nav = vi.hoisted(() => ({ navigate: vi.fn() }))
 vi.mock('react-router', async (importOriginal) => {
