@@ -14,13 +14,10 @@
  *    （pr-ready / guardrails / pre-commit）都碰不到它。
  * 3. **浅克隆让「已合并」难以判定**：`.git/shallow` 下 `--merged` / `git cherry`
  *    给出的是假结论（实测被它骗过一次：报告「151 条补丁未进 main」，实际内容
- *    98% 已在 main）。因此浅克隆下不跑内容级判定（见 `isContentMerged`），
- *    只按「目录在不在 / 脏不脏 / 推没推」处理（要精确判定得 `git fetch --unshallow`）。
- * 4. **rebase / squash 合并会骗过祖先关系**（2026-12-04 实测，代价是本脚本自己给错过结论）：
- *    `--is-ancestor` 只在「真 merge」后成立。本仓库 `pr-flow.md` 默认 `--rebase`，
- *    合并时 SHA 全被重写 → 合并完成后每个已合并分支的祖先关系全都断，闸门从
- *    「可回收」退化成「仅本地」。信号一消失就没人收，worktree 就囤着（PIT-022）。
- *    所以祖先判假时**必须回退到内容级**（`git cherry` 无 `+` 即等价已合入）。
+ *    98% 已在 main）。但有一条**不信历史也能用**的判据：
+ *    `git merge-base --is-ancestor <branch> HEAD` —— 真 merge（非 squash）进来的分支
+ *    是 HEAD 的祖先，这个判定在浅克隆里同样成立。squash 合并的分支则判不出来，
+ *    仍按「目录在不在 / 脏不脏 / 推没推」处理（要精确判定得 `git fetch --unshallow`）。
  *
  * ## 判据（FAIL 会让 `make guardrails` 非零退出）
  *
@@ -30,8 +27,7 @@
  * | 有未提交改动 且 分支未推送 | FAIL | 改动**只存在于这台机器上的这个目录**，误删即丢 |
  * | 有分支但从未推送 且 最后提交超过 N 天 | FAIL | 最典型的「合并债」：内容可能已在主线，但无人能确认 |
  * | detached（不属于任何分支）且超过 N 天 | FAIL | 临时手段忘了收（本仓库允许 detached + patch 交付，但必须当场收掉） |
- * | 分支已是本分支/主线的**祖先**（`merge-base --is-ancestor`） | 可回收 | 真 merge 进来的，内容与提交都在主线里 |
- * | 祖先关系不成立但**补丁内容等价**（`git cherry` 无 `+`） | 可回收 | rebase / squash 合并把 SHA 重写了，内容其实已在主线（浅克隆下不采用此条） |
+ * | 分支已是本分支/主线的**祖先**（`merge-base --is-ancestor`） | 可回收 | 真 merge（非 squash）进来的，内容与提交都在主线里 |
  * | 分支已推送 且 空闲超过 2N 天 | WARN | 内容在远端有备份，可安全回收 |
  * | 浅克隆 | WARN（一次性） | 提示 `git fetch --unshallow`，否则永远无法确认合并状态 |
  *
@@ -189,25 +185,6 @@ function isMergedIntoHead(sha) {
   }
 }
 
-/**
- * 内容级「已合并」：不看 SHA 祖先关系，所以 rebase / squash 合并不影响它。
- *
- * 判据是 `git cherry HEAD <rev>` 里**没有一条 `+`**（`+` = 该提交的补丁在 HEAD 里找不到
- * 等价物，`-` = 找到了）。这就是 `docs/harness/backend/git-plugins.md` 审计清单推荐的做法。
- *
- * 浅克隆下 `git cherry` 会给假结论，**调用方必须自己跳过**（见 `inspect` 的 shallow 参数）。
- */
-function isContentMerged(rev) {
-  if (!rev) return false;
-  try {
-    const out = execFileSync("git", ["cherry", "HEAD", rev], { cwd: repoRoot, encoding: "utf8" });
-    const lines = out.split("\n").filter((line) => line.trim() !== "");
-    return lines.length > 0 && lines.every((line) => line.startsWith("-"));
-  } catch {
-    return false;
-  }
-}
-
 /** 该提交是否已存在于任何远端分支（= 内容有远端备份）。 */
 function isPushed(sha) {
   if (!sha) return false;
@@ -224,7 +201,7 @@ function exists(p) {
   }
 }
 
-function inspect(entry, shallow = false) {
+function inspect(entry) {
   const main = path.resolve(entry.path) === path.resolve(repoRoot);
   if (main) return null; // 主工作区不参与检查（`git status` 已由别的护栏覆盖）
 
@@ -257,10 +234,7 @@ function inspect(entry, shallow = false) {
   row.dirty = state.changed;
   row.untracked = state.untracked;
   row.pushed = isPushed(entry.head);
-  const byAncestry = isMergedIntoHead(entry.head);
-  // 祖先判假时回退到内容级：rebase / squash 合并会把 SHA 重写（pr-flow 的默认合并方式）
-  row.merged = byAncestry || (!shallow && isContentMerged(entry.head));
-  row.mergedByContent = row.merged && !byAncestry;
+  row.merged = isMergedIntoHead(entry.head);
   const idle = idleDays(entry.path, entry.path);
   row.ageDays = Number.isFinite(idle) ? Math.floor(idle) : null;
 
@@ -273,11 +247,7 @@ function inspect(entry, shallow = false) {
       row.reasons.push(`分支已合并进当前分支，但这里有 ${row.dirty} 个已跟踪文件的未提交改动（确认是要留的新东西还是残留）`);
     } else {
       row.verdict = "WARN";
-      row.reasons.push(
-        row.mergedByContent
-          ? "已 rebase/squash 合并（SHA 祖先关系不成立，但补丁内容已在当前分支）—— worktree 可回收"
-          : "分支已合并进当前分支（merge-base --is-ancestor 成立），worktree 可回收",
-      );
+      row.reasons.push("分支已合并进当前分支（merge-base --is-ancestor 成立），worktree 可回收");
     }
     return row;
   }
@@ -312,7 +282,7 @@ function inspect(entry, shallow = false) {
 function main() {
   const shallow = isShallow();
   const rows = listWorktrees()
-    .map((entry) => inspect(entry, shallow))
+    .map(inspect)
     .filter(Boolean);
 
   const fails = rows.filter((r) => r.verdict === "FAIL");
