@@ -3,6 +3,7 @@
  *
  * 边界：
  * - 只在 `getDemoMode() === 'step'` 且非 `/demo/litigation`、`/demo/live` 时渲染；
+ * - **任何演示栈端口上都不渲染**（`isDemoPort()`）：那里由 6 幕 actor 的胶囊 ▶ 驱动；
  * - `live` 模式下自动隐藏，保证业务真页面零演示条视觉干扰；
  * - 与 4:55 右下角倒计时协同：左侧留白、右侧预留倒计时悬浮空间，绝不重叠；
  * - 响应全局 `DEMO_SPACE_ADVANCE_EVENT`（按空格推进下一步），在真页面与控制台之间丝滑衔接；
@@ -60,8 +61,11 @@ export function DemoCuebar() {
     return () => window.removeEventListener(DEMO_STATE_EVENT, sync)
   }, [])
 
-  // 5095 的驱动线已收敛成"胶囊一颗 ▶ 播当前页"（6 幕 / actor）。遥控条是 17 步主台的旧入口，
+  // 演示栈的驱动线已收敛成"胶囊一颗 ▶ 播当前页"（6 幕 / actor）。遥控条是 17 步主台的旧入口，
   // 两条一起挂在真页面上时，屏幕左下角一条「1/17」、右下角一条胶囊，观众会看混。
+  // ⚠️ 判据是**端口白名单**（`DEMO_STACK_PORTS`）：新开演示栈时忘了把端口加进去，这里就会
+  // 放行——2026-12-06 的 5096 上用户看到的就是这条早该消失的提示栏 + 「怎么自己跳进操作播放」，
+  // 两件事同一个根因。加端口时同时改 `demo-mode.ts` 的白名单与本文件的守卫测试。
   if (isDemoPort()) return null
   if (mode !== 'step') return null
   if (pathname === DEMO_CONSOLE_PATH || pathname === DEMO_LIVE_PATH) return null

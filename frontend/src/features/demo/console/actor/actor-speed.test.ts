@@ -8,6 +8,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { DEMO_STACK_PORTS } from '../demo-mode'
+
 const atPort = (port: string) => {
   const original = window.location
   Object.defineProperty(window, 'location', { value: { ...original, port }, configurable: true })
@@ -20,14 +22,17 @@ describe('initialActorSpeed', () => {
     vi.resetModules()
   })
 
-  it('演示栈（5095/5092）固定 2×，localStorage 写了也不听', async () => {
-    window.localStorage.setItem('fachuan.demo.actor.speed', '0.5')
-    const restore = atPort('5095')
-    try {
-      const { initialActorSpeed } = await import('./useActor')
-      expect(initialActorSpeed()).toBe(2)
-    } finally {
-      restore()
+  it('每个演示端口都固定 2×，localStorage 写了也不听', async () => {
+    // 按 `DEMO_STACK_PORTS` 循环：白名单加端口时这条自动覆盖（原来写死 5095，5096 漏了就没人守）
+    for (const port of DEMO_STACK_PORTS) {
+      window.localStorage.setItem('fachuan.demo.actor.speed', '0.5')
+      const restore = atPort(port)
+      try {
+        const { initialActorSpeed } = await import('./useActor')
+        expect(initialActorSpeed(), `端口 ${port} 上不是 2×`).toBe(2)
+      } finally {
+        restore()
+      }
     }
   })
 

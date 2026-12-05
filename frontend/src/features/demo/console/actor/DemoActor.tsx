@@ -1,5 +1,6 @@
 /**
- * 「一幕一个按钮」的挂载点：过场卡 + 胶囊 + 假光标，只在演示栈（5092 / 5095）渲染。
+ * 「一幕一个按钮」的挂载点：过场卡 + 胶囊 + 假光标，只在演示栈渲染
+ * （判据是 `isDemoStack()`，端口白名单在 `demo-mode.ts` 的 `DEMO_STACK_PORTS`）。
  *
  * 为什么不挂在 AppShell：开场页 `intro.html` 与收尾页 `open-source.html` 是静态 HTML，
  * 不经 React 路由；挂在 router 顶层与倒计时同层，才能覆盖所有 React 页面。
