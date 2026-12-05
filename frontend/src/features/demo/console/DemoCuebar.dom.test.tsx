@@ -10,7 +10,9 @@
  * 1. 演示模式关闭时返回 null —— 平时任何人都不该看到它；
  * 2. 演示模式打开时渲染出当前站与预算；
  * 3. 在控制台路由上返回 null —— 控制台自带站导航，两条导航同场会打架，
- *    而且左右键会把控制台窗口本身 assign 走。
+ *    而且左右键会把控制台窗口本身 assign 走；
+ * 4. 在**任何**演示栈端口上都返回 null（`DEMO_STACK_PORTS` 循环断言）——
+ *    那里由 6 幕 actor 的右下角胶囊驱动，两条计数器同场会让观众看混。
  */
 
 import { act, fireEvent, render, screen } from '@testing-library/react'
@@ -22,6 +24,7 @@ import { DemoCuebar } from './DemoCuebar'
 import { DEFAULT_DEMO_CONTEXT, DEMO_CONTEXT_MISSING_MESSAGE, fetchDemoContext, type DemoContext } from './demo-api'
 import {
   DEMO_SPACE_ADVANCE_EVENT,
+  DEMO_STACK_PORTS,
   disableDemoMode,
   dispatchDemoSpaceAdvance,
   enableDemoMode,
@@ -162,12 +165,19 @@ describe('步号反推（主持人手动跳页后遥控条自己对齐）', () =
  */
 
 describe('DemoCuebar：演示栈端口上整条隐藏（胶囊已接管驱动线）', () => {
-  it('5095 上即使 step 模式开着也不渲染（一屏两条计数器观众会看混）', () => {
+  /*
+   * 断言**按 `DEMO_STACK_PORTS` 循环**，不再写死某一个端口：
+   * 原来这条只钉了 5095，于是 5096 漏进白名单时测试照旧全绿——用户却在 5096 上看到
+   * 左下角这条早该消失的提示栏（2026-12-06 实测）。白名单是唯一真相，测试就得跟着它走。
+   */
+  it('每个演示端口上即使 step 模式开着也不渲染（一屏两条计数器观众会看混）', () => {
     enableDemoMode()
     const original = window.location
-    Object.defineProperty(window, 'location', { value: { ...original, port: '5095' }, writable: true, configurable: true })
     try {
-      expect(renderAt('/projects/1').container.textContent).toBe('')
+      for (const port of DEMO_STACK_PORTS) {
+        Object.defineProperty(window, 'location', { value: { ...original, port }, writable: true, configurable: true })
+        expect(renderAt('/projects/1').container.textContent, `端口 ${port} 上遥控条还在渲染`).toBe('')
+      }
     } finally {
       Object.defineProperty(window, 'location', { value: original, writable: true, configurable: true })
     }

@@ -14,22 +14,26 @@
  * - **`dismiss` 幂等**：`playAct` 是 `await` 这个回调的，发两次剧本就往下跑两拍；
  * - **`show` 返回的 promise 一定会被放掉**：上一张卡还没散场就被新一轮 ▶ 顶掉时，
  *   先把旧的那个 await 放掉，不留悬挂 promise（否则上一幕永远停在卡上）。
- */
-
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-
-import { pacedMs } from '../demo-mode'
-import type { ActCardSpec } from './cards'
-
-/**
- * 过场卡**自动散场**的时长（正常速度；演示栈上再乘一次倍速 → 1.2s）。
  *
- * 为什么要有自动散场（2026-12-04 用户实指「播放键不灵敏、点了重置后要点很多次」）：
- * 卡是这一幕自己的开场帧，但它会**吞掉一次 ▶**——按一下只散场、不换幕，观感就是
- * "点了没反应"。一场 6 幕下来主持人要多按 6 次，还容易在卡上狂点。
- * 现在卡亮起后自动放行，▶ 恢复成「一按就演这一幕」；想多看一会儿卡就点它（点击仍立刻散场）。
+ * ## 卡不会自己消失（零时长契约，2026-12-06 用户二度确认）
+ *
+ * 这里**不许**再挂任何「N 毫秒后自动散场」的定时器。2026-12-04 曾经加过一个
+ * （`pacedMs(2400)` → 演示栈上 1.2s 自动散场，动机是「按了 ▶ 要等卡散场才开演，像点了没反应」），
+ * 副作用是用户实指的那句「每一幕进入的时候应该展示 PPT 的，怎么自动跳转到操作播放了」：
+ * 点幕次导航「02 立案」→ 卡只闪一下 → 自己切进真机页面并开演，主持人还没开口讲
+ * 「以前 / 现在」那两句。他预期的节奏是**停在卡上，点了才切真机**。
+ *
+ * 卡是这一幕的开场帧，站多久由主持人讲多久决定——这正是 `ActCard.tsx` 头注释里的
+ * 硬约束之一（`ActCard.dom.test.tsx` 的「没人点就一直站着」守着组件那一侧，本文件守这一侧，
+ * 另见 `use-act-card.dom.test.ts`）。
+ *
+ * ▶ 在卡上那一按也不需要自动定时器来救：「开始这一幕」本来就等于「散场」——
+ * `next()` 见卡在屏上就只 `dismiss`（不换幕），而 `playAct` 的 `await` 一放行就继续跑这一幕的第一拍。
  */
-const ACT_CARD_AUTO_DISMISS_MS = 2400
+
+import { useCallback, useRef, useState, type RefObject } from 'react'
+
+import type { ActCardSpec } from './cards'
 
 export interface ActCardGate {
   /** 当前亮着的卡；null = 不在卡上（没登记的幕照旧直接开演） */
@@ -46,46 +50,24 @@ export function useActCard(): ActCardGate {
   const [card, setCard] = useState<ActCardSpec | null>(null)
   const cardRef = useRef<ActCardSpec | null>(null)
   const resolveRef = useRef<(() => void) | null>(null)
-  const timerRef = useRef<number | null>(null)
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
 
   const dismiss = useCallback(() => {
-    clearTimer()
     const resolve = resolveRef.current
     resolveRef.current = null
     cardRef.current = null
     setCard(null)
     resolve?.()
-  }, [clearTimer])
+  }, [])
 
-  const show = useCallback(
-    (spec: ActCardSpec) => {
-      return new Promise<void>((resolve) => {
-        // 上一张还没散场就被顶掉：先放掉旧的 await
-        resolveRef.current?.()
-        resolveRef.current = resolve
-        cardRef.current = spec
-        setCard(spec)
-        // 自动散场：一次 ▶ 就够演完这一幕（点击卡仍可提前散场）
-        clearTimer()
-        timerRef.current = window.setTimeout(() => dismissRef.current(), pacedMs(ACT_CARD_AUTO_DISMISS_MS))
-      })
-    },
-    [clearTimer],
-  )
-
-  // dismiss 定义在上面、show 要用它 → 用 ref 取最新引用，避免把 dismiss 塞进 show 依赖造成循环
-  const dismissRef = useRef<() => void>(() => {})
-  useEffect(() => {
-    dismissRef.current = dismiss
-  }, [dismiss])
-  useEffect(() => clearTimer, [clearTimer])
+  const show = useCallback((spec: ActCardSpec) => {
+    return new Promise<void>((resolve) => {
+      // 上一张还没散场就被顶掉：先放掉旧的 await
+      resolveRef.current?.()
+      resolveRef.current = resolve
+      cardRef.current = spec
+      setCard(spec)
+    })
+  }, [])
 
   return { card, cardRef, dismiss, show }
 }
