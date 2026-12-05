@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from django.utils import timezone
 
 from apps.client.models import Client
 from apps.testing.factories import ClientFactory
