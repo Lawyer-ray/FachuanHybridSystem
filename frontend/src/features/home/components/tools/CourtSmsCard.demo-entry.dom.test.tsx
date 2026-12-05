@@ -45,6 +45,22 @@ vi.mock('./court-sms/use-court-sms', async (importOriginal) => {
   // 真实 hook 每次渲染都返回新对象：这里同样返回新对象，重渲染才会重跑卡片里的 effect
   return { ...actual, useCourtSms: () => ({ ...flowMock }) }
 })
+// 收短信（手机号）流程：卡片挂载就会探测「怎么收」，测试里整块 mock 掉，避免真打接口
+const collectMock = vi.hoisted(() => ({
+  phase: 'idle' as string,
+  capability: { mode: 'api' as 'api' | 'browser', plugins: true, uses_browser: false } as
+    | { mode: 'api' | 'browser'; plugins: boolean; uses_browser: boolean }
+    | null,
+  status: '',
+  imported: [] as { sms_id: number; case_number: string; court: string; subject: string }[],
+  skipped: [] as string[],
+  failed: [] as string[],
+  message: '',
+  start: vi.fn(async () => {}),
+  reset: vi.fn(),
+}))
+
+vi.mock('./court-sms/use-court-sms-collect', () => ({ useCourtSmsCollect: () => collectMock }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 vi.mock('./court-sms/CourtSmsFlowDialog', () => ({
   CourtSmsFlowDialog: ({ open }: { open: boolean }) => (open ? <div>流程弹窗</div> : null),
@@ -77,6 +93,8 @@ beforeEach(() => {
   flowMock.intake = null
   flowMock.openExisting = vi.fn()
   flowMock.refresh = vi.fn(async () => {})
+  collectMock.phase = 'idle'
+  collectMock.start = vi.fn(async () => {})
   window.sessionStorage.clear()
 })
 
@@ -93,6 +111,14 @@ describe('CourtSmsCard：演示栈预填', () => {
     expect(smsBox().value).toBe(DEMO_SMS_PREFILL)
     // 预填的必须是带完整案号的那条：案号对不上，后端每次都会落到人工分配
     expect(smsBox().value).toContain('（2026）粤0112民初10427号')  // privacy-allow：测试夹具（虚构数据，非真实当事人/案号/电话）
+  })
+
+  it('默认停在「短信 + 后四位」页签（演示栈与真实库一致）', () => {
+    window.sessionStorage.setItem('fachuan.demo', 'step')
+
+    render(wrap(<CourtSmsCard />))
+
+    expect(screen.getByRole('tab', { name: '短信 + 后四位' }).getAttribute('aria-selected')).toBe('true')
   })
 
   it('非演示栈不预填（生产/开发库的输入框必须是空的）', () => {

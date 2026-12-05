@@ -323,3 +323,73 @@ class CourtSMSAssignCaseOut(BaseModel):
                 "data": {"id": 123, "status": "matching", "case": {"id": 456, "name": "广州市鸡鸡百货有限公司诉..."}},
             }
         }
+
+
+# ============================================================================
+# 手机号后四位代收（短信 + 后四位 → 过一张网身份核验 → 取文书）
+# ============================================================================
+
+
+class CourtSmsCollectCapabilityOut(BaseModel):
+    """代收的能力口径：这台机型走 API 直连还是浏览器。"""
+
+    mode: str = Field(..., description="api = 有插件，直连接口；browser = 无插件，用浏览器开送达页")
+    plugins: bool = Field(..., description="是否装了私有插件（backend/plugins 子模块）")
+    uses_browser: bool = Field(..., description="是否会用 Playwright 打开送达页（浏览器模式）")
+
+
+class CourtSmsCollectIn(BaseModel):
+    """短信 + 手机号后四位。"""
+
+    content: str = Field(..., min_length=1, description="法院短信原文（含一张网送达链接）")
+    digits: str = Field(..., min_length=4, max_length=4, description="手机号后四位（或证件号码后四位）")
+
+    @field_validator("content")
+    @classmethod
+    def strip_content(cls, v: str) -> str:
+        text = (v or "").strip()
+        if not text:
+            raise ValueError("短信内容不能为空")
+        return text
+
+    @field_validator("digits", mode="before")
+    @classmethod
+    def normalize_digits(cls, v: object) -> str:
+        """允许粘贴进来带空格（"0 6 1 5"）。
+
+        `mode="before"` 是必须的：字段上的 `min_length/max_length=4` 是 pydantic 的
+        字符串约束，先于默认（after）校验器执行——不带空格归一化就会先被
+        「最多 4 个字符」拦下，用户看到的是「字段太长」而不是我们要的提示。
+        """
+        code = "".join(ch for ch in str(v or "") if ch.isalnum())
+        if len(code) != 4:
+            raise ValueError("手机号后四位应是 4 位")
+        return code
+
+
+class CourtSmsCollectStartOut(BaseModel):
+    """排队结果：拿 job_id 去轮询状态。"""
+
+    job_id: str = Field(..., description="任务标识（GET /court-sms/collect/{job_id} 轮询）")
+    mode: str = Field(..., description="预计取数方式：api / browser")
+
+
+class CourtSmsCollectImportedOut(BaseModel):
+    """成功入库的那条送达。"""
+
+    sms_id: int = Field(..., description="CourtSMS 记录 ID（前端据此打开处理弹窗）")
+    case_number: str = Field("", description="案号")
+    court: str = Field("", description="法院")
+    subject: str = Field("", description="收到的文书名（多份以顿号分隔）")
+
+
+class CourtSmsCollectStatusOut(BaseModel):
+    """代收任务状态（前端轮询用）。"""
+
+    status: str = Field(..., description="queued / verifying / downloading / done / failed")
+    mode: str = Field(..., description="实际取数方式：api / browser")
+    message: str = Field("", description="一句话结果（失败原因或收取摘要）")
+    imported: list[CourtSmsCollectImportedOut] = Field(default_factory=list, description="收进来的送达")
+    skipped: list[str] = Field(default_factory=list, description="跳过的原因（如「已经收过」）")
+    failed: list[str] = Field(default_factory=list, description="失败原因")
+    updated_at: str = Field("", description="最后一次状态更新时间（ISO 8601）")

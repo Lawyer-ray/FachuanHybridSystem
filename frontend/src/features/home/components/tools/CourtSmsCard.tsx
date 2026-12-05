@@ -12,9 +12,19 @@ import { Spinner, ToolShell } from './shared'
 import { CourtSmsFlowDialog } from './court-sms/CourtSmsFlowDialog'
 import { CourtSmsHistoryDialog } from './court-sms/CourtSmsHistoryDialog'
 import { MaterialDropZone } from './court-sms/MaterialDropZone'
+import { TailDigitsPanel } from './court-sms/TailDigitsPanel'
+import { canCollect, collectStageText, normalizeTailDigits } from './court-sms/collect-messages'
+import { useCourtSmsCollect } from './court-sms/use-court-sms-collect'
 import { useCourtSms } from './court-sms/use-court-sms'
 
-/** 两个来源（法院短信 / 客户转交材料）共用一张卡，切换用顶部分段控件 */
+/**
+ * 两个入口共用一张卡，切换用顶部分段控件。
+ *
+ * `sms` 是 2026-12-05 起的**默认**入口，比原来的「纯粘贴」多一个「手机号后四位」：
+ * 一张网的送达页在给文书之前要做身份核验，后四位是律师唯一需要补的信息。
+ * 填了后四位 → 走后端代收（核验 + 取文书）；没填 → 仍按老路提交（不需要核验的短信，
+ * 如广西集约送达、jysd 之类，直接走原链路）。
+ */
 type CardMode = 'sms' | 'material'
 
 /** 流程进行中/结束后，卡片上的「重开弹窗」入口文案（卡片窄，超长会被截断，别写长句） */
@@ -32,9 +42,9 @@ const BTN_REOPEN =
 
 /** 分段控件：两种入口切换（法院短信 / 客户材料） */
 function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: CardMode) => void; disabled: boolean }) {
-  const tabs: { key: CardMode; label: string }[] = [
-    { key: 'sms', label: '法院短信' },
-    { key: 'material', label: '客户材料' },
+  const tabs: { key: CardMode; label: string; title: string }[] = [
+    { key: 'sms', label: '短信 + 后四位', title: '粘贴法院短信，再填手机号后四位（一张网送达页要核验）' },
+    { key: 'material', label: '客户材料', title: '客户微信转来的材料，直接归档' },
   ]
   return (
     <div role="tablist" aria-label="材料来源" className="flex gap-1 rounded-[7px] bg-secondary/60 p-[3px]">
@@ -44,6 +54,7 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
           type="button"
           role="tab"
           aria-selected={mode === t.key}
+          title={t.title}
           disabled={disabled}
           onClick={() => onChange(t.key)}
           className={cn(
@@ -91,7 +102,11 @@ export const DEMO_SMS_PREFILL =
   '请双方准时到庭。受理案件通知书已送达，请登录广东法院诉讼服务网查看并下载。' // privacy-allow
 
 export function CourtSmsCard() {
+  // 演示栈例外：那边没有一张网账号（全是假数据），默认停在「手机号」只会让主持人
+  // 一点就报「没登记账号」；而演示样本短信本来就是给「粘贴短信」那条路准备的。
   const [mode, setMode] = useState<CardMode>('sms')
+  // 手机号后四位：一张网送达页的身份核验（也可填证件号码后四位）
+  const [digits, setDigits] = useState('')
   const [text, setText] = useState(() => (isDemoStack() ? DEMO_SMS_PREFILL : ''))
   const [files, setFiles] = useState<File[]>([])
   const [note, setNote] = useState('')
@@ -100,6 +115,13 @@ export function CourtSmsCard() {
   const [searchParams] = useSearchParams()
   const demoSmsOpenedRef = useRef<number | null>(null)
   const flow = useCourtSms()
+  // 收进来就有记录可跟进：直接把处理弹窗开在第一条新送达上
+  const collect = useCourtSmsCollect({
+    onImported: (smsId) => {
+      flow.openExisting(smsId)
+      setDialogOpen(true)
+    },
+  })
 
   // 演示模式带 `?demoCourtSmsId=<id>` 时自动打开真实法院短信处理弹窗（五步流程 + 已重命名文书）
   useEffect(() => {
@@ -111,7 +133,8 @@ export function CourtSmsCard() {
     setDialogOpen(true)
   }, [flow, searchParams])
 
-  const busy = flow.phase === 'submitting' || flow.phase === 'processing'
+  const collecting = collect.phase === 'starting' || collect.phase === 'running'
+  const busy = collecting || flow.phase === 'submitting' || flow.phase === 'processing'
   const flowActive = flow.phase !== 'idle'
 
   const submitSms = async () => {
@@ -125,6 +148,20 @@ export function CourtSmsCard() {
       setText('')
       setDialogOpen(true)
     }
+  }
+
+  /** 有后四位 → 走后端代收（核验 + 取文书）；没填 → 老路提交（不需要核验的短信） */
+  const submitSmsWithDigits = async () => {
+    const v = text.trim()
+    if (!v) {
+      toast.info('先粘贴一条法院短信')
+      return
+    }
+    if (!canCollect(v, digits)) {
+      await submitSms()
+      return
+    }
+    await collect.start(v, normalizeTailDigits(digits))
   }
 
   const submitMaterials = async () => {
@@ -173,13 +210,22 @@ export function CourtSmsCard() {
         <ModeTabs mode={mode} onChange={setMode} disabled={busy} />
 
         {mode === 'sms' ? (
-          <textarea
-            className={FIELD + ' resize-none leading-[1.5]'}
-            rows={3}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="粘贴短信全文，如：某某区人民法院：张某诉李某民间借贷纠纷案定于9月29日9时30分开庭…"
-          />
+          <>
+            <textarea
+              className={FIELD + ' resize-none leading-[1.5]'}
+              rows={3}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="粘贴短信全文（含一张网送达链接），如：请查收（2026）…号案件中你的送达文书…"
+            />
+            <TailDigitsPanel
+              digits={digits}
+              onDigitsChange={setDigits}
+              capability={collect.capability}
+              disabled={busy}
+              progressText={collecting ? collectStageText(collect.status) : ''}
+            />
+          </>
         ) : (
           <>
             <MaterialDropZone files={files} onFilesChange={setFiles} disabled={busy} />
@@ -197,20 +243,22 @@ export function CourtSmsCard() {
           <button
             type="button"
             className={BTN_PRIMARY}
-            onClick={() => { void (mode === 'sms' ? submitSms() : submitMaterials()) }}
+            onClick={() => {
+              void (mode === 'sms' ? submitSmsWithDigits() : submitMaterials())
+            }}
             disabled={busy}
           >
             {busy && <Spinner />}
-            {busy ? '处理中' : mode === 'sms' ? '提交短信' : '提交材料'}
+            {busy ? '处理中' : mode === 'material' ? '提交材料' : digits.length === 4 ? '收短信' : '提交短信'}
           </button>
           {flowActive && !dialogOpen && (
             <button type="button" className={BTN_REOPEN} onClick={openFlow}>
               <span className="truncate">{reopenLabel(flow.phase, flow.outcome)}</span>
             </button>
           )}
-          {!flowActive && (
+          {!flowActive && !collecting && (
             <span className="flex-1 truncate text-right text-[10.5px] text-muted-foreground">
-              {mode === 'sms' ? '提交后弹窗跟进全流程' : '与短信同一套归档流程'}
+              {mode === 'material' ? '与短信同一套归档流程' : digits.length === 4 ? '核验后自动取文书并归档' : '填后四位可代取文书'}
             </span>
           )}
         </div>

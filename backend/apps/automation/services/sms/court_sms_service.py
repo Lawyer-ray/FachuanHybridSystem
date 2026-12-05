@@ -247,6 +247,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         source_channel: str = CourtSMSSource.COURT_SMS,
         sender: str = "",
         device_mark: str = "",
+        materials_label: str = "客户转交材料",
     ) -> CourtSMS:  # pragma: no cover
         """提交短信/客户转交材料，创建记录并触发异步处理
 
@@ -267,6 +268,9 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         已有记录，不重复触发处理，避免重复下载/CaseLog/群通知等副作用。
         客户转交通道的正文是「文件名清单 + 时间戳」，天然不会被误判为重复。
         """
+        # `materials_label` 是正文里「这批文件是什么」的前缀：客户转交是默认口径，
+        # 手机号代收（一张网送达）传「送达文书」——写错会让归档 markdown 把法院送达
+        # 说成客户转交的材料。
         intake = CourtSMSDocumentIntakeService()
         if (not content or not content.strip()) and not materials:
             raise ValidationException(
@@ -285,7 +289,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             if not normalized_content:
                 normalized_content = intake.build_content_placeholder(names)
             else:
-                normalized_content = f"{normalized_content}\n\n【客户转交材料】{'、'.join(names)}"
+                normalized_content = f"{normalized_content}\n\n【{materials_label}】{'、'.join(names)}"
 
         try:
             # 提交前查重：命中窗口内同内容的既有记录则幂等返回

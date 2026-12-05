@@ -43,8 +43,19 @@ export {
   courtSmsDownloadAllUrl,
   copyCourtSmsDocsToClipboard,
   uploadCourtSmsMaterials,
+  getCourtSmsCollectCapability,
+  startCourtSmsCollect,
+  getCourtSmsCollectStatus,
 } from './court-sms'
-export type { CourtSmsDetail, CourtSmsListItem, CourtSmsGroup, CourtSmsMaterialIntake } from './court-sms'
+export type {
+  CourtSmsDetail,
+  CourtSmsListItem,
+  CourtSmsGroup,
+  CourtSmsMaterialIntake,
+  CourtSmsCollectCapability,
+  CourtSmsCollectImported,
+  CourtSmsCollectStatus,
+} from './court-sms'
 export { withAuthToken, triggerDownload, API_BASE_URL } from './download'
 
 export {
