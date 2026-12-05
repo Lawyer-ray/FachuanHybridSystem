@@ -38,6 +38,9 @@ class TestElementDocType:
         assert element_doc_type("") == ELEMENT_DOC_PREFIX
 
 
+# `elemental_output_filename` 懒加载复用 cases 的解析器，import 期会触到应用注册与一次读库
+# （见 services/naming.py 的 _parse_document_name），所以这一组必须开库权限。
+@pytest.mark.django_db
 class TestElementalOutputFilename:
     def test_follows_case_file_naming_convention(self):
         assert elemental_output_filename(original_name=USER_FILE, date_str="20261204") == USER_FILE_OUTPUT
