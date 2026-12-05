@@ -34,17 +34,22 @@ class CourtSMSStatus(models.TextChoices):
 class CourtSMSSource(models.TextChoices):
     """短信来源通道。
 
-    为什么要单列：同一条法院短信可能从四条路进来（手机转发器 / 网页手工提交 /
-    收件箱桥接 / 客户转交材料），而历史弹窗与 admin 需要能把它们分开看：
+    为什么要单列：同一条法院短信可能从五条路进来（手机转发器 / 网页手工提交 /
+    收件箱桥接 / 客户转交材料 / 手机号代收），而历史弹窗与 admin 需要能把它们分开看：
     - 手机转发器可能把**非法院**短信（测试短信、验证码）一起送进来，需要能筛掉；
     - 排查「为什么这条没自动归档」时，第一件事就是确认它从哪条通道进来；
     - 仲裁等其他机构的短信同样从转发器进来，来源是一期区分它们的最低成本手段。
+
+    ``COURT_COLLECT``（2026-12-05）是「短信 + 手机号后四位」那条路：正文就是短信原文，
+    但文书是系统拿后四位过了一趟法院身份核验才取到的。单列一个来源是因为排查时
+    要知道「这条是谁取的、怎么过的核验」，而不是靠猜。
     """
 
     COURT_SMS = "court_sms", "网页提交"
     DEVICE_FORWARDER = "device_forwarder", "手机转发器"
     INBOX = "inbox", "收件箱桥接"
     MATERIALS = "materials", "客户转交材料"
+    COURT_COLLECT = "court_collect", "手机号后四位代收"
 
 
 class CourtSMSType(models.TextChoices):

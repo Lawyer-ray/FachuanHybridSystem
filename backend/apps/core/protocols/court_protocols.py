@@ -14,7 +14,16 @@ class IAutomationService(Protocol):
 class ICourtSMSService(Protocol):
     """法院短信处理服务接口"""
 
-    def submit_sms(self, content: str, received_at: Any | None = None, sender: str | None = None) -> Any: ...
+    def submit_sms(
+        self,
+        content: str,
+        received_at: Any | None = None,
+        materials: list[Any] | None = None,
+        source_channel: str = "",
+        sender: str = "",
+        device_mark: str = "",
+        materials_label: str = "客户转交材料",
+    ) -> Any: ...
 
     def get_sms_detail(
         self,

@@ -174,3 +174,49 @@ export async function abortCourtSmsTask(smsId: number): Promise<void> {
     .json<{ success?: boolean; message?: string }>()
   if (res.success === false) throw new Error(res.message || '停止任务失败')
 }
+
+// ============================================================================
+// 手机号后四位代收（短信 + 后四位 → 过一张网身份核验 → 取回文书）
+// ============================================================================
+
+/**
+ * 这台机型怎么取文书（GET /automation/court-sms/collect/capability）：
+ * · mode=api     = 有私有插件，直连法院接口核验并取文书，不启浏览器；
+ * · mode=browser = 没有插件，用 Playwright 打开送达页自动填后四位。
+ *
+ * 类型直接取生成物（后端 schema 已声明），避免手抄出漂移。
+ */
+export type CourtSmsCollectCapability = components['schemas']['CourtSmsCollectCapabilityOut']
+
+/** 收进来的那条送达（轮询状态时下发；sms_id 用来打开处理弹窗） */
+export type CourtSmsCollectImported = components['schemas']['CourtSmsCollectImportedOut']
+
+/** 代收任务状态；verifying = 正在核验后四位 */
+export type CourtSmsCollectStatus = components['schemas']['CourtSmsCollectStatusOut']
+
+/** 这台机器走哪条路（进卡片拉一次，用于提示文案） */
+export async function getCourtSmsCollectCapability(): Promise<CourtSmsCollectCapability> {
+  return automationApi.get('court-sms/collect/capability').json<CourtSmsCollectCapability>()
+}
+
+/**
+ * 排队代收一条送达（POST /automation/court-sms/collect）。
+ *
+ * 一张网送达页会先核验「手机号后四位」，过了才给文书。后端只「排队」不「等结果」：
+ * 浏览器模式要起 Chromium、还要逐份下载，压在请求上会超时。
+ */
+export async function startCourtSmsCollect(
+  content: string,
+  digits: string,
+): Promise<{ jobId: string; mode: string }> {
+  const res = await automationApi
+    .post('court-sms/collect', { json: { content, digits } })
+    .json<components['schemas']['CourtSmsCollectStartOut']>()
+  if (!res.job_id) throw new Error('收短信任务没排上，请稍后重试')
+  return { jobId: res.job_id, mode: res.mode }
+}
+
+/** 轮询代收任务状态（404 = 任务过期，调用方按失败处理） */
+export async function getCourtSmsCollectStatus(jobId: string): Promise<CourtSmsCollectStatus> {
+  return automationApi.get(`court-sms/collect/${jobId}`).json<CourtSmsCollectStatus>()
+}

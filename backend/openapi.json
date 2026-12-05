@@ -13062,6 +13062,110 @@
         ]
       }
     },
+    "/api/v1/automation/court-sms/collect/capability": {
+      "get": {
+        "operationId": "apps_automation_api_court_sms_collect_api_get_collect_capability",
+        "summary": "Get Collect Capability",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourtSmsCollectCapabilityOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "这台机型怎么取数：有插件直连接口，没插件用浏览器开送达页。",
+        "tags": [
+          "法院短信处理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/automation/court-sms/collect": {
+      "post": {
+        "operationId": "apps_automation_api_court_sms_collect_api_start_collect",
+        "summary": "Start Collect",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourtSmsCollectStartOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "排队代收一条送达（短信 + 手机号后四位）。\n\n返回的 `mode` 是**预计**取数方式；真正的结果从\n`GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。",
+        "tags": [
+          "法院短信处理"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourtSmsCollectIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/automation/court-sms/collect/{job_id}": {
+      "get": {
+        "operationId": "apps_automation_api_court_sms_collect_api_get_collect_status",
+        "summary": "Get Collect Status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourtSmsCollectStatusOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "轮询代收任务状态（`verifying` = 正在核验后四位 / 打开送达页）。",
+        "tags": [
+          "法院短信处理"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/automation/court-sms/device": {
       "post": {
         "operationId": "apps_automation_api_court_sms_api_submit_sms_from_device",
@@ -49552,6 +49656,168 @@
           "message"
         ],
         "title": "QuoteExecuteResponseSchema",
+        "type": "object"
+      },
+      "CourtSmsCollectCapabilityOut": {
+        "description": "代收的能力口径：这台机型走 API 直连还是浏览器。",
+        "properties": {
+          "mode": {
+            "description": "api = 有插件，直连接口；browser = 无插件，用浏览器开送达页",
+            "title": "Mode",
+            "type": "string"
+          },
+          "plugins": {
+            "description": "是否装了私有插件（backend/plugins 子模块）",
+            "title": "Plugins",
+            "type": "boolean"
+          },
+          "uses_browser": {
+            "description": "是否会用 Playwright 打开送达页（浏览器模式）",
+            "title": "Uses Browser",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "plugins",
+          "uses_browser"
+        ],
+        "title": "CourtSmsCollectCapabilityOut",
+        "type": "object"
+      },
+      "CourtSmsCollectStartOut": {
+        "description": "排队结果：拿 job_id 去轮询状态。",
+        "properties": {
+          "job_id": {
+            "description": "任务标识（GET /court-sms/collect/{job_id} 轮询）",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "mode": {
+            "description": "预计取数方式：api / browser",
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "mode"
+        ],
+        "title": "CourtSmsCollectStartOut",
+        "type": "object"
+      },
+      "CourtSmsCollectIn": {
+        "description": "短信 + 手机号后四位。",
+        "properties": {
+          "content": {
+            "description": "法院短信原文（含一张网送达链接）",
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "digits": {
+            "description": "手机号后四位（或证件号码后四位）",
+            "maxLength": 4,
+            "minLength": 4,
+            "title": "Digits",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "digits"
+        ],
+        "title": "CourtSmsCollectIn",
+        "type": "object"
+      },
+      "CourtSmsCollectImportedOut": {
+        "description": "成功入库的那条送达。",
+        "properties": {
+          "sms_id": {
+            "description": "CourtSMS 记录 ID（前端据此打开处理弹窗）",
+            "title": "Sms Id",
+            "type": "integer"
+          },
+          "case_number": {
+            "default": "",
+            "description": "案号",
+            "title": "Case Number",
+            "type": "string"
+          },
+          "court": {
+            "default": "",
+            "description": "法院",
+            "title": "Court",
+            "type": "string"
+          },
+          "subject": {
+            "default": "",
+            "description": "收到的文书名（多份以顿号分隔）",
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sms_id"
+        ],
+        "title": "CourtSmsCollectImportedOut",
+        "type": "object"
+      },
+      "CourtSmsCollectStatusOut": {
+        "description": "代收任务状态（前端轮询用）。",
+        "properties": {
+          "status": {
+            "description": "queued / verifying / downloading / done / failed",
+            "title": "Status",
+            "type": "string"
+          },
+          "mode": {
+            "description": "实际取数方式：api / browser",
+            "title": "Mode",
+            "type": "string"
+          },
+          "message": {
+            "default": "",
+            "description": "一句话结果（失败原因或收取摘要）",
+            "title": "Message",
+            "type": "string"
+          },
+          "imported": {
+            "description": "收进来的送达",
+            "items": {
+              "$ref": "#/components/schemas/CourtSmsCollectImportedOut"
+            },
+            "title": "Imported",
+            "type": "array"
+          },
+          "skipped": {
+            "description": "跳过的原因（如「已经收过」）",
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "failed": {
+            "description": "失败原因",
+            "items": {
+              "type": "string"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "updated_at": {
+            "default": "",
+            "description": "最后一次状态更新时间（ISO 8601）",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "mode"
+        ],
+        "title": "CourtSmsCollectStatusOut",
         "type": "object"
       },
       "CourtSMSMaterialIntakeOut": {

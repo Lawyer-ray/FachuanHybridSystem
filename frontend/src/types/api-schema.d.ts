@@ -5320,6 +5320,69 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/automation/court-sms/collect/capability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Collect Capability
+         * @description 这台机型怎么取数：有插件直连接口，没插件用浏览器开送达页。
+         */
+        get: operations["apps_automation_api_court_sms_collect_api_get_collect_capability"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/automation/court-sms/collect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Collect
+         * @description 排队代收一条送达（短信 + 手机号后四位）。
+         *
+         *     返回的 `mode` 是**预计**取数方式；真正的结果从
+         *     `GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。
+         */
+        post: operations["apps_automation_api_court_sms_collect_api_start_collect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/automation/court-sms/collect/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Collect Status
+         * @description 轮询代收任务状态（`verifying` = 正在核验后四位 / 打开送达页）。
+         */
+        get: operations["apps_automation_api_court_sms_collect_api_get_collect_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/automation/court-sms/device": {
         parameters: {
             query?: never;
@@ -22082,6 +22145,131 @@ export interface components {
             message: string;
             /** @description 询价结果 */
             data?: components["schemas"]["PreservationQuoteSchema"] | null;
+        };
+        /**
+         * CourtSmsCollectCapabilityOut
+         * @description 代收的能力口径：这台机型走 API 直连还是浏览器。
+         */
+        CourtSmsCollectCapabilityOut: {
+            /**
+             * Mode
+             * @description api = 有插件，直连接口；browser = 无插件，用浏览器开送达页
+             */
+            mode: string;
+            /**
+             * Plugins
+             * @description 是否装了私有插件（backend/plugins 子模块）
+             */
+            plugins: boolean;
+            /**
+             * Uses Browser
+             * @description 是否会用 Playwright 打开送达页（浏览器模式）
+             */
+            uses_browser: boolean;
+        };
+        /**
+         * CourtSmsCollectStartOut
+         * @description 排队结果：拿 job_id 去轮询状态。
+         */
+        CourtSmsCollectStartOut: {
+            /**
+             * Job Id
+             * @description 任务标识（GET /court-sms/collect/{job_id} 轮询）
+             */
+            job_id: string;
+            /**
+             * Mode
+             * @description 预计取数方式：api / browser
+             */
+            mode: string;
+        };
+        /**
+         * CourtSmsCollectIn
+         * @description 短信 + 手机号后四位。
+         */
+        CourtSmsCollectIn: {
+            /**
+             * Content
+             * @description 法院短信原文（含一张网送达链接）
+             */
+            content: string;
+            /**
+             * Digits
+             * @description 手机号后四位（或证件号码后四位）
+             */
+            digits: string;
+        };
+        /**
+         * CourtSmsCollectImportedOut
+         * @description 成功入库的那条送达。
+         */
+        CourtSmsCollectImportedOut: {
+            /**
+             * Sms Id
+             * @description CourtSMS 记录 ID（前端据此打开处理弹窗）
+             */
+            sms_id: number;
+            /**
+             * Case Number
+             * @description 案号
+             * @default
+             */
+            case_number: string;
+            /**
+             * Court
+             * @description 法院
+             * @default
+             */
+            court: string;
+            /**
+             * Subject
+             * @description 收到的文书名（多份以顿号分隔）
+             * @default
+             */
+            subject: string;
+        };
+        /**
+         * CourtSmsCollectStatusOut
+         * @description 代收任务状态（前端轮询用）。
+         */
+        CourtSmsCollectStatusOut: {
+            /**
+             * Status
+             * @description queued / verifying / downloading / done / failed
+             */
+            status: string;
+            /**
+             * Mode
+             * @description 实际取数方式：api / browser
+             */
+            mode: string;
+            /**
+             * Message
+             * @description 一句话结果（失败原因或收取摘要）
+             * @default
+             */
+            message: string;
+            /**
+             * Imported
+             * @description 收进来的送达
+             */
+            imported?: components["schemas"]["CourtSmsCollectImportedOut"][];
+            /**
+             * Skipped
+             * @description 跳过的原因（如「已经收过」）
+             */
+            skipped?: string[];
+            /**
+             * Failed
+             * @description 失败原因
+             */
+            failed?: string[];
+            /**
+             * Updated At
+             * @description 最后一次状态更新时间（ISO 8601）
+             * @default
+             */
+            updated_at: string;
         };
         /**
          * CourtSMSMaterialIntakeOut
@@ -41205,6 +41393,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QuoteExecuteResponseSchema"];
+                };
+            };
+        };
+    };
+    apps_automation_api_court_sms_collect_api_get_collect_capability: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CourtSmsCollectCapabilityOut"];
+                };
+            };
+        };
+    };
+    apps_automation_api_court_sms_collect_api_start_collect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CourtSmsCollectIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CourtSmsCollectStartOut"];
+                };
+            };
+        };
+    };
+    apps_automation_api_court_sms_collect_api_get_collect_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CourtSmsCollectStatusOut"];
                 };
             };
         };

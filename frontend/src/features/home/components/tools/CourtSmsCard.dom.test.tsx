@@ -6,7 +6,7 @@
  * 处理中按钮禁用、重开入口在各 phase/outcome 下的文案、历史入口。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -36,6 +36,28 @@ vi.mock('./court-sms/use-court-sms', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./court-sms/use-court-sms')>()
   return { ...actual, useCourtSms: () => flowMock }
 })
+// 收短信（手机号）流程：卡片挂载就会探测「怎么收」，测试里整块 mock 掉，避免真打接口
+const collectMock = vi.hoisted(() => ({
+  phase: 'idle' as string,
+  capability: { mode: 'api' as 'api' | 'browser', plugins: true, uses_browser: false } as
+    | { mode: 'api' | 'browser'; plugins: boolean; uses_browser: boolean }
+    | null,
+  status: '',
+  imported: [] as { sms_id: number; case_number: string; court: string; subject: string }[],
+  skipped: [] as string[],
+  failed: [] as string[],
+  message: '',
+  start: vi.fn(async () => {}),
+  reset: vi.fn(),
+}))
+
+const collectArgs = vi.hoisted(() => ({ onImported: null as null | ((smsId: number) => void) }))
+vi.mock('./court-sms/use-court-sms-collect', () => ({
+  useCourtSmsCollect: (args: { onImported: (smsId: number) => void }) => {
+    collectArgs.onImported = args.onImported
+    return collectMock
+  },
+}))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }))
 vi.mock('./court-sms/CourtSmsFlowDialog', () => ({
   CourtSmsFlowDialog: ({ open }: { open: boolean }) => (open ? <div>流程弹窗</div> : null),
@@ -63,7 +85,13 @@ function wrap(children: ReactNode) {
   )
 }
 
+/** 切到「短信 + 后四位」页签（默认页签，切一次是幂等的） */
+function switchToSms() {
+  fireEvent.click(screen.getByRole('tab', { name: '短信 + 后四位' }))
+}
+
 function typeSms(v: string) {
+  switchToSms()
   const ta = screen.getByPlaceholderText(/粘贴短信全文/) as HTMLTextAreaElement
   fireEvent.change(ta, { target: { value: v } })
   return ta
@@ -86,6 +114,11 @@ beforeEach(() => {
   flowMock.intake = null
   flowMock.submit = vi.fn(async () => true)
   flowMock.submitFiles = vi.fn(async () => true)
+  collectMock.phase = 'idle'
+  collectMock.status = ''
+  collectMock.imported = []
+  collectMock.message = ''
+  collectMock.start = vi.fn(async () => {})
 })
 
 /** 切到「客户材料」页签 */
@@ -109,6 +142,7 @@ function clickSubmitMaterial() {
 describe('CourtSmsCard：提交', () => {
   it('空短信提示且不提交', () => {
     const { unmount } = render(wrap(<CourtSmsCard />))
+    switchToSms()
     clickSubmit()
     expect(toast.info).toHaveBeenCalledWith('先粘贴一条法院短信')
     expect(flowMock.submit).not.toHaveBeenCalled()
@@ -145,6 +179,54 @@ describe('CourtSmsCard：提交', () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(ta.value).toBe('短信内容')
     expect(screen.queryByText('流程弹窗')).toBeNull()
+    unmount()
+  })
+})
+
+describe('CourtSmsCard：短信 + 后四位（默认入口）', () => {
+  it('填了后四位：把短信原文与后四位一起交给代收流程', async () => {
+    const { unmount } = render(wrap(<CourtSmsCard />))
+    typeSms('【某某区人民法院】请查收（2026）粤0000民初1号案件的送达文书')  // privacy-allow：测试夹具
+    fireEvent.change(screen.getByLabelText('手机号后四位'), { target: { value: '0615' } })
+
+    const btn = Array.from(document.querySelectorAll('button')).find((b) => /收短信/.test(b.textContent ?? ''))
+    fireEvent.click(btn as HTMLButtonElement)
+
+    await waitFor(() => expect(collectMock.start).toHaveBeenCalledWith('【某某区人民法院】请查收（2026）粤0000民初1号案件的送达文书', '0615'))  // privacy-allow：测试夹具
+    expect(flowMock.submit).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('没填后四位：仍走老的「提交短信」（不需要核验的链接，如 jysd / 广西）', async () => {
+    const { unmount } = render(wrap(<CourtSmsCard />))
+    typeSms('【某某法院】文书已送达 https://jysd.10102368.com/sd?key=abc')
+
+    clickSubmit()
+    await waitFor(() => expect(flowMock.submit).toHaveBeenCalled())
+    expect(collectMock.start).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('收取中：按钮禁用并显示「处理中」，提示位换成「正在核验后四位」', () => {
+    collectMock.phase = 'running'
+    collectMock.status = 'verifying'
+    const { unmount } = render(wrap(<CourtSmsCard />))
+
+    const btn = Array.from(document.querySelectorAll('button')).find((b) => /处理中/.test(b.textContent ?? ''))
+    expect((btn as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('正在核验手机号后四位…')).toBeTruthy()
+    unmount()
+  })
+
+  it('收到送达：直接打开该记录的处理弹窗', () => {
+    const { unmount } = render(wrap(<CourtSmsCard />))
+
+    act(() => {
+      collectArgs.onImported?.(88)
+    })
+
+    expect(flowMock.openExisting).toHaveBeenCalledWith(88)
+    expect(screen.getByText('流程弹窗')).toBeTruthy()
     unmount()
   })
 })
@@ -200,15 +282,16 @@ describe('CourtSmsCard：处理中', () => {
   it('idle 时不显示重开入口，显示提交提示', () => {
     const { unmount } = render(wrap(<CourtSmsCard />))
     expect(screen.queryByText(/· 查看/)).toBeNull()
-    expect(screen.getByText(/提交后弹窗跟进全流程/)).toBeTruthy()
+    expect(screen.getByText(/填后四位可代取文书/)).toBeTruthy()
     unmount()
   })
 })
 
 describe('CourtSmsCard：客户材料模式', () => {
-  it('默认停在法院短信模式，没有拖放区', () => {
+  it('默认停在「短信 + 后四位」：短信框与后四位输入框同时在，没有拖放区', () => {
     const { unmount } = render(wrap(<CourtSmsCard />))
     expect(screen.getByPlaceholderText(/粘贴短信全文/)).toBeTruthy()
+    expect(screen.getByLabelText('手机号后四位')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '拖入或点击选择案件材料' })).toBeNull()
     unmount()
   })

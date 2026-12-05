@@ -9,6 +9,7 @@ from .automation_report_api import router as automation_report_router
 from .captcha_manual_api import router as captcha_manual_router
 from .captcha_recognition_api import router as captcha_recognition_router
 from .court_sms_api import router as court_sms_router
+from .court_sms_collect_api import router as court_sms_collect_router
 from .document_processor_api import router as document_processor_router
 from .main_api import router as main_router
 
@@ -27,6 +28,10 @@ router.add_router("/captcha", captcha_recognition_router, tags=["验证码识别
 router.add_router("/captcha/manual", captcha_manual_router, tags=["手动验证码"])  # 手动验证码 API
 if preservation_quote_router is not None:
     router.add_router("", preservation_quote_router, tags=["财产保全询价"])  # 财产保全询价 API
+# 「按手机号收送达」必须排在 court_sms_router **之前**：它有 `/court-sms/collect`
+# 这条两段路径，而 court_sms_router 里的 `/court-sms/{sms_id}` 同样是两段，
+# 注册顺序反了就会先撞上 int 参数解析。
+router.add_router("", court_sms_collect_router, tags=["法院短信处理"])  # 手机号代收
 router.add_router("", court_sms_router, tags=["法院短信处理"])  # 法院短信处理 API
 router.add_router("", main_router, tags=["AI工具"])
 router.add_router("/reports", automation_report_router, tags=["机器人汇报"])  # 机器人汇报 API
