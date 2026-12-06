@@ -118,3 +118,22 @@ Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它
   `text-[14.5px]` 已改为 `text-lead`）。
 - 文件规模红线、feature 边界、OpenAPI 纪律：见 `CLAUDE.md` 与 `docs/harness/frontend/index.md`。
 - 本文与其他文件冲突时：**字号/圆角/颜色/结构写法以本文为准**，其余以 `CLAUDE.md` 为准。
+
+## 8. 剩余批次（2026-12-06 体检实测，按「处数 × 风险」排序）
+
+已经清零的（门禁覆盖，新增即红）：任意字号/圆角/阴影、Tailwind 默认档、方向圆角、
+任意 hex 颜色、调色板状态色、状态色文字档。
+
+**还没进门禁的，按这个顺序消化，不要跳序**：
+
+| # | 批次 | 处数 | 命令 | 为什么排这里 |
+|---|---|---|---|---|
+| 1 | 中性色直取（`bg-white` / `border-zinc-300` / `bg-zinc-200`…） | 131 / 58 文件 | `grep -rEo '(bg\|text\|border\|ring\|divide)-(white\|black\|zinc\|gray\|neutral)(/[0-9]+)?' src \| wc -l` | 暗色主题下的真 bug；但需先分流「PDF 纸面白」等正当用法，不能一把梭 |
+| 2 | 分类色与状态色撞色（`constants.ts` 的 `SEG_COLORS` 与 status 五色逐位相同） | 6 值 / 3 消费点 | `grep -rn 'SEG_COLORS\|ENGINE_BOX_COLORS' src` | 分类色被读成告警色，属语义污染；需新登记一组 `--seg-*` 令牌 |
+| 3 | 行高/字距任意值（`leading-[1.7]` / `tracking-[0.09em]`） | 290 / 131 文件 | `grep -rEo '(leading\|tracking)-\[[^]]+\]' src \| wc -l` | 与字号同性质的手调残留，但这层原本没漂移，收益低于前两项 |
+| 4 | 聚焦可见性（`focus:border-ring/40` 只有 2.52:1，低于 1.4.11 的 3:1） | 13 | `grep -rEo 'focus:border-ring/[0-9]+' src \| wc -l` | 无障碍缺口；补 `focus-visible:ring-2` 即可，仓里已有 39 处可作标尺 |
+| 5 | 任意间距（`gap-[7px]` / `py-[1px]` …） | 1,233 / 281 文件 | `grep -rEo '\b(p\|px\|py\|m\|mt\|gap\|w\|h|min-w\|max-w)-\[[^]]+\]' src \| wc -l` | **不要批量扫**：`h-[27px]` 这类是实测像素对齐，改会错行。只做 ratchet 冻结 + 触碰时消化 |
+| 6 | 结构上提（`QueueRow` / `DocRow` / `NextActionCard` / `SectionHead`） | 见 §4 | — | 需要设计决策，不是机械替换；按「触碰即上提」推进 |
+
+**判据**：只有当某一批的处数降到一个工作日内能改完、且能用一条命令验收时，才把它加进门禁。
+先加门禁再改存量 = 全仓挂红 = 大家开始写 `eslint-disable`（本仓库已经踩过 `max-lines` 两档阈值的坑）。
