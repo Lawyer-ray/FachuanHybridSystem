@@ -20,9 +20,12 @@ export const DemoConsolePageLazy = lazy(() => preloadDemoConsolePage().then((m) 
 export const preloadDemoLivePage = () => import('./console/DemoLivePage')
 export const DemoLivePageLazy = lazy(() => preloadDemoLivePage().then((m) => ({ default: m.DemoLivePage })))
 
-/** 全局演示遥控条：step 模式下挂在 AppShell 上，跟着真页面走 */
-export const DemoCuebarLazy = lazy(() => import('./console/DemoCuebar').then((m) => ({ default: m.DemoCuebar })))
-/** 第 5 步：在真实项目页上唤起真实 AI 助手并注入脚本化的一轮对话（详见组件头注释） */
+/**
+ * 第 5 步：在真实项目页上唤起真实 AI 助手并注入脚本化的一轮对话（详见组件头注释）。
+ *
+ * 注意：曾经的 `DemoCuebarLazy`（左下角 17 步遥控条）已于 2026-12-06 整套删除，
+ * 别从旧文档里再把它加回来——演示栈的驱动线只有 6 幕 actor 一颗胶囊 ▶。
+ */
 export const CopilotDraftSeedLazy = lazy(() =>
   import('./console/CopilotDraftSeed').then((m) => ({ default: m.CopilotDraftSeed })),
 )

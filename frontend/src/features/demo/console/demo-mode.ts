@@ -32,17 +32,16 @@ export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
  * | 5095 | 比赛现场（`make match-demo-frontend`） | 8005 | `fachuan_match_demo` |
  * | 5096 | 匿名化验证栈（anon-demo，全假素材先演通） | 8006 | `fachuan_anon_demo` |
  *
- * ⚠️ **新开一个演示端口必须同时加进这里**，漏加的现场症状不是「少个功能」，而是三件怪事一起出现：
- * ① 左下角冒出旧的 17 步遥控条（它按 `isDemoPort()` 自判空，见 `DemoCuebar.tsx`）；
- * ② 6 幕 actor 的胶囊 ▶ / 幕次导航 / 过场卡**看运气**：`DemoActor` 认 `isDemoStack()`（端口
+ * ⚠️ **新开一个演示端口必须同时加进这里**，漏加的现场症状不是「少个功能」，而是两件怪事一起出现：
+ * ① 6 幕 actor 的胶囊 ▶ / 幕次导航 / 过场卡**看运气**：`DemoActor` 认 `isDemoStack()`（端口
  *    或 `sessionStorage['fachuan.demo']`），所以同一个端口上「刚走过开场页的标签页」有、
  *    「新开的标签页」没有——彩排时最容易踩成「这台怎么没有演示控件」；
- * ③ 真业务页不自动补登录态（`shouldTryDemoAutoLogin()`），现场会看到登录框。
- * 2026-12-06 的 5096 就是这么漏的（runbook 里写了 5096，代码里没加）：用户在那台上同时看到
- * 左下角「10/17」那条早该消失的提示栏（= 上面的①）与「每一幕不给我看 PPT、自己跳进操作播放」
- * （那一半是另一个根因：过场卡闸门里的 1.2s 自动散场，见 `actor/use-act-card.ts`）。
+ * ② 真业务页不自动补登录态（`shouldTryDemoAutoLogin()`），现场会看到登录框。
+ * 2026-12-06 的 5096 就是这么漏的（runbook 里写了 5096，代码里没加）。当时还多一条：
+ * `DemoCuebar` 按 `isDemoPort()` 自判空，于是那台上左下角还冒出了早该消失的 17 步遥控条
+ * （它已于同日整套删除，见 `app/shell/AppShell.tsx` 的注释）。
  *
- * 守卫：`demo-mode.storage.dom.test.ts` 与 `DemoCuebar.dom.test.tsx` 都**按这个数组循环**，
+ * 守卫：`demo-mode.storage.dom.test.ts` 与 `actor/actor-speed.test.ts` 都**按这个数组循环**，
  * 所以往数组里加端口不需要再补测试——但「忘了加端口」只能靠这条注释 + runbook 兜。
  */
 export const DEMO_STACK_PORTS: readonly string[] = ['5092', '5095', '5096']

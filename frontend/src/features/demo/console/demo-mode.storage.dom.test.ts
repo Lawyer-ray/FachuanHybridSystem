@@ -232,7 +232,7 @@ describe('步号', () => {
     expect(getDemoStepIndex()).toBe(0)
   })
 
-  it('写步号也广播状态变化（遥控条据此重算）', () => {
+  it('写步号也广播状态变化（挂着的演示控件据此重算）', () => {
     const changed = listen(DEMO_STATE_EVENT)
     setDemoStepIndex(4)
     expect(changed).toHaveBeenCalledTimes(1)
@@ -400,7 +400,7 @@ describe('慢放档位与全局事件', () => {
     expect(() => setDemoPace('slow')).not.toThrow()
   })
 
-  it('dispatchDemoSpaceAdvance 派发的是空格推进事件（控制台与遥控条共用同一个动作）', () => {
+  it('dispatchDemoSpaceAdvance 派发的是空格推进事件（控制台与外部脚本共用同一个动作）', () => {
     const advance = listen(DEMO_SPACE_ADVANCE_EVENT)
     dispatchDemoSpaceAdvance()
     expect(advance).toHaveBeenCalledTimes(1)

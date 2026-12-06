@@ -126,7 +126,7 @@ describe('DemoConsolePage：入口与初始步号', () => {
     expect(screen.getByText(`第 3 / ${DEMO_STEPS.length} 步`)).toBeTruthy()
   })
 
-  it('没有 ?step 时回落到 sessionStorage 里的步号（遥控条推进后回到控制台）', async () => {
+  it('没有 ?step 时回落到 sessionStorage 里的步号（真页面上按空格回到控制台）', async () => {
     setDemoStepIndex(2)
     openAt(null)
     render(<DemoConsolePage />)
