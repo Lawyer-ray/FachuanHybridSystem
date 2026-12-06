@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
 /**
- * CourtSmsCard 的**演示预填 / `?demoCourtSmsId` 深链 / 重开刷新**（jsdom）。
+ * CourtSmsCard 的**`?demoCourtSmsId` 深链 / 重开刷新**（jsdom）。
  *
- * 为什么这些断言值得存在：这三条都是「现场演示才走到」的路，平时没人在本地点，
- * 一坏就是在客户面前坏：
- * - 演示栈打开首页要预填一条真短信样本（案号与种子案件逐字一致），否则主持人得现场手打，
- *   而打错一个字符后端就匹配不到案件、落到「人工分配」——演的正是那条不该出现的链路；
+ * 为什么这些断言值得存在：这两条是深链与重开才走到的路，平时没人在本地点，
+ * 一坏就是在现场坏：
  * - `?demoCourtSmsId=<id>` 要自动打开那条记录的处理弹窗；**同一个 id 只消费一次**：
  *   卡片重渲染（切页签、轮询刷新都会重渲染）不能反复 `openExisting`，
  *   否则每次都重置流程、把已经推进的阶段打回起点；
@@ -17,7 +15,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const flowMock = vi.hoisted(() => ({
   phase: 'idle' as string,
@@ -69,7 +67,7 @@ vi.mock('./court-sms/CourtSmsHistoryDialog', () => ({
   CourtSmsHistoryDialog: () => null,
 }))
 
-import { CourtSmsCard, DEMO_SMS_PREFILL } from './CourtSmsCard'
+import { CourtSmsCard } from './CourtSmsCard'
 
 function wrap(children: ReactNode, initialEntry = '/') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -78,10 +76,6 @@ function wrap(children: ReactNode, initialEntry = '/') {
       <QueryClientProvider client={qc}>{children}</QueryClientProvider>
     </MemoryRouter>
   )
-}
-
-function smsBox(): HTMLTextAreaElement {
-  return screen.getByPlaceholderText(/粘贴短信全文/) as HTMLTextAreaElement
 }
 
 beforeEach(() => {
@@ -95,36 +89,13 @@ beforeEach(() => {
   flowMock.refresh = vi.fn(async () => {})
   collectMock.phase = 'idle'
   collectMock.start = vi.fn(async () => {})
-  window.sessionStorage.clear()
 })
 
-afterEach(() => {
-  window.sessionStorage.clear()
-})
-
-describe('CourtSmsCard：演示栈预填', () => {
-  it('演示栈打开首页就预填短信样本（案号与种子案件一致，不用现场手打）', () => {
-    window.sessionStorage.setItem('fachuan.demo', 'step')
-
-    render(wrap(<CourtSmsCard />))
-
-    expect(smsBox().value).toBe(DEMO_SMS_PREFILL)
-    // 预填的必须是带完整案号的那条：案号对不上，后端每次都会落到人工分配
-    expect(smsBox().value).toContain('（2026）粤0112民初10427号')  // privacy-allow：测试夹具（虚构数据，非真实当事人/案号/电话）
-  })
-
-  it('默认停在「短信 + 后四位」页签（演示栈与真实库一致）', () => {
-    window.sessionStorage.setItem('fachuan.demo', 'step')
-
+describe('CourtSmsCard：默认入口', () => {
+  it('默认停在「短信 + 后四位」页签', () => {
     render(wrap(<CourtSmsCard />))
 
     expect(screen.getByRole('tab', { name: '短信 + 后四位' }).getAttribute('aria-selected')).toBe('true')
-  })
-
-  it('非演示栈不预填（生产/开发库的输入框必须是空的）', () => {
-    render(wrap(<CourtSmsCard />))
-
-    expect(smsBox().value).toBe('')
   })
 })
 

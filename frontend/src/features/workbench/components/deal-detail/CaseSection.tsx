@@ -1,9 +1,8 @@
-import { Suspense, useState } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { toast } from 'sonner'
 
-import { isDemoStack, PenaltyCalcDialogLazy } from '@/features/demo'
 import { EvidenceCasePanel } from '@/features/evidence'
 import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
@@ -138,21 +137,7 @@ export function CaseSection({
 
   /** 记日志的内联输入是否展开（点「＋ 记日志」展开，Esc 或写完后收起） */
   const [logOpen, setLogOpen] = useState(false)
-  /**
-   * 演示栈：把 meta 行里的「标的」变成可点的一段 → 弹出违约金分段精算。
-   *
-   * 只有演示栈才挂：真实案子里点标的额弹出一个"5 段精算"，那 5 段是演示案的固定数据，
-   * 挂在生产页面就是拿 A 案的数字回答 B 案的问题。`isDemoStack()` 按端口白名单判定。
-   */
-  const [calcOpen, setCalcOpen] = useState(false)
-  const demoStack = isDemoStack()
   const metaParts = caseMetaParts(c)
-  const canOpenCalc = demoStack && Boolean(c.target)
-  const shownMetaParts = canOpenCalc
-    ? metaParts.map((p) =>
-        p.k === '标的' ? { ...p, onClick: () => setCalcOpen(true), title: '查看违约金分段精算（演示）' } : p,
-      )
-    : metaParts
   /** 落库策略是无状态的（重试与否由 QuickCapture 告诉它），每次渲染新建一个即可 */
   const capture = caseLogCapture(c.id)
 
@@ -290,7 +275,7 @@ export function CaseSection({
       )}
 
       <MetaLine
-        parts={shownMetaParts}
+        parts={metaParts}
         className="pr-5 pt-[7px] text-[12.5px] leading-[1.9] text-muted-foreground tabular-nums max-[680px]:pr-3.5"
       />
 
@@ -367,12 +352,6 @@ export function CaseSection({
           <CaseLogTimeline entries={entries} onOpenAttachment={openAttachment} />
         </div>
       )}
-
-      {canOpenCalc && calcOpen ? (
-        <Suspense fallback={null}>
-          <PenaltyCalcDialogLazy open={calcOpen} onOpenChange={setCalcOpen} />
-        </Suspense>
-      ) : null}
     </div>
   )
 }

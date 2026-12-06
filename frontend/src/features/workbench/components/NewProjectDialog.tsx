@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { FileUp, Link2, Loader2, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 
-import { bankLitigation, projectDetail } from '@/app/paths'
+import { projectDetail } from '@/app/paths'
 import { errMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -140,7 +140,8 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
       await qc.invalidateQueries({ queryKey: ['cases'] })
       toast.success('项目已创建')
       onOpenChange(false)
-      void navigate(created.contractId != null ? projectDetail(created.contractId) : bankLitigation(created.caseId))
+      // 只认合同 id：案件工作台已随原型页删除，合同没建出来时 projectDetail 回落到项目列表
+      void navigate(projectDetail(created.contractId))
     } catch (e) {
       toast.error(`建项目失败：${errMessage(e, '未知错误')}`, { duration: 6000 })
     } finally {

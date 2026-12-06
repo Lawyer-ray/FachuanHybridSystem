@@ -162,7 +162,13 @@ class TestReturnedScanReport:
     挂在 `pdf_splitting/tasks.py` 的钩子永远不触发。
     """
 
-    def test_lists_materials_with_case_link(self) -> None:
+    def test_lists_materials_without_case_link(self) -> None:
+        """没有合同就**不发**页面跳转。
+
+        原先这里断言 `items[0]` 是「打开案件」→ `/bank-litigation/490`；那个页面（银行批量
+        诉讼原型）已于 2026-12-06 随演示线整体删除，案件详情页至今不存在，所以宁少一个
+        链接，也不给一个会落回首页的死链。
+        """
         owner = LawyerFactory()
         written = [
             SimpleNamespace(filename="2-诉讼_仲裁_案件专项代理合同（某案）V1_20261201.pdf", subdir="1-律师资料/1-合同"),
@@ -182,15 +188,32 @@ class TestReturnedScanReport:
         assert report.source_label == "回传件拆分"
         assert report.title.startswith("拆出 2 份材料，已归入「张某诉某公司合同纠纷一案」")
         assert "另有 1 项未写入" in report.title
+        assert [item["kind"] for item in report.items] == ["material", "material"]
+        assert not any(str(item.get("href") or "").startswith("/bank-litigation") for item in report.items)
+        # 材料名去掉序号/案名括号/版本日期；落位作为补充说明
+        assert [item["label"] for item in report.items] == ["诉讼_仲裁_案件专项代理合同", "银行卡复印件"]
+        assert report.items[0]["hint"] == "1-律师资料/1-合同"
+
+    def test_with_contract_links_to_project_detail(self) -> None:
+        """有合同时才发页面入口，且指向项目详情页。"""
+        owner = LawyerFactory()
+
+        split_notice_service.notify_returned_split_filed(
+            owner=owner,
+            case_id=490,
+            case_name="张某诉某公司合同纠纷一案",
+            written=[SimpleNamespace(filename="1-起诉状（某案）V1_20261201.pdf", subdir="3-一审/1-立案材料/1-起诉状")],
+            skipped=[],
+            contract_id=88,
+        )
+
+        report = _only_report()
         assert report.items[0] == {
-            "label": "打开案件「张某诉某公司合同纠纷一案」",
-            "href": "/bank-litigation/490",
+            "label": "打开项目「张某诉某公司合同纠纷一案」",
+            "href": "/projects/88",
             "kind": "page",
         }
-        # 材料名去掉序号/案名括号/版本日期；落位作为补充说明
-        assert [item["label"] for item in report.items[1:]] == ["诉讼_仲裁_案件专项代理合同", "银行卡复印件"]
-        assert [item["kind"] for item in report.items[1:]] == ["material", "material"]
-        assert report.items[1]["hint"] == "1-律师资料/1-合同"
+        assert report.items[1]["kind"] == "material"
 
     def test_two_messages_same_day_keep_both_material_lists(self) -> None:
         owner = LawyerFactory()
@@ -215,8 +238,8 @@ class TestReturnedScanReport:
         assert report.run_count == 2
         labels = [item["label"] for item in report.items]
         assert "起诉状" in labels and "证据清单" in labels
-        # page 条目只留一条（按本次重算），不重复堆
-        assert sum(1 for item in report.items if item["kind"] == "page") == 1
+        # 两次都没合同 → 一条 page 条目也没有；材料两条都在，不互相冲掉
+        assert sum(1 for item in report.items if item["kind"] == "page") == 0
 
     def test_no_owner_or_nothing_written_is_a_noop(self) -> None:
         split_notice_service.notify_returned_split_filed(

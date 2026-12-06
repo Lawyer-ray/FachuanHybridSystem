@@ -1,7 +1,7 @@
 import type { NavigateFunction } from 'react-router'
 import { toast } from 'sonner'
 
-import { bankLitigation, projectDetail, projectReview } from '@/app/paths'
+import { projectDetail, projectReview } from '@/app/paths'
 import { archiveSplitToCaseFolder, assignPack } from '../../api'
 import { errMessage } from '@/lib/errors'
 import { putPolicy } from '../../doc-verify/api'
@@ -249,14 +249,10 @@ export function useAssignLaunch(params: {
       // ⚠️ /projects/:id 的 :id 是**委托合同 id**，不是案件 id（见 paths.ts）。
       //    我一开始传的是 caseId，打开就报「合同 482 不存在」——
       //    这两个 id 各自独立自增，传错不一定报错、可能打开到别人家的合同。
-      //    没有合同（建合同失败）时退回办案详情，按案件视角看。
-      // 统一走 paths.ts 的构造函数：`/projects/:id` 的 :id 是**委托合同 id**，
-      // 而 `/bank-litigation/:id` 是**案件 id** —— 两套 id 指向不同实体，
-      // 手拼字符串时极易传错（就踩过：把 caseId 当 contractId 传，
-      // 报「合同 482 不存在」）。用有名字的函数，传错时至少读代码能看出来。
-      void navigate(
-        r.contractId != null ? projectDetail(r.contractId) : bankLitigation(r.caseId),
-      )
+      //    所以这里只传合同 id；建合同失败（contractId 为 null）时由 projectDetail
+      //    回落到项目列表——案件工作台已随原型页删除，「按案件 id 打开」的落点没有了，
+      //    也不能拿 caseId 去拼 /projects/:id。
+      void navigate(projectDetail(r.contractId))
     } catch (e) {
       toast.error(`归案失败：${errMessage(e, '未知错误')}`, { id: 'assign', duration: 6000 })
     }

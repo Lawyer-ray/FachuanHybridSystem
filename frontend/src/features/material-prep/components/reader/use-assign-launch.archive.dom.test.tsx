@@ -138,7 +138,7 @@ describe('onAssignConfirm：归案成功后归档到案件文件夹', () => {
     expect(api.archiveSplitToCaseFolder).toHaveBeenNthCalledWith(2, 'job-B', 42, [
       { page_start: 10, page_end: 12, doc_type: '庭审笔录', material_type: '庭审笔录' },
     ])
-    expect(navigate).toHaveBeenCalledWith('/bank-litigation/42')
+    expect(navigate).toHaveBeenCalledWith('/projects')
   })
 
   it('归档成功：toast 说清写了几份、少了几份重复件', async () => {
@@ -167,7 +167,7 @@ describe('onAssignConfirm：归案成功后归档到案件文件夹', () => {
     await confirmAssign(result)
 
     expect(api.archiveSplitToCaseFolder).not.toHaveBeenCalled()
-    expect(navigate).toHaveBeenCalledWith('/bank-litigation/42')
+    expect(navigate).toHaveBeenCalledWith('/projects')
   })
 
   it('归档失败仍归案成功：只 toast.warning，归案 toast 与跳转照旧，且不误报归案失败', async () => {
@@ -186,6 +186,6 @@ describe('onAssignConfirm：归案成功后归档到案件文件夹', () => {
     expect(toastMock.warning).toHaveBeenCalledTimes(2)
     expect(toastMock.warning.mock.calls[0]![0]).toContain('归档到案件文件夹失败')
     expect(toastMock.error).not.toHaveBeenCalled()
-    expect(navigate).toHaveBeenCalledWith('/bank-litigation/42')
+    expect(navigate).toHaveBeenCalledWith('/projects')
   })
 })

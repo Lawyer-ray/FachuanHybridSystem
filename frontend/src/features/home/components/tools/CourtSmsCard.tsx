@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { isDemoStack } from '@/features/demo'
 import { useSearchParams } from 'react-router'
 import { History, MessageSquare } from 'lucide-react'
 import { toast } from 'sonner'
@@ -79,35 +78,12 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
  * - 客户材料：客户先收到材料再微信转给律师的场景，拖入多个文件直接走后续流程
  *   （无下载链接时后端自动跳过下载阶段）。
  */
-/**
- * 演示栈（5095 / 5096）打开首页时**预填**的短信样本：默认值只在这里出现一次，
- * 现场点「提交短信」即可，不用手打。
- *
- * 为什么用 `isDemoStack()` 而不是再判一遍库名：它已经是「这台实例是不是演示栈」的
- * 单一判据（见 `features/demo/console/demo-mode.ts` 的白名单注释），生产/开发库永远
- * 拿不到这段预填；再写一套判断，两处迟早分叉。
- *
- * 文案与 `backend/apps/contracts/management/commands/seed_demo_match.py` 里打印的
- * curl 同源（案号、当事人、法院都取自主案），改一处必须改另一处。
- *
- * ⚠ **案号必须与种子案件的案号逐字一致**（取 `seed_demo_litigation.DEMO_CASE_NUMBER`
- * 的值，此处不重复抄写）：后端匹配第一优先级就是案号精确匹配
- * （`case_matcher.py` 的 `_match_by_case_number_exact`），而这条短信里只有简称、
- * 提取不出完整当事人（实测 `party_names=[]`，兜底的当事人匹配也走不通）。案号一对不上，
- * 真实链路每次都会落 `pending_manual`，现场就是「演完自动归档，紧接着让你人工选案件」。
- */
-export const DEMO_SMS_PREFILL =
-  '【广州市黄埔区人民法院】（2026）粤0112民初10427号 恒晟五金诉雅居家具买卖合同纠纷一案，' +  // privacy-allow
-  '本院已立案受理。定于2026年12月8日9时30分在本院第3法庭公开开庭审理，' +
-  '请双方准时到庭。受理案件通知书已送达，请登录广东法院诉讼服务网查看并下载。' // privacy-allow
-
 export function CourtSmsCard() {
-  // 演示栈例外：那边没有一张网账号（全是假数据），默认停在「手机号」只会让主持人
-  // 一点就报「没登记账号」；而演示样本短信本来就是给「粘贴短信」那条路准备的。
+  // 默认停在「短信 + 后四位」：粘贴短信 + 后四位可以代取文书，比拖文件更常用
   const [mode, setMode] = useState<CardMode>('sms')
   // 手机号后四位：一张网送达页的身份核验（也可填证件号码后四位）
   const [digits, setDigits] = useState('')
-  const [text, setText] = useState(() => (isDemoStack() ? DEMO_SMS_PREFILL : ''))
+  const [text, setText] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [note, setNote] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -123,7 +99,7 @@ export function CourtSmsCard() {
     },
   })
 
-  // 演示模式带 `?demoCourtSmsId=<id>` 时自动打开真实法院短信处理弹窗（五步流程 + 已重命名文书）
+  // 深链带 `?demoCourtSmsId=<id>` 时自动打开真实法院短信处理弹窗（五步流程 + 已重命名文书）
   useEffect(() => {
     const raw = searchParams.get('demoCourtSmsId')
     const id = raw ? Number.parseInt(raw, 10) : NaN

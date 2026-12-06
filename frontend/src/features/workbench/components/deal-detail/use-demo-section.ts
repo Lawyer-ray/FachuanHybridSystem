@@ -23,8 +23,7 @@ const SECTIONS: readonly string[] = ['court', 'archive', 'evidence']
 
 /**
  * 只在**挂载时读一次**（不是每次渲染都读）：
- * - 站表跳转走 `window.location.assign()`（见 `features/demo/console/DemoConsolePage.tsx`），
- *   参数一定随新一次加载进来；
+ * - 深链入口走 `window.location.assign()` 这类整页加载，参数一定随新一次加载进来；
  * - 反过来，在同一路线上手改 query 不该把抽屉再自动弹一次——那会让「关掉抽屉」失效。
  *
  * 返回 `null` = 没有这个参数 / 值不认识：调用方据此**保持产品路径零副作用**。

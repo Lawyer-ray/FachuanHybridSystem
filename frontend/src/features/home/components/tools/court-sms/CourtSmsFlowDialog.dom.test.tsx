@@ -31,8 +31,6 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.f
 
 import { toast } from 'sonner'
 
-import { setDemoPace } from '@/features/demo'
-
 import type { CourtSmsDetail } from '../../../api'
 import { CourtSmsFlowDialog } from './CourtSmsFlowDialog'
 import { stageForDisplay } from './stage-display'
@@ -347,7 +345,7 @@ describe('CourtSmsFlowDialog：成功态操作', () => {
   })
 })
 
-// ============ 五段逐段推进（受演示慢放旋钮控速） ============
+// ============ 五段逐段推进 ============
 
 /** 与组件里 `STAGE_REVEAL_MS` 同一个节拍（900ms）：演出节奏的契约，不是实现细节。 */
 const STAGE_REVEAL_MS = 900
@@ -379,7 +377,6 @@ function advanceStages(n: number, ms = STAGE_REVEAL_MS) {
 describe('CourtSmsFlowDialog：五段逐段推进', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    // 慢放档存在 localStorage，用例之间必须清干净（否则上一例的 fast 会带到下一例）
     window.localStorage.clear()
     window.sessionStorage.clear()
   })
@@ -440,21 +437,6 @@ describe('CourtSmsFlowDialog：五段逐段推进', () => {
 
     advanceStages(1)
     expect(stageRow('下载文书')?.textContent).toBe('下载文书失败')
-  })
-
-  it('慢放旋钮控速：fast 档单段 450ms（经 pacedMs ×0.5）', () => {
-    setDemoPace('fast')
-    renderDialog({ flow: flow({ phase: 'processing', detail: detail({ status: 'downloading' }), stage: 1 }) })
-
-    act(() => {
-      vi.advanceTimersByTime(STAGE_REVEAL_MS / 2 - 1)
-    })
-    expect(activeStage()).toBe('解析短信')
-
-    act(() => {
-      vi.advanceTimersByTime(1)
-    })
-    expect(activeStage()).toBe('下载文书')
   })
 
   it('减少动效：直接铺到真实阶段，不播', () => {

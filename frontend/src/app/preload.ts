@@ -45,12 +45,6 @@ export const ClientUploadPageLazy = lazy(() =>
   import('@/features/client-upload').then((m) => ({ default: m.ClientUploadPage })),
 )
 
-// 银行批量诉讼（场景 2）：列表 + 立案工作台同属一个 chunk ——
-// 它们共用同一套 api 层与 hooks，拆两个 chunk 会各自拉一份 api 代码。
-export const BankLitigationPageLazy = lazy(() =>
-  import('@/features/bank-litigation').then((m) => ({ default: m.BankLitigationPage })),
-)
-
 // 当事人库（/clients）与当事人 360（/clients/:id）：**同一次** import('@/features/party')，
 // 两页共用同一份 api/domain，且从列表点进详情是最高频路径——拆两个 chunk 等于
 // 让每次点进当事人详情都多下一次请求。加载器与悬停预取共用它，浏览器模块缓存保证只下载一次。

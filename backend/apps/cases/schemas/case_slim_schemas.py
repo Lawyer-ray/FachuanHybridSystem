@@ -7,13 +7,13 @@
 用同一个 CaseOut + model_dump(exclude=...) 的话，生成物只有一个形状，
 消费方只能靠注释猜「slim 时哪些键可能不在」，与「键在不在」这类漂移一起失控。
 
-═══ 保留什么、剔除什么（依据：唯一的重消费方）═══
-`frontend/src/features/bank-litigation/components/CaseListPage.tsx` 是列表页唯一
-的消费方，它读的字段就是 `frontend/src/features/bank-litigation/types.ts` 里
-`CaseRow` 的 7 个 Pick：id / name / status / current_stage / cause_of_action /
-target_amount / filing_number。7 个嵌套集合（parties / assignments / logs /
-case_numbers / supervising_authorities / chats / contacts）它一个都不读
-（CaseListPage.tsx 全文没有这些名字）。
+═══ 保留什么、剔除什么（依据：立项时唯一的重消费方）═══
+立项时的消费方是案件列表页（`features/bank-litigation` 的 `CaseListPage.tsx`，已于
+2026-12-06 随演示线整体删除），它读的字段就是该 feature `types.ts` 里 `CaseRow` 的
+7 个 Pick：id / name / status / current_stage / cause_of_action / target_amount /
+filing_number；7 个嵌套集合（parties / assignments / logs / case_numbers /
+supervising_authorities / chats / contacts）一个都不读。字段表保持原样：口径已写进
+OpenAPI 生成物，新增消费方按这 7 个键取即可，不需要再做一次投影。
 
 标量列不裁：CaseSlimOut 的标量字段与 CaseOut **完全一致**（同一份
 `CASE_SCALAR_FIELDS`），多留标量的成本是 0——它们同在一行数据里，不额外发查询；

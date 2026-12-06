@@ -163,9 +163,7 @@ export function AppNavbar({
     {
       to: projectList(),
       label: '项目',
-      // 演示页模拟的是“项目 → 复审台”上下文：导航栏保持项目 tab 高亮，
-      // 观众看到的才和真实产品一致
-      active: navPath.startsWith(ROUTES.projects) || navPath === ROUTES.demo || navPath.startsWith(`${ROUTES.demo}/`),
+      active: navPath.startsWith(ROUTES.projects),
     },
   ]
 

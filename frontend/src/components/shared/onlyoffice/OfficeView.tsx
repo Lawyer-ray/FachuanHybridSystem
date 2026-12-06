@@ -57,9 +57,8 @@ export function OfficeView({
    * 演示身份（`zhang` / `wang` / `chen` / `somchai`），只对 demo 域的文件生效。
    *
    * 后端据此**只**覆盖签名配置里的 `user_id` / `user_name`（会话行与 document key
-   * 不变）——所以同一份演示文档能在两个窗口里显示成两位真实协作者。类型写成
-   * `string` 而不是联合字面量：本目录是 cross-feature 共享件，不允许反向 import
-   * `features/demo` 的角色表。
+   * 不变）——同一份文档能在两个窗口里显示成两位不同的用户。类型写成 `string`
+   * 而不是联合字面量：身份由后端认白名单，前端不维护一份角色表。
    */
   demoActor?: string
   /**

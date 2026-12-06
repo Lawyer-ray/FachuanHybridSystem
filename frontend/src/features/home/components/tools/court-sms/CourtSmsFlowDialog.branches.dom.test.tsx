@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
 /**
- * CourtSmsFlowDialog 的**演示闸门 / 客户材料通道 / 入库明细 / 记一笔旁线**（jsdom）。
+ * CourtSmsFlowDialog 的**客户材料通道 / 入库明细 / 记一笔旁线 / 提交失败**（jsdom）。
  *
  * 为什么这些断言值得存在（每一条都对应一次现场翻车或一条不许破的口径）：
- * - 演示闸门（`demoPrelude` / `demoHold`）：演示栈上要先演「短信到手机 → 转发服务器 →
- *   五段解析」，演完只在**真实链路成功**时才交出真实成功态。2026-12-05 现场就栽在这：
- *   预填案号没对齐种子案件，动画演完屏幕上紧接着又播一遍原生步进器，最后停在
- *   「未匹配到案件」的表单上。所以这里钉住「演之前标题不许说处理完成」「演完但真实没成功
- *   就停在动画终帧」「演的过程中真实操作（重试/停止删除/打包下载）一律不上台」；
+ * - 提交就被后端打回（没有正文）时，要直接说清失败原因；
  * - 客户材料通道（`source='material'`）：同一套后端链路，但文案与阶段表都要按「材料」
  *   说。说成「法院短信」会让客户转来的 pdf 看起来像法院发的；
  * - 入库明细：被跳过的文件（.heic / 录屏）必须在弹窗里点名，否则用户以为全都进了处理，
@@ -128,11 +124,6 @@ function renderDialog(props: Partial<Parameters<typeof CourtSmsFlowDialog>[0]> =
   const onOpenChange = vi.fn()
   const ui = render(<CourtSmsFlowDialog open flow={flow()} onOpenChange={onOpenChange} {...props} />, { wrapper: wrap })
   return { ...ui, onOpenChange }
-}
-
-/** 演示栈判据是 sessionStorage 里的 `fachuan.demo`（见 features/demo/console/demo-mode.ts） */
-function enableDemoStack() {
-  window.sessionStorage.setItem('fachuan.demo', 'step')
 }
 
 beforeEach(() => {
@@ -301,89 +292,14 @@ describe('CourtSmsFlowDialog：人工分配区的案号线索', () => {
   })
 })
 
-describe('CourtSmsFlowDialog：演示栈的闸门', () => {
-  it('演之前标题不许说「处理完成」，下方是短信链路动画', () => {
-    enableDemoStack()
-    renderDialog({ flow: flow({ phase: 'processing', detail: detail({ status: 'processing', content: '法院短信原文' }) }) })
-
-    expect(screen.getByText('收法院短信')).toBeTruthy()
-    expect(screen.getByText('正在处理法院短信…')).toBeTruthy()
-    expect(screen.getByText('短信已自动转发，服务器正在解析与归位')).toBeTruthy()
-    // 动画在演：屏幕上不许出现真实链路的操作
-    expect(screen.getByLabelText('短信通知链路演示')).toBeTruthy()
-    expect(screen.queryByText('停止并删除')).toBeNull()
-  })
-
-  it('演完但真实链路没成功时停在动画终帧，标题跟上演的终态', () => {
-    enableDemoStack()
-    renderDialog({ flow: flow({ phase: 'processing', detail: detail({ status: 'processing' }) }) })
-
-    fireEvent.click(screen.getByLabelText('短信通知链路演示'))
-
-    // 标题跟上演的终态（「处理完成」在动画里也有一处，按标题元素的 title 属性定位）
-    expect(document.querySelector('[title="处理完成"]')).toBeTruthy()
-    expect(screen.getByText('机器人已把文书按案件规范重命名并归档到案件日志')).toBeTruthy()
-    // 真实那条「还在跑」的步进器与操作都不能上台
-    expect(screen.queryByText('停止并删除')).toBeNull()
-    expect(document.body.textContent).not.toContain('正在处理法院短信')
-  })
-
-  it('没有短信原文时先显示「正在接收并读取这条短信…」', () => {
-    enableDemoStack()
-    renderDialog({ flow: flow({ phase: 'processing', detail: detail({ status: 'processing', content: undefined }) }) })
-
-    expect(screen.getByText('正在接收并读取这条短信…')).toBeTruthy()
-    expect(screen.queryByLabelText('短信通知链路演示')).toBeNull()
-  })
-
-  it('材料通道的演示定格文案是「机器人已把材料按案件规范重命名并归档」', () => {
-    enableDemoStack()
-    renderDialog({ flow: flow({ phase: 'processing', source: 'material', detail: detail({ status: 'processing' }) }) })
-
-    fireEvent.click(screen.getByLabelText('短信通知链路演示'))
-
-    expect(screen.getByText('机器人已把材料按案件规范重命名并归档')).toBeTruthy()
-    expect(screen.getByText('客户材料归档')).toBeTruthy()
-  })
-
-  it('真实链路成功了演完就交出真实成功态（预置记录不能只停在动画上）', () => {
-    enableDemoStack()
-    renderDialog({
-      flow: flow({
-        phase: 'done',
-        outcome: 'completed',
-        detail: detail({
-          status: 'completed',
-          documents: [
-            { id: 1, name: 'a.pdf', source: 'sms', download_url: null },
-            { id: 2, name: 'b.pdf', source: 'sms', download_url: null },
-          ],
-          case: { id: 1, name: '张三诉李四' } as never,
-        }),
-      }),
-    })
-
-    // 演之前：真实成功结果还不上台
-    expect(screen.getByLabelText('短信通知链路演示')).toBeTruthy()
-    expect(document.body.textContent).not.toContain('已下载文书')
-
-    fireEvent.click(screen.getByLabelText('短信通知链路演示'))
-
-    expect(document.querySelector('[title="处理完成"]')).toBeTruthy()
-    expect(document.body.textContent).toContain('已下载文书 2 件')
-    expect(screen.getByText('打包下载 2 件')).toBeTruthy()
-  })
-
-  it('提交就被后端打回时不上演示动画，直接说清失败原因', () => {
-    enableDemoStack()
+describe('CourtSmsFlowDialog：提交即被打回', () => {
+  it('直接说清失败原因（没有可演的正文）', () => {
     renderDialog({
       flow: flow({ phase: 'done', outcome: 'failed', smsId: null, detail: null, submitError: '短信内容为空' }),
     })
 
     expect(screen.getByText('短信提交失败')).toBeTruthy()
     expect(document.body.textContent).toContain('短信内容为空')
-    expect(screen.queryByText('正在接收并读取这条短信…')).toBeNull()
-    expect(screen.queryByLabelText('短信通知链路演示')).toBeNull()
   })
 })
 

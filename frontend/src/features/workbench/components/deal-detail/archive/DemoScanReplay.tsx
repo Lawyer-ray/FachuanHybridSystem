@@ -37,16 +37,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, Pause, Play, RotateCcw, ScanLine, SkipForward } from 'lucide-react'
 
-import { pacedMs, useDemoPace } from '@/features/demo'
-
 import { SCAN_PAGES, scanFiledAt, type ScanFiledState } from './scan-replay'
 
-/**
- * 逐页间隔（**正常速度**）：12 页 × 450ms ≈ 5.4s。
- *
- * 现场默认是「慢放」档（×2 → 900ms/页 ≈ 11s）：讲稿这一段要边说边指，
- * 一页 450ms 等于话还没说完就翻过去了。这里只写正常速度，慢放由演示 feature 统一乘。
- */
+/** 逐页间隔：12 页 × 450ms ≈ 5.4s，足够边说边指完整段。慢或需要跳过用面板上的暂停/跳过。 */
 const SCAN_PAGE_MS = 450
 
 /**
@@ -72,9 +65,6 @@ export function DemoScanReplay({
   const [reduced] = useState(prefersReducedMotion)
   const [revealed, setRevealed] = useState(() => (prefersReducedMotion() ? SCAN_PAGES.length : 0))
   const [paused, setPaused] = useState(false)
-  // 现场切「慢放/正常/快」时，下一拍立刻换节拍（不重播、不跳页）
-  const pace = useDemoPace()
-  const stepMs = pacedMs(SCAN_PAGE_MS, pace)
 
   const total = SCAN_PAGES.length
   const done = revealed >= total
@@ -82,9 +72,9 @@ export function DemoScanReplay({
   // 一次只排一页：暂停 = 不再排下一拍，继续 = 重新排，不需要记录剩余时间。
   useEffect(() => {
     if (!enabled || reduced || paused || revealed >= total) return
-    const id = window.setTimeout(() => setRevealed((n) => n + 1), stepMs)
+    const id = window.setTimeout(() => setRevealed((n) => n + 1), SCAN_PAGE_MS)
     return () => window.clearTimeout(id)
-  }, [enabled, reduced, paused, revealed, total, stepMs])
+  }, [enabled, reduced, paused, revealed, total])
 
   // 归位结果由页号派生（不另存一份状态），暂停/跳过/重播都不会和计数对不上
   const filed = useMemo(() => scanFiledAt(revealed), [revealed])

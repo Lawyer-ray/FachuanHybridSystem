@@ -180,24 +180,32 @@ def _write_returned_report(
         return
     from apps.automation.services.automation_report_service import AutomationReportService
 
-    # 落点两套路由：案件进立案工作台，项目（非诉专项）进项目详情页。
+    # 落点只有一套：项目（非诉专项）进项目详情页。
     # 拼错会让“打开…”点出一个 404，而首页汇报是无人值守的入口，不会有人去校对。
+    # 原先还有「案件 → /bank-litigation/:id」那一支，那个页面（银行批量诉讼原型）已于
+    # 2026-12-06 随演示线整体删除，而案件详情页至今不存在，所以**没有合同时不发页面跳转**：
+    # 宁可少一个链接，也不能给一个会落回首页的死链。
+    # 页面跳转与材料清单分开算：`_merge_with_today` 只合并「材料」这一类，
+    # 而页面入口是否在，取决于有没有合同（见上）。早先靠 `items[1:]` / `items[0]`
+    # 的位置约定把两者串在一起，一旦没有页面入口，就会把第一份材料当页面项吞掉。
+    page_items: list[dict[str, Any]] = []
     if contract_id is not None:
-        open_label = f"打开项目「{_clip(str(case_name or ''))}」"
-        open_href = f"/projects/{contract_id}"
-    else:
-        open_label = f"打开案件「{_clip(str(case_name or ''))}」"
-        open_href = f"/bank-litigation/{case_id}"
-    items: list[dict[str, Any]] = [{"label": open_label, "href": open_href, "kind": "page"}]
-    for file in written[:MAX_MATERIAL_ITEMS]:
-        items.append(
+        page_items.append(
             {
-                "label": _doc_type_of(getattr(file, "filename", "")),
-                "hint": str(getattr(file, "subdir", "") or ""),
-                "kind": "material",
+                "label": f"打开项目「{_clip(str(case_name or ''))}」",
+                "href": f"/projects/{contract_id}",
+                "kind": "page",
             }
         )
-    merged = _merge_with_today(owner_id=owner.pk, kind=REPORT_KIND_RETURNED, fresh=items[1:])
+    material_items: list[dict[str, Any]] = [
+        {
+            "label": _doc_type_of(getattr(file, "filename", "")),
+            "hint": str(getattr(file, "subdir", "") or ""),
+            "kind": "material",
+        }
+        for file in written[:MAX_MATERIAL_ITEMS]
+    ]
+    merged = _merge_with_today(owner_id=owner.pk, kind=REPORT_KIND_RETURNED, fresh=material_items)
 
     title = f"拆出 {len(written)} 份材料，已归入「{_clip(str(case_name or ''), limit=24)}」"
     if skipped:
@@ -210,7 +218,7 @@ def _write_returned_report(
         level="info",
         title=title,
         counts={"materials": len(written), "skipped": len(skipped)},
-        items=[items[0], *merged],
+        items=[*page_items, *merged],
     )
     logger.info(
         "回传件拆分汇报已写入: case_id=%s contract_id=%s materials=%s",

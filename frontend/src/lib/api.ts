@@ -237,25 +237,6 @@ function kickToLogin(): void {
 }
 
 /**
- * 可选写操作拦截器（供演示 live 模式软闸门注册二次确认，避免 lib 反向依赖 features/demo）。
- * 返回 false 表示用户取消该次写请求，createApiClient 抛出 DemoMutationCancelledError 中止请求。
- */
-export type MutationGuardFn = (request: Request) => Promise<boolean>
-
-let mutationGuard: MutationGuardFn | null = null
-
-export function registerMutationGuard(guard: MutationGuardFn | null): void {
-  mutationGuard = guard
-}
-
-export class DemoMutationCancelledError extends Error {
-  constructor(message = '已取消演示写操作') {
-    super(message)
-    this.name = 'DemoMutationCancelledError'
-  }
-}
-
-/**
  * 创建带 JWT 认证的 API 客户端
  */
 export function createApiClient(options?: Options): KyInstance {
@@ -265,12 +246,6 @@ export function createApiClient(options?: Options): KyInstance {
     hooks: {
       beforeRequest: [
         async ({ request }) => {
-          if (mutationGuard) {
-            const allowed = await mutationGuard(request)
-            if (!allowed) {
-              throw new DemoMutationCancelledError()
-            }
-          }
           const token = await getUsableAccessToken()
           if (token) {
             request.headers.set('Authorization', `Bearer ${token}`)
