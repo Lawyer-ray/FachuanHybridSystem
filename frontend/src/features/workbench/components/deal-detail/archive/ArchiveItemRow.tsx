@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -6,7 +5,6 @@ import {
   Download,
   Eye,
   FileSignature,
-  FileText,
   Loader2,
   RefreshCw,
   ScanSearch,
@@ -46,17 +44,11 @@ import { dropzonePropsFor, useArchiveDnd } from './archive-dnd'
  * 现在固定 5 个 26px 槽位（生成类 / 重新生成 / 预览 / 上传 / 下载），缺哪个就留空位——
  * 于是「下载永远最右、上传永远同一列」，跳着看整张清单时图标是一条竖线。
  * 加新动作时**挑一个语义最接近的槽**，不要在第 6 位再挂一颗（那会重新把列错开）。
- *
- * ═══ 演示回放的「扫描归位」行 ═══
- * `scanDocs` 只在 `?demoSection=archive` 的演出里非空：扫描仪认出来的材料直接长在这一项里，
- * 让人看见「机器自己归位」这件事发生在**清单**上，而不是面板里的一串日志。
- * 它们不可拖、不可删、不写库（见 `ScanFiledRow`）。
  */
 export function ArchiveItemRow({
   index,
   item,
   busy,
-  scanDocs = EMPTY_DOCS,
   a4ByMaterialId,
   onDetectCard,
   onGenerateDoc,
@@ -71,11 +63,6 @@ export function ArchiveItemRow({
   item: ArchiveChecklistItem
   /** 当前正在跑的按钮 key（`upload:<code>` / `delete:<id>`），用来转圈与禁用 */
   busy: string | null
-  /**
-   * 演示回放刚归位到这一项的文件（`?demoSection=archive` 才有）。它们**只活在这一屏**：
-   * 后端没写、刷新就没，所以单独一列插在真材料后面，不混进 `item.materials`。
-   */
-  scanDocs?: readonly string[]
   /** 材料 id → 「这份不是 A4」（A4 体检结果，只读；缺省 = 不挂小签） */
   a4ByMaterialId?: ReadonlyMap<number, ArchiveA4Miss>
   /** 监督卡项：从合同 PDF 里认出那一页（admin 的「检测监督卡」） */
@@ -95,9 +82,9 @@ export function ArchiveItemRow({
   const dnd = useArchiveDnd()
   const uploading = busy === `upload:${item.code}`
   const isTemplate = item.template != null
-  /** 扫描归位也算「这一项有东西了」：勾、可预览、清单进度都跟着它走（演出专用） */
-  const completed = item.completed || scanDocs.length > 0
-  const materialCount = item.materials.length + scanDocs.length
+  /** 这一项已经有东西了：勾、可预览、清单进度都跟着它走 */
+  const completed = item.completed
+  const materialCount = item.materials.length
   /** 有东西正悬在本项上（移动目标高亮） */
   const isDropzone =
     dnd.state.dragging != null &&
@@ -207,9 +194,6 @@ export function ArchiveItemRow({
               a4={a4ByMaterialId?.get(m.id)}
             />
           ))}
-          {scanDocs.map((name) => (
-            <ScanFiledRow key={name} name={name} />
-          ))}
         </ul>
       )}
     </li>
@@ -223,10 +207,7 @@ const SOURCE_LABEL: Record<string, string> = {
   manual: '手动上传',
 }
 
-/** 扫描归位列表的默认值：常量化，避免每次渲染都是新数组引用（props 比较用） */
-const EMPTY_DOCS: readonly string[] = []
-
-/** 状态标记：优先级见文件头注释。`completed` 由调用方传入（含演示的扫描归位） */
+/** 状态标记：优先级见文件头注释。`completed` 由调用方传入 */
 function StatusBadge({ item, completed }: { item: ArchiveChecklistItem; completed: boolean }) {
   const base = 'mt-[3px] grid size-[15px] flex-none place-items-center rounded-full border text-[9px]'
   if (item.template != null) {
@@ -286,48 +267,6 @@ function Tag({ tone, children }: { tone: 'warn' | 'info' | 'mute'; children: Rea
 /** 一个固定宽度的动作位：没有动作时也占位，保证各行图标落在同一列 */
 function ActionSlot({ children }: { children?: React.ReactNode }) {
   return <span className="grid size-[26px] flex-none place-items-center">{children}</span>
-}
-
-/**
- * 演示回放刚归位进来的扫描件。**不是** `ArchiveMaterialRow`：它不可拖、不可删、没有 id
- * （后端根本没有这条，挂了也删不掉）——长得像一条材料，但只读。
- * 列宽与真材料行一一对应（手柄位 / 文件图标 / 名称 / 来源药丸 / 预览位 / 删除位），
- * 同一块里左右对齐。
- */
-function ScanFiledRow({ name }: { name: string }) {
-  // 挂载后下一帧再淡入：这是「它刚被扫进来」的那一下，也是唯一的动效
-  const [shown, setShown] = useState(false)
-  useEffect(() => {
-    if (typeof window.requestAnimationFrame !== 'function') {
-      setShown(true)
-      return
-    }
-    const id = window.requestAnimationFrame(() => setShown(true))
-    return () => window.cancelAnimationFrame(id)
-  }, [])
-
-  return (
-    <li
-      className={cn(
-        'flex items-center gap-1.5 rounded-[5px] px-1 py-[2px]',
-        'transition-[opacity,transform] duration-300 ease-out motion-reduce:transition-none',
-        shown ? 'translate-y-0 opacity-100' : 'translate-y-[2px] opacity-0',
-      )}
-    >
-      <span className="size-[11px] flex-none" aria-hidden />
-      <FileText className="size-[11px] flex-none text-status-green/70" aria-hidden />
-      <span className="min-w-0 flex-1 truncate text-[11px] leading-[1.5] text-secondary-foreground" title={name}>
-        {name}
-      </span>
-      <span className="flex w-[52px] flex-none justify-end">
-        <span className="rounded-[4px] border border-status-green/25 bg-status-green-bg px-1 text-[10px] leading-[1.6] whitespace-nowrap text-status-green">
-          扫描归位
-        </span>
-      </span>
-      <span className="size-[18px] flex-none" aria-hidden />
-      <span className="size-[18px] flex-none" aria-hidden />
-    </li>
-  )
 }
 
 function IconButton({

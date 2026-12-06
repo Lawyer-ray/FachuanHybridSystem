@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronLeft } from 'lucide-react'
 
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -7,8 +7,6 @@ import { cn } from '@/lib/utils'
 import { ArchiveChecklistPanel } from './ArchiveChecklistPanel'
 import { ArchiveFolderSyncDialog } from './ArchiveFolderSyncDialog'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
-import { DemoScanReplay } from './DemoScanReplay'
-import { EMPTY_SCAN_FILED, type ScanFiledState } from './scan-replay'
 
 /**
  * 归档**工作台**：左清单 + 右详情（主从），不再叠弹窗。
@@ -60,18 +58,12 @@ export function ArchiveWorkbenchDialog({
   contractId,
   contractName,
   onArchived,
-  scanReplay = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   contractId: number
   contractName?: string
   onArchived: () => void
-  /**
-   * 右栏「扫描导入」演出开关（演示深链 `?demoSection=archive` 才为 true，由外层判定）。
-   * 默认 false：正常办案路径不渲染这一段，也不起任何定时器。
-   */
-  scanReplay?: boolean
 }) {
   const [pane, setPane] = useState<Pane>(null)
   /**
@@ -90,20 +82,6 @@ export function ArchiveWorkbenchDialog({
     const t = window.setTimeout(() => setDisplayPane(null), RAIL_ANIM_MS)
     return () => window.clearTimeout(t)
   }, [pane])
-  /**
-   * 演示「扫描回放」的归位结果：交给清单去长出来（材料行、变绿、进度）。
-   *
-   * 为什么放在这里：回放面板与清单是同一个容器里的**兄弟**（面板在上、清单在下），
-   * 归位结果要同时影响两边，只能提上来。为什么不让回放面板直接改清单查询：
-   * 那是服务端数据，演出**不写库**（关掉工作台就没了），只能叠一层只读的显示态。
-   */
-  const [scanFiled, setScanFiled] = useState<ScanFiledState>(EMPTY_SCAN_FILED)
-  /** 引用要稳：回放那边按引用比较决定要不要回调（每次渲染传新函数会变成每帧 setState） */
-  const onScanFiled = useCallback((state: ScanFiledState) => setScanFiled(state), [])
-  // 关掉 / 切走演示开关就清空：下次打开不该还挂着上一场扫出来的那份材料
-  useEffect(() => {
-    if (!open || !scanReplay) setScanFiled(EMPTY_SCAN_FILED)
-  }, [open, scanReplay])
 
   return (
     <Dialog
@@ -140,8 +118,6 @@ export function ArchiveWorkbenchDialog({
               contractId={contractId}
               onArchived={onArchived}
               wide
-              scanFiledByItemNo={scanReplay ? scanFiled.byItemNo : null}
-              scanStrip={scanReplay ? <DemoScanReplay enabled onFiled={onScanFiled} /> : null}
               onRequestSync={() => setPane({ kind: 'sync' })}
               onPreviewTemplate={(it) => setPane({ kind: 'template', name: it.name, template: it.template })}
             />

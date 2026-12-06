@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Landmark, RefreshCw } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
-import { cn } from '@/lib/utils'
 
 import { getFilingInfo, getFilingSession, startFiling, syncYizhangwangCase } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
@@ -49,7 +48,6 @@ export function CourtActionsGroup({
   run,
   statusOf,
   onDone,
-  focus = false,
 }: {
   caseId: number
   /** 审级名（一审 / 二审 / 执行…）：这一组的作用范围就是它 */
@@ -58,26 +56,7 @@ export function CourtActionsGroup({
   statusOf: ActionStatusOf
   /** 案号 / 审判组织成员都是后端回填的：同步成功后要重取合同 + 案件 */
   onDone?: () => void
-  /**
-   * 演示脚本要求「一打开就落在这里」（`?demoSection=court`）：挂载后滚到本组、
-   * 亮一个环，2s 后淡出。**默认 false** —— 产品路径没有这段副作用。
-   */
-  focus?: boolean
 }) {
-  /**
-   * 滚动目标。抽屉是 Radix Sheet：内容在 `open` 之后才挂载，所以「等挂载完成」
-   * 就是本组件的 effect——不用 setTimeout 猜抽屉什么时候出来。
-   */
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const [lit, setLit] = useState(focus)
-
-  useEffect(() => {
-    if (!focus) return
-    rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    const t = window.setTimeout(() => setLit(false), 2000)
-    return () => window.clearTimeout(t)
-  }, [focus])
-
   const filingQ = useQuery({
     queryKey: workbenchKeys.filingInfo(caseId),
     queryFn: () => getFilingInfo(caseId),
@@ -99,65 +78,55 @@ export function CourtActionsGroup({
   }
 
   return (
-    <div
-      ref={rootRef}
-      className={cn(
-        // 间距留在外层（与 ActionGroup 的 section 同一套）：包一层只为了给这一组挂环，
-        // 若把 mt 留在里层，section 就成了 wrapper 的 first-child，first:mt-0 会把间距吃掉
-        'mt-[18px] first:mt-0 rounded-[16px] transition-shadow duration-700',
-        lit && 'ring-2 ring-foreground/30',
-      )}
+    <ActionGroup
+      title={`到法院办理${caseLabel ? `（${caseLabel}）` : ''}`}
+      desc="只作用于这一个审判程序；二审、执行要各自再立一次。"
     >
-      <ActionGroup
-        title={`到法院办理${caseLabel ? `（${caseLabel}）` : ''}`}
-        desc="只作用于这一个审判程序；二审、执行要各自再立一次。"
-      >
-        {/* 两种「现在做不了」都在这行说清：本案级的抽屉里没有别的诊断位了（见 CaseActionsSheet） */}
-        <ActionRow
-          icon={<Landmark className="size-[14px]" />}
-          title="一张网立案"
-          meta={
-            filingQ.isPending
-              ? '读取中…'
-              : filingQ.isError
-                ? '立案信息读取失败'
-                : filing
-                  ? [
-                      filing.has_court_credential ? '法院账号已配' : '缺法院账号',
-                      filing.court_name,
-                      filing.has_http_plugin ? '插件可用' : '仅浏览器自动化',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : ''
-          }
-          disabledHint={
-            filing && !filing.has_court_credential
-              ? '缺这个法院的一张网账号：先去后台「账号凭证」配一条'
-              : filing && !filing.court_name
-                ? '未设管辖法院：先在案件的「主管机关」里填受理法院'
-                : undefined
-          }
-          dark
-          action="开始立案"
-          actionTitle={`通过一张网把「${caseLabel || '本案'}」提交到法院（外部副作用，真的提交）`}
-          disabled={!filing?.has_court_credential || filingQ.isError}
-          run={statusOf('filing')}
-          onAction={() => void run('filing', () => startFiling({ caseId }).then(courtStarted), getFilingSession)}
-        />
+      {/* 两种「现在做不了」都在这行说清：本案级的抽屉里没有别的诊断位了（见 CaseActionsSheet） */}
+      <ActionRow
+        icon={<Landmark className="size-[14px]" />}
+        title="一张网立案"
+        meta={
+          filingQ.isPending
+            ? '读取中…'
+            : filingQ.isError
+              ? '立案信息读取失败'
+              : filing
+                ? [
+                    filing.has_court_credential ? '法院账号已配' : '缺法院账号',
+                    filing.court_name,
+                    filing.has_http_plugin ? '插件可用' : '仅浏览器自动化',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : ''
+        }
+        disabledHint={
+          filing && !filing.has_court_credential
+            ? '缺这个法院的一张网账号：先去后台「账号凭证」配一条'
+            : filing && !filing.court_name
+              ? '未设管辖法院：先在案件的「主管机关」里填受理法院'
+              : undefined
+        }
+        dark
+        action="开始立案"
+        actionTitle={`通过一张网把「${caseLabel || '本案'}」提交到法院（外部副作用，真的提交）`}
+        disabled={!filing?.has_court_credential || filingQ.isError}
+        run={statusOf('filing')}
+        onAction={() => void run('filing', () => startFiling({ caseId }).then(courtStarted), getFilingSession)}
+      />
 
-        {/* 询价 → 申请担保：两行成对，选择状态共用（见 GuaranteeSection） */}
-        <GuaranteeSection caseId={caseId} run={run} statusOf={statusOf} />
+      {/* 询价 → 申请担保：两行成对，选择状态共用（见 GuaranteeSection） */}
+      <GuaranteeSection caseId={caseId} run={run} statusOf={statusOf} />
 
-        <ActionRow
-          icon={<RefreshCw className="size-[14px]" />}
-          title="同步一张网案号"
-          action="同步一张网案号"
-          actionTitle="按案件上的一张网ID 同步；缺一张网ID / 缺一张网账号会在这里直接说清"
-          run={syncRun}
-          onAction={doSync}
-        />
-      </ActionGroup>
-    </div>
+      <ActionRow
+        icon={<RefreshCw className="size-[14px]" />}
+        title="同步一张网案号"
+        action="同步一张网案号"
+        actionTitle="按案件上的一张网ID 同步；缺一张网ID / 缺一张网账号会在这里直接说清"
+        run={syncRun}
+        onAction={doSync}
+      />
+    </ActionGroup>
   )
 }

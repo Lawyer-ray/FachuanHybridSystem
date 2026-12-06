@@ -29,7 +29,6 @@ import type { FolderEntryMutation } from './folder-tree-types'
 import { useDocPreview } from './use-doc-preview'
 import { useDraftDialog } from './use-draft-dialog'
 import { useDealCopilotContext, useDealDetailPage } from './use-deal-detail-page'
-import { useDemoSection } from './use-demo-section'
 import { refetchContractAndCases } from './refetch-contract'
 import { Card, ChainDot, DetailError } from './ui'
 import type { FolderOwnerKind } from '../../api'
@@ -64,8 +63,6 @@ export function DealDetailPage() {
    */
   const [reviewTarget, setReviewTarget] = useState<{ subpath: string; name: string } | null>(null)
   const { contractId, valid, d, deal, plan, ordered, deadlines, contacts, money, next } = useDealDetailPage(id)
-  /** 演示脚本要求 URL 上指定的那一块（`?demoSection=`）；产品路径上是 null */
-  const demoSection = useDemoSection()
   /** stepper 跳转后的短暂高亮环（案件 id） */
   const [hl, setHl] = useState<number | null>(null)
   /**
@@ -170,25 +167,7 @@ export function DealDetailPage() {
    * 合同级的一次性动作（建卷 / 开票 / 归档）**不进案件抽屉**：一个委托只做一次，
    * 摆在某个审级的抽屉里会让人以为二审要再做一遍。
    */
-  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string } | null>(() =>
-    demoSection === 'archive' ? { id: null, label: '项目归档' } : null,
-  )
-  /**
-   * 演示第 ⑦ 站 `?demoSection=court`：停在「一张网立案」上。它是**本案级**的一行，
-   * 所以得先把抽屉开到这个**本案**（滚动与高亮见 CourtActionsGroup 的 `focus`）。
-   *
-   * 用例效而不是首帧初始化：案件是异步到齐的（合同先到、案件后到），首帧还没有案件可给。
-   * `courtOpened` 保证只开一次——主持人关掉抽屉后不该被再弹回来。
-   */
-  const [courtOpened, setCourtOpened] = useState(false)
-  useEffect(() => {
-    if (demoSection !== 'court' || courtOpened || ordered.length === 0) return
-    // 「本案」= 在办的那一案（法院侧动作按审级各做一次）；全结了才退到最后一案
-    const c = ordered.find((x) => !x.done) ?? ordered.at(-1)
-    if (!c) return
-    setActionsFor({ id: c.id, label: c.proc })
-    setCourtOpened(true)
-  }, [demoSection, courtOpened, ordered])
+  const [actionsFor, setActionsFor] = useState<{ id: number | null; label: string } | null>(null)
   /**
    * 「关联前序案件」正在补血缘的案件（null = 弹窗关闭）。
    *

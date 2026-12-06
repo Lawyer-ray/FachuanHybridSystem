@@ -13,7 +13,6 @@ import { CaseDocumentsGroup } from './CaseDocumentsGroup'
 import { OaLinkDialog } from './OaLinkDialog'
 import { ProjectOaGroup } from './ProjectOaGroup'
 import { CourtActionsGroup } from './CourtActionsGroup'
-import { useDemoSection } from './use-demo-section'
 import { MilestoneList, NextActionCard } from './MilestoneUI'
 import { deriveMilestones, deriveNextAction, type Milestone } from './next-action'
 import { statusLabel, useActionSession, type ActionRun } from './use-action-session'
@@ -112,11 +111,10 @@ export function CaseActionsSheet({
   const next = deriveNextAction(milestones)
 
   const { run, statusOf } = useActionSession()
-  /** 演示定位参数（见 use-demo-section）；产品路径上是 null */
-  const demoSection = useDemoSection()
-  /** 项目级的「按需办理」默认折叠（低频动作不占常驻空间）；演示第 ⑦ 站靠 `focus` 滚过去，不靠预展开 */
+  /** 项目级的「按需办理」默认折叠（低频动作不占常驻空间） */
   const [toolsOpen, setToolsOpen] = useState(false)
-  const [workbenchOpen, setWorkbenchOpen] = useState(() => demoSection === 'archive')
+  /** 归档工作台默认关：由「打开工作台 / 查看」按钮或下一步卡片打开 */
+  const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [oaLinkOpen, setOaLinkOpen] = useState(false)
 
   const startOA = () =>
@@ -173,7 +171,6 @@ export function CaseActionsSheet({
                 run={run}
                 statusOf={statusOf}
                 onDone={onChanged}
-                focus={demoSection === 'court'}
               />
               <CaseDocumentsGroup caseId={caseId} caseLabel={caseLabel} />
             </>

@@ -11,12 +11,10 @@
  *    模板项永远算完成）。
  * 2. **右侧 5 个动作槽固定**：缺哪个就留空位。改成「有几个动作就渲染几个」会把
  *    每行图标错开一列（2026-12-03 用户实指「按钮都没对齐」）。
- * 3. **扫描归位（演示）也算「这一项有东西了」**：勾、可预览、份数都要跟着它走。
- *    它是只读展示行——不可拖、不可删、不写库。
- * 4. **整行是落点**：把别的项里的材料拖到这一行 = 移动到这里（`index: -1` = 追加末尾）。
+ * 3. **整行是落点**：把别的项里的材料拖到这一行 = 移动到这里（`index: -1` = 追加末尾）。
  */
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { ArchiveA4Miss, ArchiveChecklistItem, ArchiveMaterial } from '../../../api'
 import { ArchiveDndProvider } from './ArchiveDnd'
@@ -216,7 +214,7 @@ describe('右侧动作槽：缺哪个留空位，但每颗都落在同一列', (
   })
 })
 
-describe('材料区与扫描归位', () => {
+describe('材料区', () => {
   it('子材料逐行渲染：预览 / 删除回调带上被点的那一份', () => {
     const { props } = renderRow({ item: item({ completed: true, materials: [MAT(11, '甲.pdf'), MAT(12, '乙.pdf')] }) })
 
@@ -237,46 +235,6 @@ describe('材料区与扫描归位', () => {
     const yi = within(screen.getByText('乙.pdf').closest('li') as HTMLElement)
     expect(jia.queryByText('非 A4')).toBeNull()
     expect(yi.getByText('非 A4')).toBeTruthy()
-  })
-
-  it('扫描归位：材料行长在这一项里、标「扫描归位」、把这一项点亮并算进份数', () => {
-    renderRow({ item: item({ completed: false }), scanDocs: ['阅卷笔录（扫描件）.pdf'] })
-
-    expect(screen.getByText('阅卷笔录（扫描件）.pdf')).toBeTruthy()
-    expect(screen.getByText('扫描归位')).toBeTruthy()
-    // 演出补进来的材料也算「有东西了」：勾点亮、份数 +1、名称变成可预览
-    expect(hasBadge('已完成')).toBe(true)
-    expect(screen.getByText('(1)')).toBeTruthy()
-    const name = screen.getByRole('button', { name: /委托合同、风险告知书/ }) as HTMLButtonElement
-    expect(name.disabled).toBe(false)
-  })
-
-  it('扫描归位行是只读的：没有删除 / 预览按钮（后端根本没有这条，挂了也删不掉）', () => {
-    renderRow({ item: item(), scanDocs: ['阅卷笔录（扫描件）.pdf'] })
-    const row = screen.getByText('阅卷笔录（扫描件）.pdf').closest('li') as HTMLElement
-    expect(within(row).queryAllByRole('button')).toHaveLength(0)
-    expect(row.getAttribute('draggable')).toBeNull()
-  })
-})
-
-describe('扫描归位行的淡入：没有 rAF 的环境也不能永远看不见', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals()
-  })
-
-  it('有 rAF：先挂透明、下一帧再淡入（「它刚被扫进来」的那一下）', async () => {
-    renderRow({ item: item(), scanDocs: ['阅卷笔录（扫描件）.pdf'] })
-    const row = screen.getByText('阅卷笔录（扫描件）.pdf').closest('li') as HTMLElement
-    expect(row.className).toContain('opacity-0')
-    await waitFor(() => expect(row.className).toContain('opacity-100'))
-  })
-
-  it('环境里没有 requestAnimationFrame（旧 WebView / 部分夹具）→ 直接显示，不卡在透明', () => {
-    vi.stubGlobal('requestAnimationFrame', undefined)
-    renderRow({ item: item(), scanDocs: ['阅卷笔录（扫描件）.pdf'] })
-    const row = screen.getByText('阅卷笔录（扫描件）.pdf').closest('li') as HTMLElement
-    expect(row.className).toContain('opacity-100')
-    expect(row.className).not.toContain('opacity-0')
   })
 })
 

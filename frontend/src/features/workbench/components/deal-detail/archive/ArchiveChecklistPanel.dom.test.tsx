@@ -788,18 +788,3 @@ describe('清单项与材料的预览都先换票再开（磁盘路径不是 URL
     open.mockRestore()
   })
 })
-
-describe('演示回放的条子挂在工具栏下面（不是清单顶上的一块空盒子）', () => {
-  it('传了 scanStrip 就渲染在清单卡片内部', async () => {
-    wrap(
-      <ArchiveChecklistPanel
-        contractId={448}
-        onArchived={vi.fn()}
-        wide
-        scanStrip={<p>扫描仪 · 12 页 / 已识别 0/12</p>}
-      />,
-    )
-    await screen.findByText('诉讼/仲裁')
-    expect(screen.getByText('扫描仪 · 12 页 / 已识别 0/12')).toBeTruthy()
-  })
-})
