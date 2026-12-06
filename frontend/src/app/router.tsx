@@ -1,24 +1,14 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
-import { hasUsableSession, setTokens } from '@/lib/token'
+import { hasUsableSession } from '@/lib/token'
 import { LoginRoute, SocialCallbackPage } from '@/features/auth'
-import {
-  DemoCollabPageLazy,
-  DemoConsolePageLazy,
-  DemoDeckPageLazy,
-  DemoActorLazy,
-  DemoLivePageLazy,
-  DemoPageLazy,
-  isDemoStack,
-} from '@/features/demo'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
   EditProjectPageLazy,
-  BankLitigationPageLazy,
   ClientUploadPageLazy,
   DeskPageLazy,
   HomePageLazy,
@@ -49,57 +39,9 @@ import { ROUTES, botSession, settings } from './paths'
  * 同时把原地址放进 `state.from`：登录（手输/通行密钥/静默恢复）成功后回到这一页，
  * 而不是一律回首页。
  */
-function shouldTryDemoAutoLogin(pathname: string): boolean {
-  if (typeof window === 'undefined') return false
-  return (
-    pathname.startsWith('/demo') || isDemoStack()
-  )
-}
-
 function RequireAuth({ children }: { children: ReactNode }) {
   const location = useLocation()
-  const authed = hasUsableSession()
-  const canAutoLogin = !authed && shouldTryDemoAutoLogin(location.pathname)
-  const [status, setStatus] = useState<'idle' | 'trying' | 'ok' | 'failed'>(() =>
-    authed ? 'ok' : canAutoLogin ? 'trying' : 'failed',
-  )
-
-  useEffect(() => {
-    if (authed) {
-      setStatus('ok')
-      return
-    }
-    if (!canAutoLogin) {
-      setStatus('failed')
-      return
-    }
-    let alive = true
-    setStatus('trying')
-    void fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
-      .then((res) => (res.ok ? (res.json() as Promise<{ access?: string; refresh?: string }>) : null))
-      .then((data) => {
-        if (!alive) return
-        if (data?.access && data?.refresh) {
-          setTokens({ access: data.access, refresh: data.refresh })
-          setStatus('ok')
-        } else {
-          setStatus('failed')
-        }
-      })
-      .catch(() => {
-        if (alive) setStatus('failed')
-      })
-    return () => {
-      alive = false
-    }
-  }, [authed, canAutoLogin])
-
-  if (authed || status === 'ok') {
-    return <>{children}</>
-  }
-  if (status === 'trying') {
-    return <RouteFallback />
-  }
+  if (hasUsableSession()) return <>{children}</>
   const from = `${location.pathname}${location.search}${location.hash}`
   return <Navigate to={ROUTES.login} replace state={{ from }} />
 }
@@ -127,25 +69,12 @@ function LegacyBotRedirect() {
  * /assistant/:sessionId → /bot/:sessionId：旧会话链接前转。
  *
  * `:sessionId` 必须带过去——只回 /bot 等于把「贴给别人的那条对话」默默变成新会话。
- * 取不到 id 时才回落列表页（与 BankLitigationCaseRoute 同一个 useParams 范式）。
+ * 取不到 id 时才回落列表页（与项目详情同一个 useParams 范式）。
  */
 function LegacyBotSessionRedirect() {
   const { sessionId } = useParams()
   if (!sessionId) return <Navigate to={ROUTES.bot} replace />
   return <Navigate to={botSession(sessionId)} replace />
-}
-
-/**
- * 立案工作台（带案件 id）：把 URL 里的 `:id` 解出来交给页面。
- *
- * 页面对「id 从哪来」无感 —— 列表模式下它自己 setState，URL 模式下由这里注入。
- * 用 Number() 而非 parseInt：`parseInt('12abc')` 会得到 12，
- * 悄悄打开了另一个案子；Number 给 NaN，走「案件不存在」分支。
- */
-function BankLitigationCaseRoute() {
-  const { id } = useParams()
-  const caseId = Number(id)
-  return <BankLitigationPageLazy initialCaseId={Number.isFinite(caseId) ? caseId : null} />
 }
 
 /** 懒加载页统一包一层 RouteFallback（fallback 由 Suspense 兜） */
@@ -179,49 +108,24 @@ const UiActionProbeLazy = import.meta.env.DEV
   ? lazy(() => import('../features/copilot/dev/UiActionProbe'))
   : null
 
-function DemoAwareLoginRoute() {
+/**
+ * /login：已有可用会话就不再要求重复登录——回 `state.from` 指的那一页（与守卫写进去的
+ * 同一条链路），没有原地址则回首页；`from` 指向 /login 自己时回落首页，避免自我跳转成
+ * 死循环。没有可用会话才渲染登录表单。
+ */
+function LoginEntryRoute() {
   const location = useLocation()
-  const onDemoStack = isDemoStack()
-  const [status, setStatus] = useState<'trying' | 'ok' | 'form'>(() =>
-    hasUsableSession() ? 'ok' : onDemoStack ? 'trying' : 'form',
-  )
-
-  useEffect(() => {
-    if (status !== 'trying') return
-    let alive = true
-    void fetch('/api/v1/demo/litigation/auto-login', { method: 'POST' })
-      .then((res) => (res.ok ? (res.json() as Promise<{ access?: string; refresh?: string }>) : null))
-      .then((data) => {
-        if (!alive) return
-        if (data?.access && data?.refresh) {
-          setTokens({ access: data.access, refresh: data.refresh })
-          setStatus('ok')
-        } else {
-          setStatus('form')
-        }
-      })
-      .catch(() => {
-        if (alive) setStatus('form')
-      })
-    return () => {
-      alive = false
-    }
-  }, [status])
-
-  if (status === 'ok') {
-    const state = location.state as { from?: string } | null
-    return <Navigate to={state?.from && state.from !== ROUTES.login ? state.from : ROUTES.home} replace />
-  }
-  if (status === 'trying') return <RouteFallback />
-  return <LoginRoute />
+  if (!hasUsableSession()) return <LoginRoute />
+  const state = location.state as { from?: string } | null
+  return <Navigate to={state?.from && state.from !== ROUTES.login ? state.from : ROUTES.home} replace />
 }
 
 export function AppRouter() {
   return (
     <ErrorBoundary>
       <Routes>
-        {/* 登录页：演示栈自动免登录放行；正式库正常渲染登录表单 */}
-        <Route path={ROUTES.login} element={<DemoAwareLoginRoute />} />
+        {/* 登录页：已登录则回原页/首页，否则渲染登录表单 */}
+        <Route path={ROUTES.login} element={<LoginEntryRoute />} />
         {/* 社交登录回调：飞书/微信授权后由后端 302 到此，用一次性码换 JWT */}
         <Route path={ROUTES.socialCallback} element={<SocialCallbackPage />} />
         {/* 客户材料上传（公开）：链接即凭证，不进 RequireAuth */}
@@ -230,10 +134,6 @@ export function AppRouter() {
         {import.meta.env.DEV && UiActionProbeLazy && (
           <Route path={DEV_UI_ACTION_PROBE_PATH} element={lazyPage(<UiActionProbeLazy />)} />
         )}
-        {/* 中泰全流程演示入口页：不进 AppShell（只是一个说明/入口页）。
-            正式演示 /demo/cn-th 在 AppShell 里，律师侧要有真实导航栏；
-            壳层对 /demo 隐藏 Copilot 抽屉与底部 pill，见 AppShell。 */}
-        <Route path={ROUTES.demo} element={<RequireAuth>{lazyPage(<DemoPageLazy />)}</RequireAuth>} />
         <Route
           element={
             <RequireAuth>
@@ -241,15 +141,6 @@ export function AppRouter() {
             </RequireAuth>
           }
         >
-          {/* 中泰全流程演示：律师侧复用真实 AppShell 导航栏；客户上传链接视图
-              在页面内用全屏浮层盖住导航栏（公开页本来就没有应用导航）。 */}
-          <Route path={ROUTES.demoCollab} element={<DemoCollabPageLazy />} />
-          {/* 诉讼线演示控制台：17 步单屏镜像 + 三档模式 + 4 个展示帧 + 3 个外部系统 mock。
-              开场/收尾页在 public/demo-litigation/ 下（静态 HTML，不经路由）。 */}
-          <Route path={ROUTES.demoLitigation} element={<DemoConsolePageLazy />} />
-          <Route path={ROUTES.demoDeck} element={<DemoDeckPageLazy />} />
-          {/* 诉讼线演示自由查看入口（/demo/live 终态展厅，直达真路由 + 软闸门） */}
-          <Route path={ROUTES.demoLive} element={<DemoLivePageLazy />} />
           {/* 首页 · 今日工作台（home 域含工具坞弹窗全家桶，懒加载拆出首屏包） */}
           <Route path={ROUTES.home} element={<HomePageLazy />} />
           {/* 收件箱已并入预处理页的「收件箱」阶段（流水线第一段）。旧路径保留
@@ -266,13 +157,6 @@ export function AppRouter() {
           <Route path={ROUTES.projectDetail} element={<ProjectDetailPageLazy />} />
         {/* 静态段 `edit` 比 `:id` 更具体，react-router 按分段优先匹配，不会抢详情页 */}
         <Route path={ROUTES.projectEdit} element={<EditProjectPageLazy />} />
-          {/* 银行批量诉讼（场景 2）：列表与立案工作台共用同一页组件，
-              `:id` 有值时打开指定案件的工作台。两者必须同一条组件 ——
-              工作台内的四个分区（起诉条件/要素式转换/OA/一张网）都依赖
-              同一个 caseId 状态，拆成两个页面会让「从列表点进 B 案、
-              另一个标签页还停在 A 案」成为可能。 */}
-          <Route path={ROUTES.bankLitigation} element={lazyPage(<BankLitigationPageLazy />)} />
-          <Route path={ROUTES.bankLitigationCase} element={lazyPage(<BankLitigationCaseRoute />)} />
           {/* 当事人库：**不进导航栏**（入口＝⌘K 检索命中 + 业务页的 PartyLink + 直接 URL），
               但没有导航入口不等于可以不建页——检索与业务页链接都要落到它。 */}
           <Route path={ROUTES.clients} element={<PartyListPageLazy />} />
@@ -302,10 +186,6 @@ export function AppRouter() {
         </Route>
         <Route path="*" element={<Navigate to={ROUTES.home} replace />} />
       </Routes>
-      {/* 全站所有页面右下角 4:50 悬浮倒计时（默认可见、可隐藏、首次点击/空格启动） */}
-      <Suspense fallback={null}>
-        <DemoActorLazy />
-      </Suspense>
     </ErrorBoundary>
   )
 }

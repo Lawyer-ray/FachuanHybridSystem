@@ -5,9 +5,8 @@ import { toast } from 'sonner'
 
 import { AppNavbar } from '@/components/shared/AppNavbar'
 import { PageErrorBoundary } from '@/components/shared/ErrorBoundary'
-import { CopilotDraftSeedLazy, DemoLiveGuardLazy } from '@/features/demo'
 import { CopilotPanelLazy, preloadAllRoutes, preloadRoute, whenIdle } from '../preload'
-import { bot, botSession, isBotPath, ROUTES } from '../paths'
+import { bot, botSession, isBotPath } from '../paths'
 import { RouteFallback } from './route-fallback'
 import { useCopilotShell } from './use-copilot-shell'
 
@@ -75,18 +74,11 @@ export function AppShell() {
   // Bot 并排」同一取舍，见 use-copilot-shell）。抽屉的开关状态原样保留，离开本页
   // 即恢复；并排 padding 同理要停，否则页面会被一个看不见的面板让出一截。
   //
-  // 判据必须走 isBotPath（含子路径）：会话进 URL 后写回 `=== ROUTES.bot`
-  // 的精确等号，`/bot/<id>` 就会重新叠出抽屉。
+  // 判据必须走 isBotPath（含子路径）：会话进 URL 后写成 `pathname === '/bot'` 这种
+  // 精确等号，`/bot/<id>` 就会重新叠出抽屉。
   const onAssistantPage = isBotPath(pathname)
-  /**
-   * 演示页（/demo/*）：用真实导航栏，但**不挂 Copilot 抽屉**。
-   *
-   * 演示是一段被脚本驱动的流程，右栏/底部浮层会盖住画布与字幕；而且演示里的
-   * “助手”是页面内的样例面板，再开一个真助手会让观众分不清哪个是真的。
-   */
-  const onDemoPage = pathname === ROUTES.demo || pathname.startsWith(`${ROUTES.demo}/`)
-  const copilotPanelVisible = copilotMounted && !onAssistantPage && !onDemoPage
-  const contentDocked = effectiveDocked && !onAssistantPage && !onDemoPage
+  const copilotPanelVisible = copilotMounted && !onAssistantPage
+  const contentDocked = effectiveDocked && !onAssistantPage
 
   return (
     <div className="min-h-screen bg-background">
@@ -175,7 +167,7 @@ export function AppShell() {
         onClick={toggleCopilot}
         className={
           'fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[75] flex items-center gap-2 rounded-full bg-foreground px-4 py-3 text-background shadow-[0_12px_28px_rgba(0,0,0,0.28)] transition-all duration-200 min-[760px]:hidden ' +
-          (onAssistantPage || onDemoPage || copilotOpen
+          (onAssistantPage || copilotOpen
             ? 'pointer-events-none translate-y-3 opacity-0'
             : 'translate-y-0 opacity-100 active:scale-95')
         }
@@ -188,15 +180,6 @@ export function AppShell() {
           <Sparkles className="size-4" />
         </span>
       </button>
-
-      {/* live 模式软闸门：按 sessionStorage 模式自判空，非演示态返回 null。
-          左下角那条 17 步遥控条已于 2026-12-06 整套删除（演示栈的驱动线只剩 6 幕 actor），
-          别再往壳层加第二条带步号的演示控件——观众会看混哪条在推进。 */}
-      <Suspense fallback={null}>
-        <DemoLiveGuardLazy />
-        {/* 第 5 步：?demoCopilot=draft 时把脚本化的一轮对话喂给真实 AI 助手面板 */}
-        <CopilotDraftSeedLazy />
-      </Suspense>
     </div>
   )
 }

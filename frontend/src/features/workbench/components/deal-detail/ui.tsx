@@ -260,25 +260,7 @@ export function MetaLine({ parts, className = '' }: { parts: MetaPart[]; classNa
         <span key={(p.k ?? '') + p.v} className="whitespace-nowrap max-[680px]:whitespace-normal">
           {i > 0 && <span className="mx-[7px] text-border">·</span>}
           {p.k && <span>{p.k} </span>}
-          {p.onClick ? (
-            /* 可点段：保留原来的字重（strong 仍是 620），只加虚线下划线 + 手型，
-               让人知道这里能点；不加色，避免在灰底 meta 行里抢注意力。 */
-            <button
-              type="button"
-              onClick={p.onClick}
-              title={p.title}
-              className={
-                'cursor-pointer underline decoration-dotted underline-offset-3 transition-colors hover:text-foreground ' +
-                (p.strong ? 'font-[620] text-secondary-foreground' : '')
-              }
-            >
-              {p.v}
-            </button>
-          ) : p.strong ? (
-            <b className="font-[620] text-secondary-foreground">{p.v}</b>
-          ) : (
-            p.v
-          )}
+          {p.strong ? <b className="font-[620] text-secondary-foreground">{p.v}</b> : p.v}
         </span>
       ))}
     </div>

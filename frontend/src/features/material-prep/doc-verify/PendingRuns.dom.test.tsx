@@ -184,7 +184,6 @@ function renderPending(caseId = 7) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  // 慢放档存在 localStorage（`fachuan.demo.pace`）：不清会让上一个用例设的 slow 漏下去
   window.localStorage.clear()
   kyMock.get.mockReturnValue(jsonOf([]))
   kyMock.post.mockReturnValue(
@@ -263,7 +262,7 @@ describe('PendingRuns：逐条揭示（现场跟着念）', () => {
     expect(screen.getByText('缺少第 5 页')).toBeTruthy()
     expect(screen.queryByText('借款金额被改')).toBeNull()
     expect(decideDisabled('采纳改动')).toBe(true)
-    // 每条带 120ms 淡入（节拍是 700ms，慢放 ×2 = 1.4s，见下一用例）
+    // 每条带 120ms 淡入（节拍是 700ms）
     const firstLine = screen.getByTestId('findings-reveal').firstElementChild as HTMLElement
     expect(firstLine.className).toContain('fade-in')
     expect(firstLine.style.animationDuration).toBe('120ms')
@@ -273,20 +272,6 @@ describe('PendingRuns：逐条揭示（现场跟着念）', () => {
     // 揭示完了：按钮放开，"为什么不能点"的提示也跟着撤掉
     await waitFor(() => expect(decideDisabled('采纳改动')).toBe(false))
     expect(screen.getByRole('button', { name: '采纳改动' }).title).toBe('')
-    container.remove()
-  })
-
-  it('慢放档：节拍×2——900ms 时第二条还没出来', async () => {
-    window.localStorage.setItem('fachuan.demo.pace', 'slow')
-    kyMock.get.mockReturnValue(jsonOf([runOf({ findings: threeFindings() })]))
-    const { container } = renderPending()
-
-    await screen.findByText('起诉状')
-    expect(screen.getByText('缺少第 5 页')).toBeTruthy()
-    // 正常档 700ms 早该出第二条了；慢放是 1.4s，所以 900ms 还只有一条
-    await new Promise((resolve) => setTimeout(resolve, 900))
-    expect(screen.queryByText('借款金额被改')).toBeNull()
-    await waitFor(() => expect(screen.getByText('借款金额被改')).toBeTruthy(), { timeout: 1500 })
     container.remove()
   })
 

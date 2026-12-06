@@ -3,12 +3,11 @@
  * `useFolderScan`：「从合同文件夹同步」弹窗的数据层。
  *
  * 每条断言对应一次「不报错但说错话」的翻车或注释里写死的约定：
- * ① **演示栈不弹「已复用预置扫描结果」**（2026-12-06 主办方要求）——弹了等于自曝数据是预置的；
- * ② **轮询只为「还在跑」开着**：终态（completed/failed/imported…）必须停，
+ * ① **轮询只为「还在跑」开着**：终态（completed/failed/imported…）必须停，
  *    少认一种状态就永远转圈；多看一种就让已经扫完的会话白拉一整天；
- * ③ **没有会话时 AI 归类 / 确认导入要当场报错**，不能拿着 undefined 去请求；
- * ④ **导入完成要同时失效归档清单**：材料数变了，只刷扫描会话会让清单停在旧条数；
- * ⑤ 弹窗关着（open=false）一个请求都不发；`busy` 槽位同一时刻只允许一件事。
+ * ② **没有会话时 AI 归类 / 确认导入要当场报错**，不能拿着 undefined 去请求；
+ * ③ **导入完成要同时失效归档清单**：材料数变了，只刷扫描会话会让清单停在旧条数；
+ * ④ 弹窗关着（open=false）一个请求都不发；`busy` 槽位同一时刻只允许一件事。
  */
 import { type ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -29,13 +28,9 @@ vi.mock('../../../api', async (importOriginal) => {
     clearFolderScanSessions: vi.fn(),
   }
 })
-// 演示栈判据只认端口/sessionStorage：单测里必须能自己说了算
-vi.mock('@/features/demo', () => ({ isDemoStack: vi.fn(() => false) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { toast } from 'sonner'
-
-import { isDemoStack } from '@/features/demo'
 
 import {
   aiClassifyFolderScan,
@@ -89,7 +84,6 @@ const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.mocked(isDemoStack).mockReturnValue(false)
   vi.mocked(getLatestFolderScan).mockResolvedValue(scan())
   vi.mocked(listFolderScanSubfolders).mockResolvedValue({ root_path: '/media/案件', subfolders: [] })
   vi.mocked(startFolderScan).mockResolvedValue({ session_id: 's1', status: 'pending', task_id: 't1' })
@@ -168,48 +162,6 @@ describe('开始扫描', () => {
     await act(() => result.current.start({ rescan: true, scanSubfolder: '' }))
     expect(toast.success).toHaveBeenCalledWith('已重新开始扫描', { duration: 6000 })
     expect(result.current.busy).toBeNull()
-  })
-
-  // 2026-12-06 按主办方要求改过：投影上弹「已复用预置的扫描结果」等于自曝数据是预置的。
-  // 复用后右栏候选本来就是秒出，那本身就是反馈。
-  it('演示栈且已有完成会话时直接复用：不真扫、也不弹任何 toast', async () => {
-    vi.mocked(isDemoStack).mockReturnValue(true)
-    vi.mocked(getLatestFolderScan).mockResolvedValue(
-      scan({ session_id: 'demo-1', status: 'completed', candidates: [{} as never] }),
-    )
-    const { result } = setup()
-    await waitFor(() => expect(result.current.latest.isSuccess).toBe(true))
-
-    await act(() => result.current.start({ rescan: false, scanSubfolder: '' }))
-    expect(startFolderScan).not.toHaveBeenCalled()
-    expect(toast.success).not.toHaveBeenCalled()
-    expect(toast.error).not.toHaveBeenCalled()
-  })
-
-  // 复用的前提是「已完成 + 有候选」。半截会话（还在跑 / 候选为空）必须真扫一次，
-  // 否则演示现场点「开始扫描」什么都不发生。
-  it('演示栈但会话没有候选时仍然真扫', async () => {
-    vi.mocked(isDemoStack).mockReturnValue(true)
-    vi.mocked(getLatestFolderScan).mockResolvedValue(scan({ session_id: 's1', status: 'completed' }))
-    const { result } = setup()
-    await waitFor(() => expect(result.current.latest.isSuccess).toBe(true))
-
-    await act(() => result.current.start({ rescan: false, scanSubfolder: '' }))
-    expect(startFolderScan).toHaveBeenCalledWith(CONTRACT, { rescan: false, scanSubfolder: '' })
-    expect(toast.success).toHaveBeenCalledWith('已开始扫描', { duration: 6000 })
-  })
-
-  it('演示栈但后端连会话都没有（空壳）时也真扫，不把 undefined 当成「已扫过」', async () => {
-    vi.mocked(isDemoStack).mockReturnValue(true)
-    vi.mocked(getLatestFolderScan).mockResolvedValue({
-      ...scan({ status: 'completed' }),
-      candidates: undefined as unknown as FolderScanStatus['candidates'],
-    })
-    const { result } = setup()
-    await waitFor(() => expect(result.current.latest.isSuccess).toBe(true))
-
-    await act(() => result.current.start({ rescan: false, scanSubfolder: '' }))
-    expect(startFolderScan).toHaveBeenCalledWith(CONTRACT, { rescan: false, scanSubfolder: '' })
   })
 })
 

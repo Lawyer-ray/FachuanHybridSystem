@@ -22,7 +22,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router'
 
-import { bankLitigation, projectDetail } from '@/app/paths'
+import { projectDetail } from '@/app/paths'
 
 import { pageSpanNote, type CitationKind, type CitationRef } from '../domain'
 
@@ -88,12 +88,16 @@ function highlightParts(text: string, keywords: readonly string[] | undefined): 
 /**
  * 「打开原文」的目标。
  *
- * 只有能跳到实体页的来源才给按钮：`statute` / `judgment` / `file` 目前没有
- * 独立的详情路由，给一个点了 404 的按钮比不给更糟。
+ * 只有能跳到实体页的来源才给按钮：`case` / `statute` / `judgment` / `file` 目前
+ * 没有独立的详情路由，给一个点了 404 的按钮比不给更糟。
+ *
+ * `case` 尤其不能拿 `projectDetail` 兜：引用里的 `refId` 是**案件 id**，而
+ * `/projects/:id` 要的是**委托合同 id**（见 paths.ts）—— 两套 id 各自独立自增，
+ * 传错会打开别人家的合同，比 404 更糟。唯一按案件 id 打开的案件工作台已随原型页
+ * 删除，所以这里只能不给按钮。
  */
 function openTarget(citation: CitationRef): { to: string; label: string } | null {
   if (citation.refId === undefined) return null
-  if (citation.kind === 'case') return { to: bankLitigation(citation.refId), label: '在案件中打开' }
   if (citation.kind === 'contract') return { to: projectDetail(citation.refId), label: '在合同中打开' }
   return null
 }

@@ -131,7 +131,8 @@ describe('归案成功 → 核对策略落库（只限新建案件）', () => {
     expect(toastMock.warning).toHaveBeenCalledWith(expect.stringContaining('回传后核对内容'))
     expect(toastMock.warning).toHaveBeenCalledWith(expect.stringContaining('不影响本案'))
     expect(toastMock.error).not.toHaveBeenCalled()
-    expect(deps.navigate).toHaveBeenCalledWith('/bank-litigation/42')
+    // 归案照常跳转（本文件桩的 contractId 为 null → 回落项目列表）
+    expect(deps.navigate).toHaveBeenCalledWith('/projects')
   })
 
   it('归案失败时一个字都不写（不能拿猜的 case id 去改策略）', async () => {

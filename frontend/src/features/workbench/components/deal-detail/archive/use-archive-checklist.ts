@@ -58,8 +58,8 @@ export const archiveChecklistKey = (contractId: number) => ['workbench', 'archiv
 export const archiveProductsKey = (contractId: number) => ['workbench', 'archive-products', contractId] as const
 
 /**
- * OA 提交会话的轮询节奏，与 `bank-litigation/hooks/use-auto-run.ts` 同一口径：
- * 2s 一拍、450 拍 = 15 分钟封顶（开页面 → 搜案 → 传附件是分钟级动作）。
+ * OA 提交会话的轮询节奏：2s 一拍、450 拍 = 15 分钟封顶
+ * （开页面 → 搜案 → 传附件是分钟级动作）。
  */
 const OA_POLL_MS = 2000
 const OA_MAX_POLLS = 450

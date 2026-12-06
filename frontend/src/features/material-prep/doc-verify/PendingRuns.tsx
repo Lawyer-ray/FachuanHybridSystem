@@ -33,7 +33,6 @@ import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
-import { pacedMs, useDemoPace } from '@/features/demo'
 import { errMessage } from '@/lib/errors'
 import {
   decideBatch,
@@ -51,9 +50,8 @@ import { FindingLine } from './run-display'
 const FINDINGS_SHOWN = 3
 
 /**
- * 逐条揭示的节拍（正常档）：700ms 一条 ≈ 主持人念一句「第 5 页缺页」的时间，
- * 六条缺陷走完约 4.2s；慢放档由 `pacedMs` 乘成 1.4s（六条约 8.4s），正好覆盖讲稿
- * 里逐条点名那一段。写在「正常时长」上、由节奏层统一乘系数，这样现场切慢放不用改代码。
+ * 逐条揭示的节拍：700ms 一条 ≈ 律师念一句「第 5 页缺页」的时间，六条缺陷走完约 4.2s，
+ * 刚好跟上逐条点名那段的语速。要抢时间就点一下清单区或按 Esc 直接铺满。
  */
 const FINDING_REVEAL_MS = 700
 
@@ -136,8 +134,6 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
     onError: (error) => toast.error(`裁决失败：${errMessage(error, '未知错误')}`),
   })
 
-  const pace = useDemoPace()
-
   // 哪一条差异被展开看对照（同一时刻只展开一条：并排对照很占高度）
   const [openKey, setOpenKey] = useState<string | null>(null)
   // 折叠只是默认态，不能是终点：「还有 N 条未显示」点开就把剩余的全摊出来。
@@ -157,12 +153,12 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
   // 「全部揭示」= 这件回传件的每一条都在场：没展开的清单不算看全，裁决按钮继续不可点。
   const allRevealed = visibleCount >= total
 
-  // 一次只排一条：`visibleCount` 变了才排下一拍，档位一改（慢放↔正常）当帧换新节拍。
+  // 一次只排一条：`visibleCount` 变了才排下一拍。
   useEffect(() => {
     if (reduced || revealing === false) return
-    const id = window.setTimeout(() => setRevealed((n) => n + 1), pacedMs(FINDING_REVEAL_MS, pace))
+    const id = window.setTimeout(() => setRevealed((n) => n + 1), FINDING_REVEAL_MS)
     return () => window.clearTimeout(id)
-  }, [pace, reduced, revealing, visibleCount])
+  }, [reduced, revealing, visibleCount])
 
   /**
    * 「跳过」的键盘入口：Esc 与「点一下清单区」是同一个动作——铺满这一批，不再等节拍。

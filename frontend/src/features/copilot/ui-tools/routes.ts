@@ -42,14 +42,6 @@ const DENIED_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
   ROUTES.clientUpload,
   ROUTES.login,
   ROUTES.socialCallback,
-  // 演示页（/demo、/demo/cn-th、/demo/cn-th/peer）：只有样例数据，
-  // 且 demo 会话（sid）是临时创建的，AI 跳过去大概率落在一个空会话上。
-  ROUTES.demo,
-  ROUTES.demoCollab,
-  // 诉讼线演示控制台与自由查看入口：主持人讲台与展厅导航，AI 不应将律师带离真实工作。
-  ROUTES.demoLitigation,
-  ROUTES.demoDeck,
-  ROUTES.demoLive,
   // 旧路径只做 302 前转，AI 应直接去 /bot，
   // 不应把律师送到一个会又跳一次的地址。
   ROUTES.legacyAssistant,

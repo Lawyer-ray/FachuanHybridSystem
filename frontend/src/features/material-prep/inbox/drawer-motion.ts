@@ -38,9 +38,8 @@ export const DRAWER_EXIT_SETTLE_MS = DRAWER_EXIT_MS + 60
  * 用户是否要求减少动效。
  *
  * 必须用**可选链**：jsdom 没有实现 `window.matchMedia`（`undefined`），裸调用
- * `window.matchMedia(...)` 会直接抛 TypeError 把测试炸掉。仓库里安全的写法见
- * `features/demo/engine/dom.ts`；`features/copilot/transitions.ts` 那种裸调用是靠
- * 测试自己打桩才没炸，新代码不要学。
+ * `window.matchMedia(...)` 会直接抛 TypeError 把测试炸掉。`features/copilot/transitions.ts`
+ * 那种裸调用是靠测试自己打桩才没炸，新代码不要学。
  */
 export function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined') return false

@@ -130,12 +130,11 @@ async def list_cases(  # pragma: no cover
     这两个参数只作用于列表分支。
 
     ╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗
-    ║ 本端点已有 4 个消费方直接按裸数组消费：                      ║
-    ║   frontend/src/features/bank-litigation/api/cases.ts:29  listCases()  ║
+    ║ 本端点已有 3 个消费方直接按裸数组消费：                      ║
     ║   frontend/src/features/workbench（按 contract_id 拉案件明细）      ║
     ║   frontend/src/features/material-prep                          ║
     ║   MCP 信封（旧 offset 续取路径）                                ║
-    ║ 明文改信封 = 四个消费方同时红，且前端类型是生成物。总数是新增的     ║
+    ║ 明文改信封 = 三个消费方同时红，且前端类型是生成物。总数是新增的     ║
     ║ 可选信息，放在响应头就能拿到，没必要为它换整个信封。              ║
     ╚════════════════════════════════════════════╝
     """

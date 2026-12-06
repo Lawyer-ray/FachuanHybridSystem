@@ -70,26 +70,6 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     reason: '链接即凭证（/u/:token）：AI 把客户上传入口写进地址栏等于泄露它',
   },
   {
-    key: 'demo',
-    reason: '演示页只读样例数据，AI 跳过去会把律师带离真实工作',
-  },
-  {
-    key: 'demoCollab',
-    reason: '演示场景页：数据全是虚构样例，且需要演示会话 sid',
-  },
-  {
-    key: 'demoLitigation',
-    reason: '诉讼线演示控制台：主持人的讲台（站导航 + 讲稿 + 外部系统 mock），只有演示素材',
-  },
-  {
-    key: 'demoDeck',
-    reason: '诉讼线演示放映单：按顺序翻页用的导航页，只有演示页面清单',
-  },
-  {
-    key: 'demoLive',
-    reason: '诉讼线演示自由查看展厅入口（/demo/live）：仅用于现场演示导航，不开放给 AI 跳转',
-  },
-  {
     key: 'legacyAssistant',
     reason: 'Bot 页改名前的旧路径，只做 302 前转：AI 应直接去 /bot，不该把律师送到一个会又跳一次的地址',
   },

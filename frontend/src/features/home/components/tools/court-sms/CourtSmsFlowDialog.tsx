@@ -5,7 +5,6 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { calendarKeys } from '../../../api'
-import { isDemoStack, pacedMs, useDemoPace } from '@/features/demo'
 import { preloadRecognizeDialog, RecognizeDialogLazy } from '@/features/document-recognition'
 import { errMessage } from '@/lib/errors'
 
@@ -14,7 +13,6 @@ import { BTN, BTN_DANGER, BTN_PRIMARY } from '../../../ui'
 import { FlowNotice, TaskFlowDialog, type FlowTone } from '../dialog/TaskFlowDialog'
 import { StageSteps } from '../dialog/StageSteps'
 import { StageStrip } from '../dialog/StageStrip'
-import { SmsIngestFlow } from './SmsIngestFlow'
 import { CaseAssignPicker } from './CaseAssignPicker'
 import { copyAllDocFiles } from './copy-files'
 import { SMS_STATUS_LABEL, stagesFor } from './stages'
@@ -24,11 +22,10 @@ import { stageForDisplay } from './stage-display'
 import type { UseCourtSmsResult } from './types'
 
 /**
- * 逐段推进的停留时长（正常速度）。经 `pacedMs` 乘慢放倍率：
- * 第 0 段到第 4 段 = 4 次推进 ⇒ 3.6s（慢放 7.2s / 快档 1.8s）。
+ * 逐段推进的停留时长：第 0 段到第 4 段 = 4 次推进 ⇒ 3.6s。
  *
- * 为什么是 900ms：这五句（解析 → 下载 → 匹配 → 重命名 → 通知）主持人每段一句话，
- * 0.9 秒刚好跟得上；再快观众只看到一片同时亮起。
+ * 为什么是 900ms：这五句（解析 → 下载 → 匹配 → 重命名 → 通知）每段一句话，
+ * 0.9 秒刚好跟得上；再快只看到一片同时亮起，律师看不出是逐段在推进。
  */
 const STAGE_REVEAL_MS = 900
 
@@ -40,17 +37,16 @@ function prefersReducedMotion(): boolean {
 /**
  * 展示闸门：`shown` 从第 0 段逐段推进到后端**真实阶段** `target`，到站即停。
  *
- * 为什么需要它：后端可能一开弹窗就回 `completed`（重新打开历史记录 / 演示库预置那条），
+ * 为什么需要它：后端可能一开弹窗就回 `completed`（重新打开历史记录），
  * `stageForDisplay` 当帧给出终值，五段一次性全亮——“解析→下载→匹配→重命名→通知”这条
- * 链路一点没演出来。
+ * 链路一点没显出来。
  *
  * 三条硬性质：
- * 1. 只升到 `target`，绝不越过：不能把还没发生的「发送通知」演成已发生；
- * 2. 弹窗一关就复位到 0，重开时重演（主持人可能重讲一遍）；
+ * 1. 只升到 `target`，绝不越过：不能把还没发生的「发送通知」标成已发生；
+ * 2. 弹窗一关就复位到 0，重开时重走一遍；
  * 3. 系统要求减少动效时直接铺满 `target`，不播。
  */
 function useStageRamp(target: number, enabled: boolean): number {
-  const pace = useDemoPace()
   const [reduced] = useState(prefersReducedMotion)
   const [shown, setShown] = useState(() => (prefersReducedMotion() ? target : 0))
 
@@ -61,12 +57,12 @@ function useStageRamp(target: number, enabled: boolean): number {
     else setShown((n) => Math.min(n, target))
   }, [enabled, reduced, target])
 
-  // 一次只排一段：慢放旋钮中途改档，下一段立刻按新节奏走，不从头再来
+  // 一次只排一段：目标推进一段才排下一拍，不一次性铺完
   useEffect(() => {
     if (!enabled || reduced || shown >= target) return
-    const id = window.setTimeout(() => setShown((n) => Math.min(n + 1, target)), pacedMs(STAGE_REVEAL_MS, pace))
+    const id = window.setTimeout(() => setShown((n) => Math.min(n + 1, target)), STAGE_REVEAL_MS)
     return () => window.clearTimeout(id)
-  }, [enabled, pace, reduced, shown, target])
+  }, [enabled, reduced, shown, target])
 
   return reduced ? target : shown
 }
@@ -126,36 +122,8 @@ export function CourtSmsFlowDialog({
   // 客户转交通道没有下载环节，步进器用四步表（下标映射见 stages.ts）
   const stageLabels = stagesFor(flow.source)
   const steps = stageForDisplay(detail, flow.stage, flow.source)
-  // 演示栈：先演「短信到手机 → 转发服务器 → 五段解析」，演完才把真实成功态交出来。
-  // 非演示栈 ingestDone 恒为 true，行为与以前完全一致（零变化）。
-  const isDemo = isDemoStack()
-  const [ingestDone, setIngestDone] = useState(() => !isDemo)
-  useEffect(() => {
-    if (open && isDemo) setIngestDone(false)
-  }, [open, isDemo])
-  // 只要还在演示序列里就先不交真实 body：否则「五段自己跑 + 真实处理中」会先闪一下，
-  // 再被手机动画顶掉，观众会以为画面抽了帧。内容没到就显示一句等待，到了再开播。
-  // `submitError`：提交就被后端打回时没有正文可演，别把「正在接收…」永远挂在屏上。
-  const demoPrelude = isDemo && !ingestDone && !flow.submitError
-  const demoIngestPlaying = demoPrelude && Boolean(detail?.content)
-  /**
-   * 演示栈第二道闸门：动画演完，**只有真实链路真的成功**才把 body 交出去。
-   *
-   * 为什么（2026-12-05 现场）：`demoPrelude` 只挡「演之前」，演完照旧交真实 body；只要真实
-   * 结果不是 completed，屏幕上就紧接着再播一遍原生步进器（演示期 `useStageRamp` 被复位置 0，
-   * 交回真实 body 时从「解析短信」重走到「匹配案件」，就是 `StageStrip` 那颗转圈），
-   * 最后停在「未匹配到案件，需要人工分配」的表单上——预填案号没对齐种子案件时实测如此。
-   * 案号已对齐（10427），正常情况下真实链路会 completed、照旧交出真实成功态；这条闸门
-   * 留作兜底：历史记录 / 通知失败 / 数据漂移都可能落回 manual / failed，那时停在动画终帧上。
-   *
-   * 所以：completed（如 `?demoCourtSmsId=` 的预置记录）照旧交出真实成功态；
-   * 其余（manual / failed / 还在跑）一律停在演示动画终帧，真实 body 与真实操作都不上台。
-   */
-  const demoHold = isDemo && ingestDone && tone !== 'success'
-  /** 演示画面还占着弹窗（演之前 / 演完但真实结果没成功）：真实 body 与真实操作都不上台 */
-  const demoActive = demoPrelude || demoHold
   // 阶段条只在 running / timeout / error / manual 里出现；成功态没有阶段条，不必走动画
-  const shownStage = useStageRamp(steps.current, open && tone !== 'success' && !demoActive)
+  const shownStage = useStageRamp(steps.current, open && tone !== 'success')
   // 失败红标跟着推进走：还没演到的那一段不能先标红（那是提前剧透结论）
   const failedAt = shownStage >= steps.current ? steps.failedAt : null
   const canRetry = flow.smsId !== null && !flow.submitError
@@ -347,48 +315,40 @@ export function CourtSmsFlowDialog({
     )
   }
 
-  // 演示序列还在跑时，标题不能先说「处理完成」——否则同一屏里"已完成"和"解析中"互相打脸。
-  // 演示定格（demoHold）则相反：动画自己已经演到「处理完成」，标题必须跟上，
-  // 不能再显示真实那条「需要人工分配」——那正是观众不该看到的东西。
-  const dialogTone = demoHold ? 'success' : demoPrelude ? 'running' : tone
-  const demoSubline = isMaterial ? '机器人已把材料按案件规范重命名并归档' : '机器人已把文书按案件规范重命名并归档到案件日志'
-
   return (
     <TaskFlowDialog
       open={open}
       onOpenChange={onOpenChange}
       icon={<MessageSquare className="h-5 w-5" />}
       title={isMaterial ? '客户材料归档' : '收法院短信'}
-      tone={dialogTone}
-      headline={headline[dialogTone]}
-      subline={demoPrelude ? '短信已自动转发，服务器正在解析与归位' : demoHold ? demoSubline : subline[dialogTone]}
-      wide={demoActive || tone === 'success' || tone === 'manual'}
+      tone={tone}
+      headline={headline[tone]}
+      subline={subline[tone]}
+      wide={tone === 'success' || tone === 'manual'}
       footer={
         <>
-          {/* 演示画面上只留「关闭」：重试 / 停止并删除 / 打包下载都打真接口，
-              演到一半被误触就是真删任务、真提交；而且它们本身就在讲真实那条失败的链路。 */}
-          {tone === 'success' && !demoActive && docs.length > 0 && flow.smsId !== null && (
+          {tone === 'success' && docs.length > 0 && flow.smsId !== null && (
             <button type="button" className={BTN + ' mr-auto'} disabled={copyAllBusy} onClick={() => void copyAll()}>
               {copyAllBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Copy className="h-3.5 w-3.5" />}
               全部复制
             </button>
           )}
-          {tone === 'success' && !demoActive && docs.length > 1 && flow.smsId !== null && (
+          {tone === 'success' && docs.length > 1 && flow.smsId !== null && (
             <button type="button" className={BTN_PRIMARY} onClick={() => void triggerDownload(() => courtSmsDownloadAllUrl(flow.smsId!))}>
               打包下载 {docs.length} 件
             </button>
           )}
-          {tone === 'timeout' && !demoActive && (
+          {tone === 'timeout' && (
             <button type="button" className={BTN} onClick={flow.resume}>
               继续等待
             </button>
           )}
-          {(tone === 'error' || tone === 'manual') && canRetry && !demoActive && (
+          {(tone === 'error' || tone === 'manual') && canRetry && (
             <button type="button" className={BTN} disabled={flow.actionBusy} onClick={() => void onRetryClick()}>
               {tone === 'manual' ? '重新自动匹配' : '重试处理'}
             </button>
           )}
-          {canAbort && !demoActive && (
+          {canAbort && (
             <button
               type="button"
               className={BTN_DANGER + ' mr-auto'}
@@ -399,29 +359,13 @@ export function CourtSmsFlowDialog({
               {abortArmed ? '确认停止并删除？' : '停止并删除'}
             </button>
           )}
-          {/* 样式跟**屏幕上的基调**（dialogTone）走：演示定格时真实是 manual，用主按钮会多出一颗黑按钮 */}
-          <button type="button" className={dialogTone === 'success' || dialogTone === 'timeout' ? BTN : BTN_PRIMARY} onClick={() => onOpenChange(false)}>
+          <button type="button" className={tone === 'success' || tone === 'timeout' ? BTN : BTN_PRIMARY} onClick={() => onOpenChange(false)}>
             关闭
           </button>
         </>
       }
     >
-      {demoActive ? (
-        detail?.content ? (
-          <SmsIngestFlow
-            smsText={String(detail.content)}
-            stages={stageLabels}
-            playing={demoIngestPlaying}
-            onSettled={() => setIngestDone(true)}
-          />
-        ) : (
-          <div className="rounded-[12px] border border-border bg-secondary/25 px-3 py-6 text-center text-[12px] text-muted-foreground">
-            正在接收并读取这条短信…
-          </div>
-        )
-      ) : (
-        body
-      )}
+      {body}
 
       {/* 日期确认弹窗（懒加载）：接管旁线已建好的识别任务，不重传文件；
           案件已由短信绑定，弹窗内不出案件选择器。写入成功后刷新日历。 */}

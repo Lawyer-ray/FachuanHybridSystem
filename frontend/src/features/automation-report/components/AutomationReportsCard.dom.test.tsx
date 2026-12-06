@@ -196,7 +196,8 @@ describe('AutomationReportsCard', () => {
           title: '拆出 2 份材料，已归入「某案」，另有 1 项未写入',
           counts: { materials: 2, skipped: 1 },
           items: [
-            { label: '打开案件「某案」', href: '/bank-litigation/490', kind: 'page' },
+            // 案件工作台已随原型页删除：汇报里的「打开」只当普通站内链接透传
+            { label: '打开项目「某案」', href: '/projects/490', kind: 'page' },
             { label: '诉讼_仲裁_案件专项代理合同', hint: '1-律师资料/1-合同', kind: 'material' },
             { label: '律师办案服务质量监督卡', hint: '1-律师资料/1-合同', kind: 'material' },
           ],
@@ -209,13 +210,13 @@ describe('AutomationReportsCard', () => {
     fireEvent.click(await screen.findByRole('button', { name: /回传件拆分/ }))
 
     await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
-    // 材料名与落位都在抽屉里；点「打开案件」才跳页
+    // 材料名与落位都在抽屉里；点「打开项目」才跳页
     expect(screen.getByText('诉讼_仲裁_案件专项代理合同')).toBeTruthy()
     expect(screen.getAllByText('1-律师资料/1-合同')).toHaveLength(2)
     expect(navMock.navigate).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: /打开案件/ }))
-    expect(navMock.navigate).toHaveBeenCalledWith('/bank-litigation/490')
+    fireEvent.click(screen.getByRole('button', { name: /打开项目/ }))
+    expect(navMock.navigate).toHaveBeenCalledWith('/projects/490')
   })
 
   it('回执失败：静默，不拦跳转也不弹错', async () => {
@@ -290,7 +291,7 @@ describe('AutomationReportsCard', () => {
           source_label: '回传件归位',
           title: '3 封回传件等你确认',
           items: [
-            { label: '打开案件「某案」', href: '/bank-litigation/491' },
+            { label: '打开项目「某案」', href: '/projects/491' },
             { label: '打开项目「某某合同」', href: '/projects/88' },
             { label: '待归位：2026-11-28 扫描件.pdf', hint: '认不出案件' },
           ],

@@ -28,7 +28,7 @@ function cite(citeNo: number, patch: Partial<CitationRef> = {}): CitationRef {
   return { citeNo, kind: 'file', name: `材料${citeNo}.pdf`, ...patch }
 }
 
-/** 统一包一层 Router：卡片里的「在案件中打开」是 <Link>，没有 Router 会直接抛 */
+/** 统一包一层 Router：卡片里的「在合同中打开」是 <Link>，没有 Router 会直接抛 */
 function renderMarkdown(text: string, citations?: readonly CitationRef[], streaming = false) {
   return render(
     <MemoryRouter>
@@ -192,13 +192,23 @@ describe('CitationPopover：键盘与措辞', () => {
     expect(screen.getByRole('dialog').querySelector('mark')).toBeNull()
   })
 
-  it('案件引用给出「在案件中打开」，链接指向案件工作台', () => {
+  it('合同引用给出「在合同中打开」，链接指向项目详情', () => {
+    renderMarkdown('见[K1]。', [cite(1, { kind: 'contract', refId: 42, name: '某委托代理合同' })])
+    const button = markButton(1)
+    if (button === null) throw new Error('应当渲染出角标')
+    fireEvent.click(button)
+    const link = screen.getByRole('link', { name: '在合同中打开' })
+    expect(link.getAttribute('href')).toBe('/projects/42')
+  })
+
+  it('案件引用不给跳转按钮（refId 是案件 id，拼进 /projects/:id 会打开别人家的合同）', () => {
     renderMarkdown('见[K1]。', [cite(1, { kind: 'case', refId: 42, name: '（20XX）某01民初某某号' })])
     const button = markButton(1)
     if (button === null) throw new Error('应当渲染出角标')
     fireEvent.click(button)
-    const link = screen.getByRole('link', { name: '在案件中打开' })
-    expect(link.getAttribute('href')).toBe('/bank-litigation/42')
+    // 曾指向案件工作台，该页已随原型页删除；/projects/:id 要的是合同 id，
+    // 拿案件 id 拼进去不是 404 而是打开别人家的合同，所以宁可不给按钮。
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it('法条引用不给跳转按钮（没有可跳的详情页，点了 404 比不给更糟）', () => {

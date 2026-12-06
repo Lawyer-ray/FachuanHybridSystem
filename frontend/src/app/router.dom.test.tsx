@@ -1,18 +1,14 @@
 // @vitest-environment jsdom
 /**
- * 路由表里三处**有语义**的行为（jsdom）。
+ * 路由表里两处**有语义**的行为（jsdom）。
  *
- * 只测这三处、不测整张路由表：其余路由都是「路径 → 页面组件」的直连，
- * 真正行为在页面自己身上（各自有测试）。而下面三处藏着真故障：
+ * 只测这两处、不测整张路由表：其余路由都是「路径 → 页面组件」的直连，
+ * 真正行为在页面自己身上（各自有测试）。而下面两处藏着真故障：
  *
  * 1. `LegacyBindingsRedirect` 必须**保留 query**。旧账号绑定链接是
  *    `/settings/bindings?bound=1`，`bound=` 由设置页里的绑定面板消费；前转时
  *    丢掉 query，用户授权回来看到的是一个静默的设置页——「我到底绑上没有？」
- * 2. `BankLitigationCaseRoute` 用 `Number()` 而非 `parseInt`。
- *    `parseInt('12abc')` 得到 **12**，于是 `/bank-litigation/12abc` 悄悄打开
- *    第 12 个案子（合同/案件两套 id 各自独立自增，传错不报错、可能打开到
- *    别人家的案子）。`Number()` 给 NaN，走「案件不存在」分支才对。
- * 3. `RequireAuth` 的拒绝分支必须把 `pathname + search + hash` **原样**放进
+ * 2. `RequireAuth` 的拒绝分支必须把 `pathname + search + hash` **原样**放进
  *    `state.from`：那是「登录后回原页」的唯一数据来源，漏掉 search/hash 就落到别处。
  *
  * 上述逻辑都在模块内（`RequireAuth` 也是私有的），所以用真实路由表驱动：
@@ -30,32 +26,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // 守卫判据是 hasUsableSession（而不是「有没有 token 字符串」）：默认「已登录」，
 // 要跑拒绝分支的用例自己翻成 false（beforeEach 复位）
 const session = vi.hoisted(() => ({ usable: true }))
-/** 演示栈自动登录换回来的票据（setTokens 的入参都记在这里，用例据此断言「真的存了」） */
-const tokensSet = vi.hoisted(() => [] as Array<{ access: string; refresh: string }>)
 vi.mock('@/lib/token', () => ({
   hasUsableSession: () => session.usable,
-  setTokens: (tokens: { access: string; refresh: string }) => {
-    tokensSet.push(tokens)
-    // 真实实现把票据写进 localStorage，之后 hasUsableSession() 为真；桩也照着翻，
-    // 否则后续每条受保护路由都会再自动登录一遍（桩与真实现的分歧会掩盖真问题）
-    session.usable = true
-  },
-}))
-
-/**
- * 演示栈判定（`isDemoStack()`）与演示页 chunk 都换成可控桩：
- * - 真实实现按端口/sessionStorage 判断，jsdom 里改全局状态会让用例互相污染；
- * - 真实演示页 chunk 会拉控制台全家桶（倒计时、幕次卡），与路由守卫无关。
- */
-const demo = vi.hoisted(() => ({ stack: false }))
-vi.mock('@/features/demo', () => ({
-  DemoCollabPageLazy: () => <div data-testid="demo-collab">协同演示</div>,
-  DemoConsolePageLazy: () => <div data-testid="demo-console">演示控制台</div>,
-  DemoDeckPageLazy: () => <div data-testid="demo-deck">展示帧</div>,
-  DemoActorLazy: () => null,
-  DemoLivePageLazy: () => <div data-testid="demo-live">终态展厅</div>,
-  DemoPageLazy: () => <div data-testid="demo">演示入口</div>,
-  isDemoStack: () => demo.stack,
 }))
 
 /** 让某个页面桩按需抛错（模拟懒加载 chunk 拉取失败 / 页面渲染崩溃） */
@@ -74,9 +46,6 @@ vi.mock('@/features/auth', async () => {
   }
 })
 
-/** 路由实际交给页面的入参（每次挂载追加一条） */
-const seen = vi.hoisted(() => ({ caseIds: [] as Array<number | null> }))
-
 vi.mock('./preload', () => ({
   AssistantPageLazy: () => <AssistantParams />,
   EditProjectPageLazy: () => <ProjectEditParams />,
@@ -93,10 +62,6 @@ vi.mock('./preload', () => ({
   ReviewWorkbenchPageLazy: () => <div data-testid="review">复审台</div>,
   PartyListPageLazy: () => <div data-testid="party-list">当事人库</div>,
   PartyDetailPageLazy: () => <div data-testid="party-detail">当事人</div>,
-  BankLitigationPageLazy: ({ initialCaseId }: { initialCaseId?: number | null }) => {
-    seen.caseIds.push(initialCaseId ?? null)
-    return <div data-testid="bank-litigation">{String(initialCaseId ?? 'null')}</div>
-  },
 }))
 
 vi.mock('./shell/AppShell', () => ({
@@ -162,28 +127,14 @@ function renderAtState(entry: { pathname: string; state?: unknown }) {
   )
 }
 
-/** 演示栈自动登录接口的桩（`POST /api/v1/demo/litigation/auto-login`） */
-const fetchMock = vi.fn<typeof fetch>()
-
-/** 像真后端一样回一对票据 */
-function autoLoginOk(payload: { access?: string; refresh?: string } = { access: 'a-token', refresh: 'r-token' }) {
-  fetchMock.mockResolvedValue({ ok: true, json: async () => payload } as unknown as Response)
-}
-
 beforeEach(() => {
-  seen.caseIds.length = 0
   session.usable = true
-  tokensSet.length = 0
-  demo.stack = false
   crash.message = ''
-  fetchMock.mockReset()
-  vi.stubGlobal('fetch', fetchMock)
   // 静音 React 对边界内抛错的真实输出（只留断言用）
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
 afterEach(() => {
-  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -263,169 +214,30 @@ describe('LegacyBindingsRedirect', () => {
   })
 })
 
-describe('BankLitigationCaseRoute', () => {
-  it('/bank-litigation/12 把 12 传给页面', () => {
-    renderAt('/bank-litigation/12')
-    expect(screen.getByTestId('bank-litigation').textContent).toBe('12')
-  })
-
-  it("'12abc' 解出 null 而不是 12（parseInt 会悄悄打开第 12 个案子）", () => {
-    renderAt('/bank-litigation/12abc')
-    // 注释里点名的真实故障：parseInt('12abc') === 12。两套 id 各自独立自增，
-    // 传错不一定报错、可能打开到别人家的合同/案件
-    expect(screen.getByTestId('bank-litigation').textContent).toBe('null')
-    expect(seen.caseIds).toEqual([null])
-  })
-
-  it('纯非数字同样为 null（走「案件不存在」分支）', () => {
-    renderAt('/bank-litigation/abc')
-    expect(seen.caseIds).toEqual([null])
-  })
-})
-
-describe('RequireAuth：演示栈自动登录', () => {
-  // 为什么这几条必须有测试：演示现场**没有人会去输密码**。自动登录失败时如果守卫生
-  // 停在加载态，评委看到的是一个转圈的屏幕；如果放行，后面每个请求都 401。
-  // 所以三条出口（成功放行 / 被拒回登录 / 网络炸回登录）都得钉住。
-
-  it('未登录进 /demo：自动登录成功后直接放行，并把票据存下来', async () => {
-    session.usable = false
-    demo.stack = true
-    autoLoginOk()
-
-    renderAt(ROUTES.demo)
-
-    expect(await screen.findByTestId('demo')).toBeTruthy()
-    expect(fetchMock).toHaveBeenCalledWith('/api/v1/demo/litigation/auto-login', { method: 'POST' })
-    expect(tokensSet).toEqual([{ access: 'a-token', refresh: 'r-token' }])
-  })
-
-  it('自动登录被后端拒绝（res.ok=false）→ 回登录页，不把空票据当成功', async () => {
-    session.usable = false
-    demo.stack = true
-    fetchMock.mockResolvedValue({ ok: false, json: async () => ({}) } as unknown as Response)
-
-    renderAt(ROUTES.demo)
-
-    // 回登录页时仍要带 from，人工登录后还能回到演示页
-    expect(await screen.findByTestId('login')).toBeTruthy()
-    expect(screen.getByTestId('login').textContent).toBe(ROUTES.demo)
-    expect(tokensSet).toEqual([])
-  })
-
-  it('响应缺 refresh 视为失败（只有 access 撑不过 30 天，等于让人进去再被踢出来）', async () => {
-    session.usable = false
-    demo.stack = true
-    autoLoginOk({ access: 'a-token' })
-
-    renderAt(ROUTES.demo)
-
-    expect(await screen.findByTestId('login')).toBeTruthy()
-    expect(tokensSet).toEqual([])
-  })
-
-  it('自动登录请求抛错 → 回登录页（不能停在转圈里）', async () => {
-    session.usable = false
-    demo.stack = true
-    fetchMock.mockRejectedValue(new Error('network down'))
-
-    renderAt(ROUTES.demo)
-
-    expect(await screen.findByTestId('login')).toBeTruthy()
-  })
-
-  it('自动登录在途时显示路由级加载块（不是白屏、也不是先闪一下登录框）', async () => {
-    session.usable = false
-    demo.stack = true
-    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined))
-
-    renderAt(ROUTES.demo)
-
-    expect(await screen.findByRole('status')).toBeTruthy()
-    expect(screen.getByText('正在加载…')).toBeTruthy()
-    expect(screen.queryByTestId('login')).toBeNull()
-  })
-
-  it('演示栈上的真业务页也自动补登录态（isDemoStack 分支，不只看 /demo 前缀）', async () => {
-    session.usable = false
-    demo.stack = true
-    autoLoginOk()
-
-    renderAt('/projects/7')
-
-    expect(await screen.findByTestId('project')).toBeTruthy()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('非演示栈 + 非 /demo 路径：一次自动登录都不打（dev/正式库会 403，白响一次网络）', () => {
-    session.usable = false
-    renderAt('/projects/7')
-
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(screen.getByTestId('login')).toBeTruthy()
-  })
-})
-
-describe('DemoAwareLoginRoute：/login 在演示栈上的自动放行', () => {
-  it('已有可用会话：进 /login 直接进首页（不再要求重复登录）', async () => {
+describe('LoginEntryRoute：/login 的已登录前转', () => {
+  it('已有可用会话：进 /login 直接进首页（不再要求重复登录）', () => {
     renderAt(ROUTES.login)
 
-    expect(await screen.findByTestId('home')).toBeTruthy()
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId('home')).toBeTruthy()
   })
 
-  it('已有可用会话 + state.from：回到原来那一页', async () => {
+  it('已有可用会话 + state.from：回到原来那一页', () => {
     renderAtState({ pathname: ROUTES.login, state: { from: '/projects/7' } })
 
-    expect(await screen.findByTestId('project')).toBeTruthy()
+    expect(screen.getByTestId('project')).toBeTruthy()
   })
 
-  it('state.from 指向 /login 自己时回落首页（否则自我跳转成死循环）', async () => {
+  it('state.from 指向 /login 自己时回落首页（否则自我跳转成死循环）', () => {
     renderAtState({ pathname: ROUTES.login, state: { from: ROUTES.login } })
 
-    expect(await screen.findByTestId('home')).toBeTruthy()
+    expect(screen.getByTestId('home')).toBeTruthy()
   })
 
-  it('演示栈 + 无会话：自动登录成功后进首页', async () => {
-    session.usable = false
-    demo.stack = true
-    autoLoginOk()
-
-    renderAt(ROUTES.login)
-
-    expect(await screen.findByTestId('home')).toBeTruthy()
-    expect(tokensSet).toEqual([{ access: 'a-token', refresh: 'r-token' }])
-  })
-
-  it('演示栈 + 自动登录失败：退回登录表单（现场还能人工登录）', async () => {
-    session.usable = false
-    demo.stack = true
-    autoLoginOk({})
-
-    renderAt(ROUTES.login)
-
-    expect(await screen.findByTestId('login')).toBeTruthy()
-    // 失败时不能再带 from（这里是登录页自己，带上去就是环）
-    expect(screen.getByTestId('login').textContent).toBe('(无原地址)')
-  })
-
-  it('演示栈 + 自动登录在途：先显示加载块', async () => {
-    session.usable = false
-    demo.stack = true
-    fetchMock.mockImplementation(() => new Promise<Response>(() => undefined))
-
-    renderAt(ROUTES.login)
-
-    expect(await screen.findByRole('status')).toBeTruthy()
-    expect(screen.queryByTestId('login')).toBeNull()
-  })
-
-  it('正式库（非演示栈）+ 无会话：直接给登录表单', () => {
+  it('没有可用会话：直接给登录表单', () => {
     session.usable = false
     renderAt(ROUTES.login)
 
     expect(screen.getByTestId('login')).toBeTruthy()
-    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 
@@ -458,83 +270,5 @@ describe('懒加载页面失败兜底', () => {
 
     expect(await screen.findByText('页面出错了')).toBeTruthy()
     expect(screen.queryByText('页面资源加载失败')).toBeNull()
-  })
-})
-
-describe('自动登录在途时离开页面', () => {
-  /**
-   * 自动登录是「进页面时顺手发一次」的请求，用户完全可能立刻切走（演示现场点错、
-   * 或者一进来就被别的链接带走）。响应回来时组件已经卸载：此时再 setStatus /
-   * setTokens 都是往一棵已经不存在的树上写，票据还会被默默存进 localStorage。
-   * `alive` 守卫就是这两件事的唯一拦截点，两个组件（守卫与登录页）各有一份。
-   */
-  it('守卫：卸载后到的成功响应不再写凭证', async () => {
-    session.usable = false
-    demo.stack = true
-    let finish: (res: Response) => void = () => undefined
-    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (finish = resolve)))
-
-    const { unmount } = renderAt(ROUTES.demo)
-    await screen.findByRole('status')
-    unmount()
-
-    finish({ ok: true, json: async () => ({ access: 'a', refresh: 'r' }) } as unknown as Response)
-    await Promise.resolve()
-
-    expect(tokensSet).toEqual([])
-  })
-
-  it('守卫：卸载后到的失败不再改状态（不炸、不复活页面）', async () => {
-    session.usable = false
-    demo.stack = true
-    let fail: (e: unknown) => void = () => undefined
-    fetchMock.mockImplementation(
-      () => new Promise<Response>((_resolve, reject) => (fail = reject)),
-    )
-
-    const { unmount } = renderAt(ROUTES.demo)
-    await screen.findByRole('status')
-    unmount()
-
-    fail(new Error('boom'))
-    await Promise.resolve()
-
-    // 树已卸载、也没有被「复活」出任何内容
-    expect(document.body.textContent).toBe('')
-  })
-
-  it('登录页：卸载后到的成功响应不再写凭证', async () => {
-    session.usable = false
-    demo.stack = true
-    let finish: (res: Response) => void = () => undefined
-    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (finish = resolve)))
-
-    const { unmount } = renderAt(ROUTES.login)
-    await screen.findByRole('status')
-    unmount()
-
-    finish({ ok: true, json: async () => ({ access: 'a', refresh: 'r' }) } as unknown as Response)
-    await Promise.resolve()
-
-    expect(tokensSet).toEqual([])
-  })
-
-  it('登录页：卸载后到的失败不再改状态', async () => {
-    session.usable = false
-    demo.stack = true
-    let fail: (e: unknown) => void = () => undefined
-    fetchMock.mockImplementation(
-      () => new Promise<Response>((_resolve, reject) => (fail = reject)),
-    )
-
-    const { unmount } = renderAt(ROUTES.login)
-    await screen.findByRole('status')
-    unmount()
-
-    fail(new Error('boom'))
-    await Promise.resolve()
-
-    // 树已卸载、也没有被「复活」出任何内容
-    expect(document.body.textContent).toBe('')
   })
 })

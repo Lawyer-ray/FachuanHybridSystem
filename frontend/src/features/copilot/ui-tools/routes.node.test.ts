@@ -13,7 +13,6 @@ describe('pathForNavigate：放行站内白名单路径', () => {
     ['/projects/393/review/task-20261127-abc', '/projects/393/review/task-20261127-abc'],
     ['/bot', '/bot'],
     ['/bot/3f2b8c1e-0000-4000-8000-000000000000', '/bot/3f2b8c1e-0000-4000-8000-000000000000'],
-    ['/bank-litigation/17', '/bank-litigation/17'],
     ['/settings', '/settings'],
     ['/', '/'],
     // 只做前转的旧路径仍在 ROUTES 里，模型跳过去只是被重定向一次，不算越界

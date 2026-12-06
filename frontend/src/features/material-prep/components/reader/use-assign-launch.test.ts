@@ -10,9 +10,8 @@
  *
  * - `partiesOf` 的索引对齐错了（多了一个空当事人），甲乙丙丁就会错位，
  *   建出来的案件把对方当事人记成我方；
- * - 归案成功后**跳错 id 空间**：`/projects/:id` 是合同 id、`/bank-litigation/:id`
- *   是案件 id，拿 caseId 去拼项目详情会打开别人家的合同（踩过，报「合同 482
- *   不存在」）；
+ * - 归案成功后**跳错 id 空间**：`/projects/:id` 是合同 id 而不是案件 id，拿 caseId
+ *   去拼项目详情会打开别人家的合同（踩过，报「合同 482 不存在」）；
  * - `onStarted` 在没有项目锚点时仍跳复审台，跳过去是一张空表；
  * - `onAssignConfirm` 吞掉异常，用户以为归案成功。
  *
@@ -255,12 +254,13 @@ describe('onAssignConfirm：成功路径', () => {
     expect(deps.setAssign).toHaveBeenLastCalledWith({ ...assignNew, caseId: 31, caseTitle: okResult.caseName })
   })
 
-  it('没有合同（建合同失败）时退回办案详情（按案件 id 看）', async () => {
+  it('没有合同（建合同失败）时退回项目列表（不拿案件 id 冒充合同 id）', async () => {
     assignPackMock.mockResolvedValue({ ...okResult, contractId: null })
     const { deps, hook } = useSetup()
     await hook.onAssignConfirm(assignNew)
 
-    expect(deps.navigate).toHaveBeenCalledWith('/bank-litigation/31')
+    // 退回列表而不是 /projects/31：31 是**案件 id**，拿去当合同 id 会打开别人家的合同
+    expect(deps.navigate).toHaveBeenCalledWith('/projects')
   })
 
   it('绑定数 > 0 时说「已绑定 N 份」，否则说清「建了案但材料没绑上」', async () => {

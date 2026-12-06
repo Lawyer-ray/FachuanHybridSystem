@@ -6,9 +6,8 @@ import { defineConfig } from "vitest/config"
 /**
  * 端口与后端目标允许用环境变量覆盖，**默认值不变**（5090 → 8002）。
  *
- * 为什么要这一步：诉讼线演示要跟日常开发栈并行跑（演示库 fachuan_demo 在 8003，
- * 前端在 5091），否则演到一半有人开了 dev 栈就会互踢端口。默认值仍是 5090/8002，
- * 不影响任何人现有习惯。
+ * 为什么要这一步：端口与代理目标一旦写死，换端口就只能改文件——改完容易忘，
+ * 忘了就是两套栈互相踢端口。默认值仍是 5090/8002，不影响任何人现有习惯。
  */
 const DEV_PORT = Number(process.env.VITE_PORT ?? 5090)
 const API_TARGET = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:8002'
@@ -179,8 +178,8 @@ export default defineConfig({
     port: DEV_PORT,
     open: true,
     // 默认（5090）保持 false：日常开发端口被占时自动顺延是便利。
-    // 但演示栈用 VITE_PORT 显式指定时改成 true：端口被占要当场报错，
-    // 而不是悄悄换一个——真机演示时「以为开在 5095、其实在 5093」是最贵的错。
+    // 但用 VITE_PORT 显式指定端口时改成 true：端口被占要当场报错，
+    // 而不是悄悄换一个——「以为开在 A、其实开在 B」是最贵的错。
     strictPort: Boolean(process.env.VITE_PORT),
     // Cloudflare Tunnel 外网访问经 app.xlaw.top 进来，Vite 8 默认拒绝非
     // localhost 的 Host 头（DNS rebinding 防护），显式放行隧道域名。
