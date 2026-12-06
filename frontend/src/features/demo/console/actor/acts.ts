@@ -153,7 +153,7 @@ export const ACTS: Act[] = [
     title: '送达 · 短信进案卷并推微信',
     route: () => '/',
     cues: [
-      // 左栏「快捷工具」第一张卡就是「收法院短信」（ToolDock.tsx:45）；演示栈（5092/5095）
+      // 左栏「快捷工具」第一张卡就是「收法院短信」（ToolDock.tsx:45）；演示栈（5095/5096）
       // 打开首页即预填好一条主案短信（CourtSmsCard.tsx:82-89 + demo-mode.ts:30-36）
       { kind: 'wait', ms: 1400, note: '首页「收法院短信」里已经预填好一条主案短信' },
       // 按钮逐字「提交短信」（CourtSmsCard.tsx:190-200）；预填只写 text、不碰 busy，所以可点

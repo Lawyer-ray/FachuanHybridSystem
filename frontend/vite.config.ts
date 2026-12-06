@@ -180,7 +180,7 @@ export default defineConfig({
     open: true,
     // 默认（5090）保持 false：日常开发端口被占时自动顺延是便利。
     // 但演示栈用 VITE_PORT 显式指定时改成 true：端口被占要当场报错，
-    // 而不是悄悄换一个——真机演示时「以为开在 5092、其实在 5093」是最贵的错。
+    // 而不是悄悄换一个——真机演示时「以为开在 5095、其实在 5093」是最贵的错。
     strictPort: Boolean(process.env.VITE_PORT),
     // Cloudflare Tunnel 外网访问经 app.xlaw.top 进来，Vite 8 默认拒绝非
     // localhost 的 Host 头（DNS rebinding 防护），显式放行隧道域名。

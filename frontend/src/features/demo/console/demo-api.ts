@@ -58,7 +58,9 @@ export interface DemoRunResult {
 }
 
 export const DEFAULT_DEMO_CONTEXT: DemoContext = {
-  db_name: 'fachuan_demo',
+  // 后端答上之前只用于展示（DemoLivePage 里的「库：…」那行），不参与任何闸门判断。
+  // 真正的库名永远以后端返回为准；这里写现存默认栈（5095 / fachuan_match_demo）。
+  db_name: 'fachuan_match_demo',
   contract_id: 1,
   case_id: 1,
   pack_message_id: 1,

@@ -28,9 +28,11 @@ export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
  *
  * | 端口 | 栈 | 后端 | 数据 |
  * |:--|:--|:--|:--|
- * | 5092 | 彩排 / 主题演示线（`make demo-frontend`） | 8004 | `fachuan_demo` |
  * | 5095 | 比赛现场（`make match-demo-frontend`） | 8005 | `fachuan_match_demo` |
- * | 5096 | 匿名化验证栈（anon-demo，全假素材先演通） | 8006 | `fachuan_anon_demo` |
+ * | 5096 | 匿名化验证栈（anon-demo，全假素材先演通，手工起） | 8006 | `fachuan_anon_demo` |
+ *
+ * 5092（彩排 / 主题演示线，后端 8004、库 `fachuan_demo`）已于 2026-12-06 整套退役删除；
+ * 它曾是这个白名单里的第一项，留着这行是为了下一次看到 runbook 里的 5092 时不用再猜。
  *
  * ⚠️ **新开一个演示端口必须同时加进这里**，漏加的现场症状不是「少个功能」，而是两件怪事一起出现：
  * ① 6 幕 actor 的胶囊 ▶ / 幕次导航 / 过场卡**看运气**：`DemoActor` 认 `isDemoStack()`（端口
@@ -44,7 +46,7 @@ export const TIMER_STARTED_AT_KEY = 'fachuan.demo.timer.startedAt'
  * 守卫：`demo-mode.storage.dom.test.ts` 与 `actor/actor-speed.test.ts` 都**按这个数组循环**，
  * 所以往数组里加端口不需要再补测试——但「忘了加端口」只能靠这条注释 + runbook 兜。
  */
-export const DEMO_STACK_PORTS: readonly string[] = ['5092', '5095', '5096']
+export const DEMO_STACK_PORTS: readonly string[] = ['5095', '5096']
 
 /** 只看端口白名单（不看 sessionStorage 里的演示模式）：用于"这台实例是不是演示栈" */
 export function isDemoPort(): boolean {

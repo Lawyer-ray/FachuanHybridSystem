@@ -17,7 +17,7 @@
  *
  * 用法（在 frontend/ 下跑；playwright 从仓库根的 node_modules 解析）：
  *   node frontend/e2e/demo-v2-acceptance.mjs
- *   BASE=http://127.0.0.1:5092 API=http://127.0.0.1:8004 node frontend/e2e/demo-v2-acceptance.mjs
+ *   BASE=http://127.0.0.1:5095 API=http://127.0.0.1:8005 node frontend/e2e/demo-v2-acceptance.mjs
  *   SHOT_DIR=/tmp/x  node frontend/e2e/demo-v2-acceptance.mjs
  *
  * 退出码：0 = A/B 全过且浏览器层零报错；1 = 有断言不成立或有报错。
