@@ -61,7 +61,7 @@ export function ToolErrorList({ errors }: { errors: AgentSkillTrialToolError[] }
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-micro leading-relaxed text-status-yellow">
+      <p className="mt-1 text-micro leading-relaxed text-status-yellow-fg">
         这说明它没能读到全文，回复可能不是技能的效果——别用这一轮判这条指令写得好不好。
       </p>
     </div>

@@ -17,8 +17,8 @@ const VERDICT_TONE: Record<DraftAssessResult['verdict'], Tone> = {
 
 /** 缺口分组：顺序就是处理顺序（先补挡住立案的，再谈金额与抗辩） */
 const SEVERITY_GROUPS: { key: MissingSeverity; title: string; textCls: string }[] = [
-  { key: 'blocking', title: '必须补', textCls: 'text-status-red' },
-  { key: 'amount', title: '影响金额', textCls: 'text-status-yellow' },
+  { key: 'blocking', title: '必须补', textCls: 'text-status-red-fg' },
+  { key: 'amount', title: '影响金额', textCls: 'text-status-yellow-fg' },
   { key: 'defense', title: '影响胜诉', textCls: 'text-status-blue' },
 ]
 

@@ -190,7 +190,7 @@ export function ReviewAssistant({
         {/* ── 选区状态：这一块决定了律师知不知道自己能改哪 ── */}
         {effectiveSelection ? (
           <div className="rounded-card border border-status-green/40 bg-status-green-bg/50 px-2.5 py-2">
-            <div className="flex items-center gap-1.5 text-micro font-medium text-status-green">
+            <div className="flex items-center gap-1.5 text-micro font-medium text-status-green-fg">
               <span className="size-1.5 rounded-full bg-status-green" />
               已选中原文 · {effectiveSelection.length} 字
               {autoPrompt ? <span className="ml-1 text-micro opacity-70">（来自建议卡）</span> : null}
@@ -260,11 +260,11 @@ export function ReviewAssistant({
             </div>
 
             {/* 红删：选区原文（截断展示，完整内容在文档里） */}
-            <p className="mt-1.5 text-meta leading-[1.5] text-status-red line-through decoration-status-red/60">
+            <p className="mt-1.5 text-meta leading-[1.5] text-status-red-fg line-through decoration-status-red/60">
               {truncate(selection, 90)}
             </p>
             {/* 绿增：建议改法 */}
-            <p className="mt-0.5 text-meta leading-[1.5] text-status-green">
+            <p className="mt-0.5 text-meta leading-[1.5] text-status-green-fg">
               {truncate(item.suggested, 90)}
             </p>
 

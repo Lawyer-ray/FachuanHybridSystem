@@ -54,7 +54,7 @@ export function IconBtn({
       className={cn(
         'size-6 shrink-0 cursor-pointer rounded-ctl border border-border bg-card text-meta transition-colors',
         'hover:bg-secondary hover:text-foreground disabled:cursor-default disabled:opacity-35',
-        danger ? 'text-muted-foreground hover:border-status-red/40 hover:text-status-red' : 'text-muted-foreground',
+        danger ? 'text-muted-foreground hover:border-status-red/40 hover:text-status-red-fg' : 'text-muted-foreground',
       )}
     >
       {children}

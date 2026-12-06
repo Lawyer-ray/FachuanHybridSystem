@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
  *
  * ## 为什么不直接抄 shadcn 的 skeleton
  *
- * shadcn 那一版只有十来行——一个 `animate-pulse rounded-md bg-accent` 的灰块。
+ * shadcn 那一版只有十来行——一个 `animate-pulse rounded-card bg-accent` 的灰块。
  * 它缺的正是三条生产细节：
  * 1. **a11y**：一堆灰块对读屏是空内容，页面上什么都不播报；
  * 2. **延迟**：请求 80ms 回来时骨架只闪一帧，比不显示骨架更晃眼；
@@ -39,7 +39,7 @@ export function Skeleton({ className }: { className?: string }) {
     <div
       aria-hidden="true"
       data-slot="skeleton"
-      className={cn('animate-pulse rounded-md bg-accent motion-reduce:animate-none', className)}
+      className={cn('animate-pulse rounded-card bg-accent motion-reduce:animate-none', className)}
     />
   )
 }

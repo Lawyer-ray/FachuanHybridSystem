@@ -119,7 +119,7 @@ export const InboxRowItem = memo(function InboxRowItem({
             {subject}
           </span>
           {converted && (
-            <span className="flex flex-none items-center gap-0.5 rounded-tag border border-status-green/30 bg-status-green-bg px-1.5 py-px text-micro font-medium text-status-green">
+            <span className="flex flex-none items-center gap-0.5 rounded-tag border border-status-green/30 bg-status-green-bg px-1.5 py-px text-micro font-medium text-status-green-fg">
               <PackageCheck className="h-2.5 w-2.5" aria-hidden />
               已转
             </span>

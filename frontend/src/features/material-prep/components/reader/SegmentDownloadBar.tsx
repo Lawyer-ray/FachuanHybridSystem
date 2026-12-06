@@ -42,7 +42,7 @@ export function SegmentDownloadBar({ dl, total }: { dl: SegmentDownloads; total?
     return (
       <div
         data-segment-download-bar
-        className="flex items-center gap-1.5 rounded-lg border border-border bg-secondary/40 px-2 py-1"
+        className="flex items-center gap-1.5 rounded-panel border border-border bg-secondary/40 px-2 py-1"
       >
         <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground" title="这些段没有后端拆分产物">
           {total ?? 0} 段按草稿导出
@@ -72,7 +72,7 @@ export function SegmentDownloadBar({ dl, total }: { dl: SegmentDownloads; total?
     // 而不是把「整包下载」挤成两行字。
     <div
       data-segment-download-bar
-      className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg border border-border bg-secondary/40 px-2 py-1"
+      className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-panel border border-border bg-secondary/40 px-2 py-1"
     >
       <label
         className="flex min-w-0 flex-none cursor-pointer items-center gap-1 text-meta text-muted-foreground"

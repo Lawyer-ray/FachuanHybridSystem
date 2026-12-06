@@ -83,7 +83,7 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
         aria-busy={syncing}
         title={syncing ? `正在同步${name}` : `同步${name} · 最近 ${sync.lastWindowDays} 天`}
         className={cn(
-          'flex h-[28px] w-[28px] flex-none items-center justify-center rounded-l-[7px] border border-r-0 transition-colors',
+          'flex h-[28px] w-[28px] flex-none items-center justify-center rounded-l-ctl border border-r-0 transition-colors',
           syncing
             ? 'cursor-wait border-border bg-secondary/40 text-muted-foreground'
             : 'border-input bg-background text-secondary-foreground hover:bg-secondary hover:text-foreground',
@@ -101,7 +101,7 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
           disabled={syncing}
           aria-label="选择同步时间范围"
           className={cn(
-            'flex h-[28px] w-[26px] items-center justify-center rounded-r-[7px] border transition-colors',
+            'flex h-[28px] w-[26px] items-center justify-center rounded-r-ctl border transition-colors',
             syncing
               ? 'cursor-not-allowed border-border bg-secondary/40 text-muted-foreground'
               : 'border-input bg-background text-secondary-foreground hover:bg-secondary hover:text-foreground',

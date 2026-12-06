@@ -52,7 +52,7 @@ export function PartyPagination({
   onPageSize: (size: number) => void
 }) {
   return (
-    <div className="mt-7 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+    <div className="mt-7 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-small text-muted-foreground">
       <label className="flex items-center gap-1.5">
         每页
         <select

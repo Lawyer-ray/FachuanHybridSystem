@@ -91,7 +91,7 @@ export function AutoSplitSettings({
           aria-label="自动分段设置"
           title="自动分段设置：版面策略 / 解析平台（按包记住）"
           disabled={disabled}
-          className="flex w-[26px] items-center justify-center rounded-r-[6px] border border-l-0 border-input text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex w-[26px] items-center justify-center rounded-r-ctl border border-l-0 border-input text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
         >
           <ChevronDown className="h-3.5 w-3.5" />
         </button>

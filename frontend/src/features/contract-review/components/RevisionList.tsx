@@ -63,8 +63,8 @@ export function RevisionList({
           {pending.length}
         </span>
         <span className="ml-auto flex items-center gap-1.5 text-micro text-muted-foreground">
-          {(counts.high ?? 0) > 0 && <span className="text-status-red">{counts.high} 高</span>}
-          {(counts.medium ?? 0) > 0 && <span className="text-status-yellow">{counts.medium} 中</span>}
+          {(counts.high ?? 0) > 0 && <span className="text-status-red-fg">{counts.high} 高</span>}
+          {(counts.medium ?? 0) > 0 && <span className="text-status-yellow-fg">{counts.medium} 中</span>}
           {(counts.low ?? 0) > 0 && <span className="text-status-blue">{counts.low} 低</span>}
         </span>
       </div>
@@ -176,9 +176,9 @@ function Row({
       </div>
 
       <div className="mt-1 text-meta leading-[1.55] text-muted-foreground">
-        <span className="bg-status-red-bg text-status-red line-through">{rev.original}</span>
+        <span className="bg-status-red-bg text-status-red-fg line-through">{rev.original}</span>
         <span className="mx-1 text-muted-foreground/60">→</span>
-        <span className="bg-status-green-bg text-status-green">{rev.suggested}</span>
+        <span className="bg-status-green-bg text-status-green-fg">{rev.suggested}</span>
       </div>
 
       {rev.reason && (

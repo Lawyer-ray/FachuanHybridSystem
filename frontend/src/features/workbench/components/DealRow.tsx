@@ -108,7 +108,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
       <div className="flex flex-none flex-col items-end gap-0.5 text-right">
         {deal.amount && <div className="text-body font-[620] tracking-[-0.01em] tabular-nums">{deal.amount}</div>}
         {deal.daysLeft != null && (
-          <div className={'text-meta tabular-nums ' + (today ? 'font-[650] text-status-red' : 'text-muted-foreground')}>
+          <div className={'text-meta tabular-nums ' + (today ? 'font-[650] text-status-red-fg' : 'text-muted-foreground')}>
             {relDue(deal.daysLeft)}
           </div>
         )}

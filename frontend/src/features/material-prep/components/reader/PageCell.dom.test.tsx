@@ -242,7 +242,7 @@ describe('PageCell 标记渲染', () => {
       <PageCell messageId={1} mi={0} p={2} mat={mat} ocrRect={{ x: 0.1, y: 0.1, w: 0.2, h: 0.2 }} />,
     )
     // 待确认框是绝对定位 div，靠 border 类识别
-    expect(container.querySelectorAll('.border-green-500').length).toBeGreaterThan(0)
+    expect(container.querySelectorAll('.border-status-green').length).toBeGreaterThan(0)
   })
 })
 
@@ -309,7 +309,7 @@ describe('定位框的百分比基准必须与页面图像一致', () => {
 
     // 页码栏必须是基准层的**兄弟**（在其外），不能是它的子元素
     const footer = Array.from(container.querySelectorAll<HTMLElement>('div')).find((el) =>
-      el.className.includes('rounded-b-[7px]'),
+      el.className.includes('rounded-b-ctl'),
     )
     expect(footer).toBeTruthy()
     expect(layer.contains(footer!)).toBe(false)
@@ -327,7 +327,7 @@ describe('定位框的百分比基准必须与页面图像一致', () => {
 
     const layer = markBox!.parentElement!
     const footer = Array.from(container.querySelectorAll<HTMLElement>('div')).find((el) =>
-      el.className.includes('rounded-b-[7px]'),
+      el.className.includes('rounded-b-ctl'),
     )
     expect(footer).toBeTruthy()
     // 绿框的基准层里不能有页码栏，否则同样按错误总高换算

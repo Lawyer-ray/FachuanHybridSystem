@@ -166,7 +166,7 @@ export function AppShell() {
         title="Bot"
         onClick={toggleCopilot}
         className={
-          'fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[75] flex items-center gap-2 rounded-full bg-foreground px-4 py-3 text-background shadow-[0_12px_28px_rgba(0,0,0,0.28)] transition-all duration-200 min-[760px]:hidden ' +
+          'fixed inset-x-4 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-[75] flex items-center gap-2 rounded-full bg-foreground px-4 py-3 text-background shadow-md transition-all duration-200 min-[760px]:hidden ' +
           (onAssistantPage || copilotOpen
             ? 'pointer-events-none translate-y-3 opacity-0'
             : 'translate-y-0 opacity-100 active:scale-95')

@@ -65,10 +65,10 @@ export interface ConflictLookup {
 }
 
 const BADGE: Record<ConflictVerdict, { label: string; className: string }> = {
-  block: { label: '冲突', className: 'border-status-red/40 bg-status-red-bg text-status-red' },
+  block: { label: '冲突', className: 'border-status-red/40 bg-status-red-bg text-status-red-fg' },
   approve: { label: '需审批', className: 'border-status-purple/40 bg-status-purple-bg text-status-purple' },
-  review: { label: '要核', className: 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow' },
-  none: { label: '无冲突', className: 'border-status-green/40 bg-status-green-bg text-status-green' },
+  review: { label: '要核', className: 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow-fg' },
+  none: { label: '无冲突', className: 'border-status-green/40 bg-status-green-bg text-status-green-fg' },
   unknown: { label: '没查成', className: 'border-dashed border-border bg-card text-muted-foreground' },
 }
 
@@ -175,7 +175,7 @@ export function ConflictPanel({
     <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[400px] max-w-[80vw] rounded-card border border-border bg-popover p-2.5 text-left shadow-md">
       <p className="text-meta font-[620] text-foreground">{name} · 利冲预查</p>
       <p className="mt-1 text-meta leading-[1.6] text-secondary-foreground">{advice}</p>
-      {reason && <p className="mt-1 text-meta leading-[1.6] text-status-yellow">没查成：{reason}</p>}
+      {reason && <p className="mt-1 text-meta leading-[1.6] text-status-yellow-fg">没查成：{reason}</p>}
 
       {result && result.hits.length > 0 && (
         <div className="mt-1.5 flex max-h-[220px] flex-col overflow-y-auto">
@@ -203,7 +203,7 @@ export function ConflictPanel({
                 )}
               </div>
               <div className="flex flex-wrap gap-x-2 text-micro text-muted-foreground">
-                <span className={hit.status_open ? 'text-status-red' : undefined}>
+                <span className={hit.status_open ? 'text-status-red-fg' : undefined}>
                   {hit.status || '状态未知'}
                   {hit.status_open ? '（在办）' : ''}
                 </span>

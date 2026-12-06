@@ -90,7 +90,7 @@ export function BindingsPanel() {
           系统不会自动为其创建律师账号。
         </p>
 
-        <div className="mt-5 overflow-hidden rounded-xl border bg-card">
+        <div className="mt-5 overflow-hidden rounded-panel border bg-card">
           {loading && <LoadingBlock text="正在加载…" size="sm" className="py-10" />}
 
           {!loading && failed && (

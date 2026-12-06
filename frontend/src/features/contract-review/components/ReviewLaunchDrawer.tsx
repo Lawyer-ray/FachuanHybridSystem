@@ -137,7 +137,7 @@ function ReviewLaunchDrawerBody({
         role="dialog"
         aria-modal="true"
         aria-label="发起审查"
-        className="fixed inset-y-0 right-0 z-[97] flex w-[440px] max-w-[92vw] flex-col bg-card shadow-[-6px_0_32px_rgba(0,0,0,0.1)]"
+        className="fixed inset-y-0 right-0 z-[97] flex w-[440px] max-w-[92vw] flex-col bg-card shadow-md"
       >
         <div className="flex flex-none items-start gap-3 border-b border-border px-4.5 py-4">
           <div className="min-w-0 flex-1">

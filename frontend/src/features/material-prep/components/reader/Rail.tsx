@@ -184,8 +184,8 @@ export function Rail({
         className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize touch-none hover:bg-foreground/10 active:bg-foreground/20"
       />
       <div className="flex items-center gap-1">
-        <h4 className="px-1 text-sm font-medium">
-          材料 <span className="text-xs font-normal text-muted-foreground">{draft.segs.length} 份</span>
+        <h4 className="px-1 text-body font-medium">
+          材料 <span className="text-small font-normal text-muted-foreground">{draft.segs.length} 份</span>
         </h4>
         {/* 卷级入口 / 计数并排：入口都是「逐页读发现不了、但打开就知道去哪翻」的清单。
             徽标用灰底（不上彩色语义），数字为 0 时整个入口不渲染（不给假入口）。 */}
@@ -196,7 +196,7 @@ export function Rail({
               data-inconsistency-entry
               onClick={onOpenInconsistencies}
               title={`全本 ${inconsistencies.length} 处跨页写法不一致（待核对）`}
-              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex flex-none items-center gap-1 rounded-card px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <ScanText className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{inconsistencies.length}</span>
@@ -209,7 +209,7 @@ export function Rail({
               data-doc-todo-entry
               onClick={onOpenDocTodos}
               title={`全卷 ${docTodoCount} 页证件材料关键字段未读出`}
-              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex flex-none items-center gap-1 rounded-card px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <IdCard className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{docTodoCount}</span>
@@ -223,7 +223,7 @@ export function Rail({
               data-engine-disagreement-entry
               onClick={onOpenEngineDisagreements}
               title={`${engineUnchecked} 处两个引擎读得不一样，尚待核对`}
-              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex flex-none items-center gap-1 rounded-card px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <ScanSearch className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{engineUnchecked}</span>
@@ -237,7 +237,7 @@ export function Rail({
               data-page-anomaly-entry
               title={`全卷 ${riskPageCount.total} 页识别风险待核对（同页只计一次；退化 ${riskPageCount.degenerate} 页 / 列数异常 ${riskPageCount.column} 页）`}
               aria-label={`全卷 ${riskPageCount.total} 页识别风险待核对，其中退化 ${riskPageCount.degenerate} 页、表格列数异常 ${riskPageCount.column} 页`}
-              className="flex flex-none cursor-default items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground"
+              className="flex flex-none cursor-default items-center gap-1 rounded-card px-1.5 py-0.5 text-meta text-muted-foreground"
             >
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{riskPageCount.total}</span>
@@ -251,17 +251,17 @@ export function Rail({
       <SegmentDownloadBar dl={dl} total={draft.segs.length} />
 
       {draft.segs.length === 0 && (
-        <p className="px-1 text-xs text-muted-foreground">还没有材料。先点右上角新建材料包。</p>
+        <p className="px-1 text-small text-muted-foreground">还没有材料。先点右上角新建材料包。</p>
       )}
 
       {/* 多选操作条：⌘/⇧+点 行选中 ≥2 份时出现 */}
       {sel.length >= 2 && (
-        <div className="sticky top-0 z-10 flex items-center gap-1.5 rounded-lg border border-border bg-card/95 px-2 py-1.5 text-small shadow-sm backdrop-blur">
+        <div className="sticky top-0 z-10 flex items-center gap-1.5 rounded-panel border border-border bg-card/95 px-2 py-1.5 text-small shadow-sm backdrop-blur">
           <span className="flex-none text-muted-foreground">已选 {sel.length} 份</span>
           <button
             type="button"
             onClick={mergeSelected}
-            className="ml-auto rounded-md bg-foreground px-2 py-1 text-small font-medium text-background hover:bg-zinc-700"
+            className="ml-auto rounded-card bg-foreground px-2 py-1 text-small font-medium text-background hover:bg-zinc-700"
           >
             合并为一份
           </button>
@@ -284,7 +284,7 @@ export function Rail({
           <div key={mi}>
             <ContextMenu>
               <ContextMenuTrigger asChild>
-                <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-secondary" title={title}>
+                <div className="group flex items-center gap-1.5 rounded-card px-1.5 py-1 hover:bg-secondary" title={title}>
                   <span className="text-secondary-foreground">{matIcon(m)}</span>
                   <span className="min-w-0 flex-1 truncate text-body">{label}</span>
                   {m.from && !isArchive && (
@@ -293,7 +293,7 @@ export function Rail({
                     </span>
                   )}
                   {isArchive && (
-                    <span className="flex-none rounded bg-amber-500/15 px-1 text-micro leading-4 text-amber-700 dark:text-amber-400" title="拖回工作台可再展开">
+                    <span className="flex-none rounded bg-status-yellow/15 px-1 text-micro leading-4 text-status-yellow-fg" title="拖回工作台可再展开">
                       压缩包
                     </span>
                   )}

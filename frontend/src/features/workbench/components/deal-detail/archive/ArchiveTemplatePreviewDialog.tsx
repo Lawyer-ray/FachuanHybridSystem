@@ -94,7 +94,7 @@ export function ArchiveTemplatePreviewDialog({
         <div className="flex-none border-b border-border-light px-4 py-3">
           <p className="text-body leading-[1.5] font-[660]">{itemName}</p>
           <p className="mt-1 text-meta leading-[1.6] text-muted-foreground">
-            替换词预览：模板里每个占位符会被下面这些值填进去；值为 <span className="text-status-yellow">/</span> 的是没取到值。
+            替换词预览：模板里每个占位符会被下面这些值填进去；值为 <span className="text-status-yellow-fg">/</span> 的是没取到值。
           </p>
         </div>
 
@@ -105,7 +105,7 @@ export function ArchiveTemplatePreviewDialog({
             </p>
           )}
           {q.isError && (
-            <p className="py-8 text-small text-status-yellow">
+            <p className="py-8 text-small text-status-yellow-fg">
               {errMessage(q.error, '读取替换词失败')}
               <button type="button" className="ml-2 underline underline-offset-2" onClick={() => void q.refetch()}>
                 重试
@@ -113,7 +113,7 @@ export function ArchiveTemplatePreviewDialog({
             </p>
           )}
           {q.data && q.data.success === false && (
-            <p className="py-8 text-small text-status-yellow">{q.data.error || '模板不存在或缺少模板文件'}</p>
+            <p className="py-8 text-small text-status-yellow-fg">{q.data.error || '模板不存在或缺少模板文件'}</p>
           )}
           {q.data?.success && rows.length === 0 && (
             <p className="py-8 text-small text-muted-foreground">这个模板里没有占位符。</p>
@@ -135,7 +135,7 @@ export function ArchiveTemplatePreviewDialog({
             </p>
           )}
           {!editing && hasOverrides && (
-            <p className="mt-3 flex items-start gap-1.5 rounded-ctl bg-status-yellow-bg px-2 py-1.5 text-meta leading-[1.6] text-status-yellow">
+            <p className="mt-3 flex items-start gap-1.5 rounded-ctl bg-status-yellow-bg px-2 py-1.5 text-meta leading-[1.6] text-status-yellow-fg">
               <AlertTriangle className="mt-[2px] size-[11px] flex-none" aria-hidden />
               当前替换词被人工改过。点「撤销修改」可恢复为自动提取的值。
             </p>
@@ -247,7 +247,7 @@ function PreviewRow({
   const empty = row.status === 'empty'
   return (
     <div className="border-b border-border-light py-2 last:border-b-0">
-      <div className={cn('text-meta font-[650]', empty ? 'text-status-yellow' : 'text-muted-foreground')}>
+      <div className={cn('text-meta font-[650]', empty ? 'text-status-yellow-fg' : 'text-muted-foreground')}>
         {row.key}
       </div>
       {editing ? (

@@ -14,7 +14,7 @@ export function HintBar({
 }) {
   const pick = mode === 'pick'
   return (
-    <div className="flex min-h-[34px] flex-none items-center gap-2.5 border-b border-amber-200 bg-amber-50 px-4 py-1 text-small text-amber-800 max-[760px]:px-3">
+    <div className="flex min-h-[34px] flex-none items-center gap-2.5 border-b border-status-yellow/50 bg-status-yellow-bg px-4 py-1 text-small text-secondary-foreground max-[760px]:px-3">
       {pick ? (
         <>
           <span className="min-w-0 flex-1 max-[760px]:hidden">
@@ -33,7 +33,7 @@ export function HintBar({
       <button
         type="button"
         onClick={onExit}
-        className="flex h-[24px] flex-none items-center gap-1 rounded border border-amber-200 bg-white px-2 text-meta text-amber-700 transition-colors hover:bg-amber-100"
+        className="flex h-[24px] flex-none items-center gap-1 rounded border border-status-yellow/50 bg-card px-2 text-meta text-secondary-foreground transition-colors hover:bg-status-yellow-bg"
       >
         <kbd className="font-sans max-[760px]:hidden">Esc</kbd>
         {pick ? '取消' : '退出'}

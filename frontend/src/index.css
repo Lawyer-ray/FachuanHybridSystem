@@ -55,6 +55,9 @@
   --color-status-blue-bg: var(--status-blue-bg);
   --color-status-purple: var(--status-purple);
   --color-status-purple-bg: var(--status-purple-bg);
+  --color-status-yellow-fg: var(--status-yellow-fg);
+  --color-status-green-fg: var(--status-green-fg);
+  --color-status-red-fg: var(--status-red-fg);
 
   /* ============================================
      排版 / 圆角标尺（`frontend/DESIGN.md`）
@@ -169,6 +172,13 @@
   --status-purple: #7c3aed;
   --status-purple-bg: #f3e8ff;
 
+  /* 文字档：主色（上面那五个）在白底上做 10–12px 小字时对比度不足
+     （yellow #eab308 对白仅 1.92:1，AA 要 4.5）。主色保留给图标、描边、纯底色；
+     凡「字」一律用 -fg 档。blue/purple 主色本身 5.17/5.70 已达标，不设 -fg。 */
+  --status-yellow-fg: #a16207; /* 4.63:1 */
+  --status-green-fg: #15803d;  /* 4.60:1 */
+  --status-red-fg: #b91c1c;    /* 6.47:1 */
+
   /* 阴影 */
   --shadow-sm: 0 1px 2px rgba(0,0,0,0.04);
   --shadow: 0 1px 3px rgba(0,0,0,0.06), 0 1px 2px rgba(0,0,0,0.04);
@@ -237,6 +247,10 @@
   --status-green-bg: oklch(0.25 0.04 145);
   --status-yellow: #eab308;
   --status-yellow-bg: oklch(0.25 0.04 85);
+  /* 暗色下文字档要反过来提亮，否则和深底糊在一起 */
+  --status-yellow-fg: #facc15;
+  --status-green-fg: #4ade80;
+  --status-red-fg: #f87171;
   --status-red: #ef4444;
   --status-red-bg: oklch(0.25 0.04 25);
   --status-blue: #2563eb;

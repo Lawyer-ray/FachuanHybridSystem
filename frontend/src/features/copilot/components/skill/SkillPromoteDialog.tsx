@@ -317,7 +317,7 @@ function PromoteForm({ skill, onClose, onPromoted }: {
         </label>
       ) : null}
 
-      {blocker ? <p className="mb-2 text-meta leading-relaxed text-status-yellow">{blocker}</p> : null}
+      {blocker ? <p className="mb-2 text-meta leading-relaxed text-status-yellow-fg">{blocker}</p> : null}
       {serverError ? (
         <p role="alert" className="mb-2 text-meta leading-relaxed text-destructive">
           {serverError}

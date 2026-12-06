@@ -148,7 +148,7 @@ export function PartyListPage() {
         <div className="mb-3.5 flex flex-wrap items-center gap-4">
           <h1 className="text-display font-[750] tracking-[-0.02em]">当事人</h1>
           {facets ? (
-            <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+            <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
               共 <b className="font-semibold text-secondary-foreground">{facets.total}</b> 人 · 我方{' '}
               <b className="font-semibold text-secondary-foreground">{facets.ours}</b> · 对方{' '}
               <b className="font-semibold text-secondary-foreground">{facets.theirs}</b> · 有子项目{' '}
@@ -169,7 +169,7 @@ export function PartyListPage() {
             fallback={error}
             onRetry={refetch}
             retryText="重试"
-            className="mx-auto mt-10 max-w-lg px-5 py-4 text-sm"
+            className="mx-auto mt-10 max-w-lg px-5 py-4 text-body"
           />
         ) : items.length === 0 ? (
           emptyIsNoData ? (
@@ -234,7 +234,7 @@ export function PartyListPage() {
         )}
 
         {!isLoading && !error && items.length > 0 ? (
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-small text-muted-foreground">
             <PartyPagination
               page={filter.page}
               totalPages={totalPages}
@@ -250,14 +250,14 @@ export function PartyListPage() {
 
       {/* 多选浮条：只在真有勾选时出现，不占常驻纵向空间 */}
       {selection.count > 0 ? (
-        <div className="fixed bottom-4 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-xl border border-border bg-card px-4 py-2 shadow-2xl">
+        <div className="fixed bottom-4 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-panel border border-border bg-card px-4 py-2 shadow-md">
           <span className="text-body font-medium tabular-nums">已选 {selection.count} 人</span>
           {/* 合并要选主档 + 改写全部关联（案件/合同/补充协议/企查/线索），后端交互留到 P2 */}
           <button
             type="button"
             disabled
             title="P2 上线"
-            className="cursor-not-allowed rounded-md border border-border px-3 py-1.5 text-small text-muted-foreground opacity-50"
+            className="cursor-not-allowed rounded-card border border-border px-3 py-1.5 text-small text-muted-foreground opacity-50"
           >
             合并
           </button>
@@ -266,7 +266,7 @@ export function PartyListPage() {
             onClick={() => {
               toast('导出功能未实现')
             }}
-            className="rounded-md border border-border px-3 py-1.5 text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary"
+            className="rounded-card border border-border px-3 py-1.5 text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary"
           >
             导出
           </button>

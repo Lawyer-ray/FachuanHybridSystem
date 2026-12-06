@@ -84,7 +84,7 @@ function Row({ item, onDeleted }: { item: ConvertRecordItem; onDeleted: () => vo
           )}
         </span>
         {item.status === 'failed' && item.error_message && (
-          <span className="mt-0.5 line-clamp-1 text-micro text-status-red" title={item.error_message}>
+          <span className="mt-0.5 line-clamp-1 text-micro text-status-red-fg" title={item.error_message}>
             {item.error_message}
           </span>
         )}
@@ -100,8 +100,8 @@ function Row({ item, onDeleted }: { item: ConvertRecordItem; onDeleted: () => vo
           type="button"
           className={cn(
             ROW_BTN,
-            'hover:border-status-red/50 hover:text-status-red',
-            armed && 'border-status-red/60 text-status-red',
+            'hover:border-status-red/50 hover:text-status-red-fg',
+            armed && 'border-status-red/60 text-status-red-fg',
           )}
           disabled={busy}
           title="删除该条记录（含产物文件）"

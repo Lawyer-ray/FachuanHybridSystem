@@ -92,7 +92,7 @@ export function EventContextMenu({ target, onClose, onToggleComplete, onDelete }
         role="menu"
         aria-label={`「${event.title}」快捷操作`}
         style={{ left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? 'visible' : 'hidden' }}
-        className="fixed z-[120] min-w-[160px] overflow-hidden rounded-card border border-border bg-card py-1 shadow-[0_10px_28px_rgba(0,0,0,.14)]"
+        className="fixed z-[120] min-w-[160px] overflow-hidden rounded-card border border-border bg-card py-1 shadow-md"
       >
         <button
           type="button"

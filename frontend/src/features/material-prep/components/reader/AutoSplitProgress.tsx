@@ -63,7 +63,7 @@ export function AutoSplitProgress({
       role="status"
       aria-live="polite"
       data-testid="auto-split-progress"
-      className="fixed bottom-4 left-1/2 z-[60] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 rounded-xl border border-border bg-card px-4 py-2.5 shadow-2xl max-[760px]:w-[calc(100vw-16px)] max-[760px]:px-3"
+      className="fixed bottom-4 left-1/2 z-[60] w-[min(460px,calc(100vw-32px))] -translate-x-1/2 rounded-panel border border-border bg-card px-4 py-2.5 shadow-md max-[760px]:w-[calc(100vw-16px)] max-[760px]:px-3"
     >
       <div className="flex items-center gap-2">
         <Loader2 className="h-3.5 w-3.5 flex-none animate-spin text-muted-foreground" aria-hidden />
@@ -112,7 +112,7 @@ export function AutoSplitProgress({
       </div>
 
       {stale && (
-        <p className="mt-1.5 flex items-start gap-1 text-meta leading-4 text-amber-700">
+        <p className="mt-1.5 flex items-start gap-1 text-meta leading-4 text-status-yellow-fg">
           <TriangleAlert className="mt-[2px] h-3 w-3 flex-none" aria-hidden />
           <span>
             已 {formatStale(snapshot.staleSeconds)}无响应，可能已中断

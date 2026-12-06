@@ -299,7 +299,7 @@ export default function UiActionProbe() {
         <div data-testid="probe-run">probe-run：{shownRun}</div>
         <div data-testid="probe-launch">probe-launch：{shownLaunch}</div>
         <div data-testid="probe-snapshot">probe-snapshot：{lastSnapshot}</div>
-        <div data-testid="probe-errors" className={caughtErrors === NO_ERRORS ? '' : 'text-red-600 dark:text-red-400'}>
+        <div data-testid="probe-errors" className={caughtErrors === NO_ERRORS ? '' : 'text-status-red-fg'}>
           probe-errors：{caughtErrors}
         </div>
       </section>

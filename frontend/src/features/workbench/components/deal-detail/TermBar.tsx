@@ -67,7 +67,7 @@ export function TermBar({
   const fillCls =
     tone === 'over' ? 'bg-status-red' : tone === 'warn' ? 'bg-status-yellow' : 'bg-foreground/70'
   const headCls =
-    tone === 'over' ? 'text-status-red' : tone === 'warn' ? 'text-status-yellow' : 'text-foreground'
+    tone === 'over' ? 'text-status-red-fg' : tone === 'warn' ? 'text-status-yellow-fg' : 'text-foreground'
   /** 轴上一共多少项事项（同一天的合并了刻度，但计数要按实际事项数） */
   const totalItems = t.ticks.reduce((sum, x) => sum + x.count, 0)
 

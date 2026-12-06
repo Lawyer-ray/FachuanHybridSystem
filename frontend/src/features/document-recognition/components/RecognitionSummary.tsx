@@ -55,7 +55,7 @@ export function RecognitionSummary({ task, recognition, previewUrl }: Props) {
           {methodLabel ? ` · ${methodLabel}` : ''}
         </span>
         {recognition.degraded && (
-          <span className="inline-flex items-center gap-1 rounded-ctl border border-status-yellow/50 bg-status-yellow-bg px-1.5 py-[2px] text-micro font-semibold text-status-yellow">
+          <span className="inline-flex items-center gap-1 rounded-ctl border border-status-yellow/50 bg-status-yellow-bg px-1.5 py-[2px] text-micro font-semibold text-status-yellow-fg">
             <TriangleAlert className="h-3 w-3" />
             降级识别·建议核对
           </span>

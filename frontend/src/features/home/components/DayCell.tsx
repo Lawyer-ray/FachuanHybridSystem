@@ -152,7 +152,7 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
 
       {/* 悬停摘要（紧凑档不弹：格子太窄，300px 浮层会盖住整块日历） */}
       {!compact && events.length > 0 && (
-        <div className="pointer-events-none absolute bottom-[calc(100%+4px)] left-1/2 z-40 hidden w-[300px] max-w-[330px] -translate-x-1/2 scale-95 rounded-panel bg-foreground p-[11px_14px] text-meta leading-[1.5] text-background opacity-0 shadow-[0_8px_24px_rgba(0,0,0,.16)] transition-[opacity,transform,visibility] group-hover:visible group-hover:scale-100 group-hover:opacity-100 block">
+        <div className="pointer-events-none absolute bottom-[calc(100%+4px)] left-1/2 z-40 hidden w-[300px] max-w-[330px] -translate-x-1/2 scale-95 rounded-panel bg-foreground p-[11px_14px] text-meta leading-[1.5] text-background opacity-0 shadow-md transition-[opacity,transform,visibility] group-hover:visible group-hover:scale-100 group-hover:opacity-100 block">
           <div className="mb-1.5 text-micro text-background/60">
             {/* parseKey 而非 new Date(key)：后者按 UTC 零点解析，西半球时区会退一天 */}
             {(isToday ? '今天 · ' : '') + formatCN(parseKey(key))}

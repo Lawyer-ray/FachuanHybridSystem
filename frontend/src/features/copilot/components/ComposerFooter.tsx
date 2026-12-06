@@ -30,7 +30,7 @@ export function ComposerFooter({
   const pct = hasUsage ? Math.round((contextUsage.used! / contextUsage.total!) * 100) : null
   const highUsage = hasUsage && contextUsage.used! / contextUsage.total! >= 0.8
   const canCompact = compactionEnabled && Boolean(sessionId) && !streaming
-  const usageTone = highUsage ? 'text-amber-600 dark:text-amber-400' : ''
+  const usageTone = highUsage ? 'text-status-yellow-fg' : ''
 
   /** 左侧状态句：只有「压缩中」「后台模式」才有话要说，其余状态为空 */
   const notice = compacting

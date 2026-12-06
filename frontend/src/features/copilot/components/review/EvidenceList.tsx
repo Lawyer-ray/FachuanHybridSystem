@@ -10,9 +10,9 @@
 import type { VerdictView } from '../../domain'
 
 const VERDICT_TONE: Record<'yes' | 'no' | 'unscored', string> = {
-  yes: 'text-emerald-600 dark:text-emerald-400',
+  yes: 'text-status-green-fg',
   no: 'text-destructive',
-  unscored: 'text-amber-600 dark:text-amber-500',
+  unscored: 'text-status-yellow-fg',
 }
 
 function verdictText(verdict: VerdictView): { text: string; tone: keyof typeof VERDICT_TONE } {

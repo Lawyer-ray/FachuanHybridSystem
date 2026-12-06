@@ -124,8 +124,8 @@ export function ClientUploadPage() {
     return (
       <main className="mx-auto flex min-h-dvh max-w-md flex-col items-center justify-center gap-4 px-6 text-center">
         <BrandMark size="lg" />
-        <p className="text-base font-medium">链接不存在或已关闭</p>
-        <p className="text-sm text-secondary-foreground">请向律师核对上传链接是否正确、是否仍在有效期内。</p>
+        <p className="text-lead font-medium">链接不存在或已关闭</p>
+        <p className="text-body text-secondary-foreground">请向律师核对上传链接是否正确、是否仍在有效期内。</p>
       </main>
     )
   }
@@ -158,21 +158,21 @@ export function ClientUploadPage() {
           </p>
         </header>
 
-        <div className="rounded-2xl border border-border bg-card p-5 shadow-[0_1px_3px_rgba(0,0,0,.04)] sm:p-6">
+        <div className="rounded-panel border border-border bg-card p-5 shadow-sm sm:p-6">
           <div className="mb-6">
-            <h1 className="text-lg font-semibold leading-snug">{info.title}</h1>
-            <p className="mt-1.5 text-sm text-secondary-foreground">
+            <h1 className="text-title font-semibold leading-snug">{info.title}</h1>
+            <p className="mt-1.5 text-body text-secondary-foreground">
               {info.lawyer_name ? `${info.lawyer_name}律师` : ''}
               {info.contract_name ? ` · ${info.contract_name}` : ''}
               {info.client_name ? ` · ${info.client_name}` : ''}
             </p>
             {info.note && (
-              <p className="mt-3 rounded-lg border border-border bg-secondary/60 px-3 py-2 text-sm leading-6">{info.note}</p>
+              <p className="mt-3 rounded-panel border border-border bg-secondary/60 px-3 py-2 text-body leading-6">{info.note}</p>
             )}
           </div>
 
         {closed ? (
-          <section className="rounded-xl border border-dashed border-zinc-300 px-4 py-12 text-center text-sm text-secondary-foreground">
+          <section className="rounded-panel border border-dashed border-zinc-300 px-4 py-12 text-center text-body text-secondary-foreground">
             {stateHint(info.state)}
           </section>
         ) : (
@@ -182,7 +182,7 @@ export function ClientUploadPage() {
             <section
               role="button"
               tabIndex={0}
-              className="cursor-pointer rounded-xl border-2 border-dashed border-zinc-300 px-4 py-10 text-center transition-colors hover:border-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+              className="cursor-pointer rounded-panel border-2 border-dashed border-zinc-300 px-4 py-10 text-center transition-colors hover:border-zinc-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               onClick={() => inputRef.current?.click()}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -197,8 +197,8 @@ export function ClientUploadPage() {
               }}
             >
               <UploadCloud className="mx-auto mb-3 h-8 w-8 text-muted-foreground" aria-hidden />
-              <p className="text-sm font-medium">点击选择文件，或把文件拖到这里</p>
-              <p className="mt-2 text-xs text-muted-foreground">
+              <p className="text-body font-medium">点击选择文件，或把文件拖到这里</p>
+              <p className="mt-2 text-small text-muted-foreground">
                 支持 PDF / Word / Excel / PPT / 图片 / 压缩包；单个文件 ≤ {MAX_SINGLE_FILE_MB}MB，压缩包 ≤ {MAX_ARCHIVE_MB}MB
               </p>
             </section>
@@ -225,9 +225,9 @@ export function ClientUploadPage() {
             {files.length > 0 && (
               <ul className="mt-4 space-y-2">
                 {files.map((f) => (
-                  <li key={`${f.name}:${f.size}`} className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
+                  <li key={`${f.name}:${f.size}`} className="flex items-center justify-between gap-3 rounded-panel border px-3 py-2 text-body">
                     <span className="min-w-0 truncate">{f.name}</span>
-                    <span className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+                    <span className="flex shrink-0 items-center gap-3 text-small text-muted-foreground">
                       {formatBytes(f.size)}
                       <button
                         type="button"
@@ -258,14 +258,14 @@ export function ClientUploadPage() {
                 <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
                   <div className="h-full rounded-full bg-primary transition-[width] duration-200" style={{ width: `${progress}%` }} />
                 </div>
-                <p className="mt-1.5 text-xs text-muted-foreground">正在上传 {progress}%（请勿关闭页面）</p>
+                <p className="mt-1.5 text-small text-muted-foreground">正在上传 {progress}%（请勿关闭页面）</p>
               </div>
             )}
 
-            {error && <p className="mt-3 text-sm text-destructive">{error}</p>}
+            {error && <p className="mt-3 text-body text-destructive">{error}</p>}
 
             {doneCount != null && (
-              <p className="mt-3 flex items-center gap-1.5 text-sm text-status-green">
+              <p className="mt-3 flex items-center gap-1.5 text-body text-status-green-fg">
                 <CheckCircle2 className="h-4 w-4" />
                 {folderMode ? '已提交，律师收到后会与您联系；定稿后回复文件会出现在这里' : `已提交 ${doneCount} 份材料，律师收到后会与您联系`}
               </p>
@@ -279,7 +279,7 @@ export function ClientUploadPage() {
             </Button>
 
             {folderMode && (
-              <p className="mt-3 text-xs leading-6 text-muted-foreground">
+              <p className="mt-3 text-small leading-6 text-muted-foreground">
                 本链接用于上传材料；律师定稿后，回复文件会出现在本页，可直接下载。
                 <Link to={ROUTES.login} className="ml-1 underline underline-offset-2 hover:text-foreground">
                   已有项目账号？登录后可在项目中与律师协作
@@ -294,12 +294,12 @@ export function ClientUploadPage() {
           <>
             {myUploads.length > 0 && (
               <section className="mt-10">
-                <h2 className="mb-3 text-sm font-medium text-secondary-foreground">我提交的材料（{myUploads.length}）</h2>
+                <h2 className="mb-3 text-body font-medium text-secondary-foreground">我提交的材料（{myUploads.length}）</h2>
                 <ul className="space-y-1.5">
                   {myUploads.map((item, i) => (
                     <li
                       key={`uploaded:${item.filename}:${item.size}:${i}`}
-                      className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm"
+                      className="flex items-center justify-between gap-3 rounded-panel bg-secondary/60 px-3 py-2 text-body"
                     >
                       <span className="min-w-0">
                         <span className="block truncate">{item.filename}</span>
@@ -307,7 +307,7 @@ export function ClientUploadPage() {
                           <span className="block truncate text-meta text-muted-foreground">存到「{item.subpath}」</span>
                         )}
                       </span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(item.size)}</span>
+                      <span className="shrink-0 text-small text-muted-foreground">{formatBytes(item.size)}</span>
                     </li>
                   ))}
                 </ul>
@@ -316,17 +316,17 @@ export function ClientUploadPage() {
 
             {lawyerReplies.length > 0 ? (
               <section className="mt-10">
-                <h2 className="mb-3 text-sm font-medium text-secondary-foreground">
+                <h2 className="mb-3 text-body font-medium text-secondary-foreground">
                   律师回复的文件（{lawyerReplies.length}）
                 </h2>
                 <ul className="space-y-1.5">
                   {lawyerReplies.map((item, i) => (
                     <li
                       key={`reply:${item.filename}:${item.size}:${i}`}
-                      className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm"
+                      className="flex items-center justify-between gap-3 rounded-panel bg-secondary/60 px-3 py-2 text-body"
                     >
                       <span className="min-w-0 truncate">{item.filename}</span>
-                      <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                      <span className="flex shrink-0 items-center gap-2 text-small text-muted-foreground">
                         {formatBytes(item.size)}
                         <button
                           type="button"
@@ -343,27 +343,27 @@ export function ClientUploadPage() {
                 </ul>
               </section>
             ) : (
-              <p className="mt-8 text-center text-xs text-muted-foreground">律师定稿后，回复文件会出现在这里，可直接下载。</p>
+              <p className="mt-8 text-center text-small text-muted-foreground">律师定稿后，回复文件会出现在这里，可直接下载。</p>
             )}
           </>
         ) : uploaded.length > 0 ? (
           <section className="mt-10">
-            <h2 className="mb-3 text-sm font-medium text-secondary-foreground">已提交的材料（{uploaded.length}）</h2>
+            <h2 className="mb-3 text-body font-medium text-secondary-foreground">已提交的材料（{uploaded.length}）</h2>
             <ul className="space-y-1.5">
               {uploaded.map((item, i) => (
                 <li
                   key={`${item.filename}:${item.size}:${i}`}
-                  className="flex items-center justify-between gap-3 rounded-lg bg-secondary/60 px-3 py-2 text-sm"
+                  className="flex items-center justify-between gap-3 rounded-panel bg-secondary/60 px-3 py-2 text-body"
                 >
                   <span className="min-w-0 truncate">{item.filename}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(item.size)}</span>
+                  <span className="shrink-0 text-small text-muted-foreground">{formatBytes(item.size)}</span>
                 </li>
               ))}
             </ul>
           </section>
         ) : null}
-        {downloadError && <p className="mt-3 text-sm text-destructive">{downloadError}</p>}
-        <footer className="mt-10 text-center text-xs text-muted-foreground">
+        {downloadError && <p className="mt-3 text-body text-destructive">{downloadError}</p>}
+        <footer className="mt-10 text-center text-small text-muted-foreground">
           本链接由律师一对一发送，请勿转发他人 · 剩余容量 {formatBytes(info.remaining_bytes)}
         </footer>
         </div>

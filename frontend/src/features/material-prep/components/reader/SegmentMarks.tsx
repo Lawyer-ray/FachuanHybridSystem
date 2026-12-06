@@ -75,12 +75,12 @@ export function SegmentMarks({
           ocrFailed > degenerate > columnAnomaly > doc > graphic。
           理由：正文根本不可信（整页没字）> 正文不可信（云端退化、换本地 OCR）>
           数字可能挂错表头 > 字段没读出 > 内容不完整。
-          取字失败用琥珀色（要动作）；退化 / 列数突变是灰的（与右栏页提示同一色的
+          取字失败 / 建议复核用 status-yellow（要动作）；退化 / 列数突变是灰的（与右栏页提示同一色的
           事实陈述），只有 tooltip 里那句「建议核对」「请核对」是行动指引。 */}
       {ocrFailedPages.length > 0 ? (
         <span
           data-ocr-failed-mark
-          className="flex-none text-amber-600"
+          className="flex-none text-status-yellow-fg"
           title={`含 ${ocrFailedPages.length} 页未取到任何文字（P${ocrFailedPages.join('、P')}），正文里没有这几页 · 请核对原图补录`}
         >
           <AlertTriangle className="h-3 w-3" aria-hidden />
@@ -117,7 +117,7 @@ export function SegmentMarks({
       {reviewHint && (
         <span
           data-review-mark
-          className="flex-none text-amber-600"
+          className="flex-none text-status-yellow-fg"
           // tooltip 走 reviewHintOf：与段头徽标、右栏提示条同一句话（含「核对什么」）
           title={reviewHint.reason ? `${reviewHint.label}：${reviewHint.reason}` : reviewHint.label}
         >

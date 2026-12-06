@@ -123,7 +123,7 @@ export function ShareLinkPanel({ open, onOpenChange }: { open: boolean; onOpenCh
           </DialogHeader>
 
           {/* 说明「为什么旧链接没有复制按钮」：不写清楚，用户会以为功能坏了 */}
-          <p className="flex items-start gap-1.5 rounded-lg bg-secondary/70 px-3 py-2 text-meta leading-5 text-muted-foreground">
+          <p className="flex items-start gap-1.5 rounded-panel bg-secondary/70 px-3 py-2 text-meta leading-5 text-muted-foreground">
             <Info className="mt-[2px] h-3.5 w-3.5 flex-none" />
             <span>
               出于安全考虑，链接明文只在生成/换发时显示一次，服务器不保存明文，因此<b>旧链接无法再次复制</b>。
@@ -133,9 +133,9 @@ export function ShareLinkPanel({ open, onOpenChange }: { open: boolean; onOpenCh
 
           <div className="max-h-[52vh] space-y-2 overflow-auto py-1">
             {loading ? (
-              <LoadingBlock className="py-10 text-sm text-secondary-foreground" />
+              <LoadingBlock className="py-10 text-body text-secondary-foreground" />
             ) : rows.length === 0 ? (
-              <EmptyBlock className="py-10 text-sm text-secondary-foreground">还没有生成过链接</EmptyBlock>
+              <EmptyBlock className="py-10 text-body text-secondary-foreground">还没有生成过链接</EmptyBlock>
             ) : (
               rows.map((row) => (
                 <ShareLinkRow

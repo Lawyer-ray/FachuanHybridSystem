@@ -101,7 +101,7 @@ export function ContractPicker({
                       {c.expires_note ? ` · ${c.expires_note}` : ''}
                     </span>
                   </span>
-                  {selected === c.id && <span className="flex-none text-micro text-status-green">已选</span>}
+                  {selected === c.id && <span className="flex-none text-micro text-status-green-fg">已选</span>}
                 </button>
               </li>
             ))}

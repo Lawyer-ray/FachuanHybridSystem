@@ -121,7 +121,7 @@ export function PdfPageView({
     <div className="relative w-full bg-white">
       {state === 'loading' && <SkeletonLines />}
       {state === 'error' && (
-        <div className="grid h-48 place-items-center text-xs text-muted-foreground">该页加载失败</div>
+        <div className="grid h-48 place-items-center text-small text-muted-foreground">该页加载失败</div>
       )}
       {/* 无 max-w 上限：页宽治理在 layout.ts 的 fitPageWidth（缩放可超 900 允许横向滚动），
           这里再 clamp 会让 >100% 的缩放失效 */}

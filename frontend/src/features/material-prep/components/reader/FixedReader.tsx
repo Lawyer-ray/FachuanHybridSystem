@@ -23,7 +23,7 @@ export function FixedReader({
     <div
       ref={rootRef}
       className={cn(
-        'mp-reader @container fixed bottom-0 left-0 top-0 z-[80] flex flex-col bg-[#f1f1f3] transition-[right] duration-200 right-[var(--copilot-docked-w,0px)]',
+        'mp-reader @container fixed bottom-0 left-0 top-0 z-[80] flex flex-col bg-secondary transition-[right] duration-200 right-[var(--copilot-docked-w,0px)]',
         closing && 'closing',
       )}
       // 鼠标点按钮不夺焦：否则焦点停在按钮上，随后按空格/回车会重新触发该按钮，导致界面跳动（“闪烁”）

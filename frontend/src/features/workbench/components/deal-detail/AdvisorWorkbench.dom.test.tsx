@@ -90,7 +90,7 @@ describe('AdvisorWorkbench：服务期口径', () => {
     const { container } = setup({ deal: deal({ from: '2026-01-01', to: '2026-12-31' }) })
 
     expect(stat('合同剩余').textContent).toBe('41 天')
-    expect(stat('合同剩余').className).toContain('text-status-yellow')
+    expect(stat('合同剩余').className).toContain('text-status-yellow-fg')
     expect(stat('服务期已用').textContent).toBe('323/364 天')
     // 页顶周期轴已在画：卡里那条横条必须消失，但文字读数留着
     expect(screen.queryByRole('img')).toBeNull()
@@ -133,7 +133,7 @@ describe('AdvisorWorkbench：服务期口径', () => {
     setup({ deal: deal({ from: '2025-01-01', to: '2025-12-31' }) })
 
     expect(stat('合同剩余').textContent).toBe('已届满')
-    expect(stat('合同剩余').className).toContain('text-status-red')
+    expect(stat('合同剩余').className).toContain('text-status-red-fg')
   })
 })
 
@@ -146,9 +146,9 @@ describe('AdvisorWorkbench：事项量与交付率', () => {
 
     expect(stat('累计事项').textContent).toBe('4 项')
     expect(stat('交付率').textContent).toBe('50%')
-    expect(stat('交付率').className).toContain('text-status-yellow')
+    expect(stat('交付率').className).toContain('text-status-yellow-fg')
     expect(stat('待交付').textContent).toBe('2 项')
-    expect(stat('待交付').className).toContain('text-status-yellow')
+    expect(stat('待交付').className).toContain('text-status-yellow-fg')
     // 50% < 60%：服务没跑起来，建议先复盘而不是涨价
     expect(screen.getByText('暂缓续签')).toBeTruthy()
   })
@@ -160,9 +160,9 @@ describe('AdvisorWorkbench：事项量与交付率', () => {
     })
 
     expect(stat('交付率').textContent).toBe('100%')
-    expect(stat('交付率').className).toContain('text-status-green')
+    expect(stat('交付率').className).toContain('text-status-green-fg')
     expect(stat('待交付').textContent).toBe('0 项')
-    expect(stat('待交付').className).not.toContain('text-status-yellow')
+    expect(stat('待交付').className).not.toContain('text-status-yellow-fg')
     expect(stat('待交付').className).toContain('text-foreground')
   })
 

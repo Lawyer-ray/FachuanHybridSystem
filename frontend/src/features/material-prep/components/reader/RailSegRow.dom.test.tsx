@@ -242,9 +242,9 @@ describe('RailSegRow：拖拽', () => {
 })
 
 describe('RailSegRow：视觉态', () => {
-  it('未分类时用琥珀色提示', () => {
+  it('未分类时用黄字提示', () => {
     const { row, unmount } = renderRow({ classified: false, seg: seg({ t: '' }) })
-    expect(row.className).toContain('text-amber')
+    expect(row.className).toContain('text-status-yellow-fg')
     unmount()
   })
 
@@ -289,7 +289,7 @@ describe('RailSegRow：视觉态', () => {
     expect(mark.getAttribute('title')).toContain('含 2 页疑似图纸')
     // 不上彩色：与「删掉彩色圆点」的决定保持一致，只用灰色
     expect(mark.className).toContain('text-zinc-400')
-    expect(mark.className).not.toContain('amber')
+    expect(mark.className).not.toContain('status-yellow')
     unmount()
   })
 
@@ -314,7 +314,7 @@ describe('RailSegRow：视觉态', () => {
     expect(mark.getAttribute('title')).toBe('含身份证页，姓名 / 身份证号未读出，请核对原图')
     // 不上彩色：与「删掉彩色圆点」的决定保持一致，只用灰色
     expect(mark.className).toContain('text-zinc-400')
-    expect(mark.className).not.toContain('amber')
+    expect(mark.className).not.toContain('status-yellow')
     unmount()
   })
 
@@ -512,7 +512,7 @@ describe('RailSegRow：质量标记的优先级阶梯', () => {
     const first = renderRow({ degeneratePages: [12, 34] })
     const degenerate = first.container.querySelector('[data-degenerate-mark]') as HTMLElement
     expect(degenerate.className).toContain('text-zinc-400')
-    expect(degenerate.className).not.toContain('amber')
+    expect(degenerate.className).not.toContain('status-yellow')
     expect(degenerate.getAttribute('title')).toBe(
       '含 2 页云端取字判为退化（P12、P34），已改用本地识别兜底 · 建议核对原页',
     )
@@ -521,7 +521,7 @@ describe('RailSegRow：质量标记的优先级阶梯', () => {
     const second = renderRow({ columnAnomalyPages: [7] })
     const column = second.container.querySelector('[data-column-anomaly-mark]') as HTMLElement
     expect(column.className).toContain('text-zinc-400')
-    expect(column.className).not.toContain('amber')
+    expect(column.className).not.toContain('status-yellow')
     expect(column.getAttribute('title')).toBe(
       '含 1 页表格列数与上一页不同（P7），数字可能挂错表头 · 请核对数字表头',
     )

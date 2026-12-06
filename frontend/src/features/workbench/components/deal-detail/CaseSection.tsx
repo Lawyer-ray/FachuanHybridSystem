@@ -331,7 +331,7 @@ export function CaseSection({
           <EvidenceCasePanel caseId={c.id} />
         </div>
       ) : bindingQ.isPending ? (
-        <div className="pr-5 pt-2 pb-4 text-xs text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
+        <div className="pr-5 pt-2 pb-4 text-small text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
       ) : view === 'folder' ? (
         <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
           <CaseFolderPane
@@ -357,7 +357,7 @@ export function NextStageRow({ stage, onCreate }: { stage: string; onCreate: () 
   return (
     <Card className="flex flex-wrap items-center gap-3 px-5 py-3.5 max-[680px]:px-3.5">
       <span className="size-[11px] flex-none rounded-full border-[1.5px] border-dashed border-border" />
-      <span className="text-sm font-[620] text-muted-foreground">{stage}</span>
+      <span className="text-body font-[620] text-muted-foreground">{stage}</span>
       <span className="text-small text-muted-foreground/70">未启动 · 合同已勾选的下一程序</span>
       <span className="ml-auto max-[680px]:ml-0">
         <ActionButton onClick={onCreate} title={'在当前委托下新建一个' + stage + '案件'}>

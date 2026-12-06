@@ -49,7 +49,7 @@ describe('StatusBadge', () => {
     )
     const el = screen.getByText('失败')
     expect(el.className).toContain('text-micro')
-    expect(el.className).toContain('text-status-red')
+    expect(el.className).toContain('text-status-red-fg')
     expect(el.className).toContain('ml-1')
   })
 

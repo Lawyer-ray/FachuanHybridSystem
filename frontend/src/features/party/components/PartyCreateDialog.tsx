@@ -213,7 +213,7 @@ export function PartyCreateDialog({
             }}
           />
         ) : (
-          <div className="flex items-center gap-2 rounded-lg border border-border-light bg-secondary/20 px-3 py-2">
+          <div className="flex items-center gap-2 rounded-panel border border-border-light bg-secondary/20 px-3 py-2">
             <span className="min-w-0 flex-1 text-meta leading-[1.6] text-muted-foreground">
               {form.name.trim()
                 ? '也可以用企查查 / 天眼查把信用代码、法定代表人、地址一次带回来。'
@@ -235,7 +235,7 @@ export function PartyCreateDialog({
         )}
 
         {duplicates.length > 0 && (
-          <div className="rounded-lg border border-status-yellow/40 bg-status-yellow-bg px-3 py-2">
+          <div className="rounded-panel border border-status-yellow/40 bg-status-yellow-bg px-3 py-2">
             <p className="text-small font-semibold text-foreground">库中已有疑似同一人</p>
             <ul className="mt-1.5 flex flex-col gap-1">
               {duplicates.map((p) => (

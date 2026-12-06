@@ -17,9 +17,9 @@ export function TonePill({
 }) {
   const map = {
     neutral: 'border-border bg-secondary text-secondary-foreground',
-    green: 'border-status-green/40 bg-status-green-bg text-status-green',
-    red: 'border-status-red/40 bg-status-red-bg text-status-red',
-    yellow: 'border-status-yellow/70 bg-status-yellow-bg text-status-yellow',
+    green: 'border-status-green/40 bg-status-green-bg text-status-green-fg',
+    red: 'border-status-red/40 bg-status-red-bg text-status-red-fg',
+    yellow: 'border-status-yellow/70 bg-status-yellow-bg text-status-yellow-fg',
     blue: 'border-status-blue/40 bg-status-blue-bg text-status-blue',
   } as const
   return (

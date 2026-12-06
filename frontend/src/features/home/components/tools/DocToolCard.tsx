@@ -76,7 +76,7 @@ function ModeSwitch({
             className={cn(
               'min-w-0 truncate rounded-tag px-[6px] py-[2px] text-micro leading-[1.45] font-semibold whitespace-nowrap transition-colors',
               active
-                ? 'bg-card text-foreground shadow-[0_1px_2px_rgba(24,24,27,.14)]'
+                ? 'bg-card text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
               locked && 'cursor-not-allowed opacity-45 hover:text-muted-foreground',
             )}

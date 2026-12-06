@@ -50,12 +50,12 @@ export function FolderNodeList({
   }
   const d = q.data
   if (!d) {
-    return <div className="py-2 text-xs text-muted-foreground/70">文件夹是空的</div>
+    return <div className="py-2 text-small text-muted-foreground/70">文件夹是空的</div>
   }
   // 「不可浏览」（硬盘路径没了 / 无权限 / 未挂载）与「空文件夹」是两件事：
   // 后端已经把原因放在 message 里，吞掉它只会让律师以为文件被清空了
   if (!d.browsable) {
-    return <div className="py-2 text-xs text-status-yellow">{d.message || '这个文件夹现在打不开'}</div>
+    return <div className="py-2 text-small text-status-yellow-fg">{d.message || '这个文件夹现在打不开'}</div>
   }
   if (d.folders.length === 0) {
     if (subpath === '') {
@@ -63,7 +63,7 @@ export function FolderNodeList({
       // 有文件时必须继续往下渲染（此处曾直接 return，导致只有文件的根目录
       // 一个文件都不显示）
       if (d.files.length === 0 && ctx.creatingIn !== subpath) {
-        return <div className="py-2 text-xs text-muted-foreground/70">文件夹是空的</div>
+        return <div className="py-2 text-small text-muted-foreground/70">文件夹是空的</div>
       }
     } else if (d.files.length === 0 && ctx.creatingIn !== subpath) {
       return <div className="py-1.5 pl-2 text-meta text-muted-foreground/60">（空）</div>

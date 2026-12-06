@@ -115,7 +115,7 @@ export function ActionRow({
         {meta && <p className="mt-[3px] text-meta leading-[1.55] text-muted-foreground">{meta}</p>}
         {extras && <div className="mt-2">{extras}</div>}
         {warn && (
-          <p className="mt-[3px] flex items-start gap-1 text-meta leading-[1.55] text-status-yellow">
+          <p className="mt-[3px] flex items-start gap-1 text-meta leading-[1.55] text-status-yellow-fg">
             <AlertTriangle className="mt-[2.5px] size-[11px] flex-none" aria-hidden />
             <span className="min-w-0">{warn}</span>
           </p>

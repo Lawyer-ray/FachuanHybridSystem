@@ -249,7 +249,7 @@ export function SelectionBarLayer() {
         onClick={() => void copy(anchor.text)}
         title="复制所选文字（原样，不截断）"
       >
-        {copied ? <Check className="h-3 w-3 text-emerald-600" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
+        {copied ? <Check className="h-3 w-3 text-status-green-fg" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
         {copied ? '已复制' : '复制'}
       </button>
       <button

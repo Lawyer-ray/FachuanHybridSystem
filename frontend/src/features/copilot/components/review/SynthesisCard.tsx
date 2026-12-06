@@ -33,7 +33,7 @@ export function SynthesisCard({ synthesis }: { synthesis: SynthesisView }) {
     <section
       data-testid="synthesis-card"
       aria-label="综合结论"
-      className="min-w-0 rounded-card border border-border bg-secondary/30 p-2 text-xs"
+      className="min-w-0 rounded-card border border-border bg-secondary/30 p-2 text-small"
     >
       <header className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <span className="flex-none font-medium">综合结论</span>
@@ -61,7 +61,7 @@ export function SynthesisCard({ synthesis }: { synthesis: SynthesisView }) {
         )}
 
         {synthesis.dropped.length > 0 && (
-          <p className="text-meta text-amber-600 dark:text-amber-500" data-testid="synthesis-dropped">
+          <p className="text-meta text-status-yellow-fg" data-testid="synthesis-dropped">
             未参与合成：
             {synthesis.dropped.map((dropped) => `${dropped.label}（${dropped.reason}）`).join('、')}
           </p>

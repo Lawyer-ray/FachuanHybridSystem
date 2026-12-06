@@ -27,7 +27,7 @@ function Chip({ label, count, on, onClick }: { label: string; count: number; on:
       onClick={onClick}
       aria-pressed={on}
       className={
-        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-xs transition-colors ' +
+        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-small transition-colors ' +
         (on
           ? 'border-foreground bg-foreground font-[550] text-background'
           : 'border-border bg-card text-secondary-foreground hover:border-input hover:bg-secondary')
@@ -45,7 +45,7 @@ function Chip({ label, count, on, onClick }: { label: string; count: number; on:
 /** 激活筛选 = 可单独移除的黑底 chip（默认态零 chip；搜索不出 chip——输入框本身即状态） */
 function ActiveChip({ text, onRemove }: { text: string; onRemove: () => void }) {
   return (
-    <span className="inline-flex items-center gap-[7px] rounded-full bg-foreground px-3 py-1 text-xs font-[550] text-background">
+    <span className="inline-flex items-center gap-[7px] rounded-full bg-foreground px-3 py-1 text-small font-[550] text-background">
       {text}
       <button
         type="button"
@@ -116,7 +116,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
           onChange={(e) => set({ q: e.target.value })}
           type="text"
           placeholder="搜索项目（名称）"
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-small text-foreground outline-none placeholder:text-muted-foreground"
         />
         <kbd className="rounded-tag border border-border bg-secondary px-1 text-micro text-muted-foreground">/</kbd>
       </label>
@@ -125,7 +125,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
         <button
           type="button"
           className={
-            'inline-flex h-[33px] items-center gap-[7px] rounded-panel border px-3.5 text-xs font-[550] transition-colors ' +
+            'inline-flex h-[33px] items-center gap-[7px] rounded-panel border px-3.5 text-small font-[550] transition-colors ' +
             (panelOpen
               ? 'border-foreground bg-card text-foreground'
               : 'border-border bg-card/65 text-secondary-foreground hover:border-input hover:bg-card')
@@ -142,7 +142,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
         </button>
 
         {panelOpen && (
-          <div className="absolute top-[41px] right-0 z-60 max-h-[calc(100vh-120px)] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-panel border border-border bg-card p-3.5 shadow-lg">
+          <div className="absolute top-[41px] right-0 z-60 max-h-[calc(100vh-120px)] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-panel border border-border bg-card p-3.5 shadow-md">
             <div className="mb-2 text-meta font-[650] tracking-[0.09em] text-muted-foreground uppercase">状态</div>
             <div className="flex flex-wrap gap-1.5">
               {STATUS_OPTIONS.map((s) => (
@@ -172,7 +172,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
             <div className="mt-3.5 border-t border-border-light pt-2.5 text-right">
               <button
                 type="button"
-                className="rounded-card px-2 py-1 text-xs text-muted-foreground underline underline-offset-3 hover:text-foreground"
+                className="rounded-card px-2 py-1 text-small text-muted-foreground underline underline-offset-3 hover:text-foreground"
                 onClick={() => onChange(DEFAULT_FILTER)}
               >
                 清除全部筛选

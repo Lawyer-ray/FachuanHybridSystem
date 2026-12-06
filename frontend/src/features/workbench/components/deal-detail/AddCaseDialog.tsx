@@ -182,7 +182,7 @@ export function AddCaseDialog({
                 placeholder="例：161762"
                 onChange={(e) => setAmount(e.target.value)}
               />
-              {amountBad && <span className="text-meta text-status-red">金额应为非负数字</span>}
+              {amountBad && <span className="text-meta text-status-red-fg">金额应为非负数字</span>}
             </label>
           </div>
 
@@ -220,9 +220,9 @@ export function AddCaseDialog({
             <span className="text-meta text-muted-foreground/80">（建档编号由后端生成）</span>
           </label>
 
-          {error && <p className="text-small text-status-red">{error}</p>}
+          {error && <p className="text-small text-status-red-fg">{error}</p>}
           {stageCode === '' && (
-            <p className="text-small text-status-red">
+            <p className="text-small text-status-red-fg">
               这个阶段在前端枚举里没有对应代码，暂时无法建案（请把「{stage}」补进 contract-enums）。
             </p>
           )}

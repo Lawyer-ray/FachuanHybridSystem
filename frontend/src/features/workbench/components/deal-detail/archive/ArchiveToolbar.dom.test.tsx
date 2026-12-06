@@ -172,7 +172,7 @@ describe('「⋯」更多动作：偶尔补一次的动作收在菜单里', () =
     expect(screen.queryByRole('button', { name: /清空全部材料/ })).toBeNull()
     await openMenu()
     const item = screen.getByRole('menuitem', { name: /清空全部材料…/ })
-    expect(item.className).toContain('text-status-red')
+    expect(item.className).toContain('text-status-red-fg')
   })
 
   it('菜单项的忙碌态：a4 时「A4 缩放」禁用（它本来没有图标位，忙碌时换成转圈）', async () => {

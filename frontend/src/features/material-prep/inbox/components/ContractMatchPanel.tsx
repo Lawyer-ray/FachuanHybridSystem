@@ -115,7 +115,7 @@ export function ContractMatchPanel({ messageId }: { messageId: number }) {
                   ))}
                 </ul>
               )}
-              {c.caveat && <p className="mt-1 text-meta text-amber-600">{c.caveat}</p>}
+              {c.caveat && <p className="mt-1 text-meta text-status-yellow-fg">{c.caveat}</p>}
             </button>
           </li>
         ))}

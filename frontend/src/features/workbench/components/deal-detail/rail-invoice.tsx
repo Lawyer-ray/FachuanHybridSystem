@@ -75,7 +75,7 @@ export function InvoiceGroupHead({
   if (unlinked) {
     return (
       <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-micro">
-        <span className="font-[620] text-status-yellow">未关联收款</span>
+        <span className="font-[620] text-status-yellow-fg">未关联收款</span>
         <span className="tabular-nums text-muted-foreground/60">· {count} 张待处理</span>
       </div>
     )
@@ -156,7 +156,7 @@ export function InvoiceRow({
           type="button"
           title="解除关联（发票退回未关联，重新挂到正确的收款）"
           aria-label="解除关联"
-          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-50"
+          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-50"
           disabled={busy || locked}
           onClick={onUnlink}
         >
@@ -166,7 +166,7 @@ export function InvoiceRow({
       <CopyInvoiceFileButton invoiceId={inv.id} filename={inv.display_filename} />
       {confirming ? (
         <span className="flex flex-none items-center gap-1">
-          <span className="text-micro text-status-red" title="记录与磁盘上的文件都会被删除，不能撤销">
+          <span className="text-micro text-status-red-fg" title="记录与磁盘上的文件都会被删除，不能撤销">
             删除？
           </span>
           <button
@@ -191,7 +191,7 @@ export function InvoiceRow({
           type="button"
           title="删除这张发票（记录与文件都会被删除）"
           aria-label="删除这张发票"
-          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-50"
+          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-50"
           disabled={busy || locked}
           onClick={() => setConfirming(true)}
         >

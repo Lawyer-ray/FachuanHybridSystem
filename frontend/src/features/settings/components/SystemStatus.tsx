@@ -60,7 +60,7 @@ function StatusCard({
   children?: React.ReactNode
 }) {
   return (
-    <div className="rounded-xl border bg-card p-[18px]">
+    <div className="rounded-panel border bg-card p-[18px]">
       <div className="flex items-center gap-2">
         <span className={`size-2 flex-none rounded-full ${STATE_DOT[state]}`} />
         <span className="text-body font-semibold">{title}</span>
@@ -104,7 +104,7 @@ function BackendCard() {
   if (q.isError) {
     return (
       <StatusCard title="后端服务" state="error" stateText="无法连接">
-        <p className="text-status-red">{errMessage(q.error, '请求失败')}</p>
+        <p className="text-status-red-fg">{errMessage(q.error, '请求失败')}</p>
       </StatusCard>
     )
   }
@@ -123,7 +123,7 @@ function QueueCard() {
   return (
     <StatusCard title="Django-Q 任务队列" state={s.state} stateText={s.text}>
       {q.isError ? (
-        <p className="text-status-red">{errMessage(q.error, '读取失败')}</p>
+        <p className="text-status-red-fg">{errMessage(q.error, '读取失败')}</p>
       ) : q.data ? (
         <>
           <Row label="在线集群" value={q.data.clusters === null ? '无法探测' : `${q.data.clusters} 个`} />
@@ -134,7 +134,7 @@ function QueueCard() {
             <p className="pt-1 text-meta text-muted-foreground/80">redis 探测失败：{q.data.broker_error}</p>
           ) : null}
           {q.data.clusters !== null && q.data.clusters > 1 ? (
-            <p className="pt-1 text-meta text-status-yellow">
+            <p className="pt-1 text-meta text-status-yellow-fg">
               多棵进程树在抢同一队列，定时任务可能被静默丢弃，请尽快清剿僵尸进程。
             </p>
           ) : null}
@@ -175,7 +175,7 @@ function LlmCard() {
   return (
     <StatusCard title="LLM 网关" state={state} stateText={stateText}>
       {modelsQuery.isError ? (
-        <p className="text-status-red">{errMessage(modelsQuery.error, '读取失败')}</p>
+        <p className="text-status-red-fg">{errMessage(modelsQuery.error, '读取失败')}</p>
       ) : (
         <>
           {usage ? (
@@ -192,7 +192,7 @@ function LlmCard() {
               value={selected}
               onChange={(e) => setModelId(e.target.value)}
               disabled={models.length === 0}
-              className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-small outline-none disabled:opacity-50"
+              className="h-8 min-w-0 flex-1 rounded-card border border-border bg-background px-2 text-small outline-none disabled:opacity-50"
               aria-label="选择测试模型"
             >
               {models.length === 0 ? <option value="">（无可用模型）</option> : null}

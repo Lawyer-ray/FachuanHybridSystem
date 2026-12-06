@@ -48,7 +48,7 @@ export function SkillTabs({
             {pending > 0 ? (
               <span
                 aria-hidden="true"
-                className="ml-1 rounded-full bg-status-yellow-bg px-1 text-micro leading-[1.5] font-semibold text-status-yellow"
+                className="ml-1 rounded-full bg-status-yellow-bg px-1 text-micro leading-[1.5] font-semibold text-status-yellow-fg"
               >
                 {pending}
               </span>

@@ -81,7 +81,7 @@ export function ArchiveMaterialRow({
       </button>
       {a4 && (
         <span
-          className="flex-none rounded-tag border border-status-yellow/30 bg-status-yellow-bg px-1 text-micro leading-[1.6] whitespace-nowrap text-status-yellow"
+          className="flex-none rounded-tag border border-status-yellow/30 bg-status-yellow-bg px-1 text-micro leading-[1.6] whitespace-nowrap text-status-yellow-fg"
           title={
             a4.kind === 'docx'
               ? `这份 Word 的页面设置不是 A4（${a4.sizes.join('、')}）；生成卷宗时会自动缩成 A4`
@@ -112,7 +112,7 @@ export function ArchiveMaterialRow({
           type="button"
           aria-label={`删除 ${material.original_filename}`}
           title={`删除 ${material.original_filename}`}
-          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground/50 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-40"
+          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground/50 transition-colors hover:bg-secondary hover:text-status-red-fg disabled:opacity-40"
           disabled={deleting}
           onClick={onRequestDelete}
         >

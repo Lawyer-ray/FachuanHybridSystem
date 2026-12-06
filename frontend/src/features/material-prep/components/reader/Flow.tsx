@@ -276,7 +276,7 @@ export function Flow({
                           title="在此页前切开"
                           aria-label="在此页前切开"
                           onClick={() => onOp.splitSeg(si, ri - 1)}
-                          className="absolute -left-2.5 top-6 z-10 grid h-5 w-5 place-items-center rounded-full border border-dashed border-zinc-300 bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-amber-400 hover:text-amber-700 group-hover:opacity-100"
+                          className="absolute -left-2.5 top-6 z-10 grid h-5 w-5 place-items-center rounded-full border border-dashed border-zinc-300 bg-card text-muted-foreground opacity-0 shadow-sm transition-opacity hover:border-status-yellow hover:text-status-yellow-fg group-hover:opacity-100"
                         >
                           <Scissors className="h-3 w-3" />
                         </button>
@@ -305,7 +305,7 @@ export function Flow({
                           aria-label="在此切开"
                           onClick={() => onOp.splitSeg(si, ri)}
                           // 桌面：悬停 / 键盘聚焦才显形；触屏没有 hover，常显但压成一根带剪刀的细条
-                          className="flex h-[30px] w-full items-center justify-center gap-2 rounded-ctl border border-dashed border-zinc-300 text-small text-muted-foreground opacity-0 transition-[opacity,border-color,background-color,color] hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700 focus-visible:opacity-100 group-hover:opacity-100 max-[760px]:h-[22px] max-[760px]:opacity-100 [@media(hover:none)]:opacity-100"
+                          className="flex h-[30px] w-full items-center justify-center gap-2 rounded-ctl border border-dashed border-zinc-300 text-small text-muted-foreground opacity-0 transition-[opacity,border-color,background-color,color] hover:border-status-yellow hover:bg-status-yellow-bg hover:text-status-yellow-fg focus-visible:opacity-100 group-hover:opacity-100 max-[760px]:h-[22px] max-[760px]:opacity-100 [@media(hover:none)]:opacity-100"
                         >
                           <span className="pointer-events-none flex items-center gap-2">
                             <Scissors className="h-3.5 w-3.5" />

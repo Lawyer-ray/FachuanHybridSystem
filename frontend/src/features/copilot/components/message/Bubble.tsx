@@ -107,7 +107,7 @@ export const Bubble = memo(function Bubble({
             // data-copilot-selection-root：用户气泡正文也允许「选中即引用」
             <div
               data-copilot-selection-root
-              className="max-w-full rounded-panel rounded-br-[4px] bg-foreground px-3 py-2 text-body leading-relaxed break-words whitespace-pre-wrap text-background"
+              className="max-w-full rounded-panel rounded-br-tag bg-foreground px-3 py-2 text-body leading-relaxed break-words whitespace-pre-wrap text-background"
             >
               {message.content}
             </div>

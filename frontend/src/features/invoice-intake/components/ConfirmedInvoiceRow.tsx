@@ -70,7 +70,7 @@ export function ConfirmedInvoiceRow({ row }: { row: ConfirmedRow }) {
           {row.totalAmount ? formatAmount(row.totalAmount) : '金额未识别'}
         </span>
         <span className="text-micro text-muted-foreground">{row.buyerName}</span>
-        <span className="ml-auto flex-none rounded-pill border border-status-green/30 bg-status-green-bg px-[7px] py-[1px] text-micro font-semibold text-status-green">
+        <span className="ml-auto flex-none rounded-pill border border-status-green/30 bg-status-green-bg px-[7px] py-[1px] text-micro font-semibold text-status-green-fg">
           已绑定
         </span>
       </div>

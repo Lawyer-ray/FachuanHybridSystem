@@ -66,11 +66,11 @@ export function FolderFileRow({
       role="button"
       tabIndex={0}
       className={
-        'group relative flex cursor-pointer items-center gap-1.5 rounded-ctl py-[5px] pr-1 transition-colors ' +
+        'group relative flex cursor-pointer items-center gap-1.5 rounded-ctl border-l-2 border-transparent py-[5px] pr-1 transition-colors ' +
         // 选中态与 hover 分开：律师常要「看着预览、在列表里点下一份」，
         // 光靠 hover 无法表达「当前正在看的就是这份」
         (ctx.selectedSubpath === file.subpath
-          ? 'bg-foreground/[0.07] shadow-[inset_2px_0_0_var(--color-foreground)]'
+          ? 'border-foreground bg-foreground/[0.07]'
           : 'hover:bg-secondary')
       }
       style={{ paddingLeft: 20 }}

@@ -37,7 +37,7 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
     const target = intake.confirmed_payment_id
     return (
       <Section title="收款对照">
-        <div className="flex items-center gap-1.5 text-small text-status-green">
+        <div className="flex items-center gap-1.5 text-small text-status-green-fg">
           <Check className="h-3.5 w-3.5 flex-none" aria-hidden />
           {target ? `已挂到收款 #${target}` : '已挂到项目名下（未指定收款）'}
         </div>
@@ -80,8 +80,8 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
           className={cn(
             'ml-auto flex-none rounded-pill border px-[7px] py-[1px] text-micro font-semibold',
             same
-              ? 'border-status-green/30 bg-status-green-bg text-status-green'
-              : 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
+              ? 'border-status-green/30 bg-status-green-bg text-status-green-fg'
+              : 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow-fg',
           )}
         >
           {same ? '金额吻合' : '金额不符'}
@@ -94,7 +94,7 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
       </div>
 
       {!same && (
-        <div className="mt-[5px] flex items-start gap-1 text-meta leading-[1.4] text-status-yellow">
+        <div className="mt-[5px] flex items-start gap-1 text-meta leading-[1.4] text-status-yellow-fg">
           <AlertTriangle className="mt-[2px] h-3 w-3 flex-none" aria-hidden />
           <span>
             {diff != null && diff > 0

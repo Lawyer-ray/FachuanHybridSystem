@@ -156,7 +156,7 @@ export function PartyPreviewSheet({ partyId, open, onOpenChange, onOpenDetail }:
               fallback="当事人不存在，可能已被删除"
               onRetry={() => void refetch()}
               retryText="重试"
-              className="mx-auto mt-8 max-w-md px-4 py-4 text-sm"
+              className="mx-auto mt-8 max-w-md px-4 py-4 text-body"
             />
           ) : (
             <div className="flex flex-col gap-3">

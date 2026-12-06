@@ -61,7 +61,7 @@ export function ArchiveSummaryCard({
 
             {q.isPending && <p className="mt-[2px] text-meta text-muted-foreground">清单读取中…</p>}
             {q.isError && (
-              <p className="mt-[2px] text-meta text-status-yellow">
+              <p className="mt-[2px] text-meta text-status-yellow-fg">
                 归档清单读取失败
                 <button type="button" className="ml-1.5 underline underline-offset-2" onClick={() => void q.refetch()}>
                   重试
@@ -81,7 +81,7 @@ export function ArchiveSummaryCard({
                 </div>
                 <p className="mt-[3px] text-meta leading-[1.55]">
                   {missingRequired.length > 0 ? (
-                    <span className="text-status-yellow">
+                    <span className="text-status-yellow-fg">
                       缺 {missingRequired.length} 项必填：
                       {missingRequired.slice(0, 2).map((i) => i.name).join('、')}
                       {missingRequired.length > 2 ? '…' : ''}

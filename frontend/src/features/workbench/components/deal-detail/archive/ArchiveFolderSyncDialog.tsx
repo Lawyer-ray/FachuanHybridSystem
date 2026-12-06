@@ -129,7 +129,7 @@ export function ArchiveFolderSyncDialog({
           </div>
         )}
         {data?.status === 'failed' && data.error_message && (
-          <p className="border-b border-border-light px-5 py-2 text-meta text-status-yellow">扫描失败：{data.error_message}</p>
+          <p className="border-b border-border-light px-5 py-2 text-meta text-status-yellow-fg">扫描失败：{data.error_message}</p>
         )}
 
         {/* ── 候选列表 ── */}
@@ -162,7 +162,7 @@ export function ArchiveFolderSyncDialog({
                   <div className="flex flex-wrap items-baseline gap-x-1.5">
                     <span className="text-small leading-[1.5] font-[560] break-all">{c.filename}</span>
                     <span className="text-micro text-muted-foreground tabular-nums">{fmtSize(c.file_size)}</span>
-                    {disabled && <span className="text-micro text-status-green">已导入</span>}
+                    {disabled && <span className="text-micro text-status-green-fg">已导入</span>}
                     {c.classified_by && (
                       <span className="rounded-tag border border-border-light bg-secondary px-1 text-micro text-muted-foreground">
                         {c.classified_by === 'ai' ? 'AI 归类' : c.classified_by}

@@ -33,16 +33,16 @@ export function PartyFormFields({
     <div className="flex flex-col gap-3">
       <div>
         <FieldLabel>主体类型</FieldLabel>
-        <div className="inline-flex rounded-lg bg-secondary p-0.5">
+        <div className="inline-flex rounded-panel bg-secondary p-0.5">
           {TYPES.map((t) => (
             <button
               key={t}
               type="button"
               disabled={disabled}
               onClick={() => onChange({ client_type: t })}
-              className={`rounded-md px-2.5 py-1 text-small transition-colors ${
+              className={`rounded-card px-2.5 py-1 text-small transition-colors ${
                 value.client_type === t
-                  ? 'bg-card font-semibold text-foreground shadow-[0_1px_2px_rgba(0,0,0,.06)]'
+                  ? 'bg-card font-semibold text-foreground'
                   : 'text-muted-foreground'
               }`}
             >
@@ -109,7 +109,7 @@ export function PartyFormFields({
       {showSide && (
         <div>
           <FieldLabel>阵营</FieldLabel>
-          <div className="inline-flex overflow-hidden rounded-lg border border-border">
+          <div className="inline-flex overflow-hidden rounded-panel border border-border">
             {[
               { v: true, label: '我方' },
               { v: false, label: '对方' },

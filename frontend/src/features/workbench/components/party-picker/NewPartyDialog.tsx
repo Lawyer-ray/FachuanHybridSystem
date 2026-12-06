@@ -120,7 +120,7 @@ export function NewPartyDialog({
         {/* 类型放最前：先决定「加的是什么人」，下面的字段随之变化 */}
         <div className="flex items-center gap-2">
           <span className="flex-none text-meta text-muted-foreground">类型</span>
-          <div role="group" aria-label="当事人类型" className="flex overflow-hidden rounded-md border border-border-light">
+          <div role="group" aria-label="当事人类型" className="flex overflow-hidden rounded-card border border-border-light">
             {TYPE_OPTIONS.map((o) => (
               <button
                 key={o.value}
@@ -146,7 +146,7 @@ export function NewPartyDialog({
         {/* 委托相关身份：同一批当事人里要分得出谁委托、谁受益、谁是对手方 */}
         <div className="flex items-center gap-2">
           <span className="flex-none text-meta text-muted-foreground">身份</span>
-          <div role="group" aria-label="当事人身份" className="flex overflow-hidden rounded-md border border-border-light">
+          <div role="group" aria-label="当事人身份" className="flex overflow-hidden rounded-card border border-border-light">
             {PARTY_ROLE_OPTIONS.map((o) => (
               <button
                 key={o.value}

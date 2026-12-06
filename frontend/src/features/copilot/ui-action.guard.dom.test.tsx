@@ -164,15 +164,17 @@ describe('AI 操作页面：出事的时候律师看得见', () => {
 
     const banner = screen.getByTestId('ui-action-banner')
     expect(banner.textContent).toContain('AI 操作失败')
-    // 红态（成功态是 border-border/bg-card，失败态是红系）
-    expect(banner.className).toContain('bg-red-50')
+    // 红态（成功态是 border-border/bg-card，失败态是 status-red 三件套）。
+    // 钉语义令牌名而不是色系：横幅已随 DESIGN.md §3 迁到 bg-status-red-bg，
+    // 再钉 'bg-red-' 会让这条断言在真正迁完之后变成永远为真的死断言。
+    expect(banner.className).toContain('bg-status-red-bg')
 
     // 成功态 1.2 秒就淡出；失败态推进 5 秒后必须还在——律师要靠它知道「AI 想做但没做成」
     act(() => {
       vi.advanceTimersByTime(5_000)
     })
     expect(screen.getByTestId('ui-action-banner').textContent).toContain('AI 操作失败')
-    expect(screen.getByTestId('ui-action-banner').className).toContain('bg-red-50')
+    expect(screen.getByTestId('ui-action-banner').className).toContain('bg-status-red-bg')
   })
 
   it('后端清单比前端新（前端不认识的动作）→ 落 unknown_action、真的弹了提示、页面不动', async () => {

@@ -219,7 +219,7 @@ function StatusBadge({ item, completed }: { item: ArchiveChecklistItem; complete
   }
   if (completed) {
     return (
-      <span className={cn(base, 'border-status-green/30 bg-status-green-bg text-status-green')} title="已完成">
+      <span className={cn(base, 'border-status-green/30 bg-status-green-bg text-status-green-fg')} title="已完成">
         <Check className="size-[10px]" aria-hidden />
       </span>
     )
@@ -240,7 +240,7 @@ function StatusBadge({ item, completed }: { item: ArchiveChecklistItem; complete
   }
   if (item.required) {
     return (
-      <span className={cn(base, 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow')} title="必需项未完成">
+      <span className={cn(base, 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow-fg')} title="必需项未完成">
         <AlertTriangle className="size-[9px]" aria-hidden />
       </span>
     )
@@ -255,7 +255,7 @@ function StatusBadge({ item, completed }: { item: ArchiveChecklistItem; complete
 function Tag({ tone, children }: { tone: 'warn' | 'info' | 'mute'; children: React.ReactNode }) {
   const cls =
     tone === 'warn'
-      ? 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow'
+      ? 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow-fg'
       : tone === 'info'
         ? 'border-status-blue/30 bg-status-blue-bg text-status-blue'
         : 'border-border-light bg-secondary text-muted-foreground'

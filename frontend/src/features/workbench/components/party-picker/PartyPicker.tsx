@@ -141,7 +141,7 @@ export function PartyPicker({
             id={listId}
             role={mode === 'search' && !isSearching && hits.length > 0 ? 'listbox' : undefined}
             aria-label="当事人候选"
-            className="absolute inset-x-0 z-20 mt-1 max-h-64 overflow-y-auto rounded-md border border-border bg-popover py-0.5 shadow-md"
+            className="absolute inset-x-0 z-20 mt-1 max-h-64 overflow-y-auto rounded-card border border-border bg-popover py-0.5 shadow-md"
           >
             {mode === 'search' && (
               <>
@@ -260,4 +260,4 @@ export function PartyPicker({
 }
 
 const inputCls =
-  'h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-55'
+  'h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-55'

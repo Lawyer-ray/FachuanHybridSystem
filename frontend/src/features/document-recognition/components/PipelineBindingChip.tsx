@@ -25,7 +25,7 @@ export function PipelineBindingChip({ task }: { task: TaskOut }) {
 
   return (
     <div className="flex animate-in fade-in slide-in-from-bottom-1 duration-300 items-center gap-2 rounded-card border border-status-green/40 bg-status-green-bg px-3 py-2">
-      <Link2 className="h-3.5 w-3.5 flex-none text-status-green" />
+      <Link2 className="h-3.5 w-3.5 flex-none text-status-green-fg" />
       <span className="min-w-0 flex-1 text-small font-semibold">
         已由法院短信绑定：{caseName || `案件 ${task.binding?.case_id ?? ''}`}
       </span>

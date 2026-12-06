@@ -143,7 +143,7 @@ export function PaymentInvoiceZone({
         }}
       />
 
-      {error && <p className="mt-2 text-meta break-words text-status-red">{error}</p>}
+      {error && <p className="mt-2 text-meta break-words text-status-red-fg">{error}</p>}
 
       {saved && pool.length > 0 && (
         <div className="mt-3">
@@ -160,7 +160,7 @@ export function PaymentInvoiceZone({
                   {inv.display_filename}
                 </span>
                 {inv.total_amount && paymentAmount != null && Number(inv.total_amount) === paymentAmount && (
-                  <span className="flex-none rounded-tag bg-status-green/12 px-1.5 py-px text-micro font-[620] text-status-green">
+                  <span className="flex-none rounded-tag bg-status-green/12 px-1.5 py-px text-micro font-[620] text-status-green-fg">
                     金额吻合
                   </span>
                 )}

@@ -127,7 +127,7 @@ export function PartyDetailPage() {
   if (error || !party || !relations) {
     return (
       <div className="mx-auto max-w-[720px] px-6 py-10">
-        <ErrorBlock error={error ?? '当事人不存在'} onRetry={() => void refetch()} retryText="重试" className="text-sm" />
+        <ErrorBlock error={error ?? '当事人不存在'} onRetry={() => void refetch()} retryText="重试" className="text-body" />
       </div>
     )
   }

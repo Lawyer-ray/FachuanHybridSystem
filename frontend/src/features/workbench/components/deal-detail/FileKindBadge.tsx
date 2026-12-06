@@ -15,9 +15,9 @@ import { cn } from '@/lib/utils'
 import { kindOf, type FileKind as Kind } from './file-kind'
 
 const KIND_STYLE: Record<Kind, { label: string; cls: string; Icon: typeof FileText }> = {
-  pdf: { label: 'PDF', cls: 'bg-status-red/10 text-status-red', Icon: FileText },
+  pdf: { label: 'PDF', cls: 'bg-status-red/10 text-status-red-fg', Icon: FileText },
   word: { label: 'DOC', cls: 'bg-status-blue/10 text-status-blue', Icon: FileText },
-  sheet: { label: 'XLS', cls: 'bg-status-green/10 text-status-green', Icon: FileSpreadsheet },
+  sheet: { label: 'XLS', cls: 'bg-status-green/10 text-status-green-fg', Icon: FileSpreadsheet },
   image: { label: 'IMG', cls: 'bg-status-purple/10 text-status-purple', Icon: ImageIcon },
   other: { label: 'FILE', cls: 'bg-secondary text-muted-foreground', Icon: FileIcon },
 }

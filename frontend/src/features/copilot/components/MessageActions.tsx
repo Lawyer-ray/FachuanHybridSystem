@@ -138,7 +138,7 @@ export function MessageActions({
           className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-secondary hover:text-foreground"
           onClick={() => void copy(content)}
         >
-          {copied ? <Check className="h-3 w-3 text-emerald-600" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
+          {copied ? <Check className="h-3 w-3 text-status-green-fg" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
         </button>
         <button
           type="button"

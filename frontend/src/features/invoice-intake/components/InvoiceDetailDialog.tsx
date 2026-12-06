@@ -120,7 +120,7 @@ export function InvoiceDetailDialog({
             <div className="mt-[4px] text-meta text-muted-foreground">{invoiceHeadline(intake)}</div>
           )}
           {(intake.candidates ?? [])[0]?.caveat && (
-            <div className="mt-[4px] text-micro text-status-yellow">{(intake.candidates ?? [])[0]!.caveat}</div>
+            <div className="mt-[4px] text-micro text-status-yellow-fg">{(intake.candidates ?? [])[0]!.caveat}</div>
           )}
         </Section>
 

@@ -125,7 +125,7 @@ function ItemRow({
             // whitespace-nowrap：日期是 `2026-10-17` 这类不可断的短串，允许换行
             // 会把它拆成两行（列宽被浏览器按内容比例压时必然发生），读起来断成两截
             'whitespace-nowrap px-5 py-2.5 align-baseline text-small tabular-nums ' +
-            (it.today ? 'font-[650] text-status-red' : 'text-muted-foreground')
+            (it.today ? 'font-[650] text-status-red-fg' : 'text-muted-foreground')
           }
         >
           {/* 完整日期：截成 06-09 会丢掉年份，跨年度服务期（如 2026-03 至

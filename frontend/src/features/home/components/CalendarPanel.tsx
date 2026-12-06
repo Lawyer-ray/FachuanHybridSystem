@@ -137,7 +137,7 @@ export function CalendarPanel({
         {/* flex-wrap：三项统计各带 whitespace-nowrap，极窄时宁可折成两行也不横向溢出 */}
         <div className="ml-auto flex flex-wrap gap-x-4 gap-y-[2px] text-meta whitespace-nowrap text-muted-foreground @max-[560px]:ml-0 @max-[560px]:w-full @max-[560px]:justify-between @max-[560px]:gap-x-2 @max-[560px]:text-meta">
           <span className="flex items-baseline gap-1">
-            今日 <b className="tabular-nums font-semibold text-status-red">{stats.today}</b> 件
+            今日 <b className="tabular-nums font-semibold text-status-red-fg">{stats.today}</b> 件
           </span>
           <span>
             7 日内 <b className="tabular-nums font-semibold text-foreground">{stats.deadline_in_7days}</b> 件到期
@@ -212,7 +212,7 @@ export function CalendarPanel({
         )}
 
         {loading && (
-          <div className="absolute inset-0 grid place-items-center rounded-b-[14px] bg-card/60 text-small text-muted-foreground">
+          <div className="absolute inset-0 grid place-items-center rounded-b-panel bg-card/60 text-small text-muted-foreground">
             正在载入日程…
           </div>
         )}

@@ -40,7 +40,7 @@ export function Subhead({
     <div className="mt-[13px] mb-[5px] flex items-center gap-1.5">
       <span className="text-meta font-[650] text-muted-foreground/80">{title}</span>
       <span className="text-micro tabular-nums text-muted-foreground/60">· {count}</span>
-      {extra && <span className="ml-auto text-micro font-[620] text-status-yellow">{extra}</span>}
+      {extra && <span className="ml-auto text-micro font-[620] text-status-yellow-fg">{extra}</span>}
       {action && <span className="ml-auto flex flex-none items-center">{action}</span>}
     </div>
   )
@@ -50,9 +50,9 @@ export function Subhead({
 export function InvoiceStatusBadge({ status, label }: { status: string; label?: string }) {
   const tone =
     status === 'INVOICED_FULL'
-      ? 'bg-status-green/12 text-status-green'
+      ? 'bg-status-green/12 text-status-green-fg'
       : status === 'INVOICED_PARTIAL'
-        ? 'bg-status-yellow/12 text-status-yellow'
+        ? 'bg-status-yellow/12 text-status-yellow-fg'
         : 'bg-secondary text-muted-foreground'
   return (
     <span className={'rounded-tag px-1.5 py-px text-micro font-[620] whitespace-nowrap ' + tone}>

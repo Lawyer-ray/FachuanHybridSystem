@@ -145,7 +145,7 @@ function BrowseLevel({
 
   const d = q.data
   if (!d.browsable) {
-    return <div className="px-2 py-1.5 text-meta text-status-yellow">{d.message || '这个目录现在打不开'}</div>
+    return <div className="px-2 py-1.5 text-meta text-status-yellow-fg">{d.message || '这个目录现在打不开'}</div>
   }
 
   return (

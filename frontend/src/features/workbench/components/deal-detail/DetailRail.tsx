@@ -91,7 +91,7 @@ export function DetailRail({
       >
         {deadlines.length === 0 ? (
           /* 节内空态：共享件的居中内边距在 320px 右栏里太高，压成一行小字 */
-          <EmptyBlock className="justify-start px-0 py-0 text-left text-xs text-muted-foreground/70">
+          <EmptyBlock className="justify-start px-0 py-0 text-left text-small text-muted-foreground/70">
             暂无未来期限
           </EmptyBlock>
         ) : (
@@ -105,7 +105,7 @@ export function DetailRail({
                 />
               </span>
               <span className="min-w-0 pl-[7px]">
-                <span className={'block text-small leading-[1.5] ' + (d.today ? 'font-[640] text-status-red' : 'text-secondary-foreground')}>
+                <span className={'block text-small leading-[1.5] ' + (d.today ? 'font-[640] text-status-red-fg' : 'text-secondary-foreground')}>
                   {d.typeLabel && (
                     <span className="mr-[5px] rounded-tag border border-border-light bg-secondary px-[5px] align-[-1px] text-micro font-[620] text-secondary-foreground">
                       {d.typeLabel}

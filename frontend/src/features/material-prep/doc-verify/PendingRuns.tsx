@@ -179,7 +179,7 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
   }, [reduced, revealing, target])
 
   return (
-    <div className="mt-2 @container rounded-lg border border-border bg-card p-2.5">
+    <div className="mt-2 @container rounded-panel border border-border bg-card p-2.5">
       <div className="flex items-center gap-2">
         <input
           type="checkbox"
@@ -319,11 +319,11 @@ export function PendingRuns({ caseId }: { caseId?: number }) {
   })
 
   return (
-    <section aria-label="待裁决的回传件" className="rounded-xl border border-border bg-secondary/30 p-3">
+    <section aria-label="待裁决的回传件" className="rounded-panel border border-border bg-secondary/30 p-3">
       <div className="text-small font-medium">{scoped ? '待裁决的回传件' : '全部待裁决的回传件'}</div>
       {/* 批量条只在有选中时出现：常驻一条「已选 0 条」会让人以为默认全选。 */}
       {selectedIds.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5">
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-panel border border-border bg-card px-2.5 py-1.5">
           <span className="text-small font-medium tabular-nums">已选 {selectedIds.length} 条</span>
           <Button size="sm" disabled={batch.isPending} onClick={() => batch.mutate('accept')}>批量采纳</Button>
           <Button size="sm" variant="outline" disabled={batch.isPending} onClick={() => batch.mutate('reject')}>批量退回</Button>

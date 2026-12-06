@@ -166,7 +166,7 @@ export function AgentLoginDialog({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className="w-[420px] max-w-full rounded-panel border border-border bg-popover p-4 shadow-lg">
+      <div className="w-[420px] max-w-full rounded-panel border border-border bg-popover p-4 shadow-md">
         <div className="flex items-start justify-between gap-2">
           <h2 id="agent-login-title" className="text-body font-medium text-foreground">
             登录 {label}
@@ -230,7 +230,7 @@ export function AgentLoginDialog({
 
           {phase === 'success' && (
             <p className="flex items-center gap-1.5 text-small text-foreground">
-              <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden />
+              <Check className="h-3.5 w-3.5 text-status-green-fg" aria-hidden />
               已登录 {label}，可以开始提问了。
             </p>
           )}

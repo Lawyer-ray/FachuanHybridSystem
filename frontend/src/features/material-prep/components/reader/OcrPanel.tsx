@@ -20,7 +20,7 @@ export function OcrPanel({
   onOk: () => void
 }) {
   return (
-    <div className="fixed bottom-5 left-1/2 z-[110] w-[min(560px,92vw)] -translate-x-1/2 rounded-2xl border border-border bg-card p-4 shadow-2xl">
+    <div className="fixed bottom-5 left-1/2 z-[110] w-[min(560px,92vw)] -translate-x-1/2 rounded-panel border border-border bg-card p-4 shadow-md">
       <div className="mb-2 flex items-center gap-2">
         <span className="rounded-full bg-zinc-900 px-2 py-0.5 text-micro font-medium text-white">RapidOCR</span>
         <span className="text-small text-muted-foreground">{fromLabel}</span>
@@ -37,30 +37,30 @@ export function OcrPanel({
         onChange={(e) => onText(e.target.value)}
         disabled={pending.loading}
         placeholder={pending.loading ? '识别中…' : '这块没识别到字，可以手打'}
-        className="h-9 w-full rounded-lg border border-input bg-background px-3 text-body outline-none focus:border-blue-300"
+        className="h-9 w-full rounded-panel border border-input bg-background px-3 text-body outline-none focus:border-ring/40"
       />
       <div className="mt-2.5 flex items-center gap-2">
-        <span className={cn('min-w-0 flex-1 truncate text-meta', pending.text ? 'text-muted-foreground' : 'text-amber-700')}>
+        <span className={cn('min-w-0 flex-1 truncate text-meta', pending.text ? 'text-muted-foreground' : 'text-status-yellow-fg')}>
           {pending.text ? '识别结果可直接改，继续拖手柄还能调范围' : '换个位置重框，或直接手打'}
         </span>
         <button
           type="button"
           onClick={onRedo}
-          className="h-8 rounded-md border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary"
+          className="h-8 rounded-card border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary"
         >
           重框
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="h-8 rounded-md border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary"
+          className="h-8 rounded-card border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary"
         >
           取消
         </button>
         <button
           type="button"
           onClick={onOk}
-          className="h-8 rounded-md bg-zinc-900 px-3 text-small font-medium text-white hover:bg-zinc-700"
+          className="h-8 rounded-card bg-zinc-900 px-3 text-small font-medium text-white hover:bg-zinc-700"
         >
           填入「{toLabel}」
         </button>

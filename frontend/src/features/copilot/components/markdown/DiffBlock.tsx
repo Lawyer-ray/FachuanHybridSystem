@@ -27,8 +27,9 @@ import { foldRows, hunkRows, lineDiff, type DiffRow } from '../../domain/diff'
 export const DIFF_MAX_LINES = 16
 
 const ROW_CLASS: Record<DiffRow['kind'], string> = {
-  add: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-  del: 'bg-rose-500/10 text-rose-700 dark:text-rose-300',
+  // 红删绿增只用语义状态色（DESIGN §3）；暗色随 index.css 的令牌自动切换，不写 dark: 覆盖
+  add: 'bg-status-green-bg text-status-green-fg',
+  del: 'bg-status-red-bg text-status-red-fg',
   context: 'text-muted-foreground',
 }
 
@@ -77,7 +78,7 @@ export const DiffBlock = memo(function DiffBlock({
       <div className="flex items-center justify-between gap-2 border-b border-border/70 px-2 py-1">
         <span className="truncate text-meta text-muted-foreground">
           {filename ? `修订 · ${filename}` : '修订内容'}
-          {truncated && <span className="ml-1 text-amber-600 dark:text-amber-400">（改动过大，按整篇替换显示）</span>}
+          {truncated && <span className="ml-1 text-status-yellow-fg">（改动过大，按整篇替换显示）</span>}
         </span>
         <button
           type="button"

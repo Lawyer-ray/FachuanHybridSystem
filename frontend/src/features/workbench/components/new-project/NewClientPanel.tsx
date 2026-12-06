@@ -315,7 +315,7 @@ export function NewClientPanel({
         />
       </div>
 
-      {error && <p className="mt-1 text-micro leading-[1.5] text-status-yellow">{error}</p>}
+      {error && <p className="mt-1 text-micro leading-[1.5] text-status-yellow-fg">{error}</p>}
 
       <div className="mt-1.5 flex justify-end">
         <Button type="button" size="sm" className="h-7 text-meta" disabled={!canCreate} onClick={() => void create()}>

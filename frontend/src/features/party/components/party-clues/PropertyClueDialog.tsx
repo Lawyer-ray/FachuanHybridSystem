@@ -155,7 +155,7 @@ export function PropertyClueDialog({
           <label className="flex flex-col gap-1.5">
             <span className="text-small font-medium">线索类型</span>
             <select
-              className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+              className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
               value={clueType}
               disabled={pending}
               onChange={(e) => handleTypeChange(e.target.value)}

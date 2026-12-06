@@ -46,7 +46,7 @@ function ChangedLine({ line, op }: { line: string; op: 'ins' | 'del' }) {
   }`
   const content = (
     <>
-      <span className={inserted ? 'mr-1 text-status-green' : 'mr-1 text-status-red'}>{inserted ? '+' : '−'}</span>
+      <span className={inserted ? 'mr-1 text-status-green-fg' : 'mr-1 text-status-red-fg'}>{inserted ? '+' : '−'}</span>
       {line === '' ? BLANK : line}
     </>
   )

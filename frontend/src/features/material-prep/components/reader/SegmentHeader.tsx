@@ -39,7 +39,7 @@ export function SegmentHeader({
 
   return (
     <div
-      className="relative flex items-center gap-2 rounded-card border border-transparent bg-transparent py-2 pl-4 pr-3 transition-colors hover:border-zinc-200 hover:bg-[#fafafa] max-[760px]:gap-1.5 max-[760px]:pl-3 max-[760px]:pr-1.5"
+      className="relative flex items-center gap-2 rounded-card border border-transparent bg-transparent py-2 pl-4 pr-3 transition-colors hover:border-border hover:bg-secondary/50 max-[760px]:gap-1.5 max-[760px]:pl-3 max-[760px]:pr-1.5"
       style={{ width: '100%' }}
     >
       <span className="absolute left-0 top-2 bottom-2 w-[4px] flex-none rounded-full" style={{ background: color }} />
@@ -56,7 +56,7 @@ export function SegmentHeader({
             if (e.key === 'Enter') commitName()
             if (e.key === 'Escape') setEditing(false)
           }}
-          className="h-7 min-w-0 flex-1 rounded-md border border-zinc-400 bg-white px-2 text-body outline-none"
+          className="h-7 min-w-0 flex-1 rounded-card border border-zinc-400 bg-white px-2 text-body outline-none"
         />
       ) : (
         <button
@@ -65,7 +65,7 @@ export function SegmentHeader({
           title={classified ? '点一下改名' : '还没归类：点一下给这份起个名'}
           className={cn(
             'flex min-w-0 flex-1 items-center gap-1 truncate text-left text-body font-medium',
-            !classified && 'text-amber-700',
+            !classified && 'text-status-yellow-fg',
           )}
         >
           <span className="truncate">{seg.fn}</span>
@@ -78,7 +78,7 @@ export function SegmentHeader({
       {reviewHint && (
         <span
           data-review-badge
-          className="flex-none rounded-full bg-amber-100 px-2 py-1 text-micro font-medium text-amber-800"
+          className="flex-none rounded-full bg-status-yellow-bg px-2 py-1 text-micro font-medium text-status-yellow-fg"
           title={reviewHint.reason ? `${reviewHint.label}：${reviewHint.reason}` : reviewHint.label}
         >
           {reviewHint.label}
@@ -95,7 +95,7 @@ export function SegmentHeader({
           onClick={onMerge}
           title="把这段并入上一份"
           aria-label="并入上一份"
-          className="flex h-7 flex-none items-center gap-1 rounded-md border border-border bg-card px-2 text-small transition-colors hover:bg-secondary max-[760px]:w-7 max-[760px]:justify-center max-[760px]:px-0"
+          className="flex h-7 flex-none items-center gap-1 rounded-card border border-border bg-card px-2 text-small transition-colors hover:bg-secondary max-[760px]:w-7 max-[760px]:justify-center max-[760px]:px-0"
         >
           <Split className="h-3.5 w-3.5" />
           <span className="max-[760px]:hidden">并入上一份</span>

@@ -101,7 +101,7 @@ function rowCopyOf(item: Inconsistency): { label: string; text: string } {
 function InconsistencyRow({ item, onGotoPage }: { item: Inconsistency; onGotoPage?: (p: number) => void }) {
   const { label, text } = rowCopyOf(item)
   return (
-    <li className="rounded-lg border border-zinc-200 bg-card px-2.5 py-2">
+    <li className="rounded-panel border border-zinc-200 bg-card px-2.5 py-2">
       <div className="flex items-baseline gap-1.5 text-small leading-relaxed">
         <span className="font-medium text-foreground">「{item.variant}」</span>
         <span className="text-muted-foreground">{text}</span>

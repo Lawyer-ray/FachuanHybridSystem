@@ -77,7 +77,7 @@ export function TodayCard({ events, loading, error, onRetry, onOpenEvent, onTogg
                   <span className={cn('rounded-tag border px-[7px] py-[2px] text-micro font-semibold', KIND_BADGE[e.kind])}>
                     {KIND_LABEL[e.kind]}
                   </span>
-                  {isKeyKind(e.kind) && !isDone && <span className="text-micro font-semibold text-status-red">今日到期</span>}
+                  {isKeyKind(e.kind) && !isDone && <span className="text-micro font-semibold text-status-red-fg">今日到期</span>}
                 </div>
               </button>
             </div>

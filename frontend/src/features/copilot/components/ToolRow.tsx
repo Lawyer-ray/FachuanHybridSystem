@@ -58,9 +58,9 @@ export const ToolStateIcon = memo(function ToolStateIcon({
   // paused 不能复用转圈（转圈 = 马上有结果），也不能复用灰横线（那是「已中止」）：
   // 它是在等外部资源，用一枚琥珀色暂停标
   if (state === 'paused') {
-    return <Pause className={`${cls} text-amber-600 dark:text-amber-500`} aria-hidden="true" />
+    return <Pause className={`${cls} text-status-yellow-fg`} aria-hidden="true" />
   }
-  if (state === 'ok') return <Check className={`${cls} text-emerald-600 dark:text-emerald-500`} aria-hidden="true" />
+  if (state === 'ok') return <Check className={`${cls} text-status-green-fg`} aria-hidden="true" />
   if (state === 'error') return <X className={`${cls} text-destructive`} aria-hidden="true" />
   return <Minus className={`${cls} text-muted-foreground`} aria-hidden="true" />
 })

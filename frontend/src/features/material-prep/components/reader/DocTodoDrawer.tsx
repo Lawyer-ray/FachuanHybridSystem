@@ -99,7 +99,7 @@ function DocTodoRow({
   const detail = item.missing.length > 0 ? `缺：${item.missing.join('、')}` : '缺：—（建议整页核对）'
 
   return (
-    <li data-doc-todo className="rounded-lg border border-zinc-200 bg-card px-2.5 py-2">
+    <li data-doc-todo className="rounded-panel border border-zinc-200 bg-card px-2.5 py-2">
       <div className="flex items-baseline gap-1.5 text-small leading-relaxed">
         {showSource && (
           <span className="flex-none text-meta tabular-nums text-muted-foreground">材料 {item.mi + 1}</span>

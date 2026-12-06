@@ -75,7 +75,7 @@ export function BackfillBotSummary({ lastRunAt, lastSummary, activeSession }: Ba
               停在这里不动，通常是演示队列的执行器没在跑：确认 <code className="font-mono">make demo-worker</code> 已在另一个终端启动。
             </p>
           ) : null}
-          {activeSession.error_message ? <p className="mt-1 text-status-red">{activeSession.error_message}</p> : null}
+          {activeSession.error_message ? <p className="mt-1 text-status-red-fg">{activeSession.error_message}</p> : null}
         </div>
       ) : null}
     </>

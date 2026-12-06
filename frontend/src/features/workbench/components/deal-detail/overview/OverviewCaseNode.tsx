@@ -86,7 +86,7 @@ export function OverviewCaseNode({
           ' ' +
           (done
             ? 'border-border-light bg-secondary hover:border-border'
-            : 'border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.045)] hover:border-foreground/35 hover:bg-secondary/25')
+            : 'border-border bg-card shadow-sm hover:border-foreground/35 hover:bg-secondary/25')
         }
       >
         {linked && <ChainLink />}
@@ -119,7 +119,7 @@ export function OverviewCaseNode({
         ' ' +
         (done
           ? 'border-border-light bg-secondary hover:border-border'
-          : 'border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,0.045)] hover:border-foreground/35 hover:bg-secondary/25')
+          : 'border-border bg-card shadow-sm hover:border-foreground/35 hover:bg-secondary/25')
       }
     >
       {linked && <ChainLink />}

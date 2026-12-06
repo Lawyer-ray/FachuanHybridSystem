@@ -41,8 +41,8 @@ export type PendingAction = { kind: 'rotate' | 'revoke' | 'delete'; id: number }
 /** 一次性明文提示条：刚生成/刚换发的链接都走它，风格统一 */
 export function OneTimeUrlNotice({ url, hint }: { url: string; hint: string }) {
   return (
-    <div className="mt-2 space-y-1.5 rounded-lg border border-amber-300/60 bg-amber-500/5 px-3 py-2.5">
-      <p className="text-xs font-medium text-amber-700">{hint}</p>
+    <div className="mt-2 space-y-1.5 rounded-panel border border-status-yellow/50 bg-status-yellow-bg px-3 py-2.5">
+      <p className="text-small font-medium text-status-yellow-fg">{hint}</p>
       <ShareUrlBox url={url} />
       <p className="text-meta text-muted-foreground">关掉这个面板后就看不到了，如需再发请用「换发」。</p>
     </div>
@@ -68,7 +68,7 @@ function ConfirmBar({
 }) {
   return (
     <>
-      <span className="text-xs text-muted-foreground">{hint}</span>
+      <span className="text-small text-muted-foreground">{hint}</span>
       <Button variant={destructive ? 'destructive' : 'default'} size="sm" onClick={onConfirm}>
         {confirmLabel}
       </Button>
@@ -200,17 +200,17 @@ export function ShareLinkRow({
     <div
       className={
         justRotated
-          ? 'rounded-lg border border-amber-300/70 bg-amber-500/[0.03] px-3 py-2.5'
-          : 'rounded-lg border px-3 py-2.5'
+          ? 'rounded-panel border border-status-yellow/50 bg-status-yellow-bg/40 px-3 py-2.5'
+          : 'rounded-panel border px-3 py-2.5'
       }
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{row.title}</span>
+        <span className="min-w-0 flex-1 truncate text-body font-medium">{row.title}</span>
         <StatusBadge tone={isOpen ? 'green' : 'neutral'} className="rounded-full px-2">
           {STATE_LABEL[row.state] ?? row.state}
         </StatusBadge>
       </div>
-      <p className="mt-1 text-xs text-muted-foreground">
+      <p className="mt-1 text-small text-muted-foreground">
         {[
           row.client_name,
           row.contract_name,

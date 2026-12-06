@@ -141,4 +141,4 @@ export function PartiesSection({
 
 /** 行内身份：比表单控件轻一档（h-7 + 细边），不和下面的输入框抢视觉 */
 const rowSelectCls =
-  'h-7 flex-none rounded-md border border-border-light bg-transparent px-1.5 text-meta text-secondary-foreground outline-none hover:border-border focus-visible:border-ring disabled:opacity-55'
+  'h-7 flex-none rounded-card border border-border-light bg-transparent px-1.5 text-meta text-secondary-foreground outline-none hover:border-border focus-visible:border-ring disabled:opacity-55'

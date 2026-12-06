@@ -126,7 +126,7 @@ export function ReaderColumns({
   redetectBusy?: boolean
 }) {
   return (
-    <div className="relative flex min-h-0 flex-1 bg-[#f1f1f3]">
+    <div className="relative flex min-h-0 flex-1 bg-secondary">
       {narrow && (railOpen || metaOpen) && (
         // 窄屏遮罩：只接 pointer 点按（aria-hidden 不入 tab 序，键盘焦点到不了这里）。
         // 键盘用户的关闭出口是工具条上的「材料」/「信息」按钮（见 ReaderToolbar 的 narrow 分支）。

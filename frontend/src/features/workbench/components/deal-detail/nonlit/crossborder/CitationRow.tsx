@@ -66,16 +66,16 @@ function TraceList({ trace }: { trace: NonNullable<ForeignLawVerifyResult['trace
         <li key={st.name} className="flex items-start gap-2 text-micro leading-[1.55]">
           <span className="w-[14px] flex-none tabular-nums text-muted-foreground">{i + 1}.</span>
           {st.ok ? (
-            <CheckCircle2 className="mt-[2px] size-2.5 flex-none text-status-green" />
+            <CheckCircle2 className="mt-[2px] size-2.5 flex-none text-status-green-fg" />
           ) : (
-            <XCircle className="mt-[2px] size-2.5 flex-none text-status-red" />
+            <XCircle className="mt-[2px] size-2.5 flex-none text-status-red-fg" />
           )}
           <span className="w-[92px] flex-none text-foreground">{st.name}</span>
           <span className="min-w-0 flex-1 truncate text-muted-foreground" title={st.detail}>
             {st.detail}
           </span>
           <span
-            className={cn('w-[110px] flex-none truncate text-right', st.ok ? 'text-status-green' : 'text-status-red')}
+            className={cn('w-[110px] flex-none truncate text-right', st.ok ? 'text-status-green-fg' : 'text-status-red-fg')}
             title={st.result}
           >
             {st.result}
@@ -103,9 +103,9 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
         {row.state === 'running' ? (
           <Loader2 className="size-3.5 flex-none animate-spin text-status-blue" />
         ) : row.state === 'done' && row.result?.ok ? (
-          <CheckCircle2 className="size-3.5 flex-none text-status-green" />
+          <CheckCircle2 className="size-3.5 flex-none text-status-green-fg" />
         ) : row.state === 'fail' ? (
-          <XCircle className="size-3.5 flex-none text-status-red" />
+          <XCircle className="size-3.5 flex-none text-status-red-fg" />
         ) : (
           <span className="size-3.5 flex-none rounded-full border border-border" />
         )}
@@ -133,7 +133,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
       {/* 时效告警：这类问题必须显性展示，不能藏在一个绿 pill 后面 */}
       {row.state === 'done' && row.result?.version_warnings?.length ? (
         <div className="mt-2 rounded-card border border-status-yellow/50 bg-status-yellow-bg/50 px-2.5 py-1.5">
-          <div className="flex items-center gap-1.5 text-micro font-medium text-status-yellow">
+          <div className="flex items-center gap-1.5 text-micro font-medium text-status-yellow-fg">
             <TriangleAlert className="size-3" />
             生效版本提示
           </div>
@@ -166,7 +166,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
       {/* 必须人工复核的提示：不许只给一个绿灯就完事 */}
       {row.state === 'done' && row.result?.needs_human ? (
         <div className="mt-2 rounded-card border border-status-yellow/50 bg-status-yellow-bg/50 px-2.5 py-1.5">
-          <div className="text-micro font-medium text-status-yellow">需人工复核</div>
+          <div className="text-micro font-medium text-status-yellow-fg">需人工复核</div>
           <ul className="mt-[2px] flex flex-col gap-[2px]">
             {(row.result.review_reasons ?? []).map((reason) => (
               <li key={reason} className="text-micro leading-[1.55] text-secondary-foreground">
@@ -228,7 +228,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
         </div>
       ) : null}
 
-      {row.error ? <div className="mt-1.5 text-micro text-status-red">{row.error}</div> : null}
+      {row.error ? <div className="mt-1.5 text-micro text-status-red-fg">{row.error}</div> : null}
     </div>
   )
 }

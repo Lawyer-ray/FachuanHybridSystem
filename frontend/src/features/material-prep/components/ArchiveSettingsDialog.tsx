@@ -105,7 +105,7 @@ function ArchiveSettingsForm({ onClose }: { onClose: () => void }) {
   return (
     <>
       <div className="space-y-1.5 py-2">
-        <label className="text-sm font-medium" htmlFor="archive-source">
+        <label className="text-body font-medium" htmlFor="archive-source">
           邮箱来源
         </label>
         <select
@@ -116,7 +116,7 @@ function ArchiveSettingsForm({ onClose }: { onClose: () => void }) {
             const picked = imapSources.find((s) => String(s.id) === e.target.value)
             if (picked) setSourceId(picked.id)
           }}
-          className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+          className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
         >
           {imapSources.map((s) => (
             <option key={s.id} value={s.id}>
@@ -170,7 +170,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
     <>
       <div className="space-y-3 py-2">
         <div className="space-y-1.5">
-          <label className="text-sm font-medium" htmlFor="archive-root-path">
+          <label className="text-body font-medium" htmlFor="archive-root-path">
             归档根目录
           </label>
           <div className="flex items-center gap-2">
@@ -196,7 +196,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
         <ArchiveFolderBrowser sourceId={source.id} onPick={setRootPath} />
 
         <div className="space-y-1.5">
-          <label className="text-sm font-medium" htmlFor="archive-since">
+          <label className="text-body font-medium" htmlFor="archive-since">
             起始时间
           </label>
           <input
@@ -204,7 +204,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
             type="datetime-local"
             value={sinceLocal}
             onChange={(e) => setSinceLocal(e.target.value)}
-            className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+            className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
           />
           <p className="text-meta text-muted-foreground">早于该时间的邮件不处理（留空 = 不自动）</p>
         </div>
@@ -215,7 +215,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
         <div className="space-y-2 border-t border-border pt-3">
           <div className="flex items-start justify-between gap-3">
             <div className="space-y-0.5">
-              <label className="text-sm font-medium" htmlFor="auto-convert-enabled">
+              <label className="text-body font-medium" htmlFor="auto-convert-enabled">
                 附件自动转材料包
               </label>
               <p className="text-meta text-muted-foreground">
@@ -232,7 +232,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
           </div>
           {convertEnabled && (
             <div className="space-y-1.5">
-              <label className="text-sm font-medium" htmlFor="convert-since">
+              <label className="text-body font-medium" htmlFor="convert-since">
                 转材料包起始时间
               </label>
               <input
@@ -240,7 +240,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
                 type="datetime-local"
                 value={convertSinceLocal}
                 onChange={(e) => setConvertSinceLocal(e.target.value)}
-                className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+                className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
               />
               <p className="text-meta text-muted-foreground">
                 早于该时间的邮件不转（默认从现在开始，不回灌历史邮件）

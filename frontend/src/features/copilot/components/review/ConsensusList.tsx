@@ -26,7 +26,7 @@ export function ConsensusList({ clusters, clustersError }: { clusters: ClusterVi
       <div className="mt-2" data-testid="review-clusters">
         <div className="text-meta font-medium text-muted-foreground">共识 / 分歧</div>
         {/* 失败只是一个原因，不是一种「三份全异」的结论 */}
-        <p className="mt-1 text-meta text-amber-600 dark:text-amber-500" data-testid="clusters-error">
+        <p className="mt-1 text-meta text-status-yellow-fg" data-testid="clusters-error">
           未成团：{clustersError}
         </p>
       </div>

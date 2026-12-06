@@ -20,7 +20,7 @@ function Field({
       <span className="text-small font-[600] text-secondary-foreground">{label}</span>
       {children}
       {error ? (
-        <span className="text-meta text-status-red">{error}</span>
+        <span className="text-meta text-status-red-fg">{error}</span>
       ) : hint ? (
         <span className="text-meta text-muted-foreground/80">{hint}</span>
       ) : null}
@@ -29,7 +29,7 @@ function Field({
 }
 
 const selectCls =
-  'h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]'
+  'h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]'
 
 /**
  * 基本信息 + 代理阶段。
@@ -154,7 +154,7 @@ export function BasicFieldsSection({
             ))}
           </div>
           {errors.stages ? (
-            <span className="text-meta text-status-red">{errors.stages}</span>
+            <span className="text-meta text-status-red-fg">{errors.stages}</span>
           ) : (
             <span className="text-meta text-muted-foreground/80">
               这里勾的只是「合同约定了哪些程序」；具体案件在详情页左栏推进。

@@ -153,7 +153,7 @@ export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows
 
         {showError && (
           <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-6">
-            <TriangleAlert className="h-6 w-6 text-status-red" />
+            <TriangleAlert className="h-6 w-6 text-status-red-fg" />
             <span className="max-w-[380px] text-center text-small text-muted-foreground">{error}</span>
             <div className="flex items-center gap-2">
               {canRetry && (

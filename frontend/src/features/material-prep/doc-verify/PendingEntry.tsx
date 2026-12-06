@@ -58,7 +58,7 @@ export function PendingEntry() {
         className={cn(
           'flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 text-small transition-colors',
           count > 0
-            ? 'border-status-red/30 bg-status-red-bg font-medium text-status-red hover:bg-status-red-bg/70'
+            ? 'border-status-red/30 bg-status-red-bg font-medium text-status-red-fg hover:bg-status-red-bg/70'
             : 'cursor-default border-border text-muted-foreground',
         )}
       >

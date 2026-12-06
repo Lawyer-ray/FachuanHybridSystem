@@ -40,7 +40,7 @@ describe('nonlit-stat：非诉区的分区标题与统计条', () => {
     // 只认「整圈边框」那个 token；`divide-border` 是格间竖线，本来就该在
     expect(strip.className).not.toMatch(/(^|\s)border(\s|$)/)
     expect(strip.className).toContain('divide-x')
-    expect(screen.getByText('120 天').className).toContain('text-status-green')
+    expect(screen.getByText('120 天').className).toContain('text-status-green-fg')
     expect(screen.getByText('合同剩余').className).toContain('text-muted-foreground')
   })
 })

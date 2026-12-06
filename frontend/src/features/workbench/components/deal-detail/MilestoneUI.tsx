@@ -57,7 +57,7 @@ export function NextActionCard({
     return (
       <div className="rounded-panel border border-border bg-card px-3.5 py-3">
         <div className="flex items-center gap-2">
-          <span className="grid size-[26px] flex-none place-items-center rounded-full border border-status-green/30 bg-status-green-bg text-status-green">
+          <span className="grid size-[26px] flex-none place-items-center rounded-full border border-status-green/30 bg-status-green-bg text-status-green-fg">
             <Check className="size-[13px]" aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
@@ -79,7 +79,7 @@ export function NextActionCard({
           <p className="mt-[2px] text-body leading-[1.5] font-[680] tracking-[-0.01em]">{milestone.title}</p>
           <p className="mt-[2px] text-meta leading-[1.55] text-muted-foreground">{milestone.fact}</p>
           {disabledReason && (
-            <p className="mt-1 flex items-start gap-1 text-meta leading-[1.55] text-status-yellow">
+            <p className="mt-1 flex items-start gap-1 text-meta leading-[1.55] text-status-yellow-fg">
               <AlertTriangle className="mt-[2.5px] size-[11px] flex-none" aria-hidden />
               <span className="min-w-0">{disabledReason}</span>
             </p>
@@ -138,7 +138,7 @@ export function MilestoneList({
             <p
               className={cn(
                 'mt-[1px] text-meta leading-[1.5]',
-                m.state === 'blocked' ? 'text-status-yellow' : 'text-muted-foreground',
+                m.state === 'blocked' ? 'text-status-yellow-fg' : 'text-muted-foreground',
               )}
             >
               {m.fact}
@@ -166,7 +166,7 @@ function MilestoneIcon({ state }: { state: Milestone['state'] }) {
   const base = 'mt-[2px] grid size-[15px] flex-none place-items-center rounded-full border'
   if (state === 'done') {
     return (
-      <span className={cn(base, 'border-status-green/30 bg-status-green-bg text-status-green')} title="已完成">
+      <span className={cn(base, 'border-status-green/30 bg-status-green-bg text-status-green-fg')} title="已完成">
         <Check className="size-[9px]" aria-hidden />
       </span>
     )
@@ -180,7 +180,7 @@ function MilestoneIcon({ state }: { state: Milestone['state'] }) {
   }
   if (state === 'blocked') {
     return (
-      <span className={cn(base, 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow')} title="被前置条件卡住">
+      <span className={cn(base, 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow-fg')} title="被前置条件卡住">
         <AlertTriangle className="size-[9px]" aria-hidden />
       </span>
     )

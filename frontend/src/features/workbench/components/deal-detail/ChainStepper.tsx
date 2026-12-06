@@ -45,7 +45,7 @@ export function ChainStepper({
           </Fragment>
         ))}
         {summary && (
-          <span className="ml-6 flex-none text-xs whitespace-nowrap text-muted-foreground tabular-nums">{summary}</span>
+          <span className="ml-6 flex-none text-small whitespace-nowrap text-muted-foreground tabular-nums">{summary}</span>
         )}
       </div>
     </Card>

@@ -58,12 +58,12 @@ export function PhotoPageView({
 
   if (error) {
     return (
-      <div className="grid h-48 place-items-center text-xs text-muted-foreground">该页加载失败</div>
+      <div className="grid h-48 place-items-center text-small text-muted-foreground">该页加载失败</div>
     )
   }
   if (!url) {
     return (
-      <div className="grid h-56 place-items-center bg-zinc-50 text-xs text-muted-foreground">
+      <div className="grid h-56 place-items-center bg-zinc-50 text-small text-muted-foreground">
         <ImageIcon className="h-6 w-6" />
       </div>
     )

@@ -25,7 +25,7 @@ export function CaseLogTimeline({
 }) {
   if (entries.length === 0) {
     return (
-      <EmptyBlock className="justify-start px-0 py-2 text-left text-xs text-muted-foreground/70">
+      <EmptyBlock className="justify-start px-0 py-2 text-left text-small text-muted-foreground/70">
         还没有项目日志
       </EmptyBlock>
     )
@@ -44,7 +44,7 @@ export function CaseLogTimeline({
           {i < entries.length - 1 && (
             <span className="absolute top-3.5 -bottom-1 left-[87px] w-px bg-border max-[680px]:left-[72px]" />
           )}
-          <span className="pt-px text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">{e.date}</span>
+          <span className="pt-px text-right text-small whitespace-nowrap text-muted-foreground tabular-nums">{e.date}</span>
           <span className="relative">
             <span className="absolute top-[6px] left-[5px] size-[6px] rounded-full bg-muted-foreground/55" />
           </span>

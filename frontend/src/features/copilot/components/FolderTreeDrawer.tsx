@@ -160,7 +160,7 @@ export function FolderTreeDrawer({ contractId, onClose }: { contractId: number; 
   }
 
   return (
-    <div className="absolute inset-y-0 right-0 z-20 flex w-60 max-w-[80%] flex-col border-l border-border bg-card shadow-[-8px_0_24px_rgba(0,0,0,0.06)]">
+    <div className="absolute inset-y-0 right-0 z-20 flex w-60 max-w-[80%] flex-col border-l border-border bg-card shadow-md">
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2">
         <FolderOpen className="h-3.5 w-3.5 flex-none text-primary" />
         <span className="min-w-0 flex-1 truncate text-small font-semibold text-foreground">合同材料</span>

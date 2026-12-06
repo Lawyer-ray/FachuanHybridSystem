@@ -61,7 +61,7 @@ export function CopilotWelcome() {
           <button
             key={s.label}
             type="button"
-            className="group flex items-center gap-2.5 rounded-panel border border-border bg-card px-3 py-2.5 text-left shadow-sm transition-all hover:-translate-y-px hover:border-foreground/25 hover:shadow-[0_6px_16px_-8px_rgba(24,24,27,0.2)]"
+            className="group flex items-center gap-2.5 rounded-panel border border-border bg-card px-3 py-2.5 text-left shadow-sm transition-all hover:-translate-y-px hover:border-foreground/25"
             onClick={() => void send(s.prompt)}
             aria-label={s.label}
             title={s.prompt}

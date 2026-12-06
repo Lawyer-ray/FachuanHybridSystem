@@ -126,14 +126,14 @@ export function FolderTree({
   let body: ReactNode
   if (root.isPending) {
     body = (
-      <div className="flex items-center gap-2 py-3 text-xs text-muted-foreground">
+      <div className="flex items-center gap-2 py-3 text-small text-muted-foreground">
         <Loader2 className="size-3.5 animate-spin" />
         正在读取文件夹…
       </div>
     )
   } else if (root.isError) {
     body = (
-      <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-muted-foreground/70">
+      <div className="flex flex-wrap items-center gap-2 py-2 text-small text-muted-foreground/70">
         <span>{errMessage(root.error, '文件夹读取失败')}</span>
         {/* 没有重试的话，唯一出路是刷新整页——一次临时失败看着像「文件夹没了」 */}
         <button

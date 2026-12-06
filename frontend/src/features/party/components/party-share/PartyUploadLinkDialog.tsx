@@ -80,16 +80,16 @@ function CreatedLinkBox({ result }: { result: PartyUploadLinkResult }) {
         <Input
           readOnly
           aria-label="补料上传链接"
-          className="font-mono text-xs"
+          className="font-mono text-small"
           value={result.url}
           onFocus={(e) => e.target.select()}
         />
         <Button type="button" size="sm" variant="outline" onClick={copyLink}>
-          {copied ? <Check className="size-4 text-status-green" /> : <Copy className="size-4" />}
+          {copied ? <Check className="size-4 text-status-green-fg" /> : <Copy className="size-4" />}
           {copied ? '已复制' : '复制链接'}
         </Button>
       </div>
-      <p className="text-xs text-muted-foreground">发给当事人，他打开就能传文件。</p>
+      <p className="text-small text-muted-foreground">发给当事人，他打开就能传文件。</p>
       <p className="text-meta leading-[1.6] text-muted-foreground">
         {result.expiresAt ? `${formatExpiry(result.expiresAt)} 到期 · ` : ''}
         明文只显示这一次，关掉对话框后如需再发请重新生成。
@@ -123,7 +123,7 @@ export function PartyUploadLinkDialog({ open, onOpenChange, party, contracts = [
             </p>
 
             <div className="space-y-1.5">
-              <label htmlFor="party-upload-link-title" className="block text-sm font-medium">
+              <label htmlFor="party-upload-link-title" className="block text-body font-medium">
                 标题 <span className="text-destructive">*</span>
               </label>
               <Input
@@ -138,12 +138,12 @@ export function PartyUploadLinkDialog({ open, onOpenChange, party, contracts = [
 
             <div className="grid grid-cols-[1fr_110px] gap-3">
               <div className="space-y-1.5">
-                <label htmlFor="party-upload-link-contract" className="block text-sm font-medium">
+                <label htmlFor="party-upload-link-contract" className="block text-body font-medium">
                   关联项目
                 </label>
                 <select
                   id="party-upload-link-contract"
-                  className="h-9 w-full rounded-md border bg-transparent px-2 text-sm"
+                  className="h-9 w-full rounded-card border bg-transparent px-2 text-body"
                   value={form.contractId ?? ''}
                   onChange={(e) => patchForm({ contractId: e.target.value ? Number(e.target.value) : null })}
                 >
@@ -156,12 +156,12 @@ export function PartyUploadLinkDialog({ open, onOpenChange, party, contracts = [
                 </select>
               </div>
               <div className="space-y-1.5">
-                <label htmlFor="party-upload-link-expires" className="block text-sm font-medium">
+                <label htmlFor="party-upload-link-expires" className="block text-body font-medium">
                   有效期
                 </label>
                 <select
                   id="party-upload-link-expires"
-                  className="h-9 w-full rounded-md border bg-transparent px-2 text-sm"
+                  className="h-9 w-full rounded-card border bg-transparent px-2 text-body"
                   value={form.expiresDays}
                   onChange={(e) => patchForm({ expiresDays: Number(e.target.value) })}
                 >
@@ -175,7 +175,7 @@ export function PartyUploadLinkDialog({ open, onOpenChange, party, contracts = [
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="party-upload-link-note" className="block text-sm font-medium">
+              <label htmlFor="party-upload-link-note" className="block text-body font-medium">
                 说明 <span className="font-normal text-muted-foreground">（选填）</span>
               </label>
               <Textarea
@@ -189,7 +189,7 @@ export function PartyUploadLinkDialog({ open, onOpenChange, party, contracts = [
             </div>
 
             {error && (
-              <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+              <p role="alert" className="rounded-card border border-destructive/40 bg-destructive/5 px-3 py-2 text-small text-destructive">
                 {error}
               </p>
             )}

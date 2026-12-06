@@ -71,7 +71,7 @@ export function SegmentMarkdownView({
           }}
           spellCheck={false}
           aria-label="整段 Markdown 正文"
-          className="max-h-[46vh] min-h-[160px] w-full resize-y overflow-auto rounded-lg border border-sky-300 bg-white p-2 font-mono text-meta leading-[1.7] outline-none focus:ring-1 focus:ring-sky-400"
+          className="max-h-[46vh] min-h-[160px] w-full resize-y overflow-auto rounded-panel border border-ring/40 bg-white p-2 font-mono text-meta leading-[1.7] outline-none focus:ring-1 focus:ring-ring/50"
         />
         <div className="flex items-center gap-1.5">
           {/* 显式保存而不是失焦即存：法律正文改错了下游 AI 会拿错文本跑（与逐块编辑同口径） */}
@@ -81,7 +81,7 @@ export function SegmentMarkdownView({
               onCommit?.(draft)
               onModeChange('render')
             }}
-            className="flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-meta font-medium text-white hover:bg-zinc-800"
+            className="flex items-center gap-1 rounded-card bg-zinc-900 px-2 py-1 text-meta font-medium text-white hover:bg-zinc-800"
           >
             <Check className="h-3 w-3" aria-hidden />
             保存整段
@@ -89,7 +89,7 @@ export function SegmentMarkdownView({
           <button
             type="button"
             onClick={() => onModeChange('render')}
-            className="rounded-md border border-border px-2 py-1 text-meta hover:bg-secondary"
+            className="rounded-card border border-border px-2 py-1 text-meta hover:bg-secondary"
           >
             取消
           </button>
@@ -101,16 +101,16 @@ export function SegmentMarkdownView({
 
   if (mode === 'source') {
     return (
-      <pre className="max-h-[46vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-secondary/40 p-2 font-mono text-meta leading-[1.7] text-foreground">
+      <pre className="max-h-[46vh] overflow-auto whitespace-pre-wrap break-words rounded-panel border border-zinc-200 bg-secondary/40 p-2 font-mono text-meta leading-[1.7] text-foreground">
         {md}
       </pre>
     )
   }
 
   return (
-    <div className="max-h-[46vh] overflow-auto rounded-lg border border-zinc-200 bg-secondary/40 p-2">
+    <div className="max-h-[46vh] overflow-auto rounded-panel border border-zinc-200 bg-secondary/40 p-2">
       {hasRawHtml(md) && (
-        <p className="mb-1 text-micro leading-4 text-amber-700">
+        <p className="mb-1 text-micro leading-4 text-status-yellow-fg">
           正文里有 HTML 标签（识别产物泄漏），渲染视图不执行它们——切到「源码」看原文。
         </p>
       )}

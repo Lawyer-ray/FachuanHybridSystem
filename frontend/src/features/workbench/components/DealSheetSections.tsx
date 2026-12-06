@@ -122,7 +122,7 @@ export function FactsSection({ deal }: { deal: WorkbenchDeal }) {
           <MetaRow key={k} k={k} v={v} />
         ))}
         {deal.customTerms && (
-          <div className="col-span-full flex flex-col gap-[3px] border-b border-border-light py-[5px] text-xs last:border-b-0">
+          <div className="col-span-full flex flex-col gap-[3px] border-b border-border-light py-[5px] text-small last:border-b-0">
             <span className="text-meta text-muted-foreground">自定义收费条款</span>
             <span className="leading-[1.7] text-secondary-foreground">{deal.customTerms}</span>
           </div>
@@ -140,7 +140,7 @@ export function PaymentsSection({ deal }: { deal: WorkbenchDeal }) {
       <SectionTitle>收款记录</SectionTitle>
       <div className="px-6">
         {payRows.map((p) => (
-          <div key={`${p.when}|${p.money}|${p.note}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-xs last:border-b-0">
+          <div key={`${p.when}|${p.money}|${p.note}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-small last:border-b-0">
             <span className="tabular-nums">{p.when}</span>
             <span className="font-[560] tabular-nums">{p.money}</span>
             <span className="ml-auto flex-none text-meta text-muted-foreground">{p.note}</span>
@@ -158,7 +158,7 @@ export function RemindersSection({ deal }: { deal: WorkbenchDeal }) {
       <SectionTitle>提醒事项 · {deal.work.length}</SectionTitle>
       <div className="px-6">
         {deal.work.map((w) => (
-          <div key={`${w.t}|${w.dueFull}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-xs last:border-b-0">
+          <div key={`${w.t}|${w.dueFull}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-small last:border-b-0">
             <span>{w.t}</span>
             <span className="ml-auto flex-none text-meta text-muted-foreground tabular-nums">
               {w.type ? w.type + ' · ' : ''}
@@ -179,7 +179,7 @@ export function SupplementsSection({ deal }: { deal: WorkbenchDeal }) {
       <div className="px-6">
         {deal.supps.map((s) => (
           <div key={s.id} className="border-b border-border-light py-2.5 last:border-b-0">
-            <div className="text-xs font-[560] text-secondary-foreground">{s.name}</div>
+            <div className="text-small font-[560] text-secondary-foreground">{s.name}</div>
             <div className="mt-px text-meta text-muted-foreground tabular-nums">
               {fmtCNDate(s.created_at)}
               {s.parties.length ? ' · ' + s.parties.length + ' 方当事人' : ''}
@@ -214,14 +214,14 @@ export function CasesSection({
       <div className="px-6">
         {error ? (
           /* 失败要明说：空案件节会被律师读成「这份合同没有案件」 */
-          <div className="py-2 text-xs text-destructive">
+          <div className="py-2 text-small text-destructive">
             {error} ·{' '}
             <button type="button" className="cursor-pointer underline underline-offset-3" onClick={onRetry}>
               重试
             </button>
           </div>
         ) : isLoading ? (
-          <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-2 py-2 text-small text-muted-foreground">
             <Loader2 className="size-3.5 animate-spin" />
             正在加载案件…
           </div>

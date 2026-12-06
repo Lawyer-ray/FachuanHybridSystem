@@ -131,7 +131,7 @@ export function InvoiceIntakeRow({
         {red ? (
           <Info className={cn('mt-[1px] h-3 w-3 flex-none', RED_TONE.tone)} aria-hidden />
         ) : hasSuggestion ? (
-          <Check className="mt-[1px] h-3 w-3 flex-none text-status-green" aria-hidden />
+          <Check className="mt-[1px] h-3 w-3 flex-none text-status-green-fg" aria-hidden />
         ) : (
           <Info className="mt-[1px] h-3 w-3 flex-none opacity-50" aria-hidden />
         )}
@@ -144,7 +144,7 @@ export function InvoiceIntakeRow({
           className={cn(
             'mt-[2px] truncate pl-4 text-micro',
             confidence === 'amount_mismatch'
-              ? 'text-status-yellow'
+              ? 'text-status-yellow-fg'
               : confidence === 'red_unmatched'
                 ? RED_TONE.tone
                 : 'text-muted-foreground',

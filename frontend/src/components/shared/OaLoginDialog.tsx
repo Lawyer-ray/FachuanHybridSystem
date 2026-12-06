@@ -119,18 +119,18 @@ export function OaLoginDialog({
             <img
               src={qr}
               alt="律所 OA 登录二维码"
-              className="size-[220px] rounded-lg border border-border bg-white object-contain p-1.5"
+              className="size-[220px] rounded-panel border border-border bg-white object-contain p-1.5"
             />
             <p className="text-meta text-muted-foreground">企业微信 › 扫一扫</p>
           </div>
         ) : null}
 
-        <div className="flex items-start gap-2 rounded-md border border-border-light bg-secondary/40 px-3 py-2.5">
+        <div className="flex items-start gap-2 rounded-card border border-border-light bg-secondary/40 px-3 py-2.5">
           <span className="mt-0.5 flex-none">
             {state === 'success' ? (
-              <CheckCircle2 className="size-4 text-status-green" />
+              <CheckCircle2 className="size-4 text-status-green-fg" />
             ) : state === 'failed' ? (
-              <XCircle className="size-4 text-status-red" />
+              <XCircle className="size-4 text-status-red-fg" />
             ) : (
               <Loader2 className="size-4 animate-spin text-muted-foreground" />
             )}

@@ -82,7 +82,7 @@ export function PartyPicker({
     <div ref={wrapRef} className="relative">
       <div
         className={cn(
-          'flex min-h-8 flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 py-1.5 text-body transition-colors',
+          'flex min-h-8 flex-wrap items-center gap-1 rounded-card border border-input bg-background px-2 py-1.5 text-body transition-colors',
           open && 'border-primary ring-1 ring-ring',
         )}
       >
@@ -135,7 +135,7 @@ export function PartyPicker({
           id={listId}
           role={!loading && hits.length > 0 ? 'listbox' : undefined}
           aria-label="当事人候选"
-          className="absolute left-0 right-0 z-20 mt-1 max-h-52 overflow-y-auto rounded-md border border-border bg-popover py-0.5 shadow-md"
+          className="absolute left-0 right-0 z-20 mt-1 max-h-52 overflow-y-auto rounded-card border border-border bg-popover py-0.5 shadow-md"
         >
           {loading && (
             <span className="flex items-center gap-1.5 px-2 py-2 text-small text-muted-foreground">

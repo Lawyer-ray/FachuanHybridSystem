@@ -53,7 +53,7 @@ export function CaseTreeOverview({ cases, onJump }: { cases: DealCase[]; onJump:
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 pt-[13px] pb-1.5 max-[680px]:px-3.5">
         <span className="text-micro font-[650] tracking-[0.07em] text-muted-foreground/70">诉讼程序图</span>
         <span className="text-body font-[620] tabular-nums">{cases.length} 个案件</span>
-        <span className="text-xs text-muted-foreground tabular-nums">
+        <span className="text-small text-muted-foreground tabular-nums">
           {cases.length - done} 在办 · {done} 已结
         </span>
         {/* 图例：色点语义必须写出来，否则读者只能猜 7px 的实心/空心哪个是结了的 */}
@@ -93,7 +93,7 @@ export function CaseTreeOverview({ cases, onJump }: { cases: DealCase[]; onJump:
           执行异议之诉都是合法例外，判断权在律师（与 «模型不下结论» 同一条取舍）。 */}
       {warnings.length > 0 && (
         <div className="flex gap-1.5 border-t border-border-light px-5 py-2 max-[680px]:px-3.5">
-          <TriangleAlert className="mt-[2px] size-3 flex-none text-status-yellow" strokeWidth={2.2} />
+          <TriangleAlert className="mt-[2px] size-3 flex-none text-status-yellow-fg" strokeWidth={2.2} />
           <div className="flex min-w-0 flex-col gap-0.5">
             {warnings.map((w) => (
               <p key={w.caseId} className="text-meta leading-[1.5] text-muted-foreground">

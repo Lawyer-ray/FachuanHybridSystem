@@ -90,7 +90,7 @@ export function SocialCallbackPage() {
           <button
             type="button"
             onClick={() => { void navigate(backTarget, { replace: true }) }}
-            className="text-xs text-primary underline-offset-4 hover:underline"
+            className="text-small text-primary underline-offset-4 hover:underline"
           >
             {backTarget === '/login' ? '返回登录页' : '返回账号绑定'}
           </button>
@@ -98,7 +98,7 @@ export function SocialCallbackPage() {
             <button
               type="button"
               onClick={() => { void navigate('/login', { replace: true }) }}
-              className="text-xs text-muted-foreground underline-offset-4 hover:underline"
+              className="text-small text-muted-foreground underline-offset-4 hover:underline"
             >
               返回登录页
             </button>

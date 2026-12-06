@@ -92,7 +92,7 @@ export function InboxCard({ onOpen, onOpenPack }: InboxProps) {
                   className={cn(
                     'flex h-8 w-8 flex-none items-center justify-center rounded-card border',
                     x.hot
-                      ? 'border-status-red/30 bg-status-red-bg text-status-red'
+                      ? 'border-status-red/30 bg-status-red-bg text-status-red-fg'
                       : 'border-border bg-secondary text-secondary-foreground',
                   )}
                 >

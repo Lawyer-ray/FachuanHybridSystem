@@ -170,7 +170,7 @@ export function RecognizeSplitPane({
             onRevoke={onRevoke}
           />
           {rows.length > 0 && rows.every((r) => r.status !== 'pending') && (
-            <span className="mt-1 block text-center text-meta text-status-green">全部处理完成</span>
+            <span className="mt-1 block text-center text-meta text-status-green-fg">全部处理完成</span>
           )}
         </StepCard>
       </div>

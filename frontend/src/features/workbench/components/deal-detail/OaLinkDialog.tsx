@@ -104,7 +104,7 @@ export function OaLinkDialog({
             </ActionButton>
           </div>
 
-          {error && <p className="text-meta leading-[1.6] text-status-yellow">{error}</p>}
+          {error && <p className="text-meta leading-[1.6] text-status-yellow-fg">{error}</p>}
 
           {candidates.length > 1 && (
             <div className="rounded-card border border-border bg-secondary/30 p-2">

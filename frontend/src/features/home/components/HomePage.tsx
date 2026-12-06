@@ -213,8 +213,8 @@ export function HomePage() {
                 </span>
               ) : (
                 <>
-                  今天 <b className="font-semibold text-status-red">{stats.today}</b> 件事 ·{' '}
-                  <b className="font-semibold text-status-red">{stats.deadline_in_7days}</b> 件紧要事项 7 日内到期 ·
+                  今天 <b className="font-semibold text-status-red-fg">{stats.today}</b> 件事 ·{' '}
+                  <b className="font-semibold text-status-red-fg">{stats.deadline_in_7days}</b> 件紧要事项 7 日内到期 ·
                   本月还有 <b className="font-semibold">{stats.month_court}</b> 个庭期
                 </>
               )}
@@ -238,7 +238,7 @@ export function HomePage() {
                 // 重试 = 失效整个日历域：同一接口的「今日」与统计一起重取，
                 // 不只补视图月那一张卡
                 onRetry={invalidateCalendar}
-                className="rounded-panel px-5 py-[90px] text-sm"
+                className="rounded-panel px-5 py-[90px] text-body"
               />
             ) : (
               <CalendarPanel

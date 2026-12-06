@@ -87,7 +87,7 @@ export function DirectEditDialog({
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/25 p-6" onClick={onClose}>
       <div
-        className="flex max-h-[80vh] w-full max-w-[560px] flex-col overflow-hidden rounded-panel border border-border bg-card shadow-xl"
+        className="flex max-h-[80vh] w-full max-w-[560px] flex-col overflow-hidden rounded-panel border border-border bg-card shadow-md"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-border-light px-4 py-2.5">

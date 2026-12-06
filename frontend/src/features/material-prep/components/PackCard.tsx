@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { FileText } from 'lucide-react'
 import type { InboxMessage } from '../types'
+import { StatusBadge, type Tone } from '@/components/shared/StatusBadge'
 import { friendlyTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -17,7 +18,7 @@ function docPage(i: number) {
   return (
     <div
       key={i}
-      className="relative flex h-[108px] w-[82px] flex-none flex-col gap-[6px] rounded-tag border border-border bg-card p-[14px_12px] shadow-[0_1px_3px_rgba(0,0,0,0.09)]"
+      className="relative flex h-[108px] w-[82px] flex-none flex-col gap-[6px] rounded-tag border border-border bg-card p-[14px_12px] shadow-sm"
       style={{ zIndex: i + 1 }}
     >
       <span className="mb-1 block h-[3px] w-[56%] rounded-tag bg-zinc-300" />
@@ -63,6 +64,9 @@ export const PackCard = memo(function PackCard({
   // 那个减法会把所有已改名的段都算成「未归类」。
   const restUnclassified = Math.max(0, pack.segs - pack.named)
   const shown = Math.max(1, Math.min(pack.mats || 1, 3))
+  // 顶部状态标签三态：未打开=中性 / 已归类=成功 / N 份未归类=待办
+  const badgeTone: Tone =
+    pack.segs === 0 ? 'neutral' : finished ? 'green' : 'yellow'
 
   return (
     <article
@@ -120,32 +124,23 @@ export const PackCard = memo(function PackCard({
           absolute 徽章的上缘齐头裁掉——用户真机实测）。pointer-events-none 让点击
           穿透到下面的整卡打开层 */}
       <div className="pointer-events-none absolute inset-x-0 top-0 z-[3] flex items-start justify-between px-[11px] pt-2">
-        <span
-          className={cn(
-            'flex items-center gap-[5px] rounded-full border px-2 py-[2px] text-micro font-medium',
-            pack.segs === 0
-              ? 'border-zinc-200 bg-zinc-50 text-secondary-foreground'
-              : finished
-                ? 'border-green-200 bg-green-50 text-green-700'
-                : 'border-amber-200 bg-amber-50 text-amber-700',
-          )}
-        >
+        <StatusBadge tone={badgeTone} size="xs" className="gap-[5px] rounded-full px-2 py-[2px]">
           {pack.segs === 0 ? (
             '未打开'
           ) : finished ? (
             <>
-              <span className="h-[5px] w-[5px] rounded-full bg-green-500" />
+              <span className="h-[5px] w-[5px] rounded-full bg-status-green" />
               已归类
             </>
           ) : (
             `${pack.segs - pack.named} 份未归类`
           )}
-        </span>
+        </StatusBadge>
         <span className="rounded-full border border-zinc-200 bg-white/90 px-2 py-[2px] text-micro font-medium text-secondary-foreground">
           {pack.source_name || '收件箱'}
         </span>
         {pack.upload_contract_name && (
-          <span className="max-w-[160px] truncate rounded-full border border-amber-200 bg-amber-50 px-2 py-[2px] text-micro font-medium text-amber-700">
+          <span className="max-w-[160px] truncate rounded-full border border-status-yellow/50 bg-status-yellow-bg px-2 py-[2px] text-micro font-medium text-status-yellow-fg">
             {pack.upload_contract_name}
           </span>
         )}
@@ -154,7 +149,7 @@ export const PackCard = memo(function PackCard({
       {/* 标题 + 事实链 + 进度条：flex-1 吃掉等高的多余高度，进度条被 mt-auto 推到底部 */}
       <div className="flex flex-1 flex-col px-4 pt-[13px]">
         <div className="flex items-baseline gap-1">
-          <h3 className="min-w-0 flex-1 truncate text-sm font-medium tracking-tight">
+          <h3 className="min-w-0 flex-1 truncate text-body font-medium tracking-tight">
             {pack.subject || `材料包 ${pack.id}`}
           </h3>
           <span className="flex-none text-small tabular-nums text-secondary-foreground">
@@ -190,11 +185,11 @@ export const PackCard = memo(function PackCard({
           <div
             className={cn(
               'h-[4px] w-full overflow-hidden rounded-tag bg-secondary',
-              finished && 'bg-green-100',
+              finished && 'bg-status-green-bg',
             )}
           >
             <i
-              className={cn('block h-full rounded-tag', finished ? 'bg-green-500' : 'bg-foreground')}
+              className={cn('block h-full rounded-tag', finished ? 'bg-status-green' : 'bg-foreground')}
               style={{ width: `${finished ? 100 : pct}%` }}
             />
           </div>

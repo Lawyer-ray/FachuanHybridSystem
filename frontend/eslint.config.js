@@ -134,6 +134,40 @@ export default defineConfig([
       'no-restricted-syntax': [
         'error',
         {
+          selector:
+            'Literal[value=/(^|[^a-z-])text-(xs|sm|base|lg|xl|2xl|3xl)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 Tailwind 默认字号档（text-xs/sm/base/lg…），它会把标尺外的 4 档重新引回来。用 text-micro/meta/small/body/lead/title/display/hero。',
+        },
+        {
+          selector:
+            'TemplateElement[value.raw=/(^|[^a-z-])text-(xs|sm|base|lg|xl|2xl|3xl)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 Tailwind 默认字号档（text-xs/sm/base/lg…），它会把标尺外的 4 档重新引回来。用 text-micro/meta/small/body/lead/title/display/hero。',
+        },
+        {
+          selector:
+            'Literal[value=/(^|[^a-z-])rounded-(xs|sm|md|lg|xl|2xl|3xl)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 Tailwind 默认圆角档（rounded-sm/md/lg/xl…）。用 rounded-tag/ctl/card/panel/pill。',
+        },
+        {
+          selector:
+            'TemplateElement[value.raw=/(^|[^a-z-])rounded-(xs|sm|md|lg|xl|2xl|3xl)([^a-z0-9-]|$)/]',
+          message:
+            '禁止 Tailwind 默认圆角档（rounded-sm/md/lg/xl…）。用 rounded-tag/ctl/card/panel/pill。',
+        },
+        {
+          selector:
+            'Literal[value=/(^|[^a-z-])shadow-(xs|lg|xl|2xl)([^a-z0-9-]|$)/]',
+          message: '阴影只有两档：容器 shadow-sm、浮层 shadow-md。删掉 shadow-xs/lg/xl/2xl。',
+        },
+        {
+          selector:
+            'TemplateElement[value.raw=/(^|[^a-z-])shadow-(xs|lg|xl|2xl)([^a-z0-9-]|$)/]',
+          message: '阴影只有两档：容器 shadow-sm、浮层 shadow-md。删掉 shadow-xs/lg/xl/2xl。',
+        },
+        {
           selector: 'Literal[value=/text-\\[[0-9.]+(px|rem)\\]/]',
           message:
             '禁止任意字号（text-[…px]）。用 DESIGN.md §1 的 8 档：text-micro/meta/small/body/lead/title/display/hero。',
@@ -144,14 +178,24 @@ export default defineConfig([
             '禁止任意字号（text-[…px]）。用 DESIGN.md §1 的 8 档：text-micro/meta/small/body/lead/title/display/hero。',
         },
         {
-          selector: 'Literal[value=/rounded-\\[[0-9.]+(px|rem)\\]/]',
+          selector: 'Literal[value=/rounded-((t|b|l|r|tl|tr|bl|br|s|e)-)?\\[[0-9.]+(px|rem)\\]/]',
           message:
             '禁止任意圆角（rounded-[…px]）。用 DESIGN.md §2 的 5 档：rounded-tag/ctl/card/panel/pill。',
         },
         {
-          selector: 'TemplateElement[value.raw=/rounded-\\[[0-9.]+(px|rem)\\]/]',
+          selector: 'TemplateElement[value.raw=/rounded-((t|b|l|r|tl|tr|bl|br|s|e)-)?\\[[0-9.]+(px|rem)\\]/]',
           message:
             '禁止任意圆角（rounded-[…px]）。用 DESIGN.md §2 的 5 档：rounded-tag/ctl/card/panel/pill。',
+        },
+        {
+          selector: 'Literal[value=/(bg|text|border|ring|fill|stroke|divide)-\\[#/]',
+          message:
+            '禁止任意 hex 颜色。它是唯一能完全绕过令牌与暗色主题的通道；用语义令牌或先在 DESIGN.md 登记新令牌。',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/(bg|text|border|ring|fill|stroke|divide)-\\[#/]',
+          message:
+            '禁止任意 hex 颜色。它是唯一能完全绕过令牌与暗色主题的通道；用语义令牌或先在 DESIGN.md 登记新令牌。',
         },
         {
           selector: 'Literal[value=/shadow-\\[/]',
@@ -165,13 +209,13 @@ export default defineConfig([
         },
         {
           selector:
-            'Literal[value=/(^|[\s"`])(text|bg|border|ring|fill|stroke)-(red|green|emerald|amber|yellow|blue|indigo|purple|rose|orange|teal|cyan|lime|sky|violet|fuchsia|pink)-[0-9]{2,3}/]',
+            'Literal[value=/(text|bg|border|ring|fill|stroke)-(red|green|emerald|amber|yellow|blue|indigo|purple|rose|orange|teal|cyan|lime|sky|violet|fuchsia|pink)-[0-9]{2,3}/]',
           message:
             '禁止直取调色板表达状态。用语义令牌：text-status-red / bg-status-green-bg 等（DESIGN.md §3）；状态徽标统一走 StatusBadge。',
         },
         {
           selector:
-            'TemplateElement[value.raw=/(^|[\s"`])(text|bg|border|ring|fill|stroke)-(red|green|emerald|amber|yellow|blue|indigo|purple|rose|orange|teal|cyan|lime|sky|violet|fuchsia|pink)-[0-9]{2,3}/]',
+            'TemplateElement[value.raw=/(text|bg|border|ring|fill|stroke)-(red|green|emerald|amber|yellow|blue|indigo|purple|rose|orange|teal|cyan|lime|sky|violet|fuchsia|pink)-[0-9]{2,3}/]',
           message:
             '禁止直取调色板表达状态。用语义令牌：text-status-red / bg-status-green-bg 等（DESIGN.md §3）；状态徽标统一走 StatusBadge。',
         },

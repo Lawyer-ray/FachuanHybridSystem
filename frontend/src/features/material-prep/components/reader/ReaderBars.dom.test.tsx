@@ -55,11 +55,11 @@ describe('SegmentHeader', () => {
     expect(screen.queryByRole('button', { name: '并入上一份' })).toBeNull()
   })
 
-  it('未归类：不再有类型胶囊控件，名字亮琥珀并提示改名词', () => {
+  it('未归类：不再有类型胶囊控件，名字亮黄并提示改名词', () => {
     render(<SegmentHeader seg={{ ...seg, t: '' }} si={1} color="#0ea5e9" classified={false} {...noop} onMerge={vi.fn()} />)
     expect(screen.queryByText(/未归类/)).toBeNull()
     const nameBtn = screen.getByRole('button', { name: /赖某-移交诉讼材料/ })
-    expect(nameBtn.className).toContain('text-amber-700')
+    expect(nameBtn.className).toContain('text-status-yellow-fg')
   })
 
   it('段头标页区间 + 页数：同源「P1–2 · 2 页」，跨源「跨源 · 2 页」', () => {

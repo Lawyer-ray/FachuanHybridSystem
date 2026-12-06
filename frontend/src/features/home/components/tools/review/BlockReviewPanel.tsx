@@ -48,7 +48,7 @@ function ScoreBadge({ block }: { block: ParseBlock }) {
   if (state === 'risky') {
     return (
       <span
-        className="flex flex-none items-center gap-1 rounded-ctl border border-status-red/40 bg-status-red-bg px-1.5 py-[1px] text-micro font-semibold text-status-red"
+        className="flex flex-none items-center gap-1 rounded-ctl border border-status-red/40 bg-status-red-bg px-1.5 py-[1px] text-micro font-semibold text-status-red-fg"
         title={`置信度 ${formatConfidence(block.confidence)}，低于阈值 ${REVIEW_THRESHOLD}`}
       >
         <AlertTriangle className="h-2.5 w-2.5" />
@@ -58,7 +58,7 @@ function ScoreBadge({ block }: { block: ParseBlock }) {
   }
   return (
     <span
-      className="flex flex-none items-center gap-1 rounded-ctl border border-status-green/40 bg-status-green-bg px-1.5 py-[1px] text-micro font-semibold text-status-green"
+      className="flex flex-none items-center gap-1 rounded-ctl border border-status-green/40 bg-status-green-bg px-1.5 py-[1px] text-micro font-semibold text-status-green-fg"
       title={`置信度 ${formatConfidence(block.confidence)}`}
     >
       <CheckCircle2 className="h-2.5 w-2.5" />
@@ -102,7 +102,7 @@ function BlockRow({ block, dimmed }: { block: ParseBlock; dimmed?: boolean }) {
           </span>
         </div>
         {block.review_reason && (
-          <div className="mt-0.5 text-micro leading-snug text-status-red">{block.review_reason}</div>
+          <div className="mt-0.5 text-micro leading-snug text-status-red-fg">{block.review_reason}</div>
         )}
       </div>
     </div>
@@ -188,7 +188,7 @@ export function BlockReviewPanel({
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta">
         <span className="font-semibold text-foreground">{reviewHeadline(stats)}</span>
         {stats.risky > 0 && (
-          <span className="text-status-red">
+          <span className="text-status-red-fg">
             <AlertTriangle className="mr-0.5 inline h-2.5 w-2.5" />
             {stats.risky} 块低分
           </span>

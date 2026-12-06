@@ -40,7 +40,7 @@ export function ProjectEditPage() {
           error={q.error ?? '项目不存在'}
           onRetry={() => void q.refetch()}
           retryText="重试"
-          className="text-sm"
+          className="text-body"
         />
       </div>
     )
