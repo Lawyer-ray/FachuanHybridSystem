@@ -44,7 +44,7 @@ export function DetailHeader({
 
   return (
     <>
-      <nav className="mb-3.5 flex gap-[7px] text-[12.5px] text-muted-foreground">
+      <nav className="mb-3.5 flex gap-[7px] text-small text-muted-foreground">
         <Link to="/projects" className="transition-colors hover:text-foreground">
           项目
         </Link>
@@ -60,7 +60,7 @@ export function DetailHeader({
         {/* 标题行：标题与动作并排（窄屏各自占一整行，见两个 max-[680px] 分支） */}
         <div className="flex flex-wrap items-start gap-[18px]">
           <div className="min-w-0 flex-1 max-[680px]:basis-full">
-            <h1 className="text-[23px] leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-[19px]">
+            <h1 className="text-display leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-title">
               {deal.client}
             </h1>
           </div>
@@ -94,17 +94,17 @@ export function DetailHeader({
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
           <MetaLine
             parts={headerMetaParts(deal)}
-            className="text-[13px] leading-[1.8] text-muted-foreground tabular-nums"
+            className="text-body leading-[1.8] text-muted-foreground tabular-nums"
           />
           {stageChips && stageChips.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
-              <span className="text-[11px] tracking-[0.04em] text-muted-foreground/70">代理阶段</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-muted-foreground">
+              <span className="text-meta tracking-[0.04em] text-muted-foreground/70">代理阶段</span>
               {stageChips.map((c) => (
                 <span
                   key={c.stage}
                   title={c.state === 'todo' ? '未启动' : c.state === 'done' ? '已结' : '在办'}
                   className={
-                    'inline-flex items-center gap-[5px] rounded-[6px] border border-border-light px-1.5 py-[1px] ' +
+                    'inline-flex items-center gap-[5px] rounded-ctl border border-border-light px-1.5 py-[1px] ' +
                     (c.state === 'todo' ? 'text-muted-foreground/70' : 'font-[600] text-secondary-foreground')
                   }
                 >

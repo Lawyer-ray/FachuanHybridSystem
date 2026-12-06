@@ -170,13 +170,13 @@ export function DraftDialog({
 
         <div className="flex flex-col gap-3 pt-1">
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium">文书类型</span>
+            <span className="text-small font-medium">文书类型</span>
             <select
               data-testid="draft-doc-type"
               value={docType}
               disabled={pending || types.isPending}
               onChange={(e) => setDocType(e.target.value)}
-              className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-[13px] text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
+              className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
             >
               <option value="">{types.isPending ? '正在加载文书类型…' : '请选择文书类型'}</option>
               {(types.data ?? []).map((t) => (
@@ -188,12 +188,12 @@ export function DraftDialog({
           </label>
 
           {types.error != null && (
-            <p className="text-[12px] text-destructive">
+            <p className="text-small text-destructive">
               文书类型没拉到：{errMessage(types.error, '接口异常，请稍后重试')}
             </p>
           )}
 
-          <div className="flex gap-1 rounded-[8px] bg-secondary p-1" role="group" aria-label="起草弹窗视图">
+          <div className="flex gap-1 rounded-card bg-secondary p-1" role="group" aria-label="起草弹窗视图">
             {(
               [
                 ['readiness', '看缺口'],
@@ -206,7 +206,7 @@ export function DraftDialog({
                 aria-pressed={view === key}
                 onClick={() => setView(key)}
                 className={cn(
-                  'flex-1 rounded-[6px] px-2 py-1 text-[12px] font-medium transition-colors',
+                  'flex-1 rounded-ctl px-2 py-1 text-small font-medium transition-colors',
                   view === key
                     ? 'bg-background text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground',
@@ -220,7 +220,7 @@ export function DraftDialog({
           {view === 'readiness' ? (
             <div className="flex flex-col gap-2.5">
               {assess.isPending ? (
-                <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+                <p className="flex items-center gap-1.5 text-small text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" />
                   正在把材料逐条对到要件上，通常 20~40 秒。
                 </p>
@@ -235,7 +235,7 @@ export function DraftDialog({
                 </>
               ) : (
                 <>
-                  <p className="text-[12px] leading-[1.7] text-muted-foreground">
+                  <p className="text-small leading-[1.7] text-muted-foreground">
                     先判断本案材料够不够支撑这份文书：只读，不动任何文件。缺口按「必须补 / 影响金额 /
                     影响胜诉」列出来，可以直接复制给委托人或助理。
                   </p>
@@ -252,7 +252,7 @@ export function DraftDialog({
                     </Button>
                   </div>
                   {!hasDocType && (
-                    <p className="text-[11.5px] text-muted-foreground">先选文书类型，再判断材料够不够。</p>
+                    <p className="text-meta text-muted-foreground">先选文书类型，再判断材料够不够。</p>
                   )}
                 </>
               )}
@@ -260,29 +260,29 @@ export function DraftDialog({
           ) : (
             <div className="flex flex-col gap-3">
               <label className="flex flex-col gap-1.5">
-                <span className="text-[12px] font-medium">批注署名</span>
+                <span className="text-small font-medium">批注署名</span>
                 <input
                   data-testid="draft-comment-author"
                   value={commentAuthor}
                   disabled={pending}
                   onChange={(e) => setCommentAuthor(e.target.value)}
                   placeholder={DEFAULT_COMMENT_AUTHOR}
-                  className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-[13px] text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
                 />
-                <span className="text-[11.5px] leading-[1.6] text-muted-foreground">
+                <span className="text-meta leading-[1.6] text-muted-foreground">
                   生成后，正文里没填上的位置会挂批注；这里填的名字就是律师在「审阅」面板里看到的人。
                 </span>
               </label>
 
               <label className="flex flex-col gap-1.5">
-                <span className="text-[12px] font-medium">补充说明（可选）</span>
+                <span className="text-small font-medium">补充说明（可选）</span>
                 <Textarea
                   data-testid="draft-instruction"
                   value={instruction}
                   disabled={pending}
                   onChange={(e) => setInstruction(e.target.value)}
                   placeholder="例：被告主张合同无效，管辖条款写「约定不明」。"
-                  className="min-h-[72px] text-[13px]"
+                  className="min-h-[72px] text-body"
                 />
               </label>
             </div>
@@ -290,20 +290,20 @@ export function DraftDialog({
 
           {/* 判断失败与视图无关：错误行常驻，否则切到「生成文书」后按钮凭空变成「直接生成」 */}
           {assessFailed && (
-            <p className="text-[12px] leading-[1.7] text-destructive" data-testid="draft-assess-failure">
+            <p className="text-small leading-[1.7] text-destructive" data-testid="draft-assess-failure">
               材料判断没跑成功：{errMessage(assess.error, '接口异常，请稍后重试')}。这不影响起草，可以直接生成。
             </p>
           )}
 
           {pending && (
-            <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            <p className="flex items-center gap-1.5 text-small text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
               正在按模板填槽并落盘，通常 30 秒到 2 分钟，先别关窗口。
             </p>
           )}
 
           {failure != null && (
-            <div className="rounded-[8px] border border-destructive/40 bg-destructive/5 px-3 py-2 text-[12.5px] leading-[1.7]">
+            <div className="rounded-card border border-destructive/40 bg-destructive/5 px-3 py-2 text-small leading-[1.7]">
               <b className="font-[620]">没有生成成功</b>
               <p className="mt-1 break-words text-destructive" data-testid="draft-failure">
                 {failure}

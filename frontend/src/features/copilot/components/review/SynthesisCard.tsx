@@ -33,35 +33,35 @@ export function SynthesisCard({ synthesis }: { synthesis: SynthesisView }) {
     <section
       data-testid="synthesis-card"
       aria-label="综合结论"
-      className="min-w-0 rounded-[8px] border border-border bg-secondary/30 p-2 text-xs"
+      className="min-w-0 rounded-card border border-border bg-secondary/30 p-2 text-xs"
     >
       <header className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <span className="flex-none font-medium">综合结论</span>
         {synthesis.model && (
-          <span className="min-w-0 truncate text-[10px] text-muted-foreground" data-testid="synthesis-model" title={synthesis.model}>
+          <span className="min-w-0 truncate text-micro text-muted-foreground" data-testid="synthesis-model" title={synthesis.model}>
             {synthesis.model}
           </span>
         )}
         {total > 0 && (
-          <span className="flex-none text-[10px] text-muted-foreground tabular-nums" data-testid="synthesis-tokens">
+          <span className="flex-none text-micro text-muted-foreground tabular-nums" data-testid="synthesis-tokens">
             tokens {total}（提示 {prompt} / 完成 {completion}）
           </span>
         )}
       </header>
 
-      <div data-copilot-selection-root className="copilot-md mt-1 break-words text-[13px] leading-relaxed">
+      <div data-copilot-selection-root className="copilot-md mt-1 break-words text-body leading-relaxed">
         <AssistantMarkdown text={synthesis.text} streaming={false} />
       </div>
 
       <div className="mt-1.5 space-y-1 border-t border-border pt-1.5">
         {synthesis.lanesUsed.length > 0 && (
-          <p className="text-[11px] text-muted-foreground" data-testid="synthesis-lanes">
+          <p className="text-meta text-muted-foreground" data-testid="synthesis-lanes">
             参与栏：{synthesis.lanesUsed.map((lane) => lane.label).join('、')}
           </p>
         )}
 
         {synthesis.dropped.length > 0 && (
-          <p className="text-[11px] text-amber-600 dark:text-amber-500" data-testid="synthesis-dropped">
+          <p className="text-meta text-amber-600 dark:text-amber-500" data-testid="synthesis-dropped">
             未参与合成：
             {synthesis.dropped.map((dropped) => `${dropped.label}（${dropped.reason}）`).join('、')}
           </p>
@@ -69,10 +69,10 @@ export function SynthesisCard({ synthesis }: { synthesis: SynthesisView }) {
 
         {synthesis.citations.length > 0 && (
           <div data-testid="synthesis-citations">
-            <div className="text-[11px] font-medium text-muted-foreground">来源锚点（哪一栏引的，不是核验结果）</div>
+            <div className="text-meta font-medium text-muted-foreground">来源锚点（哪一栏引的，不是核验结果）</div>
             <ul className="mt-0.5 space-y-0.5">
               {synthesis.citations.map((citation, index) => (
-                <li key={index} className="text-[11px]">
+                <li key={index} className="text-meta">
                   <span className="text-muted-foreground">{citation.label}</span> · {citation.quote}
                 </li>
               ))}
@@ -83,10 +83,10 @@ export function SynthesisCard({ synthesis }: { synthesis: SynthesisView }) {
         {synthesis.unverified.length > 0 && (
           <div data-testid="synthesis-unverified">
             {/* 「没核上」≠「错」：这里只说本轮检索没兜住，不指控引用造假 */}
-            <div className="text-[11px] font-medium text-muted-foreground">未核验（本轮检索没兜住，不等于引用有误）</div>
+            <div className="text-meta font-medium text-muted-foreground">未核验（本轮检索没兜住，不等于引用有误）</div>
             <ul className="mt-0.5 space-y-0.5">
               {synthesis.unverified.map((item, index) => (
-                <li key={index} className="text-[11px]">
+                <li key={index} className="text-meta">
                   {item}
                 </li>
               ))}

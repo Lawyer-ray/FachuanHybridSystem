@@ -84,8 +84,8 @@ export function BindingsPanel() {
   return (
     <>
       <section>
-        <h2 className="text-[16px] font-semibold tracking-[-0.01em]">账号绑定</h2>
-        <p className="mt-1.5 text-[12.5px] leading-[1.8] text-muted-foreground">
+        <h2 className="text-lead font-semibold tracking-[-0.01em]">账号绑定</h2>
+        <p className="mt-1.5 text-small leading-[1.8] text-muted-foreground">
           绑定后即可在登录页用对应平台直接登录，无需输入密码。未绑定的社交账号无法登录，
           系统不会自动为其创建律师账号。
         </p>
@@ -123,13 +123,13 @@ export function BindingsPanel() {
                     index > 0 ? 'border-t border-border' : ''
                   }`}
                 >
-                  <span className="flex size-9 flex-none items-center justify-center rounded-[10px] bg-secondary text-[13px] font-semibold text-secondary-foreground">
+                  <span className="flex size-9 flex-none items-center justify-center rounded-card bg-secondary text-body font-semibold text-secondary-foreground">
                     {provider.display_name.slice(0, 1) || provider.name.slice(0, 1)}
                   </span>
 
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13.5px] font-medium">{provider.display_name}</div>
-                    <div className="mt-[2px] truncate text-[11.5px] text-muted-foreground">
+                    <div className="text-body font-medium">{provider.display_name}</div>
+                    <div className="mt-[2px] truncate text-meta text-muted-foreground">
                       {account
                         ? [account.display_name || '已绑定', boundAtText(account.bound_at)].filter(Boolean).join(' · ')
                         : available
@@ -158,7 +158,7 @@ export function BindingsPanel() {
             })}
         </div>
 
-        <p className="mt-3 text-[11.5px] leading-[1.7] text-muted-foreground">
+        <p className="mt-3 text-meta leading-[1.7] text-muted-foreground">
           换绑同一平台的其他账号：先解绑当前账号，再绑定新的。解绑期间该平台无法登录，可继续用账号密码登录。
         </p>
 

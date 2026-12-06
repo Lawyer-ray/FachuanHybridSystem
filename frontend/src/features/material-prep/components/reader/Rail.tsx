@@ -196,7 +196,7 @@ export function Rail({
               data-inconsistency-entry
               onClick={onOpenInconsistencies}
               title={`全本 ${inconsistencies.length} 处跨页写法不一致（待核对）`}
-              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <ScanText className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{inconsistencies.length}</span>
@@ -209,7 +209,7 @@ export function Rail({
               data-doc-todo-entry
               onClick={onOpenDocTodos}
               title={`全卷 ${docTodoCount} 页证件材料关键字段未读出`}
-              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <IdCard className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{docTodoCount}</span>
@@ -223,7 +223,7 @@ export function Rail({
               data-engine-disagreement-entry
               onClick={onOpenEngineDisagreements}
               title={`${engineUnchecked} 处两个引擎读得不一样，尚待核对`}
-              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex flex-none items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
               <ScanSearch className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{engineUnchecked}</span>
@@ -237,7 +237,7 @@ export function Rail({
               data-page-anomaly-entry
               title={`全卷 ${riskPageCount.total} 页识别风险待核对（同页只计一次；退化 ${riskPageCount.degenerate} 页 / 列数异常 ${riskPageCount.column} 页）`}
               aria-label={`全卷 ${riskPageCount.total} 页识别风险待核对，其中退化 ${riskPageCount.degenerate} 页、表格列数异常 ${riskPageCount.column} 页`}
-              className="flex flex-none cursor-default items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground"
+              className="flex flex-none cursor-default items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-muted-foreground"
             >
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
               <span className="rounded-full bg-secondary px-1 tabular-nums">{riskPageCount.total}</span>
@@ -256,12 +256,12 @@ export function Rail({
 
       {/* 多选操作条：⌘/⇧+点 行选中 ≥2 份时出现 */}
       {sel.length >= 2 && (
-        <div className="sticky top-0 z-10 flex items-center gap-1.5 rounded-lg border border-border bg-card/95 px-2 py-1.5 text-[12px] shadow-sm backdrop-blur">
+        <div className="sticky top-0 z-10 flex items-center gap-1.5 rounded-lg border border-border bg-card/95 px-2 py-1.5 text-small shadow-sm backdrop-blur">
           <span className="flex-none text-muted-foreground">已选 {sel.length} 份</span>
           <button
             type="button"
             onClick={mergeSelected}
-            className="ml-auto rounded-md bg-foreground px-2 py-1 text-[12px] font-medium text-background hover:bg-zinc-700"
+            className="ml-auto rounded-md bg-foreground px-2 py-1 text-small font-medium text-background hover:bg-zinc-700"
           >
             合并为一份
           </button>
@@ -286,14 +286,14 @@ export function Rail({
               <ContextMenuTrigger asChild>
                 <div className="group flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-secondary" title={title}>
                   <span className="text-secondary-foreground">{matIcon(m)}</span>
-                  <span className="min-w-0 flex-1 truncate text-[13px]">{label}</span>
+                  <span className="min-w-0 flex-1 truncate text-body">{label}</span>
                   {m.from && !isArchive && (
-                    <span className="flex-none rounded bg-secondary px-1 text-[10px] leading-4 text-muted-foreground" title={`来自压缩包：${m.from}`}>
+                    <span className="flex-none rounded bg-secondary px-1 text-micro leading-4 text-muted-foreground" title={`来自压缩包：${m.from}`}>
                       包内
                     </span>
                   )}
                   {isArchive && (
-                    <span className="flex-none rounded bg-amber-500/15 px-1 text-[10px] leading-4 text-amber-700 dark:text-amber-400" title="拖回工作台可再展开">
+                    <span className="flex-none rounded bg-amber-500/15 px-1 text-micro leading-4 text-amber-700 dark:text-amber-400" title="拖回工作台可再展开">
                       压缩包
                     </span>
                   )}
@@ -306,7 +306,7 @@ export function Rail({
                   >
                     <PencilLine className="h-3.5 w-3.5" />
                   </button>
-                  <span className="flex-none text-[11px] tabular-nums text-muted-foreground">{m.pages} 页 ↗ {segs.length} 份</span>
+                  <span className="flex-none text-meta tabular-nums text-muted-foreground">{m.pages} 页 ↗ {segs.length} 份</span>
                 </div>
               </ContextMenuTrigger>
               <ContextMenuContent>
@@ -324,10 +324,10 @@ export function Rail({
 
       {cross.length > 0 && (
         <div>
-          <div className="flex items-center gap-1.5 px-1.5 py-1 text-[13px] text-secondary-foreground">
+          <div className="flex items-center gap-1.5 px-1.5 py-1 text-body text-secondary-foreground">
             <Layers className="h-4 w-4" />
             <span className="min-w-0 flex-1 truncate">跨源合并</span>
-            <span className="text-[11px] tabular-nums text-muted-foreground">{cross.length} 份</span>
+            <span className="text-meta tabular-nums text-muted-foreground">{cross.length} 份</span>
           </div>
           <div className="ml-2 mt-0.5 flex flex-col gap-0.5 border-l border-zinc-200 pl-2.5">
             {cross.map((si) => (

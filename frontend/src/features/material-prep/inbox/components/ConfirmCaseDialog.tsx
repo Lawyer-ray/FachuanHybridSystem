@@ -74,26 +74,26 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-[420px]">
-        <DialogTitle className="text-[15px]">指定案件或项目并归位</DialogTitle>
-        <DialogDescription className="text-[12px] leading-relaxed text-muted-foreground">
+        <DialogTitle className="text-lead">指定案件或项目并归位</DialogTitle>
+        <DialogDescription className="text-small leading-relaxed text-muted-foreground">
           这批回传件认不出属于哪个案件或项目。选中后按已有的分段切份，写进对应的卷宗。
         </DialogDescription>
 
         {/* 系统已经猜过的目标：律师先看这几项，命中就直接点，不必自己搜 */}
         {filing.candidates.length > 0 && (
           <section className="space-y-1">
-            <h3 className="text-[11px] font-semibold text-muted-foreground">系统候选</h3>
+            <h3 className="text-meta font-semibold text-muted-foreground">系统候选</h3>
             <ul className="max-h-[160px] space-y-1 overflow-y-auto" aria-label="系统候选">
               {filing.candidates.map((candidate, index) => {
                 const target = targetOf(candidate)
                 const active = target != null && picked?.kind === target.kind && picked.id === target.id
                 const body = (
                   <>
-                    <span className="block truncate text-[12.5px] text-foreground" title={candidate.name}>
+                    <span className="block truncate text-small text-foreground" title={candidate.name}>
                       {candidate.name}
                     </span>
                     {candidate.reason && (
-                      <span className="block truncate text-[10.5px] text-muted-foreground" title={candidate.reason}>
+                      <span className="block truncate text-micro text-muted-foreground" title={candidate.reason}>
                         {candidate.reason}
                       </span>
                     )}
@@ -106,7 +106,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
                         type="button"
                         onClick={() => setPicked(target)}
                         className={cn(
-                          'w-full rounded-[7px] border px-2.5 py-1.5 text-left transition-colors',
+                          'w-full rounded-ctl border px-2.5 py-1.5 text-left transition-colors',
                           active ? 'border-status-blue bg-status-blue-bg' : 'border-border hover:bg-secondary/60',
                         )}
                       >
@@ -114,7 +114,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
                       </button>
                     ) : (
                       // 候选自己没带目标 id：仍然列出来（律师要知道系统猜的是这个），但不能点
-                      <div className="w-full rounded-[7px] border border-border px-2.5 py-1.5 text-left opacity-60">
+                      <div className="w-full rounded-ctl border border-border px-2.5 py-1.5 text-left opacity-60">
                         {body}
                       </div>
                     )}
@@ -125,7 +125,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
           </section>
         )}
 
-        <label className="flex items-center gap-2 rounded-[7px] border border-input bg-background px-2.5">
+        <label className="flex items-center gap-2 rounded-ctl border border-input bg-background px-2.5">
           <Search className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
           <input
             value={search.keyword}
@@ -136,7 +136,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
             }}
             placeholder="输入案号 / 案件名 / 当事人"
             aria-label="检索案件"
-            className="h-9 min-w-0 flex-1 bg-transparent text-[12.5px] outline-none"
+            className="h-9 min-w-0 flex-1 bg-transparent text-small outline-none"
           />
           {searching && <Loader2 className="h-3.5 w-3.5 flex-none animate-spin text-muted-foreground" aria-hidden />}
         </label>
@@ -151,29 +151,29 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
                   type="button"
                   onClick={() => setPicked({ kind: 'case', id: item.id, name: item.name })}
                   className={cn(
-                    'w-full rounded-[7px] border px-2.5 py-1.5 text-left transition-colors',
+                    'w-full rounded-ctl border px-2.5 py-1.5 text-left transition-colors',
                     active ? 'border-status-blue bg-status-blue-bg' : 'border-border hover:bg-secondary/60',
                   )}
                 >
-                  <span className="block truncate text-[12.5px] text-foreground" title={item.name}>
+                  <span className="block truncate text-small text-foreground" title={item.name}>
                     {item.name}
                   </span>
-                  {caseNo && <span className="block text-[10.5px] text-muted-foreground">{caseNo}</span>}
+                  {caseNo && <span className="block text-micro text-muted-foreground">{caseNo}</span>}
                 </button>
               </li>
             )
           })}
         </ul>
-        {search.error && <p className="text-[11.5px] text-status-red">案件检索失败，请稍后重试</p>}
+        {search.error && <p className="text-meta text-status-red">案件检索失败，请稍后重试</p>}
         {!searching && !search.error && search.keyword.trim() !== '' && cases.length === 0 && (
-          <p className="text-[11.5px] text-muted-foreground">没有匹配的案件，换个案号或当事人试试。</p>
+          <p className="text-meta text-muted-foreground">没有匹配的案件，换个案号或当事人试试。</p>
         )}
 
         <div className="flex justify-end gap-2 border-t border-border pt-3">
           <button
             type="button"
             onClick={onClose}
-            className="h-[28px] rounded-[7px] border border-border px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-secondary"
+            className="h-[28px] rounded-ctl border border-border px-2.5 text-small font-medium text-foreground transition-colors hover:bg-secondary"
           >
             取消
           </button>
@@ -181,7 +181,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
             type="button"
             onClick={submit}
             disabled={!picked || confirm.isPending}
-            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-foreground px-2.5 text-[12px] font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
+            className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-foreground px-2.5 text-small font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {confirm.isPending && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
             确认归位

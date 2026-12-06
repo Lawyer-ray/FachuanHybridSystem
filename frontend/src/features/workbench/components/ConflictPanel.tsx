@@ -111,7 +111,7 @@ export function ConflictBadge({
 
   if (lookup.loading) {
     return (
-      <span className={cn('inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-[1px] text-[10.5px]', MUTED_BADGE)}>
+      <span className={cn('inline-flex items-center gap-1 rounded-tag border px-1.5 py-[1px] text-micro', MUTED_BADGE)}>
         <Loader2 className="size-3 animate-spin" aria-hidden /> 查利冲…
       </span>
     )
@@ -126,7 +126,7 @@ export function ConflictBadge({
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className={cn('rounded-[5px] border px-1.5 py-[1px] text-[10.5px]', BADGE.unknown.className)}
+          className={cn('rounded-tag border px-1.5 py-[1px] text-micro', BADGE.unknown.className)}
         >
           没查成
         </button>
@@ -142,7 +142,7 @@ export function ConflictBadge({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className={cn('rounded-[5px] border px-1.5 py-[1px] text-[10.5px]', BADGE[verdict].className)}
+        className={cn('rounded-tag border px-1.5 py-[1px] text-micro', BADGE[verdict].className)}
       >
         {badgeText(verdict, hitCount(lookup.result))}
       </button>
@@ -172,10 +172,10 @@ export function ConflictPanel({
   const reason = humanizeConflictReason(lookup.error ?? result?.degraded_reason)
 
   return (
-    <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[400px] max-w-[80vw] rounded-[9px] border border-border bg-popover p-2.5 text-left shadow-md">
-      <p className="text-[11.5px] font-[620] text-foreground">{name} · 利冲预查</p>
-      <p className="mt-1 text-[11.5px] leading-[1.6] text-secondary-foreground">{advice}</p>
-      {reason && <p className="mt-1 text-[11px] leading-[1.6] text-status-yellow">没查成：{reason}</p>}
+    <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[400px] max-w-[80vw] rounded-card border border-border bg-popover p-2.5 text-left shadow-md">
+      <p className="text-meta font-[620] text-foreground">{name} · 利冲预查</p>
+      <p className="mt-1 text-meta leading-[1.6] text-secondary-foreground">{advice}</p>
+      {reason && <p className="mt-1 text-meta leading-[1.6] text-status-yellow">没查成：{reason}</p>}
 
       {result && result.hits.length > 0 && (
         <div className="mt-1.5 flex max-h-[220px] flex-col overflow-y-auto">
@@ -187,7 +187,7 @@ export function ConflictPanel({
               <div className="flex items-baseline gap-1.5">
                 <span
                   className={cn(
-                    'flex-none rounded-[4px] px-1 text-[10px]',
+                    'flex-none rounded-tag px-1 text-micro',
                     hit.role === '本所客户'
                       ? 'bg-status-purple-bg text-status-purple'
                       : 'bg-secondary text-secondary-foreground',
@@ -195,14 +195,14 @@ export function ConflictPanel({
                 >
                   {hit.role}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-[11.5px] font-[560] text-foreground">
+                <span className="min-w-0 flex-1 truncate text-meta font-[560] text-foreground">
                   {hit.project_name || '（案件名为空）'}
                 </span>
                 {hit.project_no && (
-                  <span className="flex-none text-[10.5px] text-muted-foreground">{hit.project_no}</span>
+                  <span className="flex-none text-micro text-muted-foreground">{hit.project_no}</span>
                 )}
               </div>
-              <div className="flex flex-wrap gap-x-2 text-[10.5px] text-muted-foreground">
+              <div className="flex flex-wrap gap-x-2 text-micro text-muted-foreground">
                 <span className={hit.status_open ? 'text-status-red' : undefined}>
                   {hit.status || '状态未知'}
                   {hit.status_open ? '（在办）' : ''}
@@ -216,13 +216,13 @@ export function ConflictPanel({
       )}
 
       <div className="mt-1.5 flex items-center justify-between gap-2">
-        <span className="text-[10.5px] leading-[1.5] text-muted-foreground/80">
+        <span className="text-micro leading-[1.5] text-muted-foreground/80">
           预查结果，正式结论以 OA 立项申请里的利冲审批为准
         </span>
         {onRetry && (lookup.error || verdict === 'unknown') && (
           <button
             type="button"
-            className="flex-none text-[10.5px] underline underline-offset-2 hover:text-foreground"
+            className="flex-none text-micro underline underline-offset-2 hover:text-foreground"
             onClick={onRetry}
           >
             重查

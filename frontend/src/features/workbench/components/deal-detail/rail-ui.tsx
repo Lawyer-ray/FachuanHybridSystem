@@ -11,8 +11,8 @@ import type { ReactNode } from 'react'
 export function StatCell({ label, value, muted = false }: { label: string; value: string; muted?: boolean }) {
   return (
     <div className="flex flex-col items-center gap-px py-[7px]">
-      <span className="text-[10.5px] text-muted-foreground/80">{label}</span>
-      <b className={'text-[13.5px] font-[680] tabular-nums ' + (muted ? 'text-muted-foreground/50' : 'text-secondary-foreground')}>
+      <span className="text-micro text-muted-foreground/80">{label}</span>
+      <b className={'text-body font-[680] tabular-nums ' + (muted ? 'text-muted-foreground/50' : 'text-secondary-foreground')}>
         {value}
       </b>
     </div>
@@ -38,9 +38,9 @@ export function Subhead({
 }) {
   return (
     <div className="mt-[13px] mb-[5px] flex items-center gap-1.5">
-      <span className="text-[11px] font-[650] text-muted-foreground/80">{title}</span>
-      <span className="text-[10.5px] tabular-nums text-muted-foreground/60">· {count}</span>
-      {extra && <span className="ml-auto text-[10.5px] font-[620] text-status-yellow">{extra}</span>}
+      <span className="text-meta font-[650] text-muted-foreground/80">{title}</span>
+      <span className="text-micro tabular-nums text-muted-foreground/60">· {count}</span>
+      {extra && <span className="ml-auto text-micro font-[620] text-status-yellow">{extra}</span>}
       {action && <span className="ml-auto flex flex-none items-center">{action}</span>}
     </div>
   )
@@ -55,7 +55,7 @@ export function InvoiceStatusBadge({ status, label }: { status: string; label?: 
         ? 'bg-status-yellow/12 text-status-yellow'
         : 'bg-secondary text-muted-foreground'
   return (
-    <span className={'rounded-[5px] px-1.5 py-px text-[10px] font-[620] whitespace-nowrap ' + tone}>
+    <span className={'rounded-tag px-1.5 py-px text-micro font-[620] whitespace-nowrap ' + tone}>
       {label || '未开票'}
     </span>
   )

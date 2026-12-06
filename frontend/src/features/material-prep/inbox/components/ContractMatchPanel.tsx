@@ -41,7 +41,7 @@ export function ContractMatchPanel({ messageId }: { messageId: number }) {
 
   if (q.isLoading) {
     return (
-      <div className="flex items-center gap-2 px-1 py-3 text-[12px] text-muted-foreground">
+      <div className="flex items-center gap-2 px-1 py-3 text-small text-muted-foreground">
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         正在匹配在办项目…
       </div>
@@ -51,7 +51,7 @@ export function ContractMatchPanel({ messageId }: { messageId: number }) {
   // 匹配失败不该让用户看到报错——它只是「没匹配到」，属正常结果
   if (q.error || !q.data) {
     return (
-      <p className="px-1 py-3 text-[12px] text-muted-foreground">
+      <p className="px-1 py-3 text-small text-muted-foreground">
         无法获取匹配结果，请手动在项目中关联。
       </p>
     )
@@ -61,10 +61,10 @@ export function ContractMatchPanel({ messageId }: { messageId: number }) {
 
   if (status === 'none' || candidates.length === 0) {
     return (
-      <div className="rounded-[8px] border border-dashed border-border bg-secondary/20 px-3 py-2.5">
-        <p className="text-[12px] text-muted-foreground">未找到匹配的在办项目，等待人工关联。</p>
+      <div className="rounded-card border border-dashed border-border bg-secondary/20 px-3 py-2.5">
+        <p className="text-small text-muted-foreground">未找到匹配的在办项目，等待人工关联。</p>
         {(extracted_amounts.length > 0 || extracted_case_numbers.length > 0) && (
-          <p className="mt-1 text-[11px] text-muted-foreground/80">
+          <p className="mt-1 text-meta text-muted-foreground/80">
             系统识别到：
             {extracted_case_numbers.length > 0 && <> 案号 {extracted_case_numbers.join('、')}</>}
             {extracted_amounts.length > 0 && <> 金额 {extracted_amounts.join('、')} 元</>}
@@ -76,7 +76,7 @@ export function ContractMatchPanel({ messageId }: { messageId: number }) {
 
   return (
     <div className="space-y-2">
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-meta text-muted-foreground">
         {status === 'confident'
           ? '系统认为这些项目可能对应本条消息，请确认后手动关联：'
           : '可能对应的在办项目（按可信度排序），请人工确认：'}
@@ -88,34 +88,34 @@ export function ContractMatchPanel({ messageId }: { messageId: number }) {
               type="button"
               onClick={() => void navigate(projectDetail(c.contract_id))}
               className={cn(
-                'group w-full rounded-[8px] border border-border bg-card px-3 py-2 text-left transition-colors',
+                'group w-full rounded-card border border-border bg-card px-3 py-2 text-left transition-colors',
                 'hover:border-ring/40 hover:bg-secondary/40',
               )}
             >
               <div className="flex items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
+                <span className="min-w-0 flex-1 truncate text-small font-medium text-foreground">
                   {c.contract_name}
                 </span>
-                <span className="flex-none rounded-[4px] border border-border px-1.5 py-px text-[10px] text-muted-foreground">
+                <span className="flex-none rounded-tag border border-border px-1.5 py-px text-micro text-muted-foreground">
                   {FEE_MODE_LABEL[c.fee_mode] ?? c.fee_mode}
                 </span>
                 <ArrowRight className="h-3.5 w-3.5 flex-none text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
               </div>
               {c.outstanding_amount && (
-                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                <p className="mt-0.5 text-meta text-muted-foreground">
                   应收余额 ¥{c.outstanding_amount}
                 </p>
               )}
               {c.reasons.length > 0 && (
                 <ul className="mt-1 space-y-0.5">
                   {c.reasons.map((r, i) => (
-                    <li key={`${c.contract_id}:${i}`} className="text-[11px] text-muted-foreground/90">
+                    <li key={`${c.contract_id}:${i}`} className="text-meta text-muted-foreground/90">
                       · {r}
                     </li>
                   ))}
                 </ul>
               )}
-              {c.caveat && <p className="mt-1 text-[11px] text-amber-600">{c.caveat}</p>}
+              {c.caveat && <p className="mt-1 text-meta text-amber-600">{c.caveat}</p>}
             </button>
           </li>
         ))}

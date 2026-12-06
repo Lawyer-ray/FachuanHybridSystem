@@ -316,14 +316,14 @@ export function OfficeView({
             <p className="text-sm font-medium">
               {state === 'disabled' ? 'OnlyOffice 未启用' : '文档打开失败'}
             </p>
-            <p className="text-[11.5px] leading-relaxed text-muted-foreground">{reason}</p>
+            <p className="text-meta leading-relaxed text-muted-foreground">{reason}</p>
             {/* 失败态原先唯一出路是「关掉文件再点开」：一个不起眼的图标按钮
                 藏着整条重试路径。重试 = 换 key 重挂（与僵死探活同一个入口） */}
             {state === 'error' && (
               <button
                 type="button"
                 onClick={() => setAttempt((n) => n + 1)}
-                className="mt-1 inline-flex h-[28px] items-center rounded-[7px] border border-border bg-card px-3 text-[12px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
+                className="mt-1 inline-flex h-[28px] items-center rounded-ctl border border-border bg-card px-3 text-small font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
               >
                 重试
               </button>

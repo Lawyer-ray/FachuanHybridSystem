@@ -161,7 +161,7 @@ export function CaseSection({
         <b
           className={
             'tracking-[-0.015em] ' +
-            (c.done ? 'text-[14px] font-[620] text-muted-foreground' : 'text-[16px] font-[730]')
+            (c.done ? 'text-body font-[620] text-muted-foreground' : 'text-lead font-[730]')
           }
           title={c.name}
         >
@@ -169,7 +169,7 @@ export function CaseSection({
         </b>
         {/* 状态不再是一个描边+底色的 pill：它本来就是「一个点的意思」，
             框起来只多两层灰。点用蓝（`--status-blue` = 进行中），与左侧时间轴同一套语汇 */}
-        <span className="flex flex-none items-center gap-1 text-[11px] font-[550] whitespace-nowrap text-muted-foreground">
+        <span className="flex flex-none items-center gap-1 text-meta font-[550] whitespace-nowrap text-muted-foreground">
           <span
             className={
               'size-[5px] rounded-full ' + (c.done ? 'bg-muted-foreground/50' : 'bg-status-blue')
@@ -202,7 +202,7 @@ export function CaseSection({
           )}
           {/* 切换**不依赖绑定存在**：没绑定时点「文件夹」进去就是绑定入口
               （以前这一整组只在已绑定时渲染，等于没绑过的案子根本没有地方可以绑） */}
-          <span className="flex rounded-[7px] border border-border-light p-[2px]">
+          <span className="flex rounded-ctl border border-border-light p-[2px]">
             <SegBtn active={view === 'logs'} onClick={() => setViewOverride('logs')}>
               日志
             </SegBtn>
@@ -224,7 +224,7 @@ export function CaseSection({
             type="button"
             onClick={() => setLogOpen((v) => !v)}
             title="记一条项目日志（写清日期会一并生成期限）"
-            className="cursor-pointer rounded-[5px] px-2 py-[3px] text-[11px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="cursor-pointer rounded-tag px-2 py-[3px] text-meta whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             ＋ 记日志
           </button>
@@ -244,7 +244,7 @@ export function CaseSection({
         </div>
       )}
       {(ambiguous || (c.groupName && !hideGroupName)) && (
-        <div className="truncate pr-5 pt-1 text-[11px] text-muted-foreground/85 max-[680px]:pr-3.5" title={c.name}>
+        <div className="truncate pr-5 pt-1 text-meta text-muted-foreground/85 max-[680px]:pr-3.5" title={c.name}>
           {/* 案组子案名（系列案才有）优先：系列案里十几个案子的 name 都很长且互相盖脸，
               group_name 是人自己起的短名。没有案组时退回「同阶段多案」的消歧用案名 */}
           {c.groupName && !hideGroupName ? c.groupName : c.name}
@@ -257,7 +257,7 @@ export function CaseSection({
       {showLineageHint && onLinkPrevious && !c.prev && (
         // 待办提示，退到背景：它不是这一案的信息，而是「这里还缺一条血缘」。
         // 字号降到 10.5、色彩降到 /60，需要的人找得到，不需要的人不会被它打断阅读
-        <div className="pr-5 pt-1.5 text-[10.5px] text-muted-foreground/60 max-[680px]:pr-3.5">
+        <div className="pr-5 pt-1.5 text-micro text-muted-foreground/60 max-[680px]:pr-3.5">
           未关联前序案件
           <span className="mx-1 text-border">·</span>
           <button
@@ -272,7 +272,7 @@ export function CaseSection({
 
       <MetaLine
         parts={metaParts}
-        className="pr-5 pt-[7px] text-[12.5px] leading-[1.9] text-muted-foreground tabular-nums max-[680px]:pr-3.5"
+        className="pr-5 pt-[7px] text-small leading-[1.9] text-muted-foreground tabular-nums max-[680px]:pr-3.5"
       />
 
       {legGroups.length > 0 && (
@@ -280,11 +280,11 @@ export function CaseSection({
            卡(白) → 已结段(灰) → 这个盒子(近白)，三层近白面叠在一起。现在只留一条上发丝线，
            面全部去掉，靠「地位小字 + 名字 + 实心/空心点」把信息说清。
            两列自适应：两个当事人的案子（最常见）从两行变一行，三段卡少 60~80px。 */
-        <div className="mr-5 mt-2 grid grid-cols-[repeat(auto-fit,minmax(232px,1fr))] gap-x-6 gap-y-1 border-t border-border-light pt-2 text-[12.5px] max-[680px]:mr-3.5">
+        <div className="mr-5 mt-2 grid grid-cols-[repeat(auto-fit,minmax(232px,1fr))] gap-x-6 gap-y-1 border-t border-border-light pt-2 text-small max-[680px]:mr-3.5">
           {/* 一行一个地位，判决书逻辑顺序（原告 → 被告 → 第三人），排序在 legalStatusGroups */}
           {legGroups.map((g) => (
             <div key={g.status} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-              <span className="flex-none text-[10.5px] text-muted-foreground">{g.status}</span>
+              <span className="flex-none text-micro text-muted-foreground">{g.status}</span>
               {g.people.map((p) => (
                 <span key={p.name} className="flex min-w-0 items-center gap-1" title={p.ours ? '我方当事人' : '对方当事人'}>
                   {/* 我方 = 实心墨点，对方 = 空心圈：形状差，不占色位。两者在灰阶里同重，
@@ -295,7 +295,7 @@ export function CaseSection({
                       'size-[6px] flex-none ' +
                       (p.ours
                         ? 'rounded-full bg-foreground'
-                        : 'rounded-[2px] border border-muted-foreground/55')
+                        : 'rounded-tag border border-muted-foreground/55')
                     }
                   />
                   <span
@@ -314,7 +314,7 @@ export function CaseSection({
       )}
 
       {bindingQ.isError && (
-        <div className="pr-5 pt-1 text-[11.5px] text-muted-foreground max-[680px]:pr-3.5">
+        <div className="pr-5 pt-1 text-meta text-muted-foreground max-[680px]:pr-3.5">
           案件文件夹状态读取失败
           <button
             type="button"
@@ -358,7 +358,7 @@ export function NextStageRow({ stage, onCreate }: { stage: string; onCreate: () 
     <Card className="flex flex-wrap items-center gap-3 px-5 py-3.5 max-[680px]:px-3.5">
       <span className="size-[11px] flex-none rounded-full border-[1.5px] border-dashed border-border" />
       <span className="text-sm font-[620] text-muted-foreground">{stage}</span>
-      <span className="text-[12.5px] text-muted-foreground/70">未启动 · 合同已勾选的下一程序</span>
+      <span className="text-small text-muted-foreground/70">未启动 · 合同已勾选的下一程序</span>
       <span className="ml-auto max-[680px]:ml-0">
         <ActionButton onClick={onCreate} title={'在当前委托下新建一个' + stage + '案件'}>
           ＋ 新建{stage}案件

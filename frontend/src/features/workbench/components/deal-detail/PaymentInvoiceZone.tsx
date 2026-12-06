@@ -118,8 +118,8 @@ export function PaymentInvoiceZone({
   return (
     <section className="pt-4">
       <div className="mb-1.5 flex items-baseline gap-2">
-        <span className="text-[12px] font-[650]">发票</span>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-small font-[650]">发票</span>
+        <span className="text-meta text-muted-foreground">
           {saved ? '拖入或点击上传，直接归到这笔收款' : '钱没到也能先传——票挂合同名下，保存收款后一键关联'}
         </span>
       </div>
@@ -143,24 +143,24 @@ export function PaymentInvoiceZone({
         }}
       />
 
-      {error && <p className="mt-2 text-[11.5px] break-words text-status-red">{error}</p>}
+      {error && <p className="mt-2 text-meta break-words text-status-red">{error}</p>}
 
       {saved && pool.length > 0 && (
         <div className="mt-3">
-          <div className="mb-1 text-[11px] font-[650] text-muted-foreground">
+          <div className="mb-1 text-meta font-[650] text-muted-foreground">
             合同下未关联收款的发票 · {pool.length} 张
           </div>
           <ul className="flex flex-col gap-1">
             {pool.map((inv) => (
               <li
                 key={inv.id}
-                className="flex items-center gap-2 rounded-[6px] border border-border-light bg-secondary/40 px-2 py-1 text-[11.5px]"
+                className="flex items-center gap-2 rounded-ctl border border-border-light bg-secondary/40 px-2 py-1 text-meta"
               >
                 <span className="min-w-0 flex-1 truncate" title={inv.display_filename}>
                   {inv.display_filename}
                 </span>
                 {inv.total_amount && paymentAmount != null && Number(inv.total_amount) === paymentAmount && (
-                  <span className="flex-none rounded-[5px] bg-status-green/12 px-1.5 py-px text-[10px] font-[620] text-status-green">
+                  <span className="flex-none rounded-tag bg-status-green/12 px-1.5 py-px text-micro font-[620] text-status-green">
                     金额吻合
                   </span>
                 )}
@@ -168,7 +168,7 @@ export function PaymentInvoiceZone({
                 <Button
                   size="sm"
                   variant="outline"
-                  className="h-[22px] px-2 text-[11px]"
+                  className="h-[22px] px-2 text-meta"
                   disabled={attachingId != null}
                   onClick={() => void doAttach(inv)}
                 >
@@ -183,10 +183,10 @@ export function PaymentInvoiceZone({
 
       {paymentInvoices.length > 0 && (
         <div className="mt-3">
-          <div className="mb-1 text-[11px] font-[650] text-muted-foreground">这笔收款的发票</div>
+          <div className="mb-1 text-meta font-[650] text-muted-foreground">这笔收款的发票</div>
           <ul className="flex flex-col gap-1">
             {paymentInvoices.map((inv) => (
-              <li key={inv.id} className="flex items-center gap-2 rounded-[6px] bg-secondary/50 px-2 py-1 text-[11.5px]">
+              <li key={inv.id} className="flex items-center gap-2 rounded-ctl bg-secondary/50 px-2 py-1 text-meta">
                 <span className="min-w-0 flex-1 truncate" title={inv.display_filename}>
                   {inv.display_filename}
                 </span>
@@ -232,7 +232,7 @@ export function CopyInvoiceFileButton({ invoiceId, filename }: { invoiceId: numb
     <button
       type="button"
       title={`复制文件（${filename}）`}
-      className="flex-none rounded-[5px] p-1 text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground"
+      className="flex-none rounded-tag p-1 text-muted-foreground/70 transition-colors hover:bg-secondary hover:text-foreground"
       onClick={() => void onClick()}
     >
       {busy ? <Loader2 className="size-3 animate-spin" /> : <Copy className="size-3" />}
@@ -285,17 +285,17 @@ export function InvoiceDropZone({
         onPasteFiles(files)
       }}
       className={
-        'flex cursor-pointer flex-col items-center gap-1 rounded-[10px] border border-dashed border-border text-[12px] transition-colors hover:border-ring/50 hover:bg-secondary/40 data-[drag]:border-foreground data-[drag]:bg-secondary ' +
+        'flex cursor-pointer flex-col items-center gap-1 rounded-card border border-dashed border-border text-small transition-colors hover:border-ring/50 hover:bg-secondary/40 data-[drag]:border-foreground data-[drag]:bg-secondary ' +
         (compact ? 'py-2.5' : 'py-5')
       }
     >
       <div className="flex items-center gap-1.5">
         {uploading ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <Upload className="size-4 text-muted-foreground" />}
         <span>{uploading ? '正在识别发票…' : compact ? '拖入或点击上传发票（自动识别、归档、重命名）' : '把发票拖到这里，或点击选择'}</span>
-        {dragHint && <span className="text-[10.5px] text-muted-foreground/70">（{dragHint}）</span>}
+        {dragHint && <span className="text-micro text-muted-foreground/70">（{dragHint}）</span>}
       </div>
       {!compact && (
-        <span className="text-[10.5px] text-muted-foreground/70">
+        <span className="text-micro text-muted-foreground/70">
           支持 PDF / JPG / PNG，单张 ≤ 20MB{onPasteFiles ? '，也可直接 ⌘V 粘贴截图' : ''}
         </span>
       )}

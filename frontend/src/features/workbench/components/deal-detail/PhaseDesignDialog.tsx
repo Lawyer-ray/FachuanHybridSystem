@@ -85,8 +85,8 @@ export function PhaseDesignDialog({
         style={{ maxHeight: '82vh' }}
       >
         <div className="flex items-baseline gap-2 px-[22px] pt-[18px] pb-3.5">
-          <DialogTitle className="text-[15px] leading-none font-[680]">设计阶段</DialogTitle>
-          <span className="text-[11.5px] text-muted-foreground/80">阶段即办案目录下的子文件夹，改名/重排同步</span>
+          <DialogTitle className="text-lead leading-none font-[680]">设计阶段</DialogTitle>
+          <span className="text-meta text-muted-foreground/80">阶段即办案目录下的子文件夹，改名/重排同步</span>
           <button
             type="button"
             onClick={() => {
@@ -94,7 +94,7 @@ export function PhaseDesignDialog({
               onOpenChange(false)
             }}
             title="关闭"
-            className="ml-auto size-6 shrink-0 cursor-pointer rounded-[6px] text-[12px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="ml-auto size-6 shrink-0 cursor-pointer rounded-ctl text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             ✕
           </button>
@@ -108,7 +108,7 @@ export function PhaseDesignDialog({
             <PaneTab on={pane === 'ai'} onClick={() => setPane('ai')}>
               ✦ 交给 Bot
             </PaneTab>
-            <span className="ml-auto text-[11.5px] text-muted-foreground">
+            <span className="ml-auto text-meta text-muted-foreground">
               {pane === 'ai' ? '对话在右侧 Bot 继续' : '双击阶段名可改 · →/← 调整层级'}
             </span>
           </div>
@@ -140,7 +140,7 @@ export function PhaseDesignDialog({
               setSeeded(false)
               onOpenChange(false)
             }}
-            className="ml-auto inline-flex h-[27px] shrink-0 cursor-pointer items-center rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
+            className="ml-auto inline-flex h-[27px] shrink-0 cursor-pointer items-center rounded-ctl border border-border bg-card px-2.5 text-meta font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
           >
             取消
           </button>
@@ -148,7 +148,7 @@ export function PhaseDesignDialog({
             type="button"
             onClick={save}
             disabled={saving}
-            className="inline-flex h-[27px] shrink-0 cursor-pointer items-center rounded-[7px] border border-foreground bg-foreground px-3 text-[11.5px] font-[600] text-background transition-opacity hover:opacity-85 disabled:opacity-50"
+            className="inline-flex h-[27px] shrink-0 cursor-pointer items-center rounded-ctl border border-foreground bg-foreground px-3 text-meta font-[600] text-background transition-opacity hover:opacity-85 disabled:opacity-50"
           >
             {saving ? '保存中…' : '保存阶段'}
           </button>
@@ -164,7 +164,7 @@ function PaneTab({ on, onClick, children }: { on: boolean; onClick: () => void; 
       type="button"
       onClick={onClick}
       className={cn(
-        'h-7 cursor-pointer rounded-[7px] border px-3 text-[12.5px] font-[550] transition-colors',
+        'h-7 cursor-pointer rounded-ctl border px-3 text-small font-[550] transition-colors',
         on ? 'border-border bg-card text-foreground shadow-sm' : 'border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground',
       )}
     >

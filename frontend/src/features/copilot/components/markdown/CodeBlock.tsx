@@ -46,14 +46,14 @@ export const CodeBlock = memo(function CodeBlock({
   const lang = languageOf(children)
 
   return (
-    <div className="group relative my-2 rounded-[9px] border border-border bg-secondary/40">
+    <div className="group relative my-2 rounded-card border border-border bg-secondary/40">
       <div className="flex items-center justify-between gap-2 border-b border-border/70 px-2.5 py-1">
-        <span className="font-mono text-[10.5px] uppercase tracking-wide text-muted-foreground">
+        <span className="font-mono text-micro uppercase tracking-wide text-muted-foreground">
           {lang || 'code'}
         </span>
         <button
           type="button"
-          className="flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className="flex items-center gap-1 rounded-tag px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
           title={copied ? '已复制' : '复制这段代码'}
           aria-label={copied ? '已复制' : '复制这段代码'}
           onClick={() => void copy(payload)}
@@ -62,7 +62,7 @@ export const CodeBlock = memo(function CodeBlock({
           {copied ? '已复制' : '复制'}
         </button>
       </div>
-      <pre className="overflow-x-auto px-2.5 py-2 text-[12.5px] leading-relaxed [&>code]:bg-transparent [&>code]:p-0">
+      <pre className="overflow-x-auto px-2.5 py-2 text-small leading-relaxed [&>code]:bg-transparent [&>code]:p-0">
         {children}
       </pre>
     </div>

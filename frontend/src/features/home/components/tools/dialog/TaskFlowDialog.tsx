@@ -30,11 +30,11 @@ const TONE_TILE: Record<FlowTone, string> = {
 function RunningTile({ icon }: { icon: ReactNode }) {
   return (
     <div className="relative flex h-12 w-12 flex-none items-center justify-center">
-      <span className="absolute inset-0 animate-ping rounded-[14px] border border-status-blue/25 [animation-delay:0ms]" />
-      <span className="absolute inset-0 animate-ping rounded-[14px] border border-status-blue/15 [animation-delay:700ms]" />
+      <span className="absolute inset-0 animate-ping rounded-panel border border-status-blue/25 [animation-delay:0ms]" />
+      <span className="absolute inset-0 animate-ping rounded-panel border border-status-blue/15 [animation-delay:700ms]" />
       <div
         className={cn(
-          'relative flex h-12 w-12 items-center justify-center rounded-[14px] border',
+          'relative flex h-12 w-12 items-center justify-center rounded-panel border',
           TONE_TILE.running,
         )}
       >
@@ -52,7 +52,7 @@ function DoneTile({ tone }: { tone: FlowTone }) {
   return (
     <div
       className={cn(
-        'animate-in zoom-in-50 fade-in duration-300 flex h-12 w-12 flex-none items-center justify-center rounded-[14px] border',
+        'animate-in zoom-in-50 fade-in duration-300 flex h-12 w-12 flex-none items-center justify-center rounded-panel border',
         TONE_TILE[tone],
       )}
     >
@@ -103,12 +103,12 @@ export function TaskFlowDialog({
         <div className="flex flex-none items-center gap-3.5 pr-6">
           {tone === 'running' ? <RunningTile icon={icon} /> : <DoneTile tone={tone} />}
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-muted-foreground">{title}</div>
-            <div className="mt-0.5 truncate text-[15.5px] leading-tight font-bold" title={headline}>
+            <div className="text-body font-semibold text-muted-foreground">{title}</div>
+            <div className="mt-0.5 truncate text-lead leading-tight font-bold" title={headline}>
               {headline}
             </div>
             {subline && (
-              <div className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-muted-foreground">{subline}</div>
+              <div className="mt-1 line-clamp-2 text-meta leading-snug text-muted-foreground">{subline}</div>
             )}
           </div>
         </div>
@@ -136,7 +136,7 @@ export function FlowNotice({ kind, children }: { kind: 'error' | 'warn' | 'info'
   } as const
   const Icon = kind === 'error' ? AlertTriangle : kind === 'warn' ? Clock : CheckCircle2
   return (
-    <div className={cn('flex items-start gap-2 rounded-[10px] border px-3 py-2.5 text-[12px] leading-relaxed', styles[kind])}>
+    <div className={cn('flex items-start gap-2 rounded-card border px-3 py-2.5 text-small leading-relaxed', styles[kind])}>
       <Icon className="mt-0.5 h-3.5 w-3.5 flex-none" />
       <div className="min-w-0 break-words">{children}</div>
     </div>

@@ -24,8 +24,8 @@ export function SectionHead({
 }) {
   return (
     <div className="flex items-baseline gap-2">
-      <h3 className="text-[13px] font-[620]">{title}</h3>
-      {hint ? <span className="text-[11px] text-muted-foreground">{hint}</span> : null}
+      <h3 className="text-body font-[620]">{title}</h3>
+      {hint ? <span className="text-meta text-muted-foreground">{hint}</span> : null}
       {action ? <div className="ml-auto flex items-center gap-1.5">{action}</div> : null}
     </div>
   )
@@ -34,7 +34,7 @@ export function SectionHead({
 /**
  * 分格统计条：**没有底、没有外框**，只有格与格之间的一条竖线。
  *
- * 原来这里是 `rounded-[10px] border border-border-light bg-secondary/30`——一个铺在
+ * 原来这里是 `rounded-card border border-border-light bg-secondary/30`——一个铺在
  * 白卡上的圆角灰盒，装五组数字。而 `bg-secondary/30` 落在 `#ffffff` 上约等于
  * `#fcfcfc`，与白卡只差 3 个 hex：既读不出"这是另一层"，又凭空多出一个框。
  *
@@ -64,8 +64,8 @@ export function StatCell({ label, value, tone }: { label: string; value: ReactNo
   } as const
   return (
     <div className="min-w-0 px-3 first:pl-0 last:pr-0">
-      <div className="truncate text-[10.5px] leading-[1.5] text-muted-foreground">{label}</div>
-      <div className={cn('mt-[3px] text-[17px] leading-[1.25] font-[650] tabular-nums', tone ? map[tone] : 'text-foreground')}>
+      <div className="truncate text-micro leading-[1.5] text-muted-foreground">{label}</div>
+      <div className={cn('mt-[3px] text-lead leading-[1.25] font-[650] tabular-nums', tone ? map[tone] : 'text-foreground')}>
         {value}
       </div>
     </div>

@@ -30,7 +30,7 @@ import { describeAge } from '../domain'
 
 /** 触发按钮：窄、单行、截断（模型名可以很长） */
 const TRIGGER_CLASS =
-  'flex h-6 max-w-[132px] flex-none items-center gap-0.5 rounded-[6px] border border-border px-1 text-[11px] transition-colors'
+  'flex h-6 max-w-[132px] flex-none items-center gap-0.5 rounded-ctl border border-border px-1 text-meta transition-colors'
 
 export function AgentModelPicker({
   models,
@@ -114,14 +114,14 @@ export function AgentModelPicker({
         <div
           role="listbox"
           aria-label={`${label} 的模型`}
-          className="absolute top-full right-0 z-[130] mt-0.5 max-h-64 w-56 overflow-y-auto rounded-[10px] border border-border bg-popover p-1 shadow-md"
+          className="absolute top-full right-0 z-[130] mt-0.5 max-h-64 w-56 overflow-y-auto rounded-card border border-border bg-popover p-1 shadow-md"
         >
           {/* 过期提示占列表第一行（在「接入我的模型」之上）：它解释的是**整份清单**，
               不挂在某一个模型上。年龄未知（`models_age_seconds` 缺省/`null`）时只说
               「后台刷新中」——宁可少说，也不要把「不适用」渲染成「更新于 刚刚」。 */}
           {modelsStale && (
             <div
-              className="px-1.5 pt-0.5 pb-1 text-[11px] leading-snug text-muted-foreground"
+              className="px-1.5 pt-0.5 pb-1 text-meta leading-snug text-muted-foreground"
               data-testid={`model-picker-stale-${label}`}
             >
               {modelsAgeSeconds == null
@@ -136,7 +136,7 @@ export function AgentModelPicker({
                 setOpen(false)
                 onRegisterPlatform()
               }}
-              className="mt-0.5 block w-full rounded-[7px] border-t border-border px-1.5 py-1 text-left text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className="mt-0.5 block w-full rounded-ctl border-t border-border px-1.5 py-1 text-left text-meta text-muted-foreground hover:bg-secondary hover:text-foreground"
               title="把「AI 平台」里配的网关接成 Qoder 的自定义模型（BYOK）"
             >
               ＋ 接入我的模型（平台网关）
@@ -150,7 +150,7 @@ export function AgentModelPicker({
               aria-selected={model === shown}
               // 再点已选项 = 撤销指定（回到平台默认）。所以已选项不能 disabled：
               // 一旦禁用，用户就没有「改回默认」的入口了。
-              className={`block w-full rounded-[7px] px-1.5 py-1 text-left text-[11.5px] transition-colors hover:bg-secondary ${
+              className={`block w-full rounded-ctl px-1.5 py-1 text-left text-meta transition-colors hover:bg-secondary ${
                 model === shown ? 'bg-secondary/60 font-medium text-foreground' : 'text-muted-foreground'
               }`}
               onClick={() => {

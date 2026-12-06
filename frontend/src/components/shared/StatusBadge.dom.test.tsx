@@ -37,7 +37,7 @@ describe('StatusBadge', () => {
     render(<StatusBadge tone="green">已完成</StatusBadge>)
     const el = screen.getByText('已完成')
     expect(el.tagName).toBe('SPAN')
-    expect(el.className).toContain('text-[11px]')
+    expect(el.className).toContain('text-meta')
     expect(el.className).toContain('bg-status-green-bg')
   })
 
@@ -48,7 +48,7 @@ describe('StatusBadge', () => {
       </StatusBadge>,
     )
     const el = screen.getByText('失败')
-    expect(el.className).toContain('text-[10px]')
+    expect(el.className).toContain('text-micro')
     expect(el.className).toContain('text-status-red')
     expect(el.className).toContain('ml-1')
   })

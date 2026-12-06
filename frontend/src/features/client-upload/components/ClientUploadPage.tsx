@@ -152,7 +152,7 @@ export function ClientUploadPage() {
             没有品牌会被当成钓鱼页面，所以品牌必须出现在第一屏 */}
         <header className="mb-6 flex flex-col items-center gap-1.5 text-center">
           <BrandMark size="lg" />
-          <p className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <p className="flex items-center gap-1.5 text-meta text-muted-foreground">
             <ShieldCheck className="h-3.5 w-3.5" />
             律师专用材料收取通道
           </p>
@@ -304,7 +304,7 @@ export function ClientUploadPage() {
                       <span className="min-w-0">
                         <span className="block truncate">{item.filename}</span>
                         {item.subpath && (
-                          <span className="block truncate text-[11px] text-muted-foreground">存到「{item.subpath}」</span>
+                          <span className="block truncate text-meta text-muted-foreground">存到「{item.subpath}」</span>
                         )}
                       </span>
                       <span className="shrink-0 text-xs text-muted-foreground">{formatBytes(item.size)}</span>

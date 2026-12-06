@@ -18,7 +18,7 @@ export function SkillQuotaBar({ tab, cell }: { tab: SkillTabId; cell: SkillTabQu
   const label = skillTabLabel(tab)
   return (
     <div className="mb-2.5">
-      <div className="flex items-baseline justify-between text-[11px] text-muted-foreground">
+      <div className="flex items-baseline justify-between text-meta text-muted-foreground">
         <span>{label}配额</span>
         <span className={cell.full ? 'font-medium text-destructive' : undefined}>
           已用 {cell.used} / {cell.max}
@@ -37,7 +37,7 @@ export function SkillQuotaBar({ tab, cell }: { tab: SkillTabId; cell: SkillTabQu
           style={{ width: `${percent}%` }}
         />
       </div>
-      {cell.full ? <p className="mt-1 text-[10.5px] leading-relaxed text-destructive">{cell.fullReason}</p> : null}
+      {cell.full ? <p className="mt-1 text-micro leading-relaxed text-destructive">{cell.fullReason}</p> : null}
     </div>
   )
 }

@@ -48,15 +48,15 @@ export function PaymentPasteZone({
   return (
     <section className="border-b border-border-light pb-4">
       <div className="mb-1.5 flex items-baseline gap-2">
-        <span className="text-[12px] font-[650]">粘贴到账凭据</span>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-small font-[650]">粘贴到账凭据</span>
+        <span className="text-meta text-muted-foreground">
           （短信直接粘文字；银行回单截图/PDF 直接 ⌘V 或拖进来）
         </span>
       </div>
 
       <div
         className={
-          'rounded-[10px] border transition-colors ' +
+          'rounded-card border transition-colors ' +
           (dragOver ? 'border-foreground bg-secondary/60' : 'border-transparent')
         }
         onDragOver={(e) => {
@@ -88,13 +88,13 @@ export function PaymentPasteZone({
             '或：把网银电子回单截图 ⌘V 粘到这里，自动读金额 / 日期 / 付款人'
           }
           rows={3}
-          className="text-[12.5px]"
+          className="text-small"
           disabled={disabled}
         />
       </div>
 
       {imageName && (
-        <div className="mt-1.5 flex items-center gap-1.5 rounded-[6px] bg-secondary/60 px-2 py-1 text-[11.5px]">
+        <div className="mt-1.5 flex items-center gap-1.5 rounded-ctl bg-secondary/60 px-2 py-1 text-meta">
           <ImageIcon className="size-3 flex-none text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate" title={imageName}>
             {imageName}
@@ -104,7 +104,7 @@ export function PaymentPasteZone({
               type="button"
               title="移除这张图"
               aria-label="移除这张图"
-              className="flex-none rounded-[4px] p-0.5 text-muted-foreground/70 hover:text-foreground"
+              className="flex-none rounded-tag p-0.5 text-muted-foreground/70 hover:text-foreground"
               onClick={onClearImage}
             >
               <X className="size-3" />
@@ -144,7 +144,7 @@ export function PaymentPasteZone({
           }}
         />
         {hints.length > 0 && (
-          <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground" title={hints.join(' · ')}>
+          <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground" title={hints.join(' · ')}>
             {hints.join(' · ')}
           </span>
         )}

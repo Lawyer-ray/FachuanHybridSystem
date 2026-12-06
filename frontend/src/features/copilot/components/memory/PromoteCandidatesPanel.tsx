@@ -48,7 +48,7 @@ export function PromoteCandidatesPanel({
             }
             onTargetChange('team', Number(value.split(':')[1]))
           }}
-          className="h-7 rounded-[7px] border border-border bg-card px-2 text-[11px]"
+          className="h-7 rounded-ctl border border-border bg-card px-2 text-meta"
         >
           {curatableTeams.map((team) => (
             <option key={team.id} value={`team:${team.id}`}>
@@ -57,10 +57,10 @@ export function PromoteCandidatesPanel({
           ))}
           {canFirm && <option value="law_firm">全所</option>}
         </select>
-        <span className="text-[11px] text-muted-foreground">已选 {selected.length}</span>
+        <span className="text-meta text-muted-foreground">已选 {selected.length}</span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto rounded-[10px] border border-border">
+      <div className="min-h-0 flex-1 overflow-y-auto rounded-card border border-border">
         {loading ? (
           <LoadingBlock size="sm" className="py-4" />
         ) : candidates.length === 0 ? (
@@ -85,20 +85,20 @@ export function PromoteCandidatesPanel({
                       onChange={(e) => onToggleSelected(candidate.id, e.target.checked)}
                     />
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[12.5px] leading-relaxed text-foreground">{candidate.content}</span>
+                      <span className="block text-small leading-relaxed text-foreground">{candidate.content}</span>
                       <span className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <span className="rounded-[4px] bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
+                        <span className="rounded-tag bg-secondary px-1 py-0.5 text-micro text-muted-foreground">
                           {KIND_LABEL[candidate.kind]}
                         </span>
                         {candidate.from_lawyer && (
-                          <span className="text-[10px] text-muted-foreground">{candidate.from_lawyer}</span>
+                          <span className="text-micro text-muted-foreground">{candidate.from_lawyer}</span>
                         )}
                         {candidate.hit_count > 0 && (
-                          <span className="text-[10px] text-muted-foreground/80">用过 {candidate.hit_count} 次</span>
+                          <span className="text-micro text-muted-foreground/80">用过 {candidate.hit_count} 次</span>
                         )}
                         {candidate.pii_risk.length > 0 && (
                           <span
-                            className="flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-500"
+                            className="flex items-center gap-0.5 text-micro text-amber-600 dark:text-amber-500"
                             title="含敏感信息，改写时务必脱敏"
                           >
                             <ShieldAlert className="h-2.5 w-2.5" />

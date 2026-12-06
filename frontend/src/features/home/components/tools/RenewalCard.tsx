@@ -87,7 +87,7 @@ export function RenewalCard() {
 
       {/* 关联案件可留空：留空只是「法院联系人得手工核对」，不影响识别与生成。
           默认收起——多数场景手上就一个案子，不必先选一遍 */}
-      <div className="mt-2 flex items-baseline gap-1.5 text-[11px] text-muted-foreground">
+      <div className="mt-2 flex items-baseline gap-1.5 text-meta text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">
           {linkedCase ? `关联案件：${linkedCase.label}` : '未关联案件（法院联系人需手工核对）'}
         </span>
@@ -129,11 +129,11 @@ export function RenewalCard() {
               style={{ width: `${progress?.percent ?? 3}%` }}
             />
           </div>
-          <p className="mt-1 truncate text-[11px] text-muted-foreground">{progress?.stage ?? '准备中…'}</p>
+          <p className="mt-1 truncate text-meta text-muted-foreground">{progress?.stage ?? '准备中…'}</p>
         </div>
       )}
 
-      {error && <p className="mt-2 text-[12px] text-destructive">{error}</p>}
+      {error && <p className="mt-2 text-small text-destructive">{error}</p>}
 
       {/* 没有草稿时按钮禁用：它是「核对已识别出来的东西」，不是第二个上传入口
           （之前它兜底去开文件选择框，点了会莫名其妙弹出文件夹选项） */}
@@ -147,7 +147,7 @@ export function RenewalCard() {
             '核对要素'
           )}
         </Button>
-        <span className="ml-auto text-[10.5px] text-muted-foreground">
+        <span className="ml-auto text-micro text-muted-foreground">
           {draft ? '已识别，可改后生成' : '多份一起识别'}
         </span>
       </div>
@@ -272,10 +272,10 @@ function RenewalHistoryDialog({
         <DialogHeader>
           <DialogTitle>续封申请书 · 历史</DialogTitle>
         </DialogHeader>
-        {isLoading && <p className="text-[12.5px] text-muted-foreground">加载中…</p>}
-        {error && <p className="text-[12.5px] text-destructive">历史加载失败，请重试</p>}
+        {isLoading && <p className="text-small text-muted-foreground">加载中…</p>}
+        {error && <p className="text-small text-destructive">历史加载失败，请重试</p>}
         {!isLoading && !error && (data?.items.length ?? 0) === 0 && (
-          <p className="text-[12.5px] text-muted-foreground">还没有记录。</p>
+          <p className="text-small text-muted-foreground">还没有记录。</p>
         )}
         <ul className="flex flex-col gap-1.5">
           {data?.items.map((record) => {
@@ -283,25 +283,25 @@ function RenewalHistoryDialog({
             // 退化成「剩 NaN 天」比不显示更糟
             const due = record.next_due_date ? dueHint(record.next_due_date) : null
             return (
-              <li key={record.id} className="flex items-center gap-2 rounded-[8px] border border-border px-2.5 py-2">
-                <span className="min-w-0 flex-1 truncate text-[12.5px]">
+              <li key={record.id} className="flex items-center gap-2 rounded-card border border-border px-2.5 py-2">
+                <span className="min-w-0 flex-1 truncate text-small">
                   {record.original_names.join('、') || '（无文件名）'}
                 </span>
                 {/* 自动生成的那几条是扫描任务夜里跑出来的，律师要先看它一眼再决定信不信 */}
                 {record.auto_generated_at && (
-                  <span className="flex-none rounded-[5px] border border-status-blue/40 bg-status-blue-bg px-1.5 py-0.5 text-[11px] text-status-blue">
+                  <span className="flex-none rounded-tag border border-status-blue/40 bg-status-blue-bg px-1.5 py-0.5 text-meta text-status-blue">
                     自动生成
                   </span>
                 )}
                 {due && (
-                  <span className={`flex-none rounded-[5px] border px-1.5 py-0.5 text-[11px] ${DUE_TONE_CLASS[due.tone]}`}>
+                  <span className={`flex-none rounded-tag border px-1.5 py-0.5 text-meta ${DUE_TONE_CLASS[due.tone]}`}>
                     {due.label}
                   </span>
                 )}
-                <span className="flex-none rounded-[5px] bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                <span className="flex-none rounded-tag bg-secondary px-1.5 py-0.5 text-meta text-muted-foreground">
                   {STATUS_LABEL[record.status]}
                 </span>
-                <span className="flex-none text-[11.5px] text-muted-foreground">
+                <span className="flex-none text-meta text-muted-foreground">
                   {record.created_at.slice(0, 16).replace('T', ' ')}
                 </span>
                 {/* 「已识别」也有东西可看：当时抽出来的要素还在，打开就能接着改、重新生成 */}

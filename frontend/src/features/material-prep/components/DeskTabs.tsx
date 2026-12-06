@@ -60,7 +60,7 @@ export function DeskTabs({
       <div className="flex flex-wrap items-center gap-1.5">
         {/* 一级：收件箱 / 材料包。材料包某状态下的计数是三个状态之和——
             一级页签回答"这一支里有多少东西"，细分数看右边的二级页签。 */}
-        <div className="flex items-center gap-0.5 rounded-[9px] bg-secondary p-[3px]">
+        <div className="flex items-center gap-0.5 rounded-card bg-secondary p-[3px]">
           {PREP_SECTIONS.map((sec) => {
             const active = sectionOf(stage) === sec.key
             return (
@@ -71,7 +71,7 @@ export function DeskTabs({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => setStage(sectionToStage(sec.key, stage))}
                 className={cn(
-                  'flex items-center gap-[6px] rounded-[7px] px-[13px] py-[6px] text-[13px] transition-colors',
+                  'flex items-center gap-[6px] rounded-ctl px-[13px] py-[6px] text-body transition-colors',
                   active
                     ? 'bg-card font-medium text-foreground shadow-sm'
                     : 'text-secondary-foreground hover:text-foreground',
@@ -80,7 +80,7 @@ export function DeskTabs({
                 {sec.label}
                 <span
                   className={cn(
-                    'text-[11.5px] tabular-nums',
+                    'text-meta tabular-nums',
                     active ? 'text-secondary-foreground' : 'text-muted-foreground',
                   )}
                 >
@@ -95,7 +95,7 @@ export function DeskTabs({
         {isPackStage(stage) && (
           <div
             data-testid="prep-pack-stages"
-            className="flex items-center gap-0.5 rounded-[9px] border border-border p-[3px]"
+            className="flex items-center gap-0.5 rounded-card border border-border p-[3px]"
           >
             {PACK_STAGES.map((p) => (
               <button
@@ -105,21 +105,21 @@ export function DeskTabs({
                 aria-current={stage === p.key ? 'page' : undefined}
                 onClick={() => setStage(p.key)}
                 className={cn(
-                  'flex items-center gap-[6px] rounded-[7px] px-[11px] py-[5px] text-[12.5px] transition-colors',
+                  'flex items-center gap-[6px] rounded-ctl px-[11px] py-[5px] text-small transition-colors',
                   stage === p.key
                     ? 'bg-secondary font-medium text-foreground'
                     : 'text-secondary-foreground hover:bg-secondary/60 hover:text-foreground',
                 )}
               >
                 {p.label}
-                <span className="text-[11px] tabular-nums text-muted-foreground">{counts[p.key]}</span>
+                <span className="text-meta tabular-nums text-muted-foreground">{counts[p.key]}</span>
               </button>
             ))}
           </div>
         )}
 
         <span className="mx-2 hidden h-[18px] w-px bg-zinc-300 sm:block" />
-        <span className="hidden text-[11.5px] text-muted-foreground sm:inline">全部材料都靠手划，机器不猜</span>
+        <span className="hidden text-meta text-muted-foreground sm:inline">全部材料都靠手划，机器不猜</span>
       </div>
       <div className="ml-auto flex items-center gap-2">
         {rightSlot}

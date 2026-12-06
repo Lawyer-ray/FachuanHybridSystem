@@ -111,7 +111,7 @@ export const PartyRow = memo(function PartyRow({ party, selected, onToggle, onPr
         {/* 阵营用中性药丸而不是语义色：全页只有「证件状态」带颜色，颜色才不贬值 */}
         <span
           className={
-            'inline-flex items-center rounded-[5px] border px-[5px] text-[10px] leading-[1.6] font-[550] whitespace-nowrap ' +
+            'inline-flex items-center rounded-tag border px-[5px] text-micro leading-[1.6] font-[550] whitespace-nowrap ' +
             (party.is_our_client
               ? 'border-border bg-secondary text-secondary-foreground'
               : 'border-border-light bg-card text-muted-foreground')
@@ -121,15 +121,15 @@ export const PartyRow = memo(function PartyRow({ party, selected, onToggle, onPr
         </span>
       </td>
 
-      <td className="px-2 py-2.5 align-middle text-[11.5px] text-muted-foreground">
+      <td className="px-2 py-2.5 align-middle text-meta text-muted-foreground">
         {CLIENT_TYPE_LABEL[party.client_type]}
       </td>
 
-      <td className="px-2 py-2.5 align-middle text-[11.5px] text-muted-foreground tabular-nums">
+      <td className="px-2 py-2.5 align-middle text-meta text-muted-foreground tabular-nums">
         {maskPhone(party.phone)}
       </td>
 
-      <td className="px-2 py-2.5 align-middle text-[11.5px] tabular-nums">
+      <td className="px-2 py-2.5 align-middle text-meta tabular-nums">
         {party.case_count > 0 ? (
           `${party.case_count} 件`
         ) : (
@@ -152,7 +152,7 @@ export const PartyRow = memo(function PartyRow({ party, selected, onToggle, onPr
             // 可访问名带编号：当事人库**把同名当成常态**（有 duplicate_group 与「重复候选」徽章），
             // 只写姓名时两行同名会导致读屏无法区分、`getByRole` 也会一次命中两个
             aria-label={`预览 ${party.name}（#${party.id}）`}
-            className="flex size-[26px] items-center justify-center rounded-[8px] text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
+            className="flex size-[26px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
             onClick={(e) => {
               e.stopPropagation()
               onPreview(party.id)
@@ -160,7 +160,7 @@ export const PartyRow = memo(function PartyRow({ party, selected, onToggle, onPr
           >
             <Eye className="size-[13px]" />
           </button>
-          <span className="text-[11.5px] text-muted-foreground tabular-nums">
+          <span className="text-meta text-muted-foreground tabular-nums">
             {friendlyTime(party.updated_at, { else: 'md', fallback: '—' })}
           </span>
         </div>

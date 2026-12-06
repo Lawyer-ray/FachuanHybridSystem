@@ -58,16 +58,16 @@ export function ArchiveOASubmit({
   return (
     <div className="border-b border-border-light bg-secondary/25 px-3.5 py-2">
       <div className="flex items-baseline gap-2">
-        <p className="text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/80">归档产物</p>
+        <p className="text-micro font-[650] tracking-[0.05em] text-muted-foreground/80">归档产物</p>
         {artifacts && artifacts.docCount > 0 && (
-          <span className="text-[10px] text-muted-foreground/70 tabular-nums">{artifacts.docCount} 份</span>
+          <span className="text-micro text-muted-foreground/70 tabular-nums">{artifacts.docCount} 份</span>
         )}
       </div>
 
       {artifacts?.archiveDir ? (
         <PathLine label="归档文件夹" path={artifacts.archiveDir} />
       ) : (
-        <p className="mt-1 text-[11px] leading-[1.55] text-muted-foreground/85">
+        <p className="mt-1 text-meta leading-[1.55] text-muted-foreground/85">
           {loading ? '正在读取归档文件夹…' : '还没有生成归档文件夹——先生成，才有可提交的最终卷宗。'}
         </p>
       )}
@@ -87,13 +87,13 @@ export function ArchiveOASubmit({
       {/* 「生成了但不完整」：产物在，但卷宗是残的（案卷材料有文件没能并入）。
           这条不能只做一次性 toast —— 它必须留在界面上，否则关掉提示就以为可以入卷了。 */}
       {(artifacts?.warnings ?? []).map((w) => (
-        <p key={w} className="mt-1 text-[11px] leading-[1.55] text-status-yellow">
+        <p key={w} className="mt-1 text-meta leading-[1.55] text-status-yellow">
           ⚠ {w}
         </p>
       ))}
 
       {artifacts?.archiveDir && !finalName && (
-        <p className="mt-1 text-[11px] leading-[1.55] text-status-yellow">
+        <p className="mt-1 text-meta leading-[1.55] text-status-yellow">
           归档文件夹里还没有「5-Final案卷材料」（通常因为 4-案卷材料为空），暂无可提交的最终卷宗。
         </p>
       )}
@@ -127,10 +127,10 @@ function A4Line({
   if (!a4 || a4.non_a4.length === 0) return null
   const sizes = [...new Set(a4.non_a4.flatMap((m) => m.sizes))].join('、')
   return (
-    <div className="mt-1 rounded-[6px] border border-status-yellow/25 bg-status-yellow-bg/40 px-2 py-1.5">
+    <div className="mt-1 rounded-ctl border border-status-yellow/25 bg-status-yellow-bg/40 px-2 py-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <AlertTriangle className="size-3 flex-none text-status-yellow" aria-hidden />
-        <span className="min-w-0 flex-1 text-[11px] leading-[1.5] text-status-yellow">
+        <span className="min-w-0 flex-1 text-meta leading-[1.5] text-status-yellow">
           A4 体检：{a4.non_a4.length} 份材料的页面不是 A4
           {sizes ? `（${sizes}）` : ''}
           <span className="text-muted-foreground"> · 生成卷宗时会自动缩成 A4</span>
@@ -141,7 +141,7 @@ function A4Line({
             disabled={busy}
             onClick={onScaleA4}
             title="把材料**原件**也改写成 A4（不点也不影响生成：生成卷宗时会自动转）"
-            className="inline-flex h-[20px] flex-none items-center rounded-[5px] border border-status-yellow/40 bg-card px-1.5 text-[10.5px] text-status-yellow transition-colors hover:bg-secondary disabled:opacity-50"
+            className="inline-flex h-[20px] flex-none items-center rounded-tag border border-status-yellow/40 bg-card px-1.5 text-micro text-status-yellow transition-colors hover:bg-secondary disabled:opacity-50"
           >
             {busy ? '转换中…' : '转原件为 A4'}
           </button>
@@ -149,13 +149,13 @@ function A4Line({
       </div>
       <ul className="mt-1 flex flex-col gap-[1px]">
         {a4.non_a4.slice(0, 3).map((m) => (
-          <li key={m.material_id} className="truncate text-[10.5px] leading-[1.5] text-muted-foreground" title={m.filename}>
+          <li key={m.material_id} className="truncate text-micro leading-[1.5] text-muted-foreground" title={m.filename}>
             · {m.filename}
             {m.kind === 'docx' ? '（Word 页面设置）' : m.non_a4_pages > 0 ? `（${m.non_a4_pages}/${m.pages} 页）` : ''}
           </li>
         ))}
         {a4.non_a4.length > 3 && (
-          <li className="text-[10.5px] leading-[1.5] text-muted-foreground">…另有 {a4.non_a4.length - 3} 份</li>
+          <li className="text-micro leading-[1.5] text-muted-foreground">…另有 {a4.non_a4.length - 3} 份</li>
         )}
       </ul>
     </div>
@@ -164,10 +164,10 @@ function A4Line({
 
 function PathLine({ label, path }: { label: string; path: string }) {
   return (
-    <p className="mt-1 flex items-baseline gap-1.5 text-[11px] leading-[1.55]">
+    <p className="mt-1 flex items-baseline gap-1.5 text-meta leading-[1.55]">
       <span className="flex-none text-muted-foreground">{label}</span>
       {/* 路径很长：截断 + title 给全量，换行会把这条撑成三四行 */}
-      <span className="min-w-0 truncate font-mono text-[10.5px] text-secondary-foreground" title={path}>
+      <span className="min-w-0 truncate font-mono text-micro text-secondary-foreground" title={path}>
         {path}
       </span>
     </p>
@@ -202,14 +202,14 @@ function FinalPdfLine({
   const meta = [when ? `生成 ${when}` : '', pageCount ? `${pageCount} 页` : '', size].filter(Boolean).join(' · ')
 
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[6px] border border-border-light bg-card px-2 py-1.5">
+    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-ctl border border-border-light bg-card px-2 py-1.5">
       <FileText className="size-3.5 flex-none text-muted-foreground" aria-hidden />
       {/* 64ch ≈ 工作台满宽时能放下整名（含 `_20261203_2` 这类后缀）；窄容器下 min-w-0 + truncate 自己收窄，
           不需要再按断点写第二套宽度 */}
-      <span className="min-w-0 max-w-[64ch] truncate text-[11.5px] leading-[1.5] font-[560]" title={path ?? name}>
+      <span className="min-w-0 max-w-[64ch] truncate text-meta leading-[1.5] font-[560]" title={path ?? name}>
         {name}
       </span>
-      {meta && <span className="flex-none text-[10px] text-muted-foreground tabular-nums">{meta}</span>}
+      {meta && <span className="flex-none text-micro text-muted-foreground tabular-nums">{meta}</span>}
       <span className="flex-1" />
       {/* 两颗按钮绑成一组：窄容器里换行时**整组**换到下一行，而不是把 ⬇ 单独甩到第二行 */}
       <span className="flex flex-none items-center gap-1">
@@ -217,7 +217,7 @@ function FinalPdfLine({
           type="button"
           onClick={onPreview}
           title="在新标签页里翻开整卷 PDF 核对"
-          className="inline-flex h-[22px] flex-none items-center gap-1 rounded-[5px] bg-foreground px-2 text-[10.5px] font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85"
+          className="inline-flex h-[22px] flex-none items-center gap-1 rounded-tag bg-foreground px-2 text-micro font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85"
         >
           <Eye className="size-3" aria-hidden />
           查看完整卷宗
@@ -227,7 +227,7 @@ function FinalPdfLine({
           onClick={onDownload}
           aria-label="下载完整卷宗"
           title="下载这份完整卷宗（PDF）"
-          className="grid size-[22px] flex-none place-items-center rounded-[5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="grid size-[22px] flex-none place-items-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           <Download className="size-3.5" aria-hidden />
         </button>
@@ -270,11 +270,11 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   if (oa.phase === 'idle') return null
 
   if (oa.error) {
-    return <p className="mt-1 text-[11px] leading-[1.55] text-status-red">提交失败：{oa.error}</p>
+    return <p className="mt-1 text-meta leading-[1.55] text-status-red">提交失败：{oa.error}</p>
   }
   if (oa.phase === 'submitting') {
     return (
-      <p className="mt-1 flex items-center gap-1 text-[11px] leading-[1.55] text-muted-foreground">
+      <p className="mt-1 flex items-center gap-1 text-meta leading-[1.55] text-muted-foreground">
         <Loader2 className="size-3 animate-spin" aria-hidden />
         已提交，正在建立 OA 会话…
       </p>
@@ -283,7 +283,7 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   if (oa.phase === 'running') {
     const label = OA_STATUS_LABEL[oa.status] ?? oa.status
     return (
-      <p className="mt-1 flex items-center gap-1 text-[11px] leading-[1.55] text-muted-foreground">
+      <p className="mt-1 flex items-center gap-1 text-meta leading-[1.55] text-muted-foreground">
         <Loader2 className="size-3 animate-spin" aria-hidden />
         OA 处理中（{label || '进行中'}）{oa.ticks > 0 ? `，已查询 ${oa.ticks} 次` : ''}…
       </p>
@@ -291,7 +291,7 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   }
   if (oa.phase === 'timeout') {
     return (
-      <p className="mt-1 text-[11px] leading-[1.55] text-status-yellow">
+      <p className="mt-1 text-meta leading-[1.55] text-status-yellow">
         等待超时（15 分钟）：后端可能仍在跑，去 OA 页面确认结果后再决定是否重试。
       </p>
     )
@@ -301,7 +301,7 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   const status = (oa.session?.status ?? '').toLowerCase()
   if (status === 'completed') {
     return (
-      <p className="mt-1 text-[11px] leading-[1.55]">
+      <p className="mt-1 text-meta leading-[1.55]">
         OA 归档已完成
         {oa.session?.oa_case_number ? `：案件 ${oa.session.oa_case_number}` : ''}
       </p>
@@ -310,11 +310,11 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   if (oa.session?.status) {
     const label = OA_STATUS_LABEL[status] ?? oa.session.status
     return (
-      <p className="mt-1 text-[11px] leading-[1.55] text-status-red">
+      <p className="mt-1 text-meta leading-[1.55] text-status-red">
         会话{label}
         {oa.session.error_message ? `：${oa.session.error_message}` : ''}
       </p>
     )
   }
-  return <p className="mt-1 text-[11px] leading-[1.55] text-muted-foreground">提交请求已发出，未拿到会话状态。</p>
+  return <p className="mt-1 text-meta leading-[1.55] text-muted-foreground">提交请求已发出，未拿到会话状态。</p>
 }

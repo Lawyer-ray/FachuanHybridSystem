@@ -100,9 +100,9 @@ export function AutoSplitSettings({
         {/* ── 简易：按成本选 ──
             放在最上面是因为绝大多数律师只需要回答一个问题：「这一包值得花多少钱」。
             每档都把两笔账分开写（取字几遍 / 分段几遍），合成一个"费用倍数"会误导。 */}
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+        <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
           简易 · 按成本选
-          {activeTier === null && <span className="ml-1 text-[10.5px]">（已自定义）</span>}
+          {activeTier === null && <span className="ml-1 text-micro">（已自定义）</span>}
         </DropdownMenuLabel>
         {SPLIT_TIERS.map((tier) => (
           <PickItem
@@ -115,10 +115,10 @@ export function AutoSplitSettings({
         ))}
 
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+        <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
           高级 · 逐项设置
         </DropdownMenuLabel>
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+        <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
           版面策略（本包记住）
         </DropdownMenuLabel>
         <PickItem
@@ -135,7 +135,7 @@ export function AutoSplitSettings({
         />
 
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+        <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
           解析平台（本包记住）
         </DropdownMenuLabel>
         {/* 多选而不是单选：律师要能自己勾「同时用哪几个引擎」，勾两个就交叉比对。
@@ -153,7 +153,7 @@ export function AutoSplitSettings({
         {/* 新建包默认双引擎，所以「关掉」必须一步可达：勾掉两个引擎要两次点击，
             而多付一次云端费用这件事不该让人找开关 */}
         {crossChecks(cloudSelection) && (
-          <DropdownMenuItem onSelect={onClearCrossCheck} className="text-[12.5px]">
+          <DropdownMenuItem onSelect={onClearCrossCheck} className="text-small">
             关闭交叉比对（回到自动容灾）
           </DropdownMenuItem>
         )}
@@ -162,29 +162,29 @@ export function AutoSplitSettings({
             更看不到它会**再付一次云端费用**。 */}
         {crossChecks(cloudSelection) ? (
           <>
-            <p className="px-2 pb-1 pt-0.5 text-[11px] leading-4 text-muted-foreground">
+            <p className="px-2 pb-1 pt-0.5 text-meta leading-4 text-muted-foreground">
               已选 {cloudSelection.length} 个引擎 → 将交叉比对（多付一次云端费用）
             </p>
-            <p className="px-2 pb-1 text-[11px] leading-4 text-muted-foreground">
+            <p className="px-2 pb-1 text-meta leading-4 text-muted-foreground">
               换来的是「两个引擎读得不一样」的错字清单；不需要就一键关闭，选择随包保存。
             </p>
           </>
         ) : cloudSelection.length === 0 ? (
-          <p className="px-2 pb-1 pt-0.5 text-[11px] leading-4 text-muted-foreground">
+          <p className="px-2 pb-1 pt-0.5 text-meta leading-4 text-muted-foreground">
             不勾任何引擎 = 自动容灾（首选失败自动切下一个）
           </p>
         ) : cloudSelection.some((e) => e === 'deepseek') && cloudSelection.length === 1 ? (
-          <p className="px-2 pb-1 pt-0.5 text-[11px] leading-4 text-muted-foreground">
+          <p className="px-2 pb-1 pt-0.5 text-meta leading-4 text-muted-foreground">
             仅 DeepSeek 取字：读得更准（旋转页也不读反），但约 1/5 的页会整页崩，需靠单页重试救回
           </p>
         ) : (
-          <p className="px-2 pb-1 pt-0.5 text-[11px] leading-4 text-muted-foreground">
+          <p className="px-2 pb-1 pt-0.5 text-meta leading-4 text-muted-foreground">
             只勾一个 = 锁定该引擎，不比对 · 再勾一个可交叉比对
           </p>
         )}
 
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+        <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
           分段策略（本包记住）
         </DropdownMenuLabel>
         <PickItem
@@ -207,7 +207,7 @@ export function AutoSplitSettings({
         />
 
         <DropdownMenuSeparator />
-        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+        <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
           分歧处理（本包记住）
         </DropdownMenuLabel>
         <CheckItem
@@ -223,13 +223,13 @@ export function AutoSplitSettings({
         {/* 判定只在双引擎分歧上跑：单引擎时开着也是空转。不偷偷关掉用户的开关，
             但必须把这个后果说出来——否则「开了却没反应」会被当成坏了。 */}
         {judgeOn && !crossChecks(cloudSelection) && (
-          <p className="px-2 pb-1 text-[11px] leading-4 text-muted-foreground">
+          <p className="px-2 pb-1 text-meta leading-4 text-muted-foreground">
             当前只勾了不到两个可比对引擎：不会有分歧可判，这一项暂时是空转
           </p>
         )}
 
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onResetSegments} className="text-[12.5px]">
+        <DropdownMenuItem onSelect={onResetSegments} className="text-small">
           恢复初始分段
         </DropdownMenuItem>
       </DropdownMenuContent>

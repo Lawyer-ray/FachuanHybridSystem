@@ -32,7 +32,7 @@ export function StageChips({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-[12px] font-[600] text-secondary-foreground">代理阶段</span>
+      <span className="text-small font-[600] text-secondary-foreground">代理阶段</span>
       <div role="group" aria-label="代理阶段" className="flex flex-wrap gap-1">
         {options.map((o) => {
           const on = active.includes(o.code)
@@ -46,7 +46,7 @@ export function StageChips({
               aria-pressed={on}
               onClick={() => onChange(on ? active.filter((c) => c !== o.code) : [...active, o.code])}
               className={
-                'h-6 rounded-[5px] border px-1.5 text-[11px] transition-colors ' +
+                'h-6 rounded-tag border px-1.5 text-meta transition-colors ' +
                 (on
                   ? 'border-foreground/40 bg-secondary font-[600] text-foreground'
                   : 'border-border text-muted-foreground hover:border-foreground/25')

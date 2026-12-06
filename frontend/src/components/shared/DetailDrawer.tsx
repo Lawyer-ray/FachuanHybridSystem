@@ -108,18 +108,18 @@ export function DetailDrawer({
         <header className="flex flex-none items-start gap-2 border-b border-border px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <h2 className="min-w-0 truncate text-[14px] font-[620]" title={title}>
+              <h2 className="min-w-0 truncate text-body font-[620]" title={title}>
                 {title}
               </h2>
               {badge}
             </div>
-            {subtitle ? <p className="mt-0.5 text-[11px] text-muted-foreground">{subtitle}</p> : null}
+            {subtitle ? <p className="mt-0.5 text-meta text-muted-foreground">{subtitle}</p> : null}
           </div>
           <button
             type="button"
             aria-label="关闭"
             onClick={onClose}
-            className="grid size-6 flex-none place-items-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="grid size-6 flex-none place-items-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <X className="size-3.5" />
           </button>

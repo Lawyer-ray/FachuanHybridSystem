@@ -27,7 +27,7 @@ export const LaneFactsBadge = memo(function LaneFactsBadge({ message }: { messag
   if (!badge) return null
   return (
     <span
-      className="ml-1 flex-none cursor-default text-[10px] text-muted-foreground/80 tabular-nums"
+      className="ml-1 flex-none cursor-default text-micro text-muted-foreground/80 tabular-nums"
       title={laneFactsDetail(facts)}
       data-testid={`lane-facts-${message.agentKind || 'default'}`}
     >

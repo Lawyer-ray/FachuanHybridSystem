@@ -139,14 +139,14 @@ export function RecognizeSplitPane({
           title={isFileMode ? '确认关键日期' : '确认日期'}
           trailing={
             rows.length > 0 ? (
-              <span className="text-[11px] font-normal text-muted-foreground">
+              <span className="text-meta font-normal text-muted-foreground">
                 {rows.filter((r) => r.status === 'confirmed').length}/{rows.length} 已确认
               </span>
             ) : undefined
           }
         >
           {suppressedCount > 0 && (
-            <details className="mb-2 rounded-[7px] border border-border bg-secondary/40 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+            <details className="mb-2 rounded-ctl border border-border bg-secondary/40 px-2.5 py-1.5 text-meta text-muted-foreground">
               <summary className="cursor-pointer select-none">另有 {suppressedCount} 条已过滤</summary>
               <ul className="mt-1 flex flex-col gap-0.5">
                 {suppressedItems.map((s, i) => (
@@ -170,7 +170,7 @@ export function RecognizeSplitPane({
             onRevoke={onRevoke}
           />
           {rows.length > 0 && rows.every((r) => r.status !== 'pending') && (
-            <span className="mt-1 block text-center text-[11.5px] text-status-green">全部处理完成</span>
+            <span className="mt-1 block text-center text-meta text-status-green">全部处理完成</span>
           )}
         </StepCard>
       </div>

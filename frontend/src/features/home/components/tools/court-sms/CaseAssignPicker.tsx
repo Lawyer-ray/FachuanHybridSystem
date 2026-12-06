@@ -35,10 +35,10 @@ export function CaseAssignPicker({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex h-[36px] items-center gap-2 rounded-[9px] border border-input bg-card px-2.5 focus-within:border-ring/40">
+      <div className="flex h-[36px] items-center gap-2 rounded-card border border-input bg-card px-2.5 focus-within:border-ring/40">
         <Search className="h-3.5 w-3.5 flex-none text-muted-foreground" />
         <input
-          className="min-w-0 flex-1 border-none bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 border-none bg-transparent text-small outline-none placeholder:text-muted-foreground"
           placeholder="搜索案号 / 案件名 / 当事人"
           value={inputText}
           disabled={busy}
@@ -53,7 +53,7 @@ export function CaseAssignPicker({
       {/* 候选列表放文档流内（不用 absolute 浮层）：弹窗内容区是滚动容器，浮层会被
           裁剪且把下方按钮顶出视口——此前「看不到下拉」就是这个原因 */}
       {results.length > 0 && !picked && (
-        <div className="animate-in fade-in slide-in-from-top-1 flex max-h-[200px] flex-col overflow-y-auto rounded-[10px] border border-border bg-card duration-200">
+        <div className="animate-in fade-in slide-in-from-top-1 flex max-h-[200px] flex-col overflow-y-auto rounded-card border border-border bg-card duration-200">
           {results.map((c) => (
             <button
               key={c.id}
@@ -63,22 +63,22 @@ export function CaseAssignPicker({
               }}
               className="min-w-0 border-b border-border px-3 py-2 text-left transition-colors last:border-b-0 hover:bg-secondary/60"
             >
-              <span className="block truncate text-[12px] font-semibold">{c.case_numbers?.[0] ?? `案件 ${c.id}`}</span>
-              <span className="block truncate text-[10.5px] text-muted-foreground">{c.name}</span>
+              <span className="block truncate text-small font-semibold">{c.case_numbers?.[0] ?? `案件 ${c.id}`}</span>
+              <span className="block truncate text-micro text-muted-foreground">{c.name}</span>
             </button>
           ))}
         </div>
       )}
 
       {picked && (
-        <div className="animate-in fade-in slide-in-from-bottom-1 flex items-center gap-2 rounded-[10px] border border-status-blue/40 bg-status-blue-bg px-3 py-2">
+        <div className="animate-in fade-in slide-in-from-bottom-1 flex items-center gap-2 rounded-card border border-status-blue/40 bg-status-blue-bg px-3 py-2">
           <Check className="h-3.5 w-3.5 flex-none text-status-blue" />
-          <span className="min-w-0 flex-1 truncate text-[12px] font-semibold">
+          <span className="min-w-0 flex-1 truncate text-small font-semibold">
             {picked.case_numbers?.[0] ?? `案件 ${picked.id}`} · {picked.name}
           </span>
           <button
             type="button"
-            className="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:underline"
+            className="text-meta font-medium text-muted-foreground underline-offset-2 hover:underline"
             disabled={busy}
             onClick={() => {
               setPicked(null)
@@ -98,7 +98,7 @@ export function CaseAssignPicker({
           void onAssign(picked.id)
         }}
         className={cn(
-          'flex h-[34px] items-center justify-center gap-1.5 rounded-[9px] bg-foreground text-[12.5px] font-semibold text-background transition-opacity hover:opacity-85',
+          'flex h-[34px] items-center justify-center gap-1.5 rounded-card bg-foreground text-small font-semibold text-background transition-opacity hover:opacity-85',
           'disabled:cursor-not-allowed disabled:opacity-45',
         )}
       >

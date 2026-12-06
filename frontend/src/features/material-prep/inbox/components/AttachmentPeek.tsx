@@ -40,7 +40,7 @@ export function AttachmentCountButton({
         title={count > 1 ? `预览附件（共 ${count} 份，先看第一份）` : '预览附件'}
         aria-label={count > 1 ? `预览 ${count} 份附件中的第一份` : '预览附件'}
         className={cn(
-          'flex items-center gap-0.5 rounded-[4px] px-1 py-px text-[10px] transition-colors',
+          'flex items-center gap-0.5 rounded-tag px-1 py-px text-micro transition-colors',
           'bg-secondary text-secondary-foreground hover:bg-secondary/70 hover:text-foreground',
           'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-status-blue',
         )}
@@ -58,7 +58,7 @@ export function AttachmentCountButton({
           aria-expanded={expanded}
           aria-label={expanded ? '收起附件列表' : '展开附件列表'}
           title={expanded ? '收起附件列表' : '展开附件列表'}
-          className="flex h-4 w-4 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-4 w-4 items-center justify-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           <ChevronDown className={cn('h-3 w-3 transition-transform', expanded && 'rotate-180')} aria-hidden />
         </button>
@@ -93,14 +93,14 @@ export function AttachmentStrip({
               onPreview(index)
             }}
             title={`预览 ${attachmentDisplayName(att)}`}
-            className="group/att flex w-[196px] items-center gap-2 rounded-[7px] border border-border bg-card p-1.5 text-left transition-colors hover:border-foreground/25 hover:bg-secondary/40"
+            className="group/att flex w-[196px] items-center gap-2 rounded-ctl border border-border bg-card p-1.5 text-left transition-colors hover:border-foreground/25 hover:bg-secondary/40"
           >
             <AttachmentThumb messageId={messageId} attachment={att} className="h-9 w-7" />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[11.5px] leading-tight text-foreground/90">
+              <span className="block truncate text-meta leading-tight text-foreground/90">
                 {attachmentDisplayName(att)}
               </span>
-              <span className="mt-0.5 block text-[10px] text-muted-foreground">
+              <span className="mt-0.5 block text-micro text-muted-foreground">
                 {attachmentMetaLabel(att)}
               </span>
             </span>
@@ -136,14 +136,14 @@ export function AttachmentThumb({
   return (
     <span
       className={cn(
-        'flex flex-none items-center justify-center overflow-hidden rounded-[3px] border border-border bg-secondary/60',
+        'flex flex-none items-center justify-center overflow-hidden rounded-tag border border-border bg-secondary/60',
         className,
       )}
     >
       {state === 'ready' && url ? (
         <img src={url} alt="" className="h-full w-full object-cover object-top" />
       ) : (
-        <span className={cn('text-[8.5px] text-muted-foreground', state === 'loading' && 'animate-pulse')}>
+        <span className={cn('text-micro text-muted-foreground', state === 'loading' && 'animate-pulse')}>
           {state === 'loading' ? '…' : '文件'}
         </span>
       )}

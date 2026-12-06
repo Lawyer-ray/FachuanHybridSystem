@@ -83,15 +83,15 @@ export function MaterialDropZone({
           accept(Array.from(e.dataTransfer?.files ?? []))
         }}
         className={cn(
-          'flex cursor-pointer flex-col items-center justify-center gap-1 rounded-[8px] border border-dashed px-2 py-[14px] text-center transition-colors',
+          'flex cursor-pointer flex-col items-center justify-center gap-1 rounded-card border border-dashed px-2 py-[14px] text-center transition-colors',
           dragOver ? 'border-status-blue bg-status-blue-bg' : 'border-input bg-secondary/30 hover:border-ring/40 hover:bg-card',
           disabled && 'pointer-events-none opacity-60',
         )}
       >
-        <span className="text-[11.5px] font-medium text-secondary-foreground">
+        <span className="text-meta font-medium text-secondary-foreground">
           {dragOver ? '松开即可添加' : '拖入案件材料，或点击选择'}
         </span>
-        <span className="text-[10.5px] text-muted-foreground">支持 PDF / Word / 图片，可多选，单个 ≤ 50MB</span>
+        <span className="text-micro text-muted-foreground">支持 PDF / Word / 图片，可多选，单个 ≤ 50MB</span>
       </div>
       <input
         ref={inputRef}
@@ -113,7 +113,7 @@ export function MaterialDropZone({
           {files.map((file, index) => (
             <li
               key={`${file.name}-${file.size}-${file.lastModified}`}
-              className="flex items-center gap-1.5 rounded-[6px] bg-secondary/50 px-1.5 py-1 text-[10.5px]"
+              className="flex items-center gap-1.5 rounded-ctl bg-secondary/50 px-1.5 py-1 text-micro"
             >
               <FileText className="h-3 w-3 flex-none text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate text-secondary-foreground" title={file.name}>

@@ -365,7 +365,7 @@ export function NonLitDetailPage() {
         {next && (
           <Card>
             <RailSection title="下一程序">
-              <div className="text-[12.5px] leading-[1.7] text-muted-foreground">
+              <div className="text-small leading-[1.7] text-muted-foreground">
                 合同已勾选的下一程序：<b className="font-[620] text-foreground">{next}</b>
                 <button
                   type="button"

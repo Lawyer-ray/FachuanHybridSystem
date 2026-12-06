@@ -131,18 +131,18 @@ export function ProjectNameInput({
         />
 
         {open && keyword.length >= 1 && (
-          <div className="absolute top-[calc(100%+4px)] right-0 left-0 z-50 max-h-[240px] overflow-y-auto rounded-[9px] border border-border bg-popover p-1 shadow-md">
+          <div className="absolute top-[calc(100%+4px)] right-0 left-0 z-50 max-h-[240px] overflow-y-auto rounded-card border border-border bg-popover p-1 shadow-md">
             {(clientsQ.isPending || causesQ.isPending) && flat.length === 0 && (
-              <p className="flex items-center gap-1.5 px-2 py-2 text-[11.5px] text-muted-foreground">
+              <p className="flex items-center gap-1.5 px-2 py-2 text-meta text-muted-foreground">
                 <Loader2 className="size-3 animate-spin" aria-hidden /> 查当事人与案由…
               </p>
             )}
             {flat.length === 0 && !clientsQ.isPending && !causesQ.isPending && (
-              <p className="px-2 py-2 text-[11.5px] text-muted-foreground">没有匹配的当事人或案由</p>
+              <p className="px-2 py-2 text-meta text-muted-foreground">没有匹配的当事人或案由</p>
             )}
             {groups.map((g) => (
               <div key={g.kind} className="mb-1 last:mb-0">
-                <p className="px-2 pt-1 pb-0.5 text-[10px] font-[700] tracking-[0.05em] text-muted-foreground/70">
+                <p className="px-2 pt-1 pb-0.5 text-micro font-[700] tracking-[0.05em] text-muted-foreground/70">
                   {g.title}
                 </p>
                 {g.items.map((item) => {
@@ -158,12 +158,12 @@ export function ProjectNameInput({
                       }}
                       onMouseEnter={() => setActive(idx)}
                       className={cn(
-                        'flex w-full items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[12px] transition-colors',
+                        'flex w-full items-center gap-2 rounded-ctl px-2 py-1 text-left text-small transition-colors',
                         idx === active ? 'bg-secondary text-foreground' : 'text-secondary-foreground hover:bg-secondary/70',
                       )}
                     >
                       <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                      {item.hint && <span className="flex-none text-[10px] text-muted-foreground">{item.hint}</span>}
+                      {item.hint && <span className="flex-none text-micro text-muted-foreground">{item.hint}</span>}
                     </button>
                   )
                 })}
@@ -189,7 +189,7 @@ function Chip({ label, value, tone }: { label: string; value: string; tone: 'ok'
   return (
     <span
       className={cn(
-        'inline-flex max-w-full items-center gap-1 rounded-[5px] border px-1.5 py-[1px] text-[10.5px]',
+        'inline-flex max-w-full items-center gap-1 rounded-tag border px-1.5 py-[1px] text-micro',
         tone === 'ok'
           ? 'border-border-light bg-secondary text-secondary-foreground'
           : 'border-dashed border-border bg-card text-muted-foreground',

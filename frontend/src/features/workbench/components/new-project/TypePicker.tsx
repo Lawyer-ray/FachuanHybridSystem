@@ -37,7 +37,7 @@ export function TypePicker({ value, onChange }: { value: CaseType; onChange: (v:
             aria-pressed={active}
             onClick={() => onChange(option.value)}
             className={cn(
-              'rounded-[6px] border px-2 py-[3px] text-[12px] transition-colors',
+              'rounded-ctl border px-2 py-[3px] text-small transition-colors',
               active
                 ? 'border-foreground/40 bg-secondary font-[620] text-foreground'
                 : 'border-border text-secondary-foreground hover:border-foreground/25',

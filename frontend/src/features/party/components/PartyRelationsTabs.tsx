@@ -94,7 +94,7 @@ export function PartyRelationsTabs({
   }
 
   return (
-    <section className="min-w-0 overflow-hidden rounded-[12px] border border-border bg-card shadow-sm">
+    <section className="min-w-0 overflow-hidden rounded-panel border border-border bg-card shadow-sm">
       <div
         role="tablist"
         aria-label="当事人关联信息"
@@ -111,7 +111,7 @@ export function PartyRelationsTabs({
               aria-selected={selected}
               onClick={() => setActive(tab.key)}
               className={cn(
-                '-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 pt-2.5 pb-2 text-[12.5px] transition-colors',
+                '-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 pt-2.5 pb-2 text-small transition-colors',
                 selected
                   ? 'border-foreground font-semibold text-foreground'
                   : 'border-transparent text-muted-foreground hover:text-foreground',
@@ -121,7 +121,7 @@ export function PartyRelationsTabs({
               {count == null ? null : (
                 <span
                   className={cn(
-                    'rounded-[99px] border px-1.5 text-[10.5px] leading-[1.5] tabular-nums',
+                    'rounded-pill border px-1.5 text-micro leading-[1.5] tabular-nums',
                     selected
                       ? 'border-border bg-secondary text-secondary-foreground'
                       : 'border-border-light bg-secondary/60 text-muted-foreground',
@@ -199,7 +199,7 @@ function ProjectsList({
 
   return (
     <div>
-      <div className="flex flex-wrap items-baseline gap-x-2 px-4 pt-2.5 pb-1 text-[11.5px] text-muted-foreground tabular-nums">
+      <div className="flex flex-wrap items-baseline gap-x-2 px-4 pt-2.5 pb-1 text-meta text-muted-foreground tabular-nums">
         <span>{contracts.length} 个项目</span>
         <span>·</span>
         <span>{cases.length} 个子项目</span>
@@ -221,7 +221,7 @@ function ProjectsList({
 
       {orphans.length > 0 ? (
         <>
-          <div className="border-t border-border-light px-4 pt-2.5 pb-1 text-[11.5px] text-muted-foreground">
+          <div className="border-t border-border-light px-4 pt-2.5 pb-1 text-meta text-muted-foreground">
             未挂在上述项目下的子项目
           </div>
           <ul className="divide-y divide-border-light">
@@ -243,11 +243,11 @@ function ContractRow({ item }: { item: PartyRelationContract }) {
       <div className="min-w-0 flex-1">
         <Link
           to={projectDetail(item.id)}
-          className="break-words border-b border-dashed border-muted-foreground/60 text-[13px] font-[550] text-foreground hover:border-foreground"
+          className="break-words border-b border-dashed border-muted-foreground/60 text-body font-[550] text-foreground hover:border-foreground"
         >
           {item.name}
         </Link>
-        <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11.5px] text-muted-foreground">
+        <div className="mt-0.5 flex flex-wrap gap-x-2 text-meta text-muted-foreground">
           {item.role ? <span>{labelOf(PARTY_ROLE_LABEL, item.role)}</span> : null}
           {item.case_type ? <span>{labelOf(CASE_TYPE_LABEL, item.case_type)}</span> : null}
           {/* 主办律师：回答「这单谁接的」，没填就不占行 */}
@@ -264,14 +264,14 @@ function ContractRow({ item }: { item: PartyRelationContract }) {
 function CaseRow({ item }: { item: PartyRelationCase }) {
   return (
     <div className="flex items-start gap-2">
-      <span aria-hidden className="mt-[3px] flex-none text-[11px] text-muted-foreground/60">
+      <span aria-hidden className="mt-[3px] flex-none text-meta text-muted-foreground/60">
         └
       </span>
       <div className="min-w-0 flex-1">
-        <div className="break-words text-[12.5px] text-secondary-foreground" title={item.name}>
+        <div className="break-words text-small text-secondary-foreground" title={item.name}>
           {item.name}
         </div>
-        <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
+        <div className="mt-0.5 flex flex-wrap gap-x-2 text-meta text-muted-foreground">
           {item.legal_status ? <span>{labelOf(LEGAL_STATUS_LABEL, item.legal_status)}</span> : null}
           {item.case_type ? <span>{labelOf(CASE_TYPE_LABEL, item.case_type)}</span> : null}
         </div>

@@ -41,7 +41,7 @@ export function EvidenceListSwitch({
             aria-selected={active}
             onClick={() => onSelect(list.id)}
             className={
-              'flex flex-none items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px] transition-colors ' +
+              'flex flex-none items-center gap-1.5 rounded-full px-2.5 py-1 text-meta transition-colors ' +
               (active
                 ? 'bg-secondary font-[620] text-secondary-foreground'
                 : 'text-muted-foreground hover:text-foreground')

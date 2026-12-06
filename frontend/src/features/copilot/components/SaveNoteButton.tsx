@@ -79,7 +79,7 @@ export function SaveNoteButton({ content }: { content: string }) {
           aria-disabled={disabled ? true : undefined}
           title={disabled ? '本会话还没落库，暂时存不了笔记' : '存进项目笔记（同团队所有律师可见）'}
           className={
-            'flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary ' +
+            'flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary ' +
             (disabled ? 'cursor-not-allowed opacity-40' : 'hover:text-foreground')
           }
           onClick={() => {
@@ -107,7 +107,7 @@ export function SaveNoteButton({ content }: { content: string }) {
             aria-label="笔记内容"
             placeholder="一句话结论 + 理由，例如：对方已同意六个月内分期，底线 80 万不再让。"
           />
-          <div className="text-right text-[11px] text-muted-foreground tabular-nums">
+          <div className="text-right text-meta text-muted-foreground tabular-nums">
             {draft.length}/{NOTE_MAX_CHARS}
           </div>
           <DialogFooter>

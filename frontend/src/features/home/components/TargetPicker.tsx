@@ -79,7 +79,7 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
         aria-expanded={options.length > 0}
         aria-controls={listId}
         aria-autocomplete="list"
-        className="h-9 w-full rounded-[8px] border border-input bg-background px-2.5 text-[12.5px] outline-none focus:border-ring/40"
+        className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40"
         value={kw}
         onChange={(e) => {
           // 重新输入即展开候选：这一下同时作废「点候选收起」与「点了兜底层」
@@ -96,7 +96,7 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
           <div className="fixed inset-0 z-40" onClick={() => setOptionsHidden(true)} aria-hidden />
           {/* 候选面板**向上**展开：输入框在弹窗/表单中下部，向下会顶出视口。
               自身限高可滚，不把外层撑高。 */}
-          <div className="absolute inset-x-0 bottom-[calc(100%+4px)] z-50 max-h-[228px] overflow-hidden rounded-[10px] border border-border bg-card shadow-[0_10px_28px_rgba(0,0,0,.14)]">
+          <div className="absolute inset-x-0 bottom-[calc(100%+4px)] z-50 max-h-[228px] overflow-hidden rounded-card border border-border bg-card shadow-[0_10px_28px_rgba(0,0,0,.14)]">
             {/* 分类筛选 tab：合同 / 案件 / 案件日志，点一下只看这类 */}
             <div className="flex items-center gap-1 border-b border-border px-1.5 py-1.5">
               {TARGET_TABS.filter((t) => t.key === 'all' || options.some((o) => o.target_type === t.key)).map((t) => {
@@ -107,7 +107,7 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
                     type="button"
                     onClick={() => setTab(t.key)}
                     className={cn(
-                      'flex-none rounded-[6px] px-2 py-[3px] text-[11px] font-medium transition-colors',
+                      'flex-none rounded-ctl px-2 py-[3px] text-meta font-medium transition-colors',
                       tab === t.key
                         ? 'bg-foreground text-background'
                         : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -135,12 +135,12 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
                     onPick(o)
                   }}
                 >
-                  <span className="flex-none rounded bg-secondary px-1.5 py-[1px] text-[10px] font-semibold text-secondary-foreground">
+                  <span className="flex-none rounded bg-secondary px-1.5 py-[1px] text-micro font-semibold text-secondary-foreground">
                     {o.target_type_label}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[12px]">{o.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-small">{o.title}</span>
                   {o.hint && (
-                    <span className="max-w-[110px] flex-none truncate text-[10px] text-muted-foreground">{o.hint}</span>
+                    <span className="max-w-[110px] flex-none truncate text-micro text-muted-foreground">{o.hint}</span>
                   )}
                 </button>
               ))}
@@ -150,7 +150,7 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
       )}
 
       {kw.trim() && !searching && options.length === 0 && (
-        <p className="mt-1 text-[10.5px] text-muted-foreground">没有匹配的关联对象，也可以留空不绑定</p>
+        <p className="mt-1 text-micro text-muted-foreground">没有匹配的关联对象，也可以留空不绑定</p>
       )}
     </div>
   )

@@ -108,12 +108,12 @@ export function FolderTree({
   const header = (
     <div className="mb-1 flex items-center gap-2">
       {title && (
-        <h4 className="text-[11px] font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
+        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
       )}
       <div className="ml-auto flex items-center gap-2">
         <button
           type="button"
-          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+          className="flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
           onClick={() => state.setCreatingIn('')}
         >
           <FolderPlus className="size-3.5" /> {newFolderLabel}
@@ -152,7 +152,7 @@ export function FolderTree({
   return (
     <div
       className={
-        'text-secondary-foreground ' + (drop.dropOn === '' ? 'rounded-[8px] ring-1 ring-foreground/25 ' : '')
+        'text-secondary-foreground ' + (drop.dropOn === '' ? 'rounded-card ring-1 ring-foreground/25 ' : '')
       }
       {...drop.rootDropProps}
     >

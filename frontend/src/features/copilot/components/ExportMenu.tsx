@@ -45,16 +45,16 @@ export function ExportMenu() {
           disabled={empty}
           aria-label="导出当前会话"
           title={empty ? '当前会话没有可导出的内容' : '导出当前会话'}
-          className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Download className="h-3.5 w-3.5" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-[148px]">
-        <DropdownMenuItem onSelect={() => exportAs('markdown')} className="text-[12.5px]">
+        <DropdownMenuItem onSelect={() => exportAs('markdown')} className="text-small">
           导出 Markdown
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => exportAs('text')} className="text-[12.5px]">
+        <DropdownMenuItem onSelect={() => exportAs('text')} className="text-small">
           导出纯文本
         </DropdownMenuItem>
       </DropdownMenuContent>

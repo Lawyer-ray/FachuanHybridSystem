@@ -92,20 +92,20 @@ export function ArchiveTemplatePreviewDialog({
   const content = (
     <div className={inline ? 'flex h-full min-h-0 flex-col' : 'flex max-h-[84vh] flex-col'}>
         <div className="flex-none border-b border-border-light px-4 py-3">
-          <p className="text-[13.5px] leading-[1.5] font-[660]">{itemName}</p>
-          <p className="mt-1 text-[11px] leading-[1.6] text-muted-foreground">
+          <p className="text-body leading-[1.5] font-[660]">{itemName}</p>
+          <p className="mt-1 text-meta leading-[1.6] text-muted-foreground">
             替换词预览：模板里每个占位符会被下面这些值填进去；值为 <span className="text-status-yellow">/</span> 的是没取到值。
           </p>
         </div>
 
         <div className="min-h-[160px] flex-1 overflow-y-auto px-4 py-2">
           {q.isPending && (
-            <p className="flex items-center gap-2 py-8 text-[12px] text-muted-foreground">
+            <p className="flex items-center gap-2 py-8 text-small text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" aria-hidden /> 正在读取模板与上下文…
             </p>
           )}
           {q.isError && (
-            <p className="py-8 text-[12px] text-status-yellow">
+            <p className="py-8 text-small text-status-yellow">
               {errMessage(q.error, '读取替换词失败')}
               <button type="button" className="ml-2 underline underline-offset-2" onClick={() => void q.refetch()}>
                 重试
@@ -113,10 +113,10 @@ export function ArchiveTemplatePreviewDialog({
             </p>
           )}
           {q.data && q.data.success === false && (
-            <p className="py-8 text-[12px] text-status-yellow">{q.data.error || '模板不存在或缺少模板文件'}</p>
+            <p className="py-8 text-small text-status-yellow">{q.data.error || '模板不存在或缺少模板文件'}</p>
           )}
           {q.data?.success && rows.length === 0 && (
-            <p className="py-8 text-[12px] text-muted-foreground">这个模板里没有占位符。</p>
+            <p className="py-8 text-small text-muted-foreground">这个模板里没有占位符。</p>
           )}
 
           {rows.map((row) => (
@@ -130,12 +130,12 @@ export function ArchiveTemplatePreviewDialog({
           ))}
 
           {editing && (
-            <p className="mt-3 rounded-[6px] bg-secondary/70 px-2 py-1.5 text-[11px] leading-[1.6] text-muted-foreground">
+            <p className="mt-3 rounded-ctl bg-secondary/70 px-2 py-1.5 text-meta leading-[1.6] text-muted-foreground">
               改完点「保存」：之后预览与生成都用改后的值。点「放弃修改」退出且不保存。
             </p>
           )}
           {!editing && hasOverrides && (
-            <p className="mt-3 flex items-start gap-1.5 rounded-[6px] bg-status-yellow-bg px-2 py-1.5 text-[11px] leading-[1.6] text-status-yellow">
+            <p className="mt-3 flex items-start gap-1.5 rounded-ctl bg-status-yellow-bg px-2 py-1.5 text-meta leading-[1.6] text-status-yellow">
               <AlertTriangle className="mt-[2px] size-[11px] flex-none" aria-hidden />
               当前替换词被人工改过。点「撤销修改」可恢复为自动提取的值。
             </p>
@@ -247,12 +247,12 @@ function PreviewRow({
   const empty = row.status === 'empty'
   return (
     <div className="border-b border-border-light py-2 last:border-b-0">
-      <div className={cn('text-[11.5px] font-[650]', empty ? 'text-status-yellow' : 'text-muted-foreground')}>
+      <div className={cn('text-meta font-[650]', empty ? 'text-status-yellow' : 'text-muted-foreground')}>
         {row.key}
       </div>
       {editing ? (
         <textarea
-          className="mt-1 w-full resize-y rounded-[6px] border border-border bg-card px-2 py-1 text-[12.5px] leading-[1.6]"
+          className="mt-1 w-full resize-y rounded-ctl border border-border bg-card px-2 py-1 text-small leading-[1.6]"
           rows={Math.max(2, Math.min(8, (draft ?? row.value ?? '').split('\n').length + 1))}
           value={draft ?? row.value}
           placeholder={row.value || '/'}
@@ -261,7 +261,7 @@ function PreviewRow({
       ) : (
         <div
           className={cn(
-            'mt-[2px] text-[12.5px] leading-[1.7] break-all whitespace-pre-wrap',
+            'mt-[2px] text-small leading-[1.7] break-all whitespace-pre-wrap',
             empty ? 'text-muted-foreground/60' : 'text-foreground',
           )}
         >

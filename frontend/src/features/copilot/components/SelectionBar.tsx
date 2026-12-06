@@ -239,13 +239,13 @@ export function SelectionBarLayer() {
         left: placement?.left ?? -9999,
         visibility: placement ? 'visible' : 'hidden',
       }}
-      className="z-50 flex items-center gap-0.5 rounded-[9px] border border-border bg-card px-1 py-1 shadow-md"
+      className="z-50 flex items-center gap-0.5 rounded-card border border-border bg-card px-1 py-1 shadow-md"
       data-placement={placement?.placement}
       data-testid="selection-bar"
     >
       <button
         type="button"
-        className="flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        className="flex h-6 items-center gap-1 rounded-ctl px-1.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         onClick={() => void copy(anchor.text)}
         title="复制所选文字（原样，不截断）"
       >
@@ -260,7 +260,7 @@ export function SelectionBarLayer() {
         aria-describedby={quote ? undefined : reasonId}
         title={quote ? '引用到输入框' : '当前是通用对话，选段没有可归属的案件/合同'}
         className={
-          'flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[11.5px] transition-colors ' +
+          'flex h-6 items-center gap-1 rounded-ctl px-1.5 text-meta transition-colors ' +
           (quote ? 'text-foreground hover:bg-secondary' : 'cursor-not-allowed text-muted-foreground opacity-50')
         }
         onClick={() => {

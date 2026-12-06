@@ -37,7 +37,7 @@ function reopenLabel(phase: string, outcome: string | null): string {
 
 /** 重开入口按钮：占满剩余宽度、可收缩截断，绝不把卡片撑爆 */
 const BTN_REOPEN =
-  'flex h-[30px] min-w-0 flex-1 items-center justify-center rounded-[7px] border border-border bg-transparent px-[10px] text-[12px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground hover:border-zinc-300'
+  'flex h-[30px] min-w-0 flex-1 items-center justify-center rounded-ctl border border-border bg-transparent px-[10px] text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground hover:border-zinc-300'
 
 /** 分段控件：两种入口切换（法院短信 / 客户材料） */
 function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: CardMode) => void; disabled: boolean }) {
@@ -46,7 +46,7 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
     { key: 'material', label: '客户材料', title: '客户微信转来的材料，直接归档' },
   ]
   return (
-    <div role="tablist" aria-label="材料来源" className="flex gap-1 rounded-[7px] bg-secondary/60 p-[3px]">
+    <div role="tablist" aria-label="材料来源" className="flex gap-1 rounded-ctl bg-secondary/60 p-[3px]">
       {tabs.map((t) => (
         <button
           key={t.key}
@@ -57,7 +57,7 @@ function ModeTabs({ mode, onChange, disabled }: { mode: CardMode; onChange: (m: 
           disabled={disabled}
           onClick={() => onChange(t.key)}
           className={cn(
-            'flex-1 rounded-[5px] px-2 py-[3px] text-[10.5px] font-medium transition-colors',
+            'flex-1 rounded-tag px-2 py-[3px] text-micro font-medium transition-colors',
             mode === t.key ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
             disabled && 'cursor-not-allowed opacity-60',
           )}
@@ -174,7 +174,7 @@ export function CourtSmsCard() {
         <button
           type="button"
           title="历史短信记录"
-          className="flex h-[26px] flex-none items-center gap-1 rounded-[7px] border border-border bg-card px-2 text-[10.5px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-micro font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={() => setHistoryOpen(true)}
         >
           <History className="h-3 w-3" />
@@ -233,7 +233,7 @@ export function CourtSmsCard() {
             </button>
           )}
           {!flowActive && !collecting && (
-            <span className="flex-1 truncate text-right text-[10.5px] text-muted-foreground">
+            <span className="flex-1 truncate text-right text-micro text-muted-foreground">
               {mode === 'material' ? '与短信同一套归档流程' : digits.length === 4 ? '核验后自动取文书并归档' : '填后四位可代取文书'}
             </span>
           )}

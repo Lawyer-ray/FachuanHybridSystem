@@ -9,11 +9,11 @@ import { Button } from '@/components/ui/button'
 
 export function CuratePrompt({ onOpen }: { onOpen: () => void }) {
   return (
-    <div className="mt-5 rounded-[10px] border border-border bg-secondary/30 px-3 py-2.5">
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
+    <div className="mt-5 rounded-card border border-border bg-secondary/30 px-3 py-2.5">
+      <p className="text-meta leading-relaxed text-muted-foreground">
         你是本团队/律所的管理员，可以把成员的高频记忆提炼为团队级惯例（需改写脱敏，不会原样共享）。
       </p>
-      <Button size="sm" variant="secondary" className="mt-2 h-7 px-2.5 text-[11px]" onClick={onOpen}>
+      <Button size="sm" variant="secondary" className="mt-2 h-7 px-2.5 text-meta" onClick={onOpen}>
         提炼为团队惯例
       </Button>
     </div>

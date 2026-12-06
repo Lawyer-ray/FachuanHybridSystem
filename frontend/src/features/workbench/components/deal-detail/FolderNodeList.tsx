@@ -40,13 +40,13 @@ export function FolderNodeList({
   const q = useLayer(ctx, subpath)
   if (q.isPending) {
     return (
-      <div className="flex items-center gap-1.5 py-1.5 pl-2 text-[11.5px] text-muted-foreground">
+      <div className="flex items-center gap-1.5 py-1.5 pl-2 text-meta text-muted-foreground">
         <Loader2 className="size-3 animate-spin" /> 读取中…
       </div>
     )
   }
   if (q.isError) {
-    return <div className="py-1.5 pl-2 text-[11.5px] text-muted-foreground/70">{errMessage(q.error, '读取失败')}</div>
+    return <div className="py-1.5 pl-2 text-meta text-muted-foreground/70">{errMessage(q.error, '读取失败')}</div>
   }
   const d = q.data
   if (!d) {
@@ -66,7 +66,7 @@ export function FolderNodeList({
         return <div className="py-2 text-xs text-muted-foreground/70">文件夹是空的</div>
       }
     } else if (d.files.length === 0 && ctx.creatingIn !== subpath) {
-      return <div className="py-1.5 pl-2 text-[11.5px] text-muted-foreground/60">（空）</div>
+      return <div className="py-1.5 pl-2 text-meta text-muted-foreground/60">（空）</div>
     }
   }
 
@@ -129,7 +129,7 @@ function FolderRow({
           role="button"
           tabIndex={0}
           className={
-            'group relative flex cursor-pointer items-center gap-1.5 rounded-[7px] py-[5px] pr-1 transition-colors hover:bg-secondary ' +
+            'group relative flex cursor-pointer items-center gap-1.5 rounded-ctl py-[5px] pr-1 transition-colors hover:bg-secondary ' +
             (dropping ? 'bg-secondary ring-1 ring-foreground/30 ' : '')
           }
           style={{ paddingLeft: 4 }}
@@ -158,11 +158,11 @@ function FolderRow({
             }
           />
           <FolderClosed className="size-[15px] flex-none text-muted-foreground/70" />
-          <span className="min-w-0 flex-1 truncate text-[13px]" title={folder.name}>
+          <span className="min-w-0 flex-1 truncate text-body" title={folder.name}>
             {stripEntryParens(folder.name)}
           </span>
           {/* 上下文动作 hover 显形：浮层绝对定位，不挤占行布局（否则名字会被压短/跳动） */}
-          <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center gap-0.5 rounded-[6px] bg-secondary px-0.5 group-hover:flex group-focus-within:flex">
+          <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center gap-0.5 rounded-ctl bg-secondary px-0.5 group-hover:flex group-focus-within:flex">
             <button
               type="button"
               title="新建子文件夹"

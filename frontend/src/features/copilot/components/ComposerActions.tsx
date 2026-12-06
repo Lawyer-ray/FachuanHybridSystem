@@ -21,7 +21,7 @@ import { ArrowUp, Square } from 'lucide-react'
 
 /** 流式中的「插话 / 追问」：次要动作，描边胶囊；窄容器高 32px、宽容器 28px */
 const QUEUE_ACTION_BUTTON_CLASS =
-  'flex h-8 flex-none items-center rounded-full border border-border bg-secondary/60 px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-40 @min-[480px]:h-7'
+  'flex h-8 flex-none items-center rounded-full border border-border bg-secondary/60 px-2 text-meta font-medium text-foreground transition-colors hover:bg-secondary disabled:opacity-40 @min-[480px]:h-7'
 /** 停止生成：主色实底，与发送钮同一个位置 */
 const STOP_BUTTON_CLASS =
   'flex h-8 w-8 flex-none items-center justify-center rounded-full bg-foreground text-background transition-opacity hover:opacity-85 @min-[480px]:h-7 @min-[480px]:w-7'

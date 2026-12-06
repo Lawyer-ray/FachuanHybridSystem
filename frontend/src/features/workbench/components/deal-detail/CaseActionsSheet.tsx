@@ -154,7 +154,7 @@ export function CaseActionsSheet({
       <SheetContent className="w-[520px] max-w-[94vw]">
         <SheetHeader>
           <SheetTitle>办理</SheetTitle>
-          <SheetDescription className="mt-1 text-[12.5px] leading-[1.6] break-all">
+          <SheetDescription className="mt-1 text-small leading-[1.6] break-all">
             <span className="font-[560] text-secondary-foreground">{contractName || `合同 #${contractId}`}</span>
             <span className="mx-[6px] text-border">|</span>
             {hasCase ? `本案 · ${caseLabel || '当前案件'}` : '项目级'}
@@ -209,16 +209,16 @@ export function CaseActionsSheet({
               {/* 项目级 ③ 按需办理：低频 / 可重复，默认折叠 */}
               <button
                 type="button"
-                className="mt-3 flex w-full items-center gap-2 rounded-[12px] border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/40"
+                className="mt-3 flex w-full items-center gap-2 rounded-panel border border-border bg-card px-3.5 py-2.5 text-left transition-colors hover:bg-secondary/40"
                 onClick={() => setToolsOpen((v) => !v)}
                 aria-expanded={toolsOpen}
               >
-                <span className="grid size-[26px] flex-none place-items-center rounded-[8px] border border-border-light bg-secondary/60 text-secondary-foreground">
+                <span className="grid size-[26px] flex-none place-items-center rounded-card border border-border-light bg-secondary/60 text-secondary-foreground">
                   <Wrench className="size-[13px]" aria-hidden />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[12.5px] leading-[1.5] font-[620]">按需办理</span>
-                  <span className="mt-[1px] block text-[11px] leading-[1.5] text-muted-foreground">
+                  <span className="block text-small leading-[1.5] font-[620]">按需办理</span>
+                  <span className="mt-[1px] block text-meta leading-[1.5] text-muted-foreground">
                     重跑建卷 · 同步 OA 案号 · 申请开票 · OA 归档页
                   </span>
                 </span>

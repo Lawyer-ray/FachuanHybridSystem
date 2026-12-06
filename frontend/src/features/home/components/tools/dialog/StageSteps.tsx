@@ -27,7 +27,7 @@ export function StageSteps({
           <li
             key={label}
             className={cn(
-              'flex items-center gap-2.5 rounded-[9px] px-2.5 py-[7px] transition-colors',
+              'flex items-center gap-2.5 rounded-card px-2.5 py-[7px] transition-colors',
               active && 'bg-status-blue-bg',
               failed && 'bg-status-red-bg',
             )}
@@ -43,7 +43,7 @@ export function StageSteps({
             )}
             <span
               className={cn(
-                'text-[12px]',
+                'text-small',
                 failed
                   ? 'font-semibold text-status-red'
                   : active
@@ -55,8 +55,8 @@ export function StageSteps({
             >
               {label}
             </span>
-            {active && !failed && <span className="ml-auto text-[10.5px] text-muted-foreground">进行中…</span>}
-            {failed && <span className="ml-auto text-[10.5px] font-medium text-status-red">失败</span>}
+            {active && !failed && <span className="ml-auto text-micro text-muted-foreground">进行中…</span>}
+            {failed && <span className="ml-auto text-micro font-medium text-status-red">失败</span>}
           </li>
         )
       })}

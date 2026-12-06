@@ -41,7 +41,7 @@ describe('EmptyBlock', () => {
     )
     const box = screen.getByTestId('empty-icon').parentElement
     expect(box?.className).toContain('border-dashed')
-    expect(box?.className).toContain('rounded-[14px]')
+    expect(box?.className).toContain('rounded-panel')
     expect(screen.getByText('还没有材料')).toBeTruthy()
     expect(screen.getByRole('button', { name: '上传材料' })).toBeTruthy()
   })

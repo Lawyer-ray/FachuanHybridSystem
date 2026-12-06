@@ -14,7 +14,7 @@ import type { Measure, PartyDiff, Person } from '../types'
  */
 
 /** 统一收窄输入框：默认 h-9 + 14px 在宽弹窗里显得空，h-8 + 13px 一屏能多放两行。 */
-export const COMPACT_INPUT = 'h-8! text-[13px]'
+export const COMPACT_INPUT = 'h-8! text-body'
 
 export function Field({
   label,
@@ -29,7 +29,7 @@ export function Field({
 }) {
   return (
     <label className={cn('flex min-w-0 flex-col gap-0.5', className)}>
-      <span className={cn('truncate text-[11px]', missing ? 'text-destructive' : 'text-muted-foreground')}>
+      <span className={cn('truncate text-meta', missing ? 'text-destructive' : 'text-muted-foreground')}>
         {label}
         {missing ? '（缺）' : ''}
       </span>
@@ -73,7 +73,7 @@ export function PersonFields({
           「统一社会信用代码」——律师得能一键纠回来 */}
       <Field label="主体类型" className="sm:col-span-1">
         <select
-          className="h-8 rounded-[7px] border border-border bg-background px-1.5 text-[13px]"
+          className="h-8 rounded-ctl border border-border bg-background px-1.5 text-body"
           value={person.client_type}
           onChange={(e) => onChange({ ...person, client_type: e.target.value as Person['client_type'] })}
         >
@@ -112,16 +112,16 @@ export function PartyDiffLine({
 }) {
   if (!diff) return null
   return (
-    <div className="mt-2 rounded-[6px] bg-destructive/5 px-2 py-1.5" data-testid="party-diff">
+    <div className="mt-2 rounded-ctl bg-destructive/5 px-2 py-1.5" data-testid="party-diff">
       {diff.fields.map((field) => (
-        <p key={field.field} className="text-[11.5px] leading-5 text-destructive">
+        <p key={field.field} className="text-meta leading-5 text-destructive">
           与系统档案不一致 · {field.label}：系统为「{field.current || '空'}」
         </p>
       ))}
       <button
         type="button"
         disabled={syncing}
-        className="mt-1 text-[11.5px] font-medium text-destructive underline underline-offset-2 disabled:opacity-50"
+        className="mt-1 text-meta font-medium text-destructive underline underline-offset-2 disabled:opacity-50"
         onClick={() => onWriteBack(diff)}
       >
         按此处写回当事人档案
@@ -153,10 +153,10 @@ export function MeasureRow({
   }
 
   return (
-    <div className="rounded-[8px] border border-border px-2.5 py-1.5">
+    <div className="rounded-card border border-border px-2.5 py-1.5">
       <div className="flex items-center justify-between">
-        <span className="text-[11px] text-muted-foreground">措施 {index + 1}</span>
-        <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={onRemove}>
+        <span className="text-meta text-muted-foreground">措施 {index + 1}</span>
+        <Button size="sm" variant="ghost" className="h-6 px-1.5 text-meta" onClick={onRemove}>
           删除
         </Button>
       </div>
@@ -166,7 +166,7 @@ export function MeasureRow({
         </Field>
         <Field label="财产类型">
           <select
-            className="h-8 rounded-[7px] border border-border bg-background px-2 text-[13px]"
+            className="h-8 rounded-ctl border border-border bg-background px-2 text-body"
             value={measure.asset_type}
             onChange={(e) => {
               const asset_type = e.target.value as Measure['asset_type']

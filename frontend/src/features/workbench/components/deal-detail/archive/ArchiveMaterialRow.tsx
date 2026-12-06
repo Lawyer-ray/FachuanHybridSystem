@@ -56,7 +56,7 @@ export function ArchiveMaterialRow({
     <li
       {...dragPropsFor(dnd, material, code, index)}
       className={cn(
-        'group relative flex items-center gap-1.5 rounded-[5px] px-1 py-[2px]',
+        'group relative flex items-center gap-1.5 rounded-tag px-1 py-[2px]',
         dragging ? 'opacity-40' : 'hover:bg-secondary/60',
       )}
     >
@@ -73,7 +73,7 @@ export function ArchiveMaterialRow({
       <FileText className="size-[11px] flex-none text-muted-foreground/70" aria-hidden />
       <button
         type="button"
-        className="min-w-0 flex-1 truncate text-left text-[11px] leading-[1.5] text-secondary-foreground transition-colors hover:text-foreground hover:underline"
+        className="min-w-0 flex-1 truncate text-left text-meta leading-[1.5] text-secondary-foreground transition-colors hover:text-foreground hover:underline"
         title={`预览 ${material.original_filename}`}
         onClick={onPreview}
       >
@@ -81,7 +81,7 @@ export function ArchiveMaterialRow({
       </button>
       {a4 && (
         <span
-          className="flex-none rounded-[4px] border border-status-yellow/30 bg-status-yellow-bg px-1 text-[10px] leading-[1.6] whitespace-nowrap text-status-yellow"
+          className="flex-none rounded-tag border border-status-yellow/30 bg-status-yellow-bg px-1 text-micro leading-[1.6] whitespace-nowrap text-status-yellow"
           title={
             a4.kind === 'docx'
               ? `这份 Word 的页面设置不是 A4（${a4.sizes.join('、')}）；生成卷宗时会自动缩成 A4`
@@ -92,7 +92,7 @@ export function ArchiveMaterialRow({
         </span>
       )}
       <span className="flex w-[52px] flex-none justify-end">
-        <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] leading-[1.6] whitespace-nowrap text-muted-foreground">
+        <span className="rounded-tag border border-border-light bg-secondary px-1 text-micro leading-[1.6] whitespace-nowrap text-muted-foreground">
           {material.source_label}
         </span>
       </span>
@@ -101,7 +101,7 @@ export function ArchiveMaterialRow({
           type="button"
           aria-label={`预览 ${material.original_filename}`}
           title={`预览 ${material.original_filename}`}
-          className="grid size-[18px] place-items-center rounded-[4px] text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-foreground"
+          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-foreground"
           onClick={onPreview}
         >
           <Eye className="size-[12px]" aria-hidden />
@@ -112,7 +112,7 @@ export function ArchiveMaterialRow({
           type="button"
           aria-label={`删除 ${material.original_filename}`}
           title={`删除 ${material.original_filename}`}
-          className="grid size-[18px] place-items-center rounded-[4px] text-muted-foreground/50 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-40"
+          className="grid size-[18px] place-items-center rounded-tag text-muted-foreground/50 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-40"
           disabled={deleting}
           onClick={onRequestDelete}
         >

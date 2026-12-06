@@ -10,9 +10,9 @@ import { cn } from '@/lib/utils'
 export function Field({ label, note, children }: { label: string; note?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-[11.5px] font-[600] text-muted-foreground">
+      <span className="text-meta font-[600] text-muted-foreground">
         {label}
-        {note && <span className="ml-1.5 text-[11px] font-[400] text-muted-foreground/80">{note}</span>}
+        {note && <span className="ml-1.5 text-meta font-[400] text-muted-foreground/80">{note}</span>}
       </span>
       {children}
     </div>
@@ -25,7 +25,7 @@ export function TextInput({ value, placeholder, onChange }: { value: string; pla
       value={value}
       placeholder={placeholder}
       onChange={(e) => onChange(e.target.value)}
-      className="w-full rounded-[7px] border border-border bg-card px-2.5 py-2 text-[13px] text-foreground outline-none focus:border-input"
+      className="w-full rounded-ctl border border-border bg-card px-2.5 py-2 text-body text-foreground outline-none focus:border-input"
     />
   )
 }
@@ -52,7 +52,7 @@ export function IconBtn({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        'size-6 shrink-0 cursor-pointer rounded-[6px] border border-border bg-card text-[11px] transition-colors',
+        'size-6 shrink-0 cursor-pointer rounded-ctl border border-border bg-card text-meta transition-colors',
         'hover:bg-secondary hover:text-foreground disabled:cursor-default disabled:opacity-35',
         danger ? 'text-muted-foreground hover:border-status-red/40 hover:text-status-red' : 'text-muted-foreground',
       )}
@@ -67,7 +67,7 @@ export function SmallDash({ onClick, children }: { onClick: () => void; children
     <button
       type="button"
       onClick={onClick}
-      className="flex-1 cursor-pointer rounded-[7px] border border-dashed border-border px-2 py-1.5 text-center text-[11.5px] whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+      className="flex-1 cursor-pointer rounded-ctl border border-dashed border-border px-2 py-1.5 text-center text-meta whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
     >
       {children}
     </button>

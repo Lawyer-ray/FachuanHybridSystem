@@ -169,7 +169,7 @@ export function ReviewWorkbenchPage() {
       <div className="flex flex-none items-center gap-3 pb-2.5">
         <button
           type="button"
-          className="inline-flex h-[31px] items-center gap-1.5 rounded-[8px] border border-border bg-card px-2.5 text-[12.5px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
+          className="inline-flex h-[31px] items-center gap-1.5 rounded-card border border-border bg-card px-2.5 text-small font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
           onClick={() => {
             void navigate(projectDetail(projectId))
           }}
@@ -178,8 +178,8 @@ export function ReviewWorkbenchPage() {
           返回项目
         </button>
         <div className="min-w-0 flex-1">
-          <h1 className="text-[15px] font-[650] tracking-[-0.01em]">合同复审</h1>
-          <p className="mt-0.5 text-[11.5px] text-muted-foreground">
+          <h1 className="text-lead font-[650] tracking-[-0.01em]">合同复审</h1>
+          <p className="mt-0.5 text-meta text-muted-foreground">
             {isLoading ? '正在加载修订清单…' : progressText(total, pendingCount)}
           </p>
         </div>
@@ -190,7 +190,7 @@ export function ReviewWorkbenchPage() {
               type="button"
               onClick={() => setMode(m)}
               className={cn(
-                'h-[27px] rounded-[7px] border px-2.5 text-[11.5px] font-medium transition-colors',
+                'h-[27px] rounded-ctl border px-2.5 text-meta font-medium transition-colors',
                 mode === m
                   ? 'border-foreground bg-foreground text-background'
                   : 'border-border bg-card text-secondary-foreground hover:bg-secondary',
@@ -202,7 +202,7 @@ export function ReviewWorkbenchPage() {
           <VersionChainButton count={versions.length} onClick={() => setShowVersions((v) => !v)} />
           <button
             type="button"
-            className="ml-1 h-[31px] rounded-[8px] border border-foreground bg-foreground px-3.5 text-[12.5px] font-semibold text-background transition-opacity hover:opacity-85"
+            className="ml-1 h-[31px] rounded-card border border-foreground bg-foreground px-3.5 text-small font-semibold text-background transition-opacity hover:opacity-85"
             onClick={finalize}
           >
             保存定稿
@@ -215,14 +215,14 @@ export function ReviewWorkbenchPage() {
           error={error}
           // error 已是 errMessage 抽好的中文：直接回显，不再二次抽取（原样报错，不加新交互）
           fallback={error}
-          className="mb-2 px-3 py-2 text-left text-[11.5px]"
+          className="mb-2 px-3 py-2 text-left text-meta"
         />
       )}
 
       {/* 三栏。断点全部走容器查询（本路由在宽屏恒并排 Bot，视口断点
           量不到被吃掉的几百像素，三栏会挤成一条条窄缝）：
           ≥1150 三栏（≈ 旧视口 1200 扣页边距）／≥850 建议清单+画布／再窄只留画布 */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-[12px] border border-border bg-card shadow-sm @min-[850px]:grid-cols-[260px_minmax(0,1fr)] @min-[1150px]:grid-cols-[290px_minmax(0,1fr)_320px]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden rounded-panel border border-border bg-card shadow-sm @min-[850px]:grid-cols-[260px_minmax(0,1fr)] @min-[1150px]:grid-cols-[290px_minmax(0,1fr)_320px]">
         {/* 左：建议清单 */}
         <aside className="min-h-0 border-r border-border-light @max-[850px]:hidden">
           {isLoading ? (
@@ -250,10 +250,10 @@ export function ReviewWorkbenchPage() {
           {showVersions ? (
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex flex-none items-center justify-between border-b border-border-light px-3.5 py-2.5">
-                <span className="text-[12px] font-semibold">版本链</span>
+                <span className="text-small font-semibold">版本链</span>
                 <button
                   type="button"
-                  className="text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                  className="text-meta text-muted-foreground transition-colors hover:text-foreground"
                   onClick={() => setShowVersions(false)}
                 >
                   收起

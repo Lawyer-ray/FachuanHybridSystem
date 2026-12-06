@@ -88,7 +88,7 @@ export function DeskMainArea({
            虚线框靠调用点补：加载态与空态要共用一个框，看起来是同块区域换内容 */
         <LoadingBlock
           text="加载材料包…"
-          className="m-4 rounded-[13px] border border-dashed border-zinc-300 py-16"
+          className="m-4 rounded-panel border border-dashed border-zinc-300 py-16"
         />
       ) : error ? (
         /* 前缀「无法加载材料包：」留在调用点的原因：ErrorBlock 只把 error 的

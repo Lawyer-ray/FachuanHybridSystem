@@ -39,7 +39,7 @@ export function VersionChainPanel({
     return <LoadingBlock text="加载版本链…" size="sm" className="justify-start px-3.5 py-3" />
   }
   if (error) {
-    return <div className="px-3.5 py-3 text-[11.5px] text-destructive">{error}</div>
+    return <div className="px-3.5 py-3 text-meta text-destructive">{error}</div>
   }
   if (items.length === 0) {
     return (
@@ -61,16 +61,16 @@ export function VersionChainPanel({
           <span className="relative z-10 mt-1 size-[15px] flex-none rounded-full border border-border bg-card" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="text-[12px] font-[620]">V{v.version_no}</span>
+              <span className="text-small font-[620]">V{v.version_no}</span>
               <StatusBadge tone={KIND_TONE[v.kind] ?? 'neutral'} size="xs">
                 {v.kind_label}
               </StatusBadge>
-              {v.author && <span className="truncate text-[10.5px] text-muted-foreground">{v.author}</span>}
+              {v.author && <span className="truncate text-micro text-muted-foreground">{v.author}</span>}
             </div>
-            <p className="mt-0.5 truncate text-[11px] text-secondary-foreground" title={v.file_name}>
+            <p className="mt-0.5 truncate text-meta text-secondary-foreground" title={v.file_name}>
               {v.file_name || '（文件已清理）'}
             </p>
-            {v.note && <p className="mt-0.5 text-[10.5px] text-muted-foreground">{v.note}</p>}
+            {v.note && <p className="mt-0.5 text-micro text-muted-foreground">{v.note}</p>}
           </div>
         </div>
       ))}
@@ -84,7 +84,7 @@ export function VersionChainButton({ count, onClick }: { count: number; onClick:
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] font-medium text-secondary-foreground transition-colors hover:bg-secondary"
+      className="inline-flex h-[27px] items-center gap-1 rounded-ctl border border-border bg-card px-2.5 text-meta font-medium text-secondary-foreground transition-colors hover:bg-secondary"
     >
       <GitBranch className="size-3.5" />
       版本链{count > 0 ? ` · ${count}` : ''}

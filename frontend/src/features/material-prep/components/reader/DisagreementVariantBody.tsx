@@ -63,7 +63,7 @@ export function VariantBody({ parts, collapsed, onToggle, total }: VariantBodyPr
           type="button"
           onClick={onToggle}
           data-expand-fulltext
-          className="ml-1 rounded bg-secondary px-1 text-[10px] text-secondary-foreground hover:bg-zinc-200"
+          className="ml-1 rounded bg-secondary px-1 text-micro text-secondary-foreground hover:bg-zinc-200"
         >
           {truncated ? `展开全文（${total} 字）` : '展开'}
         </button>
@@ -73,7 +73,7 @@ export function VariantBody({ parts, collapsed, onToggle, total }: VariantBodyPr
           type="button"
           onClick={onToggle}
           data-collapse-fulltext
-          className="ml-1 rounded bg-secondary px-1 text-[10px] text-secondary-foreground hover:bg-zinc-200"
+          className="ml-1 rounded bg-secondary px-1 text-micro text-secondary-foreground hover:bg-zinc-200"
         >
           收起
         </button>

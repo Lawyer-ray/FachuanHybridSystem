@@ -130,7 +130,7 @@ export function FeeClauseField({
 
   return (
     <section className="flex flex-col gap-2.5">
-      <span className="text-[12px] font-[600] text-secondary-foreground">收费</span>
+      <span className="text-small font-[600] text-secondary-foreground">收费</span>
 
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="收费方式">
         {FEE_MODES.map((option) => {
@@ -142,7 +142,7 @@ export function FeeClauseField({
               aria-pressed={active}
               onClick={() => onChange({ ...value, mode: option.value })}
               className={cn(
-                'rounded-[6px] border px-2 py-[3px] text-[12px] transition-colors',
+                'rounded-ctl border px-2 py-[3px] text-small transition-colors',
                 active
                   ? 'border-foreground/40 bg-secondary font-[620] text-foreground'
                   : 'border-border text-secondary-foreground hover:border-foreground/25',
@@ -156,7 +156,7 @@ export function FeeClauseField({
 
       <div className="grid grid-cols-2 gap-2.5">
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-meta text-muted-foreground">
             {value.mode === 'FULL_RISK' ? '前期律师费（可空）' : '固定 / 前期律师费（可空）'}
           </span>
           <Input
@@ -168,7 +168,7 @@ export function FeeClauseField({
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">风险比例（%，可空）</span>
+          <span className="text-meta text-muted-foreground">风险比例（%，可空）</span>
           <Input
             inputMode="decimal"
             value={value.riskRate}
@@ -182,7 +182,7 @@ export function FeeClauseField({
       {riskMode && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-meta text-muted-foreground">
               收费条款 {value.mode === 'FULL_RISK' ? '（全风险）' : '（半风险）'}
             </span>
             {onDraft && (
@@ -190,7 +190,7 @@ export function FeeClauseField({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-7 text-[11.5px]"
+                className="h-7 text-meta"
                 disabled={drafting}
                 onClick={() => requestDraft()}
               >
@@ -202,22 +202,22 @@ export function FeeClauseField({
           <Textarea
             value={value.customTerms}
             placeholder="例：按实际收款金额的 15% 收取风险律师费，收到款项后 5 日内支付"
-            className="min-h-[72px] text-[12.5px]"
+            className="min-h-[72px] text-small"
             onChange={(e) => onChange({ ...value, customTerms: e.target.value })}
           />
           {confirmOverwrite && (
-            <div className="flex items-center gap-2 rounded-[6px] bg-secondary/60 px-2 py-1.5">
-              <span className="text-[11px] text-secondary-foreground">已写的条款会被覆盖，继续？</span>
+            <div className="flex items-center gap-2 rounded-ctl bg-secondary/60 px-2 py-1.5">
+              <span className="text-meta text-secondary-foreground">已写的条款会被覆盖，继续？</span>
               <button
                 type="button"
-                className="text-[11px] underline underline-offset-2 hover:text-foreground"
+                className="text-meta underline underline-offset-2 hover:text-foreground"
                 onClick={() => void runDraft()}
               >
                 覆盖并起草
               </button>
               <button
                 type="button"
-                className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                className="text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground"
                 onClick={() => setConfirmOverwrite(false)}
               >
                 取消
@@ -225,9 +225,9 @@ export function FeeClauseField({
             </div>
           )}
           {notes.length > 0 && (
-            <p className="text-[11px] leading-[1.6] text-status-yellow">{notes.join('；')}</p>
+            <p className="text-meta leading-[1.6] text-status-yellow">{notes.join('；')}</p>
           )}
-          {error && <p className="text-[11px] leading-[1.6] text-status-yellow">{error}</p>}
+          {error && <p className="text-meta leading-[1.6] text-status-yellow">{error}</p>}
         </div>
       )}
     </section>

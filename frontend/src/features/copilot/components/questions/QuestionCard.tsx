@@ -42,18 +42,18 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
   const isLast = index >= total - 1
 
   return (
-    <div className="rounded-[10px] border border-primary/40 bg-primary/5 px-3 py-2.5">
+    <div className="rounded-card border border-primary/40 bg-primary/5 px-3 py-2.5">
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <MessageCircleQuestion className="size-3.5 shrink-0 text-primary" aria-hidden />
-          <span className="text-[12px] font-medium">AI 需要你确认</span>
+          <span className="text-small font-medium">AI 需要你确认</span>
           {question.agentKind && (
-            <span className="rounded-[4px] bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
+            <span className="rounded-tag bg-secondary px-1 py-0.5 text-micro text-muted-foreground">
               {agentLabel(question.agentKind)}
             </span>
           )}
           {total > 1 && (
-            <span className="text-[11px] text-muted-foreground tabular-nums">
+            <span className="text-meta text-muted-foreground tabular-nums">
               {index + 1} / {total}
             </span>
           )}
@@ -75,9 +75,9 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
         </div>
       </div>
 
-      <p className="mt-2 text-[13px] font-medium leading-relaxed">{current.question}</p>
+      <p className="mt-2 text-body font-medium leading-relaxed">{current.question}</p>
       {current.context && (
-        <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap rounded-[6px] bg-background/60 px-2 py-1 text-[11px] leading-relaxed text-muted-foreground">
+        <p className="mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap rounded-ctl bg-background/60 px-2 py-1 text-meta leading-relaxed text-muted-foreground">
           {current.context}
         </p>
       )}
@@ -104,7 +104,7 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
           disabled={locked}
           rows={2}
           placeholder={current.options.length > 0 ? '以上都不合适？直接写你的答案…' : '写下你的答案…'}
-          className="mt-2 w-full resize-y rounded-[8px] border border-border bg-background px-2 py-1.5 text-[12px] leading-relaxed outline-none focus:border-primary/60 disabled:opacity-60"
+          className="mt-2 w-full resize-y rounded-card border border-border bg-background px-2 py-1.5 text-small leading-relaxed outline-none focus:border-primary/60 disabled:opacity-60"
           onChange={(e) => write(setFreeform(current, draft, e.target.value))}
         />
       )}
@@ -114,13 +114,13 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
           value={draft.comment}
           disabled={locked}
           placeholder="备注（可选）"
-          className="mt-1.5 w-full rounded-[8px] border border-border bg-background px-2 py-1.5 text-[12px] outline-none focus:border-primary/60 disabled:opacity-60"
+          className="mt-1.5 w-full rounded-card border border-border bg-background px-2 py-1.5 text-small outline-none focus:border-primary/60 disabled:opacity-60"
           onChange={(e) => write({ ...draft, comment: e.target.value })}
         />
       )}
 
       <div className="mt-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-meta text-muted-foreground">
           {done
             ? (question.note ??
               (question.submitted === 'skipped' ? '已跳过，本轮按假设继续' : '已回答'))
@@ -130,12 +130,12 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
         </span>
         <div className="flex items-center gap-1.5">
           {!done && total > 1 && index > 0 && (
-            <Button variant="ghost" size="sm" className="h-7 px-2 text-[12px]" onClick={() => setIndex(index - 1)}>
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-small" onClick={() => setIndex(index - 1)}>
               上一题
             </Button>
           )}
           {!done && total > 1 && !isLast && (
-            <Button variant="outline" size="sm" className="h-7 px-2 text-[12px]" onClick={() => setIndex(index + 1)}>
+            <Button variant="outline" size="sm" className="h-7 px-2 text-small" onClick={() => setIndex(index + 1)}>
               下一题
             </Button>
           )}
@@ -144,7 +144,7 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-7 px-2 text-[12px] text-muted-foreground"
+                className="h-7 px-2 text-small text-muted-foreground"
                 disabled={question.submitting === true}
                 title="跳过整组：模型会按现有信息继续并说明假设"
                 onClick={() => void submitQuestion(question.questionId)}
@@ -154,7 +154,7 @@ export function QuestionCard({ question }: { question: PendingQuestion }) {
               </Button>
               <Button
                 size="sm"
-                className="h-7 px-2.5 text-[12px]"
+                className="h-7 px-2.5 text-small"
                 disabled={question.submitting === true}
                 onClick={() => void submitQuestion(question.questionId)}
               >

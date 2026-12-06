@@ -68,11 +68,11 @@ export function DealSheet({ deal, open, onOpenChange, onOpenDetail }: DealSheetP
             </button>
             <SheetTitle>{deal.client}</SheetTitle>
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
-            <span className="rounded-full bg-secondary px-[9px] py-0.5 text-[10.5px] font-[550] text-secondary-foreground">
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+            <span className="rounded-full bg-secondary px-[9px] py-0.5 text-micro font-[550] text-secondary-foreground">
               {deal.ctype}
             </span>
-            <span className="rounded-full bg-secondary px-[9px] py-0.5 text-[10.5px] font-[550] text-secondary-foreground">
+            <span className="rounded-full bg-secondary px-[9px] py-0.5 text-micro font-[550] text-secondary-foreground">
               {deal.statusLabel}
             </span>
             {deal.no &&

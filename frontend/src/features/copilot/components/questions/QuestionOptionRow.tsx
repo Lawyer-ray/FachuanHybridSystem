@@ -30,13 +30,13 @@ export function QuestionOptionRow({
       aria-checked={selected}
       disabled={disabled}
       onClick={onClick}
-      className={`w-full rounded-[8px] border px-2.5 py-2 text-left transition-colors disabled:opacity-60 ${
+      className={`w-full rounded-card border px-2.5 py-2 text-left transition-colors disabled:opacity-60 ${
         selected ? 'border-primary/60 bg-primary/10' : 'border-border hover:bg-secondary'
       }`}
     >
-      <span className="block text-[13px] font-medium">{label}</span>
+      <span className="block text-body font-medium">{label}</span>
       {description && (
-        <span className="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">
+        <span className="mt-0.5 block text-meta leading-relaxed text-muted-foreground">
           {description}
         </span>
       )}

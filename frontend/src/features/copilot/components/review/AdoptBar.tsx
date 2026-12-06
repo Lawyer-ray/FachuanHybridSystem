@@ -23,7 +23,7 @@ import { adoptReview, fetchReviewAdoption } from '../../api'
 import { adoptionSummary, toAdoptionView, type AdoptionView, type LaneView } from '../../domain'
 
 const BUTTON_CLASS =
-  'flex-none rounded-[4px] border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground/80 transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50'
+  'flex-none rounded-tag border border-border bg-background px-1.5 py-0.5 text-meta text-foreground/80 transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50'
 
 export function AdoptBar({ reviewId, lanes }: { reviewId: string; lanes: LaneView[] }) {
   const [adoption, setAdoption] = useState<AdoptionView | null>(null)
@@ -73,7 +73,7 @@ export function AdoptBar({ reviewId, lanes }: { reviewId: string; lanes: LaneVie
     <div data-testid="adopt-bar" className="mt-2 border-t border-border pt-1.5">
       <div className="flex flex-wrap items-center gap-1.5">
         <span
-          className="flex-none text-[11px] text-muted-foreground"
+          className="flex-none text-meta text-muted-foreground"
           title="影子模式：采纳只落一条留痕记录，不会自动改写任何答案或文件"
         >
           裁决
@@ -104,18 +104,18 @@ export function AdoptBar({ reviewId, lanes }: { reviewId: string; lanes: LaneVie
           onChange={(event) => setNote(event.target.value)}
           aria-label="采纳理由"
           placeholder="理由（可选，留痕用）"
-          className="min-w-0 flex-1 rounded-[4px] border border-border bg-background px-1.5 py-0.5 text-[11px]"
+          className="min-w-0 flex-1 rounded-tag border border-border bg-background px-1.5 py-0.5 text-meta"
         />
       </div>
       {summary && (
-        <p data-testid="adopt-state" className="mt-1 text-[11px] text-muted-foreground">
+        <p data-testid="adopt-state" className="mt-1 text-meta text-muted-foreground">
           {summary}
           {adoption?.note ? ` · 理由：${adoption.note}` : ''}
           <span className="opacity-70">（影子模式：只留痕，不改写内容）</span>
         </p>
       )}
       {error && (
-        <p role="alert" className="mt-1 text-[11px] text-destructive">
+        <p role="alert" className="mt-1 text-meta text-destructive">
           {error}
         </p>
       )}

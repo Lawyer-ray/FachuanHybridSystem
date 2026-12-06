@@ -181,8 +181,8 @@ export function PartyCreateDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
-          <DialogTitle className="text-[15px]">新建当事人</DialogTitle>
-          <DialogDescription className="mt-0.5 text-[12px] text-muted-foreground">
+          <DialogTitle className="text-lead">新建当事人</DialogTitle>
+          <DialogDescription className="mt-0.5 text-small text-muted-foreground">
             {`默认以「${SIDE_LABEL[defaultSide]}」建档，下方可改。贴证件照片或查工商档案都能自动填。`}
           </DialogDescription>
         </DialogHeader>
@@ -214,7 +214,7 @@ export function PartyCreateDialog({
           />
         ) : (
           <div className="flex items-center gap-2 rounded-lg border border-border-light bg-secondary/20 px-3 py-2">
-            <span className="min-w-0 flex-1 text-[11.5px] leading-[1.6] text-muted-foreground">
+            <span className="min-w-0 flex-1 text-meta leading-[1.6] text-muted-foreground">
               {form.name.trim()
                 ? '也可以用企查查 / 天眼查把信用代码、法定代表人、地址一次带回来。'
                 : '先在「名称」里填上企业名，再用企查查 / 天眼查把工商档案带回来。'}
@@ -223,7 +223,7 @@ export function PartyCreateDialog({
               type="button"
               size="sm"
               variant="outline"
-              className="h-7 flex-none gap-1 px-2 text-[12px]"
+              className="h-7 flex-none gap-1 px-2 text-small"
               disabled={submitting || form.name.trim() === ''}
               title={form.name.trim() === '' ? '先填名称' : '查企业工商档案'}
               onClick={() => setLookupOpen(true)}
@@ -236,13 +236,13 @@ export function PartyCreateDialog({
 
         {duplicates.length > 0 && (
           <div className="rounded-lg border border-status-yellow/40 bg-status-yellow-bg px-3 py-2">
-            <p className="text-[12px] font-semibold text-foreground">库中已有疑似同一人</p>
+            <p className="text-small font-semibold text-foreground">库中已有疑似同一人</p>
             <ul className="mt-1.5 flex flex-col gap-1">
               {duplicates.map((p) => (
                 <li key={p.id} className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">
+                  <span className="min-w-0 flex-1 truncate text-small text-foreground">
                     {p.name}
-                    <span className="ml-1.5 text-[11px] text-muted-foreground">
+                    <span className="ml-1.5 text-meta text-muted-foreground">
                       {CLIENT_TYPE_LABEL[p.client_type]} · {SIDE_LABEL[p.is_our_client ? 'ours' : 'theirs']}
                       {p.id_number ? ` · ${maskIdNumber(p.id_number)}` : ''}
                     </span>
@@ -251,14 +251,14 @@ export function PartyCreateDialog({
                     href={clientDetail(p.id)}
                     target="_blank"
                     rel="noreferrer"
-                    className="shrink-0 border-b border-dashed border-muted-foreground/60 text-[11.5px] font-[550] hover:border-foreground"
+                    className="shrink-0 border-b border-dashed border-muted-foreground/60 text-meta font-[550] hover:border-foreground"
                   >
                     查看 360
                   </a>
                 </li>
               ))}
             </ul>
-            <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+            <p className="mt-1.5 text-meta leading-relaxed text-muted-foreground">
               提示不阻断建档：确认不是同一人，可直接提交。
             </p>
           </div>
@@ -284,7 +284,7 @@ export function PartyCreateDialog({
           </div>
 
           {error && (
-            <p role="alert" className="text-[12px] leading-relaxed text-destructive">
+            <p role="alert" className="text-small leading-relaxed text-destructive">
               {error}
             </p>
           )}

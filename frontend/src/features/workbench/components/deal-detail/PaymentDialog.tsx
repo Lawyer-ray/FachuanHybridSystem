@@ -217,7 +217,7 @@ export function PaymentDialog({
 
       <DialogContent className="max-h-[88vh] grid-cols-[minmax(0,1fr)] gap-0 overflow-y-auto p-6 sm:max-w-[620px]">
         <DialogHeader className="pb-3">
-          <DialogTitle className="text-[15px]">记收款</DialogTitle>
+          <DialogTitle className="text-lead">记收款</DialogTitle>
         </DialogHeader>
 
         {/* ① 粘贴到账凭据：短信文字与回单图片同一入口（见 PaymentPasteZone） */}
@@ -238,7 +238,7 @@ export function PaymentDialog({
           {mismatch && (
             /* 回单上大写与小写对不上：常见于 OCR 把小写读错一位（回单的大写金额
                是财务上更可信的一方）。不拦保存，但必须显眼，否则就成了「静默错账」。 */
-            <div className="col-span-2 flex items-start gap-1.5 rounded-[8px] bg-status-yellow/12 px-2.5 py-2 text-[11.5px] text-status-yellow">
+            <div className="col-span-2 flex items-start gap-1.5 rounded-card bg-status-yellow/12 px-2.5 py-2 text-meta text-status-yellow">
               <span className="mt-px flex-none">⚠</span>
               <span className="min-w-0 break-words">
                 回单上的大写与小写金额不一致，请对照原件确认金额后再保存。
@@ -246,7 +246,7 @@ export function PaymentDialog({
             </div>
           )}
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-[600]">收款金额 *</span>
+            <span className="text-small font-[600]">收款金额 *</span>
             <Input
               value={form.amount}
               onChange={(e) => setField('amount', e.target.value)}
@@ -257,7 +257,7 @@ export function PaymentDialog({
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-[600]">收款日期 *</span>
+            <span className="text-small font-[600]">收款日期 *</span>
             <Input
               type="date"
               value={form.receivedAt}
@@ -266,7 +266,7 @@ export function PaymentDialog({
             />
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-[600]">开票金额</span>
+            <span className="text-small font-[600]">开票金额</span>
             <Input
               value={form.invoicedAmount}
               onChange={(e) => setField('invoicedAmount', e.target.value)}
@@ -276,7 +276,7 @@ export function PaymentDialog({
               disabled={paymentId != null}
             />
           </label>
-          <div className="flex flex-col justify-end pb-1 text-[11px] text-muted-foreground">
+          <div className="flex flex-col justify-end pb-1 text-meta text-muted-foreground">
             {remaining && (
               <span>
                 合同剩余可收 <b className="tabular-nums">{remaining}</b>
@@ -284,13 +284,13 @@ export function PaymentDialog({
             )}
           </div>
           <label className="col-span-2 flex flex-col gap-1">
-            <span className="text-[12px] font-[600]">备注</span>
+            <span className="text-small font-[600]">备注</span>
             <Textarea
               value={form.note}
               onChange={(e) => setField('note', e.target.value)}
               rows={2}
               placeholder="付款人 / 用途 / 对应案件"
-              className="text-[12.5px]"
+              className="text-small"
               disabled={paymentId != null}
             />
           </label>
@@ -305,7 +305,7 @@ export function PaymentDialog({
         />
 
         {error && (
-          <div className="mt-3 flex items-start gap-1.5 rounded-[8px] bg-status-red/8 px-2.5 py-2 text-[11.5px] text-status-red">
+          <div className="mt-3 flex items-start gap-1.5 rounded-card bg-status-red/8 px-2.5 py-2 text-meta text-status-red">
             <X className="mt-px size-3.5 flex-none" />
             <span className="min-w-0 break-words">{error}</span>
           </div>

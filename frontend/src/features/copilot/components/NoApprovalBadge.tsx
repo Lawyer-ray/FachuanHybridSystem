@@ -47,7 +47,7 @@ export function NoApprovalBadge({ className = '' }: { className?: string }) {
       role="img"
       aria-label={NO_APPROVAL_TITLE}
       title={NO_APPROVAL_TITLE}
-      className={`inline-flex flex-none items-center gap-0.5 rounded-[4px] border border-red-200 bg-red-50 px-1 text-[10px] leading-4 font-normal text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 ${className}`}
+      className={`inline-flex flex-none items-center gap-0.5 rounded-tag border border-red-200 bg-red-50 px-1 text-micro leading-4 font-normal text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 ${className}`}
     >
       <ShieldOff className="h-2.5 w-2.5 flex-none" aria-hidden />
       无审批

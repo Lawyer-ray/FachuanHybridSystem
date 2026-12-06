@@ -295,7 +295,7 @@ export function DealDetailPage() {
             />
           ) : plan.length === 0 ? (
             <Card>
-              <EmptyBlock className="px-5 py-8 text-[13px] text-muted-foreground">
+              <EmptyBlock className="px-5 py-8 text-body text-muted-foreground">
                 合同没有勾选代理阶段，也还没有立案的程序
               </EmptyBlock>
             </Card>

@@ -29,7 +29,7 @@ export function BrandMark({
     <span
       className={cn(
         'flex flex-none items-center whitespace-nowrap tracking-[-0.01em]',
-        size === 'sm' ? 'text-[14px]' : 'text-[16px]',
+        size === 'sm' ? 'text-body' : 'text-lead',
         className,
       )}
     >
@@ -37,7 +37,7 @@ export function BrandMark({
       <span
         className={cn(
           'ml-1 font-medium text-muted-foreground',
-          size === 'sm' ? 'text-[12.5px]' : 'text-[13.5px]',
+          size === 'sm' ? 'text-small' : 'text-body',
           subClassName,
         )}
       >

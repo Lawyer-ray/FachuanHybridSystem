@@ -298,7 +298,7 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
 
   return (
     <main className="app-page-enter mx-auto max-w-[820px] px-[30px] pt-[26px] pb-24 max-[680px]:px-3 max-[680px]:pt-4">
-      <nav className="mb-2 flex items-center gap-1.5 text-[12px] text-muted-foreground">
+      <nav className="mb-2 flex items-center gap-1.5 text-small text-muted-foreground">
         {/* 面包屑也是「离开」：有未保存改动时同样要拦一下，否则它成了守卫的漏口 */}
         <Link
           to="/projects"
@@ -326,14 +326,14 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
       </nav>
 
       <div className="mb-5 flex flex-wrap items-baseline gap-3">
-        <h1 className="text-[21px] leading-[1.4] font-[740] tracking-[-0.02em]">编辑项目</h1>
-        <span className="text-[12px] text-muted-foreground">
+        <h1 className="text-display leading-[1.4] font-[740] tracking-[-0.02em]">编辑项目</h1>
+        <span className="text-small text-muted-foreground">
           只提交改动过的字段；没改的地方不会被覆盖
         </span>
       </div>
 
       <form
-        className="flex flex-col gap-5 rounded-[12px] border border-border bg-card px-6 py-5 shadow-sm max-[680px]:px-4"
+        className="flex flex-col gap-5 rounded-panel border border-border bg-card px-6 py-5 shadow-sm max-[680px]:px-4"
         onSubmit={(e) => {
           e.preventDefault()
           submit()
@@ -361,7 +361,7 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
           <Button type="button" variant="outline" onClick={back} disabled={saving}>
             取消
           </Button>
-          <span className="ml-auto text-[11.5px] text-muted-foreground/80">
+          <span className="ml-auto text-meta text-muted-foreground/80">
             {dirty ? '有未保存的改动' : '没有改动'}
           </span>
         </div>

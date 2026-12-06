@@ -105,9 +105,9 @@ export function DetailRail({
                 />
               </span>
               <span className="min-w-0 pl-[7px]">
-                <span className={'block text-[12.5px] leading-[1.5] ' + (d.today ? 'font-[640] text-status-red' : 'text-secondary-foreground')}>
+                <span className={'block text-small leading-[1.5] ' + (d.today ? 'font-[640] text-status-red' : 'text-secondary-foreground')}>
                   {d.typeLabel && (
-                    <span className="mr-[5px] rounded-[5px] border border-border-light bg-secondary px-[5px] align-[-1px] text-[10px] font-[620] text-secondary-foreground">
+                    <span className="mr-[5px] rounded-tag border border-border-light bg-secondary px-[5px] align-[-1px] text-micro font-[620] text-secondary-foreground">
                       {d.typeLabel}
                     </span>
                   )}
@@ -115,7 +115,7 @@ export function DetailRail({
                 </span>
                 {/* 窄屏允许折行：到期文案 + 范围标签都是 nowrap 时，在 320–360 的
                     宽度里会顶出卡片边缘 */}
-                <span className="mt-px block text-[11px] whitespace-nowrap text-muted-foreground/80 tabular-nums max-[680px]:whitespace-normal">
+                <span className="mt-px block text-meta whitespace-nowrap text-muted-foreground/80 tabular-nums max-[680px]:whitespace-normal">
                   {dueLabel(d.due, today)}
                   {d.today ? ' · 今天' : ''}
                   <b className="ml-2 font-[620] text-muted-foreground">{d.scope}</b>
@@ -132,20 +132,20 @@ export function DetailRail({
         <RailSection title="法院联系人">
           {contactGroups.map((g) => (
             <div key={g.group}>
-              <div className="mt-2 mb-[3px] text-[11px] font-[650] text-muted-foreground/80 first:mt-0">{g.group}</div>
+              <div className="mt-2 mb-[3px] text-meta font-[650] text-muted-foreground/80 first:mt-0">{g.group}</div>
               {g.rows.map((r, i) => (
                 <div key={r.name + i}>
-                  <div className="flex items-baseline gap-2 py-[3.5px] text-[12.5px]">
+                  <div className="flex items-baseline gap-2 py-[3.5px] text-small">
                     <span className="font-semibold">{r.name}</span>
-                    {r.role && <span className="text-[11px] text-muted-foreground">{r.role}</span>}
+                    {r.role && <span className="text-meta text-muted-foreground">{r.role}</span>}
                     {r.phone && (
-                      <span className="ml-auto flex items-baseline gap-1 whitespace-nowrap text-[12px] font-[560] text-secondary-foreground tabular-nums">
+                      <span className="ml-auto flex items-baseline gap-1 whitespace-nowrap text-small font-[560] text-secondary-foreground tabular-nums">
                         {r.phone}
                         <CopyText text={r.phone} onCopy={copy} />
                       </span>
                     )}
                   </div>
-                  {r.address && <div className="pb-1 text-[11px] leading-[1.6] break-words text-muted-foreground/80">{r.address}</div>}
+                  {r.address && <div className="pb-1 text-meta leading-[1.6] break-words text-muted-foreground/80">{r.address}</div>}
                 </div>
               ))}
             </div>
@@ -157,24 +157,24 @@ export function DetailRail({
         <RailSection title="律师">
           {team.map((t) => (
             <div key={t.name + '|' + t.license} className="py-1">
-              <div className="flex items-baseline gap-2 text-[13px]">
+              <div className="flex items-baseline gap-2 text-body">
                 <b className="font-[640]">{t.name}</b>
                 {t.primary && (
-                  <span className="rounded-[5px] border border-border bg-secondary px-[5px] text-[10.5px] font-[620] text-secondary-foreground">
+                  <span className="rounded-tag border border-border bg-secondary px-[5px] text-micro font-[620] text-secondary-foreground">
                     主办
                   </span>
                 )}
                 {(t.phone || (t.primary && deal.primaryPhone)) && (
-                  <span className="ml-auto flex items-baseline gap-1 text-[11.5px] text-muted-foreground tabular-nums">
+                  <span className="ml-auto flex items-baseline gap-1 text-meta text-muted-foreground tabular-nums">
                     {t.phone || deal.primaryPhone}
                     <CopyText text={t.phone || deal.primaryPhone} onCopy={copy} />
                   </span>
                 )}
               </div>
               {t.license && (
-                <div className="mt-px text-[11.5px] text-muted-foreground tabular-nums">执业证号 {t.license}</div>
+                <div className="mt-px text-meta text-muted-foreground tabular-nums">执业证号 {t.license}</div>
               )}
-              {t.firm && <div className="mt-px text-[11.5px] break-words text-muted-foreground">{t.firm}</div>}
+              {t.firm && <div className="mt-px text-meta break-words text-muted-foreground">{t.firm}</div>}
             </div>
           ))}
         </RailSection>

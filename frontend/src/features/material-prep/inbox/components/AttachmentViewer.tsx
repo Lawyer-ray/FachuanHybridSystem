@@ -121,7 +121,7 @@ export function AttachmentViewer({
     renderPdfPage(doc, page, PREVIEW_RENDER_WIDTH)
       .then((canvas) => {
         if (cancelled) return
-        canvas.className = 'mx-auto block h-auto max-w-full rounded-[4px] bg-white shadow-[0_1px_10px_rgba(0,0,0,0.12)]'
+        canvas.className = 'mx-auto block h-auto max-w-full rounded-tag bg-white shadow-[0_1px_10px_rgba(0,0,0,0.12)]'
         // 只有「换页」才换 canvas 内容：先清空避免旧页与骨架重叠
         host.replaceChildren(canvas)
       })
@@ -136,8 +136,8 @@ export function AttachmentViewer({
   if (kind === 'other') {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-        <p className="text-[13px] font-medium text-foreground">该类型不支持在线预览</p>
-        <p className="max-w-[320px] text-[12px] leading-relaxed text-muted-foreground">
+        <p className="text-body font-medium text-foreground">该类型不支持在线预览</p>
+        <p className="max-w-[320px] text-small leading-relaxed text-muted-foreground">
           Word / Excel / 压缩包等附件在收件箱里只能下载后查看；PDF 与图片可以直接预览。
         </p>
       </div>
@@ -148,11 +148,11 @@ export function AttachmentViewer({
     <div className="relative h-full w-full overflow-auto bg-secondary/40 p-3">
       {error && (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <p className="max-w-[360px] text-[12.5px] leading-relaxed text-status-red">{error}</p>
+          <p className="max-w-[360px] text-small leading-relaxed text-status-red">{error}</p>
           <button
             type="button"
             onClick={() => setAttempt((n) => n + 1)}
-            className="flex h-7 items-center gap-1.5 rounded-[7px] border border-border px-2.5 text-[12px] text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="flex h-7 items-center gap-1.5 rounded-ctl border border-border px-2.5 text-small text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden />
             重试
@@ -160,7 +160,7 @@ export function AttachmentViewer({
         </div>
       )}
       {!error && loading && (
-        <div className="flex h-full items-center justify-center gap-2 text-[12.5px] text-muted-foreground">
+        <div className="flex h-full items-center justify-center gap-2 text-small text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
           正在读取附件…
         </div>

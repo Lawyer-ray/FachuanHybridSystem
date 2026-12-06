@@ -24,18 +24,18 @@ export function AuditPanel({
   if (audit.findings.length === 0) return null
 
   return (
-    <div className="rounded-[8px] border border-border-light">
+    <div className="rounded-card border border-border-light">
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-[12px] text-secondary-foreground transition-colors hover:bg-secondary/40"
+        className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-small text-secondary-foreground transition-colors hover:bg-secondary/40"
       >
         {expanded ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
         <span className="font-[550] tabular-nums">
           体检：{audit.red} 需处理 / {audit.yellow} 待确认
         </span>
-        <span className="ml-auto text-[11px] text-muted-foreground">{expanded ? '收起' : '展开'}</span>
+        <span className="ml-auto text-meta text-muted-foreground">{expanded ? '收起' : '展开'}</span>
       </button>
       {expanded ? (
         <ul className="border-t border-border-light py-1">
@@ -47,8 +47,8 @@ export function AuditPanel({
                   {AUDIT_SEVERITY_LABEL[finding.severity]}
                 </StatusBadge>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[12px] font-[550] text-secondary-foreground">{finding.title}</span>
-                  <span className="mt-0.5 block text-[11.5px] leading-relaxed text-muted-foreground">
+                  <span className="block text-small font-[550] text-secondary-foreground">{finding.title}</span>
+                  <span className="mt-0.5 block text-meta leading-relaxed text-muted-foreground">
                     {finding.detail}
                   </span>
                 </span>

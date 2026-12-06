@@ -106,7 +106,7 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
       <div className="mb-[5px] flex items-center justify-center gap-[3px]">
         <span
           className={cn(
-            'flex h-[22px] w-[22px] items-center justify-center rounded-full text-[12px] leading-none font-medium tabular-nums',
+            'flex h-[22px] w-[22px] items-center justify-center rounded-full text-small leading-none font-medium tabular-nums',
             isToday && 'bg-status-red font-bold text-white',
           )}
         >
@@ -114,7 +114,7 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
         </span>
         {/* 当日条数角标：与 admin 日历的 reminder-day-count 一致 */}
         {events.length > 0 && (
-          <span className="rounded-full border border-border bg-secondary px-[5px] py-[1px] text-[9px] font-semibold tabular-nums text-muted-foreground">
+          <span className="rounded-full border border-border bg-secondary px-[5px] py-[1px] text-micro font-semibold tabular-nums text-muted-foreground">
             {events.length}
           </span>
         )}
@@ -128,7 +128,7 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
           {hidden > 0 && (
             <span
               data-calendar-more
-              className="mt-[1px] self-start rounded-[6px] border border-input bg-secondary px-2 py-[2px] text-[10.5px] font-semibold text-secondary-foreground"
+              className="mt-[1px] self-start rounded-ctl border border-input bg-secondary px-2 py-[2px] text-micro font-semibold text-secondary-foreground"
             >
               + {hidden} 更多
             </span>
@@ -143,25 +143,25 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
           {events.slice(0, COMPACT_TITLE_ROWS).map((e) => (
             <span key={e.id} className={cn('flex min-w-0 items-center gap-[3px]', e.is_completed && 'opacity-40')}>
               <i className={cn('h-[5px] w-[5px] flex-none rounded-full', isKeyKind(e.kind) ? 'bg-status-red' : 'bg-input')} />
-              <span className={cn('truncate text-[9.5px] leading-[1.3]', e.is_completed && 'line-through')}>{cardTitle(e)}</span>
+              <span className={cn('truncate text-micro leading-[1.3]', e.is_completed && 'line-through')}>{cardTitle(e)}</span>
             </span>
           ))}
-          {compactHidden > 0 && <em className="text-[9px] leading-none text-muted-foreground">+{compactHidden}</em>}
+          {compactHidden > 0 && <em className="text-micro leading-none text-muted-foreground">+{compactHidden}</em>}
         </div>
       )}
 
       {/* 悬停摘要（紧凑档不弹：格子太窄，300px 浮层会盖住整块日历） */}
       {!compact && events.length > 0 && (
-        <div className="pointer-events-none absolute bottom-[calc(100%+4px)] left-1/2 z-40 hidden w-[300px] max-w-[330px] -translate-x-1/2 scale-95 rounded-[11px] bg-foreground p-[11px_14px] text-[11.5px] leading-[1.5] text-background opacity-0 shadow-[0_8px_24px_rgba(0,0,0,.16)] transition-[opacity,transform,visibility] group-hover:visible group-hover:scale-100 group-hover:opacity-100 block">
-          <div className="mb-1.5 text-[10px] text-background/60">
+        <div className="pointer-events-none absolute bottom-[calc(100%+4px)] left-1/2 z-40 hidden w-[300px] max-w-[330px] -translate-x-1/2 scale-95 rounded-panel bg-foreground p-[11px_14px] text-meta leading-[1.5] text-background opacity-0 shadow-[0_8px_24px_rgba(0,0,0,.16)] transition-[opacity,transform,visibility] group-hover:visible group-hover:scale-100 group-hover:opacity-100 block">
+          <div className="mb-1.5 text-micro text-background/60">
             {/* parseKey 而非 new Date(key)：后者按 UTC 零点解析，西半球时区会退一天 */}
             {(isToday ? '今天 · ' : '') + formatCN(parseKey(key))}
           </div>
           {events.map((e) => (
             <div key={e.id} className={cn('flex items-baseline gap-[7px]', e.is_completed && 'opacity-60')}>
-              <span className="w-8 flex-none text-[10px] text-background/60 tabular-nums">{e.time}</span>
+              <span className="w-8 flex-none text-micro text-background/60 tabular-nums">{e.time}</span>
               <span className={cn('truncate font-medium', e.is_completed && 'line-through')}>{cardTitle(e)}</span>
-              <span className="max-w-[110px] truncate text-[10.5px] text-background/50">{briefLine(e)}</span>
+              <span className="max-w-[110px] truncate text-micro text-background/50">{briefLine(e)}</span>
             </div>
           ))}
         </div>

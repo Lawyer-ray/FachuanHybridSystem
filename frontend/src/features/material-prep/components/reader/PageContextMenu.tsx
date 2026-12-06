@@ -62,10 +62,10 @@ export function PageContextMenu({
   return (
     <div
       ref={ref}
-      className="fixed z-[90] min-w-[160px] overflow-hidden rounded-lg border border-border bg-card py-1 text-[13px] shadow-2xl"
+      className="fixed z-[90] min-w-[160px] overflow-hidden rounded-lg border border-border bg-card py-1 text-body shadow-2xl"
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
+      <div className="px-3 py-1.5 text-meta text-muted-foreground">
         {title}
       </div>
 

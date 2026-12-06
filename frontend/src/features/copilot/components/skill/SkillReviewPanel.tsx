@@ -53,7 +53,7 @@ const FINDING_FIELD_LABELS: Record<string, string> = {
  */
 export function SkillFindingList({ findings }: { findings: AgentSkillFinding[] }) {
   return (
-    <ul className="space-y-1 rounded-[9px] border border-border bg-card px-2.5 py-2">
+    <ul className="space-y-1 rounded-card border border-border bg-card px-2.5 py-2">
       {findings.map((finding, index) => (
         <FindingRow key={`${finding.code}-${finding.field}-${index}`} finding={finding} />
       ))}
@@ -69,12 +69,12 @@ function FindingRow({ finding }: { finding: AgentSkillFinding }) {
       <StatusBadge tone={hard ? 'red' : 'yellow'} size="xs">
         {hard ? '硬拦截' : '需确认'}
       </StatusBadge>
-      <span className="text-[11px] text-foreground">
+      <span className="text-meta text-foreground">
         {FINDING_FIELD_LABELS[finding.field] ?? finding.field}：{finding.message}
       </span>
       {finding.excerpt ? (
         // 只展示脱敏片段（服务端已把身份证/手机号留首尾各 2 位），不把整段正文搬出来
-        <code className="rounded-[4px] bg-secondary px-1 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+        <code className="rounded-tag bg-secondary px-1 py-0.5 font-mono text-micro text-muted-foreground">
           {finding.excerpt}
         </code>
       ) : null}
@@ -168,12 +168,12 @@ export function SkillReviewPanel({
   return (
     <div>
       <div className="mb-3 flex items-center gap-2">
-        <Button variant="ghost" size="sm" className="h-7 gap-1 px-1.5 text-[11px]" onClick={onClose}>
+        <Button variant="ghost" size="sm" className="h-7 gap-1 px-1.5 text-meta" onClick={onClose}>
           <ArrowLeft className="h-3 w-3" />
           返回
         </Button>
-        <span className="truncate text-[13px] font-semibold text-foreground">审核「{skill.title}」</span>
-        <code className="truncate font-mono text-[10.5px] text-muted-foreground/80">{skill.name}</code>
+        <span className="truncate text-body font-semibold text-foreground">审核「{skill.title}」</span>
+        <code className="truncate font-mono text-micro text-muted-foreground/80">{skill.name}</code>
       </div>
 
       {diffQuery.isLoading ? (
@@ -186,22 +186,22 @@ export function SkillReviewPanel({
 
       {skill.review_note ? (
         <section className="mt-3">
-          <h3 className="mb-1 text-[11.5px] font-[650] text-foreground">提交说明</h3>
-          <p className="whitespace-pre-wrap rounded-[9px] border border-border bg-card px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+          <h3 className="mb-1 text-meta font-[650] text-foreground">提交说明</h3>
+          <p className="whitespace-pre-wrap rounded-card border border-border bg-card px-2.5 py-2 text-meta leading-relaxed text-muted-foreground">
             {skill.review_note}
           </p>
         </section>
       ) : null}
 
       <section className="mt-3">
-        <h3 className="mb-1 text-[11.5px] font-[650] text-foreground">安全告警</h3>
+        <h3 className="mb-1 text-meta font-[650] text-foreground">安全告警</h3>
         {findingsQuery.isLoading ? (
-          <p className="text-[11px] text-muted-foreground">正在检查敏感信息与提示注入措辞…</p>
+          <p className="text-meta text-muted-foreground">正在检查敏感信息与提示注入措辞…</p>
         ) : findingsQuery.isError ? (
           // 检查失败不妨碍审批（真正的闸门在服务端 approve），但要说清「没检查到」≠「干净」
-          <p className="text-[11px] text-status-yellow">安全告警未能取到：{errMessage(findingsQuery.error, '请稍后重试')}</p>
+          <p className="text-meta text-status-yellow">安全告警未能取到：{errMessage(findingsQuery.error, '请稍后重试')}</p>
         ) : findings.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">未命中身份证、手机号、案号、凭证或提示注入措辞。</p>
+          <p className="text-meta text-muted-foreground">未命中身份证、手机号、案号、凭证或提示注入措辞。</p>
         ) : (
           <SkillFindingList findings={findings} />
         )}
@@ -215,7 +215,7 @@ export function SkillReviewPanel({
       {skill.can_review || skill.editable ? <SkillTrialPanel skill={skill} /> : null}
 
       <section className="mt-3">
-        <label htmlFor="skill-review-note" className="mb-1 block text-[11.5px] font-[650] text-foreground">
+        <label htmlFor="skill-review-note" className="mb-1 block text-meta font-[650] text-foreground">
           驳回理由（驳回时必填）
         </label>
         <Textarea
@@ -226,23 +226,23 @@ export function SkillReviewPanel({
             if (noteError) setNoteError('')
           }}
           placeholder="例如：第 3 段引用的送达期限已过期，按新民诉法改后再提审"
-          className="min-h-[64px] text-[12px]"
+          className="min-h-[64px] text-small"
           aria-invalid={Boolean(noteError)}
         />
         {noteError ? (
-          <p role="alert" className="mt-1 text-[10.5px] leading-relaxed text-destructive">
+          <p role="alert" className="mt-1 text-micro leading-relaxed text-destructive">
             {noteError}
           </p>
         ) : (
-          <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 text-micro leading-relaxed text-muted-foreground">
             通过时可以不写；驳回时不写理由，作者就不知道该改哪里。
           </p>
         )}
       </section>
 
       {firmAckRequired ? (
-        <div className="mt-3 rounded-[9px] border border-status-yellow/50 bg-status-yellow-bg px-2.5 py-2">
-          <label className="flex items-start gap-2 text-[11px] leading-relaxed text-foreground">
+        <div className="mt-3 rounded-card border border-status-yellow/50 bg-status-yellow-bg px-2.5 py-2">
+          <label className="flex items-start gap-2 text-meta leading-relaxed text-foreground">
             <input
               type="checkbox"
               className="mt-[3px]"
@@ -255,7 +255,7 @@ export function SkillReviewPanel({
       ) : null}
 
       {actionError ? (
-        <p role="alert" className="mt-2 text-[11px] leading-relaxed text-destructive">
+        <p role="alert" className="mt-2 text-meta leading-relaxed text-destructive">
           {actionError}
         </p>
       ) : null}
@@ -264,13 +264,13 @@ export function SkillReviewPanel({
         <Button
           variant="outline"
           size="sm"
-          className="h-7 px-3 text-[11px]"
+          className="h-7 px-3 text-meta"
           disabled={busy}
           onClick={() => void submitReview('reject')}
         >
           驳回
         </Button>
-        <Button size="sm" className="ml-auto h-7 px-3 text-[11px]" disabled={busy} onClick={() => void submitReview('approve')}>
+        <Button size="sm" className="ml-auto h-7 px-3 text-meta" disabled={busy} onClick={() => void submitReview('approve')}>
           {busy ? '提交中…' : '通过'}
         </Button>
       </div>

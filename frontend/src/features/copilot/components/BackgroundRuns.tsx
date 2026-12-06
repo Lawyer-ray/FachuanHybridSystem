@@ -55,7 +55,7 @@ export function BackgroundRuns() {
     <div className="mb-1.5">
       <button
         type="button"
-        className="flex max-w-full items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-[3px] text-[11.5px] text-secondary-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
+        className="flex max-w-full items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-[3px] text-meta text-secondary-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((v) => !v)}
@@ -69,13 +69,13 @@ export function BackgroundRuns() {
         role="region"
         aria-label="后台运行清单"
         hidden={!open}
-        className="mt-1.5 rounded-[10px] border border-border bg-secondary/40 px-2.5 py-1.5"
+        className="mt-1.5 rounded-card border border-border bg-secondary/40 px-2.5 py-1.5"
       >
         <ul className="space-y-1">
           {items.map((item) => (
             <li
               key={`${item.kind}:${item.id}`}
-              className="flex items-center gap-2 text-[11.5px] text-muted-foreground"
+              className="flex items-center gap-2 text-meta text-muted-foreground"
             >
               <span className="min-w-0 flex-1 truncate" title={item.label || item.id}>
                 {item.label || item.id}
@@ -89,7 +89,7 @@ export function BackgroundRuns() {
         </ul>
         <button
           type="button"
-          className="mt-1 flex h-6 items-center gap-1 rounded-[6px] px-1.5 text-[11px] transition-colors hover:bg-secondary hover:text-foreground"
+          className="mt-1 flex h-6 items-center gap-1 rounded-ctl px-1.5 text-meta transition-colors hover:bg-secondary hover:text-foreground"
           onClick={() => void refresh()}
         >
           <RefreshCw className="h-3 w-3" aria-hidden="true" />

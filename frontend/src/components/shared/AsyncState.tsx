@@ -31,7 +31,7 @@ export function LoadingBlock({
       aria-live="polite"
       className={cn(
         'flex items-center justify-center gap-2 py-8 text-center text-muted-foreground',
-        size === 'sm' ? 'text-[12px]' : 'text-sm',
+        size === 'sm' ? 'text-small' : 'text-sm',
         className,
       )}
     >
@@ -61,12 +61,12 @@ export function EmptyBlock({
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center gap-2 px-4 py-8 text-center text-[12px] text-muted-foreground',
+        'flex flex-col items-center justify-center gap-2 px-4 py-8 text-center text-small text-muted-foreground',
         className,
       )}
     >
       {icon ? (
-        <div className="inline-flex items-center justify-center rounded-[14px] border border-dashed border-border p-4 text-muted-foreground/60">
+        <div className="inline-flex items-center justify-center rounded-panel border border-dashed border-border p-4 text-muted-foreground/60">
           {icon}
         </div>
       ) : null}
@@ -104,7 +104,7 @@ export function ErrorBlock({
     <div
       role="alert"
       className={cn(
-        'rounded-[10px] border border-destructive/30 bg-destructive/5 px-4 py-6 text-center text-[12px] text-destructive',
+        'rounded-card border border-destructive/30 bg-destructive/5 px-4 py-6 text-center text-small text-destructive',
         className,
       )}
     >

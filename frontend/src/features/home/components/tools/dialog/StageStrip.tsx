@@ -27,7 +27,7 @@ export function StageStrip({
             {i > 0 && <span className="mx-0.5 h-px w-3 flex-none bg-border" aria-hidden />}
             <span
               className={cn(
-                'flex items-center gap-1 text-[10.5px] leading-none',
+                'flex items-center gap-1 text-micro leading-none',
                 failed
                   ? 'font-semibold text-status-red'
                   : active

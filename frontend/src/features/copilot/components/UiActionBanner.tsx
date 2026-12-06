@@ -91,7 +91,7 @@ export function UiActionBanner({ agent = '' }: { agent?: string }) {
       aria-live="polite"
       data-testid="ui-action-banner"
       className={[
-        'flex items-center gap-2 rounded-[9px] border px-2.5 py-1.5 text-[12px] transition-opacity duration-300',
+        'flex items-center gap-2 rounded-card border px-2.5 py-1.5 text-small transition-opacity duration-300',
         failed
           ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
           : 'border-border bg-card text-foreground',
@@ -106,7 +106,7 @@ export function UiActionBanner({ agent = '' }: { agent?: string }) {
         <button
           type="button"
           onClick={abortUiActions}
-          className="flex-none rounded-[6px] px-1.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex-none rounded-ctl px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           停下
         </button>

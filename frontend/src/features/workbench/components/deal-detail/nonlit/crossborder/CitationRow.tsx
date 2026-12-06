@@ -49,7 +49,7 @@ function ElementList({ elements }: { elements: ForeignLawElement[] }) {
   return (
     <ul className="flex flex-col gap-[3px]">
       {elements.map((element) => (
-        <li key={element.statement} className="flex items-start gap-1.5 text-[10.5px] leading-[1.6]">
+        <li key={element.statement} className="flex items-start gap-1.5 text-micro leading-[1.6]">
           <Pill tone={elementTone(element.verdict)}>{element.verdict}</Pill>
           <span className="min-w-0 flex-1 text-secondary-foreground">{element.statement}</span>
         </li>
@@ -63,7 +63,7 @@ function TraceList({ trace }: { trace: NonNullable<ForeignLawVerifyResult['trace
   return (
     <ol className="flex flex-col gap-[3px]">
       {trace.map((st, i) => (
-        <li key={st.name} className="flex items-start gap-2 text-[10.5px] leading-[1.55]">
+        <li key={st.name} className="flex items-start gap-2 text-micro leading-[1.55]">
           <span className="w-[14px] flex-none tabular-nums text-muted-foreground">{i + 1}.</span>
           {st.ok ? (
             <CheckCircle2 className="mt-[2px] size-2.5 flex-none text-status-green" />
@@ -90,7 +90,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
   return (
     <div
       className={cn(
-        'rounded-[10px] border px-3 py-2.5',
+        'rounded-card border px-3 py-2.5',
         row.state === 'done' && row.result?.ok
           ? 'border-status-green/40 bg-status-green-bg/30'
           : row.state === 'fail'
@@ -110,12 +110,12 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
           <span className="size-3.5 flex-none rounded-full border border-border" />
         )}
 
-        <span className="text-[12px] font-medium">{row.citation.article}</span>
+        <span className="text-small font-medium">{row.citation.article}</span>
         <Pill>
           {row.citation.lawName} 第 {row.citation.section} 条
         </Pill>
 
-        {row.state === 'running' ? <span className="text-[10.5px] text-status-blue">查询中…</span> : null}
+        {row.state === 'running' ? <span className="text-micro text-status-blue">查询中…</span> : null}
         {row.state === 'done' && row.result?.ok ? (
           <>
             <Pill tone="green">已取到原文</Pill>
@@ -124,22 +124,22 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
         ) : null}
         {row.state === 'fail' ? <Pill tone="red">未核验</Pill> : null}
 
-        {row.ms ? <span className="ml-auto text-[10px] tabular-nums text-muted-foreground">{row.ms} ms</span> : null}
+        {row.ms ? <span className="ml-auto text-micro tabular-nums text-muted-foreground">{row.ms} ms</span> : null}
       </div>
 
       {/* 主张 */}
-      <div className="mt-1.5 text-[10.5px] leading-[1.6] text-muted-foreground">合同主张：{row.citation.claim}</div>
+      <div className="mt-1.5 text-micro leading-[1.6] text-muted-foreground">合同主张：{row.citation.claim}</div>
 
       {/* 时效告警：这类问题必须显性展示，不能藏在一个绿 pill 后面 */}
       {row.state === 'done' && row.result?.version_warnings?.length ? (
-        <div className="mt-2 rounded-[8px] border border-status-yellow/50 bg-status-yellow-bg/50 px-2.5 py-1.5">
-          <div className="flex items-center gap-1.5 text-[10px] font-medium text-status-yellow">
+        <div className="mt-2 rounded-card border border-status-yellow/50 bg-status-yellow-bg/50 px-2.5 py-1.5">
+          <div className="flex items-center gap-1.5 text-micro font-medium text-status-yellow">
             <TriangleAlert className="size-3" />
             生效版本提示
           </div>
           <ul className="mt-[2px] flex flex-col gap-[2px]">
             {row.result.version_warnings.map((warning) => (
-              <li key={warning} className="text-[10.5px] leading-[1.55] text-secondary-foreground">
+              <li key={warning} className="text-micro leading-[1.55] text-secondary-foreground">
                 · {warning}
               </li>
             ))}
@@ -149,8 +149,8 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
 
       {/* 逐要件判定：律师问「哪一项没依据」的答案 */}
       {row.state === 'done' && row.result?.elements?.length ? (
-        <div className="mt-2 rounded-[8px] border border-border-light bg-background px-2.5 py-2">
-          <div className="mb-1 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+        <div className="mt-2 rounded-card border border-border-light bg-background px-2.5 py-2">
+          <div className="mb-1 flex items-center gap-1.5 text-micro text-muted-foreground">
             <span className="font-medium text-foreground">逐要件判定</span>
             {typeof row.result.agreement === 'number' ? (
               <>
@@ -165,11 +165,11 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
 
       {/* 必须人工复核的提示：不许只给一个绿灯就完事 */}
       {row.state === 'done' && row.result?.needs_human ? (
-        <div className="mt-2 rounded-[8px] border border-status-yellow/50 bg-status-yellow-bg/50 px-2.5 py-1.5">
-          <div className="text-[10px] font-medium text-status-yellow">需人工复核</div>
+        <div className="mt-2 rounded-card border border-status-yellow/50 bg-status-yellow-bg/50 px-2.5 py-1.5">
+          <div className="text-micro font-medium text-status-yellow">需人工复核</div>
           <ul className="mt-[2px] flex flex-col gap-[2px]">
             {(row.result.review_reasons ?? []).map((reason) => (
-              <li key={reason} className="text-[10.5px] leading-[1.55] text-secondary-foreground">
+              <li key={reason} className="text-micro leading-[1.55] text-secondary-foreground">
                 · {reason}
               </li>
             ))}
@@ -179,8 +179,8 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
 
       {/* 条文原文（真返回） */}
       {row.state === 'done' && row.result?.section_text ? (
-        <div className="mt-2 rounded-[8px] border border-border-light bg-secondary/25 px-2.5 py-2">
-          <div className="mb-1 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+        <div className="mt-2 rounded-card border border-border-light bg-secondary/25 px-2.5 py-2">
+          <div className="mb-1 flex items-center gap-1.5 text-micro text-muted-foreground">
             <span>
               {row.result.law_title} · Section {row.result.section_number}
             </span>
@@ -198,7 +198,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
               </a>
             ) : null}
           </div>
-          <pre className="max-h-[120px] overflow-auto whitespace-pre-wrap font-mono text-[10.5px] leading-[1.65] text-secondary-foreground">
+          <pre className="max-h-[120px] overflow-auto whitespace-pre-wrap font-mono text-micro leading-[1.65] text-secondary-foreground">
             {row.result.section_text}
           </pre>
         </div>
@@ -206,9 +206,9 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
 
       {/* 指定到款时把该款正文单独标出来（判定仍基于整条，见后端说明） */}
       {row.state === 'done' && row.result?.matched_paragraph ? (
-        <div className="mt-2 rounded-[8px] border border-status-blue/40 bg-status-blue-bg/30 px-2.5 py-2">
-          <div className="mb-1 text-[10px] text-muted-foreground">引用指定到该款（判定仍基于整条原文）</div>
-          <pre className="whitespace-pre-wrap font-mono text-[10.5px] leading-[1.65] text-secondary-foreground">
+        <div className="mt-2 rounded-card border border-status-blue/40 bg-status-blue-bg/30 px-2.5 py-2">
+          <div className="mb-1 text-micro text-muted-foreground">引用指定到该款（判定仍基于整条原文）</div>
+          <pre className="whitespace-pre-wrap font-mono text-micro leading-[1.65] text-secondary-foreground">
             {row.result.matched_paragraph}
           </pre>
         </div>
@@ -216,8 +216,8 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
 
       {/* 调用轨迹 */}
       {row.state === 'done' && row.result?.trace?.length ? (
-        <div className="mt-2 rounded-[8px] border border-border-light bg-background px-2.5 py-2">
-          <div className="mb-1 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+        <div className="mt-2 rounded-card border border-border-light bg-background px-2.5 py-2">
+          <div className="mb-1 flex items-center gap-1.5 text-micro text-muted-foreground">
             <span className="font-medium text-foreground">MCP 调用过程</span>
             <span className="text-border">·</span>
             <span>asean_law_verify</span>
@@ -228,7 +228,7 @@ export function CitationRow({ row }: { row: ForeignLawRow<ForeignLawVerifyResult
         </div>
       ) : null}
 
-      {row.error ? <div className="mt-1.5 text-[10.5px] text-status-red">{row.error}</div> : null}
+      {row.error ? <div className="mt-1.5 text-micro text-status-red">{row.error}</div> : null}
     </div>
   )
 }

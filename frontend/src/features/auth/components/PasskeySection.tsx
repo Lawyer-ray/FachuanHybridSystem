@@ -119,7 +119,7 @@ export function PasskeySection() {
   return (
     <section className="mt-8">
       <div className="flex items-center justify-between">
-        <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+        <h2 className="flex items-center gap-2 text-lead font-semibold">
           <KeyRound className="size-4 text-muted-foreground" />
           通行密钥
         </h2>
@@ -136,7 +136,7 @@ export function PasskeySection() {
           </Button>
         )}
       </div>
-      <p className="mt-2 text-[12.5px] leading-[1.8] text-muted-foreground">
+      <p className="mt-2 text-small leading-[1.8] text-muted-foreground">
         通行密钥用 Touch ID / Windows Hello 代替密码登录，私钥只存在于你的设备里。
         凭据按注册时的域名隔离：本机用 localhost 注册的密钥，换用其他域名访问时需重新添加。
       </p>
@@ -190,12 +190,12 @@ export function PasskeySection() {
                         setRenamingId(null)
                       }
                     }}
-                    className="h-7 max-w-[240px] text-[13px]"
+                    className="h-7 max-w-[240px] text-body"
                   />
                 ) : (
-                  <div className="text-[13.5px] font-medium">{row.name}</div>
+                  <div className="text-body font-medium">{row.name}</div>
                 )}
-                <div className="mt-[2px] truncate text-[11.5px] text-muted-foreground">
+                <div className="mt-[2px] truncate text-meta text-muted-foreground">
                   {[registeredAtText(row.created_at), usedAtText(row.last_used_at), row.rp_id]
                     .filter(Boolean)
                     .join(' · ')}
@@ -220,7 +220,7 @@ export function PasskeySection() {
         </div>
       )}
 
-      {addError && <p className="mt-3 text-[12px] text-destructive">{addError}</p>}
+      {addError && <p className="mt-3 text-small text-destructive">{addError}</p>}
 
       <AlertDialog
         open={deleteTarget !== null}

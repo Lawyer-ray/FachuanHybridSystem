@@ -114,8 +114,8 @@ export function PhaseListCard({
     <Card>
       <div className="px-5 pt-3.5 pb-0">
         <div className="flex items-center gap-2.5">
-          <b className="text-[14px] font-[680]">阶段与交付物</b>
-          <span className="text-[11.5px] text-muted-foreground/70">双击改名 · 目录名即文件夹名</span>
+          <b className="text-body font-[680]">阶段与交付物</b>
+          <span className="text-meta text-muted-foreground/70">双击改名 · 目录名即文件夹名</span>
           {/* 阶段根选择器：默认自动认「办案」，认不出时它是律师唯一的出口 */}
           {onChangeStageRoot && stageRootCandidates.length > 0 && (
             <select
@@ -123,7 +123,7 @@ export function PhaseListCard({
               onChange={(e) => onChangeStageRoot(e.target.value || null)}
               title="阶段从哪个目录读取：该目录下的子文件夹就是阶段（序号-阶段名）"
               aria-label="阶段所在目录"
-              className="h-[24px] max-w-[150px] cursor-pointer truncate rounded-[6px] border border-border bg-card px-1.5 text-[11px] text-secondary-foreground"
+              className="h-[24px] max-w-[150px] cursor-pointer truncate rounded-ctl border border-border bg-card px-1.5 text-meta text-secondary-foreground"
             >
               <option value="">自动（找「办案」目录）</option>
               {stageRootCandidates.map((c) => (
@@ -158,7 +158,7 @@ export function PhaseListCard({
       </div>
 
       {dirErrors.length > 0 && !isLoading && (
-        <div className="mx-5 mt-2 rounded-[7px] border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-[11.5px] leading-[1.6] text-destructive">
+        <div className="mx-5 mt-2 rounded-ctl border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-meta leading-[1.6] text-destructive">
           {dirErrors.length} 个阶段目录读不到：{dirErrors.slice(0, 3).join('、')}
           {dirErrors.length > 3 ? ' 等' : ''}——目录可能被改名/移走，或绑定根已失效。
           核对后在「设计阶段」里再保存一次，会按阶段名自动对齐目录。
@@ -166,13 +166,13 @@ export function PhaseListCard({
       )}
 
       {endpointNote && (
-        <div className="mx-5 mt-2.5 rounded-[7px] border border-border-light bg-secondary/40 px-2.5 py-1.5 text-[11.5px] leading-[1.6] text-muted-foreground">
+        <div className="mx-5 mt-2.5 rounded-ctl border border-border-light bg-secondary/40 px-2.5 py-1.5 text-meta leading-[1.6] text-muted-foreground">
           合同阶段接口暂不可用（{endpointNote}）：阶段改动只保存在本页，接口上线后即可落库。
         </div>
       )}
 
       {flat.length === 0 ? (
-        <div className="px-5 py-6 text-[12.5px] leading-relaxed text-muted-foreground">
+        <div className="px-5 py-6 text-small leading-relaxed text-muted-foreground">
           {isLoading ? (
             '正在读取阶段…'
           ) : stageRoot ? (
@@ -200,11 +200,11 @@ export function PhaseListCard({
       )}
 
       {note && (
-        <div className="mt-1 flex items-center gap-1 border-t border-border-light px-5 py-2.5 text-[11.5px] text-muted-foreground">
+        <div className="mt-1 flex items-center gap-1 border-t border-border-light px-5 py-2.5 text-meta text-muted-foreground">
           {note}
           {/* 明确写「阶段已完成」：这一格数的是**阶段**，与上方读数条的「交付物 x/y」
               不是一个分母，标签不写清就会被读成同一个指标的两个值。 */}
-          <span className="ml-auto text-[11px] text-muted-foreground/70 tabular-nums">
+          <span className="ml-auto text-meta text-muted-foreground/70 tabular-nums">
             阶段已完成 {t.done} / {t.phases}
           </span>
         </div>
@@ -258,7 +258,7 @@ function CardBtn({ onClick, children }: { onClick: () => void; children: React.R
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-[27px] cursor-pointer items-center rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:border-input hover:bg-secondary"
+      className="inline-flex h-[27px] cursor-pointer items-center rounded-ctl border border-border bg-card px-2.5 text-meta font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:border-input hover:bg-secondary"
     >
       {children}
     </button>

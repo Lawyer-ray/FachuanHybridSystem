@@ -58,7 +58,7 @@ export function EvidenceTable({
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full table-fixed border-collapse text-[12px]">
+      <table className="w-full table-fixed border-collapse text-small">
         <colgroup>
           <col className="w-[42px]" />
           <col className="w-[22%]" />
@@ -70,7 +70,7 @@ export function EvidenceTable({
           <col className="w-[58px]" />
         </colgroup>
         <thead>
-          <tr className="text-[11px] text-muted-foreground">
+          <tr className="text-meta text-muted-foreground">
             <th className="px-2 py-1.5 text-left font-normal">序号</th>
             <th className="px-2 py-1.5 text-left font-normal">证据名称</th>
             <th className="px-2 py-1.5 text-left font-normal">证明目的</th>
@@ -107,7 +107,7 @@ export function EvidenceTable({
                     {item.name}
                   </div>
                   {item.has_file ? null : (
-                    <div className="mt-0.5 text-[10.5px] text-muted-foreground">未上传文件</div>
+                    <div className="mt-0.5 text-micro text-muted-foreground">未上传文件</div>
                   )}
                 </td>
                 <td className="px-2 py-1.5">

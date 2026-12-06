@@ -30,10 +30,10 @@ export function RecognitionProgress({ phase, fileName, hint, elapsedSeconds, lev
       {/* 堆叠双纸张 + 扫描线 */}
       <div className="relative flex h-[132px] w-[168px] items-center justify-center">
         {/* 底层错位纸张 */}
-        <div className="absolute inset-x-6 top-3 h-[112px] rotate-[5deg] rounded-[10px] border border-border bg-secondary/60" />
-        <div className="absolute inset-x-4 top-1.5 h-[118px] -rotate-[3deg] rounded-[10px] border border-border bg-secondary/80" />
+        <div className="absolute inset-x-6 top-3 h-[112px] rotate-[5deg] rounded-card border border-border bg-secondary/60" />
+        <div className="absolute inset-x-4 top-1.5 h-[118px] -rotate-[3deg] rounded-card border border-border bg-secondary/80" />
         {/* 前层纸张：图标 + 檀纸条 + 扫描线 */}
-        <div className="relative flex h-[126px] w-[104px] flex-col items-center justify-center gap-2.5 overflow-hidden rounded-[10px] border border-border bg-card shadow-md">
+        <div className="relative flex h-[126px] w-[104px] flex-col items-center justify-center gap-2.5 overflow-hidden rounded-card border border-border bg-card shadow-md">
           <FileText className="dr-glow h-8 w-8 text-status-blue" />
           <div className="flex w-full flex-col items-center gap-[3px] px-4">
             <span className="h-[3px] w-full rounded-full bg-border" />
@@ -44,7 +44,7 @@ export function RecognitionProgress({ phase, fileName, hint, elapsedSeconds, lev
         </div>
       </div>
 
-      <span className="max-w-[320px] truncate text-center text-[11.5px] text-muted-foreground">{fileName}</span>
+      <span className="max-w-[320px] truncate text-center text-meta text-muted-foreground">{fileName}</span>
 
       {/* 三步进度：完成绿勾 / 激活流光连接线 */}
       <div className="flex items-center gap-1">
@@ -63,7 +63,7 @@ export function RecognitionProgress({ phase, fileName, hint, elapsedSeconds, lev
               )}
               <span
                 className={cn(
-                  'flex h-[20px] w-[20px] items-center justify-center rounded-full border text-[10px] transition-all duration-300',
+                  'flex h-[20px] w-[20px] items-center justify-center rounded-full border text-micro transition-all duration-300',
                   done && 'border-status-green bg-status-green text-white',
                   active && 'border-status-blue bg-status-blue-bg text-status-blue shadow-[0_0_0_4px] shadow-status-blue/10',
                   !done && !active && 'border-border bg-card text-muted-foreground',
@@ -73,7 +73,7 @@ export function RecognitionProgress({ phase, fileName, hint, elapsedSeconds, lev
               </span>
               <span
                 className={cn(
-                  'text-[11.5px] transition-colors duration-300',
+                  'text-meta transition-colors duration-300',
                   active ? 'font-semibold text-foreground' : 'text-muted-foreground',
                 )}
               >
@@ -84,7 +84,7 @@ export function RecognitionProgress({ phase, fileName, hint, elapsedSeconds, lev
         })}
       </div>
 
-      <span className="flex items-center gap-2 text-[12px] text-muted-foreground">
+      <span className="flex items-center gap-2 text-small text-muted-foreground">
         <span
           className={cn(
             'dr-pulse-dot h-1.5 w-1.5 rounded-full',
@@ -99,7 +99,7 @@ export function RecognitionProgress({ phase, fileName, hint, elapsedSeconds, lev
       {(level !== 'normal' || onRetry) && (
         <div className="flex flex-col items-center gap-2">
           {elapsedSeconds != null && elapsedSeconds > 0 && (
-            <span className="text-[11.5px] tabular-nums text-muted-foreground">
+            <span className="text-meta tabular-nums text-muted-foreground">
               已等待 {elapsedSeconds} 秒
             </span>
           )}

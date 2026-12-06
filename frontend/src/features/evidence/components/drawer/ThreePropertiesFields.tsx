@@ -14,11 +14,11 @@ export function ThreePropertiesFields({ enabled, value, onChange }: {
 }) {
   return (
     <section className="flex flex-col gap-2 border-t border-border-light pt-3">
-      <span className="text-[12px] font-[600] text-secondary-foreground">三性说明</span>
+      <span className="text-small font-[600] text-secondary-foreground">三性说明</span>
       {enabled ? (
         THREE_KEYS.map((key) => (
           <div key={key} className="grid grid-cols-[56px_112px_1fr] items-center gap-2 max-[520px]:grid-cols-1">
-            <span className="text-[12px] text-muted-foreground">{THREE_LABEL[key]}</span>
+            <span className="text-small text-muted-foreground">{THREE_LABEL[key]}</span>
             <select
               aria-label={`${THREE_LABEL[key]}意见`}
               className={selectCls}
@@ -39,7 +39,7 @@ export function ThreePropertiesFields({ enabled, value, onChange }: {
           </div>
         ))
       ) : (
-        <span className="text-[11px] text-muted-foreground">保存后可填写三性说明</span>
+        <span className="text-meta text-muted-foreground">保存后可填写三性说明</span>
       )}
     </section>
   )

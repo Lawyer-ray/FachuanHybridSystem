@@ -68,20 +68,20 @@ export const DiffBlock = memo(function DiffBlock({
   // 一模一样的「改写」不该画出一个空块——没有改动就是没有改动
   if (!changed) {
     return (
-      <p className="mt-1.5 text-[11.5px] text-muted-foreground">改写内容与原文一致，未检测到改动。</p>
+      <p className="mt-1.5 text-meta text-muted-foreground">改写内容与原文一致，未检测到改动。</p>
     )
   }
 
   return (
-    <div className="mt-1.5 rounded-[8px] border border-border/70 bg-secondary/20">
+    <div className="mt-1.5 rounded-card border border-border/70 bg-secondary/20">
       <div className="flex items-center justify-between gap-2 border-b border-border/70 px-2 py-1">
-        <span className="truncate text-[11px] text-muted-foreground">
+        <span className="truncate text-meta text-muted-foreground">
           {filename ? `修订 · ${filename}` : '修订内容'}
           {truncated && <span className="ml-1 text-amber-600 dark:text-amber-400">（改动过大，按整篇替换显示）</span>}
         </span>
         <button
           type="button"
-          className="flex flex-none items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+          className="flex flex-none items-center gap-1 rounded-tag px-1.5 py-0.5 text-micro text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
           title={copied ? '已复制' : '复制为 unified diff'}
           aria-label={copied ? '已复制修订' : '复制修订为 unified diff'}
           onClick={() => void copy(toUnified(rows))}
@@ -91,13 +91,13 @@ export const DiffBlock = memo(function DiffBlock({
         </button>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse font-mono text-[11px] leading-[1.55]">
+        <table className="w-full border-collapse font-mono text-meta leading-[1.55]">
           <tbody>
             {rows.map((row) => (
               <tr key={`${row.old ?? 0}:${row.new ?? 0}:${row.kind}`} className={ROW_CLASS[row.kind]}>
                 {/* 两个行号列各 2.5rem：不给行号，律师没法回原文定位 */}
-                <td className="w-10 select-none pr-1 text-right text-[10px] opacity-55">{row.old ?? ''}</td>
-                <td className="w-10 select-none pr-1.5 text-right text-[10px] opacity-55">{row.new ?? ''}</td>
+                <td className="w-10 select-none pr-1 text-right text-micro opacity-55">{row.old ?? ''}</td>
+                <td className="w-10 select-none pr-1.5 text-right text-micro opacity-55">{row.new ?? ''}</td>
                 <td className="w-3 select-none">{SIGN[row.kind]}</td>
                 <td className="whitespace-pre-wrap break-all pr-2">{row.text || '\u00a0'}</td>
               </tr>
@@ -106,7 +106,7 @@ export const DiffBlock = memo(function DiffBlock({
         </table>
       </div>
       {hidden > 0 && (
-        <p className="border-t border-border/70 px-2 py-1 text-[10.5px] text-muted-foreground">
+        <p className="border-t border-border/70 px-2 py-1 text-micro text-muted-foreground">
           另有 {hidden} 行未显示（已保留开头与结尾各 {Math.ceil(DIFF_MAX_LINES / 2)} 行）
         </p>
       )}

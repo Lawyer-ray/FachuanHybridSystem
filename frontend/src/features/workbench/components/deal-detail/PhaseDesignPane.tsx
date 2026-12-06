@@ -59,13 +59,13 @@ export function PhaseDesignPane({
     <div className="grid min-h-[440px] grid-cols-[268px_minmax(0,1fr)] gap-[22px] max-[720px]:grid-cols-1">
       {/* 左：阶段主线 */}
       <div className="flex min-w-0 flex-col pr-3.5 max-[720px]:border-r-0 max-[720px]:border-b max-[720px]:border-border-light max-[720px]:pb-3">
-        <div className="mb-2 flex items-baseline gap-2 text-[12px] font-[650] text-secondary-foreground">
+        <div className="mb-2 flex items-baseline gap-2 text-small font-[650] text-secondary-foreground">
           阶段主线
-          <span className="text-[11px] font-[400] text-muted-foreground tabular-nums">{flat.length}</span>
+          <span className="text-meta font-[400] text-muted-foreground tabular-nums">{flat.length}</span>
         </div>
         <div className="mb-2.5 flex max-h-[360px] flex-col gap-1 overflow-y-auto pr-0.5">
           {flat.length === 0 ? (
-            <div className="px-1 py-5 text-[12px] text-muted-foreground">还没有阶段</div>
+            <div className="px-1 py-5 text-small text-muted-foreground">还没有阶段</div>
           ) : (
             flat.map((item) => {
               const on = item.node.key === sel?.key
@@ -76,24 +76,24 @@ export function PhaseDesignPane({
                   type="button"
                   onClick={() => onSelect(item.node.key)}
                   className={cn(
-                    'flex cursor-pointer items-center gap-[9px] rounded-[8px] border px-2.5 py-[9px] text-left transition-colors',
+                    'flex cursor-pointer items-center gap-[9px] rounded-card border px-2.5 py-[9px] text-left transition-colors',
                     on ? 'border-foreground bg-card shadow-[inset_0_0_0_1px_var(--foreground)]' : 'border-transparent hover:bg-secondary',
                     item.depth === 2 && 'bg-secondary/30',
                     item.depth === 3 && 'bg-secondary/50',
                   )}
                 >
                   <span className="block shrink-0" style={{ width: (item.depth - 1) * 14 }} />
-                  <span className="w-4 shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">{item.no}</span>
+                  <span className="w-4 shrink-0 text-right text-meta text-muted-foreground tabular-nums">{item.no}</span>
                   <span className="flex min-w-0 flex-1 flex-col gap-px">
                     <b
                       className={cn(
-                        'line-clamp-2 text-[13px] leading-[1.45] font-[620]',
-                        item.depth > 1 && 'text-[12px] font-[600]',
+                        'line-clamp-2 text-body leading-[1.45] font-[620]',
+                        item.depth > 1 && 'text-small font-[600]',
                       )}
                     >
                       {item.node.name || '未命名阶段'}
                     </b>
-                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                    <span className="text-meta text-muted-foreground tabular-nums">
                       {docs} 交付物
                       {item.node.folders.length ? ` · ${item.node.folders.length} 子阶段` : ''}
                     </span>
@@ -116,7 +116,7 @@ export function PhaseDesignPane({
       {/* 右：选中阶段细节 */}
       <div className="flex min-w-0 max-h-[62vh] flex-col gap-[13px] overflow-y-auto pr-1">
         {!sel ? (
-          <div className="px-2.5 py-10 text-center text-[12.5px] leading-[1.8] text-muted-foreground">
+          <div className="px-2.5 py-10 text-center text-small leading-[1.8] text-muted-foreground">
             左侧还没有阶段。
             <br />
             直接「＋ 阶段」就能开始定义这条主线。
@@ -187,9 +187,9 @@ function PhaseDetail({
 
   return (
     <>
-      <div className="flex items-baseline gap-2 text-[12px] font-[650] text-secondary-foreground">
+      <div className="flex items-baseline gap-2 text-small font-[650] text-secondary-foreground">
         第 {no} 阶段
-        <span className="rounded-[5px] border border-border-light bg-secondary px-1.5 text-[11px] font-[620] text-muted-foreground tabular-nums">
+        <span className="rounded-tag border border-border-light bg-secondary px-1.5 text-meta font-[620] text-muted-foreground tabular-nums">
           {depth} 级 / 最多 {MAX_DEPTH} 级
         </span>
         <span className="ml-auto flex gap-1">
@@ -227,15 +227,15 @@ function PhaseDetail({
       <Field label="本阶段交付物" note="逐行一份，与左栏交付物表同源">
         <div className="flex flex-col gap-1">
           {phase.deliverables.length === 0 ? (
-            <div className="text-[12px] text-muted-foreground">还没有交付物</div>
+            <div className="text-small text-muted-foreground">还没有交付物</div>
           ) : (
             phase.deliverables.map((d) => (
               <div
                 key={d.id}
-                className="flex items-center gap-1.5 rounded-[7px] border border-border-light bg-secondary/40 px-2.5 py-1.5"
+                className="flex items-center gap-1.5 rounded-ctl border border-border-light bg-secondary/40 px-2.5 py-1.5"
               >
-                <span className="min-w-0 flex-1 text-[13px] leading-[1.5] break-words">{d.name}</span>
-                <span className="shrink-0 text-[11px] text-muted-foreground">{deliverableStateLabel(d)}</span>
+                <span className="min-w-0 flex-1 text-body leading-[1.5] break-words">{d.name}</span>
+                <span className="shrink-0 text-meta text-muted-foreground">{deliverableStateLabel(d)}</span>
                 <IconBtn label="移除" danger onClick={() => onChange(removeDeliverable(draft, key, d.id))}>
                   ✕
                 </IconBtn>
@@ -254,7 +254,7 @@ function PhaseDetail({
                 commitDoc()
               }
             }}
-            className="min-w-0 flex-1 rounded-[7px] border border-border bg-card px-2.5 py-1.5 text-[12.5px] outline-none focus:border-input"
+            className="min-w-0 flex-1 rounded-ctl border border-border bg-card px-2.5 py-1.5 text-small outline-none focus:border-input"
           />
           <IconBtn label="添加" onClick={commitDoc}>
             ＋
@@ -263,14 +263,14 @@ function PhaseDetail({
       </Field>
 
       <div className="flex flex-wrap items-center gap-[7px] border-t border-border-light pt-2.5">
-        <span className="text-[11.5px] font-[650] text-muted-foreground">子阶段 · {phase.folders.length}</span>
+        <span className="text-meta font-[650] text-muted-foreground">子阶段 · {phase.folders.length}</span>
         {depth < MAX_DEPTH ? (
           <SmallDash onClick={addChild}>＋ 在下面加子阶段</SmallDash>
         ) : (
-          <span className="text-[11px] text-muted-foreground">已达 {MAX_DEPTH} 级上限</span>
+          <span className="text-meta text-muted-foreground">已达 {MAX_DEPTH} 级上限</span>
         )}
         {phase.folders.length > 0 && (
-          <label className="flex w-full items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <label className="flex w-full items-center gap-1.5 text-meta text-muted-foreground">
             <input
               type="checkbox"
               checked={!!phase.nest}
@@ -286,7 +286,7 @@ function PhaseDetail({
             {phase.folders.map((c) => (
               <span
                 key={c.key}
-                className="rounded-full border border-border-light bg-secondary px-2 py-px text-[11px] text-secondary-foreground"
+                className="rounded-full border border-border-light bg-secondary px-2 py-px text-meta text-secondary-foreground"
               >
                 {c.name || '未命名阶段'}
               </span>

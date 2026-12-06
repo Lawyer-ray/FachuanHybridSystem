@@ -5,15 +5,15 @@ import type { ColumnAnomaly } from '../../types'
 
 /** 提示条的统一外壳：淡灰底 + 灰图标。复核用的是琥珀壳（它要的是动作，不是陈述） */
 const HINT_CLS =
-  'flex items-start gap-1.5 rounded-lg border border-zinc-200 bg-secondary/40 px-2.5 py-1.5 text-left text-[11px] leading-relaxed text-muted-foreground'
+  'flex items-start gap-1.5 rounded-lg border border-zinc-200 bg-secondary/40 px-2.5 py-1.5 text-left text-meta leading-relaxed text-muted-foreground'
 
 /** 复核提示的壳：琥珀色。与段头「建议复核」徽标、左栏三角标同一套语义色 */
 const REVIEW_CLS =
-  'flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50/60 px-2.5 py-1.5 text-left text-[11px] leading-relaxed text-amber-800'
+  'flex items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50/60 px-2.5 py-1.5 text-left text-meta leading-relaxed text-amber-800'
 
 /** 内联在正文里的单页提示：比栏顶提示条更轻，不抢正文本体的行距 */
 const PAGE_CLS =
-  'flex items-start gap-1.5 rounded-lg border border-zinc-200 bg-secondary/40 px-2.5 py-1.5 text-left text-[11px] leading-relaxed text-muted-foreground'
+  'flex items-start gap-1.5 rounded-lg border border-zinc-200 bg-secondary/40 px-2.5 py-1.5 text-left text-meta leading-relaxed text-muted-foreground'
 
 /** 本段覆盖到的证件页（页号 + 证件类型码 + 该页缺的字段） */
 export interface DocHintPage {

@@ -135,12 +135,12 @@ export function RenewalPreviewDialog({
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
 
         {local.degraded && (
-          <p className="rounded-[8px] border border-status-amber/40 bg-status-amber-bg px-3 py-2 text-[12.5px] text-status-amber">
+          <p className="rounded-card border border-status-amber/40 bg-status-amber-bg px-3 py-2 text-small text-status-amber">
             AI 未参与，字段由规则抽取，请逐项核对
           </p>
         )}
         {local.warnings.map((warning) => (
-          <p key={warning} className="text-[12.5px] text-muted-foreground">
+          <p key={warning} className="text-small text-muted-foreground">
             · {warning}
           </p>
         ))}
@@ -170,7 +170,7 @@ export function RenewalPreviewDialog({
         </Section>
 
         <Section title="申请人">
-          <div className="rounded-[8px] border border-border px-2.5 py-1.5">
+          <div className="rounded-card border border-border px-2.5 py-1.5">
             <PersonFields
               person={local.applicant}
               prefix="applicant"
@@ -198,17 +198,17 @@ export function RenewalPreviewDialog({
           }
         >
           {local.respondents.length === 0 && (
-            <p className="text-[12.5px] text-muted-foreground">文书里没认出来，点「+ 添加」手填。</p>
+            <p className="text-small text-muted-foreground">文书里没认出来，点「+ 添加」手填。</p>
           )}
           <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
             {local.respondents.map((person, index) => (
-              <div key={index} className="rounded-[8px] border border-border px-2.5 py-1.5">
+              <div key={index} className="rounded-card border border-border px-2.5 py-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] text-muted-foreground">被申请人 {index + 1}</span>
+                  <span className="text-meta text-muted-foreground">被申请人 {index + 1}</span>
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-6 px-1.5 text-[11px]"
+                    className="h-6 px-1.5 text-meta"
                     onClick={() => patch({ respondents: local.respondents.filter((_, i) => i !== index) })}
                   >
                     删除
@@ -252,19 +252,19 @@ export function RenewalPreviewDialog({
 
         <Section title="事实和理由">
           <Textarea
-            className="min-h-[150px] text-[13px] leading-6"
+            className="min-h-[150px] text-body leading-6"
             value={local.facts_paragraph}
             onChange={(e) => patch({ facts_paragraph: e.target.value })}
           />
         </Section>
 
-        {error && <p className="text-[12.5px] text-destructive">{error}</p>}
+        {error && <p className="text-small text-destructive">{error}</p>}
 
         </div>
 
         <DialogFooter className="items-center gap-2 border-t border-border bg-background px-5 py-3">
           {!submit && (
-            <span className="mr-auto text-[12px] text-muted-foreground">
+            <span className="mr-auto text-small text-muted-foreground">
               还差：{[...missing].slice(0, 4).map(missingLabel).join('、') || '法院 / 执行案号 / 一条完整措施'}
             </span>
           )}
@@ -284,7 +284,7 @@ function Section({ title, action, children }: { title: string; action?: React.Re
   return (
     <section className="mb-3">
       <div className="mb-1 flex items-center justify-between">
-        <b className="text-[12px] font-semibold text-foreground">{title}</b>
+        <b className="text-small font-semibold text-foreground">{title}</b>
         {action}
       </div>
       <div className="flex flex-col gap-1.5">{children}</div>

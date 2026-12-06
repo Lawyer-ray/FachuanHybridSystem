@@ -52,8 +52,8 @@ export function PhaseDraftDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(520px,calc(100vw-40px))] max-w-none gap-3 p-5 sm:max-w-none">
-        <DialogTitle className="text-[15px] font-[680]">从 0 起草</DialogTitle>
-        <p className="text-[12px] leading-[1.7] text-muted-foreground">会给 AI 带上本合同信息，不必重复交代背景。</p>
+        <DialogTitle className="text-lead font-[680]">从 0 起草</DialogTitle>
+        <p className="text-small leading-[1.7] text-muted-foreground">会给 AI 带上本合同信息，不必重复交代背景。</p>
         <Field label="放到哪个阶段">
           <PhaseSelect tree={tree} value={targetKey} onChange={onTarget} />
         </Field>
@@ -62,7 +62,7 @@ export function PhaseDraftDialog({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="《文书名称》"
-            className="w-full rounded-[7px] border border-border bg-card px-2.5 py-2 text-[13px] outline-none focus:border-input"
+            className="w-full rounded-ctl border border-border bg-card px-2.5 py-2 text-body outline-none focus:border-input"
           />
         </Field>
         <Field label="需求">
@@ -71,7 +71,7 @@ export function PhaseDraftDialog({
             onChange={(e) => setNeed(e.target.value)}
             rows={3}
             placeholder="写给 AI 的话：要写什么、按什么口径、突出什么"
-            className="w-full resize-y rounded-[7px] border border-border bg-card px-2.5 py-2 text-[13px] leading-[1.65] outline-none focus:border-input"
+            className="w-full resize-y rounded-ctl border border-border bg-card px-2.5 py-2 text-body leading-[1.65] outline-none focus:border-input"
           />
         </Field>
         <Footer onCancel={() => onOpenChange(false)} onSubmit={submit} submitText="起草并打开" />
@@ -100,7 +100,7 @@ export function PhaseAddDeliverableDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(460px,calc(100vw-40px))] max-w-none gap-3 p-5 sm:max-w-none">
-        <DialogTitle className="text-[15px] font-[680]">新增交付物</DialogTitle>
+        <DialogTitle className="text-lead font-[680]">新增交付物</DialogTitle>
         <Field label="放到哪个阶段">
           <PhaseSelect tree={tree} value={targetKey} onChange={onTarget} />
         </Field>
@@ -109,10 +109,10 @@ export function PhaseAddDeliverableDialog({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="《文书名称》"
-            className="w-full rounded-[7px] border border-border bg-card px-2.5 py-2 text-[13px] outline-none focus:border-input"
+            className="w-full rounded-ctl border border-border bg-card px-2.5 py-2 text-body outline-none focus:border-input"
           />
         </Field>
-        <p className="text-[11.5px] leading-[1.6] text-muted-foreground">
+        <p className="text-meta leading-[1.6] text-muted-foreground">
           先作为「待起草」的计划项入表；在编辑器里起草或上传文件后才变成实际交付物。
         </p>
         <Footer
@@ -131,7 +131,7 @@ export function PhaseAddDeliverableDialog({
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="flex flex-col gap-1.5 text-[11.5px] font-[600] text-muted-foreground">
+    <label className="flex flex-col gap-1.5 text-meta font-[600] text-muted-foreground">
       {label}
       {children}
     </label>
@@ -154,7 +154,7 @@ function Footer({
       <button
         type="button"
         onClick={onCancel}
-        className="inline-flex h-[27px] cursor-pointer items-center rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] text-secondary-foreground transition-colors hover:bg-secondary"
+        className="inline-flex h-[27px] cursor-pointer items-center rounded-ctl border border-border bg-card px-2.5 text-meta text-secondary-foreground transition-colors hover:bg-secondary"
       >
         取消
       </button>
@@ -162,7 +162,7 @@ function Footer({
         type="button"
         disabled={disabled}
         onClick={onSubmit}
-        className="inline-flex h-[27px] cursor-pointer items-center rounded-[7px] border border-foreground bg-foreground px-3 text-[11.5px] font-[600] text-background transition-opacity hover:opacity-85 disabled:opacity-50"
+        className="inline-flex h-[27px] cursor-pointer items-center rounded-ctl border border-foreground bg-foreground px-3 text-meta font-[600] text-background transition-opacity hover:opacity-85 disabled:opacity-50"
       >
         {submitText}
       </button>
@@ -179,7 +179,7 @@ function PhaseSelect({ tree, value, onChange }: { tree: PhaseNode[]; value: stri
     <select
       value={value ?? usable[0]?.node.key ?? ''}
       onChange={(e) => onChange(e.target.value)}
-      className="w-full rounded-[7px] border border-border bg-card px-2.5 py-2 text-[13px] outline-none focus:border-input"
+      className="w-full rounded-ctl border border-border bg-card px-2.5 py-2 text-body outline-none focus:border-input"
     >
       {usable.map((x) => (
         <option key={x.node.key} value={x.node.key}>

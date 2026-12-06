@@ -72,7 +72,7 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
             <Brain className="h-4 w-4 opacity-70" />
             Bot 记忆
           </SheetTitle>
-          <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 text-small leading-relaxed text-muted-foreground">
             跨会话生效。AI 会据此调整表达与做法，但
             <strong className="font-medium text-foreground">不会</strong>
             拿它当案件事实——涉及案号、金额、期限仍以系统数据为准。
@@ -107,7 +107,7 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
           {canCurate && <CuratePrompt onOpen={() => setPromoteOpen(true)} />}
 
           {memoriesQuery.isError && (
-            <p className="mt-4 text-[12px] text-destructive">加载失败：{memoriesQuery.error.message}</p>
+            <p className="mt-4 text-small text-destructive">加载失败：{memoriesQuery.error.message}</p>
           )}
         </SheetBody>
       </SheetContent>

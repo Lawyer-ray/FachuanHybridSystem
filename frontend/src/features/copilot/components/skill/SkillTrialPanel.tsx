@@ -81,7 +81,7 @@ function TrialResultView({ result }: { result: AgentSkillTrialResult }) {
     return (
       <p
         role="alert"
-        className="mt-2 rounded-[9px] border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-[11px] leading-relaxed text-destructive"
+        className="mt-2 rounded-card border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-meta leading-relaxed text-destructive"
       >
         {errMessage(new Error(result.error), '试跑失败，服务端没有给出原因')}
       </p>
@@ -89,9 +89,9 @@ function TrialResultView({ result }: { result: AgentSkillTrialResult }) {
   }
   const toolErrors = result.tool_errors ?? []
   return (
-    <div className="mt-2 rounded-[9px] border border-border bg-card px-2.5 py-2">
+    <div className="mt-2 rounded-card border border-border bg-card px-2.5 py-2">
       <TrialMeta result={result} />
-      <p className="mt-1 max-h-[34vh] overflow-y-auto whitespace-pre-wrap text-[11.5px] leading-relaxed text-foreground">
+      <p className="mt-1 max-h-[34vh] overflow-y-auto whitespace-pre-wrap text-meta leading-relaxed text-foreground">
         {result.text || '（模型没有返回正文）'}
       </p>
       {result.tool_calls.length > 0 ? (
@@ -99,7 +99,7 @@ function TrialResultView({ result }: { result: AgentSkillTrialResult }) {
           <ToolCallList calls={result.tool_calls} />
         </div>
       ) : (
-        <p className="mt-1 text-[10.5px] text-muted-foreground">
+        <p className="mt-1 text-micro text-muted-foreground">
           本轮没有调用任何工具{result.mode === 'inline' ? '（内联全文模式下不需要取全文）' : ''}。
         </p>
       )}
@@ -171,10 +171,10 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
   const cancelTrial = () => abortRef.current?.abort()
 
   return (
-    <section aria-label="试跑" className="mt-3 rounded-[9px] border border-border bg-card px-2.5 py-2">
+    <section aria-label="试跑" className="mt-3 rounded-card border border-border bg-card px-2.5 py-2">
       <header className="flex flex-wrap items-baseline gap-1.5">
-        <h3 className="text-[11.5px] font-[650] text-foreground">试跑：让模型真读一遍</h3>
-        <span className="text-[10.5px] text-muted-foreground">不写会话历史、不可能改任何东西，可以反复跑</span>
+        <h3 className="text-meta font-[650] text-foreground">试跑：让模型真读一遍</h3>
+        <span className="text-micro text-muted-foreground">不写会话历史、不可能改任何东西，可以反复跑</span>
       </header>
 
       <div role="radiogroup" aria-label="试跑模式" className="mt-2 space-y-1">
@@ -189,14 +189,14 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
               aria-checked={active}
               disabled={blocked || running}
               onClick={() => setMode(option.value)}
-              className={`block w-full rounded-[9px] border px-2 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+              className={`block w-full rounded-card border px-2 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                 active ? 'border-ring bg-secondary' : 'border-border hover:bg-secondary/60'
               }`}
             >
-              <span className="text-[11.5px] font-medium text-foreground">{option.label}</span>
-              <span className="mt-0.5 block text-[10.5px] leading-relaxed text-muted-foreground">{option.hint}</span>
+              <span className="text-meta font-medium text-foreground">{option.label}</span>
+              <span className="mt-0.5 block text-micro leading-relaxed text-muted-foreground">{option.hint}</span>
               {blocked ? (
-                <span className="mt-0.5 block text-[10.5px] leading-relaxed text-status-yellow">
+                <span className="mt-0.5 block text-micro leading-relaxed text-status-yellow">
                   这条还没发布：先发布才能验证自主发现
                 </span>
               ) : null}
@@ -205,7 +205,7 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
         })}
       </div>
 
-      <label htmlFor="skill-trial-question" className="mt-2 block text-[11px] font-[650] text-foreground">
+      <label htmlFor="skill-trial-question" className="mt-2 block text-meta font-[650] text-foreground">
         问题（可选）
       </label>
       <Textarea
@@ -214,26 +214,26 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
         onChange={(event) => setQuestion(event.target.value)}
         disabled={running}
         placeholder="留空则用默认探针：先原样输出第一条要求，再说明你会怎么做"
-        className="mt-1 min-h-[52px] text-[12px]"
+        className="mt-1 min-h-[52px] text-small"
       />
 
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {running ? (
-          <Button variant="outline" size="sm" className="h-7 px-3 text-[11px]" onClick={cancelTrial}>
+          <Button variant="outline" size="sm" className="h-7 px-3 text-meta" onClick={cancelTrial}>
             取消
           </Button>
         ) : (
-          <Button size="sm" className="h-7 px-3 text-[11px]" disabled={exhausted} onClick={() => void startTrial()}>
+          <Button size="sm" className="h-7 px-3 text-meta" disabled={exhausted} onClick={() => void startTrial()}>
             运行试跑
           </Button>
         )}
-        <span className="text-[10.5px] text-muted-foreground">
+        <span className="text-micro text-muted-foreground">
           {quotaText({ loading: quotaQuery.isLoading, failed: quotaQuery.isError, remaining: quota?.remaining })}
         </span>
       </div>
 
       {exhausted ? (
-        <p className="mt-1 text-[10.5px] leading-relaxed text-status-yellow">
+        <p className="mt-1 text-micro leading-relaxed text-status-yellow">
           今日额度已用完{quota?.limit === undefined ? '' : `（每天 ${quota.limit} 次）`}
           {resetAtText(quota?.reset_at) ? `，${resetAtText(quota?.reset_at)} 恢复` : ''}。额度用完不影响审批：通过 / 驳回照常可用。
         </p>
@@ -242,21 +242,21 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
       {quotaNotice ? (
         <p
           role="alert"
-          className="mt-1 rounded-[9px] border border-status-yellow/50 bg-status-yellow-bg px-2.5 py-1.5 text-[11px] leading-relaxed text-foreground"
+          className="mt-1 rounded-card border border-status-yellow/50 bg-status-yellow-bg px-2.5 py-1.5 text-meta leading-relaxed text-foreground"
         >
           {quotaNotice}
         </p>
       ) : null}
 
       {running ? (
-        <div role="status" aria-live="polite" className="mt-2 rounded-[9px] border border-border bg-secondary px-2.5 py-2">
-          <p className="text-[11.5px] text-foreground">
+        <div role="status" aria-live="polite" className="mt-2 rounded-card border border-border bg-secondary px-2.5 py-2">
+          <p className="text-meta text-foreground">
             模型正在读你的技能…已等{' '}
             <span data-testid="trial-elapsed" className="font-mono">
               {Math.floor(elapsedMs / 1000)}s
             </span>
           </p>
-          <p className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
+          <p className="mt-0.5 text-micro leading-relaxed text-muted-foreground">
             这一轮要真起一个模型读全文再回答，通常 3–45 秒；卡住可以点「取消」，取消后改了问题可以重跑。
           </p>
         </div>
@@ -266,13 +266,13 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
       {run.kind === 'failed' ? (
         <p
           role="alert"
-          className="mt-2 rounded-[9px] border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-[11px] leading-relaxed text-destructive"
+          className="mt-2 rounded-card border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-meta leading-relaxed text-destructive"
         >
           {run.message}
         </p>
       ) : null}
       {run.kind === 'cancelled' ? (
-        <p className="mt-2 text-[10.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2 text-micro leading-relaxed text-muted-foreground">
           已取消这次试跑：模型回复没保存，改了问题可以重跑。
         </p>
       ) : null}

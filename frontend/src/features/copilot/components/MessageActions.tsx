@@ -76,7 +76,7 @@ export function MessageActions({
           type="button"
           aria-label="重新生成"
           title="重跑这条提问（旧回答保留在审计里，不删档）"
-          className="flex h-6 items-center gap-0.5 rounded-[6px] px-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-6 items-center gap-0.5 rounded-ctl px-1 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={() => onRegenerate('regenerate')}
         >
           <RotateCcw className="h-3 w-3" />
@@ -88,7 +88,7 @@ export function MessageActions({
           type="button"
           aria-label="继续写"
           title="接着这条被中断的回答继续写下去"
-          className="flex h-6 items-center gap-0.5 rounded-[6px] px-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-6 items-center gap-0.5 rounded-ctl px-1 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={() => onRegenerate('continue')}
         >
           <CornerDownRight className="h-3 w-3" />
@@ -109,7 +109,7 @@ export function MessageActions({
         aria-describedby={canRate ? undefined : reasonId}
         title={canRate ? label : '本条还没落库，刷新后可评分'}
         className={
-          'flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary ' +
+          'flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary ' +
           (canRate ? (rating === r ? 'text-foreground' : 'opacity-60 hover:opacity-100') : 'cursor-not-allowed opacity-40')
         }
         onClick={() => {
@@ -135,7 +135,7 @@ export function MessageActions({
           type="button"
           aria-label="复制回答"
           title="复制 Markdown 源码"
-          className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-secondary hover:text-foreground"
           onClick={() => void copy(content)}
         >
           {copied ? <Check className="h-3 w-3 text-emerald-600" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
@@ -144,7 +144,7 @@ export function MessageActions({
           type="button"
           aria-label="复制纯文本"
           title="复制纯文本（去掉 Markdown 标记，贴到 Word/邮件里用）"
-          className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-secondary hover:text-foreground"
           onClick={() => void copy(markdownToPlainText(content))}
         >
           <Type className="h-3 w-3" aria-hidden />
@@ -152,7 +152,7 @@ export function MessageActions({
       </span>
       {createdAt ? (
         <time
-          className="ml-1 text-[10.5px] text-muted-foreground tabular-nums"
+          className="ml-1 text-micro text-muted-foreground tabular-nums"
           dateTime={new Date(createdAt).toISOString()}
           title={new Date(createdAt).toLocaleString('zh-CN')}
         >

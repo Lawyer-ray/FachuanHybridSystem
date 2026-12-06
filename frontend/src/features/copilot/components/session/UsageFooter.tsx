@@ -21,7 +21,7 @@ export function UsageFooter() {
   const avg = data.avg_duration_ms >= 1000 ? `${(data.avg_duration_ms / 1000).toFixed(1)}s` : `${data.avg_duration_ms}ms`
   return (
     <div
-      className="mt-auto flex-none border-t border-border px-3 py-2 text-[11px] leading-relaxed text-muted-foreground"
+      className="mt-auto flex-none border-t border-border px-3 py-2 text-meta leading-relaxed text-muted-foreground"
       title={
         `近 30 天：${data.runs} 轮（完成 ${data.ok_runs} / 出错 ${data.error_runs} / 中止 ${data.cancelled_runs}），` +
         `输入 ${data.input_tokens} + 输出 ${data.output_tokens} tokens，工具调用 ${data.tool_calls} 次`

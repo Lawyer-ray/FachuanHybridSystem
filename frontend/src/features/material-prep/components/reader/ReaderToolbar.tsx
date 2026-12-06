@@ -149,27 +149,27 @@ export function ReaderToolbar({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[210px]">
-          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+          <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
             作用于 {rotation.label}
           </DropdownMenuLabel>
-          <DropdownMenuItem onSelect={() => rotation.rotate(90)} className="text-[12.5px]">
+          <DropdownMenuItem onSelect={() => rotation.rotate(90)} className="text-small">
             顺时针旋转 90°
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => rotation.rotate(-90)} className="text-[12.5px]">
+          <DropdownMenuItem onSelect={() => rotation.rotate(-90)} className="text-small">
             逆时针旋转 90°
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => rotation.rotate(180)} className="text-[12.5px]">
+          <DropdownMenuItem onSelect={() => rotation.rotate(180)} className="text-small">
             旋转 180°
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onSelect={() => rotation.rotate(0)}
             disabled={rotation.rotatedCount === 0}
-            className="text-[12.5px]"
+            className="text-small"
           >
             重置旋转{rotation.rotatedCount > 0 ? `（已转 ${rotation.rotatedCount} 页）` : ''}
           </DropdownMenuItem>
-          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+          <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
             勾选页后只旋转所选
           </DropdownMenuLabel>
         </DropdownMenuContent>
@@ -196,7 +196,7 @@ export function ReaderToolbar({
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[210px]">
-          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+          <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
             缩放
           </DropdownMenuLabel>
           {/* − / + 一行两列：缩放本质上是一个控件，排成一行比上下两行更好按，
@@ -208,29 +208,29 @@ export function ReaderToolbar({
               disabled={zoomVal <= Math.round(ZOOM_MIN * 100)}
               aria-label="缩小画布"
               title="缩小（⌘/Ctrl + 滚轮）"
-              className="flex h-7 flex-1 items-center justify-center rounded-[5px] border border-input text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-7 flex-1 items-center justify-center rounded-tag border border-input text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
-            <span className="min-w-[46px] flex-none text-center text-[12.5px] tabular-nums">{zoomVal}%</span>
+            <span className="min-w-[46px] flex-none text-center text-small tabular-nums">{zoomVal}%</span>
             <button
               type="button"
               onClick={onZoomIn}
               disabled={zoomVal >= Math.round(ZOOM_MAX * 100)}
               aria-label="放大画布"
               title="放大（⌘/Ctrl + 滚轮）"
-              className="flex h-7 flex-1 items-center justify-center rounded-[5px] border border-input text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-7 flex-1 items-center justify-center rounded-tag border border-input text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
           </div>
           {/* 重置做成明确的菜单项：原先它藏在"100%"那个框的点击里，没人发现 */}
-          <DropdownMenuItem onSelect={onZoomReset} disabled={zoomVal === 100} className="text-[12.5px]">
+          <DropdownMenuItem onSelect={onZoomReset} disabled={zoomVal === 100} className="text-small">
             恢复到 100%
           </DropdownMenuItem>
 
           <DropdownMenuSeparator />
-          <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+          <DropdownMenuLabel className="text-meta font-normal text-muted-foreground">
             并排页数
           </DropdownMenuLabel>
           {/* 按实际能排的列数逐项列出，而不是做成「单页/并排」二选一：
@@ -245,7 +245,7 @@ export function ReaderToolbar({
             />
           ))}
           {colsDisabled && (
-            <p className="px-2 pb-1 pt-0.5 text-[11px] leading-4 text-muted-foreground">
+            <p className="px-2 pb-1 pt-0.5 text-meta leading-4 text-muted-foreground">
               窗口还不够宽，并排至少每列 360px
             </p>
           )}
@@ -296,13 +296,13 @@ export function ReaderToolbar({
     // 嵌入顶栏：只输出按钮组，justify-end 让它们靠向右侧的 不接/归案。
     // 显隐按阅读器净宽（FixedReader @container）：并排 Bot 让位后阅读器
     // 实际只有几百像素宽，视口断点会让工具组在顶栏里挤成一团
-    return <div className="hidden @min-[1100px]:flex min-w-0 flex-1 items-center justify-end gap-2 text-[12.5px]">{tools}</div>
+    return <div className="hidden @min-[1100px]:flex min-w-0 flex-1 items-center justify-end gap-2 text-small">{tools}</div>
   }
 
   return (
     // 外层只负责边框底色与手机端右缘渐变（渐变得挂在不滚动的层上，否则跟着内容一起滚走）
     <div className="relative flex-none border-b border-border bg-card hidden @max-[1100px]:block max-[760px]:after:pointer-events-none max-[760px]:after:absolute max-[760px]:after:inset-y-0 max-[760px]:after:right-0 max-[760px]:after:w-8 max-[760px]:after:bg-gradient-to-l max-[760px]:after:from-card max-[760px]:after:to-transparent">
-      <div className="mp-rd-toolbar text-[12.5px]">{tools}</div>
+      <div className="mp-rd-toolbar text-small">{tools}</div>
     </div>
   )
 }

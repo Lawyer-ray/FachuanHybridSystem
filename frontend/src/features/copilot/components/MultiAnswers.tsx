@@ -31,7 +31,7 @@ import { ReviewPanel } from './review/ReviewPanel'
 
 /** 栏头：小而克制的标签，各栏视觉上必须能一眼分清谁是谁（以及用哪个模型答的） */
 const LABEL_CLASS =
-  'mb-1 inline-flex min-w-0 items-center rounded-[6px] border border-border bg-secondary/60 px-1.5 py-0.5 text-[11px] text-muted-foreground'
+  'mb-1 inline-flex min-w-0 items-center rounded-ctl border border-border bg-secondary/60 px-1.5 py-0.5 text-meta text-muted-foreground'
 
 /**
  * 栏数 → 宽屏下的列数。**按容器宽度而不是视口宽度**分栏。
@@ -66,7 +66,7 @@ const SUB_LANE_CLASS = 'min-w-0 border-l-2 border-border/60 pl-3'
 function SubLaneBadge({ parentRunId }: { parentRunId: string }) {
   return (
     <span
-      className="inline-flex flex-none items-center rounded-[6px] border border-border bg-secondary/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+      className="inline-flex flex-none items-center rounded-ctl border border-border bg-secondary/60 px-1.5 py-0.5 text-meta text-muted-foreground"
       title={`子 agent：主 agent 派发的子任务（父运行 ${parentRunId}）`}
       data-testid="sub-lane-badge"
     >

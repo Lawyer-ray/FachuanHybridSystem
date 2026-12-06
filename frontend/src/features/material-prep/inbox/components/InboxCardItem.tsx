@@ -28,7 +28,7 @@ function SourceIcon({ row }: { row: InboxRow }) {
  * 裁掉就看不见键盘焦点了。
  */
 export const INBOX_CARD_SHELL =
-  'group relative flex w-full flex-col gap-1.5 rounded-[12px] border border-border bg-card p-3 text-left transition-[border-color,box-shadow]'
+  'group relative flex w-full flex-col gap-1.5 rounded-panel border border-border bg-card p-3 text-left transition-[border-color,box-shadow]'
 
 /**
  * 收件箱卡片（宽屏卡片墙的单元）—— 与 `InboxRowItem` **同源同字段**，只换排布。
@@ -106,13 +106,13 @@ export const InboxCardItem = memo(function InboxCardItem({
         type="button"
         onClick={() => onSelect(row)}
         aria-label={`打开：${subject}`}
-        className="absolute inset-0 z-[1] cursor-pointer rounded-[12px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-blue"
+        className="absolute inset-0 z-[1] cursor-pointer rounded-panel focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-blue"
       />
 
       <div className="flex items-center gap-1.5">
         <span
           className={cn(
-            'flex h-6 w-6 flex-none items-center justify-center rounded-[7px] border',
+            'flex h-6 w-6 flex-none items-center justify-center rounded-ctl border',
             row.is_read
               ? 'border-border bg-card text-muted-foreground'
               : 'border-status-blue/30 bg-status-blue-bg text-status-blue',
@@ -124,7 +124,7 @@ export const InboxCardItem = memo(function InboxCardItem({
           className={cn(
             // `source_name` 后端上限 128 字符：不截断会把整排挤爆（栅格是
             // `minmax(0,1fr)`，超出就在滚动容器里变成横向滚动条）
-            'min-w-0 max-w-[14ch] truncate rounded-[4px] border px-1 text-[10px] font-medium leading-[15px]',
+            'min-w-0 max-w-[14ch] truncate rounded-tag border px-1 text-micro font-medium leading-[15px]',
             SOURCE_BADGE[row.source_type] ?? 'border-border bg-secondary text-secondary-foreground',
           )}
           title={SOURCE_LABEL[row.source_type] ?? row.source_name}
@@ -132,12 +132,12 @@ export const InboxCardItem = memo(function InboxCardItem({
           {SOURCE_LABEL[row.source_type] ?? row.source_name}
         </span>
         {converted && (
-          <span className="flex flex-none items-center gap-0.5 rounded-[5px] border border-status-green/30 bg-status-green-bg px-1.5 py-px text-[10px] font-medium leading-[15px] text-status-green">
+          <span className="flex flex-none items-center gap-0.5 rounded-tag border border-status-green/30 bg-status-green-bg px-1.5 py-px text-micro font-medium leading-[15px] text-status-green">
             <PackageCheck className="h-2.5 w-2.5" aria-hidden />
             已转
           </span>
         )}
-        <span className="ml-auto flex min-w-0 flex-none items-center gap-1 text-[11px] text-muted-foreground">
+        <span className="ml-auto flex min-w-0 flex-none items-center gap-1 text-meta text-muted-foreground">
           {!row.is_read && (
             <span
               data-testid="inbox-card-unread-dot"
@@ -159,7 +159,7 @@ export const InboxCardItem = memo(function InboxCardItem({
           窄容器（< 644px）收成单行：那时卡片满宽，一行就够，省下的 17.5px 是纯收益。 */}
       <h4
         className={cn(
-          'line-clamp-2 min-h-[2.7em] text-[13px] leading-[1.35] text-foreground',
+          'line-clamp-2 min-h-[2.7em] text-body leading-[1.35] text-foreground',
           '@max-[643px]:line-clamp-1 @max-[643px]:min-h-[1.35em]',
           !row.is_read && 'font-semibold',
         )}
@@ -169,7 +169,7 @@ export const InboxCardItem = memo(function InboxCardItem({
       </h4>
 
       {/* 发件人副标题：窄容器下省掉（同一发件人常常重复整屏，它在窄屏的性价比最低） */}
-      <div className="truncate text-[11px] text-muted-foreground @max-[643px]:hidden" title={subtitle}>
+      <div className="truncate text-meta text-muted-foreground @max-[643px]:hidden" title={subtitle}>
         {subtitle}
       </div>
 
@@ -199,18 +199,18 @@ export const InboxCardItem = memo(function InboxCardItem({
           </span>
         ) : (
           row.has_attachments && (
-            <span className="rounded-[4px] bg-secondary px-1 py-px text-[10px] text-secondary-foreground">
+            <span className="rounded-tag bg-secondary px-1 py-px text-micro text-secondary-foreground">
               {row.attachment_count} 附件
             </span>
           )
         )}
         {convertible && (
-          <span className="rounded-[4px] border border-border px-1 py-px text-[10px] text-muted-foreground">
+          <span className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground">
             可转材料包
           </span>
         )}
         {packSource && (
-          <span className="rounded-[4px] border border-border px-1 py-px text-[10px] text-muted-foreground">
+          <span className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground">
             材料包
           </span>
         )}

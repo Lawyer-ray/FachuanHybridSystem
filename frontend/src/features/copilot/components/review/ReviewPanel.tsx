@@ -34,13 +34,13 @@ import { SynthesisControls } from './SynthesisControls'
 
 /** 主操作：实心深色，视觉上必须压过右侧那排设置项（它是这一栏唯一花钱的按钮）。 */
 const PRIMARY_BUTTON_CLASS =
-  'inline-flex flex-none items-center gap-1.5 rounded-md bg-foreground px-2.5 py-1.5 text-[12px] font-medium ' +
+  'inline-flex flex-none items-center gap-1.5 rounded-md bg-foreground px-2.5 py-1.5 text-small font-medium ' +
   'text-background shadow-sm transition-opacity hover:opacity-90 ' +
   'disabled:cursor-not-allowed disabled:opacity-50'
 
 /** 次要操作（取消）：描边，不与主按钮抢视觉。 */
 const SECONDARY_BUTTON_CLASS =
-  'inline-flex flex-none items-center rounded-md border border-border bg-background px-2 py-1.5 text-[12px] ' +
+  'inline-flex flex-none items-center rounded-md border border-border bg-background px-2 py-1.5 text-small ' +
   'text-foreground/80 transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50'
 
 /** 后台阶段 → 按钮上的进度文案（阶段取值见后端 `synthesis/pipeline.STAGE_*`）。 */
@@ -146,13 +146,13 @@ export function ReviewPanel({
       </div>
 
       {actions.synthesisBlockedReason && (
-        <p className="text-[11px] text-amber-600 dark:text-amber-500" data-testid="synthesis-blocked">
+        <p className="text-meta text-amber-600 dark:text-amber-500" data-testid="synthesis-blocked">
           {actions.synthesisBlockedReason}
         </p>
       )}
 
       {modelsMissing && actions.synthesisWithReview && (
-        <p className="text-[11px] text-amber-600 dark:text-amber-500" data-testid="review-models-missing">
+        <p className="text-meta text-amber-600 dark:text-amber-500" data-testid="review-models-missing">
           平台无可用评审模型，本次会跳过评审直接综合
         </p>
       )}

@@ -19,7 +19,7 @@ import type { Hit } from '../types'
 /** 行底样式：命中光标高亮实底，其余悬停浅底；asButton 时补文字色（Link 继承父级） */
 const rowCls = (active: boolean, asButton: boolean) =>
   cn(
-    'flex w-full items-center gap-2.5 rounded-[7px] px-2 py-[7px] text-left transition-colors',
+    'flex w-full items-center gap-2.5 rounded-ctl px-2 py-[7px] text-left transition-colors',
     active ? 'bg-secondary' : 'hover:bg-secondary/60',
     asButton && 'text-secondary-foreground',
   )
@@ -28,7 +28,7 @@ const rowCls = (active: boolean, asButton: boolean) =>
  * 面板内小标签的共用形状：与 ProjectHits 的「非诉」、GlobalSearch 的「我方/对方」同款
  * （圆角 5px + 10px 字）。色由调用方给：实底=选中（ours）、描边=未选（非诉 / opposing）。
  */
-export const PANEL_BADGE_CLS = 'flex-none rounded-[5px] px-[5px] py-px text-[10px] leading-[1.5] whitespace-nowrap'
+export const PANEL_BADGE_CLS = 'flex-none rounded-tag px-[5px] py-px text-micro leading-[1.5] whitespace-nowrap'
 
 /**
  * 非诉小标签：诉讼是常态不标，只让少数派跳出来。
@@ -57,7 +57,7 @@ export function ProjectHits({
 
   return (
     <div className="mb-1.5 last:mb-0">
-      <div className="px-2 py-1 text-[10.5px] font-semibold text-muted-foreground">项目</div>
+      <div className="px-2 py-1 text-micro font-semibold text-muted-foreground">项目</div>
       {groups.map((g) => {
         const head = g.contractHit
         const headTo = head ? projectRoute(head) : undefined
@@ -72,13 +72,13 @@ export function ProjectHits({
                   className={cn(rowCls(headIdx === cursor, false), 'text-secondary-foreground no-underline')}
                 >
                   <FolderKanban className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate text-[12.5px]">{g.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-small">{g.title}</span>
                   {!isLitigationType(g.case_type) && <NonLitBadge />}
                 </Link>
               ) : (
                 <button type="button" onClick={() => pick(head)} className={rowCls(headIdx === cursor, true)}>
                   <FolderKanban className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate text-[12.5px]">{g.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-small">{g.title}</span>
                   {!isLitigationType(g.case_type) && <NonLitBadge />}
                 </button>
               )
@@ -86,7 +86,7 @@ export function ProjectHits({
               /* 组头来自案件携带的合同信息（合同本身没命中）：只作分组上下文 */
               <div className="flex items-center gap-2.5 px-2 py-[5px] text-muted-foreground">
                 <FolderKanban className="h-3.5 w-3.5 flex-none opacity-70" />
-                <span className="min-w-0 flex-1 truncate text-[11.5px]">{g.title}</span>
+                <span className="min-w-0 flex-1 truncate text-meta">{g.title}</span>
                 {!isLitigationType(g.case_type) && <NonLitBadge />}
               </div>
             )}
@@ -96,9 +96,9 @@ export function ProjectHits({
               const row = (
                 <>
                   <FileText className="h-3 w-3 flex-none text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate text-[12px]">{h.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-small">{h.title}</span>
                   {h.subtitle && (
-                    <span className="max-w-[140px] flex-none truncate text-[10.5px] text-muted-foreground tabular-nums">
+                    <span className="max-w-[140px] flex-none truncate text-micro text-muted-foreground tabular-nums">
                       {h.subtitle}
                     </span>
                   )}
@@ -121,7 +121,7 @@ export function ProjectHits({
                   className={cn(rowCls(idx === cursor, true), 'pl-7')}
                 >
                   {row}
-                  <span className="flex-none text-[10px] text-muted-foreground">未建页</span>
+                  <span className="flex-none text-micro text-muted-foreground">未建页</span>
                 </button>
               )
             })}
@@ -134,11 +134,11 @@ export function ProjectHits({
         return (
           <button key={`orphan-${h.id}`} type="button" onClick={() => pick(h)} className={rowCls(idx === cursor, true)}>
             <FileText className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate text-[12.5px]">{h.title}</span>
+            <span className="min-w-0 flex-1 truncate text-small">{h.title}</span>
             {h.subtitle && (
-              <span className="max-w-[140px] flex-none truncate text-[10.5px] text-muted-foreground">{h.subtitle}</span>
+              <span className="max-w-[140px] flex-none truncate text-micro text-muted-foreground">{h.subtitle}</span>
             )}
-            <span className="flex-none text-[10px] text-muted-foreground">未建页</span>
+            <span className="flex-none text-micro text-muted-foreground">未建页</span>
           </button>
         )
       })}

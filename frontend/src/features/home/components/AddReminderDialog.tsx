@@ -98,17 +98,17 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
           max-h + overflow-y-auto：内容多/视口矮时内部滚动，不让底部按钮被顶出。*/}
       <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-[380px]">
         <DialogHeader>
-          <DialogTitle className="text-[15px]">新增安排</DialogTitle>
-          <DialogDescription className="mt-0.5 text-[12px] text-muted-foreground">
+          <DialogTitle className="text-lead">新增安排</DialogTitle>
+          <DialogDescription className="mt-0.5 text-small text-muted-foreground">
             {day ? `${formatCN(parseKey(day))} ${time}` : ''}
           </DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium">类型</span>
+            <span className="text-small font-medium">类型</span>
             <select
-              className="h-9 w-full rounded-[8px] border border-input bg-background px-2.5 text-[12.5px] outline-none focus:border-ring/40"
+              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40"
               value={type}
               onChange={(e) => setType(e.target.value)}
             >
@@ -126,13 +126,13 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
             <div className="flex items-center justify-between">
               {/* htmlFor 关联下方检索输入框（同「类型」字段的写法）；选中态展示行
                   没有可聚焦控件，此时 label 指向未挂载的输入框，无副作用 */}
-              <label htmlFor={targetInputId} className="text-[12px] font-medium">
+              <label htmlFor={targetInputId} className="text-small font-medium">
                 关联案件 / 合同
               </label>
               {picked && (
                 <button
                   type="button"
-                  className="flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                  className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground"
                   onClick={() => setPicked(null)}
                 >
                   <X className="h-3 w-3" />
@@ -141,11 +141,11 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
               )}
             </div>
             {picked && (
-              <div className="flex h-9 items-center gap-2 rounded-[8px] border border-input bg-secondary/40 px-2.5">
-                <span className="flex-none rounded bg-secondary px-1.5 py-[1px] text-[10px] font-semibold text-secondary-foreground">
+              <div className="flex h-9 items-center gap-2 rounded-card border border-input bg-secondary/40 px-2.5">
+                <span className="flex-none rounded bg-secondary px-1.5 py-[1px] text-micro font-semibold text-secondary-foreground">
                   {picked.target_type_label}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-[12.5px]">{picked.title}</span>
+                <span className="min-w-0 flex-1 truncate text-small">{picked.title}</span>
               </div>
             )}
             {/* 检索框常驻挂载（picked 时 open=false 自行不渲染）：保留 tab 选择等内部态，
@@ -160,9 +160,9 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
           </div>
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium">内容</span>
+            <span className="text-small font-medium">内容</span>
             <input
-              className="h-9 w-full rounded-[8px] border border-input bg-background px-2.5 text-[12.5px] outline-none focus:border-ring/40"
+              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40"
               value={content}
               onChange={(e) => setContent(e.target.value)}
               onKeyDown={(e) => {
@@ -175,9 +175,9 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
           </label>
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium">时刻</span>
+            <span className="text-small font-medium">时刻</span>
             <input
-              className="h-9 w-full rounded-[8px] border border-input bg-background px-2.5 text-[12.5px] tabular-nums outline-none focus:border-ring/40"
+              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small tabular-nums outline-none focus:border-ring/40"
               type="time"
               value={time}
               onChange={(e) => setTime(e.target.value)}

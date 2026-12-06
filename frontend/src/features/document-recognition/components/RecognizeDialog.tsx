@@ -126,11 +126,11 @@ export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows
         )}
       >
         <DialogHeader className="shrink-0 pb-2">
-          <DialogTitle className="flex min-w-0 items-start gap-2 text-[15px]">
+          <DialogTitle className="flex min-w-0 items-start gap-2 text-lead">
             <FileText className="mt-0.5 h-4 w-4 flex-none text-muted-foreground" />
             <span className="min-w-0 break-all">{file ? file.name : '文字记一笔 · 确认日期'}</span>
           </DialogTitle>
-          <DialogDescription className="text-[12px]">
+          <DialogDescription className="text-small">
             只有确认过的日期才会写入重要日期提醒
           </DialogDescription>
         </DialogHeader>
@@ -154,7 +154,7 @@ export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows
         {showError && (
           <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-6">
             <TriangleAlert className="h-6 w-6 text-status-red" />
-            <span className="max-w-[380px] text-center text-[12.5px] text-muted-foreground">{error}</span>
+            <span className="max-w-[380px] text-center text-small text-muted-foreground">{error}</span>
             <div className="flex items-center gap-2">
               {canRetry && (
                 <Button size="sm" disabled={retrying} onClick={() => void retry()}>
@@ -167,7 +167,7 @@ export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows
               </Button>
             </div>
             {canRetry && (
-              <span className="text-[11px] text-muted-foreground">重试不会重新上传，直接用已保存的文书再跑一次</span>
+              <span className="text-meta text-muted-foreground">重试不会重新上传，直接用已保存的文书再跑一次</span>
             )}
           </div>
         )}

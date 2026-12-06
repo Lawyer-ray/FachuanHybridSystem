@@ -30,16 +30,16 @@ export const ThinkingBlock = memo(function ThinkingBlock({ message }: { message:
     <details
       open={open}
       onToggle={(e) => setUserToggled(e.currentTarget.open)}
-      className="mb-1.5 rounded-[10px] border border-dashed border-border bg-secondary/30 px-2.5 py-1.5"
+      className="mb-1.5 rounded-card border border-dashed border-border bg-secondary/30 px-2.5 py-1.5"
     >
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[12px] text-muted-foreground">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-small text-muted-foreground">
         <Brain className="h-3 w-3 flex-none" />
         {/* 思考中用渐变流光（copilot-shimmer），结束后回落普通 muted 色 */}
         <span className={thinkingNow ? 'copilot-shimmer' : undefined}>
           {thinkingNow ? '深度思考中…' : `已深度思考（${thinking.length} 字）`}
         </span>
       </summary>
-      <pre className="mt-1.5 max-h-56 overflow-y-auto border-t border-border pt-1.5 text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+      <pre className="mt-1.5 max-h-56 overflow-y-auto border-t border-border pt-1.5 text-meta leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
         {thinking}
       </pre>
     </details>

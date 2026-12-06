@@ -104,7 +104,7 @@ export function PropertyCluesPanel({
   return (
     <div>
       <div className="flex items-center justify-between gap-2 px-4 pt-2.5 pb-1.5">
-        <span className="text-[11.5px] text-muted-foreground tabular-nums">
+        <span className="text-meta text-muted-foreground tabular-nums">
           {clues.data ? `${rows.length} 条线索` : null}
         </span>
         <Button

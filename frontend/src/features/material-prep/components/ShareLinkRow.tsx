@@ -44,7 +44,7 @@ export function OneTimeUrlNotice({ url, hint }: { url: string; hint: string }) {
     <div className="mt-2 space-y-1.5 rounded-lg border border-amber-300/60 bg-amber-500/5 px-3 py-2.5">
       <p className="text-xs font-medium text-amber-700">{hint}</p>
       <ShareUrlBox url={url} />
-      <p className="text-[11px] text-muted-foreground">关掉这个面板后就看不到了，如需再发请用「换发」。</p>
+      <p className="text-meta text-muted-foreground">关掉这个面板后就看不到了，如需再发请用「换发」。</p>
     </div>
   )
 }

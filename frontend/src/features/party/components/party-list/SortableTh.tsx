@@ -24,7 +24,7 @@ export function SortableTh({
         title={title}
         onClick={() => onSort(next)}
         className={
-          'inline-flex items-center gap-1 rounded-[5px] outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ' +
+          'inline-flex items-center gap-1 rounded-tag outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring ' +
           (ariaSort === 'none' ? '' : 'font-[650] text-foreground')
         }
       >

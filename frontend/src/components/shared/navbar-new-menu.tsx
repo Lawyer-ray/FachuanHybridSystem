@@ -39,7 +39,7 @@ export function NavbarNewMenu({
           type="button"
           aria-label="新建"
           title="新建项目 / 新建当事人"
-          className="hidden h-8 items-center gap-1.5 rounded-[8px] bg-foreground px-3 text-[12.5px] font-semibold whitespace-nowrap text-background transition-opacity hover:opacity-85 min-[760px]:flex"
+          className="hidden h-8 items-center gap-1.5 rounded-card bg-foreground px-3 text-small font-semibold whitespace-nowrap text-background transition-opacity hover:opacity-85 min-[760px]:flex"
         >
           <Plus className="h-3 w-3" strokeWidth={2.5} />
           <span>新建</span>
@@ -47,13 +47,13 @@ export function NavbarNewMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" sideOffset={6} className="w-44">
-        <DropdownMenuItem aria-label="新建项目" className="gap-2 text-[12.5px]" onSelect={onNewProject}>
+        <DropdownMenuItem aria-label="新建项目" className="gap-2 text-small" onSelect={onNewProject}>
           <Plus className="size-3.5" />
           新建项目
         </DropdownMenuItem>
         <DropdownMenuItem
           aria-label="新建当事人"
-          className="gap-2 text-[12.5px]"
+          className="gap-2 text-small"
           onSelect={onNewParty}
           onPointerEnter={onPrefetchParty}
           onFocus={onPrefetchParty}

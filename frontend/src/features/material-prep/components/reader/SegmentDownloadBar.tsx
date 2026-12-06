@@ -26,7 +26,7 @@ import type { SegmentDownloads, SegmentFileKind, SegmentRowDownload } from './us
 
 /** 工具条按钮样式：左栏只有 232~268px 宽，放不下 PBTN 的 30px 高 + 13px 内边距 */
 const BAR_BTN =
-  'flex h-[24px] flex-none items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 text-[11.5px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50'
+  'flex h-[24px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-1.5 text-meta font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50'
 
 export function SegmentDownloadBar({ dl, total }: { dl: SegmentDownloads; total?: number }) {
   const { segments, sel } = dl
@@ -44,7 +44,7 @@ export function SegmentDownloadBar({ dl, total }: { dl: SegmentDownloads; total?
         data-segment-download-bar
         className="flex items-center gap-1.5 rounded-lg border border-border bg-secondary/40 px-2 py-1"
       >
-        <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground" title="这些段没有后端拆分产物">
+        <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground" title="这些段没有后端拆分产物">
           {total ?? 0} 段按草稿导出
         </span>
         <button
@@ -75,7 +75,7 @@ export function SegmentDownloadBar({ dl, total }: { dl: SegmentDownloads; total?
       className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg border border-border bg-secondary/40 px-2 py-1"
     >
       <label
-        className="flex min-w-0 flex-none cursor-pointer items-center gap-1 text-[11.5px] text-muted-foreground"
+        className="flex min-w-0 flex-none cursor-pointer items-center gap-1 text-meta text-muted-foreground"
         title={sel.allSelected ? '取消全选' : `全选这 ${segments.length} 段，勾中后可批量下载`}
       >
         {/* 半选态（勾了一部分）只能走 DOM 的 indeterminate：HTML 没有对应属性，
@@ -93,7 +93,7 @@ export function SegmentDownloadBar({ dl, total }: { dl: SegmentDownloads; total?
         全选
       </label>
       {(sel.count > 0 || partial) && (
-        <span className="flex-none text-[10.5px] tabular-nums text-muted-foreground">
+        <span className="flex-none text-micro tabular-nums text-muted-foreground">
           {sel.count > 0
             ? `已选 ${sel.count}/${segments.length}`
             : `可下载 ${segments.length}/${total} 段`}

@@ -24,15 +24,15 @@ export function PendingList({
 }) {
   if (pending.length === 0) return null
   return (
-    <ul className="mt-1.5 flex flex-col gap-1 text-[12px] leading-[1.6]">
+    <ul className="mt-1.5 flex flex-col gap-1 text-small leading-[1.6]">
       {pending.map((key) => (
         <li key={key} className="flex items-center gap-1.5">
-          <code className="min-w-0 flex-1 truncate rounded bg-secondary px-1.5 py-0.5 text-[11.5px]">{key}</code>
+          <code className="min-w-0 flex-1 truncate rounded bg-secondary px-1.5 py-0.5 text-meta">{key}</code>
           <button
             type="button"
             aria-label={`复制槽名 ${key}`}
             title="复制槽名（骨架模板里的占位符名）"
-            className="inline-flex flex-none items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="inline-flex flex-none items-center gap-1 rounded px-1 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             onClick={() => {
               void copyText(key).then((ok) => {
                 if (ok) toast.success('已复制槽名：' + key)
@@ -47,7 +47,7 @@ export function PendingList({
             <button
               type="button"
               aria-label={`定位 ${key}`}
-              className="inline-flex flex-none items-center gap-1 rounded px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="inline-flex flex-none items-center gap-1 rounded px-1 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               onClick={() => onLocate(key)}
             >
               <Crosshair className="size-3" />

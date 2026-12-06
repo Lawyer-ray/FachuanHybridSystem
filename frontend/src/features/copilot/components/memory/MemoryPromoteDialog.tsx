@@ -93,7 +93,7 @@ export function MemoryPromoteDialog({
           />
         </div>
 
-        {submitError && <p className="text-[11px] text-destructive">提交失败：{submitError}</p>}
+        {submitError && <p className="text-meta text-destructive">提交失败：{submitError}</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
           <Button disabled={Boolean(blocker) || submitting} onClick={submit}>

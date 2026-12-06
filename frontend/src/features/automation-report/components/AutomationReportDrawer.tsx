@@ -76,7 +76,7 @@ export function AutomationReportDrawer({
     >
       {/* DetailDrawer 的内容区自带滚动与内边距，这里只管排版 */}
       <div className="flex flex-col gap-3">
-        <div className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+        <div className="flex items-center gap-2 text-meta text-muted-foreground">
           <span aria-hidden className={cn('h-[6px] w-[6px] flex-none rounded-full', levelDot(report.level))} />
           <span className="min-w-0 flex-1 truncate">{summary || '这个机器人这一趟没有产出文件'}</span>
           {report.run_count > 1 ? <span className="flex-none">今天跑了 {report.run_count} 次</span> : null}
@@ -120,12 +120,12 @@ function ReportItemRow({
   // 渲染成不可点的行，不画箭头——画了就是在承诺一个不存在的跳转。
   if (!item.href) {
     return (
-      <div className="flex w-full items-center gap-[9px] rounded-[9px] px-2.5 py-2">
-        <span className="min-w-0 flex-1 truncate text-[12.5px]" title={item.label}>
+      <div className="flex w-full items-center gap-[9px] rounded-card px-2.5 py-2">
+        <span className="min-w-0 flex-1 truncate text-small" title={item.label}>
           {item.label}
         </span>
         {item.hint ? (
-          <span className="max-w-[45%] flex-none truncate text-[11px] text-muted-foreground" title={item.hint}>
+          <span className="max-w-[45%] flex-none truncate text-meta text-muted-foreground" title={item.hint}>
             {item.hint}
           </span>
         ) : null}
@@ -138,18 +138,18 @@ function ReportItemRow({
       <button
         type="button"
         onClick={() => onOpenPage(item.href as string)}
-        className="flex w-full items-center gap-[9px] rounded-[9px] px-2.5 py-2 text-left transition-colors hover:bg-secondary/60"
+        className="flex w-full items-center gap-[9px] rounded-card px-2.5 py-2 text-left transition-colors hover:bg-secondary/60"
       >
-        <span className="min-w-0 flex-1 truncate text-[12.5px]">{item.label}</span>
+        <span className="min-w-0 flex-1 truncate text-small">{item.label}</span>
         <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-none text-muted-foreground" />
       </button>
     )
   }
 
   return (
-    <div className="flex items-center gap-[9px] rounded-[9px] border border-border px-2.5 py-1.5">
+    <div className="flex items-center gap-[9px] rounded-card border border-border px-2.5 py-1.5">
       {/* 文件名可能很长：截断交给 CSS，完整名字挂在 title 上 */}
-      <span className="min-w-0 flex-1 truncate text-[12.5px]" title={item.label}>
+      <span className="min-w-0 flex-1 truncate text-small" title={item.label}>
         {item.label}
       </span>
       <button

@@ -30,14 +30,14 @@ export function RailParties({ deal }: { deal: WorkbenchDeal }) {
                   身份 badge、复制按钮与其余版式不动。`clientId` 缺失时 PartyLink 自己
                   退化成纯文本——演示数据就是这种情形。 */}
               <PartyLink id={p.clientId} name={p.name} />
-              <span className={'ml-1.5 text-[10.5px] ' + (p.ours ? 'text-foreground' : 'text-muted-foreground')}>
+              <span className={'ml-1.5 text-micro ' + (p.ours ? 'text-foreground' : 'text-muted-foreground')}>
                 {p.role || '当事人'}
               </span>
             </span>
             <CopyButton title="复制该当事人信息" getText={() => partyCopyText(p)} />
           </div>
           {(p.legalRep || p.phone || p.idno || p.address) && (
-            <div className="mt-px text-[11px] leading-[1.55] break-all text-muted-foreground tabular-nums">
+            <div className="mt-px text-meta leading-[1.55] break-all text-muted-foreground tabular-nums">
               {/* 窄屏一项一行：五个 nowrap 片段挤在 360px 里会互相顶（信用代码
                   18 位就占掉半行），折成多行反而更好读 */}
               {p.legalRep && (
@@ -73,8 +73,8 @@ export function RailSupps({ deal }: { deal: WorkbenchDeal }) {
     <RailSection title={'补充协议 · ' + deal.supps.length}>
       {deal.supps.map((s) => (
         <div key={s.id} className="border-b border-border-light py-[6px] last:border-b-0">
-          <div className="text-[12.5px] font-[560] text-secondary-foreground">{s.name}</div>
-          <div className="mt-px text-[11px] text-muted-foreground tabular-nums">
+          <div className="text-small font-[560] text-secondary-foreground">{s.name}</div>
+          <div className="mt-px text-meta text-muted-foreground tabular-nums">
             {fmtCNDate(s.created_at)}
             {s.parties.length ? ' · ' + s.parties.length + ' 方当事人' : ''}
           </div>

@@ -93,7 +93,7 @@ function LaneLabel({
     <>
       <span
         className={
-          'line-clamp-2 min-w-0 text-[12px] leading-[1.35] font-[650] ' +
+          'line-clamp-2 min-w-0 text-small leading-[1.35] font-[650] ' +
           (dim ? 'text-muted-foreground' : 'text-secondary-foreground')
         }
       >
@@ -102,14 +102,14 @@ function LaneLabel({
       {lane.chain && (
         // 允许两行：六七个阶段的线，`劳动仲裁 → 一审 → 二审 → 申请再审 → 再审一审 → 执行`
         // 一行装不下，只给一行会把后半段截掉——而「走到哪」正是这条线要回答的事
-        <span className="line-clamp-2 min-w-0 text-[10.5px] leading-[1.4] text-muted-foreground/85 tabular-nums">
+        <span className="line-clamp-2 min-w-0 text-micro leading-[1.4] text-muted-foreground/85 tabular-nums">
           {lane.chain}
         </span>
       )}
       {lane.side && (
         // 支线只标一次来处：`承接 一审`——读者要的是「它从哪分出来的」，不是源案全名
         <span
-          className="flex min-w-0 items-center gap-1 text-[10px] text-muted-foreground/80"
+          className="flex min-w-0 items-center gap-1 text-micro text-muted-foreground/80"
           title={'承接：' + lane.side.fromName}
         >
           <CornerDownRight className="size-[9px] flex-none" strokeWidth={2.5} />
@@ -117,7 +117,7 @@ function LaneLabel({
         </span>
       )}
       {lane.amount && (
-        <span className="min-w-0 truncate text-[10.5px] font-[600] text-muted-foreground/70 tabular-nums">
+        <span className="min-w-0 truncate text-micro font-[600] text-muted-foreground/70 tabular-nums">
           {lane.amount}
         </span>
       )}

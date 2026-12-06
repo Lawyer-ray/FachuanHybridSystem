@@ -166,29 +166,29 @@ export function AgentLoginDialog({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className="w-[420px] max-w-full rounded-[12px] border border-border bg-popover p-4 shadow-lg">
+      <div className="w-[420px] max-w-full rounded-panel border border-border bg-popover p-4 shadow-lg">
         <div className="flex items-start justify-between gap-2">
-          <h2 id="agent-login-title" className="text-[14px] font-medium text-foreground">
+          <h2 id="agent-login-title" className="text-body font-medium text-foreground">
             登录 {label}
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭"
-            className="rounded-[6px] p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="rounded-ctl p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <p className="mt-2 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-2 text-meta leading-relaxed text-muted-foreground">
           登录的这一个 {label} 账号<strong className="text-foreground">全所共用</strong>（额度也记在它头上）。
           你的案件与合同权限不受影响——工具调用仍以你本人的身份执行。
         </p>
 
         <div className="mt-3" aria-live="polite">
           {phase === 'starting' && (
-            <p className="flex items-center gap-2 text-[12px] text-muted-foreground">
+            <p className="flex items-center gap-2 text-small text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
               正在向 {label} 申请授权链接…
             </p>
@@ -200,7 +200,7 @@ export function AgentLoginDialog({
                 href={url}
                 target="_blank"
                 rel="noreferrer"
-                className="flex w-full items-center justify-center gap-1.5 rounded-[8px] bg-primary px-3 py-2 text-[12.5px] font-medium text-primary-foreground hover:opacity-90"
+                className="flex w-full items-center justify-center gap-1.5 rounded-card bg-primary px-3 py-2 text-small font-medium text-primary-foreground hover:opacity-90"
               >
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden />
                 打开授权页
@@ -210,18 +210,18 @@ export function AgentLoginDialog({
                   readOnly
                   value={url}
                   aria-label="授权链接"
-                  className="min-w-0 flex-1 truncate rounded-[6px] border border-border bg-secondary/40 px-2 py-1 text-[11px] text-muted-foreground"
+                  className="min-w-0 flex-1 truncate rounded-ctl border border-border bg-secondary/40 px-2 py-1 text-meta text-muted-foreground"
                 />
                 <button
                   type="button"
                   onClick={() => void copy()}
-                  className="flex flex-none items-center gap-1 rounded-[6px] border border-border px-2 py-1 text-[11px] hover:bg-secondary"
+                  className="flex flex-none items-center gap-1 rounded-ctl border border-border px-2 py-1 text-meta hover:bg-secondary"
                 >
                   {copied ? <Check className="h-3 w-3" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
                   {copied ? '已复制' : '复制'}
                 </button>
               </div>
-              <p className="flex items-center gap-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
+              <p className="flex items-center gap-1.5 text-meta leading-relaxed text-muted-foreground">
                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
                 {message || '在浏览器里选择账号并确认，完成后这里会自动更新。'}
               </p>
@@ -229,13 +229,13 @@ export function AgentLoginDialog({
           )}
 
           {phase === 'success' && (
-            <p className="flex items-center gap-1.5 text-[12px] text-foreground">
+            <p className="flex items-center gap-1.5 text-small text-foreground">
               <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden />
               已登录 {label}，可以开始提问了。
             </p>
           )}
 
-          {phase === 'failed' && <p className="text-[12px] leading-relaxed text-destructive">{message}</p>}
+          {phase === 'failed' && <p className="text-small leading-relaxed text-destructive">{message}</p>}
         </div>
 
         <div className="mt-3 flex justify-end gap-2">
@@ -243,7 +243,7 @@ export function AgentLoginDialog({
             <button
               type="button"
               onClick={() => void start()}
-              className="rounded-[8px] border border-border px-3 py-1.5 text-[12px] hover:bg-secondary"
+              className="rounded-card border border-border px-3 py-1.5 text-small hover:bg-secondary"
               title="额度是账号级的：再加一个账号，长任务跑到限额时可自动换号重跑"
             >
               再添加一个账号
@@ -253,7 +253,7 @@ export function AgentLoginDialog({
             <button
               type="button"
               onClick={() => void start()}
-              className="rounded-[8px] border border-border px-3 py-1.5 text-[12px] hover:bg-secondary"
+              className="rounded-card border border-border px-3 py-1.5 text-small hover:bg-secondary"
             >
               重新登录
             </button>
@@ -264,7 +264,7 @@ export function AgentLoginDialog({
               if (phase === 'success') onDone()
               onClose()
             }}
-            className="rounded-[8px] border border-border px-3 py-1.5 text-[12px] hover:bg-secondary"
+            className="rounded-card border border-border px-3 py-1.5 text-small hover:bg-secondary"
           >
             {phase === 'success' ? '完成' : '关闭'}
           </button>

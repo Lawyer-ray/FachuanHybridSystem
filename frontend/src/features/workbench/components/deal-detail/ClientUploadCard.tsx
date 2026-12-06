@@ -69,15 +69,15 @@ export function ClientUploadCard({ deal }: { deal: WorkbenchDeal }) {
       <div className="flex items-center gap-3 px-[18px] py-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h4 className="text-[12.5px] font-[620]">客户上传</h4>
+            <h4 className="text-small font-[620]">客户上传</h4>
             <Pill>外部链接</Pill>
           </div>
-          <p className="mt-1 text-[11.5px] leading-[1.55] text-muted-foreground">
+          <p className="mt-1 text-meta leading-[1.55] text-muted-foreground">
             对方免登录上传，一律落进「客户资料」，并按上传日期自动建子目录（如 2026.12.01-客户上传材料）；
             定稿放「律师回复/」，客户在原链接即可下载。
           </p>
           {blocked && (
-            <p className="mt-1 text-[11.5px] leading-[1.55] text-status-red">
+            <p className="mt-1 text-meta leading-[1.55] text-status-red">
               本项目还没绑定文件夹，客户上传无处落地——先在右栏「合同文件夹」绑定目录，再来生成链接。
             </p>
           )}
@@ -177,7 +177,7 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
               </Field>
               {/* 落点不给选：客户上传统一进「客户资料」，日期子目录后台上传时自动建。
                   这里只说清楚会发生什么，不留可改的控件。 */}
-              <div className="rounded-[6px] bg-secondary/60 px-3 py-2 text-[11.5px] leading-[1.6] text-muted-foreground">
+              <div className="rounded-ctl bg-secondary/60 px-3 py-2 text-meta leading-[1.6] text-muted-foreground">
                 客户上传的文件统一落到<b className="font-[620] text-secondary-foreground">客户资料/</b>
                 ，并按上传当天自动建子目录（如 <span className="tabular-nums">2026.12.01-客户上传材料</span>
                 ，客户在链接页填的备注会接在日期后面）。
@@ -186,7 +186,7 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
                 <select
                   value={days}
                   onChange={(e) => setDays(Number(e.target.value))}
-                  className="h-9 w-full rounded-[6px] border border-input bg-background px-2 text-sm"
+                  className="h-9 w-full rounded-ctl border border-input bg-background px-2 text-sm"
                 >
                   {EXPIRES.map((o) => (
                     <option key={o.days} value={o.days}>
@@ -202,11 +202,11 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
             </div>
           ) : (
             <div className="space-y-3">
-              <p className="rounded-[6px] bg-status-yellow-bg px-3 py-2 text-[12px] text-status-yellow">
+              <p className="rounded-ctl bg-status-yellow-bg px-3 py-2 text-small text-status-yellow">
                 链接只显示这一次，关闭后无法再取；需换发请在下方作废旧链接后重新生成。
               </p>
               <div className="flex gap-2">
-                <Input readOnly value={created} className="font-mono text-[11.5px]" />
+                <Input readOnly value={created} className="font-mono text-meta" />
                 <Button variant="outline" onClick={() => void copy()}>
                   <Copy className="size-4" /> 复制
                 </Button>
@@ -219,10 +219,10 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
 
           {links.length > 0 && (
             <div className="mt-5 border-t border-border-light pt-3">
-              <div className="mb-2 text-[11.5px] font-semibold">本项目已生成的链接</div>
+              <div className="mb-2 text-meta font-semibold">本项目已生成的链接</div>
               <ul className="space-y-1.5">
                 {links.map((row) => (
-                  <li key={row.id} className="flex items-center gap-2 rounded-[6px] bg-secondary/50 px-2.5 py-1.5 text-[11.5px]">
+                  <li key={row.id} className="flex items-center gap-2 rounded-ctl bg-secondary/50 px-2.5 py-1.5 text-meta">
                     <span className="min-w-0 flex-1 truncate">{row.title}</span>
                     <span className="text-muted-foreground">{row.target_subpath ? `${row.target_subpath}/日期子目录` : '客户资料'}</span>
                     <span className={row.state === 'open' ? 'text-status-green' : 'text-muted-foreground'}>
@@ -257,7 +257,7 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-[11.5px] font-[550] text-muted-foreground">{label}</span>
+      <span className="mb-1 block text-meta font-[550] text-muted-foreground">{label}</span>
       {children}
     </label>
   )

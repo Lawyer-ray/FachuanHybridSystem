@@ -108,16 +108,16 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
               <button
                 type="button"
                 onClick={() => setPickedId(null)}
-                className="flex h-[26px] flex-none items-center gap-1 rounded-[7px] border border-border bg-card px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                className="flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-meta font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <ArrowLeft className="h-3 w-3" />
                 返回
               </button>
               <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-semibold">转换任务</div>
+                <div className="text-body font-semibold">转换任务</div>
                 {job && (
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
-                    <span className={cn('rounded-[6px] border px-1.5 py-[1px] text-[10px] font-semibold', badgeOf(job.status))}>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-micro text-muted-foreground">
+                    <span className={cn('rounded-ctl border px-1.5 py-[1px] text-micro font-semibold', badgeOf(job.status))}>
                       {STATUS_LABEL[job.status] ?? job.status}
                     </span>
                     <span>
@@ -139,10 +139,10 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
                   {okItems.map((it) => (
                     <div
                       key={it.id}
-                      className="flex items-center gap-2.5 rounded-[10px] border border-border bg-secondary/40 px-3 py-2 transition-colors hover:bg-secondary/70"
+                      className="flex items-center gap-2.5 rounded-card border border-border bg-secondary/40 px-3 py-2 transition-colors hover:bg-secondary/70"
                     >
                       <CheckCircle2 className="h-4 w-4 flex-none text-status-green" />
-                      <span className="min-w-0 flex-1 truncate text-[12px] font-medium" title={it.name}>
+                      <span className="min-w-0 flex-1 truncate text-small font-medium" title={it.name}>
                         {it.name}
                       </span>
                       <button type="button" className={ROW_BTN} onClick={() => void triggerDownload(() => converterItemDownloadUrl(jobId!, it.id))}>
@@ -153,11 +153,11 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
                   ))}
                   {job.failed > 0 && (
                     <div className="flex flex-col gap-1">
-                      <div className="text-[11px] font-semibold text-status-red">失败 {job.failed} 件</div>
+                      <div className="text-meta font-semibold text-status-red">失败 {job.failed} 件</div>
                       {job.items
                         .filter((it) => !it.ok)
                         .map((it) => (
-                          <div key={it.id} className="flex items-center gap-2 text-[11.5px] text-muted-foreground">
+                          <div key={it.id} className="flex items-center gap-2 text-meta text-muted-foreground">
                             <XCircle className="h-3.5 w-3.5 flex-none text-status-red" />
                             <span className="min-w-0 flex-1 truncate">{it.name}</span>
                           </div>
@@ -197,18 +197,18 @@ function JobRow({ item, onPick }: { item: ConverterJobItem; onPick: () => void }
     >
       <span
         className={cn(
-          'mt-[2px] flex-none rounded-[6px] border px-1.5 py-[1px] text-[10px] font-semibold whitespace-nowrap',
+          'mt-[2px] flex-none rounded-ctl border px-1.5 py-[1px] text-micro font-semibold whitespace-nowrap',
           badgeOf(item.status),
         )}
       >
         {STATUS_LABEL[item.status] ?? item.status}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="text-[12px] leading-snug font-medium text-foreground">
+        <span className="text-small leading-snug font-medium text-foreground">
           {item.total} 个文件 · 成功 {item.done}
           {item.failed > 0 ? ` · 失败 ${item.failed}` : ''}
         </span>
-        <span className="mt-1 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        <span className="mt-1 flex items-center gap-1.5 text-micro text-muted-foreground">
           {/* createdAt 缺省为 ''（后端 created_at 兜底），new Date('') 得 Invalid Date 会让 format 抛错（对照 ParseHistoryDialog 同型守卫） */}
           {item.createdAt && <span>{format(new Date(item.createdAt), 'MM-dd HH:mm')}</span>}
           {item.hasZip && (

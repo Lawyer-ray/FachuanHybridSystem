@@ -55,7 +55,7 @@ export function FolderBrowseTree({
   navigating?: boolean
 }) {
   return (
-    <div role="tree" aria-label="服务器目录" className="text-[13px]">
+    <div role="tree" aria-label="服务器目录" className="text-body">
       {/* 换根即重挂：展开态属于某一层，换根后旧的展开位置没有意义。
           重挂安全的前提是「目标层的数据已在缓存」——否则新一层会先渲染 pending（见文件头） */}
       <BrowseLevel
@@ -122,14 +122,14 @@ function BrowseLevel({
 
   if (q.isPending) {
     return (
-      <div className="flex items-center gap-1.5 px-2 py-1.5 text-[11.5px] text-muted-foreground">
+      <div className="flex items-center gap-1.5 px-2 py-1.5 text-meta text-muted-foreground">
         <Loader2 className="size-3 animate-spin" /> 读取中…
       </div>
     )
   }
   if (q.isError) {
     return (
-      <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-[11.5px] text-muted-foreground/70">
+      <div className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-meta text-muted-foreground/70">
         <span>{errMessage(q.error, '目录读取失败')}</span>
         {/* 不重试的话唯一出路是关掉弹窗重开——一次临时失败看着像「这台机器上没有目录」 */}
         <button
@@ -145,7 +145,7 @@ function BrowseLevel({
 
   const d = q.data
   if (!d.browsable) {
-    return <div className="px-2 py-1.5 text-[11.5px] text-status-yellow">{d.message || '这个目录现在打不开'}</div>
+    return <div className="px-2 py-1.5 text-meta text-status-yellow">{d.message || '这个目录现在打不开'}</div>
   }
 
   return (
@@ -158,7 +158,7 @@ function BrowseLevel({
           aria-busy={navigating || undefined}
           onClick={() => onNavigateUp(parentPath)}
           className={
-            'flex w-full items-center gap-1.5 rounded-[7px] py-[5px] pr-1 pl-1 text-left text-muted-foreground transition-colors ' +
+            'flex w-full items-center gap-1.5 rounded-ctl py-[5px] pr-1 pl-1 text-left text-muted-foreground transition-colors ' +
             (navigating ? 'cursor-default opacity-70' : 'cursor-pointer hover:bg-secondary hover:text-foreground')
           }
         >
@@ -167,12 +167,12 @@ function BrowseLevel({
           ) : (
             <CornerLeftUp className="size-3.5 flex-none" />
           )}
-          <span className="min-w-0 flex-1 truncate text-[12.5px]">上一级</span>
-          <span className="max-w-[55%] min-w-0 truncate text-[11px] text-muted-foreground/70">{parentPath}</span>
+          <span className="min-w-0 flex-1 truncate text-small">上一级</span>
+          <span className="max-w-[55%] min-w-0 truncate text-meta text-muted-foreground/70">{parentPath}</span>
         </button>
       )}
       {d.entries.length === 0 ? (
-        <div className="px-2 py-1.5 text-[11.5px] text-muted-foreground/70">（没有子文件夹）</div>
+        <div className="px-2 py-1.5 text-meta text-muted-foreground/70">（没有子文件夹）</div>
       ) : (
         d.entries.map((e) => (
           <BrowseNode
@@ -227,7 +227,7 @@ function BrowseNode({
         tabIndex={0}
         title={entry.path}
         className={
-          'flex cursor-pointer items-center gap-1.5 rounded-[7px] py-[5px] pr-1 transition-colors hover:bg-secondary ' +
+          'flex cursor-pointer items-center gap-1.5 rounded-ctl py-[5px] pr-1 transition-colors hover:bg-secondary ' +
           (selected ? 'bg-secondary' : '')
         }
         style={{ paddingLeft: 4 + depth * 14 }}
@@ -254,7 +254,7 @@ function BrowseNode({
           <ChevronRight className={'size-3.5 transition-transform ' + (open ? 'rotate-90' : '')} />
         </button>
         <FolderClosed className="size-[15px] flex-none text-muted-foreground/70" />
-        <span className="min-w-0 flex-1 truncate text-[13px]">{entry.name}</span>
+        <span className="min-w-0 flex-1 truncate text-body">{entry.name}</span>
       </div>
       {open && (
         <div className="ml-[10px] border-l border-border-light pl-1.5">

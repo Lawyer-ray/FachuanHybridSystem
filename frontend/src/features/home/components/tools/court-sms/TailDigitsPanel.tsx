@@ -42,7 +42,7 @@ export function TailDigitsPanel({
           onChange={(e) => onDigitsChange(normalizeTailDigits(e.target.value))}
         />
       </div>
-      <p className="text-[10.5px] leading-[1.4] text-muted-foreground">
+      <p className="text-micro leading-[1.4] text-muted-foreground">
         {progressText || capabilityHint(capability)}
       </p>
     </div>

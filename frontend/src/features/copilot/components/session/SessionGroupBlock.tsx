@@ -52,7 +52,7 @@ export function SessionGroupBlock({
           当前项目在左缘加一条实心强调条，和「你正站在这个委托里」对应 */}
       <button
         type="button"
-        className={`relative flex w-full items-center gap-1.5 rounded-[7px] py-1.5 pr-2 pl-2.5 text-left transition-colors hover:bg-secondary/70 ${
+        className={`relative flex w-full items-center gap-1.5 rounded-ctl py-1.5 pr-2 pl-2.5 text-left transition-colors hover:bg-secondary/70 ${
           current ? 'text-foreground' : 'text-muted-foreground hover:text-foreground'
         }`}
         onClick={onToggleCollapsed}
@@ -67,13 +67,13 @@ export function SessionGroupBlock({
         />
         <Icon className={`h-3.5 w-3.5 flex-none ${current ? 'opacity-100' : 'opacity-70'}`} />
         <span
-          className={`min-w-0 flex-1 truncate text-[12px] tracking-[0.01em] ${current ? 'font-[650]' : 'font-medium'}`}
+          className={`min-w-0 flex-1 truncate text-small tracking-[0.01em] ${current ? 'font-[650]' : 'font-medium'}`}
           title={group.label}
         >
           {group.label}
         </span>
         {group.sessions.length > 1 && (
-          <span className="flex-none rounded-[5px] bg-foreground/5 px-1.5 py-px text-[10.5px] leading-4 tabular-nums text-muted-foreground">
+          <span className="flex-none rounded-tag bg-foreground/5 px-1.5 py-px text-micro leading-4 tabular-nums text-muted-foreground">
             {group.sessions.length}
           </span>
         )}
@@ -96,7 +96,7 @@ export function SessionGroupBlock({
           {hidden > 0 && (
             <button
               type="button"
-              className="w-full rounded-[6px] px-1.5 py-1.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
+              className="w-full rounded-ctl px-1.5 py-1.5 text-left text-meta text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
               onClick={() => setExpanded(true)}
             >
               显示更多（{hidden}）

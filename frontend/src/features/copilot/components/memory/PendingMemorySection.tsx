@@ -26,7 +26,7 @@ export function PendingMemorySection({
   return (
     <section className="mb-5" aria-label="待确认的记忆">
       <div className="mb-2 flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-[12px] font-[650] text-foreground">
+        <h3 className="flex items-center gap-1.5 text-small font-[650] text-foreground">
           <Sparkles className="h-3.5 w-3.5 opacity-70" />
           待确认 {pending.length} 条
         </h3>
@@ -34,7 +34,7 @@ export function PendingMemorySection({
           <Button
             size="sm"
             variant="ghost"
-            className="h-7 px-2 text-[11px]"
+            className="h-7 px-2 text-meta"
             disabled={pendingBusy}
             onClick={() => onConfirm(pending.map((m) => m.id), false)}
           >
@@ -42,7 +42,7 @@ export function PendingMemorySection({
           </Button>
           <Button
             size="sm"
-            className="h-7 px-2 text-[11px]"
+            className="h-7 px-2 text-meta"
             disabled={pendingBusy}
             onClick={() => onConfirm(pending.map((m) => m.id), true)}
           >
@@ -52,20 +52,20 @@ export function PendingMemorySection({
       </div>
       <ul className="space-y-1.5">
         {pending.map((memory) => (
-          <li key={memory.id} className="rounded-[10px] border border-dashed border-border bg-secondary/40 px-3 py-2.5">
-            <p className="text-[13px] leading-relaxed text-foreground">{memory.content}</p>
+          <li key={memory.id} className="rounded-card border border-dashed border-border bg-secondary/40 px-3 py-2.5">
+            <p className="text-body leading-relaxed text-foreground">{memory.content}</p>
             <div className="mt-2 flex items-center gap-2">
-              <span className="rounded-[5px] bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              <span className="rounded-tag bg-secondary px-1.5 py-0.5 text-micro text-muted-foreground">
                 {KIND_LABEL[memory.kind]}
               </span>
-              <span className="text-[10px] text-muted-foreground">
+              <span className="text-micro text-muted-foreground">
                 置信度 {(memory.confidence * 100).toFixed(0)}%
               </span>
               <div className="ml-auto flex gap-1">
                 <button
                   type="button"
                   aria-label="忽略这条记忆"
-                  className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                   onClick={() => onConfirm([memory.id], false)}
                 >
                   <X className="h-3.5 w-3.5" />
@@ -73,7 +73,7 @@ export function PendingMemorySection({
                 <button
                   type="button"
                   aria-label="确认这条记忆"
-                  className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground hover:text-background"
+                  className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-foreground hover:text-background"
                   onClick={() => onConfirm([memory.id], true)}
                 >
                   <Check className="h-3.5 w-3.5" />

@@ -36,7 +36,7 @@ export function ReaderTopBar({
       <button
         type="button"
         onClick={onBack}
-        className="flex h-8 flex-none items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-secondary-foreground hover:bg-secondary"
+        className="flex h-8 flex-none items-center gap-1.5 rounded-lg px-2 text-body font-medium text-secondary-foreground hover:bg-secondary"
         title="返回列表 (Esc)"
         aria-label="返回材料预处理列表"
       >
@@ -45,7 +45,7 @@ export function ReaderTopBar({
       </button>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="truncate text-[13.5px] font-semibold">{title}</span>
+          <span className="truncate text-body font-semibold">{title}</span>
           <button
             type="button"
             onClick={onRename}
@@ -56,10 +56,10 @@ export function ReaderTopBar({
             <Pencil className="h-3 w-3" />
           </button>
         </div>
-        <div className="flex items-center gap-2 truncate text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-2 truncate text-meta text-muted-foreground">
           <span className="truncate">{subtitle}</span>
           {unclassified > 0 && (
-            <span className="flex-none rounded-full bg-amber-50 px-1.5 py-px text-[10.5px] font-medium text-amber-700">
+            <span className="flex-none rounded-full bg-amber-50 px-1.5 py-px text-micro font-medium text-amber-700">
               {unclassified} 段未归类
             </span>
           )}
@@ -71,7 +71,7 @@ export function ReaderTopBar({
         <button
           type="button"
           onClick={onReject}
-          className="flex h-8 flex-none items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 text-[13px] font-medium text-secondary-foreground transition-colors hover:border-border hover:bg-secondary"
+          className="flex h-8 flex-none items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2 text-body font-medium text-secondary-foreground transition-colors hover:border-border hover:bg-secondary"
           title="不接：已归档留痕，未建案"
         >
           不接
@@ -81,7 +81,7 @@ export function ReaderTopBar({
           onClick={onAssign}
           title="归案：绑定案件后进入办案流程"
           className={cn(
-            'flex h-8 flex-none items-center gap-1.5 rounded-lg bg-foreground px-2 text-[13px] font-medium text-background transition-colors hover:bg-zinc-700',
+            'flex h-8 flex-none items-center gap-1.5 rounded-lg bg-foreground px-2 text-body font-medium text-background transition-colors hover:bg-zinc-700',
           )}
         >
           归案

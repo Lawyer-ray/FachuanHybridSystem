@@ -44,12 +44,12 @@ const ROWS: ReadonlyArray<{ side: 'PRINCIPAL' | 'OPPOSING'; label: string }> = [
 ]
 
 const CHIP =
-  'relative inline-flex items-center gap-1 rounded-[5px] border border-border-light bg-secondary px-1.5 py-[1px] text-[10.5px]'
-const ADD_BUTTON = 'flex-none rounded-[3px] px-0.5 text-muted-foreground/70 hover:bg-secondary-foreground/10 hover:text-foreground'
-const REMOVE_BUTTON = 'flex-none rounded-[3px] p-[1px] text-muted-foreground/60 hover:bg-secondary-foreground/10 hover:text-foreground'
+  'relative inline-flex items-center gap-1 rounded-tag border border-border-light bg-secondary px-1.5 py-[1px] text-micro'
+const ADD_BUTTON = 'flex-none rounded-tag px-0.5 text-muted-foreground/70 hover:bg-secondary-foreground/10 hover:text-foreground'
+const REMOVE_BUTTON = 'flex-none rounded-tag p-[1px] text-muted-foreground/60 hover:bg-secondary-foreground/10 hover:text-foreground'
 /** chip 里的身份下拉：比表单控件轻两档，别把 chip 撑成一格输入框 */
 const ROLE_SELECT =
-  'max-w-[86px] flex-none cursor-pointer appearance-none rounded-[3px] bg-transparent text-[10.5px] text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline'
+  'max-w-[86px] flex-none cursor-pointer appearance-none rounded-tag bg-transparent text-micro text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline'
 
 export function PartyChips({
   parties,
@@ -83,10 +83,10 @@ export function PartyChips({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-[12px] font-[600] text-secondary-foreground">当事人</span>
+      <span className="text-small font-[600] text-secondary-foreground">当事人</span>
 
       {parties.length === 0 && (
-        <p className="text-[11.5px] leading-[1.6] text-muted-foreground">
+        <p className="text-meta leading-[1.6] text-muted-foreground">
           还没认出当事人 —— 写成「甲诉乙买卖合同纠纷」这样的句子，我方 / 对方会自动认出来；
           也可以直接在下面添加，留空也行，建好项目再补。
         </p>
@@ -97,7 +97,7 @@ export function PartyChips({
         if (list.length === 0) return null
         return (
           <div key={row.side} className="flex flex-wrap items-center gap-1.5">
-            <span className="flex-none text-[11px] text-muted-foreground">{row.label}</span>
+            <span className="flex-none text-meta text-muted-foreground">{row.label}</span>
             {list.map((party) => {
               const lookup = conflicts[party.name]
               const canAdd = party.clientId == null && onCreateClient != null
@@ -180,10 +180,10 @@ export function PartyChips({
 
       {cause && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="flex-none text-[11px] text-muted-foreground">案由</span>
+          <span className="flex-none text-meta text-muted-foreground">案由</span>
           <span className={CHIP}>
             <span className="font-[560] text-secondary-foreground">{cause}</span>
-            <span className="text-[10px] text-muted-foreground/70">属子项目</span>
+            <span className="text-micro text-muted-foreground/70">属子项目</span>
           </span>
         </div>
       )}

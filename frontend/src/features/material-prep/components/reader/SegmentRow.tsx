@@ -66,7 +66,7 @@ function BlockEditRow({
   return (
     <div className="flex flex-col gap-1 rounded border border-sky-300 bg-sky-50/40 p-1">
       <div className="flex items-start gap-1">
-        <span className="mt-1 flex-none tabular-nums text-[10.5px] text-muted-foreground">P{page}</span>
+        <span className="mt-1 flex-none tabular-nums text-micro text-muted-foreground">P{page}</span>
         <textarea
           autoFocus
           value={draft}
@@ -80,14 +80,14 @@ function BlockEditRow({
           }}
           spellCheck={false}
           rows={Math.min(6, Math.max(2, Math.ceil(draft.length / 38)))}
-          className="min-w-0 flex-1 resize-y rounded border border-sky-300 bg-white p-1 font-mono text-[11px] leading-relaxed outline-none focus:ring-1 focus:ring-sky-400"
+          className="min-w-0 flex-1 resize-y rounded border border-sky-300 bg-white p-1 font-mono text-meta leading-relaxed outline-none focus:ring-1 focus:ring-sky-400"
         />
       </div>
       <div className="flex items-center gap-1.5 pl-5">
         <button
           type="button"
           onClick={() => onCommitEdit(draft)}
-          className="flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-zinc-800"
+          className="flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-0.5 text-micro font-medium text-white hover:bg-zinc-800"
         >
           <Check className="h-2.5 w-2.5" aria-hidden />
           保存
@@ -95,11 +95,11 @@ function BlockEditRow({
         <button
           type="button"
           onClick={onCancelEdit}
-          className="rounded-md border border-border bg-white px-2 py-0.5 text-[10.5px] hover:bg-secondary"
+          className="rounded-md border border-border bg-white px-2 py-0.5 text-micro hover:bg-secondary"
         >
           取消
         </button>
-        <span className="ml-auto text-[10px] text-muted-foreground">回车保存 · Esc 取消</span>
+        <span className="ml-auto text-micro text-muted-foreground">回车保存 · Esc 取消</span>
       </div>
     </div>
   )
@@ -184,7 +184,7 @@ export function BlockRow({
         }
         title={`第 ${page} 页${hint ? `（${hint}）` : ''} · 双击定位${onStartEdit ? ' · 右键改这一行' : ''}`}
         className={cn(
-          'flex min-w-0 flex-1 items-start gap-1.5 rounded px-1.5 py-1 text-left text-[11px] leading-relaxed transition-colors',
+          'flex min-w-0 flex-1 items-start gap-1.5 rounded px-1.5 py-1 text-left text-meta leading-relaxed transition-colors',
           active ? 'bg-sky-50 text-sky-900 ring-1 ring-sky-300' : 'hover:bg-secondary/60',
         )}
       >

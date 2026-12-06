@@ -58,11 +58,11 @@ export function RevisionList({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex flex-none items-center gap-2 border-b border-border-light px-3.5 py-2.5">
-        <span className="text-[12.5px] font-semibold">AI 建议修改</span>
-        <span className="rounded-[6px] bg-secondary px-[7px] text-[11px] font-semibold text-secondary-foreground">
+        <span className="text-small font-semibold">AI 建议修改</span>
+        <span className="rounded-ctl bg-secondary px-[7px] text-meta font-semibold text-secondary-foreground">
           {pending.length}
         </span>
-        <span className="ml-auto flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        <span className="ml-auto flex items-center gap-1.5 text-micro text-muted-foreground">
           {(counts.high ?? 0) > 0 && <span className="text-status-red">{counts.high} 高</span>}
           {(counts.medium ?? 0) > 0 && <span className="text-status-yellow">{counts.medium} 中</span>}
           {(counts.low ?? 0) > 0 && <span className="text-status-blue">{counts.low} 低</span>}
@@ -115,7 +115,7 @@ export function RevisionList({
 
 function SectionLabel({ text }: { text: string }) {
   return (
-    <div className="sticky top-0 z-[1] bg-card px-3.5 py-1.5 text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/70">
+    <div className="sticky top-0 z-[1] bg-card px-3.5 py-1.5 text-micro font-[650] tracking-[0.05em] text-muted-foreground/70">
       {text}
     </div>
   )
@@ -164,7 +164,7 @@ function Row({
             {sev}
           </StatusBadge>
         )}
-        <span className={cn('text-[12.5px] font-semibold', done && 'line-through')}>
+        <span className={cn('text-small font-semibold', done && 'line-through')}>
           {rev.title || rev.original.slice(0, 20)}
         </span>
         {/* 谁提的：多人协作时「同事改的」还是「AI 提的」必须一眼分清 */}
@@ -175,27 +175,27 @@ function Row({
         )}
       </div>
 
-      <div className="mt-1 text-[11.5px] leading-[1.55] text-muted-foreground">
+      <div className="mt-1 text-meta leading-[1.55] text-muted-foreground">
         <span className="bg-status-red-bg text-status-red line-through">{rev.original}</span>
         <span className="mx-1 text-muted-foreground/60">→</span>
         <span className="bg-status-green-bg text-status-green">{rev.suggested}</span>
       </div>
 
       {rev.reason && (
-        <div className="mt-1 text-[10.5px] leading-[1.5] text-muted-foreground/75">
+        <div className="mt-1 text-micro leading-[1.5] text-muted-foreground/75">
           {rev.reason}
         </div>
       )}
 
       {done ? (
-        <div className="mt-1.5 text-[10.5px] text-muted-foreground">
+        <div className="mt-1.5 text-micro text-muted-foreground">
           {rev.status === 'accepted' ? '已采纳 · 文档中已留痕' : '已驳回 · 未改动'}
           {rev.reject_reason ? `（${rev.reject_reason}）` : ''}
         </div>
       ) : rejecting ? (
         <div className="mt-2 flex items-center gap-1.5">
           <input
-            className="h-[27px] min-w-0 flex-1 rounded-[7px] border border-border bg-card px-2 text-[11.5px] outline-none focus:border-foreground"
+            className="h-[27px] min-w-0 flex-1 rounded-ctl border border-border bg-card px-2 text-meta outline-none focus:border-foreground"
             placeholder="驳回理由（可留空，用于 AI 下次改进）"
             value={reason ?? ''}
             onChange={(e) => onReasonChange?.(e.target.value)}
@@ -207,14 +207,14 @@ function Row({
           />
           <button
             type="button"
-            className="h-[27px] rounded-[7px] border border-border px-2.5 text-[11.5px] font-medium transition-colors hover:bg-secondary"
+            className="h-[27px] rounded-ctl border border-border px-2.5 text-meta font-medium transition-colors hover:bg-secondary"
             onClick={onSubmitReject}
           >
             确定
           </button>
           <button
             type="button"
-            className="h-[27px] rounded-[7px] px-1.5 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+            className="h-[27px] rounded-ctl px-1.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
             onClick={onCancelReject}
           >
             取消
@@ -225,7 +225,7 @@ function Row({
           <button
             type="button"
             disabled={busy}
-            className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-border px-2.5 text-[11.5px] font-medium transition-colors hover:bg-secondary disabled:opacity-50"
+            className="inline-flex h-[27px] items-center gap-1 rounded-ctl border border-border px-2.5 text-meta font-medium transition-colors hover:bg-secondary disabled:opacity-50"
             onClick={onLocate}
           >
             <MapPin className="size-3" />
@@ -235,7 +235,7 @@ function Row({
             type="button"
             data-demo={demoId ? `${demoId}-accept` : undefined}
             disabled={busy}
-            className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-foreground bg-foreground px-2.5 text-[11.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
+            className="inline-flex h-[27px] items-center gap-1 rounded-ctl border border-foreground bg-foreground px-2.5 text-meta font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
             onClick={onAccept}
           >
             <Check className="size-3" />
@@ -245,7 +245,7 @@ function Row({
             type="button"
             data-demo={demoId ? `${demoId}-reject` : undefined}
             disabled={busy}
-            className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-border px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+            className="inline-flex h-[27px] items-center gap-1 rounded-ctl border border-border px-2.5 text-meta font-medium text-muted-foreground transition-colors hover:bg-secondary disabled:opacity-50"
             onClick={onStartReject}
           >
             <X className="size-3" />

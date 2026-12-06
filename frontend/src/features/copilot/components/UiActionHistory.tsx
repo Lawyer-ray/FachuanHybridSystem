@@ -72,34 +72,34 @@ export function UiActionHistory({ open, onOpenChange }: UiActionHistoryProps) {
 
         {query.isError ? (
           <div className="flex flex-col items-start gap-2 py-2">
-            <p className="text-[12.5px] text-muted-foreground">操作历史加载失败，请稍后重试。</p>
+            <p className="text-small text-muted-foreground">操作历史加载失败，请稍后重试。</p>
             <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
               重试
             </Button>
           </div>
         ) : query.isPending ? (
-          <p className="py-2 text-[12.5px] text-muted-foreground">正在加载…</p>
+          <p className="py-2 text-small text-muted-foreground">正在加载…</p>
         ) : rows.length === 0 ? (
-          <p className="py-2 text-[12.5px] text-muted-foreground">还没有 AI 操作记录</p>
+          <p className="py-2 text-small text-muted-foreground">还没有 AI 操作记录</p>
         ) : (
           <ul className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1" aria-label="AI 操作记录">
             {rows.map((row, index) => (
               <li
                 key={`${row.action}-${row.createdAt}-${index}`}
-                className="rounded-[10px] border border-border px-3 py-2"
+                className="rounded-card border border-border px-3 py-2"
               >
                 <div className="flex items-center gap-1.5">
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">{row.title}</span>
+                  <span className="min-w-0 flex-1 truncate text-small font-medium text-foreground">{row.title}</span>
                   <span
                     className={cn(
-                      'flex-none rounded-[4px] px-1.5 py-px text-[10.5px] font-medium',
+                      'flex-none rounded-tag px-1.5 py-px text-micro font-medium',
                       TONE_CLASS[row.outcomeTone],
                     )}
                   >
                     {row.outcomeLabel}
                   </span>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-meta text-muted-foreground">
                   {row.at && <time dateTime={row.createdAt}>{row.at}</time>}
                   {row.approvedByLabel && <span>{row.approvedByLabel}</span>}
                   {row.verify && <span className={VERIFY_CLASS[row.verify.kind]}>{row.verify.label}</span>}

@@ -37,7 +37,7 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
     const target = intake.confirmed_payment_id
     return (
       <Section title="收款对照">
-        <div className="flex items-center gap-1.5 text-[12px] text-status-green">
+        <div className="flex items-center gap-1.5 text-small text-status-green">
           <Check className="h-3.5 w-3.5 flex-none" aria-hidden />
           {target ? `已挂到收款 #${target}` : '已挂到项目名下（未指定收款）'}
         </div>
@@ -48,7 +48,7 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
   if (!picked) {
     return (
       <Section title="收款对照">
-        <div className="flex items-start gap-1.5 text-[12px] text-muted-foreground">
+        <div className="flex items-start gap-1.5 text-small text-muted-foreground">
           <Info className="mt-[2px] h-3.5 w-3.5 flex-none opacity-60" aria-hidden />
           <span>
             {confidence === 'ambiguous'
@@ -68,17 +68,17 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
   return (
     <Section title="收款对照">
       <div className="flex items-center gap-2">
-        <span className="text-[13px] font-semibold tabular-nums">
+        <span className="text-body font-semibold tabular-nums">
           {intake.total_amount ? formatAmount(intake.total_amount) : '金额未识别'}
         </span>
-        <span className="text-[11px] text-muted-foreground">发票</span>
-        <span className="text-[11px] text-muted-foreground">↔</span>
-        <span className="text-[13px] font-semibold tabular-nums">{formatAmount(picked.amount)}</span>
-        <span className="text-[11px] text-muted-foreground">收款 #{picked.id}</span>
+        <span className="text-meta text-muted-foreground">发票</span>
+        <span className="text-meta text-muted-foreground">↔</span>
+        <span className="text-body font-semibold tabular-nums">{formatAmount(picked.amount)}</span>
+        <span className="text-meta text-muted-foreground">收款 #{picked.id}</span>
 
         <span
           className={cn(
-            'ml-auto flex-none rounded-[99px] border px-[7px] py-[1px] text-[10px] font-semibold',
+            'ml-auto flex-none rounded-pill border px-[7px] py-[1px] text-micro font-semibold',
             same
               ? 'border-status-green/30 bg-status-green-bg text-status-green'
               : 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
@@ -88,13 +88,13 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
         </span>
       </div>
 
-      <div className="mt-[4px] text-[11px] text-muted-foreground">
+      <div className="mt-[4px] text-meta text-muted-foreground">
         到账 {picked.received_at}
         {picked.note ? ` · ${picked.note}` : ''}
       </div>
 
       {!same && (
-        <div className="mt-[5px] flex items-start gap-1 text-[11.5px] leading-[1.4] text-status-yellow">
+        <div className="mt-[5px] flex items-start gap-1 text-meta leading-[1.4] text-status-yellow">
           <AlertTriangle className="mt-[2px] h-3 w-3 flex-none" aria-hidden />
           <span>
             {diff != null && diff > 0
@@ -107,7 +107,7 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
       )}
 
       {confidence && confidence !== 'exact' && (
-        <div className="mt-[3px] text-[10.5px] text-muted-foreground">{PAYMENT_PICK_LABELS[confidence]}</div>
+        <div className="mt-[3px] text-micro text-muted-foreground">{PAYMENT_PICK_LABELS[confidence]}</div>
       )}
     </Section>
   )
@@ -117,7 +117,7 @@ export function PaymentCompare({ intake }: { intake: InvoiceIntake }) {
 export function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="border-t border-border/70 px-5 py-3 first:border-t-0">
-      <div className="mb-[6px] text-[10.5px] font-[650] tracking-[.02em] text-muted-foreground">{title}</div>
+      <div className="mb-[6px] text-micro font-[650] tracking-[.02em] text-muted-foreground">{title}</div>
       {children}
     </section>
   )

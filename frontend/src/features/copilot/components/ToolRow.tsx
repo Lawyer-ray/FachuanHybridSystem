@@ -81,7 +81,7 @@ export const ToolElapsed = memo(function ToolElapsed({ message }: { message: Cha
   }, [running])
   const text = formatElapsed(message.toolStartedAt, message.toolEndedAt)
   if (!text) return null
-  return <span className="flex-none text-[10.5px] tabular-nums opacity-70">{text}</span>
+  return <span className="flex-none text-micro tabular-nums opacity-70">{text}</span>
 })
 
 // 必须 memo：流式每个 delta 都 set({messages: s.messages.map(…)}) 造出新数组 +
@@ -97,8 +97,8 @@ export const ToolRow = memo(function ToolRow({ message }: { message: ChatMessage
   // 原文归一化（拆 MCP 信封 / 解转义 / JSON 美化 / HTML 兜底，见 domain/tool-content）
   const content = formatToolContent(message.content)
   return (
-    <details className="group rounded-[10px] border border-border bg-secondary/40 px-2.5 py-1.5">
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[12px] text-muted-foreground">
+    <details className="group rounded-card border border-border bg-secondary/40 px-2.5 py-1.5">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-small text-muted-foreground">
         <ToolStateIcon state={state} />
         <span className="truncate" title={toolSummary(message)}>
           {rewrite ? rewrite.filename : name}
@@ -111,7 +111,7 @@ export const ToolRow = memo(function ToolRow({ message }: { message: ChatMessage
       {rewrite && <DiffBlock original={rewrite.original} replacement={rewrite.replacement} filename={rewrite.filename} />}
       {/* 展开就直接看到原文：不再套一层「工具返回原文」的二次点击 */}
       {content && (
-        <pre className="mt-1.5 max-h-56 overflow-y-auto border-t border-border pt-1.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-secondary-foreground">
+        <pre className="mt-1.5 max-h-56 overflow-y-auto border-t border-border pt-1.5 font-mono text-meta leading-relaxed break-all whitespace-pre-wrap text-secondary-foreground">
           {content}
         </pre>
       )}

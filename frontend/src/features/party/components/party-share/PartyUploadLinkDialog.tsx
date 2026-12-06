@@ -90,7 +90,7 @@ function CreatedLinkBox({ result }: { result: PartyUploadLinkResult }) {
         </Button>
       </div>
       <p className="text-xs text-muted-foreground">发给当事人，他打开就能传文件。</p>
-      <p className="text-[11px] leading-[1.6] text-muted-foreground">
+      <p className="text-meta leading-[1.6] text-muted-foreground">
         {result.expiresAt ? `${formatExpiry(result.expiresAt)} 到期 · ` : ''}
         明文只显示这一次，关掉对话框后如需再发请重新生成。
       </p>
@@ -117,7 +117,7 @@ export function PartyUploadLinkDialog({ open, onOpenChange, party, contracts = [
           <CreatedLinkBox result={created} />
         ) : (
           <div className="space-y-3 py-1">
-            <p className="text-[12px] text-muted-foreground">
+            <p className="text-small text-muted-foreground">
               发给：<span className="font-medium text-foreground">{party.name}</span>
               <span className="ml-1.5">（上传页上的「客户称呼」就用这个，不用再填）</span>
             </p>

@@ -28,18 +28,18 @@ export function ChainStepper({
               disabled={s.caseId == null}
               title={s.caseId == null ? '未启动' : '跳到 ' + s.stage}
               className={
-                'flex flex-none items-center gap-[9px] rounded-[8px] px-1.5 py-1 text-left transition-colors ' +
+                'flex flex-none items-center gap-[9px] rounded-card px-1.5 py-1 text-left transition-colors ' +
                 (s.caseId == null ? 'cursor-default' : 'hover:bg-secondary')
               }
               onClick={() => s.caseId != null && onJump(s.caseId)}
             >
               <StateDot state={s.state} />
               <span className="whitespace-nowrap">
-                <span className={'text-[13.5px] tracking-[-0.01em] ' + (s.state === 'todo' ? 'font-medium text-muted-foreground' : 'font-[620] text-foreground')}>
+                <span className={'text-body tracking-[-0.01em] ' + (s.state === 'todo' ? 'font-medium text-muted-foreground' : 'font-[620] text-foreground')}>
                   {s.stage}
                 </span>
-                {s.n > 1 && <span className="ml-0.5 text-[10px] font-semibold text-muted-foreground/70 tabular-nums">×{s.n}</span>}{' '}
-                <span className="text-[11px] whitespace-nowrap text-muted-foreground/80 tabular-nums">{s.sub}</span>
+                {s.n > 1 && <span className="ml-0.5 text-micro font-semibold text-muted-foreground/70 tabular-nums">×{s.n}</span>}{' '}
+                <span className="text-meta whitespace-nowrap text-muted-foreground/80 tabular-nums">{s.sub}</span>
               </span>
             </button>
           </Fragment>

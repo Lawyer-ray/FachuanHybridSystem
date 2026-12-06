@@ -81,7 +81,7 @@ export function CaseFolderPane({
       {binding ? (
         <>
           {!binding.is_accessible && (
-            <p className="mb-1.5 text-[11.5px] leading-[1.6] text-status-yellow">
+            <p className="mb-1.5 text-meta leading-[1.6] text-status-yellow">
               绑定的目录现在打不开（可能被移动或拔盘）：{binding.folder_path_display}
               <button
                 type="button"
@@ -109,14 +109,14 @@ export function CaseFolderPane({
         </>
       ) : (
         <>
-          <p className="mb-1.5 text-[11.5px] leading-[1.6] text-muted-foreground">
+          <p className="mb-1.5 text-meta leading-[1.6] text-muted-foreground">
             这个案件还没绑定文件夹。卷宗一般在项目文件夹里某一层（如 2026.04.22-[民商事]某某案），
             绑好后起诉状 / 证据目录就直接在这里读写。
           </p>
           <button
             type="button"
             onClick={() => setBindOpen(true)}
-            className="w-full rounded-[8px] border border-dashed border-border py-2 text-[11.5px] text-muted-foreground/80 transition-colors hover:border-ring/50 hover:bg-secondary/40"
+            className="w-full rounded-card border border-dashed border-border py-2 text-meta text-muted-foreground/80 transition-colors hover:border-ring/50 hover:bg-secondary/40"
           >
             ＋ 绑定文件夹
           </button>
@@ -126,7 +126,7 @@ export function CaseFolderPane({
             type="button"
             disabled={generating}
             onClick={runGenerate}
-            className="mt-1 w-full rounded-[8px] py-1.5 text-[11.5px] text-muted-foreground/70 transition-colors hover:bg-secondary/40 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+            className="mt-1 w-full rounded-card py-1.5 text-meta text-muted-foreground/70 transition-colors hover:bg-secondary/40 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
           >
             {generating ? '正在生成案件文件夹…' : '生成文件夹'}
           </button>

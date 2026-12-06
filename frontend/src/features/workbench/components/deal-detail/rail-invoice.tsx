@@ -52,7 +52,7 @@ export function InvoiceApplyButton({ deal }: { deal: Pick<WorkbenchDeal, 'id' | 
       aria-label="申请开票"
       disabled={applying}
       onClick={() => void apply()}
-      className="-my-1 flex items-center gap-[3px] rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-[620] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+      className="-my-1 flex items-center gap-[3px] rounded-tag px-1.5 py-0.5 text-micro font-[620] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
     >
       {applying ? <Loader2 className="size-3 animate-spin" /> : <ExternalLink className="size-3" />}
       申请开票
@@ -74,14 +74,14 @@ export function InvoiceGroupHead({
 }) {
   if (unlinked) {
     return (
-      <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-[10.5px]">
+      <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-micro">
         <span className="font-[620] text-status-yellow">未关联收款</span>
         <span className="tabular-nums text-muted-foreground/60">· {count} 张待处理</span>
       </div>
     )
   }
   return (
-    <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-[10.5px] text-muted-foreground/80">
+    <div className="mt-1 mb-[3px] flex items-baseline gap-1.5 text-micro text-muted-foreground/80">
       <span className="font-[620]">归 · {amount ?? '—'}</span>
       {date && <span className="tabular-nums text-muted-foreground/60">{date}</span>}
       <span className="tabular-nums text-muted-foreground/50">· {count} 张</span>
@@ -121,7 +121,7 @@ export function InvoiceRow({
     : payments
 
   return (
-    <li className="flex items-center gap-1.5 border-b border-border-light py-[5px] text-[11.5px] last:border-b-0">
+    <li className="flex items-center gap-1.5 border-b border-border-light py-[5px] text-meta last:border-b-0">
       <FileText className="size-3 flex-none text-muted-foreground/60" />
       <span className="min-w-0 flex-1 truncate" title={inv.display_filename}>
         {inv.display_filename}
@@ -139,7 +139,7 @@ export function InvoiceRow({
             title={hint}
             aria-label={hint}
             className={
-              'flex-none rounded-[5px] px-1.5 py-0.5 text-[10px] font-[620] transition-colors disabled:opacity-50 ' +
+              'flex-none rounded-tag px-1.5 py-0.5 text-micro font-[620] transition-colors disabled:opacity-50 ' +
               (linked
                 ? 'text-muted-foreground/80 hover:bg-secondary hover:text-foreground'
                 : 'bg-secondary text-secondary-foreground hover:bg-secondary/70')
@@ -156,7 +156,7 @@ export function InvoiceRow({
           type="button"
           title="解除关联（发票退回未关联，重新挂到正确的收款）"
           aria-label="解除关联"
-          className="flex-none rounded-[5px] p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-50"
+          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-50"
           disabled={busy || locked}
           onClick={onUnlink}
         >
@@ -166,12 +166,12 @@ export function InvoiceRow({
       <CopyInvoiceFileButton invoiceId={inv.id} filename={inv.display_filename} />
       {confirming ? (
         <span className="flex flex-none items-center gap-1">
-          <span className="text-[10px] text-status-red" title="记录与磁盘上的文件都会被删除，不能撤销">
+          <span className="text-micro text-status-red" title="记录与磁盘上的文件都会被删除，不能撤销">
             删除？
           </span>
           <button
             type="button"
-            className="rounded-[5px] bg-status-red px-1.5 py-0.5 text-[10px] font-[620] text-white disabled:opacity-50"
+            className="rounded-tag bg-status-red px-1.5 py-0.5 text-micro font-[620] text-white disabled:opacity-50"
             disabled={busy || locked}
             onClick={onDelete}
           >
@@ -179,7 +179,7 @@ export function InvoiceRow({
           </button>
           <button
             type="button"
-            className="rounded-[5px] px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary disabled:opacity-50"
+            className="rounded-tag px-1.5 py-0.5 text-micro text-muted-foreground hover:bg-secondary disabled:opacity-50"
             disabled={busy || locked}
             onClick={() => setConfirming(false)}
           >
@@ -191,7 +191,7 @@ export function InvoiceRow({
           type="button"
           title="删除这张发票（记录与文件都会被删除）"
           aria-label="删除这张发票"
-          className="flex-none rounded-[5px] p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-50"
+          className="flex-none rounded-tag p-1 text-muted-foreground/60 transition-colors hover:bg-secondary hover:text-status-red disabled:opacity-50"
           disabled={busy || locked}
           onClick={() => setConfirming(true)}
         >

@@ -19,7 +19,7 @@ export function OverviewStageAxis({ columns }: { columns: StageColumn[] }) {
       className="grid items-end border-b border-border pb-1.5"
       style={{ gridTemplateColumns: gridTemplate(columns.length) }}
     >
-      <div className="pb-0.5 text-[10.5px] font-[650] tracking-[0.07em] text-muted-foreground/70">
+      <div className="pb-0.5 text-micro font-[650] tracking-[0.07em] text-muted-foreground/70">
         案组 · 程序线
       </div>
       {columns.map((col, i) => (
@@ -28,7 +28,7 @@ export function OverviewStageAxis({ columns }: { columns: StageColumn[] }) {
           className={'flex min-w-0 items-baseline ' + (i > 0 ? 'border-l border-border ' : '')}
           style={{ paddingLeft: CELL_PAD_PX, paddingRight: CELL_PAD_PX }}
         >
-          <span className="min-w-0 truncate text-[11px] font-[650] tracking-[0.04em] text-muted-foreground">
+          <span className="min-w-0 truncate text-meta font-[650] tracking-[0.04em] text-muted-foreground">
             {col.stage}
           </span>
         </div>

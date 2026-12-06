@@ -192,13 +192,13 @@ export function HomePage() {
         {/* 问候 + 快速记一笔 */}
         <div className="mb-5 flex flex-wrap items-end gap-[18px]">
           <div className="min-w-0">
-            <h1 className="text-[26px] leading-[1.2] font-bold tracking-[-0.025em] max-[760px]:text-[21px]">
+            <h1 className="text-hero leading-[1.2] font-bold tracking-[-0.025em] max-[760px]:text-display">
               {formatCN(parseKey(today))}{' '}
-              <span className="text-[19px] font-normal text-secondary-foreground max-[760px]:text-[17px]">
+              <span className="text-title font-normal text-secondary-foreground max-[760px]:text-lead">
                 {formatWeekdayCN(parseKey(today))}
               </span>
             </h1>
-            <div className="mt-[3px] text-[12.5px] text-secondary-foreground">
+            <div className="mt-[3px] text-small text-secondary-foreground">
               {todayQuery.isError ? (
                 /* 统计拉不到就不给全 0 假象：一行小标 + 重试出口（详见今日卡错误行） */
                 <span className="text-destructive">
@@ -238,7 +238,7 @@ export function HomePage() {
                 // 重试 = 失效整个日历域：同一接口的「今日」与统计一起重取，
                 // 不只补视图月那一张卡
                 onRetry={invalidateCalendar}
-                className="rounded-[14px] px-5 py-[90px] text-sm"
+                className="rounded-panel px-5 py-[90px] text-sm"
               />
             ) : (
               <CalendarPanel

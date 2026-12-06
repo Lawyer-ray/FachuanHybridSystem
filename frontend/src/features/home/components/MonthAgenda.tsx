@@ -84,7 +84,7 @@ const AgendaDay = memo(function AgendaDay({ dayKey, today, selected, events, den
     // 整行可点（空白处也算「看这一天」）；行内事件行的点击会 stopPropagation
     <div
       className={cn(
-        'flex items-stretch gap-2 rounded-[9px] border-b border-border-light py-[3px] last:border-b-0',
+        'flex items-stretch gap-2 rounded-card border-b border-border-light py-[3px] last:border-b-0',
         selected && 'bg-secondary/60',
       )}
       onClick={() => onPick(dayKey)}
@@ -94,17 +94,17 @@ const AgendaDay = memo(function AgendaDay({ dayKey, today, selected, events, den
         type="button"
         aria-label={`${date.getDate()} 日，${events.length} 个安排，查看该日全部`}
         title="查看这一天"
-        className="flex w-[62px] flex-none cursor-pointer items-center gap-1.5 rounded-[7px] px-[6px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="flex w-[62px] flex-none cursor-pointer items-center gap-1.5 rounded-ctl px-[6px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
         <span
           className={cn(
-            'flex h-[24px] w-[24px] flex-none items-center justify-center rounded-full text-[12.5px] leading-none font-semibold tabular-nums',
+            'flex h-[24px] w-[24px] flex-none items-center justify-center rounded-full text-small leading-none font-semibold tabular-nums',
             isToday && 'bg-status-red font-bold text-white',
           )}
         >
           {date.getDate()}
         </span>
-        <span className="text-[10.5px] whitespace-nowrap text-muted-foreground">{formatWeekdayCN(date)}</span>
+        <span className="text-micro whitespace-nowrap text-muted-foreground">{formatWeekdayCN(date)}</span>
       </button>
 
       <div className="flex min-w-0 flex-1 flex-col justify-center">
@@ -114,7 +114,7 @@ const AgendaDay = memo(function AgendaDay({ dayKey, today, selected, events, den
         {hidden > 0 && (
           <button
             type="button"
-            className="mt-[1px] cursor-pointer self-start rounded-[6px] px-1.5 py-[1px] text-[10.5px] font-semibold text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="mt-[1px] cursor-pointer self-start rounded-ctl px-1.5 py-[1px] text-micro font-semibold text-muted-foreground hover:bg-secondary hover:text-foreground"
             onClick={(ev) => {
               ev.stopPropagation()
               onPick(dayKey)
@@ -146,7 +146,7 @@ const AgendaEventLine = memo(function AgendaEventLine({ event: e, density, actio
       role="button"
       tabIndex={0}
       className={cn(
-        'group/line flex min-w-0 items-center gap-2 rounded-[6px] px-[6px] py-[2px] transition-colors outline-none hover:bg-secondary/80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+        'group/line flex min-w-0 items-center gap-2 rounded-ctl px-[6px] py-[2px] transition-colors outline-none hover:bg-secondary/80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
         e.is_completed && 'opacity-50',
       )}
       onClick={(ev) => {
@@ -187,11 +187,11 @@ const AgendaEventLine = memo(function AgendaEventLine({ event: e, density, actio
       </button>
       {/* 紧要（庭期 / 期限）红点，与图例、完整日历里的圆点同一套语言 */}
       <i className={cn('h-[5px] w-[5px] flex-none rounded-full', isKeyKind(e.kind) ? 'bg-status-red' : 'bg-input')} />
-      <span className="w-[62px] flex-none text-[10px] whitespace-nowrap text-muted-foreground tabular-nums">{time}</span>
+      <span className="w-[62px] flex-none text-micro whitespace-nowrap text-muted-foreground tabular-nums">{time}</span>
       {/* 主标题用 cardTitle（行动项优先），与完整日历的卡片口径一致 */}
-      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{cardTitle(e)}</span>
+      <span className="min-w-0 flex-1 truncate text-small font-medium">{cardTitle(e)}</span>
       {density !== 'compact' && brief && (
-        <span className="hidden max-w-[240px] flex-none truncate text-[10.5px] text-muted-foreground @min-[720px]:block">{brief}</span>
+        <span className="hidden max-w-[240px] flex-none truncate text-micro text-muted-foreground @min-[720px]:block">{brief}</span>
       )}
     </div>
   )

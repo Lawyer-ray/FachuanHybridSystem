@@ -50,17 +50,17 @@ export function PartiesSection({ deal }: { deal: WorkbenchDeal }) {
           <div key={`${p.name}|${p.role}`} className={'border-b border-border-light py-[7px] last:border-b-0 ' + (i === firstOther && hasSplit ? 'mt-3.5' : '')}>
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
-                <span className={'text-[13px] font-semibold tracking-[-0.005em] ' + (p.ours ? '' : 'font-[600]')}>
+                <span className={'text-body font-semibold tracking-[-0.005em] ' + (p.ours ? '' : 'font-[600]')}>
                   {p.name}
                 </span>
-                <span className={'ml-2 text-[10.5px] text-muted-foreground ' + (p.ours ? 'text-foreground' : '')}>
+                <span className={'ml-2 text-micro text-muted-foreground ' + (p.ours ? 'text-foreground' : '')}>
                   {p.role || '当事人'}
                 </span>
               </div>
               <CopyButton title="复制该当事人信息" getText={() => partyCopyText(p)} />
             </div>
             {(p.legalRep || p.idno || p.phone || p.address) && (
-              <div className="mt-px text-[11px] leading-[1.55] break-all text-muted-foreground">
+              <div className="mt-px text-meta leading-[1.55] break-all text-muted-foreground">
                 {p.legalRep && <span className="mr-3 whitespace-nowrap">法定代表人 {p.legalRep}</span>}
                 {p.idno && <span className="mr-3 whitespace-nowrap tabular-nums">{p.idno}</span>}
                 {p.phone && <span className="mr-3 whitespace-nowrap tabular-nums">{p.phone}</span>}
@@ -86,19 +86,19 @@ export function TeamSection({ deal }: { deal: WorkbenchDeal }) {
           return (
             <div key={`${t.name}|${t.license || t.phone}`} className="border-b border-border-light py-[9px] last:border-b-0">
               <div className="flex items-baseline gap-[9px]">
-                <b className="text-[13px] font-[620]">{t.name}</b>
+                <b className="text-body font-[620]">{t.name}</b>
                 {t.primary && (
-                  <span className="flex-none rounded-[5px] border border-border px-[5px] text-[10px] text-muted-foreground">
+                  <span className="flex-none rounded-tag border border-border px-[5px] text-micro text-muted-foreground">
                     主办
                   </span>
                 )}
-                {tel && <span className="flex-none text-[11.5px] text-muted-foreground tabular-nums">{tel}</span>}
+                {tel && <span className="flex-none text-meta text-muted-foreground tabular-nums">{tel}</span>}
                 <div className="ml-auto self-center">
                   <CopyButton title="复制该律师信息" getText={() => lawyerCopyText(t, deal)} />
                 </div>
               </div>
               {(t.license || firm) && (
-                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                <div className="mt-0.5 text-meta text-muted-foreground">
                   {t.license && <span className="mr-3.5">执业证号 <span className="tabular-nums">{t.license}</span></span>}
                   {firm && <span>{firm}</span>}
                 </div>
@@ -123,7 +123,7 @@ export function FactsSection({ deal }: { deal: WorkbenchDeal }) {
         ))}
         {deal.customTerms && (
           <div className="col-span-full flex flex-col gap-[3px] border-b border-border-light py-[5px] text-xs last:border-b-0">
-            <span className="text-[11px] text-muted-foreground">自定义收费条款</span>
+            <span className="text-meta text-muted-foreground">自定义收费条款</span>
             <span className="leading-[1.7] text-secondary-foreground">{deal.customTerms}</span>
           </div>
         )}
@@ -143,7 +143,7 @@ export function PaymentsSection({ deal }: { deal: WorkbenchDeal }) {
           <div key={`${p.when}|${p.money}|${p.note}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-xs last:border-b-0">
             <span className="tabular-nums">{p.when}</span>
             <span className="font-[560] tabular-nums">{p.money}</span>
-            <span className="ml-auto flex-none text-[11px] text-muted-foreground">{p.note}</span>
+            <span className="ml-auto flex-none text-meta text-muted-foreground">{p.note}</span>
           </div>
         ))}
       </div>
@@ -160,7 +160,7 @@ export function RemindersSection({ deal }: { deal: WorkbenchDeal }) {
         {deal.work.map((w) => (
           <div key={`${w.t}|${w.dueFull}`} className="flex items-baseline gap-2.5 border-b border-border-light py-1.5 text-xs last:border-b-0">
             <span>{w.t}</span>
-            <span className="ml-auto flex-none text-[11px] text-muted-foreground tabular-nums">
+            <span className="ml-auto flex-none text-meta text-muted-foreground tabular-nums">
               {w.type ? w.type + ' · ' : ''}
               {w.dueFull}
             </span>
@@ -180,7 +180,7 @@ export function SupplementsSection({ deal }: { deal: WorkbenchDeal }) {
         {deal.supps.map((s) => (
           <div key={s.id} className="border-b border-border-light py-2.5 last:border-b-0">
             <div className="text-xs font-[560] text-secondary-foreground">{s.name}</div>
-            <div className="mt-px text-[11px] text-muted-foreground tabular-nums">
+            <div className="mt-px text-meta text-muted-foreground tabular-nums">
               {fmtCNDate(s.created_at)}
               {s.parties.length ? ' · ' + s.parties.length + ' 方当事人' : ''}
             </div>
@@ -234,7 +234,7 @@ export function CasesSection({
             </div>
             {/* 一句话摘要：一条线才报程序链，多条线只报条数。
                 原来那句 `3 个案件 · 一审 → 二审` 在多个平行程序线时会把两条说成一条。 */}
-            <div className="mt-0.5 text-[10.5px] text-muted-foreground/70">{caseLinesLabel(cases)}</div>
+            <div className="mt-0.5 text-micro text-muted-foreground/70">{caseLinesLabel(cases)}</div>
           </>
         )}
       </div>

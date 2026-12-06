@@ -146,7 +146,7 @@ export function PartyPicker({
             {mode === 'search' && (
               <>
                 {isSearching && (
-                  <span className="flex items-center gap-1.5 px-2 py-2 text-[12px] text-muted-foreground">
+                  <span className="flex items-center gap-1.5 px-2 py-2 text-small text-muted-foreground">
                     <LoaderCircle className="size-3.5 animate-spin" />
                     查客户库…
                   </span>
@@ -167,13 +167,13 @@ export function PartyPicker({
                           onPick(hit, role)
                           close()
                         }}
-                        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-[13px] enabled:hover:bg-secondary disabled:opacity-55"
+                        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-body enabled:hover:bg-secondary disabled:opacity-55"
                       >
                         <span className="grid size-5 shrink-0 place-items-center rounded bg-secondary">
                           <User className="size-3 text-secondary-foreground" />
                         </span>
                         <span className="min-w-0 flex-1 truncate">{hit.name}</span>
-                        <span className="shrink-0 text-[11px] text-muted-foreground">
+                        <span className="shrink-0 text-meta text-muted-foreground">
                           {added ? '已添加' : hit.is_our_client ? '我方' : '对方'}
                         </span>
                       </button>
@@ -181,7 +181,7 @@ export function PartyPicker({
                   })}
 
                 {noLocalHit && (
-                  <p className="px-2 pt-1.5 text-[11px] leading-[1.5] text-muted-foreground">
+                  <p className="px-2 pt-1.5 text-meta leading-[1.5] text-muted-foreground">
                     客户库里没有「{kw}」，可以查企业，或点右边「新增当事人」
                   </p>
                 )}
@@ -192,7 +192,7 @@ export function PartyPicker({
                     value={role}
                     disabled={disabled}
                     onChange={(e) => setRole(e.target.value)}
-                    className="h-6 flex-none rounded border border-border-light bg-transparent px-1 text-[11px] text-secondary-foreground outline-none hover:border-border focus-visible:border-ring"
+                    className="h-6 flex-none rounded border border-border-light bg-transparent px-1 text-meta text-secondary-foreground outline-none hover:border-border focus-visible:border-ring"
                   >
                     {PARTY_ROLE_OPTIONS.map((o) => (
                       <option key={o.value} value={o.value}>
@@ -204,7 +204,7 @@ export function PartyPicker({
                     type="button"
                     size="sm"
                     variant="outline"
-                    className="h-7 gap-1 px-2 text-[12px]"
+                    className="h-7 gap-1 px-2 text-small"
                     disabled={disabled}
                     onClick={() => setMode('company')}
                   >
@@ -236,7 +236,7 @@ export function PartyPicker({
       <Button
         type="button"
         variant="outline"
-        className="h-9 flex-none gap-1 px-3 text-[12.5px]"
+        className="h-9 flex-none gap-1 px-3 text-small"
         disabled={disabled}
         onClick={() => setManual({ name: keyword.trim() })}
       >

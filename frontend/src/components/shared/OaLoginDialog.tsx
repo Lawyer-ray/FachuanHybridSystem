@@ -121,7 +121,7 @@ export function OaLoginDialog({
               alt="律所 OA 登录二维码"
               className="size-[220px] rounded-lg border border-border bg-white object-contain p-1.5"
             />
-            <p className="text-[11.5px] text-muted-foreground">企业微信 › 扫一扫</p>
+            <p className="text-meta text-muted-foreground">企业微信 › 扫一扫</p>
           </div>
         ) : null}
 
@@ -135,11 +135,11 @@ export function OaLoginDialog({
               <Loader2 className="size-4 animate-spin text-muted-foreground" />
             )}
           </span>
-          <p className="min-w-0 text-[12.5px] leading-[1.6] text-secondary-foreground">{message}</p>
+          <p className="min-w-0 text-small leading-[1.6] text-secondary-foreground">{message}</p>
         </div>
 
         {state === 'failed' && (
-          <p className="text-[11px] leading-[1.6] text-muted-foreground">
+          <p className="text-meta leading-[1.6] text-muted-foreground">
             没扫成不影响其它操作；需要在 OA 里查利冲时，再点一次「重新打开登录窗口」即可。
           </p>
         )}

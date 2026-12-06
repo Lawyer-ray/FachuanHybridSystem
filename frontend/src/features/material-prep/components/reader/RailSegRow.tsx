@@ -185,13 +185,13 @@ export function RailSegRow({
                 if (e.key === 'Enter') commit()
                 if (e.key === 'Escape') onStartEdit()
               }}
-              className="h-6 min-w-0 flex-1 rounded border border-zinc-400 bg-white px-1.5 text-[12.5px] outline-none"
+              className="h-6 min-w-0 flex-1 rounded border border-zinc-400 bg-white px-1.5 text-small outline-none"
             />
           ) : (
             <SegmentName name={displayName} />
           )}
           {meta && !editing && (
-            <span className="flex-none text-[10.5px] tabular-nums text-muted-foreground">{meta}</span>
+            <span className="flex-none text-micro tabular-nums text-muted-foreground">{meta}</span>
           )}
           {/* 质量标记：只给一个极淡的灰图标，不上色、不加文字。
               左栏是「找材料」的目录，上一版正是因此把彩色类型圆点删掉了；
@@ -243,9 +243,9 @@ export function RailSegRow({
  */
 function SegmentName({ name }: { name: string }) {
   const { head, tail } = splitNameTail(name)
-  if (!tail) return <span className="min-w-0 flex-1 truncate text-[13px]">{name}</span>
+  if (!tail) return <span className="min-w-0 flex-1 truncate text-body">{name}</span>
   return (
-    <span data-seg-name className="flex min-w-0 flex-1 items-baseline text-[13px]">
+    <span data-seg-name className="flex min-w-0 flex-1 items-baseline text-body">
       <span className="min-w-0 flex-1 truncate">{head}</span>
       <span data-seg-name-tail className="flex-none">
         {tail}

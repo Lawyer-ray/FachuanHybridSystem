@@ -50,40 +50,40 @@ export function RedReenactCard({
   const reissue = group.reissue
 
   return (
-    <div className="rounded-[10px] border border-destructive/30 bg-card px-2.5 py-2">
+    <div className="rounded-card border border-destructive/30 bg-card px-2.5 py-2">
       {/* 抬头：红票标识 + 项目名 */}
       <div className="flex items-baseline gap-2">
         <span
           className={cn(
-            'flex-none rounded-[99px] border px-[7px] py-[1px] text-[10px] font-semibold',
+            'flex-none rounded-pill border px-[7px] py-[1px] text-micro font-semibold',
             RED_TONE.chip,
           )}
         >
           {RED_TONE.label}
         </span>
-        <span className="truncate text-[11.5px] font-medium" title={red.confirmed_contract_name ?? ''}>
+        <span className="truncate text-meta font-medium" title={red.confirmed_contract_name ?? ''}>
           {red.confirmed_contract_name || red.suggested_contract_name || '项目待定'}
         </span>
       </div>
 
       {/* 三段：原票 → 红票 → 新票 */}
       <div className="mt-[6px] flex flex-col gap-[2px]">
-        <div className="flex items-baseline gap-1.5 text-[11px]">
-          <span className="flex-none text-[10.5px] text-muted-foreground">原票</span>
-          <span className="truncate font-mono text-[10.5px]">{itemNumber(group.original?.invoice_number)}</span>
+        <div className="flex items-baseline gap-1.5 text-meta">
+          <span className="flex-none text-micro text-muted-foreground">原票</span>
+          <span className="truncate font-mono text-micro">{itemNumber(group.original?.invoice_number)}</span>
           <span className="ml-auto flex-none tabular-nums">{itemAmount(group.original?.total_amount)}</span>
         </div>
 
-        <div className="flex items-center gap-1 pl-1 text-[10.5px] text-destructive">
+        <div className="flex items-center gap-1 pl-1 text-micro text-destructive">
           <ArrowDown className="h-3 w-3 flex-none" aria-hidden />
           <span>红票</span>
           <span className="truncate font-mono">{itemNumber(group.red.invoice_number)}</span>
           <span className="ml-auto flex-none tabular-nums">{amountText(red)}</span>
         </div>
 
-        <div className="flex items-baseline gap-1.5 text-[11px]">
-          <span className="flex-none text-[10.5px] text-muted-foreground">新票</span>
-          <span className="truncate font-mono text-[10.5px]">
+        <div className="flex items-baseline gap-1.5 text-meta">
+          <span className="flex-none text-micro text-muted-foreground">新票</span>
+          <span className="truncate font-mono text-micro">
             {reissue == null ? '未挑到新票' : itemNumber(reissue.invoice_number)}
           </span>
           <span className="ml-auto flex-none tabular-nums">{reissue == null ? '—' : itemAmount(reissue.total_amount)}</span>
@@ -91,7 +91,7 @@ export function RedReenactCard({
       </div>
 
       {/* 后果说明：点下去发生什么，必须先说得清 */}
-      <div className="mt-[5px] flex items-start gap-1 text-[10.5px] leading-[1.35] text-muted-foreground">
+      <div className="mt-[5px] flex items-start gap-1 text-micro leading-[1.35] text-muted-foreground">
         <Info className="mt-[1px] h-3 w-3 flex-none opacity-60" aria-hidden />
         <span className="min-w-0">{blocked ? RED_REENACT_COPY.blocked : '冲红后原票作废，新票替代原票入账'}</span>
       </div>
@@ -102,7 +102,7 @@ export function RedReenactCard({
           type="button"
           disabled={busy || !reenactable}
           onClick={onConfirmReenact}
-          className={cn(BTN_PRIMARY, 'h-[26px] px-2.5 text-[10.5px]')}
+          className={cn(BTN_PRIMARY, 'h-[26px] px-2.5 text-micro')}
           title={reenactTitle(group, reenactable)}
         >
           <SplitSquareHorizontal className="h-3 w-3" aria-hidden />
@@ -130,7 +130,7 @@ export function RedReenactCard({
         <button
           type="button"
           onClick={onDetail}
-          className="ml-auto rounded-[6px] px-1 py-[2px] text-[10.5px] text-muted-foreground transition-colors hover:text-foreground"
+          className="ml-auto rounded-ctl px-1 py-[2px] text-micro text-muted-foreground transition-colors hover:text-foreground"
         >
           详情
         </button>

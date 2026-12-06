@@ -140,10 +140,10 @@ export function AssignModal({
         {/* 头部：关闭按钮复用 DialogContent 自带的右上角 DialogClose（比手写头部按钮
             少一份重复实现），标题纯展示、不再附加入口 */}
         <div className="flex items-center justify-between border-b border-border px-5 py-4 pr-12">
-          <DialogTitle id="assign-modal-title" className="text-[15px] font-semibold">材料归属</DialogTitle>
+          <DialogTitle id="assign-modal-title" className="text-lead font-semibold">材料归属</DialogTitle>
         </div>
 
-        <div className="px-5 py-2 text-[12.5px] text-muted-foreground">
+        <div className="px-5 py-2 text-small text-muted-foreground">
           {count} 份材料{who && <> · 委托人 {who}</>}
         </div>
 
@@ -157,8 +157,8 @@ export function AssignModal({
           >
             <input type="radio" name="t" checked={target === 'existing'} onChange={() => setTarget('existing')} className="mt-0.5" />
             <div>
-              <div className="text-[13.5px] font-medium">追加到已有案件</div>
-              <div className="mt-0.5 text-[12px] text-muted-foreground">同一案子收到的新材料 —— 输入案号或当事人自己找</div>
+              <div className="text-body font-medium">追加到已有案件</div>
+              <div className="mt-0.5 text-small text-muted-foreground">同一案子收到的新材料 —— 输入案号或当事人自己找</div>
             </div>
           </label>
           {target === 'existing' && (
@@ -173,14 +173,14 @@ export function AssignModal({
                     setPickCase(null)
                   }}
                   placeholder="输入案号 / 当事人 / 案由"
-                  className="h-9 w-full rounded-lg border border-input bg-background pl-8 pr-3 text-[13px] outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
+                  className="h-9 w-full rounded-lg border border-input bg-background pl-8 pr-3 text-body outline-none focus:border-blue-300 focus:ring-2 focus:ring-blue-100"
                 />
               </div>
               <div className="mt-2 max-h-[220px] overflow-y-auto">
-                {loading && <div className="flex items-center gap-2 px-1 py-2 text-[12px] text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> 搜索中…</div>}
-                {!q && <div className="px-1 py-2 text-[12px] text-muted-foreground">输入关键词后会在这里显示匹配的案件</div>}
+                {loading && <div className="flex items-center gap-2 px-1 py-2 text-small text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> 搜索中…</div>}
+                {!q && <div className="px-1 py-2 text-small text-muted-foreground">输入关键词后会在这里显示匹配的案件</div>}
                 {q && !loading && cases.length === 0 && (
-                  <div className="px-1 py-2 text-[12px] text-muted-foreground">没有匹配的案件 —— 换个关键词，或改用「新建案件」</div>
+                  <div className="px-1 py-2 text-small text-muted-foreground">没有匹配的案件 —— 换个关键词，或改用「新建案件」</div>
                 )}
                 {cases.map((c) => (
                   <button
@@ -192,8 +192,8 @@ export function AssignModal({
                       pickCase?.id === c.id && 'bg-blue-50 ring-1 ring-blue-200',
                     )}
                   >
-                    <span className="min-w-0 flex-1 truncate text-[13px]">{c.name}</span>
-                    <span className="flex-none text-[11px] tabular-nums text-muted-foreground">
+                    <span className="min-w-0 flex-1 truncate text-body">{c.name}</span>
+                    <span className="flex-none text-meta tabular-nums text-muted-foreground">
                       {c.filing_number || c.case_numbers?.[0]?.number || '无案号'}
                     </span>
                   </button>
@@ -218,35 +218,35 @@ export function AssignModal({
           >
             <input type="radio" name="t" checked={target === 'new'} onChange={() => setTarget('new')} className="mt-0.5" />
             <div>
-              <div className="text-[13.5px] font-medium">新建案件</div>
-              <div className="mt-0.5 text-[12px] text-muted-foreground">这批材料属于一个新案子</div>
+              <div className="text-body font-medium">新建案件</div>
+              <div className="mt-0.5 text-small text-muted-foreground">这批材料属于一个新案子</div>
             </div>
           </label>
           {target === 'new' && (
             <div className="mt-2 rounded-xl border border-border bg-card p-3">
-              <label className="flex items-center gap-2 text-[13px]">
+              <label className="flex items-center gap-2 text-body">
                 <input type="radio" name="c" checked={contract === 'has'} onChange={() => setContract('has')} />
                 已有委托合同，直接建案
               </label>
-              <div className="mt-2 rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-[12px] text-muted-foreground">
+              <div className="mt-2 rounded-lg border border-dashed border-zinc-300 px-3 py-2 text-small text-muted-foreground">
                 合同检索为占位模块，后续接入真实合同库。现在就按「直接建案」处理。
               </div>
 
-              <label className="mt-3 flex items-center gap-2 text-[13px]">
+              <label className="mt-3 flex items-center gap-2 text-body">
                 <input type="radio" name="c" checked={contract === 'none'} onChange={() => setContract('none')} />
                 还没有合同，先创建合同
               </label>
               {contract === 'none' && (
                 <div className="mt-2 rounded-lg border border-border p-3">
-                  <div className="mb-2 text-[12px] text-muted-foreground">生成委托合同要用到这些 —— 在这儿补就行，右栏没记也没关系。</div>
+                  <div className="mb-2 text-small text-muted-foreground">生成委托合同要用到这些 —— 在这儿补就行，右栏没记也没关系。</div>
                   {['委托人', '对方当事人', '标的额'].map((k) => (
-                    <label key={k} className="mb-2 flex items-center gap-2 text-[12.5px]">
+                    <label key={k} className="mb-2 flex items-center gap-2 text-small">
                       <span className="w-[72px] flex-none">{k}</span>
                       <input
                         value={fields[k] ?? ''}
                         placeholder={k === '委托人' ? '姓名或单位' : '可以空'}
                         onChange={(e) => setField(k, e.target.value)}
-                        className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-[13px] outline-none focus:border-blue-300"
+                        className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-body outline-none focus:border-blue-300"
                       />
                     </label>
                   ))}
@@ -259,7 +259,7 @@ export function AssignModal({
         {/* 底部 */}
         <div className="border-t border-border px-5 py-3.5">
           {/* 归案成功后按拆分任务把每段落进案件卷宗目录；归档失败只提示、不影响归案 */}
-          <label className="flex cursor-pointer items-center gap-2 text-[12.5px]">
+          <label className="flex cursor-pointer items-center gap-2 text-small">
             <input
               type="checkbox"
               checked={archiveToFolder}
@@ -282,7 +282,7 @@ export function AssignModal({
             }}
           />
           <div className="mt-2.5 flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted-foreground">{why}</span>
+            <span className="min-w-0 flex-1 truncate text-small text-muted-foreground">{why}</span>
             <Button variant="outline" size="sm" onClick={onCancel}>
               取消
             </Button>

@@ -23,7 +23,7 @@ function notifySummary(nr: Record<string, unknown> | null): string | null {
 /** 详情折叠区里的一行「标签: 值」 */
 function Field({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex gap-2 text-[11.5px] leading-relaxed">
+    <div className="flex gap-2 text-meta leading-relaxed">
       <span className="w-[62px] flex-none text-muted-foreground">{label}</span>
       <span className="min-w-0 flex-1 break-words">{value}</span>
     </div>
@@ -63,25 +63,25 @@ export function SmsSuccessBody({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2 rounded-[10px] border border-status-green/40 bg-status-green-bg px-3 py-2">
+      <div className="flex items-center gap-2 rounded-card border border-status-green/40 bg-status-green-bg px-3 py-2">
         <Link2 className="h-3.5 w-3.5 flex-none text-status-green" />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold">
+        <span className="min-w-0 flex-1 truncate text-small font-semibold">
           {detail.case ? `已归档到案件：${detail.case.name}` : '本次未关联案件（通知类短信）'}
         </span>
       </div>
 
       {docs.length > 0 ? (
         <div className="flex flex-col gap-2">
-          <div className="text-[11px] font-semibold text-muted-foreground">
+          <div className="text-meta font-semibold text-muted-foreground">
             已下载文书 {docs.length} 件（文件已按案件规范自动重命名）
           </div>
           {docs.map((d, i) => (
             <div
               key={`${d.id ?? 'doc'}-${i}`}
-              className="flex items-center gap-2.5 rounded-[10px] border border-border bg-secondary/40 px-3 py-2 transition-colors hover:bg-secondary/70"
+              className="flex items-center gap-2.5 rounded-card border border-border bg-secondary/40 px-3 py-2 transition-colors hover:bg-secondary/70"
             >
               <FileText className="h-4 w-4 flex-none text-status-blue" />
-              <span className="min-w-0 flex-1 truncate text-[12px] font-medium" title={d.name}>
+              <span className="min-w-0 flex-1 truncate text-small font-medium" title={d.name}>
                 {d.name}
               </span>
               <button
@@ -102,7 +102,7 @@ export function SmsSuccessBody({
           ))}
         </div>
       ) : (
-        <div className="rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] text-muted-foreground">
+        <div className="rounded-card border border-border bg-secondary/40 px-3 py-2 text-meta text-muted-foreground">
           本次短信没有附带可下载文书。
         </div>
       )}
@@ -117,14 +117,14 @@ export function SmsSuccessBody({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1 self-start text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+        className="flex items-center gap-1 self-start text-meta font-medium text-muted-foreground transition-colors hover:text-foreground"
       >
         <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', open && 'rotate-180')} />
         {open ? '收起详情' : '查看详情'}
       </button>
 
       {open && (
-        <div className="animate-in fade-in slide-in-from-top-1 flex flex-col gap-1.5 rounded-[10px] border border-border bg-secondary/30 px-3 py-2.5 duration-200">
+        <div className="animate-in fade-in slide-in-from-top-1 flex flex-col gap-1.5 rounded-card border border-border bg-secondary/30 px-3 py-2.5 duration-200">
           <Field label="状态" value={SMS_STATUS_LABEL[detail.status] ?? detail.status} />
           {detail.sms_type && <Field label="短信类型" value={SMS_TYPE_LABEL[detail.sms_type] ?? detail.sms_type} />}
           {detail.case_numbers.length > 0 && <Field label="案号" value={detail.case_numbers.join('、')} />}
@@ -132,8 +132,8 @@ export function SmsSuccessBody({
           {notify && <Field label="通知" value={notify} />}
           <Field label="重试次数" value={String(detail.retry_count)} />
           <div className="mt-1 border-t border-border pt-2">
-            <div className="mb-1 text-[11.5px] text-muted-foreground">短信原文</div>
-            <pre className="max-h-[120px] overflow-auto rounded-[8px] border border-border bg-background px-2.5 py-2 text-[11px] leading-[1.6] whitespace-pre-wrap break-all">
+            <div className="mb-1 text-meta text-muted-foreground">短信原文</div>
+            <pre className="max-h-[120px] overflow-auto rounded-card border border-border bg-background px-2.5 py-2 text-meta leading-[1.6] whitespace-pre-wrap break-all">
               {detail.content}
             </pre>
           </div>

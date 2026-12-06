@@ -173,7 +173,7 @@ export function AppShell() {
         }
       >
         <Sparkles className="size-[17px] flex-none text-background/70" />
-        <span className="min-w-0 flex-1 truncate text-left text-[13px] font-[560] tracking-[0.01em]">
+        <span className="min-w-0 flex-1 truncate text-left text-body font-[560] tracking-[0.01em]">
           问 AI…
         </span>
         <span className="flex size-9 flex-none items-center justify-center rounded-full bg-background/15">

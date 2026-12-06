@@ -38,8 +38,8 @@ export function ProjectPicker({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[560px]">
         <DialogHeader>
-          <DialogTitle className="text-[15px]">换个项目</DialogTitle>
-          <DialogDescription className="text-[12px]">
+          <DialogTitle className="text-lead">换个项目</DialogTitle>
+          <DialogDescription className="text-small">
             只列出仍可收款的在办项目（已收满、已归档、案件已结案的不会出现）。
           </DialogDescription>
         </DialogHeader>
@@ -51,14 +51,14 @@ export function ProjectPicker({
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             placeholder="搜索项目名称或建档号"
-            className="h-8 pl-8 text-[12.5px]"
+            className="h-8 pl-8 text-small"
           />
         </div>
 
-        <div className="mt-2 max-h-[320px] overflow-y-auto rounded-[8px] border border-border">
-          {isLoading && <div className="px-3 py-6 text-center text-[12px] text-muted-foreground">正在载入…</div>}
+        <div className="mt-2 max-h-[320px] overflow-y-auto rounded-card border border-border">
+          {isLoading && <div className="px-3 py-6 text-center text-small text-muted-foreground">正在载入…</div>}
           {isError && (
-            <div className="px-3 py-6 text-center text-[12px] text-destructive">
+            <div className="px-3 py-6 text-center text-small text-destructive">
               {errMessage(error, '项目列表加载失败')}
               <button type="button" className="ml-1.5 underline" onClick={() => void refetch()}>
                 重试
@@ -66,7 +66,7 @@ export function ProjectPicker({
             </div>
           )}
           {!isLoading && !isError && data.length === 0 && (
-            <div className="px-3 py-6 text-center text-[12px] text-muted-foreground">没有可收款的项目</div>
+            <div className="px-3 py-6 text-center text-small text-muted-foreground">没有可收款的项目</div>
           )}
           {data.map((c) => (
             <button
@@ -86,8 +86,8 @@ export function ProjectPicker({
                 aria-hidden
               />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12.5px] font-medium">{c.name}</span>
-                <span className="block truncate text-[10.5px] text-muted-foreground">{contractHint(c) || c.fee_mode}</span>
+                <span className="block truncate text-small font-medium">{c.name}</span>
+                <span className="block truncate text-micro text-muted-foreground">{contractHint(c) || c.fee_mode}</span>
               </span>
             </button>
           ))}
@@ -97,7 +97,7 @@ export function ProjectPicker({
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="rounded-[7px] px-3 py-[6px] text-[12.5px] text-muted-foreground transition-colors hover:text-foreground"
+            className="rounded-ctl px-3 py-[6px] text-small text-muted-foreground transition-colors hover:text-foreground"
           >
             取消
           </button>

@@ -30,8 +30,8 @@ export function StatusBadge({
     <span
       title={title}
       className={cn(
-        'inline-flex flex-none items-center rounded-[4px] border px-1.5 leading-[1.6] font-medium whitespace-nowrap',
-        size === 'xs' ? 'text-[10px]' : 'text-[11px]',
+        'inline-flex flex-none items-center rounded-tag border px-1.5 leading-[1.6] font-medium whitespace-nowrap',
+        size === 'xs' ? 'text-micro' : 'text-meta',
         BADGE_TONE_CLS[tone],
         className,
       )}

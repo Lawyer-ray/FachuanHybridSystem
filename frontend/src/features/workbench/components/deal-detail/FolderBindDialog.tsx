@@ -195,7 +195,7 @@ export function FolderBindDialog({
         </div>
 
         {/* 固定高度：上下钻、展开/收起都不再改变弹窗尺寸（内容变高变矮都会看着像闪一下） */}
-        <div className="h-[280px] overflow-y-auto rounded-[8px] border border-border p-1">
+        <div className="h-[280px] overflow-y-auto rounded-card border border-border p-1">
           <FolderBrowseTree
             kind={kind}
             rootPath={root}
@@ -206,7 +206,7 @@ export function FolderBindDialog({
           />
         </div>
 
-        {error && <p className="text-[12px] text-status-red">{error}</p>}
+        {error && <p className="text-small text-status-red">{error}</p>}
 
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={onClose} disabled={busy}>

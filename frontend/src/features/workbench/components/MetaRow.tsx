@@ -2,7 +2,7 @@
 export function MetaRow({ k, v }: { k: string; v: string }) {
   return (
     <div className="flex items-baseline justify-between gap-3 border-b border-border-light py-[5px] text-xs last:border-b-0">
-      <span className="flex-none text-[11px] text-muted-foreground">{k}</span>
+      <span className="flex-none text-meta text-muted-foreground">{k}</span>
       <span className="min-w-0 text-right font-[560] break-all tabular-nums">{v}</span>
     </div>
   )

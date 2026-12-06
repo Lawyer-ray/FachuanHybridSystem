@@ -11,12 +11,12 @@ import { selectCls } from '../field-styles'
 export function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="text-[12px] font-[600] text-secondary-foreground">{label}</span>
+      <span className="text-small font-[600] text-secondary-foreground">{label}</span>
       {children}
       {error ? (
-        <span className="text-[11px] text-status-red">{error}</span>
+        <span className="text-meta text-status-red">{error}</span>
       ) : hint ? (
-        <span className="text-[11px] text-muted-foreground/80">{hint}</span>
+        <span className="text-meta text-muted-foreground/80">{hint}</span>
       ) : null}
     </label>
   )

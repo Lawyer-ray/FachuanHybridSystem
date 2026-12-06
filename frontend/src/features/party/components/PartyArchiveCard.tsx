@@ -36,9 +36,9 @@ export function PartyArchiveCard({
   onSave: (patch: Partial<PartyWriteInput>) => Promise<unknown>
 }) {
   return (
-    <section className="overflow-hidden rounded-[12px] border border-border bg-card shadow-sm">
+    <section className="overflow-hidden rounded-panel border border-border bg-card shadow-sm">
       <header className="flex items-center gap-2 border-b border-border px-4 pt-[15px] pb-2.5">
-        <b className="text-[13.5px] font-semibold">当事人档案</b>
+        <b className="text-body font-semibold">当事人档案</b>
       </header>
 
       {editing ? (
@@ -119,7 +119,7 @@ function EditBody({
   return (
     <div className="flex flex-col gap-3 px-4 py-4">
       {/* 常驻警告：阵营是「改一个字、后端连带改合同角色」的字段，不能只在点开阵营时提示 */}
-      <div className="flex items-start gap-2 rounded-[8px] border border-status-yellow/40 bg-status-yellow-bg px-2.5 py-2 text-[11.5px] leading-relaxed text-secondary-foreground">
+      <div className="flex items-start gap-2 rounded-card border border-status-yellow/40 bg-status-yellow-bg px-2.5 py-2 text-meta leading-relaxed text-secondary-foreground">
         <AlertTriangle className="mt-0.5 size-3.5 flex-none text-status-yellow" aria-hidden />
         <span>改阵营会连带把已挂合同里的「委托人」角色降级为「对方当事人」，保存前请确认。</span>
       </div>
@@ -136,7 +136,7 @@ function EditBody({
           type="button"
           onClick={() => void submit()}
           disabled={!dirty || saving || !form.name.trim()}
-          className="inline-flex h-[31px] items-center gap-1.5 rounded-[8px] border border-foreground bg-foreground px-[13px] text-[12.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
+          className="inline-flex h-[31px] items-center gap-1.5 rounded-card border border-foreground bg-foreground px-[13px] text-small font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {saving ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : null}
           {saving ? '保存中…' : '保存'}
@@ -145,11 +145,11 @@ function EditBody({
           type="button"
           onClick={onCancel}
           disabled={saving}
-          className="inline-flex h-[31px] flex-none items-center rounded-[8px] border border-border bg-card px-[13px] text-[12.5px] font-[550] text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
+          className="inline-flex h-[31px] flex-none items-center rounded-card border border-border bg-card px-[13px] text-small font-[550] text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
         >
           取消
         </button>
-        {dirty ? null : <span className="text-[11px] text-muted-foreground">没有改动</span>}
+        {dirty ? null : <span className="text-meta text-muted-foreground">没有改动</span>}
       </div>
     </div>
   )
@@ -158,10 +158,10 @@ function EditBody({
 function Row({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex items-start gap-3 border-b border-border-light py-[7px] last:border-0">
-      <dt className="w-[92px] flex-none text-[12.5px] leading-[1.7] text-muted-foreground">
+      <dt className="w-[92px] flex-none text-small leading-[1.7] text-muted-foreground">
         {label}
       </dt>
-      <dd className="min-w-0 flex-1 break-words text-[13px] leading-[1.7] text-foreground">
+      <dd className="min-w-0 flex-1 break-words text-body leading-[1.7] text-foreground">
         {value}
       </dd>
     </div>

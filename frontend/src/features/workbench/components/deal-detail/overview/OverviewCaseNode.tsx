@@ -81,7 +81,7 @@ export function OverviewCaseNode({
         onClick={() => onJump(c.id)}
         title={'跳到 ' + compactTip}
         className={
-          'relative flex w-full min-w-0 cursor-pointer flex-col justify-center gap-px rounded-[7px] border px-1.5 py-[3px] text-left transition-colors' +
+          'relative flex w-full min-w-0 cursor-pointer flex-col justify-center gap-px rounded-ctl border px-1.5 py-[3px] text-left transition-colors' +
           warnBar +
           ' ' +
           (done
@@ -94,14 +94,14 @@ export function OverviewCaseNode({
           <StateDot state={done ? 'done' : 'cur'} size={6} />
           <span
             className={
-              'min-w-0 flex-1 truncate text-[11px] font-[620] tabular-nums ' +
+              'min-w-0 flex-1 truncate text-meta font-[620] tabular-nums ' +
               (done ? 'text-muted-foreground' : 'text-secondary-foreground')
             }
           >
             {ref ? shortCaseNumber(ref) : '案号待补'}
           </span>
         </span>
-        <span className="min-w-0 truncate pl-[10px] text-[10px] text-muted-foreground/75 tabular-nums">
+        <span className="min-w-0 truncate pl-[10px] text-micro text-muted-foreground/75 tabular-nums">
           {c.from || c.st}
         </span>
       </button>
@@ -114,7 +114,7 @@ export function OverviewCaseNode({
       onClick={() => onJump(c.id)}
       title={'跳到 ' + c.name}
       className={
-        '@container relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-[9px] border px-2.5 py-[7px] text-left transition-colors' +
+        '@container relative flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-card border px-2.5 py-[7px] text-left transition-colors' +
         warnBar +
         ' ' +
         (done
@@ -129,22 +129,22 @@ export function OverviewCaseNode({
       <span className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="flex min-w-0 items-baseline gap-1.5">
           {stageHint && (
-            <span className="flex-none text-[10px] font-[600] text-muted-foreground/70">{stageHint}</span>
+            <span className="flex-none text-micro font-[600] text-muted-foreground/70">{stageHint}</span>
           )}
           <span
             className={
-              'min-w-0 flex-1 truncate text-[11.5px] font-[620] tabular-nums ' +
+              'min-w-0 flex-1 truncate text-meta font-[620] tabular-nums ' +
               (done ? 'text-muted-foreground' : 'text-secondary-foreground')
             }
           >
-            {ref || <span className="text-[10.5px] font-[500] text-muted-foreground/55">案号待补</span>}
+            {ref || <span className="text-micro font-[500] text-muted-foreground/55">案号待补</span>}
           </span>
           {/* 状态贴在首行右端。窄格子里它让位：格子小于 215px 时这句会挤掉 33px 的案号，
               而状态本来就由「整格深浅 + 左侧状态点 + 图例」三重表达，文字是加强不是唯一通道。
               判据用容器查询而不是视口断点——格宽取决于列数与侧栏，与视口不是一一对应。 */}
           <span
             className={
-              'hidden flex-none text-[10px] @min-[215px]:inline ' +
+              'hidden flex-none text-micro @min-[215px]:inline ' +
               (done ? 'text-muted-foreground/60' : 'font-[600] text-foreground/70')
             }
           >
@@ -153,7 +153,7 @@ export function OverviewCaseNode({
         </span>
         {/* 机构 · 收案日放在同一行：列宽随视口伸缩，塞两栏时窄屏会把案号截成「（2026…」，
             而机构与日期天生可以自然截断，不抢身份信息的位置 */}
-        <span className="min-w-0 truncate text-[10.5px] text-muted-foreground/85">
+        <span className="min-w-0 truncate text-micro text-muted-foreground/85">
           {c.auth || c.cause || '—'}
           {c.from && <span className="tabular-nums"> · {c.from}</span>}
         </span>

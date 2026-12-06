@@ -24,7 +24,7 @@ import { dropzonePropsFor, useArchiveDnd } from './archive-dnd'
  * ═══ 视觉口径照着 admin 来（2026-12-03 用户实指「admin 明显更干净舒服」）═══
  * admin 的一行是**一张卡片**：抬头发色（模板项浅蓝 / 已完成浅绿 / 普通浅灰）、
  * 材料区白底、两者之间一条发丝线。而不是「一张大表 + 行间分隔线」——
- * 后者在一屏 20 项时会糊成一片灰线。所以这里同样：`rounded-[6px] border` 的卡片，
+ * 后者在一屏 20 项时会糊成一片灰线。所以这里同样：`rounded-ctl border` 的卡片，
  * 抬头带底色，材料区 `bg-card`。
  *
  * ═══ 状态标记的优先级是抄来的，不是自己编的 ═══
@@ -96,7 +96,7 @@ export function ArchiveItemRow({
     <li
       {...dropzonePropsFor(dnd, item.code)}
       className={cn(
-        'overflow-hidden rounded-[6px] border transition-colors',
+        'overflow-hidden rounded-ctl border transition-colors',
         isTemplate
           ? 'border-status-blue/20 bg-status-blue-bg/40'
           : completed
@@ -116,18 +116,18 @@ export function ArchiveItemRow({
               title={completed && !isTemplate ? '预览合并件（多个文件合并成一份 PDF）' : item.name}
               onClick={() => !isTemplate && completed && onOpenItem(item.code, true)}
               className={cn(
-                'text-left text-[12.5px] leading-[1.5] font-[600]',
+                'text-left text-small leading-[1.5] font-[600]',
                 completed && !isTemplate ? 'transition-colors hover:text-foreground hover:underline hover:underline-offset-2' : 'cursor-default',
               )}
             >
-              <span className="mr-1 text-[11px] font-normal text-muted-foreground/70 tabular-nums">{index}.</span>
+              <span className="mr-1 text-meta font-normal text-muted-foreground/70 tabular-nums">{index}.</span>
               {item.name}
             </button>
             <Tag tone={item.required ? 'warn' : 'mute'}>{item.required ? '必填' : '可选'}</Tag>
             <Tag tone="mute">{SOURCE_LABEL[item.source] ?? item.source}</Tag>
             {/* 材料份数：admin 抬头右侧的 `(n)`，一眼看出这项归了几份（0 就不显示） */}
             {materialCount > 0 && (
-              <span className="text-[10.5px] text-muted-foreground/80 tabular-nums">({materialCount})</span>
+              <span className="text-micro text-muted-foreground/80 tabular-nums">({materialCount})</span>
             )}
             {!completed && item.has_case_material && <Tag tone="info">可从案件材料同步</Tag>}
           </div>
@@ -209,7 +209,7 @@ const SOURCE_LABEL: Record<string, string> = {
 
 /** 状态标记：优先级见文件头注释。`completed` 由调用方传入 */
 function StatusBadge({ item, completed }: { item: ArchiveChecklistItem; completed: boolean }) {
-  const base = 'mt-[3px] grid size-[15px] flex-none place-items-center rounded-full border text-[9px]'
+  const base = 'mt-[3px] grid size-[15px] flex-none place-items-center rounded-full border text-micro'
   if (item.template != null) {
     return (
       <span className={cn(base, 'border-status-blue/30 bg-status-blue-bg text-status-blue')} title="系统可自动生成">
@@ -260,7 +260,7 @@ function Tag({ tone, children }: { tone: 'warn' | 'info' | 'mute'; children: Rea
         ? 'border-status-blue/30 bg-status-blue-bg text-status-blue'
         : 'border-border-light bg-secondary text-muted-foreground'
   return (
-    <span className={cn('rounded-[4px] border px-1 text-[10px] leading-[1.6] whitespace-nowrap', cls)}>{children}</span>
+    <span className={cn('rounded-tag border px-1 text-micro leading-[1.6] whitespace-nowrap', cls)}>{children}</span>
   )
 }
 
@@ -283,7 +283,7 @@ function IconButton({
       type="button"
       title={title}
       aria-label={title}
-      className="grid size-[26px] place-items-center rounded-[7px] text-muted-foreground/80 transition-colors hover:bg-secondary hover:text-foreground"
+      className="grid size-[26px] place-items-center rounded-ctl text-muted-foreground/80 transition-colors hover:bg-secondary hover:text-foreground"
       onClick={onClick}
     >
       {children}

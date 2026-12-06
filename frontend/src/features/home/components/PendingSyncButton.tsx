@@ -92,8 +92,8 @@ export function PendingSyncButton() {
       disabled={busy}
       title="同步最近 1 天的邮件（到账通知与发票）"
       className={cn(
-        'flex h-[22px] items-center gap-1 rounded-[6px] border border-border bg-card px-1.5',
-        'text-[10.5px] font-medium text-secondary-foreground transition-colors',
+        'flex h-[22px] items-center gap-1 rounded-ctl border border-border bg-card px-1.5',
+        'text-micro font-medium text-secondary-foreground transition-colors',
         busy ? 'cursor-wait opacity-60' : 'hover:bg-secondary hover:text-foreground',
       )}
     >

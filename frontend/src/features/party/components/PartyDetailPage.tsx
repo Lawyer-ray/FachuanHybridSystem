@@ -134,17 +134,17 @@ export function PartyDetailPage() {
 
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] max-[680px]:px-3 max-[680px]:pt-4">
-      <nav className="mb-3.5 text-[12.5px] text-muted-foreground">
+      <nav className="mb-3.5 text-small text-muted-foreground">
         <Link to={clientList()} className="transition-colors hover:text-foreground">← 当事人库</Link>
       </nav>
 
       <header className="mb-4">
         <div className="flex flex-wrap items-start gap-[18px]">
           <div className="min-w-0 flex-1 max-[680px]:basis-full">
-            <h1 className="text-[23px] leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-[19px]">
+            <h1 className="text-display leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-title">
               {party.name}
             </h1>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted-foreground">
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-muted-foreground">
               <StatusBadge tone="neutral">{SIDE_LABEL[party.is_our_client ? 'ours' : 'theirs']}</StatusBadge>
               <StatusBadge tone="neutral">{party.client_type_label}</StatusBadge>
               <span className="tabular-nums">#{party.id}</span>
@@ -153,7 +153,7 @@ export function PartyDetailPage() {
 
           <div className="ml-auto flex flex-wrap items-center gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
             {update.isPending ? (
-              <span role="status" className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
+              <span role="status" className="inline-flex items-center gap-1.5 text-small text-muted-foreground">
                 <Loader2 className="size-3.5 animate-spin" aria-hidden /> 保存中…
               </span>
             ) : null}
@@ -261,12 +261,12 @@ function ConflictResultView({
   return (
     <div className="flex flex-col gap-3.5">
       {/* 结论：徽标 + 一句话处置建议。整块浅底，与下面的「登录 / 命中」分开 */}
-      <section className="rounded-[10px] border border-border bg-secondary/30 px-3.5 py-3">
+      <section className="rounded-card border border-border bg-secondary/30 px-3.5 py-3">
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge tone={view.tone}>{view.label}</StatusBadge>
-          <span className="text-[12px] text-muted-foreground">{countText}</span>
+          <span className="text-small text-muted-foreground">{countText}</span>
         </div>
-        <p className="mt-2 text-[13px] leading-[1.8] text-secondary-foreground">
+        <p className="mt-2 text-body leading-[1.8] text-secondary-foreground">
           {result.advice || view.advice}
         </p>
       </section>
@@ -275,27 +275,27 @@ function ConflictResultView({
       {result.needs_oa_login ? <PartyOaLoginPanel onSuccess={onLoggedIn} /> : null}
 
       {result.degraded_reason && !result.needs_oa_login ? (
-        <p className="rounded-[8px] border border-status-yellow/40 bg-status-yellow-bg px-3 py-2 text-[12px] leading-relaxed text-secondary-foreground">
+        <p className="rounded-card border border-status-yellow/40 bg-status-yellow-bg px-3 py-2 text-small leading-relaxed text-secondary-foreground">
           {result.degraded_reason}
         </p>
       ) : null}
 
       {result.hits.length > 0 ? (
         <section>
-          <div className="mb-1.5 flex items-baseline gap-2 text-[11.5px] text-muted-foreground">
+          <div className="mb-1.5 flex items-baseline gap-2 text-meta text-muted-foreground">
             <span>OA 命中记录</span>
             <span aria-hidden>·</span>
             <span className="tabular-nums">{result.hits.length} 条</span>
           </div>
-          <ul className="divide-y divide-border-light overflow-hidden rounded-[10px] border border-border">
+          <ul className="divide-y divide-border-light overflow-hidden rounded-card border border-border">
             {result.hits.map((hit, index) => (
               <li key={`${hit.project_no}-${index}`} className="px-3.5 py-2.5">
                 <div className="flex flex-wrap items-baseline gap-x-2">
-                  <span className="text-[12.5px] font-[550] text-foreground">
+                  <span className="text-small font-[550] text-foreground">
                     {hit.project_name || '（项目名为空）'}
                   </span>
                   {hit.project_no ? (
-                    <span className="text-[10.5px] text-muted-foreground tabular-nums">
+                    <span className="text-micro text-muted-foreground tabular-nums">
                       {hit.project_no}
                     </span>
                   ) : null}
@@ -305,7 +305,7 @@ function ConflictResultView({
                     </StatusBadge>
                   ) : null}
                 </div>
-                <div className="mt-1 flex flex-wrap gap-x-2.5 text-[11px] text-muted-foreground">
+                <div className="mt-1 flex flex-wrap gap-x-2.5 text-meta text-muted-foreground">
                   {hit.role ? <span>{hit.role}</span> : null}
                   {hit.manager_name ? <span>负责人 {hit.manager_name}</span> : null}
                   {hit.relation ? <span>法律地位 {hit.relation}</span> : null}

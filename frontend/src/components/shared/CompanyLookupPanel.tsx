@@ -152,7 +152,7 @@ export function CompanyLookupPanel({
             setProvider(next)
             if (typeof localStorage !== 'undefined') localStorage.setItem(PROVIDER_KEY, next)
           }}
-          className="h-6 flex-none rounded border border-input bg-transparent px-1 text-[11px] outline-none focus-visible:border-ring"
+          className="h-6 flex-none rounded border border-input bg-transparent px-1 text-meta outline-none focus-visible:border-ring"
         >
           {ENTERPRISE_PROVIDERS.map((p) => (
             <option key={p.value} value={p.value}>
@@ -160,14 +160,14 @@ export function CompanyLookupPanel({
             </option>
           ))}
         </select>
-        <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">查企业 · {keyword}</span>
-        <button type="button" className="flex-none text-[10.5px] underline underline-offset-2" onClick={onBack}>
+        <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">查企业 · {keyword}</span>
+        <button type="button" className="flex-none text-micro underline underline-offset-2" onClick={onBack}>
           {copy.back}
         </button>
       </div>
 
       {phase === 'loading' && (
-        <p className="flex items-center gap-1.5 py-1 text-[11.5px] text-muted-foreground">
+        <p className="flex items-center gap-1.5 py-1 text-meta text-muted-foreground">
           <LoaderCircle className="size-3.5 animate-spin" /> 查询中…
         </p>
       )}
@@ -175,17 +175,17 @@ export function CompanyLookupPanel({
       {phase === 'error' && (
         <div className="flex flex-wrap items-center gap-2 py-1">
           {/* 不吞错误：接口没配 / 网络不通时原样透出，并给下一步 */}
-          <span className="min-w-0 text-[11px] leading-[1.5] text-status-red">没查成：{error}</span>
+          <span className="min-w-0 text-meta leading-[1.5] text-status-red">没查成：{error}</span>
           <Button
             type="button"
             size="sm"
             variant="outline"
-            className="h-6 px-2 text-[11px]"
+            className="h-6 px-2 text-meta"
             onClick={() => void search({ cancelled: false })}
           >
             重试
           </Button>
-          <span className="text-[10.5px] text-muted-foreground">或换数据源 / 手动建档</span>
+          <span className="text-micro text-muted-foreground">或换数据源 / 手动建档</span>
         </div>
       )}
 
@@ -195,12 +195,12 @@ export function CompanyLookupPanel({
               这里只会「转圈停掉、什么都不说」。原因必须就近显示，候选不能被顶掉（再点即重试）。 */}
           {error && (
             <div className="flex flex-wrap items-center gap-2 py-1">
-              <span className="min-w-0 text-[11px] leading-[1.5] text-status-red">没查成：{error}</span>
-              <span className="text-[10.5px] text-muted-foreground">点候选重试</span>
+              <span className="min-w-0 text-meta leading-[1.5] text-status-red">没查成：{error}</span>
+              <span className="text-micro text-muted-foreground">点候选重试</span>
             </div>
           )}
           {items.length === 0 ? (
-            <p className="py-1 text-[11px] text-muted-foreground">没查到，换个短一点的关键词试试</p>
+            <p className="py-1 text-meta text-muted-foreground">没查到，换个短一点的关键词试试</p>
           ) : (
             <div className="flex max-h-48 flex-col overflow-y-auto">
               {items.map((c) => (
@@ -219,11 +219,11 @@ export function CompanyLookupPanel({
                     )}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-[560] text-foreground">
+                    <span className="block truncate text-small font-[560] text-foreground">
                       {c.company_name || '（无名称）'}
                     </span>
                     {(c.legal_person || c.status) && (
-                      <span className="block text-[10.5px] text-muted-foreground">
+                      <span className="block text-micro text-muted-foreground">
                         {[c.legal_person && `法人 ${c.legal_person}`, c.status].filter(Boolean).join(' · ')}
                       </span>
                     )}
@@ -238,8 +238,8 @@ export function CompanyLookupPanel({
       {picked && (
         <div className="flex flex-col gap-1.5">
           <div className="rounded-md border border-border-light bg-secondary/40 px-2 py-1.5">
-            <p className="text-[12.5px] font-[560] text-foreground">{picked.prefill.name}</p>
-            <p className="text-[10.5px] leading-[1.6] break-all text-muted-foreground">
+            <p className="text-small font-[560] text-foreground">{picked.prefill.name}</p>
+            <p className="text-micro leading-[1.6] break-all text-muted-foreground">
               {[
                 picked.prefill.legal_representative && `法人 ${picked.prefill.legal_representative}`,
                 picked.prefill.id_number,
@@ -251,13 +251,13 @@ export function CompanyLookupPanel({
           </div>
 
           {picked.existing && (
-            <p className="text-[11px] leading-[1.5] text-status-yellow">{copy.existingNote}</p>
+            <p className="text-meta leading-[1.5] text-status-yellow">{copy.existingNote}</p>
           )}
 
           <div className="flex items-center gap-2">
             {picked.existing && context === 'library' ? (
               // 库里已有同一信用代码的档案：这里只负责把人送到那份档案，不再建第二条
-              <Button asChild type="button" size="sm" variant="outline" className="h-7 px-2 text-[12px]">
+              <Button asChild type="button" size="sm" variant="outline" className="h-7 px-2 text-small">
                 <a href={clientDetail(picked.existing.id)} target="_blank" rel="noreferrer">
                   打开已有档案
                 </a>
@@ -267,7 +267,7 @@ export function CompanyLookupPanel({
                 type="button"
                 size="sm"
                 variant="outline"
-                className="h-7 px-2 text-[12px]"
+                className="h-7 px-2 text-small"
                 disabled={disabled}
                 onClick={() =>
                   onPick({
@@ -282,7 +282,7 @@ export function CompanyLookupPanel({
             )}
             <button
               type="button"
-              className="text-[10.5px] underline underline-offset-2 text-muted-foreground"
+              className="text-micro underline underline-offset-2 text-muted-foreground"
               onClick={() => setPicked(null)}
             >
               换一个

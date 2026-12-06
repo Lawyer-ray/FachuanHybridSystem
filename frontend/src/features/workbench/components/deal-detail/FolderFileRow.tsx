@@ -66,7 +66,7 @@ export function FolderFileRow({
       role="button"
       tabIndex={0}
       className={
-        'group relative flex cursor-pointer items-center gap-1.5 rounded-[7px] py-[5px] pr-1 transition-colors ' +
+        'group relative flex cursor-pointer items-center gap-1.5 rounded-ctl py-[5px] pr-1 transition-colors ' +
         // 选中态与 hover 分开：律师常要「看着预览、在列表里点下一份」，
         // 光靠 hover 无法表达「当前正在看的就是这份」
         (ctx.selectedSubpath === file.subpath
@@ -94,15 +94,15 @@ export function FolderFileRow({
       }}
     >
       <FileKindBadge name={file.name} />
-      <span className="min-w-0 flex-1 truncate text-[12.5px]" title={file.name}>
+      <span className="min-w-0 flex-1 truncate text-small" title={file.name}>
         {stripEntryParens(file.name)}
       </span>
       {/* 日期/大小 hover 时让位给浮层按钮（绝对定位，不参与布局） */}
-      <span className="flex-none text-[11px] whitespace-nowrap text-muted-foreground/80 tabular-nums group-hover:opacity-0 group-focus-within:opacity-0">
+      <span className="flex-none text-meta whitespace-nowrap text-muted-foreground/80 tabular-nums group-hover:opacity-0 group-focus-within:opacity-0">
         {file.modified_at.slice(0, 10)}
         {file.size > 0 && ' · ' + formatBytes(file.size)}
       </span>
-      <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center rounded-[6px] bg-secondary px-0.5 group-hover:flex group-focus-within:flex">
+      <span className="absolute top-1/2 right-1 hidden -translate-y-1/2 items-center rounded-ctl bg-secondary px-0.5 group-hover:flex group-focus-within:flex">
         {ctx.onReviewFile && (
           <button
             type="button"

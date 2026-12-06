@@ -45,7 +45,7 @@ export function ComposerFooter({
     // @container 的净宽）是一行，统计靠 ml-auto 贴右——没有左侧文案时也不会飘到左边。
     <p
       data-composer-footer
-      className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[11px] text-muted-foreground"
+      className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-meta text-muted-foreground"
     >
       {notice && <span className="min-w-0 flex-1 @min-[480px]:truncate">{notice}</span>}
       <span className="flex shrink-0 basis-full items-center justify-end gap-2 @min-[480px]:ml-auto @min-[480px]:basis-auto @min-[480px]:justify-start">

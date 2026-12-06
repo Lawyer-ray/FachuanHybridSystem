@@ -46,7 +46,7 @@ export function SuspectSummary({ suspects }: { suspects: MdSuspect[] }) {
   if (suspects.length === 0) return null
   const high = suspects.filter((s) => s.severity === 'high').length
   return (
-    <div className="flex items-start gap-1 rounded border border-amber-200 bg-amber-50/70 px-1.5 py-1 text-[10.5px] leading-relaxed text-amber-800">
+    <div className="flex items-start gap-1 rounded border border-amber-200 bg-amber-50/70 px-1.5 py-1 text-micro leading-relaxed text-amber-800">
       <AlertTriangle className="mt-px h-3 w-3 flex-none text-amber-600" aria-hidden />
       <span>
         本段有 {suspects.length} 处可疑{high > 0 ? `（${high} 处高危）` : ''}
@@ -60,7 +60,7 @@ function SuspectItem({ seg, suspect, onLocate }: { seg: Segment; suspect: MdSusp
   const high = suspect.severity === 'high'
   const key = locateKeyOf(seg, suspect)
   return (
-    <div className="flex items-start gap-1.5 px-1.5 py-1 text-[10.5px] leading-relaxed">
+    <div className="flex items-start gap-1.5 px-1.5 py-1 text-micro leading-relaxed">
       <span
         className={cn('mt-1 h-1.5 w-1.5 flex-none rounded-full', high ? 'bg-amber-600' : 'bg-zinc-400')}
         aria-hidden
@@ -109,7 +109,7 @@ export function SuspectsPanel({ seg, onLocate }: { seg: Segment; onLocate: (key:
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          className="flex w-full items-center gap-1 rounded px-1.5 py-1 text-left text-[10.5px] font-medium text-amber-800 hover:bg-amber-100/60"
+          className="flex w-full items-center gap-1 rounded px-1.5 py-1 text-left text-micro font-medium text-amber-800 hover:bg-amber-100/60"
         >
           {expanded ? (
             <ChevronDown className="h-3 w-3 flex-none" aria-hidden />

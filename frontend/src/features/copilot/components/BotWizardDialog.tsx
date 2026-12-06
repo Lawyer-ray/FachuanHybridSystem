@@ -162,11 +162,11 @@ export function BotWizardDialog({
         <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
           {/* ① 谁干活 */}
           <section aria-labelledby="bot-wizard-step-agent" className="space-y-1.5">
-            <h3 id="bot-wizard-step-agent" className="text-[12.5px] font-medium text-foreground">
+            <h3 id="bot-wizard-step-agent" className="text-small font-medium text-foreground">
               ① 谁干活
             </h3>
             {backends.length === 0 ? (
-              <p className="text-[11px] text-muted-foreground">后端清单还没拉到，请先打开一次 AI 菜单再回来。</p>
+              <p className="text-meta text-muted-foreground">后端清单还没拉到，请先打开一次 AI 菜单再回来。</p>
             ) : (
               <div role="radiogroup" aria-labelledby="bot-wizard-step-agent" className="space-y-1">
                 {backends.map((option) => {
@@ -176,7 +176,7 @@ export function BotWizardDialog({
                     <div
                       key={option.kind}
                       data-testid={`bot-wizard-agent-${option.kind}`}
-                      className={`rounded-[7px] px-2 py-1 ${picked ? 'bg-secondary/60' : 'hover:bg-secondary'} ${
+                      className={`rounded-ctl px-2 py-1 ${picked ? 'bg-secondary/60' : 'hover:bg-secondary'} ${
                         option.available ? '' : 'opacity-55'
                       }`}
                     >
@@ -198,7 +198,7 @@ export function BotWizardDialog({
                         />
                         <label
                           htmlFor={`bot-wizard-agent-${option.kind}`}
-                          className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground"
+                          className="min-w-0 flex-1 truncate text-small font-medium text-foreground"
                         >
                           {option.label}
                         </label>
@@ -208,7 +208,7 @@ export function BotWizardDialog({
                             aria-label={`${option.label} 使用的模型`}
                             value={model}
                             onChange={(e) => setModel(e.target.value)}
-                            className="h-7 max-w-[180px] flex-none rounded-[7px] border border-border bg-card px-1 text-[11px]"
+                            className="h-7 max-w-[180px] flex-none rounded-ctl border border-border bg-card px-1 text-meta"
                           >
                             <option value="">默认模型</option>
                             {models.map((m) => (
@@ -220,13 +220,13 @@ export function BotWizardDialog({
                         )}
                       </div>
                       {!option.available && option.reason && (
-                        <p className="truncate pl-5 text-[11px] text-muted-foreground" title={option.reason}>
+                        <p className="truncate pl-5 text-meta text-muted-foreground" title={option.reason}>
                           {option.reason}
                         </p>
                       )}
                       {/* 没有人工审批卡是合规信息：选它的那一刻就要说清，不能等出事再说 */}
                       {picked && noApprovalWarn(option) && (
-                        <p className="pl-5 text-[11px] text-muted-foreground">
+                        <p className="pl-5 text-meta text-muted-foreground">
                           这个后端没有人工审批卡（高危调用仍由 MCP 闸门拦下）
                         </p>
                       )}
@@ -239,7 +239,7 @@ export function BotWizardDialog({
 
           {/* ② 它管哪儿 */}
           <section aria-labelledby="bot-wizard-step-scope" className="space-y-1.5">
-            <h3 id="bot-wizard-step-scope" className="text-[12.5px] font-medium text-foreground">
+            <h3 id="bot-wizard-step-scope" className="text-small font-medium text-foreground">
               ② 它管哪儿
             </h3>
             <div role="radiogroup" aria-labelledby="bot-wizard-step-scope" className="space-y-1">
@@ -254,7 +254,7 @@ export function BotWizardDialog({
                     onChange={() => setScopeOrigin(origin)}
                     className="mt-0.5"
                   />
-                  <label htmlFor={`bot-wizard-scope-${origin}`} className="text-[12.5px] text-foreground">
+                  <label htmlFor={`bot-wizard-scope-${origin}`} className="text-small text-foreground">
                     {SCOPE_CHOICE_LABEL[origin]}
                   </label>
                 </div>
@@ -269,10 +269,10 @@ export function BotWizardDialog({
                   onChange={(e) => setScopeRefText(e.target.value)}
                   inputMode="numeric"
                   placeholder={`${SCOPE_ORIGIN_LABEL[scopeOrigin]} id（数字）`}
-                  className="h-7 w-40 text-[12px]"
+                  className="h-7 w-40 text-small"
                 />
                 {missingRef && (
-                  <p className="text-[11px] text-muted-foreground">请填写{SCOPE_ORIGIN_LABEL[scopeOrigin]} id</p>
+                  <p className="text-meta text-muted-foreground">请填写{SCOPE_ORIGIN_LABEL[scopeOrigin]} id</p>
                 )}
               </div>
             )}
@@ -280,7 +280,7 @@ export function BotWizardDialog({
 
           {/* ③ 什么时候问你 */}
           <section aria-labelledby="bot-wizard-step-approval" className="space-y-1.5">
-            <h3 id="bot-wizard-step-approval" className="text-[12.5px] font-medium text-foreground">
+            <h3 id="bot-wizard-step-approval" className="text-small font-medium text-foreground">
               ③ 什么时候问你
             </h3>
             <div role="radiogroup" aria-labelledby="bot-wizard-step-approval" className="space-y-1">
@@ -295,14 +295,14 @@ export function BotWizardDialog({
                     onChange={() => setApprovalTier(tier)}
                     className="mt-0.5"
                   />
-                  <label htmlFor={`bot-wizard-tier-${tier}`} className="text-[12.5px] text-foreground">
+                  <label htmlFor={`bot-wizard-tier-${tier}`} className="text-small text-foreground">
                     {APPROVAL_TIER_LABEL[tier]}
                   </label>
                 </div>
               ))}
             </div>
             <div className="space-y-1 pt-1">
-              <label htmlFor="bot-wizard-name" className="block text-[12.5px] text-foreground">
+              <label htmlFor="bot-wizard-name" className="block text-small text-foreground">
                 名字（必填，最多 {NAME_MAX_CHARS} 字）
               </label>
               <Input
@@ -311,14 +311,14 @@ export function BotWizardDialog({
                 onChange={(e) => setName(e.target.value)}
                 maxLength={NAME_MAX_CHARS}
                 placeholder="例如：建设工程合同审查"
-                className="h-8 text-[13px]"
+                className="h-8 text-body"
               />
             </div>
           </section>
         </div>
 
         {error && (
-          <p role="alert" className="text-[11px] text-destructive">
+          <p role="alert" className="text-meta text-destructive">
             创建失败：{error}
           </p>
         )}

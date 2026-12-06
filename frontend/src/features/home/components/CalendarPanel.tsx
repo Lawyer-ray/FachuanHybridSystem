@@ -116,8 +116,8 @@ export function CalendarPanel({
         <button type="button" className={BTN_ICON} onClick={() => onShiftMonth(1)} title="下个月" aria-label="下个月">
           <ChevronRight className="h-3.5 w-3.5" />
         </button>
-        <div className="text-[16px] font-semibold tracking-[-0.01em]">
-          {view.month + 1} 月<span className="ml-[7px] text-[12px] font-normal text-muted-foreground">{view.year}</span>
+        <div className="text-lead font-semibold tracking-[-0.01em]">
+          {view.month + 1} 月<span className="ml-[7px] text-small font-normal text-muted-foreground">{view.year}</span>
         </div>
         <button type="button" className={BTN} onClick={onGoToday} title="回到今天">
           今天
@@ -135,7 +135,7 @@ export function CalendarPanel({
         </button>
 
         {/* flex-wrap：三项统计各带 whitespace-nowrap，极窄时宁可折成两行也不横向溢出 */}
-        <div className="ml-auto flex flex-wrap gap-x-4 gap-y-[2px] text-[11.5px] whitespace-nowrap text-muted-foreground @max-[560px]:ml-0 @max-[560px]:w-full @max-[560px]:justify-between @max-[560px]:gap-x-2 @max-[560px]:text-[11px]">
+        <div className="ml-auto flex flex-wrap gap-x-4 gap-y-[2px] text-meta whitespace-nowrap text-muted-foreground @max-[560px]:ml-0 @max-[560px]:w-full @max-[560px]:justify-between @max-[560px]:gap-x-2 @max-[560px]:text-meta">
           <span className="flex items-baseline gap-1">
             今日 <b className="tabular-nums font-semibold text-status-red">{stats.today}</b> 件
           </span>
@@ -154,7 +154,7 @@ export function CalendarPanel({
             {/* 星期标题（周一起点） */}
             <div className="grid grid-cols-7 border-b border-border px-2.5">
               {WEEKDAYS.map((w, i) => (
-                <span key={w} className={cn('py-[7px] text-center text-[10.5px] text-muted-foreground', i >= 5 && 'text-muted-foreground/60')}>
+                <span key={w} className={cn('py-[7px] text-center text-micro text-muted-foreground', i >= 5 && 'text-muted-foreground/60')}>
                   {w}
                 </span>
               ))}
@@ -191,7 +191,7 @@ export function CalendarPanel({
             />
             {/* 交代「剩下的日子是空的」，而不是让用户怀疑数据没拉到 */}
             {quietDays > 0 && (
-              <div className="px-4 pt-1 pb-2 text-[10.5px] text-muted-foreground">本月其余 {quietDays} 天无安排</div>
+              <div className="px-4 pt-1 pb-2 text-micro text-muted-foreground">本月其余 {quietDays} 天无安排</div>
             )}
           </>
         ) : loading ? (
@@ -200,10 +200,10 @@ export function CalendarPanel({
           <div className="h-[140px]" />
         ) : (
           <div className="flex flex-col items-center gap-1.5 px-4 py-[44px] text-center">
-            <span className="text-[12.5px] text-muted-foreground">{view.month + 1} 月还没有安排</span>
+            <span className="text-small text-muted-foreground">{view.month + 1} 月还没有安排</span>
             <button
               type="button"
-              className="cursor-pointer text-[11.5px] text-secondary-foreground underline underline-offset-2 hover:text-foreground"
+              className="cursor-pointer text-meta text-secondary-foreground underline underline-offset-2 hover:text-foreground"
               onClick={() => setExpanded(true)}
             >
               打开完整日历
@@ -212,14 +212,14 @@ export function CalendarPanel({
         )}
 
         {loading && (
-          <div className="absolute inset-0 grid place-items-center rounded-b-[14px] bg-card/60 text-[12px] text-muted-foreground">
+          <div className="absolute inset-0 grid place-items-center rounded-b-[14px] bg-card/60 text-small text-muted-foreground">
             正在载入日程…
           </div>
         )}
       </div>
 
       {/* 图例（窄面板允许折行，不横向溢出） */}
-      <div className="flex flex-wrap gap-x-[18px] gap-y-[3px] px-4 pb-[13px] text-[10.5px] text-muted-foreground @max-[560px]:px-3">
+      <div className="flex flex-wrap gap-x-[18px] gap-y-[3px] px-4 pb-[13px] text-micro text-muted-foreground @max-[560px]:px-3">
         <span className="flex items-center gap-1.5">
           <i className="h-[7px] w-[7px] flex-none rounded-full bg-status-red" />
           紧要 · 庭期 / 期限

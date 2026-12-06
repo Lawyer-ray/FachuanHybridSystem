@@ -42,17 +42,17 @@ export function RenewalCasePicker({
   })
 
   return (
-    <div className="mt-2 flex flex-col gap-1.5 rounded-[8px] border border-border p-2" data-testid="renewal-case-picker">
+    <div className="mt-2 flex flex-col gap-1.5 rounded-card border border-border p-2" data-testid="renewal-case-picker">
       <div className="flex items-center gap-1.5">
         <input
-          className="h-7 min-w-0 flex-1 rounded-[6px] border border-input bg-transparent px-2 text-[12px] outline-none placeholder:text-muted-foreground"
+          className="h-7 min-w-0 flex-1 rounded-ctl border border-input bg-transparent px-2 text-small outline-none placeholder:text-muted-foreground"
           placeholder="搜案号 / 案件名 / 当事人"
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
         />
         <button
           type="button"
-          className="flex-none text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          className="flex-none text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground"
           onClick={onCancel}
         >
           取消
@@ -63,15 +63,15 @@ export function RenewalCasePicker({
           <button
             key={item.id}
             type="button"
-            className="truncate rounded-[6px] px-2 py-1 text-left text-[12px] hover:bg-secondary"
+            className="truncate rounded-ctl px-2 py-1 text-left text-small hover:bg-secondary"
             onClick={() => onPick({ id: item.id, label: caseOptionLabel(item) })}
           >
             {caseOptionLabel(item)}
           </button>
         ))}
-        {isSearching && <p className="px-2 py-1 text-[11px] text-muted-foreground">搜索中…</p>}
+        {isSearching && <p className="px-2 py-1 text-meta text-muted-foreground">搜索中…</p>}
         {!isSearching && options.length === 0 && (
-          <p className="px-2 py-1 text-[11px] text-muted-foreground">没有匹配的案件，可不关联直接识别</p>
+          <p className="px-2 py-1 text-meta text-muted-foreground">没有匹配的案件，可不关联直接识别</p>
         )}
       </div>
     </div>

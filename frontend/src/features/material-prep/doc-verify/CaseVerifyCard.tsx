@@ -137,7 +137,7 @@ function FilterBtn({
       aria-pressed={active}
       onClick={onClick}
       className={
-        'cursor-pointer rounded-[5px] px-2 py-[2px] text-[11px] leading-[1.5] transition-colors ' +
+        'cursor-pointer rounded-tag px-2 py-[2px] text-meta leading-[1.5] transition-colors ' +
         (active
           ? 'bg-secondary font-[620] text-secondary-foreground'
           : 'text-muted-foreground hover:text-foreground')
@@ -212,12 +212,12 @@ export function CaseVerifyCard({ caseId }: { caseId: number }) {
          自己的内容上（`pr-5`）。所以本卡的右边框、下边框会直接贴住外层案件卡的边框：
          - `mr-5`：补右侧留白（左边有 40px 时间轴列挡着，不会贴边）；
          - `mb-5`：本卡是那一段的**最后一个子节点**，不补就贴底边（手机档同口径）。 */
-      className="mt-2.5 mr-5 mb-5 rounded-[12px] border border-border bg-card px-5 py-3 shadow-sm max-[680px]:mr-3.5 max-[680px]:mb-3.5 max-[680px]:px-3.5"
+      className="mt-2.5 mr-5 mb-5 rounded-panel border border-border bg-card px-5 py-3 shadow-sm max-[680px]:mr-3.5 max-[680px]:mb-3.5 max-[680px]:px-3.5"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <b className="text-[13px] font-[680]">回传件核对</b>
-        {query.data && <span className="text-[11.5px] text-muted-foreground tabular-nums">共 {total} 条</span>}
-        <span className="ml-auto flex rounded-[7px] border border-border-light p-[2px]">
+        <b className="text-body font-[680]">回传件核对</b>
+        {query.data && <span className="text-meta text-muted-foreground tabular-nums">共 {total} 条</span>}
+        <span className="ml-auto flex rounded-ctl border border-border-light p-[2px]">
           {FILTER_KEYS.map((key) => (
             <FilterBtn
               key={key}
@@ -232,17 +232,17 @@ export function CaseVerifyCard({ caseId }: { caseId: number }) {
       </div>
 
       {query.isPending && (
-        <div className="mt-1.5 flex items-center gap-2 text-[12px] text-muted-foreground">
+        <div className="mt-1.5 flex items-center gap-2 text-small text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" /> 加载中…
         </div>
       )}
       {query.isError && (
-        <div className="mt-1.5 text-[12px] text-muted-foreground">
+        <div className="mt-1.5 text-small text-muted-foreground">
           核对记录加载失败：{errMessage(query.error, '未知错误')}
         </div>
       )}
       {query.data && runs.length === 0 && (
-        <div className="mt-1.5 text-[12px] text-muted-foreground">
+        <div className="mt-1.5 text-small text-muted-foreground">
           {/* 「这一档没有」不能说成「本案没有」：筛到待裁决时为空，不等于一次都没核过 */}
           {filterKey === 'all' ? '本案还没有核对记录' : '这一档没有核对记录'}
         </div>
@@ -259,17 +259,17 @@ export function CaseVerifyCard({ caseId }: { caseId: number }) {
               type="button"
               disabled={query.isFetchingNextPage}
               onClick={() => void query.fetchNextPage()}
-              className="w-full rounded-[8px] border border-border px-2.5 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+              className="w-full rounded-card border border-border px-2.5 py-1.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
             >
               {query.isFetchingNextPage ? '加载中…' : '加载更多'}
             </button>
           ) : (
-            total > 0 && <span className="text-[11px] text-muted-foreground">已全部加载</span>
+            total > 0 && <span className="text-meta text-muted-foreground">已全部加载</span>
           )}
         </div>
       )}
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border-light pt-2 text-[11px] text-muted-foreground">
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border-light pt-2 text-meta text-muted-foreground">
         {pendingShown > 0 && (
           <Link
             to={materialPrep()}

@@ -106,10 +106,10 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
   }
 
   return (
-    <section className="rounded-[10px] border border-border bg-card">
+    <section className="rounded-card border border-border bg-card">
       <header className="flex items-center gap-2 border-b border-border-light px-3.5 py-2.5">
         <ScanLine className="size-3.5 text-muted-foreground" aria-hidden />
-        <span className="text-[12.5px] font-[600]">登录律所 OA</span>
+        <span className="text-small font-[600]">登录律所 OA</span>
       </header>
 
       <div className="flex flex-wrap items-start gap-4 px-3.5 py-3.5">
@@ -128,10 +128,10 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
         </div>
 
         <div className="min-w-0 flex-1">
-          <p className="text-[12.5px] leading-[1.7] text-secondary-foreground">
+          <p className="text-small leading-[1.7] text-secondary-foreground">
             <b>企业微信</b>扫一扫
           </p>
-          <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <div className="mt-2 flex items-center gap-1.5 text-meta text-muted-foreground">
             <Loader2 className={cn('size-3', state === 'running' && 'animate-spin')} aria-hidden />
             <span className="min-w-0 truncate" title={message}>
               {message}
@@ -142,7 +142,7 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
               type="button"
               onClick={() => void refreshQr()}
               disabled={refreshing}
-              className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+              className="inline-flex h-7 items-center gap-1.5 rounded-ctl border border-border bg-card px-2.5 text-meta text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
             >
               <RefreshCw className={cn('size-3', refreshing && 'animate-spin')} aria-hidden />
               刷新二维码
@@ -152,7 +152,7 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
                 type="button"
                 onClick={() => void restart()}
                 disabled={restarting}
-                className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+                className="inline-flex h-7 items-center gap-1.5 rounded-ctl border border-border bg-card px-2.5 text-meta text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
               >
                 <RefreshCw className={cn('size-3', restarting && 'animate-spin')} aria-hidden />
                 重新打开登录

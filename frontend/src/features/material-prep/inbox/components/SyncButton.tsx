@@ -62,7 +62,7 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
         disabled
         aria-label={sync.disabledReason ?? `同步${name}`}
         title={sync.disabledReason}
-        className="flex h-[28px] w-[28px] flex-none cursor-not-allowed items-center justify-center rounded-[7px] border border-dashed border-border bg-secondary/40 text-muted-foreground"
+        className="flex h-[28px] w-[28px] flex-none cursor-not-allowed items-center justify-center rounded-ctl border border-dashed border-border bg-secondary/40 text-muted-foreground"
       >
         <RefreshCw className="h-3.5 w-3.5 flex-none opacity-40" aria-hidden />
       </button>
@@ -114,11 +114,11 @@ export function SyncButton({ source, sync }: { source: InboxSourceFilter; sync: 
             <DropdownMenuItem
               key={days}
               onClick={() => sync.run(days)}
-              className="text-[12.5px]"
+              className="text-small"
             >
               最近 {days} 天
               {days === sync.lastWindowDays && (
-                <span className="ml-auto text-[10.5px] text-muted-foreground">上次</span>
+                <span className="ml-auto text-micro text-muted-foreground">上次</span>
               )}
             </DropdownMenuItem>
           ))}

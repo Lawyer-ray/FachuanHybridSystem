@@ -36,10 +36,10 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
     return (
       <Card className="px-[18px] py-[15px]">
         <div className="flex items-baseline gap-2">
-          <h3 className="text-[13px] font-[620]">续签提醒</h3>
-          <span className="text-[11px] text-muted-foreground">合同剩余天数 → 交付情况 → 续签建议</span>
+          <h3 className="text-body font-[620]">续签提醒</h3>
+          <span className="text-meta text-muted-foreground">合同剩余天数 → 交付情况 → 续签建议</span>
         </div>
-        <div className="mt-2.5 flex items-start gap-2 rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-2.5 text-[11px] leading-[1.7] text-muted-foreground">
+        <div className="mt-2.5 flex items-start gap-2 rounded-card border border-dashed border-border-light bg-secondary/20 px-3 py-2.5 text-meta leading-[1.7] text-muted-foreground">
           <ShieldCheck className="mt-[2px] size-3.5 flex-none" />
           <span>
             合同还没填<b className="font-[620] text-foreground">到期日</b>，无法计算剩余天数，续签窗口判断不出来。
@@ -55,10 +55,10 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
   return (
     <Card className="px-[18px] py-[15px]">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h3 className="text-[13px] font-[620]">续签提醒</h3>
-        <span className="text-[11px] text-muted-foreground">合同剩余天数 → 交付情况 → 续签建议</span>
+        <h3 className="text-body font-[620]">续签提醒</h3>
+        <span className="text-meta text-muted-foreground">合同剩余天数 → 交付情况 → 续签建议</span>
         <span
-          className={cn('ml-auto rounded-[6px] border px-2 text-[11px] leading-[1.7] font-[620]', tone.box, tone.text)}
+          className={cn('ml-auto rounded-ctl border px-2 text-meta leading-[1.7] font-[620]', tone.box, tone.text)}
         >
           {tone.label}
         </span>
@@ -71,10 +71,10 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
         {suggestion.signals.map((sig) => (
           <div key={sig.key} className="min-w-0 px-3 py-0.5 first:pl-0 last:pr-0">
             <div className="flex items-baseline gap-2">
-              <span className="text-[10px] text-muted-foreground">{sig.label}</span>
+              <span className="text-micro text-muted-foreground">{sig.label}</span>
               <span
                 className={cn(
-                  'ml-auto text-[12px] font-[620] tabular-nums',
+                  'ml-auto text-small font-[620] tabular-nums',
                   sig.tone === 'red'
                     ? 'text-status-red'
                     : sig.tone === 'yellow'
@@ -87,7 +87,7 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
                 {sig.value}
               </span>
             </div>
-            <p className="mt-0.5 text-[10px] leading-[1.55] text-muted-foreground">{sig.reason}</p>
+            <p className="mt-0.5 text-micro leading-[1.55] text-muted-foreground">{sig.reason}</p>
           </div>
         ))}
       </div>
@@ -98,16 +98,16 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
           11.5px 比下面服务事项表的 13px 还小，最该被读的一句反而最小。 */}
       <div className={cn('mt-3 border-l-2 pl-2.5', tone.bar)}>
         <div className="flex items-baseline gap-2">
-          <span className={cn('text-[12.5px] font-[650] leading-[1.6]', tone.text)}>{suggestion.headline}</span>
+          <span className={cn('text-small font-[650] leading-[1.6]', tone.text)}>{suggestion.headline}</span>
           {suggestion.suggestedFee != null ? (
-            <span className="ml-auto flex-none text-[11px] tabular-nums text-secondary-foreground">
+            <span className="ml-auto flex-none text-meta tabular-nums text-secondary-foreground">
               建议报价 {suggestion.suggestedFee.toLocaleString('zh-CN')} 元
             </span>
           ) : null}
         </div>
         <ul className="mt-1.5 flex flex-col gap-[3px]">
           {suggestion.actions.map((a) => (
-            <li key={a} className="flex items-start gap-1.5 text-[11.5px] leading-[1.6] text-secondary-foreground">
+            <li key={a} className="flex items-start gap-1.5 text-meta leading-[1.6] text-secondary-foreground">
               <ArrowRight className="mt-[3px] size-2.5 flex-none opacity-60" />
               <span>{a}</span>
             </li>

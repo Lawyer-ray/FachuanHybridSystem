@@ -186,7 +186,7 @@ export function MetaPanel({
       <h4 className="px-1 text-sm font-medium">材料信息</h4>
 
       {draft.infos.length === 0 && (
-        <p className="px-1 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="px-1 text-meta leading-relaxed text-muted-foreground">
           便签，不是表单。想记就记，一条不记也能继续。
         </p>
       )}
@@ -197,7 +197,7 @@ export function MetaPanel({
         return (
           <div key={f.k} className="group flex flex-col gap-1.5 rounded-lg border border-zinc-200 bg-card p-2.5">
             <div className="flex items-center gap-1">
-              <span className="text-[12.5px] font-medium">{f.k}</span>
+              <span className="text-small font-medium">{f.k}</span>
               <span className="ml-auto" />
               {/* 重新识别当事人：自动识别只在分段完成时跑一次，识别错了否则只能
                   手动清空字段再重跑整个 OCR（回填规则是「只填空字段」）。
@@ -261,7 +261,7 @@ export function MetaPanel({
               <select
                 value={f.v}
                 onChange={(e) => ops.setValue(di, e.target.value)}
-                className="h-8 rounded-md border border-input bg-background px-2 text-[13px] outline-none"
+                className="h-8 rounded-md border border-input bg-background px-2 text-body outline-none"
               >
                 <option value="">— 选择 —</option>
                 {f.opts.map((o) => (
@@ -276,7 +276,7 @@ export function MetaPanel({
                 placeholder={placeholderOf(f)}
                 value={f.v}
                 onChange={(e) => ops.setValue(di, e.target.value)}
-                className="resize-none text-[13px]"
+                className="resize-none text-body"
               />
             ) : f.k === '委托人' || f.k === '对方当事人' || f.k === '受益人' ? (
               <PartyPicker
@@ -290,12 +290,12 @@ export function MetaPanel({
                 placeholder={placeholderOf(f)}
                 value={f.v}
                 onChange={(e) => ops.setValue(di, e.target.value)}
-                className="h-8 text-[13px]"
+                className="h-8 text-body"
               />
             )}
 
             {f.src && (
-              <span className="truncate text-[11px] tabular-nums text-muted-foreground" title={`来源：${f.src}`}>
+              <span className="truncate text-meta tabular-nums text-muted-foreground" title={`来源：${f.src}`}>
                 来源 {f.src}
               </span>
             )}
@@ -308,14 +308,14 @@ export function MetaPanel({
         <button
           type="button"
           onClick={() => setShowLib((v) => !v)}
-          className="flex items-center gap-1 rounded-full border border-dashed border-zinc-300 px-2.5 py-1 text-[12.5px] text-secondary-foreground hover:border-zinc-400 hover:bg-secondary"
+          className="flex items-center gap-1 rounded-full border border-dashed border-zinc-300 px-2.5 py-1 text-small text-secondary-foreground hover:border-zinc-400 hover:bg-secondary"
         >
           <Plus className="h-3.5 w-3.5" />
           记一项
         </button>
         {showLib && (
           <div className="flex flex-wrap gap-1">
-            {libRest.length === 0 && <span className="text-[11px] text-muted-foreground">字段库已用完</span>}
+            {libRest.length === 0 && <span className="text-meta text-muted-foreground">字段库已用完</span>}
             {libRest.map((f) => (
               <button
                 key={f.k}
@@ -324,7 +324,7 @@ export function MetaPanel({
                   ops.addInfo(f)
                   setShowLib(false)
                 }}
-                className="rounded-full border border-border bg-card px-2.5 py-0.5 text-[12px] text-secondary-foreground hover:bg-secondary"
+                className="rounded-full border border-border bg-card px-2.5 py-0.5 text-small text-secondary-foreground hover:bg-secondary"
               >
                 {f.k}
               </button>

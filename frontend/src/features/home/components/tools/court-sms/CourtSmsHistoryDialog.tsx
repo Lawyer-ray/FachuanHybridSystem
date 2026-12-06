@@ -102,8 +102,8 @@ function Row({
           {SMS_STATUS_LABEL[item.status] ?? item.status}
         </StatusBadge>
         <span className="min-w-0 flex-1">
-          <span className="line-clamp-2 text-[12px] leading-snug text-foreground">{item.content}</span>
-          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+          <span className="line-clamp-2 text-small leading-snug text-foreground">{item.content}</span>
+          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-micro text-muted-foreground">
             <span>{format(new Date(item.received_at), 'MM-dd HH:mm')}</span>
             {item.sender && (
               <>
@@ -114,7 +114,7 @@ function Row({
             {sourceLabel && (
               <span
                 className={cn(
-                  'rounded px-1 py-[1px] text-[9.5px] leading-[14px]',
+                  'rounded px-1 py-[1px] text-micro leading-[14px]',
                   item.source_channel === 'device_forwarder'
                     ? 'bg-status-blue/10 text-status-blue'
                     : 'bg-secondary text-muted-foreground',
@@ -138,7 +138,7 @@ function Row({
           </span>
           {/* 待人工/失败的原因：没有它只能看到"待人工处理"四个字，无从下手 */}
           {item.error_message && (
-            <span className="mt-0.5 line-clamp-1 block text-[10.5px] leading-snug text-status-red/80">
+            <span className="mt-0.5 line-clamp-1 block text-micro leading-snug text-status-red/80">
               {item.error_message}
             </span>
           )}
@@ -162,14 +162,14 @@ function Row({
                 setConfirming(false)
                 onDelete(item.id)
               }}
-              className="rounded px-1.5 py-[3px] text-[10.5px] font-medium text-status-red hover:bg-status-red/10 disabled:opacity-50"
+              className="rounded px-1.5 py-[3px] text-micro font-medium text-status-red hover:bg-status-red/10 disabled:opacity-50"
             >
               确认删除
             </button>
             <button
               type="button"
               onClick={() => setConfirming(false)}
-              className="rounded px-1.5 py-[3px] text-[10.5px] text-muted-foreground hover:bg-secondary"
+              className="rounded px-1.5 py-[3px] text-micro text-muted-foreground hover:bg-secondary"
             >
               取消
             </button>
@@ -284,10 +284,10 @@ export function CourtSmsHistoryDialog({
       <DialogContent className="top-[46%] flex max-h-[80vh] flex-col gap-0 p-0 sm:max-w-[560px]">
         <div className="flex flex-none items-center gap-2.5 border-b border-border px-4 py-3 pr-10">
           <History className="h-4 w-4 flex-none text-muted-foreground" />
-          <b className="text-[13.5px] font-semibold">历史短信</b>
-          <span className="text-[11px] text-muted-foreground">{count} 条</span>
+          <b className="text-body font-semibold">历史短信</b>
+          <span className="text-meta text-muted-foreground">{count} 条</span>
           <span className="flex-1" />
-          <label className="flex cursor-pointer select-none items-center gap-1 text-[11px] text-muted-foreground">
+          <label className="flex cursor-pointer select-none items-center gap-1 text-meta text-muted-foreground">
             <input
               type="checkbox"
               checked={hideTest}
@@ -303,7 +303,7 @@ export function CourtSmsHistoryDialog({
                 type="button"
                 onClick={() => switchGroup(g.value)}
                 className={cn(
-                  'rounded-[7px] px-2.5 py-[5px] text-[11.5px] font-medium transition-colors',
+                  'rounded-ctl px-2.5 py-[5px] text-meta font-medium transition-colors',
                   group === g.value
                     ? 'bg-foreground text-background'
                     : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -316,7 +316,7 @@ export function CourtSmsHistoryDialog({
         </div>
 
         {actionError && (
-          <div className="flex-none border-b border-border bg-status-red/10 px-4 py-1.5 text-[11px] text-status-red">
+          <div className="flex-none border-b border-border bg-status-red/10 px-4 py-1.5 text-meta text-status-red">
             {actionError}
           </div>
         )}

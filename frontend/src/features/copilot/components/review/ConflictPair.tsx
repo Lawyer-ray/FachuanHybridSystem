@@ -14,18 +14,18 @@ import type { ConflictPairView } from '../../domain'
 export function ConflictPair({ pair }: { pair: ConflictPairView }) {
   return (
     <li data-testid={`conflict-${pair.rubricId}`} className="min-w-0">
-      <div className="font-mono text-[10px] text-muted-foreground">{pair.rubricId}</div>
+      <div className="font-mono text-micro text-muted-foreground">{pair.rubricId}</div>
       <div className="mt-0.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         {pair.sides.map((side) => (
-          <div key={side.lane} className="min-w-0 rounded-[6px] border border-border bg-background/60 p-1.5">
-            <div className={`text-[10px] ${side.met ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}`}>
+          <div key={side.lane} className="min-w-0 rounded-ctl border border-border bg-background/60 p-1.5">
+            <div className={`text-micro ${side.met ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}`}>
               {side.label} · {side.met ? '认为成立' : '认为不成立'}
             </div>
             {side.evidenceQuote ? (
-              <blockquote className="mt-0.5 text-[11px] leading-relaxed">“{side.evidenceQuote}”</blockquote>
+              <blockquote className="mt-0.5 text-meta leading-relaxed">“{side.evidenceQuote}”</blockquote>
             ) : (
               // judge 没给原文时如实说，不拿解释冒充原句
-              <p className="mt-0.5 text-[11px] text-muted-foreground">（judge 未附原文）</p>
+              <p className="mt-0.5 text-meta text-muted-foreground">（judge 未附原文）</p>
             )}
           </div>
         ))}

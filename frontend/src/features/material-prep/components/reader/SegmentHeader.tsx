@@ -39,7 +39,7 @@ export function SegmentHeader({
 
   return (
     <div
-      className="relative flex items-center gap-2 rounded-[9px] border border-transparent bg-transparent py-2 pl-4 pr-3 transition-colors hover:border-zinc-200 hover:bg-[#fafafa] max-[760px]:gap-1.5 max-[760px]:pl-3 max-[760px]:pr-1.5"
+      className="relative flex items-center gap-2 rounded-card border border-transparent bg-transparent py-2 pl-4 pr-3 transition-colors hover:border-zinc-200 hover:bg-[#fafafa] max-[760px]:gap-1.5 max-[760px]:pl-3 max-[760px]:pr-1.5"
       style={{ width: '100%' }}
     >
       <span className="absolute left-0 top-2 bottom-2 w-[4px] flex-none rounded-full" style={{ background: color }} />
@@ -56,7 +56,7 @@ export function SegmentHeader({
             if (e.key === 'Enter') commitName()
             if (e.key === 'Escape') setEditing(false)
           }}
-          className="h-7 min-w-0 flex-1 rounded-md border border-zinc-400 bg-white px-2 text-[13px] outline-none"
+          className="h-7 min-w-0 flex-1 rounded-md border border-zinc-400 bg-white px-2 text-body outline-none"
         />
       ) : (
         <button
@@ -64,7 +64,7 @@ export function SegmentHeader({
           onClick={startNameEdit}
           title={classified ? '点一下改名' : '还没归类：点一下给这份起个名'}
           className={cn(
-            'flex min-w-0 flex-1 items-center gap-1 truncate text-left text-[13.5px] font-medium',
+            'flex min-w-0 flex-1 items-center gap-1 truncate text-left text-body font-medium',
             !classified && 'text-amber-700',
           )}
         >
@@ -78,7 +78,7 @@ export function SegmentHeader({
       {reviewHint && (
         <span
           data-review-badge
-          className="flex-none rounded-full bg-amber-100 px-2 py-1 text-[10px] font-medium text-amber-800"
+          className="flex-none rounded-full bg-amber-100 px-2 py-1 text-micro font-medium text-amber-800"
           title={reviewHint.reason ? `${reviewHint.label}：${reviewHint.reason}` : reviewHint.label}
         >
           {reviewHint.label}
@@ -86,7 +86,7 @@ export function SegmentHeader({
       )}
 
       {/* 页区间（原型 rg） */}
-      <span className="hidden flex-none text-[11.5px] tabular-nums text-muted-foreground @min-[1024px]:inline">{rangeText}</span>
+      <span className="hidden flex-none text-meta tabular-nums text-muted-foreground @min-[1024px]:inline">{rangeText}</span>
 
       {/* 并入上一份：首段没有上一份，不渲染（灰按钮是给「永远点不了」的动作留座 */}
       {si > 0 && (
@@ -95,7 +95,7 @@ export function SegmentHeader({
           onClick={onMerge}
           title="把这段并入上一份"
           aria-label="并入上一份"
-          className="flex h-7 flex-none items-center gap-1 rounded-md border border-border bg-card px-2 text-[12px] transition-colors hover:bg-secondary max-[760px]:w-7 max-[760px]:justify-center max-[760px]:px-0"
+          className="flex h-7 flex-none items-center gap-1 rounded-md border border-border bg-card px-2 text-small transition-colors hover:bg-secondary max-[760px]:w-7 max-[760px]:justify-center max-[760px]:px-0"
         >
           <Split className="h-3.5 w-3.5" />
           <span className="max-[760px]:hidden">并入上一份</span>

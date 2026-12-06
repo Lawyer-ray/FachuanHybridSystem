@@ -56,7 +56,7 @@ export function PendingEntry() {
         disabled={count === 0}
         aria-label={count > 0 ? `回传件待核对 ${count} 份` : '没有待核对的回传件'}
         className={cn(
-          'flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 text-[12px] transition-colors',
+          'flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 text-small transition-colors',
           count > 0
             ? 'border-status-red/30 bg-status-red-bg font-medium text-status-red hover:bg-status-red-bg/70'
             : 'cursor-default border-border text-muted-foreground',

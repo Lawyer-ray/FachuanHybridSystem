@@ -46,7 +46,7 @@ export function PromoteRuleEditor({
           aria-label="规则类型"
           value={kind}
           onChange={(e) => onKindChange(e.target.value as MemoryKind)}
-          className="h-7 rounded-[7px] border border-border bg-card px-2 text-[11px]"
+          className="h-7 rounded-ctl border border-border bg-card px-2 text-meta"
         >
           {kindOptions.map((k) => (
             <option key={k} value={k}>
@@ -54,7 +54,7 @@ export function PromoteRuleEditor({
             </option>
           ))}
         </select>
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-meta text-muted-foreground">
           {content.trim().length}/{MAX_RULE_CHARS}
         </span>
       </div>
@@ -64,31 +64,31 @@ export function PromoteRuleEditor({
         value={content}
         onChange={(e) => onContentChange(e.target.value)}
         placeholder="例如：劳动争议类案件回复客户时，先确认是否已过仲裁时效，再谈分期方案"
-        className="min-h-[140px] flex-1 resize-none text-[13px]"
+        className="min-h-[140px] flex-1 resize-none text-body"
       />
 
       <div className="mt-2 flex-none space-y-1.5">
         {sourceCount > 0 && (
-          <p className="text-[11px] leading-relaxed text-muted-foreground">来源：{sourceCount} 条成员记忆</p>
+          <p className="text-meta leading-relaxed text-muted-foreground">来源：{sourceCount} 条成员记忆</p>
         )}
         {sameAsSource && (
-          <p className="flex items-start gap-1 text-[11px] leading-relaxed text-amber-600 dark:text-amber-500">
+          <p className="flex items-start gap-1 text-meta leading-relaxed text-amber-600 dark:text-amber-500">
             <AlertTriangle className="mt-0.5 h-3 w-3 flex-none" />
             与来源原文相同——请提炼成适用范围更广的规则
           </p>
         )}
         {draftPii.length > 0 && (
-          <p className="flex items-start gap-1 text-[11px] leading-relaxed text-destructive">
+          <p className="flex items-start gap-1 text-meta leading-relaxed text-destructive">
             <ShieldAlert className="mt-0.5 h-3 w-3 flex-none" />
             含 {draftPii.join('、')}，请去掉具体信息
           </p>
         )}
         {target === 'law_firm' && (
           <>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-meta leading-relaxed text-muted-foreground">
               律所层只接受「惯例」或「偏好」——具体事实不属于全所规范。
             </p>
-            <label className="flex cursor-pointer items-start gap-1.5 text-[11px] leading-relaxed text-foreground">
+            <label className="flex cursor-pointer items-start gap-1.5 text-meta leading-relaxed text-foreground">
               <input
                 type="checkbox"
                 className="mt-0.5 h-3 w-3 flex-none"

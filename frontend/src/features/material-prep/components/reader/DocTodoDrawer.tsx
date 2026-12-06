@@ -65,7 +65,7 @@ export function DocTodoDrawer({
         </SheetHeader>
         <SheetBody className="px-6">
           {todos.length === 0 ? (
-            <p className="py-6 text-[12px] leading-relaxed text-muted-foreground">
+            <p className="py-6 text-small leading-relaxed text-muted-foreground">
               这份材料包没有证件页缺字段的记录。旧任务的识别结果里没有这项统计，属正常。
             </p>
           ) : (
@@ -100,9 +100,9 @@ function DocTodoRow({
 
   return (
     <li data-doc-todo className="rounded-lg border border-zinc-200 bg-card px-2.5 py-2">
-      <div className="flex items-baseline gap-1.5 text-[12.5px] leading-relaxed">
+      <div className="flex items-baseline gap-1.5 text-small leading-relaxed">
         {showSource && (
-          <span className="flex-none text-[11px] tabular-nums text-muted-foreground">材料 {item.mi + 1}</span>
+          <span className="flex-none text-meta tabular-nums text-muted-foreground">材料 {item.mi + 1}</span>
         )}
         <span className="flex-none font-medium tabular-nums text-foreground">P{item.page}</span>
         <span className="flex-none text-muted-foreground">{item.label}</span>
@@ -111,7 +111,7 @@ function DocTodoRow({
           <button
             type="button"
             onClick={() => onGotoPage(item.page)}
-            className="flex-none cursor-pointer text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            className="flex-none cursor-pointer text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground"
           >
             查看原页
           </button>

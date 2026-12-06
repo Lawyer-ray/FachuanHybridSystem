@@ -50,7 +50,7 @@ export function EntryInput({
           else if (e.key === 'Escape') cancel()
         }}
         onClick={(e) => e.stopPropagation()}
-        className="min-w-0 flex-1 rounded-[6px] border border-input bg-background px-2 py-1 text-[12.5px] text-secondary-foreground outline-none focus:border-foreground/40"
+        className="min-w-0 flex-1 rounded-ctl border border-input bg-background px-2 py-1 text-small text-secondary-foreground outline-none focus:border-foreground/40"
       />
       {/* onPointerDown + preventDefault：不让按钮抢焦点，避免「先 blur 提交」把
           「取消」变成「提交」 */}
@@ -62,7 +62,7 @@ export function EntryInput({
           e.preventDefault()
           commit()
         }}
-        className="grid size-5 flex-none place-items-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+        className="grid size-5 flex-none place-items-center rounded-tag text-muted-foreground hover:bg-secondary hover:text-foreground"
       >
         ✓
       </button>
@@ -74,7 +74,7 @@ export function EntryInput({
           e.preventDefault()
           cancel()
         }}
-        className="grid size-5 flex-none place-items-center rounded-[5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+        className="grid size-5 flex-none place-items-center rounded-tag text-muted-foreground hover:bg-secondary hover:text-foreground"
       >
         ✕
       </button>

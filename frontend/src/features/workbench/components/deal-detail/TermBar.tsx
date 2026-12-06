@@ -72,14 +72,14 @@ export function TermBar({
   const totalItems = t.ticks.reduce((sum, x) => sum + x.count, 0)
 
   return (
-    <div className="rounded-[12px] border border-border bg-card px-5 pb-4 pt-3.5 shadow-sm">
+    <div className="rounded-panel border border-border bg-card px-5 pb-4 pt-3.5 shadow-sm">
       <div className="mb-2.5 flex items-baseline gap-2.5">
-        <b className="text-[14px] font-[680] min-[1900px]:text-[15px]">{title}</b>
-        <span className="text-[12px] tabular-nums text-muted-foreground">
+        <b className="text-body font-[680] min-[1900px]:text-lead">{title}</b>
+        <span className="text-small tabular-nums text-muted-foreground">
           {t.start} → {t.end}
         </span>
-        <span className="text-[11.5px] text-muted-foreground/70">共 {t.totalDays} 天</span>
-        <span className={'ml-auto text-[12.5px] font-[650] tabular-nums ' + headCls}>
+        <span className="text-meta text-muted-foreground/70">共 {t.totalDays} 天</span>
+        <span className={'ml-auto text-small font-[650] tabular-nums ' + headCls}>
           {termHeadline(t.daysLeft)}
         </span>
       </div>
@@ -96,7 +96,7 @@ export function TermBar({
         {/* 预警区：最后 20% 斜纹，提示「快到期了」而不只靠颜色 */}
         {t.warnFrom !== null && t.progress < 1 && (
           <span
-            className="absolute -top-[2px] -bottom-[2px] rounded-[3px] border border-dashed border-border"
+            className="absolute -top-[2px] -bottom-[2px] rounded-tag border border-dashed border-border"
             style={{
               left: `${t.warnFrom * 100}%`,
               width: `${(1 - t.warnFrom) * 100}%`,
@@ -146,7 +146,7 @@ export function TermBar({
         )}
       </div>
 
-      <div className="relative mt-1.5 flex justify-between text-[11px] tabular-nums text-muted-foreground/70 min-[1900px]:text-[11.5px]">
+      <div className="relative mt-1.5 flex justify-between text-meta tabular-nums text-muted-foreground/70 min-[1900px]:text-meta">
         <span>{t.start}</span>
         {legend ? (
           <span className="text-muted-foreground">{legend}</span>
