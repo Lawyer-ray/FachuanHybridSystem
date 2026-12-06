@@ -56,10 +56,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             : 'flex min-h-screen flex-col items-center justify-center gap-3 bg-background px-6 text-center'
         }
       >
-        <p className="text-[15px] font-semibold">
+        <p className="text-lead font-semibold">
           {isChunkError ? '页面资源加载失败' : '页面出错了'}
         </p>
-        <p className="max-w-[420px] text-[12.5px] leading-relaxed text-secondary-foreground">
+        <p className="max-w-[420px] text-small leading-relaxed text-secondary-foreground">
           {isChunkError
             ? '可能是应用刚发布了新版本，本地缓存的旧资源已失效。刷新一次通常即可恢复。'
             : '渲染时发生异常，可返回其他页面或刷新重试；若持续出现请反馈给开发。'}

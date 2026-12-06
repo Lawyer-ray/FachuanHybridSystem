@@ -77,7 +77,7 @@ export function SessionRow({
           autoFocus
           value={draft}
           maxLength={60}
-          className="w-full rounded-[8px] border border-input bg-background px-2 py-1.5 text-[13px] text-foreground outline-none focus:border-foreground/40"
+          className="w-full rounded-card border border-input bg-background px-2 py-1.5 text-body text-foreground outline-none focus:border-foreground/40"
           onChange={(e) => setDraft(e.target.value)}
           // autoFocus 之后紧跟一次全选：双击进来是为了改名，不是追加
           onFocus={(e) => e.currentTarget.select()}
@@ -98,7 +98,7 @@ export function SessionRow({
       role="button"
       tabIndex={0}
       aria-current={active ? 'true' : undefined}
-      className={`group relative flex cursor-pointer items-center gap-1.5 rounded-[7px] py-1.5 pr-1.5 pl-2 text-[12.5px] transition-colors ${
+      className={`group relative flex cursor-pointer items-center gap-1.5 rounded-ctl py-1.5 pr-1.5 pl-2 text-small transition-colors ${
         active
           ? 'bg-secondary font-medium text-foreground'
           : 'text-secondary-foreground hover:bg-secondary/50'
@@ -127,14 +127,14 @@ export function SessionRow({
         </StatusBadge>
       )}
       {!compact && (
-        <span className="flex-none text-[11px] text-muted-foreground">
+        <span className="flex-none text-meta text-muted-foreground">
           {formatSessionStamp(session.updated_at)}
         </span>
       )}
       <span className="hidden flex-none gap-0.5 group-hover:flex">
         <button
           type="button"
-          className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-card hover:text-foreground"
+          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-foreground"
           aria-label="重命名"
           onClick={(e) => {
             e.stopPropagation()
@@ -148,7 +148,7 @@ export function SessionRow({
         </button>
         <button
           type="button"
-          className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-card hover:text-destructive"
+          className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-destructive"
           aria-label="删除对话"
           onClick={(e) => {
             e.stopPropagation()

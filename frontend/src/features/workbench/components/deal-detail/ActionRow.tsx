@@ -31,11 +31,11 @@ export function ActionGroup({
 }) {
   return (
     <section className="mt-[18px] first:mt-0">
-      <h3 className="mb-1.5 text-[12.5px] font-[660] tracking-[-0.005em]">{title}</h3>
-      {desc && <p className="mb-2.5 text-[11.5px] leading-[1.65] text-muted-foreground">{desc}</p>}
+      <h3 className="mb-1.5 text-small font-[660] tracking-[-0.005em]">{title}</h3>
+      {desc && <p className="mb-2.5 text-meta leading-[1.65] text-muted-foreground">{desc}</p>}
       {/* 行分隔用 --border（#e4e4e7）而不是 --border-light（#f4f4f5）：卡内四行挤在
           520px 宽的抽屉里，分隔线淡到看不见时整块就糊成一坨（旧版就是这个毛病） */}
-      <div className="divide-y divide-border overflow-hidden rounded-[12px] border border-border bg-card">
+      <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">
         {children}
       </div>
     </section>
@@ -107,15 +107,15 @@ export function ActionRow({
 }) {
   return (
     <div className="flex items-start gap-3 px-3.5 py-3">
-      <span className="mt-[1px] grid size-[26px] flex-none place-items-center rounded-[8px] border border-border-light bg-secondary/60 text-secondary-foreground">
+      <span className="mt-[1px] grid size-[26px] flex-none place-items-center rounded-card border border-border-light bg-secondary/60 text-secondary-foreground">
         {icon}
       </span>
       <div className="min-w-0 flex-1">
-        <span className="text-[13px] leading-[1.5] font-[640]">{title}</span>
-        {meta && <p className="mt-[3px] text-[11.5px] leading-[1.55] text-muted-foreground">{meta}</p>}
+        <span className="text-body leading-[1.5] font-[640]">{title}</span>
+        {meta && <p className="mt-[3px] text-meta leading-[1.55] text-muted-foreground">{meta}</p>}
         {extras && <div className="mt-2">{extras}</div>}
         {warn && (
-          <p className="mt-[3px] flex items-start gap-1 text-[11px] leading-[1.55] text-status-yellow">
+          <p className="mt-[3px] flex items-start gap-1 text-meta leading-[1.55] text-status-yellow">
             <AlertTriangle className="mt-[2.5px] size-[11px] flex-none" aria-hidden />
             <span className="min-w-0">{warn}</span>
           </p>
@@ -125,7 +125,7 @@ export function ActionRow({
             type="button"
             disabled={secondary.running}
             onClick={secondary.onAction}
-            className="mt-[3px] flex items-center gap-1 text-[11px] text-muted-foreground underline underline-offset-2 transition-colors hover:text-foreground disabled:opacity-55"
+            className="mt-[3px] flex items-center gap-1 text-meta text-muted-foreground underline underline-offset-2 transition-colors hover:text-foreground disabled:opacity-55"
           >
             {secondary.running && <Loader2 className="size-[10px] animate-spin" aria-hidden />}
             {secondary.text}
@@ -134,7 +134,7 @@ export function ActionRow({
         {run && (
           <p
             className={
-              'mt-1.5 flex items-start gap-1.5 rounded-[7px] bg-secondary/50 px-2 py-1 text-[11px] leading-[1.5] break-all ' +
+              'mt-1.5 flex items-start gap-1.5 rounded-ctl bg-secondary/50 px-2 py-1 text-meta leading-[1.5] break-all ' +
               (run.running ? 'text-status-blue' : 'text-secondary-foreground')
             }
           >

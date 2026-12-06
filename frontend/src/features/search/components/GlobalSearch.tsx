@@ -24,7 +24,7 @@ import { ProjectHits } from './ProjectHits'
 const EMPTY_HITS: Hit[] = []
 
 /** 两类引导态文案的排版：只覆盖间距与字号，居中/灰色由 EmptyBlock 定 */
-const HINT_CLS = 'px-3 py-8 text-[12.5px]'
+const HINT_CLS = 'px-3 py-8 text-small'
 
 export function GlobalSearch({
   open,
@@ -151,20 +151,20 @@ export function GlobalSearch({
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKeyDown}
             placeholder="搜项目 / 当事人 / 收件箱 / 法院短信 / 联系人"
-            className="h-12 flex-1 border-none bg-transparent text-[13.5px] outline-none placeholder:text-muted-foreground"
+            className="h-12 flex-1 border-none bg-transparent text-body outline-none placeholder:text-muted-foreground"
           />
           {/* 常驻占位不塌陷：若用 {isFetching && ...} 条件渲染，出现/消失会把输入框宽度
               挤来挤去，打字时观感就是"闪" */}
           <span
             className={cn(
-              'flex-none text-[11px] transition-opacity',
+              'flex-none text-meta transition-opacity',
               isFetching ? 'opacity-100' : 'pointer-events-none opacity-0',
             )}
             aria-hidden={!isFetching}
           >
             搜索中…
           </span>
-          <kbd className="flex-none rounded border border-input bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+          <kbd className="flex-none rounded border border-input bg-secondary px-1.5 py-0.5 text-micro text-muted-foreground">
             Esc
           </kbd>
         </div>
@@ -214,7 +214,7 @@ export function GlobalSearch({
             }
             return (
               <div key={cat} className="mb-1.5 last:mb-0">
-                <div className="px-2 py-1 text-[10.5px] font-semibold text-muted-foreground">{meta.label}</div>
+                <div className="px-2 py-1 text-micro font-semibold text-muted-foreground">{meta.label}</div>
                 {catHits.map((h) => (
                   <HitRow
                     key={`${cat}-${h.id}`}
@@ -232,7 +232,7 @@ export function GlobalSearch({
         </div>
 
         {/* 底部快捷键提示 */}
-        <div className="flex items-center gap-3 border-t border-border px-4 py-2 text-[10.5px] text-muted-foreground">
+        <div className="flex items-center gap-3 border-t border-border px-4 py-2 text-micro text-muted-foreground">
           <span>↑↓ 选择</span>
           <span>↵ 打开</span>
           <span>Esc 关</span>
@@ -259,7 +259,7 @@ function FilterTab({
       type="button"
       onClick={onClick}
       className={cn(
-        'flex flex-none items-center gap-1 rounded-full border px-2.5 py-[3px] text-[11.5px] whitespace-nowrap transition-colors',
+        'flex flex-none items-center gap-1 rounded-full border px-2.5 py-[3px] text-meta whitespace-nowrap transition-colors',
         active
           ? 'border-transparent bg-foreground font-medium text-background'
           : 'border-border text-secondary-foreground hover:bg-secondary',

@@ -73,7 +73,7 @@ export function SkillList({
       <Button
         size="sm"
         variant="outline"
-        className="h-7 gap-1 px-2.5 text-[11px]"
+        className="h-7 gap-1 px-2.5 text-meta"
         disabled={blocked}
         title={blocked ? tabQuota?.fullReason : undefined}
         onClick={onCreate}
@@ -94,7 +94,7 @@ export function SkillList({
   return (
     <>
       <div className="mb-2 flex items-center gap-2">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-meta text-muted-foreground">
           {tab === 'system'
             ? '内置技能随平台发布，不可修改；可复制为我的再改'
             : `${skills.length} 条${skillTabLabel(tab)}技能`}

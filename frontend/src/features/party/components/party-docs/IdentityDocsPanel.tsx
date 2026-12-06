@@ -109,20 +109,20 @@ export function IdentityDocsPanel({
           {docs.map((doc) => (
             <li key={doc.id} className="flex items-center gap-3 px-4 py-2.5">
               <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-[550] text-foreground">{doc.doc_type_label || doc.doc_type}</div>
-                <div className="mt-0.5 text-[11.5px] text-muted-foreground">到期 {formatDate(doc.expiry_date)}</div>
+                <div className="text-body font-[550] text-foreground">{doc.doc_type_label || doc.doc_type}</div>
+                <div className="mt-0.5 text-meta text-muted-foreground">到期 {formatDate(doc.expiry_date)}</div>
               </div>
               {doc.media_url ? (
                 <a
                   href={doc.media_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex-none text-[11.5px] text-secondary-foreground underline underline-offset-2 hover:text-foreground"
+                  className="flex-none text-meta text-secondary-foreground underline underline-offset-2 hover:text-foreground"
                 >
                   查看
                 </a>
               ) : (
-                <span className="flex-none text-[11.5px] text-muted-foreground/70" title="后端没有返回可打开的媒体地址">
+                <span className="flex-none text-meta text-muted-foreground/70" title="后端没有返回可打开的媒体地址">
                   文件不可用
                 </span>
               )}
@@ -130,7 +130,7 @@ export function IdentityDocsPanel({
                 type="button"
                 onClick={() => setDeleting(doc)}
                 disabled={disabled}
-                className="flex-none text-[11.5px] text-status-red underline underline-offset-2 hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex-none text-meta text-status-red underline underline-offset-2 hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deletingId === doc.id ? '删除中…' : '删除'}
               </button>
@@ -144,13 +144,13 @@ export function IdentityDocsPanel({
       {/* 上传：选类型 + 选文件即传，成功后由 onChanged 重新拉详情 */}
       <div className="border-t border-border-light px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[12px] font-medium text-foreground">上传证件</span>
+          <span className="text-small font-medium text-foreground">上传证件</span>
           <select
             value={docType}
             onChange={(event) => setDocType(event.target.value)}
             disabled={disabled}
             aria-label="证件类型"
-            className="h-8 rounded-md border border-input bg-background px-2 text-[12px] outline-none focus:border-ring/40 disabled:opacity-50"
+            className="h-8 rounded-md border border-input bg-background px-2 text-small outline-none focus:border-ring/40 disabled:opacity-50"
           >
             {DOC_TYPES.map((item) => (
               <option key={item.value} value={item.value}>
@@ -175,11 +175,11 @@ export function IdentityDocsPanel({
             <Upload className="size-3.5" aria-hidden />
             {pending === 'upload' ? '上传中…' : '选择文件并上传'}
           </Button>
-          <span className="text-[11px] text-muted-foreground">图片或 PDF</span>
+          <span className="text-meta text-muted-foreground">图片或 PDF</span>
         </div>
 
         {duplicated ? (
-          <p className="mt-1.5 text-[11.5px] text-status-red">该当事人已有「{selectedLabel}」，请先删除旧证件再上传</p>
+          <p className="mt-1.5 text-meta text-status-red">该当事人已有「{selectedLabel}」，请先删除旧证件再上传</p>
         ) : null}
 
         {pending === 'upload' ? <LoadingBlock size="sm" text="正在上传证件…" className="justify-start py-1.5" /> : null}
@@ -189,8 +189,8 @@ export function IdentityDocsPanel({
       {/* 合成：两张图 → 后端自动找边合 PDF → 绑成这位当事人的身份证记录 */}
       <div className="border-t border-border-light px-4 py-3">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <span className="text-[12px] font-medium text-foreground">身份证正反面合成</span>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-small font-medium text-foreground">身份证正反面合成</span>
+          <span className="text-meta text-muted-foreground">
             自动找边后合成一张 PDF，存为身份证
           </span>
         </div>
@@ -219,7 +219,7 @@ export function IdentityDocsPanel({
         </div>
 
         {hasIdCard ? (
-          <p className="mt-1.5 text-[11.5px] text-status-red">已有身份证证件，请先删除旧证再合成归档</p>
+          <p className="mt-1.5 text-meta text-status-red">已有身份证证件，请先删除旧证再合成归档</p>
         ) : null}
 
         {pending === 'merge' ? <LoadingBlock size="sm" text="正在合成身份证 PDF…" className="justify-start py-1.5" /> : null}
@@ -278,7 +278,7 @@ function ImagePicker({
       >
         {file ? `更换${label}` : `选择${label}`}
       </Button>
-      <span className="max-w-[130px] truncate text-[11.5px] text-muted-foreground" title={file?.name}>
+      <span className="max-w-[130px] truncate text-meta text-muted-foreground" title={file?.name}>
         {file ? file.name : '未选择'}
       </span>
     </span>
@@ -290,10 +290,10 @@ function DetectFailurePreview({ result }: { result: MergeIdCardResult }) {
   return (
     <div
       role="alert"
-      className="mt-2 rounded-[10px] border border-status-red/30 bg-status-red-bg/60 px-3 py-2.5 text-[12px] text-status-red"
+      className="mt-2 rounded-card border border-status-red/30 bg-status-red-bg/60 px-3 py-2.5 text-small text-status-red"
     >
       <p>自动找边失败，请重拍或在 Django admin 里手动框选。</p>
-      {result.message ? <p className="mt-1 text-[11.5px] text-status-red/80">{result.message}</p> : null}
+      {result.message ? <p className="mt-1 text-meta text-status-red/80">{result.message}</p> : null}
       {result.front_image_url || result.back_image_url ? (
         <div className="mt-2 grid grid-cols-2 gap-2">
           <TempImage url={result.front_image_url} label="正面" />
@@ -311,9 +311,9 @@ function TempImage({ url, label }: { url?: string; label: string }) {
       <img
         src={url}
         alt={`身份证${label}临时图`}
-        className="h-[110px] w-full rounded-[6px] border border-border bg-card object-contain"
+        className="h-[110px] w-full rounded-ctl border border-border bg-card object-contain"
       />
-      <figcaption className="mt-1 text-[11px] text-muted-foreground">{label}（后端临时图）</figcaption>
+      <figcaption className="mt-1 text-meta text-muted-foreground">{label}（后端临时图）</figcaption>
     </figure>
   )
 }

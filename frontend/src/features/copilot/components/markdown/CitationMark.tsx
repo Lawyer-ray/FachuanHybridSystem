@@ -53,7 +53,7 @@ export const CitationMark = memo(function CitationMark({
             setOpen(true)
           }
         }}
-        className="mx-0.5 inline-flex -translate-y-[0.15em] cursor-pointer items-center rounded-[4px] bg-secondary px-1 text-[10px] leading-[1.5] font-medium align-baseline text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="mx-0.5 inline-flex -translate-y-[0.15em] cursor-pointer items-center rounded-tag bg-secondary px-1 text-micro leading-[1.5] font-medium align-baseline text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
         K{citeNo}
       </button>

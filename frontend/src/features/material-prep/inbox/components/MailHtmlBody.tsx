@@ -70,7 +70,7 @@ export function MailHtmlBody({ html }: { html: string }) {
           setHeight(h)
         }
       }}
-      className="w-full rounded-[8px] border border-border bg-white"
+      className="w-full rounded-card border border-border bg-white"
       style={{ height }}
     />
   )

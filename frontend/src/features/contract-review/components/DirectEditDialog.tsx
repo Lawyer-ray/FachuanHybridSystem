@@ -87,17 +87,17 @@ export function DirectEditDialog({
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/25 p-6" onClick={onClose}>
       <div
-        className="flex max-h-[80vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[12px] border border-border bg-card shadow-xl"
+        className="flex max-h-[80vh] w-full max-w-[560px] flex-col overflow-hidden rounded-panel border border-border bg-card shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-border-light px-4 py-2.5">
           <Sparkles className="size-3.5 text-muted-foreground" />
-          <span className="flex-1 text-[13px] font-[620]">AI 改写这一段</span>
+          <span className="flex-1 text-body font-[620]">AI 改写这一段</span>
           <button
             type="button"
             aria-label="关闭"
             onClick={onClose}
-            className="grid size-6 place-items-center rounded-[6px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="grid size-6 place-items-center rounded-ctl text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
             <X className="size-3.5" />
           </button>
@@ -105,20 +105,20 @@ export function DirectEditDialog({
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
           <div>
-            <div className="mb-1 text-[11px] text-muted-foreground">已选中的条款</div>
-            <p className="max-h-[120px] overflow-y-auto whitespace-pre-wrap rounded-[8px] bg-secondary/60 p-2 text-[12px] leading-relaxed">
+            <div className="mb-1 text-meta text-muted-foreground">已选中的条款</div>
+            <p className="max-h-[120px] overflow-y-auto whitespace-pre-wrap rounded-card bg-secondary/60 p-2 text-small leading-relaxed">
               {selection}
             </p>
           </div>
 
           <div>
-            <div className="mb-1 text-[11px] text-muted-foreground">要怎么改</div>
+            <div className="mb-1 text-meta text-muted-foreground">要怎么改</div>
             <textarea
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
               rows={2}
               placeholder="例如：违约金降到合同总额的 10%；或：把付款节点改到验收后 30 天"
-              className="w-full resize-none rounded-[8px] border border-border bg-background px-2.5 py-2 text-[12.5px] outline-none focus:border-foreground/30"
+              className="w-full resize-none rounded-card border border-border bg-background px-2.5 py-2 text-small outline-none focus:border-foreground/30"
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') void suggest()
               }}
@@ -128,12 +128,12 @@ export function DirectEditDialog({
                 type="button"
                 disabled={suggesting}
                 onClick={() => void suggest()}
-                className="inline-flex h-[28px] items-center gap-1 rounded-[7px] border border-foreground bg-foreground px-3 text-[11.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
+                className="inline-flex h-[28px] items-center gap-1 rounded-ctl border border-foreground bg-foreground px-3 text-meta font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
               >
                 {suggesting ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
                 {suggesting ? '生成中…' : '生成改法'}
               </button>
-              <span className="text-[11px] text-muted-foreground">⌘↵ 生成 · 生成多个改法由你挑</span>
+              <span className="text-meta text-muted-foreground">⌘↵ 生成 · 生成多个改法由你挑</span>
             </div>
           </div>
 

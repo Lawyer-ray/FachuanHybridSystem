@@ -56,7 +56,7 @@ const NUMERIC_ONLY = /^[\d\s,.，。¥%％元页天日()（）/-]+$/
  * 红框是信息，闪光才是装饰，所以 `prefers-reduced-motion` 下只去掉闪、框照留。
  */
 const HIT_BOX =
-  'dv-diff-hit rounded-[3px] bg-status-red-bg px-0.5 font-semibold text-status-red ring-1 ring-status-red/50'
+  'dv-diff-hit rounded-tag bg-status-red-bg px-0.5 font-semibold text-status-red ring-1 ring-status-red/50'
 
 /**
  * 一栏：标题 + 这一版的值；差异段用红框圈出来。
@@ -78,13 +78,13 @@ function DiffCell({
 }) {
   const empty = !side.prefix && !side.changed && !side.suffix
   return (
-    <div className="min-w-0 rounded-[9px] border border-border bg-background px-2.5 py-2">
+    <div className="min-w-0 rounded-card border border-border bg-background px-2.5 py-2">
       <div className="flex items-baseline gap-1">
-        <span className={cn('text-[10.5px] font-[620]', tone)}>{label}</span>
-        <span className="truncate text-[10px] text-muted-foreground/80">{hint}</span>
+        <span className={cn('text-micro font-[620]', tone)}>{label}</span>
+        <span className="truncate text-micro text-muted-foreground/80">{hint}</span>
       </div>
       {/* `break-words` 而不是 `break-all`：金额不能被拆成「37 / 4,928.87」两截 */}
-      <div className="mt-1 break-words text-[12px] leading-relaxed text-foreground">
+      <div className="mt-1 break-words text-small leading-relaxed text-foreground">
         {side.prefix}
         {side.changed ? <span className={HIT_BOX}>{side.changed}</span> : null}
         {side.changed ? null : (
@@ -130,9 +130,9 @@ export function FindingDiff({ finding }: { finding: FindingOut }) {
   const page = typeof finding.page === 'number' ? finding.page : null
   return (
     <div data-testid="finding-diff" className="min-w-0 max-w-full pt-2">
-      <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] text-muted-foreground">
+      <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-micro text-muted-foreground">
         {page != null && (
-          <span className="rounded-[4px] bg-secondary px-1 py-px font-[600] text-secondary-foreground">
+          <span className="rounded-tag bg-secondary px-1 py-px font-[600] text-secondary-foreground">
             第 {page} 页
           </span>
         )}
@@ -149,7 +149,7 @@ export function FindingDiff({ finding }: { finding: FindingOut }) {
         <DiffCell label="客户回传" hint="客户签回的" side={after} tone="text-status-red" />
       </div>
       {finding.detail ? (
-        <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">{finding.detail}</p>
+        <p className="mt-1.5 text-meta leading-relaxed text-muted-foreground">{finding.detail}</p>
       ) : null}
     </div>
   )
@@ -185,10 +185,10 @@ export function FindingLine({
       ? `${finding.expected || '（空）'} → ${finding.actual || '（空）'}`
       : ''
   const body = (
-    <div className="flex items-start gap-1.5 py-0.5 text-[11.5px] leading-relaxed">
+    <div className="flex items-start gap-1.5 py-0.5 text-meta leading-relaxed">
       <span
         className={cn(
-          'mt-px flex-none rounded px-1 text-[10px] leading-4 ring-1 ring-inset',
+          'mt-px flex-none rounded px-1 text-micro leading-4 ring-1 ring-inset',
           style.chip,
         )}
       >
@@ -200,7 +200,7 @@ export function FindingLine({
         {pair && !expanded && <span className="ml-1 text-muted-foreground">{pair}</span>}
       </span>
       {onOpen ? (
-        <span className="ml-1 flex-none text-[10.5px] text-muted-foreground underline underline-offset-2">
+        <span className="ml-1 flex-none text-micro text-muted-foreground underline underline-offset-2">
           {expanded ? '收起' : '看差异'}
         </span>
       ) : null}
@@ -216,7 +216,7 @@ export function FindingLine({
         onClick={onOpen}
         aria-expanded={expanded === true}
         aria-controls={panelId}
-        className="w-full min-w-0 cursor-pointer rounded-[6px] text-left transition-colors hover:bg-secondary/50"
+        className="w-full min-w-0 cursor-pointer rounded-ctl text-left transition-colors hover:bg-secondary/50"
       >
         {body}
       </button>

@@ -32,7 +32,7 @@ function changedLineCount(hunks: AgentSkillDiffHunk[]): number {
 /** 一行未改动的上下文（中性灰，不做底色，改动行才需要颜色） */
 function ContextLine({ line }: { line: string }) {
   return (
-    <div className="whitespace-pre-wrap break-words px-2.5 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
+    <div className="whitespace-pre-wrap break-words px-2.5 font-mono text-meta leading-relaxed text-muted-foreground">
       {line === '' ? BLANK : line}
     </div>
   )
@@ -41,7 +41,7 @@ function ContextLine({ line }: { line: string }) {
 /** 一行改动：`ins` / `del` 用对应语义标签（同一份内容两种标签，分支写开更好读） */
 function ChangedLine({ line, op }: { line: string; op: 'ins' | 'del' }) {
   const inserted = op === 'ins'
-  const className = `block whitespace-pre-wrap break-words px-2.5 font-mono text-[11.5px] leading-relaxed text-foreground ${
+  const className = `block whitespace-pre-wrap break-words px-2.5 font-mono text-meta leading-relaxed text-foreground ${
     inserted ? 'bg-status-green-bg/60' : 'bg-status-red-bg/60'
   }`
   const content = (
@@ -61,7 +61,7 @@ function DiffHunk({ hunk, folded, onExpand }: { hunk: AgentSkillDiffHunk; folded
         <button
           type="button"
           onClick={onExpand}
-          className="block w-full px-2.5 py-1 text-left text-[10.5px] text-muted-foreground transition-colors hover:bg-secondary"
+          className="block w-full px-2.5 py-1 text-left text-micro text-muted-foreground transition-colors hover:bg-secondary"
         >
           … 还有 {hunk.lines.length} 行未改动，点开查看
         </button>
@@ -93,9 +93,9 @@ export function SkillDiffView({ diff }: { diff: AgentSkillDiff }) {
   const changes = changedLineCount(diff.hunks)
 
   return (
-    <section aria-label="改动对比" className="overflow-hidden rounded-[9px] border border-border bg-card">
+    <section aria-label="改动对比" className="overflow-hidden rounded-card border border-border bg-card">
       <header className="flex flex-wrap items-center gap-2 border-b border-border px-2.5 py-1.5">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-meta text-muted-foreground">
           线上第 {diff.v1} 版 → 工作区第 {diff.v2} 版
         </span>
         <span className="ml-auto">
@@ -106,7 +106,7 @@ export function SkillDiffView({ diff }: { diff: AgentSkillDiff }) {
       </header>
 
       {changes === 0 ? (
-        <p className="px-2.5 py-3 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="px-2.5 py-3 text-meta leading-relaxed text-muted-foreground">
           与线上版本一致：这次提审没有改动正文。
         </p>
       ) : (

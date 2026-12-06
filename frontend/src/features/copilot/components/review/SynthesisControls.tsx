@@ -13,7 +13,7 @@ const FIELD_SHELL_CLASS =
   'inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background px-1.5 py-0.5'
 
 const SELECT_CLASS =
-  'appearance-none bg-transparent pr-3.5 text-[12px] text-foreground outline-none ' +
+  'appearance-none bg-transparent pr-3.5 text-small text-foreground outline-none ' +
   'disabled:cursor-not-allowed disabled:opacity-60'
 
 /**
@@ -73,7 +73,7 @@ export function SynthesisControls({
       {/* 用哪个 agent 跑综合：选项来自本轮各栏 + pi。
           选 agent 而不是"选模型"是有意的——agent 决定它能不能调工具去核引用。 */}
       <label className={FIELD_SHELL_CLASS} title="用哪个 agent 运行时来生成综合结论">
-        <span className="text-[11px] text-muted-foreground">执行</span>
+        <span className="text-meta text-muted-foreground">执行</span>
         <span className="relative inline-flex items-center">
           <select
             data-testid="synthesis-kind"
@@ -96,7 +96,7 @@ export function SynthesisControls({
           use-review-actions 的 synthesisModelsFor）：换 agent 后原模型不能用就自动换。
           留「自动」是为了允许"交给后端按本轮各栏解析"，但默认已选中具体模型。 */}
       <label className={FIELD_SHELL_CLASS} title="用哪个模型生成综合结论；「自动」= 按本轮各栏的模型解析">
-        <span className="text-[11px] text-muted-foreground">模型</span>
+        <span className="text-meta text-muted-foreground">模型</span>
         <span className="relative inline-flex items-center">
           <select
             data-testid="synthesis-model"
@@ -117,7 +117,7 @@ export function SynthesisControls({
       </label>
 
       <label
-        className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground"
+        className="inline-flex items-center gap-1.5 text-small text-muted-foreground"
         title="先跑一轮 rubric 评审（5 栏 × judge，约 5 万 token），把得分与共识/分歧作为综合的取舍依据"
       >
         <input
@@ -129,7 +129,7 @@ export function SynthesisControls({
           className="size-3.5 accent-foreground"
         />
         先评审
-        <span className="text-[11px] text-muted-foreground/70">≈5 万 token</span>
+        <span className="text-meta text-muted-foreground/70">≈5 万 token</span>
       </label>
     </div>
   )

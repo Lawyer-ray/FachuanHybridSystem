@@ -120,7 +120,7 @@ export function RecipientMenu({
       ref={menuRef}
       role="listbox"
       aria-label="收件人（Bot）"
-      className="absolute top-full left-0 z-[120] mt-1 w-72 max-w-[calc(100vw-1.5rem)] rounded-[10px] border border-border bg-popover p-1 shadow-md"
+      className="absolute top-full left-0 z-[120] mt-1 w-72 max-w-[calc(100vw-1.5rem)] rounded-card border border-border bg-popover p-1 shadow-md"
     >
       {/* 第一行永远是「不指定」：新对话的初值，也是「不想让某条 Bot 替我跑」的出口 */}
       <button
@@ -130,26 +130,26 @@ export function RecipientMenu({
         aria-label={`不指定（部署默认）${selectedBotId === null ? '，当前收件人' : ''}`}
         disabled={!onSelectBot}
         onClick={() => pick(null)}
-        className={`flex w-full items-center gap-1.5 rounded-[7px] px-2 py-1.5 text-left transition-colors hover:bg-secondary ${
+        className={`flex w-full items-center gap-1.5 rounded-ctl px-2 py-1.5 text-left transition-colors hover:bg-secondary ${
           selectedBotId === null ? 'text-foreground' : 'text-muted-foreground'
         }`}
       >
         <span className="flex h-3 w-3 flex-none items-center justify-center">
           {selectedBotId === null && <Check className="h-3 w-3" />}
         </span>
-        <span className="truncate text-[12.5px] font-medium text-foreground">不指定（部署默认）</span>
+        <span className="truncate text-small font-medium text-foreground">不指定（部署默认）</span>
       </button>
 
       {botsQuery.isPending && (
-        <p className="px-2 py-1.5 text-[11.5px] leading-relaxed text-muted-foreground">正在拉取 Bot 清单…</p>
+        <p className="px-2 py-1.5 text-meta leading-relaxed text-muted-foreground">正在拉取 Bot 清单…</p>
       )}
       {botsQuery.isError && (
-        <p className="px-2 py-1.5 text-[11.5px] leading-relaxed text-muted-foreground">
+        <p className="px-2 py-1.5 text-meta leading-relaxed text-muted-foreground">
           Bot 清单没拉到；可直接发消息，会话按默认跑法开
         </p>
       )}
       {botsQuery.isSuccess && bots.length === 0 && (
-        <p className="px-2 py-1.5 text-[11.5px] leading-relaxed text-muted-foreground">还没有可用的 Bot</p>
+        <p className="px-2 py-1.5 text-meta leading-relaxed text-muted-foreground">还没有可用的 Bot</p>
       )}
 
       {bots.map((bot) => {
@@ -164,7 +164,7 @@ export function RecipientMenu({
             aria-label={`${bot.name}${picked ? '，当前收件人' : ''}`}
             disabled={!onSelectBot}
             onClick={() => pick(bot.bot_id)}
-            className={`flex w-full items-center gap-1.5 rounded-[7px] px-2 py-1.5 text-left transition-colors hover:bg-secondary ${
+            className={`flex w-full items-center gap-1.5 rounded-ctl px-2 py-1.5 text-left transition-colors hover:bg-secondary ${
               picked ? 'text-foreground' : 'text-muted-foreground'
             }`}
           >
@@ -172,10 +172,10 @@ export function RecipientMenu({
               {picked && <Check className="h-3 w-3" />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12.5px] font-medium text-foreground">{bot.name}</span>
-              <span className="block truncate text-[11px] text-muted-foreground">{scopeName(bot)}</span>
+              <span className="block truncate text-small font-medium text-foreground">{bot.name}</span>
+              <span className="block truncate text-meta text-muted-foreground">{scopeName(bot)}</span>
             </span>
-            <span className="max-w-[45%] flex-none truncate text-right text-[10.5px] text-muted-foreground">
+            <span className="max-w-[45%] flex-none truncate text-right text-micro text-muted-foreground">
               {agentMeta(bot)}
             </span>
           </button>
@@ -190,7 +190,7 @@ export function RecipientMenu({
             onClose?.()
             onCreateBot()
           }}
-          className="flex w-full items-center gap-1.5 rounded-[7px] border border-dashed border-border px-2 py-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex w-full items-center gap-1.5 rounded-ctl border border-dashed border-border px-2 py-1.5 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           ＋ 新建 Bot
         </button>
@@ -203,7 +203,7 @@ export function RecipientMenu({
             onExitContext()
           }}
           aria-label="退出业务范围，回到通用对话"
-          className="mt-0.5 flex w-full items-center gap-1.5 rounded-[7px] px-2 py-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="mt-0.5 flex w-full items-center gap-1.5 rounded-ctl px-2 py-1.5 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           title={`离开「${context.title}」，回到通用对话`}
         >
           <X className="h-3.5 w-3.5 flex-none" />

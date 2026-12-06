@@ -32,7 +32,7 @@ export function ArchiveFolderBrowser({ sourceId, onPick }: { sourceId: number; o
           type="button"
           onClick={() => onPick(path)}
           disabled={!path}
-          className="text-[12px] text-secondary-foreground underline underline-offset-2 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
+          className="text-small text-secondary-foreground underline underline-offset-2 transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
         >
           选这个文件夹
         </button>
@@ -54,7 +54,7 @@ export function ArchiveFolderBrowser({ sourceId, onPick }: { sourceId: number; o
               <button
                 type="button"
                 onClick={() => setPath('')}
-                className="text-[11.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                className="text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground"
               >
                 回到根目录
               </button>
@@ -68,14 +68,14 @@ export function ArchiveFolderBrowser({ sourceId, onPick }: { sourceId: number; o
                 type="button"
                 title={parent}
                 onClick={() => setPath(parent)}
-                className="flex w-full items-center gap-1.5 border-b border-border px-2 py-1.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                className="flex w-full items-center gap-1.5 border-b border-border px-2 py-1.5 text-left text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <CornerLeftUp className="size-3.5 flex-none" aria-hidden />
                 上一级
               </button>
             )}
             {dirs.length === 0 ? (
-              <p className="px-2 py-2 text-[11.5px] text-muted-foreground">（这一层没有子文件夹）</p>
+              <p className="px-2 py-2 text-meta text-muted-foreground">（这一层没有子文件夹）</p>
             ) : (
               <ul className="max-h-52 overflow-y-auto">
                 {dirs.map((dir) => (
@@ -84,7 +84,7 @@ export function ArchiveFolderBrowser({ sourceId, onPick }: { sourceId: number; o
                       type="button"
                       title={dir.path}
                       onClick={() => setPath(dir.path)}
-                      className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-secondary"
+                      className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-small transition-colors hover:bg-secondary"
                     >
                       <FolderClosed className="size-3.5 flex-none text-muted-foreground" aria-hidden />
                       <span className="min-w-0 flex-1 truncate">{dir.name}</span>

@@ -123,7 +123,7 @@ export function ShareLinkPanel({ open, onOpenChange }: { open: boolean; onOpenCh
           </DialogHeader>
 
           {/* 说明「为什么旧链接没有复制按钮」：不写清楚，用户会以为功能坏了 */}
-          <p className="flex items-start gap-1.5 rounded-lg bg-secondary/70 px-3 py-2 text-[11.5px] leading-5 text-muted-foreground">
+          <p className="flex items-start gap-1.5 rounded-lg bg-secondary/70 px-3 py-2 text-meta leading-5 text-muted-foreground">
             <Info className="mt-[2px] h-3.5 w-3.5 flex-none" />
             <span>
               出于安全考虑，链接明文只在生成/换发时显示一次，服务器不保存明文，因此<b>旧链接无法再次复制</b>。

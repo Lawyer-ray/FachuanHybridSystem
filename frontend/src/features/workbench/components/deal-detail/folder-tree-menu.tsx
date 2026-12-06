@@ -77,7 +77,7 @@ export function TreeContextMenu({
     <div
       ref={menuRef}
       role="menu"
-      className="fixed z-[120] min-w-[168px] rounded-[10px] border border-border bg-card py-1 shadow-[0_8px_28px_rgba(24,24,27,0.14)]"
+      className="fixed z-[120] min-w-[168px] rounded-card border border-border bg-card py-1 shadow-[0_8px_28px_rgba(24,24,27,0.14)]"
       style={{ left, top }}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => {
@@ -91,7 +91,7 @@ export function TreeContextMenu({
           type="button"
           role="menuitem"
           className={
-            'block w-full cursor-pointer px-3 py-[6px] text-left text-[12.5px] transition-colors hover:bg-secondary ' +
+            'block w-full cursor-pointer px-3 py-[6px] text-left text-small transition-colors hover:bg-secondary ' +
             (it.danger ? 'text-destructive' : 'text-secondary-foreground')
           }
           onClick={it.onClick}
@@ -115,7 +115,7 @@ export function DeleteConfirm({
   onCancel: () => void
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-[7px] bg-destructive/5 px-2 py-1 text-[12px]">
+    <div className="flex items-center gap-2 rounded-ctl bg-destructive/5 px-2 py-1 text-small">
       <span className="min-w-0 flex-1 truncate text-destructive" title={name}>
         移入「_已删除」？{name}
       </span>

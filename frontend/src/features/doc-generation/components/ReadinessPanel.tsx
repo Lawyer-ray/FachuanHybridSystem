@@ -107,7 +107,7 @@ export function ReadinessPanel({ result }: { result: DraftAssessResult }) {
         <p
           data-testid="readiness-verdict"
           className={cn(
-            'flex-1 rounded-[8px] border px-3 py-2 text-[13px] leading-[1.6] font-[620]',
+            'flex-1 rounded-card border px-3 py-2 text-body leading-[1.6] font-[620]',
             BADGE_TONE_CLS[tone],
           )}
         >
@@ -117,7 +117,7 @@ export function ReadinessPanel({ result }: { result: DraftAssessResult }) {
           type="button"
           data-testid="readiness-copy"
           title="复制「结论 + 分组 + 条目」纯文本"
-          className="inline-flex flex-none items-center gap-1 rounded-[6px] border border-border px-2 py-1.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="inline-flex flex-none items-center gap-1 rounded-ctl border border-border px-2 py-1.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={copyChecklist}
         >
           <Copy className="size-3" />
@@ -127,10 +127,10 @@ export function ReadinessPanel({ result }: { result: DraftAssessResult }) {
 
       {result.warnings.length > 0 && (
         <div>
-          <h4 className="text-[12px] font-semibold">
+          <h4 className="text-small font-semibold">
             {result.verdict === 'unknown' ? '没跑成功的原因' : '判断时的提醒'}
           </h4>
-          <ul className="mt-1 flex flex-col gap-1 text-[11.5px] leading-[1.7] text-muted-foreground">
+          <ul className="mt-1 flex flex-col gap-1 text-meta leading-[1.7] text-muted-foreground">
             {result.warnings.map((warning, i) => (
               <li key={`${warning}-${i}`} className="break-words">
                 · {warning}
@@ -145,7 +145,7 @@ export function ReadinessPanel({ result }: { result: DraftAssessResult }) {
         if (rows.length === 0) return null
         return (
           <section key={group.key} aria-label={group.title} className="flex flex-col gap-1.5">
-            <h4 className={cn('text-[12px] font-semibold', group.textCls)}>
+            <h4 className={cn('text-small font-semibold', group.textCls)}>
               {group.title} · {rows.length}
             </h4>
             <ul className="flex flex-col gap-1.5">
@@ -154,11 +154,11 @@ export function ReadinessPanel({ result }: { result: DraftAssessResult }) {
                 return (
                   <li
                     key={`${row.item}-${i}`}
-                    className="rounded-[7px] border border-border-light px-2.5 py-2 text-[12.5px] leading-[1.7]"
+                    className="rounded-ctl border border-border-light px-2.5 py-2 text-small leading-[1.7]"
                   >
                     <div className="font-medium break-words">{row.item}</div>
-                    {row.why && <p className="mt-0.5 text-[11.5px] text-muted-foreground">{row.why}</p>}
-                    {meta && <p className="mt-0.5 text-[11.5px] text-muted-foreground">{meta}</p>}
+                    {row.why && <p className="mt-0.5 text-meta text-muted-foreground">{row.why}</p>}
+                    {meta && <p className="mt-0.5 text-meta text-muted-foreground">{meta}</p>}
                   </li>
                 )
               })}
@@ -169,14 +169,14 @@ export function ReadinessPanel({ result }: { result: DraftAssessResult }) {
 
       {result.questions.length > 0 && (
         <section aria-label="要核实的问题" className="flex flex-col gap-1.5">
-          <h4 className="text-[12px] font-semibold">要核实的问题 · {result.questions.length}</h4>
+          <h4 className="text-small font-semibold">要核实的问题 · {result.questions.length}</h4>
           <ul className="flex flex-col gap-1.5">
             {result.questions.map((q, i) => {
               const meta = [q.to ? `问${q.to}` : '', q.why].filter(Boolean).join(' · ')
               return (
-                <li key={`${q.question}-${i}`} className="rounded-[7px] border border-border-light px-2.5 py-2">
-                  <div className="text-[12.5px] leading-[1.7] break-words">{q.question}</div>
-                  {meta && <p className="mt-0.5 text-[11.5px] leading-[1.7] text-muted-foreground">{meta}</p>}
+                <li key={`${q.question}-${i}`} className="rounded-ctl border border-border-light px-2.5 py-2">
+                  <div className="text-small leading-[1.7] break-words">{q.question}</div>
+                  {meta && <p className="mt-0.5 text-meta leading-[1.7] text-muted-foreground">{meta}</p>}
                 </li>
               )
             })}

@@ -61,7 +61,7 @@ export function AdvisorWorkbench({ deal, items, today }: { deal: WorkbenchDeal; 
           hint="服务期 · 事项量 · 交付率 · 续签"
           action={
             <span
-              className="text-[10.5px] text-muted-foreground/70"
+              className="text-micro text-muted-foreground/70"
               title="事项与交付物从合同文件夹读取（2-办案/ 下的日期目录），与下方「服务事项」同一数据源；合同起止日与收费取自合同本身。本页不显示工时与配额——系统里还没有工时台账。"
             >
               数据口径

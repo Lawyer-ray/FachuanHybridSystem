@@ -171,10 +171,10 @@ export function NewClientPanel({
   }
 
   return (
-    <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[340px] max-w-[80vw] rounded-[9px] border border-border bg-popover p-2.5 text-left shadow-md">
+    <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[340px] max-w-[80vw] rounded-card border border-border bg-popover p-2.5 text-left shadow-md">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11.5px] font-[620] text-foreground">给「{partyName}」建档</span>
-        <button type="button" className="text-[10.5px] text-muted-foreground hover:text-foreground" onClick={onClose}>
+        <span className="text-meta font-[620] text-foreground">给「{partyName}」建档</span>
+        <button type="button" className="text-micro text-muted-foreground hover:text-foreground" onClick={onClose}>
           关闭
         </button>
       </div>
@@ -193,7 +193,7 @@ export function NewClientPanel({
               setKindTouched(true)
             }}
             className={cn(
-              'rounded-[5px] border px-1.5 py-[1px] text-[10.5px]',
+              'rounded-tag border px-1.5 py-[1px] text-micro',
               kind === tab.value
                 ? 'border-foreground/40 bg-secondary font-[620] text-foreground'
                 : 'border-border text-muted-foreground hover:border-foreground/25',
@@ -215,7 +215,7 @@ export function NewClientPanel({
         <div className="mt-1.5 flex flex-col gap-1">
           <div className="flex gap-1">
             <Input
-              className="h-8 text-[12px]"
+              className="h-8 text-small"
               value={keyword}
               placeholder="企业名称关键词"
               aria-label="企业名称关键词"
@@ -228,7 +228,7 @@ export function NewClientPanel({
               type="button"
               variant="outline"
               size="sm"
-              className="h-8 flex-none text-[11.5px]"
+              className="h-8 flex-none text-meta"
               disabled={!onSearchCompany || busy || !keyword.trim()}
               onClick={() => void search()}
             >
@@ -236,7 +236,7 @@ export function NewClientPanel({
             </Button>
           </div>
           {hits != null && hits.length === 0 && (
-            <span className="text-[10.5px] text-muted-foreground">没搜到企业；名称可直接按项目名建</span>
+            <span className="text-micro text-muted-foreground">没搜到企业；名称可直接按项目名建</span>
           )}
           {hits != null && hits.length > 0 && (
             <div className="flex max-h-[110px] flex-col overflow-y-auto">
@@ -247,13 +247,13 @@ export function NewClientPanel({
                   aria-pressed={picked?.company_id === hit.company_id}
                   onClick={() => pick(hit)}
                   className={cn(
-                    'flex flex-col rounded-[5px] px-1.5 py-1 text-left text-[11px]',
+                    'flex flex-col rounded-tag px-1.5 py-1 text-left text-meta',
                     picked?.company_id === hit.company_id ? 'bg-secondary text-foreground' : 'hover:bg-secondary/70',
                   )}
                 >
                   <span className="truncate font-[560]">{hit.company_name}</span>
                   {(hit.legal_person || hit.status) && (
-                    <span className="truncate text-[10px] text-muted-foreground">
+                    <span className="truncate text-micro text-muted-foreground">
                       {[hit.legal_person, hit.status].filter(Boolean).join(' · ')}
                     </span>
                   )}
@@ -263,7 +263,7 @@ export function NewClientPanel({
           )}
         </div>
       ) : (
-        <span className="mt-1.5 block text-[10.5px] text-muted-foreground">
+        <span className="mt-1.5 block text-micro text-muted-foreground">
           名称取项目名里的这一段，改名请改项目名
         </span>
       )}
@@ -271,17 +271,17 @@ export function NewClientPanel({
       <div className="mt-1.5 flex flex-col gap-1">
         {isLegal ? (
           <Input
-            className="h-8 text-[12px]"
+            className="h-8 text-small"
             value={name}
             placeholder="营业执照上的全称"
             aria-label="名称"
             onChange={(e) => setName(e.target.value)}
           />
         ) : (
-          <Input className="h-8 text-[12px]" value={partyName} readOnly aria-label="当事人名称" />
+          <Input className="h-8 text-small" value={partyName} readOnly aria-label="当事人名称" />
         )}
         <Input
-          className="h-8 text-[12px]"
+          className="h-8 text-small"
           value={idNumber}
           placeholder={isLegal ? '统一社会信用代码（可空）' : '身份证号（可空）'}
           aria-label={isLegal ? '统一社会信用代码' : '身份证号'}
@@ -289,7 +289,7 @@ export function NewClientPanel({
         />
         <div className="flex gap-1">
           <Input
-            className="h-8 text-[12px]"
+            className="h-8 text-small"
             value={phone}
             placeholder="电话（可空）"
             aria-label="联系电话"
@@ -298,7 +298,7 @@ export function NewClientPanel({
           {/* 自然人没有「法定代表人」这一栏：后端只对 legal 强制，别把无关格子摆在自然人面前 */}
           {isLegal && (
             <Input
-              className="h-8 text-[12px]"
+              className="h-8 text-small"
               value={legalRep}
               placeholder="法定代表人（必填）"
               aria-label="法定代表人"
@@ -307,7 +307,7 @@ export function NewClientPanel({
           )}
         </div>
         <Input
-          className="h-8 text-[12px]"
+          className="h-8 text-small"
           value={address}
           placeholder={isLegal ? '地址（可空）' : '住址（可空）'}
           aria-label={isLegal ? '地址' : '住址'}
@@ -315,10 +315,10 @@ export function NewClientPanel({
         />
       </div>
 
-      {error && <p className="mt-1 text-[10.5px] leading-[1.5] text-status-yellow">{error}</p>}
+      {error && <p className="mt-1 text-micro leading-[1.5] text-status-yellow">{error}</p>}
 
       <div className="mt-1.5 flex justify-end">
-        <Button type="button" size="sm" className="h-7 text-[11.5px]" disabled={!canCreate} onClick={() => void create()}>
+        <Button type="button" size="sm" className="h-7 text-meta" disabled={!canCreate} onClick={() => void create()}>
           {busy ? <Loader2 className="size-3 animate-spin" /> : null}
           建档
         </Button>

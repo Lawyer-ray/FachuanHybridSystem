@@ -30,18 +30,18 @@ const KIND_ICON = { case: Scale, contract: FileText, document: ScrollText, folde
 function MentionChip({ mention, onRemove }: { mention: MentionInsert; onRemove: () => void }) {
   const Icon = KIND_ICON[mention.kind as keyof typeof KIND_ICON] ?? FileText
   return (
-    <span className="flex max-w-full items-center gap-1.5 rounded-[9px] border border-border bg-card py-1 pr-1 pl-2 shadow-sm">
-      <span className="flex h-[18px] w-[18px] flex-none items-center justify-center rounded-[6px] bg-primary/10 text-primary">
+    <span className="flex max-w-full items-center gap-1.5 rounded-card border border-border bg-card py-1 pr-1 pl-2 shadow-sm">
+      <span className="flex h-[18px] w-[18px] flex-none items-center justify-center rounded-ctl bg-primary/10 text-primary">
         <Icon className="h-3 w-3" />
       </span>
-      <span className="min-w-0 truncate text-[11.5px] text-foreground" title={`${KIND_LABEL[mention.kind] ?? '引用'}：${mention.label}`}>
+      <span className="min-w-0 truncate text-meta text-foreground" title={`${KIND_LABEL[mention.kind] ?? '引用'}：${mention.label}`}>
         {mention.label}
         {mention.kind === 'folder' ? '/' : ''}
       </span>
-      <span className="flex-none text-[10px] text-muted-foreground">{KIND_LABEL[mention.kind] ?? ''}</span>
+      <span className="flex-none text-micro text-muted-foreground">{KIND_LABEL[mention.kind] ?? ''}</span>
       <button
         type="button"
-        className="flex h-5 w-5 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
+        className="flex h-5 w-5 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
         aria-label={`移除引用 ${mention.label}`}
         onClick={onRemove}
       >

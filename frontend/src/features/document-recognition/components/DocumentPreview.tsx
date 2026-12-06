@@ -17,15 +17,15 @@ export function DocumentPreview({ url, className }: Props) {
   const safeUrl = safeHttpUrl(url)
   const isImage = /\.(jpe?g|png)(\?|$)/i.test(safeUrl)
   return (
-    <div className={cn('flex min-h-0 flex-col overflow-hidden rounded-[10px] border border-border bg-secondary/30', className)}>
+    <div className={cn('flex min-h-0 flex-col overflow-hidden rounded-card border border-border bg-secondary/30', className)}>
       <div className="flex flex-none items-center gap-2 border-b border-border bg-card px-3 py-2">
         <FileText className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-muted-foreground">文书原文</span>
+        <span className="min-w-0 flex-1 truncate text-meta font-semibold text-muted-foreground">文书原文</span>
         <a
           href={safeUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex flex-none items-center gap-1 rounded-[6px] border border-border px-2 py-[3px] text-[10.5px] text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground"
+          className="inline-flex flex-none items-center gap-1 rounded-ctl border border-border px-2 py-[3px] text-micro text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground"
         >
           <ExternalLink className="h-3 w-3" />
           新窗口

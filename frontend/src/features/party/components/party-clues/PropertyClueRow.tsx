@@ -48,12 +48,12 @@ export function PropertyClueRow({
 
         <div className="min-w-0 flex-1">
           {text ? (
-            <div className="text-[12.5px] leading-[1.7] text-foreground">
+            <div className="text-small leading-[1.7] text-foreground">
               <p className={cn('break-words whitespace-pre-wrap', !expanded && 'line-clamp-3')}>{text}</p>
               {collapsible ? (
                 <button
                   type="button"
-                  className="mt-0.5 cursor-pointer text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  className="mt-0.5 cursor-pointer text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground"
                   onClick={() => setExpanded((prev) => !prev)}
                 >
                   {expanded ? '收起' : '展开'}
@@ -61,13 +61,13 @@ export function PropertyClueRow({
               ) : null}
             </div>
           ) : (
-            <p className="text-[12px] text-muted-foreground">未填写内容</p>
+            <p className="text-small text-muted-foreground">未填写内容</p>
           )}
 
           {clue.attachments.length > 0 ? (
             <ul className="mt-1.5 flex flex-col gap-0.5">
               {clue.attachments.map((attachment) => (
-                <li key={attachment.id} className="flex items-center gap-1.5 text-[11.5px]">
+                <li key={attachment.id} className="flex items-center gap-1.5 text-meta">
                   <Paperclip className="size-3 flex-none text-muted-foreground" />
                   {/* file_path 是库内相对路径，拼 URL 会 404：只有 media_url 能点开 */}
                   {attachment.media_url ? (
@@ -88,7 +88,7 @@ export function PropertyClueRow({
                   <button
                     type="button"
                     disabled={uploading}
-                    className="flex-none cursor-pointer text-[11px] text-muted-foreground hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
+                    className="flex-none cursor-pointer text-meta text-muted-foreground hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
                     onClick={() => onDeleteAttachment(attachment)}
                   >
                     删除
@@ -98,7 +98,7 @@ export function PropertyClueRow({
             </ul>
           ) : null}
 
-          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
             <span className="tabular-nums">
               更新于 {friendlyTime(clue.updated_at, { fallback: clue.updated_at })}
             </span>

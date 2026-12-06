@@ -128,7 +128,7 @@ export function InboxList({
           <button
             type="button"
             onClick={onRetry}
-            className="mx-auto mt-2 block text-[12px] underline underline-offset-3"
+            className="mx-auto mt-2 block text-small underline underline-offset-3"
           >
             重试
           </button>
@@ -156,7 +156,7 @@ export function InboxList({
           <section key={group.key}>
             {/* 分组头两种形态共用：卡片墙同样要能一眼看出「今天有没有新的」。
                 sticky 在网格里也成立（它是 section 的直接子节点，横向占满）。 */}
-            <h3 className="sticky top-0 z-[3] bg-card/95 px-4 py-1.5 text-[11px] font-semibold text-muted-foreground backdrop-blur-[2px]">
+            <h3 className="sticky top-0 z-[3] bg-card/95 px-4 py-1.5 text-meta font-semibold text-muted-foreground backdrop-blur-[2px]">
               {TIME_GROUP_LABEL[group.key]}
               <span className="ml-1.5 font-normal">({group.rows.length})</span>
             </h3>
@@ -225,8 +225,8 @@ function InboxEmpty({
   if (guide) {
     return (
       <div className="px-4 py-16 text-center">
-        <p className="text-[13px] font-medium text-foreground">{guide.title}</p>
-        <p className="mx-auto mt-1.5 max-w-[320px] text-[12px] leading-relaxed text-muted-foreground">
+        <p className="text-body font-medium text-foreground">{guide.title}</p>
+        <p className="mx-auto mt-1.5 max-w-[320px] text-small leading-relaxed text-muted-foreground">
           {guide.description}
         </p>
         {guide.href && (
@@ -234,7 +234,7 @@ function InboxEmpty({
             href={guide.href}
             target="_blank"
             rel="noreferrer"
-            className="mt-4 inline-block rounded-[7px] border border-input bg-background px-3 py-1.5 text-[12px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="mt-4 inline-block rounded-ctl border border-input bg-background px-3 py-1.5 text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {guide.linkText ?? '前往查看'} →
           </a>
@@ -244,7 +244,7 @@ function InboxEmpty({
   }
 
   return (
-    <div className="px-4 py-16 text-center text-[12.5px] text-muted-foreground">
+    <div className="px-4 py-16 text-center text-small text-muted-foreground">
       {/* allEmpty：只有「全部档位 + 没有任何筛选」才是真的收件箱全空；
           其余情况都只是「这一分类下」为空，文案要区分开 */}
       {emptyHint({ unreadOnly, search, allEmpty: !narrowed && source === 'all' })}

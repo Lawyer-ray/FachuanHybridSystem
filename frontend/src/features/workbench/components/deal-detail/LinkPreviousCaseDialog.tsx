@@ -85,12 +85,12 @@ export function LinkPreviousCaseDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[46vh] overflow-y-auto rounded-[9px] border border-border-light">
+        <div className="max-h-[46vh] overflow-y-auto rounded-card border border-border-light">
           <button
             type="button"
             onClick={() => setPicked(null)}
             className={
-              'flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] transition-colors hover:bg-secondary ' +
+              'flex w-full items-center gap-2 px-3 py-2 text-left text-body transition-colors hover:bg-secondary ' +
               (picked == null ? 'bg-secondary font-[620]' : '')
             }
           >
@@ -108,21 +108,21 @@ export function LinkPreviousCaseDialog({
               }
             >
               <Radio on={picked === c.id} />
-              <span className="flex-none text-[11.5px] font-[620] text-secondary-foreground">{c.proc}</span>
-              <span className="min-w-0 flex-1 truncate text-[13px]" title={c.name}>
+              <span className="flex-none text-meta font-[620] text-secondary-foreground">{c.proc}</span>
+              <span className="min-w-0 flex-1 truncate text-body" title={c.name}>
                 {c.name}
               </span>
-              <span className="flex-none text-[11px] text-muted-foreground">{c.from || ''}</span>
+              <span className="flex-none text-meta text-muted-foreground">{c.from || ''}</span>
             </button>
           ))}
           {candidates.length === 0 && (
-            <div className="border-t border-border-light px-3 py-3 text-[12px] text-muted-foreground">
+            <div className="border-t border-border-light px-3 py-3 text-small text-muted-foreground">
               本委托下没有可以当它前序的案件（自己与自己的下游不能选）。
             </div>
           )}
         </div>
 
-        {error && <p className="text-[12px] text-status-red">{error}</p>}
+        {error && <p className="text-small text-status-red">{error}</p>}
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={busy}>

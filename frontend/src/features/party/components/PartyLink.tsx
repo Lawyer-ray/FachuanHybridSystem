@@ -20,7 +20,7 @@ export function PartyLink({
   newTab?: boolean
 }) {
   const href = id == null ? undefined : clientDetail(id)
-  const cls = `inline-flex items-center gap-1 border-b border-dashed border-muted-foreground/60 text-[13px] font-[550] hover:border-foreground ${className}`
+  const cls = `inline-flex items-center gap-1 border-b border-dashed border-muted-foreground/60 text-body font-[550] hover:border-foreground ${className}`
   if (!href) return <span className={cls}>{name}</span>
   return (
     <a

@@ -76,15 +76,15 @@ export function FinanceFieldsSection({
   return (
     <section className="flex flex-col gap-4 border-b border-border-light pb-5">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h2 className="text-[13px] font-[650]">收费</h2>
-        <span className="text-[11px] text-muted-foreground/80">
+        <h2 className="text-body font-[650]">收费</h2>
+        <span className="text-meta text-muted-foreground/80">
           改动这几个字段会记一条财务日志，且需要管理员权限
         </span>
       </div>
 
       <div className="grid grid-cols-3 gap-3 max-[680px]:grid-cols-1">
         <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-[600] text-secondary-foreground">收费方式</span>
+          <span className="text-small font-[600] text-secondary-foreground">收费方式</span>
           <select
             className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
             value={form.feeMode}
@@ -99,7 +99,7 @@ export function FinanceFieldsSection({
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-[600] text-secondary-foreground">
+          <span className="text-small font-[600] text-secondary-foreground">
             {form.feeMode === 'FULL_RISK' ? '前期律师费（可空）' : '固定 / 前期律师费'}
           </span>
           <Input
@@ -108,25 +108,25 @@ export function FinanceFieldsSection({
             placeholder="例：50000"
             onChange={(e) => onChange({ fixedAmount: e.target.value })}
           />
-          {errors.fixedAmount && <span className="text-[11px] text-status-red">{errors.fixedAmount}</span>}
+          {errors.fixedAmount && <span className="text-meta text-status-red">{errors.fixedAmount}</span>}
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-[600] text-secondary-foreground">风险比例（%）</span>
+          <span className="text-small font-[600] text-secondary-foreground">风险比例（%）</span>
           <Input
             inputMode="decimal"
             value={form.riskRate}
             placeholder="例：15"
             onChange={(e) => onChange({ riskRate: e.target.value })}
           />
-          {errors.riskRate && <span className="text-[11px] text-status-red">{errors.riskRate}</span>}
+          {errors.riskRate && <span className="text-meta text-status-red">{errors.riskRate}</span>}
         </label>
       </div>
 
-      {errors.fee && <span className="text-[11.5px] text-status-red">{errors.fee}</span>}
+      {errors.fee && <span className="text-meta text-status-red">{errors.fee}</span>}
 
       <label className="flex flex-col gap-1">
-        <span className="flex items-center gap-2 text-[12px] font-[600] text-secondary-foreground">
+        <span className="flex items-center gap-2 text-small font-[600] text-secondary-foreground">
           自定义收费条款{form.feeMode === 'CUSTOM' ? '（必填）' : '（可选）'}
           {riskMode && (
             <Button
@@ -148,10 +148,10 @@ export function FinanceFieldsSection({
           onChange={(e) => onChange({ customTerms: e.target.value })}
         />
         {draftBlock && (
-          <span className="text-[11px] leading-[1.6] text-status-red">{draftBlock}</span>
+          <span className="text-meta leading-[1.6] text-status-red">{draftBlock}</span>
         )}
         {draftNote && (
-          <span className="text-[11px] leading-[1.6] text-muted-foreground">{draftNote}</span>
+          <span className="text-meta leading-[1.6] text-muted-foreground">{draftNote}</span>
         )}
       </label>
     </section>

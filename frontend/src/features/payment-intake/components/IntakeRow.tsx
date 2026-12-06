@@ -47,15 +47,15 @@ export function IntakeRow({
   const canConfirm = hasUsableSuggestion(intake)
 
   return (
-    <div className="rounded-[10px] border border-border bg-card px-2.5 py-2 transition-colors hover:border-zinc-300">
+    <div className="rounded-card border border-border bg-card px-2.5 py-2 transition-colors hover:border-zinc-300">
       {/* 第一行：金额 + 日期 + 判定徽标 */}
       <div className="flex items-baseline gap-2">
-        <span className="text-[14px] leading-none font-semibold tabular-nums">{amountText(intake)}</span>
-        <span className="text-[10.5px] text-muted-foreground">{intake.received_at}</span>
+        <span className="text-body leading-none font-semibold tabular-nums">{amountText(intake)}</span>
+        <span className="text-micro text-muted-foreground">{intake.received_at}</span>
         {style && (
           <span
             className={cn(
-              'ml-auto flex-none rounded-[99px] border px-[7px] py-[1px] text-[10px] font-semibold',
+              'ml-auto flex-none rounded-pill border px-[7px] py-[1px] text-micro font-semibold',
               style.chip,
             )}
           >
@@ -65,12 +65,12 @@ export function IntakeRow({
       </div>
 
       {/* 第二行：付款人（代付时带出代付方） */}
-      <div className="mt-[3px] truncate text-[11.5px] text-secondary-foreground">{intake.display_payer}</div>
+      <div className="mt-[3px] truncate text-meta text-secondary-foreground">{intake.display_payer}</div>
 
       {/* 第三行：结论 */}
       <div
         className={cn(
-          'mt-[5px] flex items-start gap-1 text-[11.5px] leading-[1.35]',
+          'mt-[5px] flex items-start gap-1 text-meta leading-[1.35]',
           shape === 'amountOnly' ? 'text-status-yellow' : shape === 'unmatched' ? 'text-muted-foreground' : 'text-foreground',
         )}
       >
@@ -84,12 +84,12 @@ export function IntakeRow({
 
       {/* 候选理由（有就展示，人靠它判断"系统凭什么是这么想的"） */}
       {top && candidateReason(top) && (
-        <div className="mt-[2px] truncate pl-4 text-[10.5px] text-muted-foreground">{candidateReason(top)}</div>
+        <div className="mt-[2px] truncate pl-4 text-micro text-muted-foreground">{candidateReason(top)}</div>
       )}
 
       {/* 被排除的线索：一句话灰字，常是理解"为什么没匹配上"的关键 */}
       {hints.length > 0 && (
-        <div className="mt-[4px] rounded-[6px] bg-secondary/60 px-1.5 py-[3px] text-[10.5px] text-muted-foreground">
+        <div className="mt-[4px] rounded-ctl bg-secondary/60 px-1.5 py-[3px] text-micro text-muted-foreground">
           {hints.map((h) => (
             <div key={h.contract_id} className="truncate" title={`${h.contract_name}｜${h.note}`}>
               ⓘ {h.contract_name}：{h.note}
@@ -117,7 +117,7 @@ export function IntakeRow({
         <button
           type="button"
           onClick={onDetail}
-          className="ml-auto rounded-[6px] px-1 py-[2px] text-[10.5px] text-muted-foreground transition-colors hover:text-foreground"
+          className="ml-auto rounded-ctl px-1 py-[2px] text-micro text-muted-foreground transition-colors hover:text-foreground"
         >
           详情
         </button>

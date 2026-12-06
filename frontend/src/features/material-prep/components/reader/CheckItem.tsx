@@ -36,8 +36,8 @@ export function CheckItem({
         {checked && <Check className="h-3.5 w-3.5" />}
       </span>
       <span className="min-w-0">
-        <span className="block text-[12.5px] leading-4">{label}</span>
-        <span className="block text-[11px] leading-4 text-muted-foreground">{hint}</span>
+        <span className="block text-small leading-4">{label}</span>
+        <span className="block text-meta leading-4 text-muted-foreground">{hint}</span>
       </span>
     </DropdownMenuItem>
   )

@@ -103,7 +103,7 @@ export function DocConvertBody({
             </button>
           )}
           {phase !== 'success' && phase !== 'running' && (
-            <span className="flex-1 truncate text-right text-[10.5px] text-muted-foreground">→ 要素式文书</span>
+            <span className="flex-1 truncate text-right text-micro text-muted-foreground">→ 要素式文书</span>
           )}
         </div>
       </div>

@@ -96,7 +96,7 @@ export const InboxRowItem = memo(function InboxRowItem({
 
       <span
         className={cn(
-          'mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-[9px] border',
+          'mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-card border',
           row.is_read
             ? 'border-border bg-card text-muted-foreground'
             : 'border-status-blue/30 bg-status-blue-bg text-status-blue',
@@ -110,7 +110,7 @@ export const InboxRowItem = memo(function InboxRowItem({
           <span
             className={cn(
               // 窄屏给主题两行：一行只够十来个字，收件箱里最先要看的就是主题
-              'truncate text-[13px] leading-[1.35] max-[520px]:line-clamp-2 max-[520px]:whitespace-normal',
+              'truncate text-body leading-[1.35] max-[520px]:line-clamp-2 max-[520px]:whitespace-normal',
               row.is_read ? 'text-foreground/85' : 'text-foreground',
               !row.is_read && 'font-semibold',
             )}
@@ -119,17 +119,17 @@ export const InboxRowItem = memo(function InboxRowItem({
             {subject}
           </span>
           {converted && (
-            <span className="flex flex-none items-center gap-0.5 rounded-[5px] border border-status-green/30 bg-status-green-bg px-1.5 py-px text-[10px] font-medium text-status-green">
+            <span className="flex flex-none items-center gap-0.5 rounded-tag border border-status-green/30 bg-status-green-bg px-1.5 py-px text-micro font-medium text-status-green">
               <PackageCheck className="h-2.5 w-2.5" aria-hidden />
               已转
             </span>
           )}
           {badge && <ReturnedFilingBadge badge={badge} />}
         </span>
-        <span className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+        <span className="mt-0.5 flex items-center gap-1.5 text-meta text-muted-foreground">
           <span
             className={cn(
-              'flex-none rounded-[4px] border px-1 py-px text-[10px] font-medium',
+              'flex-none rounded-tag border px-1 py-px text-micro font-medium',
               SOURCE_BADGE[row.source_type] ?? 'border-border bg-secondary text-secondary-foreground',
             )}
           >
@@ -146,7 +146,7 @@ export const InboxRowItem = memo(function InboxRowItem({
       </span>
 
       <span className="flex flex-none flex-col items-end gap-1">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-meta text-muted-foreground">
           {friendlyTime(row.received_at, { fallback: row.received_at })}
         </span>
         <span className="flex items-center gap-1.5">
@@ -162,7 +162,7 @@ export const InboxRowItem = memo(function InboxRowItem({
             row.has_attachments && (
               // 后端说「有附件」但没带元信息（老数据 / 消息未同步完）：保留原提示，
               // 不给假的可点入口
-              <span className="rounded-[4px] bg-secondary px-1 py-px text-[10px] text-secondary-foreground">
+              <span className="rounded-tag bg-secondary px-1 py-px text-micro text-secondary-foreground">
                 {row.attachment_count} 附件
               </span>
             )
@@ -171,12 +171,12 @@ export const InboxRowItem = memo(function InboxRowItem({
           {/* 窄屏收起这两个次要徽标：它们把主题/发送人挤成五六个字，
               而「能不能转」在点开的抽屉里同样看得到 */}
           {convertible && (
-            <span className="rounded-[4px] border border-border px-1 py-px text-[10px] text-muted-foreground max-[520px]:hidden">
+            <span className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground max-[520px]:hidden">
               可转材料包
             </span>
           )}
           {packSource && (
-            <span className="rounded-[4px] border border-border px-1 py-px text-[10px] text-muted-foreground max-[520px]:hidden">
+            <span className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground max-[520px]:hidden">
               材料包
             </span>
           )}

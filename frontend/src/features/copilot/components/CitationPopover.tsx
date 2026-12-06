@@ -76,7 +76,7 @@ function highlightParts(text: string, keywords: readonly string[] | undefined): 
   return parts.map((part, index) =>
     // split 带捕获组时奇数位就是命中项，正好用下标判断，不必再比一遍正则
     index % 2 === 1 ? (
-      <mark key={index} className="rounded-[2px] bg-amber-200 px-0.5 text-inherit dark:bg-amber-500/30">
+      <mark key={index} className="rounded-tag bg-amber-200 px-0.5 text-inherit dark:bg-amber-500/30">
         {part}
       </mark>
     ) : (
@@ -202,27 +202,27 @@ export function CitationPopover({
       className="fixed z-[120] rounded-lg border border-border bg-popover p-3 text-left text-popover-foreground shadow-xl outline-none"
     >
       <div className="flex items-baseline justify-between gap-2">
-        <span className="truncate text-[12.5px] font-medium">{citation.name}</span>
-        <span className="shrink-0 rounded-[4px] bg-secondary px-1 py-0.5 text-[10px] text-muted-foreground">
+        <span className="truncate text-small font-medium">{citation.name}</span>
+        <span className="shrink-0 rounded-tag bg-secondary px-1 py-0.5 text-micro text-muted-foreground">
           {KIND_LABEL[citation.kind]}
         </span>
       </div>
 
-      <div className="mt-1 text-[11px] text-muted-foreground">{locationNote(citation)}</div>
+      <div className="mt-1 text-meta text-muted-foreground">{locationNote(citation)}</div>
 
       {citation.text !== undefined && citation.text.length > 0 ? (
-        <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12px] leading-relaxed">
+        <p className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-small leading-relaxed">
           {highlightParts(citation.text, citation.keywords)}
         </p>
       ) : (
         // 引用表里没带原文时如实说明：律师需要知道「看不到原文」不是因为自己没找到
-        <p className="mt-2 text-[11.5px] text-muted-foreground">原文未随本轮保存</p>
+        <p className="mt-2 text-meta text-muted-foreground">原文未随本轮保存</p>
       )}
 
       {target !== null && (
         <Link
           to={target.to}
-          className="mt-2 inline-block text-[11.5px] text-foreground underline underline-offset-2"
+          className="mt-2 inline-block text-meta text-foreground underline underline-offset-2"
           onClick={() => onClose(false)}
         >
           {target.label}

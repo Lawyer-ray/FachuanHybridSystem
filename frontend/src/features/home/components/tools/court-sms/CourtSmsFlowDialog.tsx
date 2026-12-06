@@ -245,7 +245,7 @@ export function CourtSmsFlowDialog({
   const intake = flow.intake
   const intakeNotice =
     intake && (intake.saved.length > 0 || intake.skipped.length > 0) ? (
-      <div className="rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+      <div className="rounded-card border border-border bg-secondary/40 px-3 py-2 text-meta leading-relaxed text-muted-foreground">
         已入库 <span className="font-semibold text-foreground">{intake.saved.length}</span> 件材料
         {intake.skipped.length > 0 && (
           <>
@@ -294,7 +294,7 @@ export function CourtSmsFlowDialog({
         <StageStrip steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
         {detail.case_numbers.length > 0 && (
-          <div className="rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+          <div className="rounded-card border border-border bg-secondary/40 px-3 py-2 text-meta leading-relaxed text-muted-foreground">
             短信中解析到案号：<span className="font-semibold text-foreground">{detail.case_numbers.join('、')}</span>
             {detail.party_names.length > 0 && <>（当事人：{detail.party_names.slice(0, 4).join('、')}）</>}
           </div>

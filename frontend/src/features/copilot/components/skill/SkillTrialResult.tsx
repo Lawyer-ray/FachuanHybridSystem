@@ -32,7 +32,7 @@ export function TrialMeta({ result }: { result: AgentSkillTrialResult }) {
     result.mode ? TRIAL_MODE_LABELS[result.mode] : '',
   ].filter(Boolean)
   if (parts.length === 0) return null
-  return <p className="text-[10.5px] text-muted-foreground">{parts.join(' · ')}</p>
+  return <p className="text-micro text-muted-foreground">{parts.join(' · ')}</p>
 }
 
 /** 本轮真调用过的工具（短名，一眼看出模型是不是自己去取了全文） */
@@ -41,7 +41,7 @@ export function ToolCallList({ calls }: { calls: string[] }) {
     <ul aria-label="本轮调用过的工具" className="flex flex-wrap gap-1">
       {calls.map((call, index) => (
         <li key={`${call}-${index}`}>
-          <code className="rounded-[4px] bg-secondary px-1 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+          <code className="rounded-tag bg-secondary px-1 py-0.5 font-mono text-micro text-muted-foreground">
             {shortToolName(call)}
           </code>
         </li>
@@ -53,15 +53,15 @@ export function ToolCallList({ calls }: { calls: string[] }) {
 /** 工具失败：黄色块 + 一句后果。少了这句，审批人会把「模型没读到全文」当成「技能没效果」 */
 export function ToolErrorList({ errors }: { errors: AgentSkillTrialToolError[] }) {
   return (
-    <div className="mt-2 rounded-[9px] border border-status-yellow/50 bg-status-yellow-bg px-2.5 py-2">
+    <div className="mt-2 rounded-card border border-status-yellow/50 bg-status-yellow-bg px-2.5 py-2">
       <ul className="space-y-1">
         {errors.map((error, index) => (
-          <li key={`${error.tool}-${index}`} className="text-[11px] leading-relaxed text-foreground">
+          <li key={`${error.tool}-${index}`} className="text-meta leading-relaxed text-foreground">
             模型试图调用 {shortToolName(error.tool)} 但失败：{error.message || '服务端没给出原因'}
           </li>
         ))}
       </ul>
-      <p className="mt-1 text-[10.5px] leading-relaxed text-status-yellow">
+      <p className="mt-1 text-micro leading-relaxed text-status-yellow">
         这说明它没能读到全文，回复可能不是技能的效果——别用这一轮判这条指令写得好不好。
       </p>
     </div>
@@ -78,12 +78,12 @@ export function InjectedBlock({ text }: { text: string }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="text-[10.5px] text-muted-foreground underline underline-offset-2"
+        className="text-micro text-muted-foreground underline underline-offset-2"
       >
         模型实际看到的技能原文
       </button>
       {open ? (
-        <pre className="mt-1 max-h-[30vh] overflow-auto rounded-[9px] border border-border bg-secondary px-2.5 py-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+        <pre className="mt-1 max-h-[30vh] overflow-auto rounded-card border border-border bg-secondary px-2.5 py-2 font-mono text-micro leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {text}
         </pre>
       ) : null}

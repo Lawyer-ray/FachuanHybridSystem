@@ -49,11 +49,11 @@ export function AdvisorTermCard({
   return (
     <Card className="px-[18px] py-[15px]">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h3 className="text-[13px] font-[620]">服务期与工作量</h3>
-        <span className="text-[11px] text-muted-foreground">服务期进度 · 逐月事项数</span>
+        <h3 className="text-body font-[620]">服务期与工作量</h3>
+        <span className="text-meta text-muted-foreground">服务期进度 · 逐月事项数</span>
         <span
           className={cn(
-            'ml-auto text-[12px] font-[650] tabular-nums',
+            'ml-auto text-small font-[650] tabular-nums',
             tone === 'red'
               ? 'text-status-red'
               : tone === 'yellow'
@@ -73,7 +73,7 @@ export function AdvisorTermCard({
 
       {/* ① 服务期进度 */}
       <div className="mt-3">
-        <div className="mb-1 flex items-baseline gap-2 text-[11px]">
+        <div className="mb-1 flex items-baseline gap-2 text-meta">
           <CalendarClock className="size-3 flex-none text-muted-foreground" />
           <span className="font-medium">年度服务期</span>
           {term ? (
@@ -87,7 +87,7 @@ export function AdvisorTermCard({
             {from || '—'} → {to || '—'}
             {inferredEnd ? (
               <span
-                className="rounded-[5px] border border-status-yellow/50 bg-status-yellow-bg px-1 text-[9.5px] font-semibold text-status-yellow"
+                className="rounded-tag border border-status-yellow/50 bg-status-yellow-bg px-1 text-micro font-semibold text-status-yellow"
                 title="合同的「到期日期」字段是空的，这里用的是合同名称里写的区间。请到「编辑项目」里补上正式到期日。"
               >
                 名称推断
@@ -116,14 +116,14 @@ export function AdvisorTermCard({
                 {/* 今天：与 TermBar 同口径的红竖线 */}
                 <span className="absolute inset-y-0 w-[2px] bg-status-red" style={{ left: `calc(${term.pct}% - 1px)` }} />
               </div>
-              <div className="mt-1 flex justify-between text-[10px] tabular-nums text-muted-foreground">
+              <div className="mt-1 flex justify-between text-micro tabular-nums text-muted-foreground">
                 <span>{term.pct}%</span>
                 <span>{term.expired ? '服务期已结束' : `剩 ${term.remainDays} 天`}</span>
               </div>
             </>
           )
         ) : (
-          <div className="rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-2 text-[10.5px] text-muted-foreground">
+          <div className="rounded-card border border-dashed border-border-light bg-secondary/20 px-3 py-2 text-micro text-muted-foreground">
             填上合同的起始日与到期日后，这里会显示服务期进度与续签窗口。
           </div>
         )}
@@ -131,7 +131,7 @@ export function AdvisorTermCard({
 
       {/* ② 逐月事项数 */}
       <div className="mt-3">
-        <div className="mb-1 flex flex-wrap items-baseline gap-2 text-[11px]">
+        <div className="mb-1 flex flex-wrap items-baseline gap-2 text-meta">
           <ListChecks className="size-3 flex-none text-muted-foreground" />
           <span className="font-medium">逐月事项数</span>
           <span className="text-muted-foreground">
@@ -143,7 +143,7 @@ export function AdvisorTermCard({
 
         {bars.length > 0 ? (
           <div className="mt-1.5">
-            {/* 柱状图**不套框**：原来外面是 `rounded-[8px] border bg-background`，在白卡里
+            {/* 柱状图**不套框**：原来外面是 `rounded-card border bg-background`，在白卡里
                 又开一个近白面。参考 new-litigation-visualization 的 `render_bar`
                 （`charts.py:178-215`）：图只有一条基线、没有外框、没有竖轴；
                 非重音柱全部同一个中灰，只有"那根要被看见的柱"上重音——一图一处重音。 */}
@@ -154,7 +154,7 @@ export function AdvisorTermCard({
                   <div key={b.month} className="relative flex h-full min-w-0 flex-1 flex-col justify-end">
                     {/* 峰值柱上方标数值：一张图只标这一处，其余靠基线读高度 */}
                     {isPeak && (
-                      <span className="mb-[1px] text-center text-[9.5px] leading-none font-[650] text-secondary-foreground tabular-nums">
+                      <span className="mb-[1px] text-center text-micro leading-none font-[650] text-secondary-foreground tabular-nums">
                         {b.count}
                       </span>
                     )}
@@ -177,7 +177,7 @@ export function AdvisorTermCard({
                 <span
                   key={b.month}
                   className={cn(
-                    'min-w-0 flex-1 text-center text-[10.5px] tabular-nums',
+                    'min-w-0 flex-1 text-center text-micro tabular-nums',
                     peak > 0 && b.count === peak ? 'font-[650] text-secondary-foreground' : 'text-muted-foreground',
                   )}
                 >
@@ -187,7 +187,7 @@ export function AdvisorTermCard({
             </div>
           </div>
         ) : (
-          <div className="rounded-[8px] border border-dashed border-border-light bg-secondary/20 px-3 py-4 text-center text-[10.5px] text-muted-foreground">
+          <div className="rounded-card border border-dashed border-border-light bg-secondary/20 px-3 py-4 text-center text-micro text-muted-foreground">
             还没有可统计的事项。把每次服务的目录按 <code className="mx-1">2026.11.12-事项名</code>
             建在合同文件夹的 <code className="mx-1">2-办案/</code> 下，这里会自动出现。
           </div>

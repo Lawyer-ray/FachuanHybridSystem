@@ -137,9 +137,9 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
   }
 
   const fieldLabel = 'flex flex-col gap-1.5'
-  const labelText = 'text-[12px] font-medium'
+  const labelText = 'text-small font-medium'
   const fieldInput =
-    'h-9 w-full rounded-[8px] border border-input bg-background px-2.5 text-[12.5px] outline-none focus:border-ring/40'
+    'h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40'
 
   return (
     <div className="flex flex-col gap-3 px-5 py-4">
@@ -181,17 +181,17 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
           {!picking && change === null && (
             <button
               type="button"
-              className="flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+              className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground"
               onClick={() => setPicking(true)}
             >
               {target ? '修改' : '选择'}
             </button>
           )}
-          {!picking && change?.kind === 'clear' && <span className="text-[11px] text-muted-foreground">保存后解除</span>}
+          {!picking && change?.kind === 'clear' && <span className="text-meta text-muted-foreground">保存后解除</span>}
           {!picking && change?.kind === 'pick' && (
             <button
               type="button"
-              className="flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+              className="flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground"
               onClick={() => setChange(null)}
             >
               <X className="h-3 w-3" />
@@ -201,7 +201,7 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
         </div>
         {!picking && (
           <div className={`${fieldInput} flex items-center gap-2`}>
-            <span className="flex-none rounded bg-secondary px-1.5 py-[1px] text-[10px] font-semibold text-secondary-foreground">
+            <span className="flex-none rounded bg-secondary px-1.5 py-[1px] text-micro font-semibold text-secondary-foreground">
               {typeLabel}
             </span>
             <span className={cn('min-w-0 flex-1 truncate', !bound && 'text-muted-foreground')}>{nameLabel}</span>
@@ -256,7 +256,7 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
           type="button"
           onClick={onCancel}
           disabled={busy}
-          className="flex h-9 items-center justify-center rounded-[8px] border border-border bg-card px-4 text-[12.5px] font-medium text-secondary-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex h-9 items-center justify-center rounded-card border border-border bg-card px-4 text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
         >
           取消
         </button>
@@ -264,7 +264,7 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
           type="button"
           onClick={() => void submit()}
           disabled={!canSave}
-          className="flex h-9 items-center justify-center gap-1.5 rounded-[8px] bg-foreground px-4 text-[12.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
+          className="flex h-9 items-center justify-center gap-1.5 rounded-card bg-foreground px-4 text-small font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
           保存

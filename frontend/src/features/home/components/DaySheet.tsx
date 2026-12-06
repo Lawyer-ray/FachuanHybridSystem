@@ -41,16 +41,16 @@ export function DaySheet({ day, today, events, onClose, onOpenEvent, onToggleCom
       >
         <div className="mx-auto mt-2.5 mb-1 h-1 w-10 flex-none rounded-sm bg-input" />
         <div className="flex flex-none items-center gap-2.5 border-b border-border px-[18px] pt-2 pb-2.5">
-          <b className="text-[14px] font-semibold">
+          <b className="text-body font-semibold">
             {day ? formatCN(parseKey(day)) : ''}
-            {day === today && <span className="ml-1 text-[11.5px] font-normal text-muted-foreground">· 今天</span>}
+            {day === today && <span className="ml-1 text-meta font-normal text-muted-foreground">· 今天</span>}
           </b>
-          <span className="text-[11.5px] text-muted-foreground">
+          <span className="text-meta text-muted-foreground">
             {events.length ? `${events.length} 条安排` : '暂无安排'}
           </span>
           <button
             type="button"
-            className="ml-auto cursor-pointer rounded-[7px] border border-input bg-card px-[11px] py-1 text-[11.5px] text-secondary-foreground"
+            className="ml-auto cursor-pointer rounded-ctl border border-input bg-card px-[11px] py-1 text-meta text-secondary-foreground"
             onClick={onAdd}
           >
             ＋ 新增
@@ -60,7 +60,7 @@ export function DaySheet({ day, today, events, onClose, onOpenEvent, onToggleCom
           </button>
         </div>
         <div className="overflow-y-auto px-[18px] pb-5">
-          {events.length === 0 && <div className="py-[30px] text-center text-[12.5px] text-muted-foreground">这一天没有安排，点「＋ 新增」记一笔</div>}
+          {events.length === 0 && <div className="py-[30px] text-center text-small text-muted-foreground">这一天没有安排，点「＋ 新增」记一笔</div>}
           {events.map((e) => {
             const range = rangeLabel(e)
             return (
@@ -98,32 +98,32 @@ export function DaySheet({ day, today, events, onClose, onOpenEvent, onToggleCom
                 >
                   <Check className="h-2.5 w-2.5" strokeWidth={3} />
                 </button>
-                <span className="w-[42px] flex-none pt-[2px] text-right text-[12px] font-semibold tabular-nums text-secondary-foreground">
+                <span className="w-[42px] flex-none pt-[2px] text-right text-small font-semibold tabular-nums text-secondary-foreground">
                   {e.time}
                 </span>
                 <span className="min-w-0 flex-1">
                   {/* 主标题行动项优先（cardTitle）；关联对象单列一行，不被长合同名挤掉 */}
-                  <span className={cn('block text-[13.5px] font-medium', e.is_completed && 'line-through')}>{cardTitle(e)}</span>
+                  <span className={cn('block text-body font-medium', e.is_completed && 'line-through')}>{cardTitle(e)}</span>
                   {cardTargetLine(e) && (
-                    <span className="mt-[2px] block truncate text-[11.5px] text-secondary-foreground">{cardTargetLine(e)}</span>
+                    <span className="mt-[2px] block truncate text-meta text-secondary-foreground">{cardTargetLine(e)}</span>
                   )}
                   {/* 时段：与开始时刻不同才显示，避免「10:00 · 10:00-12:00」 */}
                   {range && range !== e.time && (
-                    <span className="mt-[2px] block text-[11.5px] tabular-nums text-secondary-foreground">{range}</span>
+                    <span className="mt-[2px] block text-meta tabular-nums text-secondary-foreground">{range}</span>
                   )}
-                  {e.place && <span className="mt-[2px] block text-[11.5px] text-secondary-foreground">{e.place}</span>}
-                  {e.person && <span className="mt-[2px] block text-[11.5px] text-muted-foreground">律师：{e.person}</span>}
+                  {e.place && <span className="mt-[2px] block text-meta text-secondary-foreground">{e.place}</span>}
+                  {e.person && <span className="mt-[2px] block text-meta text-muted-foreground">律师：{e.person}</span>}
                   {e.hearing_type && (
-                    <span className="mt-[2px] block text-[11.5px] text-muted-foreground">{e.hearing_type}</span>
+                    <span className="mt-[2px] block text-meta text-muted-foreground">{e.hearing_type}</span>
                   )}
                   {e.case_no && (
-                    <span className="mt-[2px] block font-mono text-[10.5px] text-muted-foreground">案号 {e.case_no}</span>
+                    <span className="mt-[2px] block font-mono text-micro text-muted-foreground">案号 {e.case_no}</span>
                   )}
                   <span className="mt-1.5 flex items-center gap-[7px]">
-                    <span className={`rounded-[5px] border px-[7px] py-[2px] text-[9.5px] font-semibold ${KIND_BADGE[e.kind]}`}>
+                    <span className={`rounded-tag border px-[7px] py-[2px] text-micro font-semibold ${KIND_BADGE[e.kind]}`}>
                       {KIND_LABEL[e.kind]}
                     </span>
-                    <span className="text-[11px] text-muted-foreground">→ 查看详情</span>
+                    <span className="text-meta text-muted-foreground">→ 查看详情</span>
                   </span>
                 </span>
               </div>

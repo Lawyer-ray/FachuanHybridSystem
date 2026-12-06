@@ -109,7 +109,7 @@ export function AddDeadlineDialog({
           }}
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-[600] text-secondary-foreground">挂在哪</span>
+            <span className="text-small font-[600] text-secondary-foreground">挂在哪</span>
             <div className="flex gap-2">
               <select
                 aria-label="期限归属"
@@ -136,7 +136,7 @@ export function AddDeadlineDialog({
 
           <div className="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-[600] text-secondary-foreground">类型</span>
+              <span className="text-small font-[600] text-secondary-foreground">类型</span>
               <select
                 aria-label="期限类型"
                 className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
@@ -152,7 +152,7 @@ export function AddDeadlineDialog({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-[600] text-secondary-foreground">到期</span>
+              <span className="text-small font-[600] text-secondary-foreground">到期</span>
               <span className="flex gap-1.5">
                 <Input
                   type="date"
@@ -172,7 +172,7 @@ export function AddDeadlineDialog({
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-[600] text-secondary-foreground">内容</span>
+            <span className="text-small font-[600] text-secondary-foreground">内容</span>
             <Input
               aria-label="期限内容"
               value={content}
@@ -182,7 +182,7 @@ export function AddDeadlineDialog({
             />
           </label>
 
-          {error && <p className="text-[12px] text-status-red">{error}</p>}
+          {error && <p className="text-small text-status-red">{error}</p>}
 
           <DialogFooter className="mt-1 gap-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>

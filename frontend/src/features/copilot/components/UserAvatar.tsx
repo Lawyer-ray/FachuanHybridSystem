@@ -29,7 +29,7 @@ export function UserAvatar({ user, className }: { user: User | null; className?:
       aria-hidden
       title={name || undefined}
       className={cn(
-        'flex flex-none items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-secondary-foreground',
+        'flex flex-none items-center justify-center rounded-full bg-secondary text-meta font-semibold text-secondary-foreground',
         className,
       )}
     >

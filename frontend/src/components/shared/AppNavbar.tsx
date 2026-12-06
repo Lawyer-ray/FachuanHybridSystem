@@ -187,7 +187,7 @@ export function AppNavbar({
     <header className="sticky top-0 z-50 flex h-(--app-navbar-h) items-center gap-2 border-b border-border bg-card/80 px-[22px] backdrop-blur-[14px]">
       <button
         type="button"
-        className="hidden h-8 w-8 items-center justify-center rounded-[8px] text-foreground max-[760px]:flex"
+        className="hidden h-8 w-8 items-center justify-center rounded-card text-foreground max-[760px]:flex"
         onClick={() => setMenuOpen((v) => !v)}
         aria-label="菜单"
       >
@@ -224,12 +224,12 @@ export function AppNavbar({
             type="button"
             aria-label="Bot"
             title="Bot（⌘J）"
-            className="hidden h-8 items-center gap-[7px] rounded-[8px] border border-border bg-secondary px-2.5 text-[12.5px] text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
+            className="hidden h-8 items-center gap-[7px] rounded-card border border-border bg-secondary px-2.5 text-small text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
             onClick={onToggleCopilot}
           >
             <Sparkles className="h-[13px] w-[13px]" />
             <span className="max-[760px]:hidden">Bot</span>
-            <kbd className="rounded-[4px] border border-input bg-card px-[5px] py-[1px] text-[10px] text-muted-foreground max-[760px]:hidden">
+            <kbd className="rounded-tag border border-input bg-card px-[5px] py-[1px] text-micro text-muted-foreground max-[760px]:hidden">
               ⌘J
             </kbd>
           </button>
@@ -240,12 +240,12 @@ export function AppNavbar({
           type="button"
           aria-label="全局检索"
           title="全局检索（⌘K）"
-          className="hidden h-8 items-center gap-[7px] rounded-[8px] border border-border bg-secondary px-2.5 text-[12.5px] text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
+          className="hidden h-8 items-center gap-[7px] rounded-card border border-border bg-secondary px-2.5 text-small text-muted-foreground transition-colors hover:border-input hover:bg-card min-[760px]:flex"
           onClick={() => onSearchOpenChange(true)}
         >
           <Search className="h-[13px] w-[13px]" />
           <span>检索</span>
-          <kbd className="rounded-[4px] border border-input bg-card px-[5px] py-[1px] text-[10px] text-muted-foreground">
+          <kbd className="rounded-tag border border-input bg-card px-[5px] py-[1px] text-micro text-muted-foreground">
             ⌘K
           </kbd>
         </button>
@@ -269,7 +269,7 @@ export function AppNavbar({
                 <User className="h-3.5 w-3.5" />
               </span>
               {/* 用户名只在 ≥768 显示：手机上它会把右侧动作区撑到换行 */}
-              <span className="hidden max-w-[88px] truncate text-[12.5px] font-medium md:inline">
+              <span className="hidden max-w-[88px] truncate text-small font-medium md:inline">
                 {user?.username || '我的账号'}
               </span>
             </button>
@@ -363,7 +363,7 @@ function NavLink({
       onMouseEnter={prefetch}
       onFocus={prefetch}
       onTouchStart={prefetch}
-      className={`cursor-pointer rounded-[8px] px-3 py-[7px] text-[13.5px] font-medium whitespace-nowrap no-underline transition-colors hover:bg-secondary hover:text-foreground ${
+      className={`cursor-pointer rounded-card px-3 py-[7px] text-body font-medium whitespace-nowrap no-underline transition-colors hover:bg-secondary hover:text-foreground ${
         active ? 'bg-secondary text-foreground' : 'text-secondary-foreground'
       }`}
     >

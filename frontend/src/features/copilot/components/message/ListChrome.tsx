@@ -12,7 +12,7 @@ import { Loader2 } from 'lucide-react'
 export function QueueBanner({ position }: { position: number }) {
   const ahead = Math.max(0, position - 1)
   return (
-    <div className="mb-2 flex items-center gap-1.5 rounded-[8px] border border-border bg-secondary/40 px-2.5 py-1.5 text-[12px] text-muted-foreground">
+    <div className="mb-2 flex items-center gap-1.5 rounded-card border border-border bg-secondary/40 px-2.5 py-1.5 text-small text-muted-foreground">
       <Loader2 className="h-3 w-3 flex-none animate-spin" />
       {ahead > 0 ? (
         <span>
@@ -41,7 +41,7 @@ export function LoadOlderButton({
     <div className="mb-2 flex justify-center">
       <button
         type="button"
-        className="rounded-[8px] border border-border px-3 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        className="rounded-card border border-border px-3 py-1 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         onClick={() => void onLoad()}
         disabled={loading}
       >
@@ -60,7 +60,7 @@ export function ScrollToBottomButton({ onClick }: { onClick: () => void }) {
     <div className="pointer-events-none sticky bottom-0 z-10 mt-2 flex justify-end">
       <button
         type="button"
-        className="pointer-events-auto rounded-full border border-border bg-card px-2.5 py-1 text-[11.5px] text-muted-foreground shadow-sm transition-colors hover:text-foreground"
+        className="pointer-events-auto rounded-full border border-border bg-card px-2.5 py-1 text-meta text-muted-foreground shadow-sm transition-colors hover:text-foreground"
         title="跳到最新一条"
         onClick={onClick}
       >

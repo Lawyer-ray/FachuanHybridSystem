@@ -83,7 +83,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
             所有开庭提醒都是庭期，等于废话；真有混合类型时看详情行也够 */}
         <DialogHeader className="flex-row items-start gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0 flex-1">
-            <DialogDescription className="text-[11.5px] text-muted-foreground">
+            <DialogDescription className="text-meta text-muted-foreground">
               {formatCN(parseKey(event.day))} {event.time}
               {event.is_today ? ' · 今天' : ''}
             </DialogDescription>
@@ -93,7 +93,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
                 编辑时合同名本来就该只出现在「关联对象」字段里。 */}
             <DialogTitle
               className={cn(
-                'mt-1 text-[15px] leading-snug font-semibold',
+                'mt-1 text-lead leading-snug font-semibold',
                 !editing && event.is_completed && 'text-muted-foreground line-through',
               )}
             >
@@ -103,7 +103,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
           <button
             type="button"
             onClick={onClose}
-            className="-mr-1 -mt-1 flex-none rounded-[7px] p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="-mr-1 -mt-1 flex-none rounded-ctl p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             aria-label="关闭"
           >
             <X className="h-4 w-4" />
@@ -122,13 +122,13 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
         ) : (
           <div className="px-5 py-4">
             {rows.length === 0 ? (
-              <div className="py-2 text-[12.5px] text-muted-foreground">没有更多信息</div>
+              <div className="py-2 text-small text-muted-foreground">没有更多信息</div>
             ) : (
               <dl className="flex flex-col gap-2.5">
                 {rows.map((r) => (
                   <div key={r.label} className="flex items-baseline gap-3">
-                    <dt className="w-[42px] flex-none text-[11.5px] text-muted-foreground">{r.label}</dt>
-                    <dd className={cn('min-w-0 flex-1 text-[12.5px] leading-relaxed', r.mono && 'font-mono text-[11.5px]')}>
+                    <dt className="w-[42px] flex-none text-meta text-muted-foreground">{r.label}</dt>
+                    <dd className={cn('min-w-0 flex-1 text-small leading-relaxed', r.mono && 'font-mono text-meta')}>
                       {r.value}
                     </dd>
                   </div>
@@ -138,7 +138,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
 
             {/* 合并提示：同一庭审被多次同步 */}
             {event.members > 1 && (
-              <div className="mt-4 rounded-[8px] border border-border bg-secondary/50 px-3 py-2 text-[11px] text-muted-foreground">
+              <div className="mt-4 rounded-card border border-border bg-secondary/50 px-3 py-2 text-meta text-muted-foreground">
                 同一庭审在系统里有 {event.members} 条同步记录，已合并展示（关联 reminder #{(event.member_ids ?? []).join('、#')}）
               </div>
             )}
@@ -148,7 +148,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
               type="button"
               onClick={() => onToggleComplete(event)}
               className={cn(
-                'mt-4 flex h-9 w-full items-center justify-center gap-1.5 rounded-[9px] border text-[12.5px] font-semibold transition-colors',
+                'mt-4 flex h-9 w-full items-center justify-center gap-1.5 rounded-card border text-small font-semibold transition-colors',
                 event.is_completed
                   ? 'border-border bg-secondary text-secondary-foreground hover:bg-secondary/70'
                   : 'border-foreground/20 bg-card text-foreground hover:border-foreground/40',
@@ -171,7 +171,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
               onClick={() => onOpenCase(event)}
               disabled={!event.case_id}
               className={cn(
-                'mt-4 flex h-9 w-full items-center justify-center gap-1.5 rounded-[9px] text-[12.5px] font-semibold transition-opacity',
+                'mt-4 flex h-9 w-full items-center justify-center gap-1.5 rounded-card text-small font-semibold transition-opacity',
                 event.case_id
                   ? 'bg-foreground text-background hover:opacity-85'
                   : 'cursor-not-allowed border border-border bg-secondary text-muted-foreground',
@@ -189,7 +189,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
                   <button
                     type="button"
                     onClick={() => setEditing(true)}
-                    className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[9px] border border-border text-[12px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                    className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-card border border-border text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     编辑
@@ -199,7 +199,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
                   <button
                     type="button"
                     onClick={() => setConfirmingDelete(true)}
-                    className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[9px] text-[12px] text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                    className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-card text-small text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     删除此安排
@@ -210,8 +210,8 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
 
             {/* 删除二次确认：原地展开的确认条（不叠第二层弹窗） */}
             {confirmingDelete && (
-              <div className="mt-3 rounded-[9px] border border-destructive/30 bg-destructive/5 px-3.5 py-2.5">
-                <p className="text-[12px] font-medium text-destructive">
+              <div className="mt-3 rounded-card border border-destructive/30 bg-destructive/5 px-3.5 py-2.5">
+                <p className="text-small font-medium text-destructive">
                   {event.members > 1 ? `同一庭审的 ${event.members} 条同步记录会一起删除，` : ''}
                   删除后不可恢复。
                 </p>
@@ -219,7 +219,7 @@ export function EventDetailDialog({ event, onClose, onSaved, onOpenCase, onToggl
                   <button
                     type="button"
                     onClick={() => setConfirmingDelete(false)}
-                    className="flex h-[30px] items-center justify-center rounded-[7px] border border-border bg-card px-3 text-[12px] font-medium text-secondary-foreground transition-colors hover:bg-secondary"
+                    className="flex h-[30px] items-center justify-center rounded-ctl border border-border bg-card px-3 text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary"
                   >
                     取消
                   </button>

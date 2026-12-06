@@ -137,8 +137,8 @@ export function PropertyClueDialog({
       {/* minmax(0,1fr)：DialogContent 是单列 auto grid，长账号会把列撑宽、右侧控件被挤出视口 */}
       <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-[440px]">
         <DialogHeader>
-          <DialogTitle className="text-[15px]">{editing ? '编辑财产线索' : '新增财产线索'}</DialogTitle>
-          <DialogDescription className="mt-0.5 text-[12px]">
+          <DialogTitle className="text-lead">{editing ? '编辑财产线索' : '新增财产线索'}</DialogTitle>
+          <DialogDescription className="mt-0.5 text-small">
             {editing
               ? '类型与内容都会写回这条线索；附件在列表行里上传与删除。'
               : '先选类型，内容会自动带一段填表骨架（可以改）。'}
@@ -153,7 +153,7 @@ export function PropertyClueDialog({
           }}
         >
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium">线索类型</span>
+            <span className="text-small font-medium">线索类型</span>
             <select
               className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
               value={clueType}
@@ -169,9 +169,9 @@ export function PropertyClueDialog({
           </label>
 
           <label className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-medium">线索内容</span>
+            <span className="text-small font-medium">线索内容</span>
             <Textarea
-              className="min-h-[150px] text-[12.5px] leading-[1.7]"
+              className="min-h-[150px] text-small leading-[1.7]"
               value={content}
               disabled={pending}
               placeholder="可填写户名、账号、开户行、金额、线索来源等"
@@ -180,11 +180,11 @@ export function PropertyClueDialog({
           </label>
 
           {templateFailed && content.trim() === '' ? (
-            <p className="text-[11px] text-muted-foreground">模板暂时取不到，可直接填写内容</p>
+            <p className="text-meta text-muted-foreground">模板暂时取不到，可直接填写内容</p>
           ) : null}
 
           {error ? (
-            <p role="alert" className="text-[12px] leading-relaxed text-destructive">
+            <p role="alert" className="text-small leading-relaxed text-destructive">
               {error}
             </p>
           ) : null}

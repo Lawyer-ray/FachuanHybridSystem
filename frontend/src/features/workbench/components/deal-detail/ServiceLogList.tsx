@@ -24,19 +24,19 @@ export function ServiceLogList({
   return (
     <Card>
       <div className="flex items-center gap-2.5 px-5 pt-3.5 pb-2">
-        <b className="text-[14px] font-[680]">手记</b>
-        <span className="text-[11.5px] text-muted-foreground/70">电话答复、口头意见这类没有素材的往来</span>
-        <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">{logs.length}</span>
+        <b className="text-body font-[680]">手记</b>
+        <span className="text-meta text-muted-foreground/70">电话答复、口头意见这类没有素材的往来</span>
+        <span className="ml-auto text-meta text-muted-foreground tabular-nums">{logs.length}</span>
       </div>
       <ul className="pb-1.5">
         {logs.map((l) => (
-          <li key={l.id} className="group flex items-start gap-2 px-5 py-1.5 text-[12.5px] leading-[1.6]">
+          <li key={l.id} className="group flex items-start gap-2 px-5 py-1.5 text-small leading-[1.6]">
             <span className="w-[84px] shrink-0 text-muted-foreground tabular-nums">{l.event_date}</span>
             <span className="min-w-0 flex-1">
               <span className="font-[600]">{l.title}</span>
               {l.content && <span className="ml-2 text-muted-foreground">{l.content}</span>}
               {l.source_subfolder && (
-                <span className="ml-2 rounded-full bg-secondary px-1.5 text-[10.5px] text-muted-foreground">
+                <span className="ml-2 rounded-full bg-secondary px-1.5 text-micro text-muted-foreground">
                   往来素材
                 </span>
               )}
@@ -47,7 +47,7 @@ export function ServiceLogList({
                 title="改"
                 aria-label={`改：${l.title}`}
                 onClick={() => onEdit(l)}
-                className="cursor-pointer rounded-[5px] p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                className="cursor-pointer rounded-tag p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
               >
                 <Pencil className="size-3.5" />
               </button>
@@ -56,7 +56,7 @@ export function ServiceLogList({
                 title="删"
                 aria-label={`删：${l.title}`}
                 onClick={() => onRemove(l)}
-                className="cursor-pointer rounded-[5px] p-1 text-muted-foreground hover:bg-secondary hover:text-destructive"
+                className="cursor-pointer rounded-tag p-1 text-muted-foreground hover:bg-secondary hover:text-destructive"
               >
                 <Trash2 className="size-3.5" />
               </button>

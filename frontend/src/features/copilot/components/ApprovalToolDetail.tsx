@@ -50,8 +50,8 @@ function textArg(args: Record<string, unknown>, key: string): string {
 function Field({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
     <div className="flex gap-1.5">
-      <span className="flex-none text-[11px] text-muted-foreground">{label}</span>
-      <span className={`min-w-0 break-all text-[12px] text-foreground ${mono ? 'font-mono' : ''}`}>{value}</span>
+      <span className="flex-none text-meta text-muted-foreground">{label}</span>
+      <span className={`min-w-0 break-all text-small text-foreground ${mono ? 'font-mono' : ''}`}>{value}</span>
     </div>
   )
 }
@@ -75,18 +75,18 @@ function SaveUserSkillDetail({
       <Field label="命令名" value={name ? `/skill:${name}` : '（未填）'} mono />
       {description ? <Field label="说明" value={description} /> : null}
       {/* 风险提示必须比参数更醒目：这段指令此后会一直进模型上下文，而不是这一次生效 */}
-      <p className="flex items-start gap-1 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400">
+      <p className="flex items-start gap-1 text-meta leading-relaxed text-amber-700 dark:text-amber-400">
         <ShieldAlert className="mt-px h-3 w-3 flex-none" aria-hidden />
         保存后，此后每轮对话都会带着这段指令（个人作用域）
       </p>
       {/* 全文原样渲染：滚动区 + 等宽 + 保留换行，目标是把几 KB 正文一字不落地摆出来 */}
       <div
         data-testid="approval-skill-body"
-        className="max-h-[40vh] overflow-auto break-words whitespace-pre-wrap rounded-[6px] border border-border bg-background px-2 py-1.5 font-mono text-[11px] leading-relaxed text-foreground"
+        className="max-h-[40vh] overflow-auto break-words whitespace-pre-wrap rounded-ctl border border-border bg-background px-2 py-1.5 font-mono text-meta leading-relaxed text-foreground"
       >
         {body || '（正文为空）'}
       </div>
-      <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px] text-foreground">
+      <label className="flex cursor-pointer items-center gap-1.5 text-meta text-foreground">
         <input type="checkbox" checked={acknowledged} onChange={(e) => onAcknowledgedChange?.(e.target.checked)} />
         已阅读上述指令全文
       </label>
@@ -104,7 +104,7 @@ function SkillRefDetail({ action, args }: { action: string; args: Record<string,
       <Field label="技能" value={key || '（未给出 key）'} mono />
       {!isDelete && scopeLabel ? <Field label="提交到" value={scopeLabel} /> : null}
       {/* 两个写工具的后果完全不同：删除不可恢复、提交不是生效，必须说清 */}
-      <p className="text-[11px] leading-relaxed text-destructive">
+      <p className="text-meta leading-relaxed text-destructive">
         {isDelete
           ? '同意后该技能立刻从技能索引消失，正文不可恢复；同名所内版（若有）会重新顶上来。'
           : `同意后该技能进入${scopeLabel || '所内/团队'}审批：审批通过前不生效，审批人能看到正文全文。`}
@@ -116,7 +116,7 @@ function SkillRefDetail({ action, args }: { action: string; args: Record<string,
 function ArgsPreview({ args }: { args: Record<string, unknown> }) {
   const preview = previewToolArgs(args)
   if (!preview) return null
-  return <p className="mt-1 font-mono text-[11px] break-all text-muted-foreground">{preview}</p>
+  return <p className="mt-1 font-mono text-meta break-all text-muted-foreground">{preview}</p>
 }
 
 export function ApprovalToolDetail({ toolName, toolArgs, acknowledged = false, onAcknowledgedChange }: ApprovalToolDetailProps) {

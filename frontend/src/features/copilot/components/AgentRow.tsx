@@ -85,7 +85,7 @@ export function AgentRow({
       aria-selected={picked}
       aria-disabled={blocked}
       data-testid={`agent-row-${option.kind}`}
-      className={`flex w-full items-center gap-1.5 rounded-[7px] px-2 py-1 transition-colors ${
+      className={`flex w-full items-center gap-1.5 rounded-ctl px-2 py-1 transition-colors ${
         blocked ? 'opacity-55' : 'hover:bg-secondary'
       } ${picked ? 'bg-secondary/60' : ''}`}
     >
@@ -102,11 +102,11 @@ export function AgentRow({
       >
         <span className={CHECK_CLASS}>{picked && <Check className="h-3 w-3 text-foreground" aria-hidden />}</span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[12.5px] font-medium text-foreground">
+          <span className="block truncate text-small font-medium text-foreground">
             {option.label}
             {isDefault && (
               <span
-                className="ml-1 rounded-[4px] border border-border px-1 text-[10px] font-normal text-muted-foreground"
+                className="ml-1 rounded-tag border border-border px-1 text-micro font-normal text-muted-foreground"
                 title={`会话默认 AI：${option.label}（本轮不选任何 AI 时由它单独作答）`}
               >
                 默认
@@ -117,7 +117,7 @@ export function AgentRow({
           </span>
           {/* 只有「点不动」时才占第二行：介绍文案已取消（见文件头），原因必须留着 */}
           {!option.available && option.reason && (
-            <span className="block truncate text-[11px] leading-snug text-muted-foreground" title={title}>
+            <span className="block truncate text-meta leading-snug text-muted-foreground" title={title}>
               {option.reason}
             </span>
           )}
@@ -130,7 +130,7 @@ export function AgentRow({
           type="button"
           onClick={() => onLogin(option.kind)}
           data-testid={`agent-login-${option.kind}`}
-          className="flex-none rounded-[6px] border border-border px-1.5 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+          className="flex-none rounded-ctl border border-border px-1.5 py-0.5 text-meta text-foreground hover:bg-secondary"
           title={option.action_label || `登录 ${option.label}`}
         >
           {option.action_label || `登录 ${option.label}`}

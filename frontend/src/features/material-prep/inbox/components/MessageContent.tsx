@@ -108,7 +108,7 @@ export function MessageContent({
   return (
     <div className="space-y-3">
       {detail.isLoading && (
-        <p className="py-4 text-center text-[12px] text-muted-foreground">正在载入正文…</p>
+        <p className="py-4 text-center text-small text-muted-foreground">正在载入正文…</p>
       )}
       {detail.isError && (
         <ErrorBlock error={detail.error} fallback={errMessage(detail.error, '正文加载失败')} />
@@ -126,7 +126,7 @@ export function MessageContent({
           <button
             type="button"
             onClick={() => onOpenPack(packId)}
-            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-foreground px-2.5 text-[12px] font-semibold text-background transition-opacity hover:opacity-85"
+            className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-foreground px-2.5 text-small font-semibold text-background transition-opacity hover:opacity-85"
           >
             {packSource ? '打开材料预处理' : '打开已转的材料包'}
             <ArrowRight className="h-3 w-3" aria-hidden />
@@ -142,7 +142,7 @@ export function MessageContent({
                 .catch((e) => toast.error(errMessage(e, '转材料包失败')))
             }}
             disabled={convert.isPending}
-            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-foreground px-2.5 text-[12px] font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
+            className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-foreground px-2.5 text-small font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {convert.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <PackagePlus className="h-3 w-3" />}
             转材料包并打开
@@ -159,7 +159,7 @@ export function MessageContent({
               })
             }}
             disabled={fileToCase.isPending}
-            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-secondary px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
+            className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-secondary px-2.5 text-small font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {fileToCase.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <FolderInput className="h-3 w-3" />}
             归位到案件文件夹
@@ -171,7 +171,7 @@ export function MessageContent({
           <button
             type="button"
             onClick={() => setConfirmFilingId(returnedFiling.id)}
-            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-foreground px-2.5 text-[12px] font-semibold text-background transition-opacity hover:opacity-85"
+            className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-foreground px-2.5 text-small font-semibold text-background transition-opacity hover:opacity-85"
           >
             <FolderInput className="h-3 w-3" aria-hidden />
             指定案件并归位
@@ -184,7 +184,7 @@ export function MessageContent({
             type="button"
             onClick={() => submitToSms.mutate(row.id, { onSuccess: () => onSubmittedToSms?.() })}
             disabled={submitToSms.isPending}
-            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-secondary px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
+            className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-secondary px-2.5 text-small font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {submitToSms.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
             提交短信流程
@@ -197,14 +197,14 @@ export function MessageContent({
             type="button"
             onClick={() => archive.mutate(row.id, { onSuccess: () => onArchive?.() })}
             disabled={archive.isPending}
-            className="flex h-[28px] items-center gap-1.5 rounded-[7px] bg-secondary px-2.5 text-[12px] font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
+            className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-secondary px-2.5 text-small font-semibold text-foreground transition-colors hover:bg-secondary/70 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {archive.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <FolderInput className="h-3 w-3" />}
             归档到文件夹
           </button>
         )}
         {packId == null && !canConvert(row) && (
-          <p className="text-[11.5px] text-muted-foreground">这条消息没有附件，无可拆分材料。</p>
+          <p className="text-meta text-muted-foreground">这条消息没有附件，无可拆分材料。</p>
         )}
       </div>
 
@@ -227,12 +227,12 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
     <div className="space-y-3">
       {attachments.length > 0 && (
         <section>
-          <h3 className="mb-1.5 text-[11px] font-semibold text-muted-foreground">附件</h3>
+          <h3 className="mb-1.5 text-meta font-semibold text-muted-foreground">附件</h3>
           <ul className="space-y-1">
             {attachments.map((att, index) => (
               <li
                 key={att.part_index}
-                className="flex items-center gap-2 rounded-[8px] border border-border bg-secondary/30 px-2 py-1.5"
+                className="flex items-center gap-2 rounded-card border border-border bg-secondary/30 px-2 py-1.5"
               >
                 {/* 左侧小样：与行内附件条同源（服务端渲染的首页缩略图） */}
                 <AttachmentThumb messageId={detail.id} attachment={att} className="h-9 w-7" />
@@ -242,15 +242,15 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                   className="min-w-0 flex-1 text-left"
                   title={`预览 ${attachmentDisplayName(att)}`}
                 >
-                  <span className="block truncate text-[12px]">{attachmentDisplayName(att)}</span>
-                  <span className="block text-[10.5px] text-muted-foreground">
+                  <span className="block truncate text-small">{attachmentDisplayName(att)}</span>
+                  <span className="block text-micro text-muted-foreground">
                     {attachmentMetaLabel(att)}
                   </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => preview.open({ messageId: detail.id, subject: detail.subject, attachments, index })}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                   aria-label="预览附件"
                   title="预览（应用内）"
                 >
@@ -260,7 +260,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                   type="button"
                   onClick={() => void open.run(att.part_index, 'preview')}
                   disabled={open.pending?.partIndex === att.part_index}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
                   aria-label="在新窗口打开附件"
                   title="新窗口打开（可打印/批注）"
                 >
@@ -274,7 +274,7 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
                   type="button"
                   onClick={() => void open.run(att.part_index, 'download')}
                   disabled={open.pending?.partIndex === att.part_index}
-                  className="flex h-6 w-6 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+                  className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
                   aria-label="下载附件"
                   title="下载"
                 >
@@ -296,9 +296,9 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
 
       {hasText ? (
         <section>
-          <h3 className="mb-1.5 text-[11px] font-semibold text-muted-foreground">正文</h3>
+          <h3 className="mb-1.5 text-meta font-semibold text-muted-foreground">正文</h3>
           {/* 纯文本原样展示：法院送达正文里常有空格对齐的表格，富文本渲染会把它搅碎 */}
-          <pre className="max-h-[280px] overflow-y-auto rounded-[8px] border border-border bg-secondary/20 p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-words font-sans text-foreground/90">
+          <pre className="max-h-[280px] overflow-y-auto rounded-card border border-border bg-secondary/20 p-3 text-small leading-relaxed whitespace-pre-wrap break-words font-sans text-foreground/90">
             {detail.body_text}
           </pre>
         </section>
@@ -307,11 +307,11 @@ function MessageBody({ detail }: { detail: InboxDetail }) {
            以前这里两不沾——hasText 为假、hasHtml 分支又只判「都没有」，
            结果正文渲染成一片空白。现在只要 HTML 非空就渲染它。 */
         <section>
-          <h3 className="mb-1.5 text-[11px] font-semibold text-muted-foreground">正文</h3>
+          <h3 className="mb-1.5 text-meta font-semibold text-muted-foreground">正文</h3>
           <MailHtmlBody html={detail.body_html} />
         </section>
       ) : (
-        <p className="py-4 text-center text-[12px] text-muted-foreground">这条消息没有正文内容</p>
+        <p className="py-4 text-center text-small text-muted-foreground">这条消息没有正文内容</p>
       )}
     </div>
   )

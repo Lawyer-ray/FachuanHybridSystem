@@ -177,7 +177,7 @@ export const PageCell = memo(function PageCell({
       className={cn(
         // w-full：撑满外层列宽（--mp-cw）。页卡自身不定宽时，骨架屏阶段会在
         // items-center 容器里被内容宽收缩成一条窄卡（手机上整页只剩中间一小条）
-        'relative w-full select-text rounded-[7px] border bg-card text-[12.5px] leading-[1.9] text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_26px_rgba(0,0,0,0.04)] transition-opacity',
+        'relative w-full select-text rounded-ctl border bg-card text-small leading-[1.9] text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_26px_rgba(0,0,0,0.04)] transition-opacity',
         pickActive ? 'cursor-crosshair select-none' : selModeActive ? 'cursor-pointer' : 'cursor-default',
         selected && 'border-zinc-800 ring-2 ring-zinc-800/80',
         selModeActive && !selected && 'opacity-35',
@@ -197,7 +197,7 @@ export const PageCell = memo(function PageCell({
           return (
           <div
             key={m.fi}
-            className="pointer-events-auto absolute rounded-[3px] border-[1.5px] border-green-500/80"
+            className="pointer-events-auto absolute rounded-tag border-[1.5px] border-green-500/80"
             style={{
               left: `${rect.x * 100}%`,
               top: `${rect.y * 100}%`,
@@ -205,7 +205,7 @@ export const PageCell = memo(function PageCell({
               height: `${rect.h * 100}%`,
             }}
           >
-            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-green-600 px-1 text-[10px] leading-4 text-white">
+            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-green-600 px-1 text-micro leading-4 text-white">
               {m.label}
             </span>
           </div>
@@ -234,7 +234,7 @@ export const PageCell = memo(function PageCell({
                   }
                 : undefined
             }
-            className={`absolute rounded-[3px] border ${
+            className={`absolute rounded-tag border ${
               onActivateHit ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
             } ${
               on
@@ -260,7 +260,7 @@ export const PageCell = memo(function PageCell({
         {/* OCR 拖出的框 */}
         {dragRect && (
           <div
-            className="pointer-events-none absolute rounded-[3px] border-2 border-blue-500/90 bg-blue-500/10"
+            className="pointer-events-none absolute rounded-tag border-2 border-blue-500/90 bg-blue-500/10"
             style={{
               left: `${dragRect.x * 100}%`,
               top: `${dragRect.y * 100}%`,
@@ -273,7 +273,7 @@ export const PageCell = memo(function PageCell({
         {/* 待确认的 OCR 框 */}
         {ocrRect && (
           <div
-            className="pointer-events-none absolute rounded-[3px] border-2 border-green-500 bg-blue-500/10"
+            className="pointer-events-none absolute rounded-tag border-2 border-green-500 bg-blue-500/10"
             style={{
               left: `${ocrRect.x * 100}%`,
               top: `${ocrRect.y * 100}%`,
@@ -281,23 +281,23 @@ export const PageCell = memo(function PageCell({
               height: `${ocrRect.h * 100}%`,
             }}
           >
-            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-zinc-800 px-1 text-[10px] leading-4 text-white opacity-0" />
+            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-zinc-800 px-1 text-micro leading-4 text-white opacity-0" />
           </div>
         )}
       </div>
 
       {/* 选页已选：右上角黑圆勾（原型 .rp.picked::after） */}
       {selected && (
-        <span className="pointer-events-none absolute right-3 top-3 grid h-[22px] w-[22px] place-items-center rounded-full bg-zinc-900 text-[13px] font-bold leading-none text-white">
+        <span className="pointer-events-none absolute right-3 top-3 grid h-[22px] w-[22px] place-items-center rounded-full bg-zinc-900 text-body font-bold leading-none text-white">
           ✓
         </span>
       )}
 
-      <div className="flex items-center justify-between gap-2 rounded-b-[7px] border-t border-border/60 bg-card px-3 py-1.5 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 rounded-b-[7px] border-t border-border/60 bg-card px-3 py-1.5 text-meta text-muted-foreground">
         {!hideMatName && <span className="truncate">{mat.customName || mat.n}</span>}
         {rotation !== 0 && (
           <span
-            className="flex-none rounded-[4px] border border-status-blue/30 bg-status-blue-bg px-1 py-px text-[10px] font-medium text-status-blue"
+            className="flex-none rounded-tag border border-status-blue/30 bg-status-blue-bg px-1 py-px text-micro font-medium text-status-blue"
             title="这一页已旋转；归案 / 归档 / 下载时会按这个方向输出"
           >
             {rotation}°

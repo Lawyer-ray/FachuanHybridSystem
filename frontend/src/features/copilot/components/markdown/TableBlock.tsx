@@ -92,13 +92,13 @@ export const TableBlock = memo(function TableBlock({ children }: { children?: Re
 
   return (
     <div className="group relative my-2">
-      <div className="max-h-80 overflow-auto rounded-[9px] border border-border">
+      <div className="max-h-80 overflow-auto rounded-card border border-border">
         {/*
           display/margin 用内联样式压掉 `.copilot-md table` 的 `display:block` +
           `overflow-x:auto`：滚动交给外层容器统一管，表格自己再开一层横向滚动
           会出现「外横内横」两条滚动条，触控板上根本滚不动。
         */}
-        <table className="w-full border-collapse text-[12px]" style={{ display: 'table', margin: 0, overflow: 'visible' }}>
+        <table className="w-full border-collapse text-small" style={{ display: 'table', margin: 0, overflow: 'visible' }}>
           {children}
         </table>
       </div>
@@ -107,7 +107,7 @@ export const TableBlock = memo(function TableBlock({ children }: { children?: Re
           type="button"
           // 不用「hover 才显形」：平板 / 触屏上手没有 hover，按钮永远不出来
           // 等于没有复制功能（与 CodeBlock 的复制钮保持一致，常驻可见）
-          className="absolute top-1 right-1 flex items-center gap-1 rounded-[5px] border border-border bg-background/90 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          className="absolute top-1 right-1 flex items-center gap-1 rounded-tag border border-border bg-background/90 px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           title={copied ? '已复制' : '复制为表格（可直接粘贴到 Excel/Word）'}
           aria-label={copied ? '已复制表格' : '复制表格'}
           onClick={() => void copy(payload)}

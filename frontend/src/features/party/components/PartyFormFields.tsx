@@ -40,7 +40,7 @@ export function PartyFormFields({
               type="button"
               disabled={disabled}
               onClick={() => onChange({ client_type: t })}
-              className={`rounded-md px-2.5 py-1 text-[12px] transition-colors ${
+              className={`rounded-md px-2.5 py-1 text-small transition-colors ${
                 value.client_type === t
                   ? 'bg-card font-semibold text-foreground shadow-[0_1px_2px_rgba(0,0,0,.06)]'
                   : 'text-muted-foreground'
@@ -119,7 +119,7 @@ export function PartyFormFields({
                 type="button"
                 disabled={disabled}
                 onClick={() => onChange({ is_our_client: o.v })}
-                className={`px-3 py-1 text-[12px] ${
+                className={`px-3 py-1 text-small ${
                   (value.is_our_client ?? true) === o.v
                     ? 'bg-foreground text-background'
                     : 'bg-card text-muted-foreground'
@@ -129,7 +129,7 @@ export function PartyFormFields({
               </button>
             ))}
           </div>
-          <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+          <p className="mt-1.5 text-meta leading-relaxed text-muted-foreground">
             改为「对方」后，已挂在项目上的「委托人」角色会被后端自动降级为「对方当事人」。
           </p>
         </div>
@@ -139,7 +139,7 @@ export function PartyFormFields({
 }
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
-  return <div className="mb-1.5 text-[11.5px] text-muted-foreground">{children}</div>
+  return <div className="mb-1.5 text-meta text-muted-foreground">{children}</div>
 }
 
 function Field({

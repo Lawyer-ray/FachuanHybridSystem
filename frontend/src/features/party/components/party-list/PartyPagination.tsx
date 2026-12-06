@@ -11,11 +11,11 @@
 import { PAGE_SIZE_OPTIONS } from './party-list-rules'
 
 const GHOST_SM_BTN =
-  'rounded-[9px] px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35'
+  'rounded-card px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35'
 
 const PAGE_NUM_BTN =
-  'min-w-[26px] rounded-[9px] px-2 py-1 tabular-nums transition-colors hover:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-35'
-const PAGE_NUM_ACTIVE = 'min-w-[26px] cursor-pointer rounded-[9px] bg-foreground px-2 py-1 font-[550] text-background tabular-nums'
+  'min-w-[26px] rounded-card px-2 py-1 tabular-nums transition-colors hover:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-35'
+const PAGE_NUM_ACTIVE = 'min-w-[26px] cursor-pointer rounded-card bg-foreground px-2 py-1 font-[550] text-background tabular-nums'
 
 function pageSlots(page: number, totalPages: number): Array<number | 'gap'> {
   if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1)
@@ -59,7 +59,7 @@ export function PartyPagination({
           aria-label="每页条数"
           value={pageSize}
           onChange={(e) => onPageSize(Number(e.target.value))}
-          className="h-7 rounded-[7px] border border-border-light bg-transparent px-1.5 tabular-nums outline-none hover:border-border focus-visible:border-ring"
+          className="h-7 rounded-ctl border border-border-light bg-transparent px-1.5 tabular-nums outline-none hover:border-border focus-visible:border-ring"
         >
           {PAGE_SIZE_OPTIONS.map((n) => (
             <option key={n} value={n}>

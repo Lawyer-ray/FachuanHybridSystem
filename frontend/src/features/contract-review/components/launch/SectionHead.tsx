@@ -22,18 +22,18 @@ export function SectionHead({
 }) {
   return (
     <div className="mb-2.5 flex items-center gap-2">
-      <span className="grid size-[17px] flex-none place-items-center rounded-full bg-secondary text-[10px] font-bold text-secondary-foreground">
+      <span className="grid size-[17px] flex-none place-items-center rounded-full bg-secondary text-micro font-bold text-secondary-foreground">
         {index}
       </span>
-      <span id={titleId} className="text-[12.5px] font-[650]">
+      <span id={titleId} className="text-small font-[650]">
         {title}
       </span>
       {badge && (
-        <span className="ml-auto rounded-[5px] bg-status-yellow-bg px-1.5 py-0.5 text-[10px] font-[650] text-[#a16207]">
+        <span className="ml-auto rounded-tag bg-status-yellow-bg px-1.5 py-0.5 text-micro font-[650] text-[#a16207]">
           {badge}
         </span>
       )}
-      {note && <span className="ml-auto text-[11px] text-muted-foreground/70">{note}</span>}
+      {note && <span className="ml-auto text-meta text-muted-foreground/70">{note}</span>}
     </div>
   )
 }

@@ -103,8 +103,8 @@ export function ArchiveWorkbenchDialog({
       */}
       <DialogContent className="@container flex h-[90vh] w-[min(1180px,94vw)] max-w-none flex-col gap-0 p-0 sm:max-w-none">
         <DialogHeader className="flex-none border-b border-border-light px-5 py-3">
-          <DialogTitle className="text-[15px]">归档工作台</DialogTitle>
-          <DialogDescription className="text-[11.5px] leading-[1.6]">
+          <DialogTitle className="text-lead">归档工作台</DialogTitle>
+          <DialogDescription className="text-meta leading-[1.6]">
             {/* 不写「左栏/右栏」：窄容器会变成单栏竖排（见文件头），写死的方位词会跟着变成假话 */}
             {contractName || `合同 #${contractId}`} · 逐项核对材料，达标后确认归档
           </DialogDescription>
@@ -151,7 +151,7 @@ export function ArchiveWorkbenchDialog({
                 type="button"
                 tabIndex={railOpen ? 0 : -1}
                 onClick={() => setPane(null)}
-                className="flex flex-none items-center gap-1 border-b border-border-light px-3 py-2 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+                className="flex flex-none items-center gap-1 border-b border-border-light px-3 py-2 text-meta text-muted-foreground transition-colors hover:text-foreground"
               >
                 <ChevronLeft className="size-3.5" aria-hidden />
                 收起预览

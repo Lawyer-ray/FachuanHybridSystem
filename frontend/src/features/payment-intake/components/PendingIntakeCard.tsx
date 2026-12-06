@@ -45,7 +45,7 @@ export function PendingIntakeCard({ bare = false }: { bare?: boolean } = {}) {
     <>
       <div className="px-2.5 pt-1.5 pb-2.5">
         {isError && (
-          <div className="px-2 py-6 text-center text-[12.5px] text-destructive">
+          <div className="px-2 py-6 text-center text-small text-destructive">
             {errMessage(error, '待认领款项加载失败')}
             <button type="button" className="ml-1.5 cursor-pointer underline underline-offset-3" onClick={() => void refetch()}>
               重试
@@ -54,21 +54,21 @@ export function PendingIntakeCard({ bare = false }: { bare?: boolean } = {}) {
         )}
 
         {!isError && isLoading && (
-          <div className="px-2 py-6 text-center text-[12.5px] text-muted-foreground">正在载入…</div>
+          <div className="px-2 py-6 text-center text-small text-muted-foreground">正在载入…</div>
         )}
 
         {!isError && !isLoading && count === 0 &&
           (bare ? (
             /* 合成卡里两组合并展示：空态用一行紧凑提示，不再占一块高的空面板 */
-            <div className="flex items-center gap-1.5 px-2 py-2 text-[11.5px] text-muted-foreground">
+            <div className="flex items-center gap-1.5 px-2 py-2 text-meta text-muted-foreground">
               <Wallet className="h-3 w-3 flex-none opacity-50" aria-hidden />
               暂无待认领款项
             </div>
           ) : (
             <div className="flex flex-col items-center gap-1 px-2 py-6 text-center">
               <Wallet className="h-4 w-4 text-muted-foreground/50" aria-hidden />
-              <div className="text-[12.5px] text-muted-foreground">暂无待认领款项</div>
-              <div className="text-[10.5px] text-muted-foreground/70">收到银行到账通知后会自动出现在这里</div>
+              <div className="text-small text-muted-foreground">暂无待认领款项</div>
+              <div className="text-micro text-muted-foreground/70">收到银行到账通知后会自动出现在这里</div>
             </div>
           ))}
 

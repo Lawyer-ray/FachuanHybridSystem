@@ -32,7 +32,7 @@ export function DirectEditCandidates({
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-meta text-muted-foreground">
         <Sparkles className="size-3" />
         <span>
           为「{selection.length > 24 ? `${selection.slice(0, 24)}…` : selection}」生成 {candidates.length} 个改法
@@ -50,18 +50,18 @@ export function DirectEditCandidates({
           <div
             key={i}
             className={cn(
-              'rounded-[10px] border border-border bg-card p-3 transition-colors',
+              'rounded-card border border-border bg-card p-3 transition-colors',
               !disabled && 'hover:border-foreground/25',
             )}
           >
             <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-muted-foreground">改法 {i + 1}</span>
-              {c.reason && <span className="truncate text-[11px] text-muted-foreground">{c.reason}</span>}
+              <span className="text-meta font-medium text-muted-foreground">改法 {i + 1}</span>
+              {c.reason && <span className="truncate text-meta text-muted-foreground">{c.reason}</span>}
             </div>
 
             <p
               className={cn(
-                'whitespace-pre-wrap text-[12.5px] leading-relaxed text-foreground',
+                'whitespace-pre-wrap text-small leading-relaxed text-foreground',
                 long && !isOpen && 'line-clamp-6',
               )}
             >
@@ -71,7 +71,7 @@ export function DirectEditCandidates({
             {long && (
               <button
                 type="button"
-                className="mt-1 text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                className="mt-1 text-meta text-muted-foreground underline-offset-2 hover:underline"
                 onClick={() => setExpanded(isOpen ? null : i)}
               >
                 {isOpen ? '收起' : '展开全文'}
@@ -82,13 +82,13 @@ export function DirectEditCandidates({
               <button
                 type="button"
                 disabled={disabled}
-                className="inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-foreground bg-foreground px-2.5 text-[11.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
+                className="inline-flex h-[27px] items-center gap-1 rounded-ctl border border-foreground bg-foreground px-2.5 text-meta font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
                 onClick={() => onAccept(i, c)}
               >
                 {busy ? <Loader2 className="size-3 animate-spin" /> : <Check className="size-3" />}
                 {busy ? '写入中…' : '采纳这条'}
               </button>
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1 text-meta text-muted-foreground">
                 <Pencil className="size-3" />
                 以修订痕迹写入
               </span>

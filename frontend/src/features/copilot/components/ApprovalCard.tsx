@@ -74,10 +74,10 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
   const approveLocked = toolName === SAVE_USER_SKILL_TOOL && !acknowledged
 
   const cardCls = approval.offline
-    ? 'rounded-[10px] border border-amber-500/50 bg-amber-500/5 px-3 py-2.5'
+    ? 'rounded-card border border-amber-500/50 bg-amber-500/5 px-3 py-2.5'
     : isCritical
-      ? 'rounded-[10px] border border-destructive/70 bg-destructive/10 px-3 py-2.5'
-      : 'rounded-[10px] border border-destructive/40 bg-destructive/5 px-3 py-2.5'
+      ? 'rounded-card border border-destructive/70 bg-destructive/10 px-3 py-2.5'
+      : 'rounded-card border border-destructive/40 bg-destructive/5 px-3 py-2.5'
 
   const onApproveClick = () => {
     if (needSecondConfirm && !armed) {
@@ -92,12 +92,12 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
       <div className="flex items-center gap-2">
         {isCritical && <AlertTriangle className="h-3.5 w-3.5 flex-none text-destructive" />}
         {approval.offline && <Clock className="h-3.5 w-3.5 flex-none text-amber-600 dark:text-amber-400" />}
-        <span className="text-[12.5px] font-semibold text-foreground">需要确认：{toolName}</span>
+        <span className="text-small font-semibold text-foreground">需要确认：{toolName}</span>
         {isCritical && !approval.offline && (
-          <span className="rounded-[4px] bg-destructive/15 px-1 py-px text-[10.5px] font-medium text-destructive">紧急</span>
+          <span className="rounded-tag bg-destructive/15 px-1 py-px text-micro font-medium text-destructive">紧急</span>
         )}
         {approval.offline && (
-          <span className="rounded-[4px] bg-amber-500/15 px-1 py-px text-[10.5px] font-medium text-amber-700 dark:text-amber-400">
+          <span className="rounded-tag bg-amber-500/15 px-1 py-px text-micro font-medium text-amber-700 dark:text-amber-400">
             后台任务
           </span>
         )}
@@ -108,12 +108,12 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
           <span
             data-testid="approval-agent"
             title={`由「${agentLabel(approval.agent)}」这一栏提出`}
-            className="inline-flex min-w-0 flex-none items-center rounded-[6px] border border-border bg-secondary/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+            className="inline-flex min-w-0 flex-none items-center rounded-ctl border border-border bg-secondary/60 px-1.5 py-0.5 text-meta text-muted-foreground"
           >
             {agentLabel(approval.agent)}
           </span>
         )}
-        <span className="ml-auto flex flex-none items-center gap-1.5 text-[11px] tabular-nums text-muted-foreground">
+        <span className="ml-auto flex flex-none items-center gap-1.5 text-meta tabular-nums text-muted-foreground">
           {approval.decided
             ? approval.decided === 'approved'
               ? '已同意'
@@ -125,7 +125,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
           {(approval.decided || expired) && (
             <button
               type="button"
-              className="flex h-5 w-5 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="flex h-5 w-5 items-center justify-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               aria-label="关闭此审批卡"
               title="关闭（该操作已按拒绝/你的决定处理完毕）"
               onClick={() => dismissApproval(approval.approvalId)}
@@ -136,7 +136,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
         </span>
       </div>
       {(approval.message || approval.offline) && (
-        <p className="mt-1 text-[12px] leading-relaxed text-secondary-foreground">
+        <p className="mt-1 text-small leading-relaxed text-secondary-foreground">
           {approval.message || '后台运行的任务在等待你确认这个高危操作，同意后会继续执行。'}
         </p>
       )}
@@ -151,7 +151,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
           <Button
             variant="destructive"
             size="sm"
-            className="h-7 px-3 text-[12px]"
+            className="h-7 px-3 text-small"
             onClick={() => {
               if (showReason) {
                 void decide(approval.approvalId, false, reasonText.trim())
@@ -165,7 +165,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
           <Button
             variant={needSecondConfirm && armed ? 'destructive' : 'outline'}
             size="sm"
-            className="h-7 px-3 text-[12px]"
+            className="h-7 px-3 text-small"
             disabled={approveLocked}
             onClick={onApproveClick}
           >
@@ -174,7 +174,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
         </div>
       )}
       {needSecondConfirm && armed && !approval.decided && !expired && (
-        <p className="mt-1 text-[11px] text-destructive">这是不可恢复的批量操作，请确认上方工具名后再点击。</p>
+        <p className="mt-1 text-meta text-destructive">这是不可恢复的批量操作，请确认上方工具名后再点击。</p>
       )}
       {showReason && !approval.decided && !expired && (
         <div className="mt-2 flex gap-1.5">
@@ -183,7 +183,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
             value={reasonText}
             maxLength={200}
             placeholder="拒绝理由（选填，AI 会据此调整方案）"
-            className="h-7 min-w-0 flex-1 rounded-[8px] border border-input bg-background px-2 text-[12px] text-foreground outline-none focus:border-foreground/40"
+            className="h-7 min-w-0 flex-1 rounded-card border border-input bg-background px-2 text-small text-foreground outline-none focus:border-foreground/40"
             onChange={(e) => setReasonText(e.target.value)}
             onCompositionStart={ime.onCompositionStart}
             onCompositionEnd={ime.onCompositionEnd}
@@ -196,7 +196,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
           />
           <button
             type="button"
-            className="flex-none rounded-[6px] px-1.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+            className="flex-none rounded-ctl px-1.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
             onClick={() => setShowReason(false)}
           >
             取消

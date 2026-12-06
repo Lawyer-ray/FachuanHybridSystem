@@ -44,24 +44,24 @@ export function ArchiveSummaryCard({
 
   return (
     <>
-      <div className="rounded-[12px] border border-border bg-card px-3.5 py-3">
+      <div className="rounded-panel border border-border bg-card px-3.5 py-3">
         <div className="flex items-start gap-2.5">
-          <span className="mt-[1px] grid size-[26px] flex-none place-items-center rounded-[8px] border border-border-light bg-secondary/60 text-secondary-foreground">
+          <span className="mt-[1px] grid size-[26px] flex-none place-items-center rounded-card border border-border-light bg-secondary/60 text-secondary-foreground">
             <Archive className="size-[14px]" aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-x-1.5">
-              <span className="text-[13px] leading-[1.5] font-[640]">结案归档</span>
+              <span className="text-body leading-[1.5] font-[640]">结案归档</span>
               {data && (
-                <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] leading-[1.6] text-muted-foreground">
+                <span className="rounded-tag border border-border-light bg-secondary px-1 text-micro leading-[1.6] text-muted-foreground">
                   {data.archive_category_label}
                 </span>
               )}
             </div>
 
-            {q.isPending && <p className="mt-[2px] text-[11.5px] text-muted-foreground">清单读取中…</p>}
+            {q.isPending && <p className="mt-[2px] text-meta text-muted-foreground">清单读取中…</p>}
             {q.isError && (
-              <p className="mt-[2px] text-[11.5px] text-status-yellow">
+              <p className="mt-[2px] text-meta text-status-yellow">
                 归档清单读取失败
                 <button type="button" className="ml-1.5 underline underline-offset-2" onClick={() => void q.refetch()}>
                   重试
@@ -75,11 +75,11 @@ export function ArchiveSummaryCard({
                   <div className="h-[3px] min-w-0 flex-1 overflow-hidden rounded-full bg-secondary">
                     <div className="h-full rounded-full bg-foreground transition-[width] duration-300" style={{ width: `${pct}%` }} />
                   </div>
-                  <span className="flex-none text-[11px] text-muted-foreground tabular-nums">
+                  <span className="flex-none text-meta text-muted-foreground tabular-nums">
                     {data.completed_count}/{data.total_count}
                   </span>
                 </div>
-                <p className="mt-[3px] text-[11px] leading-[1.55]">
+                <p className="mt-[3px] text-meta leading-[1.55]">
                   {missingRequired.length > 0 ? (
                     <span className="text-status-yellow">
                       缺 {missingRequired.length} 项必填：

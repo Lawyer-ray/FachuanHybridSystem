@@ -65,13 +65,13 @@ export function PartiesSection({
   return (
     <section className="flex flex-col gap-2.5 border-b border-border-light pb-5">
       <div className="flex items-baseline gap-2">
-        <h2 className="text-[13px] font-[650]">当事人</h2>
-        <span className="text-[11px] text-muted-foreground/80">即时生效</span>
+        <h2 className="text-body font-[650]">当事人</h2>
+        <span className="text-meta text-muted-foreground/80">即时生效</span>
         {busy && <Loader2 className="size-3 animate-spin text-muted-foreground" aria-hidden />}
       </div>
 
       {parties.length === 0 ? (
-        <p className="text-[11.5px] text-muted-foreground">还没有当事人</p>
+        <p className="text-meta text-muted-foreground">还没有当事人</p>
       ) : (
         <ul className="flex flex-col">
           {parties.map((party) => {
@@ -141,4 +141,4 @@ export function PartiesSection({
 
 /** 行内身份：比表单控件轻一档（h-7 + 细边），不和下面的输入框抢视觉 */
 const rowSelectCls =
-  'h-7 flex-none rounded-md border border-border-light bg-transparent px-1.5 text-[11.5px] text-secondary-foreground outline-none hover:border-border focus-visible:border-ring disabled:opacity-55'
+  'h-7 flex-none rounded-md border border-border-light bg-transparent px-1.5 text-meta text-secondary-foreground outline-none hover:border-border focus-visible:border-ring disabled:opacity-55'

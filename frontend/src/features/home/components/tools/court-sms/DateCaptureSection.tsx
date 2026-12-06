@@ -55,7 +55,7 @@ export function DateCaptureSection({
   if (tasks.length === 0) {
     if (!capture.reason) return null
     return (
-      <div className="rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+      <div className="rounded-card border border-border bg-secondary/40 px-3 py-2 text-meta leading-relaxed text-muted-foreground">
         <span className="font-medium text-foreground">记一笔：</span>
         {capture.reason}
       </div>
@@ -63,15 +63,15 @@ export function DateCaptureSection({
   }
 
   return (
-    <div className="flex flex-col gap-2 rounded-[10px] border border-border bg-secondary/30 px-3 py-2.5">
+    <div className="flex flex-col gap-2 rounded-card border border-border bg-secondary/30 px-3 py-2.5">
       <div className="flex items-center gap-1.5">
         {capture.running ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-status-blue" />
         ) : (
           <CalendarPlus className="h-3.5 w-3.5 text-status-blue" />
         )}
-        <span className="text-[11.5px] font-semibold">记一笔 · 关键日期</span>
-        <span className="text-[10.5px] text-muted-foreground">
+        <span className="text-meta font-semibold">记一笔 · 关键日期</span>
+        <span className="text-micro text-muted-foreground">
           {capture.running
             ? '正在识别文书里的开庭/举证/上诉等日期…'
             : actionable.length > 0
@@ -81,21 +81,21 @@ export function DateCaptureSection({
       </div>
 
       {tasks.map((t) => (
-        <div key={t.task_id} className="flex items-center gap-2 rounded-[8px] bg-card/60 px-2.5 py-1.5">
+        <div key={t.task_id} className="flex items-center gap-2 rounded-card bg-card/60 px-2.5 py-1.5">
           <span className={cn('h-1.5 w-1.5 flex-none rounded-full', dotClass(t))} />
-          <span className="min-w-0 flex-1 truncate text-[11.5px]" title={t.document_name}>
+          <span className="min-w-0 flex-1 truncate text-meta" title={t.document_name}>
             {t.document_name}
           </span>
           <span
             className={cn(
-              'flex-none text-[11px]',
+              'flex-none text-meta',
               t.status === 'failed' ? 'text-status-red' : 'text-muted-foreground',
             )}
           >
             {taskLabel(t)}
           </span>
           {(t.classification_hint || t.case_number) && (
-            <span className="hidden flex-none text-[10px] text-muted-foreground/80 sm:inline">
+            <span className="hidden flex-none text-micro text-muted-foreground/80 sm:inline">
               {t.classification_hint ? '类型依短信推定' : ''}
               {t.case_number ? ` ${t.case_number}` : ''}
             </span>
@@ -111,13 +111,13 @@ export function DateCaptureSection({
 
       {/* 识别为空：不是错误，但律师要知道「这份文书确实没日期」，避免以为坏了 */}
       {!capture.running && empty.length > 0 && (
-        <div className="text-[11px] leading-relaxed text-muted-foreground">
+        <div className="text-meta leading-relaxed text-muted-foreground">
           有 {empty.length} 份文书没识别到关键日期（通知书/回证类常见），如确有关键日期可在首页「记一笔」手工录入。
         </div>
       )}
 
       {failed.length > 0 && (
-        <div className="flex items-start gap-1.5 text-[11px] leading-relaxed text-status-red">
+        <div className="flex items-start gap-1.5 text-meta leading-relaxed text-status-red">
           <TriangleAlert className="mt-0.5 h-3 w-3 flex-none" />
           <span className="min-w-0 flex-1 break-words">
             {failed.length} 份识别失败：{failed[0]?.error_message || '未知原因'}
@@ -126,7 +126,7 @@ export function DateCaptureSection({
       )}
 
       {capture.reason && tasks.length > 0 && (
-        <div className="text-[11px] text-muted-foreground">{capture.reason}</div>
+        <div className="text-meta text-muted-foreground">{capture.reason}</div>
       )}
 
       {!capture.running && (failed.length > 0 || (empty.length > 0 && (capture.reason ?? '') === '')) && (

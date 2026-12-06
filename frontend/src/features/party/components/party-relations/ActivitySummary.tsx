@@ -25,8 +25,8 @@ export function ActivitySummary({ party, relations }: { party: PartyDetail; rela
 
   return (
     <div className="border-b border-border-light bg-secondary/25 px-4 py-2.5">
-      <div className="text-[11px] font-[550] text-muted-foreground">最近动态</div>
-      <div className="mt-1 flex flex-col gap-[3px] text-[12px]">
+      <div className="text-meta font-[550] text-muted-foreground">最近动态</div>
+      <div className="mt-1 flex flex-col gap-[3px] text-small">
         <div className="flex flex-wrap items-baseline gap-x-2">
           <span className="flex-none text-muted-foreground">建档</span>
           <span className="text-secondary-foreground tabular-nums">

@@ -174,7 +174,7 @@ function PhaseRows({
         )}
       >
         <td className="h-9 pl-5 align-middle max-[900px]:pl-3">
-          <span className={cn('text-[12px] whitespace-nowrap tabular-nums', p.startDate ? 'text-muted-foreground' : 'text-muted-foreground/55')}>
+          <span className={cn('text-small whitespace-nowrap tabular-nums', p.startDate ? 'text-muted-foreground' : 'text-muted-foreground/55')}>
             {p.startDate ? p.startDate.slice(5) : p.state === 'todo' ? '未开始' : '—'}
           </span>
         </td>
@@ -201,15 +201,15 @@ function PhaseRows({
                   // **必须 flex-1**：本行其余兄弟都是 shrink-0，若不显式让名字
                   // 吃掉剩余空间，min-w-0 + truncate 会把它压成 0 宽——文字
                   // 在 DOM 里存在却完全看不见（实测 width:0，整列空白）。
-                  'min-w-0 flex-1 truncate text-[13.5px] font-[600] tracking-[-0.005em]',
+                  'min-w-0 flex-1 truncate text-body font-[600] tracking-[-0.005em]',
                   p.state === 'doing' ? 'font-[700] text-foreground' : p.state === 'todo' ? 'text-secondary-foreground/62' : 'text-secondary-foreground',
-                  item.depth > 1 && 'text-[13px] font-[550]',
+                  item.depth > 1 && 'text-body font-[550]',
                 )}
               >
                 {p.name}
               </span>
             )}
-            <span className="ml-2.5 shrink-0 text-[11.5px] whitespace-nowrap text-muted-foreground/62 tabular-nums max-[900px]:hidden">
+            <span className="ml-2.5 shrink-0 text-meta whitespace-nowrap text-muted-foreground/62 tabular-nums max-[900px]:hidden">
               {phaseMetaText(p.folders.length, fileCount)}
             </span>
             <button
@@ -219,7 +219,7 @@ function PhaseRows({
                 onDraft()
               }}
               className={cn(
-                'ml-2.5 shrink-0 cursor-pointer text-[11.5px] text-muted-foreground transition-opacity hover:text-foreground max-[900px]:hidden',
+                'ml-2.5 shrink-0 cursor-pointer text-meta text-muted-foreground transition-opacity hover:text-foreground max-[900px]:hidden',
                 // 壳层用 group/phase 做 hover 可见：非当前阶段收着，悬停或键盘聚焦时显形
                 p.state === 'doing' ? 'opacity-100' : 'opacity-0 group-hover/phase:opacity-100 focus-visible:opacity-100',
               )}
@@ -240,7 +240,7 @@ function PhaseRows({
           <td className="overflow-hidden">
             <span className="flex items-center">
               <span className="block shrink-0" style={{ width: indent + 18 }} />
-              <span className="text-[12px] text-muted-foreground/60">暂无交付物</span>
+              <span className="text-small text-muted-foreground/60">暂无交付物</span>
             </span>
           </td>
           <td className="max-[900px]:hidden" />
@@ -252,7 +252,7 @@ function PhaseRows({
         files.map((d) => (
           <tr key={d.id} data-file-row={d.id} className={cn('h-[30px] border-t border-border-light hover:bg-secondary/30', d.planned && 'pending')}>
             <td className="h-[30px] pl-5 align-middle max-[900px]:pl-3">
-              <span className="text-[12px] whitespace-nowrap text-muted-foreground tabular-nums">{d.date ? d.date.slice(5) : '—'}</span>
+              <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">{d.date ? d.date.slice(5) : '—'}</span>
             </td>
             <td className="overflow-hidden align-middle">
               <span className="flex items-center">
@@ -262,7 +262,7 @@ function PhaseRows({
                     type="button"
                     title={d.subpath}
                     onClick={() => onOpenDeliverable(d)}
-                    className="min-w-0 cursor-pointer truncate text-left text-[12.5px] text-secondary-foreground underline decoration-border underline-offset-[3px] transition-colors hover:text-foreground"
+                    className="min-w-0 cursor-pointer truncate text-left text-small text-secondary-foreground underline decoration-border underline-offset-[3px] transition-colors hover:text-foreground"
                   >
                     {d.name}
                     {d.state === 'doing' ? ' ↗' : ''}
@@ -270,7 +270,7 @@ function PhaseRows({
                 ) : (
                   <span
                     title="计划中的交付物，还没有文件"
-                    className="min-w-0 truncate text-[12.5px] text-muted-foreground/80"
+                    className="min-w-0 truncate text-small text-muted-foreground/80"
                   >
                     {d.name}
                   </span>
@@ -278,10 +278,10 @@ function PhaseRows({
               </span>
             </td>
             <td className="align-middle max-[900px]:hidden">
-              {d.version ? <span className="text-[11.5px] text-muted-foreground tabular-nums">{d.version}</span> : null}
+              {d.version ? <span className="text-meta text-muted-foreground tabular-nums">{d.version}</span> : null}
             </td>
             <td className="overflow-hidden pr-5 text-right whitespace-nowrap align-middle max-[900px]:pr-3">
-              <span className={cn('text-[11.5px] font-[550]', fileStateClass(d))}>{deliverableStateLabel(d)}</span>
+              <span className={cn('text-meta font-[550]', fileStateClass(d))}>{deliverableStateLabel(d)}</span>
             </td>
           </tr>
         ))}
@@ -337,7 +337,7 @@ function RenameInput({
           onCancel()
         }
       }}
-      className="min-w-[120px] max-w-[320px] shrink-0 rounded-[6px] border border-ring bg-card px-1.5 py-0.5 text-[13.5px] font-[660] text-foreground outline-none"
+      className="min-w-[120px] max-w-[320px] shrink-0 rounded-ctl border border-ring bg-card px-1.5 py-0.5 text-body font-[660] text-foreground outline-none"
     />
   )
 }
@@ -347,7 +347,7 @@ function StateTag({ state }: { state: PhaseState }) {
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-[5px] text-[11.5px] font-[550]',
+        'inline-flex items-center gap-[5px] text-meta font-[550]',
         state === 'doing' ? 'font-[650] text-foreground' : state === 'todo' ? 'text-muted-foreground/55' : 'text-muted-foreground/85',
       )}
     >

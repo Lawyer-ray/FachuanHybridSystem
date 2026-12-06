@@ -55,7 +55,7 @@ function SheetContent({
       <DialogPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          'fixed top-3.5 right-3.5 bottom-3.5 z-[130] flex w-full max-w-[min(580px,calc(100vw-1.75rem))] flex-col overflow-hidden rounded-[22px] border bg-card shadow-lg outline-none duration-300 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right',
+          'fixed top-3.5 right-3.5 bottom-3.5 z-[130] flex w-full max-w-[min(580px,calc(100vw-1.75rem))] flex-col overflow-hidden rounded-panel border bg-card shadow-lg outline-none duration-300 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right',
           className,
         )}
         {...props}
@@ -64,7 +64,7 @@ function SheetContent({
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="sheet-close"
-            className="absolute top-4 right-4 z-10 flex size-[30px] items-center justify-center rounded-[10px] bg-secondary text-muted-foreground transition-colors hover:bg-foreground hover:text-background focus:outline-hidden"
+            className="absolute top-4 right-4 z-10 flex size-[30px] items-center justify-center rounded-card bg-secondary text-muted-foreground transition-colors hover:bg-foreground hover:text-background focus:outline-hidden"
           >
             <XIcon className="size-[15px]" />
             <span className="sr-only">关闭</span>
@@ -95,7 +95,7 @@ function SheetTitle({ className, ...props }: React.ComponentProps<typeof DialogP
   return (
     <DialogPrimitive.Title
       data-slot="sheet-title"
-      className={cn('pr-10 text-[17px] leading-[1.5] font-[680] tracking-[-0.014em] break-all', className)}
+      className={cn('pr-10 text-lead leading-[1.5] font-[680] tracking-[-0.014em] break-all', className)}
       {...props}
     />
   )

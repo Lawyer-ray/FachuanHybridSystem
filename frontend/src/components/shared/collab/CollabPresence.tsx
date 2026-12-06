@@ -59,7 +59,7 @@ export function CollabPresence({
                 height: AVATAR_PX,
                 marginLeft: index === 0 ? 0 : -OVERLAP_PX,
               }}
-              className="grid flex-none place-items-center rounded-full bg-secondary text-[10px] font-semibold text-secondary-foreground ring-2 ring-white"
+              className="grid flex-none place-items-center rounded-full bg-secondary text-micro font-semibold text-secondary-foreground ring-2 ring-white"
             >
               {initial(name)}
             </span>
@@ -68,13 +68,13 @@ export function CollabPresence({
         {hidden > 0 && (
           <span
             style={{ width: AVATAR_PX, height: AVATAR_PX, marginLeft: -OVERLAP_PX }}
-            className="grid flex-none place-items-center rounded-full bg-secondary text-[10px] font-semibold tabular-nums text-muted-foreground ring-2 ring-white"
+            className="grid flex-none place-items-center rounded-full bg-secondary text-micro font-semibold tabular-nums text-muted-foreground ring-2 ring-white"
           >
             +{hidden}
           </span>
         )}
       </div>
-      <span className="flex min-w-0 items-center gap-1 text-[11px] whitespace-nowrap text-muted-foreground">
+      <span className="flex min-w-0 items-center gap-1 text-meta whitespace-nowrap text-muted-foreground">
         <span className="size-1.5 flex-none rounded-full bg-status-green" />
         <span className="truncate">
           {members.length} 人{label}

@@ -146,7 +146,7 @@ export function QuickCapture({
           // min-w 用 min(320px,100%)：宽度够时保住 320px 让它整行占位（父级 flex-wrap 会把它
           // 折到第二行），净宽不足 320px 时（Bot 并排拉宽、分屏）就缩到容器宽——
           // 写死 320px 会让整行溢出到容器外，行尾的「记一笔」被右下方的助手面板盖住看不见。
-          'flex h-[42px] min-w-[min(320px,100%)] max-w-[480px] flex-1 items-center gap-[7px] rounded-[11px] border border-input bg-card py-0 pr-[5px] pl-[13px] shadow-[0_1px_2px_rgba(0,0,0,.03)] transition-colors focus-within:border-ring/40 @min-[700px]:ml-auto',
+          'flex h-[42px] min-w-[min(320px,100%)] max-w-[480px] flex-1 items-center gap-[7px] rounded-panel border border-input bg-card py-0 pr-[5px] pl-[13px] shadow-[0_1px_2px_rgba(0,0,0,.03)] transition-colors focus-within:border-ring/40 @min-[700px]:ml-auto',
           dragOver && 'border-ring/60 bg-secondary/60',
           className,
         )}
@@ -177,7 +177,7 @@ export function QuickCapture({
 
         {showFileChip && file ? (
           <>
-            <span className="min-w-0 flex-1 truncate text-[13px]">{file.name}</span>
+            <span className="min-w-0 flex-1 truncate text-body">{file.name}</span>
             <button
               type="button"
               title="移除文件"
@@ -190,7 +190,7 @@ export function QuickCapture({
           </>
         ) : (
           <input
-            className="min-w-0 flex-1 border-none bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
+            className="min-w-0 flex-1 border-none bg-transparent text-body text-foreground outline-none placeholder:text-muted-foreground"
             value={text}
             autoFocus={autoFocus}
             onChange={(e) => setText(e.target.value)}
@@ -213,7 +213,7 @@ export function QuickCapture({
           type="button"
           title="上传文书识别"
           aria-label="上传文书识别"
-          className="flex h-[30px] w-[30px] flex-none items-center justify-center rounded-[8px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-[30px] w-[30px] flex-none items-center justify-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={() => fileRef.current?.click()}
         >
           <Paperclip className="h-3.5 w-3.5" />

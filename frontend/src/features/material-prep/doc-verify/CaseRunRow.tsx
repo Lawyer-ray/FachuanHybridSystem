@@ -31,27 +31,27 @@ export function CaseRunRow({ run }: { run: VerifyRunOut }) {
   const shown = run.findings.slice(0, showAll ? run.findings.length : FINDINGS_SHOWN)
   const hidden = run.findings.length - shown.length
   return (
-    <div className="mt-2 @container rounded-[9px] border border-border-light bg-background p-2.5">
+    <div className="mt-2 @container rounded-card border border-border-light bg-background p-2.5">
       <div className="flex items-baseline gap-2">
-        <span className="min-w-0 flex-1 truncate text-[13px] font-[550]" title={run.doc_type}>
+        <span className="min-w-0 flex-1 truncate text-body font-[550]" title={run.doc_type}>
           {run.doc_type}
         </span>
-        <span className="flex-none text-[11px] text-muted-foreground">{run.state_label}</span>
+        <span className="flex-none text-meta text-muted-foreground">{run.state_label}</span>
         {run.last_decision_action === 'accept' && (
-          <span className="flex-none rounded bg-status-green-bg px-1 text-[10px] leading-4 text-status-green">
+          <span className="flex-none rounded bg-status-green-bg px-1 text-micro leading-4 text-status-green">
             已采纳
           </span>
         )}
         {run.last_decision_action === 'reject' && (
-          <span className="flex-none rounded bg-secondary px-1 text-[10px] leading-4 text-muted-foreground">
+          <span className="flex-none rounded bg-secondary px-1 text-micro leading-4 text-muted-foreground">
             已退回
           </span>
         )}
-        <span className="flex-none text-[11px] text-muted-foreground/80 tabular-nums">
+        <span className="flex-none text-meta text-muted-foreground/80 tabular-nums">
           {runTimeText(run.created_at)}
         </span>
       </div>
-      <div className="mt-0.5 text-[11.5px] text-muted-foreground">{coverageTextOf(pageCoverageOf(run.coverage))}</div>
+      <div className="mt-0.5 text-meta text-muted-foreground">{coverageTextOf(pageCoverageOf(run.coverage))}</div>
       {shown.length > 0 && (
         <div className="mt-1.5 flex min-w-0 flex-col gap-1">
           {shown.map((finding, i) => {
@@ -77,7 +77,7 @@ export function CaseRunRow({ run }: { run: VerifyRunOut }) {
             <button
               type="button"
               onClick={() => setShowAll(true)}
-              className="self-start rounded-[4px] text-[11px] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
+              className="self-start rounded-tag text-meta text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors hover:text-foreground"
             >
               还有 {hidden} 条未显示
             </button>

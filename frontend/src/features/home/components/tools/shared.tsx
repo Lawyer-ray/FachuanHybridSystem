@@ -92,23 +92,23 @@ export function ToolShell({
       {...cardDragProps}
       data-testid={testId}
       className={cn(
-        'relative flex flex-col rounded-[12px] border bg-secondary/30 p-[13px] transition-colors',
+        'relative flex flex-col rounded-panel border bg-secondary/30 p-[13px] transition-colors',
         dragOver ? 'border-status-blue bg-status-blue-bg' : 'border-border',
       )}
     >
       {dragOver && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[12px] bg-background/70">
-          <span className="rounded-[8px] border border-status-blue/40 bg-status-blue-bg px-3 py-1.5 text-[12.5px] font-semibold text-status-blue">
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-panel bg-background/70">
+          <span className="rounded-card border border-status-blue/40 bg-status-blue-bg px-3 py-1.5 text-small font-semibold text-status-blue">
             松开以选择文件
           </span>
         </div>
       )}
       <div className="mb-[11px] flex items-center gap-2.5">
-        <div className="flex h-7 w-7 flex-none items-center justify-center rounded-[8px] border border-border bg-card text-secondary-foreground">
+        <div className="flex h-7 w-7 flex-none items-center justify-center rounded-card border border-border bg-card text-secondary-foreground">
           {icon}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[12.5px] leading-[1.2] font-semibold">{title}</div>
+          <div className="text-small leading-[1.2] font-semibold">{title}</div>
         </div>
         {headerExtra}
       </div>
@@ -136,7 +136,7 @@ export function FilePicker({
   return (
     <label
       className={cn(
-        'flex cursor-pointer items-center gap-2 rounded-[8px] border border-dashed border-input bg-secondary/30 px-[9px] py-[6px] transition-colors hover:border-ring/40 hover:bg-card',
+        'flex cursor-pointer items-center gap-2 rounded-card border border-dashed border-input bg-secondary/30 px-[9px] py-[6px] transition-colors hover:border-ring/40 hover:bg-card',
         disabled && 'pointer-events-none opacity-60',
       )}
     >
@@ -148,8 +148,8 @@ export function FilePicker({
         disabled={disabled}
         onChange={(e) => onPick(Array.from(e.target.files ?? []))}
       />
-      <span className="text-[11px] font-medium whitespace-nowrap text-secondary-foreground">{label}</span>
-      <span className="truncate text-[10.5px] text-muted-foreground">{hint}</span>
+      <span className="text-meta font-medium whitespace-nowrap text-secondary-foreground">{label}</span>
+      <span className="truncate text-micro text-muted-foreground">{hint}</span>
     </label>
   )
 }

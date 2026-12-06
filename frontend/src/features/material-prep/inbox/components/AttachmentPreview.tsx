@@ -134,7 +134,7 @@ export function AttachmentPreview({
             <IconButton label="上一页" disabled={!pageable || page <= 1} onClick={() => goPage(-1)}>
               <ChevronLeft className="h-4 w-4" />
             </IconButton>
-            <span className="min-w-[68px] text-center text-[11.5px] tabular-nums text-muted-foreground">
+            <span className="min-w-[68px] text-center text-meta tabular-nums text-muted-foreground">
               {pageable ? `${page} / ${numPages}` : isPdf ? (numPages > 0 ? `共 ${numPages} 页` : '') : ''}
             </span>
             <IconButton label="下一页" disabled={!pageable || page >= numPages} onClick={() => goPage(1)}>
@@ -146,7 +146,7 @@ export function AttachmentPreview({
             <IconButton label="缩小" disabled={zoomStep === 0} onClick={() => setZoomStep((s) => Math.max(0, s - 1))}>
               <ZoomOut className="h-4 w-4" />
             </IconButton>
-            <span className="text-[11px] tabular-nums text-muted-foreground">{Math.round((ZOOM_STEPS[zoomStep] ?? 1) * 100)}%</span>
+            <span className="text-meta tabular-nums text-muted-foreground">{Math.round((ZOOM_STEPS[zoomStep] ?? 1) * 100)}%</span>
             <IconButton
               label="放大"
               disabled={zoomStep >= ZOOM_STEPS.length - 1}
@@ -183,27 +183,27 @@ function PreviewHeader({
     <header className="flex flex-none items-start gap-3 border-b border-border px-4 py-3">
       <div className="min-w-0 flex-1">
         {subject && (
-          <p className="truncate text-[11px] text-muted-foreground" title={subject}>
+          <p className="truncate text-meta text-muted-foreground" title={subject}>
             {subject}
           </p>
         )}
-        <h2 className="truncate text-[13.5px] font-semibold leading-snug" title={name}>
+        <h2 className="truncate text-body font-semibold leading-snug" title={name}>
           {name}
         </h2>
-        {meta && <p className="mt-0.5 text-[11px] text-muted-foreground">{meta}</p>}
+        {meta && <p className="mt-0.5 text-meta text-muted-foreground">{meta}</p>}
       </div>
 
       <button
         type="button"
         onClick={onDownload}
         disabled={!attachment || downloading}
-        className="flex h-7 flex-none items-center gap-1.5 rounded-[7px] border border-border px-2.5 text-[12px] text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+        className="flex h-7 flex-none items-center gap-1.5 rounded-ctl border border-border px-2.5 text-small text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
       >
         {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
         下载
       </button>
       <IconButton label="关闭预览" onClick={onClose}>
-        <span className="text-[16px] leading-none">×</span>
+        <span className="text-lead leading-none">×</span>
       </IconButton>
     </header>
   )
@@ -223,7 +223,7 @@ function PreviewRail({
 }) {
   return (
     <aside className="w-[188px] flex-none overflow-y-auto border-r border-border bg-secondary/20 p-2">
-      <p className="px-1 pb-1.5 text-[10.5px] font-semibold text-muted-foreground">{attachments.length} 个附件</p>
+      <p className="px-1 pb-1.5 text-micro font-semibold text-muted-foreground">{attachments.length} 个附件</p>
       <ul className="space-y-1">
         {attachments.map((att, index) => (
           <li key={att.part_index}>
@@ -232,7 +232,7 @@ function PreviewRail({
               onClick={() => onSelect(index)}
               aria-current={index === activeIndex}
               className={cn(
-                'flex w-full items-center gap-2 rounded-[7px] border p-1.5 text-left transition-colors',
+                'flex w-full items-center gap-2 rounded-ctl border p-1.5 text-left transition-colors',
                 index === activeIndex
                   ? 'border-foreground/25 bg-card'
                   : 'border-transparent hover:border-border hover:bg-card/70',
@@ -240,10 +240,10 @@ function PreviewRail({
             >
               <AttachmentThumb messageId={messageId} attachment={att} width={160} className="h-10 w-8" />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11.5px] leading-tight" title={attachmentDisplayName(att)}>
+                <span className="block truncate text-meta leading-tight" title={attachmentDisplayName(att)}>
                   {attachmentDisplayName(att)}
                 </span>
-                <span className="text-[10px] text-muted-foreground">
+                <span className="text-micro text-muted-foreground">
                   {attachmentMetaLabel(att)}
                 </span>
               </span>
@@ -273,7 +273,7 @@ function IconButton({
       title={label}
       disabled={disabled}
       onClick={onClick}
-      className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
+      className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:cursor-not-allowed disabled:opacity-35"
     >
       {children}
     </button>

@@ -75,15 +75,15 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
         <div
           title={deal.client}
           className={
-            'line-clamp-2 text-[14.5px] leading-[1.45] font-[570] tracking-[-0.006em] break-all text-secondary-foreground transition-colors group-hover:text-foreground ' +
+            'line-clamp-2 text-lead leading-[1.45] font-[570] tracking-[-0.006em] break-all text-secondary-foreground transition-colors group-hover:text-foreground ' +
             (today ? 'text-foreground' : '')
           }
         >
           {deal.client}
         </div>
-        <div className="mt-[3px] flex items-center gap-2 overflow-hidden text-[11.5px] whitespace-nowrap text-muted-foreground">
+        <div className="mt-[3px] flex items-center gap-2 overflow-hidden text-meta whitespace-nowrap text-muted-foreground">
           {deal.ctype && (
-            <span className="flex-none rounded-[5px] border border-border-light bg-secondary/60 px-[5px] text-[10px] leading-[1.6] font-[550] text-muted-foreground">
+            <span className="flex-none rounded-tag border border-border-light bg-secondary/60 px-[5px] text-micro leading-[1.6] font-[550] text-muted-foreground">
               {deal.ctype}
             </span>
           )}
@@ -93,7 +93,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
             {deal.parties.client}
             {deal.parties.other && (
               <>
-                <span className="mx-1.5 text-[10px] text-border">vs</span>
+                <span className="mx-1.5 text-micro text-border">vs</span>
                 {deal.parties.other}
               </>
             )}
@@ -106,9 +106,9 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
       </div>
 
       <div className="flex flex-none flex-col items-end gap-0.5 text-right">
-        {deal.amount && <div className="text-[14px] font-[620] tracking-[-0.01em] tabular-nums">{deal.amount}</div>}
+        {deal.amount && <div className="text-body font-[620] tracking-[-0.01em] tabular-nums">{deal.amount}</div>}
         {deal.daysLeft != null && (
-          <div className={'text-[11px] tabular-nums ' + (today ? 'font-[650] text-status-red' : 'text-muted-foreground')}>
+          <div className={'text-meta tabular-nums ' + (today ? 'font-[650] text-status-red' : 'text-muted-foreground')}>
             {relDue(deal.daysLeft)}
           </div>
         )}
@@ -120,7 +120,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
           data-prev
           title="快速预览（右键行同效）"
           aria-label="快速预览"
-          className="flex size-[27px] items-center justify-center rounded-[8px] text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
+          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
           onClick={(e) => {
             e.stopPropagation()
             onOpenSheet(deal)
@@ -132,7 +132,7 @@ export const DealRow = memo(function DealRow({ deal, onOpenSheet, onOpenDetail }
           type="button"
           title="打开详情"
           aria-label="打开详情"
-          className="flex size-[27px] items-center justify-center rounded-[8px] text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
+          className="flex size-[27px] items-center justify-center rounded-card text-muted-foreground/70 opacity-40 transition-all hover:bg-foreground hover:text-background hover:opacity-100 group-hover:opacity-100"
           onClick={(e) => {
             e.stopPropagation()
             onOpenDetail(deal)

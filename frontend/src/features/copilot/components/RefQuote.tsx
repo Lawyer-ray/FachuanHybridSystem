@@ -40,7 +40,7 @@ function QuoteStrip() {
 function QuoteIcon({ source }: { source: QuoteSource }) {
   const Icon = source.isFolder ? Folder : FileText
   return (
-    <span className="flex h-[26px] w-[26px] flex-none items-center justify-center rounded-[8px] bg-primary/10 text-primary">
+    <span className="flex h-[26px] w-[26px] flex-none items-center justify-center rounded-card bg-primary/10 text-primary">
       <Icon className="h-[15px] w-[15px]" />
     </span>
   )
@@ -50,11 +50,11 @@ function QuoteIcon({ source }: { source: QuoteSource }) {
 function QuoteText({ source, meta }: { source: QuoteSource; meta?: string }) {
   return (
     <span className="min-w-0 flex-1">
-      <span className="block truncate text-[12px] leading-[1.45] font-[600] text-foreground">
+      <span className="block truncate text-small leading-[1.45] font-[600] text-foreground">
         {source.name}
         {source.isFolder ? '/' : ''}
       </span>
-      <span className="block truncate text-[10.5px] leading-[1.45] text-muted-foreground">
+      <span className="block truncate text-micro leading-[1.45] text-muted-foreground">
         {meta ?? `${kindLabel(source.kind)}${source.isFolder ? '目录' : '文件'} · ${source.subpath}`}
       </span>
     </span>
@@ -74,18 +74,18 @@ export function RefQuoteCard({ refs }: { refs: QuoteSource[] }) {
 
   if (refs.length <= 1) {
     return (
-      <div className="relative w-fit max-w-full rounded-[10px] border border-border bg-card py-1.5 pr-2.5 pl-3 shadow-sm">
+      <div className="relative w-fit max-w-full rounded-card border border-border bg-card py-1.5 pr-2.5 pl-3 shadow-sm">
         <QuoteStrip />
         {row(first)}
       </div>
     )
   }
   return (
-    <details className="group/ref relative w-fit max-w-full rounded-[10px] border border-border bg-card shadow-sm">
+    <details className="group/ref relative w-fit max-w-full rounded-card border border-border bg-card shadow-sm">
       <summary className="flex cursor-pointer list-none items-center gap-2 py-1.5 pr-2 pl-3">
         <QuoteStrip />
         {row(first)}
-        <span className="ml-0.5 flex-none rounded-full bg-primary/10 px-1.5 py-px text-[10px] leading-[1.5] font-[620] text-primary">
+        <span className="ml-0.5 flex-none rounded-full bg-primary/10 px-1.5 py-px text-micro leading-[1.5] font-[620] text-primary">
           共 {refs.length} 个
         </span>
         <ChevronDown className="h-3.5 w-3.5 flex-none text-muted-foreground transition-transform duration-200 group-open/ref:rotate-180" />
@@ -118,10 +118,10 @@ export function QuoteChip({
   removeLabel: string
 }) {
   return (
-    <span className="relative flex max-w-full items-center gap-2 rounded-[9px] border border-border bg-card py-1 pr-1 pl-2.5 shadow-sm">
+    <span className="relative flex max-w-full items-center gap-2 rounded-card border border-border bg-card py-1 pr-1 pl-2.5 shadow-sm">
       <QuoteStrip />
       {icon === 'attachment' ? (
-        <span className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-[7px] bg-secondary text-secondary-foreground">
+        <span className="flex h-[22px] w-[22px] flex-none items-center justify-center rounded-ctl bg-secondary text-secondary-foreground">
           <Paperclip className="h-3 w-3" />
         </span>
       ) : (
@@ -130,7 +130,7 @@ export function QuoteChip({
       <QuoteText source={source} meta={meta} />
       <button
         type="button"
-        className="flex h-5 w-5 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
+        className="flex h-5 w-5 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
         aria-label={removeLabel}
         onClick={onRemove}
       >
@@ -142,7 +142,7 @@ export function QuoteChip({
 
 /** 选段引用的图标位：引号在 tint 圆角方块里，与文件引用的图标语言同构 */
 function QuoteMark({ size = 'md' }: { size?: 'md' | 'sm' }) {
-  const box = size === 'md' ? 'h-[26px] w-[26px] rounded-[8px]' : 'h-[22px] w-[22px] rounded-[7px]'
+  const box = size === 'md' ? 'h-[26px] w-[26px] rounded-card' : 'h-[22px] w-[22px] rounded-ctl'
   const icon = size === 'md' ? 'h-[15px] w-[15px]' : 'h-[13px] w-[13px]'
   return (
     <span className={`flex ${box} flex-none items-center justify-center bg-primary/10 text-primary`}>
@@ -158,18 +158,18 @@ function QuoteMark({ size = 'md' }: { size?: 'md' | 'sm' }) {
  */
 export function SelectionQuoteBar({ quote, onRemove }: { quote: SelectionQuote; onRemove: () => void }) {
   return (
-    <div className="relative flex w-full items-start gap-2 rounded-[10px] border border-border bg-secondary/40 py-1.5 pr-1 pl-3 shadow-sm">
+    <div className="relative flex w-full items-start gap-2 rounded-card border border-border bg-secondary/40 py-1.5 pr-1 pl-3 shadow-sm">
       <QuoteStrip />
       <QuoteMark />
       <span className="min-w-0 flex-1 py-px" title={quote.text}>
-        <span className="line-clamp-2 block text-[12px] leading-[1.55] font-[520] text-foreground">{quote.text}</span>
-        <span className="mt-px block truncate text-[10.5px] text-muted-foreground">
+        <span className="line-clamp-2 block text-small leading-[1.55] font-[520] text-foreground">{quote.text}</span>
+        <span className="mt-px block truncate text-micro text-muted-foreground">
           已引用 · {quote.name}
         </span>
       </span>
       <button
         type="button"
-        className="flex h-5 w-5 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-card hover:text-destructive"
+        className="flex h-5 w-5 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-card hover:text-destructive"
         aria-label="移除引用选段"
         title="移除引用（不影响编辑器里的选中）"
         onClick={onRemove}
@@ -184,17 +184,17 @@ export function SelectionQuoteBar({ quote, onRemove }: { quote: SelectionQuote; 
 export function SelectionQuoteCard({ quote }: { quote: SelectionQuote }) {
   return (
     <div
-      className="relative w-fit max-w-full rounded-[10px] border border-border bg-card py-1.5 pr-2.5 pl-3 shadow-sm"
+      className="relative w-fit max-w-full rounded-card border border-border bg-card py-1.5 pr-2.5 pl-3 shadow-sm"
       title={`${quote.kind === 'case' ? '案件' : '合同'}文件 ${quote.subpath} 的选段`}
     >
       <QuoteStrip />
       <span className="flex min-w-0 items-start gap-2">
         <QuoteMark />
         <span className="min-w-0 py-px">
-          <span className="line-clamp-3 block text-left text-[12px] leading-[1.55] font-[520] text-foreground">
+          <span className="line-clamp-3 block text-left text-small leading-[1.55] font-[520] text-foreground">
             {quote.text}
           </span>
-          <span className="mt-px block truncate text-left text-[10.5px] text-muted-foreground">
+          <span className="mt-px block truncate text-left text-micro text-muted-foreground">
             {quote.name} · {quote.subpath}
           </span>
         </span>

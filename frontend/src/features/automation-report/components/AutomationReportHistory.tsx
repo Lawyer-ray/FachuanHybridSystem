@@ -61,23 +61,23 @@ export function AutomationReportHistory({
         </DialogHeader>
 
         {isLoading && (
-          <div className="flex items-center gap-2 py-6 text-[12px] text-muted-foreground">
+          <div className="flex items-center gap-2 py-6 text-small text-muted-foreground">
             <Loader2 className="size-3.5 animate-spin" /> 正在读取…
           </div>
         )}
-        {isError && <div className="py-6 text-[12px] text-muted-foreground">历史读取失败，稍后再试</div>}
+        {isError && <div className="py-6 text-small text-muted-foreground">历史读取失败，稍后再试</div>}
         {!isLoading && !isError && reports.length === 0 && (
-          <div className="py-6 text-[12px] text-muted-foreground">最近 30 天没有机器人汇报</div>
+          <div className="py-6 text-small text-muted-foreground">最近 30 天没有机器人汇报</div>
         )}
 
         {groups.map((g) => (
           <div key={g.date} className="mb-3 last:mb-0">
             {/* 分组标题只给「今天 / 昨天 / 11月28日」：跨年时只到月日会歧义，
                 但汇报窗口只有 30 天，跨年最多跨一次，不值得再叠一层年份 */}
-            <div className="mb-1 px-1 text-[11px] font-[650] tracking-[0.06em] text-muted-foreground/80">
+            <div className="mb-1 px-1 text-meta font-[650] tracking-[0.06em] text-muted-foreground/80">
               {reportDayLabel(g.date, today)}
             </div>
-            <div className="overflow-hidden rounded-[10px] border border-border-light">
+            <div className="overflow-hidden rounded-card border border-border-light">
               {g.rows.map((r) => (
                 <button
                   key={r.id}
@@ -98,14 +98,14 @@ export function AutomationReportHistory({
                   {/* 与首页卡同一个口径：已阅 = 变灰 + 删除线（两处长得不一样是这类列表最容易被投诉的点） */}
                   <span
                     className={cn(
-                      'min-w-0 flex-1 truncate text-[12.5px]',
+                      'min-w-0 flex-1 truncate text-small',
                       r.is_unread ? 'font-medium text-foreground' : 'text-muted-foreground/70 line-through',
                     )}
                   >
                     <b className="font-semibold">{r.source_label}</b> <span>{r.title}</span>
                   </span>
                   {r.run_count > 1 && (
-                    <span className="flex-none text-[10.5px] text-muted-foreground tabular-nums">×{r.run_count}</span>
+                    <span className="flex-none text-micro text-muted-foreground tabular-nums">×{r.run_count}</span>
                   )}
                   {r.is_unread && <span aria-hidden className="h-[5px] w-[5px] flex-none rounded-full bg-status-blue" />}
                 </button>

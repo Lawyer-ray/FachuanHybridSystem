@@ -52,7 +52,7 @@ export function CaseLogTimeline({
             {/* 日志正文可能含法院短信里的长 URL：切分段渲染，URL 显示为
                 「查看链接」超链接（新标签打开）；纯文本段仍 break-words
                 防止不可断行串撑破窄屏 */}
-            <span className="block text-[13.5px] leading-[1.55] break-words text-foreground">
+            <span className="block text-body leading-[1.55] break-words text-foreground">
               {splitLinkText(e.text).map((seg, si) =>
                 seg.kind === 'url' ? (
                   <a
@@ -72,7 +72,7 @@ export function CaseLogTimeline({
               {/* 署名在正文块内、句尾之后：落款读在句末。另起一行会把每条日志拉高 18px，
                   还在时间轴上再铺一层灰——一屏六条就是六行灰字 */}
               {(e.who || e.n > 1) && (
-                <span className="ml-1.5 text-[11px] font-[400] whitespace-nowrap text-muted-foreground/70 tabular-nums">
+                <span className="ml-1.5 text-meta font-[400] whitespace-nowrap text-muted-foreground/70 tabular-nums">
                   {e.who}
                   {e.n > 1 && <MergedTimes dates={e.dates} />}
                 </span>
@@ -90,7 +90,7 @@ export function CaseLogTimeline({
                       {...(clickable ? { type: 'button' as const, onClick: () => void onOpenAttachment(a.mediaUrl) } : {})}
                       title={clickable ? '预览 ' + a.name : a.name + '（原件未上传）'}
                       className={
-                        'inline-flex max-w-full min-w-0 items-center rounded-[6px] border border-border-light bg-background px-2 py-[1px] text-[11px] text-muted-foreground ' +
+                        'inline-flex max-w-full min-w-0 items-center rounded-ctl border border-border-light bg-background px-2 py-[1px] text-meta text-muted-foreground ' +
                         (clickable ? 'cursor-pointer transition-colors hover:border-input hover:text-foreground' : 'opacity-70')
                       }
                     >
@@ -132,7 +132,7 @@ function MergedTimes({ dates }: { dates: string[] }) {
         ×{dates.length}
       </button>
       {open && (
-        <span className="mt-0.5 block text-[11px] text-muted-foreground/70">各次：{dates.join('、')}</span>
+        <span className="mt-0.5 block text-meta text-muted-foreground/70">各次：{dates.join('、')}</span>
       )}
     </span>
   )

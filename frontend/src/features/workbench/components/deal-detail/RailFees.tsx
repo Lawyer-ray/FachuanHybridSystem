@@ -190,18 +190,18 @@ export function RailFees({
       onDrop={onDrop}
       className={
         'relative border-t border-border-light px-[18px] pt-3.5 pb-[15px] first:border-t-0 first:pt-[15px] transition-colors ' +
-        (dragging ? 'rounded-[10px] border border-dashed border-foreground/60 bg-secondary/70' : '')
+        (dragging ? 'rounded-card border border-dashed border-foreground/60 bg-secondary/70' : '')
       }
     >
       {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-[12px] font-[620] text-secondary-foreground">
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center text-small font-[620] text-secondary-foreground">
           松手上传发票（自动识别、归档到发票文件夹并重命名）
         </div>
       )}
 
       {/* 节头只剩标题：写入口在下面各自那一行的行尾（收款行的 ＋ / 发票区的拖放） */}
       <div className="mb-[9px] flex items-center gap-2">
-        <h4 className="text-[11px] font-[650] tracking-[0.07em] text-muted-foreground/80">收费</h4>
+        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">收费</h4>
         {(uploading || invoicesQ.isFetching) && <Loader2 className="size-3 animate-spin text-muted-foreground" />}
       </div>
 
@@ -214,7 +214,7 @@ export function RailFees({
       )}
 
       {/* 三格统计：钱到没到、票开没开，一眼分清（0 也是事实，显式给出） */}
-      <div className="grid grid-cols-3 divide-x divide-border-light rounded-[10px] border border-border-light bg-secondary/30">
+      <div className="grid grid-cols-3 divide-x divide-border-light rounded-card border border-border-light bg-secondary/30">
         <StatCell label="已收" value={stats.received} />
         <StatCell label="已开票" value={stats.invoiced} />
         <StatCell label="未收" value={stats.unpaid ?? '—'} muted={stats.unpaid == null} />
@@ -230,7 +230,7 @@ export function RailFees({
             type="button"
             title="记一笔收款"
             aria-label="记收款"
-            className="-my-1 flex size-5 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="-my-1 flex size-5 items-center justify-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             onClick={onAddPayment}
           >
             <Plus className="size-3.5" />
@@ -245,26 +245,26 @@ export function RailFees({
         <>
           {deal.payments.map((p) => (
             <div key={'pay' + p.id} className="border-b border-border-light py-[6px] last:border-b-0">
-              <div className="flex items-baseline gap-2 text-[13px]">
+              <div className="flex items-baseline gap-2 text-body">
                 <b className="font-[680] tabular-nums">{fmtMoney(p.amount) ?? '¥0'}</b>
                 <InvoiceStatusBadge status={p.invoice_status} label={p.invoice_status_label} />
-                <span className="ml-auto text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+                <span className="ml-auto text-meta whitespace-nowrap text-muted-foreground tabular-nums">
                   {fmtCNDate(p.received_at)}
                 </span>
               </div>
-              {p.note && <div className="mt-px text-[11px] leading-[1.5] text-muted-foreground">{p.note}</div>}
+              {p.note && <div className="mt-px text-meta leading-[1.5] text-muted-foreground">{p.note}</div>}
             </div>
           ))}
           {deal.payRecords.map((p, i) => (
             <div key={'rec' + (p.id ?? i)} className="border-b border-border-light py-[6px] last:border-b-0">
-              <div className="flex items-baseline gap-2 text-[13px]">
+              <div className="flex items-baseline gap-2 text-body">
                 <b className="font-[680] tabular-nums">{fmtMoney(p.amount) ?? '¥0'}</b>
-                <span className="rounded-[5px] bg-secondary px-1.5 py-px text-[10px] font-[620] text-muted-foreground">客户付款记录</span>
-                <span className="ml-auto text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+                <span className="rounded-tag bg-secondary px-1.5 py-px text-micro font-[620] text-muted-foreground">客户付款记录</span>
+                <span className="ml-auto text-meta whitespace-nowrap text-muted-foreground tabular-nums">
                   {fmtCNDate(p.created_at)}
                 </span>
               </div>
-              {p.note && <div className="mt-px text-[11px] leading-[1.5] text-muted-foreground">{p.note}</div>}
+              {p.note && <div className="mt-px text-meta leading-[1.5] text-muted-foreground">{p.note}</div>}
             </div>
           ))}
         </>
@@ -279,7 +279,7 @@ export function RailFees({
       />
       {invoicesQ.isError ? (
         /* 读取失败曾被渲染成「没有发票 + 拖入上传」：律师会以为票丢了、再传一遍 */
-        <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
           <span>发票列表读取失败</span>
           <button
             type="button"
@@ -292,7 +292,7 @@ export function RailFees({
       ) : invoices.length === 0 ? (
         <button
           type="button"
-          className="w-full rounded-[8px] border border-dashed border-border py-2 text-[11.5px] text-muted-foreground/80 transition-colors hover:border-ring/50 hover:bg-secondary/40"
+          className="w-full rounded-card border border-dashed border-border py-2 text-meta text-muted-foreground/80 transition-colors hover:border-ring/50 hover:bg-secondary/40"
           onClick={() => fileRef.current?.click()}
         >
           拖入或点击上传发票（自动识别、归档、重命名）
@@ -327,7 +327,7 @@ export function RailFees({
             )
           })}
           {unlinkedCount > 0 && (
-            <p className="mt-1 text-[10.5px] leading-[1.5] text-muted-foreground/70">
+            <p className="mt-1 text-micro leading-[1.5] text-muted-foreground/70">
               「未关联收款」的票不属于任何一笔到账钱，记账上还没算进「已开票」。点行内「关联」挂到对应收款即可。
             </p>
           )}

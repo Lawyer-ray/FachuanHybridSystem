@@ -17,12 +17,12 @@ function Field({
 }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="text-[12px] font-[600] text-secondary-foreground">{label}</span>
+      <span className="text-small font-[600] text-secondary-foreground">{label}</span>
       {children}
       {error ? (
-        <span className="text-[11px] text-status-red">{error}</span>
+        <span className="text-meta text-status-red">{error}</span>
       ) : hint ? (
-        <span className="text-[11px] text-muted-foreground/80">{hint}</span>
+        <span className="text-meta text-muted-foreground/80">{hint}</span>
       ) : null}
     </label>
   )
@@ -55,7 +55,7 @@ export function BasicFieldsSection({
 
   return (
     <section className="flex flex-col gap-4 border-b border-border-light pb-5">
-      <h2 className="text-[13px] font-[650]">基本信息</h2>
+      <h2 className="text-body font-[650]">基本信息</h2>
 
       <Field label="项目名称" error={errors.name} hint="最多 100 字">
         <Input
@@ -123,7 +123,7 @@ export function BasicFieldsSection({
         </Field>
       </div>
 
-      <label className="flex items-center gap-2 text-[12.5px] text-secondary-foreground">
+      <label className="flex items-center gap-2 text-small text-secondary-foreground">
         <input
           type="checkbox"
           className="size-4 accent-foreground"
@@ -131,17 +131,17 @@ export function BasicFieldsSection({
           onChange={(e) => onChange({ isFiled: e.target.checked })}
         />
         已建档
-        <span className="text-[11px] text-muted-foreground/80">（建档编号由后端生成，不在这里填）</span>
+        <span className="text-meta text-muted-foreground/80">（建档编号由后端生成，不在这里填）</span>
       </label>
 
       {stageOptions.length > 0 && (
         <div className="flex flex-col gap-1.5">
-          <span className="text-[12px] font-[600] text-secondary-foreground">代理阶段</span>
+          <span className="text-small font-[600] text-secondary-foreground">代理阶段</span>
           <div className="flex flex-wrap gap-x-4 gap-y-1.5">
             {stageOptions.map((s) => (
               <label
                 key={s.code}
-                className="flex items-center gap-1.5 text-[12.5px] text-secondary-foreground"
+                className="flex items-center gap-1.5 text-small text-secondary-foreground"
               >
                 <input
                   type="checkbox"
@@ -154,9 +154,9 @@ export function BasicFieldsSection({
             ))}
           </div>
           {errors.stages ? (
-            <span className="text-[11px] text-status-red">{errors.stages}</span>
+            <span className="text-meta text-status-red">{errors.stages}</span>
           ) : (
-            <span className="text-[11px] text-muted-foreground/80">
+            <span className="text-meta text-muted-foreground/80">
               这里勾的只是「合同约定了哪些程序」；具体案件在详情页左栏推进。
             </span>
           )}

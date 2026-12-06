@@ -95,10 +95,10 @@ export function ForeignLawVerifyCard() {
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <h3 className="text-[13px] font-[620]">外国法条核验 · 实时查询</h3>
+            <h3 className="text-body font-[620]">外国法条核验 · 实时查询</h3>
             <Pill tone="blue">BARLC 东盟域外法律查明</Pill>
           </div>
-          <p className="mt-1 max-w-[620px] text-[11.5px] leading-[1.65] text-muted-foreground">
+          <p className="mt-1 max-w-[620px] text-meta leading-[1.65] text-muted-foreground">
             录入要引用的条文位置，接口现查现取该条文的英文原文。查到什么就显示什么，查不到就报查不到。
             每条约 6–8 秒（BARLC 是境外站点）。
           </p>
@@ -109,21 +109,21 @@ export function ForeignLawVerifyCard() {
             disabled={busy || rows.length === 0}
             onClick={() => void runAll()}
             className={cn(
-              'inline-flex h-[31px] items-center gap-1.5 rounded-[8px] border border-foreground bg-foreground px-[13px] text-[12.5px] font-semibold text-background transition-opacity hover:opacity-85',
+              'inline-flex h-[31px] items-center gap-1.5 rounded-card border border-foreground bg-foreground px-[13px] text-small font-semibold text-background transition-opacity hover:opacity-85',
               (busy || rows.length === 0) && 'cursor-not-allowed opacity-50',
             )}
           >
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : <ExternalLink className="size-3.5" />}
             {busy ? '正在查询…' : '全部重新核验'}
           </button>
-          <span className="text-[10px] text-muted-foreground">
+          <span className="text-micro text-muted-foreground">
             {rows.length > 0 ? `通过 ${doneCount} / 失败 ${failCount} · 共 ${rows.length} 条` : '还没有录入引用'}
           </span>
         </div>
       </div>
 
       {/* 录入行 */}
-      <div className="mt-3 flex flex-wrap items-end gap-1.5 rounded-[9px] border border-border-light bg-secondary/25 px-2.5 py-2">
+      <div className="mt-3 flex flex-wrap items-end gap-1.5 rounded-card border border-border-light bg-secondary/25 px-2.5 py-2">
         <Field label="合同条款" width="w-[96px]">
           <input
             value={draft.article}
@@ -164,7 +164,7 @@ export function ForeignLawVerifyCard() {
           disabled={!canAdd}
           onClick={() => void addAndVerify()}
           className={cn(
-            'inline-flex h-[27px] flex-none items-center gap-1 rounded-[7px] border px-2.5 text-[11.5px] font-[550] transition-colors',
+            'inline-flex h-[27px] flex-none items-center gap-1 rounded-ctl border px-2.5 text-meta font-[550] transition-colors',
             canAdd
               ? 'border-foreground bg-foreground text-background hover:opacity-85'
               : 'cursor-not-allowed border-border bg-secondary/60 text-muted-foreground',
@@ -184,7 +184,7 @@ export function ForeignLawVerifyCard() {
                 type="button"
                 onClick={() => remove(row.citation)}
                 title="移出清单"
-                className="absolute top-1.5 right-1.5 inline-flex size-[18px] items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                className="absolute top-1.5 right-1.5 inline-flex size-[18px] items-center justify-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <X className="size-3" />
               </button>
@@ -192,10 +192,10 @@ export function ForeignLawVerifyCard() {
           ))}
         </div>
       ) : (
-        <div className="mt-3 rounded-[9px] border border-dashed border-border-light bg-secondary/20 px-3 py-3 text-[11px] leading-[1.7] text-muted-foreground">
+        <div className="mt-3 rounded-card border border-dashed border-border-light bg-secondary/20 px-3 py-3 text-meta leading-[1.7] text-muted-foreground">
           还没有引用。跨境合同的每处修订都应当挂上外国法依据——在上面的录入行填「法律名称 + 条款号」，
           点「核验一条」就会去 BARLC 取回该条文的真实原文；挂不上依据的修订，应当标成「需律师判断」。
-          <span className="ml-1 text-[10px] opacity-70">（当前国家：{BARLC_THAILAND}）</span>
+          <span className="ml-1 text-micro opacity-70">（当前国家：{BARLC_THAILAND}）</span>
         </div>
       )}
     </Card>
@@ -203,12 +203,12 @@ export function ForeignLawVerifyCard() {
 }
 
 const INPUT =
-  'h-[26px] w-full rounded-[6px] border border-border bg-background px-1.5 text-[11.5px] outline-none transition-colors focus:border-foreground'
+  'h-[26px] w-full rounded-ctl border border-border bg-background px-1.5 text-meta outline-none transition-colors focus:border-foreground'
 
 function Field({ label, width, children }: { label: string; width: string; children: React.ReactNode }) {
   return (
     <label className={cn('flex flex-col gap-[2px]', width)}>
-      <span className="text-[9.5px] text-muted-foreground">{label}</span>
+      <span className="text-micro text-muted-foreground">{label}</span>
       {children}
     </label>
   )

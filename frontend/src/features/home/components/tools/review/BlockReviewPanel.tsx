@@ -37,7 +37,7 @@ function ScoreBadge({ block }: { block: ParseBlock }) {
   if (state === 'unscored') {
     return (
       <span
-        className="flex flex-none items-center gap-1 rounded-[6px] border border-border bg-secondary px-1.5 py-[1px] text-[10px] font-medium text-muted-foreground"
+        className="flex flex-none items-center gap-1 rounded-ctl border border-border bg-secondary px-1.5 py-[1px] text-micro font-medium text-muted-foreground"
         title="当前引擎未提供该块的可信度，无法判断对错"
       >
         <HelpCircle className="h-2.5 w-2.5" />
@@ -48,7 +48,7 @@ function ScoreBadge({ block }: { block: ParseBlock }) {
   if (state === 'risky') {
     return (
       <span
-        className="flex flex-none items-center gap-1 rounded-[6px] border border-status-red/40 bg-status-red-bg px-1.5 py-[1px] text-[10px] font-semibold text-status-red"
+        className="flex flex-none items-center gap-1 rounded-ctl border border-status-red/40 bg-status-red-bg px-1.5 py-[1px] text-micro font-semibold text-status-red"
         title={`置信度 ${formatConfidence(block.confidence)}，低于阈值 ${REVIEW_THRESHOLD}`}
       >
         <AlertTriangle className="h-2.5 w-2.5" />
@@ -58,7 +58,7 @@ function ScoreBadge({ block }: { block: ParseBlock }) {
   }
   return (
     <span
-      className="flex flex-none items-center gap-1 rounded-[6px] border border-status-green/40 bg-status-green-bg px-1.5 py-[1px] text-[10px] font-semibold text-status-green"
+      className="flex flex-none items-center gap-1 rounded-ctl border border-status-green/40 bg-status-green-bg px-1.5 py-[1px] text-micro font-semibold text-status-green"
       title={`置信度 ${formatConfidence(block.confidence)}`}
     >
       <CheckCircle2 className="h-2.5 w-2.5" />
@@ -92,17 +92,17 @@ function BlockRow({ block, dimmed }: { block: ParseBlock; dimmed?: boolean }) {
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-1.5">
           {TYPE_LABEL[block.type] && (
-            <span className="flex-none text-[9.5px] font-semibold tracking-wide text-muted-foreground">
+            <span className="flex-none text-micro font-semibold tracking-wide text-muted-foreground">
               {TYPE_LABEL[block.type]}
             </span>
           )}
-          <span className="min-w-0 flex-1 text-[11.5px] leading-[1.6] whitespace-pre-wrap break-all text-foreground">
+          <span className="min-w-0 flex-1 text-meta leading-[1.6] whitespace-pre-wrap break-all text-foreground">
             {/* 图片块可能无文本，兜底给个占位而不是空白行 */}
             {block.text || (block.type === 'image' ? '（图片，无文本）' : '（空块）')}
           </span>
         </div>
         {block.review_reason && (
-          <div className="mt-0.5 text-[10px] leading-snug text-status-red">{block.review_reason}</div>
+          <div className="mt-0.5 text-micro leading-snug text-status-red">{block.review_reason}</div>
         )}
       </div>
     </div>
@@ -117,17 +117,17 @@ function PageSection({ pageNo, blocks }: { pageNo: number | null; blocks: ParseB
   const singlePage = pageNo === null && blocks.length > 0
   const [open, setOpen] = useState(singlePage || stats.flagged > 0)
   return (
-    <div className="overflow-hidden rounded-[10px] border border-border">
+    <div className="overflow-hidden rounded-card border border-border">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center gap-1.5 bg-secondary/50 px-3 py-1.5 text-left transition-colors hover:bg-secondary"
       >
         {open ? <ChevronDown className="h-3 w-3 flex-none" /> : <ChevronRight className="h-3 w-3 flex-none" />}
-        <span className="text-[11px] font-semibold text-foreground">
+        <span className="text-meta font-semibold text-foreground">
           {pageNo === null ? '未标页码' : `第 ${pageNo} 页`}
         </span>
-        <span className="text-[10px] text-muted-foreground">
+        <span className="text-micro text-muted-foreground">
           {blocks.length} 块{stats.flagged > 0 ? ` · ${stats.flagged} 块待复核` : ''}
         </span>
       </button>
@@ -172,9 +172,9 @@ export function BlockReviewPanel({
   // 后端明确说没有块结构（而不是"有但为空"）时给出能力说明，不渲染空面板
   if (!blocks || (blocks.length === 0 && !coverage?.has_blocks)) {
     return (
-      <div className="flex items-start gap-2 rounded-[10px] border border-border bg-secondary/40 px-3 py-2.5">
+      <div className="flex items-start gap-2 rounded-card border border-border bg-secondary/40 px-3 py-2.5">
         <ScanText className="mt-[1px] h-3.5 w-3.5 flex-none text-muted-foreground" />
-        <div className="text-[11px] leading-relaxed text-muted-foreground">
+        <div className="text-meta leading-relaxed text-muted-foreground">
           当前引擎未返回块级结构，无法做逐块复核。
           {coverage && !coverage.has_blocks && '（后端声明 has_blocks=false）'}
         </div>
@@ -185,7 +185,7 @@ export function BlockReviewPanel({
   return (
     <div className="flex min-h-0 flex-col gap-2">
       {/* 摘要行：如实说明有多少块未评估，不用「解析完成」替沉默背书 */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta">
         <span className="font-semibold text-foreground">{reviewHeadline(stats)}</span>
         {stats.risky > 0 && (
           <span className="text-status-red">
@@ -218,7 +218,7 @@ export function BlockReviewPanel({
               type="button"
               onClick={() => setFilter(f.value)}
               className={cn(
-                'rounded-[7px] px-2 py-[3px] text-[10.5px] font-medium transition-colors',
+                'rounded-ctl px-2 py-[3px] text-micro font-medium transition-colors',
                 filter === f.value
                   ? 'bg-foreground text-background'
                   : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -241,7 +241,7 @@ export function BlockReviewPanel({
       {/* 块列表 */}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {groups.length === 0 ? (
-          <div className="px-1 py-6 text-center text-[11px] text-muted-foreground">这个筛选下没有块</div>
+          <div className="px-1 py-6 text-center text-meta text-muted-foreground">这个筛选下没有块</div>
         ) : (
           <div className="flex flex-col gap-1.5">
             {groups.map((g) => (

@@ -41,16 +41,16 @@ export function CopilotWelcome() {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4 px-5 py-8 text-center">
       <div className="relative flex items-center justify-center">
-        <span className="copilot-orb relative flex h-11 w-11 items-center justify-center rounded-[14px]">
+        <span className="copilot-orb relative flex h-11 w-11 items-center justify-center rounded-panel">
           <Sparkles className="h-5 w-5 text-background" strokeWidth={2.2} />
         </span>
       </div>
       <div className="max-w-72">
-        <p className="text-[14.5px] font-semibold text-foreground">你好，我是{BOT_NAME}</p>
-        <p className="text-[11px] text-muted-foreground/80 mt-0.5">
+        <p className="text-lead font-semibold text-foreground">你好，我是{BOT_NAME}</p>
+        <p className="text-meta text-muted-foreground/80 mt-0.5">
           法穿 Bot · {unit ? `${unit}助理` : '跨项目助理'}
         </p>
-        <p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
+        <p className="mt-1.5 text-small leading-relaxed text-muted-foreground">
           {unit
             ? `${unit}的材料、期限、文书初稿归我；报价和对外发送不归我。文件也能直接拖进来。`
             : '案件、合同、期限、财务的材料与初稿归我；对外发送和报价不归我。文件也能直接拖进来。'}
@@ -61,15 +61,15 @@ export function CopilotWelcome() {
           <button
             key={s.label}
             type="button"
-            className="group flex items-center gap-2.5 rounded-[12px] border border-border bg-card px-3 py-2.5 text-left shadow-sm transition-all hover:-translate-y-px hover:border-foreground/25 hover:shadow-[0_6px_16px_-8px_rgba(24,24,27,0.2)]"
+            className="group flex items-center gap-2.5 rounded-panel border border-border bg-card px-3 py-2.5 text-left shadow-sm transition-all hover:-translate-y-px hover:border-foreground/25 hover:shadow-[0_6px_16px_-8px_rgba(24,24,27,0.2)]"
             onClick={() => void send(s.prompt)}
             aria-label={s.label}
             title={s.prompt}
           >
-            <span className="copilot-orb flex h-7 w-7 flex-none items-center justify-center rounded-[8px]">
+            <span className="copilot-orb flex h-7 w-7 flex-none items-center justify-center rounded-card">
               <s.icon className="h-3.5 w-3.5 text-background" strokeWidth={2.2} />
             </span>
-            <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">{s.label}</span>
+            <span className="min-w-0 flex-1 truncate text-small font-medium text-foreground">{s.label}</span>
           </button>
         ))}
       </div>

@@ -288,7 +288,7 @@ export function NewProjectDialog({
         <div className="flex flex-col gap-4 pt-1">
           {/* 项目名 + 两个导入入口（语义与旧版一致：合同文件 / OA 案号） */}
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="new-project-name" className="text-[12px] font-medium">
+            <label htmlFor="new-project-name" className="text-small font-medium">
               项目名称
             </label>
             <div className="flex items-start gap-1.5">
@@ -362,7 +362,7 @@ export function NewProjectDialog({
           />
 
           <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] font-[600] text-secondary-foreground">类型</span>
+            <span className="text-small font-[600] text-secondary-foreground">类型</span>
             <TypePicker
               value={activeCaseType}
               onChange={(next) => {
@@ -371,7 +371,7 @@ export function NewProjectDialog({
               }}
             />
             {!caseTypePicked && inferredCaseType != null && (
-              <span className="text-[10.5px] text-muted-foreground">按项目名认出来的，点一下就是手选</span>
+              <span className="text-micro text-muted-foreground">按项目名认出来的，点一下就是手选</span>
             )}
           </div>
 
@@ -386,8 +386,8 @@ export function NewProjectDialog({
           />
 
           {/* 建档失败（法人缺法代、信用代码撞号…）：就地说明，不把已经填好的表单关掉 */}
-          {partyApi.error && <p className="text-[11.5px] leading-[1.6] text-status-yellow">{partyApi.error}</p>}
-          {submitError && <p className="text-[11.5px] leading-[1.6] text-status-yellow">{submitError}</p>}
+          {partyApi.error && <p className="text-meta leading-[1.6] text-status-yellow">{partyApi.error}</p>}
+          {submitError && <p className="text-meta leading-[1.6] text-status-yellow">{submitError}</p>}
         </div>
 
         <DialogFooter>

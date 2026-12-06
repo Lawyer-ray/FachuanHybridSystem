@@ -76,7 +76,7 @@ function OfficePlaceholder({ mat }: { mat: BundleMat }) {
       </span>
       <div>
         <p className="text-sm font-medium">{mat.n}</p>
-        <p className="mt-1 max-w-[220px] text-[11px] leading-relaxed text-muted-foreground">
+        <p className="mt-1 max-w-[220px] text-meta leading-relaxed text-muted-foreground">
           Word / Excel 等格式当前按整份处理，暂不能逐页切分
         </p>
       </div>

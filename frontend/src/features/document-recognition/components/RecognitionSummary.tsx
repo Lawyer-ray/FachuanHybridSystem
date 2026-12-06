@@ -31,17 +31,17 @@ export function RecognitionSummary({ task, recognition, previewUrl }: Props) {
 
   return (
     <div className="dr-stagger flex animate-in fade-in slide-in-from-top-1 duration-300 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+      <div className="flex flex-wrap items-center gap-1.5 text-small">
         <span
           className={cn(
-            'rounded-[6px] border px-2 py-[3px] font-semibold',
+            'rounded-ctl border px-2 py-[3px] font-semibold',
             DOC_TYPE_STYLES[recognition.document_type ?? ''] ?? 'border-border bg-secondary',
           )}
         >
           {DOC_TYPE_LABELS[recognition.document_type ?? ''] ?? '文书'}
         </span>
         {recognition.case_number && (
-          <span className="rounded-[6px] bg-secondary/60 px-2 py-[3px] font-medium tabular-nums">
+          <span className="rounded-ctl bg-secondary/60 px-2 py-[3px] font-medium tabular-nums">
             {recognition.case_number}
           </span>
         )}
@@ -55,7 +55,7 @@ export function RecognitionSummary({ task, recognition, previewUrl }: Props) {
           {methodLabel ? ` · ${methodLabel}` : ''}
         </span>
         {recognition.degraded && (
-          <span className="inline-flex items-center gap-1 rounded-[6px] border border-status-yellow/50 bg-status-yellow-bg px-1.5 py-[2px] text-[10.5px] font-semibold text-status-yellow">
+          <span className="inline-flex items-center gap-1 rounded-ctl border border-status-yellow/50 bg-status-yellow-bg px-1.5 py-[2px] text-micro font-semibold text-status-yellow">
             <TriangleAlert className="h-3 w-3" />
             降级识别·建议核对
           </span>
@@ -65,7 +65,7 @@ export function RecognitionSummary({ task, recognition, previewUrl }: Props) {
             href={safeHttpUrl(fileUrl)}
             target="_blank"
             rel="noopener noreferrer"
-            className="ml-auto inline-flex items-center gap-1 rounded-[6px] border border-border px-2 py-[3px] text-[11px] text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground"
+            className="ml-auto inline-flex items-center gap-1 rounded-ctl border border-border px-2 py-[3px] text-meta text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground"
           >
             <ExternalLink className="h-3 w-3" />
             查看文书
@@ -74,7 +74,7 @@ export function RecognitionSummary({ task, recognition, previewUrl }: Props) {
       </div>
 
       {(contactsText || task.address) && (
-        <div className="flex animate-in fade-in slide-in-from-bottom-1 delay-150 duration-300 flex-col gap-1 rounded-[10px] border border-border bg-secondary/40 px-3 py-2 text-[12px]">
+        <div className="flex animate-in fade-in slide-in-from-bottom-1 delay-150 duration-300 flex-col gap-1 rounded-card border border-border bg-secondary/40 px-3 py-2 text-small">
           {contactsText && (
             <div className="flex items-center gap-1.5">
               <UserRound className="h-3.5 w-3.5 flex-none text-muted-foreground" />

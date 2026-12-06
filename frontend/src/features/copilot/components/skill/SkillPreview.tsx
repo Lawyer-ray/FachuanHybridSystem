@@ -10,8 +10,8 @@ export function SkillPreview({ preview }: { preview: string }) {
   if (!preview) return null
   return (
     <div className="mt-3">
-      <p className="mb-1 text-[11px] text-muted-foreground">AI 实际读到的内容</p>
-      <pre className="max-h-56 overflow-auto rounded-[8px] border border-border bg-secondary/40 p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-foreground">
+      <p className="mb-1 text-meta text-muted-foreground">AI 实际读到的内容</p>
+      <pre className="max-h-56 overflow-auto rounded-card border border-border bg-secondary/40 p-2.5 font-mono text-meta leading-relaxed break-all whitespace-pre-wrap text-foreground">
         {preview}
       </pre>
     </div>

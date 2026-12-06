@@ -119,7 +119,7 @@ export function NewPartyDialog({
 
         {/* 类型放最前：先决定「加的是什么人」，下面的字段随之变化 */}
         <div className="flex items-center gap-2">
-          <span className="flex-none text-[11.5px] text-muted-foreground">类型</span>
+          <span className="flex-none text-meta text-muted-foreground">类型</span>
           <div role="group" aria-label="当事人类型" className="flex overflow-hidden rounded-md border border-border-light">
             {TYPE_OPTIONS.map((o) => (
               <button
@@ -131,7 +131,7 @@ export function NewPartyDialog({
                   setTypeTouched(true)
                 }}
                 className={
-                  'h-7 px-2.5 text-[12px] transition-colors ' +
+                  'h-7 px-2.5 text-small transition-colors ' +
                   (clientType === o.value
                     ? 'bg-secondary font-[600] text-foreground'
                     : 'text-muted-foreground hover:bg-secondary/60')
@@ -145,7 +145,7 @@ export function NewPartyDialog({
 
         {/* 委托相关身份：同一批当事人里要分得出谁委托、谁受益、谁是对手方 */}
         <div className="flex items-center gap-2">
-          <span className="flex-none text-[11.5px] text-muted-foreground">身份</span>
+          <span className="flex-none text-meta text-muted-foreground">身份</span>
           <div role="group" aria-label="当事人身份" className="flex overflow-hidden rounded-md border border-border-light">
             {PARTY_ROLE_OPTIONS.map((o) => (
               <button
@@ -154,7 +154,7 @@ export function NewPartyDialog({
                 aria-pressed={role === o.value}
                 onClick={() => setRole(o.value)}
                 className={
-                  'h-7 px-2.5 text-[12px] transition-colors ' +
+                  'h-7 px-2.5 text-small transition-colors ' +
                   (role === o.value
                     ? 'bg-secondary font-[600] text-foreground'
                     : 'text-muted-foreground hover:bg-secondary/60')
@@ -175,35 +175,35 @@ export function NewPartyDialog({
 
         <div className="grid grid-cols-2 gap-3">
           <label className="col-span-2 flex flex-col gap-1">
-            <span className="text-[11.5px] text-secondary-foreground">名称</span>
+            <span className="text-meta text-secondary-foreground">名称</span>
             <Input
               aria-label="当事人名称"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={isNatural ? '姓名' : '营业执照上的全称'}
-              className="h-8 text-[13px]"
+              className="h-8 text-body"
             />
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11.5px] text-secondary-foreground">{isNatural ? '身份证号' : '统一社会信用代码'}</span>
+            <span className="text-meta text-secondary-foreground">{isNatural ? '身份证号' : '统一社会信用代码'}</span>
             <Input
               aria-label={isNatural ? '身份证号' : '统一社会信用代码'}
               value={idNumber}
               onChange={(e) => setIdNumber(e.target.value)}
               placeholder="可留空"
-              className="h-8 text-[13px]"
+              className="h-8 text-body"
             />
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11.5px] text-secondary-foreground">联系电话</span>
+            <span className="text-meta text-secondary-foreground">联系电话</span>
             <Input
               aria-label="联系电话"
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               placeholder="可留空"
-              className="h-8 text-[13px]"
+              className="h-8 text-body"
             />
           </label>
 
@@ -211,7 +211,7 @@ export function NewPartyDialog({
           {!isNatural && (
             <>
               <label className="flex flex-col gap-1">
-                <span className="text-[11.5px] text-secondary-foreground">
+                <span className="text-meta text-secondary-foreground">
                   {isLegal ? '法定代表人（必填）' : '负责人（可留空）'}
                 </span>
                 <Input
@@ -219,30 +219,30 @@ export function NewPartyDialog({
                   value={legalRep}
                   onChange={(e) => setLegalRep(e.target.value)}
                   placeholder={isLegal ? '法人建档必填' : '可留空'}
-                  className="h-8 text-[13px]"
+                  className="h-8 text-body"
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-[11.5px] text-secondary-foreground">法定代表人身份证号</span>
+                <span className="text-meta text-secondary-foreground">法定代表人身份证号</span>
                 <Input
                   aria-label="法定代表人身份证号"
                   value={legalRepId}
                   onChange={(e) => setLegalRepId(e.target.value)}
                   placeholder="可留空"
-                  className="h-8 text-[13px]"
+                  className="h-8 text-body"
                 />
               </label>
             </>
           )}
 
           <label className={isNatural ? 'flex flex-col gap-1' : 'col-span-2 flex flex-col gap-1'}>
-            <span className="text-[11.5px] text-secondary-foreground">{isNatural ? '住址' : '地址'}</span>
+            <span className="text-meta text-secondary-foreground">{isNatural ? '住址' : '地址'}</span>
             <Input
               aria-label={isNatural ? '住址' : '地址'}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               placeholder="可留空"
-              className="h-8 text-[13px]"
+              className="h-8 text-body"
             />
           </label>
         </div>

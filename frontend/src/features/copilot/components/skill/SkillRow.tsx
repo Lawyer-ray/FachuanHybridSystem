@@ -25,7 +25,7 @@ import { skillCoverageNotes, skillStatusBadge } from './skill-status'
 
 /** 行内图标按钮：默认低对比、hover 才提亮；禁用（请求在途）时压暗 */
 const ROW_ACTION_CLASS =
-  'flex h-6 w-6 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
+  'flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
 
 /** 开关本体（启用态用前景色 70% 的灰，不引入语义色） */
 const SWITCH_CLASS = 'relative h-[18px] w-8 flex-none rounded-full transition-colors disabled:opacity-50'
@@ -95,10 +95,10 @@ export function SkillRow({
   // 个人条目用 `can_promote`（`can_submit` 对 scope=lawyer 恒 false），共享条目用 `can_submit`
   const promotable = skill.can_promote === true || skill.can_submit
   return (
-    <div className="flex items-start gap-2.5 rounded-[9px] border border-border bg-card px-2.5 py-2">
+    <div className="flex items-start gap-2.5 rounded-card border border-border bg-card px-2.5 py-2">
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="truncate text-[12.5px] font-medium text-foreground">{skill.title}</span>
+          <span className="truncate text-small font-medium text-foreground">{skill.title}</span>
           <StatusBadge tone={badge.tone} size="xs" title={badge.hint}>
             {badge.label}
           </StatusBadge>
@@ -111,11 +111,11 @@ export function SkillRow({
               当前生效
             </StatusBadge>
           ) : null}
-          <code className="truncate font-mono text-[10.5px] text-muted-foreground/80">{skill.name}</code>
+          <code className="truncate font-mono text-micro text-muted-foreground/80">{skill.name}</code>
         </div>
-        <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground">{skill.description}</p>
+        <p className="mt-0.5 line-clamp-2 text-meta leading-relaxed text-muted-foreground">{skill.description}</p>
         {notes.map((note) => (
-          <p key={note.kind} className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground/80">
+          <p key={note.kind} className="mt-0.5 text-micro leading-relaxed text-muted-foreground/80">
             {note.text}
           </p>
         ))}

@@ -83,7 +83,7 @@ export function ProjectMemoryDrawer({
             <Sparkles className="h-4 w-4 opacity-70" />
             AI 上下文
           </SheetTitle>
-          <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 text-small leading-relaxed text-muted-foreground">
             这个项目上所有律师存的 AI 笔记，同团队可见。写入在 Bot 回答下方的书签。
           </p>
         </SheetHeader>
@@ -165,7 +165,7 @@ function ProjectNotesPager({
 }) {
   if (error) {
     return (
-      <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-[8px] bg-secondary px-2.5 py-2 text-[12px] text-destructive">
+      <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-card bg-secondary px-2.5 py-2 text-small text-destructive">
         <span>加载更多失败：{errMessage(error, '请稍后重试')}</span>
         <button type="button" className="flex-none underline underline-offset-2" onClick={onLoadMore}>
           重试
@@ -179,13 +179,13 @@ function ProjectNotesPager({
         type="button"
         disabled={fetching}
         onClick={onLoadMore}
-        className="mb-4 w-full rounded-[8px] border border-border px-2.5 py-2 text-[12px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+        className="mb-4 w-full rounded-card border border-border px-2.5 py-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
       >
         {fetching ? '加载中…' : '加载更多'}
       </button>
     )
   }
-  return <p className="mb-4 py-1 text-center text-[11px] text-muted-foreground">已全部加载 {loaded} 条</p>
+  return <p className="mb-4 py-1 text-center text-meta text-muted-foreground">已全部加载 {loaded} 条</p>
 }
 
 function NoteGroup({
@@ -207,11 +207,11 @@ function NoteGroup({
   if (notes.length === 0 && tone === 'muted') return null
   return (
     <section className="mb-5" aria-label={title}>
-      <h3 className={'text-[12px] font-[650] ' + (tone === 'muted' ? 'text-muted-foreground' : 'text-foreground')}>
+      <h3 className={'text-small font-[650] ' + (tone === 'muted' ? 'text-muted-foreground' : 'text-foreground')}>
         {title}
         <span className="ml-1.5 font-normal text-muted-foreground">{notes.length}</span>
       </h3>
-      <p className="mt-0.5 mb-1.5 text-[11px] text-muted-foreground/80">{hint}</p>
+      <p className="mt-0.5 mb-1.5 text-meta text-muted-foreground/80">{hint}</p>
       {notes.length > 0 && (
         <ul className="space-y-1">
           {notes.map((note) => (
@@ -240,15 +240,15 @@ function NoteRow({
 }) {
   const confirmed = note.confirmed_at !== ''
   return (
-    <li className="flex items-start gap-2 rounded-[8px] px-2 py-1.5">
-      <span className="mt-0.5 flex-none rounded-[5px] bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+    <li className="flex items-start gap-2 rounded-card px-2 py-1.5">
+      <span className="mt-0.5 flex-none rounded-tag bg-secondary px-1.5 py-0.5 text-micro text-muted-foreground">
         {note.case_id != null ? '本案' : '项目'}
       </span>
       <div className="min-w-0 flex-1">
-        <p className={'text-[13px] leading-relaxed break-words ' + (muted ? 'text-muted-foreground line-through decoration-border' : 'text-foreground')}>
+        <p className={'text-body leading-relaxed break-words ' + (muted ? 'text-muted-foreground line-through decoration-border' : 'text-foreground')}>
           {note.content}
         </p>
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-meta text-muted-foreground">
           {/* 确认人名字可能是空串（历史数据 / 确认人已不在职）：退回「已确认」，别渲染出半个「 确认」 */}
           {confirmed ? (note.confirmed_by ? `${note.confirmed_by} 确认` : '已确认') : fmtCNDate(note.created_at)}
         </p>
@@ -259,7 +259,7 @@ function NoteRow({
           onClick={onConfirm}
           aria-label="确认这条判断为项目事实"
           title="确认后本项目的所有律师都会把它当已确认的事实使用"
-          className="mt-0.5 flex-none rounded-[6px] border border-border px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="mt-0.5 flex-none rounded-ctl border border-border px-2 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           确认
         </button>

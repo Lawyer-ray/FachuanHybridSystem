@@ -71,7 +71,7 @@ export function SegmentMarkdownView({
           }}
           spellCheck={false}
           aria-label="整段 Markdown 正文"
-          className="max-h-[46vh] min-h-[160px] w-full resize-y overflow-auto rounded-lg border border-sky-300 bg-white p-2 font-mono text-[11px] leading-[1.7] outline-none focus:ring-1 focus:ring-sky-400"
+          className="max-h-[46vh] min-h-[160px] w-full resize-y overflow-auto rounded-lg border border-sky-300 bg-white p-2 font-mono text-meta leading-[1.7] outline-none focus:ring-1 focus:ring-sky-400"
         />
         <div className="flex items-center gap-1.5">
           {/* 显式保存而不是失焦即存：法律正文改错了下游 AI 会拿错文本跑（与逐块编辑同口径） */}
@@ -81,7 +81,7 @@ export function SegmentMarkdownView({
               onCommit?.(draft)
               onModeChange('render')
             }}
-            className="flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[11px] font-medium text-white hover:bg-zinc-800"
+            className="flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-meta font-medium text-white hover:bg-zinc-800"
           >
             <Check className="h-3 w-3" aria-hidden />
             保存整段
@@ -89,11 +89,11 @@ export function SegmentMarkdownView({
           <button
             type="button"
             onClick={() => onModeChange('render')}
-            className="rounded-md border border-border px-2 py-1 text-[11px] hover:bg-secondary"
+            className="rounded-md border border-border px-2 py-1 text-meta hover:bg-secondary"
           >
             取消
           </button>
-          <span className="ml-auto text-[10px] text-muted-foreground">Esc 取消 · 保存后以整段正文为准</span>
+          <span className="ml-auto text-micro text-muted-foreground">Esc 取消 · 保存后以整段正文为准</span>
         </div>
       </div>
     )
@@ -101,7 +101,7 @@ export function SegmentMarkdownView({
 
   if (mode === 'source') {
     return (
-      <pre className="max-h-[46vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-secondary/40 p-2 font-mono text-[11px] leading-[1.7] text-foreground">
+      <pre className="max-h-[46vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-zinc-200 bg-secondary/40 p-2 font-mono text-meta leading-[1.7] text-foreground">
         {md}
       </pre>
     )
@@ -110,7 +110,7 @@ export function SegmentMarkdownView({
   return (
     <div className="max-h-[46vh] overflow-auto rounded-lg border border-zinc-200 bg-secondary/40 p-2">
       {hasRawHtml(md) && (
-        <p className="mb-1 text-[10.5px] leading-4 text-amber-700">
+        <p className="mb-1 text-micro leading-4 text-amber-700">
           正文里有 HTML 标签（识别产物泄漏），渲染视图不执行它们——切到「源码」看原文。
         </p>
       )}
@@ -122,19 +122,19 @@ export function SegmentMarkdownView({
 /** 渲染视图：标题/段落/表格按文档的样子排。表格可能极宽（实测 744 列），必须能横向滚 */
 function RenderedMarkdown({ md }: { md: string }) {
   return (
-    <div className="flex flex-col gap-1.5 text-[11.5px] leading-[1.7] text-foreground">
+    <div className="flex flex-col gap-1.5 text-meta leading-[1.7] text-foreground">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
           // node 由 react-markdown 单独传，不能随 props 展开到 DOM 上
-          h1: ({ node: _n, ...p }) => <h1 className={cn('text-[13.5px] font-[650]', p.className)} {...p} />,
-          h2: ({ node: _n, ...p }) => <h2 className={cn('mt-1 text-[12.5px] font-[650]', p.className)} {...p} />,
-          h3: ({ node: _n, ...p }) => <h3 className={cn('mt-1 text-[12px] font-[620]', p.className)} {...p} />,
+          h1: ({ node: _n, ...p }) => <h1 className={cn('text-body font-[650]', p.className)} {...p} />,
+          h2: ({ node: _n, ...p }) => <h2 className={cn('mt-1 text-small font-[650]', p.className)} {...p} />,
+          h3: ({ node: _n, ...p }) => <h3 className={cn('mt-1 text-small font-[620]', p.className)} {...p} />,
           p: ({ node: _n, ...p }) => <p className={cn('text-secondary-foreground', p.className)} {...p} />,
           strong: ({ node: _n, ...p }) => <strong className={cn('font-[650] text-foreground', p.className)} {...p} />,
           table: ({ node: _n, ...p }) => (
             <div className="max-w-full overflow-x-auto">
-              <table className={cn('my-1 w-full border-collapse text-[10.5px] tabular-nums', p.className)} {...p} />
+              <table className={cn('my-1 w-full border-collapse text-micro tabular-nums', p.className)} {...p} />
             </div>
           ),
           th: ({ node: _n, ...p }) => (
@@ -144,11 +144,11 @@ function RenderedMarkdown({ md }: { md: string }) {
           ul: ({ node: _n, ...p }) => <ul className={cn('list-disc pl-4', p.className)} {...p} />,
           ol: ({ node: _n, ...p }) => <ol className={cn('list-decimal pl-4', p.className)} {...p} />,
           code: ({ node: _n, ...p }) => (
-            <code className={cn('rounded-[3px] bg-secondary px-1 font-mono text-[10.5px]', p.className)} {...p} />
+            <code className={cn('rounded-tag bg-secondary px-1 font-mono text-micro', p.className)} {...p} />
           ),
           // 不发请求：相对路径解析不到，外部地址则会把律师的访问暴露给未知服务
           img: ({ node: _n, src, alt }) => (
-            <span className="text-[10.5px] text-muted-foreground">
+            <span className="text-micro text-muted-foreground">
               [图片{alt ? `：${alt}` : ''}未随正文提供{typeof src === 'string' && src ? `（${src}）` : ''}]
             </span>
           ),

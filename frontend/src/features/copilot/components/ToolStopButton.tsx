@@ -82,7 +82,7 @@ export const ToolStopButton = memo(function ToolStopButton({
         title="停止这个工具（只停这一个，本轮其它工具与正文照常继续）"
         disabled={busy}
         onClick={(event) => void stop(event)}
-        className="flex-none rounded-[4px] p-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive disabled:cursor-progress"
+        className="flex-none rounded-tag p-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive disabled:cursor-progress"
       >
         {busy ? (
           // 转圈在「减弱动态效果」下不转（与 Skeleton 同一写法）
@@ -92,7 +92,7 @@ export const ToolStopButton = memo(function ToolStopButton({
         )}
       </button>
       {reason && (
-        <span className="min-w-0 truncate text-[10.5px] text-destructive/90" title={reason}>
+        <span className="min-w-0 truncate text-micro text-destructive/90" title={reason}>
           {reason}
         </span>
       )}

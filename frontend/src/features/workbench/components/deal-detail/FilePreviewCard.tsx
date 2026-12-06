@@ -168,20 +168,20 @@ export function FilePreviewCard({
   })
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-border bg-card">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-card border border-border bg-card">
       {/* 头部：类型 + 文件名 + 操作 + 关闭 */}
       {/* flex-wrap：面板最窄可拖到 320px，纯 flex 会让末尾的「沉浸/关闭」被
           overflow-hidden 裁掉（点不到也看不见）。换行至少还都在 */}
       <div className="flex flex-wrap items-center gap-2 border-b border-border-light px-3 py-2">
         <FileKindChip name={file.name} />
-        <span className="min-w-0 flex-1 truncate text-[12.5px] font-[620]" title={file.name}>
+        <span className="min-w-0 flex-1 truncate text-small font-[620]" title={file.name}>
           {file.name}
         </span>
         {isDocx && collabMembers.length > 0 && <CollabPresence members={collabMembers} className="hidden sm:flex" />}
         {/* 未保存标记：没有它就只能靠「刚才好像改过」的记忆 */}
         {dirty && (
           <span
-            className="flex-none rounded-[5px] border border-status-yellow/40 bg-status-yellow/10 px-1.5 text-[10.5px] font-[620] text-status-yellow"
+            className="flex-none rounded-tag border border-status-yellow/40 bg-status-yellow/10 px-1.5 text-micro font-[620] text-status-yellow"
             title="画布里有未保存的修改（⌘S 或「保存」写回原文件）"
           >
             未保存
@@ -194,7 +194,7 @@ export function FilePreviewCard({
               type="button"
               onClick={save}
               disabled={!ready || busy !== null}
-              className="inline-flex h-[26px] flex-none items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
+              className="inline-flex h-[26px] flex-none items-center gap-1 rounded-ctl bg-foreground px-2.5 text-meta font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-50"
               title="保存到原文件（⌘S）"
             >
               {busy === 'save' ? <Loader2 className="size-3 animate-spin" /> : <Save className="size-3" />}
@@ -206,7 +206,7 @@ export function FilePreviewCard({
                 type="button"
                 onClick={saveAs}
                 disabled={!ready || busy !== null}
-                className="inline-flex h-[26px] flex-none items-center gap-1 rounded-[6px] border border-border bg-card px-2 text-[11.5px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+                className="inline-flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-meta font-[550] text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
                 title="另存为新文件（原名[修订版]V1_今天.docx），原文件不动"
               >
                 {busy === 'saveAs' ? <Loader2 className="size-3 animate-spin" /> : <CopyPlus className="size-3" />}
@@ -220,7 +220,7 @@ export function FilePreviewCard({
           <button
             type="button"
             onClick={() => onReview({ subpath: file.subpath, name: file.name })}
-            className="inline-flex h-[26px] flex-none items-center gap-1 rounded-[6px] border border-border bg-card px-2 text-[11.5px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
+            className="inline-flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-meta font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
           >
             <FileSearch className="size-3" />
             AI 审查
@@ -239,7 +239,7 @@ export function FilePreviewCard({
             type="button"
             disabled={!ready}
             onClick={() => void rewriteSelection()}
-            className="inline-flex h-[26px] flex-none items-center gap-1 rounded-[6px] border border-border bg-card px-2 text-[11.5px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+            className="inline-flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-meta font-[550] text-secondary-foreground transition-colors hover:bg-secondary disabled:opacity-50"
             title="框选条款后点这里，或在文档里框选后右键「✦ AI 改写」"
           >
             <Sparkles className="size-3" />
@@ -253,7 +253,7 @@ export function FilePreviewCard({
           disabled={downloading}
           aria-label="下载"
           title="下载到本地"
-          className="grid size-6 flex-none place-items-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+          className="grid size-6 flex-none place-items-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
         >
           {downloading ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3.5" />}
         </button>
@@ -265,7 +265,7 @@ export function FilePreviewCard({
             onClick={onToggleImmersive}
             title={immersive ? '退出沉浸，回到对照视图' : '沉浸编辑：文档占满整宽与一屏高'}
             aria-pressed={immersive}
-            className="grid size-6 flex-none place-items-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="grid size-6 flex-none place-items-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {immersive ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
           </button>
@@ -275,7 +275,7 @@ export function FilePreviewCard({
           type="button"
           aria-label="收起"
           onClick={onClose}
-          className="grid size-6 flex-none place-items-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="grid size-6 flex-none place-items-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           <X className="size-3.5" />
         </button>
@@ -333,7 +333,7 @@ export function FilePreviewCard({
       </div>
 
       {/* 底部：元信息 + 可编辑提示 */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border-light px-3 py-1.5 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border-light px-3 py-1.5 text-meta text-muted-foreground">
         {file.modified_at && <span className="tabular-nums">{file.modified_at.slice(0, 10)}</span>}
         {file.size ? <span>· {formatBytes(file.size)}</span> : null}
         {isDocx && (

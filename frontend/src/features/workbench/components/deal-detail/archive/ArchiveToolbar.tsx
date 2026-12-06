@@ -112,13 +112,13 @@ export function ArchiveToolbar({
           <button
             type="button"
             aria-label="更多归档动作"
-            className="grid size-[26px] place-items-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
+            className="grid size-[26px] place-items-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
           >
             <MoreHorizontal className="size-4" aria-hidden />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-[196px]">
-          <DropdownMenuLabel className="text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/80">
+          <DropdownMenuLabel className="text-micro font-[650] tracking-[0.05em] text-muted-foreground/80">
             材料
           </DropdownMenuLabel>
           <MenuItem running={busy === 'sync'} onClick={onOpenMatchMap}>
@@ -134,7 +134,7 @@ export function ArchiveToolbar({
             A4 缩放
           </MenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuLabel className="text-[10.5px] font-[650] tracking-[0.05em] text-muted-foreground/80">
+          <DropdownMenuLabel className="text-micro font-[650] tracking-[0.05em] text-muted-foreground/80">
             其他
           </DropdownMenuLabel>
           <MenuItem running={busy === 'learn-rules'} onClick={onLearnRules} icon={<Sparkles className="size-3" />}>
@@ -149,7 +149,7 @@ export function ArchiveToolbar({
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onSelect={onRequestClearAll}
-            className="gap-1.5 text-[12px] text-status-red focus:bg-status-red-bg focus:text-status-red"
+            className="gap-1.5 text-small text-status-red focus:bg-status-red-bg focus:text-status-red"
           >
             <Trash2 className="size-3" aria-hidden />
             清空全部材料…
@@ -177,7 +177,7 @@ function PrimaryButton({
       type="button"
       disabled={running || disabled}
       onClick={onClick}
-      className="inline-flex h-[26px] items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11.5px] font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
+      className="inline-flex h-[26px] items-center gap-1 rounded-ctl bg-foreground px-2.5 text-meta font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
     >
       {running && <Loader2 className="size-[11px] animate-spin" aria-hidden />}
       {children}
@@ -208,7 +208,7 @@ function SecondaryButton({
       title={title}
       onClick={onClick}
       className={cn(
-        'inline-flex h-[26px] items-center gap-1 rounded-[6px] border border-border bg-card px-2.5 text-[11.5px] font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-55',
+        'inline-flex h-[26px] items-center gap-1 rounded-ctl border border-border bg-card px-2.5 text-meta font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:border-input hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-55',
       )}
     >
       {running ? <Loader2 className="size-[11px] animate-spin" aria-hidden /> : icon}
@@ -229,7 +229,7 @@ function MenuItem({
   children: React.ReactNode
 }) {
   return (
-    <DropdownMenuItem onSelect={onClick} disabled={running} className="gap-1.5 text-[12px]">
+    <DropdownMenuItem onSelect={onClick} disabled={running} className="gap-1.5 text-small">
       {running ? <Loader2 className="size-3 animate-spin" aria-hidden /> : icon}
       {children}
     </DropdownMenuItem>

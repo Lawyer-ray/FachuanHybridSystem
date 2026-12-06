@@ -117,7 +117,7 @@ export function PartyPreviewSheet({ partyId, open, onOpenChange, onOpenDetail }:
             <SheetTitle>{party?.name ?? '当事人'}</SheetTitle>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-muted-foreground">
+          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-muted-foreground">
             {party ? (
               <>
                 <StatusBadge tone="neutral">
@@ -136,7 +136,7 @@ export function PartyPreviewSheet({ partyId, open, onOpenChange, onOpenDetail }:
               <button
                 type="button"
                 // 边框/圆角/配色沿用 360 页那套小描边按钮，只把高度收进 11.5px 的 meta 行
-                className={cn(SMALL_OUTLINE_BTN, 'ml-auto h-[23px] px-2 text-[11.5px] disabled:opacity-50')}
+                className={cn(SMALL_OUTLINE_BTN, 'ml-auto h-[23px] px-2 text-meta disabled:opacity-50')}
                 disabled={update.isPending}
                 onClick={() => setEditing((v) => !v)}
               >
@@ -174,7 +174,7 @@ export function PartyPreviewSheet({ partyId, open, onOpenChange, onOpenDetail }:
                 identityDocs={party.identity_docs}
                 onRefresh={() => void refetch()}
               />
-              <p className="pb-2 text-[11px] leading-[1.6] text-muted-foreground">
+              <p className="pb-2 text-meta leading-[1.6] text-muted-foreground">
                 利冲检查与删除是决定性动作（删除还受 5 类关联守卫约束），请在上面的「打开 360 →」里做。
               </p>
             </div>

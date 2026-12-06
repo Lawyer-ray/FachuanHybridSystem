@@ -57,15 +57,15 @@ export function ArchiveFolderSyncDialog({
     <div className={inline ? 'flex h-full min-h-0 flex-col' : 'flex max-h-[86vh] flex-col'}>
         <div className="flex flex-none items-start gap-2 border-b border-border-light px-4 py-3">
           <div className="min-w-0 flex-1">
-            <p className="text-[13.5px] leading-[1.5] font-[660]">从合同文件夹同步</p>
-            <p className="mt-1 text-[11px] leading-[1.6] text-muted-foreground">
+            <p className="text-body leading-[1.5] font-[660]">从合同文件夹同步</p>
+            <p className="mt-1 text-meta leading-[1.6] text-muted-foreground">
               扫合同绑定的那个文件夹，按归档清单项分类；只导入勾选的，已有材料不受影响。
             </p>
           </div>
           <button
             type="button"
             onClick={() => onOpenChange(false)}
-            className="flex-none rounded-[6px] px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="flex-none rounded-ctl px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             {inline ? '返回' : '关闭'}
           </button>
@@ -74,14 +74,14 @@ export function ArchiveFolderSyncDialog({
         {/* ── 扫描范围 + 动作 ── */}
         <div className="border-b border-border-light px-5 py-3">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-[650] tracking-[0.04em] text-muted-foreground">扫描范围</span>
-            <code className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground/80" title={scan.subfolders.data?.root_path}>
+            <span className="text-meta font-[650] tracking-[0.04em] text-muted-foreground">扫描范围</span>
+            <code className="min-w-0 flex-1 truncate text-meta text-muted-foreground/80" title={scan.subfolders.data?.root_path}>
               {scan.subfolders.data?.root_path ?? (scan.subfolders.isError ? '未绑定项目文件夹' : '')}
             </code>
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <select
-              className="h-[26px] max-w-[280px] flex-1 rounded-[6px] border border-border bg-card px-2 text-[11.5px]"
+              className="h-[26px] max-w-[280px] flex-1 rounded-ctl border border-border bg-card px-2 text-meta"
               value={subfolder}
               disabled={running}
               onChange={(e) => setSubfolder(e.target.value)}
@@ -118,7 +118,7 @@ export function ArchiveFolderSyncDialog({
         {/* ── 进度 / 错误 ── */}
         {running && data && (
           <div className="border-b border-border-light px-5 py-2.5">
-            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-2 text-meta text-muted-foreground">
               <Loader2 className="size-3 animate-spin" aria-hidden />
               <span className="flex-none">{data.status === 'classifying' ? 'AI 归类中' : '扫描中'} {data.progress}%</span>
               <span className="min-w-0 flex-1 truncate">{data.current_file}</span>
@@ -129,14 +129,14 @@ export function ArchiveFolderSyncDialog({
           </div>
         )}
         {data?.status === 'failed' && data.error_message && (
-          <p className="border-b border-border-light px-5 py-2 text-[11.5px] text-status-yellow">扫描失败：{data.error_message}</p>
+          <p className="border-b border-border-light px-5 py-2 text-meta text-status-yellow">扫描失败：{data.error_message}</p>
         )}
 
         {/* ── 候选列表 ── */}
         <div className="min-h-[120px] flex-1 overflow-y-auto px-2 py-1">
-          {scan.latest.isPending && <p className="px-3 py-6 text-center text-[11.5px] text-muted-foreground">读取中…</p>}
+          {scan.latest.isPending && <p className="px-3 py-6 text-center text-meta text-muted-foreground">读取中…</p>}
           {!scan.latest.isPending && candidates.length === 0 && (
-            <p className="px-3 py-6 text-center text-[11.5px] text-muted-foreground">
+            <p className="px-3 py-6 text-center text-meta text-muted-foreground">
               {running ? '还没扫到文件' : '没有扫描结果：先点「开始扫描」'}
             </p>
           )}
@@ -147,7 +147,7 @@ export function ArchiveFolderSyncDialog({
               <div
                 key={c.source_path}
                 className={cn(
-                  'flex items-start gap-2 rounded-[8px] px-3 py-1.5 hover:bg-secondary/50',
+                  'flex items-start gap-2 rounded-card px-3 py-1.5 hover:bg-secondary/50',
                   disabled && 'opacity-55',
                 )}
               >
@@ -160,21 +160,21 @@ export function ArchiveFolderSyncDialog({
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-baseline gap-x-1.5">
-                    <span className="text-[12px] leading-[1.5] font-[560] break-all">{c.filename}</span>
-                    <span className="text-[10.5px] text-muted-foreground tabular-nums">{fmtSize(c.file_size)}</span>
-                    {disabled && <span className="text-[10px] text-status-green">已导入</span>}
+                    <span className="text-small leading-[1.5] font-[560] break-all">{c.filename}</span>
+                    <span className="text-micro text-muted-foreground tabular-nums">{fmtSize(c.file_size)}</span>
+                    {disabled && <span className="text-micro text-status-green">已导入</span>}
                     {c.classified_by && (
-                      <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] text-muted-foreground">
+                      <span className="rounded-tag border border-border-light bg-secondary px-1 text-micro text-muted-foreground">
                         {c.classified_by === 'ai' ? 'AI 归类' : c.classified_by}
                       </span>
                     )}
                   </div>
                   {(c.reason || c.skip_reason) && (
-                    <p className="mt-[1px] text-[10.5px] leading-[1.5] text-muted-foreground/85">{c.skip_reason || c.reason}</p>
+                    <p className="mt-[1px] text-micro leading-[1.5] text-muted-foreground/85">{c.skip_reason || c.reason}</p>
                   )}
                 </div>
                 <select
-                  className="mt-[1px] h-[24px] max-w-[190px] flex-none rounded-[6px] border border-border bg-card px-1.5 text-[11px]"
+                  className="mt-[1px] h-[24px] max-w-[190px] flex-none rounded-ctl border border-border bg-card px-1.5 text-meta"
                   value={v.code}
                   disabled={disabled || !v.selected}
                   onChange={(e) => patch(c, { code: e.target.value })}
@@ -192,7 +192,7 @@ export function ArchiveFolderSyncDialog({
         </div>
 
         <div className="flex flex-none items-center gap-2 border-t border-border-light px-4 py-2.5">
-          <div className="mr-auto flex items-center gap-2 text-[11px] text-muted-foreground">
+          <div className="mr-auto flex items-center gap-2 text-meta text-muted-foreground">
             <FolderOpen className="size-3" aria-hidden />
             {data?.summary
               ? `共 ${data.summary.total_files} 个文件 · 去重后 ${data.summary.deduped_files} · 已分类 ${data.summary.classified_files}`

@@ -63,7 +63,7 @@ function IdleHint() {
   if (hint === null) return null
   return (
     <span
-      className="ml-1 flex-none text-[11px] whitespace-nowrap opacity-70"
+      className="ml-1 flex-none text-meta whitespace-nowrap opacity-70"
       data-testid="stream-idle-hint"
     >
       {hint}
@@ -80,7 +80,7 @@ export const StreamActivity = memo(function StreamActivity({ message }: { messag
   const activitySignature = `${tool?.id ?? ''}:${tool?.content ? '1' : '0'}:${text}`
   return (
     <div
-      className="flex items-center gap-1.5 py-0.5 text-[12px] leading-relaxed text-muted-foreground"
+      className="flex items-center gap-1.5 py-0.5 text-small leading-relaxed text-muted-foreground"
       data-testid="stream-activity"
       // 工具名原样挂在 title 上：律师要核对「到底查的是哪个接口」时能看全名
       title={tool?.toolName}

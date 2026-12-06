@@ -40,7 +40,7 @@ export function RecognizeFooter({
 }: Props) {
   return (
     <DialogFooter className="mt-3 shrink-0 gap-2 border-t border-border pt-3">
-      <span className="mr-auto text-[11px] text-muted-foreground">
+      <span className="mr-auto text-meta text-muted-foreground">
         {isFileMode && task && !task.binding?.success ? '未关联案件，将创建独立提醒' : ''}
       </span>
       {!hasPreview && previewUrl && (
@@ -48,7 +48,7 @@ export function RecognizeFooter({
           href={safeHttpUrl(previewUrl)}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground"
+          className="inline-flex items-center gap-1 text-meta text-muted-foreground transition-colors hover:text-foreground"
         >
           <ExternalLink className="h-3 w-3" />
           查看文书

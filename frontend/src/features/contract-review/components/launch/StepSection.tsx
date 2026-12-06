@@ -18,7 +18,7 @@ export function StepSection({
           <label
             key={s.key}
             className={cn(
-              'flex cursor-pointer items-start gap-2.5 rounded-[8px] border px-2.5 py-2 transition-colors',
+              'flex cursor-pointer items-start gap-2.5 rounded-card border px-2.5 py-2 transition-colors',
               steps[s.key] ? 'border-input bg-secondary/60' : 'border-border bg-card hover:border-input',
             )}
           >
@@ -29,8 +29,8 @@ export function StepSection({
               onChange={() => onToggle(s.key)}
             />
             <span className="min-w-0 flex-1">
-              <b className="block text-[12.5px] font-[600]">{s.label}</b>
-              <em className="mt-0.5 block text-[11px] not-italic text-muted-foreground">{s.desc}</em>
+              <b className="block text-small font-[600]">{s.label}</b>
+              <em className="mt-0.5 block text-meta not-italic text-muted-foreground">{s.desc}</em>
             </span>
           </label>
         ))}

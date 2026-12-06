@@ -177,11 +177,11 @@ export function ReviewAssistant({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* ── 标题 ── */}
       <div className="flex flex-none items-center justify-between border-b border-border-light px-3.5 py-2.5">
-        <span className="flex items-center gap-1.5 text-[12px] font-semibold">
+        <span className="flex items-center gap-1.5 text-small font-semibold">
           <Sparkles className="size-3.5 text-muted-foreground" />
           法穿 Bot
         </span>
-        <span className="rounded-[4px] bg-secondary px-1.5 py-[1px] text-[10px] text-muted-foreground">
+        <span className="rounded-tag bg-secondary px-1.5 py-[1px] text-micro text-muted-foreground">
           对话 · 常驻
         </span>
       </div>
@@ -189,20 +189,20 @@ export function ReviewAssistant({
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3.5 py-3">
         {/* ── 选区状态：这一块决定了律师知不知道自己能改哪 ── */}
         {effectiveSelection ? (
-          <div className="rounded-[8px] border border-status-green/40 bg-status-green-bg/50 px-2.5 py-2">
-            <div className="flex items-center gap-1.5 text-[10.5px] font-medium text-status-green">
+          <div className="rounded-card border border-status-green/40 bg-status-green-bg/50 px-2.5 py-2">
+            <div className="flex items-center gap-1.5 text-micro font-medium text-status-green">
               <span className="size-1.5 rounded-full bg-status-green" />
               已选中原文 · {effectiveSelection.length} 字
-              {autoPrompt ? <span className="ml-1 text-[9.5px] opacity-70">（来自建议卡）</span> : null}
+              {autoPrompt ? <span className="ml-1 text-micro opacity-70">（来自建议卡）</span> : null}
             </div>
-            <p className="mt-1 line-clamp-3 text-[11px] leading-[1.55] text-muted-foreground">
+            <p className="mt-1 line-clamp-3 text-meta leading-[1.55] text-muted-foreground">
               {effectiveSelection}
             </p>
           </div>
         ) : (
-          <div className="rounded-[8px] border border-dashed border-zinc-300 px-2.5 py-2.5">
-            <div className="text-[11px] font-medium text-foreground">还没有选中原文</div>
-            <p className="mt-1 text-[10.5px] leading-[1.55] text-muted-foreground">
+          <div className="rounded-card border border-dashed border-zinc-300 px-2.5 py-2.5">
+            <div className="text-meta font-medium text-foreground">还没有选中原文</div>
+            <p className="mt-1 text-micro leading-[1.55] text-muted-foreground">
               在中间文档里框选一段条款，这里就会出现「以修订插入」的入口。
               没有选区时只能提问，不会改文档。
             </p>
@@ -211,14 +211,14 @@ export function ReviewAssistant({
 
         {/* ── 指令输入 ── */}
         <div>
-          <div className="mb-1 text-[10.5px] text-muted-foreground">要怎么改</div>
+          <div className="mb-1 text-micro text-muted-foreground">要怎么改</div>
           <textarea
             ref={inputRef}
             value={instruction}
             onChange={(e) => setInstruction(e.target.value)}
             rows={2}
             placeholder={effectiveSelection ? REVIEW_INSTRUCTION_PLACEHOLDER : '先选中原文，再下指令'}
-            className="w-full resize-none rounded-[8px] border border-border bg-background px-2.5 py-2 text-[12px] leading-[1.55] outline-none focus:border-foreground/30"
+            className="w-full resize-none rounded-card border border-border bg-background px-2.5 py-2 text-small leading-[1.55] outline-none focus:border-foreground/30"
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') void suggest()
             }}
@@ -228,7 +228,7 @@ export function ReviewAssistant({
               type="button"
               disabled={suggesting || !effectiveSelection}
               onClick={() => void suggest()}
-              className="inline-flex h-[27px] items-center gap-1 rounded-[6px] border border-foreground bg-foreground px-2.5 text-[11px] font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-40"
+              className="inline-flex h-[27px] items-center gap-1 rounded-ctl border border-foreground bg-foreground px-2.5 text-meta font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-40"
             >
               {suggesting ? <Loader2 className="size-3 animate-spin" /> : <Wand2 className="size-3" />}
               {suggesting ? '生成中…' : '生成改法'}
@@ -238,38 +238,38 @@ export function ReviewAssistant({
                 type="button"
                 disabled={suggesting}
                 onClick={() => void suggest()}
-                className="inline-flex h-[27px] items-center gap-1 rounded-[6px] border border-border px-2 text-[11px] text-secondary-foreground hover:bg-secondary"
+                className="inline-flex h-[27px] items-center gap-1 rounded-ctl border border-border px-2 text-meta text-secondary-foreground hover:bg-secondary"
               >
                 <RefreshCw className="size-3" /> 换个说法
               </button>
             ) : null}
-            <span className="ml-auto text-[10px] text-muted-foreground">⌘↵</span>
+            <span className="ml-auto text-micro text-muted-foreground">⌘↵</span>
           </div>
         </div>
 
         {/* ── 候选改法：红删绿增的预览 + 插入为修订 ── */}
         {candidates.map(({ index, item }) => (
-          <div key={index} className="rounded-[8px] border border-border bg-card px-2.5 py-2">
+          <div key={index} className="rounded-card border border-border bg-card px-2.5 py-2">
             <div className="flex items-center gap-1.5">
-              <span className="text-[10.5px] font-medium text-foreground">改法 {index + 1}</span>
+              <span className="text-micro font-medium text-foreground">改法 {index + 1}</span>
               {item.reason ? (
-                <span className="rounded-[3px] bg-status-blue-bg px-1 py-[1px] text-[9.5px] text-status-blue">
+                <span className="rounded-tag bg-status-blue-bg px-1 py-[1px] text-micro text-status-blue">
                   已附依据
                 </span>
               ) : null}
             </div>
 
             {/* 红删：选区原文（截断展示，完整内容在文档里） */}
-            <p className="mt-1.5 text-[11px] leading-[1.5] text-status-red line-through decoration-status-red/60">
+            <p className="mt-1.5 text-meta leading-[1.5] text-status-red line-through decoration-status-red/60">
               {truncate(selection, 90)}
             </p>
             {/* 绿增：建议改法 */}
-            <p className="mt-0.5 text-[11px] leading-[1.5] text-status-green">
+            <p className="mt-0.5 text-meta leading-[1.5] text-status-green">
               {truncate(item.suggested, 90)}
             </p>
 
             {item.reason ? (
-              <p className="mt-1.5 border-t border-border-light pt-1.5 text-[10.5px] leading-[1.55] text-muted-foreground">
+              <p className="mt-1.5 border-t border-border-light pt-1.5 text-micro leading-[1.55] text-muted-foreground">
                 {item.reason}
               </p>
             ) : null}
@@ -280,7 +280,7 @@ export function ReviewAssistant({
                 disabled={busyIndex !== null}
                 onClick={() => void accept(index, item)}
                 className={cn(
-                  'inline-flex h-[26px] items-center gap-1 rounded-[6px] bg-foreground px-2.5 text-[11px] font-medium text-background transition-opacity hover:opacity-85 disabled:opacity-50',
+                  'inline-flex h-[26px] items-center gap-1 rounded-ctl bg-foreground px-2.5 text-meta font-medium text-background transition-opacity hover:opacity-85 disabled:opacity-50',
                 )}
               >
                 {busyIndex === index ? (
@@ -296,7 +296,7 @@ export function ReviewAssistant({
 
         {/* ── 已执行计数：给律师一个「我改了几处」的回执 ── */}
         {appliedCount > 0 ? (
-          <div className="rounded-[7px] border border-border bg-secondary/40 px-2.5 py-2 text-[10.5px] leading-[1.55] text-muted-foreground">
+          <div className="rounded-ctl border border-border bg-secondary/40 px-2.5 py-2 text-micro leading-[1.55] text-muted-foreground">
             已插入 <span className="font-medium text-foreground">{appliedCount}</span> 处修订。
             在编辑器「审阅」标签里可逐条接受或拒绝。
           </div>
@@ -306,7 +306,7 @@ export function ReviewAssistant({
       {/* ── 底部：指令的紧凑入口。与上方 textarea 共用同一个 instruction —— 以前有选区时
           value 恒为 ''、onChange 直接 return，是个能聚焦、有光标却打不出字的假输入框 ── */}
       <div className="flex-none border-t border-border-light px-3.5 py-2.5">
-        <div className="flex items-center gap-1.5 rounded-[7px] border border-border bg-background px-2 py-1.5">
+        <div className="flex items-center gap-1.5 rounded-ctl border border-border bg-background px-2 py-1.5">
           <input
             value={instruction}
             onChange={(e) => setInstruction(e.target.value)}
@@ -317,18 +317,18 @@ export function ReviewAssistant({
               sendFromComposer()
             }}
             placeholder={effectiveSelection ? '选中原文后下指令；无选区则直接提问' : '无选区时只能提问，不会改文档'}
-            className="min-w-0 flex-1 bg-transparent text-[11.5px] outline-none placeholder:text-muted-foreground"
+            className="min-w-0 flex-1 bg-transparent text-meta outline-none placeholder:text-muted-foreground"
           />
           <button
             type="button"
             aria-label="发送"
             onClick={sendFromComposer}
-            className="grid size-6 flex-none place-items-center rounded-[5px] bg-foreground text-background transition-opacity hover:opacity-85"
+            className="grid size-6 flex-none place-items-center rounded-tag bg-foreground text-background transition-opacity hover:opacity-85"
           >
             <Send className="size-3" />
           </button>
         </div>
-        <p className="mt-1.5 text-center text-[9.5px] leading-[1.5] text-muted-foreground">
+        <p className="mt-1.5 text-center text-micro leading-[1.5] text-muted-foreground">
           AI 改写只做「按你的指令改这一段」，法律判断需由律师复核
         </p>
       </div>

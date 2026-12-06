@@ -187,7 +187,7 @@ export function ErrorNotice({
 
   return (
     <div
-      className={`mt-2 flex items-start gap-2 rounded-[9px] border px-2.5 py-2 ${TONE[error.severity]}`}
+      className={`mt-2 flex items-start gap-2 rounded-card border px-2.5 py-2 ${TONE[error.severity]}`}
       // error 用 alert（读屏立即打断）；warn/info 用 status（不抢当前朗读）
       role={error.severity === 'error' ? 'alert' : 'status'}
       data-testid="error-notice"
@@ -198,27 +198,27 @@ export function ErrorNotice({
       <Icon className={`mt-0.5 h-3.5 w-3.5 flex-none ${ICON_TONE[error.severity]}`} aria-hidden />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[12.5px] font-medium leading-relaxed">{error.message}</span>
+          <span className="text-small font-medium leading-relaxed">{error.message}</span>
           {error.lane && (
-            <span className="rounded-[4px] bg-secondary px-1 py-px text-[10.5px] text-muted-foreground">
+            <span className="rounded-tag bg-secondary px-1 py-px text-micro text-muted-foreground">
               {agentLabel(error.lane)}
             </span>
           )}
           {error.resendable && (
-            <span className="rounded-[4px] border border-border px-1 py-px text-[10.5px] text-muted-foreground">
+            <span className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground">
               可原样重发
             </span>
           )}
           {error.repeat > 1 && (
             <span
-              className="rounded-[4px] border border-border px-1 py-px text-[10.5px] text-muted-foreground"
+              className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground"
               title="同一个错误码连续出现（不是新问题，别反复重发）"
             >
               同类错误 ×{error.repeat}
             </span>
           )}
         </div>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{error.hint}</p>
+        <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">{error.hint}</p>
       </div>
       <div className="flex flex-none items-center gap-0.5">
         {visible.map((action) => {
@@ -235,7 +235,7 @@ export function ErrorNotice({
               key={action.id}
               type="button"
               disabled={action.id === 'retry' && counting}
-              className="flex h-6 items-center gap-1 rounded-[5px] border border-border px-1.5 text-[11px] text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+              className="flex h-6 items-center gap-1 rounded-tag border border-border px-1.5 text-meta text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
               title={ACTION_TITLE[action.id](switchTarget)}
               onClick={handler}
             >
@@ -246,7 +246,7 @@ export function ErrorNotice({
         })}
         <button
           type="button"
-          className="flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-6 items-center gap-1 rounded-tag px-1.5 text-meta text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           title="复制时间、错误码、后端与详情（发给管理员排查）"
           onClick={() => void copy(diagnosticsOf(error))}
         >
@@ -255,7 +255,7 @@ export function ErrorNotice({
         </button>
         <button
           type="button"
-          className="flex h-6 w-6 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-6 w-6 items-center justify-center rounded-tag text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           aria-label="关闭这条提示"
           title="关闭"
           onClick={clearError}

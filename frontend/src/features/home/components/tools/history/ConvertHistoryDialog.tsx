@@ -63,17 +63,17 @@ function Row({ item, onDeleted }: { item: ConvertRecordItem; onDeleted: () => vo
     <div className="flex items-start gap-2.5 border-b border-border px-4 py-2.5 last:border-b-0">
       <span
         className={cn(
-          'mt-[2px] flex-none rounded-[6px] border px-1.5 py-[1px] text-[10px] font-semibold whitespace-nowrap',
+          'mt-[2px] flex-none rounded-ctl border px-1.5 py-[1px] text-micro font-semibold whitespace-nowrap',
           badgeOf(item.status),
         )}
       >
         {STATUS_LABEL[item.status] ?? item.status}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="line-clamp-1 text-[12px] leading-snug font-medium text-foreground" title={item.original_name}>
+        <span className="line-clamp-1 text-small leading-snug font-medium text-foreground" title={item.original_name}>
           {item.original_name}
         </span>
-        <span className="mt-1 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        <span className="mt-1 flex items-center gap-1.5 text-micro text-muted-foreground">
           {/* created_at 生成物为可选（null 兜底不渲染），避免 new Date(undefined) 得 Invalid Date */}
           {item.created_at && <span>{format(new Date(item.created_at), 'MM-dd HH:mm')}</span>}
           {item.mbid_name && (
@@ -84,7 +84,7 @@ function Row({ item, onDeleted }: { item: ConvertRecordItem; onDeleted: () => vo
           )}
         </span>
         {item.status === 'failed' && item.error_message && (
-          <span className="mt-0.5 line-clamp-1 text-[10.5px] text-status-red" title={item.error_message}>
+          <span className="mt-0.5 line-clamp-1 text-micro text-status-red" title={item.error_message}>
             {item.error_message}
           </span>
         )}
@@ -148,7 +148,7 @@ export function ConvertHistoryDialog({ open, onOpenChange }: { open: boolean; on
                   setPage(1)
                 }}
                 className={cn(
-                  'rounded-[7px] px-2.5 py-[5px] text-[11.5px] font-medium transition-colors',
+                  'rounded-ctl px-2.5 py-[5px] text-meta font-medium transition-colors',
                   group === g.value
                     ? 'bg-foreground text-background'
                     : 'text-muted-foreground hover:bg-secondary hover:text-foreground',

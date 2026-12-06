@@ -64,14 +64,14 @@ export function ContractFolderSection({
       {bindingQ.isPending ? (
         <>
           <SectionHeader />
-          <div className="flex items-center gap-1.5 py-2 text-[11.5px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 py-2 text-meta text-muted-foreground">
             <Loader2 className="size-3 animate-spin" /> 正在读取绑定…
           </div>
         </>
       ) : bindingQ.isError ? (
         <>
           <SectionHeader />
-          <div className="flex flex-wrap items-center gap-2 py-1.5 text-[11.5px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 py-1.5 text-meta text-muted-foreground">
             <span>文件夹绑定读取失败</span>
             <button
               type="button"
@@ -87,7 +87,7 @@ export function ContractFolderSection({
           <SectionHeader>
             <RailAction onClick={() => setBindOpen(true)}>＋ 绑定文件夹</RailAction>
           </SectionHeader>
-          <p className="text-[11.5px] leading-[1.6] text-muted-foreground">
+          <p className="text-meta leading-[1.6] text-muted-foreground">
             这个项目还没有绑定合同文件夹——绑定后才能在这里看合同文件、发起 AI 审查。
           </p>
         </>
@@ -141,7 +141,7 @@ export function ContractFolderSection({
 function SectionHeader({ children }: { children?: ReactNode }) {
   return (
     <div className="mb-1 flex items-center gap-2">
-      <h4 className="text-[11px] font-[650] tracking-[0.07em] text-muted-foreground/80">合同文件夹</h4>
+      <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">合同文件夹</h4>
       {children && <span className="ml-auto flex items-center gap-2">{children}</span>}
     </div>
   )

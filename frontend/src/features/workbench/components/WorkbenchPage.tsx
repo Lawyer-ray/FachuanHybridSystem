@@ -77,7 +77,7 @@ export function WorkbenchPage() {
       <main className="app-page-enter mx-auto max-w-[1460px] px-7 pt-[30px] pb-[110px]">
         {/* 页头单行：标题 + 摘要 + 搜索/筛选/chips */}
         <div className="mb-3.5 flex flex-wrap items-center gap-4">
-          <h1 className="text-[21px] font-[750] tracking-[-0.02em]">项目</h1>
+          <h1 className="text-display font-[750] tracking-[-0.02em]">项目</h1>
           {!isLoading && !error && facets && (
             <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
               <b className="font-semibold text-secondary-foreground">{totalContracts}</b> 个项目 ·{' '}
@@ -119,9 +119,9 @@ export function WorkbenchPage() {
           />
         ) : deals.length === 0 ? (
           emptyIsNoData ? (
-            <div className="py-[90px] text-center text-[13px] text-muted-foreground">还没有项目数据</div>
+            <div className="py-[90px] text-center text-body text-muted-foreground">还没有项目数据</div>
           ) : (
-            <div className="py-[90px] text-center text-[13px] text-muted-foreground">
+            <div className="py-[90px] text-center text-body text-muted-foreground">
               没有匹配的项目
               <button
                 type="button"
@@ -134,7 +134,7 @@ export function WorkbenchPage() {
           )
         ) : (
           <section className="mt-2.5">
-            <div className="overflow-hidden rounded-[14px] border border-border bg-card shadow-sm">
+            <div className="overflow-hidden rounded-panel border border-border bg-card shadow-sm">
               {deals.map((d) => (
                 <DealRow key={d.id} deal={d} onOpenSheet={openSheet} onOpenDetail={openDetail} />
               ))}
@@ -146,7 +146,7 @@ export function WorkbenchPage() {
             <button
               type="button"
               disabled={page <= 1 || fetching}
-              className="rounded-[9px] px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+              className="rounded-card px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
               onClick={() => gotoPage(page - 1)}
             >
               ‹ 上一页
@@ -157,7 +157,7 @@ export function WorkbenchPage() {
             <button
               type="button"
               disabled={page >= totalPages || fetching}
-              className="rounded-[9px] px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+              className="rounded-card px-2.5 py-1 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
               onClick={() => gotoPage(page + 1)}
             >
               下一页

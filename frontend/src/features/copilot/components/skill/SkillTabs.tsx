@@ -28,7 +28,7 @@ export function SkillTabs({
 }) {
   const tabs = visibleSkillTabs(skills, quota)
   return (
-    <div role="tablist" aria-label="技能来源" className="mb-2 flex gap-1 rounded-[7px] bg-secondary/60 p-[3px]">
+    <div role="tablist" aria-label="技能来源" className="mb-2 flex gap-1 rounded-ctl bg-secondary/60 p-[3px]">
       {tabs.map((tab) => {
         const label = skillTabLabel(tab)
         const pending = skillTabPendingCount(skills, tab)
@@ -40,7 +40,7 @@ export function SkillTabs({
             aria-selected={active === tab}
             title={pending > 0 ? `${label}（${pending} 条待你审批）` : undefined}
             onClick={() => onChange(tab)}
-            className={`flex flex-1 items-center justify-center rounded-[5px] px-2 py-1 text-[11.5px] font-medium transition-colors ${
+            className={`flex flex-1 items-center justify-center rounded-tag px-2 py-1 text-meta font-medium transition-colors ${
               active === tab ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
             }`}
           >
@@ -48,7 +48,7 @@ export function SkillTabs({
             {pending > 0 ? (
               <span
                 aria-hidden="true"
-                className="ml-1 rounded-full bg-status-yellow-bg px-1 text-[10px] leading-[1.5] font-semibold text-status-yellow"
+                className="ml-1 rounded-full bg-status-yellow-bg px-1 text-micro leading-[1.5] font-semibold text-status-yellow"
               >
                 {pending}
               </span>

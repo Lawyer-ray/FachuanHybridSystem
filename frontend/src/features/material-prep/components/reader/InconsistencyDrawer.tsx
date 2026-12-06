@@ -55,7 +55,7 @@ export function InconsistencyDrawer({
         </SheetHeader>
         <SheetBody className="px-6">
           {sorted.length === 0 ? (
-            <p className="py-6 text-[12px] leading-relaxed text-muted-foreground">
+            <p className="py-6 text-small leading-relaxed text-muted-foreground">
               这份材料包没有跨页不一致记录。旧任务的识别结果里没有这项统计，属正常。
             </p>
           ) : (
@@ -102,25 +102,25 @@ function InconsistencyRow({ item, onGotoPage }: { item: Inconsistency; onGotoPag
   const { label, text } = rowCopyOf(item)
   return (
     <li className="rounded-lg border border-zinc-200 bg-card px-2.5 py-2">
-      <div className="flex items-baseline gap-1.5 text-[12.5px] leading-relaxed">
+      <div className="flex items-baseline gap-1.5 text-small leading-relaxed">
         <span className="font-medium text-foreground">「{item.variant}」</span>
         <span className="text-muted-foreground">{text}</span>
-        <span className="ml-auto flex-none rounded bg-secondary px-1 text-[10px] leading-4 text-muted-foreground">
+        <span className="ml-auto flex-none rounded bg-secondary px-1 text-micro leading-4 text-muted-foreground">
           {label}
         </span>
       </div>
       <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
         {item.confidence && (
-          <span className="text-[10.5px] text-muted-foreground">{item.confidence === 'high' ? '高可信' : item.confidence}</span>
+          <span className="text-micro text-muted-foreground">{item.confidence === 'high' ? '高可信' : item.confidence}</span>
         )}
-        <span className="text-[10.5px] tabular-nums text-muted-foreground">{pagesText(item.pages) || '页号缺'}</span>
+        <span className="text-micro tabular-nums text-muted-foreground">{pagesText(item.pages) || '页号缺'}</span>
         {onGotoPage &&
           item.pages.map((p) => (
             <button
               key={p}
               type="button"
               onClick={() => onGotoPage(p)}
-              className="cursor-pointer text-[10.5px] tabular-nums text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              className="cursor-pointer text-micro tabular-nums text-muted-foreground underline underline-offset-2 hover:text-foreground"
             >
               p{p}
             </button>

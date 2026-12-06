@@ -95,7 +95,7 @@ export function ProjectNoteConfirmDialog({
           rows={5}
           aria-label="确认的内容"
         />
-        <div className="text-right text-[11px] text-muted-foreground tabular-nums">
+        <div className="text-right text-meta text-muted-foreground tabular-nums">
           {draft.length}/{NOTE_MAX_CHARS}
         </div>
         <DialogFooter>

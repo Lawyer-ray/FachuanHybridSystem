@@ -152,7 +152,7 @@ export function FolderOrganizeDialog({
               setDrafts(null)
             }}
             aria-label="整理哪个文件夹"
-            className="h-9 min-w-0 flex-1 rounded-[6px] border border-input bg-background px-2 text-sm"
+            className="h-9 min-w-0 flex-1 rounded-ctl border border-input bg-background px-2 text-sm"
           >
             {options.map((o) => (
               <option key={o.value} value={o.value}>
@@ -167,15 +167,15 @@ export function FolderOrganizeDialog({
         </div>
 
         {loading && (
-          <p className="py-6 text-center text-[12px] text-muted-foreground">
+          <p className="py-6 text-center text-small text-muted-foreground">
             正在读正文并让模型过一遍，几十份文件通常十几秒…
           </p>
         )}
 
         {drafts && drafts.length > 0 && (
-          <div className="overflow-hidden rounded-[8px] border border-border">
-            <table className="w-full text-[12px]">
-              <thead className="bg-secondary/60 text-left text-[11px] text-muted-foreground">
+          <div className="overflow-hidden rounded-card border border-border">
+            <table className="w-full text-small">
+              <thead className="bg-secondary/60 text-left text-meta text-muted-foreground">
                 <tr>
                   <th className="w-8 px-2 py-1.5" />
                   <th className="px-2 py-1.5">现在</th>
@@ -198,7 +198,7 @@ export function FolderOrganizeDialog({
                     <td className="max-w-[180px] px-2 py-1.5 break-all text-muted-foreground">
                       {d.name}
                       {!d.has_text && (
-                        <span className="ml-1 rounded bg-secondary px-1 text-[10px] text-muted-foreground">
+                        <span className="ml-1 rounded bg-secondary px-1 text-micro text-muted-foreground">
                           未取到正文
                         </span>
                       )}
@@ -208,7 +208,7 @@ export function FolderOrganizeDialog({
                         value={d.new_name}
                         onChange={(e) => patch(i, { new_name: e.target.value })}
                         aria-label={`${d.name} 的新名字`}
-                        className="w-full rounded-[4px] border border-input bg-background px-1.5 py-1"
+                        className="w-full rounded-tag border border-input bg-background px-1.5 py-1"
                       />
                     </td>
                     <td className="px-2 py-1.5">
@@ -225,7 +225,7 @@ export function FolderOrganizeDialog({
                           })
                         }
                         aria-label={`${d.name} 的归档目录`}
-                        className="w-full rounded-[4px] border border-input bg-background px-1 py-1"
+                        className="w-full rounded-tag border border-input bg-background px-1 py-1"
                       >
                         <option value="">（留在原目录）</option>
                         {candidates.map((c) => (
@@ -247,7 +247,7 @@ export function FolderOrganizeDialog({
         )}
 
         <div className="flex items-center justify-end gap-2 pt-1">
-          <label className="mr-auto flex cursor-pointer items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <label className="mr-auto flex cursor-pointer items-center gap-1.5 text-meta text-muted-foreground">
             <input
               type="checkbox"
               checked={writeMarkdown}
@@ -255,7 +255,7 @@ export function FolderOrganizeDialog({
             />
             同时生成 Markdown 旁注（同名 .md，便于检索）
           </label>
-          <span className="text-[11.5px] text-muted-foreground">已选 {pickedCount} 份</span>
+          <span className="text-meta text-muted-foreground">已选 {pickedCount} 份</span>
           <Button variant="outline" onClick={onClose}>
             取消
           </Button>

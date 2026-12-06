@@ -44,7 +44,7 @@ export function MemoryComposer({
 
   return (
     <section className="mb-5" aria-label="新增记忆">
-      <label htmlFor="memory-draft" className="mb-1.5 block text-[12px] font-[650] text-foreground">
+      <label htmlFor="memory-draft" className="mb-1.5 block text-small font-[650] text-foreground">
         让 Bot 记住一件事
       </label>
       <Textarea
@@ -57,10 +57,10 @@ export function MemoryComposer({
             : '例如：文书先给结论，再给理由；引用法条时附条文原文'
         }
         rows={isPlaybook ? 6 : 2}
-        className="resize-y text-[13px]"
+        className="resize-y text-body"
       />
       {isPlaybook && (
-        <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
+        <p className="mt-1 text-micro leading-relaxed text-muted-foreground">
           操作指引不会每轮注入，只在记忆里留一行索引；需要时 Bot 会自己取全文。适合写成多步骤规范。
         </p>
       )}
@@ -69,7 +69,7 @@ export function MemoryComposer({
           aria-label="记忆类型"
           value={kind}
           onChange={(e) => onKindChange(e.target.value as MemoryKind)}
-          className="h-7 rounded-[7px] border border-border bg-card px-2 text-[11px] text-foreground"
+          className="h-7 rounded-ctl border border-border bg-card px-2 text-meta text-foreground"
         >
           {KIND_OPTIONS.map((option) => (
             <option key={option} value={option}>
@@ -78,13 +78,13 @@ export function MemoryComposer({
           ))}
         </select>
         {draftTrimmed.length > 0 && (
-          <span className={`text-[10px] ${draftTooLong ? 'text-destructive' : 'text-muted-foreground/70'}`}>
+          <span className={`text-micro ${draftTooLong ? 'text-destructive' : 'text-muted-foreground/70'}`}>
             {draftTrimmed.length}/{draftLimit}
           </span>
         )}
         <Button
           size="sm"
-          className="ml-auto h-7 gap-1 px-2.5 text-[11px]"
+          className="ml-auto h-7 gap-1 px-2.5 text-meta"
           disabled={!draftTrimmed || draftTooLong || creating}
           onClick={onSubmit}
         >
@@ -92,7 +92,7 @@ export function MemoryComposer({
           记住
         </Button>
       </div>
-      {error && <p className="mt-1.5 text-[11px] text-destructive">保存失败：{error}</p>}
+      {error && <p className="mt-1.5 text-meta text-destructive">保存失败：{error}</p>}
     </section>
   )
 }

@@ -51,9 +51,9 @@ export interface NavbarMobileMenuProps {
 }
 
 /** 分组小标题：比菜单项低一档的字号 + 弱化色，起「分隔章节」而不是「一条命令」的作用 */
-const GROUP_LABEL = 'px-3 pt-2 pb-1 text-[11px] text-muted-foreground'
+const GROUP_LABEL = 'px-3 pt-2 pb-1 text-meta text-muted-foreground'
 /** 触控目标 ≥44px（min-h-11）：手机上没有 hover，条目太窄会连点错 */
-const MENU_ITEM = 'min-h-11 gap-2.5 px-3 text-[13px]'
+const MENU_ITEM = 'min-h-11 gap-2.5 px-3 text-body'
 /** 组间分隔：一条 border-t 细线（h-0 抵掉 Separator 自带的 h-px，避免 2px 粗线） */
 const GROUP_DIVIDER = 'my-1 h-0 border-t border-border bg-transparent'
 
@@ -74,7 +74,7 @@ export function NavbarMobileMenu({
           type="button"
           aria-label="更多操作"
           title="更多"
-          className="hidden h-8 w-8 flex-none items-center justify-center rounded-[8px] text-foreground max-[760px]:flex"
+          className="hidden h-8 w-8 flex-none items-center justify-center rounded-card text-foreground max-[760px]:flex"
         >
           <MoreHorizontal className="h-[18px] w-[18px]" />
         </button>

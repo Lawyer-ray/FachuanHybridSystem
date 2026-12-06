@@ -96,7 +96,7 @@ export function TemplateCombobox({
       {open && (
         <div
           className={cn(
-            'animate-in fade-in absolute inset-x-0 z-30 flex max-h-[300px] flex-col overflow-hidden rounded-[10px] border border-border bg-card shadow-lg duration-200',
+            'animate-in fade-in absolute inset-x-0 z-30 flex max-h-[300px] flex-col overflow-hidden rounded-card border border-border bg-card shadow-lg duration-200',
             up ? 'bottom-full mb-1 slide-in-from-bottom-1' : 'top-full mt-1 slide-in-from-top-1',
           )}
         >
@@ -115,7 +115,7 @@ export function TemplateCombobox({
                 if (sole) pick(sole)
               }}
               placeholder="搜索文书类型…"
-              className="min-w-0 flex-1 border-none bg-transparent text-[12px] outline-none placeholder:text-muted-foreground"
+              className="min-w-0 flex-1 border-none bg-transparent text-small outline-none placeholder:text-muted-foreground"
             />
           </div>
           {/* listbox 只包模板行；搜索行在列表外。空结果时不声明 listbox 角色，
@@ -128,13 +128,13 @@ export function TemplateCombobox({
             className="min-h-0 flex-1 overflow-y-auto"
           >
             {filtered.length === 0 ? (
-              <div className="px-3 py-4 text-center text-[11.5px] text-muted-foreground">没有匹配的文书类型</div>
+              <div className="px-3 py-4 text-center text-meta text-muted-foreground">没有匹配的文书类型</div>
             ) : (
               filtered.map((g, gi) => {
                 const groupId = `${listId}-g${gi}`
                 return (
                   <div key={g.category} role="group" aria-labelledby={groupId}>
-                    <div id={groupId} className="sticky top-0 bg-secondary/80 px-3 py-1 text-[10px] font-semibold text-muted-foreground backdrop-blur-sm">
+                    <div id={groupId} className="sticky top-0 bg-secondary/80 px-3 py-1 text-micro font-semibold text-muted-foreground backdrop-blur-sm">
                       {g.category}
                     </div>
                     {g.items.map((it) => (
@@ -149,7 +149,7 @@ export function TemplateCombobox({
                           value === it.mbid && 'bg-secondary/40',
                         )}
                       >
-                        <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">{it.name}</span>
+                        <span className="min-w-0 flex-1 truncate text-small text-foreground">{it.name}</span>
                         {value === it.mbid && <Check className="h-3.5 w-3.5 flex-none text-status-green" />}
                       </button>
                     ))}

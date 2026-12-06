@@ -29,7 +29,7 @@ export function FileKindBadge({ name, className }: { name: string; className?: s
     <span
       aria-hidden
       className={cn(
-        'grid h-[15px] w-[27px] flex-none place-items-center rounded-[3px] text-[8.5px] font-bold tracking-[0.02em]',
+        'grid h-[15px] w-[27px] flex-none place-items-center rounded-tag text-micro font-bold tracking-[0.02em]',
         k.cls,
         className,
       )}
@@ -46,7 +46,7 @@ export function FileKindChip({ name, className }: { name: string; className?: st
   return (
     <span
       className={cn(
-        'inline-flex flex-none items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-[620]',
+        'inline-flex flex-none items-center gap-1 rounded-tag px-1.5 py-0.5 text-micro font-[620]',
         k.cls,
         className,
       )}

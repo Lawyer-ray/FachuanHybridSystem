@@ -26,7 +26,7 @@ function verdictText(verdict: VerdictView): { text: string; tone: keyof typeof V
 
 export function EvidenceList({ verdicts, laneLabel }: { verdicts: VerdictView[]; laneLabel: string }) {
   if (verdicts.length === 0) {
-    return <p className="mt-1 pl-2 text-[11px] text-muted-foreground">该栏没有逐条判定</p>
+    return <p className="mt-1 pl-2 text-meta text-muted-foreground">该栏没有逐条判定</p>
   }
   return (
     <ul className="mt-1 space-y-1 border-l-2 border-border pl-2" aria-label={`${laneLabel} 的逐条判定`}>
@@ -34,19 +34,19 @@ export function EvidenceList({ verdicts, laneLabel }: { verdicts: VerdictView[];
         const { text, tone } = verdictText(verdict)
         return (
           <li key={verdict.rubricId} data-testid="evidence-item">
-            <div className="flex flex-wrap items-baseline gap-x-1.5 text-[11px]">
-              <span className="font-mono text-[10px] text-muted-foreground">{verdict.rubricId}</span>
+            <div className="flex flex-wrap items-baseline gap-x-1.5 text-meta">
+              <span className="font-mono text-micro text-muted-foreground">{verdict.rubricId}</span>
               <span className={VERDICT_TONE[tone]}>{text}</span>
-              {verdict.judgeModel && <span className="text-[10px] text-muted-foreground">{verdict.judgeModel}</span>}
-              {verdict.attempts > 1 && <span className="text-[10px] text-muted-foreground">重试 {verdict.attempts} 次</span>}
+              {verdict.judgeModel && <span className="text-micro text-muted-foreground">{verdict.judgeModel}</span>}
+              {verdict.attempts > 1 && <span className="text-micro text-muted-foreground">重试 {verdict.attempts} 次</span>}
             </div>
             {verdict.explanation && (
-              <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{verdict.explanation}</p>
+              <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">{verdict.explanation}</p>
             )}
             {verdict.evidenceQuote && (
               <blockquote
                 data-testid="evidence-quote"
-                className="mt-0.5 border-l border-border pl-1.5 text-[11px] leading-relaxed text-foreground/80"
+                className="mt-0.5 border-l border-border pl-1.5 text-meta leading-relaxed text-foreground/80"
               >
                 “{verdict.evidenceQuote}”
               </blockquote>

@@ -47,14 +47,14 @@ export function QuestionCountdown({
 
   if (remain <= 0) {
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-500">
+      <span className="inline-flex items-center gap-1 text-meta text-amber-600 dark:text-amber-500">
         <Clock className="size-3" aria-hidden />
         本轮已继续，仍可补答
       </span>
     )
   }
   return (
-    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+    <span className="inline-flex items-center gap-1 text-meta text-muted-foreground tabular-nums">
       <Clock className="size-3" aria-hidden />
       {formatCountdown(remain)} 后按假设继续
     </span>

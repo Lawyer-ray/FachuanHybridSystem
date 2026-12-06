@@ -43,7 +43,7 @@ export function CoPartiesPanel({ partyId }: { partyId: number }) {
 
   return (
     <div>
-      <div className="px-4 pt-2.5 pb-1 text-[11.5px] text-muted-foreground tabular-nums">
+      <div className="px-4 pt-2.5 pb-1 text-meta text-muted-foreground tabular-nums">
         {rows.length} 个对手方
       </div>
       <ul className="divide-y divide-border-light">
@@ -75,7 +75,7 @@ function CoPartyRow({ item }: { item: CoParty }) {
           {SIDE_LABEL[item.is_our_client ? 'ours' : 'theirs']}
         </StatusBadge>
       </div>
-      <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-[11.5px] text-muted-foreground">
+      <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-meta text-muted-foreground">
         <span className="tabular-nums">同案 {item.shared_contract_count} 次</span>
         {item.last_contract_name ? (
           <span className="inline-flex min-w-0 items-baseline gap-1">

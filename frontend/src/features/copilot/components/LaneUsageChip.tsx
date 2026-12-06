@@ -58,7 +58,7 @@ export function LaneUsageChip({ kind, usage }: { kind: string; usage?: LaneUsage
 
   return (
     <span
-      className="ml-1 flex-none cursor-default text-[10px] text-muted-foreground/80 tabular-nums"
+      className="ml-1 flex-none cursor-default text-micro text-muted-foreground/80 tabular-nums"
       title={laneUsageDetail(resolved, model)}
       data-testid={`lane-usage-${kind || 'default'}`}
     >

@@ -34,8 +34,8 @@ export function ToolDock() {
   return (
     <section className={`${PANEL} mt-5 px-4 pb-[18px]`}>
       <div className="flex items-center gap-2.5 py-[13px]">
-        <b className="text-[13.5px] font-semibold">快捷工具</b>
-        <span className="text-[11px] text-muted-foreground">收案 · 文书 · 解析，不用进后台</span>
+        <b className="text-body font-semibold">快捷工具</b>
+        <span className="text-meta text-muted-foreground">收案 · 文书 · 解析，不用进后台</span>
       </div>
       {/* 列数按本栏容器净宽（外层左栏 @container）。阈值按「卡片不窄于 ~300」定：
           四卡并排 1180、三卡 920、双栏 620（旧值 560 在恰好两栏时只剩 268 宽，

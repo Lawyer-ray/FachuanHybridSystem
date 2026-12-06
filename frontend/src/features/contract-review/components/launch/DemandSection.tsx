@@ -27,7 +27,7 @@ export function DemandSection({
       <SectionHead index={3} title="特别交代" note="选填" titleId={titleId} />
       <textarea
         aria-labelledby={titleId}
-        className="w-full resize-y rounded-[8px] border border-border bg-card px-2.5 py-2 text-[12.5px] leading-[1.6] outline-none focus:border-foreground"
+        className="w-full resize-y rounded-card border border-border bg-card px-2.5 py-2 text-small leading-[1.6] outline-none focus:border-foreground"
         rows={3}
         placeholder="客户有没有特别在意的点？比如「这单一定要压工期，预算不能再加」"
         value={note}
@@ -42,7 +42,7 @@ export function DemandSection({
               type="button"
               onClick={() => onToggleChip(c.text)}
               className={cn(
-                'rounded-full border px-2.5 py-1 text-[11px] transition-colors',
+                'rounded-full border px-2.5 py-1 text-meta transition-colors',
                 on
                   ? 'border-foreground bg-foreground text-background'
                   : 'border-border bg-card text-secondary-foreground hover:border-input',

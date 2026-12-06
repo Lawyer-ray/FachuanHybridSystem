@@ -69,7 +69,7 @@ describe('DeskPage：主区域容器统一', () => {
 
     // 切页签时"框"不能跳走：两个阶段的主区域必须是同一个容器样式
     expect(inboxClass).toBe(todoClass)
-    expect(todoClass).toContain('rounded-[14px]')
+    expect(todoClass).toContain('rounded-panel')
     expect(todoClass).toContain('border')
     expect(todoClass).toContain('overflow-hidden')
   })

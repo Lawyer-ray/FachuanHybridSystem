@@ -1,0 +1,110 @@
+# 前端设计规范（DESIGN.md）
+
+> **这份文件的地位**：与「文件 >450 行禁止」同级的前端硬规范。
+> 机器可检的部分由 `pnpm lint` 强制（见 §6），人工判据由 review 守。
+> 令牌定义在 `src/index.css` 的 `@theme`，**改标尺 = 改这份文件 + 改 `@theme`，两处必须同一次提交**。
+
+## 0. 为什么会有这份文件
+
+改造前实测：`text-[…px]` **2,222 处**、`rounded-[…px]` **790 处**、44 个文件直接硬编码
+`text-red-600` / `bg-emerald-50` 这类状态色。字号出现 **22 种**取值，其中 94% 挤在
+10–13px 之间、彼此相差 0.5px。
+
+那不是设计，是**逐次手调的残留**：每个页面各自发明一次，翻两页就能看出不是一个人做的。
+一致性不是审美问题——同一个「逾期」在三个页面是三种红，用户不会说"配色不一致"，
+只会说"看着不专业"。
+
+所以规范解决的不是"好不好看"，是**"同一个东西只有一个写法"**。
+
+## 1. 字号：8 档，不许有第九档
+
+| 类名 | 值 | 用途 | 存量对应（改造时自动映射） |
+|---|---|---|---|
+| `text-micro` | 10px | 徽标、角标、极小注脚 | 8.5 / 9 / 9.5 / 10 / 10.5 |
+| `text-meta` | 11px | **元信息主力档**：标签、时间、副行 | 11 / 11.5 |
+| `text-small` | 12px | 次要正文、紧凑列表 | 12 / 12.5 |
+| `text-body` | 13px | 正文默认档 | 13 / 13.5 / 14 |
+| `text-lead` | 16px | 段落引导、卡片标题 | 14.5 / 15 / 15.5 / 16 / 17 |
+| `text-title` | 19px | 区块标题 | 18 / 19 |
+| `text-display` | 23px | 页面标题 | 21 / 22 / 23 |
+| `text-hero` | 26px | 首屏大标题（全站个位数） | 24+ |
+
+**规则**
+
+1. 禁止 `text-[Npx]`（含 `text-[1.05rem]`）。需要第九档 → 先改这份文件，讲清为什么现有 8 档不够。
+2. 字重、行高**不在标尺内**，由使用处显式写 `font-medium` / `leading-relaxed`。
+3. 同一个列表里，主行与副行的字号只能取 `body / small`、`body / meta` 两种配对，不许出现第三种。
+
+## 2. 圆角：5 档
+
+| 类名 | 值 | 用途 |
+|---|---|---|
+| `rounded-tag` | 4px | 标签、徽标、代码块 |
+| `rounded-ctl` | 6px | **控件**：按钮、输入框、下拉触发器 |
+| `rounded-card` | 8px | **卡片**：列表行容器、信息卡 |
+| `rounded-panel` | 12px | 面板：弹窗、抽屉、侧栏容器 |
+| `rounded-pill` | 999px | 药丸：状态徽标、分段控件 |
+
+**规则**：禁止 `rounded-[Npx]`。嵌套时**内层等于外层减 2px 的规则不成立**——内层直接取它自己那一档（视觉越深越小是错觉，越深越乱才是真的）。
+
+## 3. 颜色：只准用语义令牌
+
+已有令牌（`src/index.css`）：`background` `foreground` `card` `muted` `border` `primary`
+`destructive`，状态色五对：
+
+| 用途 | 文字 | 底色 |
+|---|---|---|
+| 成功 / 完成 | `text-status-green` | `bg-status-green-bg` |
+| 提醒 / 待办 | `text-status-yellow` | `bg-status-yellow-bg` |
+| 危险 / 逾期 | `text-status-red` | `bg-status-red-bg` |
+| 信息 / 进行中 | `text-status-blue` | `bg-status-blue-bg` |
+| 特殊 / 已归档 | `text-status-purple` | `bg-status-purple-bg` |
+
+**规则**
+
+1. **禁止** `text-red-600` / `bg-emerald-50` / `text-amber-700` 这类调色板直取。
+2. 状态徽标**只能**用 `components/shared/StatusBadge.tsx`。需要新状态 → 在它里面加一个变体，不许在页面里手写一对红绿。
+3. 阴影只剩两档：容器用 `shadow-sm`，浮层用 `shadow-md`。禁止 `shadow-[…]` 自定义阴影（贴边高光这类装饰一律砍掉）。
+4. 新颜色 = 新令牌，必须先在 `DESIGN.md` 登记用途。**没有用途的颜色不加。**
+
+## 4. 同一类结构只有一个写法
+
+同样的东西出现第二次，就必须提成组件（放 `components/shared/`）。以下五种是当前最高频、也最该被抽的：
+
+| 结构 | 唯一写法 | 现状 |
+|---|---|---|
+| 列表行（左信息 + 右操作） | `QueueRow` 形状：`grid + gap-3 + py-3 + border-b` | 各 feature 自写，间距 8/10/12/14 混用 |
+| 文件/文书行 | `DocRow`：`[图标 26px] [两行文字] [hover 才出现的操作]` | 至少 4 套实现 |
+| 下一步/主行动卡 | `NextActionCard`：一句标题 + 一句为什么 + 一个主按钮 | 藏在抽屉里，各页面各写 |
+| 区块标题 | `SectionHead`：`text-meta uppercase 灰 + 右侧计数` | 五行内联写死 |
+| 空态 / 加载 / 错误 | `components/shared/AsyncState.tsx`（已有，不许绕开） | 已有 63 处调用，仍有人手写 spinner |
+
+**硬规则**：跨 feature 复用一律上提 `components/shared/`（与 `CLAUDE.md` 红线 2 同源）。
+**禁止**在 feature 里复制一个"只改了两个类名"的孪生组件。
+
+## 5. 间距与栅格
+
+Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它就是标尺**。
+`gap-[14px]` / `px-[11px]` 这类一次性微调原则上不许出现；真有版面原因，写注释说明
+为什么 12 和 16 都不行。
+
+页面容器统一 `px-6 py-6`（≥1280px 时 `px-8`）；卡片内边距 `p-4`；列表行 `py-3`。
+
+## 6. 怎么被强制
+
+| 层 | 手段 |
+|---|---|
+| `pnpm lint` | `no-restricted-syntax`：`text-[…]` / `rounded-[…]` / `shadow-[…]` / 调色板直取状态色 → **error**，`--max-warnings 0` 下即是门禁 |
+| 存量治理 | `node scripts/codemod-design-tokens.mjs --write`（映射表写死在脚本里，与 §1/§2 同源） |
+| 新增豁免 | 只允许 `// eslint-disable-next-line … -- <一句话理由>`，理由必须能过 review |
+| review | `DESIGN.md` 与 `CLAUDE.md` 同时被引用；违反者按"功能缺陷"处理，不按"风格意见"处理 |
+
+**为什么不做视觉回归测试**：这套仓库还没有截图基线设施，先补加一条截图 CI 属于独立工程。
+当前阶段用"禁用任意值"这一条静态规则挡住 90% 的漂移——它便宜、可执行、不误报。
+
+## 7. 与既有规范的关系
+
+- 加载态 / 骨架屏：见 `CLAUDE.md`「加载态约定」，本条规范不覆盖它（唯一例外：骨架占位块里的
+  `text-[14.5px]` 已改为 `text-lead`）。
+- 文件规模红线、feature 边界、OpenAPI 纪律：见 `CLAUDE.md` 与 `docs/harness/frontend/index.md`。
+- 本文与其他文件冲突时：**字号/圆角/颜色/结构写法以本文为准**，其余以 `CLAUDE.md` 为准。

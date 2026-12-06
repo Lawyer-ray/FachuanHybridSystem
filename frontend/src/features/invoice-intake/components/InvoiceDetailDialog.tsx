@@ -66,22 +66,22 @@ export function InvoiceDetailDialog({
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="grid-cols-[minmax(0,1fr)] gap-0 p-0 sm:max-w-[540px]">
         <DialogHeader className="px-5 pt-5 pb-3">
-          <DialogTitle className="text-[15px]">发票详情</DialogTitle>
+          <DialogTitle className="text-lead">发票详情</DialogTitle>
         </DialogHeader>
 
         {/* 抬头：金额大字 + 号码，一眼对上"是哪张票" */}
         <div className="flex items-baseline gap-2 px-5 pb-3">
-          <span className="text-[22px] leading-none font-semibold tabular-nums">
+          <span className="text-display leading-none font-semibold tabular-nums">
             {intake.total_amount ? formatAmount(intake.total_amount) : '金额未识别'}
           </span>
-          <span className="ml-auto truncate font-mono text-[10.5px] text-muted-foreground" title={intake.invoice_number}>
+          <span className="ml-auto truncate font-mono text-micro text-muted-foreground" title={intake.invoice_number}>
             {intake.invoice_number || '号码未识别'}
           </span>
         </div>
-        <div className="px-5 pb-3 text-[11.5px] text-muted-foreground">
+        <div className="px-5 pb-3 text-meta text-muted-foreground">
           {intake.invoice_date ?? '日期未识别'} 开具 · 购买方 {intake.buyer_name || '未识别'}
           {intake.project_code && (
-            <span className="ml-2 rounded-[4px] bg-secondary px-1.5 py-[1px] font-mono text-[10px]">
+            <span className="ml-2 rounded-tag bg-secondary px-1.5 py-[1px] font-mono text-micro">
               {intake.project_code}
             </span>
           )}
@@ -90,7 +90,7 @@ export function InvoiceDetailDialog({
         {/* 备注栏原文：案由全文（列表里被截断，这里给完整） */}
         {intake.remark && (
           <Section title="备注栏原文">
-            <div className="rounded-[6px] bg-secondary/50 px-2 py-1.5 text-[11.5px] leading-[1.5] break-words">
+            <div className="rounded-ctl bg-secondary/50 px-2 py-1.5 text-meta leading-[1.5] break-words">
               {intake.remark}
             </div>
           </Section>
@@ -100,27 +100,27 @@ export function InvoiceDetailDialog({
         <Section title="匹配依据">
           <div className="flex items-center gap-1.5">
             {kindStyle && (
-              <span className={cn('rounded-[99px] border px-[7px] py-[1px] text-[10px] font-semibold', kindStyle.chip)}>
+              <span className={cn('rounded-pill border px-[7px] py-[1px] text-micro font-semibold', kindStyle.chip)}>
                 {kindStyle.label}
               </span>
             )}
-            <span className="min-w-0 truncate text-[12px] font-medium">
+            <span className="min-w-0 truncate text-small font-medium">
               {intake.suggested_contract_name ?? '无可匹配的在办项目'}
             </span>
           </div>
           {(intake.candidates ?? [])[0]?.reasons?.length ? (
             <ul className="mt-[5px] flex flex-col gap-[2px] pl-3">
               {(intake.candidates ?? [])[0]!.reasons.map((r) => (
-                <li key={r} className="text-[11px] text-secondary-foreground">
+                <li key={r} className="text-meta text-secondary-foreground">
                   · {r}
                 </li>
               ))}
             </ul>
           ) : (
-            <div className="mt-[4px] text-[11px] text-muted-foreground">{invoiceHeadline(intake)}</div>
+            <div className="mt-[4px] text-meta text-muted-foreground">{invoiceHeadline(intake)}</div>
           )}
           {(intake.candidates ?? [])[0]?.caveat && (
-            <div className="mt-[4px] text-[10.5px] text-status-yellow">{(intake.candidates ?? [])[0]!.caveat}</div>
+            <div className="mt-[4px] text-micro text-status-yellow">{(intake.candidates ?? [])[0]!.caveat}</div>
           )}
         </Section>
 
@@ -131,12 +131,12 @@ export function InvoiceDetailDialog({
           <Section title="已生成发票">
             <div className="flex items-start gap-1.5">
               <FileText className="mt-[2px] h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 break-all text-[11.5px]">
+              <span className="min-w-0 flex-1 break-all text-meta">
                 {intake.invoice_display_filename || '发票已生成'}
               </span>
             </div>
             {intake.invoice_folder_subpath && (
-              <div className="mt-[4px] pl-5 text-[10.5px] break-all text-muted-foreground">
+              <div className="mt-[4px] pl-5 text-micro break-all text-muted-foreground">
                 已归档到：{intake.invoice_folder_subpath}
               </div>
             )}
@@ -154,7 +154,7 @@ export function InvoiceDetailDialog({
 
         {/* 原始文件 + 去看原件（跳收件箱那封邮件，那里有财务的话和附件预览） */}
         <Section title="原始文件">
-          <div className="font-mono text-[10.5px] break-all text-muted-foreground">
+          <div className="font-mono text-micro break-all text-muted-foreground">
             {intake.original_filename || '未记录'}
           </div>
           <button
@@ -163,7 +163,7 @@ export function InvoiceDetailDialog({
               onClose()
               void navigate(`/material-prep?message=${intake.inbox_message_id}`)
             }}
-            className="mt-2 flex items-center gap-1 rounded-[6px] text-[11.5px] text-secondary-foreground underline-offset-3 hover:underline"
+            className="mt-2 flex items-center gap-1 rounded-ctl text-meta text-secondary-foreground underline-offset-3 hover:underline"
           >
             <ExternalLink className="h-3 w-3" aria-hidden />
             查看发票原件（跳转到原始邮件）
@@ -175,7 +175,7 @@ export function InvoiceDetailDialog({
           <button
             type="button"
             onClick={onClose}
-            className="ml-auto rounded-[7px] px-3 py-[6px] text-[12px] text-muted-foreground transition-colors hover:text-foreground"
+            className="ml-auto rounded-ctl px-3 py-[6px] text-small text-muted-foreground transition-colors hover:text-foreground"
           >
             关闭
           </button>

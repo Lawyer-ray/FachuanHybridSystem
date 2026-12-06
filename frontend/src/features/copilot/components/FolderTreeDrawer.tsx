@@ -29,7 +29,7 @@ const INDENT_STEP = 14
 /** 不可展开时的占位行：缩进对齐到当前层，字色灰、不嵌套入子层 */
 function LevelNote({ depth, children }: { depth: number; children: ReactNode }) {
   return (
-    <p className="px-2 py-1 text-[11.5px] text-muted-foreground" style={{ paddingLeft: depth * INDENT_STEP + 8 }}>
+    <p className="px-2 py-1 text-meta text-muted-foreground" style={{ paddingLeft: depth * INDENT_STEP + 8 }}>
       {children}
     </p>
   )
@@ -86,7 +86,7 @@ function Level({
           <div key={folder.subpath}>
             <button
               type="button"
-              className="flex w-full items-center gap-1 rounded-[6px] py-1 pr-1.5 text-left text-[12px] text-foreground transition-colors hover:bg-secondary"
+              className="flex w-full items-center gap-1 rounded-ctl py-1 pr-1.5 text-left text-small text-foreground transition-colors hover:bg-secondary"
               style={{ paddingLeft: depth * INDENT_STEP + 2 }}
               onClick={() => toggle(folder.subpath)}
               aria-expanded={open}
@@ -135,7 +135,7 @@ function Level({
             )
             e.dataTransfer.effectAllowed = 'copyLink'
           }}
-          className="flex cursor-grab items-center gap-1 rounded-[6px] py-1 pr-1.5 text-[12px] text-foreground transition-colors hover:bg-secondary active:cursor-grabbing"
+          className="flex cursor-grab items-center gap-1 rounded-ctl py-1 pr-1.5 text-small text-foreground transition-colors hover:bg-secondary active:cursor-grabbing"
           style={{ paddingLeft: depth * INDENT_STEP + 20 }}
           title={`${file.subpath} · 拖到输入区引用`}
         >
@@ -163,10 +163,10 @@ export function FolderTreeDrawer({ contractId, onClose }: { contractId: number; 
     <div className="absolute inset-y-0 right-0 z-20 flex w-60 max-w-[80%] flex-col border-l border-border bg-card shadow-[-8px_0_24px_rgba(0,0,0,0.06)]">
       <div className="flex h-9 flex-none items-center gap-1 border-b border-border px-2">
         <FolderOpen className="h-3.5 w-3.5 flex-none text-primary" />
-        <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-foreground">合同材料</span>
+        <span className="min-w-0 flex-1 truncate text-small font-semibold text-foreground">合同材料</span>
         <button
           type="button"
-          className="flex h-6 w-6 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={() => void queryClient.invalidateQueries({ queryKey: ['copilot', 'folder-entries', contractId] })}
           aria-label="刷新目录"
           title="刷新目录（文件有变动时）"
@@ -175,7 +175,7 @@ export function FolderTreeDrawer({ contractId, onClose }: { contractId: number; 
         </button>
         <button
           type="button"
-          className="flex h-6 w-6 flex-none items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-6 w-6 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           onClick={onClose}
           aria-label="收起合同材料目录"
         >
@@ -185,7 +185,7 @@ export function FolderTreeDrawer({ contractId, onClose }: { contractId: number; 
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         <Level contractId={contractId} subpath="" depth={0} expanded={expanded} toggle={toggle} />
       </div>
-      <p className="flex-none border-t border-border px-2 py-1.5 text-[10.5px] leading-relaxed text-muted-foreground">
+      <p className="flex-none border-t border-border px-2 py-1.5 text-micro leading-relaxed text-muted-foreground">
         把文件拖到输入区即成引用；AI 直接读文件夹里的原文件，无需上传。
       </p>
     </div>

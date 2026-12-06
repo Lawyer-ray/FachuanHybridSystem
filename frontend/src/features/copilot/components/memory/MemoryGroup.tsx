@@ -26,7 +26,7 @@ export function MemoryGroup({
 }) {
   return (
     <section className="mb-4" aria-label={SCOPE_LABEL[scope]}>
-      <h3 className="mb-1.5 text-[12px] font-[650] text-foreground">
+      <h3 className="mb-1.5 text-small font-[650] text-foreground">
         {SCOPE_LABEL[scope]}
         <span className="ml-1.5 font-normal text-muted-foreground">{items.length}</span>
       </h3>
@@ -41,15 +41,15 @@ export function MemoryGroup({
           {items.map((memory) => (
             <li
               key={memory.id}
-              className="group flex items-start gap-2 rounded-[8px] px-2 py-1.5 transition-colors hover:bg-secondary/60"
+              className="group flex items-start gap-2 rounded-card px-2 py-1.5 transition-colors hover:bg-secondary/60"
             >
-              <span className="mt-0.5 flex-none rounded-[5px] bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              <span className="mt-0.5 flex-none rounded-tag bg-secondary px-1.5 py-0.5 text-micro text-muted-foreground">
                 {KIND_LABEL[memory.kind]}
               </span>
-              <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-foreground">{memory.content}</p>
+              <p className="min-w-0 flex-1 text-body leading-relaxed text-foreground">{memory.content}</p>
               {memory.hit_count > 0 && (
                 <span
-                  className="mt-0.5 flex-none text-[10px] text-muted-foreground/70"
+                  className="mt-0.5 flex-none text-micro text-muted-foreground/70"
                   title={`已注入上下文 ${memory.hit_count} 次`}
                 >
                   {memory.hit_count}
@@ -60,7 +60,7 @@ export function MemoryGroup({
                   type="button"
                   aria-label="删除这条记忆"
                   disabled={forgetting}
-                  className="mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-[5px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive focus:opacity-100"
+                  className="mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-tag text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive focus:opacity-100"
                   onClick={() => onForget(memory.id)}
                 >
                   <Trash2 className="h-3 w-3" />

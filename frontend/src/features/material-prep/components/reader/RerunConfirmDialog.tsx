@@ -67,10 +67,10 @@ export function RerunConfirmDialog({
         <div className="flex flex-col gap-1.5">
           {conflicts.map((conflict) => (
             <div key={conflict.mi} className="rounded border border-border bg-secondary/40 px-2 py-1.5">
-              <div className="text-[12.5px] font-medium">{matLabel(draft.mats, conflict.mi)}</div>
+              <div className="text-small font-medium">{matLabel(draft.mats, conflict.mi)}</div>
               <ul className="mt-1 flex flex-col gap-0.5">
                 {conflict.edited.map((item) => (
-                  <li key={item.si} className="text-[11px] text-muted-foreground">
+                  <li key={item.si} className="text-meta text-muted-foreground">
                     「{item.name}」改过 {editedText(item.what)}
                   </li>
                 ))}
@@ -80,7 +80,7 @@ export function RerunConfirmDialog({
         </div>
 
         {/* 后果说明：两组文案逐字对应两个按钮，避免律师「点了才知道」 */}
-        <div className="flex flex-col gap-1 rounded border border-amber-200 bg-amber-50/60 px-2 py-1.5 text-[11px] leading-relaxed text-amber-900">
+        <div className="flex flex-col gap-1 rounded border border-amber-200 bg-amber-50/60 px-2 py-1.5 text-meta leading-relaxed text-amber-900">
           <p>
             <span className="font-medium">保留我的修改</span>
             ：改动都留着，但 AI 这次新分出的段落里，这些段对应的正文不会进来——那几页仍是

@@ -55,14 +55,14 @@ export function NextActionCard({
 }) {
   if (!milestone) {
     return (
-      <div className="rounded-[12px] border border-border bg-card px-3.5 py-3">
+      <div className="rounded-panel border border-border bg-card px-3.5 py-3">
         <div className="flex items-center gap-2">
           <span className="grid size-[26px] flex-none place-items-center rounded-full border border-status-green/30 bg-status-green-bg text-status-green">
             <Check className="size-[13px]" aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[12.5px] font-[640]">没有待办</p>
-            <p className="mt-[1px] text-[11px] leading-[1.55] text-muted-foreground">
+            <p className="text-small font-[640]">没有待办</p>
+            <p className="mt-[1px] text-meta leading-[1.55] text-muted-foreground">
               建卷 / 归档都已就绪。需要时可以在下面「按需办理」里重跑。
             </p>
           </div>
@@ -72,14 +72,14 @@ export function NextActionCard({
   }
 
   return (
-    <div className="rounded-[12px] border border-foreground/15 bg-foreground/[0.035] px-3.5 py-3">
+    <div className="rounded-panel border border-foreground/15 bg-foreground/[0.035] px-3.5 py-3">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <span className="block text-[10px] font-[700] tracking-[0.06em] text-muted-foreground/80">建议下一步</span>
-          <p className="mt-[2px] text-[13.5px] leading-[1.5] font-[680] tracking-[-0.01em]">{milestone.title}</p>
-          <p className="mt-[2px] text-[11.5px] leading-[1.55] text-muted-foreground">{milestone.fact}</p>
+          <span className="block text-micro font-[700] tracking-[0.06em] text-muted-foreground/80">建议下一步</span>
+          <p className="mt-[2px] text-body leading-[1.5] font-[680] tracking-[-0.01em]">{milestone.title}</p>
+          <p className="mt-[2px] text-meta leading-[1.55] text-muted-foreground">{milestone.fact}</p>
           {disabledReason && (
-            <p className="mt-1 flex items-start gap-1 text-[11px] leading-[1.55] text-status-yellow">
+            <p className="mt-1 flex items-start gap-1 text-meta leading-[1.55] text-status-yellow">
               <AlertTriangle className="mt-[2.5px] size-[11px] flex-none" aria-hidden />
               <span className="min-w-0">{disabledReason}</span>
             </p>
@@ -87,7 +87,7 @@ export function NextActionCard({
           {run && (
             <p
               className={cn(
-                'mt-1.5 flex items-start gap-1.5 rounded-[7px] bg-secondary/60 px-2 py-1 text-[11px] leading-[1.5] break-all',
+                'mt-1.5 flex items-start gap-1.5 rounded-ctl bg-secondary/60 px-2 py-1 text-meta leading-[1.5] break-all',
                 run.running ? 'text-status-blue' : 'text-secondary-foreground',
               )}
             >
@@ -124,7 +124,7 @@ export function MilestoneList({
   actions?: Partial<Record<Milestone['key'], MilestoneAction>>
 }) {
   return (
-    <ul className="divide-y divide-border-light overflow-hidden rounded-[12px] border border-border bg-card">
+    <ul className="divide-y divide-border-light overflow-hidden rounded-panel border border-border bg-card">
       {milestones.map((m) => (
         <li
           key={m.key}
@@ -132,12 +132,12 @@ export function MilestoneList({
         >
           <MilestoneIcon state={m.state} />
           <div className="min-w-0 flex-1">
-            <span className={cn('block text-[12.5px] leading-[1.5] font-[600]', m.state === 'done' && 'font-[550]')}>
+            <span className={cn('block text-small leading-[1.5] font-[600]', m.state === 'done' && 'font-[550]')}>
               {m.title}
             </span>
             <p
               className={cn(
-                'mt-[1px] text-[11px] leading-[1.5]',
+                'mt-[1px] text-meta leading-[1.5]',
                 m.state === 'blocked' ? 'text-status-yellow' : 'text-muted-foreground',
               )}
             >

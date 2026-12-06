@@ -189,10 +189,10 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
           aria-label={`选择「${run.doc_type}」（${run.inbound_file_name || '未命名回传件'}）`}
           onChange={(e) => onCheckedChange(e.target.checked)}
         />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{run.doc_type}</span>
-        <span className="flex-none text-[11px] text-muted-foreground">{run.state_label}</span>
+        <span className="min-w-0 flex-1 truncate text-body font-medium">{run.doc_type}</span>
+        <span className="flex-none text-meta text-muted-foreground">{run.state_label}</span>
       </div>
-      <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+      <div className="mt-0.5 text-meta text-muted-foreground">
         {coverageTextOf(pageCoverageOf(run.coverage))}
       </div>
       {shown.length > 0 && (
@@ -230,7 +230,7 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
               variant="ghost"
               size="xs"
               title="展开全部发现项"
-              className="h-auto justify-start px-0 py-0 text-[11px] font-normal text-muted-foreground hover:bg-transparent hover:underline"
+              className="h-auto justify-start px-0 py-0 text-meta font-normal text-muted-foreground hover:bg-transparent hover:underline"
               onClick={() => setShowAll(true)}
             >
               还有 {total - target} 条未显示
@@ -320,28 +320,28 @@ export function PendingRuns({ caseId }: { caseId?: number }) {
 
   return (
     <section aria-label="待裁决的回传件" className="rounded-xl border border-border bg-secondary/30 p-3">
-      <div className="text-[12.5px] font-medium">{scoped ? '待裁决的回传件' : '全部待裁决的回传件'}</div>
+      <div className="text-small font-medium">{scoped ? '待裁决的回传件' : '全部待裁决的回传件'}</div>
       {/* 批量条只在有选中时出现：常驻一条「已选 0 条」会让人以为默认全选。 */}
       {selectedIds.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5">
-          <span className="text-[12px] font-medium tabular-nums">已选 {selectedIds.length} 条</span>
+          <span className="text-small font-medium tabular-nums">已选 {selectedIds.length} 条</span>
           <Button size="sm" disabled={batch.isPending} onClick={() => batch.mutate('accept')}>批量采纳</Button>
           <Button size="sm" variant="outline" disabled={batch.isPending} onClick={() => batch.mutate('reject')}>批量退回</Button>
           <Button size="sm" variant="ghost" disabled={batch.isPending} onClick={clearSelection}>取消选择</Button>
         </div>
       )}
       {isPending && (
-        <div className="mt-1.5 flex items-center gap-2 text-[12px] text-muted-foreground">
+        <div className="mt-1.5 flex items-center gap-2 text-small text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" /> 加载中…
         </div>
       )}
       {isError && (
-        <div className="mt-1.5 text-[12px] text-muted-foreground">
+        <div className="mt-1.5 text-small text-muted-foreground">
           待裁决清单加载失败：{errMessage(error, '未知错误')}
         </div>
       )}
       {data?.length === 0 && (
-        <div className="mt-1.5 text-[12px] text-muted-foreground">
+        <div className="mt-1.5 text-small text-muted-foreground">
           {scoped ? '本案没有待核对的回传件' : '没有待核对的回传件'}
         </div>
       )}

@@ -43,7 +43,7 @@ export const DayEventRow = memo(function DayEventRow({ event: e, density, action
       role="button"
       tabIndex={0}
       className={cn(
-        'flex flex-col justify-center gap-px rounded-[5px] px-[6px] py-[3px] text-[11.5px] transition-[filter] hover:brightness-95',
+        'flex flex-col justify-center gap-px rounded-tag px-[6px] py-[3px] text-meta transition-[filter] hover:brightness-95',
         KIND_ROW[e.kind],
         !isKeyKind(e.kind) && 'bg-secondary/70',
         e.is_completed && 'opacity-55',
@@ -94,9 +94,9 @@ export const DayEventRow = memo(function DayEventRow({ event: e, density, action
         >
           <Check className="h-[8px] w-[8px]" strokeWidth={3} />
         </button>
-        <span className="text-[10px] font-semibold tabular-nums opacity-80">{e.time}</span>
+        <span className="text-micro font-semibold tabular-nums opacity-80">{e.time}</span>
         {e.time_range && e.time_range !== e.time && (
-          <span className="truncate text-[9px] tabular-nums opacity-55">-{e.time_range.split('-')[1]}</span>
+          <span className="truncate text-micro tabular-nums opacity-55">-{e.time_range.split('-')[1]}</span>
         )}
       </span>
       {/* 主标题用 cardTitle（行动项优先）：后端 title 是「关联对象名优先」，
@@ -104,9 +104,9 @@ export const DayEventRow = memo(function DayEventRow({ event: e, density, action
       <span className={cn('truncate font-medium leading-tight', e.is_completed && 'line-through')}>{cardTitle(e)}</span>
       {/* 中宽档只留「时间 + 标题」：多出的三行在 100px 不到的格子里每行剩一个字，
           反而看不出是哪件事；完整信息点开详情 / 手机开当日抽屉看 */}
-      {density === 'wide' && targetLine && <span className="truncate text-[9.5px] opacity-70">{targetLine}</span>}
-      {density === 'wide' && meta.primary && <span className="truncate text-[9.5px] opacity-75">{meta.primary}</span>}
-      {density === 'wide' && meta.secondary && <span className="truncate text-[9.5px] opacity-60">{meta.secondary}</span>}
+      {density === 'wide' && targetLine && <span className="truncate text-micro opacity-70">{targetLine}</span>}
+      {density === 'wide' && meta.primary && <span className="truncate text-micro opacity-75">{meta.primary}</span>}
+      {density === 'wide' && meta.secondary && <span className="truncate text-micro opacity-60">{meta.secondary}</span>}
     </div>
   )
 })

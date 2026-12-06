@@ -99,7 +99,7 @@ function ArchiveSettingsForm({ onClose }: { onClose: () => void }) {
     )
   }
   if (!current) {
-    return <p className="py-6 text-center text-[12px] text-muted-foreground">没有可配置自动归档的邮箱来源。</p>
+    return <p className="py-6 text-center text-small text-muted-foreground">没有可配置自动归档的邮箱来源。</p>
   }
 
   return (
@@ -179,13 +179,13 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
               readOnly
               value={rootPath}
               placeholder="（未设置，不会自动归档）"
-              className="text-[12px]"
+              className="text-small"
             />
             {rootPath && (
               <button
                 type="button"
                 onClick={() => setRootPath('')}
-                className="flex-none text-[12px] text-secondary-foreground underline underline-offset-2 transition-colors hover:text-foreground"
+                className="flex-none text-small text-secondary-foreground underline underline-offset-2 transition-colors hover:text-foreground"
               >
                 清除
               </button>
@@ -206,7 +206,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
             onChange={(e) => setSinceLocal(e.target.value)}
             className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
           />
-          <p className="text-[11.5px] text-muted-foreground">早于该时间的邮件不处理（留空 = 不自动）</p>
+          <p className="text-meta text-muted-foreground">早于该时间的邮件不处理（留空 = 不自动）</p>
         </div>
 
         {/* 与上面的归档是两件事：归档复制到本地文件夹；转材料包是在收件箱里新建一条
@@ -218,7 +218,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
               <label className="text-sm font-medium" htmlFor="auto-convert-enabled">
                 附件自动转材料包
               </label>
-              <p className="text-[11.5px] text-muted-foreground">
+              <p className="text-meta text-muted-foreground">
                 附件已在本机的邮件会自动生成材料包，出现在「材料包」页签里等待拆分（不认案、不写入案件卷宗）。
               </p>
             </div>
@@ -242,7 +242,7 @@ function SourceArchiveFields({ source, onClose }: { source: InboxSource; onClose
                 onChange={(e) => setConvertSinceLocal(e.target.value)}
                 className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
               />
-              <p className="text-[11.5px] text-muted-foreground">
+              <p className="text-meta text-muted-foreground">
                 早于该时间的邮件不转（默认从现在开始，不回灌历史邮件）
               </p>
             </div>

@@ -8,7 +8,7 @@ import { FAILURE_STOP_THRESHOLD, type IntervalPreset } from '../../utils/backfil
 function EnableSwitch({ on, disabled, onToggle }: { on: boolean; disabled: boolean; onToggle: () => void }) {
   return (
     <div className="flex items-center justify-between">
-      <span className="text-[12px] text-muted-foreground">{on ? '已启用' : '已停用'}</span>
+      <span className="text-small text-muted-foreground">{on ? '已启用' : '已停用'}</span>
       <button
         type="button"
         aria-label="启用 OA 案号回填机器人"
@@ -92,7 +92,7 @@ export function BackfillBotSettingsForm({
       {consecutiveFailures >= FAILURE_STOP_THRESHOLD ? (
         <div
           role="alert"
-          className="rounded-[8px] border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-[12px] text-status-red"
+          className="rounded-card border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-small text-status-red"
         >
           <div className="font-medium">连续失败已自动停用，请检查 OA 登录状态</div>
           {disabledReason ? <div className="mt-0.5 opacity-80">{disabledReason}</div> : null}
@@ -101,7 +101,7 @@ export function BackfillBotSettingsForm({
 
       <div className="grid grid-cols-2 items-start gap-x-3">
         <div className="flex flex-col gap-1">
-          <label htmlFor={sinceId} className="text-[12px] font-medium">
+          <label htmlFor={sinceId} className="text-small font-medium">
             时间起点
           </label>
           <Input
@@ -110,22 +110,22 @@ export function BackfillBotSettingsForm({
             value={watchSince}
             aria-describedby={sinceHintId}
             onChange={(e) => onWatchSinceChange(e.target.value)}
-            className="h-8 w-full text-[12.5px]"
+            className="h-8 w-full text-small"
           />
-          <span id={sinceHintId} className="text-[11px] text-muted-foreground">
+          <span id={sinceHintId} className="text-meta text-muted-foreground">
             此前的项目不扫
           </span>
         </div>
 
         <div className="flex flex-col gap-1">
-          <label htmlFor={freqId} className="text-[12px] font-medium">
+          <label htmlFor={freqId} className="text-small font-medium">
             扫描频率
           </label>
           <select
             id={freqId}
             value={String(intervalMinutes)}
             onChange={(e) => onIntervalMinutesChange(Number(e.target.value))}
-            className="h-8 w-full rounded-[8px] border border-input bg-background px-2 text-[12.5px] outline-none focus:border-ring/40"
+            className="h-8 w-full rounded-card border border-input bg-background px-2 text-small outline-none focus:border-ring/40"
           >
             {intervalOptions.map((o) => (
               <option key={o.minutes} value={String(o.minutes)}>

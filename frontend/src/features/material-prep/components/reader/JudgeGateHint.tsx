@@ -25,7 +25,7 @@ export function JudgeGateHint({ notice }: { notice: string | null }) {
   return (
     <div
       data-judge-gate-hint
-      className="flex min-h-[30px] flex-none items-start gap-1.5 border-b border-border bg-secondary/40 px-4 py-1.5 text-[11.5px] leading-snug text-muted-foreground max-[760px]:px-3"
+      className="flex min-h-[30px] flex-none items-start gap-1.5 border-b border-border bg-secondary/40 px-4 py-1.5 text-meta leading-snug text-muted-foreground max-[760px]:px-3"
     >
       <Info className="mt-0.5 size-3.5 flex-none" aria-hidden />
       <span className="min-w-0">{notice}</span>

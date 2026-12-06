@@ -102,4 +102,4 @@ export interface DeskToolbarHandlers {
  * 消失——这是"两个页面"感的主要来源之一（另一个是工具栏）。
  */
 export const DESK_SURFACE_CLASS =
-  'flex min-h-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,.02)]'
+  'flex min-h-0 flex-1 flex-col overflow-hidden rounded-panel border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,.02)]'

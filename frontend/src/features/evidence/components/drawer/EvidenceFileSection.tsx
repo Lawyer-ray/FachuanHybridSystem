@@ -18,8 +18,8 @@ export function EvidenceFileSection({ item, uploading, onPick }: {
     <section className="border-t border-border-light pt-3">
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-[12px] font-[600] text-secondary-foreground">证据文件</div>
-          <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground">
+          <div className="text-small font-[600] text-secondary-foreground">证据文件</div>
+          <div className="mt-0.5 truncate text-meta text-muted-foreground">
             {item ? (item.has_file ? fileMetaText(item) : '未上传文件') : '保存后可上传文件'}
           </div>
         </div>

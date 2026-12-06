@@ -44,7 +44,7 @@ function ResultTabs({
   if (!hasBlocks) {
     return (
       <div className="flex min-h-0 flex-col gap-2">
-        <pre className="max-h-[320px] min-h-0 overflow-auto rounded-[10px] border border-border bg-background px-3 py-2.5 text-[11.5px] leading-[1.7] whitespace-pre-wrap break-all">
+        <pre className="max-h-[320px] min-h-0 overflow-auto rounded-card border border-border bg-background px-3 py-2.5 text-meta leading-[1.7] whitespace-pre-wrap break-all">
           {outcome.markdown || outcome.text || '（解析结果为空）'}
         </pre>
         <BlockReviewPanel blocks={blocks} coverage={outcome.coverage} />
@@ -66,7 +66,7 @@ function ResultTabs({
             type="button"
             onClick={() => setView(t.key)}
             className={cn(
-              'rounded-[7px] px-2.5 py-[4px] text-[11px] font-medium transition-colors',
+              'rounded-ctl px-2.5 py-[4px] text-meta font-medium transition-colors',
               view === t.key
                 ? 'bg-foreground text-background'
                 : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -74,7 +74,7 @@ function ResultTabs({
           >
             {t.label}
             {t.key === 'blocks' && stats.flagged > 0 && (
-              <span className="ml-1 rounded-[99px] bg-status-red px-1 text-[9px] font-bold text-white">
+              <span className="ml-1 rounded-pill bg-status-red px-1 text-micro font-bold text-white">
                 {stats.flagged}
               </span>
             )}
@@ -83,7 +83,7 @@ function ResultTabs({
       </div>
 
       {view === 'text' ? (
-        <pre className="max-h-[320px] min-h-0 overflow-auto rounded-[10px] border border-border bg-background px-3 py-2.5 text-[11.5px] leading-[1.7] whitespace-pre-wrap break-all">
+        <pre className="max-h-[320px] min-h-0 overflow-auto rounded-card border border-border bg-background px-3 py-2.5 text-meta leading-[1.7] whitespace-pre-wrap break-all">
           {outcome.markdown || outcome.text || '（解析结果为空）'}
         </pre>
       ) : (
@@ -103,7 +103,7 @@ function ResultTabs({
             <FileDown className="h-3.5 w-3.5" />
             {outcome.markdown ? '下载 .md' : '下载 .txt'}
           </button>
-          <span className="ml-auto truncate text-[9.5px] text-muted-foreground">{baseName}</span>
+          <span className="ml-auto truncate text-micro text-muted-foreground">{baseName}</span>
         </div>
       )}
     </div>
@@ -197,7 +197,7 @@ export function DocParseCard() {
           onPick={(fs) => pick(fs[0] ?? null)}
         />
 
-        <label className="flex cursor-pointer items-center gap-1.5 text-[10.5px] text-muted-foreground">
+        <label className="flex cursor-pointer items-center gap-1.5 text-micro text-muted-foreground">
           <input
             type="checkbox"
             className="size-3.5"
@@ -218,7 +218,7 @@ export function DocParseCard() {
               {ok ? '已完成 · 查看结果' : '解析失败 · 查看'}
             </button>
           )}
-          {!done && <span className="flex-1 truncate text-right text-[9.5px] text-muted-foreground">{busy ? hint : ENGINE_HINT}</span>}
+          {!done && <span className="flex-1 truncate text-right text-micro text-muted-foreground">{busy ? hint : ENGINE_HINT}</span>}
         </div>
       </div>
 

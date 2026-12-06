@@ -207,14 +207,14 @@ export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: bool
   const body = (() => {
     // ---- 读取中 ----
     if (loading && !bot) {
-      return <p className="text-[12px] text-muted-foreground">正在读取机器人状态…</p>
+      return <p className="text-small text-muted-foreground">正在读取机器人状态…</p>
     }
 
     // ---- 读取失败 ----
     if (!bot) {
       return (
         <div className="space-y-2">
-          <p role="alert" className="text-[12px] text-destructive">
+          <p role="alert" className="text-small text-destructive">
             {loadError || '读取机器人状态失败'}
           </p>
           <Button type="button" size="sm" variant="outline" onClick={() => void load()}>
@@ -229,7 +229,7 @@ export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: bool
       return (
         <div className="space-y-2.5">
           {actionError ? (
-            <p role="alert" className="text-[12px] text-destructive">
+            <p role="alert" className="text-small text-destructive">
               {actionError}
             </p>
           ) : null}
@@ -276,9 +276,9 @@ export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: bool
 
         <BackfillBotSummary lastRunAt={bot.last_run_at} lastSummary={bot.last_summary} activeSession={active} />
 
-        {notice ? <p className="text-[12px] text-status-green">{notice}</p> : null}
+        {notice ? <p className="text-small text-status-green">{notice}</p> : null}
         {actionError ? (
-          <p role="alert" className="text-[12px] text-destructive">
+          <p role="alert" className="text-small text-destructive">
             {actionError}
           </p>
         ) : null}

@@ -55,7 +55,7 @@ function ModeSwitch({
     <div
       role="group"
       aria-label="切换文书转换方式"
-      className="flex min-w-0 items-center gap-[2px] overflow-hidden rounded-[7px] bg-secondary p-[2px]"
+      className="flex min-w-0 items-center gap-[2px] overflow-hidden rounded-ctl bg-secondary p-[2px]"
     >
       {MODES.map((m) => {
         const active = m.key === value
@@ -74,7 +74,7 @@ function ModeSwitch({
             // 不写 flex-1（均分）：两段文字长短不一，均分会在窄卡里先把长的那段截掉；
             // 让它们按内容自然占宽，真的挤不下时再按比例收缩 + 省略号
             className={cn(
-              'min-w-0 truncate rounded-[5px] px-[6px] py-[2px] text-[10.5px] leading-[1.45] font-semibold whitespace-nowrap transition-colors',
+              'min-w-0 truncate rounded-tag px-[6px] py-[2px] text-micro leading-[1.45] font-semibold whitespace-nowrap transition-colors',
               active
                 ? 'bg-card text-foreground shadow-[0_1px_2px_rgba(24,24,27,.14)]'
                 : 'text-muted-foreground hover:text-foreground',

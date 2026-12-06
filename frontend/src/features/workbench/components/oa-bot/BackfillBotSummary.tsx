@@ -29,7 +29,7 @@ export function BackfillBotSummary({ lastRunAt, lastSummary, activeSession }: Ba
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small">
         <span className="text-muted-foreground">上次</span>
         <span className="tabular-nums">
           {lastRunAt ? friendlyTime(lastRunAt, { fallback: '—' }) : '还没有跑过'}
@@ -38,7 +38,7 @@ export function BackfillBotSummary({ lastRunAt, lastSummary, activeSession }: Ba
       </div>
 
       {activeSession ? (
-        <div className="rounded-[8px] border border-border bg-secondary px-2.5 py-2 text-[12px]">
+        <div className="rounded-card border border-border bg-secondary px-2.5 py-2 text-small">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <span>{activeSession.progress_message || '正在扫描 OA…'}</span>
             <span className="text-muted-foreground tabular-nums">
@@ -71,7 +71,7 @@ export function BackfillBotSummary({ lastRunAt, lastSummary, activeSession }: Ba
             </div>
           )}
           {queued ? (
-            <p className="mt-1 text-[11px] text-muted-foreground">
+            <p className="mt-1 text-meta text-muted-foreground">
               停在这里不动，通常是演示队列的执行器没在跑：确认 <code className="font-mono">make demo-worker</code> 已在另一个终端启动。
             </p>
           ) : null}

@@ -52,7 +52,7 @@ function ToggleBox({
   return (
     <label
       className={cn(
-        'mt-1.5 flex items-start gap-2 text-[12.5px]',
+        'mt-1.5 flex items-start gap-2 text-small',
         disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
       )}
     >
@@ -65,7 +65,7 @@ function ToggleBox({
       />
       <span>
         回传后核对内容（起诉状 / 授权委托书 / 送达地址确认书 / 退费账户确认书）
-        <span className="mt-0.5 block text-[11.5px] text-muted-foreground">
+        <span className="mt-0.5 block text-meta text-muted-foreground">
           勾选的文书在客户回传后逐页比对整本正文（扫描件走本地 OCR，40 页约 1 分钟）
         </span>
       </span>
@@ -149,7 +149,7 @@ function CasePolicyToggle({
         }}
       />
       {policy.isError && (
-        <div className="mt-0.5 text-[11.5px] text-amber-700">
+        <div className="mt-0.5 text-meta text-amber-700">
           本案核对设置读取失败：{errMessage(policy.error, '未知错误')}——勾选显示的是上次的选择
         </div>
       )}

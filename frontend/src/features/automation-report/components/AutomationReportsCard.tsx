@@ -150,7 +150,7 @@ export function AutomationReportsCard() {
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="cursor-pointer text-[11px] text-muted-foreground underline underline-offset-3 transition-colors hover:text-foreground"
+              className="cursor-pointer text-meta text-muted-foreground underline underline-offset-3 transition-colors hover:text-foreground"
             >
               历史
             </button>
@@ -158,7 +158,7 @@ export function AutomationReportsCard() {
               <button
                 type="button"
                 onClick={ackAll}
-                className="cursor-pointer text-[11px] text-muted-foreground underline underline-offset-3 transition-colors hover:text-foreground"
+                className="cursor-pointer text-meta text-muted-foreground underline underline-offset-3 transition-colors hover:text-foreground"
               >
                 全部已读
               </button>
@@ -167,13 +167,13 @@ export function AutomationReportsCard() {
         }
       />
       {isLoading && (
-        <div className="px-3.5 pt-1 pb-2.5 text-[11px] text-muted-foreground">正在读取…</div>
+        <div className="px-3.5 pt-1 pb-2.5 text-meta text-muted-foreground">正在读取…</div>
       )}
       {!isLoading && isError && (
-        <div className="px-3.5 pt-1 pb-2.5 text-[11px] text-muted-foreground">汇报读取失败，稍后再试</div>
+        <div className="px-3.5 pt-1 pb-2.5 text-meta text-muted-foreground">汇报读取失败，稍后再试</div>
       )}
       {!isLoading && !isError && reports.length === 0 && (
-        <div className="px-3.5 pt-1 pb-2.5 text-[11px] text-muted-foreground">最近 7 天没有机器人汇报</div>
+        <div className="px-3.5 pt-1 pb-2.5 text-meta text-muted-foreground">最近 7 天没有机器人汇报</div>
       )}
       <div className={cn('px-2.5 pt-1.5 pb-2', reports.length === 0 && 'hidden')}>
         {rows.map((r) => (
@@ -185,7 +185,7 @@ export function AutomationReportsCard() {
             aria-label={`${r.source_label} ${r.title}`}
             title={r.title}
             onClick={() => openRow(r)}
-            className="flex w-full items-center gap-[9px] rounded-[10px] px-2 py-[9px] text-left transition-colors hover:bg-secondary/50"
+            className="flex w-full items-center gap-[9px] rounded-card px-2 py-[9px] text-left transition-colors hover:bg-secondary/50"
           >
             <span aria-hidden className={cn('h-[6px] w-[6px] flex-none rounded-full', levelDot(r.level))} />
             {/* 已阅 = 变灰 + 删除线：未读的重（深色加粗），已阅的一眼就能扫过去。
@@ -193,7 +193,7 @@ export function AutomationReportsCard() {
                 而点已阅（见 ackRow 的注释）。 */}
             <span
               className={cn(
-                'min-w-0 flex-1 truncate text-[12.5px] leading-[1.4]',
+                'min-w-0 flex-1 truncate text-small leading-[1.4]',
                 r.is_unread ? 'font-medium text-foreground' : 'text-muted-foreground/70 line-through',
               )}
             >
@@ -225,7 +225,7 @@ export function AutomationReportsCard() {
         <button
           type="button"
           onClick={() => setHistoryOpen(true)}
-          className="block w-full cursor-pointer border-t border-border px-3.5 pt-[9px] pb-[10px] text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+          className="block w-full cursor-pointer border-t border-border px-3.5 pt-[9px] pb-[10px] text-left text-meta text-muted-foreground transition-colors hover:text-foreground"
         >
           还有 {rest} 条 · 查看全部 →
         </button>

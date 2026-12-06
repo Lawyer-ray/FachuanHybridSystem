@@ -39,7 +39,7 @@ export function ComposerQuote({
           <button
             key={label}
             type="button"
-            className="rounded-full border border-border bg-card px-2.5 py-[3px] text-[11.5px] text-secondary-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
+            className="rounded-full border border-border bg-card px-2.5 py-[3px] text-meta text-secondary-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
             onClick={() => onPickPrompt(prompt)}
           >
             {label} →

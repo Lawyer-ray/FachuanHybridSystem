@@ -225,15 +225,15 @@ function PromoteForm({ skill, onClose, onPromoted }: {
   return (
     <>
       <div className="mb-3">
-        <span className="mb-1 block text-[11.5px] font-[650] text-foreground">显示名</span>
-        <p className="rounded-[7px] border border-border bg-secondary/50 px-2 py-1.5 text-[12.5px] text-foreground">
+        <span className="mb-1 block text-meta font-[650] text-foreground">显示名</span>
+        <p className="rounded-ctl border border-border bg-secondary/50 px-2 py-1.5 text-small text-foreground">
           {detail?.title ?? skill.title}
         </p>
-        <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">发布不改标题；要改先去编辑器改工作区。</p>
+        <p className="mt-1 text-micro leading-relaxed text-muted-foreground">发布不改标题；要改先去编辑器改工作区。</p>
       </div>
 
       <div className="mb-3">
-        <label htmlFor="skill-promote-name" className="mb-1 block text-[11.5px] font-[650] text-foreground">
+        <label htmlFor="skill-promote-name" className="mb-1 block text-meta font-[650] text-foreground">
           技能名（/skill: 后面的命令名）
         </label>
         <Input
@@ -245,22 +245,22 @@ function PromoteForm({ skill, onClose, onPromoted }: {
             if (nameError) setNameError('')
           }}
           onBlur={handleSlugBlur}
-          className="h-8 font-mono text-[12px]"
+          className="h-8 font-mono text-small"
           aria-invalid={Boolean(nameError)}
         />
         {nameError ? (
-          <p role="alert" className="mt-1 text-[10.5px] leading-relaxed text-destructive">
+          <p role="alert" className="mt-1 text-micro leading-relaxed text-destructive">
             {nameError}
           </p>
         ) : (
-          <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
+          <p className="mt-1 text-micro leading-relaxed text-muted-foreground">
             {promoting ? NAME_HINT : '共享层的条目提审时不能改名（命令名是别人正在用的引用）'}
           </p>
         )}
       </div>
 
       <div className="mb-3">
-        <label htmlFor="skill-promote-target" className="mb-1 block text-[11.5px] font-[650] text-foreground">
+        <label htmlFor="skill-promote-target" className="mb-1 block text-meta font-[650] text-foreground">
           发布到哪一层
         </label>
         {promoting && targets.length > 1 ? (
@@ -268,7 +268,7 @@ function PromoteForm({ skill, onClose, onPromoted }: {
             id="skill-promote-target"
             value={target}
             onChange={(event) => setTarget(event.target.value as AgentSkillWritableScope)}
-            className="h-8 rounded-[7px] border border-border bg-card px-2 text-[11.5px]"
+            className="h-8 rounded-ctl border border-border bg-card px-2 text-meta"
           >
             {targets.map((scope) => (
               <option key={scope} value={scope}>
@@ -277,11 +277,11 @@ function PromoteForm({ skill, onClose, onPromoted }: {
             ))}
           </select>
         ) : (
-          <p className="rounded-[7px] border border-border bg-secondary/50 px-2 py-1.5 text-[12px] text-foreground">
+          <p className="rounded-ctl border border-border bg-secondary/50 px-2 py-1.5 text-small text-foreground">
             {SKILL_SCOPE_LABELS[promoting ? target : fixedTarget]}（{promoting ? target : fixedTarget}）
           </p>
         )}
-        <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-1 text-micro leading-relaxed text-muted-foreground">
           {promoting
             ? target === 'team'
               ? '团队层由服务端按你所属的律师团队选定'
@@ -291,7 +291,7 @@ function PromoteForm({ skill, onClose, onPromoted }: {
       </div>
 
       <div className="mb-3">
-        <label htmlFor="skill-promote-note" className="mb-1 block text-[11.5px] font-[650] text-foreground">
+        <label htmlFor="skill-promote-note" className="mb-1 block text-meta font-[650] text-foreground">
           备注（给审批人看）
         </label>
         <Textarea
@@ -299,7 +299,7 @@ function PromoteForm({ skill, onClose, onPromoted }: {
           value={note}
           onChange={(event) => setNote(event.target.value)}
           placeholder="例如：按新送达规则补了第 3 段，其余未动"
-          className="min-h-[56px] text-[12px]"
+          className="min-h-[56px] text-small"
         />
       </div>
 
@@ -311,15 +311,15 @@ function PromoteForm({ skill, onClose, onPromoted }: {
 
       <SoftAckRow count={softFindings.length} checked={softAck} onChange={setSoftAck} />
       {promoting && target === 'law_firm' ? (
-        <label className="mb-2 flex items-start gap-2 text-[11px] leading-relaxed text-foreground">
+        <label className="mb-2 flex items-start gap-2 text-meta leading-relaxed text-foreground">
           <input type="checkbox" className="mt-[3px]" checked={firmAck} onChange={(event) => setFirmAck(event.target.checked)} />
           我已确认这条指令在全所范围内成立
         </label>
       ) : null}
 
-      {blocker ? <p className="mb-2 text-[11px] leading-relaxed text-status-yellow">{blocker}</p> : null}
+      {blocker ? <p className="mb-2 text-meta leading-relaxed text-status-yellow">{blocker}</p> : null}
       {serverError ? (
-        <p role="alert" className="mb-2 text-[11px] leading-relaxed text-destructive">
+        <p role="alert" className="mb-2 text-meta leading-relaxed text-destructive">
           {serverError}
         </p>
       ) : null}
@@ -341,7 +341,7 @@ function PromoteForm({ skill, onClose, onPromoted }: {
 function SoftAckRow({ count, checked, onChange }: { count: number; checked: boolean; onChange: (checked: boolean) => void }) {
   if (count === 0) return null
   return (
-    <label className="mb-2 flex items-start gap-2 text-[11px] leading-relaxed text-foreground">
+    <label className="mb-2 flex items-start gap-2 text-meta leading-relaxed text-foreground">
       <input type="checkbox" className="mt-[3px]" checked={checked} onChange={(event) => onChange(event.target.checked)} />
       我已逐条核对上面的 {count} 条软告警，确认是必要引用
     </label>

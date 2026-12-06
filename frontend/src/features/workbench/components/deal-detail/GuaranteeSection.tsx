@@ -161,7 +161,7 @@ export function GuaranteeSection({
           quote || reusable.length > 0 ? (
             <div className="space-y-2">
               {quote && quote.items.length > 0 && (
-                <ul className="overflow-hidden rounded-[8px] border border-border-light">
+                <ul className="overflow-hidden rounded-card border border-border-light">
                   {quote.items.map((item) => {
                     const picked = item.company_name === company
                     return (
@@ -173,11 +173,11 @@ export function GuaranteeSection({
                         )}
                       >
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[11.5px] leading-[1.5] font-[560]">
+                          <span className="block truncate text-meta leading-[1.5] font-[560]">
                             {item.company_name}
-                            {item.is_recommended && <span className="ml-1 text-[10px]" title="最低报价">🏆</span>}
+                            {item.is_recommended && <span className="ml-1 text-micro" title="最低报价">🏆</span>}
                           </span>
-                          <span className="block text-[10.5px] leading-[1.4] text-muted-foreground tabular-nums">
+                          <span className="block text-micro leading-[1.4] text-muted-foreground tabular-nums">
                             {quoteRange(item.min_amount, item.max_amount)} · 最高 {maxApplyAmountYi(item.max_apply_amount)}
                           </span>
                         </span>
@@ -186,7 +186,7 @@ export function GuaranteeSection({
                           disabled={picked || guaranteeRunning}
                           onClick={() => setCompanyOverride(item.company_name)}
                           className={cn(
-                            'flex-none rounded-[6px] border px-2 py-[2px] text-[10.5px] transition-colors',
+                            'flex-none rounded-ctl border px-2 py-[2px] text-micro transition-colors',
                             picked
                               ? 'border-foreground/20 bg-foreground/[0.06] text-muted-foreground'
                               : 'border-border bg-card hover:bg-secondary/60',
@@ -202,7 +202,7 @@ export function GuaranteeSection({
               {reusable.length > 0 && (
                 <div className="flex items-center gap-1.5">
                   <select
-                    className="h-[28px] min-w-0 flex-1 rounded-[7px] border border-border bg-card px-1.5 text-[11px]"
+                    className="h-[28px] min-w-0 flex-1 rounded-ctl border border-border bg-card px-1.5 text-meta"
                     value={pickedQuoteId}
                     disabled={busy != null || cannotQuote != null}
                     onChange={(e) => setPickedQuoteId(e.target.value)}
@@ -219,7 +219,7 @@ export function GuaranteeSection({
                     type="button"
                     disabled={busy != null || !pickedQuoteId}
                     onClick={() => void runQuoteOp('bind', () => bindGuaranteeQuote(caseId, Number(pickedQuoteId)))}
-                    className="flex-none rounded-[6px] border border-border bg-card px-2 py-[3px] text-[10.5px] transition-colors hover:bg-secondary/60 disabled:opacity-55"
+                    className="flex-none rounded-ctl border border-border bg-card px-2 py-[3px] text-micro transition-colors hover:bg-secondary/60 disabled:opacity-55"
                   >
                     {busy === 'bind' ? '绑定中…' : '绑定'}
                   </button>
@@ -253,11 +253,11 @@ export function GuaranteeSection({
           info ? (
             <div className="space-y-2">
               {multiRespondent && (
-                <div className="rounded-[8px] border border-dashed border-border bg-secondary/20 px-2.5 py-1.5">
-                  <p className="mb-1 text-[10.5px] font-[600] text-secondary-foreground">被申请人（默认全选）</p>
+                <div className="rounded-card border border-dashed border-border bg-secondary/20 px-2.5 py-1.5">
+                  <p className="mb-1 text-micro font-[600] text-secondary-foreground">被申请人（默认全选）</p>
                   <div className="flex flex-wrap gap-x-3 gap-y-1">
                     {respondents.map((r) => (
-                      <label key={r.party_id} className="flex cursor-pointer items-center gap-1 text-[11px]">
+                      <label key={r.party_id} className="flex cursor-pointer items-center gap-1 text-meta">
                         <input
                           type="checkbox"
                           className="size-3"
@@ -276,7 +276,7 @@ export function GuaranteeSection({
               )}
               <div className="flex items-center gap-1.5">
                 <select
-                  className="h-[28px] min-w-0 flex-1 rounded-[7px] border border-border bg-card px-1.5 text-[11px]"
+                  className="h-[28px] min-w-0 flex-1 rounded-ctl border border-border bg-card px-1.5 text-meta"
                   value={company}
                   disabled={guaranteeRunning}
                   onChange={(e) => setCompanyOverride(e.target.value)}
@@ -290,7 +290,7 @@ export function GuaranteeSection({
                   {company && !companies.includes(company) && <option value={company}>{company}</option>}
                 </select>
                 <input
-                  className="h-[28px] w-[112px] flex-none rounded-[7px] border border-border bg-card px-1.5 text-[11px]"
+                  className="h-[28px] w-[112px] flex-none rounded-ctl border border-border bg-card px-1.5 text-meta"
                   value={code}
                   disabled={guaranteeRunning}
                   placeholder="咨询员编号"

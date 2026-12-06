@@ -55,7 +55,7 @@ describe('DealRowSkeleton', () => {
     expect(section.tagName).toBe('SECTION')
     expect(section.className).toContain('mt-2.5')
     const card = section.firstElementChild as HTMLElement
-    expect(card.className).toContain('rounded-[14px]')
+    expect(card.className).toContain('rounded-panel')
     expect(card.className).toContain('border-border')
     expect(card.className).toContain('bg-card')
   })

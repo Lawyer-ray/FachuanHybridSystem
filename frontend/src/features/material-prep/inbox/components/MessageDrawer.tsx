@@ -103,18 +103,18 @@ export function MessageDrawer({
             <div className="flex items-center gap-2">
               <span
                 className={cn(
-                  'flex-none rounded-[4px] border px-1.5 py-px text-[10px] font-medium',
+                  'flex-none rounded-tag border px-1.5 py-px text-micro font-medium',
                   SOURCE_BADGE[row.source_type] ?? 'border-border bg-secondary text-secondary-foreground',
                 )}
               >
                 {SOURCE_LABEL[row.source_type] ?? row.source_name}
               </span>
               {row.has_attachments && (
-                <span className="text-[11px] text-muted-foreground">{row.attachment_count} 个附件</span>
+                <span className="text-meta text-muted-foreground">{row.attachment_count} 个附件</span>
               )}
             </div>
-            <h2 className="mt-1.5 text-[14px] font-semibold leading-snug break-words">{row.subject || '(无主题)'}</h2>
-            <p className="mt-1 text-[11.5px] text-muted-foreground break-all">
+            <h2 className="mt-1.5 text-body font-semibold leading-snug break-words">{row.subject || '(无主题)'}</h2>
+            <p className="mt-1 text-meta text-muted-foreground break-all">
               {row.sender || row.source_name}
               {row.recipient ? ` · ${row.recipient}` : ''}
             </p>
@@ -122,7 +122,7 @@ export function MessageDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-7 w-7 flex-none items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="flex h-7 w-7 flex-none items-center justify-center rounded-ctl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             aria-label="关闭"
           >
             <X className="h-4 w-4" />

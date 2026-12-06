@@ -6,7 +6,7 @@
  */
 export function HistoryError({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <div className="px-4 py-8 text-center text-[12px] text-destructive">
+    <div className="px-4 py-8 text-center text-small text-destructive">
       {error}
       <button type="button" className="ml-2 cursor-pointer underline underline-offset-3" onClick={onRetry}>
         重试

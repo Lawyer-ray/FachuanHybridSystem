@@ -20,7 +20,7 @@ type Tab = PackStatus
  * 材料包主区域：同一批 packs 的两种呈现（方案 B）。
  *
  * · grid：缩略图大卡片网格，靠图辨认是哪一包（`PackCard` 原样复用）
- * · list：紧凑单行列表，密度与收件箱列表对齐（约 py-2.5 / text-[13px]）
+ * · list：紧凑单行列表，密度与收件箱列表对齐（约 py-2.5 / text-body）
  *
  * 两种形态共用同一套外壳职责：`data-pack-idx`（键盘导航按序定位）、
  * 右键菜单（打开 / 重命名 / 删除）、离场动画（leave-left / leave-right）、
@@ -126,7 +126,7 @@ export function PackGrid({
         {packs.length === 0 && tab === 'todo' && (
           <EmptyBlock
             className={cn(
-              'rounded-[13px] border border-dashed border-zinc-300 py-16 text-sm text-secondary-foreground',
+              'rounded-panel border border-dashed border-zinc-300 py-16 text-sm text-secondary-foreground',
               viewMode === 'grid' && 'col-span-full',
             )}
           >
@@ -139,7 +139,7 @@ export function PackGrid({
              共享件只管居中与灰字 */
           <EmptyBlock
             className={cn(
-              'rounded-[13px] border border-dashed border-zinc-300 py-16 text-sm text-secondary-foreground',
+              'rounded-panel border border-dashed border-zinc-300 py-16 text-sm text-secondary-foreground',
               viewMode === 'grid' && 'col-span-full',
             )}
           >
@@ -190,7 +190,7 @@ const PackRow = memo(function PackRow({
   const time = friendlyTime(pack.received_at, { fallback: pack.received_at, else: 'md' })
 
   return (
-    <article className="mp-packet group relative flex items-center gap-3 px-3 py-2.5 text-[13px] transition-colors hover:bg-secondary">
+    <article className="mp-packet group relative flex items-center gap-3 px-3 py-2.5 text-body transition-colors hover:bg-secondary">
       {/* 打开材料包的拉伸点击层：整行可点、键盘可达，交互按钮再抬 z 压上去 */}
       <button
         type="button"
@@ -202,7 +202,7 @@ const PackRow = memo(function PackRow({
       {/* 左：小缩略（文件图标；有上传合同时用琥珀色点明） */}
       <span
         className={cn(
-          'grid h-8 w-8 flex-none place-items-center rounded-[7px] border bg-secondary text-secondary-foreground',
+          'grid h-8 w-8 flex-none place-items-center rounded-ctl border bg-secondary text-secondary-foreground',
           pack.upload_contract_name ? 'border-amber-200 bg-amber-50 text-amber-700' : 'border-border',
         )}
       >
@@ -212,14 +212,14 @@ const PackRow = memo(function PackRow({
       {/* 中：名称 + 状态 + 类型 + 时间 */}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <h3 className="min-w-0 truncate text-[13px] font-medium tracking-tight">
+          <h3 className="min-w-0 truncate text-body font-medium tracking-tight">
             {pack.subject || `材料包 ${pack.id}`}
           </h3>
-          <span className={cn('flex-none rounded-full border px-1.5 py-[1px] text-[10.5px] font-medium', badge.cls)}>
+          <span className={cn('flex-none rounded-full border px-1.5 py-[1px] text-micro font-medium', badge.cls)}>
             {badge.text}
           </span>
         </div>
-        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
           <span className="flex-none tabular-nums">{time}</span>
           {pack.pages > 0 && (
             <>
@@ -245,7 +245,7 @@ const PackRow = memo(function PackRow({
           type="button"
           onClick={() => onReject(pack)}
           title="不接：已归档留痕，未建案"
-          className="h-[27px] flex-none rounded-[7px] border border-transparent bg-transparent px-2.5 text-[12px] font-medium text-secondary-foreground transition-colors hover:border-border hover:bg-card hover:text-foreground"
+          className="h-[27px] flex-none rounded-ctl border border-transparent bg-transparent px-2.5 text-small font-medium text-secondary-foreground transition-colors hover:border-border hover:bg-card hover:text-foreground"
         >
           不接
         </button>
@@ -255,7 +255,7 @@ const PackRow = memo(function PackRow({
           disabled={!finished}
           title={finished ? '归案：绑定案件后进入办案流程' : '先完成拆分与归类'}
           className={cn(
-            'h-[27px] flex-none rounded-[7px] border px-2.5 text-[12px] font-medium transition-colors',
+            'h-[27px] flex-none rounded-ctl border px-2.5 text-small font-medium transition-colors',
             finished
               ? 'border-border bg-card text-foreground group-hover:border-foreground group-hover:bg-foreground group-hover:text-background'
               : 'cursor-not-allowed border-border bg-card text-foreground opacity-40',

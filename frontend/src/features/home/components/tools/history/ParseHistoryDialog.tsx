@@ -52,7 +52,7 @@ function HistoryResultTabs({
 
   if (!hasBlocks) {
     return (
-      <pre className="min-h-0 overflow-auto rounded-[10px] border border-border bg-background px-3 py-2.5 text-[11.5px] leading-[1.7] whitespace-pre-wrap break-all">
+      <pre className="min-h-0 overflow-auto rounded-card border border-border bg-background px-3 py-2.5 text-meta leading-[1.7] whitespace-pre-wrap break-all">
         {markdown || text || '（解析结果为空）'}
       </pre>
     )
@@ -72,7 +72,7 @@ function HistoryResultTabs({
             type="button"
             onClick={() => setView(t.key)}
             className={cn(
-              'rounded-[7px] px-2.5 py-[4px] text-[11px] font-medium transition-colors',
+              'rounded-ctl px-2.5 py-[4px] text-meta font-medium transition-colors',
               view === t.key
                 ? 'bg-foreground text-background'
                 : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -83,7 +83,7 @@ function HistoryResultTabs({
         ))}
       </div>
       {view === 'text' ? (
-        <pre className="min-h-0 overflow-auto rounded-[10px] border border-border bg-background px-3 py-2.5 text-[11.5px] leading-[1.7] whitespace-pre-wrap break-all">
+        <pre className="min-h-0 overflow-auto rounded-card border border-border bg-background px-3 py-2.5 text-meta leading-[1.7] whitespace-pre-wrap break-all">
           {markdown || text || '（解析结果为空）'}
         </pre>
       ) : (
@@ -171,7 +171,7 @@ export function ParseHistoryDialog({ open, onOpenChange }: { open: boolean; onOp
                       setPage(1)
                     }}
                     className={cn(
-                      'rounded-[7px] px-2.5 py-[5px] text-[11.5px] font-medium transition-colors',
+                      'rounded-ctl px-2.5 py-[5px] text-meta font-medium transition-colors',
                       group === g.value
                         ? 'bg-foreground text-background'
                         : 'text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -200,20 +200,20 @@ export function ParseHistoryDialog({ open, onOpenChange }: { open: boolean; onOp
                   >
                     <span
                       className={cn(
-                        'mt-[2px] flex-none rounded-[6px] border px-1.5 py-[1px] text-[10px] font-semibold whitespace-nowrap',
+                        'mt-[2px] flex-none rounded-ctl border px-1.5 py-[1px] text-micro font-semibold whitespace-nowrap',
                         badgeOf(it.status),
                       )}
                     >
                       {STATUS_LABEL[it.status] ?? it.status}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="line-clamp-1 text-[12px] leading-snug font-medium text-foreground" title={it.file_name}>
+                      <span className="line-clamp-1 text-small leading-snug font-medium text-foreground" title={it.file_name}>
                         {it.file_name}
                       </span>
-                      <span className="mt-0.5 line-clamp-1 text-[10.5px] leading-snug text-muted-foreground">
+                      <span className="mt-0.5 line-clamp-1 text-micro leading-snug text-muted-foreground">
                         {it.text_preview || (it.status === 'failed' ? it.error_message || '解析失败' : '（无预览）')}
                       </span>
-                      <span className="mt-1 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                      <span className="mt-1 flex items-center gap-1.5 text-micro text-muted-foreground">
                         {/* created_at 生成物为可选（null 兜底不渲染），避免 new Date(undefined) 得 Invalid Date */}
                         {it.created_at && <span>{format(new Date(it.created_at), 'MM-dd HH:mm')}</span>}
                         {it.backend_used && (
@@ -238,18 +238,18 @@ export function ParseHistoryDialog({ open, onOpenChange }: { open: boolean; onOp
               <button
                 type="button"
                 onClick={() => setDetailId(null)}
-                className="flex h-[26px] flex-none items-center gap-1 rounded-[7px] border border-border bg-card px-2 text-[11px] font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                className="flex h-[26px] flex-none items-center gap-1 rounded-ctl border border-border bg-card px-2 text-meta font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <ArrowLeft className="h-3 w-3" />
                 返回
               </button>
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[13px] font-semibold" title={detail?.file_name}>
+                <div className="truncate text-body font-semibold" title={detail?.file_name}>
                   {detail?.file_name ?? '正在载入…'}
                 </div>
                 {detail && (
-                  <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
-                    <span className={cn('rounded-[6px] border px-1.5 py-[1px] text-[10px] font-semibold', badgeOf(detail.status))}>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-micro text-muted-foreground">
+                    <span className={cn('rounded-ctl border px-1.5 py-[1px] text-micro font-semibold', badgeOf(detail.status))}>
                       {STATUS_LABEL[detail.status] ?? detail.status}
                     </span>
                     {/* created_at 生成物为可选（null 兜底不渲染） */}

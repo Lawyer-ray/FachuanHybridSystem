@@ -110,12 +110,12 @@ export function EngineDisagreementsInline({
           <ChevronRight className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
         )}
         <AlertTriangle className="h-3.5 w-3.5 flex-none text-amber-600" aria-hidden />
-        <span className="text-[12.5px] font-medium">{heading ?? '本段识别分歧'}</span>
-        <span className="rounded-full bg-amber-100 px-1.5 text-[10.5px] leading-4 tabular-nums text-amber-800">
+        <span className="text-small font-medium">{heading ?? '本段识别分歧'}</span>
+        <span className="rounded-full bg-amber-100 px-1.5 text-micro leading-4 tabular-nums text-amber-800">
           {mine.length}
         </span>
         {unchecked > 0 && unchecked !== mine.length && (
-          <span className="text-[11px] text-muted-foreground">（{unchecked} 处未核对）</span>
+          <span className="text-meta text-muted-foreground">（{unchecked} 处未核对）</span>
         )}
       </button>
 
@@ -190,7 +190,7 @@ function InlineRow({
         'hover:border-amber-300',
       )}
     >
-      <div className="flex items-baseline gap-1.5 text-[11.5px] leading-relaxed">
+      <div className="flex items-baseline gap-1.5 text-meta leading-relaxed">
         {onToggleChecked && (
           <input
             type="checkbox"
@@ -205,16 +205,16 @@ function InlineRow({
           disabled={!onJump}
           onClick={() => onJump?.(item.page_no, itemKey)}
           title="跳到这一页，同时画出两个引擎的框"
-          className="flex-none rounded bg-card px-1 text-[11px] tabular-nums text-foreground hover:bg-secondary"
+          className="flex-none rounded bg-card px-1 text-meta tabular-nums text-foreground hover:bg-secondary"
         >
           第{item.page_no}页
         </button>
         {item.anchor_hit && (
-          <span className="flex-none rounded bg-red-50 px-1 text-[10px] leading-4 text-red-700">
+          <span className="flex-none rounded bg-red-50 px-1 text-micro leading-4 text-red-700">
             含身份证号/账号
           </span>
         )}
-        <span className="flex-none text-[10px] leading-4 text-muted-foreground">
+        <span className="flex-none text-micro leading-4 text-muted-foreground">
           {disagreementKindLabel(item.kind)}
         </span>
       </div>
@@ -236,7 +236,7 @@ function InlineRow({
               // 两三个字。用容器查询把布局一切为二：宽栏并排、窄栏上下叠。
               // 不用断点（@media）：宽度由用户拖拽决定，与视口宽不是一回事——
               // 用户完全可以在大屏上把右栏拖到最窄。
-              className="flex flex-col gap-0.5 text-[11.5px] leading-relaxed @[220px]:flex-row @[220px]:items-start @[220px]:gap-1"
+              className="flex flex-col gap-0.5 text-meta leading-relaxed @[220px]:flex-row @[220px]:items-start @[220px]:gap-1"
             >
               <dt className="flex-none break-words text-muted-foreground @[220px]:w-[64px]">{engineLabel(v.engine)}</dt>
               {/* break-words + min-w-0：长行必须自动换行，否则窄栏会把内容挤没 */}
@@ -262,7 +262,7 @@ function InlineRow({
                   type="button"
                   onClick={() => onAdopt(item.page_no, variantFullTextOf(item, v.engine), itemKey)}
                   title={`确认 ${engineLabel(v.engine)} 这版是对的，直接写入正文`}
-                  className="flex-none self-start rounded bg-card px-1 text-[10.5px] text-secondary-foreground hover:bg-secondary @[220px]:self-auto"
+                  className="flex-none self-start rounded bg-card px-1 text-micro text-secondary-foreground hover:bg-secondary @[220px]:self-auto"
                 >
                   采用
                 </button>
@@ -277,7 +277,7 @@ function InlineRow({
         {Object.keys(suggestions).length > 0 && (
           <div
             data-engine-suggestion
-            className="mt-1 rounded bg-sky-50 px-1.5 py-1 text-[10.5px] leading-relaxed text-sky-900"
+            className="mt-1 rounded bg-sky-50 px-1.5 py-1 text-micro leading-relaxed text-sky-900"
           >
             {Object.values(suggestions).map((sg) => (
               <div key={sg.variant} className="break-words">
@@ -295,7 +295,7 @@ function InlineRow({
               type="button"
               onClick={() => onEdit(item.page_no, item.variants[0] ? variantFullTextOf(item, item.variants[0].engine) : '', itemKey)}
               title="两个引擎都不对：进编辑态，以主引擎文本为起点改"
-              className="rounded bg-card px-1.5 text-[10.5px] text-secondary-foreground hover:bg-secondary"
+              className="rounded bg-card px-1.5 text-micro text-secondary-foreground hover:bg-secondary"
             >
               ✎ 修改
             </button>

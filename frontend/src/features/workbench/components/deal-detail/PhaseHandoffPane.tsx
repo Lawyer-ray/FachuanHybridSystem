@@ -25,18 +25,18 @@ export function PhaseHandoffPane({
   const flat = flattenTree(draft)
   return (
     <div className="flex flex-col gap-3 pb-2">
-      <p className="text-[12.5px] leading-[1.7] text-muted-foreground">
+      <p className="text-small leading-[1.7] text-muted-foreground">
         把草稿带进右侧 <b className="font-[620] text-foreground">Bot</b>，接着说「职工安置单独拆一步」这类话即可。
       </p>
 
-      <div className="rounded-[8px] border border-border-light bg-secondary/40 px-3 py-2.5">
-        <div className="mb-1 text-[11.5px] font-[650] text-muted-foreground">
+      <div className="rounded-card border border-border-light bg-secondary/40 px-3 py-2.5">
+        <div className="mb-1 text-meta font-[650] text-muted-foreground">
           草稿（{flat.length} 个阶段）
         </div>
         {flat.length === 0 ? (
-          <div className="text-[12.5px] text-muted-foreground">还没有阶段，可以让 Bot 先出骨架。</div>
+          <div className="text-small text-muted-foreground">还没有阶段，可以让 Bot 先出骨架。</div>
         ) : (
-          <ul className="flex flex-col gap-0.5 text-[12.5px] leading-[1.6]">
+          <ul className="flex flex-col gap-0.5 text-small leading-[1.6]">
             {flat.map((item) => (
               <li key={item.node.key} style={{ paddingLeft: (item.depth - 1) * 14 }}>
                 <span className="text-muted-foreground tabular-nums">{item.no}</span> {item.node.name || '未命名阶段'}
@@ -58,7 +58,7 @@ export function PhaseHandoffPane({
         <button
           type="button"
           onClick={() => onHandoff(buildHandoffPrompt(draft, title))}
-          className="inline-flex h-[30px] cursor-pointer items-center rounded-[7px] border border-foreground bg-foreground px-3.5 text-[12px] font-[600] text-background transition-opacity hover:opacity-85"
+          className="inline-flex h-[30px] cursor-pointer items-center rounded-ctl border border-foreground bg-foreground px-3.5 text-small font-[600] text-background transition-opacity hover:opacity-85"
         >
           把草稿交给 Bot
         </button>

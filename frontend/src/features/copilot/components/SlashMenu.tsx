@@ -36,7 +36,7 @@ export function SlashMenu({ items, selectedIndex, onHover, onSelect }: SlashMenu
   if (items.length === 0) {
     return (
       <div
-        className="absolute bottom-full left-0 right-0 mb-1.5 rounded-[10px] border border-border bg-popover p-2.5 text-[12px] text-muted-foreground shadow-md"
+        className="absolute bottom-full left-0 right-0 mb-1.5 rounded-card border border-border bg-popover p-2.5 text-small text-muted-foreground shadow-md"
         role="listbox"
         aria-label="命令菜单"
       >
@@ -46,7 +46,7 @@ export function SlashMenu({ items, selectedIndex, onHover, onSelect }: SlashMenu
   }
   return (
     <div
-      className="absolute bottom-full left-0 right-0 mb-1.5 max-h-64 overflow-y-auto rounded-[10px] border border-border bg-popover py-1 shadow-md"
+      className="absolute bottom-full left-0 right-0 mb-1.5 max-h-64 overflow-y-auto rounded-card border border-border bg-popover py-1 shadow-md"
       role="listbox"
       aria-label="命令菜单"
     >
@@ -68,14 +68,14 @@ export function SlashMenu({ items, selectedIndex, onHover, onSelect }: SlashMenu
           </span>
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[12.5px] text-foreground">{primaryText(item)}</span>
+              <span className="truncate text-small text-foreground">{primaryText(item)}</span>
               {item.badge ? (
-                <span className="flex-none rounded-[4px] bg-secondary px-1 py-px text-[10px] leading-[1.4] text-muted-foreground">
+                <span className="flex-none rounded-tag bg-secondary px-1 py-px text-micro leading-[1.4] text-muted-foreground">
                   {item.badge}
                 </span>
               ) : null}
             </span>
-            <span className="block truncate text-[11px] text-muted-foreground">
+            <span className="block truncate text-meta text-muted-foreground">
               {item.disabled && item.disabledHint ? item.disabledHint : secondaryText(item)}
             </span>
           </span>

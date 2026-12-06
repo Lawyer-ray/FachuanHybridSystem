@@ -56,7 +56,7 @@ export function SegmentMarkdownTabs({
           <button
             type="button"
             onClick={() => onLocateBlock(null)}
-            className="flex flex-none items-center gap-0.5 rounded px-1 pb-1 text-[10.5px] text-muted-foreground transition-colors hover:text-foreground"
+            className="flex flex-none items-center gap-0.5 rounded px-1 pb-1 text-micro text-muted-foreground transition-colors hover:text-foreground"
           >
             <X className="h-3 w-3 flex-none" aria-hidden />
             取消定位
@@ -64,7 +64,7 @@ export function SegmentMarkdownTabs({
         ) : (
           <span
             title={onEditMarkdown ? '双击某一行定位到原页；右键改这一行' : '双击某一行定位到原页'}
-            className="hidden flex-none pb-1 text-[10.5px] text-muted-foreground/60 @[320px]:inline"
+            className="hidden flex-none pb-1 text-micro text-muted-foreground/60 @[320px]:inline"
           >
             {onEditMarkdown ? '双击定位 · 右键改行' : '双击定位'}
           </span>

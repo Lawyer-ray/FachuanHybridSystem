@@ -146,7 +146,7 @@ export function ArchiveChecklistPanel({
 
   return (
     <>
-      <div className="overflow-hidden rounded-[12px] border border-border bg-card">
+      <div className="overflow-hidden rounded-panel border border-border bg-card">
         {/*
           抬头：**一行标题 + 一行进度**（口径照 admin，2026-12-03 用户实指「admin 更干净」）。
           去掉了三样东西：装饰性图标方块、「精简」文字勾选框、以及单占一行的「必填项已齐备」——
@@ -154,9 +154,9 @@ export function ArchiveChecklistPanel({
         */}
         <div className="px-3.5 pt-2.5">
           <div className="flex items-center gap-2">
-            <span className="text-[13px] leading-[1.5] font-[640]">归档检查清单</span>
+            <span className="text-body leading-[1.5] font-[640]">归档检查清单</span>
             {data && (
-              <span className="rounded-[4px] border border-border-light bg-secondary px-1 text-[10px] leading-[1.6] whitespace-nowrap text-muted-foreground">
+              <span className="rounded-tag border border-border-light bg-secondary px-1 text-micro leading-[1.6] whitespace-nowrap text-muted-foreground">
                 {data.archive_category_label}
               </span>
             )}
@@ -169,7 +169,7 @@ export function ArchiveChecklistPanel({
                   title={data.compact_archive ? '当前只显示模板项与已完成项（点一下显示全部）' : '精简视图：只显示模板项与已完成项'}
                   onClick={() => void a.toggleCompact()}
                   className={cn(
-                    'grid size-[24px] place-items-center rounded-[6px] border transition-colors',
+                    'grid size-[24px] place-items-center rounded-ctl border transition-colors',
                     data.compact_archive
                       ? 'border-foreground/20 bg-secondary text-foreground'
                       : 'border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground',
@@ -183,7 +183,7 @@ export function ArchiveChecklistPanel({
                   type="button"
                   onClick={() => setExpanded((v) => !v)}
                   title="展开完整的归档检查清单"
-                  className="inline-flex h-[24px] items-center gap-0.5 rounded-[6px] border border-border bg-card px-1.5 text-[10.5px] text-secondary-foreground transition-colors hover:bg-secondary"
+                  className="inline-flex h-[24px] items-center gap-0.5 rounded-ctl border border-border bg-card px-1.5 text-micro text-secondary-foreground transition-colors hover:bg-secondary"
                 >
                   {expanded ? '收起' : `清单 ${visibleItems.length}`}
                   {expanded ? <ChevronUp className="size-3" aria-hidden /> : <ChevronDown className="size-3" aria-hidden />}
@@ -192,9 +192,9 @@ export function ArchiveChecklistPanel({
             </span>
           </div>
 
-          {q.isPending && <p className="mt-[3px] text-[11.5px] text-muted-foreground">读取中…</p>}
+          {q.isPending && <p className="mt-[3px] text-meta text-muted-foreground">读取中…</p>}
           {q.isError && (
-            <p className="mt-[3px] text-[11.5px] text-status-yellow">
+            <p className="mt-[3px] text-meta text-status-yellow">
               归档清单读取失败
               <button type="button" className="ml-1.5 underline underline-offset-2" onClick={() => void q.refetch()}>
                 重试
@@ -212,7 +212,7 @@ export function ArchiveChecklistPanel({
               </div>
               {/* 数字 + 必需项提示同一行（admin 的 `5/15（必需项: 3/5）`）；缺项名单进 title */}
               <span
-                className="flex-none text-[10.5px] text-muted-foreground tabular-nums"
+                className="flex-none text-micro text-muted-foreground tabular-nums"
                 title={missingRequired.length > 0 ? `还缺：${missingRequired.map((i) => i.name).join('、')}` : '必填项已齐备'}
               >
                 {doneCount}/{totalCount}
@@ -315,7 +315,7 @@ export function ArchiveChecklistPanel({
         */}
         {!(wide || expanded) && (
         <div className="flex items-center gap-2 border-t border-border bg-secondary/20 px-3.5 py-2.5">
-          <span className="min-w-0 flex-1 text-[11px] leading-[1.5] text-muted-foreground">
+          <span className="min-w-0 flex-1 text-meta leading-[1.5] text-muted-foreground">
             {canArchive ? '必填案卷齐备，可以归档' : `还差 ${missingRequired.length} 项必填才能归档`}
           </span>
           <ActionButton

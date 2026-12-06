@@ -24,9 +24,9 @@ export function ConsensusList({ clusters, clustersError }: { clusters: ClusterVi
   if (clustersError) {
     return (
       <div className="mt-2" data-testid="review-clusters">
-        <div className="text-[11px] font-medium text-muted-foreground">共识 / 分歧</div>
+        <div className="text-meta font-medium text-muted-foreground">共识 / 分歧</div>
         {/* 失败只是一个原因，不是一种「三份全异」的结论 */}
-        <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-500" data-testid="clusters-error">
+        <p className="mt-1 text-meta text-amber-600 dark:text-amber-500" data-testid="clusters-error">
           未成团：{clustersError}
         </p>
       </div>
@@ -38,7 +38,7 @@ export function ConsensusList({ clusters, clustersError }: { clusters: ClusterVi
   const tied = clusters.some((cluster) => cluster.tie)
   return (
     <div className="mt-2" data-testid="review-clusters">
-      <div className="text-[11px] font-medium text-muted-foreground">共识 / 分歧（同一立场的栏归为一簇）</div>
+      <div className="text-meta font-medium text-muted-foreground">共识 / 分歧（同一立场的栏归为一簇）</div>
       <ul className="mt-1 space-y-1">
         {clusters.map((cluster, index) => {
           const members = cluster.memberIds.map(agentLabel).join('、')
@@ -48,18 +48,18 @@ export function ConsensusList({ clusters, clustersError }: { clusters: ClusterVi
               key={index}
               data-testid={`cluster-${index}`}
               data-emphasized={cluster.emphasized ? 'true' : undefined}
-              className={`rounded-[6px] border px-1.5 py-1 ${
+              className={`rounded-ctl border px-1.5 py-1 ${
                 cluster.emphasized ? 'border-foreground/30 bg-background/60' : 'border-border bg-background/30'
               }`}
             >
               <div className="flex flex-wrap items-baseline gap-x-1.5">
-                <span className="text-[11px]">
+                <span className="text-meta">
                   {shared ? '共识' : '单独立场'}：{members}
                 </span>
                 {/* 代表只在「多栏共识且可判定」时出现：单栏的代表就是它自己，说了也是噪声；
                     tie 时 representativeId 已被清空 */}
                 {shared && cluster.emphasized && cluster.representativeId && (
-                  <span className="text-[10px] text-muted-foreground">代表 {agentLabel(cluster.representativeId)}</span>
+                  <span className="text-micro text-muted-foreground">代表 {agentLabel(cluster.representativeId)}</span>
                 )}
               </div>
             </li>
@@ -67,7 +67,7 @@ export function ConsensusList({ clusters, clustersError }: { clusters: ClusterVi
         })}
       </ul>
       {tied && (
-        <p className="mt-1 text-[11px] text-muted-foreground" data-testid="clusters-tie">
+        <p className="mt-1 text-meta text-muted-foreground" data-testid="clusters-tie">
           没有可判定的代表（各簇并列，未做推荐）
         </p>
       )}

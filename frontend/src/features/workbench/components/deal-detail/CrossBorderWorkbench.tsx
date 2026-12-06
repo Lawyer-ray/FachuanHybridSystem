@@ -59,7 +59,7 @@ export function CrossBorderWorkbench({
         />
       </StatStrip>
 
-      <p className="mt-2 flex items-start gap-1.5 text-[10.5px] leading-[1.65] text-muted-foreground">
+      <p className="mt-2 flex items-start gap-1.5 text-micro leading-[1.65] text-muted-foreground">
         <Scale className="mt-[2px] size-3 flex-none" />
         <span>
           合同原文请用左侧文档栏打开（真文件）；审查结论不再由本页虚构——逐条审查走 Bot，

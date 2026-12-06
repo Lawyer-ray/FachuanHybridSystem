@@ -72,7 +72,7 @@ function StatusCell({ status }: { status: ServiceItem['status'] }) {
     )
   }
   return (
-    <td className={'px-5 py-2.5 text-right align-baseline text-[11.5px] font-[600] ' + STATUS_CLS[status]}>
+    <td className={'px-5 py-2.5 text-right align-baseline text-meta font-[600] ' + STATUS_CLS[status]}>
       {STATUS_LABEL[status]}
     </td>
   )
@@ -124,20 +124,20 @@ function ItemRow({
           className={
             // whitespace-nowrap：日期是 `2026-10-17` 这类不可断的短串，允许换行
             // 会把它拆成两行（列宽被浏览器按内容比例压时必然发生），读起来断成两截
-            'whitespace-nowrap px-5 py-2.5 align-baseline text-[12.5px] tabular-nums ' +
+            'whitespace-nowrap px-5 py-2.5 align-baseline text-small tabular-nums ' +
             (it.today ? 'font-[650] text-status-red' : 'text-muted-foreground')
           }
         >
           {/* 完整日期：截成 06-09 会丢掉年份，跨年度服务期（如 2026-03 至
               2027-03）里同一月日可能指两年，必须带年 */}
           {it.date || '—'}
-          {it.today && <div className="text-[10.5px]">今天</div>}
+          {it.today && <div className="text-micro">今天</div>}
         </td>
         <td className="py-2.5 align-baseline">
           {/* 原来每行一个 `border + bg-secondary` 的小 chip：13 行就是 13 个灰盒子，
               而这一列只有「办案 / 往来」两种值时，盒子并不增加任何信息。降为纯文字，
               表格的分隔交给行线——参考 build_brief 大事记简表「表内只画横线、不画竖线」 */}
-          <span className="whitespace-nowrap text-[10.5px] text-muted-foreground">{it.kind}</span>
+          <span className="whitespace-nowrap text-micro text-muted-foreground">{it.kind}</span>
         </td>
         <td className="py-2.5 align-baseline">
           <div className="flex items-center gap-1 font-[620]">
@@ -148,13 +148,13 @@ function ItemRow({
             )}
             {it.title || <span className="text-muted-foreground/70">未命名事项</span>}
           </div>
-          {it.detail && <div className="mt-0.5 text-[11.5px] text-muted-foreground">{it.detail}</div>}
+          {it.detail && <div className="mt-0.5 text-meta text-muted-foreground">{it.detail}</div>}
         </td>
         <td className="py-2.5 align-baseline">
           {it.fileCount ? (
-            <span className="text-[12px] text-secondary-foreground">{it.fileCount} 个文件</span>
+            <span className="text-small text-secondary-foreground">{it.fileCount} 个文件</span>
           ) : (
-            <span className="text-[11.5px] text-muted-foreground/50">—</span>
+            <span className="text-meta text-muted-foreground/50">—</span>
           )}
         </td>
         <StatusCell status={it.status} />
@@ -165,7 +165,7 @@ function ItemRow({
           <td />
           <td colSpan={4} className="py-2 pr-5">
             {loading ? (
-              <span className="text-[11.5px] text-muted-foreground">读取交付物…</span>
+              <span className="text-meta text-muted-foreground">读取交付物…</span>
             ) : files && files.length > 0 ? (
               <div className="flex flex-wrap gap-x-4 gap-y-1.5">
                 {files.map((f) => (
@@ -176,7 +176,7 @@ function ItemRow({
                       e.stopPropagation()
                       onOpenDeliverable?.({ subpath: f.subpath, name: f.name })
                     }}
-                    className="inline-flex max-w-[320px] items-center gap-1.5 text-left text-[12px] text-secondary-foreground transition-colors hover:text-foreground"
+                    className="inline-flex max-w-[320px] items-center gap-1.5 text-left text-small text-secondary-foreground transition-colors hover:text-foreground"
                     title={f.name}
                   >
                     <FileKindBadge name={f.name} />
@@ -185,7 +185,7 @@ function ItemRow({
                 ))}
               </div>
             ) : (
-              <span className="text-[11.5px] text-muted-foreground">该事项下没有文件（只有子目录或为空）</span>
+              <span className="text-meta text-muted-foreground">该事项下没有文件（只有子目录或为空）</span>
             )}
           </td>
         </tr>
@@ -232,15 +232,15 @@ export function ServiceItemStream({
   /** 全部同一状态时把「已交付」收到表头说一次（见 StatusCell 的注释） */
   const allDelivered = items.length > 0 && items.every((i) => i.status === 'done')
   return (
-    <div className="rounded-[12px] border border-border bg-card shadow-sm">
+    <div className="rounded-panel border border-border bg-card shadow-sm">
       <div className="flex items-center gap-2.5 px-5 pt-3.5">
-        <b className="text-[14px] font-[680]">服务事项</b>
-        <span className="rounded-full bg-secondary px-2 text-[11px] font-[600] leading-[18px] text-muted-foreground tabular-nums">
+        <b className="text-body font-[680]">服务事项</b>
+        <span className="rounded-full bg-secondary px-2 text-meta font-[600] leading-[18px] text-muted-foreground tabular-nums">
           {items.length}
         </span>
         {/* 全部同一状态时在这里说一次，行里就不再重复——参考 `skin.js:101`「计数在表头出现一次、
             行里不重复」。这是把状态列清空成灰点的前提：信息没有丢，只是搬到了更该在的位置 */}
-        {allDelivered && <span className="text-[11px] text-muted-foreground/70">全部已交付</span>}
+        {allDelivered && <span className="text-meta text-muted-foreground/70">全部已交付</span>}
         {/* 标题区只留选择器：目录名已在选择器里显示，再写一遍「本年度 · 3-办案」
             是同一信息说两遍；「本年度」由下方 note 的服务期范围表达更准确 */}
 
@@ -249,7 +249,7 @@ export function ServiceItemStream({
             value={sourceSubpath ?? ''}
             onChange={(e) => onChangeSource(e.target.value || null)}
             title="事项从哪个目录读取（目录名即事项名，前缀日期即发生日）"
-            className="h-[24px] max-w-[160px] cursor-pointer truncate rounded-[6px] border border-border bg-card px-1.5 text-[11px] text-secondary-foreground"
+            className="h-[24px] max-w-[160px] cursor-pointer truncate rounded-ctl border border-border bg-card px-1.5 text-meta text-secondary-foreground"
           >
             <option value="">自动（找「办案」目录）</option>
             {candidates.map((c) => (
@@ -263,7 +263,7 @@ export function ServiceItemStream({
           <button
             type="button"
             onClick={onAdd}
-            className="ml-auto inline-flex h-[27px] items-center gap-1 rounded-[7px] border border-border bg-card px-2.5 text-[11.5px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
+            className="ml-auto inline-flex h-[27px] items-center gap-1 rounded-ctl border border-border bg-card px-2.5 text-meta font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
           >
             <Plus className="size-3.5" />
             记事项
@@ -272,13 +272,13 @@ export function ServiceItemStream({
       </div>
 
       {error && (
-        <div className="mx-5 mt-2 rounded-[7px] border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-[11.5px] leading-[1.6] text-destructive">
+        <div className="mx-5 mt-2 rounded-ctl border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-meta leading-[1.6] text-destructive">
           目录读取失败：{error}——这不等于「没有事项」，先看绑定根是否还在、目录是否被移走。
         </div>
       )}
 
       {items.length === 0 ? (
-        <EmptyBlock className="px-5 py-6 text-[12.5px] leading-relaxed">
+        <EmptyBlock className="px-5 py-6 text-small leading-relaxed">
           {isLoading ? (
             '正在读取事项目录…'
           ) : sourceSubpath ? (
@@ -292,11 +292,11 @@ export function ServiceItemStream({
           )}
         </EmptyBlock>
       ) : (
-        <table className="mt-1 w-full table-fixed border-collapse text-[13px]">
+        <table className="mt-1 w-full table-fixed border-collapse text-body">
           <thead>
             {/* 表头下线 `border-border` 比行间线 `border-border/60` 重一档：
                 参考 table.chron 的做法（表头 .16 黑、行间 .08 黑），层次靠线的两档，不靠底色 */}
-            <tr className="border-b border-border text-[11px] text-muted-foreground/70">
+            <tr className="border-b border-border text-meta text-muted-foreground/70">
               <th className="w-[116px] px-5 py-2 text-left font-[600] tracking-[0.03em]">日期</th>
               <th className="w-[68px] py-2 text-left font-[600] tracking-[0.03em]">类型</th>
               <th className="py-2 text-left font-[600] tracking-[0.03em]">事项</th>
@@ -313,7 +313,7 @@ export function ServiceItemStream({
       )}
 
       {note && (
-        <div className="border-t border-border-light px-5 py-2.5 text-[11.5px] text-muted-foreground">
+        <div className="border-t border-border-light px-5 py-2.5 text-meta text-muted-foreground">
           <FileText className="mr-1 inline size-3 align-[-2px]" />
           {note}
         </div>

@@ -40,7 +40,7 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
     <details
       data-testid="review-summary"
       aria-label="多答评审"
-      className="group mt-2 min-w-0 rounded-[8px] border border-border bg-secondary/30 px-2 py-1.5 text-xs"
+      className="group mt-2 min-w-0 rounded-card border border-border bg-secondary/30 px-2 py-1.5 text-xs"
     >
       <summary className="flex min-w-0 cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
         <span className="flex-none font-medium">评审</span>
@@ -53,7 +53,7 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
             <span
               key={lane.lane}
               data-testid={`review-badge-${lane.lane}`}
-              className="rounded-full bg-background px-1.5 py-px text-[10px] tabular-nums text-muted-foreground"
+              className="rounded-full bg-background px-1.5 py-px text-micro tabular-nums text-muted-foreground"
               title={`${lane.label}：${lane.score === null ? '无有效判定' : `${Math.round(lane.score * 100)}%`}`}
             >
               {lane.label} {lane.score === null ? '—' : `${Math.round(lane.score * 100)}%`}
@@ -71,7 +71,7 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
 
       {review.stage === 'shadow' && (
         <p
-          className="mt-1 text-[10px] text-muted-foreground"
+          className="mt-1 text-micro text-muted-foreground"
           title="影子模式：评审与采纳都只展示/留痕，不触发任何自动动作"
         >
           影子模式：评审与采纳只展示/留痕，不触发任何自动动作
@@ -94,7 +94,7 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
                   onClick={() => setOpenLane(open ? null : lane.lane)}
                   title="点开看逐条 rubric 判定与 judge 引用的原文"
                   data-testid={`lane-score-${lane.lane}`}
-                  className="flex-none rounded-[4px] px-1 text-[11px] tabular-nums text-foreground/80 transition-colors hover:bg-secondary"
+                  className="flex-none rounded-tag px-1 text-meta tabular-nums text-foreground/80 transition-colors hover:bg-secondary"
                 >
                   {lane.score === null ? '无有效判定' : `${Math.round(lane.score * 100)}%`}
                 </button>
@@ -115,7 +115,7 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
 
       {review.conflicts.length > 0 && (
         <div className="mt-2" data-testid="review-conflicts">
-          <div className="text-[11px] font-medium text-muted-foreground">分歧点（同一条 rubric 各栏判断相反）</div>
+          <div className="text-meta font-medium text-muted-foreground">分歧点（同一条 rubric 各栏判断相反）</div>
           <ul className="mt-1 space-y-1.5">
             {review.conflicts.map((pair) => (
               <ConflictPair key={pair.rubricId} pair={pair} />

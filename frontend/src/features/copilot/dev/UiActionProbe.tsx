@@ -266,8 +266,8 @@ export default function UiActionProbe() {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-6 text-foreground">
       <header className="flex flex-col gap-1">
-        <h1 className="text-[15px] font-semibold">界面动作探针（仅 dev 构建存在）</h1>
-        <p className="text-[12px] leading-5 text-muted-foreground">
+        <h1 className="text-lead font-semibold">界面动作探针（仅 dev 构建存在）</h1>
+        <p className="text-small leading-5 text-muted-foreground">
           点按钮看下面三行实测输出。允许类动作在未登录时会被 RequireAuth 前转到 /login，这不算失败：
           判定看 probe-run 是不是 ok、地址有没有离开本页。
         </p>
@@ -280,21 +280,21 @@ export default function UiActionProbe() {
 
       <section className="flex flex-col gap-2">
         {PROBE_CASES.map((item) => (
-          <div key={item.id} className="flex flex-col gap-1 rounded-[9px] border border-border p-2.5">
+          <div key={item.id} className="flex flex-col gap-1 rounded-card border border-border p-2.5">
             <button
               type="button"
               data-testid={`probe-case-${item.id}`}
               onClick={() => fire(item)}
-              className="self-start rounded-[6px] border border-border bg-card px-2.5 py-1 text-[12.5px] transition-colors hover:bg-secondary hover:text-foreground"
+              className="self-start rounded-ctl border border-border bg-card px-2.5 py-1 text-small transition-colors hover:bg-secondary hover:text-foreground"
             >
               {item.label}
             </button>
-            <span className="text-[11.5px] text-muted-foreground">期望：{item.expected}</span>
+            <span className="text-meta text-muted-foreground">期望：{item.expected}</span>
           </div>
         ))}
       </section>
 
-      <section className="flex flex-col gap-1 rounded-[9px] border border-border bg-card p-2.5 font-mono text-[12px]">
+      <section className="flex flex-col gap-1 rounded-card border border-border bg-card p-2.5 font-mono text-small">
         <div data-testid="probe-loc">probe-loc：{location.pathname + location.search}</div>
         <div data-testid="probe-run">probe-run：{shownRun}</div>
         <div data-testid="probe-launch">probe-launch：{shownLaunch}</div>

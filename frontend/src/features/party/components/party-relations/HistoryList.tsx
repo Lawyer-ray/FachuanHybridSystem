@@ -21,16 +21,16 @@ export function HistoryList({ items, total }: { items: PartyHistoryItem[]; total
         {items.map((item, index) => (
           <li key={`${item.at}-${item.field ?? item.action}-${index}`} className="px-4 py-2.5">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span className="text-[11.5px] text-muted-foreground tabular-nums">
+              <span className="text-meta text-muted-foreground tabular-nums">
                 {formatWhen(item.at)}
               </span>
-              <span className="text-[11.5px] text-muted-foreground">{item.user || '系统'}</span>
-              <span className="text-[12.5px] font-[550] text-foreground">{fieldName(item)}</span>
+              <span className="text-meta text-muted-foreground">{item.user || '系统'}</span>
+              <span className="text-small font-[550] text-foreground">{fieldName(item)}</span>
             </div>
             {item.old_value == null && item.new_value == null ? null : (
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px]">
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-small">
                 {item.old_value == null ? null : (
-                  <del className="rounded-[4px] bg-status-red-bg px-1 py-[1px] text-status-red line-through decoration-status-red/50">
+                  <del className="rounded-tag bg-status-red-bg px-1 py-[1px] text-status-red line-through decoration-status-red/50">
                     {item.old_value || '（空）'}
                   </del>
                 )}
@@ -38,7 +38,7 @@ export function HistoryList({ items, total }: { items: PartyHistoryItem[]; total
                   <span className="text-muted-foreground">→</span>
                 )}
                 {item.new_value == null ? null : (
-                  <ins className="rounded-[4px] bg-status-green-bg px-1 py-[1px] text-status-green no-underline">
+                  <ins className="rounded-tag bg-status-green-bg px-1 py-[1px] text-status-green no-underline">
                     {item.new_value || '（空）'}
                   </ins>
                 )}
@@ -48,7 +48,7 @@ export function HistoryList({ items, total }: { items: PartyHistoryItem[]; total
         ))}
       </ul>
       {total > items.length ? (
-        <p className="border-t border-border-light px-4 py-2 text-[11px] text-muted-foreground">
+        <p className="border-t border-border-light px-4 py-2 text-meta text-muted-foreground">
           仅显示最近 {items.length} 条，共 {total} 条
         </p>
       ) : null}

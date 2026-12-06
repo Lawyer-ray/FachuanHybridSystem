@@ -37,7 +37,7 @@ export function EvidenceCasePanel({ caseId }: { caseId: number }) {
     return (
       <EmptyBlock>
         本案还没有证据清单
-        <div className="mt-1 text-[11px] text-muted-foreground/70">请在后台创建清单，或等后续版本在前端新建</div>
+        <div className="mt-1 text-meta text-muted-foreground/70">请在后台创建清单，或等后续版本在前端新建</div>
       </EmptyBlock>
     )
   }

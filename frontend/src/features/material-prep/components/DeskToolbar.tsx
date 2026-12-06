@@ -126,7 +126,7 @@ function ArchiveSettingsButton({ onClick }: { onClick?: () => void }) {
       onClick={() => onClick?.()}
       aria-label="邮件自动归档设置"
       title="邮件自动归档设置"
-      className="flex h-[28px] w-[28px] flex-none items-center justify-center rounded-[7px] border border-input bg-background text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+      className="flex h-[28px] w-[28px] flex-none items-center justify-center rounded-ctl border border-input bg-background text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
     >
       <FolderCog className="h-3.5 w-3.5" aria-hidden />
     </button>
@@ -167,7 +167,7 @@ function SourceMenu({
         aria-label={`收件箱来源：${current}`}
         title="切换收件箱来源"
         className={cn(
-          'flex h-[28px] flex-none items-center gap-1.5 rounded-[7px] border border-input bg-background px-2.5 text-[12px] font-medium text-secondary-foreground transition-colors',
+          'flex h-[28px] flex-none items-center gap-1.5 rounded-ctl border border-input bg-background px-2.5 text-small font-medium text-secondary-foreground transition-colors',
           'hover:bg-secondary hover:text-foreground data-[state=open]:bg-secondary',
         )}
       >
@@ -187,7 +187,7 @@ function SourceMenu({
           }}
         >
           {INBOX_SELECTABLE_SOURCES.map((tab) => (
-            <DropdownMenuRadioItem key={tab.key} value={tab.key} className="text-[12.5px]">
+            <DropdownMenuRadioItem key={tab.key} value={tab.key} className="text-small">
               {tab.label}
             </DropdownMenuRadioItem>
           ))}
@@ -200,7 +200,7 @@ function SourceMenu({
             menuitem* / group / separator 这类子节点；裸段落不合 ARIA 菜单内容模型。
             Label 仍不可聚焦（它也进不了方向键序列），但语义上合法。
             文案取自常量，与空态引导的标题共用一句，避免两处措辞漂移。 */}
-        <DropdownMenuLabel className="px-2 py-1.5 text-[11px] font-normal leading-relaxed text-muted-foreground">
+        <DropdownMenuLabel className="px-2 py-1.5 text-meta font-normal leading-relaxed text-muted-foreground">
           {COURT_SMS_UNAVAILABLE_NOTE}
         </DropdownMenuLabel>
       </DropdownMenuContent>
@@ -226,7 +226,7 @@ function UnreadToggle({
       onClick={() => onUnreadOnlyChange?.(!unreadOnly)}
       aria-pressed={Boolean(unreadOnly)}
       className={cn(
-        'flex items-center gap-1 rounded-[7px] px-2.5 py-1 text-[12px] font-medium transition-colors',
+        'flex items-center gap-1 rounded-ctl px-2.5 py-1 text-small font-medium transition-colors',
         unreadOnly
           ? 'bg-foreground text-background'
           : 'text-secondary-foreground hover:bg-secondary hover:text-foreground',
@@ -236,7 +236,7 @@ function UnreadToggle({
       {count > 0 && (
         <span
           className={cn(
-            'rounded-[99px] px-1 text-[10px] font-semibold',
+            'rounded-pill px-1 text-micro font-semibold',
             unreadOnly ? 'bg-background/20 text-background' : 'bg-status-blue-bg text-status-blue',
           )}
         >
@@ -258,14 +258,14 @@ function SearchBox({
   searching?: boolean
 }) {
   return (
-    <label className="flex h-[28px] w-[200px] items-center gap-1.5 rounded-[7px] border border-input bg-background px-2 transition-colors focus-within:border-ring/40 max-[680px]:w-auto max-[680px]:min-w-0 max-[680px]:flex-1">
+    <label className="flex h-[28px] w-[200px] items-center gap-1.5 rounded-ctl border border-input bg-background px-2 transition-colors focus-within:border-ring/40 max-[680px]:w-auto max-[680px]:min-w-0 max-[680px]:flex-1">
       <Search className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
       <input
         value={search}
         onChange={(e) => onSearchChange?.(e.target.value)}
         placeholder="搜主题 / 发件人"
         aria-label="搜索收件箱"
-        className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-muted-foreground"
+        className="min-w-0 flex-1 bg-transparent text-small outline-none placeholder:text-muted-foreground"
       />
       {searching && search && <Loader2 className="h-3 w-3 flex-none animate-spin text-muted-foreground" />}
     </label>
@@ -290,7 +290,7 @@ function ViewToggle({
   onViewModeChange?: (m: DeskViewMode) => void
 }) {
   return (
-    <div className="flex items-center gap-0.5 rounded-[7px] border border-input bg-background p-[2px]">
+    <div className="flex items-center gap-0.5 rounded-ctl border border-input bg-background p-[2px]">
       {VIEW_MODES.map((m) => (
         <button
           key={m.key}
@@ -299,7 +299,7 @@ function ViewToggle({
           aria-pressed={viewMode === m.key}
           title={m.label}
           className={cn(
-            'flex items-center gap-1 rounded-[6px] px-2 py-1 text-[12px] font-medium transition-colors',
+            'flex items-center gap-1 rounded-ctl px-2 py-1 text-small font-medium transition-colors',
             viewMode === m.key
               ? 'bg-secondary text-foreground'
               : 'text-muted-foreground hover:text-foreground',

@@ -161,7 +161,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
 
         <div className="flex flex-col gap-4 pt-1">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="new-project-name" className="text-[12px] font-medium">
+            <label htmlFor="new-project-name" className="text-small font-medium">
               项目名称
             </label>
             {/* 边打边给当事人 / 案由候选：这两类都是库里已有的数据，不该让人裸敲 */}
@@ -175,7 +175,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
 
           {/* ① AI 智能导入合同：把合同文件拖进来，LLM 解析后回填 */}
           <div className="flex flex-col gap-1.5">
-            <span className="flex items-center gap-1.5 text-[12px] font-medium">
+            <span className="flex items-center gap-1.5 text-small font-medium">
               <Sparkles className="size-3.5 text-muted-foreground" />
               AI 智能导入合同（可选）
             </span>
@@ -192,17 +192,17 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                 if (f) void analyze(f)
               }}
               className={cn(
-                'flex flex-col items-center justify-center gap-1 rounded-[9px] border border-dashed px-4 py-5 text-center transition-colors',
+                'flex flex-col items-center justify-center gap-1 rounded-card border border-dashed px-4 py-5 text-center transition-colors',
                 dragOver ? 'border-foreground/50 bg-secondary/60' : 'border-border hover:border-foreground/25',
               )}
             >
               {aiBusy ? (
-                <span className="flex items-center gap-2 text-[12px] text-muted-foreground">
+                <span className="flex items-center gap-2 text-small text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" /> 正在解析合同（几十秒，别关窗口）…
                 </span>
               ) : (
                 <>
-                  <span className="text-[12.5px]">
+                  <span className="text-small">
                     把合同文件拖到这里，或{' '}
                     <button
                       type="button"
@@ -212,7 +212,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                       点击选择文件
                     </button>
                   </span>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-meta text-muted-foreground">
                     一次一份（docx / pdf / txt）；文件只用于本次解析，不会归到项目材料里
                   </span>
                 </>
@@ -229,18 +229,18 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                 if (f) void analyze(f)
               }}
             />
-            {aiError && <p className="text-[11.5px] leading-[1.6] text-status-yellow">{aiError}</p>}
+            {aiError && <p className="text-meta leading-[1.6] text-status-yellow">{aiError}</p>}
             {aiResult && draft && (
-              <div className="rounded-[8px] border border-border bg-secondary/30 px-3 py-2">
+              <div className="rounded-card border border-border bg-secondary/30 px-3 py-2">
                 <div className="flex items-start gap-2">
                   <div className="min-w-0 flex-1">
-                    <p className="text-[11.5px] font-[620]">
+                    <p className="text-meta font-[620]">
                       已解析 {aiResult.document.filename}
                       <span className="ml-1.5 font-normal text-muted-foreground">
                         {aiResult.document.char_count} 字 · {aiResult.model}
                       </span>
                     </p>
-                    <p className="mt-1 text-[11px] leading-[1.55] text-muted-foreground">
+                    <p className="mt-1 text-meta leading-[1.55] text-muted-foreground">
                       我方 {draft.parties.filter((p) => p.suggested_role === 'PRINCIPAL').length} ·
                       对方 {draft.parties.filter((p) => p.suggested_role !== 'PRINCIPAL').length} ·
                       已匹配客户 {draft.parties.filter((p) => p.client_id != null).length}/
@@ -248,7 +248,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                       {draft.needs_review.length ? ` · 待复核：${draft.needs_review.join('、')}` : ''}
                     </p>
                     {aiResult.warnings.length > 0 && (
-                      <p className="mt-1 text-[11px] leading-[1.55] text-status-yellow">{aiResult.warnings[0]}</p>
+                      <p className="mt-1 text-meta leading-[1.55] text-status-yellow">{aiResult.warnings[0]}</p>
                     )}
                   </div>
                   <button
@@ -266,7 +266,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
 
           {/* ② 从 OA 案号导入 */}
           <div className="flex flex-col gap-1.5">
-            <span className="flex items-center gap-1.5 text-[12px] font-medium">
+            <span className="flex items-center gap-1.5 text-small font-medium">
               <Link2 className="size-3.5 text-muted-foreground" />
               从 OA 案号导入（可选）
             </span>
@@ -284,14 +284,14 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                 {oaBusy ? <Loader2 className="size-3.5 animate-spin" /> : '查询'}
               </Button>
             </div>
-            {oaError && <p className="text-[11.5px] leading-[1.6] text-status-yellow">{oaError}</p>}
+            {oaError && <p className="text-meta leading-[1.6] text-status-yellow">{oaError}</p>}
             {oaPreview && (
-              <div className="rounded-[8px] border border-border bg-secondary/30 px-3 py-2">
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[11.5px]">
+              <div className="rounded-card border border-border bg-secondary/30 px-3 py-2">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-meta">
                   <span className="font-[620] text-foreground">{oaPreview.name || '（OA 无案件名）'}</span>
                   {oaPreview.case_number && <span className="text-muted-foreground">案号 {oaPreview.case_number}</span>}
                 </div>
-                <p className="mt-1 text-[11px] leading-[1.55] text-muted-foreground">
+                <p className="mt-1 text-meta leading-[1.55] text-muted-foreground">
                   {OA_CASE_TYPE_LABEL[oaPreview.case_type ?? ''] ?? oaPreview.case_type ?? '案型未知'}
                   {' · '}我方 {oaPreview.clients.length} · 对方 {oaPreview.opponents.length}
                   {oaPreview.clients.some((c) => c.client_id == null) || oaPreview.opponents.some((c) => c.client_id == null)

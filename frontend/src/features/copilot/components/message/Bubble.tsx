@@ -72,7 +72,7 @@ export const Bubble = memo(function Bubble({
         <div className="flex min-w-0 flex-1 flex-col items-end gap-1">
           {biz && bizHint && (
             <span
-              className="flex max-w-full items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] text-muted-foreground"
+              className="flex max-w-full items-center gap-1 rounded-ctl border border-border bg-card px-1.5 py-0.5 text-meta text-muted-foreground"
               title={`本条消息归属：${biz.unit}「${bizHint.title}」 ${biz.ref}（AI 据此直达对应案件/合同的数据）`}
             >
               <Briefcase className="h-3 w-3 flex-none text-foreground" />
@@ -86,7 +86,7 @@ export const Bubble = memo(function Bubble({
           )}
           {pageHint && (
             <span
-              className="flex max-w-full items-center gap-1 rounded-[6px] border border-border bg-card px-1.5 py-0.5 text-[11px] text-muted-foreground"
+              className="flex max-w-full items-center gap-1 rounded-ctl border border-border bg-card px-1.5 py-0.5 text-meta text-muted-foreground"
               title={`发送时所在页面：${pageHint}（AI 可据此了解页面内容）`}
             >
               <MapPin className="h-3 w-3 flex-none text-foreground" />
@@ -107,14 +107,14 @@ export const Bubble = memo(function Bubble({
             // data-copilot-selection-root：用户气泡正文也允许「选中即引用」
             <div
               data-copilot-selection-root
-              className="max-w-full rounded-[12px] rounded-br-[4px] bg-foreground px-3 py-2 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-background"
+              className="max-w-full rounded-panel rounded-br-[4px] bg-foreground px-3 py-2 text-body leading-relaxed break-words whitespace-pre-wrap text-background"
             >
               {message.content}
             </div>
           )}
           {message.createdAt ? (
             <time
-              className="text-[10.5px] text-muted-foreground tabular-nums"
+              className="text-micro text-muted-foreground tabular-nums"
               dateTime={new Date(message.createdAt).toISOString()}
               title={new Date(message.createdAt).toLocaleString('zh-CN')}
             >
@@ -133,7 +133,7 @@ export const Bubble = memo(function Bubble({
   // 栏头，看起来像「回答了但内容丢了」——律师会去查是不是系统坏了。
   if (message.failed && !message.content && !message.streaming) {
     return (
-      <div className="text-[12px] leading-relaxed text-muted-foreground" data-testid="answer-failed">
+      <div className="text-small leading-relaxed text-muted-foreground" data-testid="answer-failed">
         本轮未做
       </div>
     )
@@ -141,7 +141,7 @@ export const Bubble = memo(function Bubble({
 
   const showCopy = !message.streaming && Boolean(message.content)
   return (
-    <div data-msg-id={message.id} className="group relative max-w-full text-[13px] leading-relaxed text-foreground">
+    <div data-msg-id={message.id} className="group relative max-w-full text-body leading-relaxed text-foreground">
       <ThinkingBlock message={message} />
       {/* 「还在干活」要出现在**律师的注意力焦点**上（本栏气泡内、正文之前），
           而不是转录流里某一行工具条——后者他根本不会去看（见 StreamActivity） */}
@@ -164,7 +164,7 @@ export const Bubble = memo(function Bubble({
           原时间顺序平铺（那条路径的顺序本身就是对的）。 */}
       {message.tools && message.tools.length > 0 && <OwnToolList tools={message.tools} />}
       {message.truncated && (
-        <span className="ml-1.5 rounded-[4px] border border-border px-1 py-px text-[10.5px] text-muted-foreground">已中断</span>
+        <span className="ml-1.5 rounded-tag border border-border px-1 py-px text-micro text-muted-foreground">已中断</span>
       )}
       {showCopy && (
         <>

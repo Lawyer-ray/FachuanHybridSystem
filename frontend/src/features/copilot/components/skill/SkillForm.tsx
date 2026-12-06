@@ -39,7 +39,7 @@ function SkillBodyMeter({ body }: { body: string }) {
   const tone =
     size.level === 'over' ? 'text-destructive' : size.level === 'segment' ? 'text-status-yellow' : 'text-muted-foreground'
   return (
-    <p className={`mt-1 text-[10.5px] leading-relaxed ${tone}`} aria-live="polite">
+    <p className={`mt-1 text-micro leading-relaxed ${tone}`} aria-live="polite">
       {size.bytes} 字节{size.hint ? ` · ${size.hint}` : ''}
     </p>
   )
@@ -49,16 +49,16 @@ function SkillBodyMeter({ body }: { body: string }) {
 function Field({ id, label, hint, error, children }: { id: string; label: string; hint?: string; error?: string; children: ReactNode }) {
   return (
     <div className="mb-3">
-      <label htmlFor={id} className="mb-1 block text-[11.5px] font-[650] text-foreground">
+      <label htmlFor={id} className="mb-1 block text-meta font-[650] text-foreground">
         {label}
       </label>
       {children}
       {error ? (
-        <p role="alert" className="mt-1 text-[10.5px] leading-relaxed text-destructive">
+        <p role="alert" className="mt-1 text-micro leading-relaxed text-destructive">
           {error}
         </p>
       ) : hint ? (
-        <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">{hint}</p>
+        <p className="mt-1 text-micro leading-relaxed text-muted-foreground">{hint}</p>
       ) : null}
     </div>
   )
@@ -84,7 +84,7 @@ export function SkillForm({
           value={values.title}
           onChange={(e) => onChange('title', e.target.value)}
           placeholder="例如：合同审查三段式"
-          className="h-8 text-[12.5px]"
+          className="h-8 text-small"
           aria-invalid={Boolean(errors.title)}
         />
       </Field>
@@ -100,7 +100,7 @@ export function SkillForm({
           value={values.name}
           readOnly={mode === 'edit'}
           onChange={(e) => onChange('name', e.target.value)}
-          className="h-8 font-mono text-[12px]"
+          className="h-8 font-mono text-small"
           aria-invalid={Boolean(errors.name)}
         />
       </Field>
@@ -116,7 +116,7 @@ export function SkillForm({
           value={values.description}
           onChange={(e) => onChange('description', e.target.value)}
           placeholder="例如：审阅买卖合同时，按主体、标的、违约、争议解决四段逐项核对"
-          className="h-8 text-[12.5px]"
+          className="h-8 text-small"
           aria-invalid={Boolean(errors.description)}
         />
       </Field>
@@ -128,7 +128,7 @@ export function SkillForm({
           onChange={(e) => onChange('body', e.target.value)}
           rows={10}
           placeholder={'写做法，不写客户名/案号/金额。例如：\n1. 先列主体与签章页是否齐全\n2. 标的条款核对数量、单价、总价是否自洽\n3. 违约责任看是否对等、有无上限'}
-          className="min-h-40 resize-y font-mono text-[12px]"
+          className="min-h-40 resize-y font-mono text-small"
           aria-invalid={Boolean(errors.body)}
         />
         <SkillBodyMeter body={values.body} />

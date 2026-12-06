@@ -44,10 +44,10 @@ export function ContractPicker({
     <Dialog open={open} onOpenChange={(v) => (v ? onOpenChange(true) : close())}>
       <DialogContent className="grid-cols-[minmax(0,1fr)] gap-0 p-5 sm:max-w-[520px]">
         <DialogHeader className="pb-3">
-          <DialogTitle className="text-[15px]">换个项目</DialogTitle>
+          <DialogTitle className="text-lead">换个项目</DialogTitle>
         </DialogHeader>
 
-        <p className="mb-3 text-[11.5px] leading-[1.6] text-muted-foreground">
+        <p className="mb-3 text-meta leading-[1.6] text-muted-foreground">
           选定后发票挂到该项目名下；收款需在项目页再关联（原系统建议的收款只对原项目有效）。
         </p>
 
@@ -58,12 +58,12 @@ export function ContractPicker({
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             placeholder="搜索项目名称或建档号"
-            className="h-[32px] pl-8 text-[12.5px]"
+            className="h-[32px] pl-8 text-small"
           />
         </div>
 
         {q.isError && (
-          <div className="px-2 py-4 text-center text-[12px] text-destructive">
+          <div className="px-2 py-4 text-center text-small text-destructive">
             {errMessage(q.error, '项目列表加载失败')}
             <button type="button" className="ml-1.5 underline underline-offset-3" onClick={() => void q.refetch()}>
               重试
@@ -72,17 +72,17 @@ export function ContractPicker({
         )}
 
         {!q.isError && q.isLoading && (
-          <div className="px-2 py-4 text-center text-[12px] text-muted-foreground">正在载入…</div>
+          <div className="px-2 py-4 text-center text-small text-muted-foreground">正在载入…</div>
         )}
 
         {!q.isError && !q.isLoading && rows.length === 0 && (
-          <div className="px-2 py-4 text-center text-[12px] text-muted-foreground">
+          <div className="px-2 py-4 text-center text-small text-muted-foreground">
             {keyword ? '没有匹配的项目' : '暂无可选项目'}
           </div>
         )}
 
         {rows.length > 0 && (
-          <ul className="max-h-[280px] overflow-y-auto rounded-[8px] border border-border">
+          <ul className="max-h-[280px] overflow-y-auto rounded-card border border-border">
             {rows.map((c) => (
               <li key={c.id}>
                 <button
@@ -94,14 +94,14 @@ export function ContractPicker({
                   )}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px]">{c.name}</span>
-                    <span className="mt-[1px] block text-[10.5px] text-muted-foreground">
+                    <span className="block truncate text-small">{c.name}</span>
+                    <span className="mt-[1px] block text-micro text-muted-foreground">
                       {c.fee_mode}
                       {c.outstanding_amount ? ` · 尚欠 ${c.outstanding_amount}` : ''}
                       {c.expires_note ? ` · ${c.expires_note}` : ''}
                     </span>
                   </span>
-                  {selected === c.id && <span className="flex-none text-[10.5px] text-status-green">已选</span>}
+                  {selected === c.id && <span className="flex-none text-micro text-status-green">已选</span>}
                 </button>
               </li>
             ))}
@@ -112,7 +112,7 @@ export function ContractPicker({
           <button
             type="button"
             onClick={close}
-            className="ml-auto rounded-[7px] px-3 py-[6px] text-[12px] text-muted-foreground transition-colors hover:text-foreground"
+            className="ml-auto rounded-ctl px-3 py-[6px] text-small text-muted-foreground transition-colors hover:text-foreground"
           >
             取消
           </button>

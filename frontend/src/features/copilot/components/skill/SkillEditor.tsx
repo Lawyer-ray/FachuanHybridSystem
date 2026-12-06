@@ -264,15 +264,15 @@ function SkillDraft({
   return (
     <div>
       <div className="mb-3 flex items-center gap-2">
-        <Button variant="ghost" size="sm" className="h-7 gap-1 px-1.5 text-[11px]" onClick={handleCancel}>
+        <Button variant="ghost" size="sm" className="h-7 gap-1 px-1.5 text-meta" onClick={handleCancel}>
           <ArrowLeft className="h-3 w-3" />
           返回
         </Button>
-        <span className="text-[13px] font-semibold text-foreground">{mode === 'create' ? '新建技能' : '编辑技能'}</span>
+        <span className="text-body font-semibold text-foreground">{mode === 'create' ? '新建技能' : '编辑技能'}</span>
       </div>
 
       {mode === 'create' ? (
-        <p className="mb-2 text-[10.5px] leading-relaxed text-muted-foreground">
+        <p className="mb-2 text-micro leading-relaxed text-muted-foreground">
           {scope === 'law_firm'
             ? '建在所内：保存后先是草稿，要本所管理员审批通过才会对全所生效。'
             : '建在我的技能：只对你自己生效，随时可以改。'}
@@ -284,13 +284,13 @@ function SkillDraft({
       <SkillPreview preview={preview} />
 
       <div className="mt-4 flex items-center gap-2">
-        <Button variant="outline" size="sm" className="h-7 px-2.5 text-[11px]" disabled={saving} onClick={() => void runValidate()}>
+        <Button variant="outline" size="sm" className="h-7 px-2.5 text-meta" disabled={saving} onClick={() => void runValidate()}>
           预览
         </Button>
-        <Button variant="ghost" size="sm" className="ml-auto h-7 px-2.5 text-[11px]" disabled={saving} onClick={handleCancel}>
+        <Button variant="ghost" size="sm" className="ml-auto h-7 px-2.5 text-meta" disabled={saving} onClick={handleCancel}>
           取消
         </Button>
-        <Button size="sm" className="h-7 px-3 text-[11px]" disabled={saving} onClick={() => void handleSave()}>
+        <Button size="sm" className="h-7 px-3 text-meta" disabled={saving} onClick={() => void handleSave()}>
           {saving ? '保存中…' : '保存'}
         </Button>
       </div>

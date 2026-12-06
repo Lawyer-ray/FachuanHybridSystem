@@ -28,7 +28,7 @@ export function TurnRail({ turns, activePromptId, onJump, className = '' }: Turn
   return (
     <nav
       aria-label="轮次大纲"
-      className={`flex flex-col rounded-[10px] border border-border bg-card/95 p-1 shadow-sm ${
+      className={`flex flex-col rounded-card border border-border bg-card/95 p-1 shadow-sm ${
         turns.length > SCROLL_AFTER ? 'max-h-[60vh] overflow-y-auto overscroll-contain' : ''
       } ${className}`}
     >
@@ -42,7 +42,7 @@ export function TurnRail({ turns, activePromptId, onJump, className = '' }: Turn
                 onClick={() => onJump(turn.promptId)}
                 aria-current={active ? 'true' : undefined}
                 title={`第 ${turn.turn} 轮${turn.agents.length > 0 ? ` · ${turn.agents.map(agentLabel).join(' / ')}` : ''}\n${turn.preview}`}
-                className={`flex w-full items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-left text-[11.5px] transition-colors ${
+                className={`flex w-full items-center gap-1.5 rounded-ctl px-1.5 py-1 text-left text-meta transition-colors ${
                   active
                     ? 'bg-secondary font-medium text-foreground'
                     : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground'
@@ -52,7 +52,7 @@ export function TurnRail({ turns, activePromptId, onJump, className = '' }: Turn
                 <span className="min-w-0 flex-1 truncate">{turn.preview || '（无内容）'}</span>
                 {turn.at ? (
                   <time
-                    className="flex-none text-[10.5px] text-muted-foreground tabular-nums"
+                    className="flex-none text-micro text-muted-foreground tabular-nums"
                     dateTime={new Date(turn.at).toISOString()}
                     title={new Date(turn.at).toLocaleString('zh-CN')}
                   >

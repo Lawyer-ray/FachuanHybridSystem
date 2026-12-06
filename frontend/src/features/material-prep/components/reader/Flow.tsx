@@ -257,7 +257,7 @@ export function Flow({
 
             {/* 段开始条只在多源包显示：它标的是「这段从哪个源文件开始」，单源时没有边界可标 */}
             {firstMat && !singleSource && (
-              <div className="w-full rounded-[7px] border border-dashed border-zinc-300 py-1 text-center text-[11px] text-muted-foreground">
+              <div className="w-full rounded-ctl border border-dashed border-zinc-300 py-1 text-center text-meta text-muted-foreground">
                 段开始 · {firstMat.customName || firstMat.n}
               </div>
             )}
@@ -305,7 +305,7 @@ export function Flow({
                           aria-label="在此切开"
                           onClick={() => onOp.splitSeg(si, ri)}
                           // 桌面：悬停 / 键盘聚焦才显形；触屏没有 hover，常显但压成一根带剪刀的细条
-                          className="flex h-[30px] w-full items-center justify-center gap-2 rounded-[6px] border border-dashed border-zinc-300 text-[12px] text-muted-foreground opacity-0 transition-[opacity,border-color,background-color,color] hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700 focus-visible:opacity-100 group-hover:opacity-100 max-[760px]:h-[22px] max-[760px]:opacity-100 [@media(hover:none)]:opacity-100"
+                          className="flex h-[30px] w-full items-center justify-center gap-2 rounded-ctl border border-dashed border-zinc-300 text-small text-muted-foreground opacity-0 transition-[opacity,border-color,background-color,color] hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700 focus-visible:opacity-100 group-hover:opacity-100 max-[760px]:h-[22px] max-[760px]:opacity-100 [@media(hover:none)]:opacity-100"
                         >
                           <span className="pointer-events-none flex items-center gap-2">
                             <Scissors className="h-3.5 w-3.5" />

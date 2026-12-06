@@ -8,7 +8,7 @@ import type { ReturnedBadge } from '../types'
  * 那一档的浅底 + 主色），**不写死 `bg-emerald-50`**：暗色模式下
  * `--status-green-bg` 会换成深底，写死浅底会在深色界面里变成一块刺眼的亮斑。
  *
- * 尺寸（`h-[18px]` / `text-[10.5px]` / `px-1.5`）比「已转」那种 15px 行高的小胶囊
+ * 尺寸（`h-[18px]` / `text-micro` / `px-1.5`）比「已转」那种 15px 行高的小胶囊
  * 略大一号：它承载的是案件名，而「已转」只是个无名词。
  */
 const TONE_CLASS: Record<ReturnedBadge['tone'], string> = {
@@ -20,7 +20,7 @@ export function ReturnedFilingBadge({ badge }: { badge: ReturnedBadge }) {
   return (
     <span
       className={cn(
-        'inline-flex h-[18px] flex-none items-center rounded px-1.5 text-[10.5px] leading-none font-medium',
+        'inline-flex h-[18px] flex-none items-center rounded px-1.5 text-micro leading-none font-medium',
         TONE_CLASS[badge.tone],
       )}
     >

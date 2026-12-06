@@ -71,7 +71,7 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
 
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-[10px] border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm">
+      <label className="flex h-[33px] w-[300px] flex-none items-center gap-[7px] rounded-card border border-border bg-card/65 px-3 transition-all focus-within:border-input focus-within:bg-card focus-within:shadow-sm">
         <Search className="size-3.5 shrink-0 text-muted-foreground" />
         <input
           value={keyword}
@@ -129,7 +129,7 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
 function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <span className="text-meta text-muted-foreground">{label}</span>
       {children}
     </div>
   )
@@ -167,7 +167,7 @@ function Chip({
       {count != null ? (
         <span
           className={
-            'text-[10.5px] tabular-nums ' + (on ? 'text-background/55' : 'text-muted-foreground/70')
+            'text-micro tabular-nums ' + (on ? 'text-background/55' : 'text-muted-foreground/70')
           }
         >
           {count}

@@ -116,6 +116,68 @@ export default defineConfig([
       ],
     },
   },
+  // ===== 设计标尺门禁（见 frontend/DESIGN.md） =====
+  // 为什么用 no-restricted-syntax 而不是自己写一条规则：这里要查的只是「字符串里
+  // 有没出现某种写法」，不需要 AST 语义，esquery 的 value 正则就够；多一个本地
+  // 规则文件就多一份要维护、要测、要跟上 eslint 版本的东西。
+  //
+  // 为什么是 error 而不是 warn：`pnpm lint` 跑的是 `eslint . --max-warnings 0`，
+  // warn 等于直接挂红却不告诉人为什么（同 max-lines 那条注释的踩坑记录）。
+  //
+  // 为什么只查这四类：字号和圆角的任意值是 3,012 处存量、纯漂移无正当用途，
+  // 一刀切掉最划算；状态调色板直取同理（同一个「逾期」在三个页面三种红）。
+  // `w-[…]` / `gap-[…]` 不在此列：它们常由真实版面决定，一刀切会逼迫人写
+  // 无意义的 eslint-disable，反而降低规范的可信度。
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Literal[value=/text-\\[[0-9.]+(px|rem)\\]/]',
+          message:
+            '禁止任意字号（text-[…px]）。用 DESIGN.md §1 的 8 档：text-micro/meta/small/body/lead/title/display/hero。',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/text-\\[[0-9.]+(px|rem)\\]/]',
+          message:
+            '禁止任意字号（text-[…px]）。用 DESIGN.md §1 的 8 档：text-micro/meta/small/body/lead/title/display/hero。',
+        },
+        {
+          selector: 'Literal[value=/rounded-\\[[0-9.]+(px|rem)\\]/]',
+          message:
+            '禁止任意圆角（rounded-[…px]）。用 DESIGN.md §2 的 5 档：rounded-tag/ctl/card/panel/pill。',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/rounded-\\[[0-9.]+(px|rem)\\]/]',
+          message:
+            '禁止任意圆角（rounded-[…px]）。用 DESIGN.md §2 的 5 档：rounded-tag/ctl/card/panel/pill。',
+        },
+        {
+          selector: 'Literal[value=/shadow-\\[/]',
+          message:
+            '禁止自定义阴影。容器用 shadow-sm，浮层用 shadow-md（DESIGN.md §3）。装饰性阴影不要加。',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/shadow-\\[/]',
+          message:
+            '禁止自定义阴影。容器用 shadow-sm，浮层用 shadow-md（DESIGN.md §3）。装饰性阴影不要加。',
+        },
+        {
+          selector:
+            'Literal[value=/(^|[\s"`])(text|bg|border|ring|fill|stroke)-(red|green|emerald|amber|yellow|blue|indigo|purple|rose|orange|teal|cyan|lime|sky|violet|fuchsia|pink)-[0-9]{2,3}/]',
+          message:
+            '禁止直取调色板表达状态。用语义令牌：text-status-red / bg-status-green-bg 等（DESIGN.md §3）；状态徽标统一走 StatusBadge。',
+        },
+        {
+          selector:
+            'TemplateElement[value.raw=/(^|[\s"`])(text|bg|border|ring|fill|stroke)-(red|green|emerald|amber|yellow|blue|indigo|purple|rose|orange|teal|cyan|lime|sky|violet|fuchsia|pink)-[0-9]{2,3}/]',
+          message:
+            '禁止直取调色板表达状态。用语义令牌：text-status-red / bg-status-green-bg 等（DESIGN.md §3）；状态徽标统一走 StatusBadge。',
+        },
+      ],
+    },
+  },
   {
     files: ['**/__tests__/**', '**/*.test.*'],
     rules: {

@@ -15,7 +15,7 @@ export function Card({ id, className = '', children }: { id?: string; className?
     // cn（tailwind-merge）而不是字符串拼接：调用方要能**覆盖**默认外观——
     // 已结案件卡整张褪色（`bg-secondary/40 shadow-none border-border-light`）时，
     // 拼字符串会留下两个同属性的 utility，谁赢取决于生成 CSS 的顺序（不可控）。
-    <section id={id} className={cn('rounded-[12px] border border-border bg-card shadow-sm', className)}>
+    <section id={id} className={cn('rounded-panel border border-border bg-card shadow-sm', className)}>
       {children}
     </section>
   )
@@ -50,13 +50,13 @@ export function ActionButton({
   to?: string
   children: ReactNode
 }) {
-  const size = sm ? 'h-[27px] px-2.5 text-[11.5px] ' : 'h-[31px] px-[13px] text-[12.5px] '
+  const size = sm ? 'h-[27px] px-2.5 text-meta ' : 'h-[31px] px-[13px] text-small '
   const tone = disabled
     ? 'cursor-not-allowed border-border bg-secondary/50 font-[550] text-muted-foreground/55'
     : dark
       ? 'border-foreground bg-foreground font-semibold text-background hover:opacity-85'
       : 'border-border bg-card font-[550] text-secondary-foreground hover:border-input hover:bg-secondary'
-  const cls = 'inline-flex flex-none items-center rounded-[8px] border whitespace-nowrap transition-all ' + size + tone
+  const cls = 'inline-flex flex-none items-center rounded-card border whitespace-nowrap transition-all ' + size + tone
   if (to) {
     return (
       <Link to={to} title={title} className={cls}>
@@ -74,7 +74,7 @@ export function ActionButton({
 /** 中性小标签（已结 / 在办 / 角色） */
 export function Pill({ children }: { children: ReactNode }) {
   return (
-    <span className="rounded-[6px] border border-border bg-secondary px-2 text-[11px] leading-[1.6] font-semibold whitespace-nowrap text-secondary-foreground">
+    <span className="rounded-ctl border border-border bg-secondary px-2 text-meta leading-[1.6] font-semibold whitespace-nowrap text-secondary-foreground">
       {children}
     </span>
   )
@@ -90,7 +90,7 @@ export function Pill({ children }: { children: ReactNode }) {
  */
 export function CaseNo({ children }: { children: ReactNode }) {
   return (
-    <span className="text-[11.5px] leading-[1.6] font-[600] text-secondary-foreground tabular-nums">{children}</span>
+    <span className="text-meta leading-[1.6] font-[600] text-secondary-foreground tabular-nums">{children}</span>
   )
 }
 
@@ -176,8 +176,8 @@ export function KV({
   href?: string
 }) {
   return (
-    <div className={'flex items-baseline gap-3 py-[5px] text-[13px] ' + (full ? 'col-span-full' : '')}>
-      <span className="flex-none text-[12.5px] text-muted-foreground" style={{ width: kw }}>
+    <div className={'flex items-baseline gap-3 py-[5px] text-body ' + (full ? 'col-span-full' : '')}>
+      <span className="flex-none text-small text-muted-foreground" style={{ width: kw }}>
         {k}
       </span>
       {href ? (
@@ -201,7 +201,7 @@ export function RailSection({ title, action, children }: { title: string; action
   return (
     <div className="border-t border-border-light px-[18px] pt-3.5 pb-[15px] first:border-t-0 first:pt-[15px]">
       <div className="mb-[9px] flex items-center gap-2">
-        <h4 className="text-[11px] font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
+        <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">{title}</h4>
         {action && <span className="ml-auto">{action}</span>}
       </div>
       {children}
@@ -221,7 +221,7 @@ export function SegBtn({ active, onClick, children }: { active: boolean; onClick
       type="button"
       onClick={onClick}
       className={
-        'cursor-pointer rounded-[5px] px-2 py-[2px] text-[11px] leading-[1.5] transition-colors ' +
+        'cursor-pointer rounded-tag px-2 py-[2px] text-meta leading-[1.5] transition-colors ' +
         (active ? 'bg-secondary font-[620] text-secondary-foreground' : 'text-muted-foreground hover:text-foreground')
       }
     >
@@ -233,7 +233,7 @@ export function SegBtn({ active, onClick, children }: { active: boolean; onClick
 /** 右栏文字小动作（＋ 新增） */
 export function RailAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" className="text-[11px] text-muted-foreground transition-colors hover:text-foreground" onClick={onClick}>
+    <button type="button" className="text-meta text-muted-foreground transition-colors hover:text-foreground" onClick={onClick}>
       {children}
     </button>
   )
@@ -244,7 +244,7 @@ export function CopyText({ text, label = '复制', onCopy }: { text: string; lab
   return (
     <button
       type="button"
-      className="flex-none px-0.5 text-[10.5px] text-muted-foreground/70 transition-colors hover:text-foreground"
+      className="flex-none px-0.5 text-micro text-muted-foreground/70 transition-colors hover:text-foreground"
       onClick={() => onCopy(text)}
     >
       {label}

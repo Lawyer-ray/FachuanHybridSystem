@@ -63,12 +63,12 @@ function StatusCard({
     <div className="rounded-xl border bg-card p-[18px]">
       <div className="flex items-center gap-2">
         <span className={`size-2 flex-none rounded-full ${STATE_DOT[state]}`} />
-        <span className="text-[13px] font-semibold">{title}</span>
-        <StatusBadge tone={STATE_TONE[state]} className="ml-auto text-[11.5px]">
+        <span className="text-body font-semibold">{title}</span>
+        <StatusBadge tone={STATE_TONE[state]} className="ml-auto text-meta">
           {stateText}
         </StatusBadge>
       </div>
-      {children ? <div className="mt-3 space-y-1.5 text-[12px] leading-[1.7] text-muted-foreground">{children}</div> : null}
+      {children ? <div className="mt-3 space-y-1.5 text-small leading-[1.7] text-muted-foreground">{children}</div> : null}
     </div>
   )
 }
@@ -131,10 +131,10 @@ function QueueCard() {
           <Row label="今日成功 / 失败" value={`${q.data.succeeded_today} / ${q.data.failed_today}`} />
           {q.data.last_success_at ? <Row label="最近成功" value={q.data.last_success_at} /> : null}
           {q.data.clusters === null && q.data.broker_error ? (
-            <p className="pt-1 text-[11px] text-muted-foreground/80">redis 探测失败：{q.data.broker_error}</p>
+            <p className="pt-1 text-meta text-muted-foreground/80">redis 探测失败：{q.data.broker_error}</p>
           ) : null}
           {q.data.clusters !== null && q.data.clusters > 1 ? (
-            <p className="pt-1 text-[11px] text-status-yellow">
+            <p className="pt-1 text-meta text-status-yellow">
               多棵进程树在抢同一队列，定时任务可能被静默丢弃，请尽快清剿僵尸进程。
             </p>
           ) : null}
@@ -192,7 +192,7 @@ function LlmCard() {
               value={selected}
               onChange={(e) => setModelId(e.target.value)}
               disabled={models.length === 0}
-              className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-[12px] outline-none disabled:opacity-50"
+              className="h-8 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-small outline-none disabled:opacity-50"
               aria-label="选择测试模型"
             >
               {models.length === 0 ? <option value="">（无可用模型）</option> : null}
@@ -215,7 +215,7 @@ function LlmCard() {
           </div>
           {testConn.data ? (
             /* 探测结论本身就是一枚状态徽章：ok / 不可达直接映射到绿 / 红档 */
-            <StatusBadge tone={testConn.data.ok ? 'green' : 'red'} className="text-[11.5px]">
+            <StatusBadge tone={testConn.data.ok ? 'green' : 'red'} className="text-meta">
               {testConn.data.ok ? (
                 <CheckCircle2 className="mr-1 size-3" />
               ) : (
@@ -233,7 +233,7 @@ function LlmCard() {
         type="button"
         variant="ghost"
         size="sm"
-        className="mt-1 h-7 px-2 text-[11.5px]"
+        className="mt-1 h-7 px-2 text-meta"
         onClick={() => void queryClient.invalidateQueries({ queryKey: SETTINGS_KEY })}
       >
         <RefreshCw className="size-3" />

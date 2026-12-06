@@ -146,7 +146,7 @@ export function PartyListPage() {
     <>
       <main className="app-page-enter mx-auto max-w-[1460px] px-7 pt-[30px] pb-[110px]">
         <div className="mb-3.5 flex flex-wrap items-center gap-4">
-          <h1 className="text-[21px] font-[750] tracking-[-0.02em]">当事人</h1>
+          <h1 className="text-display font-[750] tracking-[-0.02em]">当事人</h1>
           {facets ? (
             <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
               共 <b className="font-semibold text-secondary-foreground">{facets.total}</b> 人 · 我方{' '}
@@ -181,7 +181,7 @@ export function PartyListPage() {
               action={
                 <button
                   type="button"
-                  className="cursor-pointer text-[12px] underline underline-offset-3 hover:text-foreground"
+                  className="cursor-pointer text-small underline underline-offset-3 hover:text-foreground"
                   onClick={clearFilters}
                 >
                   清除筛选
@@ -195,10 +195,10 @@ export function PartyListPage() {
           // sticky 表头：滚动容器必须是页面本身，所以外壳用 overflow-clip 而不是
           // overflow-hidden——后者会让 section 变成 sticky 的包含块，表头一滚就被吃掉。
           // top 让开导航栏高度：贴 top-0 会被 z-50 的导航栏盖住，等于没 sticky。
-          <section className="overflow-clip rounded-[14px] border border-border bg-card shadow-sm">
+          <section className="overflow-clip rounded-panel border border-border bg-card shadow-sm">
             <table className="w-full table-fixed border-collapse">
               <thead className="sticky top-(--app-navbar-h) z-10 bg-card">
-                <tr className="border-b border-border bg-secondary/30 text-[11px] text-muted-foreground">
+                <tr className="border-b border-border bg-secondary/30 text-meta text-muted-foreground">
                   <th className="w-10 py-2 pr-1 pl-4 text-left font-normal">
                     <input
                       ref={headerBox}
@@ -251,13 +251,13 @@ export function PartyListPage() {
       {/* 多选浮条：只在真有勾选时出现，不占常驻纵向空间 */}
       {selection.count > 0 ? (
         <div className="fixed bottom-4 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-xl border border-border bg-card px-4 py-2 shadow-2xl">
-          <span className="text-[13px] font-medium tabular-nums">已选 {selection.count} 人</span>
+          <span className="text-body font-medium tabular-nums">已选 {selection.count} 人</span>
           {/* 合并要选主档 + 改写全部关联（案件/合同/补充协议/企查/线索），后端交互留到 P2 */}
           <button
             type="button"
             disabled
             title="P2 上线"
-            className="cursor-not-allowed rounded-md border border-border px-3 py-1.5 text-[12.5px] text-muted-foreground opacity-50"
+            className="cursor-not-allowed rounded-md border border-border px-3 py-1.5 text-small text-muted-foreground opacity-50"
           >
             合并
           </button>
@@ -266,14 +266,14 @@ export function PartyListPage() {
             onClick={() => {
               toast('导出功能未实现')
             }}
-            className="rounded-md border border-border px-3 py-1.5 text-[12.5px] font-medium text-secondary-foreground transition-colors hover:bg-secondary"
+            className="rounded-md border border-border px-3 py-1.5 text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary"
           >
             导出
           </button>
           <button
             type="button"
             onClick={selection.clear}
-            className="text-[12px] text-muted-foreground hover:underline"
+            className="text-small text-muted-foreground hover:underline"
           >
             取消选择
           </button>

@@ -30,7 +30,7 @@ export function PartySection({
       <SectionHead index={1} title="我方代表谁？" badge="决定全部建议方向" />
       {/* idle 也显示读合同态：抽屉一打开就已触发上传，idle 只是那一帧 */}
       {(phase === 'idle' || phase === 'uploading') && (
-        <div className="flex items-center gap-2 rounded-[8px] border border-border bg-secondary/40 px-3 py-2.5 text-[12px] text-muted-foreground">
+        <div className="flex items-center gap-2 rounded-card border border-border bg-secondary/40 px-3 py-2.5 text-small text-muted-foreground">
           <Loader2 className="size-3.5 animate-spin" />
           正在读取合同、识别当事人…
         </div>
@@ -42,7 +42,7 @@ export function PartySection({
           // 非 object 会回 fallback，所以不能只传 error）
           error={null}
           fallback="读取合同失败，无法识别当事人。请关闭后重试。"
-          className="px-3 py-2 text-left text-[11.5px]"
+          className="px-3 py-2 text-left text-meta"
         />
       )}
 
@@ -55,7 +55,7 @@ export function PartySection({
                 type="button"
                 onClick={() => onPick(o.key)}
                 className={cn(
-                  'flex items-center gap-2 rounded-[8px] border px-3 py-2 text-left text-[12.5px] transition-colors',
+                  'flex items-center gap-2 rounded-card border px-3 py-2 text-left text-small transition-colors',
                   party === o.key
                     ? 'border-foreground bg-secondary/60'
                     : 'border-border bg-card hover:border-input',
@@ -70,13 +70,13 @@ export function PartySection({
           </div>
 
           {partyOptions.length === 0 && (
-            <div className="rounded-[8px] border border-border bg-secondary/40 px-3 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground">
+            <div className="rounded-card border border-border bg-secondary/40 px-3 py-2.5 text-meta leading-relaxed text-muted-foreground">
               没有从合同里认出当事人（可能不是标准「甲方：…乙方：…」格式）。
               请到复审台后手动指定我方立场。
             </div>
           )}
 
-          <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
+          <p className="mt-2 text-meta leading-relaxed text-muted-foreground">
             {party
               ? `已选：${partyLabel(party)}`
               : '请选择我方代表哪一方——决定全部建议方向，选错整批返工。'}

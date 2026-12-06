@@ -92,7 +92,7 @@ export function EventContextMenu({ target, onClose, onToggleComplete, onDelete }
         role="menu"
         aria-label={`「${event.title}」快捷操作`}
         style={{ left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? 'visible' : 'hidden' }}
-        className="fixed z-[120] min-w-[160px] overflow-hidden rounded-[10px] border border-border bg-card py-1 shadow-[0_10px_28px_rgba(0,0,0,.14)]"
+        className="fixed z-[120] min-w-[160px] overflow-hidden rounded-card border border-border bg-card py-1 shadow-[0_10px_28px_rgba(0,0,0,.14)]"
       >
         <button
           type="button"
@@ -101,7 +101,7 @@ export function EventContextMenu({ target, onClose, onToggleComplete, onDelete }
             onToggleComplete(event)
             onClose()
           }}
-          className="flex w-full items-center gap-2 px-3 py-[7px] text-left text-[12px] text-foreground transition-colors hover:bg-secondary"
+          className="flex w-full items-center gap-2 px-3 py-[7px] text-left text-small text-foreground transition-colors hover:bg-secondary"
         >
           <Check className="h-3.5 w-3.5" />
           {event.is_completed ? '恢复为未完成' : '标记完成'}
@@ -114,11 +114,11 @@ export function EventContextMenu({ target, onClose, onToggleComplete, onDelete }
               onDelete(event)
               onClose()
             }}
-            className="flex w-full items-center gap-2 px-3 py-[7px] text-left text-[12px] text-destructive transition-colors hover:bg-destructive/10"
+            className="flex w-full items-center gap-2 px-3 py-[7px] text-left text-small text-destructive transition-colors hover:bg-destructive/10"
           >
             <Trash2 className="h-3.5 w-3.5" />
             删除
-            {event.members > 1 && <span className="ml-auto text-[10px] opacity-70">共 {event.members} 条</span>}
+            {event.members > 1 && <span className="ml-auto text-micro opacity-70">共 {event.members} 条</span>}
           </button>
         )}
       </div>

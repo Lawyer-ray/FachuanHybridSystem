@@ -54,8 +54,8 @@ import { SlashMenu } from './SlashMenu'
 const MENTION_LISTBOX_ID = 'composer-mention-listbox'
 
 /** 流式中的「已插话 N 条」提示条（撤回按钮在前一排，两者共用一行） */
-const STEER_BAR_CLASS = 'mb-1.5 flex items-center gap-1.5 px-1 text-[11.5px] text-muted-foreground'
-const REVOKE_BUTTON_CLASS = 'flex h-6 flex-none items-center gap-1 rounded-[6px] px-1.5 transition-colors hover:bg-secondary hover:text-foreground'
+const STEER_BAR_CLASS = 'mb-1.5 flex items-center gap-1.5 px-1 text-meta text-muted-foreground'
+const REVOKE_BUTTON_CLASS = 'flex h-6 flex-none items-center gap-1 rounded-ctl px-1.5 transition-colors hover:bg-secondary hover:text-foreground'
 /*
  * 窄容器的换行阈值是 480px（输入区净宽），写在下面各个 `@min-[480px]:` 类里。
  *
@@ -254,7 +254,7 @@ export function Composer({
         )}
         {/* 窄容器下 flex-wrap 生效：输入框（order-1）+ 发送钮（order-2）在第一排，
             工具条整排（basis-full）落到第二排；宽容器下三者的 order 复位成 DOM 顺序 */}
-        <div className="relative flex flex-wrap items-end gap-2 rounded-[14px] border border-border bg-background px-2.5 py-1.5 shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-foreground/30 focus-within:ring-4 focus-within:ring-foreground/10">
+        <div className="relative flex flex-wrap items-end gap-2 rounded-panel border border-border bg-background px-2.5 py-1.5 shadow-sm transition-[border-color,box-shadow] duration-150 focus-within:border-foreground/30 focus-within:ring-4 focus-within:ring-foreground/10">
           {slash.open && !mention.open && (
             <SlashMenu items={slash.items} selectedIndex={slash.index} onHover={slash.setIndex} onSelect={slash.apply} />
           )}
@@ -307,7 +307,7 @@ export function Composer({
             aria-haspopup="listbox"
             aria-expanded={mention.open}
             aria-controls={mention.open ? MENTION_LISTBOX_ID : undefined}
-            className="order-1 min-w-0 max-h-30 min-h-6 flex-1 resize-none bg-transparent text-[13px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground @min-[480px]:order-none"
+            className="order-1 min-w-0 max-h-30 min-h-6 flex-1 resize-none bg-transparent text-body leading-relaxed text-foreground outline-none placeholder:text-muted-foreground @min-[480px]:order-none"
             onChange={(e) => {
               // 听写中手动改字：以编辑后的全文为新基线，后续听写在其后追加
               if (speech.listening) speech.rebase(e.target.value)

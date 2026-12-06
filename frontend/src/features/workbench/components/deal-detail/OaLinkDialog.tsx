@@ -77,11 +77,11 @@ export function OaLinkDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[520px]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-[15px]">
+          <DialogTitle className="flex items-center gap-2 text-lead">
             <Link2 className="size-4" aria-hidden />
             导入 OA 案号
           </DialogTitle>
-          <DialogDescription className="text-[11.5px] leading-[1.6]">
+          <DialogDescription className="text-meta leading-[1.6]">
             在 OA 里已经建好卷了？按案号查一次，把案号、详情链接、律所ID 写回这份合同。
             <b className="text-foreground">不会新建案件</b>，只是把 OA 的事实同步过来。
           </DialogDescription>
@@ -104,17 +104,17 @@ export function OaLinkDialog({
             </ActionButton>
           </div>
 
-          {error && <p className="text-[11.5px] leading-[1.6] text-status-yellow">{error}</p>}
+          {error && <p className="text-meta leading-[1.6] text-status-yellow">{error}</p>}
 
           {candidates.length > 1 && (
-            <div className="rounded-[8px] border border-border bg-secondary/30 p-2">
-              <p className="mb-1.5 text-[11px] text-muted-foreground">
+            <div className="rounded-card border border-border bg-secondary/30 p-2">
+              <p className="mb-1.5 text-meta text-muted-foreground">
                 这个案号在 OA 里命中 {candidates.length} 个案件，选一个（选错要人工解绑）：
               </p>
               <ul className="flex flex-col gap-1">
                 {candidates.map((g) => (
                   <li key={g} className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 truncate text-[11px] text-secondary-foreground">{g}</code>
+                    <code className="min-w-0 flex-1 truncate text-meta text-secondary-foreground">{g}</code>
                     <ActionButton sm disabled={busy != null} onClick={() => void submit(g)}>
                       {busy === g ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}
                       用这个

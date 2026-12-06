@@ -84,7 +84,7 @@ export function SocialCallbackPage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background px-4">
       {status === 'loading' && <Loader2 className="size-5 animate-spin text-muted-foreground" />}
-      <p className="text-[13px] text-muted-foreground">{message}</p>
+      <p className="text-body text-muted-foreground">{message}</p>
       {status === 'failed' && (
         <>
           <button

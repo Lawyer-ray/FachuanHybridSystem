@@ -199,7 +199,7 @@ describe('PackGrid：list 形态', () => {
     expect(list.className).not.toContain('grid-cols-')
     const row = rows[0]!.querySelector('article')!
     expect(row.className).toContain('py-2.5')
-    expect(row.className).toContain('text-[13px]')
+    expect(row.className).toContain('text-body')
     unmount()
   })
 

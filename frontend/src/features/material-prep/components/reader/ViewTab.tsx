@@ -21,7 +21,7 @@ export function ViewTab({
       onClick={onClick}
       aria-pressed={active}
       className={cn(
-        'flex-none border-b-[1.5px] px-1.5 pb-1 text-[11px] transition-colors',
+        'flex-none border-b-[1.5px] px-1.5 pb-1 text-meta transition-colors',
         active
           ? 'border-foreground font-medium text-foreground'
           : 'border-transparent text-muted-foreground hover:text-foreground',

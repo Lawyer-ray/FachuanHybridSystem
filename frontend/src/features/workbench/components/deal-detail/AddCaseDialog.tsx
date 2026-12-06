@@ -126,7 +126,7 @@ export function AddCaseDialog({
           </DialogDescription>
 
           {/* 血缘：唯一来源才自动接上。分叉时如实说「没接」，而不是默默留空 */}
-          <p className="mt-0.5 rounded-[8px] border border-border-light bg-secondary/40 px-3 py-[7px] text-[11.5px] leading-[1.75] text-muted-foreground">
+          <p className="mt-0.5 rounded-card border border-border-light bg-secondary/40 px-3 py-[7px] text-meta leading-[1.75] text-muted-foreground">
             {source.caseId != null ? (
               <>
                 前序案件：<b className="font-[620] text-secondary-foreground">{source.stage}</b>{' '}
@@ -152,7 +152,7 @@ export function AddCaseDialog({
           }}
         >
           <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-[600] text-secondary-foreground">案件名称</span>
+            <span className="text-small font-[600] text-secondary-foreground">案件名称</span>
             <Input
               aria-label="案件名称"
               value={name}
@@ -164,7 +164,7 @@ export function AddCaseDialog({
 
           <div className="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-[600] text-secondary-foreground">案由</span>
+              <span className="text-small font-[600] text-secondary-foreground">案由</span>
               <Input
                 aria-label="案由"
                 value={cause}
@@ -174,7 +174,7 @@ export function AddCaseDialog({
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-[600] text-secondary-foreground">标的额</span>
+              <span className="text-small font-[600] text-secondary-foreground">标的额</span>
               <Input
                 aria-label="标的额"
                 inputMode="decimal"
@@ -182,34 +182,34 @@ export function AddCaseDialog({
                 placeholder="例：161762"
                 onChange={(e) => setAmount(e.target.value)}
               />
-              {amountBad && <span className="text-[11px] text-status-red">金额应为非负数字</span>}
+              {amountBad && <span className="text-meta text-status-red">金额应为非负数字</span>}
             </label>
           </div>
 
           <div className="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-[600] text-secondary-foreground">收案日期</span>
+              <span className="text-small font-[600] text-secondary-foreground">收案日期</span>
               <Input
                 type="date"
                 aria-label="收案日期"
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
               />
-              <span className="text-[11px] text-muted-foreground/80">后续程序（二审/执行）可回填历史日期</span>
+              <span className="text-meta text-muted-foreground/80">后续程序（二审/执行）可回填历史日期</span>
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] font-[600] text-secondary-foreground">法院 / 仲裁机构</span>
+              <span className="text-small font-[600] text-secondary-foreground">法院 / 仲裁机构</span>
               <Input
                 aria-label="主管机关"
                 value={court}
                 placeholder="例：某某人民法院"
                 onChange={(e) => setCourt(e.target.value)}
               />
-              <span className="text-[11px] text-muted-foreground/80">留空也能建，之后在案件卡里再补</span>
+              <span className="text-meta text-muted-foreground/80">留空也能建，之后在案件卡里再补</span>
             </label>
           </div>
 
-          <label className="flex items-center gap-2 text-[12.5px] text-secondary-foreground">
+          <label className="flex items-center gap-2 text-small text-secondary-foreground">
             <input
               type="checkbox"
               className="size-4 accent-foreground"
@@ -217,12 +217,12 @@ export function AddCaseDialog({
               onChange={(e) => setIsFiled(e.target.checked)}
             />
             已建档
-            <span className="text-[11px] text-muted-foreground/80">（建档编号由后端生成）</span>
+            <span className="text-meta text-muted-foreground/80">（建档编号由后端生成）</span>
           </label>
 
-          {error && <p className="text-[12px] text-status-red">{error}</p>}
+          {error && <p className="text-small text-status-red">{error}</p>}
           {stageCode === '' && (
-            <p className="text-[12px] text-status-red">
+            <p className="text-small text-status-red">
               这个阶段在前端枚举里没有对应代码，暂时无法建案（请把「{stage}」补进 contract-enums）。
             </p>
           )}

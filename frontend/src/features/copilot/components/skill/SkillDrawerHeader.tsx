@@ -17,8 +17,8 @@ export function SkillDrawerHeader() {
         <Sparkles className="h-4 w-4 opacity-70" />
         技能
       </SheetTitle>
-      <SheetDescription className="mt-1 text-[12px] leading-relaxed">
-        技能是交给 AI 执行的做法说明，用 <code className="font-mono text-[11px]">/skill:名字</code> 点名使用；描述会作为技能索引进入系统提示（取决于所选后端），正文由 AI 按需读取。它
+      <SheetDescription className="mt-1 text-small leading-relaxed">
+        技能是交给 AI 执行的做法说明，用 <code className="font-mono text-meta">/skill:名字</code> 点名使用；描述会作为技能索引进入系统提示（取决于所选后端），正文由 AI 按需读取。它
         <strong className="font-medium text-foreground">不会</strong>改变审批等级，启停从下一轮对话生效。
       </SheetDescription>
     </SheetHeader>

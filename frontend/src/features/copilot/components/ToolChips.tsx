@@ -91,9 +91,9 @@ export const ToolChip = memo(function ToolChip({ tool }: { tool: ChatMessage }) 
   // 原文归一化（拆 MCP 信封 / 解转义 / JSON 美化 / HTML 兜底，见 domain/tool-content）
   const content = formatToolContent(tool.content)
   return (
-    <details className="group/chip max-w-full rounded-[6px] border border-border/70 bg-secondary/30 open:basis-full">
+    <details className="group/chip max-w-full rounded-ctl border border-border/70 bg-secondary/30 open:basis-full">
       <summary
-        className="flex cursor-pointer list-none items-center gap-1 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+        className="flex cursor-pointer list-none items-center gap-1 px-1.5 py-0.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
         title={`${label.text} · ${toolSummary(tool)}`}
       >
         <ToolStateIcon state={state} className="h-2.5 w-2.5" />
@@ -102,7 +102,7 @@ export const ToolChip = memo(function ToolChip({ tool }: { tool: ChatMessage }) 
         <ToolStateWord state={state} />
         <ToolElapsed message={tool} />
         {state === 'running' && tool.toolStartedAt === undefined && (
-          <span className="flex-none text-[10px] opacity-70">…</span>
+          <span className="flex-none text-micro opacity-70">…</span>
         )}
         <ChevronRight
           className="h-2.5 w-2.5 flex-none opacity-60 transition-transform group-open/chip:rotate-90"
@@ -119,7 +119,7 @@ export const ToolChip = memo(function ToolChip({ tool }: { tool: ChatMessage }) 
         </div>
       )}
       {content && (
-        <pre className="max-h-40 overflow-auto border-t border-border/70 px-1.5 py-1 font-mono text-[10.5px] leading-relaxed break-all whitespace-pre-wrap text-secondary-foreground">
+        <pre className="max-h-40 overflow-auto border-t border-border/70 px-1.5 py-1 font-mono text-micro leading-relaxed break-all whitespace-pre-wrap text-secondary-foreground">
           {content}
         </pre>
       )}

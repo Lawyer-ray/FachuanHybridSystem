@@ -53,7 +53,7 @@ export function InboxCard({ onOpen, onOpenPack }: InboxProps) {
       <div className="px-2.5 pt-1.5 pb-2.5">
         {isError && (
           /* 失败与空收件箱必须分得开：否则服务端故障会被读成「没有新消息」 */
-          <div className="px-2 py-6 text-center text-[12.5px] text-destructive">
+          <div className="px-2 py-6 text-center text-small text-destructive">
             {errMessage(error, '收件箱加载失败')}
             <button
               type="button"
@@ -64,9 +64,9 @@ export function InboxCard({ onOpen, onOpenPack }: InboxProps) {
             </button>
           </div>
         )}
-        {!isError && isLoading && <div className="px-2 py-6 text-center text-[12.5px] text-muted-foreground">正在载入…</div>}
+        {!isError && isLoading && <div className="px-2 py-6 text-center text-small text-muted-foreground">正在载入…</div>}
         {!isError && !isLoading && data.length === 0 && (
-          <div className="px-2 py-6 text-center text-[12.5px] text-muted-foreground">收件箱是空的</div>
+          <div className="px-2 py-6 text-center text-small text-muted-foreground">收件箱是空的</div>
         )}
         {data.map((x) => {
           const expanded = expandedId === x.id
@@ -84,13 +84,13 @@ export function InboxCard({ onOpen, onOpenPack }: InboxProps) {
                   setExpandedId(expanded ? null : x.id)
                 }}
                 className={cn(
-                  'flex w-full items-center gap-[11px] rounded-[10px] px-2 py-[10px] text-left transition-colors hover:bg-secondary/50',
+                  'flex w-full items-center gap-[11px] rounded-card px-2 py-[10px] text-left transition-colors hover:bg-secondary/50',
                   expanded && 'bg-secondary/40',
                 )}
               >
                 <div
                   className={cn(
-                    'flex h-8 w-8 flex-none items-center justify-center rounded-[9px] border',
+                    'flex h-8 w-8 flex-none items-center justify-center rounded-card border',
                     x.hot
                       ? 'border-status-red/30 bg-status-red-bg text-status-red'
                       : 'border-border bg-secondary text-secondary-foreground',
@@ -99,12 +99,12 @@ export function InboxCard({ onOpen, onOpenPack }: InboxProps) {
                   <KindIcon kind={x.kind} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[12.5px] leading-[1.4] font-semibold">{x.title}</div>
-                  <div className="mt-[1px] truncate text-[10.5px] text-muted-foreground">
+                  <div className="truncate text-small leading-[1.4] font-semibold">{x.title}</div>
+                  <div className="mt-[1px] truncate text-micro text-muted-foreground">
                     {x.sourceLabel} · {x.who}
                   </div>
                 </div>
-                <span className="flex-none text-[10.5px] whitespace-nowrap text-muted-foreground">{x.at}</span>
+                <span className="flex-none text-micro whitespace-nowrap text-muted-foreground">{x.at}</span>
                 {/* 可展开的才给指示器：材料包可直接进阅读器，画个三角反而暗示有东西展开却打不开 */}
                 {x.packId == null && (
                   <ChevronDown
@@ -117,7 +117,7 @@ export function InboxCard({ onOpen, onOpenPack }: InboxProps) {
                 )}
               </button>
               {expanded && (
-                <div className="mb-1 ml-[43px] mr-2 rounded-[10px] border border-border bg-card px-3 py-2.5">
+                <div className="mb-1 ml-[43px] mr-2 rounded-card border border-border bg-card px-3 py-2.5">
                   {/* 消息行就是 InboxMessageOut，与收件箱页抽屉同形，直接喂给它 */}
                   <InboxMessageContent row={x.row} onConverted={onOpenPack} onOpenPack={onOpenPack} />
                 </div>

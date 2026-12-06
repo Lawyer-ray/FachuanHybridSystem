@@ -40,10 +40,10 @@ export function HitRow({
   const content = (
     <>
       <Icon className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-      <span className="min-w-0 flex-1 truncate text-[12.5px]">{hit.title}</span>
+      <span className="min-w-0 flex-1 truncate text-small">{hit.title}</span>
       {hit.side && <SideBadge side={hit.side} />}
       {hit.subtitle && (
-        <span className="max-w-[140px] flex-none truncate text-[10.5px] text-muted-foreground">{hit.subtitle}</span>
+        <span className="max-w-[140px] flex-none truncate text-micro text-muted-foreground">{hit.subtitle}</span>
       )}
     </>
   )
@@ -54,7 +54,7 @@ export function HitRow({
         to={to}
         onClick={() => onOpenChange(false)}
         className={cn(
-          'flex w-full items-center gap-2.5 rounded-[7px] px-2 py-[7px] no-underline transition-colors',
+          'flex w-full items-center gap-2.5 rounded-ctl px-2 py-[7px] no-underline transition-colors',
           active ? 'bg-secondary text-foreground' : 'text-secondary-foreground hover:bg-secondary/60',
         )}
       >
@@ -68,12 +68,12 @@ export function HitRow({
       type="button"
       onClick={() => onPick(hit)}
       className={cn(
-        'flex w-full items-center gap-2.5 rounded-[7px] px-2 py-[7px] text-left text-secondary-foreground transition-colors',
+        'flex w-full items-center gap-2.5 rounded-ctl px-2 py-[7px] text-left text-secondary-foreground transition-colors',
         active ? 'bg-secondary' : 'hover:bg-secondary/60',
       )}
     >
       {content}
-      <span className="flex-none text-[10px] text-muted-foreground">未建页</span>
+      <span className="flex-none text-micro text-muted-foreground">未建页</span>
     </button>
   )
 }

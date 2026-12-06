@@ -23,7 +23,7 @@ export function TonePill({
     blue: 'border-status-blue/40 bg-status-blue-bg text-status-blue',
   } as const
   return (
-    <span className={cn('rounded-[6px] border px-2 text-[11px] leading-[1.6] font-semibold whitespace-nowrap', map[tone])}>
+    <span className={cn('rounded-ctl border px-2 text-meta leading-[1.6] font-semibold whitespace-nowrap', map[tone])}>
       {children}
     </span>
   )

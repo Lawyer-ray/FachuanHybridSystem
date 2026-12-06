@@ -82,14 +82,14 @@ export function PartyPicker({
     <div ref={wrapRef} className="relative">
       <div
         className={cn(
-          'flex min-h-8 flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 py-1.5 text-[13px] transition-colors',
+          'flex min-h-8 flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 py-1.5 text-body transition-colors',
           open && 'border-primary ring-1 ring-ring',
         )}
       >
         {tags.map((t) => (
           <span
             key={t}
-            className="flex shrink-0 items-center gap-0.5 rounded-full bg-secondary px-2 py-0.5 text-[12px] text-secondary-foreground"
+            className="flex shrink-0 items-center gap-0.5 rounded-full bg-secondary px-2 py-0.5 text-small text-secondary-foreground"
           >
             {t}
             <button
@@ -126,7 +126,7 @@ export function PartyPicker({
             }
           }}
           placeholder={tags.length ? '' : placeholder}
-          className="h-5 min-w-[52px] flex-none bg-transparent text-[13px] outline-none placeholder:text-muted-foreground"
+          className="h-5 min-w-[52px] flex-none bg-transparent text-body outline-none placeholder:text-muted-foreground"
         />
       </div>
 
@@ -138,13 +138,13 @@ export function PartyPicker({
           className="absolute left-0 right-0 z-20 mt-1 max-h-52 overflow-y-auto rounded-md border border-border bg-popover py-0.5 shadow-md"
         >
           {loading && (
-            <span className="flex items-center gap-1.5 px-2 py-2 text-[12px] text-muted-foreground">
+            <span className="flex items-center gap-1.5 px-2 py-2 text-small text-muted-foreground">
               <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
               检索中…
             </span>
           )}
           {!loading && hits.length === 0 && (
-            <span className="block px-2 py-2 text-[12px] text-muted-foreground">
+            <span className="block px-2 py-2 text-small text-muted-foreground">
               没有匹配的当事人，回车可直接填入
             </span>
           )}
@@ -158,14 +158,14 @@ export function PartyPicker({
                 aria-selected={tagSet.has(h.name)}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => addTag(h.name)}
-                className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-[13px] hover:bg-secondary"
+                className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-body hover:bg-secondary"
               >
                 <span className="grid h-5 w-5 shrink-0 place-items-center rounded bg-secondary">
                   <User className="h-3 w-3 text-secondary-foreground" />
                 </span>
                 <span className="min-w-0 flex-1 truncate">{h.name}</span>
                 {tagSet.has(h.name) && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground">已选</span>
+                  <span className="shrink-0 text-meta text-muted-foreground">已选</span>
                 )}
               </button>
             ))}

@@ -29,7 +29,7 @@ export function TodayCard({ events, loading, error, onRetry, onOpenEvent, onTogg
       <CardHead title="今日" count={error ? '' : total ? `${total - doneCount} 件待办` : `${total} 件`} />
       <div className="px-2.5 pt-2 pb-3">
         {error && (
-          <div className="px-2 py-6 text-center text-[12.5px] text-destructive">
+          <div className="px-2 py-6 text-center text-small text-destructive">
             {error}
             {onRetry && (
               <button
@@ -42,9 +42,9 @@ export function TodayCard({ events, loading, error, onRetry, onOpenEvent, onTogg
             )}
           </div>
         )}
-        {!error && loading && <div className="px-2 py-6 text-center text-[12.5px] text-muted-foreground">正在载入…</div>}
+        {!error && loading && <div className="px-2 py-6 text-center text-small text-muted-foreground">正在载入…</div>}
         {!error && !loading && total === 0 && (
-          <div className="px-2 py-6 text-center text-[12.5px] text-muted-foreground">今天没有安排，记一笔吧</div>
+          <div className="px-2 py-6 text-center text-small text-muted-foreground">今天没有安排，记一笔吧</div>
         )}
         {events.map((e) => {
           const isDone = e.is_completed
@@ -55,7 +55,7 @@ export function TodayCard({ events, loading, error, onRetry, onOpenEvent, onTogg
           return (
             <div
               key={e.id}
-              className={cn('group flex items-start gap-[11px] rounded-[10px] px-2 py-[9px] transition-colors hover:bg-secondary/50', isDone && 'opacity-60')}
+              className={cn('group flex items-start gap-[11px] rounded-card px-2 py-[9px] transition-colors hover:bg-secondary/50', isDone && 'opacity-60')}
             >
               <button
                 type="button"
@@ -69,22 +69,22 @@ export function TodayCard({ events, loading, error, onRetry, onOpenEvent, onTogg
               >
                 <Check className="h-2.5 w-2.5" strokeWidth={3} />
               </button>
-              <span className="min-w-[38px] pt-[1px] text-[10.5px] font-semibold tabular-nums text-secondary-foreground">{e.time}</span>
+              <span className="min-w-[38px] pt-[1px] text-micro font-semibold tabular-nums text-secondary-foreground">{e.time}</span>
               <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onOpenEvent(e)}>
-                <div className={cn('text-[12.5px] leading-[1.4] font-semibold', isDone && 'line-through')}>{e.title}</div>
-                {eventMeta && <div className="mt-[1px] truncate text-[10.5px] text-muted-foreground">{eventMeta}</div>}
+                <div className={cn('text-small leading-[1.4] font-semibold', isDone && 'line-through')}>{e.title}</div>
+                {eventMeta && <div className="mt-[1px] truncate text-micro text-muted-foreground">{eventMeta}</div>}
                 <div className="mt-1.5 flex items-center gap-1.5">
-                  <span className={cn('rounded-[5px] border px-[7px] py-[2px] text-[9.5px] font-semibold', KIND_BADGE[e.kind])}>
+                  <span className={cn('rounded-tag border px-[7px] py-[2px] text-micro font-semibold', KIND_BADGE[e.kind])}>
                     {KIND_LABEL[e.kind]}
                   </span>
-                  {isKeyKind(e.kind) && !isDone && <span className="text-[9.5px] font-semibold text-status-red">今日到期</span>}
+                  {isKeyKind(e.kind) && !isDone && <span className="text-micro font-semibold text-status-red">今日到期</span>}
                 </div>
               </button>
             </div>
           )
         })}
       </div>
-      <div className="flex justify-between border-t border-border px-3.5 py-[10px] text-[11px] text-muted-foreground">
+      <div className="flex justify-between border-t border-border px-3.5 py-[10px] text-meta text-muted-foreground">
         <span>
           已完成 <b className="font-semibold text-foreground tabular-nums">{doneCount}</b> / <b className="tabular-nums">{total}</b>
         </span>

@@ -67,9 +67,9 @@ export function AutoSplitProgress({
     >
       <div className="flex items-center gap-2">
         <Loader2 className="h-3.5 w-3.5 flex-none animate-spin text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{stageText(snapshot, engines)}</span>
+        <span className="min-w-0 flex-1 truncate text-body font-medium">{stageText(snapshot, engines)}</span>
         {/* 百分比与进度条分离：`tabular-nums` 让数字跳动时整行不跟着左右抖 */}
-        <span className="flex-none text-[12px] tabular-nums text-muted-foreground">{percent}%</span>
+        <span className="flex-none text-small tabular-nums text-muted-foreground">{percent}%</span>
       </div>
 
       {/* 进度条：阶段映射见 `pipelineProgressPct`。取字阶段后端 progress 已到 100
@@ -88,7 +88,7 @@ export function AutoSplitProgress({
         />
       </div>
 
-      <div className="mt-1.5 flex items-center gap-2 text-[11.5px] text-muted-foreground">
+      <div className="mt-1.5 flex items-center gap-2 text-meta text-muted-foreground">
         {/* 秒级刷新才有「在动」的感觉，所以一律显示已耗时；拿不到就不占位 */}
         {elapsed && <span className="tabular-nums">已用 {elapsed}</span>}
         {elapsed && <span aria-hidden>·</span>}
@@ -97,7 +97,7 @@ export function AutoSplitProgress({
           type="button"
           onClick={() => setConfirmOpen(true)}
           title="取消这次云端识别（真停下来，已识别部分不会写进草稿）"
-          className="flex-none text-[11.5px] text-destructive hover:underline"
+          className="flex-none text-meta text-destructive hover:underline"
         >
           停止识别
         </button>
@@ -105,14 +105,14 @@ export function AutoSplitProgress({
           type="button"
           onClick={onDismiss}
           title="隐藏进度（不会取消后台任务，重新打开材料包会再次显示）"
-          className="flex-none text-[11.5px] text-secondary-foreground hover:underline"
+          className="flex-none text-meta text-secondary-foreground hover:underline"
         >
           不再显示
         </button>
       </div>
 
       {stale && (
-        <p className="mt-1.5 flex items-start gap-1 text-[11.5px] leading-4 text-amber-700">
+        <p className="mt-1.5 flex items-start gap-1 text-meta leading-4 text-amber-700">
           <TriangleAlert className="mt-[2px] h-3 w-3 flex-none" aria-hidden />
           <span>
             已 {formatStale(snapshot.staleSeconds)}无响应，可能已中断

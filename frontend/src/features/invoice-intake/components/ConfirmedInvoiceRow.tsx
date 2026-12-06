@@ -63,20 +63,20 @@ export function ConfirmedInvoiceRow({ row }: { row: ConfirmedRow }) {
   }
 
   return (
-    <div className="rounded-[10px] border border-status-green/25 bg-status-green-bg/40 px-2.5 py-2">
+    <div className="rounded-card border border-status-green/25 bg-status-green-bg/40 px-2.5 py-2">
       {/* 金额 + 已绑定标记 */}
       <div className="flex items-baseline gap-2">
-        <span className="text-[13px] leading-none font-semibold tabular-nums text-muted-foreground">
+        <span className="text-body leading-none font-semibold tabular-nums text-muted-foreground">
           {row.totalAmount ? formatAmount(row.totalAmount) : '金额未识别'}
         </span>
-        <span className="text-[10.5px] text-muted-foreground">{row.buyerName}</span>
-        <span className="ml-auto flex-none rounded-[99px] border border-status-green/30 bg-status-green-bg px-[7px] py-[1px] text-[10px] font-semibold text-status-green">
+        <span className="text-micro text-muted-foreground">{row.buyerName}</span>
+        <span className="ml-auto flex-none rounded-pill border border-status-green/30 bg-status-green-bg px-[7px] py-[1px] text-micro font-semibold text-status-green">
           已绑定
         </span>
       </div>
 
       {/* 重命名后的文件名：这是复制出去的那个名字，必须看得见 */}
-      <div className="mt-[5px] flex items-start gap-1 text-[10.5px] text-secondary-foreground">
+      <div className="mt-[5px] flex items-start gap-1 text-micro text-secondary-foreground">
         <FileText className="mt-[1px] h-3 w-3 flex-none opacity-60" aria-hidden />
         <span className="min-w-0 break-all">{row.displayFilename || '发票已生成'}</span>
       </div>

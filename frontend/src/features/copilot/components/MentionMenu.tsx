@@ -56,20 +56,20 @@ export function MentionMenu({ id, groups, highlight, onHover, onPick }: MentionM
       role="listbox"
       aria-label="引用候选"
       aria-activedescendant={activeId}
-      className="absolute bottom-full left-0 right-0 mb-1.5 max-h-64 overflow-y-auto rounded-[10px] border border-border bg-popover py-1 shadow-md"
+      className="absolute bottom-full left-0 right-0 mb-1.5 max-h-64 overflow-y-auto rounded-card border border-border bg-popover py-1 shadow-md"
     >
       {visible.length === 0 && (
-        <p className="px-2.5 py-2 text-[11.5px] text-muted-foreground">
+        <p className="px-2.5 py-2 text-meta text-muted-foreground">
           没有匹配的引用对象 · 打两个字搜案件/合同（文书与文件夹来自当前案件/合同绑定的目录）
         </p>
       )}
       {visible.map((group) => (
         <div key={group.key} role="group" aria-label={group.title}>
-          <div role="presentation" className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-[620] tracking-wide text-muted-foreground">
+          <div role="presentation" className="px-2.5 pt-1 pb-0.5 text-micro font-[620] tracking-wide text-muted-foreground">
             {group.title}
           </div>
           {group.status === 'pending' && group.items.length === 0 ? (
-            <div role="status" aria-label={`${group.title}加载中`} className="px-2.5 py-1.5 text-[11.5px] text-muted-foreground">
+            <div role="status" aria-label={`${group.title}加载中`} className="px-2.5 py-1.5 text-meta text-muted-foreground">
               搜索中…
             </div>
           ) : (
@@ -92,9 +92,9 @@ export function MentionMenu({ id, groups, highlight, onHover, onPick }: MentionM
                 >
                   <KindIcon candidate={item} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] text-foreground">{item.label}</span>
+                    <span className="block truncate text-small text-foreground">{item.label}</span>
                     {item.sublabel ? (
-                      <span className="block truncate text-[11px] text-muted-foreground">{item.sublabel}</span>
+                      <span className="block truncate text-meta text-muted-foreground">{item.sublabel}</span>
                     ) : null}
                   </span>
                 </button>

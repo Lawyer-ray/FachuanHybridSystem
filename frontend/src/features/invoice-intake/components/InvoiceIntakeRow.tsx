@@ -101,15 +101,15 @@ export function InvoiceIntakeRow({
   }
 
   return (
-    <div className="rounded-[10px] border border-border bg-card px-2.5 py-2 transition-colors hover:border-zinc-300">
+    <div className="rounded-card border border-border bg-card px-2.5 py-2 transition-colors hover:border-zinc-300">
       {/* 第一行：金额 + 开票日期 + 匹配信号徽标 */}
       <div className="flex items-baseline gap-2">
-        <span className="text-[14px] leading-none font-semibold tabular-nums">{amountText(intake)}</span>
-        <span className="text-[10.5px] text-muted-foreground">{intake.invoice_date ?? '日期未识别'}</span>
+        <span className="text-body leading-none font-semibold tabular-nums">{amountText(intake)}</span>
+        <span className="text-micro text-muted-foreground">{intake.invoice_date ?? '日期未识别'}</span>
         {(style || red) && (
           <span
             className={cn(
-              'ml-auto flex-none rounded-[99px] border px-[7px] py-[1px] text-[10px] font-semibold',
+              'ml-auto flex-none rounded-pill border px-[7px] py-[1px] text-micro font-semibold',
               red ? RED_TONE.chip : style!.chip,
             )}
           >
@@ -119,12 +119,12 @@ export function InvoiceIntakeRow({
       </div>
 
       {/* 第二行：购买方（后端已脱敏，去掉了「（个人）」） */}
-      <div className="mt-[3px] truncate text-[11.5px] text-secondary-foreground">{intake.buyer_name || '购买方未识别'}</div>
+      <div className="mt-[3px] truncate text-meta text-secondary-foreground">{intake.buyer_name || '购买方未识别'}</div>
 
       {/* 第三行：结论 */}
       <div
         className={cn(
-          'mt-[5px] flex items-start gap-1 text-[11.5px] leading-[1.35]',
+          'mt-[5px] flex items-start gap-1 text-meta leading-[1.35]',
           hasSuggestion ? 'text-foreground' : 'text-muted-foreground',
         )}
       >
@@ -142,7 +142,7 @@ export function InvoiceIntakeRow({
       {confidence && (
         <div
           className={cn(
-            'mt-[2px] truncate pl-4 text-[10.5px]',
+            'mt-[2px] truncate pl-4 text-micro',
             confidence === 'amount_mismatch'
               ? 'text-status-yellow'
               : confidence === 'red_unmatched'
@@ -157,7 +157,7 @@ export function InvoiceIntakeRow({
 
       {/* 被排除的线索：一句话灰字，常是理解「为什么没匹配上」的关键 */}
       {hints.length > 0 && (
-        <div className="mt-[4px] rounded-[6px] bg-secondary/60 px-1.5 py-[3px] text-[10.5px] text-muted-foreground">
+        <div className="mt-[4px] rounded-ctl bg-secondary/60 px-1.5 py-[3px] text-micro text-muted-foreground">
           {/* 先给「原因」再给合同名：这一块的唯一用途是解释“为什么排除了它”，
               而合同名往往很长（几十字的案名），单行 truncate 会把原因整个裁掉，
               变成只剩名字、答非所问（实测如此）。所以排因在前、名字在后并截断。 */}
@@ -209,7 +209,7 @@ export function InvoiceIntakeRow({
           <button
             type="button"
             onClick={onDetail}
-            className="ml-auto rounded-[6px] px-1 py-[2px] text-[10.5px] text-muted-foreground transition-colors hover:text-foreground"
+            className="ml-auto rounded-ctl px-1 py-[2px] text-micro text-muted-foreground transition-colors hover:text-foreground"
           >
             详情
           </button>

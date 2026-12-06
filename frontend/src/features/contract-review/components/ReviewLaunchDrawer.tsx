@@ -141,8 +141,8 @@ function ReviewLaunchDrawerBody({
       >
         <div className="flex flex-none items-start gap-3 border-b border-border px-4.5 py-4">
           <div className="min-w-0 flex-1">
-            <p className="text-[15px] font-[680]">发起审查</p>
-            <p className="mt-0.5 truncate text-[12px] text-muted-foreground" title={fileName}>
+            <p className="text-lead font-[680]">发起审查</p>
+            <p className="mt-0.5 truncate text-small text-muted-foreground" title={fileName}>
               {fileName}
             </p>
           </div>
@@ -150,7 +150,7 @@ function ReviewLaunchDrawerBody({
             ref={closeRef}
             type="button"
             aria-label="关闭"
-            className="grid size-7 flex-none place-items-center rounded-[8px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="grid size-7 flex-none place-items-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             onClick={onClose}
           >
             <X className="size-3.5" />
@@ -159,7 +159,7 @@ function ReviewLaunchDrawerBody({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4.5">
           {err && (
-            <ErrorBlock error={err} fallback={err} className="my-3 px-3 py-2 text-left text-[11.5px]" />
+            <ErrorBlock error={err} fallback={err} className="my-3 px-3 py-2 text-left text-meta" />
           )}
 
           <PartySection
@@ -180,7 +180,7 @@ function ReviewLaunchDrawerBody({
         <div className="flex flex-none justify-end gap-2 border-t border-border px-4.5 py-3.5">
           <button
             type="button"
-            className="h-[31px] rounded-[8px] border border-border bg-card px-3 text-[12.5px] font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
+            className="h-[31px] rounded-card border border-border bg-card px-3 text-small font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
             onClick={onClose}
             disabled={submit.busy}
           >
@@ -188,7 +188,7 @@ function ReviewLaunchDrawerBody({
           </button>
           <button
             type="button"
-            className="inline-flex h-[31px] items-center gap-1.5 rounded-[8px] border border-foreground bg-foreground px-4 text-[12.5px] font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-60"
+            className="inline-flex h-[31px] items-center gap-1.5 rounded-card border border-foreground bg-foreground px-4 text-small font-semibold text-background transition-opacity hover:opacity-85 disabled:opacity-60"
             onClick={() => void submit.start()}
             // 未选立场 / 还在识别 / 正在提交：三种情况下都不该让人点
             disabled={submit.busy || !party || upload.phase !== 'ready'}
