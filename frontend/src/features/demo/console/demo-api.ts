@@ -90,7 +90,7 @@ export const FALLBACK_SCREENSHOT_MAP: Record<DemoRunAction, string> = {
 const RUN_TIMEOUT_MS = 3_000
 
 /**
- * 演示数据没就绪时给主持人看的那一句。四个入口（放映单 / 控制台 / Live 展厅 / 遥控条）
+ * 演示数据没就绪时给主持人看的那一句。三个入口（放映单 / 控制台 / Live 展厅）
  * 共用这一处措辞：现场读到的必须就是修复动作，而不是各页自编一句。
  */
 export const DEMO_CONTEXT_MISSING_MESSAGE =
@@ -124,8 +124,8 @@ export async function fetchDemoContext(): Promise<DemoContext | null> {
  *    （`demo_litigation_service.get_context` 的 `contract.id if contract else 1`）——
  *    那不是真 ID，拿它渲染出去就是空包。
  *
- * 判据与放映单原先的「占位 ID（1,1,1）」逐字一致，只是收到了一处：四个入口
- * （放映单 / 控制台 / Live 展厅 / 遥控条）不再各写一遍。
+ * 判据与放映单原先的「占位 ID（1,1,1）」逐字一致，只是收到了一处：三个入口
+ * （放映单 / 控制台 / Live 展厅）不再各写一遍。
  */
 export function isDemoContextReady(ctx: DemoContext | null): ctx is DemoContext {
   if (!ctx) return false

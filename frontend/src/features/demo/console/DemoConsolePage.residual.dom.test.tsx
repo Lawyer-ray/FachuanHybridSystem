@@ -123,7 +123,7 @@ describe('DemoConsolePage：手打坏的 ?step= 一律回落，不白屏也不 c
       openAt(`?step=${raw}`)
       const view = render(<DemoConsolePage />)
       await flush()
-      // 回落的是「遥控条推进到的那一幕」（第 5 步），不是第 1 步、也不是末步
+      // 回落的是「上次推进到的那一幕」（第 5 步），不是第 1 步、也不是末步
       expect(screen.getByText(stepBadge(5))).toBeTruthy()
       view.unmount()
     }

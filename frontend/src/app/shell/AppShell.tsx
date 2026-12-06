@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 
 import { AppNavbar } from '@/components/shared/AppNavbar'
 import { PageErrorBoundary } from '@/components/shared/ErrorBoundary'
-import { CopilotDraftSeedLazy, DemoCuebarLazy, DemoLiveGuardLazy } from '@/features/demo'
+import { CopilotDraftSeedLazy, DemoLiveGuardLazy } from '@/features/demo'
 import { CopilotPanelLazy, preloadAllRoutes, preloadRoute, whenIdle } from '../preload'
 import { bot, botSession, isBotPath, ROUTES } from '../paths'
 import { RouteFallback } from './route-fallback'
@@ -189,9 +189,10 @@ export function AppShell() {
         </span>
       </button>
 
-      {/* 演示遥控条 + live 模式软闸门：各自按 sessionStorage 模式自判空，非演示态返回 null。 */}
+      {/* live 模式软闸门：按 sessionStorage 模式自判空，非演示态返回 null。
+          左下角那条 17 步遥控条已于 2026-12-06 整套删除（演示栈的驱动线只剩 6 幕 actor），
+          别再往壳层加第二条带步号的演示控件——观众会看混哪条在推进。 */}
       <Suspense fallback={null}>
-        <DemoCuebarLazy />
         <DemoLiveGuardLazy />
         {/* 第 5 步：?demoCopilot=draft 时把脚本化的一轮对话喂给真实 AI 助手面板 */}
         <CopilotDraftSeedLazy />
