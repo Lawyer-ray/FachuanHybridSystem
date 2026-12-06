@@ -30,7 +30,6 @@ import { ArchiveMatchMapDialog } from './ArchiveMatchMapDialog'
 import { ArchiveOASubmit } from './ArchiveOASubmit'
 import { ArchiveTemplatePreviewDialog } from './ArchiveTemplatePreviewDialog'
 import { ArchiveToolbar } from './ArchiveToolbar'
-import { useScanOverlay } from './use-scan-overlay'
 import { useArchiveActions, useArchiveChecklist } from './use-archive-checklist'
 
 /**
@@ -59,8 +58,6 @@ export function ArchiveChecklistPanel({
   wide = false,
   onPreviewTemplate,
   onRequestSync,
-  scanFiledByItemNo = null,
-  scanStrip = null,
 }: {
   contractId: number
   /** 归档成功：父组件负责刷新项目/案件并关掉抽屉 */
@@ -79,20 +76,6 @@ export function ArchiveChecklistPanel({
    */
   onPreviewTemplate?: (item: { name: string; template: string }) => void
   onRequestSync?: () => void
-  /**
-   * 演示回放的「扫描归位」结果：清单**展示序号**（1 基）→ 该页归进去的扫描件。
-   *
-   * 只在 `?demoSection=archive` 的演出里传（见 `DemoScanReplay`）：让识别结果长在清单上
-   * （材料出现、行变绿、进度推进），而不是在面板里刷一串日志。**不写库、不发请求**，
-   * 关掉工作台即消失；`canArchive` 仍然只认服务端数据（演出不能解锁不可逆动作）。
-   */
-  scanFiledByItemNo?: ReadonlyMap<number, readonly string[]> | null
-  /**
-   * 演示回放的**那一行**（由外层持有播放状态，见 `ArchiveWorkbenchDialog`）。
-   * 放在卡片内部、工具栏下面：以前它是卡片上方的一块独立面板，删掉日志与进度条后
-   * 只剩一行字，看起来就是一个空盒子（用户实指「上面显得很空」）。
-   */
-  scanStrip?: React.ReactNode
 }) {
   const q = useArchiveChecklist(contractId, true)
   const a = useArchiveActions(contractId)
@@ -120,15 +103,14 @@ export function ArchiveChecklistPanel({
     const byId = new Map(it.materials.map((m) => [m.id, m]))
     return { ...it, materials: order.map((id) => byId.get(id)).filter((m): m is ArchiveMaterial => m != null) }
   })
-  // 演出叠在清单上的「显示完成度」（按 code 落、只算非模板项、不碰 canArchive）
-  const { scanDocsOf, isDone, doneCount, totalCount, donePercent, requiredDoneCount } = useScanOverlay(
-    data,
-    scanFiledByItemNo,
-  )
+  /** 进度数字只认服务端口径（`completed_count` 不含模板项） */
+  const doneCount = data?.completed_count ?? 0
+  const totalCount = data?.total_count ?? 0
+  const donePercent = totalCount > 0 ? Math.min(100, (doneCount / totalCount) * 100) : 0
+  const requiredDoneCount = data?.required_completed_count ?? 0
 
-  /** 可见项：精简视图只留模板项与已完成（「已完成」含演出补进来的扫描归位） */
-  const visibleItems = data ? items.filter((i) => !data.compact_archive || i.template != null || isDone(i)) : []
-  // 缺口 / 能否归档**只认服务端**：演出可以演「补齐了」，但不能解锁不可逆动作
+  /** 可见项：精简视图只留模板项与已完成项 */
+  const visibleItems = data ? items.filter((i) => !data.compact_archive || i.template != null || i.completed) : []
   const missingRequired = items.filter((i) => i.required && !i.completed && i.template == null)
   const canArchive = data != null && missingRequired.length === 0
 
@@ -281,9 +263,6 @@ export function ArchiveChecklistPanel({
               onDownloadFinalPdf={() => void openSigned(archiveFinalPdfUrl(contractId))}
             />
 
-            {/* 演示回放：**一行计数**，没有卡片外壳/进度条/逐页日志（识别结果直接长在下面的清单里） */}
-            {scanStrip}
-
             <ArchiveDndProvider onDrop={handleDrop}>
               <ul className="flex flex-col gap-1 px-2.5 pb-2.5">
                 {visibleItems.map((item, i) => (
@@ -292,7 +271,6 @@ export function ArchiveChecklistPanel({
                     index={i + 1}
                     item={item}
                     busy={a.busy}
-                    scanDocs={scanDocsOf(item)}
                     a4ByMaterialId={a.a4ByMaterialId}
                     onDetectCard={() => void a.detectSupervisionCard()}
                     onGenerateDoc={() => void a.generateItem(item.code, item.name)}

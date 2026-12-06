@@ -140,7 +140,7 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
   const [showAll, setShowAll] = useState(false)
   // 已经揭示到第几条。从 1 起：第一条立刻在场，否则点开先空白一拍，像没反应。
   const [revealed, setRevealed] = useState(1)
-  // 减少动效只在挂载时读一次：它是系统级偏好，本次停留期间不会变（与 DemoScanReplay 同口径）。
+  // 减少动效只在挂载时读一次：它是系统级偏好，本次停留期间不会变。
   const [reduced] = useState(prefersReducedMotion)
 
   const total = run.findings.length

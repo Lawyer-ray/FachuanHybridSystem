@@ -200,47 +200,6 @@ describe('A4 体检：生成之前就看见「哪份不是 A4」', () => {
   })
 })
 
-describe('演示回放：识别结果直接长在清单里', () => {
-  it('扫描归位把材料插进对应项、点亮该行、完成度跟着涨（面板不刷日志）', async () => {
-    const base = checklist()
-    // 造一个「还没完成」的项：扫描归位要能在它身上看出变化
-    api.getArchiveChecklist.mockResolvedValue({
-      ...base,
-      items: [
-        ...base.items,
-        item({ code: 'lt_8', name: '阅卷笔录', required: false, completed: false, source: 'case' }),
-      ],
-      total_count: 3,
-      completion_percentage: 67,
-    })
-
-    wrap(
-      <ArchiveChecklistPanel
-        contractId={448}
-        onArchived={vi.fn()}
-        scanFiledByItemNo={new Map([[3, ['阅卷笔录（扫描件）.pdf']]])}
-      />,
-    )
-    await screen.findByText('诉讼/仲裁')
-    fireEvent.click(screen.getByRole('button', { name: /清单 3/ }))
-
-    // 材料行出现在那一项里，并标着「扫描归位」
-    expect(await screen.findByText('阅卷笔录（扫描件）.pdf')).toBeTruthy()
-    expect(screen.getByText('扫描归位')).toBeTruthy()
-    // 完成度按「服务端 2 + 演出补的 1」= 3/3
-    expect(screen.getByText('3/3')).toBeTruthy()
-    // 演出绝不冒充后端：不写库、不请求
-    expect(api.uploadArchiveItem).not.toHaveBeenCalled()
-    expect(api.generateArchiveFolder).not.toHaveBeenCalled()
-  })
-
-  it('没有扫描归位时清单一动不动（产品路径零影响）', async () => {
-    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} />)
-    await screen.findByText('诉讼/仲裁')
-    expect(screen.queryByText('扫描归位')).toBeNull()
-  })
-})
-
 describe('归档清单交互', () => {
   it('拖到同项内另一位 → 按新顺序落库（乐观更新 + 调 reorder）', async () => {
     wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} />)

@@ -119,11 +119,7 @@ export function CaseSection({
     retry: false,
   })
   const binding = bindingQ.data ?? null
-  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | 'evidence' | null>(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demoSection') === 'evidence'
-      ? 'evidence'
-      : null,
-  )
+  const [viewOverride, setViewOverride] = useState<'logs' | 'folder' | 'evidence' | null>(null)
   /**
    * 默认落在哪个视图。
    *

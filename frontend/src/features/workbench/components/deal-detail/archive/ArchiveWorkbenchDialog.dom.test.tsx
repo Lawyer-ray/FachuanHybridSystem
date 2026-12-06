@@ -9,8 +9,6 @@
  *    （2026-12-03 用户实指「留空一点用都没有」），收起是**收窄**不是卸载动画——
  *    内容要等 300ms 过渡结束才卸载，否则会出现「内容瞬间消失、框还在慢慢收」的抖动。
  * 3. **关掉工作台要把右栏清干净**：下次打开不该还挂着上一份预览。
- * 4. **演示回放的识别结果长在清单上**：工作台只负责把「归位结果」从回放面板提上来
- *    交给清单（两边是兄弟节点），关掉演示开关就清空——它是演出，不写库、不残留。
  */
 import { useState } from 'react'
 
@@ -53,8 +51,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 import { ArchiveWorkbenchDialog } from './ArchiveWorkbenchDialog'
 
 /**
- * 19 项的现实形态：扫描脚本按**展示序号**（1 基）归位（第 4、5、6、8、9、11、17、18、19 项），
- * 所以清单必须真的有那么多项，否则演出结果无处可落。
+ * 19 项的现实形态：诉讼清单全量 19 项（长列表，与真实委托同规模）。
  */
 function checklist19() {
   return {
@@ -296,59 +293,5 @@ describe('关掉工作台要把右栏清干净', () => {
     expect(screen.queryByRole('button', { name: /收起预览/ })).toBeNull()
     const railBack = screen.getByRole('button', { name: /收起预览/, hidden: true })
     expect(railBack.getAttribute('tabindex')).toBe('-1')
-  })
-})
-
-describe('演示回放：识别结果长在清单上（工作台只把两边接起来）', () => {
-  it('scanReplay=false（正常办案路径）→ 没有扫描条，也没有「扫描归位」材料', async () => {
-    wrap(dialog())
-    await screen.findByText('诉讼/仲裁')
-    expect(screen.queryByText(/扫描仪 · 12 页/)).toBeNull()
-    expect(screen.queryByText('扫描归位')).toBeNull()
-  })
-
-  it('回放推到终态 → 清单里出现归位的扫描件、完成度跟着涨，且一份都没写库', async () => {
-    wrap(dialog({ scanReplay: true }))
-    await screen.findByText('诉讼/仲裁')
-    expect(screen.getByText('扫描仪 · 12 页 / 已识别 0/12')).toBeTruthy()
-    expect(screen.queryByText('扫描归位')).toBeNull()
-
-    // 「跳过」直接把播放位置推到终态（逐页推进是装饰，这里不需要假定时器）
-    fireEvent.click(screen.getByRole('button', { name: '跳过' }))
-
-    expect(screen.getByText('扫描仪 · 12 页 / 已识别 12/12')).toBeTruthy()
-    // 只补空项：3 页新文书 → 3 行「扫描归位」，不会和已有正本重复成两行
-    expect(await screen.findByText('会见当事人谈话笔录（扫描件）.pdf')).toBeTruthy()
-    expect(screen.getByText('承办律师代理意见（扫描件）.pdf')).toBeTruthy()
-    expect(screen.getByText('集体讨论记录（扫描件）.pdf')).toBeTruthy()
-    expect(screen.getAllByText('扫描归位')).toHaveLength(3)
-    // 完成度按演出补进来（0/19 → 3/19），但**不写库**
-    expect(screen.getByText('3/19')).toBeTruthy()
-    expect(api.uploadArchiveItem).not.toHaveBeenCalled()
-    expect(api.generateArchiveFolder).not.toHaveBeenCalled()
-  })
-
-  it('关掉演示开关就清空上一场的归位结果（下次打开不该还挂着那份材料）', async () => {
-    const { rerender } = wrap(dialog({ scanReplay: true }))
-    await screen.findByText('诉讼/仲裁')
-    fireEvent.click(screen.getByRole('button', { name: '跳过' }))
-    expect(await screen.findByText('会见当事人谈话笔录（扫描件）.pdf')).toBeTruthy()
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    rerender(
-      <QueryClientProvider client={qc}>
-        <ArchiveWorkbenchDialog
-          open
-          onOpenChange={vi.fn()}
-          contractId={448}
-          contractName="某项目"
-          onArchived={vi.fn()}
-          scanReplay={false}
-        />
-      </QueryClientProvider>,
-    )
-
-    await waitFor(() => expect(screen.queryByText('会见当事人谈话笔录（扫描件）.pdf')).toBeNull())
-    expect(screen.getByText('0/19')).toBeTruthy()
   })
 })

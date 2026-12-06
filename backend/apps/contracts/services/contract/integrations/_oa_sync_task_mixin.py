@@ -13,38 +13,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import TYPE_CHECKING, Any
-
-from django.db import connection
 
 from ._oa_service_contract import _OAServiceContract
 
 if TYPE_CHECKING:
     from apps.contracts.models import ContractOaBackfillBot
     from apps.oa_filing.services.oa_scripts.jtn.case_import import OAListCaseCandidate
+
 from apps.contracts.models import Contract, ContractOASyncSession
 from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
 
 logger = logging.getLogger(__name__)
-
-# ── 演示库的模拟同步 ───────────────────────────────────────────────────────────
-#
-# 演示库里没有律所 OA 的真实账号（也不该有）。真跑下去 `_resolve_oa_credential` 会直接
-# 失败成「未找到 OA 账号」，弹窗里那条进度条就永远停在 0%——现场看到的是一条不会动的
-# 条，谁也分不清是排队、卡死还是没配账号。
-#
-# 所以演示库走下面这段**显式模拟**：按真实形状写 total_count / processed_count /
-# progress_message，逐条推进（有可感知的耗时），最后 completed 并给出与种子
-# `last_summary` 口径一致的计数。目的只有一个——让「机器人在扫、一条条回填」这件事
-# 在屏幕上真的发生。**非演示库一行都走不到这里**（`_is_demo_database()` 挡在前面）。
-DEMO_SYNC_STEP_SECONDS = 0.8
-DEMO_SYNC_MAX_CONTRACTS = 8
-
-
-def _is_demo_database() -> bool:
-    db_name = str(connection.settings_dict.get("NAME") or "")
-    return db_name.endswith("_demo")
 
 
 def _counts_summary(
@@ -81,10 +61,6 @@ class _OASyncTaskMixin(_OAServiceContract):
             return
 
         if session.status in {self._host.ContractOASyncStatus.COMPLETED, self._host.ContractOASyncStatus.CANCELLED}:
-            return
-
-        if _is_demo_database():
-            self._run_demo_sync(session)
             return
 
         bot = self._load_backfill_bot(bot_id=bot_id)
@@ -347,53 +323,6 @@ class _OASyncTaskMixin(_OAServiceContract):
             ),
             "remaining_contracts": remaining_contracts_payload,
         }
-
-    def _run_demo_sync(self, session: Any) -> None:  # pragma: no cover
-        """演示库专用：逐条推进的模拟同步（说明见文件头 `DEMO_SYNC_*`）。"""
-        status = self._host.ContractOASyncStatus
-        contracts = list(self._build_missing_contract_queryset())[:DEMO_SYNC_MAX_CONTRACTS]
-        total = len(contracts)
-        self._update_session(
-            session,
-            status=status.RUNNING,
-            total_count=total,
-            processed_count=0,
-            matched_count=0,
-            multiple_count=0,
-            not_found_count=0,
-            error_count=0,
-            progress_message="正在连接律所 OA（演示库模拟，未连真实 OA）",
-            error_message="",
-            started_at=self._host.timezone.now(),
-            result_payload={"items": [], "summary": {}, "remaining_contracts": []},
-        )
-        filled = 0
-        for idx, contract in enumerate(contracts, 1):
-            time.sleep(DEMO_SYNC_STEP_SECONDS)
-            if str(getattr(contract, "law_firm_oa_case_number", "") or ""):
-                filled += 1
-            self._update_session(
-                session,
-                processed_count=idx,
-                progress_message=f"第 {idx}/{total} 条：{contract.name[:26]}",
-            )
-        self._update_session(
-            session,
-            status=status.COMPLETED,
-            completed_at=self._host.timezone.now(),
-            progress_message="同步完成（演示库模拟，未连真实 OA）",
-            result_payload={
-                "items": [],
-                "summary": _counts_summary(
-                    matched_count=total,
-                    multiple_count=0,
-                    not_found_count=0,
-                    error_count=0,
-                    filled_count=filled,
-                ),
-                "remaining_contracts": [],
-            },
-        )
 
     def _load_backfill_bot(self, *, bot_id: int) -> ContractOaBackfillBot | None:
         """取本次运行的机器人配置（``bot_id=0`` = 人工路径，返回 None）。
