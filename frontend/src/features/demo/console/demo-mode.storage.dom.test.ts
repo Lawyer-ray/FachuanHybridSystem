@@ -4,7 +4,7 @@
  *
  * ## 为什么这些断言值得存在（每条都对应一次现场/真机教训）
  *
- * 1. **端口白名单是手维的**（`DEMO_STACK_PORTS` = 5092 / 5095 / 5096）：白名单写成
+ * 1. **端口白名单是手维的**（`DEMO_STACK_PORTS` = 5095 / 5096）：白名单写成
  *    「非 5090 就算演示栈」时，5091（nginx）与 5093（仿真机）打开 /login 会静默去打
  *    auto-login，开发库 403，排查极费劲。`isDemoPort()` 用于「这条实例是不是演示栈」，
  *    `isDemoStack()` 额外认 sessionStorage 里的演示模式——两者语义不同，测试要分别钉。
@@ -372,7 +372,7 @@ describe('慢放档位与全局事件', () => {
 
   it('演示栈固定 fast（2026-12-04 起），连 localStorage 都不看（旧键值不该偷偷生效）', () => {
     window.localStorage.setItem(PACE_KEY, 'slow')
-    const restore = atPort('5092')
+    const restore = atPort('5095')
     try {
       expect(getDemoPace()).toBe('fast')
     } finally {

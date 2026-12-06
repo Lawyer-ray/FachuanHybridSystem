@@ -4,7 +4,7 @@
  * 三条软闸门（对应交接说明 §7）：
  * 1. 越界路由（设置 / 编辑 / Bot / Admin）：顶部 3 秒黄条提示，**允许继续**；
  * 2. 写库请求（POST / PUT / PATCH / DELETE，排除鉴权/已读/演示端点）：弹窗二次确认，
- *    明示「仅影响演示库（fachuan_demo / fachuan_match_demo）」，点取消即中止请求、点继续正常执行；
+ *    明示「仅影响演示库（fachuan_match_demo / fachuan_anon_demo）」，点取消即中止请求、点继续正常执行；
  * 3. 深度提示：超过 1 层时提示可回展厅，但**归档工作台特批到第 2 层**不提醒。
  */
 
@@ -171,7 +171,7 @@ export function DemoLiveGuard() {
             <p className="mt-2 text-[12.5px] leading-relaxed text-muted-foreground">
               即将执行 <span className="font-medium text-foreground">{pending.label}</span>（
               <span className="font-mono text-[11px]">{pending.method} {pending.path}</span>）。
-              该操作仅写入独立演示库 <span className="font-mono">fachuan_demo / fachuan_match_demo</span>，不碰生产库，确认继续吗？
+              该操作仅写入独立演示库 <span className="font-mono">fachuan_match_demo / fachuan_anon_demo</span>，不碰生产库，确认继续吗？
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button

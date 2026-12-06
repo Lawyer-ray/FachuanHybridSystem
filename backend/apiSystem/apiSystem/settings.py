@@ -595,10 +595,9 @@ TEXTIN_CALLBACK_SECRET = (os.environ.get("TEXTIN_CALLBACK_SECRET", "") or "").st
 # 后端日志里连请求都看不到）。仅 DEBUG 路径使用本白名单。
 _SAFE_CORS_ORIGINS = [
     "http://localhost:5090",
-    # 诉讼线演示栈（make demo-frontend 起的 Vite）：与日常开发栈 5090 并行跑，
-    # 两个栈各自连不同的后端（8002 dev / 8003 demo），互不踢端口。
-    "http://localhost:5092",
-    "http://127.0.0.1:5092",
+    # 演示栈（前端 5095 比赛现场 / 5096 匿名化验证）**不在**这份名单里：
+    # 它们都走 Vite dev server 的 /api 代理，浏览器看到的是同源请求，不需要 CORS 白名单。
+    # 原先的 5092 彩排栈已于 2026-12-06 退役，两条 origin 一并删除。
     "http://localhost:5091",
     "http://127.0.0.1:5091",
     "http://localhost:3000",

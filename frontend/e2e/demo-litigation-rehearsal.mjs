@@ -1,5 +1,8 @@
 /**
- * 诉讼线演示 · 17 步空走彩排（自动压表 + 零报错巡检）。
+ * 诉讼线演示 · 17 步空走巡检（自动压表 + 零报错巡检）。
+ *
+ * 原先是 5092「彩排栈」专用；该栈已于 2026-12-06 退役，现在默认打 5095 比赛现场栈。
+ * 脚本本身与数据集无关（只按屏幕上的 → 走 17 步、比对路由），换栈只需 BASE= 覆盖。
  *
  * ═══ 这个脚本证明什么、不证明什么 ═══
  * 证明：从开场页起，**只按 →（方向键）**真能把 17 步走完，每一步都落在预期路由上，全程零
@@ -20,13 +23,14 @@
  *    "Execution context was destroyed"。所以每一步必须**先读现场、后按 →**。
  *
  * ═══ 前置条件 ═══
- *   ① 演示栈在跑：`make demo-backend`（8004）+ `make demo-frontend`（5092）+ 数据已 seed。
+ *   ① 演示栈在跑：`make match-demo-up`（5095 前端 + 8005 后端）+ 数据已 seed。
+ *      匿名化验证栈也行：`BASE=http://127.0.0.1:5096`（后端 8006）。
  *   ② 本机装有 playwright 与 chromium（仓库 frontend/package.json 没声明该依赖，
  *      刻意用 bare specifier，让脚本不写死任何人的绝对路径）。
  *
  * 用法：
  *   node frontend/e2e/demo-litigation-rehearsal.mjs
- *   BASE=http://127.0.0.1:5092 node frontend/e2e/demo-litigation-rehearsal.mjs --shots
+ *   BASE=http://127.0.0.1:5095 node frontend/e2e/demo-litigation-rehearsal.mjs --shots
  *   --shots   每步落一张截图到 SHOT_DIR（默认 /tmp/demo-rehearsal）
  *   --keep    不重置演示步号（默认每轮先把 sessionStorage 里的倒计时/步号清干净）
  *
@@ -37,7 +41,7 @@ import { mkdirSync } from 'node:fs'
 
 import { chromium } from 'playwright'
 
-const BASE = process.env.BASE || 'http://127.0.0.1:5092'
+const BASE = process.env.BASE || 'http://127.0.0.1:5095'
 const SHOT_DIR = process.env.SHOT_DIR || '/tmp/demo-rehearsal'
 const ARGS = new Set(process.argv.slice(2))
 const TAKE_SHOTS = ARGS.has('--shots')
@@ -102,7 +106,7 @@ async function main() {
 
   if (TAKE_SHOTS) mkdirSync(SHOT_DIR, { recursive: true })
 
-  note(`\n=== 诉讼线演示 17 步空走彩排 @ ${BASE} ===`)
+  note(`\n=== 诉讼线演示 17 步空走巡检 @ ${BASE} ===`)
 
   // ── 复位：借同源静态文件拿 origin，把上一轮的步号与倒计时清掉 ──
   if (!KEEP_STATE) {

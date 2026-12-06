@@ -12,19 +12,19 @@
  * 「真执行完成」出现，再截**那个结果所在的 section**，而不是整页。
  *
  * ═══ 前置条件 ═══
- *   ① 演示栈在跑且数据已 seed：5092 前端 + 8004 后端。
+ *   ① 演示栈在跑且数据已 seed：5095 前端 + 8005 后端（`make match-demo-up`）。
  *   ② 本机有 playwright（仓库 frontend/package.json 未声明该依赖，脚本刻意用 bare specifier）。
  *
  * 用法：
  *   node frontend/e2e/demo-capture-fallbacks.mjs
- *   BASE=http://127.0.0.1:5092 OUT=frontend/public/demo-litigation/fallbacks node frontend/e2e/demo-capture-fallbacks.mjs
+ *   BASE=http://127.0.0.1:5095 OUT=frontend/public/demo-litigation/fallbacks node frontend/e2e/demo-capture-fallbacks.mjs
  *
  * 退出码：0 = 六张全抓到；1 = 有动作没抓到（明细见输出）。
  */
 
 import { chromium } from 'playwright'
 
-const BASE = process.env.BASE || 'http://127.0.0.1:5092'
+const BASE = process.env.BASE || 'http://127.0.0.1:5095'
 const OUT = process.env.OUT || 'frontend/public/demo-litigation/fallbacks'
 const CONSOLE = `${BASE}/demo/litigation`
 
