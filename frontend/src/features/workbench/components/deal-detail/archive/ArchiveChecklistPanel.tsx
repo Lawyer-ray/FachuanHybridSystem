@@ -194,7 +194,7 @@ export function ArchiveChecklistPanel({
 
           {q.isPending && <p className="mt-[3px] text-meta text-muted-foreground">读取中…</p>}
           {q.isError && (
-            <p className="mt-[3px] text-meta text-status-yellow">
+            <p className="mt-[3px] text-meta text-status-yellow-fg">
               归档清单读取失败
               <button type="button" className="ml-1.5 underline underline-offset-2" onClick={() => void q.refetch()}>
                 重试
@@ -216,7 +216,7 @@ export function ArchiveChecklistPanel({
                 title={missingRequired.length > 0 ? `还缺：${missingRequired.map((i) => i.name).join('、')}` : '必填项已齐备'}
               >
                 {doneCount}/{totalCount}
-                <span className={missingRequired.length > 0 ? 'text-status-yellow' : 'text-muted-foreground/70'}>
+                <span className={missingRequired.length > 0 ? 'text-status-yellow-fg' : 'text-muted-foreground/70'}>
                   （必需项: {requiredDoneCount}/{data.required_total_count}）
                 </span>
               </span>

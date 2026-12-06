@@ -146,7 +146,7 @@ export function MetaPanel({
           onPointerCancel={metaWidth.endDrag}
           className="group absolute inset-y-0 -left-[3px] z-10 w-[7px] cursor-col-resize touch-none select-none"
         >
-          <div className="absolute inset-y-0 left-[3px] w-px bg-transparent transition-colors group-hover:bg-sky-400 group-active:bg-sky-500" />
+          <div className="absolute inset-y-0 left-[3px] w-px bg-transparent transition-colors group-hover:bg-status-blue group-active:bg-status-blue/80" />
         </div>
       )}
 
@@ -183,7 +183,7 @@ export function MetaPanel({
         onGotoPage={onGotoPage ? (p) => onGotoPage(si, p) : undefined}
       />
 
-      <h4 className="px-1 text-sm font-medium">材料信息</h4>
+      <h4 className="px-1 text-body font-medium">材料信息</h4>
 
       {draft.infos.length === 0 && (
         <p className="px-1 text-meta leading-relaxed text-muted-foreground">
@@ -195,7 +195,7 @@ export function MetaPanel({
         const picking = pickInfo === di
         const armed = armDel === f.k
         return (
-          <div key={f.k} className="group flex flex-col gap-1.5 rounded-lg border border-zinc-200 bg-card p-2.5">
+          <div key={f.k} className="group flex flex-col gap-1.5 rounded-panel border border-zinc-200 bg-card p-2.5">
             <div className="flex items-center gap-1">
               <span className="text-small font-medium">{f.k}</span>
               <span className="ml-auto" />
@@ -227,7 +227,7 @@ export function MetaPanel({
                 aria-pressed={picking}
                 className={cn(
                   'grid h-5 w-5 place-items-center rounded transition-colors',
-                  picking ? 'bg-amber-100 text-amber-700' : 'text-zinc-400 hover:bg-secondary hover:text-foreground',
+                  picking ? 'bg-status-yellow-bg text-status-yellow-fg' : 'text-zinc-400 hover:bg-secondary hover:text-foreground',
                 )}
               >
                 <Link2 className="h-3.5 w-3.5" />
@@ -261,7 +261,7 @@ export function MetaPanel({
               <select
                 value={f.v}
                 onChange={(e) => ops.setValue(di, e.target.value)}
-                className="h-8 rounded-md border border-input bg-background px-2 text-body outline-none"
+                className="h-8 rounded-card border border-input bg-background px-2 text-body outline-none"
               >
                 <option value="">— 选择 —</option>
                 {f.opts.map((o) => (

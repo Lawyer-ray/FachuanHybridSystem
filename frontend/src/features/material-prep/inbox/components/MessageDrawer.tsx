@@ -90,7 +90,7 @@ export function MessageDrawer({
       <aside
         data-state={closing ? 'closed' : 'open'}
         className={cn(
-          'fixed inset-y-0 right-0 z-[61] flex w-full max-w-[560px] flex-col border-l border-border bg-card shadow-2xl',
+          'fixed inset-y-0 right-0 z-[61] flex w-full max-w-[560px] flex-col border-l border-border bg-card shadow-md',
           'duration-[220ms] ease-[cubic-bezier(.16,1,.3,1)] fill-mode-both motion-reduce:animate-none',
           closing ? 'animate-out slide-out-to-right pointer-events-none' : 'animate-in slide-in-from-right',
         )}

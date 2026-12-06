@@ -50,7 +50,7 @@ export function VariantBody({ parts, collapsed, onToggle, total }: VariantBodyPr
           <mark
             key={si}
             data-diff-changed
-            className="rounded bg-amber-200/80 px-0.5 font-medium text-amber-950"
+            className="rounded bg-status-yellow/30 px-0.5 font-medium text-inherit"
           >
             {seg.text}
           </mark>

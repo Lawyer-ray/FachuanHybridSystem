@@ -120,7 +120,7 @@ function EditBody({
     <div className="flex flex-col gap-3 px-4 py-4">
       {/* 常驻警告：阵营是「改一个字、后端连带改合同角色」的字段，不能只在点开阵营时提示 */}
       <div className="flex items-start gap-2 rounded-card border border-status-yellow/40 bg-status-yellow-bg px-2.5 py-2 text-meta leading-relaxed text-secondary-foreground">
-        <AlertTriangle className="mt-0.5 size-3.5 flex-none text-status-yellow" aria-hidden />
+        <AlertTriangle className="mt-0.5 size-3.5 flex-none text-status-yellow-fg" aria-hidden />
         <span>改阵营会连带把已挂合同里的「委托人」角色降级为「对方当事人」，保存前请确认。</span>
       </div>
 

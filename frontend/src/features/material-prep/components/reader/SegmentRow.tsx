@@ -64,7 +64,7 @@ function BlockEditRow({
   //   ③ 回车保存会让父级卸载输入框 → 触发 blur → 再提交一次（重复写入）。
   // 回车 / Esc 作为快捷键保留给熟手，但**不再是唯一入口**。
   return (
-    <div className="flex flex-col gap-1 rounded border border-sky-300 bg-sky-50/40 p-1">
+    <div className="flex flex-col gap-1 rounded border border-status-blue/40 bg-status-blue-bg/40 p-1">
       <div className="flex items-start gap-1">
         <span className="mt-1 flex-none tabular-nums text-micro text-muted-foreground">P{page}</span>
         <textarea
@@ -80,14 +80,14 @@ function BlockEditRow({
           }}
           spellCheck={false}
           rows={Math.min(6, Math.max(2, Math.ceil(draft.length / 38)))}
-          className="min-w-0 flex-1 resize-y rounded border border-sky-300 bg-white p-1 font-mono text-meta leading-relaxed outline-none focus:ring-1 focus:ring-sky-400"
+          className="min-w-0 flex-1 resize-y rounded border border-status-blue/40 bg-white p-1 font-mono text-meta leading-relaxed outline-none focus:ring-1 focus:ring-status-blue/50"
         />
       </div>
       <div className="flex items-center gap-1.5 pl-5">
         <button
           type="button"
           onClick={() => onCommitEdit(draft)}
-          className="flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-0.5 text-micro font-medium text-white hover:bg-zinc-800"
+          className="flex items-center gap-1 rounded-card bg-zinc-900 px-2 py-0.5 text-micro font-medium text-white hover:bg-zinc-800"
         >
           <Check className="h-2.5 w-2.5" aria-hidden />
           保存
@@ -95,7 +95,7 @@ function BlockEditRow({
         <button
           type="button"
           onClick={onCancelEdit}
-          className="rounded-md border border-border bg-white px-2 py-0.5 text-micro hover:bg-secondary"
+          className="rounded-card border border-border bg-white px-2 py-0.5 text-micro hover:bg-secondary"
         >
           取消
         </button>
@@ -185,7 +185,7 @@ export function BlockRow({
         title={`第 ${page} 页${hint ? `（${hint}）` : ''} · 双击定位${onStartEdit ? ' · 右键改这一行' : ''}`}
         className={cn(
           'flex min-w-0 flex-1 items-start gap-1.5 rounded px-1.5 py-1 text-left text-meta leading-relaxed transition-colors',
-          active ? 'bg-sky-50 text-sky-900 ring-1 ring-sky-300' : 'hover:bg-secondary/60',
+          active ? 'bg-status-blue-bg text-status-blue ring-1 ring-status-blue/40' : 'hover:bg-secondary/60',
         )}
       >
         <span className="flex-none tabular-nums text-muted-foreground">P{page}</span>

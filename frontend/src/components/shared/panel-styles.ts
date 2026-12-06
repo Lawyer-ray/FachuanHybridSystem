@@ -6,8 +6,8 @@
  * 逐字同款——两份手抄必然漂移（提权规则见 frontend/CLAUDE.md）。
  */
 
-/** 首页面板（白卡）：圆角 14px + 细边 + 极轻投影 */
-export const PANEL = 'rounded-panel border border-border bg-card shadow-[0_1px_2px_rgba(0,0,0,.02)]'
+/** 首页面板（白卡）：rounded-panel + 细边 + 容器档阴影（DESIGN.md §3：容器只准 shadow-sm） */
+export const PANEL = 'rounded-panel border border-border bg-card shadow-sm'
 
 /** 行内小按钮：描边风格（列表行操作 / 工具卡结果行） */
 export const ROW_BTN =

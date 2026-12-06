@@ -31,7 +31,7 @@ export function LoadingBlock({
       aria-live="polite"
       className={cn(
         'flex items-center justify-center gap-2 py-8 text-center text-muted-foreground',
-        size === 'sm' ? 'text-small' : 'text-sm',
+        size === 'sm' ? 'text-small' : 'text-body',
         className,
       )}
     >

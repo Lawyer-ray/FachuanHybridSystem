@@ -238,7 +238,7 @@ export function PaymentDialog({
           {mismatch && (
             /* 回单上大写与小写对不上：常见于 OCR 把小写读错一位（回单的大写金额
                是财务上更可信的一方）。不拦保存，但必须显眼，否则就成了「静默错账」。 */
-            <div className="col-span-2 flex items-start gap-1.5 rounded-card bg-status-yellow/12 px-2.5 py-2 text-meta text-status-yellow">
+            <div className="col-span-2 flex items-start gap-1.5 rounded-card bg-status-yellow/12 px-2.5 py-2 text-meta text-status-yellow-fg">
               <span className="mt-px flex-none">⚠</span>
               <span className="min-w-0 break-words">
                 回单上的大写与小写金额不一致，请对照原件确认金额后再保存。
@@ -305,7 +305,7 @@ export function PaymentDialog({
         />
 
         {error && (
-          <div className="mt-3 flex items-start gap-1.5 rounded-card bg-status-red/8 px-2.5 py-2 text-meta text-status-red">
+          <div className="mt-3 flex items-start gap-1.5 rounded-card bg-status-red/8 px-2.5 py-2 text-meta text-status-red-fg">
             <X className="mt-px size-3.5 flex-none" />
             <span className="min-w-0 break-words">{error}</span>
           </div>

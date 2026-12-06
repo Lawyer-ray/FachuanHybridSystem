@@ -15,10 +15,10 @@ export function DeskDropLayer({
     <>
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-foreground/20 backdrop-blur-[1px]">
-          <div className="rounded-2xl border border-primary bg-card px-10 py-8 text-center shadow-xl">
-            <p className="text-lg font-medium">松手即新建材料包</p>
-            <p className="mt-1 text-sm text-secondary-foreground">PDF · Word · 图片 · 视频，混着来都行</p>
-            <p className="mt-0.5 text-xs text-muted-foreground">zip / rar / 7z 压缩包自动解包展开</p>
+          <div className="rounded-panel border border-primary bg-card px-10 py-8 text-center shadow-md">
+            <p className="text-title font-medium">松手即新建材料包</p>
+            <p className="mt-1 text-body text-secondary-foreground">PDF · Word · 图片 · 视频，混着来都行</p>
+            <p className="mt-0.5 text-small text-muted-foreground">zip / rar / 7z 压缩包自动解包展开</p>
           </div>
         </div>
       )}

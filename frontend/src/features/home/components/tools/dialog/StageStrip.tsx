@@ -29,7 +29,7 @@ export function StageStrip({
               className={cn(
                 'flex items-center gap-1 text-micro leading-none',
                 failed
-                  ? 'font-semibold text-status-red'
+                  ? 'font-semibold text-status-red-fg'
                   : active
                     ? 'font-semibold text-status-blue'
                     : done
@@ -40,7 +40,7 @@ export function StageStrip({
               {failed ? (
                 <XCircle className="h-3.5 w-3.5" />
               ) : done ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-status-green" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-status-green-fg" />
               ) : active ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (

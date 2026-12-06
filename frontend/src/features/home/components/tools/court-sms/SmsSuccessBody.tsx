@@ -64,7 +64,7 @@ export function SmsSuccessBody({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2 rounded-card border border-status-green/40 bg-status-green-bg px-3 py-2">
-        <Link2 className="h-3.5 w-3.5 flex-none text-status-green" />
+        <Link2 className="h-3.5 w-3.5 flex-none text-status-green-fg" />
         <span className="min-w-0 flex-1 truncate text-small font-semibold">
           {detail.case ? `已归档到案件：${detail.case.name}` : '本次未关联案件（通知类短信）'}
         </span>

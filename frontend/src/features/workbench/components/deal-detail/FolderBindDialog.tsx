@@ -206,7 +206,7 @@ export function FolderBindDialog({
           />
         </div>
 
-        {error && <p className="text-small text-status-red">{error}</p>}
+        {error && <p className="text-small text-status-red-fg">{error}</p>}
 
         <DialogFooter className="gap-2">
           <Button variant="outline" onClick={onClose} disabled={busy}>

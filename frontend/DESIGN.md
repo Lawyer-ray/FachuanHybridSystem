@@ -52,17 +52,27 @@
 已有令牌（`src/index.css`）：`background` `foreground` `card` `muted` `border` `primary`
 `destructive`，状态色五对：
 
-| 用途 | 文字 | 底色 |
-|---|---|---|
-| 成功 / 完成 | `text-status-green` | `bg-status-green-bg` |
-| 提醒 / 待办 | `text-status-yellow` | `bg-status-yellow-bg` |
-| 危险 / 逾期 | `text-status-red` | `bg-status-red-bg` |
-| 信息 / 进行中 | `text-status-blue` | `bg-status-blue-bg` |
-| 特殊 / 已归档 | `text-status-purple` | `bg-status-purple-bg` |
+| 用途 | 文字（小字必须用这列） | 底色 | 图标 / 描边 / 填充 |
+|---|---|---|---|
+| 成功 / 完成 | `text-status-green-fg` | `bg-status-green-bg` | `text-status-green` / `border-status-green` |
+| 提醒 / 待办 | `text-status-yellow-fg` | `bg-status-yellow-bg` | `text-status-yellow` / `border-status-yellow` |
+| 危险 / 逾期 | `text-status-red-fg` | `bg-status-red-bg` | `text-status-red` / `border-status-red` |
+| 信息 / 进行中 | `text-status-blue` | `bg-status-blue-bg` | `text-status-blue` / `border-status-blue` |
+| 特殊 / 已归档 | `text-status-purple` | `bg-status-purple-bg` | `text-status-purple` / `border-status-purple` |
+
+**为什么文字要单独一档（`-fg`）**：主色是给图标和描边的，不是给小字的。
+实测 `#eab308` 在**白底上只有 1.92:1**、`#22c55e` 2.28:1、`#ef4444` 3.76:1，都低于
+WCAG AA 的 4.5:1；而这三个色原本是对应 `amber-700 / emerald-700 / red-700` 的用途。
+第一版规范直接写「`text-status-yellow` 当提醒文字」，把全站 136 处 10–12px 小字压到
+看不清——**这是规范自己的缺陷，不是执行走样**。现在 `-fg` 档分别取
+`#a16207 / #15803d / #b91c1c`（4.63 / 4.60 / 6.47:1），暗色下反向提亮。
+blue / purple 主色本身 5.17 / 5.70:1 已达标，不设 `-fg`，避免多出一档没必要的分叉。
 
 **规则**
 
 1. **禁止** `text-red-600` / `bg-emerald-50` / `text-amber-700` 这类调色板直取。
+1b. **禁止** `bg-[#…]` / `text-[#…]` 任意 hex 颜色：它是唯一能完全绕过令牌与暗色主题的通道。
+1c. 文字的对比度归规范管，不归页面管：看到某个状态色小字读不清，改令牌，不要在页面里换颜色。
 2. 状态徽标**只能**用 `components/shared/StatusBadge.tsx`。需要新状态 → 在它里面加一个变体，不许在页面里手写一对红绿。
 3. 阴影只剩两档：容器用 `shadow-sm`，浮层用 `shadow-md`。禁止 `shadow-[…]` 自定义阴影（贴边高光这类装饰一律砍掉）。
 4. 新颜色 = 新令牌，必须先在 `DESIGN.md` 登记用途。**没有用途的颜色不加。**

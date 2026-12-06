@@ -33,13 +33,13 @@ export function useReaderWidths(params: {
   const railWrapCls = narrow
     ? cn(
         'absolute inset-y-0 left-0 z-40 overflow-y-auto border-r border-border bg-card transition-transform duration-300',
-        railOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full',
+        railOpen ? 'translate-x-0 shadow-md' : '-translate-x-full',
       )
     : 'h-full flex-none'
   const metaWrapCls = narrow
     ? cn(
         'absolute inset-y-0 right-0 z-40 overflow-y-auto border-l border-border bg-card transition-transform duration-300',
-        metaOpen ? 'translate-x-0 shadow-2xl' : 'translate-x-full',
+        metaOpen ? 'translate-x-0 shadow-md' : 'translate-x-full',
       )
     : 'h-full flex-none'
   // 窄屏浮层宽度：与宽屏默认宽同一个常量（见文件头）。宽屏不设宽度——

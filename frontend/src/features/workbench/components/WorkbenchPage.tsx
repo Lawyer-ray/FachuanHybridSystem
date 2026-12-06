@@ -79,7 +79,7 @@ export function WorkbenchPage() {
         <div className="mb-3.5 flex flex-wrap items-center gap-4">
           <h1 className="text-display font-[750] tracking-[-0.02em]">项目</h1>
           {!isLoading && !error && facets && (
-            <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+            <span className="text-small whitespace-nowrap text-muted-foreground tabular-nums">
               <b className="font-semibold text-secondary-foreground">{totalContracts}</b> 个项目 ·{' '}
               <b className="font-semibold text-secondary-foreground">{activeCount}</b> 在办
             </span>
@@ -115,7 +115,7 @@ export function WorkbenchPage() {
             fallback={error}
             onRetry={() => refetch()}
             retryText="重试"
-            className="mx-auto mt-10 max-w-lg px-5 py-4 text-sm"
+            className="mx-auto mt-10 max-w-lg px-5 py-4 text-body"
           />
         ) : deals.length === 0 ? (
           emptyIsNoData ? (
@@ -142,7 +142,7 @@ export function WorkbenchPage() {
           </section>
         )}
         {!isLoading && !error && total > 0 && totalPages > 1 && (
-          <div className="mt-7 flex items-center justify-center gap-5 text-xs text-muted-foreground">
+          <div className="mt-7 flex items-center justify-center gap-5 text-small text-muted-foreground">
             <button
               type="button"
               disabled={page <= 1 || fetching}

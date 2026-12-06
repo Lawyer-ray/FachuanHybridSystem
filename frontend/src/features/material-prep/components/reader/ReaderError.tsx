@@ -6,7 +6,7 @@ import { FixedReader } from './FixedReader'
 export function ReaderError({ error, onBack }: { error: string; onBack: () => void }) {
   return (
     <FixedReader>
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 text-body">
         <p className="text-destructive">{error}</p>
         <Button onClick={onBack}>返回</Button>
       </div>

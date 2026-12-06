@@ -108,13 +108,13 @@ export function DateCandidateList({ rows, interactive, busy, onToggle, onPatch, 
                   {flags.slice(0, 2).map((f) => (
                     <span
                       key={f}
-                      className="rounded-tag border border-status-yellow/50 bg-status-yellow-bg px-[6px] py-[1px] text-micro font-semibold text-status-yellow"
+                      className="rounded-tag border border-status-yellow/50 bg-status-yellow-bg px-[6px] py-[1px] text-micro font-semibold text-status-yellow-fg"
                     >
                       {flagLabel(f)}
                     </span>
                   ))}
                   {flags.length > 2 && (
-                    <span className="text-micro font-semibold text-status-yellow">+{flags.length - 2}</span>
+                    <span className="text-micro font-semibold text-status-yellow-fg">+{flags.length - 2}</span>
                   )}
                 </span>
               )}
@@ -125,7 +125,7 @@ export function DateCandidateList({ rows, interactive, busy, onToggle, onPatch, 
               <span className="ml-auto flex items-center gap-1.5">
                 {r.status === 'confirmed' && r.reminderId && (
                   <>
-                    <span className="text-meta font-semibold text-status-green">已写入 #{r.reminderId}</span>
+                    <span className="text-meta font-semibold text-status-green-fg">已写入 #{r.reminderId}</span>
                     {interactive && (
                       <button
                         type="button"

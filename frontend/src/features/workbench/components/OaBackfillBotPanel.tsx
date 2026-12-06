@@ -276,7 +276,7 @@ export function OaBackfillBotPanel({ defaultOpen = false }: { defaultOpen?: bool
 
         <BackfillBotSummary lastRunAt={bot.last_run_at} lastSummary={bot.last_summary} activeSession={active} />
 
-        {notice ? <p className="text-small text-status-green">{notice}</p> : null}
+        {notice ? <p className="text-small text-status-green-fg">{notice}</p> : null}
         {actionError ? (
           <p role="alert" className="text-small text-destructive">
             {actionError}

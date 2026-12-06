@@ -229,7 +229,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                 if (f) void analyze(f)
               }}
             />
-            {aiError && <p className="text-meta leading-[1.6] text-status-yellow">{aiError}</p>}
+            {aiError && <p className="text-meta leading-[1.6] text-status-yellow-fg">{aiError}</p>}
             {aiResult && draft && (
               <div className="rounded-card border border-border bg-secondary/30 px-3 py-2">
                 <div className="flex items-start gap-2">
@@ -248,7 +248,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                       {draft.needs_review.length ? ` · 待复核：${draft.needs_review.join('、')}` : ''}
                     </p>
                     {aiResult.warnings.length > 0 && (
-                      <p className="mt-1 text-meta leading-[1.55] text-status-yellow">{aiResult.warnings[0]}</p>
+                      <p className="mt-1 text-meta leading-[1.55] text-status-yellow-fg">{aiResult.warnings[0]}</p>
                     )}
                   </div>
                   <button
@@ -284,7 +284,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
                 {oaBusy ? <Loader2 className="size-3.5 animate-spin" /> : '查询'}
               </Button>
             </div>
-            {oaError && <p className="text-meta leading-[1.6] text-status-yellow">{oaError}</p>}
+            {oaError && <p className="text-meta leading-[1.6] text-status-yellow-fg">{oaError}</p>}
             {oaPreview && (
               <div className="rounded-card border border-border bg-secondary/30 px-3 py-2">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-meta">

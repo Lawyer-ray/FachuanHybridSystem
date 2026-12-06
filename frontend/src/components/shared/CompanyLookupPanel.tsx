@@ -175,7 +175,7 @@ export function CompanyLookupPanel({
       {phase === 'error' && (
         <div className="flex flex-wrap items-center gap-2 py-1">
           {/* 不吞错误：接口没配 / 网络不通时原样透出，并给下一步 */}
-          <span className="min-w-0 text-meta leading-[1.5] text-status-red">没查成：{error}</span>
+          <span className="min-w-0 text-meta leading-[1.5] text-status-red-fg">没查成：{error}</span>
           <Button
             type="button"
             size="sm"
@@ -195,7 +195,7 @@ export function CompanyLookupPanel({
               这里只会「转圈停掉、什么都不说」。原因必须就近显示，候选不能被顶掉（再点即重试）。 */}
           {error && (
             <div className="flex flex-wrap items-center gap-2 py-1">
-              <span className="min-w-0 text-meta leading-[1.5] text-status-red">没查成：{error}</span>
+              <span className="min-w-0 text-meta leading-[1.5] text-status-red-fg">没查成：{error}</span>
               <span className="text-micro text-muted-foreground">点候选重试</span>
             </div>
           )}
@@ -237,7 +237,7 @@ export function CompanyLookupPanel({
 
       {picked && (
         <div className="flex flex-col gap-1.5">
-          <div className="rounded-md border border-border-light bg-secondary/40 px-2 py-1.5">
+          <div className="rounded-card border border-border-light bg-secondary/40 px-2 py-1.5">
             <p className="text-small font-[560] text-foreground">{picked.prefill.name}</p>
             <p className="text-micro leading-[1.6] break-all text-muted-foreground">
               {[
@@ -251,7 +251,7 @@ export function CompanyLookupPanel({
           </div>
 
           {picked.existing && (
-            <p className="text-meta leading-[1.5] text-status-yellow">{copy.existingNote}</p>
+            <p className="text-meta leading-[1.5] text-status-yellow-fg">{copy.existingNote}</p>
           )}
 
           <div className="flex items-center gap-2">

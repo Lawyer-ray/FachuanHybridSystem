@@ -80,7 +80,7 @@ export function RerunConfirmDialog({
         </div>
 
         {/* 后果说明：两组文案逐字对应两个按钮，避免律师「点了才知道」 */}
-        <div className="flex flex-col gap-1 rounded border border-amber-200 bg-amber-50/60 px-2 py-1.5 text-meta leading-relaxed text-amber-900">
+        <div className="flex flex-col gap-1 rounded border border-status-yellow/50 bg-status-yellow-bg/60 px-2 py-1.5 text-meta leading-relaxed text-secondary-foreground">
           <p>
             <span className="font-medium">保留我的修改</span>
             ：改动都留着，但 AI 这次新分出的段落里，这些段对应的正文不会进来——那几页仍是

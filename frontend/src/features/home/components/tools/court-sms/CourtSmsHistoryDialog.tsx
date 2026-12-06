@@ -138,7 +138,7 @@ function Row({
           </span>
           {/* 待人工/失败的原因：没有它只能看到"待人工处理"四个字，无从下手 */}
           {item.error_message && (
-            <span className="mt-0.5 line-clamp-1 block text-micro leading-snug text-status-red/80">
+            <span className="mt-0.5 line-clamp-1 block text-micro leading-snug text-status-red-fg/80">
               {item.error_message}
             </span>
           )}
@@ -162,7 +162,7 @@ function Row({
                 setConfirming(false)
                 onDelete(item.id)
               }}
-              className="rounded px-1.5 py-[3px] text-micro font-medium text-status-red hover:bg-status-red/10 disabled:opacity-50"
+              className="rounded px-1.5 py-[3px] text-micro font-medium text-status-red-fg hover:bg-status-red/10 disabled:opacity-50"
             >
               确认删除
             </button>
@@ -194,7 +194,7 @@ function Row({
               title="删除记录"
               aria-label="删除记录"
               onClick={() => setConfirming(true)}
-              className="rounded p-1 text-muted-foreground transition-colors hover:bg-status-red/10 hover:text-status-red disabled:opacity-50"
+              className="rounded p-1 text-muted-foreground transition-colors hover:bg-status-red/10 hover:text-status-red-fg disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -316,7 +316,7 @@ export function CourtSmsHistoryDialog({
         </div>
 
         {actionError && (
-          <div className="flex-none border-b border-border bg-status-red/10 px-4 py-1.5 text-meta text-status-red">
+          <div className="flex-none border-b border-border bg-status-red/10 px-4 py-1.5 text-meta text-status-red-fg">
             {actionError}
           </div>
         )}

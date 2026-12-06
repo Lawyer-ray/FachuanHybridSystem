@@ -87,13 +87,13 @@ export function ArchiveOASubmit({
       {/* 「生成了但不完整」：产物在，但卷宗是残的（案卷材料有文件没能并入）。
           这条不能只做一次性 toast —— 它必须留在界面上，否则关掉提示就以为可以入卷了。 */}
       {(artifacts?.warnings ?? []).map((w) => (
-        <p key={w} className="mt-1 text-meta leading-[1.55] text-status-yellow">
+        <p key={w} className="mt-1 text-meta leading-[1.55] text-status-yellow-fg">
           ⚠ {w}
         </p>
       ))}
 
       {artifacts?.archiveDir && !finalName && (
-        <p className="mt-1 text-meta leading-[1.55] text-status-yellow">
+        <p className="mt-1 text-meta leading-[1.55] text-status-yellow-fg">
           归档文件夹里还没有「5-Final案卷材料」（通常因为 4-案卷材料为空），暂无可提交的最终卷宗。
         </p>
       )}
@@ -129,8 +129,8 @@ function A4Line({
   return (
     <div className="mt-1 rounded-ctl border border-status-yellow/25 bg-status-yellow-bg/40 px-2 py-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <AlertTriangle className="size-3 flex-none text-status-yellow" aria-hidden />
-        <span className="min-w-0 flex-1 text-meta leading-[1.5] text-status-yellow">
+        <AlertTriangle className="size-3 flex-none text-status-yellow-fg" aria-hidden />
+        <span className="min-w-0 flex-1 text-meta leading-[1.5] text-status-yellow-fg">
           A4 体检：{a4.non_a4.length} 份材料的页面不是 A4
           {sizes ? `（${sizes}）` : ''}
           <span className="text-muted-foreground"> · 生成卷宗时会自动缩成 A4</span>
@@ -141,7 +141,7 @@ function A4Line({
             disabled={busy}
             onClick={onScaleA4}
             title="把材料**原件**也改写成 A4（不点也不影响生成：生成卷宗时会自动转）"
-            className="inline-flex h-[20px] flex-none items-center rounded-tag border border-status-yellow/40 bg-card px-1.5 text-micro text-status-yellow transition-colors hover:bg-secondary disabled:opacity-50"
+            className="inline-flex h-[20px] flex-none items-center rounded-tag border border-status-yellow/40 bg-card px-1.5 text-micro text-status-yellow-fg transition-colors hover:bg-secondary disabled:opacity-50"
           >
             {busy ? '转换中…' : '转原件为 A4'}
           </button>
@@ -270,7 +270,7 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   if (oa.phase === 'idle') return null
 
   if (oa.error) {
-    return <p className="mt-1 text-meta leading-[1.55] text-status-red">提交失败：{oa.error}</p>
+    return <p className="mt-1 text-meta leading-[1.55] text-status-red-fg">提交失败：{oa.error}</p>
   }
   if (oa.phase === 'submitting') {
     return (
@@ -291,7 +291,7 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   }
   if (oa.phase === 'timeout') {
     return (
-      <p className="mt-1 text-meta leading-[1.55] text-status-yellow">
+      <p className="mt-1 text-meta leading-[1.55] text-status-yellow-fg">
         等待超时（15 分钟）：后端可能仍在跑，去 OA 页面确认结果后再决定是否重试。
       </p>
     )
@@ -310,7 +310,7 @@ function OALine({ oa }: { oa: ArchiveOASubmitState }) {
   if (oa.session?.status) {
     const label = OA_STATUS_LABEL[status] ?? oa.session.status
     return (
-      <p className="mt-1 text-meta leading-[1.55] text-status-red">
+      <p className="mt-1 text-meta leading-[1.55] text-status-red-fg">
         会话{label}
         {oa.session.error_message ? `：${oa.session.error_message}` : ''}
       </p>

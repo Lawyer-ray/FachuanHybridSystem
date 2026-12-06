@@ -40,7 +40,7 @@ export function ReviewSummaryCard({ review }: { review: ReviewView }) {
     <details
       data-testid="review-summary"
       aria-label="多答评审"
-      className="group mt-2 min-w-0 rounded-card border border-border bg-secondary/30 px-2 py-1.5 text-xs"
+      className="group mt-2 min-w-0 rounded-card border border-border bg-secondary/30 px-2 py-1.5 text-small"
     >
       <summary className="flex min-w-0 cursor-pointer list-none items-center gap-1.5 [&::-webkit-details-marker]:hidden">
         <span className="flex-none font-medium">评审</span>

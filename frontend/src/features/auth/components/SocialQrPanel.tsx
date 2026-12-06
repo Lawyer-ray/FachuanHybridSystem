@@ -220,7 +220,7 @@ export function SocialQrPanel({ provider, createSession, containerId = 'feishu-q
               aria-label={`${provider.display_name}扫码登录`}
             />
             {state === 'loading' && (
-              <Loader2 className="absolute size-5 animate-spin text-[#8b8578]" />
+              <Loader2 className="absolute size-5 animate-spin text-muted-foreground" />
             )}
           </div>
         </div>

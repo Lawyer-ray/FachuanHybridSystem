@@ -199,7 +199,7 @@ export function SkillReviewPanel({
           <p className="text-meta text-muted-foreground">正在检查敏感信息与提示注入措辞…</p>
         ) : findingsQuery.isError ? (
           // 检查失败不妨碍审批（真正的闸门在服务端 approve），但要说清「没检查到」≠「干净」
-          <p className="text-meta text-status-yellow">安全告警未能取到：{errMessage(findingsQuery.error, '请稍后重试')}</p>
+          <p className="text-meta text-status-yellow-fg">安全告警未能取到：{errMessage(findingsQuery.error, '请稍后重试')}</p>
         ) : findings.length === 0 ? (
           <p className="text-meta text-muted-foreground">未命中身份证、手机号、案号、凭证或提示注入措辞。</p>
         ) : (

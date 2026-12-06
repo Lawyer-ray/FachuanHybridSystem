@@ -55,7 +55,7 @@ function SheetContent({
       <DialogPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          'fixed top-3.5 right-3.5 bottom-3.5 z-[130] flex w-full max-w-[min(580px,calc(100vw-1.75rem))] flex-col overflow-hidden rounded-panel border bg-card shadow-lg outline-none duration-300 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right',
+          'fixed top-3.5 right-3.5 bottom-3.5 z-[130] flex w-full max-w-[min(580px,calc(100vw-1.75rem))] flex-col overflow-hidden rounded-panel border bg-card shadow-md outline-none duration-300 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:animate-in data-[state=open]:slide-in-from-right',
           className,
         )}
         {...props}
@@ -105,7 +105,7 @@ function SheetDescription({ className, ...props }: React.ComponentProps<typeof D
   return (
     <DialogPrimitive.Description
       data-slot="sheet-description"
-      className={cn('text-sm text-muted-foreground', className)}
+      className={cn('text-body text-muted-foreground', className)}
       {...props}
     />
   )

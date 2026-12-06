@@ -65,7 +65,7 @@ export function RecognitionProgress({ phase, fileName, hint, elapsedSeconds, lev
                 className={cn(
                   'flex h-[20px] w-[20px] items-center justify-center rounded-full border text-micro transition-all duration-300',
                   done && 'border-status-green bg-status-green text-white',
-                  active && 'border-status-blue bg-status-blue-bg text-status-blue shadow-[0_0_0_4px] shadow-status-blue/10',
+                  active && 'border-status-blue bg-status-blue-bg text-status-blue',
                   !done && !active && 'border-border bg-card text-muted-foreground',
                 )}
               >

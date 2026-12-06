@@ -13,6 +13,7 @@
 import { useEffect, useState } from 'react'
 import { AlertTriangle, Clock, X } from 'lucide-react'
 
+import { StatusBadge } from '@/components/shared/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { agentLabel, approvalWindowSec, shortToolName } from '../domain'
 import { useImeEnterGuard } from '../hooks/use-ime-enter-guard'
@@ -74,7 +75,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
   const approveLocked = toolName === SAVE_USER_SKILL_TOOL && !acknowledged
 
   const cardCls = approval.offline
-    ? 'rounded-card border border-amber-500/50 bg-amber-500/5 px-3 py-2.5'
+    ? 'rounded-card border border-status-yellow/50 bg-status-yellow-bg px-3 py-2.5'
     : isCritical
       ? 'rounded-card border border-destructive/70 bg-destructive/10 px-3 py-2.5'
       : 'rounded-card border border-destructive/40 bg-destructive/5 px-3 py-2.5'
@@ -91,15 +92,17 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
     <div className={cardCls}>
       <div className="flex items-center gap-2">
         {isCritical && <AlertTriangle className="h-3.5 w-3.5 flex-none text-destructive" />}
-        {approval.offline && <Clock className="h-3.5 w-3.5 flex-none text-amber-600 dark:text-amber-400" />}
+        {approval.offline && <Clock className="h-3.5 w-3.5 flex-none text-status-yellow-fg" />}
         <span className="text-small font-semibold text-foreground">需要确认：{toolName}</span>
         {isCritical && !approval.offline && (
-          <span className="rounded-tag bg-destructive/15 px-1 py-px text-micro font-medium text-destructive">紧急</span>
+          <StatusBadge tone="red" size="xs">
+            紧急
+          </StatusBadge>
         )}
         {approval.offline && (
-          <span className="rounded-tag bg-amber-500/15 px-1 py-px text-micro font-medium text-amber-700 dark:text-amber-400">
+          <StatusBadge tone="yellow" size="xs">
             后台任务
-          </span>
+          </StatusBadge>
         )}
         {/* 多答时两栏可能同时要审批：不标来源，律师不知道是哪条回答要动库表。
             样式与 MultiAnswers 的栏头同源（圆角/边框/字号一致），读起来就是

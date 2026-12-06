@@ -386,8 +386,8 @@ export function NewProjectDialog({
           />
 
           {/* 建档失败（法人缺法代、信用代码撞号…）：就地说明，不把已经填好的表单关掉 */}
-          {partyApi.error && <p className="text-meta leading-[1.6] text-status-yellow">{partyApi.error}</p>}
-          {submitError && <p className="text-meta leading-[1.6] text-status-yellow">{submitError}</p>}
+          {partyApi.error && <p className="text-meta leading-[1.6] text-status-yellow-fg">{partyApi.error}</p>}
+          {submitError && <p className="text-meta leading-[1.6] text-status-yellow-fg">{submitError}</p>}
         </div>
 
         <DialogFooter>

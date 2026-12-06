@@ -21,14 +21,14 @@ export interface KindStyle {
 export const KIND_STYLES: Record<CandidateKind, KindStyle> = {
   exact: {
     label: '高度匹配',
-    tone: 'text-status-green',
-    chip: 'border-status-green/30 bg-status-green-bg text-status-green',
+    tone: 'text-status-green-fg',
+    chip: 'border-status-green/30 bg-status-green-bg text-status-green-fg',
     risky: false,
   },
   partial: {
     label: '当事人匹配',
-    tone: 'text-status-yellow',
-    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
+    tone: 'text-status-yellow-fg',
+    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow-fg',
     risky: false,
   },
   amount_only: {
@@ -42,8 +42,8 @@ export const KIND_STYLES: Record<CandidateKind, KindStyle> = {
   // 同样要求人工核对后才可确认。
   ai_suggested: {
     label: 'AI 推断',
-    tone: 'text-status-yellow',
-    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
+    tone: 'text-status-yellow-fg',
+    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow-fg',
     risky: true,
   },
 }

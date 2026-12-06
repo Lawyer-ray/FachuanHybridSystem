@@ -37,7 +37,7 @@ export interface SkillFormValues {
 function SkillBodyMeter({ body }: { body: string }) {
   const size = skillBodySize(body)
   const tone =
-    size.level === 'over' ? 'text-destructive' : size.level === 'segment' ? 'text-status-yellow' : 'text-muted-foreground'
+    size.level === 'over' ? 'text-destructive' : size.level === 'segment' ? 'text-status-yellow-fg' : 'text-muted-foreground'
   return (
     <p className={`mt-1 text-micro leading-relaxed ${tone}`} aria-live="polite">
       {size.bytes} 字节{size.hint ? ` · ${size.hint}` : ''}

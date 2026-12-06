@@ -122,7 +122,7 @@ export function LinkPreviousCaseDialog({
           )}
         </div>
 
-        {error && <p className="text-small text-status-red">{error}</p>}
+        {error && <p className="text-small text-status-red-fg">{error}</p>}
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={busy}>

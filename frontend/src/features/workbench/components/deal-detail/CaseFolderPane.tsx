@@ -81,7 +81,7 @@ export function CaseFolderPane({
       {binding ? (
         <>
           {!binding.is_accessible && (
-            <p className="mb-1.5 text-meta leading-[1.6] text-status-yellow">
+            <p className="mb-1.5 text-meta leading-[1.6] text-status-yellow-fg">
               绑定的目录现在打不开（可能被移动或拔盘）：{binding.folder_path_display}
               <button
                 type="button"

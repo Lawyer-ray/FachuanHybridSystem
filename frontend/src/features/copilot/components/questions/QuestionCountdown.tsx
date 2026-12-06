@@ -47,7 +47,7 @@ export function QuestionCountdown({
 
   if (remain <= 0) {
     return (
-      <span className="inline-flex items-center gap-1 text-meta text-amber-600 dark:text-amber-500">
+      <span className="inline-flex items-center gap-1 text-meta text-status-yellow-fg">
         <Clock className="size-3" aria-hidden />
         本轮已继续，仍可补答
       </span>

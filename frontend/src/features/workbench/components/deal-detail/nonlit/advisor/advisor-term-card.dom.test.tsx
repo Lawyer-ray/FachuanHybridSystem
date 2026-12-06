@@ -51,7 +51,7 @@ describe('AdvisorTermCard：服务期读数', () => {
   it('服务期内：给剩余/总天数、已用天数与百分比，横条日期读数带 aria-label', () => {
     setup()
 
-    expect(screen.getByText('剩 41 天 / 364 天').className).toContain('text-status-yellow')
+    expect(screen.getByText('剩 41 天 / 364 天').className).toContain('text-status-yellow-fg')
     expect(screen.getByText('已用 323 天 / 共 364 天')).toBeTruthy()
     expect(screen.getByRole('img', { name: '年度服务期已用 323 天，共 364 天' })).toBeTruthy()
     expect(screen.getByText('89%')).toBeTruthy()
@@ -60,17 +60,17 @@ describe('AdvisorTermCard：服务期读数', () => {
 
   it('剩余天数 ≥ 90 天时不预警（green），< 90 天才转黄', () => {
     const { unmount } = setup({ term: term({ usedDays: 59, remainDays: 305, pct: 16 }) })
-    expect(screen.getByText('剩 305 天 / 364 天').className).toContain('text-status-green')
+    expect(screen.getByText('剩 305 天 / 364 天').className).toContain('text-status-green-fg')
     unmount()
 
     setup({ term: term({ remainDays: 89, usedDays: 275, pct: 76 }) })
-    expect(screen.getByText('剩 89 天 / 364 天').className).toContain('text-status-yellow')
+    expect(screen.getByText('剩 89 天 / 364 天').className).toContain('text-status-yellow-fg')
   })
 
   it('已届满时给红语气与「服务期已结束」，不写「剩 0 天」', () => {
     const { container } = setup({ term: term({ usedDays: 364, remainDays: 0, pct: 100, expired: true }) })
 
-    expect(screen.getByText('服务期已届满').className).toContain('text-status-red')
+    expect(screen.getByText('服务期已届满').className).toContain('text-status-red-fg')
     expect(screen.getByText('服务期已结束')).toBeTruthy()
     expect(container.textContent).not.toContain('剩 0 天')
   })

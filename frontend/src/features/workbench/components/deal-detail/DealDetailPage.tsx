@@ -291,7 +291,7 @@ export function DealDetailPage() {
               error={d.casesError}
               onRetry={() => d.refetch()}
               retryText="重试"
-              className="px-5 py-4 text-sm"
+              className="px-5 py-4 text-body"
             />
           ) : plan.length === 0 ? (
             <Card>

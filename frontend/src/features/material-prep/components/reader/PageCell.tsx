@@ -20,16 +20,20 @@ import { resolveDragRect, type PageRect } from './ui'
  *   cell  → 虚线（均分**推算**，列宽悬殊时会整列偏出去，必须去核）
  *   page  → 虚线 + 更淡（坐标基本无意义，仅提示「这里有内容」）
  *
+ * 四档各占一个语义色：绿=实测格子、蓝=引擎原生、黄=推算需核对、紫=坐标无意义。
+ * 以前四档同色，只靠线型 + 透明度区分，大面积页面上要凑近才分得出；分色后一眼可辨。
+ * 线型与透明度照旧保留——颜色是第二重编码，不能顶替「虚线=推算」这条唯一判据。
+ *
  * ⚠️ 未知取值一律落到最后一档（最淡）：后端加了新档位而这里没跟上时，宁可画得不确定，
  * 也不能让律师以为它是量出来的。`grid` 必须在 `exact` 之前判——两者都是实线，
  * 落到 `exact` 分支就等于把新档位吃掉（视觉上无从区分，白改后端）。
  */
 function hitBoxClass(h: { approx?: boolean; precision?: RectPrecision }): string {
   const precision = h.precision ?? rectPrecisionOf(h)
-  if (precision === 'grid') return 'border-[1.5px] border-sky-700/80'
-  if (precision === 'exact') return 'border border-sky-500/70'
-  if (precision === 'cell') return 'border border-sky-500/60 border-dashed'
-  return 'border border-sky-500/40 border-dashed'
+  if (precision === 'grid') return 'border-[1.5px] border-status-green/80'
+  if (precision === 'exact') return 'border border-status-blue/70'
+  if (precision === 'cell') return 'border border-status-yellow/60 border-dashed'
+  return 'border border-status-purple/40 border-dashed'
 }
 
 
@@ -177,11 +181,11 @@ export const PageCell = memo(function PageCell({
       className={cn(
         // w-full：撑满外层列宽（--mp-cw）。页卡自身不定宽时，骨架屏阶段会在
         // items-center 容器里被内容宽收缩成一条窄卡（手机上整页只剩中间一小条）
-        'relative w-full select-text rounded-ctl border bg-card text-small leading-[1.9] text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.05),0_10px_26px_rgba(0,0,0,0.04)] transition-opacity',
+        'relative w-full select-text rounded-ctl border bg-card text-small leading-[1.9] text-foreground shadow-sm transition-opacity',
         pickActive ? 'cursor-crosshair select-none' : selModeActive ? 'cursor-pointer' : 'cursor-default',
         selected && 'border-zinc-800 ring-2 ring-zinc-800/80',
         selModeActive && !selected && 'opacity-35',
-        pickActive && !selected && 'border-amber-300/70 ring-1 ring-amber-300/50',
+        pickActive && !selected && 'border-status-yellow/70 ring-1 ring-status-yellow/50',
       )}
     >
       {/* 图像区：页体 + 全部定位框共用同一个盒子做百分比基准。
@@ -197,7 +201,7 @@ export const PageCell = memo(function PageCell({
           return (
           <div
             key={m.fi}
-            className="pointer-events-auto absolute rounded-tag border-[1.5px] border-green-500/80"
+            className="pointer-events-auto absolute rounded-tag border-[1.5px] border-status-green/80"
             style={{
               left: `${rect.x * 100}%`,
               top: `${rect.y * 100}%`,
@@ -205,7 +209,7 @@ export const PageCell = memo(function PageCell({
               height: `${rect.h * 100}%`,
             }}
           >
-            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-green-600 px-1 text-micro leading-4 text-white">
+            <span className="absolute -top-5 left-0 whitespace-nowrap rounded bg-status-green px-1 text-micro leading-4 text-white">
               {m.label}
             </span>
           </div>
@@ -238,7 +242,7 @@ export const PageCell = memo(function PageCell({
               onActivateHit ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
             } ${
               on
-                ? 'border-2 border-sky-600 bg-sky-400/20 shadow-[0_0_0_2px_rgba(2,132,199,0.25)]'
+                ? 'border-2 border-status-blue bg-status-blue/20'
                 : `${hitBoxClass(h)}`
             } ${dim ? 'opacity-25' : ''}`}
             style={{
@@ -260,7 +264,7 @@ export const PageCell = memo(function PageCell({
         {/* OCR 拖出的框 */}
         {dragRect && (
           <div
-            className="pointer-events-none absolute rounded-tag border-2 border-blue-500/90 bg-blue-500/10"
+            className="pointer-events-none absolute rounded-tag border-2 border-status-blue/90 bg-status-blue/10"
             style={{
               left: `${dragRect.x * 100}%`,
               top: `${dragRect.y * 100}%`,
@@ -273,7 +277,7 @@ export const PageCell = memo(function PageCell({
         {/* 待确认的 OCR 框 */}
         {ocrRect && (
           <div
-            className="pointer-events-none absolute rounded-tag border-2 border-green-500 bg-blue-500/10"
+            className="pointer-events-none absolute rounded-tag border-2 border-status-green bg-status-blue/10"
             style={{
               left: `${ocrRect.x * 100}%`,
               top: `${ocrRect.y * 100}%`,
@@ -293,7 +297,7 @@ export const PageCell = memo(function PageCell({
         </span>
       )}
 
-      <div className="flex items-center justify-between gap-2 rounded-b-[7px] border-t border-border/60 bg-card px-3 py-1.5 text-meta text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 rounded-b-ctl border-t border-border/60 bg-card px-3 py-1.5 text-meta text-muted-foreground">
         {!hideMatName && <span className="truncate">{mat.customName || mat.n}</span>}
         {rotation !== 0 && (
           <span

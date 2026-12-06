@@ -12,8 +12,8 @@ import type { ReturnedBadge } from '../types'
  * 略大一号：它承载的是案件名，而「已转」只是个无名词。
  */
 const TONE_CLASS: Record<ReturnedBadge['tone'], string> = {
-  done: 'bg-status-green-bg text-status-green',
-  wait: 'bg-status-yellow-bg text-status-yellow',
+  done: 'bg-status-green-bg text-status-green-fg',
+  wait: 'bg-status-yellow-bg text-status-yellow-fg',
 }
 
 export function ReturnedFilingBadge({ badge }: { badge: ReturnedBadge }) {

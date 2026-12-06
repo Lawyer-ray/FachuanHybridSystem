@@ -167,7 +167,7 @@ export function SegmentMarkdown({
       <div className="flex flex-col gap-1">
         {/* 没有正文恰恰是最该说清「要复核什么」的情况：律师连读的地方都没有 */}
         <SegmentQualityHint review={reviewHintOf(seg)} />
-        <div className="flex items-start gap-1.5 rounded-lg border border-zinc-200 bg-secondary/40 px-2.5 py-1.5 text-meta leading-relaxed text-muted-foreground">
+        <div className="flex items-start gap-1.5 rounded-panel border border-zinc-200 bg-secondary/40 px-2.5 py-1.5 text-meta leading-relaxed text-muted-foreground">
           <FileCode2 className="mt-0.5 h-3 w-3 flex-none opacity-60" aria-hidden />
           <span>该段没有 Markdown 正文（本地 OCR 或人工拆分不产出正文重建）</span>
         </div>
@@ -203,7 +203,7 @@ export function SegmentMarkdown({
         type="button"
         onClick={onToggleOpen}
         aria-expanded={open}
-        className="flex w-full items-center gap-1 px-1 text-left text-sm font-medium transition-colors hover:text-foreground"
+        className="flex w-full items-center gap-1 px-1 text-left text-body font-medium transition-colors hover:text-foreground"
       >
         {open ? (
           <ChevronDown className="h-3.5 w-3.5 flex-none" aria-hidden />
@@ -225,7 +225,7 @@ export function SegmentMarkdown({
       {/* 块改动没同步进正文：必须说出来。静默留旧值就是「以为改好了其实没改」，
           折叠态也要看得见，否则律师根本不知道有这回事。 */}
       {seg.mdDrift && (
-        <p className="rounded-lg border border-amber-300 bg-amber-50/60 px-2.5 py-1.5 text-meta leading-relaxed text-amber-800">
+        <p className="rounded-panel border border-status-yellow/50 bg-status-yellow-bg/60 px-2.5 py-1.5 text-meta leading-relaxed text-secondary-foreground">
           有一处块改动没能同步进 Markdown 正文（改前的原文已对不上）。请切到「源码」核对整段，否则下游拿到的还是旧文字。
         </p>
       )}

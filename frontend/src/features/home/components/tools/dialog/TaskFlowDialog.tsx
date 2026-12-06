@@ -20,9 +20,9 @@ const TONE_ICON: Record<FlowTone, ReactNode> = {
 
 const TONE_TILE: Record<FlowTone, string> = {
   running: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
-  success: 'border-status-green/30 bg-status-green-bg text-status-green',
-  error: 'border-status-red/30 bg-status-red-bg text-status-red',
-  manual: 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow',
+  success: 'border-status-green/30 bg-status-green-bg text-status-green-fg',
+  error: 'border-status-red/30 bg-status-red-bg text-status-red-fg',
+  manual: 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow-fg',
   timeout: 'border-border bg-secondary text-muted-foreground',
 }
 
@@ -130,8 +130,8 @@ export function TaskFlowDialog({
 /** 弹窗内容里的小警示块（错误原因 / 注意事项） */
 export function FlowNotice({ kind, children }: { kind: 'error' | 'warn' | 'info'; children: ReactNode }) {
   const styles = {
-    error: 'border-status-red/30 bg-status-red-bg text-status-red',
-    warn: 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow',
+    error: 'border-status-red/30 bg-status-red-bg text-status-red-fg',
+    warn: 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow-fg',
     info: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
   } as const
   const Icon = kind === 'error' ? AlertTriangle : kind === 'warn' ? Clock : CheckCircle2

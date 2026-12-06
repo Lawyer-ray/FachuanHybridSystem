@@ -32,8 +32,8 @@ function JobProgressBar({ job }: { job: ConverterJob }) {
         <span>
           进度 <b className="text-foreground">{job.done + job.failed}</b> / {job.total || '?'}
         </span>
-        {job.done > 0 && <span className="text-status-green">成功 {job.done}</span>}
-        {job.failed > 0 && <span className="text-status-red">失败 {job.failed}</span>}
+        {job.done > 0 && <span className="text-status-green-fg">成功 {job.done}</span>}
+        {job.failed > 0 && <span className="text-status-red-fg">失败 {job.failed}</span>}
       </div>
     </div>
   )
@@ -171,7 +171,7 @@ export function DocConverterBody({
                 key={it.id}
                 className="flex items-center gap-2.5 rounded-card border border-border bg-secondary/40 px-3 py-2 transition-colors hover:bg-secondary/70"
               >
-                <CheckCircle2 className="h-4 w-4 flex-none text-status-green" />
+                <CheckCircle2 className="h-4 w-4 flex-none text-status-green-fg" />
                 <span className="min-w-0 flex-1 truncate text-small font-medium" title={it.name}>
                   {it.name}
                 </span>
@@ -193,12 +193,12 @@ export function DocConverterBody({
             ))}
             {job.failed > 0 && (
               <div className="flex flex-col gap-1">
-                <div className="text-meta font-semibold text-status-red">失败 {job.failed} 件</div>
+                <div className="text-meta font-semibold text-status-red-fg">失败 {job.failed} 件</div>
                 {job.items
                   .filter((it) => !it.ok)
                   .map((it) => (
                     <div key={it.id} className="flex items-center gap-2 text-meta text-muted-foreground">
-                      <XCircle className="h-3.5 w-3.5 flex-none text-status-red" />
+                      <XCircle className="h-3.5 w-3.5 flex-none text-status-red-fg" />
                       <span className="min-w-0 flex-1 truncate">{it.name}</span>
                     </div>
                   ))}

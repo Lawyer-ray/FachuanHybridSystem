@@ -249,7 +249,7 @@ export function CourtSmsFlowDialog({
         已入库 <span className="font-semibold text-foreground">{intake.saved.length}</span> 件材料
         {intake.skipped.length > 0 && (
           <>
-            ，跳过 <span className="font-semibold text-status-yellow">{intake.skipped.length}</span> 件：
+            ，跳过 <span className="font-semibold text-status-yellow-fg">{intake.skipped.length}</span> 件：
             <span className="break-all">
               {intake.skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}
             </span>

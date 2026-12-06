@@ -18,14 +18,15 @@ export const BTN_PRIMARY = BTN_PRIMARY_CLS
 
 /** 危险操作描边按钮（停止并删除任务等破坏性动作，配两段确认使用） */
 export const BTN_DANGER =
-  'flex h-[30px] flex-none items-center gap-1.5 rounded-ctl border border-status-red/40 bg-status-red-bg px-[12px] text-small font-medium text-status-red transition-colors hover:border-status-red/60 hover:bg-status-red/10 disabled:cursor-not-allowed disabled:opacity-45'
+  'flex h-[30px] flex-none items-center gap-1.5 rounded-ctl border border-status-red/40 bg-status-red-bg px-[12px] text-small font-medium text-status-red-fg transition-colors hover:border-status-red/60 hover:bg-status-red/10 disabled:cursor-not-allowed disabled:opacity-45'
 
 /** 首页面板（白卡）：与 shared/panel-styles 逐字同款，直接复用（避免两份手抄漂移） */
 export const PANEL = PANEL_CLS
 
-/** 工具卡内的输入控件 */
+/** 工具卡内的输入控件。聚焦只有“描边换色”一种反馈：原先那圈 3px/5% 的贴边光晕是装饰，
+ *  按 DESIGN.md §3（阴影只留 shadow-sm / shadow-md）砍掉了，box-shadow 过渡也随之删 */
 export const FIELD =
-  'w-full rounded-card border border-input bg-background px-[9px] py-[7px] text-small text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground focus:border-ring/40 focus:shadow-[0_0_0_3px_rgba(24,24,27,.05)]'
+  'w-full rounded-card border border-input bg-background px-[9px] py-[7px] text-small text-foreground outline-none transition-[border-color] placeholder:text-muted-foreground focus:border-ring/40'
 
 /** 面板标题行的小胶囊（计数） */
 export const COUNT_PILL =

@@ -75,7 +75,7 @@ function SaveUserSkillDetail({
       <Field label="命令名" value={name ? `/skill:${name}` : '（未填）'} mono />
       {description ? <Field label="说明" value={description} /> : null}
       {/* 风险提示必须比参数更醒目：这段指令此后会一直进模型上下文，而不是这一次生效 */}
-      <p className="flex items-start gap-1 text-meta leading-relaxed text-amber-700 dark:text-amber-400">
+      <p className="flex items-start gap-1 text-meta leading-relaxed text-status-yellow-fg">
         <ShieldAlert className="mt-px h-3 w-3 flex-none" aria-hidden />
         保存后，此后每轮对话都会带着这段指令（个人作用域）
       </p>

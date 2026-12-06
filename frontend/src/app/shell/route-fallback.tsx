@@ -12,6 +12,6 @@ import { LoadingBlock } from '@/components/shared/AsyncState'
 
 export function RouteFallback() {
   // py-24 / text-secondary-foreground 覆盖 LoadingBlock 的默认 py-8 / muted 色，
-  // 与改造前视觉一致（字号本就是同档 text-sm）。
+  // 与改造前视觉一致（字号本就是同档 text-body）。
   return <LoadingBlock text="正在加载…" className="py-24 text-secondary-foreground" />
 }

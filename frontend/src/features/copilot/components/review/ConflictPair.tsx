@@ -18,7 +18,9 @@ export function ConflictPair({ pair }: { pair: ConflictPairView }) {
       <div className="mt-0.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         {pair.sides.map((side) => (
           <div key={side.lane} className="min-w-0 rounded-ctl border border-border bg-background/60 p-1.5">
-            <div className={`text-micro ${side.met ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}`}>
+            {/* 两侧同色红：这个颜色标的是「此处有分歧、要你来判」，不是「这侧对/那侧错」——
+                成立与否已由后面的「认为成立 / 认为不成立」写清楚 */}
+            <div className="text-micro text-status-red-fg">
               {side.label} · {side.met ? '认为成立' : '认为不成立'}
             </div>
             {side.evidenceQuote ? (

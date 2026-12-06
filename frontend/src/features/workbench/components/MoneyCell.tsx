@@ -3,7 +3,7 @@ export function MoneyCell({ label, value, hot }: { label: string; value: string;
   return (
     <div className="min-w-0 rounded-panel bg-secondary px-[11px] pt-2 pb-[7px]">
       <div className="text-micro whitespace-nowrap text-muted-foreground">{label}</div>
-      <div className={'mt-px text-lead font-bold tracking-[-0.01em] truncate tabular-nums ' + (hot ? 'text-status-red' : '')}>
+      <div className={'mt-px text-lead font-bold tracking-[-0.01em] truncate tabular-nums ' + (hot ? 'text-status-red-fg' : '')}>
         {value}
       </div>
     </div>

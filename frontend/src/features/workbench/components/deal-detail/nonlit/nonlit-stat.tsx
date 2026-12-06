@@ -57,9 +57,9 @@ export function StatStrip({ children, className }: { children: ReactNode; classN
  */
 export function StatCell({ label, value, tone }: { label: string; value: ReactNode; tone?: 'green' | 'red' | 'yellow' | 'blue' }) {
   const map = {
-    green: 'text-status-green',
-    red: 'text-status-red',
-    yellow: 'text-status-yellow',
+    green: 'text-status-green-fg',
+    red: 'text-status-red-fg',
+    yellow: 'text-status-yellow-fg',
     blue: 'text-status-blue',
   } as const
   return (

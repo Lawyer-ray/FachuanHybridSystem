@@ -95,8 +95,8 @@ export function DeskMainArea({
            message 原样倒出，而这里要说明白是哪块数据挂了。
            fallback 取「未知错误」——旧实现就在 message 缺失时显示它，不改文案。 */
         <div className="space-y-1.5 p-4">
-          <p className="text-sm text-destructive">无法加载材料包：</p>
-          <ErrorBlock error={error} fallback="未知错误" className="px-4 py-6 text-sm" />
+          <p className="text-body text-destructive">无法加载材料包：</p>
+          <ErrorBlock error={error} fallback="未知错误" className="px-4 py-6 text-body" />
         </div>
       ) : (
         <PackGrid

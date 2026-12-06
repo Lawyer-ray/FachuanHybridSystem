@@ -297,7 +297,7 @@ export function ReviewWorkbenchPage() {
 function CenterHint({ text }: { text: string }) {
   return (
     <main className="grid min-h-[60vh] place-items-center px-6">
-      <p className="text-sm text-muted-foreground">{text}</p>
+      <p className="text-body text-muted-foreground">{text}</p>
     </main>
   )
 }

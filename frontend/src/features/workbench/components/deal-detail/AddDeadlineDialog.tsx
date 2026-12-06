@@ -113,7 +113,7 @@ export function AddDeadlineDialog({
             <div className="flex gap-2">
               <select
                 aria-label="期限归属"
-                className="h-9 min-w-0 flex-1 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+                className="h-9 min-w-0 flex-1 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
                 value={scope === 'case' && caseId != null ? `case:${caseId}` : 'contract'}
                 onChange={(e) => {
                   const v = e.target.value
@@ -139,7 +139,7 @@ export function AddDeadlineDialog({
               <span className="text-small font-[600] text-secondary-foreground">类型</span>
               <select
                 aria-label="期限类型"
-                className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+                className="h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
                 value={effectiveType}
                 onChange={(e) => setType(e.target.value)}
               >
@@ -182,7 +182,7 @@ export function AddDeadlineDialog({
             />
           </label>
 
-          {error && <p className="text-small text-status-red">{error}</p>}
+          {error && <p className="text-small text-status-red-fg">{error}</p>}
 
           <DialogFooter className="mt-1 gap-2">
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>

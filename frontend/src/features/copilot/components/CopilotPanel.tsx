@@ -138,7 +138,7 @@ export function CopilotPanel({
     <aside
       ref={setRefs}
         style={{ '--copilot-w': `${width}px` } as React.CSSProperties}
-        className={`fixed top-(--app-navbar-h) right-0 bottom-0 z-[100] flex w-full flex-col border-l border-border bg-card shadow-[-8px_0_24px_rgba(0,0,0,0.06)] duration-200 fill-mode-both transition-none sm:w-(--copilot-w) ${
+        className={`fixed top-(--app-navbar-h) right-0 bottom-0 z-[100] flex w-full flex-col border-l border-border bg-card shadow-md duration-200 fill-mode-both transition-none sm:w-(--copilot-w) ${
           open ? 'animate-in slide-in-from-right' : 'animate-out slide-out-to-right'
         }`}
         aria-label="Bot"

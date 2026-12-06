@@ -93,7 +93,7 @@ export function UiActionBanner({ agent = '' }: { agent?: string }) {
       className={[
         'flex items-center gap-2 rounded-card border px-2.5 py-1.5 text-small transition-opacity duration-300',
         failed
-          ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
+          ? 'border-status-red/40 bg-status-red-bg text-status-red-fg'
           : 'border-border bg-card text-foreground',
         phase === 'fading' ? 'opacity-0' : 'opacity-100',
       ].join(' ')}

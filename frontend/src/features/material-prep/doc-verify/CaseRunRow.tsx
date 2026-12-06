@@ -38,7 +38,7 @@ export function CaseRunRow({ run }: { run: VerifyRunOut }) {
         </span>
         <span className="flex-none text-meta text-muted-foreground">{run.state_label}</span>
         {run.last_decision_action === 'accept' && (
-          <span className="flex-none rounded bg-status-green-bg px-1 text-micro leading-4 text-status-green">
+          <span className="flex-none rounded bg-status-green-bg px-1 text-micro leading-4 text-status-green-fg">
             已采纳
           </span>
         )}

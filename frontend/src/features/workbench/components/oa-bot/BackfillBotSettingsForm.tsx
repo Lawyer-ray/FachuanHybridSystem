@@ -92,7 +92,7 @@ export function BackfillBotSettingsForm({
       {consecutiveFailures >= FAILURE_STOP_THRESHOLD ? (
         <div
           role="alert"
-          className="rounded-card border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-small text-status-red"
+          className="rounded-card border border-status-red/40 bg-status-red-bg px-2.5 py-2 text-small text-status-red-fg"
         >
           <div className="font-medium">连续失败已自动停用，请检查 OA 登录状态</div>
           {disabledReason ? <div className="mt-0.5 opacity-80">{disabledReason}</div> : null}

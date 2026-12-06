@@ -71,11 +71,11 @@ export function PageBody({
 function OfficePlaceholder({ mat }: { mat: BundleMat }) {
   return (
     <div className="flex aspect-[3/4] flex-col items-center justify-center gap-3 bg-zinc-50 p-6 text-center">
-      <span className="grid h-14 w-14 place-items-center rounded-xl bg-secondary text-secondary-foreground">
+      <span className="grid h-14 w-14 place-items-center rounded-panel bg-secondary text-secondary-foreground">
         <FileText className="h-7 w-7" />
       </span>
       <div>
-        <p className="text-sm font-medium">{mat.n}</p>
+        <p className="text-body font-medium">{mat.n}</p>
         <p className="mt-1 max-w-[220px] text-meta leading-relaxed text-muted-foreground">
           Word / Excel 等格式当前按整份处理，暂不能逐页切分
         </p>

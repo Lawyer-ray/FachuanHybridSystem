@@ -141,7 +141,7 @@ export function PasskeySection() {
         凭据按注册时的域名隔离：本机用 localhost 注册的密钥，换用其他域名访问时需重新添加。
       </p>
 
-      {credentialsQuery.isLoading && <LoadingBlock text="正在加载…" size="sm" className="mt-4 rounded-xl border bg-card py-8" />}
+      {credentialsQuery.isLoading && <LoadingBlock text="正在加载…" size="sm" className="mt-4 rounded-panel border bg-card py-8" />}
 
       {credentialsQuery.isError && (
         <ErrorBlock
@@ -150,18 +150,18 @@ export function PasskeySection() {
           fallback="加载通行密钥失败，请检查网络后重试"
           retryText="重新加载"
           onRetry={() => void credentialsQuery.refetch()}
-          className="mt-4 rounded-xl bg-card py-8"
+          className="mt-4 rounded-panel bg-card py-8"
         />
       )}
 
       {!credentialsQuery.isLoading && !credentialsQuery.isError && rows.length === 0 && (
-        <EmptyBlock className="mt-4 rounded-xl border bg-card px-5 py-8">
+        <EmptyBlock className="mt-4 rounded-panel border bg-card px-5 py-8">
           {supported ? '还没有通行密钥，点右上角「添加通行密钥」用本设备创建' : '当前浏览器不支持通行密钥'}
         </EmptyBlock>
       )}
 
       {!credentialsQuery.isLoading && !credentialsQuery.isError && rows.length > 0 && (
-        <div className="mt-4 overflow-hidden rounded-xl border bg-card">
+        <div className="mt-4 overflow-hidden rounded-panel border bg-card">
           {rows.map((row, index) => (
             <div
               key={row.id}

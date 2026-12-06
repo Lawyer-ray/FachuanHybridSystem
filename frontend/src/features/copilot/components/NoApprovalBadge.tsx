@@ -1,5 +1,8 @@
 import { ShieldOff } from 'lucide-react'
 
+import { BADGE_TONE_CLS } from '@/components/shared/StatusBadge'
+import { cn } from '@/lib/utils'
+
 /**
  * 「这个后端没有人工审批闸门」标记。
  *
@@ -42,12 +45,18 @@ export const NO_APPROVAL_TITLE =
  */
 export function NoApprovalBadge({ className = '' }: { className?: string }) {
   return (
+    // 颜色取 StatusBadge 的 red 档（BADGE_TONE_CLS），不在这里另写一对红：
+    // 本组件要自带 role/aria-label/data-* 给读屏与测试，所以不能直接换用 StatusBadge。
     <span
       data-no-approval-badge
       role="img"
       aria-label={NO_APPROVAL_TITLE}
       title={NO_APPROVAL_TITLE}
-      className={`inline-flex flex-none items-center gap-0.5 rounded-tag border border-red-200 bg-red-50 px-1 text-micro leading-4 font-normal text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 ${className}`}
+      className={cn(
+        'inline-flex flex-none items-center gap-0.5 rounded-tag border px-1 text-micro leading-4 font-normal',
+        BADGE_TONE_CLS.red,
+        className,
+      )}
     >
       <ShieldOff className="h-2.5 w-2.5 flex-none" aria-hidden />
       无审批

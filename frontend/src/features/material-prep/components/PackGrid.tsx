@@ -8,6 +8,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import { EmptyBlock } from '@/components/shared/AsyncState'
+import { StatusBadge, type Tone } from '@/components/shared/StatusBadge'
 import { cn } from '@/lib/utils'
 import { friendlyTime } from '@/lib/format'
 import { PackCard } from './PackCard'
@@ -126,7 +127,7 @@ export function PackGrid({
         {packs.length === 0 && tab === 'todo' && (
           <EmptyBlock
             className={cn(
-              'rounded-panel border border-dashed border-zinc-300 py-16 text-sm text-secondary-foreground',
+              'rounded-panel border border-dashed border-zinc-300 py-16 text-body text-secondary-foreground',
               viewMode === 'grid' && 'col-span-full',
             )}
           >
@@ -139,7 +140,7 @@ export function PackGrid({
              共享件只管居中与灰字 */
           <EmptyBlock
             className={cn(
-              'rounded-panel border border-dashed border-zinc-300 py-16 text-sm text-secondary-foreground',
+              'rounded-panel border border-dashed border-zinc-300 py-16 text-body text-secondary-foreground',
               viewMode === 'grid' && 'col-span-full',
             )}
           >
@@ -152,12 +153,12 @@ export function PackGrid({
   )
 }
 
-/** 列表形态的状态徽章文案与配色（与 PackCard 顶部标签同一套语义）。 */
-function statusBadge(pack: InboxMessage, finished: boolean) {
-  if (pack.status === 'done') return { text: '已归案', cls: 'border-green-200 bg-green-50 text-green-700' }
-  if (pack.segs === 0) return { text: '未打开', cls: 'border-zinc-200 bg-zinc-50 text-secondary-foreground' }
-  if (finished) return { text: '已归类', cls: 'border-green-200 bg-green-50 text-green-700' }
-  return { text: `${pack.segs - pack.named} 份未归类`, cls: 'border-amber-200 bg-amber-50 text-amber-700' }
+/** 列表形态的状态徽章文案与档位（与 PackCard 顶部标签同一套语义）。 */
+function statusBadge(pack: InboxMessage, finished: boolean): { text: string; tone: Tone } {
+  if (pack.status === 'done') return { text: '已归案', tone: 'green' }
+  if (pack.segs === 0) return { text: '未打开', tone: 'neutral' }
+  if (finished) return { text: '已归类', tone: 'green' }
+  return { text: `${pack.segs - pack.named} 份未归类`, tone: 'yellow' }
 }
 
 /**
@@ -199,11 +200,11 @@ const PackRow = memo(function PackRow({
         className="absolute inset-0 z-[1] cursor-pointer"
       />
 
-      {/* 左：小缩略（文件图标；有上传合同时用琥珀色点明） */}
+      {/* 左：小缩略（文件图标；有上传合同时用提醒黄点明） */}
       <span
         className={cn(
           'grid h-8 w-8 flex-none place-items-center rounded-ctl border bg-secondary text-secondary-foreground',
-          pack.upload_contract_name ? 'border-amber-200 bg-amber-50 text-amber-700' : 'border-border',
+          pack.upload_contract_name ? 'border-status-yellow/50 bg-status-yellow-bg text-status-yellow-fg' : 'border-border',
         )}
       >
         <FileText className="h-4 w-4" />
@@ -215,9 +216,9 @@ const PackRow = memo(function PackRow({
           <h3 className="min-w-0 truncate text-body font-medium tracking-tight">
             {pack.subject || `材料包 ${pack.id}`}
           </h3>
-          <span className={cn('flex-none rounded-full border px-1.5 py-[1px] text-micro font-medium', badge.cls)}>
+          <StatusBadge tone={badge.tone} size="xs" className="rounded-full py-[1px]">
             {badge.text}
-          </span>
+          </StatusBadge>
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
           <span className="flex-none tabular-nums">{time}</span>

@@ -238,7 +238,7 @@ export function RailFees({
         }
       />
       {deal.payments.length + deal.payRecords.length === 0 ? (
-        <EmptyBlock className="justify-start px-0 py-1 text-left text-xs text-muted-foreground/70">
+        <EmptyBlock className="justify-start px-0 py-1 text-left text-small text-muted-foreground/70">
           还没有收款记录
         </EmptyBlock>
       ) : (

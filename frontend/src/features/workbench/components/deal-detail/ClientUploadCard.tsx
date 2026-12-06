@@ -77,7 +77,7 @@ export function ClientUploadCard({ deal }: { deal: WorkbenchDeal }) {
             定稿放「律师回复/」，客户在原链接即可下载。
           </p>
           {blocked && (
-            <p className="mt-1 text-meta leading-[1.55] text-status-red">
+            <p className="mt-1 text-meta leading-[1.55] text-status-red-fg">
               本项目还没绑定文件夹，客户上传无处落地——先在右栏「合同文件夹」绑定目录，再来生成链接。
             </p>
           )}
@@ -186,7 +186,7 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
                 <select
                   value={days}
                   onChange={(e) => setDays(Number(e.target.value))}
-                  className="h-9 w-full rounded-ctl border border-input bg-background px-2 text-sm"
+                  className="h-9 w-full rounded-ctl border border-input bg-background px-2 text-body"
                 >
                   {EXPIRES.map((o) => (
                     <option key={o.days} value={o.days}>
@@ -202,7 +202,7 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
             </div>
           ) : (
             <div className="space-y-3">
-              <p className="rounded-ctl bg-status-yellow-bg px-3 py-2 text-small text-status-yellow">
+              <p className="rounded-ctl bg-status-yellow-bg px-3 py-2 text-small text-status-yellow-fg">
                 链接只显示这一次，关闭后无法再取；需换发请在下方作废旧链接后重新生成。
               </p>
               <div className="flex gap-2">
@@ -225,11 +225,11 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
                   <li key={row.id} className="flex items-center gap-2 rounded-ctl bg-secondary/50 px-2.5 py-1.5 text-meta">
                     <span className="min-w-0 flex-1 truncate">{row.title}</span>
                     <span className="text-muted-foreground">{row.target_subpath ? `${row.target_subpath}/日期子目录` : '客户资料'}</span>
-                    <span className={row.state === 'open' ? 'text-status-green' : 'text-muted-foreground'}>
+                    <span className={row.state === 'open' ? 'text-status-green-fg' : 'text-muted-foreground'}>
                       {row.state === 'open' ? '生效中' : '已关闭'}
                     </span>
                     {row.state === 'open' && (
-                      <button type="button" className="text-status-red hover:underline" onClick={() => setRevoking(row)}>
+                      <button type="button" className="text-status-red-fg hover:underline" onClick={() => setRevoking(row)}>
                         作废
                       </button>
                     )}

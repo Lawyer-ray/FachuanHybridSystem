@@ -194,8 +194,8 @@ const STATUS_LABEL: Record<RenewalRecord['status'], string> = {
 
 /** 到期语气 → 徽章配色：已过期红、45 天内（后端续封窗口）黄、其余灰。 */
 const DUE_TONE_CLASS: Record<DueHint['tone'], string> = {
-  past: 'border-status-red/40 bg-status-red-bg text-status-red',
-  soon: 'border-status-amber/40 bg-status-amber-bg text-status-amber',
+  past: 'border-status-red/40 bg-status-red-bg text-status-red-fg',
+  soon: 'border-status-yellow/50 bg-status-yellow-bg text-status-yellow-fg',
   later: 'border-border bg-secondary text-muted-foreground',
 }
 

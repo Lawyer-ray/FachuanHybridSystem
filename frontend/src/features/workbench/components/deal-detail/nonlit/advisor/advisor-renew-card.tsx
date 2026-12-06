@@ -20,11 +20,11 @@ import { Card } from '../../ui'
 import type { RenewSuggestion, RenewVerdict } from './advisor-domain'
 
 const VERDICT_TONE: Record<RenewVerdict, { box: string; bar: string; text: string; label: string }> = {
-  renew: { box: 'border-status-green/40 bg-status-green-bg/60', bar: 'border-l-status-green', text: 'text-status-green', label: '原价续签' },
+  renew: { box: 'border-status-green/40 bg-status-green-bg/60', bar: 'border-l-status-green', text: 'text-status-green-fg', label: '原价续签' },
   renegotiate: {
     box: 'border-status-yellow/40 bg-status-yellow-bg/60',
     bar: 'border-l-status-yellow',
-    text: 'text-status-yellow',
+    text: 'text-status-yellow-fg',
     label: '调价续签',
   },
   hold: { box: 'border-border bg-secondary/60', bar: 'border-l-border', text: 'text-secondary-foreground', label: '暂缓续签' },
@@ -76,11 +76,11 @@ export function AdvisorRenewCard({ suggestion }: { suggestion: RenewSuggestion |
                 className={cn(
                   'ml-auto text-small font-[620] tabular-nums',
                   sig.tone === 'red'
-                    ? 'text-status-red'
+                    ? 'text-status-red-fg'
                     : sig.tone === 'yellow'
-                      ? 'text-status-yellow'
+                      ? 'text-status-yellow-fg'
                       : sig.tone === 'green'
-                        ? 'text-status-green'
+                        ? 'text-status-green-fg'
                         : 'text-secondary-foreground',
                 )}
               >

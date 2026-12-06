@@ -28,21 +28,21 @@ export interface MatchKindStyle {
 export const MATCH_KIND_STYLES: Record<InvoiceMatchKind, MatchKindStyle> = {
   project_code: {
     label: '确定性匹配',
-    tone: 'text-status-green',
-    chip: 'border-status-green/30 bg-status-green-bg text-status-green',
+    tone: 'text-status-green-fg',
+    chip: 'border-status-green/30 bg-status-green-bg text-status-green-fg',
     risky: false,
   },
   // 案由文字：措辞可能不完全一致，用黄色而非绿色，避免暗示「已经确定」
   case_text: {
     label: '案由匹配',
-    tone: 'text-status-yellow',
-    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
+    tone: 'text-status-yellow-fg',
+    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow-fg',
     risky: false,
   },
   party_name: {
     label: '当事人匹配',
-    tone: 'text-status-yellow',
-    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
+    tone: 'text-status-yellow-fg',
+    chip: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow-fg',
     risky: true,
   },
 }

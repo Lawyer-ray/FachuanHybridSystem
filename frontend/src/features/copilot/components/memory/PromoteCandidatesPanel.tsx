@@ -98,7 +98,7 @@ export function PromoteCandidatesPanel({
                         )}
                         {candidate.pii_risk.length > 0 && (
                           <span
-                            className="flex items-center gap-0.5 text-micro text-amber-600 dark:text-amber-500"
+                            className="flex items-center gap-0.5 text-micro text-status-yellow-fg"
                             title="含敏感信息，改写时务必脱敏"
                           >
                             <ShieldAlert className="h-2.5 w-2.5" />

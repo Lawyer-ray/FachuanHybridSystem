@@ -118,10 +118,10 @@ export function PartyOaLoginPanel({ onSuccess }: { onSuccess: () => void }) {
             <img
               src={qr}
               alt="律所 OA 登录二维码"
-              className="size-[176px] rounded-lg border border-border bg-white object-contain p-1.5"
+              className="size-[176px] rounded-panel border border-border bg-white object-contain p-1.5"
             />
           ) : (
-            <div className="grid size-[176px] place-items-center rounded-lg border border-dashed border-border bg-secondary/40">
+            <div className="grid size-[176px] place-items-center rounded-panel border border-dashed border-border bg-secondary/40">
               <Loader2 className="size-4 animate-spin text-muted-foreground" aria-hidden />
             </div>
           )}

@@ -22,20 +22,25 @@ interface SeverityStyle {
   title: string
 }
 
+/**
+ * 三档颜色只取 `DESIGN.md` §3 的语义令牌（暗色主题才跟着切）。「无法核对」走中性档、
+ * 不借黄档：黄已经是「疑似」，两档同色就分不出处置方式了。描边透明度沿用列表徽章的
+ * 既有口径：yellow 档取 /50（该色最浅、需更实的描边），其余档取 /40，见 `lib/tone.ts`。
+ */
 const SEVERITY_RED: SeverityStyle = {
   label: '红线',
-  chip: 'bg-red-50 text-red-700 ring-red-200',
-  title: 'text-red-700',
+  chip: 'bg-status-red-bg text-status-red-fg ring-status-red/40',
+  title: 'text-status-red-fg',
 }
 const SEVERITY_YELLOW: SeverityStyle = {
   label: '疑似',
-  chip: 'bg-amber-50 text-amber-700 ring-amber-200',
-  title: 'text-amber-800',
+  chip: 'bg-status-yellow-bg text-status-yellow-fg ring-status-yellow/50',
+  title: 'text-status-yellow-fg',
 }
 const SEVERITY_GRAY: SeverityStyle = {
   label: '无法核对',
-  chip: 'bg-zinc-100 text-zinc-600 ring-zinc-200',
-  title: 'text-zinc-600',
+  chip: 'bg-secondary text-muted-foreground ring-border',
+  title: 'text-muted-foreground',
 }
 
 /**
@@ -56,7 +61,7 @@ const NUMERIC_ONLY = /^[\d\s,.，。¥%％元页天日()（）/-]+$/
  * 红框是信息，闪光才是装饰，所以 `prefers-reduced-motion` 下只去掉闪、框照留。
  */
 const HIT_BOX =
-  'dv-diff-hit rounded-tag bg-status-red-bg px-0.5 font-semibold text-status-red ring-1 ring-status-red/50'
+  'dv-diff-hit rounded-tag bg-status-red-bg px-0.5 font-semibold text-status-red-fg ring-1 ring-status-red/50'
 
 /**
  * 一栏：标题 + 这一版的值；差异段用红框圈出来。
@@ -146,7 +151,7 @@ export function FindingDiff({ finding }: { finding: FindingOut }) {
           aria-hidden
           className="mx-auto h-3.5 w-3.5 rotate-90 text-muted-foreground/60 @min-[560px]:rotate-0"
         />
-        <DiffCell label="客户回传" hint="客户签回的" side={after} tone="text-status-red" />
+        <DiffCell label="客户回传" hint="客户签回的" side={after} tone="text-status-red-fg" />
       </div>
       {finding.detail ? (
         <p className="mt-1.5 text-meta leading-relaxed text-muted-foreground">{finding.detail}</p>

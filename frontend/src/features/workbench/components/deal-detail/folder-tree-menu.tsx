@@ -77,7 +77,7 @@ export function TreeContextMenu({
     <div
       ref={menuRef}
       role="menu"
-      className="fixed z-[120] min-w-[168px] rounded-card border border-border bg-card py-1 shadow-[0_8px_28px_rgba(24,24,27,0.14)]"
+      className="fixed z-[120] min-w-[168px] rounded-card border border-border bg-card py-1 shadow-md"
       style={{ left, top }}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => {

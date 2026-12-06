@@ -79,7 +79,7 @@ export function NavbarMobileMenu({
           <MoreHorizontal className="h-[18px] w-[18px]" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" sideOffset={6} className="w-60 rounded-xl p-1.5">
+      <DropdownMenuContent align="end" sideOffset={6} className="w-60 rounded-panel p-1.5">
         <DropdownMenuLabel className={GROUP_LABEL}>导航</DropdownMenuLabel>
         {navItems.map((item) => (
           <DropdownMenuItem

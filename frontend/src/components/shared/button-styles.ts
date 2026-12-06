@@ -7,7 +7,7 @@
 
 /** 30px 高的小描边按钮（阅读器工具组 / 首页面板头部同款） */
 export const SMALL_OUTLINE_BTN =
-  'flex h-[30px] flex-none items-center gap-1 rounded-ctl border border-border bg-transparent px-[13px] text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground hover:border-zinc-300'
+  'flex h-[30px] flex-none items-center gap-1 rounded-ctl border border-border bg-transparent px-[13px] text-small font-medium text-secondary-foreground transition-colors hover:bg-secondary hover:text-foreground hover:border-muted-foreground/40'
 
 /**
  * Sheet 头部右浮动的主动作（「详情 →」/「打开 360 →」）。
@@ -18,4 +18,4 @@ export const SMALL_OUTLINE_BTN =
  * `inline-flex items-center` 让 `<button>` 与 `<a>` 两种形态高度一致。
  */
 export const SHEET_HEADER_ACTION_BTN =
-  '-mt-1 float-right mr-[30px] ml-3 inline-flex h-[30px] items-center rounded-card bg-foreground px-[13px] text-xs font-semibold text-background transition-opacity hover:opacity-85'
+  '-mt-1 float-right mr-[30px] ml-3 inline-flex h-[30px] items-center rounded-card bg-foreground px-[13px] text-small font-semibold text-background transition-opacity hover:opacity-85'

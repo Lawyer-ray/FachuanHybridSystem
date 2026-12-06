@@ -89,7 +89,7 @@ export function DateCaptureSection({
           <span
             className={cn(
               'flex-none text-meta',
-              t.status === 'failed' ? 'text-status-red' : 'text-muted-foreground',
+              t.status === 'failed' ? 'text-status-red-fg' : 'text-muted-foreground',
             )}
           >
             {taskLabel(t)}
@@ -117,7 +117,7 @@ export function DateCaptureSection({
       )}
 
       {failed.length > 0 && (
-        <div className="flex items-start gap-1.5 text-meta leading-relaxed text-status-red">
+        <div className="flex items-start gap-1.5 text-meta leading-relaxed text-status-red-fg">
           <TriangleAlert className="mt-0.5 h-3 w-3 flex-none" />
           <span className="min-w-0 flex-1 break-words">
             {failed.length} 份识别失败：{failed[0]?.error_message || '未知原因'}

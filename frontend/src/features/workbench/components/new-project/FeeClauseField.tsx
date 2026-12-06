@@ -225,9 +225,9 @@ export function FeeClauseField({
             </div>
           )}
           {notes.length > 0 && (
-            <p className="text-meta leading-[1.6] text-status-yellow">{notes.join('；')}</p>
+            <p className="text-meta leading-[1.6] text-status-yellow-fg">{notes.join('；')}</p>
           )}
-          {error && <p className="text-meta leading-[1.6] text-status-yellow">{error}</p>}
+          {error && <p className="text-meta leading-[1.6] text-status-yellow-fg">{error}</p>}
         </div>
       )}
     </section>

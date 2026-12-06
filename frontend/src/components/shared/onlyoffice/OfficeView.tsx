@@ -304,7 +304,7 @@ export function OfficeView({
         <div className="absolute inset-0 grid place-items-center bg-white">
           <div className="flex flex-col items-center gap-2.5">
             <Loader2 className="size-5 animate-spin text-muted-foreground" />
-            <p className="text-xs text-muted-foreground">正在打开文档…</p>
+            <p className="text-small text-muted-foreground">正在打开文档…</p>
           </div>
         </div>
       )}
@@ -312,8 +312,8 @@ export function OfficeView({
       {(state === 'error' || state === 'disabled') && (
         <div className="absolute inset-0 grid place-items-center bg-white px-8">
           <div className="flex max-w-sm flex-col items-center gap-2.5 text-center">
-            <TriangleAlert className="size-5 text-status-yellow" />
-            <p className="text-sm font-medium">
+            <TriangleAlert className="size-5 text-status-yellow-fg" />
+            <p className="text-body font-medium">
               {state === 'disabled' ? 'OnlyOffice 未启用' : '文档打开失败'}
             </p>
             <p className="text-meta leading-relaxed text-muted-foreground">{reason}</p>

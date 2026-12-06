@@ -14,7 +14,7 @@ export function Field({ label, hint, error, children }: { label: string; hint?: 
       <span className="text-small font-[600] text-secondary-foreground">{label}</span>
       {children}
       {error ? (
-        <span className="text-meta text-status-red">{error}</span>
+        <span className="text-meta text-status-red-fg">{error}</span>
       ) : hint ? (
         <span className="text-meta text-muted-foreground/80">{hint}</span>
       ) : null}

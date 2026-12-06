@@ -76,7 +76,7 @@ function highlightParts(text: string, keywords: readonly string[] | undefined): 
   return parts.map((part, index) =>
     // split 带捕获组时奇数位就是命中项，正好用下标判断，不必再比一遍正则
     index % 2 === 1 ? (
-      <mark key={index} className="rounded-tag bg-amber-200 px-0.5 text-inherit dark:bg-amber-500/30">
+      <mark key={index} className="rounded-tag bg-status-yellow-bg px-0.5 text-inherit">
         {part}
       </mark>
     ) : (
@@ -199,7 +199,7 @@ export function CitationPopover({
       aria-label={`来源 ${citation.citeNo}：${citation.name}`}
       tabIndex={-1}
       style={position}
-      className="fixed z-[120] rounded-lg border border-border bg-popover p-3 text-left text-popover-foreground shadow-xl outline-none"
+      className="fixed z-[120] rounded-panel border border-border bg-popover p-3 text-left text-popover-foreground shadow-md outline-none"
     >
       <div className="flex items-baseline justify-between gap-2">
         <span className="truncate text-small font-medium">{citation.name}</span>

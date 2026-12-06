@@ -69,7 +69,7 @@ export function ArchiveMatchMapDialog({
             读取映射…
           </p>
         )}
-        {q.isError && <p className="text-meta text-status-yellow">映射读取失败</p>}
+        {q.isError && <p className="text-meta text-status-yellow-fg">映射读取失败</p>}
 
         {map && (
           <div className="space-y-2">

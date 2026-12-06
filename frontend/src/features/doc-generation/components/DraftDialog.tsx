@@ -176,7 +176,7 @@ export function DraftDialog({
               value={docType}
               disabled={pending || types.isPending}
               onChange={(e) => setDocType(e.target.value)}
-              className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
+              className="h-9 w-full rounded-card border border-border bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
             >
               <option value="">{types.isPending ? '正在加载文书类型…' : '请选择文书类型'}</option>
               {(types.data ?? []).map((t) => (
@@ -267,7 +267,7 @@ export function DraftDialog({
                   disabled={pending}
                   onChange={(e) => setCommentAuthor(e.target.value)}
                   placeholder={DEFAULT_COMMENT_AUTHOR}
-                  className="h-9 w-full rounded-md border border-border bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
+                  className="h-9 w-full rounded-card border border-border bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
                 />
                 <span className="text-meta leading-[1.6] text-muted-foreground">
                   生成后，正文里没填上的位置会挂批注；这里填的名字就是律师在「审阅」面板里看到的人。

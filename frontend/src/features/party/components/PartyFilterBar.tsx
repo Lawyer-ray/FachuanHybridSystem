@@ -78,7 +78,7 @@ export function PartyFilterBar({ filter, facets, onChange }: PartyFilterBarProps
           onChange={(e) => setKeyword(e.target.value)}
           type="text"
           placeholder="搜索姓名 / 电话 / 证件号"
-          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-small text-foreground outline-none placeholder:text-muted-foreground"
         />
       </label>
 
@@ -156,7 +156,7 @@ function Chip({
       aria-pressed={on}
       title={title}
       className={
-        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-xs transition-colors ' +
+        'inline-flex items-center gap-1.5 rounded-full border px-3 py-[4.5px] text-small transition-colors ' +
         (on
           ? 'border-foreground bg-foreground font-[550] text-background'
           : 'border-border bg-card text-secondary-foreground hover:border-input hover:bg-secondary')

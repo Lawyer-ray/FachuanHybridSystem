@@ -86,7 +86,7 @@ export function FinanceFieldsSection({
         <label className="flex flex-col gap-1">
           <span className="text-small font-[600] text-secondary-foreground">收费方式</span>
           <select
-            className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
+            className="h-9 w-full min-w-0 rounded-card border border-input bg-transparent px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
             value={form.feeMode}
             onChange={(e) => onChange({ feeMode: e.target.value })}
           >
@@ -108,7 +108,7 @@ export function FinanceFieldsSection({
             placeholder="例：50000"
             onChange={(e) => onChange({ fixedAmount: e.target.value })}
           />
-          {errors.fixedAmount && <span className="text-meta text-status-red">{errors.fixedAmount}</span>}
+          {errors.fixedAmount && <span className="text-meta text-status-red-fg">{errors.fixedAmount}</span>}
         </label>
 
         <label className="flex flex-col gap-1">
@@ -119,11 +119,11 @@ export function FinanceFieldsSection({
             placeholder="例：15"
             onChange={(e) => onChange({ riskRate: e.target.value })}
           />
-          {errors.riskRate && <span className="text-meta text-status-red">{errors.riskRate}</span>}
+          {errors.riskRate && <span className="text-meta text-status-red-fg">{errors.riskRate}</span>}
         </label>
       </div>
 
-      {errors.fee && <span className="text-meta text-status-red">{errors.fee}</span>}
+      {errors.fee && <span className="text-meta text-status-red-fg">{errors.fee}</span>}
 
       <label className="flex flex-col gap-1">
         <span className="flex items-center gap-2 text-small font-[600] text-secondary-foreground">
@@ -148,7 +148,7 @@ export function FinanceFieldsSection({
           onChange={(e) => onChange({ customTerms: e.target.value })}
         />
         {draftBlock && (
-          <span className="text-meta leading-[1.6] text-status-red">{draftBlock}</span>
+          <span className="text-meta leading-[1.6] text-status-red-fg">{draftBlock}</span>
         )}
         {draftNote && (
           <span className="text-meta leading-[1.6] text-muted-foreground">{draftNote}</span>

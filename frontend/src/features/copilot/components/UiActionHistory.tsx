@@ -21,9 +21,10 @@
 
 import { useQuery } from '@tanstack/react-query'
 
+import { StatusBadge } from '@/components/shared/StatusBadge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { cn } from '@/lib/utils'
+import type { Tone } from '@/lib/tone'
 
 import { fetchUiActionHistory } from '../api'
 import { toUiActionHistoryRow, type UiActionHistoryTone, type UiActionVerifyKind } from '../domain/ui-action-history'
@@ -32,16 +33,16 @@ import { toUiActionHistoryRow, type UiActionHistoryTone, type UiActionVerifyKind
 const HISTORY_LIMIT = 50
 
 /** 结局徽标色调；文字（`outcomeLabel`）始终在，颜色只是第二眼 */
-const TONE_CLASS: Record<UiActionHistoryTone, string> = {
-  ok: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
-  error: 'bg-destructive/10 text-destructive',
-  warn: 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
-  muted: 'bg-secondary text-muted-foreground',
+const OUTCOME_TONE: Record<UiActionHistoryTone, Tone> = {
+  ok: 'green',
+  error: 'red',
+  warn: 'yellow',
+  muted: 'neutral',
 }
 
 /** 核实不一致必须标红：这是整张面板最重要的一种状态 */
 const VERIFY_CLASS: Record<UiActionVerifyKind, string> = {
-  verified: 'text-emerald-700 dark:text-emerald-400',
+  verified: 'text-status-green-fg',
   mismatch: 'text-destructive',
   unverified: 'text-muted-foreground',
 }
@@ -90,14 +91,9 @@ export function UiActionHistory({ open, onOpenChange }: UiActionHistoryProps) {
               >
                 <div className="flex items-center gap-1.5">
                   <span className="min-w-0 flex-1 truncate text-small font-medium text-foreground">{row.title}</span>
-                  <span
-                    className={cn(
-                      'flex-none rounded-tag px-1.5 py-px text-micro font-medium',
-                      TONE_CLASS[row.outcomeTone],
-                    )}
-                  >
+                  <StatusBadge tone={OUTCOME_TONE[row.outcomeTone]} size="xs">
                     {row.outcomeLabel}
-                  </span>
+                  </StatusBadge>
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-meta text-muted-foreground">
                   {row.at && <time dateTime={row.createdAt}>{row.at}</time>}

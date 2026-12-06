@@ -130,7 +130,7 @@ export function IdentityDocsPanel({
                 type="button"
                 onClick={() => setDeleting(doc)}
                 disabled={disabled}
-                className="flex-none text-meta text-status-red underline underline-offset-2 hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex-none text-meta text-status-red-fg underline underline-offset-2 hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {deletingId === doc.id ? '删除中…' : '删除'}
               </button>
@@ -150,7 +150,7 @@ export function IdentityDocsPanel({
             onChange={(event) => setDocType(event.target.value)}
             disabled={disabled}
             aria-label="证件类型"
-            className="h-8 rounded-md border border-input bg-background px-2 text-small outline-none focus:border-ring/40 disabled:opacity-50"
+            className="h-8 rounded-card border border-input bg-background px-2 text-small outline-none focus:border-ring/40 disabled:opacity-50"
           >
             {DOC_TYPES.map((item) => (
               <option key={item.value} value={item.value}>
@@ -179,7 +179,7 @@ export function IdentityDocsPanel({
         </div>
 
         {duplicated ? (
-          <p className="mt-1.5 text-meta text-status-red">该当事人已有「{selectedLabel}」，请先删除旧证件再上传</p>
+          <p className="mt-1.5 text-meta text-status-red-fg">该当事人已有「{selectedLabel}」，请先删除旧证件再上传</p>
         ) : null}
 
         {pending === 'upload' ? <LoadingBlock size="sm" text="正在上传证件…" className="justify-start py-1.5" /> : null}
@@ -219,7 +219,7 @@ export function IdentityDocsPanel({
         </div>
 
         {hasIdCard ? (
-          <p className="mt-1.5 text-meta text-status-red">已有身份证证件，请先删除旧证再合成归档</p>
+          <p className="mt-1.5 text-meta text-status-red-fg">已有身份证证件，请先删除旧证再合成归档</p>
         ) : null}
 
         {pending === 'merge' ? <LoadingBlock size="sm" text="正在合成身份证 PDF…" className="justify-start py-1.5" /> : null}
@@ -290,10 +290,10 @@ function DetectFailurePreview({ result }: { result: MergeIdCardResult }) {
   return (
     <div
       role="alert"
-      className="mt-2 rounded-card border border-status-red/30 bg-status-red-bg/60 px-3 py-2.5 text-small text-status-red"
+      className="mt-2 rounded-card border border-status-red/30 bg-status-red-bg/60 px-3 py-2.5 text-small text-status-red-fg"
     >
       <p>自动找边失败，请重拍或在 Django admin 里手动框选。</p>
-      {result.message ? <p className="mt-1 text-meta text-status-red/80">{result.message}</p> : null}
+      {result.message ? <p className="mt-1 text-meta text-status-red-fg/80">{result.message}</p> : null}
       {result.front_image_url || result.back_image_url ? (
         <div className="mt-2 grid grid-cols-2 gap-2">
           <TempImage url={result.front_image_url} label="正面" />

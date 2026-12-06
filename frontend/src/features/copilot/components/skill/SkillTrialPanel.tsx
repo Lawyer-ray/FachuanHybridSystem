@@ -196,7 +196,7 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
               <span className="text-meta font-medium text-foreground">{option.label}</span>
               <span className="mt-0.5 block text-micro leading-relaxed text-muted-foreground">{option.hint}</span>
               {blocked ? (
-                <span className="mt-0.5 block text-micro leading-relaxed text-status-yellow">
+                <span className="mt-0.5 block text-micro leading-relaxed text-status-yellow-fg">
                   这条还没发布：先发布才能验证自主发现
                 </span>
               ) : null}
@@ -233,7 +233,7 @@ export function SkillTrialPanel({ skill }: { skill: AgentSkill }) {
       </div>
 
       {exhausted ? (
-        <p className="mt-1 text-micro leading-relaxed text-status-yellow">
+        <p className="mt-1 text-micro leading-relaxed text-status-yellow-fg">
           今日额度已用完{quota?.limit === undefined ? '' : `（每天 ${quota.limit} 次）`}
           {resetAtText(quota?.reset_at) ? `，${resetAtText(quota?.reset_at)} 恢复` : ''}。额度用完不影响审批：通过 / 驳回照常可用。
         </p>

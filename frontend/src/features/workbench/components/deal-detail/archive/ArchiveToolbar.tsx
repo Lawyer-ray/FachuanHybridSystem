@@ -149,7 +149,7 @@ export function ArchiveToolbar({
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onSelect={onRequestClearAll}
-            className="gap-1.5 text-small text-status-red focus:bg-status-red-bg focus:text-status-red"
+            className="gap-1.5 text-small text-status-red-fg focus:bg-status-red-bg focus:text-status-red-fg"
           >
             <Trash2 className="size-3" aria-hidden />
             清空全部材料…

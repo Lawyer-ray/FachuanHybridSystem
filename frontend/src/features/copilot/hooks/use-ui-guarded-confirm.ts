@@ -93,7 +93,7 @@ function GuardedConfirmDialog({
         'pre',
         {
           // 等宽 + 可滚动：参数是给律师核对「是哪一个包」的，不是给人读的段落
-          className: 'max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap',
+          className: 'max-h-40 overflow-auto rounded-card bg-muted p-3 text-small whitespace-pre-wrap',
           'data-testid': 'ui-guarded-confirm-args',
         },
         previewArgs(request.args),

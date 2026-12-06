@@ -181,7 +181,7 @@ export function FilePreviewCard({
         {/* 未保存标记：没有它就只能靠「刚才好像改过」的记忆 */}
         {dirty && (
           <span
-            className="flex-none rounded-tag border border-status-yellow/40 bg-status-yellow/10 px-1.5 text-micro font-[620] text-status-yellow"
+            className="flex-none rounded-tag border border-status-yellow/40 bg-status-yellow/10 px-1.5 text-micro font-[620] text-status-yellow-fg"
             title="画布里有未保存的修改（⌘S 或「保存」写回原文件）"
           >
             未保存
@@ -282,7 +282,7 @@ export function FilePreviewCard({
       </div>
 
       {/* 画布：吃掉剩余高度，docx 直接进编辑态 */}
-      <div className="min-h-0 flex-1 bg-[#f6f6f7]">
+      <div className="min-h-0 flex-1 bg-secondary">
         <OfficeView
           fileUrl={fileUrl}
           fileName={file.name}
@@ -337,7 +337,7 @@ export function FilePreviewCard({
         {file.modified_at && <span className="tabular-nums">{file.modified_at.slice(0, 10)}</span>}
         {file.size ? <span>· {formatBytes(file.size)}</span> : null}
         {isDocx && (
-          <span className={editorState === 'error' ? 'ml-auto text-status-yellow' : 'ml-auto'}>
+          <span className={editorState === 'error' ? 'ml-auto text-status-yellow-fg' : 'ml-auto'}>
             {editorState === 'error'
               ? '打开失败 · 可在画布里重试'
               : editorState === 'disabled'

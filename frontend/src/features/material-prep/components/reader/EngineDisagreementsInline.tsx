@@ -102,16 +102,16 @@ export function EngineDisagreementsInline({
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="flex items-center gap-1 rounded-md px-1 py-1 text-left hover:bg-secondary"
+        className="flex items-center gap-1 rounded-card px-1 py-1 text-left hover:bg-secondary"
       >
         {open ? (
           <ChevronDown className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
         ) : (
           <ChevronRight className="h-3.5 w-3.5 flex-none text-muted-foreground" aria-hidden />
         )}
-        <AlertTriangle className="h-3.5 w-3.5 flex-none text-amber-600" aria-hidden />
+        <AlertTriangle className="h-3.5 w-3.5 flex-none text-status-yellow-fg" aria-hidden />
         <span className="text-small font-medium">{heading ?? '本段识别分歧'}</span>
-        <span className="rounded-full bg-amber-100 px-1.5 text-micro leading-4 tabular-nums text-amber-800">
+        <span className="rounded-full bg-status-yellow-bg px-1.5 text-micro leading-4 tabular-nums text-status-yellow-fg">
           {mine.length}
         </span>
         {unchecked > 0 && unchecked !== mine.length && (
@@ -185,9 +185,9 @@ function InlineRow({
       onDoubleClick={() => onJump?.(item.page_no, itemKey)}
       title="双击定位到原页并画出两个引擎的框"
       className={cn(
-        'cursor-pointer rounded-lg border px-2 py-1.5 transition-colors',
-        checked ? 'border-zinc-200 bg-card opacity-50' : 'border-amber-200 bg-amber-50/40',
-        'hover:border-amber-300',
+        'cursor-pointer rounded-panel border px-2 py-1.5 transition-colors',
+        checked ? 'border-zinc-200 bg-card opacity-50' : 'border-status-yellow bg-status-yellow-bg/40',
+        'hover:border-status-yellow',
       )}
     >
       <div className="flex items-baseline gap-1.5 text-meta leading-relaxed">
@@ -210,7 +210,7 @@ function InlineRow({
           第{item.page_no}页
         </button>
         {item.anchor_hit && (
-          <span className="flex-none rounded bg-red-50 px-1 text-micro leading-4 text-red-700">
+          <span className="flex-none rounded bg-status-red-bg px-1 text-micro leading-4 text-status-red-fg">
             含身份证号/账号
           </span>
         )}
@@ -277,7 +277,7 @@ function InlineRow({
         {Object.keys(suggestions).length > 0 && (
           <div
             data-engine-suggestion
-            className="mt-1 rounded bg-sky-50 px-1.5 py-1 text-micro leading-relaxed text-sky-900"
+            className="mt-1 rounded bg-status-blue-bg px-1.5 py-1 text-micro leading-relaxed text-status-blue"
           >
             {Object.values(suggestions).map((sg) => (
               <div key={sg.variant} className="break-words">

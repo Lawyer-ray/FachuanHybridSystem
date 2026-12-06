@@ -112,9 +112,9 @@ export function RailSegRow({
           draggable={!editing}
           title={`${seg.fn}\n点击跳转 · ⌘/⇧点 多选 · 双击改名 · 右键改名/下载`}
           className={cn(
-            'relative flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring',
+            'relative flex items-center gap-1.5 rounded-card px-1.5 py-1 text-left outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring',
             selected && 'bg-secondary/70 ring-1 ring-foreground/25',
-            !classified && 'text-amber-700',
+            !classified && 'text-status-yellow-fg',
           )}
           onClick={(e) => {
             if (editing) return

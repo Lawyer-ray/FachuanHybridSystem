@@ -47,6 +47,47 @@ const RADIUS = new Map(
   }),
 )
 
+/**
+ * 具名档也得归并：Tailwind 默认的 text-xs/sm/base/lg、rounded-sm/md/lg/xl、
+ * shadow-lg/xl 本身就是**标尺外的另一套档位**。只清任意值不清它们，等于
+ * 左边堵、右边开——实测存量 text-xs 67 / text-sm 94 / rounded-lg 48 /
+ * rounded-md 71 / shadow-lg 10 处，量级与任意值同一个数量级。
+ *
+ * 括号里是**本仓库的实际像素值**（`index.css` 覆盖过 --radius-*，不能照搬
+ * Tailwind 手册）：text-xs 12 / sm 14 / base 16 / lg 18；rounded-sm 6 /
+ * md 8 / lg 12 / xl 16 / 2xl 20。
+ */
+const NAMED_FONT = new Map(
+  Object.entries({
+    xs: 'small',   // 12px → 12px
+    sm: 'body',    // 14px → 13px
+    base: 'lead',  // 16px → 16px
+    lg: 'title',   // 18px → 19px
+    xl: 'title',   // 20px → 19px
+    '2xl': 'hero', // 24px → 26px
+    '3xl': 'hero', // 30px → 26px
+  }),
+)
+const NAMED_RADIUS = new Map(
+  Object.entries({
+    xs: 'tag', md: 'card', lg: 'panel', xl: 'panel', '2xl': 'panel', '3xl': 'panel',
+    sm: 'ctl',
+  }),
+)
+const NAMED_SHADOW = new Map(Object.entries({ xs: 'sm', lg: 'md', xl: 'md', '2xl': 'md' }))
+
+/** 具名档替换：前后都要求边界，避免 `text-sm` 命中 `text-small`、`rounded-md` 命中 `rounded-md2`。 */
+function replaceNamed(src, prefix, table, statKey) {
+  const re = new RegExp(`(^|[^a-z-])${prefix}-(xs|sm|md|lg|xl|2xl|3xl|base)(?=[^a-z0-9-]|$)`, 'g')
+  return src.replace(re, (whole, lead, name) => {
+    const hit = table.get(name)
+    if (!hit) return whole
+    stats[statKey] += 1
+    bump(statKey, `${prefix}-${name}`, `${prefix}-${hit}`)
+    return `${lead}${prefix}-${hit}`
+  })
+}
+
 const args = process.argv.slice(2)
 const write = args.includes('--write')
 const onlyIdx = args.indexOf('--only')
@@ -66,7 +107,7 @@ function walk(dir) {
 }
 
 const files = walk(only ? join(ROOT, only) : SRC)
-const stats = { files: 0, font: 0, radius: 0, fontSkipped: 0, radiusSkipped: 0, details: new Map() }
+const stats = { files: 0, font: 0, radius: 0, namedFont: 0, namedRadius: 0, namedShadow: 0, statusFg: 0, fontSkipped: 0, radiusSkipped: 0, details: new Map() }
 
 /** 记录「原值 → 目标」的分布，用于汇报与 DESIGN.md 的追认。 */
 function bump(kind, from, to) {
@@ -100,6 +141,27 @@ for (const file of files) {
     return `rounded-${hit}`
   })
 
+  next = replaceNamed(next, 'text', NAMED_FONT, 'namedFont')
+
+  // 状态色的「文字」用法换成 -fg 档（主色只留给图标/描边/底色）。
+  // 不加这步，规范就把 10–12px 的提醒文字压到 1.92:1 对比度，属于规范自身缺陷。
+  next = next.replace(/\btext-status-(yellow|green|red)\b(?!-bg|-fg)/g, (whole, tone) => {
+    stats.statusFg += 1
+    bump('statusFg', whole, `text-status-${tone}-fg`)
+    return `text-status-${tone}-fg`
+  })
+
+  // 方向圆角：rounded-t-[18px] 这类此前漏在门禁外（正则要求 rounded-[ 紧邻）
+  next = next.replace(/rounded-(t|b|l|r|tl|tr|bl|br|s|e)-\[([0-9]*\.?[0-9]+)px\]/g, (whole, dir, px) => {
+    const hit = RADIUS.get(px)
+    if (!hit) return whole
+    stats.namedRadius += 1
+    bump('radius', whole, `rounded-${dir}-${hit}`)
+    return `rounded-${dir}-${hit}`
+  })
+  next = replaceNamed(next, 'rounded', NAMED_RADIUS, 'namedRadius')
+  next = replaceNamed(next, 'shadow', NAMED_SHADOW, 'namedShadow')
+
   if (next !== src) {
     stats.files += 1
     if (write) writeFileSync(file, next)
@@ -110,6 +172,8 @@ const mode = write ? '已写入' : '干跑（加 --write 落盘）'
 console.log(`\n[${mode}] 扫描 ${files.length} 个文件，命中 ${stats.files} 个`)
 console.log(`  字号  ${stats.font} 处替换，${stats.fontSkipped} 处未在标尺内（保留原值，需人工判定）`)
 console.log(`  圆角  ${stats.radius} 处替换，${stats.radiusSkipped} 处未在标尺内`)
+console.log(`  具名档：字号 ${stats.namedFont} / 圆角 ${stats.namedRadius} / 阴影 ${stats.namedShadow}`)
+console.log(`  状态色文字档 → -fg：${stats.statusFg} 处`)
 console.log('\n映射明细：')
 for (const [k, v] of [...stats.details].sort((a, b) => b[1] - a[1])) {
   console.log(`  ${String(v).padStart(4)}  ${k}`)

@@ -46,6 +46,7 @@ import {
   X,
 } from 'lucide-react'
 
+import { StatusBadge } from '@/components/shared/StatusBadge'
 import { useCopyFeedback } from '@/hooks/use-copy-feedback'
 
 import type { AgentBackendOption } from '../types'
@@ -64,13 +65,13 @@ import { resolveCapabilities } from '../store/backends'
 
 const TONE: Record<'info' | 'warn' | 'error', string> = {
   info: 'border-border bg-secondary/40',
-  warn: 'border-amber-500/40 bg-amber-500/5',
+  warn: 'border-status-yellow/50 bg-status-yellow-bg',
   error: 'border-destructive/40 bg-destructive/5',
 }
 
 const ICON_TONE: Record<'info' | 'warn' | 'error', string> = {
   info: 'text-muted-foreground',
-  warn: 'text-amber-600 dark:text-amber-500',
+  warn: 'text-status-yellow-fg',
   error: 'text-destructive',
 }
 
@@ -200,22 +201,19 @@ export function ErrorNotice({
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-small font-medium leading-relaxed">{error.message}</span>
           {error.lane && (
-            <span className="rounded-tag bg-secondary px-1 py-px text-micro text-muted-foreground">
+            <StatusBadge tone="neutral" size="xs">
               {agentLabel(error.lane)}
-            </span>
+            </StatusBadge>
           )}
           {error.resendable && (
-            <span className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground">
+            <StatusBadge tone="neutral" size="xs">
               可原样重发
-            </span>
+            </StatusBadge>
           )}
           {error.repeat > 1 && (
-            <span
-              className="rounded-tag border border-border px-1 py-px text-micro text-muted-foreground"
-              title="同一个错误码连续出现（不是新问题，别反复重发）"
-            >
+            <StatusBadge tone="neutral" size="xs" title="同一个错误码连续出现（不是新问题，别反复重发）">
               同类错误 ×{error.repeat}
-            </span>
+            </StatusBadge>
           )}
         </div>
         <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">{error.hint}</p>

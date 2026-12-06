@@ -71,7 +71,7 @@ export function IntakeRow({
       <div
         className={cn(
           'mt-[5px] flex items-start gap-1 text-meta leading-[1.35]',
-          shape === 'amountOnly' ? 'text-status-yellow' : shape === 'unmatched' ? 'text-muted-foreground' : 'text-foreground',
+          shape === 'amountOnly' ? 'text-status-yellow-fg' : shape === 'unmatched' ? 'text-muted-foreground' : 'text-foreground',
         )}
       >
         {shape === 'amountOnly' ? (

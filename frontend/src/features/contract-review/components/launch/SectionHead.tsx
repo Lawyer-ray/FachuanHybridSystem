@@ -29,7 +29,7 @@ export function SectionHead({
         {title}
       </span>
       {badge && (
-        <span className="ml-auto rounded-tag bg-status-yellow-bg px-1.5 py-0.5 text-micro font-[650] text-[#a16207]">
+        <span className="ml-auto rounded-tag bg-status-yellow-bg px-1.5 py-0.5 text-micro font-[650] text-status-yellow-fg">
           {badge}
         </span>
       )}

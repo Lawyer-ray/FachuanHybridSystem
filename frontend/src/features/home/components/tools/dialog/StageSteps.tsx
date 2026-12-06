@@ -33,9 +33,9 @@ export function StageSteps({
             )}
           >
             {failed ? (
-              <XCircle className="h-4 w-4 flex-none text-status-red" />
+              <XCircle className="h-4 w-4 flex-none text-status-red-fg" />
             ) : done ? (
-              <CheckCircle2 className="h-4 w-4 flex-none text-status-green" />
+              <CheckCircle2 className="h-4 w-4 flex-none text-status-green-fg" />
             ) : active ? (
               <Loader2 className="h-4 w-4 flex-none animate-spin text-status-blue" />
             ) : (
@@ -45,7 +45,7 @@ export function StageSteps({
               className={cn(
                 'text-small',
                 failed
-                  ? 'font-semibold text-status-red'
+                  ? 'font-semibold text-status-red-fg'
                   : active
                     ? 'font-semibold text-foreground'
                     : done
@@ -56,7 +56,7 @@ export function StageSteps({
               {label}
             </span>
             {active && !failed && <span className="ml-auto text-micro text-muted-foreground">进行中…</span>}
-            {failed && <span className="ml-auto text-micro font-medium text-status-red">失败</span>}
+            {failed && <span className="ml-auto text-micro font-medium text-status-red-fg">失败</span>}
           </li>
         )
       })}

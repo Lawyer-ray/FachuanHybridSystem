@@ -164,7 +164,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
             )
           })}
         </ul>
-        {search.error && <p className="text-meta text-status-red">案件检索失败，请稍后重试</p>}
+        {search.error && <p className="text-meta text-status-red-fg">案件检索失败，请稍后重试</p>}
         {!searching && !search.error && search.keyword.trim() !== '' && cases.length === 0 && (
           <p className="text-meta text-muted-foreground">没有匹配的案件，换个案号或当事人试试。</p>
         )}

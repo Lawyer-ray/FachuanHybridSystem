@@ -72,7 +72,7 @@ export function PromoteRuleEditor({
           <p className="text-meta leading-relaxed text-muted-foreground">来源：{sourceCount} 条成员记忆</p>
         )}
         {sameAsSource && (
-          <p className="flex items-start gap-1 text-meta leading-relaxed text-amber-600 dark:text-amber-500">
+          <p className="flex items-start gap-1 text-meta leading-relaxed text-status-yellow-fg">
             <AlertTriangle className="mt-0.5 h-3 w-3 flex-none" />
             与来源原文相同——请提炼成适用范围更广的规则
           </p>

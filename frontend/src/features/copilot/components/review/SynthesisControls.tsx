@@ -10,7 +10,7 @@ import { agentLabel } from '../../domain'
 
 /** 设置项外壳：把「标签 + 下拉」收成一个整体，避免裸 select 与裸文字混排。 */
 const FIELD_SHELL_CLASS =
-  'inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background px-1.5 py-0.5'
+  'inline-flex items-center gap-1.5 rounded-card border border-border/60 bg-background px-1.5 py-0.5'
 
 const SELECT_CLASS =
   'appearance-none bg-transparent pr-3.5 text-small text-foreground outline-none ' +

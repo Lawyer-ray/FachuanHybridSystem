@@ -62,12 +62,12 @@ function ContractPicker({
 
   if (selected) {
     return (
-      <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+      <div className="flex items-center justify-between gap-2 rounded-card border px-3 py-2 text-body">
         <span className="min-w-0 truncate">
           {selected.name}
-          {selected.filing_number ? <span className="ml-2 text-xs text-muted-foreground">{selected.filing_number}</span> : null}
+          {selected.filing_number ? <span className="ml-2 text-small text-muted-foreground">{selected.filing_number}</span> : null}
         </span>
-        <button type="button" className="shrink-0 text-xs text-secondary-foreground hover:text-foreground" onClick={() => onSelect(null)}>
+        <button type="button" className="shrink-0 text-small text-secondary-foreground hover:text-foreground" onClick={() => onSelect(null)}>
           清除
         </button>
       </div>
@@ -76,10 +76,10 @@ function ContractPicker({
 
   return (
     <div className="relative">
-      <div className="flex items-center gap-2 rounded-md border px-3">
+      <div className="flex items-center gap-2 rounded-card border px-3">
         <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <input
-          className="h-9 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          className="h-9 w-full bg-transparent text-body outline-none placeholder:text-muted-foreground"
           placeholder="按项目（委托合同）名称检索后绑定，可不选"
           value={q}
           onChange={(e) => setQ(e.target.value)}
@@ -87,12 +87,12 @@ function ContractPicker({
         {searching && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
       </div>
       {hits.length > 0 && (
-        <ul className="absolute z-10 mt-1 max-h-44 w-full overflow-auto rounded-md border bg-popover shadow-md">
+        <ul className="absolute z-10 mt-1 max-h-44 w-full overflow-auto rounded-card border bg-popover shadow-md">
           {hits.map((h) => (
             <li key={h.id}>
               <button
                 type="button"
-                className="w-full px-3 py-2 text-left text-sm hover:bg-secondary"
+                className="w-full px-3 py-2 text-left text-body hover:bg-secondary"
                 onClick={() => {
                   onSelect(h)
                   setQ('')
@@ -100,7 +100,7 @@ function ContractPicker({
                 }}
               >
                 <span className="block truncate">{h.name}</span>
-                {h.filing_number && <span className="block text-xs text-muted-foreground">{h.filing_number}</span>}
+                {h.filing_number && <span className="block text-small text-muted-foreground">{h.filing_number}</span>}
               </button>
             </li>
           ))}
@@ -128,9 +128,9 @@ export function ShareUrlBox({ url }: { url: string }) {
   }
   return (
     <div className="flex items-center gap-2">
-      <Input readOnly value={url} className="font-mono text-xs" onFocus={(e) => e.target.select()} />
+      <Input readOnly value={url} className="font-mono text-small" onFocus={(e) => e.target.select()} />
       <Button type="button" size="sm" variant="outline" onClick={copy}>
-        {copied ? <Check className="h-4 w-4 text-status-green" /> : <Copy className="h-4 w-4" />}
+        {copied ? <Check className="h-4 w-4 text-status-green-fg" /> : <Copy className="h-4 w-4" />}
         复制
       </Button>
     </div>
@@ -199,18 +199,18 @@ export function ShareLinkDialog({
 
         <div className="space-y-3 py-2">
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">标题 *</label>
+              <label className="text-body font-medium">标题 *</label>
               <Input value={title} autoFocus maxLength={200} placeholder="如：张三·买卖合同纠纷·证据材料" onChange={(e) => setTitle(e.target.value)} />
             </div>
             <div className="grid grid-cols-[1fr_130px] gap-3">
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">客户称呼</label>
+                <label className="text-body font-medium">客户称呼</label>
                 <Input value={clientName} maxLength={100} placeholder="选填，如 张三" onChange={(e) => setClientName(e.target.value)} />
               </div>
               <div className="space-y-1.5">
-                <label className="text-sm font-medium">有效期</label>
+                <label className="text-body font-medium">有效期</label>
                 <select
-                  className="h-9 w-full rounded-md border bg-transparent px-2 text-sm"
+                  className="h-9 w-full rounded-card border bg-transparent px-2 text-body"
                   value={expiresDays}
                   onChange={(e) => setExpiresDays(Number(e.target.value))}
                 >
@@ -223,11 +223,11 @@ export function ShareLinkDialog({
               </div>
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">绑定项目</label>
+              <label className="text-body font-medium">绑定项目</label>
               <ContractPicker selected={contract} onSelect={setContract} />
             </div>
             <div className="space-y-1.5">
-              <label className="text-sm font-medium">给客户的说明</label>
+              <label className="text-body font-medium">给客户的说明</label>
               <Textarea value={note} maxLength={500} placeholder="选填，展示在客户上传页，如：请上传合同原件与微信聊天记录" onChange={(e) => setNote(e.target.value)} />
             </div>
         </div>

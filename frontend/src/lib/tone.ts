@@ -18,9 +18,9 @@ export type Tone = 'green' | 'yellow' | 'red' | 'blue' | 'purple' | 'neutral'
  * 描边透明度按各色对比度微调（黄最亮需 50，其余 40），沿用历史列表的既有口径。
  */
 export const BADGE_TONE_CLS: Record<Tone, string> = {
-  green: 'border-status-green/40 bg-status-green-bg text-status-green',
-  yellow: 'border-status-yellow/50 bg-status-yellow-bg text-status-yellow',
-  red: 'border-status-red/40 bg-status-red-bg text-status-red',
+  green: 'border-status-green/40 bg-status-green-bg text-status-green-fg',
+  yellow: 'border-status-yellow/50 bg-status-yellow-bg text-status-yellow-fg',
+  red: 'border-status-red/40 bg-status-red-bg text-status-red-fg',
   blue: 'border-status-blue/40 bg-status-blue-bg text-status-blue',
   purple: 'border-status-purple/40 bg-status-purple-bg text-status-purple',
   neutral: 'border-border bg-secondary text-muted-foreground',

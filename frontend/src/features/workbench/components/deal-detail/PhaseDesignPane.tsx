@@ -77,7 +77,7 @@ export function PhaseDesignPane({
                   onClick={() => onSelect(item.node.key)}
                   className={cn(
                     'flex cursor-pointer items-center gap-[9px] rounded-card border px-2.5 py-[9px] text-left transition-colors',
-                    on ? 'border-foreground bg-card shadow-[inset_0_0_0_1px_var(--foreground)]' : 'border-transparent hover:bg-secondary',
+                    on ? 'border-foreground bg-card' : 'border-transparent hover:bg-secondary',
                     item.depth === 2 && 'bg-secondary/30',
                     item.depth === 3 && 'bg-secondary/50',
                   )}
@@ -99,7 +99,7 @@ export function PhaseDesignPane({
                     </span>
                   </span>
                   {item.node.acceptance ? (
-                    <span className="flex shrink-0 items-center text-status-green" title="已写验收标准">
+                    <span className="flex shrink-0 items-center text-status-green-fg" title="已写验收标准">
                       <Check className="size-3" aria-hidden />
                     </span>
                   ) : null}

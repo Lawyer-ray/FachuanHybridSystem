@@ -10,7 +10,7 @@ import { Paperclip } from 'lucide-react'
 export function FileDropHint() {
   return (
     <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-[1px]">
-      <div className="flex flex-col items-center gap-2 rounded-panel border-2 border-dashed border-primary/60 bg-card px-8 py-6 text-center shadow-lg">
+      <div className="flex flex-col items-center gap-2 rounded-panel border-2 border-dashed border-primary/60 bg-card px-8 py-6 text-center shadow-md">
         <Paperclip className="h-6 w-6 text-primary" />
         <p className="text-body font-semibold text-foreground">松手添加附件</p>
         <p className="text-small leading-relaxed text-muted-foreground">

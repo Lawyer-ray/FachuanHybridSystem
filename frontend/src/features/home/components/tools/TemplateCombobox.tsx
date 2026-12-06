@@ -96,7 +96,7 @@ export function TemplateCombobox({
       {open && (
         <div
           className={cn(
-            'animate-in fade-in absolute inset-x-0 z-30 flex max-h-[300px] flex-col overflow-hidden rounded-card border border-border bg-card shadow-lg duration-200',
+            'animate-in fade-in absolute inset-x-0 z-30 flex max-h-[300px] flex-col overflow-hidden rounded-card border border-border bg-card shadow-md duration-200',
             up ? 'bottom-full mb-1 slide-in-from-bottom-1' : 'top-full mt-1 slide-in-from-top-1',
           )}
         >
@@ -150,7 +150,7 @@ export function TemplateCombobox({
                         )}
                       >
                         <span className="min-w-0 flex-1 truncate text-small text-foreground">{it.name}</span>
-                        {value === it.mbid && <Check className="h-3.5 w-3.5 flex-none text-status-green" />}
+                        {value === it.mbid && <Check className="h-3.5 w-3.5 flex-none text-status-green-fg" />}
                       </button>
                     ))}
                   </div>

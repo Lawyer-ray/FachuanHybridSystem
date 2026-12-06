@@ -275,8 +275,8 @@ export function DetailError({ error, onRetry }: { error: string; onRetry: () => 
           所以留在块外一行，与错误块保持竖直居中对齐。
           error 本来就是一句中文（调用方的 errMessage / 「委托不存在」），
           fallback 传同一句才能保证文案不变——ErrorBlock 只认带 message 的 Error。 */}
-      <ErrorBlock error={error} fallback={error} onRetry={onRetry} retryText="重试" className="px-5 py-4 text-sm" />
-      <div className="mt-2 text-center text-sm">
+      <ErrorBlock error={error} fallback={error} onRetry={onRetry} retryText="重试" className="px-5 py-4 text-body" />
+      <div className="mt-2 text-center text-body">
         <Link to="/projects" className="cursor-pointer underline underline-offset-3">
           返回列表
         </Link>

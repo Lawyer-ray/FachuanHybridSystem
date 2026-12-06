@@ -8,8 +8,8 @@ export const KIND_LABEL: Record<string, string> = {
 
 /** 类别 → tailwind 徽章类名（紧要=红，常规=灰） */
 export const KIND_BADGE: Record<string, string> = {
-  court: 'border-status-red/30 bg-status-red-bg text-status-red',
-  deadline: 'border-status-red/30 bg-status-red-bg text-status-red',
+  court: 'border-status-red/30 bg-status-red-bg text-status-red-fg',
+  deadline: 'border-status-red/30 bg-status-red-bg text-status-red-fg',
   meeting: 'border-border bg-secondary text-secondary-foreground',
   follow: 'border-border bg-secondary text-secondary-foreground',
 }

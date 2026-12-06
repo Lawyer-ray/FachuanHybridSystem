@@ -96,7 +96,7 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
           <div className="fixed inset-0 z-40" onClick={() => setOptionsHidden(true)} aria-hidden />
           {/* 候选面板**向上**展开：输入框在弹窗/表单中下部，向下会顶出视口。
               自身限高可滚，不把外层撑高。 */}
-          <div className="absolute inset-x-0 bottom-[calc(100%+4px)] z-50 max-h-[228px] overflow-hidden rounded-card border border-border bg-card shadow-[0_10px_28px_rgba(0,0,0,.14)]">
+          <div className="absolute inset-x-0 bottom-[calc(100%+4px)] z-50 max-h-[228px] overflow-hidden rounded-card border border-border bg-card shadow-md">
             {/* 分类筛选 tab：合同 / 案件 / 案件日志，点一下只看这类 */}
             <div className="flex items-center gap-1 border-b border-border px-1.5 py-1.5">
               {TARGET_TABS.filter((t) => t.key === 'all' || options.some((o) => o.target_type === t.key)).map((t) => {

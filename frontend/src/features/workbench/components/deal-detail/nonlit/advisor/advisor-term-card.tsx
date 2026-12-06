@@ -55,11 +55,11 @@ export function AdvisorTermCard({
           className={cn(
             'ml-auto text-small font-[650] tabular-nums',
             tone === 'red'
-              ? 'text-status-red'
+              ? 'text-status-red-fg'
               : tone === 'yellow'
-                ? 'text-status-yellow'
+                ? 'text-status-yellow-fg'
                 : tone === 'green'
-                  ? 'text-status-green'
+                  ? 'text-status-green-fg'
                   : 'text-muted-foreground',
           )}
         >
@@ -87,7 +87,7 @@ export function AdvisorTermCard({
             {from || '—'} → {to || '—'}
             {inferredEnd ? (
               <span
-                className="rounded-tag border border-status-yellow/50 bg-status-yellow-bg px-1 text-micro font-semibold text-status-yellow"
+                className="rounded-tag border border-status-yellow/50 bg-status-yellow-bg px-1 text-micro font-semibold text-status-yellow-fg"
                 title="合同的「到期日期」字段是空的，这里用的是合同名称里写的区间。请到「编辑项目」里补上正式到期日。"
               >
                 名称推断
@@ -160,7 +160,7 @@ export function AdvisorTermCard({
                     )}
                     <div
                       className={cn(
-                        'w-full rounded-t-[2px] transition-[height] duration-500',
+                        'w-full rounded-t-tag transition-[height] duration-500',
                         isPeak ? 'bg-secondary-foreground' : b.count > 0 ? 'bg-secondary-foreground/25' : 'bg-border',
                       )}
                       style={{ height: b.count > 0 ? `${b.ratio * 100}%` : '2px' }}

@@ -149,7 +149,7 @@ function CasePolicyToggle({
         }}
       />
       {policy.isError && (
-        <div className="mt-0.5 text-meta text-amber-700">
+        <div className="mt-0.5 text-meta text-status-yellow-fg">
           本案核对设置读取失败：{errMessage(policy.error, '未知错误')}——勾选显示的是上次的选择
         </div>
       )}

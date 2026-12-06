@@ -27,7 +27,7 @@ export function ArchiveFolderBrowser({ sourceId, onPick }: { sourceId: number; o
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium">选择文件夹</span>
+        <span className="text-body font-medium">选择文件夹</span>
         <button
           type="button"
           onClick={() => onPick(path)}
@@ -37,7 +37,7 @@ export function ArchiveFolderBrowser({ sourceId, onPick }: { sourceId: number; o
           选这个文件夹
         </button>
       </div>
-      <div className="overflow-hidden rounded-md border border-border">
+      <div className="overflow-hidden rounded-card border border-border">
         {level.isLoading && <LoadingBlock size="sm" text="读取目录…" className="py-4" />}
         {level.isError && (
           <div className="space-y-1 p-2">

@@ -30,7 +30,7 @@ export function HistoryList({ items, total }: { items: PartyHistoryItem[]; total
             {item.old_value == null && item.new_value == null ? null : (
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-small">
                 {item.old_value == null ? null : (
-                  <del className="rounded-tag bg-status-red-bg px-1 py-[1px] text-status-red line-through decoration-status-red/50">
+                  <del className="rounded-tag bg-status-red-bg px-1 py-[1px] text-status-red-fg line-through decoration-status-red/50">
                     {item.old_value || '（空）'}
                   </del>
                 )}
@@ -38,7 +38,7 @@ export function HistoryList({ items, total }: { items: PartyHistoryItem[]; total
                   <span className="text-muted-foreground">→</span>
                 )}
                 {item.new_value == null ? null : (
-                  <ins className="rounded-tag bg-status-green-bg px-1 py-[1px] text-status-green no-underline">
+                  <ins className="rounded-tag bg-status-green-bg px-1 py-[1px] text-status-green-fg no-underline">
                     {item.new_value || '（空）'}
                   </ins>
                 )}

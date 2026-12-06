@@ -121,7 +121,7 @@ export function AttachmentViewer({
     renderPdfPage(doc, page, PREVIEW_RENDER_WIDTH)
       .then((canvas) => {
         if (cancelled) return
-        canvas.className = 'mx-auto block h-auto max-w-full rounded-tag bg-white shadow-[0_1px_10px_rgba(0,0,0,0.12)]'
+        canvas.className = 'mx-auto block h-auto max-w-full rounded-tag bg-white shadow-sm'
         // 只有「换页」才换 canvas 内容：先清空避免旧页与骨架重叠
         host.replaceChildren(canvas)
       })
@@ -148,7 +148,7 @@ export function AttachmentViewer({
     <div className="relative h-full w-full overflow-auto bg-secondary/40 p-3">
       {error && (
         <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-          <p className="max-w-[360px] text-small leading-relaxed text-status-red">{error}</p>
+          <p className="max-w-[360px] text-small leading-relaxed text-status-red-fg">{error}</p>
           <button
             type="button"
             onClick={() => setAttempt((n) => n + 1)}
