@@ -137,9 +137,9 @@ def test_registration_count_matches_registry() -> None:
         "submit_skill_for_review（写，均 HIGH 审批）→ 445；"
         "续封申请书五件套（extract/update/resolve/render/list_renewal_*）→ 450（2026-12-04 复算）；"
         "2026-12-04 当事人三问：get_client_co_parties / get_client_history → 452"
-        "；注意基线含 16 个法院族工具，公开克隆无 plugins 时实际注册 434"
+        "；注意基线含 16 个法院族工具，公开克隆无 plugins 时实际注册 436（452-16）"
         "；插件自带工具（如 weike_advanced_search）不过这条基线，另由 list_tools 计入"
-        "（全量工具面 = 本基线 450 + UI 动作 9 + 插件 1 = 460）"
+        "（全量工具面 = 本基线 452 + UI 动作 12 + 插件 1 = 465，2026-12-07 复算）"
         "（本测试防的是「注册面静默缩水」,正常增删改数字即可）。"
     )
 
