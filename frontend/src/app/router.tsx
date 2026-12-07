@@ -8,6 +8,8 @@ import { LoginRoute, SocialCallbackPage } from '@/features/auth'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
+  DemoCollabPageLazy,
+  DemoPageLazy,
   EditProjectPageLazy,
   ClientUploadPageLazy,
   DeskPageLazy,
@@ -130,6 +132,10 @@ export function AppRouter() {
         <Route path={ROUTES.socialCallback} element={<SocialCallbackPage />} />
         {/* 客户材料上传（公开）：链接即凭证，不进 RequireAuth */}
         <Route path={ROUTES.clientUpload} element={lazyPage(<ClientUploadPageLazy />)} />
+        {/* 中泰非诉演示入口页：**不进 AppShell**（只是一个片单 + 说明，不需要导航栏）。
+            正式演示 /demo/cn-th 在 AppShell 里，律师侧要有真实导航栏；
+            壳层对 /demo 隐藏 Copilot 抽屉与底部 pill，见 AppShell。 */}
+        <Route path={ROUTES.demo} element={<RequireAuth>{lazyPage(<DemoPageLazy />)}</RequireAuth>} />
         {/* dev-only 界面动作探针页：与 /login 同层（不在 RequireAuth 之下），理由见上方声明处 */}
         {import.meta.env.DEV && UiActionProbeLazy && (
           <Route path={DEV_UI_ACTION_PROBE_PATH} element={lazyPage(<UiActionProbeLazy />)} />
@@ -179,6 +185,10 @@ export function AppRouter() {
           <Route path={ROUTES.legacyAssistant} element={<LegacyBotRedirect />} />
           <Route path={ROUTES.legacyAssistantSession} element={<LegacyBotSessionRedirect />} />
           {/* 设置：系统状态 + 账号绑定 */}
+          {/* 中泰非诉演示（客户法务上传 → AI 初审 → 律师复审 → 客户回链接看结果）：
+              律师侧复用真实 AppShell 导航栏；客户上传链接视图在页面内用全屏浮层
+              盖住导航栏（公开页本来就没有应用导航）。 */}
+          <Route path={ROUTES.demoCollab} element={<DemoCollabPageLazy />} />
           <Route path={ROUTES.settings} element={<SettingsPageLazy />} />
           {/* 旧路径迁移：账号绑定已并入设置页。保留 query 前转（bound= 绑定成功
               标记由设置页里的绑定面板消费，丢了就不弹成功提示） */}

@@ -55,6 +55,10 @@ vi.mock('./preload', () => ({
     return <div data-testid="home">首页</div>
   },
   ClientUploadPageLazy: () => <div data-testid="upload">上传页</div>,
+  // 中泰非诉演示（/demo 入口页 + /demo/cn-th 剧本页）：桩只要能被路由渲染出来，
+  // 剧本本身的行为由 features/demo 的用例负责
+  DemoPageLazy: () => <div data-testid="demo">演示首页</div>,
+  DemoCollabPageLazy: () => <div data-testid="demo-collab">中泰演示</div>,
   DeskPageLazy: () => <div data-testid="desk">预处理页</div>,
   ProjectDetailPageLazy: () => <div data-testid="project">项目详情</div>,
   WorkbenchPageLazy: () => <div data-testid="workbench">工作台</div>,
@@ -190,6 +194,28 @@ describe('Bot 页旧路径前转（/assistant → /bot）', () => {
   it('旧会话 id 里的保留字符同样原样带回（前转不得二次编码）', () => {
     renderAt('/assistant/a%2Fb%20c')
     expect(screen.getByTestId('assistant').textContent).toBe('a/b c')
+  })
+})
+
+/**
+ * 中泰非诉演示（2026-12-07 从 `ace406814` 挑回来，只带回非诉线）。
+ *
+ * 两句断言钉住的是**壳层归属**，不是页面内容：入口页故意不在 AppShell 里（它只是
+ * 一个片单 + 「哪些是真的」的说明），剧本页必须在 AppShell 里（律师侧要真实导航栏，
+ * 客户上传那一段由页面自己用全屏浮层盖住）。把两条弄反，页面仍然能打开，
+ * 但会多一條空导航栏 / 少一通导航——只能靠测试看。
+ */
+describe('中泰非诉演示路由', () => {
+  it('/demo 入口页不进 AppShell', () => {
+    renderAt(ROUTES.demo)
+    expect(screen.getByTestId('demo')).toBeTruthy()
+    expect(screen.queryByTestId('shell')).toBeNull()
+  })
+
+  it('/demo/cn-th 剧本页在 AppShell 里', () => {
+    renderAt(ROUTES.demoCollab)
+    expect(screen.getByTestId('demo-collab')).toBeTruthy()
+    expect(screen.getByTestId('shell')).toBeTruthy()
   })
 })
 

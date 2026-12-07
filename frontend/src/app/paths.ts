@@ -37,6 +37,9 @@ export const ROUTES = {
   legacyAssistant: '/assistant',
   /** Bot 页改名前的旧会话路径，只做前转（`:sessionId` 由前转路由原样带走） */
   legacyAssistantSession: '/assistant/:sessionId',
+  /** 中泰全流程演示（随产品上线；演示数据只为展示，不写业务库） */
+  demo: '/demo',
+  demoCollab: '/demo/cn-th',
   /** 当事人库（不进导航栏；入口＝⌘K 检索 + 业务页 PartyLink + 直接 URL） */
   clients: '/clients',
   /** 当事人 360（可外链、可收藏） */
@@ -162,4 +165,14 @@ export function isProjectDetailPath(pathname: string): boolean {
 /** 设置页（系统状态 + 账号绑定） */
 export function settings(): string {
   return ROUTES.settings
+}
+
+/** 演示首页（片单 + 「哪些是真的」） */
+export function demoPath(): string {
+  return ROUTES.demo
+}
+
+/** 中泰全流程演示（客户法务上传 → AI 初审 → 律师复审 → 客户回链接看结果） */
+export function demoCollabPath(): string {
+  return ROUTES.demoCollab
 }

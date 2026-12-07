@@ -45,6 +45,10 @@ export const ClientUploadPageLazy = lazy(() =>
   import('@/features/client-upload').then((m) => ({ default: m.ClientUploadPage })),
 )
 
+// 中泰非诉演示（/demo 入口页 + /demo/cn-th 剧本页）：演示不是主入口，不进
+// ROUTE_PRELOADERS 的登录后空闲预载；两页各自 lazy，入口页很轻。
+export { DemoCollabPageLazy, DemoPageLazy } from '@/features/demo'
+
 // 当事人库（/clients）与当事人 360（/clients/:id）：**同一次** import('@/features/party')，
 // 两页共用同一份 api/domain，且从列表点进详情是最高频路径——拆两个 chunk 等于
 // 让每次点进当事人详情都多下一次请求。加载器与悬停预取共用它，浏览器模块缓存保证只下载一次。
