@@ -70,6 +70,14 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     reason: '链接即凭证（/u/:token）：AI 把客户上传入口写进地址栏等于泄露它',
   },
   {
+    key: 'demo',
+    reason: '演示首页只有样例数据（不写业务库）：AI 把律师带到演示空间，他会以为看到的是自己的案子',
+  },
+  {
+    key: 'demoCollab',
+    reason: '中泰非诉演示是脚本驱动的剧本（9 幕自动演），demo 会话 sid 是一次性创建的：AI 跳过去大概率落在一个空会话上',
+  },
+  {
     key: 'legacyAssistant',
     reason: 'Bot 页改名前的旧路径，只做 302 前转：AI 应直接去 /bot，不该把律师送到一个会又跳一次的地址',
   },
