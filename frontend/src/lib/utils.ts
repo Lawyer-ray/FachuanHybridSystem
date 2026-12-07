@@ -18,14 +18,12 @@ import { extendTailwindMerge } from "tailwind-merge"
  * 修复：把 8 档字号注册进 `font-size` 组（值与 `DESIGN.md` §1、`index.css` 的
  * `--text-*` 一一对应，改标尺时三处一起改）。
  */
+export const TEXT_SIZE_TOKENS = ["micro", "meta", "small", "body", "lead", "title", "display", "hero"] as const
+
 const twMerge = extendTailwindMerge({
   extend: {
     classGroups: {
-      "font-size": [
-        {
-          text: ["micro", "meta", "small", "body", "lead", "title", "display", "hero"],
-        },
-      ],
+      "font-size": [{ text: [...TEXT_SIZE_TOKENS] }],
     },
   },
 })
