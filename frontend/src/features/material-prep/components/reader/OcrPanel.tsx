@@ -37,7 +37,7 @@ export function OcrPanel({
         onChange={(e) => onText(e.target.value)}
         disabled={pending.loading}
         placeholder={pending.loading ? '识别中…' : '这块没识别到字，可以手打'}
-        className="h-9 w-full rounded-panel border border-input bg-background px-3 text-body outline-none focus:border-ring/40"
+        className="h-9 w-full rounded-panel border border-input bg-background px-3 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
       />
       <div className="mt-2.5 flex items-center gap-2">
         <span className={cn('min-w-0 flex-1 truncate text-meta', pending.text ? 'text-muted-foreground' : 'text-status-yellow-fg')}>

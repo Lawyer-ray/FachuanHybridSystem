@@ -139,7 +139,7 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
   const fieldLabel = 'flex flex-col gap-1.5'
   const labelText = 'text-small font-medium'
   const fieldInput =
-    'h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40'
+    'h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]'
 
   return (
     <div className="flex flex-col gap-3 px-5 py-4">

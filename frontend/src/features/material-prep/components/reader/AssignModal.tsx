@@ -173,7 +173,7 @@ export function AssignModal({
                     setPickCase(null)
                   }}
                   placeholder="输入案号 / 当事人 / 案由"
-                  className="h-9 w-full rounded-panel border border-input bg-background pl-8 pr-3 text-body outline-none focus:border-ring/40 focus:ring-2 focus:ring-ring/30"
+                  className="h-9 w-full rounded-panel border border-input bg-background pl-8 pr-3 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
                 />
               </div>
               <div className="mt-2 max-h-[220px] overflow-y-auto">
@@ -246,7 +246,7 @@ export function AssignModal({
                         value={fields[k] ?? ''}
                         placeholder={k === '委托人' ? '姓名或单位' : '可以空'}
                         onChange={(e) => setField(k, e.target.value)}
-                        className="h-8 flex-1 rounded-card border border-input bg-background px-2 text-body outline-none focus:border-ring/40"
+                        className="h-8 flex-1 rounded-card border border-input bg-background px-2 text-body outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
                       />
                     </label>
                   ))}
