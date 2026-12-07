@@ -120,6 +120,7 @@ Tailwind 默认 4px 阶（`1=4px 2=8 3=12 4=16 6=24 8=32`）**已经够用，它
 | `pnpm lint` | `no-restricted-syntax`：`text-[…]` / `rounded-[…]` / `shadow-[…]` / 调色板直取状态色 → **error**，`--max-warnings 0` 下即是门禁 |
 | 存量治理 | `node scripts/codemod-design-tokens.mjs --write`（映射表写死在脚本里，与 §1/§2 同源） |
 | 新增豁免 | 只允许 `// eslint-disable-next-line … -- <一句话理由>`，理由必须能过 review |
+| `cn()` | **8 个字号令牌必须注册进 `tailwind-merge` 的 `font-size` 组**（`src/lib/utils.ts`）。不注册的话，`cn('text-meta', 'text-muted-foreground')` 会把 `text-meta` 当颜色类判冲突并**丢掉**，整页回退 16px 且无任何报错——2026-12-06 真机事故，护栏见 `src/lib/utils.test.ts` |
 | review | `DESIGN.md` 与 `CLAUDE.md` 同时被引用；违反者按"功能缺陷"处理，不按"风格意见"处理 |
 
 **为什么不做视觉回归测试**：这套仓库还没有截图基线设施，先补加一条截图 CI 属于独立工程。
