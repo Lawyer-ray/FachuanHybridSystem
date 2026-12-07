@@ -79,7 +79,7 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
         aria-expanded={options.length > 0}
         aria-controls={listId}
         aria-autocomplete="list"
-        className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40"
+        className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
         value={kw}
         onChange={(e) => {
           // 重新输入即展开候选：这一下同时作废「点候选收起」与「点了兜底层」

@@ -108,7 +108,7 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
           <label className="flex flex-col gap-1.5">
             <span className="text-small font-medium">类型</span>
             <select
-              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40"
+              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
               value={type}
               onChange={(e) => setType(e.target.value)}
             >
@@ -162,7 +162,7 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
           <label className="flex flex-col gap-1.5">
             <span className="text-small font-medium">内容</span>
             <input
-              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus:border-ring/40"
+              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
               value={content}
               onChange={(e) => setContent(e.target.value)}
               onKeyDown={(e) => {
@@ -177,7 +177,7 @@ export function AddReminderDialog({ day, defaultTime, onClose, onSaved }: Props)
           <label className="flex flex-col gap-1.5">
             <span className="text-small font-medium">时刻</span>
             <input
-              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small tabular-nums outline-none focus:border-ring/40"
+              className="h-9 w-full rounded-card border border-input bg-background px-2.5 text-small tabular-nums outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
               type="time"
               value={time}
               onChange={(e) => setTime(e.target.value)}

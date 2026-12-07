@@ -150,7 +150,7 @@ export function IdentityDocsPanel({
             onChange={(event) => setDocType(event.target.value)}
             disabled={disabled}
             aria-label="证件类型"
-            className="h-8 rounded-card border border-input bg-background px-2 text-small outline-none focus:border-ring/40 disabled:opacity-50"
+            className="h-8 rounded-card border border-input bg-background px-2 text-small outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-50"
           >
             {DOC_TYPES.map((item) => (
               <option key={item.value} value={item.value}>

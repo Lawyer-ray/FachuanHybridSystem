@@ -74,12 +74,12 @@ export function DateCandidateList({ rows, interactive, busy, onToggle, onPatch, 
                 <>
                   <input
                     type="datetime-local"
-                    className="h-[30px] rounded-ctl border border-input bg-card px-2 text-small tabular-nums outline-none focus:border-ring/40"
+                    className="h-[30px] rounded-ctl border border-input bg-card px-2 text-small tabular-nums outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
                     value={r.dueLocal}
                     onChange={(e) => onPatch(r.key, { dueLocal: e.target.value })}
                   />
                   <select
-                    className="h-[30px] rounded-ctl border border-input bg-card px-1.5 text-small outline-none focus:border-ring/40"
+                    className="h-[30px] rounded-ctl border border-input bg-card px-1.5 text-small outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
                     value={r.reminderType}
                     onChange={(e) => onPatch(r.key, { reminderType: e.target.value })}
                   >

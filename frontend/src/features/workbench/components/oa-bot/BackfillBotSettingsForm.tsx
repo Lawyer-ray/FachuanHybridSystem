@@ -125,7 +125,7 @@ export function BackfillBotSettingsForm({
             id={freqId}
             value={String(intervalMinutes)}
             onChange={(e) => onIntervalMinutesChange(Number(e.target.value))}
-            className="h-8 w-full rounded-card border border-input bg-background px-2 text-small outline-none focus:border-ring/40"
+            className="h-8 w-full rounded-card border border-input bg-background px-2 text-small outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]"
           >
             {intervalOptions.map((o) => (
               <option key={o.minutes} value={String(o.minutes)}>
