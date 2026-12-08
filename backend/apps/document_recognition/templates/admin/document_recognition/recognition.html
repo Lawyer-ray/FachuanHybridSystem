@@ -313,6 +313,13 @@
                 <span class="result-value" id="llmEngine">—</span>
             </div>
 
+            <!-- 需人工核对：VLM 转写与本地 OCR 数字锚点不吻合时出现，
+                 列的是**具体哪里对不上**（案号/数字串），不是一句笼统的「可疑」 -->
+            <div class="result-row hidden" id="reviewFlagsRow">
+                <span class="result-label">{% trans "待人工核对" %}</span>
+                <span class="result-value"><span id="reviewFlags" class="tag tag-red"></span></span>
+            </div>
+
             <div class="result-row">
                 <span class="result-label">{% trans "联系人" %}</span>
                 <span class="result-value" id="contactDisplay">—</span>
@@ -477,6 +484,17 @@ function showResult() {
     var engine = rec.llm_model ? rec.llm_model + '（' + (rec.llm_backend || 'llm') + '）' : '关键词+正则（未用 LLM）';
     if (rec.degraded) engine += ' ⚠ 降级';
     document.getElementById('llmEngine').textContent = engine;
+    // 待人工核对：与「降级」是两件事——降级=链路降了，这是链路正常但两个引擎对不上。
+    // 信号里带具体原因，直接展示，不折叠成一句「可疑」。
+    var flags = rec.review_flags || [];
+    var flagsRow = document.getElementById('reviewFlagsRow');
+    if (flags.length) {
+        document.getElementById('reviewFlags').textContent = '⚠ 需人工核对：' + flags.join('；');
+        flagsRow.classList.remove('hidden');
+    } else {
+        document.getElementById('reviewFlags').textContent = '';
+        flagsRow.classList.add('hidden');
+    }
     var contactText = (result.contacts || []).map(function(c) {
         if (c.name && c.phone) return c.name + '（' + c.phone + '）';
         return c.name || c.phone || '';

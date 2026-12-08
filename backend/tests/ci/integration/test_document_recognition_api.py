@@ -82,6 +82,7 @@ def test_get_task_status_success(mock_get_svc, authenticated_client):
     mock_task.llm_backend = None
     mock_task.llm_latency_ms = None
     mock_task.degraded = False
+    mock_task.review_flags = []
     mock_task.date_confirmation_status = "none"
     mock_task.created_at = MagicMock()
     mock_task.created_at.isoformat.return_value = "2026-01-01T00:00:00Z"
@@ -117,6 +118,7 @@ def test_get_task_status_pending(mock_get_svc, authenticated_client):
     mock_task.llm_backend = None
     mock_task.llm_latency_ms = None
     mock_task.degraded = False
+    mock_task.review_flags = []
     mock_task.date_confirmation_status = "none"
     mock_task.created_at = MagicMock()
     mock_task.created_at.isoformat.return_value = "2026-01-01T00:00:00Z"
@@ -372,3 +374,48 @@ def test_confirm_date_candidates_non_owner_gets_404_without_writing():
     candidate.refresh_from_db()
     assert candidate.status == DateCandidateStatus.PENDING
     assert candidate.reminder_id is None
+
+
+@pytest.mark.django_db
+@patch("apps.document_recognition.api.document_recognition_api._get_task_service")
+def test_get_task_status_exposes_review_flags(mock_get_svc, authenticated_client):
+    """VLM 转写存疑时必须能从任务状态读出具体原因，而不是只表现为「成功」。
+
+    这是「需人工核对」徽标的数据来源；`degraded` 是另一件事（链路降级），
+    两者必须各自可读，不能合并成一个布尔。
+    """
+    flag = "vlm_anchor_mismatch: 案号不一致：VLM=（2026）粤0604民初1234号 / 本地OCR=（2026）粤0604民初9999号"  # privacy-allow 虚构案号
+    mock_task = MagicMock()
+    mock_task.id = 42
+    mock_task.status = "success"
+    mock_task.file_path = "/tmp/test.pdf"
+    mock_task.renamed_file_path = "/tmp/test.pdf"
+    mock_task.document_type = "summons"
+    mock_task.case_number = "（2026）粤0604民初1234号"  # privacy-allow 虚构案号
+    mock_task.key_time = None
+    mock_task.confidence = 0.9
+    mock_task.extraction_method = "vlm"
+    mock_task.binding_success = None
+    mock_task.error_message = None
+    mock_task.raw_text = ""
+    mock_task.party_names = []
+    mock_task.llm_model = "glm-4v"
+    mock_task.llm_backend = "openai_compatible"
+    mock_task.llm_latency_ms = 800
+    mock_task.degraded = False
+    mock_task.review_flags = [flag]
+    mock_task.date_confirmation_status = "none"
+    mock_task.created_at = MagicMock()
+    mock_task.created_at.isoformat.return_value = "2026-01-01T00:00:00Z"
+    mock_task.finished_at = MagicMock()
+    mock_task.finished_at.isoformat.return_value = "2026-01-01T00:01:00Z"
+
+    mock_svc = MagicMock()
+    mock_svc.get_task.return_value = mock_task
+    mock_get_svc.return_value = mock_svc
+
+    resp = authenticated_client.get("/api/v1/document-recognition/court-document/task/42")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["recognition"]["degraded"] is False
+    assert data["recognition"]["review_flags"] == [flag]

@@ -132,6 +132,22 @@ class DocumentRecognitionTask(models.Model):
     必须答得出，且后续调参需要回放。每项形如
     ``{due_at, reminder_type, reason, context_text, anchor_document}``。
     """
+    review_flags = models.JSONField(default=list, blank=True, verbose_name="待人工核对信号")
+    """建议人工核对的信号（空列表 = 未发现异常）。
+
+    名字与同 app 的 ``DocumentRecognitionDateCandidate.review_flags`` 一致（同一语义：
+    「空 = 无需人工看，非空 = 必须人工看，每项写清为什么」），但**作用对象不同**：
+    那个是**单条日期候选**能不能默认勾选；这个是**整次识别**的转写可信度。
+
+    与 ``degraded`` 的语义**不同**，不要混用：
+    - ``degraded=True`` = 识别**链路**降级了（LLM 不可用，仅靠关键词+正则）；
+    - ``review_flags`` 非空 = 链路正常，但**两个引擎对不上**（目前唯一来源是
+      VLM 视觉转写与本地 OCR 的数字锚点不吻合，即 ``text_extraction_service._cross_check_vlm``）。
+
+    存 ``list[str]`` 而不是一个布尔，是因为**原因必须可读**——律师要看到
+    「案号不一致：VLM=（20XX）粤01民初1234号 / 本地OCR=（20XX）粤01民初9999号」
+    才知道去核什么；只存一个 True 等于把不确定性又藏起来了。每项一条自然语言。
+    """
     created_by: Any = models.ForeignKey(
         "organization.Lawyer",
         on_delete=models.SET_NULL,

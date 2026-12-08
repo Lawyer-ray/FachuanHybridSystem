@@ -172,6 +172,10 @@ class RecognitionResultSchema(BaseModel):
     llm_backend: str | None = Field(None, description="使用的 LLM 后端")
     llm_latency_ms: int | None = Field(None, description="LLM 分析耗时（毫秒）")
     degraded: bool | None = Field(None, description="是否降级识别（LLM 不可用时仅用关键词+正则）")
+    review_flags: list[str] = Field(
+        default_factory=list,
+        description="需人工核对的信号（空=无异常）。与 degraded 语义不同：这是「链路正常但两个引擎对不上」",
+    )
 
 
 class BindingResultSchema(BaseModel):
@@ -623,6 +627,7 @@ async def get_task_status(request: Any, task_id: int) -> TaskStatusResponseSchem
                 llm_backend=task.llm_backend,
                 llm_latency_ms=task.llm_latency_ms,
                 degraded=task.degraded,
+                review_flags=list(task.review_flags or []),
             )
 
             if task.binding_success is not None:
