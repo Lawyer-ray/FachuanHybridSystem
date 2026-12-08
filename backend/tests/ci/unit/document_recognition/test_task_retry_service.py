@@ -24,7 +24,7 @@ from django.utils import timezone
 
 from apps.document_recognition.services.task_retry_service import STALLED_THRESHOLD_SECONDS, RetryTaskService
 
-_RESET_FIELDS = ["status", "error_message", "started_at", "finished_at"]
+_RESET_FIELDS = ["status", "error_message", "started_at", "finished_at", "review_flags"]
 
 
 def _task(status: str, *, started_ago: int | None = 5, task_id: int = 11) -> SimpleNamespace:
@@ -107,3 +107,25 @@ class TestRetryTaskAllowed:
 
         assert task.status == "pending"
         submit_task.assert_called_once()
+
+
+class TestRetryClearsReviewFlags:
+    """重跑必须清掉上一轮的「待人工核对」红标。
+
+    不清的后果：任务回到 pending、还没有任何识别结果，界面却继续举着
+    「案号不一致」——律师会以为这批数据又要重核一遍。
+    """
+
+    def test_previous_review_flags_are_cleared(self) -> None:
+        task = _task("failed")
+        task.review_flags = ["vlm_anchor_mismatch: 案号不一致"]
+
+        with (
+            patch("apps.document_recognition.services.task_service.DocumentRecognitionTaskService") as task_service,
+            patch("apps.core.tasking.submit_task"),
+        ):
+            task_service.return_value.get_task.return_value = task
+            RetryTaskService().retry(task.id, user=None)
+
+        assert task.review_flags == []
+        assert "review_flags" in _RESET_FIELDS

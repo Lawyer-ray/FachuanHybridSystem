@@ -191,6 +191,11 @@ def execute_document_recognition_task(task_id: int) -> dict[str, Any] | None:  #
             )
             return {"task_id": task_id, "status": "failed", "error": failure_message}
 
+        # 交叉校验信号随任务一起落库（不仅进返回值）：律师看到的「需人工核对」
+        # 徽标读的就是这一列。下次重跑会整体覆盖，不会累积陈旧信号。
+        review_flags = tuple(getattr(recognition, "review_flags", ()) or ())
+        task.review_flags = list(review_flags)
+
         task.status = DocumentRecognitionStatus.SUCCESS
         task.finished_at = timezone.now()
         task.save()
@@ -234,10 +239,9 @@ def execute_document_recognition_task(task_id: int) -> dict[str, Any] | None:  #
 
         logger.info("文书识别任务 #%s 完成: %s", task_id, task.document_type)
         payload: dict[str, Any] = {"task_id": task_id, "status": "success", "document_type": task.document_type}
-        # 交叉校验信号（如 VLM 转写与本地 OCR 锚点不吻合）随任务结果抛出去，
-        # 供 ops / django-q 任务详情查看。**不阻断任务**，也不覆盖文本：
-        # 两个引擎不一致时谁对谁错无法判定，能做的是把不确定变成可检索。
-        review_flags = tuple(getattr(recognition, "review_flags", ()) or ())
+        # 同一份信号也随任务结果抛出去，供 ops / django-q 任务详情查看。
+        # **不阻断任务**，也不覆盖文本：两个引擎不一致时谁对谁错无法判定，
+        # 能做的是把不确定变成可检索。
         if review_flags:
             payload["review_flags"] = list(review_flags)
         return payload

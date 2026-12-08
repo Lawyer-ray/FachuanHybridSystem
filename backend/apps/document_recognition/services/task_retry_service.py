@@ -115,7 +115,10 @@ class RetryTaskService:
         task.error_message = ""
         task.started_at = None
         task.finished_at = None
-        task.save(update_fields=["status", "error_message", "started_at", "finished_at"])
+        # 上一轮的「待人工核对」信号不能留到新一轮：任务回到 pending 时还没有任何
+        # 识别结果，继续举着上一次的红标会让律师以为这批数据又要核一遍。
+        task.review_flags = []
+        task.save(update_fields=["status", "error_message", "started_at", "finished_at", "review_flags"])
 
         submit_task(
             "apps.document_recognition.tasks.execute_document_recognition_task",

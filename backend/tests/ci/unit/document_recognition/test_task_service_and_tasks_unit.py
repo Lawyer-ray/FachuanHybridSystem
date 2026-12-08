@@ -482,3 +482,52 @@ class TestEmptyExtractionIsNotSuccess:
             result = self._run(task, service)
 
         assert result is not None and "review_flags" not in result
+
+
+class TestReviewFlagsPersisted:
+    """待人工核对信号必须落库：律师界面的徽标读的是这一列，不是日志。"""
+
+    def _run(self, task, service):
+        from apps.document_recognition.tasks import execute_document_recognition_task
+
+        with patch("apps.core.interfaces.ServiceLocator.get_court_document_recognition_service", return_value=service):
+            return execute_document_recognition_task(task.id)
+
+    @pytest.mark.django_db
+    def test_flags_written_to_model(self) -> None:
+        task = _task()
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response(
+            review_flags=("vlm_anchor_mismatch: 数字锚点零重合：VLM=3 个 / 本地OCR=4 个",)
+        )
+        with patch("apps.document_recognition.tasks._send_recognition_notification"):
+            self._run(task, service)
+
+        task.refresh_from_db()
+        assert task.review_flags == ["vlm_anchor_mismatch: 数字锚点零重合：VLM=3 个 / 本地OCR=4 个"]
+
+    @pytest.mark.django_db
+    def test_clean_run_leaves_empty_list(self) -> None:
+        task = _task()
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response()
+        with patch("apps.document_recognition.tasks._send_recognition_notification"):
+            self._run(task, service)
+
+        task.refresh_from_db()
+        assert task.review_flags == []
+
+    @pytest.mark.django_db
+    def test_previous_flags_are_overwritten_not_merged(self) -> None:
+        """重跑后是整体覆盖：陈旧信号不能留在新一轮结果上。"""
+        task = _task()
+        task.review_flags = ["上一轮的旧信号"]
+        task.save(update_fields=["review_flags"])
+
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response()
+        with patch("apps.document_recognition.tasks._send_recognition_notification"):
+            self._run(task, service)
+
+        task.refresh_from_db()
+        assert task.review_flags == []
