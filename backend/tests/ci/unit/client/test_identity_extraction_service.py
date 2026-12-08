@@ -30,7 +30,10 @@ class TestLayoutMarkupStripping:
     )
 
     def test_address_does_not_swallow_photo_block(self):
-        text = "住址广东省某某市某某区某某街道某某路1号" + self.PHOTO_BLOCK + "\n公民身份号码44068119970825001X"  # privacy-allow 虚构地址
+        # 标记必须和地址在同一行：privacy 护栏是**按行**找 privacy-allow 的，
+        # 写在括号收尾行上等于没写（2026-12-08 实测被拦）。
+        address_line = "住址广东省某某市某某区某某街道某某路1号"  # privacy-allow 虚构地址
+        text = address_line + self.PHOTO_BLOCK + "\n公民身份号码44068119970825001X"
         cleaned = _strip_layout_markup(text)
         assert "<" not in cleaned
         assert "imgs/" not in cleaned
@@ -492,3 +495,68 @@ class TestIdentityExtractionServiceTextProcessing:
         mock_extract.side_effect = ValidationException(message="test", code="TEST", errors={})
         result = svc.safe_extract(b"image", "id_card")
         assert result["success"] is False
+
+
+# ── P0-1：不得再动 PIL 的进程级全局护栏 ─────────────────────────────
+
+
+class TestPdfRenderPixelCap:
+    """超大 PDF 页面按像素上限降 DPI，而不是关掉 PIL 的解压炸弹护栏。
+
+    背景：本模块曾写 ``Image.MAX_IMAGE_PIXELS = None``。PIL 那个属性是**进程级
+    全局**且不会恢复，等于让同一 worker 里此后所有 PIL 调用一起失去防护。
+    """
+
+    def test_normal_a4_page_keeps_300_dpi(self):
+        from apps.client.services.identity_extraction.ocr import _page_zoom
+
+        # A4 = 595 x 842 pt；300/72 ≈ 4.1667
+        assert _page_zoom(595.0, 842.0) == pytest.approx(300 / 72)
+
+    def test_huge_page_is_downscaled_under_pixel_cap(self):
+        from apps.client.services.identity_extraction.ocr import MAX_RENDER_PIXELS, _page_zoom
+
+        width_pt, height_pt = 20_000.0, 20_000.0
+        zoom = _page_zoom(width_pt, height_pt)
+        pixels = (width_pt * zoom) * (height_pt * zoom)
+        assert zoom < 300 / 72
+        assert pixels <= MAX_RENDER_PIXELS * 1.000001
+
+    def test_degenerate_page_falls_back_to_base_zoom(self):
+        from apps.client.services.identity_extraction.ocr import _page_zoom
+
+        assert _page_zoom(0.0, 0.0) == pytest.approx(300 / 72)
+        assert _page_zoom(-10.0, 842.0) == pytest.approx(300 / 72)
+
+    def test_pil_global_guard_is_not_mutated(self):
+        """回归闸门：跑一遍提取路径后，PIL 的全局阈值必须还是原值。"""
+        import pymupdf as fitz
+        from PIL import Image as PILImage
+
+        from apps.client.services.identity_extraction.data_classes import OCRExtractionError
+        from apps.client.services.identity_extraction.ocr import _extract_from_pdf
+
+        before = PILImage.MAX_IMAGE_PIXELS
+        fake_doc = MagicMock()
+        fake_doc.__len__ = MagicMock(return_value=0)
+        fake_doc.__enter__ = MagicMock(return_value=fake_doc)
+        fake_doc.__exit__ = MagicMock(return_value=False)
+
+        with patch.object(fitz, "open", return_value=fake_doc):
+            with pytest.raises(OCRExtractionError):
+                _extract_from_pdf(b"%PDF-1.7 fake", MagicMock())
+
+        assert before == PILImage.MAX_IMAGE_PIXELS
+
+    def test_decompression_bomb_reports_size_not_format(self):
+        """超大图片要报「尺寸过大」，不能报「格式无效」——否则人去查错方向。"""
+        from PIL import Image as PILImage
+
+        from apps.client.services.identity_extraction.data_classes import OCRExtractionError
+        from apps.client.services.identity_extraction.ocr import _extract_from_image
+
+        with patch.object(PILImage, "open", side_effect=PILImage.DecompressionBombError("boom")):
+            with pytest.raises(OCRExtractionError) as excinfo:
+                _extract_from_image(b"fake", MagicMock())
+
+        assert "尺寸过大" in str(excinfo.value)
