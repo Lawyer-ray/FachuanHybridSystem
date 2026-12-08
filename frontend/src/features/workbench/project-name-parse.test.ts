@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { activeFragment, matchCauseFromTail, parseProjectName, replaceFragment, stripTail } from './project-name-parse'
+import {
+  activeFragment,
+  findPartySeparator,
+  matchCauseFromTail,
+  parseProjectName,
+  replaceFragment,
+  stripTail,
+} from './project-name-parse'
 
 /** 词库里有的案由（解析只认这些，认不出就不硬切） */
 const CAUSES = ['买卖合同纠纷', '金融借款合同纠纷', '民间借贷纠纷', '劳动合同纠纷', '离婚纠纷']
@@ -49,6 +56,35 @@ describe('parseProjectName', () => {
       cause: '',
     })
     expect(parseProjectName('', CAUSES)).toEqual({ claimants: [], defendants: [], cause: '' })
+  })
+
+  /**
+   * 合同识别的草稿名是后端生成的（`build_contract_name`），常见句式就是「…诉讼代理」。
+   * 以前这里按第一个「诉」切，切出来是原告「某某贸易有限公司_买卖合同纠纷一审」「二审」
+   * + 被告「讼代理」——三个假当事人全部进名册，还会被拿去查利冲。
+   */
+  it('「诉讼 / 起诉 / 自诉」里的「诉」不当事例分隔符（不凭空造当事人）', () => {
+    const EMPTY = { claimants: [], defendants: [], cause: '' }
+    expect(parseProjectName('某某贸易有限公司_买卖合同纠纷一审、二审诉讼代理', CAUSES)).toEqual(EMPTY)
+    expect(parseProjectName('某某集团行政诉讼专项服务', CAUSES)).toEqual(EMPTY)
+    expect(parseProjectName('张三自诉李四故意伤害', CAUSES)).toEqual(EMPTY)
+    // 真正成词的「诉」照旧切开
+    const litigated = '甲商贸诉乙实业买卖合同纠纷' // privacy-allow 虚构案名
+    expect(parseProjectName(litigated, CAUSES)).toEqual({
+      claimants: ['甲商贸'],
+      defendants: ['乙实业'],
+      cause: '买卖合同纠纷',
+    })
+  })
+})
+
+describe('findPartySeparator', () => {
+  it('跳过成词用法，只认单独成词的「诉」', () => {
+    expect(findPartySeparator('甲诉乙')).toBe(1)
+    expect(findPartySeparator('某某公司诉讼代理')).toBe(-1)
+    expect(findPartySeparator('某某公司起诉某某')).toBe(-1)
+    // 前面有成词用法、后面又有真的分隔符：取后面那个
+    expect(findPartySeparator('诉讼代理：甲诉乙买卖合同纠纷')).toBe(6)
   })
 })
 
