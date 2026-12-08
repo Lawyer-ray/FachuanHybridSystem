@@ -87,6 +87,39 @@ def safe_arcname(name: str) -> str:
     return "/".join(parts)
 
 
+def unique_arcname(name: str, seen: set[str]) -> str:
+    """同名 ZIP 条目加 ``_2`` / ``_3`` 后缀，**保留目录前缀**，并把结果记入 ``seen``。
+
+    为什么必须做：``zipfile`` 允许写两条同名条目，解压时后写覆盖先写。两个当事人都传
+    ``身份证.jpg`` 时包里就有两条同名条目，律师解压只剩一份 —— **静默丢材料**，
+    而律师是拿这份包去立案的。
+
+    与 ``pdf_splitting`` 的 ``deduplicate_filename`` 的区别：那个只处理纯文件名
+    （会丢掉目录）；ZIP 条目需要区分 ``当事人身份证明/身份证.jpg`` 与
+    ``委托材料/身份证.jpg``，所以这里按「目录 + 文件名」整体去重，只在文件名尾部
+    插入序号。
+
+    调用方约定：``seen`` 按**每个 ZIP 一个**传入（不要跨包复用），否则序号会白白累加。
+    """
+    if name not in seen:
+        seen.add(name)
+        return name
+
+    directory, sep, filename = name.rpartition("/")
+    stem, dot, suffix = filename.rpartition(".")
+    if not dot or not stem:  # 无扩展名，或以点开头的隐藏文件 —— 整体当主名
+        stem, dot, suffix = filename, "", ""
+
+    counter = 2
+    while True:
+        candidate_file = f"{stem}_{counter}{dot}{suffix}"
+        candidate = f"{directory}{sep}{candidate_file}" if sep else candidate_file
+        if candidate not in seen:
+            seen.add(candidate)
+            return candidate
+        counter += 1
+
+
 # ─── 下载文件名 / 文书重命名片段清洗 ──────────────────────────────
 # 解耦（2026-10-19）：收敛 automation 下两组逐字相同的本地实现。
 
