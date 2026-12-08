@@ -56,6 +56,15 @@ class TextExtractionResult:
     text: str
     extraction_method: str
     success: bool
+    #: 本次提取的可疑信号（如 VLM 转写与本地 OCR 锚点不吻合）。
+    #: 为空 = 未发现异常；非空**不改变** success，只把不确定性往上抛。
+    review_flags: tuple[str, ...] = ()
+
+
+#: VLM 转写后用本地 OCR 做锚点交叉校验的页数（0 = 关闭）。
+#: 只探 1 页：本机本地 OCR 约 1s/页、VLM 约 6s/页，+1 页是可接受的代价；
+#: 关掉它等于放弃「VLM 编了一整页」这个唯一的独立证据。
+ANCHOR_PROBE_PAGES = 1
 
 
 class TextExtractionService:
@@ -165,9 +174,49 @@ class TextExtractionService:
         # 直接提取失败：先 VLM 视觉转写（vision_model 已配置时），失败再本地 OCR
         vlm_result = self._extract_pdf_with_vlm(file_path, max_pages=max_pages)
         if vlm_result.success:
-            return vlm_result
+            return self._cross_check_vlm(file_path, vlm_result, max_pages=max_pages)
         logger.info("PDF 视觉转写不可用或失败，降级到本地 OCR: %s", file_path)
         return self._extract_pdf_with_ocr(file_path, max_pages=max_pages)
+
+    def _cross_check_vlm(
+        self, file_path: str, vlm_result: TextExtractionResult, max_pages: int | None = None
+    ) -> TextExtractionResult:
+        """拿本地 OCR 当参照，对 VLM 转写做一次数字锚点交叉校验。
+
+        **只报不修**：命中不替换文本、不阻断任务，只加一条 ``review_flags``。
+        理由：本地 OCR 是弱引擎（实测 3/9 vs VLM 7/9），用弱引擎覆盖强引擎是净损失；
+        两个引擎不一致时，正确的动作是让不确定变可见，而不是默默二选一。
+
+        本方法自身绝不抛错——校验失败不得拖垮已成功的转写。
+        """
+        if ANCHOR_PROBE_PAGES <= 0:
+            return vlm_result
+
+        probe_pages = ANCHOR_PROBE_PAGES if max_pages is None else min(max_pages, ANCHOR_PROBE_PAGES)
+        try:
+            from apps.document_recognition.services.vlm_ocr_service import hallucination_signal
+
+            probe = self._extract_pdf_with_ocr(file_path, max_pages=probe_pages)
+            signal = hallucination_signal(vlm_result.text, probe.text if probe.success else "")
+        except (OSError, ValueError, RuntimeError, ImportError) as e:
+            logger.warning("VLM 锚点交叉校验失败（不影响转写结果）: %s", e)
+            return vlm_result
+
+        if signal is None:
+            return vlm_result
+
+        logger.warning(
+            "VLM 转写与本地 OCR 锚点不吻合，保留 VLM 结果并标记待核: %s | file=%s",
+            signal,
+            file_path,
+            extra={"action": "vlm_anchor_mismatch", "signal": signal, "file_path": file_path},
+        )
+        return TextExtractionResult(
+            text=vlm_result.text,
+            extraction_method=vlm_result.extraction_method,
+            success=True,
+            review_flags=(*vlm_result.review_flags, f"vlm_anchor_mismatch: {signal}"),
+        )
 
     def _extract_pdf_text_direct(self, file_path: str, max_pages: int | None = None) -> str:
         """
