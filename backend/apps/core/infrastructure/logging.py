@@ -58,6 +58,44 @@ def _is_docker_environment() -> bool:
     return False
 
 
+def _argv_marks_test(argv: list[str]) -> bool:
+    """可执行文件名是 pytest / py.test / ``manage.py test`` 都算测试运行。"""
+    if not argv:
+        return False
+    if os.path.basename(argv[0] or "").startswith(("pytest", "py.test")):
+        return True
+    return len(argv) > 1 and argv[1] == "test"
+
+
+def _modules_mark_test(modules: Any) -> bool:
+    """settings 被 pytest 导入时，``pytest`` 一定已在 ``sys.modules`` 里。"""
+    return "pytest" in modules or "py.test" in modules
+
+
+def _is_test_run() -> bool:
+    """判断当前进程是否为测试运行（pytest / ``manage.py test``）。
+
+    为什么要判：测试进程与开发服务器**共用同一份** ``logs/error.log``，测试自己
+    注入的假错误（``RuntimeError: boom`` / ``db error`` / ``test.docx``）会把真实
+    错误淹掉。2026-12-08 盘点四天日志：741 条 ERROR 里约 47% 来自 pytest 运行，
+    判真假只能靠 ``api.log`` 里「注册占位符服务」每分钟上百条反推启动窗口——
+    那是事后猜，不是日志该有的样子。
+
+    判据（任一命中即认定测试运行），只看进程自身形态，不碰数据库：
+
+    - ``PYTEST_CURRENT_TEST``：pytest 执行用例期间自己设置的环境变量；
+    - ``pytest`` 在 ``sys.modules`` 里（settings 被 pytest 导入时必然如此）；
+    - 可执行名是 ``pytest`` / ``py.test``，或 ``manage.py test``。
+
+    逃生舱：``DJANGO_LOG_TO_TEST_FILE=0`` 强制按生产口径落盘。
+    """
+    if os.environ.get("DJANGO_LOG_TO_TEST_FILE") == "0":
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    return _modules_mark_test(sys.modules) or _argv_marks_test(list(sys.argv or []))
+
+
 class RequestContextFilter(logging.Filter):
     """自动注入 request_id / trace_id / span_id / task_name 到 LogRecord"""
 
@@ -267,6 +305,10 @@ class JsonFormatter:
             log_data["exception"] = "".join(traceback.format_exception(*record.exc_info))
 
         return self.json.dumps(log_data, ensure_ascii=False)
+
+
+# 会被测试日志隔离重定向到 file_test 的文件 handler 名
+_FILE_HANDLER_NAMES: frozenset[str] = frozenset({"file_api", "file_error", "file_sql"})
 
 
 def get_logging_config(base_dir: Any, debug: bool = True) -> dict[str, Any]:
@@ -484,6 +526,30 @@ def get_logging_config(base_dir: Any, debug: bool = True) -> dict[str, Any]:
             "level": root_level,
         },
     }
+
+    if _is_test_run():
+        # 测试运行：所有文件日志收进 logs/test.log 单文件，不碰 api.log / error.log /
+        # sql.log。理由见 _is_test_run()。这里只改「写到哪个文件」，级别与格式照旧，
+        # 用例里想看哪条就给哪条——真错误从此在 error.log 里独占一份干净样本。
+        config["handlers"]["file_test"] = {
+            "level": file_level,
+            "class": "concurrent_log_handler.ConcurrentRotatingFileHandler",
+            "filename": os.path.join(log_dir, "test.log"),
+            "maxBytes": file_max_size,
+            "backupCount": 3,
+            "formatter": "verbose",
+            "encoding": "utf-8",
+            "filters": ["request_context", "sensitive_data"],
+        }
+        for logger_config in (*config["loggers"].values(), config["root"]):
+            mapped: list[str] = []
+            for name in logger_config["handlers"]:
+                target = "file_test" if name in _FILE_HANDLER_NAMES else name
+                if target not in mapped:
+                    mapped.append(target)
+            logger_config["handlers"] = mapped
+        # SQL 日志在测试里是噪声（每个用例几百条），不接任何文件 handler
+        config["loggers"]["django.db.backends"]["handlers"] = []
 
     # 本机 stdout 与 stderr 是同一个终端，双挂 = 每条 ERROR 打两遍（2026-12-04 误判事故）；
     # Docker 下 stderr 分离是有意的，故仅在 is_docker 时挂。

@@ -183,3 +183,128 @@ class TestTaskResultLogFilterWithPrefix:
         assert "finch-asparagus-indigo-montana" not in text
         assert "Traceback" not in text
         assert record.levelno == logging.WARNING
+
+
+class TestFailureFrameExtraction:
+    """压栈必须留「哪个文件哪一行」——2026-12-08：cleanup_temp_files 连错四天，
+    error.log 里只剩 ``TypeError: unsupported operand...``，看不出是 ``:34``。"""
+
+    TRACEBACK = (
+        "Traceback (most recent call last):\n"
+        '  File "/Users/x/FachuanHybridSystem/backend/apps/core/tasking/cleanup_tasks.py", line 34, in cleanup_temp_files\n'
+        "    cutoff = time.time() - max_age_hours * 3600\n"
+        '  File "/Users/x/.local/share/uv/python/lib/python3.12/unittest/mock.py", line 1139, in __call__\n'
+        "    return self._mock_call(*args, **kwargs)\n"
+        "TypeError: unsupported operand type(s) for -: 'float' and 'str'\n"
+    )
+
+    def test_deepest_our_frame_skips_mock_and_keeps_line_number(self):
+        from apps.core.infrastructure.task_result_logging import _deepest_our_frame
+
+        frame = _deepest_our_frame(self.TRACEBACK)
+
+        assert frame is not None
+        assert frame.endswith(":34 cleanup_temp_files")
+        assert "apps/core/tasking/cleanup_tasks.py" in frame
+        assert "mock.py" not in frame
+
+    def test_compacted_message_carries_frame(self):
+        msg = (
+            "'apps.core.tasking.cleanup_tasks.cleanup_temp_files' (quick-lime-fox) 失败 - "
+            "TypeError: unsupported operand type(s) for -: 'float' and 'str' : " + self.TRACEBACK
+        )
+        record = logging.LogRecord(
+            name="django-q monitor.monitor",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg=msg,
+            args=None,
+            exc_info=None,
+        )
+        TaskResultLogFilter().filter(record)
+
+        text = record.getMessage()
+        assert "\n" not in text
+        assert "cleanup_tasks.py:34 cleanup_temp_files" in text
+        assert "unsupported operand type(s)" in text
+        assert record.levelno == logging.ERROR
+
+    def test_traceback_without_our_frames_still_reports_something(self):
+        from apps.core.infrastructure.task_result_logging import _deepest_our_frame
+
+        text = (
+            "Traceback (most recent call last):\n"
+            '  File "/x/imap_fetcher.py", line 128, in _connect\n'
+            "socket.gaierror: nodename nor servname provided\n"
+        )
+        frame = _deepest_our_frame(text)
+
+        assert frame == "/x/imap_fetcher.py:128 _connect"
+
+
+class TestFailureLogSink:
+    """post_execute sink：一行一条失败，带 task id / 函数 / 参数 / 帧。"""
+
+    TASK = {
+        "id": "a1b2c3d4",
+        "func": "apps.core.tasking.cleanup_tasks.cleanup_temp_files",
+        "args": ("24",),
+        "kwargs": {},
+        "started": 100.0,
+        "stopped": 100.4,
+        "success": False,
+        "result": (
+            "Traceback (most recent call last):\n"
+            '  File "/Users/x/FachuanHybridSystem/backend/apps/core/tasking/cleanup_tasks.py", line 34,'
+            " in cleanup_temp_files\n"
+            "TypeError: unsupported operand type(s) for -: 'float' and 'str'\n"
+        ),
+    }
+
+    def _log(self, caplog, task):
+        from apps.core.tasking.failure_log import log_failed_task
+
+        with caplog.at_level(logging.DEBUG, logger="apps.core.tasking"):
+            log_failed_task(sender="django_q", task=task)
+        return [r for r in caplog.records if "任务失败明细" in r.getMessage()]
+
+    def test_failure_line_carries_task_id_args_and_frame(self, caplog):
+        records = self._log(caplog, dict(self.TASK))
+
+        assert len(records) == 1
+        text = records[0].getMessage()
+        assert "task=a1b2c3d4" in text
+        assert "cleanup_temp_files" in text
+        assert "('24',)" in text
+        assert "cleanup_tasks.py:34" in text
+        assert records[0].levelno == logging.ERROR
+        assert records[0].task_id == "a1b2c3d4"
+
+    def test_success_is_silent(self, caplog):
+        task = dict(self.TASK, success=True, result="42")
+
+        assert self._log(caplog, task) == []
+
+    def test_expected_external_failure_downgraded_to_warning(self, caplog):
+        task = dict(
+            self.TASK,
+            func="apps.message_hub.tasks.sync_source_by_id",
+            result=(
+                "Traceback (most recent call last):\n"
+                '  File "/usr/lib/python3.12/imaplib.py", line 1315, in __init__\n'
+                "socket.gaierror: [Errno 8] nodename nor servname provided, or not known\n"
+            ),
+        )
+        records = self._log(caplog, task)
+
+        assert len(records) == 1
+        assert records[0].levelno == logging.WARNING
+        assert "任务失败明细" in records[0].getMessage()
+
+    def test_broken_signature_does_not_raise(self, caplog):
+        """信号接收者抛错会打断 monitor 循环，日志坏了也只能吞。"""
+        records = self._log(caplog, {"success": False})
+
+        assert len(records) == 1
+        assert "task=?" in records[0].getMessage()

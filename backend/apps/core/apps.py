@@ -30,6 +30,16 @@ class CoreConfig(AppConfig):
         except Exception:
             logger.debug("django-q spawn/shutdown patch 跳过（未就绪）")
 
+        # 任务失败明细 sink：django-q 的 monitor 只打「'<func>' (随机名) 失败 - 整段栈」，
+        # 既没有 task id 也没有参数；我们的降噪过滤器又把出错帧一起丢了。接到
+        # post_execute 上补一行带 id / 参数 / 文件行号的明细（只记失败）。
+        try:
+            from .tasking.failure_log import connect_failure_log
+
+            connect_failure_log()
+        except ImportError:
+            logger.debug("django-q 未安装，任务失败明细 sink 跳过")
+
         # ninja Schema 序列化性能补丁（列表接口字段级缓存，结构不符时自动跳过）
         try:
             from .infrastructure.ninja_perf import patch_django_getter_for_perf
