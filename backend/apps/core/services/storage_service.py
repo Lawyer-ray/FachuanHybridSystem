@@ -15,6 +15,7 @@ from django.core.files.storage import default_storage
 
 from apps.core.config import get_config
 from apps.core.exceptions import ValidationException
+from apps.core.filesystem.content_signature import HEAD_BYTES, check_content_matches_extension
 from apps.core.filesystem.upload_paths import sanitize_filename
 
 # ┌─────────────────────────────────────────────────────────────┐
@@ -334,6 +335,42 @@ def normalize_to_media_rel(file_path: str) -> str:
     return rel.replace("\\", "/")
 
 
+def _ensure_content_matches_extension(uploaded_file: Any, filename: str) -> None:
+    """拦「内容不是它自称的类型」（如 PNG 改名 .pdf）。
+
+    失败语义：读不到文件头就放行（流不支持 read 的调用方不能被我们弄坏）；
+    但**读了就必须 seek 回去**——seek 失败要报错，绝不能带着已被消费的流继续落盘，
+    否则存下来的是个被截断的文件，比不校验更坑。
+    """
+    try:
+        head: bytes = uploaded_file.read(HEAD_BYTES)
+    except (AttributeError, OSError, ValueError):
+        logger.debug("读取文件头做内容校验失败（已忽略）: file=%s", filename, exc_info=True)
+        return
+    try:
+        uploaded_file.seek(0)
+    except (AttributeError, OSError, ValueError) as e:
+        raise ValidationException(
+            message="无法重置上传文件读取位置",
+            code="UPLOAD_SEEK_FAILED",
+            errors={"file": "上传流不可重置，放弃保存以避免写入截断的文件"},
+        ) from e
+
+    ok, detail = check_content_matches_extension(head, filename)
+    if not ok:
+        logger.warning(
+            "拒绝内容与扩展名不符的上传: file=%s detail=%s",
+            filename,
+            detail,
+            extra={"action": "upload_content_extension_mismatch", "file": filename},
+        )
+        raise ValidationException(
+            message="文件内容与扩展名不符",
+            code="CONTENT_EXTENSION_MISMATCH",
+            errors={"file": detail},
+        )
+
+
 def save_uploaded_file(
     uploaded_file: Any,
     rel_dir: str,
@@ -357,6 +394,11 @@ def save_uploaded_file(
         max_size_bytes=_max_size_bytes,
         allowed_extensions=allowed_extensions,
     )
+
+    # 内容 ↔ 扩展名相符性（读文件头，不信任声明值）。放在**落盘前**且只放这一处：
+    # 本函数是全仓「存上传文件」的唯一入口，一处收口 = 所有调用方都受保护。
+    # 只拦「两边都认得且不一致」，认不出的一律放行（宁放行、不误杀）。
+    _ensure_content_matches_extension(uploaded_file, original_name)
     media_root = _get_media_root()
     if not media_root:
         raise ValidationException(
