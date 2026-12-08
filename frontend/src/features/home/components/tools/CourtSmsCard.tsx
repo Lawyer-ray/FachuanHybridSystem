@@ -12,7 +12,7 @@ import { CourtSmsFlowDialog } from './court-sms/CourtSmsFlowDialog'
 import { CourtSmsHistoryDialog } from './court-sms/CourtSmsHistoryDialog'
 import { MaterialDropZone } from './court-sms/MaterialDropZone'
 import { TailDigitsPanel } from './court-sms/TailDigitsPanel'
-import { canCollect, collectStageText, normalizeTailDigits } from './court-sms/collect-messages'
+import { canCollect, collectStageText, digitsRequired, normalizeTailDigits } from './court-sms/collect-messages'
 import { useCourtSmsCollect } from './court-sms/use-court-sms-collect'
 import { useCourtSms } from './court-sms/use-court-sms'
 
@@ -23,6 +23,10 @@ import { useCourtSms } from './court-sms/use-court-sms'
  * 一张网的送达页在给文书之前要做身份核验，后四位是律师唯一需要补的信息。
  * 填了后四位 → 走后端代收（核验 + 取文书）；没填 → 仍按老路提交（不需要核验的短信，
  * 如广西集约送达、jysd 之类，直接走原链路）。
+ *
+ * 例外是**没有插件的机型**（capability.mode === 'browser'）：它只能靠浏览器打开送达页
+ * 自动填后四位过核验，缺了这四位两条路都走不通，所以必须拦住而不回退老链路。
+ * 能力还在探测时（null）按「不强制」处理，不拿探测延迟锁死按钮。
  */
 type CardMode = 'sms' | 'material'
 
@@ -99,6 +103,9 @@ export function CourtSmsCard() {
     },
   })
 
+  // 无插件机型没有后四位就走不通，界面上要提前说清缺什么（提示文案、按钮锁、必填标识同源）
+  const mustFillDigits = digitsRequired(collect.capability)
+
   // 深链带 `?demoCourtSmsId=<id>` 时自动打开真实法院短信处理弹窗（五步流程 + 已重命名文书）
   useEffect(() => {
     const raw = searchParams.get('demoCourtSmsId')
@@ -134,6 +141,11 @@ export function CourtSmsCard() {
       return
     }
     if (!canCollect(v, digits)) {
+      // 无插件机型只有浏览器核验这一条路，老链路在这里必定失败，别让律师白等一趟
+      if (mustFillDigits) {
+        toast.info('这台机器没有私有插件，请填手机号后四位（会用浏览器打开送达页核验）')
+        return
+      }
       await submitSms()
       return
     }
@@ -165,6 +177,15 @@ export function CourtSmsCard() {
     flow.openExisting(smsId)
     setDialogOpen(true)
   }
+
+  // 主按钮与右下提示都要先说清「缺后四位」，否则按钮无故置灰没人知道该补什么
+  const missingDigits = mode === 'sms' && mustFillDigits && digits.length !== 4
+  const smsActionLabel = missingDigits ? '填后四位后收短信' : digits.length === 4 ? '收短信' : '提交短信'
+  const smsHint = missingDigits
+    ? '必填：手机号后四位'
+    : digits.length === 4
+      ? '核验后自动取文书并归档'
+      : '填后四位可代取文书'
 
   return (
     <ToolShell
@@ -199,6 +220,7 @@ export function CourtSmsCard() {
               onDigitsChange={setDigits}
               capability={collect.capability}
               disabled={busy}
+              required={mustFillDigits}
               progressText={collecting ? collectStageText(collect.status) : ''}
             />
           </>
@@ -222,10 +244,10 @@ export function CourtSmsCard() {
             onClick={() => {
               void (mode === 'sms' ? submitSmsWithDigits() : submitMaterials())
             }}
-            disabled={busy}
+            disabled={busy || missingDigits}
           >
             {busy && <Spinner />}
-            {busy ? '处理中' : mode === 'material' ? '提交材料' : digits.length === 4 ? '收短信' : '提交短信'}
+            {busy ? '处理中' : mode === 'material' ? '提交材料' : smsActionLabel}
           </button>
           {flowActive && !dialogOpen && (
             <button type="button" className={BTN_REOPEN} onClick={openFlow}>
@@ -234,7 +256,7 @@ export function CourtSmsCard() {
           )}
           {!flowActive && !collecting && (
             <span className="flex-1 truncate text-right text-micro text-muted-foreground">
-              {mode === 'material' ? '与短信同一套归档流程' : digits.length === 4 ? '核验后自动取文书并归档' : '填后四位可代取文书'}
+              {mode === 'material' ? '与短信同一套归档流程' : smsHint}
             </span>
           )}
         </div>

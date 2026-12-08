@@ -26,6 +26,16 @@ class SMSDownloadMixin:
         return digits[-6:] if len(digits) >= 6 else None
 
     @classmethod
+    def _normalize_phone_tail4(cls, raw: str | None) -> str | None:
+        """一张网核验用的后四位：证件号后四位可能是字母，所以保留字母数字。
+
+        不是恰好 4 位就当没填：宁可让下游报「缺后四位」，也不要拿半截串去核验
+        （核验失败只会变成一次多输，看不出是哪里错）。
+        """
+        code = "".join(ch for ch in str(raw or "") if ch.isalnum())
+        return code if len(code) == 4 else None
+
+    @classmethod
     def _host_equals_or_subdomain(cls, host: str, domain: str) -> bool:
         return host == domain or host.endswith(f".{domain}")
 
@@ -251,6 +261,15 @@ class SMSDownloadMixin:
                     logger.info("短信 %s 为简易送达链接，注入 %s 个律师手机号", sms.id, len(lawyer_phones))
                 else:
                     logger.warning("短信 %s 为简易送达链接但未找到律师手机号", sms.id)
+
+            if self._is_zxfw_url(download_url):
+                # 用户在网页卡片手工补输的后四位（无插件机型必填）：随任务配置下发，不落库。
+                manual_tail4 = self._normalize_phone_tail4(
+                    process_options.get("zxfw_phone_tail4") if isinstance(process_options, dict) else None
+                )
+                if manual_tail4:
+                    task_config["zxfw_phone_tail4"] = manual_tail4
+                    logger.info("短信 %s 为一张网链接，注入手工手机号后4位", sms.id)
 
             if self._is_sfdw_url(download_url):
                 verification_code = self._extract_sfdw_verification_code(sms.content)

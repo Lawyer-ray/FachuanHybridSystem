@@ -1,15 +1,18 @@
 """zxfw 下载链路稳固性修复的单测（2026-10-27 任务 313 事故）。
 
-覆盖四项修复：
+覆盖五项修复：
 1. 直接 API 列表接口运行内重试（法院服务端对新生成送达首次请求可能超 30s）
 2. 纯 API 模式直接 API 失败后懒创建浏览器，降级链路不再死路
 3. 一张网 getWsListBySdbhNew 响应已不含 dt_cjsj，落库不再强制该字段
 4. 任务级自重试与 SMS 级重试并发去重，避免重复创建下载任务
+5. 文件 GET 专属头集（OSS V1 预签名把 Content-Type 签进去）+ OSS 403 真因提取与错误码分流
+   （2026-12-08 事故，见 docs/analysis/zxfw-oss-403-2026-12-08/SUMMARY.md）
 """
 
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,8 +35,22 @@ def _api_response_mock(code: int = 200, data: list | None = None) -> MagicMock:
     return resp
 
 
+def _all_files_failing_mixin(mixin: Any, failure: str) -> Any:
+    """把 mixin 摆成“列表拿到了但一个文件都没落盘”的局面（每个文件都返回同一句失败）。"""
+    mixin._confirm_receipt_via_direct_api = MagicMock()
+    mixin._fetch_documents_via_direct_api = MagicMock(
+        return_value=[
+            {"c_wsmc": "告知书", "wjlj": "https://oss/a.pdf"},
+            {"c_wsmc": "传票", "wjlj": "https://oss/b.pdf"},
+        ]
+    )
+    mixin._download_document_directly = MagicMock(return_value=(False, None, failure))
+    mixin._save_documents_batch = MagicMock(return_value={})
+    return mixin
+
+
 class TestFetchDocumentsViaDirectApiRetry:
-    def _mixin(self) -> object:
+    def _mixin(self) -> Any:
         from apps.automation.services.scraper.scrapers.court_document._zxfw_direct_api_mixin import ZxfwDirectApiMixin
 
         return ZxfwDirectApiMixin()
@@ -109,7 +126,7 @@ class TestDirectApiErrorClassification:
     于是去开浏览器；浏览器没装，BrowserInstallError 把真因顶掉。这里把每种形态锁死。
     """
 
-    def _mixin(self) -> object:
+    def _mixin(self) -> Any:
         from apps.automation.services.scraper.scrapers.court_document._zxfw_direct_api_mixin import ZxfwDirectApiMixin
 
         return ZxfwDirectApiMixin()
@@ -148,10 +165,10 @@ class TestDirectApiErrorClassification:
 
         mock_client_cls.return_value.__enter__.return_value.post.return_value = _api_response_mock(data=[])
         mixin = self._mixin()
-        mixin._confirm_receipt_via_direct_api = MagicMock()  # type: ignore[attr-defined]
+        mixin._confirm_receipt_via_direct_api = MagicMock()
 
         with pytest.raises(CourtDocumentDownloadError) as exc_info:
-            mixin._download_via_direct_api(  # type: ignore[attr-defined]
+            mixin._download_via_direct_api(
                 "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?sdbh=s&qdbh=q&sdsin=t", MagicMock()
             )
 
@@ -201,33 +218,52 @@ class TestDirectApiErrorClassification:
         assert exc_info.value.degradable is False
 
     @patch(f"{_ZXFW_MOD}.time.sleep")
-    def test_all_files_failed_raises_file_download_failed(self, mock_sleep):
-        """列表拿到了但一份文件都没落盘：不再「假成功」，抛可降级的文件失败。"""
+    def test_all_files_failed_network_layer_is_retriable_and_degradable(self, mock_sleep):
+        """网络层失败（超时/断连/5xx）：浏览器可能换得到文件，可排队重跑也可降级。"""
         from apps.automation.services.scraper.scrapers.court_document.errors import (
             ZXFW_FILE_DOWNLOAD_FAILED,
             CourtDocumentDownloadError,
         )
 
-        mixin = self._mixin()
-        documents = [
-            {"c_wsmc": "告知书", "wjlj": "https://oss/a.pdf"},
-            {"c_wsmc": "传票", "wjlj": "https://oss/b.pdf"},
-        ]
-        mixin._confirm_receipt_via_direct_api = MagicMock()  # type: ignore[attr-defined]
-        mixin._fetch_documents_via_direct_api = MagicMock(return_value=documents)  # type: ignore[attr-defined]
-        mixin._download_document_directly = MagicMock(return_value=(False, None, "403 Forbidden"))  # type: ignore[attr-defined]
-        mixin._save_documents_batch = MagicMock(return_value={})  # type: ignore[attr-defined]
+        mixin = _all_files_failing_mixin(self._mixin(), "下载失败: ConnectTimeout")
 
         with pytest.raises(CourtDocumentDownloadError) as exc_info:
-            mixin._download_via_direct_api(  # type: ignore[attr-defined]
+            mixin._download_via_direct_api(
                 "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?sdbh=s&qdbh=q&sdsin=t", MagicMock()
             )
 
         exc = exc_info.value
         assert exc.code == ZXFW_FILE_DOWNLOAD_FAILED
         assert exc.retriable is True
-        assert exc.degradable is True, "文件直链失败可能是缺页面会话，浏览器点击值得一试"
-        assert "403 Forbidden" in str(exc)
+        assert exc.degradable is True, "网络层失败换浏览器可能换得通，值得降级"
+        assert "ConnectTimeout" in str(exc)
+
+    @patch(f"{_ZXFW_MOD}.time.sleep")
+    def test_all_files_failed_oss_access_denied_is_neither_retriable_nor_degradable(self, mock_sleep):
+        """403 + SignatureDoesNotMatch：文件直链的签名/权限被服务端判死叫换浏览器、重跑都不会好。
+
+        ``_last_file_failure_code`` 真实由 ``_download_document_directly`` 从 OSS 403 响应体里
+        抽出来（谁负责抽见 ``TestDownloadDocumentDirectlyOssError``）。
+        """
+        from apps.automation.services.scraper.scrapers.court_document.errors import (
+            ZXFW_FILE_ACCESS_DENIED,
+            CourtDocumentDownloadError,
+        )
+
+        mixin = _all_files_failing_mixin(self._mixin(), "下载失败: HTTP 403 SignatureDoesNotMatch（签名不匹配）")
+        mixin._last_file_failure_code = "SignatureDoesNotMatch"
+
+        with pytest.raises(CourtDocumentDownloadError) as exc_info:
+            mixin._download_via_direct_api(
+                "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?sdbh=s&qdbh=q&sdsin=t", MagicMock()
+            )
+
+        exc = exc_info.value
+        assert exc.code == ZXFW_FILE_ACCESS_DENIED
+        assert exc.retriable is False
+        assert exc.degradable is False, "签名被拒是确定性的，换浏览器只会拿到同一个 403"
+        assert "SignatureDoesNotMatch" in str(exc)
+        assert exc.context["file_failure_code"] == "SignatureDoesNotMatch"
 
     @patch(f"{_ZXFW_MOD}.time.sleep")
     def test_partial_success_keeps_result_and_reports_failed_details(self, mock_sleep):
@@ -237,14 +273,14 @@ class TestDirectApiErrorClassification:
             {"c_wsmc": "告知书", "wjlj": "https://oss/a.pdf"},
             {"c_wsmc": "传票", "wjlj": "https://oss/b.pdf"},
         ]
-        mixin._confirm_receipt_via_direct_api = MagicMock()  # type: ignore[attr-defined]
-        mixin._fetch_documents_via_direct_api = MagicMock(return_value=documents)  # type: ignore[attr-defined]
-        mixin._download_document_directly = MagicMock(  # type: ignore[attr-defined]
+        mixin._confirm_receipt_via_direct_api = MagicMock()
+        mixin._fetch_documents_via_direct_api = MagicMock(return_value=documents)
+        mixin._download_document_directly = MagicMock(
             side_effect=[(True, "/tmp/a.pdf", None), (False, None, "timeout")]
         )
-        mixin._save_documents_batch = MagicMock(return_value={})  # type: ignore[attr-defined]
+        mixin._save_documents_batch = MagicMock(return_value={})
 
-        result = mixin._download_via_direct_api(  # type: ignore[attr-defined]
+        result = mixin._download_via_direct_api(
             "https://zxfw.court.gov.cn/zxfw/#/pagesAjkj/app/wssd/index?sdbh=s&qdbh=q&sdsin=t", MagicMock()
         )
 
@@ -253,18 +289,90 @@ class TestDirectApiErrorClassification:
         assert result["failed_details"] == [{"name": "传票", "error": "timeout"}]
 
 
+class TestZxfwFileGetHeaders:
+    """文件 GET 不能带 Content-Type：OSS V1 预签名把它签进待签串了。
+
+    2026-12-08 实测（同一真实预签名 URL）：裸 GET 200、只加 ``Content-Type: application/json``
+    就 403 ``SignatureDoesNotMatch``、带完整浏览器头但删掉 Content-Type 又回到 200。
+    """
+
+    def test_file_get_headers_have_no_content_type(self):
+        from apps.automation.services.scraper.scrapers.court_document._zxfw_direct_api_mixin import (
+            _ZXFW_BROWSER_HEADERS,
+            _ZXFW_FILE_HEADERS,
+        )
+
+        lowered = {name.lower(): value for name, value in _ZXFW_FILE_HEADERS.items()}
+
+        assert "content-type" not in lowered, "文件 GET 带 Content-Type 会把 OSS 预签名算坏 → 403"
+        # 其余浏览器头不进签名（实测带它们仍回 200），不能连坐删掉
+        assert lowered["user-agent"] and lowered["referer"]
+        assert set(lowered) == {name.lower() for name in _ZXFW_BROWSER_HEADERS} - {"content-type"}
+
+    def test_list_api_headers_keep_content_type(self):
+        from apps.automation.services.scraper.scrapers.court_document._zxfw_direct_api_mixin import (
+            _ZXFW_BROWSER_HEADERS,
+        )
+
+        lowered = {name.lower(): value for name, value in _ZXFW_BROWSER_HEADERS.items()}
+
+        assert lowered["content-type"] == "application/json", "列表接口/签收确认是 POST JSON，必须带"
+
+
+class TestDownloadDocumentDirectlyOssError:
+    """403 的真因写在 OSS 响应体里（``<Code>``），只 ``raise_for_status()`` 就只剩 '403 Forbidden'。"""
+
+    _OSS_403_BODY = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        "<Error><Code>SignatureDoesNotMatch</Code>"
+        "<Message>The request signature we calculated does not match the signature you provided.</Message>"
+        "<StringToSign>GET\n\napplication/json\n1796720312\n/zxfy2-oss/wssdclxz/0000_1.pdf</StringToSign>"
+        "<RequestId>0000-0000-0000-0000</RequestId>"
+        "<HostId>zxfy2-oss.oss-cn-north-2-gov-1.aliyuncs.com</HostId>"
+        "</Error>"
+    )
+
+    def _mixin(self) -> Any:
+        from apps.automation.services.scraper.scrapers.court_document._zxfw_direct_api_mixin import ZxfwDirectApiMixin
+
+        return ZxfwDirectApiMixin()
+
+    @patch("httpx.Client")
+    def test_oss_code_surfaces_in_error_message(self, mock_client_cls, tmp_path):
+        import httpx
+
+        url = "https://oss.example.invalid/wssdclxz/0000_1.pdf"
+        mock_client_cls.return_value.__enter__.return_value.get.return_value = httpx.Response(
+            403, request=httpx.Request("GET", url), text=self._OSS_403_BODY
+        )
+        mixin = self._mixin()
+
+        success, file_path, error = mixin._download_document_directly(
+            {"c_wsmc": "告知书", "c_wjgs": "pdf", "wjlj": url}, tmp_path
+        )
+
+        assert success is False
+        assert file_path is None
+        assert error is not None
+        assert "403" in error
+        assert "SignatureDoesNotMatch" in error, "日志里必须能直接搜到 OSS 的 Code"
+        assert "does not match the signature" in error, "Message 也要带上，不然只知道签名错不知错在哪"
+        assert "StringToSign" not in error, "回显的待签串含签名原文，不许进错误文案"
+        assert mixin._last_file_failure_code == "SignatureDoesNotMatch"
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # 2. 纯 API 模式懒创建浏览器（run 级集成见 test_zxfw_scraper_round8.py）
 # ──────────────────────────────────────────────────────────────────────────────
 
 
 class TestEnsureBrowserContext:
-    def _scraper(self) -> object:
+    def _scraper(self) -> Any:
         from apps.automation.services.scraper.scrapers.court_document.zxfw_scraper import ZxfwCourtScraper
 
         scraper = ZxfwCourtScraper.__new__(ZxfwCourtScraper)
         scraper.browser_service = MagicMock()
-        scraper.page = None
+        scraper.page = None  # type: ignore[assignment]
         scraper.context = None
         return scraper
 
@@ -307,7 +415,7 @@ class TestEnsureBrowserContext:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-def _valid_api_data(**overrides: object) -> dict[str, object]:
+def _valid_api_data(**overrides: Any) -> dict[str, Any]:
     base = {
         "c_sdbh": "sdbh-1",
         "c_stbh": "stbh-1",
@@ -405,7 +513,7 @@ def _make_task(*, status: str = "failed") -> MagicMock:
 
 
 class TestHandleSmsDownloadFailedRetryDedup:
-    def _mixin(self) -> object:
+    def _mixin(self) -> Any:
         from apps.automation.services.sms._sms_download_mixin import SMSDownloadMixin
 
         return SMSDownloadMixin()
@@ -459,7 +567,7 @@ class TestHandleSmsDownloadFailedRetryDedup:
 
 
 class TestCreateDownloadTaskDedup:
-    def _mixin(self) -> object:
+    def _mixin(self) -> Any:
         from apps.automation.services.sms._sms_download_mixin import SMSDownloadMixin
 
         return SMSDownloadMixin()

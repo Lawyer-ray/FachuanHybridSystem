@@ -248,6 +248,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         sender: str = "",
         device_mark: str = "",
         materials_label: str = "客户转交材料",
+        process_options: dict[str, Any] | None = None,
     ) -> CourtSMS:  # pragma: no cover
         """提交短信/客户转交材料，创建记录并触发异步处理
 
@@ -267,6 +268,9 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         幂等保护：同一内容短时间内重复提交（转发器重试/重复点击）直接返回
         已有记录，不重复触发处理，避免重复下载/CaseLog/群通知等副作用。
         客户转交通道的正文是「文件名清单 + 时间戳」，天然不会被误判为重复。
+
+        ``process_options`` 是本次提交的临时参数（如手工补输的手机号后四位），
+        只随异步任务进内存、不落库；传 None 时行为与之前完全一致。
         """
         # `materials_label` 是正文里「这批文件是什么」的前缀：客户转交是默认口径，
         # 手机号代收（一张网送达）传「送达文书」——写错会让归档 markdown 把法院送达
@@ -340,6 +344,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 task_id = submit_task(
                     "apps.automation.workers.court_sms_tasks.process_sms",
                     sms.id,
+                    process_options,
                     task_name=f"court_sms_processing_{sms.id}",
                 )
                 logger.info("提交异步处理任务: SMS ID=%s, Task ID=%s", sms.id, task_id)

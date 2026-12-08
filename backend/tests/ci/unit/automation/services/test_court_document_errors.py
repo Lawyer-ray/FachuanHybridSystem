@@ -20,7 +20,7 @@ import pytest
 from apps.automation.services.scraper.scrapers.court_document import errors as court_document_errors
 from apps.automation.services.scraper.scrapers.court_document.errors import CourtDocumentDownloadError
 
-# 与 errors.py 文档表格一一对应的 9 个错误码（固定集合，增删都要同步本列表）。
+# 与 errors.py 文档表格一一对应的 11 个错误码（固定集合，增删都要同步本列表）。
 ERROR_CODE_NAMES = [
     "ZXFW_LINK_INVALID",
     "ZXFW_URL_PARAMS_MISSING",
@@ -28,6 +28,9 @@ ERROR_CODE_NAMES = [
     "ZXFW_API_ERROR",
     "ZXFW_NO_DOCUMENTS",
     "ZXFW_FILE_DOWNLOAD_FAILED",
+    "ZXFW_FILE_ACCESS_DENIED",
+    "ZXFW_IDENTITY_VERIFY_REQUIRED",
+    "ZXFW_IDENTITY_VERIFY_FAILED",
     "ZXFW_BROWSER_UNAVAILABLE",
     "ZXFW_ALL_METHODS_FAILED",
     "COURT_PLATFORM_UNSUPPORTED",

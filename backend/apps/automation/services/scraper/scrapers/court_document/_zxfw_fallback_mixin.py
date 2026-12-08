@@ -37,12 +37,15 @@ class ZxfwFallbackMixin:  # pragma: no cover
     def _find_pdf_iframe(self) -> Any | None:  # pragma: no cover
         """查找页面中的 PDF viewer iframe"""
         try:
-            frame = self.page.frame_locator("#if")
-            logger.info("[DEBUG] 通过 #if 找到 iframe")
-            return frame
+            # frame_locator() 只构造定位器、**不校验存在性**：0 个 iframe 的页面也照样
+            # 打印「找到 iframe」，然后等 #download 超时（假绿灯，见
+            # docs/analysis/zxfw-oss-403-2026-12-08/SUMMARY.md RC-3）。先用 count() 真探测。
+            if self.page.locator("iframe#if").count() > 0:
+                logger.info("[DEBUG] 通过 #if 找到 iframe")
+                return self.page.frame_locator("#if")
+            logger.info("[DEBUG] 页面没有 #if iframe，开始扫描全部 iframe")
         except Exception:
             logger.debug("定位 PDF viewer iframe 失败（已忽略）", exc_info=True)
-            pass
         iframes = self.page.locator("iframe").all()
         for i, iframe in enumerate(iframes):
             src = iframe.get_attribute("src") or ""

@@ -9,6 +9,11 @@
 降级纪律（错误分类见 ``errors.py``）：直连失败后**只有 degradable 的错误**才降级开浏览器；
 浏览器可用性用 ``browser_binary_available()`` 真探测（包 + Chromium 二进制都得在），
 探测不到则抛 ``ZXFW_BROWSER_UNAVAILABLE`` 并把直连真因一并写进文案。
+
+降级前还有一道能力闸门：一张网的送达页会先问「手机号后四位」，没过核验页面根本不发
+``getWsListBySdbhNew``，而没装 ``backend/plugins`` 私有插件的机型连核验接口都没有——
+两条浏览器路只会各自超时。这类机型直接抛 ``ZXFW_IDENTITY_VERIFY_REQUIRED``（不重试、
+不降级），并把直连真因一并写进 detail。直连本身不需要插件，闸门只能在直连之后。
 """
 
 from __future__ import annotations
@@ -18,11 +23,25 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ._zxfw_direct_api_mixin import ZxfwDirectApiMixin
+from ._zxfw_direct_api_mixin import (
+    _FAILED_DETAILS_PREVIEW_COUNT,
+    ZxfwDirectApiMixin,
+    _missing_url_param_names,
+    _summarize_failed_details,
+)
 from ._zxfw_fallback_mixin import ZxfwFallbackMixin
-from ._zxfw_intercept_mixin import ZxfwInterceptMixin
+from ._zxfw_intercept_mixin import ZXFW_IDENTITY_VERIFY_DETAIL, ZxfwInterceptMixin, page_requires_identity_verification
 from .base_court_scraper import BaseCourtDocumentScraper
-from .errors import ZXFW_ALL_METHODS_FAILED, ZXFW_BROWSER_UNAVAILABLE, CourtDocumentDownloadError
+from .errors import (
+    ZXFW_ALL_METHODS_FAILED,
+    ZXFW_BROWSER_UNAVAILABLE,
+    ZXFW_FILE_DOWNLOAD_FAILED,
+    ZXFW_IDENTITY_VERIFY_FAILED,
+    ZXFW_IDENTITY_VERIFY_REQUIRED,
+    ZXFW_NO_DOCUMENTS,
+    ZXFW_URL_PARAMS_MISSING,
+    CourtDocumentDownloadError,
+)
 
 logger = logging.getLogger("apps.automation")
 
@@ -36,6 +55,32 @@ def _preview_error(error: Exception | None, limit: int = _METHOD_ERROR_PREVIEW_C
         return "无"
     text = f"{type(error).__name__}: {error}"
     return text if len(text) <= limit else f"{text[:limit]}…"
+
+
+def _task_phone_tail4(task: Any) -> str:
+    """从下载任务配置里取「手机号后四位」（提交入口写进去的 ``zxfw_phone_tail4``）。
+
+    `config` 不是 dict 时一律当没填（单测里的 MagicMock、早期任务行都是这种），
+    不足 4 位也当没填：宁可报「缺后四位」让律师补，也不能拿半截串去撞法院的核验——
+    撞错的代价是「后四位不对」，比「缺后四位」难排查。
+    """
+    config = getattr(task, "config", None)
+    if not isinstance(config, dict):
+        return ""
+    code = "".join(ch for ch in str(config.get("zxfw_phone_tail4") or "") if ch.isalnum())
+    return code if len(code) == 4 else ""
+
+
+def _document_data_from_ref(filename: str, url: str) -> dict[str, str]:
+    """把 ``DocumentRef`` 的（含扩展名的文件名, 直链）还原成本仓保存文书用的 dict。
+
+    ``_download_document_directly`` 会自己拼 ``{c_wsmc}.{c_wjgs}``，所以这里必须拆开，
+    否则会存成 ``告知书.pdf.pdf``。
+    """
+    stem, dot, ext = filename.rpartition(".")
+    if not dot or not stem:
+        return {"wjlj": url, "c_wsmc": filename or "文书", "c_wjgs": "pdf"}
+    return {"wjlj": url, "c_wsmc": stem, "c_wjgs": ext.lower()}
 
 
 class ZxfwCourtScraper(ZxfwDirectApiMixin, ZxfwInterceptMixin, ZxfwFallbackMixin, BaseCourtDocumentScraper):  # type: ignore
@@ -77,6 +122,101 @@ class ZxfwCourtScraper(ZxfwDirectApiMixin, ZxfwInterceptMixin, ZxfwFallbackMixin
         except BrowserInstallError as exc:
             raise self._browser_unavailable_error(direct_api_error) from exc
         return True
+
+    def _download_via_browser_identity(
+        self, digits: str, download_dir: Path, direct_api_error: Exception | None = None
+    ) -> dict[str, Any]:  # pragma: no cover
+        """无插件机型：用「浏览器 + 手机号后四位」过送达页核验后再下文书。
+
+        为什么复用 ``sms/collect`` 而不是在这里再写一套 Playwright：那两步（打送达页、
+        逐字敲后四位、从页面自己的请求里抄文书清单）已经有实测过的实现和单测
+        （uni-app 输入框必须走键盘事件，JS 改 value 框架不认），重写一份必然漂移。
+        这里只负责后半段：拿到的直链交给 ``_download_document_directly``——它用的
+        文件头集已按 OSS 预签名要求去过 ``Content-Type``（见 PIT-039）。
+        """
+        # 局部 import 同上：避免与 sms.collect 包绕成循环。
+        from apps.automation.services.sms.collect.browser import fetch_documents_via_browser
+        from apps.automation.services.sms.collect.zxfw_api import DeliveryKey, IdentityVerificationError
+
+        params = self._extract_url_params(self.task.url)
+        if not params:
+            raise CourtDocumentDownloadError(
+                ZXFW_URL_PARAMS_MISSING,
+                f"链接缺少必需参数（无法打开送达页核验）: {_missing_url_param_names(self.task.url)}",
+                retriable=False,
+                degradable=False,
+            )
+        key = DeliveryKey(sdbh=params["sdbh"], qdbh=params["qdbh"], sdsin=params["sdsin"])
+        try:
+            documents = fetch_documents_via_browser(key, digits)
+        except IdentityVerificationError as exc:
+            # 后四位不对：律师自己改一位就好，排队重跑只会拿同四位再撞一次墙
+            raise CourtDocumentDownloadError(
+                ZXFW_IDENTITY_VERIFY_FAILED,
+                f"手机号后四位核验没通过（法院原话: {exc.message!s}），请核对后重新提交",
+                retriable=False,
+                degradable=False,
+                context={"sdbh": key.sdbh},
+            ) from exc
+
+        if not documents:
+            raise CourtDocumentDownloadError(
+                ZXFW_NO_DOCUMENTS,
+                "核验通过，但这条送达没有可取的文书（可能尚未生成），可稍后重试",
+                retriable=True,
+                degradable=False,
+                context={"sdbh": key.sdbh},
+            )
+
+        logger.info("浏览器核验路拿到 %s 份文书,开始下载", len(documents))
+        documents_with_results: list[tuple[dict[str, Any], tuple[bool, str | None, str | None]]] = []
+        downloaded_files: list[str] = []
+        success_count = 0
+        failed_count = 0
+        for i, document in enumerate(documents, 1):
+            document_data = _document_data_from_ref(document.filename, document.url)
+            logger.info("下载第 %s/%s 个文书: %s", i, len(documents), document_data["c_wsmc"])
+            result = self._download_document_directly(document_data=document_data, download_dir=download_dir)
+            success, filepath, _ = result
+            if success:
+                success_count += 1
+                if filepath:
+                    downloaded_files.append(filepath)
+            else:
+                failed_count += 1
+            documents_with_results.append((document_data, result))
+
+        db_save_result = self._save_documents_batch(documents_with_results)
+        failed_details = [
+            {"name": str(data.get("c_wsmc") or "未命名文书"), "error": error or "未知错误"}
+            for data, (success, _filepath, error) in documents_with_results
+            if not success
+        ]
+        if success_count == 0:
+            raise CourtDocumentDownloadError(
+                ZXFW_FILE_DOWNLOAD_FAILED,
+                f"核验通过但 {len(documents)} 份文书文件全部下载失败，前 "
+                f"{min(len(failed_details), _FAILED_DETAILS_PREVIEW_COUNT)} 条原因: "
+                f"{_summarize_failed_details(failed_details)}",
+                retriable=True,
+                degradable=False,
+                context={"document_count": len(documents), "failed_count": failed_count},
+            )
+        return {
+            "source": "zxfw.court.gov.cn",
+            "method": "browser_identity",
+            "document_count": len(documents),
+            "downloaded_count": success_count,
+            "failed_count": failed_count,
+            "files": downloaded_files,
+            "failed_details": failed_details,
+            "db_save_result": db_save_result,
+            "direct_api_error": {
+                "type": type(direct_api_error).__name__ if direct_api_error is not None else "",
+                "message": str(direct_api_error) if direct_api_error is not None else "",
+            },
+            "message": f"浏览器核验方式:成功下载 {success_count}/{len(documents)} 份文书",
+        }
 
     def _browser_unavailable_error(self, direct_api_error: Exception | None) -> CourtDocumentDownloadError:
         """构造「直连失败 + 浏览器不可用」复合错误：直连真因、浏览器缺失、跨平台修复命令三者都要出现。"""
@@ -168,6 +308,39 @@ class ZxfwCourtScraper(ZxfwDirectApiMixin, ZxfwInterceptMixin, ZxfwFallbackMixin
                 },
             )
 
+        # 能力闸门：降级开浏览器要先过送达页的「身份核验」（手机号后四位 / 证件号后四位），
+        # 而没装 backend/plugins 私有插件的机型连「核验接口」都没有——拦截器等不到列表请求、
+        # 页面点击点不到 #download，只会空转一分钟再报「三路全败」。
+        # 直连本身不需要插件，所以这道门必须在直连失败之后。
+        # 函数内局部 import：sms.collect 包的 __init__ 会拉起 service.py，而 service.py 反过来
+        # import 本包的 _zxfw_direct_api_mixin，模块级 import 会绕成循环。
+        from apps.automation.services.sms.collect.capability import plugins_available
+
+        if not plugins_available():
+            # 无插件机型唯一能过核验的路是「浏览器 + 手机号后四位」。后四位由
+            # `_sms_download_mixin._create_download_task` 从提交入口带进来（task.config），
+            # 有就照着走一遍律师的操作，没有才判死——这样「填了四位就一定能收」对
+            # 提交入口和后台任务都成立，而 task.config 里的键不会变成没人读的死管道。
+            tail4 = _task_phone_tail4(getattr(self, "task", None))
+            if tail4:
+                logger.info("无插件机型，用任务里已有的手机号后四位走浏览器核验路")
+                return self._download_via_browser_identity(tail4, download_dir, direct_api_error)
+            raise CourtDocumentDownloadError(
+                ZXFW_IDENTITY_VERIFY_REQUIRED,
+                f"直连失败（{_preview_error(direct_api_error)}）；"
+                "降级开浏览器要先过送达页的「身份核验」（手机号后四位 / 证件号后四位），"
+                "这只有收到短信的人做得到，自动化过不去；"
+                "本机也没有 backend/plugins 私有插件可走纯 API 核验。"
+                "请改用「短信 + 后四位代收」入口取文书",
+                retriable=False,
+                degradable=False,
+                context={
+                    "direct_api_error": str(direct_api_error) if direct_api_error is not None else "",
+                    "direct_api_code": getattr(direct_api_error, "code", ""),
+                    "plugins_available": False,
+                },
+            )
+
         # 契约 A（L1 提供）：真探测 Playwright 包 + Chromium 二进制都在，缺失返回 False 而不抛
         from apps.core.services.browser import browser_binary_available
 
@@ -211,6 +384,22 @@ class ZxfwCourtScraper(ZxfwDirectApiMixin, ZxfwInterceptMixin, ZxfwFallbackMixin
                         "timestamp": time.time(),
                         "error": str(e),
                         "error_type": type(e).__name__,
+                    },
+                )
+
+            # 拦截已经失败，页面还停在「身份核验」闸门：页面点击只会再白等 15s
+            # （0 button / 0 iframe 全超时）。这里必须显式判：run() 不会因为
+            # degradable=False 就跳过第三路，它只是 catch 住异常就继续往下走。
+            if page_requires_identity_verification(getattr(self, "page", None)):
+                raise CourtDocumentDownloadError(
+                    ZXFW_IDENTITY_VERIFY_REQUIRED,
+                    ZXFW_IDENTITY_VERIFY_DETAIL,
+                    retriable=False,
+                    degradable=False,
+                    context={
+                        "url": self.task.url,
+                        "method": "api_intercept",
+                        "api_intercept_error": str(api_intercept_error),
                     },
                 )
 

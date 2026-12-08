@@ -9,7 +9,12 @@ import type { CourtSmsCollectCapability } from '../../../api'
 export function capabilityHint(capability: CourtSmsCollectCapability | null): string {
   if (!capability) return '正在检查这台机器怎么取文书…'
   if (capability.mode === 'api') return '本机有插件：直连法院接口核验后四位，点一下就收'
-  return '会把送达页用浏览器打开、自动填后四位（约几秒）'
+  return '这台机器没有私有插件，必须填手机号后四位（会用浏览器打开送达页核验）'
+}
+
+/** 这台机型是否必须填后四位（无插件 = 只能浏览器核验，没后四位寸步难行） */
+export function digitsRequired(capability: CourtSmsCollectCapability | null): boolean {
+  return capability?.mode === 'browser'
 }
 
 /** 后端阶段 → 正在干什么 */

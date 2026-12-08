@@ -23,10 +23,19 @@ describe('TailDigitsPanel', () => {
     expect(screen.getByText(/本机有插件：直连法院接口核验后四位/)).toBeTruthy()
   })
 
-  it('没插件：提前说明会把送达页用浏览器打开', () => {
+  it('没插件：明确要求填后四位，并说明会用浏览器打开送达页', () => {
     render(<TailDigitsPanel digits="" onDigitsChange={vi.fn()} capability={BROWSER_CAP} />)
 
-    expect(screen.getByText(/会把送达页用浏览器打开/)).toBeTruthy()
+    expect(screen.getByText(/没有私有插件，必须填手机号后四位/)).toBeTruthy()
+  })
+
+  it('必填：input 带 required / aria-required，提示位前面有「必填」标识', () => {
+    render(<TailDigitsPanel digits="" onDigitsChange={vi.fn()} capability={BROWSER_CAP} required />)
+
+    const input = screen.getByLabelText('手机号后四位') as HTMLInputElement
+    expect(input.required).toBe(true)
+    expect(input.getAttribute('aria-required')).toBe('true')
+    expect(screen.getByText('必填')).toBeTruthy()
   })
 
   it('能力还没探到：先说「正在检查」，不留空白', () => {
