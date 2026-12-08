@@ -2,7 +2,7 @@
  * 记忆「分组列表」：一个作用域一段（个人 / 团队 / 律所），只有个人层可删。
  *
  * 从 MemoryDrawer 拆出（后者超软红线）。删除入口只出现在个人层——团队/律所层
- * 由策展提升管理（`MemoryPromoteDialog`），界面给删除钮会与后端口径冲突。
+ * 由策展提升管理（`MemoryPromoteForm`），界面给删除钮会与后端口径冲突。
  */
 
 import { Trash2 } from 'lucide-react'

@@ -1,7 +1,7 @@
 /**
  * 记忆界面的类型名 / 作用域名 / 字符上限（抽屉与策展对话框共用）。
  *
- * `KIND_LABEL` 原先在 MemoryDrawer 与 MemoryPromoteDialog 各写一份（值完全相同），
+ * `KIND_LABEL` 原先在 MemoryDrawer 与 MemoryPromoteForm 各写一份（值完全相同），
  * 改一处忘一处的风险是实际发生过的，故抽到本文件做单一来源。
  */
 

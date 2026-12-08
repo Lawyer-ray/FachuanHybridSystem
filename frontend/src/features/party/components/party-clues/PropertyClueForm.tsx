@@ -1,5 +1,12 @@
 /**
- * 财产线索的新建 / 编辑弹窗。
+ * 财产线索的新建 / 编辑表单 —— **长在列表那一格里**，不再弹在当事人抽屉上面。
+ *
+ * 为什么不再是弹窗：入口在当事人抽屉的「财产线索」tab 里，弹窗会在抽屉上再压一个
+ * 440px 的窗口（抽屉 640px），底层列表被压暗、看不清自己是在给哪位当事人加线索；
+ * 关掉哪一层都像丢了东西。现在点「新建线索 / 编辑」就把 tab 内容换成这张表，
+ * 保存或取消后回到列表。
+ *
+ * 表单本身的两条口径是刻意的：
  *
  * 两条口径是刻意的：
  * - **类型先选，内容按类型带模板骨架**：新建时按类型取一次后端模板（银行账户给
@@ -16,14 +23,6 @@ import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { errMessage } from '@/lib/errors'
 
@@ -50,15 +49,14 @@ async function fetchSkeleton(type: ClueType): Promise<string | null> {
   }
 }
 
-export function PropertyClueDialog({
-  open,
-  onOpenChange,
+export function PropertyClueForm({
   partyId,
   clue,
+  onClose,
   onSaved,
 }: {
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  /** 收起表单、回到列表 */
+  onClose: () => void
   partyId: number
   /** null = 新建；给一条 = 编辑它 */
   clue: PropertyClue | null
@@ -88,10 +86,9 @@ export function PropertyClueDialog({
     setTemplateFailed(false)
   }, [])
 
-  // 每次打开都搬到初始态；新建顺手抓一次当前类型的骨架
+  // 每次挂载（父级换 clue 就重挂一次）搬到初始态；新建顺手抓一次当前类型的骨架
   useEffect(() => {
-    if (!open) return
-    // 作废在途的模板请求：上一次开窗没回来的响应不能写进这一次的表单
+    // 作废在途的模板请求：上一次打开没回来的响应不能写进这一次的表单
     templateSeq.current += 1
     const initial = toClueType(clue?.clue_type)
     setClueType(initial)
@@ -101,7 +98,7 @@ export function PropertyClueDialog({
     lastTemplate.current = ''
     // 编辑不预填：那份内容已经是律师写好的
     if (clue == null) void applyTemplate(initial)
-  }, [open, clue, applyTemplate])
+  }, [clue, applyTemplate])
 
   const save = useMutation({
     mutationFn: () =>
@@ -111,7 +108,7 @@ export function PropertyClueDialog({
     onSuccess: () => {
       toast.success(clue == null ? '线索已添加' : '线索已保存')
       onSaved()
-      onOpenChange(false)
+      onClose()
     },
     onError: (err) => setError(errMessage(err, '保存失败，请稍后重试')),
   })
@@ -127,84 +124,75 @@ export function PropertyClueDialog({
   }
 
   return (
-    <Dialog
-      open={open}
-      // 保存中不许 Esc / 点遮罩关掉：请求已发出，关窗只会让人以为没保存
-      onOpenChange={(next) => {
-        if (!pending) onOpenChange(next)
-      }}
-    >
-      {/* minmax(0,1fr)：DialogContent 是单列 auto grid，长账号会把列撑宽、右侧控件被挤出视口 */}
-      <DialogContent className="grid-cols-[minmax(0,1fr)] max-h-[calc(100%-2rem)] overflow-y-auto sm:max-w-[440px]">
-        <DialogHeader>
-          <DialogTitle className="text-lead">{editing ? '编辑财产线索' : '新增财产线索'}</DialogTitle>
-          <DialogDescription className="mt-0.5 text-small">
+    <section className="rounded-card border border-border bg-card p-3.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-lead">{editing ? '编辑财产线索' : '新增财产线索'}</h3>
+          <p className="mt-0.5 text-small leading-[1.6] text-muted-foreground">
             {editing
               ? '类型与内容都会写回这条线索；附件在列表行里上传与删除。'
               : '先选类型，内容会自动带一段填表骨架（可以改）。'}
-          </DialogDescription>
-        </DialogHeader>
+          </p>
+        </div>
+        {/* 保存中不许关掉：请求已发出，收起只会让人以为没保存 */}
+        <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={onClose}>
+          收起
+        </Button>
+      </div>
 
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault()
-            save.mutate()
-          }}
-        >
-          <label className="flex flex-col gap-1.5">
-            <span className="text-small font-medium">线索类型</span>
-            <select
-              className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
-              value={clueType}
-              disabled={pending}
-              onChange={(e) => handleTypeChange(e.target.value)}
-            >
-              {CLUE_TYPES.map((type) => (
-                <option key={type} value={type}>
-                  {CLUE_TYPE_LABEL[type]}
-                </option>
-              ))}
-            </select>
-          </label>
+      <form
+        className="mt-3 flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault()
+          save.mutate()
+        }}
+      >
+        <label className="flex flex-col gap-1.5">
+          <span className="text-small font-medium">线索类型</span>
+          <select
+            className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
+            value={clueType}
+            disabled={pending}
+            onChange={(e) => handleTypeChange(e.target.value)}
+          >
+            {CLUE_TYPES.map((type) => (
+              <option key={type} value={type}>
+                {CLUE_TYPE_LABEL[type]}
+              </option>
+            ))}
+          </select>
+        </label>
 
-          <label className="flex flex-col gap-1.5">
-            <span className="text-small font-medium">线索内容</span>
-            <Textarea
-              className="min-h-[150px] text-small leading-[1.7]"
-              value={content}
-              disabled={pending}
-              placeholder="可填写户名、账号、开户行、金额、线索来源等"
-              onChange={(e) => setContent(e.target.value)}
-            />
-          </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-small font-medium">线索内容</span>
+          <Textarea
+            className="min-h-[150px] text-small leading-[1.7]"
+            value={content}
+            disabled={pending}
+            placeholder="可填写户名、账号、开户行、金额、线索来源等"
+            onChange={(e) => setContent(e.target.value)}
+          />
+        </label>
 
-          {templateFailed && content.trim() === '' ? (
-            <p className="text-meta text-muted-foreground">模板暂时取不到，可直接填写内容</p>
-          ) : null}
+        {templateFailed && content.trim() === '' ? (
+          <p className="text-meta text-muted-foreground">模板暂时取不到，可直接填写内容</p>
+        ) : null}
 
-          {error ? (
-            <p role="alert" className="text-small leading-relaxed text-destructive">
-              {error}
-            </p>
-          ) : null}
+        {error ? (
+          <p role="alert" className="text-small leading-relaxed text-destructive">
+            {error}
+          </p>
+        ) : null}
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={pending}
-              onClick={() => onOpenChange(false)}
-            >
-              取消
-            </Button>
-            <Button type="submit" size="sm" disabled={pending}>
-              {pending ? '保存中…' : '保存'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={pending} onClick={onClose}>
+            取消
+          </Button>
+          <Button type="submit" size="sm" disabled={pending}>
+            {pending ? '保存中…' : '保存'}
+          </Button>
+        </div>
+      </form>
+    </section>
   )
 }

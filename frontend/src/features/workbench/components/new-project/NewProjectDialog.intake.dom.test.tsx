@@ -211,3 +211,72 @@ describe('新建项目：从合同文件识别', () => {
     expect(screen.getByLabelText('从合同文件识别').hasAttribute('disabled')).toBe(true)
   })
 })
+
+describe('新建项目：把合同拖进窗口', () => {
+  /** jsdom 没有真的 DataTransfer，按事件契约给个最小对象就够（只用到 types / files / dropEffect） */
+  function fileDrag(files: File[] = [contractFile()]) {
+    return { dataTransfer: { files, types: ['Files'], dropEffect: '' } }
+  }
+
+  /**
+   * 拖放挂在 **window** 上（`useWindowFileDrop`），不是面板：面板边界不是用户的边界——
+   * 在面板外一点点松手，浏览器会直接打开文件、把填了一半的表单整个冲掉。
+   * 所以这里在「面板内的子元素」和「body」上各拖一次，都算数。
+   */
+  it('拖一份合同到窗口任意位置 → 松开就能识别，不需要先去点图标', async () => {
+    wrap(
+      <NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} onAnalyzeContract={api.analyze} />,
+    )
+
+    // 拖到「收费」那一片（面板深处的子元素，既不是输入框也不是图标）
+    const target = screen.getByRole('group', { name: '收费方式' })
+    fireEvent.dragOver(target, fileDrag())
+    expect(screen.getByText('松开即识别这份合同')).toBeTruthy()
+
+    // 在面板外（body）松手也一样：窗口级接管，且不会让浏览器去打开这个文件
+    const dropped = fireEvent.drop(document.body, fileDrag())
+    expect(dropped).toBe(false) // 返回 false = defaultPrevented，浏览器不会拿它当导航
+
+    await waitFor(() => expect(api.analyze).toHaveBeenCalledWith(expect.any(File)))
+    await waitFor(() =>
+      expect((screen.getByLabelText('项目名称') as HTMLInputElement).value).toBe(CONTRACT_NAME),
+    )
+    expect(screen.queryByText('松开即识别这份合同')).toBeNull()
+  })
+
+  it('拖的不是文件（选中文字 / 链接）→ 不弹提示层，也不拦默认行为', () => {
+    wrap(
+      <NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} onAnalyzeContract={api.analyze} />,
+    )
+
+    const notPrevented = fireEvent.dragOver(document.body, {
+      dataTransfer: { types: ['text/plain'], files: [], dropEffect: '' },
+    })
+
+    expect(notPrevented).toBe(true)
+    expect(screen.queryByText('松开即识别这份合同')).toBeNull()
+    expect(api.analyze).not.toHaveBeenCalled()
+  })
+
+  it('拖着文件直接离开窗口（没有 drop、也没有 dragleave）：提示层自己收起', async () => {
+    wrap(
+      <NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} onAnalyzeContract={api.analyze} />,
+    )
+
+    fireEvent.dragOver(document.body, fileDrag())
+    expect(screen.getByText('松开即识别这份合同')).toBeTruthy()
+
+    // 心跳（dragover）停了 → 半秒内收起。这条替代了不可靠的 dragenter/dragleave 配对。
+    await waitFor(() => expect(screen.queryByText('松开即识别这份合同')).toBeNull())
+    expect(api.analyze).not.toHaveBeenCalled()
+  })
+
+  it('没接上传端点时不接管拖放（不许在页面上凭空弹提示层）', () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+
+    const notPrevented = fireEvent.dragOver(document.body, fileDrag())
+
+    expect(notPrevented).toBe(true)
+    expect(screen.queryByText('松开即识别这份合同')).toBeNull()
+  })
+})

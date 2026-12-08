@@ -4,7 +4,7 @@
  * ## 设计取舍
  *
  * 1. **按作用域分组，但只读别人的层**。个人层可增删改；团队/律所层只展示
- *    （写入必须走策展提升，见 `MemoryPromoteDialog`）——后端
+ *    （写入必须走策展提升，见 `MemoryPromoteForm`）——后端
  *    `create_memory` 也拒绝非 lawyer 作用域，两侧口径一致。
  * 2. **待确认项单独置顶**。自动抽取（会话结束）与行为推断产出的记忆默认
  *    `pending`，不确认不进上下文。把它折叠在列表里等于让这个闸门形同虚设。
@@ -27,10 +27,11 @@ import { Brain } from 'lucide-react'
 import { fetchMemoryScopes, listMemories } from '../../memory-api'
 import type { MemoryKind } from '../../types'
 import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { cn } from '@/lib/utils'
 import { ActiveMemoryList } from './ActiveMemoryList'
 import { CuratePrompt } from './CuratePrompt'
 import { MemoryComposer } from './MemoryComposer'
-import { MemoryPromoteDialog } from './MemoryPromoteDialog'
+import { MemoryPromoteForm } from './MemoryPromoteForm'
 import { PendingMemorySection } from './PendingMemorySection'
 import { useMemoryMutations } from './use-memory-mutations'
 
@@ -66,7 +67,14 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="max-w-[min(560px,calc(100vw-1.75rem))]">
+      {/* 策展表单要两列放候选与改写，展开时把这层抽屉自己放宽 —— 宁可窗口变宽，
+          也不要在它上面再叠一个 720px 的弹窗（底层列表被压暗、看着像卡了） */}
+      <SheetContent
+        className={cn(
+          'max-w-[min(calc(100vw-1.75rem),560px)]',
+          promoteOpen && 'max-w-[min(calc(100vw-1.75rem),760px)]',
+        )}
+      >
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <Brain className="h-4 w-4 opacity-70" />
@@ -86,41 +94,45 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
             onConfirm={(ids, accept) => confirmMutation.mutate({ ids, accept })}
           />
 
-          <MemoryComposer
-            draft={draft}
-            onDraftChange={setDraft}
-            kind={draftKind}
-            onKindChange={setDraftKind}
-            creating={createMutation.isPending}
-            error={createMutation.isError ? createMutation.error.message : null}
-            onSubmit={() => createMutation.mutate({ content: draft.trim(), kind: draftKind })}
-          />
+          {promoteOpen ? (
+            <MemoryPromoteForm
+              open
+              onClose={() => setPromoteOpen(false)}
+              scopes={scopesQuery.data}
+              onPromoted={() => {
+                setPromoteOpen(false)
+                invalidate()
+              }}
+            />
+          ) : (
+            <>
+            <MemoryComposer
+              draft={draft}
+              onDraftChange={setDraft}
+              kind={draftKind}
+              onKindChange={setDraftKind}
+              creating={createMutation.isPending}
+              error={createMutation.isError ? createMutation.error.message : null}
+              onSubmit={() => createMutation.mutate({ content: draft.trim(), kind: draftKind })}
+            />
 
-          {/* 已生效：按作用域分组 */}
-          <ActiveMemoryList
-            active={active}
-            loading={memoriesQuery.isLoading}
-            onForget={(id) => forgetMutation.mutate(id)}
-            forgetting={forgetMutation.isPending}
-          />
+            {/* 已生效：按作用域分组 */}
+            <ActiveMemoryList
+              active={active}
+              loading={memoriesQuery.isLoading}
+              onForget={(id) => forgetMutation.mutate(id)}
+              forgetting={forgetMutation.isPending}
+            />
 
-          {canCurate && <CuratePrompt onOpen={() => setPromoteOpen(true)} />}
+            {canCurate && <CuratePrompt onOpen={() => setPromoteOpen(true)} />}
 
-          {memoriesQuery.isError && (
-            <p className="mt-4 text-small text-destructive">加载失败：{memoriesQuery.error.message}</p>
+            {memoriesQuery.isError && (
+              <p className="mt-4 text-small text-destructive">加载失败：{memoriesQuery.error.message}</p>
+            )}
+            </>
           )}
         </SheetBody>
       </SheetContent>
-
-      <MemoryPromoteDialog
-        open={promoteOpen}
-        onOpenChange={setPromoteOpen}
-        scopes={scopesQuery.data}
-        onPromoted={() => {
-          setPromoteOpen(false)
-          invalidate()
-        }}
-      />
     </Sheet>
   )
 }

@@ -13,6 +13,7 @@ import { draftFeeClause } from '../../api/fee-clause'
 import { ensureContractFolder, generateCaseFolder } from '../../api/folder'
 import { createProject, currentLawyerId } from '../../api/project'
 import { analyzeContractIntake } from '../../api/intake'
+import { linkContractToOa, lookupOaGuids, previewOaProject } from '../../api/oa-link'
 import type { CreateClientInput } from './PartyChips'
 import type { FeeClauseDraftInput } from './FeeClauseField'
 import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from './NewProjectDialog'
@@ -39,6 +40,11 @@ import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from
  *
  * **任一步失败只 toast、不阻塞进项目页**：合同已经建好了，文件夹没建出来不该把律师
  * 卡在对话框前面——他可以在项目页手动绑定后重生成。
+ *
+ * ═══ 从 OA 案号立项：建完要把 OA 三个字段写回合同 ═══
+ * 不回写的话，项目建出来就是「未建卷」，律师还得去项目页再导一次 OA——那正是本需求要
+ * 消掉的那几次点击。回写走 `POST /{id}/oa/link`（带已选定的 guid，不再按案号重新猜），
+ * 失败只 toast：立项本身已经成功，OA 关联可以在项目页补。
  */
 export function NewProjectDialogContainer({
   open,
@@ -109,12 +115,27 @@ export function NewProjectDialogContainer({
         fixedAmount: payload.fixedAmount,
         riskRate: payload.riskRate,
         customTerms: payload.customTerms,
+        startDate: payload.startDate ?? null,
         // 弹窗里手选的阶段优先；用户没动过那一排 chip 时就落默认集——空集时项目页推不出
         // 「下一步」，等于建了个死项目（案型 intl/special/advisor 没有可用阶段，两边都是空）
         representationStages: payload.representationStages ?? DEFAULT_STAGES_BY_CASE_TYPE[payload.caseType] ?? [],
         lawyerId,
         parties,
       })
+      if (contractId != null && payload.oa) {
+        // 带 guid 回写：后端不再按案号重查，多命中也不会绑错卷
+        try {
+          const linked = await linkContractToOa(contractId, { guid: payload.oa.guid, caseNo: payload.oa.caseNo })
+          toast.success(`已关联 OA 案号 ${linked.case_number || payload.oa.caseNo}`, {
+            id: 'newproj-oa',
+            duration: 5000,
+          })
+        } catch (e) {
+          toast.warning(errMessage(e, '项目已建好，但 OA 案号没关联上；可在项目页「办理」里再导'), {
+            id: 'newproj-oa',
+          })
+        }
+      }
       await qc.invalidateQueries({ queryKey: ['cases'] })
       toast.success('项目已创建', { id: 'newproj', duration: 4000 })
       onOpenChange(false)
@@ -143,6 +164,16 @@ export function NewProjectDialogContainer({
    * LLM 要跑几十秒，`analyzeContractIntake` 内部用的是 300s 上传超时，不要在这里包超时。
    */
   const handleAnalyzeContract = useCallback((file: File) => analyzeContractIntake(file), [])
+
+  /**
+   * 「从 OA 案号带出」的两个只读端点。
+   *
+   * 弹窗自己做「查 → 拉详情 → 挑卷 → 回填」的时序（`useOaIntake`），这里只接线：
+   * 两串调用都发请求、都不写库，失败原因由弹窗就地展示（与合同识别同口径）。
+   * OA 是用**当前登录律师本人**的凭证查的，所以不需要传律师 id。
+   */
+  const handleLookupOa = useCallback((caseNo: string) => lookupOaGuids(caseNo), [])
+  const handlePreviewOa = useCallback((guid: string) => previewOaProject(guid), [])
 
   const handleDraftFeeClause = useCallback(
     (input: FeeClauseDraftInput) => draftFeeClause({ draft: input }),
@@ -196,6 +227,8 @@ export function NewProjectDialogContainer({
       onCreateClient={handleCreateClient}
       onSearchPartyClients={handleSearchPartyClients}
       onAnalyzeContract={handleAnalyzeContract}
+      onLookupOa={handleLookupOa}
+      onPreviewOa={handlePreviewOa}
       prefill={prefill}
     />
   )

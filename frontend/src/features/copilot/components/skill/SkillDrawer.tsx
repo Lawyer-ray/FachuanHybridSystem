@@ -20,7 +20,7 @@ import { Sheet, SheetBody, SheetContent } from '@/components/ui/sheet'
 import { SkillDrawerHeader } from './SkillDrawerHeader'
 import { SkillEditor } from './SkillEditor'
 import { SkillList } from './SkillList'
-import { SkillPromoteDialog } from './SkillPromoteDialog'
+import { SkillPromoteForm } from './SkillPromoteForm'
 import { SkillQuotaBar } from './SkillQuotaBar'
 import { SkillReviewPanel } from './SkillReviewPanel'
 import { SkillTabs } from './SkillTabs'
@@ -52,6 +52,13 @@ export function SkillDrawer() {
               skill={drawer.reviewTarget}
               onClose={drawer.closeReview}
               onReviewed={drawer.handleReviewed}
+            />
+          ) : drawer.promoteTarget ? (
+            // 提审就地换视图：不再在抽屉上叠一个弹窗（见 SkillPromoteForm 头注释）
+            <SkillPromoteForm
+              skill={drawer.promoteTarget}
+              onClose={drawer.closePromote}
+              onPromoted={drawer.handlePromoted}
             />
           ) : (
             <>
@@ -92,14 +99,6 @@ export function SkillDrawer() {
           )}
         </SheetBody>
       </SheetContent>
-
-      <SkillPromoteDialog
-        skill={drawer.promoteTarget}
-        onOpenChange={(next) => {
-          if (!next) drawer.closePromote()
-        }}
-        onPromoted={drawer.handlePromoted}
-      />
 
       <ConfirmDialog
         open={drawer.confirmClose}

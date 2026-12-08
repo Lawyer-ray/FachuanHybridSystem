@@ -1,7 +1,7 @@
 /**
  * 策展对话框右栏：规则类型 + 改写框 + 闸门提示（原样提升 / 含敏感信息 / 律所层确认）。
  *
- * 从 MemoryPromoteDialog 拆出（后者超软红线）。改写是**必填且不得与来源原文相同**：
+ * 从 MemoryPromoteForm 拆出（后者超软红线）。改写是**必填且不得与来源原文相同**：
  * 这一条既完成脱敏，也把「具体案件事实」挡在跨人可见层之外。
  */
 
@@ -24,7 +24,7 @@ export function PromoteRuleEditor({
   onFirmAckChange,
 }: {
   target: 'team' | 'law_firm'
-  /** 已修正过的类型（律所层非法类型在父层已拉回惯例，见 MemoryPromoteDialog） */
+  /** 已修正过的类型（律所层非法类型在父层已拉回惯例，见 MemoryPromoteForm） */
   kind: MemoryKind
   onKindChange: (kind: MemoryKind) => void
   content: string

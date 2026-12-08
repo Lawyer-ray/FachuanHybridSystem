@@ -25,7 +25,7 @@ const toastStubs = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: v
 vi.mock('sonner', () => ({ toast: toastStubs }))
 
 import type { AgentSkill } from '../../types'
-import { SkillPromoteDialog } from './SkillPromoteDialog'
+import { SkillPromoteForm } from './SkillPromoteForm'
 
 /** 一条个人技能：服务端允许提升时才有 `can_promote` 与 `promotable_scopes` */
 function mineSkill(overrides: Partial<AgentSkill> = {}): AgentSkill {
@@ -74,7 +74,7 @@ function renderDialog(skill: AgentSkill) {
   const onPromoted = vi.fn()
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const wrap = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-  const view = render(<SkillPromoteDialog skill={skill} onOpenChange={vi.fn()} onPromoted={onPromoted} />, { wrapper: wrap })
+  const view = render(<SkillPromoteForm skill={skill} onClose={vi.fn()} onPromoted={onPromoted} />, { wrapper: wrap })
   return { ...view, onPromoted }
 }
 
@@ -94,7 +94,7 @@ beforeEach(() => {
   apiMock.submitAgentSkill.mockResolvedValue({ ...mineSkill(), review_status: 'pending' })
 })
 
-describe('SkillPromoteDialog：字段级错误', () => {
+describe('SkillPromoteForm：字段级错误', () => {
   it('技能名撞名：错误落在输入框下方，且不发提审请求', async () => {
     apiMock.validateAgentSkill.mockResolvedValue({
       ok: false,
@@ -116,7 +116,7 @@ describe('SkillPromoteDialog：字段级错误', () => {
   })
 })
 
-describe('SkillPromoteDialog：安全闸门', () => {
+describe('SkillPromoteForm：安全闸门', () => {
   it('hard 命中直接阻止提交，并写明原因', async () => {
     apiMock.validateAgentSkill.mockResolvedValue({
       ok: true,
@@ -148,7 +148,7 @@ describe('SkillPromoteDialog：安全闸门', () => {
   })
 })
 
-describe('SkillPromoteDialog：目标层', () => {
+describe('SkillPromoteForm：目标层', () => {
   it('目标层只渲染服务端 promotable_scopes 给的那几层', async () => {
     renderDialog(mineSkill({ promotable_scopes: ['law_firm', 'team'] }))
 

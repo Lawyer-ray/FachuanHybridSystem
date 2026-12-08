@@ -10,7 +10,7 @@ import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { ArchiveSummaryCard } from './archive/ArchiveSummaryCard'
 import { useArchiveChecklist } from './archive/use-archive-checklist'
 import { CaseDocumentsGroup } from './CaseDocumentsGroup'
-import { OaLinkDialog } from './OaLinkDialog'
+import { OaLinkPanel } from './OaLinkPanel'
 import { ProjectOaGroup } from './ProjectOaGroup'
 import { CourtActionsGroup } from './CourtActionsGroup'
 import { MilestoneList, NextActionCard } from './MilestoneUI'
@@ -241,6 +241,18 @@ export function CaseActionsSheet({
                 />
               )}
 
+              {/* 同步 OA 案号：就地展开在「按需办理」下面，不再叠一个同宽弹窗 */}
+              {oaLinkOpen && (
+                <div className="mt-3">
+                  <OaLinkPanel
+                    contractId={contractId}
+                    defaultCaseNo={oaCaseNumber}
+                    onLinked={onChanged}
+                    onClose={() => setOaLinkOpen(false)}
+                  />
+                </div>
+              )}
+
               {/* 项目级 ④ 归档：整个委托一起结案；抽屉里只留摘要，清单本体在工作台 */}
               <div className="mt-3">
                 <ArchiveSummaryCard
@@ -254,13 +266,6 @@ export function CaseActionsSheet({
                 />
               </div>
 
-              <OaLinkDialog
-                open={oaLinkOpen}
-                onOpenChange={setOaLinkOpen}
-                contractId={contractId}
-                defaultCaseNo={oaCaseNumber}
-                onLinked={onChanged}
-              />
             </>
           )}
 

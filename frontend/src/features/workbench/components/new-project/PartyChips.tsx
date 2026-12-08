@@ -85,13 +85,6 @@ export function PartyChips({
     <div className="flex flex-col gap-1.5">
       <span className="text-small font-[600] text-secondary-foreground">当事人</span>
 
-      {parties.length === 0 && (
-        <p className="text-meta leading-[1.6] text-muted-foreground">
-          还没认出当事人 —— 写成「甲诉乙买卖合同纠纷」这样的句子，我方 / 对方会自动认出来；
-          也可以直接在下面添加，留空也行，建好项目再补。
-        </p>
-      )}
-
       {ROWS.map((row) => {
         const list = parties.filter((p) => conflictSideOfRole(p.role) === row.side)
         if (list.length === 0) return null

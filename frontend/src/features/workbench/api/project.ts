@@ -123,6 +123,13 @@ export interface CreateProjectInput {
   parties?: { clientId: number; role: 'PRINCIPAL' | 'OPPOSING' | 'BENEFICIARY' }[]
   /** 从项目名认出的案由，落到初始案件的 `cause_of_action` */
   causeOfAction?: string
+  /**
+   * 收案日期（ISO）。不给就只落 `specified_date`（今天），`start_date` 交给后端默认。
+   *
+   * 从 OA 立项时必须用 OA 的**收案日期**：那是立案时间，不是律师补录这一天。
+   * 账期、逾期、归档到期全挂在它上面，写成今天等于把每个 OA 项目都算晚了一步。
+   */
+  startDate?: string | null
 }
 
 export async function createProject(
@@ -148,6 +155,7 @@ export async function createProject(
         case_type: input.caseType,
         status: 'active',
         specified_date: today,
+        ...(input.startDate ? { start_date: input.startDate } : {}),
         fee_mode: input.feeMode,
         ...(input.fixedAmount != null ? { fixed_amount: input.fixedAmount } : {}),
         ...(input.riskRate != null ? { risk_rate: input.riskRate } : {}),

@@ -155,10 +155,10 @@ describe('AppNavbar 渲染与全局检索', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '新建项目' }))
     // 此前这个按钮只弹一句「可先把材料上传到材料预处理归案」——等于告诉用户这里做不了。
     expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' })).toBeTruthy()
-    // 新版把「AI 导入合同 / OA 案号」两个大区块收成输入框右侧两个图标按钮：
-    // 它们只负责回填「项目名这一句话」，不再各占半屏。
+    // 导入入口只剩一个图标（合同文件）；OA 案号不再单独占一行，而是与项目名称**共用一个
+    // 输入框**——填案号就自动去 OA 查、把内容换成案名。
     expect(screen.getByLabelText('从合同文件识别')).toBeTruthy()
-    expect(screen.getByLabelText('从 OA 案号带出')).toBeTruthy()
+    expect(document.querySelector('[aria-label="从 OA 案号带出"]')).toBeNull()
   })
 
   it('「＋ 新建」菜单里的新建当事人：**就地**弹出建档弹窗（不跳页）', async () => {

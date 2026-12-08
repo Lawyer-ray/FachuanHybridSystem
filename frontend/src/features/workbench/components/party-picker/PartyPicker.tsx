@@ -7,7 +7,7 @@ import { useTypeaheadSearch } from '@/hooks/use-typeahead-search'
 
 import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
 import { searchPartyClients, type ClientPrefill, type PartyClientHit } from '../../api'
-import { NewPartyDialog, type PartyClientType } from './NewPartyDialog'
+import { NewPartyForm, type PartyClientType } from './NewPartyDialog'
 
 /**
  * 「添加当事人」的两条入口（项目编辑页与新建项目对话框**共用**，所以放在 components 层，
@@ -101,160 +101,166 @@ export function PartyPicker({
   }
 
   return (
-    <div className="flex items-start gap-2">
-      <div ref={wrapRef} className="relative min-w-0 flex-1">
-        {/* combobox 的 ARIA 与渲染条件同源：expanded 既是 aria-expanded 也是弹层条件 */}
-        <input
-          role="combobox"
-          aria-expanded={expanded}
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-label="搜索当事人"
-          className={inputCls}
-          value={keyword}
-          disabled={disabled}
-          placeholder={placeholder}
-          onChange={(e) => {
-            setKeyword(e.target.value)
-            setMode('search')
-            setOpen(true)
-          }}
-          onFocus={() => setOpen(true)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              // 关键：本组件在 <form> 内，不拦回车就会顺手把整个项目保存了
-              e.preventDefault()
-              if (mode !== 'search') return
-              const first = hits.find((h) => !excludeIds.has(h.id))
-              if (first) {
-                onPick(first, role)
-                close()
+    <div className="flex flex-col gap-2">
+      <div className="flex items-start gap-2">
+        <div ref={wrapRef} className="relative min-w-0 flex-1">
+          {/* combobox 的 ARIA 与渲染条件同源：expanded 既是 aria-expanded 也是弹层条件 */}
+          <input
+            role="combobox"
+            aria-expanded={expanded}
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-label="搜索当事人"
+            className={inputCls}
+            value={keyword}
+            disabled={disabled}
+            placeholder={placeholder}
+            onChange={(e) => {
+              setKeyword(e.target.value)
+              setMode('search')
+              setOpen(true)
+            }}
+            onFocus={() => setOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                // 关键：本组件在 <form> 内，不拦回车就会顺手把整个项目保存了
+                e.preventDefault()
+                if (mode !== 'search') return
+                const first = hits.find((h) => !excludeIds.has(h.id))
+                if (first) {
+                  onPick(first, role)
+                  close()
+                }
+              } else if (e.key === 'Escape') {
+                setOpen(false)
               }
-            } else if (e.key === 'Escape') {
-              setOpen(false)
-            }
-          }}
-        />
+            }}
+          />
 
-        {expanded && (
-          <div
-            id={listId}
-            role={mode === 'search' && !isSearching && hits.length > 0 ? 'listbox' : undefined}
-            aria-label="当事人候选"
-            className="absolute inset-x-0 z-20 mt-1 max-h-64 overflow-y-auto rounded-card border border-border bg-popover py-0.5 shadow-md"
-          >
-            {mode === 'search' && (
-              <>
-                {isSearching && (
-                  <span className="flex items-center gap-1.5 px-2 py-2 text-small text-muted-foreground">
-                    <LoaderCircle className="size-3.5 animate-spin" />
-                    查客户库…
-                  </span>
-                )}
+          {expanded && (
+            <div
+              id={listId}
+              role={mode === 'search' && !isSearching && hits.length > 0 ? 'listbox' : undefined}
+              aria-label="当事人候选"
+              className="absolute inset-x-0 z-20 mt-1 max-h-64 overflow-y-auto rounded-card border border-border bg-popover py-0.5 shadow-md"
+            >
+              {mode === 'search' && (
+                <>
+                  {isSearching && (
+                    <span className="flex items-center gap-1.5 px-2 py-2 text-small text-muted-foreground">
+                      <LoaderCircle className="size-3.5 animate-spin" />
+                      查客户库…
+                    </span>
+                  )}
 
-                {!isSearching &&
-                  hits.map((hit) => {
-                    const added = excludeIds.has(hit.id)
-                    return (
-                      <button
-                        key={hit.id}
-                        type="button"
-                        role="option"
-                        aria-selected={added}
-                        disabled={added || disabled}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          onPick(hit, role)
-                          close()
-                        }}
-                        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-body enabled:hover:bg-secondary disabled:opacity-55"
-                      >
-                        <span className="grid size-5 shrink-0 place-items-center rounded bg-secondary">
-                          <User className="size-3 text-secondary-foreground" />
-                        </span>
-                        <span className="min-w-0 flex-1 truncate">{hit.name}</span>
-                        <span className="shrink-0 text-meta text-muted-foreground">
-                          {added ? '已添加' : hit.is_our_client ? '我方' : '对方'}
-                        </span>
-                      </button>
-                    )
-                  })}
+                  {!isSearching &&
+                    hits.map((hit) => {
+                      const added = excludeIds.has(hit.id)
+                      return (
+                        <button
+                          key={hit.id}
+                          type="button"
+                          role="option"
+                          aria-selected={added}
+                          disabled={added || disabled}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            onPick(hit, role)
+                            close()
+                          }}
+                          className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-body enabled:hover:bg-secondary disabled:opacity-55"
+                        >
+                          <span className="grid size-5 shrink-0 place-items-center rounded bg-secondary">
+                            <User className="size-3 text-secondary-foreground" />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{hit.name}</span>
+                          <span className="shrink-0 text-meta text-muted-foreground">
+                            {added ? '已添加' : hit.is_our_client ? '我方' : '对方'}
+                          </span>
+                        </button>
+                      )
+                    })}
 
-                {noLocalHit && (
-                  <p className="px-2 pt-1.5 text-meta leading-[1.5] text-muted-foreground">
-                    客户库里没有「{kw}」，可以查企业，或点右边「新增当事人」
-                  </p>
-                )}
+                  {noLocalHit && (
+                    <p className="px-2 pt-1.5 text-meta leading-[1.5] text-muted-foreground">
+                      客户库里没有「{kw}」，可以查企业，或点右边「新增当事人」
+                    </p>
+                  )}
 
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 border-t border-border-light px-2 py-1.5">
-                  <select
-                    aria-label="新当事人身份"
-                    value={role}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 border-t border-border-light px-2 py-1.5">
+                    <select
+                      aria-label="新当事人身份"
+                      value={role}
+                      disabled={disabled}
+                      onChange={(e) => setRole(e.target.value)}
+                      className="h-6 flex-none rounded border border-border-light bg-transparent px-1 text-meta text-secondary-foreground outline-none hover:border-border focus-visible:border-ring"
+                    >
+                      {PARTY_ROLE_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 gap-1 px-2 text-small"
+                      disabled={disabled}
+                      onClick={() => setMode('company')}
+                    >
+                      <Search className="size-3" />
+                      查企业
+                    </Button>
+                  </div>
+                </>
+              )}
+
+              {mode === 'company' && (
+                <div className="px-2 py-1.5">
+                  <CompanyLookupPanel
+                    keyword={kw}
                     disabled={disabled}
-                    onChange={(e) => setRole(e.target.value)}
-                    className="h-6 flex-none rounded border border-border-light bg-transparent px-1 text-meta text-secondary-foreground outline-none hover:border-border focus-visible:border-ring"
-                  >
-                    {PARTY_ROLE_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 gap-1 px-2 text-small"
-                    disabled={disabled}
-                    onClick={() => setMode('company')}
-                  >
-                    <Search className="size-3" />
-                    查企业
-                  </Button>
+                    onBack={() => setMode('search')}
+                    onPick={(input) => {
+                      onAddFromCompany({ ...input, role })
+                      close()
+                    }}
+                  />
                 </div>
-              </>
-            )}
+              )}
+            </div>
+          )}
+        </div>
 
-            {mode === 'company' && (
-              <div className="px-2 py-1.5">
-                <CompanyLookupPanel
-                  keyword={kw}
-                  disabled={disabled}
-                  onBack={() => setMode('search')}
-                  onPick={(input) => {
-                    onAddFromCompany({ ...input, role })
-                    close()
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        )}
+        {/* 常驻入口：自然人/非法人组织在客户库里常常没有，不能让人先「打个字」才看得到它 */}
+        <Button
+          type="button"
+          variant="outline"
+          className="h-9 flex-none gap-1 px-3 text-small"
+          disabled={disabled}
+          onClick={() => setManual({ name: keyword.trim() })}
+        >
+          <Plus className="size-3.5" />
+          新增当事人
+        </Button>
+
       </div>
 
-      {/* 常驻入口：自然人/非法人组织在客户库里常常没有，不能让人先「打个字」才看得到它 */}
-      <Button
-        type="button"
-        variant="outline"
-        className="h-9 flex-none gap-1 px-3 text-small"
-        disabled={disabled}
-        onClick={() => setManual({ name: keyword.trim() })}
-      >
-        <Plus className="size-3.5" />
-        新增当事人
-      </Button>
-
-      <NewPartyDialog
-        open={manual != null}
-        defaultName={manual?.name ?? ''}
-        defaultRole={role}
-        onClose={() => setManual(null)}
-        onSubmit={(input) => {
-          onCreateManual(input)
-          setManual(null)
-          close()
-        }}
-      />
+      {/* 建档就地展开在这一行下面：不再在新建项目窗上叠一个「新增当事人」弹窗 */}
+      {manual != null && (
+        <NewPartyForm
+          key={manual.name}
+          defaultName={manual.name}
+          defaultRole={role}
+          onClose={() => setManual(null)}
+          onSubmit={(input) => {
+            onCreateManual(input)
+            setManual(null)
+            close()
+          }}
+        />
+      )}
     </div>
   )
 }

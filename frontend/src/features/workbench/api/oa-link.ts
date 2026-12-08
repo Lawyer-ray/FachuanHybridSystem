@@ -25,7 +25,11 @@ export interface OaPreviewPayload {
   client_side: string
   responsible_lawyer: string
   fee_mode: string | null
-  fixed_amount: number | null
+  /**
+   * **字符串偏多**（不是数字）：后端 `oa_project_sync_service._normalize_amount` 回的是
+   * `"20000.00"`。按 number 声明会让人直接参与算术，线上静默算错，所以这里两种都收。
+   */
+  fixed_amount: number | string | null
   fee_currency: string
   custom_terms: string
   /** 我方委托人（已解析到本地 Client；`client_id` 为 null 表示本地还没有这个客户） */

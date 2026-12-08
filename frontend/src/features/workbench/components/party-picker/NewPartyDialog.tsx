@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 import type { PartyFromIdDoc } from '@/lib/identity-doc'
 
 import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
@@ -41,17 +42,18 @@ const TYPE_OPTIONS: ReadonlyArray<{ value: PartyClientType; label: string }> = [
  * 本组件**不发建档请求**：`onSubmit` 由调用方接线（项目编辑页/新建项目对话框要顺手把
  * 新人挂到项目名册上），所以这里只负责表单与本地校验。
  */
-export function NewPartyDialog({
-  open,
+export function NewPartyForm({
+  variant = 'inline',
   defaultName,
   defaultRole,
   onClose,
   onSubmit,
 }: {
-  open: boolean
+  /** `inline`：就地在「添加当事人」那一行下面展开；`dialog`：独立弹窗（项目编辑页那种场景） */
+  variant?: 'inline' | 'dialog'
   /** 打开时输入框里已有的名字：作为默认名称 */
   defaultName: string
-  /** 打开时检索栏选的身份；弹窗里可以再改（委托人 / 受益人 / 对方当事人） */
+  /** 打开时检索栏选的身份；表单里可以再改（委托人 / 受益人 / 对方当事人） */
   defaultRole: string
   onClose: () => void
   onSubmit: (input: {
@@ -77,9 +79,8 @@ export function NewPartyDialog({
   /** 「识别中」由共用面板回报：在途时不许提交（否则证件还没读完就建了档） */
   const [recognizing, setRecognizing] = useState(false)
 
-  // 每次打开都以调用方给的名字为准（同一个人可能改完名字再来）
+  // 每次挂载 / 换人都以调用方给的名字为准（同一个人可能改完名字再来）
   useEffect(() => {
-    if (!open) return
     setClientType(guessClientType(defaultName))
     setTypeTouched(false)
     setRole(defaultRole)
@@ -92,7 +93,7 @@ export function NewPartyDialog({
     // 上一次识别可能还在飞（关窗时会被 abort）：重开时必须把「识别中」归零，
     // 否则 canSubmit 恒为 false，「建档并添加」永远灰着
     setRecognizing(false)
-  }, [open, defaultName, defaultRole])
+  }, [defaultName, defaultRole])
 
   const isNatural = clientType === 'natural'
   const isLegal = clientType === 'legal'
@@ -109,13 +110,54 @@ export function NewPartyDialog({
     if (mapped.address) setAddress(mapped.address)
   }
 
+  const inDialog = variant === 'dialog'
+
+  const buttons = (
+    <>
+      <Button type="button" variant="outline" onClick={onClose}>
+        取消
+      </Button>
+      <Button
+        type="button"
+        disabled={!canSubmit}
+        onClick={() =>
+          onSubmit({
+            name: name.trim(),
+            clientType,
+            ...(legalRep.trim() ? { legalRepresentative: legalRep.trim() } : {}),
+            ...(legalRepId.trim() ? { legalRepresentativeIdNumber: legalRepId.trim() } : {}),
+            ...(idNumber.trim() ? { idNumber: idNumber.trim() } : {}),
+            ...(phone.trim() ? { phone: phone.trim() } : {}),
+            ...(address.trim() ? { address: address.trim() } : {}),
+            role,
+          })
+        }
+      >
+        建档并添加
+      </Button>
+    </>
+  )
+
   return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="sm:max-w-[560px]">
+    <div className={cn('flex flex-col', inDialog ? 'gap-4' : 'gap-3 rounded-card border border-border bg-card p-3.5')}>
+      {inDialog ? (
         <DialogHeader>
           <DialogTitle>新增当事人</DialogTitle>
           <DialogDescription>粘贴证件照片可自动填写；不同身份要填的字段不同，按下面来。</DialogDescription>
         </DialogHeader>
+      ) : (
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-lead">新增当事人</h3>
+            <p className="mt-0.5 text-small leading-[1.6] text-muted-foreground">
+              粘贴证件照片可自动填写；不同身份要填的字段不同，按下面来。
+            </p>
+          </div>
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            收起
+          </Button>
+        </div>
+      )}
 
         {/* 类型放最前：先决定「加的是什么人」，下面的字段随之变化 */}
         <div className="flex items-center gap-2">
@@ -168,7 +210,7 @@ export function NewPartyDialog({
 
         <IdentityDocScan
           hint={isNatural ? '按 Ctrl/⌘+V 粘贴身份证照片' : '按 Ctrl/⌘+V 粘贴营业执照照片'}
-          listenPaste={open}
+          listenPaste
           onRecognized={fillFromDoc}
           onBusyChange={setRecognizing}
         />
@@ -247,29 +289,41 @@ export function NewPartyDialog({
           </label>
         </div>
 
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            type="button"
-            disabled={!canSubmit}
-            onClick={() =>
-              onSubmit({
-                name: name.trim(),
-                clientType,
-                ...(legalRep.trim() ? { legalRepresentative: legalRep.trim() } : {}),
-                ...(legalRepId.trim() ? { legalRepresentativeIdNumber: legalRepId.trim() } : {}),
-                ...(idNumber.trim() ? { idNumber: idNumber.trim() } : {}),
-                ...(phone.trim() ? { phone: phone.trim() } : {}),
-                ...(address.trim() ? { address: address.trim() } : {}),
-                role,
-              })
-            }
-          >
-            建档并添加
-          </Button>
-        </DialogFooter>
+        {inDialog ? <DialogFooter>{buttons}</DialogFooter> : <div className="flex justify-end gap-2">{buttons}</div>}
+    </div>
+  )
+}
+
+/**
+ * 独立弹窗形态：只给**没有浮层父级**的场景用（项目编辑页的当事人区）。
+ * 新建项目对话框里必须用 `NewPartyForm` 就地展开——弹窗叠在新建项目窗上，
+ * 底层表单被压暗、律师看不清自己是在给哪个项目加当事人。
+ */
+export function NewPartyDialog({
+  open,
+  defaultName,
+  defaultRole,
+  onClose,
+  onSubmit,
+}: {
+  open: boolean
+  defaultName: string
+  defaultRole: string
+  onClose: () => void
+  onSubmit: Parameters<typeof NewPartyForm>[0]['onSubmit']
+}) {
+  return (
+    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
+      <DialogContent className="sm:max-w-[560px]">
+        {open ? (
+          <NewPartyForm
+            variant="dialog"
+            defaultName={defaultName}
+            defaultRole={defaultRole}
+            onClose={onClose}
+            onSubmit={onSubmit}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
