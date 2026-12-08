@@ -1,7 +1,7 @@
 /**
  * 策展提升的写入面：候选查询 + 提交 mutation + 提交闸门。
  *
- * 从 `MemoryPromoteDialog` 拆出（后者单函数超软红线）。候选查询的 key/enabled 判据与
+ * 从 `MemoryPromoteForm` 拆出（后者单函数超软红线）。候选查询的 key/enabled 判据与
  * 闸门判定必须贴着目标层走（换代团队/换层后旧候选的 id 不属于新池），所以两者同文件；
  * 草稿状态本身在 `use-promote-draft`。
  *

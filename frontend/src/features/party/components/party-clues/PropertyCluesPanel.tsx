@@ -28,7 +28,7 @@ import {
   uploadClueAttachment,
 } from '../../api'
 import type { PropertyClue, PropertyClueAttachment } from '../../types'
-import { PropertyClueDialog } from './PropertyClueDialog'
+import { PropertyClueForm } from './PropertyClueForm'
 import { PropertyClueRow } from './PropertyClueRow'
 import { clueTypeLabel } from './property-clue-types'
 
@@ -101,61 +101,70 @@ export function PropertyCluesPanel({
 
   const rows = clues.data ?? []
 
+  const closeForm = () => {
+    setDialogOpen(false)
+    setEditing(null)
+  }
+
   return (
     <div>
-      <div className="flex items-center justify-between gap-2 px-4 pt-2.5 pb-1.5">
-        <span className="text-meta text-muted-foreground tabular-nums">
-          {clues.data ? `${rows.length} 条线索` : null}
-        </span>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          onClick={() => {
-            setEditing(null)
-            setDialogOpen(true)
-          }}
-        >
-          <Plus className="size-3" />
-          新建线索
-        </Button>
-      </div>
-
-      {clues.isPending ? (
-        <LoadingBlock size="sm" text="正在加载财产线索…" />
-      ) : clues.error ? (
-        <ErrorBlock error={clues.error} onRetry={() => void clues.refetch()} />
-      ) : rows.length === 0 ? (
-        <EmptyBlock className="py-10">还没有财产线索</EmptyBlock>
+      {/* 新建 / 编辑就地把 tab 内容换成表单：不再弹第二个窗口压在这个抽屉上 */}
+      {dialogOpen ? (
+        <div className="px-4 py-3">
+          <PropertyClueForm
+            key={editing?.id ?? 'new'}
+            partyId={partyId}
+            clue={editing}
+            onClose={closeForm}
+            onSaved={refreshClues}
+          />
+        </div>
       ) : (
-        <ul className="divide-y divide-border-light">
-          {rows.map((clue) => (
-            <PropertyClueRow
-              key={clue.id}
-              clue={clue}
-              uploading={upload.isPending && upload.variables?.clueId === clue.id}
-              onEdit={() => {
-                setEditing(clue)
-                setDialogOpen(true)
-              }}
-              onDelete={() => setDeleteTarget(clue)}
-              onUpload={(file) => upload.mutate({ clueId: clue.id, file })}
-              onDeleteAttachment={setAttachmentTarget}
-            />
-          ))}
-        </ul>
-      )}
+      <>
+        <div className="flex items-center justify-between gap-2 px-4 pt-2.5 pb-1.5">
+          <span className="text-meta text-muted-foreground tabular-nums">
+            {clues.data ? `${rows.length} 条线索` : null}
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setEditing(null)
+              setDialogOpen(true)
+            }}
+          >
+            <Plus className="size-3" />
+            新建线索
+          </Button>
+        </div>
 
-      <PropertyClueDialog
-        open={dialogOpen}
-        onOpenChange={(next) => {
-          setDialogOpen(next)
-          if (!next) setEditing(null)
-        }}
-        partyId={partyId}
-        clue={editing}
-        onSaved={refreshClues}
-      />
+        {clues.isPending ? (
+          <LoadingBlock size="sm" text="正在加载财产线索…" />
+        ) : clues.error ? (
+          <ErrorBlock error={clues.error} onRetry={() => void clues.refetch()} />
+        ) : rows.length === 0 ? (
+          <EmptyBlock className="py-10">还没有财产线索</EmptyBlock>
+        ) : (
+          <ul className="divide-y divide-border-light">
+            {rows.map((clue) => (
+              <PropertyClueRow
+                key={clue.id}
+                clue={clue}
+                uploading={upload.isPending && upload.variables?.clueId === clue.id}
+                onEdit={() => {
+                  setEditing(clue)
+                  setDialogOpen(true)
+                }}
+                onDelete={() => setDeleteTarget(clue)}
+                onUpload={(file) => upload.mutate({ clueId: clue.id, file })}
+                onDeleteAttachment={setAttachmentTarget}
+              />
+            ))}
+          </ul>
+        )}
+      </>
+      )}
 
       <ConfirmDialog
         open={deleteTarget != null}

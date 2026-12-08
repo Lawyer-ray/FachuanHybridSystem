@@ -1,7 +1,11 @@
 /**
- * 提审 / 发布对话框：把**一条**技能送去审批（个人 → 团队/所内，或共享层的工作区改动）。
+ * 提审 / 发布表单：把**一条**技能送去审批（个人 → 团队/所内，或共享层的工作区改动）。
  *
- * 与记忆策展那个 `MemoryPromoteDialog` 的关系只是「外壳像」：那边是「多选候选 → 改写
+ * **就在技能抽屉里换视图展示**：入口在抽屉的清单行上，弹窗会在抽屉上再压一个 560px
+ * 的窗口（抽屉 620px），底层清单被压暗、也让人分不清自己是在给哪条技能提审。
+ * 现在点「提审」就把抽屉内容换成这张表单，取消/收起回到清单。
+ *
+ * 与记忆策展那个 `MemoryPromoteForm` 的关系只是「外壳像」：那边是「多选候选 → 改写
  * 成一条规则」，技能这边是**单条 4 字段结构化表单**，没有候选池可挑。所以这里刻意不
  * 照搬它的候选面板，只借用外壳（Dialog + 就地区块错误 + 影响面勾选）。
  *
@@ -27,7 +31,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { errMessage } from '@/lib/errors'
@@ -65,32 +69,36 @@ function serverFieldMessage(message: string, field: string): string {
   return hit ? hit.slice(field.length + 1).trim() : ''
 }
 
-export function SkillPromoteDialog({
+export function SkillPromoteForm({
   skill,
-  onOpenChange,
+  onClose,
   onPromoted,
 }: {
-  /** `null` = 没有打开（弹窗只认这一个目标，避免「上次选的还在」的错位状态） */
-  skill: AgentSkill | null
-  onOpenChange: (open: boolean) => void
+  /** 正在提审的那一条（由父级决定渲染时机，避免「上次选的还在」的错位状态） */
+  skill: AgentSkill
+  /** 收起：回到抽屉里的清单 */
+  onClose: () => void
   /** 提审成功：抽屉据此切到目标层 tab 并失效清单缓存 */
   onPromoted: (scope: AgentSkillWritableScope) => void
 }) {
   return (
-    <Dialog open={skill !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[min(560px,calc(100vw-2rem))]">
-        <DialogHeader>
-          <DialogTitle>{skill?.scope === 'lawyer' ? '提审到共享层' : '提交审批'}</DialogTitle>
-          <DialogDescription>
+    <section className="rounded-card border border-border bg-card p-3.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-lead">{skill.scope === 'lawyer' ? '提审到共享层' : '提交审批'}</h3>
+          <p className="mt-0.5 text-small leading-[1.6] text-muted-foreground">
             提审只把工作区送去审批，线上旧版继续生效；审批通过后才会换版。
-          </DialogDescription>
-        </DialogHeader>
-        {skill ? (
-          // key 换条目就重挂一次：slug / 目标层 / 备注全部回到新条目的初值，不用 effect 重置
-          <PromoteForm skill={skill} onClose={() => onOpenChange(false)} onPromoted={onPromoted} />
-        ) : null}
-      </DialogContent>
-    </Dialog>
+          </p>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          收起
+        </Button>
+      </div>
+      <div className="mt-3">
+        {/* key 换条目就重挂一次：slug / 目标层 / 备注全部回到新条目的初值，不用 effect 重置 */}
+        <PromoteForm key={skill.key} skill={skill} onClose={onClose} onPromoted={onPromoted} />
+      </div>
+    </section>
   )
 }
 

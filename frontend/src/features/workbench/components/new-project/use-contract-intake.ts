@@ -1,4 +1,4 @@
-import { useCallback, useState, type ChangeEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type RefObject } from 'react'
 
 import { errMessage } from '@/lib/errors'
 
@@ -16,6 +16,10 @@ import type { CaseType } from './TypePicker'
  * （`createProjectFromDraft`）——于是律师在表单里改的当事人 / 收费**根本没有被提交**，
  * 屏幕上看到的是 A、落库的是 B。新版只有一条出口（容器的 `createProject`），草稿被拆成
  * 名称 / 类型 / 收费 / 当事人写进同一份表单状态，改完再提交，看到什么就落什么。
+ *
+ * ═══ 两个入口，一条路 ═══
+ * 点图标选文件、或者把合同**拖进窗口任意位置**（`useWindowFileDrop`），最后都落到同一个
+ * `run(file)`：能被拖进来的东西和能选进来的东西必须一样。
  *
  * ═══ 失败只是「这次没帮上忙」═══
  * 解析失败、LLM 没配好、超时，都只在本行下面给一句可读原因：已经填好的内容一个都不动，
@@ -75,6 +79,91 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   specified_date: '签约日期',
 }
 
+/** 拖的是不是文件：拖一段选中文字 / 一个链接进来，不该弹「松开识别」 */
+function isFileDrag(event: globalThis.DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+}
+
+/**
+ * dragover 停发多久算「指针已经离开窗口」。
+ *
+ * 悬停期间浏览器会**持续**发 dragover（Chrome 约 50–100ms 一次，Firefox 规范上约 350ms），
+ * 所以「还有没有心跳」比 dragenter/dragleave 配对可靠得多——后者在各个浏览器上的顺序、
+ * 次数都不一致（拖过子元素会成对增发、relatedTarget 常常是 null），用计数或 relatedTarget
+ * 判断轻则闪，重则提示层卡住不收。留 500ms 余量，离开窗口后最多半秒提示层自己消失。
+ */
+const DROP_IDLE_MS = 500
+
+/**
+ * 文件被拖进窗口 = 想导入这份合同；挂在 window 上而不是弹窗面板上。
+ *
+ * ═══ 为什么是整窗，不是面板 ═══
+ * 1. **面板边界不是用户的边界**。文件在弹窗外一点点松手，浏览器会直接打开它——整个 SPA
+ *    被替换掉，填了一半的表单全没了。窗口级必须拦掉这个默认行为，这是正确性问题不是体验问题；
+ * 2. 面板本身是滚动容器，投放区做成「面板矩形」还会跟滚动、遮罩、子元素各写一套；
+ * 3. 拖放期间用户想的是「松手放到这里」，不是「这块区域是否精确覆盖」。
+ *
+ * ═══ 为什么只有 dragover + drop + 心跳 ═══
+ * 见 `DROP_IDLE_MS`：亮/灭各由一个可靠信号决定（有心跳 = 亮；drop / 心跳断 = 灭），
+ * 不依赖任何 enter/leave 配对。
+ */
+export function useWindowFileDrop({
+  enabled,
+  onFile,
+}: {
+  /** 只有弹窗打开、且接上了上传实现才接管拖放 */
+  enabled: boolean
+  onFile: (file: File) => void
+}) {
+  const [dragging, setDragging] = useState(false)
+  const hideTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!enabled) return
+    const clearTimer = () => {
+      if (hideTimer.current != null) {
+        window.clearTimeout(hideTimer.current)
+        hideTimer.current = null
+      }
+    }
+    const scheduleHide = () => {
+      clearTimer()
+      hideTimer.current = window.setTimeout(() => {
+        hideTimer.current = null
+        setDragging(false)
+      }, DROP_IDLE_MS)
+    }
+
+    const handleDragOver = (event: globalThis.DragEvent) => {
+      if (!isFileDrag(event)) return
+      // 必须拦下：不拦就是浏览器接管——把文件当页面打开，弹窗和表单一起没
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+      setDragging(true)
+      scheduleHide()
+    }
+    const handleDrop = (event: globalThis.DragEvent) => {
+      if (!isFileDrag(event)) return
+      event.preventDefault()
+      clearTimer()
+      setDragging(false)
+      const file = event.dataTransfer?.files?.[0]
+      if (file) onFile(file)
+    }
+
+    window.addEventListener('dragover', handleDragOver)
+    window.addEventListener('drop', handleDrop)
+    return () => {
+      clearTimer()
+      window.removeEventListener('dragover', handleDragOver)
+      window.removeEventListener('drop', handleDrop)
+      setDragging(false)
+    }
+  }, [enabled, onFile])
+
+  return dragging
+}
+
 export function reviewFieldLabel(code: string): string {
   return FIELD_LABELS[code] ?? code
 }
@@ -103,11 +192,14 @@ export function mapIntakeDraft(result: IntakeAnalyzeResult): ContractIntakeApply
 
 export function useContractIntake({
   inputRef,
+  open: dialogOpen,
   analyze,
   onApply,
 }: {
   /** 隐藏的文件输入框（由渲染方持有：hook 的返回值里不放 ref，否则读它会被当成渲染期读 ref） */
   inputRef: RefObject<HTMLInputElement | null>
+  /** 弹窗是否打开：关着的时候不接管窗口拖放（否则页面里别的拖放会被我们吃掉） */
+  open: boolean
   /** 上传并解析；不传（没接后端）就不该出现入口 */
   analyze?: (file: File) => Promise<IntakeAnalyzeResult>
   onApply: (apply: ContractIntakeApply) => void
@@ -125,7 +217,8 @@ export function useContractIntake({
 
   const run = useCallback(
     async (file: File) => {
-      if (!analyze) return
+      // 正在解析时再拖一份进来：忽略，否则两次解析回来会把表单互相覆盖
+      if (!analyze || busy) return
       setBusy(true)
       setError(null)
       setNote(null)
@@ -145,7 +238,7 @@ export function useContractIntake({
         setBusy(false)
       }
     },
-    [analyze, onApply],
+    [analyze, busy, onApply],
   )
 
   const onFileChange = useCallback(
@@ -158,12 +251,21 @@ export function useContractIntake({
     [run],
   )
 
+  /* ── 拖放：整块面板都是投放区（律师手上就摆着那份合同，不该先想「往哪拖」）── */
+  // 包一层：`run` 是 async，直接传进去会被当成「返回 Promise 的 void 回调」
+  const acceptDropped = useCallback((file: File) => {
+    void run(file)
+  }, [run])
+  const dragging = useWindowFileDrop({ enabled: analyze != null && dialogOpen, onFile: acceptDropped })
+
   return {
     /** 接没接后端：没接就别让按钮看起来可点 */
     available: analyze != null,
     busy,
     error,
     note,
+    /** 有文件正被拖着悬在窗口上：面板据此盖一层「松开即识别」 */
+    dragging,
     open,
     run,
     onFileChange,

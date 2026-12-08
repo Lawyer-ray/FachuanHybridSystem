@@ -28,11 +28,22 @@ export function ProjectNameInput({
   value,
   onChange,
   placeholder,
+  suggest = true,
+  onEnter,
 }: {
   id?: string
   value: string
   onChange: (v: string) => void
   placeholder?: string
+  /**
+   * 要不要给候选人 / 案由建议。
+   *
+   * 关掉的情形只有一个：输入框里放的是 **OA 案号**（案号与项目名共用一个框）。那种值去查
+   * 当事人与案由只会得到「没有匹配的当事人或案由」——两套候选对一个不存在的名字做无用功。
+   */
+  suggest?: boolean
+  /** 回车且**没有候选项**时的动作（案号形状的输入靠它立刻去 OA 查，不必等停手） */
+  onEnter?: () => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [caret, setCaret] = useState(0)
@@ -49,13 +60,13 @@ export function ProjectNameInput({
   const clientsQ = useQuery({
     queryKey: ['name-suggest', 'client', keyword],
     queryFn: () => searchClientSuggestions(keyword),
-    enabled: open && keyword.length >= 1,
+    enabled: suggest && open && keyword.length >= 1,
     staleTime: 60_000,
   })
   const causesQ = useQuery({
     queryKey: ['name-suggest', 'cause', keyword],
     queryFn: () => searchCauseSuggestions(keyword),
-    enabled: open && keyword.length >= 1,
+    enabled: suggest && open && keyword.length >= 1,
     staleTime: 5 * 60_000,
   })
 
@@ -113,7 +124,11 @@ export function ProjectNameInput({
             window.setTimeout(() => setOpen(false), 120)
           }}
           onKeyDown={(e) => {
-            if (!open || flat.length === 0) return
+            if (!open || flat.length === 0) {
+              // 没有候选项时回车交给调用方（案号形状的输入用它立刻去查 OA）
+              if (e.key === 'Enter') onEnter?.()
+              return
+            }
             if (e.key === 'ArrowDown') {
               e.preventDefault()
               setActive((i) => (i + 1) % flat.length)
@@ -130,7 +145,7 @@ export function ProjectNameInput({
           }}
         />
 
-        {open && keyword.length >= 1 && (
+        {suggest && open && keyword.length >= 1 && (
           <div className="absolute top-[calc(100%+4px)] right-0 left-0 z-50 max-h-[240px] overflow-y-auto rounded-card border border-border bg-popover p-1 shadow-md">
             {(clientsQ.isPending || causesQ.isPending) && flat.length === 0 && (
               <p className="flex items-center gap-1.5 px-2 py-2 text-meta text-muted-foreground">

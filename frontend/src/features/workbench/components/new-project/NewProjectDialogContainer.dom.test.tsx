@@ -32,6 +32,9 @@ const apiMock = vi.hoisted(() => ({
   ensureContractFolder: vi.fn(),
   generateCaseFolder: vi.fn(),
   analyzeContractIntake: vi.fn(),
+  lookupOaGuids: vi.fn(),
+  previewOaProject: vi.fn(),
+  linkContractToOa: vi.fn(),
 }))
 const toastMock = vi.hoisted(() => ({ loading: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() }))
 const navigateMock = vi.hoisted(() => vi.fn())
@@ -53,6 +56,11 @@ vi.mock('../../api/folder', () => ({
   generateCaseFolder: apiMock.generateCaseFolder,
 }))
 vi.mock('../../api/intake', () => ({ analyzeContractIntake: apiMock.analyzeContractIntake }))
+vi.mock('../../api/oa-link', () => ({
+  lookupOaGuids: apiMock.lookupOaGuids,
+  previewOaProject: apiMock.previewOaProject,
+  linkContractToOa: apiMock.linkContractToOa,
+}))
 
 vi.mock('./NewProjectDialog', () => ({
   NewProjectDialog: ({
@@ -95,6 +103,18 @@ vi.mock('./NewProjectDialog', () => ({
       </button>
       <button type="button" onClick={() => void onSubmit?.({ ...BASE_PAYLOAD })}>
         创建项目（默认阶段）
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          void onSubmit?.({
+            ...BASE_PAYLOAD,
+            startDate: '2026-01-05',
+            oa: { caseNo: '2026TEST0001', guid: '11111111-1111-1111-1111-111111111111' },  // privacy-allow：虚构测试夹具（假案号/假案名）
+          })
+        }
+      >
+        创建项目（从 OA）
       </button>
       <button type="button" onClick={() => void onSubmit?.({ ...BASE_PAYLOAD, representationStages: ['first_trial'] })}>
         创建项目（手选阶段）
@@ -221,6 +241,55 @@ describe('NewProjectDialogContainer 合同识别接线', () => {
     fireEvent.click(screen.getByText('上传合同识别'))
 
     await waitFor(() => expect(apiMock.analyzeContractIntake).toHaveBeenCalledWith(expect.any(File)))
+  })
+})
+
+describe('NewProjectDialogContainer 从 OA 立项的收尾', () => {
+  /**
+   * 不回写 OA 三个字段的话，项目建出来就是「未建卷」，律师还得去项目页再导一次 IA——
+   * 那正是「只输案号」要消掉的那几步。这里钉住：建完项目会带**已选定的 guid** 回写。
+   */
+  it('带 oa 提交 → 建完项目把案号/律所ID 回写到合同上，OA 收案日期也透传', async () => {
+    apiMock.linkContractToOa.mockResolvedValue({
+      matched: 1,
+      guids: ['11111111-1111-1111-1111-111111111111'],
+      case_number: '2026TEST0001',  // privacy-allow：虚构测试夹具（假案号/假案名）
+      url: 'https://ims.example/project/projectView.aspx?keyid=11111111-1111-1111-1111-111111111111',
+      guid: '11111111-1111-1111-1111-111111111111',
+    })
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（从 OA）'))
+
+    await waitFor(() => expect(apiMock.linkContractToOa).toHaveBeenCalledTimes(1))
+    expect(apiMock.linkContractToOa).toHaveBeenCalledWith(9, {
+      guid: '11111111-1111-1111-1111-111111111111',
+      caseNo: '2026TEST0001',  // privacy-allow：虚构测试夹具（假案号/假案名）
+    })
+    expect(apiMock.createProject.mock.calls[0]?.[0]?.startDate).toBe('2026-01-05')
+    expect(toastMock.success).toHaveBeenCalledWith('已关联 OA 案号 2026TEST0001', { id: 'newproj-oa', duration: 5000 })  // privacy-allow：虚构测试夹具（假案号/假案名）
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(projectDetail(9)))
+  })
+
+  it('回写失败不阻塞立项：只 toast，照旧进项目页（合同已经建好了）', async () => {
+    apiMock.linkContractToOa.mockRejectedValue(new Error('OA 登录态已失效'))
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（从 OA）'))
+
+    await waitFor(() => expect(toastMock.warning).toHaveBeenCalled())
+    expect(toastMock.warning).toHaveBeenCalledWith('OA 登录态已失效', { id: 'newproj-oa' })
+    await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(projectDetail(9)))
+  })
+
+  it('没带 oa 的普通立项不碰 OA 回写（不能给每个项目都去查一次 OA）', async () => {
+    renderContainer()
+
+    fireEvent.click(screen.getByText('创建项目（默认阶段）'))
+
+    await waitFor(() => expect(navigateMock).toHaveBeenCalled())
+    expect(apiMock.linkContractToOa).not.toHaveBeenCalled()
+    expect(apiMock.createProject.mock.calls[0]?.[0]?.startDate).toBeNull()
   })
 })
 

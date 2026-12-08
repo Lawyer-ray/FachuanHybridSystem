@@ -28,7 +28,7 @@ const apiMock = vi.hoisted(() => ({
 
 vi.mock('../memory-api', () => apiMock)
 
-import { MemoryPromoteDialog } from './memory/MemoryPromoteDialog'
+import { MemoryPromoteForm } from './memory/MemoryPromoteForm'
 
 const TEAM_SCOPES = {
   law_firm: { id: 1, can_curate: true },
@@ -52,7 +52,7 @@ function renderDialog() {
   const wrap = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={qc}>{children}</QueryClientProvider>
   )
-  return render(<MemoryPromoteDialog open onOpenChange={vi.fn()} scopes={TEAM_SCOPES} onPromoted={vi.fn()} />, {
+  return render(<MemoryPromoteForm open onClose={vi.fn()} scopes={TEAM_SCOPES} onPromoted={vi.fn()} />, {
     wrapper: wrap,
   })
 }
@@ -67,7 +67,7 @@ beforeEach(() => {
   apiMock.promoteMemory.mockResolvedValue({ id: 'new' })
 })
 
-describe('MemoryPromoteDialog', () => {
+describe('MemoryPromoteForm', () => {
   it('渲染候选池（含来源律师与使用次数）', async () => {
     renderDialog()
     expect(await screen.findByText('回复法院函件不要超过 800 字')).toBeTruthy()

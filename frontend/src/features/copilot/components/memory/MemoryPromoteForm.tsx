@@ -35,20 +35,22 @@
 
 import type { MemoryScopes } from '../../types'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DialogFooter } from '@/components/ui/dialog'
 import { PromoteCandidatesPanel } from './PromoteCandidatesPanel'
 import { PromoteRuleEditor } from './PromoteRuleEditor'
 import { usePromoteDraft } from './use-promote-draft'
 import { usePromoteSubmission } from './use-promote-submission'
 
-export function MemoryPromoteDialog({
+export function MemoryPromoteForm({
   open,
-  onOpenChange,
+  onClose,
   scopes,
   onPromoted,
 }: {
+  /** 是否已展开（候选查询的开关）：父级只在展开时挂载本组件 */
   open: boolean
-  onOpenChange: (v: boolean) => void
+  /** 收起：回到记忆抽屉的列表 */
+  onClose: () => void
   scopes: MemoryScopes | undefined
   onPromoted: () => void
 }) {
@@ -59,16 +61,20 @@ export function MemoryPromoteDialog({
     draft
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] sm:max-w-[min(720px,calc(100vw-2rem))] flex-col">
-        <DialogHeader>
-          <DialogTitle>提炼为团队/律所规则</DialogTitle>
-          <DialogDescription>
+    <section className="rounded-card border border-border bg-card p-3.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 className="text-lead">提炼为团队/律所规则</h3>
+          <p className="mt-0.5 text-small leading-[1.6] text-muted-foreground">
             从成员的记忆里挑出共性，改写成一条不含具体案件信息的规则。改写是必须的——原样共享会把某个客户的事实带进全所可见范围。
-          </DialogDescription>
-        </DialogHeader>
+          </p>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          收起
+        </Button>
+      </div>
 
-        <div className="grid min-h-0 flex-1 gap-4 overflow-hidden md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="mt-3 grid min-h-0 gap-4 overflow-hidden md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <PromoteCandidatesPanel
             target={target}
             teamId={teamId}
@@ -93,14 +99,13 @@ export function MemoryPromoteDialog({
           />
         </div>
 
-        {submitError && <p className="text-meta text-destructive">提交失败：{submitError}</p>}
-        <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
+        {submitError && <p className="mt-2 text-meta text-destructive">提交失败：{submitError}</p>}
+        <DialogFooter className="mt-3">
+          <Button variant="ghost" onClick={onClose}>取消</Button>
           <Button disabled={Boolean(blocker) || submitting} onClick={submit}>
             {submitting ? '提交中…' : '提炼'}
           </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    </section>
   )
 }

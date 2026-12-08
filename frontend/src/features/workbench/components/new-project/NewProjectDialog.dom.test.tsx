@@ -244,6 +244,9 @@ describe('NewProjectDialog', () => {
     fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: NAME } })
 
     expect(await screen.findByText('登录律所 OA', {}, { timeout: 3000 })).toBeTruthy()
+    // 扫码列必须**就地长在新建项目窗里**：叠第二层 dialog 时律师看到两层浮层，
+    // 关掉哪一层都像丢了东西（这正是把它从弹窗改成右栏的原因）
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
     // 徽标仍必须说「没查成」，不能因为弹了登录窗就变成「无冲突」
     expect(screen.queryByText('无冲突')).toBeNull()
   })

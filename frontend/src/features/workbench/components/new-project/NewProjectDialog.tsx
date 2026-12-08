@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -15,15 +16,21 @@ import {
 
 import type { ConflictSide } from '../../api/conflict'
 import type { IntakeAnalyzeResult } from '../../api/intake'
+import type { OaPreviewPayload } from '../../api/oa-link'
 import type { PartyClientHit } from '../../api'
 import { listCauseDictionary } from '../../api/project-name'
 import { conflictSideOfRole } from '../../conflict-domain'
 import { parseProjectName } from '../../project-name-parse'
 import type { ConflictResultLike } from '../ConflictPanel'
-import { OaLoginDialog } from '../OaLoginDialog'
+import { OaLoginPanel } from '@/components/shared/OaLoginPanel'
 import { PartyPicker } from '../party-picker/PartyPicker'
+import { ContractDropOverlay } from './ContractDropOverlay'
+import { focusDialogRatherThanName, toAmount } from './dialog-helpers'
 import { ProjectNameRow } from './ProjectNameRow'
-import { useContractIntake, type ContractIntakeApply } from './use-contract-intake'
+import { inferCaseType } from './case-type-infer'
+import { useContractIntake } from './use-contract-intake'
+import { useFormFills } from './use-form-fills'
+import { useOaIntake } from './use-oa-intake'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
 import { StageChips } from './StageChips'
 import { resolveStages } from './stage-selection'
@@ -37,9 +44,11 @@ import { TypePicker, type CaseType } from './TypePicker'
  *
  * ═══ 与旧版的差别 ═══
  * 旧版把 AI 合同解析、OA 案号预览做成了两个大区块，律师得先决定「从哪开始」。新版只留
- * 一个项目名输入框——律师本来就习惯写「甲诉乙买卖合同纠纷」——当事人和案由从这句话里
+ * **一个项目名输入框**——律师本来就习惯写「甲诉乙买卖合同纠纷」——当事人和案由从这句话里
  * 认出来，利冲**边打边查**，类型/收费各一排 chip，最后只有一个出口：创建项目。
- * 两个导入入口收成输入框右侧的两个图标按钮（语义不变：文件 / OA 案号）。
+ *
+ * 两种导入方式也只占这一个输入框：合同文件是右侧那一个图标；**OA 案号直接打进同一格**
+ * （案号长什么样就自动去查，查回来把内容换成案名，见 `useOaIntake`）。
  *
  * ═══ 当事人不只能「从句子里认」 ═══
  * 项目名里根本没写「甲诉乙」的时候（常法、专项、只记得公司名），旧版一个当事人都没有，
@@ -81,6 +90,13 @@ export interface NewProjectPayload {
    */
   representationStages?: string[]
   parties: NewProjectParty[]
+  /**
+   * 收案日期（ISO）。不给 = 建项目当天。从 OA 带出时必须用 OA 的收案日期：
+   * 那是**立案时间**，把律师今天补录的那天写成收案日会让账期、逾期计算全偏。
+   */
+  startDate?: string | null
+  /** 这一次是从 OA 案号立项的：建完项目要把律所案号/详情链接/律所ID 回写到合同上 */
+  oa?: { caseNo: string; guid: string } | null
 }
 
 export interface NewProjectPrefill {
@@ -109,7 +125,12 @@ export interface NewProjectDialogProps {
    * 不传 = 识别入口不可用（按钮保持禁用）；回填由弹窗自己做——草稿只填表，不建项目。
    */
   onAnalyzeContract?: (file: File) => Promise<IntakeAnalyzeResult>
-  onImportFromOa?: () => void
+  /**
+   * 「从 OA 案号带出」的两个端点：按案号查律所ID → 按律所ID 拉回填数据（都不写库）。
+   * 两个都接上才出现入口（只接一个等于随时卡在半路），回填由弹窗自己做，见 `useOaIntake`。
+   */
+  onLookupOa?: (caseNo: string) => Promise<string[]>
+  onPreviewOa?: (guid: string) => Promise<OaPreviewPayload>
   /** 演示自动预填（仅在 URL 显式带 ?demoAction=new-project 时注入） */
   prefill?: NewProjectPrefill | null
   /**
@@ -117,57 +138,6 @@ export interface NewProjectDialogProps {
    * 走 `prefers-reduced-motion` 时也会自动一步到位，不必由调用方判断。
    */
   prefillInstant?: boolean
-}
-
-/**
- * 从项目名里认**明确的**案型线索——认不出就返回 null，不猜。
- *
- * 只在律师没自己点过类型 chip 时生效：点过之后 `caseTypePicked` 为真，再改项目名也不会
- * 把手选的类型冲掉（改一个字就换掉人选的类型，比不推断更烦）。
- *
- * 顺序有意义：「劳动」必须排在「商事仲裁」之前，否则「劳动仲裁」会被 仲裁 抢走；
- * 这里刻意不认光秃秃的「仲裁」二字（劳动仲裁 ≠ 商事仲裁）。
- */
-const CASE_TYPE_HINTS: ReadonlyArray<{ type: CaseType; words: readonly string[] }> = [
-  { type: 'criminal', words: ['刑事'] },
-  { type: 'labor', words: ['劳动', '工伤'] },
-  { type: 'administrative', words: ['行政'] },
-  { type: 'intl', words: ['商事仲裁', '涉外', '国际贸易'] },
-  { type: 'advisor', words: ['常法', '顾问'] },
-  { type: 'special', words: ['专项'] },
-]
-
-function inferCaseType(text: string): CaseType | null {
-  for (const rule of CASE_TYPE_HINTS) {
-    if (rule.words.some((word) => text.includes(word))) return rule.type
-  }
-  return null
-}
-
-/**
- * 项目名已经是一整句时的开场焦点：**不交给项目名输入框**。
- *
- * 建议下拉的渲染条件是「聚焦过 + 光标前有查询词」（`ProjectNameInput` 的 `open && keyword`）。
- * 输入框里已经是一整句「甲诉乙买卖合同纠纷」时，光标落在句尾 → 所谓「查询词」就是整句 →
- * 当事人库与案由词库都命中不了 → 下拉里只剩一行「没有匹配的当事人或案由」，正好压住下面
- * 的「当事人」标题。演示预填（`/?demoAction=new-project`）走的就是这条路径，而且 React
- * StrictMode 下挂载副作用会重跑一次、第二次才夺到焦点，此时值已经填好，必然弹出来。
- *
- * 所以修的是「开场谁拿焦点」，不是事后 blur：焦点落到 DialogContent 自己身上（Radix
- * FocusScope 的容器，tabIndex=-1），焦点陷阱、Esc 关闭、Tab 进第一个输入框全部照旧。
- */
-function focusDialogRatherThanName(event: Event) {
-  event.preventDefault()
-  const container = event.currentTarget
-  if (container instanceof HTMLElement) container.focus()
-}
-
-/** 空串 / 非数字 → null（金额允许空，但不把 NaN 写进库） */
-function toAmount(text: string): number | null {
-  const trimmed = text.trim()
-  if (!trimmed) return null
-  const n = Number(trimmed)
-  return Number.isFinite(n) ? n : null
 }
 
 export function NewProjectDialog({
@@ -180,7 +150,8 @@ export function NewProjectDialog({
   onCreateClient,
   onSearchPartyClients,
   onAnalyzeContract,
-  onImportFromOa,
+  onLookupOa,
+  onPreviewOa,
   prefill,
   prefillInstant = false,
 }: NewProjectDialogProps) {
@@ -217,13 +188,23 @@ export function NewProjectDialog({
   const dictQ = useQuery({ queryKey: ['cause-dict'], queryFn: listCauseDictionary, staleTime: 30 * 60_000 })
   const parsed = useMemo(() => parseProjectName(name, dictQ.data ?? []), [name, dictQ.data])
 
+  /**
+   * OA 已经给了当事人清单时，**不再从案名里猜一遍**。
+   *
+   * OA 案名带当地写法（如「张某诉某公司劳动仲裁」），而本地词库只认案由不认案型：
+   * 分句之后多出来一个「乙实业劳动仲裁」这种碎片当事人，利冲还得为一个不存在的主体跑一次。
+   * OA 的「客户信息」与利冲表本就是权威名单，从它走。
+   */
+  const [oaOwnsParties, setOaOwnsParties] = useState(false)
+
   const partySlots = useMemo(() => {
+    if (oaOwnsParties) return []
     const slots: Array<{ name: string; role: PartyRole }> = []
     // 「诉」左边是起诉方（绝大多数情况就是委托人），右边去掉案由是他方
     for (const n of parsed.claimants) slots.push({ name: n, role: 'PRINCIPAL' })
     for (const n of parsed.defendants) slots.push({ name: n, role: 'OPPOSING' })
     return slots
-  }, [parsed])
+  }, [parsed, oaOwnsParties])
 
   /* ── 当事人：名册（解析出的 + 手动加的）/ 客户库回查 / 利冲预查 / 三种添加方式 ── */
   // 这一块是对话框里唯一连着四个副作用的地方（见 `use-new-project-parties` 头注释）：
@@ -238,34 +219,31 @@ export function NewProjectDialog({
   // 取出引用：`partyApi` 每轮都是新对象，把它整个放进依赖会让 `applyIntake` 每轮重建
   const { applyParsed: applyParsedParties } = partyApi
 
-  /* ── 合同文件识别：只往**同一份表单**里填，识别错了最坏是几个字段要改 ── */
-  // 三条备注：① 名称照填（上传合同是明确动作，律师就是想让文件决定这一句）；
-  // ② 类型算**手选**（`caseTypePicked`），否则刚填进来的名字会把它重新推断一遍；
-  // ③ 认出几个字段就只覆盖几格，认不出的保留律师已填的内容（见 `mapIntakeDraft`）。
-  const applyIntake = useCallback(
-    (apply: ContractIntakeApply) => {
-      if (apply.name) setName(apply.name)
-      if (apply.caseType) {
-        setCaseType(apply.caseType)
-        setCaseTypePicked(true)
-      }
-      setFee((prev) => ({
-        mode: apply.feeMode ?? prev.mode,
-        fixedAmount: apply.fixedAmount || prev.fixedAmount,
-        riskRate: prev.riskRate,
-        customTerms: apply.customTerms || prev.customTerms,
-      }))
-      if (apply.parties.length > 0) applyParsedParties(apply.parties)
-    },
-    [applyParsedParties],
-  )
+  /* ── 两个外部来源（合同文件 / OA 案号）：都只往**同一份表单**里填，没有旁路出口 ── */
+  // 回填规则的唯一实现是 `useFormFills`：两份来源共用「名称照填、类型算手选、只覆盖来源给了的格子」。
+  const { applyIntake, applyOa } = useFormFills({
+    activeCaseType,
+    applyParsedParties,
+    setOaOwnsParties,
+    setName,
+    setCaseType,
+    setCaseTypePicked,
+    setPickedStages,
+    setFee,
+  })
   // 隐藏文件框的 ref 由这里持有：hook 只负责点它，返回值里不放 ref（避免渲染期读 ref）
   const contractFileRef = useRef<HTMLInputElement>(null)
-  const intake = useContractIntake({ inputRef: contractFileRef, analyze: onAnalyzeContract, onApply: applyIntake })
+  const intake = useContractIntake({
+    inputRef: contractFileRef,
+    open,
+    analyze: onAnalyzeContract,
+    onApply: applyIntake,
+  })
+  const oa = useOaIntake({ value: name, lookupOa: onLookupOa, previewOa: onPreviewOa, onApply: applyOa })
 
   /* ── 提交 ── */
-  // 解析中不许提交：名字可能马上就变，建出来的是半截项目名
-  const canSubmit = name.trim().length > 0 && !busy && !intake.busy && onSubmit != null
+  // 解析 / OA 查询中不许提交：名字和收费可能马上就变，建出来的是半截项目
+  const canSubmit = name.trim().length > 0 && !busy && !intake.busy && !oa.busy && onSubmit != null
 
   async function submit() {
     if (!onSubmit || !canSubmit) return
@@ -282,6 +260,8 @@ export function NewProjectDialog({
         customTerms: fee.customTerms.trim(),
         representationStages: activeStages,
         parties,
+        startDate: oa.applied?.startDate ?? null,
+        oa: oa.link,
       })
       onOpenChange(false)
     } catch (e) {
@@ -306,90 +286,128 @@ export function NewProjectDialog({
   // focusDialogRatherThanName：空输入框照旧自动聚焦，打了字才开始查候选
   const nameHasText = prefill != null || name.trim().length > 0
 
+  // 利冲预查与 OA 案号带出用的是**同一个** OA 登录态：任一边失效就拉起扫码。
+  // 扫完该重查哪个就重查哪个（可能两个都要），关掉也不打断正在扫的那次会话。
+  const loginOpen = partyApi.oaLogin != null || oa.oaLogin
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* 当事人能加多行，这块表单只增不减：矮屏（笔记本 800px）下必须能滚，
-          否则「创建项目」被顶到视口外——那是唯一出口，不能被撑没 */}
+          否则「创建项目」被顶到视口外——那是唯一出口，不能被撑没。
+          拖放由 `useContractIntake.useWindowFileDrop` 接管**整个窗口**：文件在面板外一点点
+          松手时浏览器会直接打开它（SPA 被替换、表单全丢），这是必须拦掉的默认行为。
+          ⚠️ 这里**不能**加 `relative` / `absolute`：DialogContent 自己是 `fixed` 定位的
+          （`components/ui/dialog.tsx:64`），tailwind-merge 会让后写的定位类赢——
+          面板会掉进文档流（页面滚到哪里它就落在哪里），弹窗直接看不见。
+          拖放提示层用的是 `fixed`，不需要定位祖先，见 `ContractDropOverlay`。 */}
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[620px]"
+        className={cn(
+          'max-h-[calc(100dvh-2rem)] overflow-y-auto',
+          // 登录态失效时右栏多一列扫码：窄窗塞两列会把项目名压成一条缝，所以整窗拉宽，
+          // 表单那列宽度不变（`sm:max-w-[620px]` 减去内边距 ≈ 左列宽）。
+          // `min(…, calc(100% - 2rem))` 是为了 640–960px 的窄屏也留出边距，
+          // 否则 `sm:max-w-*` 会把基类里的 `max-w-[calc(100%-2rem)]` 覆盖掉、弹窗贴满两边。
+          loginOpen ? 'sm:max-w-[min(960px,calc(100%-2rem))]' : 'sm:max-w-[620px]',
+        )}
         onOpenAutoFocus={nameHasText ? focusDialogRatherThanName : undefined}
       >
+        {intake.dragging && <ContractDropOverlay />}
         <DialogHeader>
           <DialogTitle>新建项目</DialogTitle>
-          <DialogDescription>当事人和案由从这个句子里认出来（也可以直接添加），利冲当场给结论。</DialogDescription>
+          {/* Radix 缺 Description 会在控制台告警，且读屏少一段上下文：留着但不上屏 */}
+          <DialogDescription className="sr-only">新建项目表单</DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-4 pt-1">
-          {/* 项目名 + 两个导入入口（语义与旧版一致：合同文件 / OA 案号） */}
-          <ProjectNameRow
-            name={name}
-            onNameChange={setName}
-            intake={intake}
-            fileInputRef={contractFileRef}
-            onImportFromOa={onImportFromOa}
-          />
+        {/* 单列 = 只有表单；登录态失效时右栏就地铺二维码，**不再叠第二个弹窗** */}
+        <div
+          className={cn(
+            'grid grid-cols-1 gap-4 pt-1',
+            loginOpen && 'sm:grid-cols-[minmax(0,1fr)_18rem] sm:items-start sm:gap-5',
+          )}
+        >
+          <div className="flex min-w-0 flex-col gap-4">
+            {/* 项目名这一格兼作 OA 案号入口；右侧图标是「从合同文件识别」 */}
+            <ProjectNameRow name={name} onNameChange={setName} intake={intake} fileInputRef={contractFileRef} oa={oa} />
 
-          <PartyChips
-            parties={parties}
-            cause={parsed.cause}
-            conflicts={partyApi.conflicts}
-            onSearchCompany={onSearchCompany}
-            onCreateClient={onCreateClient}
-            onClientCreated={partyApi.markClientCreated}
-            onRetryConflict={partyApi.retryConflict}
-            onRoleChange={partyApi.changeRole}
-            onRemove={partyApi.removeParty}
-            addSlot={
-              partyApi.canAdd ? (
-                <PartyPicker
-                  excludeIds={
-                    new Set(
-                      parties
-                        .map((p) => p.clientId)
-                        .filter((id): id is number => id != null),
-                    )
-                  }
-                  placeholder="添加当事人：搜客户库，或建新档案…"
-                  searchClients={partyApi.searchPartyClients}
-                  onPick={partyApi.addExisting}
-                  onAddFromCompany={(input) => {
-                    void partyApi.addFromCompany(input)
-                  }}
-                  onCreateManual={(input) => {
-                    void partyApi.addManual(input)
-                  }}
-                />
-              ) : null
-            }
-          />
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-small font-[600] text-secondary-foreground">类型</span>
-            <TypePicker
-              value={activeCaseType}
-              onChange={(next) => {
-                setCaseType(next)
-                setCaseTypePicked(true)
-              }}
+            <PartyChips
+              parties={parties}
+              cause={parsed.cause}
+              conflicts={partyApi.conflicts}
+              onSearchCompany={onSearchCompany}
+              onCreateClient={onCreateClient}
+              onClientCreated={partyApi.markClientCreated}
+              onRetryConflict={partyApi.retryConflict}
+              onRoleChange={partyApi.changeRole}
+              onRemove={partyApi.removeParty}
+              addSlot={
+                partyApi.canAdd ? (
+                  <PartyPicker
+                    excludeIds={
+                      new Set(
+                        parties
+                          .map((p) => p.clientId)
+                          .filter((id): id is number => id != null),
+                      )
+                    }
+                    placeholder="添加当事人：搜客户库，或建新档案…"
+                    searchClients={partyApi.searchPartyClients}
+                    onPick={partyApi.addExisting}
+                    onAddFromCompany={(input) => {
+                      void partyApi.addFromCompany(input)
+                    }}
+                    onCreateManual={(input) => {
+                      void partyApi.addManual(input)
+                    }}
+                  />
+                ) : null
+              }
             />
-            {!caseTypePicked && inferredCaseType != null && (
-              <span className="text-micro text-muted-foreground">按项目名认出来的，点一下就是手选</span>
-            )}
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-small font-[600] text-secondary-foreground">类型</span>
+              <TypePicker
+                value={activeCaseType}
+                onChange={(next) => {
+                  setCaseType(next)
+                  setCaseTypePicked(true)
+                }}
+              />
+            </div>
+
+            {/* 代理阶段：决定项目页「下一步」推哪些程序案件，默认已按案型选好 */}
+            <StageChips caseType={activeCaseType} value={pickedStages} onChange={setPickedStages} />
+
+            <FeeClauseField
+              value={fee}
+              onChange={setFee}
+              onDraft={onDraftFeeClause}
+              context={{ caseType: activeCaseType, ourParty, otherParty, cause: parsed.cause }}
+            />
+
+            {/* 建档失败（法人缺法代、信用代码撞号…）：就地说明，不把已经填好的表单关掉 */}
+            {partyApi.error && <p className="text-meta leading-[1.6] text-status-yellow-fg">{partyApi.error}</p>}
+            {submitError && <p className="text-meta leading-[1.6] text-status-yellow-fg">{submitError}</p>}
           </div>
 
-          {/* 代理阶段：决定项目页「下一步」推哪些程序案件，默认已按案型选好 */}
-          <StageChips caseType={activeCaseType} value={pickedStages} onChange={setPickedStages} />
-
-          <FeeClauseField
-            value={fee}
-            onChange={setFee}
-            onDraft={onDraftFeeClause}
-            context={{ caseType: activeCaseType, ourParty, otherParty, cause: parsed.cause }}
-          />
-
-          {/* 建档失败（法人缺法代、信用代码撞号…）：就地说明，不把已经填好的表单关掉 */}
-          {partyApi.error && <p className="text-meta leading-[1.6] text-status-yellow-fg">{partyApi.error}</p>}
-          {submitError && <p className="text-meta leading-[1.6] text-status-yellow-fg">{submitError}</p>}
+          {/*
+            利冲没查成且原因是 OA 登录态失效时就地在这列扫码（见 `use-party-conflicts`）。
+            「没查成」若没有下一步，律师只能跳过利冲去立项——那正好是这套预查要防的事。
+          */}
+          {loginOpen && (
+            <aside className="min-w-0">
+              <OaLoginPanel
+                open={loginOpen}
+                onSuccess={() => {
+                  if (partyApi.oaLogin != null) partyApi.retryAfterOaLogin()
+                  if (oa.oaLogin) oa.retryAfterOaLogin()
+                }}
+                onDismiss={() => {
+                  partyApi.dismissOaLogin()
+                  oa.dismissOaLogin()
+                }}
+              />
+            </aside>
+          )}
         </div>
 
         <DialogFooter>
@@ -404,15 +422,6 @@ export function NewProjectDialog({
         </DialogFooter>
       </DialogContent>
 
-      {/*
-        利冲没查成且原因是 OA 登录态失效时自己弹出来（见 `use-party-conflicts`）。
-        「没查成」若没有下一步，律师只能跳过利冲去立项——那正好是这套预查要防的事。
-      */}
-      <OaLoginDialog
-        open={partyApi.oaLogin != null}
-        onClose={partyApi.dismissOaLogin}
-        onSuccess={partyApi.retryAfterOaLogin}
-      />
     </Dialog>
   )
 }

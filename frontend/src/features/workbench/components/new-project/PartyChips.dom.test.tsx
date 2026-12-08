@@ -33,10 +33,11 @@ beforeEach(() => {
 })
 
 describe('PartyChips', () => {
-  it('没有当事人时给写法提示，不硬猜', () => {
+  it('没有当事人时不硬猜：只留标题，不出「我方 / 对方」空行，也不堆说明文案', () => {
     render(<PartyChips parties={[]} cause="" conflicts={{}} />)
-    expect(screen.getByText(/还没认出当事人/)).toBeTruthy()
+    expect(screen.getByText('当事人')).toBeTruthy()
     expect(screen.queryByText('我方')).toBeNull()
+    expect(screen.queryByText('对方')).toBeNull()
   })
 
   it('按 role 分两行渲染，并带案由 chip', () => {

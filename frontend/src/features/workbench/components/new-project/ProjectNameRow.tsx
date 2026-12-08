@@ -1,29 +1,32 @@
-import { FileUp, Link2, Loader2 } from 'lucide-react'
+import { FileUp, Loader2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 
 import { ProjectNameInput } from '../ProjectNameInput'
+import { OaIntakeHint } from './OaIntakeHint'
 import { INTAKE_ACCEPT, reviewFieldLabel, type ContractIntakeController } from './use-contract-intake'
+import type { OaIntakeController } from './use-oa-intake'
 
 /**
- * 项目名这一格 + 右侧两个导入入口（合同文件 / OA 案号）+ 识别这一行的回话。
+ * 项目名称这一格（+ 右侧的「从合同文件识别」图标）+ 这一行下面的回话。
  *
- * ═══ 为什么单独一个文件 ═══
- * 「点图标 → 选文件 → 上传解析 → 回填」带状态（busy / 失败原因 / 摘要），塞回对话框本体
- * 会把那个文件顶过 450 行硬红线；而这一块与「当事人 / 类型 / 阶段 / 收费」互不相干，
- * 边界干净：状态由调用方用 `useContractIntake` 持有（对话框要拿 `busy` 锁住「创建项目」），
- * 这里只负责画。
+ * ═══ 为什么只有一个输入框 ═══
+ * 律师手上的起点只有两种：一句项目名，或者一个 OA 案号。以前是两个框 + 一个入口图标，
+ * 等于让他先判断「我这是哪种情况」再找控件——多一次点击、多一行、多一句要解释的话。
+ * 现在**案号和项目名共用一个框**：输入像案号（`looksLikeOaCaseNo`）就自动去 OA 查，
+ * 查回来把内容换成案名，其余字段一并填好（`useOaIntake`）。
  *
- * ═══ 为什么两个图标按钮不再各占半屏 ═══
- * 旧版把「AI 智能导入合同」「从 OA 案号导入」做成两块拖拽区，律师得先决定「从哪开始」。
- * 现在它们只负责**填这一句话**，弹窗的主线仍是「一句话 + chips」，入口收成图标就够了。
+ * ═══ 为什么这一块单独一个文件 ═══
+ * 「选文件 → 上传解析 → 回填」带状态（busy / 失败原因 / 摘要），塞回对话框本体会把那个
+ * 文件顶过 450 行硬红线；而这一块与「当事人 / 类型 / 阶段 / 收费」互不相干，边界干净：
+ * 状态由调用方持有（对话框要拿 `busy` 锁住「创建项目」），这里只负责画。
  */
 export function ProjectNameRow({
   name,
   onNameChange,
   intake,
   fileInputRef,
-  onImportFromOa,
+  oa,
 }: {
   name: string
   onNameChange: (next: string) => void
@@ -31,8 +34,8 @@ export function ProjectNameRow({
   intake: ContractIntakeController
   /** 隐藏的文件输入框（由调用方持有，`intake.open` 点它） */
   fileInputRef: React.RefObject<HTMLInputElement | null>
-  /** 从 OA 案号带出（接线未落地，保持禁用） */
-  onImportFromOa?: () => void
+  /** OA 案号带出的整块状态（`useOaIntake`）；两个端点没接上时填案号就只是填名称 */
+  oa: OaIntakeController
 }) {
   return (
     <div className="flex flex-col gap-1.5">
@@ -45,33 +48,24 @@ export function ProjectNameRow({
             id="new-project-name"
             value={name}
             onChange={onNameChange}
-            placeholder="例：某市百货有限公司诉乙某买卖合同纠纷"
+            placeholder="例：某市百货有限公司诉乙某买卖合同纠纷，或直接填 OA 案号"
+            // 案号形状的输入不查当事人 / 案由候选：那两套候选对这个值只会说「没有匹配」
+            suggest={oa.caseNo == null}
+            // 回车 = 立刻查（不等停手 700ms），与「停一下就自动查」不冲突
+            onEnter={oa.caseNo != null ? oa.submitNow : undefined}
           />
         </div>
-        <div className="flex flex-none gap-1">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            aria-label="从合同文件识别"
-            title="从合同文件识别：上传一份合同，自动填写项目名、当事人与收费"
-            disabled={!intake.available || intake.busy}
-            onClick={intake.open}
-          >
-            {intake.busy ? <Loader2 className="size-3.5 animate-spin" /> : <FileUp className="size-3.5" />}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon-sm"
-            aria-label="从 OA 案号带出"
-            title="从 OA 案号带出"
-            disabled={!onImportFromOa}
-            onClick={() => onImportFromOa?.()}
-          >
-            <Link2 className="size-3.5" />
-          </Button>
-        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          aria-label="从合同文件识别"
+          title="从合同文件识别：选一份合同，或直接把文件拖进这个窗口"
+          disabled={!intake.available || intake.busy}
+          onClick={intake.open}
+        >
+          {intake.busy ? <Loader2 className="size-3.5 animate-spin" /> : <FileUp className="size-3.5" />}
+        </Button>
       </div>
       <input
         ref={fileInputRef}
@@ -81,6 +75,7 @@ export function ProjectNameRow({
         className="hidden"
         onChange={intake.onFileChange}
       />
+      <OaIntakeHint oa={oa} />
       <IntakeHint busy={intake.busy} error={intake.error} note={intake.note} />
     </div>
   )
@@ -110,7 +105,7 @@ function IntakeHint({
   return (
     <div className="flex flex-col gap-0.5">
       <p className="text-meta leading-[1.6] text-muted-foreground">
-        已按 {note.filename} 回填（{note.charCount} 字{note.model ? ` · ${note.model}` : ''}），逐项核对后再创建
+        已按 {note.filename} 回填（{note.charCount} 字{note.model ? ` · ${note.model}` : ''}）
         {note.needsReview.length > 0 ? `；待复核：${note.needsReview.map(reviewFieldLabel).join('、')}` : ''}
       </p>
       {note.warnings.length > 0 && (
