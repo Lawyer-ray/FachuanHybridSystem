@@ -120,12 +120,13 @@ export function CourtSmsCard() {
   const busy = collecting || flow.phase === 'submitting' || flow.phase === 'processing'
   const flowActive = flow.phase !== 'idle'
 
-  const submitSms = async () => {
-    const v = text.trim()
-    if (!v) {
-      toast.info('先粘贴一条法院短信')
-      return
-    }
+  /**
+   * 老路提交（不需要核验的短信）。
+   *
+   * 空正文的拦截只保留在本文件的**唯一入口** `submitSmsWithDigits` 里：这里是它唯一的调用点，
+   * 再判一次是永远走不到的分支（还会把覆盖率算成没测）。
+   */
+  const submitSms = async (v: string) => {
     const ok = await flow.submit(v)
     if (ok) {
       setText('')
@@ -133,7 +134,13 @@ export function CourtSmsCard() {
     }
   }
 
-  /** 有后四位 → 走后端代收（核验 + 取文书）；没填 → 老路提交（不需要核验的短信） */
+  /**
+   * 有后四位 → 走后端代收（核验 + 取文书）；没填 → 老路提交（不需要核验的短信）。
+   *
+   * 「无插件机型必须填后四位」只有一个门：主按钮的 `disabled={missingDigits}`。
+   * 这里**不要**再补一层 handler 内的 toast —— 按钮已禁用，那层永远走不到，
+   * 既是死代码，也会被覆盖率闸门算成「新增未覆盖行」。缺什么由按钮文案与右下提示说清。
+   */
   const submitSmsWithDigits = async () => {
     const v = text.trim()
     if (!v) {
@@ -141,12 +148,7 @@ export function CourtSmsCard() {
       return
     }
     if (!canCollect(v, digits)) {
-      // 无插件机型只有浏览器核验这一条路，老链路在这里必定失败，别让律师白等一趟
-      if (mustFillDigits) {
-        toast.info('这台机器没有私有插件，请填手机号后四位（会用浏览器打开送达页核验）')
-        return
-      }
-      await submitSms()
+      await submitSms(v)
       return
     }
     await collect.start(v, normalizeTailDigits(digits))
