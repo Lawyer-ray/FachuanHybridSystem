@@ -17,6 +17,7 @@ from django.core.files.storage import default_storage
 
 from .errors import (
     ZXFW_API_ERROR,
+    ZXFW_FILE_ACCESS_DENIED,
     ZXFW_FILE_DOWNLOAD_FAILED,
     ZXFW_LINK_INVALID,
     ZXFW_NO_DOCUMENTS,
@@ -27,10 +28,8 @@ from .errors import (
 
 logger = logging.getLogger("apps.automation")
 
-# 一张网前端与接口同源，列表接口 / 文件下载 / 签收确认共用同一套浏览器头。
-# 抽成常量是因为文件 GET 以前完全裸奔（不带任何头），与列表接口不一致，
-# 两处各写一份又必然漂移。GET 下载也带着 Content-Type：
-# 服务端不解析 GET 请求体，带上无副作用，胜过再分出一套头。
+# 一张网前端与接口同源，列表接口（POST JSON）/ 签收确认（POST JSON）共用这套浏览器头。
+# 抽成常量是因为这几处以前各写一份，必然漂移。文件 GET **不能**用它，见下面的文件头集。
 _ZXFW_BROWSER_HEADERS: Final[dict[str, str]] = {
     "Accept": "*/*",
     "Accept-Language": "zh-CN,zh;q=0.9",
@@ -48,11 +47,40 @@ _ZXFW_BROWSER_HEADERS: Final[dict[str, str]] = {
     ),
 }
 
+# 文件 GET 专属头：OSS V1 预签名把 Content-Type 与 x-oss-* 签进待签串了，
+# 回传不同的值 → 403 SignatureDoesNotMatch
+# （实测见 docs/analysis/zxfw-oss-403-2026-12-08/SUMMARY.md）。
+_ZXFW_FILE_HEADERS: Final[dict[str, str]] = {
+    k: v for k, v in _ZXFW_BROWSER_HEADERS.items() if k.lower() != "content-type"
+}
+
 # 一条送达链接必须带的三个参数（缺任意一个就没法走直连 API）
 _ZXFW_URL_PARAM_NAMES: Final[tuple[str, str, str]] = ("sdbh", "qdbh", "sdsin")
 
+# 这些 OSS Code 是「确定性拒绝」：换浏览器只会拿到同一条被拒的链接，重跑也不会自己变好
+_ZXFW_FILE_ACCESS_DENIED_CODES: Final[frozenset[str]] = frozenset(
+    {"SignatureDoesNotMatch", "AccessDenied", "InvalidAccessKeyId"}
+)
+
 _FAILED_DETAILS_PREVIEW_COUNT = 3
 _FAILED_DETAILS_PREVIEW_CHARS = 200
+_OSS_ERROR_MESSAGE_PREVIEW_CHARS = 200
+
+# OSS 把真因写在 XML 错误体里（<Code>/<Message>）。只抽这两个短字段拼进日志：
+# body 里还有回显的 <StringToSign>（含签名原文），整块入日志既大又泄密。
+_OSS_ERROR_CODE_RE: Final = re.compile(r"<Code>\s*([^<]*?)\s*</Code>")
+_OSS_ERROR_MESSAGE_RE: Final = re.compile(r"<Message>\s*([^<]*?)\s*</Message>")
+
+
+def _oss_error_fields(response: httpx.Response) -> tuple[str, str]:
+    """从 OSS 的 XML 错误体里抽 ``<Code>`` / ``<Message>``；抽不到返回空串，由调用方退回通用文案。"""
+    body = response.text
+    code_match = _OSS_ERROR_CODE_RE.search(body)
+    message_match = _OSS_ERROR_MESSAGE_RE.search(body)
+    return (
+        code_match.group(1) if code_match else "",
+        message_match.group(1)[:_OSS_ERROR_MESSAGE_PREVIEW_CHARS] if message_match else "",
+    )
 
 
 def _parse_zxfw_url_params(url: str) -> dict[str, str]:
@@ -85,6 +113,11 @@ def _summarize_failed_details(failed_details: list[dict[str, str]]) -> str:
 
 class ZxfwDirectApiMixin:  # pragma: no cover
     """直接调用 API 下载文书（无需浏览器）"""
+
+    # 单个文件的失败码（OSS <Code>，网络层失败为空串）。记在实例上而不是塞进返回值：
+    # ``_download_document_directly`` 的 3 元组契约被拦截 mixin 的 super() 转发共用，
+    # 加第 4 位会连带改那个文件的签名。
+    _last_file_failure_code: str = ""
 
     def _extract_url_params(self, url: str) -> dict[str, str] | None:  # pragma: no cover
         """从 URL 中提取 sdbh, qdbh, sdsin 参数"""
@@ -214,6 +247,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
     ) -> tuple[bool, str | None, str | None]:
         """直接下载文书文件，返回 (成功标志, 文件路径, 错误信息)"""
         start_time = time.time()
+        self._last_file_failure_code = ""
         try:
             url = document_data.get("wjlj")
             if not url:
@@ -244,7 +278,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                 from ._http import court_client
 
                 with court_client(
-                    headers=_ZXFW_BROWSER_HEADERS, timeout=download_timeout / 1000.0, follow_redirects=True
+                    headers=_ZXFW_FILE_HEADERS, timeout=download_timeout / 1000.0, follow_redirects=True
                 ) as client:
                     response = client.get(url)
                     response.raise_for_status()
@@ -264,6 +298,30 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                     },
                 )
                 return True, str(saved_path), None
+            except httpx.HTTPStatusError as e:
+                # OSS 的 403/4xx 会把真因写在 XML 体里，只留 raise_for_status() 就只剩
+                # 「Client error '403 Forbidden'」，看不出是签名不对还是权限不对
+                status_code = e.response.status_code
+                oss_code, oss_message = _oss_error_fields(e.response)
+                self._last_file_failure_code = oss_code
+                if oss_code:
+                    suffix = f"（{oss_message}）" if oss_message else ""
+                    error_msg = f"下载失败: HTTP {status_code} {oss_code}{suffix}"
+                else:
+                    error_msg = f"下载失败: {e!s}"
+                logger.error(
+                    error_msg,
+                    extra={
+                        "operation_type": "download_document_direct_http_error",
+                        "timestamp": time.time(),
+                        "url": url,
+                        "file_name": filename,
+                        "download_time_ms": (time.time() - start_time) * 1000,
+                        "status_code": status_code,
+                        "code": oss_code,
+                    },
+                )
+                return False, None, error_msg
             except Exception as e:
                 error_msg = f"下载失败: {e!s}"
                 logger.exception(
@@ -370,7 +428,24 @@ class ZxfwDirectApiMixin:  # pragma: no cover
             },
         )
         if success_count == 0:
-            # 列表拿到了但一个文件都没落盘：浏览器可能换得到文件，值得降级再试
+            # 先分清「网络层坏了」和「文件被明确拒绝」：后者换浏览器只会拿到同一个拒绝，
+            # 借 ZXFW_FILE_DOWNLOAD_FAILED 去降级等于白起一次浏览器
+            if self._last_file_failure_code in _ZXFW_FILE_ACCESS_DENIED_CODES:
+                raise CourtDocumentDownloadError(
+                    ZXFW_FILE_ACCESS_DENIED,
+                    f"{len(documents)} 份文书文件全部被拒绝（{self._last_file_failure_code}）："
+                    "文件直链的签名/权限被服务端判死，换浏览器和重跑都不会好；"
+                    f"前 {min(len(failed_details), _FAILED_DETAILS_PREVIEW_COUNT)} 条原因: "
+                    f"{_summarize_failed_details(failed_details)}",
+                    retriable=False,
+                    degradable=False,
+                    context={
+                        "document_count": len(documents),
+                        "failed_count": failed_count,
+                        "file_failure_code": self._last_file_failure_code,
+                    },
+                )
+            # 网络层失败（超时/断连/5xx）：浏览器可能换得到文件，值得降级再试
             raise CourtDocumentDownloadError(
                 ZXFW_FILE_DOWNLOAD_FAILED,
                 f"{len(documents)} 份文书文件全部下载失败，前 {min(len(failed_details), _FAILED_DETAILS_PREVIEW_COUNT)} 条原因: "

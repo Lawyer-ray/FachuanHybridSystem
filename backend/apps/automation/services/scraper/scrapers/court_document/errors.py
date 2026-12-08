@@ -14,7 +14,7 @@
 ## retriable 与 degradable 的区别
 
 - ``degradable``：这个错误**值得再开一次浏览器**（浏览器能换一条取数路径）。
-  网络层抖动、列表拿到但文件下不下来、缺参数但页面可能仍能打开 —— True。
+  网络层抖动、列表拿到但文件因网络层失败没落盘、缺参数但页面可能仍能打开 —— True。
 - ``retriable``：这个错误**值得排队自动重跑**（等环境或数据自己变好）。
 
 ``code=401`` 的 ``ZXFW_LINK_INVALID`` 两个位都是 False，原因不同：
@@ -23,21 +23,38 @@
 （``retriable=False``）。同理 ``ZXFW_BROWSER_UNAVAILABLE`` 也是两个 False：
 缺的是环境不是数据，重跑还是缺浏览器，浏览器也没法替代一个不存在的浏览器。
 
+``ZXFW_FILE_ACCESS_DENIED`` 也是两个 False：法院把文件直链的签名/权限判死
+（OSS ``403`` + ``SignatureDoesNotMatch`` / ``AccessDenied`` / ``InvalidAccessKeyId``），
+浏览器点到的还是同一条链接、拿到同一个拒绝，排队重跑也不会自己变好。
+``ZXFW_IDENTITY_VERIFY_REQUIRED`` 同理：送达页要求先核验手机号后四位（或证件号后四位），
+这份前置凭据只有收短信的人手里有，自动化永远拿不到，重跑还是缺。
+
+``ZXFW_IDENTITY_VERIFY_FAILED``（拿着后四位去核验但法院说不对）也是两个 False，
+但理由不同：凭据**有**，只是填错了。改一位就好，排队重跑只会拿同一串再撞一次墙
+（还会把法院的核验失败次数推高）。
+
+``ZXFW_FILE_DOWNLOAD_FAILED`` 的语义收窄为**网络层**失败（超时 / 断连 / 服务端 5xx）：
+那种情况下换一条取数路径（浏览器）还有机会，所以两个位都是 True；
+文件被服务端明确拒绝的那类（403 签名/权限）不该借它去降级，见 ``ZXFW_FILE_ACCESS_DENIED``。
+
 ## 错误码 → 布尔位（固定，禁止改名/改布尔位）
 
-===========================  =========  ===========
-错误码                        retriable  degradable
-===========================  =========  ===========
-ZXFW_LINK_INVALID            False      False
-ZXFW_URL_PARAMS_MISSING      False      True
-ZXFW_TRANSPORT_ERROR         True       True
-ZXFW_API_ERROR               True       False
-ZXFW_NO_DOCUMENTS            True       False
-ZXFW_FILE_DOWNLOAD_FAILED    True       True
-ZXFW_BROWSER_UNAVAILABLE     False      False
-ZXFW_ALL_METHODS_FAILED      True       False
-COURT_PLATFORM_UNSUPPORTED   False      False
-===========================  =========  ===========
+=============================  =========  ===========
+错误码                            retriable  degradable
+=============================  =========  ===========
+ZXFW_LINK_INVALID              False      False
+ZXFW_URL_PARAMS_MISSING        False      True
+ZXFW_TRANSPORT_ERROR           True       True
+ZXFW_API_ERROR                 True       False
+ZXFW_NO_DOCUMENTS              True       False
+ZXFW_FILE_DOWNLOAD_FAILED      True       True
+ZXFW_FILE_ACCESS_DENIED        False      False
+ZXFW_IDENTITY_VERIFY_REQUIRED  False      False
+ZXFW_IDENTITY_VERIFY_FAILED    False      False
+ZXFW_BROWSER_UNAVAILABLE       False      False
+ZXFW_ALL_METHODS_FAILED        True       False
+COURT_PLATFORM_UNSUPPORTED     False      False
+=============================  =========  ===========
 
 ## 谁认这些属性
 
@@ -57,6 +74,9 @@ ZXFW_TRANSPORT_ERROR: Final[str] = "ZXFW_TRANSPORT_ERROR"
 ZXFW_API_ERROR: Final[str] = "ZXFW_API_ERROR"
 ZXFW_NO_DOCUMENTS: Final[str] = "ZXFW_NO_DOCUMENTS"
 ZXFW_FILE_DOWNLOAD_FAILED: Final[str] = "ZXFW_FILE_DOWNLOAD_FAILED"
+ZXFW_FILE_ACCESS_DENIED: Final[str] = "ZXFW_FILE_ACCESS_DENIED"
+ZXFW_IDENTITY_VERIFY_REQUIRED: Final[str] = "ZXFW_IDENTITY_VERIFY_REQUIRED"
+ZXFW_IDENTITY_VERIFY_FAILED: Final[str] = "ZXFW_IDENTITY_VERIFY_FAILED"
 ZXFW_BROWSER_UNAVAILABLE: Final[str] = "ZXFW_BROWSER_UNAVAILABLE"
 ZXFW_ALL_METHODS_FAILED: Final[str] = "ZXFW_ALL_METHODS_FAILED"
 COURT_PLATFORM_UNSUPPORTED: Final[str] = "COURT_PLATFORM_UNSUPPORTED"
@@ -69,6 +89,9 @@ __all__ = [
     "ZXFW_API_ERROR",
     "ZXFW_NO_DOCUMENTS",
     "ZXFW_FILE_DOWNLOAD_FAILED",
+    "ZXFW_FILE_ACCESS_DENIED",
+    "ZXFW_IDENTITY_VERIFY_REQUIRED",
+    "ZXFW_IDENTITY_VERIFY_FAILED",
     "ZXFW_BROWSER_UNAVAILABLE",
     "ZXFW_ALL_METHODS_FAILED",
     "COURT_PLATFORM_UNSUPPORTED",

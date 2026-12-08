@@ -105,6 +105,9 @@ function clickSubmit() {
   return btn
 }
 
+const API_CAP = { mode: 'api' as const, plugins: true, uses_browser: false }
+const BROWSER_CAP = { mode: 'browser' as const, plugins: false, uses_browser: true }
+
 beforeEach(() => {
   vi.clearAllMocks()
   flowMock.phase = 'idle'
@@ -115,11 +118,20 @@ beforeEach(() => {
   flowMock.submit = vi.fn(async () => true)
   flowMock.submitFiles = vi.fn(async () => true)
   collectMock.phase = 'idle'
+  // 能力默认「有插件」：大多数用例关心的是提交行为，不是必填规则
+  collectMock.capability = API_CAP
   collectMock.status = ''
   collectMock.imported = []
   collectMock.message = ''
   collectMock.start = vi.fn(async () => {})
 })
+
+/** 主按钮：文案随「有没有插件 / 填没填后四位」变（提交短信 / 填后四位后收短信 / 收短信） */
+function primaryAction(): HTMLButtonElement {
+  return Array.from(document.querySelectorAll('button')).find((b) =>
+    /提交短信|填后四位后收短信|收短信|处理中/.test(b.textContent ?? ''),
+  ) as HTMLButtonElement
+}
 
 /** 切到「客户材料」页签 */
 function switchToMaterial() {
@@ -215,6 +227,50 @@ describe('CourtSmsCard：短信 + 后四位（默认入口）', () => {
     const btn = Array.from(document.querySelectorAll('button')).find((b) => /处理中/.test(b.textContent ?? ''))
     expect((btn as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText('正在核验手机号后四位…')).toBeTruthy()
+    unmount()
+  })
+
+  it('无插件机型没填后四位：主按钮禁用、提示必填，点了也不提交', () => {
+    collectMock.capability = BROWSER_CAP
+    const { unmount } = render(wrap(<CourtSmsCard />))
+    typeSms('【某某法院】文书已送达')
+
+    const btn = primaryAction()
+    expect(btn.disabled).toBe(true)
+    expect(btn.textContent).toContain('填后四位后收短信')
+    expect(screen.getByText('必填：手机号后四位')).toBeTruthy()
+
+    fireEvent.click(btn)
+    expect(flowMock.submit).not.toHaveBeenCalled()
+    expect(collectMock.start).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('无插件机型填了 4 位：走后端代收，不回退旧提交接口', async () => {
+    collectMock.capability = BROWSER_CAP
+    const { unmount } = render(wrap(<CourtSmsCard />))
+    typeSms('【某某法院】请查收送达文书')
+    fireEvent.change(screen.getByLabelText('手机号后四位'), { target: { value: '0615' } })
+
+    fireEvent.click(primaryAction())
+
+    await waitFor(() => expect(collectMock.start).toHaveBeenCalledWith('【某某法院】请查收送达文书', '0615'))
+    expect(flowMock.submit).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  it('有插件机型没填后四位：仍可走旧提交接口（后四位不必填）', async () => {
+    collectMock.capability = API_CAP
+    const { unmount } = render(wrap(<CourtSmsCard />))
+    typeSms('【某某法院】文书已送达')
+
+    const btn = primaryAction()
+    expect(btn.disabled).toBe(false)
+    expect(btn.textContent).toContain('提交短信')
+
+    fireEvent.click(btn)
+    await waitFor(() => expect(flowMock.submit).toHaveBeenCalledWith('【某某法院】文书已送达'))
+    expect(collectMock.start).not.toHaveBeenCalled()
     unmount()
   })
 

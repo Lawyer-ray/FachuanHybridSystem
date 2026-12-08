@@ -5,14 +5,42 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
-from .errors import ZXFW_BROWSER_UNAVAILABLE, CourtDocumentDownloadError
+from .errors import ZXFW_BROWSER_UNAVAILABLE, ZXFW_IDENTITY_VERIFY_REQUIRED, CourtDocumentDownloadError
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
 
 logger = logging.getLogger("apps.automation")
+
+#: 送达页停在「身份核验」闸门的判据（命中任一即算）。
+#: 没过核验页面根本不发 getWsListBySdbhNew，拦截器与页面点击只会空等超时。
+_IDENTITY_VERIFY_TEXTS: Final[tuple[str, ...]] = ("身份核验", "请输入手机号后四位")
+
+#: 身份核验闸门的统一口径：拦截轮询内与 run() 的兜底判定共用，避免两处文案漂移。
+ZXFW_IDENTITY_VERIFY_DETAIL: Final[str] = (
+    "送达页要求先做身份核验（手机号后四位/证件号后四位），自动化过不去，请改用「短信 + 后四位代收」"
+)
+
+
+def page_requires_identity_verification(page: Any) -> bool:
+    """页面是否停在送达页的「身份核验」闸门（手机号后四位 / 证件号后四位）。
+
+    这个判断只用来提前失败，它自己绝不能变成新的失败源：page 为 None、
+    页面已关闭、Playwright 未安装、传入的是残缺对象，一律答 False。
+    """
+    if page is None:
+        return False
+    try:
+        # playwright 只在装了浏览器的机型上存在，与仓库里其余调用点一样函数内 import
+        from playwright.sync_api import Error as PlaywrightError
+    except ImportError:
+        return False
+    try:
+        return any(page.get_by_text(text).count() > 0 for text in _IDENTITY_VERIFY_TEXTS)
+    except (PlaywrightError, AttributeError, TypeError):
+        return False
 
 
 class ZxfwInterceptMixin:
@@ -106,6 +134,7 @@ class ZxfwInterceptMixin:
                         },
                     )
 
+        identity_verify_required = False
         try:
             self.page.on("response", handle_response)
             logger.info("已注册 API 响应监听器: %s", api_url)
@@ -123,7 +152,12 @@ class ZxfwInterceptMixin:
                 while intercepted_data is None and elapsed < timeout_seconds:
                     time.sleep(check_interval)
                     elapsed += check_interval
-                if intercepted_data is None:
+                    # 每拍看一眼是否停在「身份核验」闸门：命中就立刻收工，别把 30s 空转完
+                    # （放在轮询里而不是 handle_response 回调里：回调里抛异常会被 Playwright 吞掉）
+                    if page_requires_identity_verification(self.page):
+                        identity_verify_required = True
+                        break
+                if intercepted_data is None and not identity_verify_required:
                     logger.warning(
                         "API 拦截超时",
                         extra={
@@ -146,6 +180,26 @@ class ZxfwInterceptMixin:
                 logger.info("已移除 API 响应监听器")
             except Exception as e:
                 logger.warning("移除监听器失败: %s", e)
+        if identity_verify_required:
+            # 监听器已摘掉、页面真的停在核验页：报「要核验」而不是「拦截超时」，
+            # 后者会把人引向「再试一次/加长超时」的错误方向
+            waited_ms = (time.time() - start_time) * 1000
+            logger.warning(
+                "送达页停在身份核验闸门，提前结束 API 拦截等待",
+                extra={
+                    "operation_type": "api_intercept_identity_verify_required",
+                    "timestamp": time.time(),
+                    "elapsed_ms": waited_ms,
+                    "api_url": api_url,
+                },
+            )
+            raise CourtDocumentDownloadError(
+                ZXFW_IDENTITY_VERIFY_REQUIRED,
+                ZXFW_IDENTITY_VERIFY_DETAIL,
+                retriable=False,
+                degradable=False,
+                context={"api_url": api_url, "elapsed_ms": waited_ms},
+            )
         return intercepted_data
 
     def _download_via_api_intercept_with_navigation(self, download_dir: Path) -> dict[str, Any]:

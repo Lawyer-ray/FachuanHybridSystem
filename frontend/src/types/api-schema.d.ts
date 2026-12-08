@@ -5395,6 +5395,9 @@ export interface paths {
          * Submit Sms From Device
          * @description 手机短信转发器专用入口（`auth=None`，靠设备密钥 + Cloudflare Access 双重门禁）。
          *
+         *     这里**不要求手机号后四位**：设备端是自动化转发，没有界面让用户补输；无插件机型
+         *     的核验只能在网页卡片（``submit_sms``）上收。
+         *
          *     设计要点：
          *     - **不信任设备传来的时间**：`received_at` 可省略（默认服务器时间）；只有带时区的
          *       ISO 8601 才接受，避免转发器毫秒时间戳被 pydantic 拒成 422。
@@ -5430,9 +5433,11 @@ export interface paths {
         put?: never;
         /**
          * Submit Sms
-         * @description 提交法院短信
+         * @description 提交法院短信（网页卡片的用户通道）
          *
-         *     支持短信转发器直接调用，创建记录并触发异步处理
+         *     正文含一张网送达链接、而本机没有私有插件时，必须带上手机号后四位：这台机型只能
+         *     用浏览器打开法院送达页，而那张页在给文书前要做一次身份核验。缺后四位就放行，
+         *     用户要等十几秒才看到「身份核验失败」，所以在这里提前拒掉。
          */
         post: operations["apps_automation_api_court_sms_api_submit_sms"];
         delete?: never;
@@ -5488,7 +5493,8 @@ export interface paths {
          * Submit Sms Form
          * @description 提交法院短信（表单格式）
          *
-         *     支持 form-data 格式提交，便于简单的 HTTP 客户端调用
+         *     支持 form-data 格式提交，便于简单的 HTTP 客户端调用。与 ``submit_sms`` 一样不要求
+         *     手机号后四位：这个端点是给脚本/旧客户端用的，没有补输界面。
          */
         post: operations["apps_automation_api_court_sms_api_submit_sms_form"];
         delete?: never;
@@ -22218,6 +22224,11 @@ export interface components {
              * @example 2025-12-14T10:30:00Z
              */
             received_at?: string | null;
+            /**
+             * Digits
+             * @description 手机号后四位（无私有插件机型必填：法院送达页要先过身份核验）
+             */
+            digits?: string | null;
         };
         /** Input */
         Input: {

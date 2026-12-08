@@ -33,6 +33,7 @@ class CourtSMSSubmitIn(BaseModel):
     received_at: datetime | None = Field(
         None, description="收到时间,默认为当前时间", json_schema_extra={"example": "2025-12-14T10:30:00Z"}
     )
+    digits: str | None = Field(None, description="手机号后四位（无私有插件机型必填：法院送达页要先过身份核验）")
 
     @field_validator("content")
     @classmethod
@@ -41,6 +42,22 @@ class CourtSMSSubmitIn(BaseModel):
         if not v or not v.strip():
             raise ValueError("短信内容不能为空")
         return v.strip()
+
+    @field_validator("digits", mode="before")
+    @classmethod
+    def normalize_digits(cls, v: object) -> str | None:
+        """允许粘贴带空格（"0 6 1 5"），但空值保持 None、不抛错。
+
+        与 ``CourtSmsCollectIn.normalize_digits`` 同一口径（``mode="before"`` 才能在
+        任何长度约束之前剥掉空格）。区别在于这里**可以为空**：本机有没有私有插件、
+        正文里有没有一张网链接，只有到了 API 层才知道，schema 不该替用户提前拒绝。
+        """
+        code = "".join(ch for ch in str(v or "") if ch.isalnum())
+        if not code:
+            return None
+        if len(code) != 4:
+            raise ValueError("手机号后四位应是 4 位")
+        return code
 
 
 class CourtSMSDeviceSubmitIn(BaseModel):

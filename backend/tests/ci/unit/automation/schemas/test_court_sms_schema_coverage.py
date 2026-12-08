@@ -58,23 +58,46 @@ def _sms(**overrides: Any) -> SimpleNamespace:
 
 
 class TestCourtSMSSubmitIn:
+    """`CourtSMSSubmitIn` 的 content / digits 校验。
+
+    下面每个 `# type: ignore[call-arg]` 都是同一个存量原因：仓里没启用 pydantic 的 mypy 插件，
+    `Field(None, …)` 因此被当成「没有默认值」，`CourtSMSSubmitIn(content=…)` 这类合法调用
+    会被判「缺 received_at / digits」。是 mypy 的口径问题，不是真的少传参数。
+    """
+
     def test_validate_content_strips_whitespace(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSSubmitIn
 
-        result = CourtSMSSubmitIn(content="  hello  ")
+        result = CourtSMSSubmitIn(content="  hello  ")  # type: ignore[call-arg]
         assert result.content == "hello"
 
     def test_validate_content_empty_raises(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSSubmitIn
 
         with pytest.raises(Exception):
-            CourtSMSSubmitIn(content="")
+            CourtSMSSubmitIn(content="")  # type: ignore[call-arg]
 
     def test_validate_content_whitespace_only_raises(self) -> None:
         from apps.automation.schemas.court_sms import CourtSMSSubmitIn
 
         with pytest.raises(Exception):
-            CourtSMSSubmitIn(content="   ")
+            CourtSMSSubmitIn(content="   ")  # type: ignore[call-arg]
+
+    def test_digits_normalized_and_optional(self) -> None:
+        """后四位可为空（有没有插件只有 API 层知道），粘贴带空格时要归一化。"""
+        from apps.automation.schemas.court_sms import CourtSMSSubmitIn
+
+        assert CourtSMSSubmitIn(content="短信").digits is None  # type: ignore[call-arg]
+        assert CourtSMSSubmitIn(content="短信", digits="   ").digits is None  # type: ignore[call-arg]
+        assert CourtSMSSubmitIn(content="短信", digits=" 0 6 1 5 ").digits == "0615"  # type: ignore[call-arg]
+
+    def test_digits_must_be_four_when_given(self) -> None:
+        from pydantic import ValidationError
+
+        from apps.automation.schemas.court_sms import CourtSMSSubmitIn
+
+        with pytest.raises(ValidationError):
+            CourtSMSSubmitIn(content="短信", digits="061")  # type: ignore[call-arg]
 
 
 class TestCourtSMSDetailOutToMediaUrl:

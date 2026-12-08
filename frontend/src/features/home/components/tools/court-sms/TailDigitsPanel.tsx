@@ -18,12 +18,15 @@ export function TailDigitsPanel({
   onDigitsChange,
   capability,
   disabled,
+  required,
   progressText,
 }: {
   digits: string
   onDigitsChange: (value: string) => void
   capability: CourtSmsCollectCapability | null
   disabled?: boolean
+  /** 无插件的机型只能靠浏览器过核验：不填这四位整条链路都走不通，所以标成必填 */
+  required?: boolean
   progressText?: string
 }) {
   return (
@@ -32,6 +35,8 @@ export function TailDigitsPanel({
         <ShieldCheck className="pointer-events-none absolute left-[9px] top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
         <input
           aria-label="手机号后四位"
+          aria-required={required}
+          required={required}
           className={cn(FIELD, 'pl-[28px] tracking-[0.35em]')}
           inputMode="numeric"
           autoComplete="one-time-code"
@@ -43,6 +48,7 @@ export function TailDigitsPanel({
         />
       </div>
       <p className="text-micro leading-[1.4] text-muted-foreground">
+        {required && <span className="mr-1 text-destructive">必填</span>}
         {progressText || capabilityHint(capability)}
       </p>
     </div>

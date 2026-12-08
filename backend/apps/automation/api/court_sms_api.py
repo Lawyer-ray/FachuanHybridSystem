@@ -193,6 +193,9 @@ async def submit_sms_from_device(
 ) -> CourtSMSSubmitOut:  # pragma: no cover
     """手机短信转发器专用入口（`auth=None`，靠设备密钥 + Cloudflare Access 双重门禁）。
 
+    这里**不要求手机号后四位**：设备端是自动化转发，没有界面让用户补输；无插件机型
+    的核验只能在网页卡片（``submit_sms``）上收。
+
     设计要点：
     - **不信任设备传来的时间**：`received_at` 可省略（默认服务器时间）；只有带时区的
       ISO 8601 才接受，避免转发器毫秒时间戳被 pydantic 拒成 422。
@@ -232,13 +235,33 @@ async def submit_sms_from_device(
 @router.post("/court-sms", response=CourtSMSSubmitOut)
 async def submit_sms(request: Any, payload: CourtSMSSubmitIn) -> CourtSMSSubmitOut:  # pragma: no cover
     """
-    提交法院短信
+    提交法院短信（网页卡片的用户通道）
 
-    支持短信转发器直接调用，创建记录并触发异步处理
+    正文含一张网送达链接、而本机没有私有插件时，必须带上手机号后四位：这台机型只能
+    用浏览器打开法院送达页，而那张页在给文书前要做一次身份核验。缺后四位就放行，
+    用户要等十几秒才看到「身份核验失败」，所以在这里提前拒掉。
     """
+    from apps.automation.services.scraper.scrapers.court_document._zxfw_direct_api_mixin import _parse_zxfw_url_params
+    from apps.automation.services.sms.collect.capability import plugins_available
+    from apps.core.exceptions import ValidationException
+
+    if payload.digits:
+        # 有插件机型也能用这份后四位：一张网送达不到核验开关时，下游会直接跳过它。
+        process_options: dict[str, Any] | None = {"zxfw_phone_tail4": payload.digits}
+    else:
+        process_options = None
+        if not plugins_available() and len(_parse_zxfw_url_params(payload.content)) > 0:
+            raise ValidationException(
+                message="这台机器没有私有插件，必须填手机号后四位才能收（会打开法院送达页核验）",
+                code="COURT_DIGITS_REQUIRED",
+                errors={"digits": "必填"},
+            )
+
     service = _get_court_sms_service()
 
-    sms = await sync_to_async(service.submit_sms)(content=payload.content, received_at=payload.received_at)
+    sms = await sync_to_async(service.submit_sms)(
+        content=payload.content, received_at=payload.received_at, process_options=process_options
+    )
 
     return CourtSMSSubmitOut(
         success=True,
@@ -322,7 +345,8 @@ async def submit_sms_form(  # pragma: no cover
     """
     提交法院短信（表单格式）
 
-    支持 form-data 格式提交，便于简单的 HTTP 客户端调用
+    支持 form-data 格式提交，便于简单的 HTTP 客户端调用。与 ``submit_sms`` 一样不要求
+    手机号后四位：这个端点是给脚本/旧客户端用的，没有补输界面。
     """
     service = _get_court_sms_service()
 
