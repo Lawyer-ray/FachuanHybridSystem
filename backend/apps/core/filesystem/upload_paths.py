@@ -181,6 +181,11 @@ class MediaEntity:
     GENERATED_DOCUMENTS = "generated_documents"
     EXTERNAL_TEMPLATES = "documents/external_templates"
 
+    # ── 法院短信第三方文书入口（短链/二维码页抓取所得） ──
+    # 与法院平台下载区分：那些落在 `case_logs/{task_id}/documents`（跟着 ScraperTask），
+    # 这些没有任务，只能按短信 id 归集，并存下 evidence/ 子目录供排查。
+    COURT_SMS_ENTRY = "court_sms/entry"
+
     # ── 消息 ──
     COURT_INBOX = "messages/court_inbox"
     IMAP = "messages/imap"
