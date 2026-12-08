@@ -38,7 +38,7 @@
 只抛 :class:`EntryResolutionError`。第三方页面/浏览器能抛的东西五花八门，本模块在
 **已知边界**上逐一收口（`httpx.HTTPError` / `OSError` / Playwright 的 `Error` 与
 `TimeoutError` / 浏览器未安装的 `BrowserInstallError` / 文件存储的
-`SuspiciousFileOperation`），不靠一条宽 `except Exception` 兜底——那会把「磁盘写满」
+`SuspiciousFileOperation`），不靠一条宽泛的兜底捕获——那会把「磁盘写满」
 和「页面改版」混成同一个静默失败。
 """
 
@@ -250,7 +250,7 @@ class DocumentEntryResolver:
         allow_browser: bool | None = None,
         storage: Any | None = None,
     ) -> None:
-        self._client_factory = client_factory or self._default_client
+        self._client_factory = client_factory or _default_client
         self._renderer = renderer or self._render_with_playwright
         self._host_resolver = host_resolver
         self._allow_browser = is_browser_fallback_enabled() if allow_browser is None else allow_browser
@@ -455,15 +455,6 @@ class DocumentEntryResolver:
             logger.warning("解析失败留证写入失败: %s", exc)
             return ""
 
-    @staticmethod
-    def _default_client() -> httpx.Client:
-        return httpx.Client(
-            timeout=PER_HOP_TIMEOUT,
-            follow_redirects=False,
-            trust_env=False,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; FachuanSI/1.0)"},
-        )
-
 
 # ───────────────────────── 纯函数 ─────────────────────────
 
@@ -537,3 +528,13 @@ def _mask(url: str) -> str:
     path = parsed.path or "/"
     shown = path if len(path) <= 24 else f"{path[:24]}…（共 {len(path)} 字符）"
     return f"{parsed.scheme}://{parsed.hostname}{shown}"
+
+
+def _default_client() -> httpx.Client:
+    """默认 HTTP 客户端（每跳单独建连：不跟随重定向、不吃环境代理）。"""
+    return httpx.Client(
+        timeout=PER_HOP_TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; FachuanSI/1.0)"},
+    )

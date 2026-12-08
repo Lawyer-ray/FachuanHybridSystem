@@ -133,7 +133,8 @@ class TestOutboundUrl:
             validate_outbound_url("https://nope.example/a", resolver=lambda _h: [])
 
     def test_accepts_public(self) -> None:
-        validate_outbound_url(_HOP, resolver=_public_resolver)
+        """公网地址放行：契约是「不合法才抛」，所以显式断言它返回 None。"""
+        assert validate_outbound_url(_HOP, resolver=_public_resolver) is None
 
 
 # ───────────────────────── 纯函数 ─────────────────────────
