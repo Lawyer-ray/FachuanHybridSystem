@@ -1,9 +1,17 @@
 name: container-scan
 
+# 镜像扫描。
+#
+# 2026-12-08 修复：`paths` 与 build/scan 步骤原先全指向
+# `backend/deploy/docker/Dockerfile`，而**该文件不存在**（真实文件是
+# `backend/Dockerfile`）。配合两步各自的 `if [ ! -f … ]; then exit 0` 守卫，
+# 等于永久假绿灯：除了每周 cron 会空跑一次，改 Dockerfile 的 PR 根本不会触发它。
+# 改路径时三处（两个 paths 块 + build/scan 步骤）必须一起改。
 on:
   pull_request:
     paths:
-      - "backend/deploy/docker/Dockerfile"
+      - "backend/Dockerfile"
+      - "backend/.dockerignore"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
       - ".github/workflows/container-scan.yml"
@@ -12,7 +20,8 @@ on:
       - main
       - master
     paths:
-      - "backend/deploy/docker/Dockerfile"
+      - "backend/Dockerfile"
+      - "backend/.dockerignore"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
       - ".github/workflows/container-scan.yml"
@@ -29,18 +38,15 @@ jobs:
 
       - name: Build image (lite)
         run: |
-          if [ ! -f backend/deploy/docker/Dockerfile ]; then
-            echo "Dockerfile not found, skipping."
-            exit 0
-          fi
+          # Dockerfile 缺失必须是**失败**，不能 exit 0 —— 那正是永久假绿灯的来源。
           docker build \
             --build-arg INSTALL_FULL_DEPS=false \
             -t fachuan-backend:ci \
-            -f backend/deploy/docker/Dockerfile \
+            -f backend/Dockerfile \
             backend
 
       - name: Scan image (os + library)
-        if: hashFiles('backend/deploy/docker/Dockerfile') != ''
+        if: hashFiles('backend/Dockerfile') != ''
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: "fachuan-backend:ci"
