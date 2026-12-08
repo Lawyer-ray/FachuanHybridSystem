@@ -15,6 +15,44 @@ from django.db.models.fields.files import FieldFile
 
 logger = logging.getLogger(__name__)
 
+#: 由**代码**直接写盘、DB 里没有 FileField 指向它们的 media 顶层目录。
+#:
+#: 为什么必须显式登记：本命令的「引用集」只来自 FileField/ImageField，看不到
+#: 「路径存在 CharField 里」或「按内容哈希寻址」的文件。不登记的话，`--delete`
+#: 一跑就会把活数据当孤儿删掉。
+#:
+#: 每一项都要能指到证据，不要凭印象加。
+CODE_MANAGED_MEDIA_DIRS: dict[str, str] = {
+    "pdf_splitting": (
+        "PdfSplitJob 用 CharField 存路径（无 FileField）；jobs/<id>/ 里有一份完整源 PDF 副本、"
+        "ocr_cache/<sha256>/ 是 OCR 页缓存，见 apps/pdf_splitting/services/cleanup_service.py"
+    ),
+    "doc_snapshots": "文档工作面版本快照，内容寻址；DB 只存 sha256（DocSnapshot.sha256），无 FileField",
+    "demo-sessions": "OnlyOffice 演示沙盒，代码按 sid 建/删，见 apps/onlyoffice/services/demo_session.py",
+}
+
+
+def _skip_reason(top_level: str, referenced_tops: set[str], include_dirs: set[str]) -> str | None:
+    """返回跳过该顶层目录的理由；None = 可以扫。
+
+    两道防线：
+    1. 显式登记的代码写盘目录——即使以后有人给它们加了 FileField 也仍然跳过；
+    2. **安全网**：DB 里根本没任何 FileField 指向这个顶层目录时，宁可不删并告警——
+       它可能是代码写盘（P0：`media/pdf_splitting/jobs/*` 含完整源 PDF），
+       也可能是「整目录已无引用」的真孤儿，这两种情况**本命令分不出来**，不能猜。
+    """
+    if top_level in include_dirs:
+        return None
+    registered = CODE_MANAGED_MEDIA_DIRS.get(top_level)
+    if registered:
+        return f"代码直接写盘：{registered}"
+    if top_level not in referenced_tops:
+        return (
+            "DB 里没有任何 FileField 指向该目录（可能是代码写盘，也可能整目录已无引用）；"
+            "确认它确实该清后，用 --include-dirs 强制扫描"
+        )
+    return None
+
 
 class Command(BaseCommand):
     help = "扫描 MEDIA_ROOT 下没有数据库引用的孤儿文件"
@@ -38,6 +76,16 @@ class Command(BaseCommand):
             default=["tmp", "exports"],
             help="排除的目录名（默认: tmp exports）",
         )
+        parser.add_argument(
+            "--include-dirs",
+            nargs="*",
+            default=[],
+            metavar="DIR",
+            help=(
+                "强制扫描这些顶层目录（默认会跳过：已登记的代码写盘目录，"
+                "以及 DB 里没有任何 FileField 指向的目录）。只在你确认那些文件确实是孤儿时才用。"
+            ),
+        )
 
     def handle(self, *args: object, **options: object) -> None:  # pragma: no cover
         delete: bool = options["delete"]  # type: ignore[assignment]
@@ -57,11 +105,26 @@ class Command(BaseCommand):
         cutoff = time.time() - older_than * 86400 if older_than > 0 else 0
         orphan_files: list[Path] = []
 
+        referenced_tops = {p.split("/", 1)[0] for p in db_files if p}
+        include_dirs: set[str] = set(options["include_dirs"] or [])  # type: ignore[arg-type]
+        skipped: dict[str, str] = {}
+
         for dirpath, dirnames, filenames in os.walk(media_root):
-            # 排除指定目录
             rel_dir = os.path.relpath(dirpath, media_root)
             top_level = rel_dir.split(os.sep)[0]
+
+            # MEDIA_ROOT 自身（rel_dir="."）没有顶层目录名：不要在这里剪枝，
+            # 否则 dirnames.clear() 会把整棵树一次性跳掉。
+            if top_level in ("", "."):
+                continue
+
             if top_level in exclude_dirs:
+                dirnames.clear()
+                continue
+
+            reason = _skip_reason(top_level, referenced_tops, include_dirs)
+            if reason is not None:
+                skipped.setdefault(top_level, reason)
                 dirnames.clear()
                 continue
 
@@ -80,6 +143,11 @@ class Command(BaseCommand):
                 orphan_files.append(fpath)
 
         self.stdout.write(f"发现孤儿文件数: {len(orphan_files)}")
+
+        if skipped:
+            self.stdout.write(self.style.WARNING(f"已跳过 {len(skipped)} 个顶层目录（不参与孤儿判定）:"))
+            for name in sorted(skipped):
+                self.stdout.write(f"  - {name}/: {skipped[name]}")
 
         if not orphan_files:
             self.stdout.write(self.style.SUCCESS("没有发现孤儿文件"))
@@ -119,9 +187,12 @@ class Command(BaseCommand):
                     try:
                         for obj in model.objects.all().only(field.name):  # type: ignore[attr-defined]
                             field_file: FieldFile = getattr(obj, field.name)
-                            if field_file and field_file.name:
-                                name = field_file.name.replace("\\", "/")
-                                db_files.add(name)
+                            # ``hasattr(field, "storage")`` 不够：有些自定义字段也带 storage，
+                            # 但取出来的值是 str。健壮地取 .name，否则这个 Model 的引用会被
+                            # 外层 except 整批丢掉 —— 结果是它的文件全被当成孤儿。
+                            raw_name = getattr(field_file, "name", None)
+                            if isinstance(raw_name, str) and raw_name:
+                                db_files.add(raw_name.replace("\\", "/"))
                     except Exception:
                         # 跳过查询失败的 Model（如数据库表不存在等）
                         logger.warning(
