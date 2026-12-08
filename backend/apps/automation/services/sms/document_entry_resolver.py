@@ -91,6 +91,7 @@ _RESOLVE_FAILURES: tuple[type[BaseException], ...] = (
     httpx.HTTPError,
 )
 
+
 _PDF_MAGIC = b"%PDF-"
 _HTML_LINK_RE = re.compile(r"""(?:href|src|data-src)\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
 _ABS_URL_RE = re.compile(r"https?://[^\s\"'<>)\]}，。；]+", re.IGNORECASE)
@@ -98,6 +99,11 @@ _ABS_URL_RE = re.compile(r"https?://[^\s\"'<>)\]}，。；]+", re.IGNORECASE)
 
 class EntryResolutionError(Exception):
     """解析失败（带面向人的原因）。"""
+
+
+#: 上面那组 + 本模块自己的错误：``except`` 不支持 ``(X, *TUPLE)`` 星号展开（mypy 报 misc），
+#: 所以先在模块级拼好一个元组常量再交给 ``except``。
+_HANDLED_ERRORS: tuple[type[BaseException], ...] = (EntryResolutionError, *_RESOLVE_FAILURES)
 
 
 def is_browser_fallback_enabled() -> bool:
@@ -271,7 +277,7 @@ class DocumentEntryResolver:
         for url in list(urls)[:MAX_ENTRY_URLS]:
             try:
                 documents = self._resolve_one(url, sms_id=sms_id, trace=outcome.trace)
-            except (EntryResolutionError, *_RESOLVE_FAILURES) as exc:
+            except _HANDLED_ERRORS as exc:
                 reason = str(exc) or type(exc).__name__
                 outcome.trace.append(f"{_mask(url)} → {reason}")
                 first_reason = first_reason or reason
@@ -369,7 +375,7 @@ class DocumentEntryResolver:
         for candidate in list(urls)[:MAX_DOCUMENT_CANDIDATES]:
             try:
                 fetched = self._fetch(candidate, trace=trace)
-            except (EntryResolutionError, *_RESOLVE_FAILURES) as exc:
+            except _HANDLED_ERRORS as exc:
                 trace.append(f"候选文书 {_mask(candidate)} 失败：{exc}")
                 continue
             if fetched.kind != "document":

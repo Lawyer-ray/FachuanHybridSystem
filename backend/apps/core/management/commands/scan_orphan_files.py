@@ -6,6 +6,7 @@ import logging
 import os
 import time
 from pathlib import Path
+from typing import cast
 
 from django.apps import apps
 from django.conf import settings
@@ -106,7 +107,7 @@ class Command(BaseCommand):
         orphan_files: list[Path] = []
 
         referenced_tops = {p.split("/", 1)[0] for p in db_files if p}
-        include_dirs: set[str] = set(options["include_dirs"] or [])  # type: ignore[arg-type]
+        include_dirs: set[str] = set(cast("list[str]", options["include_dirs"] or []))
         skipped: dict[str, str] = {}
 
         for dirpath, dirnames, filenames in os.walk(media_root):

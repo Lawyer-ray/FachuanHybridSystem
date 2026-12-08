@@ -39,7 +39,7 @@ def _page_zoom(width_pt: float, height_pt: float) -> float:
     pixels = (width_pt * zoom) * (height_pt * zoom)
     if pixels <= MAX_RENDER_PIXELS:
         return zoom
-    return zoom * (MAX_RENDER_PIXELS / pixels) ** 0.5
+    return float(zoom * (MAX_RENDER_PIXELS / pixels) ** 0.5)
 
 
 def _is_pdf_file(file_bytes: bytes) -> bool:  # pragma: no cover
