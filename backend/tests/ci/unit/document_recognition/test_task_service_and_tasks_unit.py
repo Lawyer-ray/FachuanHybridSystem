@@ -169,6 +169,8 @@ def _recognition_response(
     llm_model: str | None = "glm-4v",
     llm_backend: str | None = "openai_compatible",
     degraded: bool = False,
+    raw_text: str = "（2026）粤0604民初1号传票正文",  # privacy-allow 虚构案号
+    review_flags: tuple[str, ...] = (),
 ) -> Any:
     from apps.document_recognition.services.data_classes import RecognitionResponse
 
@@ -179,13 +181,14 @@ def _recognition_response(
         document_type=doc_type,
         case_number=case_number,
         key_time=_aware(datetime(2026, 3, 15, 9, 30)),
-        raw_text="（2026）粤0604民初1号传票正文",
+        raw_text=raw_text,
         confidence=0.95,
         extraction_method="pdf_direct",
         llm_model=llm_model,
         llm_backend=llm_backend,
         llm_latency_ms=120,
         degraded=degraded,
+        review_flags=review_flags,
     )
     return RecognitionResponse(
         recognition=recognition,
@@ -377,3 +380,105 @@ class TestSendRecognitionNotification:
         task.refresh_from_db()
         assert task.notification_sent is False
         assert "通知服务异常" in task.notification_error
+
+
+class TestEmptyExtractionIsNotSuccess:
+    """提取全失败不得记「成功」——否则任务既不可信也永远无法重跑。
+
+    ``recognize_document`` 提取失败时不抛异常，而是返回 raw_text="" +
+    binding.error_code=TEXT_EXTRACTION_FAILED；``task_retry_service`` 对
+    SUCCESS 直接抛 TASK_ALREADY_SUCCESS。两者叠加 = 假成功 + 不可救。
+    """
+
+    _EXEC = "apps.document_recognition.tasks.execute_document_recognition_task"
+
+    def _run(self, task, service):
+        from apps.document_recognition.tasks import execute_document_recognition_task
+
+        with patch("apps.core.interfaces.ServiceLocator.get_court_document_recognition_service", return_value=service):
+            return execute_document_recognition_task(task.id)
+
+    @pytest.mark.django_db
+    def test_empty_raw_text_marks_failed_with_reason(self) -> None:
+        from apps.document_recognition.models import DocumentRecognitionStatus
+        from apps.document_recognition.services.data_classes import BindingResult
+
+        task = _task()
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response(
+            raw_text="   ",
+            case_number=None,
+            binding=BindingResult.failure_result(message="无法从文书中提取文字", error_code="TEXT_EXTRACTION_FAILED"),
+        )
+        result = self._run(task, service)
+
+        task.refresh_from_db()
+        assert task.status == DocumentRecognitionStatus.FAILED
+        assert result is not None and result["status"] == "failed"
+        assert result["error"] == "无法从文书中提取文字"
+        assert task.error_message == "无法从文书中提取文字"
+        assert task.finished_at is not None
+
+    @pytest.mark.django_db
+    def test_empty_raw_text_without_message_still_explains_itself(self) -> None:
+        """绑定消息为空时也不能落一个空 error_message（否则前端一片空白）。"""
+
+        task = _task()
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response(raw_text="", case_number=None, binding=None)
+        # binding=None → helper 走默认「绑定成功」分支，但 raw_text 为空仍应判失败
+        self._run(task, service)
+
+        task.refresh_from_db()
+        assert task.error_message
+        assert "提取" in task.error_message
+
+    @pytest.mark.django_db
+    def test_empty_extraction_is_retryable(self) -> None:
+        """失败任务必须能重跑；SUCCESS 会被重试接口以 TASK_ALREADY_SUCCESS 直接拒绝。"""
+        from apps.document_recognition.models import DocumentRecognitionStatus
+        from apps.document_recognition.services.task_retry_service import RetryTaskService
+
+        task = _task()
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response(raw_text="", case_number=None)
+        self._run(task, service)
+
+        task.refresh_from_db()
+        assert task.status == DocumentRecognitionStatus.FAILED
+
+        # 真回一遍重试闸门：submit_task 打桩，只要不抛 TASK_ALREADY_SUCCESS 就是放行
+        with patch("apps.core.tasking.submit_task") as m_submit:
+            task_id = RetryTaskService().retry(task.id)
+
+        assert task_id == task.id
+        m_submit.assert_called_once()
+        task.refresh_from_db()
+        assert task.status == DocumentRecognitionStatus.PENDING
+        assert task.error_message == ""
+
+    @pytest.mark.django_db
+    def test_review_flags_surface_in_task_result(self) -> None:
+        """交叉校验信号必须随任务结果抛出去，不能只留在日志里。"""
+        task = _task()
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response(
+            review_flags=("vlm_anchor_mismatch: 案号不一致",)
+        )
+        with patch("apps.document_recognition.tasks._send_recognition_notification"):
+            result = self._run(task, service)
+
+        task.refresh_from_db()
+        assert task.status == DocumentRecognitionStatus.SUCCESS
+        assert result is not None
+        assert result["review_flags"] == ["vlm_anchor_mismatch: 案号不一致"]
+
+    @pytest.mark.django_db
+    def test_no_flags_key_when_clean(self) -> None:
+        task = _task()
+        service = MagicMock()
+        service.recognize_document.return_value = _recognition_response()
+        with patch("apps.document_recognition.tasks._send_recognition_notification"):
+            result = self._run(task, service)
+
+        assert result is not None and "review_flags" not in result

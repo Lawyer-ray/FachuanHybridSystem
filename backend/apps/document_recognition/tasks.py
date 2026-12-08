@@ -165,6 +165,32 @@ def execute_document_recognition_task(task_id: int) -> dict[str, Any] | None:  #
             if result.binding.case_log_id:
                 task.case_log_id = result.binding.case_log_id
 
+        # 提取全失败（raw_text 为空）不得记 SUCCESS。
+        #
+        # ``recognize_document`` 在提取失败时**不抛异常**，而是返回 raw_text=""
+        # + binding.error_code=TEXT_EXTRACTION_FAILED；而 ``task_retry_service``
+        # 对 SUCCESS 直接抛 TASK_ALREADY_SUCCESS。两者叠加的后果是：律师看到
+        # 「识别成功」但案号/期限全空，且任务**永远无法重跑**——既不可信也不可救。
+        if not (recognition.raw_text or "").strip():
+            # 只采信**绑定失败**时的 binding_message（那才是失败原因）；
+            # 绑定居然成功却无文本时，不能用「文书已绑定到案件 X」当错误文案——
+            # 那会把一句成功消息写成失败原因，律师看了更懵。
+            binding_message = (task.binding_message or "").strip()
+            failure_message = (
+                binding_message if (task.binding_success is False and binding_message) else "无法从文书中提取文字"
+            )
+            task.status = DocumentRecognitionStatus.FAILED
+            task.error_message = failure_message
+            task.finished_at = timezone.now()
+            task.save()
+            logger.warning(
+                "文书识别任务 #%s 文本提取为空，按失败处理（可重跑）: %s",
+                task_id,
+                failure_message,
+                extra={"action": "recognition_empty_text", "task_id": task_id},
+            )
+            return {"task_id": task_id, "status": "failed", "error": failure_message}
+
         task.status = DocumentRecognitionStatus.SUCCESS
         task.finished_at = timezone.now()
         task.save()
@@ -207,7 +233,14 @@ def execute_document_recognition_task(task_id: int) -> dict[str, Any] | None:  #
             _send_recognition_notification(task, result)
 
         logger.info("文书识别任务 #%s 完成: %s", task_id, task.document_type)
-        return {"task_id": task_id, "status": "success", "document_type": task.document_type}
+        payload: dict[str, Any] = {"task_id": task_id, "status": "success", "document_type": task.document_type}
+        # 交叉校验信号（如 VLM 转写与本地 OCR 锚点不吻合）随任务结果抛出去，
+        # 供 ops / django-q 任务详情查看。**不阻断任务**，也不覆盖文本：
+        # 两个引擎不一致时谁对谁错无法判定，能做的是把不确定变成可检索。
+        review_flags = tuple(getattr(recognition, "review_flags", ()) or ())
+        if review_flags:
+            payload["review_flags"] = list(review_flags)
+        return payload
 
     except Exception as exc:
         logger.exception("文书识别任务 #%s 失败: %s", task_id, exc)
