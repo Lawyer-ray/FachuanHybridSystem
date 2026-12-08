@@ -213,11 +213,14 @@ export function CourtSmsFlowDialog({
     }
   }
 
+  // 期限告知类短信会「绑上案件但停在待人工」——那时没有分配案件这回事，
+  // 标题不能再说「未匹配到案件」，否则人会被引导去点一个错误的按钮。
+  const awaitingManualWithCase = tone === 'manual' && Boolean(detail?.case)
   const headline: Record<FlowTone, string> = {
     running: isMaterial ? '正在处理案件材料…' : '正在处理法院短信…',
     success: '处理完成',
     error: flow.submitError ? (isMaterial ? '材料提交失败' : '短信提交失败') : '处理失败',
-    manual: '未匹配到案件，需要人工分配',
+    manual: awaitingManualWithCase ? '已归档，需要人工确认' : '未匹配到案件，需要人工分配',
     timeout: '处理时间较长，后台仍在继续',
   }
   const subline: Record<FlowTone, string | undefined> = {
@@ -227,14 +230,20 @@ export function CourtSmsFlowDialog({
         ? '材料已入库，正在提取案号与当事人'
         : '已提交，正在排队解析',
     success: detail?.case
-      ? '文书已自动重命名并归档到案件日志'
+      ? docs.length > 0
+        ? '文书已自动重命名并归档到案件日志'
+        : // 没有文书就别说「文书已归档」：这句话曾在一个 0 文书的通知类短信上出现过，
+          // 与下方的「本次短信没有附带可下载文书」直接打架
+          '短信已归档到案件日志（本次没有可下载文书）'
       : isMaterial
         ? '材料已处理完成'
         : '短信已解析完成',
     error: undefined,
     manual: isMaterial
       ? '材料已解析，但无法确定所属案件——从在办案件中选择一个继续完成归档'
-      : '短信已解析并下载文书，但无法确定所属案件——从在办案件中选择一个继续完成归档',
+      : awaitingManualWithCase
+        ? '短信已归档，但有需要人工处理的事项（见下方说明）'
+        : '短信已解析并下载文书，但无法确定所属案件——从在办案件中选择一个继续完成归档',
     timeout: isMaterial
       ? '材料识别可能较慢；可继续等待，或停止并删除任务后重新提交'
       : '法院文书下载可能较慢；可继续等待，或停止并删除任务后重新提交',
@@ -293,12 +302,20 @@ export function CourtSmsFlowDialog({
         {/* 横向紧凑进度条：竖版步进器太占高，会把案件选择区挤到折叠线以下 */}
         <StageStrip steps={stageLabels} current={shownStage} failedAt={failedAt} />
         {intakeNotice}
+        {detail.case && detail.error_message ? (
+          // 期限告知类：后端把「该取哪份告知书、提前量几天、角色待确认」写在 error_message 里，
+          // 这段比案件选择器有用得多，必须原样（保留换行）展示出来
+          <div className="whitespace-pre-line rounded-card border border-status-yellow/40 bg-status-yellow-bg px-3 py-2 text-meta leading-relaxed text-foreground">
+            {detail.error_message}
+          </div>
+        ) : null}
         {detail.case_numbers.length > 0 && (
           <div className="rounded-card border border-border bg-secondary/40 px-3 py-2 text-meta leading-relaxed text-muted-foreground">
             短信中解析到案号：<span className="font-semibold text-foreground">{detail.case_numbers.join('、')}</span>
             {detail.party_names.length > 0 && <>（当事人：{detail.party_names.slice(0, 4).join('、')}）</>}
           </div>
         )}
+        {!detail.case && (
         <CaseAssignPicker
           busy={flow.actionBusy}
           onAssign={async (caseId) => {
@@ -310,6 +327,7 @@ export function CourtSmsFlowDialog({
             }
           }}
         />
+        )}
         {/* 不再放提示条：subline 已说明「指定后自动归档并发送通知」，省下的高度给候选列表 */}
       </div>
     )
