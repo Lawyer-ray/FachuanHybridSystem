@@ -12,6 +12,7 @@ from django.apps import apps
 from django.conf import settings
 from django.core.files.base import File
 from django.core.management.base import BaseCommand, CommandParser
+from django.db import DatabaseError
 from django.db.models.fields.files import FieldFile
 
 logger = logging.getLogger(__name__)
@@ -194,8 +195,9 @@ class Command(BaseCommand):
                             raw_name = getattr(field_file, "name", None)
                             if isinstance(raw_name, str) and raw_name:
                                 db_files.add(raw_name.replace("\\", "/"))
-                    except Exception:
-                        # 跳过查询失败的 Model（如数据库表不存在等）
+                    except (DatabaseError, LookupError, AttributeError, TypeError):
+                        # 跳过查询失败的 Model（表不存在 / 字段名不对 / 取值失败）。
+                        # 故意不用宽捕获：漏抓的异常类型应当暴露出来，而不是被静默跳过。
                         logger.warning(
                             "扫描 Model 文件字段失败（已忽略）: model=%s field=%s",
                             model._meta.label,

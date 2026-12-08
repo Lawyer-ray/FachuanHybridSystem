@@ -10,6 +10,7 @@ Docker 下 stdout/stderr 分离是有意的（日志收集要分流），因此�
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -32,11 +33,17 @@ _CONSOLE_ERROR_LOGGERS = (
 )
 
 
-def _config(tmp_path: Path, *, is_docker: bool) -> dict[str, object]:
-    """按指定环境生成 LOGGING 配置（配置项取默认值，日志目录落到 tmp_path）。"""
+def _config(tmp_path: Path, *, is_docker: bool, test_run: bool = False) -> dict[str, Any]:
+    """按指定环境生成 LOGGING 配置（配置项取默认值，日志目录落到 tmp_path）。
+
+    ``test_run`` 必须显式定下：这些用例断言的是**生产形态**的 handler 组，而它们
+    本身就跑在 pytest 里——不钉住 ``_is_test_run`` 就会被「测试日志收进 test.log」
+    那条分支改写（见 test_log_isolation.py）。
+    """
     with (
         mock.patch.object(logging_module, "_safe_get_config", lambda key, default=None: default),
         mock.patch.object(logging_module, "_is_docker_environment", return_value=is_docker),
+        mock.patch.object(logging_module, "_is_test_run", return_value=test_run),
     ):
         return logging_module.get_logging_config(tmp_path, debug=False)
 

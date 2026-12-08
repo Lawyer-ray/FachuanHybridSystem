@@ -24,6 +24,7 @@ django-q 的 monitor 进程（``django_q/monitor.py``）在任务失败时会把
 from __future__ import annotations
 
 import logging
+import os
 import re
 
 # django-q 随机 task_name 的形态：2~4 个纯小写英文单词用 '-' 连接
@@ -60,6 +61,44 @@ _EXPECTED_TOKENS: tuple[str, ...] = (
 
 _TAIL_MESSAGE_MAX = 200
 
+# 堆栈帧：'  File "/path/to/x.py", line 34, in cleanup_temp_files'
+_FRAME = re.compile(r'File "(?P<path>[^"]+)", line (?P<line>\d+), in (?P<func>[^\n]*)')
+
+# 业务代码根目录（backend/）。task_result_logging.py 在 backend/apps/core/infrastructure/ 下
+_BACKEND_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+# 这些路径不是「我们的代码」：第三方包 / CPython 标准库 / 测试。
+# 压成摘要时要跳过它们，否则定位到的是 mock 或库内部，对排障毫无用处。
+_NOT_OUR_CODE = ("/site-packages/", "/lib/python", "/tests/")
+
+
+def _deepest_our_frame(text: str) -> str | None:
+    """从 traceback 文本里取出最深的一个**业务代码**帧，如 'apps/core/tasking/cleanup_tasks.py:34 cleanup_temp_files'。
+
+    背景（2026-12-08 日志盘点）：``apps.core.tasking.cleanup_tasks.cleanup_temp_files``
+    每小时失败一次、连错四天，error.log 里只留下一行
+    ``TypeError: unsupported operand type(s) for -: 'float' and 'str'``——异常末行在，
+    但**哪个文件哪一行**在压栈时一起被丢了，只能靠肉眼读源码找。摘要要能直接定位，
+    所以补一个帧；仍然只落一行，不把整段堆栈刷回来。
+    """
+    frames = _FRAME.findall(text)
+    if not frames:
+        return None
+
+    def render(path: str, line: str, func: str) -> str:
+        inside = os.path.abspath(path).startswith(_BACKEND_ROOT + os.sep)
+        shown = os.path.relpath(path, _BACKEND_ROOT) if inside else path
+        return f"{shown}:{line} {func.strip()}".strip()
+
+    ours = [f for f in frames if f[0].startswith(_BACKEND_ROOT + os.sep) and not any(t in f[0] for t in _NOT_OUR_CODE)]
+    if ours:
+        return render(*ours[-1])
+    # 全都不在业务代码里（第三方库崩 / 测试构造的假栈）：退到最后一个非第三方帧
+    plain = [f for f in frames if not any(t in f[0] for t in _NOT_OUR_CODE)]
+    if plain:
+        return render(*plain[-1])
+    return None
+
 
 def _strip_traceback(text: str) -> str:
     """只保留 traceback 之后的最后一行（``异常类型: 摘要``）。"""
@@ -81,6 +120,23 @@ def _shorten(text: str, limit: int = _TAIL_MESSAGE_MAX) -> str:
 def _is_expected(text: str) -> bool:
     lowered = text.lower()
     return any(token in lowered for token in _EXPECTED_TOKENS)
+
+
+def summarize_failure_detail(result: object) -> tuple[str, str | None]:
+    """把 django-q 的 task["result"]（整段 traceback）压成「异常末行 + 最深业务帧」。
+
+    返回 ``(摘要, 帧)``；帧拿不到时为 ``None``。供两处共用：monitor 日志过滤器
+    与任务失败明细 sink，两者必须给出同一份摘要，否则同一件事在 error.log 里
+    会有两种说法。
+    """
+    text = result if isinstance(result, str) else str(result)
+    frame = _deepest_our_frame(text)
+    return _shorten(_strip_traceback(text)), frame
+
+
+def is_expected_failure(text: str) -> bool:
+    """暴露给任务失败明细 sink：外部环境类失败降 WARNING，代码缺陷保持 ERROR。"""
+    return _is_expected(text)
 
 
 def _resolve_readable_task_name() -> str | None:
@@ -131,8 +187,11 @@ class TaskResultLogFilter(logging.Filter):
         func = func_match.group(1) if func_match else head.strip()
 
         tail = tail.replace("失败 - ", "", 1)
+        frame = _deepest_our_frame(tail)
         tail = _strip_traceback(tail)
         tail = _shorten(tail)
+        if frame:
+            tail = f"{tail} @ {frame}"
 
         readable = _resolve_readable_task_name()
         # 优先级：业务任务名 > django-q 的具名 task_name > 函数路径 > 原消息
