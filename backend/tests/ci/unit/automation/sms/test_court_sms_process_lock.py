@@ -52,11 +52,19 @@ class TestLockPrimitives:
             assert acquired is False
 
     def test_context_manager_releases_on_exception(self) -> None:
-        with pytest.raises(RuntimeError):
+        # 用 try/except 而不是 `with pytest.raises(...)` 包住裸 raise：
+        # 那种写法会被 CodeQL 判成 py/unreachable-statement（块内末尾是 raise，
+        # 块后的语句被当成不可达），而 Alerts gate 对 warning 级是 0 容忍。
+        # 顺带这里能多断言一件事：异常真的原样透出来了。
+        captured: list[str] = []
+        try:
             with _process_lock(6) as acquired:
                 assert acquired is True
                 raise RuntimeError("boom")
+        except RuntimeError as exc:
+            captured.append(str(exc))
         # 异常路径必须释放，否则该短信会被锁到 TTL 到期
+        assert captured == ["boom"]
         assert try_acquire_process_lock(6) is True
 
 
