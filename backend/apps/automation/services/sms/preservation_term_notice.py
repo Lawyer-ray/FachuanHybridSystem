@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from apps.automation.utils.text_utils import TextUtils
@@ -237,10 +238,14 @@ class PreservationTermNotice:
         """是否出现「如……查控到财产」这类**可能零查控**的条件句。"""
         return bool(self.conditional_clause) and not self.no_asset_clause
 
-    def manual_summary(self) -> str:
+    def manual_summary(self, *, fetched_documents: Sequence[str] = ()) -> str:
         """给人工看的一段话（写入 `CourtSMS.error_message`，前端/Admin/MCP 均可见）。
 
         要求：**一眼能看出这是哪一类、要做什么、最晚哪天不能错过**，而不是复述短信。
+
+        ``fetched_documents`` 是系统已自动取回的文书文件名（短链/二维码页抓取所得）。
+        给了它就不再提示「待取文书 / 去点入口」，而是要求人**核对取到的是不是那份告知书**
+        —— 自动取回不等于取对了文书，这一步不能省。
         """
         lines: list[str] = ["[保全期限告知] 需人工处理：这类短信的期限不在短信里，须取到《期限告知书》才能算。"]
 
@@ -249,12 +254,17 @@ class PreservationTermNotice:
         elif self.case_numbers:
             lines.append(f"案号：{'、'.join(self.case_numbers)}")
 
-        if self.document_title:
-            lines.append(f"待取文书：《{self.document_title}》")
-        if self.document_links:
-            lines.append("文书入口（非法院平台，需人工打开核验）：" + " ".join(self.document_links))
+        if fetched_documents:
+            title_hint = f"（应为《{self.document_title}》）" if self.document_title else ""
+            lines.append(f"已自动取回 {len(fetched_documents)} 份文书{title_hint}：" + "、".join(fetched_documents))
+            lines.append("请核对取到的确实是该份告知书，并从中抄出每笔财产的冻结起止日")
         else:
-            lines.append("文书入口：短信未给出可识别链接，请到「人民法院在线服务」小程序下载后上传")
+            if self.document_title:
+                lines.append(f"待取文书：《{self.document_title}》")
+            if self.document_links:
+                lines.append("文书入口（非法院平台，需人工打开核验）：" + " ".join(self.document_links))
+            else:
+                lines.append("文书入口：短信未给出可识别链接，请到「人民法院在线服务」小程序下载后上传")
 
         if self.no_asset_clause:
             lines.append(f"短信明确未查控到财产：「{self.no_asset_clause}」→ 无期限可算，仅需定期复查。")

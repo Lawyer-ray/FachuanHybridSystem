@@ -231,6 +231,7 @@ class TestDispatchToManualQueue:
             self.content = content
             self.status = status
             self.error_message = ""
+            self.document_file_paths: list[str] = []
             self.saved = 0
 
         def save(self) -> None:
@@ -282,6 +283,29 @@ class TestDispatchToManualQueue:
         assert sms.error_message.startswith("[保全期限告知]")
         assert sms.saved == 1
         assert sms.status == CourtSMSStatus.PARSING  # 只写备注，不动状态
+
+    def test_summary_switches_to_verify_when_documents_fetched(self) -> None:
+        """自动取回文书后，文案必须从「去点入口」变成「核对取到的是不是这份」。"""
+        from apps.automation.models import CourtSMSStatus
+
+        sms = self._FakeSMS(TERM_NOTICE_SMS, CourtSMSStatus.COMPLETED)
+        sms.document_file_paths = ["/tmp/media/court_sms/entry/1/79d93d90_9f9dc7aa4cdb4d3eba0de53c4da48024.pdf"]
+        result = self._service()._hold_term_notice_for_manual(sms)  # type: ignore[attr-defined]
+
+        assert "已自动取回 1 份文书" in result.error_message
+        assert "79d93d90_9f9dc7aa4cdb4d3eba0de53c4da48024.pdf" in result.error_message
+        assert "请核对取到的确实是该份告知书" in result.error_message
+
+    def test_fetch_failure_line_survives_recomposition(self) -> None:
+        """自动获取失败的原因不能被最终文案整段重写冲掉——它比「请人工上传」有用。"""
+        from apps.automation.models import CourtSMSStatus
+
+        sms = self._FakeSMS(TERM_NOTICE_SMS, CourtSMSStatus.COMPLETED)
+        sms.error_message = "[保全期限告知] …\n自动获取未成功：HTTP 404"
+        result = self._service()._hold_term_notice_for_manual(sms)  # type: ignore[attr-defined]
+
+        assert result.error_message.startswith("[保全期限告知]")
+        assert "自动获取未成功：HTTP 404" in result.error_message
 
     def test_record_term_notice_noop_when_not_matched(self) -> None:
         from apps.automation.models import CourtSMSStatus

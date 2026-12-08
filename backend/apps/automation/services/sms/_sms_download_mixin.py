@@ -9,6 +9,8 @@ from apps.automation.models import CourtSMS, CourtSMSStatus, ScraperTask, Scrape
 from apps.core.services.browser import browser_binary_available
 from apps.core.tasking import submit_task
 
+from .preservation_term_notice import detect_term_notice
+
 logger = logging.getLogger("apps.automation")
 
 
@@ -559,8 +561,53 @@ class SMSDownloadMixin:
                 sms.status = CourtSMSStatus.MATCHING
                 sms.save()
         else:
+            # 期限告知类：文书不在法院平台，而在短信给的第三方短链/二维码页后面。
+            # 法院平台下载任务那条路走不通（`_create_download_task` 只认法院 URL），
+            # 所以这里先用 `DocumentEntryResolver` 把它抓回来，再进匹配。
+            self._resolve_entry_documents(sms)
             logger.info("短信 %s 无下载链接，直接进入匹配", sms.id)
             sms.status = CourtSMSStatus.MATCHING
             sms.save()
 
         return sms
+
+    def _resolve_entry_documents(self, sms: CourtSMS) -> bool:
+        """把「期限告知」短信里的第三方文书入口抓成本地文件，写回 `document_file_paths`。
+
+        为什么写回这个字段而不是新字段：下游（`_should_wait_for_document_download`、
+        通知附件、案件文件夹归档、以及「记一笔」送识别的 `_resolved_document_paths`）
+        已经在读它 —— 写进这里，整条归档与期限识别链路无需改动即可接上。
+
+        幂等：已有文件就直接返回（重试路径不能重复抓，否则同一条短信会反复打第三方站）。
+        失败**不抛异常**：抓不到是常态（页面改版 / 人机核验 / 文件已删），
+        结果写进 `error_message` 供人工上传，主线继续。
+        """
+        if sms.document_file_paths:
+            return True
+
+        notice = detect_term_notice(sms.content)
+        if notice is None or not notice.document_links:
+            return False
+
+        from .document_entry_resolver import DocumentEntryResolver
+
+        outcome = DocumentEntryResolver().resolve(notice.document_links, sms_id=sms.id)
+        if outcome.ok:
+            fetched = [doc.file_path for doc in outcome.documents if doc.file_path]
+            sms.document_file_paths = [*sms.document_file_paths, *fetched]
+            sms.save()
+            logger.info(
+                "短信 %s 已自动取回第三方文书 %s 份（%s）",
+                sms.id,
+                len(fetched),
+                "、".join(doc.describe() for doc in outcome.documents),
+            )
+            return True
+
+        # 追加而不是覆盖：解析阶段写进去的「[保全期限告知] …」待办说明更有用，
+        # 失败原因作为后附一行传给最终文案（`_compose_term_notice_message` 会把它捡回来）。
+        failure_note = f"自动获取未成功：{outcome.reason}"
+        sms.error_message = f"{sms.error_message}\n{failure_note}" if sms.error_message else failure_note
+        sms.save()
+        logger.warning("短信 %s 第三方文书自动获取失败：%s", sms.id, outcome.reason)
+        return False

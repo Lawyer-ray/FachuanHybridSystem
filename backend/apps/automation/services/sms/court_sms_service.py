@@ -6,6 +6,7 @@
 
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
@@ -723,13 +724,27 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             return sms
 
         sms.status = CourtSMSStatus.PENDING_MANUAL
-        sms.error_message = notice.manual_summary()
+        sms.error_message = self._compose_term_notice_message(sms, notice)
         sms.save()
         logger.warning(
             "短信 %s 为保全期限告知，归档已完成但状态回退为待人工处理（避免「已完成」埋掉续封期限）",
             sms.id,
         )
         return sms
+
+    def _compose_term_notice_message(self, sms: CourtSMS, notice: PreservationTermNotice) -> str:
+        """拼最终的人工待办文案：以**当前库内事实**为准，而不是解析时的快照。
+
+        - 已自动取回文书 → 文案改成「请核对取到的是不是那份告知书」（不再叫人去点入口）
+        - 自动获取失败 → 把失败原因原样保留在后面（它比「请人工上传」有用得多）
+
+        保留失败行的写法：`_resolve_entry_documents` 把它写在 `error_message` 里，
+        而这里会整段重写，不显式捡回来就丢了。
+        """
+        fetched = [Path(p).name for p in (sms.document_file_paths or []) if p]
+        message = notice.manual_summary(fetched_documents=fetched)
+        carried = [line for line in (sms.error_message or "").splitlines() if line.startswith("自动获取未成功：")]
+        return "\n".join([message, *carried]) if carried else message
 
     def _process_matching(self, sms: CourtSMS) -> CourtSMS:  # pragma: no cover
         """处理案件匹配阶段"""
@@ -808,7 +823,14 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             else:
                 logger.info("案件匹配失败，标记为待人工处理: SMS ID=%s", sms.id)
                 sms.status = CourtSMSStatus.PENDING_MANUAL
-                sms.error_message = "未能匹配到唯一的在办案件，需要人工处理"
+                # 期限告知类：人工待办说明比「匹配失败」有用得多，两者一起给
+                notice = detect_term_notice(sms.content)
+                if notice is not None:
+                    sms.error_message = (
+                        f"{self._compose_term_notice_message(sms, notice)}\n未能匹配到唯一的在办案件，需要人工挂案"
+                    )
+                else:
+                    sms.error_message = "未能匹配到唯一的在办案件，需要人工处理"
                 sms.save()
 
             return sms
