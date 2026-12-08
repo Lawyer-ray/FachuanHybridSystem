@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from apps.core.llm.structured_output import (
     StructuredValidationError,
     aretry_structured,
+    parse_json_content,
     parse_model_content,
     retry_structured,
 )
@@ -98,3 +99,58 @@ class TestRetryStructured:
         model = await aretry_structured(model_cls=_Demo, responder=responder, max_attempts=2)
         assert model.name == "ok"
         assert model.kind == "b"
+
+
+class TestJsonRepairSalvage:
+    """语法级坏 JSON 的本地修复层：只在严格解析全败、且括号平衡时才兜底。
+
+    设计约束（不要放宽）：**截断的响应一律不许修**。修截断等于替模型编造缺失字段，
+    会把「这次调用失败」悄悄变成「一条看似合法的记录」。
+    """
+
+    def test_trailing_comma_is_repaired(self):
+        parsed = parse_json_content('{"name": "张三", "kind": "a",}')
+        assert parsed == {"name": "张三", "kind": "a"}
+
+    def test_single_quotes_and_unquoted_key_are_repaired(self):
+        parsed = parse_json_content("{name: '张三', kind: 'b'}")
+        assert parsed == {"name": "张三", "kind": "b"}
+
+    def test_python_literals_are_repaired(self):
+        parsed = parse_json_content('{"name": "张三", "kind": "a", "ok": True}')
+        assert parsed["ok"] is True
+
+    def test_prose_around_balanced_object_is_repaired(self):
+        parsed = parse_json_content('好的，结果如下：{"name": "张三", "kind": "a",} 希望有帮助')
+        assert parsed == {"name": "张三", "kind": "a"}
+
+    @pytest.mark.parametrize(
+        "truncated",
+        [
+            '{"name": "张三", "kind": "a"',  # 对象未闭合
+            '{"name": "张三", "kind": "a",',  # 尾逗号 + 未闭合
+            '{"name": "张三", "kind": "a',  # 字符串未闭合
+            '[{"name": "张三"}, {"name": "李',  # 数组内截断
+        ],
+    )
+    def test_truncated_response_is_not_repaired(self, truncated):
+        with pytest.raises(ValueError, match="does not contain valid JSON"):
+            parse_json_content(truncated)
+
+    @pytest.mark.parametrize("text", ["希望这对你有帮助", "", "   ", "[1, 2"])
+    def test_non_json_or_truncated_keeps_failing(self, text):
+        with pytest.raises(ValueError):
+            parse_json_content(text)
+
+    def test_never_returns_repaired_scalar(self):
+        # json-repair 会把这行散文修成一个裸字符串；结构化输出必须拒绝。
+        with pytest.raises(ValueError):
+            parse_json_content("这段文字不是 JSON")
+
+    def test_balanced_brackets_inside_strings_are_not_counted(self):
+        parsed = parse_json_content('{"name": "含 { 与 [ 的名字", "kind": "a",}')
+        assert parsed == {"name": "含 { 与 [ 的名字", "kind": "a"}
+
+    def test_apostrophe_inside_double_quoted_string(self):
+        parsed = parse_json_content('{"name": "it\'s ok", "kind": "a",}')
+        assert parsed["name"] == "it's ok"
