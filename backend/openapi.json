@@ -50981,6 +50981,14 @@
             ],
             "description": "是否降级识别（LLM 不可用时仅用关键词+正则）",
             "title": "Degraded"
+          },
+          "review_flags": {
+            "description": "需人工核对的信号（空=无异常）。与 degraded 语义不同：这是「链路正常但两个引擎对不上」",
+            "items": {
+              "type": "string"
+            },
+            "title": "Review Flags",
+            "type": "array"
           }
         },
         "title": "RecognitionResultSchema",

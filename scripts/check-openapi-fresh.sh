@@ -34,6 +34,21 @@ ARTIFACT="$BACKEND/openapi.json"
 TS_TYPES="$REPO_ROOT/frontend/src/types/api-schema.d.ts"
 PY="$BACKEND/.venv/bin/python"
 
+# 生成物指纹标记：`--write` 生成完 TS 后把 openapi.json 的 sha256 追加进生成物。
+# 为什么需要它：只比「代码 ↔ openapi.json」是不够的 —— 后端加字段 + 刷新 json +
+# **忘了重生成 api-schema.d.ts** 时，过去 CI 全绿，前端类型惄惄过期。
+# 在 CI 里重跑 openapi-typescript 不现实（backend job 不装 node_modules），
+# 而比一个 sha256 不需要 node，却能钉死「TS 是从这份 json 生成的」。
+TS_SOURCE_MARKER="openapi-json-sha256:"
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
 MODE="check"
 case "${1:-}" in
   --write) MODE="write" ;;
@@ -175,7 +190,28 @@ if [ "$MODE" = "json" ]; then
 fi
 
 if [ "$STATUS" = "OK" ]; then
-  echo "✅ openapi 产物与代码一致（$TOTAL_PATHS 条路径）"
+  # json 与代码一致；再确认前端类型是不是从**这份** json 生成的。
+  if [ ! -f "$TS_TYPES" ]; then
+    echo "❌ 缺少 frontend/src/types/api-schema.d.ts。生成方式：bash scripts/check-openapi-fresh.sh --write" >&2
+    exit 1
+  fi
+  # 标记写作 `<marker> <sha256>`（冒号后**有空格**），grep 必须容忍空白，
+  # 否则只匹配到标记本身、把「没指纹」误报成缺失。
+  RECORDED_HASH="$(grep -oE "${TS_SOURCE_MARKER}[[:space:]]+[0-9a-f]{64}" "$TS_TYPES" | tail -1 | awk '{print $2}' || true)"
+  if [ -z "$RECORDED_HASH" ]; then
+    echo "❌ api-schema.d.ts 里没有来源指纹（${TS_SOURCE_MARKER} <sha256>）。" >&2
+    echo "   这通常意味着它是手工/裸 npx 生成的，绕过了统一入口。" >&2
+    echo "   修复：bash scripts/check-openapi-fresh.sh --write" >&2
+    exit 1
+  fi
+  JSON_HASH="$(sha256_of "$ARTIFACT")"
+  if [ "$RECORDED_HASH" != "$JSON_HASH" ]; then
+    echo "❌ openapi.json 变了，但 frontend/src/types/api-schema.d.ts 没重新生成。" >&2
+    echo "   结果：前端拿到的是**过期类型**（多/少字段都靠自然，TS 不报错，运行时才炸）。" >&2
+    echo "   修复：bash scripts/check-openapi-fresh.sh --write 并提交两个产物" >&2
+    exit 1
+  fi
+  echo "✅ openapi 产物与代码一致（$TOTAL_PATHS 条路径），前端类型同源（${JSON_HASH:0:12}…）"
   exit 0
 fi
 
@@ -196,10 +232,16 @@ if [ "$MODE" = "write" ]; then
   echo "   backend/openapi.json 已更新"
   if [ -d "$REPO_ROOT/frontend/node_modules" ]; then
     ( cd "$REPO_ROOT/frontend" && npx --no-install openapi-typescript ../backend/openapi.json -o src/types/api-schema.d.ts >/dev/null )
-    echo "   frontend/src/types/api-schema.d.ts 已更新"
+    # 生成之后才能追加指纹：openapi-typescript 会整文件重写，写在前面的会被抹掉。
+    printf '\n// %s %s\n' "$TS_SOURCE_MARKER" "$(sha256_of "$ARTIFACT")" >>"$TS_TYPES"
+    echo "   frontend/src/types/api-schema.d.ts 已更新（含来源指纹）"
   else
-    echo "   ⚠️ frontend/node_modules 不存在，跳过 TS 类型生成；请先在 frontend 下 pnpm install 后执行："
-    echo "      cd frontend && npx openapi-typescript ../backend/openapi.json -o src/types/api-schema.d.ts"
+    # 不能 exit 0：那只刷了一半产物，而「一半」正是历史上漏掉 TS 的成因。
+    echo "❌ frontend/node_modules 不存在，无法生成 TS 类型。" >&2
+    echo "   backend/openapi.json 已更新，但 api-schema.d.ts **仍是旧的**。" >&2
+    echo "   先修：cd frontend && pnpm install" >&2
+    echo "   再跑：bash scripts/check-openapi-fresh.sh --write" >&2
+    exit 2
   fi
   echo
   echo "✅ 已刷新。请把两个产物文件与本次代码改动放在同一个提交里。"
