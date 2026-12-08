@@ -31,6 +31,15 @@ updates:
           - "pymupdf"
           - "psycopg"
           - "psycopg-*"
+          # 2026-12-08 补：cryptography 的大版本（50→51）当初滑进了批量 python 单，
+          # 而它管着 .env 的 Fernet 主密钥与库里所有 AESGCM 存量密文——升错了不是
+          # 「某个功能不好用」，是全部密文读不出来、且没有回滚路径（重加密无密钥）。
+          - "cryptography"
+          # 同理：httpx 是 broker 流式中继的承载（send(stream=True) + aiter_bytes），
+          # pydantic-ai 是两个 agent 运行时的底座，它们的 minor 变化都能让流式/工具面
+          # 静默变形（CI 绿），不该和十几个 patch 混在一起。
+          - "httpx"
+          - "pydantic-ai"
       python:
         patterns:
           - "*"
