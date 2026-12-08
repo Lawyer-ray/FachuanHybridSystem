@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 from urllib.parse import parse_qs, urlparse
 
 from apps.automation.models import CourtSMSType
+from apps.automation.services.sms.preservation_term_notice import PreservationTermNotice, detect_term_notice
 from apps.automation.utils.text_utils import TextUtils
 from apps.core.interfaces import ServiceLocator
 from apps.core.llm.exceptions import LLMError
@@ -24,7 +25,14 @@ logger = logging.getLogger("apps.automation")
 
 @dataclass
 class SMSParseResult:
-    """短信解析结果"""
+    """短信解析结果
+
+    ``term_notice`` 是「保全期限告知」的识别结果（见 ``preservation_term_notice``）：
+    非这一类短信恒为 ``None``，所以**不改变**任何既有字段的语义，也不参与
+    ``sms_type`` 判定（``CourtSMSType`` 加取值要迁移，本轮不动）。
+    需要它的只有分派层：``court_sms_service`` 据此把短信停到「待人工处理」，
+    而不是让它跟着普通通知走完归档后标「已完成」。
+    """
 
     sms_type: str
     download_links: list[str]
@@ -32,6 +40,7 @@ class SMSParseResult:
     party_names: list[str]
     has_valid_download_link: bool
     verification_code: str = ""
+    term_notice: PreservationTermNotice | None = None
 
 
 class SMSParserService:
@@ -148,6 +157,11 @@ class SMSParserService:
         # 提取司法送达网验证码
         verification_code = self.extract_verification_code(content)
 
+        # 保全期限告知类：单独识别，不影响 sms_type（见 SMSParseResult 的说明）。
+        # 识别器是纯函数（无库无网络无 LLM），即使它判断错误，最坏结果也只是
+        # 多一条「待人工处理」，不会产生任何日期或自动动作。
+        term_notice = detect_term_notice(content)
+
         # 判定短信类型
         if has_valid_download_link:
             sms_type = CourtSMSType.DOCUMENT_DELIVERY
@@ -165,14 +179,16 @@ class SMSParserService:
             party_names=party_names,
             has_valid_download_link=has_valid_download_link,
             verification_code=verification_code,
+            term_notice=term_notice,
         )
 
         logger.info(
-            "短信解析完成: 类型=%s, 链接数=%s, 案号数=%s, 当事人数=%s",
+            "短信解析完成: 类型=%s, 链接数=%s, 案号数=%s, 当事人数=%s, 期限告知=%s",
             sms_type,
             len(download_links),
             len(case_numbers),
             len(party_names),
+            "是" if term_notice is not None else "否",
         )
 
         return result
