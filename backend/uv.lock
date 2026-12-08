@@ -1623,6 +1623,7 @@ dependencies = [
     { name = "huggingface-hub" },
     { name = "icalendar" },
     { name = "joserfc" },
+    { name = "json-repair" },
     { name = "lxml" },
     { name = "mammoth" },
     { name = "markdown" },
@@ -1732,6 +1733,7 @@ requires-dist = [
     { name = "huggingface-hub", specifier = ">=2.0.0" },
     { name = "icalendar", specifier = ">=7.2.2" },
     { name = "joserfc", specifier = ">=1.7.4" },
+    { name = "json-repair", specifier = "==0.64.10" },
     { name = "lxml", specifier = ">=6.1.1" },
     { name = "mammoth", specifier = ">=1.12.0" },
     { name = "markdown", specifier = ">=3.10.3" },
@@ -2837,6 +2839,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/74/31/5c3f27e82c92a7bbe1f028033ff19e0251540395c9be244c01a50de42bdb/joserfc-1.8.0.tar.gz", hash = "sha256:cbf03cb2c6db8cc5289f1ef8718842e53dba244b4c0de5fefa0c0eaee4bde8db", size = 241023, upload-time = "2026-11-03T10:45:57.948Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/5e/7e/7ffaae13415e8f51c8e8d5d1845f2de7a27ebf2717e97a38d7e7446d6030/joserfc-1.8.0-py3-none-any.whl", hash = "sha256:176b836ac7ed9a46a88629e24076314b475f33a75d0bad7f26146e572eed7c79", size = 73147, upload-time = "2026-11-03T10:45:56.531Z" },
+]
+
+[[package]]
+name = "json-repair"
+version = "0.64.10"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/9c/1128b9589faeeafe8781d681b41e48cd50bec29f55be83f6ac735aa98db7/json_repair-0.64.10.tar.gz", hash = "sha256:5ecac863042edc067673a6d94f900c8f52840346107068e5f03422c84ce1666d", size = 57551, upload-time = "2026-12-01T04:36:53.051Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6e/11/8cc9e39ff1c5766904ae793a054690831bab32ca314bc0da6fd325e92893/json_repair-0.64.10-py3-none-any.whl", hash = "sha256:4e2bc466cae5f6846b539d6c582f1346a6328f0a4894a7a05942a56bde10a4ea", size = 55822, upload-time = "2026-12-01T04:36:51.675Z" },
 ]
 
 [[package]]

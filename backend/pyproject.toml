@@ -116,6 +116,12 @@ dependencies = [
     "pydantic==2.14.4",
     "python-dateutil==2.9.0.post0",
     "pyyaml==6.0.4",
+    # 坏 JSON 的语法级修复层（纯 Python、零运行期依赖、MIT）。
+    # 用途：LLM 输出漏个引号/多个逗号/尾被截断时，先在本地修，修不好才升级成
+    # 「整轮重问模型」——后者要多花一次模型调用与十几秒。
+    # 只在 apps/core/llm/structured_output.py 的严格解析全部失败后作为最后一道兜底，
+    # 且只接受 dict/list（修出标量或散文一律视为失败，保持大声报错）。
+    "json-repair==0.64.10",
     # --- 安全 / 加密 ---
     "cryptography==50.0.2",
     # --- 可观测性 ---

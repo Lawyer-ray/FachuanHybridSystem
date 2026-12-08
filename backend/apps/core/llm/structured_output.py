@@ -7,6 +7,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar, cast
 
+import json_repair
 from pydantic import BaseModel, ValidationError
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -78,12 +79,71 @@ def extract_json_text(text: str) -> str | None:
     return None
 
 
+def _has_balanced_brackets(text: str) -> bool:
+    """True when every ``{ } [ ]`` closes in order, ignoring those inside strings.
+
+    Truncated model output (``finish_reason == "length"``) leaves brackets and/or
+    quotes open. Repairing that would let ``json-repair`` invent empty values for
+    the missing tail and turn a failed call into a seemingly valid record — the
+    exact "失败被折叠成成功" pattern this helper must not introduce.
+    """
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for ch in text:
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in {'"', "'"}:
+            quote = ch
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0 and quote is None
+
+
+def _salvage_json_payload(text: str) -> Any | None:
+    """Last-resort syntactic repair for *balanced* but malformed JSON.
+
+    Covers the common model typos — trailing comma, missing comma, single quotes,
+    unquoted keys, ``True``/``False``/``None``, comments. Only ``dict``/``list`` are
+    accepted: ``json_repair`` happily turns plain prose into a bare string, and a
+    repaired scalar is not a structured output. Anything else returns ``None`` so
+    the caller keeps raising loudly and retries with feedback.
+    """
+    cleaned = clean_text(text)
+    if not cleaned or not _has_balanced_brackets(cleaned):
+        return None
+    try:
+        repaired = json_repair.loads(cleaned)
+    except (ValueError, TypeError, IndexError, KeyError, AttributeError, RecursionError):
+        # 不捕获 Exception：修复失败必须等价于解析失败，行为要可预测。
+        return None
+    return repaired if isinstance(repaired, (dict, list)) else None
+
+
 def parse_json_content(text: str) -> Any:
-    """Parse JSON payload from model response text."""
+    """Parse JSON payload from model response text.
+
+    Strict parse first (byte-identical to before). Only when that fails and the
+    brackets balance does ``json-repair`` get one chance to fix syntax-level
+    typos, sparing a full re-ask of the model.
+    """
     payload = extract_json_text(text)
-    if not payload:
-        raise ValueError("LLM response does not contain valid JSON")
-    return json.loads(payload)
+    if payload:
+        return json.loads(payload)
+    salvaged = _salvage_json_payload(text)
+    if salvaged is not None:
+        return salvaged
+    raise ValueError("LLM response does not contain valid JSON")
 
 
 class StructuredValidationError(ValueError):
