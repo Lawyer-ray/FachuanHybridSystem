@@ -5,10 +5,13 @@
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError, OperationalError, transaction
 from django.db.models import F, Q
 from django.utils import timezone
@@ -35,6 +38,50 @@ if TYPE_CHECKING:
     from apps.core.interfaces import ICaseChatService, ICaseService, IClientService, ILawyerService
 
 logger = logging.getLogger("apps.automation")
+
+#: 处理互斥：同一条短信在同一时刻只允许一个 worker 处理。
+#:
+#: 为什么不用状态字段做 CAS：本状态机**没有**「占位中」这个态，每个状态都表示
+#: 「该做下一步了」（PENDING→解析、PARSING→下载、MATCHING→匹配…）。把 PENDING
+#: 原子改成 PARSING 会让调度器直接跳进下载分支、拿不到解析结果。所以互斥放在
+#: 缓存层，状态机本身不动。TTL 要显著大于最慢一次处理（下载+OCR+匹配通常分钟级）。
+COURT_SMS_PROCESS_LOCK_KEY = "court_sms:process:{sms_id}"
+COURT_SMS_PROCESS_LOCK_TTL_SECONDS = 60 * 60
+
+
+def _process_lock_key(sms_id: int) -> str:
+    return COURT_SMS_PROCESS_LOCK_KEY.format(sms_id=sms_id)
+
+
+def try_acquire_process_lock(sms_id: int) -> bool:
+    """非阻塞独占；False = 已有 worker 在处理同一条短信。"""
+    return bool(cache.add(_process_lock_key(sms_id), "1", timeout=COURT_SMS_PROCESS_LOCK_TTL_SECONDS))
+
+
+def release_process_lock(sms_id: int) -> None:
+    cache.delete(_process_lock_key(sms_id))
+
+
+def _log_skipped_by_lock(sms_id: int) -> None:
+    logger.warning(
+        "短信 %s 正在被另一个 worker 处理，本次跳过（幂等）",
+        sms_id,
+        extra={"action": "court_sms_process_skipped_locked", "sms_id": sms_id},
+    )
+
+
+@contextmanager
+def _process_lock(sms_id: int) -> Iterator[bool]:
+    """``with _process_lock(id) as acquired:`` —— 拿不到锁时 yield False；
+    拿到时**保证**在退出（含异常）时释放。"""
+    if not try_acquire_process_lock(sms_id):
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        release_process_lock(sms_id)
+
 
 # 前端历史弹窗的状态组视图：needs_action = 点开即可继续处理的
 STATUS_GROUP_STATUSES: dict[str, list[str]] = {
@@ -557,13 +604,30 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         return deleted_count
 
     def process_sms(self, sms_id: int, process_options: dict[str, Any] | None = None) -> CourtSMS:  # pragma: no cover
-        """处理短信（异步任务入口）"""
+        """处理短信（异步任务入口）。
+
+        **同一条短信在同一时刻只允许一个 worker 处理**：django-q 重投、人工点重跑、
+        恢复命令同时打到同一条记录时，不加互斥会有两个 worker 都读到 PENDING、
+        都跑一遍解析/下载/重命名（重复抓取、重复命名、重复通知）。
+        """
         try:
             sms = CourtSMS.objects.get(id=sms_id)
         except CourtSMS.DoesNotExist as e:
             raise NotFoundError(f"短信记录不存在: ID={sms_id}") from e
 
-        logger.info("开始处理短信: ID=%s, 状态=%s", sms_id, sms.status)
+        with _process_lock(sms_id) as acquired:
+            if not acquired:
+                _log_skipped_by_lock(sms_id)
+                # 重新读一次：另一个 worker 可能已经推进了状态，调用方能拿到最新值
+                return CourtSMS.objects.get(id=sms_id)
+
+            logger.info("开始处理短信: ID=%s, 状态=%s", sms_id, sms.status)
+            return self._dispatch_sms(sms, sms_id, process_options=process_options)
+
+    def _dispatch_sms(
+        self, sms: CourtSMS, sms_id: int, process_options: dict[str, Any] | None = None
+    ) -> CourtSMS:  # pragma: no cover
+        """按当前状态把短信推进到下一个阶段（调用方已持有处理锁）。"""
 
         try:
             if sms.status == CourtSMSStatus.PENDING:
@@ -610,6 +674,13 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         except CourtSMS.DoesNotExist as e:
             raise NotFoundError(f"短信记录不存在: ID={sms_id}") from e
 
+        with _process_lock(sms_id) as acquired:
+            if not acquired:
+                _log_skipped_by_lock(sms_id)
+                return CourtSMS.objects.get(id=sms_id)
+            return self._process_matching_chain(sms, sms_id)
+
+    def _process_matching_chain(self, sms: CourtSMS, sms_id: int) -> CourtSMS:
         logger.info("从匹配阶段开始处理短信: ID=%s", sms_id)
 
         try:
@@ -631,6 +702,13 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         except CourtSMS.DoesNotExist as e:
             raise NotFoundError(f"短信记录不存在: ID={sms_id}") from e
 
+        with _process_lock(sms_id) as acquired:
+            if not acquired:
+                _log_skipped_by_lock(sms_id)
+                return CourtSMS.objects.get(id=sms_id)
+            return self._process_renaming_chain(sms, sms_id)
+
+    def _process_renaming_chain(self, sms: CourtSMS, sms_id: int) -> CourtSMS:
         logger.info("从重命名阶段开始处理短信: ID=%s", sms_id)
 
         try:
