@@ -23,6 +23,7 @@ from ._sms_download_mixin import SMSDownloadMixin
 from .case_matcher import CaseMatcher
 from .court_sms_delivery_dedup import build_delivery_event_key, build_lookup_keys
 from .court_sms_document_intake import CourtSMSDocumentIntakeService
+from .preservation_term_notice import PreservationTermNotice, detect_term_notice
 from .sms_parser_service import SMSParserService
 
 if TYPE_CHECKING:
@@ -585,6 +586,8 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             if sms.status == CourtSMSStatus.NOTIFYING:
                 sms = self._process_notifying(sms)
 
+            sms = self._hold_term_notice_for_manual(sms)
+
             logger.info("短信处理完成: ID=%s, 最终状态=%s", sms_id, sms.status)
             return sms
 
@@ -669,12 +672,64 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 sms.party_names = parse_result.party_names
             sms.save()
 
+            self._record_term_notice(sms, parse_result.term_notice)
+
             logger.info("短信解析完成: ID=%s, 类型=%s", sms.id, parse_result.sms_type)
             return sms
 
         except Exception as e:
             logger.error("短信解析失败: ID=%s, 错误: %s", sms.id, e)
             raise
+
+    def _record_term_notice(self, sms: CourtSMS, notice: PreservationTermNotice | None) -> None:
+        """把「保全期限告知」的识别结果写成人工可见的一段话。
+
+        为什么写 `error_message` 而不是新字段：这个字段在本模块里的实际语义就是
+        「这条为什么需要人看」（`_process_matching` 往里面写「未能匹配到唯一的在办案件」
+        就是同一用法），前端 / Admin / MCP 详情都已展示它。新字段要迁移，本轮不引入。
+
+        这里**只写备注，不改状态**：这条短信能不能自己跑完，由流程末尾的
+        `_hold_term_notice_for_manual` 统一决定（那里才是状态迁移的唯一出口）。
+        """
+        if notice is None:
+            return
+        summary = notice.manual_summary()
+        sms.error_message = summary
+        sms.save()
+        logger.warning(
+            "短信 %s 识别为保全期限告知（提前量=%s，文书入口=%s）：已写入人工待办说明",
+            sms.id,
+            notice.lead_days,
+            "有" if notice.has_document_entry else "无",
+        )
+
+    def _hold_term_notice_for_manual(self, sms: CourtSMS) -> CourtSMS:
+        """保全期限告知类短信**不得停在「已完成」**。
+
+        背景：这类短信没有法院平台下载链接，会跳过下载 → 直接匹配 → 发一条纯文本群通知
+        → `COMPLETED`。而它唯一值钱的东西（「届满前 N 日须申请续封」）没有任何人接住，
+        列表里的「已完成」恰好是让人不再回看它的理由。
+
+        所以：归档链路照旧（能绑案就绑、能通知就通知），但最终状态回退到
+        `PENDING_MANUAL`，列表里它依旧是个待办。
+
+        为什么重新 `detect` 而不是传参：重试路径（`_process_from_matching`）不会重跑解析，
+        传参拿不到值；识别器是纯函数且只跑一次正则，重算比维护一份状态便宜也可靠。
+        """
+        if sms.status != CourtSMSStatus.COMPLETED:
+            return sms
+        notice = detect_term_notice(sms.content)
+        if notice is None:
+            return sms
+
+        sms.status = CourtSMSStatus.PENDING_MANUAL
+        sms.error_message = notice.manual_summary()
+        sms.save()
+        logger.warning(
+            "短信 %s 为保全期限告知，归档已完成但状态回退为待人工处理（避免「已完成」埋掉续封期限）",
+            sms.id,
+        )
+        return sms
 
     def _process_matching(self, sms: CourtSMS) -> CourtSMS:  # pragma: no cover
         """处理案件匹配阶段"""
