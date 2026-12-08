@@ -22974,6 +22974,11 @@ export interface components {
              * @description 是否降级识别（LLM 不可用时仅用关键词+正则）
              */
             degraded?: boolean | null;
+            /**
+             * Review Flags
+             * @description 需人工核对的信号（空=无异常）。与 degraded 语义不同：这是「链路正常但两个引擎对不上」
+             */
+            review_flags?: string[];
         };
         /**
          * SuppressedCandidateOutSchema
@@ -53846,3 +53851,5 @@ export interface operations {
         };
     };
 }
+
+// openapi-json-sha256: 4087a1a5c67579a36eeed53182d0f576438df1292346fc57051a69d049bf9db4
