@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { FileUp, Link2, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 
 import { errMessage } from '@/lib/errors'
 import { Button } from '@/components/ui/button'
@@ -14,14 +14,16 @@ import {
 } from '@/components/ui/dialog'
 
 import type { ConflictSide } from '../../api/conflict'
+import type { IntakeAnalyzeResult } from '../../api/intake'
 import type { PartyClientHit } from '../../api'
 import { listCauseDictionary } from '../../api/project-name'
 import { conflictSideOfRole } from '../../conflict-domain'
 import { parseProjectName } from '../../project-name-parse'
-import { ProjectNameInput } from '../ProjectNameInput'
 import type { ConflictResultLike } from '../ConflictPanel'
 import { OaLoginDialog } from '../OaLoginDialog'
 import { PartyPicker } from '../party-picker/PartyPicker'
+import { ProjectNameRow } from './ProjectNameRow'
+import { useContractIntake, type ContractIntakeApply } from './use-contract-intake'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
 import { StageChips } from './StageChips'
 import { resolveStages } from './stage-selection'
@@ -102,7 +104,11 @@ export interface NewProjectDialogProps {
    * 只能搜不能建档、或只能建档不能搜，都会让律师点了以后无路可走。
    */
   onSearchPartyClients?: (keyword: string) => Promise<PartyClientHit[]>
-  onImportFromFile?: () => void
+  /**
+   * 上传一份合同，回解析出的草稿（`POST /contracts/intake/analyze`）。
+   * 不传 = 识别入口不可用（按钮保持禁用）；回填由弹窗自己做——草稿只填表，不建项目。
+   */
+  onAnalyzeContract?: (file: File) => Promise<IntakeAnalyzeResult>
   onImportFromOa?: () => void
   /** 演示自动预填（仅在 URL 显式带 ?demoAction=new-project 时注入） */
   prefill?: NewProjectPrefill | null
@@ -173,7 +179,7 @@ export function NewProjectDialog({
   onSearchCompany,
   onCreateClient,
   onSearchPartyClients,
-  onImportFromFile,
+  onAnalyzeContract,
   onImportFromOa,
   prefill,
   prefillInstant = false,
@@ -229,9 +235,37 @@ export function NewProjectDialog({
     onCreateClient,
   })
   const parties = partyApi.parties
+  // 取出引用：`partyApi` 每轮都是新对象，把它整个放进依赖会让 `applyIntake` 每轮重建
+  const { applyParsed: applyParsedParties } = partyApi
+
+  /* ── 合同文件识别：只往**同一份表单**里填，识别错了最坏是几个字段要改 ── */
+  // 三条备注：① 名称照填（上传合同是明确动作，律师就是想让文件决定这一句）；
+  // ② 类型算**手选**（`caseTypePicked`），否则刚填进来的名字会把它重新推断一遍；
+  // ③ 认出几个字段就只覆盖几格，认不出的保留律师已填的内容（见 `mapIntakeDraft`）。
+  const applyIntake = useCallback(
+    (apply: ContractIntakeApply) => {
+      if (apply.name) setName(apply.name)
+      if (apply.caseType) {
+        setCaseType(apply.caseType)
+        setCaseTypePicked(true)
+      }
+      setFee((prev) => ({
+        mode: apply.feeMode ?? prev.mode,
+        fixedAmount: apply.fixedAmount || prev.fixedAmount,
+        riskRate: prev.riskRate,
+        customTerms: apply.customTerms || prev.customTerms,
+      }))
+      if (apply.parties.length > 0) applyParsedParties(apply.parties)
+    },
+    [applyParsedParties],
+  )
+  // 隐藏文件框的 ref 由这里持有：hook 只负责点它，返回值里不放 ref（避免渲染期读 ref）
+  const contractFileRef = useRef<HTMLInputElement>(null)
+  const intake = useContractIntake({ inputRef: contractFileRef, analyze: onAnalyzeContract, onApply: applyIntake })
 
   /* ── 提交 ── */
-  const canSubmit = name.trim().length > 0 && !busy && onSubmit != null
+  // 解析中不许提交：名字可能马上就变，建出来的是半截项目名
+  const canSubmit = name.trim().length > 0 && !busy && !intake.busy && onSubmit != null
 
   async function submit() {
     if (!onSubmit || !canSubmit) return
@@ -287,45 +321,13 @@ export function NewProjectDialog({
 
         <div className="flex flex-col gap-4 pt-1">
           {/* 项目名 + 两个导入入口（语义与旧版一致：合同文件 / OA 案号） */}
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="new-project-name" className="text-small font-medium">
-              项目名称
-            </label>
-            <div className="flex items-start gap-1.5">
-              <div className="min-w-0 flex-1">
-                <ProjectNameInput
-                  id="new-project-name"
-                  value={name}
-                  onChange={setName}
-                  placeholder="例：某市百货有限公司诉乙某买卖合同纠纷"
-                />
-              </div>
-              <div className="flex flex-none gap-1">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  aria-label="从合同文件识别"
-                  title="从合同文件识别"
-                  disabled={!onImportFromFile}
-                  onClick={() => onImportFromFile?.()}
-                >
-                  <FileUp className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  aria-label="从 OA 案号带出"
-                  title="从 OA 案号带出"
-                  disabled={!onImportFromOa}
-                  onClick={() => onImportFromOa?.()}
-                >
-                  <Link2 className="size-3.5" />
-                </Button>
-              </div>
-            </div>
-          </div>
+          <ProjectNameRow
+            name={name}
+            onNameChange={setName}
+            intake={intake}
+            fileInputRef={contractFileRef}
+            onImportFromOa={onImportFromOa}
+          />
 
           <PartyChips
             parties={parties}

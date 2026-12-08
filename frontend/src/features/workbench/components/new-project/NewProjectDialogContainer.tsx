@@ -12,6 +12,7 @@ import { checkConflicts, type ConflictSide } from '../../api/conflict'
 import { draftFeeClause } from '../../api/fee-clause'
 import { ensureContractFolder, generateCaseFolder } from '../../api/folder'
 import { createProject, currentLawyerId } from '../../api/project'
+import { analyzeContractIntake } from '../../api/intake'
 import type { CreateClientInput } from './PartyChips'
 import type { FeeClauseDraftInput } from './FeeClauseField'
 import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from './NewProjectDialog'
@@ -133,6 +134,16 @@ export function NewProjectDialogContainer({
 
   const handleSearchPartyClients = useCallback((keyword: string) => searchPartyClients(keyword), [])
 
+  /**
+   * 「从合同文件识别」：上传一份合同，回 LLM 解析出的草稿。
+   *
+   * 后端**不建任何业务表**（文件只落 `MEDIA_ROOT/tmp/contract_intake/`），回的只是草稿；
+   * 回填由弹窗做，律师核对后再走同一条 `handleSubmit`。所以这条线不需要 toast、
+   * 不需要错误兜底：失败原因由弹窗就地展示（就在项目名那一行下面）。
+   * LLM 要跑几十秒，`analyzeContractIntake` 内部用的是 300s 上传超时，不要在这里包超时。
+   */
+  const handleAnalyzeContract = useCallback((file: File) => analyzeContractIntake(file), [])
+
   const handleDraftFeeClause = useCallback(
     (input: FeeClauseDraftInput) => draftFeeClause({ draft: input }),
     [],
@@ -184,6 +195,7 @@ export function NewProjectDialogContainer({
       onSearchCompany={handleSearchCompany}
       onCreateClient={handleCreateClient}
       onSearchPartyClients={handleSearchPartyClients}
+      onAnalyzeContract={handleAnalyzeContract}
       prefill={prefill}
     />
   )

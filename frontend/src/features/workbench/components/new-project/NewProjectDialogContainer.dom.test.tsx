@@ -31,6 +31,7 @@ const apiMock = vi.hoisted(() => ({
   draftFeeClause: vi.fn(),
   ensureContractFolder: vi.fn(),
   generateCaseFolder: vi.fn(),
+  analyzeContractIntake: vi.fn(),
 }))
 const toastMock = vi.hoisted(() => ({ loading: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() }))
 const navigateMock = vi.hoisted(() => vi.fn())
@@ -51,14 +52,17 @@ vi.mock('../../api/folder', () => ({
   ensureContractFolder: apiMock.ensureContractFolder,
   generateCaseFolder: apiMock.generateCaseFolder,
 }))
+vi.mock('../../api/intake', () => ({ analyzeContractIntake: apiMock.analyzeContractIntake }))
 
 vi.mock('./NewProjectDialog', () => ({
   NewProjectDialog: ({
     onCreateClient,
     onSubmit,
+    onAnalyzeContract,
   }: {
     onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
     onSubmit?: (payload: NewProjectPayload) => Promise<void>
+    onAnalyzeContract?: (file: File) => Promise<unknown>
   }) => (
     <>
       <button
@@ -94,6 +98,12 @@ vi.mock('./NewProjectDialog', () => ({
       </button>
       <button type="button" onClick={() => void onSubmit?.({ ...BASE_PAYLOAD, representationStages: ['first_trial'] })}>
         创建项目（手选阶段）
+      </button>
+      <button
+        type="button"
+        onClick={() => void onAnalyzeContract?.(new File(['x'], '委托合同.docx', { type: 'application/pdf' }))}
+      >
+        上传合同识别
       </button>
     </>
   ),
@@ -195,6 +205,22 @@ describe('NewProjectDialogContainer 建完自动建文件夹', () => {
     expect(toastMock.warning).toHaveBeenCalledWith('项目文件夹已建，卷宗没生成：无匹配的文件夹模板', {
       id: 'newproj-folder',
     })
+  })
+})
+
+describe('NewProjectDialogContainer 合同识别接线', () => {
+  /**
+   * 曾经的真实故障：新版弹窗把两个导入入口收成了图标按钮，但容器一个 `onXxx` 都没接，
+   * 于是「从合同文件识别」永远是灰的——后端 `/contracts/intake/analyze` 一直在，前端却调不到。
+   * 这里钉住容器到弹窗的这条线：弹窗拿到的必须是真实上传实现，不是 undefined。
+   */
+  it('把「上传合同解析」接给弹窗（不传 = 按钮永远是灰的）', async () => {
+    apiMock.analyzeContractIntake.mockResolvedValue({ draft: { fields: {}, parties: [] }, document: {}, warnings: [], model: '' })
+    renderContainer()
+
+    fireEvent.click(screen.getByText('上传合同识别'))
+
+    await waitFor(() => expect(apiMock.analyzeContractIntake).toHaveBeenCalledWith(expect.any(File)))
   })
 })
 

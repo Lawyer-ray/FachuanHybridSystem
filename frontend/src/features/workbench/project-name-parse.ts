@@ -8,7 +8,7 @@
  *
  * ═══ 解析规则（刻意保守）═══
  * 1. 去掉尾缀：`一案` / `案件` / `案`；
- * 2. 以第一个 `诉` 切分：左边 = 原告方，右边 = 被告方 + 案由；
+ * 2. 以第一个**独立成词**的 `诉` 切分：左边 = 原告方，右边 = 被告方 + 案由；
  * 3. 当事人之间用 `、` `，` `和` `及` 分隔；
  * 4. 案由**只认词库里有的**（传 `knownCauses`）：从右侧尾部做最长匹配。
  *    认不出来就整段留在被告里，**不猜**——猜错比不切更糟（会把公司名截断成案由）。
@@ -25,6 +25,28 @@ export interface ParsedProjectName {
 
 const TAIL_SUFFIXES = ['一案', '案件', '案']
 const PARTY_SEPARATORS = /[、，,和及]/
+
+/**
+ * `诉` 不一定都是分隔符。
+ *
+ * 诉讼 / 起诉 / 反诉 / 撤诉 / 自诉 / 胜诉 / 败诉 / 公诉 / 控诉 / 申诉 里的「诉」是词的一部分，
+ * 拿它当分隔符会凭空造出当事人：合同识别的草稿名「某某贸易有限公司_买卖合同纠纷一审、
+ * 二审诉讼代理」会被切成原告「某某贸易有限公司_买卖合同纠纷一审」「二审」+ 被告「讼代理」——
+ * 三个都是假的，还都会被拿去查利冲。所以只认**前后都不成词**的那个「诉」。
+ */
+const NOT_BEFORE_SEPARATOR = new Set(['起', '反', '撤', '胜', '败', '自', '公', '控', '申'])
+
+/** 第一个可作分隔符的「诉」的下标；找不到返回 -1（整句不拆，见文件头「刻意保守」） */
+export function findPartySeparator(text: string): number {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '诉') continue
+    if (text[i + 1] === '讼') continue
+    const before = text[i - 1]
+    if (before != null && NOT_BEFORE_SEPARATOR.has(before)) continue
+    return i
+  }
+  return -1
+}
 
 /** 去掉「一案 / 案件 / 案」这类句尾 */
 export function stripTail(text: string): string {
@@ -65,9 +87,9 @@ export function parseProjectName(raw: string, knownCauses: string[] = []): Parse
   const text = stripTail(raw)
   if (!text) return { claimants: [], defendants: [], cause: '' }
 
-  const idx = text.indexOf('诉')
+  const idx = findPartySeparator(text)
   if (idx < 0) {
-    // 没有「诉」：整句可能是「非诉专项」「顾问」之类，不强拆
+    // 没有可作分隔符的「诉」：整句可能是「非诉专项」「顾问」「诉讼代理」之类，不强拆
     return { claimants: [], defendants: [], cause: '' }
   }
 

@@ -99,6 +99,19 @@ export function useNewProjectParties({
     setCreatedIds((prev) => ({ ...prev, [created.partyName ?? created.name]: created.id }))
   }, [])
 
+  /**
+   * 合同文件识别出的当事人：带身份和（已匹配到的）客户 id 一次性挂进名册。
+   *
+   * 走 `addParty` 而不是另一条路：同名行只会**补 id、改身份**，不会因为「项目名也认出了
+   * 这个名字」而挂成两行；行是 `auto: false`，律师改项目名时它不会被自动清掉。
+   */
+  const applyParsed = useCallback(
+    (list: ReadonlyArray<{ name: string; role: PartyRole; clientId: number | null }>) => {
+      for (const party of list) addParty({ name: party.name, clientId: party.clientId, role: party.role })
+    },
+    [addParty],
+  )
+
   /** 客户库点选：已有档案，直接把 id 挂进名册 */
   const addExisting = useCallback(
     (hit: PartyClientHit, role: string) => {
@@ -188,6 +201,8 @@ export function useNewProjectParties({
     addExisting,
     addFromCompany,
     addManual,
+    /** 合同识别出的当事人整批进名册（见上方 `applyParsed`） */
+    applyParsed,
     markClientCreated,
     changeRole,
     removeParty,

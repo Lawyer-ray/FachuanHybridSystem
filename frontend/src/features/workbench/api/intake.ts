@@ -52,7 +52,13 @@ export interface IntakeDraft {
     case_type?: string
     client_name?: string
     fee_mode?: string
-    fixed_amount?: number | null
+    /**
+     * **字符串**（不是数字）：后端归一后写的就是 `str(amount)`——
+     * `backend/apps/contracts/services/contract/intake/normalize.py` 的
+     * `draft.fields["fixed_amount"] = str(amount)`。按 number 声明会让人直接 `+` 或比较，
+     * 线上拿到的是 `"20000"`，静默算出错误结果。
+     */
+    fixed_amount?: number | string | null
     custom_terms?: string
     specified_date?: string
     representation_stages?: string[]
