@@ -228,7 +228,7 @@ class TestZipAddMissingMarkdown:
     def test_writes_unique_lines(self):
         svc = _make_service()
         zf = MagicMock()
-        svc._zip_add_missing_markdown(zf, missing_lines=["A", "A", "B"])
+        svc._zip_add_missing_markdown(zf, missing_lines=["A", "A", "B"], seen_arcnames=set())
         zf.writestr.assert_called_once()
         body = zf.writestr.call_args[0][1]
         assert body.count("- A") == 1

@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.exceptions.error_codes import TEMPLATE_RENDER_ERROR
+from apps.core.filesystem.upload_paths import unique_arcname
 from apps.core.services.filename_template_service import FilenameTemplateService
 from apps.core.utils.path import Path
 from apps.documents.models import DocumentTemplate, DocumentTemplateType
@@ -152,6 +153,10 @@ class AuthorizationMaterialGenerationService:
         media_root = str(django_settings.MEDIA_ROOT)
 
         buffer = io.BytesIO()
+        # 每个 ZIP 一个 seen：zipfile 允许写同名条目，解压时后者覆盖前者 ——
+        # 两个当事人都传 身份证.jpg 时，包里两条同名条目会静默丢一份材料，
+        # 而律师是拿这份包去立案的。
+        seen_arcnames: set[str] = set()
         with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             # ① 当事人身份证明（我方 + 对方，所有文件平铺）
             all_parties = self._get_all_parties(case)
@@ -161,14 +166,21 @@ class AuthorizationMaterialGenerationService:
                     continue
                 is_our = getattr(client, "is_our_client", False)
                 self._zip_add_identity_docs_flat(
-                    zf, client=client, is_our=is_our, media_root=media_root, missing_lines=missing_lines
+                    zf,
+                    client=client,
+                    is_our=is_our,
+                    media_root=media_root,
+                    missing_lines=missing_lines,
+                    seen_arcnames=seen_arcnames,
                 )
 
             # ② 委托材料（授权委托书 + 所函 + 律师证件）
-            self._zip_add_entrust_docs(zf, case=case, our_parties=our_parties, missing_lines=missing_lines)
+            self._zip_add_entrust_docs(
+                zf, case=case, our_parties=our_parties, missing_lines=missing_lines, seen_arcnames=seen_arcnames
+            )
 
             if missing_lines:
-                self._zip_add_missing_markdown(zf, missing_lines=missing_lines)
+                self._zip_add_missing_markdown(zf, missing_lines=missing_lines, seen_arcnames=seen_arcnames)
 
         buffer.seek(0)
         return buffer.getvalue(), zip_filename
@@ -215,6 +227,7 @@ class AuthorizationMaterialGenerationService:
         is_our: bool,
         media_root: str,
         missing_lines: list[str],
+        seen_arcnames: set[str],
     ) -> None:  # pragma: no cover
         """将当事人证件文件平铺写入"当事人身份证明"文件夹"""
         client_name = getattr(client, "name", "") or "未知当事人"
@@ -248,7 +261,7 @@ class AuthorizationMaterialGenerationService:
                 missing_lines.append(f"缺少{client_name}的{doc_label}")
                 continue
             uploaded_types.add(doc.doc_type)
-            arc_name = self._safe_arcname(f"当事人身份证明/{StdPath(abs_path).name}")
+            arc_name = unique_arcname(self._safe_arcname(f"当事人身份证明/{StdPath(abs_path).name}"), seen_arcnames)
             zf.write(abs_path, arcname=arc_name)
 
         # 检查缺失
@@ -264,6 +277,7 @@ class AuthorizationMaterialGenerationService:
         case: Any,
         our_parties: list[Any],
         missing_lines: list[str],
+        seen_arcnames: set[str],
     ) -> None:  # pragma: no cover
         """委托材料：授权委托书 + 所函 + 律师证件"""
         case_id = int(getattr(case, "id", 0))
@@ -273,7 +287,7 @@ class AuthorizationMaterialGenerationService:
             client_ids = [int(p.client_id) for p in our_parties if getattr(p, "client_id", None)]
             try:
                 poa_bytes, poa_filename = self.generate_power_of_attorney_combined_document(case_id, client_ids)
-                zf.writestr(self._safe_arcname(f"委托材料/{poa_filename}"), poa_bytes)
+                zf.writestr(unique_arcname(self._safe_arcname(f"委托材料/{poa_filename}"), seen_arcnames), poa_bytes)
             except ValidationException as e:
                 logger.warning("跳过授权委托书生成: %s", e.message, extra={"case_id": case_id})
                 missing_lines.append("缺少授权委托书（模板渲染失败）")
@@ -284,7 +298,7 @@ class AuthorizationMaterialGenerationService:
         if self._has_template_in_case_bindings(case_id, TEMPLATE_NAME_AUTHORITY_LETTER):
             try:
                 auth_bytes, auth_filename = self.generate_authority_letter_document(case_id)
-                zf.writestr(self._safe_arcname(f"委托材料/{auth_filename}"), auth_bytes)
+                zf.writestr(unique_arcname(self._safe_arcname(f"委托材料/{auth_filename}"), seen_arcnames), auth_bytes)
             except ValidationException as e:
                 logger.warning("跳过所函生成: %s", e.message, extra={"case_id": case_id})
                 missing_lines.append("缺少所函（模板渲染失败）")
@@ -311,7 +325,7 @@ class AuthorizationMaterialGenerationService:
                 missing_lines.append(f"缺少{lawyer_name}的律师执业证")
                 continue
             ext = StdPath(getattr(license_field, "name", "") or "").suffix or ".pdf"
-            arc_name = self._safe_arcname(f"委托材料/律师证({lawyer_name}){ext}")
+            arc_name = unique_arcname(self._safe_arcname(f"委托材料/律师证({lawyer_name}){ext}"), seen_arcnames)
             try:
                 with license_field.open("rb") as f:
                     zf.writestr(arc_name, f.read())
@@ -319,10 +333,12 @@ class AuthorizationMaterialGenerationService:
                 logger.exception("authorization_material_generation_service._zip_add_entrust_docs: 读取律师执业证失败")
                 missing_lines.append(f"缺少{lawyer_name}的律师执业证")
 
-    def _zip_add_missing_markdown(self, zf: zipfile.ZipFile, *, missing_lines: list[str]) -> None:
+    def _zip_add_missing_markdown(
+        self, zf: zipfile.ZipFile, *, missing_lines: list[str], seen_arcnames: set[str]
+    ) -> None:
         unique: list[str] = list(dict.fromkeys(missing_lines))
         body = "# 当前授权手续所缺材料\n\n" + "\n".join(f"- {x}" for x in unique) + "\n"
-        zf.writestr("当前授权手续所缺材料.md", body)
+        zf.writestr(unique_arcname("当前授权手续所缺材料.md", seen_arcnames), body)
 
     def _resolve_media_path(self, media_root: str, file_path: str) -> str:
         return resolve_media_path(media_root, file_path)

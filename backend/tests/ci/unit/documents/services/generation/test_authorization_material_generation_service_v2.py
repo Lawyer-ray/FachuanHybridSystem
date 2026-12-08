@@ -594,7 +594,7 @@ class TestZipAddMissingMarkdown:
     def test_writes_deduped_markdown(self):
         svc = _make_service()
         zf = MagicMock()
-        svc._zip_add_missing_markdown(zf, missing_lines=["缺少A", "缺少A", "缺少B"])
+        svc._zip_add_missing_markdown(zf, missing_lines=["缺少A", "缺少A", "缺少B"], seen_arcnames=set())
         zf.writestr.assert_called_once()
         body = zf.writestr.call_args[0][1]
         assert "- 缺少A" in body
