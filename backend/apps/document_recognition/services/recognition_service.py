@@ -446,6 +446,7 @@ class CourtDocumentRecognitionService:
                 raw_text=extraction_result.text,
                 confidence=confidence,
                 extraction_method=extraction_result.extraction_method,
+                review_flags=tuple(getattr(extraction_result, "review_flags", ()) or ()),
                 **self._analysis_observability(),
             )
 

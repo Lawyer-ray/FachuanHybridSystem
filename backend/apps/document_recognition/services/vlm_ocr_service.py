@@ -17,14 +17,22 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("apps.document_recognition")
 
+#: 转写提示词。①～④ 条是**防幻觉**约束，不是风格要求：
+#: 早期版本只写「不要遗漏、总结或改写」，模型在模糊/被印章遮挡处会自行补齐一个
+#: 看起来很合理的案号或日期；而这些值直接驱动期限计算，错了律师据以立案。
 TRANSCRIBE_PROMPT = (
-    "请逐字转录这张法院文书图片中的全部文字，保持原文顺序，"
-    "不要遗漏、总结或改写。输出纯文本，不要任何前言、解释或 Markdown 代码块标记。"
+    "请逐字转录这张法院文书图片中的全部文字，保持原文顺序。"
+    "规则："
+    "① 只转录你确实看得见的字；"
+    "② 看不清、被印章遮挡或无法确认的字，用 □ 代替，禁止猜测补全；"
+    "③ 不得添加原文没有的内容（不要补案号、补日期、补当事人、补法条，也不要写解释或摘要）；"
+    "④ 输出纯文本，不要任何前言、结语或 Markdown 代码块标记。"
 )
 
 # 页面渲染精度与页数/时长保护（超限走本地 OCR，任务不失败）
@@ -41,6 +49,86 @@ def _clean_transcription(text: str) -> str:
     cleaned = text.strip()
     cleaned = _CODE_FENCE_RE.sub("", cleaned).strip()
     return cleaned
+
+
+# ── 锚点交叉校验（只报不修） ───────────────────────────────────────
+#
+# 防的是「模型凭空编了一页」：整段转写读起来通顺但一个数字都不是原件上的。
+# 判据刻意保守——**宁可漏报，不要误报**，因为本地 OCR 本身是弱引擎
+# （实测基准：扫描件财产清单本地 RapidOCR 3/9 关键点 vs VLM 7/9），
+# 误报会导致把正确结果标成可疑，反而破坏信任。
+
+_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
+_DIGIT_RUN_RE = re.compile(r"\d{4,}")
+_RUNS_RE = re.compile(r"\s+")
+
+#: 案号形态：（年份）法院代码 + 字号 + 序号 + 号
+_CASE_NUMBER_RE = re.compile(
+    r"[（(]\s*\d{4}\s*[）)]\s*[\u4e00-\u9fa5]{1,3}\s*\d{2,6}\s*[\u4e00-\u9fa5]{1,5}\s*\d{1,6}\s*号"
+)
+
+#: 本地 OCR 至少要有这么多个数字锚点，才够格当参照
+_MIN_LOCAL_ANCHORS = 3
+
+#: 本地 OCR 文本长度至少要达到 VLM 的这个比例，否则它自己就是弱结果
+_MIN_LOCAL_TEXT_RATIO = 0.4
+
+
+def _normalize(text: str) -> str:
+    """NFKC 折叠（全/半角数字与括号）+ 去掉所有空白。"""
+    return _RUNS_RE.sub("", unicodedata.normalize("NFKC", text or ""))
+
+
+def digit_anchors(text: str) -> set[str]:
+    """≥4 位的数字串，排除 19xx/20xx 年份。
+
+    排除年份是关键：两个引擎都可能「猜对年份但猜错其它」，把 2026 算作命中
+    会让整条闸门失效。
+    """
+    return {tok for tok in _DIGIT_RUN_RE.findall(_normalize(text)) if not _YEAR_RE.match(tok)}
+
+
+def case_number_shape(text: str) -> str | None:
+    """抽出第一个案号并规范括号，抽不到返回 None。"""
+    matched = _CASE_NUMBER_RE.search(_normalize(text))
+    if not matched:
+        return None
+    return matched.group(0).replace("(", "（").replace(")", "）")
+
+
+def hallucination_signal(vlm_text: str, local_text: str) -> str | None:
+    """VLM 转写与本地 OCR 的「高价值数字锚点」是否完全不吻合。
+
+    返回非空字符串 = 存疑（原因），None = 无从判定或不存疑。
+
+    **调用方只该记录/标记，不得据此替换文本**：两个引擎不一致时谁对谁错
+    无法判定，用弱引擎覆盖强引擎是净损失。
+    """
+    # 非字符串输入（如测试替身、上游传错类型）一律不判定：这是一道只报不修的
+    # 旁路校验，绝不能因为参照物取不到而把已成功的转写拖下水。
+    if not isinstance(vlm_text, str) or not isinstance(local_text, str):
+        return None
+
+    vlm_norm = _normalize(vlm_text)
+    local_norm = _normalize(local_text)
+    if not vlm_norm or not local_norm:
+        return None
+
+    local_anchors = digit_anchors(local_norm)
+    if len(local_anchors) < _MIN_LOCAL_ANCHORS:
+        return None
+    if len(local_norm) < _MIN_LOCAL_TEXT_RATIO * len(vlm_norm):
+        return None
+
+    vlm_case = case_number_shape(vlm_norm)
+    local_case = case_number_shape(local_norm)
+    if vlm_case and local_case and vlm_case != local_case:
+        return f"案号不一致：VLM={vlm_case} / 本地OCR={local_case}"
+
+    vlm_anchors = digit_anchors(vlm_norm)
+    if vlm_anchors and not (vlm_anchors & local_anchors):
+        return f"数字锚点零重合：VLM={len(vlm_anchors)} 个 / 本地OCR={len(local_anchors)} 个"
+    return None
 
 
 class VLMTranscriptionService:

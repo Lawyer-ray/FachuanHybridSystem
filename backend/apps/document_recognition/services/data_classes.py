@@ -44,6 +44,10 @@ class RecognitionResult:
         llm_backend: 本次识别实际使用的 LLM 后端（openai_compatible/ollama）
         llm_latency_ms: LLM 分析耗时（毫秒）
         degraded: 是否为降级结果（LLM 不可用/解析失败，仅靠关键词+正则）
+        review_flags: 本次识别的可疑信号（如 VLM 转写与本地 OCR 锚点不吻合）。
+            非空**不改变**结果的有效性，只表示「建议人工核对」——与 ``degraded``
+            的语义不同：``degraded`` 是「识别链路降级了」，这里是「识别链路正常，
+            但两个引擎对不上」。
     """
 
     document_type: DocumentType
@@ -56,6 +60,7 @@ class RecognitionResult:
     llm_backend: str | None = None
     llm_latency_ms: int | None = None
     degraded: bool = False
+    review_flags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为字典"""
@@ -70,6 +75,7 @@ class RecognitionResult:
             "llm_backend": self.llm_backend,
             "llm_latency_ms": self.llm_latency_ms,
             "degraded": self.degraded,
+            "review_flags": list(self.review_flags),
         }
 
     @classmethod
@@ -93,6 +99,7 @@ class RecognitionResult:
             llm_backend=data.get("llm_backend"),
             llm_latency_ms=data.get("llm_latency_ms"),
             degraded=bool(data.get("degraded", False)),
+            review_flags=tuple(data.get("review_flags") or ()),
         )
 
 

@@ -16,6 +16,7 @@ import pytest
 
 from apps.core.exceptions import ValidationException
 from apps.document_recognition.services.text_extraction_service import (
+    ANCHOR_PROBE_PAGES,
     SUPPORTED_EXTENSIONS,
     TextExtractionResult,
     TextExtractionService,
@@ -111,17 +112,30 @@ class TestExtractFromPdf:
         assert result == TextExtractionResult("（2026）粤0604民初1号", "pdf_direct", True)
 
     def test_direct_empty_falls_to_vlm(self) -> None:
+        """VLM 成功时用它当结果；但仍会跑 **1 页**本地 OCR 当锚点参照。
+
+        这是 2026-12-08 起的契约变更（原先完全不跑本地 OCR）：多一页本地 OCR
+        换「VLM 编了一整页」这个唯一独立证据。参照物足够时只会加 ``review_flags``，
+        **绝不替换** VLM 文本。设计取舍与关闭方式见
+        ``text_extraction_service.ANCHOR_PROBE_PAGES``。
+        """
         svc = self._svc()
         vlm = TextExtractionResult("视觉转写文本", "vlm", True)
         with (
             patch.object(svc, "_extract_pdf_text_direct", return_value=""),
             patch.object(svc, "_extract_pdf_with_vlm", return_value=vlm) as m_vlm,
-            patch.object(svc, "_extract_pdf_with_ocr") as m_ocr,
+            patch.object(
+                svc, "_extract_pdf_with_ocr", return_value=TextExtractionResult("本地", "ocr", False)
+            ) as m_ocr,
         ):
             result = svc._extract_from_pdf("/tmp/a.pdf")
         assert result.extraction_method == "vlm"
         assert result.text == "视觉转写文本"
-        m_ocr.assert_not_called()
+        m_vlm.assert_called_once()
+        # 锚点校验的参照探针：恰好一次，且只探 ANCHOR_PROBE_PAGES 页
+        m_ocr.assert_called_once_with("/tmp/a.pdf", max_pages=ANCHOR_PROBE_PAGES)
+        # 参照物失败 → 无从判定 → 不加标记、不改文本
+        assert result.review_flags == ()
 
     def test_vlm_failure_falls_to_local_ocr(self) -> None:
         svc = self._svc()
