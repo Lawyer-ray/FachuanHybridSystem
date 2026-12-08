@@ -5,7 +5,7 @@ description = "法穿SI Copilot - Backend"
 requires-python = ">=3.12"
 dependencies = [
     # --- Django 核心 ---
-    "django==6.1.3",
+    "django==6.1.4",
     "django-cors-headers==4.9.0",
     "django-nested-admin==4.1.6",
     "django-ninja==1.8.0",
@@ -36,17 +36,17 @@ dependencies = [
     # 解析到 4.x。而它是 LLM 网关的唯一 SDK，挂了就是分段/起草/识别/agent 一起挂，
     # 且失败形态多半是流式帧形状变了——单测与 CI 都拦不住。
     # 与同一簇的 openai-agents / deepseek-harness-sdk / claude-agent-sdk 保持一致（都是 `==`）。
-    "openai==3.57.0",
+    "openai==3.65.0",
     "huggingface-hub>=2.0.0",  # v2 移除 resume_download 参数（本项目未使用，安全）
     # DeepSeek Harness Python SDK：第二个 agent 运行时（与 pi 并存，会话级切换）。
     # 会连带装同版本 deepseek-harness-runtime-bin（平台二进制 wheel）。
     # 锁到 rc 版本：官方明示 developer preview、会有 breaking change，
     # 升级必须走回归（见 docs/04-计划/活跃/dsh-python-sdk-integration.md）。
-    "deepseek-harness-sdk==0.2.2rc2",
+    "deepseek-harness-sdk==0.2.3a3",
     # OpenAI Agents SDK：第三个 agent 运行时（与 pi / dsh 并存，会话级切换）。
     # 纯 Python wheel、无平台限制；模型走律所网关的 OpenAI 兼容端点
     # （OpenAIChatCompletionsModel），工具面走共享 MCP（MCPServerStreamableHttp）。
-    "openai-agents==0.25.0",
+    "openai-agents==0.26.2",
     # Google Antigravity SDK：第四个 agent 运行时（与 pi / dsh / openai-agents 并存，会话级切换）。
     # 纯 Python 包 + **随 wheel 分发的 Go 二进制**（bin/localharness，实测 120MB / 118MB RSS）：
     # 只有 macosx_11_0 / manylinux_2_17 / musllinux_1_1 / win 轮子，别的平台装不上。
@@ -70,7 +70,7 @@ dependencies = [
     # 升级时必须先看它的 ``Requires-Dist: mcp`` 上界，再跑两条判死回归：
     #   ① ``kimi-2.6(Anthropic)`` 经律所网关 ``/v1/messages`` 能回答；
     #   ② ``can_use_tool`` 在高危工具前真阻塞（实测 300s 不超时）且拒绝后工具未执行。
-    "claude-agent-sdk==0.2.187",
+    "claude-agent-sdk==0.2.190",
     # Qoder Agent SDK：第六个 agent 运行时（与 pi / dsh / openai-agents / antigravity /
     # claude-agent 并存，会话级切换）。
     #
@@ -94,7 +94,7 @@ dependencies = [
     "reportlab==5.1.0",
     "pdfplumber==0.11.11",
     "pikepdf==10.18.2",
-    "pymupdf==2.1",
+    "pymupdf==2.2",
     "openpyxl==3.1.5",
     "xlrd>=2.0.1",
     # --- 图像处理 ---
