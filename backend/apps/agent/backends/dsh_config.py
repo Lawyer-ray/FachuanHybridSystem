@@ -58,7 +58,7 @@ DSH_HOME_ENV = "FACHUAN_DSH_HOME"
 #: 缺省根目录（用户级，避免误入 git）。
 DEFAULT_ROOT_NAME = ".fachuan-dsh"
 
-#: 官方 MCP 插件版本。它落后于 runtime（0.2.2-rc.2），必须显式豁免才能装；
+#: 官方 MCP 插件版本。它落后于 runtime（当前 0.2.3-alpha.3），必须显式豁免才能装；
 #: 升级 runtime 时这里也要跟着确认（见 docs 里的 dsh 接入说明）。
 MCP_CLIENT_VERSION = "0.0.1-rc.1"
 
@@ -362,8 +362,8 @@ def shutil_which(name: str) -> str | None:
 
     ## 为什么不能直接用 ``shutil.which``
 
-    实测：开发机 `PATH` 上的 `dsh` 是全局 npm 版 **0.2.2-rc.1**，而本项目
-    `deepseek-harness-sdk==0.2.2rc2` 配对的是 venv 里的 **0.2.2-rc.2**。
+    实测：开发机 `PATH` 上的 `dsh` 曾是与本项目无关的全局 npm 版，而本项目
+    `deepseek-harness-sdk==0.2.3a3` 配对的是 venv 里的 **0.2.3-alpha.3**。
     用错版本会报 `dsh: ... returned non-zero exit status 1`，而错误信息完全不提
     「版本不匹配」——排查方向被彻底带偏（我实际踩过，花了一轮才定位）。
 
