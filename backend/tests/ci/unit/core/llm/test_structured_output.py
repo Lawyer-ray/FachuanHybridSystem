@@ -73,7 +73,7 @@ class TestRetryStructured:
         assert model.name == "fixed"
         assert len(calls) == 2
         assert calls[0] is None
-        assert "上次输出未通过校验" in calls[1]
+        assert "上次输出未通过校验" in str(calls[1])
 
     def test_retry_exhausted_raises(self):
         def responder(last_err):

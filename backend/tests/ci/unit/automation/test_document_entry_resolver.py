@@ -133,8 +133,15 @@ class TestOutboundUrl:
             validate_outbound_url("https://nope.example/a", resolver=lambda _h: [])
 
     def test_accepts_public(self) -> None:
-        """公网地址放行：契约是「不合法才抛」，所以显式断言它返回 None。"""
-        assert validate_outbound_url(_HOP, resolver=_public_resolver) is None
+        """公网地址放行。契约是「不合法才抛」，所以断言的是**它真的走到了 DNS 校验**。"""
+        resolved: list[str] = []
+
+        def _spy(host: str) -> list[str]:
+            resolved.append(host)
+            return [PUBLIC_IP]
+
+        validate_outbound_url(_HOP, resolver=_spy)
+        assert resolved, "公网地址应当真的去解析（说明校验走到了 DNS 那一步）"
 
 
 # ───────────────────────── 纯函数 ─────────────────────────

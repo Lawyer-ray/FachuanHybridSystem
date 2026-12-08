@@ -163,7 +163,7 @@ class TestSearchCasesForBinding:
 def _recognition_response(
     *,
     doc_type: DocumentType = DocumentType.SUMMONS,
-    case_number: str = "（2026）粤0604民初1号",
+    case_number: str | None = "（2026）粤0604民初1号",  # privacy-allow 虚构案号
     binding: BindingResult | None = None,
     date_candidates: list[dict[str, Any]] | None = None,
     llm_model: str | None = "glm-4v",
