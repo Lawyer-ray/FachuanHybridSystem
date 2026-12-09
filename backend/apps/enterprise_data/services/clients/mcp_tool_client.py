@@ -29,6 +29,14 @@ _TRANSPORT_SSE = "sse"
 _ResultT = TypeVar("_ResultT")
 _TRANSPORT_UNHEALTHY_TTL_SECONDS = 10 * 60
 
+# jufa案例这类上游把「key 无效」包成 **HTTP 200 + JSON-RPC error**（不是 HTTP 401）：  # privacy-allow 公开数据供应商（非当事人/客户）
+# ``code=-32001``、``data.error_code="AUTH_TOKEN_INVALID"``。SDK 于是抛 ``MCPError``，
+# 而换 key / 熔断（``McpApiKeyPool`` + ``_should_switch_api_key``）只认 ``AuthenticationError``，
+# 结果就是死 key 既不换也不熔断，日志里只剩一行上游原话。这两个常量是**唯一**判据，
+# 不按 message 关键词猜：上游把「未授权使用某子服务」也写成类似措辞，误判会白白熔断好 key。
+_REMOTE_AUTH_REJECTION_CODE = -32001
+_REMOTE_AUTH_REJECTION_NAMES = frozenset({"AUTH_TOKEN_INVALID"})
+
 # 企业数据 MCP 服务（天眼查 / 企查查）全在国内、必须直连，**不得继承进程级代理环境变量**。
 #
 # 2026-12-04 真实事故（前端 5090 企业搜索两个 provider 齐挂、只剩一条「502 网络连接失败」）：
@@ -676,6 +684,10 @@ class McpToolClient:
         for item in _collect_related_exceptions(exc):
             if isinstance(item, AuthenticationError):
                 return True
+            # 上游 JSON-RPC 鉴权拒绝在翻译成 AuthenticationError 之前（这里是原始异常），
+            # 同样要换 key——否则排在最前的死 key 永远轮不到下一个可用 key。
+            if isinstance(item, MCPError) and _is_remote_auth_rejection(item):
+                return True
             if isinstance(item, ExternalServiceError):
                 status_code = int((getattr(item, "errors", {}) or {}).get("status_code") or 0)
                 if str(getattr(item, "code", "") or "").strip() == "MCP_HTTP_ERROR" and status_code == 429:
@@ -691,6 +703,10 @@ class McpToolClient:
             return
         for item in _collect_related_exceptions(exc):
             if isinstance(item, AuthenticationError):
+                self._api_key_pool.mark_auth_failed(api_key)
+                return
+            # -32001 / AUTH_TOKEN_INVALID 与 HTTP 401 的处置一致：这个 key 进 1 小时熔断。
+            if isinstance(item, MCPError) and _is_remote_auth_rejection(item):
                 self._api_key_pool.mark_auth_failed(api_key)
                 return
             if isinstance(item, ExternalServiceError):
@@ -781,6 +797,21 @@ class McpToolClient:
         for item in collected:
             if not isinstance(item, MCPError):
                 continue
+            if _is_remote_auth_rejection(item):
+                # 必须长成 ``AuthenticationError``：只有这个类型会把「key 坏了」透到
+                # 上层（前端提示轮换 key、Key 池熔断），躲在 ``MCP_REMOTE_ERROR`` 里
+                # 就只是一句「调用失败」。消息只带 provider 与上游原话，**不含 key**。
+                raise AuthenticationError(
+                    message=f"{self._provider_name} 上游鉴权失败：{item.message}",
+                    code="MCP_AUTH_ERROR",
+                    errors={
+                        "provider": self._provider_name,
+                        "action": action,
+                        "remote_code": int(item.code),
+                        "remote_error_code": _remote_error_code(item),
+                        "remote_message": item.message,
+                    },
+                ) from exc
             raise ExternalServiceError(
                 message=f"{self._provider_name} 上游拒绝：{item.message}",
                 code="MCP_REMOTE_ERROR",
@@ -893,6 +924,29 @@ def _flatten_error_payload_text(payload: Any) -> str:
 
     _walk(payload)
     return " ".join(fragments)
+
+
+# ↓↓ 由 McpToolClient 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _remote_error_code(mcp_error: MCPError) -> str:
+    """取 JSON-RPC ``error.data.error_code``（如 ``AUTH_TOKEN_INVALID``）。
+
+    SDK 只保证 ``data`` 是 ``Any``：真实反序列化出来是 dict，手工构造的桩可能是对象，
+    两种形态都取，取不到就是空串。
+    """
+    data = getattr(mcp_error, "data", None)
+    if isinstance(data, dict):
+        raw_code = data.get("error_code")
+    else:
+        raw_code = getattr(data, "error_code", None)
+    return str(raw_code or "").strip()
+
+
+# ↓↓ 由 McpToolClient 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _is_remote_auth_rejection(mcp_error: MCPError) -> bool:
+    """这次 JSON-RPC 拒绝是不是「key 无效」——见文件顶部两个常量的来历。"""
+    if int(getattr(mcp_error, "code", 0) or 0) == _REMOTE_AUTH_REJECTION_CODE:
+        return True
+    return _remote_error_code(mcp_error).upper() in _REMOTE_AUTH_REJECTION_NAMES
 
 
 # ↓↓ 由 McpToolClient 下沉的模块级纯函数（四层架构静态方法棘轮）

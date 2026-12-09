@@ -14,6 +14,7 @@ from mcp.types import ToolAnnotations
 
 from apps.agent.services.approval import RiskLevel, classify_risk
 from mcp_server.client import FachuanApiError
+from mcp_server.mcp_sources import register_source_tools
 from mcp_server.plugin_tools import register_plugin_tools
 from mcp_server.tools import (
     add_case_party,
@@ -1422,6 +1423,11 @@ UI_TOOL_NAMES: list[str] = _register_ui_tools(_t, reserved_names=_builtin_tool_n
 
 
 PLUGIN_TOOL_NAMES: list[str] = register_plugin_tools(_t, reserved_names=_builtin_tool_names())
+
+
+# 外部 MCP 源（jufa等）：import 期只读本地快照，没快照就没有工具（刷新走 make mcp-sources-sync）。
+# 必须放在插件之后：撞名以内置/UI/插件为准，reserved 要含它们的名字。
+EXTERNAL_SOURCE_TOOL_NAMES: list[str] = register_source_tools(_t, reserved_names=_builtin_tool_names())
 
 
 # ---------------------------------------------------------------------------
