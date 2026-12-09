@@ -14,6 +14,7 @@ from django.utils import timezone
 from apps.core.exceptions import PermissionDenied, ValidationException
 from apps.core.security.scrub import scrub_for_storage
 from apps.enterprise_data.models import McpWorkbenchExecution
+from apps.enterprise_data.services import mcp_sources
 from apps.enterprise_data.services.metrics_service import EnterpriseDataMetricsService
 from apps.enterprise_data.services.provider_registry import EnterpriseProviderRegistry
 from apps.enterprise_data.services.types import (
@@ -23,10 +24,14 @@ from apps.enterprise_data.services.types import (
     DEFAULT_ALERT_SUCCESS_RATE_THRESHOLD,
     DEFAULT_METRICS_WINDOW_SECONDS,
 )
+from apps.enterprise_data.services.workbench.remote_source import RemoteSourceProvider
 
 _SAMPLE_CACHE_TTL_SECONDS = 24 * 60 * 60
 _DESCRIBE_TOOLS_CACHE_TTL_SECONDS = 10 * 60  # 10 minutes
 _MAX_SAMPLE_JSON_CHARS = 12000
+
+#: 外部 MCP 源在下拉里的说明。内置 provider 没有 note 键（历史键集不动），只有外部源带它。
+_EXTERNAL_SOURCE_NOTE = "外部 MCP 数据源"
 
 
 class McpWorkbenchService:
@@ -64,7 +69,7 @@ class McpWorkbenchService:
 
     def list_providers(self) -> list[dict[str, Any]]:
         descriptors = self._registry.list_providers()
-        return [
+        providers = [
             {
                 "name": item.name,
                 "enabled": item.enabled,
@@ -74,6 +79,20 @@ class McpWorkbenchService:
             }
             for item in descriptors
         ]
+        # 外部 MCP 源也进调试台。按**全量**列（含未启用的）：工作台就是「上线前先试调一行」
+        # 的地方，藏掉未启用的源等于逼人先打开开关才能看工具面；enabled 字段随之透出。
+        providers.extend(
+            {
+                "name": spec.name,
+                "enabled": spec.enabled,
+                "is_default": False,
+                "transport": spec.transport,
+                "capabilities": [],
+                "note": _EXTERNAL_SOURCE_NOTE,
+            }
+            for spec in mcp_sources.list_sources(only_enabled=False)
+        )
+        return providers
 
     def describe_tools(
         self, *, provider: str | None = None, actor_is_superuser: bool = False
@@ -88,7 +107,7 @@ class McpWorkbenchService:
             return cached
 
         # Cache miss — build provider, fetch from MCP, load samples.
-        selected_provider = self._registry.get_provider(provider_name)
+        selected_provider = self._resolve_provider(provider_name)
 
         raw_cache_key = f"mcp_workbench:describe_tools:{provider_name}"
         tools = cache.get(raw_cache_key)
@@ -148,7 +167,7 @@ class McpWorkbenchService:
         if not isinstance(arguments, dict):
             raise ValidationException(message="arguments 必须为 JSON Object", code="INVALID_TOOL_ARGUMENTS")
 
-        selected_provider = self._registry.get_provider(provider)
+        selected_provider = self._resolve_provider(provider)
         started = time.perf_counter()
         replay_of = _resolve_replay_record(replay_of_id=replay_of_id)
         try:
@@ -162,7 +181,7 @@ class McpWorkbenchService:
             }
             if response.meta:
                 meta.update(response.meta)
-            duration_for_metrics = int(meta.get("duration_ms", duration_ms) or duration_ms)  # type: ignore[call-overload]
+            duration_for_metrics = int(meta.get("duration_ms", duration_ms) or duration_ms)
             fallback_used = bool(meta.get("fallback_used", False))
             observability = self._metrics.record(
                 provider=selected_provider.name,
@@ -298,6 +317,25 @@ class McpWorkbenchService:
             }
             for row in rows
         ]
+
+    def _resolve_provider(self, provider: str | None) -> Any:
+        """内置注册表优先，其次才是外部 MCP 源。
+
+        为什么先 registry：内置 provider 有业务语义归一化，同名时不能被外部源盖掉；
+        注册表不认识的 name 才有资格落到外部源（``get_source`` 不看 enabled——调试台
+        要能试调还没启用的源，能不能真用由 ``source_ready`` 在注册侧把关）。
+        两边都没有就把注册表那句 ``UNSUPPORTED_PROVIDER`` 原样抛出去。
+        """
+        provider_name = str(provider or self._registry.get_default_provider_name()).strip().lower()
+        try:
+            return self._registry.get_provider(provider_name)
+        except ValidationException as exc:
+            if str(getattr(exc, "code", "") or "") != "UNSUPPORTED_PROVIDER":
+                raise
+            spec = mcp_sources.get_source(provider_name)
+            if spec is None:
+                raise
+            return RemoteSourceProvider(spec)
 
     def _ensure_superuser(self, *, actor_is_superuser: bool) -> None:
         if not self._enforce_superuser:

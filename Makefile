@@ -90,6 +90,9 @@ mcp-fingerprint: ## 打印代码侧（离线）工具面指纹（与 make mcp-ve
 mcp-if-stale: ## 只在工具面指纹变了才重启共享 MCP（指纹只看注册元数据，看不见「只改实现」）
 	@bash scripts/shared_mcp.sh restart --if-stale
 
+mcp-sources-sync: ## 刷新外部 MCP 源的工具快照（外部数据源）；刷新后必须 make mcp 才生效
+	@cd backend && uv run python apiSystem/manage.py sync_mcp_sources
+
 # ── 中央 LLM Key Broker 运维（:8012，Redis 原子租约 + 429 自动换 Key）──
 broker: ## 启动/重启中央 Key Broker（127.0.0.1:8012）
 	@bash scripts/key_broker.sh restart
@@ -215,4 +218,4 @@ help: ## 显示帮助信息
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
-.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
+.PHONY: help ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs

@@ -104,6 +104,38 @@ def check_available() -> bool:    # 可选：缺凭据时返回 False，工具�
 实现与用例：`mcp_server/plugin_tools.py`、`tests/ci/unit/mcp_server/test_plugin_tools.py`。
 真机验证：放一个探针插件后 `make mcp` 报 `429 → 430`，删掉后回到 `429`。
 
+### 外部 MCP 源（聚法）：源表里有行就有工具 <!-- privacy-allow 公开数据供应商（非当事人/客户） -->
+
+外部厂商的 MCP server（第一个是聚法：12 个 server / 44 个工具）不写进 `server.py`，而是 <!-- privacy-allow 公开数据供应商（非当事人/客户） -->
+Django admin 里的一行源表；工具面由 `register_source_tools` 在 UI 动作与插件工具**之后**按快照
+动态注册。配源 / 关源 / 加源都不动 Python。
+
+| 机制 | 文件 | 要点 |
+|---|---|---|
+| 源表 | `apps/enterprise_data/models/mcp_source.py` | 一行 = 一个远端 server。单源开关 `enabled`;`tool_prefix` 决定工具名前缀;`api_key_config_key` 指向 SystemConfig 的键名;`page_size_cap`(默认 5)是列表条数上限 |
+| 唯一读取口径 | `apps/enterprise_data/services/mcp_sources.py` | 读启用源 / 取 key / 给上限只经这一处,注册器不自己查表 |
+| 工具名 | `mcp_server/mcp_sources/register.py` | `<tool_prefix>__<远端工具名>`(如 `jufa_case__search_cases`;pi 侧全名再加 `mcp__fachuan__`) | <!-- privacy-allow 工具名模式（非机构） -->
+| 快照 | `backend/.cache/mcp_sources/<源名>.json` | `make mcp-sources-sync`(`apiSystem/manage.py sync_mcp_sources`)联网拉 `tools/list` 落盘;**注册器 import 期只读快照,绝不联网** |
+| 分层 | `mcp_server/tool_tiers.py` | 动态工具不在 `DIRECT_TOOLS` 里,默认 `deferred`:不占每轮固定前缀,靠 `tool_search` 加载后以真名调用 |
+| 排障入口 | Django admin「MCP 调试工作台」 | 对任意已注册源 describe_tools / execute_tool / 看历史 / 重放;聚法源在下拉里叫 `jufa-case` | <!-- privacy-allow 公开数据供应商（非当事人/客户） -->
+
+```bash
+make mcp-sources-sync && make mcp    # 配好源之后：先刷快照，再重启共享 MCP
+```
+
+三条坑：
+
+- **没有快照 = 这个源一个工具都不出现，且不报错**。注册器不联网、也不拿源表当兜底；新源、
+  改了远端工具面，都必须先 sync 再 `make mcp`；只换前缀 / 开关 / 删源，`make mcp` 即可。
+  `make mcp-fingerprint` 也是离线口径（不联网，但照样读快照——缺快照的源在指纹里同样没有）。
+- **`page_size` 由我们钉死**：聚法按「有结果的分组」计费且无余额 / 用量查询接口，远端默认 <!-- privacy-allow 公开数据供应商（非当事人/客户） -->
+  20 条 ≈ 74KB；注册器把列表工具收敛到 `page_size_cap`（默认 5），调用方省略时也补 5。
+- **key 不进代码、不进 `mcp.json`**：值存 SystemConfig（聚法的键是 `JUFA_MCP_API_KEY`， <!-- privacy-allow 公开数据供应商（非当事人/客户） -->
+  勾「敏感信息」加密落库），源表里只存**键名**。
+
+开关：`FACHUAN_EXTERNAL_MCP_SOURCES=off` 整层关（单源关是 `McpSource.enabled=False`），
+两者都要 `make mcp` 才生效；删掉源行同样只需 `make mcp`。
+
 ## 测试金字塔（tests/ci/unit/mcp_server/）
 
 | 层 | 文件 | 覆盖 |
