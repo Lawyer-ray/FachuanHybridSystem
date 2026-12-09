@@ -226,7 +226,7 @@ class TestRemoteAuthRejectionTranslation:
 class TestRemoteSourceProvider:
     def test_describe_tools_prefers_snapshot_without_network(self, monkeypatch: pytest.MonkeyPatch) -> None:
         provider = RemoteSourceProvider(_make_spec())
-        monkeypatch.setattr(remote_source_module, "load_snapshot", lambda name: _snapshot_payload(name))
+        monkeypatch.setattr(remote_source_module, "load_snapshot", _snapshot_payload)
 
         def _no_network(*args: Any, **kwargs: Any) -> Any:
             raise AssertionError("有快照时不该构造联网客户端")
@@ -311,7 +311,7 @@ class TestWorkbenchResolvesExternalSource:
     def test_describe_tools_serves_external_source_from_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
         spec = _make_spec()
         monkeypatch.setattr(mcp_sources, "get_source", lambda name: spec)
-        monkeypatch.setattr(remote_source_module, "load_snapshot", lambda name: _snapshot_payload(name))
+        monkeypatch.setattr(remote_source_module, "load_snapshot", _snapshot_payload)
         _FakeMcpToolClient.instances = []
         monkeypatch.setattr(remote_source_module, "McpToolClient", _FakeMcpToolClient)
         monkeypatch.setattr(McpWorkbenchService, "_load_samples_batch", lambda self, *, provider, tool_names: {})
