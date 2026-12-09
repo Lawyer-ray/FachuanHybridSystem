@@ -27,7 +27,8 @@ import logging
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from apps.core.exceptions import ValidationException
+from apps.core.exceptions import AuthenticationError, ExternalServiceError, ValidationException
+from apps.enterprise_data.services import mcp_source_health
 from apps.enterprise_data.services.clients import McpToolClient
 from apps.enterprise_data.services.mcp_sources import McpSourceSpec, source_api_key
 
@@ -39,7 +40,7 @@ RESULT_BYTE_LIMIT = 19_000
 #: 单个超长字符串截断后保留的字符数（保证 JSON 结构还在，内容留够摘要用）。
 STRING_CHAR_LIMIT = 4_000
 
-#: 分页参数名：两个名字都是外部检索源实际用过的（jufa ``page_size``、威科
+#: 分页参数名：两个名字都是外部检索源实际用过的（外部源的 ``page_size``、另一家的
 #: ``per_group_size``）。超过 ``page_size_cap`` 一律压到 cap。
 PAGE_SIZE_KEYS: tuple[str, ...] = ("page_size", "per_group_size")
 
@@ -57,7 +58,7 @@ def forward_call(
 
     Args:
         accepted_params: 该工具**确实声明过**的参数名（来自注册器合成出来的签名）。
-            用途：jufa的``get_case_detail`` 这类工具没有 ``page_size`` 且声明了
+            用途：外部源的 ``get_case_detail`` 这类工具没有 ``page_size`` 且声明了
             ``additionalProperties: false``，盲补 ``page_size`` 会被远端当非法参数
             拒掉（整个工具看起来就是坏的）。不管就只在它声明过时才补。
 
@@ -65,6 +66,13 @@ def forward_call(
     翻译成业务异常（``ValidationException`` / ``ExternalServiceError``），
     ``server._t`` 再把 ``ValueError`` 转成 ``FachuanApiError`` 直达模型。
     """
+    # 冷却窗口内**不发请求**直接跳过：额度用完 / key 失效 / 连续挂掉时，模型会
+    # 反复调同一个源（每次一次网络往返 + 一条同样的错），最后写成「数据获取失败」。
+    # 跳过是正确行为：一句话告诉它「这个源暂时用不了，换别的」。
+    remaining = mcp_source_health.cooldown_remaining(spec.name)
+    if remaining:
+        raise ValueError(mcp_source_health.skip_message(spec.display_name, remaining))
+
     normalized = _normalize_arguments(spec, arguments or {}, accepted=accepted_params)
     client = McpToolClient(
         # ``provider_name`` / ``sse_url`` 是 McpToolClient 当前的必填形参：名字用于
@@ -80,8 +88,32 @@ def forward_call(
     try:
         result = client.call_tool(tool_name=remote_tool_name, arguments=normalized)
     except ValidationException as exc:
+        # 业务错误（远端 PARAM_INVALID 等）**不进**冷却：参数写错换个参数就能成，
+        # 停用反而把正确答案挡在外面。
         raise _remote_parameter_error(exc, spec=spec, remote_tool_name=remote_tool_name) from exc
+    except (AuthenticationError, ExternalServiceError) as exc:
+        _note_source_failure(spec, exc)
+        raise
+    else:
+        mcp_source_health.note_success(spec.name)
     return _trim_payload(result["payload"])
+
+
+def _note_source_failure(spec: McpSourceSpec, exc: Exception) -> None:
+    """把「鉴权 / 额度 / 传输」三类失败记进源级冷却；业务错误不算（已在调用方分开）。"""
+    errors = getattr(exc, "errors", None) or {}
+    try:
+        status_code = int(errors.get("status_code") or 0)
+    except (TypeError, ValueError):
+        status_code = 0
+    kind = mcp_source_health.classify_failure(
+        code=str(getattr(exc, "code", "") or ""),
+        message=str(exc),
+        http_status=status_code,
+    )
+    if kind is None:
+        return
+    mcp_source_health.note_failure(spec.name, kind=kind)
 
 
 def _remote_parameter_error(
