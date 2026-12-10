@@ -43,6 +43,10 @@ AUTO_CONVERT_SOURCE_TYPES: frozenset[str] = frozenset({"imap"})
 #: 上限是给「刚打开开关、起始时间又被回填到很早」兜底的，不是耗时预算。
 AUTO_CONVERT_BATCH_LIMIT = 20
 
+#: 留痕里异常消息的截断长度。异常消息可能是整段服务器回包 / HTML，原样写进
+#: JSONField 会把附件元信息撑大（列表接口整包下发），而前 200 字已经足够定性。
+CONVERT_SKIP_REASON_MAX_CHARS = 200
+
 #: 自动链路单条转换的兜底异常族（只兜具名族，新代码不许新增宽 except）：转换本身抛
 #: ValidationException（无附件 / 附件全取不回），落盘与存储层分别抛 OSError / RuntimeError / ValueError。
 CONVERT_ERROR_TYPES: tuple[type[BaseException], ...] = (
@@ -89,6 +93,41 @@ def _backfill_pack_owner(pack: InboxMessage, uploaded_by: Any) -> None:
     logger.info("材料包 %s 补写归属律师 %s（原 uploaded_by 为空）", pack.pk, uploader.pk)
 
 
+def _record_convert_skips(
+    locked: InboxMessage,
+    *,
+    skip_marks: dict[int, dict[str, str]],
+    moved_indexes: set[int],
+) -> None:
+    """把「这份附件这次没搬过去」写回源消息的附件元信息（搬成功的撤掉旧标记）。
+
+    为什么必须留痕：跳过只写日志，律师在界面上看到的就是一个安静地少了几份文件的包，
+    事后翻日志也对不上是哪条消息的哪份附件；标记跟着附件走，才查得到。
+
+    为什么成功也要写：上一次失败留下的标记在重试成功后就是假消息，必须自愈。
+
+    为什么只 ``update_fields=["attachments_meta"]``：这条消息同时承载转换状态
+    （``converted_message``）与其它元信息，整行覆盖会把并发写入的字段回退。
+    """
+    metas = locked.attachments_meta
+    if not isinstance(metas, list):
+        return
+    changed = False
+    for index, att in enumerate(metas):
+        if not isinstance(att, dict):
+            continue
+        if index in skip_marks:
+            att["convert_skipped"] = skip_marks[index]
+            changed = True
+        elif index in moved_indexes and att.pop("convert_skipped", None) is not None:
+            changed = True
+    if not changed:
+        return
+    # JSONField 认不出嵌套 dict 的原地修改，必须重新赋值才会进 UPDATE
+    locked.attachments_meta = list(metas)
+    locked.save(update_fields=["attachments_meta"])
+
+
 def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> InboxMessage:
     """把一条外部来源消息转成材料包，返回 manual_upload 消息（幂等）。
 
@@ -96,6 +135,9 @@ def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> I
     该包若没有归属则顺手补写成 ``uploaded_by``（见 ``_backfill_pack_owner``）。
     没有附件 → 明确报 VALIDATION_ERROR，让前端提示「先下载附件再拆分」，
     而不是生成一个空材料包（空包在桌面上是纯噪音）。
+
+    跳过和失败都会写回源消息的 ``attachments_meta[].convert_skipped``：
+    律师看不到「包安静地少了几份文件」，留痕是唯一能对上的线索。
     """
     if not msg.has_attachments or not msg.attachments_meta:
         raise ValidationException(
@@ -110,6 +152,7 @@ def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> I
             errors={"message": "manual_upload / client_upload 消息已是材料包"},
         )
 
+    manual: InboxMessage | None = None
     with transaction.atomic():
         # 行锁重取：并发两次「转材料包」若不加锁会各建一个包（幂等只在单线程成立）
         locked = InboxMessage.objects.select_for_update().select_related("source").get(pk=msg.pk)
@@ -124,7 +167,11 @@ def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> I
         # 全部失败才抛（现场常见：一张网历史附件已过期，重新下载会 404）。
         uploads: list[ContentFile] = []
         skipped: list[str] = []
-        for att in locked.attachments_meta or []:
+        # 按**列表下标**而不是 part_index 记录：历史数据的 part_index 有缺失 / 重复，
+        # 只有下标能精确对上“这一条附件这次没搬成”。
+        skip_marks: dict[int, dict[str, str]] = {}
+        moved_indexes: set[int] = set()
+        for index, att in enumerate(locked.attachments_meta or []):
             part_index = int(att.get("part_index", -1))
             filename = str(att.get("custom_filename") or att.get("original_filename") or att.get("filename") or "")
             try:
@@ -137,25 +184,37 @@ def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> I
                     exc,
                 )
                 skipped.append(filename or f"attachment_{part_index}")
+                skip_marks[index] = {
+                    "at": timezone.now().isoformat(),
+                    "reason": f"{type(exc).__name__}:{str(exc)[:CONVERT_SKIP_REASON_MAX_CHARS]}",
+                }
+            else:
+                moved_indexes.add(index)
 
-        if not uploads:
-            raise ValidationException(
-                "附件全部取回失败，无法转为材料包",
-                code="ATTACHMENTS_UNAVAILABLE",
-                errors={"message": f"取回失败：{', '.join(skipped)}"},
+        # 留痕（含重试成功的自愈）与建包同一事务提交：要么包与留痕一致，要么都没动。
+        _record_convert_skips(locked, skip_marks=skip_marks, moved_indexes=moved_indexes)
+
+        if uploads:
+            manual = _create_manual_message_from_uploads(uploads, locked=locked, uploaded_by=uploaded_by)
+            locked.converted_message = manual
+            locked.save(update_fields=["converted_message"])
+            logger.info(
+                "收件箱消息 %s 转为材料包 %s（搬运 %d 份附件，跳过 %d 份）",
+                locked.pk,
+                manual.pk,
+                len(uploads),
+                len(skipped),
             )
 
-        manual = _create_manual_message_from_uploads(uploads, locked=locked, uploaded_by=uploaded_by)
-        locked.converted_message = manual
-        locked.save(update_fields=["converted_message"])
-        logger.info(
-            "收件箱消息 %s 转为材料包 %s（搬运 %d 份附件，跳过 %d 份）",
-            locked.pk,
-            manual.pk,
-            len(uploads),
-            len(skipped),
+    if manual is None:
+        # 全部失败也**在事务外**抛：在事务里 raise 会把刚写的留痕一起回滚，
+        # 而自动链路每轮都会重试这条消息，留痕是事后唯一能看出“为什么一直转不出来”的线索。
+        raise ValidationException(
+            "附件全部取回失败，无法转为材料包",
+            code="ATTACHMENTS_UNAVAILABLE",
+            errors={"message": f"取回失败：{', '.join(skipped)}"},
         )
-        return manual
+    return manual
 
 
 def _create_manual_message_from_uploads(

@@ -40,6 +40,7 @@ vi.mock('@/lib/pdf', () => ({
 }))
 
 import { HTTPError } from 'ky'
+import { DRAFT_SCHEMA_VERSION } from './draft'
 import { useReader } from './store'
 
 /** 与线上同形的 ky HTTPError（errMessage 只对 HTTPError 走兜底文案，裸 Error 会透出 message） */
@@ -443,6 +444,66 @@ describe('useReader.open 分支', () => {
     await useReader.getState().open(2)
     expect(clearPdfDocumentsMock).toHaveBeenCalled()
     expect(clearBytesCacheMock).toHaveBeenCalled()
+  })
+})
+
+/**
+ * 草稿读入口的迁移闸门（L6 收口）。
+ *
+ * `migrateDraft` 把「老形状 → 当前形状」归一成一件事（补段 id、把单值 pageQuality
+ * 收进按源的新形状、盖 schema 版本），但它写在 draft/state.ts 里，只有接进 `open`
+ * 才在生产里生效。散装的 ensureSegIds / adoptLegacyPageQuality 一旦回潮，下一次
+ * 加字段时又没人说得清「哪一代草稿走过哪几步」。
+ */
+describe('useReader.open 走 migrateDraft', () => {
+  /** 老草稿：没有 schemaVersion、段没有 id、pageQuality 还是旧的单值形状 */
+  function legacyStoredDetail(): InboxMessageDetail {
+    const ds = {
+      mats: [{ partIndex: 0, n: 'a0.pdf', k: 'pdf', pages: 2 }],
+      infos: [],
+      pageQuality: { ocr_failed_pages: [2] },
+      segs: [{ t: '', fn: 'a0.pdf', refs: [{ mi: 0, p: 1 }, { mi: 0, p: 2 }], manual: false }],
+    }
+    return { ...detail(1, [pdfAtt({ part_index: 0, page_count: 2 })]), draft_state: ds } as unknown as InboxMessageDetail
+  }
+
+  it('v1 老草稿：盖当前版本、段 id 补齐、旧单值 pageQuality 迁到 byMi', async () => {
+    getPackDetailMock.mockResolvedValue(legacyStoredDetail())
+    await useReader.getState().open(1)
+
+    const d = useReader.getState().draft!
+    expect(d.schemaVersion).toBe(DRAFT_SCHEMA_VERSION)
+    expect(d.segs).toHaveLength(1)
+    expect(d.segs.every((sg) => Boolean(sg.id))).toBe(true)
+    expect(d.pageQualityByMi).toEqual({ '0': { ocr_failed_pages: [2] } })
+    // 旧键不能留在草稿里与新键并存，否则下次保存又把两代形状一起写回后端
+    expect('pageQuality' in d).toBe(false)
+  })
+
+  it('已是最新版本：原样返回，不重复迁移、段 id 不重发', async () => {
+    const ds: DraftState = {
+      mats: [{ partIndex: 0, n: 'a0.pdf', k: 'pdf', pages: 2 }],
+      infos: [],
+      schemaVersion: DRAFT_SCHEMA_VERSION,
+      pageQualityByMi: { '0': { ocr_failed_pages: [2] } },
+      // fnAuto 与 fn 一致 = 名字没被人改过、也不需要刷新，withDefaultNames 原样放行
+      segs: [
+        { id: 'seg-keep', t: '', fn: 'a0.pdf', fnAuto: 'a0.pdf', refs: [{ mi: 0, p: 1 }, { mi: 0, p: 2 }], manual: false },
+      ],
+    }
+    getPackDetailMock.mockResolvedValue({
+      ...detail(1, [pdfAtt({ part_index: 0, page_count: 2 })]),
+      draft_state: ds,
+    } as unknown as InboxMessageDetail)
+
+    await useReader.getState().open(1)
+
+    const d = useReader.getState().draft!
+    // 同一引用：当前版本的草稿不该被复制一遍——「迁移」对它是一次都不跑
+    expect(d).toBe(ds)
+    expect(d.segs.map((sg) => sg.id)).toEqual(['seg-keep'])
+    expect(d.schemaVersion).toBe(DRAFT_SCHEMA_VERSION)
+    expect(d.pageQualityByMi).toEqual({ '0': { ocr_failed_pages: [2] } })
   })
 })
 

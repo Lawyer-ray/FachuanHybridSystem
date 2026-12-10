@@ -15769,6 +15769,17 @@
                       }
                     ],
                     "title": "Pack Message Id"
+                  },
+                  "source_sha256": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Source Sha256"
                   }
                 },
                 "title": "MultiPartBodyParams",
@@ -15830,6 +15841,22 @@
               "title": "Pack Message Id"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "source_sha256",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Sha256"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -15851,7 +15878,7 @@
             }
           }
         },
-        "description": "查一份已算好的拆分任务，供前端跳过重跑直接复用。\n\n典型场景：材料包已识别过（后端有 36 段），但 `draft_state` 没回写——\n律师再点「自动识别」会从零重跑 164 页（几分钟 + 几十元）。\n前端打开阅读器时先调这个：命中就直接拉 segments，miss 才建新任务。\n\n`pack_message_id` 是材料包主键：传了就只认这个包的任务。不传时退回\n「文件名 + 页数」匹配（老客户端 / 脚本），那两维并不唯一。\n\n返回 null 表示没有可复用的（前端照常新建）。",
+        "description": "查一份已算好的拆分任务，供前端跳过重跑直接复用。\n\n典型场景：材料包已识别过（后端有 36 段），但 `draft_state` 没回写——\n律师再点「自动识别」会从零重跑 164 页（几分钟 + 几十元）。\n前端打开阅读器时先调这个：命中就直接拉 segments，miss 才建新任务。\n\n`pack_message_id` 是材料包主键：传了就只认这个包的任务。不传时退回\n「文件名 + 页数」匹配（老客户端 / 脚本），那两维并不唯一。\n\n`source_sha256` 是附件字节的 sha256：传了就只认**内容相同**的任务，\n同名同页数的新版 PDF 不会再拿回旧识别结果；不传时保持旧口径。\n\n返回 null 表示没有可复用的（前端照常新建）。",
         "tags": [
           "PDF 拆解"
         ],
@@ -54993,6 +55020,31 @@
               }
             ],
             "title": "Expanded From"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "convert_skipped": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Convert Skipped"
           }
         },
         "required": [

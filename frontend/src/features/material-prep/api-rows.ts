@@ -42,10 +42,13 @@ export type ClientHit = components['schemas']['PartyListOut'] & {
 
 /** 收件箱附件元信息（生成物 AttachmentMeta）。
  *  PDF 页数（page_count）由后端上传时/详情读取时回填算好；缺失时前端下载 PDF 自行数页数兜底 */
-// expanded_from：压缩包展开产物的来源压缩包名（后端 get_public_attachments_meta
-// 透出，openapi 生成物未覆盖该字段，这里本地扩展）
+// 两个后端已透出、openapi 生成物尚未覆盖的键，在本地扩展：
+//  · expanded_from：压缩包展开产物的来源压缩包名；
+//  · sha256：附件字节的十六进制指纹，老数据为 null（→ BundleMat.sha256 缺省）。
+//    复用识别结果靠它判定「是不是同一份文件」，所以**不能拿文件名/大小凑一个值**。
 export type AttachmentMeta = components['schemas']['AttachmentMeta'] & {
   expanded_from?: string | null
+  sha256?: string | null
 }
 
 /** 收件箱消息列表项（生成物 InboxMessageOut；status 收窄为材料包三态，

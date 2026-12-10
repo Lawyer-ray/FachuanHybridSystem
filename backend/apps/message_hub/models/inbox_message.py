@@ -124,6 +124,18 @@ class InboxMessage(models.Model):
             part_index = _safe_int(item.get("part_index", -1))
             page_count = _safe_int(item.get("page_count", 0), default=0)
 
+            # 「转材料包时这份附件被跳过」的对外投影。
+            #
+            # 只放**异常类名**（`reason` 冒号前那一段），不放出消息体：取回失败的消息里
+            # 常带着签名下载地址与本地路径，而这是发给浏览器的字段。律师只需要知道
+            # 「这份没进来、是哪一类失败」，具体堆栈留在服务端日志里。
+            skip = item.get("convert_skipped")
+            skip_public: dict[str, str] | None = None
+            if isinstance(skip, dict) and skip:
+                reason = str(skip.get("reason") or "")
+                code = reason.split(":", 1)[0].strip() or "unknown"
+                skip_public = {"at": str(skip.get("at") or ""), "code": code}
+
             public_items.append(
                 {
                     "filename": filename,
@@ -134,6 +146,10 @@ class InboxMessage(models.Model):
                     "part_index": part_index,
                     "page_count": page_count if page_count > 0 else None,
                     "expanded_from": str(item.get("expanded_from") or "") or None,
+                    # 内容指纹：前端拿它判断「这是不是同一个文件」，决定能否复用上次识别。
+                    # 只给 sha256 十六进制串，不含任何路径。缺省 null（老数据没有这一项）。
+                    "sha256": str(item.get("sha256") or "") or None,
+                    "convert_skipped": skip_public,
                 }
             )
 

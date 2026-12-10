@@ -13,6 +13,7 @@
 import { fireEvent, render, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { reviewKey } from '../../draft'
 import type { PageQuality, PageQualityByMi } from '../../types'
 import { DocTodoDrawer } from './DocTodoDrawer'
 
@@ -135,6 +136,73 @@ describe('DocTodoDrawer', () => {
    * 这条锁的是「后端结构 → 律师看到的那一行」整条链路：一旦后端改字段名、
    * 或前端收窄层漏了一个键，其余单测都是自己造的夹具，照样全绿而真机白屏。
    */
+  /**
+   * 关掉一条待办（L7）：清单只有「永久驻留」一种结局时，律师补完字段也没法把它
+   * 标成已处理，两周后整张清单就被无视了。
+   */
+  it('点「已处理」把页级键原样交给调用方（组件自己不读写 store）', () => {
+    const onToggleReviewed = vi.fn()
+    const { baseElement } = renderDrawer({ reviewChecked: [], onToggleReviewed })
+    const rows = baseElement.querySelectorAll('[data-doc-todo]')
+    // 第二行是 P144（缺 1 项）；键带源（mi=0）与页号，形态由 reviewKey 定义
+    fireEvent.click(within(rows[1] as HTMLElement).getByRole('checkbox'))
+    expect(onToggleReviewed).toHaveBeenCalledWith('doc_missing:0:144')
+  })
+
+  it('已处理的条目降到末尾但仍留在清单里（律师要能反悔）', () => {
+    const { baseElement } = renderDrawer({
+      reviewChecked: [reviewKey('doc_missing', 0, 23)],
+      onToggleReviewed: vi.fn(),
+    })
+    const rows = Array.from(baseElement.querySelectorAll('[data-doc-todo]'))
+    const pages = rows.map((li) => li.textContent?.match(/^P(\d+)/)?.[1] ?? '')
+    expect(pages).toEqual(['144', '42', '23'])
+    expect(rows[2]?.getAttribute('data-reviewed')).toBe('true')
+    expect(rows[0]?.getAttribute('data-reviewed')).toBeNull()
+    // 不是隐藏：缺字段明细仍在，律师能点回去取消
+    expect(rows[2]?.textContent).toContain('缺：姓名、身份证号、住址')
+  })
+
+  it('已处理的行开关处于勾选态，未处理的未勾选', () => {
+    const { baseElement } = renderDrawer({
+      reviewChecked: [reviewKey('doc_missing', 0, 144)],
+      onToggleReviewed: vi.fn(),
+    })
+    const rows = Array.from(baseElement.querySelectorAll('[data-doc-todo]'))
+    const checkedOf = (li: Element) => (within(li as HTMLElement).getByRole('checkbox') as HTMLInputElement).checked
+    expect(rows.map(checkedOf)).toEqual([false, false, true])
+  })
+
+  it('多份材料同号页只降被勾的那一份（键带源）', () => {
+    const page = { doc_hints: { '5': 'id_card' }, doc_missing: { '5': { doc: 'id_card', missing: ['姓名'] } } }
+    const { baseElement } = renderDrawer({
+      pageQualityByMi: { '0': page, '1': page },
+      reviewChecked: [reviewKey('doc_missing', 1, 5)],
+      onToggleReviewed: vi.fn(),
+    })
+    const rows = Array.from(baseElement.querySelectorAll('[data-doc-todo]'))
+    expect(rows[0]?.getAttribute('data-reviewed')).toBeNull()
+    expect(rows[1]?.getAttribute('data-reviewed')).toBe('true')
+  })
+
+  it('全部处理完时提示「这批已核对完，重跑识别后会自动刷新」，且条目不消失', () => {
+    const reviewed = [23, 42, 144].map((p) => reviewKey('doc_missing', 0, p))
+    const { baseElement } = renderDrawer({ reviewChecked: reviewed })
+    expect(baseElement.textContent).toContain('这批已核对完，重跑识别后会自动刷新')
+    expect(baseElement.querySelectorAll('[data-doc-todo]')).toHaveLength(3)
+  })
+
+  it('旧草稿没有 reviewChecked：不渲染开关、不标已处理、顺序与本功能加入前一致', () => {
+    const { baseElement } = renderDrawer()
+    expect(baseElement.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(baseElement.querySelectorAll('[data-reviewed]')).toHaveLength(0)
+    const pages = Array.from(baseElement.querySelectorAll('[data-doc-todo]')).map(
+      (li) => li.textContent?.match(/^P(\d+)/)?.[1] ?? '',
+    )
+    expect(pages).toEqual(['23', '144', '42'])
+    expect(baseElement.textContent).not.toContain('这批已核对完')
+  })
+
   it('真实后端 page_quality payload 能直接渲染成清单', () => {
     const realPayload: PageQuality = {
       graphic_pages: [],

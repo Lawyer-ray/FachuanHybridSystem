@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,23 @@ def get_or_create_manual_source() -> MessageSource:
     return source
 
 
+#: 算 hash 时的分块大小。整卷 1GB 材料不能整份读进内存（worker 里一次就吃爆）。
+_HASH_CHUNK_SIZE = 1024 * 1024
+
+
+def _stored_file_sha256(stored_path: str) -> str:
+    """落盘文件的 sha256（分块读）。
+
+    为什么按**落盘后**的文件算而不是按 uploaded 算：下游（OCR / 拆分任务复用）
+    读的就是这份字节，从存储层读回来才算“所见即所算”。
+    """
+    digest = hashlib.sha256()
+    with default_storage.open(stored_path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(_HASH_CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def save_upload_files_as_metas(
     files: list[Any],
     *,
@@ -104,6 +122,9 @@ def save_upload_files_as_metas(
     路径（压缩包展开的「子目录/文件.pdf」），落盘仅取 basename——part_index
     前缀已保证唯一，目录结构不进存储树。start_index 供追加场景接着现有
     part_index 排。
+
+    每条 meta 带 ``sha256``：拆分任务的复用判据要从“同名同页数”换成按内容比。
+    不存 hash 的话，客户重发一份同名同页数的新版 PDF 会被当成旧版直接复用。
     """
     metas: list[dict[str, Any]] = []
     for offset, uploaded in enumerate(files):
@@ -121,6 +142,7 @@ def save_upload_files_as_metas(
             "size": uploaded.size,
             "part_index": part_index,
             "local_path": saved,
+            "sha256": _stored_file_sha256(saved),
         }
         expanded_from = str(getattr(uploaded, "expanded_from", "") or "")
         if expanded_from:

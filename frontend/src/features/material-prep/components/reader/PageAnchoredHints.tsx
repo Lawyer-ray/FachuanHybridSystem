@@ -3,8 +3,12 @@ import { EngineDisagreementsInline } from './EngineDisagreementsInline'
 import { SegmentPageHint, type DocHintPage } from './SegmentQualityHint'
 import type { DisagreementBucket } from './segment-markdown-page-groups'
 
+/** 缺省空集的稳定引用：调用方不传时不要每次渲染都造一个新 Set */
+const EMPTY_PAGES: ReadonlySet<number> = new Set<number>()
+
 /**
- * 挂在正文某一页第一行之前的提示：该页的引擎分歧 + 证件页/图纸页/退化页/列数突变提示。
+ * 挂在正文某一页第一行之前的提示：该页的引擎分歧 + 证件页/图纸页/退化页/列数突变提示
+ * + 无坐标提示。
  *
  * 两件事落点相同（「读到这一页就先知道这一页有什么问题」），所以合成一个组件，
  * 渲染顺序固定为「页提示 → 分歧」——一个负责「这页看不清」，一个负责「这页两个
@@ -20,6 +24,8 @@ export function PageAnchoredHints({
   graphicPages,
   degeneratePages,
   columnAnomalyByPage,
+  noBboxPages = EMPTY_PAGES,
+  noBboxReason,
   onGotoPage,
   seg,
   engineChecked,
@@ -38,6 +44,10 @@ export function PageAnchoredHints({
   degeneratePages: Set<number>
   /** 本段里的表格列数突变页 → 该页「几列 vs 上一页几列」的详情 */
   columnAnomalyByPage: Map<number, ColumnAnomaly>
+  /** 本段覆盖到、但没有定位框的页（缺省空集 = 不渲染这类提示，与引入前逐字一致） */
+  noBboxPages?: ReadonlySet<number>
+  /** 无坐标的成因码，键是页号字符串（`page_quality.no_bbox_reason`） */
+  noBboxReason?: Record<string, string>
   onGotoPage?: (page: number) => void
   seg: Segment
   engineChecked: string[]
@@ -51,15 +61,18 @@ export function PageAnchoredHints({
   const graphic = graphicPages.has(page)
   const degenerate = degeneratePages.has(page)
   const columnAnomaly = columnAnomalyByPage.get(page) ?? null
+  const noBbox = noBboxPages.has(page)
   return (
     <>
-      {(doc || graphic || degenerate || columnAnomaly) && (
+      {(doc || graphic || degenerate || columnAnomaly || noBbox) && (
         <SegmentPageHint
           page={page}
           doc={doc}
           graphic={graphic}
           degenerate={degenerate}
           columnAnomaly={columnAnomaly}
+          noBbox={noBbox}
+          noBboxReason={noBboxReason?.[String(page)]}
           onGotoPage={onGotoPage}
         />
       )}

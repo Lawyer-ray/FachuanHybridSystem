@@ -6741,6 +6741,9 @@ export interface paths {
          *     `pack_message_id` 是材料包主键：传了就只认这个包的任务。不传时退回
          *     「文件名 + 页数」匹配（老客户端 / 脚本），那两维并不唯一。
          *
+         *     `source_sha256` 是附件字节的 sha256：传了就只认**内容相同**的任务，
+         *     同名同页数的新版 PDF 不会再拿回旧识别结果；不传时保持旧口径。
+         *
          *     返回 null 表示没有可复用的（前端照常新建）。
          */
         get: operations["apps_pdf_splitting_api_pdf_splitting_api_find_reusable_pdf_split_job"];
@@ -24826,6 +24829,12 @@ export interface components {
             page_count?: number | null;
             /** Expanded From */
             expanded_from?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Convert Skipped */
+            convert_skipped?: {
+                [key: string]: string;
+            } | null;
         };
         /**
          * InboxMessageOut
@@ -42662,6 +42671,8 @@ export interface operations {
                     segment_strategy?: string;
                     /** Pack Message Id */
                     pack_message_id?: number | null;
+                    /** Source Sha256 */
+                    source_sha256?: string | null;
                 };
             };
         };
@@ -42683,6 +42694,7 @@ export interface operations {
                 source_name: string;
                 total_pages?: number | null;
                 pack_message_id?: number | null;
+                source_sha256?: string | null;
             };
             header?: never;
             path?: never;
@@ -53851,5 +53863,3 @@ export interface operations {
         };
     };
 }
-
-// openapi-json-sha256: 4087a1a5c67579a36eeed53182d0f576438df1292346fc57051a69d049bf9db4

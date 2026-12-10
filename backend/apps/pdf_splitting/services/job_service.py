@@ -124,6 +124,33 @@ def _source_name_variants(source_name: str) -> list[str]:
     return [name for name in variants if name]
 
 
+def _normalize_source_sha256(value: str | None) -> str:
+    """把源文件的 sha256 收成可比对的形式（去空白 + 小写）；空值返回空串。
+
+    写侧（``create_job``）与读侧（``find_reusable_job``）必须共用这一个口径：
+    各写一份 strip/lower，迟早出现「存的是小写、查的是大写」的永久 miss——
+    而 miss 的表现只是「又重跑了一遍」，没有人会把它当 bug 报上来。
+    """
+    return (value or "").strip().lower()
+
+
+def _record_reuse_basis(job: PdfSplitJob, basis: str) -> None:
+    """把「凭什么判定可复用」写进 ``summary_payload``，供前端对律师说清依据。
+
+    为什么落库而不只在本次响应里加字段：前端拿到任务后还会用详情 / 轮询接口
+    再读一次 summary，只在 `reusable-job` 那一次响应里给，依据就丢了。
+
+    为什么只写这一个字段（``update_fields``）：任务的其它列归 worker 所有，
+    整行 ``save()`` 会把并发写入的进度 / 心跳覆盖回旧值。
+    """
+    summary = dict(job.summary_payload or {})
+    if summary.get("reuse_basis") == basis:
+        return
+    summary["reuse_basis"] = basis
+    job.summary_payload = summary
+    job.save(update_fields=["summary_payload"])
+
+
 class PdfSplitJobService:
     # 收件箱单文件上限已放宽到 1GB（整卷客户材料），这里必须跟上——否则
     # 材料包里的文件能传进来、却在自动分段时被拒，白上传一次。
@@ -146,6 +173,7 @@ class PdfSplitJobService:
         ocr_judge_enabled: bool | str = True,
         segment_strategy: str = PdfSplitSegmentStrategy.BATCH,
         pack_message_id: int | None = None,
+        source_sha256: str | None = None,
         created_by: Any | None = None,
     ) -> PdfSplitJob:
         """提交一个拆分任务。
@@ -155,6 +183,10 @@ class PdfSplitJobService:
                 落库后，「接管在飞任务」与「复用已算好的任务」才能按包收敛——
                 只按文件名 + 页数匹配时，两个包里同名同页数的文件会互相串
                 （进度条显示的是另一个包的任务）。老调用方不传时为 None。
+            source_sha256: 源文件字节的 sha256（材料包附件落盘时算好的那个）。
+                写进 ``summary_payload``，让 ``find_reusable_job`` 能按**内容**
+                判「同一份文件」——同名同页数的新版 PDF 因此不会再复用旧识别结果。
+                老调用方不传时 summary 里不出现这个键，行为与之前完全一致。
         """
         has_file = file is not None
         has_path = bool((source_path or "").strip())
@@ -226,6 +258,13 @@ class PdfSplitJobService:
                     "segment_strategy": strategy_key,
                 },
             )
+            # 源文件 hash 是可选键，单独补写而不塞进上面的字面量：summary 的**静态**
+            # 键必须登记在 summary_contract.py（结构守卫 test_pdf_split_summary_keys
+            # 盯着），那份登记表不在本轮的改动范围内。只写这一个字段，不碰其它列。
+            source_hash = _normalize_source_sha256(source_sha256)
+            if source_hash:
+                job.summary_payload = {**(job.summary_payload or {}), "source_sha256": source_hash}
+                job.save(update_fields=["summary_payload"])
 
             # 内容分析走**两阶段任务链**（取字 → 分段），每段各有自己的预算。
             #
@@ -274,6 +313,7 @@ class PdfSplitJobService:
         total_pages: int | None = None,
         user: Any = None,
         pack_message_id: int | None = None,
+        source_sha256: str | None = None,
     ) -> PdfSplitJob | None:
         """找一份**已经算好、可直接复用**的拆分任务。
 
@@ -286,16 +326,26 @@ class PdfSplitJobService:
 
         ## 匹配口径（宁可找不到也不误用）
 
-        1. `pack_message_id` 相同（传了才校验）：材料包是「同一份文件」的权威判据；
+        传了 `source_sha256`（**新口径**）：
+
+        1. `summary_payload.source_sha256` 相同（内容相同即同一份文件）；
+        2. `pack_message_id` 相同（传了才校验）；
+        3. `status` 属于**已产出结果**的状态（待复核 / 已完成）。
+
+        没传 `source_sha256`（旧口径，保留给老客户端 / 脚本）：
+
+        1. `pack_message_id` 相同（传了才校验）；
         2. `source_original_name` 完全相同（文件名是律师自己的命名习惯，区分度高）；
         3. `total_pages` 相同（防同名不同件）；
         4. `status` 属于**已产出结果**的状态（待复核 / 已完成）。
 
-        刻意**不用**文件 hash：拆分任务的 source 是任务目录下的副本，拿它算
-        hash 与材料包附件对不上，还得先下载整份（68MB）才能比——代价比收益大。
-        同名 + 同页数 + 已出结果已足够保守，但**不唯一**：两个包里各有一份
-        「证据材料.pdf」且都是 37 页时，旧口径会把 A 包的识别结果交给 B 包。
-        包维度是 2026-11-26 补上的那一维。
+        为什么补 hash 这一维：旧口径里「同名 + 同页数」**不唯一**——客户重发一份
+        同名同页数的新版 PDF（换了内容、页数没变）时，识别结果会被整个复用，
+        律师拿到的是上一版的正文。hash 把「同一份文件」从“长得像”改成按字节判定；
+        命中时同时把判据记进 `summary_payload.reuse_basis`，前端才能告诉律师
+        这次是基于内容还是基于文件名复用的。传了 hash 就不再校验文件名与页数
+        （改名的同一份文件也应该复用），但**包过滤保留**：它管的是「跨材料包」，
+        与「跨账号」的属主收敛是两件事（见下）。
 
         Args:
             source_name: 原始文件名（`attachments_meta[].original_filename`）。
@@ -303,6 +353,8 @@ class PdfSplitJobService:
             user: 传入时只看自己创建的任务（与 get_job 口径一致）。
             pack_message_id: 材料包主键；传入时只认**这个包**提交的任务。
                 不传（老调用方 / 脚本）时退回「文件名 + 页数」两重匹配。
+            source_sha256: 源文件字节的 sha256（`attachments_meta[].sha256`）。
+                传了就只认内容相同的任务；不传时退回旧口径，行为不变。
         """
         # 包过滤必须放在最前：它才是「同一份文件」的权威判据。
         # 存量任务（本列为 NULL）在传了包过滤时**一律不命中**——宁可不复用，
@@ -310,14 +362,20 @@ class PdfSplitJobService:
         if not source_name:
             return None
 
+        source_hash = _normalize_source_sha256(source_sha256)
         queryset = PdfSplitJob.objects.filter(
-            source_original_name__in=_source_name_variants(source_name),
             status__in=(PdfSplitJobStatus.REVIEW_REQUIRED, PdfSplitJobStatus.COMPLETED),
         )
+        if source_hash:
+            # 内容判定优先：文件名与页数都可以变（客户另存一份改了名 / 排版重生成），
+            # 而「同名同页数」这个旧判据恰恰会把新版误当旧版。
+            queryset = queryset.filter(summary_payload__source_sha256=source_hash)
+        else:
+            queryset = queryset.filter(source_original_name__in=_source_name_variants(source_name))
+            if total_pages is not None:
+                queryset = queryset.filter(total_pages=total_pages)
         if pack_message_id is not None:
             queryset = queryset.filter(pack_message_id=pack_message_id)
-        if total_pages is not None:
-            queryset = queryset.filter(total_pages=total_pages)
 
         # 属主收敛（2026-11-23 二轮审计 S17-01）。
         #
@@ -337,11 +395,16 @@ class PdfSplitJobService:
 
         if latest is None or user is None:
             return None
+        # 命中的是哪个判据：没有它，前端分不清「内容相同，可直接用」与
+        # 「只是同名同页数，按旧口径复用」——后者正是新版被误复用的风险点。
+        reuse_basis = "sha256" if source_hash else "name+pages"
         if latest.created_by_id == getattr(user, "id", None):
+            _record_reuse_basis(latest, reuse_basis)
             return latest
         from apps.core.security.admin_access import is_admin_user
 
         if is_admin_user(user):
+            _record_reuse_basis(latest, reuse_basis)
             return latest
         logger.info(
             "find_reusable_job 跨属主命中已拒绝复用: job=%s source=%s requested_by=%s",

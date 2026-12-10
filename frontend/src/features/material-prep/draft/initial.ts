@@ -1,5 +1,22 @@
-import type { BundleMat, PageKey, Segment } from '../types'
+import type { BundleMat, DraftState, PageKey, Segment } from '../types'
 import { nextSegId } from './seg-id'
+
+/**
+ * 草稿形状的 schema 版本。
+ *
+ * v1 = 没有本键的存量草稿；v2 = 经 `migrateDraft` / `buildInitialDraft` 归一后的形状
+ * （段 id 已补齐、单值 `pageQuality` 已收进按源的新形状）。
+ *
+ * 升版判据是「读路径是否必须做一次性归一」，不是「有没有新增字段」——新增可选字段
+ * 旧前端忽略即可，加版本号反而会让一份能读的草稿被误判成需要迁移。
+ */
+export const DRAFT_SCHEMA_VERSION = 2
+
+/** 给草稿盖上当前 schema 版本；已是当前版本返回原引用（调用方不必自己判空）。 */
+export function withSchemaVersion(d: DraftState): DraftState {
+  if (d.schemaVersion === DRAFT_SCHEMA_VERSION) return d
+  return { ...d, schemaVersion: DRAFT_SCHEMA_VERSION }
+}
 
 /**
  * 初始草稿里**不含副作用**的那一段：每个源素材默认一整段，覆盖其全部页。

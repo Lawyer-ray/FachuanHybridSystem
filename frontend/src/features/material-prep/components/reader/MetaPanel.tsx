@@ -16,6 +16,7 @@ import type {
   Inconsistency,
   InfoField,
   PageQualityByMi,
+  Segment,
 } from '../../types'
 import type { MetaOps } from './reader-ops'
 import { cn } from '@/lib/utils'
@@ -27,6 +28,30 @@ import { useMetaWidth } from './use-meta-width'
 function placeholderOf(f: InfoField): string | undefined {
   if (!f.hint) return f.ph
   return f.ph ? `${f.ph}，${f.hint}` : f.hint
+}
+
+/**
+ * 本段覆盖到、但没有定位框的页与逐页成因（`page_quality.no_bbox_pages` / `no_bbox_reason`）。
+ *
+ * 按 `seg.refs` 的位置取、按 `ref.mi` 查**那一份**的质量：一个包可以有多份 PDF，页号各自
+ * 从 1 开始，只按页号对账会把「A 份 P5 没有坐标」贴到 B 份的 P5 上。这里只做「哪几页属于
+ * 本段、为什么没有坐标」这一层过滤；按页挂到正文里由 `SegmentMarkdown` 负责。
+ */
+function noBboxOf(
+  seg: Segment | undefined,
+  byMi: PageQualityByMi | null,
+): { pages: number[]; reason: Record<string, string> } {
+  const pages: number[] = []
+  const reason: Record<string, string> = {}
+  if (!seg || !byMi) return { pages, reason }
+  for (const ref of seg.refs) {
+    const quality = byMi[String(ref.mi)]
+    if (!quality?.no_bbox_pages?.includes(ref.p)) continue
+    pages.push(ref.p)
+    const code = quality.no_bbox_reason?.[String(ref.p)]
+    if (code) reason[String(ref.p)] = code
+  }
+  return { pages, reason }
 }
 
 /** 右栏「材料信息」：便签式字段卡。
@@ -126,6 +151,8 @@ export function MetaPanel({
   const anomalyByMi = draft.pageAnomalyByMi ?? null
   const degeneratePages = degeneratePagesOf(draft.segs[si], anomalyByMi)
   const columnAnomalies = columnAnomaliesOf(draft.segs[si], anomalyByMi)
+  // 无坐标页：与上面几类同口径（本段覆盖的页 + 按 ref.mi 查源），旧草稿没有这两个键 → 空
+  const noBbox = noBboxOf(draft.segs[si], pageQualityByMi)
 
   return (
     <aside
@@ -180,6 +207,8 @@ export function MetaPanel({
         docPages={docPages}
         degeneratePages={degeneratePages}
         columnAnomalies={columnAnomalies}
+        noBboxPages={noBbox.pages}
+        noBboxReason={noBbox.reason}
         onGotoPage={onGotoPage ? (p) => onGotoPage(si, p) : undefined}
       />
 

@@ -126,6 +126,28 @@ export function canArchive(row: Pick<PackJudgement, 'source_type' | 'has_attachm
   return row.source_type === 'imap' && row.has_attachments
 }
 
+/**
+ * 一条消息里「转材料包时被跳过」的附件（`convert_skipped` 非空者）。
+ *
+ * 为什么要有它：客户发 5 份、进包只有 4 份时，界面上唯一的证据就是后端写回
+ * 源消息的这份标记；没有它，包只是安静地少了几份文件，律师永远不知道去哪找。
+ *
+ * **只认 `convert_skipped`，不拿 `attachment_count` 与 `attachments.length` 的差去猜**：
+ * 两者不一致更常见的原因是「后端说有附件、元信息还没同步」，那与「元信息在、
+ * 但这次没搬过去」是两件不同的事，猜错会把正常消息也标成缺件。
+ *
+ * 公开投影里只有 `at` / `code`（`code` 是异常类名）：取回失败的原始消息里带着
+ * 签名下载地址，不下发浏览器。所以这里只判「有没有」，失败类型由展示层读 `code`。
+ */
+export function skippedAttachmentsOf(
+  attachments: readonly InboxAttachment[] | null | undefined,
+): InboxAttachment[] {
+  if (!attachments) return []
+  return attachments.filter(
+    (att) => att.convert_skipped != null && Object.keys(att.convert_skipped).length > 0,
+  )
+}
+
 /** 归位徽标的两种调性：已归位（绿色）/ 等律师指定案件（琥珀） */
 export interface ReturnedBadge {
   tone: 'done' | 'wait'

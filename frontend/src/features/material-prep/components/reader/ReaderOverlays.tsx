@@ -1,4 +1,8 @@
+import { useCallback } from 'react'
+
 import type { Inconsistency, PageKey, PageQualityByMi } from '../../types'
+import { toggleReviewed } from '../../draft'
+import { useReader } from '../../store'
 import { DocTodoDrawer } from './DocTodoDrawer'
 import { InconsistencyDrawer } from './InconsistencyDrawer'
 import { AutoSplitProgress } from './AutoSplitProgress'
@@ -19,6 +23,10 @@ export type AutoSplitTaskView = {
  *
  * 与 ReaderColumns 分开：这些不是布局的一部分（不进 flex 高度分配，也不给中栏的
  * overflow 加耦合），它们的开关态由 ReaderBody 持有，这里只负责渲染。
+ *
+ * 唯一的例外是待补录清单的「已处理」开关：它读写的 `draft.reviewChecked` 直接在这里
+ * 从 store 取。因为 `DocTodoDrawer` 只有这一个调用点，而「组件支持了 prop、调用方忘了
+ * 传」正是这个开关上一版在生产里完全看不见的原因——少一层 prop 转手就少一个漏接点。
  */
 export function ReaderOverlays({
   inconsistencyOpen,
@@ -51,6 +59,16 @@ export function ReaderOverlays({
   onClearSel: () => void
   onApplySel: () => void
 }) {
+  // 已处理标记记的是**律师的判断**（“这页我看过了”），所以与其它草稿编辑走同一条通道：
+  // store 的 `update` → 防抖保存（450ms）。参照引擎分歧的已核对（ReaderBody 传
+  // `engineChecked` / `onToggleEngineChecked`），换成页级键、写另一个字段。
+  const reviewChecked = useReader((s) => s.draft?.reviewChecked)
+  const update = useReader((s) => s.update)
+  const onToggleReviewed = useCallback(
+    (key: string) => update((d) => ({ ...d, reviewChecked: toggleReviewed(d.reviewChecked, key) })),
+    [update],
+  )
+
   return (
     <>
       {/* 全本跨页不一致清单：从左栏徽标打开，点页号直接跳到那一页 */}
@@ -67,6 +85,9 @@ export function ReaderOverlays({
         onOpenChange={onDocTodoOpenChange}
         pageQualityByMi={pageQualityByMi}
         onGotoPage={onGotoAnyPage}
+        // 与 ReaderBody 传 engineChecked 同形：缺省（旧草稿）就是一条都没勾过
+        reviewChecked={reviewChecked ?? []}
+        onToggleReviewed={onToggleReviewed}
       />
 
       {/* 自动分段进度：底部浮条，与选页汇总条同一范式（不参与 flex 高度分配，

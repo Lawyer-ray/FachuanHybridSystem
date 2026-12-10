@@ -1,10 +1,18 @@
 import { memo, useState } from 'react'
-import { FileText, Mail, MessageSquare, PackageCheck } from 'lucide-react'
+import { FileText, Mail, MessageSquare, PackageCheck, TriangleAlert } from 'lucide-react'
 
+import { StatusBadge } from '@/components/shared/StatusBadge'
 import { cn } from '@/lib/utils'
 import { friendlyTime } from '@/lib/format'
 import { SOURCE_BADGE, SOURCE_LABEL, UNREAD_ACCENT, rowSubtitle } from '../constants'
-import { canConvert, isPackSource, returnedBadgeOf, type InboxRow, type ReturnedFiling } from '../types'
+import {
+  canConvert,
+  isPackSource,
+  returnedBadgeOf,
+  skippedAttachmentsOf,
+  type InboxRow,
+  type ReturnedFiling,
+} from '../types'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
 import { AttachmentCountButton, AttachmentStrip } from './AttachmentPeek'
 import { AttachmentPreview } from './AttachmentPreview'
@@ -66,6 +74,12 @@ export const InboxRowItem = memo(function InboxRowItem({
   const badge = returnedBadgeOf(row, returnedFiling)
   // 老后端 / 旧缓存里没有 attachments 字段时不至于整页崩掉
   const attachments = row.attachments ?? []
+  // 包少了几份是必须让律师看见的待办（且只能从源消息上看到），所以每次渲染都算一遍；
+  // 名单很短，不值得为它加 memo 或缓存。
+  const skipped = skippedAttachmentsOf(attachments)
+  const skippedTitle = skipped
+    .map((att) => `${att.filename}：取回失败（${att.convert_skipped?.code ?? 'unknown'}）`)
+    .join('\n')
   const [expanded, setExpanded] = useState(false)
   const preview = useAttachmentPreview()
 
@@ -123,6 +137,13 @@ export const InboxRowItem = memo(function InboxRowItem({
               <PackageCheck className="h-2.5 w-2.5" aria-hidden />
               已转
             </span>
+          )}
+          {skipped.length > 0 && (
+            // 待办色（不是危险色）：包已经建好、其余附件都能用，只是少了几份要补
+            <StatusBadge tone="yellow" size="xs" className="gap-0.5" title={skippedTitle}>
+              <TriangleAlert className="h-2.5 w-2.5" aria-hidden />
+              {skipped.length} 份附件未转入
+            </StatusBadge>
           )}
           {badge && <ReturnedFilingBadge badge={badge} />}
         </span>

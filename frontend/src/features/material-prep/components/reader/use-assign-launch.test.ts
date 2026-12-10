@@ -17,7 +17,7 @@
  *
  * 所以这里断言的是「参数归谁、跳哪条路径、说什么话」，不做组件渲染。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), {
@@ -37,12 +37,17 @@ import { toast } from 'sonner'
 
 import { assignPack, fetchAttachmentBytes } from '../../api'
 import type { AssignInfo, DraftState } from '../../types'
-import { archiveGroupsOf, loadDocxBytes, partiesOf, useAssignLaunch } from './use-assign-launch'
+import { archiveGroupsOf, loadDocxBytes, partiesOf, setArchiveToCaseFolderEnabled, useAssignLaunch } from './use-assign-launch'
 
 const assignPackMock = vi.mocked(assignPack)
 const fetchBytesMock = vi.mocked(fetchAttachmentBytes)
 
-/** 最小可用草稿：两段（各自单源连续）、四条当事人字段、两份素材 */
+/**
+ * 最小可用草稿：两段（各自单源连续）、四条当事人字段、两份素材。
+ *
+ * 段上带 `md`：正常的云端识别包本来就有正文，缺了会多出归案前的「N 段没有云端正文」
+ * 提示（旧任务/纯扫描的提示口径由下面「归案前的覆盖对账」那组单独钉住）。
+ */
 function draft(over: Partial<DraftState> = {}): DraftState {
   return {
     mats: [
@@ -50,8 +55,15 @@ function draft(over: Partial<DraftState> = {}): DraftState {
       { partIndex: 1, n: '卷二.pdf', k: 'pdf', pages: 6 },
     ],
     segs: [
-      { id: 's1', t: '起诉状', fn: 'a.pdf', refs: [{ mi: 0, p: 1 }, { mi: 0, p: 2 }], manual: false },
-      { id: 's2', t: '', fn: 'b.pdf', refs: [{ mi: 1, p: 1 }], manual: false },
+      {
+        id: 's1',
+        t: '起诉状',
+        fn: 'a.pdf',
+        refs: [{ mi: 0, p: 1 }, { mi: 0, p: 2 }],
+        manual: false,
+        md: '原告提交了转账凭证。',
+      },
+      { id: 's2', t: '', fn: 'b.pdf', refs: [{ mi: 1, p: 1 }], manual: false, md: '证据目录正文。' },
     ],
     infos: [
       { k: '委托人', v: '某某公司', src: 'ocr', srcRef: null },
@@ -364,5 +376,189 @@ describe('archiveGroupsOf：带人工转正角度', () => {
   it('不传 pageRot 时保持旧签名行为（兼容既有调用点）', () => {
     const groups = archiveGroupsOf([seg('s1', [{ mi: 0, p: 1 }])])
     expect(groups[0]?.segments[0]).not.toHaveProperty('rotations')
+  })
+})
+
+// ── 归案前的覆盖对账（`draft/coverage.ts` 的 `coverageOf`）──────────────
+//
+// 归案是「材料进案件」的唯一入口。进去之后再发现正文/坐标有洞，律师已经离开这个
+// 阅读器、也没有补的入口了，所以在这里对一次账。三类信号的后果**不同**：
+// - 这次识别漏了正文（同包别的段拿到了 md、它没有，且它确实跑过云端任务）→ 阻断；
+// - 人工切/并段与旧任务本来就没有云端正文（`Segment.md` 原注释）→ 只报数字，不拦人
+//   （它们连「补正文」的入口都没有，拦住等于这条包永远归不了案）；
+// - 没有坐标 / 页数未知 → 不影响归档本身，只跟上数字。
+describe('onAssignConfirm：归案前的覆盖对账', () => {
+  // 本组只关心对账：关掉归档支路，免得多一条与断言无关的归档调用
+  beforeEach(() => setArchiveToCaseFolderEnabled(false))
+  afterEach(() => setArchiveToCaseFolderEnabled(true))
+
+  it('这次识别漏了正文（同包有段拿到 md、这段没有且跑过云端任务）→ 阻断且不调归案', async () => {
+    assignPackMock.mockResolvedValue(okResult)
+    const lossy = draft({
+      segs: [
+        {
+          id: 's1',
+          t: '起诉状',
+          fn: 'a.pdf',
+          refs: [{ mi: 0, p: 1 }, { mi: 0, p: 2 }],
+          manual: false,
+          md: '原告提交了转账凭证。',
+          splitRef: { jobId: 'job-A', pk: 11 },
+        },
+        {
+          id: 's2',
+          t: '证据目录',
+          fn: 'a.pdf',
+          refs: [{ mi: 0, p: 3 }],
+          manual: false,
+          splitRef: { jobId: 'job-A', pk: 12 },
+        },
+      ] as DraftState['segs'],
+    })
+    const { hook } = useSetup({ draft: lossy })
+    await hook.onAssignConfirm({ target: 'new' })
+
+    expect(assignPackMock).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith(
+      '1 段没有正文，先补再归案',
+      // 报门牌才可能当场处理：只说「有几段」律师得自己逐段翻才知道是哪一段
+      expect.objectContaining({ id: 'assign', description: expect.stringContaining('证据目录 P3') }),
+    )
+  })
+
+  it('人工切出来的段没有正文不算漏（它本来就没有云端正文，也没有补的入口）', async () => {
+    assignPackMock.mockResolvedValue(okResult)
+    const mixed = draft({
+      segs: [
+        {
+          id: 's1',
+          t: '起诉状',
+          fn: 'a.pdf',
+          refs: [{ mi: 0, p: 1 }],
+          manual: false,
+          md: '原告提交了转账凭证。',
+          splitRef: { jobId: 'job-A', pk: 11 },
+        },
+        { id: 's2', t: '手工段', fn: 'a.pdf', refs: [{ mi: 0, p: 2 }], manual: true, splitRef: { jobId: 'job-A', pk: 12 } },
+      ] as DraftState['segs'],
+    })
+    const { hook } = useSetup({ draft: mixed })
+    await hook.onAssignConfirm({ target: 'existing', caseId: 42 })
+
+    expect(assignPackMock).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('整包一段正文都没有（旧任务 / 纯扫描）→ 不阻断，成功后报段数', async () => {
+    assignPackMock.mockResolvedValue(okResult)
+    const legacy = draft({
+      segs: [
+        { id: 's1', t: '起诉状', fn: 'a.pdf', refs: [{ mi: 0, p: 1 }], manual: false, splitRef: { jobId: 'job-A', pk: 11 } },
+        { id: 's2', t: '证据目录', fn: 'a.pdf', refs: [{ mi: 0, p: 2 }], manual: false, splitRef: { jobId: 'job-A', pk: 12 } },
+      ] as DraftState['segs'],
+    })
+    const { hook } = useSetup({ draft: legacy })
+    await hook.onAssignConfirm({ target: 'existing', caseId: 42 })
+
+    expect(assignPackMock).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(toast.success).toHaveBeenLastCalledWith(
+      `已归案到「${okResult.caseName}」`,
+      expect.objectContaining({ description: expect.stringContaining('另：2 段没有云端正文，不影响归档') }),
+    )
+  })
+
+  it('有页没有坐标 → 只提示不阻断，且给出页数', async () => {
+    assignPackMock.mockResolvedValue(okResult)
+    // P1 有定位块、P2 没有：这是一份正常的「部分页没有坐标」的包
+    const partial = draft({
+      mats: [{ partIndex: 0, n: '卷一.pdf', k: 'pdf', pages: 2 }],
+      segs: [
+        {
+          id: 's1',
+          t: '起诉状',
+          fn: '卷一.pdf',
+          refs: [{ mi: 0, p: 1 }],
+          manual: false,
+          md: '原告提交了转账凭证。',
+          blocks: [
+            {
+              page: 1,
+              type: 'paragraph',
+              text: '原告提交了转账凭证。',
+              rect: { x: 0.1, y: 0.2, w: 0.5, h: 0.05, approx: false, precision: 'exact' },
+            },
+          ],
+        },
+        // 第二段没有定位块（本地 OCR 兜底的典型形态）：它覆盖的页就是「没有坐标」的页
+        { id: 's2', t: '证据目录', fn: '卷一.pdf', refs: [{ mi: 0, p: 2 }], manual: false, md: '证据目录正文。' },
+      ] as DraftState['segs'],
+    })
+    const { hook } = useSetup({ draft: partial })
+    await hook.onAssignConfirm({ target: 'existing', caseId: 42 })
+
+    expect(assignPackMock).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenLastCalledWith(
+      `已归案到「${okResult.caseName}」`,
+      expect.objectContaining({ description: expect.stringContaining('另：1 页没有坐标（不影响归档）') }),
+    )
+  })
+
+  it('老草稿没有坐标系（所有段都没有定位块）→ 不报「没有坐标」', async () => {
+    assignPackMock.mockResolvedValue(okResult)
+    const noCoords = draft({
+      mats: [{ partIndex: 0, n: '卷一.pdf', k: 'pdf', pages: 2 }],
+      segs: [
+        {
+          id: 's1',
+          t: '起诉状',
+          fn: '卷一.pdf',
+          refs: [{ mi: 0, p: 1 }, { mi: 0, p: 2 }],
+          manual: false,
+          md: '原告提交了转账凭证。',
+        },
+      ] as DraftState['segs'],
+    })
+    const { hook } = useSetup({ draft: noCoords })
+    await hook.onAssignConfirm({ target: 'existing', caseId: 42 })
+
+    expect(assignPackMock).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenLastCalledWith(
+      `已归案到「${okResult.caseName}」`,
+      expect.objectContaining({ description: expect.not.stringContaining('没有坐标') }),
+    )
+  })
+
+  it('页数未知的材料 → 说清「未做覆盖核对」，不阻断', async () => {
+    assignPackMock.mockResolvedValue(okResult)
+    const guessed = draft({
+      mats: [{ partIndex: 0, n: '扫描件.pdf', k: 'pdf', pages: 1, pagesUnknown: true }],
+      segs: [
+        {
+          id: 's1',
+          t: '起诉状',
+          fn: '扫描件.pdf',
+          refs: [{ mi: 0, p: 1 }],
+          manual: false,
+          md: '原告提交了转账凭证。',
+          blocks: [
+            {
+              page: 1,
+              type: 'paragraph',
+              text: '原告提交了转账凭证。',
+              rect: { x: 0.1, y: 0.2, w: 0.5, h: 0.05, approx: false, precision: 'exact' },
+            },
+          ],
+        },
+      ] as DraftState['segs'],
+    })
+    const { hook } = useSetup({ draft: guessed })
+    await hook.onAssignConfirm({ target: 'existing', caseId: 42 })
+
+    expect(assignPackMock).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenLastCalledWith(
+      `已归案到「${okResult.caseName}」`,
+      expect.objectContaining({ description: expect.stringContaining('有 1 份材料的页数未知，未做覆盖核对') }),
+    )
   })
 })

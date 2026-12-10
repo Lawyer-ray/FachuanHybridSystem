@@ -11,7 +11,8 @@
  * 3. **未读 / 选中用描边而不是整卡铺色**（卡片面积大，满铺色块在墙里太吵）；
  * 4. **卡内不做"展开附件条"**：多份附件也只给份数胶囊，不给展开箭头——
  *    栅格行高由同排最高的卡决定，一张卡展开会把整排拉高；
- * 5. **主题恒占两行高度**（`min-h`），短主题的卡不会比长主题的矮一截。
+ * 5. **主题恒占两行高度**（`min-h`），短主题的卡不会比长主题的矮一截；
+ * 6. **「N 份附件未转入」只在源消息真有 `convert_skipped` 时出来**（见末尾 describe）。
  */
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -154,6 +155,57 @@ describe('InboxCardItem：卡内交互与选中互不串台', () => {
     // `border-status-blue` 是 `border-status-blue/35` 的子串：只断言前者的话，
     // 把 active 写成未读那套也会绿。这里反向排除未读的淡描边。
     expect(card.className).not.toContain('border-status-blue/35')
+  })
+})
+
+describe('InboxCardItem：未转入的附件', () => {
+  const skipMark = (code: string) => ({ at: '2026-12-10T09:00:00+08:00', code })
+
+  it('全部转成功（`convert_skipped` 为 null）→ 不显示徽标', () => {
+    renderCard({
+      attachment_count: 2,
+      attachments: [
+        { filename: 'a.pdf', size: 1, content_type: 'application/pdf', part_index: 0, convert_skipped: null },
+        { filename: 'b.pdf', size: 1, content_type: 'application/pdf', part_index: 1, convert_skipped: null },
+      ],
+    } as Partial<InboxRow>)
+    expect(screen.queryByText(/份附件未转入/)).toBeNull()
+  })
+
+  it('2 份被跳过 → 徽标写清份数，悬停给出每条的原因码', () => {
+    renderCard({
+      attachment_count: 3,
+      attachments: [
+        { filename: 'a.pdf', size: 1, content_type: 'application/pdf', part_index: 0 },
+        {
+          filename: 'b.pdf',
+          size: 1,
+          content_type: 'application/pdf',
+          part_index: 1,
+          convert_skipped: skipMark('HTTPSConnectionPool'),
+        },
+        {
+          filename: 'c.pdf',
+          size: 1,
+          content_type: 'application/pdf',
+          part_index: 2,
+          convert_skipped: skipMark('TimeoutError'),
+        },
+      ],
+    } as Partial<InboxRow>)
+    const badge = screen.getByText('2 份附件未转入')
+    expect(badge.getAttribute('title')).toBe(
+      'b.pdf：取回失败（HTTPSConnectionPool）\nc.pdf：取回失败（TimeoutError）',
+    )
+    expect(badge.className).toContain('bg-status-yellow-bg')
+    expect(badge.className).toContain('text-status-yellow-fg')
+  })
+
+  it('老数据没有 `convert_skipped` 这个键 → 不显示徽标、不崩', () => {
+    renderCard()
+    expect(screen.queryByText(/份附件未转入/)).toBeNull()
+    // 卡片的可访问名不受影响
+    expect(screen.getByRole('button', { name: '打开：应诉通知书' })).toBeTruthy()
   })
 })
 

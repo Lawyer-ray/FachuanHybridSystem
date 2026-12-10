@@ -36,6 +36,34 @@ export interface PageQuality {
    * 刑事判决编号）就是这样静默消失的。
    */
   ocr_failed_pages?: number[]
+  /**
+   * 每页正文的**取字来源**（后端 `summary.page_quality.sources_by_page`，键=页号字符串）。
+   *
+   * 为什么逐页记：一段可能跨源/跨页（实测 45 段里 10 段跨源），只在段上记
+   * `source_method` 说不清「这一段里哪几页是本地 OCR 兜的」。那几页通常没有坐标、
+   * 正文质量也降一档，律师问「为什么这页点不出框」时只有它能回答。
+   *
+   * 值是来源标识（如 `mineru_ocr` / `ocr` / `text` / `pdf_text`），按字符串收：
+   * 后端加来源时前端不改也能展示。旧任务没有该键。
+   */
+  sources_by_page?: Record<string, string>
+  /**
+   * **没有坐标**的页号（后端 `summary.page_quality.no_bbox_pages`，旧任务没有该键）。
+   *
+   * 与 `ocr_failed_pages` 不同：这些页**读到了字**，只是定位层没给出块框，
+   * 所以正文能看、却点不出原页位置。实测 29 页无坐标全部来自本地 OCR 兜底。
+   */
+  no_bbox_pages?: number[]
+  /**
+   * 每页「为什么没有坐标」的原因码（键=页号字符串，与 `no_bbox_pages` 同口径）。
+   *
+   * 值域（后端 L1 的 `NO_BBOX_REASONS`）：`local_ocr` 本地 OCR 兜底（本来就不产
+   * 版面坐标）/ `text_layer` 文本层直取（要框得开版面）/ `no_layout` 云端或认不出
+   * 的来源没给版面 / `empty_layout` 有版面对象但里面一个块都没有。
+   * 按字符串而不是联合类型收：后端将来加原因码时，未知值原样保留、展示层按
+   * 「其它」回退即可，不能因此白屏或丢页。
+   */
+  no_bbox_reason?: Record<string, string>
   /** 逐页说明，键是页号字符串（"147": "疑似图形页…"） */
   details?: Record<string, string>
   /**

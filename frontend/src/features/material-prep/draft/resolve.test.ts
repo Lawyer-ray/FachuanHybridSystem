@@ -78,3 +78,21 @@ describe('resolveMats 页数解析', () => {
     expect(mockedFetch).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('resolveMats 内容指纹投影', () => {
+  beforeEach(() => {
+    mockedFetch.mockReset()
+    mockedLoad.mockReset()
+  })
+
+  it('附件 meta 有 sha256 时原样投影到 BundleMat（按内容复用识别结果的前提）', async () => {
+    const hash = 'c'.repeat(64)
+    const mats = await resolveMats(detail([pdfAtt({ page_count: 3, sha256: hash })]))
+    expect(mats[0]!.sha256).toBe(hash)
+  })
+
+  it('老附件没有 sha256 时保持 undefined：不拿文件名 / 大小凑一个假指纹', async () => {
+    const mats = await resolveMats(detail([pdfAtt({ page_count: 3 })]))
+    expect(mats[0]!.sha256).toBeUndefined()
+  })
+})

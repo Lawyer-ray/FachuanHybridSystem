@@ -10,10 +10,10 @@ import {
   applyPageSelection,
   appendMatsToDraft,
   buildInitialDraft,
-  ensureSegIds,
   flatRefs,
   isEmptyDraft,
   isSelectionContiguous,
+  migrateDraft,
   pageIndexOf,
   resetRefsRotation,
   rotateRefs,
@@ -24,7 +24,6 @@ import {
   setPackAssign,
   setPackStatus,
   withDefaultNames,
-  adoptLegacyPageQuality,
 } from './draft'
 import type { PageRefKey } from './draft/page-rotation'
 import type { BundleMat, DraftState, PageKey } from './types'
@@ -133,14 +132,13 @@ export const useReader = create<ReaderState>((set, get) => ({
       // 未拆过的包 draft_state 是空占位（见 draft/state.ts 的 isEmptyDraft）；
       // 已存草稿但段被删空的仍按「未拆」重建初始草稿，避免打开一个空阅读器
       const hasStored = !isEmptyDraft(ds) && ds.segs.length > 0
-      // 存量草稿的段可能没有 id（id 是后加的字段），读取时兜底补齐；
-      // 仍用默认名的段按现行规则刷新（源名-P起始页）——老草稿里切开留下的余段
-      // 都叫源文件名，打开就是几份同名；用户改过的名不动
-      // 存量草稿的「单值 pageQuality」在这里被收进按源的新形状（见 adoptLegacyPageQuality）：
-      // 否则老包打开后图纸 / 取字失败提示会全消失，直到重跑一次识别。
-      const draft = hasStored
-        ? adoptLegacyPageQuality(withDefaultNames(ensureSegIds(ds)))
-        : buildInitialDraft(detail, mats)
+      // 存量草稿一律先过 `migrateDraft` 这一道闸门：补齐段 id（老草稿的段没有 id，
+      // 左栏列表 key 依赖它）、把「单值 pageQuality」收进按源的新形状（否则老包打开后
+      // 图纸 / 取字失败提示会全消失，直到重跑一次识别）、再盖上当前 schema 版本。
+      // 三件事必须一趟跑完且只跑一遍——散着调时，再加一代字段就没人说得清哪份草稿
+      // 走过哪几步。`withDefaultNames` 留在闸门外面：它改的是展示名，不是持久化形状
+      // （老草稿里切开留下的余段都叫源文件名，打开就是几份同名；用户改过的名不动）。
+      const draft = hasStored ? withDefaultNames(migrateDraft(ds)) : buildInitialDraft(detail, mats)
       set({ detail, draft, status: 'ready', ...recognitionOf(draft) })
     } catch (e) {
       if (get().openId !== id) return

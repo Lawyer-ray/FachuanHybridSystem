@@ -31,7 +31,16 @@ function detectMaterialKind(contentType: string | undefined, filename: string): 
 async function resolveMat(msg: InboxMessageDetail, att: AttachmentMeta): Promise<BundleMat> {
   const n = effectiveFileName(att)
   const k = detectMaterialKind(att.content_type, n)
-  const base = { partIndex: att.part_index, n, k, from: att.expanded_from || undefined }
+  const base = {
+    partIndex: att.part_index,
+    n,
+    k,
+    from: att.expanded_from || undefined,
+    // 内容指纹原样带上（后端已归一成小写十六进制）：阅读器靠它向复用端点证明
+    // 「这是同一份文件」。老附件没有这个键 → undefined（无法按内容判定），
+    // **不能**拿文件名 / 大小凑一个值——那会把「看起来像」当成「就是同一份」。
+    sha256: att.sha256 || undefined,
+  }
   if (k !== 'pdf') return { ...base, pages: 1 }
   if (att.page_count && att.page_count > 0) return { ...base, pages: att.page_count }
   try {

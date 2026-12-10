@@ -201,6 +201,23 @@ R=只靠识别快照可答，F=只靠流转可答，J=两边对账才答得出�
 
 ---
 
+## 8. 落地状态（2026-12-10，同分支已实现）
+
+七条全部落地，另加两处「写完但没接线」的收尾。过程中推翻了简报里的三个判断，记在最后一列。
+
+| 项 | 状态 | 落点 | 实施中修正的地方 |
+|---|---|---|---|
+| L1 页级来源 + 无坐标原因 | ✅ | `page_quality_summary.py`（3 键恒存在）→ `readPageQuality` → `SegmentPageHint` | 成因从 3 码变 **4 码**：加了 `text_layer`——「开了补版面才有框」的正是它，说成「本地 OCR」会误导 |
+| L2 坐标/正文覆盖对账 | ✅ | `draft/coverage.ts` → `use-assign-launch` | 阻断口径收紧：只拦「有 `splitRef`、`md` 空、且同包另有段有 md」；否则纯扫描包与旧任务永远归不了案 |
+| L3 运行链 | ✅（只用既有端点） | `use-run-info` + `ReaderTopBar` 的 `RecognitionRun` | 复用既有 `GET /jobs/{id}`，**不加新端点**；只对带 `splitRef` 的新草稿显示 |
+| L4 跳过必留痕 | ✅ | `convert_to_material_pack` + 公开投影 + 收件箱徽标 | 公开投影只下发**异常类名**（`{at, code}`），消息体含签名地址不能外发 |
+| L5 按 sha256 复用 | ✅ | 上传 meta + `summary_payload.source_sha256` + `find_reusable_job` | **不加数据库列**（迁移需单独授权），走 jsonb |
+| L6 `schemaVersion` | ✅ | `migrateDraft` 收口三件套，`store.open` 只调它 | — |
+| L7 待办可关闭 | ✅ | `draft/review-marks.ts` + `DocTodoDrawer` | 粒度只到清单条目，**不做页级候选**（164 页会炸成几百条） |
+
+**验证**：后端 `message_hub/ + pdf_splitting/` 全绿；前端受影响 16 个测试文件 **384 passed**；`tsc -b` 干净；`ruff` 全绿。
+**遗留（不在本轮）**：存量附件没有 `sha256`，复用退回旧口径；29 页无坐标只提示不阻断；更早的草稿没有 `splitRef`，识别记录不显示。
+
 ## 附：复现
 
 ```bash
