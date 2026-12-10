@@ -10,7 +10,8 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { adoptLegacyPageQuality, withPageQuality } from './state'
+import { adoptLegacyPageQuality, migrateDraft, withPageQuality } from './state'
+import { DRAFT_SCHEMA_VERSION } from './initial'
 import type { PageQuality, PageQualityByMi, Segment } from '../types'
 
 import {
@@ -31,6 +32,40 @@ function seg(refs: [number, number][]): Pick<Segment, 'refs'> {
 function byMi(mi: number, quality: PageQuality): PageQualityByMi {
   return { [String(mi)]: quality }
 }
+
+describe('readPageQuality：L1 的逐页取字来源与「为什么没坐标」', () => {
+  it('只有 no_bbox_pages 也算「有质量数据」，不能返回 null', () => {
+    const q = readPageQuality({ no_bbox_pages: [7, 29] })
+    expect(q).not.toBeNull()
+    expect(q?.no_bbox_pages).toEqual([7, 29])
+  })
+
+  it('三项都收窄：数组只留有限数字，映射只留非空字符串', () => {
+    const q = readPageQuality({
+      sources_by_page: { '1': 'mineru_ocr', '2': '', '3': 42 },
+      no_bbox_pages: [7, '8', Number.NaN, Number.POSITIVE_INFINITY],
+      no_bbox_reason: { '7': 'local_ocr', '8': '', '9': null },
+    })!
+    expect(q.sources_by_page).toEqual({ '1': 'mineru_ocr' })
+    expect(q.no_bbox_pages).toEqual([7])
+    expect(q.no_bbox_reason).toEqual({ '7': 'local_ocr' })
+  })
+
+  it('未知 reason 原样保留：展示层按「其它」回退，不在收窄层丢页', () => {
+    const q = readPageQuality({ no_bbox_pages: [3], no_bbox_reason: { '3': 'future_code' } })!
+    expect(q.no_bbox_reason?.['3']).toBe('future_code')
+  })
+
+  it('sources_by_page 单独出现也算内容（整份都有坐标时 no_bbox_pages 为空）', () => {
+    const q = readPageQuality({ sources_by_page: { '1': 'mineru_ocr' } })
+    expect(q).not.toBeNull()
+    expect(q?.sources_by_page).toEqual({ '1': 'mineru_ocr' })
+  })
+
+  it('三项全空仍返回 null（与旧任务口径一致）', () => {
+    expect(readPageQuality({ sources_by_page: {}, no_bbox_pages: [], no_bbox_reason: {} })).toBeNull()
+  })
+})
 
 describe('qualityOf：按源取槽', () => {
   const by = { '0': { graphic_pages: [5] }, '2': { sparse_pages: [7] } }
@@ -341,5 +376,31 @@ describe('adoptLegacyPageQuality：存量草稿的单值 pageQuality', () => {
   it('没有旧键时返回原引用（不制造无意义的新对象）', () => {
     const d = { mats: [], segs: [], infos: [] } as never
     expect(adoptLegacyPageQuality(d)).toBe(d)
+  })
+})
+
+describe('migrateDraft：schemaVersion 缺省按 v1', () => {
+  it('v1 老草稿：补段 id、收编单值 pageQuality，并盖上当前版本', () => {
+    const d = {
+      mats: [],
+      infos: [],
+      pageQuality: { ocr_failed_pages: [5] },
+      segs: [{ t: '', fn: '样例证据.pdf', refs: [{ mi: 0, p: 5 }], manual: false }],
+    } as never
+    const out = migrateDraft(d)
+    expect(out.schemaVersion).toBe(DRAFT_SCHEMA_VERSION)
+    expect(out.segs[0]!.id).toBeTruthy()
+    expect(out.pageQualityByMi).toEqual({ '0': { ocr_failed_pages: [5] } })
+    expect('pageQuality' in out).toBe(false)
+  })
+
+  it('已是当前版本：原样返回，不制造无意义的新对象', () => {
+    const d = { mats: [], segs: [], infos: [], schemaVersion: DRAFT_SCHEMA_VERSION }
+    expect(migrateDraft(d)).toBe(d)
+  })
+
+  it('未来版本：原样返回，不降级', () => {
+    const d = { mats: [], segs: [], infos: [], schemaVersion: DRAFT_SCHEMA_VERSION + 1 }
+    expect(migrateDraft(d)).toBe(d)
   })
 })

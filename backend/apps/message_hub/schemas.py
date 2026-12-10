@@ -23,6 +23,19 @@ class AttachmentMeta(Schema):
     page_count: int | None = None
     """来源压缩包名：该文件是压缩包展开产物时有值（溯源展示用）。"""
     expanded_from: str | None = None
+    """内容指纹：上传落盘时算的 sha256（十六进制）。
+
+    前端靠它判断「这是不是同一个文件」，决定能不能复用上次的识别结果。
+    老数据（该字段引入前上传的）为 None，调用方据此退回「同名 + 同页数」的旧判据。
+    """
+    sha256: str | None = None
+    """转材料包时该附件被跳过：`{at, code}`。
+
+    `code` 只放异常**类名**，不放消息体——取回失败的消息里常带签名下载地址与
+    本地路径，而这是发给浏览器的字段。完整的异常留在服务端日志。
+    没被跳过（或未转换过）为 None。
+    """
+    convert_skipped: dict[str, str] | None = None
 
 
 class MessageAckOut(Schema):

@@ -1,10 +1,18 @@
 import { memo } from 'react'
-import { FileText, Mail, MessageSquare, PackageCheck } from 'lucide-react'
+import { FileText, Mail, MessageSquare, PackageCheck, TriangleAlert } from 'lucide-react'
 
+import { StatusBadge } from '@/components/shared/StatusBadge'
 import { cn } from '@/lib/utils'
 import { friendlyTime } from '@/lib/format'
 import { SOURCE_BADGE, SOURCE_LABEL, rowSubtitle } from '../constants'
-import { canConvert, isPackSource, returnedBadgeOf, type InboxRow, type ReturnedFiling } from '../types'
+import {
+  canConvert,
+  isPackSource,
+  returnedBadgeOf,
+  skippedAttachmentsOf,
+  type InboxRow,
+  type ReturnedFiling,
+} from '../types'
 import { AttachmentCountButton } from './AttachmentPeek'
 import { ReturnedFilingBadge } from './ReturnedFilingBadge'
 
@@ -81,6 +89,10 @@ export const InboxCardItem = memo(function InboxCardItem({
   const convertible = canConvert(row)
   const badge = returnedBadgeOf(row, returnedFiling)
   const attachments = row.attachments ?? []
+  const skipped = skippedAttachmentsOf(attachments)
+  const skippedTitle = skipped
+    .map((att) => `${att.filename}：取回失败（${att.convert_skipped?.code ?? 'unknown'}）`)
+    .join('\n')
   const subject = row.subject || '(无主题)'
   const subtitle = rowSubtitle(row)
 
@@ -174,10 +186,18 @@ export const InboxCardItem = memo(function InboxCardItem({
       </div>
 
       {/* 归位徽标单独一行：案件名最多 12 字（约 130px），塞进底部的胶囊行后
-          与「附件份数 + 可转材料包」拼起来会超出 300px 的最小卡宽（卡片不裁切，会溢出到邻卡上）。 */}
-      {badge && (
-        <div className="flex min-w-0">
-          <ReturnedFilingBadge badge={badge} />
+          与「附件份数 + 可转材料包」拼起来会超出 300px 的最小卡宽（卡片不裁切，会溢出到邻卡上）。
+          「未转入」跟它同一行且允许换行：两者同时出现时再各占一行，卡片会多出一条空白。 */}
+      {(badge || skipped.length > 0) && (
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          {badge && <ReturnedFilingBadge badge={badge} />}
+          {skipped.length > 0 && (
+            // 待办色（不是危险色）：包已经建好、其余附件都能用，只是少了几份要补
+            <StatusBadge tone="yellow" size="xs" className="gap-0.5" title={skippedTitle}>
+              <TriangleAlert className="h-2.5 w-2.5" aria-hidden />
+              {skipped.length} 份附件未转入
+            </StatusBadge>
+          )}
         </div>
       )}
 

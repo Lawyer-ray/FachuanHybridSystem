@@ -82,6 +82,40 @@ describe('findReusablePdfSplitJob：复用已算好的任务', () => {
     })
   })
 
+  it('不传 sha256 时查询参数与旧版逐字节相同：一个键都不多，也不改顺序', async () => {
+    splittingClient().get.mockReturnValue(respond(null))
+    await findReusablePdfSplitJob({ packMessageId: 617, sourceName: '证据材料.pdf', totalPages: 164 })
+    // 钉死向后兼容：老附件没有指纹，请求必须与加这个参数之前完全一致
+    const init = splittingClient().get.mock.calls[0]![1] as { searchParams: Record<string, unknown> }
+    expect(Object.keys(init.searchParams)).toEqual(['pack_message_id', 'source_name', 'total_pages'])
+  })
+
+  it('传了 sha256 才带 source_sha256（内容判定：改了名的同一份也复用）', async () => {
+    const hash = 'a'.repeat(64)
+    splittingClient().get.mockReturnValue(respond(null))
+    await findReusablePdfSplitJob({
+      packMessageId: 617,
+      sourceName: '证据材料.pdf',
+      totalPages: 164,
+      sourceSha256: hash,
+    })
+    expect(splittingClient().get).toHaveBeenCalledWith('reusable-job', {
+      searchParams: {
+        pack_message_id: 617,
+        source_name: '证据材料.pdf',
+        total_pages: 164,
+        source_sha256: hash,
+      },
+    })
+  })
+
+  it('sha256 是空白串时等同于没传（空指纹会被后端退回旧口径，发出去只是噪音）', async () => {
+    splittingClient().get.mockReturnValue(respond(null))
+    await findReusablePdfSplitJob({ packMessageId: 601, sourceName: 'a.pdf', totalPages: 3, sourceSha256: '   ' })
+    const init = splittingClient().get.mock.calls[0]![1] as { searchParams: Record<string, unknown> }
+    expect(init.searchParams).not.toHaveProperty('source_sha256')
+  })
+
   it.each([
     ['未传', undefined],
     ['0', 0],
@@ -336,5 +370,18 @@ describe('createPdfSplitJob：分段策略与分歧裁定', () => {
     const bare = splittingClient().post.mock.calls[1]![1].body as FormData
     expect(bare.get('ocr_judge_enabled')).toBeNull()
     expect(bare.get('segment_strategy')).toBeNull()
+  })
+
+  it('sourceSha256 只在实际有指纹时进表单（写侧不落 hash，读侧按内容复用永远 miss）', async () => {
+    const hash = 'b'.repeat(64)
+    splittingClient().post.mockReturnValue(respond({ job_id: 'j4', status: 'pending' }))
+    await createPdfSplitJob(new File([new Uint8Array([1])], 'd.pdf'), { sourceSha256: hash })
+    const withSha = splittingClient().post.mock.calls[0]![1].body as FormData
+    expect(withSha.get('source_sha256')).toBe(hash)
+
+    splittingClient().post.mockReturnValue(respond({ job_id: 'j5', status: 'pending' }))
+    await createPdfSplitJob(new File([new Uint8Array([1])], 'e.pdf'))
+    const bare = splittingClient().post.mock.calls[1]![1].body as FormData
+    expect(bare.get('source_sha256')).toBeNull()
   })
 })

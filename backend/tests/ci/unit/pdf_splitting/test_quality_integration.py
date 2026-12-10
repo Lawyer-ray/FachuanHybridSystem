@@ -129,6 +129,9 @@ class TestPageQualitySummary:
             "sparse_pages": [],
             "blank_pages": [],
             "ocr_failed_pages": [],
+            "sources_by_page": {},
+            "no_bbox_pages": [],
+            "no_bbox_reason": {},
             "details": {},
             "doc_hints": {},
             "doc_missing": {},
@@ -442,18 +445,25 @@ class TestAnalyzePdfWritesSummary:
             llm_segment_detector=_OneShotLLM(),
         )
 
-        # 页面质量：四类分桶 + details + doc_hints + doc_missing 一定存在（哪怕全空），
-        # 前端凭键判断是否展示「待补录清单」入口 / 取字失败告警
+        # 页面质量：四类分桶 + 来源/无坐标 + details + doc_hints + doc_missing 一定存在
+        # （哪怕全空），前端凭键判断是否展示「待补录清单」入口 / 取字失败告警
         quality = outcome.summary["page_quality"]
         assert set(quality) == {
             "graphic_pages",
             "sparse_pages",
             "blank_pages",
             "ocr_failed_pages",
+            "sources_by_page",
+            "no_bbox_pages",
+            "no_bbox_reason",
             "details",
             "doc_hints",
             "doc_missing",
         }
+        # 这一页走文本层直取、fast_text 档下没解析版面：没框，但成因不是本地 OCR
+        assert quality["sources_by_page"] == {"1": "text"}
+        assert quality["no_bbox_pages"] == [1]
+        assert quality["no_bbox_reason"] == {"1": "text_layer"}
         # 一致性：列表 + 真实总数两个键都在
         assert isinstance(outcome.summary["inconsistencies"], list)
         assert outcome.summary["inconsistency_total"] >= len(outcome.summary["inconsistencies"])

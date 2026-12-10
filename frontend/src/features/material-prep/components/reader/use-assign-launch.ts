@@ -5,7 +5,8 @@ import { projectDetail, projectReview } from '@/app/paths'
 import { archiveSplitToCaseFolder, assignPack } from '../../api'
 import { errMessage } from '@/lib/errors'
 import { putPolicy } from '../../doc-verify/api'
-import type { AssignInfo, DraftState } from '../../types'
+import type { AssignInfo, DraftState, Segment } from '../../types'
+import { coverageOf } from '../../draft'
 import { rotationsForRange } from '../../draft/page-rotation'
 import { archiveGroupsOf, isSingleSourceContiguous } from './assign-domain'
 
@@ -54,6 +55,25 @@ export function isVerifyAfterReturnEnabled(): boolean {
 
 export function setVerifyAfterReturnEnabled(enabled: boolean): void {
   verifyAfterReturnOn = enabled
+}
+
+/**
+ * 把段列成「起诉状 P1-P3」这种短清单，最多 3 条，其余折成「等 N 段」。
+ *
+ * 阻断时必须能定位：只说「有几段没有正文」，律师得自己逐段翻才知道是哪几段，
+ * 而这段提示正在挡着他归案——报出门牌才可能当场处理。
+ */
+function segBriefs(segs: Segment[]): string {
+  const brief = (sg: Segment) => {
+    const first = sg.refs[0]?.p
+    const last = sg.refs[sg.refs.length - 1]?.p
+    const name = sg.t || sg.fn || '未命名材料'
+    if (!first) return name
+    return last && last !== first ? `${name} P${first}-P${last}` : `${name} P${first}`
+  }
+  const shown = segs.slice(0, 3).map(brief)
+  const rest = segs.length - shown.length
+  return `${shown.join('、')}${rest > 0 ? ` 等 ${rest} 段` : ''}`
 }
 
 /**
@@ -148,6 +168,25 @@ export function useAssignLaunch(params: {
       return
     }
 
+    // 归案前做一次覆盖对账（`draft/coverage.ts`）：能算出来的洞不该等到律师进了
+    // 办案详情才发现。三类信号的处理不同，下面每一处都写清了为什么。
+    const coverage = draft ? coverageOf(draft) : null
+    const emptyMd = new Set(coverage?.emptyMdSegs ?? [])
+    // 只把「这个包确实跑过云端任务（有 splitRef）、却没拿到正文，而同包别的段拿到了」
+    // 当成硬阻断。人工切/并段与旧任务本来就不产出 md（`Segment.md` 原注释），也没有
+    // 「补正文」的入口，拿它们阻断等于让纯扫描包永远归不了案；反过来，有段产出、
+    // 另有段空着，就是这一次识别漏了正文，重跑能补。
+    const anyMd = (draft?.segs ?? []).some((sg) => Boolean(sg.md?.trim()))
+    const mdLostSegs = anyMd ? (draft?.segs ?? []).filter((sg) => !sg.manual && sg.splitRef && emptyMd.has(sg.id)) : []
+    if (mdLostSegs.length > 0) {
+      toast.error(`${mdLostSegs.length} 段没有正文，先补再归案`, {
+        id: 'assign',
+        description: `${segBriefs(mdLostSegs)} 的正文为空，归案后起草与检索拿不到这几段内容；请先重跑识别或补录正文`,
+        duration: 8000,
+      })
+      return
+    }
+
     const mats = draft?.mats ?? []
     const pageRot = draft?.pageRot
     const segs = (draft?.segs ?? []).map((sg) => {
@@ -202,12 +241,28 @@ export function useAssignLaunch(params: {
       })
 
       setAssign({ ...assign, caseId: r.caseId, caseTitle: r.caseName })
+      // 对账剩下的三类都**不影响归档本身**（旧任务/纯扫描本来就没有云端正文、缺坐标只是
+      // 点不出原页位置、页数未知只影响对账口径），所以只跟在成功提示后面报数字，
+      // 不拦人也不升级成 warning——染黄会让律师以为归案出了问题，反而去重试建出第二个案子。
+      const notes: string[] = []
+      // 整包一段 md 都没有：旧任务或纯本地 OCR，不是这次掉的内容，只报段数
+      if (coverage && !anyMd && coverage.emptyMdSegs.length > 0) {
+        notes.push(`${coverage.emptyMdSegs.length} 段没有云端正文，不影响归档`)
+      }
+      // 老草稿没有坐标系（所有段都没有定位块）时 `noBbox` 恒为空：不能报「无坐标」
+      if (coverage && !coverage.bboxDataMissing && coverage.noBbox.length > 0) {
+        notes.push(`${coverage.noBbox.length} 页没有坐标（不影响归档）`)
+      }
+      if (coverage && coverage.unknownSources.length > 0) {
+        notes.push(`有 ${coverage.unknownSources.length} 份材料的页数未知，未做覆盖核对`)
+      }
+      const boundNote =
+        r.boundCount > 0
+          ? `已绑定 ${r.boundCount} 份材料，可到办案详情查看`
+          : '案件已创建，但材料绑定未成功 —— 可到办案详情手动上传'
       toast.success(`已归案到「${r.caseName}」`, {
         id: 'assign',
-        description:
-          r.boundCount > 0
-            ? `已绑定 ${r.boundCount} 份材料，可到办案详情查看`
-            : '案件已创建，但材料绑定未成功 —— 可到办案详情手动上传',
+        description: notes.length > 0 ? `${boundNote}；另：${notes.join('；')}` : boundNote,
         duration: 5000,
       })
 

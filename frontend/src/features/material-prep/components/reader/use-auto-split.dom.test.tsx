@@ -77,7 +77,9 @@ function officeMat(mi: number) {
   return { k: 'office', partIndex: mi, n: `m${mi}.docx`, customName: '' }
 }
 
-function setup({ mats = [pdfMat(0)], openId = 1, cloudSelection = [] as string[] } = {}) {
+// mats 声明成宽松字典：用例里要能带上 pages / sha256 这类可选字段，
+// store 在测试里本就是桩，不需要 BundleMat 的完整形状
+function setup({ mats = [pdfMat(0)] as Record<string, unknown>[], openId = 1, cloudSelection = [] as string[] } = {}) {
   const update = vi.fn()
   storeMock.getState.mockReturnValue({
     openId,
@@ -468,6 +470,61 @@ describe('useAutoSplit：复用已有识别结果', () => {
     })
 
     expect(apiMock.createPdfSplitJob).toHaveBeenCalled()
+  })
+
+  it('有 sha256：查复用带 source_sha256，提示按「内容相同」说', async () => {
+    const hash = 'd'.repeat(64)
+    setup({ mats: [{ ...pdfMat(0), sha256: hash }] })
+    apiMock.findReusablePdfSplitJob.mockResolvedValue({
+      job_id: 'reused-2',
+      status: 'completed',
+      segments: [{ p: 0 }],
+      summary: {},
+    })
+
+    const { result } = renderHook(() => useAutoSplit())
+    await act(async () => {
+      await result.current.run()
+    })
+
+    expect(apiMock.findReusablePdfSplitJob).toHaveBeenCalledWith(expect.objectContaining({ sourceSha256: hash }))
+    expect(toast.info).toHaveBeenCalledWith('与上次完全相同的文件，已复用上次结果')
+    expect(toast.info).not.toHaveBeenCalledWith('同名同页数，已复用上次结果')
+  })
+
+  it('没有 sha256：连参数都不发，提示按「同名同页数」说（两种依据不能合成一句）', async () => {
+    setup()
+    apiMock.findReusablePdfSplitJob.mockResolvedValue({
+      job_id: 'reused-3',
+      status: 'completed',
+      segments: [{ p: 0 }],
+      summary: {},
+    })
+
+    const { result } = renderHook(() => useAutoSplit())
+    await act(async () => {
+      await result.current.run()
+    })
+
+    const args = apiMock.findReusablePdfSplitJob.mock.calls[0]![0] as Record<string, unknown>
+    expect(Object.keys(args)).toEqual(['packMessageId', 'sourceName', 'totalPages'])
+    expect(toast.info).toHaveBeenCalledWith('同名同页数，已复用上次结果')
+    expect(toast.info).not.toHaveBeenCalledWith('与上次完全相同的文件，已复用上次结果')
+  })
+
+  it('没命中时新建的任务也带上 sha256（否则下次按内容复用永远 miss）', async () => {
+    const hash = 'e'.repeat(64)
+    setup({ mats: [{ ...pdfMat(0), sha256: hash }] })
+
+    const { result } = renderHook(() => useAutoSplit())
+    await act(async () => {
+      await result.current.run()
+    })
+
+    expect(apiMock.createPdfSplitJob).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sourceSha256: hash }),
+    )
   })
 })
 

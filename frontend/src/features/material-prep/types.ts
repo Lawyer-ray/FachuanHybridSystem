@@ -27,6 +27,14 @@ export interface BundleMat {
   /** 来源压缩包名（该素材是压缩包展开产物时有值，UI 悬浮展示） */
   from?: string
   /**
+   * 上传时算出的文件内容 sha256（小写 hex；后端 L5 落进附件 meta 后带下来）。
+   *
+   * 为什么需要：现有复用键是「同名 + 同页数 + 同包」，后端注释自认不唯一——
+   * 同一包内换一版同名同页数的 PDF，旧 OCR 正文会被当成新文件的识别结果写进段。
+   * 缺省（老附件没有 hash）= 退回旧键，不能因此判成「换了新文件」。
+   */
+  sha256?: string
+  /**
    * `pages` 是不是**真实数出来的**。
    *
    * 为何需要这个字段：PDF 页数读不出来时（未回填 page_count、下载/解析失败），
@@ -251,6 +259,15 @@ export interface DraftState {
   mats: BundleMat[]
   segs: Segment[]
   infos: InfoField[]
+  /**
+   * 草稿形状的 schema 版本（`draft/initial.ts` 的 `DRAFT_SCHEMA_VERSION`）。
+   *
+   * 为什么需要：兼容判断原先散在 `isEmptyDraft` / `ensureSegIds` /
+   * `adoptLegacyPageQuality` 里，每加一个字段就多一条 `'x' in d`，永远分不清
+   * 「这份草稿是哪一代」。缺省 = 1（本键引入前的存量草稿）；新草稿由
+   * `buildInitialDraft` 写入当前版本，读路径统一走 `migrateDraft`。
+   */
+  schemaVersion?: number
   /** 列表分类：todo 待处理 / done 已归案 / filed 不接归档 */
   status?: PackStatus
   /** 归案信息：绑定到哪个案件/合同（办案模块消费） */
@@ -306,6 +323,16 @@ export interface DraftState {
    * 不是识别结果，所以与 pageQualityByMi 那种机器事实区分开、随草稿持久化。
    */
   engineChecked?: string[]
+  /**
+   * 已人工核对过的**候选条目**（L7：证件待补录 / 取字失败页等清单用）。
+   *
+   * 与 `engineChecked` **同构**：都是「键式已核对记录」的字符串数组，键由各自
+   * 清单生成、随草稿持久化、勾选即普通编辑（走防抖保存）。分成两个字段而不是
+   * 共用一个数组，是因为两类待办的生命周期不同：清空分歧核对时不能误清证件清单。
+   *
+   * 缺省（存量草稿没有该键）= 该清单尚无核对记录。
+   */
+  reviewChecked?: string[]
   /**
    * 本包的识别成本选择（版面策略 + 引擎勾选），**按包持久化**。
    *

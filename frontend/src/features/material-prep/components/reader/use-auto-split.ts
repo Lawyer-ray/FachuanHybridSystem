@@ -127,6 +127,12 @@ export function useAutoSplit() {
       // 轮询期间可能已卸载（关掉阅读器）或重入：不再回写 store、不再弹提示
       if (pdf.stale) return
 
+      // 复用要告诉律师「凭什么」：hash 命中 = 同一份文件；只有同名同页数时
+      // 并不能保证内容没变（正是旧口径误复用新版的风险点），他可能要重跑。
+      // 两种依据分开说，不合并成一句——合并就把「可信度不同」这个唯一的判断依据抹掉了。
+      if (pdf.reuseBases.includes('sha256')) toast.info('与上次完全相同的文件，已复用上次结果')
+      if (pdf.reuseBases.includes('name+pages')) toast.info('同名同页数，已复用上次结果')
+
       // 轨道 ②③：图片单页取字 / Office 文档解析（与 PDF 分段并行，互不影响）
       const photo = await runPhotoTrack({ openId, targets: targets.photo, isStale: () => lease.isStale() })
       if (photo.stale) return

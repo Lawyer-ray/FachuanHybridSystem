@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest'
 const storeMock = vi.hoisted(() => ({ getState: vi.fn() }))
 vi.mock('../../store', () => ({ useReader: storeMock }))
 
+import { readPageQuality } from '../../draft'
 import { applyAutoSplitResults, summarizeAutoSplitResults } from './auto-split-apply'
 import type { AutoSplitResult } from './auto-split-tracks'
 import type { DraftState } from '../../types'
@@ -260,6 +261,33 @@ describe('applyAutoSplitResults：页级质量按源回写', () => {
     expect(box.draft.pageQualityByMi).toEqual({
       '0': { ocr_failed_pages: [5] },
       '1': { graphic_pages: [5] },
+    })
+  })
+
+  /**
+   * L1 三项（逐页取字来源 / 无坐标页 / 成因）必须跟着 `page_quality` 一起落进草稿。
+   *
+   * 走真实收窄入口（`readPageQuality`，`auto-split-tracks` 取 summary 用的就是它）
+   * 而不是手造 `PageQuality`：这三项一旦在收窄层被漏掉，正文里的逐页提示就整类消失，
+   * 而任务本身是成功的——没人会去怀疑参数之外的一层。
+   */
+  it('逐页取字来源 / 无坐标页 / 成因原样进草稿', async () => {
+    const box = setup({ mats, segs: [], infos: [] })
+    const pageQuality = readPageQuality({
+      sources_by_page: { '1': 'text', '29': 'ocr' },
+      no_bbox_pages: [29],
+      no_bbox_reason: { '29': 'local_ocr' },
+    })
+    await applyAutoSplitResults({
+      results: [result({ mi: 0, pageQuality })],
+      photoTexts: [],
+      officeTexts: [],
+      choice: 'overwrite',
+    })
+    expect(box.draft.pageQualityByMi?.['0']).toMatchObject({
+      sources_by_page: { '1': 'text', '29': 'ocr' },
+      no_bbox_pages: [29],
+      no_bbox_reason: { '29': 'local_ocr' },
     })
   })
 

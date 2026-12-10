@@ -116,7 +116,10 @@ function degenerateTextOf(page: number): string {
  * 「这页的字换了识别路径」，一个说「这页的数字可能挂在错的表头下」，都单独成行。
  *
  * 行序按严重度：正文根本不可信（退化）> 数字可能挂错表头（列数突变）> 字段没读出
- * （证件）> 内容不完整（图纸）。与左栏段行标记的优先级阶梯同一口径。
+ * （证件）> 内容不完整（图纸）> 没有坐标（noBbox）。与左栏段行标记的优先级阶梯同一口径。
+ *
+ * 无坐标这条排在最后：它是五类里最弱的一句陈述——那几页的字读出来了，只是点不
+ * 出原页位置。抢在「这页你根本看不出来是什么」前面说，会把真正需要翻原图的页压下去。
  */
 export function SegmentPageHint({
   page,
@@ -124,6 +127,8 @@ export function SegmentPageHint({
   graphic = false,
   degenerate = false,
   columnAnomaly = null,
+  noBbox = false,
+  noBboxReason,
   onGotoPage,
 }: {
   page: number
@@ -135,10 +140,14 @@ export function SegmentPageHint({
   degenerate?: boolean
   /** 这一页表格列数与上一页不同（`summary.table_geometry.column_anomalies`） */
   columnAnomaly?: ColumnAnomaly | null
+  /** 这一页在 `page_quality.no_bbox_pages` 里（读到了字，但没有定位框） */
+  noBbox?: boolean
+  /** 没有坐标的成因码（`page_quality.no_bbox_reason`）；缺省 = 后端没给原因 */
+  noBboxReason?: string
   /** 点提示跳原页；不传则只陈述、不可点 */
   onGotoPage?: (page: number) => void
 }) {
-  if (!doc && !graphic && !degenerate && !columnAnomaly) return null
+  if (!doc && !graphic && !degenerate && !columnAnomaly && !noBbox) return null
   return (
     <>
       {degenerate && (
@@ -161,8 +170,35 @@ export function SegmentPageHint({
           mark="graphic"
         />
       )}
+      {noBbox && (
+        <PageRow page={page} text={noBboxTextOf(noBboxReason)} onGotoPage={onGotoPage} mark="noBbox" />
+      )}
     </>
   )
+}
+
+/**
+ * 无坐标那行：陈述事实 + 这一页该怎么办，两半都必须说准。
+ *
+ * 为什么按成因分话而不是统一一句「此页没有坐标」：补救方式按成因完全不同。
+ * - `local_ocr`：本地 OCR 本来就不产版面坐标，要框得针对这一页补版面；
+ * - `text_layer`：电子版 PDF 直取文本层是**正常形态**（这种页没让云端解析版面），
+ *   说成「识别失败 / 重跑一次」会把一页正常内容吓成故障，还指错动作；
+ * - `no_layout` / `empty_layout`：云端那一步确实没给版面；
+ * - 未知成因：只说事实，不猜该做什么（后端将来加码时前端不改也不会说假话）。
+ */
+function noBboxTextOf(reason: string | undefined): string {
+  switch (reason) {
+    case 'local_ocr':
+      return '此页由本地 OCR 兜底，没有坐标；要精确取材可只对这一页补版面'
+    case 'text_layer':
+      return '电子版直取的文本层，开「补版面」才会有坐标'
+    case 'no_layout':
+    case 'empty_layout':
+      return '云端未返回这页的版面，所以没有坐标'
+    default:
+      return '此页没有坐标'
+  }
 }
 
 /**
@@ -192,6 +228,7 @@ const HINT_ATTR = {
   graphic: { 'data-quality-hint': '' },
   degenerate: { 'data-degenerate-hint': '' },
   column: { 'data-column-anomaly-hint': '' },
+  noBbox: { 'data-no-bbox-hint': '' },
 } as const
 
 /** 单行提示：可点时整行是按钮（提示要能一步回到原件，否则律师还得自己翻） */

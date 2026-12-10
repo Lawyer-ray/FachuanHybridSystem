@@ -49,6 +49,14 @@ export async function createPdfSplitJob(
     /** ≥2 个引擎时才传：逗号分隔的全部所选引擎（含正主），后端据此另起比对 */
     dualEngines?: string | null
     /**
+     * 源文件字节的 sha256（`attachments_meta[].sha256` 带下来的那个）。
+     *
+     * 为什么提交时就要带上：任务建好后 `find_reusable_job` 只能按任务里**已有的**
+     * 指纹判定「这是不是同一份文件」。不在写侧落 hash，读侧再传也永远 miss，
+     * 每次点识别都从零重跑。老附件没有 hash 时不发这个字段（后端按无指纹处理）。
+     */
+    sourceSha256?: string
+    /**
      * 分段策略：batch（分批摘要，稳）/ wholebook（整本一次，更准）/ wholebook_cross（两种都跑，分段调用翻倍）。
      * 不传则由后端按系统默认（batch）处理。
      */
@@ -76,6 +84,9 @@ export async function createPdfSplitJob(
   // 交叉比对：≥2 个引擎时才有。独立字段而不是拼进 cloud_backend——
   // 后者只认单值，拼成逗号串会被后端当成未知值按 auto 处理，用户勾的引擎就白勾了。
   if (opts.dualEngines) body.append('dual_engines', opts.dualEngines)
+  // 空串等同没传：后端会把它归一成空指纹并退回旧口径，发出去只会让日志多一个空参数
+  const sourceSha256 = opts.sourceSha256?.trim()
+  if (sourceSha256) body.append('source_sha256', sourceSha256)
   // 这两项是**任务级选择**（按包记住），不是运维开关：分段策略决定分段 LLM 调用次数，
   // 判定只在双引擎分歧上有事可做。不传时后端用自己的默认值（batch / 开）。
   if (opts.segmentStrategy) body.append('segment_strategy', opts.segmentStrategy)
@@ -324,11 +335,16 @@ export async function findInflightPdfSplitJob(args: {
  *
  * `packMessageId` 同 `findInflightPdfSplitJob`：错包的识别结果比多跑一遍贵得多
  * （那些正文会被写进另一个包的草稿）。
+ *
+ * `sourceSha256` 传了就是**内容判定**：只认任务里指纹相同的（改了名也照样复用），
+ * 同名同页数的新版 PDF 不会再被当成旧版；不传时保持旧口径（同名 + 同页数）。
+ * 只有这个端点收 `source_sha256`（后端 `/inflight-job` 没有该参数）。
  */
 export async function findReusablePdfSplitJob(args: {
   packMessageId: number
   sourceName: string
   totalPages?: number
+  sourceSha256?: string
 }): Promise<PdfSplitJobPayload | null> {
   try {
     return await pdfSplitApi
@@ -345,6 +361,8 @@ interface PackScopedQuery {
   packMessageId: number
   sourceName: string
   totalPages?: number
+  /** 只有复用端点收：见 findReusablePdfSplitJob 的说明 */
+  sourceSha256?: string
 }
 
 /**
@@ -352,6 +370,9 @@ interface PackScopedQuery {
  *
  * 页数**未知时不发**（`total_pages=0` 会让后端按「0 页」过滤，永远 miss）；
  * 包主键与文件名必发——少了包主键，后端就退回「同名 + 同页数」那个不唯一的判据。
+ *
+ * 指纹同理：**没有就不发**。老附件没有 hash 时 URL 必须与加这个参数之前逐字节相同，
+ * 否则日志、快照与既有单测里钉住的旧请求形状会一起漂。
  */
 function packScopedSearch(args: PackScopedQuery): Record<string, string | number> {
   const searchParams: Record<string, string | number> = {
@@ -359,6 +380,9 @@ function packScopedSearch(args: PackScopedQuery): Record<string, string | number
     source_name: args.sourceName,
   }
   if (args.totalPages != null && args.totalPages > 0) searchParams.total_pages = args.totalPages
+  const sourceSha256 = args.sourceSha256?.trim()
+  // 空串等同没传：后端会把它归一成空指纹并退回旧口径，发出去只会让日志多一个空参数
+  if (sourceSha256) searchParams.source_sha256 = sourceSha256
   return searchParams
 }
 

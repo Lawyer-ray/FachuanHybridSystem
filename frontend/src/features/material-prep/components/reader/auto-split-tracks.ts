@@ -93,6 +93,23 @@ export interface PdfTrackOutcome {
   results: AutoSplitResult[]
   /** 失败的 PDF（`PromiseSettledResult` 原样带出：全部失败时要拿第一条的 reason 报错） */
   failures: PromiseSettledResult<AutoSplitResult>[]
+  /** 真的被拿来用了的复用依据（一份素材一条）；调用方据此告诉律师凭什么复用 */
+  reuseBases: ReuseBasis[]
+}
+
+/**
+ * 复用的判定依据（后端 `find_reusable_job` 的两套口径）：
+ *  · sha256 —— 按文件内容命中，就是同一份文件；
+ *  · name+pages —— 老附件没有指纹，只能按同名同页数认，**不保证内容相同**。
+ *
+ * 两者必须能分辨：后者正是「同名同页数的新版 PDF 被当成旧版」的风险点，
+ * 律师要靠这个区别决定要不要重跑。
+ */
+export type ReuseBasis = 'sha256' | 'name+pages'
+
+/** 这次查复用实际按哪套口径：发了指纹才可能是内容判定 */
+function reuseBasisOf(mat: BundleMat): ReuseBasis {
+  return mat.sha256 ? 'sha256' : 'name+pages'
 }
 
 /**
@@ -137,14 +154,23 @@ export async function runPdfTrack(args: {
     targets.map(async ({ mat, mi }) => {
       // 带上材料包主键：同名同页数的两份文件分属两个包时，只按这两维匹配会把
       // **另一个包**的识别结果拿进来——那份正文会被写进这个包的草稿里。
+      // 有指纹就再按内容收敛一层：改名的同一份照样复用，同名同页数的新版不会被误用。
+      // 老附件没有指纹时**连这个参数都不发**，请求与旧版逐字节一致。
       const reusable = await findReusablePdfSplitJob({
         packMessageId: openId,
         sourceName: mat.n,
         totalPages: mat.pages,
+        ...(mat.sha256 ? { sourceSha256: mat.sha256 } : {}),
       })
       if (reusable?.segments?.length) {
         setProgress(`${mat.n}：复用已有识别结果`)
-        return { mi, partIndex: mat.partIndex, jobId: reusable.job_id, prefetched: reusable }
+        return {
+          mi,
+          partIndex: mat.partIndex,
+          jobId: reusable.job_id,
+          prefetched: reusable,
+          reuseBasis: reuseBasisOf(mat),
+        }
       }
 
       const bytes = await fetchAttachmentBytes(openId, mat.partIndex)
@@ -159,6 +185,8 @@ export async function runPdfTrack(args: {
         partIndex: mat.partIndex,
         jobId: await createPdfSplitJob(file, {
           packMessageId: openId,
+          // 写侧也落指纹：任务里没有 hash，下次按内容复用永远 miss
+          ...(mat.sha256 ? { sourceSha256: mat.sha256 } : {}),
           layoutMode,
           cloudBackend,
           dualEngines,
@@ -166,6 +194,7 @@ export async function runPdfTrack(args: {
           ocrJudgeEnabled,
         }),
         prefetched: null,
+        reuseBasis: null,
       }
     }),
   )
@@ -178,13 +207,16 @@ export async function runPdfTrack(args: {
   }
 
   const settled: PromiseSettledResult<AutoSplitResult>[] = []
+  const reuseBases: ReuseBasis[] = []
   let finished = 0
-  for (const { mi, partIndex, jobId, prefetched } of jobs) {
+  for (const { mi, partIndex, jobId, prefetched, reuseBasis } of jobs) {
     if (isStale()) break
     try {
       // 复用的任务已经是 review_required/completed，不必再轮询一轮
       const result = prefetched ?? (await pollJob(jobId, lease, onProgress))
       if (isStale()) break
+      // 只算**真的回写了**的那些：过期会话里的复用不该再弹提示
+      if (prefetched && reuseBasis) reuseBases.push(reuseBasis)
       finished += 1
       setProgress(`云端识别完成 ${finished}/${jobs.length}`)
       settled.push({
@@ -212,6 +244,7 @@ export async function runPdfTrack(args: {
     stale: isStale(),
     results: settled.flatMap((item) => (item.status === 'fulfilled' ? [item.value] : [])),
     failures: settled.filter((item) => item.status === 'rejected'),
+    reuseBases,
   }
 }
 

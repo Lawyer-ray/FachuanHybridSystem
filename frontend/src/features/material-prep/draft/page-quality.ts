@@ -22,16 +22,24 @@ export function readPageQuality(raw: unknown): PageQuality | null {
   const sparsePages = numList(src.sparse_pages)
   const blankPages = numList(src.blank_pages)
   const ocrFailedPages = numList(src.ocr_failed_pages)
+  const sourcesByPage = strMap(src.sources_by_page)
+  const noBboxPages = numList(src.no_bbox_pages)
+  const noBboxReason = strMap(src.no_bbox_reason)
   const docHints = strMap(src.doc_hints)
   const docMissing = readDocMissing(src.doc_missing)
   // 全空就当没有：让调用方少一层「有没有内容」的判断。
   // doc_missing 也算内容：它可能单独出现（知道缺什么、没给类型码），丢了就整张清单消失。
   // ocr_failed_pages 同理：它可能**单独**出现在一份其余完全干净的任务里（就是那几页没读到）。
+  // 三项 L1 字段同理：整份都有坐标时 no_bbox_pages 为空，但 sources_by_page 仍可能
+  // 单独存在（跨页段的逐页取字来源正是靠它）；丢了等于把「哪几页是本地 OCR」抹掉。
   const empty =
     graphicPages.length === 0 &&
     sparsePages.length === 0 &&
     blankPages.length === 0 &&
     ocrFailedPages.length === 0 &&
+    Object.keys(sourcesByPage).length === 0 &&
+    noBboxPages.length === 0 &&
+    Object.keys(noBboxReason).length === 0 &&
     Object.keys(docHints).length === 0 &&
     Object.keys(docMissing).length === 0
   if (empty) return null
@@ -40,6 +48,9 @@ export function readPageQuality(raw: unknown): PageQuality | null {
     sparse_pages: sparsePages,
     blank_pages: blankPages,
     ocr_failed_pages: ocrFailedPages,
+    sources_by_page: sourcesByPage,
+    no_bbox_pages: noBboxPages,
+    no_bbox_reason: noBboxReason,
     details: strMap(src.details),
     doc_hints: docHints,
     doc_missing: docMissing,

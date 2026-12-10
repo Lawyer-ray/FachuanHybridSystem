@@ -1,4 +1,6 @@
 import type { DraftState, EngineDisagreement, InjectionSignal, JudgeState, PageAnomaly, PageQuality } from '../types'
+import { DRAFT_SCHEMA_VERSION, withSchemaVersion } from './initial'
+import { ensureSegIds } from './seg-id'
 
 /**
  * draft_state 的「空占位」判别（store.open 与 api.setPackStatusRemote 共用）。
@@ -149,6 +151,25 @@ export function adoptLegacyPageQuality(d: DraftState): DraftState {
   if (sources.size > 1) return rest
   const mi = sources.size === 1 ? [...sources][0]! : 0
   return { ...rest, pageQualityByMi: { [String(mi)]: legacy } }
+}
+
+/**
+ * 草稿读入口的**唯一迁移闸门**。
+ *
+ * 为什么收在一处：兼容逻辑原先散在 `store.open` 的调用链上
+ * （`ensureSegIds` → `withDefaultNames` → `adoptLegacyPageQuality`），再加字段时
+ * 没人说得清哪一代草稿走过哪几步。这里把「老形状 → 当前形状」归一成一个函数；
+ * `withDefaultNames` 仍留在 UI 侧，因为它改的是展示名，不是持久化形状。
+ *
+ * 缺 `schemaVersion` = v1（本字段引入前的全部草稿）。未来版本（别的分支已经
+ * 升过）原样返回：老前端不得降级新草稿，也无法猜测它不认识的形状。
+ *
+ * 只做读时归一，**不写回后端**；下一次保存自然写成新形状。
+ */
+export function migrateDraft(d: DraftState): DraftState {
+  const from = d.schemaVersion ?? 1
+  if (from >= DRAFT_SCHEMA_VERSION) return d
+  return withSchemaVersion(adoptLegacyPageQuality(ensureSegIds(d)))
 }
 
 /**

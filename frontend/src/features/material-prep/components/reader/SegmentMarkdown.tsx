@@ -68,6 +68,8 @@ export function SegmentMarkdown({
   docPages = [],
   degeneratePages = [],
   columnAnomalies = [],
+  noBboxPages = [],
+  noBboxReason = {},
   onGotoPage,
   engineItems = [],
   engineKeys = [],
@@ -108,6 +110,13 @@ export function SegmentMarkdown({
   degeneratePages?: number[]
   /** 本段覆盖的列数突变页（含邻页列数详情，旧任务为空） */
   columnAnomalies?: ColumnAnomaly[]
+  /**
+   * 本段覆盖到、但没有定位框的页号（`page_quality.no_bbox_pages`，旧任务为空）。
+   * 缺省空数组：不传时渲染与引入前逐字一致。
+   */
+  noBboxPages?: number[]
+  /** 无坐标的成因码，键是页号字符串（`page_quality.no_bbox_reason`，可缺） */
+  noBboxReason?: Record<string, string>
   /** 点提示条跳原页；不传则提示条不可点（只陈述事实） */
   onGotoPage?: (page: number) => void
   /** 全卷引擎分歧（会先按本段页范围过滤，再按页号挂到该页第一行之前） */
@@ -184,13 +193,16 @@ export function SegmentMarkdown({
     engineKeys,
     pageNos: seg.refs.map((r) => r.p),
   })
-  const {
-    docByPage,
-    graphicPages: graphicSet,
-    degeneratePages: degenerateSet,
-    columnAnomalyByPage,
-    orphanHintPages,
-  } = groupDocHintsByPage({ docPages, graphicPages, degeneratePages, columnAnomalies, blocks })
+  const grouped = groupDocHintsByPage({ docPages, graphicPages, degeneratePages, columnAnomalies, blocks })
+  const { docByPage, graphicPages: graphicSet, degeneratePages: degenerateSet, columnAnomalyByPage } = grouped
+  const noBboxSet = new Set(noBboxPages)
+  // 无坐标页通常**一行定位块都没有**（正因如此才没有坐标），它们永远进不了正文行；
+  // 不并进 orphan 就等于这条提示只存在数据里。页归属仍用上面那张按页分组的表，
+  // 这里只把「本段覆盖到的无坐标页」补进 orphan 集合，不重算任何页归属。
+  const pagesWithRows = new Set(blocks.map((b) => b.page))
+  const orphanHintPages = [...new Set([...grouped.orphanHintPages, ...noBboxSet])]
+    .filter((p) => !pagesWithRows.has(p))
+    .sort((a, b) => a - b)
   /**
    * 没有定位块（本地 OCR / 旧任务）时没有「分块」这一档，落到渲染视图。
    * 归一在这里做而不是 useState 初值：hooks 必须跑在 `seg` 早返回之前，那时还拿不到 blocks。
@@ -267,6 +279,8 @@ export function SegmentMarkdown({
                       graphicPages={graphicSet}
                       degeneratePages={degenerateSet}
                       columnAnomalyByPage={columnAnomalyByPage}
+                      noBboxPages={noBboxSet}
+                      noBboxReason={noBboxReason}
                       onGotoPage={onGotoPage}
                       seg={seg}
                       engineChecked={engineChecked}
@@ -336,6 +350,8 @@ export function SegmentMarkdown({
                   graphicPages={graphicSet}
                   degeneratePages={degenerateSet}
                   columnAnomalyByPage={columnAnomalyByPage}
+                  noBboxPages={noBboxSet}
+                  noBboxReason={noBboxReason}
                   onGotoPage={onGotoPage}
                   seg={seg}
                   engineChecked={engineChecked}

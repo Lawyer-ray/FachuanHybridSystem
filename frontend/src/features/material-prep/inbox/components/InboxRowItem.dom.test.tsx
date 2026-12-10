@@ -9,7 +9,8 @@
  * 2. 点胶囊**不许**顺手把消息标已读（预案：行是拉伸按钮，事件会冒泡到它）；
  * 3. 多份才给展开箭头，展开后每份都能点，点第几份就预览第几份；
  * 4. 老数据（有 `has_attachments` 但没有 `attachments` 元信息）退回纯文本胶囊，
- *    不给一个点了没反应的假入口。
+ *    不给一个点了没反应的假入口；
+ * 5. 「N 份附件未转入」徽标只在源消息真有 `convert_skipped` 时才出来（见末尾 describe）。
  */
 import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -179,6 +180,55 @@ describe('InboxRowItem：归位状态徽标', () => {
       }),
     )
     expect(screen.getByText('待归位（2 个候选）')).toBeTruthy()
+  })
+})
+
+describe('InboxRowItem：未转入的附件', () => {
+  it('全部转成功（`convert_skipped` 为 null）→ 不显示徽标', () => {
+    renderRow(
+      row({
+        id: 11,
+        attachment_count: 2,
+        attachments: [
+          att(0, '起诉状.pdf', { convert_skipped: null }),
+          att(1, '证据清单.pdf', { convert_skipped: null }),
+        ],
+      }),
+    )
+    expect(screen.queryByText(/份附件未转入/)).toBeNull()
+  })
+
+  it('2 份被跳过 → 徽标写清份数，悬停给出每条的原因码', () => {
+    renderRow(
+      row({
+        id: 12,
+        attachment_count: 3,
+        attachments: [
+          att(0, '起诉状.pdf'),
+          att(1, '现场照片.png', {
+            convert_skipped: { at: '2026-12-10T09:00:00+08:00', code: 'HTTPSConnectionPool' },
+          }),
+          att(2, '转账凭证.pdf', {
+            convert_skipped: { at: '2026-12-10T09:00:01+08:00', code: 'TimeoutError' },
+          }),
+        ],
+      }),
+    )
+    const badge = screen.getByText('2 份附件未转入')
+    // 徽标只给份数（主题行只够一行）；哪几份、为什么进不来全放悬停里
+    expect(badge.getAttribute('title')).toBe(
+      '现场照片.png：取回失败（HTTPSConnectionPool）\n转账凭证.pdf：取回失败（TimeoutError）',
+    )
+    // 待办色而不是危险色：包已经建好、其余附件都能用，只是少了几份要补
+    expect(badge.className).toContain('bg-status-yellow-bg')
+    expect(badge.className).toContain('text-status-yellow-fg')
+  })
+
+  it('老数据没有 `convert_skipped` 这个键 → 不显示徽标、不崩', () => {
+    renderRow(
+      row({ id: 13, has_attachments: true, attachment_count: 1, attachments: [att(0, '送达回证.pdf')] }),
+    )
+    expect(screen.queryByText(/份附件未转入/)).toBeNull()
   })
 })
 

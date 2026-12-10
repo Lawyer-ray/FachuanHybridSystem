@@ -808,3 +808,71 @@ describe('质量提示条（页级识别风险）', () => {
     expect(container.querySelectorAll('[data-doc-hint]')).toHaveLength(0)
   })
 })
+
+/**
+ * 无坐标页提示（`page_quality.no_bbox_pages`）：这些页的字读出来了，只是点不出原页位置。
+ *
+ * 它是最弱的一类陈述，所以两条约束：① 同一页已有图纸/证件/退化/列数提示时排在最后，
+ * 不抢在「这页你根本看不出来是什么」前面；② 措辞按成因分，尤其 `text_layer` 是**正常
+ * 形态**（电子版 PDF 没让云端解析版面），说成「识别失败 / 重跑一次」会把一页正常内容
+ * 吓成故障页，还指错动作。
+ */
+describe('无坐标页提示（no_bbox_pages）', () => {
+  /** 本段只覆盖 P1（`blocks` 两行都在 P1），reason 缺省 = 后端没给成因码 */
+  function noBbox(reason?: string) {
+    return { noBboxPages: [1], ...(reason ? { noBboxReason: { '1': reason } } : {}) }
+  }
+
+  it('本地 OCR 兜底 → 说清没有坐标，并给出「只对这一页补版面」这条出路', () => {
+    const { container } = render(<SegmentMarkdown {...base(noBbox('local_ocr'))} />)
+    const hint = container.querySelector('[data-no-bbox-hint]') as HTMLElement
+    expect(hint.textContent).toContain('此页由本地 OCR 兜底，没有坐标')
+    expect(hint.textContent).toContain('要精确取材可只对这一页补版面')
+  })
+
+  it('文本层直取 → 只说「补版面才有坐标」，不许说成失败或重跑', () => {
+    const { container } = render(<SegmentMarkdown {...base(noBbox('text_layer'))} />)
+    const text = container.querySelector('[data-no-bbox-hint]')!.textContent ?? ''
+    expect(text).toContain('电子版直取的文本层')
+    expect(text).toContain('补版面')
+    expect(text).not.toContain('失败')
+    expect(text).not.toContain('重跑')
+  })
+
+  it.each(['no_layout', 'empty_layout'])('云端没给版面（%s）→ 说清成因', (reason) => {
+    const { container } = render(<SegmentMarkdown {...base(noBbox(reason))} />)
+    expect(container.querySelector('[data-no-bbox-hint]')!.textContent).toContain('云端未返回这页的版面')
+  })
+
+  it('未知成因码 / 没有成因码 → 只说「此页没有坐标」，不猜该做什么', () => {
+    const known = render(<SegmentMarkdown {...base(noBbox('future_code'))} />)
+    expect(known.container.querySelector('[data-no-bbox-hint]')!.textContent).toBe('此页没有坐标')
+    known.unmount()
+    const absent = render(<SegmentMarkdown {...base(noBbox())} />)
+    expect(absent.container.querySelector('[data-no-bbox-hint]')!.textContent).toBe('此页没有坐标')
+  })
+
+  it('同一页已有其它提示时排在最后（最弱的一句陈述）', () => {
+    const { container } = render(
+      <SegmentMarkdown {...base({ ...noBbox('local_ocr'), graphicPages: [1], degeneratePages: [1] })} />,
+    )
+    const degenerate = container.querySelector('[data-degenerate-hint]') as HTMLElement
+    const graphic = container.querySelector('[data-quality-hint]') as HTMLElement
+    const noBboxHint = container.querySelector('[data-no-bbox-hint]') as HTMLElement
+    for (const earlier of [degenerate, graphic]) {
+      expect(earlier.compareDocumentPosition(noBboxHint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+  })
+
+  it('无坐标页整页没有正文时提示仍然出现（没有坐标的页往往连定位块都没有）', () => {
+    const { container } = render(
+      <SegmentMarkdown {...base({ noBboxPages: [147], noBboxReason: { '147': 'local_ocr' } })} />,
+    )
+    expect(container.querySelector('[data-no-bbox-hint]')).toBeTruthy()
+  })
+
+  it('既有调用方不传 noBboxPages → 一条都不多（与引入前逐字一致）', () => {
+    const { container } = render(<SegmentMarkdown {...base()} />)
+    expect(container.querySelector('[data-no-bbox-hint]')).toBeNull()
+  })
+})
