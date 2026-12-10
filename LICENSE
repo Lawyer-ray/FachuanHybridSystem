@@ -25,13 +25,13 @@ SOFTWARE.
 （2026-11-29 起适用 · 中文为正式文本，英文译本仅供参考）
 ================================================================================
 
-上面 MIT 条款的授予，以遵守本节三项禁止性条款为条件。任何取得本软件副本的人
+上面 MIT 条款的授予，以遵守本节四项禁止性条款为条件。任何取得本软件副本的人
 （个人、律所、公司或其他组织，下称「使用者」）均受其约束。
 
 本文件首部版权声明所载之著作权人，下称「作者」。
 
 --------------------------------------------------------------------------------
-开源的目的（三禁止的立法理由；本节本身不额外增加限制）
+开源的目的（四项禁止的立法理由；本节本身不额外增加限制）
 --------------------------------------------------------------------------------
 
 作者公开源码，是为了**推动整个法律行业的技术进步**：让更多律所、更多团队读到、改到、
@@ -43,7 +43,7 @@ SOFTWARE.
 要拦下的东西。如果一份副本最终变成某个人的商品，那它就没有再被传播的价值。
 
 如果公开不是为了推动进步，而只是让别人拿去卖——那就不再符合作者提供源码的本意，
-下文三项禁止性条款就是为这件事写的。
+下文四项禁止性条款就是为这件事写的。
 
 一、禁止打包对外提供服务
 
@@ -85,8 +85,33 @@ SOFTWARE.
     迁移、定制开发、运维、代运营、培训、技术支持收费。费用名义、支付方式（金钱、
     实物、股权、分成、置换、捆绑交易）在所不问。
 
+四、禁止换皮参赛
+
+    使用者不得将本软件（含其修改版、衍生版、裁剪版、二次封装版，以及与其他代码、
+    模型、数据、界面、硬件组合后的产物）改换名称、Logo、界面外观、作者署名或
+    来源标识后，作为参赛作品、评奖作品、路演材料或演示样板，提交至任何竞赛、
+    黑客松、挑战赛、创业大赛、行业评比、招标演示或类似活动（无论是否营利，
+    无论由官方机构、平台、行业协会、高校还是媒体主办）。
+
+    包括但不限于：
+
+    (1) 改名换皮后以「原创作品」报名，未在作品说明与代码仓库中如实注明来源于
+        本软件及作者；
+    (2) 删除、替换、遮挡本文件的版权声明、作者署名或仓库地址，使他人无法识别
+        真实出处；
+    (3) 以本软件的界面、演示、功能作为参赛作品的实质内容，而参赛者并未作出
+        相应贡献；
+    (4) 以「基于开源项目二次开发」报名，却在宣传、答辩或获奖材料中把自己表述为
+        该项目的作者或原创方。
+
+    保留原作者署名、仓库地址，并在作品说明中如实标注「基于本软件二次开发」的
+    展示与使用，不属于「换皮」；但据此主张参赛者原创并申报获奖，仍属本条禁止
+    的情形。
+
+    已取得作者书面同意的参赛、评奖与路演，按书面许可载明的范围与期限执行。
+
 --------------------------------------------------------------------------------
-下列行为不受上述三项限制（属于明确允许的使用）
+下列行为不受上述四项限制（属于明确允许的使用）
 --------------------------------------------------------------------------------
 
 1. 自用：使用者为自己，以及其所属的同一机构内部的成员、员工、同事，下载、
@@ -106,7 +131,11 @@ SOFTWARE.
 5. 第三方组件：本软件使用的第三方依赖与素材各按其自身许可证授权，本节不改变其
    条款；本节同样不改变已由第三方获得授权的部分。
 
-6. 作者：作者本人，以及持有作者书面授权的合作方，不受上述三项限制。
+6. 作者：作者本人，以及持有作者书面授权的合作方，不受上述四项限制。
+
+7. 如实署名的展示与交流：保留原作者署名与仓库地址、并标注「基于本软件二次
+   开发」的技术分享、课程、文章、开源仓库与演示，不属于第四项的「换皮」。
+   （据此参赛并主张原创的，见第四项。）
 
 --------------------------------------------------------------------------------
 效力、终止与例外
@@ -136,7 +165,7 @@ ENGLISH TRANSLATION — FOR REFERENCE ONLY; THE CHINESE TEXT ABOVE GOVERNS
 ================================================================================
 
 The permission granted by the MIT License above is conditioned upon the
-following three restrictions. They bind every person obtaining a copy of the
+following four restrictions. They bind every person obtaining a copy of the
 Software (an "User"). "Holder" means the copyright holder named in the
 copyright notice at the top of this file.
 
@@ -185,7 +214,28 @@ do not sell it.
    functionality. The label of the fee and the form of payment (cash, goods,
    equity, revenue share, barter, bundling) are irrelevant.
 
-Permitted uses (not subject to the three restrictions above): (a) internal use
+4. No rebranded competition entries. The User shall not change the Software's
+   name, logo, interface appearance, authorship or source identification
+   (including modified, derivative, trimmed or re-wrapped versions, and
+   products combining the Software with other code, models, data, interfaces
+   or hardware) and submit it as an entry, award submission, pitch material or
+   demo to any competition, hackathon, challenge, startup contest, industry
+   award, tender demonstration or similar event, whether or not profitable and
+   whoever the organizer is. This includes, without limitation: entering it as
+   an "original work" after rebranding without honestly stating in the
+   submission and repository that it derives from the Software and its author;
+   removing, replacing or obscuring the copyright notice, author attribution or
+   repository address; using the Software's interface, demo or functionality as
+   the substance of an entry to which the entrant did not contribute; and
+   presenting oneself as the author or originator of the Software in
+   submissions, defences or award materials while claiming a derivative work.
+   Showing or using a derivative that keeps the original author attribution,
+   the repository address and a clear "built on the Software" statement is not
+   "rebranding"; claiming it as the entrant's original work and seeking an
+   award for it is still prohibited. Entries, awards and pitches covered by the
+   Holder's prior written consent are governed by that consent.
+
+Permitted uses (not subject to the four restrictions above): (a) internal use
 by the User and by members, employees and colleagues of the same organization;
 (b) using the Software as an internal tool to run the User's own business,
 including a law firm providing legal services to its own clients — the
@@ -195,7 +245,10 @@ research, evaluation, security auditing, technical writing and commentary;
 (d) use and disposal of outputs produced with the Software; (e) third-party
 dependencies remain under their own licenses; (f) the copyright holder named at
 the top of this file and parties holding the Holder's written authorization are
-not subject to the three restrictions.
+not subject to the four restrictions; (g) technical talks, courses, articles,
+open repositories and demos that keep the original author attribution and
+repository address and state that they are built on the Software are not
+"rebranding" within restriction 4.
 
 Effect and termination: these restrictions prevail over the MIT text where they
 conflict; the remaining MIT terms (copyright and permission notice inclusion,
