@@ -1,221 +1,224 @@
-# 借鉴研究：`legal-material-organizer` 对「材料预处理」的意义
+# 借鉴研究：`legal-material-organizer` → 材料预处理（第二轮 · 实证版）
 
-> **上游**：`github.com/cat-xierluo/legal-skills` → `skills/legal-material-organizer` v0.17.1
-> （CC-BY-NC-4.0；本仓库 MIT。**只借鉴契约与数据结构设计，不复制代码**）
-> **下游**：`frontend/src/features/material-prep`（阅读器 / 自动识别 / 归案）、
-> `backend/apps/{pdf_splitting,message_hub,document_parsing}`
-> **调研方式**：读全 `SKILL.md`（317 行）+ 7 份 references（1067 行）+ 5 个脚本里所有 `raise` 校验路径；
-> 逐项对照本仓库现行实现与代码注释里记录的线上事故。
-> **一句话结论**：它的**数据契约与闭环约束**值得借，它的**交付形态（Markdown 落盘 + 文件系统移动）不要借**。
-> 我们有一半做得比它深；缺的是另一半——**台账与闭环**。
-
----
-
-## 一、它到底是什么
-
-一个给 Claude/Codex 用的 Skill：把律师收到的任何材料包（单文件 / 目录 / 压缩包 / 聊天导出 / 图片 / 音视频）
-变成「可阅读、可追溯、可移交」的标准化材料包，**但不做案情分析和法律意见**。
-
-它的分量不在 SKILL.md 的散文里，在四样东西上：
-
-### 1. 五个数据容器（`materials_manifest.json`）
-
-| 容器 | 解决什么 |
-|---|---|
-| `materials` | 单份材料入库记录，`material_id`（`M-000001`）稳定主键 |
-| `material_sets` | 需要**共同读取**的一组材料（聊天组、文档组、待复核组） |
-| `variants` | 同一材料的不同**可读形态**：原件 / OCR md / ASR 转写 / 视觉摘要 / 清洗稿，各带 `file_hash`、`generator`、`parent_variant_id` |
-| `processing_runs` | 每次处理的过程记录：`run_type`、`status`、`producer`、输入输出变体、起止时间、失败原因 |
-| `follow_up_candidates` | 后续候选动作：补材料 / 重 OCR / 人工复核 / 交给下游分析 |
-
-关键字段：`primary_readable_variant_id`（**当前权威可读文本是哪一份**）、`readability_status`（六值受控）、
-`processing_need`（待处理动作）、`source_chain` + `parent_material_id`（来源链）、`needs_human_review` + `review_reasons`。
-
-### 2. 四条硬约束（代码里有对应校验，不是口号）
-
-- **STORAGE-SEPARATION**：源目录放交付物；`archive/` 只放结构化元数据 + Markdown 投影；解压产物进 `work/`（每次扫描前重建）。
-  元数据里**禁止**出现正文、OCR 全文、媒体文件。
-- **TRACEABILITY-INTEGRITY**：展示编号、变体、材料组、父子来源、后续候选**都只能引用存在的材料记录**。
-- **PROCESSING-CLOSURE**：「`completed` 必须同时关联材料 + 预处理候选 + 处理运行 + 主可读变体；
-  不得仅修改状态字段来冒充处理完成」。落到脚本上是 `material_processing_handoff.py` 里一串 `raise`：
-  非 `completed` **不得**登记 `output_path`/`variant_kind`；`output_path` 必须是 `work_dir` 内的**普通文件**、非符号链接、真实存在。
-- **UNCERTAINTY-ROUTING**：可读性未知 / 部分可读 → 必须生成后续候选或人工复核标记，不许沉默。
-
-### 3. 工具中立的交接合同
-
-`export`（导出待处理任务：只说「这份材料需要什么**能力**」）→ 任何工具去处理 → `record`（回写：
-`capability` ∈ {ocr, asr, visual_understanding, text_extract, web_capture, clean_markdown}）。
-**不绑定任何模型/服务/脚本路径**。`extra_json` 上限 8KB 且禁正文键。
-
-### 4. 验收是可执行的
-
-`check_material_manifest.py --verify-files` 按清单登记的路径 **重算 SHA-256** 核对磁盘：
-产物被改动、删除、换成符号链接 → 验收失败；不带该参数只验内部结构，回执诚实标 `files-unverified`。
+> **上游**：`github.com/cat-xierluo/legal-skills` → `skills/legal-material-organizer` v0.17.1（CC-BY-NC-4.0；本仓库 MIT，只借契约与结构设计，不复制代码）
+> **方法**：上一版是**读它的文档**得出的结论，多处被实测推翻。本轮用 4 条并行车道重做：
+> ① 把 164 页真实卷宗 + 93 页证据册 + docx + jpg + 双层 zip 组成混合包，**真跑** `scan_materials.py` / `handoff export·record` / `check_manifest --verify-files`；
+> ② 只读导出 `fachuan_dev` 全部非空草稿 + 旗舰 job 的 `analysis/*.json` 做 join 实测；
+> ③ 逐条 steel-man 推演上游约束套在我们数据流上的后果；
+> ④ **盲测**设计 12 道题（不看任何结论文档），再给两套模型打分。
+> 证据文件：`/tmp/lmo-eval/{A-upstream,B-our-data,C-steelman,D-qset,E-verdict}.md`（脱敏，全部只读复现）。
 
 ---
 
-## 二、我们已经在它前面的部分（不要再抄回去）
+## 0. 三句话结论
 
-| 维度 | 它 | 我们 | 结论 |
+1. **上游的数据模型大部分是空壳**：`variants` 12/12 都是 `original`、`reference_level` 12/12 是字面量 `D`/`0`、`annotation_*` 全 null 且无写入方、`ocr_status`/`ocr_output_path` 是死字段（record 回写也不更新）、`readability_status` 只是**扩展名查表**（`.txt`=readable、PDF=unknown）。真正硬的是**契约与校验**：export 任务契约、record 的白名单 + `work_dir` 边界、check 的四道约束 + **真算 SHA-256**。
+2. **它的 schema 里没有「页」**：164 页 68MB 扫描件与 93 页电子件得到完全相同的 `unknown → partial` + `need_ocr_or_visual`，页数/页号/坐标/人工编辑/消息流转五类事实一条都不表达 → 12 道评测题它只独立答得出**半道**（Q12 的来源链）。
+3. **我们的问题不是缺字段，是"已经算出来的过程事实没落到律师看得见的那一层"**：
+   `mdDrift` **0/112 段**、`manualEdit` **0/112 段**、`pagesUnknown` **0/11 mats**、`ocr_failed_pages` 非空 **0/9 份**、
+   有坐标的页 **135/164**（缺的 29 页 **恰好等于**本地 OCR 取的 29 页）。
+   → **要抄的不是它的字段骨架，是它的闭环纪律；要补的是我们自己算出来却没落盘的页级事实。**
+
+---
+
+## 1. 盲测评分矩阵（12 题 × 两套模型）
+
+题集来自真实劳动与真实事故（`ocr_failed_pages` 的 2026-11-25 静默丢页、68MB 整卷、`mdDrift`、`layout_unavailable_reason`、证件缺字段…），
+R=只靠识别快照可答，F=只靠流转可答，J=两边对账才答得出。
+
+| 题 | 上游模型（实跑） | 我方模型（DB+产物实测） | 判定 |
 |---|---|---|---|
-| 取字与版面 | 明示「不检测 PDF 文字层，不内置 OCR/ASR/网页读取」，全交给外部能力 | 逐页三级选路（文本层 → 页缓存 → 云端整本 → 本地 OCR）+ 抽样判 `material_kind` + `layout_mode` 开关 + 缓存档位隔离（`_text_v2`/`_layout_v2`） | **我们更深** |
-| 识别质量 | 只有 `readability_status` 六值 | 图形页 / 稀疏页 / 空白页 / **取字失败页** / 证件缺字段（`doc_missing`）/ 退化页 / 表格列数突变 / 跨页文字不一致 | **我们更深** |
-| 坐标对照 | 无 | bbox 三家归一化 0–1 + `approx` 虚线区分"近似整页框" | **我们更深** |
-| 多引擎 | 无此概念 | 双引擎分歧清单 + 自动裁定 + 四道闸门 + `JudgeGateReason`（开了没生效必须说清原因） | **我们更深** |
-| 人工保护 | 「未确认不动手」的流程纪律 | `manualEdit` 痕迹 + 重跑前冲突询问（且在**提交云端任务之前**问）+ 恢复初始分段 | **平手，各有侧重** |
-| 不确定性的诚实表达 | `readability_status = unknown` | `pagesUnknown`（页数是猜的，下游覆盖判断必须走保守分支）、`mdDrift`（两视图不同步必须看得见）、`NOT_VERIFIED` 同款措辞 | **我们更细** |
-| 压缩包安全 | 10000 条 / 2GB / 路径穿越 / 符号链接 / 设备文件 | 1000 条 / 8GB / 压缩比 >100 判炸弹 / 流式增量计数不信 infolist / 嵌套不递归 / 加密与分卷预检拒绝 | **同级**（不必抄） |
-| 增量与缓存 | `material_key = sha256:` 做增量匹配 | SHA-256 × 档位 × 页号页缓存 + 指纹回扫 | **同级** |
+| Q01 少了一页？ | 不能，无 `page` 字段 | 半：字段存在（`page_quality_summary.py`），但旗舰 164 页任务产的是旧 6 键，`ocr_failed_pages` 非空 **0/9** | 我方 |
+| Q02 宗地图在哪页？ | 不能，无页无内容分类 | **能**：`graphic_pages` 6 页（41/98/100/101/**147/148**）、`sparse` 21 | 我方压倒 |
+| Q03 这句在第几页哪个位置？ | 不能，无 rect | **能但有硬洞**：`positioned` 覆盖 135/164，缺的 29 页 == `source_method='ocr'` 的 29 页（集合相等=True） | 我方 |
+| Q04 列表改对了正文还是旧的？ | 不能，无块概念 | 半：机制齐，实盘 **`mdDrift` 0/112** | 我方 |
+| Q05 开了补版面还是点不出框？ | 不能 | 半：`layout_unavailable_reason` 后端产、`summary_contract.py` 明写「界面不展示」，前端 0 处消费 | 我方半场（有意） |
+| Q06 身份证号没读出来翻哪页？ | 不能 | **能**：`doc_hints={23:id_card,30:marriage}`、`doc_missing` 2 条 | 我方 |
+| Q07「缺：—（建议整页核对）」能跳过吗？ | 不能 | **能**，且语义是设计过的（`missing: []` ≠ 没问题） | 我方 |
+| Q08 同一枚章两种写法？ | 不能 | 半：`inconsistencies` 只活在 `summary_payload`（8/11 有键、**1/11 非空**），草稿 **0/9** | 我方（允许读 summary 时） |
+| Q09 两引擎打架怎么一条没裁？ | 不能 | 半：分歧 2/9 草稿、judge 总账 2/11 job；旗舰 332 条分歧**无 judge 键** | 我方 1/11 |
+| Q10 昨天逐字改的 3 段还在吗？ | 不能，无编辑模型 | 半：机制齐，实盘 **`manualEdit` 0/112**（只有 legacy `manual:true`） | 我方 |
+| Q11 归案后点开怎么是整卷？ | 不能，无页数 | 半：`pagesUnknown` 机制齐，实盘 **0/11** | 我方 |
+| Q12 客户发了几次、哪个压缩包、重复了吗？ | **半**：`!/` 全链 + 12/12 sha256，但无消息概念、无去重（`grep dedup` 0 命中） | 能：`(source,message_id)` 唯一 + `received_at` + `expanded_from`，但嵌套不递归、转换跳过附件只 warning | 我方（上游在"哪一条"上更精细） |
 
-> 结论：**凡是"怎么把字读出来"的部分，我们已经领先，不要往回退。**
-
----
-
-## 三、值得借的十条
-
-### B1 · 变体登记与「主可读正文」 〔P1〕
-
-- **它的做法**：一份材料可同时存在原件 / OCR md / 清洗稿 / 视觉摘要；`primary_readable_variant_id` 指向当前权威文本，其余保留可回溯。衍生内容**不混进主记录**，走 `variants` + `processing_runs`。
-- **我们的缺口**：正文只有**一个槽位** `Segment.md`；重跑自动识别时 `keep` 分支只把人工正文搬回新分段（`auto-split-apply.ts` 的 `applyAutoSplitPreservingEdits`），**上一版机器正文直接消失**；`manualEdit.md` 只记一个 boolean。双引擎分歧管的是**框**，不是正文。
-- **落点**：`Segment.mdSource`（最小版：`{kind: 'text_layer'|'cloud'|'local_ocr'|'manual', engine?, jobId?, segPk?, at, mdHash}`）+ 可选 `mdPrev`（上一版正文，限 1 版）。段头显示「这段字哪条路读出来的」——`segment-backend-note.ts` 已经在做同类的**来源归因**（哪几段是规则引擎兜的），扩展口径一致。
-- **判据**：任一段能回答「这次正文是谁产出的、上一版是什么」；重跑不再丢版本。
-
-### B2 · 处理运行台账（`processing_runs`） 〔P1〕
-
-- **它的做法**：每次处理一条记录（类型 / 状态 / 生产者 / 输入输出变体 / 起止时间 / 失败原因），且**回写必须挂 `candidate_id`**——处理不能凭空发生。
-- **我们的缺口**：`PdfSplitJob` 在后端有，但草稿里只剩**结果**；进度与 summary 是会话态。律师第二天打开包，看不到"上次跑的是哪一次、用了几个引擎、失败过没有"。`judgeState` 落草稿的理由（"律师真正会问的时机是明天再打开这个包"）**完全适用于 run 历史**，但我们只落了 judge 那一项。
-- **落点**：`DraftState.runs?: RunRecord[]`（`{id, kind: 'auto_split'|'ocr'|'office'|'photo', engines[], targets: mi[], status, startedAt, finishedAt, error?, costHint?}`，上限 20 条滚动）。与 `judgeState` 同级持久化。
-- **判据**：「这包为什么没有坐标 / 为什么这批是规则引擎兜的 / 上次哪位失败」全部能从台账回答。
-
-### B3 · 完成判定的闭环（PROCESSING-CLOSURE）——落成代码，不是注释 〔P0〕
-
-- **它的做法**：`completed` 必须关联材料 + 候选 + 运行 + 主可读变体四件套；产物必须在 `work_dir` 内、非符号链接、真实存在；验收时**重算 SHA-256**。
-- **我们的缺口**：`quality-types.ts` 里 `ocr_failed_pages` 的注释记录着 2026-11-25 的真实事故——某页整案核心事实（标的金额 + 生效刑事判决编号）**静默消失**，任务却是成功的。`mdDrift` 是同一条原则，但只覆盖"块 vs 正文"这一对；**没有任何一处校验"段标了已识别、正文却为空/少页"**。归案时的页数只用过一次，且是"是否覆盖整份 → 可省切页往返"的**优化**，不是门禁。
-- **落点**：
-  1. 段级「已识别」判定 = `md` 非空 ∧ 页覆盖集合 == `refs` 集合 ∧ 无 `ocr_failed_pages` 命中（纯函数，进 `draft/`）；
-  2. 归案前**覆盖对账**：每个源 `mats[mi].pages` vs 各段 `refs` 并集，缺页 / 重页 / 页数未知 → 阻断或显式确认（`pagesUnknown` 已有保守分支先例）；
-  3. 失败一律带 reason code（`JudgeGateReason` 是现成范式）。
-- **判据**：任何"标了成功但内容缺一块"的情形，在 UI 上一定看得见；归案前不可能带着缺口悄悄过去。
-
-### B4 · 不确定路由 → 一张「这包还剩哪几件事」的台账 〔P0〕
-
-- **它的做法**：`follow_up_candidates` 四种类型（预处理 / 人工复核 / 补材料 / 交给下游），带优先级与状态机（`candidate → completed` 必须闭环，`failed` 必须保留复核候选）。
-- **我们的缺口**：`DocTodoDrawer`（证件页待补录）是**单类**清单，写得很好（按缺字段数排序、`缺：—（建议整页核对）` 不装作没问题），但同类信号散在各处：图形页、取字失败页、跨页不一致、`layout_unavailable_reason`、未识别素材、分歧待核对。
-- **落点**：`draft/todos.ts` **纯函数派生层**（不吃 I/O），输入 = `pageQualityByMi` + `inconsistencies` + `engineDisagreements` + `mats` 未识别状态，输出统一 `{code, 严重度, 定位(源+页), 一键跳转, 可标记已处理}`；"已处理"复用 `engineChecked` 的键式持久化。`DocTodoDrawer` 成为它的一个筛选视图。
-- **判据**：打开任一材料包，10 秒内能列出"还有几件事、分别翻哪一页"，且每条可跳。
-
-### B5 · 身份与展示分离（`material_id` vs `display_code`） 〔P2〕
-
-- **它的做法**：稳定主键永不进律师视野；展示编号可随理解调整，且**改展示编号不改身份**；旧编号进 `legacy_ids`。
-- **我们的缺口**：`Segment.id`（本地稳定）vs `fn`/`fnAuto`（可改，改过就不再跟随）已经分离得不错；`splitRef`（`jobId` + `pk`）必须贴身带、丢了就只能靠页范围猜——这条注释写得比上游还警醒。**没做**的是：归案后的文件名即展示名，没有"编号"这一层；`DraftState` 也没有 `schemaVersion`。
-- **落点**：若将来做归案后的目录/文件命名（前置动作是 `DRAFT_SCHEMA` 与前缀规则），照上游"身份 / 展示 / 旧值"三分。
-- **判据**：重命名不改变任何后端引用；编号重复可以被机器检出。
-
-### B6 · 三层存储分离 → 草稿别当仓库存正文 〔P2〕
-
-- **它的做法**：交付物 / 元数据 / 工作副本三处分离，工作副本**可重建**且每次扫描前清空；元数据里禁正文。
-- **我们的缺口**：`draft_state` 存 `Segment.md` + `positioned blocks`（坐标可能上千块）+ 质量统计，单条 JSON 可以很大；而 1GB 附件曾直接把标签页内存吃满（`fetchAttachmentBytes` 整份 ArrayBuffer 驻留，现已加预算）。
-- **落点**：给 `draft_state` 设**体积预算**：超限时先丢 `blocks`（保 `md`）、再丢 `details`，**并把丢掉的字段写进草稿**（`dropped: ['blocks']` + 原因）——照 `layout_unavailable_reason` 的诚实口径，不静默降级。进一步可把整本 md / 全量坐标改成按需拉。
-- **判据**：164 页卷宗的草稿保存/加载不因体积拖垮；任何字段被丢弃都有显式记录。
-
-### B7 · 字段治理：`schemaVersion` + 受控值 + `extra_json` 逃生舱 〔P0，最便宜〕
-
-- **它的做法**：固定语义用结构化字段，不稳定内容进 `extra_json`（≤8KB、禁正文）；关键枚举全部受控（`readability_status` / `processing_need` / `variant_kind` / `run_type` / `status`）；未知值不崩、不误报。
-- **我们的缺口**：material-prep 里 **34 个文件、81 行注释**在讲「旧草稿/旧任务没有这个键 → 缺省按 X 处理」。兜底本身写得极好（`Inconsistency.kind` 的字符串兜底 + 未知值回退 `frequency` 是范式），但**没有一个 `schemaVersion` 统一表述"这是第几版草稿"**，也没有一份受控值总表；新增一个识别能力就要在 N 处补同样的兜底。
-- **落点**：`DraftState.schemaVersion: number` + 本文件附录式的一页受控值表 + 一条规范：「后端新增取值 → 前端按字符串兜底 + 未知值走保守分支 + 注释写清回退口径」。
-- **判据**：新增识别能力时，兜底改动收敛到 1–2 处；"这草稿是哪一代"可从数据回答。
-
-### B8 · 事前清单 + 按需处理（成本闸两条线） 〔P1〕
-
-- **它的做法 A（干跑）**：chat-html 路径强制 `--chat-html-dry-run` 先出清单，律师确认域名与数量后才真下载，最后在清单末尾追加"外部资源抽取对账"小节。
-- **它的做法 B（按需注解）**：`注解判断表`——证件证书 / 合同正文 / 判决书「OCR 原文已自解释，不注解」；只有截图、聊天、现场照片才追加中性注解。
-- **我们的缺口 A**：`askRerunChoice` 已经在**提交云端任务之前**算冲突（位置正确），但没有一张"本次将花多少"的清单：几页、走哪条路、跳过哪些、开 `layout` 会多花多少。归案侧 `AssignModal` 也只有一句"将追加到所选案件"，没有"将写到哪个目录、哪些会重命名"。
-- **我们的缺口 B**：对已经能直接读的正文再跑 LLM 摘要/命名的成本闸没有成文判据。
-- **落点**：识别前一张「预计页数 × 引擎 × 跳过清单」；归案前一张「目标路径 + 重命名清单」。成本闸写成一张"什么材料不值得再花钱"的判据表（可放进 `backend/apps/pdf_splitting/DISPATCH.md`）。
-- **判据**：所有会花钱 / 会移动文件的动作，都先看清单再执行。
-
-### B9 · 拒绝也要留痕并可展示 〔P2〕
-
-- **它的做法**：下载被拒、解压越界、OCR 失败，一律写入 `review_reasons` 与 `processing_runs.error_message`——**拒绝本身是事实，不是异常**。
-- **我们的现状**：压缩包防线已经很强（穿越条目「直接丢弃并计数」）；但拒绝原因散在不同层的 toast 与日志里。
-- **落点**：拒绝/跳过统一进 `reviewReasons` 同款结构，归并进 B4 的待办台账。
-- **判据**："为什么这份材料没被处理"在 UI 里有答案，不用翻日志。
-
-### B10 · 能力与供应商解耦 〔P2〕
-
-- **它的做法**：任务只说"需要 ocr / asr / visual_understanding"，不说用哪个服务；新增能力不改调度。
-- **我们的现状**：`CLOUD_ENGINES` 把**供应商**当选项给律师勾选（这是对的，律师要知道在为谁付费），但"能力"维度没有独立表达；`layout_unavailable_reason` 已是"能力不可用"的先例。
-- **落点**：调度层按 capability（ocr / layout / asr / visual）分层，供应商是实现；前端仍按供应商展示与计费。
-- **判据**：接第三家引擎不改选路逻辑，只加实现。
+**三个口径杠杆**（会影响评分，需拍板见 §7）：是否允许读 `summary_payload`（Q05/Q08/Q09 的及格线只靠它满足）、默认 `layout_mode` 代码与文档不一致、以及"无数据必须说无数据"这条判分口径。
 
 ---
 
-## 四、明确不借的五条
+## 2. 上游实测：哪些字段是真的，哪些是壳
 
-1. **`reference_level` A/B/C/D + `reference_score`（参照度评分）**
-   它把"材料价值"量化并排序。本系统明确不做证据标签与证明力评价，一旦引入，`A001` 这种编号会被律师读成"这是第一档证据"。
-   要排序只用**过程事实**（缺几个字段、是否缺页、是否待复核），不用价值判断。
-
-2. **三份 Markdown 交付物（材料清单 / 材料说明 / 材料综合分析）**
-   我们已有 UI + DB。再落一份 md 到磁盘，就是第二个事实源，必然漂移——这正是仓库反复强调的"禁止手抄一棵平行树"。
-
-3. **「律师确认 → 批量移动 + 重命名 + 回写引用」的文件操作流程**
-   我们的归案是交互式的、写入 DB 后由后端建目录。照抄会把可回滚的数据库事务换成不可回滚的文件操作。
-
-4. **`archive/` / `work/` 的目录形状本身**
-   那是单用户 CLI 在文件系统上的约束。只借"元数据与工作副本分离、工作副本可重建"这条**原则**。
-
-5. **「不检测 PDF 文字层，把判断全交给能力方」的能力中立原教旨**
-   我们的抽样判定是为了**控成本 + 拿坐标**（电子页零成本、扫描页上云）。退回"全交出去"等于放弃这两项收益。
-
----
-
-## 五、优先级与改动面（估算）
-
-| 序 | 项 | 主要落点 | 量级 | 为什么这个顺序 |
-|---|---|---|---|---|
-| P0-1 | **B7** `schemaVersion` + 受控值表 | `types.ts`、`draft/index.ts` | 0.5d | 最便宜，且后面每一项加字段都受益 |
-| P0-2 | **B3** 完成判定闭环（段级已识别 + 归案覆盖对账） | `draft/` 纯函数 + `use-assign-launch.ts` | 1.5d | 唯一直接对应**已发生事故**的一项 |
-| P0-3 | **B4** 待办台账（`DocTodoDrawer` 一般化） | `draft/todos.ts` + 右栏一个入口 | 2d | 把散落的 7 类信号收成一张律师能用的清单 |
-| P1-1 | **B1** 正文来源 + 上一版 | `Segment.mdSource` + 段头 | 1.5d | 重跑不再丢东西；来源归因已有先例 |
-| P1-2 | **B2** 运行台账 | `DraftState.runs` | 1d | 与 `judgeState` 同构，几乎照抄 |
-| P1-3 | **B8** 事前清单（识别成本 / 归案路径） | 工具栏 + `AssignModal` | 1.5d | 花钱与移动文件前的最后一道闸 |
-| P2 | **B5/B6/B9/B10** | — | 各 0.5–1.5d | 结构性改善，不紧急 |
-
-**不建议一次性全做**：B3 + B4 是"律师可感知的正确性"，其余是"工程可维护性"。先做 P0。
-
----
-
-## 六、需要主人拍板的三个取舍
-
-1. **草稿瘦身（B6）**：正文与坐标留在 `draft_state`（离线可读、刷新即见），还是按需从后端拉（草稿小、多一次请求）？
-   现状是"都留"，代价是大卷宗草稿可能很重。倾向：留 md、**超限才丢坐标并留痕**。
-2. **归案命名要不要引入编号（B5）**：`A001 xxx.pdf` 这类前缀，是律师文件管理习惯，还是对律师来说是噪音？
-   这直接决定要不要做 `display_code` 这一层。
-3. **待办台账是否成为归案门禁（B3×B4）**：哪些 todo 未清零时**不许**归案（缺页？取字失败页？），哪些只是提示？
-   这是产品判断，代码不该自己定。
-
----
-
-## 七、顺带发现的两处文档失真（顺手可修）
-
-`frontend/src/features/material-prep/components/reader/auto-split-targets.ts` 与
-`use-auto-split.dom.test.tsx` 都写着「见 `docs/material-prep-dispatch.md`」，**该文件不存在**；
-实际内容在 `backend/apps/pdf_splitting/DISPATCH.md`（那份文件开头正解释过"不放 docs/ 的原因"）。
-
-这恰好是上游值得借的一个小地方：它的 SKILL.md 末尾有「参考文件路由」一节，
-**每个引用都真实存在**，并由 `validate_release.py` 守着。
-
----
-
-## 附：上游文件索引（按借鉴价值排序）
-
-| 文件 | 借什么 |
+| 真填 | 空壳 / 死字段 |
 |---|---|
-| `references/field-dictionary.md` | B1/B2/B4/B7 的全部字段语义与受控值 |
-| `scripts/material_processing_handoff.py` | B3 的校验清单（`raise` 逐条即规则） |
-| `references/material-processing-checklist.md` | B4 的待办判据、B8 的按需注解表 |
-| `references/organization-and-naming-rules.md` | B5 的身份/展示分离（参照度那节不借） |
-| `references/material-source-matrix.md` | 材料类型 → 首步动作的分流表（对照我们已实现的选路） |
-| `SKILL.md` | 四条硬约束、阻断条件清单 |
-| `references/chat-html-extract.md` | B8 的干跑—确认—下载—对账四步 |
+| `material_id`/`display_code`/`display_path`/`size_bytes`；`fingerprint` + `variants[].file_hash`（12/12 真 sha256）；`container_relations`（6 条，`outer.zip!/外层/inner.zip!/附件/合同.docx`）；`processing_runs(extract)`；`extra_json` | `variant_kind` 12/12 `original`；`reference_level/score/basis` 12/12 `D`/`0`/字面量；`annotation_*` 无写入方；`suggested_name`/`organized_path` null；`ocr_status`/`ocr_output_path` 死字段；`readability_status`/`processing_need` 是**扩展名查表**不是"读过了" |
+
+**两个实测 bug（值得记，因为它们正好是我们要防的病）**
+
+1. 默认 `work/` 落在隐藏目录 `.legal-material-organizer/` 下，`is_hidden()` 逐段判 `startswith('.')` → 解包产物被整批跳过：同一包 `材料数量 6`，加 `--include-hidden` 变 `12`，而 `parent_material_id` 全 null、`source_chain` 全空；此时 `check_material_manifest --verify-files` 仍报 `storage-violation-count: 0` —— **扫描器与校验器"一致的静默"**。
+2. `references/material-processing-checklist.md` 承诺提取「页数」，schema 里根本没有页数字段。
+
+> 教训直接可迁移：**"文档承诺 > 数据模型"是这类系统的通病；校验必须打回磁盘/产物，不能只验清单内部一致性。**
+
+---
+
+## 3. 我们的实测缺口（本轮新增的硬事实）
+
+### 3.1 坐标洞：29 页没有 bbox，原因可判定
+
+旗舰 164 页 job：`pages.json` 164 页 = `mineru_ocr` 135 + `ocr` 29；`segments_md.json` 的 `positioned` 覆盖 135 页。
+**`set(无坐标页) == set(source_method=='ocr' 的页)`，集合相等为 True**（缺的页号：5,36,37,42,47,53,…147,…159）。
+→ 本地 OCR 兜底路径不产框，且**草稿里没有任何字段说明"这页为什么没有坐标"**。45 段里 **10 段（22%）跨两种来源** → 来源必须记在**页**上，记在段上会对 22% 的段说假话。
+
+### 3.2 链断了：job ↔ 包 ↔ 草稿对不上号
+
+| 事实 | 实测 |
+|---|---|
+| `PdfSplitJob.pack_message_id` | **2/11** 非空，3 个 failed job 全 NULL |
+| 草稿 `splitRef.jobId` | **2/9** 份草稿有（48/112 段），旗舰 579 **0 段**有 |
+| 双向能对上 | **1 对**（688 ↔ `78d9b0cb`） |
+| 最强证据 | 草稿 579 的 **45 段 md 与 job `f93635cb` 的 `segments_md.json` 逐字节相同（45/45）**，却对不上号 |
+
+→ 律师问"这包是哪次跑的、上次为什么失败"，数据上**不可能回答**，只能翻服务器日志。
+
+### 3.3 我上一版设计的对账口径是错的
+
+`mats[].pages` vs `segs[].refs` 实测 **9/9 零缺口、0 越界** → 这道闸永远绿，实测 0 收益。
+真洞在**坐标/正文层**：`refs` 164 页 / `blocks` 135 页 / `md` 键缺失 6 段。
+（`pagesUnknown` 定义了但从未落盘：**0/11**。）
+
+### 3.4 静默跳过（与上游 UNCERTAINTY-ROUTING 同病）
+
+- `convert_to_material_pack`：逐附件 `logger.warning + continue`，只有全失败才抛（`inbox_convert_service.py:128-140`）；线上每天约 6 次"回传件归位失败已跳过"只留 WARNING。
+- `bindSegments`：`if (!original) continue`、`catch {}` 后仍只回 `boundCount`（`api/cases.ts:376-400`）→ 10 段里 2 段失败仍是"已绑定 8 份"的绿 toast。
+- `applyAutoSplit` 覆盖有洞时 `return d`，收尾 toast 仍按后端段数报"已分段 N 段"。
+
+### 3.5 复用键弱：没有 hash
+
+上传 meta 只存名字/大小/`part_index`，无 hash；`find_reusable_job` 按「同名 + 同页数 + 包」匹配，注释自认**不唯一**（`job_service.py:294-298`）。同一包内换一版同名同页数的 PDF → 旧 OCR 正文被当成新文件的识别结果写进段。
+
+### 3.6 同一份正文两个事实源
+
+`draft_state.segs[].md` 与 `jobs/<id>/analysis/segments_md.json` 内容相同（45/45 逐字节），但只有 job 侧知道它是怎么来的、花了多少钱。
+体积不是问题：`pg_column_size` p50/p90 = **8B**、max **349KB**、>512KB **0 份** → 上一版"草稿太大要瘦身"的定性**错了**，真问题是**副本唯一性**。
+
+### 3.7 段 id 是模块级计数器（活 bug，不是未来隐患）
+
+`draft/seg-id.ts`：`let segSeq = 0` + `nextSegId()`，刷新页面归零，`ensureSegIds` 只在读路径补号。
+→ 刷新后再切一段会再 mint 一个 `seg-1`，与草稿里已有 `seg-1` 撞车，`key={seg.id}`、`blockKeyOf`、`CaseMaterial.source_segment_ref` 一起错位。
+
+---
+
+## 4. 上一版勘误（读文档 vs 实测）
+
+| # | 上一版说法 | 实测 | 修正 |
+|---|---|---|---|
+| E1 | 「识别质量我们更深」 | `pageQualityByMi` 2/9；旗舰是旧形状且无 `ocr_failed_pages`；非空 0/9 | **代码层成立、数据层不成立**：把"代码里有"当成了"数据里有" |
+| E2 | 「坐标对照我们更深，无缺口」 | 29/164 页无坐标 = 21.7% 正文，原因 = 本地 OCR | 有**硬洞**，且可判定可修 |
+| E3 | 「多引擎我们更深」 | judge 总账 2/11，旗舰 332 条分歧无 judge 键 | 成立但样本 1/11 |
+| E4 | 「人工保护平手」 | 上游根本无编辑模型（`confirmation_status` 12/12 待处理） | 应为我方更强 |
+| E5 | 「压缩包安全同级」 | 上游 10,000 条/2GB 且 `expanded_bytes=sum(member.file_size)` **信任 infolist 声明**；我们 1000 条/8GB + 流式实测字节 | 「不必抄」对，「同级」错；另发现本模块 docstring 写"200 条/200MB"与常量差 5×/40× |
+| E6 | 「增量与缓存同级（sha256）」 | 上游 12/12 真算；我们上传无 hash、复用键不唯一 | **推翻**，我们弱一档且有明确失败路径 |
+| E7 | B2 落点 `DraftState.runs[]` | 台账已在服务端（11 个 `PdfSplitJob`），缺的是链 | 改为**先补链**，不新建第三份副本 |
+| E8 | B3 归案前"页覆盖对账" | 9/9 零缺口，永远绿 | 换成**坐标/正文覆盖**口径 |
+| E9 | B6「草稿太大」P2 | max 349KB、>512KB 0 份 | 定性错，改判**副本唯一性** |
+| E10 | B1 段级 `mdSource` | 45 段里 10 段跨源 | 粒度必须是**页** |
+| E12 | B5 段 id「已经分离得不错」P2 | `segSeq` 模块级、刷新归零 | 升级为**活 bug** |
+| E13 | B9 拒绝留痕 P2 | 逐附件 `warning+continue` | 升级：不是"散"，是**静默** |
+
+判断正确、应予保留：四条硬约束真会响（A 实测五个场景 exit 3）、`--verify-files` 重算 SHA-256 是我们唯一没有对应物的能力、"三份 Markdown 交付物不借"（脚本只产一份清单，另两份要模型手写）、"文件操作流程/目录形状不借"、"能力中立原教旨不借"。
+
+---
+
+## 5. 最终可借清单（按实测收益排序）
+
+> 入选门槛：有实测数字，或代码里存在明确的失败路径。**实测 0 收益的一律不列**。
+
+### L1 · 页级取字来源 +「为什么没坐标」落进草稿
+- **缺口**：页级 `source_method` 只在 `pages.json`（mineru_ocr 135 / ocr 29），草稿 0 处；缺坐标的 29 页 == ocr 的 29 页；45 段里 10 段跨源。
+- **改动面**：`page_quality_summary.build_page_quality_summary` 增 `sources_by_page` / `no_bbox_reason`；`draft/page-quality.ts` 收窄 + 多源归一；落盘 `auto-split-apply.ts`；文案 `RailSegRow.tsx` / `SegmentMarkdown.tsx`。
+- **不做会怎样**：「开了补版面为什么还是点不出框」永远只能答"再跑一次"；29 页在庭上指不了位置。
+- **反例**：46 页以内纯电子件没有这个洞，别加第二行提示——噪声会让真正的告警被忽略。
+
+### L2 · 对账口径改成「坐标 / 正文覆盖」
+- **缺口**：页覆盖 9/9 零缺口（旧口径永远绿）；真洞 `refs 164 / blocks 135 / md 缺 6 段`。
+- **改动面**：新增纯函数 `draft/coverage.ts`（`bboxCoverageOf` / `emptyMdSegs`），接进 `auto-split-apply.ts` 的收尾提示与 `use-assign-launch.ts` 归案前。
+- **不做会怎样**：带着 29 页无坐标的稿归案，绿 toast 说"已分段 45 段"——与 2026-11-25 取字静默丢案同型。
+- **反例**：无坐标**不能**做归案阻断（3 份老草稿 blocks 为 0，一阻断全锁死）；只阻断"md 为空的段"。
+
+### L3 · 补 job ↔ 包 ↔ 草稿的链（先于任何台账）
+- **缺口**：`pack_message_id` 2/11、`splitRef` 2/9、双向 1 对；579 与 `f93635cb` md 45/45 逐字节相同却对不上号。
+- **改动面**：`job_service` 建任务时写 `pack_message_id`；`api/pdf-split.ts` 提交带 pack；`auto-split-apply.ts` 写 `splitRef`；读侧 `material_draft_md_service._load_seg_md` 同时认 `id`/`legacyIds`。
+- **不做会怎样**：失败留痕在数据上不可能；"这包是哪次跑的、花了多少"只能翻日志。
+- **反例**：只为"给律师看历史"拼 summary 也够；不要为此新建 `DraftState.runs[]`（第三份副本）。
+
+### L4 · 跳过必留痕（UNCERTAINTY-ROUTING 的最小版）
+- **缺口**：`convert_to_material_pack` 逐附件 `warning+continue`；`bindSegments` `continue`/`catch {}` 只回 `boundCount`。
+- **改动面**：`convert_to_material_pack` 返回 `skipped[]` → 包级 `reviewReasons`；`api/cases.ts` 的 bind 回执带失败明细；`draft/review-items.ts` 加一类信号。
+- **不做会怎样**：包静默少一份材料，律师以为齐了直接交；事后无法回答"为什么这份没进来"。
+- **反例**：`__MACOSX`/`.DS_Store` 这类噪声跳过**不要**进待办，否则清单第一周就被无视。
+
+### L5 · 上传即算 sha256，复用优先按 hash
+- **缺口**：上传 meta 无 hash；`find_reusable_job` 注释自认"同名+同页数不唯一"。
+- **改动面**：上传落盘流里流式 sha256 → `attachments_meta.sha256`；`PdfSplitJob.source_sha256`；`find_reusable_job` 优先比 hash，缺 hash 才退回旧键。
+- **不做会怎样**：换一版同名同页数 PDF → 旧 OCR 正文被写进新文件的段；`CaseMaterial.source_file_hash` 只在 bind 算一次，验收也发现不了。
+- **反例**：若附件在对象存储、列举能取 ETag/MD5，就别再读一遍算 sha256（68MB×N 的二次 IO 不值）。
+
+### L6 · `DraftState.schemaVersion` + 迁移入口收敛（L1–L3 的前置）
+- **缺口**：9/9 草稿无该键；12 个顶级键的兼容靠散落函数（`isEmptyDraft`/`ensureSegIds`/`adoptLegacyPageQuality`）。
+- **改动面**：`types.ts:DraftState` + `draft/state.ts` 读取入口收敛到一处。
+- **不做会怎样**：L1/L2 一加字段，迁移条件继续堆 `if ('x' in d)`，永远分不清"这草稿是哪一代"。
+- **反例**：若 L1–L3 都不做，只加版本号是纯仪式。
+
+### L7 · 候选状态机（只借「失败不得静默关闭」）
+- **缺口**：`doc_missing` 没有"已处理/忽略"，补完字段后清单永远挂着；`engineChecked` 只覆盖引擎分歧。
+- **改动面**：`draft/page-quality.ts` 清单 + 把 `engineChecked` 的键式持久化推广到 `doc_missing`/`ocr_failed_pages`；粒度 = 材料 × need，页明细进 payload。
+- **不做会怎样**：两周后整张清单被无视，等于没有。
+- **反例**：不要照搬页级候选——164 页会炸成几百条，每条都要人点。
+
+---
+
+## 6. 明确不借（照搬后的具体链条）
+
+1. **`reference_level` A/B/C/D + score**：上游 `display_code` 由它派生（初始 D → `D001`）。照搬链条：`D001` → `assignPack` 的 `type_name` → `CaseMaterial.type_name` → `archiveDocTypeOf` → `build_archive_name` → 卷宗文件名变 `1-D001 xxx（案名）V1_….pdf`；重排一次等级改一次名，`source_segment_ref`/下载入口/已归案材料全漂，而律师一定把字母读成"证据等级"。且上游自己 12/12 全是字面量 `D`，抄不到东西。
+2. **材料级 `variants` + `primary_readable_variant_id` 原样**：撞三处——切/并段（一份材料切 6 段）、跨源合并段（指不出唯一材料）、人工编辑（改的是一段却记成整份被改）。
+3. **`processing_runs` 强制 `candidate_id`**：上游 `apply_result` 在 candidate 已完成时 raise，而我们的语义是"随时重跑"（`runPdfTrack` 复用、`job_recovery` 自动重排、框选 OCR 都没有候选可填）。
+4. **三份 Markdown 交付物**：脚本只产 `材料清单.md`，另两份要模型按模板手写 → 磁盘上出现第一份"手抄的正文树"。
+5. **「每次扫描前重建 work」**：会删掉唯一一份 `segments_md.json` 和已付费的 `ocr_cache`，下次识别整本重花钱。
+6. **`archive/` `work/` 目录形状**：只借"元数据/工作副本分离"这条原则；且上游默认落在隐藏目录导致解包子项被静默跳过（6→12），不能当实现范本。
+7. **能力中立原教旨（不检测文字层）**：等于放弃零成本电子页 + 坐标。
+8. **`material_sets`**：与 `rail-derived.groupsOf` 争同一展示位；"待人工复核"应进候选队列（L7）。
+
+本轮不列入（证据不足，非"不借"）：capability 与供应商分层（无实测缺口）、`display_code` 编号层（无消费方）、静态 dry-run 文件（应改成 UI preflight）。
+
+---
+
+## 7. 待主人拍板
+
+1. **评分/展示口径**：只喂 `draft_state` 还是允许读 `summary_payload`？Q05/Q08/Q09 的及格线只能靠 summary 满足 —— 这决定了要不要把 `inconsistencies` / `layout_unavailable_reason` / judge 的 `reason` **结构化落草稿**。
+2. **默认版面策略**：`constants.ts`/`store.ts` 默认 `layout`，`api/pdf-split.ts` 兜底 `fast_text`，`DISPATCH.md` 写"`fast_text` 默认"——以代码还是文档为准（直接影响 Q05 的标准答案与计费观感）。
+3. **29 页无坐标**：只提示（本报告建议）还是做成归案阻断（会锁死 3 份 blocks 为 0 的老草稿）。
+4. **正文存储归属**：把 `Segment.md` 迁到「材料级可读变体」（会动 `draft_state`、`store.open`、`material_draft_md_service`、列表 7 个 resolver），还是先只加 `schemaVersion` 小步走。
+5. **段 id 是否改为后端签发**（会动 `draft/seg-id.ts` 全部调用点、`source_segment_ref` 查找、旧草稿迁移）——L3 的 `legacyIds` 依赖这个决定。
+
+---
+
+## 附：复现
+
+```bash
+export PGOPTIONS='-c default_transaction_read_only=on'    # 全程只读
+# 旗舰 job：无坐标页 == 本地 OCR 页（集合相等 True）
+python3 - <<'PY'
+import json
+p='/Users/huangsong21/Downloads/Coding/AI/FachuanHybridSystem/backend/apiSystem/media/pdf_splitting/jobs/f93635cb-cd90-49af-a0e3-a9ebee04396a/analysis/'
+pages=json.load(open(p+'pages.json')); src={x['page_no']:x['source_method'] for x in pages}
+segs=json.load(open(p+'segments_md.json'))
+bbox={b['page'] for s in segs for b in (s.get('positioned') or []) if isinstance(b.get('page'),int)}
+print(len(src), len(bbox), (set(src)-bbox)=={n for n,s in src.items() if s=='ocr'})
+PY
+# 草稿键面 census：schemaVersion / manualEdit / mdDrift / pagesUnknown 全为 0
+psql -d fachuan_dev -tAc "select count(*) from message_hub_inboxmessage where draft_state ? 'schemaVersion'"
+# 链：job.pack_message_id 2/11；草稿 splitRef 48/112 段（2/9 份）
+psql -d fachuan_dev -tAc "select count(*) filter (where pack_message_id is not null), count(*) from pdf_splitting_pdfsplitjob"
+```
+
+上游实跑：`/tmp/legal-skills/skills/legal-material-organizer/scripts/{scan_materials,material_processing_handoff,check_material_manifest}.py`，
+混合包与全部命令见 `/tmp/lmo-eval/A-upstream.md`。
