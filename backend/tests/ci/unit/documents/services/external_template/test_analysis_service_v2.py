@@ -572,7 +572,9 @@ class TestRetryAnalysis:
         order: list[str] = []
         with (
             patch("apps.documents.models.external_template.ExternalTemplateFieldMapping") as mock_fm,
-            patch.object(svc, "analyze_template", side_effect=lambda tid: order.append("analyze") or []) as mock_analyze,
+            patch.object(
+                svc, "analyze_template", side_effect=lambda tid: order.append("analyze") or []
+            ) as mock_analyze,
         ):
             mock_fm.objects.filter.return_value.values_list.return_value = [7, 8]
             mock_fm.objects.filter.return_value.delete.side_effect = lambda: order.append("delete") or (2, {})

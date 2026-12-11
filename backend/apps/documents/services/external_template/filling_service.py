@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 import zipfile
 from collections.abc import Iterable
@@ -47,6 +48,45 @@ def _set_paragraph_runs(paragraph: Any, value: str) -> None:
     runs[0].text = value
     for run in runs[1:]:
         run.text = ""
+
+
+#: 段落里「可涂写的空」：连续空白（普通空格/全角空格）或连续下划线（半角/全角）。
+#: 法院空白表几乎全用这两种写法（「申请执行被执行人　　　　　」「执行案号＿号」）。
+_BLANK_SPAN_PATTERN = re.compile(r"(?:[ \u3000]{2,}|[_＿]{2,})")
+
+
+def _blank_spans(text: str) -> list[tuple[int, int]]:
+    """列出段落里可供填写的空白区间（字符偏移），跳过行首排版缩进与行尾空白。
+
+    行首缩进（段首两个全角空格）与行尾空白不是「待填空」，不列入——
+    否则「　　当事人：」「年　月　日　」这类段落会多出一个假空位，后续映射整体错位。
+    """
+    spans: list[tuple[int, int]] = []
+    for match in _BLANK_SPAN_PATTERN.finditer(text):
+        start, end = match.span()
+        if not text[:start].strip():
+            continue
+        if not text[end:].strip():
+            continue
+        spans.append((start, end))
+    return spans
+
+
+def _write_paragraph_slots(paragraph: Any, values: list[str]) -> bool:
+    """把一段里的前 N 个空白按顺序一次写满，前后文保持不变。
+
+    必须**一次**写完整段：逐个写会在第一个空被填掉后让后面的空位整体前移，
+    下标错位一格（真机踩过：第 2 个值写进了第 3 个空）。从右往左替换则偏移互不影响。
+    """
+    text: str = paragraph.text or ""
+    spans = _blank_spans(text)
+    if len(spans) < len(values):
+        return False
+    updated: str = text
+    for (start, end), value in zip(reversed(spans[: len(values)]), reversed(values)):
+        updated = updated[:start] + value + updated[end:]
+    _set_paragraph_runs(paragraph, updated)
+    return True
 
 
 @dataclass(frozen=True)
@@ -339,7 +379,28 @@ class FillingService:
         manual_needed: list[str] = []
         errors: list[str] = []
 
-        for mapping in mappings:
+        ordered: list[Any] = list(mappings)
+        handled: set[int] = set()
+
+        # ① 同段多空：整段一次写满（逐条写会让空位前移、下标错位）
+        for para_index, group in self._plan_slot_groups(doc, ordered).items():
+            resolved = [self._resolve_mapping_value(m, placeholder_values, merged_custom) for m in group]
+            values = [value for value, _ in resolved]
+            if not _write_paragraph_slots(doc.paragraphs[para_index], values):
+                continue  # 写不进去就退回下面逐条整段覆盖，不让值凭空消失
+            for mapping, (value, needs_manual) in zip(group, resolved):
+                handled.add(id(mapping))
+                if needs_manual:
+                    manual_needed.append(mapping.semantic_label)
+                if needs_manual or value.strip() in (PLACEHOLDER_FALLBACK_VALUE, ""):
+                    fallback_count += 1
+                else:
+                    filled_count += 1
+
+        # ② 其余逐条写
+        for mapping in ordered:
+            if id(mapping) in handled:
+                continue
             value, needs_manual = self._resolve_mapping_value(mapping, placeholder_values, merged_custom)
             if needs_manual:
                 manual_needed.append(mapping.semantic_label)
@@ -378,6 +439,40 @@ class FillingService:
 
         return filled_count, fallback_count, skipped_count, manual_needed, errors
 
+    def _plan_slot_groups(self, doc: Any, mappings: list[Any]) -> dict[int, list[Any]]:
+        """同一段落里有多个待填位置时，把它们编成一组（按 sort_order 从左到右）。
+
+        只在**映射数 ≥ 2 且空白数 ≥ 映射数**时才成组：
+        - 一条映射对多个空（如「年　月　日」）走整段覆盖，否则会把「年」「日」拆坏；
+        - 空白数不够时不猜顺序，退回逐条整段覆盖（与旧行为一致）。
+
+        Returns:
+            ``{paragraph_index: [mapping, ...]}``；未列入的走逐条写入。
+        """
+        groups: dict[int, list[Any]] = {}
+        for mapping in mappings:
+            locator = mapping.position_locator or {}
+            if locator.get("type") != "paragraph":
+                continue
+            groups.setdefault(int(locator.get("paragraph_index", -1)), []).append(mapping)
+
+        plan: dict[int, list[Any]] = {}
+        paragraphs = doc.paragraphs
+        for para_index, items in groups.items():
+            if len(items) < 2 or para_index < 0 or para_index >= len(paragraphs):
+                continue
+            spans = _blank_spans(paragraphs[para_index].text or "")
+            if len(spans) < len(items):
+                logger.info(
+                    "同段映射多于空白，退回整段覆盖: paragraph_index=%d, mappings=%d, blanks=%d",
+                    para_index,
+                    len(items),
+                    len(spans),
+                )
+                continue
+            plan[para_index] = items
+        return plan
+
     def _resolve_mapping_value(
         self,
         mapping: Any,
@@ -398,7 +493,14 @@ class FillingService:
             return merged_custom[mapping.semantic_label], False
         return PLACEHOLDER_FALLBACK_VALUE, True
 
-    def _write_by_fill_type(self, doc: Any, mapping: Any, value: str, *, template_id: int) -> bool | None:
+    def _write_by_fill_type(
+        self,
+        doc: Any,
+        mapping: Any,
+        value: str,
+        *,
+        template_id: int,
+    ) -> bool | None:
         """按 ``fill_type`` 分派写入方法。
 
         Returns:

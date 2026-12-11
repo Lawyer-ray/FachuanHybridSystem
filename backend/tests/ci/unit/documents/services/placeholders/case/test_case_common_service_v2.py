@@ -687,7 +687,8 @@ class TestPlaceholderKeysMetadata:
     def test_keys_count(self):
         svc = _make_service()
         # 「案件当前阶段」已归 archive_placeholder_service 唯一归属,本服务不再声明
-        assert len(svc.placeholder_keys) == 12
+        # 「案件我方当事人微信号」2026-12-11 新增（外部模板里法院表常问微信号,数据源 Client.wechat_alias）
+        assert len(svc.placeholder_keys) == 13
 
     def test_metadata_has_all_keys(self):
         svc = _make_service()
@@ -731,4 +732,4 @@ class TestGenerateFull:
         assert result["案件律师姓名"] == "王律师"
         assert result["案件案由"] == "合同纠纷"
         assert "案件当前阶段" not in result
-        assert len(result) == 12
+        assert len(result) == 13

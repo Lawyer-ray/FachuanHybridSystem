@@ -114,17 +114,20 @@ class FingerprintService:
         Returns:
             匹配的 ExternalTemplate 或 None
         """
+        from apps.documents.models.choices import TemplateStatus
         from apps.documents.models.external_template import ExternalTemplate
 
         if not fingerprint:
             return None
 
+        # 不能过滤 is_active：同来源上传新版本时版本管理会把上一版置为不活跃，
+        # 而「上一版」正是要复用映射的那一个。只排除分析失败的废记录。
         template: ExternalTemplate | None = (
             ExternalTemplate.objects.filter(
                 structure_fingerprint=fingerprint,
                 law_firm_id=law_firm_id,
-                is_active=True,
             )
+            .exclude(status=TemplateStatus.ANALYSIS_FAILED)
             .order_by("-updated_at")
             .first()
         )

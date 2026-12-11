@@ -82,7 +82,8 @@ class TestFingerprintService:
     def test_find_matching_template_not_found(self):
         svc = self._make_service()
         with patch("apps.documents.models.external_template.ExternalTemplate") as mock_tpl:
-            mock_tpl.objects.filter.return_value.order_by.return_value.first.return_value = None
+            # 查询链带 .exclude(status=ANALYSIS_FAILED)：上一版常被版本管理置为不活跃，不能按 is_active 过滤
+            mock_tpl.objects.filter.return_value.exclude.return_value.order_by.return_value.first.return_value = None
             result = svc.find_matching_template("abc123", 1)
         assert result is None
 

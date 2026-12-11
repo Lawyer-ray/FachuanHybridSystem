@@ -197,3 +197,178 @@ class TestFillReportFallbackAccounting:
         svc = self._service()
         value, needs_manual = svc._resolve_mapping_value(_make_mapping(label), {}, {})
         assert (value, needs_manual) == (PLACEHOLDER_FALLBACK_VALUE, True)
+
+
+# ---------------------------------------------------------------------------
+# 同段多空：空位级写入
+# ---------------------------------------------------------------------------
+
+
+class _Run:
+    def __init__(self, text: str = "") -> None:
+        self.text = text
+
+
+class _Paragraph:
+    """最小可用的段落替身：文本由 runs 拼出，行为与 python-docx 一致。"""
+
+    def __init__(self, text: str) -> None:
+        self.runs: list[_Run] = [_Run(text)]
+
+    @property
+    def text(self) -> str:
+        return "".join(run.text for run in self.runs)
+
+    def add_run(self, value: str) -> None:
+        self.runs.append(_Run(value))
+
+
+class _Doc:
+    def __init__(self, texts: list[str]) -> None:
+        self.paragraphs = [_Paragraph(t) for t in texts]
+
+
+class TestBlankSpans:
+    def test_spaces_and_underscores(self) -> None:
+        from apps.documents.services.external_template.filling_service import _blank_spans
+
+        text = "我方依据生效的            （法律文书）申请执行被执行人        （20XX）粤01执字____号"
+        assert len(_blank_spans(text)) == 3
+
+    def test_leading_indent_and_trailing_padding_ignored(self) -> None:
+        from apps.documents.services.external_template.filling_service import _blank_spans
+
+        # 段首两个全角空格是排版缩进，段尾空白是撑行，都不是「待填的空」
+        assert _blank_spans("　　当事人：") == []
+        assert _blank_spans("当事人：张三　　　　") == []
+
+
+class TestSlotPlanning:
+    def test_two_mappings_two_blanks_form_one_group(self) -> None:
+        svc = FillingService(placeholder_registry=MagicMock())
+        doc = _Doc(["申请执行被执行人        与        纠纷"])
+        mappings = [_make_mapping("被执行人名称"), _make_mapping("案由")]
+        for m in mappings:
+            m.position_locator = {"type": "paragraph", "paragraph_index": 0}
+
+        plan = svc._plan_slot_groups(doc, mappings)
+
+        assert plan == {0: mappings}
+
+    def test_single_mapping_keeps_whole_paragraph_write(self) -> None:
+        """「年　月　日」这类一段一值不能被拆成空位写入，否则会把年和日拆坏。"""
+        svc = FillingService(placeholder_registry=MagicMock())
+        doc = _Doc(["年   月   日"])
+        mappings = [_make_mapping("日期")]
+        mappings[0].position_locator = {"type": "paragraph", "paragraph_index": 0}
+
+        assert svc._plan_slot_groups(doc, mappings) == {}
+
+    def test_more_mappings_than_blanks_falls_back(self) -> None:
+        svc = FillingService(placeholder_registry=MagicMock())
+        doc = _Doc(["只有        一个空"])
+        mappings = [_make_mapping("a"), _make_mapping("b")]
+        for m in mappings:
+            m.position_locator = {"type": "paragraph", "paragraph_index": 0}
+
+        assert svc._plan_slot_groups(doc, mappings) == {}
+
+    def test_slots_written_in_reading_order(self) -> None:
+        """回归：逐条写会让空位前移、第 2 个值写进第 3 个空——必须整段一次写完。"""
+        from apps.documents.services.external_template.filling_service import _write_paragraph_slots
+
+        para = _Paragraph("申请人            ，被执行人            ，标的            ，备注            。")
+        assert _write_paragraph_slots(para, ["甲", "乙", "丙", "丁"]) is True
+        assert para.text == "申请人甲，被执行人乙，标的丙，备注丁。"
+
+    def test_insufficient_blanks_leaves_text_untouched(self) -> None:
+        from apps.documents.services.external_template.filling_service import _write_paragraph_slots
+
+        para = _Paragraph("年   月   日")
+        assert _write_paragraph_slots(para, ["2026", "12", "11"]) is False
+        assert para.text == "年   月   日"
+
+    def test_slot_values_reach_docx_and_counts_split(self) -> None:
+        """同段 4 空：真值 2 条 + 兜底 2 条，正文里四个空都要有值。"""
+        svc = FillingService(placeholder_registry=MagicMock())
+        doc = _Doc(["生效的        申请执行        (    )执字    号"])
+        mappings = [_make_mapping(label) for label in ("判决书名称", "被申请人名称", "年份", "序号")]
+        for m in mappings:
+            m.position_locator = {"type": "paragraph", "paragraph_index": 0}
+
+        filled, fallback, skipped, manual_needed, _ = svc._apply_mappings(
+            doc,
+            mappings,
+            {"判决书名称": "民事判决书", "被申请人名称": "张三", "年份": PLACEHOLDER_FALLBACK_VALUE},
+            {},
+            template_id=1,
+        )
+
+        assert (filled, fallback, skipped) == (2, 2, 0)
+        assert manual_needed == ["序号"]
+        assert doc.paragraphs[0].text == "生效的民事判决书申请执行张三(/)执字/号"
+
+
+# ---------------------------------------------------------------------------
+# 结构相似复用 + 同机构 few-shot（「越用越准」的载体）
+# ---------------------------------------------------------------------------
+
+
+class TestStructureReuse:
+    def test_signature_normalizes_blank_width(self) -> None:
+        a = {"paragraphs": [{"text": "申请执行被执行人　　　　"}]}
+        b = {"paragraphs": [{"text": "申请执行被执行人　　　　　　　"}]}
+        assert AnalysisService._structure_signature(a) == AnalysisService._structure_signature(b)
+
+    def test_similar_template_requires_same_paragraph_count(self) -> None:
+        svc = _make_analysis()
+        target = {"paragraphs": [{"text": "一"}, {"text": "二"}]}
+        shorter = MagicMock()
+        shorter.structure_json = {"paragraphs": [{"text": "一"}]}
+        with patch("apps.documents.models.external_template.ExternalTemplate.objects") as mock_objects:
+            mock_objects.filter.return_value.exclude.return_value.exclude.return_value.only.return_value = [shorter]
+            found, score = svc._find_similar_template(target, MagicMock(law_firm_id=1, pk=9))
+        assert (found, score) == (None, 0.0)
+
+    def test_similar_template_hit_above_threshold(self) -> None:
+        svc = _make_analysis()
+        target = {"paragraphs": [{"text": "申请执行被执行人"}, {"text": "执行案号"}]}
+        candidate = MagicMock()
+        candidate.structure_json = {"paragraphs": [{"text": "申请执行被申请执行人"}, {"text": "执行案号"}]}
+        with patch("apps.documents.models.external_template.ExternalTemplate.objects") as mock_objects:
+            mock_objects.filter.return_value.exclude.return_value.exclude.return_value.only.return_value = [candidate]
+            found, score = svc._find_similar_template(target, MagicMock(law_firm_id=1, pk=9))
+        assert found is candidate
+        assert score >= AnalysisService.STRUCTURE_REUSE_THRESHOLD
+
+
+class TestFewShot:
+    def test_no_source_name_means_no_examples(self) -> None:
+        svc = _make_analysis()
+        assert svc._build_fewshot_examples(MagicMock(source_name="")) == []
+
+    def test_prompt_lists_previous_labels(self) -> None:
+        svc = _make_analysis([["案件案号"]])
+        with patch(
+            "apps.documents.services.placeholders.fallback.get_service_placeholder_keys",
+            side_effect=lambda s: s.get_placeholder_keys(),
+        ):
+            prompt = svc._build_llm_prompt(
+                {"paragraphs": []},
+                fewshot=[{"position": "段落 5", "label": "案件案号"}],
+            )
+        assert "同一机构此前已人工确认过的映射" in prompt
+        assert "段落 5 → 案件案号" in prompt
+
+
+# ---------------------------------------------------------------------------
+# 词表：微信号有真实数据源（Client.wechat_alias）
+# ---------------------------------------------------------------------------
+
+
+class TestWechatPlaceholder:
+    def test_key_and_metadata_registered(self) -> None:
+        from apps.documents.services.placeholders.case.case_common_service import CaseCommonPlaceholderService
+
+        assert "案件我方当事人微信号" in CaseCommonPlaceholderService.placeholder_keys
+        assert "案件我方当事人微信号" in CaseCommonPlaceholderService.placeholder_metadata

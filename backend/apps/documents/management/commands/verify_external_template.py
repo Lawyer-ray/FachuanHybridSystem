@@ -115,11 +115,12 @@ class Command(BaseCommand):
             custom = [label for label in labels if label.startswith("custom:")]
             hit_rate = round(len(hits) / len(rows), 3) if rows else 0.0
 
-            # 同一段落被多条映射共用 → 后写覆盖前写（段落级定位器的固有限制）。
-            # 不报出来，人看到的是「填了 4 个字段」，docx 里只有一个值。
+            # 同一段落被多条映射共用 → 由空位级写入按顺序分别落位；这里只报告其规模。
+            # 空白数不够时会退回整段覆盖，那时仍是后写盖前写。
             locator_keys = [json.dumps(row.position_locator, sort_keys=True, ensure_ascii=False) for row in rows]
             collision = len(locator_keys) - len(set(locator_keys))
             result["analyze"] = {
+                "mapping_source_id": template.mapping_source_id,
                 "mappings": len(rows),
                 "exact_key_hits": len(hits),
                 "hit_rate": hit_rate,
@@ -129,6 +130,11 @@ class Command(BaseCommand):
 
             # 4. 确认 + 填充
             analysis.confirm_mappings(template.id)
+            template.refresh_from_db()
+            if template.mapping_source_id:
+                self.stdout.write(
+                    f"  映射复用          : ← template_id={template.mapping_source_id}（结构相同/极相似，未调用 LLM）"
+                )
             t0 = time.perf_counter()
             record = filling.fill_template(
                 template_id=template.id, case_id=case_id, party_id=party_id, filled_by=uploader
@@ -144,11 +150,7 @@ class Command(BaseCommand):
             self.stdout.write(self.style.MIGRATE_HEADING("外部模板真机验证"))
             self.stdout.write(f"  映射条数          : {len(rows)}")
             if collision:
-                self.stdout.write(
-                    self.style.WARNING(
-                        f"  共用定位器冲突    : {collision} 条（同段多空时后写覆盖前写，正文只会留最后一个值）"
-                    )
-                )
+                self.stdout.write(f"  同段多位置        : {collision} 条（按空位顺序分别写入）")
             self.stdout.write(
                 f"  命中 registry 键   : {len(hits)}/{len(rows)}  ({hit_rate:.1%})"
                 + ("" if hit_rate > 0 else "   ← 命中 0 说明提示词没给词表，正文会全是兜底斜杠")

@@ -10,6 +10,7 @@ Requirements: 1.1, 1.2, 1.3, 1.6, 1.7, 1.8, 9.1, 9.2, 9.3, 9.4
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import re
@@ -48,6 +49,11 @@ class AnalysisService:
     #: completion_tokens 正好 4096、JSON 未闭合 → 解析失败 → 整次分析作废且不重试。
     #: 词表注入后输出更长（实测一份 13 个位置的表用掉 10448 tokens），故取 16384。
     ANALYZE_MAX_TOKENS: ClassVar[int] = 16384
+
+    #: 结构相似到多少就当成「同一张表的另一版」（复用映射、不调 LLM）。
+    #: 法院每年改一次表，精确指纹（字节级）基本不再命中；但段落结构几乎不动。
+    #: 0.9 是保守值：只有「改了几个字」才会到这里，加一行段落就落到 LLM 重新分析。
+    STRUCTURE_REUSE_THRESHOLD: ClassVar[float] = 0.9
 
     def __init__(
         self,
@@ -531,6 +537,19 @@ class AnalysisService:
             if matched is not None and matched.pk == template.pk:
                 matched = None
 
+            # 3.5 精确指纹未命中 → 看是否存在「同一张表的新版本」（结构相似）。
+            # 真机里法院改一个字就能让 SHA-256 全变，mapping_source 永远为空。
+            if matched is None:
+                similar, similarity = self._find_similar_template(structure_json, template)
+                if similar is not None:
+                    matched = similar
+                    logger.info(
+                        "结构相似复用: template_id=%d ← source_id=%d, similarity=%.2f",
+                        template_id,
+                        similar.pk,
+                        similarity,
+                    )
+
             created_mappings: list[ExternalTemplateFieldMapping]
 
             if matched is not None:
@@ -548,7 +567,7 @@ class AnalysisService:
                 )
             else:
                 # LLM 分析
-                prompt: str = self._build_llm_prompt(structure_json)
+                prompt: str = self._build_llm_prompt(structure_json, fewshot=self._build_fewshot_examples(template))
                 response = self._llm_service.complete(
                     prompt=prompt,
                     system_prompt=("你是一个法律文书模板分析专家。请分析模板结构并返回字段映射的 JSON 数组。"),
@@ -623,7 +642,99 @@ class AnalysisService:
             keys.update(get_service_placeholder_keys(service) or [])
         return sorted(keys)
 
-    def _build_llm_prompt(self, structure_json: dict[str, Any]) -> str:
+    @staticmethod
+    def _structure_signature(structure_json: dict[str, Any]) -> str:
+        """把结构压成「可比较的形状」：段落文本归一化后拼成一行。
+
+        空白段（法院表的横线、下划线）宽度天然会变，所以把所有连续空白压成
+        一个占位符——否则「多加两个空格」就会被当成另一张表。
+        """
+        parts: list[str] = []
+        for para in structure_json.get("paragraphs") or []:
+            text: str = str(para.get("text") or "")
+            normalized = re.sub(r"\s+", "＿", text.strip())
+            parts.append(normalized)
+        return "\n".join(parts)
+
+    def _find_similar_template(self, structure_json: dict[str, Any], template: Any) -> tuple[Any | None, float]:
+        """在同一律所里找「段落数相同、文本高度相似」的旧模板。
+
+        为什么要求段落数相同：映射是按 ``paragraph_index`` 存的，插入一行就会整体错位，
+        宁可回退到 LLM 重新分析，也不能把值写到别的空里。
+
+        Returns:
+            ``(最相似的模板 | None, 相似度)``；低于阀值一律返回 ``None``。
+        """
+        from apps.documents.models.choices import TemplateStatus
+        from apps.documents.models.external_template import ExternalTemplate
+
+        target: str = self._structure_signature(structure_json)
+        target_count: int = len(structure_json.get("paragraphs") or [])
+        if not target or target_count == 0:
+            return None, 0.0
+
+        # 同 find_matching_template：**不能**按 is_active 过滤——上一版通常已被版本管理置为不活跃
+        candidates = (
+            ExternalTemplate.objects.filter(law_firm_id=template.law_firm_id)
+            .exclude(pk=template.pk)
+            .exclude(status=TemplateStatus.ANALYSIS_FAILED)
+            .only("id", "structure_json", "name")
+        )
+        best: Any | None = None
+        best_score: float = 0.0
+        for candidate in candidates:
+            cand_structure: dict[str, Any] = candidate.structure_json or {}
+            if len(cand_structure.get("paragraphs") or []) != target_count:
+                continue
+            score: float = difflib.SequenceMatcher(None, target, self._structure_signature(cand_structure)).ratio()
+            if score > best_score:
+                best, best_score = candidate, score
+
+        if best_score < self.STRUCTURE_REUSE_THRESHOLD:
+            return None, best_score
+        return best, best_score
+
+    def _build_fewshot_examples(self, template: Any, limit: int = 10) -> list[dict[str, str]]:
+        """同一机构已确认过的映射，作为提示词里的「上次是怎么填的」。
+
+        这一块是「AI 填一次、下次就记住」的载体：人工在映射编辑器里改过的标签
+        存在上一条模板的 FieldMapping 里，新表分析时直接当例子给它，不必再猜。
+        不需要额外的词典表，也就不会和线上数据漂移。
+        """
+        from apps.documents.models.choices import TemplateStatus
+        from apps.documents.models.external_template import ExternalTemplate, ExternalTemplateFieldMapping
+
+        source_name: str = str(getattr(template, "source_name", "") or "").strip()
+        if not source_name:
+            return []
+
+        previous = (
+            ExternalTemplate.objects.filter(
+                law_firm_id=template.law_firm_id,
+                source_name=source_name,
+                status__in=[TemplateStatus.READY, TemplateStatus.CONFIRMED],
+            )
+            .exclude(pk=template.pk)
+            .order_by("-updated_at")[:3]
+        )
+        previous_ids: list[int] = [item.pk for item in previous]
+        if not previous_ids:
+            return []
+
+        rows = (
+            ExternalTemplateFieldMapping.objects.filter(template_id__in=previous_ids)
+            .order_by("template_id", "sort_order")
+            .values("position_description", "semantic_label")[:limit]
+        )
+        examples: list[dict[str, str]] = []
+        for row in rows:
+            label: str = str(row.get("semantic_label") or "").strip()
+            if not label:
+                continue
+            examples.append({"position": str(row.get("position_description") or "-"), "label": label})
+        return examples
+
+    def _build_llm_prompt(self, structure_json: dict[str, Any], fewshot: list[dict[str, str]] | None = None) -> str:
         """
         构建 LLM 提示词：结构 JSON + fill_type 说明 + **可用占位符词表**。
 
@@ -659,6 +770,10 @@ class AnalysisService:
                 f"3. 表里确实没有对应项时，semantic_label 写成 `custom:<简短中文名>`，"
                 f"让它在填充时落到人工补录，而不是硬套一个相近的错键。\n"
             )
+
+        if fewshot:
+            examples_text: str = "\n".join(f"- {item['position']} → {item['label']}" for item in fewshot)
+            prompt += f"\n## 同一机构此前已人工确认过的映射（同一位置优先沿用）\n{examples_text}\n"
         return prompt
 
     def _parse_llm_response(self, response: str) -> list[dict[str, Any]]:
