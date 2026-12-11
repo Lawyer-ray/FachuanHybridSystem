@@ -44,6 +44,11 @@ class AnalysisService:
 
     MAX_FILE_SIZE: ClassVar[int] = 20 * 1024 * 1024  # 20MB
 
+    #: 分析阶段的输出上限。4096 在真机实测会撞顶：同一份法院空白表第二次分析时
+    #: completion_tokens 正好 4096、JSON 未闭合 → 解析失败 → 整次分析作废且不重试。
+    #: 词表注入后输出更长（实测一份 13 个位置的表用掉 10448 tokens），故取 16384。
+    ANALYZE_MAX_TOKENS: ClassVar[int] = 16384
+
     def __init__(
         self,
         fingerprint_service: FingerprintService,
@@ -548,7 +553,7 @@ class AnalysisService:
                     prompt=prompt,
                     system_prompt=("你是一个法律文书模板分析专家。请分析模板结构并返回字段映射的 JSON 数组。"),
                     temperature=0.1,
-                    max_tokens=4096,
+                    max_tokens=self.ANALYZE_MAX_TOKENS,
                 )
                 raw_mappings: list[dict[str, Any]] = self._parse_llm_response(response.content)
                 created_mappings = self._create_field_mappings(template, raw_mappings)
@@ -604,9 +609,27 @@ class AnalysisService:
         )
         return created
 
+    def _build_registry_vocabulary(self) -> list[str]:
+        """聚合占位符注册表的全部键——``semantic_label`` 的唯一合法取值。
+
+        以 **registry** 为准、不以 DB ``Placeholder`` 表为准：取值走的是 registry
+        （``_get_placeholder_values``），而表里实测少 33 个键（80 vs 113），按表说话会让
+        模型写出「看起来对、实际取不到值」的标签，正文写出来的全是兜底斜杠。
+        """
+        from apps.documents.services.placeholders.fallback import get_service_placeholder_keys
+
+        keys: set[str] = set()
+        for service in self._placeholder_registry.get_all_services():
+            keys.update(get_service_placeholder_keys(service) or [])
+        return sorted(keys)
+
     def _build_llm_prompt(self, structure_json: dict[str, Any]) -> str:
         """
-        构建 LLM 提示词：结构 JSON + fill_type 说明
+        构建 LLM 提示词：结构 JSON + fill_type 说明 + **可用占位符词表**。
+
+        词表这一段是「填出来是斜杠还是真值」的全部分水岭：真机实测同一份法院空白表、
+        同一份结构，不给词表时 13 个位置的 semantic_label 与 registry 键**零命中**
+        （全部落到兜底），给了词表后命中 8/13。
         """
         structure_text: str = json.dumps(structure_json, ensure_ascii=False, indent=2)
 
@@ -620,10 +643,22 @@ class AnalysisService:
             f"## 输出要求\n"
             f"请返回一个 JSON 数组，每个元素包含以下字段：\n"
             f"- position_locator: 位置定位器（直接使用结构 JSON 中的 position_locator）\n"
-            f"- semantic_label: 语义标签（中文描述该位置应填写的内容，如'被申请人姓名'、'住所地'）\n"
+            f"- semantic_label: 该位置要填写的内容对应的占位符键（取值规则见下）\n"
             f"- fill_type: 填充类型（text / checkbox / delete_inapplicable）\n\n"
             f"仅返回 JSON 数组，不要包含其他文字说明。"
         )
+
+        vocabulary: list[str] = self._build_registry_vocabulary()
+        if vocabulary:
+            prompt += (
+                f"\n## 可用占位符词表（semantic_label 必须**逐字**取自下表，不得改写、不得造词）\n"
+                f"{('、'.join(vocabulary))}\n\n"
+                f"## 取值硬性规则\n"
+                f"1. semantic_label 只能从上表原样摘取一条，多一个字都不行（引擎按字符串精确匹配取值）。\n"
+                f"2. 一个位置一条映射，不要合并同类位置，也不要省略。\n"
+                f"3. 表里确实没有对应项时，semantic_label 写成 `custom:<简短中文名>`，"
+                f"让它在填充时落到人工补录，而不是硬套一个相近的错键。\n"
+            )
         return prompt
 
     def _parse_llm_response(self, response: str) -> list[dict[str, Any]]:

@@ -63,13 +63,19 @@ class FillPreviewItem:
 
 @dataclass(frozen=True)
 class FillReport:
-    """填充报告"""
+    """填充报告
+
+    ``filled_count`` 只算**写进了真值**的位置；无值写兜底斜杠的单独计在
+    ``fallback_count``。两者不能合并：合并后「13/13 成功」与「13 个斜杠」长得一模一样，
+    真机实测就踩过这个坑（report 说 13 成功，渲染出的正文全是 `/`）。
+    """
 
     total_fields: int
     filled_count: int
     skipped_count: int
     manual_needed: list[str]
     errors: list[str]
+    fallback_count: int = 0
 
 
 class FillingService:
@@ -254,7 +260,7 @@ class FillingService:
         doc: DocumentType = Document(str(Path(settings.MEDIA_ROOT) / template.file_path))
 
         # 3. 逐一写入
-        filled_count, skipped_count, manual_needed, errors = self._apply_mappings(
+        filled_count, fallback_count, skipped_count, manual_needed, errors = self._apply_mappings(
             doc,
             mappings,
             placeholder_values,
@@ -269,6 +275,7 @@ class FillingService:
         report: dict[str, Any] = {
             "total_fields": len(list(mappings)),
             "filled_count": filled_count,
+            "fallback_count": fallback_count,
             "skipped_count": skipped_count,
             "manual_needed": manual_needed,
             "errors": errors,
@@ -286,11 +293,12 @@ class FillingService:
         )
 
         logger.info(
-            "填充完成: record_id=%d, template_id=%d, case_id=%d, filled=%d, skipped=%d, errors=%d",
+            "填充完成: record_id=%d, template_id=%d, case_id=%d, filled=%d, fallback=%d, skipped=%d, errors=%d",
             record.id,
             template_id,
             case_id,
             filled_count,
+            fallback_count,
             skipped_count,
             len(errors),
         )
@@ -322,9 +330,11 @@ class FillingService:
         """把值逐条写进文档，不知道写哪儿/写不进去的都记进报告。
 
         Returns:
-            ``(filled_count, skipped_count, manual_needed, errors)``。
+            ``(filled_count, fallback_count, skipped_count, manual_needed, errors)``。
+            ``filled_count`` 只算写进真值的位置；写兜底斜杠的进 ``fallback_count``。
         """
         filled_count: int = 0
+        fallback_count: int = 0
         skipped_count: int = 0
         manual_needed: list[str] = []
         errors: list[str] = []
@@ -355,12 +365,18 @@ class FillingService:
                 skipped_count += 1
                 continue
             if success:
-                filled_count += 1
+                # 兜底有两层：映射层取不到键（needs_manual），和「键命中了但这个案件没这个值，
+                # service 自己回退成 `/`」。两层都必须算兜底——2026-12-11 真机里正是第二层
+                # 把「写进真值 10/13」抬得比实际乐观（正文关键段仍是 `/`）。
+                if needs_manual or value.strip() in (PLACEHOLDER_FALLBACK_VALUE, ""):
+                    fallback_count += 1
+                else:
+                    filled_count += 1
                 continue
             skipped_count += 1
             errors.append(str("位置 %(label)s 写入未成功" % {"label": mapping.semantic_label}))
 
-        return filled_count, skipped_count, manual_needed, errors
+        return filled_count, fallback_count, skipped_count, manual_needed, errors
 
     def _resolve_mapping_value(
         self,
@@ -761,6 +777,7 @@ class FillingService:
                             "status": "success",
                             "record_id": record.id,
                             "filled_count": record.report_json.get("filled_count", 0),
+                            "fallback_count": record.report_json.get("fallback_count", 0),
                             "skipped_count": record.report_json.get("skipped_count", 0),
                         }
                     )
