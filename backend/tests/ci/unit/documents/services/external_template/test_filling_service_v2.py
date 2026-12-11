@@ -171,6 +171,8 @@ class TestGetCustomFields:
 
 
 class TestGetPlaceholderValues:
+    # 取值时会顺带加载 case 对象（一半的占位符服务只认 case 不认 case_id）
+    @pytest.mark.django_db
     def test_normal(self) -> None:
         svc = _make_service()
         mock_service = MagicMock()
@@ -182,6 +184,7 @@ class TestGetPlaceholderValues:
         result = svc._get_placeholder_values(case_id=1)
         assert result["key1"] == "value1"
 
+    @pytest.mark.django_db
     def test_with_party_id(self) -> None:
         svc = _make_service()
         mock_service = MagicMock()
@@ -193,6 +196,7 @@ class TestGetPlaceholderValues:
         result = svc._get_placeholder_values(case_id=1, party_id=10)
         mock_service.generate.assert_called_once_with({"case_id": 1, "party_id": 10})
 
+    @pytest.mark.django_db
     def test_exception_fills_fallback(self) -> None:
         svc = _make_service()
         mock_service = MagicMock()

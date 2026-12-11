@@ -372,3 +372,83 @@ class TestWechatPlaceholder:
 
         assert "案件我方当事人微信号" in CaseCommonPlaceholderService.placeholder_keys
         assert "案件我方当事人微信号" in CaseCommonPlaceholderService.placeholder_metadata
+
+
+# ---------------------------------------------------------------------------
+# 银行账户：从财产线索解析（数据源是 PropertyClue，不是 Client 字段）
+# ---------------------------------------------------------------------------
+
+
+class TestParseBankClue:
+    """线上实际存在的三种写法都要能吃下。"""
+
+    def test_labeled_fullwidth_colon(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import parse_bank_clue
+
+        parsed = parse_bank_clue("开户银行（网点）： 某农业银行某支行 \r\n账号： 6222 0000 0000 0000 \r\n户名： 某某")
+        assert parsed["bank_name"] == "某农业银行某支行"
+        assert parsed["account_no"] == "6222000000000000"
+        assert parsed["account_name"] == "某某"
+
+    def test_two_bare_lines(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import parse_bank_clue
+
+        parsed = parse_bank_clue("中国邮政储蓄银行某营业所\n6222100000000000")
+        assert parsed["bank_name"] == "中国邮政储蓄银行某营业所"
+        assert parsed["account_no"] == "6222100000000000"
+
+    def test_numbered_lines_with_parentheses(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import parse_bank_clue
+
+        parsed = parse_bank_clue("1.某人的银行账户\n(1)户名：某某\n(2)银行名称：某银行某分行\n(3)银行账号：6222 3000 0000 0000")
+        assert parsed["account_name"] == "某某"
+        assert parsed["bank_name"] == "某银行某分行"
+        assert parsed["account_no"] == "6222300000000000"
+
+    def test_garbage_yields_empty_not_guess(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import parse_bank_clue
+
+        parsed = parse_bank_clue("详见附件回单")
+        assert parsed == {"bank_name": "", "account_no": "", "account_name": ""}
+
+    def test_empty_content(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import parse_bank_clue
+
+        assert parse_bank_clue("")["account_no"] == ""
+
+
+class TestBankAccountPlaceholderService:
+    def test_keys_registered(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import (
+            KEY_ACCOUNT_NAME,
+            KEY_ACCOUNT_NO,
+            KEY_BANK_NAME,
+            OurPartyBankAccountPlaceholderService,
+        )
+
+        assert OurPartyBankAccountPlaceholderService.placeholder_keys == [
+            KEY_BANK_NAME,
+            KEY_ACCOUNT_NO,
+            KEY_ACCOUNT_NAME,
+        ]
+
+    def test_no_case_returns_empty_keys(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import (
+            OurPartyBankAccountPlaceholderService,
+        )
+
+        result = OurPartyBankAccountPlaceholderService().generate({})
+        assert set(result.values()) == {""}
+
+    def test_first_parsable_clue_wins(self) -> None:
+        from apps.documents.services.placeholders.case.party_bank_account_service import (
+            OurPartyBankAccountPlaceholderService,
+        )
+
+        svc = OurPartyBankAccountPlaceholderService()
+        clue = MagicMock(id=1, content="户名：某某\n开户行：某支行\n账号：6222 0000 0000 0000")
+        with patch("apps.client.models.PropertyClue.objects") as mock_clue:
+            mock_clue.filter.return_value.order_by.return_value = [clue]
+            parsed = svc._first_parsable_clue(1)
+        assert parsed is not None
+        assert parsed["account_no"] == "6222000000000000"
