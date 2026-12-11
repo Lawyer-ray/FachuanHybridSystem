@@ -318,7 +318,8 @@ class TestStructureReuse:
     def test_signature_normalizes_blank_width(self) -> None:
         a = {"paragraphs": [{"text": "申请执行被执行人　　　　"}]}
         b = {"paragraphs": [{"text": "申请执行被执行人　　　　　　　"}]}
-        assert AnalysisService._structure_signature(a) == AnalysisService._structure_signature(b)
+        svc = _make_analysis()
+        assert svc._structure_signature(a) == svc._structure_signature(b)
 
     def test_similar_template_requires_same_paragraph_count(self) -> None:
         svc = _make_analysis()

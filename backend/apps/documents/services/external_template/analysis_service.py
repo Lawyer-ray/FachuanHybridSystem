@@ -642,8 +642,7 @@ class AnalysisService:
             keys.update(get_service_placeholder_keys(service) or [])
         return sorted(keys)
 
-    @staticmethod
-    def _structure_signature(structure_json: dict[str, Any]) -> str:
+    def _structure_signature(self, structure_json: dict[str, Any]) -> str:
         """把结构压成「可比较的形状」：段落文本归一化后拼成一行。
 
         空白段（法院表的横线、下划线）宽度天然会变，所以把所有连续空白压成

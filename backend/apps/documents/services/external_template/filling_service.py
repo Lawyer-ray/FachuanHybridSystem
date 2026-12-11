@@ -371,7 +371,7 @@ class FillingService:
         merged_custom: dict[str, str],
         *,
         template_id: int,
-    ) -> tuple[int, int, list[str], list[str]]:
+    ) -> tuple[int, int, int, list[str], list[str]]:
         """把值逐条写进文档，不知道写哪儿/写不进去的都记进报告。
 
         Returns:
