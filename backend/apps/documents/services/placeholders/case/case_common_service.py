@@ -26,6 +26,7 @@ class CaseCommonPlaceholderService(BasePlaceholderService):
         "案件我方当事人名称",
         "案件我方当事人ID",
         "案件我方当事人电话",
+        "案件我方当事人微信号",
         "案件我方当事人地址",
         "我方当事人签名盖章信息",
         "律师签名信息",
@@ -59,6 +60,11 @@ class CaseCommonPlaceholderService(BasePlaceholderService):
             "display_name": "案件我方当事人电话",
             "description": "本案我方当事人联系电话(顿号分隔,全部为空则返回空)",
             "example_value": "138****8000、139****9000",
+        },
+        "案件我方当事人微信号": {
+            "display_name": "案件我方当事人微信号",
+            "description": "本案我方当事人微信(Client.wechat_alias,顿号分隔,全部为空则返回空)",
+            "example_value": "zhang_mou_1980",
         },
         "案件我方当事人地址": {
             "display_name": "案件我方当事人地址",
@@ -109,6 +115,7 @@ class CaseCommonPlaceholderService(BasePlaceholderService):
             "案件我方当事人名称": our_party_names,
             "案件我方当事人ID": self._get_party_values(case, is_our_client=True, field_name="id_number"),
             "案件我方当事人电话": self._get_party_values(case, is_our_client=True, field_name="phone"),
+            "案件我方当事人微信号": self._get_party_values(case, is_our_client=True, field_name="wechat_alias"),
             "案件我方当事人地址": self._get_our_party_addresses(case),
             "我方当事人签名盖章信息": self._get_our_party_signature_info(case),
             "律师签名信息": self._get_lawyer_signature_info(case),
