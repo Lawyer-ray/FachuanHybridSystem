@@ -142,6 +142,8 @@ class OurPartyBankAccountPlaceholderService(BasePlaceholderService):
         if case is not None and hasattr(case, "parties"):
             parties = list(case.parties.select_related("client").order_by("id"))
         else:
+            if case_id is None:
+                return []
             from apps.cases.models import CaseParty
 
             parties = list(CaseParty.objects.filter(case_id=case_id).select_related("client").order_by("id"))
