@@ -221,6 +221,11 @@ class FillingService:
         3. 合并所有结果为 dict[str, str]
         """
         context_data: dict[str, Any] = {"case_id": case_id}
+        # 同时给 case 对象：一半的占位符服务（案件通用信息等）只认 case、不认 case_id，
+        # 外部模板只传 case_id 时它们会静默返回空 —— 法院表上的当事人名称就永远填不上。
+        case_obj = apps.get_model("cases", "Case").objects.filter(pk=case_id).first()
+        if case_obj is not None:
+            context_data["case"] = case_obj
         if party_id is not None:
             context_data["party_id"] = party_id
 

@@ -321,6 +321,9 @@ class TestFillTemplateFalseResult:
 
 
 class TestGetPlaceholderValuesMultipleServices:
+    # 取值时会顺带加载 case 对象（一半的占位符服务只认 case 不认 case_id）
+    pytestmark = pytest.mark.django_db
+
     """Test _get_placeholder_values with multiple services."""
 
     def test_merges_values_from_multiple_services(self):
