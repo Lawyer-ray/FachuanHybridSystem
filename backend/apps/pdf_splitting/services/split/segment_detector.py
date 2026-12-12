@@ -282,7 +282,9 @@ class SegmentDetector:
             )
 
         merged_segments = self._merge_adjacent_pack_segments(segments)
-        return self.fill_unrecognized_gaps(segments=merged_segments, total_pages=len(pages))
+        detected = self.fill_unrecognized_gaps(segments=merged_segments, total_pages=len(pages))
+        attach_cut_candidates(pages, detected)
+        return detected
 
     # ------------------------------------------------------------------
     # 内部辅助
@@ -397,6 +399,37 @@ class SegmentDetector:
 
 
 # ↓↓ 由 SegmentDetector 下沉的模块级纯函数（四层架构静态方法棘轮）
+def attach_cut_candidates(pages: list[PageDescriptor], drafts: list[SegmentDraft]) -> None:
+    """把每段**首页**的页中切点候选透出到 ``draft.cut_candidates``。
+
+    只透出候选，**不动** page_start / page_end / confidence / filename：
+    按 y 真切开是后续步骤，在检测阶段改页码会让既有分段整体漂移，
+    规则引擎与 LLM 的 A/B 对比也就失真了。
+
+    版面信号是可选上游产物（PageDescriptor 上可能没有 ``layout_signals`` 字段），
+    刻意用 getattr 鸭子访问而不 import LayoutSignals：缺信号时一个字段都不写，
+    规则引擎输出保持原样。
+    """
+    pages_by_no = {page.page_no: page for page in pages}
+    for draft in drafts:
+        page = pages_by_no.get(draft.page_start)
+        if page is None:
+            continue
+        signals = getattr(page, "layout_signals", None)
+        cuts = getattr(signals, "mid_page_cuts", None) if signals is not None else None
+        if not isinstance(cuts, list):
+            continue
+        candidates: list[dict[str, Any]] = []
+        for cut in cuts:
+            if not isinstance(cut, dict):
+                continue
+            candidate = dict(cut)
+            candidate["page_no"] = int(candidate.get("page_no") or page.page_no)
+            candidates.append(candidate)
+        if candidates:
+            draft.cut_candidates = candidates
+
+
 def _normalize_title(value: str) -> str:
     return "".join(char for char in (value or "").casefold() if char.isalnum() or "\u4e00" <= char <= "\u9fff")
 

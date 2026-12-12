@@ -134,6 +134,56 @@ class SegmentPageSpanOut(BaseModel):
     end: int
 
 
+class PdfSplitMidPageCutOut(BaseModel):
+    """页内切点：同一页上「下一份材料从这一行开始」的位置。
+
+    ``y`` 是页面**千分比**坐标（0–1000，解析器原始量纲）：前端按
+    ``y / 1000 * 页高`` 画一条切点线。``title`` 是那一行标题块文本，
+    ``reason`` 是判据文案（固定一条，下游按它聚合，别改措辞）。
+    """
+
+    y: int
+    title: str = ""
+    reason: str = ""
+
+
+class PdfSplitLayoutSignalsOut(BaseModel):
+    """一页的版面派生信号（见 ``split/layout_signals.py``）。
+
+    整页没有任何带坐标的块时整块是 **null**（不是空对象）：「不知道」与
+    「确认没有切点」不是同一件事，前者不能画成后者。
+    """
+
+    title: str = ""
+    has_table: bool = False
+    table_count: int = 0
+    # 页内切点，按 y 升序；不含 page_no——页号在本对象的父级 ``pages[].page_no`` 上
+    mid_page_cuts: list[PdfSplitMidPageCutOut] = []
+
+
+class PdfSplitPageOut(BaseModel):
+    """任务详情里的一页：只透出「这一页哪里该切开」所需的版面信号。
+
+    沿用 ``PdfSplit`` 前缀：OpenAPI 组件按类名注册，``PageOut`` 这种泛名会与其
+    它 app 互踩（见 ``tests/ci/structure/test_openapi_schema_name_uniqueness.py``）。
+    """
+
+    page_no: int
+    layout_signals: PdfSplitLayoutSignalsOut | None = None
+
+
+class PdfSplitCutCandidateOut(BaseModel):
+    """段的候选切点：机器认为「本段首页在这里该切开」，**不**改变段本身的页区间。
+
+    与页级 ``mid_page_cuts`` 的区别：这里的候选跨页（挂在段上），所以带 ``page_no``。
+    """
+
+    y: int
+    title: str = ""
+    reason: str = ""
+    page_no: int
+
+
 class SegmentOut(BaseModel):
     id: int
     order: int
@@ -156,6 +206,9 @@ class SegmentOut(BaseModel):
     # 该段正文的页锚点（content_md 字符区间 → 页号）；旧任务无该产物时为空列表，
     # 前端按「没有锚点」降级。字段名固定为 page_spans，前端按它映射 pageSpans。
     page_spans: list[SegmentPageSpanOut] = []
+    # 本段首页上的页内切点候选（见 services/split/segment_detector.attach_cut_candidates）；
+    # 旧任务 / 没有版面产物时为空列表，前端按「没有候选」降级。
+    cut_candidates: list[PdfSplitCutCandidateOut] = []
 
 
 class PdfSplitJobOut(BaseModel):
@@ -194,6 +247,9 @@ class PdfSplitJobOut(BaseModel):
     elapsed_seconds: int | None = None
     summary: dict[str, Any]
     segments: list[SegmentOut]
+    # 逐页版面信号：页内切点（同一页上下游压着两份材料）、页首标题、有无表格。
+    # 旧任务没有 pages.json 时为空列表，形状恒定，前端不用判 None。
+    pages: list[PdfSplitPageOut] = []
     download_url: str = ""
     pdf_url: str = ""
     error_message: str = ""

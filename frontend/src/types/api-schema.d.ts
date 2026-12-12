@@ -23495,6 +23495,28 @@ export interface components {
             status: string;
         };
         /**
+         * PdfSplitCutCandidateOut
+         * @description 段的候选切点：机器认为「本段首页在这里该切开」，**不**改变段本身的页区间。
+         *
+         *     与页级 ``mid_page_cuts`` 的区别：这里的候选跨页（挂在段上），所以带 ``page_no``。
+         */
+        PdfSplitCutCandidateOut: {
+            /** Y */
+            y: number;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Page No */
+            page_no: number;
+        };
+        /**
          * PdfSplitJobOut
          * @description 任务详情响应。
          *
@@ -23551,6 +23573,11 @@ export interface components {
             /** Segments */
             segments: components["schemas"]["SegmentOut"][];
             /**
+             * Pages
+             * @default []
+             */
+            pages: components["schemas"]["PdfSplitPageOut"][];
+            /**
              * Download Url
              * @default
              */
@@ -23571,6 +23598,69 @@ export interface components {
             updated_at?: string | null;
             /** Stale Seconds */
             stale_seconds?: number | null;
+        };
+        /**
+         * PdfSplitLayoutSignalsOut
+         * @description 一页的版面派生信号（见 ``split/layout_signals.py``）。
+         *
+         *     整页没有任何带坐标的块时整块是 **null**（不是空对象）：「不知道」与
+         *     「确认没有切点」不是同一件事，前者不能画成后者。
+         */
+        PdfSplitLayoutSignalsOut: {
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Has Table
+             * @default false
+             */
+            has_table: boolean;
+            /**
+             * Table Count
+             * @default 0
+             */
+            table_count: number;
+            /**
+             * Mid Page Cuts
+             * @default []
+             */
+            mid_page_cuts: components["schemas"]["PdfSplitMidPageCutOut"][];
+        };
+        /**
+         * PdfSplitMidPageCutOut
+         * @description 页内切点：同一页上「下一份材料从这一行开始」的位置。
+         *
+         *     ``y`` 是页面**千分比**坐标（0–1000，解析器原始量纲）：前端按
+         *     ``y / 1000 * 页高`` 画一条切点线。``title`` 是那一行标题块文本，
+         *     ``reason`` 是判据文案（固定一条，下游按它聚合，别改措辞）。
+         */
+        PdfSplitMidPageCutOut: {
+            /** Y */
+            y: number;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
+        /**
+         * PdfSplitPageOut
+         * @description 任务详情里的一页：只透出「这一页哪里该切开」所需的版面信号。
+         *
+         *     沿用 ``PdfSplit`` 前缀：OpenAPI 组件按类名注册，``PageOut`` 这种泛名会与其
+         *     它 app 互踩（见 ``tests/ci/structure/test_openapi_schema_name_uniqueness.py``）。
+         */
+        PdfSplitPageOut: {
+            /** Page No */
+            page_no: number;
+            layout_signals?: components["schemas"]["PdfSplitLayoutSignalsOut"] | null;
         };
         /**
          * PositionedBlockOut
@@ -23658,6 +23748,11 @@ export interface components {
              * @default []
              */
             page_spans: components["schemas"]["SegmentPageSpanOut"][];
+            /**
+             * Cut Candidates
+             * @default []
+             */
+            cut_candidates: components["schemas"]["PdfSplitCutCandidateOut"][];
         };
         /**
          * SegmentPageSpanOut
@@ -53864,4 +53959,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: b2c70d6cdc7f0b3ec90cd211b3b8a3a41be1d5790ae16566678a417cecbed645
+// openapi-json-sha256: 14e342e2e8d75c6eb11ebebb1426d909f5b2c03ca76a700b34386528d355bf5e

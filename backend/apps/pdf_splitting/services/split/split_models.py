@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover - 仅类型检查：本模块运行期不 import 版面模块
+    # 数据模型模块刻意不带运行期依赖（它是 ``pages.json`` 的形状定义，谁都能读）：
+    # ``LayoutSignals`` 只在注解里出现，而 ``from __future__ import annotations``
+    # 让注解到运行期只是字符串，所以这里放 TYPE_CHECKING 就够了。
+    from .layout_signals import LayoutSignals
 
 _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _NON_WORD_RE = re.compile(r"\s+")
@@ -48,6 +54,31 @@ class PageDescriptor:
     top_candidates: list[dict[str, Any]]
     layout: dict[str, Any] | None = None
     layout_title: str = ""
+    #: 版面派生信号（见 ``layout_signals.build_layout_signals``）。
+    #: 默认 None = 「这页没有可用版面」，语义与加字段之前完全一致。
+    #: **必须是最后一个字段并带默认值**：``pages.json`` 回读走
+    #: ``PageDescriptor(**item)``（``service.py:386``），多一个必填字段会让旧产物读不回来。
+    layout_signals: LayoutSignals | None = None
+
+
+def page_descriptor_from_dict(item: dict[str, Any]) -> PageDescriptor:
+    """``pages.json`` 回读入口：顺手把 ``layout_signals`` 的 dict 还原成对象。
+
+    ## 为什么只能有一个回读入口
+
+    ``pages.json`` 是 ``asdict(page)`` 写的，带信号的页回读时该字段是 dict 而不是
+    dataclass。三处回读（``service.extract_stage`` / ``rotated_backfill`` /
+    ``confirmed_markdown``）如果各自 ``PageDescriptor(**item)``，只要有一处忘了还原，
+    那一处的版面信号就会**静默失效**：摘要重新带上页眉页脚、切点全空，不报错也不告警。
+
+    局部 import ``layout_signals`` 是为了保住本模块「无运行期依赖」的性质
+    （它是 ``pages.json`` 的形状定义，谁都能读）；直接顶层 import 会形成循环。
+    """
+    from .layout_signals import coerce_layout_signals
+
+    data = dict(item)
+    data["layout_signals"] = coerce_layout_signals(data.get("layout_signals"))
+    return PageDescriptor(**data)
 
 
 @dataclass
@@ -60,6 +91,10 @@ class SegmentDraft:
     confidence: float
     source_method: str
     review_flag: str
+    #: 该段起止页里版面推断出的候选切点（含页内切点），供复核/重切参考。
+    #: 放最后且默认空表：``SegmentDraft`` 会被逐位置构造与 ``asdict`` 落盘，
+    #: 新字段只能是可省的附加信息，不能改变既有调用形状。
+    cut_candidates: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

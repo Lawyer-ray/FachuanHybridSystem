@@ -23,6 +23,7 @@ _BLOCK_TYPE_ALIASES: dict[str, str] = {
     "paragraph": BLOCK_TYPE_TEXT,
     "list": BLOCK_TYPE_TEXT,
     "listitem": BLOCK_TYPE_TEXT,
+    "list_item": BLOCK_TYPE_TEXT,
     "caption": BLOCK_TYPE_TEXT,
     "reference": BLOCK_TYPE_TEXT,
     "footnote": BLOCK_TYPE_TEXT,
@@ -30,6 +31,11 @@ _BLOCK_TYPE_ALIASES: dict[str, str] = {
     "heading": BLOCK_TYPE_TITLE,
     "sectionheader": BLOCK_TYPE_TITLE,
     "doc_title": BLOCK_TYPE_TITLE,
+    # 下划线变体：Docling 的 ``section_header`` / ``list_item`` 用的就是这种写法。
+    # 少了这两行，中文扫描件里「催收通知书」这类真正的新段标题会被归成 ``unknown``，
+    # 而下游只认 ``title`` 才算标题——段落边界就直接丢了，且**不报错**。
+    "section_header": BLOCK_TYPE_TITLE,
+    "sub_title": BLOCK_TYPE_TITLE,
     "table": BLOCK_TYPE_TABLE,
     "image": BLOCK_TYPE_IMAGE,
     "figure": BLOCK_TYPE_IMAGE,

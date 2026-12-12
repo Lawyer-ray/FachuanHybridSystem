@@ -234,10 +234,10 @@ def _pages_from_payload(raw_pages: list[dict[str, Any]]) -> list[Any]:
     回空表而不是抛：调用方据此走「按页区间重新配对旧 md」的降级路径，
     正文宁可少一点也不能错位。
     """
-    from apps.pdf_splitting.services.split.split_models import PageDescriptor
+    from apps.pdf_splitting.services.split.split_models import page_descriptor_from_dict
 
     try:
-        return [PageDescriptor(**item) for item in raw_pages]
+        return [page_descriptor_from_dict(item) for item in raw_pages]
     except TypeError:
         logger.warning("pdf_split_confirm_pages_payload_unusable", extra={"pages": len(raw_pages)})
         return []
