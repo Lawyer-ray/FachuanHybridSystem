@@ -64,7 +64,7 @@ from .page_text_extractor import (
     clean_unstructured_page_text,
     locked_cloud_backend_message,
 )
-from .segment_detector import SegmentDetector
+from .segment_detector import SegmentDetector, attach_cut_candidates
 from .split_models import PageDescriptor, SegmentDraft
 
 logger = logging.getLogger("apps.pdf_splitting")
@@ -87,7 +87,6 @@ class PdfAnalysisOutcome:
     table_geometry: dict[str, Any] = field(default_factory=dict)
 
 
-
 def _resolve_bbox_backend(extraction_summary: dict[str, Any], cloud_backend: str | None) -> str:
     """坐标换算用的后端名：先认取字摘要里**实际生效**的平台，再退回用户**锁定的**平台。
 
@@ -105,6 +104,7 @@ def _resolve_bbox_backend(extraction_summary: dict[str, Any], cloud_backend: str
     if locked and locked != "auto":
         return locked
     return ""
+
 
 def extract_pages(
     pdf_path: Path,
@@ -388,16 +388,22 @@ def detect_segments_with_fallback(
     """
     chosen = resolve_segment_strategy(strategy)
     if chosen == SEGMENT_STRATEGY_BATCH:
-        return _detect_segments_batched(
+        drafts, summary = _detect_segments_batched(
             pages, template_key=template_key, detector=llm_segment_detector, checkpoint_path=checkpoint_path
         )
-    return _detect_segments_wholebook(
-        pages,
-        template_key=template_key,
-        batch_detector=llm_segment_detector,
-        checkpoint_path=checkpoint_path,
-        cross_check=chosen == SEGMENT_STRATEGY_WHOLEBOOK_CROSS,
-    )
+    else:
+        drafts, summary = _detect_segments_wholebook(
+            pages,
+            template_key=template_key,
+            batch_detector=llm_segment_detector,
+            checkpoint_path=checkpoint_path,
+            cross_check=chosen == SEGMENT_STRATEGY_WHOLEBOOK_CROSS,
+        )
+    # 页内切点候选**统一挂在两条路径的汇合处**：LLM 分段直接构造 SegmentDraft，
+    # 不经过规则引擎的 detect_segments，只在那边挂就等于「配了 LLM 就没有切点」。
+    # 这是本次端到端测试抓到的真缺口（7 段、14 个页级切点、段级一条都没有）。
+    attach_cut_candidates(pages, drafts)
+    return drafts, summary
 
 
 def _detect_segments_batched(

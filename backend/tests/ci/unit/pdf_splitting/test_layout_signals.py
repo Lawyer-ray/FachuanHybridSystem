@@ -274,3 +274,43 @@ class TestModelDefaults:
         assert signals.header_text == ""
         assert signals.footer_text == ""
         assert signals.source == ""
+
+
+class TestHorizontalCentering:
+    """判据 2 的第四条：页内标题必须**居中**，左起的标题块是段内小标题。
+
+    真实 37 页行政卷宗实测（2026-12-13）：只用「标题 + 下段 + 上方有正文」时 14 个候选
+    错 8 个，全是「（三）被告一未履行…」「性规定。」这类正文小标题/折行片段；它们的
+    中心位（560/561/625/632/770/805/816）与真材料标题（454/499/499/500/500/501）
+    在版面上一刀两断。
+    """
+
+    @staticmethod
+    def _layout(x0: int, x1: int) -> dict[str, Any]:
+        return {
+            "blocks": [
+                {"type": "text", "text": "上一段的正文", "bbox": [80, 150, 920, 190]},
+                {"type": "title", "text": "催收通知书", "bbox": [x0, 700, x1, 740]},
+                {"type": "text", "text": "通知书正文", "bbox": [80, 760, 920, 800]},
+            ]
+        }
+
+    def test_centered_title_yields_cut(self) -> None:
+        signals = build_layout_signals(self._layout(347, 654), page_no=4)  # 中心 500
+
+        assert signals is not None
+        assert [int(cut["y"]) for cut in signals.mid_page_cuts] == [700]
+
+    def test_left_aligned_title_yields_no_cut(self) -> None:
+        """左起 = 段内小标题：中心 632，远超 55‰ 容差。"""
+        signals = build_layout_signals(self._layout(458, 806), page_no=27)
+
+        assert signals is not None
+        assert signals.mid_page_cuts == []
+
+    def test_borderline_off_center_is_rejected(self) -> None:
+        """容差边界：中心 560（真数据里最近的假阳性）必须被拒。"""
+        signals = build_layout_signals(self._layout(318, 803), page_no=27)
+
+        assert signals is not None
+        assert signals.mid_page_cuts == []
