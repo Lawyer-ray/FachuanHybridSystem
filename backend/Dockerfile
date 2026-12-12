@@ -18,11 +18,30 @@ RUN ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && echo "Asia/Shang
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources
 
 # 基础工具 + 字体 + xvfb + OpenCV 依赖（CloakBrowser 系统依赖）
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl ca-certificates \
-    fonts-liberation fonts-noto-color-emoji \
-    xvfb \
-    libgl1 libglib2.0-0t64 \
+#
+# 末尾那条 `--only-upgrade` 是**基础镜像滞后的补丁位**，不是可选优化：`python:3.12-slim`
+# 是浮动 tag，debian 出了 point release 而该 tag 还没重建时，镜像里就留着已修复的 CVE，
+# container-scan 每次都红在同一个地方。2026-12-12 实测的红项（全部 `fixed` 状态）：
+#   libc6/libc-bin        CVE-2026-136270  2.41-12+deb13u5 → 2.41-12+deb13u6
+#   openssl/libssl3t64/
+#   openssl-provider-legacy CVE-2026-107494, CVE-2026-124709 3.5.9-1~deb13u1 → 3.5.10-1~deb13u1
+#   libzstd1              CVE-2026-124851  1.5.7+dfsg-1 → 1.5.7+dfsg-1+deb13u1
+# 写成显式 `--only-upgrade` 而不是 `apt-get upgrade`：只动这几个包，镜像体积与
+# 行为面可控，也不会因为某天某次全量 upgrade 顺手换掉 curl/xvfb 的行为。
+#
+# 这五个包其实联动（openssl / libssl3t64 / openssl-provider-legacy 三者版本齐步走，
+# 实测只写 `openssl` 一个 apt 也会把另两个带上）；仍然写全，是为了让「哪些包装完
+# 应该是多少版本」在 Dockerfile 里一眼可见。补丁来源是 `Debian-Security:13/stable-security`
+# （实测 `apt-get install -s --only-upgrade openssl` 的输出），所以只要 `apt-get update`
+# 就能拿到，不需要额外加 debian-security 源。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        curl ca-certificates \
+        fonts-liberation fonts-noto-color-emoji \
+        xvfb \
+        libgl1 libglib2.0-0t64 \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        libc6 libc-bin openssl libssl3t64 openssl-provider-legacy libzstd1 \
     && rm -rf /var/lib/apt/lists/*
 
 # 安装 uv（pip 方式，避免 astral.sh/ghcr.io 国内无法访问）
