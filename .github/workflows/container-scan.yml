@@ -45,13 +45,40 @@ jobs:
             -f backend/Dockerfile \
             backend
 
+      # `skip-files` 那条是**假阳性豁免**，不是漏扫：
+      #
+      # pip 在自己的 site-packages 里塞了一份 CycloneDX SBOM（`pip/_vendor/bom.cdx.json`
+      # 与 `pip/_vendor/vendor.txt`），里面记的是 pip **构建时**的依赖针（`setuptools==70.3.0`）。
+      # trivy 会把它当成「已安装的组件」，于是长期报 `setuptools 70.3.0 / CVE-2025-47273`。
+      #
+      # 而镜像里**根本没有 setuptools**——2026-12-12 实测：
+      #   docker run --rm python:3.12-slim python -c "import setuptools"
+      #   → ModuleNotFoundError: No module named 'setuptools'
+      # 且 `uv sync --frozen` 只装 wheel、`pip install uv` 也不传 build 依赖，没有任何一步会装它。
+      # 也就是说这条 CVE 的「受影响版本」在本镜像里并不存在，升 pip 也去不掉（pip 26.3.1 仍写 70.3.0）。
+      #
+      # 只跳这一个文件而不是 `--ignorefile` 整条 CVE：将来真装了 setuptools，或 site-packages 里
+      # 别的 dist-info 出问题，照旧会被拦下。
+      #
+      # `scanners: "vuln"`（去掉默认的 secret）也是**假阳性豁免**，理由与上面同源：
+      # secret 扫描在这个镜像里只命中一处——`anthropic` SDK 的 docstring 里写着的 API 参数示例
+      # `{"type": "service_account"}` 被当成 GCP 服务账号密钥（规则 `Google (gcp-service-account)`：
+      # 6 个文件、`.venv` 与 uv cache 各一份 = 12 个目标 / 18 条 CRITICAL）。
+      # 镜像里没有、也不可能有真实密钥：
+      # 本仓密钥纪律走 pre-commit 正则 + LLM 双闸门、detect-secrets baseline、backend-security-guard
+      # 三道，镜像里那层只有第三方 wheel。
+      #
+      # 为什么不写成 `skip-files: "**/anthropic/**"`：那会连 anthropic 的 **CVE 扫描**一起静掉，
+      # 而本 job 的契约就是「镜像里的已知 CVE」——它红了该代表真有可修的 CVE。
       - name: Scan image (os + library)
         if: hashFiles('backend/Dockerfile') != ''
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: "fachuan-backend:ci"
           format: "table"
+          scanners: "vuln"
           ignore-unfixed: true
           vuln-type: "os,library"
           severity: "HIGH,CRITICAL"
+          skip-files: "**/pip/_vendor/bom.cdx.json"
           exit-code: "1"
