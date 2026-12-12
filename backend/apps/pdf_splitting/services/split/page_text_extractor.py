@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -195,6 +196,20 @@ def _assert_page_integrity(pages: list[Any], *, expected: int) -> list[Any]:
     return pages
 
 
+def _local_layout_only() -> bool:
+    """``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 时，本次取字**不回落到云端「解析平台」**。
+
+    为什么要有这个开关：客户卷宗出内网是不可逆的事。把解析平台停用是**全局**动作，
+    会连带影响其他依赖云解析的功能；这个开关只作用在本次取字的选路。
+
+    ⚠️ 边界要说清：它只挡住 MinerU / Textin / DeepSeek 这条「整本解析」的路。
+    本地 OCR 阶段若开着**双引擎**且配置了 PaddleOCR-VL API，那一路仍会出网——
+    那条是**每个任务各自的产品设置**（`recognition.dualEngines`，律师在识别设置里选），
+    不是取字选路。要做到「这份材料一个字都不出本机」，两处都要关。
+    """
+    return os.getenv("PDF_SPLIT_LAYOUT_LOCAL_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def layouts_from_parsed_blocks(blocks: Any) -> dict[int, dict[str, Any]]:
     """``ParsedBlock`` 列表 → ``{页号: PageDescriptor.layout 形状}``。
 
@@ -317,6 +332,11 @@ class PageTextExtractor:
 
         # 候选顺序：auto → 全部平台（可容灾）；锁定 → 只有那一个（不允许降级）
         cloud_candidates = self._ocr_handler.resolve_cloud_backends(cloud_backend)
+        if _local_layout_only():
+            # 强制本地：候选清空、锁定意图一并作废——否则「锁定了 mineru」会被判成
+            # 「锁定平台不可用」直接失败，而用户的真实意图恰恰是「别用云」。
+            cloud_candidates = []
+            cloud_backend_requested = ""
         cloud_backend = cloud_candidates[0] if cloud_candidates else None
         want_layout = layout_mode == LAYOUT_MODE_LAYOUT
         # 缓存档案名带上策略：同一份 PDF 在「仅文本层」下缓存的是纯文本、在
@@ -394,6 +414,18 @@ class PageTextExtractor:
         # 自己的 layout，这里统一用本地解析结果覆盖成同一份坐标系，避免同一次任务里
         # 「有的页坐标来自云端、有的来自本地」而两套千分比基准不同。
         stats["layout_local_applied_pages"] = apply_local_layouts(final_pages, local_layouts)
+        # 云端试过但**没成功**（平台不可用 / 超时 / 配额 / 返回废正文）：本地后端再兜一次。
+        # 不兜的话，这台机器上「配了云平台却用不了」= 补版面永远拿不到坐标，
+        # 而用户看到的现象只是「开关打开了、页面没有框」，无从判断。
+        if (
+            want_layout
+            and stats.get("cloud_backend")
+            and not stats.get("cloud_succeeded")
+            and not stats.get("layout_local_applied_pages")
+        ):
+            late_layouts = self._parse_local_layouts(pdf_path, stats=stats, want_layout=True, ignore_cloud=True)
+            if late_layouts:
+                stats["layout_local_applied_pages"] = apply_local_layouts(final_pages, late_layouts)
         _assert_page_integrity(final_pages, expected=stats.get("total_pages") or len(descriptors))
         return final_pages, self._build_summary(stats)
 
@@ -407,6 +439,7 @@ class PageTextExtractor:
         *,
         stats: dict[str, Any],
         want_layout: bool,
+        ignore_cloud: bool = False,
     ) -> dict[int, dict[str, Any]]:
         """无云端可用时，用本地面板解析后端补版面（macOS：Docling + Apple Vision）。
 
@@ -427,7 +460,9 @@ class PageTextExtractor:
         版面是**增量能力**：后端不可用（非 darwin / 未装 docling）或解析抛错时返回空表，
         调用方照旧走无坐标路径，原因写进 summary。绝不让「补版面」把取字搞挂。
         """
-        if not want_layout or stats.get("cloud_backend"):
+        # 先跑时「有云端就别抢它的活」；云端**失败后**再兜底时（ignore_cloud）必须放行，
+        # 否则「配了解析平台但平台不可用」的环境里，补版面开关等于白开。
+        if not want_layout or (stats.get("cloud_backend") and not ignore_cloud):
             return {}
         from apps.document_parsing.services.parser_factory import create_parser
 
@@ -1160,7 +1195,7 @@ class PageTextExtractor:
                 if local_error
                 else "未配置云端解析平台，且本机没有可用版面后端，补版面已回落为仅文本层（无坐标）"
             )
-        elif layout_mode == LAYOUT_MODE_LAYOUT and stats.get("cloud_error"):
+        elif layout_mode == LAYOUT_MODE_LAYOUT and stats.get("cloud_error") and not stats.get("cloud_succeeded"):
             layout_unavailable = f"云端解析失败，补版面已回落为仅文本层：{stats['cloud_error']}"
         summary = {
             "ocr_profile": runtime_profile.key,
