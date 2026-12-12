@@ -412,22 +412,26 @@ def attach_cut_candidates(pages: list[PageDescriptor], drafts: list[SegmentDraft
     """
     pages_by_no = {page.page_no: page for page in pages}
     for draft in drafts:
-        page = pages_by_no.get(draft.page_start)
-        if page is None:
-            continue
-        signals = getattr(page, "layout_signals", None)
-        cuts = getattr(signals, "mid_page_cuts", None) if signals is not None else None
-        if not isinstance(cuts, list):
-            continue
-        candidates: list[dict[str, Any]] = []
-        for cut in cuts:
-            if not isinstance(cut, dict):
+        # 扫**整段页码区间**而不是只看首页：真正会漏件的那种情形恰恰是
+        # 「本段最后一页的下半页另起了下一份材料」——切点在段尾，不在段首。
+        collected: list[dict[str, Any]] = []
+        for page_no in range(draft.page_start, draft.page_end + 1):
+            page = pages_by_no.get(page_no)
+            if page is None:
                 continue
-            candidate = dict(cut)
-            candidate["page_no"] = int(candidate.get("page_no") or page.page_no)
-            candidates.append(candidate)
-        if candidates:
-            draft.cut_candidates = candidates
+            signals = getattr(page, "layout_signals", None)
+            cuts = getattr(signals, "mid_page_cuts", None) if signals is not None else None
+            if isinstance(cuts, list):
+                for cut in cuts:
+                    if not isinstance(cut, dict):
+                        continue
+                    # 段级候选必须自带 page_no（前端要按页画线）：上游建切点时通常会写，
+                    # 但 layout 若来自别的通道可能缺，这里按「它从哪一页取出来的」补上。
+                    collected.append(cut if "page_no" in cut else {**cut, "page_no": page_no})
+        if not collected:
+            continue
+        draft.cut_candidates = collected
+    return
 
 
 def _normalize_title(value: str) -> str:

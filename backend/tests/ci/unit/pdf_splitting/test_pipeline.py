@@ -283,12 +283,21 @@ class TestLayoutMode:
         assert summary["layout_mode"] == "layout"
         assert summary["layout_unavailable_reason"] == ""
 
-    def test_补版面模式_云端不可用时回落文本层并说明原因(self, tmp_path: Path) -> None:
+    def test_补版面模式_云端不可用且本机无版面后端时回落文本层并说明原因(self, tmp_path: Path) -> None:
+        """没云端、**本机也没有版面后端**：回落文本层，并显式说明开关没生效。
+
+        「本机也没有版面后端」这一条是 2026-12-13 新增的分支：在此之前，云端不可用
+        就直接回落文本层，于是装得动 Docling 的机器也拿不到坐标；现在先试本地版面。
+        这条用例钉的是**本地版面也不可用**时的回落契约，所以把本地通道显式打桩为空
+        （否则在有 docling 的机器上它会真的产出布局，断言就随环境漂移）。
+        """
         pdf = tmp_path / "digital.pdf"
         _make_pdf(pdf, [self.TEXT])
         handler = _StubOCRHandler(backend=None)  # 没配云端
+        extractor = PageTextExtractor(ocr_handler=handler)
+        extractor._parse_local_layouts = lambda *a, **kw: {}  # type: ignore[method-assign]
 
-        pages, summary = PageTextExtractor(ocr_handler=handler).extract(
+        pages, summary = extractor.extract(
             pdf, ocr_profile="balanced", template_key=TEMPLATE_KEY, layout_mode="layout"
         )
 
@@ -296,7 +305,27 @@ class TestLayoutMode:
         assert pages[0].source_method == "text"
         assert self.TEXT in pages[0].text
         # 必须显式说明「开了但没生效」，否则用户无从判断
-        assert "未配置可用的云端解析平台" in summary["layout_unavailable_reason"]
+        assert "本机没有可用版面后端" in summary["layout_unavailable_reason"]
+
+    def test_补版面模式_云端不可用时本地面板接手(self, tmp_path: Path) -> None:
+        """没云端但本机有版面后端：**本地接手**，不再回落成「仅文本层无坐标」。"""
+        pdf = tmp_path / "digital.pdf"
+        _make_pdf(pdf, [self.TEXT])
+        handler = _StubOCRHandler(backend=None)
+        extractor = PageTextExtractor(ocr_handler=handler)
+        extractor._parse_local_layouts = lambda *a, **kw: {  # type: ignore[method-assign]
+            1: {"blocks": [{"type": "title", "text": "催收通知书", "text_level": None, "bbox": [420, 700, 580, 740]},
+                           {"type": "text", "text": "通知书正文", "text_level": None, "bbox": [80, 760, 920, 800]}]}
+        }
+
+        pages, summary = extractor.extract(
+            pdf, ocr_profile="balanced", template_key=TEMPLATE_KEY, layout_mode="layout"
+        )
+
+        assert summary["layout_source"] == "local"
+        assert summary["layout_local_applied_pages"] == 1
+        assert summary["layout_unavailable_reason"] == ""
+        assert pages[0].layout_signals is not None
 
     def test_补版面模式_云端失败回落文本层而非本地OCR(self, tmp_path: Path) -> None:
         """云端炸了也要用文本层补，不要拿可靠的字去喂 OCR 重新猜一遍。"""

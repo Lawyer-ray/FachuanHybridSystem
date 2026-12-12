@@ -464,6 +464,14 @@ class PageTextExtractor:
         # 否则「配了解析平台但平台不可用」的环境里，补版面开关等于白开。
         if not want_layout or (stats.get("cloud_backend") and not ignore_cloud):
             return {}
+        from apps.document_parsing.services.parser_factory import CLOUD_BACKEND_CHOICES
+
+        requested = str(stats.get("cloud_backend_requested") or "")
+        if requested in CLOUD_BACKEND_CHOICES and not stats.get("cloud_candidates"):
+            # 用户**显式锁定**了某个云端平台且它不可用：按既有契约必须硬失败（抛
+            # LockedCloudBackendUnavailable），不能拿本地面板顶替。锁定意味着可预期——
+            # 悄悄换成别的实现，用这份结果做的比对与复核就失去意义了。
+            return {}
         from apps.document_parsing.services.parser_factory import create_parser
 
         try:

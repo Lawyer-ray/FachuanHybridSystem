@@ -58,6 +58,27 @@ from apps.document_parsing.protocols.document_parser_protocol import (
 #: 而页眉、续行、上一段的尾巴都在上 30% 里。
 MID_PAGE_MIN_Y0 = 300.0
 
+#: 页内切点的**水平居中**容差（千分比）：标题块中心与页面中线（500）的距离上限。
+#:
+#: ## 为什么必须有这一条（真实 37 页行政卷宗实测，2026-12-13）
+#:
+#: 只用「标题块 + 在页面下段 + 上方有正文」时，该卷宗 14 个候选里错了 8 个——
+#: Docling 把正文里的「（三）被告一未履行重大执法决定法制审核程序」「（一）基础数据
+#: 计算存在明显错误」「性规定。」这类**段内小标题/折行片段**也标成了 title。
+#: 而这些块与真材料标题（法定代表人身份证明书 / 授权委托书 / 行政起诉状 / 证据清单）
+#: 在版面上有一条干净的分界线：**真标题居中，段内小标题左起**。
+#:
+#: 实测中心位（千分比，页宽 1000）：
+#:   · 真材料标题：454 / 499 / 499 / 500 / 500 / 501
+#:   · 段内小标题：560 / 561 / 625 / 632 / 770 / 805 / 816
+#: 55‰ 的容差把两边一刀切开（最近的假阳性在 560，最近的真阳性在 454）。
+#: 代价已知且可接受：营业执照那张证照上的标题（中心 645）会被漏掉——
+#: 按「宁可少切、不误切」的取向，漏一个切点让律师手动切，比给他的每一页都画一条
+#: 假线要好得多。
+#:
+#: 这条判据只用**版面事实**（块中心坐标），不猜语义、不看关键词。
+MID_PAGE_CENTER_TOLERANCE = 55.0
+
 #: 页内切点的固定原因文案（见模块注释：下游按它聚合，改文案 = 断掉统计）。
 MID_PAGE_CUT_REASON = "页内标题且上方有正文"
 
@@ -126,6 +147,24 @@ def _block_y0(block: Mapping[str, Any]) -> float | None:
         return float(bbox[1])
     except (TypeError, ValueError):
         return None
+
+
+def _is_horizontally_centered(block: Mapping[str, Any]) -> bool:
+    """标题块中心是否落在页面中线附近（千分比口径，中线 = 500）。
+
+    没有可解析的横向坐标时返回 ``False``：**证不出居中就不切**——与「无 bbox 的
+    标题不产切点」同一条取向，宁可漏切也不在正文小标题上画假线。
+    """
+    bbox = block.get("bbox")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+        return False
+    try:
+        x0 = float(bbox[0])
+        x1 = float(bbox[2])
+    except (TypeError, ValueError):
+        return False
+    center = (x0 + x1) / 2
+    return abs(center - 500.0) <= MID_PAGE_CENTER_TOLERANCE
 
 
 def _is_title_block(block: Mapping[str, Any]) -> bool:
@@ -197,6 +236,9 @@ def build_layout_signals(layout: dict | None, *, page_no: int) -> LayoutSignals 
         if len(text) <= _TITLE_MAX_CHARS:
             title_rows.append((0.0 if y0 is None else y0, -len(text), index, text))
         if y0 is None or y0 < MID_PAGE_MIN_Y0:
+            continue
+        if not _is_horizontally_centered(block):
+            # 左起的标题块是段内小标题（（一）（二）（三）、折行片段），不是新材料标题
             continue
         if not any(text_y < y0 for text_y in text_ys):
             # 上方没有正文 = 这是页首标题，切在它上面等于造出一个空段

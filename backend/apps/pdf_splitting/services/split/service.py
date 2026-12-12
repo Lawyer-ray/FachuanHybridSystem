@@ -464,6 +464,15 @@ class PdfSplitService:
                 **_dual_engine_summary(two_stage.load_engine_disagreements(storage)),
                 # 表格几何的观测块：整表框的 reason 都在这里计数，静默降级不做
                 "table_geometry": geometry_summary,
+                # 版面通道的实测口径：坐标是谁给的、贴了几页、为什么没贴。
+                # 取字阶段已经算好并落进 extract_summary，但**不搬进 summary_payload
+                # 前端就永远读不到**（前端不读磁盘侧车）——这是本仓库踩过的老坑
+                # （page_quality 那次：后端算出来了、页面上什么也没有）。
+                "layout_source": str(extract_summary.get("layout_source") or ""),
+                "layout_local_pages": int(extract_summary.get("layout_local_pages") or 0),
+                "layout_local_applied_pages": int(extract_summary.get("layout_local_applied_pages") or 0),
+                "layout_local_error": str(extract_summary.get("layout_local_error") or ""),
+                "layout_unavailable_reason": str(extract_summary.get("layout_unavailable_reason") or ""),
             },
         )
         # merge_summary=False：本阶段只产出分段相关字段，不能把取字阶段写下的
