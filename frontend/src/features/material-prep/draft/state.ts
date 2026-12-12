@@ -1,4 +1,12 @@
-import type { DraftState, EngineDisagreement, InjectionSignal, JudgeState, PageAnomaly, PageQuality } from '../types'
+import type {
+  DraftState,
+  EngineDisagreement,
+  InjectionSignal,
+  JudgeState,
+  MidPageCuts,
+  PageAnomaly,
+  PageQuality,
+} from '../types'
 import { DRAFT_SCHEMA_VERSION, withSchemaVersion } from './initial'
 import { ensureSegIds } from './seg-id'
 
@@ -121,6 +129,30 @@ export function withPageAnomaly(d: DraftState, mi: number, anomaly: PageAnomaly 
     return { ...d, pageAnomalyByMi: rest }
   }
   return { ...d, pageAnomalyByMi: { ...(current ?? {}), [key]: anomaly } }
+}
+
+/**
+ * 把某一**份** PDF 的页内切点落进草稿（按 `mi` 分槽，见 `MidPageCutsByMi`；随草稿持久化）。
+ *
+ * 与 `withPageAnomaly` 逐行同构（同一个理由：一个包可以有多份 PDF，页号各自从 1 开始，
+ * 整份覆盖会把 A 份的切点画到 B 份的同一页上）。
+ *
+ * `null` = 这一份本次一条切点都没读到（旧任务 / 没开版面通道）：**删掉该源那一槽**。
+ * 留着上一次的线是假信息——它标的位置来自上一版文件或上一版版面分析。
+ */
+export function withMidPageCuts(d: DraftState, mi: number, cuts: MidPageCuts | null): DraftState {
+  const key = String(mi)
+  const current = d.midPageCutsByMi
+  if (!cuts) {
+    if (!current || !(key in current)) return d
+    const { [key]: _drop, ...rest } = current
+    if (Object.keys(rest).length === 0) {
+      const { midPageCutsByMi: _dropAll, ...without } = d
+      return without
+    }
+    return { ...d, midPageCutsByMi: rest }
+  }
+  return { ...d, midPageCutsByMi: { ...(current ?? {}), [key]: cuts } }
 }
 
 /**

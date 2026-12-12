@@ -9,11 +9,13 @@
 
 import type { components } from '@/types/api-schema'
 import type { EngineDisagreement } from './engine-types'
+import type { MidPageCut, MidPageCutsByMi } from './mid-page-cut-types'
 import type { RecognitionPrefs } from './recognition-prefs'
 import type { Inconsistency, JudgeState, PageAnomalyByMi, PageQuality, PageQualityByMi } from './quality-types'
 
 export type { JudgeGateReason, JudgeState } from './quality-types'
 export type { ColumnAnomaly, PageAnomaly, PageAnomalyByMi, PageQualityByMi } from './quality-types'
+export type { MidPageCut, MidPageCuts, MidPageCutsByMi } from './mid-page-cut-types'
 
 export type MaterialKind = 'pdf' | 'photo' | 'office'
 
@@ -176,6 +178,15 @@ export type PdfSplitSegmentSuggestion = Pick<
   // 本域不消费坐标时（如规则引擎分流）也无须传。用独立可选字段而不是 Partial<>，
   // 因为 Partial<> 会把上面 8 个必填字段也一起变成可选。
   positioned?: PositionedBlock[]
+  /**
+   * 该段**首页**上的页内切点候选（后端 `SegmentDraft.cut_candidates` 透出）。
+   *
+   * 可选：旧任务 / 未开版面通道时后端回空数组。元素用本域的 `MidPageCut`（字段可缺）
+   * 而不是生成物 `PdfSplitCutCandidateOut`（title/reason 必给）：收窄本身就是把「后端给空串」
+   * 与「没有这个字段」归成同一件事，声明成必填会让每个夹具都被迫补三个空串。
+   * 收窄入口只有 `readMidPageCuts`（它同时读页级 `layout_signals.mid_page_cuts`）。
+   */
+  cut_candidates?: MidPageCut[]
 }
 
 /** 可定位的正文块（识别定位）：后端已把各家里标系统一成 0–1 矩形 */
@@ -292,6 +303,16 @@ export interface DraftState {
    */
   pageQualityByMi?: PageQualityByMi
   pageAnomalyByMi?: PageAnomalyByMi
+  /**
+   * 页内切点（「本页中缝另起一份材料」的机器候选），按源分槽、随草稿持久化。
+   *
+   * 与 pageQualityByMi 同级同生命周期：它也是「这次识别产出了什么」的附带事实，律师的
+   * 切段/并段不改变机器判的位置；不落盘的话刷新一次提示就没了（而律师核对的时机往往
+   * 是第二天重开这个包）。写入口见 `withMidPageCuts`，渲染见 `MidPageCutOverlay`。
+   *
+   * 缺省（旧草稿 / 后端未给）= 页卡与引入前逐位一致，一条线都不画。
+   */
+  midPageCutsByMi?: MidPageCutsByMi
   /**
    * 双引擎分歧清单（`summary.engine_disagreements`，默认关闭双引擎时为空/缺省）。
    *

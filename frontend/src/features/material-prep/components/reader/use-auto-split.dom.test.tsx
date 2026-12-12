@@ -49,6 +49,14 @@ const draftMock = vi.hoisted(() => ({
   // 页方向建议：收窄穿过去（真实实现在 draft/page-rotation.ts）、落草稿穿过去
   readRotationSuggestions: vi.fn(() => null),
   applySuggestedRotation: vi.fn((map: unknown) => ({ map, applied: 0 })),
+  // 页内切点：收窄（真实实现在 draft/mid-page-cuts.ts）+ 落草稿。
+  // 本 mock 是**显式列出导出**的工厂，barrel 新增一个被 tracks 消费的导出就必须补在这里，
+  // 否则 vitest 会在 imports 处直接抛「No xxx export is defined on the mock」——
+  // 而 use-auto-split 把轨道异常收进 failures，表现出来的只是「回写一次都没发生」，
+  // 极难指到真正的行（本文件 7 条用例就是这么一起挂的）。
+  readMidPageCuts: vi.fn(() => null),
+  withMidPageCuts: vi.fn((v: unknown) => v),
+  midPageCutsOf: vi.fn(() => undefined),
 }))
 const storeMock = vi.hoisted(() => ({
   getState: vi.fn(),

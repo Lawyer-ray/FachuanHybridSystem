@@ -1,7 +1,8 @@
 /**
  * 纯领域逻辑（不可变改 draft）的对外出口。
  * 按职责拆为 resolve / initial / labels / segments / selection / auto-split / info-fields /
- * state / quality / review / engine / md-suspects / detect-parties / party-lookup / coverage。
+ * state / quality / review / engine / md-suspects / detect-parties / party-lookup / coverage /
+ * mid-page-cuts。
  * 消费方只从这里引（store.ts、components/reader/*），import 路径保持 `../draft` /
  * `../../draft` 不变。
  *
@@ -44,9 +45,11 @@ export {
   withEngineDisagreements,
   withJudgeState,
   withPageAnomaly,
+  withMidPageCuts,
   setEngineChecked,
   migrateDraft,
 } from './state'
+export { readMidPageCuts, midPageCutsOf } from './mid-page-cuts'
 export { adoptLegacyPageQuality } from './state'
 export { withInjectionSignals } from './state'
 export { DRAFT_SCHEMA_VERSION, withSchemaVersion } from './initial'

@@ -4,7 +4,7 @@ import { SEG_COLORS } from '../../constants'
 import { useElementWidth } from '@/hooks/use-element-width'
 import type { RotDeg } from '../../types'
 import type { DraftState, EngineBlockRect, EngineDisagreement, OcrPending, PageKey } from '../../types'
-import { engineBlocksOfPage, selKeyOf } from '../../draft'
+import { engineBlocksOfPage, midPageCutsOf, selKeyOf } from '../../draft'
 import { COL_GAP, effectiveCols, fitPageWidth, rowWidth } from './layout'
 import { isAutoSegName } from '../../draft'
 import { PageCell } from './PageCell'
@@ -54,7 +54,7 @@ export function Flow({
   onOcrBox: (mi: number, p: number, rect: PageRect) => void
   onRequestDelete: (picked: PageKey[]) => void
 }) {
-  const { segs, mats, infos } = draft
+  const { segs, mats, infos, midPageCutsByMi } = draft
   const picking = pickInfo >= 0
   // 单源包不展示「源」这个维度：段开始条标不出任何边界，页卡脚注的文件名重复 N 遍也没信息量
   const singleSource = mats.length === 1
@@ -205,6 +205,9 @@ export function Flow({
       marks: marksOf(ref.mi, ref.p),
       hits: hitsOf(ref.mi, ref.p),
       engineBoxes: engineBoxesOf(ref.mi, ref.p),
+      // 页内切点：直接按 mi:页 从草稿里取（派生逻辑在 draft/mid-page-cuts.ts，
+      // 不必再按段摊平——切点跟着页走，律师切/并段后线不会留在旧位置）
+      cuts: midPageCutsOf(midPageCutsByMi, ref.mi, ref.p),
       ocrRect: ocrPending && ocrPending.mi === ref.mi && ocrPending.p === ref.p ? ocrPending.rect : null,
       onPickPage: picking ? onOp.pickPage : undefined,
       onOcrBox: picking ? onOcrBox : undefined,
@@ -214,7 +217,7 @@ export function Flow({
       onActivateHit,
       rotation: rotations[`${ref.mi}:${ref.p}`] ?? 0,
     }),
-    [messageId, mats, singleSource, picking, selMode, selKeys, marksOf, hitsOf, engineBoxesOf, ocrPending, onOp, onOcrBox, onToggleSel, openMenu, focusedBlockKey, onActivateHit, rotations],
+    [messageId, mats, singleSource, picking, selMode, selKeys, marksOf, hitsOf, engineBoxesOf, midPageCutsByMi, ocrPending, onOp, onOcrBox, onToggleSel, openMenu, focusedBlockKey, onActivateHit, rotations],
   )
 
   const menuInSel = menu ? selKeys.has(`${menu.mi}:${menu.p}`) : false
