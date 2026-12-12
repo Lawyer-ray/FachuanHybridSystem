@@ -12,7 +12,7 @@ def extract_placeholders(file_path: str) -> list[str]:  # pragma: no cover
     placeholders: set[str] = set()
 
     try:
-        from docxtpl import DocxTemplate
+        from docform import DocxTemplate
 
         doc = DocxTemplate(file_path)
         undeclared = doc.get_undeclared_template_variables()

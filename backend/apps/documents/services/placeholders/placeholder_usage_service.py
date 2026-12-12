@@ -15,7 +15,7 @@ from apps.documents.models import DocumentTemplate
 logger = logging.getLogger(__name__)
 
 try:
-    from docxtpl import DocxTemplate as _DocxTemplate
+    from docform import DocxTemplate as _DocxTemplate
 except Exception:
     logger.exception("placeholder_usage_service: 导入 docxtpl 失败")
 

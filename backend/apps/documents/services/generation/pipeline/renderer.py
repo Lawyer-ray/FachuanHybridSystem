@@ -9,7 +9,7 @@ from apps.documents.services.placeholders.long_text import apply_bold_sentinels
 
 class DocxRenderer:
     def render(self, template_path: str, context: dict[str, Any]) -> bytes:  # pragma: no cover
-        from docxtpl import DocxTemplate
+        from docform import DocxTemplate
 
         from apps.documents.services.placeholders.archive import unwrap_archive_rich_text
 

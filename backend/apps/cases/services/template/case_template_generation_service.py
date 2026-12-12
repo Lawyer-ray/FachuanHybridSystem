@@ -14,7 +14,7 @@ import re
 from datetime import datetime
 from typing import Any, cast
 
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.exceptions.error_codes import TEMPLATE_RENDER_ERROR

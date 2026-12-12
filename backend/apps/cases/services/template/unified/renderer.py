@@ -6,7 +6,7 @@ import io
 import logging
 from typing import Any
 
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 
 from apps.core.exceptions import ValidationException
 from apps.core.exceptions.error_codes import TEMPLATE_RENDER_ERROR

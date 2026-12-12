@@ -34,7 +34,7 @@ class MockTrialExportService:  # pragma: no cover
         Returns:
             生成的文件路径
         """
-        from docxtpl import DocxTemplate
+        from docform import DocxTemplate
 
         # 准备上下文数据
         context = {

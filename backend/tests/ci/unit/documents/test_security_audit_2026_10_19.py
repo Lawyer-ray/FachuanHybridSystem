@@ -85,7 +85,7 @@ class TestDocxRenderXmlInjection:
 
     def test_sandbox_env_render_escapes_payload_for_direct_render_sites(self, tmp_path: Path) -> None:
         """非管线的直连渲染点（preservation 等）统一经 SANDBOXED_JINJA_ENV，同样被转义覆盖。"""
-        from docxtpl import DocxTemplate
+        from docform import DocxTemplate
 
         from apps.documents.services.placeholders.fallback import SANDBOXED_JINJA_ENV, build_docx_render_context
 
@@ -113,7 +113,7 @@ class TestDocxRenderXmlInjection:
 
     def test_listing_hard_break_and_no_double_escape(self, tmp_path: Path) -> None:
         """docxtpl Listing（含 \\n 硬换行）与普通字符串混用时：Listing 不被二次转义，换行仍转 <w:br/>。"""
-        from docxtpl import DocxTemplate, Listing
+        from docform import DocxTemplate, Listing
 
         from apps.documents.services.placeholders.fallback import SANDBOXED_JINJA_ENV, build_docx_render_context
 

@@ -105,7 +105,7 @@ class TestSandboxedDocxRendering:
 
     def test_business_template_still_renders_in_sandbox(self, tmp_path) -> None:
         """业务模板的变量与 {%p %} 段落循环语法在沙箱 env 下不受影响。"""
-        from docxtpl import DocxTemplate
+        from docform import DocxTemplate
 
         tpl = tmp_path / "normal.docx"
         _make_minimal_docx(

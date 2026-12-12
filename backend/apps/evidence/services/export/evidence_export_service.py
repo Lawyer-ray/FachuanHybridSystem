@@ -13,7 +13,7 @@ from docx.document import Document as DocumentType
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Cm
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.exceptions.error_codes import TEMPLATE_RENDER_ERROR

@@ -151,7 +151,7 @@ def render(template_bytes: bytes, values: dict[str, str], *, pending: list[str])
     插入（模型输出里的 `\\a`/`\\f` 会凭空改结构乃至撕页，`to_body_text` 负责剥掉）。
     单行短值（金额、日期）过完仍是它自己，行为不变。
     """
-    from docxtpl import DocxTemplate
+    from docform import DocxTemplate
 
     from apps.documents.services.placeholders.fallback import SANDBOXED_JINJA_ENV
     from apps.documents.services.placeholders.long_text import (

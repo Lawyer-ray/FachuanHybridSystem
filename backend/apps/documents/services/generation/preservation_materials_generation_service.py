@@ -12,7 +12,7 @@ import zipfile
 from typing import Any, cast
 
 from django.utils import timezone
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.exceptions.error_codes import TEMPLATE_RENDER_ERROR

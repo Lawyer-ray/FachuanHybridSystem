@@ -42,7 +42,7 @@ class _ArchiveMaterialsRichText:
 
     def to_listing(self) -> Any:
         """转换为 docxtpl.Listing 实例用于渲染"""
-        from docxtpl import Listing
+        from docform import Listing
 
         return Listing(self.plain_text)
 
@@ -687,7 +687,7 @@ def _get_archive_materials_list(contract: Any) -> str:
 
     # 硬换行（docx 中的 shift+enter）
     # 使用 docxtpl.RichText 的 add_break() 方法实现硬换行
-    from docxtpl import RichText
+    from docform import RichText
 
     rt = _ArchiveMaterialsRichText()
     for i, line in enumerate(lines):
