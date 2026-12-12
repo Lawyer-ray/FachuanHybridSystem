@@ -180,3 +180,72 @@ UI 放在工具栏「⋯」菜单（低频 + 直接影响费用，与「恢复�
 2. 内存：`fetchAttachmentBytes` 会把整份附件缓存为 `ArrayBuffer`。1GB 文件
    直接吃 1GB 内存，**图片/PDF 预览路径需确认不会同时驻留多份大文件**。
 3. 磁盘：收件箱附件无自动清理，1GB × N 会快速堆积；需配合备份与清理策略。
+
+## 八、本地版面通道（macOS）：让"坐标"不再只有云端能给
+
+### 问题
+
+第六节列过缺口 2：**有文本层的 PDF 永远不拿版面 / 坐标**。要坐标只能开 `layout_mode`
+把电子页也推上云端——按量计费、数据出界、且离线/内网就整条断掉。而"按份自动分段"
+最需要的两个信号，恰恰都藏在版面里：
+
+1. **页眉页脚**是每页重复的"假标题"，不剔除就会被当成"新材料的第一行"→ 过度切分；
+2. **页内切点**：一份材料结束、下一份在同一页中间另起（催收通知书跟在合同尾页下面）。
+   逐页取字的粒度是整页，**这一页永远只能归给其中一份**，剩下只能人工切。
+
+### 方案：把版面解析变成可插拔后端
+
+`document_parsing` 新增后端 `layout`（`ParserFactory._BACKEND_REGISTRY` 一行注册），
+macOS 上走 **Docling（版面 + 表格，MPS）+ OcrMac（Apple Vision，`zh-Hans`）**，
+非 macOS 或缺依赖时**显式降级**到 `LocalBackend`，并把原因写进
+`metadata["layout_unavailable_reason"]`、`coverage` 保持全 False——
+缺能力是一句可查询的事实，不是一次静默失败。
+
+产出与云端**同一形状**（第四节"坐标统一归一化"的延续）：
+
+```python
+layout["blocks"] = [
+    {"type": "title|text|table|header|footer|image",   # normalize_block_type 一张表
+     "text": "...",
+     "text_level": None,
+     "bbox": [x0, y0, x1, y1]},                        # 千分比 0–1000
+]
+```
+
+在此基础上 `split/layout_signals.py` 派生出分段真正要用的东西：
+
+| 字段 | 用途 |
+|---|---|
+| `body_text` | 剔除 `header`/`footer` 块后的正文（按 y 排序），喂 LLM 摘要 |
+| `title` | 全页最靠上的标题块，替代"取第一行文字"的启发式 |
+| `mid_page_cuts` | 页内切点 `{y, title, reason}`：标题块 + 其上方确有正文 + y 过页中位线 |
+| `has_table` / `table_count` | 表格页是"对账单/还款明细"的强特征 |
+
+### 判据（为什么是这三条）
+
+- **页眉页脚按块类型剔除，不按关键词**：关键词表永远漏，块类型是解析器量出来的；
+- **切点必须由可数事实构成**：标题块类型 + 上方有正文 + y 坐标过中位线，三条缺一不产切点。
+  证不出位置就**不猜**——与 `bbox.py`「拿不到页尺寸宁可返回 None」同一条取向；
+- **只透出候选，不自动切**：`SegmentDraft.cut_candidates` 只是"机器认为这里该切"，
+  `page_start/page_end` 语义不动。真按 y 切成两页是下一步，混进来会让既有分段整体漂移。
+
+### 本机实测（M1 Pro / 16GB / macOS 26.7，A4@200dpi）
+
+| 路径 | 耗时 | 内存 | 备注 |
+|---|---|---|---|
+| 文本层直取（PyMuPDF） | **5 ms/页** | ~0 | 不需要 OCR |
+| Docling 版面+表格（MPS） | **0.56 s/页** | 2.7 GB | 电子页拿 bbox 的最便宜方式 |
+| Docling + Vision OCR | **2.9 s/页** | 3.0 GB | 扫描页全流程，表格还原为 GFM |
+| PP-StructureV3（CPU） | 30 s/页 | 6.4 GB | 只有字框级坐标时才有必要 |
+
+三个必须知道的坑（都会静默降级，不报错）：
+
+1. Docling `images_scale` 默认 1.0 ≈ **72dpi**，中文小字直接糊 → 必须 2.0；
+2. `OcrMacOptions.lang` 默认 **en/es/fr/de，不含中文** → 不显式传 `zh-Hans` 等于用英文模型认中文；
+3. Vision 进程内**首调 1–15s**（语言模型冷加载）→ 服务启动即预热一页空白图。
+
+### 不在本批范围
+
+- ❌ 按 y 坐标真实切成两页（候选已给出，切分执行另评）；
+- ❌ 图片（photo）的 bbox；
+- ❌ Office 精确分页（沿用 `office_backend` 的现状）。

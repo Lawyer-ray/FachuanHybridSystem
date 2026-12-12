@@ -374,6 +374,7 @@ class PdfSplitService:
         """
         from . import table_geometry_switches, two_stage
         from .pipeline import PageDescriptor, resolve_segment_strategy
+        from .split_models import page_descriptor_from_dict
 
         storage = PdfSplitStorage(job.id)
         storage.ensure_dirs()
@@ -383,7 +384,7 @@ class PdfSplitService:
         if not raw_pages:
             raise ValueError("取字结果缺失（pages.json 不存在或为空），需重跑取字阶段")
 
-        pages = [PageDescriptor(**item) for item in raw_pages]
+        pages = [page_descriptor_from_dict(item) for item in raw_pages]
         # LLM 分段在 164 页上是 4-8 分钟、全程无回调，必须靠后台心跳撑着，
         # 否则 `_begin_stage` 写的那一次心跳之后再无声息，看门狗会来杀。
         with periodic_heartbeat(job.id):

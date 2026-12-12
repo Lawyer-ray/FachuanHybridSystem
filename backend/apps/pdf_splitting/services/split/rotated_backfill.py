@@ -48,7 +48,7 @@ from typing import Any
 from .dual_engine import ENGINE_PADDLEOCR_VL
 from .ocr_handler import vl_blocks_layout
 from .pipeline import build_page_descriptor
-from .split_models import PageDescriptor
+from .split_models import PageDescriptor, page_descriptor_from_dict
 
 logger = logging.getLogger("apps.pdf_splitting")
 
@@ -135,7 +135,13 @@ def pages_from_raw(raw_pages: Iterable[Mapping[str, Any]]) -> list[PageDescripto
     ``service._write_back_pages`` 改的是 raw dict 本身，所以将来版本新加的字段
     不会被「读成 dataclass 再序列化」这条路丢掉。
     """
-    return [PageDescriptor(**{key: value for key, value in item.items() if key in _PAGE_FIELDS}) for item in raw_pages]
+    # 走统一回读入口（而不是直接 ``PageDescriptor(**item)``）：``layout_signals`` 在
+    # ``pages.json`` 里是 dict，不还原就会变成「有字段、但 getattr 全拿 None」的静默失效。
+    # 回填后的页其 ``layout`` 已换成 VL 结果，旧信号本就不应沿用，由调用方重算。
+    return [
+        page_descriptor_from_dict({key: value for key, value in item.items() if key in _PAGE_FIELDS})
+        for item in raw_pages
+    ]
 
 
 def plan_backfill(

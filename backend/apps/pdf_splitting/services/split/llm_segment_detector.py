@@ -300,23 +300,71 @@ def build_page_digests(pages: list[PageDescriptor], *, context_pages: int = 0) -
 
     `context_pages` 是开头「仅供上下文」的页数，逐页标出来让模型知道
     不要为它们产出分段（分批路径的左上下文）。
+
+    页面带版面信号时用信号里的标题 / 已剔页眉页脚的正文；没有信号时
+    输出与纯文本实现**逐字一致**（既有 prompt 快照与 A/B 对比都依赖这点）。
     """
     digests: list[str] = []
     for index, page in enumerate(pages):
         prefix = _digest_prefix(page, is_context=index < context_pages)
         if page.ocr_failed or not page.normalized_text:
-            digests.append(f"{prefix}（未取到文字）")
-            continue
-        digests.append(f"{prefix}\n{_digest_body(page.text)}")
+            digest = f"{prefix}（未取到文字）"
+        else:
+            digest = f"{prefix}\n{_digest_body(_digest_source_text(page))}"
+        table_note = _table_note(page)
+        digests.append(f"{digest}\n{table_note}" if table_note else digest)
     return digests
+
+
+def _layout_signals(page: PageDescriptor) -> Any:
+    """取页面的版面信号（可选上游产物），没有该字段时返回 None。
+
+    刻意用 getattr 鸭子访问、不 import LayoutSignals：信号模型由别的 lane
+    并行添加，本模块不能硬依赖它；缺信号时整条摘要路径退回纯文本老行为。
+    """
+    return getattr(page, "layout_signals", None)
+
+
+def _digest_title(page: PageDescriptor) -> str:
+    """标题优先用版面信号判出的 title，为空再回退解析器的 layout_title。"""
+    signals = _layout_signals(page)
+    signal_title = getattr(signals, "title", None) if signals is not None else None
+    if isinstance(signal_title, str) and signal_title.strip():
+        return signal_title.strip()
+    return (page.layout_title or "").strip()
 
 
 def _digest_prefix(page: PageDescriptor, *, is_context: bool) -> str:
     scope = "·上下文" if is_context else ""
-    title = (page.layout_title or "").strip()
+    title = _digest_title(page)
     if title:
         return f"【第{page.page_no}页{scope}｜标题：{title}】"
     return f"【第{page.page_no}页{scope}】"
+
+
+def _digest_source_text(page: PageDescriptor) -> str:
+    """正文来源：信号已剔掉页眉页脚的 body_text 优先，缺了退回整页 text。
+
+    两条路径都走同一个 `_digest_body` 窗口（首 10 + 尾 6 行、单行 120 字），
+    摘要长度上限不因版面信号而放大。
+    """
+    signals = _layout_signals(page)
+    body_text = getattr(signals, "body_text", None) if signals is not None else None
+    if isinstance(body_text, str) and body_text.strip():
+        return body_text
+    return page.text
+
+
+def _table_note(page: PageDescriptor) -> str:
+    """含表格页在摘要末尾补一行提示。
+
+    表格常被引擎拍平成一行或被首尾窗口挤掉，模型容易把表头/金额当正文判边界，
+    所以显式告诉它「本页有表」。无信号页返回空串，输出与老实现一致。
+    """
+    signals = _layout_signals(page)
+    if signals is None or not getattr(signals, "has_table", False):
+        return ""
+    return f"（本页含表格 {int(getattr(signals, 'table_count', 0) or 0)} 张）"
 
 
 def _digest_lines(text: str) -> list[str]:

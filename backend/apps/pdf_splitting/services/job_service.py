@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -149,6 +150,163 @@ def _record_reuse_basis(job: PdfSplitJob, basis: str) -> None:
     summary["reuse_basis"] = basis
     job.summary_payload = summary
     job.save(update_fields=["summary_payload"])
+
+
+def _signal_field(signals: Any, name: str, default: Any = None) -> Any:
+    """读「版面信号」的一个字段：上游可能是内存里的 dataclass，也可能是 pages.json 里的 dict。
+
+    两种形状都要读，是因为同一个信号有两条来路：分段阶段直接用
+    ``PageDescriptor.layout_signals``（dataclass），接口阶段读 ``pages.json``
+    （``asdict`` 之后的 dict）。分两套读法迟早只改一边。
+    """
+    if isinstance(signals, dict):
+        return signals.get(name, default)
+    return getattr(signals, name, default)
+
+
+def _mid_page_cut_payload(raw: Any) -> dict[str, Any] | None:
+    """页内切点 → 响应形状 ``{y, title, reason}``；``y`` 不是数字时丢弃这一条。
+
+    ``title`` 取 ``title or text``：上游（``split/layout_signals.build_layout_signals``
+    的 ``mid_page_cuts``）现在写的键是 ``text``，将来若改名成 ``title``，两种口径都得
+    能读——兼容只写在这一处，别在 API 层再分一次叉。
+
+    ``y`` 原样保留千分比量纲（0–1000，解析器的原始坐标，见 layout_signals 模块注释）：
+    前端按 ``y / 1000 * 页高`` 画线，换成 0–1 反而要重新对一遍排障用到的原始 JSON。
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        y = round(float(raw.get("y")))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return {
+        "y": y,
+        "title": str(raw.get("title") or raw.get("text") or ""),
+        "reason": str(raw.get("reason") or ""),
+    }
+
+
+def _cut_candidate_payload(raw: Any) -> dict[str, Any] | None:
+    """段级切点候选 → ``{y, title, reason, page_no}``；缺页号的候选直接丢。
+
+    段级必须带 ``page_no``：一个段跨好几页，没有页号就定位不回这条切点落在哪一页上。
+    页级形状（``pages[].layout_signals.mid_page_cuts``）反过来**不**带页号——页号在
+    父级 ``pages[].page_no`` 上，同一条事实不写两遍。
+    """
+    if not isinstance(raw, dict):
+        return None
+    cut = _mid_page_cut_payload(raw)
+    if cut is None:
+        return None
+    try:
+        cut["page_no"] = int(raw.get("page_no"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return cut
+
+
+def _layout_signals_payload(signals: Any) -> dict[str, Any] | None:
+    """一页的版面信号 → 响应形状；没有可用版面时回 ``None``（**不**伪造空对象）。
+
+    空对象 ``{title: "", has_table: false, …}`` 会被前端读成「这一页确认没有页内
+    切点」，把「不知道」说成「没有」——与 ``build_layout_signals`` 返回 None 的
+    口径对齐（见 split/layout_signals.py 模块注释第 3 点）。
+    """
+    if signals is None:
+        return None
+    if not isinstance(signals, dict) and not hasattr(signals, "mid_page_cuts"):
+        # 不认识的形状（旧产物写坏成字符串/数字等）：按「这页没有信号」处理，不编字段
+        return None
+    raw_cuts = _signal_field(signals, "mid_page_cuts")
+    cuts = [_mid_page_cut_payload(item) for item in raw_cuts] if isinstance(raw_cuts, list) else []
+    try:
+        table_count = int(_signal_field(signals, "table_count", 0) or 0)
+    except (TypeError, ValueError):
+        table_count = 0
+    return {
+        "title": str(_signal_field(signals, "title", "") or ""),
+        "has_table": bool(_signal_field(signals, "has_table", False)),
+        "table_count": table_count,
+        "mid_page_cuts": [cut for cut in cuts if cut is not None],
+    }
+
+
+def load_pages_layout_signals(storage: PdfSplitStorage) -> list[dict[str, Any]]:
+    """pages.json → 任务详情的 ``pages``：``[{page_no, layout_signals | None}]``。
+
+    为什么要下发到接口：页内切点（同一页上下游压着两份材料）是「该在这里切开」
+    唯一的机器证据，前端画切点线、律师决定手动切段都靠它；只落盘不下发，等于把
+    最贵的一条信号留在磁盘里（见 split/layout_signals.py 模块注释）。
+
+    读不动（旧任务没有产物 / JSON 损坏 / 形状不对）一律回空表——任务详情接口不能
+    因为一条附加信号 500，而旧任务的 pages.json 里本来就没有 ``layout_signals``。
+    """
+    from .split import two_stage
+
+    pages: list[dict[str, Any]] = []
+    for fallback_page_no, item in enumerate(two_stage.load_pages(storage), start=1):
+        if not isinstance(item, dict):
+            continue
+        try:
+            page_no = int(item.get("page_no") or fallback_page_no)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            page_no = fallback_page_no
+        pages.append(
+            {
+                "page_no": page_no,
+                "layout_signals": _layout_signals_payload(item.get("layout_signals")),
+            }
+        )
+    return pages
+
+
+def load_segments_cut_candidates(
+    path: Path,
+) -> tuple[dict[int, list[dict[str, Any]]], dict[int, list[dict[str, Any]]]]:
+    """读 segments.json 的段级切点候选，返回两个索引：``(order → 候选, page_start → 候选)``。
+
+    为什么两个索引：确认过的任务会把 segments.json 重写成**没有 order 键**的列表
+    （``confirm_segments`` 写的是 ``_normalize_confirmed_segments`` 的产物，order 是
+    落库时才按 enumerate 生成的）；只按 order 对齐会整段取空。``page_start`` 在两条
+    路径上都是同一份事实，用它兜底；两处都取不到就回空表。
+
+    文件缺失 / 损坏 / 旧任务没有 ``cut_candidates`` 键时一律回两个空表——前端按
+    「没有候选切点」降级，不阻断任务详情接口。
+    """
+    if not path.exists():
+        return {}, {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.warning("pdf_split_segments_cut_candidates_unreadable", extra={"path": str(path)})
+        return {}, {}
+    if not isinstance(payload, list):
+        return {}, {}
+
+    by_order: dict[int, list[dict[str, Any]]] = {}
+    by_page_start: dict[int, list[dict[str, Any]]] = {}
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        raw_candidates = item.get("cut_candidates")
+        if not isinstance(raw_candidates, list):
+            continue
+        candidates = [cut for cut in (_cut_candidate_payload(raw) for raw in raw_candidates) if cut is not None]
+        if not candidates:
+            continue
+        try:
+            order = int(item.get("order"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            order = None
+        if order is not None:
+            by_order[order] = candidates
+        try:
+            page_start = int(item.get("page_start"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        by_page_start[page_start] = candidates
+    return by_order, by_page_start
 
 
 class PdfSplitJobService:
@@ -500,11 +658,16 @@ class PdfSplitJobService:
             raise NotFoundError(message="拆解任务不存在", code="PDF_SPLIT_JOB_NOT_FOUND", errors={}) from None
 
     def build_job_payload(self, job: PdfSplitJob) -> dict[str, Any]:
-        md_path = PdfSplitStorage(job.id).segments_md_path
+        storage = PdfSplitStorage(job.id)
+        md_path = storage.segments_md_path
         md_by_order = load_segments_md(md_path)
         pos_by_order = load_segments_positioned(md_path)
         flags_by_order = load_segments_quality_flags(md_path)
         spans_by_order = load_segments_page_spans(md_path)
+        # 段级切点候选与页级版面信号是**两个不同侧车**：段级在 segments.json（分段产物），
+        # 页级在 pages.json（取字产物）。缺产物时分别是空表 / 全 None，前端按「没有信号」降级。
+        cut_by_order, cut_by_page_start = load_segments_cut_candidates(storage.segments_json_path)
+        pages = load_pages_layout_signals(storage)
         segments = [
             self._serialize_segment(
                 item,
@@ -512,6 +675,8 @@ class PdfSplitJobService:
                 positioned=pos_by_order.get(item.order, []),
                 quality_flags=flags_by_order.get(item.order, []),
                 page_spans=spans_by_order.get(item.order, []),
+                # order 优先、page_start 兜底：确认过的任务 segments.json 里没有 order 键
+                cut_candidates=cut_by_order.get(item.order) or cut_by_page_start.get(item.page_start) or [],
             )
             for item in job.segments.order_by("order", "id")
         ]
@@ -534,6 +699,9 @@ class PdfSplitJobService:
             "current_page": int(job.current_page or 0),
             "summary": dict(job.summary_payload or {}),
             "segments": segments,
+            # 逐页版面信号（页内切点 / 标题 / 表格）：前端在页卡上画「这里该切开」。
+            # 旧任务没有 pages.json 时是空表，形状恒定，前端不用判 None。
+            "pages": pages,
             "download_url": download_url,
             "pdf_url": pdf_url,
             "error_message": job.error_message or "",
@@ -660,6 +828,7 @@ class PdfSplitJobService:
         positioned: list[dict[str, Any]] | None = None,
         quality_flags: list[str] | None = None,
         page_spans: list[dict[str, Any]] | None = None,
+        cut_candidates: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         return {
             "id": segment.id,
@@ -682,6 +851,9 @@ class PdfSplitJobService:
             # 该段正文的页锚点（content_md 的字符区间 → 页号）：前端切/并段时按它
             # 搬运正文，而不是整段照抄或整段丢弃。旧任务无该字段，回空表。
             "page_spans": page_spans or [],
+            # 该段首页上的页内切点候选（机器认为「这里该切开」，不动 page_start/page_end）：
+            # 复核界面据此提示「本段首页可分两段，切点在下 30%」。旧任务无该产物，回空表。
+            "cut_candidates": cut_candidates or [],
         }
 
     def _normalize_confirmed_segments(self, *, items: list[dict[str, Any]], total_pages: int) -> list[dict[str, Any]]:

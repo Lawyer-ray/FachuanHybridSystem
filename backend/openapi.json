@@ -51909,6 +51909,35 @@
         "title": "PdfSplitJobSubmitOut",
         "type": "object"
       },
+      "PdfSplitCutCandidateOut": {
+        "description": "段的候选切点：机器认为「本段首页在这里该切开」，**不**改变段本身的页区间。\n\n与页级 ``mid_page_cuts`` 的区别：这里的候选跨页（挂在段上），所以带 ``page_no``。",
+        "properties": {
+          "y": {
+            "title": "Y",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          },
+          "page_no": {
+            "title": "Page No",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "y",
+          "page_no"
+        ],
+        "title": "PdfSplitCutCandidateOut",
+        "type": "object"
+      },
       "PdfSplitJobOut": {
         "description": "任务详情响应。\n\n命名必须带 PdfSplit 前缀：OpenAPI 组件按类名注册，与 doc_converter.JobOut\n同名会互相覆盖（后注册者胜出），导致该端点在快照里挂上错误 schema。",
         "properties": {
@@ -52009,6 +52038,14 @@
             "title": "Segments",
             "type": "array"
           },
+          "pages": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PdfSplitPageOut"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
           "download_url": {
             "default": "",
             "title": "Download Url",
@@ -52071,6 +52108,84 @@
           "segments"
         ],
         "title": "PdfSplitJobOut",
+        "type": "object"
+      },
+      "PdfSplitLayoutSignalsOut": {
+        "description": "一页的版面派生信号（见 ``split/layout_signals.py``）。\n\n整页没有任何带坐标的块时整块是 **null**（不是空对象）：「不知道」与\n「确认没有切点」不是同一件事，前者不能画成后者。",
+        "properties": {
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "has_table": {
+            "default": false,
+            "title": "Has Table",
+            "type": "boolean"
+          },
+          "table_count": {
+            "default": 0,
+            "title": "Table Count",
+            "type": "integer"
+          },
+          "mid_page_cuts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PdfSplitMidPageCutOut"
+            },
+            "title": "Mid Page Cuts",
+            "type": "array"
+          }
+        },
+        "title": "PdfSplitLayoutSignalsOut",
+        "type": "object"
+      },
+      "PdfSplitMidPageCutOut": {
+        "description": "页内切点：同一页上「下一份材料从这一行开始」的位置。\n\n``y`` 是页面**千分比**坐标（0–1000，解析器原始量纲）：前端按\n``y / 1000 * 页高`` 画一条切点线。``title`` 是那一行标题块文本，\n``reason`` 是判据文案（固定一条，下游按它聚合，别改措辞）。",
+        "properties": {
+          "y": {
+            "title": "Y",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "y"
+        ],
+        "title": "PdfSplitMidPageCutOut",
+        "type": "object"
+      },
+      "PdfSplitPageOut": {
+        "description": "任务详情里的一页：只透出「这一页哪里该切开」所需的版面信号。\n\n沿用 ``PdfSplit`` 前缀：OpenAPI 组件按类名注册，``PageOut`` 这种泛名会与其\n它 app 互踩（见 ``tests/ci/structure/test_openapi_schema_name_uniqueness.py``）。",
+        "properties": {
+          "page_no": {
+            "title": "Page No",
+            "type": "integer"
+          },
+          "layout_signals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PdfSplitLayoutSignalsOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "page_no"
+        ],
+        "title": "PdfSplitPageOut",
         "type": "object"
       },
       "PositionedBlockOut": {
@@ -52246,6 +52361,14 @@
               "$ref": "#/components/schemas/SegmentPageSpanOut"
             },
             "title": "Page Spans",
+            "type": "array"
+          },
+          "cut_candidates": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PdfSplitCutCandidateOut"
+            },
+            "title": "Cut Candidates",
             "type": "array"
           }
         },

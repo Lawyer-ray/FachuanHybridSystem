@@ -15,16 +15,18 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 import pymupdf as fitz
 
+from apps.document_parsing.protocols.document_parser_protocol import normalize_block_type
 from apps.document_parsing.services.backends._page_artifacts import clean_page_artifacts
 from apps.pdf_splitting.services.heartbeat import heartbeat_block
 
+from .layout_signals import build_layout_signals
 from .ocr_handler import OCRHandler, OCRStageBudget, cloud_backend_of_method
 from .page_degeneracy import degeneracy_reason
 from .page_fingerprint import find_duplicate_pages, page_signature
@@ -157,6 +159,10 @@ def build_page_descriptor(
         ),
         layout=layout,
         layout_title=extract_layout_title(layout),
+        # 版面信号在**产信号的地方**算：这里是 pages.json 的唯一写入点，算在这里，
+        # 下游（摘要 / 规则引擎 / API）就都能拿到同一份，不必各自去 reinterpret layout。
+        # layout 为 None（文本层页、无版面后端）时返回 None，语义是「这页没有版面」。
+        layout_signals=build_layout_signals(layout, page_no=page_no),
     )
 
 
@@ -187,6 +193,52 @@ def _assert_page_integrity(pages: list[Any], *, expected: int) -> list[Any]:
     if numbers and len(numbers) != expected:
         raise ValueError(f"取字产物只覆盖 {len(numbers)} 页，应为 {expected} 页（缺页会让分段边界整体错位）")
     return pages
+
+
+def layouts_from_parsed_blocks(blocks: Any) -> dict[int, dict[str, Any]]:
+    """``ParsedBlock`` 列表 → ``{页号: PageDescriptor.layout 形状}``。
+
+    只做分组与字段搬运，**不判质量**：块可靠不可靠由后端自己声明（``coverage``），
+    这里再猜一遍等于造出第二套判据，两套迟早给出相反结论。
+
+    无页号的块归到第 1 页：位置可能偏，但字不能在预处理阶段丢掉。
+    """
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for block in blocks or []:
+        page_no = int(getattr(block, "page_no", 0) or 0)
+        if page_no <= 0:
+            page_no = 1
+        item: dict[str, Any] = {
+            "type": normalize_block_type(getattr(block, "type", "")),
+            "text": str(getattr(block, "text", "") or ""),
+            "text_level": None,
+        }
+        bbox = getattr(block, "bbox", None)
+        if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+            item["bbox"] = [float(value) for value in bbox[:4]]
+        grouped.setdefault(page_no, []).append(item)
+    return {page_no: {"blocks": items} for page_no, items in grouped.items()}
+
+
+def apply_local_layouts(pages: Iterable[PageDescriptor], layouts: Mapping[int, dict[str, Any]]) -> int:
+    """把本地面板解析得到的 ``layout`` 贴到已定稿的页上，并重算两个派生物。
+
+    **正文一个字节都不改**：这一层的职责是「多给一份坐标」，不是「重取一次字」。
+    反过来用版面块拼正文，等于把已经准确的字重新走一遍识别。
+
+    Returns:
+        实际贴上版面的页数（写进 summary，用来区分「没开开关」与「开了但没数据」）。
+    """
+    applied = 0
+    for page in pages:
+        layout = layouts.get(page.page_no)
+        if not isinstance(layout, dict) or not layout.get("blocks"):
+            continue
+        page.layout = layout
+        page.layout_title = extract_layout_title(layout)
+        page.layout_signals = build_layout_signals(layout, page_no=page.page_no)
+        applied += 1
+    return applied
 
 
 class PageTextExtractor:
@@ -306,7 +358,11 @@ class PageTextExtractor:
             "degenerate_pages": [],
             "cache_degenerate_pages": [],
         }
+        local_layouts: dict[int, dict[str, Any]] = {}
         with fitz.open(pdf_path) as doc:
+            # 补版面且没有云端平台时，先尝试本地面板解析：拿到的页在下面可以
+            # **直接用文本层定稿**（字最准）同时带上坐标，不必为了坐标去上云。
+            local_layouts = self._parse_local_layouts(pdf_path, stats=stats, want_layout=want_layout)
             # 抽样判定材料类别（只读首/中/尾几页）：写进 summary 让「这份为什么
             # 走了云端 / 为什么没坐标」可回溯，也供前端提示用。判定不改变下面
             # 的逐页决策——逐页才是真相，抽样只是为了给出一个可读标签。
@@ -319,6 +375,7 @@ class PageTextExtractor:
                 template_key=template_key,
                 stats=stats,
                 want_layout=want_layout,
+                local_layout_pages=frozenset(local_layouts),
             )
             # 立案材料一式三份是常态：先把与前面某页**版式完全相同**的页挑出来，
             # 只 OCR 代表作，其余页在 OCR 结束后继承文字。真实 40 页扫描件里 25 页
@@ -333,12 +390,60 @@ class PageTextExtractor:
         # 半路补救会对同一页重复判定，也可能把云端还没填的页当成图形页。
         self._rescue_image_pages(pdf_path, descriptors=descriptors, template_key=template_key, stats=stats)
         final_pages = [item for item in descriptors if item is not None]
+        # 贴本地版面放在**最后**：前面所有分支（文本层 / 缓存 / 云端 / OCR）都可能给出
+        # 自己的 layout，这里统一用本地解析结果覆盖成同一份坐标系，避免同一次任务里
+        # 「有的页坐标来自云端、有的来自本地」而两套千分比基准不同。
+        stats["layout_local_applied_pages"] = apply_local_layouts(final_pages, local_layouts)
         _assert_page_integrity(final_pages, expected=stats.get("total_pages") or len(descriptors))
         return final_pages, self._build_summary(stats)
 
     # ------------------------------------------------------------------
     # 取字步骤
     # ------------------------------------------------------------------
+
+    def _parse_local_layouts(
+        self,
+        pdf_path: Path,
+        *,
+        stats: dict[str, Any],
+        want_layout: bool,
+    ) -> dict[int, dict[str, Any]]:
+        """无云端可用时，用本地面板解析后端补版面（macOS：Docling + Apple Vision）。
+
+        ## 为什么要走到本地
+
+        ``layout_mode=layout`` 过去只有「把页推上云端」一条路：没配解析平台时，
+        开关本身等于无效，summary 只能留一句「已回落为仅文本层」。内网/离线环境
+        因此永远拿不到坐标。``document_parsing`` 现在有本地 ``layout`` 后端，
+        这一条补上；拿不到就还是没有，**不伪造影射**。
+
+        ## 只补版面，不改正文
+
+        正文仍由文本层（电子页）或 OCR（扫描页）给——那是机器真值。用版面块拼正文
+        等于把已经准确的字重新识别一遍，还会把表格拍平成乱序行。
+
+        ## 失败不阻断
+
+        版面是**增量能力**：后端不可用（非 darwin / 未装 docling）或解析抛错时返回空表，
+        调用方照旧走无坐标路径，原因写进 summary。绝不让「补版面」把取字搞挂。
+        """
+        if not want_layout or stats.get("cloud_backend"):
+            return {}
+        from apps.document_parsing.services.parser_factory import create_parser
+
+        try:
+            parsed = create_parser("layout").parse_document(str(pdf_path), file_type="pdf")
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            # 刻意不写 `except Exception`：宽捕获是本仓棘轮项，而这里的失败本应只有
+            # 「文件读不动 / 后端内部报错 / 形状对不上」几类。真冒出别的异常，
+            # 让任务失败比静默交出无坐标结果好——后者会被当成「这次没好」而没人查。
+            stats["layout_local_error"] = f"{type(exc).__name__}: {exc}"
+            logger.warning("本地面板解析失败，本次将无坐标：%s", exc)
+            return {}
+        layouts = layouts_from_parsed_blocks(parsed.blocks or [])
+        stats["layout_local_backend"] = str((parsed.metadata or {}).get("parse_method") or "layout")
+        stats["layout_local_pages"] = len(layouts)
+        return layouts
 
     def _extract_from_text_layer_or_cache(
         self,
@@ -350,6 +455,7 @@ class PageTextExtractor:
         template_key: str,
         stats: dict[str, Any],
         want_layout: bool = False,
+        local_layout_pages: frozenset[int] = frozenset(),
     ) -> list[PageDescriptor | None]:
         """第一遍扫描：PDF 自带文本层直接用；否则查 OCR 页缓存。剩余页号留给云端/本地兜底。
 
@@ -377,7 +483,11 @@ class PageTextExtractor:
             # 补版面模式下不拿文本层定稿：否则这一页永远走不到云端，也就永远
             # 没有 bbox。注意这里**仍要先读 direct_text**——后面云端失败时
             # 用它兜底，比让这一页变成空白强。
-            if self._rule_detector.is_effective_text(direct_text) and not want_layout:
+            # 补版面模式下通常不定稿（留给云端拿版面）；但**已经拿到本地面板结果**时
+            # 应当定稿：坐标有着落了，再用 OCR 去认一遍文本层已经准确的字是纯亏。
+            if self._rule_detector.is_effective_text(direct_text) and (
+                not want_layout or page_no in local_layout_pages
+            ):
                 descriptors[page_index] = build_page_descriptor(
                     page_no=page_no,
                     text=direct_text,
@@ -1039,8 +1149,17 @@ class PageTextExtractor:
         # 要了版面却没有云端可用：这是最容易被误当成「开关没生效」的情形。
         # 必须显式说出来，否则用户开了开关、看到的结果和没开一样，无从判断。
         layout_unavailable = ""
-        if layout_mode == LAYOUT_MODE_LAYOUT and not cloud_backend:
-            layout_unavailable = "未配置可用的云端解析平台，补版面已回落为仅文本层（无坐标）"
+        applied_local = int(stats.get("layout_local_applied_pages") or 0)
+        if layout_mode == LAYOUT_MODE_LAYOUT and not cloud_backend and applied_local:
+            # 本地面板后端接了活：这不是降级，不能报成「开关没生效」。
+            layout_unavailable = ""
+        elif layout_mode == LAYOUT_MODE_LAYOUT and not cloud_backend:
+            local_error = str(stats.get("layout_local_error") or "")
+            layout_unavailable = (
+                f"未配置云端解析平台且本地面板解析失败，已回落为仅文本层：{local_error}"
+                if local_error
+                else "未配置云端解析平台，且本机没有可用版面后端，补版面已回落为仅文本层（无坐标）"
+            )
         elif layout_mode == LAYOUT_MODE_LAYOUT and stats.get("cloud_error"):
             layout_unavailable = f"云端解析失败，补版面已回落为仅文本层：{stats['cloud_error']}"
         summary = {
@@ -1072,6 +1191,11 @@ class PageTextExtractor:
             # 版面策略的落地情况（"开了但没生效"必须能从 summary 里看出来）
             "layout_mode": layout_mode,
             "layout_unavailable_reason": layout_unavailable,
+            # 坐标来源：cloud=云端解析，local=本地面板后端，空=本次没有版面
+            "layout_source": "cloud" if stats.get("cloud_succeeded") else ("local" if applied_local else ""),
+            "layout_local_pages": int(stats.get("layout_local_pages") or 0),
+            "layout_local_applied_pages": applied_local,
+            "layout_local_error": str(stats.get("layout_local_error") or ""),
             # 图片块补救的兑现情况：救了几页、救回多少字、几页是复用已有 VL 结果。
             # 「质量画像标了图形页」与「真的去补救了」是两件事，后者必须可观测。
             "image_rescue_pages": list(stats.get("image_rescue_pages") or []),
