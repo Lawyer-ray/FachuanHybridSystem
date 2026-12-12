@@ -4,6 +4,7 @@ import {
   readInconsistencies,
   readInjectionSignals,
   readJudgeState,
+  readMidPageCuts,
   readPageAnomaly,
   readPageQuality,
   readRotationSuggestions,
@@ -14,6 +15,7 @@ import type {
   Inconsistency,
   InjectionSignal,
   JudgeState,
+  MidPageCuts,
   PageAnomaly,
   PageQuality,
   PdfSplitSegmentSuggestion,
@@ -44,6 +46,7 @@ import type { MatTarget } from './auto-split-targets'
  *   · inconsistencies —— 同一枚章 / 同一个字段被识别成两种写法（→ 全局清单）
  *   · engineDisagreements —— 两个 OCR 引擎在同一处读得不一样（→ 引擎分歧清单 + 双框）
  *   · judgeState —— 这些分歧到底有没有被自动裁定，没裁是因为什么（→ 顶部提示条 + 收尾提示）
+ *   · midPageCuts —— 本页中缝另起一份材料的候选切点（→ 页卡上的水平虚线 + 说明框）
  *
  * 没跑交叉比对时（存量包默认 / 律师一键关闭）`engine_disagreements` 整个键都不存在，
  * 收窄后为空数组。新建包默认开双引擎，见 constants.defaultRecognition。
@@ -65,6 +68,11 @@ export interface AutoSplitResult {
   injectionSignals?: InjectionSignal[] | null
   /** 分歧裁定的门禁结果；旧任务为 null（那时没有这个键） */
   judgeState: JudgeState | null
+  /**
+   * 页内切点候选（「本页中缝另起一份材料」），页号 → 切点；
+   * 旧任务 / 后端未给版面信号时为 null（页卡一条线都不画）。
+   */
+  midPageCuts: MidPageCuts | null
   /**
    * 引擎报的逐页方向（顺时针增量），**已按这份素材的 `partIndex` 换好键**。
    *
@@ -232,6 +240,9 @@ export async function runPdfTrack(args: {
           judgeState: readJudgeState(result.summary.engine_disagreements_judge),
           injectionSignals: readInjectionSignals(result.summary.injection_signals),
           pageAnomaly: readPageAnomaly(result.summary),
+          // 页内切点：后端两条通路一起读（pages[i].layout_signals / segments[i].cut_candidates）。
+          // 收窄入口按「缺字段不崩」写（见 draft/mid-page-cuts.ts），旧任务一条都不画
+          midPageCuts: readMidPageCuts(result),
           rotation: readRotationSuggestions(result.summary.page_rotation_suggestions, partIndex),
         },
       })

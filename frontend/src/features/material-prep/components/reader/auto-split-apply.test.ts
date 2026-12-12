@@ -32,6 +32,8 @@ function result(overrides: Partial<AutoSplitResult> = {}): AutoSplitResult {
     engineDisagreements: [],
     // 旧任务没有裁定总账：null = 整条提示不渲染（与引入前逐位一致）
     judgeState: null,
+    // 旧任务 / 未开版面通道没有页内切点：null = 页卡一条线都不画
+    midPageCuts: null,
     // 旧任务 / 没开双引擎没有方向建议：null = 一页都不写、提示里不加字
     rotation: null,
     ...overrides,

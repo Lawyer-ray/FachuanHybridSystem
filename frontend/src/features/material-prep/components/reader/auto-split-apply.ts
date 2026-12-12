@@ -10,6 +10,7 @@ import {
   withEngineDisagreements,
   withInjectionSignals,
   withJudgeState,
+  withMidPageCuts,
   withPageAnomaly,
   withPageQuality,
 } from '../../draft'
@@ -72,21 +73,26 @@ export async function applyAutoSplitResults(params: {
     // 裁定总账落在这里是为了**刷新后仍能解释「为什么全是人工」**——律师问这个问题
     // 的时机往往是第二天重开这个包，那时本次 summary 早就不在内存里了。
     // 退化页 / 列数突变页同路（最外层：它们是「这次识别读成什么样」的另一面）。
+    // 页内切点同路但它要跟页走、不跟段走（律师切/并段不该把线留在旧位置）。
     // 按 `result.mi` 分槽：一个包多份 PDF 各有自己的页号，整份覆盖会丢页并串源。
     current.update((value) => {
-      const next = withPageAnomaly(
-        withJudgeState(
-          withInjectionSignals(
-            withEngineDisagreements(
-              withPageQuality(applyFor(value, result.mi, result.segments, result.jobId), result.mi, result.pageQuality),
-              result.engineDisagreements,
+      const next = withMidPageCuts(
+        withPageAnomaly(
+          withJudgeState(
+            withInjectionSignals(
+              withEngineDisagreements(
+                withPageQuality(applyFor(value, result.mi, result.segments, result.jobId), result.mi, result.pageQuality),
+                result.engineDisagreements,
+              ),
+              result.injectionSignals,
             ),
-            result.injectionSignals,
+            judgeState,
           ),
-          judgeState,
+          result.mi,
+          result.pageAnomaly,
         ),
         result.mi,
-        result.pageAnomaly,
+        result.midPageCuts,
       )
       // 页旋转跟同一次 update 落：多一次 update 会改变既有回写顺序
       // （图片 / Office 两条轨道的用例都取 `update.mock.calls[0]` 断言正文回填）。

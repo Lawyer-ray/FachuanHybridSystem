@@ -1,10 +1,11 @@
 import { memo, useRef, useState } from 'react'
-import type { BundleMat, RectPrecision, RotDeg } from '../../types'
+import type { BundleMat, MidPageCut, RectPrecision, RotDeg } from '../../types'
 import { rotateNormRect } from '../../draft/page-rotation'
 import { rectPrecisionOf } from '../../types'
 import { cn } from '@/lib/utils'
 
 import { EngineBoxOverlay, type EngineBoxGroup } from './EngineBoxOverlay'
+import { MidPageCutOverlay } from './MidPageCutOverlay'
 import { PageBody } from './PageBody'
 import { resolveDragRect, type PageRect } from './ui'
 
@@ -49,6 +50,7 @@ export const PageCell = memo(function PageCell({
   marks = [],
   hits = [],
   engineBoxes = null,
+  cuts,
   focusedHitKey = null,
   ocrRect,
   onPickPage,
@@ -75,6 +77,9 @@ export const PageCell = memo(function PageCell({
    *  用 SVG 而不是 div 画：虚线描边、半透明填充与「框旁小字」都要精确控制，
    *  DOM 边框做得到的（border-style: dashed）在不同浏览器上划线长度不一，两份引擎就难分。 */
   engineBoxes?: EngineBoxGroup[] | null
+  /** 本页的页内切点（机器认为某一处中缝另起一份材料）；缺省 = 一条线都不画。
+   *  坐标是千分比、与定位框同一个页体盒子为基准，见 `MidPageCutOverlay`。 */
+  cuts?: MidPageCut[]
   /** 当前被 Markdown 面板选中的块 key：该框加亮，其余淡化（原文对照的视觉锚点） */
   focusedHitKey?: string | null
   /** 双击某个定位框：把这块回传给 Markdown 面板（高亮 + 进入修改） */
@@ -260,6 +265,9 @@ export const PageCell = memo(function PageCell({
             画在 hits 之后、拖框之前：分歧框是律师当前要看的东西，不能被普通定位框
             盖住；而拖框/待确认框是律师刚画的操作反馈，必须还在最上面。 */}
         {engineBoxes && <EngineBoxOverlay groups={engineBoxes} rotation={rotation} />}
+
+        {/* 页内切点：横贯页面的虚线 + 线端标签（只标「机器认为这里另起一份」，不切开） */}
+        {cuts && cuts.length > 0 && <MidPageCutOverlay cuts={cuts} rotation={rotation} />}
 
         {/* OCR 拖出的框 */}
         {dragRect && (
