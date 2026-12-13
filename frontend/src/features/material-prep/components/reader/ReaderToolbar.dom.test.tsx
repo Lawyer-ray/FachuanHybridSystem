@@ -232,6 +232,16 @@ describe('ReaderToolbar：自动分段 split button', () => {
     unmount()
   })
 
+  it('设置菜单里能切版面策略到「完整」（云端 + 本地补强）', async () => {
+    // 完整模式是任务级第三项：它与「补版面」的差别不在云端做什么（云端照跑），
+    // 而在本机额外补版面和表格网格。选项名以前只存在于后端枚举里，律师选不到。
+    const { props, unmount } = renderToolbar()
+    await openSettings()
+    fireEvent.click(screen.getByText(/^完整（云端 \+ 本地补强）$/))
+    expect(props.onLayoutModeChange).toHaveBeenCalledWith('complete')
+    unmount()
+  })
+
   it('设置菜单里能勾一个引擎（锁定该引擎）', async () => {
     const { props, unmount } = renderToolbar()
     await openSettings()
