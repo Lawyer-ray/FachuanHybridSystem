@@ -1,4 +1,5 @@
 import { ChevronDown, Loader2, Minus, Plus, RotateCw } from 'lucide-react'
+import type { LayoutMode } from '../../recognition-prefs'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -92,8 +93,8 @@ export function ReaderToolbar({
   autoSplitRunning: boolean
   autoSplitProgress: string
   /** 版面策略（补版面 = 电子页也上云端拿坐标，按页计费）；按包持久化 */
-  layoutMode: 'fast_text' | 'layout'
-  onLayoutModeChange: (m: 'fast_text' | 'layout') => void
+  layoutMode: LayoutMode
+  onLayoutModeChange: (m: LayoutMode) => void
   /** 勾选参与本次识别的云端引擎：空=自动容灾；1 个=锁定；≥2 个=交叉比对 */
   cloudSelection: CloudSelection
   onToggleCloudEngine: (e: CloudEngine) => void
@@ -308,7 +309,7 @@ export function ReaderToolbar({
 }
 
 /** 主按钮的悬浮说明：一眼看出这次会用什么策略跑（含计费后果） */
-function autoSplitTitle(layoutMode: 'fast_text' | 'layout', cloudSelection: CloudSelection): string {
+function autoSplitTitle(layoutMode: LayoutMode, cloudSelection: CloudSelection): string {
   const layout = layoutMode === 'layout' ? '补版面' : '仅文本层'
   return `逐页识别并生成分段建议（${layout} · ${cloudSelectionSummary(cloudSelection)}）· 点右侧箭头可改设置`
 }

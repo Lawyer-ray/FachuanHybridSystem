@@ -1,4 +1,5 @@
 import { createPdfSplitJob, fetchAttachmentBytes, findReusablePdfSplitJob, ocrImage, parseOfficeFile } from '../../api'
+import type { LayoutMode } from '../../recognition-prefs'
 import {
   readEngineDisagreements,
   readInconsistencies,
@@ -139,7 +140,7 @@ export async function runPdfTrack(args: {
   setProgress: (text: string) => void
   /** 底部面板要的整份快照（阶段 / 页数 / 耗时 / 心跳） */
   reportProgress: (snapshot: JobProgressSnapshot) => void
-  layoutMode: 'fast_text' | 'layout'
+  layoutMode: LayoutMode
   cloudBackend: CloudBackend
   dualEngines: string | null
   segmentStrategy: string

@@ -80,6 +80,11 @@ _LONG_DIGIT_LINE_RE = re.compile(r"(?m)^\s*\d{6,}\s*$")
 #: 不该因为一个字符串常量把 ORM 依赖引进来。
 LAYOUT_MODE_FAST_TEXT = "fast_text"
 LAYOUT_MODE_LAYOUT = "layout"
+#: 任务级「完整」模式：云端照常解析，本机再补一层（版面 + 表格网格）。
+LAYOUT_MODE_COMPLETE = "complete"
+
+#: 需要版面的模式集合（含完整模式）——判定只写一处，别在四个地方各比一次字符串。
+LAYOUT_MODES_WITH_LAYOUT = frozenset({LAYOUT_MODE_LAYOUT, LAYOUT_MODE_COMPLETE})
 
 #: 完整模式（部署级开关 ``PDF_SPLIT_LOCAL_ENHANCE=1`` 才启用的**叠加层**，不是 layout_mode 的取值）。
 #:
@@ -367,7 +372,7 @@ class PageTextExtractor:
             cloud_candidates = []
             cloud_backend_requested = ""
         cloud_backend = cloud_candidates[0] if cloud_candidates else None
-        want_layout = layout_mode == LAYOUT_MODE_LAYOUT
+        want_layout = layout_mode in LAYOUT_MODES_WITH_LAYOUT
         # 缓存档案名带上策略：同一份 PDF 在「仅文本层」下缓存的是纯文本、在
         # 「补版面」下缓存的是带版面块的结果，共用一份档案会互相污染——
         # 先开补版面再关掉，第二次拿到的还是带坐标的旧条目，开关形同虚设。
@@ -413,7 +418,9 @@ class PageTextExtractor:
             # **直接用文本层定稿**（字最准）同时带上坐标，不必为了坐标去上云。
             # 完整模式：云端照常跑，本地面板**额外**跑一次（ignore_cloud 让它不与云端抢位），
             # 用途是补云端没给版面的页 + 把表格网格带出来。
-            local_enhance = _local_enhance_enabled()
+            # 两种开法取并集：任务选了「完整」模式，或部署开关打开。前者让律师能逐单选，
+            # 后者让整站默认开启；任一为真都补强，且都不改变云端既有结果。
+            local_enhance = layout_mode == LAYOUT_MODE_COMPLETE or _local_enhance_enabled()
             stats["local_enhance"] = local_enhance
             local_layouts = self._parse_local_layouts(
                 pdf_path, stats=stats, want_layout=want_layout, ignore_cloud=local_enhance
@@ -747,7 +754,7 @@ class PageTextExtractor:
         # 补版面模式的自救：这些页本来有文本层，是为了拿版面才故意没定稿的。
         # 云端没给出结果时，**先用文本层填回去**再考虑本地 OCR —— 文本层是
         # 机器真值、零成本、零错字；拿它去喂本地 OCR 等于把可靠的字重新猜一遍。
-        if stats.get("layout_mode") == LAYOUT_MODE_LAYOUT:
+        if stats.get("layout_mode") in LAYOUT_MODES_WITH_LAYOUT:
             self._fill_from_text_layer(pdf_path, descriptors=descriptors, pending=pending, template_key=template_key)
 
         local_fallback_pages = [no for no in pending if descriptors[no - 1] is None]
@@ -1242,17 +1249,17 @@ class PageTextExtractor:
         # 必须显式说出来，否则用户开了开关、看到的结果和没开一样，无从判断。
         layout_unavailable = ""
         applied_local = int(stats.get("layout_local_applied_pages") or 0)
-        if layout_mode == LAYOUT_MODE_LAYOUT and not cloud_backend and applied_local:
+        if layout_mode in LAYOUT_MODES_WITH_LAYOUT and not cloud_backend and applied_local:
             # 本地面板后端接了活：这不是降级，不能报成「开关没生效」。
             layout_unavailable = ""
-        elif layout_mode == LAYOUT_MODE_LAYOUT and not cloud_backend:
+        elif layout_mode in LAYOUT_MODES_WITH_LAYOUT and not cloud_backend:
             local_error = str(stats.get("layout_local_error") or "")
             layout_unavailable = (
                 f"未配置云端解析平台且本地面板解析失败，已回落为仅文本层：{local_error}"
                 if local_error
                 else "未配置云端解析平台，且本机没有可用版面后端，补版面已回落为仅文本层（无坐标）"
             )
-        elif layout_mode == LAYOUT_MODE_LAYOUT and stats.get("cloud_error") and not stats.get("cloud_succeeded"):
+        elif layout_mode in LAYOUT_MODES_WITH_LAYOUT and stats.get("cloud_error") and not stats.get("cloud_succeeded"):
             layout_unavailable = f"云端解析失败，补版面已回落为仅文本层：{stats['cloud_error']}"
         summary = {
             "ocr_profile": runtime_profile.key,

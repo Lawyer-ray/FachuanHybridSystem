@@ -1,4 +1,5 @@
 import { ChevronDown } from 'lucide-react'
+import type { LayoutMode } from '../../recognition-prefs'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -66,8 +67,8 @@ export function AutoSplitSettings({
 }: {
   /** 识别进行中禁用：不能改正在跑的策略 */
   disabled: boolean
-  layoutMode: 'fast_text' | 'layout'
-  onLayoutModeChange: (m: 'fast_text' | 'layout') => void
+  layoutMode: LayoutMode
+  onLayoutModeChange: (m: LayoutMode) => void
   cloudSelection: CloudSelection
   onToggleCloudEngine: (e: CloudEngine) => void
   /** 一键关闭交叉比对（回到自动容灾）；选择随包保存 */
@@ -132,6 +133,14 @@ export function AutoSplitSettings({
           onSelect={() => onLayoutModeChange('layout')}
           label="补版面"
           hint="电子页也送云端：更准但更慢更贵（按页计费）"
+        />
+        {/* 完整 = 云端照常 + 本机再补一层。文案刻意写清「本机没有版面后端时等同补版面」：
+            律师在别人的机器上打开这个包时，看到的不是同一件事，得能预判。 */}
+        <PickItem
+          checked={layoutMode === 'complete'}
+          onSelect={() => onLayoutModeChange('complete')}
+          label="完整（云端 + 本地补强）"
+          hint="云端解析不变；本机补上缺版面的页，表格网格本地量、不再逐表上云 · 需本机装版面后端"
         />
 
         <DropdownMenuSeparator />

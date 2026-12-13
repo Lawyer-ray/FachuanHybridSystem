@@ -118,6 +118,9 @@ class PdfSplitLayoutMode(models.TextChoices):
 
     FAST_TEXT = "fast_text", "仅文本层（不调云端）"
     LAYOUT = "layout", "补版面（电子页也上云端拿坐标/表格）"
+    # 云端照常解析，本机再补一层：只补云端没给版面的页、并把 TableFormer 的表格网格
+    # 交给几何层免掉逐表上云。本机没有版面后端时逐项降级，行为等于 LAYOUT。
+    COMPLETE = "complete", "完整（云端解析 + 本地表格/版面补强）"
 
 
 class PdfSplitSegmentStrategy(models.TextChoices):
