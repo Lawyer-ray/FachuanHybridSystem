@@ -473,6 +473,9 @@ class PdfSplitService:
                 "layout_local_applied_pages": int(extract_summary.get("layout_local_applied_pages") or 0),
                 "layout_local_error": str(extract_summary.get("layout_local_error") or ""),
                 "layout_unavailable_reason": str(extract_summary.get("layout_unavailable_reason") or ""),
+                # 完整模式的两个事实：这次有没有补强、本地表格网格覆盖了几页
+                "local_enhance": bool(extract_summary.get("local_enhance")),
+                "local_table_pages": int(extract_summary.get("local_table_pages") or 0),
             },
         )
         # merge_summary=False：本阶段只产出分段相关字段，不能把取字阶段写下的

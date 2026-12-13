@@ -354,3 +354,27 @@ Docling 与 MinerU 两套 bbox 下同时成立。
   目前只有单任务 analyze 路径生效；重跑时会退回引擎。
 - 页级取字兜底仍未接 Apple Vision（当前走 Docling 自带的 OcrMac；两者同一框架，
   但前者是整页、后者是逐区域）。
+
+### 九之二、端到端实测（任务级 `layout_mode=complete`，真实 37 页卷宗）
+
+| 配置 | 总耗时 | 表格几何 | 出几何的表 | 格子 |
+|---|---|---|---|---|
+| 纯云端（改造前基线） | **201s** | 50.6–83s（10 次单页 PP-Structure） | 1 张 | 0 |
+| `complete` | **147s** | **7.3s**（0 次云调用） | **4 张** | **59** |
+
+`complete` 同时把本地面板补到了云端没给版面的 **33 页**（`only_missing`，云端结果未被覆盖），
+这部分是白拿的：既没有更慢，也没有改写云端输出。
+
+### 九之三、运维陷阱：qcluster 没有热重载
+
+`make q` / launchd 托管的 qcluster **不会**因代码变化重启。本轮两次端到端都栽在这上面：
+改了 6 个文件、提交完、跑任务，结果 `local_enhance=None`、`local_tables_pages=None`——
+因为任务是在 20 分钟前启动的旧进程里执行的。判据：`summary` 里出现的键与你最新代码的
+键集不一致。修法：
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.user.fachuan-qcluster   # launchd 托管
+# 或 make q（开发终端里带文件监听的版本）
+```
+
+开发期建议跑完代码改动就 kickstart，否则会像本轮一样误判成"开关没生效"。

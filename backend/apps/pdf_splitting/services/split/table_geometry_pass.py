@@ -364,7 +364,7 @@ def geometries_by_page_block(artifact: Any) -> dict[int, dict[int, PageTableGeom
 
 
 #: summary 里 ``table_geometry`` 区块的固定形状（关闭/缺产物时给零值，前端不用判 None）。
-SUMMARY_KEYS: tuple[str, ...] = (
+SUMMARY_KEYS = (
     "enabled",
     "mode",
     "engine",
@@ -384,6 +384,7 @@ SUMMARY_KEYS: tuple[str, ...] = (
     # ``table_geometry.column_count_anomalies`` 的 docstring（这条判据是 OXR 对照逼出来的）
     "column_anomalies",
     "column_anomaly_pages",
+    "local_tables_pages",
 )
 
 
@@ -412,6 +413,10 @@ def summary_block(artifact: Any, *, enabled: bool) -> dict[str, Any]:
         "raster_lines_matched": 0,
         "column_anomalies": [],
         "column_anomaly_pages": [],
+        # 形状固定：完整模式下有几页用了本地网格。默认 0 而不是缺键——
+        # summary_block 按 SUMMARY_KEYS 逐键拷贝，缺键会让「区块形状」随运行条件变化，
+        # 前端与排障脚本都得先判 key 是否存在（既有用例钉的正是「形状固定」）。
+        "local_tables_pages": 0,
     }
     summary = artifact.get("summary") if isinstance(artifact, dict) else None
     if isinstance(summary, dict):
