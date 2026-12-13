@@ -314,3 +314,46 @@ class TestHorizontalCentering:
 
         assert signals is not None
         assert signals.mid_page_cuts == []
+
+
+class TestTitleLengthCap:
+    """判据 2 的第五条：页内标题必须是**短语**（≤12 字），长句不是材料标题。
+
+    云端 MinerU 通道实测漏网的那条：「(二)行政机关应当另查证手段,而非径行核定征收」
+    中心位 536‰ 落在容差内、上方也有正文，只有长度能把它与真材料名分开
+    （真名 4–9 字，它 20 字）。而「授权委托书」454‰ 离中线 46‰——想靠收紧容差
+    挡住 536 就会连它一起挡掉，所以这条判据必须独立存在。
+    """
+
+    @staticmethod
+    def _layout(title: str) -> dict[str, Any]:
+        return {
+            "blocks": [
+                {"type": "text", "text": "上一段的正文", "bbox": [80, 150, 920, 190]},
+                {"type": "title", "text": title, "bbox": [420, 700, 580, 740]},
+                {"type": "text", "text": "正文", "bbox": [80, 760, 920, 800]},
+            ]
+        }
+
+    def test_short_centered_title_yields_cut(self) -> None:
+        signals = build_layout_signals(self._layout("行政起诉状"), page_no=6)
+
+        assert signals is not None
+        assert [int(cut["y"]) for cut in signals.mid_page_cuts] == [700]
+
+    def test_long_centered_sentence_yields_no_cut(self) -> None:
+        long_title = "(二)行政机关应当另查证手段,而非径行核定征收"
+        assert len(long_title) > 12
+
+        signals = build_layout_signals(self._layout(long_title), page_no=9)
+
+        assert signals is not None
+        assert signals.mid_page_cuts == []
+
+    def test_twelve_chars_still_allowed(self) -> None:
+        """边界：12 字允许，13 字拒绝。"""
+        assert build_layout_signals(self._layout("一二三四五六七八九十一二"), page_no=1) is not None
+        allowed = build_layout_signals(self._layout("一二三四五六七八九十一二"), page_no=1)
+        assert allowed is not None and len(allowed.mid_page_cuts) == 1
+        rejected = build_layout_signals(self._layout("一二三四五六七八九十一二三"), page_no=1)
+        assert rejected is not None and rejected.mid_page_cuts == []
