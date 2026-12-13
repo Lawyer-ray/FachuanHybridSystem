@@ -499,6 +499,15 @@ class PdfSplitService:
             return {}, {}, table_geometry_pass.summary_block({}, enabled=False)
 
         if two_stage.table_geometry_is_stale(storage):
+            # 完整模式：取字阶段已把本地面板解析量到的表格网格写进 extract_summary，
+            # 重跑路径也复用它们，否则「确认分段后重建」会整份退回云端逐表量一遍——
+            # 收益一半丢掉，而这条路恰恰是律师点得最多的那条。
+            local_tables: dict[int, list[dict[str, Any]]] | None = None
+            raw_grids = two_stage.load_extract_summary(storage).get("local_table_grids")
+            if isinstance(raw_grids, list) and raw_grids:
+                from .local_table_engine import tables_by_page
+
+                local_tables = tables_by_page(raw_grids) or None
             artifact = table_geometry_pass.build_geometry_artifact(
                 pages,
                 pdf_path=storage.source_pdf_path,
@@ -506,6 +515,7 @@ class PdfSplitService:
                 bbox_backend=bbox_backend,
                 # L2 本地线条兜底（默认关）：开关只在这里读，pass 层收布尔值
                 local_lines_enabled=table_geometry_switches.local_lines_enabled(),
+                local_tables=local_tables,
             )
             logger.info(
                 "pdf_split_table_geometry_measured",

@@ -10,6 +10,7 @@ import type {
   PageKey,
   SegmentStrategy,
 } from './types'
+import type { LayoutMode } from './recognition-prefs'
 
 /**
  * 阅读器会话 store 的形状（状态 + 动作契约）。
@@ -36,7 +37,7 @@ export interface ReaderState {
    *  · layout —— 电子版也上云端拿版面块与坐标：更准但更慢更贵（按页计费）
    *  这里是它的会话态当前值：open 时从草稿读回，改动即写回草稿——律师对
    *  「这一包要不要多花钱」的判断是按包做的，换包复位、重开又得重选等于丢掉它。 */
-  layoutMode: 'fast_text' | 'layout'
+  layoutMode: LayoutMode
   /**
    * 勾选参与本次识别的云端引擎：空集合 = 自动容灾；1 个 = 锁定；
    * ≥2 个 = 交叉比对（见 components/reader/platform-selection.ts）。
@@ -96,7 +97,7 @@ export interface ReaderState {
   /** 页旋转：这些页回正 */
   resetPagesRotation: (refs: PageKey[]) => void
   /** 切换版面策略（影响下一次「自动分段」是否让电子页上云端）；按包落草稿 */
-  setLayoutMode: (m: 'fast_text' | 'layout') => void
+  setLayoutMode: (m: LayoutMode) => void
   /** 改分段策略（取值见 `SegmentStrategy`），写回 `draft.recognition.segmentStrategy` */
   setSegmentStrategy: (strategy: SegmentStrategy) => void
   /** 开关分歧自动裁定，写回 `draft.recognition.judge` */

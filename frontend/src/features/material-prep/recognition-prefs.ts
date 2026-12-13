@@ -1,3 +1,4 @@
+export type LayoutMode = 'fast_text' | 'layout' | 'complete'
 /**
  * 识别成本选择：勾哪些云端引擎、怎么分段、要不要自动裁定分歧。
  *
@@ -80,8 +81,13 @@ export function normalizeSegmentStrategy(raw: unknown): SegmentStrategy {
 
 /** 材料包级的识别成本选择（`DraftState.recognition`） */
 export interface RecognitionPrefs {
-  /** fast_text = 电子页只抽文本层（不计费、无坐标）；layout = 电子页也上云（更准、更慢、按页计费） */
-  layoutMode?: 'fast_text' | 'layout'
+  /**
+   * fast_text = 电子页只抽文本层（不计费、无坐标）
+   * layout    = 电子页也上云（更准、更慢、按页计费）
+   * complete  = 云端照常解析，本机再补一层（只补云端没给版面的页 + 用本地表格网格
+   *             免掉逐表上云）。本机没有版面后端时逐项降级，行为等同 layout。
+   */
+  layoutMode?: LayoutMode
   /** 勾选的云端引擎：空 = 自动容灾；1 个 = 锁定；≥2 个**可比对的** = 交叉比对
    *  （多付一次云端费用）。`deepseek` 不参与比对，见 `DUAL_CAPABLE`。 */
   engines?: CloudSelection

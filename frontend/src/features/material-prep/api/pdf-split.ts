@@ -1,4 +1,5 @@
 import { createApiClient, UPLOAD_TIMEOUT_MS } from '@/lib/api'
+import type { LayoutMode } from '../recognition-prefs'
 import type { components } from '@/types/api-schema'
 
 /**
@@ -44,7 +45,7 @@ export async function createPdfSplitJob(
      * 两个包里各有一份同名同页数的 PDF 就会互相串。
      */
     packMessageId?: number
-    layoutMode?: 'fast_text' | 'layout'
+    layoutMode?: LayoutMode
     cloudBackend?: CloudBackend
     /** ≥2 个引擎时才传：逗号分隔的全部所选引擎（含正主），后端据此另起比对 */
     dualEngines?: string | null
