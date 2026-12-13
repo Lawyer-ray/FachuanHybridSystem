@@ -17,6 +17,7 @@ import logging
 import os
 import threading
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 MAX_RUNS_ENV = "FACHUAN_PYDANTIC_AI_MAX_RUNS"
 DEFAULT_MAX_RUNS = 8
+BACKGROUND_MAX_RUNS_ENV = "FACHUAN_PYDANTIC_AI_BACKGROUND_MAX_RUNS"
+DEFAULT_BACKGROUND_MAX_RUNS = 2
 QUEUE_TIMEOUT_ENV = "FACHUAN_PYDANTIC_AI_QUEUE_TIMEOUT"
 DEFAULT_QUEUE_TIMEOUT_SECONDS = 60.0
 MAX_FOLLOW_UPS_ENV = "FACHUAN_PYDANTIC_AI_MAX_FOLLOW_UPS"
@@ -42,6 +45,18 @@ def max_runs() -> int:
     except ValueError:
         logger.warning("%s=%r 无法解析，使用默认 %s", MAX_RUNS_ENV, raw, DEFAULT_MAX_RUNS)
         return DEFAULT_MAX_RUNS
+
+
+def background_max_runs() -> int:
+    """后台观察者/影子对照的独立并发上限（>=1），绝不挤占前台 ``/bot`` 槽位。"""
+    raw = os.environ.get(BACKGROUND_MAX_RUNS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_BACKGROUND_MAX_RUNS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        logger.warning("%s=%r 无法解析，使用默认 %s", BACKGROUND_MAX_RUNS_ENV, raw, DEFAULT_BACKGROUND_MAX_RUNS)
+        return DEFAULT_BACKGROUND_MAX_RUNS
 
 
 def queue_timeout_seconds() -> float:
@@ -85,15 +100,16 @@ class _SlotWaiter:
 class RunSlots:
     """进程级跨事件循环并发闸门（线程安全计数 + 跨 loop 公平排队 + 60s 超时 + 零泄漏取消）。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, limit_fn: Callable[[], int] = max_runs) -> None:
         self._lock = threading.Lock()
         self._in_flight = 0
         self._waiters: deque[_SlotWaiter] = deque()
+        self._limit_fn = limit_fn
 
     def try_acquire_or_enqueue(self) -> tuple[bool, int, _SlotWaiter | None]:
         """立即抢位，满载时先登记排队并返回位次（便于调用方在阻塞前即刻播报 ``queued`` 帧）。"""
         loop = asyncio.get_running_loop()
-        limit = max_runs()
+        limit = self._limit_fn()
         with self._lock:
             if self._in_flight < limit and not self._waiters:
                 self._in_flight += 1
@@ -166,10 +182,16 @@ class RunSlots:
 
 
 _SLOTS = RunSlots()
+_BACKGROUND_SLOTS = RunSlots(limit_fn=background_max_runs)
 
 
 def get_run_slots() -> RunSlots:
     return _SLOTS
+
+
+def get_background_run_slots() -> RunSlots:
+    """后台低优先级并发池（供常驻观察者与影子对照使用，与前台对话完全隔离）。"""
+    return _BACKGROUND_SLOTS
 
 
 @dataclass

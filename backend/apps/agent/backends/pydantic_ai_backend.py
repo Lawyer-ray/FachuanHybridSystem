@@ -50,6 +50,7 @@ from .pydantic_ai_control import (
     LiveRunState,
     PydanticAiHandle,
     build_steer_capability,
+    get_background_run_slots,
     get_run_slots,
     max_runs,
 )
@@ -477,7 +478,8 @@ class PydanticAiBackend:
             raise wrap_error(exc) from exc
 
     async def _run_with_slots(self, ctx: RunContext, plan: GatewayPlan) -> AsyncGenerator[StreamFrame, None]:
-        slots = get_run_slots()
+        use_bg_slots = ctx.background or getattr(ctx.session, "origin", "") == "observer"
+        slots = get_background_run_slots() if use_bg_slots else get_run_slots()
         acquired = False
         acquired_now, position, waiter = slots.try_acquire_or_enqueue()
         try:

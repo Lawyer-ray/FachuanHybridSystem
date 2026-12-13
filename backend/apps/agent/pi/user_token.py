@@ -62,4 +62,7 @@ def mint_user_access_token(user_id: int) -> str:
 
     user = _load_active_user(user_id)
     # ignore[misc]: 同 token_exchange_service——mypy 对 for_user 的已知误报
-    return str(AccessToken.for_user(user))  # type: ignore[misc]
+    token: Any = AccessToken.for_user(user)  # type: ignore[misc]
+    # 标注调用主体为 agent，供 apps/insight 采集层硬过滤（防观察者自我观测死循环）
+    token["actor"] = "agent"
+    return str(token)

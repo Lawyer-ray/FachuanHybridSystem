@@ -87,27 +87,32 @@ def load_shared_legal_sop() -> str:
 
 
 class _MemorySnapshotCache:
-    """按 ``session_id`` 固定当日记忆快照（保系统提示前缀字节稳定以命中 Prompt Cache）。"""
+    """按 ``(session_id, today, version)`` 固定记忆快照。
+
+    未写入新记忆时版本号不变，系统提示前缀保持字节稳定以命中 Prompt Cache；
+    一旦律师点击「不对」或保存/删除记忆，``snapshot.invalidate_snapshot`` 会自增
+    Redis 版本号，下一次唤醒立即感知失效并拉取最新快照（跨 worker 生效）。
+    """
 
     def __init__(self, *, max_entries: int = MAX_CACHED_SNAPSHOTS) -> None:
         self._max_entries = max_entries
-        self._store: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._store: OrderedDict[str, tuple[str, int, str]] = OrderedDict()
 
-    def get(self, session_id: str, *, today: str) -> str | None:
+    def get(self, session_id: str, *, today: str, version: int = 1) -> str | None:
         hit = self._store.get(session_id)
         if hit is None:
             return None
-        cached_date, content = hit
-        if cached_date != today:
+        cached_date, cached_version, content = hit
+        if cached_date != today or cached_version != version:
             self._store.pop(session_id, None)
             return None
         self._store.move_to_end(session_id)
         return content
 
-    def set(self, session_id: str, *, today: str, content: str) -> None:
+    def set(self, session_id: str, *, today: str, content: str, version: int = 1) -> None:
         if not session_id:
             return
-        self._store[session_id] = (today, content)
+        self._store[session_id] = (today, version, content)
         self._store.move_to_end(session_id)
         while len(self._store) > self._max_entries:
             self._store.popitem(last=False)
@@ -125,6 +130,20 @@ _SNAPSHOT_CACHE = _MemorySnapshotCache()
 def invalidate_memory_snapshot(session_id: str | None = None) -> None:
     """在上下文压缩、会话删除或测试收尾时失效记忆快照（下轮重拉最新记忆）。"""
     _SNAPSHOT_CACHE.invalidate(session_id)
+
+
+def _read_snapshot_version_sync(user_id: int) -> int:
+    """读取律师记忆快照版本号（与 ``services/memory/snapshot.py`` 共享键）。"""
+    from django.core.cache import cache
+
+    from ..services.memory.snapshot import SNAPSHOT_VERSION_KEY
+
+    key = SNAPSHOT_VERSION_KEY.format(user_id=user_id)
+    try:
+        raw = cache.get(key)
+        return int(raw) if raw is not None else 1
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return 1
 
 
 def _fetch_memory_snapshot_sync(*, user_id: int, contract_id: int | None, case_id: int | None) -> str:
@@ -155,8 +174,9 @@ async def load_memory_snapshot(ctx: RunContext) -> str:
         return ""
     session_id = str(getattr(ctx.session, "session_id", "") or "")
     today = date.today().isoformat()
+    version = await sync_to_async(_read_snapshot_version_sync, thread_sensitive=False)(ctx.user_id)
     if session_id:
-        cached = _SNAPSHOT_CACHE.get(session_id, today=today)
+        cached = _SNAPSHOT_CACHE.get(session_id, today=today, version=version)
         if cached is not None:
             return cached
 
@@ -173,7 +193,7 @@ async def load_memory_snapshot(ctx: RunContext) -> str:
         return ""
 
     if session_id:
-        _SNAPSHOT_CACHE.set(session_id, today=today, content=content)
+        _SNAPSHOT_CACHE.set(session_id, today=today, content=content, version=version)
     return content
 
 
