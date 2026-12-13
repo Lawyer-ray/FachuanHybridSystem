@@ -76,6 +76,22 @@ layout-smoke: ## 用本地面板后端解析一份 PDF，逐页看块/标题/页
 	@test -n "$(FILE)" || { echo "$(YELLOW)✗ 用法$(NC)：make layout-smoke FILE=<pdf 路径> [PAGES=3]"; exit 1; }
 	@cd backend/apiSystem && ../.venv/bin/python manage.py layout_smoke "$(abspath $(FILE))" --pages $(or $(PAGES),0)
 
+# ── 一条命令拉起开发栈（后端 + 前端 + qcluster，可选 MCP/Broker）──
+fachuan: ## 一条命令拉起开发栈：后端+前端+qcluster+MCP+Broker（前台，Ctrl+C 全停；MCP=0/BROKER=0 可关）
+	@bash scripts/dev-stack.sh up
+
+fachuan-bg: ## 同上但转后台（停止用 make fachuan-stop）
+	@bash scripts/dev-stack.sh bg
+
+fachuan-stop: ## 停止开发栈（含 pidfile 丢失的残留）
+	@bash scripts/dev-stack.sh down
+
+fachuan-status: ## 开发栈各服务端口/健康/pid
+	@bash scripts/dev-stack.sh status
+
+fachuan-logs: ## 跟随开发栈日志（可 SERVICE=backend 只看一个）
+	@bash scripts/dev-stack.sh logs $(or $(SERVICE),)
+
 backend: ## 启动后端开发服务器（Uvicorn，热重载，默认端口 8002，可用 PORT=8003 覆盖）
 	cd backend && $(MAKE) run-dev
 
@@ -229,4 +245,4 @@ help: ## 显示帮助信息
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
-.PHONY: help layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
+.PHONY: help fachuan fachuan-bg fachuan-stop fachuan-status fachuan-logs layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
