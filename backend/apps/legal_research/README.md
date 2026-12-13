@@ -29,7 +29,7 @@ legal_research/
 │   ├── capability/                    # Agent v1 检索编排 + MCP 轻量封装
 │   ├── keywords.py / llm_preflight.py
 ├── management/commands/benchmark_legal_research_retrieval.py  # 回放标注样本输出 P/R/F1
-├── evaluation/                        # 标注样本与基线报告
+├── evaluation_samples/                # 入库的合成样本（钉住样本 schema，CI 校验）
 └── migrations/                        # 0001–0013
 ```
 
@@ -68,7 +68,7 @@ legal_research/
 
 - 「私有 API 优先、Playwright 兜底」双通道 + 降级冷却是核心可靠性设计
 - 调参全部集中在 `LegalResearchTuningConfig`（SystemConfig key 读写）
-- 评测基线数据集 + benchmark 命令构成回归闭环
+- 评测分两层：**样本 schema 是回归闭环**（`evaluation_samples/baseline_cases.json` 入库，合成样本、无真实案件，由 `tests/ci/unit/legal_research/test_evaluation_samples_schema.py` 在 CI 里校验形状与隐私红线，不连库不联网）；**P/R/F1 数值不是**——`benchmark_legal_research_retrieval` 会真建 `LegalResearchTask` 并跑 executor，需要真实威科账号与网络，**不进 CI**，只能在有账号的机器上手动回放。真实标注集放 `evaluation/`（本地保留，已被 .gitignore 排除），回放时用 `--dataset` 显式指定；注意 `--write-template` 会**覆盖** `--dataset` 指向的文件（默认即入库样本），需要模板时请显式传一个临时路径
 
 ## 外部集成
 

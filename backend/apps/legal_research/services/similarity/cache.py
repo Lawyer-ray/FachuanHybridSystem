@@ -14,7 +14,7 @@ from django.core.cache import cache
 logger = logging.getLogger(__name__)
 
 SIMILARITY_CACHE_PREFIX = "legal_research:similarity"
-SIMILARITY_PROMPT_VERSION = "v2-structured"
+SIMILARITY_PROMPT_VERSION = "v3-irac"
 SIMILARITY_LOCAL_CACHE_MAX_SIZE = 1024
 SEMANTIC_EMBEDDING_CACHE_PREFIX = "legal_research:semantic_embedding"
 SEMANTIC_VECTOR_LOCAL_CACHE_MAX_SIZE = 2048

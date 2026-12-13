@@ -229,12 +229,14 @@ def _local_layout_only() -> bool:
     """``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 时，本次取字**不回落到云端「解析平台」**。
 
     为什么要有这个开关：客户卷宗出内网是不可逆的事。把解析平台停用是**全局**动作，
-    会连带影响其他依赖云解析的功能；这个开关只作用在本次取字的选路。
+    会连带影响其他依赖云解析的功能；这个开关只作用在本次处理的选路。
 
     ⚠️ 边界要说清：它只挡住 MinerU / Textin / DeepSeek 这条「整本解析」的路。
     本地 OCR 阶段若开着**双引擎**且配置了 PaddleOCR-VL API，那一路仍会出网——
     那条是**每个任务各自的产品设置**（`recognition.dualEngines`，律师在识别设置里选），
-    不是取字选路。要做到「这份材料一个字都不出本机」，两处都要关。
+    不是取字选路。**表格几何**（PP-Structure，默认开）同样把整页图送上云，但它由本开关
+    一并压掉（判据在 ``pipeline.table_geometry_skip_summary``，分析/确认重建两条入口共用）。
+    要做到「这份材料一个字都不出本机」，**三处都要关**：取字选路 / 双引擎 VL / 表格几何。
     """
     return os.getenv("PDF_SPLIT_LAYOUT_LOCAL_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
 

@@ -46,13 +46,24 @@ const CHAIN_SOURCES = {
 };
 
 /**
- * 检查脚本的识别规则：文件名以 check- / verify- / assert- / audit- 开头，
- * 或位于 scripts/ 且扩展名为 .mjs/.py/.sh 且名字含 guard/scan。
+ * 检查脚本的识别规则：文件名以 check- / verify- / assert- / audit- / eval- / bench- 开头，
+ * 或位于 scripts/ 且扩展名为 .mjs/.py/.sh 且名字含 guard/scan/canary。
  * 纯粹的一次性工具（如 issue-license-code）不算检查脚本。
+ *
+ * 为什么把 eval_ / bench_ 也认作检查脚本：它们同样「有断言、会失败退出、看起来像护栏」
+ * （``eval_baseline.py`` 等），漏识别等于把它们从分母里删掉——自检照样打印「未通电 0」，
+ * 而实际是「根本没扫到」。宁可让它们进豁免表被显式解释，也不要隐形。
+ *
+ * 同理把 canary 并进第二子句（而不是靠 eval_ 前缀兜）：``attachment_vision_canary.py``
+ * 既无上述前缀、名字里也无 guard/scan，旧规则下它一直被漏扫。判据是「外形像护栏」
+ * （有断言、失败退出非 0）而不是它恰好长在哪条命名习惯上。
  */
 const isCheckScript = (name) => {
   if (!/\.(mjs|js|py|sh)$/.test(name)) return false;
-  return /^(check|verify|assert|audit)[-_]/.test(name) || /(^|[-_])(guard|scan)([-_.]|$)/.test(name);
+  return (
+    /^(check|verify|assert|audit|eval|bench)[-_]/.test(name) ||
+    /(^|[-_])(guard|scan|canary)([-_.]|$)/.test(name)
+  );
 };
 
 /**
@@ -103,6 +114,30 @@ const ALLOWED_UNWIRED = new Map([
     "端到端验收：需真启 Django + 真连律所网关（内网 :4000，要绕代理）跑完整多答轮次，CI 容器不具备。" +
       "它不是「没人跑」——依赖它的静态护栏 tests/ci/unit/agent/test_key_scheduler.py（分配器语义）与 test_round_key_allocation.py（编排层分栏）在 CI 里跑。" +
       "本脚本在改动 key 分配 / 网关并发相关代码时手工跑一次，验证「三栏各用一把不同 key」在真实链路成立（含子进程后端）。",
+  ],
+  [
+    "scripts/eval_baseline.py",
+    "手动实验脚本：它只产出报告（默认写 /tmp/eval_baseline.md），`main()` 恒 return 0，**没有任何断言或失败退出**——挂进 CI 等于一个永远绿的假门禁。" +
+      "即便把数字变成阈值也不能当门禁：报告里 7 页 golden 全部 `gold_known: false`（MinerU 原始输出、未经人工校对，见 `tests/ci/fixtures/pdf_splitting/golden_pages/README.md`），" +
+      "脚本自述「只能用来比同一份 golden 上两次改动的涨跌，不能读作准确率」——REF≠正确，拿它判红绿就是在判一个假基准。" +
+      "它不是「没人跑」——`eval_metrics`（CER / cell F1）由 `tests/ci/unit/pdf_splitting/test_eval_metrics.py`、`markdown_builder` 由 `test_markdown_builder.py` 在 CI 里守；" +
+      "但那份 `golden_pages` 快照本身**没有任何测试读**（实测全仓只有它自己的 README 提到），所以它只能手工跑。" +
+      "本脚本在改动取字 / 表格 / `markdown_builder` 渲染后手工跑一次，把报告里「归一化前/后两个 CER 一起看」的结论贴进验收报告。",
+  ],
+  [
+    "scripts/eval_table_split.py",
+    "手动实验脚本：与 eval_baseline 同病——只产报告（默认 /tmp/table_split_experiment.md），`main()` 恒 return 0，阈值 sweep（0/3/6/12/20/30/80/999 八个取值）是**实验而不是判据**，没有可判红的断言。" +
+      "而且它的 Q3（576 全卷定位精度分布）依赖 `backend/apiSystem/media/pdf_splitting/jobs/10e4546c-.../analysis/pages.json` 这份媒体产物，**本 checkout 里就不存在**，CI 更没有 media → 只能 `--skip-corpus` 跑一半。" +
+      "它不是「没人跑」——拆格 / 定位语义（行数门槛、稀疏表例外、中等表只拆行不拆格）由 `tests/ci/unit/pdf_splitting/test_markdown_builder.py` 在 CI 里守；" +
+      "但那是**单阈值**下的行为断言，而「阈值扫 0→999 时 CER 是否一字不差（变了就是拆块路径回写了正文）」这种跨阈值的实验判断只有本脚本做（实测 `_split_table_into_cells` / `_TABLE_SPLIT_MAX_ROWS` 在测试里零直接引用）。" +
+      "本脚本在动 `_TABLE_SPLIT_MAX_ROWS` 或 `_split_table_into_cells` 时手工跑一次，把八个阈值的 CER 是否“一字不差”贴进验收报告。",
+  ],
+  [
+    "scripts/attachment_vision_canary.py",
+    "验收 canary 而不是 CI 门禁：它要断言的是「模型真的从像素里读出了本轮新生成的随机数」，而这条链路的每一层都需要真实依赖。" +
+      "即使是最低的 L1（`--level=blocks`，进程内直调 MCP 工具）**也要真库**——先用 `Lawyer.objects.filter` 找律师、再 `AgentSession.objects.create` 建会话、`AgentAttachment.objects.create` 建探针附件（`scripts/attachment_vision_canary.py:409-445`）；" +
+      "CI 里那个库是 pytest 当场用 fixture 建的、跑完就拆，裸脚本拿不到；L2（`--level=model`）还要真 vision 网关（`VISION_LLM_BASE_URL/API_KEY/MODEL`）与律师账号，缺任何一项直接以退出码 2 跳过（`main()` 末尾）。" +
+      "它不是「没人跑」——同一套「图里有没有 image block」的语义由附件相关单测在 CI 里守；本脚本在改动 `read_agent_attachment` / 附件存取 / `models.json` 的 `input: [\"text\",\"image\"]` 声明，或怀疑「用户传了图模型说图里没东西」时手工跑一次，输出贴进验收报告。",
   ],
   [
     "scripts/verify_key_broker_load.py",

@@ -31,6 +31,15 @@ from apps.core.services.storage_service import (
 logger = logging.getLogger(__name__)
 
 
+def _failure_message(exc: BaseException) -> str:
+    """失败落库文案。
+
+    列表页只给律师看这一行，所以必须保留异常类型名（``RuntimeError`` 与
+    ``PackageNotFoundError`` 的处置完全不同），再按 2000 字截断。
+    """
+    return f"{type(exc).__name__}: {exc}"[:2000]
+
+
 @admin.register(FormatNormalize)
 class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
     """格式调整管理页面（完整版）"""
@@ -283,12 +292,15 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
                 saved_name = normalize_to_media(original_path, use_llm=use_llm, llm_backend=llm_backend)
                 task.output_file = saved_name
                 task.status = "completed"
-                task.save(update_fields=["output_file", "status"])
+                # 重试成功后清掉上一次的失败原因，避免列表页留着旧错
+                task.error_message = ""
+                task.save(update_fields=["output_file", "status", "error_message"])
                 logger.info("格式规范化完成: %s", saved_name)
             except Exception as e:
                 logger.exception("格式规范化失败: %s", e)
                 task.status = "failed"
-                task.save(update_fields=["status"])
+                task.error_message = _failure_message(e)
+                task.save(update_fields=["status", "error_message"])
 
         thread = threading.Thread(target=_run_normalize, daemon=True)
         thread.start()
@@ -401,7 +413,8 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
                 # 更新任务状态
                 task.output_file = saved_name
                 task.status = "completed"
-                task.save(update_fields=["output_file", "status"])
+                task.error_message = ""
+                task.save(update_fields=["output_file", "status", "error_message"])
 
                 success_count += 1
                 logger.info("任务 %s 格式化成功", task.id)
@@ -409,7 +422,8 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
             except Exception as e:
                 logger.exception("任务 %s 格式化失败: %s", task.id, e)
                 task.status = "failed"
-                task.save(update_fields=["status"])
+                task.error_message = _failure_message(e)
+                task.save(update_fields=["status", "error_message"])
                 error_count += 1
 
         # 显示结果

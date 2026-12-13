@@ -12,6 +12,10 @@ logger = logging.getLogger(__name__)
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
+#: 页码 run 不带 rPr 时 Word 回落到主题字体（中文环境是等线），与正文的宋体对不上；
+#: 与 preservation_renewal/render.py 的 BODY_FONT 取同一个值。
+_PAGE_NUMBER_FONT = "宋体"
+
 
 class PageNumbering:
     """页码标准化：删除旧页码，设置标准居中阿拉伯数字页码"""
@@ -87,6 +91,14 @@ class PageNumbering:
 
         # 页码占位文本
         r4 = OxmlElement("w:r")
+        # rPr 必须是 w:r 的第一个子元素，所以要在 w:t 之前追加。
+        # 只写 ascii/hAnsi 不够：数字走 ascii，但「第 x 页」式页脚里的中文字形靠 eastAsia。
+        r_pr = OxmlElement("w:rPr")
+        r_fonts = OxmlElement("w:rFonts")
+        for font_attr in ("ascii", "hAnsi", "eastAsia"):
+            r_fonts.set(qn(f"w:{font_attr}"), _PAGE_NUMBER_FONT)
+        r_pr.append(r_fonts)
+        r4.append(r_pr)
         t = OxmlElement("w:t")
         t.text = "1"
         r4.append(t)

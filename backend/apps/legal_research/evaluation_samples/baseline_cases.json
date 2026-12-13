@@ -1,0 +1,115 @@
+{
+  "schema_version": "v2",
+  "name": "legal_research_synthetic_baseline_v1",
+  "description": "合成样本，不含任何真实案件数据：案号一律用「示例民初 + 序号」的占位写法，当事人一律写「原告甲」「被告乙」「第三人丙」，检索文档 id 一律 DOC-SAMPLE-*。用途是钉住样本 schema、让 benchmark 命令开箱可解析（不必先 --write-template）；它不是质量基线——真实 P/R/F1 必须用威科账号回放真实案例后离线标注，标注数据不入库。回放前请用 --credential-id 覆盖 credential_id，用 --llm-model 覆盖 llm_model 占位值。",
+  "query_type_notes": {
+    "primary": "主查询（核心检索词）",
+    "expansion": "扩展查询（同义词/意图扩展）",
+    "feedback": "反馈查询（由在线反馈追加）",
+    "other": "未归类"
+  },
+  "cases": [
+    {
+      "case_id": "sample-001",
+      "credential_id": null,
+      "query_type": "primary",
+      "keyword": "买卖合同纠纷 违约转卖 价差损失",
+      "case_summary": "卖方将约定货物转卖第三人，买方主张合同价与转售价之间的价差损失及违约金；争议焦点为违约责任范围与损失计算方式。",
+      "target_count": 3,
+      "max_candidates": 100,
+      "min_similarity_score": 0.82,
+      "search_mode": "expanded",
+      "llm_model": "Qwen/Qwen2.5-7B-Instruct",
+      "expected_relevant_doc_ids": [
+        "DOC-SAMPLE-001-1"
+      ],
+      "relevance_judgments": {
+        "DOC-SAMPLE-001-1": 2,
+        "DOC-SAMPLE-001-2": 1,
+        "DOC-SAMPLE-001-3": 0
+      },
+      "notes": "合成样本，非真实案例；占位案号（20XX）示例民初1号。"
+    },
+    {
+      "case_id": "sample-002",
+      "credential_id": null,
+      "query_type": "expansion",
+      "keyword": "借款合同 逾期利息 保证责任",
+      "case_summary": "借款人到期未还本息，出借人主张借款本金与逾期利息，并要求保证人在保证范围内承担连带清偿责任；争议焦点为保证期间认定与利息上限。",
+      "target_count": 3,
+      "max_candidates": 100,
+      "min_similarity_score": 0.82,
+      "search_mode": "expanded",
+      "llm_model": "Qwen/Qwen2.5-7B-Instruct",
+      "expected_relevant_doc_ids": [
+        "DOC-SAMPLE-002-1"
+      ],
+      "relevance_judgments": {
+        "DOC-SAMPLE-002-1": 2,
+        "DOC-SAMPLE-002-2": 1
+      },
+      "notes": "合成样本，非真实案例；占位案号（20XX）示例民初2号。"
+    },
+    {
+      "case_id": "sample-003",
+      "credential_id": null,
+      "query_type": "feedback",
+      "keyword": "劳动争议 违法解除 赔偿金",
+      "case_summary": "用人单位以严重违反规章制度为由解除劳动合同，劳动者主张解除违法并要求支付赔偿金；争议焦点为规章制度的公示程序与违纪证据效力。",
+      "target_count": 3,
+      "max_candidates": 100,
+      "min_similarity_score": 0.82,
+      "search_mode": "expanded",
+      "llm_model": "Qwen/Qwen2.5-7B-Instruct",
+      "expected_relevant_doc_ids": [
+        "DOC-SAMPLE-003-1"
+      ],
+      "relevance_judgments": {
+        "DOC-SAMPLE-003-1": 2,
+        "DOC-SAMPLE-003-2": 0
+      },
+      "notes": "合成样本，非真实案例；占位案号（20XX）示例民初3号。"
+    },
+    {
+      "case_id": "sample-004",
+      "credential_id": null,
+      "query_type": "other",
+      "keyword": "房屋租赁 押金返还 装修损失",
+      "case_summary": "承租人在租期届满前退租，出租人以违约为由拒退押金并主张装修损失；争议焦点为押金性质与损失举证责任分配。",
+      "target_count": 3,
+      "max_candidates": 100,
+      "min_similarity_score": 0.82,
+      "search_mode": "single",
+      "llm_model": "Qwen/Qwen2.5-7B-Instruct",
+      "expected_relevant_doc_ids": [
+        "DOC-SAMPLE-004-1"
+      ],
+      "relevance_judgments": {
+        "DOC-SAMPLE-004-1": 2,
+        "DOC-SAMPLE-004-2": 1,
+        "DOC-SAMPLE-004-3": 0
+      },
+      "notes": "合成样本，非真实案例；占位案号（20XX）示例民初4号。"
+    },
+    {
+      "case_id": "sample-005",
+      "credential_id": null,
+      "query_type": "primary",
+      "keyword": "股权转让 瑕疵担保 合同解除",
+      "case_summary": "受让方以目标公司存在未披露债务为由，主张股权转让协议存在瑕疵担保责任并请求解除；争议焦点为披露义务范围与解除条件是否成就。",
+      "target_count": 3,
+      "max_candidates": 100,
+      "min_similarity_score": 0.82,
+      "search_mode": "expanded",
+      "llm_model": "Qwen/Qwen2.5-7B-Instruct",
+      "expected_relevant_doc_ids": [
+        "DOC-SAMPLE-005-1"
+      ],
+      "relevance_judgments": {
+        "DOC-SAMPLE-005-1": 2,
+        "DOC-SAMPLE-005-2": 1
+      },
+      "notes": "合成样本，非真实案例；占位案号（20XX）示例民初5号。"
+    }
+  ]
+}

@@ -64,6 +64,7 @@ from .pipeline import (
     build_page_descriptor,
     detect_segments_with_fallback,
     extract_pages,
+    table_geometry_skip_summary,
 )
 from .segment_detector import SegmentDetector
 from .split_models import PageDescriptor, SegmentDraft
@@ -491,15 +492,26 @@ class PdfSplitService:
         “缺/过期才量”是钱的问题：产物即缓存，分段重跑命中就不重复付费。
         开关关闭时不调用引擎也不产产物（回滚开关决定定位退到均分还是整表框）。
 
+        跳过判据必须是 ``pipeline.table_geometry_skip_summary``（**与 analyze 入口同一个**）：
+        这里就是「律师点确认分段 → 重建」那条路，单独写一份判断的话，保密开关下的两条
+        入口必有一条仍把整页图送进云端 PP-Structure。
+
         本方法**不落盘**：产物由 ``_persist_analysis`` 在写完 ``pages.json`` 之后写，
         否则产物会永远比 pages.json 旧，过期判定每次都成立（等于没有缓存）。
         """
         from . import table_geometry_pass, table_geometry_switches, two_stage
 
         enabled, _legacy_uniform = table_geometry_switches.switches()
-        if not enabled:
-            logger.info("pdf_split_table_geometry_disabled", extra={"job_id": str(job.id)})
-            return {}, {}, table_geometry_pass.summary_block({}, enabled=False)
+        skip_summary = table_geometry_skip_summary(enabled)
+        if skip_summary is not None:
+            # reason 进 message 而不只放 extra：开发机的文件日志只渲染 %(message)s
+            logger.info(
+                "pdf_split_table_geometry_disabled reason=%s job_id=%s",
+                skip_summary["skipped_reason"],
+                job.id,
+                extra={"job_id": str(job.id), "reason": skip_summary["skipped_reason"]},
+            )
+            return {}, {}, skip_summary
 
         if two_stage.table_geometry_is_stale(storage):
             # 完整模式：取字阶段已把本地面板解析量到的表格网格写进 extract_summary，

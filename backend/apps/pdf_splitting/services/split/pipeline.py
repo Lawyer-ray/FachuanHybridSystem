@@ -60,6 +60,7 @@ from .page_text_extractor import (
     PipelineCancelled,
     ProgressCallback,
     _assert_page_integrity,
+    _local_layout_only,
     build_page_descriptor,
     clean_unstructured_page_text,
     locked_cloud_backend_message,
@@ -283,21 +284,69 @@ def _table_geometry_switches() -> Any:
     return table_geometry_switches
 
 
+#: 几何 pass 被跳过时写进 ``summary.table_geometry.skipped_reason`` 的取值。
+#:
+#: 为什么要分成两个值：两种跳过都返回 ``enabled=False`` 的零值区块，只看 ``enabled``
+#: 时「部署关了收益开关」与「本次处理一个字都不许出本机」在排障现场长得一模一样——
+#: 而后者是保密承诺，不该被当成配置失误。
+GEOMETRY_SKIP_DISABLED = "disabled"
+GEOMETRY_SKIP_LOCAL_ONLY = "local_only"
+
+
+def table_geometry_skip_summary(enabled: bool) -> dict[str, Any] | None:
+    """几何 pass 该跳过时返回 summary 区块，该量时返回 ``None``。
+
+    **两条入口都必须只调这一个函数**：``_measure_table_geometry``（``analyze_pdf`` 单任务
+    分析路径）与 ``PdfSplitService._ensure_table_geometry``（「确认分段 → 重建」路径）。
+    各写一份判断的代价是实测过的：``PDF_SPLIT_LAYOUT_LOCAL_ONLY`` 原先只挡取字选路，
+    几何照旧把整页图送云端 PP-Structure——而「确认分段后重建」正是律师点得最多的那条路。
+
+    保密开关排在总开关**之前**：它的语义是「本次处理不许出网」，优先级高于任何部署级
+    收益开关；而几何默认开（``PDF_SPLIT_TABLE_GEOMETRY_ENABLED`` 默认 ``1``），
+    所以它必须能被压掉，而不是指望运维记得去关。
+    """
+    if _local_layout_only():
+        return _geometry_skipped_summary(GEOMETRY_SKIP_LOCAL_ONLY)
+    if not enabled:
+        return _geometry_skipped_summary(GEOMETRY_SKIP_DISABLED)
+    return None
+
+
+def _geometry_skipped_summary(reason: str) -> dict[str, Any]:
+    """零值区块 + 一句「为什么没量几何」。
+
+    ``skipped_reason`` 加在这一层而不是加进 ``table_geometry_pass.summary_block``：那边的
+    键集被 ``test_table_geometry_pass::test_summary_区块形状固定`` 用集合相等钉住，而且那一层
+    不认识保密开关——「为什么没跑」属于编排层的知识，不该渗进几何 pass。
+    """
+    block = _table_geometry_pass().summary_block({}, enabled=False)
+    block["skipped_reason"] = reason
+    return block
+
+
 def _measure_table_geometry(
     *, pdf_path: Path, pages: list[PageDescriptor], bbox_backend: str, extraction_summary: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[int, dict[int, Any]], dict[str, Any]]:
     """单任务入口的几何 pass：开关关就完全不调引擎、不产产物。
 
     与 ``PdfSplitService._ensure_table_geometry`` 同口径（同一个 ``switches()``、
-    同一个 ``summary_block()``）；差别只在“不读盘也不落盘”——单任务路径刚跑完取字，
-    手里就有 ``pdf_path`` 与 ``pages``，量一次即可，落盘由调用方用 outcome 完成
-    （否则用户确认分段后重建时就拿不到几何，会退回整表框）。
+    同一个 ``table_geometry_skip_summary()``、同一个 ``summary_block()``）；差别只在
+    “不读盘也不落盘”——单任务路径刚跑完取字，手里就有 ``pdf_path`` 与 ``pages``，
+    量一次即可，落盘由调用方用 outcome 完成（否则用户确认分段后重建时就拿不到几何，
+    会退回整表框）。
     """
     module = _table_geometry_pass()
     enabled, _legacy_uniform = _table_geometry_switches().switches()
-    if not enabled:
-        logger.info("pdf_split_table_geometry_disabled", extra={"entry": "analyze_pdf"})
-        return {}, {}, module.summary_block({}, enabled=False)
+    skip_summary = table_geometry_skip_summary(enabled)
+    if skip_summary is not None:
+        # reason 进 message 而不只放 extra：开发机的文件日志只渲染 %(message)s，
+        # 只写 extra 的话「为什么没量几何」在日志里根本看不见。
+        logger.info(
+            "pdf_split_table_geometry_disabled reason=%s entry=analyze_pdf",
+            skip_summary["skipped_reason"],
+            extra={"entry": "analyze_pdf", "reason": skip_summary["skipped_reason"]},
+        )
+        return {}, {}, skip_summary
     # 完整模式：取字阶段已经把本地面板解析量到的表格网格存进 summary，这里直接复用，
     # 那些页就不必再调云端 PP-Structure（实测占全流程 53%）。没有网格时 pass 层照旧走引擎。
     local_tables: dict[int, list[dict[str, Any]]] | None = None
