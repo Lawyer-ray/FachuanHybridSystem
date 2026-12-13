@@ -32,8 +32,6 @@ from typing import Any
 from apps.document_parsing.protocols.document_parser_protocol import (
     BLOCK_TYPE_IMAGE,
     BLOCK_TYPE_TABLE,
-    BLOCK_TYPE_TEXT,
-    BLOCK_TYPE_TITLE,
     NON_BODY_BLOCK_TYPES,
     ParseCoverage,
     ParsedDocument,

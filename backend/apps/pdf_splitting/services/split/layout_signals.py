@@ -43,7 +43,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from apps.document_parsing.protocols.document_parser_protocol import (
-    BLOCK_TYPE_FOOTER,
     BLOCK_TYPE_HEADER,
     BLOCK_TYPE_TABLE,
     BLOCK_TYPE_TEXT,

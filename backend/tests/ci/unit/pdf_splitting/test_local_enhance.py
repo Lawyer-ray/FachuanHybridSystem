@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from apps.pdf_splitting.services.split.layout_signals import build_layout_signals
 from apps.pdf_splitting.services.split.local_table_engine import grid_entries_to_engine_tables, tables_by_page
 from apps.pdf_splitting.services.split.page_text_extractor import apply_local_layouts
 from apps.pdf_splitting.services.split.split_models import PageDescriptor
