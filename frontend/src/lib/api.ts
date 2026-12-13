@@ -7,6 +7,7 @@ import ky, { type KyInstance, type Options } from 'ky'
 
 import { SessionExpiredError } from './errors'
 import { resetAllClientState } from './reset-client-state'
+import { getOrCreateTabId } from './tab-id'
 import {
   clearTokens,
   getAccessToken,
@@ -249,6 +250,10 @@ export function createApiClient(options?: Options): KyInstance {
           const token = await getUsableAccessToken()
           if (token) {
             request.headers.set('Authorization', `Bearer ${token}`)
+          }
+          const tabId = getOrCreateTabId()
+          if (tabId) {
+            request.headers.set('X-Fachuan-Tab-Id', tabId)
           }
         },
         ...(options?.hooks?.beforeRequest || []),

@@ -1,0 +1,1 @@
+"""insight management package."""

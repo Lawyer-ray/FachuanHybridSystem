@@ -39,11 +39,14 @@ API_VERSION = "1.0.0"
 
 
 class UTF8JSONRenderer(BaseRenderer):
-    """支持中文的 JSON 渲染器"""
+    """支持中文的 JSON 渲染器（附带 insight 非阻塞白名单响应摘要采集钩子）"""
 
     media_type = "application/json"
 
     def render(self, request: Any, data: Any, *, response_status: int) -> str:
+        from apps.insight.services.capture import capture_api_response
+
+        capture_api_response(request, data, response_status)
         return json.dumps(data, ensure_ascii=False, default=str)
 
 
@@ -365,6 +368,10 @@ def _register_app_routers() -> None:
     from apps.agent.api.memory_api import router as agent_memory_router
 
     api_v1.add_router("/agent/memory", agent_memory_router)
+
+    from apps.insight.api import router as insight_router
+
+    api_v1.add_router("/insight", insight_router)
 
     from apps.doc_converter.api import router as doc_converter_router
 

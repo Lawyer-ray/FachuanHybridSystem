@@ -34,7 +34,7 @@ from ...backends import BackendError, BackendErrorKind, RunContext
 from ...backends import get as get_backend
 from ...backends.builtin import ensure_registered
 from ...errors import AuthFailedError, DuplicateMessageError, frame_for, project
-from ...models import AgentMessage, AgentSession
+from ...models import AgentBot, AgentMessage, AgentSession
 from ...pi.pool import PoolQueueTimeoutError
 from ...pi.rpc_client import PiError, PiNotAvailableError
 from ...sse_types import FinishReason
@@ -42,6 +42,7 @@ from ..event_bus import get_bus, redis_cache_enabled
 from ..history import render_transcript
 from ..session_cleanup import has_pi_session
 from ..skills.expand import expand_skill_prompt
+from ..subtask import READONLY_PREFIXES, readonly_tool_selection
 from . import detached, env, persist, profile
 
 logger = logging.getLogger(__name__)
@@ -376,6 +377,48 @@ async def is_duplicate_user_message(session: AgentSession, idempotency_key: str)
     ).aexists()
 
 
+def enforce_readonly_tool_selection(tool_selection: str | None) -> str:
+    """强制把工具面收窄为只读白名单（用于 ``AgentBot.ApprovalTier.OBSERVE_ONLY``）。
+
+    调用方未传 ``tool_selection`` 时直接返回 ``readonly_tool_selection()``；
+    调用方显式传了子集时，仅保留以 ``READONLY_PREFIXES`` 开头的条目（过滤任何写工具），
+    过滤后若为空则回落到 ``readonly_tool_selection()``，绝不退回全量工具面。
+    """
+    if not tool_selection or not tool_selection.strip():
+        return readonly_tool_selection()
+    kept: list[str] = []
+    for raw in tool_selection.split(","):
+        token = raw.strip()
+        if not token:
+            continue
+        short = token.rsplit("__", 1)[-1]
+        if short.startswith(READONLY_PREFIXES):
+            kept.append(token)
+    return ",".join(kept) if kept else readonly_tool_selection()
+
+
+def _bot_approval_tier_sync(bot_id: Any) -> str:
+    if not bot_id:
+        return ""
+    tier = AgentBot.objects.filter(pk=bot_id).values_list("approval_tier", flat=True).first()
+    return str(tier or "")
+
+
+async def _resolve_effective_tool_selection(session: AgentSession, tool_selection: str | None) -> str | None:
+    """结合会话绑定的 Bot 审批档位计算最终工具面：``observe_only`` 强制结构性只读。"""
+    bot_id = getattr(session, "bot_id", None)
+    if not bot_id:
+        return tool_selection
+    try:
+        tier = await sync_to_async(_bot_approval_tier_sync, thread_sensitive=True)(bot_id)
+    except (DatabaseError, ValueError, TypeError):
+        logger.warning("读取 Bot 审批档位失败 bot_id=%s，保守降级为只读", bot_id, exc_info=True)
+        return enforce_readonly_tool_selection(tool_selection)
+    if tier == AgentBot.ApprovalTier.OBSERVE_ONLY:
+        return enforce_readonly_tool_selection(tool_selection)
+    return tool_selection
+
+
 async def stream_chat(
     *,
     session: AgentSession,
@@ -396,6 +439,7 @@ async def stream_chat(
     tool_exclude: frozenset[str] | None = None,
     subscribe_external: bool = True,
     skill_block_override: str | None = None,
+    background: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮对话，产出 SSE 事件。
 
@@ -584,6 +628,7 @@ async def stream_chat(
         yield {"type": "activity", "status": "thinking", "agent": backend.kind, "run_id": run_id}
         # 直接用注册表里那个后端实例：收尾事实按 ``run_id`` 归集在它身上
         # （``result_for(run_id)``），并发会话各取各的，不会互相覆盖。
+        effective_tool_selection = await _resolve_effective_tool_selection(session, tool_selection)
         ctx = RunContext(
             run_id=run_id,
             session=session,
@@ -596,7 +641,7 @@ async def stream_chat(
             # 「三栏各自轮转」，撞在同一把上时只有『某栏卡 60 秒』这一个症状。
             model=model,
             api_key=api_key,
-            tool_selection=tool_selection,
+            tool_selection=effective_tool_selection,
             # 多栏并答的写降级：本栏属于多栏时，写类工具已被从工具面摘掉
             # （``--exclude-tools``），审批层还会再拒一次。单栏两个值保持默认，
             # 与本函数引入这两个参数前的行为逐字一致。
@@ -607,6 +652,7 @@ async def stream_chat(
             skill_block=context.skill_block,
             # 发布前试跑：绕过 isolated 的强制空块（常规路径恒 None）。
             skill_block_override=skill_block_override,
+            background=background,
         )
         # 记账与逐帧落库交给 ``watch`` 包出来的转发流；SSE 循环只负责转发。
         # 客户端断开时这个生成器会被整体交给后台任务（见下面的 ``hand_off``）。

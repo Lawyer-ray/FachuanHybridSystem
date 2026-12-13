@@ -495,3 +495,8 @@ class RunContext:
     #: 技能与所内索引，那会把与本任务无关的工作流混进客观合并。给了 override 时
     #: 只注 override，不叠加 ``skill_block``：试跑要验证的正是「只装这一条会怎样」。
     skill_block_override: str | None = None
+
+    #: 是否为后台低优先级运行（如常驻观察者 / 影子对照）。
+    #: ``True`` 时 ``pydantic-ai`` 走独立的后台并发槽池（``get_background_run_slots``），
+    #: 绝不挤占前台 ``/bot`` 交互对话的并发执行位。常规对话恒为 ``False``。
+    background: bool = False

@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 
 import { AppNavbar } from '@/components/shared/AppNavbar'
 import { PageErrorBoundary } from '@/components/shared/ErrorBoundary'
+import { useActivityProbe } from '@/features/insight'
 import { CopilotPanelLazy, preloadAllRoutes, preloadRoute, whenIdle } from '../preload'
 import { bot, botSession, isBotPath, ROUTES } from '../paths'
 import { RouteFallback } from './route-fallback'
@@ -84,6 +85,8 @@ export function AppShell() {
    * “助手”是页面内的样例面板，再开一个真助手会让观众分不清哪个是真的。
    */
   const onDemoPage = pathname === ROUTES.demo || pathname.startsWith(`${ROUTES.demo}/`)
+  // 演示页不采集焦点事件（演示脚本非真实办案）
+  useActivityProbe(pathname, !onDemoPage)
   const copilotPanelVisible = copilotMounted && !onAssistantPage && !onDemoPage
   const contentDocked = effectiveDocked && !onAssistantPage && !onDemoPage
 

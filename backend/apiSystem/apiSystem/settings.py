@@ -146,6 +146,7 @@ INSTALLED_APPS = [
     "apps.doc_convert",  # 6.7 要素式转换（传统文书转要素式文书）
     "apps.doc_converter",  # 6.71 DOC 批量转 DOCX
     "apps.agent",  # 6.85 Agent 运行时（pi）
+    "apps.insight",  # 6.86 办案洞察与事件流（常驻资深律师 Agent 感知层）
     "apps.workflow",  # 6.9 工作流引擎（Temporal 集成）
     "apps.core",  # 7. 核心系统
     "apps.cloud_storage",  # 7.0 云存储（自 core 拆分的独立 app，表名钉死 core_cloudstorageaccount）
@@ -633,6 +634,8 @@ CORS_ALLOW_HEADERS = [
     # /api/v1/automation/captcha/recognize 时携带的自定义头，需在预检中放行。
     # 头值不匹配时端点仍会 403，放行本身无安全影响。
     "x-captcha-secret",
+    # 办案洞察（apps/insight）前端标签页标识：用于把服务端 API 事件与前端焦点事件归并到同一 Tab
+    "x-fachuan-tab-id",
 ]
 
 MEDIA_URL = "/media/"
