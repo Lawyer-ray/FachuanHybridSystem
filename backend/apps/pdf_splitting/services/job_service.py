@@ -249,7 +249,7 @@ def load_pages_layout_signals(storage: PdfSplitStorage) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         try:
-            page_no = int(item.get("page_no") or fallback_page_no)  # type: ignore[arg-type]
+            page_no = int(item.get("page_no") or fallback_page_no)
         except (TypeError, ValueError):
             page_no = fallback_page_no
         pages.append(
