@@ -94,6 +94,16 @@ DIAG_SUMMARY_KEYS: dict[str, str] = {
     "cloud_candidates": "本次参与容灾的候选平台；纯排障链，界面不展示",
     "ocr_fallback_reason": "云端取字失败/降级的原因串；排障定位用，界面不展示",
     "layout_unavailable_reason": "开了版面却没生效的具体原因；排障定位用，界面不展示",
+    # ── 本地面板通道（v27.56）──
+    # 这几个键回答的都是「这批坐标是谁给的」：选路对不对、有没有静默降级、完整模式到底
+    # 生效没生效。律师看的是页面上的框和切点，不需要知道来源；而排障第一现场就是这里。
+    "layout_source": "坐标来源（cloud/local/空）；排障判定这次走哪条通道，界面不展示",
+    "layout_local_pages": "本地面板解析产出布局的页数；与下面两键对比才知道是哪一步没接上",
+    "layout_local_applied_pages": "本地布局真正贴到页上的数量；为 0 说明解析成功但被 only_missing 全跳过",
+    "layout_local_error": "本地面板解析失败的具体异常；非空即降级，排障定位用",
+    "local_enhance": "本次是否启用「完整」补强（任务选了 complete 或部署开关打开）",
+    "local_table_pages": "本地 TableFormer 判出有表的页数；为 0 时几何必然回退云端逐表量",
+    "local_table_grids": "本地表格网格本体（写入 extract_summary.json 供几何 pass 复用），不进任务详情",
     "ocr_cloud_cache_profile": "云端结果缓存的档位键；纯排障标识",
     "ocr_cloud_cache_hit_count": "云端结果缓存命中数；纯排障计数",
     "ocr_cache_hit_count": "页缓存命中数；只用来说明「这次为什么快」",

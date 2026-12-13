@@ -46,7 +46,7 @@ from apps.document_parsing.services.block_builder import attach_blocks
 logger = logging.getLogger(__name__)
 
 #: Docling / OCRMac 在解析链路上会抛的异常面：导入缺失、文件读不动、模型内部报错、
-#: 返回值形状对不上。写成具体类型而不是 ``except Exception``——本仓 pre-commit 按
+#: 返回值形状对不上。写成具体类型而不是一揽子宽捕获——本仓 pre-commit 按
 #: **净额**拦宽捕获（``forbid-new-broad-except``），而这里也确实能说出来是哪几类。
 _LAYOUT_FAILURES: tuple[type[BaseException], ...] = (
     ImportError,
@@ -65,14 +65,19 @@ def _layout_failures() -> tuple[type[BaseException], ...]:
 
     Docling 的 ``ConversionError`` / ``DocumentNotSupported`` 直接继承 ``Exception``，
     不在这张表里就兜不住——而兜不住意味着「本可以降级到本地解析」的失败会变成整个
-    任务失败。所以这里在**运行时**把它们的类型并进来，仍然不写 ``except Exception``。
+    任务失败。所以这里在**运行时**把它们的类型并进来，仍然保持具体类型。
     """
     bases = list(_LAYOUT_FAILURES)
     try:
-        from docling.exceptions import ConversionError, DocumentNotSupported
+        from docling import exceptions as docling_exceptions
     except ImportError:
         return tuple(bases)
-    bases.extend([ConversionError, DocumentNotSupported])
+    # 用 getattr 逐个取：docling 的版本间异常类会改名/合并（``DocumentNotSupported``
+    # 在部分版本里不存在），直接 import 会在升级时把「降级兜底」本身弄成 ImportError。
+    for name in ("ConversionError", "DocumentNotSupported", "FileFormatError"):
+        candidate = getattr(docling_exceptions, name, None)
+        if isinstance(candidate, type) and issubclass(candidate, BaseException):
+            bases.append(candidate)
     return tuple(bases)
 
 

@@ -285,7 +285,7 @@ def build_geometry_artifact(
         local_pages = {page_no: tables for page_no, tables in (local_tables or {}).items() if tables}
         from_local = [page for page in measurable if page.page_no in local_pages]
         need_engine = [page for page in measurable if page.page_no not in local_pages]
-        measured: dict[int, list[dict[str, Any]]] = {}
+        measured: dict[int, list[_TableCandidate]] = {}
         failed: dict[int, str] = {}
         mode = "engine"
         exhausted = False

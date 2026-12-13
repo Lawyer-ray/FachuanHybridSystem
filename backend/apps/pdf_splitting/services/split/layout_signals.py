@@ -313,7 +313,7 @@ def coerce_layout_signals(value: Any) -> LayoutSignals | None:
     return LayoutSignals(
         body_text=str(value.get("body_text") or ""),
         title=str(value.get("title") or ""),
-        mid_page_cuts=[cut for cut in cuts if isinstance(cut, Mapping)] if isinstance(cuts, list) else [],
+        mid_page_cuts=[dict(cut) for cut in cuts if isinstance(cut, Mapping)] if isinstance(cuts, list) else [],
         has_table=bool(value.get("has_table")),
         table_count=table_count,
         header_text=str(value.get("header_text") or ""),

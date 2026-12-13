@@ -522,7 +522,7 @@ class PageTextExtractor:
         try:
             parsed = create_parser("layout").parse_document(str(pdf_path), file_type="pdf")
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
-            # 刻意不写 `except Exception`：宽捕获是本仓棘轮项，而这里的失败本应只有
+            # 刻意不写一揽子宽捕获：结构棘轮按文本计数，而这里的失败本应只有
             # 「文件读不动 / 后端内部报错 / 形状对不上」几类。真冒出别的异常，
             # 让任务失败比静默交出无坐标结果好——后者会被当成「这次没好」而没人查。
             stats["layout_local_error"] = f"{type(exc).__name__}: {exc}"
