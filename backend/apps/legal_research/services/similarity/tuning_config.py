@@ -95,6 +95,46 @@ class LegalResearchTuningConfig:
         if config_service is None:
             return cls()
         return cls(
+            # 在线调参：这些键过去只有 services/task/feedback_loop.py 写入、并由它自己
+            # 读-改-写做 clamp，而**评分消费侧从不读**，于是律师点「相关/不相关」时配置表在变、
+            # 排序一点不变。这里补上读取，才算闭回路。
+            #
+            # key 名与 min/max 必须与 feedback_loop.py 的 _FloatTuningKey 保持一致：读侧比写侧
+            # 宽，手改配置表时行为就不可预测；两处改一处必须同改另一处。
+            online_tuning_enabled=_get_bool(
+                config_service, "LEGAL_RESEARCH_ONLINE_TUNING_ENABLED", cls.online_tuning_enabled
+            ),
+            online_min_similarity_delta=_get_float(
+                config_service,
+                "LEGAL_RESEARCH_ONLINE_MIN_SIMILARITY_DELTA",
+                cls.online_min_similarity_delta,
+                -0.25,
+                0.25,
+            ),
+            feedback_score_margin=_get_float(
+                config_service, "LEGAL_RESEARCH_FEEDBACK_SCORE_MARGIN", cls.feedback_score_margin, 0.01, 0.6
+            ),
+            feedback_min_score_floor=_get_float(
+                config_service, "LEGAL_RESEARCH_FEEDBACK_MIN_SCORE_FLOOR", cls.feedback_min_score_floor, 0.0, 1.0
+            ),
+            recall_weight_keyword=_get_float(
+                config_service, "LEGAL_RESEARCH_RECALL_WEIGHT_KEYWORD", cls.recall_weight_keyword, 0.0, 3.0
+            ),
+            recall_weight_summary=_get_float(
+                config_service, "LEGAL_RESEARCH_RECALL_WEIGHT_SUMMARY", cls.recall_weight_summary, 0.0, 3.0
+            ),
+            recall_weight_bm25=_get_float(
+                config_service, "LEGAL_RESEARCH_RECALL_WEIGHT_BM25", cls.recall_weight_bm25, 0.0, 3.0
+            ),
+            recall_weight_vector=_get_float(
+                config_service, "LEGAL_RESEARCH_RECALL_WEIGHT_VECTOR", cls.recall_weight_vector, 0.0, 3.0
+            ),
+            recall_weight_passage=_get_float(
+                config_service, "LEGAL_RESEARCH_RECALL_WEIGHT_PASSAGE", cls.recall_weight_passage, 0.0, 3.0
+            ),
+            recall_weight_metadata=_get_float(
+                config_service, "LEGAL_RESEARCH_RECALL_WEIGHT_METADATA", cls.recall_weight_metadata, 0.0, 3.0
+            ),
             semantic_vector_always_on=_get_bool(
                 config_service, "LEGAL_RESEARCH_SEMANTIC_VECTOR_ALWAYS_ON", cls.semantic_vector_always_on
             ),

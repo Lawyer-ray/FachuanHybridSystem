@@ -89,8 +89,11 @@ class TestNormalizeDocument:
         assert result["output_file"] == saved
         assert result["task_id"] == task.id
         mock_norm.assert_called_once()
-        task.save.assert_called_once_with(update_fields=["output_file"])
+        # P2-3：与 FormatNormalizeAdmin 同口径——成功侧写 status=completed 并清掉旧的失败原因
+        task.save.assert_called_once_with(update_fields=["output_file", "status", "error_message"])
         assert task.output_file == saved
+        assert task.status == "completed"
+        assert task.error_message == ""
 
     def test_no_original_file_returns_failed(self, superuser):
         from apps.contract_review.services.format_service import FormatTaskService
@@ -126,7 +129,10 @@ class TestNormalizeDocument:
 
         assert result["status"] == "failed"
         assert "boom" in result["message"]
-        task.save.assert_not_called()
+        # P2-3：失败必须落库，否则律师在列表页看不到任何原因（旧契约是静默不写）
+        task.save.assert_called_once_with(update_fields=["status", "error_message"])
+        assert task.status == "failed"
+        assert task.error_message == "RuntimeError: boom"
 
 
 class TestResolveOutputFile:

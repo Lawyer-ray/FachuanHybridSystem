@@ -223,3 +223,82 @@ def test_config_get_text_empty_returns_default() -> None:
 
     mock_config = SimpleNamespace(get_value=lambda key, default="": "")
     assert _get_text(mock_config, "KEY", "default", max_len=50) == "default"
+
+
+# ── 在线调参闭环：feedback_loop 写、load() 读 ──────────────────────────────
+
+
+class TestOnlineTuningLoop:
+    """律师点「相关 / 不相关」写进 SystemConfig 的增量，必须被 load() 读到。
+
+    这两半过去是断的：`services/task/feedback_loop.py` 写 13 个键并由它自己读-改-写做
+    clamp，而 `load()` 一个权重/阈值都不读——配置表在变、排序一点不变，反馈 100% 空转。
+    这组用例钉住「写侧写进去的值真的会改变评分配置」，以及读侧 clamp 与写侧同口径。
+    """
+
+    @staticmethod
+    def _patch_config(monkeypatch: pytest.MonkeyPatch, values: dict[str, str]) -> None:
+        from types import SimpleNamespace
+
+        from apps.legal_research.services.similarity import tuning_config as module
+
+        fake = SimpleNamespace(get_value=lambda key, default="": values.get(key, default))
+        monkeypatch.setattr(module, "_get_config_service", lambda: fake)
+
+    def test_recall_weights_are_read_from_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """六路召回权重被读到：关键词权重压到 0 后，它在归一化结果里必须是 0。"""
+        self._patch_config(
+            monkeypatch,
+            {
+                "LEGAL_RESEARCH_RECALL_WEIGHT_KEYWORD": "0",
+                "LEGAL_RESEARCH_RECALL_WEIGHT_SUMMARY": "1.0",
+                "LEGAL_RESEARCH_RECALL_WEIGHT_BM25": "0",
+                "LEGAL_RESEARCH_RECALL_WEIGHT_VECTOR": "0",
+                "LEGAL_RESEARCH_RECALL_WEIGHT_PASSAGE": "0",
+                "LEGAL_RESEARCH_RECALL_WEIGHT_METADATA": "0",
+            },
+        )
+        config = LegalResearchTuningConfig.load()
+        assert config.recall_weight_keyword == 0.0
+        keyword, summary, *_rest = config.normalized_recall_weights
+        assert keyword == 0.0
+        assert abs(summary - 1.0) < 0.001
+
+    def test_min_similarity_delta_are_read_and_clamped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """执行阈值增量被读到；超界值按 ±0.25 夹取（与写侧 _FloatTuningKey 同口径）。"""
+        self._patch_config(monkeypatch, {"LEGAL_RESEARCH_ONLINE_MIN_SIMILARITY_DELTA": "0.12"})
+        assert LegalResearchTuningConfig.load().online_min_similarity_delta == pytest.approx(0.12)
+
+        self._patch_config(monkeypatch, {"LEGAL_RESEARCH_ONLINE_MIN_SIMILARITY_DELTA": "9"})
+        assert LegalResearchTuningConfig.load().online_min_similarity_delta == pytest.approx(0.25)
+
+        self._patch_config(monkeypatch, {"LEGAL_RESEARCH_ONLINE_MIN_SIMILARITY_DELTA": "-9"})
+        assert LegalResearchTuningConfig.load().online_min_similarity_delta == pytest.approx(-0.25)
+
+    def test_weight_upper_bound_matches_writer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """权重上限 3.0 与写侧一致：手改成 99 也只能读到 3.0。"""
+        self._patch_config(monkeypatch, {"LEGAL_RESEARCH_RECALL_WEIGHT_BM25": "99"})
+        assert LegalResearchTuningConfig.load().recall_weight_bm25 == pytest.approx(3.0)
+
+    def test_disable_switch_stops_threshold_drift(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """关掉在线调参后，执行阈值只认任务参数——增量不得再影响阈值。"""
+        from apps.legal_research.services.executor_components.policy_mixin import _resolve_effective_min_similarity
+
+        self._patch_config(
+            monkeypatch,
+            {
+                "LEGAL_RESEARCH_ONLINE_TUNING_ENABLED": "false",
+                "LEGAL_RESEARCH_ONLINE_MIN_SIMILARITY_DELTA": "0.2",
+            },
+        )
+        tuning = LegalResearchTuningConfig.load()
+        assert tuning.online_tuning_enabled is False
+        assert _resolve_effective_min_similarity(requested_min_similarity=0.8, tuning=tuning) == pytest.approx(0.8)
+
+    def test_empty_config_keeps_code_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """配置表一行都没有时（现网实测为零行）行为必须与改动前完全一致。"""
+        self._patch_config(monkeypatch, {})
+        config = LegalResearchTuningConfig.load()
+        assert config.recall_weight_keyword == 0.18
+        assert config.online_min_similarity_delta == 0.0
+        assert config.normalized_recall_weights == LegalResearchTuningConfig().normalized_recall_weights

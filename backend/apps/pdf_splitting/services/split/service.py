@@ -58,6 +58,7 @@ from .ocr_handler import OCRHandler, cloud_backend_of_method
 from .page_quality_summary import attach_page_quality_flags, qualities_by_page
 from .page_rotation_suggestions import summary_block as page_rotation_block
 from .pipeline import (
+    GEOMETRY_SKIP_LOCAL_ONLY,
     PdfAnalysisOutcome,
     PipelineCancelled,
     analyze_pdf,
@@ -70,6 +71,13 @@ from .segment_detector import SegmentDetector
 from .split_models import PageDescriptor, SegmentDraft
 
 logger = logging.getLogger("apps.pdf_splitting")
+
+#: 保密开关下**没上云、但复用了本地已落盘几何**时写进 ``summary.table_geometry.skipped_reason``。
+#:
+#: 必须与 ``pipeline.GEOMETRY_SKIP_LOCAL_ONLY`` / ``GEOMETRY_SKIP_DISABLED`` 分开：那两个值
+#: 说的是「这次没有几何」，本值说的是「没花钱也没出网，但格子框是真的」。混成一个值，
+#: 排障现场就只能靠猜律师看到的框是哪来的。
+GEOMETRY_SKIP_LOCAL_CACHE = "local_cache"
 
 
 def _injection_signals(pages: list[Any]) -> list[dict[str, str]]:
@@ -137,6 +145,27 @@ def _provider_from_pages(pages: list[PageDescriptor]) -> str:
     if not counts:
         return ""
     return max(counts.items(), key=lambda item: item[1])[0]
+
+
+def _reusable_table_geometry_artifact(storage: PdfSplitStorage) -> dict[str, Any]:
+    """保密开关下可直接复用的本地几何产物；没有可用产物时返回空表。
+
+    **零网络**：只读 ``table_geometry.json`` 与 ``pages.json`` 的时间戳，不 import 也不调用
+    任何几何引擎（那条路才是把整页图送云端 PP-Structure 的地方）。
+
+    为什么要看时效：产物早于 ``pages.json`` = 重跑过取字，块下标已经换了一批，旧坐标会
+    画到别的块上。开着几何时这种情况会重量一次；保密开关下量不了（量就是上云），
+    所以宁可退回整表框，也不能把框画错位置。
+    """
+    from . import two_stage
+
+    if two_stage.table_geometry_is_stale(storage):
+        return {}
+    payload = two_stage.load_table_geometry_payload(storage)
+    pages_block = payload.get("pages")
+    if not isinstance(pages_block, dict) or not pages_block:
+        return {}
+    return payload
 
 
 class PdfSplitService:
@@ -490,7 +519,8 @@ class PdfSplitService:
         """几何产物：**缺/过期才量** → 返回 (原始产物, 定位映射, summary 区块)。
 
         “缺/过期才量”是钱的问题：产物即缓存，分段重跑命中就不重复付费。
-        开关关闭时不调用引擎也不产产物（回滚开关决定定位退到均分还是整表框）。
+        开关关闭时不调用引擎也不产产物（回滚开关决定定位退到均分还是整表框）；
+        保密开关下同样不调引擎，但**仍复用本地未过期产物**（``skipped_reason=local_cache``）。
 
         跳过判据必须是 ``pipeline.table_geometry_skip_summary``（**与 analyze 入口同一个**）：
         这里就是「律师点确认分段 → 重建」那条路，单独写一份判断的话，保密开关下的两条
@@ -504,14 +534,33 @@ class PdfSplitService:
         enabled, _legacy_uniform = table_geometry_switches.switches()
         skip_summary = table_geometry_skip_summary(enabled)
         if skip_summary is not None:
+            # 保密开关的承诺是「本次处理不许出网」，不是「不许用本地产物」——读已落盘的几何
+            # 零网络。把两者混为一谈的代价是：同一份卷宗在保密模式下反而比正常模式更差
+            # （整表框），而这条路正是律师点得最多的「确认分段 → 重建」。
+            # 只在 ``local_only`` 下复用：``disabled`` 是部署侧的回滚开关，语义是「几何整个
+            # 别生效」，从缓存里捞回产物等于让回滚开关失效。
+            cached_artifact: dict[str, Any] = {}
+            if skip_summary["skipped_reason"] == GEOMETRY_SKIP_LOCAL_ONLY:
+                cached_artifact = _reusable_table_geometry_artifact(storage)
+            reason = GEOMETRY_SKIP_LOCAL_CACHE if cached_artifact else skip_summary["skipped_reason"]
             # reason 进 message 而不只放 extra：开发机的文件日志只渲染 %(message)s
             logger.info(
                 "pdf_split_table_geometry_disabled reason=%s job_id=%s",
-                skip_summary["skipped_reason"],
+                reason,
                 job.id,
-                extra={"job_id": str(job.id), "reason": skip_summary["skipped_reason"]},
+                extra={"job_id": str(job.id), "reason": reason},
             )
-            return {}, {}, skip_summary
+            if not cached_artifact:
+                return {}, {}, skip_summary
+            # ``enabled`` 仍报 False：几何 pass 确实没跑（也没出网），mode/pages_measured 等
+            # 计数来自产物 summary，律师端看到的格子框就是这一份。
+            cached_summary = table_geometry_pass.summary_block(cached_artifact, enabled=False)
+            cached_summary["skipped_reason"] = reason
+            return (
+                cached_artifact,
+                table_geometry_pass.geometries_by_page_block(cached_artifact),
+                cached_summary,
+            )
 
         if two_stage.table_geometry_is_stale(storage):
             # 完整模式：取字阶段已把本地面板解析量到的表格网格写进 extract_summary，

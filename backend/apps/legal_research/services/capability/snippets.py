@@ -88,6 +88,13 @@ def _serialize_hit(*, item: Any) -> RetrievalHitV1:  # pragma: no cover
         legal_relation_match=float(metadata.get("legal_relation_match") or 0.0),  # type: ignore[union-attr]
         dispute_match=float(metadata.get("dispute_match") or 0.0),  # type: ignore[union-attr]
         damage_match=float(metadata.get("damage_match") or 0.0),  # type: ignore[union-attr]
+        # IRAC 四维：只在模型真给了才在 metadata 里（``extract_structured_metadata`` 对
+        # 缺失/None 不落键），所以老缓存命中时这里恒 0.0——排障看全 0 要读成「这案没算 IRAC」，
+        # 不是「四个法律适用维度都不像」。
+        issue_match=float(metadata.get("issue_match") or 0.0),  # type: ignore[union-attr]
+        rule_match=float(metadata.get("rule_match") or 0.0),  # type: ignore[union-attr]
+        application_match=float(metadata.get("application_match") or 0.0),  # type: ignore[union-attr]
+        conclusion_match=float(metadata.get("conclusion_match") or 0.0),  # type: ignore[union-attr]
     )
     return RetrievalHitV1(
         doc_id=str(item.source_doc_id or ""),

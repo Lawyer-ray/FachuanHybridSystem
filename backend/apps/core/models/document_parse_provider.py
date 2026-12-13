@@ -23,6 +23,11 @@ class DocumentParseProvider(models.Model):
     class ProviderType(models.TextChoices):
         TEXTIN = "textin", "TextinParse"
         MINERU = "mineru", "MinerU"
+        # 本机 Docling 版面后端（没有凭证、不走 HTTP，也不参与「云平台」选择——
+        # 云平台身份只认 parser_factory.CLOUD_BACKEND_CHOICES）。登记它只是为了让本枚举
+        # 与 ParserFactory 注册表的键对齐：layout 后端已在本机可用，枚举里却没有它，
+        # 任何按 choices 校验的入参（admin 表单、序列化器）都表达不出这个类型。
+        LAYOUT = "layout", "本机 Docling 版面"
 
     id: int
 
