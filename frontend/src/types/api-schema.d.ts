@@ -29091,6 +29091,26 @@ export interface components {
              * @default 0
              */
             damage_match: number;
+            /**
+             * Issue Match
+             * @default 0
+             */
+            issue_match: number;
+            /**
+             * Rule Match
+             * @default 0
+             */
+            rule_match: number;
+            /**
+             * Application Match
+             * @default 0
+             */
+            application_match: number;
+            /**
+             * Conclusion Match
+             * @default 0
+             */
+            conclusion_match: number;
         };
         /** QueryTypeMetric */
         QueryTypeMetric: {
@@ -53959,4 +53979,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 14e342e2e8d75c6eb11ebebb1426d909f5b2c03ca76a700b34386528d355bf5e
+// openapi-json-sha256: 7cdd5a5e71a7409c5a7440a7e74c75b80b7c1c7afe0dae435d1aa1689712c32e

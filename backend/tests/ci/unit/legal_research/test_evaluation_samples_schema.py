@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from apps.legal_research.management.commands.benchmark_legal_research_retrieval import Command
 
@@ -43,7 +43,8 @@ SEARCH_MODES = {"single", "expanded"}
 
 
 def _load_payload() -> dict[str, Any]:
-    return json.loads(SAMPLES_PATH.read_text(encoding="utf-8"))
+    # json.loads 返回 Any，显式 cast 才能让 mypy 的 no-any-return 过。
+    return cast(dict[str, Any], json.loads(SAMPLES_PATH.read_text(encoding="utf-8")))
 
 
 def test_samples_file_is_committed_and_reachable() -> None:
@@ -93,12 +94,16 @@ def test_samples_contain_no_real_case_number() -> None:
     dumped = json.dumps(_load_payload(), ensure_ascii=False)
     stripped = PLACEHOLDER_CASE_NO.sub("", dumped)
 
-    assert PLACEHOLDER_CASE_NO.search(dumped), "样本必须至少示范一次「（2024）示例民初N号」占位写法"
-    assert not YEAR_IN_PARENS.search(stripped), f"出现真实案号年份前缀: {YEAR_IN_PARENS.search(stripped).group()!r}"
-    assert not LONG_DIGIT_RUN.search(stripped), f"出现 5 位以上连续数字: {LONG_DIGIT_RUN.search(stripped).group()!r}"
-    assert not DIGITS_BEFORE_HAO.search(stripped), (
-        f"出现「数字+号」的疑似真实案号: {DIGITS_BEFORE_HAO.search(stripped).group()!r}"
-    )
+    assert PLACEHOLDER_CASE_NO.search(dumped), "样本必须至少示范一次「（20XX）示例民初N号」占位写法"
+
+    # 逐条判：命中就得报出命中的那一段，否则“哪里犯了”只能靠人肉眼找。
+    for pattern, label in (
+        (YEAR_IN_PARENS, "真实案号年份前缀"),
+        (LONG_DIGIT_RUN, "5 位以上连续数字"),
+        (DIGITS_BEFORE_HAO, "「数字 + 号」的疑似真实案号"),
+    ):
+        hit = pattern.search(stripped)
+        assert hit is None, f"出现{label}: {hit.group() if hit else ''}"
 
 
 def test_samples_mention_no_court_name() -> None:

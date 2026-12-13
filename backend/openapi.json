@@ -63532,6 +63532,26 @@
             "default": 0.0,
             "title": "Damage Match",
             "type": "number"
+          },
+          "issue_match": {
+            "default": 0.0,
+            "title": "Issue Match",
+            "type": "number"
+          },
+          "rule_match": {
+            "default": 0.0,
+            "title": "Rule Match",
+            "type": "number"
+          },
+          "application_match": {
+            "default": 0.0,
+            "title": "Application Match",
+            "type": "number"
+          },
+          "conclusion_match": {
+            "default": 0.0,
+            "title": "Conclusion Match",
+            "type": "number"
           }
         },
         "title": "AgentSearchSubscoresOut",

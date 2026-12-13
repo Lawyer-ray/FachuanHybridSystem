@@ -75,7 +75,8 @@ def test_normalize_whitespace_only() -> None:
 
 def test_normalize_none() -> None:
     """None 返回空。"""
-    assert normalize_keyword_query(None) == ""
+    # 传 None 是刻意的边界用例（上游可能给空值）；类型层面用 ignore 表达这层故意。
+    assert normalize_keyword_query(None) == ""  # type: ignore[arg-type]
 
 
 def test_normalize_mixed_separators() -> None:

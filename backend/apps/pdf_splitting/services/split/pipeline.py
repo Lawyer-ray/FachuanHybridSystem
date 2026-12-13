@@ -319,7 +319,7 @@ def _geometry_skipped_summary(reason: str) -> dict[str, Any]:
     键集被 ``test_table_geometry_pass::test_summary_区块形状固定`` 用集合相等钉住，而且那一层
     不认识保密开关——「为什么没跑」属于编排层的知识，不该渗进几何 pass。
     """
-    block = _table_geometry_pass().summary_block({}, enabled=False)
+    block: dict[str, Any] = _table_geometry_pass().summary_block({}, enabled=False)
     block["skipped_reason"] = reason
     return block
 
