@@ -456,7 +456,14 @@ class DocxFormatNormalizer:  # pragma: no cover
 
     def _strip_prefix(self, para: Any, index: int) -> None:  # pragma: no cover
         """剥离手动编号前缀：LLM 结果优先，fallback 到规则"""
-        text = para.text
+        # 原文口径必须是「_replace_para_text 会删掉的那部分」= para.runs 的文本：
+        # para.text 把 w:hyperlink 的文字也算进来，而超链接里的 run 不是 para.runs 成员、
+        # 不会被删掉，以整段文本回写就会把超链接文字再写一份（律师看到内容重复）。
+        #
+        # 这个条件不能删：只有段落真的存在**带文字**的 w:hyperlink 时 para.text 才与 run 文本
+        # 分叉，此时才切 run 口径；无超链接路径仍走 para.text，逐字节保持原有行为。
+        link_text = "".join(link.text for link in para.hyperlinks)
+        text = "".join(run.text for run in para.runs) if link_text else para.text
         if not text:
             return
 

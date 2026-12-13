@@ -14,6 +14,7 @@ from django.urls import path
 from django.utils.html import format_html
 
 from apps.contract_review.models import ReviewTask, TaskStatus
+from apps.contract_review.services.format_service import persist_task_failure
 from apps.core.admin.filters import date_filter
 from apps.core.exceptions import ValidationException
 from apps.core.filesystem.upload_paths import MediaEntity
@@ -117,15 +118,20 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
                 # 执行格式规范化（产物经 default_storage 落盘，落库存相对路径）
                 saved_name = normalize_to_media(original_path)
 
-                # 更新任务的输出文件
+                # 与 FormatNormalizeAdmin 同口径（同一个 status 字段，FormatNormalize 是 ReviewTask 的
+                # proxy）：成功侧也写 status=completed 并清掉旧的失败原因，否则列表页留着旧错。
+                # 副作用：会把 ReviewTask.status 置成 completed——审查主流程未跑时列表页也显示「已完成」。
                 task.output_file = saved_name
-                task.save(update_fields=["output_file"])
+                task.status = TaskStatus.COMPLETED
+                task.error_message = ""
+                task.save(update_fields=["output_file", "status", "error_message"])
 
                 success_count += 1
                 logger.info("格式规范化成功: %s -> %s", original_path, saved_name)
 
             except Exception as e:
                 logger.exception("格式规范化失败: %s", e)
+                persist_task_failure(task, e)
                 self.message_user(
                     request,
                     f"任务 {task.contract_title or task.id} 格式规范化失败: {e!s}",

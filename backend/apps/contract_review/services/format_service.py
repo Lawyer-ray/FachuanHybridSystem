@@ -13,12 +13,24 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from apps.contract_review.models import ReviewTask
+from apps.contract_review.models import ReviewTask, TaskStatus
 from apps.contract_review.services.format_normalizer import normalize_to_media
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.services.storage_service import to_media_abs
 
 logger = logging.getLogger(__name__)
+
+
+def persist_task_failure(task: ReviewTask, exc: BaseException) -> None:
+    """把格式规范化失败落库到任务上（与 ``FormatNormalizeAdmin`` 同一个口径）。
+
+    格式规范化的三个入口（admin 单条 / admin 批量 / 开放 API）的失败原因都会在列表页
+    展示，必须保留异常类型名（``RuntimeError`` 与 ``PackageNotFoundError`` 的处置完全不同），
+    再按 2000 字截断。只更新这两列：顺带写 ``output_file`` 会覆盖上一次成功的产物。
+    """
+    task.status = TaskStatus.FAILED
+    task.error_message = f"{type(exc).__name__}: {exc}"[:2000]
+    task.save(update_fields=["status", "error_message"])
 
 
 class FormatTaskService:
@@ -101,9 +113,14 @@ class FormatTaskService:
             # 执行格式规范化（产物经 default_storage 落盘，落库存相对路径）
             saved_name = normalize_to_media(original_path, reference_path=reference_path)
 
-            # 更新任务的输出文件
+            # 与 FormatNormalizeAdmin 同口径：同一个 status 字段（FormatNormalize 是 ReviewTask 的
+            # proxy，同表）不能有两套契约；重试成功后同时清掉上一次的失败原因，否则列表页留着旧错。
+            # 副作用：格式规范化成功会把 ReviewTask.status 置成 completed——审查主流程未跑时
+            # 列表页会显示「已完成」，这是沿用 admin 既有口径的已知代价。
             task.output_file = saved_name
-            task.save(update_fields=["output_file"])
+            task.status = TaskStatus.COMPLETED
+            task.error_message = ""
+            task.save(update_fields=["output_file", "status", "error_message"])
 
             return {
                 "task_id": task.id,
@@ -114,6 +131,7 @@ class FormatTaskService:
 
         except Exception as e:
             logger.exception("格式规范化失败: %s", e)
+            persist_task_failure(task, e)
             return {
                 "task_id": task.id,
                 "status": "failed",

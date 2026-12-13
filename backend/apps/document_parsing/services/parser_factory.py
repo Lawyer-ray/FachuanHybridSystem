@@ -3,6 +3,9 @@
 import logging
 from typing import Any
 
+from django.db import DatabaseError
+
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.core.services.document_parse_provider_service import ParseProviderService
 from apps.document_parsing.protocols.document_parser_protocol import IDocumentParserProtocol
 
@@ -90,6 +93,26 @@ CLOUD_BACKEND_CHOICES: tuple[str, ...] = ("mineru", "textin", "deepseek")
 #: 自动模式：按优先级挑，失败可切下一个
 AUTO_BACKEND = "auto"
 
+#: 本机版面后端名（``_BACKEND_REGISTRY`` 的键；macOS 上跑 Docling）
+LOCAL_LAYOUT_BACKEND = "layout"
+
+#: 没有任何可用云平台时，``auto`` 是否允许落到**本机**版面后端 ``layout``（SystemConfig；默认关）。
+#:
+#: 为什么默认关：``layout`` 在本机跑 Docling（MPS + Apple Vision OCR），同一份 37 页卷宗要
+#: 几十秒，且是单机的 CPU/GPU。它至今只由材料预处理**显式点名**（``create_parser("layout")``），
+#: 默认打开等于把所有走 ``auto`` 的入口一起换成这条慢路径。
+#: 反过来，「有版面块和坐标」确实比「只有文本行」强，所以留一个**显式**开关，而不是靠平台
+#: 探测自动决定——开不开是部署的选择，不该由代码替部署拍板。
+ALLOW_LOCAL_LAYOUT_KEY = "DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT"
+
+#: 读 SystemConfig 开关时视为「读不到」的失败族：配置表不可用 + 缓存层抖动。
+#:
+#: 复用 ``CACHE_ERRORS`` 而不是自己列类型（同源 idiom 见 ``mcp_sources._READ_ERRORS``）：
+#: 缓存层的失败模式归那个元组所有，漏掉它的后果实测过——Redis 不可达时 ``cache.get``
+#: 抛 ``redis.exceptions.RedisError``（既不是 ``OSError`` 也不是 ``RuntimeError``），于是
+#: 「读一个开关」会把 ``create_parser("auto")`` 整条链带下去。
+SWITCH_READ_ERRORS: tuple[type[BaseException], ...] = (DatabaseError, *CACHE_ERRORS)
+
 
 # ↓↓ 由 ParserFactory 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _deepseek_configured() -> bool:
@@ -98,8 +121,6 @@ def _deepseek_configured() -> bool:
     刻意不复用 ``ParseProviderService``：DeepSeek 是单一渠道，凭证放 SystemConfig
     （用户明确要求「在系统配置里加一个默认项」），没有 provider 行可查。
     """
-    from django.db import DatabaseError
-
     try:
         from apps.core.services.system_config_service import SystemConfigService
 
@@ -107,6 +128,52 @@ def _deepseek_configured() -> bool:
     except (ImportError, RuntimeError, DatabaseError):  # pragma: no cover - 读不到配置时不阻断其它平台
         logger.warning("读取 DEEPSEEK_OCR_API_KEY 失败，按未配置处理", exc_info=True)
         return False
+
+
+def _allow_local_layout() -> bool:
+    """``DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT``（默认 ``0`` = 关）。
+
+    读不到就按**关**处理（失败族见 ``SWITCH_READ_ERRORS``，含 pytest-django 拒绝无库
+    访问时抛的 ``RuntimeError``）：开关代表运维的显式意图，猜成「开」会悄悄改掉默认
+    行为，而这个开关的全部意义就是「不改默认行为」。
+    """
+    try:
+        from apps.core.services.system_config_service import SystemConfigService
+
+        raw = str(SystemConfigService().get_value(ALLOW_LOCAL_LAYOUT_KEY, "0") or "")
+    except SWITCH_READ_ERRORS:
+        logger.warning("读取 %s 失败，按关闭处理", ALLOW_LOCAL_LAYOUT_KEY, exc_info=True)
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _local_layout_available() -> bool:
+    """本机能不能真跑 Docling 版面：macOS 且装了 docling。
+
+    判据**复用** ``layout_backend`` 的 ``_is_macos`` / ``_docling_module_missing``，不另写
+    一份：这两个函数就是那边三级降级的前两级，抄一份迟早劈叉，而劈叉的表现是「auto 选了
+    layout，parse 时又降级回 local」——白付探测和排障成本，拿到的仍是本地文本行。
+    """
+    from apps.document_parsing.services.backends import layout_backend
+
+    return layout_backend._is_macos() and not layout_backend._docling_module_missing()
+
+
+def _local_layout_auto_allowed() -> bool:
+    """没有云平台时能不能落 ``layout``：开关开了**且**本机真能用 Docling。
+
+    两件事必须分开判：开关是运维意图，可用性是机器事实。只看开关会让「Linux 上有人开了
+    开关」变成一条每次解析都报「未知后端」的坑；只看可用性则等于默认行为被机器替人改了。
+    """
+    if not _allow_local_layout():
+        return False
+    if _local_layout_available():
+        return True
+    logger.info(
+        "%s 已开启，但本机 docling 版面不可用（非 macOS 或未安装），auto 仍回退 local",
+        ALLOW_LOCAL_LAYOUT_KEY,
+    )
+    return False
 
 
 def resolve_cloud_backends(cloud_backend: str | None = None) -> list[str]:
@@ -174,16 +241,27 @@ def resolve_cloud_backends(cloud_backend: str | None = None) -> list[str]:
 
 
 def resolve_auto_backend() -> str:
-    """auto 模式：选择优先级最高的启用解析平台；未配置任何平台时回退 local。
+    """auto 模式：选择优先级最高的启用云平台；没有可用云平台时回退本机后端。
 
     下发回调参数之前要先知道 auto 实际落到哪个平台，否则不知道要不要带回调、
     带哪个平台的，所以这个内部函数额外提供一个公开名字供任务执行侧使用。
 
-    DocumentParseProvider.provider_type 与 _BACKEND_REGISTRY 的键一致
-    （textin / mineru），无需额外映射。
+    本机版面后端 ``layout`` **只在** ``DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT=1`` 且确实没有
+    可用云平台时才被选中（且本机要真能跑 Docling，否则仍回退 ``local``）；有云平台时它不
+    参与竞争——云端有版面块与更强的表格识别，也不占本机 CPU/GPU。
+
+    「可用云平台」只认 ``CLOUD_BACKEND_CHOICES``：``DocumentParseProvider.ProviderType``
+    现在也有 ``layout`` 这个值，provider 表里出现一行 layout 时不能把它当成云平台。
     """
-    providers = ParseProviderService.get_providers()
+    providers = [
+        provider
+        for provider in ParseProviderService.get_providers()
+        if str(provider.provider_type) in CLOUD_BACKEND_CHOICES
+    ]
     if not providers:
+        if _local_layout_auto_allowed():
+            logger.info("无可用解析平台，auto 回退到本机版面后端 layout")
+            return LOCAL_LAYOUT_BACKEND
         logger.info("未配置任何解析平台，auto 回退到 local")
         return "local"
     providers = sorted(providers, key=lambda p: (p.priority, p.pk))

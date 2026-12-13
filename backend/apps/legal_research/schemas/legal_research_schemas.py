@@ -143,6 +143,16 @@ class AgentSearchSubscoresOut(BaseModel):
     legal_relation_match: float = Field(default=0.0)
     dispute_match: float = Field(default=0.0)
     damage_match: float = Field(default=0.0)
+    # IRAC 四维：前四维比「像不像」，这四维比「法律适用对不对」——事实相似而援引规则
+    # 相反的两案，只有它们能把分拉下来。评分侧早就算好并落了 metadata，缺的一直是出口：
+    # 排查「这案为什么被压分」只能翻 DB。
+    # 默认 0.0 而不是 1.0：老缓存/老模型的 metadata 里根本没有这四个键，响应里缺键会让
+    # 前端与 MCP 客户端各自补默认值；用 0.0 与上面四维同口径（即全 0 表示「没算」，
+    # 不代表模型给了 0 分——评分侧缺省是 1.0，那边才是「缺省不压分」的地方）。
+    issue_match: float = Field(default=0.0)
+    rule_match: float = Field(default=0.0)
+    application_match: float = Field(default=0.0)
+    conclusion_match: float = Field(default=0.0)
 
 
 class AgentSearchSnippetsOut(BaseModel):
