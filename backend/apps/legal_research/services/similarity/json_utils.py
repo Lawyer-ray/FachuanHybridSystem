@@ -27,6 +27,36 @@ HARD_CONFLICT_NEEDLES = (
     "交易结构",
 )
 MIN_EVIDENCE_SPAN_CHARS = 4
+# 前 4 维比「像不像」，后 4 维（IRAC）比「法律适用对不对」——两案事实相似但规则相反的，
+# 只有后 4 维能把分拉下来。缺省必须为 1.0：8 维取 min()，若缺省 0.0，
+# 老模型/老缓存未返回新维度时全站分数会恒被压到 0.55 以下。
+STRUCTURED_COMPONENT_FIELDS = (
+    "facts_match",
+    "legal_relation_match",
+    "dispute_match",
+    "damage_match",
+    "issue_match",
+    "rule_match",
+    "application_match",
+    "conclusion_match",
+)
+
+
+def component_score(payload: dict[str, object], field_name: str) -> float:
+    """取一个评分维度的分值；键缺失 / None / 空串一律按 1.0 处理。
+
+    为什么不能只看 ``payload.get(name, 1.0)``：那只覆盖了「键不存在」，而模型返回
+    ``"issue_match": null`` 或空串是退化时的常态（新维度第一次进 prompt 尤其常见），
+    那样 ``coerce_score`` 会给出 0.0，8 维取 ``min()`` 后全站分数恒被压到 0.55 以下。
+    但**明确给了 0.0 的情况必须保留 0.0**——“模型说这个维度完全不像”和“模型没说”
+    是两回事。
+    """
+    value = payload.get(field_name)
+    if value is None:
+        return 1.0
+    if isinstance(value, str) and not value.strip():
+        return 1.0
+    return coerce_score(value)
 
 
 def extract_json(text: str) -> dict[str, object] | None:
@@ -124,12 +154,7 @@ def apply_structured_adjustments(
     elif decision in {"medium", "中"}:
         adjusted = min(adjusted, 0.85)
 
-    component_scores = [
-        coerce_score(payload.get("facts_match", 1.0)),
-        coerce_score(payload.get("legal_relation_match", 1.0)),
-        coerce_score(payload.get("dispute_match", 1.0)),
-        coerce_score(payload.get("damage_match", 1.0)),
-    ]
+    component_scores = [component_score(payload, field_name) for field_name in STRUCTURED_COMPONENT_FIELDS]
     min_component = min(component_scores)
     if min_component < 0.2:
         adjusted = min(adjusted, 0.55)
@@ -174,10 +199,12 @@ def extract_structured_metadata(
     if decision:
         metadata["decision"] = decision
 
-    for field_name in ("facts_match", "legal_relation_match", "dispute_match", "damage_match"):
-        if field_name not in payload:
+    for field_name in STRUCTURED_COMPONENT_FIELDS:
+        # 与打分同口径：没给（缺失 / None / 空串）就不落 metadata，避免把「模型没说」
+        # 记成 0.0，让事后排障看到假的「这个维度完全不像」。
+        if field_name not in payload or payload.get(field_name) in (None, ""):
             continue
-        value = coerce_score(payload.get(field_name, 0.0))
+        value = component_score(payload, field_name)
         metadata[field_name] = round(max(0.0, min(1.0, value)), 4)
 
     conflicts = [item[:120] for item in normalize_text_list(payload.get("key_conflicts"))[:6]]

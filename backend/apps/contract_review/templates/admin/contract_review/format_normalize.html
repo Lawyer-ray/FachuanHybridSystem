@@ -106,6 +106,18 @@
     .task-meta span {
         margin-right: 15px;
     }
+    /* 失败原因：律师唯一能看到 "为什么没格式化出来" 的地方 */
+    .task-error {
+        font-size: 13px;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+        border-radius: 3px;
+        background: var(--fc-error-bg);
+        color: var(--fc-error-text);
+        border: 1px solid var(--fc-error-border);
+        white-space: pre-wrap;
+        word-break: break-word;
+    }
 
     .task-actions {
         display: flex;
@@ -198,6 +210,10 @@
                     <span style="color: #ffc107;">⏳ 待处理</span>
                     {% endif %}
                 </div>
+
+                {% if task.status == "failed" and task.error_message %}
+                <div class="task-error">失败原因：{{ task.error_message }}</div>
+                {% endif %}
 
                 <div class="task-actions">
                     {% if not task.output_file %}

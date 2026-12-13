@@ -33,7 +33,9 @@ class CredentialRef:
 
 class Command(BaseCommand):
     help = "回放法律检索标注样本并输出 precision/recall/F1 基线报告"
-    DEFAULT_DATASET = "apps/legal_research/evaluation/baseline_cases.json"
+    # 指向入库的合成样本：默认路径必须是一个真实存在的文件，否则命令开箱即 CommandError。
+    # 真实标注集不放这里（evaluation/ 被 .gitignore 排除，只在本机），跑真基线时用 --dataset 显式指定。
+    DEFAULT_DATASET = "apps/legal_research/evaluation_samples/baseline_cases.json"
     EVAL_MODE_CLOSED = "closed"
     EVAL_MODE_POOLED = "pooled"
     EVAL_MODE_CHOICES = (EVAL_MODE_CLOSED, EVAL_MODE_POOLED)

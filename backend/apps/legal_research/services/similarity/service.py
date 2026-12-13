@@ -191,13 +191,20 @@ class CaseSimilarityService:  # pragma: no cover
             '  "legal_relation_match": 0.0-1.0,\n'
             '  "dispute_match": 0.0-1.0,\n'
             '  "damage_match": 0.0-1.0,\n'
+            '  "issue_match": 0.0-1.0,\n'
+            '  "rule_match": 0.0-1.0,\n'
+            '  "application_match": 0.0-1.0,\n'
+            '  "conclusion_match": 0.0-1.0,\n'
             '  "key_conflicts": ["冲突点1","冲突点2"],\n'
             '  "evidence_spans": ["候选原文短语1","候选原文短语2"]\n'
             "}\n"
             "裁判规则:\n"
             "1) 重点比对事实要件、法律关系、争议焦点、损失类型。\n"
             "2) 如主体、法律关系、违约方式、损失类型明显不一致，decision 不得为 high，score 不得高于 0.60。\n"
-            "3) evidence_spans 至少给出2条，且必须来自候选相关段落的原文短语。\n\n"
+            "3) evidence_spans 至少给出2条，且必须来自候选相关段落的原文短语。\n"
+            "4) 事实相似的案件可能援引相反规则，故还须比对 IRAC: issue_match=争议焦点是否同一法律问题，"
+            "rule_match=援引规则/请求权基础是否同一，application_match=涵摄适用路径是否成立，"
+            "conclusion_match=裁判结论方向是否一致；任一项明显不一致时，decision 不得为 high，score 不得高于 0.60。\n\n"
             f"关键词: {keyword}\n"
             f"目标案情: {case_summary}\n\n"
             f"目标交易标签: {target_tags}\n"
@@ -338,10 +345,17 @@ class CaseSimilarityService:  # pragma: no cover
             '  "legal_relation_match": 0.0-1.0,\n'
             '  "dispute_match": 0.0-1.0,\n'
             '  "damage_match": 0.0-1.0,\n'
+            '  "issue_match": 0.0-1.0,\n'
+            '  "rule_match": 0.0-1.0,\n'
+            '  "application_match": 0.0-1.0,\n'
+            '  "conclusion_match": 0.0-1.0,\n'
             '  "key_conflicts": ["冲突点1","冲突点2"],\n'
             '  "evidence_spans": ["候选原文短语1","候选原文短语2"]\n'
             "}\n"
             "复判要求: 重点看交易关系、违约事实、损失类型、裁判结论是否同类。\n"
+            "复判与主判同口径，IRAC 四维须一并给出: issue_match=争议焦点是否同一法律问题，"
+            "rule_match=援引规则/请求权基础是否同一，application_match=涵摄适用路径是否成立，"
+            "conclusion_match=裁判结论方向是否一致。\n"
             "若存在关键冲突，score 不得高于 0.60。\n\n"
             f"关键词: {keyword}\n"
             f"目标案情: {case_summary}\n"
@@ -657,6 +671,10 @@ class CaseSimilarityService:  # pragma: no cover
             '  "legal_relation_match": 0.0-1.0,\n'
             '  "dispute_match": 0.0-1.0,\n'
             '  "damage_match": 0.0-1.0,\n'
+            '  "issue_match": 0.0-1.0,\n'
+            '  "rule_match": 0.0-1.0,\n'
+            '  "application_match": 0.0-1.0,\n'
+            '  "conclusion_match": 0.0-1.0,\n'
             '  "key_conflicts": [],\n'
             '  "evidence_spans": []\n'
             "}\n"

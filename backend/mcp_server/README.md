@@ -51,7 +51,9 @@ primary,已有实例在监听就**拒绝重复启动**(SO_REUSEPORT 下重复启
 
 ## 工具注册纪律
 
-- 新工具写在 `tools/<域>/`,在 `tools/__init__.py` re-export,在 `server.py` `mcp.tool()(...)` 注册——**三处缺一都会静默丢工具**(`tests/ci/unit/mcp_server/test_tool_registration.py` 与 `test_server_registration.py` 会拦)。
+- 新工具写在 `tools/<域>/`,在 `tools/__init__.py` re-export,在 `server.py` 用 **`_t(fn)`** 注册(`server.py` 末尾一串 `_t(fn)` 就是内置工具的唯一注册入口:统一把 `ValueError` 翻成 `FachuanApiError`、记耗时、判重、推注解)——**三处缺一都会静默丢工具**(`tests/ci/unit/mcp_server/test_tool_registration.py` 与 `test_server_registration.py` 会拦)。
+  **不要写 `mcp.tool()(...)`**:`test_tool_annotations.py::test_no_bare_mcp_tool_registration_remains` 用 `^\s*mcp\.tool\(\)\(` 钉住了这个形式;绕过 `_t` 注册的工具进不了 `_REGISTERED_TOOL_NAMES`,「插件撞名以内置为准」也跟着失效(`_t` 内部才调 `mcp.tool(annotations=...)(fn)`,注册点不直调)。
+- **注册完还差第四处:tier 归属**。新工具默认落 `deferred`(不声明给模型,靠 `tool_search` 按需加载)。`lite` 档客户端(dsh、antigravity 默认就是 `lite`)拿到的 `tools/list` 只有 `DIRECT_TOOLS` + `DIRECT_PATTERNS` 命中的工具,而它们**没有 `tool_search` 这条兜底通道**(dsh 会话内不重新同步 `tools/list`)。所以非破坏性的新工具若要在这些客户端可见,**必须显式加名字进 `tool_tiers.DIRECT_TOOLS`**;不加也不报错,只是**连名字都不出现**的静默不可见。破坏性工具(如 `delete_*`)由 `DIRECT_PATTERNS` 兜住,不必手加。
 - 直接 ORM 的工具(不经 REST)放 `apps/<域>/mcp/`,注册时用 `_workflow_tool` 包装(参数剥离+异常翻译),并**必须**处理身份(ContextVar Bearer → 律师),否则退化为服务账号语义。
 - `**kwargs`/`**extra` 形参会被 FastMCP 编译成必填 object 参数,禁用;可选聚合参数用 `dict | None`。
 

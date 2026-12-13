@@ -17,6 +17,10 @@ from .export_types import ExportLayout
 
 logger = logging.getLogger(__name__)
 
+#: 页脚文字不设 rFonts 时按主题字体渲染，导出件里会跟正文的宋体对不上；
+#: 与 preservation_renewal/render.py 的 BODY_FONT 取同一个值。
+_FOOTER_FONT = "宋体"
+
 
 class DocxExportService:
     """单一职责：生成 DOCX 导出文件。"""
@@ -101,16 +105,24 @@ class DocxExportService:
         if layout.show_page_number:
             footer_para = document.sections[0].footer.paragraphs[0]
             footer_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            footer_para.add_run("第 ")
+            self._add_footer_text_run(footer_para, "第 ")
             self._add_field(footer_para, "PAGE")
-            footer_para.add_run(" / ")
+            self._add_footer_text_run(footer_para, " / ")
             self._add_field(footer_para, "NUMPAGES")
-            footer_para.add_run(" 页")
+            self._add_footer_text_run(footer_para, " 页")
 
         if layout.header_text:
             p = document.add_paragraph(layout.header_text)
             with contextlib.suppress(Exception):
                 p.style = document.styles["Title"]
+
+    def _add_footer_text_run(self, paragraph: Any, text: str) -> None:
+        """页脚文字补中文字体：python-docx 的 font.name 只写 ascii/hAnsi，中文字形靠 eastAsia。"""
+        from docx.oxml.ns import qn
+
+        run = paragraph.add_run(text)
+        run.font.name = _FOOTER_FONT
+        run._element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), _FOOTER_FONT)
 
     def _insert_docx_image(self, cell: Any, shot: ChatRecordScreenshot, width: Any) -> None:
         from PIL import Image

@@ -519,10 +519,13 @@ class DocxFormatNormalizer:  # pragma: no cover
         """替换段落文本，保留格式"""
         if para.runs:
             first_run = para.runs[0]
-            # 清除所有 run
-            for run in list(para.runs):
-                run._element.getparent().remove(run._element)
-            # 创建新 run，保持原格式
+            # 新 run 必须落回第一个被删 run 的原位置：w:hyperlink / w:bookmarkStart / w:ins
+            # 不是 para.runs 成员、不会被删，append 到段尾会让新文本跑到它们**后面**，
+            # 而 para.text 又把超链接文本算在内，结果是内容重复且语序错乱。
+            anchor = first_run._element
+            parent = anchor.getparent()
+            insert_at = parent.index(anchor)
+            # 创建新 run，保持原格式（先把 rPr 拷出来，后面 run 全部删除）
             new_run_el = OxmlElement("w:r")
             rPr = first_run._element.find(qn("w:rPr"))
             if rPr is not None:
@@ -533,7 +536,10 @@ class DocxFormatNormalizer:  # pragma: no cover
             t.set(qn("xml:space"), "preserve")
             t.text = new_text
             new_run_el.append(t)
-            para._element.append(new_run_el)
+            # 清干净旧 run 再插入，否则新 run 会被当成待删 run 一起删掉
+            for run in list(para.runs):
+                run._element.getparent().remove(run._element)
+            parent.insert(insert_at, new_run_el)
 
     # ── 页面布局 ─────────────────────────────────────────────
 
