@@ -238,7 +238,7 @@ def analyze_pdf(
     # 时就告诉 markdown_builder：事后再猜会算出错位的绿框。
     bbox_backend = _resolve_bbox_backend(extraction_summary, cloud_backend)
     artifact, geometry, geometry_summary = _measure_table_geometry(
-        pdf_path=pdf_path, pages=pages, bbox_backend=bbox_backend
+        pdf_path=pdf_path, pages=pages, bbox_backend=bbox_backend, extraction_summary=extraction_summary
     )
     segments_md = attach_page_quality_flags(
         attach_quality_flags_to_markdown(
@@ -284,7 +284,7 @@ def _table_geometry_switches() -> Any:
 
 
 def _measure_table_geometry(
-    *, pdf_path: Path, pages: list[PageDescriptor], bbox_backend: str
+    *, pdf_path: Path, pages: list[PageDescriptor], bbox_backend: str, extraction_summary: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[int, dict[int, Any]], dict[str, Any]]:
     """单任务入口的几何 pass：开关关就完全不调引擎、不产产物。
 
@@ -298,6 +298,14 @@ def _measure_table_geometry(
     if not enabled:
         logger.info("pdf_split_table_geometry_disabled", extra={"entry": "analyze_pdf"})
         return {}, {}, module.summary_block({}, enabled=False)
+    # 完整模式：取字阶段已经把本地面板解析量到的表格网格存进 summary，这里直接复用，
+    # 那些页就不必再调云端 PP-Structure（实测占全流程 53%）。没有网格时 pass 层照旧走引擎。
+    local_tables: dict[int, list[dict[str, Any]]] | None = None
+    raw_grids = extraction_summary.get("local_table_grids")
+    if isinstance(raw_grids, list) and raw_grids:
+        from .local_table_engine import tables_by_page
+
+        local_tables = tables_by_page(raw_grids) or None
     artifact = module.build_geometry_artifact(
         pages,
         pdf_path=pdf_path,
@@ -305,6 +313,7 @@ def _measure_table_geometry(
         bbox_backend=bbox_backend,
         # 与 _ensure_table_geometry 同口径：L2 开关只在这里读，pass 层收布尔值
         local_lines_enabled=_table_geometry_switches().local_lines_enabled(),
+        local_tables=local_tables,
     )
     return artifact, module.geometries_by_page_block(artifact), module.summary_block(artifact, enabled=True)
 

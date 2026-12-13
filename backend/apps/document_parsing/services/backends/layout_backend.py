@@ -109,6 +109,63 @@ def _block_type_of(raw_label: Any) -> str:
     return normalize_block_type(label)
 
 
+def build_table_grids(document: Any) -> list[dict[str, Any]]:
+    """Docling 的表格**单元格网格** → 与页面无关的纯数据（千分比坐标）。
+
+    ## 为什么要把网格单独带出来
+
+    ``do_table_structure=True`` 时 Docling 已经用 TableFormer 量好了每张表的行列网格，
+    但 ``layout["blocks"]`` 里只留了「这是一个 table 块 + 它的 markdown」。也就是说
+    **网格被算出来又扔掉了**——下游 ``table_geometry`` 拿不到格子，就只能去调云端
+    PaddleOCR PP-Structure 逐页重算一遍（实测 37 页卷宗里这一步占 83s，是全流程的 53%）。
+
+    这份数据就是给那条路用的：本地有网格时不必再上云。
+
+    ## 形状（刻意与 ``table_geometry_pass`` 认识的引擎表对齐）
+
+    ``[{"page_no": int, "bbox": [x0,y0,x1,y1], "rows": int, "cols": int,
+        "cells": [{"row": int, "col": int, "bbox": [...], "text": str}]}]``
+
+    坐标一律千分比 0–1000（与 ``layout.blocks`` 同一口径），没有坐标的格子保留
+    ``text`` 但不带 ``bbox``：**宁可少一个格子，也不编坐标**。
+    """
+    page_sizes = _page_sizes(document)
+    grids: list[dict[str, Any]] = []
+    for table in getattr(document, "tables", None) or []:
+        page_no, table_bbox = _item_location(table, page_sizes)
+        data = getattr(table, "data", None)
+        grid = getattr(data, "grid", None)
+        if page_no is None or not isinstance(grid, list) or not grid:
+            continue
+        size = page_sizes.get(page_no)
+        cols = max((len(row) for row in grid if isinstance(row, list)), default=0)
+        cells: list[dict[str, Any]] = []
+        for row_index, row in enumerate(grid):
+            if not isinstance(row, list):
+                continue
+            for col_index, cell in enumerate(row):
+                bbox = getattr(cell, "bbox", None)
+                permille = _permille_bbox(bbox, size[0], size[1]) if (bbox is not None and size) else None
+                item: dict[str, Any] = {
+                    "row": row_index,
+                    "col": col_index,
+                    "text": " ".join(str(getattr(cell, "text", "") or "").split()),
+                }
+                if permille is not None:
+                    item["bbox"] = permille
+                cells.append(item)
+        grids.append(
+            {
+                "page_no": page_no,
+                "bbox": table_bbox,
+                "rows": len(grid),
+                "cols": cols,
+                "cells": cells,
+            }
+        )
+    return grids
+
+
 def _positive_page_no(raw_page_no: Any) -> int | None:
     """把后端给的页码归一为正整数，非法值返回 None（不猜）。"""
     try:
@@ -441,7 +498,12 @@ class LayoutBackend:
         parsed = ParsedDocument(
             text=text,
             markdown=self._document_markdown(document) if return_markdown else None,
-            metadata={"page_count": layout["page_count"], "layout_backend": "docling"},
+            metadata={
+                "page_count": layout["page_count"],
+                "layout_backend": "docling",
+                # 表格网格随解析一起带出：完整模式据此免掉逐表上云（见 build_table_grids）
+                "table_grids": build_table_grids(document),
+            },
             parse_method=_PARSE_METHOD,
         )
         parsed.layout = layout
