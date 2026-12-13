@@ -81,6 +81,20 @@ _LONG_DIGIT_LINE_RE = re.compile(r"(?m)^\s*\d{6,}\s*$")
 LAYOUT_MODE_FAST_TEXT = "fast_text"
 LAYOUT_MODE_LAYOUT = "layout"
 
+#: 完整模式（部署级开关 ``PDF_SPLIT_LOCAL_ENHANCE=1`` 才启用的**叠加层**，不是 layout_mode 的取值）。
+#:
+#: 它与 ``layout_mode`` 正交不是设计洁癖：``layout_mode`` 是落库枚举（加取值要迁移），
+#: 而这一层是「本机有没有多给一份能力的机器」，属于部署口径。两者叠加后的行为：
+#:
+#:   · 云端照常解析（不改变任何既有结果）；
+#:   · 本地面板解析**额外**跑一次，只做三件事，每一件都能单独缺失：
+#:       ① 给云端没有版面的页补 layout（不覆盖云端结果）；
+#:       ② 把 TableFormer 量到的表格网格交给 table_geometry，免掉逐表上云；
+#:       ③ 把本机的表格页数/生效页数如实记进 summary。
+#:
+#: 关掉它（默认）= 今天的行为一个字节都不变。
+ENV_LOCAL_ENHANCE = "PDF_SPLIT_LOCAL_ENHANCE"
+
 
 class PipelineCancelled(RuntimeError):
     """调用方经 is_cancelled 回调请求取消。"""
@@ -196,6 +210,16 @@ def _assert_page_integrity(pages: list[Any], *, expected: int) -> list[Any]:
     return pages
 
 
+def _local_enhance_enabled() -> bool:
+    """``PDF_SPLIT_LOCAL_ENHANCE=1``：云端为主 + 本地面板补强（完整模式）。
+
+    与 ``PDF_SPLIT_LAYOUT_LOCAL_ONLY`` 的区别要说清：那个是「**别上云**」，
+    这个是「照常上云，但本机再补一层」。两者可以同时开（本地独占 + 本机补强），
+    也可以只开这个（云端为主 + 本机补强）。
+    """
+    return os.getenv(ENV_LOCAL_ENHANCE, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _local_layout_only() -> bool:
     """``PDF_SPLIT_LAYOUT_LOCAL_ONLY=1`` 时，本次取字**不回落到云端「解析平台」**。
 
@@ -235,7 +259,9 @@ def layouts_from_parsed_blocks(blocks: Any) -> dict[int, dict[str, Any]]:
     return {page_no: {"blocks": items} for page_no, items in grouped.items()}
 
 
-def apply_local_layouts(pages: Iterable[PageDescriptor], layouts: Mapping[int, dict[str, Any]]) -> int:
+def apply_local_layouts(
+    pages: Iterable[PageDescriptor], layouts: Mapping[int, dict[str, Any]], *, only_missing: bool = False
+) -> int:
     """把本地面板解析得到的 ``layout`` 贴到已定稿的页上，并重算两个派生物。
 
     **正文一个字节都不改**：这一层的职责是「多给一份坐标」，不是「重取一次字」。
@@ -248,6 +274,9 @@ def apply_local_layouts(pages: Iterable[PageDescriptor], layouts: Mapping[int, d
     for page in pages:
         layout = layouts.get(page.page_no)
         if not isinstance(layout, dict) or not layout.get("blocks"):
+            continue
+        if only_missing and isinstance(page.layout, dict) and page.layout.get("blocks"):
+            # 云端已经给了版面：完整模式**不覆盖**——保留原来的结果，本地只补空缺
             continue
         page.layout = layout
         page.layout_title = extract_layout_title(layout)
@@ -382,7 +411,13 @@ class PageTextExtractor:
         with fitz.open(pdf_path) as doc:
             # 补版面且没有云端平台时，先尝试本地面板解析：拿到的页在下面可以
             # **直接用文本层定稿**（字最准）同时带上坐标，不必为了坐标去上云。
-            local_layouts = self._parse_local_layouts(pdf_path, stats=stats, want_layout=want_layout)
+            # 完整模式：云端照常跑，本地面板**额外**跑一次（ignore_cloud 让它不与云端抢位），
+            # 用途是补云端没给版面的页 + 把表格网格带出来。
+            local_enhance = _local_enhance_enabled()
+            stats["local_enhance"] = local_enhance
+            local_layouts = self._parse_local_layouts(
+                pdf_path, stats=stats, want_layout=want_layout, ignore_cloud=local_enhance
+            )
             # 抽样判定材料类别（只读首/中/尾几页）：写进 summary 让「这份为什么
             # 走了云端 / 为什么没坐标」可回溯，也供前端提示用。判定不改变下面
             # 的逐页决策——逐页才是真相，抽样只是为了给出一个可读标签。
@@ -413,7 +448,10 @@ class PageTextExtractor:
         # 贴本地版面放在**最后**：前面所有分支（文本层 / 缓存 / 云端 / OCR）都可能给出
         # 自己的 layout，这里统一用本地解析结果覆盖成同一份坐标系，避免同一次任务里
         # 「有的页坐标来自云端、有的来自本地」而两套千分比基准不同。
-        stats["layout_local_applied_pages"] = apply_local_layouts(final_pages, local_layouts)
+        # 完整模式只**补**没有版面的页（云端已经给了的不动）；本地独占模式才整份覆盖。
+        stats["layout_local_applied_pages"] = apply_local_layouts(
+            final_pages, local_layouts, only_missing=bool(stats.get("local_enhance"))
+        )
         # 云端试过但**没成功**（平台不可用 / 超时 / 配额 / 返回废正文）：本地后端再兜一次。
         # 不兜的话，这台机器上「配了云平台却用不了」= 补版面永远拿不到坐标，
         # 而用户看到的现象只是「开关打开了、页面没有框」，无从判断。
@@ -484,7 +522,18 @@ class PageTextExtractor:
             logger.warning("本地面板解析失败，本次将无坐标：%s", exc)
             return {}
         layouts = layouts_from_parsed_blocks(parsed.blocks or [])
-        stats["layout_local_backend"] = str((parsed.metadata or {}).get("parse_method") or "layout")
+        metadata = parsed.metadata or {}
+        # 表格网格随解析一起带出（build_table_grids）。完整模式下几何 pass 拿它免掉逐表上云：
+        # 一份 37 页卷宗实测这一步占全流程 53%。写成扁平条目（带 page_no），
+        # 因为 extract_summary.json 是要落盘并按页回读的。
+        grids = metadata.get("table_grids")
+        if isinstance(grids, list) and grids:
+            stats["local_table_grids"] = [item for item in grids if isinstance(item, dict)]
+        stats["layout_local_backend"] = str(metadata.get("parse_method") or "layout")
+        logger.info(
+            "pdf_split_local_layout_parsed",
+            extra={"pages": len(layouts), "table_grids": len(grids) if isinstance(grids, list) else 0},
+        )
         stats["layout_local_pages"] = len(layouts)
         return layouts
 
@@ -1239,6 +1288,12 @@ class PageTextExtractor:
             "layout_local_pages": int(stats.get("layout_local_pages") or 0),
             "layout_local_applied_pages": applied_local,
             "layout_local_error": str(stats.get("layout_local_error") or ""),
+            # 完整模式的两个事实：开关是否开了、本地网格覆盖了几页
+            "local_enhance": bool(stats.get("local_enhance")),
+            "local_table_pages": len(stats.get("local_table_grids") or []),
+            # 网格本体要**带出去**：几何 pass 读的就是这份 summary，留个计数等于
+            # 「算出来了但没人拿得到」——本功能第一次联调就栽在这里。
+            "local_table_grids": list(stats.get("local_table_grids") or []),
             # 图片块补救的兑现情况：救了几页、救回多少字、几页是复用已有 VL 结果。
             # 「质量画像标了图形页」与「真的去补救了」是两件事，后者必须可观测。
             "image_rescue_pages": list(stats.get("image_rescue_pages") or []),

@@ -42,7 +42,7 @@ import math
 import sys
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,6 +98,9 @@ from .table_geometry import (
 from .table_geometry_lines import LOCAL_LINE_ENGINE, RasterGrid, cells_from_grid, detect_grid_from_png
 
 logger = logging.getLogger("apps.pdf_splitting")
+
+#: 千分比基准（与 ``ocr_handler._VL_LAYOUT_SIDE`` 同量纲）：本地网格坐标除以它就是 0–1
+_PERMILLE_SIDE = 1000.0
 
 
 #: 批量路径失败后回退单页裁图的页数上限。
@@ -215,6 +218,7 @@ def build_geometry_artifact(
     budget_seconds: float = DEFAULT_BUDGET_SECONDS,
     max_pages: int = DEFAULT_MAX_PAGES,
     local_lines_enabled: bool = False,
+    local_tables: Mapping[int, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """几何 pass 的入口：候选表页 → 一次子 PDF 批量送 → 逐页配对 → 产物 dict。
 
@@ -243,7 +247,9 @@ def build_geometry_artifact(
     """
     started = time.monotonic()
     unit = resolve_bbox_unit(bbox_backend)
-    candidates = _candidate_pages(pages, unit=unit)
+    candidates = _merge_local_table_candidates(
+        _candidate_pages(pages, unit=unit), local_tables=local_tables, total_pages=len(pages)
+    )
     artifact = _empty_artifact()
     summary = artifact["summary"]
     summary["pages_total"] = len(candidates)
@@ -273,9 +279,31 @@ def build_geometry_artifact(
         measurable.append(page)
 
     if measurable:
-        measured, failed, mode, exhausted = _measure_pages(
-            measurable, pdf_path=pdf_path, engine=engine, budget_seconds=budget_seconds, started=started
-        )
+        # 完整模式：本地面板解析已经用 TableFormer 量过网格的页，**不再上云**。
+        # 实测一份 37 页卷宗里逐表上云占 83s（全流程 53%），本地网格是现成的。
+        # 只对有网格的页生效：其余页照旧走引擎，行为与改造前一致。
+        local_pages = {page_no: tables for page_no, tables in (local_tables or {}).items() if tables}
+        from_local = [page for page in measurable if page.page_no in local_pages]
+        need_engine = [page for page in measurable if page.page_no not in local_pages]
+        measured: dict[int, list[dict[str, Any]]] = {}
+        failed: dict[int, str] = {}
+        mode = "engine"
+        exhausted = False
+        if from_local:
+            for page in from_local:
+                candidates_from_grid, reason = _candidates_from_tables(local_pages[page.page_no], page_no=page.page_no)
+                measured[page.page_no] = candidates_from_grid
+                if not candidates_from_grid and reason:
+                    failed[page.page_no] = reason
+            summary["local_tables_pages"] = len(from_local)
+        if need_engine:
+            engine_measured, engine_failed, mode, exhausted = _measure_pages(
+                need_engine, pdf_path=pdf_path, engine=engine, budget_seconds=budget_seconds, started=started
+            )
+            measured.update(engine_measured)
+            failed.update(engine_failed)
+        elif from_local:
+            mode = "local_tableformer"
         summary["mode"] = mode
         summary["budget_exhausted"] = bool(summary["budget_exhausted"]) or exhausted
         for page in measurable:
@@ -493,6 +521,57 @@ def _candidate_pages(pages: Sequence[Any], *, unit: str) -> list[_CandidatePage]
         for page_no, blocks in grouped.items()
     ]
     return sorted(pages_out, key=lambda page: (-page.area, page.page_no))
+
+
+def _merge_local_table_candidates(
+    candidates: list[_CandidatePage], *, local_tables: Mapping[int, list[dict[str, Any]]] | None, total_pages: int
+) -> list[_CandidatePage]:
+    """把「本地网格有表、云端版面却没判成表」的页补进候选。
+
+    ## 为什么必须取并集
+
+    两套引擎对「哪一页有表」经常不一致。同一份 37 页卷宗实测：
+    Docling(TableFormer) 判 16/19/20/32 四页有表，MinerU 只判第 35 页一页有表——
+    **零重叠**。只拿云端候选去取页，本地网格永远轮不到，完整模式等于白开
+    （第一次联调就栽在这里：网格算好了、候选页对不上、仍然去调云端）。
+
+    补进来的页用**本地网格的表框**当锚点（千分比 → 0–1），这样量到的几何仍能挂回
+    那个表块上，前端画框有据可依。
+    """
+    if not local_tables:
+        return candidates
+    known = {page.page_no for page in candidates}
+    merged = list(candidates)
+    for page_no, tables in local_tables.items():
+        if page_no in known or page_no < 1 or page_no > total_pages:
+            continue
+        blocks: list[_CandidateBlock] = []
+        for index, table in enumerate(tables):
+            bbox = table.get("bbox")
+            if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+                continue
+            try:
+                x0, y0, x1, y1 = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+            except (TypeError, ValueError):
+                continue
+            rect = {
+                "x": max(0.0, min(1.0, x0 / _PERMILLE_SIDE)),
+                "y": max(0.0, min(1.0, y0 / _PERMILLE_SIDE)),
+                "w": max(0.0, min(1.0, (x1 - x0) / _PERMILLE_SIDE)),
+                "h": max(0.0, min(1.0, (y1 - y0) / _PERMILLE_SIDE)),
+            }
+            blocks.append(
+                _CandidateBlock(
+                    page_no=page_no,
+                    block_index=index,
+                    bbox=rect,
+                    html=str(table.get("pred_html") or ""),
+                    area=rect["w"] * rect["h"],
+                )
+            )
+        if blocks:
+            merged.append(_CandidatePage(page_no=page_no, blocks=tuple(blocks), area=sum(b.area for b in blocks)))
+    return sorted(merged, key=lambda page: (-page.area, page.page_no))
 
 
 def _candidate_block(
