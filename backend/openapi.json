@@ -14981,6 +14981,46 @@
         ]
       }
     },
+    "/api/v1/invoice-recognition/{task_id}/records/{record_id}": {
+      "delete": {
+        "operationId": "apps_invoice_recognition_api_invoice_recognition_api_delete_invoice_record",
+        "summary": "Delete Invoice Record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "schema": {
+              "title": "Task Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "schema": {
+              "title": "Record Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "删除单张发票记录（原件文件同删，任务合计与分组随之重算）。\n\n用途：一批票里混进一张不属于本次报销的票（比如开到别家所的），需要单独\n剔掉。直接删记录而不是重传整个任务——重传会把已确认的分组合并全部冲掉。",
+        "tags": [
+          "发票识别"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/invoice-recognition/{task_id}/status": {
       "get": {
         "operationId": "apps_invoice_recognition_api_invoice_recognition_api_get_task_status",
@@ -15084,6 +15124,46 @@
           }
         },
         "description": "灵活下载：scope=single/category/all，fmt=pdf/zip",
+        "tags": [
+          "发票识别"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/invoice-recognition/{task_id}/preview": {
+      "get": {
+        "operationId": "apps_invoice_recognition_api_invoice_recognition_api_preview_invoice",
+        "summary": "Preview Invoice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "schema": {
+              "title": "Task Id",
+              "type": "integer"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "invoice_id",
+            "schema": {
+              "title": "Invoice Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "在浏览器里单独预览一张发票（PDF / 图片 inline 返回，其余转下载）。\n\n与下载分开成独立路由：预览不该吃掉 ``/download`` 的导出限流额度，\n也要把“文件已被清理”“记录不属于本任务”翻成 404 而非 500。",
         "tags": [
           "发票识别"
         ],
@@ -33823,6 +33903,196 @@
         "description": "恢复已删除的记忆。",
         "tags": [
           "Agent 记忆"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/insight/events": {
+      "post": {
+        "operationId": "apps_insight_api_ingest_client_events",
+        "summary": "批量上报前端焦点与路由事件",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientEventBatchOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "办案洞察"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientEventBatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      },
+      "get": {
+        "operationId": "apps_insight_api_list_events",
+        "summary": "查询当前律师的办案事件时间线",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "case_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case Id"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "contract_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Contract Id"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "ascending",
+            "schema": {
+              "default": false,
+              "title": "Ascending",
+              "type": "boolean"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityEventListOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "办案洞察"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/insight/summary": {
+      "get": {
+        "operationId": "apps_insight_api_get_activity_summary",
+        "summary": "查询当前律师近 N 小时事件汇总",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "hours",
+            "schema": {
+              "default": 24,
+              "maximum": 720,
+              "minimum": 1,
+              "title": "Hours",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivitySummaryOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "办案洞察"
         ],
         "security": [
           {
@@ -71716,6 +71986,322 @@
           "scope"
         ],
         "title": "PromoteIn",
+        "type": "object"
+      },
+      "ClientEventBatchOut": {
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accepted"
+        ],
+        "title": "ClientEventBatchOut",
+        "type": "object"
+      },
+      "ClientActivityEventIn": {
+        "description": "前端焦点/路由/停留单条上报载荷。",
+        "properties": {
+          "kind": {
+            "default": "nav",
+            "description": "事件类型：nav / focus / dwell",
+            "title": "Kind",
+            "type": "string"
+          },
+          "tab_id": {
+            "default": "",
+            "description": "标签页唯一标识",
+            "maxLength": 64,
+            "title": "Tab Id",
+            "type": "string"
+          },
+          "route": {
+            "default": "",
+            "description": "当前前端路由路径",
+            "maxLength": 255,
+            "title": "Route",
+            "type": "string"
+          },
+          "action": {
+            "default": "",
+            "description": "前端动作标识",
+            "maxLength": 128,
+            "title": "Action",
+            "type": "string"
+          },
+          "target_type": {
+            "default": "",
+            "description": "聚焦对象类型",
+            "maxLength": 32,
+            "title": "Target Type",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "聚焦对象 ID",
+            "title": "Target Id"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "当前关联案件 ID",
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "当前关联合同 ID",
+            "title": "Contract Id"
+          },
+          "dwell_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "页面或对象停留毫秒数",
+            "title": "Dwell Ms"
+          },
+          "is_typing": {
+            "default": false,
+            "description": "律师是否正在输入",
+            "title": "Is Typing",
+            "type": "boolean"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "description": "轻量白名单元信息",
+            "title": "Summary",
+            "type": "object"
+          }
+        },
+        "title": "ClientActivityEventIn",
+        "type": "object"
+      },
+      "ClientEventBatchIn": {
+        "description": "前端批量上报载荷（单次最多 50 条）。",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ClientActivityEventIn"
+            },
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "title": "ClientEventBatchIn",
+        "type": "object"
+      },
+      "ActivityEventListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityEventOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "count"
+        ],
+        "title": "ActivityEventListOut",
+        "type": "object"
+      },
+      "ActivityEventOut": {
+        "properties": {
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "tab_id": {
+            "title": "Tab Id",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "target_type": {
+            "title": "Target Type",
+            "type": "string"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          },
+          "dwell_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dwell Ms"
+          },
+          "is_typing": {
+            "title": "Is Typing",
+            "type": "boolean"
+          },
+          "summary": {
+            "additionalProperties": true,
+            "title": "Summary",
+            "type": "object"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "source",
+          "kind",
+          "tab_id",
+          "route",
+          "method",
+          "action",
+          "target_type",
+          "target_id",
+          "case_id",
+          "contract_id",
+          "status_code",
+          "dwell_ms",
+          "is_typing",
+          "summary",
+          "created_at"
+        ],
+        "title": "ActivityEventOut",
+        "type": "object"
+      },
+      "ActivitySummaryOut": {
+        "properties": {
+          "window_hours": {
+            "title": "Window Hours",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "by_source": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Source",
+            "type": "object"
+          },
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Kind",
+            "type": "object"
+          },
+          "active_case_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Active Case Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "window_hours",
+          "total",
+          "by_source",
+          "by_kind",
+          "active_case_ids"
+        ],
+        "title": "ActivitySummaryOut",
         "type": "object"
       },
       "JobSubmitOut": {

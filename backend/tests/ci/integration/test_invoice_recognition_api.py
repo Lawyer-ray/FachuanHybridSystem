@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -162,3 +163,233 @@ def test_download_invoices_all(mock_get_svc, authenticated_client):
     resp = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/download?scope=all&fmt=zip")
     assert resp.status_code == 200
     assert resp["Content-Disposition"].startswith("attachment")
+
+
+# ===================================================================
+# Delete a single record（剔除不属于本次报销的票）
+# ===================================================================
+
+
+def _make_ir_task(name: str = "删除测试任务") -> Any:
+    """建任务要用 *invoice_recognition* 侧的表模型。
+
+    本 app 与 ``apps.automation.models.invoice_recognition`` 是同一张表的两套
+    模型类（后者 managed、前者 managed=False），FK 只能跨同类赋值——用错类
+    会得到 ``ValueError: must be a "InvoiceRecognitionTask" instance``。
+    """
+    from apps.invoice_recognition.models import InvoiceRecognitionTask, InvoiceRecognitionTaskStatus
+
+    return InvoiceRecognitionTask.objects.create(name=name, status=InvoiceRecognitionTaskStatus.PENDING)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_invoice_record(authenticated_client, tmp_path, settings):
+    """删单张发票：库里的记录消失、原件文件也删掉，其余记录不受影响。"""
+    from decimal import Decimal
+
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    settings.MEDIA_ROOT = tmp_path
+    (tmp_path / "automation" / "invoices").mkdir(parents=True)
+    kept_file = tmp_path / "automation" / "invoices" / "keep.pdf"
+    kept_file.write_bytes(b"keep")
+    doomed_file = tmp_path / "automation" / "invoices" / "doomed.pdf"
+    doomed_file.write_bytes(b"doomed")
+
+    task = _make_ir_task()
+    kept = InvoiceRecord.objects.create(
+        task=task,
+        file_path="automation/invoices/keep.pdf",
+        original_filename="keep.pdf",
+        status="success",
+        total_amount=Decimal("100.00"),
+    )
+    doomed = InvoiceRecord.objects.create(
+        task=task,
+        file_path="automation/invoices/doomed.pdf",
+        original_filename="doomed.pdf",
+        status="success",
+        total_amount=Decimal("10.00"),
+    )
+
+    resp = authenticated_client.delete(f"/api/v1/invoice-recognition/{task.id}/records/{doomed.id}")
+
+    assert resp.status_code == 200
+    assert resp.json()["success"] is True
+    assert not InvoiceRecord.objects.filter(pk=doomed.id).exists()
+    assert InvoiceRecord.objects.filter(pk=kept.id).exists()
+    assert not doomed_file.exists()  # 原件一并删除，不留孤儿文件
+    assert kept_file.exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_invoice_record_clears_dangling_duplicate_reference(authenticated_client, tmp_path, settings):
+    """删掉「重复判定基准」时，指向它的 duplicate_of_id 一并清空，不留悬空 ID。"""
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    settings.MEDIA_ROOT = tmp_path
+    task = _make_ir_task("删除基准任务")
+    origin = InvoiceRecord.objects.create(task=task, file_path="", original_filename="origin.pdf", status="success")
+    dup = InvoiceRecord.objects.create(
+        task=task,
+        file_path="",
+        original_filename="dup.pdf",
+        status="success",
+        is_duplicate=True,
+        duplicate_of_id=origin.id,
+    )
+
+    resp = authenticated_client.delete(f"/api/v1/invoice-recognition/{task.id}/records/{origin.id}")
+
+    assert resp.status_code == 200
+    dup.refresh_from_db()
+    assert dup.duplicate_of_id is None
+    assert dup.is_duplicate is True  # 重复标记保留，只是没有基准可指了
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_invoice_record_missing_returns_404(authenticated_client):
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    task = _make_ir_task()
+    kept = InvoiceRecord.objects.create(task=task, file_path="", original_filename="kept.pdf", status="success")
+
+    resp = authenticated_client.delete(f"/api/v1/invoice-recognition/{task.id}/records/999999")
+
+    assert resp.status_code == 404
+    assert "不存在" in resp.json()["message"]
+    assert InvoiceRecord.objects.filter(pk=kept.id).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_invoice_record_cannot_cross_task(authenticated_client):
+    """别的任务下的记录不能被本任务路径删掉（越权防线）。"""
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    task_a = _make_ir_task(name="任务A")
+    task_b = _make_ir_task(name="任务B")
+    foreign = InvoiceRecord.objects.create(
+        task=task_b,
+        file_path="",
+        original_filename="foreign.pdf",
+        status="success",
+    )
+
+    resp = authenticated_client.delete(f"/api/v1/invoice-recognition/{task_a.id}/records/{foreign.id}")
+
+    assert resp.status_code == 404
+    assert InvoiceRecord.objects.filter(pk=foreign.id).exists()
+
+
+# ===================================================================
+# 单张发票预览（任务页内看原件）
+# ===================================================================
+
+
+def _make_record_with_file(task: Any, settings: Any, tmp_path: Any, *, rel: str, filename: str, data: bytes) -> Any:
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    settings.MEDIA_ROOT = tmp_path
+    stored = tmp_path / rel
+    stored.parent.mkdir(parents=True, exist_ok=True)
+    stored.write_bytes(data)
+    return InvoiceRecord.objects.create(task=task, file_path=rel, original_filename=filename, status="success")
+
+
+@pytest.mark.django_db
+def test_preview_single_pdf_is_inline(authenticated_client, tmp_path, settings):
+    task = _make_ir_task("预览PDF")
+    record = _make_record_with_file(
+        task, settings, tmp_path, rel="automation/invoices/p1.pdf", filename="酒店发票.pdf", data=b"%PDF-1.4 fake"
+    )
+
+    resp = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/preview?invoice_id={record.id}")
+
+    assert resp.status_code == 200
+    assert resp["Content-Type"] == "application/pdf"
+    # inline 才能让浏览器内嵌显示；attachment 会直接弹下载
+    assert resp["Content-Disposition"].startswith("inline")
+    assert resp["X-Content-Type-Options"] == "nosniff"
+    assert b"".join(resp.streaming_content) == b"%PDF-1.4 fake"
+
+
+@pytest.mark.django_db
+def test_preview_single_pdf_supports_range(authenticated_client, tmp_path, settings):
+    """浏览器内置 PDF 阅读器先发 Range 探测，必须回 206 而不是整份 200。"""
+    task = _make_ir_task("预览Range")
+    record = _make_record_with_file(
+        task, settings, tmp_path, rel="automation/invoices/p2.pdf", filename="行程单.pdf", data=b"0123456789"
+    )
+
+    resp = authenticated_client.get(
+        f"/api/v1/invoice-recognition/{task.id}/preview?invoice_id={record.id}",
+        headers={"Range": "bytes=2-5"},
+    )
+
+    assert resp.status_code == 206
+    assert resp["Content-Range"] == "bytes 2-5/10"
+    assert b"".join(resp.streaming_content) == b"2345"
+
+
+@pytest.mark.django_db
+def test_preview_single_image_is_inline(authenticated_client, tmp_path, settings):
+    task = _make_ir_task("预览图片")
+    record = _make_record_with_file(
+        task, settings, tmp_path, rel="automation/invoices/p3.png", filename="票.png", data=b"\x89PNG fake"
+    )
+
+    resp = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/preview?invoice_id={record.id}")
+
+    assert resp.status_code == 200
+    assert resp["Content-Type"] == "image/png"
+    assert resp["Content-Disposition"].startswith("inline")
+
+
+@pytest.mark.django_db
+def test_preview_unsupported_type_falls_back_to_attachment(authenticated_client, tmp_path, settings):
+    """不在白名单里的格式不能 inline（同源执行脚本风险），转成附件下载。"""
+    task = _make_ir_task("预览不支持的格式")
+    record = _make_record_with_file(
+        task, settings, tmp_path, rel="automation/invoices/p4.html", filename="伪装.html", data=b"<script>x</script>"
+    )
+
+    resp = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/preview?invoice_id={record.id}")
+
+    assert resp.status_code == 200
+    assert resp["Content-Type"] == "application/octet-stream"
+    assert resp["Content-Disposition"].startswith("attachment")
+
+
+@pytest.mark.django_db
+def test_preview_missing_file_returns_404(authenticated_client, tmp_path, settings):
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    settings.MEDIA_ROOT = tmp_path
+    task = _make_ir_task("预览丢件")
+    record = InvoiceRecord.objects.create(
+        task=task, file_path="automation/invoices/gone.pdf", original_filename="gone.pdf", status="success"
+    )
+
+    resp = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/preview?invoice_id={record.id}")
+
+    assert resp.status_code == 404
+    assert "不存在" in resp.json()["message"]
+
+
+@pytest.mark.django_db
+def test_preview_other_task_returns_404(authenticated_client, tmp_path, settings):
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    task_a = _make_ir_task("预览任务A")
+    task_b = _make_ir_task("预览任务B")
+    record = _make_record_with_file(
+        task_b, settings, tmp_path, rel="automation/invoices/p5.pdf", filename="别的任务.pdf", data=b"%PDF"
+    )
+
+    resp = authenticated_client.get(f"/api/v1/invoice-recognition/{task_a.id}/preview?invoice_id={record.id}")
+
+    assert resp.status_code == 404
+    assert "不存在" in resp.json()["message"]
+    # 越权拿不到内容：既没 inline 也没把字节吐出去，原记录也还在
+    assert "Content-Disposition" not in resp
+    assert InvoiceRecord.objects.filter(pk=record.id).exists()

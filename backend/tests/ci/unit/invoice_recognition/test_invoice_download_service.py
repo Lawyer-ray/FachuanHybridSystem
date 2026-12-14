@@ -219,3 +219,65 @@ class TestGenerateFilename:
         svc = InvoiceDownloadService()
         filename = svc._generate_filename("T", "C", "zip")
         assert timezone.localdate().strftime("%Y%m%d") in filename
+
+
+@pytest.mark.django_db
+class TestBuildPreview:
+    """单张发票预览：白名单内 inline，白名单外转附件下载（防同源脚本执行）。"""
+
+    def _make(self, task, tmp_path, settings, name: str, data: bytes = b"x") -> InvoiceRecord:
+        settings.MEDIA_ROOT = tmp_path
+        stored = tmp_path / "invoices" / name
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes(data)
+        record = InvoiceRecord.objects.create(
+            task=task,
+            file_path=f"invoices/{name}",
+            original_filename=name,
+            status="success",
+        )
+        return record
+
+    def test_pdf_is_inline(self, svc, task, owner, settings, tmp_path) -> None:
+        record = self._make(task, tmp_path, settings, "票.pdf")
+
+        target = svc.build_preview(record.id, task.id, user=owner)
+
+        assert target.content_type == "application/pdf"
+        assert target.inline is True
+        assert target.filename == "票.pdf"
+        assert target.path.is_file()
+
+    def test_image_is_inline(self, svc, task, owner, settings, tmp_path) -> None:
+        record = self._make(task, tmp_path, settings, "票.JPG")
+
+        target = svc.build_preview(record.id, task.id, user=owner)
+
+        assert target.content_type == "image/jpeg"
+        assert target.inline is True
+
+    def test_unknown_extension_falls_back_to_octet_stream(self, svc, task, owner, settings, tmp_path) -> None:
+        record = self._make(task, tmp_path, settings, "伪装.html")
+
+        target = svc.build_preview(record.id, task.id, user=owner)
+
+        assert target.content_type == "application/octet-stream"
+        assert target.inline is False
+
+    def test_missing_file_propagates(self, svc, task, owner, settings, tmp_path) -> None:
+        settings.MEDIA_ROOT = tmp_path
+        record = InvoiceRecord.objects.create(
+            task=task,
+            file_path="invoices/gone.pdf",
+            original_filename="gone.pdf",
+            status="success",
+        )
+
+        with pytest.raises(FileNotFoundError):
+            svc.build_preview(record.id, task.id, user=owner)
+
+    def test_other_user_cannot_preview(self, svc, task, other_user, settings, tmp_path) -> None:
+        record = self._make(task, tmp_path, settings, "越权.pdf")
+
+        with pytest.raises(InvoiceRecord.DoesNotExist):
+            svc.build_preview(record.id, task.id, user=other_user)

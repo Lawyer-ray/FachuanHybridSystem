@@ -31,6 +31,7 @@ def build_range_file_response(
     content_type: str | None = None,
     chunk_size: int = 1024 * 512,
     as_attachment: bool = False,
+    filename: str | None = None,
 ) -> HttpResponseBase:
     from django.http import FileResponse, StreamingHttpResponse
 
@@ -60,10 +61,14 @@ def build_range_file_response(
 
     def _set_security_headers(resp: HttpResponseBase) -> HttpResponseBase:
         resp["X-Content-Type-Options"] = "nosniff"
-        if as_attachment:
-            filename = os.path.basename(file_path)
-            # 解耦（2026-10-19）：裸拼改走统一 RFC 5987 实现，中文/特殊字符文件名不再乱码或破坏头
-            resp["Content-Disposition"] = content_disposition(filename)
+        # 解耦（2026-10-19）：裸拼改走统一 RFC 5987 实现，中文/特殊字符文件名不再乱码或破坏头。
+        # filename 缺省时沿用磁盘文件名的旧行为；调用方传了原始文件名（如发票原名）就用它，
+        # inline 预览同样带上，浏览器标签页/另存为挂的是业务上的名字而不是落盘 UUID。
+        if as_attachment or filename:
+            resp["Content-Disposition"] = content_disposition(
+                filename or os.path.basename(file_path),
+                inline=not as_attachment,
+            )
         return resp
 
     if not byte_range:

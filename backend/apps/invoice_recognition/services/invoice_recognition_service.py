@@ -15,7 +15,7 @@ from django.utils import timezone
 from apps.automation.services.ocr.pdf_text_extractor import PDFTextExtractor
 from apps.core.exceptions import ValidationException
 from apps.core.protocols import IOcrService
-from apps.core.services.storage_service import validate_upload
+from apps.core.services.storage_service import delete_media_file, validate_upload
 from apps.invoice_recognition.models import (
     InvoiceCategory,
     InvoiceRecognitionTask,
@@ -297,6 +297,37 @@ class InvoiceRecognitionService:
         ]
 
         return {"groups": groups, "total": total, "duplicates": dup_list}
+
+    def delete_record(self, task_id: int, record_id: int, *, user: Any | None = None) -> str:
+        """删除单张发票记录（原件文件一并删），返回被删记录的原始文件名。
+
+        业务背景：一批票里混进一张不属于本次报销的票（如开到别家所的），必须能
+        单独剔掉——否则只能整任务重传，而重传会把已确认的分组、合并全部冲掉。
+
+        顺序是「先删库、再删文件」：库删失败时文件还在，不会出现「文件没了但记录
+        还在」的残废行；文件删失败（被删/被占用）只留一个孤儿文件并打日志，不影响
+        已经完成的删除语义。
+
+        归属校验与其它接口同口径：非 superuser 只能删自己任务下的记录。
+        """
+        task = self._get_task_for_user(task_id, user)
+        record = InvoiceRecord.objects.filter(task=task, pk=record_id).first()
+        if record is None:
+            raise InvoiceRecord.DoesNotExist(record_id)
+
+        filename = record.original_filename
+        file_path = record.file_path
+        record.delete()
+        # 删掉的若正好是别人的「重复判定基准」，指向它的行会留下悬空 ID
+        # （页面会显示「与记录#N重复」但 N 已不存在），顺手清掉引用。
+        # 去重是跨任务比对的（同号票可能落在别的任务里），所以这里不按 task 过滤。
+        cleared = InvoiceRecord.objects.filter(duplicate_of_id=record_id).update(duplicate_of_id=None)
+        if cleared:
+            logger.info("清理悬空的重复引用: task_id=%s, deleted_record_id=%s, rows=%s", task_id, record_id, cleared)
+        if file_path and not delete_media_file(file_path):
+            logger.warning("发票记录已删，但原件文件未能删除: %s", file_path)
+        logger.info("已删除发票记录: task_id=%s, record_id=%s, file=%s", task_id, record_id, filename)
+        return filename
 
     def get_category_subtotal(self, task_id: int, category: str) -> Decimal:
         result = InvoiceRecord.objects.filter(

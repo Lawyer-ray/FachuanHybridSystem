@@ -6,6 +6,7 @@ import io
 import logging
 import re
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,28 @@ from apps.invoice_recognition.models import InvoiceCategory, InvoiceRecognitionT
 logger = logging.getLogger(__name__)
 
 _ILLEGAL_CHARS_RE = re.compile(r'[\\/:*?"<>|]')
+
+# 允许在浏览器里 inline 预览的扩展名 —— 只收「渲染不出来也执行不了脚本」的类型。
+# 不在此表里的（html/svg/xml/js 等）一律 application/octet-stream + 附件下载，
+# 否则同源返回会被浏览器当页面执行（存储型 XSS）。
+_INLINE_PREVIEW_CONTENT_TYPES: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+
+
+@dataclass(frozen=True)
+class InvoicePreviewTarget:
+    """单张发票预览目标：定位到磁盘上的原件 + 安全的响应类型。"""
+
+    path: Path
+    filename: str
+    content_type: str
+    inline: bool
 
 
 class InvoiceDownloadService:
@@ -56,6 +79,29 @@ class InvoiceDownloadService:
             logger.warning("发票文件不存在: %s", abs_path)
             raise FileNotFoundError(f"文件不存在: {abs_path}")
         return abs_path, record.original_filename
+
+    def build_preview(
+        self,
+        invoice_id: int,
+        task_id: int | None = None,
+        *,
+        user: Any | None = None,
+    ) -> InvoicePreviewTarget:
+        """定位单张发票原件，给出浏览器可 inline 渲染的响应类型。
+
+        与下载共用 ``download_single`` 的定位与归属校验（不存在 / 越权 / 文件被清理
+        一律在那里抛 FileNotFoundError / DoesNotExist，由 API 层转 404）。
+        白名单外的扩展名不报错——转为 ``application/octet-stream`` + 附件下载，
+        调用方根据 ``inline`` 字段决定 Content-Disposition。
+        """
+        abs_path, filename = self.download_single(invoice_id, task_id, user=user)
+        content_type = _INLINE_PREVIEW_CONTENT_TYPES.get(abs_path.suffix.lower())
+        if content_type is None:
+            logger.info("发票格式不支持在线预览，转为下载: id=%s, file=%s", invoice_id, abs_path.name)
+            return InvoicePreviewTarget(
+                path=abs_path, filename=filename, content_type="application/octet-stream", inline=False
+            )
+        return InvoicePreviewTarget(path=abs_path, filename=filename, content_type=content_type, inline=True)
 
     def download_by_category(
         self, task_id: int, category: str, fmt: str = "zip", *, user: Any | None = None

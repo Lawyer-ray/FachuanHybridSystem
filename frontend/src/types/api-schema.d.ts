@@ -6336,6 +6336,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/invoice-recognition/{task_id}/records/{record_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Invoice Record
+         * @description 删除单张发票记录（原件文件同删，任务合计与分组随之重算）。
+         *
+         *     用途：一批票里混进一张不属于本次报销的票（比如开到别家所的），需要单独
+         *     剔掉。直接删记录而不是重传整个任务——重传会把已确认的分组合并全部冲掉。
+         */
+        delete: operations["apps_invoice_recognition_api_invoice_recognition_api_delete_invoice_record"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/invoice-recognition/{task_id}/status": {
         parameters: {
             query?: never;
@@ -6368,6 +6391,29 @@ export interface paths {
          * @description 灵活下载：scope=single/category/all，fmt=pdf/zip
          */
         get: operations["apps_invoice_recognition_api_invoice_recognition_api_download_invoices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invoice-recognition/{task_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Invoice
+         * @description 在浏览器里单独预览一张发票（PDF / 图片 inline 返回，其余转下载）。
+         *
+         *     与下载分开成独立路由：预览不该吃掉 ``/download`` 的导出限流额度，
+         *     也要把“文件已被清理”“记录不属于本任务”翻成 404 而非 500。
+         */
+        get: operations["apps_invoice_recognition_api_invoice_recognition_api_preview_invoice"];
         put?: never;
         post?: never;
         delete?: never;
@@ -14884,6 +14930,41 @@ export interface paths {
          * @description 恢复已删除的记忆。
          */
         post: operations["apps_agent_api_memory_api_restore_memory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insight/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询当前律师的办案事件时间线 */
+        get: operations["apps_insight_api_list_events"];
+        put?: never;
+        /** 批量上报前端焦点与路由事件 */
+        post: operations["apps_insight_api_ingest_client_events"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/insight/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询当前律师近 N 小时事件汇总 */
+        get: operations["apps_insight_api_get_activity_summary"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -33507,6 +33588,149 @@ export interface components {
              */
             acknowledged_firm_wide: boolean;
         };
+        /** ClientEventBatchOut */
+        ClientEventBatchOut: {
+            /** Accepted */
+            accepted: number;
+        };
+        /**
+         * ClientActivityEventIn
+         * @description 前端焦点/路由/停留单条上报载荷。
+         */
+        ClientActivityEventIn: {
+            /**
+             * Kind
+             * @description 事件类型：nav / focus / dwell
+             * @default nav
+             */
+            kind: string;
+            /**
+             * Tab Id
+             * @description 标签页唯一标识
+             * @default
+             */
+            tab_id: string;
+            /**
+             * Route
+             * @description 当前前端路由路径
+             * @default
+             */
+            route: string;
+            /**
+             * Action
+             * @description 前端动作标识
+             * @default
+             */
+            action: string;
+            /**
+             * Target Type
+             * @description 聚焦对象类型
+             * @default
+             */
+            target_type: string;
+            /**
+             * Target Id
+             * @description 聚焦对象 ID
+             */
+            target_id?: number | null;
+            /**
+             * Case Id
+             * @description 当前关联案件 ID
+             */
+            case_id?: number | null;
+            /**
+             * Contract Id
+             * @description 当前关联合同 ID
+             */
+            contract_id?: number | null;
+            /**
+             * Dwell Ms
+             * @description 页面或对象停留毫秒数
+             */
+            dwell_ms?: number | null;
+            /**
+             * Is Typing
+             * @description 律师是否正在输入
+             * @default false
+             */
+            is_typing: boolean;
+            /**
+             * Summary
+             * @description 轻量白名单元信息
+             */
+            summary?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * ClientEventBatchIn
+         * @description 前端批量上报载荷（单次最多 50 条）。
+         */
+        ClientEventBatchIn: {
+            /** Events */
+            events?: components["schemas"]["ClientActivityEventIn"][];
+        };
+        /** ActivityEventListOut */
+        ActivityEventListOut: {
+            /** Items */
+            items: components["schemas"]["ActivityEventOut"][];
+            /** Count */
+            count: number;
+        };
+        /** ActivityEventOut */
+        ActivityEventOut: {
+            /** Seq */
+            seq: number;
+            /** Source */
+            source: string;
+            /** Kind */
+            kind: string;
+            /** Tab Id */
+            tab_id: string;
+            /** Route */
+            route: string;
+            /** Method */
+            method: string;
+            /** Action */
+            action: string;
+            /** Target Type */
+            target_type: string;
+            /** Target Id */
+            target_id: number | null;
+            /** Case Id */
+            case_id: number | null;
+            /** Contract Id */
+            contract_id: number | null;
+            /** Status Code */
+            status_code: number | null;
+            /** Dwell Ms */
+            dwell_ms: number | null;
+            /** Is Typing */
+            is_typing: boolean;
+            /** Summary */
+            summary: {
+                [key: string]: unknown;
+            };
+            /** Created At */
+            created_at: string;
+        };
+        /** ActivitySummaryOut */
+        ActivitySummaryOut: {
+            /** Window Hours */
+            window_hours: number;
+            /** Total */
+            total: number;
+            /** By Source */
+            by_source: {
+                [key: string]: number;
+            };
+            /** By Kind */
+            by_kind: {
+                [key: string]: number;
+            };
+            /** Active Case Ids */
+            active_case_ids: number[];
+        };
         /** JobSubmitOut */
         JobSubmitOut: {
             /** Job Id */
@@ -42378,6 +42602,27 @@ export interface operations {
             };
         };
     };
+    apps_invoice_recognition_api_invoice_recognition_api_delete_invoice_record: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+                record_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_invoice_recognition_api_invoice_recognition_api_get_task_status: {
         parameters: {
             query?: never;
@@ -42405,6 +42650,28 @@ export interface operations {
                 fmt?: string;
                 invoice_id?: number | null;
                 category?: string | null;
+            };
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_invoice_recognition_api_invoice_recognition_api_preview_invoice: {
+        parameters: {
+            query: {
+                invoice_id: number;
             };
             header?: never;
             path: {
@@ -52811,6 +53078,79 @@ export interface operations {
             };
         };
     };
+    apps_insight_api_list_events: {
+        parameters: {
+            query?: {
+                case_id?: number | null;
+                contract_id?: number | null;
+                source?: string | null;
+                since?: string | null;
+                limit?: number;
+                ascending?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityEventListOut"];
+                };
+            };
+        };
+    };
+    apps_insight_api_ingest_client_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientEventBatchIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientEventBatchOut"];
+                };
+            };
+        };
+    };
+    apps_insight_api_get_activity_summary: {
+        parameters: {
+            query?: {
+                hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivitySummaryOut"];
+                };
+            };
+        };
+    };
     apps_doc_converter_api_doc_converter_api_list_conversion_jobs: {
         parameters: {
             query?: {
@@ -53979,4 +54319,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 7cdd5a5e71a7409c5a7440a7e74c75b80b7c1c7afe0dae435d1aa1689712c32e
+// openapi-json-sha256: 3a539ac6082929c8960cab0b7edb43bf246e418e6a70a432ba0bf261eb996a80
