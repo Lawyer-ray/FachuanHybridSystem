@@ -130,13 +130,15 @@ class TestEmptyResultCacheTimeout:
 
     def test_empty_result_uses_short_timeout(self):
         from apps.core.infrastructure import CacheTimeout
+        from apps.documents.services.template.template_matching_service import _cache_timeout_for
 
-        assert TemplateMatchingService._cache_timeout_for([]) == CacheTimeout.get_short()
+        assert _cache_timeout_for([]) == CacheTimeout.get_short()
 
     def test_matched_result_uses_long_timeout(self):
         from apps.core.infrastructure import CacheTimeout
+        from apps.documents.services.template.template_matching_service import _cache_timeout_for
 
-        assert TemplateMatchingService._cache_timeout_for([{"id": 1}]) == CacheTimeout.get_long()
+        assert _cache_timeout_for([{"id": 1}]) == CacheTimeout.get_long()
 
     @patch(f"{SVC_PATH}.cache")
     @patch(f"{SVC_PATH}.TemplateMatchingService._get_folder_templates_cache_version", return_value=1)
