@@ -459,3 +459,91 @@ def test_delete_invoice_record_drops_it_from_every_total(authenticated_client, t
     html = listing.content.decode("utf-8")
     assert "¥1000.00" in html
     assert "¥1200.00" not in html
+
+
+# ===================================================================
+# 费用科目自动分类（服务端下发 expense_subject + 有效分组配置）
+# ===================================================================
+
+
+def _make_record(task: Any, *, project_name: str, seller_name: str = "", amount: str = "100.00") -> Any:
+    from decimal import Decimal
+
+    from apps.invoice_recognition.models import InvoiceRecord
+
+    return InvoiceRecord.objects.create(
+        task=task,
+        file_path="",
+        original_filename=f"{project_name or 'x'}.pdf",
+        project_name=project_name,
+        seller_name=seller_name,
+        status="success",
+        total_amount=Decimal(amount),
+    )
+
+
+@pytest.mark.django_db
+def test_status_payload_carries_expense_subject(authenticated_client):
+    """任务页靠 /status 里的 expense_subject 自动分组：碎键各归各的科目。"""
+    from apps.invoice_recognition.services.invoice_recognition_service import reset_subject_map_cache
+
+    reset_subject_map_cache()
+    task = _make_ir_task("科目任务")
+    _make_record(task, project_name="机票款")
+    _make_record(task, project_name="餐饮费")
+    _make_record(task, project_name="*汽油*95号")
+    _make_record(task, project_name="男衬衫")  # 认不出 → None，不硬塞
+    _make_record(task, project_name="", seller_name="佛山市某餐饮服务有限公司")  # 项目名缺失 → 销方兜底
+
+    data = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/status").json()
+    subjects = {record["project_key"]: record["expense_subject"] for record in data["records"]}
+
+    assert subjects["机票款"] == "差旅费"
+    assert subjects["餐饮费"] == "餐饮费"
+    assert subjects["*汽油*95号"] == "汽油费"
+    assert subjects["男衬衫"] is None
+    assert subjects["other"] == "餐饮费"  # key 落到类目，科目由销方名判定
+
+
+@pytest.mark.django_db
+def test_status_uses_learned_mapping_from_past_tasks(authenticated_client):
+    """历史任务里手调过的分组要变成下一次的默认（学习复用）。"""
+    from apps.invoice_recognition.services.invoice_recognition_service import reset_subject_map_cache
+
+    old = _make_ir_task("上一单")
+    old.merge_config = [{"id": "男衬衫", "name": "员工福利", "keys": ["男衬衫"]}]
+    old.save(update_fields=["merge_config"])
+    reset_subject_map_cache()
+
+    task = _make_ir_task("这一单")
+    _make_record(task, project_name="男衬衫")
+
+    data = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/status").json()
+
+    assert data["records"][0]["expense_subject"] == "员工福利"
+
+
+@pytest.mark.django_db
+def test_effective_merge_config_fills_new_keys_into_existing_subject_group():
+    """任务页首屏配置：已保存配置原样保留，新 key 自动并进同名科目组。"""
+    from unittest.mock import MagicMock
+
+    from apps.invoice_recognition.services.invoice_recognition_service import (
+        InvoiceRecognitionService,
+        reset_subject_map_cache,
+    )
+
+    reset_subject_map_cache()
+    task = _make_ir_task("有效配置")
+    task.merge_config = [{"id": "餐费", "name": "餐饮费", "keys": ["餐费"]}]
+    task.save(update_fields=["merge_config"])
+    _make_record(task, project_name="餐费")
+    _make_record(task, project_name="餐饮服务")  # 新变体，用户还没调过
+    _make_record(task, project_name="机票款")
+
+    service = InvoiceRecognitionService(ocr_service=MagicMock(), pdf_extractor=MagicMock(), parser=MagicMock())
+    config = service.get_effective_merge_config(task.id)
+
+    names = {group["name"]: group["keys"] for group in config}
+    assert names["餐饮费"] == ["餐费", "餐饮服务"]
+    assert names["差旅费"] == ["机票款"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -43,7 +44,10 @@ class InvoiceParser:
     _CODE_PATTERN: re.Pattern[str] = re.compile(r"(?:发票代码|No\.)[^\d]*(\d{10,12})")
     _NUMBER_PATTERN: re.Pattern[str] = re.compile(r"(?:发\s*票\s*号\s*码|No\.)[^\d]*(\d{20}|\d{8})(?!\d)")
     _NUMBER_FALLBACK_20: re.Pattern[str] = re.compile(r"(?<!\d)(\d{20})(?!\d)")
-    _PROJECT_PATTERN: re.Pattern[str] = re.compile(r"\*[^*]+\*([^\s\n\r]{2,50})")
+    #: 项目名称列版式：``*类别*名称``。商家会把名称重复写两遍（实测 ``*汽油**汽油*95号``），
+    #: 所以允许前置**多个**星号段，且捕获段禁止再含 ``*``——旧正则只取第一段，会把
+    #: 项目名抽成 ``*汽油*95号``（带星号的脏 key，前端只能当成另一个分组）。
+    _PROJECT_PATTERN: re.Pattern[str] = re.compile(r"(?:\*[^*\n\r]{1,40}\*)+\s*([^\s\n\r*]{2,50})")
     _DATE_CN_PATTERN: re.Pattern[str] = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
     _DATE_ISO_PATTERN: re.Pattern[str] = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
     # 金额字符类必须带负号：红字发票的「合计」「价税合计」印成 ``¥-37735.85`` /
@@ -82,6 +86,11 @@ class InvoiceParser:
         ("增值税专用发票", "vat_special"),
         ("增值税电子普通发票", "vat_electronic"),
         ("电子普通发票", "vat_electronic"),
+        # 2026 全量数电票票头印的是「电子发票（普通发票）」——旧关键词表一个都不匹配，
+        # 实测任务 14 的 46 张票 100% 落到 other。匹配前统一 NFKC，全/半角括号算同一串。
+        ("电子发票(普通发票)", "vat_electronic"),
+        ("电子发票(专用发票)", "vat_special"),
+        ("电子发票(增值税专用发票)", "vat_special"),
         ("增值税普通发票", "vat_normal"),
         ("机动车销售统一发票", "vehicle_sales"),
         ("铁路电子客票", "train_ticket"),
@@ -138,9 +147,14 @@ class InvoiceParser:
         )
 
     def detect_category(self, raw_text: str) -> str:
-        """根据关键词判定发票类目，无法判定时返回 'other'"""
+        """根据关键词判定发票类目，无法判定时返回 'other'。
+
+        匹配前做 NFKC 归一：数电票票头是「电子发票（普通发票）」这类全角括号写法，
+        直接按子串比会把全/半角当两回事（2026-12-14 实测 46/46 全落 other）。
+        """
+        text = unicodedata.normalize("NFKC", raw_text or "")
         for keyword, category in self._CATEGORY_KEYWORDS:
-            if keyword in raw_text:
+            if keyword in text:
                 return category
         return "other"
 

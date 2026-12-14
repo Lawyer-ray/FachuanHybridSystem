@@ -241,3 +241,28 @@ class TestInvoiceParserFormatToText:
         assert "金额:" in text
         assert "税额:" in text
         assert "价税合计:" in text
+
+
+class TestInvoiceParserDigit2026Invoice:
+    """2026 数电票实测样本：票头「电子发票（普通发票）」+ 项目名重复写的版式。"""
+
+    def test_category_recognises_digit_invoice_header(self) -> None:
+        p = InvoiceParser()
+        assert p.detect_category("电子发票（普通发票）\n发票号码：26…") == "vat_electronic"
+        assert p.detect_category("电子发票(普通发票)") == "vat_electronic"
+        assert p.detect_category("电子发票（增值税专用发票）") == "vat_special"
+        assert p.detect_category("电子发票（专用发票）") == "vat_special"
+
+    def test_category_still_falls_back_to_other(self) -> None:
+        assert InvoiceParser().detect_category("随便一段文本") == "other"
+
+    def test_project_name_with_duplicated_star_segments(self) -> None:
+        """实测 ``*汽油**汽油*95号``：旧正则把项目名抽成带星号的 ``*汽油*95号``。"""
+        p = InvoiceParser()
+        line = "*汽油**汽油*95号 车用 升 23.58 7.7874604997485 183.63 13% 23.87"
+
+        assert p._extract_project_name(line) == "95号"
+
+    def test_project_name_normal_line_unchanged(self) -> None:
+        p = InvoiceParser()
+        assert p._extract_project_name("*生产生活服务*代订房费 5884.91 6% 353.09") == "代订房费"
