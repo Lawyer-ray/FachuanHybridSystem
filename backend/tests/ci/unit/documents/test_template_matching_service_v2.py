@@ -125,6 +125,50 @@ class TestMatchesCaseFolderTemplate:
         assert self.svc._matches_case_folder_template(tpl, "civil", {"plaintiff"}) is False
 
 
+class TestEmptyResultCacheTimeout:
+    """空结果只能短缓存：否则模板恢复后界面仍会长时间显示「无匹配模板」。"""
+
+    def test_empty_result_uses_short_timeout(self):
+        from apps.core.infrastructure import CacheTimeout
+
+        assert TemplateMatchingService._cache_timeout_for([]) == CacheTimeout.get_short()
+
+    def test_matched_result_uses_long_timeout(self):
+        from apps.core.infrastructure import CacheTimeout
+
+        assert TemplateMatchingService._cache_timeout_for([{"id": 1}]) == CacheTimeout.get_long()
+
+    @patch(f"{SVC_PATH}.cache")
+    @patch(f"{SVC_PATH}.TemplateMatchingService._get_folder_templates_cache_version", return_value=1)
+    def test_folder_templates_empty_cached_short(self, _mock_version, mock_cache):
+        mock_cache.get.return_value = None
+        with patch(f"{SVC_PATH}.FolderTemplate") as mock_model:
+            mock_model.objects.filter.return_value = []
+            assert TemplateMatchingService().find_matching_folder_templates("contract", "civil") == []
+
+        from apps.core.infrastructure import CacheTimeout
+
+        assert mock_cache.set.call_args[0][2] == CacheTimeout.get_short()
+
+    @patch(f"{SVC_PATH}.cache")
+    @patch(f"{SVC_PATH}.TemplateMatchingService._get_folder_templates_cache_version", return_value=1)
+    def test_folder_templates_hit_cached_long(self, _mock_version, mock_cache):
+        mock_cache.get.return_value = None
+        matched = MagicMock()
+        matched.id = 1
+        matched.name = "合同文件夹"
+        matched.contract_types = ["all"]
+        with patch(f"{SVC_PATH}.FolderTemplate") as mock_model:
+            mock_model.objects.filter.return_value = [matched]
+            assert TemplateMatchingService().find_matching_folder_templates("contract", "civil") == [
+                {"id": 1, "name": "合同文件夹"}
+            ]
+
+        from apps.core.infrastructure import CacheTimeout
+
+        assert mock_cache.set.call_args[0][2] == CacheTimeout.get_long()
+
+
 class TestCheckHasMatchingTemplates:
     def test_empty_case_type_raises(self):
         with pytest.raises(ValidationException):

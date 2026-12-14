@@ -143,6 +143,25 @@ class TestGetCacheConfig:
                 config = get_cache_config()
         assert "redis" in config["default"]["BACKEND"].lower()
 
+    def test_key_prefix_isolated_per_database(self) -> None:
+        """库名必须并进键前缀：否则共用 Redis 的测试库会把空结果写进开发库的键。"""
+        with patch("apps.core.config.django_runtime.resolve_cache_redis_url", return_value="redis://localhost:6379/0"):
+            with patch("apps.core.infrastructure.cache._safe_get_config", return_value="lawfirm"):
+                from apps.core.infrastructure.cache import get_cache_key_prefix
+
+                dev = get_cache_key_prefix("fachuan_dev")
+                test = get_cache_key_prefix("test_fachuan_dev")
+        assert dev == "lawfirm:fachuan_dev"
+        assert test == "lawfirm:test_fachuan_dev"
+        assert dev != test
+        assert not test.startswith(dev)
+
+    def test_key_prefix_falls_back_when_db_name_missing(self) -> None:
+        with patch("apps.core.infrastructure.cache._safe_get_config", return_value="lawfirm"):
+            from apps.core.infrastructure.cache import get_cache_key_prefix
+
+            assert get_cache_key_prefix(None) == "lawfirm:empty"
+
 
 # ===========================================================================
 # CacheKeys

@@ -94,17 +94,42 @@ def _normalize_key_component(value: str, *, max_len: int = 64) -> str:
     return f"{cleaned}-{_hash_key_component(raw)}"
 
 
-def get_cache_config() -> dict[str, Any]:
+def get_cache_key_prefix(db_name: str | None = None) -> str:
+    """缓存键命名空间：配置的前缀 + 库名。
+
+    为什么把库名并进前缀：同一个 Redis 会被**不同数据库**的进程共用。本机就是
+    「pytest 跑 test_fachuan_dev + 开发栈跑 fachuan_dev」共用一个 127.0.0.1:6379/0。
+    共命名空间时，测试在空库上查出的「无匹配」结果会以 ``documents:matching:*``
+    写进开发栈正在读的键：2026-12-14 实测合同详情页「匹配的模板」全部变成无匹配、
+    「生成文件夹」按钮变灰，事后要等 1 小时缓存过期才自愈。库名各不相同，并入前缀后
+    两边键互不可见；同一套栈的 uvicorn / qcluster / mcp_server / broker 用同一个
+    DB_NAME，键仍完全一致，不影响任何跨进程协作。
+
+    Args:
+        db_name: 当前连接的数据库名；为空时退化为 ``default`` 命名空间。
+
+    Returns:
+        形如 ``lawfirm:fachuan_dev`` 的键前缀。
+    """
+    prefix = str(_safe_get_config("performance.cache.key_prefix", "lawfirm") or "lawfirm")
+    return f"{prefix}:{_normalize_key_component(str(db_name or ''))}"
+
+
+def get_cache_config(db_name: str | None = None) -> dict[str, Any]:
     """
     获取缓存配置
 
     优先使用 Redis（通过 REDIS_URL 或 DJANGO_CACHE_REDIS_URL 配置），
     未配置则回退到 Django 内置的本地内存缓存。
 
+    Args:
+        db_name: 当前连接的数据库名，用于隔离缓存命名空间（见 ``get_cache_key_prefix``）。
+
     Returns:
         Django CACHES 配置字典
     """
     default_timeout = _safe_get_config("performance.cache.default_timeout", 300)
+    key_prefix = get_cache_key_prefix(db_name)
 
     from apps.core.config.django_runtime import resolve_cache_redis_url
 
@@ -114,7 +139,7 @@ def get_cache_config() -> dict[str, Any]:
             "default": {
                 "BACKEND": "django.core.cache.backends.redis.RedisCache",
                 "LOCATION": redis_url,
-                "KEY_PREFIX": _safe_get_config("performance.cache.key_prefix", "lawfirm"),
+                "KEY_PREFIX": key_prefix,
                 "TIMEOUT": default_timeout,
             }
         }
@@ -126,7 +151,7 @@ def get_cache_config() -> dict[str, Any]:
             "OPTIONS": {
                 "MAX_ENTRIES": 1000,
             },
-            "KEY_PREFIX": _safe_get_config("performance.cache.key_prefix", "lawfirm"),
+            "KEY_PREFIX": key_prefix,
             "TIMEOUT": default_timeout,
         }
     }
