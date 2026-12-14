@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.http import HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from ninja import File, Router
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
 from apps.core.http.download import content_disposition
+from apps.core.http.streaming import build_range_file_response
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.auth import JWTOrSessionAuth
 
@@ -151,6 +152,28 @@ async def upload_invoices(  # pragma: no cover
     return _batch_envelope(record_list)
 
 
+@router.delete("/{task_id}/records/{record_id}")
+async def delete_invoice_record(
+    request: Any,
+    task_id: int,
+    record_id: int,
+) -> dict[str, Any]:
+    """删除单张发票记录（原件文件同删，任务合计与分组随之重算）。
+
+    用途：一批票里混进一张不属于本次报销的票（比如开到别家所的），需要单独
+    剔掉。直接删记录而不是重传整个任务——重传会把已确认的分组合并全部冲掉。
+    """
+    from django.core.exceptions import ObjectDoesNotExist
+
+    service = _get_recognition_service()
+    user = getattr(request, "user", None)
+    try:
+        filename = await sync_to_async(service.delete_record, thread_sensitive=False)(task_id, record_id, user=user)
+    except ObjectDoesNotExist:
+        raise HttpError(404, "任务或发票记录不存在") from None
+    return {"success": True, "deleted": filename}
+
+
 @router.get("/{task_id}/status")
 def get_task_status(  # pragma: no cover
     request: Any,
@@ -233,4 +256,40 @@ def download_invoices(  # pragma: no cover
     response = HttpResponse(data, content_type=content_type)
     # 解耦（2026-10-19）：裸拼改走统一 RFC 5987 实现（中文/特殊字符文件名安全转义）
     response["Content-Disposition"] = content_disposition(filename)
+    return response
+
+
+@router.get("/{task_id}/preview")
+def preview_invoice(
+    request: HttpRequest,
+    task_id: int,
+    invoice_id: int,
+) -> HttpResponseBase:
+    """在浏览器里单独预览一张发票（PDF / 图片 inline 返回，其余转下载）。
+
+    与下载分开成独立路由：预览不该吃掉 ``/download`` 的导出限流额度，
+    也要把“文件已被清理”“记录不属于本任务”翻成 404 而非 500。
+    """
+    from django.core.exceptions import ObjectDoesNotExist
+
+    service = _get_download_service()
+    user = getattr(request, "user", None)
+    try:
+        target = service.build_preview(invoice_id, task_id, user=user)
+    except ObjectDoesNotExist:
+        raise HttpError(404, "任务或发票不存在") from None
+    except FileNotFoundError as exc:
+        raise HttpError(404, "发票文件不存在（可能已被清理）") from exc
+
+    # Range 支持：浏览器内置 PDF 阅读器会先发 Range 探测，没有 Accept-Ranges
+    # 时大文件只能整份缓冲才能翻页。安全头（nosniff / 危险类型强制下载）也走同一入口。
+    response = build_range_file_response(
+        request,
+        str(target.path),
+        content_type=target.content_type,
+        as_attachment=not target.inline,
+        filename=target.filename,
+    )
+    if response.status_code == 404:
+        raise HttpError(404, "发票文件不存在（可能已被清理）")
     return response

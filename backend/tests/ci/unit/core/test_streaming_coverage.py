@@ -113,6 +113,25 @@ class TestBuildRangeFileResponse:
         response = build_range_file_response(request, temp_file, as_attachment=True)
         assert "attachment" in response.get("Content-Disposition", "")
 
+    def test_inline_filename_sets_inline_disposition(self, temp_file: str) -> None:
+        """传了业务原名（发票文件名）：inline 也带 Content-Disposition，且用原名而非落盘 UUID。"""
+        from apps.core.http.streaming import build_range_file_response
+
+        request = _make_request()
+        response = build_range_file_response(request, temp_file, filename="酒店发票.pdf")
+        disposition = response.get("Content-Disposition", "")
+        assert disposition.startswith("inline")
+        assert "filename*=UTF-8''" in disposition
+
+    def test_disposition_falls_back_to_disk_basename(self, temp_file: str) -> None:
+        """旧行为不变：没传原名时 inline 挂磁盘文件名（Django FileResponse 的默认约定）。"""
+        from apps.core.http.streaming import build_range_file_response
+
+        request = _make_request()
+        response = build_range_file_response(request, temp_file)
+        assert response.get("Content-Disposition", "").startswith("inline")
+        assert os.path.basename(temp_file) in response.get("Content-Disposition", "")
+
     def test_dangerous_content_type_forced_to_octet(self, temp_file: str) -> None:
         from apps.core.http.streaming import build_range_file_response
 

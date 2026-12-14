@@ -101,7 +101,7 @@
             <!-- 分组列表 -->
             <template x-for="(group, gIdx) in displayGroups" :key="group.key">
                 <div class="ir-category-group">
-                    <div class="ir-category-header" @click="toggleGroup(group.key)">
+                    <div class="ir-category-header" @click="toggleGroup(group)">
                         <div class="category-title">
                             <span x-text="group.label"></span>
                             <template x-if="group.mergedKeys && group.mergedKeys.length > 1">
@@ -111,10 +111,10 @@
                         <div class="category-stats">
                             <span><span x-text="group.records.length"></span> {% trans "张" %}</span>
                             <span class="category-subtotal">¥<span x-text="group.subtotal.toFixed(2)"></span></span>
-                            <span class="toggle-icon" :class="{ open: openGroups[group.key] }">▼</span>
+                            <span class="toggle-icon" :class="{ open: isGroupOpen(group) }">▼</span>
                         </div>
                     </div>
-                    <div x-show="openGroups[group.key]" x-transition>
+                    <div x-show="isGroupOpen(group)" x-transition>
                         <table class="ir-invoice-table">
                             <thead>
                                 <tr>
@@ -143,8 +143,10 @@
                                         <td>
                                             <span class="ir-record-status" :class="record.status" x-text="recordStatusLabel(record.status)"></span>
                                         </td>
-                                        <td>
+                                        <td style="white-space: nowrap;">
+                                            <button type="button" class="ir-record-preview" @click.stop="previewRecord(record)">{% trans "预览" %}</button>
                                             <button type="button" class="button" style="padding: 3px 10px; font-size: 0.8rem;" @click.stop="downloadSingle(record.id)">{% trans "下载" %}</button>
+                                            <button type="button" class="ir-record-delete" @click.stop="deleteRecord(record)">{% trans "删除" %}</button>
                                         </td>
                                     </tr>
                                 </template>
@@ -171,6 +173,7 @@
                             <th>{% trans "开票日期" %}</th>
                             <th>{% trans "价税合计" %}</th>
                             <th>{% trans "重复原因" %}</th>
+                            <th>{% trans "操作" %}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -187,6 +190,10 @@
                                     <template x-if="!record.total_amount"><span>-</span></template>
                                 </td>
                                 <td x-text="getDuplicateReason(record)" style="color:var(--fc-error-text);font-size:0.8rem;"></td>
+                                <td style="white-space: nowrap;">
+                                    <button type="button" class="ir-record-preview" @click.stop="previewRecord(record)">{% trans "预览" %}</button>
+                                    <button type="button" class="ir-record-delete" @click.stop="deleteRecord(record)">{% trans "删除" %}</button>
+                                </td>
                             </tr>
                         </template>
                     </tbody>
@@ -211,6 +218,40 @@
         <div class="ir-empty-state">{% trans "暂无发票记录，请上传发票文件开始识别" %}</div>
     </template>
 
+    <!-- 单张发票预览（遮罩内嵌 PDF / 图片，不离开任务页） -->
+    <div
+        class="ir-preview-mask"
+        x-show="previewOpen"
+        x-cloak
+        @click.self="closePreview()"
+        @keydown.escape.window="closePreview()"
+    >
+        <div class="ir-preview-dialog">
+            <div class="ir-preview-header">
+                <span class="ir-preview-title" x-text="previewName"></span>
+                <div class="ir-preview-actions">
+                    <a class="ir-preview-link" :href="previewUrl" target="_blank" rel="noopener" x-show="previewKind !== 'other' && !!previewUrl">{% trans "新标签页打开" %}</a>
+                    <button type="button" class="ir-preview-close" @click="closePreview()" title="{% trans '关闭' %}">✕</button>
+                </div>
+            </div>
+            <div class="ir-preview-body">
+                <div x-show="previewLoading" class="ir-preview-hint">{% trans "加载中..." %}</div>
+                <template x-if="!previewLoading && previewKind === 'image'">
+                    <img :src="previewUrl" :alt="previewName" class="ir-preview-image">
+                </template>
+                <template x-if="!previewLoading && previewKind === 'pdf'">
+                    <iframe :src="previewUrl" class="ir-preview-frame" title="{% trans '发票预览' %}"></iframe>
+                </template>
+                <template x-if="!previewLoading && previewKind === 'other'">
+                    <div class="ir-preview-hint">
+                        <p>{% trans "该格式不支持在线预览，请下载后用本地应用查看。" %}</p>
+                        <button type="button" class="button" @click.stop="downloadSingle(previewRecordId)">{% trans "下载原件" %}</button>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
 </div>
 
 <script>
@@ -229,6 +270,13 @@ function invoiceApp() {
         uploadMessage: '',
         uploadMessageType: 'success',
         pollingTimer: null,
+        // 单张预览
+        previewOpen: false,
+        previewLoading: false,
+        previewUrl: '',
+        previewKind: '',   // pdf / image / other
+        previewName: '',
+        previewRecordId: null,
         // 合并分组
         showMergePanel: false,
         mergedGroups: {{ invoice_task.merge_config|default:"[]"|safe }},
@@ -288,13 +336,24 @@ function invoiceApp() {
             return labels[status] || status;
         },
 
-        toggleGroup(key) {
-            this.openGroups[key] = !this.openGroups[key];
+        isGroupOpen(group) {
+            // 合并组（__mg_N）在 openGroups 里永远不会有初始值；默认展开，
+            // 只有用户手动折叠过（显式 false）才收起来——否则一进页面所有分组
+            // 都是收着的，想单张预览/删除还得先把每组点开。
+            return this.openGroups[group.key] !== false;
+        },
+
+        toggleGroup(group) {
+            this.openGroups[group.key] = !this.isGroupOpen(group);
         },
 
         getCsrfToken() {
             const c = document.cookie.split(';').find(x => x.trim().startsWith('csrftoken='));
-            return c ? c.split('=')[1].trim() : '';
+            if (c) return c.split('=')[1].trim();
+            // 生产环境 CSRF_COOKIE_HTTPONLY=True，JS 读不到 cookie：退回表单里的
+            // csrfmiddlewaretoken（Django 接受带掩码的 token，上传/删除都走这里）。
+            const input = document.querySelector('input[name=csrfmiddlewaretoken]');
+            return input ? input.value : '';
         },
 
         handleDrop(e) {
@@ -383,10 +442,15 @@ function invoiceApp() {
                 groupMap[key].subtotal += parseFloat(r.total_amount || 0);
             }
             this.groups = Object.values(groupMap);
-            // 初始化 openGroups
-            this.groups.forEach(g => {
-                if (this.openGroups[g.key] === undefined) this.openGroups[g.key] = true;
-            });
+            // 删票后整组可能没票了：把合并配置里失效的 key 剔掉，否则保存任务时
+            // 会把指向空组的配置写回 merge_config；手工新建的空组（__new_ 前缀）保留。
+            const liveKeys = new Set(this.groups.map(g => g.key));
+            this.mergedGroups = this.mergedGroups
+                .map(mg => {
+                    const keys = (mg.keys || []).filter(k => liveKeys.has(k));
+                    return keys.length === (mg.keys || []).length ? mg : { ...mg, keys };
+                })
+                .filter(mg => (mg.keys || []).length > 0 || String(mg.id || '').startsWith('__new_'));
             // 初始化 mergedGroups：已有保存配置则保留，只补充新 key
             const existingKeys = new Set(this.mergedGroups.flatMap(mg => mg.keys));
             const newKeys = this.groups.map(g => g.key).filter(k => !existingKeys.has(k));
@@ -492,6 +556,69 @@ function invoiceApp() {
 
         downloadSingle(invoiceId) {
             window.location.href = `/api/v1/invoice-recognition/${this.taskId}/download?scope=single&invoice_id=${invoiceId}`;
+        },
+
+        previewKindOf(filename) {
+            const ext = (String(filename || '').split('.').pop() || '').toLowerCase();
+            if (ext === 'pdf') return 'pdf';
+            if (['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(ext)) return 'image';
+            return 'other';
+        },
+
+        async previewRecord(record) {
+            this.previewName = record.original_filename || ('#' + record.id);
+            this.previewRecordId = record.id;
+            this.previewKind = this.previewKindOf(this.previewName);
+            this.previewUrl = '';
+            this.previewOpen = true;
+            if (this.previewKind === 'other') return;   // 不支持内嵌渲染，只给下载入口
+            this.previewLoading = true;
+            const url = `/api/v1/invoice-recognition/${this.taskId}/preview?invoice_id=${record.id}`;
+            try {
+                // 先探一个字节：文件被清理 / 记录越权在这里变成可读报错；
+                // 探测通过就把原始 URL 交给 <img>/<iframe>，让浏览器自己按 Range 分段取。
+                const probe = await fetch(url, { headers: { Range: 'bytes=0-0' } });
+                if (!probe.ok) {
+                    const data = await probe.json().catch(() => ({}));
+                    throw new Error(data.detail || data.message || '{% trans "预览失败" %}');
+                }
+                this.previewUrl = url;
+            } catch (e) {
+                this.previewOpen = false;
+                this.uploadMessage = '{% trans "预览失败" %}: ' + e.message;
+                this.uploadMessageType = 'error';
+            } finally {
+                this.previewLoading = false;
+            }
+        },
+
+        closePreview() {
+            this.previewOpen = false;
+            this.previewLoading = false;
+            this.previewUrl = '';   // 清空 src，顺手停掉 iframe 里的 PDF 加载
+        },
+
+        async deleteRecord(record) {
+            const name = record.original_filename || ('#' + record.id);
+            const tip = '{% trans "删除这张发票？原件文件一并删除，合计与分组会重算，不可撤销。" %}\n' + name;
+            if (!confirm(tip)) return;
+            try {
+                const resp = await fetch(`/api/v1/invoice-recognition/${this.taskId}/records/${record.id}`, {
+                    method: 'DELETE',
+                    headers: { 'X-CSRFToken': this.getCsrfToken() },
+                });
+                if (!resp.ok) {
+                    const data = await resp.json().catch(() => ({}));
+                    throw new Error(data.detail || data.message || '{% trans "删除失败" %}');
+                }
+                if (this.previewRecordId === record.id) this.closePreview();
+                this.uploadMessage = '{% trans "已删除，合计与分组已重算" %}';
+                this.uploadMessageType = 'success';
+                await this.loadStatus();
+            } catch (e) {
+                this.uploadMessage = '{% trans "删除失败" %}: ' + e.message;
+                this.uploadMessageType = 'error';
+            }
         },
 
         downloadCategory(category, fmt) {

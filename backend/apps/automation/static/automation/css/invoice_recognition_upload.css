@@ -364,3 +364,145 @@
 .ir-invoice-table .button:hover {
     background: var(--fc-primary-hover);
 }
+
+/* 单张发票：预览 / 删除（一行里剔掉不属于本次报销的票） */
+.ir-invoice-table .ir-record-preview,
+.ir-invoice-table .ir-record-delete {
+    padding: 3px 10px;
+    font-size: 0.78rem;
+    border-radius: 4px;
+    cursor: pointer;
+    background: transparent;
+    margin-left: 6px;
+}
+
+.ir-invoice-table .ir-record-preview {
+    border: 1px solid var(--fc-border);
+    color: var(--fc-admin-blue);
+}
+
+.ir-invoice-table .ir-record-preview:hover {
+    background: var(--fc-primary-subtle);
+}
+
+.ir-invoice-table .ir-record-delete {
+    border: 1px solid var(--fc-error-border);
+    color: var(--fc-error-text);
+}
+
+.ir-invoice-table .ir-record-delete:hover {
+    background: var(--fc-error-bg);
+}
+
+/* 单张发票预览遮罩：任务页内看原件，不跳走也不新开标签页 */
+[x-cloak] {
+    display: none !important;
+}
+
+.ir-preview-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    background: rgba(15, 23, 42, 0.62);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+}
+
+.ir-preview-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(1100px, 94vw);
+    height: min(88vh, 1000px);
+    background: var(--fc-bg-card);
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(15, 23, 42, 0.35);
+    overflow: hidden;
+}
+
+.ir-preview-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--fc-border);
+    background: var(--fc-bg-muted-light);
+}
+
+.ir-preview-title {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--fc-text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ir-preview-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+}
+
+.ir-preview-link {
+    font-size: 0.8rem;
+    color: var(--fc-admin-blue);
+    text-decoration: none;
+}
+
+.ir-preview-link:hover {
+    text-decoration: underline;
+}
+
+.ir-preview-close {
+    border: none;
+    background: transparent;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    color: var(--fc-text-muted);
+    padding: 4px 6px;
+    border-radius: 4px;
+}
+
+.ir-preview-close:hover {
+    background: var(--fc-border);
+    color: var(--fc-text-secondary);
+}
+
+.ir-preview-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--fc-bg-muted-light);
+}
+
+.ir-preview-frame {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: #ffffff;
+}
+
+.ir-preview-image {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    background: #ffffff;
+}
+
+.ir-preview-hint {
+    padding: 28px;
+    text-align: center;
+    color: var(--fc-text-muted);
+    font-size: 0.9rem;
+}
+
+.ir-preview-hint p {
+    margin: 0 0 14px;
+}

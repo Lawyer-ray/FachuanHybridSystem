@@ -41,3 +41,35 @@ class TestInvoiceRecognitionChangeFormRender:
         assert "automation/css/invoice_recognition_merge.css" in content
         # add 页仅展示任务名称字段（get_fields 对新对象的裁剪）
         assert 'name="name"' in content
+
+
+class TestInvoiceRecognitionChangeFormActions:
+    """change 页（有发票记录时）必须带单张预览与单张删除的入口。
+
+    背景（2026-12-14 现场）：任务页只能整任务重传/整批下载——想剔掉一张不属于
+    本次报销的票、或想单看一眼某张票，都没有出口。
+    """
+
+    @pytest.mark.django_db
+    def test_change_page_renders_preview_and_delete_actions(self, client: Any, superuser: Any) -> None:
+        from apps.invoice_recognition.models import InvoiceRecognitionTask, InvoiceRecord
+
+        task = InvoiceRecognitionTask.objects.create(name="预览与删除", status="completed")
+        InvoiceRecord.objects.create(
+            task=task,
+            file_path="automation/invoices/x.pdf",
+            original_filename="票.pdf",
+            status="success",
+        )
+
+        client.force_login(superuser)
+        response = client.get(f"/admin/invoice_recognition/invoicerecognitiontask/{task.id}/change/")
+
+        assert response.status_code == 200
+        html = response.content.decode("utf-8")
+        # 每行一个预览 + 一个删除（重复发票表同样有）
+        assert "previewRecord(record)" in html
+        assert "deleteRecord(record)" in html
+        # 预览遮罩与预览接口
+        assert "ir-preview-mask" in html
+        assert "/preview?invoice_id=" in html
