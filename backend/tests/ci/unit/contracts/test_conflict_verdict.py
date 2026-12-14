@@ -19,6 +19,7 @@ from apps.contracts.services.contract.conflict.verdict import (
     degraded_result,
     is_natural_person_name,
     is_status_open,
+    manager_is_viewer,
     matched_party_type,
     merge_hits,
     to_hit,
@@ -35,6 +36,8 @@ def _hit(
     project_no: str = "P-1",
     status: str = "在办中",
     customer_name: str = "北京某某有限公司",
+    manager_name: str = "王律师",
+    manager_is_me: bool = False,
 ) -> ConflictHit:
     return ConflictHit(
         role=role,
@@ -43,7 +46,8 @@ def _hit(
         customer_name=customer_name,
         status=status,
         status_open=status_open,
-        manager_name="王律师",
+        manager_name=manager_name,
+        manager_is_me=manager_is_me,
         relation="原告",
         apptype="诉讼",
         card_no="",
@@ -156,6 +160,26 @@ class TestIsNaturalPersonName:
         assert is_natural_person_name(name) is False
 
 
+class TestManagerIsViewer:
+    """负责人是不是本人：只做归一后的相等，未知一律 False。"""
+
+    def test_same_name_matches(self) -> None:
+        assert manager_is_viewer("房某某", "房某某") is True
+
+    def test_ignores_blank_and_bracket_width(self) -> None:
+        assert manager_is_viewer(" 房某某 ", "房某某") is True
+
+    def test_other_person_does_not_match(self) -> None:
+        assert manager_is_viewer("房某某", "黄某某") is False
+
+    @pytest.mark.parametrize("viewer", [None, "", "   "])
+    def test_unknown_viewer_never_matches(self, viewer: str | None) -> None:
+        assert manager_is_viewer("房某某", viewer) is False
+
+    def test_empty_manager_never_matches(self) -> None:
+        assert manager_is_viewer("", "") is False
+
+
 class TestToHit:
     def test_fills_role_and_status_open(self) -> None:
         row = ConflictProjectRow(
@@ -169,10 +193,11 @@ class TestToHit:
             card_no="",
         )
 
-        hit = to_hit(row, query_name="张三")
+        hit = to_hit(row, query_name="张三", viewer_name="李律师")
 
         assert hit.role is HitRole.OUR_CLIENT
         assert hit.status_open is True
+        assert hit.manager_is_me is True  # 这行案子的负责人就是查看的人
         assert hit.to_dict() == {
             "role": "本所客户",
             "project_name": "某某买卖合同纠纷",
@@ -185,6 +210,7 @@ class TestToHit:
             "apptype": "诉讼",
             "card_no": "",
             "party_type": "",
+            "manager_is_me": True,
         }
 
 
@@ -197,11 +223,11 @@ class TestDecide:
             (_PRINCIPAL, HitRole.ADVERSE_PARTY, True, ConflictVerdict.BLOCK),
             (_PRINCIPAL, HitRole.ADVERSE_PARTY, False, ConflictVerdict.APPROVE),
             (_PRINCIPAL, HitRole.OUR_CLIENT, True, ConflictVerdict.REVIEW),
-            (_PRINCIPAL, HitRole.OUR_CLIENT, False, ConflictVerdict.REVIEW),
+            (_PRINCIPAL, HitRole.OUR_CLIENT, False, ConflictVerdict.NONE),
             (_OPPOSING, HitRole.OUR_CLIENT, True, ConflictVerdict.BLOCK),
             (_OPPOSING, HitRole.OUR_CLIENT, False, ConflictVerdict.APPROVE),
             (_OPPOSING, HitRole.ADVERSE_PARTY, True, ConflictVerdict.REVIEW),
-            (_OPPOSING, HitRole.ADVERSE_PARTY, False, ConflictVerdict.REVIEW),
+            (_OPPOSING, HitRole.ADVERSE_PARTY, False, ConflictVerdict.NONE),
         ],
     )
     def test_five_level_table(self, side: str, role: HitRole, status_open: bool, expected: ConflictVerdict) -> None:
@@ -223,6 +249,41 @@ class TestDecide:
         assert result.total == 0
         assert result.degraded_reason is None
         assert "利冲审批" in result.advice
+
+    @pytest.mark.parametrize(("side", "role"), [(_PRINCIPAL, HitRole.OUR_CLIENT), (_OPPOSING, HitRole.ADVERSE_PARTY)])
+    def test_same_side_open_case_handled_by_me_is_not_a_conflict(self, side: str, role: HitRole) -> None:
+        """同侧在办 + 负责人是自己 = 本来就是我的案子，不算冲突（第 4 条事实）。"""
+        result = decide(
+            side=side,
+            names=["甲有限公司"],
+            hits=[_hit(role=role, status_open=True, manager_name="本人", manager_is_me=True)],
+        )
+
+        assert result.verdict is ConflictVerdict.NONE
+        assert result.total == 1
+        # 文案必须说「是你自己的案子」，不能复用「未命中任何案件」那句
+        assert "你自己经手" in result.advice
+
+    @pytest.mark.parametrize(("side", "role"), [(_PRINCIPAL, HitRole.OUR_CLIENT), (_OPPOSING, HitRole.ADVERSE_PARTY)])
+    def test_same_side_open_case_handled_by_others_is_review(self, side: str, role: HitRole) -> None:
+        """同侧在办 + 负责人在别人手里 = 撞单，要人工确认（这一档不能被上面的规则放宽）。"""
+        result = decide(
+            side=side,
+            names=["甲有限公司"],
+            hits=[_hit(role=role, status_open=True, manager_name="别人", manager_is_me=False)],
+        )
+
+        assert result.verdict is ConflictVerdict.REVIEW
+
+    def test_own_case_never_softens_a_real_conflict(self) -> None:
+        """对立面与谁在办无关：自己经手的在办案照样 block。"""
+        result = decide(
+            side=_PRINCIPAL,
+            names=["甲有限公司"],
+            hits=[_hit(role=HitRole.ADVERSE_PARTY, status_open=True, manager_is_me=True)],
+        )
+
+        assert result.verdict is ConflictVerdict.BLOCK
 
     def test_block_wins_over_approve_and_review(self) -> None:
         hits = [
@@ -320,6 +381,7 @@ class TestResultContract:
             "apptype",
             "card_no",
             "party_type",
+            "manager_is_me",
         }
         assert payload["hits"][0]["role"] == "案中他方"
 

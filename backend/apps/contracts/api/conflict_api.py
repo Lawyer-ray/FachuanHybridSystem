@@ -86,6 +86,9 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
             lawyer_id=int(lawyer_id),
             names=names,
             side=payload.side or "PRINCIPAL",
+            # 「命中的同侧案子是不是你自己在办」只认发起人本人：OA 只给负责人姓名，
+            # 所以这里取发起人的真实姓名（与 OA 显示名同一套写法）。
+            viewer_name=getattr(user, "real_name", "") or getattr(user, "username", ""),
         )
     except JtnCookieMissingError as exc:
         return _degraded(str(exc))

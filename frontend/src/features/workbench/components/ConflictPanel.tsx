@@ -56,6 +56,11 @@ export interface ConflictHit {
    * 是 `role` 的判决依据原文，直接上屏给律师看「凭什么」。老后端没有这个字段时不显示。
    */
   party_type?: string
+  /**
+   * 那件案子的负责人就是查利冲的人本人。上屏成「负责人 X（你负责）」：同侧在办命中
+   * 为什么是绿的（自己的案子）还是黄的（别人的案子），全靠这一行说清楚。
+   */
+  manager_is_me?: boolean
 }
 
 /** 一次预查的结果，与后端 `POST /conflicts/check` 的返回同形。 */
@@ -310,7 +315,12 @@ function ConflictHitRow({ hit }: { hit: ConflictHit }) {
         </span>
         {caseSide && <span>本案地位 {caseSide}</span>}
         {hit.customer_name && <span>OA 客户 {hit.customer_name}</span>}
-        {hit.manager_name && <span>负责人 {hit.manager_name}</span>}
+        {hit.manager_name && (
+          <span>
+            负责人 {hit.manager_name}
+            {hit.manager_is_me ? '（你负责）' : ''}
+          </span>
+        )}
       </div>
     </div>
   )

@@ -438,6 +438,35 @@ class TestContractConflictCheckService:
         assert result.total == 1
         assert result.hits[0].role is HitRole.ADVERSE_PARTY
 
+    def test_own_open_case_is_not_a_conflict(self) -> None:
+        """同侧在办、负责人是发起人本人 → 无冲突（是我自己的案子）。"""
+        client = _FakeConflictClient(
+            {"北京某某有限公司": [_project("P-1", customer_name="北京某某有限公司", manager_name="王律师")]}
+        )
+        service, _ = _service(client)
+
+        result = service.check(
+            lawyer_id=1, names=["北京某某有限公司"], side=_PRINCIPAL, viewer_name="王律师"
+        )
+
+        assert result.verdict is ConflictVerdict.NONE
+        assert result.hits[0].manager_is_me is True
+        assert "你自己经手" in result.advice
+
+    def test_own_open_case_of_another_lawyer_is_review(self) -> None:
+        """同一件案子、换个人查（负责人不是他）→ 要核：撞单要人工确认。"""
+        client = _FakeConflictClient(
+            {"北京某某有限公司": [_project("P-1", customer_name="北京某某有限公司", manager_name="王律师")]}
+        )
+        service, _ = _service(client)
+
+        result = service.check(
+            lawyer_id=1, names=["北京某某有限公司"], side=_PRINCIPAL, viewer_name="李律师"
+        )
+
+        assert result.verdict is ConflictVerdict.REVIEW
+        assert result.hits[0].manager_is_me is False
+
     def test_multiple_clients_in_one_case_is_not_a_blocking_conflict(self) -> None:
         """一案多客户：客户字段只填了其中一人，另一个人的 OA 标注仍是「客户名称」。
 
@@ -491,12 +520,14 @@ class TestContractConflictCheckService:
         assert result.hits[0].party_type == "对方当事人"
 
     def test_result_payload_matches_frontend_contract(self) -> None:
+        # 同侧在办 + 负责人不是发起人 = 撞单，落到 review（已结案的同侧命中现在是 none，
+        # 见 verdict._single_hit_verdict）
         client = _FakeConflictClient(
-            {"北京某某有限公司": [_project("P-1", customer_name="北京某某有限公司", status="已结案")]}
+            {"北京某某有限公司": [_project("P-1", customer_name="北京某某有限公司", status="在办中")]}
         )
         service, _ = _service(client)
 
-        result = service.check(lawyer_id=1, names=["北京某某有限公司"], side=_PRINCIPAL)
+        result = service.check(lawyer_id=1, names=["北京某某有限公司"], side=_PRINCIPAL, viewer_name="另一个人")
         payload = result.to_dict()
 
         assert payload["verdict"] == "review"
@@ -508,12 +539,13 @@ class TestContractConflictCheckService:
                 "project_name": "P-1买卖合同纠纷",
                 "project_no": "P-1",
                 "customer_name": "北京某某有限公司",
-                "status": "已结案",
-                "status_open": False,
+                "status": "在办中",
+                "status_open": True,
                 "manager_name": "王律师",
                 "relation": "原告",
                 "apptype": "诉讼",
                 "card_no": "",
                 "party_type": "",
+                "manager_is_me": False,
             }
         ]

@@ -58,6 +58,12 @@ export interface ConflictHit {
    * 老后端可能还没有这个字段。
    */
   party_type?: string
+  /**
+   * 那件案子的负责人是不是**查利冲的人本人**。同侧命中时它决定轻重：
+   * 自己的在办案不算冲突（`verdict: none`），别人的在办案是撞单（`review` 要核）。
+   * 老后端可能还没有这个字段（缺省按「别人的案子」理解）。
+   */
+  manager_is_me?: boolean
 }
 
 export interface ConflictCheckResult {
