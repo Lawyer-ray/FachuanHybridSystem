@@ -51,6 +51,13 @@ export interface ConflictHit {
   apptype: string
   /** OA 的冲突卡号；实测基本为空，**不能**当唯一依据，只作辅助线索展示 */
   card_no: string
+  /**
+   * OA 对该主体在那件案子里的标注（`sct_typename`）：`客户名称` / `对方当事人`。
+   * 它是 `role` 的**判定依据原文**，界面上要和结论并排展示——一案多当事人时，客户字段
+   * 只会写其中一部分，只看客户字段会把同案客户判成对立方（见后端 `verdict.py` 第 1 条）。
+   * 老后端可能还没有这个字段。
+   */
+  party_type?: string
 }
 
 export interface ConflictCheckResult {

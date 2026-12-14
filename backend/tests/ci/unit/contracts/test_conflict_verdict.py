@@ -9,6 +9,7 @@ from __future__ import annotations
 import pytest
 
 from apps.contracts.services.contract.conflict.verdict import (
+    CaseParty,
     ConflictHit,
     ConflictProjectRow,
     ConflictVerdict,
@@ -18,6 +19,7 @@ from apps.contracts.services.contract.conflict.verdict import (
     degraded_result,
     is_natural_person_name,
     is_status_open,
+    matched_party_type,
     merge_hits,
     to_hit,
 )
@@ -77,7 +79,7 @@ class TestIsStatusOpen:
 
 
 class TestClassifyRole:
-    """customer_name == 查询名 → 本所客户；否则 → 案中他方。"""
+    """身份判定：先看 OA 对该主体的标注（``sct_typename``），没有才退回客户字段相等。"""
 
     def test_same_name_is_our_client(self) -> None:
         assert classify_role("北京某某有限公司", query_name="北京某某有限公司") is HitRole.OUR_CLIENT
@@ -90,6 +92,56 @@ class TestClassifyRole:
 
     def test_empty_customer_name_is_adverse_party(self) -> None:
         assert classify_role("", query_name="张三") is HitRole.ADVERSE_PARTY
+
+    # ── OA 标注（sct_typename）优先：一案多当事人时客户字段只写其中一部分 ──
+
+    def test_oa_client_mark_wins_over_customer_field(self) -> None:
+        """实测形状：客户字段是自然人甲、检索名是同一案的公司乙，OA 标注乙为「客户名称」。
+
+        旧口径只看客户字段 → 判成案中他方 → 在办案子被判 block，把「我们自己代理的案子」
+        报成对立冲突。
+        """
+        parties = (
+            CaseParty(name="康某某", party_type="客户名称"),
+            CaseParty(name="某某制品有限公司", party_type="客户名称"),
+        )
+        assert classify_role("康某某", query_name="某某制品有限公司", parties=parties) is HitRole.OUR_CLIENT
+
+    def test_oa_adverse_mark_wins_over_customer_field(self) -> None:
+        parties = (CaseParty(name="某乙公司", party_type="对方当事人"),)
+        assert classify_role("某乙公司", query_name="某乙公司", parties=parties) is HitRole.ADVERSE_PARTY
+
+    def test_non_side_marker_falls_back_to_customer_field(self) -> None:
+        """``sct_typename`` 也可能是主体类别（``个人``），它不是立场，必须退回旧口径。"""
+        parties = (CaseParty(name="张三", party_type="个人"),)
+        assert classify_role("张三", query_name="张三", parties=parties) is HitRole.OUR_CLIENT
+        assert classify_role("李四", query_name="张三", parties=parties) is HitRole.ADVERSE_PARTY
+
+    def test_conflicting_marks_take_the_severe_side(self) -> None:
+        """同一名字在一行里标注矛盾 → 取更严的一侧（宁可多判一次冲突）。"""
+        parties = (
+            CaseParty(name="某乙公司", party_type="客户名称"),
+            CaseParty(name="某乙公司", party_type="对方当事人"),
+        )
+        assert classify_role("某乙公司", query_name="某乙公司", parties=parties) is HitRole.ADVERSE_PARTY
+
+    def test_customer_field_with_several_clients(self) -> None:
+        """客户字段并列多个主体时按分隔符拆开比对，不再整串比较。"""
+        assert classify_role("甲商贸、乙实业", query_name="乙实业") is HitRole.OUR_CLIENT
+        assert classify_role("甲商贸；乙实业", query_name="乙实业") is HitRole.OUR_CLIENT
+        assert classify_role("甲商贸、乙实业", query_name="丙物流") is HitRole.ADVERSE_PARTY
+
+    def test_normalizes_bracket_width_and_blank(self) -> None:
+        assert classify_role("北京某某公司(甲方)", query_name="北京某某公司（甲方）") is HitRole.OUR_CLIENT
+        assert classify_role("北京 某某公司", query_name="北京某某公司") is HitRole.OUR_CLIENT
+
+    def test_matched_party_type_reports_oa_mark(self) -> None:
+        parties = (
+            CaseParty(name="康某某", party_type="客户名称"),
+            CaseParty(name="某乙公司", party_type="对方当事人"),
+        )
+        assert matched_party_type("某乙公司", parties) == "对方当事人"
+        assert matched_party_type("康某某（乙方）", parties) == ""
 
 
 class TestIsNaturalPersonName:
@@ -132,6 +184,7 @@ class TestToHit:
             "relation": "原告",
             "apptype": "诉讼",
             "card_no": "",
+            "party_type": "",
         }
 
 
@@ -266,6 +319,7 @@ class TestResultContract:
             "relation",
             "apptype",
             "card_no",
+            "party_type",
         }
         assert payload["hits"][0]["role"] == "案中他方"
 

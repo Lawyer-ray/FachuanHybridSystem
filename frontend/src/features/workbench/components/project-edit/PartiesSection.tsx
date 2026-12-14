@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Loader2, X } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -6,7 +8,7 @@ import { PartyLink } from '@/features/party'
 import { PARTY_ROLE_OPTIONS } from '../../contract-enums'
 import type { ClientPrefill, PartyClientHit } from '../../api'
 import type { ContractParty } from '../../types'
-import { ConflictBadge, type ConflictLookup } from '../ConflictPanel'
+import { ConflictBadge, ConflictSidePanel, type ConflictLookup } from '../ConflictPanel'
 import type { PartyClientType } from '../party-picker/NewPartyDialog'
 import { PartyPicker } from '../party-picker/PartyPicker'
 
@@ -25,6 +27,14 @@ import { PartyPicker } from '../party-picker/PartyPicker'
  * 一行一个当事人：名字 + 利冲徽标在左，身份与移除在右；添加只有一个搜索框，
  * 身份选择收在它的下拉里。之前「行上一个身份下拉 + 添加行又一个身份下拉」并列，
  * 两个一模一样的控件挨着，谁管谁都看不出来。
+ *
+ * ═══ 利冲详情挂在视口右侧，不在行上浮 ═══
+ * 点徽标开的是**右侧固定栏**（企业微信二维码那种：贴视口右边、可以一直开着、页面照常能点），
+ * 不是行上的浮窗。浮窗会盖住它自己那一行和下面的身份下拉，而这里恰恰要「看详情的同时
+ * 改身份」。`fixed` 必须挂在 body 上：页面 `<main>` 带入场动画（祖先带 transform 会改变
+ * fixed 的包含块，`DetailDrawer` 记过同一条坑），留在本组件树里会跟着表单滚。
+ * z 取 101：高于 copilot 常驻 dock(100)、低于菜单浮层(119+)与弹窗基线(130)——栏里还要
+ * 开下拉、确认框。
  */
 export function PartiesSection({
   parties,
@@ -62,6 +72,13 @@ export function PartiesSection({
   onRoleChange: (clientId: number, role: string) => void
   onRetryConflict: (name: string, role: string) => void
 }) {
+  /** 右栏正在看哪一位（null = 收起）；名册里没有的名字自然拿不到查询态 */
+  const [conflictTarget, setConflictTarget] = useState<string | null>(null)
+  const conflictLookup = conflictTarget ? conflicts[conflictTarget] : undefined
+  const conflictRole = parties.find(
+    (party) => (party.client_detail?.name || `客户 #${party.client_id}`) === conflictTarget,
+  )?.role
+
   return (
     <section className="flex flex-col gap-2.5 border-b border-border-light pb-5">
       <div className="flex items-baseline gap-2">
@@ -92,7 +109,12 @@ export function PartiesSection({
                   className="min-w-0 shrink truncate"
                 />
                 {lookup && (
-                  <ConflictBadge name={name} lookup={lookup} onRetry={() => onRetryConflict(name, party.role)} />
+                  <ConflictBadge
+                    name={name}
+                    lookup={lookup}
+                    active={conflictTarget === name}
+                    onToggle={() => setConflictTarget((cur) => (cur === name ? null : name))}
+                  />
                 )}
                 <span className="ml-auto flex flex-none items-center gap-1">
                   <select
@@ -127,6 +149,17 @@ export function PartiesSection({
         </ul>
       )}
 
+      {conflictTarget && conflictLookup && (
+        <ConflictRail
+          name={conflictTarget}
+          lookup={conflictLookup}
+          onRetry={() => {
+            if (conflictRole) onRetryConflict(conflictTarget, conflictRole)
+          }}
+          onClose={() => setConflictTarget(null)}
+        />
+      )}
+
       <PartyPicker
         excludeIds={new Set(parties.map((p) => p.client_id))}
         disabled={busy}
@@ -136,6 +169,37 @@ export function PartiesSection({
         onCreateManual={onAddManual}
       />
     </section>
+  )
+}
+
+/**
+ * 视口右侧的利冲详情栏（非模态：不压遮罩、不抢焦点，页面照常能操作）。
+ *
+ * 定位只写在这里：`ConflictSidePanel` 只管排版与滚动。窄屏（<sm）退化成贴底的一张卡，
+ * 让「看详情」在任何屏宽下都够得着。
+ */
+function ConflictRail({
+  name,
+  lookup,
+  onRetry,
+  onClose,
+}: {
+  name: string
+  lookup: ConflictLookup
+  onRetry: () => void
+  onClose: () => void
+}) {
+  return createPortal(
+    <div className="pointer-events-none fixed inset-0 z-[101] flex items-stretch justify-end p-3">
+      <ConflictSidePanel
+        name={name}
+        lookup={lookup}
+        onRetry={onRetry}
+        onClose={onClose}
+        className="pointer-events-auto w-full max-w-[24rem] shadow-md duration-200 animate-in slide-in-from-right-4 max-sm:mt-auto max-sm:max-h-[70dvh]"
+      />
+    </div>,
+    document.body,
   )
 }
 

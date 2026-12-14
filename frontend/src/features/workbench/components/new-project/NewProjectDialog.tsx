@@ -21,8 +21,7 @@ import type { PartyClientHit } from '../../api'
 import { listCauseDictionary } from '../../api/project-name'
 import { conflictSideOfRole } from '../../conflict-domain'
 import { parseProjectName } from '../../project-name-parse'
-import type { ConflictResultLike } from '../ConflictPanel'
-import { OaLoginPanel } from '@/components/shared/OaLoginPanel'
+import type { ConflictLookup, ConflictResultLike } from '../ConflictPanel'
 import { PartyPicker } from '../party-picker/PartyPicker'
 import { ContractDropOverlay } from './ContractDropOverlay'
 import { focusDialogRatherThanName, toAmount } from './dialog-helpers'
@@ -36,6 +35,7 @@ import { StageChips } from './StageChips'
 import { resolveStages } from './stage-selection'
 import { usePrefillStaging } from './use-prefill-staging'
 import { PartyChips, type CompanyHit, type CreateClientInput, type PartyRole } from './PartyChips'
+import { NewProjectSidebar } from './NewProjectSidebar'
 import { useNewProjectParties } from './use-new-project-parties'
 import { TypePicker, type CaseType } from './TypePicker'
 
@@ -216,6 +216,16 @@ export function NewProjectDialog({
     onCreateClient,
   })
   const parties = partyApi.parties
+  /**
+   * 右栏正在看谁的利冲详情（null = 收起）。
+   *
+   * 选中态放在对话框这一层而不是 chip 里：详情是**右栏的一列**，谁开它得由对话框决定
+   * （要连带把窗口拉宽），chip 只负责说「点的是谁」。
+   * 名册里已经没有这个名字（换身份 / 摘掉）时派生结果自然变 null，不需要再用 effect 兜。
+   */
+  const [conflictTarget, setConflictTarget] = useState<string | null>(null)
+  const conflictLookup: ConflictLookup | undefined =
+    conflictTarget != null ? partyApi.conflicts[conflictTarget] : undefined
   // 取出引用：`partyApi` 每轮都是新对象，把它整个放进依赖会让 `applyIntake` 每轮重建
   const { applyParsed: applyParsedParties } = partyApi
 
@@ -289,6 +299,8 @@ export function NewProjectDialog({
   // 利冲预查与 OA 案号带出用的是**同一个** OA 登录态：任一边失效就拉起扫码。
   // 扫完该重查哪个就重查哪个（可能两个都要），关掉也不打断正在扫的那次会话。
   const loginOpen = partyApi.oaLogin != null || oa.oaLogin
+  // 任一右栏内容（扫码 / 利冲详情）在，就开两列：它们是同一套「右侧就地展开」的版式
+  const sideOpen = loginOpen || conflictLookup != null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -307,7 +319,7 @@ export function NewProjectDialog({
           // 表单那列宽度不变（`sm:max-w-[620px]` 减去内边距 ≈ 左列宽）。
           // `min(…, calc(100% - 2rem))` 是为了 640–960px 的窄屏也留出边距，
           // 否则 `sm:max-w-*` 会把基类里的 `max-w-[calc(100%-2rem)]` 覆盖掉、弹窗贴满两边。
-          loginOpen ? 'sm:max-w-[min(960px,calc(100%-2rem))]' : 'sm:max-w-[620px]',
+          sideOpen ? 'sm:max-w-[min(1000px,calc(100%-2rem))]' : 'sm:max-w-[620px]',
         )}
         onOpenAutoFocus={nameHasText ? focusDialogRatherThanName : undefined}
       >
@@ -322,7 +334,7 @@ export function NewProjectDialog({
         <div
           className={cn(
             'grid grid-cols-1 gap-4 pt-1',
-            loginOpen && 'sm:grid-cols-[minmax(0,1fr)_18rem] sm:items-start sm:gap-5',
+            sideOpen && 'sm:grid-cols-[minmax(0,1fr)_20rem] sm:items-start sm:gap-5',
           )}
         >
           <div className="flex min-w-0 flex-col gap-4">
@@ -336,7 +348,8 @@ export function NewProjectDialog({
               onSearchCompany={onSearchCompany}
               onCreateClient={onCreateClient}
               onClientCreated={partyApi.markClientCreated}
-              onRetryConflict={partyApi.retryConflict}
+              selectedConflict={conflictTarget}
+              onSelectConflict={setConflictTarget}
               onRoleChange={partyApi.changeRole}
               onRemove={partyApi.removeParty}
               addSlot={
@@ -389,24 +402,24 @@ export function NewProjectDialog({
             {submitError && <p className="text-meta leading-[1.6] text-status-yellow-fg">{submitError}</p>}
           </div>
 
-          {/*
-            利冲没查成且原因是 OA 登录态失效时就地在这列扫码（见 `use-party-conflicts`）。
-            「没查成」若没有下一步，律师只能跳过利冲去立项——那正好是这套预查要防的事。
-          */}
-          {loginOpen && (
-            <aside className="min-w-0">
-              <OaLoginPanel
-                open={loginOpen}
-                onSuccess={() => {
-                  if (partyApi.oaLogin != null) partyApi.retryAfterOaLogin()
-                  if (oa.oaLogin) oa.retryAfterOaLogin()
-                }}
-                onDismiss={() => {
-                  partyApi.dismissOaLogin()
-                  oa.dismissOaLogin()
-                }}
-              />
-            </aside>
+          {sideOpen && (
+            <NewProjectSidebar
+              conflictName={conflictTarget}
+              conflictLookup={conflictLookup}
+              parties={parties}
+              onCloseConflict={() => setConflictTarget(null)}
+              onRetryConflict={partyApi.retryConflict}
+              loginOpen={loginOpen}
+              onLoginSuccess={() => {
+                // 两条链路的登录态是同一个：谁在等，扫完就重查谁
+                if (partyApi.oaLogin != null) partyApi.retryAfterOaLogin()
+                if (oa.oaLogin) oa.retryAfterOaLogin()
+              }}
+              onDismissLogin={() => {
+                partyApi.dismissOaLogin()
+                oa.dismissOaLogin()
+              }}
+            />
           )}
         </div>
 
