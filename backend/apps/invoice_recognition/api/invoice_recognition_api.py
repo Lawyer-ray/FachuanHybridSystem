@@ -168,7 +168,10 @@ async def delete_invoice_record(
     service = _get_recognition_service()
     user = getattr(request, "user", None)
     try:
-        filename = await sync_to_async(service.delete_record, thread_sensitive=False)(task_id, record_id, user=user)
+        # 删一行记录 + unlink 原件是毫秒级操作：按 test_db_pool_default_off 的口径走默认
+        # thread_sensitive=True（thread_sensitive=False 是给 OCR 这类长任务用的，
+        # 短 DB 操作配连接池会借走连接不归还）。
+        filename = await sync_to_async(service.delete_record)(task_id, record_id, user=user)
     except ObjectDoesNotExist:
         raise HttpError(404, "任务或发票记录不存在") from None
     return {"success": True, "deleted": filename}

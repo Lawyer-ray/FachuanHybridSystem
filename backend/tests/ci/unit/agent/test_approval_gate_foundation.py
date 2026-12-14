@@ -22,7 +22,7 @@ from apps.agent.services import approval as approval_mod
 
 #: 等待审批落库的上限（秒）。理由同 test_agent_multi_entry：冷启动实测 ~550ms，
 #: 固定短睡会误报成「审批没落库」。
-_LANDING_TIMEOUT = 5.0
+_LANDING_TIMEOUT = 15.0  # 冷库建表/高负载时 5s 会抖（实测 1/5 偶发）
 
 
 async def _wait_approval_landed(session: AgentSession) -> AgentApproval | None:
@@ -245,9 +245,7 @@ class TestCancel:
 class TestLateApproval:
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
-    async def test_late_approval_after_timeout_still_grants(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_late_approval_after_timeout_still_grants(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """MCP 闸门最多等 WAIT(≤150s)；律师晚点批必须仍能放行一次。
 
         闸门把 offline_timeout 也压到 WAIT，所以「没人开页面」时记录会先变
