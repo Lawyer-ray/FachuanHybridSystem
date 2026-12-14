@@ -206,9 +206,26 @@ def test_tool_allowlist_is_converted_to_tuple() -> None:
     assert spec.tool_allowlist == ("unit__search", "unit__detail")
 
 
+def _seed_jufa_rows() -> None:
+    """按 0003 的 forward 现场灌一次种子，并先清空表，避免依赖「迁移灌的行还在」。
+
+    为什么不能直接断言「迁移已经在库里灌好」：pytest-django 的 ``transactional_db``
+    用例收尾会 flush 整个库，数据迁移写的行连同表一起被清空（``--reuse-db`` 时还会
+    跨运行残留「表是空的」这个状态）。用例自带数据后，断言只依赖本用例自己灌的 12 条。
+    """
+    import importlib
+
+    from django.apps import apps as django_apps
+
+    McpSource.objects.all().delete()
+    migration = importlib.import_module("apps.enterprise_data.migrations.0003_seed_jufa_mcp_sources")
+    migration.seed_jufa_sources(django_apps, None)
+
+
 @pytest.mark.django_db
 def test_seed_migration_creates_twelve_jufa_sources() -> None:
     """0003 灌入 12 条jufa源，共用列按契约（全关 / streamable_http / 同一把 key 键名）。"""
+    _seed_jufa_rows()
     rows = list(McpSource.objects.all())
 
     assert {row.name for row in rows} == set(_EXPECTED_JUFA_NAMES)
@@ -226,6 +243,7 @@ def test_seed_migration_creates_twelve_jufa_sources() -> None:
 @pytest.mark.django_db
 def test_list_sources_hides_disabled_but_get_source_still_finds_them() -> None:
     """种子默认全关：``list_sources()`` 为空，而 ``get_source`` 仍能按 name 找到它。"""
+    _seed_jufa_rows()
     assert list_sources(refresh=True) == []
 
     spec = get_source("jufa-case", refresh=True)

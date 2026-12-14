@@ -174,7 +174,9 @@ async def load_memory_snapshot(ctx: RunContext) -> str:
         return ""
     session_id = str(getattr(ctx.session, "session_id", "") or "")
     today = date.today().isoformat()
-    version = await sync_to_async(_read_snapshot_version_sync, thread_sensitive=False)(ctx.user_id)
+    # 只是一次缓存读（毫秒级），用默认 thread_sensitive=True：仍在线程里跑、不阻塞事件循环，
+    # 但不新增 thread_sensitive=False 调用点（棘轮与连接池泄漏口径见 core/test_db_pool_default_off.py）。
+    version = await sync_to_async(_read_snapshot_version_sync)(ctx.user_id)
     if session_id:
         cached = _SNAPSHOT_CACHE.get(session_id, today=today, version=version)
         if cached is not None:

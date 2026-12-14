@@ -333,8 +333,17 @@ class TestReportViewSanitization:
         assert "<h1>" in html
 
     def test_report_pdf_view_strips_script_and_event_attrs(self):
-        """report_pdf_view 渲染 PDF 前同样消毒"""
+        """report_pdf_view 渲染 PDF 前同样消毒。
+
+        weasyprint 依赖 GTK/pango 原生库：mac 上没装 brew 依赖时 dlopen 直接抛 OSError，
+        patch 目标都 import 不进来。缺库就跳过（CI 装了系统依赖，照常执行）。
+        """
         from unittest.mock import patch
+
+        try:
+            import weasyprint
+        except OSError as exc:
+            pytest.skip(f"weasyprint 原生依赖不可用，跳过 PDF 渲染用例: {exc}")
 
         admin = _make_admin()
         task, request = self._make_task_and_request(

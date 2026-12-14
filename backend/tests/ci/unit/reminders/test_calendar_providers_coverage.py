@@ -57,7 +57,16 @@ class TestIcsUrlProviderValidateUrl:
         self.provider = IcsUrlProvider()
 
     def test_valid_https_url(self) -> None:
-        assert self.provider._validate_url("https://example.com/calendar.ics") == ""
+        # 不依赖本机 DNS：代理 fake-ip / 内网 DNS 会把 example.com 解析到 198.18.x 这类保留段，
+        # 真实的 SSRF 校验会据此拒绝——那是环境问题，不是 URL 不合法。这里钉住「公网域名放行」。
+        import socket as _socket
+
+        public_ip = [(_socket.AF_INET, _socket.SOCK_STREAM, _socket.IPPROTO_TCP, "", ("93.184.216.34", 0))]
+        with patch(
+            "apps.reminders.services.calendar_providers.ics_url_provider.socket.getaddrinfo",
+            return_value=public_ip,
+        ):
+            assert self.provider._validate_url("https://example.com/calendar.ics") == ""
 
     def test_rejects_http(self) -> None:
         assert "https" in self.provider._validate_url("http://example.com/calendar.ics")
