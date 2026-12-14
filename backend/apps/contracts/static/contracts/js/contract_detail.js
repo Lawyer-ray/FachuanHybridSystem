@@ -252,6 +252,15 @@ function contractDetailApp(config = {}) {
          * @param {string} defaultFilename - 默认文件名
          */
         async handleDownloadResponse(response, defaultFilename) {
+            // 兜底闸门：content-type 是 JSON 说明后端没返回文件流（通常是把文件直接写进了
+            // 绑定文件夹）。这里若照旧 response.blob() 存成 .zip/.docx，用户拿到的就是一段
+            // JSON 文本——2026-12-14 实测「文件夹.zip」只有 521 字节，就是这么来的。
+            const guardType = response.headers.get('content-type') || '';
+            if (guardType.includes('application/json')) {
+                const data = await response.json().catch(() => ({}));
+                throw new Error(data.message || '后端未返回文件流（文件可能已保存到绑定文件夹）');
+            }
+
             const blob = await response.blob();
             const contentDisposition = response.headers.get('content-disposition');
             let filename = defaultFilename;
@@ -381,9 +390,18 @@ function contractDetailApp(config = {}) {
                     throw new Error(errorData.message || errorData.detail || '生成失败');
                 }
 
-                // 文件夹总是返回 ZIP 下载
-                await this.handleDownloadResponse(response, '文件夹.zip');
-                this.showToast('文件夹生成成功，已开始下载', 'success');
+                const contentType = response.headers.get('content-type');
+
+                if (contentType && contentType.includes('application/json')) {
+                    // 合同已绑定文件夹：后端把 ZIP 直接解压到磁盘后返回 JSON（含 folder_path），
+                    // 不分流就会把这段 JSON 存成「文件夹.zip」。与 generateContract /
+                    // generateSupplementaryAgreement 及案件详情页的分流口径保持一致。
+                    const data = await response.json();
+                    this.showToast(data.message || '文件夹已生成并解压到绑定文件夹', 'success');
+                } else {
+                    await this.handleDownloadResponse(response, '文件夹.zip');
+                    this.showToast('文件夹生成成功，已开始下载', 'success');
+                }
             } catch (error) {
                 console.error('生成文件夹失败:', error);
                 this.showToast(error.message || '生成文件夹失败', 'error');
