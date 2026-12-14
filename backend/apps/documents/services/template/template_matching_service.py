@@ -22,19 +22,22 @@ from apps.documents.models.folder_template import FolderTemplate
 logger = logging.getLogger(__name__)
 
 
+def _cache_timeout_for(matched: list[Any]) -> int:
+    """命中结果缓 1 小时，空结果只缓 1 分钟。
+
+    空结果最常见的成因不是「真的没配模板」，而是**查的时候所在的库还没配**
+    （测试库空库、模板刚被误删待恢复）。若也按 1 小时缓存，模板一恢复界面
+    仍会长时间显示「无匹配模板」并禁用「生成文件夹」，只能等缓存过期或手动
+    提版本号——2026-12-14 实测过。短缓存把自愈时间压到 1 分钟。
+
+    无 IO、无状态的纯函数，按 Service 层棘轮口径（静态方法只减不增）
+    下沉到模块级，不挂在类上。
+    """
+    return CacheTimeout.get_long() if matched else CacheTimeout.get_short()
+
+
 class TemplateMatchingService:
     _MISSING_SENTINEL = "__documents_template_matching_missing__"
-
-    @staticmethod
-    def _cache_timeout_for(matched: list[Any]) -> int:
-        """命中结果缓 1 小时，空结果只缓 1 分钟。
-
-        空结果最常见的成因不是「真的没配模板」，而是**查的时候所在的库还没配**
-        （测试库空库、模板刚被误删待恢复）。若也按 1 小时缓存，模板一恢复界面
-        仍会长时间显示「无匹配模板」并禁用「生成文件夹」，只能等缓存过期或手动
-        提版本号——2026-12-14 实测过。短缓存把自愈时间压到 1 分钟。
-        """
-        return CacheTimeout.get_long() if matched else CacheTimeout.get_short()
 
     def _get_document_templates_cache_version(self) -> int:  # pragma: no cover
         version_key = CacheKeys.documents_matching_version_document_templates()
@@ -117,7 +120,7 @@ class TemplateMatchingService:
                 raise ValidationException(message="案件类型不能为空", code="INVALID_CASE_TYPE")
 
             result = ContractTemplateQueryService().list_matching_template_summaries(case_type)
-            cache.set(cache_key, result, self._cache_timeout_for(result))
+            cache.set(cache_key, result, _cache_timeout_for(result))
             return result
         except Exception:
             logger.exception("查找合同模板失败", extra={"case_type": case_type})
@@ -151,7 +154,7 @@ class TemplateMatchingService:
                 type_list = type_list or []
                 if not type_list or LegalStatusMatchMode.ALL in type_list or (case_type and case_type in type_list):
                     matched.append({"id": template.id, "name": template.name})
-            cache.set(cache_key, matched, self._cache_timeout_for(matched))
+            cache.set(cache_key, matched, _cache_timeout_for(matched))
             return matched
         except Exception:
             logger.exception("查找文件夹模板失败", extra={"template_type": template_type, "case_type": case_type})
@@ -222,7 +225,7 @@ class TemplateMatchingService:
                     }
                 )
 
-            cache.set(cache_key, matched, self._cache_timeout_for(matched))
+            cache.set(cache_key, matched, _cache_timeout_for(matched))
             return matched
         except Exception:
             logger.exception(
