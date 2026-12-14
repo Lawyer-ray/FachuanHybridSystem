@@ -73,3 +73,45 @@ class TestInvoiceRecognitionChangeFormActions:
         # 预览遮罩与预览接口
         assert "ir-preview-mask" in html
         assert "/preview?invoice_id=" in html
+
+    @pytest.mark.django_db
+    def test_change_page_prefills_subject_groups(self, client: Any, superuser: Any) -> None:
+        """首屏分组配置由后端算好：碎键（机票款/餐饮费）直接落进科目组，不用先点按钮。"""
+        from apps.invoice_recognition.models import InvoiceRecognitionTask, InvoiceRecord
+
+        task = InvoiceRecognitionTask.objects.create(name="科目预填", status="completed")
+        for name in ("机票款", "餐饮费", "男衬衫"):
+            InvoiceRecord.objects.create(
+                task=task,
+                file_path="",
+                original_filename=f"{name}.pdf",
+                project_name=name,
+                status="success",
+            )
+
+        client.force_login(superuser)
+        response = client.get(f"/admin/invoice_recognition/invoicerecognitiontask/{task.id}/change/")
+
+        assert response.status_code == 200
+        html = response.content.decode("utf-8")
+        assert '"name": "差旅费"' in html
+        assert '"name": "餐饮费"' in html
+        # 认不出的项目名不硬塞进科目：单独成组，组名就是它自己
+        assert '"name": "男衬衫"' in html
+
+    @pytest.mark.django_db
+    def test_merge_config_json_cannot_break_out_of_script(self, client: Any, superuser: Any) -> None:
+        """组名是用户输入：``</script>`` 必须被转义，不能提前结束脚本块。"""
+        from apps.invoice_recognition.models import InvoiceRecognitionTask
+
+        task = InvoiceRecognitionTask.objects.create(name="XSS 组名", status="completed")
+        task.merge_config = [{"id": "a", "name": "</script><img src=x>", "keys": ["a"]}]
+        task.save(update_fields=["merge_config"])
+
+        client.force_login(superuser)
+        html = client.get(f"/admin/invoice_recognition/invoicerecognitiontask/{task.id}/change/").content.decode(
+            "utf-8"
+        )
+
+        assert "</script><img src=x>" not in html
+        assert "\\u003c" in html or "u003c" in html

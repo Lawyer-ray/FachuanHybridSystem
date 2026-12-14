@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from django.conf import settings
+from django.core.cache import cache
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import UploadedFile
 from django.db.models import Sum
@@ -24,9 +25,40 @@ from apps.invoice_recognition.models import (
     InvoiceRecordStatus,
 )
 
+from .expense_classifier import build_merge_config, classify_record_subject, learn_subject_map
 from .invoice_parser import InvoiceParser, ParsedInvoice
 
 logger = logging.getLogger(__name__)
+
+#: 「历史任务里用户手调过的科目」学习结果缓存。任务页 /status 在识别期间每 3 秒轮询
+#: 一次，不能每次都去扫全表 JSON；保存任务时（admin.save_model）主动失效。
+_SUBJECT_MAP_CACHE_KEY = "invoice_recognition:subject_map:v1"
+_SUBJECT_MAP_CACHE_TTL = 300
+
+
+def reset_subject_map_cache() -> None:
+    """清掉学习结果缓存（任务保存 / 人工修正科目后调用）。"""
+    cache.delete(_SUBJECT_MAP_CACHE_KEY)
+
+
+def learned_subject_map() -> dict[str, str]:
+    """从历史任务的 merge_config 学 ``项目名 → 科目``（结果缓存 5 分钟）。"""
+    cached = cache.get(_SUBJECT_MAP_CACHE_KEY)
+    if isinstance(cached, dict):
+        return cached
+
+    configs = (
+        InvoiceRecognitionTask.objects.exclude(merge_config=[]).order_by("id").values_list("merge_config", flat=True)
+    )
+    learned = learn_subject_map(config for config in configs if isinstance(config, list))
+    cache.set(_SUBJECT_MAP_CACHE_KEY, learned, _SUBJECT_MAP_CACHE_TTL)
+    logger.info("学习历史分组: 任务数=%s, 学到的项目名=%s", len(configs), len(learned))
+    return learned
+
+
+def _grouping_key(record: InvoiceRecord) -> str:
+    """任务页分组的键：项目名 → 类目 → other（与前端 rebuildGroups 同口径）。"""
+    return record.project_name or record.category or "other"
 
 
 class InvoiceRecognitionService:
@@ -222,8 +254,10 @@ class InvoiceRecognitionService:
             "created_at": task.created_at,
             "finished_at": task.finished_at,
         }
+        learned = learned_subject_map()
         record_list: list[dict[str, Any]] = []
         for r in task.records.all():
+            project_key = _grouping_key(r)
             record_list.append(
                 {
                     "id": r.id,
@@ -244,6 +278,12 @@ class InvoiceRecognitionService:
                     "duplicate_of_id": r.duplicate_of_id,
                     "status": r.status,
                     "created_at": r.created_at,
+                    # 费用科目（差旅费/餐饮费/…）：先看用户调过的历史（learned），再按
+                    # 关键词表（项目名认不出就看销方名）。认不出为 null，前端就按
+                    # 项目名单独成组，不硬塞进任何科目。
+                    "project_key": project_key,
+                    "expense_subject": learned.get(project_key)
+                    or classify_record_subject(r.project_name, r.seller_name),
                 }
             )
         return {"task": task_dict, "records": record_list}
@@ -328,6 +368,23 @@ class InvoiceRecognitionService:
             logger.warning("发票记录已删，但原件文件未能删除: %s", file_path)
         logger.info("已删除发票记录: task_id=%s, record_id=%s, file=%s", task_id, record_id, filename)
         return filename
+
+    def get_effective_merge_config(self, task_id: int, *, user: Any | None = None) -> list[dict[str, Any]]:
+        """任务页首次渲染用的分组配置：用户保存的配置 + 按科目自动补齐的新 key。
+
+        与 /status 下发的 ``expense_subject`` 同一个口径（都走 learned + 关键词表），
+        所以首屏（服务端渲染）与后续轮询刷新不会两个样。
+        """
+        task = self._get_task_for_user(task_id, user)
+        keys: list[str] = []
+        seen: set[str] = set()
+        for record in InvoiceRecord.objects.filter(task=task, is_duplicate=False).order_by("category", "id"):
+            key = _grouping_key(record)
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+        saved = task.merge_config if isinstance(task.merge_config, list) else []
+        return build_merge_config(keys, saved=saved, learned=learned_subject_map())
 
     def get_category_subtotal(self, task_id: int, category: str) -> Decimal:
         result = InvoiceRecord.objects.filter(

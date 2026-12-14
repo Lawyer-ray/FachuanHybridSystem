@@ -279,7 +279,7 @@ function invoiceApp() {
         previewRecordId: null,
         // 合并分组
         showMergePanel: false,
-        mergedGroups: {{ invoice_task.merge_config|default:"[]"|safe }},
+        mergedGroups: {{ invoice_merge_config_json|default:"[]"|safe }},
         dragOverMergeGroup: null,
         dragSrc: null,      // {mgIdx, kIdx}
 
@@ -428,12 +428,14 @@ function invoiceApp() {
             this.duplicates = [];
             for (const r of this.records) {
                 if (r.is_duplicate) { this.duplicates.push(r); continue; }
-                const key = r.project_name || r.category || 'other';
+                const key = r.project_key || r.project_name || r.category || 'other';
                 if (!groupMap[key]) {
                     groupMap[key] = {
                         key,
                         category: r.category,
-                        label: r.project_name || r.category_label || key,
+                        // 有科目用科目（差旅费/餐饮费…），认不出才落到项目名原文
+                        label: r.expense_subject || r.project_name || r.category_label || key,
+                        subject: r.expense_subject || '',
                         records: [],
                         subtotal: 0
                     };
@@ -451,12 +453,19 @@ function invoiceApp() {
                     return keys.length === (mg.keys || []).length ? mg : { ...mg, keys };
                 })
                 .filter(mg => (mg.keys || []).length > 0 || String(mg.id || '').startsWith('__new_'));
-            // 初始化 mergedGroups：已有保存配置则保留，只补充新 key
-            const existingKeys = new Set(this.mergedGroups.flatMap(mg => mg.keys));
-            const newKeys = this.groups.map(g => g.key).filter(k => !existingKeys.has(k));
-            for (const k of newKeys) {
-                const g = this.groups.find(g => g.key === k);
-                this.mergedGroups.push({ id: k, name: g ? g.label : k, keys: [k] });
+            // 新出现的 key（刚上传的票）：按费用科目自动进组——已有同名组就并进去，
+            // 否则以科目名新建一组；认不出科目才用项目名单独成组。
+            // 用户保存过的配置优先：已覆盖的 key 一律不动。
+            const existingKeys = new Set(this.mergedGroups.flatMap(mg => (mg.keys || [])));
+            for (const g of this.groups) {
+                if (existingKeys.has(g.key)) continue;
+                const name = g.subject || g.key;
+                const target = this.mergedGroups.find(mg => (mg.name || '') === name);
+                if (target) {
+                    target.keys.push(g.key);
+                } else {
+                    this.mergedGroups.push({ id: g.key, name, keys: [g.key] });
+                }
             }
             this.total = this.groups.reduce((s, g) => s + g.subtotal, 0).toFixed(2);
         },
@@ -526,31 +535,17 @@ function invoiceApp() {
         },
 
         applyJtnGzGroups() {
-            const rules = [
-                { name: '差旅费', keywords: ['房费','住宿费','团费','代订机票','旅游服务费','代订房费','车费','代租车费','旅游费'] },
-                { name: '餐饮费', keywords: ['餐饮服务','餐费'] },
-                { name: '汽油费', keywords: ['汽油','柴油','油费','加油'] },
-            ];
-            const groups = JSON.parse(JSON.stringify(this.mergedGroups));
-            for (const rule of rules) {
-                // 找所有匹配的 key
-                const matchedIdxs = [];
-                groups.forEach((mg, i) => {
-                    const matched = mg.keys.some(k => rule.keywords.some(kw => k.includes(kw)));
-                    if (matched) matchedIdxs.push(i);
-                });
-                if (matchedIdxs.length === 0) continue;
-                // 合并到第一个匹配组，重命名
-                const targetIdx = matchedIdxs[0];
-                groups[targetIdx].name = rule.name;
-                // 把其他匹配组的 keys 合并进来，从后往前删
-                for (let i = matchedIdxs.length - 1; i >= 1; i--) {
-                    const srcIdx = matchedIdxs[i];
-                    groups[targetIdx].keys.push(...groups[srcIdx].keys);
-                    groups.splice(srcIdx, 1);
-                }
+            // 科目判定在后端（services/expense_classifier.py）：这里只把后端给的
+            // expense_subject 重新拼成分组。之前那 3 条硬编码关键词在模板里，
+            // 漏了机票款/旅游服务/综费，连「餐饮费」自己都不在餐饮费规则里。
+            if (!confirm('{% trans "按费用科目重新分组？当前的手动合并会被覆盖（保存后生效）。" %}')) return;
+            const bucket = new Map();
+            for (const g of this.groups) {
+                const name = g.subject || g.key;
+                if (!bucket.has(name)) bucket.set(name, []);
+                bucket.get(name).push(g.key);
             }
-            this.mergedGroups = groups;
+            this.mergedGroups = Array.from(bucket.entries()).map(([name, keys]) => ({ id: keys[0], name, keys }));
             this.showMergePanel = true;
         },
 

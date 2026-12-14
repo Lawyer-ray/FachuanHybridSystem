@@ -17,6 +17,17 @@ from apps.invoice_recognition.models import InvoiceRecognitionTask, InvoiceRecog
 logger = logging.getLogger("apps.invoice_recognition")
 
 
+def _to_script_json(value: Any) -> str:
+    """把配置序列化成可以内联进 ``<script>`` 的 JSON。
+
+    组名是用户输入：不转义 ``<`` 的话，一个叫 ``</script>`` 的组名就能提前结束脚本块
+    （存储型 XSS）。``\\u003c`` 在 JSON 字符串里合法，浏览器解析后仍是原字符。
+    """
+    import json
+
+    return json.dumps(value, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
 @admin.register(InvoiceRecognitionTask)
 class InvoiceRecognitionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
     """发票识别任务管理。"""
@@ -86,6 +97,10 @@ class InvoiceRecognitionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             except (ValueError, TypeError):
                 pass
         super().save_model(request, obj, form, change)
+        # 用户手调的分组写进去了 → 「历史科目」学习结果立即失效，下一单就能用上
+        from apps.invoice_recognition.services.invoice_recognition_service import reset_subject_map_cache
+
+        reset_subject_map_cache()
 
     def change_view(  # pragma: no cover
         self,
@@ -100,6 +115,10 @@ class InvoiceRecognitionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             grouped_data: dict[str, Any] = self._get_service().get_grouped_records(task.id)
             extra["invoice_task"] = task
             extra["invoice_grouped_data"] = grouped_data
+            # 首屏就按「已保存配置 + 科目自动补齐」渲染，避免先看到一堆碎组再跳变
+            extra["invoice_merge_config_json"] = _to_script_json(
+                self._get_service().get_effective_merge_config(task.id)
+            )
         except InvoiceRecognitionTask.DoesNotExist:
             pass
         return super().change_view(request, object_id, form_url, extra_context=extra)
