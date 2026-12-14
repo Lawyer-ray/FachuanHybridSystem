@@ -393,3 +393,69 @@ def test_preview_other_task_returns_404(authenticated_client, tmp_path, settings
     # 越权拿不到内容：既没 inline 也没把字节吐出去，原记录也还在
     assert "Content-Disposition" not in resp
     assert InvoiceRecord.objects.filter(pk=record.id).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delete_invoice_record_drops_it_from_every_total(authenticated_client, tmp_path, settings):
+    """删除必须"剔除统计"：总额、分组小计、状态列表里都不再算它。
+
+    现场语义（任务 14 这类报销单）：删掉一张不属于本次报销的票 = 这张票既不该
+    出现在明细里，也不该再进"非重复发票总金额 / 分组小计 / 中文大写"。
+    任务表本身不存合计（都是现算的 aggregate），这里把三层都钉住。
+    """
+    from decimal import Decimal
+    from unittest.mock import MagicMock
+
+    from apps.invoice_recognition.models import InvoiceRecord
+    from apps.invoice_recognition.services.invoice_recognition_service import InvoiceRecognitionService
+
+    settings.MEDIA_ROOT = tmp_path
+    task = _make_ir_task("统计剔除任务")
+    kept = InvoiceRecord.objects.create(
+        task=task,
+        file_path="",
+        original_filename="留下.pdf",
+        project_name="差旅费",
+        status="success",
+        total_amount=Decimal("1000.00"),
+    )
+    doomed = InvoiceRecord.objects.create(
+        task=task,
+        file_path="",
+        original_filename="剔掉.pdf",
+        project_name="差旅费",
+        status="success",
+        total_amount=Decimal("200.00"),
+    )
+    service = InvoiceRecognitionService(ocr_service=MagicMock(), pdf_extractor=MagicMock(), parser=MagicMock())
+
+    assert service.get_total_amount(task.id) == Decimal("1200.00")
+    grouped_before = service.get_grouped_records(task.id)
+    assert grouped_before["total"] == Decimal("1200.00")
+    assert grouped_before["groups"][0]["subtotal"] == Decimal("1200.00")
+
+    resp = authenticated_client.delete(f"/api/v1/invoice-recognition/{task.id}/records/{doomed.id}")
+    assert resp.status_code == 200
+
+    # 1) 任务级非重复总额
+    assert service.get_total_amount(task.id) == Decimal("1000.00")
+    # 2) 分组小计（同一项目名下少了一张）
+    grouped_after = service.get_grouped_records(task.id)
+    assert grouped_after["total"] == Decimal("1000.00")
+    assert len(grouped_after["groups"]) == 1
+    assert grouped_after["groups"][0]["subtotal"] == Decimal("1000.00")
+    # 3) 页面/接口用的明细列表
+    status = authenticated_client.get(f"/api/v1/invoice-recognition/{task.id}/status").json()
+    ids = [r["id"] for r in status["records"]]
+    assert ids == [kept.id]
+    # 4) 任务列表页的「发票数量 / 非重复总金额」（annotate 现算）
+    from apps.organization.models import Lawyer
+
+    # 不需要密码：force_login 只认会话，create_superuser 会落 unusable password
+    staff = Lawyer.objects.create_superuser(username="ir_totals_admin")
+    authenticated_client.force_login(staff)
+    listing = authenticated_client.get("/admin/invoice_recognition/invoicerecognitiontask/")
+    assert listing.status_code == 200
+    html = listing.content.decode("utf-8")
+    assert "¥1000.00" in html
+    assert "¥1200.00" not in html
