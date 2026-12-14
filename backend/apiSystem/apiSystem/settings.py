@@ -765,7 +765,8 @@ from apps.core.infrastructure import get_cache_config
 from apps.core.infrastructure.logging import get_logging_config
 
 LOGGING = get_logging_config(BASE_DIR.parent, DEBUG)
-CACHES = get_cache_config()
+# 传入库名做缓存命名空间：同一 Redis 里 test_fachuan_dev 与 fachuan_dev 的键互不可见
+CACHES = get_cache_config(db_name=str(DATABASES["default"]["NAME"]))
 
 # Session 后端：cached_db 先查缓存再查 DB，写回双写，零中断迁移
 # 生产有 Redis 时完全消除 session DB 查询；无 Redis 时退化为 DB（与之前一致）
