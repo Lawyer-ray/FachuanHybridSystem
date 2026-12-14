@@ -47,8 +47,31 @@ const CO_CLIENT: ConflictLookup = {
         apptype: '诉讼',
         card_no: '',
         party_type: '客户名称',
+        manager_is_me: true,
       },
     ],
+  },
+}
+
+/** 同侧在办、但案子是**别人**在办：撞单，要核（与「自己的案子」成对钉住） */
+const COLLEAGUE_CASE: ConflictLookup = {
+  ...CO_CLIENT,
+  result: {
+    ...CO_CLIENT.result!,
+    hits: [{ ...CO_CLIENT.result!.hits[0]!, manager_is_me: false }],
+  },
+}
+
+/** 命中都在自己手里：后端已判「无冲突」，但要带一句「凭什么」——不能显示成压根没命中 */
+const OWN_CASE: ConflictLookup = {
+  loading: false,
+  error: null,
+  result: {
+    verdict: 'none',
+    advice: '命中的都是你自己经手的案子（同一方、在办或已结案），不构成立场冲突，不碍立项；',
+    total: 1,
+    degraded_reason: null,
+    hits: CO_CLIENT.result!.hits,
   },
 }
 
@@ -101,9 +124,26 @@ describe('ConflictSidePanel 详情栏', () => {
     expect(screen.getByText('某某律师函')).toBeTruthy()
     expect(screen.getByText('本案地位 客户名称')).toBeTruthy()
     expect(screen.getByText('OA 客户 康某某')).toBeTruthy()
+    // 「是谁的案子」必须上屏：绿色（自己的案子）与黄色（别人的案子）全靠这一行说清楚
+    expect(screen.getByText('负责人 王律师（你负责）')).toBeTruthy()
     expect(screen.getByText('预查结果，正式结论以 OA 立项申请里的利冲审批为准')).toBeTruthy()
     // 两个身份标签就地解释一句：不解释，「案中他方」在律师眼里就是「自家案子被判成对方」
     expect(screen.getByText(/「本所客户」= 那件案子里我们代理的就是这个人/)).toBeTruthy()
+  })
+
+  it('别人的在办案：同样显示命中，但没有「你负责」标记', () => {
+    render(<ConflictSidePanel name="乙实业" lookup={COLLEAGUE_CASE} />)
+
+    expect(screen.getByText('负责人 王律师')).toBeTruthy()
+    expect(screen.queryByText(/你负责/)).toBeNull()
+  })
+
+  it('命中全在自己手里的「无冲突」也要列出命中与理由', () => {
+    render(<ConflictSidePanel name="乙实业" lookup={OWN_CASE} onClose={vi.fn()} />)
+
+    expect(screen.getAllByText('无冲突').length).toBeGreaterThan(0)
+    expect(screen.getByText(/你自己经手的案子/)).toBeTruthy()
+    expect(screen.getByText('某某律师函')).toBeTruthy()
   })
 
   it('「没查成」的详情能直接重查；没接重查回调就不出按钮', () => {

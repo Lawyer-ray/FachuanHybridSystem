@@ -20,6 +20,10 @@
    现实风险，只需走审批留痕，不该拦住签约。
 3. 当事人在本次立项里的身份 ``side``（``PartyRole.PRINCIPAL`` = 我方委托人 /
    ``PartyRole.OPPOSING`` = 对方当事人）。
+4. 那件案子的**负责人是谁**（``project_managername`` 对 ``查看者姓名``）：同侧命中时，
+   案子在**你自己**手里 = 你本来就知道这件事，不构成冲突；在**别人**手里 = 所里已经有人
+   在做同一件事/同一个客户（撞单），要人工确认。这一条只改变同侧命中的轻重，绝不改
+   对立面的判断（对立面是风险本身，与谁在办无关）。
 
 五档结论见 :func:`decide`。**没查成 ≠ 没冲突**：任何外部失败都必须走
 :func:`degraded_result`，绝不返回 ``none``。
@@ -105,6 +109,9 @@ class ConflictHit:
     #: 与 ``role`` 的区别：``role`` 是判定结论，这里是**判决依据原文**，界面上要并排展示，
     #: 律师才能一眼看出「为什么算我方 / 为什么算他方」。
     party_type: str = ""
+    #: 那件案子的负责人是不是**查利冲的人本人**（模块 docstring 第 4 条）。
+    #: 没传查看者姓名时恒为 False——未知一律按「别人的案子」算，宁可多判一次要核。
+    manager_is_me: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,6 +126,7 @@ class ConflictHit:
             "apptype": self.apptype,
             "card_no": self.card_no,
             "party_type": self.party_type,
+            "manager_is_me": self.manager_is_me,
         }
 
 
@@ -162,11 +170,21 @@ _ADVICE: dict[ConflictVerdict, str] = {
     ),
 }
 
-#: 档位严重度：同一次检索里取最严的一条（block > approve > review）。
+#: 命中「自己经手的同侧在办案」时的结论：不构成冲突（模块 docstring 第 4 条）。
+#: 单列一句建议，因为「未命中任何案件」和「命中的都是你自己的案子」是两件事，
+#: 后者必须把「是你的案子，所以不算冲突」说出来，否则律师看到绿色也不知道凭什么。
+_ADVICE_OWN_CASE = (
+    "命中的都是你自己经手的案子（同一方、在办或已结案），不构成立场冲突，不碍立项；"
+    "如涉及同一件事的重复立项，按所内流程登记即可。"
+)
+
+#: 档位严重度：同一次检索里取最严的一条（block > approve > review > none）。
+#: ``none`` 也在表里，因为同侧命中可以落到「无冲突」（自己经手的案子）。
 _VERDICT_RANK: dict[ConflictVerdict, int] = {
     ConflictVerdict.BLOCK: 3,
     ConflictVerdict.APPROVE: 2,
     ConflictVerdict.REVIEW: 1,
+    ConflictVerdict.NONE: 0,
 }
 
 #: 单位/组织名称的常见词。命中即认定为组织，不做「自然人同名」判断。
@@ -285,6 +303,18 @@ def matched_party_type(query_name: str, parties: Sequence[CaseParty]) -> str:
     return next((t for t in types if _is_adverse_type(t)), "") or next((t for t in types if t), "")
 
 
+def manager_is_viewer(manager_name: str, viewer_name: str | None) -> bool:
+    """那件案子的负责人是不是查看利冲的这个人。
+
+    只做**归一后的相等**（去空白 + 括号宽度），不做简称/拼音推断：判错方向的代价不对称
+    ——把别人的案子认成自己的，会把要核的撞单刷成绿色；认不出来最多是多一次要核。
+    任一侧为空一律 False（未知按「别人的案子」处理）。
+    """
+    manager = _normalize_party_name(manager_name)
+    viewer = _normalize_party_name(viewer_name or "")
+    return bool(manager) and manager == viewer
+
+
 def _party_type_of(party: CaseParty) -> str:
     return (party.party_type or "").strip()
 
@@ -314,11 +344,12 @@ def _role_from_customer_field(customer_name: str, *, query_name: str) -> HitRole
     return HitRole.ADVERSE_PARTY
 
 
-def to_hit(row: ConflictProjectRow, *, query_name: str) -> ConflictHit:
-    """把一行 OA 案件收成一条带判定的命中（判身份 + 判在办）。"""
+def to_hit(row: ConflictProjectRow, *, query_name: str, viewer_name: str | None = None) -> ConflictHit:
+    """把一行 OA 案件收成一条带判定的命中（判身份 + 判在办 + 判是不是自己的案子）。"""
     return ConflictHit(
         role=classify_role(row.customer_name, query_name=query_name, parties=row.parties),
         party_type=matched_party_type(query_name, row.parties),
+        manager_is_me=manager_is_viewer(row.manager_name, viewer_name),
         project_name=row.project_name,
         project_no=row.project_no,
         customer_name=row.customer_name,
@@ -359,9 +390,9 @@ def decide(*, side: str, names: Sequence[str], hits: Sequence[ConflictHit]) -> C
     - ``block``   = ``side=PRINCIPAL`` 且该案件里本所代理的是别人（案中他方）且未结；
       或 ``side=OPPOSING`` 且该主体是本所客户且未结；
     - ``approve`` = 同上但案件已结；
-    - ``review``  = 本所客户 且 ``PRINCIPAL``（老客户 / 撞单）、案中他方 且 ``OPPOSING``、
-      或自然人同名多条；
-    - ``none``    = 0 命中；
+    - ``review``  = 同侧命中（本所客户 且 ``PRINCIPAL``、案中他方 且 ``OPPOSING``）且
+      **案子在别人手里**（撞单：所里已经有人在办同一件事 / 同一个客户），或自然人同名多条；
+    - ``none``    = 0 命中，或命中的同侧案子**全都在自己手里**（模块 docstring 第 4 条）；
     - ``unknown`` = 没查成，只能由 :func:`degraded_result` 产生。
 
     ``side`` 只把 ``PartyRole.OPPOSING`` 当对方：其余任何值（含身份未知）一律按
@@ -375,7 +406,9 @@ def decide(*, side: str, names: Sequence[str], hits: Sequence[ConflictHit]) -> C
     if not verdicts:
         return ConflictCheckResult(verdict=ConflictVerdict.NONE, advice=_ADVICE[ConflictVerdict.NONE])
     worst = max(verdicts, key=lambda level: _VERDICT_RANK[level])
-    return ConflictCheckResult(verdict=worst, advice=_ADVICE[worst], hits=tuple(hits))
+    # 落到 none 时一定是「命中都在自己手里」：用专门的解释句，不能复用「未命中任何案件」
+    advice = _ADVICE_OWN_CASE if worst is ConflictVerdict.NONE else _ADVICE[worst]
+    return ConflictCheckResult(verdict=worst, advice=advice, hits=tuple(hits))
 
 
 def degraded_result(reason: str) -> ConflictCheckResult:
@@ -388,10 +421,18 @@ def degraded_result(reason: str) -> ConflictCheckResult:
 
 
 def _single_hit_verdict(side: str, hit: ConflictHit) -> ConflictVerdict:
-    """单条命中在不考虑「同名多条」时的档位。"""
+    """单条命中在不考虑「同名多条」时的档位。
+
+    同侧命中（本所代理的正是这个人）要再分一层（模块 docstring 第 4 条）：
+
+    - 案子在**别人**手里且未结 → ``review``：所里已经有人在办同一件事，可能撞单，人工确认；
+    - 案子在**自己**手里，或已经结案 → ``none``：你自己经手的案子你本来就知道，
+      结案的老客户更没有现实风险。把这两种也报成要核，只会训练律师忽略黄色徽标。
+    """
     principal_side = str(side) != PartyRole.OPPOSING.value
     case_is_on_our_side = (hit.role is HitRole.OUR_CLIENT) == principal_side
     if case_is_on_our_side:
-        # 本所代理的就是我们正在查的这个人（老客户 / 撞单），不构成对立冲突面。
-        return ConflictVerdict.REVIEW
+        if hit.status_open and not hit.manager_is_me:
+            return ConflictVerdict.REVIEW
+        return ConflictVerdict.NONE
     return ConflictVerdict.BLOCK if hit.status_open else ConflictVerdict.APPROVE

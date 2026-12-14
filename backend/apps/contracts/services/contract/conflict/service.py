@@ -62,13 +62,24 @@ class ContractConflictCheckService:
         self._client_factory: Callable[[Mapping[str, str]], ConflictQueryClient] = client_factory or JtnConflictClient
         self._cookie_loader: Callable[[int], dict[str, str]] = cookie_loader or self._load_lawyer_cookies
 
-    def check(self, *, lawyer_id: int, names: Sequence[str], side: str) -> ConflictCheckResult:
+    def check(
+        self,
+        *,
+        lawyer_id: int,
+        names: Sequence[str],
+        side: str,
+        viewer_name: str | None = None,
+    ) -> ConflictCheckResult:
         """检索一批当事人名称并给出结论。
 
         Args:
             lawyer_id: 发起人（用他的 OA 登录态查，不用公共账号）。
             names: 待查当事人名称，顺序即优先级（我方当事人放前面）。
             side: ``PartyRole`` 值（``PRINCIPAL`` / ``OPPOSING``）。
+            viewer_name: 发起人的姓名（OA 里的显示名，通常是 ``Lawyer.real_name``）。
+                用来判「命中的同侧案子是不是你自己在办」：自己的案子不算冲突，
+                别人的案子要人工确认（见 ``verdict`` 模块 docstring 第 4 条）。
+                不给就一律按「别人的案子」处理——宁可多判一次要核，也不把撞单刷成绿色。
 
         Raises:
             JtnCookieMissingError: 发起人没有可用的 OA 登录态，或没登记 OA 账号。
@@ -80,7 +91,7 @@ class ContractConflictCheckService:
         cookies = self._cookie_loader(lawyer_id)
         client = self._client_factory(cookies)
         try:
-            hits = self._collect_hits(client=client, names=query_names, side=side)
+            hits = self._collect_hits(client=client, names=query_names, side=side, viewer_name=viewer_name)
         except JtnConflictRequestError as exc:
             logger.warning("合同利冲检索失败，已降级为 unknown: %s", str(exc.message))
             return degraded_result(str(exc.message))
@@ -97,18 +108,27 @@ class ContractConflictCheckService:
         )
         return result
 
-    def _collect_hits(self, *, client: ConflictQueryClient, names: Sequence[str], side: str) -> list[ConflictHit]:
+    def _collect_hits(
+        self,
+        *,
+        client: ConflictQueryClient,
+        names: Sequence[str],
+        side: str,
+        viewer_name: str | None = None,
+    ) -> list[ConflictHit]:
         hits: list[ConflictHit] = []
         for name in names:
-            hits.extend(self._query_name(client=client, name=name))
+            hits.extend(self._query_name(client=client, name=name, viewer_name=viewer_name))
         return merge_hits(side, hits)
 
-    def _query_name(self, *, client: ConflictQueryClient, name: str) -> list[ConflictHit]:
+    def _query_name(
+        self, *, client: ConflictQueryClient, name: str, viewer_name: str | None = None
+    ) -> list[ConflictHit]:
         """按变体顺序逐个精确查询，命中即停（绝不退回模糊：模糊一次能返回上万条）。"""
         for variant in name_variants(name):
             rows = client.query_projects(variant)
             if rows:
-                return [to_hit(row, query_name=variant) for row in rows]
+                return [to_hit(row, query_name=variant, viewer_name=viewer_name) for row in rows]
         return []
 
     def _load_lawyer_cookies(self, lawyer_id: int) -> dict[str, str]:
