@@ -1,32 +1,39 @@
-import { useState } from 'react'
-import { Loader2 } from 'lucide-react'
+import { Loader2, X } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 
 import { humanizeConflictReason } from '../conflict-domain'
 
 /**
- * 利冲预查的**展示层**：一个徽标 + 点开后的结论面板。
+ * 利冲预查的**展示层**：一枚徽标 + 一个右侧详情栏。
  *
- * 两处消费：新建项目对话框的当事人 chip（`new-project/PartyChips`）与项目编辑页的
- * 当事人行（`project-edit/PartiesSection`）。同一个结论在同一套口径上展示，所以放在
- * 两个子域之上，而不是让其中一个去 import 另一个。
+ * 两处消费：新建项目对话框的当事人 chip（`new-project/PartyChips`，详情进对话框右栏）与
+ * 项目编辑页的当事人行（`project-edit/PartiesSection`，详情挂右侧栏）。同一个结论在同一套
+ * 口径上展示，所以放在两个子域之上，而不是让其中一个去 import 另一个。
  *
- * ═══ 为什么徽标和面板在同一个文件里 ═══
- * 「这个当事人有没有利冲」只有一个入口——当事人 chip 上的那一小块。徽标要能点开面板，
- * 面板又要显示同一份结果，拆成两个文件只会多一层 props 传递。对外只暴露两个组件。
+ * ═══ 为什么详情不再是「chip 上的浮窗」═══
+ * 浮窗盖住的就是它旁边那张表单（实测：浮窗一开，被问的当事人 chip 和项目名同时被挡住），
+ * 而且 chip 在弹窗里、浮窗是绝对定位——弹窗一滚就跟着飘。现在改成**右侧详情栏**（与
+ * 「OA 扫码登录」同一套：对话框就地开右列、项目编辑页贴视口右侧）：点开谁，右栏就说谁，
+ * 表单一个字都不挡。
+ *
+ * ═══ 徽标只负责「有没有事」，详情负责「凭什么」═══
+ * 徽标上只有两三个字（冲突 / 需审批 / 要核 / 无冲突 / 没查成），点开才是结论 + 命中列表。
+ * 命中里除了案件名，还必须并排写出**判决依据**：`role`（本所客户 / 案中他方）是判定结论，
+ * `party_type`（OA 对该主体的标注，如「客户名称」「对方当事人」）是结论的依据原文。
+ * 少了依据那一列，律师看到「案中他方」只会问「明明是我们的案子怎么成了他方」。
  *
  * ═══ 五档 verdict（后端判定引擎的权威五档，这里只做展示）═══
  * - block   = 有在办冲突，不能接（红）
  * - approve = 命中已结案，需走审批（紫；设计系统里没有 orange 令牌，不另造色）
- * - review  = 撞单/同名，要人工核（黄）
+ * - review  = 撞单 / 老客户 / 同名，要人工核（黄）
  * - none    = 0 命中（绿）
  * - unknown = 没查成（灰 + 虚线）
  *
  * **unknown / 查询失败一律不许显示成绿色**：绿等于「没冲突」，而没查成时我们根本不知道有
  * 没有冲突。文案必须说「没查成」，并提示去 OA 手工核。
  *
- * 结论只对本次预查负责：正式结论在 OA 立项申请的利冲审批里，面板底部常驻这一句。
+ * 结论只对本次预查负责：正式结论在 OA 立项申请的利冲审批里，详情栏底部常驻这一句。
  */
 
 export type ConflictVerdict = 'block' | 'approve' | 'review' | 'none' | 'unknown'
@@ -44,6 +51,11 @@ export interface ConflictHit {
   relation: string
   apptype: string
   card_no: string
+  /**
+   * OA 对该主体在那件案子里的标注（`sct_typename`）：`客户名称` / `对方当事人`。
+   * 是 `role` 的判决依据原文，直接上屏给律师看「凭什么」。老后端没有这个字段时不显示。
+   */
+  party_type?: string
 }
 
 /** 一次预查的结果，与后端 `POST /conflicts/check` 的返回同形。 */
@@ -77,7 +89,7 @@ const MUTED_BADGE = 'border-border bg-secondary text-muted-foreground'
 const ADVICE_FALLBACK: Record<ConflictVerdict, string> = {
   block: '命中在办案件，先别立项，走 OA 利冲审批确认能不能接。',
   approve: '命中的是已结案案件，一般可接，但立项仍要过 OA 利冲审批。',
-  review: '命中同名或关联记录，逐条核对后再决定接不接。',
+  review: '命中的是本所已经代理过的同一方或同名主体，多半是撞单（同一件事已在本所立过项）：确认是不是同一主体、要不要重复立项。',
   none: '没命中任何相关案件，可以接。',
   unknown: '这次没查成，不等于没冲突：先去 OA 利冲页手工核一遍再立项。',
 }
@@ -94,128 +106,162 @@ function badgeText(verdict: ConflictVerdict, count: number): string {
 }
 
 /**
- * 当事人 chip 上的利冲徽标：点一下展开结论面板。
+ * 结论文案 + 降级原因。两件事必须一起算，因为后端两种降级会给出**重叠**的两句：
+ * - 服务层降级：`advice` = 「利冲没查成（原因见 degraded_reason）…」；
+ * - API 层降级：`advice` = 「没查成：<原因原文>。这不等于…”——原因已经被拼进 advice 了。
+ * 直接把 `degraded_reason` 再印一行，界面上就是同一句话出现两次（且带 `JTN_OA_COOKIE_MISSING:`
+ * 这种排障码）。所以：advice 里已经含着原因时，把人话换进去、不再另起一行。
+ */
+function describeAdvice(verdict: ConflictVerdict, result: ConflictResultLike | null, error: string | null) {
+  const rawReason = (error ?? result?.degraded_reason ?? '').trim()
+  const reason = humanizeConflictReason(rawReason)
+  const given = result?.advice?.trim() || ADVICE_FALLBACK[verdict]
+  const advice = rawReason && given.includes(rawReason) ? given.replace(rawReason, reason) : given
+  return { advice, reason, showReason: reason !== '' && !advice.includes(reason) }
+}
+
+/** 本次查询的档位（没结果就是 unknown）与文案，徽标与右栏共用一份 */
+function describe(lookup: ConflictLookup) {
+  const verdict: ConflictVerdict = lookup.result?.verdict ?? 'unknown'
+  return {
+    verdict,
+    text: lookup.result ? badgeText(verdict, hitCount(lookup.result)) : BADGE.unknown.label,
+  }
+}
+
+/**
+ * 当事人 chip 上的利冲徽标：点一下把详情开在右侧栏里（`active` 表示右边现在说的是它）。
  *
  * `lookup` 为空（没查过）时不出徽标——不渲染「无冲突」，因为那会变成一句我们没核过的断言。
  */
 export function ConflictBadge({
   name,
   lookup,
-  onRetry,
+  active = false,
+  onToggle,
 }: {
   name: string
   lookup: ConflictLookup
-  onRetry?: () => void
+  /** 详情栏当前是否在看这个当事人 */
+  active?: boolean
+  /** 点开 / 收起详情。没接就是纯展示的徽标（比如只读页面） */
+  onToggle?: () => void
 }) {
-  const [open, setOpen] = useState(false)
-
   if (lookup.loading) {
     return (
-      <span className={cn('inline-flex items-center gap-1 rounded-tag border px-1.5 py-[1px] text-micro', MUTED_BADGE)}>
+      <span
+        className={cn('inline-flex items-center gap-1 rounded-tag border px-1.5 py-[1px] text-micro', MUTED_BADGE)}
+      >
         <Loader2 className="size-3 animate-spin" aria-hidden /> 查利冲…
       </span>
     )
   }
 
-  if (lookup.error || !lookup.result) {
-    // 失败态：文案只说「没查成」，绝不暗示「没冲突」
-    return (
-      // 用 div：里面要挂面板（block 子元素），span 装 div 是无效 HTML
-      <div className="relative inline-flex">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className={cn('rounded-tag border px-1.5 py-[1px] text-micro', BADGE.unknown.className)}
-        >
-          没查成
-        </button>
-        {open && <ConflictPanel name={name} lookup={lookup} onRetry={onRetry} />}
-      </div>
-    )
+  const { verdict, text } = describe(lookup)
+  const className = cn(
+    'rounded-tag border px-1.5 py-[1px] text-micro transition-colors',
+    // 失败态与 unknown 都走灰色虚线：没查成 ≠ 没冲突，配色上就不许给它「安全」的绿
+    lookup.error ? BADGE.unknown.className : BADGE[verdict].className,
+    active && 'ring-1 ring-ring/50',
+  )
+
+  if (!onToggle) {
+    return <span className={className}>{text}</span>
   }
 
-  const { verdict } = lookup.result
   return (
-    <div className="relative inline-flex">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={cn('rounded-tag border px-1.5 py-[1px] text-micro', BADGE[verdict].className)}
-      >
-        {badgeText(verdict, hitCount(lookup.result))}
-      </button>
-      {open && <ConflictPanel name={name} lookup={lookup} onRetry={onRetry} />}
-    </div>
+    <button
+      type="button"
+      aria-expanded={active}
+      // 可访问名就是可见文案（「冲突 2」）：别再叠 aria-label，那会把徽标上的条数从
+      // 读屏与测试里抹掉。当事人在 title 里给，不影响可访问名。
+      title={`${name}：${text}（点一下在右侧展开详情）`}
+      onClick={onToggle}
+      className={className}
+    >
+      {text}
+    </button>
   )
 }
 
 /**
- * 结论面板：一句话结论 + 命中列表 + 免责那一行。
+ * 右侧利冲详情栏：当事人名 + 档位 + 结论 + 命中列表 + 免责那一行。
  *
- * 命中列表按「本所客户 / 案中他方」着色：本所客户+在办 = 最危险（我方两边都代理），
- * 所以按后端判好的 role 上色，前端不重新推断。
+ * 只排内容与滚动，**不负责定位**：对话框里它是右栏的一列，项目编辑页由调用方挂到视口
+ * 右侧（见 `project-edit/PartiesSection`）。定位写进这里，两处就必然有一处是错的。
  */
-export function ConflictPanel({
+export function ConflictSidePanel({
   name,
   lookup,
   onRetry,
+  onClose,
+  className,
 }: {
   name: string
   lookup: ConflictLookup
   onRetry?: () => void
+  onClose?: () => void
+  className?: string
 }) {
   const result = lookup.result
-  const verdict = result?.verdict ?? 'unknown'
-  const advice = result?.advice?.trim() || ADVICE_FALLBACK[verdict]
-  const reason = humanizeConflictReason(lookup.error ?? result?.degraded_reason)
+  const { verdict, text } = describe(lookup)
+  const { advice, reason, showReason } = describeAdvice(verdict, result, lookup.error)
 
   return (
-    <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-[400px] max-w-[80vw] rounded-card border border-border bg-popover p-2.5 text-left shadow-md">
-      <p className="text-meta font-[620] text-foreground">{name} · 利冲预查</p>
-      <p className="mt-1 text-meta leading-[1.6] text-secondary-foreground">{advice}</p>
-      {reason && <p className="mt-1 text-meta leading-[1.6] text-status-yellow-fg">没查成：{reason}</p>}
-
-      {result && result.hits.length > 0 && (
-        <div className="mt-1.5 flex max-h-[220px] flex-col overflow-y-auto">
-          {result.hits.map((hit, i) => (
-            <div
-              key={`${hit.project_no}-${hit.customer_name}-${i}`}
-              className="flex flex-col gap-0.5 border-b border-border-light py-1 last:border-0"
-            >
-              <div className="flex items-baseline gap-1.5">
-                <span
-                  className={cn(
-                    'flex-none rounded-tag px-1 text-micro',
-                    hit.role === '本所客户'
-                      ? 'bg-status-purple-bg text-status-purple'
-                      : 'bg-secondary text-secondary-foreground',
-                  )}
-                >
-                  {hit.role}
-                </span>
-                <span className="min-w-0 flex-1 truncate text-meta font-[560] text-foreground">
-                  {hit.project_name || '（案件名为空）'}
-                </span>
-                {hit.project_no && (
-                  <span className="flex-none text-micro text-muted-foreground">{hit.project_no}</span>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-x-2 text-micro text-muted-foreground">
-                <span className={hit.status_open ? 'text-status-red-fg' : undefined}>
-                  {hit.status || '状态未知'}
-                  {hit.status_open ? '（在办）' : ''}
-                </span>
-                {hit.manager_name && <span>负责人 {hit.manager_name}</span>}
-                {hit.relation && <span>法律地位 {hit.relation}</span>}
-              </div>
-            </div>
-          ))}
-        </div>
+    <aside
+      // 右栏是「就地展开的一列」：容器撑满高度时内容自己滚，不把下面的表单顶下去
+      className={cn(
+        'flex min-h-0 flex-col overflow-hidden rounded-panel border border-border bg-card text-left shadow-sm',
+        className,
       )}
+    >
+      <header className="flex flex-none items-center gap-2 border-b border-border-light px-3 py-2">
+        <span className="min-w-0 flex-1 truncate text-small font-[620] text-foreground" title={name}>
+          {name}
+        </span>
+        <span className={cn('flex-none rounded-tag border px-1.5 py-[1px] text-micro', BADGE[verdict].className)}>
+          {text}
+        </span>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭利冲详情"
+            title="关闭"
+            className="flex-none rounded-tag p-[1px] text-muted-foreground/60 hover:bg-secondary-foreground/10 hover:text-foreground"
+          >
+            <X className="size-3.5" />
+          </button>
+        )}
+      </header>
 
-      <div className="mt-1.5 flex items-center justify-between gap-2">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5">
+        <p className="text-meta leading-[1.65] text-secondary-foreground">{advice}</p>
+        {showReason && <p className="text-meta leading-[1.65] text-status-yellow-fg">没查成：{reason}</p>}
+
+        {lookup.loading && (
+          <p className="flex items-center gap-1.5 text-meta text-muted-foreground">
+            <Loader2 className="size-3 animate-spin" aria-hidden /> 正在查…
+          </p>
+        )}
+
+        {result && result.hits.length > 0 && (
+          <>
+            <div className="flex flex-col gap-1">
+              {result.hits.map((hit, i) => (
+                <ConflictHitRow key={`${hit.project_no}-${hit.customer_name}-${i}`} hit={hit} />
+              ))}
+            </div>
+            {/* 两个身份标签反复出现在这个栏里，就地给一行解释：不带这句，「案中他方」在律师眼里
+                就是「是我们自己的案子却被判成对方」，而这恰恰是判定依据最该被看懂的地方。 */}
+            <p className="text-micro leading-[1.55] text-muted-foreground/80">
+              「本所客户」= 那件案子里我们代理的就是这个人；「案中他方」= 我们代理的是别人。
+            </p>
+          </>
+        )}
+      </div>
+
+      <footer className="flex flex-none items-center justify-between gap-2 border-t border-border-light px-3 py-1.5">
         <span className="text-micro leading-[1.5] text-muted-foreground/80">
           预查结果，正式结论以 OA 立项申请里的利冲审批为准
         </span>
@@ -228,6 +274,43 @@ export function ConflictPanel({
             重查
           </button>
         )}
+      </footer>
+    </aside>
+  )
+}
+
+/**
+ * 一条命中。身份标签按后端判好的 `role` 上色（本所客户+在办 = 我方两边都代理，最危险），
+ * 前端不重新推断；`party_type` 是 OA 的原始标注，与结论并排，方便当场核对。
+ */
+function ConflictHitRow({ hit }: { hit: ConflictHit }) {
+  const caseSide = hit.party_type?.trim() || hit.relation?.trim() || ''
+  return (
+    <div className="flex flex-col gap-1 rounded-card border border-border-light px-2 py-1.5">
+      <div className="flex items-baseline gap-1.5">
+        <span
+          className={cn(
+            'flex-none rounded-tag px-1 text-micro',
+            hit.role === '本所客户'
+              ? 'bg-status-purple-bg text-status-purple'
+              : 'bg-secondary text-secondary-foreground',
+          )}
+        >
+          {hit.role}
+        </span>
+        <span className="min-w-0 flex-1 text-meta font-[560] leading-snug text-foreground">
+          {hit.project_name || '（案件名为空）'}
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-micro text-muted-foreground">
+        {hit.project_no && <span>{hit.project_no}</span>}
+        <span className={hit.status_open ? 'text-status-red-fg' : undefined}>
+          {hit.status || '状态未知'}
+          {hit.status_open ? '（在办）' : ''}
+        </span>
+        {caseSide && <span>本案地位 {caseSide}</span>}
+        {hit.customer_name && <span>OA 客户 {hit.customer_name}</span>}
+        {hit.manager_name && <span>负责人 {hit.manager_name}</span>}
       </div>
     </div>
   )

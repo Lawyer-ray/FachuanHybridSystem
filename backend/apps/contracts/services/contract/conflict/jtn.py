@@ -39,7 +39,7 @@ import httpx
 
 from apps.core.exceptions import ExternalServiceError
 
-from .verdict import ConflictProjectRow
+from .verdict import CaseParty, ConflictProjectRow
 
 logger = logging.getLogger(__name__)
 
@@ -266,10 +266,25 @@ def _parse_projects(response: httpx.Response) -> list[ConflictProjectRow]:
 
 
 def _parse_project_row(item: Mapping[str, Any]) -> ConflictProjectRow:
-    """一行 OA 案件 → :class:`ConflictProjectRow`（``listconflict`` 归并进同一行）。"""
+    """一行 OA 案件 → :class:`ConflictProjectRow`。
+
+    ``listconflict`` 两用：① 逐条收进 ``parties``，``sct_typename`` 是身份判定依据
+    （``客户名称`` / ``对方当事人``，见 :func:`verdict.classify_role`）；② 关系与证件号
+    拍平成 ``relation`` / ``card_no``，给界面展示。两处都不能省：只拍平会丢失「哪一行是
+    哪个主体的标注」，只留 ``parties`` 又要让界面自己拼接。
+    """
     conflicts = item.get("listconflict")
     entries = [entry for entry in conflicts if isinstance(entry, dict)] if isinstance(conflicts, list) else []
     return ConflictProjectRow(
+        parties=tuple(
+            CaseParty(
+                name=_text(entry.get("sct_name_cn")),
+                party_type=_text(entry.get("sct_typename")),
+                relation=_text(entry.get("sct_relationname")),
+                card_no=_text(entry.get("sct_cardno")),
+            )
+            for entry in entries
+        ),
         project_no=_text(item.get("project_no")),
         project_name=_text(item.get("project_name")),
         customer_name=_text(item.get("customer_name")),

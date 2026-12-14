@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
 /**
- * 当事人 chip 上的利冲徽标接线（`PartyChips` + 真实 `ConflictBadge`）。
+ * 利冲展示层接线：chip 上的徽标（`PartyChips` + 真实 `ConflictBadge`）与右侧详情栏
+ * （`ConflictSidePanel`）。
  *
- * `PartyChips.dom.test.tsx` 把 `ConflictPanel` 换成了替身，只验「有查询态就挂徽标」；
- * 这里换成真组件，钉住徽标与重查之间的那根线：
- * - 徽标上的结论来自本次预查（「冲突 2」带条数），点开是建议 + 命中 + 免责行；
- * - 「没查成」的徽标必须能**直接重查**（否则律师只有「跳过利冲去立项」一条路）；
- * - 重查要带上这个 chip 的**身份**，否则换个立场重查的结论会被贴回旧立场。
- * 顺带钉住「＋」是开合开关：连点两下要收起浮层，不能越点越多。
+ * 旧版详情是 chip 上的浮窗，测试也就只能验「点徽标 → 浮窗出现」。现在详情开在右侧栏
+ * （对话框右列 / 项目编辑页贴视口右侧），所以这里钉三件事：
+ * - 徽标只负责把「点的是谁」报上去（选中态归右栏的宿主，chip 不知道栏长什么样）；
+ * - 详情栏自己把结论、命中、**判决依据**（OA 标注 / OA 客户字段）说全；
+ * - 「没查成」的详情必须能直接重查（否则律师只有「跳过利冲去立项」一条路）。
+ * 徽标与右栏的端到端接线由 `NewProjectDialog.dom.test.tsx` 覆盖。
  */
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ConflictLookup } from '../ConflictPanel'
+import { ConflictSidePanel, type ConflictLookup } from '../ConflictPanel'
 import { PartyChips } from './PartyChips'
 
 const NOT_CHECKED: ConflictLookup = {
@@ -21,26 +22,31 @@ const NOT_CHECKED: ConflictLookup = {
   error: null,
 }
 
-const BLOCKED: ConflictLookup = {
+/**
+ * 真实形状（已脱敏）：一案多当事人——客户字段只写了自然人甲，同案公司被判「本所客户」，
+ * 依据是 OA 对该主体本人的标注（`party_type`）。这正是「明明是我们自己的案子」那类命中的样子。
+ */
+const CO_CLIENT: ConflictLookup = {
   loading: false,
   error: null,
   result: {
-    verdict: 'block',
-    advice: '命中在办案件，先别立项',
-    total: 2,
+    verdict: 'review',
+    advice: '命中的是本所已经代理过的同一方',
+    total: 1,
     degraded_reason: null,
     hits: [
       {
         role: '本所客户',
-        project_name: '某某借款案',
+        project_name: '某某律师函',
         project_no: 'OA0007',
-        customer_name: '乙实业',
+        customer_name: '康某某',
         status: '在办中',
         status_open: true,
         manager_name: '王律师',
-        relation: '被告',
+        relation: '',
         apptype: '诉讼',
         card_no: '',
+        party_type: '客户名称',
       },
     ],
   },
@@ -49,34 +55,78 @@ const BLOCKED: ConflictLookup = {
 const PARTIES = [{ name: '乙实业', clientId: 9, role: 'OPPOSING' as const }]
 
 describe('PartyChips 利冲徽标', () => {
-  it('「没查成」的徽标点开后能直接重查，并带上这枚 chip 的身份', () => {
-    const onRetryConflict = vi.fn()
+  it('点徽标把「点的是这一位」报上去（详情由右侧栏渲染，chip 里不出浮窗）', () => {
+    const onSelectConflict = vi.fn()
     render(
       <PartyChips
         parties={PARTIES}
         cause=""
-        conflicts={{ 乙实业: NOT_CHECKED }}
-        onRetryConflict={onRetryConflict}
+        conflicts={{ 乙实业: CO_CLIENT }}
+        onSelectConflict={onSelectConflict}
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: '没查成' }))
-    expect(screen.getByText(/没查成：OA 登录态已失效/)).toBeTruthy()
-    expect(screen.getByText('预查结果，正式结论以 OA 立项申请里的利冲审批为准')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '要核 1' }))
 
-    fireEvent.click(screen.getByRole('button', { name: '重查' }))
-
-    expect(onRetryConflict).toHaveBeenCalledWith('乙实业', 'OPPOSING')
+    expect(onSelectConflict).toHaveBeenCalledWith('乙实业')
+    expect(screen.queryByText(/命中的是本所已经代理过的同一方/)).toBeNull()
   })
 
-  it('有冲突时徽标带条数与建议；没接重查回调就不出「重查」按钮', () => {
-    render(<PartyChips parties={PARTIES} cause="" conflicts={{ 乙实业: BLOCKED }} />)
+  it('详情正开着时徽标标记展开态，再点一次是收起（报 null，不是又开一层）', () => {
+    const onSelectConflict = vi.fn()
+    render(
+      <PartyChips
+        parties={PARTIES}
+        cause=""
+        conflicts={{ 乙实业: CO_CLIENT }}
+        selectedConflict="乙实业"
+        onSelectConflict={onSelectConflict}
+      />,
+    )
 
-    fireEvent.click(screen.getByRole('button', { name: '冲突 2' }))
+    const badge = screen.getByRole('button', { name: '要核 1' })
+    expect(badge.getAttribute('aria-expanded')).toBe('true')
 
-    expect(screen.getByText('命中在办案件，先别立项')).toBeTruthy()
-    expect(screen.getByText('某某借款案')).toBeTruthy()
+    fireEvent.click(badge)
+    expect(onSelectConflict).toHaveBeenCalledWith(null)
+  })
+})
+
+describe('ConflictSidePanel 详情栏', () => {
+  it('说清结论、命中、判决依据：OA 标注与 OA 客户字段都上屏', () => {
+    render(<ConflictSidePanel name="乙实业" lookup={CO_CLIENT} onClose={vi.fn()} />)
+
+    expect(screen.getByText('乙实业')).toBeTruthy()
+    expect(screen.getByText('命中的是本所已经代理过的同一方')).toBeTruthy()
+    expect(screen.getByText('某某律师函')).toBeTruthy()
+    expect(screen.getByText('本案地位 客户名称')).toBeTruthy()
+    expect(screen.getByText('OA 客户 康某某')).toBeTruthy()
+    expect(screen.getByText('预查结果，正式结论以 OA 立项申请里的利冲审批为准')).toBeTruthy()
+    // 两个身份标签就地解释一句：不解释，「案中他方」在律师眼里就是「自家案子被判成对方」
+    expect(screen.getByText(/「本所客户」= 那件案子里我们代理的就是这个人/)).toBeTruthy()
+  })
+
+  it('「没查成」的详情能直接重查；没接重查回调就不出按钮', () => {
+    const onRetry = vi.fn()
+    const { unmount } = render(
+      <ConflictSidePanel name="乙实业" lookup={NOT_CHECKED} onRetry={onRetry} onClose={vi.fn()} />,
+    )
+
+    expect(screen.getByText(/没查成：OA 登录态已失效/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '重查' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    unmount()
+
+    render(<ConflictSidePanel name="乙实业" lookup={NOT_CHECKED} />)
     expect(screen.queryByRole('button', { name: '重查' })).toBeNull()
+  })
+
+  it('关闭按钮把栏交回宿主（不是自己藏起来）', () => {
+    const onClose = vi.fn()
+    render(<ConflictSidePanel name="乙实业" lookup={CO_CLIENT} onClose={onClose} />)
+
+    fireEvent.click(screen.getByLabelText('关闭利冲详情'))
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 

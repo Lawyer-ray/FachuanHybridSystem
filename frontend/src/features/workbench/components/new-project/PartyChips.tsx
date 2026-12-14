@@ -58,7 +58,8 @@ export function PartyChips({
   onSearchCompany,
   onCreateClient,
   onClientCreated,
-  onRetryConflict,
+  selectedConflict,
+  onSelectConflict,
   onRoleChange,
   onRemove,
   addSlot,
@@ -71,7 +72,13 @@ export function PartyChips({
   onSearchCompany?: (keyword: string) => Promise<CompanyHit[]>
   onCreateClient?: (input: CreateClientInput) => Promise<{ id: number; name: string }>
   onClientCreated?: (created: { name: string; id: number; partyName: string }) => void
-  onRetryConflict?: (name: string, side: PartyRole) => void
+  /**
+   * 利冲详情正在看谁（详情开在对话框右侧栏，不在 chip 上浮窗）。
+   * chip 区不认识「栏」长什么样：它只负责把「点的是谁」报上去。
+   */
+  selectedConflict?: string | null
+  /** 点徽标 = 展开 / 收起（传 null 表示收起）。没接就不出可点的徽标 */
+  onSelectConflict?: (name: string | null) => void
   /** 改法律地位：改完立刻按新立场重查利冲（结论是相对立场的，旧结论不能就近复用） */
   onRoleChange?: (name: string, role: PartyRole) => void
   /** 从本次立项里摘掉（客户档案不受影响；项目名里还写着就手动删一次，别再自动爬回来） */
@@ -133,7 +140,12 @@ export function PartyChips({
                     <ConflictBadge
                       name={party.name}
                       lookup={lookup}
-                      onRetry={onRetryConflict ? () => onRetryConflict(party.name, party.role) : undefined}
+                      active={selectedConflict === party.name}
+                      onToggle={
+                        onSelectConflict
+                          ? () => onSelectConflict(selectedConflict === party.name ? null : party.name)
+                          : undefined
+                      }
                     />
                   )}
 

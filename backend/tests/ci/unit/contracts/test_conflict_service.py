@@ -23,7 +23,7 @@ from apps.contracts.services.contract.conflict.jtn import (
     name_variants,
 )
 from apps.contracts.services.contract.conflict.service import ContractConflictCheckService
-from apps.contracts.services.contract.conflict.verdict import ConflictProjectRow, ConflictVerdict, HitRole
+from apps.contracts.services.contract.conflict.verdict import CaseParty, ConflictProjectRow, ConflictVerdict, HitRole
 
 _PRINCIPAL = "PRINCIPAL"
 
@@ -34,8 +34,10 @@ def _project(
     customer_name: str,
     status: str = "在办中",
     manager_name: str = "王律师",
+    parties: tuple[CaseParty, ...] = (),
 ) -> ConflictProjectRow:
     return ConflictProjectRow(
+        parties=parties,
         project_no=project_no,
         project_name=f"{project_no}买卖合同纠纷",
         customer_name=customer_name,
@@ -82,7 +84,9 @@ class TestCookieFile:
         assert cookie_file_path("zhangsan").name == "jtn_cookies_zhangsan.json"
 
     def test_sanitizes_unsafe_characters_in_account(self) -> None:
-        assert cookie_file_path("zhang@example.com").name == "jtn_cookies_zhang_example.com.json"  # privacy-allow 虚构地址
+        assert (
+            cookie_file_path("zhang@example.com").name == "jtn_cookies_zhang_example.com.json"
+        )  # privacy-allow 虚构地址
 
     def test_loads_only_jtn_domain_cookies(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -192,6 +196,9 @@ class TestJtnConflictClient:
         # listconflict 多条目拍平成一行：关系去重后拼接、证件号取第一个非空
         assert rows[0].relation == "原告、被告"
         assert rows[0].card_no == "110101199001010000"
+        # 每个当事人的 OA 身份类型单独保留：它是身份判定的依据（一案多当事人时，
+        # 客户字段只写其中一部分，只看 customer_name 会把同案客户判成对立方）
+        assert [(p.name, p.party_type) for p in rows[0].parties] == [("张三", "个人"), ("李四", "个人")]
 
         request = requests[0]
         assert request.method == "POST"
@@ -431,6 +438,58 @@ class TestContractConflictCheckService:
         assert result.total == 1
         assert result.hits[0].role is HitRole.ADVERSE_PARTY
 
+    def test_multiple_clients_in_one_case_is_not_a_blocking_conflict(self) -> None:
+        """一案多客户：客户字段只填了其中一人，另一个人的 OA 标注仍是「客户名称」。
+
+        实测形状（已脱敏）：某在办案客户字段是自然人甲，同案公司乙被 OA 标成
+        「客户名称」；旧口径只看客户字段 → 乙被判案中他方 → block，把本所自己代理的
+        案子报成对立冲突。现在按标注判 → 本所客户 + 我方立场 → review（撞单/老客户）。
+        """
+        client = _FakeConflictClient(
+            {
+                "某某制品有限公司": [
+                    _project(
+                        "OA-2026-0007",
+                        customer_name="康某某",
+                        status="在办中",
+                        parties=(
+                            CaseParty(name="康某某", party_type="客户名称"),
+                            CaseParty(name="某某制品有限公司", party_type="客户名称"),
+                        ),
+                    )
+                ]
+            }
+        )
+        service, _ = _service(client)
+
+        result = service.check(lawyer_id=1, names=["某某制品有限公司"], side=_PRINCIPAL)
+
+        assert result.verdict is ConflictVerdict.REVIEW
+        assert result.hits[0].role is HitRole.OUR_CLIENT
+        assert result.hits[0].party_type == "客户名称"
+
+    def test_adverse_mark_keeps_block(self) -> None:
+        """对立面没有被这次修正放宽：OA 标明「对方当事人」+ 在办 → 仍然 block。"""
+        client = _FakeConflictClient(
+            {
+                "某乙公司": [
+                    _project(
+                        "OA-2026-0008",
+                        customer_name="甲某某",
+                        status="在办中",
+                        parties=(CaseParty(name="某乙公司", party_type="对方当事人"),),
+                    )
+                ]
+            }
+        )
+        service, _ = _service(client)
+
+        result = service.check(lawyer_id=1, names=["某乙公司"], side=_PRINCIPAL)
+
+        assert result.verdict is ConflictVerdict.BLOCK
+        assert result.hits[0].role is HitRole.ADVERSE_PARTY
+        assert result.hits[0].party_type == "对方当事人"
+
     def test_result_payload_matches_frontend_contract(self) -> None:
         client = _FakeConflictClient(
             {"北京某某有限公司": [_project("P-1", customer_name="北京某某有限公司", status="已结案")]}
@@ -455,5 +514,6 @@ class TestContractConflictCheckService:
                 "relation": "原告",
                 "apptype": "诉讼",
                 "card_no": "",
+                "party_type": "",
             }
         ]

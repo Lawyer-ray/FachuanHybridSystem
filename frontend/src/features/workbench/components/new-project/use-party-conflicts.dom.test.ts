@@ -2,8 +2,10 @@
 /**
  * 新建项目对话框的利冲预查（`usePartyConflicts`）：四条硬口径。
  *
- * 1. **按立场分批，不合并**：委托人 / 受益人都算我方，只有对方当事人单列（后端
- *    `conflict/verdict.py` 同一口径）。把两侧混成一批查，后端只能回一个口径，结论必错一半。
+ * 1. **按立场分别查，一人一次**：委托人 / 受益人都算我方，只有对方当事人单列（后端
+ *    `conflict/verdict.py` 同一口径）。两侧混成一批，后端只能回一个口径，结论必错一半；
+ *    同侧的几个人合成一批更糟——后端按批只给一个合并结论，一个人命中冲突会让同侧
+ *    其他人一起变红（「明明是我自己的案件怎么会有利冲」就是这么来的）。
  * 2. **缓存键是「立场 + 名字」**：结论是相对立场的。把「乙实业」从对方改成委托人之后，
  *    上一次查出的「冲突」不能继续贴在同一枚 chip 上——那是另一个问题的答案。所以对外
  *    只给当前立场下的结论，换身份 = 一次新查询。
@@ -77,8 +79,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('usePartyConflicts 分批与防抖', () => {
-  it('按立场分批：我方一侧、对方一侧各查一次，同一批里不混另一侧的名字', async () => {
+describe('usePartyConflicts 按立场与按名查询', () => {
+  it('两侧各查一次：一次请求里不混另一侧的名字', async () => {
     setup({
       parties: [party('甲商贸'), party('乙实业', 'OPPOSING')],
       onCheckConflicts: check,
@@ -94,7 +96,7 @@ describe('usePartyConflicts 分批与防抖', () => {
     expect(bySide.get('OPPOSING')).toEqual(['乙实业'])
   })
 
-  it('受益人算我方一侧（与委托人同一批），不被当成独立立场', async () => {
+  it('受益人算我方一侧（按我方立场查），不被当成独立立场', async () => {
     setup({
       parties: [party('甲商贸'), party('某丙', 'BENEFICIARY')],
       onCheckConflicts: check,
@@ -103,8 +105,26 @@ describe('usePartyConflicts 分批与防抖', () => {
 
     await flush(50)
 
-    expect(check).toHaveBeenCalledTimes(1)
-    expect(check).toHaveBeenCalledWith(['甲商贸', '某丙'], 'PRINCIPAL')
+    const calls = check.mock.calls as unknown as [string[], string][]
+    expect(calls.map(([names, side]) => [names, side])).toEqual([
+      [['甲商贸'], 'PRINCIPAL'],
+      [['某丙'], 'PRINCIPAL'],
+    ])
+  })
+
+  it('同侧两个人各查一次：一个人的冲突不染到另一个人身上', async () => {
+    check.mockImplementation((names) => Promise.resolve(names[0] === '甲商贸' ? BLOCK : NONE))
+    const { result } = setup({
+      parties: [party('甲商贸'), party('某丙')],
+      onCheckConflicts: check,
+      debounceMs: 50,
+    })
+
+    await flush(50)
+
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(result.current.conflicts['甲商贸']?.result?.verdict).toBe('block')
+    expect(result.current.conflicts['某丙']?.result?.verdict).toBe('none')
   })
 
   it('单字名字不查（在 OA 里只会命中一堆无关案件）', async () => {
@@ -208,7 +228,7 @@ describe('usePartyConflicts 没查成与 OA 登录态', () => {
     const { result, rerender } = setup({ parties: [party('甲商贸')], onCheckConflicts: check, debounceMs: 50 })
 
     await flush(50)
-    expect(result.current.oaLogin).toEqual({ names: ['甲商贸'], side: 'PRINCIPAL' })
+    expect(result.current.oaLogin).toEqual({ name: '甲商贸', side: 'PRINCIPAL' })
 
     act(() => result.current.dismissOaLogin())
     expect(result.current.oaLogin).toBeNull()
@@ -231,7 +251,7 @@ describe('usePartyConflicts 没查成与 OA 登录态', () => {
     expect(result.current.conflicts['甲商贸']?.result?.verdict).toBe('unknown')
   })
 
-  it('扫码成功后重查刚才那一批：关窗并立刻重发（不经过防抖，人已经在等）', async () => {
+  it('扫码成功后重查刚才那一条：关窗并立刻重发（不经过防抖，人已经在等）', async () => {
     check.mockResolvedValue(LOGIN_EXPIRED)
     const { result } = setup({ parties: [party('甲商贸')], onCheckConflicts: check, debounceMs: 50 })
 

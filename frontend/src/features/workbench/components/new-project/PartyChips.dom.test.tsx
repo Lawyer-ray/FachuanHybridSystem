@@ -250,14 +250,12 @@ describe('PartyChips', () => {
     expect(screen.getByText('添加当事人')).toBeTruthy()
   })
 
-  it('有冲突查询态时挂徽标，并能触发重查', () => {
-    const onRetryConflict = vi.fn()
+  it('有冲突查询态时挂徽标（重查在右侧详情栏里，chip 区不再自带）', () => {
     render(
       <PartyChips
         parties={[{ name: '张三', clientId: 3, role: 'PRINCIPAL' }]}
         cause=""
         conflicts={{ 张三: { state: 'done', hits: [], error: null } as never }}
-        onRetryConflict={onRetryConflict}
       />,
     )
 
