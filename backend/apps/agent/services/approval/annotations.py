@@ -112,8 +112,9 @@ def _annotation_table() -> dict[str, dict[str, Any] | None]:
             tools = _sync_tool_snapshot(mcp)
     except Exception as exc:
         logger.warning("读取 MCP 工具注解失败，审批退回纯名字判定: %s", exc)
-        _ANNOTATION_TABLE = {}
-        return _ANNOTATION_TABLE
+        # 不落缓存：写 ``{}`` 会被 ``if _ANNOTATION_TABLE is not None`` 当成已加载，
+        # 与下方「空表绝不落缓存」同一条理由——下次调用还会重试。
+        return {}
     table: dict[str, dict[str, Any] | None] = {}
     for tool in tools:
         hints = getattr(tool, "annotations", None)
