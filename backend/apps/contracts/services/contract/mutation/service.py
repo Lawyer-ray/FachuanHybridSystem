@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 from django.db import transaction
 
-from apps.contracts.models import Contract, ContractAssignment, ContractParty, ContractStatus
+from apps.client.services.client_party_resolve_service import ClientPartyResolveService
+from apps.contracts.models import Contract, ContractAssignment, ContractParty, ContractStatus, PartyRole
 from apps.core.exceptions import NotFoundError, ValidationException
 
 logger = logging.getLogger("apps.contracts")
@@ -55,11 +56,27 @@ class ContractMutationService:
             self.lawyer_assignment_service.set_contract_lawyers(contract.pk, lawyer_ids)
 
         if parties_data:
+            # 未建档当事人只给名称也自动建库：复用按名解析（含主体类型推断与同名复用），
+            # 它直接建 Client 行，不要求法人填法代（手填建档表单才强制）
+            resolver = ClientPartyResolveService()
             for party in parties_data:
+                role = party.get("role", PartyRole.PRINCIPAL)
                 client_id = party.get("client_id")
-                role = party.get("role", "PRINCIPAL")
-                if client_id:
-                    ContractParty.objects.create(contract=contract, client_id=client_id, role=role)
+                if not client_id:
+                    client_name = str(party.get("client_name") or "").strip()
+                    if not client_name:
+                        continue
+                    resolved = resolver.resolve(
+                        name=client_name,
+                        is_our_client=str(role) != PartyRole.OPPOSING.value,
+                    )
+                    if resolved is None:
+                        raise ValidationException(
+                            message=f"当事人「{client_name}」自动建档失败",
+                            code="PARTY_AUTO_CREATE_FAILED",
+                        )
+                    client_id = resolved.client_id
+                ContractParty.objects.create(contract=contract, client_id=client_id, role=role)
 
         logger.info(
             "合同创建成功",

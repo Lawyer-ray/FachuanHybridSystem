@@ -19193,17 +19193,22 @@ export interface components {
             /** Lawyer Ids */
             lawyer_ids: number[];
             /** Parties */
-            parties?: components["schemas"]["ContractPartyIn"][] | null;
+            parties?: components["schemas"]["ContractPartyCreateIn"][] | null;
             /** Supplementary Agreements */
             supplementary_agreements?: components["schemas"]["SupplementaryAgreementInput"][] | null;
         };
         /**
-         * ContractPartyIn
-         * @description 合同当事人输入
+         * ContractPartyCreateIn
+         * @description 合同创建时的当事人输入：未建档的只给 ``client_name``，由后端按名自动建档。
          */
-        ContractPartyIn: {
+        ContractPartyCreateIn: {
             /** Client Id */
-            client_id: number;
+            client_id?: number | null;
+            /**
+             * Client Name
+             * @default
+             */
+            client_name: string;
             /**
              * Role
              * @default PRINCIPAL
@@ -19289,7 +19294,7 @@ export interface components {
             /** Lawyer Ids */
             lawyer_ids: number[];
             /** Parties */
-            parties?: components["schemas"]["ContractPartyIn"][] | null;
+            parties?: components["schemas"]["ContractPartyCreateIn"][] | null;
             /** Supplementary Agreements */
             supplementary_agreements?: components["schemas"]["SupplementaryAgreementInput"][] | null;
             /** 合同名称 */
@@ -19310,6 +19315,19 @@ export interface components {
             cases?: {
                 [key: string]: unknown;
             }[] | null;
+        };
+        /**
+         * ContractPartyIn
+         * @description 合同当事人输入
+         */
+        ContractPartyIn: {
+            /** Client Id */
+            client_id: number;
+            /**
+             * Role
+             * @default PRINCIPAL
+             */
+            role: string;
         };
         /** ContractUpdate */
         ContractUpdate: {
@@ -54319,4 +54337,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 3a539ac6082929c8960cab0b7edb43bf246e418e6a70a432ba0bf261eb996a80
+// openapi-json-sha256: 4f87b8dd2f8d398606c109e647bae21538f3cae259e227656357bca6b512fbcc
