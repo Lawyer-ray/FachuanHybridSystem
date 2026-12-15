@@ -115,6 +115,25 @@ class TestClassifyRole:
         parties = (CaseParty(name="某乙公司", party_type="对方当事人"),)
         assert classify_role("某乙公司", query_name="某乙公司", parties=parties) is HitRole.ADVERSE_PARTY
 
+    def test_oa_principal_mark_is_our_client(self) -> None:
+        """实测形状：OA 把本方当事人标成「委托方」，即使客户字段写的是同案另一主体。
+
+        漏掉这个标注会把本所的委托人判成案中他方：已结案时整枚徽标变成「需审批」，
+        律师看到的就是「我自己的当事人为什么要审批」。
+        """
+        parties = (
+            CaseParty(name="某甲公司", party_type="客户名称"),
+            CaseParty(name="某乙公司", party_type="委托方"),
+        )
+        assert classify_role("某甲公司", query_name="某乙公司", parties=parties) is HitRole.OUR_CLIENT
+
+    def test_related_party_mark_is_not_our_client(self) -> None:
+        """「委托方关联方」不是我方当事人：不能因前缀含「委托方」被认成本所客户。"""
+        parties = (CaseParty(name="某乙公司", party_type="委托方关联方"),)
+        assert (
+            classify_role("某甲公司", query_name="某乙公司", parties=parties) is HitRole.ADVERSE_PARTY
+        )
+
     def test_non_side_marker_falls_back_to_customer_field(self) -> None:
         """``sct_typename`` 也可能是主体类别（``个人``），它不是立场，必须退回旧口径。"""
         parties = (CaseParty(name="张三", party_type="个人"),)

@@ -43,7 +43,7 @@ export interface ConflictTier {
 /**
  * 五档 → 展示档位。
  *
- * block 红（不能接）＞ approve 橙（已结案的冲突要审批）＞ review 黄（同所客户 / 同案
+ * block 红（不能接）＞ approve 橙（对立面已结案的冲突要审批）＞ review 黄（同所客户 / 同案
  * 他方，人工核）＞ none 绿（干净）＞ unknown 灰（没查成）。
  */
 const TIER: Record<ConflictVerdict, ConflictTier> = {
@@ -57,7 +57,7 @@ const TIER: Record<ConflictVerdict, ConflictTier> = {
 /** 每档的兜底建议：后端没给 advice（或给了空串）时用它，保证界面上永远有下一步 */
 const FALLBACK_ADVICE: Record<ConflictVerdict, string> = {
   block: '不能立项：先走利冲审批，审批通过前不要接触对方当事人。',
-  approve: '已结案的冲突仍需审批：提交利冲审批通过后再立项。',
+  approve: '对立面的已结案冲突仍需审批：提交利冲审批通过后再立项。',
   review: '需要人工核对：确认与本所既有客户/案件是否真的对立后再立项。',
   none: '未发现冲突，可以立项。',
   unknown: '没查成不等于没有冲突：请人工核对当事人后再立项，正式结论以 OA 立项申请的利冲审批为准。',

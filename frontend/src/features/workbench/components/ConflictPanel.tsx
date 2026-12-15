@@ -25,7 +25,7 @@ import { humanizeConflictReason } from '../conflict-domain'
  *
  * ═══ 五档 verdict（后端判定引擎的权威五档，这里只做展示）═══
  * - block   = 有在办冲突，不能接（红）
- * - approve = 命中已结案，需走审批（紫；设计系统里没有 orange 令牌，不另造色）
+ * - approve = 命中对立面的已结案案件，需走审批（紫；设计系统里没有 orange 令牌，不另造色）
  * - review  = 撞单 / 老客户 / 同名，要人工核（黄）
  * - none    = 0 命中（绿）
  * - unknown = 没查成（灰 + 虚线）
@@ -52,7 +52,7 @@ export interface ConflictHit {
   apptype: string
   card_no: string
   /**
-   * OA 对该主体在那件案子里的标注（`sct_typename`）：`客户名称` / `对方当事人`。
+   * OA 对该主体在那件案子里的标注（`sct_typename`）：`客户名称` / `委托方` / `对方当事人`。
    * 是 `role` 的判决依据原文，直接上屏给律师看「凭什么」。老后端没有这个字段时不显示。
    */
   party_type?: string
@@ -93,7 +93,7 @@ const MUTED_BADGE = 'border-border bg-secondary text-muted-foreground'
 
 const ADVICE_FALLBACK: Record<ConflictVerdict, string> = {
   block: '命中在办案件，先别立项，走 OA 利冲审批确认能不能接。',
-  approve: '命中的是已结案案件，一般可接，但立项仍要过 OA 利冲审批。',
+  approve: '命中的是对立面的已结案案件，一般可接，但立项仍要过 OA 利冲审批。',
   review: '命中的是本所已经代理过的同一方或同名主体，多半是撞单（同一件事已在本所立过项）：确认是不是同一主体、要不要重复立项。',
   none: '没命中任何相关案件，可以接。',
   unknown: '这次没查成，不等于没冲突：先去 OA 利冲页手工核一遍再立项。',
@@ -240,7 +240,7 @@ export function ConflictSidePanel({
         )}
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 py-2.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2.5">
         <p className="text-meta leading-[1.65] text-secondary-foreground">{advice}</p>
         {showReason && <p className="text-meta leading-[1.65] text-status-yellow-fg">没查成：{reason}</p>}
 
