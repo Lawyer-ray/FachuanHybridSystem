@@ -34,6 +34,7 @@ class CaseFullCreateWorkflow:
         assignments_data = data.get("assignments", [])
         logs_data = data.get("logs", [])
         supervising_authorities_data = data.get("supervising_authorities", [])
+        case_numbers_data = data.get("case_numbers", [])
 
         if logs_data and not actor_id:
             raise ValidationException(
@@ -50,6 +51,11 @@ class CaseFullCreateWorkflow:
             if client_id in seen_party_client_ids:
                 raise ConflictError("当事人数据重复")
             seen_party_client_ids.add(client_id)
+
+        # 案号与当事人同层：案件必须先落库拿到 id/外键，所以放在 create_case 之后
+        case_numbers = (
+            self.repo.bulk_create_case_numbers(case=case, numbers=case_numbers_data) if case_numbers_data else []
+        )
 
         parties = self.repo.bulk_create_case_parties(case=case, parties=parties_data)
 
@@ -73,6 +79,7 @@ class CaseFullCreateWorkflow:
 
         return {
             "case": case,
+            "case_numbers": case_numbers,
             "parties": parties,
             "assignments": assignments,
             "logs": logs,

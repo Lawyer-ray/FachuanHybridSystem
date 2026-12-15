@@ -60,6 +60,15 @@ export async function createCaseUnderContract(input: {
   groupKey?: string
   /** 案组名（`Case.group_name`）：系列案时的人读短名，单案留空 */
   groupName?: string
+  /**
+   * 建案时一并落的案号（`case_numbers[].number`）。
+   *
+   * 后端此前在 `CaseCreateFull` 里声明了这个字段却没消费，传了也静默丢失；
+   * 现在 handler → workflow → repo 已打通，所以这里可以放心给。
+   * 对话框暂时不暴露这一格（判立案的案子通常已经知道案号，但新委托多半还没有），
+   * 留给从立案通知批量建案的调用方用。
+   */
+  caseNumbers?: string[]
 }): Promise<CaseListItem> {
   return casesApi
     .post('cases/full', {
@@ -79,6 +88,9 @@ export async function createCaseUnderContract(input: {
           ...(input.groupName ? { group_name: input.groupName } : {}),
         },
         ...(input.court ? { supervising_authorities: [{ name: input.court }] } : {}),
+        ...(input.caseNumbers?.length
+          ? { case_numbers: input.caseNumbers.filter((n) => n.trim()).map((n) => ({ number: n.trim() })) }
+          : {}),
       },
     })
     .json<CaseListItem>()

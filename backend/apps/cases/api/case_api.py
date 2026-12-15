@@ -211,6 +211,9 @@ async def create_case_full(request: HttpRequest, payload: CaseCreateFull) -> dic
         "parties": [p.model_dump() for p in payload.parties] if payload.parties else [],
         "assignments": [a.model_dump() for a in payload.assignments] if payload.assignments else [],
         "logs": [log.model_dump() for log in payload.logs] if payload.logs else [],
+        # 此前 schema 声明了 case_numbers，但这里与 workflow 都没读 → 建案时带的案号
+        # 被静默丢弃（不报错、不落库）。转发之后再没人「假装支持」。
+        "case_numbers": [n.model_dump() for n in payload.case_numbers] if payload.case_numbers else [],
         "supervising_authorities": (
             [s.model_dump() for s in payload.supervising_authorities] if payload.supervising_authorities else []
         ),

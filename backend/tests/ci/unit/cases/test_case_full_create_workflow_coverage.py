@@ -136,3 +136,76 @@ class TestCaseFullCreateWorkflowRun:
         wf = CaseFullCreateWorkflow(case_service=case_service, repo=mock_repo)
         result = wf.run(data={})
         assert result["case"] is mock_case
+
+
+class TestCaseNumbersArePersisted:
+    """`case_numbers` 曾经是死字段：schema 声明了，API handler 与 workflow 都不读。
+
+    建案时带的案号被静默丢弃——不报错、也不落库，事后只能一个个补录。
+    这两条钉住「传了就落、并出现在返回值里」。
+    """
+
+    @pytest.mark.django_db()
+    def test_numbers_are_created_and_returned(self) -> None:
+        case_service = MagicMock()
+        mock_case = SimpleNamespace(id=1)
+        case_service.create_case.return_value = mock_case
+        mock_repo = MagicMock()
+        mock_repo.bulk_create_case_parties.return_value = []
+        mock_repo.bulk_create_case_assignments.return_value = []
+        mock_repo.bulk_create_case_numbers.return_value = [SimpleNamespace(number="（20XX）示例民初1号")]
+        wf = CaseFullCreateWorkflow(case_service=case_service, repo=mock_repo)
+
+        result = wf.run(
+            data={
+                "case": {"name": "test"},
+                "parties": [],
+                "assignments": [],
+                "logs": [],
+                "supervising_authorities": [],
+                "case_numbers": [{"number": "（20XX）示例民初1号"}],
+            }
+        )
+
+        mock_repo.bulk_create_case_numbers.assert_called_once_with(
+            case=mock_case, numbers=[{"number": "（20XX）示例民初1号"}]
+        )
+        assert len(result["case_numbers"]) == 1
+
+    @pytest.mark.django_db()
+    def test_no_numbers_means_no_write(self) -> None:
+        case_service = MagicMock()
+        case_service.create_case.return_value = SimpleNamespace(id=1)
+        mock_repo = MagicMock()
+        mock_repo.bulk_create_case_parties.return_value = []
+        mock_repo.bulk_create_case_assignments.return_value = []
+        wf = CaseFullCreateWorkflow(case_service=case_service, repo=mock_repo)
+
+        result = wf.run(data={"case": {"name": "test"}, "parties": [], "assignments": [], "logs": []})
+
+        mock_repo.bulk_create_case_numbers.assert_not_called()
+        assert result["case_numbers"] == []
+
+
+def test_case_create_full_accepts_numbers_without_case_id() -> None:
+    """建案那一刻案件还不存在，所以 `case_numbers[]` 不能要求 `case_id`（`CaseNumberIn` 要）。"""
+    from apps.cases.schemas.case_schemas import CaseCreateFull
+
+    payload = CaseCreateFull.model_validate(
+        {
+            "case": {"name": "系列案之一", "case_type": "civil"},
+            "case_numbers": [{"number": "（20XX）示例民初1号", "remarks": "立案通知"}],
+            "parties": [],
+        }
+    )
+    assert payload.case_numbers is not None
+    assert payload.case_numbers[0].number == "（20XX）示例民初1号"
+
+
+def test_case_update_can_regroup_after_creation() -> None:
+    """案组两列必须出现在 `CaseUpdate` 里——`update_case` 按 `CaseUpdate.model_fields` 落列，
+    漏了就等于「建的时候能归组、建完改不了」。"""
+    from apps.cases.schemas.case_schemas import CaseUpdate
+
+    assert "group_key" in CaseUpdate.model_fields
+    assert "group_name" in CaseUpdate.model_fields
