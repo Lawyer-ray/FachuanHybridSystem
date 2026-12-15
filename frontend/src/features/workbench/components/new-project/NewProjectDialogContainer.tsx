@@ -110,7 +110,7 @@ export function NewProjectDialogContainer({
       )
 
       toast.loading('正在建项目…', { id: 'newproj' })
-      const { contractId, caseId } = await createProject({
+      const { contractId, caseId, failures } = await createProject({
         name: payload.name,
         caseType: payload.caseType,
         causeOfAction: payload.causeOfAction,
@@ -124,6 +124,9 @@ export function NewProjectDialogContainer({
         representationStages: payload.representationStages ?? DEFAULT_STAGES_BY_CASE_TYPE[payload.caseType] ?? [],
         lawyerId,
         parties,
+        // 子项目（= 案件）：只在诉讼类且律师真的开了多子项目时才有值
+        ...(payload.subProjects?.length ? { subProjects: payload.subProjects } : {}),
+        ...(payload.seriesCase ? { seriesCase: true } : {}),
       })
       if (contractId != null && payload.oa) {
         // 带 guid 回写：后端不再按案号重查，多命中也不会绑错卷
@@ -140,7 +143,18 @@ export function NewProjectDialogContainer({
         }
       }
       await qc.invalidateQueries({ queryKey: ['cases'] })
-      toast.success('项目已创建', { id: 'newproj', duration: 4000 })
+      // `?? []`：单测里 createProject 常被桩成只回 {contractId, caseId}，缺字段不该炸
+      if ((failures ?? []).length > 0) {
+        // 合同已建成、其余子项目也在：只报失败的那几条，别把整次创建说成失败
+        toast.warning(
+          `项目已创建，但 ${failures.length} 个子项目没建成：` +
+            (failures ?? []).map((f) => `${f.name}（${f.message}）`).join('；') +
+            '——可在项目页「＋ 新建」里补建',
+          { id: 'newproj', duration: 8000 },
+        )
+      } else {
+        toast.success('项目已创建', { id: 'newproj', duration: 4000 })
+      }
       onOpenChange(false)
       if (contractId != null) {
         await autoCreateCaseFolder(contractId, caseId, payload.name)

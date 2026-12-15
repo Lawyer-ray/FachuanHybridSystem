@@ -22,8 +22,15 @@ import { casesApi } from './client'
 export async function createCaseUnderContract(input: {
   contractId: number
   name: string
-  /** 阶段代码（first_trial / second_trial / enforcement …） */
-  stage: string
+  /**
+   * 阶段代码（first_trial / second_trial / enforcement …）。
+   *
+   * **可空**：涉外商事（intl）是诉讼类但没有可用阶段（`DEFAULT_STAGES_BY_CASE_TYPE.intl = []`），
+   * 常法/专项更没有。必填会让这些案型的子项目建不出来——而“没有阶段”本身
+   * 就是一个合法事实，不该用 `first_trial` 这种假值填上（后端会以
+   * “当前阶段必须属于代理阶段集合” 回 400）。
+   */
+  stage?: string
   /** 合同类型代码；与合同一致时阶段校验才过得去 */
   caseType?: string | null
   cause?: string
@@ -44,6 +51,15 @@ export async function createCaseUnderContract(input: {
    * （`CaseUpdate` 也没有这个字段，建完就改不了了）。
    */
   startDate?: string
+  /**
+   * 案组标识（`Case.group_key`）：同 key 视为同一案组——系列案 / 一案多分支。
+   *
+   * 建项目时想一次归组必须在这里传：后端 `CaseIn` 已补上该字段，在此之前
+   * API 层根本写不进去（只有归档/复制路径会在后端内部拷它）。
+   */
+  groupKey?: string
+  /** 案组名（`Case.group_name`）：系列案时的人读短名，单案留空 */
+  groupName?: string
 }): Promise<CaseListItem> {
   return casesApi
     .post('cases/full', {
@@ -52,13 +68,15 @@ export async function createCaseUnderContract(input: {
           name: input.name,
           contract_id: input.contractId,
           status: 'active',
-          current_stage: input.stage,
+          ...(input.stage ? { current_stage: input.stage } : {}),
           ...(input.caseType ? { case_type: input.caseType } : {}),
           ...(input.cause ? { cause_of_action: input.cause } : {}),
           ...(input.targetAmount != null ? { target_amount: input.targetAmount } : {}),
           ...(input.isFiled ? { is_filed: true } : {}),
           ...(input.startDate ? { start_date: input.startDate } : {}),
           ...(input.previousCaseId != null ? { previous_case_id: input.previousCaseId } : {}),
+          ...(input.groupKey ? { group_key: input.groupKey } : {}),
+          ...(input.groupName ? { group_name: input.groupName } : {}),
         },
         ...(input.court ? { supervising_authorities: [{ name: input.court }] } : {}),
       },

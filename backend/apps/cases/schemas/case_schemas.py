@@ -6,6 +6,8 @@ import logging
 from datetime import date
 from typing import Any, ClassVar, Literal
 
+from pydantic import Field
+
 from apps.core.models.enums import CaseStatus
 
 from .assignment_schemas import CaseAssignmentCreate, CaseAssignmentOut
@@ -48,6 +50,14 @@ class CaseIn(ModelSchema):
     # 收案日期。模型上有默认值（date.today），但二审/执行这类后续程序常要回填
     # 真实收案日；不给这个字段就只能建完再去改，而 CaseUpdate 同样没有它。
     start_date: date | None = None
+    # 案组（模型 `Case.group_key` / `group_name`）：同 key 视为同一案组。
+    #
+    # 为什么现在才补：它俩此前只出现在输出（`CASE_SCALAR_FIELDS`）与后端内部的
+    # 归档/复制路径，**建案入参里根本没有**——于是 API 层写不进去，库里几乎为空，
+    # 详情页那条「按 group_key 优先分组」的泳道逻辑一直吃不饱。
+    # 默认空串而不是 None：模型是 `blank=True, default=""`，传 None 会撞 NOT NULL。
+    group_key: str = Field(default="", max_length=64)
+    group_name: str = Field(default="", max_length=255)
 
     class Meta:
         model = Case

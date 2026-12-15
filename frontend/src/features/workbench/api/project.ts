@@ -12,6 +12,10 @@
  */
 
 import { UPLOAD_TIMEOUT_MS } from '@/lib/api'
+import { isLitigationType } from '@/lib/case-type'
+import { errMessage } from '@/lib/errors'
+
+import { createCaseUnderContract } from './case-create'
 
 import { DEFAULT_CASE_TYPE, DEFAULT_FIXED_FEE_AMOUNT } from '../constants'
 import { DEFAULT_STAGES_BY_CASE_TYPE } from '../contract-enums'
@@ -131,6 +135,17 @@ export interface CreateProjectInput {
   /** 从项目名认出的案由，落到初始案件的 `cause_of_action` */
   causeOfAction?: string
   /**
+   * 子项目（= 后端案件）。**只对诉讼类有意义**。
+   *
+   * 非诉类（special / advisor）不建案件：它们的「子项目」是合同文件夹里的
+   * `3-办案/2026.04.27-草拟付款确认书/`，由文件树认出来（见
+   * `components/deal-detail/service-items.ts` 抬头那段「为什么不另建一张表」）。
+   * 传了也会被忽略——种案件就是错数据，不是少一个功能。
+   */
+  subProjects?: SubProjectInput[]
+  /** 多个子项目归为同一系列案（同一个 `group_key`，详情页画成一条泳道） */
+  seriesCase?: boolean
+  /**
    * 收案日期（ISO）。不给就只落 `specified_date`（今天），`start_date` 交给后端默认。
    *
    * 从 OA 立项时必须用 OA 的**收案日期**：那是立案时间，不是律师补录这一天。
@@ -139,9 +154,31 @@ export interface CreateProjectInput {
   startDate?: string | null
 }
 
-export async function createProject(
-  input: CreateProjectInput,
-): Promise<{ contractId: number | null; caseId: number | null }> {
+export interface SubProjectInput {
+  /** 子项目名（必填）：建案时的 `Case.name` */
+  name: string
+  /** 阶段代码；**没阶段就不传**（intl / 常法 / 专项没有可用阶段） */
+  stage?: string
+  /** 子项目自己的案由；空则继承项目级解出的案由 */
+  causeOfAction?: string
+  /** 主管机关（法院/仲裁委）：走 `supervising_authorities` 子表，只有 `cases/full` 能带 */
+  court?: string
+  /** 标的额 */
+  targetAmount?: number | null
+}
+
+/** 建项目的结果：子项目逐个建，所以可能部分成功 */
+export interface CreateProjectResult {
+  contractId: number | null
+  /** 第一个子项目的 case id（建卷宗文件夹用它）；非诉类为 null */
+  caseId: number | null
+  /** 实际建成的子项目（= 案件）id，按输入顺序 */
+  caseIds: number[]
+  /** 建失败的子项目；空数组 = 全成 */
+  failures: { index: number; name: string; message: string }[]
+}
+
+export async function createProject(input: CreateProjectInput): Promise<CreateProjectResult> {
   const today = new Date().toISOString().slice(0, 10)
   /**
    * 当事人要**换成后端的字段名**再发：已建档的传 `client_id`，未建档的传 `client_name`
@@ -162,6 +199,13 @@ export async function createProject(
     if (name) parties.push({ client_name: name, role: p.role })
   }
 
+  const litigation = isLitigationType(input.caseType)
+  const subProjects = input.subProjects ?? []
+  // 只有「诉讼类 + 真的填了子项目」才走多案链路；其余两条各自保持原行为：
+  //   非诉类 → 只建合同（案件对它是错数据）；
+  //   诉讼类没填子项目 → 仍由 contracts/full 原子建一个 `{项目名}·案件`（零回归）。
+  const createSubProjects = litigation && subProjects.length > 0
+
   const contract = await contractsApi
     .post('contracts/full', {
       json: {
@@ -180,25 +224,62 @@ export async function createProject(
         lawyer_ids: [input.lawyerId],
         ...(parties.length ? { parties } : {}),
         /**
-         * 必须同时建一个初始案件：`contracts/full` 不会替你建。
-         * 少了这一段，项目建出来只有合同没有案件——项目页推不出「下一步」，
-         * 等于建了个死项目（实测：点完「创建项目」落到项目页是一片空）。
+         * 只有「诉讼类且没填子项目」才在这一请求里原子地建初始案件（少了它项目页推不出
+         * 「下一步」）。非诉类不传——案件对它是幽灵数据；填了子项目也不传——`cases[]` 是后端
+         * 七键白名单，法院/标的额/归组都带不进去，改走 `cases/full` 逐个建。
          */
-        cases: [
-          {
-            name: `${input.name.trim()}·案件`,
-            case_type: input.caseType,
-            status: 'active',
-            ...caseStageField(input.caseType, input.representationStages),
-            cause_of_action: input.causeOfAction ?? '',
-          },
-        ],
+        ...(litigation && !createSubProjects
+          ? {
+              cases: [
+                {
+                  name: `${input.name.trim()}·案件`,
+                  case_type: input.caseType,
+                  status: 'active',
+                  ...caseStageField(input.caseType, input.representationStages),
+                  cause_of_action: input.causeOfAction ?? '',
+                },
+              ],
+            }
+          : {}),
       },
     })
     .json<{ id?: number }>()
 
   const contractId = contract?.id != null ? Number(contract.id) : null
-  if (contractId == null) return { contractId: null, caseId: null }
+  if (contractId == null) return { contractId: null, caseId: null, caseIds: [], failures: [] }
+
+  // 非诉类到此为止：合同就是项目，没有案件（也就没有「第一个案件 id」）。
+  if (!litigation) return { contractId, caseId: null, caseIds: [], failures: [] }
+
+  // 填了子项目：逐个走 `cases/full`（唯一能带法院与案件级字段、且真做阶段校验的通道）。
+  // 代价：跨两个域、不再单事务。合同已建成，某条失败就进 `failures` 让调用方提示，
+  // 其余照建——补建入口本来就在项目页。
+  if (createSubProjects) {
+    const groupKey = input.seriesCase ? `contract-${contractId}` : undefined
+    const caseIds: number[] = []
+    const failures: CreateProjectResult['failures'] = []
+    for (const [index, sub] of subProjects.entries()) {
+      // 子项目没选阶段时跟随项目：取合同勾选阶段里第一个对该案型合法的。
+      // 空（intl / 常法 / 专项）就不传——后端 `current_stage` 收的是代码，编一个必 400。
+      const stage = sub.stage || caseStageField(input.caseType, input.representationStages).current_stage
+      try {
+        const created = await createCaseUnderContract({
+          contractId,
+          name: sub.name,
+          ...(stage ? { stage } : {}),
+          caseType: input.caseType,
+          cause: sub.causeOfAction || input.causeOfAction || '',
+          targetAmount: sub.targetAmount ?? null,
+          ...(sub.court ? { court: sub.court } : {}),
+          ...(groupKey ? { groupKey, groupName: input.name.trim() } : {}),
+        })
+        caseIds.push(Number(created.id))
+      } catch (e) {
+        failures.push({ index, name: sub.name, message: errMessage(e, '建子项目失败') })
+      }
+    }
+    return { contractId, caseId: caseIds[0] ?? null, caseIds, failures }
+  }
 
   /**
    * 回查刚建的**初始案件** id：
@@ -214,9 +295,10 @@ export async function createProject(
     const cases = await casesApi
       .get('cases', { searchParams: { contract_id: String(contractId), limit: '5' } })
       .json<{ id?: number }[]>()
-    return { contractId, caseId: cases[0]?.id != null ? Number(cases[0].id) : null }
+    const caseId = cases[0]?.id != null ? Number(cases[0].id) : null
+    return { contractId, caseId, caseIds: caseId == null ? [] : [caseId], failures: [] }
   } catch {
-    return { contractId, caseId: null }
+    return { contractId, caseId: null, caseIds: [], failures: [] }
   }
 }
 

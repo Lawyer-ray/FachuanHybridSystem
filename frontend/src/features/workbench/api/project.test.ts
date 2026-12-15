@@ -175,7 +175,7 @@ describe('createProject：当事人字段名与自动建档口径', () => {
           { clientId: null, name: '   ', role: 'PRINCIPAL' },
         ],
       }),
-    ).resolves.toEqual({ contractId: 900, caseId: 901 })
+    ).resolves.toEqual({ contractId: 900, caseId: 901, caseIds: [901], failures: [] })
 
     const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
     // 关键断言：发出去的是 snake_case 的 client_id / client_name，不是 clientId
@@ -194,7 +194,7 @@ describe('createProject：回查初始案件 id（建完自动生成卷宗要用
     h.responses['cases:cases'] = [{ id: 902, contract_id: 900 }]
     await expect(
       createProject({ name: '某案', caseType: 'civil', feeMode: 'FIXED', lawyerId: 7 }),
-    ).resolves.toEqual({ contractId: 900, caseId: 902 })
+    ).resolves.toEqual({ contractId: 900, caseId: 902, caseIds: [902], failures: [] })
 
     // 必须窄过滤：不过滤时后端只回前 200 条，客户一多刚建的案件就落在窗口外
     expect(callTo('cases', 'cases').opts).toEqual({ searchParams: { contract_id: '900', limit: '5' } })
@@ -203,7 +203,7 @@ describe('createProject：回查初始案件 id（建完自动生成卷宗要用
     h.failures['cases:cases'] = new Error('网关超时')
     await expect(
       createProject({ name: '某案', caseType: 'civil', feeMode: 'FIXED', lawyerId: 7 }),
-    ).resolves.toEqual({ contractId: 900, caseId: null })
+    ).resolves.toEqual({ contractId: 900, caseId: null, caseIds: [], failures: [] })
   })
 })
 
@@ -335,5 +335,116 @@ describe('createProjectFromDraft：AI 草稿建项目', () => {
     h.calls.length = 0
     h.responses['contracts:contracts/full'] = {}
     await expect(createProjectFromDraft(draft, 7)).resolves.toEqual({ contractId: null })
+  })
+})
+
+describe('createProject：子项目（= 后端案件）', () => {
+  // 子项目就是后端的 Case。非诉类（special / advisor）没有案件：它们的「子项目」是
+  // 合同文件夹里的 `3-办案/日期-事项/` 目录，由文件树认出来。给非诉建案件 = 造幽灵数据：
+  // 非诉工作台永远不显示它，只会在案件列表与统计里多出一行。
+  it('非诉类（advisor）只建合同，请求体不带 cases，也不去回查案件', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    await expect(
+      createProject({ name: '某公司常法顾问项目', caseType: 'advisor', feeMode: 'FIXED', lawyerId: 7 }),
+    ).resolves.toEqual({ contractId: 900, caseId: null, caseIds: [], failures: [] })
+
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body).not.toHaveProperty('cases')
+    expect(h.calls.filter((c) => c.api === 'cases')).toHaveLength(0)
+  })
+
+  it('专项服务（special）同样不建案件', async () => {
+    h.responses['contracts:contracts/full'] = { id: 901 }
+    await expect(
+      createProject({ name: '某专项法律服务', caseType: 'special', feeMode: 'FIXED', lawyerId: 7 }),
+    ).resolves.toEqual({ contractId: 901, caseId: null, caseIds: [], failures: [] })
+    expect(h.calls.filter((c) => c.api === 'cases')).toHaveLength(0)
+  })
+
+  it('诉讼类填了子项目：合同不带 cases，逐个走 cases/full（能带法院），系列案写同一 group_key', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases/full'] = { id: 901 }
+
+    const result = await createProject({
+      name: '某市百货系列案',
+      caseType: 'civil',
+      feeMode: 'FIXED',
+      lawyerId: 7,
+      representationStages: ['first_trial', 'second_trial'],
+      seriesCase: true,
+      subProjects: [
+        { name: '诉甲公司', causeOfAction: '买卖合同纠纷', court: '广州市天河区人民法院' },
+        { name: '诉乙公司', court: '广州市越秀区人民法院' },
+      ],
+    })
+
+    // 合同层不再塞自动案件（cases[] 是七键白名单，带不进法院与归组）
+    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body).not.toHaveProperty('cases')
+
+    // 两个子项目 = 两次 cases/full，都落在刚建的合同下
+    const caseCalls = h.calls.filter((c) => c.api === 'cases' && c.path === 'cases/full')
+    expect(caseCalls).toHaveLength(2)
+    const first = (caseCalls[0]!.opts as { json: Record<string, unknown> }).json
+    expect(first).toMatchObject({
+      case: {
+        name: '诉甲公司',
+        contract_id: 900,
+        status: 'active',
+        case_type: 'civil',
+        current_stage: 'first_trial', // 没选阶段时跟随合同代理阶段里第一个合法的
+        cause_of_action: '买卖合同纠纷',
+        group_key: 'contract-900',
+        group_name: '某市百货系列案',
+      },
+      supervising_authorities: [{ name: '广州市天河区人民法院' }],
+    })
+    // 第二行没给案由 → 继承项目级；项目级也空就**不传这个键**（不编一个空串上去）
+    const secondCase = ((caseCalls[1]!.opts as { json: Record<string, unknown> }).json.case ?? {}) as Record<
+      string,
+      unknown
+    >
+    expect(secondCase.name).toBe('诉乙公司')
+    expect(secondCase.cause_of_action ?? '').toBe('')
+
+    expect(result.contractId).toBe(900)
+    expect(result.caseIds).toEqual([901, 901])
+    expect(result.caseId).toBe(901)
+    expect(result.failures).toEqual([])
+  })
+
+  it('某个子项目建失败：其余照建，失败项进 failures（合同已建成，不能整次回滚）', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases/full'] = { id: 901 }
+    h.failures['cases:cases/full'] = new Error('当前阶段必须属于代理阶段集合')
+
+    const result = await createProject({
+      name: '某案',
+      caseType: 'civil',
+      feeMode: 'FIXED',
+      lawyerId: 7,
+      subProjects: [{ name: '诉甲', stage: 'enforcement' }],
+    })
+
+    expect(result.contractId).toBe(900)
+    expect(result.caseIds).toEqual([])
+    expect(result.failures).toHaveLength(1)
+    expect(result.failures[0]!).toMatchObject({ index: 0, name: '诉甲' })
+    expect(result.failures[0]!.message).toContain('当前阶段必须属于代理阶段集合')
+  })
+
+  it('intl 没有可用阶段：不发 current_stage（编一个必 400）', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases/full'] = { id: 901 }
+    await createProject({
+      name: '某涉外仲裁案',
+      caseType: 'intl',
+      feeMode: 'FIXED',
+      lawyerId: 7,
+      representationStages: [],
+      subProjects: [{ name: '主案' }],
+    })
+    const body = (callTo('cases', 'cases/full').opts as { json: Record<string, unknown> }).json
+    expect((body.case as Record<string, unknown>)).not.toHaveProperty('current_stage')
   })
 })
