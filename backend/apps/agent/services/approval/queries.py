@@ -63,9 +63,11 @@ async def get_approval_for_decision(approval_id: str) -> AgentApproval | None:
 
 
 async def list_approvals(*, user: Any, limit: int) -> list[AgentApproval]:
-    """审批记录列表（审计用；非超级用户仅见自己会话的记录）。"""
+    """审批记录列表（审计用；非超级用户仅见自己会话的记录；未认证一条不给）。"""
+    if user is None:
+        return []
     queryset = AgentApproval.objects.all()
-    if user is not None and not getattr(user, "is_superuser", False):
+    if not getattr(user, "is_superuser", False):
         queryset = queryset.filter(session__user_id=user.pk)
     return [record async for record in queryset[: max(1, min(limit, 200))]]
 

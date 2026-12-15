@@ -139,6 +139,6 @@ def resubmit_task(task_id: str) -> str | None:
         *task.args or [],
         **task.kwargs or {},
         group=task.group,
-        name=task.name,
+        task_name=task.name,
     )
     return str(new_id)

@@ -246,7 +246,21 @@ def _register_server_error_handlers(api: NinjaAPI, create_response: _CreateRespo
 def _register_llm_handlers(api: NinjaAPI, create_response: _CreateResponse) -> None:
     """注册 LLM 相关异常处理器（可选依赖，ImportError 时静默跳过）"""
     try:
-        from apps.core.llm.exceptions import LLMAPIError, LLMBackendUnavailableError, LLMTimeoutError
+        from apps.core.llm.exceptions import (
+            LLMAPIError,
+            LLMAuthenticationError,
+            LLMBackendUnavailableError,
+            LLMTimeoutError,
+        )
+
+        @api.exception_handler(LLMAuthenticationError)
+        def handle_llm_authentication_error(request: HttpRequest, exc: LLMAuthenticationError) -> HttpResponse:
+            logger.warning(
+                "LLM authentication error: %s",
+                exc.message,
+                extra=_log_extra(request, code=exc.code, errors=exc.errors),
+            )
+            return create_response(request, exc.to_dict(), status=401)
 
         @api.exception_handler(LLMBackendUnavailableError)
         def handle_llm_backend_unavailable_error(request: HttpRequest, exc: LLMBackendUnavailableError) -> HttpResponse:

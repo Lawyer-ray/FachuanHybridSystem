@@ -562,6 +562,17 @@ def reopen_invoice_intake(*, intake_id: int, user: Any) -> InvoiceIntake:
     if intake.invoice_id is not None:
         _remove_generated_invoice(intake, user)
     _reset_intake_to_pending(intake)
+    intake.save(
+        update_fields=[
+            "status",
+            "confirmed_contract",
+            "confirmed_payment",
+            "confirmed_by",
+            "confirmed_at",
+            "invoice",
+            "updated_at",
+        ]
+    )
     return intake
 
 

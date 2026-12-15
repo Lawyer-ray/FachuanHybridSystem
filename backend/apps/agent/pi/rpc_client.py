@@ -565,10 +565,15 @@ class PiRpcSession:
         command = payload.get("type")
         if isinstance(command, str):
             self._pending_by_command.setdefault(command, deque()).append(fut)
-        proc.stdin.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
-        await proc.stdin.drain()
-        effective_timeout = self._command_timeout if timeout is None else timeout
         try:
+            try:
+                proc.stdin.write(json.dumps(payload, ensure_ascii=False).encode("utf-8") + b"\n")
+                await proc.stdin.drain()
+            except (OSError, RuntimeError) as exc:
+                # 管道已断（BrokenPipe/ConnectionReset 等）：翻译成 PiError，与同文件
+                # abort/clear_queue 只认 PiError 的口径一致；登记由外层 finally 清掉。
+                raise PiError(f"写入 pi 命令失败: {exc}") from exc
+            effective_timeout = self._command_timeout if timeout is None else timeout
             return await asyncio.wait_for(fut, timeout=effective_timeout)
         finally:
             self._pending_by_id.pop(cmd_id, None)
