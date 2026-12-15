@@ -31,4 +31,12 @@ describe('OaLoginDialog', () => {
     const img = await screen.findByAltText('律所 OA 登录二维码')
     expect(img.getAttribute('src')).toBe(`data:image/png;base64,${status.qr_png}`)
   })
+
+  it('等待扫码时不再复述「请用企业微信扫码登录」，也没有「先不管」按钮', async () => {
+    render(<OaLoginDialog open onClose={() => {}} onSuccess={() => {}} />)
+    await screen.findByAltText('律所 OA 登录二维码')
+
+    expect(screen.queryByText('请用企业微信扫码登录')).toBeNull()
+    expect(screen.queryByRole('button', { name: '先不管' })).toBeNull()
+  })
 })

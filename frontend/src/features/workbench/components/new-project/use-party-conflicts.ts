@@ -160,9 +160,6 @@ export function usePartyConflicts({
     [run],
   )
 
-  /** 关掉扫码窗（窗口不跟着关：律师可能正在扫） */
-  const dismissOaLogin = useCallback(() => setOaLogin(null), [])
-
   /** 扫码成功后重查刚才那一条：直调 `run`，不经过防抖（人已经在等了） */
   const retryAfterOaLogin = useCallback(() => {
     const target = oaLogin
@@ -170,5 +167,5 @@ export function usePartyConflicts({
     if (target) void run(target.name, target.side)
   }, [oaLogin, run])
 
-  return { conflicts, retry, oaLogin, dismissOaLogin, retryAfterOaLogin }
+  return { conflicts, retry, oaLogin, retryAfterOaLogin }
 }

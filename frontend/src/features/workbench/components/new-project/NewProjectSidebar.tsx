@@ -26,7 +26,6 @@ export function NewProjectSidebar({
   onRetryConflict,
   loginOpen,
   onLoginSuccess,
-  onDismissLogin,
 }: {
   /** 详情正看着谁；null = 不收利冲详情 */
   conflictName: string | null
@@ -36,7 +35,6 @@ export function NewProjectSidebar({
   onRetryConflict: (name: string, role: PartyRole) => void
   loginOpen: boolean
   onLoginSuccess: () => void
-  onDismissLogin: () => void
 }) {
   const conflictParty = parties.find((party) => party.name === conflictName)
 
@@ -58,7 +56,6 @@ export function NewProjectSidebar({
         <OaLoginPanel
           open={loginOpen}
           onSuccess={onLoginSuccess}
-          onDismiss={onDismissLogin}
           className="min-h-0 overflow-y-auto"
         />
       )}

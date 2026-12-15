@@ -27,7 +27,7 @@ export function OaLoginDialog({
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="sm:max-w-[460px]">
-        <OaLoginPanel open={open} onSuccess={onSuccess} onDismiss={onClose} variant="dialog" />
+        <OaLoginPanel open={open} onSuccess={onSuccess} variant="dialog" />
       </DialogContent>
     </Dialog>
   )

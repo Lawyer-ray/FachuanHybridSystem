@@ -34,29 +34,27 @@ const DESCRIPTION = '利冲预查用的是你本人的 OA 登录态。用企业�
 export function OaLoginPanel({
   open,
   onSuccess,
-  onDismiss,
   variant = 'inline',
   className,
 }: {
   open: boolean
   /** 登录成功：调用方在这里重查刚失败的那次利冲 */
   onSuccess: () => void
-  /** 「先不管」/ 关掉：调用方在这里把登录态标记清掉（不干扰正在扫的那次会话） */
-  onDismiss: () => void
   /** `inline`：嵌在别的对话框/抽屉里的一列；`dialog`：自己就是弹窗的内容 */
   variant?: 'inline' | 'dialog'
   className?: string
 }) {
   const session = useOaLoginSession({ open, onSuccess })
   const inDialog = variant === 'dialog'
+  // 等待扫码时二维码下面已有「企业微信 › 扫一扫」，不再复述一遍后端的状态文案；
+  // 只在失败 / 成功这类需要说明结果的时候露出状态条
+  const showStatus = session.state === 'failed' || session.state === 'success'
 
   const statusIcon =
     session.state === 'success' ? (
       <CheckCircle2 className="size-4 flex-none text-status-green-fg" />
-    ) : session.state === 'failed' ? (
-      <XCircle className="size-4 flex-none text-status-red-fg" />
     ) : (
-      <Loader2 className="size-4 flex-none animate-spin text-muted-foreground" />
+      <XCircle className="size-4 flex-none text-status-red-fg" />
     )
 
   const retryButton = (session.state === 'failed' || session.stuck) && (
@@ -69,17 +67,6 @@ export function OaLoginPanel({
     >
       <RefreshCw className={cn('size-3.5', session.restarting && 'animate-spin')} />
       重新打开登录窗口
-    </Button>
-  )
-
-  const dismissButton = (
-    <Button
-      type="button"
-      variant={inDialog ? 'default' : 'ghost'}
-      size={inDialog ? 'default' : 'sm'}
-      onClick={onDismiss}
-    >
-      {session.state === 'success' ? '知道了' : '先不管'}
     </Button>
   )
 
@@ -132,10 +119,12 @@ export function OaLoginPanel({
         <p className="text-meta text-muted-foreground">企业微信 › 扫一扫</p>
       </div>
 
-      <div className="flex items-start gap-2 rounded-card border border-border-light bg-secondary/40 px-3 py-2.5">
-        <span className="mt-0.5 flex-none">{statusIcon}</span>
-        <p className="min-w-0 text-small leading-[1.6] text-secondary-foreground">{session.message}</p>
-      </div>
+      {showStatus && (
+        <div className="flex items-start gap-2 rounded-card border border-border-light bg-secondary/40 px-3 py-2.5">
+          <span className="mt-0.5 flex-none">{statusIcon}</span>
+          <p className="min-w-0 text-small leading-[1.6] text-secondary-foreground">{session.message}</p>
+        </div>
+      )}
 
       {session.state === 'failed' && (
         <p className="text-meta leading-[1.6] text-muted-foreground">
@@ -148,17 +137,12 @@ export function OaLoginPanel({
         </p>
       )}
 
-      {inDialog ? (
-        <DialogFooter>
-          {retryButton}
-          {dismissButton}
-        </DialogFooter>
-      ) : (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {retryButton}
-          {dismissButton}
-        </div>
-      )}
+      {retryButton &&
+        (inDialog ? (
+          <DialogFooter>{retryButton}</DialogFooter>
+        ) : (
+          <div className="flex flex-wrap items-center justify-end gap-2">{retryButton}</div>
+        ))}
     </div>
   )
 }
