@@ -69,6 +69,13 @@ export async function createCaseUnderContract(input: {
    * 留给从立案通知批量建案的调用方用。
    */
   caseNumbers?: string[]
+  /**
+   * 指派律师（`assignments[].lawyer_id`）。
+   *
+   * **不传不等于「无所谓」**：`cases/full` 不会自动继承合同上的律师，空空如也就是案件建出来
+   * 没有主办人（案件列表里那一列是空的）。所以调用方至少要给一个，通常就是项目主办律师。
+   */
+  lawyerIds?: number[]
 }): Promise<CaseListItem> {
   return casesApi
     .post('cases/full', {
@@ -88,6 +95,7 @@ export async function createCaseUnderContract(input: {
           ...(input.groupName ? { group_name: input.groupName } : {}),
         },
         ...(input.court ? { supervising_authorities: [{ name: input.court }] } : {}),
+        ...(input.lawyerIds?.length ? { assignments: input.lawyerIds.map((id) => ({ lawyer_id: id })) } : {}),
         ...(input.caseNumbers?.length
           ? { case_numbers: input.caseNumbers.filter((n) => n.trim()).map((n) => ({ number: n.trim() })) }
           : {}),

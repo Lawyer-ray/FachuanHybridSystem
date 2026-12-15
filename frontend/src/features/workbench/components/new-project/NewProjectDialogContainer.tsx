@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { useNavigate } from 'react-router'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { projectDetail } from '@/app/paths'
@@ -11,9 +11,11 @@ import { searchPartyClients } from '../../api/party'
 import { checkConflicts, type ConflictSide } from '../../api/conflict'
 import { draftFeeClause } from '../../api/fee-clause'
 import { ensureContractFolder, generateCaseFolder } from '../../api/folder'
+import { listLawyers } from '../../api/contract'
 import { createProject, currentLawyerId } from '../../api/project'
 import { analyzeContractIntake } from '../../api/intake'
 import { linkContractToOa, lookupOaGuids, previewOaProject } from '../../api/oa-link'
+import { toAmount } from './dialog-helpers'
 import type { CreateClientInput } from './PartyChips'
 import type { FeeClauseDraftInput } from './FeeClauseField'
 import { NewProjectDialog, type NewProjectPayload, type NewProjectPrefill } from './NewProjectDialog'
@@ -101,7 +103,15 @@ export function NewProjectDialogContainer({
 
   const handleSubmit = useCallback(
     async (payload: NewProjectPayload) => {
-      const lawyerId = await currentLawyerId()
+      const lawyerId = payload.lawyerId ?? (await currentLawyerId())
+      const subProjects = (payload.subProjects ?? []).map((s) => ({
+        name: s.name,
+        stage: s.stage,
+        causeOfAction: s.cause,
+        court: s.court,
+        targetAmount: toAmount(s.targetAmount),
+        lawyerIds: s.lawyerIds,
+      }))
       // 已建档的传 clientId；未建档的带名称下去，由后端在立项事务里按名自动建档并挂上合同
       const parties = payload.parties.map((p) =>
         p.clientId != null
@@ -125,7 +135,7 @@ export function NewProjectDialogContainer({
         lawyerId,
         parties,
         // 子项目（= 案件）：只在诉讼类且律师真的开了多子项目时才有值
-        ...(payload.subProjects?.length ? { subProjects: payload.subProjects } : {}),
+        ...(subProjects.length ? { subProjects } : {}),
         ...(payload.seriesCase ? { seriesCase: true } : {}),
       })
       if (contractId != null && payload.oa) {
@@ -233,8 +243,13 @@ export function NewProjectDialogContainer({
     [],
   )
 
+  const lawyersQuery = useQuery({ queryKey: ['workbench', 'lawyers'], queryFn: listLawyers, staleTime: 60_000 })
+  const currentLawyerQuery = useQuery({ queryKey: ['me', 'lawyer-id'], queryFn: currentLawyerId, staleTime: 300_000 })
+
   return (
     <NewProjectDialog
+      lawyers={lawyersQuery.data ?? []}
+      defaultLawyerId={currentLawyerQuery.data ?? null}
       open={open}
       onOpenChange={onOpenChange}
       onSubmit={handleSubmit}
