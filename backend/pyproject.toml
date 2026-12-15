@@ -17,12 +17,12 @@ dependencies = [
     "django-q2==1.11.1",
     "django-lifecycle==1.3.0",
     # --- ASGI / WebSocket ---
-    "uvicorn[standard]==0.55.0",
+    "uvicorn[standard]==0.56.0",
     "channels==4.3.2",
     "channels-redis==4.3.0",
     "valkey==6.2.0",
     # --- 数据库 ---
-    "psycopg[binary,pool]==3.3.9",
+    "psycopg[binary,pool]==3.3.10",
     # --- HTTP 客户端 ---
     "httpx[http2]==0.29.0",
     "h2>=4.4.1",
@@ -119,7 +119,7 @@ dependencies = [
     "opencv-python-headless==5.1.0.95",
     "Pillow==13.0.0",
     # --- OCR ---
-    "rapidocr==3.10.0",
+    "rapidocr==3.10.1",
     # macOS Vision 本地 OCR（文书识别管线本地档）；Linux/CI 按平台标记跳过
     "pyobjc-framework-Vision>=12.0; sys_platform == 'darwin'",
     "onnxruntime>=1.32.0",
@@ -128,11 +128,11 @@ dependencies = [
     # 仅用原生 Playwright。CloakBrowser（Pro 二进制）首次使用会联网拉包并要求
     # license key，在无终端的 django-q worker/CI 里直接抛错——把「装浏览器」
     # 这个一次性动作变成了任务执行期的授权故障，已移除。
-    "playwright==1.65.3",
+    "playwright==1.66.0",
     # --- 数据处理 ---
     "pandas==3.1.2",
     "pydantic==2.14.4",
-    "python-dateutil==2.9.0.post0",
+    "python-dateutil==4.0.0",
     "pyyaml==6.0.4",
     # 坏 JSON 的语法级修复层（纯 Python、零运行期依赖、MIT）。
     # 用途：LLM 输出漏个引号/多个逗号/尾被截断时，先在本地修，修不好才升级成
@@ -192,7 +192,7 @@ dependencies = [
 dev = [
     # --- 代码格式化 ---
     "isort==9.0.2",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     # --- 类型检查 ---
     "mypy==2.4.1",
     "django-stubs==6.1.2",
@@ -211,10 +211,10 @@ test = [
     "pytest-django==4.14.0",
     "pytest-cov==7.1.0",
     "pytest-asyncio==1.5.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pytest-timeout==2.4.0",
     # --- Property-Based Testing ---
-    "hypothesis==6.170.28",
+    "hypothesis==6.173.2",
     # --- 测试工厂 ---
     "factory-boy==3.3.3",
     # --- Temporal workflow 测试 ---
