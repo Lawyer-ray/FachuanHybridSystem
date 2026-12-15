@@ -209,6 +209,7 @@ export function ConflictSidePanel({
   className?: string
 }) {
   const result = lookup.result
+  const loading = lookup.loading
   const { verdict, text } = describe(lookup)
   const { advice, reason, showReason } = describeAdvice(verdict, result, lookup.error)
 
@@ -224,8 +225,14 @@ export function ConflictSidePanel({
         <span className="min-w-0 flex-1 truncate text-small font-[620] text-foreground" title={name}>
           {name}
         </span>
-        <span className={cn('flex-none rounded-tag border px-1.5 py-[1px] text-micro', BADGE[verdict].className)}>
-          {text}
+        {/* 查询中不是「没查成」：徽标给中性色，不与 spinner 同屏说失败 */}
+        <span
+          className={cn(
+            'flex-none rounded-tag border px-1.5 py-[1px] text-micro',
+            loading ? MUTED_BADGE : BADGE[verdict].className,
+          )}
+        >
+          {loading ? '正在查…' : text}
         </span>
         {onClose && (
           <button
@@ -241,13 +248,15 @@ export function ConflictSidePanel({
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2.5">
-        <p className="text-meta leading-[1.65] text-secondary-foreground">{advice}</p>
-        {showReason && <p className="text-meta leading-[1.65] text-status-yellow-fg">没查成：{reason}</p>}
-
-        {lookup.loading && (
+        {loading ? (
           <p className="flex items-center gap-1.5 text-meta text-muted-foreground">
             <Loader2 className="size-3 animate-spin" aria-hidden /> 正在查…
           </p>
+        ) : (
+          <>
+            <p className="text-meta leading-[1.65] text-secondary-foreground">{advice}</p>
+            {showReason && <p className="text-meta leading-[1.65] text-status-yellow-fg">没查成：{reason}</p>}
+          </>
         )}
 
         {result && result.hits.length > 0 && (
@@ -270,7 +279,7 @@ export function ConflictSidePanel({
         <span className="text-micro leading-[1.5] text-muted-foreground/80">
           预查结果，正式结论以 OA 立项申请里的利冲审批为准
         </span>
-        {onRetry && (lookup.error || verdict === 'unknown') && (
+        {onRetry && !loading && (lookup.error || verdict === 'unknown') && (
           <button
             type="button"
             className="flex-none text-micro underline underline-offset-2 hover:text-foreground"

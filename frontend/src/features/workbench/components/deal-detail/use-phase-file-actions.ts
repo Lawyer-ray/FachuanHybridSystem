@@ -34,8 +34,10 @@ export function usePhaseFileActions({
   )
 
   /**
-   * 「从 0 起草」/「＋ 起草」的落点：把计划项写进目标阶段、展开它，并**直接打开
-   * 编辑器**——律师此刻要的是「马上改」，不是回到列表自己去找文件。
+   * 「从 0 起草」/「＋ 起草」的落点：把计划项写进目标阶段并展开它。
+   *
+   * 计划项没有磁盘文件（`addDeliverable` 只生成 `planned: true` 的行、无 `subpath`），
+   * 所以这里不会自动打开编辑器——文案只说落到哪，不承诺跳转。
    */
   const draftIntoPhase = useCallback(
     (phaseKey: string, name: string) => {
@@ -44,7 +46,7 @@ export function usePhaseFileActions({
       const hit = flattenTree(next).find((x) => x.node.key === phaseKey)
       const created = hit?.node.deliverables.at(-1)
       toast.success(`已起草《${name.replace(/^《|》$/g, '')}》`, {
-        description: `落到「${hit?.node.name ?? ''}」，保存后即进入编辑器`,
+        description: `落到「${hit?.node.name ?? ''}」，已列为待起草计划项`,
       })
       if (created?.subpath) openPreview({ subpath: created.subpath, name: created.name })
     },

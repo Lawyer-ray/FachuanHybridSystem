@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { IdentityDocScan } from '@/components/shared/IdentityDocScan'
 import { Button } from '@/components/ui/button'
@@ -79,8 +79,16 @@ export function NewPartyForm({
   /** 「识别中」由共用面板回报：在途时不许提交（否则证件还没读完就建了档） */
   const [recognizing, setRecognizing] = useState(false)
 
-  // 每次挂载 / 换人都以调用方给的名字为准（同一个人可能改完名字再来）
+  /** 上次整表重置时的 `defaultName`（null = 首次挂载，还没重置过） */
+  const lastDefaultName = useRef<string | null>(null)
+  // 只在首次挂载 / 换人（defaultName 变了）时整表重置，以调用方给的名字为准；
+  // 仅 defaultRole 变了只换身份，不把已经填好的证件号、地址、电话抹掉
   useEffect(() => {
+    if (lastDefaultName.current === defaultName) {
+      setRole(defaultRole)
+      return
+    }
+    lastDefaultName.current = defaultName
     setClientType(guessClientType(defaultName))
     setTypeTouched(false)
     setRole(defaultRole)

@@ -13,6 +13,7 @@
 
 import { UPLOAD_TIMEOUT_MS } from '@/lib/api'
 import { isLitigationType } from '@/lib/case-type'
+import { todayKey } from '@/lib/date'
 import { errMessage } from '@/lib/errors'
 
 import { createCaseUnderContract } from './case-create'
@@ -73,7 +74,7 @@ export async function createBlankProject(
         name,
         case_type: DEFAULT_CASE_TYPE,
         status: 'active',
-        start_date: new Date().toISOString().slice(0, 10),
+        start_date: todayKey(),
         lawyer_ids: [lawyerId],
         fee_mode: 'FIXED',
         fixed_amount: DEFAULT_FIXED_FEE_AMOUNT,
@@ -174,7 +175,7 @@ export interface CreateProjectResult {
 }
 
 export async function createProject(input: CreateProjectInput): Promise<CreateProjectResult> {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = todayKey()
   /**
    * 当事人要**换成后端的字段名**再发：已建档的传 `client_id`，未建档的传 `client_name`
    * （后端 `ContractPartyCreateIn` 会按名自动建档，只需要名称）。
@@ -350,7 +351,7 @@ export async function createProjectFromOa(
   lawyerId: number,
   caseNo: string,
 ): Promise<{ contractId: number | null }> {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = todayKey()
   const name = (payload.name || caseNo).trim()
   const caseType = payload.case_type || DEFAULT_CASE_TYPE
   const parties = [
@@ -408,7 +409,7 @@ export async function createProjectFromDraft(
   lawyerId: number,
 ): Promise<{ contractId: number | null }> {
   const f = draft.fields
-  const today = new Date().toISOString().slice(0, 10)
+  const today = todayKey()
   const name = (f.name || draft.raw_title || '未命名项目').trim()
   const caseType = f.case_type || DEFAULT_CASE_TYPE
   const parties = draft.parties

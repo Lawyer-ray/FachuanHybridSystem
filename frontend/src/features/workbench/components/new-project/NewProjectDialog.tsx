@@ -131,7 +131,13 @@ export interface NewProjectDialogProps {
   prefillInstant?: boolean
 }
 
-export function NewProjectDialog({
+export function NewProjectDialog(props: NewProjectDialogProps) {
+  // 对话框在 AppNavbar 常驻挂载：关掉就卸载表单，重开是一张空表——否则上一项目的 name /
+  // 名册 / 收费 / 阶段 / oa.link（含旧 guid 与 startDate）会跟着留到下一个项目上
+  return props.open ? <NewProjectDialogForm {...props} /> : null
+}
+
+function NewProjectDialogForm({
   open,
   onOpenChange,
   onSubmit,
