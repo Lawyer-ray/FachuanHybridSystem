@@ -50,15 +50,13 @@ export function FinanceFieldsSection({
         return v.trim() !== '' && Number.isFinite(n) ? n : null
       }
       const res = await draftFeeClause({
-        draft: {
-          case_type: '',
-          risk_rate: toNum(form.riskRate),
-          fixed_amount: toNum(form.fixedAmount),
-          custom_terms: form.customTerms,
-          our_party: '',
-          other_party: '',
-          cause: '',
-        },
+        case_type: '',
+        risk_rate: toNum(form.riskRate),
+        fixed_amount: toNum(form.fixedAmount),
+        custom_terms: form.customTerms,
+        our_party: '',
+        other_party: '',
+        cause: '',
       })
       if (res.compliance.blocked) {
         setDraftBlock(`${res.compliance.reasons.join('；')}${res.compliance.suggest ? ` ${res.compliance.suggest}` : ''}`)

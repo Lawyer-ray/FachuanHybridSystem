@@ -108,7 +108,11 @@ export function useFolderTreeState(
       setOpen((prev) => new Set(prev).add(p.subpath))
       setCreatingIn(null)
     },
-    onError: (e) => fail(e, '新建文件夹'),
+    onError: (e) => {
+      fail(e, '新建文件夹')
+      // 退出创建态，让 EntryInput 卸载重挂（doneRef 已锁死，不重挂输入框永久失效）
+      setCreatingIn(null)
+    },
   })
   const rename = useMutation({
     mutationFn: (p: { subpath: string; name: string }) => renameFolderEntry(kind, ownerId, p.subpath, p.name),
@@ -130,7 +134,11 @@ export function useFolderTreeState(
       })
       onEntryMutated?.({ type: 'rename', kind, ownerId, from: p.subpath, to: nextPath })
     },
-    onError: (e) => fail(e, '重命名'),
+    onError: (e) => {
+      fail(e, '重命名')
+      // 同新建：失败后退出重命名态，下次点重命名才能重新输入
+      setRenaming(null)
+    },
   })
   const upload = useMutation({
     mutationFn: (p: { subpath: string; files: File[] }) => uploadFolderFiles(kind, ownerId, p.subpath, p.files),

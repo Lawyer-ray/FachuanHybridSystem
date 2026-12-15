@@ -152,7 +152,7 @@ export function NewProjectDialogContainer({
           })
         }
       }
-      await qc.invalidateQueries({ queryKey: ['cases'] })
+      await qc.invalidateQueries({ queryKey: ['workbench'] })
       // `?? []`：单测里 createProject 常被桩成只回 {contractId, caseId}，缺字段不该炸
       if ((failures ?? []).length > 0) {
         // 合同已建成、其余子项目也在：只报失败的那几条，别把整次创建说成失败
@@ -203,7 +203,7 @@ export function NewProjectDialogContainer({
   const handlePreviewOa = useCallback((guid: string) => previewOaProject(guid), [])
 
   const handleDraftFeeClause = useCallback(
-    (input: FeeClauseDraftInput) => draftFeeClause({ draft: input }),
+    (input: FeeClauseDraftInput) => draftFeeClause(input),
     [],
   )
 

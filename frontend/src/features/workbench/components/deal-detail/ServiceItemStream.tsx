@@ -91,7 +91,22 @@ function ItemRow({
   const [open, setOpen] = useState(false)
   const [files, setFiles] = useState<Array<{ name: string; subpath: string; size: number }> | null>(null)
   const [loading, setLoading] = useState(false)
+  /** 上一次取交付物失败：失败不写 files，否则 `if (files) return` 会把失败永久缓存成空 */
+  const [loadFailed, setLoadFailed] = useState(false)
   const expandable = !!loadFiles && !!it.subpath && (it.fileCount ?? 0) > 0
+
+  const load = async () => {
+    if (!loadFiles || !it.subpath) return
+    setLoading(true)
+    setLoadFailed(false)
+    try {
+      setFiles(await loadFiles(it.subpath))
+    } catch {
+      setLoadFailed(true)
+    } finally {
+      setLoading(false)
+    }
+  }
 
   const toggle = async () => {
     if (!expandable || !loadFiles || !it.subpath) return
@@ -101,14 +116,7 @@ function ItemRow({
     }
     setOpen(true)
     if (files) return
-    setLoading(true)
-    try {
-      setFiles(await loadFiles(it.subpath))
-    } catch {
-      setFiles([])
-    } finally {
-      setLoading(false)
-    }
+    await load()
   }
 
   return (
@@ -185,7 +193,18 @@ function ItemRow({
                 ))}
               </div>
             ) : (
-              <span className="text-meta text-muted-foreground">该事项下没有文件（只有子目录或为空）</span>
+              <>
+                <span className="text-meta text-muted-foreground">该事项下没有文件（只有子目录或为空）</span>
+                {loadFailed && (
+                  <button
+                    type="button"
+                    className="ml-2 cursor-pointer text-meta underline underline-offset-3"
+                    onClick={() => void load()}
+                  >
+                    重试
+                  </button>
+                )}
+              </>
             )}
           </td>
         </tr>

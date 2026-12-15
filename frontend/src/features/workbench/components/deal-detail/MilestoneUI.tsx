@@ -148,7 +148,7 @@ export function MilestoneList({
             <ActionButton
               sm
               dark={m.state === 'current'}
-              disabled={actions[m.key]!.disabled}
+              disabled={actions[m.key]!.disabled || actions[m.key]!.running === true}
               title={actions[m.key]!.title}
               onClick={actions[m.key]!.onAction}
             >

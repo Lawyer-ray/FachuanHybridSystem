@@ -56,11 +56,11 @@ export interface FeeClauseDraftFacts {
   extra_requirements?: string[]
 }
 
-export interface FeeClauseDraftRequest {
-  /** 已有合同：后端可从库里补齐事实，只传要覆盖的字段 */
-  contract_id?: number
-  draft?: FeeClauseDraftFacts
-}
+/**
+ * 请求体：后端 `FeeClauseDraftIn` 是一组**扁平字段**（与 `FeeClauseDraftFacts` 一一对应），
+ * 没有 `{ draft: ... }` 这一层——套层会被 Ninja 的 extra=ignore 整块静默丢掉。
+ */
+export type FeeClauseDraftRequest = FeeClauseDraftFacts
 
 export interface FeeClauseDraftResult {
   /** 条款正文：`blocked` 时为空串，其余情况**永远非空**（后端保证） */

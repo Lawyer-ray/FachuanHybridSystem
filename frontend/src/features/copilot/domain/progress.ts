@@ -154,7 +154,7 @@ function withPendingTool(messages: ChatMessage[], ownerId: string, call: ToolCal
  *
  * 为什么置「已完成」而不是清空：清空后「工具都回来了、正文还没来」与「一次都没
  * 调过」不可区分，界面会在律师最需要一句交代的时候突然白回去（正文往往还要等
- * 好几秒）。已完成与待返回靠 `content` 是否为空区分（见 {@link currentTool}）。
+ * 好几秒）。已完成与待返回靠 `content` 是否为空或 `toolState` 是否结算区分（见 {@link pendingToolCall}）。
  */
 export function applyToolResult(
   messages: ChatMessage[],
@@ -235,9 +235,8 @@ export function activityText(message: ChatMessage): string | null {
   // 正文或思考一出现，各自的块就接管了「还活着」的叙事
   if (message.content || message.thinking) return null
   const tool = currentTool(message)
-  // 还没回来（content 空）→ 说清在查什么；已回来（content 非空，见
-  // turn-handlers 的 onToolResult）→ 落到下一档「整理资料」
-  if (tool && !tool.content) return `正在${toolActionLabel(tool.toolName)}…`
+  // 还没回来（仍在 preparing/running/paused）→ 说清在查什么；已结算 → 落到下一档「整理资料」
+  if (tool && waitingTool(tool)) return `正在${toolActionLabel(tool.toolName)}…`
   if (tool) return '正在整理资料…'
   if (message.tools && message.tools.length > 0) return '正在整理资料…'
   return null
@@ -260,7 +259,10 @@ export function currentTool(message: ChatMessage): ChatMessage | null {
  * 为什么取最后一条而不是第一条：模型偶尔并行调多个工具，界面只需要一个焦点
  * （最近发起的那个就是当前动作）；把「还有 3 个没回来」也画出来会变成一堵墙。
  *
- * 已完成的工具（`content` 非空）不算：它的结果已经回来了，此刻卡住的是下一个。
+ * 已结算的工具（`toolState` 为 ok/error/stopped；旧数据缺 toolState 时由
+ * {@link toolStateOf} 按 `content` 非空回落）不算：它的结果已经回来了，此刻卡住的
+ * 是下一个。不能拿 `content` 为空当「还在跑」的判据——空串结果的工具行 `content`
+ * 永远是空串，会永远被当成未完成。
  * 没有任何未完成工具时返回 `null`——包括「工具全回来了、正文还没开始」这个
  * 空档，那时由 {@link hasToolActivity} 的调用方显示「整理资料」而不是留白。
  */
@@ -268,9 +270,15 @@ export function pendingToolCall(tools: readonly ChatMessage[] | undefined): Chat
   if (!tools || tools.length === 0) return null
   for (let i = tools.length - 1; i >= 0; i -= 1) {
     const tool = tools[i]!
-    if (!tool.content) return tool
+    if (waitingTool(tool)) return tool
   }
   return null
+}
+
+/** 工具是否还在等返回：按 `toolState` 判，旧数据缺 toolState 时由 toolStateOf 按 content 回落 */
+function waitingTool(tool: ChatMessage): boolean {
+  const state = toolStateOf(tool)
+  return state === 'preparing' || state === 'running' || state === 'paused'
 }
 
 /**
