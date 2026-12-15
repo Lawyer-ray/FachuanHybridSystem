@@ -54,7 +54,7 @@ export interface OaIntakeController {
   submitNow: () => void
   /** OA 登录态失效：弹扫码窗，扫完自动重查 */
   oaLogin: boolean
-  dismissOaLogin: () => void
+  /** 登录成功后重查当前案号 */
   retryAfterOaLogin: () => void
   /** 建完项目要回写的 OA 关联（null = 这次不是从 OA 来的，或还没带出东西） */
   link: OaIntakeLink | null
@@ -188,8 +188,6 @@ export function useOaIntake({
     [unique, applied],
   )
 
-  const dismissOaLogin = useCallback(() => setOaLogin(false), [])
-
   const retryAfterOaLogin = useCallback(() => {
     setOaLogin(false)
     const target = caseNo ?? applied?.caseNo ?? ''
@@ -215,7 +213,6 @@ export function useOaIntake({
     choose,
     submitNow,
     oaLogin,
-    dismissOaLogin,
     retryAfterOaLogin,
     link,
   }

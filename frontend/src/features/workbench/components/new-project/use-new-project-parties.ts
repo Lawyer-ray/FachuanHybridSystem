@@ -83,7 +83,7 @@ export function useNewProjectParties({
   // 只把「名字 + 身份」交给利冲预查：客户库回查落地引起的 parties 重建不该重置防抖窗口
   // （与旧实现用 partySlots 而非带 clientId 的 parties 同一个理由）
   const conflictTargets = useMemo(() => roster.map((p) => ({ name: p.name, role: p.role })), [roster])
-  const { conflicts, retry, oaLogin, dismissOaLogin, retryAfterOaLogin } = usePartyConflicts({
+  const { conflicts, retry, oaLogin, retryAfterOaLogin } = usePartyConflicts({
     parties: conflictTargets,
     onCheckConflicts,
   })
@@ -196,7 +196,6 @@ export function useNewProjectParties({
     retryConflict: retry,
     /** OA 登录态失效时自动弹扫码窗（与项目编辑页同一套利冲口径） */
     oaLogin,
-    dismissOaLogin,
     retryAfterOaLogin,
     addExisting,
     addFromCompany,

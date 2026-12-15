@@ -111,7 +111,7 @@ export function useOaLoginSession({
   }, [open, epoch])
 
   const qr = qrDataUrl(status)
-  const state = status?.state ?? (error ? 'failed' : 'running')
+  const state = error ? 'failed' : (status?.state ?? 'running')
 
   useEffect(() => {
     if (!open || qr || state !== 'running') {

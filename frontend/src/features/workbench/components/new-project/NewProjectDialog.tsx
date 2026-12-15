@@ -415,10 +415,6 @@ export function NewProjectDialog({
                 if (partyApi.oaLogin != null) partyApi.retryAfterOaLogin()
                 if (oa.oaLogin) oa.retryAfterOaLogin()
               }}
-              onDismissLogin={() => {
-                partyApi.dismissOaLogin()
-                oa.dismissOaLogin()
-              }}
             />
           )}
         </div>

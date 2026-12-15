@@ -223,22 +223,19 @@ describe('usePartyConflicts 没查成与 OA 登录态', () => {
     })
   })
 
-  it('登录态失效：自动弹扫码窗；关掉后同一登录态不再反复弹', async () => {
+  it('登录态失效：自动弹扫码窗；同一登录态下新增当事人不再重复改写扫码提示', async () => {
     check.mockResolvedValue(LOGIN_EXPIRED)
     const { result, rerender } = setup({ parties: [party('甲商贸')], onCheckConflicts: check, debounceMs: 50 })
 
     await flush(50)
     expect(result.current.oaLogin).toEqual({ name: '甲商贸', side: 'PRINCIPAL' })
 
-    act(() => result.current.dismissOaLogin())
-    expect(result.current.oaLogin).toBeNull()
-
     // 又来一个当事人，还是同一个失效登录态：再弹一次就是死循环
     rerender({ parties: [party('甲商贸'), party('乙实业')], onCheckConflicts: check, debounceMs: 50 })
     await flush(50)
 
     expect(check).toHaveBeenCalledTimes(2)
-    expect(result.current.oaLogin).toBeNull()
+    expect(result.current.oaLogin).toEqual({ name: '甲商贸', side: 'PRINCIPAL' })
   })
 
   it('登录态失效以外的降级（超时）不弹扫码窗，只留「没查成」', async () => {
