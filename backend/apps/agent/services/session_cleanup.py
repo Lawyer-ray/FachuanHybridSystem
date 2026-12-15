@@ -39,5 +39,10 @@ def delete_pi_session(session_id: str) -> int:
 
 
 def purge_orphan_pi_sessions(valid_session_ids: list[str]) -> int:
-    """清理不属于任何现存会话的 pi session 目录（运维定时任务用）。"""
-    return _purge_orphans(set(valid_session_ids))
+    """清理不属于任何现存会话的 pi session 目录（运维定时任务用）。
+
+    目录名是 ``session_id`` 的字符串形式；ORM 的 ``values_list("session_id")``
+    返回 ``UUID`` 对象，直接入集合会与目录名（str）恒不相等，导致把所有会话目录
+    都当孤儿删掉（含现役模型上下文）。这里统一 ``str()`` 归一化后再比对。
+    """
+    return _purge_orphans({str(session_id) for session_id in valid_session_ids})

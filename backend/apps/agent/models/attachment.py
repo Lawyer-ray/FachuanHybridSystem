@@ -19,7 +19,7 @@ import uuid
 
 from django.conf import settings
 from django.core.files.storage import default_storage
-from django.db import models
+from django.db import models, transaction
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 
@@ -83,12 +83,22 @@ class AgentAttachment(models.Model):
         return f"{self.filename} ({self.size}B)"
 
 
+def _delete_attachment_storage(storage_path: str) -> None:
+    """删除单个附件物理文件；失败只留痕不抛出（on_commit 回调抛错会打断提交后流程）。"""
+    try:
+        default_storage.delete(storage_path)
+    except Exception:
+        # 物理文件清理失败不影响记录删除；孤儿文件可由定期巡检收拾
+        logger.warning("agent 附件物理文件删除失败: %s", storage_path, exc_info=True)
+
+
 @receiver(post_delete, sender=AgentAttachment)
 def _delete_agent_attachment_file(sender: type[AgentAttachment], instance: AgentAttachment, **kwargs: object) -> None:
-    """删除附件记录时连带清理物理文件（media 规范：CharField 路径特例必须配 post_delete）。"""
+    """删除附件记录时连带清理物理文件（media 规范：CharField 路径特例必须配 post_delete）。
+
+    物理文件必须等事务提交后再删：外层事务回滚时 DB 行还在，提前删文件会让记录指向
+    已不存在的文件（下载 404）。路径在登记时取出，回调不持有 model 实例。
+    """
     if instance.storage_path:
-        try:
-            default_storage.delete(instance.storage_path)
-        except Exception:
-            # 物理文件清理失败不影响记录删除；孤儿文件可由定期巡检收拾
-            logger.warning("agent 附件物理文件删除失败: %s", instance.storage_path, exc_info=True)
+        storage_path = instance.storage_path
+        transaction.on_commit(lambda: _delete_attachment_storage(storage_path))
