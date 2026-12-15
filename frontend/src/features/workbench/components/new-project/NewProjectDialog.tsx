@@ -18,6 +18,7 @@ import type { ConflictSide } from '../../api/conflict'
 import type { IntakeAnalyzeResult } from '../../api/intake'
 import type { OaPreviewPayload } from '../../api/oa-link'
 import type { PartyClientHit } from '../../api'
+import type { LawyerListItem } from '../../types'
 import { listCauseDictionary } from '../../api/project-name'
 import { conflictSideOfRole } from '../../conflict-domain'
 import { parseProjectName } from '../../project-name-parse'
@@ -31,6 +32,7 @@ import { useContractIntake } from './use-contract-intake'
 import { useFormFills } from './use-form-fills'
 import { useOaIntake } from './use-oa-intake'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
+import { LeadLawyerPicker } from './LeadLawyerPicker'
 import { StageChips } from './StageChips'
 import { SubProjectList, type SubProjectPayload } from './SubProjectList'
 import { resolveStages } from './stage-selection'
@@ -41,32 +43,12 @@ import { useNewProjectParties } from './use-new-project-parties'
 import { TypePicker, type CaseType } from './TypePicker'
 
 /**
- * 新建项目对话框（新版）：**一句话录完一个项目**，其余当场给结论。
+ * 新建项目对话框（新版）：**一句话录完一个项目**。当事人与案由从项目名里认出来，利冲边打边查，
+ * 类型/阶段/收费各一排 chip，最底下是可选的子项目（= 后端案件）；副作用全部走 props
+ * （没传 `onXxx` 就不显示对应能力，绝不伪造一个本地实现——律师会以为查过了）。
  *
- * ═══ 与旧版的差别 ═══
- * 旧版把 AI 合同解析、OA 案号预览做成了两个大区块，律师得先决定「从哪开始」。新版只留
- * **一个项目名输入框**——律师本来就习惯写「甲诉乙买卖合同纠纷」——当事人和案由从这句话里
- * 认出来，利冲**边打边查**，类型/收费各一排 chip，最后只有一个出口：创建项目。
- *
- * 两种导入方式也只占这一个输入框：合同文件是右侧那一个图标；**OA 案号直接打进同一格**
- * （案号长什么样就自动去查，查回来把内容换成案名，见 `useOaIntake`）。
- *
- * ═══ 当事人不只能「从句子里认」 ═══
- * 项目名里根本没写「甲诉乙」的时候（常法、专项、只记得公司名），旧版一个当事人都没有，
- * 利冲也就无从查起。现在当事人区可以直接**手动添加**（搜客户库 / 查企业 / 新增档案），
- * 并且和认出来的当事人**同住一张名册**：能改身份、能摘掉，每一个都走同一套利冲预查
- * （立场规则见 `conflict-domain.conflictSideOfRole`，分批缓存见 `use-party-conflicts`）。
- *
- * ═══ 为什么副作用全部走 props ═══
- * 这个目录先于后端落地：利冲检索、收费条款 AI 起草、企业检索、客户建档、创建项目
- * 都还没有真实端点。伪造一个本地实现比没有更糟（律师会以为查过了）。所以这一版只定义
- * 契约、只渲染结果；谁接后端谁把 `onXxx` 传进来，没传就不显示对应能力。
- *
- * ═══ 三条不伪造的规则 ═══
- * 1. 没接 `onCheckConflicts` → 当事人 chip 不出现利冲徽标（不出「无冲突」这种没查过的断言）；
- * 2. 利冲没查成 → 徽标是灰的「没查成」，**绝不显示成绿色**；
- * 3. 没接 `onCreateClient` → 未建档当事人不出现 ＋（点了也建不出档案）；
- * 4. 没同时接 `onSearchPartyClients` 与 `onCreateClient` → 「添加当事人」整块不出现。
+ * 三条不伪造的规则：没接 `onCheckConflicts` 就不出利冲徽标；利冲没查成就是灰的「没查成」，
+ * 绝不显示成绿色；没接 `onCreateClient` 就未建档当事人不出现 ＋。
  */
 
 export interface NewProjectParty {
@@ -98,7 +80,8 @@ export interface NewProjectPayload {
   startDate?: string | null
   /** 这一次是从 OA 案号立项的：建完项目要把律所案号/详情链接/律所ID 回写到合同上 */
   oa?: { caseNo: string; guid: string } | null
-  /** 子项目（= 后端案件）：只对诉讼类有值；非诉类的「子项目」是合同文件夹里的目录 */
+  lawyerId?: number | null
+  /** 子项目（= 后端案件）：只对诉讼类有值 */
   subProjects?: SubProjectPayload['subProjects']
   /** 多个子项目归为同一系列案（写同一个 group_key） */
   seriesCase?: boolean
@@ -115,6 +98,9 @@ export interface NewProjectDialogProps {
   open: boolean
   onOpenChange: (v: boolean) => void
   onSubmit?: (p: NewProjectPayload) => Promise<void>
+  /** 主办律师候选（空数组则整块不出现）；`defaultLawyerId` 默认是当前登录人 */
+  lawyers?: LawyerListItem[]
+  defaultLawyerId?: number | null
   /** `side` 是**利冲立场**（不是法律地位）：只有对方当事人单侧，其余算我方（见 `conflictSideOfRole`） */
   onCheckConflicts?: (names: string[], side: ConflictSide) => Promise<ConflictResultLike>
   onDraftFeeClause?: (input: FeeClauseDraftInput) => Promise<FeeClauseResultLike>
@@ -149,6 +135,8 @@ export function NewProjectDialog({
   open,
   onOpenChange,
   onSubmit,
+  lawyers = [],
+  defaultLawyerId = null,
   onCheckConflicts,
   onDraftFeeClause,
   onSearchCompany,
@@ -175,7 +163,8 @@ export function NewProjectDialog({
   const [pickedStages, setPickedStages] = useState<string[] | null>(null)
   const activeStages = useMemo(() => resolveStages(activeCaseType, pickedStages), [activeCaseType, pickedStages])
 
-  /* ── 子项目（= 案件）：组件自己管表单，这里只收「提交时要带什么」 ── */
+  /* ── 主办律师 / 子项目：子项目组件自己管表单，这里只收「提交时要带什么」 ── */
+  const [leadLawyer, setLeadLawyer] = useState<number | null>(defaultLawyerId ?? null)
   const [subProjectPayload, setSubProjectPayload] = useState<SubProjectPayload>({})
 
   /* ── 收费 ── */
@@ -280,6 +269,7 @@ export function NewProjectDialog({
         parties,
         startDate: oa.applied?.startDate ?? null,
         oa: oa.link,
+        lawyerId: leadLawyer,
         // 只把真的填了名字的行交下去：空行是律师点了「添加」又没填，不该交出一个无名案件
         ...subProjectPayload,
       })
@@ -400,6 +390,8 @@ export function NewProjectDialog({
             {/* 代理阶段：决定项目页「下一步」推哪些程序案件，默认已按案型选好 */}
             <StageChips caseType={activeCaseType} value={pickedStages} onChange={setPickedStages} />
 
+            <LeadLawyerPicker lawyers={lawyers} value={leadLawyer} onChange={setLeadLawyer} />
+
             <FeeClauseField
               value={fee}
               onChange={setFee}
@@ -408,7 +400,7 @@ export function NewProjectDialog({
             />
 
             {/* 子项目 = 案件：放在最底下、自带分隔线——它是另一个层级的东西，不与项目字段混排 */}
-            <SubProjectList caseType={activeCaseType} onChange={setSubProjectPayload} />
+            <SubProjectList caseType={activeCaseType} lawyers={lawyers} onChange={setSubProjectPayload} />
 
             {/* 建档失败（法人缺法代、信用代码撞号…）：就地说明，不把已经填好的表单关掉 */}
             {partyApi.error && <p className="text-meta leading-[1.6] text-status-yellow-fg">{partyApi.error}</p>}

@@ -339,9 +339,7 @@ describe('createProjectFromDraft：AI 草稿建项目', () => {
 })
 
 describe('createProject：子项目（= 后端案件）', () => {
-  // 子项目就是后端的 Case。非诉类（special / advisor）没有案件：它们的「子项目」是
-  // 合同文件夹里的 `3-办案/日期-事项/` 目录，由文件树认出来。给非诉建案件 = 造幽灵数据：
-  // 非诉工作台永远不显示它，只会在案件列表与统计里多出一行。
+  // 非诉类没有案件：给非诉建案件 = 非诉工作台永远不显示、只在案件列表里多一行幽灵数据。
   it('非诉类（advisor）只建合同，请求体不带 cases，也不去回查案件', async () => {
     h.responses['contracts:contracts/full'] = { id: 900 }
     await expect(
@@ -374,15 +372,14 @@ describe('createProject：子项目（= 后端案件）', () => {
       seriesCase: true,
       subProjects: [
         { name: '诉甲公司', causeOfAction: '买卖合同纠纷', court: '广州市天河区人民法院' },
-        { name: '诉乙公司', court: '广州市越秀区人民法院' },
+        { name: '诉乙公司', court: '广州市越秀区人民法院', lawyerIds: [7, 8] },
       ],
     })
 
-    // 合同层不再塞自动案件（cases[] 是七键白名单，带不进法院与归组）
-    const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
-    expect(body).not.toHaveProperty('cases')
+    expect((callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json).not.toHaveProperty(
+      'cases',
+    )
 
-    // 两个子项目 = 两次 cases/full，都落在刚建的合同下
     const caseCalls = h.calls.filter((c) => c.api === 'cases' && c.path === 'cases/full')
     expect(caseCalls).toHaveLength(2)
     const first = (caseCalls[0]!.opts as { json: Record<string, unknown> }).json
@@ -407,13 +404,20 @@ describe('createProject：子项目（= 后端案件）', () => {
     expect(secondCase.name).toBe('诉乙公司')
     expect(secondCase.cause_of_action ?? '').toBe('')
 
+    // 指派律师：没指定就落项目主办律师（不传 assignments 案件建出来没有主办人）；指定了就用指定的
+    expect((first as { assignments?: unknown }).assignments).toEqual([{ lawyer_id: 7 }])
+    expect((caseCalls[1]!.opts as { json: Record<string, unknown> }).json.assignments).toEqual([
+      { lawyer_id: 7 },
+      { lawyer_id: 8 },
+    ])
+
     expect(result.contractId).toBe(900)
     expect(result.caseIds).toEqual([901, 901])
     expect(result.caseId).toBe(901)
     expect(result.failures).toEqual([])
   })
 
-  it('某个子项目建失败：其余照建，失败项进 failures（合同已建成，不能整次回滚）', async () => {
+  it('某个子项目建失败：其余照建，失败项进 failures', async () => {
     h.responses['contracts:contracts/full'] = { id: 900 }
     h.responses['cases:cases/full'] = { id: 901 }
     h.failures['cases:cases/full'] = new Error('当前阶段必须属于代理阶段集合')

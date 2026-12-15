@@ -134,14 +134,7 @@ export interface CreateProjectInput {
   }[]
   /** 从项目名认出的案由，落到初始案件的 `cause_of_action` */
   causeOfAction?: string
-  /**
-   * 子项目（= 后端案件）。**只对诉讼类有意义**。
-   *
-   * 非诉类（special / advisor）不建案件：它们的「子项目」是合同文件夹里的
-   * `3-办案/2026.04.27-草拟付款确认书/`，由文件树认出来（见
-   * `components/deal-detail/service-items.ts` 抬头那段「为什么不另建一张表」）。
-   * 传了也会被忽略——种案件就是错数据，不是少一个功能。
-   */
+  /** 子项目（= 后端案件）：只对诉讼类有意义。非诉类的「子项目」是合同文件夹里的目录，不建案件。 */
   subProjects?: SubProjectInput[]
   /** 多个子项目归为同一系列案（同一个 `group_key`，详情页画成一条泳道） */
   seriesCase?: boolean
@@ -165,6 +158,8 @@ export interface SubProjectInput {
   court?: string
   /** 标的额 */
   targetAmount?: number | null
+  /** 指派律师；空则沿用项目主办律师（不能空着——案件建出来就没有主办人） */
+  lawyerIds?: number[]
 }
 
 /** 建项目的结果：子项目逐个建，所以可能部分成功 */
@@ -270,6 +265,7 @@ export async function createProject(input: CreateProjectInput): Promise<CreatePr
           caseType: input.caseType,
           cause: sub.causeOfAction || input.causeOfAction || '',
           targetAmount: sub.targetAmount ?? null,
+          lawyerIds: sub.lawyerIds?.length ? sub.lawyerIds : [input.lawyerId],
           ...(sub.court ? { court: sub.court } : {}),
           ...(groupKey ? { groupKey, groupName: input.name.trim() } : {}),
         })

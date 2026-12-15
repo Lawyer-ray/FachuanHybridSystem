@@ -509,7 +509,7 @@ describe('子项目（= 后端案件）：只给诉讼类、非诉类改为提�
     fireEvent.change(screen.getByLabelText('子项目 1 法院'), { target: { value: '某区人民法院' } })
     fireEvent.click(screen.getByRole('button', { name: /添加子项目/ }))
     fireEvent.change(screen.getByLabelText('子项目 2 名称'), { target: { value: '诉乙公司' } })
-    fireEvent.click(screen.getByLabelText(/归为同一系列案/))
+    fireEvent.click(screen.getByLabelText('同一系列案'))
 
     fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
 
@@ -530,5 +530,50 @@ describe('子项目（= 后端案件）：只给诉讼类、非诉类改为提�
     await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
     const [payload] = api.onSubmit.mock.calls[0] ?? []
     expect(payload?.subProjects).toBeUndefined()
+  })
+})
+
+describe('主办律师与子项目指派律师', () => {
+  const lawyers = [
+    { id: 7, real_name: '张律师', phone: null, license_no: null, law_firm_name: null },
+    { id: 8, real_name: '李律师', phone: null, license_no: null, law_firm_name: null },
+  ]
+
+  it('能给项目换主办律师，能给子项目单独指派别的律师', async () => {
+    wrap(
+      <NewProjectDialog
+        open
+        onOpenChange={vi.fn()}
+        onSubmit={api.onSubmit}
+        lawyers={lawyers}
+        defaultLawyerId={7}
+      />,
+    )
+
+    // 默认就是当前登录人，但可以改——替同事立项时不能悄悄挂在自己名下
+    expect((screen.getByLabelText('主办律师') as HTMLSelectElement).value).toBe('7')
+    fireEvent.change(screen.getByLabelText('主办律师'), { target: { value: '8' } })
+
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '某系列案' } })
+    fireEvent.click(screen.getByLabelText('子项目'))
+    fireEvent.change(screen.getByLabelText('子项目 1 名称'), { target: { value: '诉甲公司' } })
+    fireEvent.change(screen.getByLabelText('子项目 1 指派律师'), { target: { value: '7' } })
+    fireEvent.change(screen.getByLabelText('子项目 1 标的额'), { target: { value: '120000' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
+
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const [payload] = api.onSubmit.mock.calls[0] ?? []
+    expect(payload?.lawyerId).toBe(8)
+    expect(payload?.subProjects?.[0]).toMatchObject({
+      name: '诉甲公司',
+      lawyerIds: [7],
+      targetAmount: '120000',
+    })
+  })
+
+  it('没给律师列表时不出现主办律师（退回默认指派，不摆一个选不了的空下拉）', () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+    expect(screen.queryByLabelText('主办律师')).toBeNull()
   })
 })
