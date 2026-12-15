@@ -484,3 +484,51 @@ describe('演示预填：把「填写过程」演出来', () => {
     }
   })
 })
+
+describe('子项目（= 后端案件）：只给诉讼类、非诉类改为提示', () => {
+  it('默认（诉讼类）出现「本项目包含多个子项目」，非诉类换成文件夹提示', () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+
+    // 诉讼类：子项目（案件）区在
+    expect(screen.getByLabelText('本项目包含多个子项目')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '常法顾问' }))
+
+    // 非诉类：案件对它是错数据，改给「服务事项靠文件夹」的引导
+    expect(screen.queryByLabelText('本项目包含多个子项目')).toBeNull()
+    expect(screen.getByText(/非诉 \/ 常法项目不建案件/)).toBeTruthy()
+  })
+
+  it('勾选后填两行，提交时带上子项目与系列案标记', async () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '某系列买卖合同纠纷' } })
+    fireEvent.click(screen.getByLabelText('本项目包含多个子项目'))
+
+    fireEvent.change(screen.getByLabelText('子项目 1 名称'), { target: { value: '诉甲公司' } })
+    fireEvent.change(screen.getByLabelText('子项目 1 法院'), { target: { value: '某区人民法院' } })
+    fireEvent.click(screen.getByRole('button', { name: /添加子项目/ }))
+    fireEvent.change(screen.getByLabelText('子项目 2 名称'), { target: { value: '诉乙公司' } })
+    fireEvent.click(screen.getByLabelText(/归为同一系列案/))
+
+    fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
+
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const [payload] = api.onSubmit.mock.calls[0] ?? []
+    expect(payload?.seriesCase).toBe(true)
+    expect(payload?.subProjects).toHaveLength(2)
+    expect(payload?.subProjects?.[0]).toMatchObject({ name: '诉甲公司', court: '某区人民法院' })
+    expect(payload?.subProjects?.[1]).toMatchObject({ name: '诉乙公司' })
+  })
+
+  it('开了但不填名字：不交出无名子项目（空行只是点了「添加」）', async () => {
+    wrap(<NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} />)
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: '某案' } })
+    fireEvent.click(screen.getByLabelText('本项目包含多个子项目'))
+    fireEvent.click(screen.getByRole('button', { name: /创建项目/ }))
+
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const [payload] = api.onSubmit.mock.calls[0] ?? []
+    expect(payload?.subProjects).toBeUndefined()
+  })
+})

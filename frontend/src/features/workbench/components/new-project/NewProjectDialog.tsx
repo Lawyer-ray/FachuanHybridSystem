@@ -32,6 +32,7 @@ import { useFormFills } from './use-form-fills'
 import { useOaIntake } from './use-oa-intake'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
 import { StageChips } from './StageChips'
+import { SubProjectList, type SubProjectPayload } from './SubProjectList'
 import { resolveStages } from './stage-selection'
 import { usePrefillStaging } from './use-prefill-staging'
 import { PartyChips, type CompanyHit, type CreateClientInput, type PartyRole } from './PartyChips'
@@ -97,6 +98,10 @@ export interface NewProjectPayload {
   startDate?: string | null
   /** 这一次是从 OA 案号立项的：建完项目要把律所案号/详情链接/律所ID 回写到合同上 */
   oa?: { caseNo: string; guid: string } | null
+  /** 子项目（= 后端案件）：只对诉讼类有值；非诉类的「子项目」是合同文件夹里的目录 */
+  subProjects?: SubProjectPayload['subProjects']
+  /** 多个子项目归为同一系列案（写同一个 group_key） */
+  seriesCase?: boolean
 }
 
 export interface NewProjectPrefill {
@@ -169,6 +174,9 @@ export function NewProjectDialog({
   /** null = 没动过 chip → 跟默认集；动过之后以手选的为准 */
   const [pickedStages, setPickedStages] = useState<string[] | null>(null)
   const activeStages = useMemo(() => resolveStages(activeCaseType, pickedStages), [activeCaseType, pickedStages])
+
+  /* ── 子项目（= 案件）：组件自己管表单，这里只收「提交时要带什么」 ── */
+  const [subProjectPayload, setSubProjectPayload] = useState<SubProjectPayload>({})
 
   /* ── 收费 ── */
   const [fee, setFee] = useState<FeeDraft>({ mode: 'FIXED', fixedAmount: '', riskRate: '', customTerms: '' })
@@ -272,6 +280,8 @@ export function NewProjectDialog({
         parties,
         startDate: oa.applied?.startDate ?? null,
         oa: oa.link,
+        // 只把真的填了名字的行交下去：空行是律师点了「添加」又没填，不该交出一个无名案件
+        ...subProjectPayload,
       })
       onOpenChange(false)
     } catch (e) {
@@ -389,6 +399,9 @@ export function NewProjectDialog({
 
             {/* 代理阶段：决定项目页「下一步」推哪些程序案件，默认已按案型选好 */}
             <StageChips caseType={activeCaseType} value={pickedStages} onChange={setPickedStages} />
+
+            {/* 子项目 = 案件；非诉类在这里换成分文件夹提示（组件内部判断） */}
+            <SubProjectList caseType={activeCaseType} onChange={setSubProjectPayload} />
 
             <FeeClauseField
               value={fee}
