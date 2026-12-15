@@ -36,9 +36,22 @@ class CaseNumberOut(ModelSchema, SchemaMixin):
         return SchemaMixin._resolve_datetime(getattr(obj, "created_at", None))
 
 
+class CaseNumberCreate(Schema):
+    """建案时顺带落的案号。
+
+    与 `CaseNumberIn` 的差别只有一处、但很关键：**没有 `case_id`**——建案那一刻案件还没
+    落库，案号只能由服务端在建完案件后挂上去。此前 `CaseCreateFull.case_numbers` 声明成了
+    `list[CaseNumberIn]`，于是要么传 case_id（不可能），要么不传；而 API handler 与
+    workflow 又都不读它，最后变成一个"接口说支持、实际静默丢掉"的死字段。
+    """
+
+    number: str
+    remarks: str | None = None
+
+
 class CaseNumberUpdate(Schema):
     number: str | None = None
     remarks: str | None = None
 
 
-__all__: list[str] = ["CaseNumberIn", "CaseNumberOut", "CaseNumberUpdate"]
+__all__: list[str] = ["CaseNumberCreate", "CaseNumberIn", "CaseNumberOut", "CaseNumberUpdate"]

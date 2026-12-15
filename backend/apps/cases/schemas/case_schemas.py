@@ -13,7 +13,7 @@ from apps.core.models.enums import CaseStatus
 from .assignment_schemas import CaseAssignmentCreate, CaseAssignmentOut
 from .base import Case, CaseAssignment, CaseChat, CaseLog, CaseParty, ModelSchema, Schema
 from .log_schemas import CaseLogCreate, CaseLogOut
-from .number_schemas import CaseNumberIn, CaseNumberOut
+from .number_schemas import CaseNumberCreate, CaseNumberIn, CaseNumberOut
 from .party_schemas import CasePartyCreate, CasePartyOut
 from .supervising_authority_schemas import SupervisingAuthorityIn, SupervisingAuthorityOut
 
@@ -296,6 +296,10 @@ class CaseUpdate(Schema):
     # 补录/修正案作血缘（页面「关联前序案件」）。**显式传 null = 清空关系**；
     # 不传则不动（API 层是 model_dump(exclude_unset=True)）。填了会判环 + 同委托。
     previous_case_id: int | None = None
+    # 案组：建的时候能归组、建完却改不了，等于「系列案只能在立项那一刻成型」——
+    # 补建第三个案子、或立项时忘勾，事后都没救。这两列补上后，显式传 null = 解除归组。
+    group_key: str | None = None
+    group_name: str | None = None
 
 
 class CaseCreateFull(Schema):
@@ -303,7 +307,8 @@ class CaseCreateFull(Schema):
     parties: list[CasePartyCreate] | None = None
     assignments: list[CaseAssignmentCreate] | None = None
     logs: list[CaseLogCreate] | None = None
-    case_numbers: list[CaseNumberIn] | None = None
+    # 建案时一并落的案号（没有 case_id，见 `CaseNumberCreate` 的注释）
+    case_numbers: list[CaseNumberCreate] | None = None
     supervising_authorities: list[SupervisingAuthorityIn] | None = None
 
 

@@ -313,6 +313,12 @@ class CaseCommandService(PermissionMixin):
                     case_id=case.id,
                 )
 
+        # 案组两列是 NOT NULL 的 CharField：显式 null 的语义是「解除归组」，收敛成空串再写，
+        # 别让 None 撞 NOT NULL（模型 blank=True + default=""）。
+        for group_field in ("group_key", "group_name"):
+            if group_field in data and data[group_field] is None:
+                data[group_field] = ""
+
         from apps.cases.schemas import CaseUpdate
 
         updatable_fields = CaseUpdate.model_fields.keys()

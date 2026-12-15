@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from apps.cases.models import Case, CaseAssignment, CaseLog, CaseParty, SupervisingAuthority
+from apps.cases.models import Case, CaseAssignment, CaseLog, CaseNumber, CaseParty, SupervisingAuthority
 from apps.core.models.enums import AuthorityType
 
 
@@ -38,6 +38,19 @@ class CaseFullCreateRepo:
         return SupervisingAuthority.objects.create(
             case=case, name=name or "", authority_type=authority_type or AuthorityType.TRIAL
         )
+
+    def bulk_create_case_numbers(self, *, case: Case, numbers: Iterable[dict[str, Any]]) -> list[CaseNumber]:
+        """建案时一并落的案号。
+
+        空号直接丢（表单里留空的一行不该变成一条空案号）；`remarks` 是 NOT NULL 的 TextField，
+        None 收敛成空串。
+        """
+        rows = [
+            CaseNumber(case=case, number=str(item.get("number") or "").strip(), remarks=str(item.get("remarks") or ""))
+            for item in numbers
+        ]
+        rows = [row for row in rows if row.number]
+        return list(CaseNumber.objects.bulk_create(rows)) if rows else []
 
     def bulk_create_case_parties(self, *, case: Case, parties: Iterable[dict[str, Any]]) -> list[CaseParty]:
         results: list[Any] = []
