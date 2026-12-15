@@ -73,8 +73,8 @@ export function SubProjectList({
 
   if (!isLitigationType(caseType)) {
     return (
-      <p className="text-meta leading-[1.6] text-tertiary-foreground">
-        非诉 / 常法项目不建案件：服务事项由合同文件夹识别，建好后在「3-办案」下新建「日期-事项」目录即可。
+      <p className="border-t border-border-subtle pt-3 text-meta text-tertiary-foreground">
+        非诉项目不建案件：服务事项按合同文件夹识别。
       </p>
     )
   }
@@ -84,25 +84,24 @@ export function SubProjectList({
   }
 
   return (
-    <div className="flex flex-col gap-2 rounded-card border border-border-subtle bg-surface-sunken px-3 py-2.5">
-      <label className="flex cursor-pointer items-center gap-2 text-small font-[600] text-secondary-foreground">
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={(e) => {
-            const next = e.target.checked
-            setEnabled(next)
-            const nextItems = next && items.length === 0 ? [emptySubProject()] : items
-            setItems(nextItems)
-            emit(nextItems, seriesCase, next)
-          }}
-        />
-        本项目包含多个子项目
-      </label>
-      <p className="text-meta leading-[1.6] text-tertiary-foreground">
-        一个委托下的多个独立事项或系列案。一审 → 二审 → 执行这类后续程序不要在这里预建，去项目页「＋
-        新建」，否则程序链会把还没发生的程序当成已存在。
-      </p>
+    <div className="flex flex-col gap-2 border-t border-border-subtle pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="flex cursor-pointer items-center gap-2 text-small font-[600] text-secondary-foreground">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => {
+              const next = e.target.checked
+              setEnabled(next)
+              const nextItems = next && items.length === 0 ? [emptySubProject()] : items
+              setItems(nextItems)
+              emit(nextItems, seriesCase, next)
+            }}
+          />
+          子项目
+        </label>
+        {enabled ? <span className="text-meta text-tertiary-foreground">后续程序请到项目页新建</span> : null}
+      </div>
 
       {enabled ? (
         <div className="flex flex-col gap-2">
