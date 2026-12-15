@@ -7,7 +7,8 @@
  *   它存在、能跑、看起来是护栏，实际上从不执行 —— 「没人执行的护栏等于没有护栏，
  *   而且还多一份维护税」。
  *
- * 判据：scripts/ 下的每个检查脚本，必须在至少一条「必经链」上被引用：
+ * 判据：scripts/ 下的每个检查脚本，以及 docs/harness/tools/ 下的检查脚本
+ * （该目录不入库，本地存在时才扫），必须在至少一条「必经链」上被引用：
  *   - .github/workflows/*.yml        （CI）
  *   - Makefile                        （本地一键）
  *   - backend/.pre-commit-config.yaml （提交前）
@@ -230,7 +231,37 @@ function listCheckScripts() {
       }
       return isCheckScript(name);
     })
-    .sort();
+    .sort()
+    .map((name) => `scripts/${name}`);
+}
+
+/**
+ * 列 docs/harness/tools/ 下的检查脚本。
+ * docs/ 在 .gitignore 里（2026-12-09 审计 H-02 落地 check-known-reds.py 时正是因为
+ * 没人扫这个目录，挂链在后续重做同一提交时被静默丢掉过）；目录不存在（干净 clone /
+ * CI / 未植桩 worktree）时返回空，属正常。
+ */
+function listHarnessToolScripts() {
+  const relDir = "docs/harness/tools";
+  const abs = path.join(repoRoot, relDir);
+  let entries;
+  try {
+    entries = readdirSync(abs);
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((name) => {
+      const full = path.join(abs, name);
+      try {
+        if (!statSync(full).isFile()) return false;
+      } catch {
+        return false;
+      }
+      return isCheckScript(name);
+    })
+    .sort()
+    .map((name) => `${relDir}/${name}`);
 }
 
 /**
@@ -239,9 +270,10 @@ function listCheckScripts() {
  * （因为 package.json 里常写 `node scripts/check-foo.mjs`，
  *   Makefile 里常写 `./scripts/check-foo.sh`）。
  */
-function isReferenced(scriptName, chainText) {
-  const stem = scriptName.replace(/\.(mjs|js|py|sh)$/, "");
-  const needles = [`scripts/${scriptName}`, scriptName, stem];
+function isReferenced(rel, chainText) {
+  const base = path.basename(rel);
+  const stem = base.replace(/\.(mjs|js|py|sh)$/, "");
+  const needles = [rel, base, stem];
   return needles.some((needle) => chainText.includes(needle));
 }
 
@@ -251,15 +283,15 @@ function main() {
   const listOnly = argv.includes("--list");
 
   const chainText = collectChainText();
-  const scripts = listCheckScripts();
+  const harnessTools = listHarnessToolScripts();
+  const scripts = [...listCheckScripts(), ...harnessTools];
 
   const wired = [];
   const unwired = [];
   const exempted = [];
 
-  for (const name of scripts) {
-    const rel = `scripts/${name}`;
-    if (isReferenced(name, chainText)) {
+  for (const rel of scripts) {
+    if (isReferenced(rel, chainText)) {
       wired.push(rel);
     } else if (ALLOWED_UNWIRED.has(rel)) {
       exempted.push({ script: rel, reason: ALLOWED_UNWIRED.get(rel) });
@@ -276,7 +308,9 @@ function main() {
   }
 
   console.log("护栏通电自检（PIT-001 / PIT-005）");
-  console.log(`扫描 scripts/ 下的检查脚本：${scripts.length} 个`);
+  console.log(
+    `扫描检查脚本：${scripts.length} 个（scripts/ + docs/harness/tools/ 存在的 ${harnessTools.length} 个）`,
+  );
   console.log(`  已挂进必经链：${wired.length}`);
   console.log(`  显式豁免：${exempted.length}`);
   console.log(`  未通电：${unwired.length}`);
