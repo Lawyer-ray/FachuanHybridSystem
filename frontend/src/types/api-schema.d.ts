@@ -17584,6 +17584,16 @@ export interface components {
             previous_case_id?: number | null;
             /** Start Date */
             start_date?: string | null;
+            /**
+             * Group Key
+             * @default
+             */
+            group_key: string;
+            /**
+             * Group Name
+             * @default
+             */
+            group_name: string;
         };
         /** CaseAssignmentCreate */
         CaseAssignmentCreate: {
@@ -17600,7 +17610,7 @@ export interface components {
             /** Logs */
             logs?: components["schemas"]["CaseLogCreate"][] | null;
             /** Case Numbers */
-            case_numbers?: components["schemas"]["CaseNumberIn"][] | null;
+            case_numbers?: components["schemas"]["CaseNumberCreate"][] | null;
             /** Supervising Authorities */
             supervising_authorities?: components["schemas"]["SupervisingAuthorityIn"][] | null;
         };
@@ -17613,10 +17623,16 @@ export interface components {
             /** Content */
             content: string;
         };
-        /** CaseNumberIn */
-        CaseNumberIn: {
-            /** Case Id */
-            case_id: number;
+        /**
+         * CaseNumberCreate
+         * @description 建案时顺带落的案号。
+         *
+         *     与 `CaseNumberIn` 的差别只有一处、但很关键：**没有 `case_id`**——建案那一刻案件还没
+         *     落库，案号只能由服务端在建完案件后挂上去。此前 `CaseCreateFull.case_numbers` 声明成了
+         *     `list[CaseNumberIn]`，于是要么传 case_id（不可能），要么不传；而 API handler 与
+         *     workflow 又都不读它，最后变成一个"接口说支持、实际静默丢掉"的死字段。
+         */
+        CaseNumberCreate: {
             /** Number */
             number: string;
             /** Remarks */
@@ -17658,6 +17674,10 @@ export interface components {
             effective_date?: string | null;
             /** Previous Case Id */
             previous_case_id?: number | null;
+            /** Group Key */
+            group_key?: string | null;
+            /** Group Name */
+            group_name?: string | null;
         };
         /** CasePartyIn */
         CasePartyIn: {
@@ -17740,6 +17760,15 @@ export interface components {
             case_id?: number | null;
             /** Grantee Id */
             grantee_id?: number | null;
+        };
+        /** CaseNumberIn */
+        CaseNumberIn: {
+            /** Case Id */
+            case_id: number;
+            /** Number */
+            number: string;
+            /** Remarks */
+            remarks?: string | null;
         };
         /** CaseNumberUpdate */
         CaseNumberUpdate: {
@@ -54337,4 +54366,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 4f87b8dd2f8d398606c109e647bae21538f3cae259e227656357bca6b512fbcc
+// openapi-json-sha256: ad461ef4b043a5e96a5ae9abc1d7e1cc504b6931896f2065e481979b537d94b6

@@ -40362,6 +40362,18 @@
               }
             ],
             "title": "Start Date"
+          },
+          "group_key": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Group Key",
+            "type": "string"
+          },
+          "group_name": {
+            "default": "",
+            "maxLength": 255,
+            "title": "Group Name",
+            "type": "string"
           }
         },
         "required": [
@@ -40434,7 +40446,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/CaseNumberIn"
+                  "$ref": "#/components/schemas/CaseNumberCreate"
                 },
                 "type": "array"
               },
@@ -40501,12 +40513,9 @@
         "title": "CaseLogCreate",
         "type": "object"
       },
-      "CaseNumberIn": {
+      "CaseNumberCreate": {
+        "description": "建案时顺带落的案号。\n\n与 `CaseNumberIn` 的差别只有一处、但很关键：**没有 `case_id`**——建案那一刻案件还没\n落库，案号只能由服务端在建完案件后挂上去。此前 `CaseCreateFull.case_numbers` 声明成了\n`list[CaseNumberIn]`，于是要么传 case_id（不可能），要么不传；而 API handler 与\nworkflow 又都不读它，最后变成一个\"接口说支持、实际静默丢掉\"的死字段。",
         "properties": {
-          "case_id": {
-            "title": "Case Id",
-            "type": "integer"
-          },
           "number": {
             "title": "Number",
             "type": "string"
@@ -40524,10 +40533,9 @@
           }
         },
         "required": [
-          "case_id",
           "number"
         ],
-        "title": "CaseNumberIn",
+        "title": "CaseNumberCreate",
         "type": "object"
       },
       "CasePartyCreate": {
@@ -40697,6 +40705,28 @@
               }
             ],
             "title": "Previous Case Id"
+          },
+          "group_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Key"
+          },
+          "group_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Name"
           }
         },
         "title": "CaseUpdate",
@@ -40987,6 +41017,35 @@
           }
         },
         "title": "CaseAccessGrantUpdate",
+        "type": "object"
+      },
+      "CaseNumberIn": {
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "integer"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "remarks": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remarks"
+          }
+        },
+        "required": [
+          "case_id",
+          "number"
+        ],
+        "title": "CaseNumberIn",
         "type": "object"
       },
       "CaseNumberUpdate": {
