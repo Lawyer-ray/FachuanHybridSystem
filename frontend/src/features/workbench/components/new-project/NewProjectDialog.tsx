@@ -400,15 +400,15 @@ export function NewProjectDialog({
             {/* 代理阶段：决定项目页「下一步」推哪些程序案件，默认已按案型选好 */}
             <StageChips caseType={activeCaseType} value={pickedStages} onChange={setPickedStages} />
 
-            {/* 子项目 = 案件；非诉类在这里换成分文件夹提示（组件内部判断） */}
-            <SubProjectList caseType={activeCaseType} onChange={setSubProjectPayload} />
-
             <FeeClauseField
               value={fee}
               onChange={setFee}
               onDraft={onDraftFeeClause}
               context={{ caseType: activeCaseType, ourParty, otherParty, cause: parsed.cause }}
             />
+
+            {/* 子项目 = 案件：放在最底下、自带分隔线——它是另一个层级的东西，不与项目字段混排 */}
+            <SubProjectList caseType={activeCaseType} onChange={setSubProjectPayload} />
 
             {/* 建档失败（法人缺法代、信用代码撞号…）：就地说明，不把已经填好的表单关掉 */}
             {partyApi.error && <p className="text-meta leading-[1.6] text-status-yellow-fg">{partyApi.error}</p>}
