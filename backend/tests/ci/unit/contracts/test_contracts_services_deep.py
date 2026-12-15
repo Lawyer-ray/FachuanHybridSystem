@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from apps.client.models import Client
 from apps.contracts.models import (
     Contract,
     ContractAssignment,
@@ -255,6 +256,48 @@ class TestContractMutationService:
         }
         mutation_service.create_contract(data)
         assert ContractParty.objects.filter(client=client).exists()
+
+    def test_create_contract_auto_creates_party_from_name(self, mutation_service, mock_validator):
+        """未建档当事人只给名称：按名自动建 Client（只落名称与推断的主体类型）再挂到合同。"""
+        data = {
+            "name": "Test",
+            "case_type": "civil",
+            "parties": [
+                {"client_name": "某委托人公司", "role": "PRINCIPAL"},
+                {"client_name": "某被告某某", "role": "OPPOSING"},
+                {"client_name": "   ", "role": "OPPOSING"},
+            ],
+        }
+        contract = mutation_service.create_contract(data)
+
+        our = Client.objects.get(name="某委托人公司")
+        assert our.client_type == "legal"
+        assert our.is_our_client is True
+        assert our.legal_representative == ""
+        assert our.phone == ""
+
+        opposing = Client.objects.get(name="某被告某某")
+        assert opposing.client_type == "natural"
+        assert opposing.is_our_client is False
+
+        assert set(ContractParty.objects.filter(contract=contract).values_list("client_id", "role")) == {
+            (our.pk, PartyRole.PRINCIPAL.value),
+            (opposing.pk, PartyRole.OPPOSING.value),
+        }
+
+    def test_create_contract_reuses_existing_party_by_name(self, mutation_service, mock_validator):
+        existing = ClientFactory(name="某已有公司", client_type="legal", is_our_client=True)
+        data = {
+            "name": "Test",
+            "case_type": "civil",
+            "parties": [{"client_name": "某已有公司", "role": "OPPOSING"}],
+        }
+        contract = mutation_service.create_contract(data)
+
+        assert Client.objects.filter(name="某已有公司").count() == 1
+        assert ContractParty.objects.filter(contract=contract, client_id=existing.pk).exists()
+        existing.refresh_from_db()
+        assert existing.is_our_client is True
 
     def test_create_contract_strips_non_model_fields(self, mutation_service, mock_validator):
         data = {

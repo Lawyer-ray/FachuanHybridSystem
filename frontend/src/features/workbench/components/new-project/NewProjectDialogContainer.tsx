@@ -102,9 +102,12 @@ export function NewProjectDialogContainer({
   const handleSubmit = useCallback(
     async (payload: NewProjectPayload) => {
       const lawyerId = await currentLawyerId()
-      const parties = payload.parties
-        .filter((p) => p.clientId != null)
-        .map((p) => ({ clientId: Number(p.clientId), role: p.role }))
+      // 已建档的传 clientId；未建档的带名称下去，由后端在立项事务里按名自动建档并挂上合同
+      const parties = payload.parties.map((p) =>
+        p.clientId != null
+          ? { clientId: Number(p.clientId), role: p.role }
+          : { clientId: null, name: p.name, role: p.role },
+      )
 
       toast.loading('正在建项目…', { id: 'newproj' })
       const { contractId, caseId } = await createProject({

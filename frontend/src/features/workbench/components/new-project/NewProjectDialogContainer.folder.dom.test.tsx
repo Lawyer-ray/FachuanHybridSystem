@@ -10,7 +10,7 @@
  * 2. 接口抛的是**非 404** 的错：走可读文案，不能笼统说「没部署」。
  * 3. 后端只回了合同 id、没回初始案件 id：文件夹能建，卷宗生成不了，要说清楚少了哪一步。
  * 4. 一条 id 都没回（`contractId == null`）：不建文件夹、也不跳页——跳过去只会是 404。
- * 5. 提交时只把**已建档**的当事人挂上去，不接受 `clientId: null`（后端按 id 建关联）。
+ * 5. 提交时已建档的带 `clientId`，未建档的带名称交给后端按名自动建档并挂上合同。
  * 6. 法代身份证号要原样透传（面板填了不传等于白填）。
  *
  * 弹窗本体换成一排按钮：容器与弹窗之间的契约就是那几个 `onXxx`。
@@ -205,13 +205,16 @@ describe('建完项目之后还少哪一步', () => {
     expect(navigateMock).not.toHaveBeenCalled()
   })
 
-  it('提交只挂已建档的当事人（clientId 为 null 的不进载荷）', async () => {
+  it('提交带全名册：已建档带 clientId，未建档带名称交给后端自动建档', async () => {
     renderContainer()
 
     fireEvent.click(screen.getByText('提交（含未建档当事人）'))
 
     await waitFor(() => expect(apiMock.createProject).toHaveBeenCalledTimes(1))
-    expect(apiMock.createProject.mock.calls[0]?.[0]?.parties).toEqual([{ clientId: 22, role: 'OPPOSING' }])
+    expect(apiMock.createProject.mock.calls[0]?.[0]?.parties).toEqual([
+      { clientId: null, name: '甲商贸', role: 'PRINCIPAL' },
+      { clientId: 22, role: 'OPPOSING' },
+    ])
   })
 })
 

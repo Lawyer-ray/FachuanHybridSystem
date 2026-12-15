@@ -28,7 +28,7 @@ from .lawyer_schemas import ContractLawyerOut
 # patch("apps.contracts.schemas.contract_schemas.LawyerOut") 仍可拦截；
 # 类本体更名 ContractLawyerOut 以避免与 organization.LawyerOut 的 OpenAPI 组件名冲突
 LawyerOut = ContractLawyerOut
-from .party_schemas import ContractPartyIn, ContractPartyOut
+from .party_schemas import ContractPartyCreateIn, ContractPartyIn, ContractPartyOut
 from .payment_schemas import ContractPaymentOut
 from .supplementary_schemas import SupplementaryAgreementInput, SupplementaryAgreementOut
 
@@ -155,7 +155,7 @@ class ContractIn(ModelSchema):
     custom_terms: str | None = None
     representation_stages: list[str] | None = None  # 代理阶段列表
     lawyer_ids: list[int]  # 律师 ID 列表,第一个为主办律师
-    parties: list[ContractPartyIn] | None = None  # 当事人列表(含身份)
+    parties: list[ContractPartyCreateIn] | None = None  # 当事人列表(含身份；未建档给名称自动创建)
     supplementary_agreements: list[SupplementaryAgreementInput] | None = None  # 补充协议列表
 
     class Meta:

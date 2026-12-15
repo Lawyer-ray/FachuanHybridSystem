@@ -120,7 +120,14 @@ export interface CreateProjectInput {
   customTerms?: string
   representationStages?: readonly string[]
   lawyerId: number
-  parties?: { clientId: number; role: 'PRINCIPAL' | 'OPPOSING' | 'BENEFICIARY' }[]
+  /**
+   * 当事人：已建档传 `clientId`；未建档传 `name`，后端按名自动建档（只落名称）并挂到合同。
+   */
+  parties?: {
+    clientId?: number | null
+    name?: string
+    role: 'PRINCIPAL' | 'OPPOSING' | 'BENEFICIARY'
+  }[]
   /** 从项目名认出的案由，落到初始案件的 `cause_of_action` */
   causeOfAction?: string
   /**
@@ -137,16 +144,23 @@ export async function createProject(
 ): Promise<{ contractId: number | null; caseId: number | null }> {
   const today = new Date().toISOString().slice(0, 10)
   /**
-   * 当事人要**换成后端的字段名** `client_id` 再发。
+   * 当事人要**换成后端的字段名**再发：已建档的传 `client_id`，未建档的传 `client_name`
+   * （后端 `ContractPartyCreateIn` 会按名自动建档，只需要名称）。
    *
    * 这里曾经直接把 `{ clientId, role }` 塞进请求体，后端 `ContractPartyIn.client_id`
    * 是必填 → 只要名字匹配到了客户库就 422「数据校验失败」，而且只有点「创建项目」才暴露
    * （演示走到第 2 步才踩到）。调用方用 camelCase、线上一律 snake_case，转换就放在这一行，
    * 别让它散在组件里。
    */
-  const parties = (input.parties ?? [])
-    .filter((p) => p.clientId != null)
-    .map((p) => ({ client_id: Number(p.clientId), role: p.role }))
+  const parties: Array<{ client_id: number; role: string } | { client_name: string; role: string }> = []
+  for (const p of input.parties ?? []) {
+    if (p.clientId != null) {
+      parties.push({ client_id: Number(p.clientId), role: p.role })
+      continue
+    }
+    const name = p.name?.trim()
+    if (name) parties.push({ client_name: name, role: p.role })
+  }
 
   const contract = await contractsApi
     .post('contracts/full', {

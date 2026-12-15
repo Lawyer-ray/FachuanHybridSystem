@@ -11,6 +11,7 @@ import pytest
 from django.test import Client, override_settings
 from django.urls import reverse
 
+from apps.client.models import Client as PartyClient
 from apps.contracts.models import (
     Contract,
     ContractFolderBinding,
@@ -157,6 +158,44 @@ class TestContractHttpSmoke:
         _assert_status(delete_response)
         assert get_json_response(delete_response)["success"] is True
         assert not Contract.objects.filter(id=contract_id).exists()
+
+    def test_contract_full_auto_creates_parties_from_name_only(
+        self, api_client: Client, contracts_admin_user: Any
+    ) -> None:
+        """未建档当事人只传 client_name：立项时自动建客户档案（只落名称）并挂到合同。"""
+        create_response = _post_json(
+            api_client,
+            "/api/v1/contracts/contracts/full",
+            {
+                "name": "按名自动建档冒烟",
+                "case_type": "civil",
+                "status": "active",
+                "fee_mode": "fixed",
+                "fixed_amount": 1000.0,
+                "lawyer_ids": [contracts_admin_user.id],
+                "parties": [
+                    {"client_name": "某委托人公司", "role": "PRINCIPAL"},
+                    {"client_name": "某被告某某", "role": "OPPOSING"},
+                ],
+            },
+        )
+        _assert_status(create_response)
+        contract_id = int(get_json_response(create_response)["id"])
+
+        our = PartyClient.objects.get(name="某委托人公司")
+        assert our.client_type == "legal"
+        assert our.is_our_client is True
+        assert our.legal_representative == ""
+        opposing = PartyClient.objects.get(name="某被告某某")
+        assert opposing.client_type == "natural"
+        assert opposing.is_our_client is False
+
+        assert ContractParty.objects.filter(
+            contract_id=contract_id, client=our, role=PartyRole.PRINCIPAL
+        ).exists()
+        assert ContractParty.objects.filter(
+            contract_id=contract_id, client=opposing, role=PartyRole.OPPOSING
+        ).exists()
 
     def test_contract_full_creation_and_supplementary_agreements(
         self, api_client: Client, contracts_admin_user: Any

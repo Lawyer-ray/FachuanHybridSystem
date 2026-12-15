@@ -4,8 +4,8 @@
  *
  * ① **当前律师的兜底**：老登录态没有 `organization/me`，退回律师列表首位；两者都空才算失败。
  *    兜底写反（先列表后 me，或拿不到就返回 0）会让主办律师指派成别人/0 号。
- * ② **当事人只带已匹配到本地 Client 的**（`client_id` 非空）。把没匹配上的名字硬塞进
- *    `parties` 会让整单 400，而律师真正想要的是「先把项目建起来，再去补客户档案」。
+ * ② **当事人字段名与建档口径**：已匹配到本地 Client 的传 `client_id`；未建档的传
+ *    `client_name`，后端按名自动建档（只落名称）再挂到合同，不再把当事人整条略过。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -152,11 +152,11 @@ describe('createBlankProject：建合同 + 回查案件 id', () => {
   })
 })
 
-describe('createProject：当事人字段名必须是后端的 client_id', () => {
+describe('createProject：当事人字段名与自动建档口径', () => {
   // 这条是补漏：曾经这里直接把 `{ clientId, role }` 发出去，后端 `ContractPartyIn.client_id`
   // 必填 → 名字一旦匹配到客户库就 422「数据校验失败」。演示走到第 2 步点「创建项目」
   // 才踩到，而当时没有任何用例覆盖这条路径。
-  it('已匹配的当事人按 client_id / role 发出，未匹配的整条略过', async () => {
+  it('已匹配的发 client_id；未建档的发 client_name（后端按名自动建档），空名字略过', async () => {
     h.responses['contracts:contracts/full'] = { id: 900 }
     h.responses['cases:cases'] = [{ id: 901, contract_id: 900 }]
 
@@ -171,15 +171,18 @@ describe('createProject：当事人字段名必须是后端的 client_id', () =>
         parties: [
           { clientId: 31, role: 'PRINCIPAL' },
           { clientId: 32, role: 'OPPOSING' },
+          { clientId: null, name: '乙某', role: 'OPPOSING' },
+          { clientId: null, name: '   ', role: 'PRINCIPAL' },
         ],
       }),
     ).resolves.toEqual({ contractId: 900, caseId: 901 })
 
     const body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
-    // 关键断言：发出去的是 client_id，不是 clientId
+    // 关键断言：发出去的是 snake_case 的 client_id / client_name，不是 clientId
     expect(body.parties).toEqual([
       { client_id: 31, role: 'PRINCIPAL' },
       { client_id: 32, role: 'OPPOSING' },
+      { client_name: '乙某', role: 'OPPOSING' },
     ])
     expect(JSON.stringify(body)).not.toContain('clientId')
   })

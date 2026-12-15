@@ -21,6 +21,14 @@ class ContractPartyIn(Schema):
     role: str = PartyRole.PRINCIPAL
 
 
+class ContractPartyCreateIn(Schema):
+    """合同创建时的当事人输入：未建档的只给 ``client_name``，由后端按名自动建档。"""
+
+    client_id: int | None = None
+    client_name: str = ""
+    role: str = PartyRole.PRINCIPAL
+
+
 class ContractPartyOut(ModelSchema):
     client_detail: ClientBriefOut
     role_label: str

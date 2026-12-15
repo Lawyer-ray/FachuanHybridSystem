@@ -44467,7 +44467,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/ContractPartyIn"
+                  "$ref": "#/components/schemas/ContractPartyCreateIn"
                 },
                 "type": "array"
               },
@@ -44500,12 +44500,24 @@
         "title": "ContractIn",
         "type": "object"
       },
-      "ContractPartyIn": {
-        "description": "合同当事人输入",
+      "ContractPartyCreateIn": {
+        "description": "合同创建时的当事人输入：未建档的只给 ``client_name``，由后端按名自动建档。",
         "properties": {
           "client_id": {
-            "title": "Client Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_name": {
+            "default": "",
+            "title": "Client Name",
+            "type": "string"
           },
           "role": {
             "default": "PRINCIPAL",
@@ -44513,10 +44525,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "client_id"
-        ],
-        "title": "ContractPartyIn",
+        "title": "ContractPartyCreateIn",
         "type": "object"
       },
       "ContractPaymentIn": {
@@ -44755,7 +44764,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/ContractPartyIn"
+                  "$ref": "#/components/schemas/ContractPartyCreateIn"
                 },
                 "type": "array"
               },
@@ -44822,6 +44831,25 @@
           "case_type"
         ],
         "title": "ContractWithCasesIn",
+        "type": "object"
+      },
+      "ContractPartyIn": {
+        "description": "合同当事人输入",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "integer"
+          },
+          "role": {
+            "default": "PRINCIPAL",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "title": "ContractPartyIn",
         "type": "object"
       },
       "ContractUpdate": {

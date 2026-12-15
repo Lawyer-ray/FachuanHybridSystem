@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from apps.contracts.models import FeeMode
 from apps.contracts.schemas.contract_schemas import (
     ContractAssignmentOut,
     ContractIn,
@@ -19,7 +20,6 @@ from apps.contracts.schemas.contract_schemas import (
     ContractUpdate,
     FinalizedMaterialOut,
 )
-from apps.contracts.models import FeeMode
 
 
 class TestFinalizedMaterialOutEdge:
@@ -49,6 +49,20 @@ class TestContractInNoFeeMode:
         )
         assert schema.lawyer_ids == [1]
         assert schema.fixed_amount == 5000
+
+    def test_accepts_name_only_party_for_auto_create(self):
+        schema = ContractIn(
+            name="Test",
+            case_type="civil",
+            lawyer_ids=[1],
+            fee_mode=FeeMode.FIXED,
+            fixed_amount=5000,
+            parties=[{"client_name": "某乙实业", "role": "OPPOSING"}],
+        )
+        assert schema.parties is not None
+        assert schema.parties[0].client_id is None
+        assert schema.parties[0].client_name == "某乙实业"
+        assert schema.parties[0].role == "OPPOSING"
 
 
 class TestContractOutResolveCanArchive:

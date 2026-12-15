@@ -84,7 +84,7 @@ from .lawyer_schemas import CaseOut, ContractLawyerOut
 from .log_schemas import ContractLogIn, ContractLogOut, ContractLogsOut
 
 # Party Schemas
-from .party_schemas import ContractPartyIn, ContractPartyOut, ContractPartySourceOut
+from .party_schemas import ContractPartyCreateIn, ContractPartyIn, ContractPartyOut, ContractPartySourceOut
 
 # Payment Schemas
 from .payment_enhance_schemas import (
@@ -125,6 +125,7 @@ __all__ = [
     "ReminderOut",
     "CaseOut",
     # Party
+    "ContractPartyCreateIn",
     "ContractPartyIn",
     "ContractPartyOut",
     "ContractPartySourceOut",
