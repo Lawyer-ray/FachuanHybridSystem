@@ -234,7 +234,8 @@ export function buildRenewSuggestion(input: RenewInput): RenewSuggestion | null 
   const urgent = !expired && remainDays <= RENEW_URGENT_DAYS
   const weak = tally.total === 0 || tally.deliveredPct < LOW_DELIVERY_PCT
 
-  const verdict: RenewVerdict = expired ? 'renegotiate' : weak ? 'hold' : inWindow && tally.deliveredPct >= 80 ? 'renegotiate' : 'renew'
+  // weak 优先于 expired：规则 2「交付率 < 60% 先复盘不涨价」对已过期合同同样成立
+  const verdict: RenewVerdict = weak ? 'hold' : expired ? 'renegotiate' : inWindow && tally.deliveredPct >= 80 ? 'renegotiate' : 'renew'
   const factor = verdict === 'hold' ? 1 : verdict === 'renegotiate' ? 1.2 : 1.1
   const suggestedFee = baseFee != null ? Math.round((baseFee * factor) / 100) * 100 : null
 

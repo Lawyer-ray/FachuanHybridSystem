@@ -129,6 +129,12 @@ export function useArchiveActions(contractId: number) {
       alive.current = false
     }
   }, [])
+  // 同路由切项目组件不重挂：上一项目的警告 / OA 会话 / busy 槽位不许留在新项目上
+  useEffect(() => {
+    setGenerateWarnings([])
+    setOa(oaIdle())
+    setBusy(null)
+  }, [contractId])
 
   /** 写完一律重拉：清单（完成度）+ 产物（目录/整卷）。invalidate 会等活跃查询重取完才 resolve */
   const refresh = async () => {
@@ -154,13 +160,18 @@ export function useArchiveActions(contractId: number) {
 
   /** 统一的「跑一个动作 → 重拉清单 → 报告结果」外壳 */
   async function run(key: string, fn: () => Promise<string>, failText: string) {
-    if (busy) return
+    if (busy) {
+      toast.error('上一个操作还在进行中，请稍候再试')
+      return
+    }
     setBusy(key)
     try {
       const msg = await fn()
       await refresh()
       if (msg) toast.success(msg, { duration: 6000 })
     } catch (e) {
+      // 失败也可能是部分落盘（多文件上传中途失败 / 生成部分失败）：重拉一次才对得上界面
+      void refresh().catch(() => {})
       toast.error(errMessage(e, failText), { duration: 8000 })
     } finally {
       setBusy(null)

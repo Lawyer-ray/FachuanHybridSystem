@@ -118,6 +118,12 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
   /** 本地阶段树：端点未上线 / 刚设计完还没落库时，页面靠它跑通 */
   const [localTree, setLocalTree] = useState<PhaseNode[] | null>(null)
   const [saving, setSaving] = useState(false)
+  // 同路由切项目时组件不重挂：本地覆盖树与手选阶段根都属于上一个 owner，
+  // 不归零会把 A 的阶段树 / 目录带到 B（甚至被 saveStages 写进 B）
+  useEffect(() => {
+    setLocalTree(null)
+    setStageRoot(null)
+  }, [ownerId])
 
   const folderPhases = useMemo(
     () =>
