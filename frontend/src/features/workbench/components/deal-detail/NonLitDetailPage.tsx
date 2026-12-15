@@ -105,18 +105,23 @@ export function NonLitDetailPage() {
   /** 正在发起审查的文件（null = 抽屉关闭） */
   const [reviewTarget, setReviewTarget] = useState<{ subpath: string; name: string } | null>(null)
   /**
-   * 非诉页的预览只有合同文件夹这一个来源，所以「是否同一份」只认 contract + 本项目 id
-   * （诉讼页按选中文件的 kind/ownerId 比，见 use-doc-preview 的说明）。
+   * 非诉页的预览只有合同文件夹这一个来源，所以「是否同一份」先认 contract + 本项目 id，
+   * 再比路径：命中的必须是正在看的文件本身或其祖先目录，同文件夹里其它条目改名/删除
+   * 不能把预览关掉（诉讼页同口径，见 use-doc-preview 的说明）。
    * 必须在 hook 之前定义：hook 会把它收进 onFolderMutated 的依赖里。
    */
   const contractFileStale = useCallback(
-    (ev: FolderEntryMutation, _cur: PickedFile) => ev.kind === 'contract' && ev.ownerId === deal?.id,
+    (ev: FolderEntryMutation, cur: PickedFile) => {
+      if (ev.kind !== 'contract' || ev.ownerId !== deal?.id) return false
+      // rename 的旧路径是 from（to 是新路径，预览不可能已指向它）；delete 是 subpath 本身
+      const affected = ev.type === 'rename' ? ev.from : ev.subpath
+      return cur.subpath === affected || cur.subpath.startsWith(`${affected}/`)
+    },
     [deal?.id],
   )
 
   const {
     picked,
-    setPicked,
     immersive,
     setImmersive,
     openPreview,
@@ -337,7 +342,7 @@ export function NonLitDetailPage() {
                 : '本服务期内的服务事项与交付物'
             }
             loadFiles={(subpath) => listFolderEntries('contract', deal.id, subpath).then((r) => r.files ?? [])}
-            onOpenDeliverable={(f) => setPicked(f)}
+            onOpenDeliverable={(f) => openPreview(f)}
             onAdd={() => setLogOpen(true)}
           />
         )}

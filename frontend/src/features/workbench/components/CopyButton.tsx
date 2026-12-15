@@ -14,8 +14,9 @@ export function CopyButton({ title, getText }: { title: string; getText: () => s
       onClick={(e) => {
         e.stopPropagation()
         const text = getText()
-        void copyText(text).then(() => {
-          toast.success('已复制：' + (text.split('\n')[0]?.replace(/（.*?）/, '').trim() ?? ''))
+        void copyText(text).then((ok) => {
+          if (ok) toast.success('已复制：' + (text.split('\n')[0]?.replace(/（.*?）/, '').trim() ?? ''))
+          else toast.error('复制失败，请手动选中复制')
         })
       }}
     >

@@ -16,9 +16,10 @@ import { FEE_MODE_OPTIONS } from '../../contract-enums'
  * 新建项目时律师常常只知道「这单是全风险」而不知道标的额（等起诉状出来才定）。逼着填数
  * 只会逼人填假数，所以两者都能空；空就是 `null`，落库后可在项目页补。
  *
- * ═══ 为什么只有风险模式展开条款 ═══
- * 固定收费没有「收多少比例」的条款要谈；全风险 / 半风险的条款措辞才是要反复改的那段，
- * 也是 AI 能帮上忙的那段（骨架来自后端 `fee_terms_service` 的全风险模板）。
+ * ═══ 为什么固定收费不展开条款 ═══
+ * 固定收费没有「收多少比例」的条款要谈；全风险 / 半风险和自定义收费都要能填条款正文，
+ * 其中风险模式的条款措辞才是要反复改的那段，也是 AI 能帮上忙的那段（骨架来自后端
+ * `fee_terms_service` 的全风险模板）。
  *
  * AI 起草只是**填这个 textarea**：失败/被合规拦下都退回手填，绝不阻断立项。
  */
@@ -87,6 +88,8 @@ export function FeeClauseField({
   const [notes, setNotes] = useState<string[]>([])
 
   const riskMode = value.mode === 'FULL_RISK' || value.mode === 'SEMI_RISK'
+  /** 自定义收费的条款正文就是必填项，固定收费才没有条款要填 */
+  const showTerms = riskMode || value.mode === 'CUSTOM'
 
   async function runDraft() {
     if (!onDraft) return
@@ -179,13 +182,14 @@ export function FeeClauseField({
         </label>
       </div>
 
-      {riskMode && (
+      {showTerms && (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-meta text-muted-foreground">
-              收费条款 {value.mode === 'FULL_RISK' ? '（全风险）' : '（半风险）'}
+              收费条款{' '}
+              {value.mode === 'FULL_RISK' ? '（全风险）' : value.mode === 'SEMI_RISK' ? '（半风险）' : '（自定义）'}
             </span>
-            {onDraft && (
+            {riskMode && onDraft && (
               <Button
                 type="button"
                 variant="outline"

@@ -192,11 +192,18 @@ export async function generateArchiveItemDoc(
     .json<GenerateSingleDocResult>()
 }
 
-/** 案件材料 → 归档项 的映射预览：同步之前先看会落到哪一项 */
+/**
+ * 案件材料 → 归档项 的映射预览：同步之前先看会落到哪一项。
+ *
+ * 后端回的是 `CaseMaterialMatchMapOut{success, data}` 信封，映射本体在 `data` 里
+ * （`summary` / `unmatched_case_materials` / …）；直返整个响应体的话调用方读
+ * `map.summary` 恒为 undefined，预览会一直显示「没有能匹配上的材料」。
+ */
 export async function getCaseMaterialMatchMap(contractId: number): Promise<Record<string, unknown>> {
-  return contractFolderApi
+  const res = await contractFolderApi
     .get(`${contractId}/archive/case-material-match-map`)
-    .json<Record<string, unknown>>()
+    .json<Schemas['CaseMaterialMatchMapOut']>()
+  return res.data
 }
 
 /** 生成「律师办案工作日记」正文（落成替换词覆盖；仅常法顾问合同） */

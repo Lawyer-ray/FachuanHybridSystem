@@ -47,7 +47,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
 
   const windowSec = approvalWindowSec(approval.riskLevel, approval.offline)
   const isCritical = approval.riskLevel === 'critical' || approval.needsSecondConfirmation === true
-  const needSecondConfirm = isCritical && !approval.offline
+  const needSecondConfirm = isCritical
 
   // 离线卡的 receivedAt 来自服务端 created_at（可能已挂起多时），统一按它算剩余
   useEffect(() => {

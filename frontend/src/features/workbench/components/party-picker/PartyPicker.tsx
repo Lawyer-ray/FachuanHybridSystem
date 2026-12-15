@@ -76,14 +76,23 @@ export function PartyPicker({
 
   const search = searchClients ?? searchPartyClients
 
-  const { keyword, setKeyword, data: hits = [], isSearching } = useTypeaheadSearch<PartyClientHit[]>({
+  const {
+    keyword,
+    setKeyword,
+    data: hits = [],
+    error,
+    debounced,
+    isPlaceholderData,
+    isSearching,
+  } = useTypeaheadSearch<PartyClientHit[]>({
     queryKey: (kw) => ['wb-party-search', kw],
     queryFn: ({ keyword: kw, signal }) => search(kw, signal),
   })
   const kw = keyword.trim()
   const expanded = open && kw !== ''
-  // 本地库「查完了且一条没命中」才提「查企业」：检索中就把按钮亮出来会诱导误点
-  const noLocalHit = expanded && mode === 'search' && !isSearching && hits.length === 0
+  // 本地库「查完了且一条没命中」才提「查企业」：检索中就把按钮亮出来会诱导误点；
+  // 检索失败要说「失败」而不是说「没有」，否则会诱导律师重复建档
+  const noLocalHit = expanded && mode === 'search' && !isSearching && !error && hits.length === 0
 
   useEffect(() => {
     if (!open) return
@@ -126,6 +135,9 @@ export function PartyPicker({
                 // 关键：本组件在 <form> 内，不拦回车就会顺手把整个项目保存了
                 e.preventDefault()
                 if (mode !== 'search') return
+                // 防抖窗口（debounced 还是旧词）与 placeholder 窗口（hits 还是上一词的候选）
+                // 里回车会挂上跟输入框对不上的人：等当前关键词真查完才放行
+                if (debounced !== kw || isPlaceholderData || isSearching || error) return
                 const first = hits.find((h) => !excludeIds.has(h.id))
                 if (first) {
                   onPick(first, role)
@@ -184,6 +196,12 @@ export function PartyPicker({
                   {noLocalHit && (
                     <p className="px-2 pt-1.5 text-meta leading-[1.5] text-muted-foreground">
                       客户库里没有「{kw}」，可以查企业，或点右边「新增当事人」
+                    </p>
+                  )}
+
+                  {!isSearching && error && (
+                    <p className="px-2 pt-1.5 text-meta leading-[1.5] text-destructive">
+                      客户库检索失败，请重试
                     </p>
                   )}
 

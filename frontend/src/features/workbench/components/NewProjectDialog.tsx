@@ -119,7 +119,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
       if (draft) {
         toast.loading('正在按解析结果建项目…', { id: 'newproj' })
         const { contractId } = await createProjectFromDraft(draft, lawyerId)
-        await qc.invalidateQueries({ queryKey: ['cases'] })
+        await qc.invalidateQueries({ queryKey: ['workbench'] })
         toast.success('项目已创建', { id: 'newproj', duration: 4000 })
         onOpenChange(false)
         if (contractId != null) void navigate(projectDetail(contractId))
@@ -129,7 +129,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
       if (oaPreview) {
         toast.loading('正在从 OA 建项目…', { id: 'newproj' })
         const { contractId } = await createProjectFromOa(oaPreview, lawyerId, oaCaseNo.trim())
-        await qc.invalidateQueries({ queryKey: ['cases'] })
+        await qc.invalidateQueries({ queryKey: ['workbench'] })
         toast.success('已从 OA 立项', { id: 'newproj', duration: 4000 })
         onOpenChange(false)
         if (contractId != null) void navigate(projectDetail(contractId))
@@ -137,7 +137,7 @@ export function NewProjectDialog({ open, onOpenChange }: { open: boolean; onOpen
       }
 
       const created = await createBlankProject(name.trim(), lawyerId)
-      await qc.invalidateQueries({ queryKey: ['cases'] })
+      await qc.invalidateQueries({ queryKey: ['workbench'] })
       toast.success('项目已创建')
       onOpenChange(false)
       // 只认合同 id：案件工作台已随原型页删除，合同没建出来时 projectDetail 回落到项目列表

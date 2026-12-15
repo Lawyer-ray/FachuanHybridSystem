@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -43,6 +43,15 @@ export function LinkPreviousCaseDialog({
   const [picked, setPicked] = useState<number | null>(current?.prev ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  // 弹窗由父级常驻挂载、只在 current 之间切换：不随 current?.id 重置的话，
+  // picked 会停在首个案件的 prev，打开下一个案件时会把旧选中值发出去（误清空 / 串案），
+  // error / busy 也会跨案件残留
+  useEffect(() => {
+    setPicked(current?.prev ?? null)
+    setBusy(false)
+    setError(null)
+  }, [current?.id, current?.prev])
 
   /**
    * 候选：排除自己、排除自己的下游（会成环）。本委托以外的案件根本不在这份列表里

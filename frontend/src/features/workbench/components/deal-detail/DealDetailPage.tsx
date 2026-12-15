@@ -66,13 +66,16 @@ export function DealDetailPage() {
   /** stepper 跳转后的短暂高亮环（案件 id） */
   const [hl, setHl] = useState<number | null>(null)
   /**
-   * 「树里这一条是不是正在预览的那份」——诉讼页按当前选中文件的 kind/ownerId 比，
-   * 所以案件文件夹与合同文件夹共用同一个判定。
+   * 「树里这一条是不是正在预览的那份」——先按 kind/ownerId 分到同一个绑定文件夹
+   *（案件文件夹与合同文件夹共用同一个判定），再比路径：命中的必须是正在看的
+   * 文件本身或其祖先目录，同文件夹里其它条目改名/删除不能把预览关掉。
    */
-  const pickedStillMine = useCallback(
-    (ev: FolderEntryMutation, cur: PickedFile) => cur.kind === ev.kind && cur.ownerId === ev.ownerId,
-    [],
-  )
+  const pickedStillMine = useCallback((ev: FolderEntryMutation, cur: PickedFile) => {
+    if (cur.kind !== ev.kind || cur.ownerId !== ev.ownerId) return false
+    // rename 的旧路径是 from（to 是新路径，预览不可能已指向它）；delete 是 subpath 本身
+    const affected = ev.type === 'rename' ? ev.from : ev.subpath
+    return cur.subpath === affected || cur.subpath.startsWith(`${affected}/`)
+  }, [])
 
   const {
     picked,

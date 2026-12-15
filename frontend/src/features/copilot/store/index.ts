@@ -157,9 +157,16 @@ const createInitialState = (set: SetState<CopilotState>, get: GetState<CopilotSt
       pendingFiles: [],
       pendingRefs: [],
       pendingQuote: null,
+      // @ 引用、页面锚点与翻页下限都是上一个账号的会话事实，跨账号残留会跟着
+      // 下一账号首条消息出站，或让历史翻页沿用旧下限
+      pendingMentions: [],
+      pageHint: null,
+      lastPageHintSent: null,
       uploadingAttachments: false,
       sending: false,
       draggingFiles: false,
+      noMoreHistory: false,
+      loadingOlder: false,
       // 界面动作的运行态与打断标记：残留会让横幅挂着一个不存在的「AI 正在操作」
       uiToolRuns: {},
       abortedAt: null,

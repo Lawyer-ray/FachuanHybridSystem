@@ -135,7 +135,15 @@ export function ArchiveFolderSyncDialog({
         {/* ── 候选列表 ── */}
         <div className="min-h-[120px] flex-1 overflow-y-auto px-2 py-1">
           {scan.latest.isPending && <p className="px-3 py-6 text-center text-meta text-muted-foreground">读取中…</p>}
-          {!scan.latest.isPending && candidates.length === 0 && (
+          {scan.latest.isError && (
+            <p className="px-3 py-6 text-center text-meta text-status-yellow-fg">
+              扫描结果读取失败
+              <button type="button" className="ml-1.5 underline underline-offset-2" onClick={() => void scan.latest.refetch()}>
+                重试
+              </button>
+            </p>
+          )}
+          {!scan.latest.isPending && !scan.latest.isError && candidates.length === 0 && (
             <p className="px-3 py-6 text-center text-meta text-muted-foreground">
               {running ? '还没扫到文件' : '没有扫描结果：先点「开始扫描」'}
             </p>
@@ -196,7 +204,9 @@ export function ArchiveFolderSyncDialog({
             <FolderOpen className="size-3" aria-hidden />
             {data?.summary
               ? `共 ${data.summary.total_files} 个文件 · 去重后 ${data.summary.deduped_files} · 已分类 ${data.summary.classified_files}`
-              : '还没有扫描结果'}
+              : scan.latest.isError
+                ? '扫描结果读取失败'
+                : '还没有扫描结果'}
             {(data?.work_log_suggestions?.length ?? 0) > 0 && ` · 工作日志建议 ${data?.work_log_suggestions.length} 条`}
           </div>
           {!inline && <ActionButton onClick={() => onOpenChange(false)}>关闭</ActionButton>}

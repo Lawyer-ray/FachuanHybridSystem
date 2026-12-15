@@ -132,7 +132,7 @@ export function FolderOrganizeDialog({
   const pickedCount = (drafts ?? []).filter((d) => d.checked).length
 
   return (
-    <Dialog open onOpenChange={(v) => !v && onClose()}>
+    <Dialog open onOpenChange={(v) => !v && !applying && onClose()}>
       <DialogContent className="max-h-[88vh] max-w-[860px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -256,7 +256,7 @@ export function FolderOrganizeDialog({
             同时生成 Markdown 旁注（同名 .md，便于检索）
           </label>
           <span className="text-meta text-muted-foreground">已选 {pickedCount} 份</span>
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={onClose} disabled={applying}>
             取消
           </Button>
           <Button onClick={() => void apply()} disabled={applying || pickedCount === 0}>
