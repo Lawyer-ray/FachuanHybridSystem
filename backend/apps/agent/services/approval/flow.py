@@ -13,6 +13,8 @@ from datetime import timedelta
 from typing import Any
 
 from asgiref.sync import sync_to_async
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import DatabaseError
 from django.utils import timezone
 
 from ...models import AgentApproval, AgentSession
@@ -153,12 +155,16 @@ async def _await_and_finalize(
         record.decided_at = timezone.now()
         # 落库用 shield：本函数常在**已被取消**的任务里跑，裸 await 会再抛
         # CancelledError，把状态改回 PENDING（实测会留下僵尸行）。
-        with suppress(Exception):
+        try:
             await asyncio.shield(record.asave(update_fields=["status", "decided_at"]))
+        except (DatabaseError, OSError):
+            logger.warning("审批结果落库失败 approval=%s", approval_id, exc_info=True)
     # 驳回理由由**另一个 ORM 实例**写入（decide_approval），必须回读；
     # 不回读时模型永远收到「用户拒绝或超时」那句兜底文案，驳回意见就断了。
-    with suppress(Exception):
+    try:
         await record.arefresh_from_db(fields=["status", "reason", "decision_reason"])
+    except (DatabaseError, ObjectDoesNotExist, OSError):
+        logger.warning("审批记录回读失败 approval=%s", approval_id, exc_info=True)
     granted = record.is_granted
     reason_out = record.decision_reason or record.reason or ("用户同意" if granted else "用户拒绝或超时")
     return granted, approval_id, reason_out
@@ -199,19 +205,11 @@ async def request_approval(
         return False, "", refusal
 
     level = classify_risk(tool_name, tool_args)
-    if level in (RiskLevel.LOW, RiskLevel.MEDIUM):
-        # 中级放行但要留痕：出事时能查到「agent 自己改过金额」
-        if level == RiskLevel.MEDIUM:
-            logger.info(
-                "中级风险工具静默执行 tool=%s args=%s",
-                tool_name,
-                sorted((tool_args or {}).keys()),
-            )
-        return True, approval_id, "低/中风险，免审批放行"
 
     # ── P2-5 审批策略覆盖（用户偏好层）──
     # critical 不可被 allow 覆盖（硬红线）；high 可被 allow/deny 覆盖；
     # medium 可被 deny 覆盖（更严）；low 本来就不审批
+    # 先查策略再做 LOW/MEDIUM 放行短路：放后面时 MEDIUM 永远走不到 deny 分支。
     policy = await sync_to_async(
         lambda: lookup_approval_policy(user_id=user_id, tool_name=tool_name),
         thread_sensitive=True,
@@ -222,6 +220,16 @@ async def request_approval(
     if policy == "deny" and level in (RiskLevel.HIGH, RiskLevel.MEDIUM):
         logger.info("策略拒绝 tool=%s user=%s", tool_name, user_id)
         return False, "", f"策略拒绝（用户配置 {level.value} 级禁止）"
+
+    if level in (RiskLevel.LOW, RiskLevel.MEDIUM):
+        # 中级放行但要留痕：出事时能查到「agent 自己改过金额」
+        if level == RiskLevel.MEDIUM:
+            logger.info(
+                "中级风险工具静默执行 tool=%s args=%s",
+                tool_name,
+                sorted((tool_args or {}).keys()),
+            )
+        return True, approval_id, "低/中风险，免审批放行"
 
     effective_timeout = timeout if timeout is not None else approval_timeout(level)
 

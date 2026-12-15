@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from collections.abc import Mapping, Sequence
 from typing import cast
+from weakref import WeakKeyDictionary
 
 from apps.core.llm.exceptions import LLMError
 
@@ -33,10 +35,32 @@ from .score import build_review
 
 #: 同时在飞的 judge 调用上限。``01-rubric.md`` §6.7 的 ``JUDGE_CONCURRENCY=8``。
 JUDGE_CONCURRENCY = 8
-#: 进程级全局闸门（不是每请求一个）：并发额度属于 provider，不属于某次评审。
-JUDGE_SEMAPHORE = asyncio.Semaphore(JUDGE_CONCURRENCY)
+#: 每个事件循环一个全局闸门（不是每请求一个）：并发额度属于 provider，不属于某次评审。
+#: 不能放模块级单例：``asyncio.Semaphore`` 首次排队时会绑定当前 loop，而综合任务
+#: 每个 django-q 任务都用 ``asyncio.run`` 起新 loop，第二次争用就会抛
+#: ``RuntimeError: ... bound to a different event loop``。按 running loop 懒建；
+#: 值存弱引用：Semaphore 排队后会反向强引用 loop，直接存对象会让 WeakKeyDictionary
+#: 的 key 永远回收不掉。
+_JUDGE_SEMAPHORES: WeakKeyDictionary[asyncio.AbstractEventLoop, weakref.ReferenceType[asyncio.Semaphore]] = (
+    WeakKeyDictionary()
+)
 #: ``Review.clusters_error`` 的上限（模型列是 200 字符）。
 CLUSTERS_ERROR_LIMIT = 200
+
+
+def _judge_semaphore() -> asyncio.Semaphore:
+    """当前事件循环的 judge 并发闸门（每 loop 一个，懒建）。
+
+    闸门在任一 judge 任务 ``async with`` 期间由绑定方法持有，所以同一 loop 上
+    重叠的多次评审仍共享同一个上限。
+    """
+    loop = asyncio.get_running_loop()
+    ref = _JUDGE_SEMAPHORES.get(loop)
+    semaphore = ref() if ref is not None else None
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(JUDGE_CONCURRENCY)
+        _JUDGE_SEMAPHORES[loop] = weakref.ref(semaphore)
+    return semaphore
 
 
 def _criterion_text(item: RubricItem) -> str:
@@ -62,7 +86,7 @@ async def _judge_lane_item(
         )
         return _to_contract(lane, item, outcome), outcome
 
-    async with JUDGE_SEMAPHORE:
+    async with _judge_semaphore():
         outcome = await judge_with_retry(
             channel=lane,
             task=task,

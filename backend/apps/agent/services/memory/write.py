@@ -296,7 +296,11 @@ def forget_memory(lawyer: Lawyer, memory_id: str) -> None:
         raise ValueError("只有管理员可以删除团队/律所记忆")
     memory.status = AgentMemory.Status.DELETED
     memory.save(update_fields=["status", "updated_at"])
-    snapshot.invalidate_snapshot(lawyer)
+    if memory.scope == AgentMemory.Scope.LAWYER:
+        snapshot.invalidate_snapshot(lawyer)
+    else:
+        # 团队/律所记忆全所成员都可见：失效要传播到同所成员（与 promote_memory 同口径）。
+        snapshot._invalidate_firm_snapshots(lawyer)
 
 
 def restore_memory(lawyer: Lawyer, memory_id: str) -> AgentMemory:
@@ -304,7 +308,13 @@ def restore_memory(lawyer: Lawyer, memory_id: str) -> AgentMemory:
     memory = scopes.visible_queryset(lawyer, include_status=(AgentMemory.Status.DELETED,)).filter(pk=memory_id).first()
     if memory is None:
         raise ValueError("找不到可恢复的记忆")
+    if memory.scope != AgentMemory.Scope.LAWYER and not scopes._can_curate(lawyer, memory):
+        raise ValueError("只有管理员可以恢复团队/律所记忆")
     memory.status = AgentMemory.Status.ACTIVE
     memory.save(update_fields=["status", "updated_at"])
-    snapshot.invalidate_snapshot(lawyer)
+    if memory.scope == AgentMemory.Scope.LAWYER:
+        snapshot.invalidate_snapshot(lawyer)
+    else:
+        # 恢复团队/律所记忆同样影响同所成员，不能只失效操作者本人快照。
+        snapshot._invalidate_firm_snapshots(lawyer)
     return memory
