@@ -42,7 +42,11 @@ ci-frontend: ## 仅前端 CI（tsc + eslint + build）
 migrate-check: ## 迁移三道闸门（生成 / 已应用 / 分支冲突）——开 PR 前必须全绿
 	@bash scripts/check_migrations.sh
 
-pr-ready: ## 开 PR 前的一键自检（迁移三道闸门 + worktree 收尾 + 护栏通电 + 分级一致性 + 快速 CI）
+pr-ready: ## 开 PR 前的一键自检（已知红项到期 + 迁移三道闸门 + worktree 收尾 + 护栏通电 + 分级一致性 + 快速 CI）
+	@if [ -f docs/harness/tools/check-known-reds.py ]; then \
+		echo "── 已知红项到期检查 ──"; \
+		python3 docs/harness/tools/check-known-reds.py; \
+	fi
 	@echo "── 迁移三道闸门 ──"
 	@bash scripts/check_migrations.sh
 	@echo "── worktree 生命周期（未收尾的 worktree = 合并债）──"
