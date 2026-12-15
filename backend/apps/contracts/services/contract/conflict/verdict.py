@@ -3,8 +3,10 @@
 判定只用三条事实，全部来自律所 OA 利冲接口的一次**精确**检索结果：
 
 1. 命中主体在那件案子里的**身份类型**（``listconflict[].sct_typename``）：
-   ``客户名称`` = **本所客户**（本所曾/正为该主体办案），``对方当事人`` = **案中他方**
-   （本所代理的是别人，该主体只是那件案子的对立方）。这是整套判定的枢纽：同一个
+   ``客户名称`` / ``委托方`` = **本所客户**（本所曾/正为该主体办案），
+   ``对方当事人`` = **案中他方**（本所代理的是别人，该主体只是那件案子的对立方）。
+   ``委托方关联方`` 是与委托人有利害关系的相关方（如第三人），不是我方当事人，
+   不能因为前缀含「委托方」就归入本方。这是整套判定的枢纽：同一个
    项目号，在「我方委托人」名下与在「对方当事人」名下的结论完全相反。
 
    **不能只用 ``customer_name`` 判身份**（旧口径，已证伪）：一个案子里登记了多个
@@ -61,8 +63,8 @@ class HitRole(StrEnum):
 class CaseParty:
     """那件案子里的一名当事人（``listconflict`` 的一条）。
 
-    ``party_type`` 就是 OA 的 ``sct_typename``：立场值（``客户名称`` / ``对方当事人``）
-    直接决定 :func:`classify_role`；``个人`` 这类主体类别值不表态，走退路口径。
+    ``party_type`` 就是 OA 的 ``sct_typename``：立场值（``客户名称`` / ``委托方`` /
+    ``对方当事人``）直接决定 :func:`classify_role`；``个人`` 这类主体类别值不表态，走退路口径。
     """
 
     name: str = ""
@@ -105,7 +107,7 @@ class ConflictHit:
     relation: str
     apptype: str
     card_no: str
-    #: 命中主体在那件案子里的 OA 身份类型（``客户名称`` / ``对方当事人`` / 空）。
+    #: 命中主体在那件案子里的 OA 身份类型（``客户名称`` / ``委托方`` / ``对方当事人`` / 空）。
     #: 与 ``role`` 的区别：``role`` 是判定结论，这里是**判决依据原文**，界面上要并排展示，
     #: 律师才能一眼看出「为什么算我方 / 为什么算他方」。
     party_type: str = ""
@@ -162,7 +164,7 @@ _OPEN_STATUS_PREFIX = "利冲"
 #: 每档结论的兜底建议（前端 advice 为空时也用它，措辞必须让律师看得懂下一步做什么）。
 _ADVICE: dict[ConflictVerdict, str] = {
     ConflictVerdict.BLOCK: "命中的未结案件与本次立项构成直接冲突面：先走 OA 立项申请里的利冲审批，未获批准不得签约。",
-    ConflictVerdict.APPROVE: "命中的案件都已结案或失效，风险低：可按正常流程提交，正式结论仍以 OA 利冲审批为准。",
+    ConflictVerdict.APPROVE: "命中的是对立面的已结案或失效案件，风险低：可按正常流程提交，正式结论仍以 OA 立项申请里的利冲审批为准。",
     ConflictVerdict.REVIEW: "命中本所已代理的同一方（老客户 / 撞单）或同名主体：先确认是否同一主体、是否重复立项后再提交。",
     ConflictVerdict.NONE: "按姓名精确检索未命中任何历史案件；这不等于绝对无冲突，正式结论以 OA 立项申请里的利冲审批为准。",
     ConflictVerdict.UNKNOWN: (
@@ -235,8 +237,8 @@ def is_natural_person_name(name: str) -> bool:
     return bool(_NATURAL_PERSON_NAME.match(text))
 
 
-#: ``sct_typename`` 里表示「本方客户」的取值（实测 ``客户名称``）。
-_OUR_CLIENT_TYPE_MARKERS: tuple[str, ...] = ("客户名称", "委托人", "我方")
+#: ``sct_typename`` 里表示「本方客户」的取值（实测 ``客户名称`` / ``委托方``）。
+_OUR_CLIENT_TYPE_MARKERS: tuple[str, ...] = ("客户名称", "委托人", "委托方", "我方")
 
 #: ``sct_typename`` 里表示对立方的取值（实测 ``对方当事人``）。
 _ADVERSE_TYPE_MARKERS: tuple[str, ...] = ("对方",)
@@ -263,6 +265,10 @@ def _customer_names(customer_name: str) -> list[str]:
 
 def _is_our_client_type(party_type: str) -> bool:
     text = (party_type or "").strip()
+    # 「委托方关联方」也以「委托方」开头，但它是与委托人有利害关系的相关方（如第三人），
+    # 不是我方当事人：不能当本方客户，留给旧口径按客户字段判断。
+    if "关联" in text:
+        return False
     return any(marker in text for marker in _OUR_CLIENT_TYPE_MARKERS)
 
 
@@ -274,8 +280,8 @@ def _is_adverse_type(party_type: str) -> bool:
 def declared_role(query_name: str, parties: Sequence[CaseParty]) -> HitRole | None:
     """OA 对**检索名本人**的标注 → 立场；没标注或标注不是立场值 → ``None``。
 
-    ``sct_typename`` 的直接取值就是立场（``客户名称`` / ``对方当事人``）。它是比
-    「客户字段是否等于检索名」硬得多的证据：一案多当事人时，客户字段只会写其中一部分，
+    ``sct_typename`` 的直接取值就是立场（``客户名称`` / ``委托方`` / ``对方当事人``）。
+    它是比「客户字段是否等于检索名」硬得多的证据：一案多当事人时，客户字段只会写其中一部分，
     等于比较必然把他们判成他方（详见模块 docstring 第 1 条）。
 
     同一个名字在一行里出现多次且标注矛盾时取**更严**的一侧（案中他方）：宁可多判一次

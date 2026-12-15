@@ -497,6 +497,38 @@ class TestContractConflictCheckService:
         assert result.hits[0].role is HitRole.OUR_CLIENT
         assert result.hits[0].party_type == "客户名称"
 
+    def test_principal_mark_closed_case_is_none_not_approve(self) -> None:
+        """实测形状：委托人名下的已归档案件被 OA 标成「委托方」，客户字段是另一主体。
+
+        修复前该命中被当成案中他方 → 已结案 → approve（需审批）；修复后是本所客户 +
+        自己负责 → none（无冲突）。自己的当事人不该因为同案其他当事人被要求审批。
+        """
+        client = _FakeConflictClient(
+            {
+                "某乙公司": [
+                    _project(
+                        "OA-2026-0009",
+                        customer_name="某甲公司",
+                        status="已归档",
+                        manager_name="王律师",
+                        parties=(
+                            CaseParty(name="某甲公司", party_type="客户名称"),
+                            CaseParty(name="某乙公司", party_type="委托方"),
+                        ),
+                    )
+                ]
+            }
+        )
+        service, _ = _service(client)
+
+        result = service.check(
+            lawyer_id=1, names=["某乙公司"], side=_PRINCIPAL, viewer_name="王律师"
+        )
+
+        assert result.verdict is ConflictVerdict.NONE
+        assert result.hits[0].role is HitRole.OUR_CLIENT
+        assert result.hits[0].party_type == "委托方"
+
     def test_adverse_mark_keeps_block(self) -> None:
         """对立面没有被这次修正放宽：OA 标明「对方当事人」+ 在办 → 仍然 block。"""
         client = _FakeConflictClient(
