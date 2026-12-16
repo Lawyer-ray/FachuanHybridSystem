@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.http import HttpRequest
 from django.utils import timezone
@@ -42,6 +42,22 @@ logger = logging.getLogger(__name__)
 router = Router(tags=["LPR利率"])
 
 
+def _rate_row_to_schema(row: dict[str, Any]) -> LPRRateSchema:
+    """缓存 payload 行 → 响应 schema（created_at/updated_at 统一成 ISO 字符串）。"""
+    created_at = row["created_at"]
+    updated_at = row["updated_at"]
+    return LPRRateSchema(
+        id=row["id"],
+        effective_date=row["effective_date"],
+        rate_1y=row["rate_1y"],
+        rate_5y=row["rate_5y"],
+        source=row["source"],
+        is_auto_synced=row["is_auto_synced"],
+        created_at=created_at if isinstance(created_at, str) else created_at.isoformat(),
+        updated_at=updated_at if isinstance(updated_at, str) else updated_at.isoformat(),
+    )
+
+
 @router.get("/rates", response=LPRRateListResponse, auth=JWTOrSessionAuth())
 def list_lpr_rates(  # pragma: no cover
     request: HttpRequest,
@@ -50,6 +66,9 @@ def list_lpr_rates(  # pragma: no cover
     limit: int = 100,
 ) -> LPRRateListResponse:
     """获取LPR利率列表.
+
+    走 LPRRateService 的共享 payload 缓存（按 -effective_date 排序），内存中
+    过滤日期与切片 limit，不再每请求两次直查 DB。
 
     Args:
         request: HTTP请求
@@ -62,26 +81,19 @@ def list_lpr_rates(  # pragma: no cover
     """
     from apps.finance.services.lpr.rate_service import LPRRateService
 
-    rate_service = LPRRateService()
-    items = rate_service.get_rate_history(start_date=start_date, end_date=end_date, limit=limit)
+    rows = LPRRateService().get_rates_payload()
+    if start_date is not None:
+        rows = [row for row in rows if row["effective_date"] >= start_date]
+    if end_date is not None:
+        rows = [row for row in rows if row["effective_date"] <= end_date]
     # total 用无界计数——先 limit 再 len(items) 会把 total 钉在 limit 上,
     # 前端分页与 MCP 工具的翻页判断都会误判「没有更多了」
-    total = len(rate_service.get_rate_history(start_date=start_date, end_date=end_date))
+    total = len(rows)
+    if limit:
+        rows = rows[:limit]
 
     return LPRRateListResponse(
-        items=[
-            LPRRateSchema(
-                id=item.id,
-                effective_date=item.effective_date,
-                rate_1y=item.rate_1y,
-                rate_5y=item.rate_5y,
-                source=item.source,
-                is_auto_synced=item.is_auto_synced,
-                created_at=item.created_at.isoformat(),
-                updated_at=item.updated_at.isoformat(),
-            )
-            for item in items
-        ],
+        items=[_rate_row_to_schema(row) for row in rows],
         total=total,
     )
 
@@ -98,21 +110,10 @@ def get_latest_lpr_rate(request: HttpRequest) -> LPRRateSchema:  # pragma: no co
     """
     from apps.finance.services.lpr.rate_service import LPRRateService
 
-    try:
-        rate = LPRRateService().get_latest_rate()
-    except Exception:
+    rows = LPRRateService().get_rates_payload()
+    if not rows:
         raise NotFoundError(message="暂无LPR利率数据", code="LPR_RATE_NOT_FOUND")
-
-    return LPRRateSchema(
-        id=rate.id,
-        effective_date=rate.effective_date,
-        rate_1y=rate.rate_1y,
-        rate_5y=rate.rate_5y,
-        source=rate.source,
-        is_auto_synced=rate.is_auto_synced,
-        created_at=rate.created_at.isoformat(),
-        updated_at=rate.updated_at.isoformat(),
-    )
+    return _rate_row_to_schema(rows[0])
 
 
 @router.post("/sync", response=LPRSyncResponse, auth=JWTOrSessionAuth())
