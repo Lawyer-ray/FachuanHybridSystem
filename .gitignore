@@ -440,3 +440,5 @@ _wt/
 
 # 本机微信投递 helper 的编译产物（用 scripts/wechat/build.sh 生成，不入库）
 scripts/wechat/bin/
+scripts/macos_accel/.build/
+scripts/macos_accel/bin/
