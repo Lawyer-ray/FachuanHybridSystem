@@ -71,7 +71,14 @@ class CaseAccessService(DjangoPermsMixin):
             return qs
         self.ensure_authenticated(ctx.user)
         if self.is_superuser(ctx.user):
-            return qs
+            if getattr(ctx.user, "law_firm_id", None) is None:
+                return qs
+            accessible_case_ids = (
+                CaseAccessPolicy()
+                .filter_queryset(Case.objects.all(), ctx.user, ctx.org_access, ctx.perm_open_access)
+                .values_list("id", flat=True)
+            )
+            return qs.filter(case_id__in=accessible_case_ids)
         user_id = self.get_user_id(ctx.user)
         if grantee_id is not None and grantee_id != user_id:
             raise ForbiddenError("无权限查看他人授权记录")
@@ -106,6 +113,15 @@ class CaseAccessService(DjangoPermsMixin):
             return grant
         self.ensure_authenticated(ctx.user)
         if self.is_superuser(ctx.user):
+            if getattr(ctx.user, "law_firm_id", None) is None:
+                return grant
+            if not CaseAccessPolicy().has_access(
+                case_id=grant.case_id,
+                user=ctx.user,
+                org_access=ctx.org_access,
+                perm_open_access=ctx.perm_open_access,
+            ):
+                raise ForbiddenError("无权限查看该授权记录")
             return grant
         if grant.grantee_id != self.get_user_id(ctx.user):
             raise ForbiddenError("无权限查看该授权记录")
@@ -165,6 +181,16 @@ class CaseAccessService(DjangoPermsMixin):
         grant = self.get_grant(
             grant_id, user=user, org_access=org_access, perm_open_access=perm_open_access, access_ctx=access_ctx
         )
+        new_case_id = data.get("case_id")
+        if isinstance(new_case_id, int) and new_case_id != grant.case_id:
+            ctx = access_ctx or AccessContext(user=user, org_access=org_access, perm_open_access=perm_open_access)
+            if not CaseAccessPolicy().has_access(
+                case_id=new_case_id,
+                user=ctx.user,
+                org_access=ctx.org_access,
+                perm_open_access=ctx.perm_open_access,
+            ):
+                raise ForbiddenError("无权限为该案件修改授权")
         from apps.cases.schemas.access_schemas import CaseAccessGrantUpdate
 
         updatable_fields = CaseAccessGrantUpdate.model_fields.keys()

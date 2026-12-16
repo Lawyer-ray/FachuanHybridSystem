@@ -162,9 +162,9 @@ class DocumentGeneratorService:  # pragma: no cover
                 facts_and_reasons=structured.get("facts_and_reasons", ""),
                 evidence=[],
             )
-            context = service._build_complaint_context(case_dto, complaint_output)
+            context = service.context_builder.build_complaint_context(case_dto=case_dto, llm_result=complaint_output)
             filename = service._generate_filename(case_dto.id, "complaint")
-            doc_bytes = service._render_template(service.COMPLAINT_TEMPLATE, context)
+            doc_bytes = service._render_template(service._complaint_template_path(), context)
             return filename, doc_bytes
 
         defense_output = DefenseOutput(
@@ -174,9 +174,9 @@ class DocumentGeneratorService:  # pragma: no cover
             defense_reasons=structured.get("defense_reason", ""),
             evidence=[],
         )
-        context = service._build_defense_context(case_dto, defense_output)
+        context = service.context_builder.build_defense_context(case_dto=case_dto, llm_result=defense_output)
         filename = service._generate_filename(case_dto.id, "defense")
-        doc_bytes = service._render_template(service.DEFENSE_TEMPLATE, context)
+        doc_bytes = service._render_template(service._defense_template_path(), context)
         return filename, doc_bytes
 
     def _save_document(self, filename: str, doc_bytes: bytes, case_id: int) -> Any:  # pragma: no cover
