@@ -197,7 +197,9 @@ describe('createProject：回查初始案件 id（建完自动生成卷宗要用
     ).resolves.toEqual({ contractId: 900, caseId: 902, caseIds: [902], failures: [] })
 
     // 必须窄过滤：不过滤时后端只回前 200 条，客户一多刚建的案件就落在窗口外
-    expect(callTo('cases', 'cases').opts).toEqual({ searchParams: { contract_id: '900', limit: '5' } })
+    expect(callTo('cases', 'cases').opts).toEqual({
+      searchParams: { contract_id: '900', limit: '5', slim: 'true' },
+    })
 
     // 回查抛错：合同已经建好了，不能因为查不到案件就报「建项目失败」
     h.failures['cases:cases'] = new Error('网关超时')
