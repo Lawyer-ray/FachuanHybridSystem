@@ -110,9 +110,22 @@ class ContractPaymentService(DjangoPermsMixin):
 
         Raises:
             NotFoundError: 收款不存在
+
+        传入 user 时与 list_payments 同口径按合同访问策略过滤；user 为空的内部调用
+        （update/delete 已先 ensure_admin）保持原行为。
         """
+        qs = ContractPayment.objects.select_related("contract")
+        if not perm_open_access and user is not None:
+            if not getattr(user, "is_authenticated", False):
+                raise NotFoundError("收款记录 %(id)s 不存在" % {"id": payment_id})
+            from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+            accessible_ids = (
+                ContractAccessPolicy().filter_queryset(Contract.objects.all(), user, None).values_list("id", flat=True)
+            )
+            qs = qs.filter(contract_id__in=accessible_ids)
         try:
-            payment: ContractPayment = ContractPayment.objects.select_related("contract").get(id=payment_id)
+            payment: ContractPayment = qs.get(id=payment_id)
             return payment
         except ContractPayment.DoesNotExist:
             raise NotFoundError("收款记录 %(id)s 不存在" % {"id": payment_id}) from None
@@ -188,11 +201,15 @@ class ContractPaymentService(DjangoPermsMixin):
 
         inv_status = self._calculate_invoice_status(invoiced_amount_dec, amount, invoice_status)
 
+        received_date = received_at or timezone.localdate()
+        if ContractPayment.objects.filter(contract_id=contract.id, received_at=received_date, amount=amount).exists():
+            raise ValidationException("该合同在同一收款日期已存在相同金额的收款记录")
+
         # 创建收款记录
         obj = ContractPayment.objects.create(
             contract=contract,
             amount=amount,
-            received_at=received_at or timezone.localdate(),
+            received_at=received_date,
             invoice_status=inv_status,
             invoiced_amount=invoiced_amount_dec,
             note=note or "",
@@ -256,9 +273,13 @@ class ContractPaymentService(DjangoPermsMixin):
 
         # 更新金额
         if "amount" in data:
+            if data["amount"] is None:
+                raise ValidationException("收款金额需大于0")
             new_amount = Decimal(str(data["amount"]))
             if new_amount <= 0:
                 raise ValidationException("收款金额需大于0")
+            if new_amount < obj.invoiced_amount:
+                raise ValidationException("开票金额不能大于收款金额")
 
             # 合规校验:替换后累计不超过固定金额（先取行锁再聚合，防并发超付）
             contract = Contract.objects.select_for_update().get(pk=obj.contract_id)
@@ -277,6 +298,7 @@ class ContractPaymentService(DjangoPermsMixin):
                 )
                 raise ValidationException("累计收款超过合同固定金额")
             obj.amount = new_amount
+            obj.invoice_status = self._calculate_invoice_status(obj.invoiced_amount, new_amount, obj.invoice_status)
 
         # 更新收款日期
         if data.get("received_at"):
@@ -284,7 +306,10 @@ class ContractPaymentService(DjangoPermsMixin):
 
         # 更新发票信息
         if "invoiced_amount" in data or "invoice_status" in data:
-            new_invoiced = Decimal(str(data.get("invoiced_amount", obj.invoiced_amount)))
+            raw_invoiced = data.get("invoiced_amount", obj.invoiced_amount)
+            if raw_invoiced is None:
+                raise ValidationException("开票金额不能为空")
+            new_invoiced = Decimal(str(raw_invoiced))
             if new_invoiced < 0 or new_invoiced > obj.amount:
                 raise ValidationException("开票金额不能大于收款金额")
 
@@ -298,7 +323,14 @@ class ContractPaymentService(DjangoPermsMixin):
 
         # 更新备注
         if "note" in data:
-            obj.note = data["note"]
+            obj.note = data["note"] or ""
+
+        if (
+            ContractPayment.objects.filter(contract_id=obj.contract_id, received_at=obj.received_at, amount=obj.amount)
+            .exclude(id=obj.id)
+            .exists()
+        ):
+            raise ValidationException("该合同在同一收款日期已存在相同金额的收款记录")
 
         obj.save()
 
@@ -406,6 +438,8 @@ class ContractPaymentService(DjangoPermsMixin):
         current_status: str | None = None,
     ) -> str:
         if invoiced_amount == 0:
+            if current_status == InvoiceStatus.VOIDED_PENDING_REISSUE:
+                return InvoiceStatus.VOIDED_PENDING_REISSUE
             return InvoiceStatus.UNINVOICED
         elif 0 < invoiced_amount < amount:
             return InvoiceStatus.INVOICED_PARTIAL
@@ -443,6 +477,11 @@ class ContractPaymentService(DjangoPermsMixin):
             payload: 操作数据
         """
         if actor_id is None:
+            logger.warning(
+                "财务日志缺少操作人，跳过记录 (contract_id=%s, action=%s)",
+                contract_id,
+                action,
+            )
             return
         try:
             # S43-27（2026-11-23 二轮审计）：本方法总在调用方的 atomic 内被调，且常在

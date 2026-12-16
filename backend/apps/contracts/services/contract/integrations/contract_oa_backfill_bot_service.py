@@ -35,7 +35,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from apps.contracts.models import ContractOaBackfillBot, ContractOASyncSession, ContractOASyncStatus
@@ -62,6 +62,10 @@ _BRIDGE_FAILURES: tuple[type[BaseException], ...] = (
     KeyError,
     AttributeError,
 )
+
+#: 写汇报要接住的故障：除桥接层故障外，汇报表写入的 DB 异常（DatabaseError/IntegrityError）
+#: 也不允许穿透 `_finalize_run` 拖垮机器人任务（见 `_write_run_report` 的 docstring）。
+_REPORT_FAILURES: tuple[type[BaseException], ...] = (*_BRIDGE_FAILURES, DatabaseError)
 
 #: Django-Q 任务入口（调度表的 `func` 与「立即运行」共用同一条路径）
 BOT_TASK_PATH = (
@@ -187,7 +191,7 @@ class ContractOaBackfillBotService:
         """装配面板载荷（键一个不少：前端按固定形状渲染，不做缺键兜底）。"""
         lawyer_id = self._require_lawyer(lawyer=lawyer)
         bot = ContractOaBackfillBot.objects.filter(owner_id=lawyer_id).first()
-        active_session = self._build_active_session_payload(session=self._find_active_session())
+        active_session = self._build_active_session_payload(session=self._find_active_session(owner_id=lawyer_id))
         if bot is None:
             return {
                 "exists": False,
@@ -222,9 +226,14 @@ class ContractOaBackfillBotService:
         bot = ContractOaBackfillBot.objects.filter(owner_id=lawyer_id).first()
         if bot is None:
             raise ValueError("请先保存机器人设置再运行")
+        if not bot.is_enabled:
+            raise ValueError("机器人已停用，请先启用后再运行")
 
         active_session = self._find_active_session()
         if active_session is not None:
+            if active_session.started_by_id != lawyer_id:
+                # 全局单活动会话被其他律师占用：只回绝，不返他人会话 id/状态，也不认领覆盖
+                raise ValueError("已有其他同步任务进行中，请稍后再试")
             logger.info(
                 "contract_oa_backfill_bot_run_reused",
                 extra={"bot_id": bot.id, "session_id": active_session.id, "status": active_session.status},
@@ -326,6 +335,7 @@ class ContractOaBackfillBotService:
         """
         bot = self._load_run_bot(bot_id=bot_id)
         if bot is None:
+            self._fail_queued_session(session_id=session_id, reason="机器人不存在、未启用或缺少创建人")
             return
 
         started_at = timezone.now()
@@ -375,11 +385,12 @@ class ContractOaBackfillBotService:
             # 无论怎么结束都要回写：会话终态 + 机器人失败计数 + 首页汇报。
             # 清空 task_id：这条任务已经死了，留着它只会让下一次「已有进行中的同步」误判。
             session.refresh_from_db()
-            if run_error and session.status == ContractOASyncStatus.PENDING:
+            if run_error and session.status in {ContractOASyncStatus.PENDING, ContractOASyncStatus.RUNNING}:
                 ContractOASyncSession.objects.filter(id=session.id).update(
                     status=ContractOASyncStatus.FAILED,
                     error_message=run_error,
                     progress_message="任务异常中止",
+                    task_id="",
                     completed_at=timezone.now(),
                     updated_at=timezone.now(),
                 )
@@ -551,7 +562,7 @@ class ContractOaBackfillBotService:
                     "item_count": len(report_items),
                 },
             )
-        except _BRIDGE_FAILURES:
+        except _REPORT_FAILURES:
             logger.exception(
                 "contract_oa_backfill_bot_report_failed",
                 extra={"bot_id": bot.id, "session_id": session.id, "is_failed": is_failed},
@@ -594,24 +605,44 @@ class ContractOaBackfillBotService:
             )
         return sync_service.create_or_get_active_session(started_by=bot.owner)
 
-    def _find_active_session(self) -> ContractOASyncSession | None:
+    def _find_active_session(self, *, owner_id: int | None = None) -> ContractOASyncSession | None:
         """当前活动会话（PENDING / RUNNING 且不陈旧）。
 
-        刻意**不按 owner 过滤**：`create_or_get_active_session` 本身就是全局单活动会话
-        （同一时刻只允许一条 OA 同步），面板若按 owner 过滤，会出现「面板说没有活动会话，
-        点立即运行却提示已有进行中的同步」这种自相矛盾。
+        `owner_id` 传入时只看该律师发起的会话（面板载荷必须如此，否则会读到他人会话的
+        session_id / 状态 / 错误信息）；不传用于 `run_now` 的全局占用判定。
         """
         sync_service = ContractOASyncService()
-        session = (
-            ContractOASyncSession.objects.filter(status__in=ContractOASyncService._ACTIVE_STATUSES)
-            .order_by("-created_at")
-            .first()
-        )
+        qs = ContractOASyncSession.objects.filter(status__in=ContractOASyncService._ACTIVE_STATUSES)
+        if owner_id is not None:
+            qs = qs.filter(started_by_id=owner_id)
+        session = qs.order_by("-created_at").first()
         if session is None:
             return None
         if sync_service._is_stale_active_session(session):
             return None
         return session
+
+    def _fail_queued_session(self, *, session_id: Any, reason: str) -> None:
+        """任务入口拿不到可用机器人时把已入队会话置 FAILED，避免它长期占住活动会话。"""
+        parsed_session_id = self._parse_int(value=session_id)
+        if parsed_session_id <= 0:
+            return
+        now = timezone.now()
+        updated = ContractOASyncSession.objects.filter(
+            id=parsed_session_id, status__in=ContractOASyncService._ACTIVE_STATUSES
+        ).update(
+            status=ContractOASyncStatus.FAILED,
+            error_message=reason,
+            progress_message="任务未执行：机器人不可用",
+            task_id="",
+            completed_at=now,
+            updated_at=now,
+        )
+        if updated:
+            logger.warning(
+                "contract_oa_backfill_bot_session_aborted",
+                extra={"session_id": parsed_session_id, "reason": reason},
+            )
 
     def _build_active_session_payload(self, *, session: ContractOASyncSession | None) -> dict[str, Any] | None:
         """活动会话载荷（复用 `build_status_payload`，只留面板要的键）。"""
@@ -645,10 +676,20 @@ class ContractOaBackfillBotService:
 
     def _normalize_interval(self, *, interval_minutes: Any) -> int:
         """间隔必须落在 [MIN_INTERVAL_MINUTES, MAX_INTERVAL_MINUTES] 的整数分钟。"""
-        try:
+        invalid_message = f"运行间隔必须为 {MIN_INTERVAL_MINUTES}~{MAX_INTERVAL_MINUTES} 分钟的整数"
+        if isinstance(interval_minutes, bool):
+            raise ValueError(invalid_message)
+        if isinstance(interval_minutes, int):
+            interval = interval_minutes
+        elif isinstance(interval_minutes, float) and interval_minutes.is_integer():
             interval = int(interval_minutes)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"运行间隔必须为 {MIN_INTERVAL_MINUTES}~{MAX_INTERVAL_MINUTES} 分钟的整数") from exc
+        elif isinstance(interval_minutes, str):
+            try:
+                interval = int(interval_minutes.strip())
+            except ValueError as exc:
+                raise ValueError(invalid_message) from exc
+        else:
+            raise ValueError(invalid_message)
         if interval < MIN_INTERVAL_MINUTES or interval > MAX_INTERVAL_MINUTES:
             raise ValueError(f"运行间隔必须为 {MIN_INTERVAL_MINUTES}~{MAX_INTERVAL_MINUTES} 分钟")
         return interval

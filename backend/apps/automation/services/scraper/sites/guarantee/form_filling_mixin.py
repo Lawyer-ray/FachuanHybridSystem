@@ -90,7 +90,11 @@ class GuaranteeFormFillingMixin:  # pragma: no cover
                             }
 
                             for (const target of targets) {
-                                const partial = nodes.find((item) => item.text.includes(target));
+                                const partial = nodes.find((item) => {
+                                    if (!item.text.includes(target)) return false;
+                                    if (target.endsWith('法院')) return item.text.endsWith(target);
+                                    return item.text.endsWith(`${target}人民法院`) || item.text.endsWith(`${target}法院`);
+                                });
                                 if (partial) {
                                     partial.node.click();
                                     return partial.text;
@@ -113,14 +117,18 @@ class GuaranteeFormFillingMixin:  # pragma: no cover
                 input_value = ""
                 try:
                     input_value = (court_input.input_value() or "").strip()
-                except Exception:
+                except (TypeError, ValueError, OSError, RuntimeError):
                     input_value = ""
 
-                if (
-                    selected_text in input_value
-                    or target_name in input_value
-                    or (short_name and short_name in input_value)
-                ):
+                def _matches_target(raw: str) -> bool:
+                    text = _normalize_text(raw)
+                    if not text:
+                        return False
+                    target = _normalize_text(target_name)
+                    short = _normalize_text(short_name) or target.removesuffix("人民法院")
+                    return text in (target, short) or text.endswith(target) or text.removesuffix("人民法院") == short
+
+                if _matches_target(selected_text) and _matches_target(input_value):
                     self._close_popovers()  # type: ignore[attr-defined]
                     return True
 
@@ -201,8 +209,12 @@ class GuaranteeFormFillingMixin:  # pragma: no cover
             return False
         try:
             option.click(timeout=3000)
-        except Exception:
-            option.click(force=True)
+        except (TypeError, ValueError, OSError, RuntimeError):
+            try:
+                option.click(force=True, timeout=3000)
+            except (TypeError, ValueError, OSError, RuntimeError):
+                logger.debug("按文本点击单选框失败（已忽略）", exc_info=True)
+                return False
         _random_wait(0.3, 0.6)
         return True
 
@@ -291,28 +303,24 @@ class GuaranteeFormFillingMixin:  # pragma: no cover
                         const exact = nodes.find((node) => norm(node.innerText) === target);
                         if (exact) {
                             exact.click();
-                            return true;
+                            return norm(exact.innerText);
                         }
                     }
 
-                    for (const target of candidates) {
-                        const partial = nodes.find((node) => {
-                            const text = norm(node.innerText);
-                            return text && text.includes(target);
-                        });
-                        if (partial) {
-                            partial.click();
-                            return true;
-                        }
-                    }
-
-                    return false;
+                    return '';
                 }""",
                 candidates,
             )
+            clicked_text = str(clicked or "").strip()
             self._close_popovers()  # type: ignore[attr-defined]
-            if bool(clicked):
-                return True
+            if clicked_text:
+                try:
+                    input_value = _normalize_text(cause_input.input_value())
+                except (TypeError, ValueError, OSError, RuntimeError):
+                    input_value = ""
+                clicked_norm = _normalize_text(clicked_text)
+                if input_value and (input_value == clicked_norm or input_value.endswith(clicked_norm)):
+                    return True
             _random_wait(0.8, 1.3)
 
         logger.warning(
@@ -385,10 +393,6 @@ class GuaranteeFormFillingMixin:  # pragma: no cover
                         if (!target && keywords.length > 0) {
                             target = withText.find((item) => keywords.some((kw) => item.text.includes(kw)));
                         }
-                        if (!target) {
-                            target = withText[0];
-                        }
-
                         if (!target || !target.el) return '';
                         target.el.click();
                         return target.text;
@@ -483,18 +487,29 @@ class GuaranteeFormFillingMixin:  # pragma: no cover
 
     def _choose_dropdown_item(self, preferred_text: str) -> bool:  # pragma: no cover
         preferred = str(preferred_text or "").strip()
+        if not preferred:
+            return False
         for _ in range(3):
             items = self.page.locator(".el-select-dropdown__item")
+            visible_items: list[tuple[Any, str]] = []
             for i in range(items.count()):
-                text = (items.nth(i).inner_text() or "").strip()
-                if preferred and preferred in text:
-                    items.nth(i).click(force=True)
+                item = items.nth(i)
+                try:
+                    if not item.is_visible():
+                        continue
+                    text = (item.inner_text() or "").strip()
+                except (TypeError, ValueError, OSError, RuntimeError):
+                    continue
+                if text:
+                    visible_items.append((item, text))
+            for item, text in visible_items:
+                if text == preferred:
+                    item.click(force=True)
                     _random_wait(0.2, 0.4)
                     return True
-            for i in range(items.count()):
-                text = (items.nth(i).inner_text() or "").strip()
-                if text:
-                    items.nth(i).click(force=True)
+            for item, text in visible_items:
+                if preferred in text:
+                    item.click(force=True)
                     _random_wait(0.2, 0.4)
                     return True
             _random_wait(0.4, 0.8)
@@ -636,6 +651,10 @@ class GuaranteeFormFillingMixin:  # pragma: no cover
 
 
 # ↓↓ 由 GuaranteeFormFillingMixin 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _normalize_text(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
 def _extract_court_keyword(court_name: str) -> str:
     name = str(court_name or "").replace("人民法院", "").strip()
     for sep in ("区", "县"):

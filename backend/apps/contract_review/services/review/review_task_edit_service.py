@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from django.utils import timezone
 from docx import Document
 
 from apps.contract_review.models import ReviewTask
+from apps.core.exceptions import BusinessException
 
 from .direct_edit_service import locate_paragraph
 
@@ -40,7 +42,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_AUTHOR = "法穿SI"
 
 
-class ReviewTaskEditError(Exception):
+class ReviewTaskEditError(BusinessException):
     """审查任务直改的业务错误（文件缺失 / 无产出 / 定位失败由返回值表达）"""
 
 
@@ -89,10 +91,12 @@ def apply_to_task(
     if task is None:
         raise ValidationException(message="审查任务不存在", errors={"task_id": task_id})
 
-    # 归属：只有任务创建者（或管理员）能改这份文件
-    if user is not None and task.user_id and task.user_id != getattr(user, "id", None):
-        if not getattr(user, "is_superuser", False):
-            raise ForbiddenError("无权修改该审查任务的文档")
+    # 归属：只有任务创建者（或管理员）能改这份文件；未登录或孤儿任务（user SET_NULL）
+    # 一律 fail-closed，与 review_api._check_task_access 同口径
+    if user is None:
+        raise ForbiddenError("无权修改该审查任务的文档")
+    if not getattr(user, "is_superuser", False) and task.user_id != getattr(user, "id", None):
+        raise ForbiddenError("无权修改该审查任务的文档")
 
     path = _task_output_path(task)
 
@@ -123,7 +127,15 @@ def apply_to_task(
 
     buf = BytesIO()
     doc.save(buf)
-    path.write_bytes(buf.getvalue())
+    # 原子替换：先写临时文件再 os.replace，避免写一半异常/断电留下截断的唯一产物
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    try:
+        with open(tmp, "wb") as out:
+            out.write(buf.getvalue())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
     # 触摸 mtime
     revised = timezone.now()
@@ -150,12 +162,21 @@ def apply_to_task(
     task_key = str(task.id)
 
     bumped = EditorSession.objects.filter(task_type="contract_review", task_id=task_key).update(
-        saved_version=F("saved_version") + 1
+        saved_version=F("saved_version") + 1,
+        # 同时抬文档级外写代次：旧画布 canvas_seq 落后于 doc_seq，下次 DS 保存回调
+        # 才会被 stale_canvas_reason 拦住，不会整篇覆盖刚落盘的修订
+        external_write_seq=F("external_write_seq") + 1,
     )
     if not bumped:
         # 编辑器还没打开过（没有会话记录）：建一条并把版本从 1 起，
-        # 否则前端拿到的 content_version 恒为空，画布永远不会重建
-        EditorSession.objects.create(task_type="contract_review", task_id=task_key, saved_version=1)
+        # 否则前端拿到的 content_version 恒为空，画布永远不会重建。
+        # user 是 NOT NULL 外键且唯一约束含 user，必须传当前用户。
+        EditorSession.objects.get_or_create(
+            task_type="contract_review",
+            task_id=task_key,
+            user=user,
+            defaults={"saved_version": 1},
+        )
 
     logger.info(
         "审查任务直改已落盘: task=%s 长度 %d→%d",

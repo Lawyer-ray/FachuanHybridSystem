@@ -9,7 +9,7 @@ from pathlib import Path
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import UploadedFile
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Max
 from docx import Document
 from docx.document import Document as DocumentType
@@ -107,11 +107,24 @@ def _persist_revisions(task: ReviewTask, reviews: list[ReviewResult], *, kind: s
     变、条数变），旧的待决策建议本就是被 AI 自己推翻的，保留它们只会让律师
     在同一处看到互相矛盾的两条。已决策的才必顶保留。
     """
+    # 只删**同来源**的待决策旧行；已决策的、其他来源的一律保留。
+    # 空结果同样要清旧 pending：AI 重跑无建议/解析失败后左栏不能继续展示上一轮过期建议。
+    ReviewRevision.objects.filter(task=task, status=RevisionStatus.PENDING, kind=kind).delete()
     if not reviews:
         return 0
 
-    # 只删**同来源**的待决策旧行；已决策的、其他来源的一律保留
-    ReviewRevision.objects.filter(task=task, status=RevisionStatus.PENDING, kind=kind).delete()
+    # 人工条目来自整份 docx 的全量回流：已决策（accepted/rejected）的同一处改动
+    # 下次保存仍会出现在痕迹里，不能再次作为 pending 插入（否则已决策条目复活、逐次保存累积重复）。
+    if kind == RevisionKind.MANUAL:
+        decided_keys = set(
+            ReviewRevision.objects.filter(task=task, kind=kind)
+            .exclude(status=RevisionStatus.PENDING)
+            .values_list("original", "suggested")
+        )
+        if decided_keys:
+            reviews = [r for r in reviews if (r.original or "", r.suggested or "") not in decided_keys]
+        if not reviews:
+            return 0
 
     # 序号接在既有行后面：人工条目不能从 0 开始，否则与 AI 条目序号撞车、
     # 排序时交错倒置
@@ -159,6 +172,8 @@ def _ingest_manual_revisions(task: ReviewTask, docx_bytes: bytes) -> int:
     ai_author = (task.reviewer_name or "").strip()
     manual = [r for r in found if r.author.strip() != ai_author]
     if not manual:
+        # 文档里已没有人工痕迹时，旧的 pending MANUAL 行同样要清掉
+        _persist_revisions(task, [], kind=RevisionKind.MANUAL)
         logger.info("人工修订回流: 无新条目（共 %d 条痕迹）", len(found))
         return 0
 
@@ -299,16 +314,33 @@ class ReviewService:  # pragma: no cover
                 if key in party_overrides:
                     update_fields[key] = party_overrides[key]
 
-        self._repository.update(task_id, **update_fields)
-
-        # 提交异步任务
-        from apps.core.tasking import submit_task
-
-        submit_task(
-            "apps.contract_review.services.review.review_service.process_review",
-            str(task_id),
-            timeout=1800,
+        # 状态检查与置 CONFIRMED 合并成一次条件更新（CAS）：双击并发时只有一个请求
+        # 能把旧状态改成 CONFIRMED，另一个命中 0 行被拒，避免重复投递 process_review。
+        original_status = task.status
+        claimed = (
+            self._repository.filter_by_status(original_status).filter(id=task_id).update(status=TaskStatus.CONFIRMED)
         )
+        if not claimed:
+            raise ContractReviewError(f"当前状态 {original_status} 不允许确认代表方")
+
+        try:
+            self._repository.update(task_id, **update_fields)
+
+            # 提交异步任务
+            from apps.core.tasking import submit_task
+
+            submit_task(
+                "apps.contract_review.services.review.review_service.process_review",
+                str(task_id),
+                timeout=1800,
+            )
+        except (DatabaseError, OSError, RuntimeError, ImportError, ContractReviewError) as exc:
+            # 入队失败必须把状态退回确认前，否则重试会被状态检查永久拒绝
+            logger.exception("提交审查任务失败，回退状态 %s: %s", original_status, task_id)
+            self._repository.update(task_id, status=original_status)
+            if isinstance(exc, ContractReviewError):
+                raise
+            raise ContractReviewError(f"提交审查任务失败: {exc}") from exc
         logger.info("已提交审查任务: %s", task_id)
         return self._repository.get_by_id(task_id)  # type: ignore[return-value]
 
@@ -510,9 +542,15 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
     if task is None:
         logger.warning("任务不存在，跳过: %s", task_id)
         return
-    # 防止重复执行：已完成/已失败的任务直接跳过
-    if task.status in (TaskStatus.COMPLETED, TaskStatus.FAILED):
-        logger.warning("任务已终态 (%s)，跳过: %s", task.status, task_id)
+    # 防止重复执行：已完成/已失败/正在处理的任务直接跳过
+    if task.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.PROCESSING):
+        logger.warning("任务已终态或处理中 (%s)，跳过: %s", task.status, task_id)
+        return
+    # 条件更新（CAS）：两个已入队的同 task 任务只有一个能把旧状态改成 PROCESSING，
+    # 另一个更新 0 行直接退出，避免双份 LLM 调用与产物/清单竞争。
+    claimed = repository.filter_by_status(task.status).filter(id=task_id).update(status=TaskStatus.PROCESSING)
+    if not claimed:
+        logger.warning("任务状态已被其他 worker 接管，跳过: %s", task_id)
         return
     repository.update(task_id, status=TaskStatus.PROCESSING)
 
@@ -607,9 +645,9 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
                         failure_detail.append(f"{kind}: {e}")
                         logger.exception("并行任务 %s 失败", kind)
 
-            # reviews 与 report 全为空说明并行任务毫无产出：抛错走外层 FAILED 分支，
-            # 禁止继续往下产出空文档并虚报 COMPLETED
-            if failed_kinds and not reviews and not report:
+            # 两个并行子任务**都**失败才抛错走外层 FAILED 分支；只看结果真值会把
+            # 「review 合法返回空清单 + report 失败」误判成全败，也会漏判「解析失败 + 报告成功」。
+            if len(failed_kinds) == len(futures):
                 raise ContractReviewError("合同审查与评估报告并行任务均失败: " + "; ".join(failure_detail))
 
             # 部分失败：任务仍可完成，但把失败明细写进 error_message 留痕（不覆盖成功产物）

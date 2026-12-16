@@ -82,7 +82,9 @@ def start_oa_login_for_lawyer(lawyer_id: int, refresh: bool = False, restart: bo
             message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
             code="OA_CREDENTIAL_MISSING",
         )
-    return OaLoginManager.instance().start(account=credential.account, password=credential.password, refresh=refresh)
+    return OaLoginManager.instance().start(
+        account=credential.account, password=credential.password, refresh=refresh, restart=restart
+    )
 
 
 class OaLoginManager:
@@ -180,9 +182,27 @@ class OaLoginManager:
             # 延迟导入：browser / playwright 依赖较重，只在真正要登录时才加载
             from apps.oa_filing.services.oa_scripts.jtn.auth.service import JtnAuthService
 
-            # 无头 + 二维码推流：律师在网页里扫码，不再依赖后端弹窗
-            cookies = asyncio.run(JtnAuthService(account, password).sso_login_publish_qr(self._publish_qr))
+            # 无头 + 二维码推流：律师在网页里扫码，不再依赖后端弹窗。
+            # refresh/abort 事件必须传进去，否则「刷新二维码」不换码、restart 也收不到中止信号。
+            cookies = asyncio.run(
+                JtnAuthService(account, password).sso_login_publish_qr(
+                    self._publish_qr,
+                    refresh_event=self._refresh,
+                    abort_event=self._abort,
+                )
+            )
             self._set("success", f"登录成功（{len(cookies)} 个 cookie），可以重查利冲了")
         except _LOGIN_ERRORS as exc:  # 任何失败都要落成状态给界面看
             logger.warning("OA 扫码登录失败: %s", exc)
             self._set("failed", f"登录失败：{exc}")
+        except (ImportError, LookupError, TypeError, ValueError) as exc:
+            # 导入失败 / cookies=None 时 len / 键缺失等：不落状态界面会无限轮询「请扫码」
+            logger.warning("OA 扫码登录异常失败: %s", exc)
+            self._set("failed", f"登录失败：{exc}")
+        finally:
+            # 兜底：任何未预期异常（如 AttributeError）逃出线程也不能让状态停在 running
+            with self._lock:
+                still_running = self._status.state == "running"
+            if still_running:
+                logger.error("OA 扫码登录线程异常退出")
+                self._set("failed", "登录失败：登录线程异常退出")

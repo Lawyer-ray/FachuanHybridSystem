@@ -9,15 +9,16 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.db import DatabaseError
 from django.http import FileResponse, HttpRequest, HttpResponse
 from ninja import File, Form, Router, Schema
 from ninja.files import UploadedFile
 
 from apps.core.exceptions import NotFoundError
 from apps.doc_convert.constants import MbidDefinition
-from apps.doc_convert.exceptions import ZnszjDisabledError, ZnszjNotConfiguredError
+from apps.doc_convert.exceptions import FileTooLargeError, ZnszjDisabledError, ZnszjNotConfiguredError
 from apps.doc_convert.models import DocConvertRecord
-from apps.doc_convert.services.doc_convert_service import DocConvertService
+from apps.doc_convert.services.doc_convert_service import MAX_FILE_SIZE_BYTES, MAX_FILE_SIZE_MB, DocConvertService
 from apps.doc_convert.services.naming import elemental_output_filename
 from apps.doc_convert.services.record_service import DocConvertRecordService
 
@@ -167,19 +168,28 @@ async def convert_document(  # pragma: no cover
         service = _get_doc_convert_service()
         records = DocConvertRecordService()
 
-        file_content = _file.read()
         filename = _file.name or "document.docx"
+        # 先按上传元数据卡 20MB 上限：.read() 会把 >2.5MB 的 TemporaryUploadedFile
+        # 整份载入内存，不能等 service.convert_document 读完后再拒。
+        size_bytes = getattr(_file, "size", None)
 
         try:
+            if isinstance(size_bytes, int) and size_bytes > MAX_FILE_SIZE_BYTES:
+                raise FileTooLargeError(size_mb=size_bytes / (1024 * 1024), max_size_mb=MAX_FILE_SIZE_MB)
+            file_content = _file.read()
             result_bytes = service.convert_document(
                 file_content=file_content,
                 filename=filename,
                 mbid=_mbid,
             )
         except Exception as exc:
-            records.record_failure(
-                original_name=filename, mbid=_mbid, error_message=_failure_error_message(exc), created_by=_user
-            )
+            try:
+                records.record_failure(
+                    original_name=filename, mbid=_mbid, error_message=_failure_error_message(exc), created_by=_user
+                )
+            except DatabaseError:
+                # 失败历史落库失败不能盖掉原始业务异常（否则 400 被换成 500 且丢 code/envelope）
+                logger.exception("要素式转换失败历史落库失败（原始异常继续抛出）")
             raise
 
         records.record_success(original_name=filename, mbid=_mbid, content=result_bytes, created_by=_user)
@@ -231,8 +241,16 @@ def download_convert_record(request: HttpRequest, record_id: int) -> FileRespons
     # 与 /convert 的下载名同一个函数，日期取这条记录当初的转换日期——
     # 否则同一条记录隔天下载会变成另一个名字（V1_隔天日期）。
     date_str = record.created_at.strftime("%Y%m%d") if record.created_at else None
+    try:
+        output_file = record.output_file.open("rb")
+    except OSError:
+        # DB 有路径但磁盘文件已缺失（被清理等）：按 404 返回而不是 500
+        raise NotFoundError(
+            message="该记录没有可下载的产物（转换失败或文件已清理）",
+            code="DOC_CONVERT_RECORD_NO_FILE",
+        ) from None
     return FileResponse(
-        record.output_file.open("rb"),
+        output_file,
         as_attachment=True,
         filename=elemental_output_filename(original_name=record.original_name, date_str=date_str),
         content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",

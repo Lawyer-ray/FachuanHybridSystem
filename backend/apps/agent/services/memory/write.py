@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import TYPE_CHECKING
 
 from django.db import transaction
@@ -110,15 +111,30 @@ def _contract_of_case(case_id: int | None) -> int | None:
     return contract_id_for_case(case_id)
 
 
+def _parse_memory_uuid(memory_id: str) -> uuid.UUID | None:
+    """API 传入的字符串 id 先解析为 UUID；非法值返回 None 由调用方按「不存在」处理。
+
+    直接把字符串塞进 UUIDField 过滤会抛 django.core.exceptions.ValidationError，
+    API 只 catch ValueError，最终落到兜底 500 并打 ERROR 日志。
+    """
+    try:
+        return uuid.UUID(str(memory_id))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def _editable_note(lawyer: Lawyer, memory_id: str) -> AgentMemory:
     """取一条「我能动」的项目笔记。
 
     能动 = 挂了锚点 + 作者在**同一律师团队**里（与注入侧同一个可见性口径：
     项目就是权限泡，团队成员等价）。团队外的人拿到 id 也改不了。
     """
+    parsed_id = _parse_memory_uuid(memory_id)
+    if parsed_id is None:
+        raise ValueError("笔记不存在或无权访问")
     note = (
         AgentMemory.objects.filter(
-            pk=memory_id, status=AgentMemory.Status.ACTIVE, lawyer_id__in=list(scopes.team_member_ids(lawyer))
+            pk=parsed_id, status=AgentMemory.Status.ACTIVE, lawyer_id__in=list(scopes.team_member_ids(lawyer))
         )
         .exclude(contract_id__isnull=True, case_id__isnull=True)
         .first()
@@ -186,9 +202,20 @@ def create_note(
             },
         )
         if not created:
-            # 同一内容重复写入：提升置信度；并在旧行没锚点时补上锚点（不改内容）
+            # 同内容已挂在别的项目/案件上：不能把新锚点写进旧行（跨项目串入），
+            # 也不能静默返回旧行（新项目看不到笔记）。唯一约束按 (lawyer, content_hash) 建，
+            # 无迁移无法存两条，因此显式报错让调用方换措辞。
+            anchor_conflict = (
+                note.contract_id is not None and contract_id is not None and note.contract_id != contract_id
+            ) or (note.case_id is not None and case_id is not None and note.case_id != case_id)
+            if anchor_conflict:
+                raise ValueError("相同内容的笔记已挂在其他项目/案件上，请改写措辞后再保存")
+            # 同一内容重复写入：提升置信度、按「写入即生效」升级 PENDING；旧行缺锚点时补上锚点
             updates = ["confidence", "updated_at"]
             note.confidence = max(note.confidence, 1.0)
+            if note.status == AgentMemory.Status.PENDING:
+                note.status = AgentMemory.Status.ACTIVE
+                updates.append("status")
             if note.contract_id is None and contract_id is not None:
                 note.contract_id = contract_id
                 updates.append("contract_id")
@@ -252,10 +279,25 @@ def confirm_note(lawyer: Lawyer, memory_id: str, *, content: str | None = None) 
         note.content_hash = content_hash_of(note.content)
         updates.extend(["content", "content_hash"])
 
+    if content is not None and note.lawyer_id is not None:
+        duplicate = (
+            AgentMemory.objects.filter(
+                lawyer_id=note.lawyer_id,
+                content_hash=note.content_hash,
+                status__in=[AgentMemory.Status.PENDING, AgentMemory.Status.ACTIVE],
+            )
+            .exclude(pk=note.pk)
+            .exists()
+        )
+        if duplicate:
+            raise ValueError("相同内容的笔记已存在，改写后的内容与其他笔记重复")
+
     note.confirmed_at = timezone.now()
     note.confirmed_by = lawyer
     note.save(update_fields=updates)
     snapshot.invalidate_snapshot(lawyer)
+    if content is not None:
+        _warn_pii_risk(note, lawyer)
     return note
 
 
@@ -276,8 +318,11 @@ def confirm_memories(lawyer: Lawyer, memory_ids: list[str], *, accept: bool) -> 
     """
     if not memory_ids:
         return 0
+    parsed_ids = [parsed for memory_id in memory_ids if (parsed := _parse_memory_uuid(memory_id)) is not None]
+    if not parsed_ids:
+        return 0
     qs = AgentMemory.objects.filter(
-        pk__in=memory_ids, scope=AgentMemory.Scope.LAWYER, lawyer=lawyer, status=AgentMemory.Status.PENDING
+        pk__in=parsed_ids, scope=AgentMemory.Scope.LAWYER, lawyer=lawyer, status=AgentMemory.Status.PENDING
     )
     target = AgentMemory.Status.ACTIVE if accept else AgentMemory.Status.DELETED
     count = qs.update(status=target, updated_at=timezone.now())
@@ -287,8 +332,11 @@ def confirm_memories(lawyer: Lawyer, memory_ids: list[str], *, accept: bool) -> 
 
 def forget_memory(lawyer: Lawyer, memory_id: str) -> None:
     """软删。保留行以支持 ``restore_memory``（借 pi-memory 的 forget/restore）。"""
+    parsed_id = _parse_memory_uuid(memory_id)
+    if parsed_id is None:
+        raise ValueError("记忆不存在或无权访问")
     memory = (
-        scopes.visible_queryset(lawyer, include_status=tuple(AgentMemory.Status.values)).filter(pk=memory_id).first()
+        scopes.visible_queryset(lawyer, include_status=tuple(AgentMemory.Status.values)).filter(pk=parsed_id).first()
     )
     if memory is None:
         raise ValueError("记忆不存在或无权访问")
@@ -305,7 +353,10 @@ def forget_memory(lawyer: Lawyer, memory_id: str) -> None:
 
 def restore_memory(lawyer: Lawyer, memory_id: str) -> AgentMemory:
     """恢复已删除的记忆。"""
-    memory = scopes.visible_queryset(lawyer, include_status=(AgentMemory.Status.DELETED,)).filter(pk=memory_id).first()
+    parsed_id = _parse_memory_uuid(memory_id)
+    if parsed_id is None:
+        raise ValueError("找不到可恢复的记忆")
+    memory = scopes.visible_queryset(lawyer, include_status=(AgentMemory.Status.DELETED,)).filter(pk=parsed_id).first()
     if memory is None:
         raise ValueError("找不到可恢复的记忆")
     if memory.scope != AgentMemory.Scope.LAWYER and not scopes._can_curate(lawyer, memory):

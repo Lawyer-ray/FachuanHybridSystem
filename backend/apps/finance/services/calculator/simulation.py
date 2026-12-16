@@ -142,7 +142,13 @@ def announce_acceleration(sim: Simulation) -> None:
     if sim.accelerate_date is None:
         return
     if sim.balance > 0:
-        sim.principal_lots.append(_Lot(due_date=sim.accelerate_date, amount=sim.balance))
+        # sim.balance 包含仍挂在 principal_lots 里的已到期欠本批次（短期欠本不减 balance），
+        # 若再按全额新建批次，accrual 会对旧欠本与新批次双重计罚息、罚息基数虚增；
+        # 加速后只需把「尚未到期的剩余本金」转为新的到期批次，旧欠本批次沿用原起罚日。
+        overdue_principal = sum((lot.amount for lot in sim.principal_lots), Decimal("0"))
+        new_principal = sim.balance - overdue_principal
+        if new_principal > 0:
+            sim.principal_lots.append(_Lot(due_date=sim.accelerate_date, amount=new_principal))
         start = sim.accelerate_penalty_start
         if start is not None:
             sim.overdue_start_dates[sim.accelerate_date] = start
@@ -207,8 +213,13 @@ def simulate(sim: Simulation) -> None:
                 sim.settled = True
                 break
 
-        # 1) 处理本期内（上一事件日, 宽限期截止日] 的还款事件
-        while sim.payment_idx < len(sim.payments) and sim.payments[sim.payment_idx].payment_date <= grace_end:
+        # 1) 处理本期内（上一事件日, 宽限期截止日] 且不晚于截止日的还款事件
+        # （晚于截止日的还款在截止日口径下尚未发生，不能计入并把 prev_event_date 推过 claim）
+        while (
+            sim.payment_idx < len(sim.payments)
+            and sim.payments[sim.payment_idx].payment_date <= grace_end
+            and sim.payments[sim.payment_idx].payment_date <= sim.claim
+        ):
             rec = sim.payments[sim.payment_idx]
             sim.payment_idx += 1
             process_payment(sim, rec)
@@ -223,9 +234,11 @@ def simulate(sim: Simulation) -> None:
             break
 
         # 2) 罚息/复利按日累计至本期扣款日
-        if sim.prev_event_date is not None:
-            accrue(sim, sim.prev_event_date, due_date)
-        sim.prev_event_date = due_date
+        # 宽限期内已还款时 prev_event_date 已晚于 due_date，不能回退（否则下期重复计息）
+        if sim.prev_event_date is None or sim.prev_event_date < due_date:
+            if sim.prev_event_date is not None:
+                accrue(sim, sim.prev_event_date, due_date)
+            sim.prev_event_date = due_date
 
         # 3) 计息：本期利率（以扣款日为准）
         annual = sim.resolver.contract_annual(due_date)
@@ -241,7 +254,7 @@ def simulate(sim: Simulation) -> None:
                     sim.reschedule_count += 1
                 sim.monthly_payment = annuity_payment(sim.balance, annual, sim.remaining_periods)
             if sim.period_no == 1 and sim.first_period_interest == FIRST_PERIOD_PRORATE:
-                stub_days = Decimal((due_date - sim.start_date).days)
+                stub_days = Decimal(unpaused_days(sim.start_date, due_date, sim.pause_ranges))
                 interest_due = _q(sim.balance * annual / Decimal("100") * stub_days / Decimal(sim.year_days))
             else:
                 interest_due = _q(sim.balance * i)
@@ -254,7 +267,7 @@ def simulate(sim: Simulation) -> None:
                 principal_due = sim.balance
         else:
             if sim.period_no == 1 and sim.first_period_interest == FIRST_PERIOD_PRORATE:
-                stub_days = Decimal((due_date - sim.start_date).days)
+                stub_days = Decimal(unpaused_days(sim.start_date, due_date, sim.pause_ranges))
                 interest_due = _q(sim.balance * annual / Decimal("100") * stub_days / Decimal(sim.year_days))
             else:
                 interest_due = _q(sim.balance * i)
@@ -296,8 +309,10 @@ def simulate(sim: Simulation) -> None:
         if shortfall_principal > 0:
             sim.principal_lots.append(_Lot(due_date=due_date, amount=shortfall_principal))
             sim.overdue_start_dates[due_date] = penalty_start
-        if sim.first_penalty_start is None or penalty_start < sim.first_penalty_start:
-            sim.first_penalty_start = penalty_start
+        if shortfall_interest > 0 or shortfall_principal > 0:
+            # 只有真实发生欠款才记首欠起罚日；按时还清的期次不能把加码/封顶边界提前
+            if sim.first_penalty_start is None or penalty_start < sim.first_penalty_start:
+                sim.first_penalty_start = penalty_start
 
         sim.balance -= paid_principal
 

@@ -100,6 +100,10 @@ _ABS_URL_RE = re.compile(r"https?://[^\s\"'<>)\]}，。；]+", re.IGNORECASE)
 class EntryResolutionError(Exception):
     """解析失败（带面向人的原因）。"""
 
+    def __init__(self, message: str = "", *, evidence_path: str = "") -> None:
+        super().__init__(message)
+        self.evidence_path = evidence_path
+
 
 #: 上面那组 + 本模块自己的错误：``except`` 不支持 ``(X, *TUPLE)`` 星号展开（mypy 报 misc），
 #: 所以先在模块级拼好一个元组常量再交给 ``except``。
@@ -117,14 +121,15 @@ def is_browser_fallback_enabled() -> bool:
 def is_public_ip(raw: str) -> bool:
     """该 IP 能否作为出站目标。
 
-    拒绝：私网 / 环回 / 链路本地（含云元数据 `169.254.169.254`）/ 保留 / 组播 / 未指定。
+    拒绝：私网 / 环回 / 链路本地（含云元数据 `169.254.169.254`）/ 保留 / 组播 / 未指定 /
+    非 global 地址（含 CGNAT `100.64.0.0/10`）。
     解析不了按「不可用」处理——宁可不抓，也不猜。
     """
     try:
         ip = ipaddress.ip_address(raw.strip())
     except ValueError:
         return False
-    return not (
+    return ip.is_global and not (
         ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified
     )
 
@@ -134,17 +139,21 @@ def validate_outbound_url(url: str, *, resolver: Callable[[str], Sequence[str]] 
 
     ``resolver`` 可注入（测试用），默认走 ``socket.getaddrinfo``。
     """
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        raise EntryResolutionError(f"URL 格式不合法：{exc}") from exc
     if parsed.scheme not in {"http", "https"}:
         raise EntryResolutionError(f"仅允许 http/https：{parsed.scheme or '空'}")
-    if not parsed.hostname:
+    if not host:
         raise EntryResolutionError("URL 缺少主机名")
     if parsed.username or parsed.password:
         raise EntryResolutionError("URL 不得携带用户名/密码")
-    if parsed.port is not None and parsed.port not in ALLOWED_PORTS:
-        raise EntryResolutionError(f"不允许的端口：{parsed.port}")
+    if port is not None and port not in ALLOWED_PORTS:
+        raise EntryResolutionError(f"不允许的端口：{port}")
 
-    host = parsed.hostname
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
@@ -167,7 +176,7 @@ def validate_outbound_url(url: str, *, resolver: Callable[[str], Sequence[str]] 
 def _resolve_host_ips(host: str) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, None)
-    except OSError:
+    except (OSError, ValueError):
         return []
     seen: list[str] = []
     for info in infos:
@@ -257,7 +266,7 @@ class DocumentEntryResolver:
         storage: Any | None = None,
     ) -> None:
         self._client_factory = client_factory or _default_client
-        self._renderer = renderer or self._render_with_playwright
+        self._renderer = renderer
         self._host_resolver = host_resolver
         self._allow_browser = is_browser_fallback_enabled() if allow_browser is None else allow_browser
         self._storage = storage if storage is not None else default_storage
@@ -280,6 +289,9 @@ class DocumentEntryResolver:
             except _HANDLED_ERRORS as exc:
                 reason = str(exc) or type(exc).__name__
                 outcome.trace.append(f"{_mask(url)} → {reason}")
+                evidence_path = str(getattr(exc, "evidence_path", "") or "")
+                if evidence_path:
+                    outcome.evidence_paths.append(evidence_path)
                 first_reason = first_reason or reason
                 continue
 
@@ -294,10 +306,11 @@ class DocumentEntryResolver:
     # ── 单个入口 ──
 
     def _resolve_one(self, url: str, *, sms_id: int, trace: list[str]) -> list[ResolvedDocument]:
+        deadline = time.monotonic() + TOTAL_TIMEOUT
         validate_outbound_url(url, resolver=self._host_resolver)
         trace.append(f"HTTP 尝试：{_mask(url)}")
 
-        fetched = self._fetch(url, trace=trace)
+        fetched = self._fetch(url, trace=trace, deadline=deadline)
         if fetched.kind == "document":
             return [self._persist(fetched, source_url=url, sms_id=sms_id, via="http", trace=trace)]
         if fetched.kind == "unsupported":
@@ -308,7 +321,9 @@ class DocumentEntryResolver:
         static_candidates = _extract_document_links(fetched.text, base_url=fetched.final_url)
         if static_candidates:
             trace.append(f"静态 HTML 发现候选文书链接 {len(static_candidates)} 个")
-            documents = self._fetch_documents(static_candidates, source_url=url, sms_id=sms_id, via="http", trace=trace)
+            documents = self._fetch_documents(
+                static_candidates, source_url=url, sms_id=sms_id, via="http", trace=trace, deadline=deadline
+            )
             if documents:
                 return documents
 
@@ -316,72 +331,109 @@ class DocumentEntryResolver:
             raise EntryResolutionError("HTTP 未取到文书，且 Playwright 兜底已关闭（COURT_SMS_ENTRY_BROWSER=0）")
 
         trace.append("HTTP 未取到文书，转 Playwright 渲染")
-        page = self._renderer(fetched.final_url)
+        if self._renderer is not None:
+            page = self._renderer(fetched.final_url)
+        else:
+            page = self._render_with_playwright(fetched.final_url, deadline=deadline)
         rendered = _extract_document_links(page.text, base_url=page.final_url)
-        rendered += [urljoin(page.final_url, link) for link in page.links]
-        unique = _dedupe([u for u in rendered if _looks_like_document_url(u)])
+        rendered += [_safe_urljoin(page.final_url, link) for link in page.links]
+        unique = _dedupe([u for u in rendered if u and _looks_like_document_url(u)])
         if not unique:
             raise EntryResolutionError("渲染完成但页面里没有任何文书链接")
         trace.append(f"渲染后发现候选文书链接 {len(unique)} 个")
-        return self._fetch_documents(unique, source_url=url, sms_id=sms_id, via="playwright", trace=trace)
+        return self._fetch_documents(
+            unique, source_url=url, sms_id=sms_id, via="playwright", trace=trace, deadline=deadline
+        )
 
     # ── 抓取 ──
 
-    def _fetch(self, url: str, *, trace: list[str]) -> _Fetched:
+    def _fetch(self, url: str, *, trace: list[str], deadline: float | None = None) -> _Fetched:
         """手动逐跳跟随重定向：每一跳都过 SSRF 校验，任何一跳非法立即中断。"""
         current = url
-        deadline = time.monotonic() + TOTAL_TIMEOUT
+        if deadline is None:
+            deadline = time.monotonic() + TOTAL_TIMEOUT
         with self._client_factory() as client:
             for hop in range(MAX_HOPS + 1):
-                if time.monotonic() > deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise EntryResolutionError("解析超时")
                 validate_outbound_url(current, resolver=self._host_resolver)
+                per_hop_timeout = min(PER_HOP_TIMEOUT, max(0.1, remaining))
                 try:
-                    response = client.get(current, follow_redirects=False)
-                except httpx.HTTPError as exc:
+                    with client.stream("GET", current, timeout=per_hop_timeout) as response:
+                        trace.append(f"跳 {hop}：{response.status_code} {_mask(current)}")
+                        if response.status_code in {301, 302, 303, 307, 308}:
+                            location = response.headers.get("location")
+                            if not location:
+                                raise EntryResolutionError("重定向缺少 Location")
+                            next_url = _safe_urljoin(current, location)
+                            if not next_url:
+                                raise EntryResolutionError("重定向地址不合法")
+                            current = next_url
+                            continue
+                        if response.status_code >= 400:
+                            raise EntryResolutionError(f"HTTP {response.status_code}")
+
+                        content_type = (response.headers.get("content-type") or "").lower()
+                        chunks: list[bytes] = []
+                        total = 0
+                        for chunk in response.iter_bytes():
+                            if time.monotonic() > deadline:
+                                raise EntryResolutionError("解析超时")
+                            total += len(chunk)
+                            if total > MAX_BYTES:
+                                raise EntryResolutionError("响应体超过 20 MB 上限")
+                            chunks.append(chunk)
+                        content = b"".join(chunks)
+                        if _is_pdf(content, content_type):
+                            return _Fetched(
+                                kind="document", final_url=current, content=content, content_type="application/pdf"
+                            )
+                        if _is_document_by_type(content_type):
+                            # doc/docx/zip/octet-stream：本模块只负责 PDF，别把二进制当 HTML 去正则
+                            return _Fetched(
+                                kind="unsupported", final_url=current, reason=f"非 PDF 文书：{content_type}"
+                            )
+                        if "html" in content_type or not content_type or _looks_like_html(content):
+                            return _Fetched(
+                                kind="html",
+                                final_url=current,
+                                content=content,
+                                content_type=content_type or "text/html",
+                            )
+                        return _Fetched(
+                            kind="unsupported", final_url=current, reason=f"不支持的内容类型：{content_type}"
+                        )
+                except (httpx.HTTPError, httpx.InvalidURL) as exc:
                     raise EntryResolutionError(f"请求失败：{type(exc).__name__}") from exc
-
-                trace.append(f"跳 {hop}：{response.status_code} {_mask(current)}")
-                if response.status_code in {301, 302, 303, 307, 308}:
-                    location = response.headers.get("location")
-                    if not location:
-                        raise EntryResolutionError("重定向缺少 Location")
-                    current = urljoin(current, location)
-                    continue
-                if response.status_code >= 400:
-                    raise EntryResolutionError(f"HTTP {response.status_code}")
-
-                content = response.content
-                if len(content) > MAX_BYTES:
-                    raise EntryResolutionError("响应体超过 20 MB 上限")
-                content_type = (response.headers.get("content-type") or "").lower()
-                if _is_pdf(content, content_type):
-                    return _Fetched(kind="document", final_url=current, content=content, content_type="application/pdf")
-                if _is_document_by_type(content_type):
-                    # doc/docx/zip/octet-stream：本模块只负责 PDF，别把二进制当 HTML 去正则
-                    return _Fetched(kind="unsupported", final_url=current, reason=f"非 PDF 文书：{content_type}")
-                if "html" in content_type or not content_type or _looks_like_html(content):
-                    return _Fetched(
-                        kind="html", final_url=current, content=content, content_type=content_type or "text/html"
-                    )
-                return _Fetched(kind="unsupported", final_url=current, reason=f"不支持的内容类型：{content_type}")
 
         raise EntryResolutionError(f"重定向超过 {MAX_HOPS} 跳")
 
     def _fetch_documents(
-        self, urls: Sequence[str], *, source_url: str, sms_id: int, via: str, trace: list[str]
+        self,
+        urls: Sequence[str],
+        *,
+        source_url: str,
+        sms_id: int,
+        via: str,
+        trace: list[str],
+        deadline: float | None = None,
     ) -> list[ResolvedDocument]:
         documents: list[ResolvedDocument] = []
         for candidate in list(urls)[:MAX_DOCUMENT_CANDIDATES]:
             try:
-                fetched = self._fetch(candidate, trace=trace)
+                fetched = self._fetch(candidate, trace=trace, deadline=deadline)
             except _HANDLED_ERRORS as exc:
                 trace.append(f"候选文书 {_mask(candidate)} 失败：{exc}")
                 continue
             if fetched.kind != "document":
                 trace.append(f"候选链接不是文书：{_mask(candidate)}")
                 continue
-            documents.append(self._persist(fetched, source_url=source_url, sms_id=sms_id, via=via, trace=trace))
+            try:
+                documents.append(self._persist(fetched, source_url=source_url, sms_id=sms_id, via=via, trace=trace))
+            except _HANDLED_ERRORS as exc:
+                trace.append(f"候选文书 {_mask(candidate)} 落盘失败：{exc}")
+                continue
         return documents
 
     def _persist(
@@ -404,21 +456,48 @@ class DocumentEntryResolver:
 
     # ── 渲染（Playwright 兜底） ──
 
-    def _render_with_playwright(self, url: str) -> _RenderedPage:  # pragma: no cover - 需要真实浏览器
+    def _render_with_playwright(
+        self, url: str, *, deadline: float | None = None
+    ) -> _RenderedPage:  # pragma: no cover - 需要真实浏览器
         """真实渲染。走仓里的浏览器公共服务（**禁止**直接 `sync_playwright()`）。
 
         这里把所有浏览器侧失败都收成 :class:`EntryResolutionError`，并留一条证据记录：
         浏览器没装、页面超时、页面崩，对上游都是同一件事——「这次没取到，别指望重跑能好」。
+        浏览器里的每一次请求（跳转后的每一跳、子资源）都过 ``validate_outbound_url``，
+        不合法当场 abort，避免 HTTP 阶段返回 HTML 的恶意源借浏览器打内网。
         """
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
         from apps.core.services.browser import BrowserInstallError, create_browser
 
+        validate_outbound_url(url, resolver=self._host_resolver)
+
+        def _guard(route: Any, request: Any) -> None:
+            if request.url.startswith(("http://", "https://")):
+                try:
+                    validate_outbound_url(request.url, resolver=self._host_resolver)
+                except EntryResolutionError:
+                    route.abort()
+                    return
+            route.continue_()
+
+        nav_timeout_ms = BROWSER_NAV_TIMEOUT_MS
+        if deadline is not None:
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                raise EntryResolutionError("解析超时")
+            nav_timeout_ms = max(1000, min(BROWSER_NAV_TIMEOUT_MS, remaining_ms))
+
         try:
             with create_browser() as (page, _context):
-                page.goto(url, wait_until="networkidle", timeout=BROWSER_NAV_TIMEOUT_MS)
-                page.wait_for_timeout(BROWSER_SETTLE_MS)
+                page.route("**/*", _guard)
+                page.goto(url, wait_until="networkidle", timeout=nav_timeout_ms)
+                settle_ms = BROWSER_SETTLE_MS
+                if deadline is not None:
+                    settle_ms = max(0, min(BROWSER_SETTLE_MS, int((deadline - time.monotonic()) * 1000)))
+                if settle_ms:
+                    page.wait_for_timeout(settle_ms)
                 html = page.content() or ""
                 final_url = page.url
                 try:
@@ -437,7 +516,7 @@ class DocumentEntryResolver:
             reason = type(exc).__name__
             evidence = self._save_evidence(sms_id=self._sms_id, reason=reason)
             suffix = f"（留证：{evidence}）" if evidence else ""
-            raise EntryResolutionError(f"Playwright 渲染失败：{reason}{suffix}") from exc
+            raise EntryResolutionError(f"Playwright 渲染失败：{reason}{suffix}", evidence_path=evidence) from exc
 
         return _RenderedPage(final_url=final_url, text=text, html=html, links=links)
 
@@ -478,8 +557,19 @@ def _looks_like_html(content: bytes) -> bool:
     return head.startswith(b"<!doctype") or head.startswith(b"<html") or b"<body" in head
 
 
+def _safe_urljoin(base_url: str, raw: str) -> str:
+    try:
+        return urljoin(base_url, raw)
+    except ValueError:
+        return ""
+
+
 def _looks_like_document_url(url: str) -> bool:
-    return urlparse(url).path.lower().endswith((".pdf", ".doc", ".docx"))
+    try:
+        path = urlparse(url).path
+    except ValueError:
+        return False
+    return path.lower().endswith((".pdf", ".doc", ".docx"))
 
 
 def _extract_document_links(text: str, *, base_url: str) -> list[str]:
@@ -490,7 +580,9 @@ def _extract_document_links(text: str, *, base_url: str) -> list[str]:
     """
     found: list[str] = []
     for raw in _HTML_LINK_RE.findall(text or ""):
-        found.append(urljoin(base_url, raw.strip()))
+        resolved = _safe_urljoin(base_url, raw.strip())
+        if resolved:
+            found.append(resolved)
     for raw in _ABS_URL_RE.findall(text or ""):
         found.append(raw.strip().rstrip(".,;:，。；：)）]】\"'“”"))
     return _dedupe([u for u in found if _looks_like_document_url(u)])
@@ -528,12 +620,19 @@ def _mask(url: str) -> str:
     - **路径只留前 24 字符**，末段（短链码本身）一个字都不留——一个 7 位短码露出 6 位
       跟没打码差不多。
     """
-    parsed = urlparse(url)
-    if not parsed.hostname:
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except ValueError:
+        return "<invalid-url>"
+    if not hostname:
         return "<invalid-url>"
     path = parsed.path or "/"
-    shown = path if len(path) <= 24 else f"{path[:24]}…（共 {len(path)} 字符）"
-    return f"{parsed.scheme}://{parsed.hostname}{shown}"
+    head, _, last = path.rpartition("/")
+    # 末段（短链码/文件名）整段丢弃；只保留它之前的目录前缀，且前缀最多 24 字符
+    prefix = f"{head}/" if last else path
+    shown = prefix if len(prefix) <= 24 else f"{prefix[:24]}…（共 {len(path)} 字符）"
+    return f"{parsed.scheme}://{hostname}{shown}"
 
 
 def _default_client() -> httpx.Client:

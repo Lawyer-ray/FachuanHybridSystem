@@ -40,6 +40,20 @@ def _failure_message(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:2000]
 
 
+def _normalize_options(task: ReviewTask) -> tuple[bool, str]:
+    """从 task.selected_steps 解析规范化选项（use_llm / llm_backend）。"""
+    use_llm = True
+    llm_backend = "openai_compatible"
+    for step in task.selected_steps or []:
+        if step == "use_llm":
+            use_llm = True
+        elif step == "no_llm":
+            use_llm = False
+        elif isinstance(step, str) and step.startswith("llm_"):
+            llm_backend = step[4:]
+    return use_llm, llm_backend
+
+
 @admin.register(FormatNormalize)
 class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
     """格式调整管理页面（完整版）"""
@@ -269,25 +283,22 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
             return HttpResponseRedirect("/admin/contract_review/formatnormalize/")
 
         # 解析参数
-        use_llm = True
-        llm_backend = "openai_compatible"
-        if task.selected_steps and len(task.selected_steps) > 0:
-            for step in task.selected_steps:
-                if step == "use_llm":
-                    use_llm = True
-                elif step == "no_llm":
-                    use_llm = False
-                elif step.startswith("llm_"):
-                    llm_backend = step[4:]
+        use_llm, llm_backend = _normalize_options(task)
 
-        # 更新状态为处理中
+        # 原子占位：已 processing 的任务不再起第二个线程（连点两次只允许一个成功）
+        claimed = ReviewTask.objects.filter(id=task_id).exclude(status="processing").update(status="processing")
+        if not claimed:
+            messages.warning(request, "该任务正在处理中，请稍后刷新页面查看结果")
+            return HttpResponseRedirect("/admin/contract_review/formatnormalize/")
         task.status = "processing"
-        task.save(update_fields=["status"])
 
         # 后台线程执行格式化（不阻塞页面响应）
         def _run_normalize() -> None:  # pragma: no cover
+            from django.db import close_old_connections
+
             from apps.contract_review.services.format_normalizer import normalize_to_media
 
+            close_old_connections()
             try:
                 saved_name = normalize_to_media(original_path, use_llm=use_llm, llm_backend=llm_backend)
                 task.output_file = saved_name
@@ -301,6 +312,8 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
                 task.status = "failed"
                 task.error_message = _failure_message(e)
                 task.save(update_fields=["status", "error_message"])
+            finally:
+                close_old_connections()
 
         thread = threading.Thread(target=_run_normalize, daemon=True)
         thread.start()
@@ -380,11 +393,11 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
 
         from apps.contract_review.services.format_normalizer import normalize_to_media
 
-        # 获取所有待处理的任务
+        # 获取所有待处理的任务（output_file 是非 null CharField，空值为空串）
         pending_tasks = ReviewTask.objects.filter(
+            Q(output_file__isnull=True) | Q(output_file=""),
             original_file__isnull=False,
             original_file__gt="",
-            output_file__isnull=True,
         )
 
         if not pending_tasks.exists():
@@ -408,7 +421,8 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
                     continue
 
                 # 执行格式规范化（产物经 default_storage 落盘，落库存相对路径）
-                saved_name = normalize_to_media(original_path)
+                use_llm, llm_backend = _normalize_options(task)
+                saved_name = normalize_to_media(original_path, use_llm=use_llm, llm_backend=llm_backend)
 
                 # 更新任务状态
                 task.output_file = saved_name

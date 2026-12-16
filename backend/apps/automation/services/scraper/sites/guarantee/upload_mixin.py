@@ -103,11 +103,11 @@ def _pick_identity_files_from_map(
             if lm:
                 lawyer_name = str(lm.group(1) or "").strip()
 
-        # 按姓名精确匹配律师条目
+        # 按姓名精确匹配律师条目（不用子串：标签「张三」不能命中律师「张三丰」）
         matched_lawyer = None
         for lw in lawyers:
             lw_name = str(lw.get("name") or "").strip()
-            if lawyer_name and lawyer_name in lw_name:
+            if lawyer_name and lw_name == lawyer_name:
                 matched_lawyer = lw
                 break
         if not matched_lawyer and lawyers and not lawyer_name:
@@ -367,12 +367,19 @@ class GuaranteeUploadMixin:  # pragma: no cover
                 for single_file in chosen_files:
                     try:
                         current.set_input_files(self._build_file_payload(single_file))
+                        upload_idle = self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
+                        if not upload_idle:
+                            logger.warning(
+                                "[gThree] 上传后等待空闲超时，不计入已上传: label=%s file=%s",
+                                label_text[:80],
+                                single_file.rsplit("/", 1)[-1],
+                            )
+                            continue
                         used.add(single_file)
                         result["uploaded"] = int(result["uploaded"]) + 1
                         result["uploads"].append(
                             {"index": i, "label": label_text[:80], "file": single_file.rsplit("/", 1)[-1]}
                         )
-                        self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
                         _random_wait(3.5, 5.0)
                     except Exception:
                         logger.debug("逐个上传材料文件失败（已忽略）", exc_info=True)
@@ -381,6 +388,14 @@ class GuaranteeUploadMixin:  # pragma: no cover
                 upload_payload = self._build_file_payloads(chosen_files)
                 try:
                     current.set_input_files(upload_payload)
+                    upload_idle = self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
+                    if not upload_idle:
+                        logger.warning(
+                            "[gThree] 上传后等待空闲超时，不计入已上传: label=%s files=%s",
+                            label_text[:80],
+                            [path.rsplit("/", 1)[-1] for path in chosen_files],
+                        )
+                        continue
                     used.update(chosen_files)
                     result["uploaded"] = int(result["uploaded"]) + 1
                     if len(chosen_files) > 1:
@@ -395,7 +410,6 @@ class GuaranteeUploadMixin:  # pragma: no cover
                         result["uploads"].append(
                             {"index": i, "label": label_text[:80], "file": chosen_files[0].rsplit("/", 1)[-1]}
                         )
-                    self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
                     _random_wait(1.8, 2.8)
                 except Exception:
                     logger.debug("批量上传材料文件失败（已忽略）", exc_info=True)
@@ -410,7 +424,7 @@ class GuaranteeUploadMixin:  # pragma: no cover
                     for kw in ("起诉状", "起诉书", "起诉")
                 )
             ),
-            items[0]["path"] if items else "",
+            "",
         )
 
         for _ in range(12):
@@ -421,7 +435,7 @@ class GuaranteeUploadMixin:  # pragma: no cover
                 break
 
             errors = self._get_visible_form_errors()  # type: ignore[attr-defined]
-            if any("请上传起诉" in err for err in errors):
+            if complaint_path and any("请上传起诉" in err for err in errors):
                 for j in range(total_inputs):
                     candidate = file_inputs.nth(j)
                     try:
@@ -455,7 +469,7 @@ class GuaranteeUploadMixin:  # pragma: no cover
                             }
                         )
                         _random_wait(1.8, 2.4)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OSError, RuntimeError):
                         logger.debug("重试上传起诉状失败（已忽略）", exc_info=True)
                         continue
 
@@ -532,7 +546,7 @@ class GuaranteeUploadMixin:  # pragma: no cover
                                     )
                                     _random_wait(1.6, 2.2)
                                     break
-                                except (TypeError, ValueError):
+                                except (TypeError, ValueError, OSError, RuntimeError):
                                     logger.debug("兜底上传身份证明材料失败（已忽略）", exc_info=True)
                                     continue
 
@@ -601,7 +615,7 @@ class GuaranteeUploadMixin:  # pragma: no cover
                                     }
                                 )
                                 break
-                            except (TypeError, ValueError):
+                            except (TypeError, ValueError, OSError, RuntimeError):
                                 logger.debug("最终重试上传身份证明材料失败（已忽略）", exc_info=True)
                                 continue
 
@@ -632,8 +646,17 @@ class GuaranteeUploadMixin:  # pragma: no cover
         if not retry_files:
             return False
 
-        uploaded = False
+        target_hints: list[str] = []
+        for err in self._get_visible_form_errors():  # type: ignore[attr-defined]
+            match = re.search(r"请上传【(.+?)】的身份证明材料", err)
+            if not match:
+                continue
+            hint = str(match.group(1) or "").strip()
+            if hint and hint not in target_hints:
+                target_hints.append(hint)
+
         file_inputs = self.page.locator("input[type='file']")
+        matched_inputs: list[tuple[Any, str]] = []
         for i in range(file_inputs.count()):
             candidate = file_inputs.nth(i)
             try:
@@ -657,20 +680,32 @@ class GuaranteeUploadMixin:  # pragma: no cover
 
             if "申请人-" not in label_text or "-法人" not in label_text:
                 continue
+            if target_hints and not any(hint in label_text for hint in target_hints):
+                continue
+            matched_inputs.append((candidate, label_text))
 
+        if not target_hints and len(matched_inputs) > 1:
+            logger.warning(
+                "担保上传：多个申请人法人槽位但错误提示未指明当事人，已跳过身份材料重试: count=%s",
+                len(matched_inputs),
+            )
+            return False
+
+        uploaded = False
+        for candidate, _label_text in matched_inputs:
             try:
                 candidate.set_input_files(self._build_file_payloads(retry_files))
-                uploaded = True
-                self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
-                _random_wait(2.0, 2.8)
+                if self._wait_upload_idle(timeout_ms=90000):  # type: ignore[attr-defined]
+                    uploaded = True
+                    _random_wait(2.0, 2.8)
             except Exception:
                 for single_path in retry_files:
                     try:
                         candidate.set_input_files(self._build_file_payload(single_path))
-                        uploaded = True
-                        self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
-                        _random_wait(1.8, 2.4)
-                        break
+                        if self._wait_upload_idle(timeout_ms=90000):  # type: ignore[attr-defined]
+                            uploaded = True
+                            _random_wait(1.8, 2.4)
+                            break
                     except Exception:
                         logger.debug("重试上传材料文件失败（已忽略）", exc_info=True)
                         continue
@@ -687,12 +722,6 @@ class GuaranteeUploadMixin:  # pragma: no cover
                 display_name = entry.get("original_name", "") or entry["path"].rsplit("/", 1)[-1]
                 if any(kw in display_name for kw in ["证据", "明细", "清单"]):
                     evidence_files.append(entry["path"])
-
-        if not evidence_files:
-            for entry in self._material_items:
-                evidence_files.append(entry["path"])
-                if len(evidence_files) >= 3:
-                    break
 
         if not evidence_files:
             return False
@@ -725,17 +754,17 @@ class GuaranteeUploadMixin:  # pragma: no cover
 
             try:
                 candidate.set_input_files(self._build_file_payloads(evidence_files))
-                uploaded = True
-                self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
-                _random_wait(2.0, 2.8)
+                if self._wait_upload_idle(timeout_ms=90000):  # type: ignore[attr-defined]
+                    uploaded = True
+                    _random_wait(2.0, 2.8)
             except Exception:
                 for single_path in evidence_files:
                     try:
                         candidate.set_input_files(self._build_file_payload(single_path))
-                        uploaded = True
-                        self._wait_upload_idle(timeout_ms=90000)  # type: ignore[attr-defined]
-                        _random_wait(1.8, 2.4)
-                        break
+                        if self._wait_upload_idle(timeout_ms=90000):  # type: ignore[attr-defined]
+                            uploaded = True
+                            _random_wait(1.8, 2.4)
+                            break
                     except Exception:
                         logger.debug("重试上传证据材料失败（已忽略）", exc_info=True)
                         continue
