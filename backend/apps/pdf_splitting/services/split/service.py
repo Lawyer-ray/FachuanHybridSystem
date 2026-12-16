@@ -1031,23 +1031,26 @@ class PdfSplitService:
         storage.write_json(storage.pages_json_path, [])
         storage.write_json(storage.segments_json_path, [asdict(item) for item in drafts])
 
-        PdfSplitSegment.objects.filter(job=job).delete()
-        PdfSplitSegment.objects.bulk_create(
-            [
-                PdfSplitSegment(
-                    job=job,
-                    order=item.order,
-                    page_start=item.page_start,
-                    page_end=item.page_end,
-                    segment_type=item.segment_type,
-                    filename=item.filename,
-                    confidence=item.confidence,
-                    source_method=item.source_method,
-                    review_flag=item.review_flag,
-                )
-                for item in drafts
-            ]
-        )
+        # B174-01：与 `_persist_analysis` 的 S16-13 写法一致，delete + bulk_create 同事务，
+        # 避免两步之间失败把该任务的分段全部丢光。
+        with transaction.atomic():
+            PdfSplitSegment.objects.filter(job=job).delete()
+            PdfSplitSegment.objects.bulk_create(
+                [
+                    PdfSplitSegment(
+                        job=job,
+                        order=item.order,
+                        page_start=item.page_start,
+                        page_end=item.page_end,
+                        segment_type=item.segment_type,
+                        filename=item.filename,
+                        confidence=item.confidence,
+                        source_method=item.source_method,
+                        review_flag=item.review_flag,
+                    )
+                    for item in drafts
+                ]
+            )
 
         PdfSplitJob.objects.filter(id=job.id).update(
             status=PdfSplitJobStatus.REVIEW_REQUIRED,

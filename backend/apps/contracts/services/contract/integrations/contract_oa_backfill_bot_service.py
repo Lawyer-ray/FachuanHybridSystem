@@ -269,21 +269,24 @@ class ContractOaBackfillBotService:
         schedule_service = ScheduleQueryService()
         # 同名 create 会 raise IntegrityError（见 create_interval_schedule 的守卫），
         # 所以这里必须先删同名再建，否则改间隔会直接炸在构建阶段。
-        deleted = schedule_service.delete_schedules(name=schedule_name)
-        # 返回的是 Schedule 的 pk，只用于日志；落库的是**调度名**（与字段名一致、且确定性可推导）。
-        # 存 pk 会变成「字段叫 name 存的是 id」，删/查都得反推，实际操作一个都做不到。
-        schedule_id = str(
-            schedule_service.create_interval_schedule(
-                func=BOT_TASK_PATH,
-                name=schedule_name,
-                minutes=int(bot.interval_minutes),
-                args=str(bot.id),
+        # 删 / 建 / 写 schedule_name 必须同事务：create 或 update 失败时回滚已删除的旧调度，
+        # 否则旧调度已删、新调度未建，机器人仍 is_enabled=True 却不会再定时运行。
+        with transaction.atomic():
+            deleted = schedule_service.delete_schedules(name=schedule_name)
+            # 返回的是 Schedule 的 pk，只用于日志；落库的是**调度名**（与字段名一致、且确定性可推导）。
+            # 存 pk 会变成「字段叫 name 存的是 id」，删/查都得反推，实际操作一个都做不到。
+            schedule_id = str(
+                schedule_service.create_interval_schedule(
+                    func=BOT_TASK_PATH,
+                    name=schedule_name,
+                    minutes=int(bot.interval_minutes),
+                    args=str(bot.id),
+                )
             )
-        )
-        ContractOaBackfillBot.objects.filter(id=bot.id).update(
-            schedule_name=schedule_name,
-            updated_at=timezone.now(),
-        )
+            ContractOaBackfillBot.objects.filter(id=bot.id).update(
+                schedule_name=schedule_name,
+                updated_at=timezone.now(),
+            )
         bot.schedule_name = schedule_name
         logger.info(
             "contract_oa_backfill_bot_schedule_synced",

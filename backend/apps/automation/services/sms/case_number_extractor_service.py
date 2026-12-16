@@ -397,6 +397,14 @@ class CaseNumberExtractorService:
         """将不存在的案号写入案件，返回成功数量"""
         success_count = 0
 
+        # 生产注入的 CaseNumberServiceAdapter 只有 create_number_internal，无 create_number
+        create_number = getattr(case_number_svc, "create_number", None) or getattr(
+            case_number_svc, "create_number_internal", None
+        )
+        if create_number is None:
+            logger.warning("案号服务缺少 create_number/create_number_internal，跳过写入: Case ID=%s", case_id)
+            return 0
+
         for case_number in case_numbers:
             normalized = case_number_svc.normalize_case_number(case_number)
             if not normalized:
@@ -408,7 +416,7 @@ class CaseNumberExtractorService:
                 continue
 
             try:
-                case_number_svc.create_number(
+                create_number(
                     case_id=case_id,
                     number=normalized,
                     remarks=f"从法院短信自动提取 (SMS ID: {sms_id})",

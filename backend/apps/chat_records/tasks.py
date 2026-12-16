@@ -276,6 +276,7 @@ def extract_recording_frames_task(  # pragma: no cover
             state = DedupState(
                 existing_sha256=set(
                     ChatRecordScreenshot.objects.filter(project_id=recording.project_id)
+                    .exclude(source=ScreenshotSource.EXTRACT)
                     .exclude(sha256="")
                     .values_list("sha256", flat=True)
                 ),

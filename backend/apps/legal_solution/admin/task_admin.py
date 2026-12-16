@@ -188,6 +188,10 @@ class SolutionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             raise Http404("任务不存在")
         return task
 
+    def get_queryset(self, request: HttpRequest) -> QuerySet[SolutionTask, SolutionTask]:  # pragma: no cover
+        """律所隔离：非 superuser 仅可见本所（创建人/凭证归属）的任务。"""
+        return self._filter_law_firm(request, super().get_queryset(request))
+
     def _filter_law_firm(
         self, request: HttpRequest, qs: QuerySet[SolutionTask, SolutionTask]
     ) -> QuerySet[SolutionTask, SolutionTask]:  # pragma: no cover
