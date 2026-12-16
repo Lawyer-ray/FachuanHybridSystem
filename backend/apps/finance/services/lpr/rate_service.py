@@ -65,6 +65,23 @@ class PrincipalPeriod:
     principal: Decimal
 
 
+def _read_rates_payload() -> list[dict[str, Any]]:
+    """读 LPR 全量行（供缓存的 payload 构造；模块级纯函数）。"""
+    from apps.finance.models.lpr_rate import LPRRate
+
+    rows = LPRRate.objects.order_by("-effective_date").values(
+        "id",
+        "effective_date",
+        "rate_1y",
+        "rate_5y",
+        "source",
+        "is_auto_synced",
+        "created_at",
+        "updated_at",
+    )
+    return cast("list[dict[str, Any]]", list(rows))
+
+
 class LPRRateService:
     """LPR利率查询服务."""
 
@@ -106,7 +123,7 @@ class LPRRateService:
         写路径（seed / 同步任务）负责显式失效；pytest 下直查防串。
         """
         if _in_pytest():
-            return self._read_rates_payload()
+            return _read_rates_payload()
         try:
             cached = cache.get(_RATES_PAYLOAD_CACHE_KEY)
         except CACHE_ERRORS:
@@ -114,28 +131,12 @@ class LPRRateService:
             cached = None
         if isinstance(cached, list):
             return cached
-        payload = self._read_rates_payload()
+        payload = _read_rates_payload()
         try:
             cache.set(_RATES_PAYLOAD_CACHE_KEY, payload, timeout=_RATES_PAYLOAD_TTL)
         except CACHE_ERRORS:
             logger.debug("写入 LPR 利率列表缓存失败", exc_info=True)
         return payload
-
-    @staticmethod
-    def _read_rates_payload() -> list[dict[str, Any]]:
-        from apps.finance.models.lpr_rate import LPRRate
-
-        rows = LPRRate.objects.order_by("-effective_date").values(
-            "id",
-            "effective_date",
-            "rate_1y",
-            "rate_5y",
-            "source",
-            "is_auto_synced",
-            "created_at",
-            "updated_at",
-        )
-        return cast("list[dict[str, Any]]", list(rows))
 
     def rate_at_from_snapshot(
         self, snapshot: list[tuple[date, Decimal, Decimal]], query_date: date

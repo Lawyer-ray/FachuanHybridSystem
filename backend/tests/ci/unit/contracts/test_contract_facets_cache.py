@@ -148,4 +148,5 @@ class TestContractFacetsCache:
     def test_invalidate_tolerates_cache_backend_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(contract_query_service_module, "cache", _BrokenCache())
         # 写侧失效失败不得抛异常：读侧 TTL（300s）兜底
-        contract_query_service_module.invalidate_contract_facets_cache()
+        result = contract_query_service_module.invalidate_contract_facets_cache()
+        assert result is None

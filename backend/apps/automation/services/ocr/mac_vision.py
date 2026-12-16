@@ -66,33 +66,33 @@ def _vision_rect_to_bbox(rect: Any) -> list[int]:
     ]
 
 
+def _build_vision_request(Vision: Any) -> Any:
+    """构造 accurate 档文本识别请求（recognitionLevel/language 锚点不可改）。"""
+    request = Vision.VNRecognizeTextRequest.alloc().init()
+    request.setRecognitionLevel_(_RECOGNITION_LEVEL_ACCURATE)
+    request.setUsesLanguageCorrection_(True)
+    request.setRecognitionLanguages_(_RECOGNITION_LANGUAGES)
+    return request
+
+
+def _vision_handler_from_bytes(image_bytes: bytes) -> tuple[Any, Any]:
+    """纯内存构造 VNImageRequestHandler（NSData 直传，不落临时文件）。"""
+    Vision = importlib_import("Vision")
+    Foundation = importlib_import("Foundation")
+    nsdata = Foundation.NSData.dataWithBytes_length_(image_bytes, len(image_bytes))
+    handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(nsdata, None)
+    return handler, Vision
+
+
 class MacVisionOCREngine:
     """macOS Vision OCR（zh-Hans + en-US，accurate 档）。
 
     接口对齐 ``OCRService.recognize``：输入图片路径，返回识别文本（行以换行拼接）。
     """
 
-    @staticmethod
-    def _build_request(Vision: Any) -> Any:
-        """构造 accurate 档文本识别请求（recognitionLevel/language 锚点不可改）。"""
-        request = Vision.VNRecognizeTextRequest.alloc().init()
-        request.setRecognitionLevel_(_RECOGNITION_LEVEL_ACCURATE)
-        request.setUsesLanguageCorrection_(True)
-        request.setRecognitionLanguages_(_RECOGNITION_LANGUAGES)
-        return request
-
-    @staticmethod
-    def _handler_from_bytes(image_bytes: bytes) -> tuple[Any, Any]:
-        """纯内存构造 VNImageRequestHandler（NSData 直传，不落临时文件）。"""
-        Vision = importlib_import("Vision")
-        Foundation = importlib_import("Foundation")
-        nsdata = Foundation.NSData.dataWithBytes_length_(image_bytes, len(image_bytes))
-        handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(nsdata, None)
-        return handler, Vision
-
     def _perform_ocr(self, handler: Any, Vision: Any) -> list[Any]:
         """执行文本识别请求，返回 observation 列表（Vision 原顺序）。"""
-        request = self._build_request(Vision)
+        request = _build_vision_request(Vision)
         ok, error = handler.performRequests_error_([request], None)
         if not ok:
             raise RuntimeError(f"macOS Vision OCR 执行失败: {error}")
@@ -120,7 +120,7 @@ class MacVisionOCREngine:
 
     def recognize_bytes(self, image_bytes: bytes) -> str:
         """图片字节转写（纯内存：NSData → VNImageRequestHandler，无临时文件）。"""
-        handler, Vision = self._handler_from_bytes(image_bytes)
+        handler, Vision = _vision_handler_from_bytes(image_bytes)
         return "\n".join(self._recognize_lines(handler, Vision))
 
     def recognize_bytes_with_layout(self, image_bytes: bytes) -> list[dict[str, Any]]:
@@ -129,7 +129,7 @@ class MacVisionOCREngine:
         每项形如 ``{"bbox": [x0, y0, x1, y1], "text": str, "confidence": float}``；
         无候选文本或 bbox 退化（x1<=x0 或 y1<=y0）的 observation 跳过。
         """
-        handler, Vision = self._handler_from_bytes(image_bytes)
+        handler, Vision = _vision_handler_from_bytes(image_bytes)
         blocks: list[dict[str, Any]] = []
         for observation in self._perform_ocr(handler, Vision):
             candidates = observation.topCandidates_(1)
