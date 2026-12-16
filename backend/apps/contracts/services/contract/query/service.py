@@ -2,17 +2,107 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
+import os
 from typing import Any
 
+from django.core.cache import cache
 from django.db.models import Count, DecimalField, IntegerField, OuterRef, QuerySet, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 
 from apps.cases.models import Case
 from apps.contracts.models import Contract, ContractPayment
 from apps.core.exceptions import NotFoundError
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.core.security.access_context import AccessContext
 
 from ..domain import ContractAccessPolicy
+
+logger = logging.getLogger("apps.contracts")
+
+# facets 缓存：全库口径、与页码/筛选无关，重复请求每次都重跑 3 条全表 GROUP BY。
+# 键必须带权限 scope 摘要，否则不同用户/律所共享计数 = 越权泄露可见范围。
+_FACETS_CACHE_KEY_TEMPLATE = "contracts:facets:v1:{version}:{scope_digest}"
+_FACETS_CACHE_VERSION_KEY = "contracts:facets:ver"
+_FACETS_CACHE_TTL = 300
+
+
+def _in_pytest() -> bool:
+    """pytest 运行中绕过 facets 共享缓存：用例用 ORM 直灌数据且不走失效钩子，
+    缓存会把上一个用例（事务已回滚）的计数串给下一个。
+    与 apps/finance/services/lpr/rate_service.py 的 _in_pytest 同口径。"""
+    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
+def _scope_sort_key(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _normalize_scope_value(value: Any) -> Any:
+    """把权限 scope 归一成可稳定 JSON 序列化的结构（set 排序成列表，未知对象转类型+repr）。"""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _normalize_scope_value(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(value, (set, frozenset)):
+        return sorted((_normalize_scope_value(item) for item in value), key=_scope_sort_key)
+    if isinstance(value, (list, tuple)):
+        return [_normalize_scope_value(item) for item in value]
+    return f"{type(value).__name__}:{value!r}"
+
+
+def _facets_scope_digest(*, user: Any, org_access: dict[str, Any] | None, perm_open_access: bool) -> str:
+    """权限 scope 摘要：覆盖 access_policy.filter_queryset 读到的全部维度。
+
+    org_access 完整纳入（含 lawyers/team_ids/extra_cases 集合），未知类型由
+    _normalize_scope_value 兜成稳定字符串。
+    """
+    scope = {
+        "user_id": getattr(user, "id", None),
+        "is_authenticated": bool(getattr(user, "is_authenticated", False)),
+        "is_admin": bool(getattr(user, "is_admin", False)),
+        "law_firm_id": getattr(user, "law_firm_id", None),
+        "perm_open_access": bool(perm_open_access),
+        "org_access": org_access,
+    }
+    canonical = json.dumps(_normalize_scope_value(scope), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha1(canonical.encode("utf-8")).hexdigest()
+
+
+def _facets_cache_key(*, user: Any, org_access: dict[str, Any] | None, perm_open_access: bool) -> str | None:
+    """拼 facets 缓存键；缓存后端不可用 / scope 序列化失败返回 None（调用方回退 DB 现算）。"""
+    try:
+        version = int(cache.get(_FACETS_CACHE_VERSION_KEY) or 0)
+    except CACHE_ERRORS:
+        logger.debug("读取合同 facets 缓存版本失败，回退 DB 现算", exc_info=True)
+        return None
+    try:
+        scope_digest = _facets_scope_digest(user=user, org_access=org_access, perm_open_access=perm_open_access)
+    except (TypeError, ValueError):
+        logger.debug("合同 facets 缓存 scope 序列化失败，跳过缓存", exc_info=True)
+        return None
+    return _FACETS_CACHE_KEY_TEMPLATE.format(version=version, scope_digest=scope_digest)
+
+
+def invalidate_contract_facets_cache() -> None:
+    """合同新增/修改/删除后递增 facets 版本号，使所有权限 scope 的旧计数立即失效。
+
+    版本键不设 TTL：过期归零会让存量旧 key 在 TTL 内复活。缓存后端不可用时
+    重置/递增失败只记 debug，读侧 TTL（300s）兜底。
+    """
+    if _in_pytest():
+        return
+    try:
+        # add 失败（键不存在时置 0）再 incr，避免第一次 incr 抛 ValueError
+        cache.add(_FACETS_CACHE_VERSION_KEY, 0, timeout=None)
+        cache.incr(_FACETS_CACHE_VERSION_KEY)
+    except CACHE_ERRORS:
+        try:
+            cache.set(_FACETS_CACHE_VERSION_KEY, 1, timeout=None)
+        except CACHE_ERRORS:
+            logger.debug("合同 facets 缓存版本号递增失败，计数最多滞后 TTL", exc_info=True)
 
 
 class ContractQueryService:
@@ -215,7 +305,38 @@ class ContractQueryService:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> dict[str, Any]:
-        """筛选 chips 计数：状态（代码→数）/ 类目 / 收费（value+label+数，label 供展示、value 供过滤参数），全库口径。"""
+        """筛选 chips 计数：状态（代码→数）/ 类目 / 收费（value+label+数，label 供展示、value 供过滤参数），全库口径。
+
+        结果按权限 scope 缓存 300s；合同写入通过版本号整体失效。缓存不可用时回退 DB 现算。
+        """
+        cache_key: str | None = None
+        if not _in_pytest():
+            cache_key = _facets_cache_key(user=user, org_access=org_access, perm_open_access=perm_open_access)
+        if cache_key is not None:
+            try:
+                cached = cache.get(cache_key)
+            except CACHE_ERRORS:
+                logger.debug("读取合同 facets 缓存失败，回退 DB 现算", exc_info=True)
+                cached = None
+            if isinstance(cached, dict):
+                return cached
+
+        facets = self._compute_contract_facets(user=user, org_access=org_access, perm_open_access=perm_open_access)
+
+        if cache_key is not None:
+            try:
+                cache.set(cache_key, facets, timeout=_FACETS_CACHE_TTL)
+            except CACHE_ERRORS:
+                logger.debug("写入合同 facets 缓存失败", exc_info=True)
+        return facets
+
+    def _compute_contract_facets(
+        self,
+        *,
+        user: Any | None = None,
+        org_access: dict[str, Any] | None = None,
+        perm_open_access: bool = False,
+    ) -> dict[str, Any]:
         base = self.access_policy.filter_queryset(
             qs=Contract.objects.all(),
             user=user,

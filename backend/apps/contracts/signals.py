@@ -1,6 +1,6 @@
 """Contracts 模块信号处理器。
 
-处理合同相关模型删除时的物理文件清理。
+处理合同相关模型删除时的物理文件清理，以及合同写入后的 facets 计数缓存失效。
 兜底方案：service 层的 delete 方法已做清理，但 cascade 删除或直接 ORM 删除会绕过 service 层。
 """
 
@@ -10,10 +10,19 @@ import logging
 from typing import Any
 
 from django.db import transaction
-from django.db.models.signals import post_delete
+from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
 logger = logging.getLogger("apps.contracts")
+
+
+@receiver(post_save, sender="contracts.Contract")
+@receiver(post_delete, sender="contracts.Contract")
+def _invalidate_contract_facets_cache(sender: Any, instance: Any, **kwargs: Any) -> None:
+    """合同写入/删除后让 facets 计数缓存整体失效（覆盖 service / admin / 直接 ORM 路径）。"""
+    from apps.contracts.services.contract.query.service import invalidate_contract_facets_cache
+
+    invalidate_contract_facets_cache()
 
 
 @receiver(post_delete, sender="contracts.FinalizedMaterial")
