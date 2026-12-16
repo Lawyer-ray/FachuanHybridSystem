@@ -138,18 +138,47 @@ def capture(
     raise RuntimeError(f"无法为 {subpath} 分配快照版本号（并发写入过多）") from last_error
 
 
-def list_snapshots(*, kind: str, owner_id: int, subpath: str, limit: int = 50) -> list[DocSnapshot]:
-    """该文件的快照时间线（新→旧）。"""
+def _ensure_owner_access(*, kind: str, owner_id: int, user: Any, org_access: Any) -> None:
+    """按 `(kind, owner_id)` 做行级 ACL，与写通道 `write_service.browse_for` 同一套策略。
+
+    `user is None` 只用于内部调用/单测（保持旧行为）；API 层恒传登录用户。
+    """
+    if user is None:
+        return
+    if kind == "case":
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        CaseAccessPolicy().ensure_access(case_id=owner_id, user=user, org_access=org_access)
+        return
+    if kind == "contract":
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        ContractAccessPolicy().ensure_access(contract_id=owner_id, user=user, org_access=org_access)
+        return
+    from apps.core.exceptions import ValidationException
+
+    raise ValidationException(message=f"不支持的所属类型：{kind}", errors={"kind": kind})
+
+
+def list_snapshots(
+    *, kind: str, owner_id: int, subpath: str, limit: int = 50, user: Any = None, org_access: Any = None
+) -> list[DocSnapshot]:
+    """该文件的快照时间线（新→旧）。无权访问所属合同/案件时抛 403。"""
+    _ensure_owner_access(kind=kind, owner_id=owner_id, user=user, org_access=org_access)
     return list(
         DocSnapshot.objects.filter(owner_kind=kind, owner_id=owner_id, subpath=subpath).order_by("-seq")[:limit]
     )
 
 
-def latest(*, kind: str, owner_id: int, subpath: str) -> DocSnapshot | None:
+def latest(*, kind: str, owner_id: int, subpath: str, user: Any = None, org_access: Any = None) -> DocSnapshot | None:
+    _ensure_owner_access(kind=kind, owner_id=owner_id, user=user, org_access=org_access)
     return DocSnapshot.objects.filter(owner_kind=kind, owner_id=owner_id, subpath=subpath).order_by("-seq").first()
 
 
-def find_by_seq(*, kind: str, owner_id: int, subpath: str, seq: int) -> DocSnapshot | None:
+def find_by_seq(
+    *, kind: str, owner_id: int, subpath: str, seq: int, user: Any = None, org_access: Any = None
+) -> DocSnapshot | None:
+    _ensure_owner_access(kind=kind, owner_id=owner_id, user=user, org_access=org_access)
     return DocSnapshot.objects.filter(owner_kind=kind, owner_id=owner_id, subpath=subpath, seq=seq).first()
 
 
@@ -179,7 +208,7 @@ def restore(
     """
     from . import write_service
 
-    target = find_by_seq(kind=kind, owner_id=owner_id, subpath=subpath, seq=seq)
+    target = find_by_seq(kind=kind, owner_id=owner_id, subpath=subpath, seq=seq, user=user, org_access=org_access)
     if target is None:
         return {"restored": False, "reason": f"找不到第 {seq} 版快照"}
 

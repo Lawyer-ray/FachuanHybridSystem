@@ -59,7 +59,12 @@ class AccountCredentialService:
 
         # 权限过滤：凭证为个人外部账号口令，可见面限本人 + 同律师团队 + 管理员
         # （原口径为「同律所」，会把全所同事的账号密码暴露给任意律师）
-        if not is_admin_user(user):
+        if is_admin_user(user):
+            # superuser 全量；is_admin（非 superuser）仅本所
+            if not getattr(user, "is_superuser", False):
+                law_firm_id = getattr(user, "law_firm_id", None)
+                qs = qs.none() if law_firm_id is None else qs.filter(lawyer__law_firm_id=law_firm_id)
+        else:
             visible_lawyer_ids = self._visible_credential_owner_ids(user)
             qs = qs.filter(lawyer_id__in=visible_lawyer_ids)
 

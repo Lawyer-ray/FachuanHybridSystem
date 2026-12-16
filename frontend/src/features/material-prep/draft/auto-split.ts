@@ -177,6 +177,7 @@ export function applyAutoSplitPreservingEdits(
     if (best) {
       best.md = old.md
       best.pageSpans = old.pageSpans
+      best.manualEdit = old.manualEdit
     }
   }
 

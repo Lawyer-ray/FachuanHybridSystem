@@ -196,9 +196,11 @@ def list_selectable_contracts(request: HttpRequest, search: str = "", limit: int
     系统永远不推荐的项目。
     """
     from apps.contracts.services.payment.intake_service import selectable_contracts
+    from apps.core.security import get_request_access_context
 
+    ctx = get_request_access_context(request)
     rows = []
-    for contract in selectable_contracts(search=search)[: max(1, min(limit, 200))]:
+    for contract in selectable_contracts(search=search, access_ctx=ctx)[: max(1, min(limit, 200))]:
         fixed = contract.fixed_amount
         paid = getattr(contract, "paid_total", None)
         outstanding = None

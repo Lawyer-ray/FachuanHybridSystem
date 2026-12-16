@@ -386,10 +386,12 @@ def list_selectable_contracts(request: HttpRequest, search: str = "", limit: int
     否则会出现"下拉里能选、但自动匹配永远不选"的自相矛盾。
     """
     from apps.contracts.services.payment.intake_service import selectable_contracts
+    from apps.core.security import get_request_access_context
 
     # exclude_fully_paid=False：与发票匹配器同口径（收满的项目也要能选，
     # 否则“下拉里选不到、自动也不推”的项目就彻底不能开票了）
-    rows = selectable_contracts(search=search, exclude_fully_paid=False)[: max(1, min(limit, 100))]
+    ctx = get_request_access_context(request)
+    rows = selectable_contracts(search=search, exclude_fully_paid=False, access_ctx=ctx)[: max(1, min(limit, 100))]
     return [
         {
             "id": contract.pk,

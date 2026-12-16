@@ -281,6 +281,16 @@ def get_reminder(request: Any, reminder_id: int) -> Any:  # pragma: no cover
         case_id=reminder.case_id,
         case_log_id=reminder.case_log_id,
     )
+    if reminder.is_global:
+        # 安全审计 B250-01：全局提醒三关联全空，_ensure_target_access 是空操作；
+        # 读权限必须与 /list、日历同口径（创建人本人 / 管理员）。
+        from apps.core.exceptions import PermissionDenied
+
+        from ..models import Reminder
+        from ..services.reminder_read_scope import scope_reminders_for_context
+
+        if not scope_reminders_for_context(Reminder.objects.filter(pk=reminder.pk), ctx).exists():
+            raise PermissionDenied(message="无权限查看该提醒", code="REMINDER_ACCESS_DENIED")
     return reminder
 
 
