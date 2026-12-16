@@ -4,6 +4,8 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+from django.db import transaction
+
 from apps.automation.models import CourtSMS
 
 if TYPE_CHECKING:
@@ -29,43 +31,52 @@ class SMSCaseBindingMixin:
             logger.error("SMS %s 没有关联案件，无法创建绑定", sms.id)
             return False
 
+        # 快照旧日志：回滚后要把内存外键一并还原（调用方随后会整行 sms.save()）
+        old_case_log = getattr(sms, "case_log", None)
         try:
-            # 软解绑旧的 case_log（不删日志、不删附件），避免重新绑定时文书重复
-            self._unbind_old_case_log(sms)
+            with transaction.atomic():
+                # 软解绑旧的 case_log（不删日志、不删附件），避免重新绑定时文书重复
+                self._unbind_old_case_log(sms)
 
-            from apps.core.dependencies.automation_sms_wiring import build_sms_case_log_service
+                from apps.core.dependencies.automation_sms_wiring import build_sms_case_log_service
 
-            case_log_service = build_sms_case_log_service()
-            logger.info("获取 case_log_service 成功: SMS ID=%s", sms.id)
+                case_log_service = build_sms_case_log_service()
+                logger.info("获取 case_log_service 成功: SMS ID=%s", sms.id)
 
-            admin_lawyer_dto = self.lawyer_service.get_admin_lawyer()
-            if not admin_lawyer_dto:
-                logger.error("未找到管理员用户，无法创建案件日志")
-                return False
+                admin_lawyer_dto = self.lawyer_service.get_admin_lawyer()
+                if not admin_lawyer_dto:
+                    logger.error("未找到管理员用户，无法创建案件日志")
+                    # 回滚本次解绑，避免「旧绑定已清空、新日志没建成」的半截状态。
+                    transaction.set_rollback(True)
+                    sms.case_log = old_case_log
+                    return False
 
-            logger.info("获取管理员律师成功: %s, ID=%s", admin_lawyer_dto.real_name, admin_lawyer_dto.id)
+                logger.info("获取管理员律师成功: %s, ID=%s", admin_lawyer_dto.real_name, admin_lawyer_dto.id)
 
-            system_user = self.lawyer_service.get_lawyer_model(admin_lawyer_dto.id)
-            logger.info("获取系统用户成功: SMS ID=%s", sms.id)
+                system_user = self.lawyer_service.get_lawyer_model(admin_lawyer_dto.id)
+                logger.info("获取系统用户成功: SMS ID=%s", sms.id)
 
-            if sms.case_numbers:
-                logger.info("开始添加案号到案件: SMS ID=%s, 案号=%s", sms.id, sms.case_numbers)
-                self._add_case_numbers_to_case(sms)
+                if sms.case_numbers:
+                    logger.info("开始添加案号到案件: SMS ID=%s, 案号=%s", sms.id, sms.case_numbers)
+                    self._add_case_numbers_to_case(sms)
 
-            logger.info("开始创建案件日志: SMS ID=%s, Case ID=%s", sms.id, sms.case.id)
-            case_log = case_log_service.create_log(
-                case_id=sms.case.id,
-                content=f"收到法院短信：{sms.content}",
-                user=system_user,
-            )
+                logger.info("开始创建案件日志: SMS ID=%s, Case ID=%s", sms.id, sms.case.id)
+                case_log = case_log_service.create_log(
+                    case_id=sms.case.id,
+                    content=f"收到法院短信：{sms.content}",
+                    user=system_user,
+                )
 
-            sms.case_log = case_log
-            sms.save()
+                sms.case_log = case_log
+                sms.save()
 
-            logger.info("案件绑定创建成功: SMS ID=%s, CaseLog ID=%s", sms.id, case_log.id)
+                logger.info("案件绑定创建成功: SMS ID=%s, CaseLog ID=%s", sms.id, case_log.id)
             return True
 
         except Exception as e:
+            # 事务已回滚；同步还原内存里的 case_log，避免调用方随后的整行 sms.save()
+            # 把刚被回滚掉的空 case_log 又写回库里。
+            sms.case_log = old_case_log
             logger.exception("创建案件绑定失败: SMS ID=%s, 错误: %s", sms.id, e)
             return False
 
