@@ -32,8 +32,13 @@ from django.utils import timezone
 
 from apps.contracts.models import ContractFinanceLog, ContractPayment, IntakeStatus, LogLevel, PaymentIntake
 from apps.contracts.services.payment.intake_eligibility import (
+    EXCLUDED_ARCHIVED,
+    EXCLUDED_CASE_CLOSED,
+    EXCLUDED_LABELS,
+    EXCLUDED_UNSIGNED,
     eligible_contract_qs,
     evidence_fingerprint,
+    ineligible_reason,
     with_paid_total,
 )
 
@@ -135,6 +140,11 @@ def confirm_intake(*, intake_id: int, contract_id: int | None, user: Any, note: 
 
     # 已收合计：用行锁后的实时值判断是否超付
     paid_total = contract.payments.aggregate(total=Sum("amount")).get("total") or Decimal("0")
+    # 目标合同资格校验：归档/未签约/案件已结案不能承接这笔到账；
+    # 已收满（超付）仍放行——只告警不阻断（财务上多收了钱不该被系统拒绝记录）
+    ineligible = ineligible_reason(contract, paid_total=paid_total)
+    if ineligible in (EXCLUDED_ARCHIVED, EXCLUDED_UNSIGNED, EXCLUDED_CASE_CLOSED):
+        raise ValidationException(f"{EXCLUDED_LABELS[ineligible]}，不能承接这笔到账")
     over_paid = contract.fixed_amount is not None and paid_total >= contract.fixed_amount
 
     payment = ContractPayment.objects.create(

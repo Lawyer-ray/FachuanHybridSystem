@@ -91,11 +91,13 @@ def _comments_part(doc: Any) -> _CommentsPart:
             target = rel.target_part
             if isinstance(target, _CommentsPart):
                 return target
-            # 已有但类型不认识：包一层，保住原有 XML
+            # 已有但类型不认识：包一层，保住原有 XML，并把同 rId 的关系改指向
+            # wrapped，否则后续写入落在孤立对象上、保存时不落盘
             from lxml import etree
 
             element = etree.fromstring(target.blob)
             wrapped = _CommentsPart(target.partname, CT.WML_COMMENTS, element, document_part.package)
+            document_part.rels.add_relationship(RT.COMMENTS, wrapped, rel.rId)
             return wrapped
 
     element = OxmlElement("w:comments")

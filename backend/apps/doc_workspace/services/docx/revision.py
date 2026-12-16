@@ -216,8 +216,21 @@ def apply_revision(
             )
 
     deleted_chars: list[str] = []
-    anchor: Any | None = None
     stripped_runs: list[tuple[Any, Any]] = []
+
+    # 插入点必须在手术前定：被覆盖的首个顶层元素在循环里会被拆掉/移除，
+    # 事后再找它只会得到 None（旧实现因此把 del/ins 追到段尾）。
+    # 位置取首个被覆盖顶层元素的段落子下标；若它保留了前缀（部分覆盖的直接
+    # run，或 w:ins 内有未覆盖的前导 run），修订块落在这个前缀之后。
+    first = covered[0]
+    first_local_start = max(start, first.start) - first.start
+    first_top = _top_level_of(first, paragraph)
+    first_index = list(paragraph._element).index(first_top)
+    first_has_prefix = first_local_start > 0
+    if first.in_ins and not first_has_prefix:
+        first_token_index = next(i for i, t in enumerate(tokens) if t is first)
+        first_has_prefix = first_token_index > 0 and tokens[first_token_index - 1].parent is first.parent
+    position = first_index + (1 if first_has_prefix else 0)
 
     for tok in covered:
         local_start = max(start, tok.start) - tok.start
@@ -230,9 +243,6 @@ def apply_revision(
             stripped_runs.append((tok.run, tok.parent))
         else:
             deleted_chars.append(tok.text[local_start:local_end])
-
-        if anchor is None:
-            anchor = _top_level_of(tok, paragraph)
 
         if whole:
             tok.parent.remove(tok.run)
@@ -256,27 +266,15 @@ def apply_revision(
         replacement, author=author, date=stamp, rev_id=rev_id + (1 if deleted else 0), source_run=source_run
     )
 
-    position = _index_of(paragraph, anchor)
+    insert_at = min(position, len(paragraph._element))
     for elem in (new_del, new_ins):
         if elem is None:
             continue
-        if position is None:
-            paragraph._element.append(elem)
-        else:
-            paragraph._element.insert(position, elem)
-            position += 1
+        paragraph._element.insert(insert_at, elem)
+        insert_at += 1
 
     written = tuple(e for e in (rev_id if deleted else None, rev_id + (1 if deleted else 0)) if e is not None)
     return RevisionResult(ok=True, how=how, rev_ids=written)
-
-
-def _index_of(paragraph: Paragraph, elem: Any | None) -> int | None:
-    if elem is None:
-        return None
-    for i, child in enumerate(paragraph._element):
-        if child is elem:
-            return i
-    return None
 
 
 def _span_of(paragraph: Paragraph, original: str) -> tuple[str, tuple[int, int]] | None:
