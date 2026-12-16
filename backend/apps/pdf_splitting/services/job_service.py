@@ -11,11 +11,12 @@ from typing import Any
 import pymupdf as fitz
 from django.core.files import File
 from django.core.files.uploadedfile import UploadedFile
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from apps.core.dependencies.core import build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.core.services.storage_service import normalize_to_media_rel, sanitize_upload_filename
 from apps.pdf_splitting.models import (
     PdfSplitCloudBackend,
@@ -85,6 +86,19 @@ _TERMINAL_STATUSES = frozenset(
         PdfSplitJobStatus.CANCELLED,
     }
 )
+
+#: 不可再被 worker 收口改写的终态（review_required 不在内：它还能再次确认导出）。
+_FINAL_JOB_STATUSES = frozenset(
+    {
+        PdfSplitJobStatus.COMPLETED,
+        PdfSplitJobStatus.FAILED,
+        PdfSplitJobStatus.CANCELLED,
+    }
+)
+
+#: 导出任务派发（django-q 入队）可预期的失败族：ORM broker 的数据库错误 + Redis broker 的
+#: RedisError / 网络错误等（CACHE_ERRORS 覆盖该失败族，见 apps/core/infrastructure/cache.py）。
+_EXPORT_SUBMIT_ERRORS: tuple[type[BaseException], ...] = (DatabaseError, *CACHE_ERRORS)
 
 
 def _elapsed_seconds_for(job: PdfSplitJob) -> int | None:
@@ -215,7 +229,11 @@ def _layout_signals_payload(signals: Any) -> dict[str, Any] | None:
     """
     if signals is None:
         return None
-    if not isinstance(signals, dict) and not hasattr(signals, "mid_page_cuts"):
+    if isinstance(signals, dict):
+        # 字典缺 mid_page_cuts（空对象或旧形状）同样是「没有可用版面」，不能补成空切点
+        if "mid_page_cuts" not in signals:
+            return None
+    elif not hasattr(signals, "mid_page_cuts"):
         # 不认识的形状（旧产物写坏成字符串/数字等）：按「这页没有信号」处理，不编字段
         return None
     raw_cuts = _signal_field(signals, "mid_page_cuts")
@@ -549,28 +567,22 @@ class PdfSplitJobService:
         # 材料包归属已于 2026-11-26 补齐：端点收 `pack_message_id`，任务落库时记下
         # 自己是哪个包提交的（`PdfSplitJob.pack_message_id`），同包才允许复用。
         # 属主收敛仍然保留——它管的是「跨账号」，包过滤管的是「跨材料包」，两件事。
-        latest = queryset.order_by("-created_at").first()
+        # 属主过滤必须下推到查询里：先取全库最新再判属主时，他人较新的任务会遮蔽
+        # 本人已完成的旧任务，非管理员拿到 None → 前端新建并重跑整本 OCR。
+        if user is None:
+            return None
+        from apps.core.security.admin_access import is_admin_user
 
-        if latest is None or user is None:
+        if not is_admin_user(user):
+            queryset = queryset.filter(created_by_id=getattr(user, "id", None))
+        latest = queryset.order_by("-created_at").first()
+        if latest is None:
             return None
         # 命中的是哪个判据：没有它，前端分不清「内容相同，可直接用」与
         # 「只是同名同页数，按旧口径复用」——后者正是新版被误复用的风险点。
         reuse_basis = "sha256" if source_hash else "name+pages"
-        if latest.created_by_id == getattr(user, "id", None):
-            _record_reuse_basis(latest, reuse_basis)
-            return latest
-        from apps.core.security.admin_access import is_admin_user
-
-        if is_admin_user(user):
-            _record_reuse_basis(latest, reuse_basis)
-            return latest
-        logger.info(
-            "find_reusable_job 跨属主命中已拒绝复用: job=%s source=%s requested_by=%s",
-            latest.id,
-            source_name,
-            getattr(user, "id", None),
-        )
-        return None
+        _record_reuse_basis(latest, reuse_basis)
+        return latest
 
     def find_inflight_job(
         self,
@@ -724,6 +736,8 @@ class PdfSplitJobService:
     @transaction.atomic
     def confirm_segments(self, *, job_id: uuid.UUID, items: list[dict[str, Any]], user: Any = None) -> PdfSplitJob:
         job = self.get_job(job_id, user=user)
+        # 锁任务行再读状态：并发确认必须串行，否则两次都通过状态检查、各自删建分段并派发导出。
+        job = PdfSplitJob.objects.select_for_update().get(pk=job.pk)
         if job.status not in {PdfSplitJobStatus.REVIEW_REQUIRED, PdfSplitJobStatus.COMPLETED}:
             raise ValidationException(message="当前状态不允许确认导出", errors={"status": job.status})
 
@@ -768,11 +782,20 @@ class PdfSplitJobService:
         # 原实现把 submit() 写在 `@transaction.atomic` 内：django-q worker 是另一个进程，
         # 可能在「旧段已删、新段未可见」时被唤醒 → 读到错位的分段 → 导出错包。
         def _submit_export() -> None:
-            task_id = build_task_submission_service().submit(
-                "apps.pdf_splitting.tasks.export_pdf_split_job",
-                args=[str(job.id)],
-                task_name=f"pdf_split_export_{job.id}",
-            )
+            try:
+                task_id = build_task_submission_service().submit(
+                    "apps.pdf_splitting.tasks.export_pdf_split_job",
+                    args=[str(job.id)],
+                    task_name=f"pdf_split_export_{job.id}",
+                )
+            except _EXPORT_SUBMIT_ERRORS:
+                # 事务已提交为 EXPORTING；派发失败必须退回待复核，否则任务没有 worker 可跑、
+                # 重试 confirm 又被状态检查拒掉，永久停在 exporting。
+                PdfSplitJob.objects.filter(id=job.id).update(
+                    status=PdfSplitJobStatus.REVIEW_REQUIRED,
+                    error_message="导出任务派发失败，请稍后重新确认",
+                )
+                raise
             PdfSplitJob.objects.filter(id=job.id).update(task_id=str(task_id))
 
         transaction.on_commit(_submit_export)
@@ -791,7 +814,6 @@ class PdfSplitJobService:
             except Exception:
                 logger.exception("pdf_split_cancel_failed", extra={"job_id": str(job.id), "task_id": job.task_id})
 
-        updates: dict[str, Any] = {"cancel_requested": True}
         # S20-01（2026-11-23 二轮审计）：原来用「没在跑」当作「已取消」，但 Redis broker 下
         # 排队中的任务既不在 OrmQ 里、也还没有 Task 行，于是「没在跑」= True 而任务照常执行。
         # 现在只认 `dequeued`（= 确认出队成功或已结束），否则只置 `cancel_requested` 让业务侧协作取消。
@@ -799,26 +821,53 @@ class PdfSplitJobService:
             not job.task_id or bool(cancel_result.get("dequeued"))
         )
         if can_mark_cancelled:
-            updates.update(status=PdfSplitJobStatus.CANCELLED, finished_at=timezone.now())
-        PdfSplitJob.objects.filter(id=job.id).update(**updates)
+            # 条件更新：PENDING 可能在读状态后被 worker 改成 PROCESSING，不能无条件覆盖成 CANCELLED
+            updated = PdfSplitJob.objects.filter(id=job.id, status=PdfSplitJobStatus.PENDING).update(
+                cancel_requested=True, status=PdfSplitJobStatus.CANCELLED, finished_at=timezone.now()
+            )
+            if updated:
+                job.refresh_from_db()
+                return job
+        if job.status == PdfSplitJobStatus.EXPORTING:
+            # 导出中的任务取消了也不会被 worker 收尾（见 cancel_requested 即 return），
+            # 只打标记会永久停在 exporting；取消请求本身即置终态（条件更新防并发覆盖）。
+            updated = PdfSplitJob.objects.filter(id=job.id, status=PdfSplitJobStatus.EXPORTING).update(
+                cancel_requested=True, status=PdfSplitJobStatus.CANCELLED, finished_at=timezone.now()
+            )
+            if updated:
+                job.refresh_from_db()
+                return job
+        PdfSplitJob.objects.filter(id=job.id).update(cancel_requested=True)
         job.refresh_from_db()
         return job
 
     def mark_completed(self, *, job_id: uuid.UUID, export_zip_relpath: str) -> None:
-        PdfSplitJob.objects.filter(id=job_id).update(
-            status=PdfSplitJobStatus.COMPLETED,
-            progress=100,
-            export_zip_relpath=export_zip_relpath,
-            finished_at=timezone.now(),
-            error_message="",
-        )
+        with transaction.atomic():
+            queryset = PdfSplitJob.objects.filter(id=job_id)
+            current_status = queryset.select_for_update().values_list("status", flat=True).first()
+            # 迟到的回调不得把已取消/已失败/已完成的任务翻案：终态一经写入即锁死
+            if current_status is None or current_status in _FINAL_JOB_STATUSES:
+                return
+            queryset.update(
+                status=PdfSplitJobStatus.COMPLETED,
+                progress=100,
+                export_zip_relpath=export_zip_relpath,
+                finished_at=timezone.now(),
+                error_message="",
+            )
 
     def mark_failed(self, *, job_id: uuid.UUID, error_message: str) -> None:
-        PdfSplitJob.objects.filter(id=job_id).update(
-            status=PdfSplitJobStatus.FAILED,
-            error_message=error_message[:4000],
-            finished_at=timezone.now(),
-        )
+        with transaction.atomic():
+            queryset = PdfSplitJob.objects.filter(id=job_id)
+            current_status = queryset.select_for_update().values_list("status", flat=True).first()
+            # 已完成的任务不能因收尾/通知异常被翻成失败（tasks.py 的 mark_completed 仍在 try 内）
+            if current_status is None or current_status in _FINAL_JOB_STATUSES:
+                return
+            queryset.update(
+                status=PdfSplitJobStatus.FAILED,
+                error_message=error_message[:4000],
+                finished_at=timezone.now(),
+            )
 
     def _serialize_segment(
         self,
@@ -1079,7 +1128,10 @@ class PdfSplitJobService:
         """
         if isinstance(value, bool):
             return value
-        raw = str(value or "").strip().lower()
+        if value is None:
+            return True
+        # 不能用 `value or ""`：整数 0 是合法取值，会被当成空串走「默认开」
+        raw = str(value).strip().lower()
         if not raw:
             return True
         if raw in _JUDGE_ENABLED_TRUE_VALUES:

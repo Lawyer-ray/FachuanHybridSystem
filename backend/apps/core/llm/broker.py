@@ -460,11 +460,14 @@ class _RequestBudget:
         if not success and error is None:
             error = _LeaseAbandoned()
         upstream, self._upstream = self._upstream, None
-        if upstream is not None:
-            with contextlib.suppress(httpx.HTTPError, OSError, RuntimeError):
-                await upstream.aclose()
-        await self.release_lease(success=success, error=error)
-        self._inflight.release()
+        try:
+            if upstream is not None:
+                with contextlib.suppress(httpx.HTTPError, OSError, RuntimeError):
+                    await upstream.aclose()
+            # shield：入口配额在 finally 里兜底，即便归还租约的 await 被取消，租约归还也不会被断掉。
+            await asyncio.shield(self.release_lease(success=success, error=error))
+        finally:
+            self._inflight.release()
 
     def handoff(self) -> ReleaseHook:
         """把收口权交给流式响应，返回零参回调（由响应的 ``__call__`` ``finally`` 调用）。"""
@@ -633,7 +636,9 @@ class KeyBrokerApp:
 
         # 无 Key 平台（如本地免鉴权 vLLM）：直接透传，不占 Key 槽位，也不吃入口配额
         if not provider.api_keys:
-            return await self._forward_keyless(request, upstream_url, proxy_path, body)
+            return await self._forward_keyless(
+                request, upstream_url, proxy_path, body, timeout=float(provider.timeout or 300.0)
+            )
 
         pool = self._pool_for(provider)
         if model and not pool.has_key_for(model):
@@ -689,7 +694,8 @@ class KeyBrokerApp:
         from starlette.responses import Response
 
         model = budget.model
-        lease_ttl = max(key_lease_ttl_seconds(), min(float(provider.timeout or 300.0) + 30.0, 600.0))
+        response_timeout = float(provider.timeout or 300.0)
+        lease_ttl = max(key_lease_ttl_seconds(), min(response_timeout + 30.0, 600.0))
         attempts = pool.attempt_budget(model)
         # 整个请求（含换 Key 重试）共用一份等待预算：不再给每把 Key 各开一次 key_wait_seconds，
         # 否则 4 把 Key × 15s = 60s 的最长等待就是满载时的自我放大轮询。
@@ -724,7 +730,9 @@ class KeyBrokerApp:
             headers = _build_upstream_headers(request.headers, api_key=lease.key, proxy_path=proxy_path)
             upstream_req = client.build_request(request.method, upstream_url, headers=headers, content=body)
             try:
-                upstream_resp = await client.send(upstream_req, stream=True)
+                # 只约束到「收到响应头」为止：上游接受连接后不回响应头会永久挂起租约与入口配额；
+                # 响应体仍是流式透传，不受这个超时影响（SSE 长流靠心跳续约）。
+                upstream_resp = await asyncio.wait_for(client.send(upstream_req, stream=True), timeout=response_timeout)
             except (httpx.HTTPError, OSError) as exc:
                 await budget.release_lease(success=False, error=exc)
                 last_transport_err = exc
@@ -809,28 +817,36 @@ class KeyBrokerApp:
             )
         return _json_error(503, f"provider {provider.name!r} has no available key", code="no_available_key")
 
-    async def _forward_keyless(self, request: Any, upstream_url: str, proxy_path: str, body: bytes) -> Any:
-        from starlette.responses import StreamingResponse
-
+    async def _forward_keyless(
+        self, request: Any, upstream_url: str, proxy_path: str, body: bytes, *, timeout: float
+    ) -> Any:
         client = self._get_client()
         headers = _build_upstream_headers(request.headers, api_key="", proxy_path=proxy_path)
         upstream_req = client.build_request(request.method, upstream_url, headers=headers, content=body)
         try:
-            upstream_resp = await client.send(upstream_req, stream=True)
+            upstream_resp = await asyncio.wait_for(client.send(upstream_req, stream=True), timeout=timeout)
         except (httpx.HTTPError, OSError) as exc:
             return _json_error(502, f"upstream transport error: {type(exc).__name__}", code="bad_gateway")
 
         resp_headers = _passthrough_headers(upstream_resp.headers)
+
+        async def _close_upstream() -> None:
+            with contextlib.suppress(httpx.HTTPError, OSError, RuntimeError):
+                await upstream_resp.aclose()
 
         async def _stream_keyless() -> Any:
             try:
                 async for chunk in upstream_resp.aiter_bytes():
                     yield chunk
             finally:
-                with contextlib.suppress(httpx.HTTPError, OSError, RuntimeError):
-                    await upstream_resp.aclose()
+                await _close_upstream()
 
-        return StreamingResponse(_stream_keyless(), status_code=upstream_resp.status_code, headers=resp_headers)
+        return _streaming_response(
+            _stream_keyless(),
+            status_code=upstream_resp.status_code,
+            headers=resp_headers,
+            on_finish=_close_upstream,
+        )
 
     def asgi_app(self) -> Any:
         from starlette.applications import Starlette
@@ -888,13 +904,34 @@ def _bootstrap_django() -> None:
     django.setup()
 
 
+def _requested_broker_host() -> str:
+    """启动时请求的监听地址（环境变量优先，其次 uvicorn 的 ``--host`` 参数，默认回环）。"""
+    host = (os.environ.get(BROKER_HOST_ENV) or "").strip()
+    if host:
+        return host
+    args = sys.argv
+    for idx, arg in enumerate(args):
+        if arg == "--host" and idx + 1 < len(args):
+            return args[idx + 1].strip()
+        if arg.startswith("--host="):
+            return arg.split("=", 1)[1].strip()
+    return DEFAULT_BROKER_HOST
+
+
+def _ensure_safe_binding(host: str) -> None:
+    if not _is_loopback_host(host) and not broker_token():
+        raise RuntimeError(f"禁止在非回环地址 ({host}) 上无鉴权启动中央 Key Broker；请先设置 {BROKER_TOKEN_ENV}")
+
+
 def build_app() -> Any:
     """uvicorn 多 worker 用的模块级无参工厂（import string: ``apps.core.llm.broker:build_app``）。
 
     ``workers > 1`` 时 uvicorn 只能吃 import string（app 对象不能跨进程传递），而 worker
     子进程是重新 import 本模块的，所以 Django 必须在这里自助初始化（:func:`_bootstrap_django`），
-    不能依赖 ``main()`` 已经初始化过。
+    不能依赖 ``main()`` 已经初始化过。这里也补上非回环监听的无 token 守卫，避免绕过
+    ``main()`` 直接以 import string 启动时把 Broker 无鉴权暴露到内网。
     """
+    _ensure_safe_binding(_requested_broker_host())
     _bootstrap_django()
     return create_broker_app()
 
@@ -907,8 +944,7 @@ def main() -> None:
     port = int(os.environ.get(BROKER_PORT_ENV) or DEFAULT_BROKER_PORT)
     token = broker_token()
     workers = _resolve_workers()
-    if not _is_loopback_host(host) and not token:
-        raise RuntimeError(f"禁止在非回环地址 ({host}) 上无鉴权启动中央 Key Broker；请先设置 {BROKER_TOKEN_ENV}")
+    _ensure_safe_binding(host)
 
     import uvicorn
 

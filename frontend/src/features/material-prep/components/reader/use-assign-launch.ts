@@ -160,9 +160,20 @@ export function useAssignLaunch(params: {
     // 所以 rel-to-fail：宁可拦住归案让律师先拆开，也不能默默丢证据。
     const badSegs = (draft?.segs ?? []).filter((sg) => !isSingleSourceContiguous(sg.refs))
     if (badSegs.length > 0) {
-      toast.error('有材料跨了多个源文件，无法直接归案', {
+      // 不合法的成因不同，指引也不同：同源跳页（删中间页留下 p1,p3）不是跨源合并，
+      // 一律说「请先拆回单源」会让律师找不到可行操作。
+      const crossSource = badSegs.filter((sg) => new Set(sg.refs.map((r) => r.mi)).size > 1)
+      const nonContiguous = badSegs.filter((sg) => new Set(sg.refs.map((r) => r.mi)).size <= 1)
+      const parts: string[] = []
+      if (crossSource.length > 0) {
+        parts.push(`「${crossSource.map((sg) => sg.fn).join('」「')}」跨源合并，请先拆回单源`)
+      }
+      if (nonContiguous.length > 0) {
+        parts.push(`「${nonContiguous.map((sg) => sg.fn).join('」「')}」同源页序不连续（跳页或重复），请先拆成连续页段`)
+      }
+      toast.error(crossSource.length > 0 ? '有材料跨了多个源文件，无法直接归案' : '有材料的页序不连续，无法直接归案', {
         id: 'assign',
-        description: `「${badSegs.map((sg) => sg.fn).join('」「')}」跨源合并，请先拆回单源再归案`,
+        description: `${parts.join('；')}再归案`,
         duration: 8000,
       })
       return
@@ -213,9 +224,17 @@ export function useAssignLaunch(params: {
 
     toast.loading('正在归案…', { id: 'assign' })
     try {
-      const our = draft?.infos.find((f) => f.k === '委托人')?.v ?? ''
-      const their = draft?.infos.find((f) => f.k === '对方当事人')?.v ?? ''
-      const amount = draft?.infos.find((f) => f.k === '标的额')?.v ?? ''
+      // 弹窗「还没有合同，先创建合同」补填的 contractFields 优先：那里明确承诺
+      // 「在这儿补就行，右栏没记也没关系」，只读 draft.infos 会把补填的委托人/金额静默丢掉。
+      const contractFields = assign.contractFields ?? {}
+      const infoOf = (key: string) => draft?.infos.find((f) => f.k === key)?.v?.trim() ?? ''
+      const fieldOf = (key: string) => contractFields[key]?.trim() || infoOf(key)
+      const our = fieldOf('委托人')
+      const their = fieldOf('对方当事人')
+      const amount = fieldOf('标的额')
+      // FIELD_LIB 的键是「事项 / 案由」，旧草稿/测试夹具用「案由」：两处都认。
+      // 用户填了什么就用什么，不再硬编码回落成同一个默认案由。
+      const cause = infoOf('事项 / 案由') || infoOf('案由') || '金融借款合同纠纷'
 
       const r = await assignPack({
         messageId,
@@ -226,13 +245,10 @@ export function useAssignLaunch(params: {
         // 列表里一眼看不出这是什么案子。
         caseName:
           assign.target === 'new'
-            ? [
-                their || our || '新收材料',
-                draft?.infos.find((f) => f.k === '案由')?.v || '金融借款合同纠纷',
-              ].join('')
+            ? [their || our || '新收材料', cause].join('')
             : undefined,
         targetAmount: amount || undefined,
-        cause: '金融借款合同纠纷',
+        cause,
         parties: { our, their },
         segments: segs,
         // 来源素材的页数：归案时用它判断「这一段的页范围是否已覆盖整份」，

@@ -36,9 +36,11 @@ ORM，而 block 模型在事件循环里跑，两者的线程模型完全不同�
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import logging
 import os
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
@@ -185,6 +187,12 @@ _PROXY_ENV_KEYS = frozenset(
 )
 
 
+#: ``without_proxy_env`` 的进程级引用计数与首次进入时的环境快照（见函数 docstring）。
+_PROXY_ENV_LOCK = threading.Lock()
+_PROXY_ENV_DEPTH = 0
+_PROXY_ENV_SAVED: dict[str, str] | None = None
+
+
 @contextlib.contextmanager
 def without_proxy_env() -> Iterator[None]:
     """临时从本进程环境里拿掉代理变量，退出时原样恢复。
@@ -204,20 +212,25 @@ def without_proxy_env() -> Iterator[None]:
 
     ## 并发安全
 
-    ``os.environ`` 是**进程全局**的，两个并发 ``start()`` 会互相看到对方删的
-    键——但由于两边都是“删同一批键、退出时恢复”，且恢复值是各自进入时的快照，
-    实际效果是“期间代理变量缺席、之后恢复为最后一次快照”。对一个只用于
-    “让子进程拷不到代理”的瞬时窗口而言这个语义足够；不引入锁是因为锁会把并发
-    启动串行化，而子进程启动本来就是最慢的一步。
-
-    真要彻底避免共享状态，只能绕开 SDK 自己 ``Popen``（等于放弃官方 SDK），
-    不划算。
+    ``os.environ`` 是进程全局的：用**引用计数 + 锁**把「删键 → 恢复」收敛成
+    「首个窗口进入时删、最后一个窗口退出时恢复」。窗口重叠时，先退出的外层
+    不会把代理变量写回仍在进行的内层窗口（未修复前按各自快照 update 会让内层
+    子进程继承代理 → 502）。
     """
-    saved = {key: os.environ.pop(key) for key in list(_PROXY_ENV_KEYS) if key in os.environ}
+    global _PROXY_ENV_DEPTH, _PROXY_ENV_SAVED
+    with _PROXY_ENV_LOCK:
+        if _PROXY_ENV_DEPTH == 0:
+            _PROXY_ENV_SAVED = {key: os.environ.pop(key) for key in list(_PROXY_ENV_KEYS) if key in os.environ}
+        _PROXY_ENV_DEPTH += 1
     try:
         yield
     finally:
-        os.environ.update(saved)
+        with _PROXY_ENV_LOCK:
+            _PROXY_ENV_DEPTH -= 1
+            if _PROXY_ENV_DEPTH == 0:
+                saved = _PROXY_ENV_SAVED or {}
+                _PROXY_ENV_SAVED = None
+                os.environ.update(saved)
 
 
 def proxy_env_keys() -> frozenset[str]:
@@ -257,15 +270,23 @@ def _ensure_profile(home: Path) -> None:
         return
 
     profile_dir = home / "profiles" / "sdk"
-    # 已经是符号链接（之前链过）或已装好依赖 → 无需重复处理
+    marker = profile_dir / "node_modules" / "@deepseek-ai" / "dsh-mcp-client"
+    # 软链存在不等于装好了：目标可能是不完整空壳或已消失，必须看安装标记自愈
     if profile_dir.is_symlink():
-        return
-    if (profile_dir / "node_modules" / "@deepseek-ai" / "dsh-mcp-client").is_dir():
+        if marker.is_dir():
+            return
+        logger.warning("dsh profile 共享软链失效或安装不完整，重建：%s", profile_dir)
+        try:
+            profile_dir.unlink()
+        except OSError:
+            logger.warning("dsh profile 失效软链清理失败（保留原样）%s", profile_dir, exc_info=True)
+            return
+    if marker.is_dir():
         return
 
     shared = home.parent / "_shared_profile"
     try:
-        if not shared.exists():
+        if not _shared_profile_ready(shared):
             _install_shared_profile(shared)
         # 目标 home 若已有 shipped profile（dsh 启动过一次），先挪走再链，
         # 否则 symlink 会失败（EEXIST）。挪走而不是删：里面可能有用户改过的 patch。
@@ -295,66 +316,94 @@ def _ensure_profile(home: Path) -> None:
         logger.warning("dsh profile 引导失败（本会话无业务工具，但可对话）", exc_info=True)
 
 
+def _shared_profile_ready(shared: Path) -> bool:
+    """共享 profile 是否真的装好了（以 mcp-client 安装标记为准，不以目录存在为准）。"""
+    return (shared / "profiles" / "sdk" / "node_modules" / "@deepseek-ai" / "dsh-mcp-client").is_dir()
+
+
 def _install_shared_profile(shared: Path) -> None:
     """在共享目录里装出带 mcp-client 的 sdk profile（只跑一次）。
 
     先让 dsh 自己铺 shipped profile（它知道当前版本该用什么 bundle 组合），
     再补装 mcp-client。直接手写 package.json 会随 runtime 版本漂移。
+
+    先装到同父目录的 staging 再原子改名：安装中途失败不会在 ``shared`` 留下
+    空壳（旧实现先 mkdir 再跑联网子进程，失败后 ``shared.exists()`` 恒真，
+    以后每次跳过安装并把 profile 软链到空目录，业务工具永久缺失）。
     """
+    import shutil
     import subprocess
 
-    shared.mkdir(parents=True, exist_ok=True)
-    dsh_bin = shutil_which("dsh")
-    if dsh_bin is None:
-        raise OSError("找不到 dsh 可执行文件（deepseek-harness-runtime-bin 未安装？）")
+    shared.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f"{shared.name}.tmp-", dir=shared.parent))
+    try:
+        dsh_bin = shutil_which("dsh")
+        if dsh_bin is None:
+            raise OSError("找不到 dsh 可执行文件（deepseek-harness-runtime-bin 未安装？）")
 
-    # **必须设 dsh 认的那个变量名**（``DSH_HOME``），不是我们的 ``FACHUAN_DSH_HOME``。
-    # 两者含义不同：前者是给 dsh 二进制的运行时约定，后者是我们自己的部署配置项
-    # （dsh_home_for 读它来算根目录）。实测：只设 FACHUAN_DSH_HOME 时 dsh 报
-    # 「requires an explicit DSH_HOME」并退出 2。
-    env = {**os.environ, "DSH_HOME": str(shared)}
-    # 让 dsh 把 shipped profile 铺到这个 home。
-    # 用 `--help` 而不是 `--dump-config`：实测前者会初始化 profile 目录，
-    # 后者只读组合树、缺 profile 时直接报错（不会替我们铺）。
-    subprocess.run(
-        [dsh_bin, "--profile", "sdk", "--help"],
-        env=env,
-        # cwd 必须是 dsh home 自己（不是仓库目录）：dsh 启动时读 cwd 下的 `.env`，
-        # 而 `backend/.env` 含 HTTPS_PROXY —— 它会以「代理只允许由启动方环境提供」
-        # 为由直接退出。同一坑在运行期由 workspace_dir 规避，引导期要单独处理。
-        cwd=str(shared),
-        check=True,
-        capture_output=True,
-        timeout=300,
-    )
-    profile = shared / "profiles" / "sdk"
-    if not profile.is_dir():
-        raise OSError(f"dsh 未铺出 profile：{profile}")
-
-    # 装 mcp-client。版本需与 runtime 不兼容 → 必须显式豁免（否则 install 被拒）。
-    version = _runtime_version()
-    steps: list[list[str]] = []
-    if version:
-        steps.append(
-            [
-                dsh_bin,
-                "plugin",
-                "--profile",
-                "sdk",
-                "allow-version",
-                f"@deepseek-ai/dsh-mcp-client@{MCP_CLIENT_VERSION}",
-                "--dsh-version",
-                version,
-                "--accept-risk",
-            ]
+        # **必须设 dsh 认的那个变量名**（``DSH_HOME``），不是我们的 ``FACHUAN_DSH_HOME``。
+        # 两者含义不同：前者是给 dsh 二进制的运行时约定，后者是我们自己的部署配置项
+        # （dsh_home_for 读它来算根目录）。实测：只设 FACHUAN_DSH_HOME 时 dsh 报
+        # 「requires an explicit DSH_HOME」并退出 2。
+        env = {**os.environ, "DSH_HOME": str(staging)}
+        # 让 dsh 把 shipped profile 铺到这个 home。
+        # 用 `--help` 而不是 `--dump-config`：实测前者会初始化 profile 目录，
+        # 后者只读组合树、缺 profile 时直接报错（不会替我们铺）。
+        subprocess.run(
+            [dsh_bin, "--profile", "sdk", "--help"],
+            env=env,
+            # cwd 必须是 dsh home 自己（不是仓库目录）：dsh 启动时读 cwd 下的 `.env`，
+            # 而 `backend/.env` 含 HTTPS_PROXY —— 它会以「代理只允许由启动方环境提供」
+            # 为由直接退出。同一坑在运行期由 workspace_dir 规避，引导期要单独处理。
+            cwd=str(staging),
+            check=True,
+            capture_output=True,
+            timeout=300,
         )
-    steps.append([dsh_bin, "plugin", "--profile", "sdk", "add", "@deepseek-ai/dsh-mcp-client"])
-    for step in steps:
-        subprocess.run(step, env=env, cwd=str(shared), check=True, capture_output=True, timeout=600)
+        profile = staging / "profiles" / "sdk"
+        if not profile.is_dir():
+            raise OSError(f"dsh 未铺出 profile：{profile}")
 
-    installed = profile / "node_modules" / "@deepseek-ai" / "dsh-mcp-client"
-    if not installed.is_dir():
-        raise OSError("mcp-client 安装后仍不存在")
+        # 装 mcp-client。版本需与 runtime 不兼容 → 必须显式豁免（否则 install 被拒）。
+        version = _runtime_version()
+        steps: list[list[str]] = []
+        if version:
+            steps.append(
+                [
+                    dsh_bin,
+                    "plugin",
+                    "--profile",
+                    "sdk",
+                    "allow-version",
+                    f"@deepseek-ai/dsh-mcp-client@{MCP_CLIENT_VERSION}",
+                    "--dsh-version",
+                    version,
+                    "--accept-risk",
+                ]
+            )
+        steps.append([dsh_bin, "plugin", "--profile", "sdk", "add", "@deepseek-ai/dsh-mcp-client"])
+        for step in steps:
+            subprocess.run(step, env=env, cwd=str(staging), check=True, capture_output=True, timeout=600)
+
+        installed = profile / "node_modules" / "@deepseek-ai" / "dsh-mcp-client"
+        if not installed.is_dir():
+            raise OSError("mcp-client 安装后仍不存在")
+
+        if _shared_profile_ready(shared):
+            return
+        if shared.is_symlink():
+            shared.unlink()
+        elif shared.exists():
+            shutil.rmtree(shared, ignore_errors=True)
+        try:
+            staging.rename(shared)
+        except OSError:
+            # 并发安装时另一个进程可能已经装好并改名成功
+            if not _shared_profile_ready(shared):
+                raise
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def shutil_which(name: str) -> str | None:
@@ -522,6 +571,20 @@ _DSH_LOCKDOWN_PATCH = """
 """
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    """同目录临时文件 + ``os.replace`` 原子写，避免并发读到半截 YAML。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
 def _provider_patch_path(dsh_home: str, *, base_url: str, models: list[str], thinking: bool = False) -> str:
     """把「本网关走 OpenAI 兼容协议」写成 patch 文件，返回路径。
 
@@ -611,8 +674,17 @@ def _provider_patch_path(dsh_home: str, *, base_url: str, models: list[str], thi
             lines.append("              maxTokensField: max_tokens")
             lines.append("              chatTemplateKwargs:")
             lines.append("                thinking: true")
-    path = Path(dsh_home) / "fachuan-provider.patch.yml"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    text = "\n".join(lines) + "\n"
+    # 按内容哈希分目录：并发两轮不同模型/thinking 不再互相覆盖同一文件；
+    # 同配置路径稳定（dsh 的变更检测不会被无谓刷新），写入走原子替换。
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    path = Path(dsh_home) / "provider-patches" / digest / "fachuan-provider.patch.yml"
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return str(path)
+    except OSError:
+        pass
+    _atomic_write_text(path, text)
     return str(path)
 
 
@@ -630,8 +702,13 @@ def _lockdown_patch_path(dsh_home: str) -> str:
     profile 层做变更检测）。
     """
     path = Path(dsh_home) / "fachuan-lockdown.patch.yml"
-    if not path.is_file():
-        path.write_text(_DSH_LOCKDOWN_PATCH, encoding="utf-8")
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == _DSH_LOCKDOWN_PATCH:
+            return str(path)
+    except OSError:
+        pass
+    # 内容不一致（升级新增禁用项 / 上次写入崩溃留下截断）就原子重写
+    _atomic_write_text(path, _DSH_LOCKDOWN_PATCH)
     return str(path)
 
 
@@ -662,15 +739,20 @@ def dsh_patches(
     """
     paths: list[str] = []
     if dsh_home:
-        # 1) 安全收紧（永远第一）
-        with contextlib.suppress(OSError):
+        # 1) 安全收紧（永远第一）：写不进去不能静默 fail-open（无收紧层启动 = 可读写宿主/执行命令）
+        try:
             paths.append(_lockdown_patch_path(dsh_home))
+        except OSError:
+            logger.exception("dsh 安全收紧层写入失败，拒绝以未收紧的工具面启动 dsh_home=%s", dsh_home)
+            raise
         # 2) 网关路由（有 base_url 才有意义）
         if base_url:
-            with contextlib.suppress(OSError):
+            try:
                 paths.append(
                     _provider_patch_path(dsh_home, base_url=base_url, models=list(models or []), thinking=thinking)
                 )
+            except OSError:
+                logger.warning("dsh 网关路由 patch 写入失败 dsh_home=%s", dsh_home, exc_info=True)
 
     raw = os.environ.get("FACHUAN_DSH_PATCHES", "").strip()
     if not raw:
