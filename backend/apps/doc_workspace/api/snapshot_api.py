@@ -72,7 +72,12 @@ async def list_snapshots(request: HttpRequest, kind: str, owner_id: int, subpath
     if user is None:
         return DocSnapshotListOut(items=[])
     items = await sync_to_async(snapshot_service.list_snapshots, thread_sensitive=True)(
-        kind=kind, owner_id=owner_id, subpath=subpath, limit=max(1, min(limit, 200))
+        kind=kind,
+        owner_id=owner_id,
+        subpath=subpath,
+        limit=max(1, min(limit, 200)),
+        user=user,
+        org_access=getattr(user, "org_access", None),
     )
     return DocSnapshotListOut(items=[_to_out(s) for s in items])
 

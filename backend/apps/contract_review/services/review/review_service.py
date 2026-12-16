@@ -740,6 +740,8 @@ def _apply_to_any_paragraph(  # pragma: no cover
     doc: DocumentType, tool: DocxRevisionTool, original: str, replacement: str, author: str = ""
 ) -> bool:
     """遍历所有段落查找原文并应用修订，不依赖 LLM 返回的段落索引"""
+    if not original:
+        return False
     for para in doc.paragraphs:
         if original in para.text:
             if tool.apply_revision(para, original, replacement, author=author or None):

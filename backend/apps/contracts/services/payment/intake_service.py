@@ -38,13 +38,23 @@ from apps.contracts.services.payment.intake_eligibility import (
 )
 
 if TYPE_CHECKING:
-    pass
+    from apps.core.security.access_context import AccessContext
 
 logger = logging.getLogger("apps.contracts")
 
 
 def _is_admin(user: Any) -> bool:
     return bool(getattr(user, "is_admin", False) or getattr(user, "is_superuser", False))
+
+
+def _admin_firm_intake_q(law_firm_id: int) -> Q:
+    """管理员律所收敛：本所收件人/主办覆盖，或合同尚无任何指派（对齐 ContractAccessPolicy）。"""
+    q = Q(inbox_message__source__credential__lawyer__law_firm_id=law_firm_id)
+    q |= Q(suggested_contract__assignments__lawyer__law_firm_id=law_firm_id)
+    q |= Q(confirmed_contract__assignments__lawyer__law_firm_id=law_firm_id)
+    q |= Q(suggested_contract__isnull=False, suggested_contract__assignments__isnull=True)
+    q |= Q(confirmed_contract__isnull=False, confirmed_contract__assignments__isnull=True)
+    return q
 
 
 def _intake_party_q(user: Any) -> Q:
@@ -59,19 +69,25 @@ def _intake_party_q(user: Any) -> Q:
 
 
 def visible_intakes_qs(user: Any) -> QuerySet[PaymentIntake]:
-    """按当前用户收敛的待认领 QuerySet（管理员看全部）。"""
+    """按当前用户收敛的待认领 QuerySet（管理员按律所收敛，未挂律所的平台管理员看全部）。"""
     qs = PaymentIntake.objects.select_related(
         "inbox_message", "inbox_message__source", "suggested_contract", "confirmed_contract", "payment"
     )
     if _is_admin(user):
-        return qs
+        law_firm_id = getattr(user, "law_firm_id", None)
+        if law_firm_id is None:
+            return qs
+        return qs.filter(_admin_firm_intake_q(law_firm_id)).distinct()
     return qs.filter(_intake_party_q(user)).distinct()
 
 
 def can_decide(user: Any, intake: PaymentIntake) -> bool:
     """该用户能否对这条待认领做裁定（确认/驳回/忽略）。"""
     if _is_admin(user):
-        return True
+        law_firm_id = getattr(user, "law_firm_id", None)
+        if law_firm_id is None:
+            return True
+        return PaymentIntake.objects.filter(pk=intake.pk).filter(_admin_firm_intake_q(law_firm_id)).exists()
     source = getattr(intake.inbox_message, "source", None)
     credential = getattr(source, "credential", None) if source else None
     if credential is not None and credential.lawyer_id == user.pk:
@@ -336,7 +352,9 @@ def refresh_stale_intakes(intakes: Iterable[PaymentIntake], *, fingerprint: str 
     return refreshed
 
 
-def selectable_contracts(*, search: str = "", exclude_fully_paid: bool = True) -> QuerySet[Any]:
+def selectable_contracts(
+    *, search: str = "", exclude_fully_paid: bool = True, access_ctx: AccessContext | None = None
+) -> QuerySet[Any]:
     """「换个项目」下拉的数据源（未切片的 QuerySet）。
 
     **必须**走 ``eligible_contract_qs``：与自动匹配共用同一套资格规则，
@@ -345,6 +363,8 @@ def selectable_contracts(*, search: str = "", exclude_fully_paid: bool = True) -
     Args:
         exclude_fully_paid: 发票认领的下拉传 ``False``，与发票匹配器同口径
             （发票在钱收齐后开是正常顺序，收满不应被隐藏）。
+        access_ctx: 当前请求的访问上下文；传入时套用 ``ContractAccessPolicy``
+            的行级 ACL（省略保持原全量行为，兼容既有调用方/测试）。
 
     刻意**不在这里切片**：切片后的 QuerySet 不能再 filter/count/get，
     调用方（API 层）才决定取多少条。此前在这里 ``[:limit]`` 导致
@@ -354,4 +374,12 @@ def selectable_contracts(*, search: str = "", exclude_fully_paid: bool = True) -
     term = (search or "").strip()
     if term:
         qs = qs.filter(Q(name__icontains=term) | Q(filing_number__icontains=term))
+    if access_ctx is not None:
+        # 用 pk__in 子查询而不是直接过滤 qs：后者会 join assignments，让
+        # ``paid_total`` 的 Sum 按匹配指派数翻倍（多主办/本所管理员必现）。
+        from apps.contracts.models import Contract
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        accessible_ids = ContractAccessPolicy().filter_queryset_ctx(Contract.objects.all(), access_ctx).values("id")
+        qs = qs.filter(pk__in=accessible_ids)
     return with_paid_total(qs)

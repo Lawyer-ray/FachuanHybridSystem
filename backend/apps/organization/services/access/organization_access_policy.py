@@ -52,8 +52,10 @@ class OrganizationAccessPolicy:
     def can_read_credential(self, user: Any, credential_owner: Any) -> bool:
         if not user or not getattr(user, "is_authenticated", False):
             return False
-        if is_admin_user(user):
+        if getattr(user, "is_superuser", False):
             return True
+        if getattr(user, "is_admin", False):
+            return getattr(user, "law_firm_id", None) == getattr(credential_owner, "law_firm_id", None)
         if getattr(user, "id", None) == getattr(credential_owner, "id", None):
             return True
         # 同律师团队（lawyer_teams）内互相可见；无团队时 law 侧返回空集，即只有本人

@@ -108,6 +108,14 @@ class FolderBindingCrudService(BaseFolderBindingService):
                         code="BINDING_ROOT_FORBIDDEN",
                         errors={"folder_path": f"仅允许绑定浏览根目录内的路径: {exc}"},
                     ) from exc
+        elif storage_account is None:
+            # 安全审计 B034-01：非本地存储缺少 storage_account 时 _is_cloud_storage
+            # 判定为本地、退回本地文件系统读取，必须在写入前拦住。
+            raise ValidationException(
+                message="非本地存储必须指定存储账号",
+                code="STORAGE_ACCOUNT_REQUIRED",
+                errors={"storage_account": "非本地存储必须提供 storage_account"},
+            )
 
         stripped_path = folder_path.strip()
 

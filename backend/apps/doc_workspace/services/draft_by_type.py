@@ -358,7 +358,9 @@ def _resolve_owner(
             kind=write_service.KIND_CASE, owner_id=case_id, target=_load_case(case_id, user, org_access)
         ), ""
     assert contract_id is not None
-    contract = _load_contract(contract_id)
+    contract = (
+        _load_contract(contract_id) if user is None else _load_contract(contract_id, user=user, org_access=org_access)
+    )
     if contract is None:
         return None, f"合同 {contract_id} 不存在"
     return _OwnerRef(kind=write_service.KIND_CONTRACT, owner_id=contract_id, target=contract), ""
@@ -376,11 +378,17 @@ def _load_case(case_id: int, user: Any, org_access: Any) -> Any:
     return CaseDTO.from_model(case)
 
 
-def _load_contract(contract_id: int) -> Any:
-    """合同只读视图（DTO；不存在返回 None）。"""
+def _load_contract(contract_id: int, user: Any = None, org_access: Any = None) -> Any:
+    """合同只读视图（DTO；不存在返回 None）。走 `ContractAccessPolicy` 带上行级 ACL。"""
+    from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
     from apps.core.dependencies.business_contract import build_contract_query_service
 
-    return build_contract_query_service().get_contract(contract_id)
+    contract = build_contract_query_service().get_contract(contract_id)
+    if contract is None:
+        return None
+    if user is not None:
+        ContractAccessPolicy().ensure_access(contract_id=contract_id, user=user, org_access=org_access)
+    return contract
 
 
 def _build_facts(*, case: Any, contract: Any, given: dict[str, str]) -> dict[str, str]:

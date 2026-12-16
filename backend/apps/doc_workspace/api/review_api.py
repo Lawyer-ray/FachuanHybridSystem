@@ -247,7 +247,14 @@ def start_review(request: HttpRequest, payload: DocStartReviewIn) -> Any:
 
 @router.get("/review/runs/latest", response=DocReviewRunOut, summary="该文件最近一轮审查（含清单）")
 def latest_run(request: HttpRequest, kind: str, owner_id: int, subpath: str) -> Any:
-    run = queries.latest_run(kind=kind, owner_id=owner_id, subpath=subpath)
+    user = getattr(request, "auth", None)
+    run = queries.latest_run(
+        kind=kind,
+        owner_id=owner_id,
+        subpath=subpath,
+        user=user,
+        org_access=getattr(user, "org_access", None),
+    )
     if run is None:
         return DocReviewRunOut(
             id=0,
@@ -265,7 +272,8 @@ def latest_run(request: HttpRequest, kind: str, owner_id: int, subpath: str) -> 
 
 @router.get("/review/runs/{run_id}", response=DocReviewRunOut, summary="轮次详情（含清单）")
 def get_run(request: HttpRequest, run_id: int) -> Any:
-    run = queries.get_run(run_id)
+    user = getattr(request, "auth", None)
+    run = queries.get_run(run_id, user=user, org_access=getattr(user, "org_access", None))
     if run is None:
         return DocReviewRunOut(
             id=0,
@@ -288,7 +296,7 @@ def decide_finding(request: HttpRequest, finding_id: int, payload: DocDecideIn) 
     锚点失效时返回 `stale=true` 且文件零改动——绝不降级成「改到最像的那一段」。
     """
     user = getattr(request, "auth", None)
-    finding = queries.get_finding(finding_id)
+    finding = queries.get_finding(finding_id, user=user, org_access=getattr(user, "org_access", None))
     if finding is None:
         return DocDecideOut(ok=False, reason="结论不存在")
 
@@ -327,7 +335,7 @@ def bulk_accept(request: HttpRequest, run_id: int, payload: DocBulkAcceptIn) -> 
         return DocBulkAcceptOut(accepted=0, stale=0, failed=0, details=[{"reason": "缺少 confirm=true"}])
 
     user = getattr(request, "auth", None)
-    run = queries.get_run(run_id)
+    run = queries.get_run(run_id, user=user, org_access=getattr(user, "org_access", None))
     if run is None:
         return DocBulkAcceptOut(accepted=0, stale=0, failed=0, details=[{"reason": "轮次不存在"}])
 
@@ -350,7 +358,8 @@ def bulk_accept(request: HttpRequest, run_id: int, payload: DocBulkAcceptIn) -> 
 
 @router.post("/review/runs/{run_id}/report", summary="一页纸（Top-3，带量化后果）")
 def build_report(request: HttpRequest, run_id: int) -> dict[str, str]:
-    run = queries.get_run(run_id)
+    user = getattr(request, "auth", None)
+    run = queries.get_run(run_id, user=user, org_access=getattr(user, "org_access", None))
     if run is None:
         return {"markdown": "", "reason": "轮次不存在"}
     return {"markdown": review_pipeline.build_top_report(run)}

@@ -19,9 +19,20 @@ _PLACEHOLDERS: dict[str, str] = {
 }
 
 
+class _DocumentParseProviderAdminForm(forms.ModelForm):
+    """编辑页把 credentials 初值置空，避免 EncryptedTextField 解密后的明文进表单 HTML。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if self.instance.pk is not None:
+            self.initial["credentials"] = ""
+
+
 @admin.register(DocumentParseProvider)
 class DocumentParseProviderAdmin(admin.ModelAdmin):
     """解析平台配置：多平台、多凭证、每凭证并发上限、按优先级自动选择。"""
+
+    form = _DocumentParseProviderAdminForm
 
     list_display = (
         "name",

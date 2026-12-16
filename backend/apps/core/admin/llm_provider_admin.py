@@ -32,9 +32,20 @@ _PLACEHOLDERS: dict[str, str] = {
 }
 
 
+class _LLMProviderAdminForm(forms.ModelForm):
+    """编辑页把 api_keys 初值置空，避免 EncryptedTextField 解密后的明文进表单 HTML。"""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if self.instance.pk is not None:
+            self.initial["api_keys"] = ""
+
+
 @admin.register(LLMProvider)
 class LLMProviderAdmin(admin.ModelAdmin):
     """AI 平台配置：多平台、多 Key、每 Key 并发上限、模型路由。"""
+
+    form = _LLMProviderAdminForm
 
     change_list_template = "admin/core/llmprovider/change_list.html"
     change_form_template = "admin/core/llmprovider/change_form.html"
