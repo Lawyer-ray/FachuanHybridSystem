@@ -23,6 +23,13 @@ from mcp_server.client import client
 #: `respondents[2].name` / `measures[0].freeze_start` / `court_name`
 _PATH_RE = re.compile(r"^(?P<field>[A-Za-z_]+)(?:\[(?P<index>\d+)\])?(?:\.(?P<key>[A-Za-z_]+))?$")
 
+#: file_paths 来自 LLM，不能直接信任：先在本进程拦住设备/系统文件（/dev/zero 会把
+#: 共享 MCP 进程读爆）、非普通文件、超大文件与过多文件；后端另有 10 份/20MB 校验，
+#: 但那时内容已经整份读进内存了。
+_MAX_FILE_COUNT = 20
+_MAX_FILE_BYTES = 50 * 1024 * 1024
+_FORBIDDEN_PATH_ROOTS = ("/dev", "/proc", "/sys")
+
 
 def _content_type(name: str) -> str:
     guessed = mimetypes.guess_type(name)[0]
@@ -36,10 +43,20 @@ def extract_renewal_draft(file_paths: list[str]) -> dict[str, Any]:
     返回的 draft 含 missing（缺哪些字段）与 warnings；degraded=true 表示 AI 未参与、
     字段由规则抽取，必须逐项核对。识别可能耗时数十秒（扫描件要过 OCR）。
     """
+    if len(file_paths) > _MAX_FILE_COUNT:
+        raise ValueError(f"一次最多读取 {_MAX_FILE_COUNT} 份文书，收到 {len(file_paths)} 份")
     files: list[tuple[str, tuple[str, bytes, str]]] = []
     for raw in file_paths:
         path = Path(raw).expanduser()
-        files.append(("files", (path.name, path.read_bytes(), _content_type(path.name))))
+        resolved = path.resolve()
+        if any(resolved.is_relative_to(root) for root in _FORBIDDEN_PATH_ROOTS):
+            raise ValueError(f"不允许读取系统路径：{raw}")
+        if not resolved.is_file():
+            raise ValueError(f"不是可读的常规文件：{raw}")
+        size = resolved.stat().st_size
+        if size > _MAX_FILE_BYTES:
+            raise ValueError(f"单个文书不能超过 {_MAX_FILE_BYTES // (1024 * 1024)}MB：{path.name}")
+        files.append(("files", (path.name, resolved.read_bytes(), _content_type(path.name))))
     result: dict[str, Any] = client.upload("/documents/preservation-renewal/extract", files)
     return result
 

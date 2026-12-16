@@ -94,6 +94,36 @@ async def run_verifier(action: UiAction, arguments: dict[str, Any]) -> dict[str,
         return {"verified": None, "note": "无法核实：核实过程出错", "observed": {}}
 
 
+async def _resolve_mcp_user() -> tuple[bool, Any | None]:
+    """从共享 MCP 请求头重建当前律师，返回 ``(has_bearer, user)``。
+
+    核实器签名只有 ``arguments``（没有 user 参数），但它在 MCP 进程里随工具调用执行，
+    ``mcp_server.identity`` 的 ContextVar 里有当前请求的 Bearer。有 Bearer 时按它
+    收敛材料包可见性；Bearer 解不开（伪造/过期）→ ``(True, None)`` 由调用方 fail-closed；
+    无 Bearer（pytest / stdio 直连 / 服务账号语义）→ ``(False, None)``，调用方维持
+    既有查询行为（与 ``workflow_tools._resolve_mcp_access`` 同口径）。
+    """
+    from mcp_server.identity import passthrough_authorization
+
+    raw = passthrough_authorization()
+    if not raw:
+        return False, None
+    from asgiref.sync import sync_to_async
+    from ninja_jwt.exceptions import TokenError
+    from ninja_jwt.tokens import AccessToken
+
+    from apps.organization.models import Lawyer
+
+    try:
+        token = AccessToken(raw.removeprefix("Bearer ").strip())
+        user_id = token["user_id"]
+        user = await sync_to_async(Lawyer.objects.get, thread_sensitive=False)(id=user_id)
+    except (TokenError, KeyError, Lawyer.DoesNotExist):
+        logger.warning("核实器重建当前用户身份失败，按无法核实处理", exc_info=True)
+        return True, None
+    return True, user
+
+
 @verifier("material_prep_status")
 async def material_prep_status(arguments: dict[str, Any]) -> dict[str, Any]:
     """核实 ``ui_material_prep_judge`` 是否真的把材料包判到了 ``target``。
@@ -120,7 +150,15 @@ async def material_prep_status(arguments: dict[str, Any]) -> dict[str, Any]:
             "observed": {"packId": raw_pack_id},
         }
     pack_id = raw_pack_id
-    pack = await InboxMessage.objects.filter(pk=pack_id).afirst()
+    has_identity, user = await _resolve_mcp_user()
+    if has_identity and user is None:
+        return {"verified": None, "note": "无法核实：当前身份无效", "observed": {"packId": pack_id}}
+    if has_identity:
+        from apps.message_hub.services.inbox_access import visible_messages_qs
+
+        pack = await visible_messages_qs(user).filter(pk=pack_id).afirst()
+    else:
+        pack = await InboxMessage.objects.filter(pk=pack_id).afirst()
     draft_state = pack.draft_state if pack is not None else None
     if not isinstance(draft_state, dict):
         return {
@@ -167,7 +205,17 @@ async def material_prep_absent(arguments: dict[str, Any]) -> dict[str, Any]:
             "observed": {"packId": raw_pack_id},
         }
     pack_id = raw_pack_id
-    still_there = await InboxMessage.objects.filter(pk=pack_id).aexists()
+    has_identity, user = await _resolve_mcp_user()
+    if has_identity and user is None:
+        return {"verified": None, "note": "无法核实：当前身份无效", "observed": {"packId": pack_id}}
+    if has_identity:
+        from apps.message_hub.services.inbox_access import visible_messages_qs
+
+        # 只在自己的可见范围内判「还在不在」：不可见与不存在同一答复，
+        # 否则 verified=True/False 本身就成了跨用户的存在性探针。
+        still_there = await visible_messages_qs(user).filter(pk=pack_id).aexists()
+    else:
+        still_there = await InboxMessage.objects.filter(pk=pack_id).aexists()
     observed = {"packId": pack_id, "exists": still_there}
     if not still_there:
         return {"verified": True, "note": f"服务端核实通过：材料包 {pack_id} 已不存在", "observed": observed}

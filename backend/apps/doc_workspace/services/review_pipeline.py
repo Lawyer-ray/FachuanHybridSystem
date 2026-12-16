@@ -180,8 +180,15 @@ def execute_run(run: ReviewRun, *, caller: LLMCaller | None = None, text: str | 
 
     try:
         if text is None:
+            # 后台任务的 ACL 必须用发起人身份：read_bytes 传 user=None 会被合同行级 ACL
+            # 直接拒（PermissionDenied），而 run 上只存了 created_by_id。
+            user: Any | None = None
+            if run.created_by_id:
+                from django.contrib.auth import get_user_model
+
+                user = get_user_model().objects.filter(pk=run.created_by_id).first()
             raw_bytes = write_service.read_bytes(
-                kind=run.owner_kind, owner_id=run.owner_id, subpath=run.subpath, user=None
+                kind=run.owner_kind, owner_id=run.owner_id, subpath=run.subpath, user=user
             )
             text = full_text(Document(BytesIO(raw_bytes)))
 

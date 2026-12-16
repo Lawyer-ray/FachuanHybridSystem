@@ -685,8 +685,14 @@ def suggest_contract_match(request: HttpRequest, message_id: int) -> Any:  # pra
     from apps.message_hub.services.contract_match import suggest_contracts_for_message
 
     msg = _get_message_or_404(request, message_id)
+    # 合同候选按当前用户做行级 ACL（B191-01）：不传 user 会扫全所在办合同。
+    from apps.organization.middleware import get_or_compute_org_access
+
+    user = request.user if getattr(request.user, "is_authenticated", False) else None
     return suggest_contracts_for_message(
         subject=msg.subject or "",
         body_text=msg.body_text or "",
         body_html=msg.body_html or "",
+        user=user,
+        org_access=get_or_compute_org_access(user) if user is not None else None,
     )

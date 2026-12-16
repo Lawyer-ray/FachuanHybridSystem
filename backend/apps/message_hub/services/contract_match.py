@@ -251,11 +251,21 @@ def build_mail_text(*, subject: str, body_text: str, body_html: str) -> str:
     return "\n".join(part for part in (subject or "", body_text or "", html_text) if part).strip()
 
 
-def suggest_contracts_for_message(*, subject: str, body_text: str, body_html: str) -> dict[str, Any]:
+def suggest_contracts_for_message(
+    *,
+    subject: str,
+    body_text: str,
+    body_html: str,
+    user: Any = None,
+    org_access: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """给一条邮件算出候选合同列表。
 
     只读，不写任何财务数据（一期约定：自动写入留到二期）。
     返回结构直接对应 ``ContractMatchOut``。
+
+    ``user`` 非空时按 ``ContractAccessPolicy`` 做合同行级 ACL（B191-01）；
+    缺省 None 保持既有内部调用行为，API 层必须传 ``request.user``。
     """
     from django.db.models import Sum
 
@@ -267,12 +277,18 @@ def suggest_contracts_for_message(*, subject: str, body_text: str, body_html: st
     mail_case_numbers = extract_case_numbers(mail_text)
 
     candidates: list[MatchCandidate] = []
+    contracts = Contract.objects.filter(status=ContractStatus.ACTIVE)
+    if user is not None:
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        contracts = ContractAccessPolicy().filter_queryset(contracts, user, org_access)
     contracts = (
-        Contract.objects.filter(status=ContractStatus.ACTIVE)
+        contracts
         # `cases__case_numbers`：案号在 `CaseNumber.number`（反向关系 `case_numbers`），
         # 不在 `Case` 上——见下方 S42-04 注释，不预取就是每个案件一次额外查询。
-        .prefetch_related("cases__case_numbers", "contract_parties__client", "payments")
-        .only("id", "name", "fee_mode", "fixed_amount", "risk_rate")
+        .prefetch_related("cases__case_numbers", "contract_parties__client", "payments").only(
+            "id", "name", "fee_mode", "fixed_amount", "risk_rate"
+        )
     )
     for contract in contracts:
         # 已收合计：应收余额的减项，必须算进来，否则尾款会被判成「对不上」

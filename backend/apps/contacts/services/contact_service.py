@@ -12,7 +12,7 @@ from django.db.models import Count, Q, QuerySet
 
 from apps.contacts.models import CaseContact
 from apps.contacts.schemas.contact_schemas import CaseContactUpdate
-from apps.core.exceptions import NotFoundError
+from apps.core.exceptions import ForbiddenError, NotFoundError
 from apps.core.security import DjangoPermsMixin
 
 logger = logging.getLogger("apps.contacts")
@@ -20,6 +20,34 @@ logger = logging.getLogger("apps.contacts")
 
 class CaseContactService(DjangoPermsMixin):
     """案件工作人员联系方式服务"""
+
+    def _can_access_case(self, case_id: int, user: Any | None, perm_open_access: bool = False) -> bool:
+        """管理员律所收敛（B280-01）：superuser 放行；挂了 law_firm_id 的 is_admin 限本所
+        可访问案件（复用 CaseAccessPolicy 的指派/无主口径）；未挂律所的平台管理员全量。
+
+        ``user``/``perm_open_access`` 缺省保持既有内部调用与历史桩语义。
+        """
+        if perm_open_access or user is None or getattr(user, "is_superuser", False):
+            return True
+        if getattr(user, "law_firm_id", None) is None:
+            return bool(getattr(user, "is_admin", False))
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        return CaseAccessPolicy().has_access(case_id=case_id, user=user, org_access=None)
+
+    def _scope_contacts(
+        self, qs: QuerySet[CaseContact], user: Any | None, perm_open_access: bool = False
+    ) -> QuerySet[CaseContact]:
+        """联系人 queryset 按管理员律所收敛；superuser/平台管理员不动。"""
+        if perm_open_access or user is None or getattr(user, "is_superuser", False):
+            return qs
+        if getattr(user, "law_firm_id", None) is None:
+            return qs if getattr(user, "is_admin", False) else qs.none()
+        from apps.cases.models import Case
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        accessible = CaseAccessPolicy().filter_queryset(Case.objects.all(), user, None)
+        return qs.filter(case_id__in=accessible.values("pk"))
 
     def list_contacts(
         self,
@@ -31,6 +59,7 @@ class CaseContactService(DjangoPermsMixin):
         self.ensure_admin(user, perm_open_access=perm_open_access)
 
         qs = CaseContact.objects.select_related("authority").order_by("-id")
+        qs = self._scope_contacts(qs, user, perm_open_access)
         if case_id:
             qs = qs.filter(case_id=case_id)
         if stage:
@@ -46,13 +75,16 @@ class CaseContactService(DjangoPermsMixin):
         self.ensure_admin(user, perm_open_access=perm_open_access)
 
         try:
-            return CaseContact.objects.select_related("authority").get(id=contact_id)
+            contact = CaseContact.objects.select_related("authority").get(id=contact_id)
         except CaseContact.DoesNotExist:
             raise NotFoundError(
                 message="工作人员不存在",
                 code="CONTACT_NOT_FOUND",
                 errors={"contact_id": f"ID 为 {contact_id} 的工作人员不存在"},
             ) from None
+        if not self._can_access_case(contact.case_id, user, perm_open_access):
+            raise ForbiddenError("无权限访问该案件的联系人")
+        return contact
 
     @transaction.atomic
     def create_contact(
@@ -63,6 +95,8 @@ class CaseContactService(DjangoPermsMixin):
         perm_open_access: bool = False,
     ) -> CaseContact:  # pragma: no cover
         self.ensure_admin(user, perm_open_access=perm_open_access)
+        if not self._can_access_case(case_id, user, perm_open_access):
+            raise ForbiddenError("无权限访问该案件的联系人")
 
         contact = CaseContact.objects.create(case_id=case_id, **data)
 
@@ -94,6 +128,8 @@ class CaseContactService(DjangoPermsMixin):
                 code="CONTACT_NOT_FOUND",
                 errors={"contact_id": f"ID 为 {contact_id} 的工作人员不存在"},
             ) from None
+        if not self._can_access_case(contact.case_id, user, perm_open_access):
+            raise ForbiddenError("无权限访问该案件的联系人")
 
         allowed_keys = CaseContactUpdate.model_fields.keys()
         for key, value in data.items():
@@ -124,6 +160,8 @@ class CaseContactService(DjangoPermsMixin):
                 code="CONTACT_NOT_FOUND",
                 errors={"contact_id": f"ID 为 {contact_id} 的工作人员不存在"},
             ) from None
+        if not self._can_access_case(contact.case_id, user, perm_open_access):
+            raise ForbiddenError("无权限访问该案件的联系人")
 
         contact.delete()
 
@@ -146,6 +184,7 @@ class CaseContactService(DjangoPermsMixin):
         """跨案件搜索工作人员（需认证）"""
         self.ensure_admin(user, perm_open_access=perm_open_access)
         qs = CaseContact.objects.select_related("authority")
+        qs = self._scope_contacts(qs, user, perm_open_access)
 
         if q:
             qs = qs.filter(name__icontains=q)
