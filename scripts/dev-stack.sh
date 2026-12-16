@@ -177,7 +177,7 @@ start_backend() {
   say "起后端 :${BACKEND_PORT}"
   local pid
   pid=$(start_proc backend "${BACKEND}/apiSystem" backend \
-    env WATCHFILES_FORCE_POLLING=true WATCHFILES_POLL_DELAY_MS=300 \
+    env WATCHFILES_FORCE_POLLING="${WATCHFILES_FORCE_POLLING:-false}" WATCHFILES_POLL_DELAY_MS="${WATCHFILES_POLL_DELAY_MS:-300}" \
     "${PY}" ../.venv/bin/uvicorn apiSystem.asgi:application \
     --host 0.0.0.0 --port "${BACKEND_PORT}" --reload --reload-delay 0.5 \
     --reload-dir ../apps --reload-dir ../plugins --reload-dir . --reload-include '*.html')
