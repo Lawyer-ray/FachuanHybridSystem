@@ -3,7 +3,7 @@
 协议（CONTRACT §4.2 / 与 Swift sidecar 约定，已定稿）：
 - 地址：``/tmp/fachuan-accel-{uid}.sock``（Darwin ``sockaddr_un.sun_path`` 104 字节以内）
 - 每连接一次请求-响应：请求为**一行 UTF-8 JSON** + ``\\n``，响应同样是一行 JSON + ``\\n``
-- 请求：``{"op": "healthz"|"layout_page"|"rasterize", "payload": {...}}``
+- 请求：``{"op": "healthz"|"layout_page"|"rasterize"|"preprocess", "payload": {...}}``
 - 成功：``{"ok": true, "schema_version": 1, "result": {...}}``
 - 失败：``{"ok": false, "schema_version": 1, "error": {"code": "...", "message": "..."}}``
 
@@ -132,7 +132,7 @@ class MacosAccelClient:
         """发一条请求并返回 ``result`` 字典。
 
         Args:
-            op: 操作名（``healthz`` / ``layout_page`` / ``rasterize``）。
+            op: 操作名（``healthz`` / ``layout_page`` / ``rasterize`` / ``preprocess``）。
             payload: 请求负载；None 视同空字典。
 
         Returns:
