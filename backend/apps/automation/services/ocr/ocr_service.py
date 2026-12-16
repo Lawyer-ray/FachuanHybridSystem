@@ -8,6 +8,7 @@ OCR 服务 - 统一路由层
 根据 SystemConfig 中的 OCR_PROVIDER 配置，自动路由到：
 - local: 本地 RapidOCR 引擎（默认）
 - paddleocr_api: 百度 PaddleOCR API 云端引擎
+- mac_vision: macOS Vision 本地引擎（仅 Darwin，不可用或失败自动回落 local）
 
 同时支持 PP-OCRv5 Server 模型，提供高精度的文字识别能力。
 """
@@ -144,8 +145,13 @@ class OCRService:
         Returns:
             识别出的文字内容
         """
-        if self.provider == "paddleocr_api":
+        provider = self.provider
+        if provider == "paddleocr_api":
             return self._recognize_via_paddleocr_path(image_path)
+        if provider == "mac_vision":
+            mac_text = self._recognize_via_mac_vision_path(image_path)
+            if mac_text is not None:
+                return mac_text
 
         result = self.ocr(image_path)
         if result and result.txts:
@@ -170,6 +176,8 @@ class OCRService:
             # 降级到本地引擎
             result = self.ocr(image_path)
         else:
+            # mac_vision 也不接此分支：Vision bbox 是千分比 [x0,y0,x1,y1]（左上原点），
+            # 与本方法 [[x, y], ...] 四点像素坐标契约不同，硬转会误导下游；保持本地 RapidOCR。
             result = self.ocr(image_path)
 
         if result and result.boxes is not None:
@@ -203,8 +211,13 @@ class OCRService:
         Returns:
             识别出的文字内容
         """
-        if self.provider == "paddleocr_api":
+        provider = self.provider
+        if provider == "paddleocr_api":
             return self._recognize_via_paddleocr_bytes(image_bytes)
+        if provider == "mac_vision":
+            mac_text = self._recognize_via_mac_vision_bytes(image_bytes)
+            if mac_text is not None:
+                return mac_text
 
         return self.recognize_bytes_local(image_bytes)
 
@@ -225,6 +238,42 @@ class OCRService:
         if result and result.txts:
             return "\n".join(result.txts)
         return ""
+
+    def _mac_vision_engine_or_none(self) -> Any | None:
+        """返回可用的 MacVisionOCREngine；非 Darwin 或缺 pyobjc 时返回 None。
+
+        首次创建时调用 ``warmup()``（幂等：模块级 ``_WARMED`` 保证全进程只真正预热一次）。
+        导入留在方法体内：pyobjc 只在 Darwin 安装，Linux/CI 不能在 import 期碰 Vision。
+        """
+        from apps.automation.services.ocr.mac_vision import MacVisionOCREngine, is_mac_vision_available
+
+        if not is_mac_vision_available():
+            return None
+        engine = MacVisionOCREngine()
+        engine.warmup()
+        return engine
+
+    def _recognize_via_mac_vision_path(self, image_path: str) -> str | None:
+        """macOS Vision 识别图片文件；不可用或失败返回 None（调用方回落本地 RapidOCR）。"""
+        try:
+            engine = self._mac_vision_engine_or_none()
+            if engine is None:
+                return None
+            return str(engine.recognize(image_path))
+        except (RuntimeError, OSError, ValueError, ImportError, AttributeError) as e:
+            logger.warning("macOS Vision OCR 失败，降级到本地 RapidOCR: %s", e)
+            return None
+
+    def _recognize_via_mac_vision_bytes(self, image_bytes: bytes) -> str | None:
+        """macOS Vision 识别图片字节；不可用或失败返回 None（调用方回落本地 RapidOCR）。"""
+        try:
+            engine = self._mac_vision_engine_or_none()
+            if engine is None:
+                return None
+            return str(engine.recognize_bytes(image_bytes))
+        except (RuntimeError, OSError, ValueError, ImportError, AttributeError) as e:
+            logger.warning("macOS Vision OCR 失败，降级到本地 RapidOCR: %s", e)
+            return None
 
     def _recognize_via_paddleocr_path(self, image_path: str) -> str:  # pragma: no cover
         """通过 PaddleOCR API 识别图片文件"""
@@ -367,9 +416,14 @@ class OCRService:
         if not image_bytes:
             return OCRTextResult(text="", raw_texts=[])
 
+        provider = self.provider
         # PaddleOCR API 模式：直接调用 API 获取文本
-        if self.provider == "paddleocr_api":
+        if provider == "paddleocr_api":
             return self._extract_text_via_paddleocr(image_bytes)
+        if provider == "mac_vision":
+            mac_text = self._recognize_via_mac_vision_bytes(image_bytes)
+            if mac_text is not None:
+                return self._clean_extracted_text(mac_text)
 
         return self._extract_text_local(image_bytes)
 
@@ -420,23 +474,24 @@ class OCRService:
             logger.warning("RapidOCR 识别失败", extra={"error": str(e)}, exc_info=True)
             return OCRTextResult(text="", raw_texts=[])
 
+    def _clean_extracted_text(self, text: str) -> OCRTextResult:
+        """清洗纯文本 OCR 结果（去空白、过滤时间戳），返回 ``|`` 拼接的 OCRTextResult。"""
+        cleaned: list[str] = []
+        for line in text.split("\n"):
+            t = line.strip()
+            if not t:
+                continue
+            t = re.sub(r"\s+", "", t)
+            if self._is_timestamp_text(t):
+                continue
+            cleaned.append(t)
+        return OCRTextResult(text="|".join(cleaned), raw_texts=cleaned)
+
     def _extract_text_via_paddleocr(self, image_bytes: bytes) -> OCRTextResult:  # pragma: no cover
         """通过 PaddleOCR API 提取文字"""
         try:
             api_result = self.paddleocr_engine.recognize_bytes(image_bytes, is_pdf=False)
-            # 清洗文本（与本地模式一致）
-            cleaned: list[str] = []
-            for line in api_result.text.split("\n"):
-                t = line.strip()
-                if not t:
-                    continue
-                t = re.sub(r"\s+", "", t)
-                if self._is_timestamp_text(t):
-                    continue
-                cleaned.append(t)
-
-            merged = "|".join(cleaned)
-            return OCRTextResult(text=merged, raw_texts=cleaned)
+            return self._clean_extracted_text(str(api_result.text))
         except Exception as e:
             logger.warning("PaddleOCR API 识别失败，降级到本地 RapidOCR: %s", e)
             return self._extract_text_local(image_bytes)
