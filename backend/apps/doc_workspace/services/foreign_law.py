@@ -61,6 +61,16 @@ from typing import Any, Protocol
 import httpx
 
 from ..models import Consequence, Delivery, Jurisdiction, RiskSource, RuleClass, Severity, SourceWeight, Stage, Verdict
+from .foreign_law_findings import (
+    STATUS_MISSING_LAW,
+    STATUS_MISSING_SECTION,
+    STATUS_SKIPPED,
+    STATUS_UNAVAILABLE,
+    STATUS_UNCONFIRMED,
+    STATUS_VERIFIED,
+    deterministic_findings,
+    escalate_model_citations,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -118,20 +128,6 @@ BARLC_COUNTRY_CODE: dict[str, str] = {
     Jurisdiction.MM: "LAWCOUNTRYMD",
     Jurisdiction.BN: "LAWCOUNTRYWL",
 }
-
-#: 查明状态的枚举（写进 `run.summary`，也要落 Finding 的 rule_key）
-STATUS_VERIFIED = "verified"
-"""法存在且取到了该条原文"""
-STATUS_MISSING_LAW = "missing_law"
-"""法名在该国库里零命中——真编造"""
-STATUS_MISSING_SECTION = "missing_section"
-"""法存在、条款切分可信、但该条号不在其中——错法号"""
-STATUS_UNCONFIRMED = "unconfirmed"
-"""查不清（法名近似 / 切分不完整 / 名称多国同名），必须人工核对"""
-STATUS_UNAVAILABLE = "unavailable"
-"""查明服务不可用（无凭据 / 网络 / 上游故障）"""
-STATUS_SKIPPED = "skipped"
-"""本轮没查（无引用 / 无法域 / 已关闭）"""
 
 _INVALID_STATUSES = (STATUS_MISSING_LAW, STATUS_MISSING_SECTION)
 
@@ -651,8 +647,12 @@ def gather(
     if not citations:
         evidence.skipped = "合同内未发现可核验的域外法引用"
         return evidence
-    if jurisdiction == Jurisdiction.CN and not any(c.law_name for c in citations):
-        evidence.skipped = "中国法域且无域外法引用"
+    country_code = BARLC_COUNTRY_CODE.get(jurisdiction, "")
+    if not country_code:
+        # 没有国别码 = BARLC 不覆盖这个法域（如东帝汶、中国）。此时**必须不查**：
+        # 不传 country_code 是「跨全部东盟国家检索」，会拿越南/泰国的同名法
+        # 去回答别的法域合同的问题——那比「查不到」危险得多。
+        evidence.skipped = f"BARLC 不覆盖该法域（{jurisdiction}），未做域外法查明"
         return evidence
 
     checker = verifier or default_verifier()
@@ -660,140 +660,50 @@ def gather(
         evidence.skipped = "域外法查明未接入（插件不可用）"
         return evidence
 
-    country_code = BARLC_COUNTRY_CODE.get(jurisdiction, "")
-    if not country_code and jurisdiction != Jurisdiction.CN:
-        # 没有国别码 = BARLC 不覆盖这个法域（如东帝汶）。此时**必须不查**：
-        # 不传 country_code 是「跨全部东盟国家检索」，会拿越南/泰国的同名法
-        # 去回答东帝汶合同的问题——那比「查不到」危险得多。
-        evidence.skipped = f"BARLC 不覆盖该法域（{jurisdiction}），未做域外法查明"
-        return evidence
+    collected: list[CitationEvidence] = []
+    citation_pool = ThreadPoolExecutor(
+        max_workers=max(1, len(citations)), thread_name_prefix="doc-review-foreign-law-citation"
+    )
+
+    def _verify_one(citation: Citation) -> CitationEvidence:
+        try:
+            return checker(citation, country_code=country_code)
+        except _upstream_errors() as exc:  # 单条失败不该拖垮其它引用
+            logger.warning("域外法单条核验异常 law=%s: %s", citation.law_name, exc)
+            return CitationEvidence(citation=citation, status=STATUS_UNAVAILABLE, reason=str(exc))
 
     def _run() -> list[CitationEvidence]:
-        collected: list[CitationEvidence] = []
         for citation in citations:
+            future = citation_pool.submit(_verify_one, citation)
             try:
-                collected.append(checker(citation, country_code=country_code))
-            except _upstream_errors() as exc:  # 单条失败不该拖垮其它引用
-                logger.warning("域外法单条核验异常 law=%s: %s", citation.law_name, exc)
-                collected.append(CitationEvidence(citation=citation, status=STATUS_UNAVAILABLE, reason=str(exc)))
-        return collected
+                item = future.result(timeout=CITATION_TIMEOUT_SECONDS)
+            except FutureTimeout:
+                logger.warning("域外法单条核验超时 law=%s (>%.0fs)", citation.law_name, CITATION_TIMEOUT_SECONDS)
+                item = CitationEvidence(
+                    citation=citation,
+                    status=STATUS_UNAVAILABLE,
+                    reason=f"单条核验超时（>{CITATION_TIMEOUT_SECONDS:.0f}s）",
+                )
+            # 完成一条就落进共享列表：总超时也能带走已完成条目
+            collected.append(item)
+        return list(collected)
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="doc-review-foreign-law")
     try:
         evidence.items = pool.submit(_run).result(timeout=timeout_seconds)
     except FutureTimeout:
         evidence.timeout = True
-        logger.warning("域外法查明超时（%.1fs），审查继续（不带域外法依据）", timeout_seconds)
+        evidence.items = list(collected)
+        logger.warning("域外法查明超时（%.1fs），审查继续（已完成 %d 条）", timeout_seconds, len(collected))
     except _upstream_errors() as exc:
         evidence.error = str(exc)
+        evidence.items = list(collected)
         logger.warning("域外法查明失败，审查继续", exc_info=True)
     finally:
         # 不等线程：查明可能卡在外部网络上，等它就是让审查一起卡住
+        citation_pool.shutdown(wait=False, cancel_futures=True)
         pool.shutdown(wait=False, cancel_futures=True)
     return evidence
-
-
-# ── 结论注入（确定性，不依赖模型是否听话）──────────────────────────────
-
-
-def _base_item(*, rule_key: str, title: str, reason: str, quote: str, severity: str, rule_class: str) -> dict[str, Any]:
-    return {
-        "rule_key": rule_key,
-        "clause_type": "法律引用",
-        "rule_class": rule_class,
-        "stage": Stage.GENERAL,
-        "risk_source": RiskSource.STATUTE,
-        "source_weight": SourceWeight.CORE,
-        "consequence": Consequence.UNEFFECTIVE,
-        "severity": severity,
-        "verdict": Verdict.DEVIATION,
-        "kind": "risk",
-        "quote": quote,
-        "title": title,
-        "reason": reason,
-        "impact": "以不存在的法律为依据的条款，在争议中不产生任何说服力；对方可据此主张起草方未尽审慎义务。",
-        "legal_basis": "",
-        "case_ref": "",
-        "suggestion_original": "",
-        "suggestion_replacement": "",
-        "suggestion_note": "",
-        "delivery": Delivery.LIST_ONLY,
-        "direction": "mandatory" if rule_class == RuleClass.MANDATORY else "neutral",
-        "in_top": False,
-        "source": "foreign_law",
-    }
-
-
-def deterministic_findings(evidence: ForeignLawEvidence) -> list[dict[str, Any]]:
-    """把「查无此法/查无此条」直接变成结论。
-
-    ## 为什么不能只靠模型报
-
-    提示词里写了「必须报」也没用：模型漏报时，程序这边没有任何兜底，律师看到的是
-    「AI 审过了，这条没问题」。而「合同引用了一部不存在的泰国法」是**可以机械判定**
-    的事实——查无此法就是查无此法，不需要模型同意。所以这一档由程序直接落结论，
-    模型只管补充「条文内容对不上」那类需要语义判断的。
-
-    `delivery=list_only` 是刻意的：替换成哪一部法、哪一条，只有律师知道
-    （可能要改走 30 年 + 续期，也可能整段重写）。程序不乱改正文。
-    """
-    items: list[dict[str, Any]] = []
-    for item in evidence.invalid:
-        section = f" 第 {item.citation.section_number} 条" if item.citation.section_number else ""
-        if item.status == STATUS_MISSING_LAW:
-            title = f"合同引用的《{item.citation.law_name}》在泰国现行法库中查无此法"
-        else:
-            title = f"合同引用的《{item.citation.law_name}》{section} 查无此条号"
-        items.append(
-            _base_item(
-                rule_key="foreign_law.citation_invalid",
-                title=title[:200],
-                reason=f"{item.reason or '域外法查明结论'}"
-                + (f"；库中法名：{item.law_title}" if item.law_title else "")
-                + "。请替换为正确的法名与条号，或删除该引用。",
-                quote=item.citation.raw,
-                severity=Severity.HIGH,
-                rule_class=RuleClass.MANDATORY,
-            )
-        )
-    for item in evidence.unconfirmed:
-        section = f" 第 {item.citation.section_number} 条" if item.citation.section_number else ""
-        items.append(
-            _base_item(
-                rule_key="foreign_law.citation_unconfirmed",
-                title=f"《{item.citation.law_name}》{section} 的域外法引用无法确认，需人工核对原文"[:200],
-                reason=(item.reason or "无法确认") + "。签约前须由执业律师核对条文原文与现行版本。",
-                quote=item.citation.raw,
-                severity=Severity.MEDIUM,
-                rule_class=RuleClass.PROCEDURAL,
-            )
-        )
-    return items
-
-
-def escalate_model_citations(items: list[dict[str, Any]], evidence: ForeignLawEvidence) -> int:
-    """模型自己写了一条「引用了查无此法」的结论时，把它升到 mandatory。
-
-    模型可能报出 `foreign_law.citation_verified` 却把 severity 写成 medium
-    （「引用不规范」）。但这里的事实是「这部法不存在」——按可谈的建议处理会让律师
-    把它当措辞问题跳过。返回被升级的条数（写进 summary，可观测）。
-    """
-    invalid_names = {(i.citation.law_name or "").lower() for i in evidence.invalid if i.citation.law_name}
-    if not invalid_names:
-        return 0
-    escalated = 0
-    for item in items:
-        if item.get("source") == "foreign_law":
-            continue
-        haystack = " ".join(str(item.get(key) or "") for key in ("legal_basis", "reason", "quote", "title")).lower()
-        if not any(name and name in haystack for name in invalid_names):
-            continue
-        if item.get("rule_class") != RuleClass.MANDATORY:
-            item["rule_class"] = RuleClass.MANDATORY
-            item["severity"] = Severity.HIGH
-            item["consequence"] = Consequence.UNEFFECTIVE
-            escalated += 1
-    return escalated
 
 
 __all__ = [

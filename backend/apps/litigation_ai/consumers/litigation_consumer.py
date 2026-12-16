@@ -63,6 +63,10 @@ class LitigationConsumer(AsyncWebsocketConsumer):
             from apps.litigation_ai.services import ConversationFlowService, ConversationStep, FlowContext
 
             flow_service = ConversationFlowService()
+            current_step = await database_sync_to_async(flow_service.get_current_step)(self.session_id)
+            if current_step != ConversationStep.INIT:
+                # 重连/刷新不得重跑 handle_init：它会重算 recommended_types 并覆写 current_step
+                return
             context = FlowContext(
                 session_id=self.session_id,
                 case_id=self.session.case_id,
@@ -162,8 +166,8 @@ class LitigationConsumer(AsyncWebsocketConsumer):
             ConversationStep.LITIGATION_GOAL: lambda: flow_service.handle_litigation_goal_collection(
                 context, content, self._send_flow_message
             ),
-            ConversationStep.EVIDENCE_SELECTION: lambda: flow_service.handle_evidence_selection(
-                context, [], [], [], [], self._send_flow_message
+            ConversationStep.EVIDENCE_SELECTION: lambda: self._dispatch_evidence_selection_step(
+                flow_service, context, content
             ),
             ConversationStep.DOC_PLAN: lambda: flow_service.handle_doc_plan_selection(
                 context, content, self._send_flow_message
@@ -175,6 +179,22 @@ class LitigationConsumer(AsyncWebsocketConsumer):
             await handler()
         elif current_step in (ConversationStep.GENERATING, ConversationStep.REFINING):
             await flow_service.handle_refining(context, content, self._send_flow_message)
+
+    async def _dispatch_evidence_selection_step(self, flow_service: Any, context: Any, content: str) -> None:
+        """证据选择阶段的文字输入：沿用会话已有的证据选择，不把选择覆盖成空列表。"""
+        metadata = getattr(self.session, "metadata", None) or {}
+        evidence_list_ids = list(metadata.get("evidence_list_ids") or [])
+        evidence_item_ids = list(metadata.get("evidence_item_ids") or [])
+        our_evidence_item_ids = list(metadata.get("our_evidence_item_ids") or [])
+        opponent_evidence_item_ids = list(metadata.get("opponent_evidence_item_ids") or [])
+        await flow_service.handle_evidence_selection(
+            context,
+            evidence_list_ids,
+            evidence_item_ids,
+            our_evidence_item_ids,
+            opponent_evidence_item_ids,
+            self._send_flow_message,
+        )
 
     async def _handle_document_type_step(self, flow_service: Any, context: Any, content: str) -> None:
         from channels.db import database_sync_to_async
@@ -230,6 +250,14 @@ class LitigationConsumer(AsyncWebsocketConsumer):
         our_evidence_item_ids = message.get("our_evidence_item_ids", []) or []
         opponent_evidence_item_ids = message.get("opponent_evidence_item_ids", []) or []
 
+        if _use_agent_mode():
+            await self._handle_select_evidence_agent(
+                evidence_item_ids,
+                our_evidence_item_ids,
+                opponent_evidence_item_ids,
+            )
+            return
+
         from apps.litigation_ai.services import ConversationFlowService, ConversationStep, FlowContext
 
         flow_service = ConversationFlowService()
@@ -248,6 +276,18 @@ class LitigationConsumer(AsyncWebsocketConsumer):
             opponent_evidence_item_ids,
             self._send_flow_message,
         )
+        if self.session is not None:
+            # 同步内存里的 metadata，后续 EVIDENCE_SELECTION 阶段的文字输入沿用本次选择
+            metadata = dict(getattr(self.session, "metadata", None) or {})
+            metadata.update(
+                {
+                    "evidence_list_ids": evidence_list_ids,
+                    "evidence_item_ids": evidence_item_ids,
+                    "our_evidence_item_ids": our_evidence_item_ids,
+                    "opponent_evidence_item_ids": opponent_evidence_item_ids,
+                }
+            )
+            self.session.metadata = metadata
 
     async def handle_confirm_generate(self, message: dict[str, Any]) -> None:
         from apps.litigation_ai.services import ConversationFlowService, ConversationStep, FlowContext

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import re
@@ -48,42 +49,71 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
 
     @admin.action(description="重新执行选中的审查任务")
     def retry_selected_tasks(self, request: HttpRequest, queryset: Any) -> None:  # pragma: no cover
+        from django.db import DatabaseError
+
         from apps.core.tasking import submit_task
 
         count = 0
+        failed_count = 0
         for task in queryset:
             if task.status in [TaskStatus.FAILED, TaskStatus.COMPLETED]:
+                previous_status = task.status
                 task.status = TaskStatus.CONFIRMED
                 task.save(update_fields=["status"])
-                submit_task(
-                    "apps.contract_review.services.review.review_service.process_review",
-                    str(task.id),
-                    timeout=1800,
-                )
+                try:
+                    submit_task(
+                        "apps.contract_review.services.review.review_service.process_review",
+                        str(task.id),
+                        timeout=1800,
+                    )
+                except (DatabaseError, OSError, RuntimeError, ImportError, ValueError) as exc:
+                    # 入队失败必须退回原状态，否则留下无 job 的 CONFIRMED 僵尸任务
+                    task.status = previous_status
+                    task.save(update_fields=["status"])
+                    failed_count += 1
+                    logger.exception("重新提交审查任务失败: %s", task.id)
+                    self.message_user(
+                        request,
+                        f"任务 {task.contract_title or task.id} 重新提交失败: {exc!s}",
+                        level="error",
+                    )
+                    continue
                 count += 1
         self.message_user(request, f"已重新提交 {count} 个审查任务")
+        if failed_count > 0:
+            self.message_user(request, f"{failed_count} 个审查任务重新提交失败", level="warning")
 
     @admin.action(description="删除选中任务及关联文件")
     def delete_selected_with_files(self, request: HttpRequest, queryset: Any) -> None:  # pragma: no cover
+        from django.db import DatabaseError
+        from django.db.models import ProtectedError
+
         from apps.contract_review.repositories.review_task_repository import ReviewTaskRepository
 
         repository = ReviewTaskRepository()
         deleted_count = 0
         file_count = 0
+        failed_count = 0
 
         for task in queryset:
+            # DB 是权威：先删记录再删磁盘文件；删库失败时不丢文件、继续后续任务
+            try:
+                repository.delete_by_id(task.id)
+            except (DatabaseError, ProtectedError) as exc:
+                failed_count += 1
+                logger.exception("删除审查任务失败: %s", exc)
+                continue
+            deleted_count += 1
+
             # 删除文件（落库为 media 相对路径，存量绝对路径同样兼容）
             if task.original_file and delete_media_file(task.original_file):
                 file_count += 1
-
             if task.output_file and delete_media_file(task.output_file):
                 file_count += 1
 
-            # 删除数据库记录
-            repository.delete_by_id(task.id)
-            deleted_count += 1
-
         self.message_user(request, f"已删除 {deleted_count} 个任务及 {file_count} 个关联文件")
+        if failed_count > 0:
+            self.message_user(request, f"{failed_count} 个任务删除失败", level="error")
 
     @admin.action(description="格式规范化（调整字体/行距/页边距）")
     def normalize_format(self, request: HttpRequest, queryset: Any) -> None:  # pragma: no cover
@@ -340,7 +370,12 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
     def report_view(self, request: HttpRequest, task_id: UUID) -> HttpResponse:  # pragma: no cover
         import markdown
 
-        task = ReviewTask.objects.get(id=task_id)
+        try:
+            task = ReviewTask.objects.get(id=task_id)
+        except ReviewTask.DoesNotExist:
+            from django.http import Http404
+
+            raise Http404("任务不存在") from None
         text = task.review_report or ""
         text = re.sub(r"^```\w*\n?", "", text.strip())
         text = re.sub(r"\n?```$", "", text)
@@ -365,7 +400,12 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         from django.template.loader import render_to_string
         from weasyprint import HTML
 
-        task = ReviewTask.objects.get(id=task_id)
+        try:
+            task = ReviewTask.objects.get(id=task_id)
+        except ReviewTask.DoesNotExist:
+            from django.http import Http404
+
+            raise Http404("任务不存在") from None
 
         # 检查缓存是否存在（落库为 media 相对路径，存量绝对路径同样兼容）
         cache_path: Path | None = None
@@ -374,7 +414,13 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
                 cache_path = to_media_abs(task.pdf_cache_file)
             except ValidationException:
                 cache_path = None
-        if cache_path and cache_path.exists():
+        # 缓存文件名带当前报告指纹：review_service 直接 update(review_report=...) 不碰 updated_at，
+        # 报告变化后旧缓存自动失效，避免页面 report_view 与下载 PDF 内容不一致
+        report_fingerprint = hashlib.sha256((task.review_report or "").encode("utf-8")).hexdigest()[:16]
+        cache_is_fresh = bool(
+            cache_path and cache_path.exists() and cache_path.name == f"{task_id}-{report_fingerprint}.pdf"
+        )
+        if cache_is_fresh and cache_path is not None:
             # 返回缓存的 PDF
             with open(cache_path, "rb") as f:
                 pdf = f.read()
@@ -402,12 +448,15 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         pdf = HTML(string=html_string).write_pdf()
 
         # 保存到缓存（落库存相对路径）
-        rel_cache = f"{MediaEntity.CONTRACT_REVIEW_CACHE}/{task_id}.pdf"
+        rel_cache = f"{MediaEntity.CONTRACT_REVIEW_CACHE}/{task_id}-{report_fingerprint}.pdf"
         saved_name = default_storage.save(rel_cache, ContentFile(pdf))
 
-        # 更新数据库记录
+        # 更新数据库记录，并清理旧指纹缓存
+        old_cache_file = task.pdf_cache_file
         task.pdf_cache_file = saved_name
         task.save(update_fields=["pdf_cache_file"])
+        if old_cache_file and old_cache_file != saved_name:
+            delete_media_file(old_cache_file)
 
         filename = f"评估报告-{task.contract_title or task.id}.pdf"
         response = HttpResponse(pdf, content_type="application/pdf")
@@ -467,12 +516,21 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             return self._redirect_back(request)
 
         try:
+            # 尊重用户提交时选定的规范化选项（no_llm 等），与 FormatNormalizeAdmin 同口径
+            selected_steps = getattr(task, "selected_steps", None) or []
+            use_llm = "no_llm" not in selected_steps
+            llm_backend = next(
+                (step[4:] for step in selected_steps if isinstance(step, str) and step.startswith("llm_")),
+                "openai_compatible",
+            )
             # 执行格式规范化（产物经 default_storage 落盘，落库存相对路径）
-            saved_name = normalize_to_media(original_path)
+            saved_name = normalize_to_media(original_path, use_llm=use_llm, llm_backend=llm_backend)
 
-            # 更新任务的输出文件
+            # 与 normalize_format 同口径：同步写 status/error_message
             task.output_file = saved_name
-            task.save(update_fields=["output_file"])
+            task.status = TaskStatus.COMPLETED
+            task.error_message = ""
+            task.save(update_fields=["output_file", "status", "error_message"])
 
             from django.contrib import messages
 
@@ -487,7 +545,12 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         return self._redirect_back(request)
 
     def _redirect_back(self, request: HttpRequest) -> HttpResponse:  # pragma: no cover
-        """重定向回上一页"""
+        """重定向回上一页（仅允许同源 Referer，防开放重定向）"""
         from django.http import HttpResponseRedirect
+        from django.utils.http import url_has_allowed_host_and_scheme
 
-        return HttpResponseRedirect(request.META.get("HTTP_REFERER", "/admin/contract_review/reviewtask/"))
+        fallback = "/admin/contract_review/reviewtask/"
+        referer = request.META.get("HTTP_REFERER", "")
+        if referer and url_has_allowed_host_and_scheme(referer, allowed_hosts={request.get_host()}):
+            return HttpResponseRedirect(referer)
+        return HttpResponseRedirect(fallback)

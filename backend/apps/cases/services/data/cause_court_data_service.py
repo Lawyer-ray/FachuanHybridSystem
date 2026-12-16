@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from functools import lru_cache
+import time
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from apps.core.exceptions import ValidationException
@@ -17,11 +17,19 @@ if TYPE_CHECKING:
 
 
 class CauseCourtDataCache:
+    #: 缓存 TTL：数据文件更新后不超过该时间就能被重新读到（不再永久驻留实例）。
+    CACHE_TTL_SECONDS: ClassVar[float] = 300.0
+
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
+        self._entries: dict[str, tuple[float, dict[str, Any]]] = {}
 
-    @lru_cache(maxsize=128)
     def load_json_file(self, filename: str) -> dict[str, Any]:
+        cached = self._entries.get(filename)
+        now = time.monotonic()
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
         file_path = self.data_dir / filename
         try:
             if not file_path.exists():
@@ -33,7 +41,7 @@ class CauseCourtDataCache:
                 raise ValidationException(
                     message="数据文件不存在: %(name)s" % {"name": filename},
                     code="FILE_NOT_FOUND",
-                    errors={"filename": filename},
+                    errors={"filename": filename, "error": "FILE_NOT_FOUND"},
                 )
 
             with open(str(file_path), encoding="utf-8") as f:
@@ -49,8 +57,13 @@ class CauseCourtDataCache:
                 },
             )
 
-            return cast(dict[str, Any], data)
+            result = cast(dict[str, Any], data)
+            self._entries[filename] = (now + self.CACHE_TTL_SECONDS, result)
+            return result
 
+        except ValidationException:
+            # FILE_NOT_FOUND 等明确业务异常不能被下面的通用兜底改写成 FILE_LOAD_ERROR
+            raise
         except json.JSONDecodeError as e:
             logger.error(
                 "JSON文件解析失败: %s, 错误: %s",
@@ -118,16 +131,21 @@ class CauseCourtDataParser:
 
 
 class CauseCourtDbProvider:
+    #: 可用性探测记忆的 TTL：数据被清空/全停用后，超过该时间就会重新探测并回退 JSON。
+    ACTIVE_TTL_SECONDS: ClassVar[float] = 60.0
+
     def __init__(self, *, cause_court_query_service: ICauseCourtQueryService) -> None:
         self.cause_court_query_service = cause_court_query_service
-        # 可用性探测的进程内记忆（配合 API 层单例）：True 后不再每次补全都重跑
-        # exists 查询——seed 完成后这个事实基本不变。None/False 不记忆：DB 未
+        # 可用性探测的进程内记忆（配合 API 层单例），带 TTL；False/异常不记忆：DB 未
         # seed 时每次仍是一条很便宜的 exists，seed 后立即切换到 DB 路径。
         self._active_causes: bool | None = None
+        self._active_causes_until: float = 0.0
         self._active_courts: bool | None = None
+        self._active_courts_until: float = 0.0
 
     def has_active_causes(self) -> bool:
-        if self._active_causes:
+        now = time.monotonic()
+        if self._active_causes and now < self._active_causes_until:
             return True
         try:
             result = self.cause_court_query_service.has_active_causes_internal()
@@ -139,10 +157,14 @@ class CauseCourtDbProvider:
             return False
         if result:
             self._active_causes = True
+            self._active_causes_until = now + self.ACTIVE_TTL_SECONDS
+        else:
+            self._active_causes = False
         return result
 
     def has_active_courts(self) -> bool:
-        if self._active_courts:
+        now = time.monotonic()
+        if self._active_courts and now < self._active_courts_until:
             return True
         try:
             result = self.cause_court_query_service.has_active_courts_internal()
@@ -154,6 +176,9 @@ class CauseCourtDbProvider:
             return False
         if result:
             self._active_courts = True
+            self._active_courts_until = now + self.ACTIVE_TTL_SECONDS
+        else:
+            self._active_courts = False
         return result
 
     def search_causes(self, query: str, case_type: str | None, limit: int) -> list[dict[str, Any]]:
@@ -178,7 +203,15 @@ class CauseCourtJsonProvider:
         self.case_type_file_map = case_type_file_map
 
     def get_causes_by_type(self, case_type: str) -> list[dict[str, Any]]:
-        filenames = self.case_type_file_map[case_type]
+        # 未知类型返回空（与 DB 路径 search_causes_internal 一致），不能下标取值抛 KeyError
+        filenames = self.case_type_file_map.get(case_type)
+        if filenames is None:
+            logger.warning(
+                "未知的案件类型: %s",
+                case_type,
+                extra={"action": "get_causes_by_type", "case_type": case_type},
+            )
+            return []
         if not filenames:
             logger.info(
                 "案件类型 %s 不提供自动补全", case_type, extra={"action": "get_causes_by_type", "case_type": case_type}
@@ -189,7 +222,9 @@ class CauseCourtJsonProvider:
         for filename in filenames:
             try:
                 data = self.cache.load_json_file(filename)
-                causes = self.parser.flatten_tree(data)
+                causes = self._flatten_seed_causes(data, case_type)
+                if causes is None:
+                    causes = self.parser.flatten_tree(data)
                 all_causes.extend(causes)
 
                 logger.debug(
@@ -216,6 +251,30 @@ class CauseCourtJsonProvider:
         )
 
         return all_causes
+
+    def _flatten_seed_causes(self, data: Any, case_type: str) -> list[dict[str, Any]] | None:
+        """种子格式（扁平列表带 case_type）按类型转成 {id,name} 列表；非种子格式返回 None。"""
+        if not isinstance(data, list) or not data or not (isinstance(data[0], dict) and "case_type" in data[0]):
+            return None
+        rows: list[dict[str, Any]] = []
+        for item in data:
+            item_type = str(item.get("case_type") or "")
+            if case_type != "execution" and item_type != case_type:
+                continue
+            name = str(item.get("name") or "").strip()
+            if name:
+                rows.append({"id": str(item.get("code") or item.get("id") or ""), "name": name})
+        return rows
+
+    def _flatten_seed_courts(self, data: Any) -> list[dict[str, Any]] | None:
+        """种子法院格式（带 code 的扁列表）转成 {id,name}；非种子格式返回 None。"""
+        if not isinstance(data, list) or not data or not (isinstance(data[0], dict) and "code" in data[0]):
+            return None
+        return [
+            {"id": str(item.get("code") or ""), "name": str(item.get("name") or "").strip()}
+            for item in data
+            if str(item.get("name") or "").strip()
+        ]
 
     def search_causes(self, query: str, case_type: str | None, limit: int) -> list[dict[str, Any]]:
         try:
@@ -266,8 +325,9 @@ class CauseCourtJsonProvider:
 
     def search_courts(self, query: str, limit: int) -> list[dict[str, Any]]:
         try:
-            court_data = self.cache.load_json_file("法院.json")
-            all_courts = self.parser.flatten_tree(court_data)
+            court_data = self.cache.load_json_file("seed_courts.json")
+            seed_courts = self._flatten_seed_courts(court_data)
+            all_courts = seed_courts if seed_courts is not None else self.parser.flatten_tree(court_data)
             matching_courts = self.parser.filter_by_query(all_courts, query)
             result = matching_courts[:limit]
 
@@ -303,12 +363,12 @@ class CauseCourtDataService:
     5. 优先查询数据库,数据库为空时回退到 JSON 文件
     """
 
-    # 案件类型到案由文件的映射
+    # 案件类型到案由文件的映射（种子数据文件在 apps/core/data/，见 b0a794909）
     CASE_TYPE_FILE_MAP: ClassVar = {
-        "civil": ["民事案由.json"],
-        "criminal": ["刑事案由.json"],
-        "administrative": ["行政案由.json"],
-        "execution": ["民事案由.json", "刑事案由.json", "行政案由.json"],
+        "civil": ["seed_causes_of_action.json"],
+        "criminal": ["seed_causes_of_action.json"],
+        "administrative": ["seed_causes_of_action.json"],
+        "execution": ["seed_causes_of_action.json"],
         "bankruptcy": [],  # 破产类型不提供自动补全
     }
 
@@ -328,7 +388,7 @@ class CauseCourtDataService:
         cache: CauseCourtDataCache | None = None,
         parser: CauseCourtDataParser | None = None,
     ) -> None:
-        self.data_dir = Path(__file__).resolve().parents[3] / "core" / "static" / "core" / "data"
+        self.data_dir = Path(__file__).resolve().parents[3] / "core" / "data"
         self._db_provider = db_provider
         self._json_provider = json_provider
         self._cache = cache

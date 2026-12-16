@@ -330,26 +330,28 @@ class ClaudeAgentRunResult:
     """一轮跑完后的事实（编排层用它回写会话模型与 ``AgentRun``）。"""
 
     model: str
-    context_used: int = 0
-    context_total: int = 0
+    #: 拿不到上下文水位保持 ``None``，不编造 0（与 pi/dsh/antigravity/... 同口径）。
+    context_used: int | None = None
+    context_total: int | None = None
 
 
 @dataclass
 class _RunState:
     """单轮的事件翻译状态。**按 run_id 归集**：后端是单例且允许多会话并发。"""
 
-    #: 本轮**是否见过流式 text delta**（只由 ``text_delta`` 置真）。
+    #: 当前这一条 assistant 消息是否已经通过流式 ``text_delta`` 发过正文。
     #:
-    #: 判据是「流式通道通不通」，**不是**「发过没有」：
+    #: 判据是「本条消息流式通道通不通」，**不是**「整轮发过没有」：
     #:
     #: - 流式通（``include_partial_messages`` 生效）→ 正文已逐块发过，
-    #:   ``AssistantMessage`` 兜底必须**完全关掉**，否则同一段正文出现两遍；
-    #: - 流式不通（网关不吐 partial）→ 每一轮 ``AssistantMessage`` 的 TextBlock
-    #:   都要发——工具循环里第 2、3 轮才有正文。
+    #:   对应 ``AssistantMessage`` 兜底必须关掉，否则同一段正文出现两遍；
+    #: - 流式不通（网关不吐 partial）→ 该条 ``AssistantMessage`` 的 TextBlock
+    #:   照常发——工具循环里第 2、3 轮才有正文。
     #:
-    #: 2026-11-22 会话 335 的事故正是把判据写成了「发过任何帧」：第一轮的
-    #: ``tool_call`` 帧把标志置真，后续所有正文被当成"已发过"丢掉，症状是
-    #: 「只有工具卡片、一个字正文都没有，但 AgentRun 记了 1745 output token」。
+    #: 2026-11-22 会话 335 的事故正是把判据写成了「整轮发过任何帧」：第一轮的
+    #: ``tool_call`` 帧把标志置真，后续所有正文被当成"已发过"丢掉。之后又收窄为
+    #: 「整轮发过 text_delta」仍会在 partial 流中途停止时丢掉后续整段消息正文；
+    #: 因此这里改为**每条 AssistantMessage 消费后复位**。
     saw_stream_text: bool = False
     #: ``content_block`` index → 该块的状态（type / tool 名 / 累积的 JSON 片段）。
     blocks: dict[int, dict[str, Any]] = field(default_factory=dict)
@@ -516,7 +518,8 @@ class ClaudeAgentBackend:
             "base_url": target.base_url,
             "api_key": target.api_key,
             "model": model,
-            "mcp_servers": self._mcp_servers(ctx),
+            # port_open 是同步 socket 探测（最长 0.5s）：放到线程里，避免阻塞事件循环
+            "mcp_servers": await sync_to_async(self._mcp_servers, thread_sensitive=True)(ctx),
         }
 
     def _mcp_servers(self, ctx: RunContext) -> dict[str, dict[str, Any]]:
@@ -562,11 +565,13 @@ class ClaudeAgentBackend:
 
         if isinstance(msg, AssistantMessage):
             frames: list[dict[str, Any]] = []
+            # 每条 AssistantMessage 只看「本条消息」流式通道有没有发过正文：
+            # 消费后立刻复位，避免整轮单布尔让后续轮次整段正文被静默丢弃。
+            streamed_for_this_message = state.saw_stream_text
+            state.saw_stream_text = False
             for block in msg.content:
-                if isinstance(block, TextBlock) and block.text and not state.saw_stream_text:
-                    # 兜底：仅当流式通道没吐过正文时，把整段补上。
-                    # 工具循环里每一轮 assistant 消息都可能带正文，所以这里
-                    # **不复位任何标志**——不置真，下一轮继续能发。
+                if isinstance(block, TextBlock) and block.text and not streamed_for_this_message:
+                    # 兜底：仅当本条消息流式通道没吐过正文时，把整段补上。
                     frames.append({"type": "delta", "content": block.text})
                 elif isinstance(block, ToolUseBlock) and block.id not in state.tool_names:
                     # 同理兜底：没有 stream 事件时也要让前端看到工具调用。

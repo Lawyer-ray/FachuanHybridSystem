@@ -48,12 +48,13 @@ LLMCaller = Callable[[list[dict[str, str]]], str]
 DEFAULT_FACT_LIMIT = 40
 #: 结构化输出重试次数（首次 + 2 次把校验错误回喂给模型）
 _MAX_ATTEMPTS = 3
-#: 金额核对容差（一分钱）：合同金额都是两位小数，差一分才是真不一致
+#: 金额核对容差（一分钱）：合同金额都是两位小数，绝对差不超过一分视为一致（既有测试口径）
 _AMOUNT_TOLERANCE = Decimal("0.01")
 #: 日比率上限：超过 0.5%/日（年化 182.5%）在违约金/资金占用费里都属异常，多半是 OCR 把 ‰ 读成 %
 _MAX_DAILY_RATE_PERCENT = Decimal("0.5")
-#: 出处引文的最短长度：一两个字的片段（「甲方」）能在原文里到处命中，等于没有定位
-_MIN_SOURCE_CHARS = 2
+#: 出处引文的最短长度：短片段（「甲方」「合同」「欠款」）能在原文里到处命中，等于没有定位；
+#: 6 是下限——金额类引文（「合计 400.00 元」归一化后 9 字）仍可通过
+_MIN_SOURCE_CHARS = 6
 
 _WHITESPACE_RE = re.compile(r"[\s\u00a0\u3000]+")
 #: 同时认「2026-05-08」「2026/5/8」「2026 年 5 月 8 日」三种写法；finditer 保证按出现顺序取
@@ -157,10 +158,12 @@ def extract_ledger(material_text: str, *, llm_caller: LLMCaller, limit: int = DE
     if not extraction.facts:
         warnings.append("模型没有从材料里抽到任何事实")
     facts = _locatable_facts(extraction.facts, text, warnings)
+    # 一致性核对必须用**完整**事实集合：截断后再核对会把被截掉的分项当成缺口，造出假冲突。
+    conflicts = _check_conflicts(facts)
     if len(facts) > limit:
         warnings.append(f"事实条数 {len(facts)} 超过上限 {limit}，已截断")
         facts = facts[:limit]
-    return LedgerResult(facts=facts, conflicts=_check_conflicts(facts), warnings=warnings)
+    return LedgerResult(facts=facts, conflicts=conflicts, warnings=warnings)
 
 
 def _request_extraction(material_text: str, llm_caller: LLMCaller) -> tuple[LedgerExtraction | None, str]:
@@ -179,7 +182,7 @@ def _request_extraction(material_text: str, llm_caller: LLMCaller) -> tuple[Ledg
     except StructuredValidationError as exc:
         logger.warning("事实账本输出无法解析，本次不产出事实: %s", exc)
         return None, f"模型输出无法解析为事实账本（已重试 {_MAX_ATTEMPTS} 次），本次不产出事实"
-    except (LLMError, TimeoutError, ValueError, RuntimeError) as exc:
+    except (LLMError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
         # 与 `spec_service._llm_write` 同一失败面收窄：模型侧故障才吞，程序性错误照常抛
         logger.warning("事实账本抽取调用模型失败，本次不产出事实", exc_info=True)
         return None, f"账本抽取调用模型失败（{type(exc).__name__}），本次不产出事实"
@@ -388,6 +391,9 @@ def _parts_in_domain(facts: list[LawFact], *, domain: str, total_key: str) -> li
         if fact.key == total_key or _total_marker(fact.key) is not None:
             continue
         if not fact.key.startswith(domain):
+            continue
+        # 分隔符边界：`租金保证金` 不属于 `租金` 域，否则其它域金额会被并入求和造出假冲突。
+        if fact.key != domain and fact.key[len(domain)] not in _KEY_SEPARATORS:
             continue
         amount = _single_amount(fact.value)
         if amount is not None:

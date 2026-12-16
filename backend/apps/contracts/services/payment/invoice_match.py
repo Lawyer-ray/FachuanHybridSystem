@@ -115,6 +115,7 @@ CONFIDENCE_RED_OFFSET = "red_offset"
 CONFIDENCE_RED_UNMATCHED = "red_unmatched"
 
 NOTE_AMOUNT_MISMATCH = "金额与收款不符"
+NOTE_AMOUNT_UNKNOWN = "未识别到发票金额，请核对收款金额"
 NOTE_AMBIGUOUS = "多笔收款，请自选"
 NOTE_NO_PAYMENT = "先开票后付款"
 NOTE_RED_OFFSET = "红字发票（冲 {number}）"
@@ -338,12 +339,18 @@ def choose_payment(
 
     only = options[0]
     same_amount = _amounts_match(only["amount"], total_amount)
+    if total_amount is None:
+        # 没识别到发票金额 ≠ 金额不符：confidence 维持既有值（既有测试钉住），
+        # 但文案不能诬告「金额与收款不符」。
+        note = NOTE_AMOUNT_UNKNOWN
+    else:
+        note = "" if same_amount else NOTE_AMOUNT_MISMATCH
     # 分支①②都选中这唯一一笔，差别只在 confidence / note：金额不符**不是不选它**，
     # 而是把这层不确定显式说出来（开票额与收款额经常不等：含税、分期、合并开票）。
     return {
         "suggested_payment_id": only["id"],
         "confidence": CONFIDENCE_EXACT if same_amount else CONFIDENCE_AMOUNT_MISMATCH,
-        "note": "" if same_amount else NOTE_AMOUNT_MISMATCH,
+        "note": note,
         "payment_options": options,
     }
 
@@ -562,8 +569,14 @@ def rank_invoice_candidates(
         limit: 候选上限。
     """
     codes: list[str] = []
+    # 契约上已经抽好的律所项目号原样保留（不重新过形态正则）：否则非标准形态/
+    # 小写的项目号会被静默丢弃，S1 两条路径都命中不了。
+    raw_project_code = (project_code or "").strip()
+    if raw_project_code:
+        codes.append(raw_project_code)
     for value in extract_project_code_candidates(project_code):
-        codes.append(value)
+        if value not in codes:
+            codes.append(value)
     # 备注与文件名里的项目号同样有效：律师常把项目号写在备注栏，税务平台
     # 又把项目号印在附件名里，两处都抽、统一去重。
     for source in (remark, original_filename):
@@ -573,8 +586,8 @@ def rank_invoice_candidates(
 
     # 案由文字 = 备注 + 文件名去掉项目号后的剩余文字
     case_text = "\n".join(part for part in (remark or "", original_filename or "") if part).strip()
-    # S1 的反向匹配入口：备注+文件名的归一化全文（任何形态的 OA 案号都在里面）
-    normalized_text = normalize_text(case_text)
+    # S1 的反向匹配入口：备注+文件名+契约项目号的归一化全文（任何形态的 OA 案号都在里面）
+    normalized_text = normalize_text(f"{case_text} {raw_project_code}" if raw_project_code else case_text)
 
     eligible = list(
         # exclude_fully_paid=False：发票场景里「已收满」不是排除理由而是**强信号**
@@ -658,9 +671,12 @@ def collect_excluded_hints(
     # 走 with_paid_total：excluded_note 要显示「已收 X / 应收 Y」，没有注解得再打 N+1 聚合。
     qs = (
         with_paid_total(Contract.objects.exclude(id__in=eligible_ids))
-        .prefetch_related("contract_parties__client")
+        # cases 预取：ineligible_reason 对「在办但案件全部结案」会读 contract.cases.all()，
+        # 不预取就是每合同一次查询（N+1）。
+        .prefetch_related("contract_parties__client", "cases")
         .only("id", "name", "status", "fixed_amount", "law_firm_oa_case_number", "updated_at")
     )
+    ranked_hints: list[tuple[int, dict[str, Any]]] = []
     for contract in qs:
         reason = ineligible_reason(contract)
         if not reason:
@@ -674,15 +690,14 @@ def collect_excluded_hints(
         if not code_hit and not name_hit:
             continue
 
-        hints.append(
-            {
-                "contract_id": int(contract.id),
-                "contract_name": str(contract.name or ""),
-                "excluded_by": reason,
-                "note": excluded_note(reason, contract, paid_total=getattr(contract, "paid_total", None)),
-            }
-        )
+        hint = {
+            "contract_id": int(contract.id),
+            "contract_name": str(contract.name or ""),
+            "excluded_by": reason,
+            "note": excluded_note(reason, contract, paid_total=getattr(contract, "paid_total", None)),
+        }
+        # 项目号命中的排前面（比购买方撞名可靠），其次按合同 id 定序
+        ranked_hints.append((0 if code_hit else 1, hint))
 
-    # 项目号命中的排前面（比购买方撞名可靠）
-    hints.sort(key=lambda h: (h["excluded_by"] != "fully_paid", h["contract_id"]))
-    return hints[:MAX_EXCLUDED_HINTS]
+    ranked_hints.sort(key=lambda pair: (pair[0], pair[1]["contract_id"]))
+    return [hint for _priority, hint in ranked_hints[:MAX_EXCLUDED_HINTS]]

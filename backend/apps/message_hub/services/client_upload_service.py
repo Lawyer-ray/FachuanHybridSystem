@@ -237,9 +237,24 @@ def ensure_batch_dir(*, contract_id: int, materials_subpath: str, remark: str, u
             org_access=getattr(user, "org_access", None),
             perm_open_access=False,
         )
-    except BusinessException:
-        # 已存在（或并发建好）——下面用 list 确认它真的在，否则照样报错
-        logger.info("客户上传日期目录已存在 contract=%s subpath=%s", contract_id, subpath)
+    except BusinessException as exc:
+        # 仅当 list 确认目录真的已存在时才当成「已存在」；权限不足/绑定丢失等失败必须上报，
+        # 否则会被延迟到 save_uploads 并被上层改写成「项目文件夹不可写」的误导文案。
+        entries = _browse_service().list_entries(
+            owner_id=contract_id,
+            subpath=materials_subpath,
+            user=user,
+            org_access=getattr(user, "org_access", None),
+            perm_open_access=False,
+        )
+        if any(str(folder.get("name") or "") == name for folder in _folders_of(entries)):
+            logger.info("客户上传日期目录已存在 contract=%s subpath=%s", contract_id, subpath)
+            return subpath
+        raise ValidationException(
+            f"无法创建日期目录「{name}」，请检查绑定文件夹的写权限",
+            code="LINK_FOLDER_NOT_WRITABLE",
+            errors={"contract_id": contract_id, "subpath": subpath},
+        ) from exc
     return subpath
 
 
@@ -297,6 +312,17 @@ def create_upload_link(
         # 用业务异常而不是 django 的 ValidationError：后者没有注册 handler，
         # 会一路落到通用 Exception 分支变成 500（律师只看到「服务器错误」）。
         raise ValidationException("绑定的项目不存在", code="LINK_CONTRACT_NOT_FOUND")
+    if contract_id is not None:
+        # 行级 ACL：仅允许对项目有访问权的律师把上传链接绑到该项目，
+        # 否则可借公开链接页的 contract_name / upload_contract_name 读任意合同名。
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        ContractAccessPolicy().ensure_access(
+            contract_id=int(contract_id),
+            user=created_by,
+            org_access=getattr(created_by, "org_access", None),
+            message="无权限绑定该项目",
+        )
 
     target = (target_subpath or "").strip().strip("/")
     if folder_mode:
@@ -410,17 +436,26 @@ def rotate_upload_link(link: ClientUploadLink) -> str:
 
 def get_or_create_client_source() -> MessageSource:
     """获取或创建客户上传来源（与手动上传同构：无凭证、不轮询）。"""
-    source, _ = MessageSource.objects.get_or_create(
-        source_type=SourceType.CLIENT_UPLOAD,
-        defaults={
-            "display_name": CLIENT_SOURCE_DISPLAY_NAME,
-            "credential": None,
-            "is_enabled": True,
-            "sync_since": timezone.now(),
-            "poll_interval_minutes": 0,
-        },
-    )
-    return source
+    try:
+        source, _ = MessageSource.objects.get_or_create(
+            source_type=SourceType.CLIENT_UPLOAD,
+            defaults={
+                "display_name": CLIENT_SOURCE_DISPLAY_NAME,
+                "credential": None,
+                "is_enabled": True,
+                "sync_since": timezone.now(),
+                "poll_interval_minutes": 0,
+            },
+        )
+        return source
+    except MessageSource.MultipleObjectsReturned:
+        # source_type 无唯一约束，并发首建可能落两行；取最早一行降级，
+        # 避免此后所有客户链接上传在 get() 处 500（彻底防重需迁移加唯一约束）。
+        existing = MessageSource.objects.filter(source_type=SourceType.CLIENT_UPLOAD).order_by("id").first()
+        if existing is None:
+            raise
+        logger.warning("客户上传来源存在重复行，已取最早一条 id=%s", existing.pk)
+        return existing
 
 
 def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = "") -> LinkUploadResult:
@@ -482,6 +517,10 @@ def consume_link_upload(link: ClientUploadLink, files: list[Any], remark: str = 
                     org_access=getattr(locked.created_by, "org_access", None),
                     perm_open_access=False,
                 )
+            except ValidationException:
+                # 已有明确原因（未绑定文件夹 / 目录不存在 / 单文件超过上限 200MB 等）
+                # 原样上报，不能统一改写成「项目文件夹不可写」误导律师。
+                raise
             except BusinessException as exc:
                 raise ValidationException(
                     "项目文件夹不可写（律师可能还没绑定文件夹），请联系律师",

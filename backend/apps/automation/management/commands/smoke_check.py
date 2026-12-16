@@ -53,6 +53,8 @@ class Command(BaseCommand):
         super().__init__()
         # `--database-path` 真正切库后才置值；`_ensure_safe_target` / migrate 闸门都看它
         self._database_path: str | None = None
+        # 切库前的原始 NAME，命令结束后必须还原（避免同进程后续 ORM 指到临时库）
+        self._original_db_name: Any | None = None
 
     def add_arguments(self, parser: Any) -> None:
         parser.add_argument("--database-path", default=None)
@@ -85,34 +87,38 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options: Any) -> None:  # type: ignore[no-untyped-def]  # pragma: no cover
         self._database_path = None
+        self._original_db_name = None
         self._maybe_switch_sqlite_db(options.get("database_path"))
-        self._ensure_safe_target(options)
-        # migrate 只两种情况下跑（审计 P05-04）：显式 --allow-migrate，或目标是
-        # 测试库/临时库（CI 与 make ci-backend 的 smoke 步骤依赖它建表）。
-        if options.get("allow_migrate") or self._is_disposable_target():
-            call_command("migrate", "--noinput", verbosity=0)
-        user, created_smoke_user = self._ensure_smoke_superuser()
         try:
-            client = Client()
-            client.force_login(user)
-            if not options.get("skip_admin"):
-                self._check_admin_pages(client)
-            if not options.get("skip_upload"):
-                self._check_upload_endpoints(client)
-            if not options.get("skip_websocket"):
-                self._check_websocket(client, user)
-            if not options.get("skip_q"):
-                self._check_django_q()
-            if not options.get("skip_capabilities"):
-                self._check_deployment_capabilities()
-            if not options.get("skip_disk"):
-                self._check_disk_space(
-                    warning_pct=options.get("disk_warning_pct", 85.0),
-                    critical_pct=options.get("disk_critical_pct", 95.0),
-                )
+            self._ensure_safe_target(options)
+            # migrate 只两种情况下跑（审计 P05-04）：显式 --allow-migrate，或目标是
+            # 测试库/临时库（CI 与 make ci-backend 的 smoke 步骤依赖它建表）。
+            if options.get("allow_migrate") or self._is_disposable_target():
+                call_command("migrate", "--noinput", verbosity=0)
+            user, created_smoke_user = self._ensure_smoke_superuser()
+            try:
+                client = Client()
+                client.force_login(user)
+                if not options.get("skip_admin"):
+                    self._check_admin_pages(client)
+                if not options.get("skip_upload"):
+                    self._check_upload_endpoints(client)
+                if not options.get("skip_websocket"):
+                    self._check_websocket(client, user)
+                if not options.get("skip_q"):
+                    self._check_django_q()
+                if not options.get("skip_capabilities"):
+                    self._check_deployment_capabilities()
+                if not options.get("skip_disk"):
+                    self._check_disk_space(
+                        warning_pct=options.get("disk_warning_pct", 85.0),
+                        critical_pct=options.get("disk_critical_pct", 95.0),
+                    )
+            finally:
+                if created_smoke_user:
+                    self._cleanup_smoke_superuser(user)
         finally:
-            if created_smoke_user:
-                self._cleanup_smoke_superuser(user)
+            self._restore_sqlite_db()
         self.stdout.write(self.style.SUCCESS("✅ smoke_check 通过"))
 
     def _maybe_switch_sqlite_db(self, database_path: str | None) -> None:
@@ -124,10 +130,22 @@ class Command(BaseCommand):
             return
         db_path = Path(database_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        if self._original_db_name is None:
+            self._original_db_name = default_db.get("NAME")
         self._database_path = str(db_path)
         settings.DATABASES["default"]["NAME"] = str(db_path)
         for conn in connections.all():
             conn.close()
+
+    def _restore_sqlite_db(self) -> None:
+        """还原 ``--database-path`` 改写过的全局 DB NAME（命令结束不还原会污染同进程后续 ORM）。"""
+        if not self._database_path or self._original_db_name is None:
+            self._database_path = None
+            return
+        settings.DATABASES["default"]["NAME"] = self._original_db_name
+        for conn in connections.all():
+            conn.close()
+        self._database_path = None
 
     def _default_db_name(self) -> str:
         return str(settings.DATABASES.get("default", {}).get("NAME", ""))
@@ -140,7 +158,9 @@ class Command(BaseCommand):
         """
         if self._database_path:
             return True
-        return "test" in os.path.basename(self._default_db_name()).lower()
+        # 按 basename 去掉扩展名后的词元判定：latest.db / contest_prod 不能被误判为测试库
+        basename = os.path.splitext(os.path.basename(self._default_db_name()))[0].lower()
+        return "test" in basename.replace("-", "_").split("_")
 
     def _ensure_safe_target(self, options: dict[str, Any]) -> None:
         """在真实（非 DEBUG、非测试）库上必须 ``--yes`` 才继续（审计 P05-04）。
@@ -256,7 +276,8 @@ class Command(BaseCommand):
             env["DATABASE_PATH"] = self._database_path
         env.setdefault("DJANGO_DEBUG", "1")
         proc = SubprocessRunner(allowed_programs={str(sys.executable)}).popen(
-            args=[],
+            # 空 args 会被 _validate_args 拒绝（SUBPROCESS_INVALID_ARGS）：必须给出真实命令
+            args=[str(sys.executable), "manage.py", "qcluster"],
             cwd=str(Path(__file__).resolve().parents[4] / "apiSystem"),
             env=env,
             stdout=subprocess.DEVNULL,
@@ -310,6 +331,8 @@ class Command(BaseCommand):
 
         result = check_disk_space(warning_pct=warning_pct, critical_pct=critical_pct)
         status = result.get("status", "error")
+        if status == "error":
+            raise CommandError(f"磁盘空间检查失败: 无法读取 {result.get('path', 'MEDIA_ROOT')} 的磁盘使用情况")
         if status == "critical":
             raise CommandError(
                 f"磁盘空间严重不足: {result.get('used_pct')}% >= {critical_pct}% "

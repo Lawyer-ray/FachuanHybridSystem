@@ -29,18 +29,31 @@ def run_client_import_task(
         logger.error("客户导入会话不存在: session_id=%s", session_id)
         return
 
-    if session.status in {ClientImportStatus.COMPLETED, ClientImportStatus.CANCELLED}:
-        logger.info("会话已结束，跳过执行: session_id=%s status=%s", session_id, session.status)
+    if session.status in {
+        ClientImportStatus.COMPLETED,
+        ClientImportStatus.CANCELLED,
+        ClientImportStatus.IN_PROGRESS,
+    }:
+        logger.info("会话已结束或正在执行，跳过: session_id=%s status=%s", session_id, session.status)
         return
 
-    # 若还未标记开始，先记录开始时间，避免前端长时间显示 pending。
-    if session.started_at is None:
-        session.started_at = timezone.now()
-        session.status = ClientImportStatus.IN_PROGRESS
-        session.phase = ClientImportPhase.DISCOVERING
-        session.progress_message = "正在启动导入任务"
-        session.error_message = ""
-        session.save(update_fields=["started_at", "status", "phase", "progress_message", "error_message", "updated_at"])
+    # 原子抢占：同一会话并发起两次任务时只有一次能把状态改走，另一次直接放弃。
+    now = timezone.now()
+    claimed = ClientImportSession.objects.filter(pk=session_id, status=session.status).update(
+        started_at=session.started_at or now,
+        status=ClientImportStatus.IN_PROGRESS,
+        phase=ClientImportPhase.DISCOVERING,
+        progress_message="正在启动导入任务",
+        error_message="",
+    )
+    if not claimed:
+        logger.info("会话已被其它任务接管，跳过执行: session_id=%s", session_id)
+        return
+    session.started_at = session.started_at or now
+    session.status = ClientImportStatus.IN_PROGRESS
+    session.phase = ClientImportPhase.DISCOVERING
+    session.progress_message = "正在启动导入任务"
+    session.error_message = ""
 
     try:
         ClientImportService(session).run_import(headless=headless, limit=limit)
@@ -81,17 +94,41 @@ def run_case_import_preview_task(session_id: int, file_path: str) -> None:  # pr
         logger.error("案件导入会话不存在: session_id=%s", session_id)
         return
 
-    if session.status in {CaseImportStatus.COMPLETED, CaseImportStatus.CANCELLED}:
-        logger.info("会话已结束，跳过执行: session_id=%s status=%s", session_id, session.status)
+    if session.status in {
+        CaseImportStatus.COMPLETED,
+        CaseImportStatus.CANCELLED,
+        CaseImportStatus.IN_PROGRESS,
+    }:
+        logger.info("会话已结束或正在执行，跳过: session_id=%s status=%s", session_id, session.status)
         return
 
     try:
-        # 更新状态为解析中
-        session.started_at = timezone.now()
+        # 原子抢占后更新状态为解析中（并发重复任务只有一个能继续）
+        now = timezone.now()
+        claimed = CaseImportSession.objects.filter(pk=session_id, status=session.status).update(
+            started_at=now,
+            status=CaseImportStatus.IN_PROGRESS,
+            phase=CaseImportPhase.PARSING,
+            progress_message="正在解析Excel文件",
+            error_message="",
+        )
+        if not claimed:
+            logger.info("会话已被其它任务接管，跳过执行: session_id=%s", session_id)
+            return
+        session.started_at = now
         session.status = CaseImportStatus.IN_PROGRESS
         session.phase = CaseImportPhase.PARSING
         session.progress_message = "正在解析Excel文件"
-        session.save()
+        session.save(
+            update_fields=[
+                "started_at",
+                "status",
+                "phase",
+                "progress_message",
+                "error_message",
+                "updated_at",
+            ]
+        )
 
         # 解析Excel
         service = CaseImportService(session)
@@ -103,14 +140,16 @@ def run_case_import_preview_task(session_id: int, file_path: str) -> None:  # pr
             session.progress_message = "未从Excel中解析出案件编号"
             session.total_count = 0
             session.completed_at = timezone.now()
-            session.save()
+            session.save(
+                update_fields=["status", "phase", "progress_message", "total_count", "completed_at", "updated_at"]
+            )
             return
 
         # 更新状态为预览
         session.phase = CaseImportPhase.PREVIEW
         session.total_count = len(case_nos)
         session.progress_message = f"解析完成，共 {len(case_nos)} 个案件，正在匹配"
-        session.save()
+        session.save(update_fields=["phase", "total_count", "progress_message", "updated_at"])
 
         # 预览匹配
         preview_results = service.preview_cases(case_nos)
@@ -140,10 +179,18 @@ def run_case_import_preview_task(session_id: int, file_path: str) -> None:  # pr
                 for r in preview_results
             ]
         }
-        session.save()
-
-        # 清理临时文件
-        Path(file_path).unlink(missing_ok=True)
+        session.save(
+            update_fields=[
+                "matched_count",
+                "unmatched_count",
+                "error_count",
+                "status",
+                "phase",
+                "progress_message",
+                "result_data",
+                "updated_at",
+            ]
+        )
 
         logger.info(
             "案件预览完成: session_id=%d total=%d matched=%d unmatched=%d error=%d",
@@ -161,7 +208,9 @@ def run_case_import_preview_task(session_id: int, file_path: str) -> None:  # pr
         session.error_message = str(exc)
         session.progress_message = "预览超时"
         session.completed_at = timezone.now()
-        session.save()
+        session.save(
+            update_fields=["status", "phase", "error_message", "progress_message", "completed_at", "updated_at"]
+        )
         raise
     except Exception as exc:
         logger.exception("案件预览任务执行失败: session_id=%s error=%s", session_id, exc)
@@ -170,7 +219,15 @@ def run_case_import_preview_task(session_id: int, file_path: str) -> None:  # pr
         session.error_message = str(exc)
         session.progress_message = "预览失败"
         session.completed_at = timezone.now()
-        session.save()
+        session.save(
+            update_fields=["status", "phase", "error_message", "progress_message", "completed_at", "updated_at"]
+        )
+    finally:
+        # 预览用的 Excel 含案件编号/客户名：无论成功、空解析还是失败都不留在 MEDIA_ROOT。
+        try:
+            Path(file_path).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("案件预览临时文件清理失败: %s", file_path, exc_info=True)
 
 
 def run_case_import_task(  # pragma: no cover
@@ -192,18 +249,31 @@ def run_case_import_task(  # pragma: no cover
         logger.error("案件导入会话不存在: session_id=%s", session_id)
         return
 
-    if session.status in {CaseImportStatus.COMPLETED, CaseImportStatus.CANCELLED}:
-        logger.info("会话已结束，跳过执行: session_id=%s status=%s", session_id, session.status)
+    if session.status in {
+        CaseImportStatus.COMPLETED,
+        CaseImportStatus.CANCELLED,
+        CaseImportStatus.IN_PROGRESS,
+    }:
+        logger.info("会话已结束或正在执行，跳过: session_id=%s status=%s", session_id, session.status)
         return
 
-    # 若还未标记开始，先记录开始时间
-    if session.started_at is None:
-        session.started_at = timezone.now()
-        session.status = CaseImportStatus.IN_PROGRESS
-        session.phase = CaseImportPhase.DISCOVERING
-        session.progress_message = "正在启动导入任务"
-        session.error_message = ""
-        session.save(update_fields=["started_at", "status", "phase", "progress_message", "error_message", "updated_at"])
+    # 原子抢占：同一会话并发/重复提交时只有一个任务能进入执行。
+    now = timezone.now()
+    claimed = CaseImportSession.objects.filter(pk=session_id, status=session.status).update(
+        started_at=session.started_at or now,
+        status=CaseImportStatus.IN_PROGRESS,
+        phase=CaseImportPhase.DISCOVERING,
+        progress_message="正在启动导入任务",
+        error_message="",
+    )
+    if not claimed:
+        logger.info("会话已被其它任务接管，跳过执行: session_id=%s", session_id)
+        return
+    session.started_at = session.started_at or now
+    session.status = CaseImportStatus.IN_PROGRESS
+    session.phase = CaseImportPhase.DISCOVERING
+    session.progress_message = "正在启动导入任务"
+    session.error_message = ""
 
     try:
         service = CaseImportService(session)
@@ -275,11 +345,11 @@ def run_batch_create_cases_task(session_id: int, cases: list[dict[str, Any]]) ->
             logger.warning("批量创建案件异常 %s: %s", case_no, exc)
             error_count += 1
 
-    # 更新会话
-    session.success_count = success_count
-    session.skip_count = skip_count
-    session.error_count = error_count
-    session.save()
+    # 更新会话：在既有计数上累加（同一会话可多次批量创建，不能只留最后一批）
+    session.success_count = int(session.success_count or 0) + success_count
+    session.skip_count = int(session.skip_count or 0) + skip_count
+    session.error_count = int(session.error_count or 0) + error_count
+    session.save(update_fields=["success_count", "skip_count", "error_count", "updated_at"])
 
     logger.info(
         "批量创建案件完成: session_id=%d success=%d skip=%d error=%d",
@@ -353,10 +423,12 @@ def run_batch_create_clients_task(session_id: int, customers: list[dict[str, Any
             error_count += 1
             logger.warning("  -> 创建客户失败: %s", exc)
 
-    # 更新会话状态
-    session.success_count = success_count
-    session.skip_count = skip_count
-    session.save()
+    # 更新会话状态：累加计数，并把失败数写进可展示字段（模型无 error_count 列）
+    session.success_count = int(session.success_count or 0) + success_count
+    session.skip_count = int(session.skip_count or 0) + skip_count
+    session.progress_message = f"批量创建完成：成功 {success_count}，跳过 {skip_count}，失败 {error_count}"
+    session.error_message = f"{error_count} 条客户创建失败" if error_count else ""
+    session.save(update_fields=["success_count", "skip_count", "progress_message", "error_message", "updated_at"])
 
     logger.info(
         "批量创建客户完成: session_id=%d success=%d skip=%d error=%d",

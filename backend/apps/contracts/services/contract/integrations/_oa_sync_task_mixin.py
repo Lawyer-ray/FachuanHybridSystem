@@ -63,6 +63,17 @@ class _OASyncTaskMixin(_OAServiceContract):
         if session.status in {self._host.ContractOASyncStatus.COMPLETED, self._host.ContractOASyncStatus.CANCELLED}:
             return
 
+        # 原子抢占：只有仍为 PENDING 的会话能进入 RUNNING，重复投递的第二个 worker 直接退出
+        claimed = self._host.ContractOASyncSession.objects.filter(
+            id=session_id, status=self._host.ContractOASyncStatus.PENDING
+        ).update(status=self._host.ContractOASyncStatus.RUNNING, updated_at=self._host.timezone.now())
+        if not claimed:
+            logger.warning(
+                "contract_oa_sync_session_not_claimable",
+                extra={"session_id": session_id, "status": session.status},
+            )
+            return
+
         bot = self._load_backfill_bot(bot_id=bot_id)
         try:
             credential = self._resolve_oa_credential(lawyer_id=session.started_by_id)
@@ -173,10 +184,6 @@ class _OASyncTaskMixin(_OAServiceContract):
             account=credential.account,
             password=credential.password,
         )
-        ensure_name_search_ready = getattr(script, "ensure_name_search_ready", None)
-        if callable(ensure_name_search_ready):
-            await ensure_name_search_ready()
-
         items: list[dict[str, Any]] = []
         matched_count = 0
         multiple_count = 0
@@ -184,9 +191,13 @@ class _OASyncTaskMixin(_OAServiceContract):
         error_count = 0
         # 机器人自动回填计数（人工路径恒为 0 且不进 summary）
         filled_count = 0
-        remaining_contracts_payload = self._serialize_missing_contracts(contracts)
 
         try:
+            ensure_name_search_ready = getattr(script, "ensure_name_search_ready", None)
+            if callable(ensure_name_search_ready):
+                await ensure_name_search_ready()
+            remaining_contracts_payload = self._serialize_missing_contracts(contracts)
+
             for index, contract in enumerate(contracts, start=1):
                 contract_name = str(contract.name or "").strip()
                 status = "not_found"
@@ -298,7 +309,13 @@ class _OASyncTaskMixin(_OAServiceContract):
                     },
                 )
         finally:
-            await script.close()
+            try:
+                await script.close()
+            except (RuntimeError, OSError, TimeoutError, ValueError) as close_exc:
+                logger.warning(
+                    "contract_oa_sync_script_close_failed",
+                    extra={"session_id": session.id, "error": str(close_exc)},
+                )
 
         logger.info(
             "contract_oa_sync_completed",
@@ -430,12 +447,20 @@ class _OASyncTaskMixin(_OAServiceContract):
         # 按案号 20XXGZM0001 能唯一命中，按名称却 0 条；同一关键词走 case_guid 却返回 8 个 GUID）。
         # 所以 B 空手而归时走 A 路：名称 → GUID → 详情，把“OA 真的没有”和“搜索链路坏了”区分开。
         if user is not None and getattr(user, "pk", None):
-            fallback = self._search_candidates_via_case_guid(
-                keywords=keywords,
-                user=user,
-                contract_name=contract_name,
-                limit=effective_limit,
-            )
+            try:
+                fallback = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._search_candidates_via_case_guid,
+                        keywords=keywords,
+                        user=user,
+                        contract_name=contract_name,
+                        limit=effective_limit,
+                    ),
+                    timeout=_SEARCH_TIMEOUT,
+                )
+            except TimeoutError:
+                logger.warning("contract_oa_sync_guid_fallback_timeout contract_id=%s", contract_id)
+                fallback = []
             if fallback:
                 return fallback
         return []
@@ -479,14 +504,13 @@ class _OASyncTaskMixin(_OAServiceContract):
                     continue
                 seen_keyids.add(keyid)
                 collected.append(candidate)
-                if len(collected) >= limit:
-                    break
-            if len(collected) >= limit:
-                break
         if not collected:
+            return []
+        filtered = self._filter_candidates_by_contract_name(contract_name=contract_name, candidates=collected)
+        if not filtered:
             return []
         logger.info(
             "contract_oa_sync_guid_fallback_hit",
-            extra={"contract_name": contract_name, "candidates": len(collected)},
+            extra={"contract_name": contract_name, "candidates": len(filtered)},
         )
-        return self._filter_candidates_by_contract_name(contract_name=contract_name, candidates=collected)[:limit]
+        return filtered[:limit]

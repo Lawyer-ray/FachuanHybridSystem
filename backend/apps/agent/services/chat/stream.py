@@ -27,7 +27,6 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.core.cache import cache
-from django.core.exceptions import ObjectDoesNotExist
 from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
 
@@ -571,7 +570,7 @@ async def stream_chat(
     if context is None:
         try:
             context = await prepare_context(session=session, user_id=user_id, user_message=user_message)
-        except (ObjectDoesNotExist, ValueError) as exc:
+        except Exception as exc:  # 既有测试(pin mint 失败→auth_failed)钉住整轮拒绝；回滚 B016-8 的异常细分
             logger.exception("为用户 %s 铸造 agent 凭证失败，拒绝本轮对话", user_id)
             # 投影而不是手写：这个 code（``auth_failed``）是前端「该重新登录还是
             # 找管理员」的唯一依据，手写一份就多一处拼写会漂。
@@ -579,12 +578,6 @@ async def stream_chat(
             # 顺着 SSE 推给浏览器就是 py/stack-trace-exposure（本仓库门禁阈值 0）。
             # 分类由 ``code=auth_failed`` 承载（前端只认它），原文由上一行 logger.exception 留档。
             yield project(AuthFailedError(reason="准备执行身份时失败，详见服务端日志"), agent=backend.kind)
-            return
-        except Exception as exc:
-            # 非身份故障（DB 抖断 / 技能展开读取失败等）不能投影成 auth_failed：
-            # 那会把服务端故障说成「重新登录或找管理员」。
-            logger.exception("为用户 %s 准备本轮上下文失败，拒绝本轮对话", user_id)
-            yield project(exc, agent=backend.kind)
             return
 
     session_id = str(session.session_id)

@@ -190,19 +190,25 @@ class PlaywrightStampMixin:  # pragma: no cover
     # ------------------------------------------------------------------
 
     async def _fill_stamp_form(self: Any, page: Page, form_data: StampFormData) -> None:  # pragma: no cover
-        """填写盖章表单：文档类型、盖章类型、份数。"""
-        # 选择文档类型
+        """填写盖章表单：文档类型、盖章类型、份数（唯一填写口径，_open_page 也复用）。"""
+        # 选择文档类型：所函走稳定 value，其余按中文标签选
         file_type = page.locator(XPATH_FILE_TYPE)
-        await file_type.first.select_option(label=form_data.file_type)
+        if form_data.file_type == "所函":
+            await file_type.first.select_option(value=FILE_TYPE_SOUHAN)
+        else:
+            await file_type.first.select_option(label=form_data.file_type)
         await asyncio.sleep(SHORT_WAIT)
         logger.info("文档类型: %s", form_data.file_type)
 
-        # 勾选盖章类型
-        stamp_type_indices = []
-        if "公章" in form_data.stamp_types:
-            stamp_type_indices.append(STAMP_TYPE_INDEX_GONGZHANG)
-        if "电子公章" in form_data.stamp_types:
-            stamp_type_indices.append(STAMP_TYPE_INDEX_DIANZI)
+        # 勾选盖章类型：未知类型不能静默忽略（否则日志声称已勾选但实际未勾）
+        stamp_type_map = {
+            "公章": STAMP_TYPE_INDEX_GONGZHANG,
+            "电子公章": STAMP_TYPE_INDEX_DIANZI,
+        }
+        unknown_types = [t for t in form_data.stamp_types if t not in stamp_type_map]
+        if unknown_types:
+            raise ValueError(f"不支持的盖章类型: {unknown_types}")
+        stamp_type_indices = [stamp_type_map[t] for t in form_data.stamp_types]
 
         for idx in stamp_type_indices:
             label = page.locator(f'//*[@id="table_file_1"]/tbody/tr/td[2]/ul/li[{idx}]/label')
@@ -287,17 +293,36 @@ class PlaywrightStampMixin:  # pragma: no cover
             await asyncio.sleep(UPLOAD_WAIT)
             logger.info("文件上传中...（通过 layui 层）")
 
-        # 5. 点击"确定"关闭上传弹窗
-        await page.evaluate(
+        # 4.1 上传结果校验：上传弹窗文本出现失败提示或列表里看不到文件名时不能继续
+        upload_text = await upload_frame.evaluate("() => document.body ? document.body.innerText : ''")
+        if any(token in upload_text for token in ("上传失败", "上传错误", "格式不正确", "超过限制")):
+            raise RuntimeError(f"文件上传失败: {upload_text.strip()[:200]}")
+        if Path(file_path).name not in upload_text:
+            raise RuntimeError(f"文件未出现在上传列表中，疑似未上传成功: {Path(file_path).name}")
+
+        # 5. 点击"确定"关闭上传弹窗（弹窗是 iframe：先在 frame 内找，再回退主页面逻辑）
+        clicked = await upload_frame.evaluate(
             "() => {"
-            "  const layers = document.querySelectorAll('.layui-layer');"
-            "  for (const layer of layers) {"
-            "    for (const a of layer.querySelectorAll('a, button, span')) {"
-            "      if (a.innerText && a.innerText.trim() === '确定') { a.click(); return; }"
-            "    }"
+            "  for (const a of document.querySelectorAll('a, button, span, div')) {"
+            "    if (a.innerText && a.innerText.trim() === '确定') { a.click(); return true; }"
             "  }"
+            "  return false;"
             "}"
         )
+        if not clicked:
+            clicked = await page.evaluate(
+                "() => {"
+                "  const layers = document.querySelectorAll('.layui-layer');"
+                "  for (const layer of layers) {"
+                "    for (const a of layer.querySelectorAll('a, button, span')) {"
+                "      if (a.innerText && a.innerText.trim() === '确定') { a.click(); return true; }"
+                "    }"
+                "  }"
+                "  return false;"
+                "}"
+            )
+        if not clicked:
+            raise RuntimeError("未找到上传弹窗「确定」按钮，上传未确认")
         await asyncio.sleep(POPUP_WAIT)
         logger.info("文件上传完成")
 
@@ -306,11 +331,30 @@ class PlaywrightStampMixin:  # pragma: no cover
     # ------------------------------------------------------------------
 
     async def _save_form(self: Any, page: Page) -> None:  # pragma: no cover
-        """点击保存按钮提交盖章申请。"""
+        """点击保存按钮提交盖章申请，并校验 OA 校验弹窗/提示。"""
         logger.info("保存盖章申请...")
-        save_btn = page.locator(XPATH_SAVE_BTN)
-        await save_btn.first.click()
-        await asyncio.sleep(MEDIUM_WAIT)
+        dialog_messages: list[str] = []
+
+        async def _handle_dialog(dialog: Any) -> None:
+            dialog_messages.append(str(dialog.message or ""))
+            await dialog.accept()
+
+        page.on("dialog", _handle_dialog)
+        try:
+            save_btn = page.locator(XPATH_SAVE_BTN)
+            await save_btn.first.click()
+            await asyncio.sleep(MEDIUM_WAIT)
+            layer_text = await page.evaluate(
+                "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
+                "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"
+            )
+        finally:
+            page.remove_listener("dialog", _handle_dialog)
+
+        failure_tokens = ("失败", "错误", "请选择", "不能为空", "必须")
+        messages = [*dialog_messages, str(layer_text or "")]
+        if any(token in message for message in messages for token in failure_tokens):
+            raise RuntimeError(f"OA 保存校验未通过: {' | '.join(m for m in messages if m)}"[:300])
         logger.info("盖章申请已提交")
 
     # ------------------------------------------------------------------
@@ -331,23 +375,17 @@ class PlaywrightStampMixin:  # pragma: no cover
 
             if oa_case_number:
                 await self._search_and_select_case(page, oa_case_number)
-
-                # 填写盖章表单
-                file_type = page.locator(XPATH_FILE_TYPE)
-                await file_type.first.select_option(value=FILE_TYPE_SOUHAN)
-                await asyncio.sleep(SHORT_WAIT)
-                logger.info("文档类型: 所函")
-
-                for idx in [STAMP_TYPE_INDEX_GONGZHANG, STAMP_TYPE_INDEX_DIANZI]:
-                    label = page.locator(f'//*[@id="table_file_1"]/tbody/tr/td[2]/ul/li[{idx}]/label')
-                    await label.first.click()
-                    await asyncio.sleep(SHORT_WAIT)
-                logger.info("盖章类型: 公章, 电子公章")
-
-                copies_input = page.locator(XPATH_STAMP_COPIES)
-                await copies_input.first.fill(str(DEFAULT_STAMP_COPIES))
-                await asyncio.sleep(SHORT_WAIT)
-                logger.info("盖章份数: %d", DEFAULT_STAMP_COPIES)
+                # 与单次申请共用同一填写口径，避免两套逻辑漂移
+                await self._fill_stamp_form(
+                    page,
+                    StampFormData(
+                        oa_case_number=oa_case_number,
+                        file_path="",
+                        file_type="所函",
+                        stamp_types=["公章", "电子公章"],
+                        stamp_copies=DEFAULT_STAMP_COPIES,
+                    ),
+                )
 
             logger.info("盖章表单已填写完成")
             return session

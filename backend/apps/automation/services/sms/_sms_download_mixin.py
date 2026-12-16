@@ -198,6 +198,7 @@ class SMSDownloadMixin:
         if not sms.download_links:
             return None
 
+        task: ScraperTask | None = None
         try:
             download_url = sms.download_links[0]
 
@@ -316,6 +317,12 @@ class SMSDownloadMixin:
 
         except Exception as e:
             logger.error("创建下载任务失败: SMS ID=%s, 错误: %s", sms.id, e)
+            # 建完任务但 submit_task 失败：把 PENDING 僵尸任务翻成 FAILED，
+            # 否则活跃去重查询会反复复用它，SMS 被置 DOWNLOADING 后再无后续信号
+            if task is not None and task.status == ScraperTaskStatus.PENDING:
+                task.status = ScraperTaskStatus.FAILED
+                task.error_message = f"提交下载任务到队列失败: {e}"
+                task.save(update_fields=["status", "error_message"])
             return None
 
     def _should_wait_for_document_download(self, sms: CourtSMS) -> bool:
@@ -424,15 +431,25 @@ class SMSDownloadMixin:
             return
 
         try:
+            from apps.automation.services.sms.court_sms_service import _process_lock
+
             court_sms_records = CourtSMS.objects.filter(scraper_task=scraper_task)
             for sms in court_sms_records:
                 if sms.status not in [CourtSMSStatus.DOWNLOADING, CourtSMSStatus.MATCHING]:
                     continue
-                if scraper_task.status == ScraperTaskStatus.SUCCESS:
-                    self._handle_sms_download_success(sms, scraper_task)
-                elif scraper_task.status == ScraperTaskStatus.FAILED:
-                    if self._handle_sms_download_failed(sms, scraper_task):
+                with _process_lock(sms.id) as acquired:
+                    if not acquired:
+                        logger.warning(
+                            "短信 %s 正在被另一个 worker 处理，跳过状态变更信号: Task ID=%s",
+                            sms.id,
+                            scraper_task.id,
+                        )
                         continue
+                    if scraper_task.status == ScraperTaskStatus.SUCCESS:
+                        self._handle_sms_download_success(sms, scraper_task)
+                    elif scraper_task.status == ScraperTaskStatus.FAILED:
+                        if self._handle_sms_download_failed(sms, scraper_task):
+                            continue
         except Exception as e:
             logger.exception(
                 "❌ 处理下载完成信号失败: Task ID=%s, 错误: %s",
@@ -443,13 +460,8 @@ class SMSDownloadMixin:
 
     def _handle_sms_download_success(self, sms: CourtSMS, scraper_task: ScraperTask) -> None:  # pragma: no cover
         """处理下载成功的 SMS"""
-        if sms.status == CourtSMSStatus.DOWNLOADING:
-            sms.status = CourtSMSStatus.MATCHING
-            sms.save()
-            logger.info("✅ 下载任务完成，进入匹配阶段: SMS ID=%s, Task ID=%s", sms.id, scraper_task.id)
-        elif sms.status == CourtSMSStatus.MATCHING:
-            logger.info("✅ 下载任务完成，继续匹配流程: SMS ID=%s, Task ID=%s", sms.id, scraper_task.id)
-
+        # 先提交后续处理任务再改状态：submit_task 抛异常时 SMS 不会停在
+        # MATCHING 却没有任何后续任务（外层 handler 会记 exception）。
         # 走「从匹配阶段开始」的专用入口，不走 process_sms。
         # process_sms 是从 PENDING 一路往下推的全流程入口，会重新进入
         # `_process_downloading_or_matching`；下载刚成功时那里若再建任务，
@@ -461,6 +473,13 @@ class SMSDownloadMixin:
             task_name=f"court_sms_continue_{sms.id}",
         )
         logger.info("提交后续处理任务（从匹配阶段）: SMS ID=%s, Queue Task ID=%s", sms.id, task_id)
+
+        if sms.status == CourtSMSStatus.DOWNLOADING:
+            sms.status = CourtSMSStatus.MATCHING
+            sms.save()
+            logger.info("✅ 下载任务完成，进入匹配阶段: SMS ID=%s, Task ID=%s", sms.id, scraper_task.id)
+        elif sms.status == CourtSMSStatus.MATCHING:
+            logger.info("✅ 下载任务完成，继续匹配流程: SMS ID=%s, Task ID=%s", sms.id, scraper_task.id)
 
     def _handle_sms_download_failed(self, sms: CourtSMS, scraper_task: ScraperTask) -> bool:  # pragma: no cover
         """处理下载失败的 SMS，返回是否需要 continue（跳过后续处理）。
@@ -553,9 +572,22 @@ class SMSDownloadMixin:
             scraper_task = self._create_download_task(sms, process_options=process_options)
             if scraper_task:
                 sms.scraper_task = scraper_task
-                sms.status = CourtSMSStatus.DOWNLOADING
-                sms.save()
-                logger.info("下载任务创建成功: SMS ID=%s, Task ID=%s", sms.id, scraper_task.id)
+                if scraper_task.status == ScraperTaskStatus.FAILED:
+                    # 预检分支直接建了 FAILED 任务（不经过 AFTER_UPDATE hook）：
+                    # 置 DOWNLOADING 会永远等不到信号，改为带原因继续匹配流程。
+                    sms.status = CourtSMSStatus.MATCHING
+                    sms.error_message = f"下载失败：{scraper_task.error_message or '下载任务失败'}"
+                    sms.save()
+                    logger.warning(
+                        "下载任务预检失败，直接进入匹配: SMS ID=%s, Task ID=%s, 原因=%s",
+                        sms.id,
+                        scraper_task.id,
+                        scraper_task.error_message,
+                    )
+                else:
+                    sms.status = CourtSMSStatus.DOWNLOADING
+                    sms.save()
+                    logger.info("下载任务创建成功: SMS ID=%s, Task ID=%s", sms.id, scraper_task.id)
             else:
                 logger.warning("下载任务创建失败，直接进入匹配: SMS ID=%s", sms.id)
                 sms.status = CourtSMSStatus.MATCHING

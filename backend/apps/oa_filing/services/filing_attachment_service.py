@@ -12,7 +12,9 @@ FinalizedMaterial(category=contract_original)，同时满足 Material-first
 
 from __future__ import annotations
 
+import atexit
 import logging
+import os
 import re
 import tempfile
 from pathlib import Path
@@ -29,6 +31,11 @@ _CONTRACT_PDF_SUFFIXES = (".pdf", ".docx", ".doc")
 # 本身含"合同"，整路径匹配会把委托材料下的执业证等误判进合同区（实测 373）。
 _ZONE_SEGMENT_PREFIX = "合同"
 _NUMBER_PREFIX_RE = re.compile(r"^[\d]+[\s.\-_]*[\)）]?\s*")
+# 本地绑定目录扫描上限：防超深目录/超大目录把立案附件解析拖死
+_MAX_SCAN_DEPTH = 8
+_MAX_SCAN_FILES = 2000
+# 拖拽暂存单文件上限（与 MaterialService.save_material_file 的 100MB 一致）
+_MAX_STAGE_ATTACHMENT_BYTES = 100 * 1024 * 1024
 
 # 当事人（委托人/对方）提供的材料区：其下的「02-合同协议」「合同」等目录放的是
 # **案件标的本身的合同**（如买卖合同、采购框架协议），不是律所与委托人签的
@@ -145,17 +152,38 @@ def _collect_local_contract_files(root: Path) -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
     candidates: list[dict[str, Any]] = []
-    for file_path in root.rglob("*"):
-        if not file_path.is_file() or file_path.suffix.lower() not in _CONTRACT_PDF_SUFFIXES:
-            continue
-        if _is_contract_original(file_path.name, file_path.as_posix()):
-            candidates.append(
-                {
-                    "path": file_path,
-                    "mtime": file_path.stat().st_mtime,
-                    "stem_key": _stem_group_key(file_path.stem),
-                }
-            )
+    scanned = 0
+    root_depth = len(root.parts)
+    try:
+        for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _err: None):
+            current = Path(dirpath)
+            if len(current.parts) - root_depth >= _MAX_SCAN_DEPTH:
+                dirnames[:] = []
+                continue
+            for name in filenames:
+                if scanned >= _MAX_SCAN_FILES:
+                    break
+                scanned += 1
+                file_path = current / name
+                if file_path.suffix.lower() not in _CONTRACT_PDF_SUFFIXES:
+                    continue
+                if not _is_contract_original(name, file_path.as_posix()):
+                    continue
+                try:
+                    mtime = file_path.stat().st_mtime
+                except OSError:
+                    continue
+                candidates.append(
+                    {
+                        "path": file_path,
+                        "mtime": mtime,
+                        "stem_key": _stem_group_key(file_path.stem),
+                    }
+                )
+            if scanned >= _MAX_SCAN_FILES:
+                break
+    except OSError:
+        logger.warning("立案附件本地扫描失败（已忽略）: root=%s", root, exc_info=True)
     return candidates
 
 
@@ -173,29 +201,32 @@ def _latest_contract_file_from_cloud(binding: Any) -> str | None:  # pragma: no 
             and Path(f.name).suffix.lower() in _CONTRACT_PDF_SUFFIXES
             and _is_contract_original(f.name, f.path)
         ]
+        winner = _pick_latest_contract_file(
+            [
+                {
+                    "path": Path(str(item["path"])),
+                    "mtime": item["mtime"],
+                    "stem_key": _stem_group_key(Path(str(item["path"])).stem),
+                }
+                for item in items
+            ]
+        )
+        if winner is None:
+            return None
+        # 读取失败与扫描失败同口径降级为无附件，不阻断整个立案
+        file_bytes = provider.read_file(str(winner["path"]))
     except Exception:
-        logger.warning("立案附件云存储扫描失败（已忽略）", exc_info=True)
+        logger.warning("立案附件云存储扫描/读取失败（已忽略）", exc_info=True)
         return None
 
-    winner = _pick_latest_contract_file(
-        [
-            {
-                "path": Path(str(item["path"])),
-                "mtime": item["mtime"],
-                "stem_key": _stem_group_key(Path(str(item["path"])).stem),
-            }
-            for item in items
-        ]
-    )
-    if winner is None:
-        return None
-
-    file_bytes = provider.read_file(str(winner["path"]))
     suffix = winner["path"].suffix or ".pdf"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(file_bytes)
-        logger.info("立案附件云存储文件已落地临时文件: %s", Path(tmp.name).name)
-        return tmp.name
+        tmp_path = Path(tmp.name)
+    # 返回路径需活到上传完成，进程退出时统一清理，避免每次调用漏一个 /tmp 文件
+    atexit.register(tmp_path.unlink, missing_ok=True)
+    logger.info("立案附件云存储文件已落地临时文件: %s", tmp_path.name)
+    return tmp_path.as_posix()
 
 
 def _is_contract_original(filename: str, source_path: str) -> bool:
@@ -220,7 +251,7 @@ def _is_contract_original(filename: str, source_path: str) -> bool:
 
     # 当事人材料区优先排除：那里的「合同」是案件标的的合同，不是委托代理合同。
     # 必须在合同区判定之前拦下，否则它同样满足「合同区 + 文件名含合同/协议」。
-    if any(seg in _CLIENT_MATERIAL_ZONE_KEYWORDS for seg in segments if seg):
+    if any(kw in seg for seg in segments if seg for kw in _CLIENT_MATERIAL_ZONE_KEYWORDS):
         return False
 
     in_contract_zone = any(segment.startswith(_ZONE_SEGMENT_PREFIX) for segment in segments if segment)
@@ -240,8 +271,8 @@ def _retainer_score(item: dict[str, Any]) -> int:
     path = item["path"]
     name = str(path.name).lower()
     score = 2 if any(kw in name for kw in _RETAINER_FILENAME_KEYWORDS) else 0
-    parts = [_NUMBER_PREFIX_RE.sub("", p) for p in path.parent.parts]
-    if any(seg in _FIRM_MATERIAL_ZONE_KEYWORDS for seg in parts if seg):
+    parts = [_NUMBER_PREFIX_RE.sub("", p) for p in Path(str(path).replace("\\", "/")).parent.parts]
+    if any(kw in seg for seg in parts if seg for kw in _FIRM_MATERIAL_ZONE_KEYWORDS):
         score += 1
     return score
 
@@ -276,12 +307,21 @@ def _stem_group_key(stem: str) -> str:
 def stage_filing_attachment(contract_id: int, uploaded_file: Any) -> dict[str, Any]:  # pragma: no cover
     """拖拽的合同文件暂存为合同正本材料（content_hash 幂等去重）。"""
     from django.apps import apps as django_apps
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from django.db import DatabaseError, transaction
 
     from apps.contracts.services.contract.integrations.file_hash_utils import compute_file_hash_from_bytes
     from apps.contracts.services.contract.integrations.material_service import MaterialService
+    from apps.core.services.storage_service import validate_upload
 
     material_model = django_apps.get_model("contracts", "FinalizedMaterial")
 
+    # 校验先于 read()：扩展名/大小不合格不把整份文件读进内存
+    validate_upload(
+        uploaded_file,
+        allowed_extensions=[".pdf"],
+        max_size_bytes=_MAX_STAGE_ATTACHMENT_BYTES,
+    )
     file_bytes = uploaded_file.read()
     content_hash = compute_file_hash_from_bytes(file_bytes)
     if content_hash:
@@ -299,7 +339,8 @@ def stage_filing_attachment(contract_id: int, uploaded_file: Any) -> dict[str, A
         content=file_bytes,
         content_type=getattr(uploaded_file, "content_type", "") or "application/octet-stream",
     )
-    rel_path, original_name = MaterialService().save_material_file(upload, contract_id)
+    material_service = MaterialService()
+    rel_path, original_name = material_service.save_material_file(upload, contract_id)
 
     material_kwargs: dict[str, Any] = {
         "contract_id": contract_id,
@@ -309,7 +350,24 @@ def stage_filing_attachment(contract_id: int, uploaded_file: Any) -> dict[str, A
     }
     if content_hash:
         material_kwargs["content_hash"] = content_hash
-    material = material_model.objects.create(**material_kwargs)
+    try:
+        with transaction.atomic():
+            if content_hash:
+                # 锁合同行串行化同合同暂存：关闭 check-then-create 并发重复建材料窗口
+                contract_model = django_apps.get_model("contracts", "Contract")
+                contract_model.objects.select_for_update().filter(pk=contract_id).first()
+                existing = material_model.objects.filter(
+                    contract_id=contract_id, category="contract_original", content_hash=content_hash
+                ).first()
+                if existing is not None:
+                    material_service.delete_material_file(rel_path)
+                    logger.info("立案附件暂存命中已有材料: contract=%s material=%s", contract_id, existing.id)
+                    return _material_payload(existing, already_exists=True)
+            material = material_model.objects.create(**material_kwargs)
+    except (DatabaseError, OSError, ValueError, DjangoValidationError):
+        # DB 写入失败时清掉已落盘文件，避免留下孤儿文件
+        material_service.delete_material_file(rel_path)
+        raise
     logger.info("立案附件暂存完成: contract=%s material=%s file=%s", contract_id, material.id, original_name)
     return _material_payload(material, already_exists=False)
 

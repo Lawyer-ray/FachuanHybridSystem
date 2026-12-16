@@ -42,12 +42,15 @@ TTL 默认 10 分钟，登录成功时主动失效（新账号的可用模型可
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import logging
 import os
 import subprocess
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -127,14 +130,16 @@ class _Cache:
     models: list[str] = field(default_factory=list)
     at: float = 0.0
     failed_at: float = 0.0
+    #: 失效代数：``invalidate()`` 递增；在途刷新凭它判断结果是否还属于当前账号
+    generation: int = 0
 
 
 _cache = _Cache()
 
-#: 后台刷新的单飞闸：同一时刻最多一个 ``--list-models`` 子进程。
+#: 后台刷新的单飞闸：同一进程内同一时刻最多一个 ``--list-models`` 子进程。
 #:
-#: 没有它的话，切换器里的 N 个请求（或 N 个 gunicorn worker）会各起一个 20s 的子进程，
-#: 一起打 Qoder 云侧——那既是浪费也是自我 DDoS。
+#: 跨进程（gunicorn 多 worker）不共享 ``threading`` 状态：真正的跨 worker 互斥由
+#: :func:`_refresh_process_lock` 的旁挂文件 ``flock`` 负责，本闸只挡同进程并发请求。
 _lock = threading.Lock()
 _inflight = False
 #: 当前这次刷新「有没有结束」。初值必须是 set（= 没有正在进行的刷新）。
@@ -165,10 +170,22 @@ def _timeout() -> float:
 
 
 def invalidate() -> None:
-    """丢掉缓存（登录成功 / 账号增删后调）。"""
+    """丢掉缓存（登录成功 / 账号增删后调）。
+
+    内存、磁盘缓存与在途刷新结果一起作废：只清 ``at`` 会被 TTL 内的磁盘清单回填，
+    仍在跑的旧账号刷新也会凭旧 ``config_dir`` 写回清单（按代数丢弃）。
+    """
+    _cache.models = []
     _cache.at = 0.0
     # 失败窗口也必须清：刚登录成功就要允许立刻重试，否则用户得再等一分钟
     _cache.failed_at = 0.0
+    _cache.generation += 1
+    try:
+        _cache_path().unlink(missing_ok=True)
+    except OSError as exc:
+        logger.info("qoder 模型清单磁盘缓存清理失败（忽略）: %s", exc)
+    # 下一次 list_models / snapshot 读到「一个清单都没有」会立刻发起后台刷新并等冷启动，
+    # 不再有磁盘旧清单把旧账号的模型回填成 fresh 的 10 分钟滞后。
 
 
 def _parse(output: str) -> list[str]:
@@ -248,10 +265,20 @@ def _run(config_dir: Path) -> list[str]:
         logger.warning("qoder 模型清单获取失败（%.1fs，沿用上次结果）: %s", time.monotonic() - started, exc)
         return []
     elapsed = time.monotonic() - started
+    if proc.returncode != 0:
+        stderr_text = (proc.stderr or b"").decode(errors="replace").strip()
+        # 非零退出（未登录 / 云端报错）的 stdout 可能是错误话术，绝不能当模型 id 缓存
+        logger.warning(
+            "qoder 模型清单获取失败（rc=%s，%.1fs，沿用上次结果）: %s",
+            proc.returncode,
+            elapsed,
+            stderr_text[:300],
+        )
+        return []
     if elapsed >= 5.0:
         # 慢但成功也要留痕：15s 那条线是怎么被撞上的，只有这类日志能回答。
         logger.info("qoder 模型清单获取成功但偏慢：%.1fs", elapsed)
-    return _parse(proc.stdout.decode(errors="replace"))
+    return _parse((proc.stdout or b"").decode(errors="replace"))
 
 
 def _cache_path() -> Path:
@@ -303,21 +330,14 @@ def _write_disk_cache(models: list[str], at: float) -> None:
 
 
 def cached_models() -> list[str]:
-    """**绝不跑子进程**的清单：先内存、再磁盘；都在 TTL 外就返回上次的内存值。
+    """**绝不跑子进程**的清单：读取口径与 :func:`_lookup` 完全相同。
 
     给「发言路径」用（``QoderBackend`` 决定默认模型）：那里不能为了一份模型清单
     等子进程，拿不到就让 CLI 用自己的默认。
 
     **它也不起后台刷新**：发言路径只读，刷新由 ``list_models``（切换器端点）驱动。
     """
-    now = time.time()
-    if _cache.models and now - _cache.at < _ttl():
-        return list(_cache.models)
-    models, at = _read_disk_cache()
-    if models and now - at < _ttl():
-        _cache.models, _cache.at = models, at
-        return list(models)
-    return list(_cache.models)
+    return _lookup()[0]
 
 
 def cached_default_model() -> str | None:
@@ -383,13 +403,23 @@ def _refresh_now() -> list[str]:
     """
     from .qoder_accounts import any_config_dir
 
+    generation = _cache.generation
     config_dir = any_config_dir()
     if config_dir is None:
+        if _cache.generation != generation:
+            return []
         # 没账号就没有可问的来源：记失败时刻，等登录（登录会 ``invalidate``）
         _cache.failed_at = time.time()
         return []
-    cli_models = _run(config_dir)
+    with _refresh_process_lock() as acquired:
+        if not acquired:
+            return []
+        cli_models = _run(config_dir)
     now = time.time()
+    if _cache.generation != generation:
+        # 刷新期间登录/换号/BYOK 变更过（invalidate 递增代数）：旧 config_dir 的清单不能覆盖新状态
+        logger.info("qoder 模型清单刷新结果已过期（期间缓存被失效），丢弃")
+        return []
     if cli_models:
         # 成功路径才合并本地 provider 模型；空清单仍算失败（否则「未登录 / 云端全挂」
         # 会被当成成功缓存 10 分钟，连旧清单都保不住）
@@ -411,6 +441,34 @@ def refresh_now() -> list[str]:
     后台）；这里留给 ``agent_backend_diag --refresh`` 和测试。
     """
     return _refresh_now()
+
+
+@contextlib.contextmanager
+def _refresh_process_lock() -> Iterator[bool]:
+    """跨进程只允许一个 worker 跑 ``--list-models``（旁挂 ``.refresh.lock`` + flock）。
+
+    非阻塞：抢不到锁说明别的 worker 正在刷新，本次直接跳过而不是再起一个 20s 子进程。
+    锁文件目录不可写时退回进程内单飞（``yield True``），不因缓存目录权限阻断刷新。
+    """
+    lock_path = _cache_path().with_suffix(".refresh.lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        yield True
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            logger.info("qoder 模型清单刷新已由其它进程进行，本次跳过")
+            yield False
+            return
+        yield True
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def _start_refresh() -> bool:

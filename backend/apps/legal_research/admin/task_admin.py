@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
+from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.urls import path, reverse
@@ -21,7 +22,7 @@ from apps.legal_research.models import LegalResearchResult, LegalResearchTask, L
 from apps.legal_research.models.task import LegalResearchSearchMode, LegalResearchTaskSource, LegalResearchTaskStatus
 from apps.legal_research.services.keywords import KEYWORD_INPUT_HELP_TEXT, normalize_keyword_query
 from apps.legal_research.services.llm_preflight import verify_llm_connectivity
-from apps.legal_research.services.task.feedback_loop import LegalResearchFeedbackLoopService
+from apps.legal_research.services.task.feedback_loop import LegalResearchFeedbackLoopService, LegalResearchFeedbackType
 from apps.legal_research.services.task.service import LegalResearchTaskService
 from apps.legal_research.services.task.state_sync import sync_failed_queue_state
 
@@ -239,13 +240,20 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             return HttpResponseRedirect(reverse("admin:legal_research_legalresearchtask_change", args=[obj.pk]))
 
         cancel_info = self._cancel_task(obj=obj)
+        if not cancel_info.get("cancelled", True):
+            messages.warning(request, f"任务已处于“{obj.get_status_display()}”，未覆盖其状态。")
+            return HttpResponseRedirect(reverse("admin:legal_research_legalresearchtask_change", args=[obj.pk]))
         queue_deleted = int(cancel_info.get("queue_deleted", 0))
         running = bool(cancel_info.get("running", False))
 
         msg = f"任务已取消，队列撤销 {queue_deleted} 条。"
         if running:
             msg += " 任务正在运行，将在下一轮取消检查时停止。"
-        messages.success(request, msg)
+        queue_cancel_error = str(cancel_info.get("queue_cancel_error") or "")
+        if queue_cancel_error:
+            messages.warning(request, f"{msg} 但{queue_cancel_error}，请到队列后台确认。")
+        else:
+            messages.success(request, msg)
         return HttpResponseRedirect(reverse("admin:legal_research_legalresearchtask_change", args=[obj.pk]))
 
     @staticmethod
@@ -447,7 +455,11 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         if not getattr(user, "is_superuser", False):
             is_lawyer_user = getattr(getattr(user, "_meta", None), "label_lower", "") == "organization.lawyer"
             if is_lawyer_user:
-                qs = qs.filter(lawyer__law_firm_id=getattr(user, "law_firm_id", None))
+                law_firm_id = getattr(user, "law_firm_id", None)
+                if law_firm_id is None:
+                    # 无律所归属不能退化成 lawyer__law_firm_id IS NULL（匹配所有无归属他人凭证）
+                    return qs.none()
+                qs = qs.filter(lawyer__law_firm_id=law_firm_id)
             else:
                 return qs.none()
         return qs.order_by("-last_login_success_at", "-login_success_count", "login_failure_count", "-id")
@@ -732,18 +744,31 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def _cancel_task(self, *, obj: LegalResearchTask) -> dict[str, Any]:  # pragma: no cover
         cancel_info: dict[str, Any] = {"queue_deleted": 0, "running": False, "finished": False, "exists": False}
+        queue_cancel_error = ""
         if obj.q_task_id:
             try:
                 cancel_info = ServiceLocator.get_task_submission_service().cancel(obj.q_task_id)
             except Exception:
                 logger.exception("撤销DjangoQ任务失败", extra={"task_id": str(obj.id), "q_task_id": obj.q_task_id})
+                queue_cancel_error = "队列任务撤销失败"
 
-        obj.status = LegalResearchTaskStatus.CANCELLED
-        obj.message = "任务已取消（用户手动）"
-        obj.error = ""
-        obj.finished_at = timezone.now()
-        obj.save(update_fields=["status", "message", "error", "finished_at", "updated_at"])
-        return cancel_info
+        # 条件更新：仅可取消状态才落 CANCELLED，避免覆盖 worker 刚写入的 COMPLETED/FAILED
+        cancelled = LegalResearchTask.objects.filter(
+            pk=obj.pk,
+            status__in=[
+                LegalResearchTaskStatus.PENDING,
+                LegalResearchTaskStatus.QUEUED,
+                LegalResearchTaskStatus.RUNNING,
+            ],
+        ).update(
+            status=LegalResearchTaskStatus.CANCELLED,
+            message="任务已取消（用户手动）",
+            error="",
+            finished_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+        obj.refresh_from_db()
+        return {**cancel_info, "cancelled": bool(cancelled), "queue_cancel_error": queue_cancel_error}
 
     @staticmethod
     def _sync_failed_queue_state(*, obj: LegalResearchTask) -> None:  # pragma: no cover
@@ -777,13 +802,36 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
 
     @admin.action(description="标记为漏命中（在线负反馈）")
     def mark_as_missed_case_feedback(self, request: HttpRequest, queryset) -> None:  # pragma: no cover
-        service = LegalResearchFeedbackLoopService()
+        """批量标记漏命中：整批一个事务，且全局在线微调只施加一次。
+
+        逐条调用 ``record_task_missed_feedback`` 会每行各开事务、各调参一次
+        （勾选 N 条 = 连续调参 N 次），中途异常还会留下半批已处理半批未处理。
+        """
         operator = str(getattr(request.user, "id", "") or "")
-        count = 0
-        for task in queryset:
-            service.record_task_missed_feedback(task=task, operator=operator)
-            count += 1
-        self.message_user(request, f"已记录 {count} 个任务的漏命中反馈，并完成在线微调。")
+        task_ids = list(queryset.values_list("pk", flat=True))
+        if not task_ids:
+            self.message_user(request, "已记录 0 个任务的漏命中反馈。")
+            return
+        suffix = "已记录漏命中反馈，并自动微调检索参数"
+        if operator:
+            suffix += f"（操作人:{operator}）"
+        with transaction.atomic():
+            LegalResearchFeedbackLoopService().apply_feedback(feedback_type=LegalResearchFeedbackType.MISSED_CASE)
+            LegalResearchTask.objects.filter(pk__in=task_ids).update(message=suffix[:250], updated_at=timezone.now())
+        self.message_user(request, f"已记录 {len(task_ids)} 个任务的漏命中反馈，并完成在线微调。")
+
+    @staticmethod
+    def _normalized_source(obj: LegalResearchTask) -> str:
+        source = str(getattr(obj, "source", "") or "").strip().lower()
+        return source or LegalResearchTaskSource.WEIKE.value
+
+    @staticmethod
+    def _restore_task_source(obj: LegalResearchTask, source: str) -> None:
+        """``reset_task_for_dispatch`` 会把 source 无条件写回 weike；非威科任务须还原。"""
+        if not source or obj.source == source:
+            return
+        obj.source = source
+        LegalResearchTask.objects.filter(pk=obj.pk).update(source=source)
 
     def save_model(self, request, obj: LegalResearchTask, form, change) -> None:  # type: ignore[override]  # pragma: no cover
         task_service = LegalResearchTaskService()
@@ -793,12 +841,14 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             return
 
         if change and obj.status == LegalResearchTaskStatus.FAILED:
+            source = self._normalized_source(obj)
             super().save_model(request, obj, form, change)
             task_service.reset_task_for_dispatch(
                 task=obj,
                 pending_message=task_service.RETRY_PENDING_MESSAGE,
                 clear_results=True,
             )
+            self._restore_task_source(obj, source)
 
             queued = task_service.dispatch_task(
                 task=obj,
@@ -815,7 +865,9 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             return
 
         obj.keyword = normalize_keyword_query(obj.keyword)
-        if obj.credential_id is None:
+        source = self._normalized_source(obj)
+        # 兜底默认账号只适用于威科任务：元典用系统配置 Key，绑个 wk 账号会把任务改坏
+        if source == LegalResearchTaskSource.WEIKE.value and obj.credential_id is None:
             default_credential = self._get_weike_credential_queryset(request).first()
             if default_credential is not None:
                 obj.credential = default_credential
@@ -830,6 +882,7 @@ class LegalResearchTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             pending_message=task_service.CREATE_PENDING_MESSAGE,
             clear_results=False,
         )
+        self._restore_task_source(obj, source)
 
         queued = task_service.dispatch_task(
             task=obj,

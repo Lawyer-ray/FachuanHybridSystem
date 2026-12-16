@@ -127,7 +127,7 @@ class FachuanClient:
                 if status < 500:
                     raise  # 4xx 客户端错误直接抛
                 logger.warning("token/pair 返回 %d，第 %d 次重试", status, attempt + 1)
-            except (httpx.ConnectError, httpx.ReadTimeout) as exc:
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 logger.warning("token/pair 连接失败: %s，第 %d 次重试", exc, attempt + 1)
             if attempt < _MAX_OBTAIN_RETRIES - 1:
@@ -181,8 +181,25 @@ class FachuanClient:
                 "共享 MCP 未收到调用方身份：HTTP 模式禁止回退到服务账号（超管）。"
                 "请确保请求携带 Authorization: Bearer <律师 token>。"
             )
-        # stdio 模式（每 pi 一进程，手工/脚本场景）：用服务账号
-        self._ensure_token()
+        # stdio 模式（每 pi 一进程，手工/脚本场景）：用服务账号。
+        # 鉴权失败也必须翻成 FachuanApiError/FachuanTransportError，否则 SDK
+        # 会包成 UnexpectedToolError，模型只见 "Error executing tool"。
+        try:
+            self._ensure_token()
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            try:
+                detail: Any = exc.response.json()
+            except ValueError:
+                detail = exc.response.text
+            raise FachuanApiError(f"HTTP {status}: {detail}") from exc
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise FachuanTransportError(
+                f"认证服务不可达: POST /token/pair（{type(exc).__name__}）。"
+                "请稍后重试；若持续失败请告知用户联系管理员。"
+            ) from exc
+        except (KeyError, ValueError) as exc:
+            raise FachuanApiError(f"认证响应格式异常: {exc}") from exc
         return _with_session_header({"Authorization": f"Bearer {self._access_token}"})
 
     def _guard_transport(
@@ -234,14 +251,17 @@ class FachuanClient:
         return self._warn_bulk(self._handle(resp), path)
 
     def put(self, path: str, **kwargs: Any) -> Any:
+        abort_if_cancelled("PUT", path)
         resp = self._guard_transport(lambda: self._http.put(path, headers=self._headers(), **kwargs), "PUT", path)
         return self._warn_bulk(self._handle(resp), path)
 
     def delete(self, path: str, **kwargs: Any) -> Any:
+        abort_if_cancelled("DELETE", path)
         resp = self._guard_transport(lambda: self._http.delete(path, headers=self._headers(), **kwargs), "DELETE", path)
         return self._handle(resp)
 
     def patch(self, path: str, **kwargs: Any) -> Any:
+        abort_if_cancelled("PATCH", path)
         resp = self._guard_transport(lambda: self._http.patch(path, headers=self._headers(), **kwargs), "PATCH", path)
         return self._warn_bulk(self._handle(resp), path)
 
@@ -257,6 +277,7 @@ class FachuanClient:
         dict,或同字段多文件的 ``[(field, (filename, content, type)), ...]``
         列表(httpx 原生都接受)。
         """
+        abort_if_cancelled("POST", path)
         resp = self._guard_transport(
             lambda: self._http.post(path, headers=self._headers(), files=files, data=data or {}),
             "POST",
@@ -280,17 +301,15 @@ class FachuanClient:
         给模型可执行的替代方案而不是腐败数据（列表投影防「条数多」，
         这里防「单件大」，是同一原则的两半）。
         """
+        abort_if_cancelled(method.upper(), path)
         resp = self._guard_transport(
             lambda: self._http.request(method.upper(), path, headers=self._headers(), **kwargs),
             method.upper(),
             path,
         )
         if not resp.is_success:
-            try:
-                detail = resp.json()
-            except Exception:
-                detail = resp.text
-            raise FachuanApiError(f"HTTP {resp.status_code}: {detail}")
+            # 复用 _handle 的错误分支：429 的 Retry-After 指引不能被降级成普通 HTTP 429
+            self._handle(resp)
         if len(resp.content) > MAX_DOWNLOAD_BYTES:
             raise FachuanApiError(
                 f"文件过大: {filename_of(resp) or path} 约 {len(resp.content) / 1024:.0f}KB，"
@@ -360,9 +379,16 @@ class FachuanClient:
             except Exception:
                 detail = resp.text
             raise FachuanApiError(f"HTTP {resp.status_code}: {detail}")
-        if resp.status_code == 204:
+        if resp.status_code == 204 or not resp.content:
             return None
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError as exc:
+            body = resp.text[:500]
+            raise FachuanApiError(
+                f"HTTP {resp.status_code}: 响应不是有效 JSON"
+                f"（content-type={resp.headers.get('content-type', '')}）: {body}"
+            ) from exc
 
 
 # 全局单例

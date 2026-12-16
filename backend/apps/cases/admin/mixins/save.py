@@ -99,59 +99,53 @@ class CaseAdminSaveMixin(CaseAdminServiceMixin):  # pragma: no cover
 
         super().save_model(request, obj, form, change)  # type: ignore[misc]
 
-        try:
-            service = self._get_case_admin_service()
-            filing_number = service.handle_case_filing_change(case_id=obj.id, is_filed=obj.is_filed)
-
-            if filing_number:
-                obj.filing_number = filing_number
-                logger.info(
-                    "案件 %s 建档编号已处理: %s",
-                    obj.id,
-                    filing_number,
-                    extra={
-                        "case_id": obj.id,
-                        "filing_number": filing_number,
-                        "is_filed": obj.is_filed,
-                    },
-                )
-        except Exception as e:
-            logger.exception("处理案件 %s 建档编号失败: %s", obj.id, e, extra={"case_id": obj.id})
-            messages.error(request, "处理建档编号失败: %s" % str(e))
-
         case_type_changed = old_case_type != obj.case_type
         stage_changed = old_current_stage != obj.current_stage
-
-        if case_type_changed or stage_changed or not change:
-            try:
-                binding_service = self._get_case_template_binding_service()
-                binding_service.sync_auto_recommendations(obj.id)
-                logger.info(
-                    "案件 %s 模板绑定已同步",
-                    obj.id,
-                    extra={
-                        "case_id": obj.id,
-                        "case_type_changed": case_type_changed,
-                        "stage_changed": stage_changed,
-                    },
-                )
-            except Exception as e:
-                logger.exception("同步案件 %s 模板绑定失败: %s", obj.id, e, extra={"case_id": obj.id})
-                messages.warning(request, "同步模板绑定失败: %s" % str(e))
-
         new_contract_id = getattr(obj, "contract_id", None)
         contract_changed = not change or (old_contract_id != new_contract_id)
-        if contract_changed:
-            try:
-                assignment_service = self._get_case_assignment_service()
-                assignment_service.sync_assignments_from_contract(
-                    case_id=obj.id,
-                    user=getattr(request, "user", None),
-                    perm_open_access=True,
-                )
-            except Exception as e:
-                logger.exception("同步案件 %s 的律师指派失败: %s", obj.id, e, extra={"case_id": obj.id})
-                messages.error(request, "同步律师指派失败: %s" % str(e))
+
+        # 三步关联同步放进同一事务：任一步失败整体回滚，避免建档编号已写、
+        # 模板绑定/律师指派停在旧状态的半提交；失败明确提示（模板同步不再只是 warning）。
+        try:
+            with transaction.atomic():
+                service = self._get_case_admin_service()
+                filing_number = service.handle_case_filing_change(case_id=obj.id, is_filed=obj.is_filed)
+                if filing_number:
+                    obj.filing_number = filing_number
+                    logger.info(
+                        "案件 %s 建档编号已处理: %s",
+                        obj.id,
+                        filing_number,
+                        extra={
+                            "case_id": obj.id,
+                            "filing_number": filing_number,
+                            "is_filed": obj.is_filed,
+                        },
+                    )
+
+                if case_type_changed or stage_changed or not change:
+                    binding_service = self._get_case_template_binding_service()
+                    binding_service.sync_auto_recommendations(obj.id)
+                    logger.info(
+                        "案件 %s 模板绑定已同步",
+                        obj.id,
+                        extra={
+                            "case_id": obj.id,
+                            "case_type_changed": case_type_changed,
+                            "stage_changed": stage_changed,
+                        },
+                    )
+
+                if contract_changed:
+                    assignment_service = self._get_case_assignment_service()
+                    assignment_service.sync_assignments_from_contract(
+                        case_id=obj.id,
+                        user=getattr(request, "user", None),
+                        perm_open_access=True,
+                    )
+        except Exception as e:
+            logger.exception("案件 %s 保存后关联同步失败（已回滚同步动作）: %s", obj.id, e, extra={"case_id": obj.id})
+            messages.error(request, "案件已保存，但关联同步失败（本次同步动作已整体回滚）: %s" % str(e))
 
     @transaction.atomic
     def save_formset(
@@ -160,6 +154,17 @@ class CaseAdminSaveMixin(CaseAdminServiceMixin):  # pragma: no cover
         from apps.contracts.models import ClientPaymentRecord
 
         instances = formset.save(commit=False)
+
+        # 同一次提交里删除旧 (case, lawyer) 指派并新增同律师行：先删待删指派，
+        # 既避免新行被 (case, lawyer) 唯一约束挡住，也避免 existing 集把新行误判重复。
+        deleted_assignment_pairs = {
+            (deleted.case_id, deleted.lawyer_id)
+            for deleted in formset.deleted_objects
+            if isinstance(deleted, CaseAssignment)
+        }
+        for deleted in formset.deleted_objects:
+            if isinstance(deleted, CaseAssignment):
+                deleted.delete()
 
         new_assignments = [
             obj for obj in instances if isinstance(obj, CaseAssignment) and not obj.pk and obj.case_id and obj.lawyer_id
@@ -171,9 +176,11 @@ class CaseAdminSaveMixin(CaseAdminServiceMixin):  # pragma: no cover
         existing_assignment_pairs: set[tuple[int, int]] = set()
         if pending_assignment_pairs:
             case_ids = {case_id for case_id, _ in pending_assignment_pairs}
-            existing_assignment_pairs = set(
-                CaseAssignment.objects.filter(case_id__in=case_ids).values_list("case_id", "lawyer_id")
-            )
+            existing_assignment_pairs = {
+                pair
+                for pair in CaseAssignment.objects.filter(case_id__in=case_ids).values_list("case_id", "lawyer_id")
+                if pair not in deleted_assignment_pairs
+            }
         originals_by_pk: dict[int, tuple[int, str]] = {}
         if changed_assignments:
             originals_by_pk = {
@@ -202,16 +209,19 @@ class CaseAdminSaveMixin(CaseAdminServiceMixin):  # pragma: no cover
                     if not obj.case_id:
                         obj.case_id = parent_case.pk
                 if not obj.contract_id:
+                    logger.warning(
+                        "案件 %s 未关联合同，无法保存客户回款记录: amount=%s",
+                        getattr(parent_case, "pk", None),
+                        getattr(obj, "amount", None),
+                    )
+                    messages.error(request, "无法保存客户回款：当前案件未关联合同，请先为案件关联合同后再录入回款")
                     continue
             obj.save()
         formset.save_m2m()
         for obj in formset.deleted_objects:
-            try:
-                obj.delete()
-            except Exception:
-                logger.warning(
-                    "删除关联对象失败: %s pk=%s", type(obj).__name__, getattr(obj, "pk", None), exc_info=True
-                )
+            if isinstance(obj, CaseAssignment):
+                continue  # 已在保存新指派前删除，见上方 deleted_assignment_pairs
+            obj.delete()
 
 
 __all__: list[str] = ["CaseAdminSaveMixin"]

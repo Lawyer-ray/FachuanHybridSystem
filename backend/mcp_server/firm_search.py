@@ -121,6 +121,9 @@ class FirmSearchConfig:
     concurrency_per_key: int = 0
     #: ``{key: [model, ...]}``——只为构造与模型调用**同一个** Key 池实例
     scopes: Mapping[str, list[str]] = field(default_factory=dict)
+    #: 平台级 RPM/TPM 上限（与模型调用同参，缺了 shared_pool 缓存键不同且配额失效）
+    rpm_limit: int = 0
+    tpm_limit: int = 0
 
     def __repr__(self) -> str:  # pragma: no cover - 只为日志不泄密
         return (
@@ -200,7 +203,9 @@ def _config_from_provider() -> FirmSearchConfig | None:
     if provider is None:
         return None
 
-    url = mcp_url_from_base_url(str(getattr(provider, "base_url", "") or ""))
+    # B095-9: ENV_PATH 控制 MCP 挂载路径（换网关版本只改这一个值）
+    mcp_path = (os.getenv(ENV_PATH) or "").strip() or DEFAULT_MCP_PATH
+    url = mcp_url_from_base_url(str(getattr(provider, "base_url", "") or ""), mcp_path)
     if not url:
         logger.warning("平台「%s」的 base_url 无法拼出 MCP 端点，兜底检索通道跳过", getattr(provider, "name", "?"))
         return None
@@ -218,6 +223,8 @@ def _config_from_provider() -> FirmSearchConfig | None:
         provider=str(getattr(provider, "name", "") or ""),
         concurrency_per_key=int(getattr(provider, "concurrency_per_key", 0) or 0),
         scopes={str(k): list(v) for k, v in dict(scopes).items()},
+        rpm_limit=int(getattr(provider, "rpm_limit", 0) or 0),
+        tpm_limit=int(getattr(provider, "tpm_limit", 0) or 0),
     )
 
 
@@ -326,6 +333,8 @@ def _key_pool(cfg: FirmSearchConfig) -> Any:
         list(cfg.keys),
         cfg.concurrency_per_key,
         dict(cfg.scopes) or None,
+        rpm_limit=cfg.rpm_limit,
+        tpm_limit=cfg.tpm_limit,
     )
 
 
@@ -484,7 +493,9 @@ def _search_locked(cfg: FirmSearchConfig, query: str, count: int) -> dict[str, A
                 "detail": f"兜底检索超时（{cfg.timeout:.0f} 秒）",
             }
             continue
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            # httpx.InvalidURL 的 MRO 不含 HTTPError（实测 (InvalidURL, Exception)），
+            # 漏掉它会让异常穿透且 release_slot 永不执行 → 槽位泄漏
             pool.release_slot(lease, success=False, model="")
             logger.warning("兜底检索网络错误: %s", exc)
             last_error = {
@@ -511,9 +522,15 @@ def _search_locked(cfg: FirmSearchConfig, query: str, count: int) -> dict[str, A
 
         envelope = _sse_payload(resp.text)
         if envelope is None:
+            last_error = {
+                "ok": False,
+                "reason": "bad_payload",
+                "pages": [],
+                "detail": "兜底检索返回了无法解析的响应体",
+            }
             if attempt == 0:  # 高并发下上游偶发畸形响应（实测 30 并发时出现），换一把重试
                 continue
-            return {"ok": False, "reason": "bad_payload", "pages": [], "detail": "兜底检索返回了无法解析的响应体"}
+            return last_error
         if envelope.get("error"):
             detail = str(envelope["error"])[:160]
             return {"ok": False, "reason": "rpc_error", "pages": [], "detail": f"兜底检索 RPC 错误：{detail}"}
@@ -524,9 +541,15 @@ def _search_locked(cfg: FirmSearchConfig, query: str, count: int) -> dict[str, A
 
         pages = _pages_from_result(result)
         if pages is None:
+            last_error = {
+                "ok": False,
+                "reason": "bad_payload",
+                "pages": [],
+                "detail": "兜底检索返回结构异常（无 pages）",
+            }
             if attempt == 0:
                 continue
-            return {"ok": False, "reason": "bad_payload", "pages": [], "detail": "兜底检索返回结构异常（无 pages）"}
+            return last_error
         if not pages:
             return {"ok": False, "reason": "empty", "pages": [], "detail": "兜底检索未返回任何结果"}
         return {"ok": True, "reason": "", "pages": pages, "detail": "", "provider": cfg.provider}

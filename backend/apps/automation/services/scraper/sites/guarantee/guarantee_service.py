@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any
 
@@ -33,6 +34,7 @@ class CourtZxfwGuaranteeService(  # pragma: no cover
         self.page = page
         self.save_debug = save_debug
         self._api_error_log: list[dict[str, Any]] = []
+        self._response_listener_attached = False
 
         def _on_response(response: Any) -> None:  # pragma: no cover
             url = response.url
@@ -40,15 +42,39 @@ class CourtZxfwGuaranteeService(  # pragma: no cover
                 return
             if response.status >= 400:
                 try:
-                    body = response.text()[:2000]
+                    body = response.text()[:500]
                 except Exception:
                     body = "<无法读取>"
                 self._api_error_log.append({"url": url, "status": response.status, "body": body})
+                # 只保留最近 10 条（与返回切片一致），避免长会话内存无界增长
+                del self._api_error_log[:-10]
                 logger.info("gTwo API error: %s status=%s body=%s", url, response.status, body[:500])
 
-        page.on("response", _on_response)
+        self._on_response = _on_response
+
+    def _attach_response_listener(self) -> None:  # pragma: no cover
+        if self._response_listener_attached:
+            return
+        self.page.on("response", self._on_response)
+        self._response_listener_attached = True
+
+    def _detach_response_listener(self) -> None:  # pragma: no cover
+        if not self._response_listener_attached:
+            return
+        remove = getattr(self.page, "remove_listener", None)
+        if callable(remove):
+            with contextlib.suppress(KeyError, ValueError):
+                remove("response", self._on_response)
+        self._response_listener_attached = False
 
     def apply_guarantee(self, case_data: dict[str, Any]) -> dict[str, Any]:  # pragma: no cover
+        self._attach_response_listener()
+        try:
+            return self._apply_guarantee(case_data)
+        finally:
+            self._detach_response_listener()
+
+    def _apply_guarantee(self, case_data: dict[str, Any]) -> dict[str, Any]:  # pragma: no cover
         self.page.goto(self.GUARANTEE_URL, timeout=60000, wait_until="domcontentloaded")
         _random_wait(4, 6)
         raw_paths = case_data.get("material_paths") or []
@@ -92,6 +118,24 @@ class CourtZxfwGuaranteeService(  # pragma: no cover
             "identity": self._click_radio_in_form_item(["提交人身份"], "律师") or self._click_radio_by_text("律师"),
         }
 
+        failed_steps = self._collect_failed_steps(done, case_data=case_data, consultant_code=consultant_code)
+        if failed_steps:
+            final_url = self.page.url
+            final_errors = self._get_visible_form_errors()
+            logger.warning("担保流程字段填写未完成，停止提交: failed_steps=%s", failed_steps)
+            return {
+                "success": False,
+                "message": f"担保流程字段填写未完成，未提交申请：{'、'.join(failed_steps)}",
+                "url": final_url,
+                "stage": "gOne",
+                "filled": done,
+                "apply_clicked": None,
+                "g_two_result": None,
+                "upload_result": None,
+                "final_errors": final_errors,
+                "api_error_log": self._api_error_log[-10:] if self._api_error_log else [],
+            }
+
         apply_btn = self._submit_apply_and_wait_g_two()
         _random_wait(0.8, 1.2)
 
@@ -127,38 +171,77 @@ class CourtZxfwGuaranteeService(  # pragma: no cover
             "api_error_log": self._api_error_log[-10:] if self._api_error_log else [],
         }
 
-    def _advance_to_g_five(self) -> None:
+    def _collect_failed_steps(
+        self, done: dict[str, Any], *, case_data: dict[str, Any], consultant_code: str
+    ) -> list[str]:  # pragma: no cover
+        """把各步填写结果转成失败步骤名；可选字段为空时不算失败。"""
+        failed: list[str] = []
+        for name, value in done.items():
+            if name == "case_number" and isinstance(value, dict):
+                has_case_number = bool(str(case_data.get("case_number") or "").strip())
+                if has_case_number and not any(value.values()):
+                    failed.append(name)
+                continue
+            if name == "consultant_code" and not consultant_code:
+                continue
+            if not value:
+                failed.append(name)
+        return failed
+
+    def _advance_to_g_five(self) -> bool:  # pragma: no cover
+        stash_clicked = False
         for _ in range(8):
             if "gFive" in self.page.url:
-                return
+                return True
 
+            errors = self._get_visible_form_errors()
             if "gThree" in self.page.url:
-                errors = self._get_visible_form_errors()
                 if any("身份证明材料" in err for err in errors):
                     self._retry_identity_material_upload_in_g_three()
                     _random_wait(1.4, 2.0)
                 if any("请上传证据材料" in err or "证据" in err for err in errors):
                     self._retry_evidence_material_upload_in_g_three()
                     _random_wait(1.4, 2.0)
+                errors = self._get_visible_form_errors()
 
-            self._click_first_enabled_button(["下一步", "保存并下一步", "暂存"])
+            blocking_errors = [err for err in errors if "成功" not in err]
+            if blocking_errors:
+                logger.warning("gOne→gFive 页面存在未解决错误，停止推进: %s", blocking_errors[:3])
+                return False
+
+            candidates = ["下一步", "保存并下一步"]
+            if not stash_clicked:
+                candidates.append("暂存")
+            clicked = self._click_first_enabled_button(candidates)
+            if not clicked:
+                logger.warning("gOne→gFive 未找到可点击的下一步/暂存按钮，停止推进")
+                return False
+            if clicked == "暂存":
+                stash_clicked = True
             _random_wait(1.2, 1.8)
+        return "gFive" in self.page.url
 
-    def _submit_apply_and_wait_g_two(self, retries: int = 4) -> str | None:
-        last_clicked: str | None = None
+    def _submit_apply_and_wait_g_two(self, retries: int = 4) -> str | None:  # pragma: no cover
         for _ in range(retries):
-            last_clicked = self._click_first_enabled_button(["申请担保", "下一步", "保存并下一步"])
-            if not last_clicked:
+            clicked = self._click_first_enabled_button(["申请担保", "下一步", "保存并下一步"])
+            if not clicked:
                 _random_wait(0.6, 0.9)
                 continue
 
             for _ in range(10):
                 if "gTwo" in self.page.url:
-                    return last_clicked
+                    return clicked
                 _random_wait(0.25, 0.45)
 
+            # 申请担保点击可能弹出确认框：只点一次确认并继续等跳转，
+            # 绝不在未确认未提交时重复点击「申请担保」（慢跳转重复创建申请）。
             self._click_first_enabled_button(["确定", "知道了", "我知道了", "继续"])
             self._close_popovers()
-            _random_wait(0.5, 0.8)
+            for _ in range(10):
+                if "gTwo" in self.page.url:
+                    return clicked
+                _random_wait(0.25, 0.45)
+            logger.warning("点击「%s」后未进入 gTwo，停止重试以避免重复提交", clicked)
+            return None
 
-        return last_clicked
+        return None

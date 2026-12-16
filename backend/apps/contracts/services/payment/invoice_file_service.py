@@ -164,6 +164,18 @@ def _as_decimal(value: Any) -> Decimal | None:
         return None
 
 
+def _as_amount_field(value: Any) -> Decimal | None:
+    """识别金额收敛到 Invoice 字段边界（max_digits=14, decimal_places=2）。
+
+    识别输出不可信：非有限数或绝对值 ≥ 10^12 写入 DecimalField 会在 PostgreSQL
+    抛 DataError，这里直接当作「没识别出来」（None），不阻断上传。
+    """
+    parsed = _as_decimal(value)
+    if parsed is None or not parsed.is_finite() or abs(parsed) >= Decimal("1000000000000"):
+        return None
+    return parsed
+
+
 def _as_date(value: Any) -> date | None:
     if isinstance(value, date):
         return value
@@ -313,24 +325,17 @@ class InvoiceFileService:
             contract_name = _contract_name(contract_id)
         self._validate_file(uploaded_file)
 
-        # InvoiceUploadService.save_invoice_file 返回的是**已建好的 Invoice 对象**
-        # （它内部就做了 Invoice.objects.create）。这里只能拿它补识别字段，
-        # 再自己 create 一次会撞上 uniq_invoice_payment_file_path 并产生孤儿记录。
-        invoice = build_invoice_upload_service().save_invoice_file(
-            uploaded_file, payment_id=payment_id, contract_id=None if payment_id is not None else contract_id
-        )
-        file_path = invoice.file_path
-        original_filename = invoice.original_filename
-
         seller = str(getattr(parsed, "seller_name", "") or "")
         buyer = str(getattr(parsed, "buyer_name", "") or "")
         inv_date = _as_date(getattr(parsed, "invoice_date", None))
-        amount = _as_decimal(getattr(parsed, "amount", None))
-        tax_amount = _as_decimal(getattr(parsed, "tax_amount", None))
-        total_amount = _as_decimal(getattr(parsed, "total_amount", None))
-        number = str(getattr(parsed, "invoice_number", "") or "")
-        code = str(getattr(parsed, "invoice_code", "") or "")
+        amount = _as_amount_field(getattr(parsed, "amount", None))
+        tax_amount = _as_amount_field(getattr(parsed, "tax_amount", None))
+        total_amount = _as_amount_field(getattr(parsed, "total_amount", None))
+        number = str(getattr(parsed, "invoice_number", "") or "")[:20]
+        code = str(getattr(parsed, "invoice_code", "") or "")[:20]
 
+        # 重复判定必须在落盘建行之前：拒收时 raise 只回滚 DB，已写入 media 的文件
+        # 不会随之回收，会变成孤儿副本。
         duplicated = bool(number) and (
             Invoice.objects.filter(
                 Q(payment__contract_id=contract_id, invoice_number=number)
@@ -343,6 +348,15 @@ class InvoiceFileService:
                 code="INVOICE_NUMBER_DUPLICATED",
                 errors={"invoice_number": number},
             )
+
+        # InvoiceUploadService.save_invoice_file 返回的是**已建好的 Invoice 对象**
+        # （它内部就做了 Invoice.objects.create）。这里只能拿它补识别字段，
+        # 再自己 create 一次会撞上 uniq_invoice_payment_file_path 并产生孤儿记录。
+        invoice = build_invoice_upload_service().save_invoice_file(
+            uploaded_file, payment_id=payment_id, contract_id=None if payment_id is not None else contract_id
+        )
+        file_path = invoice.file_path
+        original_filename = invoice.original_filename
 
         # 识别字段回填到刚建的那条 Invoice（只写回有值的字段，不覆盖上传原值）
         invoice.invoice_code = code
@@ -384,6 +398,10 @@ class InvoiceFileService:
                 perm_open_access=perm_open_access,
                 is_red=is_red,
             )
+        if folder_subpath:
+            # 回写权威落点：红票确认时 move_invoice_to_voided 依赖它定位原票
+            invoice.folder_subpath = folder_subpath
+            invoice.save(update_fields=["folder_subpath"])
 
         return SavedInvoice(
             id=invoice.id,
@@ -781,30 +799,47 @@ class InvoiceFileService:
         净额下“冲红未重开”与“从没开过票”都是 0，必须靠 ``VOIDED_PENDING_REISSUE``
         区分：财务主动冲红和从没开票是两件事。
         """
-        from django.db.models import Sum
+        from apps.contracts.models import ContractPayment, Invoice, InvoiceStatus
 
-        from apps.contracts.models import Invoice, InvoiceStatus
+        # 对收款行加锁后重算：两笔并发上传/attach/detach 各自在对方提交前聚合时，
+        # READ COMMITTED 下后提交者会用旧合计覆盖先提交者。
+        with transaction.atomic():
+            locked = ContractPayment.objects.select_for_update().get(pk=payment.pk)
+            invoiced = Decimal("0")
+            seen_numbers: set[str] = set()
+            # 同号重传票两份都保留（律师要能看到原件），但只计一次开票金额
+            for inv in (
+                Invoice.objects.filter(payment_id=locked.id).order_by("pk").only("invoice_number", "total_amount")
+            ):
+                number = str(inv.invoice_number or "").strip()
+                if number:
+                    if number in seen_numbers:
+                        continue
+                    seen_numbers.add(number)
+                if inv.total_amount is not None:
+                    invoiced += Decimal(str(inv.total_amount))
+            payment_amount = Decimal(str(locked.amount))
+            # 开票金额不得超过收款金额（模型约束 chk_contractpayment_invoiced_le_amount）
+            if invoiced > 0:
+                invoiced = min(invoiced, payment_amount)
+            invoiced = max(invoiced, Decimal("0"))
 
-        total = Invoice.objects.filter(payment_id=payment.id).aggregate(s=Sum("total_amount"))["s"]
-        invoiced = Decimal(str(total)) if total is not None else Decimal("0")
-        payment_amount = Decimal(str(payment.amount))
-        # 开票金额不得超过收款金额（模型约束 chk_contractpayment_invoiced_le_amount）
-        if invoiced > 0:
-            invoiced = min(invoiced, payment_amount)
-        invoiced = max(invoiced, Decimal("0"))
+            if invoiced == 0:
+                status = (
+                    InvoiceStatus.VOIDED_PENDING_REISSUE
+                    if self._has_confirmed_red(locked)
+                    else InvoiceStatus.UNINVOICED
+                )
+            elif invoiced < payment_amount:
+                status = InvoiceStatus.INVOICED_PARTIAL
+            else:
+                status = InvoiceStatus.INVOICED_FULL
 
-        if invoiced == 0:
-            status = (
-                InvoiceStatus.VOIDED_PENDING_REISSUE if self._has_confirmed_red(payment) else InvoiceStatus.UNINVOICED
-            )
-        elif invoiced < payment_amount:
-            status = InvoiceStatus.INVOICED_PARTIAL
-        else:
-            status = InvoiceStatus.INVOICED_FULL
-
-        payment.invoiced_amount = invoiced
-        payment.invoice_status = status
-        payment.save(update_fields=["invoiced_amount", "invoice_status", "updated_at"])
+            locked.invoiced_amount = invoiced
+            locked.invoice_status = status
+            locked.save(update_fields=["invoiced_amount", "invoice_status", "updated_at"])
+            payment.invoiced_amount = invoiced
+            payment.invoice_status = status
 
     def _has_confirmed_red(self, payment: Any) -> bool:
         """这笔收款名下是否存在红票（金额为负）。

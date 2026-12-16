@@ -127,9 +127,8 @@ class ZxfwDirectApiMixin:  # pragma: no cover
             logger.error("解析 URL 参数失败: %s", e)
             return None
         if len(params) == len(_ZXFW_URL_PARAM_NAMES):
-            logger.info(
-                "提取 URL 参数成功: sdbh=%s, qdbh=%s, sdsin=%s", params["sdbh"], params["qdbh"], params["sdsin"]
-            )
+            # 参数值（sdbh/qdbh/sdsin）是送达链接凭据，不得写入日志
+            logger.info("提取 URL 参数成功")
             return params
         logger.warning("URL 参数不完整，缺少: %s", ", ".join(_missing_url_param_names(url)))
         return None
@@ -146,7 +145,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
 
         api_url = "https://zxfw.court.gov.cn/yzw/yzw-zxfw-sdfw/api/v1/sdfw/getWsListBySdbhNew"
         payload = {"sdbh": params.get("sdbh"), "qdbh": params.get("qdbh"), "sdsin": params.get("sdsin")}
-        logger.info("直接调用 API: %s, payload: %s", api_url, payload)
+        logger.info("直接调用 API: %s", api_url)
         last_error: Exception | None = None
         api_data: dict[str, Any] | None = None
         for attempt in range(1, self._LIST_API_ATTEMPTS + 1):
@@ -257,12 +256,13 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                     extra={
                         "operation_type": "download_document_direct",
                         "timestamp": time.time(),
-                        "document_data": document_data,
+                        "document_name": str(document_data.get("c_wsmc") or ""),
                     },
                 )
                 return False, None, error_msg
-            filename_base = re.sub(r'[<>:"/\\|?*]', "_", document_data.get("c_wsmc", "document"))
-            file_extension = document_data.get("c_wjgs", "pdf")
+            filename_base = re.sub(r'[<>:"/\\|?*]', "_", str(document_data.get("c_wsmc") or "document"))
+            # c_wjgs 来自法院 API，只允许字母数字，防 '/' 或 '..' 把保存路径越出 download_dir
+            file_extension = re.sub(r"[^A-Za-z0-9]", "", str(document_data.get("c_wjgs") or "pdf")) or "pdf"
             filename = f"{filename_base}.{file_extension}"
             filepath = download_dir / filename
             logger.info(
@@ -270,7 +270,6 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                 extra={
                     "operation_type": "download_document_direct_start",
                     "timestamp": time.time(),
-                    "url": url,
                     "file_name": filename,
                 },
             )
@@ -308,13 +307,13 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                     suffix = f"（{oss_message}）" if oss_message else ""
                     error_msg = f"下载失败: HTTP {status_code} {oss_code}{suffix}"
                 else:
-                    error_msg = f"下载失败: {e!s}"
+                    # 不用 e!s：httpx 会把带签名参数的完整 URL 拼进异常文本
+                    error_msg = f"下载失败: HTTP {status_code}"
                 logger.error(
                     error_msg,
                     extra={
                         "operation_type": "download_document_direct_http_error",
                         "timestamp": time.time(),
-                        "url": url,
                         "file_name": filename,
                         "download_time_ms": (time.time() - start_time) * 1000,
                         "status_code": status_code,
@@ -323,13 +322,13 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                 )
                 return False, None, error_msg
             except Exception as e:
-                error_msg = f"下载失败: {e!s}"
+                detail = str(e).replace(str(url), "<redacted>") if url else str(e)
+                error_msg = f"下载失败: {type(e).__name__}: {detail}"
                 logger.exception(
                     error_msg,
                     extra={
                         "operation_type": "download_document_direct_failed",
                         "timestamp": time.time(),
-                        "url": url,
                         "file_name": filename,
                         "download_time_ms": (time.time() - start_time) * 1000,
                     },
@@ -351,7 +350,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
 
         api_url = "https://zxfw.court.gov.cn/yzw/yzw-zxfw-sdfw/api/v1/sdfw/updateSdxxBySdzt"
         payload = {"sdbh": params.get("sdbh"), "qdbh": params.get("qdbh"), "sdsin": params.get("sdsin")}
-        logger.info("发送签收确认: %s, payload: %s", api_url, payload)
+        logger.info("发送签收确认: %s", api_url)
         try:
             with court_client(headers=_ZXFW_BROWSER_HEADERS, timeout=30.0) as client:
                 resp = client.post(api_url, json=payload)
@@ -394,6 +393,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
         documents_with_results: list[tuple[dict[str, Any], tuple[bool, str | None, str | None]]] = []
         success_count = 0
         failed_count = 0
+        failure_codes: list[str] = []
         for i, document_data in enumerate(documents, 1):
             logger.info("下载第 %s/%s 个文书: %s", i, len(documents), document_data.get("c_wsmc", "Unknown"))
             download_result = self._download_document_directly(
@@ -406,6 +406,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                     downloaded_files.append(filepath)
             else:
                 failed_count += 1
+                failure_codes.append(self._last_file_failure_code)
             documents_with_results.append((document_data, download_result))
             if i < len(documents):
                 import random
@@ -428,12 +429,16 @@ class ZxfwDirectApiMixin:  # pragma: no cover
             },
         )
         if success_count == 0:
-            # 先分清「网络层坏了」和「文件被明确拒绝」：后者换浏览器只会拿到同一个拒绝，
-            # 借 ZXFW_FILE_DOWNLOAD_FAILED 去降级等于白起一次浏览器
-            if self._last_file_failure_code in _ZXFW_FILE_ACCESS_DENIED_CODES:
+            # 逐份记录失败码：只有**全部**失败文件都是确定性拒绝才不降级，
+            # 只要混有网络层失败就值得起浏览器再试（不能用最后一份的失败码概括全部）
+            all_access_denied = bool(failure_codes) and all(
+                code in _ZXFW_FILE_ACCESS_DENIED_CODES for code in failure_codes
+            )
+            if all_access_denied:
+                denied_code = failure_codes[0]
                 raise CourtDocumentDownloadError(
                     ZXFW_FILE_ACCESS_DENIED,
-                    f"{len(documents)} 份文书文件全部被拒绝（{self._last_file_failure_code}）："
+                    f"{len(documents)} 份文书文件全部被拒绝（{denied_code}）："
                     "文件直链的签名/权限被服务端判死，换浏览器和重跑都不会好；"
                     f"前 {min(len(failed_details), _FAILED_DETAILS_PREVIEW_COUNT)} 条原因: "
                     f"{_summarize_failed_details(failed_details)}",
@@ -442,7 +447,7 @@ class ZxfwDirectApiMixin:  # pragma: no cover
                     context={
                         "document_count": len(documents),
                         "failed_count": failed_count,
-                        "file_failure_code": self._last_file_failure_code,
+                        "file_failure_code": denied_code,
                     },
                 )
             # 网络层失败（超时/断连/5xx）：浏览器可能换得到文件，值得降级再试

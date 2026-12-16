@@ -22,6 +22,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger("apps.oa_filing.case_import_service")
 
 
+def _log_progress_failure(future: Any) -> None:
+    exc = future.exception()
+    if exc is not None:
+        logger.warning("案件导入进度更新失败: %r", exc)
+
+
 # ── 模块级纯函数 ────────────────────────────────────────────
 
 
@@ -152,8 +158,10 @@ class CaseImportService:
     def credential(self) -> AccountCredential:
         """获取OA凭证。"""
         if self._credential is None:
-            assert self._session.credential is not None
-            self._credential = self._session.credential
+            credential = self._session.credential
+            if credential is None:
+                raise ValueError("案件导入会话缺少 OA 凭证")
+            self._credential = credential
         return self._credential
 
     def parse_excel(self, file_path: str) -> list[str]:
@@ -165,12 +173,30 @@ class CaseImportService:
         Returns:
             案件编号列表
         """
+        import zipfile
+
         import pandas as pd
 
+        from apps.core.exceptions import ValidationException
+
+        max_file_bytes = 10 * 1024 * 1024
+        max_rows = 5000
+        if os.path.exists(file_path) and os.path.getsize(file_path) > max_file_bytes:
+            raise ValidationException("Excel 文件过大，请拆分后重试", code="EXCEL_TOO_LARGE")
+
         # 直接读取"案件编号"列
-        df = pd.read_excel(file_path, header=1)  # 第二行是表头
-        case_nos = df["案件编号"].dropna().tolist()
+        try:
+            df = pd.read_excel(file_path, header=1)  # 第二行是表头
+            case_col = df["案件编号"]
+        except (KeyError, OSError, ValueError, zipfile.BadZipFile) as exc:
+            raise ValidationException(
+                f"Excel 解析失败（需包含「案件编号」列）: {exc}", code="EXCEL_PARSE_FAILED"
+            ) from exc
+        if len(case_col) > max_rows:
+            raise ValidationException(f"Excel 行数超过上限 {max_rows}", code="EXCEL_TOO_MANY_ROWS")
+        case_nos = case_col.dropna().tolist()
         case_nos = [str(c).strip() for c in case_nos if str(c).strip()]
+        case_nos = list(dict.fromkeys(case_nos))
 
         logger.info("从Excel解析出 %d 个案件编号", len(case_nos))
         return case_nos
@@ -197,7 +223,7 @@ class CaseImportService:
                     # 已存在，获取客户名称
                     customer_names: list[str] = []
                     for contract in existing_contracts:
-                        for cp in contract.contract_parties.select_related("client").all():
+                        for cp in contract.contract_parties.all():
                             if cp.client:
                                 customer_names.append(cp.client.name)
 
@@ -397,6 +423,9 @@ class CaseImportService:
     ) -> list[tuple[str, OACaseData | None]]:
         """抓取OA案件数据（通过适配器）。"""
         import asyncio
+        from concurrent.futures import ThreadPoolExecutor
+
+        import django
 
         workers = self._resolve_search_workers(len(case_nos))
         if workers > 1:
@@ -405,6 +434,15 @@ class CaseImportService:
                 progress_message=f"正在并发抓取OA案件信息（HTTP {workers}路，Playwright兜底）",
             )
 
+        # 进度回调在 asyncio.run 的事件循环内被同步调用；回调里的同步 ORM
+        # （QuerySet.update）在运行中事件循环会抛 SynchronousOnlyOperation。
+        # 用单线程 worker 串行落库：回调只入队，不阻塞事件循环也不直接碰 ORM。
+        progress_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="case-import-progress")
+
+        def _queue_progress(payload: dict[str, Any]) -> None:
+            future = progress_executor.submit(self._handle_script_progress, payload)
+            future.add_done_callback(_log_progress_failure)
+
         async def _collect() -> list[tuple[str, OACaseData | None]]:
             results: list[tuple[str, OACaseData | None]] = []
             async for case_no, oa_data in adapter.search_cases(
@@ -412,12 +450,16 @@ class CaseImportService:
                 self._session.credential,
                 workers=workers,
                 headless=headless,
-                progress_callback=self._handle_script_progress,
+                progress_callback=_queue_progress,
             ):
                 results.append((case_no, oa_data))
             return results
 
-        return asyncio.run(_collect())
+        try:
+            return asyncio.run(_collect())
+        finally:
+            progress_executor.submit(django.db.connections.close_all)
+            progress_executor.shutdown(wait=True)
 
     def _update_session(self, **fields: Any) -> None:  # pragma: no cover
         """更新会话状态。"""
@@ -475,11 +517,15 @@ class CaseImportService:
             )
 
     def _check_conflicts(self, conflicts: list[OAConflictData]) -> list[str]:
-        """检查利益冲突。"""
+        """检查利益冲突：委托方及关联方属于我方阵营，不产生冲突警告。"""
         warnings: list[str] = []
-        # TODO: 实现实际的利益冲突检查逻辑
         for conflict in conflicts:
-            warnings.append(f"利益冲突: {conflict.name}")
+            category = getattr(conflict, "category", None)
+            if isinstance(category, str) and "委托方" in category:
+                continue
+            conflict_type = getattr(conflict, "conflict_type", None)
+            suffix = f"（{conflict_type.strip()}）" if isinstance(conflict_type, str) and conflict_type.strip() else ""
+            warnings.append(f"利益冲突: {conflict.name}{suffix}")
         return warnings
 
     def _should_create_case_for_contract_type(self, contract_case_type: str | None) -> bool:
@@ -519,24 +565,29 @@ class CaseImportService:
         if not lawyer_name:
             return
 
+        law_firm_id = getattr(getattr(self._session, "lawyer", None), "law_firm_id", None)
+        scope: dict[str, Any] = {"law_firm_id": law_firm_id} if isinstance(law_firm_id, int) else {}
         try:
-            # 按姓名查找律师
-            lawyer = Lawyer.objects.filter(real_name=lawyer_name).first()
+            # 按姓名查找律师（可确定所属律所时收敛到本所）
+            lawyer = Lawyer.objects.filter(real_name=lawyer_name, **scope).first()
             if not lawyer:
                 # 尝试按用户名查找
-                lawyer = Lawyer.objects.filter(username=lawyer_name).first()
+                lawyer = Lawyer.objects.filter(username=lawyer_name, **scope).first()
 
             if lawyer:
-                ContractAssignment.objects.get_or_create(
+                assignment, created = ContractAssignment.objects.get_or_create(
                     contract=contract,
                     lawyer=lawyer,
                     defaults={"is_primary": is_primary},
                 )
+                if is_primary and not created and not assignment.is_primary:
+                    assignment.is_primary = True
+                    assignment.save(update_fields=["is_primary"])
                 logger.info("为合同 %d 指派律师 %s (主办: %s)", contract.id, lawyer_name, is_primary)
             else:
                 logger.warning("未找到律师: %s", lawyer_name)
         except Exception as exc:
-            logger.warning("指派律师异常 %s: %s", lawyer_name, exc)
+            logger.warning("指派律师异常 %s: %s", lawyer_name, exc, exc_info=True)
 
     def _create_or_update_case(self, oa_data: OACaseData) -> int | None:  # pragma: no cover
         """创建或更新案件和合同。"""
@@ -549,9 +600,12 @@ class CaseImportService:
             # 1. 查找或创建客户
             customer_ids: list[int] = []
             for customer_data in oa_data.customers:
-                client = self._get_or_create_client(customer_data)
-                if client:
-                    customer_ids.append(client.id)
+                # 独立 savepoint：客户写入失败不污染外层事务，也不静默丢客户。
+                with transaction.atomic():
+                    client = self._get_or_create_client(customer_data)
+                if not client:
+                    raise RuntimeError(f"客户创建/获取失败: {customer_data.name}")
+                customer_ids.append(client.id)
 
             # 2. 获取案件信息
             case_info = oa_data.case_info
@@ -571,20 +625,24 @@ class CaseImportService:
             oa_detail_url = _adapter.build_case_detail_url(oa_data)
 
             # 3. 查找或创建合同（先创建Contract，因为它不依赖Case）
-            existing_contract = Contract.objects.filter(law_firm_oa_case_number=oa_data.case_no).first()
+            existing_contract = Contract.objects.filter(law_firm_oa_case_number=oa_data.case_no).order_by("id").first()
 
             if existing_contract:
-                # 更新现有合同
+                # 更新现有合同（只写本次改动字段，避免并发修改被整体覆盖）
+                update_fields = ["law_firm_oa_url", "updated_at"]
                 if case_info:
                     if case_info.acceptance_date:
                         existing_contract.start_date = _parse_date(case_info.acceptance_date)
+                        update_fields.append("start_date")
                     if case_info.responsible_lawyer:
                         # 更新主办律师
-                        self._assign_lawyer(existing_contract, case_info.responsible_lawyer, is_primary=True)
+                        with transaction.atomic():
+                            self._assign_lawyer(existing_contract, case_info.responsible_lawyer, is_primary=True)
                 if mapped_case_type and existing_contract.case_type != mapped_case_type:
                     existing_contract.case_type = mapped_case_type
+                    update_fields.append("case_type")
                 existing_contract.law_firm_oa_url = oa_detail_url
-                existing_contract.save()
+                existing_contract.save(update_fields=update_fields)
                 contract = existing_contract
             else:
                 # 创建新合同
@@ -599,7 +657,8 @@ class CaseImportService:
                 )
                 # 添加主办律师
                 if case_info and case_info.responsible_lawyer:
-                    self._assign_lawyer(contract, case_info.responsible_lawyer, is_primary=True)
+                    with transaction.atomic():
+                        self._assign_lawyer(contract, case_info.responsible_lawyer, is_primary=True)
 
             # 4. 按合同类型决定是否自动建案（Case.contract 指向 Contract）
             case = Case.objects.filter(contract=contract).first()
@@ -635,24 +694,32 @@ class CaseImportService:
                     defaults={"role": "PRINCIPAL"},  # 默认委托人的身份
                 )
 
-            # 6. 处理利益冲突当事人（添加到对方当事人）
+            # 6. 处理利益冲突当事人（按 OA 类别区分我方/对方阵营）
             for conflict in oa_data.conflicts:
+                conflict_name = str(conflict.name or "").strip()
+                if not conflict_name:
+                    continue
+                category = getattr(conflict, "category", None)
+                is_our_side = isinstance(category, str) and "委托方" in category
+                role = "PRINCIPAL" if is_our_side else "OPPOSING"
                 # 尝试查找已存在的当事人
-                existing_party = ContractParty.objects.filter(contract=contract, client__name=conflict.name).first()
+                existing_party = ContractParty.objects.filter(contract=contract, client__name=conflict_name).first()
                 if not existing_party:
-                    # 创建冲突方为对方当事人
                     # 先尝试获取或创建这个冲突方作为Client
-                    conflict_client = Client.objects.filter(name=conflict.name).first()
+                    conflict_client = Client.objects.filter(name=conflict_name).order_by("id").first()
                     if not conflict_client:
+                        customer_type = str(getattr(conflict, "customer_type", "") or "").lower()
                         conflict_client = Client.objects.create(
-                            name=conflict.name,
-                            client_type="natural",  # 默认自然人
-                            is_our_client=False,  # 不是我方当事人
+                            name=conflict_name,
+                            client_type="legal" if customer_type == "legal" else "natural",
+                            is_our_client=is_our_side,
+                            id_number=str(getattr(conflict, "id_number", "") or "") or None,
+                            phone=str(getattr(conflict, "phone", "") or ""),
                         )
                     ContractParty.objects.get_or_create(
                         contract=contract,
                         client=conflict_client,
-                        defaults={"role": "OPPOSING"},  # 对方当事人
+                        defaults={"role": role},
                     )
 
             if case:
@@ -671,17 +738,25 @@ class CaseImportService:
         from apps.client.models import Client
 
         try:
-            # 按名称查找
-            client = Client.objects.filter(name=customer_data.name).first()
+            # 按名称查找（有证件号时一并匹配，避免同名不同主体被误合并）
+            lookup: dict[str, Any] = {"name": customer_data.name}
+            if customer_data.id_number:
+                lookup["id_number"] = customer_data.id_number
+            client = Client.objects.filter(**lookup).first()
             if client:
-                # 更新信息
+                # 只补空字段并限定 update_fields，避免覆盖并发修改
+                update_fields: list[str] = []
                 if not client.phone and customer_data.phone:
                     client.phone = customer_data.phone
+                    update_fields.append("phone")
                 if not client.address and customer_data.address:
                     client.address = customer_data.address
+                    update_fields.append("address")
                 if not client.id_number and customer_data.id_number:
                     client.id_number = customer_data.id_number
-                client.save()
+                    update_fields.append("id_number")
+                if update_fields:
+                    client.save(update_fields=[*update_fields, "updated_at"])
                 return client
 
             # 创建新客户
@@ -696,7 +771,7 @@ class CaseImportService:
             )
 
         except Exception as exc:
-            logger.warning("创建/更新客户异常 %s: %s", customer_data.name, exc)
+            logger.warning("创建/更新客户异常 %s: %s", customer_data.name, exc, exc_info=True)
             return None
 
 

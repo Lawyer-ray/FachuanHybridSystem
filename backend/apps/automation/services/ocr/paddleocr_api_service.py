@@ -431,20 +431,10 @@ class PaddleOCRApiEngine:
                 }
             )
 
-        # 从凭证池拿一个 Key，并在**整个任务周期**（提交 → 轮询 → 下载）绑定使用。
-        # 绝不能提交用 A、轮询用 B：Job 归属提交者账号，换 Key 查会 404/无权限。
-        pool = self._credential_pool()
-        token_idx = pool.acquire()
-        if token_idx is None:
-            # 全部 Key 都在冷却（连续失败）——宁可明确报错，也不要拿失效 Key 硬打。
-            raise RuntimeError("PaddleOCR API 所有凭证均在失败冷却中，请稍后重试")
-        headers = {
-            "Authorization": f"bearer {pool.credentials[token_idx]}",
-        }
-        # 任务是否成功：决定归还时是否让该 Key 进冷却。
-        token_ok = False
         # 页数用于凭证池的日额度记账：图片固定 1 页，PDF 先看调用方给的页数，
         # 解析出逐页结构后再用实际页数记账（服务端回多少页就记多少页）。
+        # 这些可抛错的计算（int(page_count)、读配置）必须在 acquire 之前完成，
+        # 否则抛错时 finally 不执行，_active 槽位永不归还。
         processed_pages = 1 if not is_pdf else int(page_count or 0)
 
         # multipart/form-data 上传。
@@ -462,6 +452,19 @@ class PaddleOCRApiEngine:
         job_timeout = self._resolve_job_timeout(page_count if is_pdf else None)
         max_polls = self._poll_max_attempts(job_timeout)
 
+        # 从凭证池拿一个 Key，并在**整个任务周期**（提交 → 轮询 → 下载）绑定使用。
+        # 绝不能提交用 A、轮询用 B：Job 归属提交者账号，换 Key 查会 404/无权限。
+        pool = self._credential_pool()
+        token_idx = pool.acquire()
+        if token_idx is None:
+            # 全部 Key 都在冷却（连续失败）——宁可明确报错，也不要拿失效 Key 硬打。
+            raise RuntimeError("PaddleOCR API 所有凭证均在失败冷却中，请稍后重试")
+        headers = {
+            "Authorization": f"bearer {pool.credentials[token_idx]}",
+        }
+        # 任务是否成功：决定归还时是否让该 Key 进冷却。
+        token_ok = False
+
         logger.info(
             "PaddleOCR API 调用: model=%s (api_name=%s), file_type=%s, data_size=%d, job_timeout=%.0fs, max_polls=%d",
             model,
@@ -476,6 +479,9 @@ class PaddleOCRApiEngine:
         consecutive_failures = 0
         # 状态变化日志的去重标记：轮询可能几十轮，每轮刷一条日志只会淹没真实告警
         last_logged_state: str | None = None
+        # 墙钟超时预算：读超时/连续 TransportError 都会拉长单轮实际耗时，
+        # 只数轮数（max_polls × sleep）会让总耗时远超 job_timeout。
+        poll_deadline = time.monotonic() + job_timeout
 
         try:
             # 一个 Client 贯穿「提交 → 轮询 → 下载结果」：
@@ -496,6 +502,8 @@ class PaddleOCRApiEngine:
                 # 轮询 Job 状态
                 for _ in range(max_polls):
                     time.sleep(_POLL_INTERVAL_SECONDS)
+                    if time.monotonic() > poll_deadline:
+                        raise RuntimeError(f"PaddleOCR API Job 超时（{job_timeout:.0f}s）")
 
                     try:
                         poll_resp = client.get(f"{self.api_url}/{job_id}", headers=headers)
@@ -771,6 +779,12 @@ class PaddleOCRApiEngine:
             for key, item in value.items():
                 if key in visited_keys:
                     continue
+                # rec_scores / rec_polys / width / height 等数值元数据是字典里的标量，
+                # str() 后拼进正文只会污染 OCR 文本（直接传顶层标量的旧行为保留）。
+                if isinstance(item, (int, float, bool)):
+                    continue
+                if isinstance(item, list) and all(isinstance(x, (int, float, bool)) for x in item):
+                    continue
                 fragments.extend(self._collect_text_fragments(item))
 
             return fragments
@@ -804,6 +818,8 @@ class PaddleOCRApiEngine:
             return texts
 
         if isinstance(value, dict):
+            # 同一页 rec_texts 里的重复行是合法 OCR 结果（表格重复值/重复页眉），
+            # 必须原样保留；仅在合并嵌套层时去重（兼容原多 dict 去重语义）。
             rec_values = value.get("rec_texts")
             if isinstance(rec_values, list):
                 for rec in rec_values:
@@ -812,13 +828,12 @@ class PaddleOCRApiEngine:
                         if rec_text:
                             texts.append(rec_text)
 
-            for nested in value.values():
-                texts.extend(self._collect_rec_texts(nested))
-
-            if texts:
-                # 去重并保持顺序
-                deduplicated = list(dict.fromkeys(texts))
-                return deduplicated
+            for key, nested in value.items():
+                if key == "rec_texts":
+                    continue
+                for nested_text in self._collect_rec_texts(nested):
+                    if nested_text not in texts:
+                        texts.append(nested_text)
 
         return texts
 
@@ -1083,16 +1098,8 @@ class PaddleOCRApiEngine:
                 }
             )
 
-        # 与同步版同一套凭证池逻辑：一个 Key 绑定整个任务周期，结束时归还。
-        # 注意 acquire 是同步的（池用 threading.Lock），在协程里不可等待，
-        # 但它只是几次加锁与数组访问，耗时极短，不会阻塞事件循环。
-        pool = self._credential_pool()
-        token_idx = pool.acquire()
-        if token_idx is None:
-            raise RuntimeError("PaddleOCR API 所有凭证均在失败冷却中，请稍后重试")
-        headers = {"Authorization": f"bearer {pool.credentials[token_idx]}"}
-        token_ok = False
         # 与同步版同口径：图片固定 1 页，PDF 先用调用方给的页数，结果带逐页结构再用实际页数
+        # 可抛错的计算必须在 acquire 之前完成（否则抛错时 finally 不执行，槽位泄漏）
         processed_pages = 1 if not is_pdf else int(page_count or 0)
 
         # 同步版同一限制：必须发官方模型名，否则 400「模型传参错误」(code=10007)
@@ -1102,6 +1109,16 @@ class PaddleOCRApiEngine:
         # 与同步版共用同一套超时/轮询刻度算法，避免两份逻辑漂移
         job_timeout = self._resolve_job_timeout(page_count if is_pdf else None)
         max_polls = self._poll_max_attempts(job_timeout)
+
+        # 与同步版同一套凭证池逻辑：一个 Key 绑定整个任务周期，结束时归还。
+        # 注意 acquire 是同步的（池用 threading.Lock），在协程里不可等待，
+        # 但它只是几次加锁与数组访问，耗时极短，不会阻塞事件循环。
+        pool = self._credential_pool()
+        token_idx = pool.acquire()
+        if token_idx is None:
+            raise RuntimeError("PaddleOCR API 所有凭证均在失败冷却中，请稍后重试")
+        headers = {"Authorization": f"bearer {pool.credentials[token_idx]}"}
+        token_ok = False
 
         logger.info(
             "PaddleOCR API 异步调用: model=%s (api_name=%s), file_type=%s, data_size=%d, job_timeout=%.0fs, max_polls=%d",
@@ -1116,6 +1133,8 @@ class PaddleOCRApiEngine:
         # 连续失败计数与状态日志去重，语义同同步版
         consecutive_failures = 0
         last_logged_state: str | None = None
+        # 墙钟超时预算，语义同同步版：避免读超时/连续 TransportError 拉长总耗时
+        poll_deadline = time.monotonic() + job_timeout
 
         try:
             # 同一个 AsyncClient 贯穿提交 → 轮询 → 下载。
@@ -1137,6 +1156,8 @@ class PaddleOCRApiEngine:
                 # 异步轮询 — await asyncio.sleep 不阻塞事件循环
                 for _ in range(max_polls):
                     await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+                    if time.monotonic() > poll_deadline:
+                        raise RuntimeError(f"PaddleOCR API 异步 Job 超时（{job_timeout:.0f}s）")
 
                     try:
                         poll_resp = await client.get(f"{self.api_url}/{job_id}", headers=headers)

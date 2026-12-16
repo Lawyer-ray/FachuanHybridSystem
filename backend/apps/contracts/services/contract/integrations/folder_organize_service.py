@@ -130,7 +130,9 @@ def _default_text_extract(path: Path) -> str:
     suffix = path.suffix.lower()
     try:
         if suffix in _TEXT_SUFFIXES:
-            return path.read_text(encoding="utf-8", errors="ignore")[:MAX_TEXT_CHARS]
+            # 只读前 MAX_TEXT_CHARS 个字符：超大文本文件不该整份读进同步请求内存
+            with path.open("r", encoding="utf-8", errors="ignore") as handle:
+                return handle.read(MAX_TEXT_CHARS)
         if suffix in _OFFICE_SUFFIXES:
             from apps.document_parsing.services.parser_factory import create_parser
 
@@ -280,12 +282,15 @@ class ContractFolderOrganizeService:
         entries = self._browse().list_entries(owner_id=owner_id, subpath=subpath, **access)
         files = entries.get("files") or []
         briefs: list[FileBrief] = []
-        for row in files[:max_files]:
+        for row in files:
             name = str(row.get("name") or "")
             file_subpath = str(row.get("subpath") or "")
             if not name or not file_subpath or Path(name).suffix.lower() not in _ANALYZABLE_SUFFIXES:
                 # 图片（微信截图）/压缩包暂不做内容判断：不静默丢掉，计数交给界面说清楚
                 self._last_unsupported += 1
+                continue
+            if len(briefs) >= max_files:
+                # 只取前 max_files 份**可分析**文件：不可分析文件不占名额，超出的只计数不解析
                 continue
             try:
                 abs_path = self._browse().resolve_file(owner_id=owner_id, subpath=file_subpath, **access)
@@ -310,9 +315,11 @@ class ContractFolderOrganizeService:
         return briefs
 
     def _candidates(self, *, owner_id: int, subpath: str, access: dict[str, Any]) -> list[str]:
-        """候选归档目录 = 当前目录下**已存在**的子目录 + 项目根下的标准目录。
+        """候选归档目录 = 当前目录下**已存在**的子目录。
 
         只给真实存在的目录：模型编出来的名字一旦落盘就会变成满屏「杂项目录」。
+        不混入项目根下的目录：plan 的 ``target_subpath`` 恒按 ``brief.parent/move_to``
+        拼，根目录候选会被落到「当前目录/同名新建目录」而不是根目录。
 
         **当前目录及其祖先一律剔除**：真机实测把 `1-律师资料/1-合同` 里的合同建议
         归到 `1-律师资料`，落点会变成 `1-律师资料/1-合同/1-律师资料`——模型只是
@@ -328,16 +335,6 @@ class ContractFolderOrganizeService:
             names.extend(str(f.get("name") or "") for f in entries.get("folders") or [])
         except BusinessException:
             pass
-        if subpath:
-            try:
-                root = self._browse().list_entries(owner_id=owner_id, subpath="", **access)
-                names.extend(
-                    str(f.get("name") or "")
-                    for f in root.get("folders") or []
-                    if str(f.get("subpath") or f.get("name") or "") not in excluded
-                )
-            except BusinessException:
-                pass
         seen: set[str] = set()
         out: list[str] = []
         for name in names:
@@ -360,7 +357,9 @@ class ContractFolderOrganizeService:
         access = {"user": user, "org_access": org_access, "perm_open_access": perm_open_access}
         self._last_unsupported = 0
         self._image_ocr_budget = MAX_IMAGE_OCR
-        briefs = self._collect(owner_id=owner_id, subpath=subpath, access=access, max_files=max(1, max_files))
+        # 上界钳制：API 传来的 max_files 不能突破单轮硬上限（不然遍历/提示词无界）
+        effective_max_files = min(MAX_FILES, max(1, max_files))
+        briefs = self._collect(owner_id=owner_id, subpath=subpath, access=access, max_files=effective_max_files)
         if not briefs:
             return {
                 "items": [],
@@ -502,8 +501,10 @@ class ContractFolderOrganizeService:
             try:
                 renamed = self._browse().rename(owner_id=owner_id, subpath=subpath, new_name=candidate, **access)
                 return str(renamed.get("subpath") or subpath)
-            except BusinessException as exc:
-                if "同名" not in str(getattr(exc, "message", exc)):
+            except ValidationException as exc:
+                # rename 撞名时抛 ValidationException(errors={"name": 候选名})；按结构化
+                # errors 判定，不依赖可改动的中文文案。其它错误（如目录不存在）照常上抛。
+                if "name" not in (getattr(exc, "errors", None) or {}):
                     raise
                 candidate = _versioned_name(new_name, version + 1, day)
         raise ValidationException("同名文件太多，请先手工整理这一份", code="ORGANIZE_NAME_CONFLICT")
