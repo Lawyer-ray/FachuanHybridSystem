@@ -8,6 +8,7 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
 from playwright.async_api import BrowserContext, Frame, Page
 
 from apps.core.services.browser import create_browser_async

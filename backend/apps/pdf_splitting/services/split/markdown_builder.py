@@ -19,7 +19,6 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +38,7 @@ from .md_table import parse_grid as _parse_grid
 from .md_table import parse_table
 from .md_table import table_cell_count as _table_cell_count
 from .split_models import PageDescriptor, SegmentDraft
-from .table_geometry import PageTableGeometry
+from .table_geometry import PageTableGeometry, block_table_html
 
 logger = logging.getLogger("apps.pdf_splitting")
 
@@ -699,123 +698,6 @@ def build_positioned_blocks(
     return out
 
 
-def _safe_int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _cell_text(cell: Any) -> str:
-    """TextIn table_structure 的单元格 → 文本（兼容 str 与带 text/content/value 的 dict）。"""
-    if isinstance(cell, str):
-        return cell
-    if isinstance(cell, dict):
-        for key in ("text", "content", "value"):
-            value = cell.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
-        return ""
-    if isinstance(cell, (int, float)):
-        return str(cell)
-    return ""
-
-
-def _first_int(cell: dict[str, Any], keys: tuple[str, ...]) -> int | None:
-    for key in keys:
-        if key in cell:
-            parsed = _safe_int(cell.get(key))
-            if parsed is not None:
-                return parsed
-    return None
-
-
-def _structure_rows(structure: dict[str, Any]) -> list[list[str]]:
-    """把 TextIn 的 table_structure dict 统一读成行列表（认坐标单元格或嵌套行数组）。"""
-    cells = structure.get("cells") or structure.get("table_cells")
-    if isinstance(cells, list) and cells:
-        grid: dict[tuple[int, int], str] = {}
-        max_row = -1
-        max_col = -1
-        for cell in cells:
-            if not isinstance(cell, dict):
-                continue
-            row = _first_int(cell, ("row", "row_index", "row_start"))
-            col = _first_int(cell, ("col", "col_index", "col_start"))
-            if row is None or col is None:
-                continue
-            grid[(row, col)] = _cell_text(cell)
-            max_row = max(max_row, row)
-            max_col = max(max_col, col)
-        if max_row >= 0 and max_col >= 0:
-            return [[grid.get((row, col), "") for col in range(max_col + 1)] for row in range(max_row + 1)]
-    rows = structure.get("rows")
-    if not isinstance(rows, list):
-        rows = structure.get("table_rows")
-    if not isinstance(rows, list):
-        return []
-    out: list[list[str]] = []
-    for row in rows:
-        if isinstance(row, list):
-            items: list[Any] | None = row
-        elif isinstance(row, dict):
-            inner_cells = row.get("cells")
-            inner_row = row.get("row")
-            if isinstance(inner_cells, list):
-                items = inner_cells
-            elif isinstance(inner_row, list):
-                items = inner_row
-            else:
-                items = None
-        else:
-            items = None
-        if items is not None:
-            out.append([_cell_text(cell) for cell in items])
-    return out
-
-
-def _table_structure_to_html(structure: dict[str, Any]) -> str:
-    """TextIn ``table_structure``（dict）→ ``parse_table`` 认的 ``<table>`` HTML。
-
-    之前直接 ``str(dict)``：里面没有 ``<tr>``，所有 TextIn 表格都退化成平铺文本、
-    整表透出的 table_rows/table_cols 恒为 0（B175-10）。
-    """
-    nested_html = structure.get("html") or structure.get("table_body")
-    if isinstance(nested_html, str) and "<tr" in nested_html.lower():
-        return nested_html
-    rows = _structure_rows(structure)
-    if not rows:
-        return ""
-    html_rows = ["<tr>" + "".join(f"<td>{escape(cell.strip())}</td>" for cell in row) + "</tr>" for row in rows]
-    return "<table>" + "".join(html_rows) + "</table>"
-
-
-def _table_html(block: dict[str, Any]) -> str:
-    """块的表格 HTML：``table_body`` → ``table_structure``（dict 先转换）→ ``html``。
-
-    三档与 ``table_geometry.block_table_html`` 同序，但额外把 TextIn 的 dict 结构
-    转成 HTML，并认 MinerU 跨页残片放在 ``block['html']`` 的表格（B175-09/B175-10）。
-    """
-    table_body = block.get("table_body")
-    if isinstance(table_body, str) and table_body.strip():
-        return table_body
-    if isinstance(table_body, dict):
-        converted_body = _table_structure_to_html(table_body)
-        if converted_body:
-            return converted_body
-    structure = block.get("table_structure")
-    if isinstance(structure, str) and structure.strip():
-        return structure
-    if isinstance(structure, dict):
-        converted = _table_structure_to_html(structure)
-        if converted:
-            return converted
-    raw_html = block.get("html")
-    return raw_html if isinstance(raw_html, str) else ""
-
-
 def _positioned_blocks_for_block(
     block: Any,
     *,
@@ -836,7 +718,7 @@ def _positioned_blocks_for_block(
     text = str(block.get("text") or "").strip()
     # MinerU 的跨页残片块（p11）``text`` 为空、HTML 在 ``block["html"]`` 里。
     # 旧代码在下面那行“没 text 就丢”里把它整条丢弃，于是 p11 那页一个框都没有。
-    table_html = _table_html(block) if block_type == "table" else ""
+    table_html = block_table_html(block) if block_type == "table" else ""
     if block_type in _NOISE_TYPES or (not text and not table_html):
         return []
     rect = normalize_bbox(
@@ -965,7 +847,7 @@ def load_segment_markdown_map(path: Path) -> dict[int, str]:
         return {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+    except (OSError, json.JSONDecodeError):
         logger.warning("pdf_split_segments_md_read_failed", extra={"path": str(path)})
         return {}
     if not isinstance(payload, list):
@@ -1111,23 +993,12 @@ def _block_piece(block: Any, *, page_text: str) -> Any:
         return ""
     block_type = str(block.get("type") or "").strip().lower()
     text = _text_piece(str(block.get("text") or ""))
-    if block_type in _NOISE_TYPES:
+    if block_type in _NOISE_TYPES or not text:
         return ""
 
     if block_type == "table":
-        # 表格正文可能在 table_body / table_structure(dict) / html 里而 text 为空
-        # （MinerU 跨页残片 p11、TextIn 的结构表格）：先解析表格，失败再退回文本。
-        table_html = _table_html(block)
-        if table_html:
-            table = parse_table(table_html, page_text=page_text)
-            if table is not None:
-                return table
-        if not text and table_html:
-            text = _text_piece(strip_html(table_html))
-        return text
-
-    if not text:
-        return ""
+        table = parse_table(str(block.get("table_body") or block.get("table_structure") or ""), page_text=page_text)
+        return table if table is not None else text
 
     text_level: Any = block.get("text_level")
     if block_type in _TITLE_TYPES or text_level not in (None, "", 0, "0"):
