@@ -12,27 +12,17 @@
 
 import io
 import logging
-import os
-import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageOps
-
-if TYPE_CHECKING:
-    import onnxruntime as ort
 
 logger = logging.getLogger("apps.image_rotation")
 
 # 模型路径（仅使用微调模型）
 MODEL_DIR = Path(__file__).parent.parent.parent.parent.parent / "assets" / "ml_models" / "orientation"
 MODEL_PATH = MODEL_DIR / "fachuan-orientation-classifier.onnx"
-
-# CoreML EP 开关：cpu 强制 CPU；auto/coreml 在 Darwin 且 ORT 暴露 CoreML 时启用 CoreML + CPU 回落
-_ONNX_EP_ENV = "FACHUAN_ONNX_ORIENTATION_EP"
-_COREML_PROVIDER = "CoreMLExecutionProvider"
-_CPU_PROVIDER = "CPUExecutionProvider"
 
 # 方向标签（与 ImageFolder 目录排序一致: 0, 180, 270, 90）
 ORIENTATION_LABELS = {
@@ -51,68 +41,6 @@ ORIENTATION_TO_ROTATION = {
     2: -90,
     3: -270,
 }
-
-
-def _is_coreml_provider(provider: Any) -> bool:
-    """provider 项可能是名称字符串，也可能是 (名称, options) 元组。"""
-    if isinstance(provider, tuple):
-        return bool(provider) and bool(provider[0] == _COREML_PROVIDER)
-    return bool(provider == _COREML_PROVIDER)
-
-
-def _coreml_provider_options() -> dict[str, str]:
-    """CoreML EP 选项：持久化缓存目录，避免每次冷启动重新编译 MLProgram。"""
-    cache_dir = Path.home() / "Library" / "Caches" / "FachuanHybridSystem" / "coreml"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return {
-        "ModelCacheDirectory": str(cache_dir),
-        "MLComputeUnits": "ALL",
-    }
-
-
-def _select_onnx_providers(ort_module: Any) -> list[Any]:
-    """按平台与 FACHUAN_ONNX_ORIENTATION_EP 选择 ONNX Runtime ExecutionProvider。
-
-    - cpu：强制只用 CPUExecutionProvider；
-    - auto/coreml：仅 Darwin 且 onnxruntime 暴露 CoreMLExecutionProvider 时启用
-      CoreML（附带持久化缓存 + CPU 算子回落），其余一律只用 CPU。
-    测试会用 MagicMock 替换 onnxruntime，get_available_providers() 不是容器时视为不可用。
-    """
-    ep_mode = (os.environ.get(_ONNX_EP_ENV) or "auto").strip().lower()
-    if ep_mode == "cpu":
-        return [_CPU_PROVIDER]
-    if sys.platform != "darwin":
-        return [_CPU_PROVIDER]
-
-    try:
-        available = ort_module.get_available_providers()
-    except AttributeError:
-        return [_CPU_PROVIDER]
-    if not isinstance(available, (list, tuple, set)) or _COREML_PROVIDER not in available:
-        return [_CPU_PROVIDER]
-
-    return [
-        (_COREML_PROVIDER, _coreml_provider_options()),
-        (_CPU_PROVIDER, {}),
-    ]
-
-
-def _onnx_runtime_error_types() -> tuple[type[BaseException], ...]:
-    """CoreML 会话创建失败时可回落的异常元组（pybind 异常不是 RuntimeError 子类）。
-
-    测试里 onnxruntime 是 MagicMock 时其属性不是真实异常类，必须过滤，
-    否则传给 except 会抛 TypeError。
-    """
-    types: list[type[BaseException]] = [ValueError, OSError, RuntimeError]
-    try:
-        from onnxruntime.capi import onnxruntime_pybind11_state as ort_state
-    except ImportError:
-        return tuple(types)
-    for name in ("Fail", "EPFail", "EngineError", "RuntimeException", "InvalidArgument"):
-        candidate = getattr(ort_state, name, None)
-        if isinstance(candidate, type) and issubclass(candidate, BaseException):
-            types.append(candidate)
-    return tuple(types)
 
 
 class ONNXOrientationService:
@@ -146,21 +74,11 @@ class ONNXOrientationService:
                     )
                     return None
 
-                providers = _select_onnx_providers(ort)
-                if any(_is_coreml_provider(provider) for provider in providers):
-                    try:
-                        self._session = ort.InferenceSession(self._model_path, providers=providers)
-                    except _onnx_runtime_error_types() as e:
-                        logger.warning("CoreMLExecutionProvider 创建会话失败，回落 CPU: %s", e)
-                        self._session = ort.InferenceSession(
-                            self._model_path,
-                            providers=[_CPU_PROVIDER],
-                        )
-                        providers = [_CPU_PROVIDER]
-                else:
-                    self._session = ort.InferenceSession(self._model_path, providers=providers)
-                provider_names = [p[0] if isinstance(p, tuple) else p for p in providers]
-                logger.info("ONNX 方向分类器加载成功: %s (providers=%s)", self._model_path, provider_names)
+                self._session = ort.InferenceSession(
+                    self._model_path,
+                    providers=["CPUExecutionProvider"],
+                )
+                logger.info("ONNX 方向分类器加载成功: %s", self._model_path)
             except ImportError:
                 logger.error("onnxruntime 未安装")
                 return None
