@@ -48,6 +48,7 @@ class TestCaseAccessServiceListGrants:
         user = MagicMock()
         user.is_authenticated = True
         user.is_superuser = False
+        user.is_admin = False
         user.id = 1
         mock_qs = MagicMock()
         mock_grant_cls.objects.all.return_value.order_by.return_value.select_related.return_value = mock_qs
@@ -63,7 +64,8 @@ class TestCaseAccessServiceListGrants:
         user = MagicMock()
         user.is_authenticated = True
         user.is_superuser = False
-        user.id = 1
+        user.is_admin = False
+        user.id = 10
         mock_qs = MagicMock()
         mock_grant_cls.objects.all.return_value.order_by.return_value.select_related.return_value = mock_qs
         mock_qs.filter.return_value = mock_qs
@@ -93,6 +95,8 @@ class TestCaseAccessServiceListGrants:
         user = MagicMock()
         user.is_authenticated = True
         user.is_superuser = True
+        user.is_admin = True
+        user.law_firm_id = None
         user.id = 1
         mock_qs = MagicMock()
         mock_grant_cls.objects.all.return_value.order_by.return_value.select_related.return_value = mock_qs
@@ -135,6 +139,7 @@ class TestCaseAccessServiceGetGrant:
         user = MagicMock()
         user.is_authenticated = True
         user.is_superuser = False
+        user.is_admin = False
         user.id = 10
         result = svc.get_grant(1, user=user)
         assert result is grant
@@ -260,6 +265,7 @@ class TestCaseAccessServiceRevokeAccessById:
         mock_grant_cls.objects.select_related.return_value.get.return_value = grant
         user = MagicMock()
         user.is_admin = True
+        user.law_firm_id = None
         result = svc.revoke_access_by_id(grant_id=1, user=user)
         assert result is True
 
@@ -324,3 +330,59 @@ class TestCaseAccessServiceCreateGrantFirmScope:
         grant = CaseAccessService().create_grant(case_id=case.id, grantee_id=grantee.id, user=admin)
         assert grant.case_id == case.id
         assert grant.grantee_id == grantee.id
+
+    def test_firm_admin_grant_read_update_delete_scoped(self) -> None:
+        """A 所管理员不能读取/改写/删除仅有 B 所指派案件的授权，本所管理员可正常访问"""
+        from apps.cases.models import CaseAccessGrant, CaseAssignment
+        from apps.cases.services.case.case_access_service import CaseAccessService
+        from apps.organization.models import LawFirm
+        from apps.testing.factories import CaseFactory, LawyerFactory
+
+        firm_a = LawFirm.objects.create(name="授权范围甲所")  # privacy-allow 虚构律所
+        firm_b = LawFirm.objects.create(name="授权范围乙所")  # privacy-allow 虚构律所
+        admin_a = LawyerFactory(is_admin=True, law_firm=firm_a)
+        admin_b = LawyerFactory(is_admin=True, law_firm=firm_b)
+        lawyer_b = LawyerFactory(law_firm=firm_b)
+        grantee = LawyerFactory()
+        case = CaseFactory()
+        CaseAssignment.objects.create(case=case, lawyer=lawyer_b)
+        grant = CaseAccessGrant.objects.create(case_id=case.id, grantee_id=grantee.id)
+
+        svc = CaseAccessService()
+        assert [g.id for g in svc.list_grants(user=admin_a)] == []
+        assert [g.id for g in svc.list_grants(user=admin_b)] == [grant.id]
+        with pytest.raises(ForbiddenError):
+            svc.get_grant(grant.id, user=admin_a)
+        with pytest.raises(ForbiddenError):
+            svc.update_grant(grant.id, {"grantee_id": grantee.id}, user=admin_a)
+        with pytest.raises(ForbiddenError):
+            svc.delete_grant(grant.id, user=admin_a)
+        assert CaseAccessGrant.objects.filter(id=grant.id).exists()
+        assert svc.get_grant(grant.id, user=admin_b).id == grant.id
+
+    def test_firm_admin_cannot_move_grant_to_other_firm_case(self) -> None:
+        """本所管理员不能把本所案件的授权改到外所案件上"""
+        from apps.cases.models import CaseAccessGrant, CaseAssignment
+        from apps.cases.services.case.case_access_service import CaseAccessService
+        from apps.organization.models import LawFirm
+        from apps.testing.factories import CaseFactory, LawyerFactory
+
+        firm_a = LawFirm.objects.create(name="授权改绑甲所")  # privacy-allow 虚构律所
+        firm_b = LawFirm.objects.create(name="授权改绑乙所")  # privacy-allow 虚构律所
+        admin_a = LawyerFactory(is_admin=True, law_firm=firm_a)
+        member_a = LawyerFactory(law_firm=firm_a)
+        lawyer_b = LawyerFactory(law_firm=firm_b)
+        grantee = LawyerFactory()
+        case_a = CaseFactory()
+        case_b = CaseFactory()
+        CaseAssignment.objects.create(case=case_a, lawyer=member_a)
+        CaseAssignment.objects.create(case=case_b, lawyer=lawyer_b)
+        grant = CaseAccessGrant.objects.create(case_id=case_a.id, grantee_id=grantee.id)
+
+        svc = CaseAccessService()
+        with pytest.raises(ForbiddenError):
+            svc.update_grant(grant.id, {"case_id": case_b.id}, user=admin_a)
+        grant.refresh_from_db()
+        assert grant.case_id == case_a.id
+        updated = svc.update_grant(grant.id, {"grantee_id": grantee.id}, user=admin_a)
+        assert updated.id == grant.id

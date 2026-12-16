@@ -42,9 +42,10 @@ async def auto_namer_process(  # pragma: no cover
         uploaded_file=file, prompt=prompt, model=model, limit=limit, preview_page=preview_page
     )
 
-    return AutoToolProcessOut(
-        text=result.get("text"), llm_response=result.get("llm_response"), error=result.get("error")
-    )
+    llm_response = result.get("llm_response")
+    if llm_response is None and result.get("filename_suggestion"):
+        llm_response = {"filename": result["filename_suggestion"]}
+    return AutoToolProcessOut(text=result.get("text"), llm_response=llm_response, error=result.get("error"))
 
 
 @router.post("/process-by-path", response=AutoToolProcessOut)
@@ -98,4 +99,4 @@ async def auto_namer_process_by_path(
         document_content=text_value, prompt=payload.prompt, model=payload.model
     )
 
-    return AutoToolProcessOut(text=text_value, llm_response=filename_suggestion, error=None)
+    return AutoToolProcessOut(text=text_value, llm_response={"filename": filename_suggestion}, error=None)
