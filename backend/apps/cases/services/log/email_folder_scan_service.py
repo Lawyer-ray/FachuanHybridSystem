@@ -105,9 +105,14 @@ class EmailFolderScanService:
         # 会把已完成的子目录一起回滚。现在按子目录分事务：每个子目录的「建日志 +
         # 传附件 + 打 source_subfolder 标记」自成一块，失败只回滚当前子目录。
         # 幂等性靠 source_subfolder 标记：已成功的子目录重跑时直接跳过。
+        # 与 _resolve_subfolder 同一套归一化口径：strip / 反斜杠 / 去空段与 "." 段，
+        # 否则 "emails"、"emails/"、"./emails" 指向同一目录却生成不同 source_key 绕过去重。
+        normalized_subfolder = "/".join(
+            part for part in str(subfolder or "").strip().replace("\\", "/").split("/") if part not in {"", "."}
+        )
         for subdir, files in subdirs:
             subdir_name = subdir.name if isinstance(subdir, Path) else PurePosixPath(subdir).name
-            source_key = f"{subfolder}/{subdir_name}"
+            source_key = f"{normalized_subfolder}/{subdir_name}"
             if source_key in existing_sources:
                 skipped_count += 1
                 logger.info("案件 %d 跳过已导入子目录: %s", case_id, source_key)
@@ -301,12 +306,13 @@ class EmailFolderScanService:
 
         result: list[str] = []
         try:
-            for _dirpath, _subdirs, files in provider.walk(folder_path):
+            for dirpath, _subdirs, files in provider.walk(folder_path):
                 for f in files:
                     if f.is_dir:
                         continue
-                    # 构建完整路径（兼容 WebDAV 和 OneDrive 的不同 path 格式）
-                    file_path = f"{folder_path.rstrip('/')}/{f.name}"
+                    # walk 是递归的：dirpath 才是该文件所在目录的完整路径，
+                    # 用 folder_path 拼会丢掉嵌套子目录、指向顶层同名文件（或 read_file 404）。
+                    file_path = f"{dirpath.rstrip('/')}/{f.name}"
                     rel = PurePosixPath(file_path)
                     if any(part.startswith(".") for part in rel.parts):
                         continue
@@ -318,8 +324,11 @@ class EmailFolderScanService:
                     result.append(file_path)
         except CloudStorageError:
             raise
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
+            # 与 _collect_subdirs_cloud 一致：云存储故障不能伪装成「已收全」，否则
+            # 部分列表被当完整集合、上传完就写 source_subfolder，重跑永久跳过。
             logger.exception("云存储文件收集失败: %s", folder_path)
+            raise CloudStorageError("云存储文件收集失败: %(error)s" % {"error": exc}) from exc
         return sorted(result)
 
     def _build_log_content(self, subdir_name: str) -> str:
@@ -346,7 +355,10 @@ class EmailFolderScanService:
                 file_name = file_path.name
 
             uploaded_file = SimpleUploadedFile(name=file_name, content=file_content)
-            attachment = CaseLogAttachment.objects.create(log=log, file=uploaded_file)
+            # savepoint：外层是子目录级 transaction.atomic()，DBError 若不在此包住
+            # 会把连接标记为 needs_rollback，后续 ORM 全抛 TransactionManagementError。
+            with transaction.atomic():
+                attachment = CaseLogAttachment.objects.create(log=log, file=uploaded_file)
             logger.info("附件上传成功: %s -> 日志 %d", file_name, log.id)
             return attachment
         except (OSError, CloudStorageError, DBError) as exc:

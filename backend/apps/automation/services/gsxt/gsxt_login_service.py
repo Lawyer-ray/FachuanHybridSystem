@@ -12,6 +12,7 @@ import asyncio
 import logging
 import threading
 import time
+import uuid
 from typing import Any, Protocol
 
 from django.utils import timezone
@@ -70,7 +71,9 @@ async def _wait_captcha_success(page: Any, captcha_selector: str, timeout: int) 
 # ──────────────────────────────────────────────
 
 
-async def _click_company_detail(page: Any, company_name: str, context: Any) -> Any:  # pragma: no cover
+async def _click_company_detail(
+    page: Any, company_name: str, context: Any, *, allow_any_result: bool = False
+) -> Any:  # pragma: no cover
     """点击搜索结果中的企业链接，返回详情页 Page（通常在新标签页中打开）。
 
     gsxt 搜索结果页的每个结果是一个 ``a.search_list_item`` ，企业名称在 ``h1`` 中。
@@ -83,7 +86,7 @@ async def _click_company_detail(page: Any, company_name: str, context: Any) -> A
     # 使用 a.search_list_item h1 匹配企业名称（新版本页面结构）
     # h1 中的关键词可能被 <font color="red"> 包裹，所以用 includes 而非精确匹配
     link_info = await page.evaluate(
-        """(keyword) => {
+        """(keyword, allowAny) => {
             const items = document.querySelectorAll('a.search_list_item');
             for (const item of items) {
                 const h1 = item.querySelector('h1');
@@ -104,9 +107,17 @@ async def _click_company_detail(page: Any, company_name: str, context: Any) -> A
                     return { href: item.href, name: name };
                 }
             }
+            // 信用代码搜索的结果页 h1 仍是企业名称（不含信用代码）：无名称匹配时
+            // 信用代码唯一命中，直接返回首条结果，避免二次以同一条件再失败一次。
+            if (allowAny && items.length > 0) {
+                const first = items[0];
+                const h1 = first.querySelector('h1');
+                if (h1) return { href: first.href, name: h1.innerText.trim() };
+            }
             return null;
         }""",
         company_name,
+        allow_any_result,
     )
 
     if not link_info:
@@ -126,7 +137,7 @@ async def _click_company_detail(page: Any, company_name: str, context: Any) -> A
     try:
         # 必须用 JS click 在搜索页上点击链接（不能直接导航，会被 WAF 拦截）
         clicked = await page.evaluate(
-            """(keyword) => {
+            """(keyword, allowAny) => {
                 const items = document.querySelectorAll('a.search_list_item');
                 for (const item of items) {
                     const h1 = item.querySelector('h1');
@@ -148,9 +159,14 @@ async def _click_company_detail(page: Any, company_name: str, context: Any) -> A
                         return true;
                     }
                 }
+                if (allowAny && items.length > 0) {
+                    items[0].click();
+                    return true;
+                }
                 return false;
             }""",
             company_name,
+            allow_any_result,
         )
 
         if clicked:
@@ -229,14 +245,14 @@ async def _run_full_flow(credential: GsxtCredentialProtocol, task_id: int) -> No
     task.error_message = "正在打开登录页，请完成验证码"
     await save_task(task, ["status", "error_message"])
 
-    async with create_browser_async("gsxt", session_id="gsxt") as (page, context):
-        # ── Step 1: 导航到登录页 ──
-        await page.goto(GSXT_LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
-        logger.info("已导航到登录页，当前 URL: %s", page.url)
+    try:
+        async with create_browser_async("gsxt", session_id="gsxt") as (page, context):
+            # ── Step 1: 导航到登录页 ──
+            await page.goto(GSXT_LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
+            logger.info("已导航到登录页，当前 URL: %s", page.url)
 
-        detail_page = None
+            detail_page = None
 
-        try:
             # ── Step 2: 填写登录表单 ──
             await asyncio.sleep(2)
             await page.fill("#UserName", credential.account)
@@ -307,7 +323,7 @@ async def _run_full_flow(credential: GsxtCredentialProtocol, task_id: int) -> No
 
             # 先用公司名，失败时用信用代码
             try:
-                detail_page = await _click_company_detail(page, company_name, context)
+                detail_page = await _click_company_detail(page, company_name, context, allow_any_result=True)
             except GsxtReportError:
                 if not credit_code:
                     raise
@@ -420,11 +436,11 @@ async def _run_full_flow(credential: GsxtCredentialProtocol, task_id: int) -> No
 
             await sync_to_async(_schedule_email_check)()
 
-        except Exception as e:
-            task.status = GsxtReportStatus.FAILED
-            task.error_message = str(e)
-            await save_task(task, ["status", "error_message"])
-            logger.exception("任务 %d 失败: %s", task_id, e)
+    except Exception as e:
+        task.status = GsxtReportStatus.FAILED
+        task.error_message = str(e)
+        await save_task(task, ["status", "error_message"])
+        logger.exception("任务 %d 失败: %s", task_id, e)
 
 
 # ──────────────────────────────────────────────
@@ -435,6 +451,38 @@ async def _run_full_flow(credential: GsxtCredentialProtocol, task_id: int) -> No
 def _run_in_thread(credential: GsxtCredentialProtocol, task_id: int) -> None:  # pragma: no cover
     """在独立线程中运行完整流程。"""
     asyncio.run(_run_full_flow(credential, task_id))
+
+
+# gsxt 走固定 CDP endpoint（:9222）并复用同一个浏览器标签页：两次流程并发执行会
+# 互相导航/填表，一方结束时还会 kill_chrome 杀掉另一方正在用的 Chrome。用进程内
+# 独占标记串行化（token 归属，避免旧任务结束时误清掉新任务的标记）。
+_gsxt_login_guard = threading.Lock()
+_gsxt_login_active_token: str | None = None
+
+
+def _begin_gsxt_login() -> str | None:
+    global _gsxt_login_active_token
+    with _gsxt_login_guard:
+        if _gsxt_login_active_token is not None:
+            return None
+        token = uuid.uuid4().hex
+        _gsxt_login_active_token = token
+        return token
+
+
+def _end_gsxt_login(token: str) -> None:
+    global _gsxt_login_active_token
+    with _gsxt_login_guard:
+        if _gsxt_login_active_token == token:
+            _gsxt_login_active_token = None
+
+
+def _run_in_thread_locked(credential: GsxtCredentialProtocol, task_id: int, token: str) -> None:  # pragma: no cover
+    """持独占标记在独立线程中运行完整流程，结束时释放标记。"""
+    try:
+        _run_in_thread(credential, task_id)
+    finally:
+        _end_gsxt_login(token)
 
 
 class GsxtLoginService:
@@ -483,13 +531,26 @@ def start_login_gsxt(credential: GsxtCredentialProtocol, task_id: int) -> None: 
     非阻塞入口：优先尝试 HTTP 直接登录，失败则启动 CloakBrowser 流程。
 
     Raises:
-        GsxtLoginError: CloakBrowser 启动失败（仅 Playwright 模式）。
+        GsxtLoginError: 已有登录流程正在执行，或 CloakBrowser 线程启动失败。
     """
-    # 优先尝试直接登录（无需浏览器）
-    if _try_reverse_login(credential, task_id):
-        return
+    token = _begin_gsxt_login()
+    if token is None:
+        raise GsxtLoginError("GSXT 登录流程正在执行中，请等待当前任务完成后再试")
 
-    # 回退到 CloakBrowser 模式：浏览器生命周期由 create_browser_async 管理
-    t = threading.Thread(target=_run_in_thread, args=(credential, task_id), daemon=True)
-    t.start()
-    logger.info("GSXT 全流程后台线程已启动，task_id=%d", task_id)
+    handed_off = False
+    try:
+        # 优先尝试直接登录（无需浏览器）
+        if _try_reverse_login(credential, task_id):
+            return
+
+        # 回退到 CloakBrowser 模式：浏览器生命周期由 create_browser_async 管理
+        t = threading.Thread(target=_run_in_thread_locked, args=(credential, task_id, token), daemon=True)
+        t.start()
+        # 真实线程已存活 → 由线程结束时释放标记；线程替身/立即结束则由 finally 释放
+        handed_off = t.is_alive() is True
+        logger.info("GSXT 全流程后台线程已启动，task_id=%d", task_id)
+    except (RuntimeError, OSError) as exc:
+        raise GsxtLoginError(f"GSXT 登录流程启动失败: {exc}") from exc
+    finally:
+        if not handed_off:
+            _end_gsxt_login(token)

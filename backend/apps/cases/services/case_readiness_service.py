@@ -19,7 +19,12 @@ from typing import Any
 
 from django.db.models import Q
 
-from apps.cases.domain.party_status import DEFENDANT_SIDE_STATUSES, PLAINTIFF_SIDE_STATUSES
+from apps.cases.domain.party_status import (
+    DEFENDANT_SIDE_STATUSES,
+    PLAINTIFF_SIDE_STATUSES,
+    is_defendant_side,
+    is_plaintiff_side,
+)
 from apps.cases.models import Case, CaseMaterial, CaseNumber, CaseParty
 
 # ───────────────────────── 材料齐备度 ─────────────────────────
@@ -99,7 +104,8 @@ def _has_guarantor(case_id: int) -> bool:
         .filter(
             Q(legal_status__icontains="guarantor")
             | Q(legal_status__icontains="担保")
-            | Q(legal_status__in=("guarantor", "third"))
+            | Q(legal_status__icontains="保证人")
+            | Q(legal_status__in=("guarantor",))
         )
         .exists()
     )
@@ -320,7 +326,7 @@ class CaseReadinessService:
             "checks": [],
             "passed": 0,
             "total": 0,
-            "ready": True,
+            "ready": False,
         }
 
     # 当事人诉讼地位取自 apps.cases.domain.party_status（唯一权威）。
@@ -518,8 +524,14 @@ class ConflictCheckService:
             for o in others:
                 other_id = (getattr(o.client, "id_number", "") or "").strip()
                 if id_no and other_id:
+                    same_side = (is_plaintiff_side(p.legal_status) and is_plaintiff_side(o.legal_status)) or (
+                        is_defendant_side(p.legal_status) and is_defendant_side(o.legal_status)
+                    )
                     if id_no == other_id:
-                        level, reason, matched = "red", "同名且证件号相同——同一人出现在另一案件中", True
+                        # 同阵营（重复委托客户）不是利益冲突；只有对方阵营才阻断
+                        if same_side:
+                            continue
+                        level, reason, matched = "red", "同名且证件号相同——同一人出现在对方阵营", True
                     else:
                         level, reason, matched = "yellow", "同名但证件号不同——疑似重名，需律师复核", False
                 else:

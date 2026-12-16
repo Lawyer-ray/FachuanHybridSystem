@@ -124,35 +124,6 @@ class ContractBatchFolderBindingService:
         case_type_roots: list[dict[str, Any]],
         contract_selections: list[dict[str, Any]],
     ) -> dict[str, Any]:  # pragma: no cover
-        root_map: dict[str, str] = {}
-        storage_map: dict[str, tuple[str, Any]] = {}  # case_type → (storage_type, storage_account_id)
-        for item in case_type_roots:
-            case_type = str(item.get("case_type") or "").strip()
-            root_path = str(item.get("root_path") or "").strip()
-            storage_type = str(item.get("storage_type") or "local").strip()
-            storage_account_id = item.get("storage_account_id") or ""
-            if not case_type:
-                continue
-            if root_path and storage_type == "local":
-                self._ensure_accessible_directory(root_path)
-            root_map[case_type] = root_path
-            storage_map[case_type] = (storage_type, storage_account_id)
-
-            # 持久化预设
-            preset_defaults: dict[str, Any] = {"root_path": root_path, "storage_type": storage_type}
-            if storage_type != "local" and storage_account_id:
-                from apps.cloud_storage.models import CloudStorageAccount
-
-                preset_defaults["storage_account"] = CloudStorageAccount.objects.filter(
-                    id=int(storage_account_id)
-                ).first()
-            else:
-                preset_defaults["storage_account"] = None
-            ContractTypeFolderRootPreset.objects.update_or_create(
-                case_type=case_type,
-                defaults=preset_defaults,
-            )
-
         bound_count = 0
         skipped_count = 0
         errors: list[str] = []
@@ -162,22 +133,69 @@ class ContractBatchFolderBindingService:
             raw_contract_id = item.get("contract_id")
             if raw_contract_id is None:
                 continue
-            target_ids.append(int(raw_contract_id))
-        unbound_contract_map = {
-            contract.id: contract
-            for contract in Contract.objects.filter(id__in=target_ids, folder_binding__isnull=True).only(
-                "id", "name", "case_type"
-            )
-        }
+            try:
+                target_ids.append(int(raw_contract_id))
+            except (TypeError, ValueError):
+                continue
 
+        # 预设与绑定同一事务：任何一步失败（包括非法账号/ID）都整笔回滚，
+        # 不再出现「预设已提交、绑定未执行」的半成品
         with transaction.atomic():
+            root_map: dict[str, str] = {}
+            storage_map: dict[str, tuple[str, Any]] = {}  # case_type → (storage_type, storage_account_id)
+            for item in case_type_roots:
+                case_type = str(item.get("case_type") or "").strip()
+                root_path = str(item.get("root_path") or "").strip()
+                storage_type = str(item.get("storage_type") or "local").strip()
+                storage_account_id = item.get("storage_account_id") or ""
+                if not case_type:
+                    continue
+                if root_path and storage_type == "local":
+                    self._ensure_accessible_directory(root_path)
+                root_map[case_type] = root_path
+                storage_map[case_type] = (storage_type, storage_account_id)
+
+                # 持久化预设
+                preset_defaults: dict[str, Any] = {"root_path": root_path, "storage_type": storage_type}
+                if storage_type != "local" and storage_account_id:
+                    from apps.cloud_storage.models import CloudStorageAccount
+
+                    try:
+                        account_id = int(storage_account_id)
+                    except (TypeError, ValueError) as exc:
+                        raise ValidationException(message="云存储账号ID无效") from exc
+                    account = CloudStorageAccount.objects.filter(
+                        id=account_id, storage_type=storage_type, is_active=True
+                    ).first()
+                    if account is None:
+                        raise ValidationException(message="云存储账号不存在或已禁用")
+                    preset_defaults["storage_account"] = account
+                else:
+                    preset_defaults["storage_account"] = None
+                ContractTypeFolderRootPreset.objects.update_or_create(
+                    case_type=case_type,
+                    defaults=preset_defaults,
+                )
+
+            unbound_contract_map = {
+                contract.id: contract
+                for contract in Contract.objects.filter(id__in=target_ids, folder_binding__isnull=True).only(
+                    "id", "name", "case_type"
+                )
+            }
+
             for item in contract_selections:
                 apply_flag = bool(item.get("apply"))
                 if not apply_flag:
                     skipped_count += 1
                     continue
 
-                contract_id = int(item.get("contract_id") or 0)
+                try:
+                    contract_id = int(item.get("contract_id") or 0)
+                except (TypeError, ValueError):
+                    skipped_count += 1
+                    errors.append("合同ID无效")
+                    continue
                 selected_folder_path = str(item.get("selected_folder_path") or "").strip()
                 case_type = str(item.get("case_type") or "").strip()
                 if not contract_id or not selected_folder_path:
@@ -209,12 +227,20 @@ class ContractBatchFolderBindingService:
                         selected_folder_path=selected_folder_path,
                         storage_type=storage_type_str,
                     )
-                    # 解析云存储账号对象
+                    # 解析云存储账号对象：与 _list_cloud_first_level_dirs 同口径，校验类型与启用状态
                     cloud_account = None
                     if storage_type_str != "local" and storage_account_id_val:
                         from apps.cloud_storage.models import CloudStorageAccount
 
-                        cloud_account = CloudStorageAccount.objects.filter(id=int(storage_account_id_val)).first()
+                        try:
+                            account_id = int(storage_account_id_val)
+                        except (TypeError, ValueError) as exc:
+                            raise ValidationException(message="云存储账号ID无效") from exc
+                        cloud_account = CloudStorageAccount.objects.filter(
+                            id=account_id, storage_type=storage_type_str, is_active=True
+                        ).first()
+                        if cloud_account is None:
+                            raise ValidationException(message="云存储账号不存在或已禁用")
 
                     self.folder_binding_service.create_binding(
                         owner_id=contract_id,
@@ -530,9 +556,9 @@ class ContractBatchFolderBindingService:
             normalized_selected = selected_folder_path.rstrip("/")
             if not normalized_selected.startswith(normalized_root + "/"):
                 raise ValidationException(message="选择目录不在根目录范围内")
-            # 检查只有一层
+            # 检查只有一层，且不接受 . / .. 路径段（否则可把根目录或其父目录当一级子文件夹绑定）
             remainder = normalized_selected[len(normalized_root) + 1 :]
-            if "/" in remainder or "\\" in remainder:
+            if "/" in remainder or "\\" in remainder or remainder in {"", ".", ".."}:
                 raise ValidationException(message="只能绑定根目录下的一级子文件夹")
             return selected_folder_path
 

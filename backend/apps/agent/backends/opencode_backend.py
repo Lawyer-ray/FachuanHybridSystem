@@ -54,6 +54,7 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import json
 import logging
 import os
@@ -271,13 +272,37 @@ def build_provider_config(*, base_url: str, api_key: str, model: str, models: li
     }
 
 
-def build_env(run_dir: Path) -> dict[str, str]:
-    """子进程环境：隔离配置/数据目录 + 剔代理。
+#: 允许传给第三方 opencode（Node）子进程的宿主环境变量白名单。
+#: 不能整份复制 os.environ：Django .env 里的 DB URL/密码、网关/其它 LLM API key、
+#: 内部开关都会进第三方进程（并可能入其崩溃日志）；同 claude_agent_backend.build_env 口径。
+_ENV_ALLOWLIST = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "TERM",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    }
+)
 
-    **代理必须剔**：律所网关是内网地址，``HTTPS_PROXY`` 指向本地 Clash 时会
+
+def build_env(run_dir: Path) -> dict[str, str]:
+    """子进程环境：白名单继承宿主变量 + 隔离配置/数据目录（不带任何本地密钥）。
+
+    代理变量天然不在白名单里：律所网关是内网地址，``HTTPS_PROXY`` 指向本地 Clash 时会
     「502 无 body」——与 ``dsh_config.without_proxy_env`` 是同一个坑。
     """
-    env = {k: v for k, v in os.environ.items() if k.lower() not in {"http_proxy", "https_proxy", "all_proxy"}}
+    env = {k: v for k, v in os.environ.items() if k in _ENV_ALLOWLIST}
     env["XDG_CONFIG_HOME"] = str(run_dir / "cfg")
     env["XDG_DATA_HOME"] = str(run_dir / "data")
     env["NO_PROXY"] = "*"
@@ -424,27 +449,34 @@ class _AcpConnection:
     async def _read_loop(self) -> None:
         """读 stdout 的 ndjson，分发到 future 或事件队列。"""
         assert self._proc.stdout is not None
-        while True:
-            line = await self._proc.stdout.readline()
-            if not line:
-                break
-            text = line.decode("utf-8", "replace").strip()
-            if not text:
-                continue
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError:
-                logger.debug("opencode acp 非 JSON 行（忽略）：%s", text[:200])
-                continue
-            await self._dispatch(msg)
-        self.closed = True
-        # 子进程自己退出（stdout EOF）= 本轮基本要失败：stderr 尾部是唯一能说明
-        # 「为什么退出」的证据。只进日志（见 ``_StderrTail`` 的硬约束）。
-        self.stderr.log("子进程退出")
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(BackendError(BackendErrorKind.UNKNOWN, "opencode acp 子进程已退出"))
-        self._pending.clear()
+        try:
+            while True:
+                line = await self._proc.stdout.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    logger.debug("opencode acp 非 JSON 行（忽略）：%s", text[:200])
+                    continue
+                try:
+                    await self._dispatch(msg)
+                except (BackendError, RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
+                    # 单条消息处理失败不能拖死读循环（否则 pending 永不失败、_pump 空转）。
+                    logger.exception("opencode 消息分发失败：%s", text[:200])
+                    self.stderr.log(f"消息分发失败：{exc}")
+        finally:
+            self.closed = True
+            # 子进程自己退出（stdout EOF）= 本轮基本要失败：stderr 尾部是唯一能说明
+            # 「为什么退出」的证据。只进日志（见 ``_StderrTail`` 的硬约束）。
+            self.stderr.log("子进程退出")
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(BackendError(BackendErrorKind.UNKNOWN, "opencode acp 子进程已退出"))
+            self._pending.clear()
 
     async def _drain_stderr(self) -> None:
         """持续把 stderr 逐行收进环形缓冲（不解析、不转发、不进用户文案）。"""
@@ -461,7 +493,12 @@ class _AcpConnection:
         """一条消息 → future / 事件队列 / 服务端请求回调。"""
         msg_id = msg.get("id")
         if msg_id is not None and ("result" in msg or "error" in msg):
-            fut = self._pending.pop(int(msg_id), None)
+            try:
+                rid = int(msg_id)
+            except (TypeError, ValueError):
+                logger.warning("opencode 响应 id 非数字，已忽略：%r", msg_id)
+                return
+            fut = self._pending.pop(rid, None)
             if fut is not None and not fut.done():
                 fut.set_result(msg)
             return
@@ -519,6 +556,9 @@ class _AcpConnection:
         验证（opencode 1.18.30 没跑过这条探针）。赌错会整轮对话挂掉，代价远大于
         少一层幂等保护——所以先留位不发，升级协议版本时这里自动生效，调用方零改动。
         """
+        if self._proc.stdin is None or self.closed:
+            # 子进程已退出/关闭：请求发不出去，不能登记 future 后白等满 timeout（30min）。
+            raise BackendError(BackendErrorKind.UNKNOWN, f"opencode 子进程已退出，无法发送 {method}")
         if idempotency_key and ACP_PROTOCOL_VERSION >= 2:
             params = {**params, "idempotencyKey": idempotency_key}
         self._next_id += 1
@@ -653,6 +693,25 @@ def backend_capabilities() -> BackendCapabilities:
     )
 
 
+def _tool_allowed_by_ctx(ctx: RunContext, short: str, full: str) -> bool:
+    """本轮工具面门禁：``ctx.tool_exclude`` 黑名单 + ``ctx.tool_selection`` 白名单。
+
+    与 pi / pydantic-ai 同口径（``fnmatch`` 匹配短名或全名，逗号分隔多个模式）；
+    ``tool_selection`` 空 = 全量工具面。只读观察（observe_only）与子任务都靠这里落边界。
+    """
+    excluded = ctx.tool_exclude or frozenset()
+    if short in excluded or full in excluded:
+        return False
+    raw = (ctx.tool_selection or "").strip()
+    if not raw:
+        return True
+    for part in raw.split(","):
+        pattern = part.strip()
+        if pattern and (fnmatch.fnmatchcase(short, pattern) or fnmatch.fnmatchcase(full, pattern)):
+            return True
+    return False
+
+
 def _reject_unsupported_run_options(ctx: RunContext) -> None:
     """opencode 做不到的运行选项：显式报错，不静默忽略（``base.py`` 的硬要求）。
 
@@ -670,6 +729,7 @@ def _reject_unsupported_run_options(ctx: RunContext) -> None:
         for name, value in (
             ("system_prompt", ctx.system_prompt is not None),
             ("max_turns", ctx.max_turns is not None),
+            ("isolated", bool(ctx.isolated)),
         )
         if value
     ]
@@ -1074,10 +1134,22 @@ class OpenCodeBackend:
             logger.warning("opencode 试图使用内置工具，已拒绝：%s", short)
             self._mark_denied(state, call_id, short)
             return _reject_outcome()
-        if not approval_enabled():
-            return _allow_outcome()
+        if not _tool_allowed_by_ctx(ctx, short, full):
+            logger.warning("opencode 工具不在本轮允许工具面，已拒绝：%s", full)
+            self._mark_denied(state, call_id, short)
+            return _reject_outcome()
 
         from ..services.approval import RiskLevel, classify_risk, request_approval
+        from ..services.approval.policy import multi_lane_write_refusal
+
+        # 多栏并答时写类工具结构性拒绝（不弹审批卡）：approval 关闭时也要拦
+        refusal = multi_lane_write_refusal(session_id=str(ctx.session.session_id), tool_name=full)
+        if refusal is not None:
+            logger.info("opencode 多栏并答拒绝写类工具 tool=%s session=%s", full, ctx.session.session_id)
+            self._mark_denied(state, call_id, short)
+            return _reject_outcome()
+        if not approval_enabled():
+            return _allow_outcome()
 
         if classify_risk(full, None) not in (RiskLevel.HIGH, RiskLevel.CRITICAL):
             return _allow_outcome()

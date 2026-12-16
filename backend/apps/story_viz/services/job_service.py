@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-import hashlib
 import logging
 import typing
 from uuid import UUID
 
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from apps.core.dependencies.core import build_llm_service, build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.story_viz.models import StoryAnimation, StoryAnimationStage, StoryAnimationStatus
+from apps.story_viz.services.preprocess_service import JudgmentPreprocessService
 
 _PIPELINE_STAGES: list[tuple[str, str]] = [
     (StoryAnimationStage.EXTRACTING_FACTS, "提取事实"),
@@ -21,6 +22,10 @@ _PIPELINE_STAGES: list[tuple[str, str]] = [
 ]
 
 _MAX_ITEMS = 20
+
+#: 生成任务派发（django-q 入队）可预期的失败族：ORM broker 的数据库错误 + Redis broker 的
+#: RedisError / 网络错误等（CACHE_ERRORS 覆盖该失败族，同 pdf_splitting 导出派发口径）。
+_SUBMIT_ERRORS: tuple[type[BaseException], ...] = (DatabaseError, *CACHE_ERRORS)
 
 if typing.TYPE_CHECKING:
     from apps.organization.models import Lawyer
@@ -46,8 +51,10 @@ class StoryAnimationJobService:
         if not source_text:
             raise ValidationException(message="正文不能为空", errors={"source_text": "请输入判决书正文"})
 
-        # 去重检查：相同 viz_type + 全文哈希 视为重复输入（限本人创建的记录，防越权命中他人任务）
-        text_hash = hashlib.sha256(source_text.encode()).hexdigest()[:32]
+        # 去重检查：相同 viz_type + 全文哈希 视为重复输入（限本人创建的记录，防越权命中他人任务）。
+        # 哈希必须与 workflow 预处理后回写的 source_hash 同口径（sha256("{viz_type}\n{cleaned}")），
+        # 否则任务一旦跑过预处理，再次提交时 32 位旧哈希永不命中，去重失效。
+        text_hash = JudgmentPreprocessService().preprocess(source_text=source_text, viz_type=viz_type).source_hash
         created_by_value = created_by if getattr(created_by, "is_authenticated", False) else None
         dup = (
             StoryAnimation.objects.filter(
@@ -103,7 +110,19 @@ class StoryAnimationJobService:
         if animation is None:
             logger.warning("story_viz_enqueue_skipped animation_id=%s（行已不存在）", animation_id)
             return
-        task_name = self.submit_generation(animation=animation)
+        try:
+            task_name = self.submit_generation(animation=animation)
+        except _SUBMIT_ERRORS:
+            # 事务已提交为 PENDING；派发失败若只冒泡，行会永久停在 PENDING/QUEUED 且 task_id 为空，
+            # retry 只接 FAILED/CANCELLED，无任何入口可恢复。落 FAILED 让用户可重试。
+            StoryAnimation.objects.filter(id=animation_id).update(
+                status=StoryAnimationStatus.FAILED,
+                current_stage=StoryAnimationStage.FAILED,
+                finished_at=timezone.now(),
+                error_message="任务派发失败，请稍后重试",
+            )
+            logger.warning("story_viz_enqueue_failed animation_id=%s", animation_id, exc_info=True)
+            raise
         StoryAnimation.objects.filter(id=animation_id).update(task_id=task_name)
 
     def get_animation(self, *, animation_id: UUID | str, user: typing.Any = None) -> StoryAnimation:
@@ -225,8 +244,10 @@ class StoryAnimationJobService:
             except Exception:
                 logger.exception("story_viz_cancel_failed", extra={"animation_id": str(animation.id)})
 
+        # S20-01 同口径：只认 `dequeued`（= 确认出队成功或已结束）。Redis broker 下排队中的任务
+        # queue_deleted=0/running=False，按 `not running` 判会谎报已取消而 worker 仍照常执行。
         can_mark_cancelled = animation.status == StoryAnimationStatus.PENDING and (
-            not animation.task_id or bool(cancel_info.get("queue_deleted")) or not bool(cancel_info.get("running"))
+            not animation.task_id or bool(cancel_info.get("dequeued"))
         )
         updates: dict[str, object] = {"cancel_requested": True}
         if can_mark_cancelled:
