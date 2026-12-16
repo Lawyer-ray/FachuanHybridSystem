@@ -30,6 +30,7 @@ _ENUM_CONFIGS: dict[str, tuple[tuple[str, str], ...]] = {
     "OCR_PROVIDER": (
         ("paddleocr_api", "PaddleOCR 云端 API（推荐）"),
         ("local", "本地 RapidOCR（生僻字易错，仅离线备用）"),
+        ("mac_vision", "macOS Vision（本地，仅 Darwin）"),
     ),
     "PADDLEOCR_API_MODEL": (
         ("paddleocr_vl_1_6", "PaddleOCR-VL-1.6（最新，生僻字/印章增强，推荐法律文书）"),
