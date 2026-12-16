@@ -291,7 +291,8 @@ def resolve_q_cluster(secret_key: str = "") -> dict[str, object]:
     """
     base: dict[str, object] = {
         "name": _q_cluster_name(secret_key),
-        "workers": int(os.environ.get("DJANGO_Q_WORKERS", "8") or "8"),
+        "workers": int(os.environ.get("DJANGO_Q_WORKERS", "4") or "4"),
+        "recycle": int(os.environ.get("DJANGO_Q_RECYCLE", "100") or "100"),
         "timeout": int(os.environ.get("DJANGO_Q_TIMEOUT", "600") or "600"),
         "retry": int(os.environ.get("DJANGO_Q_RETRY", "1200") or "1200"),
         "queue_limit": int(os.environ.get("DJANGO_Q_QUEUE_LIMIT", "50") or "50"),

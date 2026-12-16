@@ -857,8 +857,8 @@ ASGI_APPLICATION = "apiSystem.asgi.application"
 if not DEBUG:
     # 拓扑守卫：web 进程数合并 WEB_CONCURRENCY/UVICORN_WORKERS/GUNICORN_WORKERS
     # （盲区修正：docker-entrypoint.sh 的 uvicorn 缺省 4 workers 此前不被察觉）；
-    # q_workers 复用 Q_CLUSTER 已解析值（其缺省 8 与旧守卫读 DJANGO_Q_WORKERS
-    # 的缺省 1 不一致，一并消除）。校验逻辑在 django_runtime.validate_runtime_topology。
+    # q_workers 复用 Q_CLUSTER 已解析值（与旧守卫读 DJANGO_Q_WORKERS 的缺省 1
+    # 不一致，一并消除）。校验逻辑在 django_runtime.validate_runtime_topology。
     _channel_layers_map: dict[str, Any] = dict(CHANNEL_LAYERS.items()) if isinstance(CHANNEL_LAYERS, dict) else {}
     _topology_warnings = validate_runtime_topology(
         debug=DEBUG,
