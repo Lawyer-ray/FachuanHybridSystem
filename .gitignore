@@ -170,9 +170,6 @@ backend/apps/automation/services/ocr/models/*.onnx
 backend/models/
 backend/apps/models/
 
-# macOS paths (user-specific)
-MacOS_FC/
-
 # Frontend: track source, ignore dependencies/build/env files
 backend/deploy/*
 !backend/deploy/docker/
