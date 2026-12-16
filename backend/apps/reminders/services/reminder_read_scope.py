@@ -48,3 +48,12 @@ def scope_reminders_for_context(qs: QuerySet[Reminder, Reminder], ctx: Any) -> Q
         visible |= unbound & (Q(created_by_id=user.id) | Q(metadata__created_by_user_id=user.id))
 
     return qs.filter(visible).distinct()
+
+
+def is_reminder_visible(reminder_id: int, ctx: Any) -> bool:
+    """单条提醒对当前查询用户是否可见（口径与 ``scope_reminders_for_context`` 同一份）。
+
+    API 层（``reminders/api/reminder_api.py``）不得直接 ``Reminder.objects``
+    （四层架构门禁 baseline 0），详情端点用它判单条可见性。
+    """
+    return bool(scope_reminders_for_context(Reminder.objects.filter(pk=reminder_id), ctx).exists())
