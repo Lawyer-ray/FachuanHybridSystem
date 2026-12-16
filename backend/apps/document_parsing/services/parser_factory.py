@@ -30,6 +30,7 @@ class ParserFactory:
         # macOS 本地版面（Docling + OCRMac）：非 darwin / 未装 docling 时内部降级 local，
         # 见 layout_backend 模块注释
         "layout": "apps.document_parsing.services.backends.layout_backend.LayoutBackend",
+        "macos_accel": "apps.document_parsing.services.backends.macos_accel_backend.MacosAccelBackend",
         # Office（docx/xlsx/xls）：本地读 OOXML，毫秒级，无需云服务/DS
         "office": "apps.document_parsing.services.backends.office_backend.OfficeBackend",
         # DeepSeek OCR：凭证在 SystemConfig（DEEPSEEK_OCR_API_KEY），不走 DocumentParseProvider
