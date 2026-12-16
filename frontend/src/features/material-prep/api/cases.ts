@@ -64,10 +64,16 @@ export async function searchCases(q: string, signal?: AbortSignal): Promise<Case
 //     Identifier 'contractsApi' has already been declared）。
 const casesApi = createApiClient({ prefix: '/api/v1/cases' })
 
+/** 照片分段按实际编码选扩展名/MIME：后端只认扩展名，PNG/JPEG 字节落成 .pdf 会打不开 */
+function photoUploadType(blob: Blob, sourceName: string): { ext: string; mime: string } {
+  const png = `${blob.type} ${sourceName}`.toLowerCase().includes('png')
+  return png ? { ext: 'png', mime: 'image/png' } : { ext: 'jpg', mime: 'image/jpeg' }
+}
+
 /** 归案时上传一个分段并返回附件 id */
-async function uploadSegment(caseId: number, blob: Blob, name: string): Promise<number | null> {
+async function uploadSegment(caseId: number, blob: Blob, name: string, type = 'application/pdf'): Promise<number | null> {
   const fd = new FormData()
-  fd.append('files', new File([blob], name, { type: 'application/pdf' }))
+  fd.append('files', new File([blob], name, { type }))
   try {
     const r = await casesApi
       .post(`${caseId}/materials/upload`, { body: fd, timeout: 300_000 })
@@ -138,7 +144,9 @@ async function segmentUploadBlob(
   // 整卷当 1 页材料上传，而且 degraded:false 不提示。
   // 现在 pagesUnknown 为真时直接走「不切页」分支（与页数=0 同口径），
   // 结果与原来一致（整包传）但语义诚实，且不会被误当成真实页数。
-  const unknownPageCount = (source?.pages ?? 0) <= 0 || source?.pagesUnknown === true
+  // 来源素材缺失（sources 未传/partIndex 对不上）不能当成「页数未知」直接整包上传：
+  // 先按段页范围尝试切分，切不出来再降级为整包（degraded=true，调用方会提示）。
+  const unknownPageCount = source ? (source.pages ?? 0) <= 0 || source.pagesUnknown === true : false
   const coversWholeSource = !unknownPageCount && seg.pageStart === 1 && seg.pageEnd === source?.pages
   const rotations = seg.rotations ?? ''
 
@@ -199,7 +207,8 @@ export async function currentLawyerId(): Promise<number> {
     const me = await orgApi.get('me').json<{ id?: number }>()
     if (me?.id != null) return Number(me.id)
   } catch {
-    /* 走兜底 */
+    // /me 请求失败不能回落成「律师列表第一条」：那会把无关律师写成主办/签约律师
+    throw new Error('无法确定当前律师，请重新登录')
   }
   const list = await orgApi.get('lawyers').json<{ id: number }[] | { items?: { id: number }[] }>()
   const arr = Array.isArray(list) ? list : (list.items ?? [])
@@ -332,6 +341,7 @@ async function createCaseForAssign(
           current_stage: 'first_trial',
           cause_of_action: opts.cause ?? '',
           target_amount: opts.targetAmount ?? null,
+          contract_id: contractId,
         },
         parties: [
           ...(ourId ? [{ client_id: ourId, legal_status: 'plaintiff' }] : []),
@@ -374,10 +384,12 @@ async function bindSegments(
     }
     const original = sourceCache.get(seg.partIndex)
     if (!original) continue
-    const { blob, degraded, rotationSkipped } = await segmentUploadBlob(seg, original, sourceByPart.get(seg.partIndex))
+    const source = sourceByPart.get(seg.partIndex)
+    const { blob, degraded, rotationSkipped } = await segmentUploadBlob(seg, original, source)
     if (degraded) unsplitCount += 1
     if (rotationSkipped) rotationSkippedCount += 1
-    const attId = await uploadSegment(caseId, blob, `${seg.name}.pdf`)
+    const photoType = source?.k === 'photo' ? photoUploadType(blob, source?.n ?? seg.name) : null
+    const attId = await uploadSegment(caseId, blob, `${seg.name}.${photoType?.ext ?? 'pdf'}`, photoType?.mime)
     if (attId == null) continue
     try {
       // 带上溯源：起草 RAG 据此消费预处理 Markdown，而不是对同一份 PDF 再抽一遍纯文本
@@ -418,6 +430,11 @@ export async function assignPack(opts: AssignPackOptions): Promise<AssignResult>
   // 旋转没落地同样是静默的：材料绑上了，但那份材料还是歪的/倒的。律师必须知道。
   if (rotationSkippedCount > 0) {
     toast.warning(`有 ${rotationSkippedCount} 份材料的旋转未能生效，上传的是原始方向`, { id: 'assign-rotation' })
+  }
+  // 取字节 / 上传 / 绑定三处失败原本只 continue，少绑的段静默消失——必须点名份数。
+  const failedCount = opts.segments.length - boundCount
+  if (failedCount > 0) {
+    toast.warning(`有 ${failedCount} 份材料未能归案（上传或绑定失败），可到办案详情手动补传`, { id: 'assign-failed' })
   }
 
   return { caseId, caseName, contractId, boundCount, unsplitCount }

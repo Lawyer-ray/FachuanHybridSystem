@@ -58,7 +58,6 @@ import bisect
 import logging
 import math
 import re
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise, product
@@ -351,7 +350,7 @@ def build_cell_boxes(
         logger.warning("表格几何: 所有 cell_box 都无法换算成页面坐标（crop=%r），不产出格子", crop)
         return ()
 
-    cells = _drop_duplicate_positions(built, raw_count=len(pixel_rects))
+    cells = _drop_duplicate_positions(built, raw_count=len(built))
     if cells is None:
         return ()
     return cells
@@ -374,10 +373,16 @@ class _BandAxis:
     """
 
     centres: tuple[float, ...]
+    #: 末列/末行的右侧（下侧）外界：取最后一个簇心与实测最大右/下边的中点。
+    #: 没有这条边界时，合并格贴到末列/末行会被封顶在 K-1，span 少算 1。
+    outer: float | None = None
+
+    def _borders(self) -> tuple[float, ...]:
+        borders = tuple((self.centres[index] + self.centres[index + 1]) / 2 for index in range(len(self.centres) - 1))
+        return (*borders, self.outer) if self.outer is not None else borders
 
     def index(self, value: float) -> int:
-        borders = tuple((self.centres[index] + self.centres[index + 1]) / 2 for index in range(len(self.centres) - 1))
-        return bisect.bisect_right(borders, value)
+        return bisect.bisect_right(self._borders(), value)
 
     def span(self, start: float, end: float) -> int:
         return max(1, self.index(end) - self.index(start))
@@ -415,7 +420,12 @@ def _column_axis(
         return _LineAxis(tuple(_cluster_edges(values, tol=ratio * frame[4])))
     # 用**去重**后的起点值聚类：K 比真实列数还大时（PP 的 HTML 多报了列），
     # 拿重复值去“聚到 K 簇”会把同一列的框拆成两簇（实测 min_gap=0 → 误判不可信）
-    groups = _merge_to_k(sorted({rect[0] for rect in pixel_rects}), k=max(2, expected_cols))
+    groups = _merge_to_k(sorted({rect[0] for rect in pixel_rects}), k=expected_cols)
+    max_edge = max(rect[2] for rect in pixel_rects)
+    if expected_cols == 1:
+        # 单列表只有 1 簇，没有簇间距可量（_axis_quality 会恒返回 None）；
+        # 聚到 1 簇就是唯一列，不能把合法单列表整表退回。
+        return _band_axis([sum(groups[0]) / len(groups[0])], max_edge=max_edge)
     quality = _axis_quality(groups)
     if quality is None or quality > _AXIS_SPREAD_RATIO_MAX:
         logger.warning(
@@ -424,7 +434,7 @@ def _column_axis(
             expected_cols,
         )
         return None
-    return _BandAxis(tuple(sum(group) / len(group) for group in groups))
+    return _band_axis([sum(group) / len(group) for group in groups], max_edge=max_edge)
 
 
 def _row_axis(
@@ -443,8 +453,15 @@ def _row_axis(
         values = [rect[1] for rect in pixel_rects] + [rect[3] for rect in pixel_rects]
         return _LineAxis(tuple(_cluster_edges(values, tol=ratio * frame[5])))
     cap = _row_merge_cap([rect[3] - rect[1] for rect in pixel_rects])
-    groups = _merge_by_gap(sorted({rect[1] for rect in pixel_rects}), cap=cap, max_groups=max(2, expected_rows))
-    return _BandAxis(tuple(sum(group) / len(group) for group in groups))
+    groups = _merge_by_gap(sorted({rect[1] for rect in pixel_rects}), cap=cap, max_groups=expected_rows)
+    return _band_axis([sum(group) / len(group) for group in groups], max_edge=max(rect[3] for rect in pixel_rects))
+
+
+def _band_axis(centres: Sequence[float], *, max_edge: float) -> _BandAxis:
+    """簇心列表 + 末列/末行的外界中点 → ``_BandAxis``（span 不会封顶在 K-1）。"""
+    values = tuple(centres)
+    outer = (values[-1] + max_edge) / 2 if values and max_edge > values[-1] else None
+    return _BandAxis(values, outer)
 
 
 def _row_merge_cap(heights: Sequence[float]) -> float:
@@ -468,11 +485,16 @@ def _merge_to_k(ordered: Sequence[float], *, k: int) -> list[list[float]]:
 
 
 def _merge_by_gap(ordered: Sequence[float], *, cap: float, max_groups: int) -> list[list[float]]:
-    """升序值按间隙合并：间隙 ≤ ``cap`` 且簇数仍大于 ``max_groups`` 才并。"""
+    """升序值按间隙合并：间隙 ≤ ``cap`` 一律并，且结果簇数不得超过 ``max_groups``。
+
+    不能“簇数 == max_groups 就停”：同一行的 y0 抖动（间隙 ≤ cap）在 distinct 数
+    不超过 expected_rows 时也必须并成一行（否则一行裂成两带、后续行号全 +1）。
+    当簇数仍多于上限时，即使最小间隙 > cap 也要强制并到上限（行数只做上限）。
+    """
     groups: list[list[float]] = [[value] for value in ordered]
-    while len(groups) > 1 and len(groups) > max_groups:
+    while len(groups) > 1:
         gap, position = min((groups[index + 1][0] - groups[index][-1], index) for index in range(len(groups) - 1))
-        if gap > cap:
+        if gap > cap and len(groups) <= max_groups:
             break
         groups[position] = groups[position] + groups[position + 1]
         del groups[position + 1]
@@ -853,6 +875,9 @@ def measure_table_crop(
         )
         return None
 
+    cells, text_source = assign_cell_texts(
+        cells, lines=_ocr_lines(table.get("table_ocr_pred")), crop=crop, crop_size=crop_size
+    )
     rows, cols = grid_shape(cells)
     return PageTableGeometry(
         page_no=page_no,
@@ -863,6 +888,7 @@ def measure_table_crop(
         crop=(frame[0], frame[1], frame[2], frame[3]),
         diagnostics={
             "cell_count": len(cells),
+            "text_source": text_source,
             "dropped_cells": _length_of(raw_boxes) - len(cells),
             "html_cell_count": expected_cells,
             "table_count": len(entries),
@@ -875,8 +901,8 @@ def _measure_safely(engine: TableMeasureEngine, image_bytes: bytes, *, page_no: 
     """调引擎（超时/凭证/5xx 都在这里），失败按「量不到」降级而不是把主链路弄挂。"""
     try:
         tables = engine.measure(image_bytes)
-    except (RuntimeError, ValueError, OSError, TimeoutError) as exc:
-        # 引擎是外部依赖（超时/凭证/5xx）：量不到就退回整表框，不能把主链路弄挂
+    except (RuntimeError, ValueError, OSError, TimeoutError, AttributeError, TypeError, KeyError, IndexError) as exc:
+        # 引擎是外部依赖（超时/凭证/5xx/响应结构漂移）：量不到就退回整表框，不能把主链路弄挂
         logger.warning("表格几何: 引擎量测失败（page=%s）: %s", page_no, exc)
         return []
     if not isinstance(tables, list):
@@ -1014,15 +1040,6 @@ def _count_html_cells(html_text: str) -> int:
     if not html_text:
         return 0
     return len(_CELL_TAG_RE.findall(html_text))
-
-
-def _warn_duplicate_positions(cells: Sequence[TableCellBox]) -> None:
-    """多个格子落到同一 ``(row, col)``：行列推断多半失败了，留痕（不悄悄丢数据）。"""
-    counts = Counter((cell.row, cell.col) for cell in cells)
-    duplicated = sorted(position for position, count in counts.items() if count > 1)
-    if not duplicated:
-        return
-    logger.warning("表格几何: %d 个格子落到重复格位 %s，行列推断可能失败", len(cells) - len(counts), duplicated)
 
 
 def _containing_cell(cells: Sequence[TableCellBox], centre: tuple[float, float]) -> int | None:

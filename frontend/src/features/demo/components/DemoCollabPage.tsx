@@ -83,6 +83,7 @@ export function DemoCollabPage() {
   const host = useRef<OfficeEditorHandle | null>(null)
   const hostPluginReady = useRef(false)
   const readyResolve = useRef<(() => void) | null>(null)
+  const readyWait = useRef<{ timer: number | null; reject: ((e: Error) => void) | null }>({ timer: null, reject: null })
   const readyRef = useRef(false)
   const sidRef = useRef('')
   const aiStateRef = useRef<AiState>('waiting')
@@ -114,10 +115,18 @@ export function DemoCollabPage() {
   /** 等 OnlyOffice 画布就绪；离线纸面直接返回，不能干等 60 秒 */
   const waitEditorReady = useCallback(() => {
     if (readyRef.current || fallbackRef.current) return Promise.resolve()
-    return new Promise<void>((resolve) => {
+    return new Promise<void>((resolve, reject) => {
       readyResolve.current = resolve
-      window.setTimeout(resolve, 60_000)
+      readyWait.current.reject = reject
+      readyWait.current.timer = window.setTimeout(() => resolve(), 60_000)
     })
+  }, [])
+
+  // 卸载时清理 60s 就绪定时器并让挂起的等待以错结束（免得卸载后继续 setState）
+  useEffect(() => () => {
+    window.clearTimeout(readyWait.current.timer ?? undefined)
+    readyWait.current.reject?.(new Error('演示已退出'))
+    readyResolve.current = readyWait.current.reject = null
   }, [])
 
   const invoke = useCallback(async (body: { law_name: string; section_number: string; claim?: string }) => {
@@ -205,8 +214,9 @@ export function DemoCollabPage() {
           }
         } else {
           setEditorState('插件未就绪：演示以侧栏修订呈现，未写入画布')
+          return
         }
-        setRevisions((rs) => rs.map((r) => ({ ...r, status: 'accepted' })))
+        setRevisions((rs) => rs.map((r) => (r.status === 'rejected' ? r : { ...r, status: 'accepted' })))
         setLawyerEdited(true)
         setMessages((m) => [
           ...m,
@@ -225,12 +235,13 @@ export function DemoCollabPage() {
         pushActivity('zhang', '保存定稿 · V2')
       },
       showEvidence: async () => {
+        const sid = sidRef.current
+        if (!sid) return setEvidence([])
         for (let i = 0; i < 3; i += 1) {
-          const items = await fetchDemoEvidence(sidRef.current)
-          if (items.length) {
-            setEvidence(items)
-            return
-          }
+          try {
+            const items = await fetchDemoEvidence(sid)
+            if (items.length) return setEvidence(items)
+          } catch { /* 接口失败按离线兜底走到最终空列表 */ }
           await sleep(1200)
         }
         setEvidence([])
@@ -252,7 +263,7 @@ export function DemoCollabPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
-      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)
+      const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.isContentEditable)
       if (e.key === 'Escape') {
         void navigate(demoPath())
         return
@@ -347,7 +358,10 @@ export function DemoCollabPage() {
           onEditorReady={(h) => {
             host.current = h
             readyRef.current = !!h
-            if (h) readyResolve.current?.()
+            if (!h) return
+            window.clearTimeout(readyWait.current.timer ?? undefined)
+            readyWait.current.timer = null
+            readyResolve.current?.()
           }}
           onPluginMessage={onPluginMessage}
           verify={verify}
@@ -400,7 +414,7 @@ export function DemoCollabPage() {
         error={player.state.error}
         onToggle={player.toggle}
         onSpeed={player.setSpeed}
-        onSkip={player.skipBeat}
+        onSkip={() => { player.skipBeat(); window.clearTimeout(readyWait.current.timer ?? undefined); readyResolve.current?.() }}
         onExit={() => {
           void navigate(demoPath())
         }}

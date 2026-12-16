@@ -118,9 +118,12 @@ class ConversationService:  # pragma: no cover
         if self._memory is None:
             return
 
-        history = self._repository.get_by_session_id(self.session_id, user_id=self.user_id or None).order_by(
-            "created_at"
-        )[:20]
+        history = list(
+            self._repository.get_by_session_id(self.session_id, user_id=self.user_id or None).order_by("-created_at")[
+                :20
+            ]
+        )
+        history.reverse()
 
         for record in history:
             if record.role == "user":
@@ -148,6 +151,9 @@ class ConversationService:  # pragma: no cover
         Returns:
             创建的对话记录
         """
+        # 先加载历史再写库：反过来会把刚写入的行读进记忆，再 append 一次造成重复
+        memory = self.memory
+
         # 保存到数据库
         record = self._repository.create(
             session_id=self.session_id,
@@ -158,7 +164,7 @@ class ConversationService:  # pragma: no cover
         )
 
         # 添加到会话记忆
-        self.memory.chat_memory.add_user_message(content)
+        memory.chat_memory.add_user_message(content)
 
         return record
 
@@ -175,6 +181,9 @@ class ConversationService:  # pragma: no cover
         Returns:
             创建的对话记录
         """
+        # 先加载历史再写库（理由同 add_user_message）
+        memory = self.memory
+
         # 保存到数据库
         record = self._repository.create(
             session_id=self.session_id,
@@ -185,7 +194,7 @@ class ConversationService:  # pragma: no cover
         )
 
         # 添加到会话记忆
-        self.memory.chat_memory.add_ai_message(content)
+        memory.chat_memory.add_ai_message(content)
 
         return record
 
@@ -240,6 +249,7 @@ class ConversationService:  # pragma: no cover
         self, content: str, metadata: dict[str, Any] | None = None
     ) -> ConversationHistory:  # pragma: no cover
         """异步添加用户消息"""
+        await self._ensure_memory_loaded()
         record = await self._repository.acreate(
             session_id=self.session_id,
             user_id=self.user_id,
@@ -247,7 +257,6 @@ class ConversationService:  # pragma: no cover
             content=content,
             metadata=metadata or {},
         )
-        await self._ensure_memory_loaded()
         self.memory.chat_memory.add_user_message(content)
         return record
 
@@ -255,6 +264,7 @@ class ConversationService:  # pragma: no cover
         self, content: str, metadata: dict[str, Any] | None = None
     ) -> ConversationHistory:  # pragma: no cover
         """异步添加助手消息"""
+        await self._ensure_memory_loaded()
         record = await self._repository.acreate(
             session_id=self.session_id,
             user_id=self.user_id,
@@ -262,7 +272,6 @@ class ConversationService:  # pragma: no cover
             content=content,
             metadata=metadata or {},
         )
-        await self._ensure_memory_loaded()
         self.memory.chat_memory.add_ai_message(content)
         return record
 
@@ -300,10 +309,10 @@ class ConversationService:  # pragma: no cover
             (record.role, record.content)
             async for record in self._repository.get_by_session_id(
                 self.session_id, user_id=self.user_id or None
-            ).order_by("created_at")[:20]
+            ).order_by("-created_at")[:20]
         ]
 
-        for role, content in history:
+        for role, content in reversed(history):
             if role == "user":
                 message: Any = HumanMessage(content=content)
             elif role == "assistant":

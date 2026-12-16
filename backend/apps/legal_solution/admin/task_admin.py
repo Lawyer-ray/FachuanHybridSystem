@@ -15,6 +15,7 @@ from apps.core.admin.filters import date_filter
 from apps.core.http.download import content_disposition
 from apps.core.llm.config import LLMConfig
 from apps.core.llm.model_list_service import ModelListService
+from apps.core.services.report_html_sanitizer import sanitize_report_html
 from apps.legal_solution.models import SectionStatus, SolutionSection, SolutionTask, SolutionTaskStatus
 from apps.legal_solution.services import HtmlRenderer, PdfExporter, SolutionTaskService
 
@@ -211,7 +212,7 @@ class SolutionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         task = self._get_accessible_task(request, task_id)
         if not task.html_content:
             return HttpResponse("<p style='padding:20px;color:#94a3b8;'>方案尚未生成完成。</p>")
-        return HttpResponse(task.html_content)
+        return HttpResponse(sanitize_report_html(task.html_content))
 
     def pdf_view(self, request: HttpRequest, task_id: int) -> HttpResponse:  # pragma: no cover
         if not self.has_view_permission(request):
@@ -236,10 +237,13 @@ class SolutionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         exporter = PdfExporter()
         pdf_bytes = exporter.export(task.html_content)
 
-        # 缓存 PDF
-        from django.core.files.base import ContentFile
+        # 缓存 PDF：只读权限用户不写库；仅保存 pdf_file 字段，避免把导出前读到的
+        # 旧 status/progress 整行写回覆盖后台任务的新状态（lost update）。
+        if self.has_change_permission(request):
+            from django.core.files.base import ContentFile
 
-        task.pdf_file.save(f"solution_{task.id}.pdf", ContentFile(pdf_bytes), save=True)
+            task.pdf_file.save(f"solution_{task.id}.pdf", ContentFile(pdf_bytes), save=False)
+            task.save(update_fields=["pdf_file", "updated_at"])
 
         response = HttpResponse(pdf_bytes, content_type="application/pdf")
         # 解耦（2026-10-19）：裸拼改走统一 RFC 5987 实现（中文文件名安全转义，保持 inline 语义）
@@ -250,6 +254,8 @@ class SolutionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         self, request: HttpRequest, task_id: int, section_id: int
     ) -> HttpResponse:  # pragma: no cover
         if not self.has_view_permission(request):
+            raise PermissionDenied
+        if request.method == "POST" and not self.has_change_permission(request):
             raise PermissionDenied
         self._get_accessible_task(request, task_id)
         section = SolutionSection.objects.get(id=section_id, task_id=task_id)
@@ -270,7 +276,7 @@ class SolutionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         import html as _html
 
         current_content = _html.escape(section.content or "")
-        current_html = section.html_content or ""
+        current_html = sanitize_report_html(section.html_content or "")
         html = f"""
         <html><head><meta charset="UTF-8">
         <style>
@@ -310,6 +316,8 @@ class SolutionTaskAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def regenerate_html_view(self, request: HttpRequest, task_id: int) -> HttpResponse:  # pragma: no cover
         if not self.has_view_permission(request):
+            raise PermissionDenied
+        if not self.has_change_permission(request):
             raise PermissionDenied
         task = self._get_accessible_task(request, task_id)
         has_sections = task.sections.filter(status=SectionStatus.COMPLETED).exists()

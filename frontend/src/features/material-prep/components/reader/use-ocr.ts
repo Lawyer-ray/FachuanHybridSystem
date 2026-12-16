@@ -9,6 +9,9 @@ import type { PageRect } from './ui'
 
 /** 标来源 ⇒ 框选 ⇒ RapidOCR 的完整流程：点页记来源、拖框取字、确认填入 */
 
+/** 取字请求代次：换包/关包或再次框选后，旧请求的迟到响应不得再写 store */
+let ocrRunSeq = 0
+
 /**
  * 框选取字主流程（模块级函数）。
  *
@@ -19,12 +22,15 @@ import type { PageRect } from './ui'
  */
 async function runOcr(mi: number, p: number, rect: PageRect) {
   const s = useReader.getState()
+  const seq = ++ocrRunSeq
   // 「取字态」不等于「有材料包」：openId 为 null 时附件 id 会以 undefined 发出去，
   // 错误又被下面的 catch 收成一句「OCR 识别失败」。没打开包就直接不发请求。
   if (!s.openId) {
     s.setOcrPending(null)
     return
   }
+  const openId = s.openId
+  const stale = () => seq !== ocrRunSeq || useReader.getState().openId !== openId
   const d = s.draft
   if (!d) return
   const m = d.mats[mi]
@@ -58,8 +64,10 @@ async function runOcr(mi: number, p: number, rect: PageRect) {
       s.setOcrPending({ mi, p, rect, text: '', loading: false })
       return
     }
+    if (stale()) return
     s.setOcrPending({ mi, p, rect, text, loading: false })
   } catch {
+    if (stale()) return
     s.setOcrPending({ mi, p, rect, text: '', loading: false })
     toast.error('OCR 识别失败，可重框或手打')
   }

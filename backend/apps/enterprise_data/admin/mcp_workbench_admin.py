@@ -6,8 +6,10 @@ import json
 from typing import Any
 
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.template.response import TemplateResponse
 
+from apps.core.exceptions import BusinessException
 from apps.enterprise_data.models import McpWorkbench
 from apps.enterprise_data.services import McpWorkbenchService
 
@@ -39,6 +41,8 @@ class McpWorkbenchAdmin(admin.ModelAdmin):  # pragma: no cover
     def changelist_view(
         self, request: Any, extra_context: dict[str, Any] | None = None
     ) -> TemplateResponse:  # pragma: no cover
+        if not self.has_view_or_change_permission(request):
+            raise PermissionDenied
         service = McpWorkbenchService()
         providers = service.list_providers()
         provider_names = [str(item.get("name", "") or "").strip() for item in providers if item.get("name")]
@@ -87,7 +91,7 @@ class McpWorkbenchAdmin(admin.ModelAdmin):  # pragma: no cover
                 if isinstance(arguments_payload, dict):
                     arguments_json = self._to_pretty_json(arguments_payload)
                 messages.success(request, "重放执行成功")
-            except (TypeError, ValueError) as exc:
+            except (BusinessException, TypeError, ValueError, KeyError, OSError, RuntimeError, AttributeError) as exc:
                 execution_error = str(exc).strip() or type(exc).__name__
                 messages.error(request, f"重放执行失败: {execution_error}")
 

@@ -6,8 +6,10 @@ from datetime import datetime
 from typing import Any
 
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from ninja import Router, Schema
 
+from apps.core.exceptions import ValidationException
 from apps.core.tasking import submit_task
 from apps.message_hub.models import MessageSource, SyncStatus
 
@@ -210,13 +212,13 @@ def create_source(request: Any, payload: MessageSourceCreateIn) -> tuple[int, Me
         "credential": credential,
         "is_enabled": payload.is_enabled,
         "poll_interval_minutes": payload.poll_interval_minutes,
+        # 列是 NOT NULL 且无默认：省略时默认从现在开始同步，否则 objects.create 缺列 IntegrityError。
+        "sync_since": payload.sync_since or timezone.now(),
         "imap_host": payload.imap_host,
         "imap_account": payload.imap_account,
         "sender_whitelist": payload.sender_whitelist,
         "sender_blacklist": payload.sender_blacklist,
     }
-    if payload.sync_since is not None:
-        kwargs["sync_since"] = payload.sync_since
 
     from apps.message_hub.services.inbox_query import create_source
 
@@ -231,15 +233,36 @@ def update_source(request: Any, source_id: int, payload: MessageSourceUpdateIn) 
     _ensure_source_manageable(request, source)
     # model_fields_set 区分「显式传了 null」与「压根没传」：前者是清空（关掉自动归档 /
     # 解除归档时间限制），后者必须保持原值不动。schema 的字段集就是可改白名单。
+    # 模型 NOT NULL 列：显式 null 不能直接 setattr（会撞约束变 500）。字符串清空折空串，
+    # 其余（display_name/is_enabled/poll_interval_minutes/sync_since）按「不改」处理。
+    _nullable_string_fields = {"auto_archive_root", "imap_host", "imap_account", "sender_whitelist", "sender_blacklist"}
+    _nullable_time_fields = {"auto_archive_since", "auto_case_file_since", "auto_convert_since"}
+    _max_lengths = {"display_name": 128, "auto_archive_root": 512, "imap_host": 255, "imap_account": 255}
+    update_fields: list[str] = []
     for field in payload.model_fields_set:
         value = getattr(payload, field)
-        if field == "auto_archive_root":
-            # 列是 NOT NULL 且约定「空串 = 不自动」，显式 null 在这里折成空串，
-            # 否则一次清空请求会撞 DB 约束变成 500。
-            source.auto_archive_root = str(value or "").strip()
+        if value is None:
+            if field in _nullable_string_fields:
+                setattr(source, field, "")
+                update_fields.append(field)
+            elif field in _nullable_time_fields:
+                setattr(source, field, None)
+                update_fields.append(field)
             continue
-        setattr(source, field, value)
-    source.save()
+        text = str(value)
+        if field in _max_lengths and len(text) > _max_lengths[field]:
+            max_length = _max_lengths[field]
+            raise ValidationException(
+                message=f"{field} 长度不能超过 {max_length} 个字符",
+                code="SOURCE_FIELD_TOO_LONG",
+                errors={field: f"最多 {max_length} 个字符"},
+            )
+        if field == "auto_archive_root":
+            text = text.strip()
+        setattr(source, field, text if field in _max_lengths else value)
+        update_fields.append(field)
+    if update_fields:
+        source.save(update_fields=update_fields)
     return source
 
 
