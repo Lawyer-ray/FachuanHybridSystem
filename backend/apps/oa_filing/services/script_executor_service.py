@@ -11,6 +11,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import httpx
 from django.apps import apps as django_apps
 
 from apps.core.infrastructure.sync_async_bridge import run_coro_sync
@@ -43,8 +44,11 @@ def _submit_session_job(
     from apps.oa_filing.services.exceptions import ScriptExecutionError
 
     if not _queued_slots.acquire(blocking=False):
+        from django.utils import timezone
+
         session_model.objects.filter(pk=session_id).update(
             status=failed_status,
+            updated_at=timezone.now(),
             error_message=f"{label}排队已满（前序任务仍在执行），请稍后重试",
         )
         raise ScriptExecutionError(f"{label}排队已满，请稍后重试")
@@ -255,6 +259,12 @@ class ScriptExecutorService:
         credential = _find_credential(user, site_name)
         if credential is None:
             raise ScriptExecutionError(f"未找到匹配凭证: 站点名称={site_name}")
+        if case_id is not None:
+            from apps.cases.models import Case
+            from apps.core.exceptions import ValidationException
+
+            if not Case.objects.filter(pk=case_id, contract_id=contract_id).exists():
+                raise ValidationException(message="案件不属于所选合同，请核对后重试", code="CASE_CONTRACT_MISMATCH")
 
         session = FilingSession.objects.create(
             contract_id=contract_id,
@@ -368,7 +378,7 @@ class ScriptExecutorService:
         lookup = lookup_by_file_path(file_path)
         # 安全审计 A-04：校验反查出的合同归属权限
         _ensure_contract_access(lookup.contract_id, user)
-        credential = _find_credential(user, site_name)
+        credential = _ensure_oa_site_ready(user, site_name)
 
         session = StampSession.objects.create(
             contract_id=lookup.contract_id,
@@ -404,9 +414,13 @@ class ScriptExecutorService:
 
     async def _dispatch_stamp(self, session_id: int, site_name: str) -> None:
         from apps.oa_filing.models import StampSession
+        from apps.oa_filing.services.exceptions import OACredentialMissingError
 
         session = await StampSession.objects.select_related("credential").aget(pk=session_id)
-        adapter = create_adapter(site_name, str(session.credential.account), str(session.credential.password))
+        credential = session.credential
+        if credential is None:
+            raise OACredentialMissingError()
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
         await adapter.execute_stamp(session)
 
     # ------------------------------------------------------------------
@@ -438,6 +452,10 @@ class ScriptExecutorService:
     def execute_archive(self, file_paths: list[str], user: Any, site_name: str = "金诚同达OA") -> Any:
         from apps.oa_filing.models import ArchiveSession, ArchiveSessionStatus
 
+        if not file_paths:
+            from apps.core.exceptions import ValidationException
+
+            raise ValidationException(message="归档文件列表不能为空", code="FILE_PATHS_EMPTY")
         # 站点插件 / OA 凭证前置校验：没凭证时不再建 session，直接回 400 可读文案
         credential = _ensure_oa_site_ready(user, site_name)
         # 安全审计：对 file_paths 中每个路径逐一反查校验（含 .. 拒绝与绑定目录收敛），
@@ -514,10 +532,10 @@ class ScriptExecutorService:
                 try:
                     adapter = create_adapter(site_name, str(credential.account), str(credential.password))
                     await getattr(adapter, method_name)(credential, *args)
+                    await adapter.wait_open_browsers_closed()
                 except Exception:
-                    logger.exception("打开 OA 页面失败: %s", method_name)
+                    logger.exception("打开 OA 页面或等待浏览器关闭异常: %s", method_name)
                     return
-                await adapter.wait_open_browsers_closed()
                 logger.info("OA 半自动浏览器已关闭，资源已回收: %s", method_name)
 
             # _main 协程链纯 async Playwright（open_* + wait_open_browsers_closed），
@@ -644,7 +662,7 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-guid-lookup",
             )
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def lookup_oa_case_guid_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[str]:
@@ -660,7 +678,7 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-guid-lookup",
             )
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def search_oa_case_candidates_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[Any]:
@@ -680,7 +698,7 @@ class ScriptExecutorService:
                 timeout=90,
                 thread_name_prefix="oa-candidate-search",
             )
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def lookup_oa_case_guid_by_customer_name(
@@ -698,7 +716,7 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-guid-lookup",
             )
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
     def fetch_oa_project_detail(
@@ -724,7 +742,7 @@ class ScriptExecutorService:
                 timeout=60,
                 thread_name_prefix="oa-project-detail",
             )
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
         if detail is None:
             raise RuntimeError("未读到 OA 案件详情：律所ID 无效，或当前 OA 账号无权查看该案件")

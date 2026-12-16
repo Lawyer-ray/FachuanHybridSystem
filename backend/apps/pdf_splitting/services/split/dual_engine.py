@@ -52,7 +52,7 @@ import difflib
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from apps.document_parsing.protocols.document_parser_protocol import BLOCK_TYPE_UNKNOWN
@@ -70,6 +70,10 @@ _NOISE_CHARS_RE = re.compile(r"[#*`|>\-_~=\s\u3000]+")
 #: 故意不限定标签名：VL 的写法会变（`<div><img/></div>` / `<img>` / `<br/>`），
 #: 维护白名单迟早漏一个。
 _TAG_ANY_RE = re.compile(r"<\s*/?\s*[a-zA-Z][^>]*>")
+
+#: 整表行：允许若干非 ``<table>`` 的包裹标签在前（VL 会输出 ``<div ...><table ...>``），
+#: 第一个可见内容就是 ``<table>``。不能直接剥 ``<table>`` 本身再判 ``startswith``。
+_TABLE_OPEN_LINE_RE = re.compile(r"^(?:<\s*/?\s*(?!table\b)[a-zA-Z][^>]*>\s*)*<\s*table\b", re.IGNORECASE)
 
 #: LaTeX 的「包一层但保留文字」命令，如 ``\text{佛山市}`` / ``\underline{…}``。
 #: 先把它换成里面的内容，剩下的命令（``\frac`` 之类）再整体丢掉。
@@ -241,6 +245,9 @@ class EngineDisagreement:
     anchor_hit: bool = False
     #: 两串的相似度（0-1），供前端排序用；missing 类为 0。
     similarity: float = field(default=0.0)
+    #: 同页上归一化后完全相同的多条分歧（同文出现两处）的组内序号。
+    #: 只参与 :func:`disagreement_key` 消歧，不落盘。
+    ordinal: int = 0
 
 
 @dataclass(frozen=True)
@@ -268,12 +275,17 @@ class EngineBlock:
 
 
 def disagreement_key(item: EngineDisagreement) -> tuple[int, str, str]:
-    """一条分歧的稳定标识：``(页码, 类型, 上下文)``。
+    """一条分歧的稳定标识：``(页码, 类型, 上下文+全文+序号)``。
 
     只用于内部的“分歧 → 块矩形”配对，与前端 `draft/engine.ts` 的
     `disagreementKey` 不是同一个用途（那边面给“已核对”做勾选键）。
+
+    第三项不能只用 ``item.context``：它是截到 119 字的摘要，同页同 kind 的两条
+    长行前缀相同时会撞键，导致 runner 的 blocks 与 judgement 的附注互相覆盖。
+    改由上下文 + 变体完整原文 + 组内序号组成（序号区分同文两处）。
     """
-    return (item.page_no, item.kind, item.context)
+    bodies = "\x1f".join(sorted(f"{variant.engine}:{variant.body}" for variant in item.variants))
+    return (item.page_no, item.kind, f"{item.context}\x1f{item.ordinal}\x1f{bodies}")
 
 
 def _normalize(text: str) -> str:
@@ -315,7 +327,8 @@ def is_markdown_table_line(line: str) -> bool:
 
     · 以 ``|`` 开头——GFM 表格行（``| 姓名 | 金额 |``）；
     · 纯分隔行（``| --- | --- |``）——同样以 ``|`` 开头，一并被上面那条盖住；
-    · 去掉 HTML 标签后以 ``<table`` 开头——VL 有时直接把整表输出成 ``<table>``。
+    · 去前导包裹标签后以 ``<table`` 开头——VL 有时直接把整表输出成
+      ``<table>`` 或 ``<div ...><table ...>``。
 
     **不**把「正文里偶尔出现一个竖线」的行当成表格：``|`` 在中文正文里是分隔符，
     按「含 | 即表格」会把正常句子整片丢弃，那才是真漏数据。
@@ -326,7 +339,7 @@ def is_markdown_table_line(line: str) -> bool:
     stripped = line.strip()
     if stripped.startswith("|"):
         return True
-    return stripped.lower().startswith("<table")
+    return bool(_TABLE_OPEN_LINE_RE.match(stripped))
 
 
 def _split_meaningful_lines(text: str) -> list[str]:
@@ -552,21 +565,32 @@ def _compare_single_page(
         return []
 
     names = sorted(present)
-    out: list[EngineDisagreement] = []
+    # 同一页同一位置可能被多对引擎重复报（3 引擎时 A-B、A-C、B-C 都命中）。
+    # 去重键用 (kind, 归一化后的**全文**变体集合)，避免同一处刷出三条。
+    # 按引擎对分别记录同键出现了几次：同一对引擎在两处报出完全相同的文本时
+    # （同文两处），两条都必须保留，不能只留一条。
+    pair_results: list[list[EngineDisagreement]] = []
     for i, left_name in enumerate(names):
         for right_name in names[i + 1 :]:
-            out.extend(_compare_pair(page_no, left_name, present[left_name], right_name, present[right_name]))
-
-    # 同一页同一位置可能被多对引擎重复报（3 引擎时 A-B、A-C、B-C 都命中）。
-    # 去重键用 (kind, 归一化后的变体集合)，避免同一处刷出三条。
-    deduped: dict[tuple[str, tuple[str, ...]], EngineDisagreement] = {}
-    for item in out:
-        key = (item.kind, tuple(sorted(_normalize(v.text) for v in item.variants)))
-        existing = deduped.get(key)
-        # 保留严重度更高的那条
-        if existing is None or _SEVERITY_RANK.get(item.severity, 0) > _SEVERITY_RANK.get(existing.severity, 0):
-            deduped[key] = item
-    return list(deduped.values())
+            pair_results.append(_compare_pair(page_no, left_name, present[left_name], right_name, present[right_name]))
+    deduped: dict[tuple[str, tuple[str, ...]], list[EngineDisagreement]] = {}
+    for pair_items in pair_results:
+        slots: dict[tuple[str, tuple[str, ...]], int] = {}
+        for item in pair_items:
+            key = (item.kind, tuple(sorted(_normalize(v.body) for v in item.variants)))
+            slot = slots.get(key, 0)
+            slots[key] = slot + 1
+            bucket = deduped.setdefault(key, [])
+            if slot < len(bucket):
+                if _SEVERITY_RANK.get(item.severity, 0) > _SEVERITY_RANK.get(bucket[slot].severity, 0):
+                    bucket[slot] = item
+            else:
+                bucket.append(item)
+    out_deduped: list[EngineDisagreement] = []
+    for items in deduped.values():
+        for ordinal, item in enumerate(items):
+            out_deduped.append(item if ordinal == 0 else replace(item, ordinal=ordinal))
+    return out_deduped
 
 
 def _compare_pair(
@@ -659,7 +683,13 @@ def _emit_replace_chunk(
     ``left_start`` / ``right_start`` 是该区在两份行序列里的起始下标，只用于取锚点邻域。
     """
     pairs: list[EngineDisagreement] = []
-    for offset, (left_line, right_line) in enumerate(zip(left_chunk, right_chunk, strict=False)):
+    # 相似度低于下限、归一化后又不相同的行对：不能再 continue 掉（否则与已配对行
+    # 共存时被静默丢弃），也不能进 missing（两侧都有字）→ 按单行整行差异报。
+    unresolved: list[tuple[int, str, str]] = []
+    paired = min(len(left_chunk), len(right_chunk))
+    for offset in range(paired):
+        left_line = left_chunk[offset]
+        right_line = right_chunk[offset]
         # 锚点看**两侧邻域**：姓名与身份证号在表单里常是相邻两行，
         # 只看本行会把绑定到具体人的姓名分歧误降为 medium。
         anchor = (
@@ -670,6 +700,8 @@ def _emit_replace_chunk(
         )
         classified = _classify_pair(left_line, right_line, anchor=anchor)
         if classified is None:
+            if _normalize(left_line) != _normalize(right_line):
+                unresolved.append((offset, left_line, right_line))
             continue
         kind, severity, similarity = classified
         pairs.append(
@@ -687,21 +719,53 @@ def _emit_replace_chunk(
             )
         )
 
-    if pairs:
-        return pairs
+    # 两侧行数不等的尾部行：zip 会静默截掉。但「行数差一倍以内」本来就算切行差异
+    # （_CHUNK_LINE_RATIO_FLOOR），只有行数比过不了阈值或一对都没配上时才整块/逐行报，
+    # 避免一侧多一行就对正常段落刷 missing 噪声。
+    longest = max(len(left_chunk), len(right_chunk))
+    line_ratio = (paired / longest) if longest else 0.0
+    chunk_needs_block = not pairs or (paired != longest and line_ratio < _CHUNK_LINE_RATIO_FLOOR)
+    if chunk_needs_block:
+        whole_block = _emit_whole_block_disagreement(
+            page_no,
+            left_name,
+            right_name,
+            left_lines=left_lines,
+            right_lines=right_lines,
+            left_start=left_start,
+            right_start=right_start,
+            left_chunk=left_chunk,
+            right_chunk=right_chunk,
+        )
+        if whole_block is not None:
+            return [whole_block]
 
-    whole_block = _emit_whole_block_disagreement(
-        page_no,
-        left_name,
-        right_name,
-        left_lines=left_lines,
-        right_lines=right_lines,
-        left_start=left_start,
-        right_start=right_start,
-        left_chunk=left_chunk,
-        right_chunk=right_chunk,
-    )
-    return [] if whole_block is None else [whole_block]
+    out: list[EngineDisagreement] = list(pairs)
+    # 低相似、归一化后又不相同的行对：与已配对行共存时也不能 continue 掉，按单行整行差异报。
+    for offset, left_line, right_line in unresolved:
+        item = _emit_whole_block_disagreement(
+            page_no,
+            left_name,
+            right_name,
+            left_lines=left_lines,
+            right_lines=right_lines,
+            left_start=left_start + offset,
+            right_start=right_start + offset,
+            left_chunk=[left_line],
+            right_chunk=[right_line],
+        )
+        if item is not None:
+            out.append(item)
+    if not pairs or line_ratio < _CHUNK_LINE_RATIO_FLOOR:
+        if len(left_chunk) > paired:
+            out.extend(
+                _emit_missing_chunk(page_no, left_name, right_name, left_chunk[paired:], missing_engine=right_name)
+            )
+        if len(right_chunk) > paired:
+            out.extend(
+                _emit_missing_chunk(page_no, left_name, right_name, right_chunk[paired:], missing_engine=left_name)
+            )
+    return out
 
 
 def _emit_whole_block_disagreement(
@@ -842,19 +906,25 @@ def _to_rect_xyxy(raw: Any) -> list[float] | None:
             if not isinstance(point, (list, tuple)) or len(point) < 2:
                 return None
             try:
-                xs.append(float(point[0]))
-                ys.append(float(point[1]))
+                x, y = float(point[0]), float(point[1])
             except (TypeError, ValueError):
                 return None
+            if not (math.isfinite(x) and math.isfinite(y)):
+                return None
+            xs.append(x)
+            ys.append(y)
         if not xs or not ys:
             return None
         return [min(xs), min(ys), max(xs), max(ys)]
     if len(raw) < 4:
         return None
     try:
-        return [float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3])]
+        coords = [float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3])]
     except (TypeError, ValueError):
         return None
+    if not all(math.isfinite(value) for value in coords):
+        return None
+    return coords
 
 
 def _ratio_rect(
@@ -910,8 +980,9 @@ def _normalize_absolute_rect(bbox: Any, page_width: Any, page_height: Any) -> di
         height = float(page_height)
     except (TypeError, ValueError):
         return None
-    # 零/负尺寸除下去就是 inf/nan，会把整层 SVG 搞坏
-    if width <= 0 or height <= 0:
+    # 零/负/NaN 尺寸除下去就是 inf/nan，会把整层 SVG 搞坏（NaN 两个比较均为 False，
+    # 必须显式用 isfinite，同 _frame_size）
+    if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height <= 0:
         return None
 
     x0, y0, x1, y1 = coords
@@ -1076,8 +1147,12 @@ def normalize_paddleocr_vl_blocks(pruned_results: Any) -> list[EngineBlock]:
     做——而且**只在这里**做一次：本函数是两个消费方（``ocr_handler.vl_page_layout`` 与
     ``dual_engine_runner``）共用的唯一入口，谁也不必再转一次。
     """
+    entries = list(pruned_results or [])
+    if entries and not any(isinstance(item, Mapping) and "parsing_res_list" in item for item in entries):
+        # 直接传入单页的 parsing_res_list（块 dict 列表）：当作一页，无页面尺寸。
+        entries = [{"parsing_res_list": entries}]
     out: list[EngineBlock] = []
-    for index, pruned in enumerate(pruned_results or []):
+    for index, pruned in enumerate(entries):
         if not isinstance(pruned, Mapping):
             continue
         page_no = index + 1
@@ -1188,7 +1263,8 @@ def link_disagreement_to_blocks(
                 continue
             # missing 类的某个引擎变体文本为空 —— 它本来就没识别出这段,
             # 没有任何东西可指，保持 None（前端只画另一侧的实框）。
-            found = _find_block(variant.text, page_blocks)
+            # 用 body（完整原文）做包含匹配：text 是带省略号的摘要，长行永远匹配不上。
+            found = _find_block(variant.body, page_blocks)
             if found is not None:
                 break
         result[engine] = found

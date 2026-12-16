@@ -28,6 +28,9 @@ export function PartyPicker({
 }) {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
+  // 中文输入法：compositionstart/end 追踪合成态，避免选词的 Enter 被当成提交
+  const composingRef = useRef(false)
+  const compEndAtRef = useRef<number | null>(null)
   // 候选 listbox 的挂点 id（输入框 aria-controls 指向它）；委托人 / 对方当事人
   // 两个实例同屏渲染，用 useId 避免静态 id 撞车
   const listId = useId()
@@ -115,8 +118,24 @@ export function PartyPicker({
           value={q}
           onChange={(e) => startSearch(e.target.value)}
           onFocus={() => setOpen(true)}
+          onCompositionStart={() => {
+            composingRef.current = true
+            compEndAtRef.current = null
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false
+            compEndAtRef.current = e.timeStamp
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
+              // 合成中的 Enter 交给输入法选词；WebKit 先 compositionend 再派发同一次 Enter，
+              // 用 80ms 尾随窗口吞掉，防止把未上屏的中间态写入标签
+              if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
+              const endedAt = compEndAtRef.current
+              if (endedAt != null && e.timeStamp - endedAt >= 0 && e.timeStamp - endedAt <= 80) {
+                e.preventDefault()
+                return
+              }
               e.preventDefault()
               addTag(q)
             } else if (e.key === 'Escape') {

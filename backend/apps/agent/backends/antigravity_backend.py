@@ -105,7 +105,6 @@ from google.antigravity.hooks import hooks as hook_types
 
 from .antigravity_gateway import get_loopback_gateway
 from .base import BackendCapabilities, BackendError, BackendErrorKind, RunContext, SkillDelivery, StreamFrame
-from .dsh_config import without_proxy_env
 from .gateway_cache import get_gateway_settings, resolve_gateway_target
 from .result_store import BoundedResultStore
 from .toolface import (
@@ -289,6 +288,22 @@ def _ensure_dir(path: Path) -> Path:
     return path
 
 
+def _ensure_loopback_no_proxy() -> None:
+    """幂等补齐本进程 NO_PROXY 的 loopback 条目（websockets 默认按环境变量选代理）。
+
+    子进程已在 ``config.env`` 里拿到同一组 ``NO_PROXY``；父进程的 websockets 连
+    127.0.0.1 时如果不旁路，会被 ``ALL_PROXY``/``HTTPS_PROXY`` 送到 SOCKS（502）。
+    只做追加（不删除/恢复代理变量），因此不再有跨 await 的进程全局回滚竞态。
+    """
+    for key in ("NO_PROXY", "no_proxy"):
+        raw = os.environ.get(key, "")
+        entries = [part.strip() for part in raw.split(",") if part.strip()]
+        for host in ("127.0.0.1", "localhost"):
+            if host not in entries:
+                entries.append(host)
+        os.environ[key] = ",".join(entries)
+
+
 # ── 工具名与参数解包 ──────────────────────────────────────────────────────
 
 
@@ -413,6 +428,7 @@ class _ToolDecideHook(hook_types.PreToolCallDecideHook):
 
     async def run(self, context: hook_types.HookContext, data: types.ToolCall) -> types.HookResult:
         """判定并（必要时）等律师确认；拒绝时返回 ``allow=False``。"""
+        raw_name = _as_text(data.name)
         short_name, tool_args, full_name = tool_identity(data.name, data.server_name, data.args)
         call_id = _as_text(data.id)
         self._sink.push(
@@ -423,12 +439,45 @@ class _ToolDecideHook(hook_types.PreToolCallDecideHook):
                 "arguments": json.dumps(tool_args, ensure_ascii=False) if tool_args else None,
             }
         )
-        if not approval_enabled():
-            return types.HookResult(allow=True)
-
+        # 惰性通道（call_mcp_tool）里的禁用工具：disabled_tools 只摘工具清单，不拦壳内
+        # ToolName；这里在钩子层硬拒，避免审批关闭时绕过 BLOCKED_TOOL_NAMES。
+        if raw_name == LAZY_MCP_TOOL and short_name in BLOCKED_TOOL_NAMES:
+            blocked_message = f"该操作（{short_name}）已被系统禁用，请换只读方案。"
+            self.denied.add(call_id)
+            self._sink.push(
+                {
+                    "type": "tool_result",
+                    "tool_call_id": call_id,
+                    "name": short_name,
+                    "result": blocked_message,
+                    "is_error": True,
+                }
+            )
+            return types.HookResult(allow=False, message=blocked_message)
         # 函数内 import：``backends`` 在 AppConfig 阶段被导入，而 ``services.approval``
         # 要初始化 Django 模型层与事件总线，模块级 import 会把两边串成启动期环
         # （同 ``openai_agents_backend._approval_guardrail`` 的处理）。
+        from ..services.approval.policy import multi_lane_write_refusal
+
+        # 多栏并答时写类工具直接拒绝（结构性冲突，不弹审批卡，也不受审批开关影响）。
+        # 必须在风险分级之前：MEDIUM/LOW 的写类工具不走 request_approval，只能在这里拦。
+        refusal = multi_lane_write_refusal(session_id=str(self._ctx.session.session_id), tool_name=full_name)
+        if refusal:
+            self.denied.add(call_id)
+            self._sink.push(
+                {
+                    "type": "tool_result",
+                    "tool_call_id": call_id,
+                    "name": short_name,
+                    "result": refusal,
+                    "is_error": True,
+                }
+            )
+            return types.HookResult(allow=False, message=refusal)
+
+        if not approval_enabled():
+            return types.HookResult(allow=True)
+
         from ..services.approval import RiskLevel, classify_risk, request_approval
 
         if classify_risk(full_name, tool_args) not in (RiskLevel.HIGH, RiskLevel.CRITICAL):
@@ -649,13 +698,12 @@ class AntigravityBackend:
             config = self._build_config(
                 ctx, target, lease.base_url, hooks=[decide, result_hook], mcp_servers=self._mcp_servers(ctx)
             )
-            # 代理剔除只覆盖「起进程 + 建 WS 连接」这一段：websockets 会读
-            # ``ALL_PROXY``/``HTTPS_PROXY`` 并把连 127.0.0.1 的 WS 也发去 SOCKS 代理
-            # （实测报 "connecting through a SOCKS proxy requires python-socks"）。
-            # 窗口越大越危险（``without_proxy_env`` 改的是进程全局环境）。
-            with without_proxy_env():
-                agent = Agent(config)
-                await agent.__aenter__()
+            # websockets 会读 ``ALL_PROXY``/``HTTPS_PROXY`` 并把连 127.0.0.1 的 WS 也发去
+            # SOCKS 代理（实测报 "connecting through a SOCKS proxy requires python-socks"）。
+            # 用 NO_PROXY 旁路 loopback，不再跨 await 删除/恢复进程全局代理变量。
+            _ensure_loopback_no_proxy()
+            agent = Agent(config)
+            await agent.__aenter__()
             chat_task = asyncio.create_task(self._chat(agent, ctx.prompt, sink), name=f"antigravity:{ctx.run_id}")
             # SDK 0.1.24 的 ``BudgetConfig`` 未接进 agent 配置，没有轮数开关：改限工具调用
             # 次数。模型只有调了工具才会进入下一轮，所以「轮数 ≤ 工具调用数 + 1」，限住
@@ -830,12 +878,22 @@ class AntigravityBackend:
         getter: asyncio.Task[dict[str, Any]] | None = None
         try:
             while True:
+                # 先收挂起 getter 已取走的帧：它已离开队列，drain_nowait 看不到它。
+                if getter is not None and getter.done():
+                    frame = getter.result()
+                    getter = None
+                    yield frame
+                    continue
                 for frame in sink.drain_nowait():
                     yield frame
                 if chat_task.done():
                     # 结束时可能还有一批事件没取（钩子在最后一步才 push）：先取完
                     # 再抛异常/收尾，否则最后一条 tool_result 会丢。
                     for frame in sink.drain_nowait():
+                        yield frame
+                    if getter is not None and getter.done():
+                        frame = getter.result()
+                        getter = None
                         yield frame
                     break
                 if getter is None:

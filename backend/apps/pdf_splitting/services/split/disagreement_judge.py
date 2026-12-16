@@ -55,7 +55,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from django.db import DatabaseError
 
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.core.services.system_config_service import SystemConfigService
 
 logger = logging.getLogger(__name__)
@@ -90,6 +92,13 @@ JUDGE_MAX_CONCURRENCY = 2
 
 #: 单次请求超时。实测中位 1.2s、最慢 10.03s，留足余量给拥塞。
 JUDGE_TIMEOUT_SECONDS = 180.0
+
+#: 单条分歧（一次 ``judge_candidates``）的墙钟总预算。
+#: 不加预算时最坏 180s × 4 次 × 2 候选 = 24 分钟/条，60 条可拖过 cross_check 阶段的
+#: 45 分钟硬超时（two_stage.CROSS_CHECK_STAGE_TIMEOUT_SECONDS=2700s）。
+#: 30s × 60 = 1800s，给渲染/裁块/其他阶段留出余量；超预算的候选直接落 ``failed``
+#: （→ ``human / call_failed``，安全降级）。
+_TOTAL_BUDGET_SECONDS = 30.0
 
 #: 相对倍数下限：胜者分 / 次高分。实测真错案例 55–1900 倍；汉字形近字的错值能拿 0.58
 #: （真值 0.994，仅 1.7 倍），定低了会把形近字误采信。
@@ -139,7 +148,7 @@ GATE_MISSING_KEY = "missing_key"
 GATE_NOT_REQUESTED = "not_requested"
 
 # ── 传输参数（每条都有实测来源，别凭感觉调）───────────────────────────────────
-#: 实测并发 > 2 立刻 429；配置项只能在这个硬上限以内往下调。
+#: 实测并发 > 2 立刻 429；这是供应商硬墙，不做成配置项（只能改代码）。
 _HARD_CONCURRENCY_CAP = 2
 
 #: 退避 0.5s → 1s → 2s（加抖动），即首次 + 最多 3 次重试。
@@ -181,6 +190,11 @@ _FAIL_OPEN_ERRORS = (
     IndexError,
     AttributeError,
 )
+
+#: ``_config_value`` 读配置可预期的失败：库/缓存不可用。
+#: ``DatabaseError`` 覆盖 Django ORM；``CACHE_ERRORS`` 覆盖 RedisError / 反序列化等缓存失败族
+#: （与 pdf_splitting/job_service._EXPORT_SUBMIT_ERRORS 同口径）。
+_CONFIG_READ_ERRORS: tuple[type[BaseException], ...] = (DatabaseError, *CACHE_ERRORS)
 
 
 @dataclass(frozen=True)
@@ -249,8 +263,9 @@ class _Attempt:
 class _ConcurrencyGate:
     """进程内全局并发闸门（模块级单例 :data:`_GATE`，跨调用方共享）。
 
-    实测并发 > 2 立刻 429，所以硬上限 2；``OCR_JUDGE_MAX_CONCURRENCY`` 只能在上限以内
-    往下调（例如线上想给别的任务让路），往上调无效——那不是「更激进」，是「必然 429」。
+    实测并发 > 2 立刻 429，所以硬上限 2；没有 ``OCR_JUDGE_MAX_CONCURRENCY`` 配置项
+    （只有开关与 key 两项进配置表，见 ``_CONFIG_DEFAULTS``）。闸门是进程内单例，
+    多个 Django-Q worker 进程各自持闸 → 跨进程可能越过 2，靠 429 重试兜底。
     """
 
     def __init__(self, *, hard_cap: int) -> None:
@@ -261,7 +276,7 @@ class _ConcurrencyGate:
 
     @contextmanager
     def slot(self, limit: int) -> Iterator[None]:
-        """占一个并发位；``limit`` 取配置值与硬上限的较小者（下限 1）。"""
+        """占一个并发位；``limit`` 取调用方给定值与硬上限的较小者（下限 1）。"""
         effective = max(1, min(int(limit), self._hard_cap))
         with self._condition:
             self._limit = effective
@@ -323,6 +338,7 @@ def judge_candidates(image_bytes: bytes, candidates: Sequence[str], *, domain: s
 
 
 def _judge(*, image_bytes: bytes, candidates: Sequence[str], domain: str, started: float) -> Judgement:
+    deadline = started + _TOTAL_BUDGET_SECONDS
     settings = _load_settings()
     if not settings.enabled:
         # 规则 1：默认关闭。关着时与引入本模块前逐位一致——分歧只进人工抽屉，不产生任何
@@ -361,7 +377,7 @@ def _judge(*, image_bytes: bytes, candidates: Sequence[str], domain: str, starte
             started=started,
         )
 
-    results = _score_all(settings=settings, image_data_url=_data_url(image_bytes), texts=distinct)
+    results = _score_all(settings=settings, image_data_url=_data_url(image_bytes), texts=distinct, deadline=deadline)
     judgement = _decide(
         scores=tuple(result.score for result in results),
         ratio_min=JUDGE_RATIO_MIN,
@@ -447,11 +463,16 @@ def _distinct_candidates(candidates: Sequence[str]) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def _score_all(*, settings: _Settings, image_data_url: str, texts: tuple[str, ...]) -> tuple[_ScoreResult, ...]:
-    """逐条候选打分（同一判定内串行：全局并发额度只有 2，串行不会放大 429）。"""
+def _score_all(
+    *, settings: _Settings, image_data_url: str, texts: tuple[str, ...], deadline: float
+) -> tuple[_ScoreResult, ...]:
+    """逐条候选打分（同一判定内串行：全局并发额度只有 2，串行不会放大 429）。
+
+    每条候选共用同一个 ``deadline``（单次判定的总预算，见 ``_TOTAL_BUDGET_SECONDS``）。
+    """
     results: list[_ScoreResult] = []
     for text in texts:
-        result = _score_candidate(settings=settings, image_data_url=image_data_url, text=text)
+        result = _score_candidate(settings=settings, image_data_url=image_data_url, text=text, deadline=deadline)
         results.append(result)
         if result.score.verdict == VERDICT_POLICY_REJECTED:
             # 结论已定（规则 4 优先于规则 5）：剩下的候选同样会被策略拒绝，不再耗请求。
@@ -460,16 +481,17 @@ def _score_all(*, settings: _Settings, image_data_url: str, texts: tuple[str, ..
     return tuple(results)
 
 
-def _score_candidate(*, settings: _Settings, image_data_url: str, text: str) -> _ScoreResult:
+def _score_candidate(*, settings: _Settings, image_data_url: str, text: str, deadline: float) -> _ScoreResult:
     """给一条候选打分：最多 ``_MAX_ATTEMPTS`` 次尝试，退避 0.5s / 1s / 2s（带抖动、总预算封顶）。
 
     失败一律转成 :class:`CandidateScore` 而不是抛：本模块的契约是 fail-open。
+    ``deadline`` 是整次判定的墙钟截止点，超时后不再发请求（落 ``budget_exhausted``）。
     """
     payload = _build_payload(image_data_url=image_data_url, text=text, model=JUDGE_MODEL)
     slept_seconds = 0.0
     detail = "retries_exhausted"
     for attempt in range(1, _MAX_ATTEMPTS + 1):
-        outcome = _attempt_score(settings=settings, payload=payload, text=text)
+        outcome = _attempt_score(settings=settings, payload=payload, text=text, deadline=deadline)
         if outcome.result is not None:
             return outcome.result
         detail = outcome.detail
@@ -479,10 +501,14 @@ def _score_candidate(*, settings: _Settings, image_data_url: str, text: str) -> 
     return _ScoreResult(score=CandidateScore(text=text, prob_yes=None, verdict=VERDICT_FAILED, detail=detail))
 
 
-def _attempt_score(*, settings: _Settings, payload: dict[str, Any], text: str) -> _Attempt:
+def _attempt_score(*, settings: _Settings, payload: dict[str, Any], text: str, deadline: float) -> _Attempt:
     """发一次请求并分类结果：终局就返回结论，可重试就只返回原因。"""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        # 整次判定预算已用尽：不再发请求，直接落 failed → human/call_failed。
+        return _Attempt(result=_ScoreResult(score=_failed(text=text, detail="budget_exhausted")))
     try:
-        response = _post(settings=settings, payload=payload)
+        response = _post(settings=settings, payload=payload, timeout=remaining)
     except (httpx.HTTPError, OSError) as exc:
         # 网络异常/超时属可重试：实测本机代理隧道偶发提前断流，重试一轮通常就过。
         return _Attempt(result=None, detail=f"transport:{type(exc).__name__}")
@@ -566,7 +592,13 @@ def _rejected(*, text: str, detail: str) -> CandidateScore:
 
 
 def _as_probability(raw: Any) -> float | None:
-    """``prob_yes`` → ``[0, 1]`` 的浮点；非数字 / 越界 / NaN 一律 ``None``（→ ``failed``）。"""
+    """``prob_yes`` → ``[0, 1]`` 的浮点；非数字 / 越界 / NaN 一律 ``None``（→ ``failed``）。
+
+    先排 bool（与 ``_as_token_count`` 同口径）：上游返回 JSON ``true`` 时
+    ``float(True) == 1.0`` 会被当成满置信概率。
+    """
+    if isinstance(raw, bool):
+        return None
     try:
         value = float(raw)
     except (TypeError, ValueError):
@@ -654,10 +686,14 @@ def _build_client(settings: _Settings) -> httpx.Client:
     return httpx.Client(timeout=JUDGE_TIMEOUT_SECONDS, trust_env=False)
 
 
-def _post(*, settings: _Settings, payload: dict[str, Any]) -> httpx.Response:
-    """发一次请求（不重试、不限流以外不做别的事）；异常由调用方按可重试处理。"""
+def _post(*, settings: _Settings, payload: dict[str, Any], timeout: float) -> httpx.Response:
+    """发一次请求（不重试、不限流以外不做别的事）；异常由调用方按可重试处理。
+
+    ``timeout`` 取 min(单次上限, 剩余总预算)，避免超预算后还占着一个并发位等 180s。
+    """
+    effective_timeout = max(0.1, min(JUDGE_TIMEOUT_SECONDS, timeout))
     with _GATE.slot(JUDGE_MAX_CONCURRENCY), _build_client(settings) as client:
-        return client.post(JUDGE_API_URL, json=payload, headers=_headers(settings))
+        return client.post(JUDGE_API_URL, json=payload, headers=_headers(settings), timeout=effective_timeout)
 
 
 def _sleep_before_retry(*, attempt: int, slept_seconds: float) -> float:
@@ -740,7 +776,8 @@ def _config_value(key: str, *, label: str) -> str:
     default = _CONFIG_DEFAULTS[key]
     try:
         return str(SystemConfigService().get_value(key, default) or "").strip()
-    except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+    except _CONFIG_READ_ERRORS:
+        # 数据库/Redis 不可用（DatabaseError、RedisError 等）同样只 warning 不抛。
         logger.warning("ocr_judge_config_unreadable", extra={"setting": label})
         return default
 

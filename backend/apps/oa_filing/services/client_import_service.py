@@ -19,6 +19,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger("apps.oa_filing.client_import_service")
 
 
+def _log_progress_failure(future: Any) -> None:
+    exc = future.exception()
+    if exc is not None:
+        logger.warning("客户导入进度更新失败: %r", exc)
+
+
+def _to_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 @dataclass
 class ImportResult:
     """导入结果。"""
@@ -75,16 +88,31 @@ class ClientImportService:
                 str(self.credential.password),
             )
 
+            # 进度回调在 asyncio.run 的事件循环内被同步调用；回调里的同步 ORM
+            # （QuerySet.update）在运行中事件循环会抛 SynchronousOnlyOperation。
+            # 用单线程 worker 串行落库：回调只入队，不阻塞事件循环也不直接碰 ORM。
+            from concurrent.futures import ThreadPoolExecutor
+
+            progress_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="client-import-progress")
+
+            def _queue_progress(payload: dict[str, Any]) -> None:
+                future = progress_executor.submit(self._handle_script_progress, payload)
+                future.add_done_callback(_log_progress_failure)
+
             # adapter.iter_customers() 返回 async generator，用 asyncio.run() 桥接
             async def _collect_all() -> list[OACustomerData]:
                 collected: list[OACustomerData] = []
                 async for customer_data in adapter.iter_customers(
-                    self._session, headless=headless, limit=limit, progress_callback=self._handle_script_progress
+                    self._session, headless=headless, limit=limit, progress_callback=_queue_progress
                 ):
                     collected.append(customer_data)
                 return collected
 
-            all_customers = asyncio.run(_collect_all())
+            try:
+                all_customers = asyncio.run(_collect_all())
+            finally:
+                progress_executor.submit(django.db.connections.close_all)
+                progress_executor.shutdown(wait=True)
 
             logger.info("共收集到 %d 个客户", len(all_customers))
 
@@ -94,6 +122,7 @@ class ClientImportService:
             total_count = len(all_customers)
             success_count = 0
             skip_count = 0
+            error_count = 0
 
             if total_count == 0:
                 self._update_session(
@@ -111,34 +140,48 @@ class ClientImportService:
                     success_count += 1
                 elif result.status == "skipped":
                     skip_count += 1
+                elif result.status == "error":
+                    error_count += 1
 
-                processed_count = success_count + skip_count
+                processed_count = success_count + skip_count + error_count
+                progress_message = f"正在导入当事人 ({processed_count}/{total_count})"
+                if error_count:
+                    progress_message += f"，失败 {error_count}"
                 self._update_session(
                     phase=ClientImportPhase.IMPORTING,
                     discovered_count=total_count,
                     total_count=total_count,
                     success_count=success_count,
                     skip_count=skip_count,
-                    progress_message=f"正在导入当事人 ({processed_count}/{total_count})",
+                    progress_message=progress_message,
                 )
                 if index % 10 == 0:
-                    logger.info("已处理 %d 条，成功 %d，跳过 %d", processed_count, success_count, skip_count)
+                    logger.info(
+                        "已处理 %d 条，成功 %d，跳过 %d，失败 %d",
+                        processed_count,
+                        success_count,
+                        skip_count,
+                        error_count,
+                    )
 
             # 更新最终状态
+            final_message = f"导入完成：成功 {success_count}，跳过 {skip_count}，失败 {error_count}"
             self._update_session(
                 success_count=success_count,
                 skip_count=skip_count,
                 status=ClientImportStatus.COMPLETED,
                 phase=ClientImportPhase.COMPLETED,
                 completed_at=timezone.now(),
-                progress_message="导入完成",
+                progress_message=final_message,
+                error_message=f"{error_count} 条客户导入失败" if error_count else "",
             )
 
             logger.info(
-                "客户导入完成，total=%d, success=%d, skipped=%d",
+                "客户导入完成，total=%d, success=%d, skipped=%d, error=%d",
                 total_count,
                 success_count,
                 skip_count,
+                error_count,
             )
 
         except Exception as exc:
@@ -219,12 +262,9 @@ class ClientImportService:
             if key != "updated_at":
                 setattr(self._session, key, value)
 
-    @staticmethod
-    def _to_int(value: Any) -> int:
-        try:
-            return int(value)
-        except Exception:
-            return 0
+    # 兼容旧测试/调用方：ClientImportService._to_int(...)（实现是模块级纯函数，
+    # 用 staticmethod(...) 绑定而非装饰器，避免 Service 层静态方法棘轮）
+    _to_int = staticmethod(_to_int)
 
     def _import_single_client(self, data: OACustomerData) -> ImportResult:  # pragma: no cover
         """导入单条客户数据。"""

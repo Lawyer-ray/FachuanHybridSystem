@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator
 
 from asgiref.sync import sync_to_async
+from django.db import DatabaseError
 
 from .base import (
     BackendCapabilities,
@@ -240,6 +241,10 @@ def normalize_tool_name(item: dict[str, Any]) -> tuple[str, str]:
     return tool, f"{server}__{tool}" if server else tool
 
 
+class _RpcMethodNotFound(Exception):
+    """服务端发来的反向请求本后端不支持（回 JSON-RPC -32601）。"""
+
+
 class _JsonRpc:
     """``codex app-server`` 的 JSON-RPC over stdio 客户端（只实现用到的那一小片）。
 
@@ -255,31 +260,44 @@ class _JsonRpc:
         self._notifications: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._reader = asyncio.create_task(self._read_loop())
         self.closed = False
+        self.read_error: BackendError | None = None
 
     async def _read_loop(self) -> None:
         assert self._proc.stdout is not None
-        while True:
-            raw = await self._proc.stdout.readline()
-            if not raw:
-                break
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("{"):
-                continue
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            await self._dispatch(msg)
-        self.closed = True
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(BackendError(BackendErrorKind.UNKNOWN, "codex app-server 已退出"))
-        self._pending.clear()
+        try:
+            while True:
+                raw = await self._proc.stdout.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                await self._dispatch(msg)
+        except (ValueError, OSError, DatabaseError) as exc:
+            logger.warning("codex 读取循环异常退出：%s", exc)
+            self.read_error = BackendError(BackendErrorKind.UNKNOWN, f"codex reader 异常退出：{exc}")
+        finally:
+            self.closed = True
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(
+                        self.read_error or BackendError(BackendErrorKind.UNKNOWN, "codex app-server 已退出")
+                    )
+            self._pending.clear()
 
     async def _dispatch(self, msg: dict[str, Any]) -> None:
         msg_id = msg.get("id")
         if msg_id is not None and ("result" in msg or "error" in msg):
-            fut = self._pending.pop(int(msg_id), None)
+            try:
+                key = int(msg_id)
+            except (TypeError, ValueError):
+                logger.warning("codex 响应 id 非数字，已忽略：%r", msg_id)
+                return
+            fut = self._pending.pop(key, None)
             if fut is not None and not fut.done():
                 fut.set_result(msg)
             return
@@ -292,7 +310,11 @@ class _JsonRpc:
     async def _handle_server_request(self, msg: dict[str, Any]) -> None:
         try:
             result = await self._on_request(msg)
-        except (BackendError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+        except _RpcMethodNotFound as exc:
+            logger.info("codex 发来不支持的请求：%s", msg.get("method"))
+            await self._send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": str(exc)}})
+            return
+        except (BackendError, RuntimeError, ValueError, KeyError, TypeError, OSError, DatabaseError) as exc:
             logger.exception("codex 审批回调失败：%s", msg.get("method"))
             result = {"decision": "decline"}
             logger.debug("审批回调异常按拒绝处理：%s", exc)
@@ -450,7 +472,9 @@ class CodexBackend:
             approval=approval_enabled(),  # 与开关同源（第一版硬编码 True，实现却恒放行——已修）
             compaction=False,  # 每轮新 thread，历史由编排层渲染
             steer=True,  # turn/steer 在协议里
-            concurrent_in_session=True,
+            # 每会话固定共享 CODEX_HOME/work 且每轮重写 config.toml、只能登记一个
+            # live handle：同一会话并发两轮会互盖配置并静默丢弃第二轮控制权。
+            concurrent_in_session=False,
             # **硬锁 TOOL_ONLY，修洞前不许升档**：内置文件/shell 工具没有真正封死
             # （``BUILTIN_TOOLS`` 只是死常量，``sandbox="read-only"`` 仍可读同 UID
             # 全盘），且未知审批 fail-open。见 ``HANDOFF-P1.md`` §7.1。
@@ -516,7 +540,6 @@ class CodexBackend:
             ) from None
 
         rpc = _JsonRpc(proc, self._make_approval_handler(ctx, state))
-        failure: BackendError | None = None
         try:
             await rpc.request(
                 "initialize", {"clientInfo": {"name": "fachuan", "version": "1"}, "capabilities": {}}, timeout=30.0
@@ -568,21 +591,37 @@ class CodexBackend:
                         logger.exception("codex 注销运行中会话失败：%s", ctx.session.session_id)
         finally:
             await rpc.close()
-        if failure is not None:
-            raise failure
 
     async def _pump(self, ctx: RunContext, rpc: _JsonRpc, state: _RunState) -> AsyncGenerator[StreamFrame, None]:
         """读通知直到 ``turn/completed``。"""
+        deadline = asyncio.get_running_loop().time() + ROUND_TIMEOUT
         while True:
+            if asyncio.get_running_loop().time() >= deadline:
+                logger.warning("codex 本轮超过 %.0fs 未收到 turn/completed，已中止 run=%s", ROUND_TIMEOUT, ctx.run_id)
+                raise BackendError(BackendErrorKind.UNKNOWN, f"codex 本轮超过 {ROUND_TIMEOUT:.0f}s 未结束，已中止")
             message = await rpc.next_message()
             if message is None:
                 if rpc.closed:
+                    if rpc.read_error is not None:
+                        raise rpc.read_error
                     return
                 yield None
                 continue
             method = str(message.get("method") or "")
             params = message.get("params") or {}
             if method == "turn/completed":
+                turn = params.get("turn") or {}
+                status = str(turn.get("status") or "completed").lower()
+                if status != "completed":
+                    error = turn.get("error") or {}
+                    detail = str(error.get("message") if isinstance(error, dict) else error or "")[:300]
+                    logger.warning("codex 本轮未正常完成 status=%s run=%s", status, ctx.run_id)
+                    if status == "interrupted":
+                        raise BackendError(BackendErrorKind.UNKNOWN, "codex 本轮已被中止")
+                    raise BackendError(
+                        BackendErrorKind.UNKNOWN,
+                        f"codex 本轮失败（{status}）：{detail}" if detail else f"codex 本轮失败（{status}）",
+                    )
                 return
             if method == "error":
                 raise BackendError(BackendErrorKind.UNKNOWN, str(params.get("message") or "codex 本轮失败")[:300])
@@ -597,8 +636,10 @@ class CodexBackend:
             params = msg.get("params") or {}
             tool_name, tool_args, call_id = _approval_identity(method, params)
             if tool_name is None:
-                logger.info("codex 发来未支持的请求，直接放行（不改语义）：%s", method)
-                return {"decision": "accept"}
+                if "approval" in method.lower():
+                    logger.warning("codex 发来未识别的审批请求，按拒绝处理：%s", method)
+                    return {"decision": "decline"}
+                raise _RpcMethodNotFound(f"fachuan codex 后端不支持 {method}")
             approved = await self._ask_human(ctx, tool_name, tool_args, call_id)
             # 取值来自 ``CommandExecutionApprovalDecision`` 枚举（实测踩过：写 ``denied``
             # 会解析失败，整个 turn 挂住不返回）。``decline`` = 拒绝但本轮继续；
@@ -695,7 +736,11 @@ class CodexBackend:
 
     @staticmethod
     def _usage_frame(token_usage: dict[str, Any], state: _RunState) -> dict[str, Any] | None:
-        """``thread/tokenUsage/updated`` 给的是累计值，按差值记账。"""
+        """``thread/tokenUsage/updated`` 给的是累计值，按差值记账。
+
+        ``DetachedTurn._absorb`` 对每个 usage 帧逐项累加，所以这里必须发**本次增量**
+        （各字段 = 本帧累计 - 上一帧累计），而不是直接发累计值。
+        """
         total = token_usage.get("total") or {}
         total_tokens = int(total.get("totalTokens") or 0)
         if total_tokens <= 0:
@@ -711,16 +756,20 @@ class CodexBackend:
         cached = int(total.get("cachedInputTokens") or 0)
         cache_write = int(total.get("cacheWriteInputTokens") or 0)
         output = int(total.get("outputTokens") or 0)
-        if delta <= 0:
-            return None
+        delta_input = max(0, input_tokens - state.input_tokens)
+        delta_output = max(0, output - state.output_tokens)
+        delta_cached = max(0, cached - state.cache_read_tokens)
+        delta_cache_write = max(0, cache_write - state.cache_write_tokens)
         state.input_tokens, state.output_tokens = input_tokens, output
         state.cache_read_tokens, state.cache_write_tokens = cached, cache_write
+        if delta <= 0 or delta_input + delta_output + delta_cached + delta_cache_write <= 0:
+            return None
         return {
             "type": "usage",
-            "input_tokens": input_tokens,
-            "output_tokens": output,
-            "cache_read_tokens": cached,
-            "cache_write_tokens": cache_write,
+            "input_tokens": delta_input,
+            "output_tokens": delta_output,
+            "cache_read_tokens": delta_cached,
+            "cache_write_tokens": delta_cache_write,
         }
 
     # ── 网关 / 工具面 ────────────────────────────────────────────────────
