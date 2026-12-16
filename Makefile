@@ -250,3 +250,12 @@ help: ## 显示帮助信息
 	@echo "启动服务:    make frontend / make backend / make q"
 
 .PHONY: help fachuan fachuan-bg fachuan-stop fachuan-status fachuan-logs layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
+
+# ── macOS 性能基准（Phase 0；见 scripts/perf/README.md）──
+perf-smoke: ## macOS 性能基准冒烟（秒级）
+	@bash scripts/perf/perf_smoke.sh
+
+perf-bench: ## macOS 性能完整基准
+	@backend/.venv/bin/python scripts/perf/bench_api.py --label $(or $(LABEL),baseline)
+
+.PHONY: perf-smoke perf-bench
