@@ -1,0 +1,421 @@
+// fachuan-macos-accel —— macOS 原生加速 sidecar（Phase 3 切片 A）
+//
+// 单文件长驻守护进程，JSON over UDS（`/tmp/fachuan-accel-$(id -u).sock`，chmod 0600）。
+// 每连接：读一行 JSON（`\n` 分隔）→ 处理 → 回写一行 JSON（`\n` 结尾）→ close。
+//
+// 协议（契约见 docs/analysis/macos-perf-2026-12-16/CONTRACT.md §4.2）：
+//   请求: {"schema_version":1, "op":"healthz"|"layout_page"|"rasterize", "timeout_ms":..., "payload":{...}}
+//   响应: {"ok":true,  "schema_version":1, "result":{...}}
+//         {"ok":false, "schema_version":1, "error":{"code":"...","message":"..."}}
+//
+// 隐私约束：任何日志都不输出 OCR 文本与 pdf_path，只输出 op / 页号 / 块数 / 字数 / 耗时。
+// 构建：bash scripts/macos_accel/build.sh → scripts/macos_accel/bin/fachuan-macos-accel
+
+import CoreGraphics
+import Foundation
+import Vision
+
+let SCHEMA_VERSION = 1
+let DEFAULT_DPI = 200.0
+let MIN_DPI = 36.0
+let MAX_DPI = 600.0
+// 单页位图上限（像素数）：防止异常 dpi / 巨幅页面一次性分配 GB 级内存。
+let MAX_PIXELS = 80_000_000
+// 单行请求上限：请求只有路径与几个整数，1MB 已极宽。
+let MAX_REQUEST_BYTES = 1 << 20
+// 已接受连接的读超时：客户端连上不发请求时不能永久卡住 accept 循环。
+let CLIENT_RECV_TIMEOUT_SEC = 10
+
+struct SidecarError: Error {
+    let code: String
+    let message: String
+}
+
+func logLine(_ msg: String) {
+    // 只写 stderr，且调用方保证 msg 不含 OCR 文本 / 文件路径。
+    FileHandle.standardError.write(Data("[fachuan-accel] \(msg)\n".utf8))
+}
+
+func makeError(_ code: String, _ message: String) -> [String: Any] {
+    return [
+        "ok": false,
+        "schema_version": SCHEMA_VERSION,
+        "error": ["code": code, "message": message],
+    ]
+}
+
+// MARK: - 参数解析
+
+struct RenderArgs {
+    let path: String
+    let pageNo: Int
+    let dpi: Double
+}
+
+func parseRenderArgs(_ payload: [String: Any]) throws -> RenderArgs {
+    if payload["clip_permille"] != nil {
+        throw SidecarError(code: "unsupported_payload", message: "clip_permille 暂不支持")
+    }
+    guard let path = payload["pdf_path"] as? String, !path.isEmpty else {
+        throw SidecarError(code: "invalid_payload", message: "缺少 pdf_path")
+    }
+    guard let pageNo = payload["page"] as? Int, pageNo >= 1 else {
+        throw SidecarError(code: "invalid_payload", message: "page 必须是 >=1 的整数")
+    }
+    var dpi = DEFAULT_DPI
+    if let raw = payload["dpi"] {
+        guard let num = raw as? NSNumber else {
+            throw SidecarError(code: "invalid_payload", message: "dpi 必须是数字")
+        }
+        dpi = num.doubleValue
+    }
+    guard dpi >= MIN_DPI, dpi <= MAX_DPI else {
+        throw SidecarError(code: "invalid_payload", message: "dpi 必须在 \(Int(MIN_DPI))..\(Int(MAX_DPI))")
+    }
+    return RenderArgs(path: path, pageNo: pageNo, dpi: dpi)
+}
+
+// MARK: - PDF 光栅化（CGPDFDocument + CGContext，BGRA，纯内存无临时文件）
+
+func renderPage(path: String, pageNo: Int, dpi: Double) throws -> CGImage {
+    guard FileManager.default.fileExists(atPath: path) else {
+        throw SidecarError(code: "pdf_open_failed", message: "PDF 文件不存在")
+    }
+    let url = URL(fileURLWithPath: path)
+    guard let doc = CGPDFDocument(url as CFURL) else {
+        throw SidecarError(code: "pdf_open_failed", message: "无法打开 PDF")
+    }
+    guard pageNo <= doc.numberOfPages else {
+        throw SidecarError(code: "page_out_of_range", message: "page=\(pageNo) 超出页数 \(doc.numberOfPages)")
+    }
+    guard let page = doc.page(at: pageNo) else {
+        throw SidecarError(code: "page_out_of_range", message: "取不到第 \(pageNo) 页")
+    }
+    return try renderCgPage(page, dpi: dpi)
+}
+
+func renderCgPage(_ page: CGPDFPage, dpi: Double) throws -> CGImage {
+    let box = page.getBoxRect(.mediaBox)
+    let rotated = (page.rotationAngle % 180) != 0
+    let boxW = rotated ? box.height : box.width
+    let boxH = rotated ? box.width : box.height
+    guard boxW > 0, boxH > 0 else {
+        throw SidecarError(code: "render_failed", message: "页面 mediaBox 为空")
+    }
+    let scale = dpi / 72.0
+    let pixelW = Int((boxW * scale).rounded())
+    let pixelH = Int((boxH * scale).rounded())
+    guard pixelW > 0, pixelH > 0 else {
+        throw SidecarError(code: "render_failed", message: "光栅化尺寸为 0")
+    }
+    guard pixelW * pixelH <= MAX_PIXELS else {
+        throw SidecarError(code: "page_too_large", message: "\(pixelW)x\(pixelH) 超出像素上限 \(MAX_PIXELS)")
+    }
+    // BGRA：premultipliedFirst + byteOrder32Little（Vision / CGImage 的通用快速路径）。
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGBitmapInfo(
+        rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    guard
+        let ctx = CGContext(
+            data: nil, width: pixelW, height: pixelH, bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace, bitmapInfo: bitmapInfo.rawValue)
+    else {
+        throw SidecarError(code: "render_failed", message: "无法创建位图上下文")
+    }
+    // 白底：PDF 页面透明区域否则会是黑色，直接拖垮 OCR。
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: pixelW, height: pixelH))
+    let dest = CGRect(x: 0, y: 0, width: pixelW, height: pixelH)
+    let transform = page.getDrawingTransform(.mediaBox, rect: dest, rotate: 0, preserveAspectRatio: true)
+    ctx.concatenate(transform)
+    ctx.drawPDFPage(page)
+    guard let image = ctx.makeImage() else {
+        throw SidecarError(code: "render_failed", message: "无法生成 CGImage")
+    }
+    return image
+}
+
+// MARK: - Vision OCR
+
+/// Vision boundingBox（归一化、左下原点）→ 千分比 0..1000、左上原点，clamp 到 0..1000。
+func permilleBBox(_ rect: CGRect) -> [Int] {
+    let x = Double(rect.origin.x)
+    let y = Double(rect.origin.y)
+    let w = Double(rect.size.width)
+    let h = Double(rect.size.height)
+    let x0 = (x * 1000).rounded()
+    let y0 = ((1 - (y + h)) * 1000).rounded()
+    let x1 = ((x + w) * 1000).rounded()
+    let y1 = ((1 - y) * 1000).rounded()
+    return [clampPermille(x0), clampPermille(y0), clampPermille(x1), clampPermille(y1)]
+}
+
+func clampPermille(_ v: Double) -> Int {
+    return Int(min(max(v, 0), 1000))
+}
+
+struct OCRResult {
+    let blocks: [[String: Any]]
+    let text: String
+}
+
+func recognizeText(image: CGImage) throws -> OCRResult {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["zh-Hans", "en-US"]
+    request.usesLanguageCorrection = true
+    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        throw SidecarError(code: "ocr_failed", message: "Vision 识别失败: \(error.localizedDescription)")
+    }
+    var blocks: [[String: Any]] = []
+    var lines: [String] = []
+    for obs in request.results ?? [] {
+        guard let cand = obs.topCandidates(1).first else { continue }
+        let rawText = cand.string
+        // 空文本块跳过（image 块才允许空 text；本条场景只有 text 块）。
+        if rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+        blocks.append([
+            "type": "text",
+            "text": rawText,
+            "text_level": NSNull(),
+            "bbox": permilleBBox(obs.boundingBox),
+        ])
+        lines.append(rawText)
+    }
+    return OCRResult(blocks: blocks, text: lines.joined(separator: "\n"))
+}
+
+// MARK: - op 处理
+
+func handleHealthz() -> [String: Any] {
+    return [
+        "ok": true,
+        "schema_version": SCHEMA_VERSION,
+        "result": ["pid": Int(getpid())],
+    ]
+}
+
+func handleLayoutPage(_ payload: [String: Any]) -> [String: Any] {
+    do {
+        let args = try parseRenderArgs(payload)
+        let t0 = Date()
+        var result: [String: Any] = [:]
+        try autoreleasepool {
+            let image = try renderPage(path: args.path, pageNo: args.pageNo, dpi: args.dpi)
+            let ocr = try recognizeText(image: image)
+            result = [
+                "page_no": args.pageNo,
+                "width": 1000.0,
+                "height": 1000.0,
+                "blocks": ocr.blocks,
+                "text": ocr.text,
+            ]
+        }
+        let ms = Int((Date().timeIntervalSince(t0) * 1000).rounded())
+        let blocksCount = (result["blocks"] as? [[String: Any]])?.count ?? 0
+        let textLen = (result["text"] as? String)?.count ?? 0
+        logLine("op=layout_page page=\(args.pageNo) blocks=\(blocksCount) text_len=\(textLen) ms=\(ms)")
+        return ["ok": true, "schema_version": SCHEMA_VERSION, "result": result]
+    } catch let e as SidecarError {
+        logLine("op=layout_page error code=\(e.code)")
+        return makeError(e.code, e.message)
+    } catch {
+        logLine("op=layout_page internal_error")
+        return makeError("internal_error", "\(error)")
+    }
+}
+
+func handleRasterize(_ payload: [String: Any]) -> [String: Any] {
+    do {
+        let args = try parseRenderArgs(payload)
+        let t0 = Date()
+        var result: [String: Any] = [:]
+        try autoreleasepool {
+            let image = try renderPage(path: args.path, pageNo: args.pageNo, dpi: args.dpi)
+            result = [
+                "page_no": args.pageNo,
+                "pixel_width": image.width,
+                "pixel_height": image.height,
+                "dpi": args.dpi,
+            ]
+        }
+        let ms = Int((Date().timeIntervalSince(t0) * 1000).rounded())
+        result["render_ms"] = ms
+        logLine("op=rasterize page=\(args.pageNo) ms=\(ms)")
+        return ["ok": true, "schema_version": SCHEMA_VERSION, "result": result]
+    } catch let e as SidecarError {
+        logLine("op=rasterize error code=\(e.code)")
+        return makeError(e.code, e.message)
+    } catch {
+        logLine("op=rasterize internal_error")
+        return makeError("internal_error", "\(error)")
+    }
+}
+
+func handleRequestLine(_ line: Data) -> [String: Any] {
+    let parsed: Any
+    do {
+        parsed = try JSONSerialization.jsonObject(with: line, options: [])
+    } catch {
+        return makeError("bad_request", "请求行不是合法 JSON")
+    }
+    guard let req = parsed as? [String: Any] else {
+        return makeError("bad_request", "请求顶层必须是 JSON 对象")
+    }
+    if let rawVersion = req["schema_version"] {
+        guard let num = rawVersion as? NSNumber, num.intValue == SCHEMA_VERSION,
+            num.doubleValue == Double(SCHEMA_VERSION)
+        else {
+            return makeError("unsupported_schema_version", "仅支持 schema_version=\(SCHEMA_VERSION)")
+        }
+    }
+    guard let op = req["op"] as? String else {
+        return makeError("bad_request", "缺少 op")
+    }
+    let payload = req["payload"] as? [String: Any] ?? [:]
+    switch op {
+    case "healthz":
+        return handleHealthz()
+    case "layout_page":
+        return handleLayoutPage(payload)
+    case "rasterize":
+        return handleRasterize(payload)
+    default:
+        return makeError("unknown_op", "未知 op: \(op)")
+    }
+}
+
+// MARK: - UDS 服务（单实例、串行 Accept 循环）
+
+func writeAll(_ fd: Int32, _ data: Data) {
+    data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        var sent = 0
+        while sent < raw.count {
+            let n = send(fd, base.advanced(by: sent), raw.count - sent, 0)
+            if n <= 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            sent += n
+        }
+    }
+}
+
+func writeJSONLine(_ fd: Int32, _ obj: [String: Any]) {
+    let body: Data
+    do {
+        body = try JSONSerialization.data(
+            withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])
+    } catch {
+        let fallback =
+            "{\"ok\":false,\"schema_version\":1,\"error\":{\"code\":\"internal_error\",\"message\":\"response serialization failed\"}}\n"
+        writeAll(fd, Data(fallback.utf8))
+        return
+    }
+    var line = body
+    line.append(0x0A)
+    writeAll(fd, line)
+}
+
+func readRequestLine(_ fd: Int32) -> Data {
+    var data = Data()
+    var buf = [UInt8](repeating: 0, count: 4096)
+    while data.count < MAX_REQUEST_BYTES {
+        let n = recv(fd, &buf, buf.count, 0)
+        if n <= 0 { break }
+        data.append(buf, count: n)
+        if data.contains(0x0A) { break }
+    }
+    if let nl = data.firstIndex(of: 0x0A) {
+        return data.subdata(in: data.startIndex..<nl)
+    }
+    return data
+}
+
+func handleConnection(_ fd: Int32) {
+    let line = readRequestLine(fd)
+    if line.isEmpty {
+        writeJSONLine(fd, makeError("bad_request", "未收到请求行"))
+        return
+    }
+    writeJSONLine(fd, handleRequestLine(line))
+}
+
+func runServer(sockPath: String) -> Never {
+    // 客户端提前断开时 send 不能把守护进程带走。
+    signal(SIGPIPE, SIG_IGN)
+
+    // 清理上次遗留 socket（同路径只能有一个监听者）。
+    unlink(sockPath)
+
+    let listenFD = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard listenFD >= 0 else {
+        logLine("socket() 失败 errno=\(errno)")
+        exit(1)
+    }
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+    let pathBytes = Array(sockPath.utf8CString)
+    withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+        let n = min(pathBytes.count, raw.count)
+        pathBytes.withUnsafeBytes { src in
+            raw.copyMemory(from: UnsafeRawBufferPointer(rebasing: src[0..<n]))
+        }
+    }
+    let bindRC = withUnsafePointer(to: &addr) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+            bind(listenFD, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+    guard bindRC == 0 else {
+        logLine("bind() 失败 errno=\(errno) path=\(sockPath)")
+        close(listenFD)
+        exit(1)
+    }
+    guard chmod(sockPath, 0o600) == 0 else {
+        logLine("chmod(0600) 失败 errno=\(errno)")
+        close(listenFD)
+        unlink(sockPath)
+        exit(1)
+    }
+    guard listen(listenFD, 16) == 0 else {
+        logLine("listen() 失败 errno=\(errno)")
+        close(listenFD)
+        unlink(sockPath)
+        exit(1)
+    }
+    logLine("listening path=\(sockPath) pid=\(getpid())")
+
+    while true {
+        var clientAddr = sockaddr_un()
+        var clientLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                accept(listenFD, sa, &clientLen)
+            }
+        }
+        if clientFD < 0 {
+            if errno == EINTR { continue }
+            logLine("accept() 失败 errno=\(errno)")
+            continue
+        }
+        var tv = timeval(tv_sec: CLIENT_RECV_TIMEOUT_SEC, tv_usec: 0)
+        setsockopt(
+            clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv,
+            socklen_t(MemoryLayout<timeval>.size))
+        autoreleasepool {
+            handleConnection(clientFD)
+        }
+        close(clientFD)
+    }
+}
+
+// MARK: - 入口
+
+let sockPath = "/tmp/fachuan-accel-\(getuid()).sock"
+runServer(sockPath: sockPath)
