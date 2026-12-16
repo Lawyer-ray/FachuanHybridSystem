@@ -148,6 +148,7 @@ export function useAssignLaunch(params: {
    */
   const onAssignConfirm = async (assign: AssignInfo) => {
     setAssignOpen(false)
+    setAssign(assign)
 
     // 归案时把每段“换成一份小 PDF”，而界面的段→页范围模型只能表达
     // 「单个素材内的一段连续页」（partIndex + pageStart..pageEnd）。
