@@ -32,6 +32,7 @@ import time
 import uuid
 from typing import Any
 
+from asgiref.sync import sync_to_async
 from django.utils import timezone
 
 from ..backends.toolface import tool_prefix
@@ -125,7 +126,9 @@ async def dispatch(
     try:
         from apps.core.tasking import submit_task
 
-        submit_task(
+        # submit_task 是同步的（回退 ORM broker 时还会写库）：直接在事件循环里调，
+        # 无 Redis 环境会抛 SynchronousOnlyOperation，Redis 下也会阻塞整个循环。
+        await sync_to_async(submit_task, thread_sensitive=True)(
             "apps.agent.services.subtask_runner.run_subtask",
             str(subtask.subtask_id),
             task_name=f"agent-subtask:{subtask.subtask_id}",
@@ -166,19 +169,31 @@ async def wait_for_result(
             AgentSubtask.Status.CANCELLED,
         ):
             return _format_result(record)
+        if record.status == AgentSubtask.Status.TIMEOUT:
+            return _timeout_result(_format_result(record), timeout)
         await asyncio.sleep(POLL_INTERVAL)
 
     # 超时：标记并返回「部分结果」——绝不让主 agent 把半成品当成品
-    await AgentSubtask.objects.filter(
+    updated = await AgentSubtask.objects.filter(
         subtask_id=subtask_id, status__in=(AgentSubtask.Status.QUEUED, AgentSubtask.Status.RUNNING)
     ).aupdate(status=AgentSubtask.Status.TIMEOUT, finished_at=timezone.now())
     record = await AgentSubtask.objects.filter(subtask_id=subtask_id).afirst()
-    partial = _format_result(record) if record else {}
-    partial["status"] = "timeout"
-    partial["hint"] = (
-        f"子任务超过 {int(timeout)} 秒未完成，已标记超时。请基于现有信息继续，或把它拆成更小的子任务重派。"
-    )
-    return partial
+    if record is None:
+        return _timeout_result({}, timeout)
+    if not updated and record.status in (
+        AgentSubtask.Status.SUCCEEDED,
+        AgentSubtask.Status.FAILED,
+        AgentSubtask.Status.CANCELLED,
+    ):
+        # worker 恰在边界完成（aupdate 命中 0 行）：以库里实际终态为准，别覆写成超时
+        return _format_result(record)
+    return _timeout_result(_format_result(record), timeout)
+
+
+def _timeout_result(base: dict[str, Any], timeout: float) -> dict[str, Any]:
+    base["status"] = "timeout"
+    base["hint"] = f"子任务超过 {int(timeout)} 秒未完成，已标记超时。请基于现有信息继续，或把它拆成更小的子任务重派。"
+    return base
 
 
 def _format_result(record: AgentSubtask) -> dict[str, Any]:
