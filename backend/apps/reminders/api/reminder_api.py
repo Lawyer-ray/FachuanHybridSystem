@@ -286,10 +286,9 @@ def get_reminder(request: Any, reminder_id: int) -> Any:  # pragma: no cover
         # 读权限必须与 /list、日历同口径（创建人本人 / 管理员）。
         from apps.core.exceptions import PermissionDenied
 
-        from ..models import Reminder
-        from ..services.reminder_read_scope import scope_reminders_for_context
+        from ..services.reminder_read_scope import is_reminder_visible
 
-        if not scope_reminders_for_context(Reminder.objects.filter(pk=reminder.pk), ctx).exists():
+        if not is_reminder_visible(reminder.pk, ctx):
             raise PermissionDenied(message="无权限查看该提醒", code="REMINDER_ACCESS_DENIED")
     return reminder
 
