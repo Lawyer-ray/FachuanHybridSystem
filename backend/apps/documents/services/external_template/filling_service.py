@@ -156,12 +156,8 @@ class FillingService:
             fill_value: str = PLACEHOLDER_FALLBACK_VALUE
             value_source: str = "empty"
 
-            placeholder_value = placeholder_values.get(mapping.semantic_label)
-            if placeholder_value is not None and placeholder_value.strip() not in (
-                PLACEHOLDER_FALLBACK_VALUE,
-                "",
-            ):
-                fill_value = str(placeholder_value)
+            if mapping.semantic_label in placeholder_values:
+                fill_value = str(placeholder_values[mapping.semantic_label])
                 value_source = "auto"
             elif mapping.semantic_label in merged_custom:
                 fill_value = merged_custom[mapping.semantic_label]
@@ -490,17 +486,14 @@ class FillingService:
     ) -> tuple[str, bool]:
         """确定这条映射要写入的值。
 
-        值来源优先级：占位符体系真值 > 自定义值 > 斜杠兜底。
-        占位符体系会把 registry 声明但本案无值的键补成 ``/``（normalize_service_result
-        setdefault），那种「命中」不算有值，否则填充页手填补录会被静默丢弃。
+        值来源优先级：占位符体系 > 自定义值 > 斜杠兜底。
 
         Returns:
             ``(值, 是否需要人工补)``。都没有值时返回兜底值 + True，由调用方记进
             ``manual_needed`` 并打日志。
         """
-        placeholder_value = placeholder_values.get(mapping.semantic_label)
-        if placeholder_value is not None and placeholder_value.strip() not in (PLACEHOLDER_FALLBACK_VALUE, ""):
-            return placeholder_value, False
+        if mapping.semantic_label in placeholder_values:
+            return placeholder_values[mapping.semantic_label], False
         if mapping.semantic_label in merged_custom:
             return merged_custom[mapping.semantic_label], False
         return PLACEHOLDER_FALLBACK_VALUE, True
@@ -847,32 +840,7 @@ class FillingService:
         Requirements: 5.8, 14.1, 14.2, 14.3, 14.4, 14.5, 14.6,
                       15.1, 15.2, 15.5, 16.5
         """
-        from apps.core.exceptions import ValidationException
         from apps.documents.models.fill_record import BatchFillTask
-
-        # 0. 行级校验：当事人必须属于本案，模板必须存在（入参直接拼进输出名/外键）
-        if party_ids:
-            valid_party_ids = set(
-                apps.get_model("cases", "CaseParty")
-                .objects.filter(case_id=case_id, id__in=party_ids)
-                .values_list("id", flat=True)
-            )
-            invalid_party_ids = [pid for pid in party_ids if pid not in valid_party_ids]
-            if invalid_party_ids:
-                raise ValidationException(
-                    message="当事人不属于本案",
-                    code="INVALID_PARTY_IDS",
-                    errors={"party_ids": invalid_party_ids},
-                )
-        template_model = apps.get_model("documents", "ExternalTemplate")
-        valid_template_ids = set(template_model.objects.filter(id__in=template_ids).values_list("id", flat=True))
-        missing_template_ids = [tid for tid in template_ids if tid not in valid_template_ids]
-        if missing_template_ids:
-            raise ValidationException(
-                message="外部模板不存在",
-                code="TEMPLATE_NOT_FOUND",
-                errors={"template_ids": missing_template_ids},
-            )
 
         # 1. 创建 BatchFillTask
         batch_task: BatchFillTask = BatchFillTask.objects.create(

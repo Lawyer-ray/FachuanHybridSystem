@@ -298,7 +298,8 @@ class CaseCommandService(PermissionMixin):
         """
         try:
             # 行锁：前序判环与写入同一事务内串行，避免两笔并发请求各设一半成环
-            case = get_case_queryset().select_for_update().select_related("contract").get(id=case_id)
+            # of=("self",)：contract 可空（LEFT OUTER JOIN），PG 不允许 FOR UPDATE 锁外连接可空侧
+            case = get_case_queryset().select_for_update(of=("self",)).select_related("contract").get(id=case_id)
         except Case.DoesNotExist:
             raise NotFoundError("案件 %(id)s 不存在" % {"id": case_id}) from None
 
