@@ -11,12 +11,13 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from django.core.cache import cache
 from django.utils import timezone
 
 from apps.core.exceptions import ValidationException
+from apps.core.infrastructure.cache import CACHE_ERRORS
 
 if TYPE_CHECKING:
     from apps.finance.models.lpr_rate import LPRRate
@@ -27,6 +28,9 @@ logger = logging.getLogger(__name__)
 # 写路径（seed / 同步任务）负责显式失效。
 _RATES_SNAPSHOT_CACHE_KEY = "finance:lpr:rates_snapshot_v1"
 _RATES_SNAPSHOT_TTL = 3600
+# /rates 与 /rates/latest 共用的完整响应行缓存（同一个月更口径，TTL 1h）。
+_RATES_PAYLOAD_CACHE_KEY = "finance:lpr:rates_payload_v1"
+_RATES_PAYLOAD_TTL = 3600
 
 
 def _in_pytest() -> bool:
@@ -71,8 +75,8 @@ class LPRRateService:
 
     @classmethod
     def invalidate_rates_cache(cls) -> None:
-        """写路径（seed / 同步任务 upsert 后）显式失效共享快照。"""
-        cache.delete(_RATES_SNAPSHOT_CACHE_KEY)
+        """写路径（seed / 同步任务 upsert 后）显式失效共享快照与 API 列表缓存。"""
+        cache.delete_many([_RATES_SNAPSHOT_CACHE_KEY, _RATES_PAYLOAD_CACHE_KEY])
 
     def get_rates_snapshot(self) -> list[tuple[date, Decimal, Decimal]]:
         """全量利率快照：按 effective_date 升序的 (effective_date, rate_1y, rate_5y)。
@@ -93,6 +97,45 @@ class LPRRateService:
                 cache.set(_RATES_SNAPSHOT_CACHE_KEY, raw, timeout=_RATES_SNAPSHOT_TTL)
         self._snapshot = raw
         return self._snapshot
+
+    def get_rates_payload(self) -> list[dict[str, Any]]:
+        """LPR 利率列表的完整响应行（按 -effective_date 排序），Redis 共享缓存 1h。
+
+        供 /rates 与 /rates/latest 两个端点复用，消除每请求直查 DB
+        （/rates 原先还要查两次：limit 列表 + 无界 total）。
+        写路径（seed / 同步任务）负责显式失效；pytest 下直查防串。
+        """
+        if _in_pytest():
+            return self._read_rates_payload()
+        try:
+            cached = cache.get(_RATES_PAYLOAD_CACHE_KEY)
+        except CACHE_ERRORS:
+            logger.debug("读取 LPR 利率列表缓存失败，回退 DB", exc_info=True)
+            cached = None
+        if isinstance(cached, list):
+            return cached
+        payload = self._read_rates_payload()
+        try:
+            cache.set(_RATES_PAYLOAD_CACHE_KEY, payload, timeout=_RATES_PAYLOAD_TTL)
+        except CACHE_ERRORS:
+            logger.debug("写入 LPR 利率列表缓存失败", exc_info=True)
+        return payload
+
+    @staticmethod
+    def _read_rates_payload() -> list[dict[str, Any]]:
+        from apps.finance.models.lpr_rate import LPRRate
+
+        rows = LPRRate.objects.order_by("-effective_date").values(
+            "id",
+            "effective_date",
+            "rate_1y",
+            "rate_5y",
+            "source",
+            "is_auto_synced",
+            "created_at",
+            "updated_at",
+        )
+        return cast("list[dict[str, Any]]", list(rows))
 
     def rate_at_from_snapshot(
         self, snapshot: list[tuple[date, Decimal, Decimal]], query_date: date
