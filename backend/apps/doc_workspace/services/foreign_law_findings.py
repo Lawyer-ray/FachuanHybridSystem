@@ -5,12 +5,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ..models import Consequence, Delivery, Jurisdiction, RiskSource, RuleClass, Severity, SourceWeight, Stage, Verdict
-
-if TYPE_CHECKING:
-    from .foreign_law import ForeignLawEvidence
 
 #: 查明状态的枚举（写进 `run.summary`，也要落 Finding 的 rule_key）
 STATUS_VERIFIED = "verified"
@@ -76,7 +73,7 @@ def _base_item(
     }
 
 
-def deterministic_findings(evidence: ForeignLawEvidence) -> list[dict[str, Any]]:
+def deterministic_findings(evidence: Any) -> list[dict[str, Any]]:
     """把「查无此法/查无此条」直接变成结论。
 
     ## 为什么不能只靠模型报
@@ -126,7 +123,7 @@ def deterministic_findings(evidence: ForeignLawEvidence) -> list[dict[str, Any]]
     return items
 
 
-def escalate_model_citations(items: list[dict[str, Any]], evidence: ForeignLawEvidence) -> int:
+def escalate_model_citations(items: list[dict[str, Any]], evidence: Any) -> int:
     """模型自己写了一条「引用了查无此法」的结论时，把它升到 mandatory。
 
     模型可能报出 `foreign_law.citation_verified` 却把 severity 写成 medium

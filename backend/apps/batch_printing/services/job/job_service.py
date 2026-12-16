@@ -26,7 +26,7 @@ from apps.core.constants import LARGE_FILE_MAX_SIZE
 from apps.core.dependencies.core import build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.security.admin_access import is_admin_user
-from apps.core.services.storage_service import normalize_to_media_rel, sanitize_upload_filename, to_media_abs
+from apps.core.services.storage_service import normalize_to_media_rel, sanitize_upload_filename
 
 logger = logging.getLogger("apps.batch_printing")
 
@@ -114,7 +114,6 @@ class BatchPrintJobService:
                     source_path = storage.source_file_path(order=index, filename=original_name)
                     saved_name = default_storage.save(storage.rel_path_of(source_path), upload)
                     relpath = saved_name
-                    source_path = to_media_abs(saved_name)
                     file_type = BatchPrintFileType.PDF if suffix == ".pdf" else BatchPrintFileType.DOCX
 
                     matched = self._rule_service.find_target(filename=original_name)

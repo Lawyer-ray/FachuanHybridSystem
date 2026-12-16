@@ -71,9 +71,37 @@ _NOISE_CHARS_RE = re.compile(r"[#*`|>\-_~=\s\u3000]+")
 #: 维护白名单迟早漏一个。
 _TAG_ANY_RE = re.compile(r"<\s*/?\s*[a-zA-Z][^>]*>")
 
+
 #: 整表行：允许若干非 ``<table>`` 的包裹标签在前（VL 会输出 ``<div ...><table ...>``），
 #: 第一个可见内容就是 ``<table>``。不能直接剥 ``<table>`` 本身再判 ``startswith``。
-_TABLE_OPEN_LINE_RE = re.compile(r"^(?:<\s*/?\s*(?!table\b)[a-zA-Z][^>]*>\s*)*<\s*table\b", re.IGNORECASE)
+def _is_table_open_line(line: str) -> bool:
+    """手写扫描前导包裹标签，避免嵌套量词正则触发 ReDoS。"""
+    index = 0
+    length = len(line)
+    while index < length and line[index] == "<":
+        cursor = index + 1
+        while cursor < length and line[cursor].isspace():
+            cursor += 1
+        if cursor < length and line[cursor] == "/":
+            cursor += 1
+            while cursor < length and line[cursor].isspace():
+                cursor += 1
+        if cursor >= length or not line[cursor].isalpha():
+            return False
+        name_end = cursor
+        while name_end < length and (line[name_end].isalnum() or line[name_end] in "-_:"):
+            name_end += 1
+        tag_name = line[cursor:name_end].lower()
+        if tag_name == "table" or (tag_name.startswith("table") and not (tag_name[5].isalnum() or tag_name[5] == "_")):
+            return True
+        tag_end = line.find(">", name_end)
+        if tag_end == -1:
+            return False
+        index = tag_end + 1
+        while index < length and line[index].isspace():
+            index += 1
+    return False
+
 
 #: LaTeX 的「包一层但保留文字」命令，如 ``\text{佛山市}`` / ``\underline{…}``。
 #: 先把它换成里面的内容，剩下的命令（``\frac`` 之类）再整体丢掉。
@@ -339,7 +367,7 @@ def is_markdown_table_line(line: str) -> bool:
     stripped = line.strip()
     if stripped.startswith("|"):
         return True
-    return bool(_TABLE_OPEN_LINE_RE.match(stripped))
+    return _is_table_open_line(stripped)
 
 
 def _split_meaningful_lines(text: str) -> list[str]:
