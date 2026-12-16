@@ -133,7 +133,7 @@ _MONEY_ARABIC_RE = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+
 #: 「各付」语义标记——出现且能识别出分包方数量时，总额需除以家数取我方份额
 _PER_FIRM_MARKERS: tuple[str, ...] = ("各支付", "各收取", "各享有", "各按", "各为", "分别支付", "各自支付")
 #: 「合计」语义标记
-_TOTAL_MARKERS: tuple[str, ...] = ("共", "合计", "总计", "共计")
+_TOTAL_MARKERS: tuple[str, ...] = ("共", "合计", "总计", "共计", "总额", "总金额")
 
 
 def split_per_firm_amount(text: str, firm_count: int) -> Decimal | None:
@@ -478,24 +478,26 @@ def normalize_case_type(raw: str) -> tuple[str, bool]:
     valid = {choice.value for choice in CaseType}
     if lowered in valid:
         return lowered, True
-    for alias, value in _CASE_TYPE_ALIASES.items():
+    # 长别名优先：避免「商事」吞掉更具体的「商事仲裁」等包含关系
+    for alias, value in sorted(_CASE_TYPE_ALIASES.items(), key=lambda kv: len(kv[0]), reverse=True):
         if alias in text:
             return value, True
     return "", False
 
 
 def normalize_fee_mode(raw: str) -> tuple[str, bool]:
-    """返回 ``(fee_mode, ok)``。"""
+    """返回 ``(fee_mode, ok)``；``ok=False`` 时返回空串，与 normalize_case_type 一致。"""
     text = str(raw or "").strip()
     if not text:
-        return FeeMode.FIXED.value, False
+        return "", False
     valid = {choice.value for choice in FeeMode}
-    if text in valid:
-        return text, True
+    upper = text.upper()
+    if upper in valid:
+        return upper, True
     for alias, value in _FEE_MODE_ALIASES.items():
         if alias in text:
             return value, True
-    return FeeMode.FIXED.value, False
+    return "", False
 
 
 # ── 律所剔除 / 主体判定 ─────────────────────────────────────────────────
@@ -646,6 +648,11 @@ def _normalize_parties(
         primary_name = kept[0].name
         draft.warnings.append("未能明确识别委托方，暂以首个当事人作为甲方，请核对")
 
+    # 委托方按名称定位，不能假设它一定排在 parties 首位
+    primary_index = next(
+        (i for i, party in enumerate(kept) if party.name.strip() == primary_name),
+        0,
+    )
     for index, party in enumerate(kept):
         np = NormalizedParty(
             name=party.name.strip(),
@@ -655,7 +662,7 @@ def _normalize_parties(
             legal_representative=str(party.legal_representative or "").strip(),
             address=str(party.address or "").strip(),
         )
-        is_primary = index == 0 and party.name.strip() == primary_name
+        is_primary = index == primary_index
         np.suggested_role = "PRINCIPAL" if is_primary else "OPPOSING"
 
         # 先按证照号匹配，再按名称匹配
@@ -704,9 +711,11 @@ def _normalize_case_type_fee(
 
     # ── 4. 收费 ──
     fee_mode, fee_mode_ok = normalize_fee_mode(extraction.fee_mode)
-    draft.fields["fee_mode"] = fee_mode
-    if not fee_mode_ok:
+    if fee_mode_ok:
+        draft.fields["fee_mode"] = fee_mode
+    else:
         draft.needs_review.append("fee_mode")
+        draft.warnings.append(f"收费方式无法自动判定（模型给出「{extraction.fee_mode or '空'}」），请手工选择")
 
     amount, amount_reason = parse_amount(extraction.amount_text)
     if amount is not None:
@@ -758,10 +767,12 @@ def _normalize_dates(draft: ContractDraft, extraction: ContractExtraction) -> No
     if sign_date:
         draft.fields["specified_date"] = sign_date.isoformat()
     else:
-        # 签约日期常为空白落款，留空走表单默认值（今天），不必提示
+        # 签约日期留空时 Contract.specified_date 默认落保存当天，必须提示人工确认
+        draft.needs_review.append("sign_date")
         if str(extraction.sign_date_text or "").strip():
-            draft.needs_review.append("sign_date")
             draft.warnings.append(f"签约日期：{sign_reason}")
+        else:
+            draft.warnings.append("签约日期未载明，留空将按保存当天记录，请手工确认")
 
 
 def _normalize_lawyers(

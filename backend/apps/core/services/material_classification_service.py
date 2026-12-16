@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Any
 
@@ -30,13 +31,6 @@ class MaterialClassificationService:
         "服务质量监督卡",
         "办案服务质量监督卡",
         "律师办案服务质量监督卡",
-    )
-    _AUTHORIZATION_KEYWORDS = (
-        "授权委托书",
-        "授权委托",
-        "委托书",
-        "所函",
-        "律师函",
     )
     _SUPPLEMENTARY_KEYWORDS = (
         "补充协议",
@@ -476,10 +470,15 @@ class MaterialClassificationService:
 
         opponent_hits = 0
         our_hits = 0
+        # 「申请人」⊂「被申请人」、「上诉人」⊂「被上诉人」：对手方提示先命中并
+        # 从其文本里抠掉，避免同一处文字同时记成我方命中。
+        remaining_for_our = match_text
 
         for hint in self._CASE_OPPONENT_HINTS:
-            if _normalize_for_match(hint) in match_text:
+            normalized_hint = _normalize_for_match(hint)
+            if normalized_hint and normalized_hint in match_text:
                 opponent_hits += 1
+                remaining_for_our = remaining_for_our.replace(normalized_hint, "")
 
         for name in context.get("opponent_party_names") or []:
             normalized_name = _normalize_for_match(str(name))
@@ -487,7 +486,8 @@ class MaterialClassificationService:
                 opponent_hits += 1
 
         for hint in self._CASE_OUR_HINTS:
-            if _normalize_for_match(hint) in match_text:
+            normalized_hint = _normalize_for_match(hint)
+            if normalized_hint and normalized_hint in remaining_for_our:
                 our_hits += 1
 
         for name in context.get("our_party_names") or []:
@@ -570,6 +570,8 @@ class MaterialClassificationService:
             val = float(value)
         except (TypeError, ValueError):
             return 0.0
+        if math.isnan(val):
+            return 0.0
         if val < 0:
             return 0.0
         if val > 1:
@@ -579,7 +581,12 @@ class MaterialClassificationService:
 
 # ↓↓ 由 MaterialClassificationService 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _extract_party_ids_by_side(*, side: str, context: dict[str, Any]) -> list[int]:
-    key = "our_party_ids" if side == "our" else "opponent_party_ids"
+    if side == "our":
+        key = "our_party_ids"
+    elif side == "opponent":
+        key = "opponent_party_ids"
+    else:
+        return []
     raw_party_ids = context.get(key) or []
     if not isinstance(raw_party_ids, list):
         return []

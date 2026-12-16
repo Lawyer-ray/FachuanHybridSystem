@@ -617,6 +617,8 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
                     model_name=task.model_name,
                     client_note=task.client_note,
                     client_demands=task.client_demands,
+                    party_c=task.party_c,
+                    party_d=task.party_d,
                 )
 
             def _run_report() -> str:  # pragma: no cover
@@ -626,6 +628,8 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
                     task.party_a,
                     task.party_b,
                     model_name=task.model_name,
+                    party_c=task.party_c,
+                    party_d=task.party_d,
                 )
 
             with ThreadPoolExecutor(max_workers=2) as pool:
@@ -684,6 +688,8 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
                 model_name=task.model_name,
                 client_note=task.client_note,
                 client_demands=task.client_demands,
+                party_c=task.party_c,
+                party_d=task.party_d,
             )
             review_applied = 0
             for rev in reviews_only:
@@ -704,6 +710,8 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
                 task.party_a,
                 task.party_b,
                 model_name=task.model_name,
+                party_c=task.party_c,
+                party_d=task.party_d,
             )
             if report_only:
                 repository.update(task.id, review_report=report_only)

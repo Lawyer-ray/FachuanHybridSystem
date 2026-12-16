@@ -27,7 +27,8 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.core.cache import cache
-from django.db import DatabaseError, IntegrityError
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
 
 from ...backends import BackendError, BackendErrorKind, RunContext
@@ -251,24 +252,36 @@ async def prepare_context(*, session: AgentSession, user_id: int | None, user_me
     )
 
 
-async def _stamp_expanded_skill(session: AgentSession, expanded_skill: dict[str, Any]) -> None:
-    """把本轮展开留痕合进**本会话最近一条 user 消息**的 ``metadata``。
+def _stamp_expanded_skill_sync(session_pk: Any, turn_no: int, expanded_skill: dict[str, Any]) -> None:
+    """同步事务内完成「查本轮 user 消息 → 合并 metadata → 写回」。
+
+    按 ``turn_no`` 精确定位本轮消息（多栏/并发另一轮时不能取「最近一条」）；
+    ``select_for_update`` + ``atomic`` 把读-改-写锁住，避免并发写覆盖其它
+    ``metadata`` 键。
+    """
+    with transaction.atomic():
+        message = (
+            AgentMessage.objects.select_for_update()
+            .filter(session_id=session_pk, role=AgentMessage.Role.USER, turn_no=turn_no)
+            .order_by("-created_at")
+            .first()
+        )
+        if message is None:
+            return
+        metadata = dict(message.metadata or {})
+        metadata["expanded_skill"] = expanded_skill
+        AgentMessage.objects.filter(pk=message.pk).update(metadata=metadata)
+
+
+async def _stamp_expanded_skill(session: AgentSession, expanded_skill: dict[str, Any], *, turn_no: int) -> None:
+    """把本轮展开留痕合进**本轮 user 消息**的 ``metadata``。
 
     为什么要读-合并-写而不是整段覆盖：``metadata`` 里已经有评分、引用等键，直接
     ``aupdate(metadata={"expanded_skill": …})`` 会把它们全抹掉。落库失败只告警：
     留痕缺失不影响这一轮回答，更不该把已跑完的对话变成错误。
     """
     try:
-        message = (
-            await AgentMessage.objects.filter(session=session, role=AgentMessage.Role.USER)
-            .order_by("-turn_no", "-created_at")
-            .afirst()
-        )
-        if message is None:
-            return
-        metadata = dict(message.metadata or {})
-        metadata["expanded_skill"] = expanded_skill
-        await AgentMessage.objects.filter(pk=message.pk).aupdate(metadata=metadata)
+        await sync_to_async(_stamp_expanded_skill_sync, thread_sensitive=True)(session.pk, turn_no, expanded_skill)
     except DatabaseError:
         logger.warning("技能展开留痕落库失败 session=%s", session.pk, exc_info=True)
 
@@ -328,34 +341,55 @@ async def record_user_message(
         ).aexists()
         if already:
             return False
-        try:
-            await AgentMessage.objects.acreate(
-                session=session,
+    title_update = auto_title(user_message) if not session.title else None
+    return await sync_to_async(_record_user_message_sync, thread_sensitive=True)(
+        session.pk, user_message, turn_no, idempotency_key, title_update
+    )
+
+
+def _record_user_message_sync(
+    session_pk: Any,
+    user_message: str,
+    turn_no: int,
+    idempotency_key: str,
+    title_update: str | None,
+) -> bool:
+    """在同一个数据库事务里插 user 消息并更新会话（失败时消息一起回滚）。
+
+    分两步异步写时，消息插入成功而会话更新失败会留下「已落库但本轮没跑」的
+    消息；重试同幂等键又被判成 duplicate_message，该提问永久卡住。
+    """
+    with transaction.atomic():
+        if idempotency_key:
+            try:
+                with transaction.atomic():
+                    AgentMessage.objects.create(
+                        session_id=session_pk,
+                        role=AgentMessage.Role.USER,
+                        content=user_message,
+                        turn_no=turn_no,
+                        idempotency_key=idempotency_key,
+                    )
+            except IntegrityError as exc:
+                # 只把「幂等键唯一约束冲突」当成重复。其它完整性错误（外键：会话刚好被
+                # 删了；非空：字段被改成必填）必须继续上抛——把它们一起报成
+                # 「这条已经提交过了」，会让真故障看起来像用户操作失误。
+                if "agent_msg_idempotency_uniq" not in str(exc):
+                    raise
+                # 并发重复（另一个 worker 刚插了同键那一行）：预期内的去重结论，不是故障。
+                logger.info("用户消息幂等键命中并发重复 session=%s key=%s", session_pk, idempotency_key)
+                return False
+        else:
+            AgentMessage.objects.create(
+                session_id=session_pk,
                 role=AgentMessage.Role.USER,
                 content=user_message,
                 turn_no=turn_no,
-                idempotency_key=idempotency_key,
             )
-        except IntegrityError as exc:
-            # 只把「幂等键唯一约束冲突」当成重复。其它完整性错误（外键：会话刚好被
-            # 删了；非空：字段被改成必填）必须继续上抛——把它们一起报成
-            # 「这条已经提交过了」，会让真故障看起来像用户操作失误。
-            if "agent_msg_idempotency_uniq" not in str(exc):
-                raise
-            # 并发重复（另一个 worker 刚插了同键那一行）：预期内的去重结论，不是故障。
-            logger.info("用户消息幂等键命中并发重复 session=%s key=%s", session.pk, idempotency_key)
-            return False
-    else:
-        await AgentMessage.objects.acreate(
-            session=session,
-            role=AgentMessage.Role.USER,
-            content=user_message,
-            turn_no=turn_no,
-        )
-    updates: dict[str, Any] = {"updated_at": timezone.now()}
-    if not session.title:
-        updates["title"] = auto_title(user_message)
-    await AgentSession.objects.filter(pk=session.pk).aupdate(**updates)
+        updates: dict[str, Any] = {"updated_at": timezone.now()}
+        if title_update is not None:
+            updates["title"] = title_update
+        AgentSession.objects.filter(pk=session_pk).update(**updates)
     return True
 
 
@@ -537,7 +571,7 @@ async def stream_chat(
     if context is None:
         try:
             context = await prepare_context(session=session, user_id=user_id, user_message=user_message)
-        except Exception as exc:
+        except (ObjectDoesNotExist, ValueError) as exc:
             logger.exception("为用户 %s 铸造 agent 凭证失败，拒绝本轮对话", user_id)
             # 投影而不是手写：这个 code（``auth_failed``）是前端「该重新登录还是
             # 找管理员」的唯一依据，手写一份就多一处拼写会漂。
@@ -545,6 +579,12 @@ async def stream_chat(
             # 顺着 SSE 推给浏览器就是 py/stack-trace-exposure（本仓库门禁阈值 0）。
             # 分类由 ``code=auth_failed`` 承载（前端只认它），原文由上一行 logger.exception 留档。
             yield project(AuthFailedError(reason="准备执行身份时失败，详见服务端日志"), agent=backend.kind)
+            return
+        except Exception as exc:
+            # 非身份故障（DB 抖断 / 技能展开读取失败等）不能投影成 auth_failed：
+            # 那会把服务端故障说成「重新登录或找管理员」。
+            logger.exception("为用户 %s 准备本轮上下文失败，拒绝本轮对话", user_id)
+            yield project(exc, agent=backend.kind)
             return
 
     session_id = str(session.session_id)
@@ -571,7 +611,7 @@ async def stream_chat(
     # ``prepare_context`` 里写会写错行（那时本轮 user 消息还没建，最近一条是上一轮的）。
     # 留痕不改 ``content``：审计要看到律师原话，而不是展开后的 <skill> 块。
     if context.expanded_skill is not None:
-        await _stamp_expanded_skill(session, context.expanded_skill)
+        await _stamp_expanded_skill(session, context.expanded_skill, turn_no=turn_no)
 
     bus = get_bus()
     # 多栏并答时**只有编排层**订阅总线（``subscribe_external=False``）：

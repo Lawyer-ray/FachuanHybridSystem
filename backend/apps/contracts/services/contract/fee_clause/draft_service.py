@@ -18,9 +18,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -50,6 +51,31 @@ __all__ = [
 
 #: 缺 ``risk_rate`` 时骨架里写的留白标记（与 ``fee_terms_service`` 全风险/半风险分支逐字一致）。
 RISK_RATE_PLACEHOLDER = "[风险比例待定]"
+
+#: AI 输出必须保留的骨架措辞（缺任何一段都视为没按骨架起草）
+_REQUIRED_CLAUSE_PHRASES: tuple[str, ...] = (
+    "本合同为风险代理收费",
+    "自甲方通过诉讼、和解、调解、执行、案外收款等途径收到相关款项的5日内",
+    "按照实际收款金额的",
+    "支付风险律师费",
+)
+_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+
+
+def _normalize_risk_rate(value: Decimal | str | None) -> Decimal | None:
+    """风险比例只接受 0 < rate <= 100；非法值按未填写处理，绝不原样写进条款或 prompt。"""
+    if value is None or value == "":
+        return None
+    try:
+        rate = Decimal(str(value).strip())
+        if rate.is_nan() or rate.is_infinite():
+            return None
+        if rate <= 0 or rate > 100:
+            return None
+    except (InvalidOperation, ValueError):
+        return None
+    return rate
+
 
 #: 骨架留白标记：与 ``fee_terms_service`` 三个分支的空白同形（比例未定 / 固定金额未定）。
 #: 任意一个出现在骨架里，就说明这段条款还不能直接签——交给 AI 补，或让律师回头填值。
@@ -150,8 +176,10 @@ def build_full_risk_baseline(*, risk_rate: Decimal | str | None) -> str:
 
     措辞与 ``fee_terms_service._generate_full_risk_fee_terms`` **逐字一致**（含「缺比例写
     ``[风险比例待定]``」这条规则，以及 ``if risk_rate`` 把 ``0`` 也当未填的既有取舍）。
+    超出 0-100 的比例（如 150/-5/999）视为未填写，绝不拼成无效条款。
     """
-    risk_rate_str = str(risk_rate) if risk_rate else RISK_RATE_PLACEHOLDER
+    normalized_rate = _normalize_risk_rate(risk_rate)
+    risk_rate_str = str(normalized_rate) if normalized_rate is not None else RISK_RATE_PLACEHOLDER
     return (
         f"本合同为风险代理收费。自甲方通过诉讼、和解、调解、执行、案外收款等途径收到相关款项的5日内"
         f"按照实际收款金额的{risk_rate_str}%支付风险律师费。"
@@ -168,7 +196,8 @@ def _amount_text(value: Decimal | None) -> str:
 
 
 def _rate_text(value: Decimal | None) -> str:
-    return f"{value}%" if value is not None else "未填写"
+    normalized = _normalize_risk_rate(value)
+    return f"{normalized}%" if normalized is not None else "未填写"
 
 
 def build_user_prompt(request: FeeClauseInput, *, baseline: str) -> str:
@@ -234,10 +263,27 @@ async def _gateway_llm_call(prompt: str) -> FeeClauseDraft:
 
 
 def _needs_ai(baseline: str, request: FeeClauseInput) -> bool:
-    """要不要花一次 AI 调用：骨架有留白，或律师提了额外要求。"""
+    """要不要花一次 AI 调用：骨架有留白、律师已有自定义条款，或提了额外要求。"""
     if has_blank_placeholder(baseline):
         return True
+    if (request.custom_terms or "").strip():
+        return True
     return any((item or "").strip() for item in request.extra_requirements)
+
+
+def _validate_ai_clause(text: str, *, request: FeeClauseInput) -> str:
+    """校验 AI 返回的条款文本；通过返回空串，不通过返回原因（用于回落模板）。"""
+    if has_blank_placeholder(text):
+        return "仍含未填写的留白占位符"
+    for phrase in _REQUIRED_CLAUSE_PHRASES:
+        if phrase not in text:
+            return f"缺少骨架措辞「{phrase}」"
+    rate = _normalize_risk_rate(request.risk_rate)
+    if rate is not None:
+        mentioned = {Decimal(match) for match in _PERCENT_RE.findall(text)}
+        if rate not in mentioned:
+            return f"未保留律师填写的风险比例 {rate}%"
+    return ""
 
 
 class FeeClauseDraftService:
@@ -268,9 +314,13 @@ class FeeClauseDraftService:
                 suggest=str(compliance["suggest"]),
             )
 
-        baseline = build_full_risk_baseline(risk_rate=request.risk_rate)
+        normalized_rate = _normalize_risk_rate(request.risk_rate)
+        rate_warnings: list[str] = []
+        if request.risk_rate is not None and normalized_rate is None:
+            rate_warnings.append(f"风险比例「{request.risk_rate}」不在 0-100 范围内，已按未填写处理，请手工核对")
+        baseline = build_full_risk_baseline(risk_rate=normalized_rate)
         if not _needs_ai(baseline, request):
-            return FeeClauseDraftResult(text=baseline, source=SOURCE_TEMPLATE)
+            return FeeClauseDraftResult(text=baseline, source=SOURCE_TEMPLATE, warnings=list(rate_warnings))
 
         prompt = build_user_prompt(request, baseline=baseline)
         try:
@@ -281,18 +331,29 @@ class FeeClauseDraftService:
             # 响应体畸形是 ValueError。条款写不出来不能让律师什么也拿不到，所以这四类一律回落骨架。
             # 不写成 `except Exception`：Repo 的 exception-ratchet 会记一笔，而这一档确实不需要更宽。
             logger.warning("fee_clause.draft: AI 起草异常，回落模板骨架: %s", exc, exc_info=True)
-            return FeeClauseDraftResult(text=baseline, source=SOURCE_TEMPLATE, warnings=[AI_FAILURE_WARNING])
+            return FeeClauseDraftResult(
+                text=baseline, source=SOURCE_TEMPLATE, warnings=[*rate_warnings, AI_FAILURE_WARNING]
+            )
 
         text = (ai_draft.text or "").strip()
         if not text:
             logger.warning("fee_clause.draft: AI 返回空条款，回落模板骨架")
-            return FeeClauseDraftResult(text=baseline, source=SOURCE_TEMPLATE, warnings=[AI_FAILURE_WARNING])
+            return FeeClauseDraftResult(
+                text=baseline, source=SOURCE_TEMPLATE, warnings=[*rate_warnings, AI_FAILURE_WARNING]
+            )
+
+        invalid_reason = _validate_ai_clause(text, request=request)
+        if invalid_reason:
+            logger.warning("fee_clause.draft: AI 返回条款未通过骨架校验（%s），回落模板骨架", invalid_reason)
+            return FeeClauseDraftResult(
+                text=baseline, source=SOURCE_TEMPLATE, warnings=[*rate_warnings, AI_FAILURE_WARNING]
+            )
 
         return FeeClauseDraftResult(
             text=text,
             source=SOURCE_AI,
             added=[str(item) for item in ai_draft.added if str(item).strip()],
-            warnings=[str(item) for item in ai_draft.warnings if str(item).strip()],
+            warnings=[str(item) for item in ai_draft.warnings if str(item).strip()] + rate_warnings,
         )
 
 

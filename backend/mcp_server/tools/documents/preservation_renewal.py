@@ -13,6 +13,7 @@ agent 只负责决定「先做哪件、参数是什么」。这样 agent 抽风�
 from __future__ import annotations
 
 import base64
+import copy
 import mimetypes
 import re
 from pathlib import Path
@@ -71,12 +72,13 @@ def update_renewal_draft(draft: dict[str, Any], changes: list[dict[str, Any]]) -
     《民诉法解释》487 条的期限口径自动重算（derivation 变为 computed），除非显式给了 freeze_end。
     """
     from apps.documents.services.generation.preservation_renewal.extractor import finalize_draft
-    from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft
+    from apps.documents.services.generation.preservation_renewal.schema import Measure, Person, RenewalDraft
 
     # 在**原始 dict** 上改，改完一次性交给 pydantic 校验。
     # 反过来（先 model_validate 再 setattr）会绕过校验：字符串日期能原样进模型，
     # 一直到 finalize 里算 add_months 才炸，而那时错误已经离现场很远了。
-    data: dict[str, Any] = {**draft}
+    # deepcopy：后续会写嵌套 applicant/respondents/measures，不能污染调用方入参。
+    data: dict[str, Any] = copy.deepcopy(draft)
     applied: list[str] = []
     for change in changes:
         path = str(change.get("path") or "").strip()
@@ -89,16 +91,26 @@ def update_renewal_draft(draft: dict[str, Any], changes: list[dict[str, Any]]) -
         value = change.get("value")
 
         if index is None:
-            if key is None and field in data:
-                data[field] = value
+            if key is None:
+                if field in RenewalDraft.model_fields and not isinstance(data.get(field), (dict, list)):
+                    data[field] = value
+                    applied.append(path)
+                continue
+            # 字典字段（目前只有 applicant）的子字段，如 applicant.name。
+            nested = data.get(field)
+            if field == "applicant" and isinstance(nested, dict) and key in Person.model_fields:
+                nested[key] = value
                 applied.append(path)
             continue
 
+        model_fields = {"measures": Measure.model_fields, "respondents": Person.model_fields}.get(field)
+        if model_fields is None or key not in model_fields:
+            continue
         collection = data.get(field)
         if not isinstance(collection, list):
             continue
         position = int(index)
-        if not 0 <= position < len(collection) or key is None:
+        if not 0 <= position < len(collection):
             continue
         row = collection[position]
         if not isinstance(row, dict):
@@ -108,23 +120,34 @@ def update_renewal_draft(draft: dict[str, Any], changes: list[dict[str, Any]]) -
 
     updated = RenewalDraft.model_validate(data)
 
-    window_changed = [
-        path for path in applied if path.endswith(("asset_type", "freeze_start", "term_months"))
-    ]
+    window_changed: list[int] = []
+    explicit_ends: set[int] = set()
+    for path in applied:
+        match = _PATH_RE.match(path)
+        if match is None or match.group("field") != "measures":
+            continue
+        position = match.group("index")
+        if position is None:
+            continue
+        if match.group("key") in ("asset_type", "freeze_start", "term_months"):
+            window_changed.append(int(position))
+        elif match.group("key") == "freeze_end":
+            explicit_ends.add(int(position))
+
     if not window_changed:
         # 与时限无关的修改不需要重算，直接返回，省得把 derivation 从 text 改成 computed
         updated.missing = finalize_draft(updated).missing
         return {**updated.model_dump(mode="json"), "changed": applied}
 
-    # 改了期限相关字段：先清掉旧止点，让 finalize 按新起始日重算
-    for path in window_changed:
-        match = _PATH_RE.match(path)
-        if match and match.group("index") is not None:
-            updated.measures[int(match.group("index"))].freeze_end = None
+    # 改了期限相关字段：先清掉旧止点，让 finalize 按新起始日重算；
+    # 同一次 changes 里显式给出的 freeze_end 保留，不被重算覆盖。
+    for position in window_changed:
+        if position in explicit_ends:
+            continue
+        updated.measures[position].freeze_end = None
 
     result = finalize_draft(updated)
     return {**result.model_dump(mode="json"), "changed": applied}
-
 
 def resolve_renewal_window(
     asset_type: str,
