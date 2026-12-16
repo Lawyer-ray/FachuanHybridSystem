@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 from lxml import html as lxml_html
+from lxml.etree import LxmlError
 from playwright.async_api import BrowserContext, Page
 
 from apps.core.services.browser import create_browser_async
@@ -23,8 +24,10 @@ from apps.core.services.browser import create_browser_async
 from ..auth.service import JtnAuthService
 from ..http_session import (
     build_client,
+    cached_cookies,
     cached_cookies_raw,
     http_login_cookies,
+    is_oa_login_page,
     resolve_session_cookies,
     to_context_cookie_list,
 )
@@ -42,6 +45,9 @@ _LIST_CURRENT_PAGE_FIELD = "currentPage"
 _SHORT_WAIT = 0.5
 _MEDIUM_WAIT = 1.5
 _AJAX_WAIT = 2.0
+
+# Playwright 兜底分页的硬上限（下一页按钮常驻可点或点击无效时防死循环）
+_MAX_FALLBACK_PAGES = 200
 
 
 from apps.oa_filing.services.oa_data_models import OACustomerData
@@ -121,30 +127,32 @@ class JtnClientImportScript:  # pragma: no cover
                 fallback_map = await self._fetch_customer_details_via_playwright_fallback(fallback_items)
                 for idx in failed_indexes:
                     resolved_details[idx] = fallback_map.get(all_items[idx].key_id)
-
-            for index, item in enumerate(all_items, start=1):
-                data = resolved_details[index - 1]
-                if data is None:
-                    data = OACustomerData(name=item.name, client_type=item.client_type)
-
-                logger.info("处理详情 [%d/%d]: %s", index, len(all_items), item.name)
-                self._emit_progress(
-                    "import_progress",
-                    index=index,
-                    total_count=len(all_items),
-                    discovered_count=len(all_items),
-                    name=item.name,
-                    message=f"正在导入当事人 ({index}/{len(all_items)})",
-                )
-                yield data
-
-            self._emit_progress("import_collected", total_count=len(all_items), message="当事人详情提取完成")
-            logger.info("客户导入完成，共处理 %d 个客户", len(all_items))
-            return
         except Exception as exc:
             logger.warning("HTTP 客户导入异常，回退 Playwright 全量流程: %s", exc, exc_info=True)
             async for item in self._run_via_playwright(limit=limit):
                 yield item
+            return
+
+        # 开始 yield 之后不再回退 Playwright：进度回调等非发现阶段异常若触发全量重跑，
+        # 已产出的客户会被重复 yield。
+        for index, item in enumerate(all_items, start=1):
+            data = resolved_details[index - 1]
+            if data is None:
+                data = OACustomerData(name=item.name, client_type=item.client_type)
+
+            logger.info("处理详情 [%d/%d]: %s", index, len(all_items), item.name)
+            self._emit_progress(
+                "import_progress",
+                index=index,
+                total_count=len(all_items),
+                discovered_count=len(all_items),
+                name=item.name,
+                message=f"正在导入当事人 ({index}/{len(all_items)})",
+            )
+            yield data
+
+        self._emit_progress("import_collected", total_count=len(all_items), message="当事人详情提取完成")
+        logger.info("客户导入完成，共处理 %d 个客户", len(all_items))
 
     async def _run_via_playwright(
         self, *, limit: int | None = None
@@ -158,12 +166,19 @@ class JtnClientImportScript:  # pragma: no cover
             await self._navigate_to_client_list()
 
             all_items: list[CustomerListItem] = []
+            seen_key_ids: set[str] = set()
             page_index = 0
             while True:
                 items = await self._extract_page_customers()
                 page_index += 1
-                all_items.extend(items)
-                logger.info("本页共 %d 个客户，已累计 %d 个", len(items), len(all_items))
+                new_items: list[CustomerListItem] = []
+                for item in items:
+                    if item.key_id in seen_key_ids:
+                        continue
+                    seen_key_ids.add(item.key_id)
+                    new_items.append(item)
+                all_items.extend(new_items)
+                logger.info("本页共 %d 个客户（新增 %d），已累计 %d 个", len(items), len(new_items), len(all_items))
                 self._emit_progress(
                     "discovery_progress",
                     page=page_index,
@@ -181,6 +196,13 @@ class JtnClientImportScript:  # pragma: no cover
                         discovered_count=len(all_items),
                         message=f"已达到导入上限 {limit} 条",
                     )
+                    break
+
+                if not new_items:
+                    logger.warning("本页无新增客户，停止翻页以避免重复累积")
+                    break
+                if page_index >= _MAX_FALLBACK_PAGES:
+                    logger.warning("Playwright 客户列表达到最大页数 %d，停止翻页", _MAX_FALLBACK_PAGES)
                     break
 
                 if not await self._click_next_page():
@@ -241,6 +263,7 @@ class JtnClientImportScript:  # pragma: no cover
 
         async with build_client(cookies=shared_cookies) as client:
             form_state = await self._load_client_list_form_state(client)
+            full_page_size = form_state.page_size
             max_pages = self._resolve_total_pages(form_state.total_count, form_state.page_size)
             page_index = 1
 
@@ -250,11 +273,13 @@ class JtnClientImportScript:  # pragma: no cover
                     form_state=form_state,
                     page_index=page_index,
                 )
+                new_count = 0
                 for item in page_items:
                     if item.key_id in seen_key_ids:
                         continue
                     seen_key_ids.add(item.key_id)
                     all_items.append(item)
+                    new_count += 1
 
                 logger.info("HTTP 客户列表第 %d 页：本页=%d，累计=%d", page_index, len(page_items), len(all_items))
                 self._emit_progress(
@@ -278,9 +303,12 @@ class JtnClientImportScript:  # pragma: no cover
 
                 if not page_items:
                     break
+                if new_count == 0:
+                    break
                 if max_pages and page_index >= max_pages:
                     break
-                if form_state.page_size > 0 and len(page_items) < form_state.page_size:
+                # 用原始行数判末页：page_items 是过滤后的有效行，单行被过滤就 break 会丢后续页
+                if full_page_size > 0 and form_state.page_size < full_page_size:
                     break
                 page_index += 1
 
@@ -469,6 +497,8 @@ class JtnClientImportScript:  # pragma: no cover
         )
         response = await client.get(detail_url)
         response.raise_for_status()
+        if is_oa_login_page(response.url, response.text):
+            raise RuntimeError("OA 会话无效（客户详情页跳转登录）")
         text = self._extract_text_from_html(response.text)
         return self._parse_customer_detail_text(item.name, item.client_type, text)
 
@@ -550,12 +580,12 @@ class JtnClientImportScript:  # pragma: no cover
             logger.warning("解析客户详情异常 %s: %s", customer_name, exc)
 
         logger.info(
-            "解析客户详情完成: %s, type=%s, phone=%s, address=%s, id=%s",
+            "解析客户详情完成: %s, type=%s, 已提取字段: phone=%s, address=%s, id=%s",
             data.name,
             data.client_type,
-            data.phone,
-            data.address,
-            data.id_number,
+            bool(data.phone),
+            bool(data.address),
+            bool(data.id_number),
         )
         return data
 
@@ -618,17 +648,34 @@ class JtnClientImportScript:  # pragma: no cover
 
     async def _login(self) -> None:  # pragma: no cover
         """缓存 cookies 优先（保留 domain/path），失效则 HTTP 账密登录，注入 Playwright context。"""
+        assert self._context is not None
         cached = cached_cookies_raw(self._auth)
-        if cached:
-            assert self._context is not None
+        if cached and await self._cached_session_valid():
             await inject_to_context(self._context, cached)
             logger.info("使用缓存 cookies 注入 Playwright context（%d 个）", len(cached))
             return
+        if cached:
+            logger.info("缓存 cookies 已失效，回退 HTTP 账密登录")
 
         cookies = await http_login_cookies(self._auth)
-        assert self._context is not None
         await inject_to_context(self._context, to_context_cookie_list(cookies))
         logger.info("HTTP 登录成功，cookie 已注入 Playwright context（%d 个）", len(cookies))
+
+    async def _cached_session_valid(self) -> bool:  # pragma: no cover
+        """探测磁盘缓存会话是否仍被 OA 接受（expires=-1 的会话可能在服务端已失效）。"""
+        cookies = cached_cookies(self._auth)
+        if not cookies:
+            return False
+        try:
+            async with build_client(cookies=cookies) as client:
+                response = await client.get(_CLIENT_LIST_URL)
+            response.raise_for_status()
+            if is_oa_login_page(response.url, response.text):
+                return False
+            self._extract_client_list_form_state(html_text=response.text, base_url=str(response.url))
+            return True
+        except (httpx.HTTPError, RuntimeError, LxmlError):
+            return False
 
     async def _navigate_to_client_list(self) -> None:  # pragma: no cover
         """导航到客户列表页。"""
@@ -700,19 +747,15 @@ class JtnClientImportScript:  # pragma: no cover
 
         except Exception as exc:
             logger.warning("提取客户详情异常 %s: %s", item.name, exc)
-            return OACustomerData(name=item.name, client_type=item.client_type)
+            return None
 
     async def _parse_customer_detail(self, customer_name: str, client_type: str) -> OACustomerData:  # pragma: no cover
-        """解析客户详情页，提取字段。"""
+        """解析客户详情页，提取字段（异常交给调用方判失败，不返回空壳成功值）。"""
         page = self._page
         assert page is not None
 
-        try:
-            text = await page.inner_text("body")
-            return self._parse_customer_detail_text(customer_name, client_type, text)
-        except Exception as exc:
-            logger.warning("解析客户详情异常 %s: %s", customer_name, exc)
-            return OACustomerData(name=customer_name, client_type=client_type)
+        text = await page.inner_text("body")
+        return self._parse_customer_detail_text(customer_name, client_type, text)
 
     async def _click_next_page(self) -> bool:  # pragma: no cover
         """点击下一页按钮。"""

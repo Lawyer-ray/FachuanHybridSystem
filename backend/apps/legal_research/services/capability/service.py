@@ -156,7 +156,12 @@ class LegalResearchCapabilityService:  # pragma: no cover
 
         acquired = self._DIRECT_SEMAPHORE.acquire(timeout=self.DIRECT_CONCURRENCY_WAIT_SECONDS)
         if not acquired:
-            self._mark_failure_circuit(credential_id=credential.id)
+            # 本地并发饱和不是凭证源故障，不能写熔断（否则 busy 3 次就把该凭证降级 3 分钟）
+            task.status = LegalResearchTaskStatus.FAILED
+            task.message = "能力调用繁忙（并发已满）"
+            task.error = "capability busy"
+            task.finished_at = timezone.now()
+            task.save(update_fields=["status", "message", "error", "finished_at", "updated_at"])
             LegalResearchTaskEventService.record_event(
                 task_id=task.id,
                 stage="search",
@@ -308,25 +313,32 @@ class LegalResearchCapabilityService:  # pragma: no cover
         )
 
         if key:
-            self._save_idempotent_response(user=user, idempotency_key=key, response=response)
+            self._save_idempotent_response(user=user, idempotency_key=key, body_hash=body_hash, response=response)
         self._clear_failure_circuit(credential_id=credential.id)
         return response
 
     def _resolve_credential(self, *, payload: AgentSearchRequestV1, user: Any | None) -> Any:  # pragma: no cover
-        if user is None:
-            raise PermissionDenied(message="请先登录", code="PERMISSION_DENIED")
+        from apps.legal_research.services.credential_resolver import resolve_weike_credential_id
+
+        # 与 REST / 综合结论同一解析口径：credential_id 可省略，省略时自动挑本所威科账号；
+        # user=None 表示后台/进程内系统调用（如文档审查的类案证据），不做律所过滤但仍只认威科凭证。
+        credential_id = resolve_weike_credential_id(user=user, explicit=payload.credential_id)
+        if credential_id is None:
+            if user is None:
+                raise PermissionDenied(message="请先登录", code="PERMISSION_DENIED")
+            raise NotFoundError("未找到可用的wkxx账号凭证")
 
         credential_model = _get_account_credential_model()
         credential = (
-            credential_model.objects.select_related("lawyer", "lawyer__law_firm")
-            .filter(id=payload.credential_id)
-            .first()
+            credential_model.objects.select_related("lawyer", "lawyer__law_firm").filter(id=credential_id).first()
         )
         if credential is None:
             raise NotFoundError("账号凭证不存在")
 
-        if not user.is_superuser and credential.lawyer.law_firm_id != user.law_firm_id:
-            raise PermissionDenied(message="无权限使用该账号凭证", code="PERMISSION_DENIED")
+        if user is not None and not getattr(user, "is_superuser", False):
+            # 双方 law_firm_id 同为 None 时相等放行会变成跨人 NULL 绕过，必须显式拒绝
+            if credential.lawyer.law_firm_id is None or credential.lawyer.law_firm_id != user.law_firm_id:
+                raise PermissionDenied(message="无权限使用该账号凭证", code="PERMISSION_DENIED")
 
         if not self._task_service._is_weike_credential(credential):
             raise ValidationException("当前仅支持wkxx账号，请选择wkxx凭证")
@@ -386,8 +398,14 @@ class LegalResearchCapabilityService:  # pragma: no cover
         count_key = self._failure_circuit_key(kind="failure_count", credential_id=credential_id)
         open_key = self._failure_circuit_key(kind="open_until", credential_id=credential_id)
         try:
-            count = int(cache.get(count_key) or 0) + 1
-            cache.set(count_key, count, timeout=self.FAILURE_CIRCUIT_COOLDOWN_SECONDS)
+            if cache.add(count_key, 1, timeout=self.FAILURE_CIRCUIT_COOLDOWN_SECONDS):
+                count = 1
+            else:
+                try:
+                    count = int(cache.incr(count_key))
+                except (NotImplementedError, ValueError):
+                    count = int(cache.get(count_key) or 0) + 1
+                    cache.set(count_key, count, timeout=self.FAILURE_CIRCUIT_COOLDOWN_SECONDS)
             if count >= self.FAILURE_CIRCUIT_THRESHOLD:
                 cache.set(
                     open_key,
@@ -423,8 +441,6 @@ class LegalResearchCapabilityService:  # pragma: no cover
                 code="IDEMPOTENCY_CONFLICT",
                 errors={"idempotency_key": idempotency_key},
             )
-        if not existing_signature:
-            cache.set(signature_key, body_hash, timeout=self.IDEMPOTENCY_TTL_SECONDS)
         cached = cache.get(response_key)
         if not cached:
             return None
@@ -435,9 +451,17 @@ class LegalResearchCapabilityService:  # pragma: no cover
         return None
 
     def _save_idempotent_response(  # pragma: no cover
-        self, *, user: Any | None, idempotency_key: str, response: AgentSearchResponseV1
+        self,
+        *,
+        user: Any | None,
+        idempotency_key: str,
+        body_hash: str,
+        response: AgentSearchResponseV1,
     ) -> None:
+        # 签名与响应一起在成功后才写：失败/超时请求不占住 key，后续同 key 换 body 不会误报冲突
+        signature_key = self._cache_key(kind="idempotency_signature", user=user, idempotency_key=idempotency_key)
         response_key = self._cache_key(kind="idempotency_response", user=user, idempotency_key=idempotency_key)
+        cache.set(signature_key, body_hash, timeout=self.IDEMPOTENCY_TTL_SECONDS)
         cache.set(response_key, response.model_dump(), timeout=self.IDEMPOTENCY_TTL_SECONDS)
 
 
