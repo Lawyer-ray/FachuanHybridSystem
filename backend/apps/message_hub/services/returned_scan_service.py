@@ -683,7 +683,7 @@ class ReturnedScanService:
                 errors={"case_id": case_id, "contract_id": contract_id},
             )
 
-        match = self._confirm_target(case_id=case_id, contract_id=contract_id)
+        match = self._confirm_target(case_id=case_id, contract_id=contract_id, user=user)
         segments = list(filing.segments or [])
         if not segments:
             raise ValidationException(
@@ -742,9 +742,12 @@ class ReturnedScanService:
         )
         return filing
 
-    def _confirm_target(self, *, case_id: int | None, contract_id: int | None) -> _MatchOutcome:
+    def _confirm_target(
+        self, *, case_id: int | None, contract_id: int | None, user: Any | None = None
+    ) -> _MatchOutcome:
         """人工指定的目标 → 统一的 :class:`_MatchOutcome`（后续落盘与通知都走同一份形状）。"""
         if contract_id is not None:
+            self._ensure_contract_access(contract_id=int(contract_id), user=user)
             name = _contract_name(int(contract_id))
             if not name:
                 raise NotFoundError(
@@ -1211,6 +1214,9 @@ class ReturnedScanService:
         """
         from apps.contracts.services.folder.folder_binding_service import FolderBindingService
 
+        # 下层 get_binding 的 _require_owner 只查存在不校验权限 → 这里先过合同行级 ACL，
+        # 防止来源管理者把回传件写进别人的合同卷宗（B185-01）。
+        self._ensure_contract_access(contract_id=contract_id, user=user)
         binding = FolderBindingService().get_binding(owner_id=contract_id, user=user)
         binding_path = getattr(binding, "resolved_folder_path", None) or getattr(binding, "folder_path", "") or ""
         if not str(binding_path).strip():
@@ -1282,6 +1288,18 @@ class ReturnedScanService:
                     )
                 )
         return items
+
+    @staticmethod
+    def _ensure_contract_access(*, contract_id: int, user: Any | None) -> None:
+        """合同目标行级 ACL（复用 ContractAccessPolicy；无操作人按无权限 fail-closed）。"""
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+        from apps.organization.middleware import get_or_compute_org_access
+
+        ContractAccessPolicy().ensure_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=get_or_compute_org_access(user) if user is not None else None,
+        )
 
     def _source_lawyer(self, msg: InboxMessage) -> Any | None:
         """落盘用的「操作人」= 来源凭证的律师（``AUTH_USER_MODEL`` 就是 ``Lawyer``）。

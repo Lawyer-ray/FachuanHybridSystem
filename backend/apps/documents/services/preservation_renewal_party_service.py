@@ -36,6 +36,19 @@ _COMPARE_FIELDS: dict[str, str] = {
 _SYNCABLE = frozenset({"name", "address", "phone", "legal_rep"})
 
 
+def _ensure_client_permission(user: Any | None, perm: str, message: str) -> None:
+    """端点带 user 时校验客户模块功能权限（Client 无行级归属字段，权限即门禁）。
+
+    不传 user 的进程内/单测调用保持旧行为（与 ``ClientQueryFacade`` 的 ``user is None``
+    口径一致）；HTTP 端点必须把请求用户传进来。
+    """
+    if user is None:
+        return
+    from apps.client.services.client_access_policy import ClientAccessPolicy
+
+    ClientAccessPolicy().ensure_has_perm(user, perm, message)
+
+
 def _normalize(value: str) -> str:
     """比对前归一化：全角/半角空格、多余空白、常见标点差异一律抹平。
 
@@ -110,8 +123,9 @@ def _diff_one(person: Person, role: str, index: int) -> dict[str, Any] | None:
     }
 
 
-def diff_parties(draft: RenewalDraft) -> list[dict[str, Any]]:
+def diff_parties(draft: RenewalDraft, *, user: Any | None = None) -> list[dict[str, Any]]:
     """列出识别结果与系统档案不一致的当事人（不一致才返回）。"""
+    _ensure_client_permission(user, "client.view_client", "无权限查看客户")
     items: list[dict[str, Any]] = []
     applicant = _diff_one(draft.applicant, "applicant", -1)
     if applicant:
@@ -123,12 +137,13 @@ def diff_parties(draft: RenewalDraft) -> list[dict[str, Any]]:
     return items
 
 
-def apply_party_updates(items: list[dict[str, Any]]) -> dict[str, Any]:
+def apply_party_updates(items: list[dict[str, Any]], *, user: Any | None = None) -> dict[str, Any]:
     """按律师勾选的结果写回当事人档案，返回实际改了哪些字段。
 
     空值一律跳过（``_SYNCABLE`` 之外的字段也跳过）：这个函数唯一的破坏性风险就是
     "用缺失值覆盖已有数据"，所以入口处就把这条路堵死。
     """
+    _ensure_client_permission(user, "client.change_client", "无权限更新该客户")
     updated: list[dict[str, Any]] = []
     for item in items:
         client_id = item.get("client_id")

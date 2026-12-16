@@ -5,6 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from apps.core.exceptions import ExternalServiceError
 from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.service import LLMService
 
@@ -195,7 +196,7 @@ class ContractReviewer:  # pragma: no cover
                 max_tokens=32768,
                 fallback=True,
             )
-            return _parse_revision_response(resp.content)
+            return _parse_revision_response(resp.content, strict=True)
         except Exception:
             # S27-03（2026-11-23 二轮审计）：这里原来 `return []` 把 LLM 失败**吞成空结果**，
             # 上游 `review_service` 的「两项并行任务全失败就抛 ContractReviewError → 任务 FAILED」
@@ -326,7 +327,7 @@ def _build_report_prompt(text: str, represented_party: str, party_a: str, party_
 
 
 # ↓↓ 由 ContractReviewer 下沉的模块级纯函数（四层架构静态方法棘轮）
-def _parse_revision_response(response_text: str) -> list[ReviewResult]:  # pragma: no cover
+def _parse_revision_response(response_text: str, *, strict: bool = False) -> list[ReviewResult]:  # pragma: no cover
     text = response_text.strip()
     if "```" in text:
         start = text.find("[")
@@ -341,9 +342,19 @@ def _parse_revision_response(response_text: str) -> list[ReviewResult]:  # pragm
         data = _try_fix_truncated_json(text)
         if data is None:
             logger.warning("合同审查 JSON 解析失败: %s", text[:200])
+            if strict:
+                raise ExternalServiceError(
+                    message="合同审查响应不是合法 JSON，无法确认审查结论",
+                    code="CONTRACT_REVIEW_BAD_RESPONSE",
+                ) from None
             return []
 
     if not isinstance(data, list):
+        if strict:
+            raise ExternalServiceError(
+                message="合同审查响应不是 JSON 数组，无法确认审查结论",
+                code="CONTRACT_REVIEW_BAD_RESPONSE",
+            )
         return []
 
     results: list[ReviewResult] = []

@@ -541,7 +541,7 @@ async def diff_renewal_parties(request: HttpRequest, draft: RenewalDraft) -> Par
     """
     from apps.documents.services.preservation_renewal_party_service import diff_parties
 
-    items = await sync_to_async(diff_parties)(draft)
+    items = await sync_to_async(diff_parties)(draft, user=_request_user(request))
     return PartyDiffListOut(items=[PartyDiffOut(**item) for item in items])
 
 
@@ -555,7 +555,7 @@ async def sync_renewal_parties(request: HttpRequest, payload: PartySyncIn) -> Pa
     from apps.documents.services.preservation_renewal_party_service import apply_party_updates
 
     items = [{"client_id": item.client_id, "fields": item.fields} for item in payload.items]
-    result = await sync_to_async(apply_party_updates)(items)
+    result = await sync_to_async(apply_party_updates)(items, user=_request_user(request))
     return PartySyncOut(updated=int(result.get("updated") or 0))
 
 
