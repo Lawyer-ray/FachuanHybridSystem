@@ -4,15 +4,18 @@
 // 每连接：读一行 JSON（`\n` 分隔）→ 处理 → 回写一行 JSON（`\n` 结尾）→ close。
 //
 // 协议（契约见 docs/analysis/macos-perf-2026-12-16/CONTRACT.md §4.2）：
-//   请求: {"schema_version":1, "op":"healthz"|"layout_page"|"rasterize", "timeout_ms":..., "payload":{...}}
+//   请求: {"schema_version":1, "op":"healthz"|"layout_page"|"rasterize"|"preprocess", "timeout_ms":..., "payload":{...}}
 //   响应: {"ok":true,  "schema_version":1, "result":{...}}
 //         {"ok":false, "schema_version":1, "error":{"code":"...","message":"..."}}
 //
-// 隐私约束：任何日志都不输出 OCR 文本与 pdf_path，只输出 op / 页号 / 块数 / 字数 / 耗时。
+// 隐私约束：任何日志都不输出 OCR 文本、图片路径与 pdf_path，只输出 op / 页号 / 块数 / 字数 / 耗时 / 数字统计。
 // 构建：bash scripts/macos_accel/build.sh → scripts/macos_accel/bin/fachuan-macos-accel
 
+import Accelerate
 import CoreGraphics
+import CoreImage
 import Foundation
+import ImageIO
 import Vision
 
 let SCHEMA_VERSION = 1
@@ -304,6 +307,193 @@ func documentTableGrids(from observations: [DocumentObservation], pageNo: Int) -
     return grids
 }
 
+// MARK: - 图像预处理算子（Accelerate vImage + CoreImage + Vision，Phase 3 切片 C）
+
+// 方向分类器张量边长：只产出形状描述，不真的物化 float 数组。
+let TENSOR_SIDE = 384
+
+func rounded2(_ value: Double) -> Double {
+    return (value * 100).rounded() / 100
+}
+
+func parsePreprocessArgs(_ payload: [String: Any]) throws -> String {
+    guard let path = payload["image_path"] as? String, !path.isEmpty else {
+        throw SidecarError(code: "invalid_payload", message: "缺少 image_path")
+    }
+    if let raw = payload["mode"] {
+        guard let mode = raw as? String, mode == "auto" else {
+            throw SidecarError(code: "invalid_payload", message: "mode 仅支持 auto")
+        }
+    }
+    return path
+}
+
+struct PreprocessInput {
+    let image: CGImage
+    let orientationValue: Int
+}
+
+func loadImageForPreprocess(path: String) throws -> PreprocessInput {
+    guard FileManager.default.fileExists(atPath: path) else {
+        throw SidecarError(code: "image_open_failed", message: "图片文件不存在")
+    }
+    let url = URL(fileURLWithPath: path)
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        CGImageSourceGetCount(source) > 0
+    else {
+        throw SidecarError(code: "image_open_failed", message: "无法打开图片")
+    }
+    guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        throw SidecarError(code: "image_decode_failed", message: "无法解码图片")
+    }
+    guard image.width > 0, image.height > 0 else {
+        throw SidecarError(code: "image_decode_failed", message: "图片尺寸为 0")
+    }
+    guard image.width * image.height <= MAX_PIXELS else {
+        throw SidecarError(code: "image_too_large", message: "\(image.width)x\(image.height) 超出像素上限 \(MAX_PIXELS)")
+    }
+    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+    let rawOrientation = (properties?[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue ?? 1
+    let orientationValue = (1...8).contains(rawOrientation) ? rawOrientation : 1
+    return PreprocessInput(image: image, orientationValue: orientationValue)
+}
+
+/// EXIF 方向归一：orientation=1 直接返回原图；其余用 `CIImage.oriented(forExifOrientation:)` 转正（宽高随之交换）。
+func normalizeExifOrientation(_ image: CGImage, orientationValue: Int) throws -> CGImage {
+    guard orientationValue != 1 else { return image }
+    let oriented = CIImage(cgImage: image).oriented(forExifOrientation: Int32(orientationValue))
+    let context = CIContext(options: nil)
+    guard let normalized = context.createCGImage(oriented, from: oriented.extent) else {
+        throw SidecarError(code: "preprocess_failed", message: "EXIF 方向归一失败")
+    }
+    return normalized
+}
+
+/// 倾斜角检测：Vision `VNDetectHorizonRequest` 的 `angle`（弧度）→ 度；无结果/请求失败返回 nil（响应 skew_deg 为 null）。
+func detectSkewDegrees(_ image: CGImage) -> Double? {
+    let request = VNDetectHorizonRequest()
+    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        return nil
+    }
+    guard let angle = request.results?.first?.angle else { return nil }
+    return Double(angle) * 180.0 / .pi
+}
+
+/// 转 8 位灰度平面缓冲（白底，Alpha 透明区不拖垮直方图）。
+func grayPixels(of image: CGImage) throws -> [UInt8] {
+    let width = image.width
+    let height = image.height
+    var pixels = [UInt8](repeating: 0, count: width * height)
+    let colorSpace = CGColorSpaceCreateDeviceGray()
+    let drawn: Bool = pixels.withUnsafeMutableBytes { raw in
+        guard
+            let ctx = CGContext(
+                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width, space: colorSpace, bitmapInfo: CGImageAlphaInfo.none.rawValue)
+        else { return false }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return true
+    }
+    guard drawn else {
+        throw SidecarError(code: "preprocess_failed", message: "无法创建灰度位图上下文")
+    }
+    return pixels
+}
+
+func meanLuma(_ histogram: [vImagePixelCount]) -> Double {
+    var total = 0.0
+    var weighted = 0.0
+    for (value, count) in histogram.enumerated() {
+        let n = Double(count)
+        total += n
+        weighted += n * Double(value)
+    }
+    return total > 0 ? weighted / total : 0
+}
+
+/// 自适应对比度增强（`vImageContrastStretch_Planar8` 直方图拉伸）前后平均亮度（0..255）。
+func contrastStretchMetrics(pixels: inout [UInt8], width: Int, height: Int) throws -> (
+    before: Double, after: Double
+) {
+    var stretched = [UInt8](repeating: 0, count: pixels.count)
+    var meanBefore = 0.0
+    var meanAfter = 0.0
+    try pixels.withUnsafeMutableBytes { srcRaw in
+        try stretched.withUnsafeMutableBytes { dstRaw in
+            var src = vImage_Buffer(
+                data: srcRaw.baseAddress, height: vImagePixelCount(height),
+                width: vImagePixelCount(width), rowBytes: width)
+            var dst = vImage_Buffer(
+                data: dstRaw.baseAddress, height: vImagePixelCount(height),
+                width: vImagePixelCount(width), rowBytes: width)
+            var histogramBefore = [vImagePixelCount](repeating: 0, count: 256)
+            var err = vImageHistogramCalculation_Planar8(&src, &histogramBefore, vImage_Flags(kvImageNoFlags))
+            guard err == kvImageNoError else {
+                throw SidecarError(code: "preprocess_failed", message: "直方图计算失败 err=\(err)")
+            }
+            meanBefore = meanLuma(histogramBefore)
+            err = vImageContrastStretch_Planar8(&src, &dst, vImage_Flags(kvImageNoFlags))
+            guard err == kvImageNoError else {
+                throw SidecarError(code: "preprocess_failed", message: "对比度拉伸失败 err=\(err)")
+            }
+            var histogramAfter = [vImagePixelCount](repeating: 0, count: 256)
+            err = vImageHistogramCalculation_Planar8(&dst, &histogramAfter, vImage_Flags(kvImageNoFlags))
+            guard err == kvImageNoError else {
+                throw SidecarError(code: "preprocess_failed", message: "直方图计算失败 err=\(err)")
+            }
+            meanAfter = meanLuma(histogramAfter)
+        }
+    }
+    return (meanBefore, meanAfter)
+}
+
+/// 384×384 张量预处理：BGRA 位图 + `vImageScale_ARGB8888` 高质缩放，只返回形状描述。
+func prepareTensor(_ image: CGImage, side: Int) throws -> [Int] {
+    let width = image.width
+    let height = image.height
+    let rowBytes = width * 4
+    var source = [UInt8](repeating: 0, count: rowBytes * height)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGBitmapInfo(
+        rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+    let drawn: Bool = source.withUnsafeMutableBytes { raw in
+        guard
+            let ctx = CGContext(
+                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: rowBytes, space: colorSpace, bitmapInfo: bitmapInfo.rawValue)
+        else { return false }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return true
+    }
+    guard drawn else {
+        throw SidecarError(code: "preprocess_failed", message: "无法创建张量源位图上下文")
+    }
+    let dstRowBytes = side * 4
+    var target = [UInt8](repeating: 0, count: dstRowBytes * side)
+    try source.withUnsafeMutableBytes { srcRaw in
+        try target.withUnsafeMutableBytes { dstRaw in
+            var src = vImage_Buffer(
+                data: srcRaw.baseAddress, height: vImagePixelCount(height),
+                width: vImagePixelCount(width), rowBytes: rowBytes)
+            var dst = vImage_Buffer(
+                data: dstRaw.baseAddress, height: vImagePixelCount(side), width: vImagePixelCount(side),
+                rowBytes: dstRowBytes)
+            let err = vImageScale_ARGB8888(&src, &dst, nil, vImage_Flags(kvImageHighQualityResampling))
+            guard err == kvImageNoError else {
+                throw SidecarError(code: "preprocess_failed", message: "缩放 \(side)x\(side) 失败 err=\(err)")
+            }
+        }
+    }
+    return [1, 3, side, side]
+}
+
 // MARK: - op 处理
 
 func handleHealthz() -> [String: Any] {
@@ -395,6 +585,54 @@ func handleRasterize(_ payload: [String: Any]) -> [String: Any] {
     }
 }
 
+func handlePreprocess(_ payload: [String: Any]) -> [String: Any] {
+    do {
+        let path = try parsePreprocessArgs(payload)
+        let t0 = Date()
+        var result: [String: Any] = [:]
+        var orientationValue = 1
+        var skewDeg: Double?
+        try autoreleasepool {
+            let input = try loadImageForPreprocess(path: path)
+            orientationValue = input.orientationValue
+            let normalized = try normalizeExifOrientation(input.image, orientationValue: input.orientationValue)
+            let width = normalized.width
+            let height = normalized.height
+            var gray = try grayPixels(of: normalized)
+            let means = try contrastStretchMetrics(pixels: &gray, width: width, height: height)
+            let tensorShape = try prepareTensor(normalized, side: TENSOR_SIDE)
+            skewDeg = detectSkewDegrees(normalized)
+            let skewValue: Any = skewDeg.map { rounded2($0) } ?? NSNull()
+            result = [
+                "width": width,
+                "height": height,
+                "orientation": orientationValue,
+                "skew_deg": skewValue,
+                "enhance": [
+                    "mean_before": rounded2(means.before),
+                    "mean_after": rounded2(means.after),
+                ],
+                "tensor_shape": tensorShape,
+            ]
+        }
+        let ms = Int((Date().timeIntervalSince(t0) * 1000).rounded())
+        result["ms"] = ms
+        let width = result["width"] as? Int ?? 0
+        let height = result["height"] as? Int ?? 0
+        let skewLog = skewDeg.map { String(format: "%.2f", $0) } ?? "null"
+        logLine(
+            "op=preprocess orientation=\(orientationValue) width=\(width) height=\(height) skew_deg=\(skewLog) ms=\(ms)"
+        )
+        return ["ok": true, "schema_version": SCHEMA_VERSION, "result": result]
+    } catch let e as SidecarError {
+        logLine("op=preprocess error code=\(e.code)")
+        return makeError(e.code, e.message)
+    } catch {
+        logLine("op=preprocess internal_error")
+        return makeError("internal_error", "\(error)")
+    }
+}
+
 func handleRequestLine(_ line: Data) -> [String: Any] {
     let parsed: Any
     do {
@@ -423,6 +661,8 @@ func handleRequestLine(_ line: Data) -> [String: Any] {
         return handleLayoutPage(payload)
     case "rasterize":
         return handleRasterize(payload)
+    case "preprocess":
+        return handlePreprocess(payload)
     default:
         return makeError("unknown_op", "未知 op: \(op)")
     }
