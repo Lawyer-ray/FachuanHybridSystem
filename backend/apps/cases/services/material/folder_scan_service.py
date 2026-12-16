@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -17,11 +18,15 @@ from django.utils import timezone
 
 from apps.cases.models import Case, CaseFolderBinding, CaseFolderScanSession, CaseFolderScanStatus
 from apps.cases.services.log.caselog_service import CaseLogService
+from apps.cases.utils import validate_case_log_attachment
 from apps.core.dependencies.core import build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.services.bound_folder_scan_service import BoundFolderScanService
 
 logger = logging.getLogger(__name__)
+
+# 活跃扫描会话超过此时长未更新视为僵死，允许重新发起扫描（无租约恢复入口）
+_STALE_SCAN_TIMEOUT = timedelta(minutes=30)
 
 
 # ── 模块级工具函数（原类内静态方法；Service 层禁用静态方法装饰器，纯函数一律下沉）──
@@ -177,17 +182,28 @@ class CaseFolderScanService:
                 .first()
             )
             if existing:
-                existing_subfolder = self._extract_scan_subfolder(existing.result_payload)
-                existing_enable_recognition = self._extract_enable_recognition(existing.result_payload)
-                if (
-                    existing_subfolder == scan_scope["scan_subfolder"]
-                    and existing_enable_recognition == scan_options["enable_recognition"]
-                ):
-                    return existing
-                raise ValidationException(
-                    message="已有进行中的扫描任务，请等待完成或使用“重新扫描”",
-                    errors={"session_id": str(existing.id)},
-                )
+                if self._is_stale_scan_session(existing):
+                    CaseFolderScanSession.objects.filter(id=existing.id).update(
+                        status=CaseFolderScanStatus.FAILED,
+                        error_message="扫描任务超时，已自动失效",
+                        updated_at=timezone.now(),
+                    )
+                    logger.warning(
+                        "case_folder_scan_stale_session_invalidated",
+                        extra={"session_id": str(existing.id), "case_id": case_id},
+                    )
+                else:
+                    existing_subfolder = self._extract_scan_subfolder(existing.result_payload)
+                    existing_enable_recognition = self._extract_enable_recognition(existing.result_payload)
+                    if (
+                        existing_subfolder == scan_scope["scan_subfolder"]
+                        and existing_enable_recognition == scan_options["enable_recognition"]
+                    ):
+                        return existing
+                    raise ValidationException(
+                        message="已有进行中的扫描任务，请等待完成或使用“重新扫描”",
+                        errors={"session_id": str(existing.id)},
+                    )
 
         session = CaseFolderScanSession.objects.create(
             case_id=case_id,
@@ -339,19 +355,21 @@ class CaseFolderScanService:
         candidates = payload.get("candidates") or []
         candidate_map = {str(item.get("source_path") or ""): item for item in candidates}
 
-        # 解析云存储 provider
+        # 解析云存储 provider：云绑定解析失败必须报云存储不可用，不能退化成按本地路径找文件
         storage_provider = None
-        try:
-            from apps.cases.models.material import CaseFolderBinding
+        binding = CaseFolderBinding.objects.filter(case_id=case_id).first()
+        if binding and getattr(binding, "storage_type", "local") != "local":
+            from apps.cloud_storage.exceptions import CloudStorageError
+            from apps.cloud_storage.factory import create_provider_for_binding
 
-            binding = CaseFolderBinding.objects.filter(case_id=case_id).first()
-            if binding and getattr(binding, "storage_type", "local") != "local":
-                from apps.cloud_storage.factory import create_provider_for_binding
-
+            try:
                 storage_provider = create_provider_for_binding(binding)
-        except Exception:
-            # provider 解析失败按本地无云存储继续，但必须留痕供排障
-            logger.warning("解析云存储 provider 失败，按无云存储继续", extra={"case_id": case_id}, exc_info=True)
+            except (ImportError, AttributeError, KeyError, ValueError, OSError, RuntimeError, CloudStorageError) as exc:
+                logger.warning("解析云存储 provider 失败", extra={"case_id": case_id}, exc_info=True)
+                raise ValidationException(
+                    message="云存储不可用，无法读取候选文件",
+                    errors={"case_id": case_id},
+                ) from exc
 
         selected_items = [item for item in items if bool(item.get("selected", True))]
         if not selected_items:
@@ -398,20 +416,25 @@ class CaseFolderScanService:
 
                 from apps.cloud_storage.exceptions import CloudStorageError
 
+                file_name = PurePosixPath(source_path.replace("\\", "/")).name
                 try:
+                    # 读前先按元数据校验大小，避免把超大文件整体读入内存后才在校验层拒绝
+                    file_info = storage_provider.get_file_info(source_path)
+                    if file_info is not None:
+                        self._validate_staging_file(file_name, file_info.size)
                     file_bytes = storage_provider.read_file(source_path)
-                except CloudStorageError:
+                except (CloudStorageError, ValidationException):
                     raise
                 except Exception as e:
                     raise CloudStorageError(
                         f"读取云存储文件失败: {source_path}",
                         provider="云存储",
                     ) from e
-                file_name = PurePosixPath(source_path).name
             else:
                 file_path = Path(source_path)
                 if not file_path.exists() or not file_path.is_file():
                     raise ValidationException(message="源文件不存在", errors={"source_path": source_path})
+                self._validate_staging_file(file_path.name, file_path.stat().st_size)
                 file_bytes = file_path.read_bytes()
                 file_name = file_path.name
 
@@ -458,6 +481,11 @@ class CaseFolderScanService:
 
         return uploads, prefill_entries
 
+    def _validate_staging_file(self, file_name: str, size: int | None) -> None:
+        ok, error = validate_case_log_attachment(file_name, size)
+        if not ok:
+            raise ValidationException("附件校验失败", errors={"file": error or "附件校验失败"})
+
     @transaction.atomic
     def _write_staging_to_db(
         self,
@@ -472,7 +500,21 @@ class CaseFolderScanService:
         org_access: dict[str, Any] | None,
         perm_open_access: bool,
     ) -> dict[str, Any]:
-        """在事务内执行所有 DB 写入操作。"""
+        """在事务内执行所有 DB 写入操作（行锁串行化，重复/并发调用复用既有结果）。"""
+        locked_session = CaseFolderScanSession.objects.select_for_update().get(id=session.id)
+        if locked_session.status not in {CaseFolderScanStatus.COMPLETED, CaseFolderScanStatus.STAGED}:
+            raise ValidationException(message="扫描尚未完成", errors={"status": locked_session.status})
+        existing = (locked_session.result_payload or {}).get("stage_result") or {}
+        if locked_session.status == CaseFolderScanStatus.STAGED and existing.get("log_id") is not None:
+            return {
+                "session_id": str(session.id),
+                "status": CaseFolderScanStatus.STAGED,
+                "log_id": int(existing["log_id"]),
+                "attachment_ids": list(existing.get("attachment_ids") or []),
+                "materials_url": str(existing.get("materials_url") or ""),
+                "prefill_map": existing.get("prefill_map") or {},
+            }
+
         log = self._case_log_service.create_log(
             case_id=case_id,
             content="自动捕获材料",
@@ -600,6 +642,12 @@ class CaseFolderScanService:
     def _extract_scan_subfolder(self, payload: dict[str, Any] | None) -> str:
         scope = (payload or {}).get("scan_scope") or {}
         return str(scope.get("scan_subfolder") or "").strip()
+
+    def _is_stale_scan_session(self, session: CaseFolderScanSession) -> bool:
+        updated_at = getattr(session, "updated_at", None)
+        if not isinstance(updated_at, datetime):
+            return False
+        return timezone.now() - updated_at > _STALE_SCAN_TIMEOUT
 
     def _make_provider_for_binding(self, binding: CaseFolderBinding) -> Any | None:  # pragma: no cover
         """Create a cloud storage provider for the binding, or None for local."""

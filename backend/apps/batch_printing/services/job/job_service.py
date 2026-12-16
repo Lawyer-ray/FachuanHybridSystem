@@ -7,6 +7,7 @@ from typing import Any
 
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import UploadedFile
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -80,70 +81,87 @@ class BatchPrintJobService:
 
         self._preset_discovery_service.sync_presets()
 
-        job = BatchPrintJob.objects.create(
-            status=BatchPrintJobStatus.PENDING,
-            created_by=created_by if getattr(created_by, "is_authenticated", False) else None,
-            capability_payload=self._file_prepare_service.get_capability_snapshot(),
-        )
-
-        storage = BatchPrintStorage(job.id)
-        storage.ensure_dirs()
-        items: list[BatchPrintItem] = []
-
+        job: BatchPrintJob | None = None
+        storage: BatchPrintStorage | None = None
+        task_submitted = False
         try:
-            for index, upload in enumerate(files, start=1):
-                original_name = sanitize_upload_filename(upload.name or f"upload_{index}.pdf")
-                suffix = Path(original_name).suffix.lower()
-                if suffix not in _ALLOWED_SUFFIX:
-                    raise ValidationException(
-                        message="仅支持 PDF 与 DOCX",
-                        errors={"file": f"{original_name} 扩展名不受支持"},
-                    )
-                if upload.size and upload.size > _MAX_FILE_SIZE:
-                    raise ValidationException(
-                        message=f"文件大小超过限制（最大 {_MAX_FILE_SIZE // (1024 * 1024)}MB）",
-                        errors={"file": f"{original_name} 文件过大"},
-                    )
-
-                source_path = storage.source_file_path(order=index, filename=original_name)
-                saved_name = default_storage.save(storage.rel_path_of(source_path), upload)
-                relpath = saved_name
-                source_path = to_media_abs(saved_name)
-                file_type = BatchPrintFileType.PDF if suffix == ".pdf" else BatchPrintFileType.DOCX
-
-                matched = self._rule_service.find_target(filename=original_name)
-                matched_rule = matched[0] if matched else None
-                matched_preset = matched[1] if matched else None
-
-                items.append(
-                    BatchPrintItem(
-                        job=job,
-                        order=index,
-                        source_original_name=original_name,
-                        source_relpath=relpath,
-                        file_type=file_type,
-                        matched_rule=matched_rule,
-                        matched_keyword=(matched_rule.keyword if matched_rule else ""),
-                        target_preset=matched_preset,
-                        target_printer_name=(matched_preset.printer_name if matched_preset else ""),
-                        target_preset_name=(matched_preset.preset_name if matched_preset else ""),
-                    )
+            # 建 job / 落盘 / 明细与 total_count 同一事务：进程崩在提交前不会留孤儿 PENDING 任务。
+            with transaction.atomic():
+                job = BatchPrintJob.objects.create(
+                    status=BatchPrintJobStatus.PENDING,
+                    created_by=created_by if getattr(created_by, "is_authenticated", False) else None,
+                    capability_payload=self._file_prepare_service.get_capability_snapshot(),
                 )
 
-            BatchPrintItem.objects.bulk_create(items)
-            BatchPrintJob.objects.filter(id=job.id).update(total_count=len(items))
+                storage = BatchPrintStorage(job.id)
+                storage.ensure_dirs()
+                items: list[BatchPrintItem] = []
 
+                for index, upload in enumerate(files, start=1):
+                    original_name = sanitize_upload_filename(upload.name or f"upload_{index}.pdf")
+                    suffix = Path(original_name).suffix.lower()
+                    if suffix not in _ALLOWED_SUFFIX:
+                        raise ValidationException(
+                            message="仅支持 PDF 与 DOCX",
+                            errors={"file": f"{original_name} 扩展名不受支持"},
+                        )
+                    if upload.size and upload.size > _MAX_FILE_SIZE:
+                        raise ValidationException(
+                            message=f"文件大小超过限制（最大 {_MAX_FILE_SIZE // (1024 * 1024)}MB）",
+                            errors={"file": f"{original_name} 文件过大"},
+                        )
+
+                    source_path = storage.source_file_path(order=index, filename=original_name)
+                    saved_name = default_storage.save(storage.rel_path_of(source_path), upload)
+                    relpath = saved_name
+                    source_path = to_media_abs(saved_name)
+                    file_type = BatchPrintFileType.PDF if suffix == ".pdf" else BatchPrintFileType.DOCX
+
+                    matched = self._rule_service.find_target(filename=original_name)
+                    matched_rule = matched[0] if matched else None
+                    matched_preset = matched[1] if matched else None
+
+                    items.append(
+                        BatchPrintItem(
+                            job=job,
+                            order=index,
+                            source_original_name=original_name,
+                            source_relpath=relpath,
+                            file_type=file_type,
+                            matched_rule=matched_rule,
+                            matched_keyword=(matched_rule.keyword if matched_rule else ""),
+                            target_preset=matched_preset,
+                            target_printer_name=(matched_preset.printer_name if matched_preset else ""),
+                            target_preset_name=(matched_preset.preset_name if matched_preset else ""),
+                        )
+                    )
+
+                BatchPrintItem.objects.bulk_create(items)
+                BatchPrintJob.objects.filter(id=job.id).update(total_count=len(items))
+
+            assert job is not None
             task_id = build_task_submission_service().submit(
                 "apps.batch_printing.tasks.execute_batch_print_job",
                 args=[str(job.id)],
                 task_name=f"batch_print_{job.id}",
             )
+            task_submitted = True
             BatchPrintJob.objects.filter(id=job.id).update(task_id=str(task_id))
             job.refresh_from_db()
             return job
         except Exception:
-            storage.cleanup()
-            job.delete()
+            # 入队成功后 job 不能删（队列任务马上会跑，删了只会留下指向空任务 id 的孤儿任务）。
+            if not task_submitted:
+                if storage is not None:
+                    try:
+                        storage.cleanup()
+                    except OSError:
+                        logger.exception(
+                            "batch_print_storage_cleanup_failed",
+                            extra={"job_id": str(job.id) if job else ""},
+                        )
+                if job is not None:
+                    job.delete()
             raise
 
     def get_job(self, job_id: uuid.UUID, *, user: Any = None) -> BatchPrintJob:
@@ -167,7 +185,12 @@ class BatchPrintJobService:
 
     def request_cancel(self, *, job_id: uuid.UUID, user: Any = None) -> BatchPrintJob:  # pragma: no cover
         job = self.get_job(job_id, user=user)
-        if job.status in {BatchPrintJobStatus.COMPLETED, BatchPrintJobStatus.FAILED, BatchPrintJobStatus.CANCELLED}:
+        if job.status in {
+            BatchPrintJobStatus.COMPLETED,
+            BatchPrintJobStatus.PARTIAL_FAILED,
+            BatchPrintJobStatus.FAILED,
+            BatchPrintJobStatus.CANCELLED,
+        }:
             return job
 
         cancel_result: dict[str, Any] = {}
@@ -178,9 +201,14 @@ class BatchPrintJobService:
                 logger.exception("batch_print_cancel_failed", extra={"job_id": str(job.id), "task_id": job.task_id})
 
         updates: dict[str, Any] = {"cancel_requested": True}
-        can_mark_cancelled = job.status == BatchPrintJobStatus.PENDING and (
-            not job.task_id or bool(cancel_result.get("queue_deleted")) or not bool(cancel_result.get("running"))
+        # 取消失败/结果未知（空 dict）时不能谎报已取消：按 submission.cancel 的 `dequeued`
+        # （确认出队或已结束）判定；Redis broker 下 running=False 但仍在队列里，不能据此标已取消。
+        queue_cancelled = (
+            bool(cancel_result.get("dequeued"))
+            or bool(cancel_result.get("queue_deleted"))
+            or bool(cancel_result.get("finished"))
         )
+        can_mark_cancelled = job.status == BatchPrintJobStatus.PENDING and (not job.task_id or queue_cancelled)
         if can_mark_cancelled:
             updates.update(status=BatchPrintJobStatus.CANCELLED, finished_at=timezone.now())
 
@@ -259,14 +287,24 @@ class BatchPrintJobService:
     # 这里每一步 DB 写本身已是原子的，失败时按 item 粒度标记即可。
     def execute_job(self, *, job_id: uuid.UUID) -> None:  # pragma: no cover
         job = self.get_job(job_id)
-        if job.status in {BatchPrintJobStatus.COMPLETED, BatchPrintJobStatus.CANCELLED}:
+        if job.status in {
+            BatchPrintJobStatus.COMPLETED,
+            BatchPrintJobStatus.PARTIAL_FAILED,
+            BatchPrintJobStatus.FAILED,
+            BatchPrintJobStatus.CANCELLED,
+            BatchPrintJobStatus.PROCESSING,
+        }:
             return
 
-        BatchPrintJob.objects.filter(id=job.id).update(
+        # 原子抢占 PENDING → PROCESSING：重复投递/并发 worker 只有一个能把任务领走，
+        # 不会并行把同一批文件打两遍。
+        claimed = BatchPrintJob.objects.filter(id=job.id, status=BatchPrintJobStatus.PENDING).update(
             status=BatchPrintJobStatus.PROCESSING,
             started_at=timezone.now(),
             error_message="",
         )
+        if not claimed:
+            return
         job.refresh_from_db()
 
         items = list(job.items.select_related("target_preset").order_by("order", "id"))
@@ -277,52 +315,51 @@ class BatchPrintJobService:
         failed = 0
 
         total = len(items)
-        _CANCEL_CHECK_INTERVAL = 10
         _PROGRESS_UPDATE_INTERVAL = 10
 
         for index, item in enumerate(items):
-            # Throttle cancel check: every N items instead of every item
-            if index % _CANCEL_CHECK_INTERVAL == 0:
-                job.refresh_from_db(fields=["cancel_requested"])
+            # 每项都查一次取消：每 N 项才查会多打最多 N-1 个文件，出纸不能省这个查询。
+            job.refresh_from_db(fields=["cancel_requested"])
 
             if job.cancel_requested:
                 BatchPrintItem.objects.filter(id=item.id, status=BatchPrintItemStatus.PENDING).update(
                     status=BatchPrintItemStatus.CANCELLED,
                     finished_at=timezone.now(),
                 )
-                continue
+            else:
+                started = timezone.now()
+                BatchPrintItem.objects.filter(id=item.id).update(
+                    status=BatchPrintItemStatus.PROCESSING, started_at=started
+                )
 
-            started = timezone.now()
-            BatchPrintItem.objects.filter(id=item.id).update(status=BatchPrintItemStatus.PROCESSING, started_at=started)
+                try:
+                    if not item.target_preset:
+                        raise ValidationException(
+                            message="未命中关键词规则", errors={"filename": item.source_original_name}
+                        )
 
-            try:
-                if not item.target_preset:
-                    raise ValidationException(
-                        message="未命中关键词规则", errors={"filename": item.source_original_name}
+                    prepared_path = self._file_prepare_service.prepare_for_print(item=item, storage=storage)
+                    cups_job_id = self._print_executor_service.print_pdf(
+                        printer_name=item.target_preset.printer_name,
+                        options={k: str(v) for k, v in (item.target_preset.executable_options_payload or {}).items()},
+                        pdf_path=prepared_path,
                     )
-
-                prepared_path = self._file_prepare_service.prepare_for_print(item=item, storage=storage)
-                cups_job_id = self._print_executor_service.print_pdf(
-                    printer_name=item.target_preset.printer_name,
-                    options={k: str(v) for k, v in (item.target_preset.executable_options_payload or {}).items()},
-                    pdf_path=prepared_path,
-                )
-                BatchPrintItem.objects.filter(id=item.id).update(
-                    status=BatchPrintItemStatus.COMPLETED,
-                    prepared_relpath=normalize_to_media_rel(prepared_path.as_posix()),
-                    cups_job_id=cups_job_id,
-                    error_message="",
-                    finished_at=timezone.now(),
-                )
-                success += 1
-            except Exception as exc:
-                BatchPrintItem.objects.filter(id=item.id).update(
-                    status=BatchPrintItemStatus.FAILED,
-                    error_message=str(exc)[:1000],
-                    finished_at=timezone.now(),
-                )
-                failed += 1
-                logger.exception("batch_print_item_failed", extra={"job_id": str(job.id), "item_id": item.id})
+                    BatchPrintItem.objects.filter(id=item.id).update(
+                        status=BatchPrintItemStatus.COMPLETED,
+                        prepared_relpath=normalize_to_media_rel(prepared_path.as_posix()),
+                        cups_job_id=cups_job_id,
+                        error_message="",
+                        finished_at=timezone.now(),
+                    )
+                    success += 1
+                except Exception as exc:
+                    BatchPrintItem.objects.filter(id=item.id).update(
+                        status=BatchPrintItemStatus.FAILED,
+                        error_message=str(exc)[:1000],
+                        finished_at=timezone.now(),
+                    )
+                    failed += 1
+                    logger.exception("batch_print_item_failed", extra={"job_id": str(job.id), "item_id": item.id})
 
             processed += 1
 

@@ -5,10 +5,10 @@ from typing import TYPE_CHECKING, Any
 from django import forms
 from django.apps import apps as django_apps
 from django.contrib import admin, messages
-from django.core.exceptions import ValidationError
-from django.db.models import QuerySet
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.forms import ModelForm
-from django.http import HttpRequest, JsonResponse
+from django.http import Http404, HttpRequest, JsonResponse
 from django.utils.html import format_html
 from simple_history.admin import SimpleHistoryAdmin
 
@@ -147,9 +147,25 @@ class ClientIdentityDocInlineForm(forms.ModelForm[ClientIdentityDoc]):  # pragma
         # 此时 self.instance 尚未被 _post_clean 的 construct_instance 回填，必须手动赋上，
         # 否则校验拿到的是旧 doc_type（新建行为空）而静默跳过。
         instance = self.instance
-        parent_instance: Any = getattr(self, "parent_instance", None)
+        # parent_instance 是 InlineForeignKeyField 上的父对象（不是 form 属性）：
+        # 新增页父对象尚未保存时 instance.client_id 为空，validate_doc_type_for_client
+        # 会提前 return，这里直接按父对象的 client_type 做同样的匹配校验。
+        parent_field = self.fields.get("client")
+        parent_instance: Any = getattr(parent_field, "parent_instance", None)
         if not instance.client_id and parent_instance is not None:
-            instance.client_id = parent_instance.pk
+            if parent_instance.pk:
+                instance.client_id = parent_instance.pk
+            else:
+                client_type = getattr(parent_instance, "client_type", None)
+                if client_type == Client.NATURAL and doc_type not in ClientIdentityDoc._NATURAL_DOC_TYPES:
+                    self.add_error(None, ValidationError({"doc_type": "Invalid doc type for natural person"}))
+                    return cleaned
+                if (
+                    client_type in {Client.LEGAL, Client.NON_LEGAL_ORG}
+                    and doc_type not in ClientIdentityDoc._LEGAL_DOC_TYPES
+                ):
+                    self.add_error(None, ValidationError({"doc_type": "Invalid doc type for organization"}))
+                    return cleaned
         instance.doc_type = doc_type
         try:
             instance.validate_doc_type_for_client()
@@ -260,7 +276,11 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         """获取企业信用报告视图。"""
         from django.shortcuts import redirect
 
-        client = Client.objects.get(pk=client_id)
+        client = Client.objects.filter(pk=client_id).first()
+        if client is None:
+            raise Http404("当事人不存在")
+        if not self.has_change_permission(request, client):
+            raise PermissionDenied
 
         if client.client_type != "legal":
             self.message_user(
@@ -329,6 +349,8 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
             return redirect(f"../../{client_id}/change/")
 
         client = task.client
+        if not self.has_change_permission(request, client):
+            raise PermissionDenied
         uploaded: Any = request.FILES["report_file"]
 
         # 读取文件内容回传任务（include_content=True），并挂为营业执照附件
@@ -351,6 +373,8 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         lawyer_id = getattr(request.user, "id", None)
         if lawyer_id is None:
             return JsonResponse({"has_credential": False, "error": "无效用户"})
+        if not self.has_view_permission(request):
+            raise PermissionDenied
 
         credential = get_credential_port().has_jtn_credential(lawyer_id)
         return JsonResponse({"has_credential": credential})
@@ -359,7 +383,11 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         """利益冲突检查：复用 OA 登录打开利冲预检页面，填入当事人名称并搜索，保持浏览器让律师查看。"""
         from django.shortcuts import redirect
 
-        client = Client.objects.get(pk=client_id)
+        client = Client.objects.filter(pk=client_id).first()
+        if client is None:
+            raise Http404("当事人不存在")
+        if not self.has_change_permission(request, client):
+            raise PermissionDenied
         keyword = client.name or ""
 
         try:
@@ -408,27 +436,36 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         return format_html('<span style="{}">{}</span>', "color:#197a3d", "✓")
 
     def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> Any:
-        """列表页页头注入证件到期汇总，让律师一进页就看到该处理的当事人。"""
-        from apps.client.services.identity_expiry_service import (
-            STATUS_EXPIRED,
-            STATUS_EXPIRING,
-            STATUS_MISSING,
-            aggregate_client_status,
-            summarize_counts,
-            witness_today,
-        )
+        """列表页页头注入证件到期汇总，让律师一进页就看到该处理的当事人。
+
+        用 DB 聚合（Exists 子查询）算三类计数，不再把全库 Client 与 identity_docs
+        读进内存逐个求值（B210-5）。
+        """
+        from apps.client.services.identity_expiry_service import expiring_cutoff, witness_today
 
         today = witness_today()
-        qs = self.get_queryset(request).prefetch_related("identity_docs")
-        statuses = [
-            aggregate_client_status([(d.expiry_date, bool(d.file_path)) for d in c.identity_docs.all()], today)
-            for c in qs
-        ]
-        counts = summarize_counts(statuses)
+        cutoff = expiring_cutoff(today)
+        docs = ClientIdentityDoc.objects.filter(client_id=OuterRef("pk"))
+        with_file = docs.filter(file_path__isnull=False).exclude(file_path="")
+        qs = self.get_queryset(request).annotate(
+            has_identity_docs=Exists(docs),
+            has_expired_doc=Exists(with_file.filter(expiry_date__isnull=False, expiry_date__lt=today)),
+            has_expiring_doc=Exists(with_file.filter(expiry_date__gte=today, expiry_date__lte=cutoff)),
+            has_missing_doc=Exists(
+                docs.filter(Q(file_path__isnull=True) | Q(file_path="") | Q(expiry_date__isnull=True))
+            ),
+        )
+        expired_count = qs.filter(has_expired_doc=True).count()
+        expiring_count = qs.filter(has_expired_doc=False, has_expiring_doc=True).count()
+        missing_count = (
+            qs.filter(has_expired_doc=False, has_expiring_doc=False)
+            .filter(Q(has_identity_docs=False) | Q(has_missing_doc=True))
+            .count()
+        )
         ctx: dict[str, Any] = {
-            "id_doc_expired_count": counts.get(STATUS_EXPIRED, 0),
-            "id_doc_expiring_count": counts.get(STATUS_EXPIRING, 0),
-            "id_doc_missing_count": counts.get(STATUS_MISSING, 0),
+            "id_doc_expired_count": expired_count,
+            "id_doc_expiring_count": expiring_count,
+            "id_doc_missing_count": missing_count,
         }
         if extra_context:
             ctx.update(extra_context)
@@ -485,17 +522,22 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
                         uploaded_file=info["uploaded_file"],
                     )
 
-            # 如果上传了营业执照，把 WAITING_EMAIL 的报告任务标记为成功
-            has_business_license = any(info["doc_type"] == ClientIdentityDoc.BUSINESS_LICENSE for info in upload_info)
-            if has_business_license:
+            # 如果上传了营业执照，把 WAITING_EMAIL 的报告任务标记为成功：
+            # 传真实上传内容（不能 ContentFile(b"") 造 0 字节报告），并检查失败返回。
+            license_info = next(
+                (info for info in upload_info if info["doc_type"] == ClientIdentityDoc.BUSINESS_LICENSE), None
+            )
+            if license_info is not None:
                 gsxt_port: GsxtReportPort = get_gsxt_report_port()
                 task = gsxt_port.get_waiting_email_task(client_id=form.instance.id)
                 if task:
-                    gsxt_port.upload_report(
-                        task_id=task.id,
-                        file_content=b"",
-                        file_name="manual_upload",
-                    )
+                    uploaded = license_info["uploaded_file"]
+                    uploaded.seek(0)
+                    content = uploaded.read()
+                    uploaded.seek(0)
+                    file_name = str(getattr(uploaded, "name", "") or "manual_upload")
+                    if not gsxt_port.upload_report(task_id=task.id, file_content=content, file_name=file_name):
+                        logger.warning("gsxt_report_upload_failed client_id=%s task_id=%s", form.instance.id, task.id)
 
     def handle_json_import(  # pragma: no cover
         self, data_list: list[dict[str, Any]], user: str, zip_file: Any

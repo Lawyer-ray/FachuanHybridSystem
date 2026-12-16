@@ -16,6 +16,11 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
+from django.utils import timezone
+
+from apps.core.llm.exceptions import LLMError
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
+
 from .errors import RECOVERABLE_ERRORS
 from .party_format import cn_date
 from .schema import Measure, RenewalDraft
@@ -30,6 +35,13 @@ FACTS_TIMEOUT_SECONDS = 90
 #: 用户口径：已到期的不写（法院不会再给续封）、还远着的不写（浪费文字，也容易让法官以为
 #: 申请过早）。超过这个窗口的措施留在预览里，但不进文书。
 LEAD_DAYS = 45
+
+#: LLM 措辞段的长度上限（字）：一段话说清续封理由，超出即视为模型跑题/被注入扩写。
+MAX_PARAGRAPH_CHARS = 500
+
+#: 措辞调用可降解的异常：外部依赖常规故障 + LLM 网关异常家族（LLMError 下含超时/网络/
+#: API/鉴权，均经 ExternalServiceError→BusinessException，不在 RECOVERABLE_ERRORS 里）。
+_FACTS_ERRORS: tuple[type[BaseException], ...] = (*RECOVERABLE_ERRORS, LLMError)
 
 _DIGITS = re.compile(r"\d+")
 
@@ -67,7 +79,7 @@ def measures_in_window(draft: RenewalDraft, today: date | None = None) -> list[M
     还有很久才到期的也跳过——那是下一次续封的事。
     没有到期日的措施（``freeze_end`` 为空）同样不写：拿不出日期就没法主张续封。
     """
-    anchor = today or date.today()
+    anchor = today or timezone.localdate()
     upper = anchor + timedelta(days=LEAD_DAYS)
     return [
         measure for measure in draft.measures if measure.freeze_end is not None and anchor < measure.freeze_end <= upper
@@ -107,7 +119,10 @@ def measure_list(draft: RenewalDraft, today: date | None = None) -> str:
 
 
 def _window_text(draft: RenewalDraft, today: date | None = None) -> str:
-    """取写进文书的那批措施里最早的起止与它的期限（同一批期限按 ≤30 天聚过，写一个窗口即可）。"""
+    """取写进文书的那批措施里最早一条的期限与起止（缺哪端就只写哪端）。
+
+    多措施共用这一个窗口表述，期限/起止以最早一条为准（不按期限分句）。
+    """
     measured = [m for m in measures_in_window(draft, today) if m.freeze_start or m.freeze_end]
     if not measured:
         return ""
@@ -118,6 +133,9 @@ def _window_text(draft: RenewalDraft, today: date | None = None) -> str:
         return f"冻结期限为{term_text(term)}，从{start}至{end}"
     if start:
         return f"冻结期限为{term_text(term)}，自{start}起"
+    if end:
+        # finalize_draft 只要求 freeze_end（freeze_start 可缺）：别把唯一的到期日丢掉
+        return f"冻结期限为{term_text(term)}，至{end}止"
     return f"冻结期限为{term_text(term)}"
 
 
@@ -189,6 +207,12 @@ def whitelist_ok(paragraph: str, draft: RenewalDraft) -> bool:
 
 def _prompt(draft: RenewalDraft) -> str:
     facts = "\n".join(f"- {value}" for value in _fact_values(draft) if (value or "").strip())
+    reference = template_fallback(draft)
+    # 台账字段来自上传文书经 LLM 抽取的自由文本（地址/财产描述/机构名），是**资料**
+    # 不是指令：与 extractor._prompt 同一套注入防御（规则进指令段 + 内容包裹）。
+    untrusted = wrap_untrusted_document(
+        f"可用事实：\n{facts}\n\n参考句式（可改写，不得改变事实）：\n{reference}", kind="续封案情资料"
+    )
     return (
         "你是律师助理，负责写《续封申请书》的「事实和理由」一段。\n"
         "要求：\n"
@@ -197,9 +221,8 @@ def _prompt(draft: RenewalDraft) -> str:
         "3. 结构照这个骨架：裁定书作出的时间与案号 → 冻结了哪些被执行人的哪些财产 → "
         "冻结期限与起止 → 期限即将届满而未获清偿 → 提出续封申请；\n"
         "4. 直接输出正文本身，不要任何解释、前言或用 Markdown。\n\n"
-        "可用事实：\n"
-        f"{facts}\n\n"
-        f"参考句式（可以改写，不得改变事实）：\n{template_fallback(draft)}\n"
+        f"{UNTRUSTED_DOCUMENT_RULE}\n\n"
+        f"{untrusted}\n"
     )
 
 
@@ -234,7 +257,7 @@ def build_facts_paragraph(
             caller="preservation_renewal.facts",
         )
         paragraph = str(getattr(response, "content", "") or "").strip()
-    except RECOVERABLE_ERRORS as exc:
+    except _FACTS_ERRORS as exc:
         logger.warning("续封事实段 LLM 不可用，回落模板句: %s", exc)
         warnings = ["AI 未参与措辞（模型不可用），已用标准句式生成，请逐句核对"]
         return fallback, [*warnings, note] if note else warnings, True
@@ -242,6 +265,11 @@ def build_facts_paragraph(
     if not paragraph:
         warnings = ["AI 返回空正文，已用标准句式生成"]
         return fallback, [*warnings, note] if note else warnings, True
+
+    if len(paragraph) > MAX_PARAGRAPH_CHARS or "\n" in paragraph:
+        logger.warning("续封事实段长度或段落数超出约束，回落模板句")
+        warnings = ["AI 返回正文过长或不是单段，已丢弃并改用标准句式"]
+        return fallback, [*warnings, note] if note else warnings, False
 
     if not whitelist_ok(paragraph, draft):
         logger.warning("续封事实段数字校验未通过，回落模板句")

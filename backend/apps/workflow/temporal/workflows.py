@@ -15,7 +15,7 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ApplicationError
+from temporalio.exceptions import ApplicationError, TemporalError
 
 with workflow.unsafe.imports_passed_through():
     from apps.workflow.temporal import activities as act
@@ -40,6 +40,21 @@ QUICK_TIMEOUT = timedelta(seconds=30)
 QUICK_RETRY = RetryPolicy(maximum_attempts=3)
 LLM_TIMEOUT = timedelta(minutes=5)
 LLM_RETRY = RetryPolicy(maximum_attempts=2)
+#: 有外部副作用的 MCP 工具：超时/响应丢失后重试会重复写日志、重复提交，禁止自动重试
+NO_RETRY = RetryPolicy(maximum_attempts=1)
+NON_IDEMPOTENT_MCP_TOOLS: frozenset[str] = frozenset(
+    {
+        "create_case_log",
+        "execute_guarantee",
+        "submit_court_sms",
+        "auto_namer_process",
+        "process_document",
+        "convert_document",
+        "create_new_reminder",
+        "create_research_task",
+        "execute_court_filing",
+    }
+)
 LONG_TIMEOUT = timedelta(hours=2)
 LONG_RETRY = RetryPolicy(maximum_attempts=2)
 
@@ -334,15 +349,20 @@ def _build_step_args(step: dict, context: dict, case_id: int, run_id: int) -> li
     """
     import re
 
-    cfg = step.get("config", {})
+    cfg = step.get("config") or {}
     step_type = step.get("type", "activity")
 
     def _resolve_template(val: str) -> str:
-        """解析 {{variable.path}} 模板"""
+        """解析 {{variable.path}} 模板（含 previous_step.* 前序输出引用）"""
 
         def _replace(m: re.Match) -> str:
             path = m.group(1).strip()
-            result = _resolve_dotted(context, path)
+            if path.startswith("previous_step."):
+                sub_path = path[len("previous_step.") :]
+                prev_output = context.get("_last_output", {})
+                result = _resolve_dotted(prev_output, sub_path)
+            else:
+                result = _resolve_dotted(context, path)
             return str(result) if result is not None else ""
 
         return re.sub(r"\{\{(.+?)\}\}", _replace, val)
@@ -374,7 +394,7 @@ def _build_step_args(step: dict, context: dict, case_id: int, run_id: int) -> li
 def _resolve_on_fail(step: dict) -> str:
     """解析步骤失败策略：顶层 on_fail 优先（写入端 StepConfigIn/MCP/种子模板），
     兼容存量模板的 config.on_fail 内嵌表达，缺省 abort。"""
-    return str(step.get("on_fail") or step.get("config", {}).get("on_fail") or "abort")
+    return str(step.get("on_fail") or (step.get("config") or {}).get("on_fail") or "abort")
 
 
 @workflow.defn
@@ -401,8 +421,17 @@ class DynamicWorkflow:
         run_id: int = inp["run_id"]
         template_id: int = inp["template_id"]
 
-        # 1) 读取模板 schema
-        steps = await self._fetch_steps(template_id)
+        # 1) 读取模板 schema（失败也要把 run 置 failed，不能停在 running）
+        try:
+            steps = await self._fetch_steps(template_id)
+        except (TemporalError, ValueError, TypeError, KeyError) as exc:
+            logger.exception("读取工作流模板 %s 失败", template_id)
+            await workflow.execute_activity(
+                act.update_run_status,
+                args=(run_id, "failed", ""),
+                start_to_close_timeout=QUICK_TIMEOUT,
+            )
+            return {"status": "failed", "error": str(exc)}
         if not steps:
             await workflow.execute_activity(
                 act.update_run_status,
@@ -424,7 +453,7 @@ class DynamicWorkflow:
             step_type: str = step.get("type", "activity")
             mcp_tool: str | None = step.get("mcp_tool")
             on_fail: str = _resolve_on_fail(step)
-            timeout_hours: float = step.get("config", {}).get("timeout_hours", 1)
+            timeout_hours: float = (step.get("config") or {}).get("timeout_hours", 1)
 
             # 处理条件跳过逻辑
             if self._skip_step_if_needed(step_id, context):
@@ -463,6 +492,7 @@ class DynamicWorkflow:
                 run_id=run_id,
                 result=result,
                 context=context,
+                steps=steps,
             )
             if terminal_result is not None:
                 return terminal_result
@@ -486,9 +516,11 @@ class DynamicWorkflow:
             start_to_close_timeout=QUICK_TIMEOUT,
             retry_policy=QUICK_RETRY,
         )
-        steps: list[dict] = schema_data.get("steps_schema", [])
+        steps: Any = schema_data.get("steps_schema", [])
         if isinstance(steps, dict):
             steps = steps.get("steps", [])
+        if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+            raise ValueError("模板 steps_schema 必须为步骤对象列表")
         return steps
 
     def _skip_step_if_needed(self, step_id: str, context: dict) -> bool:
@@ -546,6 +578,7 @@ class DynamicWorkflow:
         run_id: int,
         result: dict | None,
         context: dict,
+        steps: list[dict] | None = None,
     ) -> dict[str, Any] | None:
         """消费步骤输出：gate 拒绝即终止、condition 置跳转标记、累积输出。
 
@@ -563,10 +596,21 @@ class DynamicWorkflow:
         # condition 结果为 False → 跳转到 goto_false 目标（或跳过下一个步骤）
         skip_to_step_id: str | None = None
         if step_type == "condition" and result is not None and not result.get("met", True):
-            context["step_outputs"][step_id] = {"skipped": True, "condition_met": False}
-            goto_false = step.get("config", {}).get("goto_false")
+            goto_false = (step.get("config") or {}).get("goto_false")
             if goto_false:
-                skip_to_step_id = goto_false
+                step_ids = [s.get("id") for s in (steps or [])]
+                current_idx = step_ids.index(step_id) if step_id in step_ids else len(step_ids) - 1
+                if goto_false in step_ids and step_ids.index(goto_false) > current_idx:
+                    skip_to_step_id = goto_false
+                else:
+                    # 目标不存在或在当前步骤之前：退回「跳过下一步」，
+                    # 否则 _skip_until 永不命中，后续步骤全部被静默跳过
+                    logger.warning(
+                        "condition 步骤 %s 的 goto_false=%s 不存在或在当前步骤之前，改为跳过下一步",
+                        step_id,
+                        goto_false,
+                    )
+                    skip_to_step_id = "__skip_next__"
             else:
                 # 没有 goto_false，标记跳过下一个步骤
                 skip_to_step_id = "__skip_next__"
@@ -575,9 +619,15 @@ class DynamicWorkflow:
         if result is not None:
             context["_last_output"] = result
 
-        # 累积输出
+        # 累积输出（condition false 时合并跳过标记，避免被 result 覆盖丢失）
         if result is not None:
             context["step_outputs"][step_id] = result
+        if skip_to_step_id is not None:
+            context["step_outputs"][step_id] = {
+                **(result or {}),
+                "skipped": True,
+                "condition_met": False,
+            }
 
         # 处理条件跳转：跳过后续步骤直到目标 step_id
         if skip_to_step_id == "__skip_next__":
@@ -650,6 +700,11 @@ class DynamicWorkflow:
         timeout_hours: float,
     ) -> dict:
         """执行 gate（人工审批门）步骤"""
+        # 清理陈旧信号必须在对外暴露 waiting_human 之前：否则审批 API 可在此期间
+        # 发出信号，被这里的 pop 丢弃，wait_condition 永远等不到
+        self._current_gate_step_id = step_id
+        self._pending_gates.pop(step_id, None)
+
         await workflow.execute_activity(
             act.update_run_status,
             args=(run_id, "waiting_human", step_id),
@@ -662,9 +717,6 @@ class DynamicWorkflow:
             start_to_close_timeout=QUICK_TIMEOUT,
             retry_policy=QUICK_RETRY,
         )
-
-        self._current_gate_step_id = step_id
-        self._pending_gates.pop(step_id, None)
 
         # 等待 gate_approved 信号中包含匹配的 step_id
         await workflow.wait_condition(
@@ -716,6 +768,10 @@ class DynamicWorkflow:
                 cfg = s.get("config", {})
                 break
 
+        # 同 gate：清理陈旧信号必须早于对外暴露 waiting_event
+        self._current_gate_step_id = step_id
+        self._pending_gates.pop(step_id, None)
+
         await workflow.execute_activity(
             act.update_run_status,
             args=(run_id, "waiting_event", step_id),
@@ -729,23 +785,22 @@ class DynamicWorkflow:
             retry_policy=QUICK_RETRY,
         )
 
-        self._current_gate_step_id = step_id
-        self._pending_gates.pop(step_id, None)
-
         # 复用 gate_approved 信号机制（wait 也通过审批 API 触发）
         try:
             await workflow.wait_condition(
                 lambda: self._pending_gates.get(step_id) is not None,
                 timeout=timedelta(hours=timeout_hours),
             )
-        except Exception as exc:
+        except TimeoutError as exc:
             logger.warning("wait 步骤 %s 超时 (%s 小时): %s", step_id, timeout_hours, exc)
             await workflow.execute_activity(
                 act.record_step,
-                args=(run_id, step_id, step_name, "wait", "timeout", None, f"等待超时: {timeout_hours}小时"),
+                args=(run_id, step_id, step_name, "wait", "failed", None, f"等待超时: {timeout_hours}小时"),
                 start_to_close_timeout=QUICK_TIMEOUT,
                 retry_policy=QUICK_RETRY,
             )
+            self._current_gate_step_id = None
+            self._pending_gates.pop(step_id, None)
             return {"received": False, "timeout": True, "comment": f"等待超时: {timeout_hours}小时"}
 
         event_data = self._pending_gates.pop(step_id)
@@ -935,7 +990,7 @@ class DynamicWorkflow:
                 act.execute_mcp_tool,
                 args=(mcp_tool, kwargs),
                 start_to_close_timeout=LLM_TIMEOUT,
-                retry_policy=LLM_RETRY,
+                retry_policy=NO_RETRY if mcp_tool in NON_IDEMPOTENT_MCP_TOOLS else LLM_RETRY,
             )
         else:
             # 走 internal activity
@@ -1012,7 +1067,7 @@ def _build_mcp_kwargs(step: dict, context: dict, case_id: int, run_id: int) -> d
     """
     import re
 
-    cfg = step.get("config", {})
+    cfg = step.get("config") or {}
     kwargs: dict[str, Any] = {"case_id": case_id}
 
     # 将上一个步骤的输出放入上下文方便引用

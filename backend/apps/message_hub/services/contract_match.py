@@ -169,6 +169,16 @@ def compute_outstanding(
     return None, f"未知收费模式 {fee_mode!r}，需人工核对"
 
 
+def _semi_risk_segment_amounts(contract: Any, case_target_amounts: list[Decimal | None]) -> list[Decimal]:
+    """半风险合同的两个分段金额（前期固定、风险尾款），供分段匹配。"""
+    fixed = _to_decimal(getattr(contract, "fixed_amount", None))
+    rate = _to_decimal(getattr(contract, "risk_rate", None))
+    targets = [t for t in case_target_amounts if t is not None]
+    if fixed is None or rate is None or not targets:
+        return []
+    return [fixed, max(targets) * rate / Decimal("100")]
+
+
 def score_contract(
     *,
     contract: Any,
@@ -206,21 +216,46 @@ def score_contract(
 
     # 4) 金额 vs 应收余额
     outstanding, explain = compute_outstanding(contract, case_target_amounts, paid_total=paid_total)
+    amount_hit = False
     if outstanding is not None and mail_amounts:
         for amt in mail_amounts:
             if amt == outstanding:
                 score += Decimal(str(W_AMOUNT_EXACT))
                 reasons.append(f"金额 {amt} = 应收余额（{explain}）")
+                amount_hit = True
                 break
             if outstanding > 0 and abs(amt - outstanding) <= outstanding * AMOUNT_NEAR_RATIO:
                 score += Decimal(str(W_AMOUNT_NEAR))
                 reasons.append(f"金额 {amt} ≈ 应收余额 {outstanding}")
+                amount_hit = True
+                break
+
+    # 4b) 半风险合同：前期固定与风险尾款分段都比一次，任一段对上即算金额命中
+    if not amount_hit and fee_mode == "SEMI_RISK" and mail_amounts:
+        segments = _semi_risk_segment_amounts(contract, case_target_amounts)
+        for amt in mail_amounts:
+            for segment in segments:
+                if amt == segment:
+                    score += Decimal(str(W_AMOUNT_EXACT))
+                    reasons.append(f"金额 {amt} = 半风险分段金额（{explain}）")
+                    amount_hit = True
+                    break
+                if segment > 0 and abs(amt - segment) <= segment * AMOUNT_NEAR_RATIO:
+                    score += Decimal(str(W_AMOUNT_NEAR))
+                    reasons.append(f"金额 {amt} ≈ 半风险分段金额 {segment}")
+                    amount_hit = True
+                    break
+            if amount_hit:
                 break
 
     # 5) 款项性质关键词（邮件层面命中，对每个候选都加分，不区分度，但能整体抬高可信度）
     if any(k in mail_text for k in KEYWORDS) and "金额" in "".join(reasons):
         score += Decimal(str(W_KEYWORD))
         reasons.append("含款项性质关键词")
+
+    # 只有案号精确命中才允许达到「确定匹配」阈值：其它信号组合封顶在阈值以下
+    if not hit_numbers:
+        score = min(score, CONFIDENT_THRESHOLD - Decimal("0.01"))
 
     return MatchCandidate(
         contract_id=int(getattr(contract, "id", 0) or 0),
@@ -233,14 +268,22 @@ def score_contract(
     )
 
 
-def rank_candidates(candidates: list[MatchCandidate], *, limit: int = 5) -> list[MatchCandidate]:
+def _amount_distance(candidate: MatchCandidate, mail_amounts: list[Decimal] | None) -> Decimal:
+    if not mail_amounts or candidate.outstanding_amount is None:
+        return Decimal("Infinity")
+    return min(abs(candidate.outstanding_amount - amt) for amt in mail_amounts)
+
+
+def rank_candidates(
+    candidates: list[MatchCandidate], *, limit: int = 5, mail_amounts: list[Decimal] | None = None
+) -> list[MatchCandidate]:
     """排序并截断候选列表。
 
     排序规则：分数降序；同分时**应收余额与邮件金额更接近的排前面**——两个合同
     同分时，「差 3 块」的那个比「差 3 万」的那个更值得人先看。
     """
     ranked = [c for c in candidates if c.score >= WEAK_CANDIDATE_THRESHOLD]
-    ranked.sort(key=lambda c: (-c.score, c.contract_id))
+    ranked.sort(key=lambda c: (-c.score, _amount_distance(c, mail_amounts), c.contract_id))
     return ranked[:limit]
 
 
@@ -267,10 +310,9 @@ def suggest_contracts_for_message(
     ``user`` 非空时按 ``ContractAccessPolicy`` 做合同行级 ACL（B191-01）；
     缺省 None 保持既有内部调用行为，API 层必须传 ``request.user``。
     """
-    from django.db.models import Sum
-
     from apps.contracts.models import Contract
     from apps.contracts.models.contract import ContractStatus
+    from apps.contracts.services.payment.intake_eligibility import with_paid_total
 
     mail_text = build_mail_text(subject=subject, body_text=body_text, body_html=body_html)
     mail_amounts = extract_amounts(mail_text)
@@ -283,16 +325,15 @@ def suggest_contracts_for_message(
 
         contracts = ContractAccessPolicy().filter_queryset(contracts, user, org_access)
     contracts = (
-        contracts
+        with_paid_total(contracts)
         # `cases__case_numbers`：案号在 `CaseNumber.number`（反向关系 `case_numbers`），
         # 不在 `Case` 上——见下方 S42-04 注释，不预取就是每个案件一次额外查询。
-        .prefetch_related("cases__case_numbers", "contract_parties__client", "payments").only(
-            "id", "name", "fee_mode", "fixed_amount", "risk_rate"
-        )
+        .prefetch_related("cases__case_numbers", "contract_parties__client")
+        .only("id", "name", "fee_mode", "fixed_amount", "risk_rate")
     )
     for contract in contracts:
         # 已收合计：应收余额的减项，必须算进来，否则尾款会被判成「对不上」
-        paid = _to_decimal(contract.payments.aggregate(total=Sum("amount"))["total"])
+        paid = _to_decimal(getattr(contract, "paid_total", None))
 
         cases = list(contract.cases.all())
         # S42-04（2026-11-23 二轮审计）：原实现读 `getattr(c, "case_number", "")`，
@@ -320,7 +361,7 @@ def suggest_contracts_for_message(
         if candidate.score > 0:
             candidates.append(candidate)
 
-    ranked = rank_candidates(candidates)
+    ranked = rank_candidates(candidates, mail_amounts=mail_amounts)
     confident = any(c.score >= CONFIDENT_THRESHOLD for c in ranked)
     if confident:
         status = "confident"

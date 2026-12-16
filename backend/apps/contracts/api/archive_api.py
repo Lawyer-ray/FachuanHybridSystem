@@ -108,6 +108,11 @@ async def download_archive_item(
     request: HttpRequest, contract_id: int, archive_item_code: str
 ) -> Any:  # pragma: no cover
     """下载归档检查项材料（多文件自动合并为 PDF）"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    # 模板项会生成文书并写库写盘（写动作藏在 GET），多栏并答时必须同样拒绝
+    await ensure_request_not_multi_lane(request, endpoint="contracts.archive.download_item")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -295,6 +300,10 @@ async def sync_case_materials(request: HttpRequest, contract_id: int) -> Any:  #
 @router.post("/{contract_id}/archive/reset-and-resync", response=SyncCaseMaterialsOut)
 async def reset_and_resync_case_materials(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
     """重置并重新同步案件材料到归档"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    await ensure_request_not_multi_lane(request, endpoint="contracts.archive.reset_and_resync")
+
     contract = await _ensure_contract_access(request, contract_id)
     if not contract:
         return HttpResponse(status=404)
@@ -451,11 +460,15 @@ async def upload_archive_item(request: HttpRequest, contract_id: int) -> Any:  #
         return HttpResponse(error, status=400)
 
     checklist_service = build_archive_checklist_service()
-    material = await sync_to_async(checklist_service.upload_material_to_archive_item)(
-        contract=contract,
-        archive_item_code=category,
-        uploaded_file=uploaded_file,
-    )
+    try:
+        material = await sync_to_async(checklist_service.upload_material_to_archive_item)(
+            contract=contract,
+            archive_item_code=category,
+            uploaded_file=uploaded_file,
+        )
+    except ValueError as exc:
+        # 非法清单 code 是用户可修参数错误，必须回 400 而非 500
+        return HttpResponse(str(exc), status=400)
 
     return UploadArchiveItemOut(id=material.id, filename=material.original_filename)
 
@@ -497,12 +510,18 @@ async def move_archive_material(
     """移动归档材料到另一个清单项"""
     from apps.contracts.services.archive.archive_query_service import get_material_or_none, move_material
 
-    if not await _ensure_contract_access(request, contract_id):
+    contract = await _ensure_contract_access(request, contract_id)
+    if not contract:
         return HttpResponse(status=404)
     material = await sync_to_async(get_material_or_none)(material_id, contract_id)
 
     if not material:
         return HttpResponse(status=404)
+
+    checklist = await sync_to_async(get_checklist_with_status)(contract)
+    valid_codes = {item["code"] for item in checklist.get("items", [])}
+    if body.target_code not in valid_codes:
+        return HttpResponse(f"无效的归档清单编号: {body.target_code}", status=400)
 
     old_code = material.archive_item_code
     await sync_to_async(move_material)(material, body.target_code)
@@ -558,7 +577,10 @@ async def preview_archive_material(request: HttpRequest, contract_id: int, mater
 @router.post("/{contract_id}/archive/clear-all", response=ClearAllOut)
 async def clear_all_archive_materials(request: HttpRequest, contract_id: int) -> Any:  # pragma: no cover
     """清空全部归档材料"""
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
     from apps.contracts.services.archive.archive_query_service import delete_all_materials
+
+    await ensure_request_not_multi_lane(request, endpoint="contracts.archive.clear_all")
 
     if not await _ensure_contract_access(request, contract_id):
         return HttpResponse(status=404)

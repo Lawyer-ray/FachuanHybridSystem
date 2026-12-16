@@ -37,11 +37,12 @@ logger = logging.getLogger("apps.litigation_ai")
 
 def parse_mode(user_input: str) -> str | None:
     """解析用户输入的模拟庭审模式。"""
-    text = (user_input or "").strip()
+    text = (user_input or "").strip().lower()
     mapping: dict[str, str] = {
         "1": MockTrialMode.JUDGE,
         "法官": MockTrialMode.JUDGE,
         "法官视角": MockTrialMode.JUDGE,
+        "法官视角分析": MockTrialMode.JUDGE,
         "2": MockTrialMode.CROSS_EXAM,
         "质证": MockTrialMode.CROSS_EXAM,
         "质证模拟": MockTrialMode.CROSS_EXAM,
@@ -236,9 +237,11 @@ class MockTrialFlowService:
             await self._set_step(ctx.session_id, MockTrialStep.SUMMARY)
         except Exception as e:
             logger.exception("法官视角分析失败: %s", e)
+            # 失败不能停在已置的 SIMULATION（会伪装成「分析已完成」），退回模式选择可重试
+            await self._set_step(ctx.session_id, MockTrialStep.MODE_SELECT)
             await self._send(
                 send_cb,
-                {"type": "error", "message": f"分析失败：{e}", "code": "JUDGE_ANALYSIS_FAILED"},
+                {"type": "error", "message": f"分析失败：{e}。请重新选择模式重试。", "code": "JUDGE_ANALYSIS_FAILED"},
                 False,
                 ctx.session_id,
                 "system",
@@ -428,9 +431,15 @@ class MockTrialFlowService:
             await self._set_step(ctx.session_id, MockTrialStep.SIMULATION)
         except Exception as e:
             logger.exception("争议焦点归纳失败: %s", e)
+            # 失败退回模式选择，否则停在 FOCUS_ANALYSIS 无输入路径可走
+            await self._set_step(ctx.session_id, MockTrialStep.MODE_SELECT)
             await self._send(
                 send_cb,
-                {"type": "error", "message": f"争议焦点归纳失败：{e}", "code": "FOCUS_ANALYSIS_FAILED"},
+                {
+                    "type": "error",
+                    "message": f"争议焦点归纳失败：{e}。请重新选择模式重试。",
+                    "code": "FOCUS_ANALYSIS_FAILED",
+                },
                 False,
                 ctx.session_id,
                 "system",

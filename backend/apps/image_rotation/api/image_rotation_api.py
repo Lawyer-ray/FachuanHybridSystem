@@ -127,6 +127,8 @@ async def detect_page_orientation(request: HttpRequest) -> dict[str, Any]:  # pr
         from apps.core.exceptions import ValidationException
 
         raise ValidationException("缺少 data 参数", code="MISSING_DATA")
+    from apps.core.exceptions import ExternalServiceError
+
     try:
         t0 = time.perf_counter()
         service = _get_pdf_service()
@@ -134,17 +136,19 @@ async def detect_page_orientation(request: HttpRequest) -> dict[str, Any]:  # pr
             dict[str, Any],
             await sync_to_async(service.detect_single_page_orientation)(data),
         )
-        result["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 1)
-        return result
     except Exception as exc:
         # 检测失败不能回退成 {rotation: 0}：那等于谎报「确认无需旋转」，
         # 错误会静默固化进导出产物。交给全局异常体系返回真实失败。
         logger.exception("detect_page_orientation 失败: %s", exc)
-        from apps.core.exceptions import ExternalServiceError
-
         raise ExternalServiceError(
             "页面方向检测失败，请稍后重试或手动确认方向", code="ORIENTATION_DETECT_FAILED"
         ) from exc
+    if result.get("error") or result.get("method") == "error":
+        # PDFExtractionService 内部兜底会返回 rotation=0 + error 标记，这里不能再当成功吞掉
+        logger.error("detect_page_orientation 服务内部失败: %s", result.get("error"))
+        raise ExternalServiceError("页面方向检测失败，请稍后重试或手动确认方向", code="ORIENTATION_DETECT_FAILED")
+    result["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return result
 
 
 @router.post("/detect-orientation")
@@ -270,6 +274,7 @@ async def suggest_rename(request: HttpRequest) -> dict[str, Any]:  # pragma: no 
                     "date": s.date,
                     "amount": s.amount,
                     "success": s.success,
+                    "error": getattr(s, "error", None),
                 }
                 for s in suggestions
             ],
@@ -464,7 +469,9 @@ def create_job(request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
         for idx in range(len(pages_meta)):
             key = f"source_{idx}"
             if key in request.FILES:
-                source_files.append(request.FILES[key])
+                file_obj = cast(UploadedFile, request.FILES[key])
+                _validate_image_file(file_obj)
+                source_files.append(file_obj)
             else:
                 return {"success": False, "message": f"缺少 {key} 文件"}
 
@@ -597,6 +604,8 @@ def save_export_url(request: HttpRequest, job_id: str) -> dict[str, Any]:  # pra
         elif file_type == "pdf":
             job.export_pdf_url = media_url
             job.save(update_fields=["export_pdf_url", "updated_at"])
+        else:
+            return {"success": False, "message": f"不支持的 file_type: {file_type}"}
         return {"success": True}
     except Exception as exc:
         logger.exception("save_export_url 失败: %s", exc)

@@ -11,6 +11,26 @@ from .folder_binding_base import BaseFolderBindingService
 
 logger = logging.getLogger("apps.core.filesystem")
 
+#: 云存储 ZIP 单成员上限：provider.write_file 只接受整段 bytes，必须给单成员设界，
+#: 否则声明总量 2GB 的合法 ZIP 里一个 1.5GB 成员就能打爆 worker 内存。
+CLOUD_ZIP_MAX_MEMBER_BYTES = 64 * 1024 * 1024
+
+
+def _unique_cloud_path(provider: Any, cloud_path: str) -> str:
+    """云存储同名去重（对齐本地 _get_unique_path 的 file_1 后缀语义）。"""
+    if not provider.exists(cloud_path):
+        return cloud_path
+    directory, _, name = cloud_path.rpartition("/")
+    stem, dot, suffix = name.rpartition(".")
+    if not dot or not stem:
+        stem, suffix = name, ""
+    for counter in range(1, 100):
+        candidate_name = f"{stem}_{counter}.{suffix}" if suffix else f"{stem}_{counter}"
+        candidate = f"{directory}/{candidate_name}" if directory else candidate_name
+        if not provider.exists(candidate):
+            return candidate
+    return cloud_path
+
 
 class FolderBindingCrudService(BaseFolderBindingService):
     binding_model: Any | None = None
@@ -40,6 +60,24 @@ class FolderBindingCrudService(BaseFolderBindingService):
     def _resolve_subdir_path(self, *, owner_type: str, subdir_key: str) -> str | None:
         return None
 
+    def _resolve_accessible_local_path(self, binding: Any, resolved_path: str) -> str:
+        """本地写入前确认绑定根可达；不可达先按 inode 修复，修不好就拒绝写入。
+
+        否则 filesystem_service.save_bytes / extract_zip_bytes 的 mkdirs(parents=True)
+        会把已改名/删除的绑定根整条重建，文件静默落到同名旧路径。
+        """
+        folder_path = getattr(binding, "folder_path", None)
+        if not isinstance(folder_path, str):
+            return resolved_path
+        accessible, _ = self.check_and_repair_path(binding)
+        if not accessible:
+            raise ValidationException(
+                message="绑定文件夹不可访问",
+                code="BINDING_FOLDER_INACCESSIBLE",
+                errors={"folder_path": resolved_path},
+            )
+        return str(getattr(binding, "resolved_folder_path", None) or binding.folder_path)
+
     def _compute_relative_path(self, owner: Any, folder_path: str) -> str | None:
         """计算案件文件夹相对合同文件夹的相对路径.
 
@@ -54,7 +92,9 @@ class FolderBindingCrudService(BaseFolderBindingService):
         Returns:
             相对路径字符串或 None
         """
-        from pathlib import PurePosixPath
+        import ntpath
+        import posixpath
+        from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
         # 仅对案件 owner 计算 relative_path
         contract = getattr(owner, "contract", None)
@@ -65,11 +105,26 @@ class FolderBindingCrudService(BaseFolderBindingService):
         if contract_binding is None or not contract_binding.folder_path:
             return None
 
-        case_path = PurePosixPath(folder_path)
-        contract_path = PurePosixPath(contract_binding.folder_path)
+        contract_folder_path = str(contract_binding.folder_path)
+        raw_case_path = str(folder_path)
+        case_is_windows = "\\" in raw_case_path or (len(raw_case_path) > 1 and raw_case_path[1] == ":")
+        contract_is_windows = "\\" in contract_folder_path or (
+            len(contract_folder_path) > 1 and contract_folder_path[1] == ":"
+        )
+        if case_is_windows != contract_is_windows:
+            return None
+
+        case_path: PurePath
+        contract_path: PurePath
+        if case_is_windows:
+            case_path = PureWindowsPath(ntpath.normpath(raw_case_path))
+            contract_path = PureWindowsPath(ntpath.normpath(contract_folder_path))
+        else:
+            case_path = PurePosixPath(posixpath.normpath(raw_case_path))
+            contract_path = PurePosixPath(posixpath.normpath(contract_folder_path))
 
         if case_path.is_relative_to(contract_path):
-            return str(case_path.relative_to(contract_path))
+            return case_path.relative_to(contract_path).as_posix()
         return None
 
     def create_binding(self, *, owner_id: int, folder_path: str, **kwargs: Any) -> Any:
@@ -96,9 +151,7 @@ class FolderBindingCrudService(BaseFolderBindingService):
             # 安全审计 B-08：本地绑定路径必须在配置的浏览根内——绑定后扫描/写
             # 接口会以该目录为基座，任意绝对路径等于任意目录读写原语。
             # （网络路径 smb://、UNC 按既有语义允许直绑，不在本限制内。）
-            from .browse_policy import FolderBrowsePolicy
-
-            policy = FolderBrowsePolicy()
+            policy = self.browse_policy
             if not policy.validator.is_network_path(folder_path.strip()):
                 try:
                     policy.resolve_under_allowed_roots(folder_path.strip())
@@ -126,20 +179,25 @@ class FolderBindingCrudService(BaseFolderBindingService):
 
         defaults: dict[str, Any] = {"folder_path": stripped_path}
         has_inode_fields = hasattr(self.binding_model, "folder_inode")
-        if inode_info is not None and has_inode_fields:
-            defaults["folder_inode"] = inode_info[0]
-            defaults["folder_device"] = inode_info[1]
+        if has_inode_fields:
+            # 改绑到网络/不可 stat 路径时也必须清掉旧 inode，否则 check_and_repair_path
+            # 会用旧 inode 搜回原目录并把 folder_path 静默改回旧路径。
+            defaults["folder_inode"] = inode_info[0] if inode_info is not None else None
+            defaults["folder_device"] = inode_info[1] if inode_info is not None else None
 
-        # Set cloud storage fields
-        if storage_type != "local":
-            defaults["storage_type"] = storage_type
-            if storage_account is not None:
-                defaults["storage_account"] = storage_account
+        # Set storage fields（local 也显式写回，避免云→本地改绑后残留旧存储类型/账号）
+        defaults["storage_type"] = storage_type
+        if storage_type != "local" and storage_account is not None:
+            defaults["storage_account"] = storage_account
+        elif storage_type == "local":
+            defaults["storage_account"] = None
 
-        # 案件文件夹绑定时计算 relative_path
+        # 案件文件夹绑定时计算 relative_path；改绑到合同文件夹外要清旧值
         relative_path = self._compute_relative_path(owner, stripped_path)
         if relative_path is not None:
             defaults["relative_path"] = relative_path
+        elif hasattr(self.binding_model, "relative_path"):
+            defaults["relative_path"] = ""
 
         binding, created = self.binding_model.objects.update_or_create(
             **{self.owner_rel_field: owner},
@@ -212,6 +270,7 @@ class FolderBindingCrudService(BaseFolderBindingService):
             provider = self._get_provider_for_binding(binding)
             try:
                 cloud_path = "/".join([resolved_path.strip("/")] + relative_dir_parts + [safe_name])
+                cloud_path = _unique_cloud_path(provider, cloud_path)
                 provider.write_file(cloud_path, file_content)
             except Exception as e:
                 error_msg = f"文件保存失败（云存储）: {e}"
@@ -233,6 +292,7 @@ class FolderBindingCrudService(BaseFolderBindingService):
             return cloud_path
 
         # ── Local filesystem: existing logic ──
+        resolved_path = self._resolve_accessible_local_path(binding, resolved_path)
         try:
             abs_file_path = self.filesystem_service.save_bytes(
                 base_path=resolved_path,
@@ -289,10 +349,22 @@ class FolderBindingCrudService(BaseFolderBindingService):
                             cloud_dir = "/".join([resolved_path.strip("/")] + member_parts)
                             provider.mkdir(cloud_dir)
                             continue
+                        if member.file_size > CLOUD_ZIP_MAX_MEMBER_BYTES:
+                            raise ValidationException(
+                                message=f"ZIP 成员过大: {member.filename}",
+                                code="ZIP_MEMBER_TOO_LARGE",
+                            )
                         safe_name = self.path_validator.sanitize_file_name(member_parts[-1])
                         cloud_path = "/".join([resolved_path.strip("/")] + member_parts[:-1] + [safe_name])
+                        cloud_path = _unique_cloud_path(provider, cloud_path)
                         with zf.open(member) as f:
-                            provider.write_file(cloud_path, f.read())
+                            content = f.read(CLOUD_ZIP_MAX_MEMBER_BYTES + 1)
+                        if len(content) > CLOUD_ZIP_MAX_MEMBER_BYTES:
+                            raise ValidationException(
+                                message=f"ZIP 成员过大: {member.filename}",
+                                code="ZIP_MEMBER_TOO_LARGE",
+                            )
+                        provider.write_file(cloud_path, content)
             except Exception as e:
                 error_msg = f"ZIP解压失败（云存储）: {e}"
                 logger.error(error_msg, extra={"owner_id": owner_id})
@@ -301,6 +373,7 @@ class FolderBindingCrudService(BaseFolderBindingService):
             return str(resolved_path)
 
         # ── Local filesystem: existing logic ──
+        resolved_path = self._resolve_accessible_local_path(binding, resolved_path)
         try:
             base_path = self.filesystem_service.extract_zip_bytes(resolved_path, zip_content)
         except (OSError, PermissionError, ValidationException) as e:

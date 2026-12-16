@@ -5,7 +5,7 @@
 """
 
 import logging
-from pathlib import Path
+import mimetypes
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -37,6 +37,7 @@ def _batch_envelope(items: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 @router.post("/quick-recognize")
+@rate_limit_from_settings("UPLOAD", by_user=True)
 async def quick_recognize(  # pragma: no cover
     request: Any,
     files: list[UploadedFile] = File(...),
@@ -129,7 +130,9 @@ async def upload_invoices(  # pragma: no cover
     service = _get_recognition_service()
     user = getattr(request, "user", None)
     try:
-        records = await sync_to_async(service.upload_and_recognize, thread_sensitive=False)(task_id, files, user=user)
+        # 内部同时含 ORM create/save 与长 OCR：走默认 thread_sensitive=True，避免
+        # thread_sensitive=False 配连接池时借走连接不归还（同文件 delete_invoice_record 口径）。
+        records = await sync_to_async(service.upload_and_recognize)(task_id, files, user=user)
     except ObjectDoesNotExist:
         raise HttpError(404, "任务不存在")
     except ValidationException as exc:
@@ -219,7 +222,7 @@ def download_invoices(  # pragma: no cover
     fmt: str = "zip",
     invoice_id: int | None = None,
     category: str | None = None,
-) -> HttpResponse:
+) -> HttpResponseBase:
     """灵活下载：scope=single/category/all，fmt=pdf/zip"""
     from django.core.exceptions import ObjectDoesNotExist
 
@@ -227,19 +230,33 @@ def download_invoices(  # pragma: no cover
         "pdf": "application/pdf",
         "zip": "application/zip",
     }
-    content_type = content_type_map.get(fmt, "application/octet-stream")
+    if fmt not in content_type_map:
+        raise HttpError(400, "无效的 fmt 参数，允许值：pdf/zip")
 
     download_service = _get_download_service()
     user = getattr(request, "user", None)
+    data: bytes = b""
+    filename: str = ""
 
     try:
         if scope == "single":
             if invoice_id is None:
                 raise HttpError(400, "scope=single 时必须提供 invoice_id")
             file_path, filename = download_service.download_single(invoice_id, task_id, user=user)
-            with Path(file_path).open("rb") as f:
-                data = f.read()
-        elif scope == "category":
+            # 单张返回的是磁盘上的发票原件，与 fmt 无关：Content-Type 按实际文件判定，
+            # 走 build_range_file_response 流式下发（支持 Range，不整份读进内存）。
+            actual_content_type = mimetypes.guess_type(filename)[0] or mimetypes.guess_type(str(file_path))[0]
+            response = build_range_file_response(
+                request,
+                str(file_path),
+                content_type=actual_content_type,
+                as_attachment=True,
+                filename=filename,
+            )
+            if response.status_code == 404:
+                raise HttpError(404, "发票文件不存在（可能已被清理）")
+            return response
+        if scope == "category":
             if category is None:
                 raise HttpError(400, "scope=category 时必须提供 category")
             data, filename = download_service.download_by_category(task_id, category, fmt, user=user)
@@ -249,14 +266,14 @@ def download_invoices(  # pragma: no cover
             raise HttpError(400, "无效的 scope 参数，允许值：single/category/all")
     except ObjectDoesNotExist:
         raise HttpError(404, "任务或发票不存在")
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, IsADirectoryError) as exc:
         # S40-01（2026-11-23 二轮审计）：原实现只捕 ObjectDoesNotExist，媒体文件被
         # 清理/未落盘（含 file_path="" 的校验失败记录）时 FileNotFoundError /
         # IsADirectoryError 落到全局兜底 → 500「系统错误」；语义应为 404，
         # 且需要与「记录不存在」区分开，告诉用户文件本身没了。
         raise HttpError(404, "发票文件不存在（可能已被清理）") from exc
 
-    response = HttpResponse(data, content_type=content_type)
+    response = HttpResponse(data, content_type=content_type_map[fmt])
     # 解耦（2026-10-19）：裸拼改走统一 RFC 5987 实现（中文/特殊字符文件名安全转义）
     response["Content-Disposition"] = content_disposition(filename)
     return response
@@ -281,7 +298,7 @@ def preview_invoice(
         target = service.build_preview(invoice_id, task_id, user=user)
     except ObjectDoesNotExist:
         raise HttpError(404, "任务或发票不存在") from None
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, IsADirectoryError) as exc:
         raise HttpError(404, "发票文件不存在（可能已被清理）") from exc
 
     # Range 支持：浏览器内置 PDF 阅读器会先发 Range 探测，没有 Accept-Ranges

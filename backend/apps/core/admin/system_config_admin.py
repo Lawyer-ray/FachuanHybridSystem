@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 
 from django.contrib import admin, messages
 from django.core.cache import cache
+from django.db import transaction
 from django.http import HttpRequest, HttpResponseRedirect
 from django.urls import path, reverse
 from django.utils.html import format_html
@@ -176,12 +177,38 @@ class SystemConfigAdmin(admin.ModelAdmin):  # pragma: no cover
             previous = SystemConfig.objects.filter(pk=obj.pk).only("key").first()
             previous_key = str(previous.key or "") if previous else ""
         super().save_model(request, obj, form, change)
-        self._clear_config_cache(obj.key, previous_key=previous_key)
+        key = str(obj.key or "")
+        # 提交后再清：提交前删缓存会让并发 get_value 把旧值回填并继续生效 300s
+        transaction.on_commit(lambda: self._clear_config_cache(key, previous_key=previous_key))
+
+    def delete_model(self, request: Any, obj: SystemConfig) -> None:  # pragma: no cover
+        key = str(obj.key or "")
+        super().delete_model(request, obj)
+        transaction.on_commit(lambda: self._clear_config_cache(key))
+
+    def delete_queryset(self, request: Any, queryset: Any) -> None:  # pragma: no cover
+        keys = [str(key or "") for key in queryset.values_list("key", flat=True)]
+        super().delete_queryset(request, queryset)
+
+        def _clear_deleted() -> None:
+            cache.delete("system_config:all")
+            for deleted_key in keys:
+                cache.delete(f"system_config:{deleted_key}")
+
+        transaction.on_commit(_clear_deleted)
 
     def init_defaults_view(self, request: Any) -> HttpResponseRedirect:  # pragma: no cover
         """初始化默认配置项（AI 服务由「AI 平台」管理页负责、文档解析由「解析平台」管理页负责，此处跳过）"""
+        if request.method != "POST":
+            messages.error(request, "仅支持 POST 请求")
+            return HttpResponseRedirect(reverse("admin:core_systemconfig_changelist"))
+        if not self.has_change_permission(request):
+            messages.error(request, "无权限初始化默认配置")
+            return HttpResponseRedirect(reverse("admin:core_systemconfig_changelist"))
+
         defaults = self._get_default_configs()
         created_count = 0
+        created_keys: list[str] = []
 
         for config in defaults:
             if config.get("category") in ("ai", "document_parsing"):
@@ -197,6 +224,16 @@ class SystemConfigAdmin(admin.ModelAdmin):  # pragma: no cover
             )
             if created:
                 created_count += 1
+                created_keys.append(str(config["key"]))
+
+        if created_keys:
+
+            def _clear_created() -> None:
+                cache.delete("system_config:all")
+                for created_key in created_keys:
+                    cache.delete(f"system_config:{created_key}")
+
+            transaction.on_commit(_clear_created)
 
         if created_count > 0:
             messages.success(request, f"成功创建 {created_count} 个默认配置项")
@@ -207,6 +244,12 @@ class SystemConfigAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def clear_cache_view(self, request: Any) -> HttpResponseRedirect:  # pragma: no cover
         """清除配置缓存"""
+        if request.method != "POST":
+            messages.error(request, "仅支持 POST 请求")
+            return HttpResponseRedirect(reverse("admin:core_systemconfig_changelist"))
+        if not self.has_change_permission(request):
+            messages.error(request, "无权限清除配置缓存")
+            return HttpResponseRedirect(reverse("admin:core_systemconfig_changelist"))
         cache.delete("system_config:all")
         for config in SystemConfig.objects.all():
             cache.delete(f"system_config:{config.key}")

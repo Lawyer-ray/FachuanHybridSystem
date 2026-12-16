@@ -90,18 +90,21 @@ async def search_parties(
     request: Any,
     keyword: str = "",
     is_our_client: bool | None = None,
+    limit: int = 100,
 ) -> list[PartyListOut]:
     """按关键字模糊检索当事人（仅返回检索填报所需的精简字段，不携带证件文档）。
 
     is_our_client 用于区分检索范围：委托人传 true（我方当事人）、对方当事人传 false。
     空关键词直接返回空：此前会退化成无过滤全表序列化（唯一前端消费方
     PartyPicker 以 enabled: !!kw 保证只在有词时请求，此处是服务端兜底）。
+    limit 防单字符关键词一次返回全库客户（默认 100、上限 200）。
     """
     if not keyword.strip():
         return []
 
     facade = _get_query_facade()
     user = getattr(request, "auth", None) or extract_request_context(request).user
+    bounded_limit = max(1, min(limit, 200))
 
     @sync_to_async
     def _fetch() -> list[dict]:
@@ -117,7 +120,7 @@ async def search_parties(
                 phone=getattr(c, "phone", None),
                 is_our_client=getattr(c, "is_our_client", False),
             ).model_dump()
-            for c in qs
+            for c in qs[:bounded_limit]
         ]
 
     return cast(list[PartyListOut], await _fetch())
@@ -153,7 +156,9 @@ async def check_oa_credential(request: Any) -> OACredentialCheckOut:  # pragma: 
     """检查当前用户是否有金诚同达OA凭证。"""
     from apps.client.services.wiring import get_credential_port
 
-    lawyer_id = getattr(request.user, "id", None)
+    # JWT 路径下 ninja 只写 request.auth 不写 request.user；与其它端点同口径取用户
+    user = getattr(request, "auth", None) or extract_request_context(request).user
+    lawyer_id = getattr(user, "id", None)
     if lawyer_id is None:
         return OACredentialCheckOut(has_credential=False)
 

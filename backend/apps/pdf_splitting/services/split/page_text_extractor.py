@@ -523,22 +523,25 @@ class PageTextExtractor:
 
         try:
             parsed = create_parser("layout").parse_document(str(pdf_path), file_type="pdf")
-        except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+            # 块形状/元数据搬运也包在 try 内：bbox 强转与 metadata 形状异常同样属于
+            # 「这次没拿到版面」，不能把整次取字搞挂（失败不阻断契约）。
+            layouts = layouts_from_parsed_blocks(parsed.blocks or [])
+            metadata = parsed.metadata or {}
+            grids = metadata.get("table_grids")
+            layout_local_backend = str(metadata.get("parse_method") or "layout")
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
             # 刻意不写一揽子宽捕获：结构棘轮按文本计数，而这里的失败本应只有
             # 「文件读不动 / 后端内部报错 / 形状对不上」几类。真冒出别的异常，
             # 让任务失败比静默交出无坐标结果好——后者会被当成「这次没好」而没人查。
             stats["layout_local_error"] = f"{type(exc).__name__}: {exc}"
             logger.warning("本地面板解析失败，本次将无坐标：%s", exc)
             return {}
-        layouts = layouts_from_parsed_blocks(parsed.blocks or [])
-        metadata = parsed.metadata or {}
         # 表格网格随解析一起带出（build_table_grids）。完整模式下几何 pass 拿它免掉逐表上云：
         # 一份 37 页卷宗实测这一步占全流程 53%。写成扁平条目（带 page_no），
         # 因为 extract_summary.json 是要落盘并按页回读的。
-        grids = metadata.get("table_grids")
         if isinstance(grids, list) and grids:
             stats["local_table_grids"] = [item for item in grids if isinstance(item, dict)]
-        stats["layout_local_backend"] = str(metadata.get("parse_method") or "layout")
+        stats["layout_local_backend"] = layout_local_backend
         logger.info(
             "pdf_split_local_layout_parsed",
             extra={"pages": len(layouts), "table_grids": len(grids) if isinstance(grids, list) else 0},
@@ -1093,18 +1096,19 @@ class PageTextExtractor:
                 logger.warning("pdf_split_cloud_empty", extra={"provider": backend, "pages": len(round_pages)})
                 errors.append(f"{backend}: 返回空结果")
                 continue
-            # 命中：把实际生效的平台记进 stats，summary / 缓存档案都以它为准。
-            # 只在第一个返回结果的候选上写一次——后面的候选只是补残余页。
-            if primary is None:
+            # `round_pages` 就是本轮之前的**全部**残余页（一个候选对每一页只试一次），
+            # 所以这里返回的残余集合是完整的：本轮没用上的页一页都不会被漏掉。
+            usable, residual = self._classify_cloud_round(round_results, round_pages, stats)
+            # 只有真的产出**可用页**才算云端成功：整轮全是空/退化正文时 accepted 为空，
+            # 此时若先置 cloud_succeeded=True，extract 的本地版面兜底与 summary 都会被误判。
+            # 第一个产出可用页的候选记为主平台，后面的候选只补残余页。
+            if primary is None and usable:
                 primary = backend
                 stats["cloud_backend"] = backend
                 stats["cloud_succeeded"] = True
                 stats["cloud_failover_from"] = candidates[:index]
                 if index > 0:
                     logger.info("云端容灾生效：%s 失败后改用 %s", " -> ".join(candidates[:index]), backend)
-            # `round_pages` 就是本轮之前的**全部**残余页（一个候选对每一页只试一次），
-            # 所以这里返回的残余集合是完整的：本轮没用上的页一页都不会被漏掉。
-            usable, residual = self._classify_cloud_round(round_results, round_pages, stats)
             if usable and not accepted and primary != backend:
                 # 主平台「回了结果但一页可用都没有」（全空/全退化，实测 DeepSeek 整本
                 # 空返回会出现）：产物其实全部来自这个候选，平台归属必须改记它。

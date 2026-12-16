@@ -4,29 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import re
-from typing import Any, Generator
+from typing import Any
 from urllib.parse import urlparse
 
-import httpx
 from playwright.async_api import BrowserContext, Frame, Page
 
 from apps.core.services.browser import create_browser_async
 from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
 
 from . import html_parser
-from .http_client import (
-    _AJAX_WAIT,
-    _BASE_URL,
-    _CASE_LIST_URL,
-    _DEFAULT_HTTP_TIMEOUT,
-    _DETAIL_URL_TEMPLATE,
-    _HTTP_HEADERS,
-    _LOGIN_URL,
-    _MEDIUM_WAIT,
-    _SHORT_WAIT,
-)
+from .http_client import _AJAX_WAIT, _BASE_URL, _CASE_LIST_URL, _MEDIUM_WAIT, _SHORT_WAIT
 from .models import CaseSearchItem, OACaseData, OAListCaseCandidate
 
 logger = logging.getLogger("apps.oa_filing.jtn_case_import")
@@ -41,7 +29,6 @@ class JtnPlaywrightBrowserMixin:  # pragma: no cover
     _headless: bool
     _page: Page | None
     _context: BrowserContext | None
-    _context_manager: Any  # CloakBrowser context manager
     _name_search_cm: Any  # name search CloakBrowser context manager
 
     # ------------------------------------------------------------------
@@ -54,29 +41,34 @@ class JtnPlaywrightBrowserMixin:  # pragma: no cover
         """Playwright 兜底批量查询。"""
         fallback_results: list[tuple[str, OACaseData | None]] = []
 
-        async with create_browser_async("default", headless=self._headless) as (page, context):
-            self._page = page
-            self._context = context
+        try:
+            async with create_browser_async("default", headless=self._headless) as (page, context):
+                self._page = page
+                self._context = context
 
-            await self._login()
-            await self._navigate_to_case_list()
+                await self._login()
+                await self._navigate_to_case_list()
 
-            for case_no in case_nos:
-                try:
-                    logger.info("搜索案件: %s", case_no)
-                    await self._ensure_case_list_ready()
+                for case_no in case_nos:
+                    try:
+                        logger.info("搜索案件: %s", case_no)
+                        await self._ensure_case_list_ready()
 
-                    search_item = await self._search_case_by_no(case_no)
-                    if not search_item:
-                        logger.warning("未找到案件: %s", case_no)
+                        search_item = await self._search_case_by_no(case_no)
+                        if not search_item:
+                            logger.warning("未找到案件: %s", case_no)
+                            fallback_results.append((case_no, None))
+                            continue
+
+                        case_data = await self._fetch_case_detail(search_item)
+                        fallback_results.append((case_no, case_data))
+                    except Exception as exc:
+                        logger.warning("Playwright 兜底查询异常 %s: %s", case_no, exc, exc_info=True)
                         fallback_results.append((case_no, None))
-                        continue
-
-                    case_data = await self._fetch_case_detail(search_item)
-                    fallback_results.append((case_no, case_data))
-                except Exception as exc:
-                    logger.warning("Playwright 兜底查询异常 %s: %s", case_no, exc, exc_info=True)
-                    fallback_results.append((case_no, None))
+        finally:
+            # async with 结束后 context/page 已关闭，不留悬空引用
+            self._page = None
+            self._context = None
 
         return fallback_results
 
@@ -114,7 +106,8 @@ class JtnPlaywrightBrowserMixin:  # pragma: no cover
             if self._is_sso_blocking_error(exc):
                 raise
             logger.warning("Playwright 按名称查询异常 keyword=%s: %s", keyword, exc, exc_info=True)
-            return []
+            # 登录/导航/超时异常与真 0 命中必须可区分：不再吞成 []
+            raise
 
     async def _ensure_name_search_playwright_session(self: Any) -> None:  # pragma: no cover
         if self._name_search_cm is not None and self._page is not None and self._context is not None:
@@ -125,12 +118,22 @@ class JtnPlaywrightBrowserMixin:  # pragma: no cover
                 await self.close()
 
         logger.info("创建 Playwright 浏览器: headless=%s", self._headless)
-        self._name_search_cm = create_browser_async("default", headless=self._headless)
-        self._page, self._context = await self._name_search_cm.__aenter__()
-
-        await self._login()
-        await self._navigate_to_case_list()
-        await self._ensure_case_list_ready()
+        cm = create_browser_async("default", headless=self._headless)
+        self._name_search_cm = cm
+        entered = False
+        try:
+            self._page, self._context = await cm.__aenter__()
+            entered = True
+            await self._login()
+            await self._navigate_to_case_list()
+            await self._ensure_case_list_ready()
+        except BaseException:
+            self._name_search_cm = None
+            self._page = None
+            self._context = None
+            if entered:
+                await cm.__aexit__(None, None, None)
+            raise
 
     # ------------------------------------------------------------------
     # Frame / 页面工具
@@ -340,160 +343,6 @@ class JtnPlaywrightBrowserMixin:  # pragma: no cover
             logger.debug("探测 IMS 密码输入框可见性失败（已忽略）", exc_info=True)
             return False
 
-    async def _try_playwright_ims_form_login(self: Any, page: Page) -> bool:  # pragma: no cover
-        if not self._account or not self._password:
-            return False
-
-        login_frame = await self._resolve_ims_login_frame(page)
-        if login_frame is None:
-            logger.warning("已命中 IMS 登录页，但未定位到登录表单")
-            return False
-
-        user_selectors = [
-            'input[name="userid"]',
-            'input[id="userid"]',
-            'input[name="username"]',
-            'input[id="username"]',
-            'input[type="text"]',
-        ]
-        password_selectors = ['input[name="password"]', 'input[id="password"]', 'input[type="password"]']
-
-        user_input = None
-        password_input = None
-
-        for selector in user_selectors:
-            try:
-                candidate = login_frame.locator(selector).first
-                await candidate.wait_for(state="visible", timeout=1_000)
-                user_input = candidate
-                break
-            except Exception:
-                logger.debug("等待 IMS 用户名输入框可见失败（已忽略）", exc_info=True)
-                continue
-
-        for selector in password_selectors:
-            try:
-                candidate = login_frame.locator(selector).first
-                await candidate.wait_for(state="visible", timeout=1_000)
-                password_input = candidate
-                break
-            except Exception:
-                logger.debug("等待 IMS 密码输入框可见失败（已忽略）", exc_info=True)
-                continue
-
-        if user_input is None or password_input is None:
-            logger.warning("已命中 IMS 登录页，但未定位到用户名/密码输入框")
-            return False
-
-        try:
-            await user_input.fill("")
-            await user_input.fill(self._account)
-            await password_input.fill("")
-            await password_input.fill(self._password)
-
-            submit_selectors = [
-                'button:has-text("登录")',
-                'input[type="submit"]',
-                'a:has-text("登录")',
-                ".loginbtn",
-                ".btn-login",
-            ]
-            submitted = False
-            for selector in submit_selectors:
-                try:
-                    submit_btn = login_frame.locator(selector).first
-                    await submit_btn.wait_for(state="visible", timeout=800)
-                    await submit_btn.click()
-                    submitted = True
-                    break
-                except Exception:
-                    logger.debug("点击 IMS 登录按钮失败（已忽略）", exc_info=True)
-                    continue
-
-            if not submitted:
-                try:
-                    await password_input.press("Enter")
-                    submitted = True
-                except Exception:
-                    submitted = False
-
-            if not submitted:
-                try:
-                    await login_frame.evaluate(
-                        """
-                        () => {
-                            const pwd = document.querySelector('input[type="password"], input[name="password"], input[id="password"]');
-                            const form = pwd?.closest('form') || document.querySelector('form');
-                            if (form) {
-                                if (typeof form.requestSubmit === 'function') {
-                                    form.requestSubmit();
-                                } else {
-                                    form.submit();
-                                }
-                                return;
-                            }
-                            const btn = document.querySelector('button[type="submit"], input[type="submit"], button, a.loginbtn, .btn-login');
-                            btn?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                        }
-                        """
-                    )
-                except Exception:
-                    logger.debug("IMS 登录页回退表单提交失败", exc_info=True)
-
-            settle_deadline = asyncio.get_event_loop().time() + 20
-            while asyncio.get_event_loop().time() < settle_deadline:
-                current_url = str(page.url or "")
-                if self._is_ims_case_list_url(current_url):
-                    return True
-                if not self._is_ims_login_form_page(current_url):
-                    return True
-                if not await self._has_visible_ims_login_form(page):
-                    return True
-                await asyncio.sleep(_SHORT_WAIT)
-            return False
-        except Exception:
-            logger.debug("IMS 登录页自动填充失败，回退人工交互", exc_info=True)
-            return False
-
-    async def _wait_for_playwright_sso_login(self: Any) -> None:  # pragma: no cover
-        page = self._page
-        assert page is not None
-
-        deadline = asyncio.get_event_loop().time() + 180
-        has_triggered_case_list_navigation = False
-        ims_login_try_count = 0
-        last_ims_login_try_at = 0.0
-        while asyncio.get_event_loop().time() < deadline:
-            current_url = str(page.url or "")
-            if self._is_ims_case_list_url(current_url):
-                return
-
-            is_ims_login_page = self._is_ims_login_form_page(current_url) or await self._has_visible_ims_login_form(
-                page
-            )
-            if is_ims_login_page and ims_login_try_count < 5:
-                now = asyncio.get_event_loop().time()
-                if now - last_ims_login_try_at >= 2:
-                    last_ims_login_try_at = now
-                    ims_login_try_count += 1
-                    if await self._try_playwright_ims_form_login(page):
-                        logger.info("检测到 IMS 登录页，已自动提交账号密码")
-                        continue
-                    logger.warning("检测到 IMS 登录页，自动登录第 %d 次未成功，继续重试", ims_login_try_count)
-
-            if not has_triggered_case_list_navigation and await self._is_access_portal_logged_in(page):
-                has_triggered_case_list_navigation = True
-                logger.info("检测到已登录飞连门户，自动跳转 OA 列表页")
-                try:
-                    await page.goto(_CASE_LIST_URL, wait_until="domcontentloaded", timeout=60_000)
-                    continue
-                except Exception:
-                    logger.debug("飞连门户跳转 OA 列表失败，继续等待用户操作", exc_info=True)
-
-            await asyncio.sleep(1)
-
-        raise RuntimeError("等待扫码登录超时，请完成扫码后重试")
-
     # ------------------------------------------------------------------
     # 案件搜索（Playwright）
     # ------------------------------------------------------------------
@@ -546,7 +395,7 @@ class JtnPlaywrightBrowserMixin:  # pragma: no cover
 
                     cell_text = (await cells[3].inner_text()).strip()
 
-                    if case_no in cell_text:
+                    if cell_text == str(case_no).strip():
                         last_cell = cells[-1]
                         view_links = await last_cell.locator("a").all()
                         view_link_href = None

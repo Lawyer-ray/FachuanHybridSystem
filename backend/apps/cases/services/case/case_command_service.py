@@ -96,7 +96,7 @@ class CaseCommandService(PermissionMixin):
                 code="PREVIOUS_CASE_SELF",
                 errors={"previous_case_id": "前序案件不能是本案"},
             )
-        if contract_id and previous.contract_id and previous.contract_id != contract_id:
+        if contract_id is not None and previous.contract_id != contract_id:
             raise ValidationException(
                 message="前序案件属于其他项目",
                 code="PREVIOUS_CASE_OTHER_CONTRACT",
@@ -131,7 +131,26 @@ class CaseCommandService(PermissionMixin):
                 return False  # 上游已有环，但和本案无关
             seen.add(cursor)
             cursor = Case.objects.filter(id=cursor).values_list("previous_case_id", flat=True).first()
-        return False
+        # 超过 max_hops 仍未走完：不能 fail-open，宁可拒写入也不放行潜在成环
+        return True
+
+    def _ensure_contract_access(
+        self,
+        contract_id: int,
+        *,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool,
+    ) -> None:
+        """合同级行级权限：建案/改挂合同前校验当前用户对该合同有访问权。"""
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        ContractAccessPolicy().ensure_access(
+            contract_id=contract_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
 
     def _validate_contract(self, contract_id: int) -> None:
         """验证合同存在且处于激活状态。
@@ -192,6 +211,12 @@ class CaseCommandService(PermissionMixin):
         contract_id: int | None = data.get("contract_id")
         if contract_id:
             self._validate_contract(contract_id)
+            self._ensure_contract_access(
+                contract_id,
+                user=user,
+                org_access=org_access,
+                perm_open_access=perm_open_access,
+            )
 
         current_stage: str | None = data.get("current_stage")
         if current_stage:
@@ -272,7 +297,8 @@ class CaseCommandService(PermissionMixin):
         ValidationException: 合同无效或阶段不合法
         """
         try:
-            case = get_case_queryset().select_related("contract").get(id=case_id)
+            # 行锁：前序判环与写入同一事务内串行，避免两笔并发请求各设一半成环
+            case = get_case_queryset().select_for_update().select_related("contract").get(id=case_id)
         except Case.DoesNotExist:
             raise NotFoundError("案件 %(id)s 不存在" % {"id": case_id}) from None
 
@@ -289,13 +315,14 @@ class CaseCommandService(PermissionMixin):
             )
 
         contract_id: int | None = data.get("contract_id")
-        if contract_id and self._contract_service:
-            contract = self._contract_service.get_contract(contract_id)
-            if not contract:
-                raise ValidationException(
-                    message="合同不存在",
-                    code="CONTRACT_NOT_FOUND",
-                    errors={"contract_id": f"无效的合同 ID: {contract_id}"},
+        if contract_id:
+            self._validate_contract(contract_id)
+            if contract_id != case.contract_id:
+                self._ensure_contract_access(
+                    contract_id,
+                    user=user,
+                    org_access=org_access,
+                    perm_open_access=perm_open_access,
                 )
 
         current_stage: str | None = data.get("current_stage")

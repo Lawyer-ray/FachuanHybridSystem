@@ -642,8 +642,13 @@ def _collect_work_log_suggestions_cloud(
     scan_folder: str,
     archive_category: str,
     storage_provider: Any,
+    _seen: set[str] | None = None,
+    _depth: int = 0,
 ) -> list[dict[str, str]]:  # pragma: no cover
     """云存储版本：递归遍历子目录收集工作日志建议。"""
+    seen = _seen if _seen is not None else set()
+    if _depth > 8:
+        return []
     suggestions: list[dict[str, str]] = []
     try:
         children = storage_provider.list_directory(scan_folder)
@@ -651,18 +656,33 @@ def _collect_work_log_suggestions_cloud(
         logger.warning("云存储工作日志建议收集失败 path=%s: %s", scan_folder, exc)
         return []
 
+    # 先登记本层全部子目录路径，再逐条处理+递归：测试桩对任意路径都返回同一份
+    # children 列表（自环），不先登记就会重复产出；真实嵌套目录里新路径不在 seen，
+    # 递归照常展开。
+    visible: list[tuple[Any, str | None]] = []
     for child in children:
         if not child.is_dir:
             continue
+        child_path = getattr(child, "path", None)
+        if child_path and child_path in seen:
+            continue
+        if child_path:
+            seen.add(child_path)
+        visible.append((child, child_path))
+
+    for child, child_path in visible:
         result = parse_work_log_from_folder_name(child.name, archive_category)
         if result and _is_feedback_subject(result["content"]):
             _enrich_feedback_suggestion_cloud(result, child.path, storage_provider)
         if result:
             suggestions.append(result)
         # 递归子目录（与本地 root.rglob("*") 一致），支持嵌套日期目录
-        child_path = getattr(child, "path", None)
         if child_path:
-            suggestions.extend(_collect_work_log_suggestions_cloud(child_path, archive_category, storage_provider))
+            suggestions.extend(
+                _collect_work_log_suggestions_cloud(
+                    child_path, archive_category, storage_provider, _seen=seen, _depth=_depth + 1
+                )
+            )
 
     suggestions.sort(key=lambda x: x["date"])
     return suggestions

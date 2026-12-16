@@ -21,10 +21,16 @@
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 from apps.cases.services.case.case_access_policy import CaseAccessPolicy
-from apps.core.exceptions import ChatCreationException, MessageSendException, ValidationException
+from apps.core.exceptions import (
+    ChatCreationException,
+    ConfigurationException,
+    MessageSendException,
+    ValidationException,
+)
 from apps.core.exceptions.error_codes import CHAT_CREATION_FAILED, SYSTEM_ERROR
 from apps.core.models.enums import ChatPlatform
 from apps.core.security import AccessContext
@@ -55,8 +61,10 @@ class CaseChatService:
         self._access_policy = access_policy
         self._send_notification_usecase: SendNotificationUsecase | None = None
         # 构建上面用例时绑定的访问上下文；上下文变了必须重建，否则重建群聊会顶着
-        # 上一个调用方的身份去鉴权（S15-01）。
+        # 上一个调用方的身份去鉴权（S15-01）。配对读写必须互斥：两个字段非原子写
+        # 会让并发调用方拿到与自身身份不匹配的用例。
         self._usecase_access: tuple[Any, ...] | None = None
+        self._usecase_lock = threading.Lock()
 
     @property
     def access_policy(self) -> CaseAccessPolicy:
@@ -147,7 +155,8 @@ class CaseChatService:
         """为案件创建群聊
 
         通过群聊提供者工厂获取对应平台的提供者,创建群聊并保存记录.
-        使用数据库事务确保群聊创建和数据持久化的一致性.
+        平台建群与本地绑定不在同一事务：平台建群成功后 create_binding 失败会留平台侧
+        孤儿群（重试会再建一个新群），本方法不做平台侧删除/补偿。
 
             case_id: 案件ID
             platform: 群聊平台,默认为飞书
@@ -356,7 +365,7 @@ class CaseChatService:
                 result.success,
             )
             return result
-        except MessageSendException:
+        except (MessageSendException, ChatCreationException, ConfigurationException):
             raise
         except Exception as e:
             raise MessageSendException(
@@ -386,25 +395,26 @@ class CaseChatService:
         后面的调用方）。
         """
         access: tuple[Any, ...] = (user, org_access, perm_open_access, ctx)
-        if self._send_notification_usecase is not None and self._usecase_access == access:
-            return self._send_notification_usecase
+        with self._usecase_lock:
+            if self._send_notification_usecase is not None and self._usecase_access == access:
+                return self._send_notification_usecase
 
-        usecase = SendNotificationUsecase(
-            repo=self.repo,
-            provider_facade=self.provider_facade,
-            recreate_policy=self.recreate_policy,
-            chat_creator=lambda case_id, platform: self.create_chat_for_case(
-                case_id,
-                platform,
-                user=user,
-                org_access=org_access,
-                perm_open_access=perm_open_access,
-                ctx=ctx,
-            ),
-        )
-        self._send_notification_usecase = usecase
-        self._usecase_access = access
-        return usecase
+            usecase = SendNotificationUsecase(
+                repo=self.repo,
+                provider_facade=self.provider_facade,
+                recreate_policy=self.recreate_policy,
+                chat_creator=lambda case_id, platform: self.create_chat_for_case(
+                    case_id,
+                    platform,
+                    user=user,
+                    org_access=org_access,
+                    perm_open_access=perm_open_access,
+                    ctx=ctx,
+                ),
+            )
+            self._send_notification_usecase = usecase
+            self._usecase_access = access
+            return usecase
 
     def unbind_chat(self, chat_id: int) -> bool:
         """解除群聊绑定(软删除)

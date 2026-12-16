@@ -10,12 +10,14 @@ import logging
 from typing import Any, cast
 
 from django.contrib import admin, messages
+from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 
 from apps.automation.models import CourtSMS, CourtSMSStatus
+from apps.core.exceptions import NotFoundError, ValidationException
 
 logger = logging.getLogger("apps.automation")
 
@@ -66,22 +68,31 @@ class CourtSMSAdminActions:  # pragma: no cover
         if request.method == "POST":
             content = request.POST.get("content", "").strip()
             received_at = request.POST.get("received_at")
+            from django.utils.dateparse import parse_datetime
+
+            parsed_received_at = parse_datetime(received_at) if received_at else None
 
             if not content:
                 messages.error(request, "短信内容不能为空")
+            elif received_at and parsed_received_at is None:
+                messages.error(request, "接收时间格式无效")
             else:
                 try:
                     service = _get_court_sms_service()
+                    from django.utils import timezone
 
-                    received_datetime = None
-                    if received_at:
-                        from django.utils.dateparse import parse_datetime
+                    from apps.automation.services.sms.court_sms_delivery_dedup import build_lookup_keys
 
-                        received_datetime = parse_datetime(received_at)
+                    effective_received_at = parsed_received_at or timezone.now()
+                    is_duplicate = CourtSMS.objects.filter(
+                        delivery_event_key__in=build_lookup_keys(content, effective_received_at)
+                    ).exists()
 
-                    sms = service.submit_sms(content, received_datetime)
-
-                    messages.success(request, f"短信提交成功!记录ID: {sms.id}")
+                    sms = service.submit_sms(content, parsed_received_at)
+                    if is_duplicate:
+                        messages.success(request, f"相同短信已存在，未重复提交，记录ID: {sms.id}")
+                    else:
+                        messages.success(request, f"短信提交成功!记录ID: {sms.id}")
                     logger.info("管理员提交短信: SMS ID=%s, User=%s", sms.id, request.user)
 
                     return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[cast(int, sms.id)]))
@@ -174,7 +185,7 @@ class CourtSMSAdminActions:  # pragma: no cover
                     messages.success(request, "案件指定成功!已触发文书重命名和推送通知流程")
                     logger.info("管理员手动指定案件: SMS ID=%s, Case ID=%s, User=%s", sms_id, case_id, request.user)
                     return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))
-                except (TypeError, ValueError) as e:
+                except (TypeError, ValueError, ValidationException, NotFoundError) as e:
                     messages.error(request, f"指定案件失败: {e!s}")
                     logger.error("管理员手动指定案件失败: SMS ID=%s, Case ID=%s, 错误: %s", sms_id, case_id, e)
 
@@ -361,27 +372,32 @@ class CourtSMSAdminActions:  # pragma: no cover
             previous_case_id = previous_sms.case_id if previous_sms else None
             new_case_id = obj.case_id
 
-            super().save_model(request, obj, form, change)  # type: ignore[misc]
-
             should_continue_sms_flow = (
-                previous_status == CourtSMSStatus.PENDING_MANUAL
-                and not previous_case_id
-                and bool(new_case_id)
-                and previous_case_id != new_case_id
+                previous_status == CourtSMSStatus.PENDING_MANUAL and not previous_case_id and bool(new_case_id)
             )
-            if should_continue_sms_flow:
-                try:
-                    service = _get_court_sms_service()
-                    service.assign_case(obj.id, cast(int, new_case_id))
-                    messages.success(request, f"短信 #{obj.id} 已绑定案件并继续后续流程")
-                    logger.info(
-                        "详情页手动绑定案件并继续流程: SMS ID=%s, Case ID=%s, User=%s",
-                        obj.id,
-                        new_case_id,
-                        request.user,
-                    )
-                except Exception as e:
-                    messages.error(request, f"绑定案件后继续流程失败: {e!s}")
-                    logger.error(
-                        "详情页绑定案件后继续流程失败: SMS ID=%s, Case ID=%s, 错误: %s", obj.id, new_case_id, e
-                    )
+
+            with transaction.atomic():
+                super().save_model(request, obj, form, change)  # type: ignore[misc]
+
+                if should_continue_sms_flow:
+                    try:
+                        service = _get_court_sms_service()
+                        service.assign_case(obj.id, cast(int, new_case_id))
+                    except (ValidationException, NotFoundError, ValueError) as e:
+                        # assign_case 失败必须回滚上面的 case_id 写入，避免半绑定状态
+                        transaction.set_rollback(True)
+                        messages.error(request, f"绑定案件后继续流程失败: {e!s}")
+                        logger.error(
+                            "详情页绑定案件后继续流程失败: SMS ID=%s, Case ID=%s, 错误: %s",
+                            obj.id,
+                            new_case_id,
+                            e,
+                        )
+                    else:
+                        messages.success(request, f"短信 #{obj.id} 已绑定案件并继续后续流程")
+                        logger.info(
+                            "详情页手动绑定案件并继续流程: SMS ID=%s, Case ID=%s, User=%s",
+                            obj.id,
+                            new_case_id,
+                            request.user,
+                        )

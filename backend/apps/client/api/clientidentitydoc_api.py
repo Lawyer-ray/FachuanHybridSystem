@@ -6,6 +6,7 @@ from ninja import File, Router
 from ninja.files import UploadedFile
 
 from apps.client.schemas import BindMergedDocIn, IdentityDocDetailOut, IdentityRecognizeOut, MergeIdCardManualIn
+from apps.core.exceptions import ValidationException
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,17 @@ def _identity_request_user(request: Any) -> Any:
     return getattr(request, "auth", None) or getattr(request, "user", None)
 
 
+def _is_temp_media_path(path: str) -> bool:
+    """只接受身份证合并临时目录（temp/）下的图片路径，拒绝读取其他当事人 media 文件。"""
+    normalized = (path or "").strip().lstrip("/")
+    if normalized.startswith("media/"):
+        normalized = normalized[len("media/") :]
+    parts = [part for part in normalized.split("/") if part]
+    return len(parts) >= 2 and parts[0] == "temp" and ".." not in parts
+
+
 @router.post("/identity-doc/recognize", response=IdentityRecognizeOut)
+@rate_limit_from_settings("TASK", by_user=True)
 async def recognize_identity_doc(  # pragma: no cover
     request: Any,
     file: UploadedFile = File(...),
@@ -100,6 +111,7 @@ def add_identity_doc(  # pragma: no cover
 
 
 @router.post("/identity-docs/merge-id-card")
+@rate_limit_from_settings("TASK", by_user=True)
 def merge_id_card(  # pragma: no cover
     request: Any,
     front_image: UploadedFile = File(...),
@@ -112,6 +124,7 @@ def merge_id_card(  # pragma: no cover
 
 
 @router.post("/identity-docs/merge-id-card-direct")
+@rate_limit_from_settings("TASK", by_user=True)
 def merge_id_card_direct(  # pragma: no cover
     request: Any,
     front_image: UploadedFile = File(...),
@@ -129,6 +142,13 @@ def merge_id_card_manual(  # pragma: no cover
     data: MergeIdCardManualIn,
 ) -> dict[str, Any]:
     """手动指定四角坐标合并身份证"""
+    for label, path in (("正面", data.front_image_path), ("反面", data.back_image_path)):
+        if not _is_temp_media_path(path):
+            raise ValidationException(
+                f"{label}图片路径不合法，请重新上传图片",
+                code="INVALID_IMAGE_PATH",
+                errors={"image_path": path},
+            )
     service = _get_id_card_merge_service()
     result: dict[str, Any] = service.merge_id_card_manual(
         front_image_path=data.front_image_path,
@@ -145,6 +165,10 @@ def bind_merged_doc(  # pragma: no cover
     data: BindMergedDocIn,
 ) -> dict[str, Any]:
     """将已合并的 PDF 绑定到当事人的证件记录"""
+    # 空路径会让 service.add_identity_doc 跳过路径规范化与 client.change_client 权限校验，
+    # 从而在任意 client 下创建空证件记录——入口直接拒绝。
+    if not (data.pdf_path or "").strip():
+        raise ValidationException("合并文档路径不能为空", code="INVALID_FILE_PATH", errors={"pdf_path": "不能为空"})
     doc_service = _get_identity_doc_service()
     result: dict[str, Any] = doc_service.bind_merged_doc_safe(
         client_id=data.client_id,
