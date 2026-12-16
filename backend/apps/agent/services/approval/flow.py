@@ -138,11 +138,12 @@ async def _await_and_finalize(
     并把最终状态落库。``timeout_message`` 是超时日志的格式串（两条路径
     措辞不同，逐字保留）。
     """
+    final_status: str | None = None
     try:
         approved = await _wait_decision(approval_id, event, timeout)
-        record.status = AgentApproval.Status.APPROVED if approved else AgentApproval.Status.REJECTED
+        final_status = AgentApproval.Status.APPROVED if approved else AgentApproval.Status.REJECTED
     except TimeoutError:
-        record.status = AgentApproval.Status.TIMEOUT
+        final_status = AgentApproval.Status.TIMEOUT
         logger.info(timeout_message, tool_name, approval_id)
     finally:
         await _waiter.discard(approval_id)
@@ -150,13 +151,18 @@ async def _await_and_finalize(
         _clear_decision(approval_id)
         # 取消路径（客户端断开 / 进程收尾）会带着 PENDING 进来：显式置 cancelled。
         # 不置的话这条记录要等 7200s 的僵尸清理才变，前端一直显示「待审批」。
-        if record.status == AgentApproval.Status.PENDING:
-            record.status = AgentApproval.Status.CANCELLED
-        record.decided_at = timezone.now()
-        # 落库用 shield：本函数常在**已被取消**的任务里跑，裸 await 会再抛
-        # CancelledError，把状态改回 PENDING（实测会留下僵尸行）。
+        if final_status is None:
+            final_status = AgentApproval.Status.CANCELLED
+        decided_at = timezone.now()
+        # 条件更新 + shield：仅当记录仍为 PENDING 时落库，避免覆盖 decide_approval
+        # 并发写入的 approve/reject（后写者覆盖前者会造成「点了同意 DB 却是 timeout」）；
+        # shield 是因为本函数常在**已被取消**的任务里跑，裸 await 会再抛 CancelledError。
         try:
-            await asyncio.shield(record.asave(update_fields=["status", "decided_at"]))
+            await asyncio.shield(
+                AgentApproval.objects.filter(pk=record.pk, status=AgentApproval.Status.PENDING).aupdate(
+                    status=final_status, decided_at=decided_at
+                )
+            )
         except (DatabaseError, OSError):
             logger.warning("审批结果落库失败 approval=%s", approval_id, exc_info=True)
     # 驳回理由由**另一个 ORM 实例**写入（decide_approval），必须回读；
@@ -287,39 +293,50 @@ async def request_approval(
     event: asyncio.Event | None = None
     if session_id:
         event = await _waiter.register(approval_id)
-        # P2-4 waiter 心跳：Redis 键带 TTL，键过期 = 等待进程已死
-        _write_waiter_heartbeat(approval_id, effective_timeout)
-        from ..event_bus import get_bus
+        try:
+            # P2-4 waiter 心跳：Redis 键带 TTL，键过期 = 等待进程已死
+            _write_waiter_heartbeat(approval_id, effective_timeout)
+            from ..event_bus import get_bus
 
-        bus = get_bus()
-        # 订阅者可能在**别的 worker**（SSE 连接在 A，审批回调落在 B）。
-        # 多 worker 下 publish 到 Redis 即可送达，此时本地 delivered 为 0
-        # 但仍有远端订阅者，不能据此判为「无人可问」。
-        # 真实「有没有人在看」= 本进程订阅者 + 其他 worker 的订阅者（Redis 计数）。
-        # 不能再用 ``redis_cache_enabled()`` 代替：生产用的就是 Redis，那会让
-        # has_remote 恒为 True，离线挂起分支永远不可达（审批只剩 300/900s）。
-        # 没有 Redis 就不可能有「别的 worker 上的订阅者」，没必要也不应该去查。
-        has_remote = await bus.has_subscribers(session_id) or (
-            redis_cache_enabled() and await _has_remote_subscribers(bus, session_id)
-        )
-        run_parts = (run_id or "").split(":")
-        agent_kind = run_parts[-2] if len(run_parts) >= 3 else ""
-        delivered = await bus.publish(
-            session_id,
-            {
-                "type": "approval_request",
-                "approval_id": approval_id,
-                "tool_name": tool_name,
-                "tool_args": tool_args or {},
-                "risk_level": level.value,
-                "needs_second_confirmation": needs_second_confirmation(level),
-                "message": reason or _approval_message(tool_name, level),
-                # _RunScoped 契约要求每帧带 run_id/agent：三栏并答时前端
-                # 靠这两个字段把审批卡挂到正确的那一栏。
-                "run_id": run_id or "",
-                "agent": agent_kind,
-            },
-        )
+            bus = get_bus()
+            # 订阅者可能在**别的 worker**（SSE 连接在 A，审批回调落在 B）。
+            # 多 worker 下 publish 到 Redis 即可送达，此时本地 delivered 为 0
+            # 但仍有远端订阅者，不能据此判为「无人可问」。
+            # 真实「有没有人在看」= 本进程订阅者 + 其他 worker 的订阅者（Redis 计数）。
+            # 不能再用 ``redis_cache_enabled()`` 代替：生产用的就是 Redis，那会让
+            # has_remote 恒为 True，离线挂起分支永远不可达（审批只剩 300/900s）。
+            # 没有 Redis 就不可能有「别的 worker 上的订阅者」，没必要也不应该去查。
+            has_remote = await bus.has_subscribers(session_id) or (
+                redis_cache_enabled() and await _has_remote_subscribers(bus, session_id)
+            )
+            run_parts = (run_id or "").split(":")
+            agent_kind = run_parts[-2] if len(run_parts) >= 3 else ""
+            delivered = await bus.publish(
+                session_id,
+                {
+                    "type": "approval_request",
+                    "approval_id": approval_id,
+                    "tool_name": tool_name,
+                    "tool_args": tool_args or {},
+                    "risk_level": level.value,
+                    "needs_second_confirmation": needs_second_confirmation(level),
+                    "message": reason or _approval_message(tool_name, level),
+                    # _RunScoped 契约要求每帧带 run_id/agent：三栏并答时前端
+                    # 靠这两个字段把审批卡挂到正确的那一栏。
+                    "run_id": run_id or "",
+                    "agent": agent_kind,
+                },
+            )
+        except BaseException:
+            # 事件总线/Redis 故障：等待者、心跳键、记录必须收口，
+            # 否则 _waiter 内部 dict 无界泄漏、记录永远停在 PENDING。
+            await _waiter.discard(approval_id)
+            _clear_waiter_heartbeat(approval_id)
+            _clear_decision(approval_id)
+            await AgentApproval.objects.filter(pk=record.pk, status=AgentApproval.Status.PENDING).aupdate(
+                status=AgentApproval.Status.CANCELLED, decided_at=timezone.now()
+            )
+            raise
 
     if event is not None and (delivered or has_remote):
         return await _await_and_finalize(
@@ -351,6 +368,9 @@ async def request_approval(
             approval_id,
             offline_timeout,
         )
+        # 离线挂起实际等 offline_timeout（7200s），心跳 TTL 必须跟着延长，
+        # 否则在线口径的 TTL（450/1350s）中途过期，前端会把仍在等待的卡片标成「可能已失效」。
+        _write_waiter_heartbeat(approval_id, offline_timeout)
         return await _await_and_finalize(
             record,
             approval_id,
@@ -384,11 +404,6 @@ async def decide_approval(
     路径，而不是只收到一句干巴巴的「用户拒绝」。
     """
     normalized = approval_id.replace("-", "")
-    found = await _waiter.resolve(approval_id, approved) or await _waiter.resolve(normalized, approved)
-    # 唤醒可能在其他 worker 上的等待者
-    _write_decision(approval_id, approved)
-    _write_decision(normalized, approved)
-
     try:
         record = await AgentApproval.objects.filter(approval_id=uuid.UUID(normalized)).afirst()
     except (ValueError, AttributeError):
@@ -399,20 +414,28 @@ async def decide_approval(
     # 不补批的话那张卡永久钉在 timeout，重试只能再弹一张——体验与审计都更差。
     late_answer = record is not None and record.status == AgentApproval.Status.TIMEOUT
     if record is not None and (record.status == AgentApproval.Status.PENDING or late_answer):
-        record.status = AgentApproval.Status.APPROVED if approved else AgentApproval.Status.REJECTED
-        record.decided_at = timezone.now()
+        updates: dict[str, Any] = {
+            "status": AgentApproval.Status.APPROVED if approved else AgentApproval.Status.REJECTED,
+            "decided_at": timezone.now(),
+        }
         if late_answer and approved:
             # 补批要重新计有效期：DB 台账（MCP 闸门）只在 expires_at 未过期时放行，
             # 而原来那条是按「发起时刻 + 离线超时」算的，早就过期了。
-            record.expires_at = timezone.now() + timedelta(seconds=LATE_GRANT_SECONDS)
+            updates["expires_at"] = timezone.now() + timedelta(seconds=LATE_GRANT_SECONDS)
         if user_id is not None:
-            record.decided_by_id = user_id
+            updates["decided_by_id"] = user_id
         if reason.strip():
             # 写 ``decision_reason`` 而不是覆盖 ``reason``：后者是发起方写的
             # 请求理由，覆盖掉后就分不清「为什么提」与「为什么拒」了。
-            record.decision_reason = reason.strip()[:2000]
-            await record.asave(update_fields=["status", "decided_at", "decided_by", "decision_reason", "expires_at"])
-        else:
-            await record.asave(update_fields=["status", "decided_at", "decided_by", "expires_at"])
+            updates["decision_reason"] = reason.strip()[:2000]
+        # 条件更新：仅当记录仍为读到的状态（PENDING / 可补批的 TIMEOUT）时落库，
+        # 避免与 _await_and_finalize 的超时收尾互相覆盖。
+        await AgentApproval.objects.filter(pk=record.pk, status=record.status).aupdate(**updates)
+
+    # 唤醒等待者放最后：先落库再唤醒，避免等待方收尾的条件更新抢先改写状态、丢掉驳回理由。
+    found = await _waiter.resolve(approval_id, approved) or await _waiter.resolve(normalized, approved)
+    # 唤醒可能在其他 worker 上的等待者
+    _write_decision(approval_id, approved)
+    _write_decision(normalized, approved)
 
     return found or record is not None

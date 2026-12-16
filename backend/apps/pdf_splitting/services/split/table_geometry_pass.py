@@ -676,20 +676,21 @@ def _measure_batch(
         return None
     try:
         response = engine.measure_pdf(pdf_bytes, page_count=len(page_numbers))
-    except (RuntimeError, ValueError, OSError, TimeoutError) as exc:
+        if not isinstance(response, list) or len(response) != len(page_numbers):
+            # 行数 ≠ 送检页数 ⇒ 行序对齐不成立。按序硬凑会把 A 页的格子画到 B 页上。
+            logger.warning(
+                "pdf_split_table_geometry_batch_unaligned",
+                extra={"pages": len(page_numbers), "rows": _length_of(response)},
+            )
+            return None
+        # 引擎返回非 dict 行/非可迭代页（如 [None]）时并入同一失败分支，不让 TypeError 穿透
+        return [[table for table in page if isinstance(table, dict)] for page in response]
+    except (RuntimeError, ValueError, OSError, TimeoutError, AttributeError, TypeError) as exc:
         logger.warning(
             "pdf_split_table_geometry_batch_failed",
             extra={"pages": len(page_numbers), "error": str(exc)},
         )
         return None
-    if not isinstance(response, list) or len(response) != len(page_numbers):
-        # 行数 ≠ 送检页数 ⇒ 行序对齐不成立。按序硬凑会把 A 页的格子画到 B 页上。
-        logger.warning(
-            "pdf_split_table_geometry_batch_unaligned",
-            extra={"pages": len(page_numbers), "rows": _length_of(response)},
-        )
-        return None
-    return [[table for table in page if isinstance(table, dict)] for page in response]
 
 
 def _slice_pdf(pdf_path: Path, page_numbers: Sequence[int]) -> bytes:

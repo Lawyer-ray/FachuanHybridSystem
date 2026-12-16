@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 
 from apps.cases.models import Case
+from apps.core.exceptions import ValidationException
 from apps.finance.services.calculator.interest_calculator import InterestCalculator
 
 from .execution_request_models import InterestSegment, ParsedAmounts, ParsedInterestParams
@@ -31,8 +32,10 @@ _LPR_MARKUP_PATTERN = re.compile(
 )
 _FIXED_PATTERN = re.compile(r"(?:(?:按|起按|按照)\s*)?(年利率|年化率|年化利率)\s*([0-9]+(?:\.[0-9]+)?)\s*%")
 _UNIT_RATE_PATTERN = r"([0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十]+)"
-_DAILY_PERMILLE_PATTERN = re.compile(rf"(?:日利率|每日)\s*千分之\s*{_UNIT_RATE_PATTERN}")
-_DAILY_PERMYRIAD_PATTERN = re.compile(rf"(?:日利率|每日)\s*万分之\s*{_UNIT_RATE_PATTERN}")
+# 判决主文最常见的写法是「按日万分之五」「日万分之五」，不一定带「利率」二字
+_DAILY_RATE_LEAD = r"(?:日利率|每日|按日|日)"
+_DAILY_PERMILLE_PATTERN = re.compile(rf"{_DAILY_RATE_LEAD}\s*千分之\s*{_UNIT_RATE_PATTERN}")
+_DAILY_PERMYRIAD_PATTERN = re.compile(rf"{_DAILY_RATE_LEAD}\s*万分之\s*{_UNIT_RATE_PATTERN}")
 _DAILY_PERCENT_PATTERN = re.compile(r"(?:日利率|每日)\s*([0-9]+(?:\.[0-9]+)?)\s*%")
 
 
@@ -140,7 +143,7 @@ def parse_interest_params(main_text: str) -> ParsedInterestParams:
     for cap_pattern in cap_patterns:
         cap_match = cap_pattern.search(main_text)
         if cap_match:
-            cap_amount = parse_decimal(cap_match.group(1))
+            cap_amount = parse_amount_value(cap_match.group(1), cap_match.group(2))
             if cap_amount is not None:
                 params.interest_cap = cap_amount
                 break
@@ -391,7 +394,7 @@ def calculate_interest(
                 year_days=year_days,
                 date_inclusion=date_inclusion,
             )
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, ValidationException) as exc:
         logger.exception("利息计算失败: %s", exc)
         warnings.append("利息计算失败，已按 0 处理。")
         return Decimal("0")
@@ -451,7 +454,7 @@ def calculate_interest_with_segments(
             # 各 1000 万自不同起算日），时间窗重叠是正常语义而非同一笔钱双计
             independent_bases=True,
         )
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, ValidationException) as exc:
         logger.exception("分段利息计算失败: %s", exc)
         warnings.append("分段利息计算失败，已按 0 处理。")
         return Decimal("0")
@@ -465,9 +468,11 @@ def calculate_interest_with_segments(
 
 def extract_interest_clause(main_text: str) -> str:
     patterns = [
-        re.compile(r"(?:LPR|贷款市场报价利率|一年期贷款市场报价利率)[^。；\n]{0,120}"),
+        # 带倍/上浮的 LPR 与固定年利率/日利率都是明确数值约定，优先于裸 LPR 提及
+        re.compile(r"(?:LPR|贷款市场报价利率|一年期贷款市场报价利率)[^。；\n]{0,24}?(?:倍|上浮)"),
         re.compile(r"年利率[^。；\n]{0,120}"),
-        re.compile(r"日利率[^。；\n]{0,120}"),
+        re.compile(rf"{_DAILY_RATE_LEAD}\s*(?:万分之|千分之|[0-9]+(?:\.[0-9]+)?\s*%)[^。；\n]{{0,120}}"),
+        re.compile(r"(?:LPR|贷款市场报价利率|一年期贷款市场报价利率)[^。；\n]{0,120}"),
     ]
     for pattern in patterns:
         match = pattern.search(main_text)

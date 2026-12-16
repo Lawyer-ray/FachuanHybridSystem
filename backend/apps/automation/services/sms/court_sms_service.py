@@ -5,6 +5,7 @@
 """
 
 import logging
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -53,13 +54,17 @@ def _process_lock_key(sms_id: int) -> str:
     return COURT_SMS_PROCESS_LOCK_KEY.format(sms_id=sms_id)
 
 
-def try_acquire_process_lock(sms_id: int) -> bool:
+def try_acquire_process_lock(sms_id: int, owner: str | None = None) -> bool:
     """非阻塞独占；False = 已有 worker 在处理同一条短信。"""
-    return bool(cache.add(_process_lock_key(sms_id), "1", timeout=COURT_SMS_PROCESS_LOCK_TTL_SECONDS))
+    return bool(cache.add(_process_lock_key(sms_id), owner or "1", timeout=COURT_SMS_PROCESS_LOCK_TTL_SECONDS))
 
 
-def release_process_lock(sms_id: int) -> None:
-    cache.delete(_process_lock_key(sms_id))
+def release_process_lock(sms_id: int, owner: str | None = None) -> None:
+    key = _process_lock_key(sms_id)
+    if owner is not None and cache.get(key) != owner:
+        # 锁已过期并被别的 worker 重新持有：不能误删别人的锁
+        return
+    cache.delete(key)
 
 
 def _log_skipped_by_lock(sms_id: int) -> None:
@@ -74,13 +79,14 @@ def _log_skipped_by_lock(sms_id: int) -> None:
 def _process_lock(sms_id: int) -> Iterator[bool]:
     """``with _process_lock(id) as acquired:`` —— 拿不到锁时 yield False；
     拿到时**保证**在退出（含异常）时释放。"""
-    if not try_acquire_process_lock(sms_id):
+    owner = uuid.uuid4().hex
+    if not try_acquire_process_lock(sms_id, owner):
         yield False
         return
     try:
         yield True
     finally:
-        release_process_lock(sms_id)
+        release_process_lock(sms_id, owner)
 
 
 # 前端历史弹窗的状态组视图：needs_action = 点开即可继续处理的
@@ -397,7 +403,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                     task_name=f"court_sms_processing_{sms.id}",
                 )
                 logger.info("提交异步处理任务: SMS ID=%s, Task ID=%s", sms.id, task_id)
-            except (DatabaseError, OperationalError, RuntimeError, ValueError):
+            except (DatabaseError, OperationalError, RuntimeError, ValueError, ValidationException):
                 logger.exception("短信落盘/入队失败，回滚刚创建的记录: SMS ID=%s", sms.id)
                 try:
                     sms.delete()
@@ -481,12 +487,21 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             sms_id_for_task = sms.id
 
             def _enqueue_continue_processing() -> None:
-                task_id = submit_task(
-                    "apps.automation.workers.court_sms_tasks.process_sms_from_renaming",
-                    sms_id_for_task,
-                    task_name=f"court_sms_continue_{sms_id_for_task}",
-                )
-                logger.info("触发后续处理任务: SMS ID=%s, Task ID=%s", sms_id_for_task, task_id)
+                try:
+                    task_id = submit_task(
+                        "apps.automation.workers.court_sms_tasks.process_sms_from_renaming",
+                        sms_id_for_task,
+                        task_name=f"court_sms_continue_{sms_id_for_task}",
+                    )
+                    logger.info("触发后续处理任务: SMS ID=%s, Task ID=%s", sms_id_for_task, task_id)
+                except (DatabaseError, OperationalError, OSError, RuntimeError, ValueError) as exc:
+                    # 回调在事务提交后执行，裸异常会直接 500 且无法回滚；落 FAILED 保留原因，
+                    # 让用户在「待处理」里看得到并重新重试，而不是停在 RENAMING 等恢复命令。
+                    logger.exception("绑案后入队失败: SMS ID=%s", sms_id_for_task)
+                    CourtSMS.objects.filter(pk=sms_id_for_task).update(
+                        status=CourtSMSStatus.FAILED,
+                        error_message=f"案件绑定成功，但后续处理任务入队失败: {exc}",
+                    )
 
             transaction.on_commit(_enqueue_continue_processing)
 
@@ -621,6 +636,8 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 # 重新读一次：另一个 worker 可能已经推进了状态，调用方能拿到最新值
                 return CourtSMS.objects.get(id=sms_id)
 
+            # 持锁后重读：拿锁前的快照可能已被前一个 worker / 人工操作改写
+            sms = CourtSMS.objects.get(id=sms_id)
             logger.info("开始处理短信: ID=%s, 状态=%s", sms_id, sms.status)
             return self._dispatch_sms(sms, sms_id, process_options=process_options)
 
@@ -678,6 +695,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             if not acquired:
                 _log_skipped_by_lock(sms_id)
                 return CourtSMS.objects.get(id=sms_id)
+            sms = CourtSMS.objects.get(id=sms_id)
             return self._process_matching_chain(sms, sms_id)
 
     def _process_matching_chain(self, sms: CourtSMS, sms_id: int) -> CourtSMS:
@@ -690,6 +708,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
                 sms = self._process_renaming(sms)
             if sms.status == CourtSMSStatus.NOTIFYING:
                 sms = self._process_notifying(sms)
+            sms = self._hold_term_notice_for_manual(sms)
             return sms
         except Exception as e:
             logger.error("从匹配阶段处理短信失败: ID=%s, 错误: %s", sms_id, e)
@@ -706,16 +725,20 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
             if not acquired:
                 _log_skipped_by_lock(sms_id)
                 return CourtSMS.objects.get(id=sms_id)
+            sms = CourtSMS.objects.get(id=sms_id)
             return self._process_renaming_chain(sms, sms_id)
 
     def _process_renaming_chain(self, sms: CourtSMS, sms_id: int) -> CourtSMS:
         logger.info("从重命名阶段开始处理短信: ID=%s", sms_id)
 
         try:
-            if sms.status == CourtSMSStatus.RENAMING:
+            # retry_processing 对已绑案短信会先置 PENDING 再入队本链路：
+            # PENDING 与 RENAMING 同等视作「从重命名阶段开始」，否则空跑返回卡在 PENDING。
+            if sms.status in (CourtSMSStatus.PENDING, CourtSMSStatus.RENAMING):
                 sms = self._process_renaming(sms)
             if sms.status == CourtSMSStatus.NOTIFYING:
                 sms = self._process_notifying(sms)
+            sms = self._hold_term_notice_for_manual(sms)
             logger.info("手动关联案件处理完成: ID=%s, 最终状态=%s", sms_id, sms.status)
             return sms
         except Exception as e:

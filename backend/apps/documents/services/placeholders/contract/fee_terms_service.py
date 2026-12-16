@@ -5,6 +5,7 @@
 """
 
 import logging
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, ClassVar
 
 from apps.documents.services.placeholders.base import BasePlaceholderService
@@ -49,7 +50,8 @@ class FeeTermsService(BasePlaceholderService):
                 return "收费条款待定。"
 
             if split_fee and fee_mode_upper in ("FIXED", "SEMI_RISK"):
-                split_text = self._generate_split_fee_text(contract)
+                fee_label = "全部律师代理费" if fee_mode_upper == "FIXED" else "前期律师代理服务费"
+                split_text = self._generate_split_fee_text(contract, fee_label=fee_label)
                 if split_text:
                     return f"{base}\a{split_text}"
             return base
@@ -58,7 +60,7 @@ class FeeTermsService(BasePlaceholderService):
             logger.warning("生成收费条款失败: %s", e, extra={"contract_id": getattr(contract, "id", None)})
             return "收费条款待定。"
 
-    def _generate_split_fee_text(self, contract: Any) -> str:
+    def _generate_split_fee_text(self, contract: Any, *, fee_label: str = "全部律师代理费") -> str:
         """生成拆分律师费段落，案件数 < 2 或无 fixed_amount 时返回空字符串"""
         fixed_amount = getattr(contract, "fixed_amount", None)
         if not fixed_amount:
@@ -68,36 +70,42 @@ class FeeTermsService(BasePlaceholderService):
         if len(cases) < 2:
             return ""
 
-        total_target = sum(float(getattr(c, "target_amount", 0) or 0) for c in cases)
+        # Case.Meta 无 ordering：按 id 排序保证每次渲染的案件序号稳定
+        if all(isinstance(getattr(c, "id", None), int) for c in cases):
+            cases.sort(key=lambda c: c.id)
+
+        targets = [Decimal(str(getattr(c, "target_amount", 0) or 0)) for c in cases]
+        total_target = sum(targets, Decimal("0"))
         if total_target <= 0:
             return ""
 
-        fixed = float(fixed_amount)
+        fixed = Decimal(str(fixed_amount))
+        remaining = fixed
         case_lines: list[str] = []
 
-        # 取第一个案件的原告名作为"甲方"
-        first_case = cases[0]
-        plaintiff_party = next(
-            (p for p in first_case.parties.all() if (getattr(p, "legal_status", "") or "") == "plaintiff"),
-            None,
-        )
-        client_name: str = plaintiff_party.client.name if plaintiff_party else "甲方"
+        for i, (case, t) in enumerate(zip(cases, targets, strict=True)):
+            if i == len(cases) - 1:
+                # 最后一案吸收分摊尾差，保证各案合计等于 fixed_amount
+                amount = remaining
+            else:
+                amount = (fixed * t / total_target).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                remaining -= amount
 
-        for i, case in enumerate(cases):
-            t = float(getattr(case, "target_amount", 0) or 0)
-            amount = round(fixed * t / total_target)
-
-            defendants = [
-                p.client.name for p in case.parties.all() if (getattr(p, "legal_status", "") or "") == "defendant"
-            ]
+            parties = list(case.parties.all())
+            plaintiff_party = next(
+                (p for p in parties if (getattr(p, "legal_status", "") or "") == "plaintiff"),
+                None,
+            )
+            client_name: str = plaintiff_party.client.name if plaintiff_party else "甲方"
+            defendants = [p.client.name for p in parties if (getattr(p, "legal_status", "") or "") == "defendant"]
             opponent = "、".join(defendants) if defendants else "对方当事人"
 
             amount_cn = self._number_to_chinese(amount)
-            t_wan = round(t / 10000)
+            t_wan = (t / Decimal("10000")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP).normalize()
             case_lines.append(
                 f"    案件{_to_chinese_ordinal(i + 1)}"
                 f"（{client_name}诉{opponent}），"
-                f"争议金额约{t_wan}万元，"
+                f"争议金额约{format(t_wan, 'f')}万元，"
                 f"对应律师费为人民币{amount:.2f}元（大写：人民币{amount_cn}）；"
             )
 
@@ -106,7 +114,7 @@ class FeeTermsService(BasePlaceholderService):
 
         count_cn = {1: "一", 2: "两", 3: "三"}.get(len(cases), str(len(cases)))
         lines_text = "\n".join(case_lines)
-        return f"上述费用系甲方委托乙方代理以下{count_cn}案的全部律师代理费，按争议金额比例分摊如下：\n{lines_text}"
+        return f"上述费用系甲方委托乙方代理以下{count_cn}案的{fee_label}，按争议金额比例分摊如下：\n{lines_text}"
 
     def _generate_fixed_fee_terms(self, contract: Any) -> str:
         """生成固定收费条款"""

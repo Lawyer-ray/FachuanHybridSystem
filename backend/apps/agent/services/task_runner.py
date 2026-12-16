@@ -34,7 +34,10 @@ import logging
 from datetime import timedelta
 from typing import Any
 
+from django.db import DatabaseError
 from django.utils import timezone
+
+from apps.core.infrastructure.cache import CACHE_ERRORS
 
 from ..models import AgentMessage, AgentSession
 
@@ -42,6 +45,10 @@ logger = logging.getLogger(__name__)
 
 #: 任务式单轮超时（秒）。后台任务要长一些：法律材料梳理常见 10 分钟以上。
 TASK_TIMEOUT = 1800.0
+
+#: 任务入队（django-q 派发）可预期的失败族：ORM broker 的数据库错误 + Redis broker 的
+#: RedisError / 网络错误等（CACHE_ERRORS 覆盖该失败族，同 pdf_splitting 导出派发口径）。
+_SUBMIT_ERRORS: tuple[type[BaseException], ...] = (DatabaseError, *CACHE_ERRORS)
 
 
 def enqueue_task(*, session: AgentSession, user_message: str, user_id: int | None) -> str:
@@ -64,19 +71,34 @@ def enqueue_task(*, session: AgentSession, user_message: str, user_id: int | Non
         ``submit_task_async`` 包一层，否则抛 ``SynchronousOnlyOperation``。
     """
     # 走统一入口：业务层不得直接依赖 django-q（未来换 Celery 只改 core.tasking）
+    from django.conf import settings
+
     from apps.core.tasking import submit_task
 
     session_id = str(session.session_id)
     AgentSession.objects.filter(pk=session.pk).update(task_state=AgentSession.TaskState.QUEUED)
 
-    task_id = submit_task(
-        "apps.agent.services.task_runner.run_agent_task",
-        session_id,
-        user_message,
-        user_id,
-        task_name=f"agent-task:{session_id}",
-        timeout=int(TASK_TIMEOUT),
-    )
+    # django-q 的队列锁在 Q_CLUSTER['retry'] 后过期，任务 timeout 必须严格小于它，
+    # 否则运行超过 retry 的任务会被另一个 worker 重投，同一轮对话并发执行两遍。
+    retry = int((getattr(settings, "Q_CLUSTER", {}) or {}).get("retry", 1200) or 1200)
+    timeout = max(1, min(int(TASK_TIMEOUT), retry - 1))
+    try:
+        task_id = submit_task(
+            "apps.agent.services.task_runner.run_agent_task",
+            session_id,
+            user_message,
+            user_id,
+            task_name=f"agent-task:{session_id}",
+            timeout=timeout,
+        )
+    except _SUBMIT_ERRORS:
+        # 入队失败不能让会话永久停在 QUEUED 且 task_id 为空（取消端点也会因此 400）。
+        AgentSession.objects.filter(pk=session.pk).update(
+            task_state=AgentSession.TaskState.FAILED,
+            task_finished_at=timezone.now(),
+            task_error="任务入队失败，请稍后重试",
+        )
+        raise
     AgentSession.objects.filter(pk=session.pk).update(task_id=str(task_id))
     logger.info("agent 任务已入队 session=%s task=%s", session_id, task_id)
     return str(task_id)
@@ -98,12 +120,15 @@ def run_agent_task(session_id: str, user_message: str, user_id: int | None) -> d
 
     AgentSession.objects.filter(pk=session.pk).update(task_state=AgentSession.TaskState.RUNNING)
 
+    from apps.core.tasking.exceptions import TaskTimeoutError
+
     chars = 0
     error = ""
     try:
         chars = _drain_stream(session, user_message, user_id)
-    # 后台任务必须收口所有异常，否则任务状态会永远卡在 running
-    except Exception as exc:
+    # 后台任务必须收口所有异常，否则任务状态会永远卡在 running。
+    # TaskTimeoutError（django-q SIGALRM 超时）继承 SystemExit（BaseException），不在 Exception 内。
+    except (Exception, TaskTimeoutError) as exc:
         error = _humanize(exc)
         logger.exception("agent 任务执行失败 session=%s", session_id)
 
@@ -140,11 +165,15 @@ def _drain_stream(session: AgentSession, user_message: str, user_id: int | None)
     return asyncio.run(_run())
 
 
-def _humanize(exc: Exception) -> str:
+def _humanize(exc: BaseException) -> str:
     """把异常翻成用户能看懂的一句话（不泄露堆栈 / 内部路径）。"""
+    from apps.core.tasking.exceptions import TaskTimeoutError
+
     from ..pi.pool import PoolQueueTimeoutError
     from ..pi.rpc_client import PiError, PiNotAvailableError
 
+    if isinstance(exc, TaskTimeoutError):
+        return "任务执行超时，请缩短需求或稍后重试"
     if isinstance(exc, PiNotAvailableError):
         return "AI 运行时不可用，请联系管理员"
     if isinstance(exc, PoolQueueTimeoutError):
@@ -193,20 +222,27 @@ def cancel_agent_task(session: AgentSession) -> dict[str, Any]:
     from apps.core.tasking.submission import TaskSubmissionService
 
     result = TaskSubmissionService().cancel(session.task_id)
-    if result["queue_deleted"] > 0:
+    # S20-01 同口径：只认 `dequeued`（= 确认出队成功或已结束）。OrmQ 按集群名 key 删永远查不到
+    # 该 task_id，Task 行又要等任务结束才建（running 恒 False）——按旧字段判定会把仍在排队/
+    # 运行的任务报成「已结束」，取消静默失效。
+    if result.get("dequeued"):
         AgentSession.objects.filter(pk=session.pk).update(
             task_state=AgentSession.TaskState.CANCELLED,
             task_finished_at=timezone.now(),
         )
         logger.info("agent 任务已取消（出队）session=%s task=%s", session.pk, session.task_id)
         return {"success": True, "task_state": "cancelled", "message": "已取消排队中的任务"}
-    if result["running"]:
+    if result.get("running") or session.task_state == AgentSession.TaskState.RUNNING:
         return {
             "success": False,
             "task_state": "running",
             "message": "任务正在运行，暂不支持中途终止；它会跑到自然结束",
         }
-    return {"success": False, "task_state": session.task_state, "message": "任务已结束，无需取消"}
+    return {
+        "success": False,
+        "task_state": session.task_state,
+        "message": "任务仍在队列中，当前队列不支持可靠出队（可能稍后照常执行）；可再试一次",
+    }
 
 
 async def submit_task_async(*, session: AgentSession, user_message: str, user_id: int | None) -> str:

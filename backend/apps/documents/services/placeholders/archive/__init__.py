@@ -597,10 +597,13 @@ def _get_work_log_from_scan_session(contract: Any) -> str:
         if not content:
             continue
         if date_str:
-            # 将 "2024-09-11" 格式转为中文
-            parts = date_str.split("-")
+            # 将 "2024-09-11" / "2024/09/11" 转为中文；脏格式保留原串，不抛异常穿透 generate
+            parts = date_str.replace("/", "-").split("-")
             if len(parts) == 3:
-                date_str = f"{parts[0]}年{int(parts[1])}月{int(parts[2])}日"
+                try:
+                    date_str = f"{parts[0]}年{int(parts[1])}月{int(parts[2])}日"
+                except (TypeError, ValueError):
+                    pass
             lines.append(f"{date_str}，{content}")
         else:
             lines.append(content)

@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.contracts.models import InvoiceIntake, InvoiceIntakeStatus
@@ -601,7 +602,17 @@ def _red_group_of(intake: InvoiceIntake) -> dict[str, Any] | None:
 
     原票 intake 本身不自己成组：它只是组内要被恢复的那一端（它的撤销走普通路径，
     否则「撤销原票」会连带删掉另外两张与它无关的票）。
+
+    只有已确认（``CONFIRMED``）且票面事实匹配的成员才能成组：驳回的红票
+    （reject 不清 ``offset_invoice_id``）与撤销后回到 ``PENDING`` 的旧重开票
+    （按设计保留 ``supersedes_intake``）都不能被当成组员，否则会删错/漏删发票。
     """
+    if intake.status != InvoiceIntakeStatus.CONFIRMED:
+        return None
+
+    red_fact_q = Q(red_against_number__gt="") | Q(total_amount__lt=0)
+    blue_fact_q = Q(red_against_number="") & (Q(total_amount__isnull=True) | Q(total_amount__gte=0))
+
     # 情形一：intake 自己是重开蓝票（supersedes 指向原票 **intake**）
     if intake.supersedes_intake_id:
         # 先把「原票 intake」换成「原票 Invoice」——红票只认 offset_invoice（Invoice FK），
@@ -610,14 +621,32 @@ def _red_group_of(intake: InvoiceIntake) -> dict[str, Any] | None:
             InvoiceIntake.objects.filter(pk=intake.supersedes_intake_id).values_list("invoice_id", flat=True).first()
         )
         if original_invoice_id is not None:
-            red = InvoiceIntake.objects.filter(offset_invoice_id=original_invoice_id).exclude(pk=intake.pk).first()
+            red = (
+                InvoiceIntake.objects.filter(
+                    offset_invoice_id=original_invoice_id,
+                    status=InvoiceIntakeStatus.CONFIRMED,
+                )
+                .filter(red_fact_q)
+                .exclude(pk=intake.pk)
+                .order_by("-confirmed_at", "-pk")
+                .first()
+            )
             if red is not None:
                 return {"red": red, "reissue": intake}
 
     # 情形二：intake 自己是红票（看有没有重开票把它的原票标为被替代）
     original_id = _original_intake_id_of(intake)
     if original_id is not None:
-        reissue = InvoiceIntake.objects.filter(supersedes_intake_id=original_id).exclude(pk=intake.pk).first()
+        reissue = (
+            InvoiceIntake.objects.filter(
+                supersedes_intake_id=original_id,
+                status=InvoiceIntakeStatus.CONFIRMED,
+            )
+            .filter(blue_fact_q)
+            .exclude(pk=intake.pk)
+            .order_by("-confirmed_at", "-pk")
+            .first()
+        )
         if reissue is not None:
             return {"red": intake, "reissue": reissue}
     return None
@@ -721,31 +750,43 @@ def reparse_invoice_intake(*, intake_id: int, user: Any) -> InvoiceIntake:
     没有事务包裹时 Django 会直接抛 ``TransactionManagementError``——
     调用方（API 端点）不会替它开事务，实测在修复历史脏数据时一调就炸。
     """
-    from apps.core.exceptions import NotFoundError
+    from apps.core.exceptions import NotFoundError, ValidationException
     from apps.invoice_recognition.services.invoice_parser import InvoiceParser
     from apps.message_hub.services.base import resolve_media_attachment_path
 
-    intake = InvoiceIntake.objects.select_for_update().filter(pk=intake_id).first()
+    intake = InvoiceIntake.objects.filter(pk=intake_id).first()
     if intake is None or not can_decide(user, intake):
         raise NotFoundError(f"待认领发票 {intake_id} 不存在")
+    if intake.status != InvoiceIntakeStatus.PENDING:
+        raise ValidationException(
+            f"该发票当前状态为「{intake.get_status_display()}」，只有待确认的发票可以重解析",
+            code="INVOICE_INTAKE_NOT_PENDING",
+        )
 
     path = resolve_media_attachment_path(intake.attachment_path)
     if path is None:
-        from apps.core.exceptions import ValidationException
-
         raise ValidationException(
             message="发票附件已不在磁盘上，无法重解析，请从邮件原文重新下载后手动上传", code="INVOICE_FILE_MISSING"
         )
 
+    # PDF 解析（pdfplumber 同步读盘）放在 select_for_update 行锁之外：行锁只护住随后的
+    # 票面字段写入，避免大 PDF / 慢盘期间阻塞同一条票的并发确认/驳回
     import pdfplumber
 
     with pdfplumber.open(str(path)) as pdf:
         text = "\n".join((page.extract_text() or "") for page in pdf.pages)
     if not text.strip():
-        from apps.core.exceptions import ValidationException
-
         raise ValidationException(message="该 PDF 抽不出文本，无法重解析", code="INVOICE_PDF_NO_TEXT")
     parsed = InvoiceParser().parse(text)
+
+    intake = InvoiceIntake.objects.select_for_update().filter(pk=intake_id).first()
+    if intake is None:
+        raise NotFoundError(f"待认领发票 {intake_id} 不存在")
+    if intake.status != InvoiceIntakeStatus.PENDING:
+        raise ValidationException(
+            f"该发票当前状态为「{intake.get_status_display()}」，只有待确认的发票可以重解析",
+            code="INVOICE_INTAKE_NOT_PENDING",
+        )
 
     updates: dict[str, Any] = {}
     if not intake.invoice_number and parsed.invoice_number:

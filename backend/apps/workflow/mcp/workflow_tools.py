@@ -169,18 +169,26 @@ async def start_workflow(
         status=WorkflowRun.Status.RUNNING,
     )
 
-    handle = await client.start_workflow(
-        template.temporal_workflow_name,
-        args=[
-            {
-                "case_id": case_id,
-                "run_id": run.id,
-                "template_id": template.id,
-            }
-        ],
-        id=workflow_id,
-        task_queue=TASK_QUEUE,
-    )
+    from temporalio.exceptions import TemporalError
+
+    try:
+        handle = await client.start_workflow(
+            template.temporal_workflow_name,
+            args=[
+                {
+                    "case_id": case_id,
+                    "run_id": run.id,
+                    "template_id": template.id,
+                }
+            ],
+            id=workflow_id,
+            task_queue=TASK_QUEUE,
+        )
+    except (TemporalError, OSError, RuntimeError) as e:
+        # Temporal 不可达 / 启动失败：不留 temporal_run_id 为空的 running 孤儿 run
+        await run.adelete()
+        logger.warning("Temporal 启动失败，已回收 WorkflowRun: run_id=%s, error=%s", run.id, e)
+        raise FachuanApiError(f"Temporal 服务启动失败: {e}") from e
 
     run.temporal_run_id = handle.result_run_id
     await run.asave(update_fields=["temporal_run_id"])
@@ -441,6 +449,16 @@ async def cancel_workflow(run_id: int) -> dict[str, Any]:
     except WorkflowRun.DoesNotExist:
         raise FachuanApiError(f"工作流运行 #{run_id} 不存在")
 
+    if run.status in (
+        WorkflowRun.Status.COMPLETED,
+        WorkflowRun.Status.FAILED,
+        WorkflowRun.Status.CANCELLED,
+        WorkflowRun.Status.TIMED_OUT,
+    ):
+        # 终态 run 的 Temporal workflow 已关闭：handle.cancel() 不抛错，
+        # 若继续往下写会把 completed/failed 覆盖成 cancelled。
+        raise FachuanApiError(f"当前状态为 {run.status}，无需取消")
+
     try:
         client = await _get_client()
         handle = client.get_workflow_handle(run.temporal_workflow_id)
@@ -686,6 +704,11 @@ async def update_workflow_template(
     except WorkflowTemplate.DoesNotExist:
         raise FachuanApiError(f"模板 #{template_id} 不存在")
 
+    if is_active is True and steps is None and isinstance(template.steps_schema, list):
+        # 存量模板可能含 http/mcp_tool 等仅超管可用的危险步骤；单独把 is_active 置 True
+        # 等于绕过步骤白名单放行执行，启用前必须按当前用户复检。
+        _validate_steps_or_error(user, template.steps_schema)
+
     updated_fields = []
     if name is not None:
         template.name = name
@@ -840,6 +863,10 @@ async def duplicate_workflow_template(
     except WorkflowTemplate.DoesNotExist:
         raise FachuanApiError(f"模板 #{template_id} 不存在")
 
+    # 与 REST 层同口径：存量危险模板不得经复制繁殖（复制后可由 update 启用）
+    if isinstance(source.steps_schema, list):
+        _validate_steps_or_error(user, source.steps_schema)
+
     name = new_name or f"{source.name}(副本)"
     slug = dj_slugify(name, allow_unicode=True)
     base_slug = slug
@@ -897,21 +924,22 @@ async def start_workflow_from_steps(
         category="litigation",
         description="AI Agent 自动创建的临时工作流",
     )
-    if "error" in result:
-        return result
-
     template_slug = result["slug"]
 
-    # 启动工作流
-    start_result = await start_workflow(template_slug, case_id)
+    # 启动工作流。G4 第二半：创建与启动是两步、不在同一事务；启动失败时必须回收刚建的临时模板，
+    # 否则库里会持续堆积「临时工作流-YYYYmmddHHMMSS」这类孤儿模板。
+    # 2026-10-25 起工具失败一律抛 FachuanApiError，不能再靠返回 dict 的 "error" 键判失败。
+    from django.core.exceptions import ObjectDoesNotExist
 
-    if "error" in start_result:
-        # G4 第二半：创建与启动是两步、不在同一事务；启动失败时必须回收刚建的临时模板，
-        # 否则库里会持续堆积「临时工作流-YYYYmmddHHMMSS」这类孤儿模板。
-        from apps.workflow.models import WorkflowTemplate
+    from apps.core.exceptions import ForbiddenError
+    from apps.workflow.models import WorkflowTemplate
 
+    try:
+        start_result = await start_workflow(template_slug, case_id)
+    except (FachuanApiError, ObjectDoesNotExist, ForbiddenError) as exc:
         await WorkflowTemplate.objects.filter(slug=template_slug).adelete()
-        logger.warning("临时工作流启动失败，已回收模板: slug=%s err=%s", template_slug, start_result.get("error"))
+        logger.warning("临时工作流启动失败，已回收模板: slug=%s err=%s", template_slug, exc)
+        raise
 
     return {
         **start_result,

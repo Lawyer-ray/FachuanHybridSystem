@@ -222,38 +222,44 @@ class ContractAdmin(
 
     @admin.action(description="批量归档选中合同")
     def archive_selected_contracts(self, request: HttpRequest, queryset: Any) -> None:  # pragma: no cover
+        from django.db import transaction
+
         from apps.core.interfaces import ServiceLocator
 
         case_service = ServiceLocator.get_case_service()
-        # 批量更新状态（单次 UPDATE 语句）
-        to_archive = queryset.exclude(status=ContractStatus.ARCHIVED)
-        # update 后重新求值 to_archive 会被 exclude(status=ARCHIVED) 过滤掉，先固化目标列表
-        targets = list(to_archive)
-        count = to_archive.update(status=ContractStatus.ARCHIVED)
-        # 逐个关闭关联案件（业务逻辑无法批量化）
-        for contract in targets:
-            closed = case_service.close_cases_by_contract_internal(contract.id)
-            if closed:
-                logger.info("批量归档: 合同 %s 自动结案 %d 个关联案件", contract.id, closed)
-        self.message_user(request, "已归档 %(count)d 个合同" % {"count": count})
+        targets = list(queryset.exclude(status=ContractStatus.ARCHIVED))
+        # 归档与结案同一事务：中途失败整体回滚；save() 而非 .update() 才能留 simple_history
+        with transaction.atomic():
+            for contract in targets:
+                contract.status = ContractStatus.ARCHIVED
+                contract.save(update_fields=["status", "updated_at"])
+            # 逐个关闭关联案件（业务逻辑无法批量化）
+            for contract in targets:
+                closed = case_service.close_cases_by_contract_internal(contract.id)
+                if closed:
+                    logger.info("批量归档: 合同 %s 自动结案 %d 个关联案件", contract.id, closed)
+        self.message_user(request, "已归档 %(count)d 个合同" % {"count": len(targets)})
 
     @admin.action(description="批量建档选中合同")
     def file_selected_contracts(self, request: HttpRequest, queryset: Any) -> None:  # pragma: no cover
+        from django.db import transaction
+
         from apps.contracts.admin.wiring_admin import get_contract_admin_service
 
         service = get_contract_admin_service()
-        # 收集需要保存的合同 ID 和对应 filing_number
-        to_save: list[tuple[int, str]] = []
-        for contract in queryset.filter(is_filed=False):
-            filing_number = service.handle_contract_filing_change(contract_id=contract.id, is_filed=True)
-            if filing_number:
-                to_save.append((contract.id, filing_number))
-        # 批量更新（单次 UPDATE 语句）
-        from apps.contracts.models import Contract
-
-        for contract_id, filing_number in to_save:
-            Contract.objects.filter(id=contract_id).update(is_filed=True, filing_number=filing_number)
-        self.message_user(request, "已建档 %(count)d 个合同" % {"count": len(to_save)})
+        saved_count = 0
+        # 建档分配与落库同一事务：中途失败不留下「编号已分配、is_filed 仍 False」的半成品；
+        # 逐条 save() 而非 .update() 才能写 simple_history
+        with transaction.atomic():
+            for contract in queryset.filter(is_filed=False):
+                filing_number = service.handle_contract_filing_change(contract_id=contract.id, is_filed=True)
+                if not filing_number:
+                    continue
+                contract.is_filed = True
+                contract.filing_number = filing_number
+                contract.save(update_fields=["is_filed", "filing_number", "updated_at"])
+                saved_count += 1
+        self.message_user(request, "已建档 %(count)d 个合同" % {"count": saved_count})
 
     def changelist_view(
         self, request: HttpRequest, extra_context: dict[str, Any] | None = None
@@ -379,13 +385,27 @@ class ContractAdmin(
 
         ensure_admin_contract_access(request, contract_id)
         try:
-            data = json.loads(request.body)
-            ids: list[int] = data.get("ids", [])
-            for i, pk in enumerate(ids):
-                FinalizedMaterial.objects.filter(pk=pk, contract_id=contract_id).update(order=i)
-            return JsonResponse({"ok": True})
-        except Exception as e:
-            return JsonResponse({"error": str(e)}, status=400)
+            data = json.loads(request.body or "{}")
+        except json.JSONDecodeError:
+            return JsonResponse({"error": "请求体不是合法 JSON"}, status=400)
+        if not isinstance(data, dict) or not isinstance(data.get("ids", []), list):
+            return JsonResponse({"error": "参数格式错误"}, status=400)
+        ids: list[int] = []
+        for raw_id in data.get("ids", []):
+            if isinstance(raw_id, bool) or not isinstance(raw_id, (int, str)):
+                return JsonResponse({"error": "参数格式错误"}, status=400)
+            try:
+                ids.append(int(raw_id))
+            except (TypeError, ValueError):
+                return JsonResponse({"error": "参数格式错误"}, status=400)
+        order_by_id = {pk: i for i, pk in enumerate(ids)}
+        materials = list(FinalizedMaterial.objects.filter(pk__in=ids, contract_id=contract_id))
+        for material in materials:
+            material.order = order_by_id.get(material.pk, 0)
+        if materials:
+            # 单条 bulk_update 语句本身原子：不会出现部分 order 生效、中途失败的半套排序
+            FinalizedMaterial.objects.bulk_update(materials, ["order"])
+        return JsonResponse({"ok": True})
 
     def lookup_oa_guid_view(
         self, request: HttpRequest, contract_id: int | None = None
@@ -559,15 +579,22 @@ class ContractAdmin(
 
             raise PermissionDenied
 
+        from apps.contracts.admin.access import get_admin_accessible_contract_queryset
         from apps.contracts.admin.wiring_admin import get_contract_oa_sync_service
 
         service = get_contract_oa_sync_service()
+        # 行级收敛（口径同 oa_sync_status_view S32-07）：list_missing_oa_contracts 无参、
+        # 返回全库缺 OA 合同，必须按当前用户可访问合同过滤后再进模板上下文
+        accessible_ids = set(get_admin_accessible_contract_queryset(request).values_list("id", flat=True))
+        initial_contracts = [
+            contract for contract in service.list_missing_oa_contracts() if contract.get("id") in accessible_ids
+        ]
         context = self.admin_site.each_context(request)
         context.update(
             {
                 "title": "合同OA信息同步",
                 "opts": self.model._meta,
-                "oa_sync_initial_contracts": service.list_missing_oa_contracts(),
+                "oa_sync_initial_contracts": initial_contracts,
                 "oa_sync_config": {
                     "startUrl": "/admin/contracts/contract/oa-sync/start/",
                     "statusUrl": "/admin/contracts/contract/oa-sync/status/__SESSION_ID__/",
@@ -605,7 +632,13 @@ class ContractAdmin(
         if not self.has_change_permission(request):
             return JsonResponse({"success": False, "message": "Permission denied"}, status=403)
 
+        from apps.contracts.admin.access import get_admin_accessible_contract_queryset
         from apps.contracts.admin.wiring_admin import get_contract_oa_sync_service
+
+        # 后台任务 _build_missing_contract_queryset 无行级过滤、扫描全库合同；
+        # 只允许对全库合同可见的用户发起（受限 staff 不得触发跨律所全量同步/复用全局会话）
+        if get_admin_accessible_contract_queryset(request).count() != Contract.objects.count():
+            return JsonResponse({"success": False, "message": "Permission denied"}, status=403)
 
         try:
             service = get_contract_oa_sync_service()
@@ -643,11 +676,21 @@ class ContractAdmin(
 
         try:
             result = get_contract_oa_sync_service().save_manual_contract_oa_fields(updates=entries)
+            # service 返回的 remaining_contracts 是全库清单（list_missing_oa_contracts 无参），
+            # 必须按行级口径过滤，否则绕过 entries 校验泄漏全库缺 OA 合同
+            remaining = result.get("remaining_contracts")
+            if isinstance(remaining, list):
+                from apps.contracts.admin.access import get_admin_accessible_contract_queryset
+
+                accessible_ids = set(get_admin_accessible_contract_queryset(request).values_list("id", flat=True))
+                result["remaining_contracts"] = [
+                    contract for contract in remaining if contract.get("id") in accessible_ids
+                ]
             message = "保存成功" if result.get("error_count", 0) == 0 else "部分保存成功，请检查错误项"
             return JsonResponse({"success": True, "message": message, **result})
-        except Exception as exc:
+        except Exception:
             logger.exception("contract_oa_sync_save_failed")
-            return JsonResponse({"success": False, "message": str(exc)}, status=400)
+            return JsonResponse({"success": False, "message": "保存失败，请检查输入后重试"}, status=400)
 
     @staticmethod
     def _ensure_admin_contract_access_for_ids(request: HttpRequest, raw_contract_ids: list[Any]) -> None:
@@ -915,16 +958,21 @@ def _apply_deferred_folder_binding(request: HttpRequest, contract: Any) -> None:
 
     storage_type = str(request.POST.get("_add_storage_type") or "local").strip() or "local"
     storage_account = None
-    account_id_raw = str(request.POST.get("_add_storage_account_id") or "").strip()
-    if storage_type != "local" and account_id_raw.isdigit():
+    if storage_type != "local":
+        account_id_raw = str(request.POST.get("_add_storage_account_id") or "").strip()
+        if not account_id_raw.isdigit():
+            messages.warning(request, "文件夹绑定未成功：云存储账号无效")
+            return
+
         from asgiref.sync import async_to_sync
 
         from apps.cloud_storage.account_service import resolve_active_storage_account
+        from apps.core.exceptions import ValidationException
 
         try:
             storage_account = async_to_sync(resolve_active_storage_account)(int(account_id_raw), storage_type)
-        except Exception as exc:
-            messages.warning(request, f"文件夹绑定未成功：云存储账号无效（{exc}）")
+        except (ValidationException, ValueError):
+            messages.warning(request, "文件夹绑定未成功：云存储账号无效")
             return
 
     try:
@@ -934,8 +982,8 @@ def _apply_deferred_folder_binding(request: HttpRequest, contract: Any) -> None:
             storage_type=storage_type,
             storage_account=storage_account,
         )
-    except Exception as exc:
+    except Exception:
         logger.warning("新建合同延迟绑定文件夹失败: contract=%s path=%s", contract.pk, folder_path, exc_info=True)
-        messages.warning(request, f"文件夹绑定未成功：{exc}")
+        messages.warning(request, "文件夹绑定未成功，请联系管理员")
         return
     messages.success(request, f"已绑定文件夹：{folder_path}")
