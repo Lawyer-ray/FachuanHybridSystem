@@ -29,11 +29,12 @@ from datetime import date, timedelta
 from typing import Any
 
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 
 from apps.documents.models import PreservationRenewalRecord, PreservationRenewalScanRun
 from apps.documents.services.generation.preservation_renewal.errors import RECOVERABLE_ERRORS
-from apps.documents.services.generation.preservation_renewal.facts import earliest_due, measures_in_window
+from apps.documents.services.generation.preservation_renewal.facts import measures_in_window
 from apps.documents.services.generation.preservation_renewal.render import render_draft
 from apps.documents.services.generation.preservation_renewal.schema import RenewalDraft
 from apps.documents.services.preservation_renewal_record_service import (
@@ -66,6 +67,10 @@ SCAN_LOCK_KEY = "preservation_renewal:scan_lock"
 SCAN_LOCK_TTL_SECONDS = 15 * 60
 WATCHDOG_CACHE_KEY = "preservation_renewal:watchdog_alert"
 
+#: 回填时对永远无法参与自动续封的记录写入 error_message 的终态前缀，
+#: 防止它们按 -created_at 永久占住 null 池的最新名额并每轮重复解析。
+BACKFILL_SKIPPED_PREFIX = "自动续封回填跳过："
+
 #: 通知会话的标题。同一个律师只维护一条，所有续封通知都落在里面。
 NOTIFY_SESSION_TITLE = "续封监控"
 
@@ -88,35 +93,68 @@ def _candidates(today: date) -> list[PreservationRenewalRecord]:
     )
 
 
+def _next_freeze_end(draft: RenewalDraft, today: date) -> date | None:
+    """最近一个尚未到期的冻结到期日；没有未来到期日时退回最近一次（已过期）到期日。
+
+    不过滤 45 天窗口：窗口外的未来到期日也要写进 `next_due_date`，否则它们永远留在
+    null 池里，等真正进入窗口时反而没有机会被 `_candidates` 查到。
+    """
+    ends = [measure.freeze_end for measure in draft.measures if measure.freeze_end is not None]
+    if not ends:
+        return None
+    future = [end for end in ends if end > today]
+    return min(future) if future else max(ends)
+
+
 def _backfill_legacy(today: date, limit: int = 20) -> int:
-    """给本功能上线前的老留痕补 `next_due_date`（只补最近若干条，避免一轮扫太久）。"""
-    stale = list(
-        PreservationRenewalRecord.objects.filter(next_due_date__isnull=True, auto_due_date__isnull=True)
-        .exclude(status=PreservationRenewalRecord.Status.FAILED)
-        .order_by("-created_at")[:limit]
-    )
+    """给本功能上线前的老留痕补 `next_due_date`（分批剥空 null 池）。
+
+    每条记录都要离开 null 池：有到期日写 `next_due_date`；确实没有到期日或解析失败的
+    写终态标记，不再每轮重复解析，也不会把更老的历史记录挤出 `limit` 窗口。
+    """
     filled = 0
-    for record in stale:
-        try:
-            draft = RenewalDraft.model_validate(record.draft_json or {})
-            due = earliest_due(draft, today)
-        except RECOVERABLE_ERRORS:
-            continue
-        if due is not None:
+    while True:
+        stale = list(
+            PreservationRenewalRecord.objects.filter(next_due_date__isnull=True, auto_due_date__isnull=True)
+            .exclude(status=PreservationRenewalRecord.Status.FAILED)
+            .exclude(error_message__startswith=BACKFILL_SKIPPED_PREFIX)
+            .order_by("-created_at")[:limit]
+        )
+        if not stale:
+            break
+        for record in stale:
+            try:
+                draft = RenewalDraft.model_validate(record.draft_json or {})
+            except RECOVERABLE_ERRORS as exc:
+                record.error_message = f"{BACKFILL_SKIPPED_PREFIX}识别结果无法解析（{type(exc).__name__}）"[:500]
+                record.save(update_fields=["error_message"])
+                logger.warning("续封回填跳过无法解析的留痕 record=%s", record.id, exc_info=True)
+                continue
+            due = _next_freeze_end(draft, today)
+            if due is None:
+                record.error_message = f"{BACKFILL_SKIPPED_PREFIX}未识别到冻结到期日"
+                record.save(update_fields=["error_message"])
+                continue
             record.next_due_date = due
             record.save(update_fields=["next_due_date"])
             filled += 1
+        if len(stale) < limit:
+            break
     return filled
 
 
 # ── 通知 ──────────────────────────────────────────────
 
 
-def notify(user: Any, *, text: str, record_id: int | None = None) -> None:
-    """往 bot 通知面板写一条（建/复用一条「续封监控」会话）。永不抛异常。"""
+def notify(user: Any, *, text: str, record_id: int | None = None) -> bool:
+    """往 bot 通知面板写一条（建/复用一条「续封监控」会话）。永不抛异常。
+
+    返回是否真正写入：缺收件人或落库失败都返回 False，让调用方（如看门狗）
+    知道告警没送达，不能当成已告警。
+    """
     if user is None:
         logger.warning("续封通知缺少收件人，已跳过（record=%s）", record_id)
-        return
+        return False
     try:
         from apps.agent.models import AgentMessage, AgentSession
 
@@ -143,9 +181,11 @@ def notify(user: Any, *, text: str, record_id: int | None = None) -> None:
                 "preservation_renewal_record_id": record_id,
             },
         )
+        return True
     except RECOVERABLE_ERRORS:
         # 通知发不出去不能让已经生成好的文书作废
         logger.warning("续封通知写入失败 record=%s", record_id, exc_info=True)
+        return False
 
 
 def _fallback_recipient() -> Any:
@@ -219,13 +259,14 @@ def scan_and_generate(
 
     anchor = today or timezone.localdate()
     deadline = time.monotonic() + max(30, time_budget)
-    run = PreservationRenewalScanRun.objects.create()
+    run: PreservationRenewalScanRun | None = None
     generated: list[int] = []
     skipped = 0
     failed = 0
     error = ""
 
     try:
+        run = PreservationRenewalScanRun.objects.create()
         _backfill_legacy(anchor)
         for record in _candidates(anchor):
             if len(generated) >= limit:
@@ -247,7 +288,12 @@ def scan_and_generate(
             due = min(measure.freeze_end for measure in window if measure.freeze_end)
 
             try:
-                produced = _generate(record, draft, due)
+                # 产物记录与源记录标记必须同进同退：中途崩溃若只留下产物记录，下轮会再生成一份
+                with transaction.atomic():
+                    produced = _generate(record, draft, due)
+                    record.auto_due_date = due
+                    record.auto_failures = 0
+                    record.save(update_fields=["auto_due_date", "auto_failures"])
             except RECOVERABLE_ERRORS as exc:
                 failed += 1
                 record.auto_failures = (record.auto_failures or 0) + 1
@@ -259,10 +305,6 @@ def scan_and_generate(
                         "续封自动生成失败（第 %s 次）record=%s", record.auto_failures, record.id, exc_info=True
                     )
                 continue
-
-            record.auto_due_date = due
-            record.auto_failures = 0
-            record.save(update_fields=["auto_due_date", "auto_failures"])
 
             notify(
                 record.created_by,
@@ -280,13 +322,16 @@ def scan_and_generate(
         error = f"{type(exc).__name__}: {exc}"[:500]
         logger.warning("续封扫描整轮失败", exc_info=True)
     finally:
-        run.finished_at = timezone.now()
-        run.generated = len(generated)
-        run.skipped = skipped
-        run.failed = failed
-        run.error_message = error
-        run.save(update_fields=["finished_at", "generated", "skipped", "failed", "error_message"])
-        cache.delete(SCAN_LOCK_KEY)
+        try:
+            if run is not None:
+                run.finished_at = timezone.now()
+                run.generated = len(generated)
+                run.skipped = skipped
+                run.failed = failed
+                run.error_message = error
+                run.save(update_fields=["finished_at", "generated", "skipped", "failed", "error_message"])
+        finally:
+            cache.delete(SCAN_LOCK_KEY)
 
     summary = {"generated": len(generated), "skipped": skipped, "failed": failed, "record_ids": generated}
     if generated or failed or error:
@@ -326,7 +371,7 @@ def watchdog_check(*, now: Any = None) -> dict[str, Any]:
         return {"stale": True, "alerted": False, "hours": hours}
 
     detail = "上一次成功运行：" + (last_any.started_at.strftime("%Y-%m-%d %H:%M") if last_any else "从未")
-    notify(
+    delivered = notify(
         _fallback_recipient(),
         text=(
             "【续封机器人可能已停摆】\n"
@@ -335,4 +380,8 @@ def watchdog_check(*, now: Any = None) -> dict[str, Any]:
             "请检查 qcluster 是否在运行（调度行 documents:scan_preservation_renewals）。"
         ),
     )
+    if not delivered:
+        # 告警没送达就不能占住去重键，否则下一个检查周期也不会再尝试
+        cache.delete(WATCHDOG_CACHE_KEY)
+        return {"stale": True, "alerted": False, "hours": hours, "reason": "notify_failed"}
     return {"stale": True, "alerted": True, "hours": hours}

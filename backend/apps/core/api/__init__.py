@@ -17,6 +17,15 @@ from apps.core.services.system_config_service import SystemConfigService
 
 router = Router(tags=["系统配置"], auth=JWTOrSessionAuth())
 
+#: GET 对 secret 值返回的掩码；任何写入口都不得把它当作真实值落库。
+_SECRET_MASK = "******"
+
+
+def _reject_masked_value(value: str | None) -> None:
+    if value == _SECRET_MASK:
+        raise HttpError(400, "不能把掩码 ****** 作为配置值写回，请填写真实值或留空不改")
+
+
 # ─── Schemas ────────────────────────────────────────────────────────────────────
 
 
@@ -80,7 +89,7 @@ def list_system_configs(request: HttpRequest) -> dict[str, Any]:
     configs = SystemConfigService().get_all_active_configs()
     grouped: dict[str, list[SystemConfigItemOut]] = defaultdict(list)
     for cfg in configs:
-        display_value = "******" if cfg.is_secret else cfg.value
+        display_value = _SECRET_MASK if cfg.is_secret else cfg.value
         grouped[cfg.category].append(
             SystemConfigItemOut(
                 key=cfg.key,
@@ -104,6 +113,7 @@ def update_system_configs(request: HttpRequest, payload: SystemConfigUpdateIn) -
     service = SystemConfigService()
     updated = 0
     for key, value in payload.updates.items():
+        _reject_masked_value(value)
         existing = service.get_config_by_key(key)
         if existing is not None:
             service.set_value(
@@ -134,6 +144,7 @@ def create_system_config(request: HttpRequest, payload: SystemConfigCreateIn) ->
     service = SystemConfigService()
     if service.get_config_by_key(payload.key) is not None:
         raise HttpError(409, f"配置项 '{payload.key}' 已存在")
+    _reject_masked_value(payload.value)
 
     config = service.set_value(
         key=payload.key,
@@ -144,7 +155,7 @@ def create_system_config(request: HttpRequest, payload: SystemConfigCreateIn) ->
     )
     return SystemConfigItemOut(
         key=config.key,
-        value="******" if config.is_secret else config.value,
+        value=_SECRET_MASK if config.is_secret else config.value,
         category=config.category,
         description=config.description,
         is_secret=config.is_secret,
@@ -162,10 +173,14 @@ def patch_system_config(request: HttpRequest, key: str, payload: SystemConfigPat
     config = service.get_config_by_key(key)
     if config is None:
         raise HttpError(404, f"配置项 '{key}' 不存在")
+    _reject_masked_value(payload.value)
 
+    # 仅把 is_secret 升为 true 时也要带上存量值走 update_config 的加密分支，
+    # 否则明文按旧值落库却标成敏感（B-07）。
+    patch_value = config.value if payload.is_secret is True and payload.value is None else payload.value
     updated = service.update_config(
         config_id=config.id,
-        value=payload.value,
+        value=patch_value,
         category=payload.category,
         description=payload.description,
         is_secret=payload.is_secret,
@@ -173,7 +188,7 @@ def patch_system_config(request: HttpRequest, key: str, payload: SystemConfigPat
     )
     return SystemConfigItemOut(
         key=updated.key,
-        value="******" if updated.is_secret else updated.value,
+        value=_SECRET_MASK if updated.is_secret else updated.value,
         category=updated.category,
         description=updated.description,
         is_secret=updated.is_secret,

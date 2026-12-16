@@ -24,8 +24,9 @@
 | ``restore`` | → ``draft`` | → ``none`` | 保留（但不再交付） |
 | ``discard_draft`` | 不动 | → ``none`` | 不动（把线上版回填到工作区） |
 
-``restore`` 刻意回 ``draft`` 而不是 ``active``：下线往往意味着「这条指令有问题」，
-恢复后直接生效等于让一个有问题的指令绕过一次审批复活。
+``restore`` 对共享技能刻意回 ``draft`` 而不是 ``active``：下线往往意味着「这条指令
+有问题」，恢复后直接生效等于让一个有问题的指令绕过一次审批复活。个人技能没有审批
+链路（交付只认 ``status=active``），恢复直接回 ``active``。
 
 提审**永远不改变任何共享线上内容**：共享技能原地提审时上线指针不动；个人技能被
 提升到团队/所内时，那一行是**新落位的共享草稿**——``status`` 必须回到 ``draft`` 并
@@ -211,7 +212,12 @@ def restore(*, user_id: int, key: str) -> dict:
         skill = _locked_skill(user_id, key)
         if not permissions.can_restore(lawyer, skill):
             raise SkillForbidden("你没有恢复这条技能的权限")
-        skill.status = AgentSkill.Status.DRAFT
+        # 个人技能没有审批链路（交付只认 status=active），恢复必须回到 active；
+        # 共享技能仍回 draft，避免「恢复 = 绕过审批复活」。
+        if skill.scope == AgentSkill.Scope.LAWYER:
+            skill.status = AgentSkill.Status.ACTIVE
+        else:
+            skill.status = AgentSkill.Status.DRAFT
         skill.review_status = AgentSkill.ReviewStatus.NONE
         skill.save(update_fields=["status", "review_status", "updated_at"])
         logger.info("agent.skill_restored key=%s scope=%s", key, skill.scope)
@@ -232,6 +238,9 @@ def discard_draft(*, user_id: int, key: str) -> dict:
         skill.description = revision.description
         skill.body = revision.body
         skill.version = revision.version
+        # 工作区回拨到已发布版本号后，高于它的草稿快照必须一并清掉：否则下次
+        # update_skill（version+1）写快照会撞 (skill, version) 唯一约束 → 500。
+        AgentSkillRevision.objects.filter(skill=skill, version__gt=revision.version).delete()
         skill.review_status = AgentSkill.ReviewStatus.NONE
         skill.review_note = ""
         skill.save(
@@ -449,9 +458,10 @@ def _scan(*, title: str, description: str, body: str) -> tuple[list, list]:
     """
     try:
         from .safety import scan_skill
-    except ImportError:  # pragma: no cover - 仅模块缺失期
-        logger.warning("技能安全闸门模块缺失，本次提审未做 PII 扫描")
-        return [], []
+    except ImportError as exc:  # pragma: no cover - 仅模块缺失期
+        # 安全闸门是硬约束：导入失败必须 fail-closed，不能只记 warning 就放行。
+        logger.exception("技能安全闸门模块缺失，拒绝本次提审/发布")
+        raise SkillInvalid([{"field": "body", "message": "技能安全闸门不可用，暂时无法提审或发布"}]) from exc
     findings = scan_skill(title=title, description=description, body=body)
     hard = [item for item in findings if item.level == "hard"]
     soft = [item for item in findings if item.level == "soft"]

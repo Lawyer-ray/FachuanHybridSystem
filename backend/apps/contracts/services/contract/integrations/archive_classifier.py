@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from django.db import DatabaseError
+
 from apps.contracts.services.archive.category_mapping import get_archive_category
 from apps.contracts.services.archive.constants import ARCHIVE_CHECKLIST
 
@@ -81,6 +83,10 @@ def reload_learned_code_rules() -> None:
     )
 
 
+# 模块导入即加载：新 worker 进程不能等到导出动作才拥有代码学习规则
+_LEARNED_CODE_RULES = _load_learned_rules_from_json()
+
+
 # ============================================================
 # 跳过规则 - 以下关键词命中的文件不导入
 # ============================================================
@@ -97,7 +103,6 @@ _SKIP_KEYWORDS: tuple[str, ...] = (
     "送达地址确认书",
     "诉讼费退费",
     "退费申请",
-    "工作联系函",
     "开户许可证",
     "银行卡",
     "保全费发票",
@@ -123,7 +128,12 @@ _FOLDER_KEYWORD_TO_ARCHIVE_CODE: dict[str, dict[str, list[str]]] = {
     "litigation": {
         "lt_20": ["授权委托", "委托授权", "所函", "律师证", "执业证"],
         "lt_4": ["委托合同", "风险告知", "框架合同"],  # 合同文件夹（不含泛化的"合同"）
-        "lt_5": ["发票", "收费凭证", "缴费"],  # 发票文件夹
+        "lt_5": [
+            "发票",
+            "收费凭证",
+            "缴费单",
+            "缴费凭证",
+        ],  # 发票文件夹（不用泛化「缴费」，避免吞掉 lt_11「缴费通知」）
         "lt_7": ["起诉状", "起诉书", "上诉状", "上诉书", "答辩状", "答辩书", "执行申请"],
         "lt_8": ["阅卷"],
         "lt_9": ["会见当事人", "会见笔录", "谈话笔录", "询问笔录"],
@@ -174,7 +184,7 @@ _FOLDER_KEYWORD_TO_ARCHIVE_CODE: dict[str, dict[str, list[str]]] = {
         "cr_10": ["集体讨论", "讨论记录"],
         "cr_13": ["开庭通知", "出庭通知", "传票"],
         "cr_14": ["裁定书", "判决书", "判决"],
-        "cr_15": ["上诉书", "抗诉书"],
+        "cr_15": ["抗诉书"],  # 「上诉书」归 cr_11（与文件名映射一致），避免重复关键词永不可达
     },
 }
 
@@ -633,7 +643,7 @@ def _collect_work_log_suggestions_cloud(
     archive_category: str,
     storage_provider: Any,
 ) -> list[dict[str, str]]:  # pragma: no cover
-    """云存储版本：遍历一层子目录收集工作日志建议。"""
+    """云存储版本：递归遍历子目录收集工作日志建议。"""
     suggestions: list[dict[str, str]] = []
     try:
         children = storage_provider.list_directory(scan_folder)
@@ -649,6 +659,10 @@ def _collect_work_log_suggestions_cloud(
             _enrich_feedback_suggestion_cloud(result, child.path, storage_provider)
         if result:
             suggestions.append(result)
+        # 递归子目录（与本地 root.rglob("*") 一致），支持嵌套日期目录
+        child_path = getattr(child, "path", None)
+        if child_path:
+            suggestions.extend(_collect_work_log_suggestions_cloud(child_path, archive_category, storage_provider))
 
     suggestions.sort(key=lambda x: x["date"])
     return suggestions
@@ -669,7 +683,7 @@ _FEEDBACK_SENTENCE_HINTS: tuple[str, ...] = (
     "执行款",
 )
 _FEEDBACK_SENTENCE_SPLIT = re.compile(r"[。；;：:]")
-_FEEDBACK_AMOUNT_RE = re.compile(r"([\d][\d,，.]{1,15})元")
+_FEEDBACK_AMOUNT_RE = re.compile(r"([\d][\d,，.]{0,15})元")
 _FEEDBACK_SUMMARY_MAX_CHARS = 70
 _FEEDBACK_MAX_PDFS = 5
 
@@ -696,7 +710,7 @@ def _pick_feedback_summary(text: str) -> str:
         sentence_amount = 0.0
         for raw in _FEEDBACK_AMOUNT_RE.findall(sentence):
             try:
-                sentence_amount = max(sentence_amount, float(raw.replace(",", "").replace("，", "").replace(".", "")))
+                sentence_amount = max(sentence_amount, float(raw.replace(",", "").replace("，", "")))
             except ValueError:
                 continue
         if sentence_amount > best_amount:
@@ -836,7 +850,7 @@ def _match_by_db_learned_rules(
                     "confidence": 0.93,
                     "reason": f"学习规则(DB)命中：{keyword}",
                 }
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, DatabaseError):
         logger.exception("learned_rules_db_query_failed")
 
     return None
@@ -878,7 +892,7 @@ def _get_db_learned_rules(archive_category: str) -> list[tuple[str, str]]:
                 new_cache[cat].append((kw, code))
             _DB_RULES_CACHE = new_cache
             _DB_RULES_CACHE_LOADED_AT = now
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, DatabaseError):
             logger.debug("刷新归档分类规则缓存失败（已忽略，沿用旧缓存）", exc_info=True)
 
     return _DB_RULES_CACHE.get(archive_category, [])

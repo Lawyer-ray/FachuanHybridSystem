@@ -194,6 +194,8 @@ class _HarnessPool:
     def __init__(self, max_size: int = _MAX_RUNNING_THREADS) -> None:
         self._max_size = max(1, max_size)
         self._harnesses: dict[tuple[int | None, str], DeepSeekHarness] = {}
+        #: 已 pop 但仍在后台关闭中的 harness（同 key 再次 acquire 时等它关完再开新的）。
+        self._closing: dict[tuple[int | None, str], threading.Thread] = {}
         self._lock = threading.Lock()
 
     @property
@@ -222,19 +224,33 @@ class _HarnessPool:
         这个分类属于池的生命周期，应该在拿到 harness 之前就分好。
         """
         key = self.key_for(ctx)
-        with self._lock:
-            existing = self._harnesses.get(key)
-            if existing is not None:
-                return existing
-            if len(self._harnesses) >= self._max_size:
-                raise BackendError(
-                    BackendErrorKind.BUSY,
-                    f"dsh 执行位已满（{self._max_size}），请稍后重试",
-                    retryable=True,
-                )
-            # 占位后再启动：启动可能耗时数秒，期间不能放第二个请求进来建第二份。
-            harness = DeepSeekHarness(config)
-            self._harnesses[key] = harness
+        while True:
+            with self._lock:
+                existing = self._harnesses.get(key)
+                if existing is not None:
+                    # 同 (user_id, session_id) 已在跑一轮：dsh Session 不支持并发
+                    # （capabilities.concurrent_in_session=False），共用 harness 时
+                    # 先结束者 release 会关掉另一轮仍在用的子进程。快速失败。
+                    raise BackendError(
+                        BackendErrorKind.BUSY,
+                        "同一 dsh 会话上一轮仍在运行，请稍后重试",
+                        retryable=True,
+                    )
+                closing = self._closing.get(key)
+                if closing is None:
+                    if len(self._harnesses) + len(self._closing) >= self._max_size:
+                        raise BackendError(
+                            BackendErrorKind.BUSY,
+                            f"dsh 执行位已满（{self._max_size}），请稍后重试",
+                            retryable=True,
+                        )
+                    # 占位后再启动：启动可能耗时数秒，期间不能放第二个请求进来建第二份。
+                    harness = DeepSeekHarness(config)
+                    self._harnesses[key] = harness
+                    break
+            # 上一轮的 harness 正在后台关闭：等它关完再开新的（acquire 在 executor
+            # 线程里跑，join 不会卡事件循环）。
+            closing.join()
         try:
             harness.start()
         except Exception as exc:
@@ -247,31 +263,49 @@ class _HarnessPool:
         return harness
 
     def release(self, ctx: RunContext) -> None:
-        """关闭并移除本会话的 harness（尽力而为）。
+        """移除本会话的 harness，并在后台线程关闭它（尽力而为）。
 
-        失败只记日志：关闭失败不该覆盖本轮已经吐给用户的内容，也不该把成功的一轮
-        记成失败。残留的子进程由 runtime 自身的 shutdown 兜底。
+        关闭常驻 node 子进程可能耗时数百毫秒，不能同步阻塞事件循环（会卡住该
+        worker 全部并发 SSE 流）。失败只记日志：关闭失败不该覆盖本轮已经吐给用户
+        的内容，也不该把成功的一轮记成失败。残留子进程由 runtime 自身 shutdown 兜底。
         """
         key = self.key_for(ctx)
         with self._lock:
             harness = self._harnesses.pop(key, None)
-        if harness is None:
-            return
+            if harness is None:
+                return
+            closer = threading.Thread(
+                target=self._close_in_background,
+                args=(key, harness),
+                name="dsh-harness-close",
+                daemon=True,
+            )
+            self._closing[key] = closer
+        closer.start()
+
+    def _close_in_background(self, key: tuple[int | None, str], harness: DeepSeekHarness) -> None:
         try:
             harness.close()
         except Exception:
             logger.warning("关闭 dsh harness 失败 session=%s（忽略）", key[1], exc_info=True)
+        finally:
+            with self._lock:
+                if self._closing.get(key) is threading.current_thread():
+                    self._closing.pop(key, None)
 
     def reset(self) -> None:
         """清空池（测试收尾 / 进程退出用）。"""
         with self._lock:
             harnesses = list(self._harnesses.values())
             self._harnesses.clear()
+            closing = list(self._closing.values())
         for harness in harnesses:
             try:
                 harness.close()
             except Exception:
                 logger.debug("关闭 dsh harness 失败（忽略）", exc_info=True)
+        for thread in closing:
+            thread.join()
 
 
 _pool = _HarnessPool()
@@ -518,6 +552,10 @@ class DshBackend:
     #: 注册表单例下跨会话共用也是安全的；取用即 ``pop``，不留长期条目。
     _tool_names: dict[str, str]
 
+    #: ``_tool_names`` 的容量上限：结果事件缺失/取消时 entry 不会 pop，常驻单例
+    #: 长期累计会无界；超限按插入顺序淘汰最旧条目。
+    _MAX_TRACKED_TOOL_CALLS = 1024
+
     def __init__(self, pool: _HarnessPool | None = None) -> None:
         self._results = BoundedResultStore()
         self._tool_names = {}
@@ -691,7 +729,19 @@ class DshBackend:
         # 显式 executor」——这里照做，同时让 `thread_sensitive=False` 的总量
         # 保持基线不变（新增必须被看见，但能不新增就不新增）。
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._executor, _acquire_without_proxy, self._pool, ctx, sdk_config)
+        future = loop.run_in_executor(self._executor, _acquire_without_proxy, self._pool, ctx, sdk_config)
+        try:
+            return await future
+        except asyncio.CancelledError:
+            # 线程池任务不可取消，会继续把 harness 建好放进池；不挂回收的话
+            # 这次取消永久占住一个池槽与一个 node 子进程。
+            def _release_orphan(done: Any) -> None:
+                if done.cancelled() or done.exception() is not None:
+                    return
+                self._pool.release(ctx)
+
+            future.add_done_callback(_release_orphan)
+            raise
 
     # ── 事件消费与翻译 ───────────────────────────────────────────────────
 
@@ -708,7 +758,6 @@ class DshBackend:
         ``done`` 由编排层统一发（``stream.py`` 最后那个 ``yield done``），本层
         不重复发——协议要求「一轮只一个 done」，两个来源必然有一个要猜。
         """
-        done_seen = False
         while True:
             if run_done.is_set() and bridge.empty():
                 # 运行已返回且队列排空：真结束。若队列里还留着事件（SDK 先投递通知、
@@ -727,18 +776,17 @@ class DshBackend:
                 break
             method, payload = item
             for frame in self._translate(method, payload):
-                done_seen = True
                 yield {**frame, "agent": self.kind, "run_id": ctx.run_id}
         # 运行抛了异常：即使事件流已结束也要让编排层知道（否则前端看到的是
         # 「正常结束但答了一半」）。抛在循环之后而不是每次取到事件就抛，是为了
         # 让 run 失败前已投递的事件先送到前端——用户至少看到失败前的进度。
         if run_error:
             raise self._wrap_error(run_error[0])
-        if done_seen:
-            # 收尾事实必须在消费结束时（含 done 之前）就位：编排层靠它回写
-            # ``AgentSession.llm_model`` 与 ``AgentRun.model``，留空会让成本归因
-            # 丢掉模型维度。水位恒为 None（SDK 未暴露，见 ``DshRunResult``）。
-            self._results[ctx.run_id] = DshRunResult(model=model)
+        # 收尾事实必须在消费结束时（含 done 之前）就位：编排层靠它回写
+        # ``AgentSession.llm_model`` 与 ``AgentRun.model``，留空会让成本归因
+        # 丢掉模型维度。水位恒为 None（SDK 未暴露，见 ``DshRunResult``）。
+        # 不依赖「是否产出过帧」：正常结束但只有静默生命周期事件/空正文时也要有。
+        self._results[ctx.run_id] = DshRunResult(model=model)
 
     def _translate(self, method: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
         """把一条 dsh 通知翻成 0..n 个 SSE 事件。
@@ -863,6 +911,8 @@ class DshBackend:
         name = str(data.get("name") or "")
         if not (call_id and name):
             return []
+        if len(self._tool_names) >= self._MAX_TRACKED_TOOL_CALLS:
+            self._tool_names.pop(next(iter(self._tool_names)), None)
         self._tool_names[call_id] = name
         return [
             {

@@ -601,9 +601,9 @@ _TRUNCATION_WARN_BYTES = 19_000
 def _warn_tool_result_size(name: str, result: Any) -> None:
     """返回体超截断线时记 WARNING(2026-10-25 审计六十二轮)。"""
     try:
-        size = len(json.dumps(result, ensure_ascii=False, default=str))
+        size = len(json.dumps(result, ensure_ascii=False, default=str).encode("utf-8"))
     except (TypeError, ValueError):  # pragma: no cover - 不可序列化对象的兜底
-        size = len(str(result))
+        size = len(str(result).encode("utf-8"))
     if size >= _TRUNCATION_WARN_BYTES:
         logger.warning("tool %s 返回 %d 字节,超出 pi 截断线 20480——模型只会收到截断数据", name, size)
 
@@ -1239,11 +1239,22 @@ def _workflow_tool(fn: Any) -> Any:
 
         close_old_connections()
 
+    async def _recycle_db_connections_async() -> None:
+        """async 路径必须回到 thread_sensitive 执行器回收。
+
+        async ORM 经 ``sync_to_async(thread_sensitive=True)`` 在
+        ``SyncToAsync.single_thread_executor`` 线程执行，线程本地连接不在
+        事件循环线程里；在这里直接调 ``close_old_connections`` 只是空操作。
+        """
+        from asgiref.sync import sync_to_async
+
+        await sync_to_async(_recycle_db_connections, thread_sensitive=True)()
+
     if inspect.iscoroutinefunction(fn):
 
         @wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            _recycle_db_connections()
+            await _recycle_db_connections_async()
             try:
                 return await fn(*args, **kwargs)
             except BusinessException as exc:
@@ -1253,7 +1264,7 @@ def _workflow_tool(fn: Any) -> Any:
                 # 不翻译则黑盒——E2E 实测 start_workflow 坏 slug 只有半句报错
                 raise ToolError(f"对象不存在: {exc}") from exc
             finally:
-                _recycle_db_connections()
+                await _recycle_db_connections_async()
 
     else:
 
@@ -1284,7 +1295,11 @@ def _workflow_tool(fn: Any) -> Any:
     for p in sig.parameters.values():
         if p.name in drop:
             continue
-        annotation = hints.get(p.name, p.annotation) if isinstance(p.annotation, str) else p.annotation
+        annotation = p.annotation
+        if isinstance(annotation, str):
+            # 解析不到时退回 Any：保留原字符串注解会让 pydantic 在 server.py
+            # 命名空间解析业务私有别名时抛 not fully defined。
+            annotation = hints.get(p.name, Any)
         kept.append(p.replace(annotation=annotation))
     wrapper.__signature__ = sig.replace(parameters=kept)  # type: ignore[attr-defined]
     return wrapper

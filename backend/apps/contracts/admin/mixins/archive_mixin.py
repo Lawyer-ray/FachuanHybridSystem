@@ -31,6 +31,27 @@ def _get_contract_admin_service() -> Any:
     return get_contract_admin_service()
 
 
+def _parse_json_object_body(raw: bytes) -> tuple[dict[str, Any] | None, str]:
+    """解析 JSON 请求体；空体视为空对象，畸形 JSON / 非对象（null、数组）返回错误文案。"""
+    import json
+
+    if not raw:
+        return {}, ""
+    try:
+        body = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return None, "请求体不是合法 JSON"
+    if not isinstance(body, dict):
+        return None, "请求体必须是 JSON 对象"
+    return body, ""
+
+
+def _method_not_post(request: HttpRequest) -> bool:
+    """请求方法是否非 POST（仅在方法有明确字符串值时判断）。"""
+    method = getattr(request, "method", None)
+    return isinstance(method, str) and method != "POST"
+
+
 def _resolve_material_abs_in_contract_dir(material_file_path: str, contract_id: int) -> Path | None:
     """把 FinalizedMaterial.file_path 收敛为本合同归档目录内的绝对路径。
 
@@ -78,6 +99,9 @@ class ContractArchiveMixin:  # pragma: no cover
 
         from django.http import JsonResponse
 
+        if _method_not_post(request):
+            return JsonResponse({"success": False, "error": "Method not allowed"}, status=405)
+
         if not self.has_change_permission(request):
             return JsonResponse({"success": False, "error": "无权限"}, status=403)
 
@@ -122,9 +146,9 @@ class ContractArchiveMixin:  # pragma: no cover
                     "errors": errors,
                 }
             )
-        except Exception as e:
+        except Exception:
             logger.exception("生成归档文件夹失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "生成归档文件夹失败，详情见服务端日志"}, status=500)
 
     def generate_single_archive_doc_view(  # pragma: no cover
         self, request: HttpRequest, object_id: int, archive_item_code: str
@@ -160,9 +184,9 @@ class ContractArchiveMixin:  # pragma: no cover
                     "material_id": result.get("material_id"),
                 }
             )
-        except Exception as e:
+        except Exception:
             logger.exception("生成单个归档文书失败: contract_id=%s, code=%s", object_id, archive_item_code)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "生成归档文书失败，详情见服务端日志"}, status=500)
 
     # ── 归档下载与预览 ──
 
@@ -201,11 +225,11 @@ class ContractArchiveMixin:  # pragma: no cover
             disposition = "inline" if request.GET.get("preview") == "1" else "attachment"
             response["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{encoded_filename}"
             return response
-        except Exception as e:
+        except Exception:
             logger.exception("下载归档材料失败: contract_id=%s, code=%s", object_id, archive_item_code)
             from django.http import JsonResponse
 
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "下载归档材料失败，详情见服务端日志"}, status=500)
 
     def preview_archive_material_view(
         self, request: HttpRequest, object_id: int, material_id: int
@@ -260,9 +284,9 @@ class ContractArchiveMixin:  # pragma: no cover
             encoded_filename = urllib.parse.quote(material.original_filename.encode("utf-8"))
             response["Content-Disposition"] = f"inline; filename*=UTF-8''{encoded_filename}"
             return response
-        except (OSError, ValueError, TypeError) as e:
+        except (OSError, ValueError, TypeError):
             logger.exception("预览归档材料失败: material_id=%s", material_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "预览归档材料失败，详情见服务端日志"}, status=500)
 
     # ── 监督卡检测 ──
 
@@ -296,9 +320,11 @@ class ContractArchiveMixin:  # pragma: no cover
                     "error": result.get("error"),
                 }
             )
-        except Exception as e:
+        except Exception:
             logger.exception("检测监督卡失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "found": False, "error": str(e)}, status=500)
+            return JsonResponse(
+                {"success": False, "found": False, "error": "检测监督卡失败，详情见服务端日志"}, status=500
+            )
 
     # ── 案件材料同步 ──
 
@@ -315,19 +341,14 @@ class ContractArchiveMixin:  # pragma: no cover
         ensure_admin_contract_access(request, object_id)
 
         try:
-            import json
-
             admin_service = _get_contract_admin_service()
             contract = admin_service.query_service.get_contract_detail(object_id)
 
-            codes: list[str] | None = None
-            target_case_ids: list[int] | None = None
-            try:
-                body = json.loads(request.body) if request.body else {}
-                codes = body.get("archive_item_codes")
-                target_case_ids = body.get("case_ids")
-            except (json.JSONDecodeError, ValueError):
-                pass
+            body, body_error = _parse_json_object_body(request.body)
+            if body is None:
+                return JsonResponse({"success": False, "error": body_error}, status=400)
+            codes: list[str] | None = body.get("archive_item_codes")
+            target_case_ids: list[int] | None = body.get("case_ids")
 
             from apps.contracts.services.archive.wiring import build_archive_checklist_service
 
@@ -353,9 +374,9 @@ class ContractArchiveMixin:  # pragma: no cover
                     "details": result,
                 }
             )
-        except Exception as e:
+        except Exception:
             logger.exception("同步案件材料失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "同步案件材料失败，详情见服务端日志"}, status=500)
 
     def reset_and_resync_case_materials_view(
         self, request: HttpRequest, object_id: int
@@ -372,17 +393,13 @@ class ContractArchiveMixin:  # pragma: no cover
         ensure_admin_contract_access(request, object_id)
 
         try:
-            import json
-
             admin_service = _get_contract_admin_service()
             contract = admin_service.query_service.get_contract_detail(object_id)
 
-            codes: list[str] | None = None
-            try:
-                body = json.loads(request.body) if request.body else {}
-                codes = body.get("archive_item_codes")
-            except (json.JSONDecodeError, ValueError):
-                pass
+            body, body_error = _parse_json_object_body(request.body)
+            if body is None:
+                return JsonResponse({"success": False, "error": body_error}, status=400)
+            codes: list[str] | None = body.get("archive_item_codes")
 
             from apps.contracts.services.archive.wiring import build_archive_checklist_service
 
@@ -403,9 +420,9 @@ class ContractArchiveMixin:  # pragma: no cover
                     "details": sync_result,
                 }
             )
-        except Exception as e:
+        except Exception:
             logger.exception("重置并重新同步案件材料失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "重置并重新同步案件材料失败，详情见服务端日志"}, status=500)
 
     def case_material_match_map_view(self, request: HttpRequest, object_id: int) -> HttpResponse:  # pragma: no cover
         """获取案件材料匹配映射的 Admin view"""
@@ -426,9 +443,9 @@ class ContractArchiveMixin:  # pragma: no cover
             result = checklist_service.get_case_material_match_map(contract)
 
             return JsonResponse({"success": True, "data": result})
-        except Exception as e:
+        except Exception:
             logger.exception("获取案件材料匹配映射失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "获取案件材料匹配映射失败，详情见服务端日志"}, status=500)
 
     # ── 归档设置 ──
 
@@ -440,24 +457,21 @@ class ContractArchiveMixin:  # pragma: no cover
             return JsonResponse({"success": False, "error": "Method not allowed"}, status=405)
 
         if not self.has_change_permission(request):
-            raise PermissionDenied
+            return JsonResponse({"success": False, "error": "无权限"}, status=403)
 
         ensure_admin_contract_access(request, object_id)
 
         try:
             admin_service = _get_contract_admin_service()
             contract = admin_service.query_service.get_contract_detail(object_id)
-            contract.compact_archive = not contract.compact_archive
-            contract.save(update_fields=["compact_archive"])
-            logger.info(
-                "切换精简视图状态: contract_id=%s, compact_archive=%s",
-                object_id,
-                contract.compact_archive,
-            )
-            return JsonResponse({"success": True, "compact_archive": contract.compact_archive})
-        except Exception as e:
+
+            from apps.contracts.services.archive.archive_query_service import toggle_compact_archive
+
+            compact_archive = toggle_compact_archive(contract)
+            return JsonResponse({"success": True, "compact_archive": compact_archive})
+        except Exception:
             logger.exception("切换精简视图状态失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "切换精简视图状态失败，详情见服务端日志"}, status=500)
 
     def scale_to_a4_view(self, request: HttpRequest, object_id: int) -> HttpResponse:  # pragma: no cover
         """按照A4裁切的 Admin view"""
@@ -481,9 +495,9 @@ class ContractArchiveMixin:  # pragma: no cover
             result = gen_service.scale_pages_to_a4(contract)
 
             return JsonResponse(result)
-        except Exception as e:
+        except Exception:
             logger.exception("A4裁切失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "A4裁切失败，详情见服务端日志"}, status=500)
 
     # ── 归档材料管理 ──
 
@@ -511,9 +525,9 @@ class ContractArchiveMixin:  # pragma: no cover
 
             logger.info("归档材料排序已保存: contract_id=%s", object_id)
             return JsonResponse({"success": True})
-        except Exception as e:
+        except Exception:
             logger.exception("归档材料排序失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "归档材料排序失败，详情见服务端日志"}, status=500)
 
     def move_archive_material_view(self, request: HttpRequest, object_id: int) -> HttpResponse:  # pragma: no cover
         """移动归档材料到另一个清单项的 Admin view"""
@@ -568,9 +582,9 @@ class ContractArchiveMixin:  # pragma: no cover
                 object_id,
             )
             return JsonResponse({"success": True})
-        except Exception as e:
+        except Exception:
             logger.exception("移动归档材料失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "移动归档材料失败，详情见服务端日志"}, status=500)
 
     def upload_archive_item_view(
         self, request: HttpRequest, object_id: int, archive_item_code: str
@@ -610,11 +624,11 @@ class ContractArchiveMixin:  # pragma: no cover
                     "original_filename": material.original_filename,
                 }
             )
-        except ValueError as e:
-            return JsonResponse({"success": False, "error": str(e)}, status=400)
-        except Exception as e:
+        except ValueError:
+            return JsonResponse({"success": False, "error": "上传失败：文件或归档清单项校验未通过"}, status=400)
+        except Exception:
             logger.exception("上传归档材料失败: contract_id=%s, code=%s", object_id, archive_item_code)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "上传归档材料失败，详情见服务端日志"}, status=500)
 
     def delete_archive_material_view(
         self, request: HttpRequest, object_id: int, material_id: int
@@ -639,9 +653,10 @@ class ContractArchiveMixin:  # pragma: no cover
             if not material:
                 return JsonResponse({"success": False, "error": "材料不存在"}, status=404)
 
+            # 安全审计（2026-10-19）：file_path 可能是任意路径，禁止直拼 MEDIA_ROOT unlink；
+            # 统一收敛到本合同归档目录内（同 preview 口径），越界跳过物理删除 + warning（记录仍删除）。
+            abs_file = None
             if material.file_path:
-                # 安全审计（2026-10-19）：file_path 可能是任意路径，禁止直拼 MEDIA_ROOT unlink；
-                # 统一收敛到本合同归档目录内（同 preview 口径），越界跳过物理删除 + warning（记录仍删除）。
                 abs_file = _resolve_material_abs_in_contract_dir(material.file_path, object_id)
                 if abs_file is None:
                     logger.warning(
@@ -649,19 +664,21 @@ class ContractArchiveMixin:  # pragma: no cover
                         material_id,
                         object_id,
                     )
-                elif abs_file.exists():
-                    try:
-                        abs_file.unlink()
-                        logger.info("已删除归档文件: %s (material_id=%s)", material.file_path, material_id)
-                    except OSError as e:
-                        logger.warning("删除归档文件失败: %s: %s", material.file_path, e)
 
+            # DB 是权威：先删行，成功后再删物理文件；行删除抛错时文件未被误删，不产生悬空记录
             material.delete()
+            if abs_file is not None and abs_file.exists():
+                try:
+                    abs_file.unlink()
+                    logger.info("已删除归档文件: %s (material_id=%s)", material.file_path, material_id)
+                except OSError as e:
+                    logger.warning("删除归档文件失败: %s: %s", material.file_path, e)
+
             logger.info("已删除归档材料: material_id=%s, contract_id=%s", material_id, object_id)
             return JsonResponse({"success": True})
-        except Exception as e:
+        except Exception:
             logger.exception("删除归档材料失败: material_id=%s", material_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "删除归档材料失败，详情见服务端日志"}, status=500)
 
     def clear_all_archive_materials_view(
         self, request: HttpRequest, object_id: int
@@ -678,8 +695,9 @@ class ContractArchiveMixin:  # pragma: no cover
         ensure_admin_contract_access(request, object_id)
 
         try:
-            materials = FinalizedMaterial.objects.filter(contract_id=object_id)
+            materials = list(FinalizedMaterial.objects.filter(contract_id=object_id))
             deleted_count = 0
+            files_to_delete = []
             for material in materials:
                 if material.file_path:
                     # 安全审计（2026-10-19）：file_path 可能是任意路径，禁止直拼 MEDIA_ROOT unlink；
@@ -692,18 +710,22 @@ class ContractArchiveMixin:  # pragma: no cover
                             object_id,
                         )
                     elif abs_file.exists():
-                        try:
-                            abs_file.unlink()
-                        except OSError as e:
-                            logger.warning("删除归档文件失败: %s: %s", material.file_path, e)
+                        files_to_delete.append((material.pk, material.file_path, abs_file))
                 material.delete()
                 deleted_count += 1
 
+            # DB 行全部删除成功后再动磁盘
+            for material_id, file_path, abs_file in files_to_delete:
+                try:
+                    abs_file.unlink()
+                except OSError as e:
+                    logger.warning("删除归档文件失败: %s: %s", file_path, e)
+
             logger.info("已清空全部归档材料: contract_id=%s, count=%s", object_id, deleted_count)
             return JsonResponse({"success": True, "deleted_count": deleted_count})
-        except Exception as e:
+        except Exception:
             logger.exception("清空归档材料失败: contract_id=%s", object_id)
-            return JsonResponse({"success": False, "error": str(e)}, status=500)
+            return JsonResponse({"success": False, "error": "清空归档材料失败，详情见服务端日志"}, status=500)
 
     # ── 常法顾问工作日志生成 ──
 

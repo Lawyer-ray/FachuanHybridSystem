@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -20,6 +21,8 @@ DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
 #: 必须跨实例共享：生产路径每次 _cache_store 都经 get_cache() 新建 RenderCache，
 #: 实例级计数永远归零，节流会失效。
 _pending_writes: dict[Path, int] = {}
+#: 保护 _pending_writes 的读-改-写（多线程并发 put 同一根目录时不能丢更新）。
+_pending_writes_lock = threading.Lock()
 
 
 class RenderCache:
@@ -70,29 +73,43 @@ class RenderCache:
             return None
         width = int.from_bytes(payload[0:4], "big")
         height = int.from_bytes(payload[4:8], "big")
-        os.utime(path, None)  # 命中即刷新 mtime，实现「最久未用先淘汰」
+        try:
+            os.utime(path, None)  # 命中即刷新 mtime，实现「最久未用先淘汰」
+        except OSError:
+            # 并发 evict/clear 可能刚删掉它；命中内容已读到手，刷新 mtime 失败不影响返回。
+            logger.debug("刷新渲染缓存 mtime 失败（已忽略）: %s", path, exc_info=True)
         return payload[8:], width, height
 
     def put(self, key: str, image_bytes: bytes, width: int, height: int) -> None:
         path = self.path_for(key)
-        path.parent.mkdir(parents=True, exist_ok=True)
         header = width.to_bytes(4, "big") + height.to_bytes(4, "big")
-        # 先写临时文件再 rename：并发读不会看到半截文件
-        tmp = path.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_bytes(header + image_bytes)
-        tmp.replace(path)
+        # 先写临时文件再 rename：并发读不会看到半截文件。临时名带 pid + 线程 id，
+        # 同进程多线程渲染同一 key 时不会共用同一个 tmp 相互截断。
+        tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(header + image_bytes)
+            tmp.replace(path)
+        except OSError:
+            # 缓存只是加速：磁盘满 / 目录只读时降级为本次不落缓存，不拖垮渲染主流程。
+            logger.debug("写入渲染缓存失败（已忽略）: %s", path, exc_info=True)
+            _unlink(tmp)
+            return
         # 节流：累计写入达到总量上限才全目录扫描（原实现每 put 一次 rglob，
         # 渲染 20 页就是 20 次 O(缓存文件数)）。TTL 过期项在 get() 路径即时清理，
         # 磁盘上限本就是软钳制，晚一点扫描不影响渲染结果。
-        pending = _pending_writes.get(self.root, 0) + len(header) + len(image_bytes)
-        if pending >= self.max_bytes:
+        with _pending_writes_lock:
+            pending = _pending_writes.get(self.root, 0) + len(header) + len(image_bytes)
+            should_evict = pending >= self.max_bytes
+            if not should_evict:
+                _pending_writes[self.root] = pending
+        if should_evict:
             self.evict()
-        else:
-            _pending_writes[self.root] = pending
 
     def evict(self, *, now: float | None = None) -> int:
         """按 TTL 删过期，再按 mtime 最旧先删直到总量达标；返回删除的条目数。"""
-        _pending_writes.pop(self.root, None)
+        with _pending_writes_lock:
+            _pending_writes.pop(self.root, None)
         current = time.time() if now is None else now
         entries: list[tuple[float, int, Path]] = []
         removed = 0
@@ -119,7 +136,8 @@ class RenderCache:
         return removed
 
     def clear(self) -> None:
-        _pending_writes.pop(self.root, None)
+        with _pending_writes_lock:
+            _pending_writes.pop(self.root, None)
         for path in self.root.rglob("*.bin") if self.root.exists() else []:
             _unlink(path)
 

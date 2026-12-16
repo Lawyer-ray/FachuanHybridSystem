@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from django import forms
 from django.contrib import admin
+from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest
 from django.utils.html import format_html
@@ -42,31 +43,36 @@ class ClientPaymentRecordAdminForm(forms.ModelForm[ClientPaymentRecord]):  # pra
             "note": forms.Textarea(attrs={"rows": 3, "cols": 40}),
         }
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:  # pragma: no cover
+    def __init__(self, *args: Any, admin_request: HttpRequest | None = None, **kwargs: Any) -> None:  # pragma: no cover
         super().__init__(*args, **kwargs)
+
+        from apps.cases.models import Case
+
+        # 行级权限：GET initial / POST data 里的 contract 都不可信，只允许列出当前用户可访问合同下的案件
+        accessible_contract_ids: Any = None
+        if admin_request is not None:
+            from apps.contracts.admin.access import get_admin_accessible_contract_queryset
+
+            accessible_contract_ids = get_admin_accessible_contract_queryset(admin_request).values("pk")
+
+        def _cases_for(contract_id: Any) -> Any:
+            if accessible_contract_ids is None:
+                return Case.objects.none()
+            return Case.objects.filter(contract_id=contract_id, contract_id__in=accessible_contract_ids)
 
         # 如果是编辑模式，根据已有的 contract_id 过滤案件
         if self.instance and self.instance.pk and self.instance.contract_id:
-            from apps.cases.models import Case
-
-            self.fields["case"].queryset = Case.objects.filter(contract_id=self.instance.contract_id)  # type: ignore[attr-defined]
+            self.fields["case"].queryset = _cases_for(self.instance.contract_id)  # type: ignore[attr-defined]
         # 如果是新建模式，但通过 URL 参数传入了 contract_id
         elif "initial" in kwargs and "contract" in kwargs["initial"]:
-            from apps.cases.models import Case
-
             contract_id = kwargs["initial"]["contract"]
-            self.fields["case"].queryset = Case.objects.filter(contract_id=contract_id)  # type: ignore[attr-defined]
+            self.fields["case"].queryset = _cases_for(contract_id)  # type: ignore[attr-defined]
         # 如果是新建模式且有 GET 参数 contract
         elif hasattr(self, "data") and self.data and "contract" in self.data:
-            from apps.cases.models import Case
-
             contract_id = self.data.get("contract")
-            if contract_id:
-                self.fields["case"].queryset = Case.objects.filter(contract_id=contract_id)  # type: ignore[attr-defined]
+            self.fields["case"].queryset = _cases_for(contract_id) if contract_id else Case.objects.none()  # type: ignore[attr-defined]
         else:
             # 默认为空（用户选择合同后会通过 JS 动态加载）
-            from apps.cases.models import Case
-
             self.fields["case"].queryset = Case.objects.none()  # type: ignore[attr-defined]
 
     def clean(self) -> dict[str, Any]:  # pragma: no cover
@@ -166,6 +172,31 @@ class ClientPaymentRecordAdmin(admin.ModelAdmin):  # pragma: no cover
             },
         ),
     )
+
+    def get_form(
+        self, request: HttpRequest, obj: Any = None, change: bool = False, **kwargs: Any
+    ) -> Any:  # pragma: no cover
+        """把当前请求注入表单，供案件下拉按合同行级权限过滤（GET initial / POST data 均不可信）。"""
+        form_class = ClientPaymentRecordAdminForm
+        request_ref = request
+
+        def _bound_init(form_self: Any, *args: Any, **init_kwargs: Any) -> None:
+            init_kwargs["admin_request"] = request_ref
+            form_class.__init__(form_self, *args, **init_kwargs)
+
+        kwargs["form"] = type(
+            "RequestBoundClientPaymentRecordAdminForm",
+            (form_class,),
+            {"__init__": _bound_init},
+        )
+        return super().get_form(request, obj=obj, change=change, **kwargs)
+
+    def get_readonly_fields(self, request: HttpRequest, obj: Any = None) -> Any:  # pragma: no cover
+        """编辑页合同不可改（save_model 的更新分支不改 contract_id，避免“保存成功但不生效”的静默失效）。"""
+        fields = tuple(super().get_readonly_fields(request, obj))
+        if obj is not None:
+            return (*fields, "contract")
+        return fields
 
     def get_queryset(
         self, request: HttpRequest
@@ -288,16 +319,15 @@ class ClientPaymentRecordAdmin(admin.ModelAdmin):  # pragma: no cover
                 note=obj.note,
             )
 
-            # 处理图片上传
+            # 处理图片上传：先存新图，入库成功后再删旧图（新图被拒时旧凭证不能先丢）
             if uploaded_file:
                 image_service = get_client_payment_image_service()
-                # 删除旧图片
-                if obj.image_path:
-                    image_service.delete_image(obj.image_path)
-                # 保存新图片
+                old_image_path = obj.image_path
                 image_path = image_service.save_image(uploaded_file, obj.id)
                 obj.image_path = image_path
                 obj.save(update_fields=["image_path"])
+                if old_image_path and old_image_path != image_path:
+                    transaction.on_commit(lambda: image_service.delete_image(old_image_path))
 
     def delete_model(self, request: HttpRequest, obj: ClientPaymentRecord) -> None:  # pragma: no cover
         """删除模型时调用 Service 层"""
