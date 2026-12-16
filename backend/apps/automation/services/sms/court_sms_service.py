@@ -626,7 +626,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
         都跑一遍解析/下载/重命名（重复抓取、重复命名、重复通知）。
         """
         try:
-            sms = CourtSMS.objects.get(id=sms_id)
+            CourtSMS.objects.get(id=sms_id)
         except CourtSMS.DoesNotExist as e:
             raise NotFoundError(f"短信记录不存在: ID={sms_id}") from e
 
@@ -687,7 +687,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
     def _process_from_matching(self, sms_id: int) -> CourtSMS:
         """从匹配阶段开始处理"""
         try:
-            sms = CourtSMS.objects.get(id=sms_id)
+            CourtSMS.objects.get(id=sms_id)
         except CourtSMS.DoesNotExist as e:
             raise NotFoundError(f"短信记录不存在: ID={sms_id}") from e
 
@@ -717,7 +717,7 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
     def _process_from_renaming(self, sms_id: int) -> CourtSMS:  # pragma: no cover
         """从重命名阶段开始处理"""
         try:
-            sms = CourtSMS.objects.get(id=sms_id)
+            CourtSMS.objects.get(id=sms_id)
         except CourtSMS.DoesNotExist as e:
             raise NotFoundError(f"短信记录不存在: ID={sms_id}") from e
 

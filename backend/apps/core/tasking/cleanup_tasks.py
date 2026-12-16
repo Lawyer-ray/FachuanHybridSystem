@@ -90,8 +90,12 @@ def check_disk_space(warning_pct: float = 85.0, critical_pct: float = 95.0) -> d
     critical_pct = float(critical_pct) if critical_pct else 95.0
     media_root = str(settings.MEDIA_ROOT)
 
+    # MEDIA_ROOT 可能尚未创建（如全新 CI 环境）：检查其所在卷的磁盘用量，向上找最近的已存在目录
+    probe = Path(media_root)
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
     try:
-        stat = os.statvfs(media_root)
+        stat = os.statvfs(str(probe))
     except OSError:
         logger.error("Cannot statvfs %s", media_root)
         return {"status": "error", "path": media_root}

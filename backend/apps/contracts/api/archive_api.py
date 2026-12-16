@@ -466,9 +466,10 @@ async def upload_archive_item(request: HttpRequest, contract_id: int) -> Any:  #
             archive_item_code=category,
             uploaded_file=uploaded_file,
         )
-    except ValueError as exc:
-        # 非法清单 code 是用户可修参数错误，必须回 400 而非 500
-        return HttpResponse(str(exc), status=400)
+    except ValueError:
+        # 非法清单 code 是用户可修参数错误，必须回 400 而非 500；不回显异常原文避免泄露内部信息
+        logger.warning("归档清单编号非法: contract_id=%s category=%s", contract_id, category)
+        return HttpResponse("无效的归档清单编号", status=400)
 
     return UploadArchiveItemOut(id=material.id, filename=material.original_filename)
 
