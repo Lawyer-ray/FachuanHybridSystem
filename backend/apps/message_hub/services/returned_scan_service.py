@@ -23,14 +23,16 @@ PDF，里面混着好几份文书**。人做的事是固定的：切成单份 �
 
 from __future__ import annotations
 
+import hashlib
 import imaplib
 import logging
 import re
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from django.db import DatabaseError
 from django.db.models import QuerySet
@@ -133,6 +135,31 @@ FILING_ERROR_TYPES: tuple[type[BaseException], ...] = (
     DatabaseError,
     imaplib.IMAP4.error,
 )
+
+
+@contextmanager
+def _inbox_message_lock(msg_id: int) -> Iterator[None]:
+    """按收件箱消息串行化归位与人工确认（PostgreSQL 会话级咨询锁，非 PG 直接跳过）。
+
+    幂等检查与写盘之间是 check-then-act：自动同步、手动任务与人工确认并发时都看不到
+    对方尚未写入的台账，会各自执行一次归档（同名文件变成 ``_2`` 副本、台账重复）。
+    锁粒度只按 ``inbox_message_id``，不阻塞其他消息；用会话级而不是事务级是为了覆盖
+    整段 OCR / 落盘，而不把数据库事务开上几分钟。
+    """
+    from django.db import connection
+
+    if connection.vendor != "postgresql":
+        yield
+        return
+    digest = hashlib.sha256(f"message_hub:returned_scan:{msg_id}".encode()).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_lock(%s)", [key])
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s)", [key])
 
 
 @dataclass(frozen=True)
@@ -477,9 +504,13 @@ def _document_text(path: Path) -> str:
         except ImportError:  # pragma: no cover - 部署缺依赖时不阻断归位
             logger.warning("python-docx 不可用，跳过版本核对: %s", path.name)
             return ""
+        from zipfile import BadZipFile
+
+        from docx.opc.exceptions import PackageNotFoundError
+
         try:
             document = docx.Document(str(path))
-        except (OSError, ValueError, RuntimeError, KeyError):
+        except (OSError, ValueError, RuntimeError, KeyError, PackageNotFoundError, BadZipFile):
             logger.warning("基线 DOCX 读不出文本，跳过版本核对: %s", path.name)
             return ""
         parts = [paragraph.text for paragraph in document.paragraphs]
@@ -593,6 +624,10 @@ class ReturnedScanService:
                 无权访问该案（来自 ``CaseMaterialArchiveService.archive()``）。
             OSError, RuntimeError, ValueError: 取字节、OCR、分段、切份失败。
         """
+        with _inbox_message_lock(int(msg.pk)):
+            return self._file_locked(msg, trigger=trigger)
+
+    def _file_locked(self, msg: InboxMessage, *, trigger: str = "manual") -> ReturnedFilingResult:
         existing = self._find_filed(msg)
         if existing is not None:
             logger.info(
@@ -682,6 +717,22 @@ class ReturnedScanService:
                 code="TARGET_REQUIRED",
                 errors={"case_id": case_id, "contract_id": contract_id},
             )
+
+        with _inbox_message_lock(int(filing.inbox_message_id)):
+            return self._confirm_locked(filing, case_id=case_id, contract_id=contract_id, user=user)
+
+    def _confirm_locked(
+        self,
+        filing: ReturnedFiling,
+        case_id: int | None = None,
+        *,
+        contract_id: int | None = None,
+        user: Any | None = None,
+    ) -> ReturnedFiling:
+        filing.refresh_from_db()
+        if filing.status == ReturnedFiling.Status.FILED:
+            logger.info("回传件台账已归位，跳过重复确认: filing_id=%s", filing.pk)
+            return filing
 
         match = self._confirm_target(case_id=case_id, contract_id=contract_id, user=user)
         segments = list(filing.segments or [])
@@ -913,6 +964,17 @@ class ReturnedScanService:
                 matched_by=ReturnedFiling.MatchedBy.PARTY,
                 candidates=party_candidates,
             )
+        if party_case_ids:
+            # 同名当事人命中多个案件：猜一个就是塞错卷宗，也不能再落到合同去（见 docstring）
+            logger.info("回传件当事人命中多个案件，转人工: cases=%s", sorted(party_case_ids))
+            return _MatchOutcome(
+                target_kind="",
+                target_id=None,
+                target_name="",
+                matched_by=ReturnedFiling.MatchedBy.NONE,
+                candidates=party_candidates,
+                review_reason=ReturnedFiling.ReviewReason.AMBIGUOUS_TARGET,
+            )
 
         contract_candidates = self._candidates_by_contract(page_texts)
         contract_ids = {_safe_int(item.get("contract_id", 0), default=0) for item in contract_candidates}
@@ -1096,10 +1158,6 @@ class ReturnedScanService:
                         "actual": finding.actual[:300],
                     }
                 )
-                if len(findings) >= VERSION_FINDING_LIMIT:
-                    break
-            if len(findings) >= VERSION_FINDING_LIMIT:
-                break
         if findings:
             findings.sort(key=_finding_rank)
             logger.info("回传件与卷宗版本不一致，转人工: root=%s findings=%d", root, len(findings))
@@ -1177,6 +1235,12 @@ class ReturnedScanService:
         # 绑定查询本身也走行级 ACL：不传 user 会直接 403（与 archive() 同一口径）
         binding = CaseFolderBindingService().get_binding(case_id=case_id, user=user)
         binding_path = getattr(binding, "resolved_folder_path", None) or getattr(binding, "folder_path", "") or ""
+        if not str(binding_path).strip():
+            raise ValidationException(
+                message="案件未绑定文件夹",
+                code="CASE_FOLDER_NOT_BOUND",
+                errors={"case_id": case_id},
+            )
         root_path = Path(str(binding_path))
         items = self._build_items(pdf_path, segments, root=root_path)
         result = CaseMaterialArchiveService().archive(

@@ -69,7 +69,15 @@ from asgiref.sync import sync_to_async
 
 from .base import BackendCapabilities, BackendError, BackendErrorKind, RunContext, SkillDelivery, StreamFrame
 from .gateway_cache import get_gateway_settings, resolve_gateway_target
-from .qoder_accounts import account_config_dir, mark_error, mark_ok, mark_used, pick_account, usable_accounts
+from .qoder_accounts import (
+    account_config_dir,
+    list_accounts,
+    mark_error,
+    mark_ok,
+    mark_used,
+    pick_account,
+    usable_accounts,
+)
 from .qoder_login import config_dir as login_config_dir
 from .qoder_login import is_authenticated
 from .ticks import with_ticks
@@ -639,7 +647,18 @@ class QoderBackend:
             target = await self._resolve_gateway_target(ctx)
             resolved_model = _effective_model(ctx.model, target)
             temp_config_dir = make_config_dir() if has_explicit_auth() else None
-            attempts = 1 if temp_config_dir is not None else max(1, len(usable_accounts()))
+            if temp_config_dir is not None:
+                attempts = 1
+            else:
+                accounts = usable_accounts()
+                if not accounts and list_accounts():
+                    # 凭据存在但全部在冷却期：不是「未登录」，别把律师引去重新登录
+                    raise BackendError(
+                        BackendErrorKind.BUSY,
+                        "Qoder 账号均在额度冷却中，请稍后重试或改用其它后端",
+                        retryable=True,
+                    )
+                attempts = max(1, len(accounts))
 
             for _ in range(attempts):
                 account = None if temp_config_dir is not None else pick_account(exclude=tried)
@@ -651,15 +670,25 @@ class QoderBackend:
                     config_dir = account_config_dir(account.id)
                 else:
                     config_dir = temp_config_dir or login_config_dir()
-                # 重试前清掉上一次的翻译状态：半截的 tool_call 不能带到下一次尝试里
+                # 重试前清掉上一次的翻译状态：半截的 tool_call 不能带到下一次尝试里，
+                # 上一轮的用量/模型/stderr 也不能滚进下一轮（否则 token 相加、模型回写错）
                 state.saw_stream_text = False
                 state.blocks.clear()
                 state.tool_names.clear()
+                state.input_tokens = 0
+                state.output_tokens = 0
+                state.cache_read_tokens = 0
+                state.cache_write_tokens = 0
+                state.reported_usage = False
+                state.model = ""
+                state.stderr.clear()
                 try:
                     async for frame in self._stream_once(
                         ctx, state=state, config_dir=config_dir, target=target, max_turns=max_turns
                     ):
-                        emitted = emitted or frame is not None
+                        # usage 帧是失败轮也会发的「费用账」，不能算「已经吐过正文」
+                        if frame is not None and frame.get("type") != "usage":
+                            emitted = True
                         yield frame
                     if account is not None:
                         mark_ok(account.id)
@@ -708,7 +737,8 @@ class QoderBackend:
         from qoder_agent_sdk import HookMatcher, QoderAgentOptions, QoderSDKClient
 
         session_id = str(ctx.session.session_id)
-        mcp_servers = self._mcp_servers(ctx)
+        # port_open 是同步 socket 探测（最长 0.5s），放线程里避免卡住事件循环
+        mcp_servers = await asyncio.to_thread(self._mcp_servers, ctx)
         # 没选模型时的落点：**律所网关模型**，不是 Qoder 云侧的 Auto
         # （本所账号对 Auto 常常「无此模型服务权限」，见 qoder_models.default_model）。
         resolved_model = _effective_model(ctx.model, target)
@@ -720,14 +750,17 @@ class QoderBackend:
         direct = target is not None or is_byok_model(resolved_model)
         # BYOK 模型要用 ``--settings`` 带上 provider 配置（见 settings_payload 的实测说明）；
         # Qoder 自己的模型不带——那条路也不需要用户设置的任何东西。
-        inline_settings = settings_payload(config_dir) if direct else ""
+        # provider 只注册在 legacy 默认目录（qoder_auth_api.py 的 register_platform）：
+        # per-account / 显式凭据临时目录里没有 settings.json，需回落默认目录读取。
+        inline_settings = (settings_payload(config_dir) or settings_payload(login_config_dir())) if direct else ""
 
         options = QoderAgentOptions(
             cwd=work_dir(),
             env=build_env(config_dir=config_dir, direct=direct),
             auth=qoder_auth(),
             cli_path=resolve_cli_path(),
-            proxy=resolve_proxy(),
+            # direct（BYOK/网关）必须直连：配了 FACHUAN_QODER_PROXY 也不能经代理
+            proxy=None if direct else resolve_proxy(),
             settings=inline_settings or None,
             # 模型：gateway 模式用平台模型；否则用**用户选的 Qoder 模型**（清单来自
             # ``qoder_models``），没选就让 CLI 用它的默认（``Auto``）。跑完仍以
@@ -1310,8 +1343,13 @@ async def _pre_tool_use(ctx: RunContext, hook_input: Any) -> dict[str, Any]:
     """
     from ..services.approval import RiskLevel, classify_risk
 
-    tool_name = str(getattr(hook_input, "tool_name", "") or "")
-    tool_input = getattr(hook_input, "tool_input", None)
+    # SDK 交给 hook 的是 TypedDict（运行时 dict）；单测/旧桩用属性对象，两种都读
+    if isinstance(hook_input, dict):
+        tool_name = str(hook_input.get("tool_name") or "")
+        tool_input = hook_input.get("tool_input")
+    else:
+        tool_name = str(getattr(hook_input, "tool_name", "") or "")
+        tool_input = getattr(hook_input, "tool_input", None)
     args = tool_input if isinstance(tool_input, dict) else {}
     short = short_tool_name(tool_name)
 

@@ -62,6 +62,8 @@ export function useEngineAdopt(params: {
    */
   const adopt = useCallback(
     (pageNo: number, text: string, disagreeKey?: string) => {
+      // 采用路径自己处理勾选，不能把上一次「修改」留下的待勾选分歧带到后续块保存。
+      pendingCheckedKey.current = null
       const hit = locate(pageNo, text)
       if (!hit) return
       editBlock(focusedSeg, hit.key, text.trim())
@@ -77,6 +79,8 @@ export function useEngineAdopt(params: {
    */
   const edit = useCallback(
     (pageNo: number, text: string, disagreeKey?: string) => {
+      // 定位失败时不能保留上一次编辑留下的待勾选分歧，否则后续任意块保存会误勾它。
+      pendingCheckedKey.current = null
       const hit = locate(pageNo, text)
       if (!hit) return
       pendingCheckedKey.current = disagreeKey ?? null

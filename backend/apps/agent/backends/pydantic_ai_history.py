@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from typing import Any
@@ -92,8 +93,9 @@ DEFAULT_HISTORY_STORE_MAX_BYTES = 64 * 1024 * 1024
 #: 与 pi 侧同一口径：`pi/model_config.DEFAULT_CONTEXT_WINDOW` 自 2026-11-22 起也是 1M
 #: （业务方决定，`model_list_service._KNOWN_CONTEXT_WINDOWS["kimi26"] = 1_000_000` 同源）。
 #: 两个后端对同一个模型给出不同预算时，用户看到的是「同一段对话换了后端就突然开始
-#: 摘要」，所以这里默认值必须与 pi 对齐；某部署的模型实际只有 256K 时，设
-#: `FACHUAN_CONTEXT_WINDOW=262144`（与 pi 共用同一个开关）即可，不用改代码。
+#: 摘要」，所以这里默认值必须与 pi 对齐；某部署的模型实际只有 256K 时，设专用开关
+#: `FACHUAN_PYDANTIC_AI_CONTEXT_WINDOW=262144`（最高优先）覆盖即可；共享开关
+#: `FACHUAN_CONTEXT_WINDOW` 只兜模型清单未声明的模型（清单声明是 per-model 真值，优先于共享 env）。
 CONTEXT_WINDOW_ENV = "FACHUAN_PYDANTIC_AI_CONTEXT_WINDOW"
 #: 全系统共享的上下文预算开关（与 pi 同一个变量）。比专用变量优先级低、比模型表高。
 SHARED_CONTEXT_WINDOW_ENV = "FACHUAN_CONTEXT_WINDOW"
@@ -130,8 +132,9 @@ LEGAL_COMPACTION_SYSTEM_PROMPT = (
 
 #: 模型名 → 已知窗口的**兜底表**（仅在两个环境变量都没设、且平台模型清单也没有该模型时用）。
 #:
-#: 优先级（见 :func:`context_window_tokens`）：专用 env → 共享 env（与 pi 同一个）→
-#: 平台模型清单声明（`model_list_service.declared_context_window`，单一真值源）→ 本表 → 1M。
+#: 优先级（见 :func:`context_window_tokens`）：专用 env → 平台模型清单声明
+#: （`model_list_service.declared_context_window`，单一真值源）→ 共享 env（与 pi 同一个）→
+#: 本表 → 1M。共享 env 排在清单之后是刻意的：它不能盖过 per-model 真值。
 #: kimi 系列不进本表：它的 1M 口径由平台模型清单声明（`_KNOWN_CONTEXT_WINDOWS["kimi26"]`），
 #: 在这里再写一份 256k 会让两个后端对同一模型给出不同预算。
 _MODEL_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
@@ -335,50 +338,56 @@ class _SessionHistoryStore:
         self._store: OrderedDict[str, list[Any]] = OrderedDict()
         self._sizes: dict[str, int] = {}
         self._total_bytes = 0
+        #: 事件循环线程与 ``sync_to_async(thread_sensitive=False)`` 线程池会并发改同一份账本
+        #: （save/get 在事件循环、clear/fork 在线程池），没有锁时多步更新会交错致水位漂移。
+        self._lock = threading.RLock()
 
     @property
     def total_bytes(self) -> int:
         """当前所有会话占用的估算字节数（水位账本，供诊断与测试读取）。"""
-        return self._total_bytes
+        with self._lock:
+            return self._total_bytes
 
     def _byte_limit(self) -> int:
         return self._max_bytes if self._max_bytes is not None else history_store_max_bytes()
 
     def get(self, session_id: str) -> list[Any] | None:
-        messages = self._store.get(session_id)
-        if messages is None:
-            return None
-        self._store.move_to_end(session_id)
-        return list(messages)
+        with self._lock:
+            messages = self._store.get(session_id)
+            if messages is None:
+                return None
+            self._store.move_to_end(session_id)
+            return list(messages)
 
     def save(self, session_id: str, messages: list[Any]) -> None:
         if not session_id:
             return
-        sanitized = _strip_binary_for_cache(list(messages))
-        size = _message_payload_bytes(sanitized)
-        previous = self._sizes.pop(session_id, 0)
-        self._store[session_id] = sanitized
-        self._sizes[session_id] = size
-        self._total_bytes += size - previous
-        self._store.move_to_end(session_id)
+        with self._lock:
+            sanitized = _strip_binary_for_cache(list(messages))
+            size = _message_payload_bytes(sanitized)
+            previous = self._sizes.pop(session_id, 0)
+            self._store[session_id] = sanitized
+            self._sizes[session_id] = size
+            self._total_bytes += size - previous
+            self._store.move_to_end(session_id)
 
-        while len(self._store) > self._max_sessions:
-            self._drop_oldest("会话数超上限")
+            while len(self._store) > self._max_sessions:
+                self._drop_oldest("会话数超上限")
 
-        limit = self._byte_limit()
-        while self._total_bytes > limit and len(self._store) > 1:
-            self._drop_oldest("总字节超水位")
-        if self._total_bytes > limit:
-            # 只剩当前这一份仍超水位：留着就是无界（下一轮更大），丢了就是本轮全失，
-            # 取丢并额外告警——至少日志里能查到「这个会话太大，进程内缓存装不下」。
-            dropped = self._drop_oldest("单会话已超总字节水位")
-            if dropped == session_id:
-                logger.warning(
-                    "pydantic-ai 单会话结构化历史 %dB 已超进程内总水位 %dB，本次不缓存 session=%s",
-                    size,
-                    limit,
-                    session_id,
-                )
+            limit = self._byte_limit()
+            while self._total_bytes > limit and len(self._store) > 1:
+                self._drop_oldest("总字节超水位")
+            if self._total_bytes > limit:
+                # 只剩当前这一份仍超水位：留着就是无界（下一轮更大），丢了就是本轮全失，
+                # 取丢并额外告警——至少日志里能查到「这个会话太大，进程内缓存装不下」。
+                dropped = self._drop_oldest("单会话已超总字节水位")
+                if dropped == session_id:
+                    logger.warning(
+                        "pydantic-ai 单会话结构化历史 %dB 已超进程内总水位 %dB，本次不缓存 session=%s",
+                        size,
+                        limit,
+                        session_id,
+                    )
 
     def _drop_oldest(self, reason: str) -> str | None:
         """驱逐最旧会话，返回被驱逐的 ``session_id``（空表返回 ``None``）。"""
@@ -398,13 +407,14 @@ class _SessionHistoryStore:
         return session_id
 
     def clear(self, session_id: str | None = None) -> None:
-        if session_id is None:
-            self._store.clear()
-            self._sizes.clear()
-            self._total_bytes = 0
-        else:
-            self._store.pop(session_id, None)
-            self._total_bytes -= self._sizes.pop(session_id, 0)
+        with self._lock:
+            if session_id is None:
+                self._store.clear()
+                self._sizes.clear()
+                self._total_bytes = 0
+            else:
+                self._store.pop(session_id, None)
+                self._total_bytes -= self._sizes.pop(session_id, 0)
 
 
 _HISTORY_STORE = _SessionHistoryStore()
@@ -473,6 +483,8 @@ def _save_to_shared_cache_sync(session_id: str, messages: list[Any], *, model_na
                 limit,
                 session_id,
             )
+            # 不清掉同 key 旧载荷，别的 worker 会命中上一轮短历史（缺最新轮次）且不回落到 DB
+            cache.delete(_history_cache_key(session_id))
             return
         cache.set(_history_cache_key(session_id), payload, timeout=HISTORY_CACHE_TTL_SECONDS)
     except _SHARED_CACHE_ERRORS:
@@ -515,11 +527,32 @@ def clear_session_history(session_id: str) -> None:
     _delete_from_shared_cache_sync(session_id)
 
 
+def _load_session_history_from_db(session_id: str) -> list[Any]:
+    """按 ``session_id`` 从 DB 回填结构化历史（供 Fork 在热缓存/共享缓存都空时兜底）。"""
+    from ..models import AgentSession
+
+    try:
+        session = AgentSession.objects.filter(session_id=session_id).first()
+        if session is None:
+            return []
+        rows = _load_db_rows_sync(session)
+        if not rows:
+            return []
+        return _reconstruct_from_db_rows(rows, current_prompt="")
+    except (DatabaseError, RuntimeError):
+        logger.debug("pydantic-ai Fork 回填 DB 历史失败 session=%s", session_id, exc_info=True)
+        return []
+
+
 def fork_session_history(source_session_id: str, target_session_id: str) -> bool:
-    """把原会话的结构化历史复制给 Fork 出的新会话（热 LRU → 跨进程共享缓存）。"""
+    """把原会话的结构化历史复制给 Fork 出的新会话（热 LRU → 跨进程共享缓存 → DB 回填）。"""
     if not source_session_id or not target_session_id:
         return False
-    messages = _HISTORY_STORE.get(source_session_id) or _load_from_shared_cache_sync(source_session_id)
+    messages = (
+        _HISTORY_STORE.get(source_session_id)
+        or _load_from_shared_cache_sync(source_session_id)
+        or _load_session_history_from_db(source_session_id)
+    )
     if not messages:
         return False
     _HISTORY_STORE.save(target_session_id, messages)
@@ -548,14 +581,12 @@ def _reconstruct_from_db_rows(rows: list[Any], *, current_prompt: str) -> list[A
         if not content:
             continue
         if role == "user":
-            reconstructed.append(ModelRequest(parts=[UserPromptPart(content=content[:6000])]))
+            reconstructed.append(ModelRequest(parts=[UserPromptPart(content=content)]))
         elif role == "assistant":
-            reconstructed.append(ModelResponse(parts=[TextPart(content=content[:6000])]))
+            reconstructed.append(ModelResponse(parts=[TextPart(content=content)]))
         elif role == "tool":
             tool_name = str(getattr(row, "tool_name", "") or "tool")
-            reconstructed.append(
-                ModelRequest(parts=[UserPromptPart(content=f"[历史工具结果:{tool_name}]\n{content[:3000]}")])
-            )
+            reconstructed.append(ModelRequest(parts=[UserPromptPart(content=f"[历史工具结果:{tool_name}]\n{content}")]))
     return reconstructed
 
 
@@ -785,12 +816,30 @@ _ANCHOR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
 )
-_MAX_ANCHORS_PER_CATEGORY = 20
+
+
+def _anchor_source_text(messages: list[Any]) -> str:
+    """硬锚点抽取的原文拼装：**不按部件截断、不按总长漏斗**（与摘要输入漏斗刻意不同）。
+
+    摘要漏斗为了不把摘要模型顶爆会按部件截到 3000/1500/800 字符且总量封顶 80k；
+    硬锚点台账的契约是「零漏字」，复用那条漏斗会让第 3001 字符之后的案号/金额静默消失。
+    """
+    chunks: list[str] = []
+    for msg in messages:
+        for part in getattr(msg, "parts", ()) or ():
+            pk = getattr(part, "part_kind", "")
+            if pk in ("user-prompt", "text", "compaction"):
+                chunks.append(str(getattr(part, "content", "") or ""))
+            elif pk == "tool-call":
+                chunks.append(f"{getattr(part, 'tool_name', '')} {getattr(part, 'args', '')}")
+            elif pk in ("tool-return", "retry-prompt"):
+                chunks.append(str(getattr(part, "content", "") or ""))
+    return "\n".join(chunks)
 
 
 def extract_legal_hard_anchors(messages: list[Any]) -> str:
     """从消息中确定性机械抽取案号、法条、金额、日期与期限台账（零 LLM 幻觉、零漏字）。"""
-    text_blob = _render_messages_for_summary(messages, max_chars=80_000)
+    text_blob = _anchor_source_text(messages)
     if not text_blob:
         return ""
     lines: list[str] = []
@@ -802,8 +851,6 @@ def extract_legal_hard_anchors(messages: list[Any]) -> str:
             if 2 <= len(val) <= 60 and val not in seen:
                 seen.add(val)
                 found.append(val)
-                if len(found) >= _MAX_ANCHORS_PER_CATEGORY:
-                    break
         if found:
             lines.append(f"- {label}：{'、'.join(found)}")
     if not lines:

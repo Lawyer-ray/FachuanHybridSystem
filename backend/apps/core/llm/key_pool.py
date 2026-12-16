@@ -898,7 +898,8 @@ class KeyPool:
         """
         if lease.distributed and lease.lease_id:
             await redis_lease.arelease_lease(lease.zset_key, lease.lease_id, provider=self.provider)
-        self._release_bookkeeping(
+        await asyncio.to_thread(
+            self._release_bookkeeping,
             lease.index,
             success=success,
             model=model,
@@ -946,6 +947,7 @@ class KeyPool:
     ) -> None:
         used = (model or "").strip()
         key = (idx, used)
+        shared_op: tuple[str, str, float, str] | None = None
         with self._lock:
             if 0 <= idx < len(self._active):
                 self._active[idx] = max(0, self._active[idx] - 1)
@@ -958,28 +960,35 @@ class KeyPool:
                 self._fails.pop(key, None)
                 self._reason.pop(key, None)
                 self._cool_status.pop(key, None)
-                self._clear_shared(api_key)
-                return
-            if not is_key_fault(error):
+                shared_op = ("clear", api_key, 0.0, "")
+            elif not is_key_fault(error):
                 self._reason[key] = f"non-key: {type(error).__name__ if error else 'unknown'}"
-                return
-            strikes = self._fails.get(key, 0) + 1
-            if strikes < self.FAILS_BEFORE_COOLDOWN:
-                self._fails[key] = strikes
-                self._reason[key] = f"失败 {strikes}/{self.FAILS_BEFORE_COOLDOWN}"
-                return
-            seconds = cooldown_seconds if cooldown_seconds is not None else self.COOLDOWN_SECONDS
-            self._failed_until[key] = time.monotonic() + max(1.0, seconds)
-            self._fails.pop(key, None)
-            status = _exception_status(error)
-            label = f"{type(error).__name__ if error else '失败'}（冷却 {seconds:.0f}s）"
-            if status is None:
-                self._cool_status.pop(key, None)
-                self._reason[key] = label
             else:
-                self._cool_status[key] = status
-                self._reason[key] = f"{_STATUS_REASON_PREFIX}{status} · {label}"
-            self._mark_shared(api_key, seconds, self._reason[key])
+                strikes = self._fails.get(key, 0) + 1
+                if strikes < self.FAILS_BEFORE_COOLDOWN:
+                    self._fails[key] = strikes
+                    self._reason[key] = f"失败 {strikes}/{self.FAILS_BEFORE_COOLDOWN}"
+                else:
+                    seconds = cooldown_seconds if cooldown_seconds is not None else self.COOLDOWN_SECONDS
+                    self._failed_until[key] = time.monotonic() + max(1.0, seconds)
+                    self._fails.pop(key, None)
+                    status = _exception_status(error)
+                    label = f"{type(error).__name__ if error else '失败'}（冷却 {seconds:.0f}s）"
+                    if status is None:
+                        self._cool_status.pop(key, None)
+                        self._reason[key] = label
+                    else:
+                        self._cool_status[key] = status
+                        self._reason[key] = f"{_STATUS_REASON_PREFIX}{status} · {label}"
+                    shared_op = ("mark", api_key, seconds, self._reason[key])
+        # 跨进程冷却表是同步 Django cache（Redis RTT）：放到锁外，避免阻塞全池；异步调用方
+        # 已在 arelease_slot 里用 asyncio.to_thread 承载整个记账调用。
+        if shared_op is not None:
+            action, api_key, seconds, reason = shared_op
+            if action == "clear":
+                self._clear_shared(api_key)
+            else:
+                self._mark_shared(api_key, seconds, reason)
 
     def _fresh_shared_cooling(self, now: float, ttl: float) -> dict[str, Any] | None:
         """取仍在 TTL 内的冷却缓存（返回副本）；无缓存或已过期返回 ``None``。"""
@@ -1163,6 +1172,8 @@ def _pool_cache_key(
     keys: list[str],
     concurrency_per_key: int,
     scopes: dict[str, list[str]] | None,
+    rpm_limit: int = 0,
+    tpm_limit: int = 0,
 ) -> tuple[Any, ...]:
     """池的内容寻址键：配置变了就换池，配置没变就复用同一个池。"""
     return (
@@ -1170,6 +1181,8 @@ def _pool_cache_key(
         tuple(keys),
         max(0, int(concurrency_per_key or 0)),
         tuple(sorted((key, tuple(models)) for key, models in (scopes or {}).items())),
+        max(0, int(rpm_limit or 0)),
+        max(0, int(tpm_limit or 0)),
     )
 
 
@@ -1183,7 +1196,7 @@ def shared_pool(
     tpm_limit: int = 0,
 ) -> KeyPool:
     """返回进程内共享的 Key 池，按配置内容寻址（Redis 可用时跨进程共享同一组租约 ZSET）。"""
-    cache_key = _pool_cache_key(name, keys, concurrency_per_key, scopes)
+    cache_key = _pool_cache_key(name, keys, concurrency_per_key, scopes, rpm_limit, tpm_limit)
     with _shared_pools_lock:
         pool = _shared_pools.get(cache_key)
         if pool is None:

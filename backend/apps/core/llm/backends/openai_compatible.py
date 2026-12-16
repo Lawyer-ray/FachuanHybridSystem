@@ -87,6 +87,23 @@ def _pick_provider(providers: list[OpenAIProviderConfig], model: str) -> OpenAIP
     return fallback
 
 
+def _pick_embedding_provider(providers: list[OpenAIProviderConfig], model: str) -> OpenAIProviderConfig | None:
+    """按向量模型名匹配平台；未指定时优先选择配置了 ``embedding_model`` 的启用平台。"""
+    enabled = [p for p in providers if p.enabled]
+    if not enabled:
+        return None
+    used = (model or "").strip()
+    if used:
+        for p in enabled:
+            if used in p.all_models or (p.embedding_model or "").strip() == used:
+                return p
+    else:
+        with_embedding = [p for p in enabled if (p.embedding_model or "").strip()]
+        if with_embedding:
+            return min(with_embedding, key=lambda p: (p.priority, p.name))
+    return min(enabled, key=lambda p: (p.priority, p.name))
+
+
 async def _arelease_slot(pool: _KeyPool, lease: SlotLease, **kwargs: Any) -> None:
     """异步路径归还租约：池子有协程版 ``arelease_slot`` 就 ``await``，否则退回同步 ``release_slot``。
 
@@ -183,11 +200,41 @@ class OpenAICompatibleBackend:
             providers = await LLMProviderService.aget_providers()
         return _pick_provider(providers, model or "")
 
+    def _resolve_embedding_provider(self, model: str) -> OpenAIProviderConfig | None:
+        providers = self._providers_from_config()
+        if not providers:
+            from apps.core.services.llm_provider_service import LLMProviderService
+
+            providers = LLMProviderService.get_providers()
+        return _pick_embedding_provider(providers, model)
+
+    async def _aresolve_embedding_provider(self, model: str) -> OpenAIProviderConfig | None:
+        providers = self._providers_from_config()
+        if not providers:
+            from apps.core.services.llm_provider_service import LLMProviderService
+
+            providers = await LLMProviderService.aget_providers()
+        return _pick_embedding_provider(providers, model)
+
     def _endpoint_for(self, provider: OpenAIProviderConfig | None) -> tuple[str, str]:
         """返回 (base_url, api_key)；平台未配置 Key（本地 vLLM 等）时返回空 Key。"""
         if provider is not None:
             return provider.base_url, ""
         return self.base_url, self.api_key
+
+    async def _aendpoint_for(self, provider: OpenAIProviderConfig | None) -> tuple[str, str]:
+        """:meth:`_endpoint_for` 的异步孪生：无平台配置时走异步配置读取，避免事件循环里同步 ORM。"""
+        if provider is not None:
+            return provider.base_url, ""
+        if self._config and self._config.base_url:
+            base_url = self._config.base_url
+        else:
+            base_url = await LLMConfig.get_openai_compatible_base_url_async()
+        if self._config and self._config.api_key:
+            api_key = self._config.api_key
+        else:
+            api_key = await LLMConfig.get_openai_compatible_api_key_async()
+        return base_url, api_key
 
     def _key_pool(self, provider: OpenAIProviderConfig) -> _KeyPool:
         """取该平台的 Key 池。
@@ -324,6 +371,14 @@ class OpenAICompatibleBackend:
             return self._config.embedding_model.strip()
         return LLMConfig.get_openai_compatible_embedding_model().strip()
 
+    async def _aresolve_embedding_model(self, model: str | None = None) -> str:
+        """:meth:`_resolve_embedding_model` 的异步孪生（事件循环内不触发同步 ORM 配置读取）。"""
+        if model and model.strip():
+            return model.strip()
+        if self._config and self._config.embedding_model and self._config.embedding_model.strip():
+            return self._config.embedding_model.strip()
+        return (await LLMConfig.get_openai_compatible_embedding_model_async()).strip()
+
     @staticmethod
     def _raise_embedding_not_configured() -> NoReturn:
         raise LLMAPIError(
@@ -424,7 +479,13 @@ class OpenAICompatibleBackend:
             max_retries=0,
         )
         # 只保留同 base_url 的客户端（同一平台多 Key 轮询共享连接池，切换平台才重建）
+        stale_clients = [v for k, v in self._sync_clients.items() if k[1] != base_url]
         self._sync_clients = {k: v for k, v in self._sync_clients.items() if k[1] == base_url}
+        for stale in stale_clients:
+            try:
+                stale.close()
+            except (OSError, RuntimeError, ValueError):
+                logger.debug("关闭被替换的同步 LLM 客户端失败", exc_info=True)
         self._sync_clients[cache_key] = client
         return client
 
@@ -447,7 +508,15 @@ class OpenAICompatibleBackend:
             max_retries=0,
         )
         # 只保留当前事件循环、且同 base_url 的客户端；旧循环已结束，其连接随循环销毁
+        stale_clients = [v for k, v in self._async_clients.items() if not (k[0] == loop_id and k[2] == base_url)]
         self._async_clients = {k: v for k, v in self._async_clients.items() if k[0] == loop_id and k[2] == base_url}
+        for stale in stale_clients:
+            try:
+                close_result = stale.close()
+                if inspect.isawaitable(close_result):
+                    await close_result
+            except (OSError, RuntimeError, ValueError):
+                logger.debug("关闭被替换的异步 LLM 客户端失败", exc_info=True)
         self._async_clients[cache_key] = client
         return client
 
@@ -554,7 +623,7 @@ class OpenAICompatibleBackend:
         if enable_thinking is False:
             adaptive_thinking = False
         directives = gateway_profile.resolve_thinking(
-            model or self.default_model,
+            model or (self._config.default_model if self._config else ""),
             enable_thinking=adaptive_thinking,
         )
         return gateway_profile.wire_fields(directives) or None
@@ -573,6 +642,17 @@ class OpenAICompatibleBackend:
         """
         used = (model or self.default_model or "").strip()
         provider = self._resolve_provider(used)
+        if provider is None:
+            return []
+        chain = gateway_profile.fallback_chain(used, provider.fallback_models)
+        return [name for name in chain if name != used]
+
+    async def _afallback_models_for(self, model: str | None) -> list[str]:
+        """:meth:`_fallback_models_for` 的异步孪生：走 ``_aresolve_provider``，不在事件循环里同步读 ORM。"""
+        used = (model or (self._config.default_model if self._config else "") or "").strip()
+        if not used:
+            used = (await LLMConfig.get_openai_compatible_model_async()).strip()
+        provider = await self._aresolve_provider(used)
         if provider is None:
             return []
         chain = gateway_profile.fallback_chain(used, provider.fallback_models)
@@ -743,14 +823,14 @@ class OpenAICompatibleBackend:
         except gateway_profile.RETRYABLE_EXCEPTIONS as error:
             if not gateway_profile.is_retryable(error):
                 raise
-            fallbacks = self._fallback_models_for(model)
+            fallbacks = await self._afallback_models_for(model)
             if not fallbacks:
                 raise
             last_error: Exception | None = None
             for candidate in fallbacks:
                 logger.warning(
                     "主模型失败，按 fallback_models 重试: %s → %s（原因 %s）",
-                    model or self.default_model,
+                    model or (self._config.default_model if self._config else "") or "default",
                     candidate,
                     type(error).__name__,
                 )
@@ -788,9 +868,12 @@ class OpenAICompatibleBackend:
         else:
             default_timeout = await LLMConfig.get_openai_compatible_timeout_async()
         request_timeout = float(kwargs.pop("timeout_seconds", default_timeout))
-        payload = self._build_payload(used_model, messages, temperature, max_tokens, provider=provider)
+        thinking_override = kwargs.pop("enable_thinking", None)
+        payload = self._build_payload(
+            used_model, messages, temperature, max_tokens, provider=provider, enable_thinking=thinking_override
+        )
 
-        base_url, api_key = self._endpoint_for(provider)
+        base_url, api_key = await self._aendpoint_for(provider)
         if provider is None or not provider.api_keys:
             return await self._chat_async_once(api_key, base_url, request_timeout, payload, used_model)
 
@@ -909,7 +992,16 @@ class OpenAICompatibleBackend:
         used_model = model or self.default_model
         provider = self._resolve_provider(used_model)
         request_timeout = float(kwargs.pop("timeout_seconds", provider.timeout if provider else self.timeout))
-        payload = self._build_payload(used_model, messages, temperature, max_tokens, stream=True, provider=provider)
+        thinking_override = kwargs.pop("enable_thinking", None)
+        payload = self._build_payload(
+            used_model,
+            messages,
+            temperature,
+            max_tokens,
+            stream=True,
+            provider=provider,
+            enable_thinking=thinking_override,
+        )
 
         base_url, api_key = self._endpoint_for(provider)
         if provider is None or not provider.api_keys:
@@ -985,9 +1077,18 @@ class OpenAICompatibleBackend:
         else:
             default_timeout = await LLMConfig.get_openai_compatible_timeout_async()
         request_timeout = float(kwargs.pop("timeout_seconds", default_timeout))
-        payload = self._build_payload(used_model, messages, temperature, max_tokens, stream=True, provider=provider)
+        thinking_override = kwargs.pop("enable_thinking", None)
+        payload = self._build_payload(
+            used_model,
+            messages,
+            temperature,
+            max_tokens,
+            stream=True,
+            provider=provider,
+            enable_thinking=thinking_override,
+        )
 
-        base_url, api_key = self._endpoint_for(provider)
+        base_url, api_key = await self._aendpoint_for(provider)
         if provider is None or not provider.api_keys:
             stream_obj = await self._create_async_stream(api_key, base_url, request_timeout, payload)
             try:
@@ -1062,14 +1163,15 @@ class OpenAICompatibleBackend:
     ) -> list[list[float]]:
         if not texts:
             return []
-        provider = self._resolve_provider(None)
+        requested_model = self._resolve_embedding_model(model)
+        provider = self._resolve_embedding_provider(requested_model)
         if provider is not None:
             base_url = provider.base_url
-            used_model = (model or "").strip() or (provider.embedding_model or "").strip()
+            used_model = requested_model or (provider.embedding_model or "").strip()
             default_timeout = float(provider.timeout)
         else:
             base_url = self.base_url
-            used_model = self._resolve_embedding_model(model)
+            used_model = requested_model
             default_timeout = float(self.timeout)
         if not used_model:
             self._raise_embedding_not_configured()
@@ -1126,15 +1228,19 @@ class OpenAICompatibleBackend:
         """异步向量化文本列表。"""
         if not texts:
             return []
-        provider = await self._aresolve_provider(None)
+        requested_model = await self._aresolve_embedding_model(model)
+        provider = await self._aresolve_embedding_provider(requested_model)
         if provider is not None:
             base_url = provider.base_url
-            used_model = (model or "").strip() or (provider.embedding_model or "").strip()
+            used_model = requested_model or (provider.embedding_model or "").strip()
             default_timeout = float(provider.timeout)
         else:
-            base_url = self.base_url
-            used_model = self._resolve_embedding_model(model)
-            default_timeout = float(self.timeout)
+            base_url, _ = await self._aendpoint_for(None)
+            used_model = requested_model
+            if self._config and self._config.timeout:
+                default_timeout = float(self._config.timeout)
+            else:
+                default_timeout = await LLMConfig.get_openai_compatible_timeout_async()
         if not used_model:
             self._raise_embedding_not_configured()
         request_timeout = float(kwargs.pop("timeout_seconds", default_timeout))
