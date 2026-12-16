@@ -21,8 +21,10 @@ from apps.core.models.enums import CaseStatus
 
 logger = logging.getLogger("apps.automation")
 
-# 短信内容中法院名称的正则（以"人民法院"结尾）
-_COURT_NAME_PATTERN = re.compile(r"[一-龥]{2,15}人民法院")
+# 短信内容中法院名称的正则（以"人民法院"结尾）。
+# 左边界：句首/标点/空白，或常见引出法院的介词与动词（在/到/向/由/至/系/是），
+# 避免自由文本无标点时把「您有案件在」「请到」吞进法院名。
+_COURT_NAME_PATTERN = re.compile(r"(?:^|(?<=[^一-龥])|(?<=[在到向由至系是]))[一-龥]{2,15}人民法院")
 
 # 案号中提取年份+法院代码前缀的正则
 # 匹配：(2025)粤0605 → 前缀 "(2025)粤0605"
@@ -225,7 +227,9 @@ def _collect_year_court_prefixes(normalized_numbers: list[str]) -> list[str]:
     for number in normalized_numbers:
         match = _YEAR_COURT_PREFIX_PATTERN.search(number)
         if match:
-            prefix = f"({match.group(1)}){match.group(2)}"
+            # 保留原案号的括号全半角：normalize_case_number 输出全角，
+            # 拼回时写死半角会让前缀对全角存量恒不命中。
+            prefix = match.group(0)
             if prefix not in prefixes:
                 prefixes.append(prefix)
     return prefixes
@@ -245,9 +249,12 @@ def _build_query(
     if normalized_numbers:
         q |= Q(case_numbers__number__in=normalized_numbers)
 
-    # 查询 2：案号前缀模糊匹配（同法院同年度）
+    # 查询 2：案号前缀模糊匹配（同法院同年度）；全/半角括号存量都要能命中
     for prefix in year_court_prefixes:
         q |= Q(case_numbers__number__icontains=prefix)
+        swapped = prefix.replace("（", "(").replace("）", ")")
+        if swapped != prefix:
+            q |= Q(case_numbers__number__icontains=swapped)
 
     # 查询 3：法院名称匹配
     if court_name:

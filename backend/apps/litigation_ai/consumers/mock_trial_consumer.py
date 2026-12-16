@@ -63,6 +63,10 @@ class MockTrialConsumer(AsyncWebsocketConsumer):
             from apps.litigation_ai.services.mock_trial.types import MockTrialContext, MockTrialStep
 
             flow = self._get_flow()
+            current_step = await self._get_current_step(flow)
+            if current_step != MockTrialStep.INIT:
+                # 重连/刷新不得重跑 handle_init：它会重发开场白并把步骤重置回 MODE_SELECT
+                return
             ctx = MockTrialContext(
                 session_id=self.session_id,
                 case_id=self.session.case_id,
@@ -166,18 +170,36 @@ class MockTrialConsumer(AsyncWebsocketConsumer):
                     "content": "当前会话已结束。如需继续，请新建会话。",
                 }
             )
+        else:
+            # INIT / EVIDENCE_LOAD（枚举内从未 set 的死步骤）等：不能落库后静默不回包
+            await self._send_message(
+                {
+                    "type": "system_message",
+                    "content": "当前庭审步骤尚未就绪，请重新选择模式或新建会话。",
+                }
+            )
 
     async def _handle_select_mode(self, message: dict[str, Any]) -> None:
         mode = message.get("mode", "")
-        if not mode:
+        if not isinstance(mode, str) or not mode:
             await self._send_error("缺少 mode 参数")
+            return
+
+        from apps.litigation_ai.models.choices import MockTrialMode
+        from apps.litigation_ai.services.mock_trial.mock_trial_flow_service import parse_mode
+        from apps.litigation_ai.services.mock_trial.types import MockTrialContext, MockTrialStep
+
+        flow = self._get_flow()
+        step = await self._get_current_step(flow)
+        if step != MockTrialStep.MODE_SELECT:
+            await self._send_error("庭审已开始，不能在中途切换模式")
+            return
+        if parse_mode(mode) is None and mode not in MockTrialMode.values:
+            await self._send_error(f"不支持的庭审模式: {mode}")
             return
 
         await self._add_message("user", f"选择模式：{mode}")
 
-        from apps.litigation_ai.services.mock_trial.types import MockTrialContext, MockTrialStep
-
-        flow = self._get_flow()
         assert self.session is not None and self.user is not None
         ctx = MockTrialContext(
             session_id=self.session_id or "",

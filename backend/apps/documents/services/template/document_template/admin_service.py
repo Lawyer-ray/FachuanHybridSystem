@@ -322,10 +322,14 @@ class DocumentTemplateAdminService:
             contract_sub_type=template.contract_sub_type,
             case_sub_type=template.case_sub_type,
             archive_sub_type=template.archive_sub_type,
+            file=template.file.name if template.file else "",
             file_path=template.file_path,
             contract_types=template.contract_types.copy() if template.contract_types else [],
             case_types=template.case_types.copy() if template.case_types else [],
             case_stages=template.case_stages.copy() if template.case_stages else [],
+            legal_statuses=template.legal_statuses.copy() if template.legal_statuses else [],
+            legal_status_match_mode=template.legal_status_match_mode,
+            applicable_institutions=template.applicable_institutions.copy() if template.applicable_institutions else [],
             is_active=False,
         )
 
@@ -424,7 +428,14 @@ class DocumentTemplateAdminService:
         Returns:
             实际启用的数量
         """
-        return queryset.filter(is_active=False).update(is_active=True)
+        count = 0
+        # 逐个 save 以触发 django-lifecycle AFTER_UPDATE 钩子（审计日志 + 匹配缓存失效），
+        # QuerySet.update() 会绕过钩子。
+        for template in queryset.filter(is_active=False):
+            template.is_active = True
+            template.save(update_fields=["is_active", "updated_at"])
+            count += 1
+        return count
 
     def batch_deactivate(self, queryset: QuerySet[Any]) -> int:
         """
@@ -436,4 +447,9 @@ class DocumentTemplateAdminService:
         Returns:
             实际禁用的数量
         """
-        return queryset.filter(is_active=True).update(is_active=False)
+        count = 0
+        for template in queryset.filter(is_active=True):
+            template.is_active = False
+            template.save(update_fields=["is_active", "updated_at"])
+            count += 1
+        return count

@@ -83,14 +83,11 @@ class GdemsCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
         # 解压 ZIP 文件
         extracted_files = self._extract_zip_file(zip_abs_path)
 
-        # 构建文件列表(用于结果显示)
-        all_files: list[str] = []
-
         return {
             "source": "sd.gdems.com",
             "zip_file": zip_rel_path,
             "extracted_files": extracted_files,
-            "files": all_files,  # 添加 files 字段,与 zxfw 保持一致
+            "files": extracted_files,  # 下游统一读 files,与 zxfw 保持一致
             "file_count": len(extracted_files),
             "screenshots": [screenshot_cover, screenshot_preview],
             "message": f"成功下载并解压 {len(extracted_files)} 个文件",
@@ -307,6 +304,9 @@ class GdemsCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
             extract_rel_dir = f"{media_download_rel_dir(int(self.task.id))}/extracted"
 
             with zipfile.ZipFile(zip_filepath, "r") as zip_ref:
+                from apps.core.filesystem.filesystem_service import ensure_zip_within_limits
+
+                ensure_zip_within_limits(zip_ref)
                 for member in zip_ref.infolist():
                     if member.is_dir():
                         continue
@@ -321,11 +321,16 @@ class GdemsCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
                     if len(parts) > 1:
                         sub_dirs = "/".join(sanitize_filename(part) for part in parts[:-1] if sanitize_filename(part))
                         rel_dir = f"{extract_rel_dir}/{sub_dirs}" if sub_dirs else extract_rel_dir
-                    saved = default_storage.save(f"{rel_dir}/{safe_name}", ContentFile(zip_ref.read(member)))
+                    with zip_ref.open(member) as src:
+                        content = src.read(member.file_size + 1)
+                    if len(content) > member.file_size:
+                        logger.warning("跳过异常 ZIP 条目: %s", member.filename)
+                        continue
+                    saved = default_storage.save(f"{rel_dir}/{safe_name}", ContentFile(content))
                     extracted_files.append(saved)
             logger.info("ZIP 文件已解压,共 %s 个文件", len(extracted_files))
 
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError) as e:
             logger.error("解压失败: %s", e)
             # 解压失败不影响主流程,返回空列表
             extracted_files = []

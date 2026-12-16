@@ -30,31 +30,13 @@ def _list_mcp_tools(mcp: Any) -> list[Any]:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro_factory())
-    # 已在事件循环内：交给独立线程跑一个新循环，避免嵌套。
-    import threading
-
-    result: list[Any] = []
-    error: list[BaseException] = []
-
-    def _runner() -> None:
-        try:
-            result.extend(asyncio.run(coro_factory()))
-        except BaseException as exc:
-            error.append(exc)
-
-    thread = threading.Thread(target=_runner, name="mcp-annotation-loader", daemon=True)
-    thread.start()
-    thread.join(timeout=10)
-    if thread.is_alive():
-        raise TimeoutError("读取 MCP 工具表超时（10s）")
-    if error:
-        # 有意捕获 BaseException：_runner 跑在独立线程里，asyncio 取消（
-        # CancelledError 自 Python 3.8 起继承 BaseException）与 KeyboardInterrupt
-        # 若不在这里接住，异常会死在子线程中丢失，join 后的调用方就分不清
-        # 「子线程正常返回」与「子线程被中断」——前者会让审批静默退回名字判定，
-        # 后者应原样上抛。故此处保留宽捕获，只负责把异常透传给主线程。
-        raise error[0]
-    return result
+    # 已在事件循环内：既不能嵌套 asyncio.run，也不能起线程 join 阻塞整个 worker
+    # 事件循环（审批在 async 请求路径上，阻塞会让其它请求/SSE 一起停摆）。
+    # ToolManager 注册表是进程内活的内存快照，直接同步读即可。
+    snapshot = _sync_tool_snapshot(mcp)
+    if snapshot:
+        return snapshot
+    raise RuntimeError("事件循环内且 ToolManager 注册表为空，跳过阻塞式 list_tools 读取")
 
 
 #: 注解表缓存（模块级懒加载一次）。
@@ -177,9 +159,10 @@ def load_tool_annotations(tool_name: str) -> dict[str, Any] | None:
     table = _annotation_table()
     if not table:
         return None
-    entry = table.get(short_name)
-    if entry is not None:
-        return entry
+    # 用 `in` 判命中：表里值为 None 表示「已注册但未声明注解」，
+    # 与「表里压根没有该工具」是两回事，后者才需要重建缓存。
+    if short_name in table:
+        return table[short_name]
     if not _registered_now(short_name):
         return None
     _reset_annotation_cache()

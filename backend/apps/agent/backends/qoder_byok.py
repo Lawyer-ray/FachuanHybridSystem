@@ -97,10 +97,15 @@ async def register_platform(config_dir: Any, settings: Any, *, target: Any) -> d
 
 
 async def unregister(config_dir: Any, provider_id: str = PLATFORM_PROVIDER_ID) -> None:
+    from qoder_agent_sdk._errors import QoderSDKError
     from qoder_agent_sdk.daemon import Daemon
 
     async with Daemon(options=_daemon_options(config_dir)) as daemon:
-        await daemon.delete_byok_config({"providerId": provider_id})
+        try:
+            await daemon.delete_byok_config({"providerId": provider_id})
+        except QoderSDKError:
+            # 不存在时 delete 会报错：重复取消按幂等成功处理（与 register_platform 同口径）。
+            logger.debug("qoder BYOK 待删 provider 不存在，按已取消处理: %s", provider_id)
     from . import qoder_models
 
     qoder_models.invalidate()

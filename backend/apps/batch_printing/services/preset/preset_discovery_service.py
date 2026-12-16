@@ -4,10 +4,12 @@ import logging
 import plistlib
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from django.db import transaction
 from django.utils import timezone
 
 from apps.batch_printing.models import PrintPresetSnapshot
@@ -19,6 +21,8 @@ _PRESET_FILENAME_SUFFIX = ".plist"
 _PRESET_METADATA_PREFIX = "com.apple.print."
 _PRESET_SETTINGS_KEY = "com.apple.print.preset.settings"
 _PRESET_ID_KEY = "com.apple.print.preset.id"
+#: 探测不到驱动支持选项时的白名单（失败模式收窄，不得把全部 raw_settings 下传 lp）。
+_FALLBACK_EXECUTABLE_OPTIONS = frozenset({"number-up", "sides"})
 
 
 @dataclass
@@ -29,39 +33,74 @@ class PresetRecord:
 
 
 class PresetDiscoveryService:
-    preferences_dir = Path.home() / "Library" / "Preferences"
+    #: macOS 打印预置 plist 目录；None 时按当前 HOME 延迟解析（不在 import 时固化，实例可覆盖）。
+    preferences_dir: Path | None = None
+
+    def _resolve_preferences_dir(self) -> Path:
+        if self.preferences_dir is not None:
+            return self.preferences_dir
+        if sys.platform != "darwin":
+            logger.warning("batch_printing_presets_unsupported_platform", extra={"platform": sys.platform})
+        return Path.home() / "Library" / "Preferences"
 
     def sync_presets(self) -> dict[str, int]:
         records = self.discover_presets()
         upserted = 0
         now = timezone.now()
+        supported_by_printer: dict[str, set[str]] = {}
 
-        for record in records:
-            supported_options = sorted(self._read_supported_options(record.printer_name))
-            executable_options = self._extract_executable_options(record.raw_settings, set(supported_options))
+        with transaction.atomic():
+            for record in records:
+                supported = supported_by_printer.get(record.printer_name)
+                if supported is None:
+                    supported = self._read_supported_options(record.printer_name)
+                    supported_by_printer[record.printer_name] = supported
+                supported_options = sorted(supported)
+                executable_options = self._extract_executable_options(record.raw_settings, supported)
 
-            PrintPresetSnapshot.objects.update_or_create(
-                printer_name=record.printer_name,
-                preset_name=record.preset_name,
-                defaults={
-                    "printer_display_name": record.printer_name,
-                    "preset_source": "mac_plist",
-                    "raw_settings_payload": record.raw_settings,
-                    "executable_options_payload": executable_options,
-                    "supported_option_names": supported_options,
-                    "last_synced_at": now,
-                },
-            )
-            upserted += 1
+                PrintPresetSnapshot.objects.update_or_create(
+                    printer_name=record.printer_name,
+                    preset_name=record.preset_name,
+                    defaults={
+                        "printer_display_name": record.printer_name,
+                        "preset_source": "mac_plist",
+                        "raw_settings_payload": record.raw_settings,
+                        "executable_options_payload": executable_options,
+                        "supported_option_names": supported_options,
+                        "last_synced_at": now,
+                    },
+                )
+                upserted += 1
+
+            if records:
+                self._delete_stale_snapshots(records)
 
         return {"discovered": len(records), "upserted": upserted}
 
+    def _delete_stale_snapshots(self, records: list[PresetRecord]) -> int:
+        """删除 plist 中已不存在的预置快照（被关键词规则引用的保留，避免 PROTECT 中断同步）。"""
+        kept = {(record.printer_name, record.preset_name) for record in records}
+        stale_ids = [
+            snapshot_id
+            for snapshot_id, printer_name, preset_name in PrintPresetSnapshot.objects.filter(preset_source="mac_plist")
+            .exclude(rules__isnull=False)
+            .values_list("id", "printer_name", "preset_name")
+            if (printer_name, preset_name) not in kept
+        ]
+        if not stale_ids:
+            return 0
+        PrintPresetSnapshot.objects.filter(id__in=stale_ids).delete()
+        logger.info("batch_printing_stale_presets_deleted", extra={"count": len(stale_ids)})
+        return len(stale_ids)
+
     def discover_presets(self) -> list[PresetRecord]:
         records: list[PresetRecord] = []
-        if not self.preferences_dir.exists():
+        preferences_dir = self._resolve_preferences_dir()
+        if not preferences_dir.exists():
+            logger.warning("batch_printing_preferences_dir_missing", extra={"path": str(preferences_dir)})
             return records
 
-        for plist_path in sorted(self.preferences_dir.glob(f"{_PRESET_FILENAME_PREFIX}*{_PRESET_FILENAME_SUFFIX}")):
+        for plist_path in sorted(preferences_dir.glob(f"{_PRESET_FILENAME_PREFIX}*{_PRESET_FILENAME_SUFFIX}")):
             printer_name = self._extract_printer_name(plist_path)
             if not printer_name:
                 continue
@@ -174,8 +213,16 @@ class PresetDiscoveryService:
 
     def _read_supported_options(self, printer_name: str) -> set[str]:  # pragma: no cover
         command = ["lpoptions", "-p", printer_name, "-l"]
-        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=30)
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            logger.warning("batch_printing_lpoptions_failed", extra={"printer_name": printer_name}, exc_info=True)
+            return set()
         if result.returncode != 0:
+            logger.warning(
+                "batch_printing_lpoptions_nonzero",
+                extra={"printer_name": printer_name, "returncode": result.returncode},
+            )
             return set()
 
         option_names: set[str] = set()
@@ -194,13 +241,11 @@ class PresetDiscoveryService:
         self, raw_settings: dict[str, Any], supported_option_names: set[str]
     ) -> dict[str, str]:
         executable: dict[str, str] = {}
+        allowed = supported_option_names | _FALLBACK_EXECUTABLE_OPTIONS
         for key, value in raw_settings.items():
             normalized = str(key).strip()
-            if not normalized:
+            if not normalized or normalized not in allowed:
                 continue
-            if supported_option_names and normalized not in supported_option_names:
-                if normalized not in {"number-up", "sides"}:
-                    continue
             value_text = self._normalize_option_value(value)
             if value_text:
                 executable[normalized] = value_text

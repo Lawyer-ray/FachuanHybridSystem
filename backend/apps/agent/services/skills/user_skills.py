@@ -165,9 +165,15 @@ def content_for_ref(user_id: int, ref: str, *, start: int = 0, limit: int = CONT
     rendered = render_skill_body(scope=winner["scope"], name=winner["name"], title=winner["title"], body=body)
     payload = rendered.encode("utf-8")
     total = len(payload)
-    page_size = max(1, min(int(limit or CONTENT_PAGE_BYTES), CONTENT_PAGE_BYTES))
+    # 最小 4 字节：UTF-8 单字符最长 4 字节，page_size 小于字符长度时
+    # _drop_partial_tail 会切出空 bytes → next_start == start 且 truncated=True，
+    # 按 next_start 续读的调用方死循环。
+    page_size = max(4, min(int(limit or CONTENT_PAGE_BYTES), CONTENT_PAGE_BYTES))
     if start > total:
         raise SkillInvalid([{"field": "start", "message": "start 超出正文长度"}])
+    # start 落在多字节字符中间时前移到下一个字符边界，否则 decode 会产出 U+FFFD。
+    while start < total and (payload[start] & 0xC0) == 0x80:
+        start += 1
     page = payload[start : start + page_size]
     # UTF-8 安全切分：末尾若落在多字节字符中间，会被解码成 U+FFFD。宁可少回几个
     # 字节也不能返回乱码——模型会把乱码当成正文内容照抄。
@@ -454,7 +460,15 @@ def _resolve_skill_row(user_id: int, key: str, *, for_update: bool = False) -> A
     except ValueError:
         # 裸名字：只在「本人可见」范围内找。同名跨层是常态，这里必须限定范围，
         # 否则一个团队技能被同名的所内技能顶掉时，管理员会改到看不见的那一条。
-        candidates = queryset.filter(name=raw)
+        # 确定性顺序与运行时级联一致：层级优先（个人 > 团队 > 所内）→ 越新越优 → pk 兜底。
+        candidates = list(queryset.filter(name=raw))
+        candidates.sort(
+            key=lambda row: (
+                resolve.SCOPE_WEIGHT.get(str(row.scope), 9),
+                -int(row.updated_at.timestamp() * 1_000_000) if row.updated_at else 0,
+                str(row.pk),
+            )
+        )
         lawyer = _lawyer_or_none(user_id)
         for candidate in candidates:
             if permissions.can_view(lawyer, candidate):
@@ -527,6 +541,10 @@ def _check_shared_quota(scope: str, owner: dict) -> None:
     limit = MAX_SHARED_SKILLS.get(scope)
     if limit is None:
         return
+    # 必须与插入同一事务并串行化「查配额 + 插入」，否则两个并发 create 都读到
+    # limit-1 双双落库（手法同个人配额的 _lock_quota）。
+    owner_id = owner.get("law_firm_id") if scope == AgentSkill.Scope.LAW_FIRM else owner.get("team_id")
+    _advisory_lock(f"agent_skill:shared_quota:{scope}:{owner_id}")
     queryset = AgentSkill.objects.filter(scope=scope).exclude(status=AgentSkill.Status.ARCHIVED)
     if scope == AgentSkill.Scope.LAW_FIRM:
         queryset = queryset.filter(law_firm_id=owner.get("law_firm_id"))
@@ -569,18 +587,23 @@ def _builtin_enabled(user_id: int, name: str) -> bool:
     ).exists()
 
 
-def _lock_quota(user_id: int) -> None:
-    """事务级咨询锁，把「查配额 + 插入」串行化（必须在 ``transaction.atomic()`` 内调）。
+def _advisory_lock(lock_name: str) -> None:
+    """事务级咨询锁（必须在 ``transaction.atomic()`` 内调）。
 
     ``select_for_update`` 在这里没用：配额为 0 时就无行可锁。非 PostgreSQL
     （本地 sqlite）跳过——配额是软上限，并发超出几个不影响正确性。
     """
     if connection.vendor != "postgresql":
         return
-    digest = hashlib.sha256(f"agent_skill:quota:{user_id}".encode()).digest()
+    digest = hashlib.sha256(lock_name.encode()).digest()
     key = int.from_bytes(digest[:8], "big", signed=True)
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
+
+
+def _lock_quota(user_id: int) -> None:
+    """个人配额锁：按用户串行化「查配额 + 插入」。"""
+    _advisory_lock(f"agent_skill:quota:{user_id}")
 
 
 def _taken_names(user_id: int) -> set[str]:
