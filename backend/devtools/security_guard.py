@@ -309,9 +309,10 @@ def _check_broad_except(filepath: str, mode: str, base: str | None, head: str) -
 #: 输出接口。改成 logger 反而会让用法退化（要配 handler 才有输出，且格式变成
 #: "INFO: ..."），而它们的使用方式是「跑一遍、把输出贴进验收报告」。
 #:
-#: 严格只放行 ``scripts/verify_*.py``：应用代码（``backend/apps/**``）里的 print
-#: 仍然一律拦下——那里的 print 是「忘了写日志」的代名词，会污染服务端 stdout。
-PRINT_ALLOWED_PREFIXES: tuple[str, ...] = ("scripts/verify_",)
+#: 放行 ``scripts/verify_*.py`` 与 ``scripts/perf/*.py``（性能基准 CLI，stdout 就是
+#: 它的结果输出接口，同 read-only 诊断脚本的定位）；应用代码（``backend/apps/**``）
+#: 里的 print 仍然一律拦下——那里的 print 是「忘了写日志」的代名词，会污染服务端 stdout。
+PRINT_ALLOWED_PREFIXES: tuple[str, ...] = ("scripts/verify_", "scripts/perf/")
 
 
 def _print_allowed(filepath: str) -> bool:
