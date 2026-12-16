@@ -186,6 +186,7 @@ dependencies = [
     "dnspython>=2.9.0",
     "trafilatura>=2.3",
     "pydantic-ai==2.79.0",
+    "orjson>=3.13.0",
 ]
 
 [dependency-groups]

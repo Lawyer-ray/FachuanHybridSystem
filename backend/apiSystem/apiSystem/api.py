@@ -6,9 +6,9 @@ API 主入口
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
+import orjson
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from ninja import NinjaAPI
 from ninja.renderers import BaseRenderer
@@ -47,7 +47,11 @@ class UTF8JSONRenderer(BaseRenderer):
         from apps.insight.services.capture import capture_api_response
 
         capture_api_response(request, data, response_status)
-        return json.dumps(data, ensure_ascii=False, default=str)
+        return orjson.dumps(
+            data,
+            default=str,
+            option=orjson.OPT_NON_STR_KEYS | orjson.OPT_PASSTHROUGH_DATETIME,
+        ).decode("utf-8")
 
 
 # ============================================================
