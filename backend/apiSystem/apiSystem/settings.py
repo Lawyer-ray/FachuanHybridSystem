@@ -154,11 +154,18 @@ INSTALLED_APPS = [
     "django_q",  # 8. DJANGO Q
 ]
 
+# 响应压缩开关：默认启用（dev 栈 vite:5090 → uvicorn:8002 无 nginx，行为与历史一致）；
+# 生产由 nginx 统一 gzip（deploy/nginx/nginx.conf 的 gzip_types 含 application/json、
+# 不含 text/event-stream），deploy/env/prod.env 设 DJANGO_GZIP_MIDDLEWARE=0 时移出本项，
+# 省 gunicorn worker 压缩 CPU 并避免 SSE 再包一层。
+_gzip_middleware_env = (os.environ.get("DJANGO_GZIP_MIDDLEWARE", "true") or "true").lower().strip()
+_enable_gzip_middleware = _gzip_middleware_env not in ("0", "false", "no")
+
 MIDDLEWARE = [
     # 响应压缩放最外层：列表 JSON（中文文本）压缩率通常 5-8 倍。
     # SSE/流式响应兼容——Django 的 compress_sequence 每个事件块后立即
     # flush() 并 yield，不会缓冲整流（agent 的 stream_chat 可安全过压缩）。
-    "django.middleware.gzip.GZipMiddleware",
+    *(["django.middleware.gzip.GZipMiddleware"] if _enable_gzip_middleware else []),
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     # 请求级 statement_timeout（仅生产 + PostgreSQL 生效，DEBUG/非 PG 自动跳过）：
