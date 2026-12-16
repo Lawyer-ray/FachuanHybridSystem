@@ -122,6 +122,7 @@ def launch_browser_instance(profile: BrowserProfile) -> Browser:
     try:
         return pw.chromium.launch(
             headless=profile.headless,
+            slow_mo=profile.slow_mo,
             proxy={"server": profile.proxy} if profile.proxy else None,
             args=profile.launch_args or None,
         )
@@ -165,6 +166,7 @@ def launch_browser(  # pragma: no cover
         pw = sync_playwright().start()
         launch_kwargs: dict[str, Any] = {
             "headless": profile.headless,
+            "slow_mo": profile.slow_mo,
             "proxy": {"server": profile.proxy} if profile.proxy else None,
             "args": profile.launch_args or None,
         }
@@ -172,9 +174,15 @@ def launch_browser(  # pragma: no cover
         if effective_user_data_dir:
             # 持久化上下文（使用 launch_persistent_context）
             Path(effective_user_data_dir).mkdir(parents=True, exist_ok=True)
+            context_args = profile.to_context_args()
+            if profile.anti_detection:
+                anti_opts = anti_detection.get_context_options()
+                anti_opts.update(context_args)
+                context_args = anti_opts
             context = pw.chromium.launch_persistent_context(
                 user_data_dir=effective_user_data_dir,
                 **launch_kwargs,
+                **context_args,
             )
             page = context.pages[0] if context.pages else context.new_page()
         else:
@@ -197,8 +205,9 @@ def launch_browser(  # pragma: no cover
         assert page is not None
         page.on("dialog", lambda d: d.accept())
 
-        # macOS 补充指纹补丁（26→58 差异）
-        anti_detection.apply_macos_patches(page)
+        # macOS 补充指纹补丁（26→58 差异）；anti_detection=False 时不得注入。
+        if profile.anti_detection:
+            anti_detection.apply_macos_patches(page)
 
         logger.info("Playwright Chromium 已就绪 (profile=%s)", profile.name)
         yield page, context

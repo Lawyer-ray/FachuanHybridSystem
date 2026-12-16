@@ -108,7 +108,7 @@ class ModelCandidate:
 
     provider_name: str
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     model: str
     thinking_wire: dict[str, Any]
     thinking_enabled: bool
@@ -696,12 +696,13 @@ def build_model_and_fallback(plan: GatewayPlan, *, http_client: Any) -> tuple[An
         ) -> AsyncGenerator[Any]:
             # 这一层在流「打开」时（而不是消费完时）算成功：429/401/5xx 在打开阶段就抛，
             # 于是失败候选会被计数；而打开成功即可证明这把 Key 没被限流/鉴权失败。
+            # 只有流完整消费完才算成功：200 后 SSE 内报错时不能归零计数/清冷却
             self.ledger.begin_attempt(self.gateway_candidate)
             async with self.wrapped.request_stream(
                 messages, model_settings, model_request_parameters, run_context
             ) as stream:
-                self._note_served()
                 yield stream
+                self._note_served()
 
     clients: list[Any] = []
     ledger = plan.ledger

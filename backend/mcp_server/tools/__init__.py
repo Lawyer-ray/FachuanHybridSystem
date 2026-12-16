@@ -532,13 +532,13 @@ from mcp_server.tools.reminders import (
 )
 from mcp_server.tools.web_search import fetch_url, web_search
 
-# 东盟域外法查明（BARLC）。插件缺失时降级为「工具不存在」，不影响其余 459 个工具
-# 的注册——与 web_search 的 optional 依赖同一处理口径。
-# 本文件不设 _HAS_FOREIGN_LAW 开关：四个名字在 __all__ 里是无条件声明的，
-# server.py 自己的注册门控另有独立开关，这里的 try/except 只负责插件缺失时不炸。
+# 东盟域外法查明（BARLC）。插件缺失时降级为「工具不存在」，不影响其余工具的注册。
+_HAS_FOREIGN_LAW = False
 try:
     from mcp_server.tools.foreign_law import asean_law_countries, asean_law_read, asean_law_search, asean_law_verify
-except ImportError as exc:  # pragma: no cover - 插件未安装时走此分支
+
+    _HAS_FOREIGN_LAW = True
+except ImportError as exc:  # pragma: no cover - 模块损坏时走此分支
     # S01-10（2026-11-23 二轮审计）：原实现是 `except ImportError: pass`，
     # 域外法 4 工具静默缺席且零日志 → 现在保留 exc 记 WARNING。
     logger.warning("MCP 工具族「东盟域外法查明」导入失败，该族工具不导出：%s", exc)
@@ -961,11 +961,6 @@ __all__ = [
     # 网络搜索
     "web_search",
     "fetch_url",
-    # 东盟域外法查明
-    "asean_law_countries",
-    "asean_law_search",
-    "asean_law_read",
-    "asean_law_verify",
     # 工作流引擎
     "start_workflow",
     "list_workflows",
@@ -1054,6 +1049,15 @@ if _HAS_QUOTE:
         "get_preservation_quote",
         "execute_preservation_quote",
         "retry_preservation_quote",
+    ]
+
+# 条件导出：东盟域外法查明
+if _HAS_FOREIGN_LAW:
+    __all__ += [
+        "asean_law_countries",
+        "asean_law_search",
+        "asean_law_read",
+        "asean_law_verify",
     ]
 
 # 条件导出：信息中转站

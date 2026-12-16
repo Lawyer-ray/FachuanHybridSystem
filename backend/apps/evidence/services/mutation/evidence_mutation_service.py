@@ -44,18 +44,36 @@ class EvidenceMutationService:
                 errors={"title": "标题不能为空"},
             )
 
-        # 自动设置顺序
-        order = LIST_TYPE_ORDER.get(ListType(list_type), 1) if list_type else 1
-        if not list_type:
-            # 锁同案已有清单行再取 Max，避免并发创建清单时 Max+1 顺序重复
-            list(EvidenceList.objects.select_for_update().filter(case_id=case.id))
+        resolved_list_type = ListType.LIST_1
+        if list_type:
+            try:
+                resolved_list_type = ListType(list_type)
+            except ValueError:
+                raise ValidationException(
+                    message="证据清单类型非法",
+                    code="EVIDENCE_LIST_TYPE_INVALID",
+                    errors={"list_type": f"无效的清单类型: {list_type}"},
+                ) from None
+
+        # 锁父案件行再取 Max+1：同案尚无清单时锁 EvidenceList 空集无法串行化并发创建
+        list(type(case).objects.select_for_update().filter(pk=case.id).values_list("pk", flat=True))
+        if EvidenceList.objects.filter(case_id=case.id, list_type=resolved_list_type).exists():
+            raise ValidationException(
+                message="该案件已存在同类型证据清单",
+                code="EVIDENCE_LIST_TYPE_DUPLICATE",
+                errors={"list_type": resolved_list_type},
+            )
+
+        if list_type:
+            order = LIST_TYPE_ORDER.get(resolved_list_type, 1)
+        else:
             max_order = EvidenceList.objects.filter(case_id=case.id).aggregate(max_order=Max("order"))["max_order"]
             order = (max_order or 0) + 1
 
         evidence_list = EvidenceList.objects.create(
             case=case,
             title=title.strip(),
-            list_type=list_type or ListType.LIST_1,
+            list_type=resolved_list_type,
             order=order,
             created_by=user,
         )
@@ -119,15 +137,7 @@ class EvidenceMutationService:
                 nl.updated_at = now
             EvidenceList.objects.bulk_update(next_lists, ["previous_list", "updated_at"])
 
-        if evidence_list.merged_pdf:
-            with contextlib.suppress(Exception):
-                evidence_list.merged_pdf.delete(save=False)
-
-        for item in evidence_list.items.all():
-            if item.file:
-                with contextlib.suppress(Exception):
-                    item.file.delete(save=False)
-
+        # 物理文件由 signals.py 的 post_delete 在事务 on_commit 后清理；此处急删会在回滚时丢文件
         evidence_list.delete()
         return True
 
@@ -220,7 +230,7 @@ class EvidenceMutationService:
         existing_ids = set(evidence_list.items.values_list("id", flat=True))
         provided_ids = set(item_ids)
 
-        if existing_ids != provided_ids:
+        if len(item_ids) != len(provided_ids) or existing_ids != provided_ids:
             raise ValidationException(
                 message="提供的明细 ID 列表与实际不符",
                 code="INVALID_ITEM_IDS",
