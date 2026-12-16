@@ -92,7 +92,9 @@ export async function createBlankProject(
     .json<{ id?: number }>()
   const contractId = contract?.id != null ? Number(contract.id) : null
   // contracts/full 不回案件 id，按合同 id 回查刚建的那个案件
-  const list = await casesApi.get('cases').json<{ id?: number; name?: string; contract_id?: number }[]>()
+  const list = await casesApi
+    .get('cases', { searchParams: { slim: 'true' } })
+    .json<{ id?: number; name?: string; contract_id?: number }[]>()
   const hit = list.find((c) => c.contract_id === contract?.id)
   if (hit?.id == null) throw new Error('建项目失败：建完案件后查不到')
   return { caseId: Number(hit.id), contractId }
@@ -290,7 +292,7 @@ export async function createProject(input: CreateProjectInput): Promise<CreatePr
    */
   try {
     const cases = await casesApi
-      .get('cases', { searchParams: { contract_id: String(contractId), limit: '5' } })
+      .get('cases', { searchParams: { contract_id: String(contractId), limit: '5', slim: 'true' } })
       .json<{ id?: number }[]>()
     const caseId = cases[0]?.id != null ? Number(cases[0].id) : null
     return { contractId, caseId, caseIds: caseId == null ? [] : [caseId], failures: [] }
