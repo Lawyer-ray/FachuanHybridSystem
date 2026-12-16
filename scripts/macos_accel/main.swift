@@ -188,6 +188,122 @@ func recognizeText(image: CGImage) throws -> OCRResult {
     return OCRResult(blocks: blocks, text: lines.joined(separator: "\n"))
 }
 
+// MARK: - Vision 文档结构与表格网格（macOS 26+）
+
+/// 把 async Vision 请求桥接成同步调用：sidecar 单连接串行处理，等结果不会阻塞其它请求。
+func runVisionRequestSync<T>(_ operation: @escaping () async throws -> T) throws -> T {
+    let semaphore = DispatchSemaphore(value: 0)
+    var outcome: Result<T, Error>?
+    Task.detached {
+        do {
+            outcome = .success(try await operation())
+        } catch {
+            outcome = .failure(error)
+        }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    guard let outcome else {
+        throw SidecarError(code: "ocr_failed", message: "Vision 请求无结果")
+    }
+    return try outcome.get()
+}
+
+/// 千分比 bbox；矩形退化 / 非有限时返回 nil（调用方省略 bbox 键，不编坐标）。
+func permilleBBoxOrNil(_ rect: CGRect) -> [Int]? {
+    let values = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+    guard values.allSatisfy({ $0.isFinite }), rect.size.width > 0, rect.size.height > 0 else {
+        return nil
+    }
+    return permilleBBox(rect)
+}
+
+/// 折叠连续空白（与 ``layout_backend.build_table_grids`` 的 ``" ".join(text.split())`` 同口径）。
+func collapseWhitespace(_ raw: String) -> String {
+    return raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+}
+
+/// macOS 26+：`RecognizeDocumentsRequest` 一次拿到正文行 + 表格网格（低版本回落 VNRecognizeTextRequest）。
+@available(macOS 26.0, *)
+func recognizeDocument(image: CGImage) throws -> [DocumentObservation] {
+    var request = RecognizeDocumentsRequest()
+    request.textRecognitionOptions.recognitionLanguages = [
+        Locale.Language(identifier: "zh-Hans"),
+        Locale.Language(identifier: "en-US"),
+    ]
+    request.textRecognitionOptions.useLanguageCorrection = true
+    // 默认 0.03125（1/32 页高）会滤掉正常字号正文（实测 37 页卷宗 page 2 从 12 行掉到 2 行）；
+    // 显式归零与 VNRecognizeTextRequest 默认口径对齐。
+    request.textRecognitionOptions.minimumTextHeightFraction = 0
+    return try runVisionRequestSync {
+        let handler = ImageRequestHandler(image)
+        return try await handler.perform(request)
+    }
+}
+
+/// `DocumentObservation` 的正文行 → 与 ``recognizeText`` 同形状的块（type 恒 text、text_level 恒 null）。
+@available(macOS 26.0, *)
+func documentTextResult(from observations: [DocumentObservation]) -> OCRResult {
+    var blocks: [[String: Any]] = []
+    var lines: [String] = []
+    for observation in observations {
+        for line in observation.document.text.lines {
+            let rawText = line.topCandidates(1).first?.string ?? line.transcript
+            // 空文本块跳过（与 VNRecognizeTextRequest 路径同口径）。
+            if rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            var block: [String: Any] = [
+                "type": "text",
+                "text": rawText,
+                "text_level": NSNull(),
+            ]
+            if let bbox = permilleBBoxOrNil(line.boundingRegion.boundingBox.cgRect) {
+                block["bbox"] = bbox
+            }
+            blocks.append(block)
+            lines.append(rawText)
+        }
+    }
+    return OCRResult(blocks: blocks, text: lines.joined(separator: "\n"))
+}
+
+/// `DocumentObservation` 的表格 → `layout_backend.build_table_grids` 同形（CONTRACT §4.3）：
+/// `{"page_no", "bbox": [x0,y0,x1,y1]|null（键恒在）, "rows", "cols",
+///   "cells": [{"row", "col", "text", "bbox"?}]}`，坐标千分比 0..1000 左上原点。
+@available(macOS 26.0, *)
+func documentTableGrids(from observations: [DocumentObservation], pageNo: Int) -> [[String: Any]] {
+    var grids: [[String: Any]] = []
+    for observation in observations {
+        for table in observation.document.tables {
+            let rows = table.rows
+            let cols = max(table.columns.count, rows.map { $0.count }.max() ?? 0)
+            guard !rows.isEmpty, cols > 0 else { continue }
+            var cells: [[String: Any]] = []
+            for (rowIndex, row) in rows.enumerated() {
+                for (colIndex, cell) in row.enumerated() {
+                    var item: [String: Any] = [
+                        "row": rowIndex,
+                        "col": colIndex,
+                        "text": collapseWhitespace(cell.content.text.transcript),
+                    ]
+                    if let bbox = permilleBBoxOrNil(cell.content.boundingRegion.boundingBox.cgRect) {
+                        item["bbox"] = bbox
+                    }
+                    cells.append(item)
+                }
+            }
+            let tableBBox: Any = permilleBBoxOrNil(table.boundingRegion.boundingBox.cgRect) ?? NSNull()
+            grids.append([
+                "page_no": pageNo,
+                "bbox": tableBBox,
+                "rows": rows.count,
+                "cols": cols,
+                "cells": cells,
+            ])
+        }
+    }
+    return grids
+}
+
 // MARK: - op 处理
 
 func handleHealthz() -> [String: Any] {
@@ -203,21 +319,45 @@ func handleLayoutPage(_ payload: [String: Any]) -> [String: Any] {
         let args = try parseRenderArgs(payload)
         let t0 = Date()
         var result: [String: Any] = [:]
+        var tablesCount = 0
+        var cellsCount = 0
         try autoreleasepool {
             let image = try renderPage(path: args.path, pageNo: args.pageNo, dpi: args.dpi)
-            let ocr = try recognizeText(image: image)
+            let ocr: OCRResult
+            let tableGrids: [[String: Any]]
+            if #available(macOS 26.0, *) {
+                do {
+                    let observations = try recognizeDocument(image: image)
+                    ocr = documentTextResult(from: observations)
+                    tableGrids = documentTableGrids(from: observations, pageNo: args.pageNo)
+                } catch {
+                    // 文档结构请求失败不能拖垮既有文字路径：退回 VNRecognizeTextRequest，表格网格留空。
+                    logLine("op=layout_page doc_ocr_fallback reason=recognize_documents_failed")
+                    ocr = try recognizeText(image: image)
+                    tableGrids = []
+                }
+            } else {
+                // macOS 26 以下没有 RecognizeDocumentsRequest：回落文字 OCR，table_grids 恒为空列表。
+                ocr = try recognizeText(image: image)
+                tableGrids = []
+            }
+            tablesCount = tableGrids.count
+            cellsCount = tableGrids.reduce(0) { $0 + (($1["cells"] as? [[String: Any]])?.count ?? 0) }
             result = [
                 "page_no": args.pageNo,
                 "width": 1000.0,
                 "height": 1000.0,
                 "blocks": ocr.blocks,
                 "text": ocr.text,
+                "table_grids": tableGrids,
             ]
         }
         let ms = Int((Date().timeIntervalSince(t0) * 1000).rounded())
         let blocksCount = (result["blocks"] as? [[String: Any]])?.count ?? 0
         let textLen = (result["text"] as? String)?.count ?? 0
-        logLine("op=layout_page page=\(args.pageNo) blocks=\(blocksCount) text_len=\(textLen) ms=\(ms)")
+        logLine(
+            "op=layout_page page=\(args.pageNo) blocks=\(blocksCount) text_len=\(textLen) tables=\(tablesCount) cells=\(cellsCount) ms=\(ms)"
+        )
         return ["ok": true, "schema_version": SCHEMA_VERSION, "result": result]
     } catch let e as SidecarError {
         logLine("op=layout_page error code=\(e.code)")

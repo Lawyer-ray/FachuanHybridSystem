@@ -15,8 +15,10 @@
 输出 schema 与 ``layout_backend.build_layout_and_text`` 对齐：``layout["pages"][]``
 带 ``page_no`` / ``width=1000.0`` / ``height=1000.0`` / ``blocks`` / ``text``，块是
 ``{"type", "text", "text_level", "bbox"?}``（千分比 0–1000、左上原点；缺 bbox 的块保留
-但不带该键）。**sidecar 当前不产表格网格**：``metadata["table_grids"]`` 恒为空列表
-（与 ``layout_backend`` 的 metadata 形状一致，不虚构网格）。
+但不带该键）。sidecar 每页 result 另带 ``table_grids``（macOS 26+ 的
+``RecognizeDocumentsRequest`` 产出，形状对齐 ``layout_backend.build_table_grids``），
+逐页透传汇总进 ``metadata["table_grids"]``；旧 sidecar 没有该字段时按空列表处理
+（不虚构网格）。
 
 坐标系：先读 ``_pdf_page_count``（本地 PyMuPDF 取页数，不依赖 sidecar），再逐页
 ``client.request("layout_page", {"pdf_path", "page", "dpi": 200})``。
@@ -159,6 +161,18 @@ def _layout_page_from_result(page_no: int, result: dict[str, Any]) -> dict[str, 
     }
 
 
+def _table_grids_from_result(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """sidecar 单页 result 的 ``table_grids`` → ``metadata["table_grids"]`` 条目（透传）。
+
+    条目形状由 sidecar 按 ``layout_backend.build_table_grids`` 对齐（CONTRACT §4.3）；
+    缺字段 / 非列表（旧 sidecar）按本页无表处理，返回空列表。
+    """
+    raw = result.get("table_grids")
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
 class MacosAccelBackend(LayoutBackend):
     """macOS 原生加速 sidecar 版面后端（未启用 / 不可用 / 失败 → 整篇回落 LayoutBackend）。"""
 
@@ -178,7 +192,8 @@ class MacosAccelBackend(LayoutBackend):
         Args:
             file_path: 文件路径
             file_type: 文件类型（原生路径只处理 pdf，其余回落既有链路）
-            extract_tables: 是否提取表格（sidecar 当前不产表格网格，参数只为保持签名一致）
+            extract_tables: 是否提取表格（sidecar 产出的表格网格随 ``metadata["table_grids"]``
+                一并返回，参数只为保持签名一致）
             extract_images: 是否提取图片（本后端不导出图片，回落时透传给既有链路）
             return_markdown: 是否额外返回 Markdown（本后端不产出，回落时透传）
 
@@ -229,12 +244,14 @@ class MacosAccelBackend(LayoutBackend):
         try:
             page_count = _pdf_page_count(str(path))
             pages: list[dict[str, Any]] = []
+            table_grids: list[dict[str, Any]] = []
             for page_no in range(1, page_count + 1):
                 result = client.request(
                     "layout_page",
                     {"pdf_path": str(path), "page": page_no, "dpi": _LAYOUT_DPI},
                 )
                 pages.append(_layout_page_from_result(page_no, result))
+                table_grids.extend(_table_grids_from_result(result))
         except _FALLBACK_ERRORS as exc:
             # 兜底包装型：任一页失败整篇回落，绝不在中间页混拼两套结果（半残比全回退更糟）。
             logger.warning("macos_accel 版面解析失败，回落既有版面链路: %s - %s", file_path, exc, exc_info=True)
@@ -266,8 +283,8 @@ class MacosAccelBackend(LayoutBackend):
             metadata={
                 "page_count": layout["page_count"],
                 "layout_backend": _PARSE_METHOD,
-                # sidecar 当前不产表格网格：留空列表与 layout_backend 的 metadata["table_grids"] 同形（不虚构）
-                "table_grids": [],
+                # sidecar 的 table_grids（对齐 build_table_grids 形状）逐页汇总；没有就是空列表
+                "table_grids": table_grids,
             },
             parse_method=_PARSE_METHOD,
         )

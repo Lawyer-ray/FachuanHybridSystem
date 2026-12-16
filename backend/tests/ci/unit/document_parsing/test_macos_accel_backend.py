@@ -512,6 +512,68 @@ class TestBackendAccelLayout:
         assert parsed.text == "第1页正文\n第2页正文"
         assert [block.text for block in parsed.blocks or []] == ["第1页正文", "第2页正文"]
 
+    def test_backend_passes_through_table_grids(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _enable_accel(monkeypatch)
+        monkeypatch.setattr(LayoutBackend, "parse_document", _unexpected_call("LayoutBackend.parse_document"))
+        table_grid = {
+            "page_no": 1,
+            "bbox": [358, 341, 629, 554],
+            "rows": 2,
+            "cols": 2,
+            "cells": [
+                {"row": 0, "col": 0, "text": "表头甲", "bbox": [358, 341, 492, 420]},
+                {"row": 0, "col": 1, "text": "表头乙"},
+                {"row": 1, "col": 0, "text": "值甲", "bbox": [358, 420, 492, 554]},
+                {"row": 1, "col": 1, "text": "", "bbox": [492, 420, 629, 554]},
+            ],
+        }
+        page_result = {**_FAKE_PAGE_RESULT, "table_grids": [table_grid]}
+        monkeypatch.setattr(MacosAccelClient, "request", lambda self, op, payload=None: page_result)
+
+        parsed = MacosAccelBackend().parse_document(str(_write_pdf(tmp_path)))
+
+        assert parsed.metadata == {
+            "page_count": 1,
+            "layout_backend": "macos_accel",
+            "table_grids": [table_grid],
+        }
+
+    def test_backend_collects_table_grids_across_pages(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _enable_accel(monkeypatch, page_count=2)
+        monkeypatch.setattr(LayoutBackend, "parse_document", _unexpected_call("LayoutBackend.parse_document"))
+        first = {
+            "page_no": 1,
+            "bbox": None,
+            "rows": 1,
+            "cols": 1,
+            "cells": [{"row": 0, "col": 0, "text": "甲"}],
+        }
+        second = {
+            "page_no": 2,
+            "bbox": [10, 20, 300, 400],
+            "rows": 1,
+            "cols": 2,
+            "cells": [],
+        }
+
+        def _request(self: MacosAccelClient, op: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+            page = int((payload or {})["page"])
+            base: dict[str, Any] = {"page_no": page, "blocks": [], "text": f"第{page}页"}
+            if page == 1:
+                return {**base, "table_grids": [first]}
+            return {**base, "table_grids": [second]}
+
+        monkeypatch.setattr(MacosAccelClient, "request", _request)
+
+        parsed = MacosAccelBackend().parse_document(str(_write_pdf(tmp_path)))
+
+        assert parsed.metadata is not None
+        assert parsed.metadata["table_grids"] == [first, second]
+
 
 class TestLayoutPageAssembly:
     """``_layout_page_from_result``：缺字段时的确定性补齐（页号/文本/无 bbox 块）。"""

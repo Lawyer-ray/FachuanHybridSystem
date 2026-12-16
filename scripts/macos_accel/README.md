@@ -67,13 +67,17 @@ payload：`{"pdf_path": "/abs/path.pdf", "page": 1, "dpi": 200}`
 → {"ok":true,"schema_version":1,"result":{
     "page_no":1,"width":1000.0,"height":1000.0,
     "blocks":[{"type":"text","text":"…","text_level":null,"bbox":[120,85,890,140]}],
-    "text":"…"}}
+    "text":"…",
+    "table_grids":[{"page_no":1,"bbox":[359,342,629,554],"rows":4,"cols":4,
+      "cells":[{"row":0,"col":0,"text":"…","bbox":[362,350,420,380]}]}]}}
 ```
 
-**已知限制（切片 B 待补）**：`table_grids` 暂空（无表格网格/标题/页眉页脚分类，块类型只有
-`text`）；`RecognizeDocumentsRequest` 仅 macOS 26+ 可用且本轮未启用（`VNRecognizeTextRequest`
-在旧系统同样可用）。消费方把 `metadata.table_grids` 视为空列表、其余字段按 CONTRACT §4.3
-对齐即可。
+**表格网格（macOS 26+）**：`layout_page` 在 macOS 26.0+ 用 `Vision.RecognizeDocumentsRequest`
+一次产出正文行 + 表格网格（`table_grids`，形状对齐 CONTRACT §4.3：rows/cols/cells +
+千分比 bbox）；低版本或请求失败回落 `VNRecognizeTextRequest`（`table_grids: []`）。
+`minimumTextHeightFraction` 必须显式置 0（默认 1/32 页高会漏检小字正文）。
+**已知限制**：块类型只有 `text`（无标题/页眉页脚分类）；合并单元格不展开（按 rows 索引
+写 1×1）；旧系统仅编译验证、未真机跑。
 
 ### `rasterize`
 
