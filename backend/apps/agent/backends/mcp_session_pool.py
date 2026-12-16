@@ -44,6 +44,7 @@ MCP v2（当前 venv 里是 ``mcp 2.2.0``）支持一条会话上并发请求，
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -98,6 +99,11 @@ class PooledMCPServer:
 class _Bucket:
     servers: list[PooledMCPServer] = field(default_factory=list)
     last_used: float = field(default_factory=time.monotonic)
+    #: 串行化「检查容量 → connect → append」的建连路径（否则并发 acquire 全部
+    #: 看到 len<max，各自 connect 后 append 会超过 max_per_bucket）。
+    connect_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    #: 正在建连中的数量；>0 时桶不得被淘汰（否则连接会 append 到孤儿桶上泄漏）。
+    pending: int = 0
 
 
 class McpSessionPool:
@@ -191,35 +197,52 @@ class McpSessionPool:
         # 优先复用空闲的一条；都在用且未到上限就新建（并发两轮各拿一条，
         # 免得它们挤在一条连接上互相拖慢——MCP v2 虽支持会话内并发，
         # 但不代表一条连接上的多个工具调用不会排队在同一个 SSE 流上）。
+        def _lease(item: PooledMCPServer) -> PooledMCPServer:
+            item.leases += 1
+            item.last_used = time.monotonic()
+            bucket.last_used = item.last_used
+            return item
+
         idle = next((item for item in bucket.servers if item.leases == 0 and not item.closed), None)
         if idle is not None:
-            idle.leases += 1
-            idle.last_used = time.monotonic()
-            bucket.last_used = idle.last_used
-            return idle
+            return _lease(idle)
 
         if len(bucket.servers) >= self._max_per_bucket and bucket.servers:
             # 满了：退而求其次复用最久没用的那条（MCP v2 支持并发请求）。
             oldest = min(bucket.servers, key=lambda item: item.last_used)
-            oldest.leases += 1
-            oldest.last_used = time.monotonic()
-            bucket.last_used = oldest.last_used
-            return oldest
+            return _lease(oldest)
 
-        server = factory()
+        # 「检查容量 → connect → append」之间有 await：不串行化的话多个并发
+        # acquire 都会看到 len<max 并各自建连，桶内连接数会超过 max_per_bucket。
+        # pending 让 _evict_overflow_buckets 不淘汰正在建连的桶。
+        bucket.pending += 1
         try:
-            await server.connect()
-        except Exception:
-            # 建连失败：把半连上的对象关掉（SDK 的 connect 内部已 cleanup 过一次，
-            # 这里再兜一次不会有害——cleanup 是幂等的），然后让调用方降级。
-            await self._safe_close(server)
-            logger.warning("MCP 连接建立失败，本轮降级为无业务工具（下一轮重试）", exc_info=True)
-            return None
+            async with bucket.connect_lock:
+                if self._buckets.get(key) is not bucket:
+                    return None
+                idle = next((item for item in bucket.servers if item.leases == 0 and not item.closed), None)
+                if idle is not None:
+                    return _lease(idle)
+                if len(bucket.servers) >= self._max_per_bucket and bucket.servers:
+                    oldest = min(bucket.servers, key=lambda item: item.last_used)
+                    return _lease(oldest)
 
-        pooled = PooledMCPServer(server=server, leases=1)
-        bucket.servers.append(pooled)
-        bucket.last_used = pooled.last_used
-        return pooled
+                server = factory()
+                try:
+                    await server.connect()
+                except Exception:
+                    # 建连失败：把半连上的对象关掉（SDK 的 connect 内部已 cleanup 过一次，
+                    # 这里再兜一次不会有害——cleanup 是幂等的），然后让调用方降级。
+                    await self._safe_close(server)
+                    logger.warning("MCP 连接建立失败，本轮降级为无业务工具（下一轮重试）", exc_info=True)
+                    return None
+
+                pooled = PooledMCPServer(server=server, leases=1)
+                bucket.servers.append(pooled)
+                bucket.last_used = pooled.last_used
+                return pooled
+        finally:
+            bucket.pending -= 1
 
     def release(self, *, url: str, user_token: str, pooled: PooledMCPServer) -> None:
         """归还一条连接（**不关闭**，只把台账减一）。
@@ -264,18 +287,29 @@ class McpSessionPool:
             await self._safe_close(server)
             closed += 1
         for key in list(self._buckets):
-            bucket = self._buckets[key]
-            keep: list[PooledMCPServer] = []
-            for item in bucket.servers:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                # 快照之后被并发 _evict_overflow_buckets 摘走了
+                continue
+            # 先只做摘除标记，再逐个 await 关闭：await 期间并发 acquire 可能
+            # 摘桶或往 bucket.servers 追加新连接，恢复时要按 id 过滤而非整体覆盖。
+            drop_ids: set[int] = set()
+            to_close: list[PooledMCPServer] = []
+            for item in list(bucket.servers):
                 idle_too_long = item.leases == 0 and (now - item.last_used) >= self._idle_ttl
                 if item.closed or idle_too_long:
+                    drop_ids.add(id(item))
                     if not item.closed:
-                        await self._safe_close(item.server)
-                        closed += 1
-                    continue
-                keep.append(item)
-            bucket.servers = keep
-            empty_too_long = not keep and (now - bucket.last_used) >= self._bucket_ttl
+                        item.closed = True
+                        to_close.append(item)
+            for item in to_close:
+                await self._safe_close(item.server)
+                closed += 1
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                continue
+            bucket.servers = [item for item in bucket.servers if id(item) not in drop_ids]
+            empty_too_long = not bucket.servers and (now - bucket.last_used) >= self._bucket_ttl
             if empty_too_long:
                 self._buckets.pop(key, None)
         return closed
@@ -292,18 +326,26 @@ class McpSessionPool:
                 await self._safe_close(item.server)
 
     def _evict_overflow_buckets(self, *, keep: tuple[str, str]) -> None:
-        """桶数超过上限时，丢掉最久没用的一个（其连接留给 ``sweep`` 关）。
+        """桶数超过上限时，丢掉最久没用且没有在飞租约的一个（其连接留给 ``sweep`` 关）。
 
         这里不 ``await``（``acquire`` 的临界区里不能有 await 让出点，否则
         「先把连接标记为 console」与「真的关掉」之间会被别的协程插进来，
         它拿到的是一条正在被关的连接）。所以只摘桶、把连接交给
         ``sweep``/``close_all`` 收尾——GC 前它们仍是「已连接但没人用」的状态，
-        不影响正确性。
+        不影响正确性。有租约或正在建连的桶不淘汰：在飞轮次持有的连接被交给
+        ``sweep`` 关掉会让其后继 ``call_tool`` 失败。
         """
         if len(self._buckets) < self._max_buckets:
             return
+        candidates = [
+            k
+            for k, bucket in self._buckets.items()
+            if k != keep
+            and bucket.pending == 0
+            and not any(item.leases > 0 and not item.closed for item in bucket.servers)
+        ]
         victim = min(
-            (k for k in self._buckets if k != keep),
+            candidates,
             key=lambda k: self._buckets[k].last_used,
             default=None,
         )
@@ -313,7 +355,6 @@ class McpSessionPool:
         for item in bucket.servers:
             # 只摘不关：真正的 ``cleanup`` 是协程，这里不能 await。
             item.closed = True
-            item.leases = 0
             self._pending_close.append(item.server)
 
     @staticmethod

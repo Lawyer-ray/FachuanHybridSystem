@@ -37,6 +37,7 @@ Qoder 的额度（Credits / 每日限额）是**账号级**的，而律所的业
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import logging
 import os
@@ -106,11 +107,13 @@ def has_credential(account_id: str) -> bool:
 
 
 def _safe_id(account_id: str) -> str:
-    """只允许短字母数字 id（它来自 URL / 状态文件，不能拼出目录穿越）。"""
-    cleaned = "".join(ch for ch in (account_id or "") if ch.isalnum())
-    if not cleaned or len(cleaned) > 32:
+    """只允许短 ASCII 字母数字 id（它来自 URL / 状态文件，不能拼出目录穿越）。
+
+    不静默删字符：``a-b`` 若被削成 ``ab`` 就会落到另一个账号的目录上。
+    """
+    if not account_id or len(account_id) > 32 or not (account_id.isascii() and account_id.isalnum()):
         raise ValueError(f"非法的 qoder 账号 id: {account_id!r}")
-    return cleaned
+    return account_id
 
 
 def cooldown_seconds() -> float:
@@ -162,11 +165,24 @@ def _write_meta(account_id: str, **fields: object) -> None:
     if account_id == LEGACY_ACCOUNT_ID:
         # 历史账号的目录里还有 CLI 自己的文件，meta 单独放在 accounts/default/ 下
         account_record_dir(account_id).mkdir(parents=True, exist_ok=True)
-    data = _read_meta(account_id)
-    data.update(fields)
+    path = _meta_path(account_id)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        _meta_path(account_id).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # agent home 由多 worker 共享：不加锁的读-改-写会互相覆盖字段；
+        # 直接 write_text 还会让并发读看到半截 JSON（回落 {} 后写回抹掉元数据）。
+        with open(path.parent / ".meta.lock", "a+", encoding="utf-8") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                data = _read_meta(account_id)
+                data.update(fields)
+                tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, path)
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
         logger.warning("qoder 账号元数据写入失败 account=%s", account_id, exc_info=True)
 
 
@@ -183,15 +199,24 @@ def _as_float(value: object) -> float:
 
 
 def list_accounts() -> list[QoderAccount]:
-    """池子里的全部账号（含历史 ``default``）；顺序稳定（``default`` 在最前）。
+    """池子里的全部账号（含历史 ``default``）；按 ``last_used_at`` 升序轮转。
+
+    ``default`` 同样读 ``accounts/default/meta.json`` 的冷却/最近使用/错误，
+    否则它的 ``mark_error`` 与 ``mark_used`` 永不生效、每轮都被最先选中。
 
     **只列有凭据或有过元数据的**：一个空目录不算账号，否则登录失败会在池子里留下
     一个永远选不中的空壳。
     """
     found: dict[str, QoderAccount] = {}
     if legacy_config_dir().joinpath(*CREDENTIAL_RELPATH).is_file():
-        legacy_name = str(_read_meta(LEGACY_ACCOUNT_ID).get("name") or "") or "账号 1"
-        found[LEGACY_ACCOUNT_ID] = QoderAccount(id=LEGACY_ACCOUNT_ID, name=legacy_name)
+        legacy_meta = _read_meta(LEGACY_ACCOUNT_ID)
+        found[LEGACY_ACCOUNT_ID] = QoderAccount(
+            id=LEGACY_ACCOUNT_ID,
+            name=str(legacy_meta.get("name") or "") or "账号 1",
+            last_used_at=_as_float(legacy_meta.get("last_used_at")),
+            cooldown_until=_as_float(legacy_meta.get("cooldown_until")),
+            last_error=str(legacy_meta.get("last_error") or ""),
+        )
     with contextlib.suppress(OSError):
         for child in accounts_dir().iterdir():
             if not child.is_dir():
@@ -201,11 +226,11 @@ def list_accounts() -> list[QoderAccount]:
                 _safe_id(account_id)
             except ValueError:
                 continue
+            if account_id in found:
+                continue
             has_cred = has_credential(account_id)
             meta = _read_meta(account_id)
             if not has_cred and not meta:
-                continue
-            if account_id in found and has_cred:
                 continue
             found[account_id] = QoderAccount(
                 id=account_id,
@@ -215,7 +240,7 @@ def list_accounts() -> list[QoderAccount]:
                 last_error=str(meta.get("last_error") or ""),
             )
     accounts = list(found.values())
-    accounts.sort(key=lambda a: (a.id != LEGACY_ACCOUNT_ID, a.last_used_at))
+    accounts.sort(key=lambda a: (a.last_used_at, a.id != LEGACY_ACCOUNT_ID))
     return accounts
 
 
