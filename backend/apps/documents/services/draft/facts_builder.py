@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from django.apps import apps
+from django.db.models import Q
 
 from apps.core.models.enums import AuthorityType, LegalStatus
 
@@ -216,7 +217,13 @@ def _material_markdown(case: Any) -> str:
     task_model = apps.get_model("document_parsing", "DocumentParsingTask")
     parts: list[str] = []
     for material in materials:
-        excerpt = _linked_excerpt(material, task_model=task_model) or _filename_excerpt(material, task_model=task_model)
+        if (
+            getattr(material, "parsing_task_id", None) is not None
+            or getattr(material, "parsing_task", None) is not None
+        ):
+            excerpt = _linked_excerpt(material, task_model=task_model)
+        else:
+            excerpt = _filename_excerpt(material, task_model=task_model)
         if not excerpt:
             continue
         parts.append(excerpt)
@@ -235,7 +242,7 @@ def _materials_of(case: Any) -> Any:
     materials = getattr(case, "materials", None)
     if materials is not None:
         return (
-            materials.select_related("source_attachment", "parsing_task")
+            materials.select_related("source_attachment", "parsing_task", "source_attachment__log__actor")
             if hasattr(materials, "select_related")
             else materials
         )
@@ -244,7 +251,9 @@ def _materials_of(case: Any) -> Any:
         return None
     from apps.cases.models.material import CaseMaterial
 
-    return CaseMaterial.objects.filter(case_id=case_id).select_related("source_attachment", "parsing_task")
+    return CaseMaterial.objects.filter(case_id=case_id).select_related(
+        "source_attachment", "parsing_task", "source_attachment__log__actor"
+    )
 
 
 def _linked_excerpt(material: Any, *, task_model: Any) -> str:
@@ -259,17 +268,31 @@ def _linked_excerpt(material: Any, *, task_model: Any) -> str:
     return f"### {name}\n{_excerpt(body)}"
 
 
+def _material_law_firm_id(material: Any) -> int | None:
+    """材料归属律所：取来源日志操作人的律所 id，取不到返回 None。"""
+    attachment = getattr(material, "source_attachment", None)
+    log = getattr(attachment, "log", None)
+    actor = getattr(log, "actor", None)
+    firm_id = getattr(actor, "law_firm_id", None)
+    return int(firm_id) if firm_id else None
+
+
 def _filename_excerpt(material: Any, *, task_model: Any) -> str:
-    """历史口径：按原始文件名找最近一条完成任务（没有 FK 的存量数据只能这样）。"""
+    """历史口径：按原始文件名找最近一条完成任务（没有 FK 的存量数据只能这样）。
+
+    同名文件在不同案件/律所间会撞：已被其它材料认领的解析任务不能再被借用；
+    能确定材料归属律所时，只认同律所（或早期未记录创建人）的解析任务。
+    """
     name = _attachment_name(material)
     if not name:
         return ""
-    task = (
-        task_model.objects.filter(status=task_model.Status.COMPLETED, file_name=name)
-        .only("file_name", "markdown", "text")
-        .order_by("-completed_at")
-        .first()
+    candidates = task_model.objects.filter(status=task_model.Status.COMPLETED, file_name=name).exclude(
+        case_materials__isnull=False
     )
+    firm_id = _material_law_firm_id(material)
+    if firm_id is not None:
+        candidates = candidates.filter(Q(created_by__isnull=True) | Q(created_by__law_firm_id=firm_id))
+    task = candidates.only("file_name", "markdown", "text").order_by("-completed_at").first()
     if task is None:
         return ""
     body = _text(task.markdown) or _text(task.text)

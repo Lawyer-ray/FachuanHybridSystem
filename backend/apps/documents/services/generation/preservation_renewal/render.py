@@ -20,6 +20,8 @@ from typing import Sequence
 from docx import Document
 from docx.document import Document as DocxDocument
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_PARAGRAPH_ALIGNMENT
+from docx.image.exceptions import InvalidImageStreamError, UnexpectedEndOfFileError, UnrecognizedImageError
+from docx.image.image import Image
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 
@@ -42,6 +44,13 @@ BODY_FIRST_LINE_TWIPS = 480
 
 _ATTACHMENT_WIDTH_CM = 14.5
 _RENDERABLE_SUFFIXES = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
+#: 附件解析/渲染要接住的异常：RECOVERABLE_ERRORS 加上 python-docx 图片异常（仅继承 Exception）。
+_ATTACHMENT_RENDER_ERRORS: tuple[type[BaseException], ...] = (
+    *RECOVERABLE_ERRORS,
+    InvalidImageStreamError,
+    UnexpectedEndOfFileError,
+    UnrecognizedImageError,
+)
 
 
 def _new_document() -> DocxDocument:
@@ -164,24 +173,31 @@ def build_document(draft: RenewalDraft, *, sign_date: date | None = None) -> Doc
 
 
 def _pages_as_images(filename: str, content: bytes) -> list[bytes]:
-    """把一份文书拆成若干页 PNG（PDF 渲染 / 图片原样）。不支持的格式返回空列表。"""
+    """把一份文书拆成若干页 PNG（PDF 渲染 / 图片原样）。不支持或无法解析的格式返回空列表。"""
     suffix = Path(filename).suffix.lower()
     if suffix not in _RENDERABLE_SUFFIXES:
         logger.info("续封附件跳过不可渲染的格式: %s", filename)
         return []
     if suffix != ".pdf":
+        # 先让 python-docx 自己的图片解析器验一遍：损坏字节/WebP 等不支持格式在这里拦下，
+        # 否则会在 add_picture 抛 UnexpectedEndOfFileError/UnrecognizedImageError 穿透成 500。
+        try:
+            Image.from_blob(content)
+        except _ATTACHMENT_RENDER_ERRORS as exc:
+            logger.warning("续封附件图片无法解析，已跳过: %s (%s)", filename, type(exc).__name__)
+            return []
         return [content]
     try:
         import fitz
 
         document = fitz.open(stream=content, filetype="pdf")
-    except RECOVERABLE_ERRORS as exc:
+        try:
+            return [page.get_pixmap(dpi=150).tobytes("png") for page in document]
+        finally:
+            document.close()
+    except _ATTACHMENT_RENDER_ERRORS as exc:
         logger.warning("续封附件渲染 PDF 失败: %s (%s)", filename, exc)
         return []
-    try:
-        return [page.get_pixmap(dpi=150).tobytes("png") for page in document]
-    finally:
-        document.close()
 
 
 def _append_attachments(document: DocxDocument, attachments: Sequence[tuple[str, bytes]]) -> bool:

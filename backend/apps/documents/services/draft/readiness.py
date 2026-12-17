@@ -33,6 +33,7 @@ from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrus
 from apps.core.llm.structured_output import StructuredValidationError, json_schema_instructions, retry_structured
 
 from .element_profiles import ElementProfile, ElementRequirement, pick_profile
+from .facts_builder import MATERIAL_FACTS_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +142,13 @@ def assess(
     # 案由常常只有一个大类（真机 case 489 是「合同纠纷」），用材料抬头补足档案选择
     # 案由常只有大类（真机 case 489 是「合同纠纷」），用**整段材料**补足档案选择：
     # 不能只看头部 500 字——合同的「承包金/土地」往往出现在第 2 页之后
-    profile = pick_profile(cause_of_action, hint=material_summary)
+    fact_map = facts or {}
+    # build_facts 把材料摘录放在 facts[材料摘要]：它是不可信正文，只走下方包裹后的
+    # 材料摘录小节，不能再在「已知事实」里原样出现一次
+    material_text = material_summary or str(fact_map.get(MATERIAL_FACTS_KEY, "") or "")
+    profile = pick_profile(cause_of_action, hint=material_text)
     warnings: list[str] = []
-    material_excerpt, truncated = _material_excerpt(material_summary, materials=materials)
+    material_excerpt, truncated = _material_excerpt(material_text, materials=materials)
     if truncated:
         warnings.append(f"材料摘要超过 {MATERIAL_SUMMARY_LIMIT} 字，仅使用前 {MATERIAL_SUMMARY_LIMIT} 字摘录")
 
@@ -154,7 +159,7 @@ def assess(
 
     messages = _build_messages(
         profile=profile,
-        facts=facts or {},
+        facts=fact_map,
         cause_of_action=cause_of_action,
         material_excerpt=material_excerpt,
         truncated=truncated,
@@ -366,7 +371,11 @@ def _requirement_line(requirement: ElementRequirement) -> str:
 
 
 def _fact_lines(facts: dict[str, str]) -> str:
-    rows = [f"- {str(key).strip()}: {str(value).strip()}" for key, value in facts.items() if str(value or "").strip()]
+    rows = [
+        f"- {str(key).strip()}: {str(value).strip()}"
+        for key, value in facts.items()
+        if key != MATERIAL_FACTS_KEY and str(value or "").strip()
+    ]
     return "\n".join(rows) or "（没有结构化事实）"
 
 

@@ -80,7 +80,7 @@ class CodePlaceholderCatalogService:
         return result
 
     def _from_spec_files_scan(self) -> list[CodePlaceholderDefinition]:  # pragma: no cover
-        apps_root = Path(__file__).resolve().parents[2]
+        apps_root = Path(__file__).resolve().parents[3]
         if not apps_root.exists():
             return []
         return _scan_placeholder_spec_files(apps_root)
@@ -103,7 +103,7 @@ class CodePlaceholderCatalogService:
         ]
 
     def _from_generation_ast_scan(self) -> list[CodePlaceholderDefinition]:
-        root = Path(__file__).resolve().parents[1] / "services"
+        root = Path(__file__).resolve().parents[2] / "services"
         if not root.exists():
             return []
 

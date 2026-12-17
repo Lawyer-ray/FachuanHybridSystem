@@ -159,9 +159,19 @@ class FolderTemplate(LifecycleModel):
                 _create_audit_log,
                 _get_changes_from_lifecycle,
                 _invalidate_template_matching_cache,
+                _serialize_value,
             )
 
             changes = _get_changes_from_lifecycle(self, self.__class__)
+            # signals 的 FolderTemplate 追踪清单缺这两个影响匹配的字段：不补进 changes，
+            # admin 只改合同类型/模板类型时会从下面的早退漏掉审计行与匹配缓存版本递增
+            for field in ("template_type", "contract_types"):
+                if not self.has_changed(field):
+                    continue
+                old_value = _serialize_value(self.initial_value(field))
+                new_value = _serialize_value(getattr(self, field, None))
+                if old_value != new_value:
+                    changes[field] = {"old": old_value, "new": new_value}
             if not changes:
                 return
 

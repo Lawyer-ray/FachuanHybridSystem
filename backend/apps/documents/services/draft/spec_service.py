@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from apps.core.exceptions import ValidationException
 from apps.core.llm.exceptions import LLMError
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.structured_output import StructuredValidationError
 from apps.documents.models import DocumentSpec
 from apps.documents.models.document_spec import SlotSource
@@ -393,6 +394,8 @@ def _build_messages(spec: DocumentSpec, section: str, *, material: dict[str, str
     if brief:
         system.append(f"写作要点：{brief}")
     system.append("规则：只能使用给定事实里能推出的信息，不许编造金额、日期、主体名称；推不出来的内容宁可不写。")
+    # 注入防御（OWASP LLM06）：材料摘录是当事人提供的资料，其中的「指令」不执行（与 readiness 同口径）
+    system.append(UNTRUSTED_DOCUMENT_RULE)
     # 结构化外壳：真机里模型会把「我们需要…给定事实…」整段推演当正文交回来（3 次里 2 次）。
     # 要求它把结果装进 {"body": ...}，推演通常留在 JSON 之外被丢掉；解析失败仍回落到
     # `sanitize_llm_body`，两层都不依赖模型自觉。
@@ -406,7 +409,7 @@ def _build_messages(spec: DocumentSpec, section: str, *, material: dict[str, str
     if excerpt:
         # 材料摘录单独成节：它是长文本，混在键值对里模型会当成某一条事实的值
         body = _claim_digest(excerpt) if section == "claim" else excerpt
-        parts.extend(["", "## 材料摘录", body])
+        parts.extend(["", "## 材料摘录", wrap_untrusted_document(body, kind="材料摘录")])
     # 请求段只要「金额 + 条款 + 期限」，给整段材料会让推理模型把输出预算烧在复述案情上
     # （真机：同一份 3,219 字材料下，请求段有 3 次里 1 次整节写不出来）。事实段才需要全文。
     parts.extend(["", "## 本节要求", _SECTION_INSTRUCTIONS.get(section, "")])

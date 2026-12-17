@@ -11,6 +11,7 @@ Usage:
 from typing import Any
 
 from django.core.management.base import BaseCommand
+from django.db import transaction
 
 from apps.documents.services.template.folder_template.admin_service import FolderTemplateAdminService
 
@@ -24,18 +25,55 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:  # pragma: no cover
         force = options["force"]
         self.stdout.write("开始初始化默认文件夹模板...")
-        if force:
-            from apps.documents.models import FolderTemplate
-
-            existing_templates = ["顾问项目合同", "非诉项目合同", "民商事案件合同", "民事一审起诉", "民事一审答辩"]
-            deleted_count = 0
-            for template_name in existing_templates:
-                deleted = FolderTemplate.objects.filter(name=template_name).delete()[0]
-                deleted_count += deleted
-            if deleted_count > 0:
-                self.stdout.write(f"删除了 {deleted_count} 个现有模板")
         admin_service = FolderTemplateAdminService()
-        result = admin_service.initialize_default_templates()
+        if force:
+            from apps.documents.models import DocumentTemplateFolderBinding, FolderTemplate
+            from apps.documents.services.folder_template.default_templates import get_default_folder_templates
+
+            default_names = [template["name"] for template in get_default_folder_templates()]
+            with transaction.atomic():
+                existing_templates = list(FolderTemplate.objects.filter(name__in=default_names))
+                name_by_id = {template.id: template.name for template in existing_templates}
+                saved_bindings: dict[str, list[tuple[int, str, str, bool]]] = {}
+                for binding in DocumentTemplateFolderBinding.objects.filter(folder_template_id__in=list(name_by_id)):
+                    saved_bindings.setdefault(name_by_id[binding.folder_template_id], []).append(
+                        (
+                            binding.document_template_id,
+                            binding.folder_node_id,
+                            binding.folder_node_path,
+                            binding.is_active,
+                        )
+                    )
+                deleted_count = 0
+                for template in existing_templates:
+                    deleted_count += template.delete()[0]
+                if deleted_count > 0:
+                    self.stdout.write(f"删除了 {deleted_count} 个现有模板")
+                result = admin_service.initialize_default_templates()
+                if result["success"]:
+                    # 删除会级联清掉绑定，重建后按原节点恢复
+                    recreated_by_name = {
+                        template.name: template for template in FolderTemplate.objects.filter(name__in=default_names)
+                    }
+                    DocumentTemplateFolderBinding.objects.bulk_create(
+                        [
+                            DocumentTemplateFolderBinding(
+                                document_template_id=document_template_id,
+                                folder_template=recreated_by_name[name],
+                                folder_node_id=node_id,
+                                folder_node_path=node_path,
+                                is_active=is_active,
+                            )
+                            for name, items in saved_bindings.items()
+                            if name in recreated_by_name
+                            for document_template_id, node_id, node_path, is_active in items
+                        ],
+                        ignore_conflicts=True,
+                    )
+                else:
+                    transaction.set_rollback(True)
+        else:
+            result = admin_service.initialize_default_templates()
         if result["success"]:
             created_count = result.get("created_count", 0)
             skipped_count = result.get("skipped_count", 0)
