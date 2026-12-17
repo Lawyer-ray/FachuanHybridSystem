@@ -122,7 +122,7 @@ export function PhaseDesignPane({
             直接「＋ 阶段」就能开始定义这条主线。
           </div>
         ) : (
-          <PhaseDetail draft={draft} phase={sel} onChange={onChange} onSelect={onSelect} />
+          <PhaseDetail key={sel.key} draft={draft} phase={sel} onChange={onChange} onSelect={onSelect} />
         )}
       </div>
     </div>

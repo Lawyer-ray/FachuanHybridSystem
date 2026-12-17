@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 
 import { isLitigationType } from '@/lib/case-type'
@@ -194,19 +194,37 @@ export function SubProjectList({
   const [seriesCase, setSeriesCase] = useState(false)
   const stageOptions = stageOptionsFor(caseType)
 
-  const emit = (nextItems: SubProjectDraft[], nextSeries: boolean, nextEnabled: boolean) => {
-    const named = nextItems.filter((s) => s.name.trim().length > 0)
-    // 空行只是点了「添加」没填，不交出无名子项目
-    onChange(
-      isLitigationType(caseType) && nextEnabled && named.length > 0
-        ? { subProjects: named, ...(nextSeries && named.length >= 2 ? { seriesCase: true } : {}) }
-        : {},
-    )
-  }
+  const emit = useCallback(
+    (nextItems: SubProjectDraft[], nextSeries: boolean, nextEnabled: boolean) => {
+      const named = nextItems.filter((s) => s.name.trim().length > 0)
+      // 空行只是点了「添加」没填，不交出无名子项目
+      onChange(
+        isLitigationType(caseType) && nextEnabled && named.length > 0
+          ? { subProjects: named, ...(nextSeries && named.length >= 2 ? { seriesCase: true } : {}) }
+          : {},
+      )
+    },
+    [caseType, onChange],
+  )
   const apply = (nextItems: SubProjectDraft[]) => {
     setItems(nextItems)
     emit(nextItems, seriesCase, enabled)
   }
+
+  // 同一弹窗内切案型不卸载本组件：items 会留着上一案型的阶段码，父层也还压着旧载荷。
+  // 切案型时清掉新案型不合法的旧阶段码并重发（非诉类发空），否则旧子项目/旧阶段码仍随提交带出去。
+  const emittedCaseType = useRef(caseType)
+  useEffect(() => {
+    if (emittedCaseType.current === caseType) return
+    emittedCaseType.current = caseType
+    const valid = new Set(stageOptionsFor(caseType).map((o) => o.code))
+    const nextItems =
+      isLitigationType(caseType) && items.some((it) => it.stage && !valid.has(it.stage))
+        ? items.map((it) => (it.stage && !valid.has(it.stage) ? { ...it, stage: '' } : it))
+        : items
+    if (nextItems !== items) setItems(nextItems)
+    emit(nextItems, seriesCase, enabled)
+  }, [caseType, emit, enabled, items, seriesCase])
 
   if (!isLitigationType(caseType)) {
     return (

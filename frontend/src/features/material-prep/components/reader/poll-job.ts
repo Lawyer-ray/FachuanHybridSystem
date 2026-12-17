@@ -14,7 +14,9 @@ import type { PollLease } from '@/hooks/use-poll-session'
  */
 
 export const POLL_DELAY_MS = 2000
-export const POLL_LIMIT = 420
+/** 轮询上限 1800 × 2 秒 = 60 分钟：覆盖 164 页流水线 10-20 分钟的正常耗时；
+ *  真卡死由下面的心跳停滞检测（720s）提前失败，不必靠这个上限。 */
+export const POLL_LIMIT = 1800
 
 /**
  * 执行阶段码，与后端 `PdfSplitStage`（backend/apps/pdf_splitting/models.py）逐字一致。
@@ -152,7 +154,7 @@ export const STALE_SECONDS_LIMIT = 720
  * 三件事以前都没有，导致律师只能干等：
  *  1. 显示「已识别 X/Y 页」，而不是一个万年不变的转圈；
  *  2. 停滞检测——后端心跳停了就立刻报「可能已中断」+ 重试入口，
- *     不再等到 420 次 × 2 秒 = 14 分钟才报超时（真实踩过：164 页卡在
+ *     不再等到 1800 次 × 2 秒 = 60 分钟才报超时（真实踩过：164 页卡在
  *     135 页二十多分钟，律师完全无从判断）；
  *  3. 把已处理页数作为「有进展」的证据，让等待有确定性。
  */

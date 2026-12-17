@@ -1,6 +1,6 @@
 
 import type { AssignInfo, BundleMat, DraftState, PackStatus, PageKey, PositionedBlock, Segment } from '../types'
-import { matLabel, withDefaultNames } from './labels'
+import { defaultSegName, isWholeMat, matLabel, withDefaultNames } from './labels'
 import { blocksForPages, blockTextIndexOf, concatBlocks, joinMdByPages, joinWholeMd, shiftPageSpans } from './md-pages'
 import { initialSegments } from './initial'
 import { nextSegId } from './seg-id'
@@ -110,7 +110,13 @@ export function renameSegment(d: DraftState, si: number, fn: string): DraftState
   if (si < 0 || si >= d.segs.length) return d
   const name = fn.trim()
   if (!name || name === d.segs[si]!.fn) return d
-  const segs = d.segs.map((sg, i) => (i === si ? markManualEdit({ ...sg, fn: name }, 'name') : sg))
+  const segs = d.segs.map((sg, i) =>
+    i === si
+      // 无 fnAuto 的老段得先补上系统默认名基线，否则用户改成恰好像默认名的字符串
+      // （素材名 / 源名-P数字）会被 isAutoSegName 的模式判定当默认名，再被 withDefaultNames 改回去
+      ? markManualEdit({ ...sg, fn: name, fnAuto: sg.fnAuto ?? defaultSegName(d, sg.refs, isWholeMat(d, i)) }, 'name')
+      : sg,
+  )
   return withDefaultNames({ ...d, segs })
 }
 

@@ -192,6 +192,10 @@ function RunRow({ run, caseId, checked, onCheckedChange }: RunRowProps) {
         <span className="min-w-0 flex-1 truncate text-body font-medium">{run.doc_type}</span>
         <span className="flex-none text-meta text-muted-foreground">{run.state_label}</span>
       </div>
+      {/* 跨案件清单里只有文书名没法判断是哪一案（多案同名文书行完全同形），案名必须显式写出 */}
+      {caseId === undefined && run.case_name && (
+        <div className="mt-0.5 truncate text-meta text-muted-foreground">{run.case_name}</div>
+      )}
       <div className="mt-0.5 text-meta text-muted-foreground">
         {coverageTextOf(pageCoverageOf(run.coverage))}
       </div>

@@ -111,16 +111,20 @@ function CasePolicyToggle({
   const save = useMutation({
     // case id 跟着变量走（不是闭包）：切换案件后旧请求才回来时，回写缓存的仍是发起
     // 那次请求的案件，不会把 A 案的结果写进 B 案的 key。
-    mutationFn: (input: { caseId: number; enabled: boolean }) =>
+    mutationFn: (input: { caseId: number; enabled: boolean; previous: boolean; readFailed: boolean }) =>
       putPolicy({ case_id: input.caseId, enabled: input.enabled, doc_types: [] }),
     onSuccess: (saved, input) => {
       // 先落到后端回传的真值，再摘掉乐观值（顺序反了会闪一下旧值）
       queryClient.setQueryData(policyKey(input.caseId), saved)
       setOptimistic(null)
     },
-    onError: (error) => {
+    onError: (error, input) => {
       // 摘掉乐观值即回滚：缓存里还是上一次读到的服务端值（不是「上一个 props」）
       setOptimistic(null)
+      // 读失败时没有服务端值可兜底，shown 会落回 preference——而它刚被 onChange
+      // 改成了这次未保存的新值；只有这一支需要把偏好退回点击前的值，勾选才不会
+      // 永久停在一个没写进库的选择上（下方「勾选显示的是上次的选择」也才属实）。
+      if (input.readFailed) onChange(input.previous)
       toast.error(`核对设置未保存：${errMessage(error, '未知错误')}`)
     },
   })
@@ -145,7 +149,7 @@ function CasePolicyToggle({
           if (disabled) return
           // 先跟着手走（不等往返），再发请求；成败都在 mutation 回调里落定
           setOptimistic({ caseId, enabled: next })
-          save.mutate({ caseId, enabled: next })
+          save.mutate({ caseId, enabled: next, previous: shown, readFailed: serverEnabled === undefined })
         }}
       />
       {policy.isError && (

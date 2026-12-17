@@ -254,6 +254,10 @@ export function isSelectionContiguous(d: DraftState, selPages: PageKey[]): boole
 /**
  * 删除选中页面：从所有段里移除这些页的引用，空段一并清理。
  * 只影响拆分草稿（后续不再引用被删页），物理 PDF 文件不动。
+ *
+ * 正文 / 页锚点 / 定位块跟着页走：被删页的字不能继续留在 seg.md（右栏会渲染、
+ * 当事人识别会扫、导出会带上）和 blocks 里。页锚点缺失时裁不开正文，整份留下
+ * 但打 mdDrift，提示律师核对（不能静默留旧字）。
  */
 export function removePages(d: DraftState, picked: PageKey[]): DraftState {
   if (!picked.length) return d
@@ -264,7 +268,14 @@ export function removePages(d: DraftState, picked: PageKey[]): DraftState {
       const refs = sg.refs.filter((r) => !gone.has(`${r.mi}:${r.p}`))
       if (refs.length === sg.refs.length) return sg
       changed = true
-      return { ...sg, refs }
+      const slice = joinMdByPages([{ seg: sg, pages: refs }], keepsFirstPage(sg, refs))
+      return {
+        ...sg,
+        refs,
+        blocks: blocksForPages(sg.blocks, refs),
+        ...mdOf(slice, true, sg),
+        ...(sg.md && !slice ? { mdDrift: true } : {}),
+      }
     })
     .filter((sg) => sg.refs.length > 0)
   if (!changed) return d

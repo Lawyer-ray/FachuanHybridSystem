@@ -47,6 +47,9 @@ export function OaLinkPanel({
   const submit = async (guid?: string) => {
     setBusy(guid ?? 'lookup')
     setError(null)
+    // 重新按案号查之前先清掉上一次的多命中候选：否则 matched===0 早退时旧候选还会
+    // 渲染且可点，点「用这个」会拿旧 guid 把合同绑到与当前案号无关的 OA 案件
+    if (!guid) setCandidates([])
     try {
       const r = await linkContractToOa(contractId, guid ? { guid } : { caseNo: caseNo.trim() })
       if (r.matched === 0) {
@@ -84,7 +87,10 @@ export function OaLinkPanel({
         <div className="flex gap-2">
           <Input
             value={caseNo}
-            onChange={(e) => setCaseNo(e.target.value)}
+            onChange={(e) => {
+              setCaseNo(e.target.value)
+              setCandidates([])
+            }}
             placeholder="律所 OA 案号，例：20XXOA0001"
             className="h-9"
             onKeyDown={(e) => {

@@ -92,15 +92,24 @@ export interface TreeOpResult {
   reason?: string
 }
 
+/** 子树向下还有几层（叶子为 0） */
+function subtreeHeight(node: PhaseNode): number {
+  return node.folders.reduce((max, child) => Math.max(max, 1 + subtreeHeight(child)), 0)
+}
+
 /**
  * 降级：变成**前一个兄弟的子节点**。
  *
  * 没有前一个兄弟就不能降级——第一个节点下面挂不了东西，它得先有个「哥哥」。
+ * 降级后整棵子树都会下移一级，超出 MAX_DEPTH 时保存侧 `normalizeTree` 会静默丢层，
+ * 所以必须把子树高度一起算进来。
  */
 export function indentPhase(tree: PhaseNode[], key: string): TreeOpResult {
   const hit = findByKey(tree, key)
   if (!hit) return { tree, ok: false, reason: '找不到该阶段' }
-  if (hit.path.length >= MAX_DEPTH) return { tree, ok: false, reason: `最多 ${MAX_DEPTH} 级` }
+  if (hit.path.length + 1 + subtreeHeight(hit.node) > MAX_DEPTH) {
+    return { tree, ok: false, reason: `最多 ${MAX_DEPTH} 级` }
+  }
   if (last(hit.path) === 0) return { tree, ok: false, reason: '前面没有同级阶段可以挂靠' }
   const t = cloneTree(tree)
   const now = findByKey(t, key)

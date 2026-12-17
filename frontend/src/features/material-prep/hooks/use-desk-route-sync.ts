@@ -39,14 +39,17 @@ export function useDeskRouteSync() {
   // 用户看到的是"待处理页进不去了 / 又跳回收件箱了"。stage 是这个页面的
   // 状态而非临时筛选，回退时必须原样带回。
   useEffect(() => {
-    const open = openId != null
+    // 同一次提交里 effect1 可能刚把 store.openId 置位（从收件箱/抽屉直接跳 :id）；
+    // 只看本帧闭包的 openId 会把它误判成「已关闭」而把详情地址冲回列表 URL。
+    const open = openId != null || useReader.getState().openId != null
     if (wasOpenRef.current && !open && id != null) {
       // 用 router 的 location 而不是 window.location：测试跑在 MemoryRouter 下
       // 没有真实地址栏，读 window 会永远拿到空 query。
       const current = parseStage(new URLSearchParams(location.search).get('stage'))
       void navigate(materialPrep(current), { replace: true })
     }
-    if (open) wasOpenRef.current = true
+    // 离开打开态就复位：只置 true 不复位会让下一次直达 :id 被当成关阅读器
+    wasOpenRef.current = open
   }, [openId, id, navigate, location.search])
 
   // 3. 关闭阅读器后让列表卡片进度/状态跟上次变化

@@ -412,7 +412,7 @@ export function NonLitDetailPage() {
         next={next}
         payOpen={payOpen}
         onPayClose={() => setPayOpen(false)}
-        onPaymentSaved={() => void d.refetch()}
+        onPaymentSaved={() => refetchContractAndCases(qc, deal.id)}
         caseOpen={caseOpen}
         onCaseClose={() => setCaseOpen(false)}
         onCaseSaved={() => refetchContractAndCases(qc, deal.id)}

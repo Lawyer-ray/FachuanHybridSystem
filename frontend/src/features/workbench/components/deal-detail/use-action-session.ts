@@ -101,7 +101,7 @@ function readProbe(s: ActionProbeResult): { text: string; done: boolean } {
   return {
     text:
       [statusLabel(status), message].filter(Boolean).join(" · ") || "运行中…",
-    done: s.success === true || TERMINAL.test(status),
+    done: TERMINAL.test(status),
   };
 }
 
@@ -111,14 +111,18 @@ export function useActionSession() {
     run: ActionRun;
   } | null>(null);
   const timerRef = useRef<number | null>(null);
+  /** 世代号：每次发起/停止都 +1，晚到的旧 start/probe 回包比对不上就丢弃 */
+  const genRef = useRef(0);
   useEffect(
     () => () => {
+      genRef.current += 1;
       if (timerRef.current) window.clearInterval(timerRef.current);
     },
     [],
   );
 
   const stop = useCallback(() => {
+    genRef.current += 1;
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = null;
   }, []);
@@ -128,13 +132,17 @@ export function useActionSession() {
       key: string,
       sessionId: number,
       probe: (id: number) => Promise<ActionProbeResult>,
+      gen: number,
     ) => {
       let ticks = 0;
-      stop();
       timerRef.current = window.setInterval(() => {
+        if (genRef.current !== gen) return;
         ticks += 1;
         void probe(sessionId)
           .then((s) => {
+            // 慢 probe 在终态/新 run 之后才回来（或同一轮晚于 done）：丢弃，
+            // 否则会把已停表的一行写回 running:true 或盖掉新 key 的状态。
+            if (genRef.current !== gen) return;
             const { text, done } = readProbe(s);
             if (done) {
               setSession({ key, run: { text, running: false } });
@@ -154,6 +162,7 @@ export function useActionSession() {
             setSession({ key, run: { text, running: true } });
           })
           .catch((e) => {
+            if (genRef.current !== gen) return;
             setSession({
               key,
               run: { text: errMessage(e, "查询进度失败"), running: false },
@@ -174,15 +183,17 @@ export function useActionSession() {
       fallback = "提交失败",
     ) => {
       stop();
+      const gen = genRef.current;
       setSession({ key, run: { text: "正在提交…", running: true } });
       try {
         const res = await start();
+        if (genRef.current !== gen) return;
         if (res.sessionId != null) {
           setSession({
             key,
             run: { text: res.text || "已提交，正在执行…", running: true },
           });
-          poll(key, res.sessionId, probe);
+          poll(key, res.sessionId, probe, gen);
         } else {
           setSession({
             key,
@@ -193,6 +204,7 @@ export function useActionSession() {
           });
         }
       } catch (e) {
+        if (genRef.current !== gen) return;
         setSession({
           key,
           run: { text: errMessage(e, fallback), running: false },

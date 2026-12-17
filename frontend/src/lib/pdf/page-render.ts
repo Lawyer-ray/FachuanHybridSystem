@@ -26,7 +26,8 @@ export async function renderPdfPage(
 ): Promise<HTMLCanvasElement> {
   const page = await pdf.getPage(pageNum)
   const base = page.getViewport({ scale: 1 })
-  const quarterTurn = totalRotation(page.rotate, rotation) % 180 !== 0
+  // base 已按 page.rotate 取好宽高，只有叠加的 rotation 增量是 90/270 时才再换一次边
+  const quarterTurn = totalRotation(0, rotation) % 180 !== 0
   const baseWidth = quarterTurn ? base.height : base.width
   const scale = targetWidth / baseWidth
   const viewport = page.getViewport({ scale, rotation: totalRotation(page.rotate, rotation) })

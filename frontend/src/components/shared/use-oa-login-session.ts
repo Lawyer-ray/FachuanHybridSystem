@@ -72,36 +72,45 @@ export function useOaLoginSession({
     let timer: number | undefined
 
     const poll = async () => {
+      let next: OaLoginStatus
       try {
-        const next = await getOaLoginStatus()
-        if (cancelled) return
-        setStatus(next)
-        if (next.state === 'success') {
-          successRef.current()
-          return
-        }
-        if (next.state === 'failed') return
+        next = await getOaLoginStatus()
       } catch (e) {
         if (cancelled) return
         setError(errMessage(e, '查不到登录状态'))
+        // 瞬时网络错误不能让轮询永久停摆：下一拍继续查，error 在成功后清掉
+        timer = window.setTimeout(() => void poll(), POLL_MS)
         return
       }
+      if (cancelled) return
+      setStatus(next)
+      setError('')
+      if (next.state === 'success') {
+        // 回调放在 try 之外：onSuccess 自身抛错不能被当成「查不到登录状态」
+        successRef.current()
+        return
+      }
+      if (next.state === 'failed') return
       timer = window.setTimeout(() => void poll(), POLL_MS)
     }
 
     void (async () => {
+      let started: OaLoginStatus
       try {
-        const started = await startOaLogin()
-        if (cancelled) return
-        setStatus(started)
-        if (started.state === 'success') {
-          successRef.current()
-          return
-        }
-        timer = window.setTimeout(() => void poll(), POLL_MS)
+        started = await startOaLogin()
       } catch (e) {
         if (!cancelled) setError(errMessage(e, '没能拉起 OA 登录窗口'))
+        return
       }
+      if (cancelled) return
+      setStatus(started)
+      setError('')
+      if (started.state === 'success') {
+        // 回调放在 try 之外：onSuccess 自身抛错不能被当成「没能拉起 OA 登录窗口」
+        successRef.current()
+        return
+      }
+      timer = window.setTimeout(() => void poll(), POLL_MS)
     })()
 
     return () => {
@@ -126,16 +135,24 @@ export function useOaLoginSession({
     setRestarting(true)
     setError('')
     setStuck(false)
+    let next: OaLoginStatus | null = null
     try {
       // 必须带 `restart`：只发裸 POST，卡死的那个会话线程还活着，后端会原样把旧状态返回来
-      const next = await startOaLogin({ restart: true })
-      setStatus(next)
-      if (next.state !== 'success') setEpoch((n) => n + 1)
+      next = await startOaLogin({ restart: true })
     } catch (e) {
       setError(errMessage(e, '没能重新拉起登录窗口'))
     } finally {
       setRestarting(false)
     }
+    if (!next) return
+    setStatus(next)
+    setError('')
+    if (next.state === 'success') {
+      // 与初次 start / poll 的 success 分支一致：必须回调调用方重查利冲
+      successRef.current()
+      return
+    }
+    setEpoch((n) => n + 1)
   }, [])
 
   return {

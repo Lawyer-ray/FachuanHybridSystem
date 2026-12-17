@@ -53,11 +53,36 @@ function pagesOfSegment(seg: Pick<Segment, 'refs'>): Set<number> {
 }
 
 /**
+ * 同一页号来自两个源时合并质量对象：列表取并集、按页字典逐键合并（同键后到源覆盖）。
+ *
+ * 不能整对象 `set` 覆盖：B 源同页号有 quality 对象但不含图形页时，会把 A 源的
+ * 图形 / 证件 / 稀疏信号整块抹掉。
+ */
+function mergeQuality(a: PageQuality, b: PageQuality): PageQuality {
+  const pages = (x?: number[], y?: number[]): number[] | undefined =>
+    x || y ? [...new Set([...(x ?? []), ...(y ?? [])])] : undefined
+  const map = <T>(x?: Record<string, T>, y?: Record<string, T>): Record<string, T> | undefined =>
+    x || y ? { ...x, ...y } : undefined
+  return {
+    graphic_pages: pages(a.graphic_pages, b.graphic_pages),
+    sparse_pages: pages(a.sparse_pages, b.sparse_pages),
+    blank_pages: pages(a.blank_pages, b.blank_pages),
+    ocr_failed_pages: pages(a.ocr_failed_pages, b.ocr_failed_pages),
+    no_bbox_pages: pages(a.no_bbox_pages, b.no_bbox_pages),
+    sources_by_page: map(a.sources_by_page, b.sources_by_page),
+    no_bbox_reason: map(a.no_bbox_reason, b.no_bbox_reason),
+    details: map(a.details, b.details),
+    doc_hints: map(a.doc_hints, b.doc_hints),
+    doc_missing: map(a.doc_missing, b.doc_missing),
+  }
+}
+
+/**
  * 段内每个页号对应的**源**质量：逐条按 `ref.mi` 查槽。
  *
  * 跨源合并段不能取第一个 ref 的 mi，也不能拿页号去全局比：页号各自从 1 开始，
  * A 份的 P5 信号会贴到 B 份的 P5 上。条目的唯一键仍是页号（`ReviewItem.page`），
- * 所以同一页号来自两个源时后到的源覆盖前者——与「同一页不列两条一样的项」同口径。
+ * 所以同一页号来自两个源时合并两者的信号——与「同一页不列两条一样的项」同口径。
  */
 function qualityByPageOf(
   seg: Pick<Segment, 'refs'>,
@@ -68,7 +93,9 @@ function qualityByPageOf(
   for (const ref of seg.refs) {
     if (!isPage(ref.p)) continue
     const quality = qualityOf(byMi, ref.mi)
-    if (quality) out.set(ref.p, quality)
+    if (!quality) continue
+    const prev = out.get(ref.p)
+    out.set(ref.p, prev ? mergeQuality(prev, quality) : quality)
   }
   return out
 }

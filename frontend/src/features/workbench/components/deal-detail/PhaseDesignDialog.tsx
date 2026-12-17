@@ -53,7 +53,13 @@ export function PhaseDesignDialog({
   // 渲染期 —— Dialog 关闭时内容不渲染，首帧闪旧草稿的问题不存在。
   const seedRef = useRef<PhaseNode[] | null>(null)
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      // Radix Esc/遮罩关闭（或父组件直接关窗）不走手工关闭按钮，也要清 seeded：
+      // 否则 seed 为 null 时 seedRef.current === seed 会让下次打开提前 return，
+      // 取消的草稿残留、不按最新 tree 重新起稿
+      setSeeded(false)
+      return
+    }
     // Bot 刚写回一版：即使弹窗已经开着，也要用它重起稿（否则律师看不到改动）
     if (seeded && seedRef.current === seed) return
     const base = seed && seed.length > 0 ? seed : tree

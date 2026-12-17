@@ -107,9 +107,21 @@ export function NewPartyForm({
   const isLegal = clientType === 'legal'
   const canSubmit = name.trim() !== '' && !recognizing && !(isLegal && legalRep.trim() === '')
 
+  /** 换类型时清掉语义随类型变化的字段：证件号（身份证号 ↔ 信用代码）与自然人没有的法代 */
+  function changeClientType(next: PartyClientType) {
+    if (next !== clientType) {
+      if ((next === 'natural') !== isNatural) setIdNumber('')
+      if (next === 'natural') {
+        setLegalRep('')
+        setLegalRepId('')
+      }
+    }
+    setClientType(next)
+  }
+
   /** 识别结果只做预填：手选过类型之后证件不许再改它（营业执照 → 法人只兜默认） */
   function fillFromDoc(mapped: PartyFromIdDoc) {
-    if (mapped.clientType && !typeTouched) setClientType(mapped.clientType)
+    if (mapped.clientType && !typeTouched) changeClientType(mapped.clientType)
     if (mapped.name) setName(mapped.name)
     if (mapped.idNumber) setIdNumber(mapped.idNumber)
     if (mapped.phone) setPhone(mapped.phone)
@@ -132,8 +144,8 @@ export function NewPartyForm({
           onSubmit({
             name: name.trim(),
             clientType,
-            ...(legalRep.trim() ? { legalRepresentative: legalRep.trim() } : {}),
-            ...(legalRepId.trim() ? { legalRepresentativeIdNumber: legalRepId.trim() } : {}),
+            ...(!isNatural && legalRep.trim() ? { legalRepresentative: legalRep.trim() } : {}),
+            ...(!isNatural && legalRepId.trim() ? { legalRepresentativeIdNumber: legalRepId.trim() } : {}),
             ...(idNumber.trim() ? { idNumber: idNumber.trim() } : {}),
             ...(phone.trim() ? { phone: phone.trim() } : {}),
             ...(address.trim() ? { address: address.trim() } : {}),
@@ -177,7 +189,7 @@ export function NewPartyForm({
                 type="button"
                 aria-pressed={clientType === o.value}
                 onClick={() => {
-                  setClientType(o.value)
+                  changeClientType(o.value)
                   setTypeTouched(true)
                 }}
                 className={

@@ -152,6 +152,7 @@ export function FolderOrganizeDialog({
               setDrafts(null)
             }}
             aria-label="整理哪个文件夹"
+            disabled={loading}
             className="h-9 min-w-0 flex-1 rounded-ctl border border-input bg-background px-2 text-body"
           >
             {options.map((o) => (

@@ -82,8 +82,10 @@ export function AttachmentStrip({
   attachments: InboxAttachment[]
   onPreview: (index: number) => void
 }) {
+  // 行内整行「打开抽屉」是 absolute inset-0 z-0 的拉伸按钮；附件条必须
+  // 自己定位并抬高层序，否则非定位内容会被拉伸按钮压住，点缩略图命中的是行本身
   return (
-    <ul className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+    <ul className="relative z-10 mt-2 flex gap-1.5 overflow-x-auto pb-1">
       {attachments.map((att, index) => (
         <li key={att.part_index} className="flex-none">
           <button

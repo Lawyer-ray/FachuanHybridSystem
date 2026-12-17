@@ -58,7 +58,9 @@ export function useDeskRing(params: {
   // 有卡片才需要 ring；也是 PackGrid（grid / ring 节点）已渲染的信号
   const hasCards = visible.length > 0
 
-  // 订阅：节点就绪后建立一次；卡片从有到无再到有才会重建
+  // 订阅：节点就绪后建立一次；卡片从有到无再到有、或切页签重挂 PackGrid
+  // （key={stage}，grid/wrap/ring 全换成新节点）时必须重建订阅。
+  // 只看 refs 不够：ref 对象本身不变，闭包会一直观察已卸载的旧节点。
   useEffect(() => {
     if (!enabled) return
     if (!hasCards) return
@@ -86,7 +88,7 @@ export function useDeskRing(params: {
       grid.removeEventListener('transitionend', paint)
       grid.removeEventListener('animationend', paint)
     }
-  }, [enabled, hasCards, gridRef, wrapRef, ringRef])
+  }, [enabled, hasCards, tab, gridRef, wrapRef, ringRef])
 
   // sel / 列表 / 页签变化 → 只重绘一次（不重订阅）
   useEffect(() => {

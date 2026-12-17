@@ -28,7 +28,7 @@ import { errMessage } from '@/lib/errors'
 
 import { createPropertyClue, getPropertyClueTemplate, updatePropertyClue } from '../../api'
 import type { PropertyClue } from '../../types'
-import { CLUE_TYPES, CLUE_TYPE_LABEL, toClueType, type ClueType } from './property-clue-types'
+import { CLUE_TYPES, CLUE_TYPE_LABEL, isClueType, toClueType, type ClueType } from './property-clue-types'
 
 /**
  * 模板是后端的一张静态字典（`_CONTENT_TEMPLATES`）：同一次会话里同一类型只值得取一次。
@@ -63,7 +63,8 @@ export function PropertyClueForm({
   /** 保存成功后调：父级负责失效列表缓存并通知外层 */
   onSaved: () => void
 }) {
-  const [clueType, setClueType] = useState<ClueType>('bank')
+  // string 而非 ClueType：编辑时可能是后端新增、前端还没发版的 clue_type，得原样留着
+  const [clueType, setClueType] = useState<string>('bank')
   const [content, setContent] = useState('')
   const [error, setError] = useState('')
   const [templateFailed, setTemplateFailed] = useState(false)
@@ -90,14 +91,15 @@ export function PropertyClueForm({
   useEffect(() => {
     // 作废在途的模板请求：上一次打开没回来的响应不能写进这一次的表单
     templateSeq.current += 1
-    const initial = toClueType(clue?.clue_type)
-    setClueType(initial)
+    // 编辑既有线索时原样用它的 clue_type：toClueType 会把未知值归一成 bank，
+    // 而保存是全量 PUT，原类型就被静默改写成银行账户了
+    setClueType(clue == null ? 'bank' : clue.clue_type)
     setContent(clue?.content ?? '')
     setError('')
     setTemplateFailed(false)
     lastTemplate.current = ''
     // 编辑不预填：那份内容已经是律师写好的
-    if (clue == null) void applyTemplate(initial)
+    if (clue == null) void applyTemplate('bank')
   }, [clue, applyTemplate])
 
   const save = useMutation({
@@ -160,6 +162,8 @@ export function PropertyClueForm({
                 {CLUE_TYPE_LABEL[type]}
               </option>
             ))}
+            {/* 后端新增类型而前端还没发版：原样列出，保存时把原值写回去（不吞成银行账户） */}
+            {isClueType(clueType) ? null : <option value={clueType}>{clueType}</option>}
           </select>
         </label>
 
