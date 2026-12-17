@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { formatBytes } from '@/lib/format'
 import { errMessage } from '@/lib/errors'
+import { saveBlob } from '@/lib/download'
 import { downloadResultFile, getLinkInfo, listUploadedFiles, uploadFiles } from '../api'
 import { ROUTES } from '@/app/paths'
 import { ACCEPT_ATTR, CLOSED_STATE_TEXT, MAX_ARCHIVE_MB, MAX_SINGLE_FILE_MB } from '../constants'
@@ -88,10 +89,16 @@ export function ClientUploadPage() {
     setError('')
     try {
       const result = await uploadFiles(token, files, remark, setProgress)
-      setUploaded(await listUploadedFiles(token))
       setDoneCount(result.files.length)
       setFiles([])
       setRemark('')
+      // 名录回读是辅助信息：上传已入账并扣额度，回读失败（限流/网络抖动）
+      // 不能再落进上传失败提示，否则客户重试会重复上传、重复扣容量
+      try {
+        setUploaded(await listUploadedFiles(token))
+      } catch {
+        /* 保留原已传清单即可，不影响本次提交成功 */
+      }
     } catch (e) {
       setError(errMessage(e, '上传失败，请重试'))
     } finally {
@@ -105,12 +112,7 @@ export function ClientUploadPage() {
       setDownloadError('')
       try {
         const blob = await downloadResultFile(token, item.filename)
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = item.filename
-        a.click()
-        URL.revokeObjectURL(url)
+        saveBlob(blob, item.filename)
       } catch (e) {
         setDownloadError(errMessage(e, '下载失败，请重试'))
       } finally {

@@ -11,7 +11,8 @@ export type LaunchPhase = 'idle' | 'uploading' | 'ready' | 'error'
 /** 一次识别的结果：立场选项的来源 + 后续 confirmParty 复用的 taskId */
 export interface LaunchRecognized {
   taskId: string
-  parties: Record<string, string>
+  /** 未识别出任何一方时为 null，让调用方已知的 parties 兜底生效 */
+  parties: Record<string, string> | null
   /** 用委托客户名自动推荐的我方立场；匹配不上为 null（让律师自己选） */
   party: PartyKey | null
 }
@@ -152,7 +153,11 @@ function toRecognized(task: UploadedTask, clientName?: string): LaunchRecognized
     if (v?.trim()) found[k] = v.trim()
   }
   // 自动推荐我方：用委托客户名去匹配某一方；匹配不上就留空让律师选
-  return { taskId: task.task_id, parties: found, party: recommendParty(found, clientName) }
+  return {
+    taskId: task.task_id,
+    parties: Object.keys(found).length > 0 ? found : null,
+    party: recommendParty(found, clientName),
+  }
 }
 
 /** 从 cache 里那条上传记录派生阶段（pending / error / success → 三态） */

@@ -11,7 +11,7 @@
  * 那份是同一套规则的两份拷贝，改一处漏一处。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 
 import {
   formatShortSeconds,
@@ -23,11 +23,24 @@ import {
   tokensPerSecond,
 } from '../domain'
 import { useCopilot } from '../store'
+import type { TurnStats } from '../types'
 
 export function TurnStatsView() {
   const streaming = useCopilot((s) => s.streaming)
   const stats = useCopilot((s) => s.turnStats)
+  const sessionId = useCopilot((s) => s.sessionId)
   const [rate, setRate] = useState(0)
+  // 切会话后藏住切换前那份 turnStats（store 的 switchSession 不清它）：自这次切换起
+  // turnStats 引用没换过就说明还是上一个会话的账；下一轮重置/更新后引用变化即恢复显示。
+  const [scoped, setScoped] = useState<{ sessionId: string | null; stale: TurnStats | null }>({
+    sessionId,
+    stale: null,
+  })
+
+  useLayoutEffect(() => {
+    if (sessionId === scoped.sessionId) return
+    setScoped({ sessionId, stale: stats })
+  }, [sessionId, scoped.sessionId, stats])
 
   // 实时速度在 interval 回调里算（渲染期不得调用 Date.now 这类非纯函数）
   useEffect(() => {
@@ -38,6 +51,7 @@ export function TurnStatsView() {
     return () => clearInterval(timer)
   }, [streaming])
 
+  if (scoped.stale === stats) return null
   if (streaming) {
     if (rate <= 0 && stats.estTokens === 0) return null
     return <span className="tabular-nums">≈ {formatSpeed(rate)} tok/s</span>

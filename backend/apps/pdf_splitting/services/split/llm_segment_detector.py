@@ -65,7 +65,8 @@ _WALL_TIMEOUT_SECONDS = 480
 # ── 边界二审（P2-9a）────────────────────────────────────────────
 # 只读边界两侧整页全文，输出一个动作，所以预算比主分段小一个量级。
 # 单侧全文上限：实测页字符数 p50=590、p90=3373、max=18516（被拍平的表格页）。
-# 4000 字覆盖 p90 以上，再长就截尾——二审看的是衔接处，不是整页每一行。
+# 4000 字覆盖 p90 以上，再长就**首尾各留一半**：二审看的是衔接处，右页看开头，
+# 左页还看结尾（未完句 / 落款 / 序号连续性都落在页尾），只截尾等于把判据删掉。
 _BOUNDARY_REVIEW_PAGE_CHARS = 4000
 _BOUNDARY_REVIEW_MAX_TOKENS = 600
 _BOUNDARY_REVIEW_REQUEST_SECONDS = 60
@@ -451,7 +452,10 @@ def _review_page_text(text: str) -> str:
         return "（未取到文字）"
     if len(body) <= _BOUNDARY_REVIEW_PAGE_CHARS:
         return body
-    return f"{body[:_BOUNDARY_REVIEW_PAGE_CHARS]}\n……（本页过长，后续省略）……"
+    half = _BOUNDARY_REVIEW_PAGE_CHARS // 2
+    head = body[:half]
+    tail = body[-half:]
+    return f"{head}\n……（本页过长，后续省略中段，页尾保留）……\n{tail}"
 
 
 def parse_boundary_verdict(raw_text: str) -> str | None:

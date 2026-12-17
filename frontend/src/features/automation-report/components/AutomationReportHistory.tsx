@@ -85,7 +85,9 @@ export function AutomationReportHistory({
                   onClick={() => {
                     const href = r.items[0]?.href
                     const hasMaterials = r.items.some((i) => i.kind === 'download' || i.kind === 'material')
-                    if (hasMaterials) {
+                    // 与首页卡的 opensDrawer 同口径：条目多于一条时列表只装得下 items[0]，
+                    // 第 2 条起只能靠抽屉可达（无 href 的纯待办行也需要抽屉才点得动）
+                    if (hasMaterials || r.items.length > 1) {
                       onOpenDetail(r)
                       return
                     }

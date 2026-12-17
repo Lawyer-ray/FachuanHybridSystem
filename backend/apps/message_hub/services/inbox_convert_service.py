@@ -58,6 +58,21 @@ CONVERT_ERROR_TYPES: tuple[type[BaseException], ...] = (
 )
 
 
+class _SourceAttachmentFile(ContentFile):
+    """带 content_type 的 ContentFile。
+
+    ContentFile 没有 content_type 属性，而 save_upload_files_as_metas 用
+    getattr(uploaded, "content_type", None) 落 meta：不挂上原附件的 MIME，转出的
+    材料包会被存成 application/octet-stream，PDF/图片失去 inline 预览。
+    """
+
+    content_type: str
+
+    def __init__(self, content: bytes, name: str, content_type: str) -> None:
+        super().__init__(content, name=name)
+        self.content_type = content_type
+
+
 def _download_source_attachment(msg: InboxMessage, part_index: int, filename: str) -> ContentFile:
     """按来源 fetcher 取附件字节，包成 ContentFile（default_storage.save 只认它）。
 
@@ -68,8 +83,12 @@ def _download_source_attachment(msg: InboxMessage, part_index: int, filename: st
     from apps.message_hub.services import get_fetcher
 
     fetcher = get_fetcher(msg.source.source_type)
-    content, served_name, _content_type = fetcher.download_attachment(msg.source, msg.message_id, part_index)
-    return ContentFile(content, name=served_name or filename or f"attachment_{part_index}")
+    content, served_name, content_type = fetcher.download_attachment(msg.source, msg.message_id, part_index)
+    return _SourceAttachmentFile(
+        content,
+        name=served_name or filename or f"attachment_{part_index}",
+        content_type=content_type or "application/octet-stream",
+    )
 
 
 def _resolve_uploader(uploaded_by: Any) -> Any:

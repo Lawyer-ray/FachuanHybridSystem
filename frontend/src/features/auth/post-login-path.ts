@@ -22,6 +22,11 @@ import { ROUTES } from '@/app/paths'
  */
 export function isSameOriginPath(path: unknown): path is string {
   if (typeof path !== 'string' || !path.startsWith('/')) return false
+  // 浏览器解析 URL 前会剥除 tab/换行等控制字符：`/\t/evil.com` 等价 `//evil.com`
+  for (let i = 0; i < path.length; i += 1) {
+    const code = path.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return false
+  }
   if (path.startsWith('//') || path.includes('\\')) return false
   if (path === ROUTES.login || path.startsWith(`${ROUTES.login}?`) || path.startsWith(`${ROUTES.login}#`)) {
     return false

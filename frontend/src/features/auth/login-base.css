@@ -5,7 +5,11 @@
    在 login.css 入口内联（构建期 @import 合并，级联顺序见入口）。
    ============================================================ */
 
-.fc-auth {
+/* 色板变量住在 .fc-auth；但绑定弹窗经 Radix Portal 挂到 body，不在该作用域内，
+   所以弹窗复用的面板根节点 .fc-qr / .fc-redirect 也要各自携带同一套色板。 */
+.fc-auth,
+.fc-qr,
+.fc-redirect {
   /* 白底色板：暖灰阶 + 深黄铜点缀。
      对比度刻意收紧：ink-2 ≈ 7:1（正文/标签），ink-3 ≈ 3.5:1（仅装饰性微标），
      灰阶一旦过浅，白底上中文会直接「发虚」。 */
@@ -17,7 +21,9 @@
   --line: #e5e2da;
   --line-strong: #cdc9bd;
   --accent: #9a7824;
+}
 
+.fc-auth {
   color-scheme: light;
   min-height: 100dvh;
   display: flex;

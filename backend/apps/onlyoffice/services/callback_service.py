@@ -258,11 +258,18 @@ def record_save_dropped(session: EditorSession, status: int) -> None:
 def load_session_by_key(key: str) -> EditorSession | None:
     """按回调里的 key 找会话。
 
-    多用户同开同一文档时 key 相同、可能匹配多条（各会话都记录过它）；
-    取最近更新的那条即可——落盘的是 DS 协同会话内容，与哪个用户触发
-    保存无关，task 是同一个。
+    多用户同开同一文档时 key 相同、可能匹配多条（各会话都记录过它），
+    落盘内容（DS 协同会话）与哪个用户触发保存无关；但 `pending_save_as_name`
+    与 `user` 是**按用户**存的行级字段：任取「最近更新」那行会让别人的刷新
+    把已登记的另存意图挤掉（回调按空意图原地覆盖原稿，不可逆）。
+    因此优先选带未消费另存意图的那一行（有意图的那一方生效），没有意图时
+    才取最近更新的那条。
     """
-    return EditorSession.objects.filter(document_key=key).order_by("-updated_at").first()
+    sessions = EditorSession.objects.filter(document_key=key)
+    return (
+        sessions.exclude(pending_save_as_name="").order_by("-updated_at").first()
+        or sessions.order_by("-updated_at").first()
+    )
 
 
 def _download_edited_docx(url: str) -> bytes:
@@ -324,48 +331,73 @@ def handle_save_callback(session: EditorSession, url: str, status: int) -> bool:
         return True
     try:
         data = _download_edited_docx(url)
-        # S36-01（2026-11-23 二轮审计）：原实现漏传 `task_type`，按默认
-        # "contract_review" 过滤——folder 域的会话（`contract_folder` / `case_folder`）
-        # 查不到行 → max() 恒为 None → 保存后 document_key 永不轮换（DS 一直用旧缓存）。
-        # 现在与同函数的 `_current_output_file` / `_doc_external_seq` 同口径带上域。
-        new_saved_version = _doc_saved_version(session.task_id, session.task_type) + 1
-        old_output = _current_output_file(session.task_id, session.task_type)
-        # 落盘目标交给业务域钩子（新增业务域不用改本函数）：
-        # review 域改任务产物、folder 域覆写原文件（或按一次性意图另存，
-        # 意图由钩子在**成功落盘后**自行清空——失败时绝不能清，否则 DS
-        # 重试那一次就降级成原地覆盖，把原稿改了）
-        saved_name = domain.adopt_edited(session, data, new_saved_version)
+        with transaction.atomic():
+            # 锁住该文档的全部会话行（与 bump_external_write 的更新集合一致）：
+            # 复核代次 → 落盘 → 推进会话期间，外部写入的 UPDATE 会排队等待，
+            # 不会出现「判过 stale 之后才抬代次」的竞态窗口。
+            locked = list(
+                EditorSession.objects.select_for_update()
+                .filter(task_type=session.task_type, task_id=session.task_id)
+                .order_by("pk")
+            )
+            locked_session = next((row for row in locked if row.pk == session.pk), None)
+            if locked_session is None:
+                logger.warning("OnlyOffice 保存回写失败：会话已不存在 key=%s", session.document_key)
+                return False
+            session = locked_session
+            # 下载最长 60s：期间 AI 划词直改可能经 bump_external_write 抬过代次。
+            # 落盘前必须按最新文档代次再复核一次 stale，否则旧画布会静默覆盖
+            # 这段窗口里刚落的 AI 修订。
+            if stale_canvas_reason(session):
+                logger.warning(
+                    "忽略过期画布的保存回调（下载期间发生外部写入）: task=%s key=%s",
+                    session.task_id,
+                    session.document_key,
+                )
+                record_save_dropped(session, status)
+                return True
+            checked_doc_seq = _doc_external_seq(session.task_id, session.task_type)
+            # S36-01（2026-11-23 二轮审计）：原实现漏传 `task_type`，按默认
+            # "contract_review" 过滤——folder 域的会话（`contract_folder` / `case_folder`）
+            # 查不到行 → max() 恒为 None → 保存后 document_key 永不轮换（DS 一直用旧缓存）。
+            # 现在与同函数的 `_current_output_file` / `_doc_external_seq` 同口径带上域。
+            new_saved_version = _doc_saved_version(session.task_id, session.task_type) + 1
+            old_output = _current_output_file(session.task_id, session.task_type)
+            # 落盘目标交给业务域钩子（新增业务域不用改本函数）：
+            # review 域改任务产物、folder 域覆写原文件（或按一次性意图另存，
+            # 意图由钩子在**成功落盘后**自行清空——失败时绝不能清，否则 DS
+            # 重试那一次就降级成原地覆盖，把原稿改了）
+            saved_name = domain.adopt_edited(session, data, new_saved_version)
+            session.prev_output_file = old_output or ""
+            session.saved_version = new_saved_version
+            session.document_key = make_document_key(session.source_path, session.version, new_saved_version)
+            session.last_callback_status = status
+            session.last_saved_at = timezone.now()
+            # 只登记落盘前复核过的那一代（持锁期间不会被外部写入推进）。
+            # 绝不能重新读最新代次：若有窗口外的外写，把 canvas_seq 对齐到
+            # 新代次会把守门人误标为已同步，旧画布下次仍能覆盖 AI 修订。
+            session.canvas_seq = checked_doc_seq
+            # 意图是否已清由业务域钩子决定（另存成功才清、原地覆盖域恒为空串）；
+            # 这里显式带上字段，是因为上面用的是整行 save()，若内存对象与库里
+            # 不一致（失败分支 refresh 过），不带就可能把旧值写回去
+            session.save(
+                update_fields=[
+                    "prev_output_file",
+                    "saved_version",
+                    "document_key",
+                    "last_callback_status",
+                    "last_saved_at",
+                    "canvas_seq",
+                    "pending_save_as_name",
+                    "updated_at",
+                ]
+            )
     except Exception:
         logger.warning("OnlyOffice 保存回写失败（DS 会重试）: key=%s", session.document_key, exc_info=True)
         # 内存对象可能已被钩子改了一半（如另存失败前已清意图），
         # 回库里读一遍，避免后续 save() 把错误状态写回数据库
         session.refresh_from_db(fields=["pending_save_as_name"])
         return False
-
-    with transaction.atomic():
-        session.prev_output_file = old_output or ""
-        session.saved_version = new_saved_version
-        session.document_key = make_document_key(session.source_path, session.version, new_saved_version)
-        session.last_callback_status = status
-        session.last_saved_at = timezone.now()
-        # 本次落盘成功 = 磁盘与这份画布已一致：把快照推到文档级，
-        # 之后自己的保存不会再被当成旧画布（而别人的旧画布仍然会被拦）。
-        session.canvas_seq = _doc_external_seq(session.task_id, session.task_type)
-        # 意图是否已清由业务域钩子决定（另存成功才清、原地覆盖域恒为空串）；
-        # 这里显式带上字段，是因为上面用的是整行 save()，若内存对象与库里
-        # 不一致（失败分支 refresh 过），不带就可能把旧值写回去
-        session.save(
-            update_fields=[
-                "prev_output_file",
-                "saved_version",
-                "document_key",
-                "last_callback_status",
-                "last_saved_at",
-                "canvas_seq",
-                "pending_save_as_name",
-                "updated_at",
-            ]
-        )
     logger.info(
         "OnlyOffice 保存回写完成: task=%s v%d -> %s（旧产物留档 %s）",
         session.task_id,

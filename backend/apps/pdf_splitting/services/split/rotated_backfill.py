@@ -71,7 +71,9 @@ REASON_LAYOUT_KEPT = "layout_kept"
 #:
 #: 回写 ``pages.json`` 时按这个清单逐字段写回（见 ``service._write_back_pages``）：
 #: 正文与它的派生物（normalized / head / 规则候选分）必须一起换，否则规则分段看到的
-#: 是「新正文 + 旧候选分」。``layout_title`` 跟着 ``layout`` 一起换，不留旧标题。
+#: 是「新正文 + 旧候选分」。``layout_title`` 跟着 ``layout`` 一起换，不留旧标题；
+#: ``layout_signals`` 同样必须跟着换——摘要/切点优先读信号而不是正文，留着旧信号
+#: 等于让下游继续吃旧（MinerU 乱码页）版面的 body_text/title/mid_page_cuts。
 BACKFILL_FIELDS: tuple[str, ...] = (
     "text",
     "normalized_text",
@@ -79,6 +81,7 @@ BACKFILL_FIELDS: tuple[str, ...] = (
     "top_candidates",
     "layout",
     "layout_title",
+    "layout_signals",
     "source_method",
     "ocr_failed",
 )
@@ -201,7 +204,9 @@ def apply_backfill(
     留着 True 会让下游把它当成「未取到文字」。
 
     无块时 ``layout`` 与 ``layout_title`` **一个字节都不写**（连对象引用都不换），
-    这是「正文换了、框还是原来的」那条路径的唯一实现。
+    这是「正文换了、框还是原来的」那条路径的唯一实现。``layout_signals`` 不在此列：
+    有块时用 VL 版面重算出的新信号；无块时 ``fresh.layout_signals`` 为 None，清掉旧
+    版面信号，让摘要/切点退回按新正文处理，而不是继续读旧乱码版面的信号。
     """
     wanted = set(plan.applied)
     for page in pages:
@@ -224,6 +229,7 @@ def apply_backfill(
         page.top_candidates = fresh.top_candidates
         page.ocr_failed = fresh.ocr_failed
         page.source_method = fresh.source_method
+        page.layout_signals = fresh.layout_signals
         if layout is not None:
             page.layout = fresh.layout
             page.layout_title = fresh.layout_title

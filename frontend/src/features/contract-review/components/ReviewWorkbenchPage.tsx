@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { projectDetail } from '@/app/paths'
 import { useNavigate, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -49,6 +49,10 @@ export function ReviewWorkbenchPage() {
   const navigate = useNavigate()
   const { items, isLoading, error, busyId, pendingCount, decide } = useRevisions(taskId ?? null)
   const [mode, setMode] = useState<ReviewEditorMode>('review')
+  /** 画布里有未保存的手工修改（DS onDocumentStateChange）；返回 / 关页前要拦一下 */
+  const [dirty, setDirty] = useState(false)
+  /** 脏着点「返回项目」时先弹确认，不直接卸载页面 */
+  const [confirmLeave, setConfirmLeave] = useState(false)
   /**
    * 当前选区（来自 OnlyOffice 插件桥）。
    *
@@ -159,6 +163,25 @@ export function ReviewWorkbenchPage() {
     saveFinalCopy()
   }, [pendingCount, saveFinalCopy])
 
+  /** 关页签/刷新最后一道提醒（页面内返回走确认弹窗，浏览器原生关闭只能靠 beforeunload） */
+  useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
+
+  const backToProject = useCallback(() => {
+    if (dirty) {
+      setConfirmLeave(true)
+      return
+    }
+    void navigate(projectDetail(projectId))
+  }, [dirty, navigate, projectId])
+
   if (!taskId) {
     return <CenterHint text="缺少审查任务 ID" />
   }
@@ -170,9 +193,7 @@ export function ReviewWorkbenchPage() {
         <button
           type="button"
           className="inline-flex h-[31px] items-center gap-1.5 rounded-card border border-border bg-card px-2.5 text-small font-[550] text-secondary-foreground transition-colors hover:bg-secondary"
-          onClick={() => {
-            void navigate(projectDetail(projectId))
-          }}
+          onClick={backToProject}
         >
           <ArrowLeft className="size-3.5" />
           返回项目
@@ -239,8 +260,14 @@ export function ReviewWorkbenchPage() {
             fileName={fileName}
             mode={mode}
             version={contentVersion}
+            onDirtyChange={setDirty}
             onPluginMessage={(msg: PluginBridgeMessage) => {
-              if (msg.type === 'selection' && msg.explicit) setSelection(msg.text ?? '')
+              if (msg.type === 'selection' && msg.explicit) {
+                setSelection(msg.text ?? '')
+                // 律师主动框选新选区：清掉左栏「定位」带进来的原文，否则右栏
+                // effectiveSelection 永远优先 autoPrompt，新选区被永久遮蔽
+                setAutoPrompt(null)
+              }
             }}
           />
         </div>
@@ -275,6 +302,23 @@ export function ReviewWorkbenchPage() {
           )}
         </aside>
       </div>
+
+      <AlertDialog open={confirmLeave} onOpenChange={setConfirmLeave}>
+        <AlertDialogContent className="max-w-none sm:max-w-[360px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>还有未保存的修改</AlertDialogTitle>
+            <AlertDialogDescription>
+              文档里手工修改的内容尚未保存，离开后这些修改会丢失。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>继续编辑</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void navigate(projectDetail(projectId))}>
+              放弃修改并返回
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={confirmFinalize} onOpenChange={setConfirmFinalize}>
         <AlertDialogContent className="max-w-none sm:max-w-[360px]">

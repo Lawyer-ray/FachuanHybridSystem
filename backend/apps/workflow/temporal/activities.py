@@ -295,12 +295,15 @@ async def apply_arrangement(case_id: int, arrangement: list[dict]) -> None:
 
     def _save_all() -> None:
         for (category, side, supervising_authority_id), ordered_type_ids in groups.items():
+            # Temporal worker 无请求用户上下文；案件访问已在启动 workflow 时校验，
+            # 内部回写按开放权限调用（否则 get_case(user=None) 恒抛 ForbiddenError）。
             service.save_group_order(
                 case_id=case_id,
                 category=category,
                 ordered_type_ids=ordered_type_ids,
                 side=side,
                 supervising_authority_id=supervising_authority_id,
+                perm_open_access=True,
             )
 
     await asyncio.to_thread(_save_all)
@@ -420,21 +423,29 @@ except ImportError:
 
 
 @activity.defn
-async def download_litigation_document(document_id: int) -> dict:
-    """下载已生成的诉讼文书
+async def download_litigation_document(case_id: int) -> dict:
+    """生成并返回诉讼文书（起诉状 DOCX）
 
-    通过 LitigationGenerationService 生成文档。
-    该服务是同步的（ORM + 文件 I/O + LLM），用 asyncio.to_thread 防止阻塞。
+    通过 LitigationGenerationService 渲染文档。
+    该服务是同步的（ORM + 文件 I/O + LLM）且只渲染不持久化，用 asyncio.to_thread
+    防止阻塞；字节流以 base64 随步骤输出返回（与 MCP 下载工具同信封），避免步骤
+    报成功却没有任何文书产物。
     """
     import asyncio
+    import base64
 
     from apps.documents.services.generation.litigation_generation_service import LitigationGenerationService
 
     service = LitigationGenerationService()
 
     def _download() -> dict:
-        filename, doc_bytes = service.generate_complaint_document(document_id, skip_llm=False)
-        return {"filename": filename, "size": len(doc_bytes)}
+        filename, doc_bytes = service.generate_complaint_document(case_id, skip_llm=False)
+        return {
+            "filename": filename,
+            "size": len(doc_bytes),
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "data_base64": base64.b64encode(doc_bytes).decode(),
+        }
 
     return await asyncio.to_thread(_download)
 

@@ -18,8 +18,8 @@ logger = logging.getLogger("apps.oa_filing.jtn_case_import")
 # 标签到客户字段的映射规则（顺序优先级）
 _FIELD_RULES: list[tuple[tuple[str, ...], str]] = [
     (("地址",), "address"),
+    (("身份证", "证件号码"), "id_number"),
     (("电话", "号码"), "phone"),
-    (("身份证",), "id_number"),
     (("行业",), "industry"),
     (("法定代表", "负责人", "姓名"), "legal_representative"),
 ]
@@ -220,6 +220,12 @@ class JtnDetailExtractorMixin:  # pragma: no cover
                 current_name = None
                 current_type = None
                 current_category = None
+                group_position: str | None = None
+                group_category: str | None = None
+                name_col: int | None = None
+                type_col: int | None = None
+                id_col: int | None = None
+                phone_col: int | None = None
 
                 for row in rows:
                     try:
@@ -230,6 +236,47 @@ class JtnDetailExtractorMixin:  # pragma: no cover
                         row_text = (await row.inner_text()).strip()
 
                         if "利益冲突" in row_text:
+                            continue
+
+                        cell_texts = [html_parser.normalize_text(await cell.inner_text()) for cell in cells]
+                        labels = [html_parser.normalize_label(text) for text in cell_texts]
+
+                        # 真实 OA 利冲为列式表（分组标题 + 表头 + 数据行），与
+                        # html_parser.extract_conflicts_from_html 同口径解析
+                        if len(cell_texts) == 1 and "类别" in cell_texts[0]:
+                            title = cell_texts[0]
+                            position_match = html_parser._CONFLICT_GROUP_POSITION_RE.search(title)
+                            group_position = (
+                                html_parser.normalize_text(position_match.group(1)) if position_match else ""
+                            )
+                            group_position = group_position or None
+                            category_match = html_parser._CONFLICT_GROUP_CATEGORY_RE.search(title)
+                            group_category = (
+                                html_parser.normalize_text(category_match.group(1)) if category_match else ""
+                            )
+                            group_category = group_category or None
+                            name_col = type_col = id_col = phone_col = None
+                            continue
+
+                        if sum(1 for label in labels if label in html_parser._CONFLICT_TABLE_HEADERS) >= 3:
+                            name_col = labels.index("中文名称") if "中文名称" in labels else None
+                            type_col = labels.index("客户类型") if "客户类型" in labels else None
+                            id_col = labels.index("身份证号码") if "身份证号码" in labels else None
+                            phone_col = labels.index("联系电话") if "联系电话" in labels else None
+                            continue
+
+                        if name_col is not None:
+                            conflict = html_parser._conflict_from_columnar_row(
+                                cell_texts,
+                                name_col=name_col,
+                                type_col=type_col,
+                                id_col=id_col,
+                                phone_col=phone_col,
+                                group_position=group_position,
+                                group_category=group_category,
+                            )
+                            if conflict is not None:
+                                conflicts.append(conflict)
                             continue
 
                         for i in range(0, len(cells) - 1, 2):

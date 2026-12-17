@@ -99,7 +99,8 @@ const fragmentPayload = {fragment_json};
 const width=Math.min(920,document.querySelector('.viz-wrap').clientWidth);
 const height=520;
 const nodes={nodes_str}.map((d,i)=>({{id:d.id||d.label||String(i),label:d.label||d.id||'',category:d.category||'person'}}));
-const edges={edges_str}.map(e=>({{source:e.source,target:e.target,relation:e.relation||''}}));
+const nodeIds=new Set(nodes.map(d=>d.id));
+const edges={edges_str}.map(e=>({{source:e.source,target:e.target,relation:e.relation||''}})).filter(e=>nodeIds.has(e.source)&&nodeIds.has(e.target));
 if(nodes.length===0){{document.getElementById('viz-root').innerHTML='<div style="text-align:center;color:var(--muted);padding:40px;">暂无可视化数据</div>';return;}}
 
 const categories=Array.from(new Set(nodes.map(d=>d.category)));
@@ -190,10 +191,10 @@ items.forEach((d,i)=>{{
   const ac=parseAmt(d.amount_claim),aj=parseAmt(d.amount_judgment);
   if(ac>0||aj>0){{
     const r1=document.createElement('div');r1.className='cmp-bar-row';
-    r1.innerHTML='<span class="cmp-bar-label">主张</span><div class="cmp-bar-track"><div class="cmp-bar cmp-bar-claim" style="width:'+Math.round(ac/maxAmt*100)+'%">'+(d.amount_claim||'')+'</div></div>';
+    r1.innerHTML='<span class="cmp-bar-label">主张</span><div class="cmp-bar-track"><div class="cmp-bar cmp-bar-claim" style="width:'+Math.round(ac/maxAmt*100)+'%">'+escapeHtml(d.amount_claim||'')+'</div></div>';
     bars.appendChild(r1);
     const r2=document.createElement('div');r2.className='cmp-bar-row';
-    r2.innerHTML='<span class="cmp-bar-label">判决</span><div class="cmp-bar-track"><div class="cmp-bar cmp-bar-judgment" style="width:'+Math.round(aj/maxAmt*100)+'%">'+(d.amount_judgment||'')+'</div></div>';
+    r2.innerHTML='<span class="cmp-bar-label">判决</span><div class="cmp-bar-track"><div class="cmp-bar cmp-bar-judgment" style="width:'+Math.round(aj/maxAmt*100)+'%">'+escapeHtml(d.amount_judgment||'')+'</div></div>';
     bars.appendChild(r2);
   }} else {{
     const desc=document.createElement('div');desc.style.cssText='font-size:12px;color:var(--muted);line-height:1.5';

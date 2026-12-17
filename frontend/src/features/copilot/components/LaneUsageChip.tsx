@@ -16,7 +16,9 @@
  *   传了就优先用它——**刷新后能不能看见分栏用量，就看有没有人接这条线**。
  */
 
-import type { ChatMessage } from '../types'
+import { useLayoutEffect, useState } from 'react'
+
+import type { ChatMessage, TurnStats } from '../types'
 import { useCopilot } from '../store'
 import {
   laneUsageBadge,
@@ -48,9 +50,21 @@ export function LaneUsageChip({ kind, usage }: { kind: string; usage?: LaneUsage
   // 键口径与 turn-handlers.bumpLane 一致：空串 = 单栏/未标注来源
   const stats = useCopilot((s) => s.turnStatsByLane[kind])
   const model = useCopilot((s) => lastModelOfLane(s.messages, kind))
+  const sessionId = useCopilot((s) => s.sessionId)
+  // 切会话后屏蔽切换前已存在的分栏账（store 的 switchSession 不清 turnStatsByLane）：
+  // 否则落到内存账面回落的栏头会把上一会话的用量数字挂到当前会话；新轮重置后引用变化即恢复。
+  const [scoped, setScoped] = useState<{ sessionId: string | null; stale: TurnStats | null }>({
+    sessionId,
+    stale: null,
+  })
+  useLayoutEffect(() => {
+    if (sessionId === scoped.sessionId) return
+    setScoped({ sessionId, stale: stats ?? null })
+  }, [sessionId, scoped.sessionId, stats])
+  const liveStats = stats && stats !== scoped.stale ? stats : undefined
 
   // 历史用量优先：调用方给了就用，不给才回落到本轮内存账
-  const resolved = usage ?? (stats ? laneUsageFromStats(stats) : null)
+  const resolved = usage ?? (liveStats ? laneUsageFromStats(liveStats) : null)
   // 一个数都没有时不渲染整块（空徽标等于栏头多一个看不懂的小方块）
   if (!resolved || laneUsageTotal(resolved) <= 0) return null
   const badge = laneUsageBadge(resolved)

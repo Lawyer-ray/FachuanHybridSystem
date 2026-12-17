@@ -45,12 +45,12 @@ class LawyerAdminForm(forms.ModelForm[Lawyer]):  # pragma: no cover
         widget=forms.PasswordInput(render_value=False, attrs={"autocomplete": "new-password"}),
         help_text="留空则不修改密码",
     )
-    lawyer_team = forms.ModelChoiceField(
+    lawyer_team = forms.ModelMultipleChoiceField(
         queryset=Team.objects.filter(team_type=TeamType.LAWYER),
         required=False,
         label="律师团队",
     )
-    biz_team = forms.ModelChoiceField(
+    biz_team = forms.ModelMultipleChoiceField(
         queryset=Team.objects.filter(team_type=TeamType.BIZ),
         required=False,
         label="业务团队",
@@ -77,10 +77,8 @@ class LawyerAdminForm(forms.ModelForm[Lawyer]):  # pragma: no cover
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # pragma: no cover
         super().__init__(*args, **kwargs)
         if self.instance and self.instance.pk:
-            lt = self.instance.lawyer_teams.first()
-            bt = self.instance.biz_teams.first()
-            self.fields["lawyer_team"].initial = lt
-            self.fields["biz_team"].initial = bt
+            self.fields["lawyer_team"].initial = list(self.instance.lawyer_teams.all())
+            self.fields["biz_team"].initial = list(self.instance.biz_teams.all())
 
     def clean(self) -> dict[str, Any]:  # pragma: no cover
         cleaned: dict[str, Any] = super().clean() or {}
@@ -104,20 +102,22 @@ class LawyerAdminForm(forms.ModelForm[Lawyer]):  # pragma: no cover
         new_password = self.cleaned_data.get("new_password")
         if new_password:
             user.set_password(new_password)
-        lt = self.cleaned_data.get("lawyer_team")
-        bt = self.cleaned_data.get("biz_team")
-        if lt and lt.law_firm:
-            user.law_firm = lt.law_firm
+        # 模型是 M2M：保存全部选中的团队，避免编辑多团队律师时清空其余团队
+        lawyer_teams = list(self.cleaned_data.get("lawyer_team") or [])
+        biz_teams = list(self.cleaned_data.get("biz_team") or [])
+        first_lawyer_team = lawyer_teams[0] if lawyer_teams else None
+        if first_lawyer_team and first_lawyer_team.law_firm:
+            user.law_firm = first_lawyer_team.law_firm
         if commit:
             user.save()
             # 先记旧团队 id，供 save_related 统计受影响用户后失效访问缓存
             self._old_lawyer_team_ids = set(user.lawyer_teams.values_list("id", flat=True))
             self._old_biz_team_ids = set(user.biz_teams.values_list("id", flat=True))
-            user.lawyer_teams.set([lt] if lt else [])
-            user.biz_teams.set([bt] if bt else [])
+            user.lawyer_teams.set(lawyer_teams)
+            user.biz_teams.set(biz_teams)
         # 存起来供 save_related 用（save_m2m 会清空，需要再设一次）
-        self._pending_lawyer_team = lt
-        self._pending_biz_team = bt
+        self._pending_lawyer_teams = lawyer_teams
+        self._pending_biz_teams = biz_teams
         return user
 
 
@@ -231,13 +231,13 @@ class LawyerAdmin(AdminImportExportMixin, admin.ModelAdmin):  # pragma: no cover
         super().save_related(request, form, formsets, change)
         # save_m2m() 会清空未在 Meta.fields 里的 M2M，在此之后重新设置
         obj = form.instance
-        lt = getattr(form, "_pending_lawyer_team", None)
-        bt = getattr(form, "_pending_biz_team", None)
-        obj.lawyer_teams.set([lt] if lt else [])
-        obj.biz_teams.set([bt] if bt else [])
+        lawyer_teams = getattr(form, "_pending_lawyer_teams", [])
+        biz_teams = getattr(form, "_pending_biz_teams", [])
+        obj.lawyer_teams.set(lawyer_teams)
+        obj.biz_teams.set(biz_teams)
         # 团队变更（新旧团队成员 + 本人）需失效组织可见范围缓存
         old_team_ids = getattr(form, "_old_lawyer_team_ids", set()) | getattr(form, "_old_biz_team_ids", set())
-        new_team_ids = {t.id for t in (lt, bt) if t is not None}
+        new_team_ids = {t.id for t in (*lawyer_teams, *biz_teams)}
         _invalidate_lawyer_teams_access(obj, old_team_ids | new_team_ids)
 
     def get_queryset(self, request: Any) -> Any:
