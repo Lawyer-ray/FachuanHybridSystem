@@ -69,11 +69,16 @@ def _clean_style_indent_chars(doc: DocumentType) -> None:
 
 # ↓↓ 由 DocxFormatter 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _find_title_element(doc: DocumentType) -> object | None:
-    """找到合同标题段落的 XML 元素"""
+    """找到合同标题段落的 XML 元素。
+
+    先找**有标题样式且非空**的段落（样式才是标题的权威信号，哪怕前面还有
+    封面信息行）；都没有时才退回首个非空段落。空的标题样式段落不算标题。
+    """
     for p in doc.paragraphs:
         style_name = p.style.name if p.style else ""
-        if style_name in _HEADING_STYLES:
+        if style_name in _HEADING_STYLES and p.text.strip():
             return cast(object, p._element)
+    for p in doc.paragraphs:
         if p.text.strip():
             return cast(object, p._element)
     return None

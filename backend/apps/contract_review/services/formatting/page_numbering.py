@@ -27,37 +27,43 @@ class PageNumbering:
         logger.info("页码标准化完成")
 
     def _remove_existing_page_numbers(self, doc: DocumentType) -> None:
-        """检测并删除所有已有页码域代码"""
+        """检测并删除所有已有页码域代码（页脚与页眉）"""
         body = doc.element.body
-        # 查找所有 sectPr 中的页脚引用对应的页码域
+        # 查找所有 sectPr 中的页脚/页眉引用对应的页码域
         for sect_pr in body.iter(qn("w:sectPr")):
-            for footer_ref in sect_pr.findall(qn("w:footerReference")):
-                r_id = footer_ref.get(qn("r:id"))
-                if not r_id:
-                    continue
-                part = doc.part.related_parts.get(r_id)
-                if part is None:
-                    continue
-                # 删除包含 PAGE 的 instrText 所在的段落
-                for instr in list(part.element.iter(qn("w:instrText"))):
-                    if instr.text and "PAGE" in instr.text.upper():
-                        # 删除整个段落
-                        p = instr.getparent()
-                        while p is not None and p.tag != qn("w:p"):
-                            p = p.getparent()
-                        if p is not None and p.getparent() is not None:
-                            p.getparent().remove(p)
+            for ref_tag in (qn("w:footerReference"), qn("w:headerReference")):
+                for ref in sect_pr.findall(ref_tag):
+                    r_id = ref.get(qn("r:id"))
+                    if not r_id:
+                        continue
+                    part = doc.part.related_parts.get(r_id)
+                    if part is None:
+                        continue
+                    # 删除包含 PAGE 的 instrText 所在的段落
+                    for instr in list(part.element.iter(qn("w:instrText"))):
+                        if instr.text and "PAGE" in instr.text.upper():
+                            # 删除整个段落
+                            p = instr.getparent()
+                            while p is not None and p.tag != qn("w:p"):
+                                p = p.getparent()
+                            if p is not None and p.getparent() is not None:
+                                p.getparent().remove(p)
 
     def _add_page_number_footer(self, doc: DocumentType) -> None:  # pragma: no cover
-        """通过 OxmlElement 构造域代码设置居中页码"""
-        section = doc.sections[-1]
-        footer = section.footer
-        footer.is_linked_to_previous = False
+        """通过 OxmlElement 构造域代码为每一节设置居中页码"""
+        for section in doc.sections:
+            footer = section.footer
+            footer.is_linked_to_previous = False
 
-        # 清空现有内容
-        for child in list(footer._element):
-            footer._element.remove(child)
+            # 清空现有内容
+            for child in list(footer._element):
+                footer._element.remove(child)
 
+            footer._element.append(self._build_page_number_paragraph())
+
+    @staticmethod
+    def _build_page_number_paragraph() -> etree._Element:
+        """构造一个居中 PAGE 域段落。"""
         # 创建居中段落
         p = OxmlElement("w:p")
         p_pr = OxmlElement("w:pPr")
@@ -110,5 +116,4 @@ class PageNumbering:
         fld_end.set(qn("w:fldCharType"), "end")
         r5.append(fld_end)
         p.append(r5)
-
-        footer._element.append(p)
+        return p

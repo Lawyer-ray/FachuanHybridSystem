@@ -5,8 +5,8 @@
 | 情况 | 结论 | 后果 |
 |:--|:--|:--|
 | `original` 区间不相交 | 互补 | 可以一次性合并应用（各改各的） |
-| 相交且 `replacement` **相同** | `duplicate` | 去重即可，不需要律师裁决 |
-| 相交且 `replacement` 不同 | `overlap_diff` | **互斥**，必须律师裁决；不许自动挑一个 |
+| 相交且区间**完全相同**且 `replacement` **相同** | `duplicate` | 等价去重即可，不需要律师裁决 |
+| 相交但区间不同，或 `replacement` 不同 | `overlap_diff` | **互斥**，必须律师裁决；不许自动挑一个 |
 
 ## 为什么区间要落在"subpath 全文"上
 
@@ -35,18 +35,22 @@ from typing import Literal
 
 from apps.contract_review.services.write_contracts import PatchConflict, WritePatch
 
+from ..formatting.docx_revision_tool import _find_span
+
 #: 区间用半开区间 ``[start, end)``：相邻两段（A 的结尾正好是 B 的开头）不算相交。
 Span = tuple[int, int]
 
 
 def patch_span(text: str, original: str) -> Span | None:
-    """`original` 在 subpath 全文中的区间（首次出现；找不到返回 ``None``）。"""
+    """`original` 在 subpath 全文中的区间（首次出现；找不到返回 ``None``）。
+
+    与落笔端口径一致：逐字命中优先，失败按去空白等价回退（复用
+    ``docx_revision_tool._find_span``）。否则空白与文档不符的 patch 会逃过
+    冲突判定，却仍能在应用阶段命中段落落盘。
+    """
     if not original:
         return None
-    start = text.find(original)
-    if start < 0:
-        return None
-    return start, start + len(original)
+    return _find_span(text, original)
 
 
 def spans_overlap(left: Span, right: Span) -> bool:
@@ -128,10 +132,18 @@ def _overlap_components(located: Sequence[tuple[WritePatch, Span]]) -> list[list
 
 
 def _conflict_of(subpath: str, component: Sequence[tuple[WritePatch, Span]]) -> PatchConflict:
-    """一个相交分量 → `PatchConflict`（同改法=duplicate，不同改法=overlap_diff）。"""
+    """一个相交分量 → `PatchConflict`（区间与改法都相同=duplicate，否则=overlap_diff）。
+
+    只比 replacement 会把「整句改法」与「子串同改法」误判等价去重：两者落在
+    文档上的区间不同，按 patch_id 随机留一条会把另一条标 merged 而实际只改
+    了一半，必须交律师裁决。
+    """
     ordered = sorted(component, key=lambda item: item[0].patch_id)
     replacements = {patch.replacement for patch, _span in ordered}
-    kind: Literal["overlap_diff", "duplicate"] = "duplicate" if len(replacements) == 1 else "overlap_diff"
+    spans = {_span for _patch, _span in ordered}
+    kind: Literal["overlap_diff", "duplicate"] = (
+        "duplicate" if len(replacements) == 1 and len(spans) == 1 else "overlap_diff"
+    )
     return PatchConflict(
         subpath=subpath,
         clause_key=None,

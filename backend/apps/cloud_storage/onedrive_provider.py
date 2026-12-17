@@ -309,7 +309,7 @@ class OneDriveProvider(_RecursiveWalkMixin):  # pragma: no cover
     # ── Protocol implementation ────────────────────────────────
 
     def list_directory(self, path: str) -> list[CloudFileInfo]:
-        url = self._children_url(path) if path.strip("/") else f"{GRAPH_BASE}/me/drive/root/children"
+        url = self._children_url(path)
         results: list[CloudFileInfo] = []
         next_url: str | None = url
 
@@ -371,9 +371,7 @@ class OneDriveProvider(_RecursiveWalkMixin):  # pragma: no cover
             parent = "/".join(parts[:-1])
             self.mkdir(parent)
 
-        parent_url = (
-            self._children_url("/".join(parts[:-1])) if len(parts) > 1 else f"{GRAPH_BASE}/me/drive/root/children"
-        )
+        parent_url = self._children_url("/".join(parts[:-1]))
         folder_name = parts[-1]
         resp = self._client.post(
             parent_url,
@@ -429,7 +427,7 @@ class OneDriveProvider(_RecursiveWalkMixin):  # pragma: no cover
     # ── Async protocol implementation ──────────────────────────
 
     async def alist_directory(self, path: str) -> list[CloudFileInfo]:
-        url = self._children_url(path) if path.strip("/") else f"{GRAPH_BASE}/me/drive/root/children"
+        url = self._children_url(path)
         results: list[CloudFileInfo] = []
         next_url: str | None = url
 
@@ -490,9 +488,7 @@ class OneDriveProvider(_RecursiveWalkMixin):  # pragma: no cover
             parent = "/".join(parts[:-1])
             await self.amkdir(parent)
 
-        parent_url = (
-            self._children_url("/".join(parts[:-1])) if len(parts) > 1 else f"{GRAPH_BASE}/me/drive/root/children"
-        )
+        parent_url = self._children_url("/".join(parts[:-1]))
         folder_name = parts[-1]
         resp = await self._get_async_client().post(
             parent_url,

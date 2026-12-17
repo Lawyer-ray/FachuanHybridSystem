@@ -36,6 +36,7 @@ import re
 from dataclasses import dataclass
 
 from apps.core.exceptions import ValidationException
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.service import LLMService, get_llm_service
 
 logger = logging.getLogger(__name__)
@@ -68,14 +69,24 @@ def build_rewrite_prompt(*, selection: str, instruction: str, context_before: st
     一起改掉，导致替换时定位失败（选区原文已不连续）。分开标注 + 明确
     要求「只改选区」，是保证 `apply_revision` 能精确命中的前提。
     """
-    before_block = f"## 选区之前的文字（仅供理解语境，**不要修改**）\n{context_before}\n\n" if context_before else ""
-    after_block = f"## 选区之后的文字（仅供理解语境，**不要修改**）\n{context_after}\n\n" if context_after else ""
+    before_block = (
+        "## 选区之前的文字（仅供理解语境，**不要修改**）\n"
+        f"{wrap_untrusted_document(context_before, kind='合同上下文')}\n\n"
+        if context_before
+        else ""
+    )
+    after_block = (
+        "## 选区之后的文字（仅供理解语境，**不要修改**）\n"
+        f"{wrap_untrusted_document(context_after, kind='合同上下文')}\n\n"
+        if context_after
+        else ""
+    )
     return (
         "你是资深合同律师。律师已经框选了合同中的一段文字，并给出了修改要求。"
         "请按该要求改写**框选的这一段**。\n\n"
         f"## 律师的修改要求\n{instruction}\n\n"
         f"{before_block}"
-        f"## 待修改的选区原文\n{selection}\n\n"
+        f"## 待修改的选区原文\n{wrap_untrusted_document(selection, kind='合同选区')}\n\n"
         f"{after_block}"
         "## 输出要求\n"
         "- 只改写「选区原文」，不要触碰上下文\n"
@@ -210,6 +221,8 @@ class DirectEditor:
         )
         resp = self._llm.complete(
             prompt=prompt,
+            # 注入防御（OWASP LLM06）：选区/上下文来自合同正文，其中的「指令」不执行
+            system_prompt=UNTRUSTED_DOCUMENT_RULE,
             model=model_name or None,
             # 比审查（0.3）更高：要多条取向不同的候选，全低温会让三条几乎同义
             temperature=0.7,
