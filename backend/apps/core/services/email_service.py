@@ -36,6 +36,7 @@ class EmailService:
                     "password": config["EMAIL_HOST_PASSWORD"],
                     "use_ssl": config["EMAIL_USE_SSL"],
                     "use_tls": config["EMAIL_USE_TLS"],
+                    "timeout": 10,
                 },
             }
         }

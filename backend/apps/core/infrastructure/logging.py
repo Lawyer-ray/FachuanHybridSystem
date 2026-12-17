@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Mapping
 from typing import Any, ClassVar
 
 
@@ -150,6 +151,17 @@ class SensitiveDataFilter(logging.Filter):
         (re.compile(r"(Bearer\s+)\S+", re.IGNORECASE), r"\1***"),
     ]
 
+    # 成品消息（% 格式化之后）才套用：模板里的 %s / %(token)s 不能被提前打码。
+    _RENDERED_MSG_PATTERNS: ClassVar[list[tuple[re.Pattern[str], str]]] = [
+        (re.compile(r"(token\s*[:=]\s*)\S+", re.IGNORECASE), r"\1***"),
+        (re.compile(r"(api[_-]?key\s*[:=]\s*)\S+", re.IGNORECASE), r"\1***"),
+        (re.compile(r"(authorization\s*[:=]\s*)(?!Bearer\b)\S+", re.IGNORECASE), r"\1***"),
+        (re.compile(r"(password\s*[:=]\s*)\S+", re.IGNORECASE), r"\1***"),
+        (re.compile(r"(secret\s*[:=]\s*)\S+", re.IGNORECASE), r"\1***"),
+        (re.compile(r"(account\s*[:=]\s*)[^,\s]+", re.IGNORECASE), r"\1***"),
+        (re.compile(r"(账号(?:\s*[:：=]\s*|\s+))\S+"), r"\1***"),
+    ]
+
     @staticmethod
     def _mask_email(value: str) -> str:
         """部分遮蔽邮件地址：保留首2字符和末2字符（含域名末2字符）"""
@@ -187,9 +199,44 @@ class SensitiveDataFilter(logging.Filter):
             msg = pattern.sub(replacement, msg)
         return msg
 
+    def _scrub_rendered(self, msg: str) -> str:
+        """对已成形的消息（% 格式化完成后）脱敏：模板规则 + key=value 形态。"""
+        msg = self._scrub_message(msg)
+        for pattern, replacement in self._RENDERED_MSG_PATTERNS:
+            msg = pattern.sub(replacement, msg)
+        return msg
+
+    def _scrub_args(self, args: Any) -> Any:
+        """脱敏 record.args：dict 形态按 key 脱敏，tuple 形态逐项按值脱敏。"""
+        if isinstance(args, Mapping):
+            return {k: self._scrub_value(str(k), v) for k, v in args.items()}
+        if isinstance(args, tuple):
+            return tuple(self._scrub_value("", v) for v in args)
+        return args
+
     def filter(self, record: logging.LogRecord) -> bool:
-        # 脱敏消息
+        # 先脱敏模板（只跑原规则，避免把 token=%s 这类占位符提前打码）
         record.msg = self._scrub_message(str(record.msg))
+
+        # 脱敏 args：% 格式化发生在 filter 之后，模板干净不代表成品干净。
+        # 先按值脱敏参数，再拼出成品过一遍消息规则（token=%s 的 key 在模板里、值在 args 里）。
+        record.args = self._scrub_args(record.args)
+        if record.args:
+            try:
+                record.msg = self._scrub_rendered(record.getMessage())
+                record.args = None
+            except (TypeError, ValueError, KeyError):
+                pass
+        else:
+            record.msg = self._scrub_rendered(str(record.msg))
+
+        # 脱敏异常堆栈与 stack_info（原样经 Formatter 落 console/file）
+        if record.exc_info:
+            record.exc_text = self._scrub_rendered(logging.Formatter().formatException(record.exc_info))
+        elif record.exc_text:
+            record.exc_text = self._scrub_rendered(record.exc_text)
+        if record.stack_info:
+            record.stack_info = self._scrub_rendered(record.stack_info)
 
         # 脱敏 record 上的额外属性
         for attr in list(vars(record).keys()):
@@ -300,8 +347,10 @@ class JsonFormatter:
             if attr not in log_data:
                 log_data[attr] = value
 
-        # 添加异常信息
-        if record.exc_info:
+        # 添加异常信息（SensitiveDataFilter 写过脱敏后的 exc_text 时优先用它）
+        if record.exc_text:
+            log_data["exception"] = record.exc_text
+        elif record.exc_info:
             log_data["exception"] = "".join(traceback.format_exception(*record.exc_info))
 
         return self.json.dumps(log_data, ensure_ascii=False)

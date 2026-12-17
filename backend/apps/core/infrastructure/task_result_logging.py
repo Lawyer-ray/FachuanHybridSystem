@@ -27,6 +27,9 @@ import logging
 import os
 import re
 
+# django-q 的 logger 名（django_q/conf.py 用 logging.getLogger("django-q")，monitor 子 logger 亦然）
+_DJANGOQ_LOGGER_PREFIX = "django-q"
+
 # django-q 随机 task_name 的形态：2~4 个纯小写英文单词用 '-' 连接
 _RANDOM_TASK_NAME = re.compile(r"^[a-z]{3,12}(?:-[a-z]{3,12}){1,4}$")
 
@@ -158,6 +161,11 @@ class TaskResultLogFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         if not isinstance(record.msg, str) or "失败 - " not in record.msg:
+            return True
+        # 只认 django-q monitor 的 "'<func>' (<task_name>) 失败 - <result>"：
+        # 业务 logger.exception('提取占位符失败 - ...') 也含 '失败 - '，不能按任务失败改写
+        # （会原地清掉 exc_info，让 error.log 丢真实 traceback）。
+        if not record.name.startswith(_DJANGOQ_LOGGER_PREFIX) or _FAILED_LOG.search(record.msg) is None:
             return True
 
         original = record.msg

@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any, ClassVar
 
 from ninja import ModelSchema, Schema
+from pydantic import field_validator
 
 from apps.contacts.models import CaseContact
 from apps.core.api.schemas import SchemaMixin
@@ -21,6 +22,14 @@ class CaseContactIn(Schema):
     address: str | None = ""
     stage: str | None = ""
     note: str | None = ""
+
+    @field_validator("phone", "address", "stage", "note", mode="before")
+    @classmethod
+    def _reject_null_for_not_null_columns(cls, value: Any) -> Any:
+        """模型四列为 NOT NULL：显式 null 在入库前拦成 422（注解保持不动以免漂移 OpenAPI 产物）。"""
+        if value is None:
+            raise ValueError("该字段不允许为 null，请传空字符串")
+        return value
 
 
 class CaseContactOut(ModelSchema, SchemaMixin):
@@ -99,6 +108,14 @@ class CaseContactUpdate(Schema):
     address: str | None = None
     stage: str | None = None
     note: str | None = None
+
+    @field_validator("name", "role", "phone", "address", "stage", "note", mode="before")
+    @classmethod
+    def _reject_explicit_null(cls, value: Any) -> Any:
+        """未传字段保持 None 供 exclude_unset；显式 null 不入 NOT NULL 列。"""
+        if value is None:
+            raise ValueError("该字段不允许为 null，请传空字符串")
+        return value
 
 
 class CaseContactSearchResult(Schema):

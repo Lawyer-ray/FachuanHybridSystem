@@ -7,12 +7,13 @@ import operator
 from functools import reduce
 from typing import Any, cast
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, QuerySet
 
 from apps.contacts.models import CaseContact
 from apps.contacts.schemas.contact_schemas import CaseContactUpdate
-from apps.core.exceptions import ForbiddenError, NotFoundError
+from apps.core.exceptions import ForbiddenError, NotFoundError, ValidationException
+from apps.core.models.enums import CaseStage, ContactRole
 from apps.core.security import DjangoPermsMixin
 
 logger = logging.getLogger("apps.contacts")
@@ -48,6 +49,31 @@ class CaseContactService(DjangoPermsMixin):
 
         accessible = CaseAccessPolicy().filter_queryset(Case.objects.all(), user, None)
         return qs.filter(case_id__in=accessible.values("pk"))
+
+    def _validate_contact_data(self, case_id: int, data: dict[str, Any]) -> None:
+        """写库前校验（B280-67）：role/stage 在 choices 内、主管机关属于同一案件。"""
+        if "role" in data and data["role"] not in ContactRole.values:
+            raise ValidationException(
+                message="工作人员角色不合法",
+                code="CONTACT_INVALID_ROLE",
+                errors={"role": f"不支持的角色: {data['role']}"},
+            )
+        if "stage" in data and data["stage"] != "" and data["stage"] not in CaseStage.values:
+            raise ValidationException(
+                message="所属阶段不合法",
+                code="CONTACT_INVALID_STAGE",
+                errors={"stage": f"不支持的阶段: {data['stage']}"},
+            )
+        authority_id = data.get("authority_id")
+        if authority_id is not None:
+            from apps.cases.models import SupervisingAuthority
+
+            if not SupervisingAuthority.objects.filter(pk=authority_id, case_id=case_id).exists():
+                raise ValidationException(
+                    message="主管机关不属于该案件",
+                    code="CONTACT_INVALID_AUTHORITY",
+                    errors={"authority_id": "主管机关不存在或不属于当前案件"},
+                )
 
     def list_contacts(
         self,
@@ -86,7 +112,6 @@ class CaseContactService(DjangoPermsMixin):
             raise ForbiddenError("无权限访问该案件的联系人")
         return contact
 
-    @transaction.atomic
     def create_contact(
         self,
         case_id: int,
@@ -97,8 +122,17 @@ class CaseContactService(DjangoPermsMixin):
         self.ensure_admin(user, perm_open_access=perm_open_access)
         if not self._can_access_case(case_id, user, perm_open_access):
             raise ForbiddenError("无权限访问该案件的联系人")
+        self._validate_contact_data(case_id, data)
 
-        contact = CaseContact.objects.create(case_id=case_id, **data)
+        try:
+            with transaction.atomic():
+                contact = CaseContact.objects.create(case_id=case_id, **data)
+        except IntegrityError:
+            raise ValidationException(
+                message="案件不存在或关联数据无效",
+                code="CONTACT_CREATE_INVALID",
+                errors={"case_id": f"ID 为 {case_id} 的案件不存在"},
+            ) from None
 
         logger.info(
             "创建工作人员成功",
@@ -130,6 +164,7 @@ class CaseContactService(DjangoPermsMixin):
             ) from None
         if not self._can_access_case(contact.case_id, user, perm_open_access):
             raise ForbiddenError("无权限访问该案件的联系人")
+        self._validate_contact_data(contact.case_id, data)
 
         allowed_keys = CaseContactUpdate.model_fields.keys()
         for key, value in data.items():
@@ -183,6 +218,8 @@ class CaseContactService(DjangoPermsMixin):
     ) -> list[dict[str, Any]]:
         """跨案件搜索工作人员（需认证）"""
         self.ensure_admin(user, perm_open_access=perm_open_access)
+        # B280-162：limit 必须夹取——负值会在切片抛 ValueError，超大值会生成 N 条 OR 巨查询
+        limit = max(1, min(limit, 200))
         qs = CaseContact.objects.select_related("authority")
         qs = self._scope_contacts(qs, user, perm_open_access)
 

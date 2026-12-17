@@ -10,6 +10,7 @@ from typing import Any
 from django.core.management.base import BaseCommand
 
 from apps.core.models import SystemConfig
+from apps.core.security.secret_codec import SecretCodec
 
 
 class Command(BaseCommand):
@@ -55,6 +56,11 @@ class Command(BaseCommand):
                 env_value = os.environ.get(key)
 
             value = env_value if env_value else config.get("value", "")
+            is_secret = bool(config.get("is_secret", False))
+            # 与 SystemConfigService.set_value/update_config 的加密不变量一致：
+            # 敏感值落库前必须经 SecretCodec 加密（空值保持空串，不生成空密文）。
+            if is_secret and value:
+                value = SecretCodec().encrypt(value)
 
             if force:
                 obj, created = SystemConfig.objects.update_or_create(
@@ -63,7 +69,7 @@ class Command(BaseCommand):
                         "value": value,
                         "category": config["category"],
                         "description": config["description"],
-                        "is_secret": config.get("is_secret", False),
+                        "is_secret": is_secret,
                     },
                 )
                 if created:
@@ -79,7 +85,7 @@ class Command(BaseCommand):
                         "value": value,
                         "category": config["category"],
                         "description": config["description"],
-                        "is_secret": config.get("is_secret", False),
+                        "is_secret": is_secret,
                     },
                 )
                 if created:

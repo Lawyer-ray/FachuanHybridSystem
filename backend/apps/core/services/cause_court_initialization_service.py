@@ -176,8 +176,15 @@ class CauseCourtInitializationService:  # pragma: no cover
         result = await sync_to_async(self._import_causes_to_db)(all_cause_items)
 
         # 5. 处理废弃的案由
-        deprecate_result = await sync_to_async(self._deprecate_removed_causes)(api_codes)
-        result = result + deprecate_result
+        # 任一类型响应为空时其库内案由不在 api_codes 中,跳过废弃避免整类误删
+        missing_case_types = set(self.api_client.LBS_TYPE_MAP.values()) - {item.case_type for item in all_cause_items}
+        if missing_case_types:
+            warning = f"部分案由类型返回为空({', '.join(sorted(missing_case_types))}),跳过废弃案由处理"
+            logger.warning(warning)
+            result.warnings.append(warning)
+        else:
+            deprecate_result = await sync_to_async(self._deprecate_removed_causes)(api_codes)
+            result = result + deprecate_result
 
         logger.info(
             "案由数据初始化完成: 新增 %s, 更新 %s, 废弃 %s, 删除 %s, 失败 %s",

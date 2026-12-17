@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from .anti_detection import anti_detection
@@ -78,9 +79,9 @@ class BrowserSessionHandle:
         browser: Playwright 异步 Browser（CloakBrowser 反检测启动）。
         context: 会话的 BrowserContext。
         page: 会话的首个 Page。
-        playwright: 原生 Playwright driver 句柄。CloakBrowser 启动模式下为
-            None（driver 的停止已内嵌在 browser.close() 里）；仅当工厂以裸
-            Playwright 启动会话时才需要显式持有并 stop。
+        playwright: 原生 Playwright driver 句柄。create_browser_async_manual
+            工厂启动的会话始终携带它，由 close_browser_session 显式 stop；
+            None 仅出现在手工构造的句柄中。
     """
 
     profile: BrowserProfile
@@ -179,6 +180,7 @@ async def create_browser_async_manual(  # pragma: no cover
         screen_size, (window_width, window_height) = _screen_geometry()
         launch_kwargs["args"] = [f"--window-size={window_width},{window_height}"]
 
+    from playwright.async_api import Error as PlaywrightError
     from playwright.async_api import async_playwright
 
     from .launcher import ensure_browser_binary_async
@@ -196,35 +198,49 @@ async def create_browser_async_manual(  # pragma: no cover
         await pw.stop()
         raise
 
-    context_args = profile.to_context_args()
-    if profile.anti_detection:
-        anti_opts = anti_detection.get_context_options()
-        anti_opts.update(context_args)
-        context_args = anti_opts
-    if screen_fit:
-        context_args.pop("viewport", None)
-        context_args["no_viewport"] = True
+    context: BrowserContext | None = None
+    initialized = False
+    try:
+        context_args = profile.to_context_args()
+        if profile.anti_detection:
+            anti_opts = anti_detection.get_context_options()
+            anti_opts.update(context_args)
+            context_args = anti_opts
+        if screen_fit:
+            context_args.pop("viewport", None)
+            context_args["no_viewport"] = True
 
-    context = await browser.new_context(**context_args)
-    context.set_default_timeout(profile.timeout)
-    context.set_default_navigation_timeout(profile.navigation_timeout)
+        context = await browser.new_context(**context_args)
+        context.set_default_timeout(profile.timeout)
+        context.set_default_navigation_timeout(profile.navigation_timeout)
 
-    page = await context.new_page()
-    page.on("dialog", lambda d: d.accept())
+        page = await context.new_page()
+        page.on("dialog", lambda d: d.accept())
 
-    # macOS 补充指纹补丁（screen_fit 时 screen.* 报真实屏幕而非 1920×1080）
-    await anti_detection.apply_macos_patches_async(page, screen_size=screen_size)
+        # macOS 补充指纹补丁（screen_fit 时 screen.* 报真实屏幕而非 1920×1080）
+        await anti_detection.apply_macos_patches_async(page, screen_size=screen_size)
+        initialized = True
+    finally:
+        if not initialized:
+            # 初始化中途失败：回收已创建的 context/browser 并停止 Playwright driver，避免泄漏
+            if context is not None:
+                with suppress(PlaywrightError, OSError, RuntimeError, TypeError, ValueError):
+                    await context.close()
+            with suppress(PlaywrightError, OSError, RuntimeError, TypeError, ValueError):
+                await browser.close()
+            with suppress(PlaywrightError, OSError, RuntimeError, TypeError, ValueError):
+                await pw.stop()
 
+    assert context is not None
     logger.info("手动生命周期浏览器已就绪 (profile=%s)", profile.name)
-    return BrowserSessionHandle(profile=profile, browser=browser, context=context, page=page)
+    return BrowserSessionHandle(profile=profile, browser=browser, context=context, page=page, playwright=pw)
 
 
 async def close_browser_session(session: BrowserSessionHandle) -> None:
     """回收手动生命周期浏览器会话（尽力而为，不上抛）。
 
-    按 page → context → browser 顺序关闭。CloakBrowser 的 ``browser.close()``
-    已内嵌 Playwright driver 的停止（pw.stop()）；仅当句柄携带原生
-    playwright driver（playwright 非 None）时才显式补一次 stop。
+    按 page → context → browser 顺序关闭。create_browser_async_manual 以裸
+    Playwright 启动，句柄携带 playwright driver 时显式 stop 回收。
     浏览器已被用户关闭时个别 close 抛错属预期，逐项吞掉并记录。
     """
     errors: list[str] = []

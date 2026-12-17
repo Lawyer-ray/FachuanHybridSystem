@@ -8,6 +8,22 @@ from django.db.models import QuerySet
 
 from apps.contacts.models import CaseContact
 from apps.core.admin.base import BaseModelAdmin, BaseTabularInline
+from apps.core.models.enums import AuthorityType
+
+
+def _resolve_authority(instance: CaseContact, authority_name: str, case: Any) -> None:  # pragma: no cover
+    """按 authority_name 解析/补建同案主管机关；写库只发生在表单 save 阶段（B280-45）。"""
+    if authority_name and case and case.pk:
+        from apps.cases.models import SupervisingAuthority
+
+        authority, _created = SupervisingAuthority.objects.get_or_create(
+            case=case,
+            name=authority_name,
+            defaults={"authority_type": AuthorityType.TRIAL},
+        )
+        instance.authority = authority
+    else:
+        instance.authority = None
 
 
 class CaseContactAdminForm(forms.ModelForm[CaseContact]):  # pragma: no cover
@@ -32,25 +48,19 @@ class CaseContactAdminForm(forms.ModelForm[CaseContact]):  # pragma: no cover
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # pragma: no cover
         super().__init__(*args, **kwargs)
+        self._authority_name = ""
         if self.instance and self.instance.pk and self.instance.authority:
             self.fields["authority_name"].initial = self.instance.authority.name
 
     def clean(self) -> dict[str, Any]:  # pragma: no cover
         cleaned = super().clean() or {}
-        authority_name = cleaned.pop("authority_name", "").strip()
-        case = cleaned.get("case")
-        if authority_name and case and case.pk:
-            from apps.cases.models import SupervisingAuthority
-
-            authority, _created = SupervisingAuthority.objects.get_or_create(
-                case=case,
-                name=authority_name,
-                defaults={"authority_type": "court"},
-            )
-            self.instance.authority = authority
-        else:
-            self.instance.authority = None
+        self._authority_name = cleaned.pop("authority_name", "").strip()
         return cleaned
+
+    def save(self, commit: bool = True) -> CaseContact:  # pragma: no cover
+        case = self.cleaned_data.get("case") or getattr(self.instance, "case", None)
+        _resolve_authority(self.instance, self._authority_name, case)
+        return super().save(commit=commit)
 
 
 class CaseContactInlineForm(forms.ModelForm[CaseContact]):  # pragma: no cover
@@ -75,25 +85,19 @@ class CaseContactInlineForm(forms.ModelForm[CaseContact]):  # pragma: no cover
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:  # pragma: no cover
         super().__init__(*args, **kwargs)
+        self._authority_name = ""
         if self.instance and self.instance.pk and self.instance.authority:
             self.fields["authority_name"].initial = self.instance.authority.name
 
     def clean(self) -> dict[str, Any]:  # pragma: no cover
         cleaned = super().clean() or {}
-        authority_name = cleaned.pop("authority_name", "").strip()
-        case = cleaned.get("case") or getattr(self.instance, "case", None)
-        if authority_name and case and case.pk:
-            from apps.cases.models import SupervisingAuthority
-
-            authority, _created = SupervisingAuthority.objects.get_or_create(
-                case=case,
-                name=authority_name,
-                defaults={"authority_type": "court"},
-            )
-            self.instance.authority = authority
-        else:
-            self.instance.authority = None
+        self._authority_name = cleaned.pop("authority_name", "").strip()
         return cleaned
+
+    def save(self, commit: bool = True) -> CaseContact:  # pragma: no cover
+        case = self.cleaned_data.get("case") or getattr(self.instance, "case", None)
+        _resolve_authority(self.instance, self._authority_name, case)
+        return super().save(commit=commit)
 
 
 class CaseContactInline(BaseTabularInline):  # pragma: no cover

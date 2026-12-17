@@ -100,7 +100,17 @@ class Command(BaseCommand):
             return
 
         # 1. 收集数据库中所有 FileField/ImageField 引用的文件路径
-        db_files = self._collect_db_file_paths(media_root)
+        db_files, collection_errors = self._collect_db_file_paths(media_root)
+        if collection_errors:
+            # 引用集不完整时孤儿判定不可信（失败模型的真实文件会被当成孤儿，
+            # 配合 --delete 直接 unlink 活数据）：宁可中止，让错误暴露。
+            self.stderr.write(
+                self.style.ERROR(
+                    f"收集数据库文件引用失败（{len(collection_errors)} 处），已中止以免误删: "
+                    + "、".join(collection_errors)
+                )
+            )
+            return
         self.stdout.write(f"数据库引用文件数: {len(db_files)}")
 
         # 2. 扫描物理文件
@@ -176,9 +186,14 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING(f"共 {len(orphan_files)} 个孤儿文件，占用 {size_mb:.2f} MB"))
             self.stdout.write("使用 --delete 参数实际删除")
 
-    def _collect_db_file_paths(self, media_root: Path) -> set[str]:
-        """遍历所有 Model，收集 FileField/ImageField 中存储的文件路径。"""
+    def _collect_db_file_paths(self, media_root: Path) -> tuple[set[str], list[str]]:
+        """遍历所有 Model，收集 FileField/ImageField 中存储的文件路径。
+
+        返回 ``(db_files, collection_errors)``：任一 Model/字段扫描失败都会记入
+        ``collection_errors``，调用方据此中止（不完整引用集不能做孤儿判定）。
+        """
         db_files: set[str] = set()
+        collection_errors: list[str] = []
 
         for model in apps.get_models():
             try:
@@ -196,18 +211,20 @@ class Command(BaseCommand):
                             if isinstance(raw_name, str) and raw_name:
                                 db_files.add(raw_name.replace("\\", "/"))
                     except (DatabaseError, LookupError, AttributeError, TypeError):
-                        # 跳过查询失败的 Model（表不存在 / 字段名不对 / 取值失败）。
-                        # 故意不用宽捕获：漏抓的异常类型应当暴露出来，而不是被静默跳过。
+                        # 漏抓的异常类型仍应暴露；记录失败并让调用方 fail-closed，
+                        # 不能带着缺了该字段的引用集继续判定孤儿。
+                        collection_errors.append(f"{model._meta.label}.{field.name}")
                         logger.warning(
-                            "扫描 Model 文件字段失败（已忽略）: model=%s field=%s",
+                            "扫描 Model 文件字段失败: model=%s field=%s",
                             model._meta.label,
                             field.name,
                             exc_info=True,
                         )
                         continue
             except Exception:
-                # 跳过 managed=False 等异常 Model
-                logger.warning("遍历 Model 字段失败（已忽略）: model=%s", model._meta.label, exc_info=True)
+                # 跳过 managed=False 等异常 Model，但记为引用集不完整
+                collection_errors.append(model._meta.label)
+                logger.warning("遍历 Model 字段失败: model=%s", model._meta.label, exc_info=True)
                 continue
 
-        return db_files
+        return db_files, collection_errors
