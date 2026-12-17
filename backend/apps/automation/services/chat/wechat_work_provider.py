@@ -26,6 +26,7 @@ from django.utils.translation import gettext_lazy as _
 
 from apps.core.exceptions import ChatCreationException, ConfigurationException, MessageSendException
 from apps.core.models.enums import ChatPlatform
+from apps.core.security.scrub import scrub_text
 
 from ._common import build_text_message
 from ._wechat_work_file_mixin import WeChatWorkFileMixin
@@ -58,6 +59,10 @@ class WeChatWorkProvider(WeChatWorkTokenMixin, WeChatWorkFileMixin, ChatProvider
     @property
     def platform(self) -> ChatPlatform:  # pragma: no cover
         return ChatPlatform.WECHAT_WORK
+
+    def _redact_error_text(self, error: BaseException) -> str:  # pragma: no cover
+        """遮蔽异常文本中的企业微信凭证（URL 查询串带 access_token / corpsecret）。"""
+        return scrub_text(str(error))
 
     def create_chat(self, chat_name: str, owner_id: str | None = None) -> ChatResult:  # pragma: no cover
         """创建群聊
@@ -158,18 +163,20 @@ class WeChatWorkProvider(WeChatWorkTokenMixin, WeChatWorkFileMixin, ChatProvider
         except ChatCreationException:
             raise
         except httpx.HTTPError as e:
-            logger.error("创建企业微信群聊网络请求失败: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("创建企业微信群聊网络请求失败: %s", safe_error)
             raise ChatCreationException(
-                message=f"网络请求失败: {e!s}",
+                message=f"网络请求失败: {safe_error}",
                 platform="wechat_work",
-                errors={"original_error": str(e), "chat_name": chat_name},
+                errors={"original_error": safe_error, "chat_name": chat_name},
             ) from e
         except Exception as e:
-            logger.error("创建企业微信群聊时发生未知错误: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("创建企业微信群聊时发生未知错误: %s", safe_error)
             raise ChatCreationException(
-                message=f"创建群聊时发生未知错误: {e!s}",
+                message=f"创建群聊时发生未知错误: {safe_error}",
                 platform="wechat_work",
-                errors={"original_error": str(e), "chat_name": chat_name},
+                errors={"original_error": safe_error, "chat_name": chat_name},
             ) from e
 
     def send_message(self, chat_id: str, content: MessageContent) -> ChatResult:  # pragma: no cover
@@ -224,20 +231,22 @@ class WeChatWorkProvider(WeChatWorkTokenMixin, WeChatWorkFileMixin, ChatProvider
         except MessageSendException:
             raise
         except httpx.HTTPError as e:
-            logger.error("发送企业微信消息网络请求失败: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("发送企业微信消息网络请求失败: %s", safe_error)
             raise MessageSendException(
-                message=f"网络请求失败: {e!s}",
+                message=f"网络请求失败: {safe_error}",
                 platform="wechat_work",
                 chat_id=chat_id,
-                errors={"original_error": str(e)},
+                errors={"original_error": safe_error},
             ) from e
         except Exception as e:
-            logger.error("发送企业微信消息时发生未知错误: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("发送企业微信消息时发生未知错误: %s", safe_error)
             raise MessageSendException(
-                message=f"发送消息时发生未知错误: {e!s}",
+                message=f"发送消息时发生未知错误: {safe_error}",
                 platform="wechat_work",
                 chat_id=chat_id,
-                errors={"original_error": str(e)},
+                errors={"original_error": safe_error},
             ) from e
 
     def get_chat_info(self, chat_id: str) -> ChatResult:  # pragma: no cover
@@ -285,12 +294,13 @@ class WeChatWorkProvider(WeChatWorkTokenMixin, WeChatWorkFileMixin, ChatProvider
             )
 
         except Exception as e:
-            logger.error("获取企业微信群聊信息失败: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("获取企业微信群聊信息失败: %s", safe_error)
             return ChatResult(
                 success=False,
                 chat_id=chat_id,
-                message=f"获取群聊信息失败: {e!s}",
-                raw_response={"error": str(e)},
+                message=f"获取群聊信息失败: {safe_error}",
+                raw_response={"error": safe_error},
             )
 
     def _build_text_message(self, content: MessageContent) -> str:  # pragma: no cover

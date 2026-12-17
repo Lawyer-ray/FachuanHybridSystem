@@ -99,7 +99,7 @@ class TestService:
                 result["logs"].append(f"✅ 登录结果: {login_result['message']}")
 
                 if result["token"]:
-                    result["logs"].append(f"🔑 捕获到 Token: {result['token'][:30]}...")
+                    result["logs"].append("🔑 已捕获到 Token（内容不回显）")
                     result["logs"].append(f"   Token 长度: {len(result['token'])} 字符")
                 else:
                     result["logs"].append("⚠️ 未捕获到 Token")

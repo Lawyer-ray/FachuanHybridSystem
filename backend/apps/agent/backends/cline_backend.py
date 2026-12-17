@@ -25,7 +25,8 @@ cline 只发 npm SDK（`@cline/core`），**没有可执行文件**；本后端�
 ## 隔离
 
 `CLINE_DIR` 是 cline 的数据根（实测：`resolveDefaultMcpSettingsPath()` 直接跟着它走），
-所以每个会话一份 `CLINE_DIR`（0700）＝ 会话数据、MCP 设置、sqlite 全隔离，PII 不出会话。
+所以每轮一份 `CLINE_DIR`（0700）＝ 每次运行的数据、MCP 设置、sqlite 全隔离
+（`concurrent_in_session=True` 要求同会话并发两轮不共用目录），PII 不出会话。
 """
 
 from __future__ import annotations
@@ -125,12 +126,19 @@ def agent_home() -> Path:
     return Path(raw).expanduser()
 
 
-def session_dir(session_id: str) -> Path:
-    """某会话的稳定目录（0700）：``<home>/cline/<session_id>``。"""
-    path = agent_home() / "cline" / session_id
+def session_dir(session_id: str, run_id: str = "") -> Path:
+    """某会话某轮的目录（0700）：``<home>/cline/<session_id>[/<run_id>]``。
+
+    ``concurrent_in_session=True`` 要求同会话并发两轮各自独立：``CLINE_DIR`` 下
+    同时放 cline 的 sqlite 与 ``cline_mcp_settings.json``，共用一份会串扰或锁
+    冲突。``compaction=False`` 每轮都是新会话上下文、不跨轮复用数据，所以按轮
+    分目录不丢状态；不传 ``run_id`` 时仍返回会话根目录（兼容旧调用）。
+    """
+    base = agent_home() / "cline" / session_id
+    path = base / run_id if run_id else base
     (path / "work").mkdir(parents=True, exist_ok=True)
     (path / "data").mkdir(parents=True, exist_ok=True)
-    for target in (path, path / "data"):
+    for target in (base, path, path / "data"):
         try:
             target.chmod(0o700)
         except OSError:  # pragma: no cover - 非 POSIX
@@ -268,7 +276,7 @@ class ClineBackend:
             approval=False,  # 未接 cline 自己的 ToolApprovalRequest（事实，不是待办）
             compaction=False,  # 每轮新会话上下文，历史由编排层渲染
             steer=False,  # 只有 abort
-            concurrent_in_session=True,
+            concurrent_in_session=True,  # 每轮独立 session_dir/<run_id>（见 session_dir）
             # **硬锁 TOOL_ONLY，修洞前不许升档**：``cline_bridge.mjs`` 的
             # ``enableTools: true`` 未禁任何内置文件/shell 工具，且本后端无人工审批
             # （``approval=False``）。见 ``HANDOFF-P1.md`` §7.1。
@@ -291,7 +299,7 @@ class ClineBackend:
     async def _stream(self, ctx: RunContext) -> AsyncGenerator[StreamFrame, None]:
         _reject_unsupported_run_options(ctx)
         resolved = await self._resolve_gateway(ctx)
-        run_dir = session_dir(str(ctx.session.session_id))
+        run_dir = session_dir(str(ctx.session.session_id), ctx.run_id)
         mcp_url, mcp_headers = self._mcp(ctx, str(ctx.session.session_id))
         env = build_env(
             run_dir=run_dir,

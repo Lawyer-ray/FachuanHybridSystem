@@ -116,52 +116,52 @@ async def verify_synthesis_citations(
     if not body:
         return [], "空正文，未核验"
 
-    # 凭证**自己找**：credential_id 是实现细节（一张表里混着法院/OA/工商/邮箱/威科），
-    # 不该让律师或模型去猜 6 和 7 有什么区别。解析口径见 credential_resolver。
-    # 这是一次短查询，留在 thread_sensitive 线程里没有排队代价。
-    resolved_id = await sync_to_async(resolve_weike_credential_id, thread_sensitive=True)(
-        user=user, explicit=credential_id
-    )
-    if not resolved_id:
-        # 不是失败：没有威科账号就是"没查"。写成"未配置"而不是"未通过核验"，
-        # 否则律师会以为查过了且有问题。
-        return [], "本所未配置威科先行账号凭证，本次只做了格式检查，未做外部核验"
-
-    from apps.legal_research.services.law_verification_service import LawVerificationService
-
-    service = LawVerificationService()
     try:
+        # 凭证**自己找**：credential_id 是实现细节（一张表里混着法院/OA/工商/邮箱/威科），
+        # 不该让律师或模型去猜 6 和 7 有什么区别。解析口径见 credential_resolver。
+        # 这是一次短查询，留在 thread_sensitive 线程里没有排队代价。
+        resolved_id = await sync_to_async(resolve_weike_credential_id, thread_sensitive=True)(
+            user=user, explicit=credential_id
+        )
+        if not resolved_id:
+            # 不是失败：没有威科账号就是"没查"。写成"未配置"而不是"未通过核验"，
+            # 否则律师会以为查过了且有问题。
+            return [], "本所未配置威科先行账号凭证，本次只做了格式检查，未做外部核验"
+
+        from apps.legal_research.services.law_verification_service import LawVerificationService
+
+        service = LawVerificationService()
         payload = await _run_in_verify_thread(
             service.check_references, text=body, credential_id=int(resolved_id), user=user
         )
+        references = payload.get("references") if isinstance(payload, dict) else None
+        if not references:
+            # **防静默假绿**：后端返回空有两种可能——
+            #   (a) 文末确实没有法规引用；
+            #   (b) 抽取器没认出来（实测过：旧正则不认「第 874 条」的写法，
+            #       整篇综合稿一条都抽不到，被当成"没有引用"，unverified 空着 = 假通过）。
+            # 用本地抽取器交叉验证：本地抽到而核验没返回，就必须如实告诉律师"没核成"。
+            local = extract_statute_refs(body)
+            if local:
+                logger.warning("核验返回 0 条，但本地抽出 %d 条引用，按未核验处理", len(local))
+                return [f"《{ref.law_name}》未核验（核验服务未返回该条结果）" for ref in local], (
+                    f"抽出 {len(local)} 条引用，但核验未返回结果；请人工核对"
+                )
+            return [], "核验已执行，但文末未识别到法规引用"
+
+        unverified = [_describe(item) for item in references if not _is_verified(item)]
+        if not unverified:
+            return [], ""
+        return unverified, f"核验已执行：{len(unverified)} 条未通过"
     except MUST_PROPAGATE:
         raise
     except BaseException as exc:
         # 核验失败**不阻断综合**：稿子本身有价值，只是这一批引用没核到。失败面太杂
-        # （插件缺失 / 凭证无权限 / 登录失败 / 网络），逐类接只会漏，所以宽口径接住；
-        # 取消与进程退出已在上一条 except 放行。异常类型进日志，不进用户文案。
+        # （凭证解析失败 / 插件缺失 / 凭证无权限 / 登录失败 / 网络 / 响应结构异常），
+        # 逐类接只会漏，所以宽口径接住；取消与进程退出已在上一条 except 放行。
+        # 异常类型进日志，不进用户文案。
         logger.warning("综合稿引用核验失败（不阻断）", exc_info=True)
         return [], f"核验未执行：{type(exc).__name__}"
-
-    references = payload.get("references") if isinstance(payload, dict) else None
-    if not references:
-        # **防静默假绿**：后端返回空有两种可能——
-        #   (a) 文末确实没有法规引用；
-        #   (b) 抽取器没认出来（实测过：旧正则不认「第 874 条」的写法，
-        #       整篇综合稿一条都抽不到，被当成"没有引用"，unverified 空着 = 假通过）。
-        # 用本地抽取器交叉验证：本地抽到而核验没返回，就必须如实告诉律师"没核成"。
-        local = extract_statute_refs(body)
-        if local:
-            logger.warning("核验返回 0 条，但本地抽出 %d 条引用，按未核验处理", len(local))
-            return [f"《{ref.law_name}》未核验（核验服务未返回该条结果）" for ref in local], (
-                f"抽出 {len(local)} 条引用，但核验未返回结果；请人工核对"
-            )
-        return [], "核验已执行，但文末未识别到法规引用"
-
-    unverified = [_describe(item) for item in references if not _is_verified(item)]
-    if not unverified:
-        return [], ""
-    return unverified, f"核验已执行：{len(unverified)} 条未通过"
 
 
 __all__ = ["VERIFY_THREAD_PREFIX", "verify_synthesis_citations"]

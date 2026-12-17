@@ -470,7 +470,7 @@ class OCRService:
 
             merged = "|".join(cleaned)
             return OCRTextResult(text=merged, raw_texts=cleaned)
-        except (TypeError, ValueError) as e:
+        except (OSError, RuntimeError, TypeError, ValueError) as e:
             logger.warning("RapidOCR 识别失败", extra={"error": str(e)}, exc_info=True)
             return OCRTextResult(text="", raw_texts=[])
 

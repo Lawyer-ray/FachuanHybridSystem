@@ -158,6 +158,10 @@ def promote_memory(
             raise ValueError("团队不存在")
         if lawyer.law_firm_id != team.law_firm_id:
             raise ValueError("不能向其他律所的团队提升记忆")
+        # 读面只认 team_type=lawyer（scopes._eligible_team_ids）；落到业务团队
+        # 的记忆对所有入口（含作者本人）都不可见，必须在写闸门挡住。
+        if team.team_type != "lawyer":
+            raise ValueError("只能向律师团队提升记忆")
         owner = {"team": team}
     elif scope == AgentMemory.Scope.LAW_FIRM:
         if not lawyer.law_firm_id:

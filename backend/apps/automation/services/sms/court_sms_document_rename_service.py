@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from asgiref.sync import sync_to_async
+from django.db import DatabaseError, OperationalError
 
 from apps.automation.services.sms.court_sms_document_reference_service import CourtSMSDocumentReferenceService
 from apps.automation.services.sms.court_sms_repository import CourtSMSRepository
@@ -88,15 +90,37 @@ class CourtSMSDocumentRenameService:
             raise ValidationException(f"目标文件已存在：{new_path.name}", code="TARGET_EXISTS")
 
         old_abs = str(file_path.resolve())
-        await asyncio.to_thread(file_path.rename, new_path)
+        await asyncio.to_thread(self._rename_no_clobber, file_path, new_path)
         new_abs = str(new_path.resolve())
 
-        await self._sync_document_references(
-            sms=sms, old_abs=old_abs, new_abs=new_abs, court_document_id=ref.court_document_id
-        )
+        try:
+            await self._sync_document_references(
+                sms=sms, old_abs=old_abs, new_abs=new_abs, court_document_id=ref.court_document_id
+            )
+        except (DatabaseError, OperationalError, RuntimeError, ValueError):
+            # 引用同步失败：把磁盘文件改回原名，避免 DB 留旧路径、磁盘却是新名
+            logger.exception("同步文书引用失败，回滚文件重命名: %s -> %s", new_abs, old_abs)
+            try:
+                await asyncio.to_thread(new_path.rename, file_path)
+            except OSError:
+                logger.exception("回滚文件重命名失败: %s -> %s", new_abs, old_abs)
+            raise
 
         logger.info("法院短信文书已重命名: sms_id=%s, %s -> %s", sms_id, old_abs, new_abs)
         return CourtSMSDocumentRenameResult(success=True, new_name=new_path.name)
+
+    def _rename_no_clobber(self, src: Path, dst: Path) -> None:
+        """原子占位后替换，杜绝 exists()→rename 之间目标被并发创建时被 rename 覆盖。"""
+        try:
+            fd = os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError as exc:
+            raise ValidationException(f"目标文件已存在：{dst.name}", code="TARGET_EXISTS") from exc
+        os.close(fd)
+        try:
+            os.replace(src, dst)
+        except OSError:
+            dst.unlink(missing_ok=True)
+            raise
 
     async def _sync_document_references(
         self, *, sms: CourtSMS, old_abs: str, new_abs: str, court_document_id: int | None

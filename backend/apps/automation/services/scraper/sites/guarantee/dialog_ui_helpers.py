@@ -9,6 +9,25 @@ from .base_mixin import _random_wait
 
 logger = logging.getLogger("apps.automation")
 
+_COUNT_G_TWO_DELETABLE_ROWS_JS = r"""() => {
+    const isVisible = (el) => {
+        if (!el) return false;
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1;
+    };
+    let count = 0;
+    for (const table of document.querySelectorAll('.el-table')) {
+        if (!isVisible(table)) continue;
+        const rows = [...table.querySelectorAll('.el-table__body-wrapper .el-table__row')];
+        // 只统计带「删除」动作的业务表行，页面其它表格的行不参与清理。
+        count += rows.filter((row) => [...row.querySelectorAll('button, .el-button')]
+            .some((btn) => isVisible(btn) && (btn.innerText || '').includes('删除'))).length;
+    }
+    return count;
+}"""
+
 
 class GuaranteeDialogUIHelpersMixin:  # pragma: no cover
     """gTwo 对话框的通用 UI 交互辅助方法。"""
@@ -23,14 +42,13 @@ class GuaranteeDialogUIHelpersMixin:  # pragma: no cover
             if self.page.locator("xpath=//*[contains(normalize-space(text()),'添加')]").count() > 0:
                 return True
             _random_wait(0.4, 0.7)
-        return "gTwo" in self.page.url
+        logger.warning("gTwo 页面就绪等待超时：未出现「添加」按钮")
+        return False
 
     def _clear_g_two_existing_data(self, result: dict[str, Any]) -> None:  # pragma: no cover
+        remaining = 0
         try:
-            existing_rows = self.page.evaluate(r"""() => {
-                const rows = document.querySelectorAll('.el-table__body-wrapper .el-table__row');
-                return rows.length;
-            }""")
+            existing_rows = self.page.evaluate(_COUNT_G_TWO_DELETABLE_ROWS_JS)
             result["existing_rows_before_clear"] = existing_rows
             if existing_rows == 0:
                 return
@@ -40,8 +58,8 @@ class GuaranteeDialogUIHelpersMixin:  # pragma: no cover
             for _ in range(existing_rows + 2):
                 delete_btn = (
                     self.page.locator(
-                        ".el-table__body-wrapper .el-table__row button, "
-                        ".el-table__body-wrapper .el-table__row .el-button"
+                        ".el-table:visible .el-table__body-wrapper .el-table__row button:visible, "
+                        ".el-table:visible .el-table__body-wrapper .el-table__row .el-button:visible"
                     )
                     .filter(has_text="删除")
                     .first
@@ -59,14 +77,16 @@ class GuaranteeDialogUIHelpersMixin:  # pragma: no cover
                 except Exception:
                     break
 
-            remaining = self.page.evaluate(r"""() => {
-                return document.querySelectorAll('.el-table__body-wrapper .el-table__row').length;
-            }""")
+            remaining = self.page.evaluate(_COUNT_G_TWO_DELETABLE_ROWS_JS)
             result["existing_rows_after_clear"] = remaining
             logger.info("gTwo数据清理完成，剩余%s行", remaining)
 
         except Exception as exc:
-            logger.info("gTwo数据清理异常（非致命）: %s", exc)
+            logger.warning("gTwo数据清理异常: %s", exc)
+            raise RuntimeError(f"gTwo旧数据清理失败，停止继续填写以避免重复行: {exc}") from exc
+
+        if remaining != 0:
+            raise RuntimeError(f"gTwo旧数据清理后仍剩 {remaining} 行，停止继续填写以避免重复行")
 
     def _click_add_button(self, index: int) -> bool:  # pragma: no cover
         add_buttons = self.page.locator("xpath=//*[contains(normalize-space(text()),'添加')]")

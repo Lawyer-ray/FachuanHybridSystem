@@ -20,8 +20,11 @@
 
 import asyncio
 import logging
+import re
 from datetime import datetime
 from typing import Any
+
+from asgiref.sync import sync_to_async
 
 from apps.automation.models import CourtSMS
 from apps.core.dto.chat import MultiPlatformNotificationResult, PlatformNotificationResult
@@ -29,6 +32,24 @@ from apps.core.interfaces import ICaseChatService, ServiceLocator
 from apps.core.models.enums import ChatPlatform
 
 logger = logging.getLogger(__name__)
+
+_PARTIAL_FILES_SENT_RE = re.compile(r"部分文件发送成功 \((\d+)/\d+ 个文件\)")
+
+
+def _resolve_sent_file_count(message: str, total_files: int) -> int:
+    """从通知结果文案解析实际送达的文件数。
+
+    SendNotificationUsecase 在文件部分/全部失败时仍返回 success=True，
+    失败只体现在 message 里；直接取 len(document_paths) 会把失败文件记成已送达。
+    """
+    if total_files <= 0:
+        return 0
+    if "所有文件发送失败" in message:
+        return 0
+    partial = _PARTIAL_FILES_SENT_RE.search(message)
+    if partial:
+        return min(int(partial.group(1)), total_files)
+    return total_files
 
 
 class SMSNotificationService:
@@ -186,13 +207,16 @@ class SMSNotificationService:
 
                 if send_result.success:
                     now = datetime.now().isoformat()
+                    sent_file_count = _resolve_sent_file_count(
+                        str(getattr(send_result, "message", "") or ""), len(document_paths)
+                    )
                     return PlatformNotificationResult(
                         platform=platform.value,
                         success=True,
                         chat_id=chat_id,
                         sent_at=now,
                         file_count=len(document_paths),
-                        sent_file_count=len(document_paths),
+                        sent_file_count=sent_file_count,
                     )
                 else:
                     error_msg = f"消息发送失败: {getattr(send_result, 'message', '未知错误')}"
@@ -250,7 +274,9 @@ class SMSNotificationService:
         Returns:
             MultiPlatformNotificationResult: 多平台通知聚合结果
         """
-        if not sms.case:
+        # async 里禁同步 ORM：惰性 FK 与平台可用性探测（读 SystemConfig）都必须进 sync_to_async
+        case = await sync_to_async(lambda: sms.case)()
+        if not case:
             error_msg = "短信未绑定案件，无法发送群聊通知"
             logger.warning("%s: SMS ID=%s", error_msg, sms.id)
             return MultiPlatformNotificationResult(
@@ -264,7 +290,7 @@ class SMSNotificationService:
             )
 
         # 发现可用平台
-        available_platforms = self._get_available_platforms()
+        available_platforms = await sync_to_async(self._get_available_platforms)()
         if not available_platforms:
             error_msg = "没有可用的群聊平台"
             logger.warning("%s: SMS ID=%s", error_msg, sms.id)
@@ -281,7 +307,7 @@ class SMSNotificationService:
         logger.info(
             "开始异步多平台群聊通知: SMS ID=%s, Case ID=%s, 可用平台=%s",
             sms.id,
-            sms.case.id,
+            case.id,
             [p.value for p in available_platforms],
         )
 
@@ -338,8 +364,6 @@ class SMSNotificationService:
         使用 sync_to_async 包装现有的同步方法，
         配合 asyncio.gather 实现多平台并行。
         """
-        from asgiref.sync import sync_to_async
-
         return await sync_to_async(self._notify_single_platform)(
             sms=sms,
             platform=platform,

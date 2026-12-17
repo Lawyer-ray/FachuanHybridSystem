@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from asgiref.sync import sync_to_async
 from django.utils import timezone
 
 from ..models import AgentSession, AgentSubtask
@@ -86,6 +87,18 @@ def _turn_items(session_id: str) -> list[dict[str, Any]]:
     return items
 
 
+def _reap_and_turn_items(session_id: str) -> list[dict[str, Any]]:
+    """同步 Redis I/O（僵尸清理 + 注册表读）——调用方必须经 ``sync_to_async`` 包一层。
+
+    ``collect_background`` 是 async 端点，直接在事件循环线程调 ``reap_stale`` /
+    ``list_turns`` 的 Redis 同步 I/O，Redis 卡顿时会连所有 live SSE 对话一起停。
+    """
+    # 顺手清掉「进程被 kill、收尾没跑」留下的僵尸轮次：只有这里读那张表，
+    # 清理也就放在这里（正常收尾由 detached 自己注销，见 running_registry）。
+    reap_stale(timezone.now())
+    return _turn_items(session_id)
+
+
 async def _subtask_items(session: AgentSession) -> list[dict[str, Any]]:
     """本会话在跑的子任务（``kind="subtask"``，一条查询）。"""
     rows = AgentSubtask.objects.filter(
@@ -133,10 +146,7 @@ async def collect_background(session: AgentSession) -> dict[str, Any]:
         否则会出现「徽标说 2、展开只有 1 条」。
     """
     session_id = str(session.session_id)
-    # 顺手清掉「进程被 kill、收尾没跑」留下的僵尸轮次：只有这里读那张表，
-    # 清理也就放在这里（正常收尾由 detached 自己注销，见 running_registry）。
-    reap_stale(timezone.now())
-    items = _turn_items(session_id)
+    items = await sync_to_async(_reap_and_turn_items, thread_sensitive=True)(session_id)
     items.extend(await _subtask_items(session))
     items.extend(_task_items(session))
     return {"session_id": session_id, "items": items, "running": len(items)}

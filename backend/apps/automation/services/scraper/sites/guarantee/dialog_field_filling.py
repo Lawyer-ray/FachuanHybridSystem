@@ -85,8 +85,12 @@ class GuaranteeDialogFieldFillingMixin:  # pragma: no cover
                     const normalizedPartyType = norm(defaults.party_type || '').toLowerCase();
                     const isLegalLike = ['legal', 'non_legal_org', 'nonlegal', 'non_legal', 'non-legal-org'].includes(normalizedPartyType);
                     const forceEnterpriseUnitNature = label.includes('单位性质') && target === 'applicant' && isLegalLike;
+                    const propertyProvince = norm(defaults.property_province || '');
+                    // 省份无真实值时跳过该下拉，不重选也不让 pickOption('') 点首个选项。
+                    if (label.includes('房产坐落位置') && !propertyProvince) continue;
+                    const forcePropertyProvince = label.includes('房产坐落位置') && !!propertyProvince;
 
-                    if (input.value && !label.includes('房产坐落位置') && !forceEnterpriseUnitNature) continue;
+                    if (input.value && !forcePropertyProvince && !forceEnterpriseUnitNature) continue;
 
                     input.click();
                     let prefer = '';
@@ -106,7 +110,7 @@ class GuaranteeDialogFieldFillingMixin:  # pragma: no cover
                         prefer = defaults.property_type || '';
                     }
                     if (label.includes('房产坐落位置')) {
-                        prefer = (defaults.property_province || '').replace('省', '');
+                        prefer = propertyProvince.replace('省', '');
                     }
 
                     const selected = pickOption(prefer);
@@ -142,10 +146,8 @@ class GuaranteeDialogFieldFillingMixin:  # pragma: no cover
                     input.dispatchEvent(new Event('blur', { bubbles: true }));
                     input.blur();
                 };
-                // 出生日期只填真实值；为空就不填，不回落到伪造生日。
+                // 日期只填真实值；为空就不填，开始/结束日期不写伪造的默认值。
                 const dateMap = [
-                    ['开始日期', '2020-01-01'],
-                    ['结束日期', '2099-12-31'],
                     ['选择日期', (defaults.birth_date || '').trim()],
                 ];
                 const dialog = [...document.querySelectorAll('.el-dialog,.el-dialog__wrapper,.fd-com-layer,#addSQR')]

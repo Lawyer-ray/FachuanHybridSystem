@@ -67,6 +67,14 @@ class TelegramProvider(TelegramTokenMixin, TelegramFileMixin, ChatProvider):  # 
     def platform(self) -> ChatPlatform:  # pragma: no cover
         return ChatPlatform.TELEGRAM
 
+    def _redact_error_text(self, error: BaseException) -> str:  # pragma: no cover
+        """遮蔽异常文本中的 Bot Token：HTTPStatusError 的 str 含 /bot<token>/method URL。"""
+        text = str(error)
+        bot_token = str(self.config.get("BOT_TOKEN") or "")
+        if bot_token:
+            text = text.replace(bot_token, "***")
+        return text
+
     def create_chat(self, chat_name: str, owner_id: str | None = None) -> ChatResult:  # pragma: no cover
         """创建群聊（在超级群组中创建论坛话题）
 
@@ -158,11 +166,12 @@ class TelegramProvider(TelegramTokenMixin, TelegramFileMixin, ChatProvider):  # 
         except ChatCreationException:
             raise
         except httpx.HTTPError as e:
-            logger.error("创建 Telegram 论坛话题网络请求失败: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("创建 Telegram 论坛话题网络请求失败: %s", safe_error)
             raise ChatCreationException(
-                message=f"网络请求失败: {e!s}",
+                message=f"网络请求失败: {safe_error}",
                 platform="telegram",
-                errors={"original_error": str(e), "chat_name": chat_name},
+                errors={"original_error": safe_error, "chat_name": chat_name},
             ) from e
         except Exception as e:
             logger.error("创建 Telegram 论坛话题时发生未知错误: %s", e)
@@ -229,12 +238,13 @@ class TelegramProvider(TelegramTokenMixin, TelegramFileMixin, ChatProvider):  # 
         except MessageSendException:
             raise
         except httpx.HTTPError as e:
-            logger.error("发送 Telegram 消息网络请求失败: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("发送 Telegram 消息网络请求失败: %s", safe_error)
             raise MessageSendException(
-                message=f"网络请求失败: {e!s}",
+                message=f"网络请求失败: {safe_error}",
                 platform="telegram",
                 chat_id=chat_id,
-                errors={"original_error": str(e)},
+                errors={"original_error": safe_error},
             ) from e
         except Exception as e:
             logger.error("发送 Telegram 消息时发生未知错误: %s", e)
@@ -308,11 +318,12 @@ class TelegramProvider(TelegramTokenMixin, TelegramFileMixin, ChatProvider):  # 
         except ChatProviderException:
             raise
         except httpx.HTTPError as e:
-            logger.error("获取 Telegram 群聊信息网络请求失败: %s", e)
+            safe_error = self._redact_error_text(e)
+            logger.error("获取 Telegram 群聊信息网络请求失败: %s", safe_error)
             raise ChatProviderException(
-                message=f"网络请求失败: {e!s}",
+                message=f"网络请求失败: {safe_error}",
                 platform="telegram",
-                errors={"original_error": str(e), "chat_id": chat_id},
+                errors={"original_error": safe_error, "chat_id": chat_id},
             ) from e
         except Exception as e:
             logger.error("获取 Telegram 群聊信息时发生未知错误: %s", e)

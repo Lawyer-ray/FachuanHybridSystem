@@ -61,7 +61,7 @@ class CourtPleadingSignalsService:
         text = "\n".join(doc_names)
         return CourtPleadingSignals(
             has_complaint=("起诉状" in text) and ("反诉" not in text or "反诉起诉状" not in text),
-            has_defense=("答辩状" in text) and ("反诉答辩" not in text),
+            has_defense=any(("答辩状" in name) and ("反诉答辩" not in name) for name in doc_names),
             has_counterclaim=("反诉状" in text) or ("反诉起诉状" in text),
             has_counterclaim_defense=("反诉答辩状" in text),
             notes="fallback_keywords",

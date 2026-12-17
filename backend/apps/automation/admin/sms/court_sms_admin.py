@@ -7,12 +7,16 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
+from django.db import DatabaseError, transaction
 from django.http import (
     FileResponse,
     Http404,
@@ -26,9 +30,12 @@ from django.urls import path, reverse
 
 from apps.automation.models import CourtSMS
 from apps.automation.services.sms.court_sms_document_reference_service import CourtSMSDocumentReferenceService
+from apps.core.exceptions import BusinessException, ValidationException
 
 from .court_sms_admin_actions import CourtSMSAdminActions
 from .court_sms_admin_base import CourtSMSAdminBase
+
+logger = logging.getLogger("apps.automation")
 
 
 @admin.register(CourtSMS)
@@ -38,48 +45,61 @@ class CourtSMSAdmin(CourtSMSAdminActions, CourtSMSAdminBase):  # pragma: no cove
     ordering = ("-received_at",)
     actions = ["retry_processing_action"]
 
+    def _with_permission(
+        self, view: Callable[..., HttpResponseBase], permission: str
+    ) -> Callable[..., HttpResponseBase]:  # pragma: no cover
+        """包装自定义视图：admin_view 只校验 is_staff/is_active，这里补齐 CourtSMS 模型权限。"""
+        check = getattr(self, f"has_{permission}_permission")
+
+        def wrapped(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponseBase:
+            if not check(request):
+                raise PermissionDenied
+            return view(request, *args, **kwargs)
+
+        return wrapped
+
     def get_urls(self) -> list[Any]:  # pragma: no cover
         """添加自定义 URL"""
         urls: list[Any] = list(super().get_urls())
         custom_urls: list[Any] = [
             path(
                 "submit/",
-                self.admin_site.admin_view(self.submit_sms_view),
+                self.admin_site.admin_view(self._with_permission(self.submit_sms_view, "add")),
                 name="automation_courtsms_submit",
             ),
             path(
                 "<int:sms_id>/assign-case/",
-                self.admin_site.admin_view(self.assign_case_view),
+                self.admin_site.admin_view(self._with_permission(self.assign_case_view, "change")),
                 name="automation_courtsms_assign_case",
             ),
             path(
                 "<int:sms_id>/search-cases/",
-                self.admin_site.admin_view(self.search_cases_ajax),
+                self.admin_site.admin_view(self._with_permission(self.search_cases_ajax, "view")),
                 name="automation_courtsms_search_cases",
             ),
             path(
                 "<int:sms_id>/recommendations/",
-                self.admin_site.admin_view(self.recommendations_ajax),
+                self.admin_site.admin_view(self._with_permission(self.recommendations_ajax, "view")),
                 name="automation_courtsms_recommendations",
             ),
             path(
                 "<int:sms_id>/documents/<int:ref_index>/open/",
-                self.admin_site.admin_view(self.open_document_view),
+                self.admin_site.admin_view(self._with_permission(self.open_document_view, "view")),
                 name="automation_courtsms_open_document",
             ),
             path(
                 "<int:sms_id>/documents/<int:ref_index>/rename/",
-                self.admin_site.admin_view(self.rename_document_view),
+                self.admin_site.admin_view(self._with_permission(self.rename_document_view, "change")),
                 name="automation_courtsms_rename_document",
             ),
             path(
                 "<int:sms_id>/documents/download-all/",
-                self.admin_site.admin_view(self.download_all_documents_view),
+                self.admin_site.admin_view(self._with_permission(self.download_all_documents_view, "view")),
                 name="automation_courtsms_download_all_documents",
             ),
             path(
                 "<int:sms_id>/retry/",
-                self.admin_site.admin_view(self.retry_single_sms_view),
+                self.admin_site.admin_view(self._with_permission(self.retry_single_sms_view, "change")),
                 name="automation_courtsms_retry",
             ),
         ]
@@ -184,12 +204,35 @@ class CourtSMSAdmin(CourtSMSAdminActions, CourtSMSAdminBase):  # pragma: no cove
             messages.info(request, "文件名未变化")
             return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))
 
-        if new_path.exists():
+        # O_EXCL 原子占位，避免 exists() 检查到 rename() 之间目标被抢占覆盖（TOCTOU）
+        try:
+            new_path.touch(exist_ok=False)
+        except FileExistsError:
             messages.error(request, f"目标文件已存在：{new_path.name}")
             return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))
 
-        file_path.rename(new_path)
-        self._sync_document_references(sms, old_abs, str(new_path.resolve()), ref.court_document_id)
+        renamed = False
+        try:
+            with transaction.atomic():
+                file_path.rename(new_path)  # 覆盖上一步占位的空文件，不会覆盖他人文件
+                renamed = True
+                self._sync_document_references(sms, old_abs, str(new_path.resolve()), ref.court_document_id)
+        except (OSError, ValueError, ValidationException, BusinessException, DatabaseError) as e:
+            if renamed:
+                # 引用同步失败：DB 写入已随事务回滚，把物理文件改回原名，避免引用与文件脱节
+                try:
+                    new_path.rename(file_path)
+                except OSError:
+                    logger.exception("重命名回滚失败：文书仍停留在新路径 %s", new_path)
+            else:
+                # 仅创建了占位文件：清掉它
+                try:
+                    new_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            messages.error(request, f"文书重命名失败：{e!s}")
+            logger.error("管理员重命名文书失败: SMS ID=%s, ref_index=%s, 错误: %s", sms_id, ref_index, e)
+            return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))
 
         messages.success(request, f"文书已重命名为：{new_path.name}")
         return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))

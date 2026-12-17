@@ -365,7 +365,9 @@ class DaolvSifaSongdaScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
         parsed = urlparse(url)
         path_name = Path(parsed.path).name
-        if "." in path_name:
+        # Struts 下载端点（如 tsysfilesinfo!downloadByPath.action）末段含点但不是文件名，
+        # 不能当扩展名采用，否则 .pdf/.bin 与标题兜底永远走不到。
+        if "." in path_name and Path(path_name).suffix.lower() != ".action":
             return self._safe_filename(unquote(path_name))
 
         content_type = response.headers.get("Content-Type", "").lower()

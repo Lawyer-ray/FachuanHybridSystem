@@ -89,7 +89,15 @@ def run_subtask(subtask_id: str) -> dict[str, Any]:
         _finish(record, AgentSubtask.Status.FAILED, error="子会话已被删除")
         return {"subtask_id": subtask_id, "state": "failed", "error": "子会话已被删除"}
 
-    AgentSubtask.objects.filter(pk=record.pk).update(status=AgentSubtask.Status.RUNNING)
+    # 条件迁移：检查与更新之间若已被取消/超时（终态），不能再覆盖回 RUNNING。
+    running_statuses = (AgentSubtask.Status.QUEUED, AgentSubtask.Status.RUNNING)
+    claimed = AgentSubtask.objects.filter(pk=record.pk, status__in=running_statuses).update(
+        status=AgentSubtask.Status.RUNNING
+    )
+    if not claimed:
+        current = AgentSubtask.objects.filter(pk=record.pk).values_list("status", flat=True).first()
+        logger.info("子任务状态已变更（%s），跳过执行: %s", current, subtask_id)
+        return {"subtask_id": subtask_id, "state": current or AgentSubtask.Status.FAILED}
     started = time.monotonic()
 
     try:
@@ -265,7 +273,10 @@ def _finish(
     duration_ms: int = 0,
 ) -> None:
     """收尾落库（幂等：已被取消/超时的不覆盖）。"""
-    AgentSubtask.objects.filter(pk=record.pk).update(
+    AgentSubtask.objects.filter(
+        pk=record.pk,
+        status__in=(AgentSubtask.Status.QUEUED, AgentSubtask.Status.RUNNING),
+    ).update(
         status=status,
         result=result,
         error=error,

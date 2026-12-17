@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from asgiref.sync import sync_to_async
+
 from ..event_bus import redis_cache_enabled
 
 logger = logging.getLogger(__name__)
@@ -173,7 +175,9 @@ async def _wait_decision(approval_id: str, event: asyncio.Event, timeout: float)
         if event.is_set():
             return await _waiter.take_result(approval_id)
 
-        remote = _read_decision(approval_id)
+        # django cache.get 是同步 I/O（Redis 后端）：async 路径必须经 sync_to_async，
+        # 否则每 0.2s 轮询都在事件循环线程里阻塞（同 write_guard.py 的口径）。
+        remote = await sync_to_async(_read_decision, thread_sensitive=True)(approval_id)
         if remote is not None:
             return remote
 

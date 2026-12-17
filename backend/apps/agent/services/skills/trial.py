@@ -428,27 +428,19 @@ def _settle(trial: AgentSkillTrial, result: TrialResult | None) -> None:
 async def _run(*, plan: TrialPlan, timeout_s: float, trial_id: str) -> TrialResult:
     import asyncio
 
+    from django.core.exceptions import ObjectDoesNotExist
+
     from apps.agent.backends import BackendError, RunContext, get
     from apps.agent.backends.builtin import ensure_registered
+    from apps.agent.pi.pool import PoolQueueTimeoutError
+    from apps.agent.pi.rpc_client import PiError
     from apps.agent.services.chat.env import mint_user_token
     from apps.agent.services.subtask import readonly_tool_selection
 
     ensure_registered()
     kind = plan.backend_kind
     backend = get(kind)
-    token = await mint_user_token(plan.user_id)
-    ctx = RunContext(
-        run_id=f"skill-trial:{plan.skill_key}:{uuid.uuid4().hex[:8]}",
-        session=_TrialSession(),
-        user_id=plan.user_id,
-        prompt=plan.prompt,
-        user_token=token,
-        model=None,
-        tool_selection=readonly_tool_selection(),
-        api_key=None,
-        isolated=True,
-        skill_block_override=plan.block,
-    )
+    run_id = f"skill-trial:{plan.skill_key}:{uuid.uuid4().hex[:8]}"
 
     started = time.perf_counter()
     chunks: list[str] = []
@@ -456,6 +448,19 @@ async def _run(*, plan: TrialPlan, timeout_s: float, trial_id: str) -> TrialResu
     tool_errors: list[dict[str, str]] = []
     error = ""
     try:
+        token = await mint_user_token(plan.user_id)
+        ctx = RunContext(
+            run_id=run_id,
+            session=_TrialSession(),
+            user_id=plan.user_id,
+            prompt=plan.prompt,
+            user_token=token,
+            model=None,
+            tool_selection=readonly_tool_selection(),
+            api_key=None,
+            isolated=True,
+            skill_block_override=plan.block,
+        )
         async with asyncio.timeout(timeout_s):
             async for frame in backend.stream(ctx):
                 if frame is None:
@@ -477,8 +482,11 @@ async def _run(*, plan: TrialPlan, timeout_s: float, trial_id: str) -> TrialResu
                     break
     except TimeoutError:
         error = f"试跑超过 {int(timeout_s)} 秒未完成，已中止"
-    except BackendError as exc:
-        error = str(exc)
+    except (BackendError, PiError, PoolQueueTimeoutError, ObjectDoesNotExist, ValueError) as exc:
+        # pi 后端把 PiError / 排队超时原样外抛（由聊天编排层翻译），试跑没有那一层；
+        # 铸凭证失败（用户不存在 / 已停用）同理。收成 200 + ok=false 的可读回执，
+        # 不让异常从端点冒成 500。
+        error = str(exc) or exc.__class__.__name__
     duration_ms = int((time.perf_counter() - started) * 1000)
 
     text = "".join(chunks).strip()
@@ -487,7 +495,7 @@ async def _run(*, plan: TrialPlan, timeout_s: float, trial_id: str) -> TrialResu
         text=text,
         backend=kind,
         mode=plan.mode,
-        model=_resolved_model(backend, ctx.run_id),
+        model=_resolved_model(backend, run_id),
         duration_ms=duration_ms,
         skill={
             "key": plan.skill_key,

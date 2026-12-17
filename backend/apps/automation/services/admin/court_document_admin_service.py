@@ -11,6 +11,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Avg, Count, Q, QuerySet, Sum
 from django.db.models.functions import TruncDate
+from django.db.models.signals import post_delete
 from django.utils import timezone
 
 from apps.automation.models import CourtDocument, CourtSMS, DocumentDownloadStatus
@@ -145,6 +146,9 @@ class CourtDocumentAdminService:
 
         路径必须**删前**读出来：记录删掉之后就再也查不到它们了，而物理文件的删除
         必须等事务提交（见 batch_delete_documents）。
+
+        post_delete 信号会在事务提交时无条件 unlink 文件，`delete_files` 开关就形同虚设，
+        所以删除期间暂停该信号，物理文件统一由 batch_delete_documents 按开关处理。
         """
         # 先物化：delete() 之后同一个 queryset 已无行可遍历
         documents = list(CourtDocument.objects.filter(id__in=document_ids))
@@ -155,7 +159,16 @@ class CourtDocumentAdminService:
 
         file_paths = [(int(doc.id), str(doc.local_file_path)) for doc in documents if doc.local_file_path]
 
-        CourtDocument.objects.filter(id__in=[doc.id for doc in documents]).delete()
+        from apps.automation import signals as automation_signals
+
+        post_delete.disconnect(dispatch_uid="cleanup_court_document_local_file")
+        try:
+            CourtDocument.objects.filter(id__in=[doc.id for doc in documents]).delete()
+        finally:
+            post_delete.connect(
+                automation_signals.cleanup_court_document_local_file,
+                dispatch_uid="cleanup_court_document_local_file",
+            )
         return len(documents), file_paths
 
     def get_document_statistics(self, queryset: QuerySet[Any, Any] | None = None) -> dict[str, Any]:  # pragma: no cover

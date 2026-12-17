@@ -155,7 +155,7 @@ class EventBus:
         async with self._lock:
             self._subscribers.setdefault(session_id, []).append(queue)
         self._ensure_relay()
-        _bump_subscribers(session_id, 1)
+        await asyncio.to_thread(_bump_subscribers, session_id, 1)
         return queue
 
     async def unregister(self, session_id: str, queue: asyncio.Queue[dict[str, Any]]) -> None:
@@ -170,7 +170,7 @@ class EventBus:
                 return
             if not queues:
                 self._subscribers.pop(session_id, None)
-        _bump_subscribers(session_id, -1)
+        await asyncio.to_thread(_bump_subscribers, session_id, -1)
 
     async def remote_subscriber_count(self, session_id: str) -> int:
         """跨进程订阅者数（Redis 计数）；无 Redis 时恒 0。
@@ -180,11 +180,15 @@ class EventBus:
         """
         if not redis_cache_enabled():
             return 0
-        try:
-            return int(cache.get(f"{SUBSCRIBER_KEY_PREFIX}{session_id}") or 0)
-        except _CACHE_ERRORS:
-            logger.warning("读取跨进程订阅者计数失败: %s", session_id, exc_info=True)
-            return 0
+
+        def _read() -> int:
+            try:
+                return int(cache.get(f"{SUBSCRIBER_KEY_PREFIX}{session_id}") or 0)
+            except _CACHE_ERRORS:
+                logger.warning("读取跨进程订阅者计数失败: %s", session_id, exc_info=True)
+                return 0
+
+        return await asyncio.to_thread(_read)
 
     async def subscriber_count(self, session_id: str) -> int:
         async with self._lock:
@@ -201,8 +205,9 @@ class EventBus:
         同时写入 Redis，供其他 worker 的订阅者消费。
         P2-1：同时写入 Redis Stream（带自增 seq），SSE 断线重连时回放。
         """
-        # P2-1 SSE 断线续传：事件持久化到 Redis Stream
-        _append_to_stream(session_id, event)
+        # P2-1 SSE 断线续传：事件持久化到 Redis Stream（Redis I/O 放线程，别阻塞事件循环）
+        if redis_cache_enabled():
+            await asyncio.to_thread(_append_to_stream, session_id, event)
 
         delivered = await self._deliver_local(session_id, event, skip_origin=_PROCESS_ID)
 

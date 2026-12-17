@@ -229,7 +229,8 @@ class CourtSmsCollectService:
         """这条送达是否已经进过流程（含收件箱通道导入的同一条）。"""
         from apps.automation.models.court_sms import CourtSMS
 
-        return CourtSMS.objects.filter(delivery_event_id=sdbh).exists()
+        # 与 _tag_delivery_event 同一截断口径（字段 max_length=128），否则超长 sdbh 永远查不中
+        return CourtSMS.objects.filter(delivery_event_id=sdbh[:128]).exists()
 
     def _tag_delivery_event(self, sms_id: int, sdbh: str) -> None:
         """把送达唯一标识写到记录上（下次据此去重）。"""
