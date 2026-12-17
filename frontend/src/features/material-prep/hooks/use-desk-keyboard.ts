@@ -50,9 +50,14 @@ export function useDeskKeyboard(params: {
     const onKey = (e: KeyboardEvent) => {
       const { visible: vis, openId: opened, sel: idx, openAt: open, judge: j } = latest.current
       if (opened != null) return
+      // 焦点在表单控件 / 按钮 / 链接内，或页面有打开的 Radix 弹窗：让给控件自身，
+      // 否则 Space/Enter 会被 preventDefault 吞掉按钮激活，还顺手打开背后的材料包
       if (
         e.target instanceof HTMLInputElement ||
-        (e.target as HTMLElement).closest?.('input, textarea, select')
+        (e.target as HTMLElement).closest?.(
+          'input, textarea, select, button, a, [contenteditable="true"], [role="dialog"], [role="alertdialog"]',
+        ) ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       )
         return
       if (vis.length === 0) return

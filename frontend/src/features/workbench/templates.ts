@@ -169,26 +169,37 @@ export async function createFromTemplate(
 ): Promise<{ contractId: number | null; caseId: number; caseName: string }> {
   const { projectName, lawyerId, caseApi, contractApi, clientApi } = opts
 
+  // 记下本次真正新建的客户 id（回查复用的已有客户不记）：建案件失败时只回滚本次新建的
+  const createdClientIds: number[] = []
+
   // ① 委托人（我方）客户档案
-  const ourClientId = await ensureClient(clientApi, {
-    name: t.our.name,
-    clientType: 'legal',
-    isOur: true,
-    idNumber: t.our.idNumber,
-    address: t.our.address,
-    legalRep: t.our.legalRep,
-  })
+  const ourClientId = await ensureClient(
+    clientApi,
+    {
+      name: t.our.name,
+      clientType: 'legal',
+      isOur: true,
+      idNumber: t.our.idNumber,
+      address: t.our.address,
+      legalRep: t.our.legalRep,
+    },
+    createdClientIds,
+  )
 
   // ② 对方当事人
   const theirIds: number[] = []
   for (const p of t.their) {
-    const id = await ensureClient(clientApi, {
-      name: p.name,
-      clientType: 'natural',
-      isOur: false,
-      idNumber: p.idNumber,
-      address: p.address,
-    })
+    const id = await ensureClient(
+      clientApi,
+      {
+        name: p.name,
+        clientType: 'natural',
+        isOur: false,
+        idNumber: p.idNumber,
+        address: p.address,
+      },
+      createdClientIds,
+    )
     if (id) theirIds.push(id)
   }
 
@@ -216,37 +227,60 @@ export async function createFromTemplate(
     // 合同建失败不阻断：案件可以独立存在，只是 OA 立案用不了
   }
 
-  // ④ 案件（一次建齐 案件+当事人+指派+管辖法院）
+  // ④ 案件（一次建齐 案件+当事人+指派+管辖法院）。
+  // 案件建失败（或回包无 id）时，本次已建的客户与合同会成孤儿：按「先合同后客户」
+  // 尽力回滚；回滚失败不盖住原始错误。
+  const rollback = async () => {
+    if (contractId != null) {
+      try {
+        await contractApi.delete(`contracts/${contractId}`)
+      } catch {
+        // 尽力而为：删不掉也继续删客户并抛出原始错误
+      }
+    }
+    for (const id of createdClientIds) {
+      try {
+        await clientApi.delete(`clients/${id}`)
+      } catch {
+        // 同上
+      }
+    }
+  }
   const caseName = `${projectName}·${t.their.map((x) => x.name).join('、')}${t.cause}`
-  const created = await caseApi
-    .post('cases/full', {
-      json: {
-        case: {
-          name: caseName,
-          case_type: t.caseType,
-          status: 'active',
-          current_stage: t.stage,
-          cause_of_action: t.cause,
-          target_amount: t.targetAmount,
+  try {
+    const created = await caseApi
+      .post('cases/full', {
+        json: {
+          case: {
+            name: caseName,
+            case_type: t.caseType,
+            status: 'active',
+            current_stage: t.stage,
+            cause_of_action: t.cause,
+            target_amount: t.targetAmount,
+          },
+          parties: [
+            ...(ourClientId ? [{ client_id: ourClientId, legal_status: 'plaintiff' }] : []),
+            ...theirIds.map((id) => ({ client_id: id, legal_status: 'defendant' })),
+          ],
+          assignments: [{ lawyer_id: lawyerId }],
+          supervising_authorities: [{ name: t.court, authority_type: 'trial' }],
+          logs: [],
+          case_numbers: [],
         },
-        parties: [
-          ...(ourClientId ? [{ client_id: ourClientId, legal_status: 'plaintiff' }] : []),
-          ...theirIds.map((id) => ({ client_id: id, legal_status: 'defendant' })),
-        ],
-        assignments: [{ lawyer_id: lawyerId }],
-        supervising_authorities: [{ name: t.court, authority_type: 'trial' }],
-        logs: [],
-        case_numbers: [],
-      },
-    })
-    .json<components['schemas']['CaseOut']>()
+      })
+      .json<components['schemas']['CaseOut']>()
 
-  const caseId = Number(created?.id)
-  if (!Number.isFinite(caseId)) throw new Error('建项目失败：后端未返回案件 id')
-  return { contractId, caseId, caseName: created?.name ?? caseName }
+    const caseId = Number(created?.id)
+    if (!Number.isFinite(caseId)) throw new Error('建项目失败：后端未返回案件 id')
+    return { contractId, caseId, caseName: created?.name ?? caseName }
+  } catch (err) {
+    await rollback()
+    throw err
+  }
 }
 
-/** 建客户；重名/证件号冲突时按名字回查 */
+/** 建客户；重名/证件号冲突时按名字回查已有档案，回查到则复用其 id */
 async function ensureClient(
   api: KyInstance,
   p: {
@@ -257,6 +291,7 @@ async function ensureClient(
     address: string
     legalRep?: string
   },
+  createdIds: number[],
 ): Promise<number | null> {
   try {
     const r = await api
@@ -271,8 +306,20 @@ async function ensureClient(
         },
       })
       .json<{ id?: number }>()
-    return r?.id != null ? Number(r.id) : null
+    const id = r?.id != null ? Number(r.id) : null
+    if (id != null) createdIds.push(id)
+    return id
   } catch {
-    return null
+    // 证件号/重名冲突（Client.id_number 唯一）时按名字回查已有档案；回查失败仍按「不阻断」返回 null
+    try {
+      const rows = await api
+        .get('clients', { searchParams: { search: p.name, limit: '20' } })
+        .json<{ id?: number; name?: string; id_number?: string | null }[]>()
+      const sameName = (rows ?? []).filter((c) => c.name === p.name)
+      const hit = p.idNumber ? sameName.find((c) => c.id_number === p.idNumber) : sameName[0]
+      return hit?.id != null ? Number(hit.id) : null
+    } catch {
+      return null
+    }
   }
 }

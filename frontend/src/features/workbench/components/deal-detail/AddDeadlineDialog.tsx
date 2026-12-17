@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -67,6 +67,22 @@ export function AddDeadlineDialog({
   const [time, setTime] = useState('09:00')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  // 弹窗由父级常驻挂载、只切 open：每次打开都把表单复位回干净初值，否则上次失败的
+  // 红色 error 与 content/due 会留在下一次打开里（可重复提交同一条期限）；due 也在
+  // 此刻重算「明天」，跨过午夜后不会停在昨天。deps 只取原始值，避免 cases 每次
+  // 渲染换引用把律师正在填的内容重置掉。
+  const firstCaseId = cases[0]?.id ?? null
+  useEffect(() => {
+    if (!open) return
+    setScope(defaultCaseId != null ? 'case' : 'contract')
+    setCaseId(defaultCaseId ?? firstCaseId)
+    setType('')
+    setContent('')
+    setDue(plusDays(1))
+    setTime('09:00')
+    setError(null)
+  }, [open, defaultCaseId, firstCaseId])
 
   const effectiveType = type || types[0]?.value || 'other'
   const canSubmit = content.trim().length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(due) && /^\d{2}:\d{2}$/.test(time)

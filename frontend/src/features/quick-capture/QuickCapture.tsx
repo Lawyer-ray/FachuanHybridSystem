@@ -114,7 +114,9 @@ export function QuickCapture({
   /** 文字路径的确认回调：逐条写入，失败的留在列表里（成功的不重复创建） */
   const confirmDatedRows = async (rows: CandidateRow[]): Promise<number> => {
     const { created, failedKeys } = await strategy.saveDatedRows(rows, text, { retry: wroteSome.current })
-    wroteSome.current = created > 0
+    // 一旦写过就保持 true（直到整批成功/关闭弹窗复位）：重试轮再次全败不能把它覆盖回 false，
+    // 否则下一轮 retry=false 会让案件日志域重复 createCaseLog
+    wroteSome.current = wroteSome.current || created > 0
     setTextRows((prev) => {
       if (!prev) return prev
       const remain = prev.filter((r) => failedKeys.includes(r.key))

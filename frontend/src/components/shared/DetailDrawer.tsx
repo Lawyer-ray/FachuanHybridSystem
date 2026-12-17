@@ -34,7 +34,7 @@
  * 平档，dock 打开时被 z-[100] 盖住（P20-102）。
  */
 
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 import { X } from 'lucide-react'
@@ -66,7 +66,14 @@ export function DetailDrawer({
   // 模态行为（ESC / Tab 圈定 / 关闭后焦点归还）全在这里，本文件不再自绘 ESC
   // 监听：两处都监听会让一次 ESC 触发两次 onClose。hook 必须在 `return null` 之前
   // 调用（hook 顺序），它会自己处理 open=false 的 inactive 状态。
-  const { panelRef } = useFocusTrap(open, onClose)
+  // onClose 用 ref 固定身份：调用方普遍传内联箭头，直接交给 hook 会让 effect 随
+  // 父组件每次重渲 cleanup（restoreTo?.focus()）再重跑，抽屉内正在输入的控件失焦。
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
+  const stableOnClose = useCallback(() => onCloseRef.current(), [])
+  const { panelRef } = useFocusTrap(open, stableOnClose)
 
   if (!open) return null
 

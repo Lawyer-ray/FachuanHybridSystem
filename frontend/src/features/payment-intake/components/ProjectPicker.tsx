@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Search } from 'lucide-react'
 
 import { contractHint } from '../domain'
@@ -33,6 +33,15 @@ export function ProjectPicker({
   const [keyword, setKeyword] = useState(initialKeyword)
   const [picked, setPicked] = useState<number | null>(null)
   const { data = [], isLoading, isError, error, refetch } = useSelectableContracts(keyword, open)
+
+  // 父组件（PendingIntakeCard）常驻挂载本组件、只切 open；关闭时清掉上一笔的
+  // 选中项与搜索词，避免为另一笔重开时把新到账确认到旧合同。
+  useEffect(() => {
+    if (!open) {
+      setPicked(null)
+      setKeyword(initialKeyword)
+    }
+  }, [open, initialKeyword])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

@@ -149,7 +149,7 @@ export function GuaranteeSection({
         disabledHint={cannotQuote ?? undefined}
         action={quote?.can_retry ? '重试询价' : busy === 'quote' ? '询价中…' : '发起询价'}
         actionTitle="让各家保险公司报价（异步，几十秒到几分钟）；同金额已有询价会自动复用"
-        disabled={busy != null || cannotQuote != null}
+        disabled={busy != null || cannotQuote != null || guaranteeRunning}
         run={quoteRun}
         onAction={() =>
           void runQuoteOp(
@@ -204,7 +204,7 @@ export function GuaranteeSection({
                   <select
                     className="h-[28px] min-w-0 flex-1 rounded-ctl border border-border bg-card px-1.5 text-meta"
                     value={pickedQuoteId}
-                    disabled={busy != null || cannotQuote != null}
+                    disabled={busy != null || cannotQuote != null || guaranteeRunning}
                     onChange={(e) => setPickedQuoteId(e.target.value)}
                     aria-label="同保全金额历史询价记录"
                   >
@@ -217,7 +217,7 @@ export function GuaranteeSection({
                   </select>
                   <button
                     type="button"
-                    disabled={busy != null || !pickedQuoteId}
+                    disabled={busy != null || !pickedQuoteId || guaranteeRunning}
                     onClick={() => void runQuoteOp('bind', () => bindGuaranteeQuote(caseId, Number(pickedQuoteId)))}
                     className="flex-none rounded-ctl border border-border bg-card px-2 py-[3px] text-micro transition-colors hover:bg-secondary/60 disabled:opacity-55"
                   >
@@ -246,7 +246,7 @@ export function GuaranteeSection({
         disabledHint={cannotExecute ?? undefined}
         action={guaranteeRunning ? '提交中…' : '申请担保'}
         actionTitle="把本案的保全担保申请真的提交到法院（外部副作用）"
-        disabled={cannotExecute != null || q.isError}
+        disabled={cannotExecute != null || q.isError || busy != null}
         run={statusOf('guarantee')}
         onAction={submit}
         extras={

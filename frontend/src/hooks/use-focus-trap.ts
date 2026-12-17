@@ -22,6 +22,14 @@ import { useEffect, useRef } from 'react'
  */
 export function useFocusTrap(active: boolean, onClose: () => void) {
   const panelRef = useRef<HTMLElement>(null)
+  // 最新 onClose 进 ref：调用方普遍传内联箭头函数，若 effect 依赖 onClose，
+  // 抽屉打开期间父级每次重渲染都会先 cleanup（把焦点还给打开前旧元素）再 setup
+  // （把焦点抢回 panel），抽屉内的行内编辑输入框会丢焦点。effect 只跟 active 走，
+  // Esc 处理器从 ref 读最新回调。
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  }, [onClose])
 
   useEffect(() => {
     if (!active) return
@@ -59,7 +67,7 @@ export function useFocusTrap(active: boolean, onClose: () => void) {
 
     const onEscapeKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
-      onClose()
+      onCloseRef.current()
       // 关完再挡住冒泡：祖先还有别的抽屉在开时不要一起关
       e.stopPropagation()
     }
@@ -71,7 +79,7 @@ export function useFocusTrap(active: boolean, onClose: () => void) {
       window.removeEventListener('keydown', onEscapeKey)
       restoreTo?.focus()
     }
-  }, [active, onClose])
+  }, [active])
 
   return { panelRef }
 }

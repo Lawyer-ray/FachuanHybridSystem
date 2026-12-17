@@ -119,7 +119,7 @@ function BackendCard() {
 
 function QueueCard() {
   const q = useQuery({ queryKey: settingsKeys.qCluster, queryFn: fetchQClusterStatus })
-  const s = qState(q.data)
+  const s = q.isError ? { state: 'error' as const, text: '读取失败' } : qState(q.data)
   return (
     <StatusCard title="Django-Q 任务队列" state={s.state} stateText={s.text}>
       {q.isError ? (

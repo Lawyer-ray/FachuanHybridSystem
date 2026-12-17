@@ -46,7 +46,6 @@ export function useRenewalDraft(): UseRenewalDraftResult {
     const session = ++sessionRef.current
     setPhase('extracting')
     setError(null)
-    filesRef.current = files
     setProgress({ stage: '上传文书…', percent: 2 })
     try {
       // 关联案件只在识别这一拍有效：它决定留痕挂哪个案件，生成时不再回查，
@@ -59,6 +58,9 @@ export function useRenewalDraft(): UseRenewalDraftResult {
         caseId,
       )
       if (session !== sessionRef.current) return
+      // 原件、留痕 id、草稿必须一起更新：失败时保留上一份成功的完整快照，
+      // 否则旧草稿会配上新批次原件与旧 recordId
+      filesRef.current = files
       recordIdRef.current = result.recordId
       setDraft(result.draft)
       setProgress(null)

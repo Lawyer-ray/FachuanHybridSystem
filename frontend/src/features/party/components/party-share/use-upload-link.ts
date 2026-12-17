@@ -11,7 +11,7 @@
  * - 明文链接只在这里存一份，关窗即丢：token 后端只回一次，界面不得二次取回。
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { publicUpload } from '@/app/paths'
 import { errMessage } from '@/lib/errors'
@@ -66,12 +66,18 @@ export function useUploadLink({ open, partyName }: { open: boolean; partyName: s
   /** 失败原因原样展示在表单里：静默失败会让律师以为链接已经发出去了 */
   const [error, setError] = useState('')
   const [created, setCreated] = useState<PartyUploadLinkResult | null>(null)
+  /** 请求会话：每次重开弹窗 +1，晚到的旧请求只有回到自己那一次会话才能写 state */
+  const sessionRef = useRef(0)
+  /** 在途请求跨开关窗存活：重开时 busy 被复位也不能再发一次（两次 POST = 两条有效链接） */
+  const inFlightRef = useRef(false)
 
   // 每次打开都归零：上一次敲的标题不该串进新链接，明文 token 更不该重新出现在屏上
   useEffect(() => {
     if (!open) return
+    sessionRef.current += 1
     setForm(emptyForm())
-    setBusy(false)
+    // 旧会话的 POST 还在飞：保持「生成中」，否则重开后能再点一次
+    setBusy(inFlightRef.current)
     setError('')
     setCreated(null)
   }, [open])
@@ -82,7 +88,9 @@ export function useUploadLink({ open, partyName }: { open: boolean; partyName: s
 
   const submit = useCallback(async () => {
     const title = form.title.trim()
-    if (!title || busy) return
+    if (!title || busy || inFlightRef.current) return
+    const session = sessionRef.current
+    inFlightRef.current = true
     setBusy(true)
     setError('')
     try {
@@ -94,11 +102,15 @@ export function useUploadLink({ open, partyName }: { open: boolean; partyName: s
         contract_id: form.contractId,
         expires_days: form.expiresDays,
       })
-      setCreated({ url: uploadLinkUrl(link), title, expiresAt: link.expires_at ?? null })
+      // 旧会话的结果不许写进重开后的新表单（会把新会话状态盖掉）
+      if (session === sessionRef.current) {
+        setCreated({ url: uploadLinkUrl(link), title, expiresAt: link.expires_at ?? null })
+      }
     } catch (e) {
       // 权限 / 过期 / 网络都在这里：errMessage 会优先取后端 message，取不到才用兜底文案
-      setError(errMessage(e, '生成链接失败，请检查网络后重试'))
+      if (session === sessionRef.current) setError(errMessage(e, '生成链接失败，请检查网络后重试'))
     } finally {
+      inFlightRef.current = false
       setBusy(false)
     }
   }, [busy, form, partyName])

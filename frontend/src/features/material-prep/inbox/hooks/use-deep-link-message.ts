@@ -55,16 +55,39 @@ export function useDeepLinkMessage({
     const id = Number(raw)
     return Number.isFinite(id) && id > 0 ? id : null
   }, [params])
-  /** 已处理过的目标 id：同一条只展开一次 */
+  /** 已处理过的目标 id：同一条只展开一次（成功/终态后才锁定，在途不锁） */
   const doneRef = useRef<number | null>(null)
+  /** 正在单取的目标 id：effect 重跑时只防重复请求，不取消在途结果 */
+  const fetchingRef = useRef<number | null>(null)
+  /** 组件是否仍挂载：卸载后丢弃在途结果 */
+  const mountedRef = useRef(true)
+  /** 当前 URL 上的目标 id：换目标/参数被抹掉后旧请求不得落地 */
+  const latestIdRef = useRef(deepLinkId)
+  /** 最新 select：调用方每次渲染都可能给新引用，不能让它触发取消 */
+  const selectRef = useRef(select)
+
+  useEffect(() => {
+    selectRef.current = select
+  }, [select])
+
+  useEffect(() => {
+    latestIdRef.current = deepLinkId
+  }, [deepLinkId])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (deepLinkId == null || isLoading) return
     if (doneRef.current === deepLinkId) return
-    doneRef.current = deepLinkId
     const target = rows.find((r) => r.id === deepLinkId)
     if (target) {
-      select(target)
+      doneRef.current = deepLinkId
+      selectRef.current(target)
       // 抹掉参数：抽屉打开后 URL 恢复干净，刷新不会被再次强制展开
       setParams({}, { replace: true })
       return
@@ -81,27 +104,32 @@ export function useDeepLinkMessage({
     }
     // 列表只取最近 200 条，目标消息可能更旧（到账邮件常常在几百条之外）。
     // 此时按 id 单取——详情接口的字段是列表行的超集，可直接当行用。
-    let cancelled = false
+    // 在途请求由 fetchingRef 去重、按 latestIdRef/mountedRef 判失效，不挂在
+    // effect cleanup 上：select/rows 的引用变化会重跑 effect，cleanup 一旦取消
+    // 就会把唯一一次单取结果丢掉（doneRef 已锁 → 再无重试）。
+    if (fetchingRef.current === deepLinkId) return
+    fetchingRef.current = deepLinkId
     void (async () => {
+      const stale = () => !mountedRef.current || latestIdRef.current !== deepLinkId
       try {
         const detail = await getInboxMessage(deepLinkId)
-        if (cancelled) return
-        select(detail)
+        if (stale() || doneRef.current === deepLinkId) return
+        doneRef.current = deepLinkId
+        selectRef.current(detail)
         setParams({}, { replace: true })
       } catch {
-        if (cancelled) return
+        if (stale() || doneRef.current === deepLinkId) return
+        doneRef.current = deepLinkId
         toast.info('这条消息可能已被删除')
         setParams({}, { replace: true })
+      } finally {
+        if (fetchingRef.current === deepLinkId) fetchingRef.current = null
       }
     })()
-    return () => {
-      cancelled = true
-    }
   }, [
     deepLinkId,
     isLoading,
     rows,
-    select,
     setParams,
     source,
     unreadOnly,

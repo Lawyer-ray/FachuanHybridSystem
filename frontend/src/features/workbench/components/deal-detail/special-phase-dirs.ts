@@ -101,8 +101,9 @@ export function planStageDirs(tree: PhaseNode[], container: string | null): Stag
       const no = prefixNo ? `${prefixNo}.${i + 1}` : `${i + 1}`
       const leaf = stageLeaf(no, n.name)
       const to = parent ? `${parent}/${leaf}` : leaf
+      const orig = n.dir
       // 现目录 = 节点上记的磁盘事实（父节点搬过则换前缀）；没有 = 还没建
-      const cur = n.dir && moved && n.dir.startsWith(`${moved.from}/`) ? `${moved.to}${n.dir.slice(moved.from.length)}` : n.dir
+      const cur = orig && moved && orig.startsWith(`${moved.from}/`) ? `${moved.to}${orig.slice(moved.from.length)}` : orig
       if (!cur) ops.push({ kind: 'mkdir', key: n.key, name: n.name, to })
       else if (cur !== to) {
         // 同层改名（含编号回收）能直接 rename；换父目录走 move（复制 + 软删除）
@@ -110,8 +111,11 @@ export function planStageDirs(tree: PhaseNode[], container: string | null): Stag
         ops.push({ kind: sameParent ? 'rename' : 'move', key: n.key, name: n.name, from: cur, to })
       }
       dirs.set(n.key, to)
-      // 子阶段：父节点声明了 nest 才落进父目录，否则继续与父同级
-      walk(n.folders, n.nest ? to : container, cur && cur !== to ? { from: cur, to } : null, no)
+      // 子阶段：父节点声明了 nest 才落进父目录，否则继续与父同级。
+      // 传给后代的 from 必须是节点记录的原路径 orig（不是已按祖先改名换算的 cur）——
+      // 后代 dir 里存的前缀还是旧路径；只要节点这一轮换了位置（含被祖先带走的中间层
+      // cur===to 无 op 的情况），就要把 orig→to 映射传下去，否则孙层会拿旧路径误判跨父 move。
+      walk(n.folders, n.nest ? to : container, orig && orig !== to ? { from: orig, to } : null, no)
     })
   }
 

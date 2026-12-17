@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Building2, LoaderCircle } from 'lucide-react'
 
 import { clientDetail } from '@/app/paths'
@@ -65,6 +65,9 @@ const COPY: Record<
 
 const PROVIDER_KEY = 'wb-enterprise-provider'
 
+/** 关键词连续输入时的防抖：每击键都发一次 45s 超时的 MCP 企业查询会白占第三方配额 */
+const KEYWORD_DEBOUNCE_MS = 300
+
 function savedProvider(): EnterpriseProvider {
   const saved = typeof localStorage === 'undefined' ? null : localStorage.getItem(PROVIDER_KEY)
   return saved === 'tianyancha' || saved === 'qichacha' ? saved : 'qichacha'
@@ -91,6 +94,9 @@ export function CompanyLookupPanel({
 }) {
   const copy = COPY[context]
   const [provider, setProvider] = useState<EnterpriseProvider>(savedProvider)
+  const providerRef = useRef(provider)
+  // 每次查询 / 取资料递增：旧请求回来时序号已变就丢弃（切关键词 / 切数据源 / 换候选）
+  const requestSeqRef = useRef(0)
   const [phase, setPhase] = useState<'loading' | 'error' | 'list'>('loading')
   const [items, setItems] = useState<CompanyCandidate[]>([])
   const [error, setError] = useState('')
@@ -101,17 +107,22 @@ export function CompanyLookupPanel({
   } | null>(null)
 
   const search = useCallback(
-    async (signal: { cancelled: boolean }) => {
+    async (signal: { cancelled: boolean }, requestSignal?: AbortSignal) => {
+      const seq = ++requestSeqRef.current
       setPhase('loading')
       setError('')
       setPicked(null)
       try {
-        const list = await searchCompanies(keyword, { provider })
-        if (signal.cancelled) return
+        // 关键词防抖路径带 AbortSignal（连续输入时中断上一次关键词查询）；其余路径保持原调用形状
+        const list = await searchCompanies(
+          keyword,
+          requestSignal ? { provider, signal: requestSignal } : { provider },
+        )
+        if (signal.cancelled || seq !== requestSeqRef.current) return
         setItems(list)
         setPhase('list')
       } catch (e) {
-        if (signal.cancelled) return
+        if (signal.cancelled || seq !== requestSeqRef.current) return
         setError(errMessage(e, '企业接口没返回'))
         setPhase('error')
       }
@@ -119,21 +130,43 @@ export function CompanyLookupPanel({
     [keyword, provider],
   )
 
+  const lastKeywordRef = useRef(keyword)
   useEffect(() => {
     const signal = { cancelled: false }
-    void search(signal)
+    // 关键词 / 数据源变了：先作废在途的旧查询与取资料响应
+    requestSeqRef.current += 1
+    setPhase('loading')
+    setError('')
+    setPicked(null)
+    const keywordChanged = lastKeywordRef.current !== keyword
+    lastKeywordRef.current = keyword
+    if (!keywordChanged) {
+      void search(signal)
+      return () => {
+        signal.cancelled = true
+      }
+    }
+    // 关键词还在连着改：等停顿后再查，并用 AbortSignal 中断上一次关键词查询
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => void search(signal, controller.signal), KEYWORD_DEBOUNCE_MS)
     return () => {
       signal.cancelled = true
+      window.clearTimeout(timer)
+      controller.abort()
     }
-  }, [search])
+  }, [search, keyword])
 
   const pick = async (candidate: CompanyCandidate) => {
+    const seq = ++requestSeqRef.current
+    const pickedProvider = provider
     setBusyId(candidate.company_id)
     setError('')
     try {
-      const res = await prefillCompany(candidate.company_id, { provider })
+      const res = await prefillCompany(candidate.company_id, { provider: pickedProvider })
+      if (seq !== requestSeqRef.current || providerRef.current !== pickedProvider) return
       setPicked({ prefill: res.prefill, existing: res.existing_client ?? null })
     } catch (e) {
+      if (seq !== requestSeqRef.current || providerRef.current !== pickedProvider) return
       setError(errMessage(e, '取企业资料没查成'))
     } finally {
       setBusyId(null)
@@ -146,10 +179,12 @@ export function CompanyLookupPanel({
         <select
           aria-label="企业数据源"
           value={provider}
-          disabled={disabled}
+          disabled={disabled || busyId != null}
           onChange={(e) => {
             const next = e.target.value as EnterpriseProvider
+            providerRef.current = next
             setProvider(next)
+            setPicked(null)
             if (typeof localStorage !== 'undefined') localStorage.setItem(PROVIDER_KEY, next)
           }}
           className="h-6 flex-none rounded border border-input bg-transparent px-1 text-meta outline-none focus-visible:border-ring"
@@ -235,7 +270,7 @@ export function CompanyLookupPanel({
         </>
       )}
 
-      {picked && (
+      {picked && phase !== 'loading' && (
         <div className="flex flex-col gap-1.5">
           <div className="rounded-card border border-border-light bg-secondary/40 px-2 py-1.5">
             <p className="text-small font-[560] text-foreground">{picked.prefill.name}</p>

@@ -139,6 +139,7 @@ export function IdentityDocScan({
   useEffect(() => {
     if (!listenPaste) return
     const onPaste = (e: ClipboardEvent) => {
+      if (disabled) return
       const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))
       const file = item?.getAsFile()
       if (!file) return
@@ -147,7 +148,7 @@ export function IdentityDocScan({
     }
     document.addEventListener('paste', onPaste)
     return () => document.removeEventListener('paste', onPaste)
-  }, [listenPaste, takeFile])
+  }, [listenPaste, disabled, takeFile])
 
   // 关弹窗 / 卸载时掐掉在途识别 + 释放预览图
   useEffect(

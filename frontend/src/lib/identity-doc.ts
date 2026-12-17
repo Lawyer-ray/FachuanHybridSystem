@@ -93,7 +93,9 @@ export interface PartyFromIdDoc {
 /** 识别结果里有没有能填进表单的值：`success` ≠ 「填得进去」（只剩到期日的证件也是 success） */
 export function hasFillableField(result: IdentityRecognizeResult): boolean {
   const m = partyFromIdDoc(result)
-  return Boolean(m.name || m.idNumber || m.legalRepresentative || m.phone || m.address)
+  return Boolean(
+    m.name || m.idNumber || m.legalRepresentative || m.legalRepresentativeIdNumber || m.phone || m.address,
+  )
 }
 
 const pick = (data: Record<string, unknown>, ...keys: string[]): string => {

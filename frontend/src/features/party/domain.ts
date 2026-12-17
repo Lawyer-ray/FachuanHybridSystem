@@ -25,18 +25,28 @@ export const DOC_STATUS: Record<
   none: { label: '无证件', tone: 'mute' },
 }
 
+/** 保留头尾、中段遮成 *：头尾不会覆盖整串，任何长度都至少遮一位 */
+function maskKeepEdges(value: string, head: number, tail: number): string {
+  const safeTail = Math.min(tail, Math.max(0, value.length - 1))
+  const safeHead = Math.min(head, Math.max(0, value.length - safeTail - 1))
+  const stars = value.length - safeHead - safeTail
+  return `${value.slice(0, safeHead)}${'*'.repeat(stars)}${safeTail ? value.slice(-safeTail) : ''}`
+}
+
 /** 手机号/证件号脱敏：列表只露头尾，详情页再给全量（后端出参本身不脱敏，前端遮） */
 export function maskPhone(phone: string): string {
   const p = phone.trim()
-  if (p.length < 7) return p || '—'
-  return `${p.slice(0, 3)}****${p.slice(-4)}`
+  if (!p) return '—'
+  if (p.length >= 11) return `${p.slice(0, 3)}****${p.slice(-4)}`
+  return maskKeepEdges(p, 2, 2)
 }
 
 export function maskIdNumber(idNumber: string | null): string {
   if (!idNumber) return '—'
   const v = idNumber.trim()
-  if (v.length < 8) return v
-  return `${v.slice(0, 6)}${'*'.repeat(Math.max(0, v.length - 10))}${v.slice(-4)}`
+  if (!v) return v
+  if (v.length >= 12) return `${v.slice(0, 6)}${'*'.repeat(v.length - 10)}${v.slice(-4)}`
+  return maskKeepEdges(v, 2, 2)
 }
 
 /** 空筛选的默认值：URL 里没参数时用它，避免每处各写一份默认 */

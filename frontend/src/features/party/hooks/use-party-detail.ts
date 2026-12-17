@@ -92,7 +92,17 @@ export function usePartyDetail(idOverride?: number, options: { enabled?: boolean
    * 可删性由后端 `relations.deletable` 判定，页面只负责禁用按钮。
    */
   const remove = useMutation({
-    mutationFn: () => clientApi.delete(`clients/${partyId}`).json<void>(),
+    // 后端 204 空体：ky 的 `.json()` 会对空串执行 JSON.parse 必抛 SyntaxError，只取响应本身
+    mutationFn: async () => {
+      await clientApi.delete(`clients/${partyId}`)
+    },
+    onSuccess: () => {
+      // 列表是另一份投影（staleTime 60s）：不失效的话退回列表仍显示已删行与旧 facets
+      void queryClient.invalidateQueries({ queryKey: ['party', 'list'] })
+      // 本人详情 / 关联的旧缓存一并清掉，回访该 id 不再渲染已删当事人
+      queryClient.removeQueries({ queryKey: partyKeys.detail(partyId) })
+      queryClient.removeQueries({ queryKey: partyKeys.relations(partyId) })
+    },
     onError: () => {
       /* 页面统一 toast；空 onError 是抑制全局 MutationCache 二次提示的标记 */
     },

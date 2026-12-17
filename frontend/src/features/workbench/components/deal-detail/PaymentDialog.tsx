@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Loader2, X } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -84,7 +84,12 @@ export function PaymentDialog({
     onError: setError,
   })
 
+  /** 解析请求序号：关窗重开 / 又粘了第二张图后，迟到的旧响应不能写回当前表单 */
+  const parseSeqRef = useRef(0)
+
   const reset = useCallback(() => {
+    parseSeqRef.current += 1
+    setParsing(false)
     setRaw('')
     setForm(EMPTY_FORM)
     setHints([])
@@ -117,17 +122,20 @@ export function PaymentDialog({
 
   const doParse = async () => {
     if (!raw.trim()) return
+    const seq = ++parseSeqRef.current
     setParsing(true)
     setError(null)
     try {
       const draft = await parsePaymentText(raw)
+      if (seq !== parseSeqRef.current) return
       setForm(formFromDraft(draft))
       setHints(draft.hints)
       if (!draft.amount) setError('没认出金额，请手动填写')
     } catch (e) {
+      if (seq !== parseSeqRef.current) return
       setError(errMessage(e, '识别失败，请手动填写'))
     } finally {
-      setParsing(false)
+      if (seq === parseSeqRef.current) setParsing(false)
     }
   }
 
@@ -139,11 +147,13 @@ export function PaymentDialog({
    * 误报成「这张图糊了」，律师会反复重拍。
    */
   const doParseImage = async (file: File) => {
+    const seq = ++parseSeqRef.current
     setParsing(true)
     setError(null)
     setImageName(file.name)
     try {
       const draft = await parsePaymentImage(file)
+      if (seq !== parseSeqRef.current) return
       setForm(formFromImageDraft(draft))
       setHints(draft.hints)
       setMismatch(draft.amount_mismatch)
@@ -155,10 +165,11 @@ export function PaymentDialog({
         toast.warning('回单上的大写与小写金额不一致，请核对原件')
       }
     } catch (e) {
+      if (seq !== parseSeqRef.current) return
       setImageName(null)
       toast.error(errMessage(e, '图片识别失败，请改用文字或手动填写'))
     } finally {
-      setParsing(false)
+      if (seq === parseSeqRef.current) setParsing(false)
     }
   }
 
@@ -226,7 +237,7 @@ export function PaymentDialog({
           hints={hints}
           imageName={imageName}
           parsing={parsing}
-          disabled={paymentId != null}
+          disabled={paymentId != null || parsing}
           onRawChange={setRaw}
           onParseText={() => void doParse()}
           onPickImage={(f) => void doParseImage(f)}
@@ -253,7 +264,7 @@ export function PaymentDialog({
               placeholder="9000"
               inputMode="decimal"
               className="tabular-nums"
-              disabled={paymentId != null}
+              disabled={paymentId != null || parsing}
             />
           </label>
           <label className="flex flex-col gap-1">
@@ -262,7 +273,7 @@ export function PaymentDialog({
               type="date"
               value={form.receivedAt}
               onChange={(e) => setField('receivedAt', e.target.value)}
-              disabled={paymentId != null}
+              disabled={paymentId != null || parsing}
             />
           </label>
           <label className="flex flex-col gap-1">
@@ -273,7 +284,7 @@ export function PaymentDialog({
               placeholder="先开过票可不填，保存后关联"
               inputMode="decimal"
               className="tabular-nums"
-              disabled={paymentId != null}
+              disabled={paymentId != null || parsing}
             />
           </label>
           <div className="flex flex-col justify-end pb-1 text-meta text-muted-foreground">
@@ -291,7 +302,7 @@ export function PaymentDialog({
               rows={2}
               placeholder="付款人 / 用途 / 对应案件"
               className="text-small"
-              disabled={paymentId != null}
+              disabled={paymentId != null || parsing}
             />
           </label>
         </section>
@@ -316,7 +327,7 @@ export function PaymentDialog({
             {paymentId == null ? '取消' : '完成'}
           </Button>
           {paymentId == null && (
-            <Button onClick={() => void doSave()} disabled={saving}>
+            <Button onClick={() => void doSave()} disabled={saving || parsing}>
               {saving && <Loader2 className="size-3.5 animate-spin" />}
               保存收款
             </Button>

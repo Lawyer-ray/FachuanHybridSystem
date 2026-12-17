@@ -91,7 +91,13 @@ const CONFLICT_TIMEOUT_MS = 60_000
 
 const contractsApi = createApiClient({ prefix: '/api/v1/contracts' })
 
-/** 后端登录态失效的信号：「OA 登录态」出现在降级原因或建议里，外加内部错误码 */
+/**
+ * 后端登录态失效的信号：**只认 degraded_reason**（内部错误码 / 登录态字样）。
+ *
+ * 不扫 advice：后端 `degraded_result()` 给任何外部失败的固定建议（`verdict.py` 的
+ * UNKNOWN 文案）本身就含「OA 登录态」，扫它会把超时 / HTTP 错 / 返回码异常一并误判成
+ * 登录失效——真实原因（degraded_reason）被藏掉，还把律师推向扫码这个修不好的动作。
+ */
 const OA_LOGIN_MISSING = /JTN_OA_COOKIE_MISSING|OA 登录态/
 
 /** 内部错误码对律师没有意义，展示前剥掉（判定已经做完了，不靠它） */
@@ -106,8 +112,7 @@ function stripCode(text: string | null | undefined): string | null {
  * - 其它失败（超时/500）→ 原样透出原因，只删内部错误码。
  */
 function withOaHint(result: PartyConflictResult): PartyConflictResult {
-  const raw = `${result.degraded_reason ?? ''} ${result.advice ?? ''}`
-  const needsOaLogin = OA_LOGIN_MISSING.test(raw)
+  const needsOaLogin = OA_LOGIN_MISSING.test(result.degraded_reason ?? '')
   return {
     ...result,
     // 登录态失效这一段，界面已经有二维码面板了，结论区只留一句最短的话，

@@ -160,38 +160,83 @@ export function diffSegments(left: string, right: string): DiffSegment[] {
   return out
 }
 
+/** 带原文下标的字符（下标按 UTF-16 码元，与 diffSegments 的切片口径一致） */
+interface TrackedChar {
+  ch: string
+  at: number
+}
+
+/** 在带原文下标的字符序列上跑一条全局正则：keepGroup 保留该捕获组，省略则整段删掉 */
+function replaceTracked(chars: TrackedChar[], re: RegExp, keepGroup?: number): TrackedChar[] {
+  const src = chars.map((c) => c.ch).join('')
+  const out: TrackedChar[] = []
+  let last = 0
+  re.lastIndex = 0
+  let m = re.exec(src)
+  while (m) {
+    const at = m.index
+    for (let i = last; i < at; i += 1) out.push(chars[i]!)
+    if (keepGroup !== undefined) {
+      const kept = m[keepGroup] ?? ''
+      // 仅用于「捕获组落在 match 末尾」的规则（LATEX_TEXT_CMD_RE 的 `{内容}`）
+      const from = at + m[0].lastIndexOf(kept)
+      for (let i = 0; i < kept.length; i += 1) out.push(chars[from + i]!)
+    }
+    last = at + m[0].length
+    if (!m[0].length) re.lastIndex += 1
+    m = re.exec(src)
+  }
+  for (let i = last; i < chars.length; i += 1) out.push(chars[i]!)
+  return out
+}
+
 /**
  * 归一化同时保留位置映射：`map[k]` = 归一化后第 k 个字符来自原文的下标。
  *
  * 逐字符处理而不是先 regex 批量替换：批量替换后拿不到「这个字原来在第几位」，
- * 而高亮必须落回原文坐标。
+ * 而高亮必须落回原文坐标。多字符规则（LaTeX/HTML）剥掉时也带着每个字符的
+ * 原文下标一起走，不能拿剥完后的 stage 下标当原文下标。
  */
 function normalizeWithMap(text: string): { norm: string; map: number[] } {
-  // 先做「会改变长度但位置可追踪」的几类处理，逐段保留来源下标：
-  // 这里用最简单可靠的做法——对每个原文字符单独归一化，能保留就保留。
-  // 多字符规则（LaTeX/HTML）先在整串上去掉，再对剩下的逐字扫描。
-  let stage = String(text ?? '')
-  stage = stage.replace(LATEX_TEXT_CMD_RE, '$1')
-  stage = stage.replace(LATEX_CMD_RE, '')
-  stage = stage.replace(TAG_ANY_RE, '')
-  stage = stage.replace(/\$/g, '').replace(/\\_/g, '_')
-  stage = stage.replace(/\{/g, '').replace(/\}/g, '')
-  stage = stage.replace(/\\n/g, ' ').replace(/\\t/g, ' ')
+  let tracked: TrackedChar[] = text.split('').map((ch, at) => ({ ch, at }))
+  tracked = replaceTracked(tracked, LATEX_TEXT_CMD_RE, 1)
+  tracked = replaceTracked(tracked, LATEX_CMD_RE)
+  tracked = replaceTracked(tracked, TAG_ANY_RE)
+
+  // 以下与 normalizeForDiff 逐条同序：规则之间会互相「接线」（删掉 `{` 后才露出
+  // `\t`），不能合并成单遍扫描，否则 norm 会与另一侧口径不一致而误标红。
+  tracked = tracked.filter((c) => c.ch !== '$')
+  const unescaped: TrackedChar[] = []
+  for (let i = 0; i < tracked.length; i += 1) {
+    const cur = tracked[i]!
+    const next = tracked[i + 1]
+    if (cur.ch === '\\' && next?.ch === '_') {
+      unescaped.push({ ch: '_', at: next.at })
+      i += 1
+    } else unescaped.push(cur)
+  }
+  tracked = unescaped.filter((c) => c.ch !== '{' && c.ch !== '}')
+  const spaced: TrackedChar[] = []
+  for (let i = 0; i < tracked.length; i += 1) {
+    const cur = tracked[i]!
+    const next = tracked[i + 1]
+    if (cur.ch === '\\' && (next?.ch === 'n' || next?.ch === 't')) {
+      spaced.push({ ch: ' ', at: cur.at })
+      i += 1
+    } else spaced.push(cur)
+  }
 
   const normChars: string[] = []
   const map: number[] = []
-  for (let i = 0; i < stage.length; i += 1) {
-    const ch = PUNCT_MAP[stage[i]!] ?? stage[i]!
+  for (const cur of spaced) {
+    const ch = PUNCT_MAP[cur.ch] ?? cur.ch
     if (NOISE_CHARS_RE.test(ch)) {
       NOISE_CHARS_RE.lastIndex = 0
       continue
     }
     NOISE_CHARS_RE.lastIndex = 0
-    // 映射用 stage 的下标：stage 是原文去掉多字符规则后的版本，
-    // 与原文的下标已不完全对应——但用于「标出大致的差异位置」足够了，
-    // 且 stage 长度与原文差异只来自被剥掉的标记，不影响可见文字的顺序。
     normChars.push(ch)
-    map.push(Math.min(i, Math.max(0, text.length - 1)))
+    map.push(cur.at)
   }
   return { norm: normChars.join(''), map }
 }

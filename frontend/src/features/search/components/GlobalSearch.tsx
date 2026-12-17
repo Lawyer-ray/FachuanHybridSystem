@@ -41,6 +41,10 @@ export function GlobalSearch({
   // 当前筛选类别：'all' = 全部；否则为 CATEGORY_ORDER 里的某个 category key
   const [activeCat, setActiveCat] = useState<'all' | CategoryKey>('all')
   const inputRef = useRef<HTMLInputElement>(null)
+  // 中文输入法：compositionstart/end 追踪合成态，避免选词的 Enter / 翻候选的 ↑↓
+  // 被当成结果导航（与 PartyPicker / SegmentRow 同一套判定）
+  const composingRef = useRef(false)
+  const compEndAtRef = useRef<number | null>(null)
   const navigate = useNavigate()
 
   // 打开时聚焦输入框，关闭时清空（下次打开是干净的）
@@ -119,6 +123,8 @@ export function GlobalSearch({
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    // 合成中的 Enter / ↑↓ 交给输入法（选词上屏 / 翻候选页），不抢成结果导航
+    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setCursor((c) => (flat.length ? (c + 1) % flat.length : 0))
@@ -126,6 +132,12 @@ export function GlobalSearch({
       e.preventDefault()
       setCursor((c) => (flat.length ? (c - 1 + flat.length) % flat.length : 0))
     } else if (e.key === 'Enter') {
+      // WebKit 先 compositionend 再派发同一次选词 Enter：80ms 尾随窗口吞掉
+      const endedAt = compEndAtRef.current
+      if (endedAt !== null && e.timeStamp >= endedAt && e.timeStamp - endedAt <= 80) {
+        e.preventDefault()
+        return
+      }
       e.preventDefault()
       const hit = flat[cursor]
       if (hit) pick(hit)
@@ -149,6 +161,14 @@ export function GlobalSearch({
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true
+              compEndAtRef.current = null
+            }}
+            onCompositionEnd={(e) => {
+              composingRef.current = false
+              compEndAtRef.current = e.timeStamp
+            }}
             onKeyDown={onKeyDown}
             placeholder="搜项目 / 当事人 / 收件箱 / 法院短信 / 联系人"
             className="h-12 flex-1 border-none bg-transparent text-body outline-none placeholder:text-muted-foreground"

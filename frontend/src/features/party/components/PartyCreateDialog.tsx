@@ -119,18 +119,25 @@ export function PartyCreateDialog({
 
   /** 证件识别只做预填：字段可改，提交前以表单里看到的值为准 */
   function fillFromDoc(mapped: PartyFromIdDoc) {
-    setForm((prev) => ({
-      ...prev,
-      ...(mapped.clientType && !typeTouched ? { client_type: mapped.clientType } : {}),
-      ...(mapped.name ? { name: mapped.name } : {}),
-      ...(mapped.idNumber ? { id_number: mapped.idNumber } : {}),
-      ...(mapped.phone ? { phone: mapped.phone } : {}),
-      ...(mapped.address ? { address: mapped.address } : {}),
-      ...(mapped.legalRepresentative ? { legal_representative: mapped.legalRepresentative } : {}),
-      ...(mapped.legalRepresentativeIdNumber
-        ? { legal_representative_id_number: mapped.legalRepresentativeIdNumber }
-        : {}),
-    }))
+    setForm((prev) => {
+      const nextType = mapped.clientType && !typeTouched ? mapped.clientType : prev.client_type
+      const base =
+        nextType !== prev.client_type
+          ? resetTypeSpecificFields(prev, { client_type: nextType })
+          : prev
+      return {
+        ...base,
+        ...(mapped.clientType && !typeTouched ? { client_type: mapped.clientType } : {}),
+        ...(mapped.name ? { name: mapped.name } : {}),
+        ...(mapped.idNumber ? { id_number: mapped.idNumber } : {}),
+        ...(mapped.phone ? { phone: mapped.phone } : {}),
+        ...(mapped.address ? { address: mapped.address } : {}),
+        ...(mapped.legalRepresentative ? { legal_representative: mapped.legalRepresentative } : {}),
+        ...(mapped.legalRepresentativeIdNumber
+          ? { legal_representative_id_number: mapped.legalRepresentativeIdNumber }
+          : {}),
+      }
+    })
   }
 
   /**
@@ -140,15 +147,23 @@ export function PartyCreateDialog({
    * `typeTouched`——数据源给的就是企业档案，之后贴一张身份证不该把它掰回自然人。
    */
   function fillFromCompany(prefill: ClientPrefill) {
-    setForm((prev) => ({
-      ...prev,
-      client_type: 'legal',
-      name: prefill.name || prev.name,
-      ...(prefill.id_number ? { id_number: prefill.id_number } : {}),
-      ...(prefill.legal_representative ? { legal_representative: prefill.legal_representative } : {}),
-      ...(prefill.address ? { address: prefill.address } : {}),
-      ...(prefill.phone ? { phone: prefill.phone } : {}),
-    }))
+    setForm((prev) => {
+      const base =
+        prev.client_type === 'legal'
+          ? prev
+          : resetTypeSpecificFields(prev, { client_type: 'legal' })
+      return {
+        ...base,
+        client_type: 'legal',
+        name: prefill.name || prev.name,
+        ...(prefill.id_number ? { id_number: prefill.id_number } : {}),
+        ...(prefill.legal_representative
+          ? { legal_representative: prefill.legal_representative }
+          : {}),
+        ...(prefill.address ? { address: prefill.address } : {}),
+        ...(prefill.phone ? { phone: prefill.phone } : {}),
+      }
+    })
     setTypeTouched(true)
   }
 
@@ -278,7 +293,11 @@ export function PartyCreateDialog({
               showSide
               onChange={(patch) => {
                 if ('client_type' in patch) setTypeTouched(true)
-                setForm((prev) => ({ ...prev, ...patch }))
+                setForm((prev) =>
+                  patch.client_type !== undefined && patch.client_type !== prev.client_type
+                    ? resetTypeSpecificFields(prev, patch)
+                    : { ...prev, ...patch },
+                )
               }}
             />
           </div>
@@ -319,6 +338,23 @@ function focusLegalRepresentative(root: HTMLElement | null) {
   root?.querySelector<HTMLInputElement>('input[placeholder="后端强制必填"]')?.focus()
 }
 
+/**
+ * 换主体类型时丢掉上一类型的专属字段：证件号在两类里语义不同（身份证号 ≠ 统一社会
+ * 信用代码），自然人也根本没有法定代表人——表单把后两格藏起来不代表值被清掉。
+ */
+function resetTypeSpecificFields(
+  prev: PartyWriteInput,
+  patch: Partial<PartyWriteInput>,
+): PartyWriteInput {
+  return {
+    ...prev,
+    ...patch,
+    id_number: null,
+    legal_representative: '',
+    legal_representative_id_number: '',
+  }
+}
+
 /** 表单 → `POST /clients` 入参：空白可选字段不下发（空串会被后端当成「已填」存进库） */
 function toPayload(value: PartyWriteInput, side: PartySide): PartyWriteInput {
   const text = (v: string | null | undefined) => (v ?? '').trim()
@@ -333,9 +369,12 @@ function toPayload(value: PartyWriteInput, side: PartySide): PartyWriteInput {
   if (phone) payload.phone = phone
   const address = text(value.address)
   if (address) payload.address = address
-  const representative = text(value.legal_representative)
-  if (representative) payload.legal_representative = representative
-  const representativeIdNumber = text(value.legal_representative_id_number)
-  if (representativeIdNumber) payload.legal_representative_id_number = representativeIdNumber
+  // 自然人的档案里没有法定代表人：后端 ClientIn 不清洗，表单藏起来的旧值不能照发
+  if (value.client_type !== 'natural') {
+    const representative = text(value.legal_representative)
+    if (representative) payload.legal_representative = representative
+    const representativeIdNumber = text(value.legal_representative_id_number)
+    if (representativeIdNumber) payload.legal_representative_id_number = representativeIdNumber
+  }
   return payload
 }

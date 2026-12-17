@@ -123,14 +123,16 @@ export function useArchiveActions(contractId: number) {
   const [oa, setOa] = useState<ArchiveOASubmitState>(oaIdle)
   /** 组件卸载后不再往状态里写（OA 轮询能跑几分钟，期间用户完全可能关掉抽屉） */
   const alive = useRef(true)
+  const contractRef = useRef(contractId) // 当前合同 id 快照：在飞请求 / 轮询醒来后据此判断是否还属于当前项目
   useEffect(() => {
     alive.current = true
     return () => {
       alive.current = false
     }
   }, [])
-  // 同路由切项目组件不重挂：上一项目的警告 / OA 会话 / busy 槽位不许留在新项目上
+  // 同路由切项目组件不重挂：上一项目的警告 / OA 会话 / busy 槽位不许留在新项目上（在飞请求 / 轮询同样认这个 id）
   useEffect(() => {
+    contractRef.current = contractId
     setGenerateWarnings([])
     setOa(oaIdle())
     setBusy(null)
@@ -164,17 +166,20 @@ export function useArchiveActions(contractId: number) {
       toast.error('上一个操作还在进行中，请稍候再试')
       return
     }
+    const owner = contractId
     setBusy(key)
     try {
       const msg = await fn()
+      if (contractRef.current !== owner) return
       await refresh()
       if (msg) toast.success(msg, { duration: 6000 })
     } catch (e) {
+      if (contractRef.current !== owner) return
       // 失败也可能是部分落盘（多文件上传中途失败 / 生成部分失败）：重拉一次才对得上界面
       void refresh().catch(() => {})
       toast.error(errMessage(e, failText), { duration: 8000 })
     } finally {
-      setBusy(null)
+      if (contractRef.current === owner) setBusy(null)
     }
   }
 
@@ -184,11 +189,12 @@ export function useArchiveActions(contractId: number) {
       run(
         'generate',
         async () => {
+          const owner = contractId
           // 上一次的警告不能粘到这一次：生成失败时盘上可能还是旧的整卷
           setGenerateWarnings([])
           const r = await generateArchiveFolder(contractId)
           // 警告（「生成了但不完整」）要从回包抄进状态：盘上只看得见「有什么」
-          setGenerateWarnings(r.warnings ?? [])
+          if (contractRef.current === owner) setGenerateWarnings(r.warnings ?? [])
           if (!r.success) throw new Error((r.errors ?? []).join('；') || '生成失败')
           const n = r.generated_docs?.length ?? 0
           // 自动转 A4 是顺手做的，不抢警告的位置：只在「一路成功」的口径后面带一句
@@ -381,6 +387,7 @@ export function useArchiveActions(contractId: number) {
      * ② 会话跑成 failed / cancelled → `oa.status` + `session.error_message`，原样展示。
      */
     submitToOA: async () => {
+      const owner = contractId
       const finalPath = artifacts?.finalPdfPath
       if (!finalPath) return
       if (oa.phase === 'submitting' || oa.phase === 'running') return
@@ -389,6 +396,7 @@ export function useArchiveActions(contractId: number) {
       let sessionId: number | null
       try {
         const s = await applyArchive([finalPath])
+        if (!alive.current || contractRef.current !== owner) return
         sessionId = s.id ?? null
         if (sessionId == null) {
           // 后端没给会话：不假装成功，把它的状态原样落进 done
@@ -397,6 +405,7 @@ export function useArchiveActions(contractId: number) {
         }
         setOa({ ...oaIdle(), phase: 'running', session: s, status: s.status ?? '' })
       } catch (e) {
+        if (!alive.current || contractRef.current !== owner) return
         setOa({ ...oaIdle(), phase: 'done', error: errMessage(e, '提交归档到 OA 失败') })
         return
       }
@@ -404,10 +413,10 @@ export function useArchiveActions(contractId: number) {
       let errors = 0
       for (let i = 0; i < OA_MAX_POLLS; i++) {
         await new Promise((r) => setTimeout(r, OA_POLL_MS))
-        if (!alive.current) return
+        if (!alive.current || contractRef.current !== owner) return
         try {
           const s = await getArchiveSession(sessionId)
-          if (!alive.current) return
+          if (!alive.current || contractRef.current !== owner) return
           errors = 0
           setOa((prev) => ({ ...prev, session: s, status: s.status ?? '', ticks: i + 1 }))
           if (OA_TERMINAL_STATUS.has((s.status ?? '').toLowerCase())) {
@@ -417,13 +426,13 @@ export function useArchiveActions(contractId: number) {
         } catch (e) {
           errors += 1
           if (errors >= OA_MAX_QUERY_ERRORS) {
-            if (!alive.current) return
+            if (!alive.current || contractRef.current !== owner) return
             setOa((prev) => ({ ...prev, phase: 'done', error: errMessage(e, '归档会话查询失败') }))
             return
           }
         }
       }
-      if (!alive.current) return
+      if (!alive.current || contractRef.current !== owner) return
       setOa((prev) => ({ ...prev, phase: 'timeout' }))
     },
 

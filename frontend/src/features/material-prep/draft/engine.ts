@@ -270,7 +270,8 @@ export function disagreementKindLabel(kind: EngineDisagreement['kind']): string 
  * 某段某一页上，某个引擎的块框（按页组合后的产物，供 PageCell 直接画）。
  *
  * 口径与 `Flow.hitsByPage` 完全一致：`seg.blocks[].page` 是**文档内绝对页号**，
- * 段内的 refs 只覆盖自己的页范围，所以要按「段起始页」偏移回段内下标。
+ * 页号直接按 `seg.refs[].p` 查找——refs 可以跳页（删页 / 切出页后是 [1, 3, 7]），
+ * 不能拿 `pageNo - firstPage` 当下标，否则首个缺口之后的页会越界或指到他页。
  * 两处若不一致，双框会画到别的页上——这正是必须抽成纯函数、并在这里解释的原因。
  */
 export function engineBlocksOfPage(
@@ -280,9 +281,7 @@ export function engineBlocksOfPage(
 ): EngineBlockRect[] {
   if (blocks.length === 0) return []
   // 先确认这一页确实在这段的 refs 里（段边界之外的页不画，否则会画到邻段页卡上）
-  const firstPage = seg.refs[0]?.p ?? 1
-  const ref = seg.refs[pageNo - firstPage]
-  if (!ref || ref.p !== pageNo) return []
+  if (!seg.refs.some((ref) => ref.p === pageNo)) return []
   return blocks.filter((b) => b.page_no === pageNo)
 }
 

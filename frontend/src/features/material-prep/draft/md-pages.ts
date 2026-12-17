@@ -133,12 +133,14 @@ export function blockTextIndexOf(seg: Segment, blockIndex: number, oldText: stri
   const md = seg.md
   const block = seg.blocks?.[blockIndex]
   if (!md || !oldText || !block) return -1
+  // 该块所在页圈不出区间就是锚不到：退到全文搜索会命中更早页的同文（违反「锚不到返回 -1」）
   const region = pageRegionOf(seg, block.page)
-  const limit = region?.end ?? md.length
+  if (!region) return -1
+  const limit = region.end
   const ordinal = (seg.blocks ?? [])
     .slice(0, blockIndex)
     .filter((b) => b.page === block.page && (b.text ?? '') === oldText).length
-  let at = (region?.start ?? 0) - 1
+  let at = region.start - 1
   for (let n = 0; n <= ordinal; n += 1) {
     at = md.indexOf(oldText, at + 1)
     if (at < 0 || at + oldText.length > limit) return -1

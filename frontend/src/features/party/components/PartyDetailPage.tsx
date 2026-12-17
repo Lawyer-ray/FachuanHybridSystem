@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router'
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router'
 import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -39,6 +39,14 @@ import { PartyRelationsTabs } from './PartyRelationsTabs'
 import { CONFLICT_VERDICT, usePartyConflict, type PartyConflictResult } from './use-party-conflict'
 
 export function PartyDetailPage() {
+  // `/clients/:id` 换人时路由不重挂：以 URL id 为 key 重挂内部视图，
+  // 把编辑态 / 抽屉开关 / 利冲结果（含 usePartyConflict 的本地 state）一并归零，
+  // 否则上一当事人的 conflictResult 会挂在新当事人标题下。
+  const { id } = useParams<{ id: string }>()
+  return <PartyDetailView key={id} />
+}
+
+function PartyDetailView() {
   const { valid, party, relations, isLoading, error, refetch, update, remove } = usePartyDetail()
   const [editing, setEditing] = useState(false)
   const [conflictOpen, setConflictOpen] = useState(false)

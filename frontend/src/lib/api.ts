@@ -265,8 +265,10 @@ export function createApiClient(options?: Options): KyInstance {
             // 否则后续请求会拿已被首个请求消费掉的 refresh token 误判会话失效
             const newToken = await refreshAccessTokenSingleFlight()
             if (!newToken) {
-              // 与主动退出共用清理（否则换人登录会读到上一账号的材料草稿/阅读器恢复点）
-              void resetAllClientState(() => queryCacheCleaner?.())
+              // 与主动退出共用清理（否则换人登录会读到上一账号的材料草稿/阅读器恢复点）。
+              // 必须等清理落盘再跳转：resetAllClientState 的动态 import 在导航卸载后会被
+              // 打断，material-prep/copilot/pdf 的 localStorage 清理就来不及执行。
+              await resetAllClientState(() => queryCacheCleaner?.())
               kickToLogin()
               throw new SessionExpiredError()
             }

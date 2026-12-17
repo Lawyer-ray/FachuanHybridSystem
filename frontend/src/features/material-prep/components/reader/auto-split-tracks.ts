@@ -159,7 +159,9 @@ export async function runPdfTrack(args: {
     ocrJudgeEnabled,
   } = args
   const isStale = () => lease.isStale()
-  const jobs = await Promise.all(
+  // 逐份提交而不是 Promise.all：一份 PDF 的下载/建任务失败只能记进 failures，
+  // 不能把其它已经提交的 PDF 结果和后面的图片/Office 轨一起拖掉。
+  const submitted = await Promise.allSettled(
     targets.map(async ({ mat, mi }) => {
       // 带上材料包主键：同名同页数的两份文件分属两个包时，只按这两维匹配会把
       // **另一个包**的识别结果拿进来——那份正文会被写进这个包的草稿里。
@@ -218,8 +220,14 @@ export async function runPdfTrack(args: {
   const settled: PromiseSettledResult<AutoSplitResult>[] = []
   const reuseBases: ReuseBasis[] = []
   let finished = 0
-  for (const { mi, partIndex, jobId, prefetched, reuseBasis } of jobs) {
+  for (const item of submitted) {
     if (isStale()) break
+    if (item.status === 'rejected') {
+      const reason: unknown = item.reason
+      settled.push({ status: 'rejected', reason })
+      continue
+    }
+    const { mi, partIndex, jobId, prefetched, reuseBasis } = item.value
     try {
       // 复用的任务已经是 review_required/completed，不必再轮询一轮
       const result = prefetched ?? (await pollJob(jobId, lease, onProgress))
@@ -227,7 +235,7 @@ export async function runPdfTrack(args: {
       // 只算**真的回写了**的那些：过期会话里的复用不该再弹提示
       if (prefetched && reuseBasis) reuseBases.push(reuseBasis)
       finished += 1
-      setProgress(`云端识别完成 ${finished}/${jobs.length}`)
+      setProgress(`云端识别完成 ${finished}/${submitted.length}`)
       settled.push({
         status: 'fulfilled',
         value: {
