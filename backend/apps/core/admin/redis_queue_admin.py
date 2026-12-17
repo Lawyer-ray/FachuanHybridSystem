@@ -14,7 +14,6 @@ from django.template.response import TemplateResponse
 from django.utils.translation import gettext_lazy as _
 
 from apps.core.tasking.redis_queue import (
-    delete_task_by_index,
     delete_tasks_by_ids,
     get_queue_length,
     is_redis_broker,
@@ -97,14 +96,13 @@ class RedisQueueAdmin(admin.ModelAdmin):  # pragma: no cover
                 messages.success(request, _(f"已删除 {count} 个任务。"))
 
         elif action == "delete_one":
-            try:
-                index = int(request.POST.get("index", "-1"))
-                if delete_task_by_index(index):
-                    messages.success(request, _("已删除该任务。"))
-                else:
-                    messages.warning(request, _("任务未找到，可能已被处理。"))
-            except (ValueError, TypeError):
+            task_id = (request.POST.get("index") or "").strip()
+            if not task_id:
                 messages.error(request, _("无效的任务索引。"))
+            elif delete_tasks_by_ids({task_id}):
+                messages.success(request, _("已删除该任务。"))
+            else:
+                messages.warning(request, _("任务未找到，可能已被处理。"))
 
         return HttpResponseRedirect(request.path)
 
@@ -113,10 +111,23 @@ class RedisQueueAdmin(admin.ModelAdmin):  # pragma: no cover
     def _render_list(self, request: HttpRequest) -> TemplateResponse:
         queue_length = get_queue_length()
         tasks = list_tasks(limit=500)
+        # 模板删除表单只回传 task.index 字段；这里填稳定 task_id 而非渲染下标，
+        # 避免渲染后 worker 消费/新入队导致下标漂移删错任务。
+        task_rows: list[dict[str, Any]] = [
+            {
+                "index": task.task_id,
+                "name": task.name,
+                "func": task.func,
+                "args": task.args,
+                "kwargs": task.kwargs,
+                "started": task.started,
+            }
+            for task in tasks
+        ]
 
         context = {
             "title": "Valkey 任务队列",
-            "tasks": tasks,
+            "tasks": task_rows,
             "queue_length": queue_length,
             "has_view_permission": True,
             "site_header": self.admin_site.site_header,

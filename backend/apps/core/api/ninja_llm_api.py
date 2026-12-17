@@ -220,8 +220,9 @@ async def list_available_models(request: Any) -> Any:
     models: list[dict[str, str]] = []
     seen: set[str] = set()
 
-    # 默认模型优先
-    default_model = LLMConfig.get_openai_compatible_model().strip()
+    # 默认模型优先（async 视图里必须走 sync_to_async：缓存未命中时 get_providers 会读同步 ORM，
+    # 直接在事件循环里调用会被 SynchronousOnlyOperation 拦下并污染进程内平台缓存）
+    default_model = (await sync_to_async(LLMConfig.get_openai_compatible_model)()).strip()
     if default_model:
         seen.add(default_model)
         models.append(

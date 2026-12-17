@@ -15,6 +15,21 @@ __all__: list[str] = [
 ]
 
 
+def _scrub_error_texts(value: Any) -> Any:
+    """递归遮蔽 errors 中的凭证文本（sk-/Bearer/token=... 等），保留结构与非敏感值。"""
+    from apps.core.security.scrub import scrub_text
+
+    if isinstance(value, str):
+        return scrub_text(value)
+    if isinstance(value, dict):
+        return {key: _scrub_error_texts(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_error_texts(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub_error_texts(item) for item in value)
+    return value
+
+
 class BusinessException(Exception):
     """
     业务异常基类
@@ -38,7 +53,8 @@ class BusinessException(Exception):
         """
         self.message = message
         self.code = code or self.__class__.__name__
-        self.errors = errors or {}
+        # 在源头脱敏：to_dict / ErrorEnvelope / 日志都读 self.errors，上游 401 原文可能回显所发 Key
+        self.errors = _scrub_error_texts(errors or {})
         super().__init__(str(message))
 
     def __str__(self) -> str:
