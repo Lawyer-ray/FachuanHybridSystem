@@ -231,9 +231,30 @@ class TextExtractionService:
         Requirements: 3.1, 3.2
         """
         try:
-            from apps.automation.services.document.document_processing import extract_pdf_text
+            from apps.automation.services.document.document_processing import extract_pdf_text, get_doc_config
 
-            return extract_pdf_text(file_path, limit=self._text_limit, max_pages=max_pages)
+            text = extract_pdf_text(file_path, limit=self._text_limit, max_pages=max_pages)
+            # extract_pdf_text 会把 limit 硬 clamp 到 MAX_TEXT_LIMIT（未配置
+            # DOCUMENT_PROCESSING 时只有 10000），长文书的文末期限会被静默截断。
+            # 命中上限时用 PyMuPDF 按本服务的全文上限重读。
+            max_text_limit = get_doc_config()["MAX_TEXT_LIMIT"]
+            if self._text_limit > max_text_limit and len(text) >= max_text_limit:
+                import pymupdf as fitz
+
+                parts: list[str] = []
+                with fitz.open(file_path) as doc:
+                    for i in range(doc.page_count):
+                        if max_pages is not None and max_pages > 0 and i >= max_pages:
+                            break
+                        page_text = doc.load_page(i).get_text()
+                        if page_text:
+                            parts.append(page_text)
+                        if sum(len(x) for x in parts) >= self._text_limit:
+                            break
+                full_text = "".join(parts)[: self._text_limit]
+                if len(full_text) > len(text):
+                    text = full_text
+            return text
         except Exception as e:
             logger.warning("PDF 直接提取异常: %s", e)
             return ""

@@ -146,9 +146,26 @@ def _register_schedules() -> None:
     unregistered: list[str] = []
     for func, name, minutes in schedules:
         try:
-            if not svc.schedule_exists(name):
+            existing = svc.get_schedule_by_name(name)
+            if existing is None:
                 svc.create_interval_schedule(func=func, name=name, minutes=minutes)
                 logger.info("已注册定时任务: %s", name)
+                continue
+            updates: list[str] = []
+            if existing.func != func:
+                existing.func = func
+                updates.append("func")
+            if getattr(existing, "minutes", None) != minutes:
+                existing.minutes = minutes
+                updates.append("minutes")
+            # 旧 create_interval_schedule 把空 args 当位置参数落库成 args="''"，
+            # 调度器触发时会给零参清理函数塞一个空字符串实参；清回 None。
+            if existing.args:
+                existing.args = None
+                updates.append("args")
+            if updates:
+                existing.save(update_fields=updates)
+                logger.info("已校正定时任务: %s（更新 %s）", name, ", ".join(updates))
         except (DatabaseError, OSError, RuntimeError, ValueError) as exc:
             # 不打异常栈（ready() 阶段无 DB 时会被 CI 的 mypy fail-closed 门禁误判）。
             logger.warning(

@@ -84,24 +84,30 @@ class DocumentParsingCallbackResultService:
 
         Returns:
             True=本次写入生效；False=记录已是终态，本次为重复推送，已跳过。
+
+        终态判定与写入由 ``mark_completed`` / ``mark_failed`` 的条件 UPDATE 在
+        数据库侧原子完成：不信任调用方内存里的 ``task.status``——resolve 到写回
+        之间隔着秒级结果下载，并发推送或 hook 收尾可能已把记录写成终态。
         """
 
-        if task.status in (DocumentParsingTask.Status.COMPLETED, DocumentParsingTask.Status.FAILED):
-            logger.info("回调重复推送，已忽略: task_id=%s status=%s", task.id, task.status)
-            return False
-
         if result.get("success"):
-            task.mark_completed(
+            applied = task.mark_completed(
                 text=result.get("text", ""),
                 markdown=result.get("markdown", ""),
                 metadata=result.get("metadata", {}),
                 backend_used=result.get("parse_method") or result.get("method") or "unknown",
                 blocks=result.get("blocks") or [],
             )
+            if not applied:
+                logger.info("回调重复推送，已忽略: task_id=%s", task.id)
+                return False
             logger.info("回调写回完成: task_id=%s backend=%s", task.id, task.backend_used)
             return True
 
-        task.mark_failed(result.get("error") or "未知错误")
+        applied = task.mark_failed(result.get("error") or "未知错误")
+        if not applied:
+            logger.info("回调重复推送，已忽略: task_id=%s", task.id)
+            return False
         logger.info("回调写回失败状态: task_id=%s error=%s", task.id, task.error_message)
         return True
 

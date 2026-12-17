@@ -16,7 +16,10 @@ from pathlib import Path
 from typing import Any
 
 from asgiref.sync import sync_to_async
+from django.db import DatabaseError
+from django.utils import timezone
 
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.core.tasking import submit_task
 from apps.document_parsing.models import DocumentParsingTask
 from apps.document_parsing.services.callback_config import is_callback_enabled
@@ -30,6 +33,10 @@ PARSE_TASK_TARGET = "apps.document_parsing.tasks.execute_parse_document"
 EXTRACT_TEXT_TASK_TARGET = "apps.document_parsing.tasks.execute_extract_text"
 PARSE_TASK_HOOK = "apps.document_parsing.tasks.document_parsing_hook"
 PARSE_TASK_TIMEOUT_SECONDS = 600
+
+#: 提交后台任务阶段的失败族：broker 不可用（Redis / ORM DB）与缓存/配置读取失败。
+#: 用具体元组而不是宽捕获（宽异常捕获棘轮只减不增；同源口径见 parser_factory.SWITCH_READ_ERRORS）。
+SUBMIT_ERRORS: tuple[type[BaseException], ...] = (DatabaseError, *CACHE_ERRORS)
 
 
 class DocumentParsingTaskDispatchService:
@@ -63,20 +70,26 @@ class DocumentParsingTaskDispatchService:
             status=DocumentParsingTask.Status.PROCESSING,
             created_by=created_by,
         )
-        callback_seed = await sync_to_async(self._prepare_callback, thread_sensitive=False)(parsing_task.id, backend)
-        task_id = await sync_to_async(submit_task, thread_sensitive=False)(
-            PARSE_TASK_TARGET,
-            str(file_path),
-            Path(file_name).suffix.lstrip("."),
-            backend,
-            extract_tables,
-            extract_images,
-            return_markdown,
-            kwargs={"callback_record_id": parsing_task.id, "callback_seed": callback_seed},
-            task_name=f"document_parsing_{parsing_task.id}",
-            hook=PARSE_TASK_HOOK,
-            timeout=PARSE_TASK_TIMEOUT_SECONDS,
-        )
+        try:
+            callback_seed = await sync_to_async(self._prepare_callback, thread_sensitive=False)(
+                parsing_task.id, backend
+            )
+            task_id = await sync_to_async(submit_task, thread_sensitive=False)(
+                PARSE_TASK_TARGET,
+                str(file_path),
+                Path(file_name).suffix.lstrip("."),
+                backend,
+                extract_tables,
+                extract_images,
+                return_markdown,
+                kwargs={"callback_record_id": parsing_task.id, "callback_seed": callback_seed},
+                task_name=f"document_parsing_{parsing_task.id}",
+                hook=PARSE_TASK_HOOK,
+                timeout=PARSE_TASK_TIMEOUT_SECONDS,
+            )
+        except SUBMIT_ERRORS as e:
+            await sync_to_async(self._mark_submit_failed)(parsing_task.id, e)
+            raise
         await sync_to_async(self._record_q_task_id, thread_sensitive=False)(parsing_task.id, task_id)
         return str(parsing_task.id)
 
@@ -104,15 +117,19 @@ class DocumentParsingTaskDispatchService:
             status=DocumentParsingTask.Status.PROCESSING,
             created_by=created_by,
         )
-        task_id = await sync_to_async(submit_task, thread_sensitive=False)(
-            EXTRACT_TEXT_TASK_TARGET,
-            str(file_path),
-            backend,
-            max_length,
-            task_name=f"document_parsing_{parsing_task.id}",
-            hook=PARSE_TASK_HOOK,
-            timeout=PARSE_TASK_TIMEOUT_SECONDS,
-        )
+        try:
+            task_id = await sync_to_async(submit_task, thread_sensitive=False)(
+                EXTRACT_TEXT_TASK_TARGET,
+                str(file_path),
+                backend,
+                max_length,
+                task_name=f"document_parsing_{parsing_task.id}",
+                hook=PARSE_TASK_HOOK,
+                timeout=PARSE_TASK_TIMEOUT_SECONDS,
+            )
+        except SUBMIT_ERRORS as e:
+            await sync_to_async(self._mark_submit_failed)(parsing_task.id, e)
+            raise
         await sync_to_async(self._record_q_task_id, thread_sensitive=False)(parsing_task.id, task_id)
         return str(parsing_task.id)
 
@@ -135,3 +152,13 @@ class DocumentParsingTaskDispatchService:
         updated = DocumentParsingTask.objects.filter(pk=record_id).update(q_task_id=q_task_id)
         if not updated:
             logger.warning("解析记录不存在，q_task_id 未回写: record_id=%s", record_id)
+
+    def _mark_submit_failed(self, record_id: int, error: BaseException) -> None:
+        """提交后台任务失败时把记录置为 FAILED，避免历史列表永久停在 PROCESSING。"""
+        updated = DocumentParsingTask.objects.filter(pk=record_id).update(
+            status=DocumentParsingTask.Status.FAILED,
+            error_message=f"后台任务提交失败：{error}",
+            completed_at=timezone.now(),
+        )
+        if not updated:
+            logger.warning("解析记录不存在，失败状态未回写: record_id=%s", record_id)

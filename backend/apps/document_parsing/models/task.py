@@ -89,10 +89,17 @@ class DocumentParsingTask(models.Model):
         except (TypeError, ValueError):
             return str(self.metadata)
 
-    def mark_processing(self) -> None:
-        """标记为处理中"""
+    def mark_processing(self) -> bool:
+        """标记为处理中；已是终态时跳过，返回是否生效（条件 UPDATE 防并发覆盖）。"""
+        updated = (
+            DocumentParsingTask.objects.filter(pk=self.pk)
+            .exclude(status__in=(self.Status.COMPLETED, self.Status.FAILED))
+            .update(status=self.Status.PROCESSING)
+        )
+        if not updated:
+            return False
         self.status = self.Status.PROCESSING
-        self.save(update_fields=["status"])
+        return True
 
     def mark_completed(
         self,
@@ -101,25 +108,49 @@ class DocumentParsingTask(models.Model):
         metadata: dict,
         backend_used: str,
         blocks: list | None = None,
-    ) -> None:
-        """标记为完成
+    ) -> bool:
+        """标记为完成；已是终态时跳过，返回是否生效（条件 UPDATE 防并发覆盖）。
 
         Args:
             blocks: 块级结构（可 JSON 化字典列表）；None / 缺省表示后端未提供，
                 存空列表而不是 None——JSONField 统一空值形态，避免前端三态判断。
         """
+        now = timezone.now()
+        updated = (
+            DocumentParsingTask.objects.filter(pk=self.pk)
+            .exclude(status__in=(self.Status.COMPLETED, self.Status.FAILED))
+            .update(
+                status=self.Status.COMPLETED,
+                text=text,
+                markdown=markdown,
+                metadata=metadata,
+                backend_used=backend_used,
+                blocks=blocks or [],
+                completed_at=now,
+            )
+        )
+        if not updated:
+            return False
         self.status = self.Status.COMPLETED
         self.text = text
         self.markdown = markdown
         self.metadata = metadata
         self.backend_used = backend_used
         self.blocks = blocks or []
-        self.completed_at = timezone.now()
-        self.save(update_fields=["status", "text", "markdown", "metadata", "backend_used", "blocks", "completed_at"])
+        self.completed_at = now
+        return True
 
-    def mark_failed(self, error_message: str) -> None:
-        """标记为失败"""
+    def mark_failed(self, error_message: str) -> bool:
+        """标记为失败；已是终态时跳过，返回是否生效（条件 UPDATE 防并发覆盖）。"""
+        now = timezone.now()
+        updated = (
+            DocumentParsingTask.objects.filter(pk=self.pk)
+            .exclude(status__in=(self.Status.COMPLETED, self.Status.FAILED))
+            .update(status=self.Status.FAILED, error_message=error_message, completed_at=now)
+        )
+        if not updated:
+            return False
         self.status = self.Status.FAILED
         self.error_message = error_message
-        self.completed_at = timezone.now()
-        self.save(update_fields=["status", "error_message", "completed_at"])
+        self.completed_at = now
+        return True

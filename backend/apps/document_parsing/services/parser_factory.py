@@ -126,7 +126,7 @@ def _deepseek_configured() -> bool:
         from apps.core.services.system_config_service import SystemConfigService
 
         return bool(str(SystemConfigService().get_value("DEEPSEEK_OCR_API_KEY", "") or "").strip())
-    except (ImportError, RuntimeError, DatabaseError):  # pragma: no cover - 读不到配置时不阻断其它平台
+    except SWITCH_READ_ERRORS:  # pragma: no cover - 读不到配置时不阻断其它平台
         logger.warning("读取 DEEPSEEK_OCR_API_KEY 失败，按未配置处理", exc_info=True)
         return False
 
