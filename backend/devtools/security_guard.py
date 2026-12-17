@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import json
 import logging
 import os
@@ -164,28 +165,32 @@ def _parse_added_lines(diff_text: str) -> list[tuple[int, str]]:
 
 
 def _get_changed_files(mode: str, base: str | None, head: str) -> list[str]:
+    root = _repo_root()
     if mode == "staged":
-        output = _run_git(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
+        output = _run_git(["git", "-C", root, "diff", "--cached", "--name-only", "--diff-filter=ACMR"])
     else:
         if not base:
             return []
-        output = _run_git(["git", "diff", "--name-only", "--diff-filter=ACMR", f"{base}..{head}"])
+        output = _run_git(["git", "-C", root, "diff", "--name-only", "--diff-filter=ACMR", f"{base}..{head}"])
     return [line.strip() for line in output.splitlines() if line.strip()]
 
 
 def _get_added_lines(filepath: str, mode: str, base: str | None, head: str) -> list[tuple[int, str]]:
+    root = _repo_root()
+    rel = _to_repo_relative(filepath)
     if mode == "all":
+        target = Path(root) / rel if rel else Path(filepath)
         try:
-            content = Path(filepath).read_text(encoding="utf-8")
+            content = target.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return []
         return [(i + 1, line) for i, line in enumerate(content.splitlines())]
     if mode == "staged":
-        output = _run_git(["git", "diff", "--cached", "-U0", "--", filepath])
+        output = _run_git(["git", "-C", root, "diff", "--cached", "-U0", "--", rel or filepath])
     else:
         if not base:
             return []
-        output = _run_git(["git", "diff", f"{base}..{head}", "-U0", "--", filepath])
+        output = _run_git(["git", "-C", root, "diff", f"{base}..{head}", "-U0", "--", rel or filepath])
     return _parse_added_lines(output)
 
 
@@ -193,7 +198,8 @@ def _resolve_candidates(files: list[str], mode: str, base: str | None, head: str
     if files:
         return files
     if mode == "all":
-        return [line.strip() for line in _run_git(["git", "ls-files"]).splitlines() if line.strip()]
+        root = _repo_root()
+        return [line.strip() for line in _run_git(["git", "-C", root, "ls-files"]).splitlines() if line.strip()]
     return _get_changed_files(mode, base, head)
 
 
@@ -225,12 +231,41 @@ BROAD_EXCEPT_PATTERN = re.compile(r"^\s*except\s+Exception\b")
 #: 净额恰好 +5/-5 = 0，但逐文件判把新文件顶红，导致文件拆分这类正常重构被门禁锁死）。
 #: 本钩子的意图本来就是「净额不增长」（见 CLAUDE.md「本次新增几条就必须同时删掉几条」），
 #: 全仓棘轮 ``tests/ci/structure/test_exception_ratchet.py`` 仍兜底总量，强度不变。
+@functools.lru_cache(maxsize=1)
 def _repo_root() -> str:
     """仓根绝对路径：diff 里的路径必须与传入的 filepath 用同一基准，否则从
     ``backend/`` 子目录运行时 git 报 ``apps/...`` 而钩子拿到 ``backend/apps/...``，
     比对永不相同（表现为门禁静默放行）。"""
     root = _run_git(["git", "rev-parse", "--show-toplevel"]).strip()
     return root or os.getcwd()
+
+
+def _to_repo_relative(filepath: str) -> str | None:
+    """把调用方给的路径统一成仓根相对（POSIX 分隔）；不在仓内返回 None。
+
+    ``git diff --name-only`` / ``git ls-files``（``-C root``）输出的都是仓根相对
+    路径，而 CLI / pre-commit 传入的可能是 cwd 相对（例如在 ``backend/`` 下给
+    ``apps/...``）。不统一基准时，subprocess 里的 ``git -C root diff -- 路径`` 会
+    被拼成 ``backend/backend/apps/...`` 匹配不到任何文件——门禁静默空扫。
+    """
+    root = os.path.realpath(_repo_root())
+    resolved = os.path.realpath(filepath)
+    # git 输出的是仓根相对路径，CLI / pre-commit 传入的可能又是 cwd 相对路径；
+    # cwd != 仓根时两者只差一个前缀，以文件（或所在目录）真实存在的那一种为准。
+    if not os.path.exists(resolved):
+        from_root = os.path.realpath(os.path.join(root, filepath))
+        if os.path.exists(from_root) or (
+            not os.path.isdir(os.path.dirname(resolved)) and os.path.isdir(os.path.dirname(from_root))
+        ):
+            resolved = from_root
+    try:
+        rel = os.path.relpath(resolved, root)
+    except ValueError:  # Windows 跨盘符
+        return None
+    rel = rel.replace("\\", "/")
+    if rel == ".." or rel.startswith("../"):
+        return None
+    return rel
 
 
 def _broad_except_balance(
@@ -280,9 +315,9 @@ def _check_broad_except(filepath: str, mode: str, base: str | None, head: str) -
     全部当成新增（见 ``_broad_except_balance`` 的说明）。报错仍只报**本文件**
     新增的那些行，指针不漂。
     """
-    normalized = filepath.replace("\\", "/")
-    if os.path.isabs(filepath):
-        normalized = os.path.relpath(filepath, _repo_root()).replace("\\", "/")
+    normalized = _to_repo_relative(filepath)
+    if normalized is None:
+        return []
     if not (
         normalized.startswith("apps/")
         or normalized.startswith("mcp_server/")
@@ -531,7 +566,7 @@ def _privacy_hit(content: str) -> str | None:
 def _check_sensitive(files: list[str], mode: str, base: str | None, head: str) -> list[str]:
     errors: list[str] = []
     for filepath in _resolve_candidates(files, mode, base, head):
-        normalized = filepath.replace("\\", "/")
+        normalized = _to_repo_relative(filepath) or filepath.replace("\\", "/")
         # 锁文件：自动生成、体量大，两种检查都跳过
         if normalized.endswith((".lock", "uv.lock", "poetry.lock", "Pipfile.lock")):
             continue

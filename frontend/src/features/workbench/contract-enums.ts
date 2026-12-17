@@ -121,9 +121,16 @@ export function feeModeCodeToLabel(code: string | null | undefined): string {
   return FEE_MODE_OPTIONS.find((o) => o.value === code)?.label ?? code ?? ''
 }
 
+/** 后端 `FeeMode.CUSTOM` 的 display 是「自定义」，与界面选项文案「自定义收费」不同但同一个代码 */
+const FEE_MODE_LABEL_ALIASES: Readonly<Record<string, string>> = {
+  自定义: 'CUSTOM',
+}
+
 /** 后端 GET 回的是标签；认不出（历史脏值）时原样返回，由校验拦住 */
 export function feeModeLabelToCode(label: string | null | undefined): string {
   if (!label) return 'FIXED'
+  const aliased = FEE_MODE_LABEL_ALIASES[label]
+  if (aliased) return aliased
   return FEE_MODE_OPTIONS.find((o) => o.label === label)?.value ?? label
 }
 

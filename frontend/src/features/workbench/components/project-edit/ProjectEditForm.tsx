@@ -253,9 +253,15 @@ export function ProjectEditForm({ contract }: { contract: ContractListItem }) {
   /** 改身份 = 再 POST 一次同一条（后端是幂等 upsert，已挂过就只改 role） */
   const changePartyRole = useCallback(
     (clientId: number, role: string) => {
-      void runPartyAction(() => addContractParty(contract.id, clientId, role), '身份已更新')
+      const name = contract.contract_parties.find((p) => p.client_id === clientId)?.client_detail?.name
+      // 身份变了 = 利冲立场变了：立刻按新身份重查，旧结论在查询中就被覆盖，不再贴在行上
+      void runPartyAction(
+        () => addContractParty(contract.id, clientId, role),
+        '身份已更新',
+        name ? () => announceConflict(name, role) : undefined,
+      )
     },
-    [runPartyAction, contract.id],
+    [runPartyAction, announceConflict, contract],
   )
 
   const back = useCallback(() => {

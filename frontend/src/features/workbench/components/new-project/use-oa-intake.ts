@@ -101,6 +101,11 @@ export function useOaIntake({
   useEffect(() => {
     onApplyRef.current = onApply
   }, [onApply])
+  /** 最近一次输入值：异步结果回来时用户可能已改成别的案号，不能拿旧结果覆盖 */
+  const valueRef = useRef(value)
+  useEffect(() => {
+    valueRef.current = value
+  }, [value])
 
   const applyPayload = useCallback((payload: OaPreviewPayload, typed: string) => {
     const next = mapOaPreview(payload, typed)
@@ -114,6 +119,8 @@ export function useOaIntake({
       if (!lookupOa || !previewOa || !target) return
       if (running.current) return
       running.current = true
+      const inputAtStart = valueRef.current.trim()
+      const stale = () => valueRef.current.trim() !== inputAtStart
       tried.current.add(target)
       setBusy(true)
       setError(null)
@@ -123,12 +130,14 @@ export function useOaIntake({
       setDuplicates(0)
       try {
         const guids = await lookupOa(target)
+        if (stale()) return
         if (guids.length === 0) {
           setError(`OA 里没有找到案号「${target}」对应的案件`)
           return
         }
         // 多命中：一次预取全部候选详情，挑一份默认的（见文件头「多命中不猜」）
         const settled = await Promise.allSettled(guids.slice(0, MAX_PREVIEWS).map((guid) => previewOa(guid)))
+        if (stale()) return
         const payloads = settled
           .filter((row): row is PromiseFulfilledResult<OaPreviewPayload> => row.status === 'fulfilled')
           .map((row) => row.value)
