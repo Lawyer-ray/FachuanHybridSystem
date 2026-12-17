@@ -202,12 +202,18 @@ class TemplateMatchingService:
             matched: list[dict[str, Any]] = []
             for template in templates:
                 template_case_types = template.case_types or []
-                if LegalStatusMatchMode.ALL not in template_case_types and case_type not in template_case_types:
+                if (
+                    template_case_types
+                    and LegalStatusMatchMode.ALL not in template_case_types
+                    and case_type not in template_case_types
+                ):
                     continue
 
                 template_case_stages = template.case_stages or []
-                if LegalStatusMatchMode.ALL not in template_case_stages and not any(
-                    stage in template_case_stages for stage in normalized_stages
+                if (
+                    template_case_stages
+                    and LegalStatusMatchMode.ALL not in template_case_stages
+                    and not any(stage in template_case_stages for stage in normalized_stages)
                 ):
                     continue
 

@@ -268,6 +268,12 @@ class McpWorkbenchService:
             ) from exc
 
         arguments = record.arguments if isinstance(record.arguments, dict) else {}
+        if _contains_masked_value(arguments):
+            raise ValidationException(
+                message="历史参数已脱敏，无法原样重放；请重新填写参数后执行",
+                code="REPLAY_ARGUMENTS_MASKED",
+                errors={"execution_id": record.id},
+            )
         payload = self.execute_tool(
             provider=record.provider,
             tool_name=record.tool_name,
@@ -484,6 +490,22 @@ class McpWorkbenchService:
 # ↓↓ 由 McpWorkbenchService 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _mask_payload(payload: Any) -> Any:
     return scrub_for_storage(payload)
+
+
+# ↓↓ 由 McpWorkbenchService 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _contains_masked_value(value: Any) -> bool:
+    """历史 arguments 是否带脱敏痕迹（``mask_secret`` 产物必含 ``***``）。
+
+    history 落库前经 ``scrub_for_storage`` / 模型钩子脱敏且掩码不可逆；原样重放会把
+    掩码值当真实参数发给上游，必须显式拒绝而不是「重放执行成功」。
+    """
+    if isinstance(value, str):
+        return "***" in value
+    if isinstance(value, dict):
+        return any(_contains_masked_value(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_masked_value(item) for item in value)
+    return False
 
 
 # ↓↓ 由 McpWorkbenchService 下沉的模块级纯函数（四层架构静态方法棘轮）

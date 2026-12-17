@@ -374,6 +374,18 @@ class DocumentTemplateService:
         logger.info("软删除文书模板: %s (ID: %s)", template.name, template.pk)
         return True
 
+    _SUB_TYPE_FIELDS: tuple[str, ...] = ("contract_sub_type", "case_sub_type", "archive_sub_type")
+
+    def _apply_sub_types(self, template: DocumentTemplate, data: dict[str, Any]) -> DocumentTemplate:
+        """将 data 中的子类型字段写入模板并持久化(workflow 字典方法未消费这些键)."""
+        updates = {field: data[field] for field in self._SUB_TYPE_FIELDS if data.get(field) is not None}
+        if not updates:
+            return template
+        for field, value in updates.items():
+            setattr(template, field, value)
+        template.save(update_fields=[*updates, "updated_at"])
+        return template
+
     def create_template_from_dict(self, data: dict[str, Any]) -> DocumentTemplate:
         """
         从字典数据创建文书模板
@@ -392,6 +404,7 @@ class DocumentTemplateService:
         Requirements: 1.1
         """
         template = self.workflow.create_from_dict(data)
+        template = self._apply_sub_types(template, data)
         logger.info("创建文书模板: %s (ID: %s)", template.name, template.pk)
         return template
 
@@ -423,5 +436,6 @@ class DocumentTemplateService:
                 errors={"template_id": f"ID 为 {template_id} 的模板不存在"},
             ) from None
         template = self.workflow.update_from_dict(template, data)
+        template = self._apply_sub_types(template, data)
         logger.info("更新文书模板: %s (ID: %s)", template.name, template.pk)
         return template

@@ -29,13 +29,13 @@ def text_signal_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | 
 
 
 def _money_rows(*, purpose: str, ocr_text: str, order: int, item_id: int | None) -> list[AuditRow]:
-    """证明目的里的金额：折成元比数值，也认不带单位的同一个数字串。"""
+    """证明目的里的金额：折成元比数值，也认不带单位的折算后数字串（`1万元` → `10000`）。"""
     if has_capital_money(ocr_text):
         return []  # 大写汉字金额（伍万元整）没法按阿拉伯数字比，宁可不说也不误报
     ocr_values = {mention.yuan for mention in money_mentions(ocr_text)}
     rows: list[AuditRow] = []
     for mention in money_mentions(purpose):
-        if mention.yuan in ocr_values or money_token_in_text(token=mention.token, text=ocr_text):
+        if mention.yuan in ocr_values or money_token_in_text(token=yuan_text(mention.yuan), text=ocr_text):
             continue
         title = f"证明目的里的金额「{mention.raw}」在识别文本里找不到"
         detail = (
