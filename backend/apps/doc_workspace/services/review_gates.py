@@ -141,9 +141,10 @@ def enforce_gates(
     )
     report.kept = live
 
-    # 闸三：Top-N 必须带量化后果；写不出来的降级回清单（不给上台）
+    # 闸三：Top-N 必须带量化后果；写不出来的降级回清单（不给上台）。
+    # 「符合 / 不适用」不是风险，不能占 Top-N 名额。
     top_candidates = sorted(
-        (i for i in kept if i.get("verdict") != Verdict.NOT_APPLICABLE),
+        (i for i in kept if i.get("verdict") not in (Verdict.NOT_APPLICABLE, Verdict.COMPLIANT)),
         key=lambda i: -_SEVERITY_ORDER.index(i.get("severity", Severity.LOW)),
     )
     for item in top_candidates:

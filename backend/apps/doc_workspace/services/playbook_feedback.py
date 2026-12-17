@@ -39,7 +39,7 @@ from typing import Any
 
 from django.db.models import Count
 
-from ..models import Finding, FindingStatus, RejectReason, Severity
+from ..models import Finding, FindingStatus, RejectReason, RuleClass, Severity
 
 #: 触发降权的理由码（误报与「其他」刻意排除，见模块注释）
 SUPPRESSING_REASONS: frozenset[str] = frozenset(
@@ -118,6 +118,9 @@ def apply_to_items(items: list[dict[str, Any]], feedback: Feedback) -> list[dict
     if not feedback.suppressed:
         return items
     for item in items:
+        # 强制性规则免疫降档：违反可能无效，不因历史驳回而降 severity。
+        if item.get("rule_class") == RuleClass.MANDATORY:
+            continue
         if item.get("rule_key") in feedback.suppressed:
             item["severity"] = downgrade(str(item.get("severity") or Severity.MEDIUM))
             item["suppressed"] = True

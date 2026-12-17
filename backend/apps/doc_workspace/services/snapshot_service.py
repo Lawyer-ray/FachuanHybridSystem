@@ -212,13 +212,16 @@ def restore(
     if target is None:
         return {"restored": False, "reason": f"找不到第 {seq} 版快照"}
 
-    current = write_service.read_bytes(kind=kind, owner_id=owner_id, subpath=subpath, user=user, org_access=org_access)
+    current, current_mtime = write_service.read_bytes_with_mtime(
+        kind=kind, owner_id=owner_id, subpath=subpath, user=user, org_access=org_access
+    )
     snapshot = capture(
         kind=kind,
         owner_id=owner_id,
         subpath=subpath,
         data=current,
         reason=SnapshotReason.RESTORE,
+        source_mtime=current_mtime,
         actor_kind=ActorKind.HUMAN if user is not None else ActorKind.UNKNOWN,
         actor_id=getattr(user, "pk", None),
     )
@@ -229,6 +232,9 @@ def restore(
         owner_id=owner_id,
         subpath=subpath,
         data=restored_bytes,
+        # 带上读到的 mtime：读取→拍快照→回写之间若有人保存过，这里 409，
+        # 而不是静默覆盖掉一份从未进入快照的内容
+        expect_mtime=current_mtime,
         user=user,
         org_access=org_access,
     )
