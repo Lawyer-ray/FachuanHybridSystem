@@ -9,6 +9,36 @@ from __future__ import annotations
 from typing import Any
 
 
+def _task_is_queued(task_id: str) -> bool:
+    """判断任务是否仍在待执行队列（ORM / Redis 两种 broker）。
+
+    django-q 的 ``OrmQ.key`` 存的是集群名而非 task id（task id 在签名 payload 的
+    ``id`` 字段），旧实现 ``OrmQ.objects.filter(key=task_id)`` 永不命中。ORM broker
+    按 payload 匹配；Redis broker 的排队任务不入 OrmQ 表，改查 Redis 队列列表。
+    """
+    from django_q.models import OrmQ
+
+    from .redis_queue import get_queue_length, is_redis_broker, list_tasks
+
+    # 兼容旧式 key=task_id 手工造数（真实 OrmQ.key 是集群名，不会与 UUID 任务 id 碰撞）
+    if OrmQ.objects.filter(key=task_id).exists():
+        return True
+    if any(str(entry.task_id() or "") == task_id for entry in OrmQ.objects.all()):
+        return True
+    if not is_redis_broker():
+        return False
+
+    from redis.exceptions import RedisError
+
+    try:
+        queue_length = get_queue_length()
+        if queue_length <= 0:
+            return False
+        return any(str(item.task_id) == task_id for item in list_tasks(limit=queue_length))
+    except (RedisError, OSError, ValueError, TypeError):
+        return False
+
+
 class TaskQueryService:
     """异步任务状态查询"""
 
@@ -19,7 +49,7 @@ class TaskQueryService:
             dict 包含: task_id, status (pending/running/success/failure/not_found),
             result, started_at, finished_at
         """
-        from django_q.models import OrmQ, Task
+        from django_q.models import Task
 
         task = Task.objects.filter(id=task_id).first()
         if task:
@@ -34,8 +64,7 @@ class TaskQueryService:
                 "finished_at": task.stopped.isoformat() if task.stopped else None,
             }
 
-        queued = OrmQ.objects.filter(key=task_id).exists()
-        if queued:
+        if _task_is_queued(task_id):
             return {
                 "task_id": task_id,
                 "status": "pending",

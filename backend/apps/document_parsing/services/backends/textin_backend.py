@@ -202,8 +202,9 @@ class TextinBackend:
         success = False
         # 配额记账口径是「本次实际处理了多少页」，同步路径解析完才知道，回调路径不知道就记 0
         pages = 0
-        self._client = self._build_client(app_id, secret_code)
         try:
+            # 客户端构造也在 try 内：SDK 构造抛错时 finally 仍会 release 槽位并记失败冷却
+            self._client = self._build_client(app_id, secret_code)
             # 1. 创建异步解析任务（带回调时由云端完成后推送结果）
             job_id = self._create_job(file_path_obj, extract_tables=extract_tables, webhook=callback_url or None)
 
@@ -372,8 +373,9 @@ class TextinBackend:
             raise TextinAPIError("TextinParse 凭证格式不合法（应为 app_id|secret_code）")
 
         success = False
-        self._client = self._build_client(*pair)
         try:
+            # 客户端构造也在 try 内：SDK 构造抛错时 finally 仍会 release 槽位并记失败冷却
+            self._client = self._build_client(*pair)
             result = self._poll_job(job_id)
             success = True
             return result

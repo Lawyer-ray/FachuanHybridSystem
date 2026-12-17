@@ -296,7 +296,7 @@ class DeepSeekOCRBackend:
                     data={"purpose": purpose},
                     files={"file": (path.name, handle, "application/octet-stream")},
                 )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise DocumentParsingError(f"DeepSeek OCR 请求失败: {exc}") from exc
 
         if response.status_code != 200:
@@ -343,7 +343,19 @@ class DeepSeekOCRBackend:
                 for page_no, reason in targets.items()
             }
             for page_no, future in futures.items():
-                outcome = future.result()
+                try:
+                    outcome = future.result()
+                except (
+                    DocumentParsingError,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    TypeError,
+                    LookupError,
+                    AttributeError,
+                ) as exc:
+                    logger.warning("DeepSeek OCR 单页修补异常 page=%s: %s", page_no, exc)
+                    continue
                 if outcome is None:
                     continue
                 pages[page_no], repaired[page_no] = outcome
@@ -379,7 +391,14 @@ class DeepSeekOCRBackend:
         """
         try:
             mini = _extract_single_page(path, page_no)
-        except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - 抽页失败极少见，但要留痕
+        except (
+            OSError,
+            RuntimeError,
+            ValueError,
+            TypeError,
+            LookupError,
+            AttributeError,
+        ) as exc:  # pragma: no cover - 抽页失败极少见，但要留痕
             logger.warning("DeepSeek OCR 单页抽取失败 page=%s: %s", page_no, exc)
             return None
         try:
@@ -399,10 +418,13 @@ class DeepSeekOCRBackend:
             logger.warning("DeepSeek OCR 单页重试失败 page=%s purpose=%s: %s", page_no, purpose, exc)
             return None
         items = payload.get("pages") or []
-        if not items:
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            if items:
+                logger.info("DeepSeek OCR 单页重试返回不可识别页 page=%s purpose=%s", page_no, purpose)
             return None
-        text = str(items[0].get("text") or "")
-        reason = degeneracy_reason(text, str(items[0].get("finish_reason") or ""))
+        first = items[0]
+        text = str(first.get("text") or "")
+        reason = degeneracy_reason(text, str(first.get("finish_reason") or ""))
         if reason:
             logger.info("DeepSeek OCR 单页重试仍退化 page=%s purpose=%s: %s", page_no, purpose, reason)
             return None

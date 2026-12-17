@@ -125,10 +125,13 @@ class DocumentRecognitionNotificationService:
         if date_count > 0:
             lines.append(f"已识别 {date_count} 个关键日期，待律师确认后写入重要日期提醒")
         elif key_time:
-            lines.append(f"关键时间：{key_time.strftime('%Y年%m月%d日 %H:%M')}")
+            local_key_time = timezone.localtime(key_time) if timezone.is_aware(key_time) else key_time
+            lines.append(f"关键时间：{local_key_time.strftime('%Y年%m月%d日 %H:%M')}")
 
-        # Requirements 2.4: 包含处理时间
-        lines.append(f"处理时间：{timezone.now().strftime('%Y年%m月%d日 %H:%M:%S')}")
+        # Requirements 2.4: 包含处理时间（UTC aware 时间需转本地时区再展示）
+        now = timezone.now()
+        local_now = timezone.localtime(now) if timezone.is_aware(now) else now
+        lines.append(f"处理时间：{local_now.strftime('%Y年%m月%d日 %H:%M:%S')}")
 
         return "\n".join(lines)
 
