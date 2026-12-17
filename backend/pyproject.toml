@@ -17,12 +17,12 @@ dependencies = [
     "django-q2==1.11.1",
     "django-lifecycle==1.3.0",
     # --- ASGI / WebSocket ---
-    "uvicorn[standard]==0.55.0",
+    "uvicorn[standard]==0.58.0",
     "channels==4.3.2",
     "channels-redis==4.3.0",
     "valkey==6.2.0",
     # --- 数据库 ---
-    "psycopg[binary,pool]==3.3.9",
+    "psycopg[binary,pool]==3.3.10",
     # --- HTTP 客户端 ---
     "httpx[http2]==0.29.0",
     "h2>=4.4.1",
@@ -40,7 +40,9 @@ dependencies = [
     # 3.57.0 → 3.65.0 的流式帧形状实测（2026-12-08）：用真实 SDK 打 mock SSE，把 chunk
     # 喂进本仓库的 `OpenAICompatibleBackend._delta_text` / `_extract_usage`，sync 与 async
     # 两条路径的 `content` / `reasoning_content` / 末帧 `usage` 全部照旧解析。
-    "openai==3.65.0",
+    # 3.65.0 → 3.72.0（2026-12-17）用同一套 mock SSE 探针复测：sync/async 的
+    # `content` / `reasoning_content` / 末帧 `usage` 全部照旧解析。
+    "openai==3.72.0",
     "huggingface-hub>=2.0.0",  # v2 移除 resume_download 参数（本项目未使用，安全）
     # DeepSeek Harness Python SDK：第二个 agent 运行时（与 pi 并存，会话级切换）。
     # 会连带装同版本 deepseek-harness-runtime-bin（平台二进制 wheel）。
@@ -59,7 +61,7 @@ dependencies = [
     # OpenAI Agents SDK：第三个 agent 运行时（与 pi / dsh 并存，会话级切换）。
     # 纯 Python wheel、无平台限制；模型走律所网关的 OpenAI 兼容端点
     # （OpenAIChatCompletionsModel），工具面走共享 MCP（MCPServerStreamableHttp）。
-    "openai-agents==0.26.2",
+    "openai-agents==0.27.0",
     # Google Antigravity SDK：第四个 agent 运行时（与 pi / dsh / openai-agents 并存，会话级切换）。
     # 纯 Python 包 + **随 wheel 分发的 Go 二进制**（bin/localharness，实测 120MB / 118MB RSS）：
     # 只有 macosx_11_0 / manylinux_2_17 / musllinux_1_1 / win 轮子，别的平台装不上。
@@ -75,18 +77,19 @@ dependencies = [
     # 纯 Python wheel + **随包分发的 `claude` 二进制**（实测 156–170MB），
     # 故只有 macosx / manylinux / musllinux / win 轮子。
     #
-    # 锁到 0.2.190（**不能降到 0.2.99**）：各版本的 mcp 约束不同——
+    # 锁到 0.2.198（**不能降到 0.2.99**）：各版本的 mcp 约束不同——
     #   0.2.99  要求 ``mcp>=1.23.0,<2.0.0`` → 与本仓库 ``mcp[cli]>=2.2.0`` 冲突，
     #           ``uv lock`` 直接无解（实测报 "project and mcp[cli]>=2.2.0 are
     #           incompatible"）；
-    #   0.2.187 / 0.2.190 要求 ``mcp>=1.23.0,<3.0.0`` → 兼容（0.2.190 已复核上界未变）。
+    #   0.2.187 / 0.2.190 / 0.2.198 要求 ``mcp>=1.23.0,<3.0.0`` → 兼容（0.2.198 已复核上界未变）。
     # 升级时必须先看它的 ``Requires-Dist: mcp`` 上界，再跑两条判死回归：
     #   ① ``kimi-2.6(Anthropic)`` 经律所网关 ``/v1/messages`` 能回答；
     #   ② ``can_use_tool`` 在高危工具前真阻塞（实测 300s 不超时）且拒绝后工具未执行。
-    # 0.2.187 → 0.2.190：Python 侧 API 面实测零变化（ClaudeAgentOptions 50 字段、
-    # 181 个导出逐名一致），test_claude_agent_backend.py 60 用例全绿；**随包的 claude
+    # 0.2.190 → 0.2.198：Python 侧 API 面实测只增不改（ClaudeAgentOptions 50 → 52 字段
+    # 新增 `wait_for_background_agents` / `ask_when_auto_mode_cannot_check`；181 → 190
+    # 个导出，移除 0 个），test_claude_agent_backend.py 60 用例全绿；**随包的 claude
     # 二进制换了版本，上面两条判死回归尚未在真网关跑过**——真机回归前别把这条当成已验证。
-    "claude-agent-sdk==0.2.190",
+    "claude-agent-sdk==0.2.198",
     # Qoder Agent SDK：第六个 agent 运行时（与 pi / dsh / openai-agents / antigravity /
     # claude-agent 并存，会话级切换）。
     #
@@ -103,9 +106,9 @@ dependencies = [
     # 体积代价：wheel 68–99MB（随包分发 165MB 的 ``qodercli`` 二进制），只有
     # macosx / manylinux / musllinux / win 轮子；且**必须能连 Qoder 鉴权**，纯离线部署
     # 用不了（``/agent/backends`` 会如实标不可用）。
-    # 1.0.18 复核：mcp 上界仍是 ``<2.0.0``（上面那条覆盖依然必需，不是历史遗留），
+    # 1.0.20 复核：mcp 上界仍是 ``<2.0.0``（上面那条覆盖依然必需，不是历史遗留），
     # test_qoder_backend.py 45 用例（含 test_sdk_import_surface）全绿。
-    "qoder-agent-sdk==1.0.18",
+    "qoder-agent-sdk==1.0.20",
     # --- 文档处理 ---
     "docxtpl==0.20.2",
     "python-docx==1.2.0",
@@ -119,7 +122,7 @@ dependencies = [
     "opencv-python-headless==5.1.0.95",
     "Pillow==13.0.0",
     # --- OCR ---
-    "rapidocr==3.10.0",
+    "rapidocr==3.10.1",
     # macOS Vision 本地 OCR（文书识别管线本地档）；Linux/CI 按平台标记跳过
     "pyobjc-framework-Vision>=12.0; sys_platform == 'darwin'",
     "onnxruntime>=1.32.0",
@@ -128,12 +131,12 @@ dependencies = [
     # 仅用原生 Playwright。CloakBrowser（Pro 二进制）首次使用会联网拉包并要求
     # license key，在无终端的 django-q worker/CI 里直接抛错——把「装浏览器」
     # 这个一次性动作变成了任务执行期的授权故障，已移除。
-    "playwright==1.65.3",
+    "playwright==1.66.0",
     # --- 数据处理 ---
     "pandas==3.1.2",
     "pydantic==2.14.4",
-    "python-dateutil==2.9.0.post0",
-    "pyyaml==6.0.4",
+    "python-dateutil==4.0.0",
+    "pyyaml==6.0.5",
     # 坏 JSON 的语法级修复层（纯 Python、零运行期依赖、MIT）。
     # 用途：LLM 输出漏个引号/多个逗号/尾被截断时，先在本地修，修不好才升级成
     # 「整轮重问模型」——后者要多花一次模型调用与十几秒。
@@ -185,14 +188,14 @@ dependencies = [
     "authlib>=1.9.1",
     "dnspython>=2.9.0",
     "trafilatura>=2.3",
-    "pydantic-ai==2.79.0",
+    "pydantic-ai==2.82.0",
 ]
 
 [dependency-groups]
 dev = [
     # --- 代码格式化 ---
     "isort==9.0.2",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     # --- 类型检查 ---
     "mypy==2.4.1",
     "django-stubs==6.1.2",
@@ -211,10 +214,10 @@ test = [
     "pytest-django==4.14.0",
     "pytest-cov==7.1.0",
     "pytest-asyncio==1.5.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pytest-timeout==2.4.0",
     # --- Property-Based Testing ---
-    "hypothesis==6.170.28",
+    "hypothesis==6.177.1",
     # --- 测试工厂 ---
     "factory-boy==3.3.3",
     # --- Temporal workflow 测试 ---
@@ -236,7 +239,7 @@ constraint-dependencies = [
 # 强制覆盖某个包的**上界**——只在「本仓库必须用新版、而某个 SDK 声明了更窄的上界」
 # 且已核实「它用到的 API 在新版里都在」时才允许用。
 #
-# 当前唯一一条：``qoder-agent-sdk==1.0.18`` 声明 ``mcp>=1.0.0,<2.0.0``，与本仓库
+# 当前唯一一条：``qoder-agent-sdk==1.0.20`` 声明 ``mcp>=1.0.0,<2.0.0``，与本仓库
 # 自己的 MCP 服务（``mcp[cli]>=2.2.0``）直接冲突——不加覆盖 ``uv lock`` 无解。
 #
 # 为什么可以覆盖（2026-11-27 实测，不是推测）：

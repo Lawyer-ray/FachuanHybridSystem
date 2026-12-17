@@ -188,7 +188,7 @@ def _pydantic_ai_probe() -> tuple[bool, str]:
     from ..backends.pydantic_ai_backend import is_available
 
     if not is_available():
-        return False, "未安装 pydantic-ai（pydantic-ai==2.77.0）"
+        return False, "未安装 pydantic-ai（pydantic-ai==2.82.0）"
     return True, ""
 
 
@@ -213,7 +213,7 @@ def _qoder_probe() -> tuple[bool, str, str]:
     from ..backends.qoder_backend import MODEL_SOURCE_GATEWAY, is_available, model_source
 
     if not is_available():
-        return False, "未安装 qoder-agent-sdk（qoder-agent-sdk==1.0.17）", ""
+        return False, "未安装 qoder-agent-sdk（qoder-agent-sdk==1.0.20）", ""
     if not qoder_login.is_authenticated():
         return False, "未登录 Qoder：点右侧「登录 Qoder」，用浏览器授权一次即可（全所共用这一个账号）。", "login"
     if model_source() == MODEL_SOURCE_GATEWAY:

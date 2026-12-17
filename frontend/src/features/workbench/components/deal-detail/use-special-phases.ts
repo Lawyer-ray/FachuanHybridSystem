@@ -129,7 +129,7 @@ export function useSpecialPhases(kind: FolderOwnerKind, ownerId: number | null) 
     () =>
       stageRoot
         ? // 只认编号目录：办案下也会躺临时事项（`2026.04.27-…`），那是顾问口径的东西
-          buildPhases((rootKidsQuery.data?.folders ?? []) as FolderKid[], { numberedOnly: true })
+          buildPhases(rootKidsQuery.data?.folders ?? [], { numberedOnly: true })
         : [],
     [stageRoot, rootKidsQuery.data],
   )
