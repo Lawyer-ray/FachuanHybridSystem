@@ -293,9 +293,10 @@ def _render_jpeg(content: bytes, *, kind: str, page: int, width: int, message_pk
             image = _pdf_page_image(content, page=page, width=width, message_pk=message_pk, part_index=part_index)
         else:
             image = _image_page_image(content, width=width)
-    except (ValueError, RuntimeError, OSError) as exc:
+    except (ValueError, RuntimeError, OSError, Image.DecompressionBombError) as exc:
         # PyMuPDF 的 FileDataError / EmptyFileError 都是 RuntimeError 族，
-        # PIL 解码失败是 OSError/ValueError —— 三类都在这里收口
+        # PIL 解码失败是 OSError/ValueError，超大像素位图是 DecompressionBombError（继承 Exception）
+        # —— 都在这里收口
         logger.warning("缩略图渲染失败 message=%s part=%s page=%s: %s", message_pk, part_index, page, exc)
         raise ValidationException(
             message="附件已损坏或格式无法解析，无法生成预览图",
@@ -337,7 +338,12 @@ def _image_page_image(content: bytes, *, width: int) -> Any:
     """位图附件 → PIL Image（取首帧，转换到 RGB 以便编码 JPEG）。"""
     from PIL import Image
 
+    max_pixels = Image.MAX_IMAGE_PIXELS
     with Image.open(io.BytesIO(content)) as opened:
+        # 89M~178M 像素区间 Pillow 只发告警照常解码（convert("RGB") 约 267MB），
+        # 按 Pillow 自己的像素上限先拒单，不为一枚缩略图整图解码。
+        if max_pixels is not None and opened.width * opened.height > max_pixels:
+            raise ValueError(f"位图尺寸过大，拒绝解码: {opened.width}x{opened.height}")
         # GIF / TIFF 多帧：缩略图只取第一帧（与「这是哪份材料」的用途一致）
         converted = opened.convert("RGB")
     return _fit_size(converted, width)

@@ -247,6 +247,9 @@ class SegmentDetector:
                     and segments[-1].segment_type == PdfSplitSegmentType.COMPLAINT
                     and start["page_no"] == segments[-1].page_end + 1
                 ):
+                    # 相邻起诉状起点合并进前一段：必须把前一段延展到本起点算出的结束页，
+                    # 否则本起点被丢弃后它覆盖的页会落进 fill_unrecognized_gaps 变成未识别。
+                    segments[-1].page_end = max(segments[-1].page_end, end_page)
                     continue
 
             review_flag = PdfSplitReviewFlag.NORMAL

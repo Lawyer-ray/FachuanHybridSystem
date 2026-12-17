@@ -27,6 +27,22 @@ def _validate_content_not_blank(value: str | None) -> str | None:
     return normalized
 
 
+#: 客户端不得自行填写的 metadata 保留键：创建人身份只认 created_by FK（案件日志等
+#: 内部链路由 reminder_service_adapter 写 metadata.created_by_user_id），而
+#: reminder_access.reminder_creator_id 在 FK 为空时会回退读该键。若允许客户端在
+#: POST/PUT 里改写它，任何对案件有写权限的律师都能把自己写成创建人，越权删除他人
+#: 创建的提醒，原创建人反被剥夺删除权。
+_METADATA_RESERVED_KEYS = frozenset({"created_by_user_id"})
+
+
+def _validate_metadata_reserved_keys(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    if value is not None:
+        reserved = sorted(_METADATA_RESERVED_KEYS.intersection(value))
+        if reserved:
+            raise ValueError(f"metadata 不允许包含保留键: {', '.join(reserved)}")
+    return value
+
+
 def _validate_positive_id_list(value: list[int]) -> list[int]:
     if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in value):
         raise ValueError("reminder_ids 必须为正整数列表")
@@ -44,6 +60,7 @@ class ReminderIn(Schema):
 
     _validate_ids = field_validator("contract_id", "case_id", "case_log_id")(_validate_positive_id)
     _validate_content = field_validator("content")(_validate_content_not_blank)
+    _validate_metadata = field_validator("metadata")(_validate_metadata_reserved_keys)
 
     @model_validator(mode="after")
     def validate_binding_exclusivity(self) -> "ReminderIn":
@@ -64,6 +81,7 @@ class ReminderUpdate(Schema):
 
     _validate_ids = field_validator("contract_id", "case_id", "case_log_id")(_validate_positive_id)
     _validate_content = field_validator("content")(_validate_content_not_blank)
+    _validate_metadata = field_validator("metadata")(_validate_metadata_reserved_keys)
 
 
 class ReminderCompleteIn(Schema):

@@ -20,6 +20,32 @@ MAX_ICS_SIZE = 5 * 1024 * 1024
 #: Download timeout in seconds
 DOWNLOAD_TIMEOUT = 10
 
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+def _read_limited(response: httpx.Response) -> bytes | None:
+    """流式读取响应体，超过 MAX_ICS_SIZE 立即中止并返回 None。"""
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        total += len(chunk)
+        if total > MAX_ICS_SIZE:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _aread_limited(response: httpx.Response) -> bytes | None:
+    """异步版本：流式读取响应体，超过 MAX_ICS_SIZE 立即中止并返回 None。"""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in response.aiter_bytes():
+        total += len(chunk)
+        if total > MAX_ICS_SIZE:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
 
 class IcsUrlProvider:
     """Download .ics content from a URL and parse events."""
@@ -29,81 +55,129 @@ class IcsUrlProvider:
 
     def fetch_events(self, *, url: str, **kwargs: object) -> list[CalendarEvent]:  # pragma: no cover
         """Download .ics from *url* and return parsed CalendarEvent list."""
-        validation_error = self._validate_url(url)
+        validation_error, hostname, ip = self._resolve_target(url)
         if validation_error:
             logger.info("ICS URL validation failed: %s", validation_error)
             return []
 
         try:
-            response = httpx.get(url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=False)
-            if response.status_code in (301, 302, 303, 307, 308):
-                # Re-validate redirect target to prevent SSRF bypass
-                redirect_url = response.headers.get("location")
-                if redirect_url:
-                    validation_error = self._validate_url(redirect_url)
-                    if validation_error:
-                        logger.info("Redirect URL validation failed: %s", validation_error)
-                        return []
-                    response = httpx.get(redirect_url, timeout=DOWNLOAD_TIMEOUT, follow_redirects=False)
+            with httpx.Client(timeout=DOWNLOAD_TIMEOUT, follow_redirects=False) as client:
+                redirect_url = ""
+                response = client.send(self._build_request(client, url, hostname=hostname, ip=ip), stream=True)
+                try:
+                    if response.status_code in _REDIRECT_STATUSES:
+                        redirect_url = response.headers.get("location") or ""
+                        if not redirect_url:
+                            return []
+                    else:
+                        response.raise_for_status()
+                        return self._parse_content(_read_limited(response))
+                finally:
+                    response.close()
+
+                validation_error, hostname, ip = self._resolve_target(redirect_url)
+                if validation_error:
+                    logger.info("Redirect URL validation failed: %s", validation_error)
+                    return []
+                response = client.send(self._build_request(client, redirect_url, hostname=hostname, ip=ip), stream=True)
+                try:
                     response.raise_for_status()
-            else:
-                response.raise_for_status()
+                    return self._parse_content(_read_limited(response))
+                finally:
+                    response.close()
         except httpx.HTTPError as exc:
             logger.info("ICS URL download failed: %s", exc)
             return []
 
-        content_length = len(response.content)
-        if content_length > MAX_ICS_SIZE:
-            logger.info("ICS URL content too large: %d bytes", content_length)
-            return []
-
-        return self._ics_provider.fetch_events(ics_content=response.content)
-
     async def afetch_events(self, *, url: str, **kwargs: object) -> list[CalendarEvent]:  # pragma: no cover
         """异步版本。Download .ics from *url* and return parsed CalendarEvent list."""
-        validation_error = self._validate_url(url)
+        validation_error, hostname, ip = self._resolve_target(url)
         if validation_error:
             logger.info("ICS URL validation failed: %s", validation_error)
             return []
 
         try:
             async with httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=False) as client:
-                response = await client.get(url)
-                if response.status_code in (301, 302, 303, 307, 308):
-                    redirect_url = response.headers.get("location")
-                    if redirect_url:
-                        validation_error = self._validate_url(redirect_url)
-                        if validation_error:
-                            logger.info("Redirect URL validation failed: %s", validation_error)
+                redirect_url = ""
+                response = await client.send(self._build_request(client, url, hostname=hostname, ip=ip), stream=True)
+                try:
+                    if response.status_code in _REDIRECT_STATUSES:
+                        redirect_url = response.headers.get("location") or ""
+                        if not redirect_url:
                             return []
-                        response = await client.get(redirect_url)
+                    else:
                         response.raise_for_status()
-                else:
+                        return self._parse_content(await _aread_limited(response))
+                finally:
+                    await response.aclose()
+
+                validation_error, hostname, ip = self._resolve_target(redirect_url)
+                if validation_error:
+                    logger.info("Redirect URL validation failed: %s", validation_error)
+                    return []
+                response = await client.send(
+                    self._build_request(client, redirect_url, hostname=hostname, ip=ip), stream=True
+                )
+                try:
                     response.raise_for_status()
+                    return self._parse_content(await _aread_limited(response))
+                finally:
+                    await response.aclose()
         except httpx.HTTPError as exc:
             logger.info("ICS URL download failed: %s", exc)
             return []
 
-        content_length = len(response.content)
-        if content_length > MAX_ICS_SIZE:
-            logger.info("ICS URL content too large: %d bytes", content_length)
+    def _parse_content(self, content: bytes | None) -> list[CalendarEvent]:
+        if content is None:
+            logger.info("ICS URL content too large: exceeds %d bytes", MAX_ICS_SIZE)
             return []
+        return self._ics_provider.fetch_events(ics_content=content)
 
-        return self._ics_provider.fetch_events(ics_content=response.content)
+    def _build_request(
+        self, client: httpx.Client | httpx.AsyncClient, url: str, *, hostname: str, ip: str
+    ) -> httpx.Request:
+        """把请求钉在已校验的 IP 上，Host/SNI 仍用原主机名，避免连接时二次 DNS 解析。"""
+        parsed = urlparse(url)
+        ip_host = f"[{ip}]" if ":" in ip else ip
+        port_suffix = f":{parsed.port}" if parsed.port else ""
+        userinfo = ""
+        if parsed.username:
+            userinfo = parsed.username + (f":{parsed.password}" if parsed.password else "") + "@"
+        pinned_url = parsed._replace(netloc=f"{userinfo}{ip_host}{port_suffix}").geturl()
+        ascii_hostname = hostname.encode("idna").decode("ascii") if ":" not in hostname else hostname
+        host_header = f"[{ascii_hostname}]" if ":" in ascii_hostname else ascii_hostname
+        if parsed.port:
+            host_header = f"{host_header}{port_suffix}"
+        return client.build_request(
+            "GET",
+            pinned_url,
+            headers={"Host": host_header},
+            extensions={"sni_hostname": ascii_hostname},
+        )
 
     def _validate_url(self, url: str) -> str:
         """Return an error message if the URL is invalid/unsafe, empty string if OK."""
+        error, _, _ = self._resolve_target(url)
+        return error
+
+    def _resolve_target(self, url: str) -> tuple[str, str, str]:
+        """校验 URL 并返回 (错误信息, 主机名, 已校验 IP)；错误非空时后两项为空串。"""
         try:
             parsed = urlparse(url)
         except Exception:
-            return "URL 格式无效"
+            return "URL 格式无效", "", ""
 
         if parsed.scheme != "https":
-            return "仅支持 https 协议的 URL"
+            return "仅支持 https 协议的 URL", "", ""
 
         hostname = parsed.hostname
         if not hostname:
-            return "URL 缺少主机名"
+            return "URL 缺少主机名", "", ""
+
+        try:
+            _ = parsed.port
+        except ValueError:
+            return "URL 格式无效", "", ""
 
         # ── 字面 IP：直接按内网/环回/保留判定（保持「内网地址」口径）──
         try:
@@ -112,21 +186,22 @@ class IcsUrlProvider:
             ip = None
         if ip is not None:
             if ip.is_private or ip.is_loopback or ip.is_reserved:
-                return "不允许访问内网地址"
-            return ""
+                return "不允许访问内网地址", "", ""
+            return "", hostname, str(ip)
 
         # ── 域名：本地名单先行（localhost 保持「本地地址」口径）──
         # "0.0.0.0" 是 SSRF 拦截名单条目，并非 bind 地址
         blocked_hosts = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}  # nosec B104
         if hostname.lower() in blocked_hosts:
-            return "不允许访问本地地址"
+            return "不允许访问本地地址", "", ""
 
         # 安全审计（2026-10-19）：域名要做 DNS 解析后再校验——只拦字面 IP 时，
         # 一条 A 记录指向内网的公网域名即可绕过（DNS rebinding 到内网）
         try:
             infos = socket.getaddrinfo(hostname, None)
         except OSError:
-            return "域名解析失败"
+            return "域名解析失败", "", ""
+        resolved_ip = ""
         for info in infos:
             addr = info[4][0]
             try:
@@ -134,6 +209,9 @@ class IcsUrlProvider:
             except ValueError:
                 continue
             if resolved.is_private or resolved.is_loopback or resolved.is_reserved:
-                return "不允许访问内网地址"
-
-        return ""
+                return "不允许访问内网地址", "", ""
+            if not resolved_ip:
+                resolved_ip = str(resolved)
+        if not resolved_ip:
+            return "域名解析失败", "", ""
+        return "", hostname, resolved_ip

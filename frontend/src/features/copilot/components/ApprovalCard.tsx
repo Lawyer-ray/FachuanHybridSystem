@@ -74,10 +74,10 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
   // 正文没读完就不给批：这是「审批」而不是「点掉一张卡」
   const approveLocked = toolName === SAVE_USER_SKILL_TOOL && !acknowledged
 
-  const cardCls = approval.offline
-    ? 'rounded-card border border-status-yellow/50 bg-status-yellow-bg px-3 py-2.5'
-    : isCritical
-      ? 'rounded-card border border-destructive/70 bg-destructive/10 px-3 py-2.5'
+  const cardCls = isCritical
+    ? 'rounded-card border border-destructive/70 bg-destructive/10 px-3 py-2.5'
+    : approval.offline
+      ? 'rounded-card border border-status-yellow/50 bg-status-yellow-bg px-3 py-2.5'
       : 'rounded-card border border-destructive/40 bg-destructive/5 px-3 py-2.5'
 
   const onApproveClick = () => {
@@ -94,7 +94,7 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
         {isCritical && <AlertTriangle className="h-3.5 w-3.5 flex-none text-destructive" />}
         {approval.offline && <Clock className="h-3.5 w-3.5 flex-none text-status-yellow-fg" />}
         <span className="text-small font-semibold text-foreground">需要确认：{toolName}</span>
-        {isCritical && !approval.offline && (
+        {isCritical && (
           <StatusBadge tone="red" size="xs">
             紧急
           </StatusBadge>

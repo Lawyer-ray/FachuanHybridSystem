@@ -76,6 +76,8 @@ export function SocialQrPanel({ provider, createSession, containerId = 'feishu-q
   // 错误态点「重新加载」时 ref 为 null，会被误判成「已卸载」而直接 return，
   // 导致重试永远无效（用户只能刷整页）。
   const mountedRef = useRef(true)
+  // 每次 boot 递增：卸载后重挂（StrictMode）或刷新重试时，旧请求的结果必须作废
+  const bootSeqRef = useRef(0)
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [error, setError] = useState('')
   // 依赖收敛为原始值：providers query 每次 refetch 生成新数组/新对象，
@@ -90,10 +92,11 @@ export function SocialQrPanel({ provider, createSession, containerId = 'feishu-q
   }, [])
 
   /** 初始化二维码：拉授权 URL → 注入 SDK → 渲染。
-   *  每个 await 之后都先确认组件仍挂载（mountedRef），卸载后到达的
+   *  每个 await 之后都先确认组件仍挂载且本次 boot 仍是最新一次，卸载后到达的
    *  异步结果不再碰 DOM / state（StrictMode 双挂载、面板快速切换都安全）。 */
   const boot = useCallback(async () => {
-    const gone = () => !mountedRef.current
+    const seq = ++bootSeqRef.current
+    const gone = () => !mountedRef.current || seq !== bootSeqRef.current
 
     setState('loading')
     setError('')
@@ -105,6 +108,7 @@ export function SocialQrPanel({ provider, createSession, containerId = 'feishu-q
       if (!gone()) fail(errMessage(err, '登录方式暂不可用，请稍后再试或联系管理员'))
       return
     }
+    if (gone()) return
 
     // state 由后端签发，goto 里已带；刷新二维码时重新申请，避免复用过期 state
     gotoRef.current = session.goto
@@ -115,6 +119,7 @@ export function SocialQrPanel({ provider, createSession, containerId = 'feishu-q
       if (!gone()) fail(errMessage(err, '飞书登录组件加载失败'))
       return
     }
+    if (gone()) return
 
     // 每次刷新都清空容器，防止二维码重复堆叠。
     // 容器在 error 态不渲染，此时重新加载会走到这里 ref 仍为 null——

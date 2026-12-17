@@ -68,7 +68,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { GitCompare, ChevronDown } from 'lucide-react'
+import { toast } from 'sonner'
 
+import { errMessage } from '@/lib/errors'
 import { DEFAULT_AGENT_KIND, MAX_ANSWERS } from '../domain'
 import type { AgentBackendOption } from '../types'
 import { findBackend } from '../store/backends'
@@ -266,7 +268,12 @@ export function AnswerAgentMenu({
                   ? () => {
                       void registerQoderByok()
                         .then(() => onRefreshBackends?.())
-                        .catch(() => onRefreshBackends?.())
+                        .catch((error: unknown) => {
+                          toast.error('接入我的模型失败', {
+                            description: errMessage(error, '请稍后重试'),
+                          })
+                          onRefreshBackends?.()
+                        })
                     }
                   : undefined
               }

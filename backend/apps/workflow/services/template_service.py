@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.db import IntegrityError, transaction
 from django.utils.text import slugify
 
 from apps.core.exceptions import NotFoundError, ValidationException
@@ -111,6 +112,15 @@ class WorkflowTemplateService:
         # 更新场景：排除自身，slug 未变化时不视为占用
         return WorkflowTemplate.objects.exclude(pk=exclude_pk).filter(slug=slug).exists()
 
+    def _unique_name(self, base_name: str) -> str:
+        """模板名称唯一化：name 字段 unique=True，撞名时追加序号。"""
+        name = base_name
+        counter = 2
+        while WorkflowTemplate.objects.filter(name=name).exists():
+            name = f"{base_name} {counter}"
+            counter += 1
+        return name
+
     def list_templates(self, *, category: str | None = None, is_active: bool | None = None) -> list[dict[str, Any]]:
         qs = WorkflowTemplate.objects.all()
         if category:
@@ -131,15 +141,24 @@ class WorkflowTemplateService:
         slug = payload.slug or slugify(payload.name, allow_unicode=True)
         slug = self._unique_slug(slug)
 
-        template = WorkflowTemplate.objects.create(
-            name=payload.name,
-            slug=slug,
-            category=payload.category,
-            description=payload.description,
-            temporal_workflow_name=payload.temporal_workflow_name or "DynamicWorkflow",
-            steps_schema=[s.model_dump() for s in payload.steps] if payload.steps else [],
-            is_active=payload.is_active if payload.is_active is not None else True,
-        )
+        try:
+            # savepoint：撞唯一约束后不能污染外层事务（含测试事务）
+            with transaction.atomic():
+                template = WorkflowTemplate.objects.create(
+                    name=payload.name,
+                    slug=slug,
+                    category=payload.category,
+                    description=payload.description,
+                    temporal_workflow_name=payload.temporal_workflow_name or "DynamicWorkflow",
+                    steps_schema=[s.model_dump() for s in payload.steps] if payload.steps else [],
+                    is_active=payload.is_active if payload.is_active is not None else True,
+                )
+        except IntegrityError:
+            raise ValidationException(
+                message=f"模板名称「{payload.name}」已存在",
+                code="TEMPLATE_NAME_EXISTS",
+                errors={"name": "duplicate"},
+            ) from None
 
         return {
             "id": template.id,
@@ -174,7 +193,15 @@ class WorkflowTemplateService:
         if payload.is_active is not None:
             template.is_active = payload.is_active
 
-        template.save()
+        try:
+            with transaction.atomic():
+                template.save()
+        except IntegrityError:
+            raise ValidationException(
+                message=f"模板名称「{template.name}」已存在",
+                code="TEMPLATE_NAME_EXISTS",
+                errors={"name": "duplicate"},
+            ) from None
         return {"id": template.id, "name": template.name, "message": "模板已更新"}
 
     def delete_template(self, template_id: int) -> dict[str, Any]:
@@ -196,9 +223,11 @@ class WorkflowTemplateService:
         self.validate_steps_for_user(user, [s for s in (source.steps_schema or []) if isinstance(s, dict)])
 
         new_slug = self._unique_slug(source.slug, copy_mode=True)
+        # 同源多次复制：固定「(副本)」会撞 name unique 约束，按序号唯一化
+        new_name = self._unique_name(f"{source.name} (副本)")
 
         new_template = WorkflowTemplate.objects.create(
-            name=f"{source.name} (副本)",
+            name=new_name,
             slug=new_slug,
             category=source.category,
             description=source.description,

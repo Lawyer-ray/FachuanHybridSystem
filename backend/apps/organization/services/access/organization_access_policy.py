@@ -36,7 +36,9 @@ class OrganizationAccessPolicy:
             return False
         if getattr(user, "is_superuser", False):
             return True
-        return getattr(user, "law_firm_id", None) == getattr(lawyer, "law_firm_id", None)
+        # 双方均为空（无律所）不算同所，避免 None == None 放行
+        user_law_firm_id = getattr(user, "law_firm_id", None)
+        return user_law_firm_id is not None and user_law_firm_id == getattr(lawyer, "law_firm_id", None)
 
     def ensure_can_read_lawyer(self, user: Any, lawyer: Any) -> None:
         self._ensure(self.can_read_lawyer(user, lawyer))
@@ -84,9 +86,10 @@ class OrganizationAccessPolicy:
             return True
         if getattr(user, "id", None) == getattr(lawyer, "id", None):
             return True
-        return getattr(user, "is_admin", False) and getattr(user, "law_firm_id", None) == getattr(
-            lawyer, "law_firm_id", None
-        )
+        if not getattr(user, "is_admin", False):
+            return False
+        user_law_firm_id = getattr(user, "law_firm_id", None)
+        return user_law_firm_id is not None and user_law_firm_id == getattr(lawyer, "law_firm_id", None)
 
     def ensure_can_update_lawyer(self, user: Any, lawyer: Any) -> None:
         self._ensure(self.can_update_lawyer(user, lawyer))
@@ -96,9 +99,10 @@ class OrganizationAccessPolicy:
             return False
         if getattr(user, "is_superuser", False):
             return True
-        return getattr(user, "is_admin", False) and getattr(user, "law_firm_id", None) == getattr(
-            lawyer, "law_firm_id", None
-        )
+        if not getattr(user, "is_admin", False):
+            return False
+        user_law_firm_id = getattr(user, "law_firm_id", None)
+        return user_law_firm_id is not None and user_law_firm_id == getattr(lawyer, "law_firm_id", None)
 
     def ensure_can_delete_lawyer(self, user: Any, lawyer: Any) -> None:
         self._ensure(self.can_delete_lawyer(user, lawyer))

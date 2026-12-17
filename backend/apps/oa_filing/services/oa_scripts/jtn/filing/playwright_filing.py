@@ -505,23 +505,48 @@ class PlaywrightFilingMixin:  # pragma: no cover
     # ------------------------------------------------------------------
 
     async def _save_draft(self: Any) -> None:  # pragma: no cover
-        """点击存草稿按钮。
+        """点击存草稿按钮，并校验 OA 返回的保存结果。
 
         OA 的 ``projectAppReg.frmOk('0')`` 会弹出 ``confirm`` 对话框，
-        需要覆盖 ``window.confirm`` 使其自动返回 ``true``。
+        需要覆盖 ``window.confirm`` 使其自动返回 ``true``。失败时 OA 通过
+        ``alert`` 提示校验错误，但 browser 层的 dialog 处理器会自动 accept
+        吞掉文案——这里旁路记录 dialog 文案并校验成功标记（提示含成功文案，
+        或保存成功后跳离立案页），避免「立案看似成功实际未存草稿」的静默失效。
         """
         page = self._page
         assert page is not None
 
         logger.info("点击存草稿")
 
-        # 覆盖 confirm，自动返回 true
-        await page.evaluate("window.confirm = () => true")
+        dialog_messages: list[str] = []
 
-        await page.click("#ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_btnSave")
-        await asyncio.sleep(_MEDIUM_WAIT)
+        def _record_dialog(dialog: Any) -> None:
+            dialog_messages.append(str(dialog.message))
 
-        await page.wait_for_load_state("domcontentloaded", timeout=15_000)
+        page.on("dialog", _record_dialog)
+        try:
+            # 覆盖 confirm，自动返回 true
+            await page.evaluate("window.confirm = () => true")
+
+            await page.click("#ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_btnSave")
+            await asyncio.sleep(_MEDIUM_WAIT)
+
+            await page.wait_for_load_state("domcontentloaded", timeout=15_000)
+        finally:
+            page.remove_listener("dialog", _record_dialog)
+
+        for message in dialog_messages:
+            is_success = "失败" not in message and (
+                "案件保存未提交" in message or "保存并提交成功" in message or "成功" in message
+            )
+            if is_success:
+                logger.info("存草稿完成（OA 提示: %s），当前URL: %s", message, page.url)
+                return
+            raise RuntimeError(f"OA 存草稿失败: {message}")
+
+        if "ProjectAppRegNew" in page.url:
+            raise RuntimeError(f"OA 存草稿后仍停留在立案页，未检测到保存成功标记，当前URL: {page.url}")
+
         logger.info("存草稿完成，当前URL: %s", page.url)
 
     async def _click_next_tab(self: Any) -> None:  # pragma: no cover

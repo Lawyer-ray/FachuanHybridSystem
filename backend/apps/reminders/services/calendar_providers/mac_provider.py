@@ -151,6 +151,36 @@ end tell"""
         return events
 
 
+# AppleScript 输出协议：字段用 "||" 连接、每条事件一行（linefeed 结尾）。字段里
+# 出现 "||" 或换行就会破坏行协议（多行 description 让整条事件被 _parse_line 丢弃、
+# 含 "||" 则后续字段下标错位），所以输出前统一转义：\ → \\、|| → \p、
+# 换行 → \n、回车 → \r；Python 侧 _unescape_field 按相反规则还原。
+_FIELD_ESCAPE_HANDLER = r"""
+on encodeField(rawValue)
+    set s to rawValue as text
+    set savedDelimiters to AppleScript's text item delimiters
+    set AppleScript's text item delimiters to "\\"
+    set parts to text items of s
+    set AppleScript's text item delimiters to "\\\\"
+    set s to parts as text
+    set AppleScript's text item delimiters to "||"
+    set parts to text items of s
+    set AppleScript's text item delimiters to "\\p"
+    set s to parts as text
+    set AppleScript's text item delimiters to linefeed
+    set parts to text items of s
+    set AppleScript's text item delimiters to "\\n"
+    set s to parts as text
+    set AppleScript's text item delimiters to return
+    set parts to text items of s
+    set AppleScript's text item delimiters to "\\r"
+    set s to parts as text
+    set AppleScript's text item delimiters to savedDelimiters
+    return s
+end encodeField
+"""
+
+
 # ↓↓ 由 MacCalendarProvider 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _build_script(
     start_date: datetime,
@@ -196,7 +226,9 @@ repeat with cal in calendars
     set calName to name of cal"""
         cal_filter_end = ""
 
-    return f"""
+    return (
+        _FIELD_ESCAPE_HANDLER
+        + f"""
 tell application "Calendar"
 set output to ""
 set startRange to current date
@@ -231,13 +263,38 @@ set seconds of endRange to 0
             end try
             set evUID to uid of ev
             set evAllDay to allday event of ev
-            set output to output & evUID & "||" & evSummary & "||" & evStart & "||" & evEnd & "||" & evLocation & "||" & evDescription & "||" & calName & "||" & evAllDay & linefeed
+            set output to output & my encodeField(evUID) & "||" & my encodeField(evSummary) & "||" & my encodeField(evStart) & "||" & my encodeField(evEnd) & "||" & my encodeField(evLocation) & "||" & my encodeField(evDescription) & "||" & my encodeField(calName) & "||" & my encodeField(evAllDay) & linefeed
         end try
     end repeat
 {cal_filter_end}
 end repeat
 return output
 end tell"""
+    )
+
+
+#: _FIELD_ESCAPE_HANDLER 的逆映射（单次扫描还原，避免 \\p 被二次误还原成 ||）
+_FIELD_UNESCAPE = {"\\": "\\", "p": "||", "n": "\n", "r": "\r"}
+
+
+def _unescape_field(value: str) -> str:
+    """还原 AppleScript 侧的字段转义；不含反斜杠的旧格式行原样返回。"""
+    if "\\" not in value:
+        return value
+    out: list[str] = []
+    index = 0
+    length = len(value)
+    while index < length:
+        char = value[index]
+        if char == "\\" and index + 1 < length:
+            mapped = _FIELD_UNESCAPE.get(value[index + 1])
+            if mapped is not None:
+                out.append(mapped)
+                index += 2
+                continue
+        out.append(char)
+        index += 1
+    return "".join(out)
 
 
 # ↓↓ 由 MacCalendarProvider 下沉的模块级纯函数（四层架构静态方法棘轮）
@@ -247,16 +304,16 @@ def _parse_line(line: str) -> CalendarEvent | None:
     if len(parts) < 7:
         return None
 
-    uid = parts[0].strip()
-    title = parts[1].strip()
+    uid = _unescape_field(parts[0].strip())
+    title = _unescape_field(parts[1].strip())
     if not title:
         return None
 
     start_dt = _parse_applescript_date(parts[2].strip())
     end_dt = _parse_applescript_date(parts[3].strip())
-    location = parts[4].strip()
-    description = parts[5].strip()
-    calendar_name = parts[6].strip()
+    location = _unescape_field(parts[4].strip())
+    description = _unescape_field(parts[5].strip())
+    calendar_name = _unescape_field(parts[6].strip())
     is_all_day = len(parts) > 7 and parts[7].strip().lower() == "true"
 
     return CalendarEvent(

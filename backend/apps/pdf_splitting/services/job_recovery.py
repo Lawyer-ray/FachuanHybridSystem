@@ -98,7 +98,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Mapping
 
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.core.dependencies.core import build_task_submission_service
@@ -483,21 +483,45 @@ def _requeue(job: PdfSplitJob, *, reason: str = "") -> str:
     不会长期挂在界面上吓人。
     """
     task_path, task_name, timeout = _resume_task_for(job)
+    now = timezone.now()
+    attempt = job.recovery_attempts + 1
+
+    # 抢占（B178-545）：先做一步带条件的原子更新再提交，只有 recovery_attempts 仍等于
+    # 快照值的一方能把次数 +1（F() 原子自增，并发下不再读-改-写丢增量）。落败方更新 0 行、
+    # 直接放弃，同一 processing 任务不会被并发的巡检/手工命令 submit 两次。同时刷新
+    # updated_at（接管租约），其他巡检在新一次 find_stale_jobs 里不会立刻又把它当卡死。
+    claimed = PdfSplitJob.objects.filter(
+        id=job.id,
+        status=PdfSplitJobStatus.PROCESSING,
+        recovery_attempts=job.recovery_attempts,
+    ).update(
+        recovery_attempts=F("recovery_attempts") + 1,
+        updated_at=now,
+    )
+    if not claimed:
+        logger.info(
+            "pdf_split_job_requeue_skipped",
+            extra={"job_id": str(job.id), "recovery_attempts": job.recovery_attempts},
+        )
+        return "skipped_already_claimed"
+
     task_id = build_task_submission_service().submit(
         task_path,
         args=[str(job.id)],
         task_name=task_name,
         timeout=timeout,
     )
-    now = timezone.now()
-    attempt = job.recovery_attempts + 1
     note = ""
     if reason:
         note = _compose_message(
             reason,
             f"已自动重排续跑（第 {attempt} 次，入口 {task_path.rsplit('.', 1)[-1]}），无需人工介入。",
         )
-    PdfSplitJob.objects.filter(id=job.id).update(
+    PdfSplitJob.objects.filter(
+        id=job.id,
+        status=PdfSplitJobStatus.PROCESSING,
+        recovery_attempts=attempt,
+    ).update(
         status=PdfSplitJobStatus.PENDING,
         task_id=str(task_id),
         started_at=now,
@@ -518,7 +542,7 @@ def _salvage_as_review(job: PdfSplitJob, *, reason: str = "") -> str:
     now = timezone.now()
     segment_count = job.segments.count()
     body = f"识别进程中途退出，已按已产出的 {segment_count} 个分段转入待复核。分段可能不完整，请核对后使用或重试。"
-    PdfSplitJob.objects.filter(id=job.id).update(
+    PdfSplitJob.objects.filter(id=job.id, status=PdfSplitJobStatus.PROCESSING).update(
         status=PdfSplitJobStatus.REVIEW_REQUIRED,
         finished_at=now,
         updated_at=now,
@@ -533,7 +557,7 @@ def _mark_failed_after_retries(job: PdfSplitJob, *, reason: str = "") -> str:
         f"识别进程反复中断（已自动重排 {job.recovery_attempts} 次），已停止自动恢复。"
         "请检查后端 worker 日志，或缩小材料页数后重试。"
     )
-    PdfSplitJob.objects.filter(id=job.id).update(
+    PdfSplitJob.objects.filter(id=job.id, status=PdfSplitJobStatus.PROCESSING).update(
         status=PdfSplitJobStatus.FAILED,
         finished_at=now,
         updated_at=now,

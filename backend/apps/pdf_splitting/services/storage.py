@@ -1,17 +1,29 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.files import File
 from django.core.files.base import ContentFile
-from django.core.files.storage import default_storage
 
 from apps.core.filesystem.upload_paths import MediaEntity
+
+
+def _json_default(value: object) -> Any:
+    """``json.dumps`` 兜底：dataclass（如 ``LayoutSignals``）按字段序列化成 dict。
+
+    ``service._write_back_pages`` 回写 pages.json 时写入的是 ``PageDescriptor`` 字段值，
+    其中 ``layout_signals`` 是 dataclass；不转成 dict 整次回写会抛 TypeError。
+    """
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
 
 class PdfSplitStorage:
@@ -113,17 +125,29 @@ class PdfSplitStorage:
         return self.exports_dir / "split_result.zip"
 
     def rel_path_of(self, path: Path) -> str:
-        """把 job 目录内的绝对路径转换为 media 相对路径（供 default_storage 使用）。"""
+        """把 job 目录内的绝对路径转换为 media 相对路径。"""
         return path.relative_to(Path(settings.MEDIA_ROOT)).as_posix()
 
     def save_overwrite(self, path: Path, content: File[Any]) -> None:
         # 参数取 `File[Any]` 而不是只收 `ContentFile[bytes]`：`ContentFile` 是 `File`
         # 的子类，而大文件入口（S17-04，2026-11-23 二轮审计）传进来的是磁盘上的
         # 只读文件对象，靠 `chunks()` 分块落盘而不把整份字节读进内存。
-        rel_path = self.rel_path_of(path)
-        if default_storage.exists(rel_path):
-            default_storage.delete(rel_path)
-        default_storage.save(rel_path, content)
+        #
+        # 原子覆盖（先写同目录临时文件再 ``os.replace``）：原实现先 delete 再 save，
+        # 中途失败或 worker 被超时杀掉会在旧产物已删后留下缺失/半截文件（pages.json
+        # 损坏即丢失已付费的取字结果）。保留旧文件直到新文件完整落盘。
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_name(f".{path.name}.tmp-{uuid4().hex}")
+        replaced = False
+        try:
+            with tmp_path.open("wb") as target:
+                for chunk in content.chunks():
+                    target.write(chunk)
+            os.replace(tmp_path, path)
+            replaced = True
+        finally:
+            if not replaced:
+                tmp_path.unlink(missing_ok=True)
 
     def ensure_dirs(self) -> None:  # pragma: no cover
         for path in (self.source_dir, self.analysis_dir, self.previews_dir, self.exports_dir):
@@ -135,7 +159,7 @@ class PdfSplitStorage:
     def write_json(self, path: Path, payload: object) -> None:  # pragma: no cover
         self.save_overwrite(
             path,
-            ContentFile(json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")),
+            ContentFile(json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default).encode("utf-8")),
         )
 
     def read_json(self, path: Path, default: object) -> object:  # pragma: no cover

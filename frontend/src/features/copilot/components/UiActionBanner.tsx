@@ -22,7 +22,7 @@
  * 空串 = 不标（与 `handlers/approval-question.ts` 的 laneAgent 同口径）。
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 
 import { UI_TOOL_SPECS } from '../ui-tools'
 import { useCopilot } from '../store'
@@ -42,9 +42,13 @@ function titleOf(action: string): string {
 }
 
 /** 只呈现最近一次动作：先前那条已被下一次覆盖（last-writer-wins，08 §9） */
-function latestRun(runs: CopilotState['uiToolRuns']): { callId: string; run: CopilotState['uiToolRuns'][string] } | null {
+function latestRun(
+  runs: CopilotState['uiToolRuns'],
+  ignored: ReadonlySet<string>,
+): { callId: string; run: CopilotState['uiToolRuns'][string] } | null {
   let latest: { callId: string; run: CopilotState['uiToolRuns'][string] } | null = null
   for (const [callId, run] of Object.entries(runs)) {
+    if (ignored.has(callId)) continue
     if (latest === null || run.startedAt >= latest.run.startedAt) latest = { callId, run }
   }
   return latest
@@ -62,7 +66,18 @@ export function UiActionBanner({ agent = '' }: { agent?: string }) {
   const runs = useCopilot((s) => s.uiToolRuns)
   const multiLane = useCopilot((s) => s.answerAgents.length > 1)
   const abortUiActions = useCopilot((s) => s.abortUiActions)
-  const latest = latestRun(runs)
+  const sessionId = useCopilot((s) => s.sessionId)
+  // 切会话后忽略切换前已存在的运行记录（含在飞动作后续对同一 callId 的更新）：
+  // store 的 switchSession 不清 uiToolRuns，旧会话的失败横幅 / 在飞态不能挂到新会话。
+  const [scoped, setScoped] = useState<{ sessionId: string | null; ignored: ReadonlySet<string> }>({
+    sessionId,
+    ignored: new Set(),
+  })
+  useLayoutEffect(() => {
+    if (sessionId === scoped.sessionId) return
+    setScoped({ sessionId, ignored: new Set(Object.keys(runs)) })
+  }, [sessionId, scoped.sessionId, runs])
+  const latest = latestRun(runs, scoped.ignored)
   const [phase, setPhase] = useState<Phase>('shown')
 
   // 终态（ok / aborted）停 OK_HOLD_MS 再淡出；失败**不**淡出——失败必须留得住，

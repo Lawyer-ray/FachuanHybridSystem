@@ -259,17 +259,24 @@ class HttpFilingMixin:  # pragma: no cover
         exact_name = normalize_text(client_info.name)
         candidates = [row for row in rows if normalize_text(str(row.get("customer_name") or "")) == exact_name]
         if not candidates:
-            candidates = rows
+            logger.info("HTTP 客户搜索结果中无精确同名客户: %s", client_info.name)
+            return None
 
-        if client_info.client_type == "natural" and client_info.id_number:
-            exact_id = normalize_text(client_info.id_number).upper()
-            for row in candidates:
-                card = normalize_text(str(row.get("customer_personcard") or "")).upper()
-                if card and card == exact_id:
-                    return ResolvedCustomer(
-                        customer_id=str(row.get("customer_id") or "").strip(),
-                        customer_name=str(row.get("customer_name") or "").strip(),
-                    )
+        exact_id = normalize_text(client_info.id_number).upper() if client_info.client_type == "natural" else ""
+        if exact_id:
+            candidates = [
+                row
+                for row in candidates
+                if normalize_text(str(row.get("customer_personcard") or "")).upper() == exact_id
+            ]
+            if not candidates:
+                logger.info("HTTP 客户搜索结果中同名客户身份证号均不匹配: %s", client_info.name)
+                return None
+
+        if len(candidates) > 1:
+            raise RuntimeError(
+                f"OA 系统中名称为「{client_info.name}」的客户有 {len(candidates)} 条，无法确定委托方，请人工核对后再立案"
+            )
 
         first = candidates[0]
         customer_id = str(first.get("customer_id") or "").strip()

@@ -256,30 +256,46 @@ class PlaywrightArchiveMixin:  # pragma: no cover
 
         # 限定在 #tblFiles 表格中，避免匹配到页面顶层的隐藏 file input
         file_inputs = page.locator('#tblFiles input[type="file"]')
+        input_count = await file_inputs.count()
 
-        # 上传第一个文件到"案件业务卷宗"行
-        first_path = file_paths[0]
-        logger.info("上传文件: %s → 案件业务卷宗", Path(first_path).name)
-        await file_inputs.first.set_input_files(first_path)
-        await asyncio.sleep(MEDIUM_WAIT)
+        # 每个上传框只能承载一个文件；OA 不自动增加行时宁可失败，也不能
+        # 只上传前 2 个却照常保存并记「归档材料提交完成」
+        if len(file_paths) > input_count:
+            raise RuntimeError(
+                f"归档文件数（{len(file_paths)}）超过页面可用上传框数（{input_count}），拒绝丢弃其余文件"
+            )
 
-        # 如果有多个文件，通过"请选择"行上传第二个文件
-        if len(file_paths) > 1 and await file_inputs.count() >= 2:
-            second_path = file_paths[1]
-            logger.info("上传文件: %s → 请选择行", Path(second_path).name)
-            await file_inputs.nth(1).set_input_files(second_path)
+        for index, file_path in enumerate(file_paths):
+            target = "案件业务卷宗" if index == 0 else "请选择行"
+            logger.info("上传文件: %s → %s", Path(file_path).name, target)
+            await file_inputs.nth(index).set_input_files(file_path)
             await asyncio.sleep(MEDIUM_WAIT)
 
-        # 更多文件需要先点击"增加"按钮添加行（暂不支持，后续扩展）
-        if len(file_paths) > 2:
-            logger.warning("归档文件超过 2 个时暂不自动添加行，仅上传前 2 个文件")
-
     async def _save(self: Any, page: Page) -> None:  # pragma: no cover
-        """点击保存按钮提交归档申请。"""
+        """点击保存按钮提交归档申请，并校验 OA 校验弹窗/提示。"""
         logger.info("保存归档申请...")
-        save_btn = page.locator(f"#{SAVE_BTN_ID}")
-        await save_btn.first.click()
-        await asyncio.sleep(MEDIUM_WAIT)
+        dialog_messages: list[str] = []
+
+        async def _handle_dialog(dialog: Any) -> None:
+            dialog_messages.append(str(dialog.message or ""))
+            await dialog.accept()
+
+        page.on("dialog", _handle_dialog)
+        try:
+            save_btn = page.locator(f"#{SAVE_BTN_ID}")
+            await save_btn.first.click()
+            await asyncio.sleep(MEDIUM_WAIT)
+            layer_text = await page.evaluate(
+                "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
+                "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"
+            )
+        finally:
+            page.remove_listener("dialog", _handle_dialog)
+
+        failure_tokens = ("失败", "错误", "请选择", "不能为空", "必须")
+        messages = [*dialog_messages, str(layer_text or "")]
+        if any(token in message for message in messages for token in failure_tokens):
+            raise RuntimeError(f"OA 保存校验未通过: {' | '.join(m for m in messages if m)}"[:300])
         logger.info("归档申请已提交")
 
     async def _click_delete_button(self: Any, page: Page) -> None:

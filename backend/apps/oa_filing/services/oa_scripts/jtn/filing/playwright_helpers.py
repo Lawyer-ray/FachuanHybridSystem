@@ -224,7 +224,7 @@ class PlaywrightHelpersMixin:  # pragma: no cover
         return frame
 
     async def _get_latest_iframe_id(self: Any, page: Page) -> str:  # pragma: no cover
-        """获取当前最新弹窗 iframe 的 id。"""
+        """获取当前最新弹窗 iframe 的 id；找不到时返回空串（不得回落假 id）。"""
         return (
             await page.evaluate(
                 """() => {
@@ -237,7 +237,7 @@ class PlaywrightHelpersMixin:  # pragma: no cover
             return maxId;
         }"""
             )
-            or "layui-layer-iframe100002"
+            or ""
         )
 
     # ------------------------------------------------------------------
@@ -286,48 +286,45 @@ class PlaywrightHelpersMixin:  # pragma: no cover
             )
         row_index = matched[0]
 
-        try:
-            # 通过 JS 设置 layui table 内部缓存的选中状态，然后调用确认逻辑；
-            # 返回状态串而非静默 return，cache 为空/下标越界必须按未找到处理
-            iframe_id = await self._get_latest_iframe_id(page)
-            status = await page.evaluate(
-                """(payload) => {
-                const iframe = document.getElementById(payload.iframeId);
-                if (!iframe) return 'no-iframe';
-                const layui = iframe.contentWindow.layui;
-                const cache = layui && layui.table ? layui.table.cache['custable'] : null;
-                if (!cache || cache.length === 0) return 'no-cache';
-                const row = cache[payload.rowIndex];
-                if (!row) return 'no-row';
-                row['LAY_CHECKED'] = true;
-                const data = [row];
-                data[0]['istemp'] = 'Z';
-                iframe.contentWindow.parent.projectAppReg.loadCustomer(data);
-                const index = iframe.contentWindow.parent.layer.getFrameIndex(iframe.contentWindow.name);
-                iframe.contentWindow.parent.layer.close(index);
-                return 'ok';
-            }""",
-                {"iframeId": iframe_id, "rowIndex": row_index},
-            )
-            if status != "ok":
-                logger.info("客户搜索弹窗无可选数据（status=%s），按未找到处理", status)
-                return False
+        # 通过 JS 设置 layui table 内部缓存的选中状态，然后调用确认逻辑；
+        # 返回状态串而非静默 return：cache 为空/下标越界/iframe 消失都属于选择链路故障，
+        # 必须报错停下——返回 False 会让 _add_client 走新建客户，在 OA 重复创建同名客户
+        iframe_id = await self._get_latest_iframe_id(page)
+        if not iframe_id:
+            raise RuntimeError(f"客户搜索弹窗 iframe 不存在，无法选中客户「{client.name}」，请人工核对后再立案")
+        status = await page.evaluate(
+            """(payload) => {
+            const iframe = document.getElementById(payload.iframeId);
+            if (!iframe) return 'no-iframe';
+            const layui = iframe.contentWindow.layui;
+            const cache = layui && layui.table ? layui.table.cache['custable'] : null;
+            if (!cache || cache.length === 0) return 'no-cache';
+            const row = cache[payload.rowIndex];
+            if (!row) return 'no-row';
+            row['LAY_CHECKED'] = true;
+            const data = [row];
+            data[0]['istemp'] = 'Z';
+            iframe.contentWindow.parent.projectAppReg.loadCustomer(data);
+            const index = iframe.contentWindow.parent.layer.getFrameIndex(iframe.contentWindow.name);
+            iframe.contentWindow.parent.layer.close(index);
+            return 'ok';
+        }""",
+            {"iframeId": iframe_id, "rowIndex": row_index},
+        )
+        if status != "ok":
+            raise RuntimeError(f"客户选择失败（status={status}），无法选中客户「{client.name}」，请人工核对后再立案")
 
-            # 弹窗必须真正关闭：layer.close 后 iframe 应被移除，短暂等待其消失
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                remaining = await page.evaluate(
-                    "() => document.querySelectorAll('iframe[id^=\"layui-layer-iframe\"]').length"
-                )
-                if not remaining:
-                    logger.info("已选中已有客户: %s", row_names[row_index])
-                    return True
-                await asyncio.sleep(_SHORT_WAIT)
-            logger.warning("客户选择后弹窗未关闭，按未选中处理")
-            return False
-        except Exception as exc:
-            logger.info("搜索结果检查异常: %s", exc)
-        return False
+        # 弹窗必须真正关闭：layer.close 后 iframe 应被移除，短暂等待其消失
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            remaining = await page.evaluate(
+                "() => document.querySelectorAll('iframe[id^=\"layui-layer-iframe\"]').length"
+            )
+            if not remaining:
+                logger.info("已选中已有客户: %s", row_names[row_index])
+                return True
+            await asyncio.sleep(_SHORT_WAIT)
+        raise RuntimeError(f"已选中客户「{client.name}」但弹窗未关闭，请人工核对后再立案")
 
     async def _create_new_client(  # pragma: no cover
         self: Any,

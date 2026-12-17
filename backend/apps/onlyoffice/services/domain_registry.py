@@ -177,6 +177,12 @@ def _bound_folder_domain(
         owner = getattr(session, "user", None)
         save_as_name = str(getattr(session, "pending_save_as_name", "") or "").strip()
         svc = make_service()
+        # org_access 是请求中间件挂在 request 上的属性，用户模型本身没有；
+        # 这里没有 request，必须按用户补算（带缓存），否则团队共享/extra_cases
+        # 的行级 ACL 会退化为仅本人，共享文档的保存回写被拒。
+        from apps.organization.middleware import get_or_compute_org_access
+
+        org_access = get_or_compute_org_access(owner)
 
         if save_as_name:
             result = svc.save_new_file(
@@ -185,7 +191,7 @@ def _bound_folder_domain(
                 name=save_as_name,
                 data=data,
                 user=owner,
-                org_access=getattr(owner, "org_access", None),
+                org_access=org_access,
                 perm_open_access=False,
             )
             # 同名已存在时 service 会加 `_1` 序号，返回的才是真实落盘路径
@@ -203,6 +209,7 @@ def _bound_folder_domain(
             subpath=subpath,
             svc=svc,
             owner=owner,
+            org_access=org_access,
             reason="editor_save",
         )
 
@@ -214,7 +221,7 @@ def _bound_folder_domain(
             # 在「编辑器开着时文件被外部改动」这种少见场景下误报
             expect_mtime=None,
             user=owner,
-            org_access=getattr(owner, "org_access", None),
+            org_access=org_access,
             perm_open_access=False,
         )
         logger.info("文件夹文件已回写: %s=%s subpath=%s v%d", label, owner_id, subpath, version_tag)
@@ -227,6 +234,7 @@ def _bound_folder_domain(
         subpath: str,
         svc: Any,
         owner: Any,
+        org_access: dict[str, Any] | None,
         reason: str,
     ) -> None:
         """覆盖之前把旧内容存成快照。
@@ -245,7 +253,7 @@ def _bound_folder_domain(
             path = svc.resolve_file(
                 owner_id=owner_id,
                 user=owner,
-                org_access=getattr(owner, "org_access", None),
+                org_access=org_access,
                 perm_open_access=False,
                 subpath=subpath,
             )
@@ -283,10 +291,14 @@ def _bound_folder_domain(
 
         real_subpath = unquote(subpath)
         try:
+            # 代理请求只拿得到签名解析出的 user，没有 request；按用户补算 org_access，
+            # 否则团队共享/extra_cases 的合同与案件会被行级 ACL 拒成 404。
+            from apps.organization.middleware import get_or_compute_org_access
+
             return make_service().resolve_file(
                 owner_id=owner_id,
                 user=user,
-                org_access=getattr(user, "org_access", None),
+                org_access=get_or_compute_org_access(user),
                 perm_open_access=False,
                 subpath=real_subpath,
             )

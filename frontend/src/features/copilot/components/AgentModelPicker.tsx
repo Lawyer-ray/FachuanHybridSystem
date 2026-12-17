@@ -154,7 +154,8 @@ export function AgentModelPicker({
                 model === shown ? 'bg-secondary/60 font-medium text-foreground' : 'text-muted-foreground'
               }`}
               onClick={() => {
-                onChange(model)
+                // 再点已选项 = 撤销指定（回到平台默认）：传空串让 store 删键并清落盘
+                onChange(model === shown ? '' : model)
                 setOpen(false)
               }}
             >

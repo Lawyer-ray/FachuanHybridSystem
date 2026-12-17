@@ -43,6 +43,7 @@ from django.conf import settings
 
 from apps.core.filesystem.upload_paths import MediaEntity
 from apps.pdf_splitting.models import PdfSplitJob
+from apps.pdf_splitting.services.job_service import _normalize_source_sha256, _source_name_variants
 
 logger = logging.getLogger(__name__)
 
@@ -70,15 +71,30 @@ def _sha256_of(path: Path) -> str | None:
     return digest.hexdigest()
 
 
+def _job_source_sha256(job: PdfSplitJob) -> str | None:
+    """任务落库时记下的源文件内容哈希（`find_reusable_job` 的 sha256 复用口径）。"""
+    summary = job.summary_payload
+    if not isinstance(summary, dict):
+        return None
+    value = summary.get("source_sha256")
+    if not isinstance(value, str):
+        return None
+    normalized = _normalize_source_sha256(value)
+    return normalized or None
+
+
 def _remaining_referencing_packs(
     *,
     source_name: str,
     total_pages: int,
     exclude_message_ids: set[int],
+    source_sha256: str | None = None,
 ) -> int:
     """还有几个**活着的**材料包能命中这个任务（即还会复用）。
 
-    判定口径与 ``find_reusable_job`` 严格对齐：同名 + 同页数。附件元信息是 JSONField，
+    判定口径与 ``find_reusable_job`` 对齐：同名（含 ``_source_name_variants`` 的
+    原名/清洗名两种形态） + 同页数；给了 ``source_sha256`` 时，内容哈希相同也算
+    （``find_reusable_job`` 的 sha256 口径不看文件名与页数）。附件元信息是 JSONField，
     在 SQL 里用 ``__contains`` 匹配整个 dict 很容易因多出的键（size / part_index …）
     而漏判，所以拉出候选后在 Python 侧逐条精确比对。
 
@@ -87,6 +103,8 @@ def _remaining_referencing_packs(
     """
     from apps.message_hub.models import InboxMessage, SourceType
 
+    name_variants = set(_source_name_variants(source_name))
+    source_hash = _normalize_source_sha256(source_sha256)
     candidates = (
         InboxMessage.objects.filter(source__source_type=SourceType.MANUAL_UPLOAD)
         .exclude(pk__in=exclude_message_ids)
@@ -100,8 +118,13 @@ def _remaining_referencing_packs(
         for item in metas:
             if not isinstance(item, dict):
                 continue
+            if source_hash:
+                item_hash = _normalize_source_sha256(str(item.get("sha256") or ""))
+                if item_hash and item_hash == source_hash:
+                    remaining += 1
+                    break
             name = str(item.get("original_filename") or item.get("filename") or "")
-            if name != source_name:
+            if not set(_source_name_variants(name)) & name_variants:
                 continue
             pages = item.get("page_count")
             # 页数未知 → 视为可能复用，保留
@@ -128,16 +151,17 @@ def purge_split_jobs_for_attachment(
     if not source_name:
         return {"jobs": 0, "dirs": 0, "ocr_cache": 0}
 
-    queryset = PdfSplitJob.objects.filter(source_original_name=source_name)
+    queryset = PdfSplitJob.objects.filter(source_original_name__in=_source_name_variants(source_name))
     if total_pages is not None and total_pages > 0:
         queryset = queryset.filter(total_pages=total_pages)
 
     stats = {"jobs": 0, "dirs": 0, "ocr_cache": 0}
     for job in queryset:
         others = _remaining_referencing_packs(
-            source_name=source_name,
+            source_name=job.source_original_name,
             total_pages=job.total_pages,
             exclude_message_ids={deleting_message_id},
+            source_sha256=_job_source_sha256(job),
         )
         if others > 0:
             # 还有别的材料包同名同页数：这任务仍是它的复用来源，动了就是让别人重跑
@@ -203,12 +227,15 @@ def purge_orphan_split_jobs(*, dry_run: bool = False) -> dict[str, int]:
     用于两种情况：① 本功能上线前已被删掉材料包、但任务还在的历史残留；
     ② ``purge_split_jobs_for_attachment`` 中途失败留下的孤儿。
 
-    判据保守到几乎不会误伤：任务的 ``source_original_name`` 在**任何** manual_upload
-    材料包的附件里都找不到，才认定为孤儿。任务若还被某份材料包引用，一律保留。
+    判据保守到几乎不会误伤：任务的 ``source_original_name``（按
+    ``_source_name_variants`` 的原名/清洗名两种形态）与内容哈希（``find_reusable_job``
+    的 sha256 口径）在**任何** manual_upload 材料包的附件里都找不到，才认定为孤儿。
+    任务若还被某份材料包引用，一律保留。
     """
     from apps.message_hub.models import InboxMessage, SourceType
 
     live_names: set[str] = set()
+    live_hashes: set[str] = set()
     for meta in InboxMessage.objects.filter(source__source_type=SourceType.MANUAL_UPLOAD).values_list(
         "attachments_meta", flat=True
     ):
@@ -218,12 +245,18 @@ def purge_orphan_split_jobs(*, dry_run: bool = False) -> dict[str, int]:
             if isinstance(item, dict):
                 name = str(item.get("original_filename") or item.get("filename") or "")
                 if name:
-                    live_names.add(name)
+                    live_names.update(_source_name_variants(name))
+                att_hash = _normalize_source_sha256(str(item.get("sha256") or ""))
+                if att_hash:
+                    live_hashes.add(att_hash)
 
     stats = {"jobs": 0, "dirs": 0, "ocr_cache": 0, "scanned": 0}
-    for job in PdfSplitJob.objects.all().only("id", "source_original_name").iterator():
+    for job in PdfSplitJob.objects.all().only("id", "source_original_name", "summary_payload").iterator():
         stats["scanned"] += 1
-        if job.source_original_name in live_names:
+        if set(_source_name_variants(job.source_original_name)) & live_names:
+            continue
+        job_hash = _job_source_sha256(job)
+        if job_hash and job_hash in live_hashes:
             continue
         if dry_run:
             stats["jobs"] += 1

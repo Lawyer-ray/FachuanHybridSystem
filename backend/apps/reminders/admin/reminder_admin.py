@@ -194,7 +194,10 @@ class ReminderAdmin(SimpleHistoryAdmin, admin.ModelAdmin):  # pragma: no cover
         context["calendar_url"] = reverse("admin:reminders_reminder_calendar")
         return super().changelist_view(request, extra_context=context)
 
-    def calendar_view(self, request: HttpRequest) -> TemplateResponse:  # pragma: no cover
+    def calendar_view(self, request: HttpRequest) -> HttpResponse:  # pragma: no cover
+        if not self.has_view_permission(request):
+            return HttpResponse("无权限", status=403)
+
         year, month = self._parse_year_month(request)
         month_start = date(year, month, 1)
         next_year, next_month = self._shift_month(year, month, 1)
@@ -567,6 +570,8 @@ class ReminderAdmin(SimpleHistoryAdmin, admin.ModelAdmin):  # pragma: no cover
         """POST: Delete all Reminders that were imported from calendar sync."""
         if not self.has_delete_permission(request, obj=None):
             return JsonResponse({"deleted": 0, "error": "无权限"}, status=403)
+        if request.method != "POST":
+            return JsonResponse({"deleted": 0, "error": "仅支持 POST 请求"}, status=405)
 
         from apps.reminders.models import Reminder
 

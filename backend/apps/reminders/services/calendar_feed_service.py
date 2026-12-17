@@ -84,15 +84,29 @@ class CalendarFeedService:
         last_seen = feed_token.last_used_at or feed_token.created_at
         idle = now - last_seen >= timedelta(days=FEED_TOKEN_IDLE_ROTATE_DAYS)
 
-        if idle:
-            old_prefix = feed_token.token[:8]
-            feed_token.token = secrets.token_urlsafe(48)
-            logger.info(
-                "calendar_feed_token_rotated_idle",
-                extra={"user_id": feed_token.user_id, "old_prefix": old_prefix},
-            )
+        if not idle:
+            # 不轮换时只写拉取时间，**绝不回写 token 列**：否则与 regenerate_token
+            # 并发时这份内存里的旧 token 会覆盖刚换发的新值，使新链接失效、旧令牌复活。
+            CalendarFeedToken.objects.filter(pk=feed_token.pk).update(last_used_at=now, updated_at=now)
+            feed_token.last_used_at = now
+            return
+
+        old_prefix = feed_token.token[:8]
+        new_token = secrets.token_urlsafe(48)
+        # 条件更新（compare-and-swap）：只有库里仍是我们校验过的那个 token 时才换发。
+        # 并发 regenerate_token 已把 token 换掉时命中 0 行、直接放弃轮换——用户刚拿到的
+        # 新链接不会被这份旧值覆盖，已吊销的旧令牌也不会被写回复活。
+        updated = CalendarFeedToken.objects.filter(pk=feed_token.pk, token=feed_token.token).update(
+            token=new_token, last_used_at=now, updated_at=now
+        )
+        if updated == 0:
+            return
+        feed_token.token = new_token
         feed_token.last_used_at = now
-        feed_token.save(update_fields=["token", "last_used_at", "updated_at"])
+        logger.info(
+            "calendar_feed_token_rotated_idle",
+            extra={"user_id": feed_token.user_id, "old_prefix": old_prefix},
+        )
 
     def regenerate_token(self, user: Any) -> CalendarFeedToken:
         """重新生成用户的订阅令牌（旧令牌立即失效）。"""

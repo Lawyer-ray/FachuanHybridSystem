@@ -6,6 +6,7 @@
 
 import logging
 
+from django.conf import settings
 from django.contrib.auth.tokens import PasswordResetTokenGenerator as _BaseTokenGenerator
 from django.core.cache import cache
 from django.utils import timezone
@@ -40,6 +41,9 @@ class PasswordResetService:
     # 发送频率限制（秒）
     SEND_COOLDOWN_SECONDS = 60
 
+    # 防枚举：无论邮箱是否注册，成功路径都返回同一文案
+    SUCCESS_MESSAGE = "如果该邮箱存在，我们已发送重置链接"
+
     @classmethod
     def request_password_reset(cls, email: str) -> tuple[bool, str]:
         """
@@ -57,7 +61,7 @@ class PasswordResetService:
             # 即使用户不存在也返回成功（防止用户枚举）
             if not user:
                 logger.warning("尝试重置不存在的邮箱: %s***%s", email[:3], email[-4:])
-                return True, "如果该邮箱存在，我们已发送重置链接"
+                return True, cls.SUCCESS_MESSAGE
 
             # 检查发送频率
             if cls._is_rate_limited(user):
@@ -67,8 +71,9 @@ class PasswordResetService:
             token = password_reset_token_generator.make_token(user)
             uid = urlsafe_base64_encode(force_bytes(user.pk))
 
-            # 构建重置链接（前端页面地址）
-            reset_url = f"/reset-password?uid={uid}&token={token}"
+            # 构建重置链接（前端页面绝对地址，邮件里相对路径无法跳转）
+            frontend_base_url = str(getattr(settings, "FRONTEND_BASE_URL", "http://localhost:5090")).rstrip("/")
+            reset_url = f"{frontend_base_url}/reset-password?uid={uid}&token={token}"
 
             # 发送邮件
             success = EmailService.send_password_reset_email(
@@ -82,7 +87,7 @@ class PasswordResetService:
                 # 记录最后发送时间
                 cls._update_last_send_time(user)
                 logger.info("密码重置邮件已发送: user_id=%s", user.pk)
-                return True, "重置链接已发送到您的邮箱"
+                return True, cls.SUCCESS_MESSAGE
             else:
                 return False, "邮件发送失败，请稍后再试或联系管理员"
 
