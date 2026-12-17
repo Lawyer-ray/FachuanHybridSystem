@@ -66,7 +66,7 @@ _PROBE_FAILURES: tuple[type[BaseException], ...] = (
 
 def default_socket_path() -> str:
     """默认 UDS 路径：``/tmp/fachuan-accel-{uid}.sock``（与 Swift sidecar 约定一致）。"""
-    return f"/tmp/fachuan-accel-{os.getuid()}.sock"
+    return f"/tmp/fachuan-accel-{os.getuid()}.sock"  # nosec B108 - UDS 短路径约定（Darwin sun_path <104）
 
 
 def _recv_response_line(sock: socket.socket) -> bytes:
