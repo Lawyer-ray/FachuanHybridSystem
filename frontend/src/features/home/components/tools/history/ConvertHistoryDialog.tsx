@@ -169,7 +169,15 @@ export function ConvertHistoryDialog({ open, onOpenChange }: { open: boolean; on
             <EmptyBlock>这个筛选下没有记录（历史自本功能上线起保留）</EmptyBlock>
           ) : (
             items.map((it) => (
-              <Row key={it.id} item={it} onDeleted={() => void queryClient.invalidateQueries({ queryKey: convertHistoryKeys.all })} />
+              <Row
+                key={it.id}
+                item={it}
+                onDeleted={() => {
+                  // 删除当前页最后一条时回退一页，否则页码越界显示「第 N / N-1 页」
+                  if (items.length === 1 && page > 1) setPage(page - 1)
+                  void queryClient.invalidateQueries({ queryKey: convertHistoryKeys.all })
+                }}
+              />
             ))
           )}
         </div>

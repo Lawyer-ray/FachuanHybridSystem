@@ -75,10 +75,11 @@ export function DaySheet({ day, today, events, onClose, onOpenEvent, onToggleCom
                 )}
                 onClick={() => onOpenEvent(e)}
                 onKeyDown={(ev) => {
-                  if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault()
-                    onOpenEvent(e)
-                  }
+                  if (ev.key !== 'Enter' && ev.key !== ' ') return
+                  // 嵌套的勾选按钮自带键盘激活，按键冒泡上来不抢（与 click 的 stopPropagation 对齐）
+                  if ((ev.target as HTMLElement).closest('button')) return
+                  ev.preventDefault()
+                  onOpenEvent(e)
                 }}
               >
                 <button

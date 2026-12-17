@@ -73,6 +73,8 @@ export function ShareLinkPanel({ open, onOpenChange }: { open: boolean; onOpenCh
     revokeUploadLink(id)
       .then(() => {
         toast('已作废，客户手里的旧链接立即失效')
+        // 作废后该行的换发结果已失效：清掉一次性明文框，避免复制到死链
+        setRotated((cur) => (cur?.id === id ? null : cur))
         reload()
       })
       .catch(() => toast.error('作废失败，请重试'))

@@ -38,17 +38,28 @@ export function createUiActionHandler(ctx: TurnHandlerContext): Pick<StreamHandl
   const { set, get } = ctx
   // 新一轮开流 = 上一轮的打断作废（理由见文件头）
   if (get().abortedAt !== null) set({ abortedAt: null })
+  // 本轮已见的动作序号：跳号只告警、不重排（后端 sse_types.UiActionEvent 的约定）
+  let lastSequence: number | undefined
 
   return {
     onUiAction: (event) => {
+      if (event.sequence !== undefined && event.sequence > 0) {
+        if (lastSequence !== undefined && event.sequence !== lastSequence + 1) {
+          console.warn(`[ui-action] 动作序号跳号（${lastSequence} → ${event.sequence}）：可能有帧丢失，按到达顺序执行不重排`)
+        }
+        lastSequence = event.sequence
+      }
       // 不 await：T1 是单向指令、执行结果不回传模型（08 §3.1），卡住 SSE 读循环只会让
       // 后续帧排队。`arguments` / `route` 在契约里可选，缺省给安全默认值而不是让
-      // 执行器去处理 undefined。
+      // 执行器去处理 undefined。批次身份必须透传：store 的批次闸门靠 `batchId` 串行
+      // （同批步骤有先后），漏传就退化成并发执行。
       void get().runUiAction({
         callId: event.call_id,
         action: event.action,
         args: event.arguments ?? {},
         route: event.route ?? null,
+        batchId: event.batch_id ?? null,
+        batchIndex: event.batch_index ?? 0,
       })
     },
   }

@@ -137,6 +137,8 @@ export function useScrollAnchor(scroller: RefObject<HTMLElement | null>): {
   restoreAnchor: (sessionId: string | null) => void
 } {
   const observerRef = useRef<ResizeObserver | null>(null)
+  /** 上次由 hook 自己写入的 scrollTop：用来区分「校正后的 scroll 事件回声」与用户滚动 */
+  const alignedScrollTopRef = useRef<number | null>(null)
 
   // 全程关掉原生锚定。放在每次渲染后而不是挂载时一次性设置：
   // 容器可能是条件渲染出来的（欢迎页/空态切换），也可能被别的组件重置样式。
@@ -165,6 +167,12 @@ export function useScrollAnchor(scroller: RefObject<HTMLElement | null>): {
   const saveAnchor = (sessionId: string | null) => {
       const el = scroller.current
       if (!sessionId || !el) return
+      // 用户自己滚动了（scrollTop 已不是上次校正写入的值）：断开二次布局校正器，
+      // 否则下一次内容尺寸变化会拿旧锚点把视图拽回去。
+      if (observerRef.current && alignedScrollTopRef.current !== el.scrollTop) {
+        observerRef.current.disconnect()
+        observerRef.current = null
+      }
       disableNativeAnchor(el)
       const row = firstVisibleRow(el)
       anchors.set(sessionId, {
@@ -189,6 +197,7 @@ export function useScrollAnchor(scroller: RefObject<HTMLElement | null>): {
         el.scrollTop = pos.scrollTop
         return
       }
+      alignedScrollTopRef.current = el.scrollTop
       // 图片/字体的二次布局会把行推走：恢复后校正一次。没有 ResizeObserver
       // （jsdom / 很老的浏览器）就不校正——少一次美化，不是功能缺失。
       if (typeof ResizeObserver === 'undefined') return
@@ -203,7 +212,10 @@ export function useScrollAnchor(scroller: RefObject<HTMLElement | null>): {
         if (observerRef.current === ro) observerRef.current = null
       }
       const ro = new ResizeObserver(() => {
+        // 已被 saveAnchor / 新一轮 restore / 卸载断开：回调即使还在队列里也不再动 scrollTop
+        if (observerRef.current !== ro) return
         const delta = alignTo(el, anchorKey, anchorTop)
+        alignedScrollTopRef.current = el.scrollTop
         // 行没了：无从校正，收工
         if (delta === null) return stop()
         // observe() 的初始回调必然来一次、且此时尺寸未变（delta === 0）。

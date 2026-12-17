@@ -109,6 +109,9 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
         lastError: null,
         historyLoadError: false,
         loadingHistory: id !== null,
+        // 翻页态同属会话事实：切走时上一个会话在途的 loadOlderHistory 不该让新会话
+        // 继承 loadingOlder（按钮永久禁用），其结果也会被 sessionId 复检挡在门外。
+        loadingOlder: false,
         // 翻页下限**必须随会话一起清掉**：它是上一个会话的事实，不是新会话的。
         // 不清的话，在 A 会话翻到底（true）再切到 B，B 在历史回来之前（以及拉取
         // 失败时）会继承 A 的 true，按钮直接消失——用户看到的是「B 明明有更早的
@@ -198,6 +201,9 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
     set({ loadingOlder: true })
     try {
       const older = await copilotApi.fetchHistory(sessionId, HISTORY_PAGE_SIZE, beforeId)
+      // 等待期间用户可能又切走了（同 refreshHistory 的复检口径）：迟到的 A 会话上一页
+      // 不得拼进 B 会话转录，也不得用 A 的批次重算 B 的 noMoreHistory。
+      if (get().sessionId !== sessionId) return
       if (older.length === 0) {
         set({ noMoreHistory: true })
         return
@@ -211,7 +217,8 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
     } catch {
       /* 静默：翻页失败不打扰当前对话 */
     } finally {
-      set({ loadingOlder: false })
+      // 切走后新会话可能已经在翻自己的页：只清发起这次翻页的会话的 loadingOlder。
+      if (get().sessionId === sessionId) set({ loadingOlder: false })
     }
   },
 })

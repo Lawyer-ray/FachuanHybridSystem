@@ -161,7 +161,9 @@ export const PackCard = memo(function PackCard({
           {pack.segs === 0 ? (
             <span className="text-muted-foreground">还没拆这份材料包</span>
           ) : kinds.length === 0 ? (
-            <span className="text-muted-foreground">{pack.segs} 份材料待归类</span>
+            <span className="text-muted-foreground">
+              {restUnclassified > 0 ? `${restUnclassified} 份材料待归类` : '已全部归类'}
+            </span>
           ) : (
             <>
               {kinds.map((t, i) => (

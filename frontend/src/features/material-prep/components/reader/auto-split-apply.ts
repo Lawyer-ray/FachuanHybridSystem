@@ -55,6 +55,7 @@ export async function applyAutoSplitResults(params: {
 }): Promise<AutoSplitApplyOutcome> {
   const { results, photoTexts, officeTexts, choice } = params
   const current = useReader.getState()
+  const openId = current.openId
   // 用户在前面的弹窗里选了「保留我的修改」就走保留版：人工正文搬回新分段；
   // 选「用识别结果覆盖」（或本来就没冲突）就走原版，行为与重跑前完全一致。
   const applyFor = choice === 'keep' ? applyAutoSplitPreservingEdits : applyAutoSplit
@@ -127,12 +128,17 @@ export async function applyAutoSplitResults(params: {
   try {
     const draftNow = useReader.getState().draft
     if (draftNow) {
-      detected = await resolveParties(draftNow)
-      if (detected.our || detected.their) {
-        current.update((value) => {
-          const { infos, changed } = applyDetectedParties(value.infos, detected)
-          return changed ? { ...value, infos } : value
-        })
+      const resolved = await resolveParties(draftNow)
+      // 客户库查询是异步的：期间用户可能切包/重开阅读器，迟到的识别结果绝不能
+      // 写进当前包的草稿（同 useRedetectParties 同一位置的 openId 复查）。
+      if (useReader.getState().openId === openId) {
+        detected = resolved
+        if (detected.our || detected.their) {
+          current.update((value) => {
+            const { infos, changed } = applyDetectedParties(value.infos, detected)
+            return changed ? { ...value, infos } : value
+          })
+        }
       }
     }
   } catch {

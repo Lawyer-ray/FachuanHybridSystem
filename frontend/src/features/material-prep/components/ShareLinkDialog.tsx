@@ -40,9 +40,13 @@ function ContractPicker({
   const [hits, setHits] = useState<ContractHit[]>([])
   const [searching, setSearching] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** 检索代次：只接受最新一次查询的响应，避免旧响应晚到覆盖新结果/清空后回填 */
+  const seqRef = useRef(0)
 
   useEffect(() => {
     if (timerRef.current) clearTimeout(timerRef.current)
+    // 关键字一变（含清空、选中）即作废在途的旧请求响应
+    const seq = ++seqRef.current
     if (!q.trim()) {
       setHits([])
       setSearching(false)
@@ -51,9 +55,15 @@ function ContractPicker({
     setSearching(true)
     timerRef.current = setTimeout(() => {
       searchContracts(q)
-        .then(setHits)
-        .catch(() => setHits([]))
-        .finally(() => setSearching(false))
+        .then((res) => {
+          if (seqRef.current === seq) setHits(res)
+        })
+        .catch(() => {
+          if (seqRef.current === seq) setHits([])
+        })
+        .finally(() => {
+          if (seqRef.current === seq) setSearching(false)
+        })
     }, 300)
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current)

@@ -169,10 +169,16 @@ export function applyToolResult(
     const lastEmpty =
       !matchId && m.role === 'tool' && !m.content && messages.slice(i + 1).every((x) => x.role !== 'tool')
     if (byId || lastEmpty) {
+      // 结果已到即结算：content 为空是删除类工具的合法结果，不能靠它判完成；
+      // 事件没给 toolState 时补 ok（失败由 error 显式给），已有终态保留原值，
+      // 否则多栏 tools 的 toolStateOf 会回落成 running，活动行一直停在「正在查…」。
+      const toolState =
+        res.toolState ??
+        (m.toolState === 'ok' || m.toolState === 'error' || m.toolState === 'stopped' ? m.toolState : 'ok')
       return {
         ...m,
         content: res.result,
-        ...(res.toolState ? { toolState: res.toolState } : {}),
+        toolState,
         ...(res.endedAt !== undefined ? { toolEndedAt: res.endedAt } : {}),
       }
     }

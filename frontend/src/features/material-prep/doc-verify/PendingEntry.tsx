@@ -1,12 +1,20 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, ShieldAlert } from 'lucide-react'
+import { ChevronRight, Loader2, ShieldAlert } from 'lucide-react'
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
 
 import { listPending } from './api'
 import { PendingRuns } from './PendingRuns'
+
+/**
+ * 与 PendingRuns 无 caseId 的全局清单共用同一个 key。
+ *
+ * 裁决成功后只 invalidate ['doc-verify-unverified', 'all']；chip 另起一个 key 会各自缓存，
+ * 裁完份数仍停在旧值而弹窗已空。
+ */
+const PENDING_QUERY_KEY = ['doc-verify-unverified', 'all'] as const
 
 /**
  * 材料准备页顶部的**全局**待核对入口。
@@ -37,13 +45,22 @@ import { PendingRuns } from './PendingRuns'
  */
 export function PendingEntry() {
   const [open, setOpen] = useState(false)
-  const { data } = useQuery({
-    queryKey: ['doc-verify-pending-entry'],
+  const { data, isPending, isError, refetch } = useQuery({
+    queryKey: PENDING_QUERY_KEY,
     queryFn: ({ signal }) => listPending(50, signal),
     // 后台切回来时刷新一次即可：这是「有没有事」的提示，不需要秒级轮询
     refetchOnWindowFocus: true,
   })
   const count = data?.length ?? 0
+  // 加载中 / 请求失败 / 确认 0 条是三件不同的事：前两者不能折叠成「没有待核对的回传件」
+  const loading = isPending
+  const failed = isError
+  const hasPending = !loading && !failed && count > 0
+
+  let ariaLabel = '没有待核对的回传件'
+  if (loading) ariaLabel = '正在加载待核对的回传件'
+  else if (failed) ariaLabel = '待核对的回传件加载失败，点击重试'
+  else if (hasPending) ariaLabel = `回传件待核对 ${count} 份`
 
   return (
     <>
@@ -52,20 +69,31 @@ export function PendingEntry() {
       <button
         type="button"
         data-testid="pending-entry"
-        onClick={() => count > 0 && setOpen(true)}
-        disabled={count === 0}
-        aria-label={count > 0 ? `回传件待核对 ${count} 份` : '没有待核对的回传件'}
+        onClick={() => {
+          if (failed) {
+            void refetch()
+            return
+          }
+          if (hasPending) setOpen(true)
+        }}
+        disabled={loading || (!failed && !hasPending)}
+        aria-busy={loading || undefined}
+        aria-label={ariaLabel}
         className={cn(
           'flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 text-small transition-colors',
-          count > 0
+          hasPending || failed
             ? 'border-status-red/30 bg-status-red-bg font-medium text-status-red-fg hover:bg-status-red-bg/70'
             : 'cursor-default border-border text-muted-foreground',
         )}
       >
-        <ShieldAlert className="h-3.5 w-3.5" aria-hidden />
+        {loading ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+        ) : (
+          <ShieldAlert className="h-3.5 w-3.5" aria-hidden />
+        )}
         回传件待核对
-        <span className="tabular-nums">{count}</span>
-        {count > 0 && <ChevronRight className="h-3.5 w-3.5" aria-hidden data-testid="pending-entry-chevron" />}
+        <span className="tabular-nums">{loading ? '…' : failed ? '加载失败' : count}</span>
+        {hasPending && <ChevronRight className="h-3.5 w-3.5" aria-hidden data-testid="pending-entry-chevron" />}
       </button>
 
       <Dialog open={open} onOpenChange={setOpen}>

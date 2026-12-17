@@ -56,7 +56,11 @@ export function useConfirmActions({ isFileMode, task, rows, onSaved, onClose, on
         await refresh()
         onSaved()
       } else if (onConfirmText) {
-        const created = await onConfirmText(selectedTextRows(rows))
+        const selected = selectedTextRows(rows)
+        const created = await onConfirmText(selected)
+        // 部分/全部失败：失败行由 onConfirmText 留在列表里（created < 提交数），
+        // 此时不能关弹窗——onClose 会清空待重试行并丢掉重试记忆，重复提交已成功条目
+        if (created < selected.length) return
         toast.success(textConfirmToast ? textConfirmToast(created) : `已加入日历 ${created} 条`)
         onClose()
         onSaved()

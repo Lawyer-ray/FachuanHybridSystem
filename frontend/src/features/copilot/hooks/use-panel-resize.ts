@@ -7,7 +7,9 @@
  *
  * 宽度同时镜像到 <html> 的 `--copilot-w-app`：AppShell 的并排模式用它给
  * 主内容区让出 padding-right（面板在壳层懒挂载，挂载即同步；拖动中同步
- * 保证让位与面板变宽同帧，松手提交 state 后由 effect 兜底）。
+ * 保证让位与面板变宽同帧，松手提交 state 后由 effect 兜底）。只有并排态
+ * （sm 以上且 xl 以上）才写；卸载时归零并广播 `copilot-width-change`，
+ * 否则页面净宽（useNetWidth）会按一个已经关闭的面板继续扣减。
  *
  * 拖拽的 window 监听与页面外壳（禁选中 / 光标 / iframe 不接指针）交给
  * `beginDrag`；**拖动中直改 CSS 变量、不走 React 的设计不变**。
@@ -15,15 +17,23 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { useMediaQuery } from '@/hooks/use-media'
 import { beginDrag } from '@/lib/drag-listeners'
 
 const WIDTH_KEY = 'copilot:width'
 const MIN_WIDTH = 420
 const RAIL_NEEDS = 560
 const APP_VAR = '--copilot-w-app'
+/** 页面净宽监听的重算事件（见 use-net-width） */
+const WIDTH_CHANGE_EVENT = 'copilot-width-change'
+/** 并排断点：与壳层 use-copilot-shell 的 isXlUp 同口径，更窄时面板悬浮覆盖不让位 */
+const DOCK_QUERY = '(min-width: 1280px)'
 
 function syncAppVar(px: number): void {
-  document.documentElement.style.setProperty(APP_VAR, `${px}px`)
+  const root = document.documentElement
+  if (px > 0) root.style.setProperty(APP_VAR, `${px}px`)
+  else root.style.removeProperty(APP_VAR)
+  root.dispatchEvent(new Event(WIDTH_CHANGE_EVENT))
 }
 
 function clampWidth(px: number): number {
@@ -55,16 +65,20 @@ interface PanelResize {
 export function usePanelResize(isSmUp: boolean): PanelResize {
   const [width, setWidth] = useState(readStoredWidth)
   const panelRef = useRef<HTMLElement | null>(null)
+  const isXlUp = useMediaQuery(DOCK_QUERY)
+  const sideBySide = isSmUp && isXlUp
 
   const drag = useRef<{ startX: number; startWidth: number; targetWidth?: number } | null>(null)
   /** 卸载时它收尾正在进行的拖拽（见 onHandlePointerDown 的清理安排） */
   const endDragRef = useRef<(() => void) | null>(null)
   useEffect(() => () => endDragRef.current?.(), [])
 
-  // 挂载与宽度提交时同步到 <html>（拖动中的高频同步在 onMove 里直改）
+  // 挂载、宽度提交与断点变化时同步到 <html>（拖动中的高频同步在 onMove 里直改）；
+  // 卸载（关闭面板 240ms 后）归零，页面净宽不再按已关闭面板扣减
   useEffect(() => {
-    syncAppVar(width)
-  }, [width])
+    syncAppVar(sideBySide ? width : 0)
+  }, [width, sideBySide])
+  useEffect(() => () => syncAppVar(0), [])
 
   const setPanelRef = useCallback((node: HTMLElement | null) => {
     panelRef.current = node
@@ -83,7 +97,7 @@ export function usePanelResize(isSmUp: boolean): PanelResize {
         const next = clampWidth(state.startWidth + (state.startX - ev.clientX))
         // 拖动中直改 CSS 变量：不触发 React 重渲染
         panelRef.current?.style.setProperty('--copilot-w', `${next}px`)
-        syncAppVar(next)
+        syncAppVar(sideBySide ? next : 0)
         // 松手前先本地记住目标值（up 时可能拿不到中间态）
         state.targetWidth = next
       }
@@ -108,7 +122,7 @@ export function usePanelResize(isSmUp: boolean): PanelResize {
         { blockIframes: true },
       )
     },
-    [width],
+    [width, sideBySide],
   )
 
   return {

@@ -125,6 +125,8 @@ export const useReader = create<ReaderState>((set, get) => ({
         mats = await resolveMats(detail)
         if (get().openId !== id) return
       } catch {
+        // 解析失败同样可能发生在切包之后：此时不能把旧包的 detail/draft 写进新包的会话
+        if (get().openId !== id) return
         mats = []
         toast.error('附件解析失败，已按空材料打开 —— 可尝试重新打开该包')
       }
@@ -325,7 +327,11 @@ export const useReader = create<ReaderState>((set, get) => ({
       if (get().openId !== openId) return
       const added = await resolveMats(updated)
       if (get().openId !== openId) return
-      const known = new Set(draft.mats.map((m) => m.partIndex))
+      // 用最新草稿（而非调用开始时的闭包 draft）算 known：并发追加时前一批的
+      // partIndex 已并入草稿，仍用旧 draft 会把它们当 fresh 再追加一份
+      const latest = get().draft
+      if (!latest) return
+      const known = new Set(latest.mats.map((m) => m.partIndex))
       const fresh = added.filter((m) => !known.has(m.partIndex))
       if (!fresh.length) {
         toast('没有新增材料')

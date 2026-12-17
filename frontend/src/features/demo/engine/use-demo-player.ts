@@ -234,6 +234,7 @@ export function useDemoPlayer({
             if (run !== runRef.current) return
             if (skipRef.current) break
             await gate(run)
+            if (skipRef.current) break
             curRef.current = { beat: b, step: s }
             setState((st) => ({ ...st, stepIndex: s, progress: progressValue(scenario, b, s) }))
             const step = beat.steps[s]
@@ -277,9 +278,13 @@ export function useDemoPlayer({
   }, [])
 
   const toggle = useCallback(() => {
+    if (state.status === 'error') {
+      start()
+      return
+    }
     if (pausedRef.current) resume()
     else pause()
-  }, [pause, resume])
+  }, [pause, resume, start, state.status])
 
   const setSpeed = useCallback((v: number) => {
     speedRef.current = v
@@ -287,10 +292,11 @@ export function useDemoPlayer({
   }, [])
 
   const skipBeat = useCallback(() => {
+    if (state.status !== 'playing' && state.status !== 'paused') return
     skipRef.current = true
     pausedRef.current = false
     setState((s) => ({ ...s, status: 'playing' }))
-  }, [])
+  }, [state.status])
 
   const stop = useCallback(() => {
     runRef.current += 1

@@ -95,11 +95,12 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
       }}
       onKeyDown={(ev) => {
         // 键盘可达：Enter / Space 等价于点格子（非紧凑档=打开该日新增；紧凑档=开抽屉）；事件行详情见事件行自身的 onKeyDown
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault()
-          onPick(key)
-          if (!compact) onOpenAdd(key)
-        }
+        if (ev.key !== 'Enter' && ev.key !== ' ') return
+        // 事件行里的勾选按钮自己激活（DayEventRow 对 button 直接放行冒泡）：不抢成格级快捷键
+        if ((ev.target as HTMLElement).closest('button')) return
+        ev.preventDefault()
+        onPick(key)
+        if (!compact) onOpenAdd(key)
       }}
       title={compact ? undefined : '点空白处新增该日安排'}
     >
@@ -152,7 +153,7 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
 
       {/* 悬停摘要（紧凑档不弹：格子太窄，300px 浮层会盖住整块日历） */}
       {!compact && events.length > 0 && (
-        <div className="pointer-events-none absolute bottom-[calc(100%+4px)] left-1/2 z-40 hidden w-[300px] max-w-[330px] -translate-x-1/2 scale-95 rounded-panel bg-foreground p-[11px_14px] text-meta leading-[1.5] text-background opacity-0 shadow-md transition-[opacity,transform,visibility] group-hover:visible group-hover:scale-100 group-hover:opacity-100 block">
+        <div className="pointer-events-none absolute bottom-[calc(100%+4px)] left-1/2 z-40 invisible w-[300px] max-w-[330px] -translate-x-1/2 scale-95 rounded-panel bg-foreground p-[11px_14px] text-meta leading-[1.5] text-background opacity-0 shadow-md transition-[opacity,transform,visibility] group-hover:visible group-hover:scale-100 group-hover:opacity-100 block">
           <div className="mb-1.5 text-micro text-background/60">
             {/* parseKey 而非 new Date(key)：后者按 UTC 零点解析，西半球时区会退一天 */}
             {(isToday ? '今天 · ' : '') + formatCN(parseKey(key))}

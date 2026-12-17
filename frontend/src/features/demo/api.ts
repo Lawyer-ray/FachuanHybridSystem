@@ -37,8 +37,13 @@ export async function createDemoSession(): Promise<DemoSessionOut> {
 }
 
 export async function fetchDemoEvidence(sid: string): Promise<EvidenceItem[]> {
-  const res = await ooApi().get(`demo/${encodeURIComponent(sid)}/evidence`).json<{ items: EvidenceItem[] }>()
-  return res.items ?? []
+  if (!sid) return []
+  try {
+    const res = await ooApi().get(`demo/${encodeURIComponent(sid)}/evidence`).json<{ items: EvidenceItem[] }>()
+    return res.items ?? []
+  } catch {
+    return []
+  }
 }
 
 export interface ForeignLawTraceStep {

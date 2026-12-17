@@ -46,21 +46,24 @@ export function OcrPanel({
         <button
           type="button"
           onClick={onRedo}
-          className="h-8 rounded-card border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary"
+          disabled={pending.loading}
+          className="h-8 rounded-card border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
         >
           重框
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="h-8 rounded-card border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary"
+          disabled={pending.loading}
+          className="h-8 rounded-card border border-border px-2.5 text-small text-secondary-foreground hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
         >
           取消
         </button>
         <button
           type="button"
           onClick={onOk}
-          className="h-8 rounded-card bg-zinc-900 px-3 text-small font-medium text-white hover:bg-zinc-700"
+          disabled={pending.loading}
+          className="h-8 rounded-card bg-zinc-900 px-3 text-small font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-45"
         >
           填入「{toLabel}」
         </button>

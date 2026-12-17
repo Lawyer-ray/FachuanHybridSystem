@@ -140,8 +140,11 @@ export function DeskPage() {
   // 这里只给「当前是哪一阶段、选中的是哪个包、各阶段几条」——全是本页已有的派生值。
   useMaterialPrepUiActions({
     stage,
-    // 传 id 不传下标：模型拿到的快照要能直接拼成 ui_material_prep_judge 的 packId
-    selected: visible[sel]?.id ?? null,
+    // 传 id 不传下标：模型拿到的快照要能直接拼成 ui_material_prep_judge 的 packId。
+    // 收件箱阶段可见的是消息列表，visible 仍是按 packTab 过滤的材料包列表且 sel
+    // 被 setStage 重置为 0：不按阶段闸门会把首个待处理包报成「已选中」，模型就能
+    // 对用户看不见的包调 ui_material_prep_judge 写库
+    selected: isPackStage(stage) ? (visible[sel]?.id ?? null) : null,
     counts: stageCounts,
   })
 

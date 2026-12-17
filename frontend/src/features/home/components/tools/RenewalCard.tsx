@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { useQuery } from '@tanstack/react-query'
+import { format } from 'date-fns'
 import { FileText } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -302,7 +303,7 @@ function RenewalHistoryDialog({
                   {STATUS_LABEL[record.status]}
                 </span>
                 <span className="flex-none text-meta text-muted-foreground">
-                  {record.created_at.slice(0, 16).replace('T', ' ')}
+                  {format(new Date(record.created_at), 'MM-dd HH:mm')}
                 </span>
                 {/* 「已识别」也有东西可看：当时抽出来的要素还在，打开就能接着改、重新生成 */}
                 <Button size="sm" variant="outline" onClick={() => void openDraft(record)}>

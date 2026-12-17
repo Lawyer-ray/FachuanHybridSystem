@@ -11,7 +11,8 @@
  * - 流式中 Enter 是「插话」（steer），不是新消息；当前后端不声明 `steer` 能力
  *   时改为提示「等本轮结束」，绝不静默丢弃用户的输入。
  * - 常规发送先清空正文腾出输入位，早失败（建会话/上传附件失败）时回填，
- *   但期间用户又输入了新内容就不打扰（只补空）。
+ *   但期间用户又输入了新内容就不打扰（只补空）。插话/追问与后台任务
+ *   同样先清空，但 store 守卫静默 return 或网络失败时回填（含 bgMode）。
  *
  * 拆出时刻意保留「拿同一份 state + hook 返回」的形态：send/steer/submitTask
  * 是 zustand 稳定引用，speech 与 slash 的交互态（listening / onKeyDown）必须
@@ -98,6 +99,26 @@ export function useComposerSubmit(options: ComposerSubmitOptions) {
     growTextarea(el)
   }
 
+  /**
+   * 插话 / 追问：乐观清空 + 未入队回填。
+   *
+   * store 的 steer/followUp 成功时把文本追加进 queuedSteers；守卫静默 return
+   * （无会话 / 流已结束）或网络失败（只写 lastError）都不会追加。Promise 落定
+   * 后按 queuedSteers 是否多出本条判断，没入队就只补空回填（用户期间又输入了
+   * 新内容则不打扰）。
+   */
+  const queueSteer = (value: string, call: (text: string) => Promise<void>) => {
+    const before = useCopilot.getState().queuedSteers.length
+    const pending = call(value)
+    setText('')
+    void pending?.then(() => {
+      const queued = useCopilot.getState().queuedSteers
+      if (queued.length !== before + 1 || queued[queued.length - 1] !== value) {
+        setText((prev) => (prev.trim() ? prev : value))
+      }
+    })
+  }
+
   const submit = () => {
     // 听写中直接发送：静默停止（草稿里已含说到的最后一个字，interim 每次
     // onresult 都实时 emit 进了输入框），停止后再 emit 会把发掉的内容
@@ -113,15 +134,25 @@ export function useComposerSubmit(options: ComposerSubmitOptions) {
         useCopilot.setState({ lastError: '当前后端不支持运行中插话，请等本轮结束后再发送' })
         return
       }
+      // 上一条插话还在送达：store 会静默 return，草稿留着，别清空
+      if (useCopilot.getState().steering) return
       // 运行中插话：不改写当前输出，在工具调用后、下次模型调用前生效
-      void steer(value)
-      setText('')
+      queueSteer(value, steer)
       return
     }
     if (bgMode) {
+      const prevSessionId = useCopilot.getState().sessionId
       setBgMode(false)
       setText('')
-      void submitTask(value)
+      const pending = submitTask(value)
+      void pending?.then(() => {
+        // 成功受理会切到任务会话（sessionId 变）；守卫静默 return 或提交失败
+        // 时不切走 → 恢复后台模式并只补空回填正文
+        if (useCopilot.getState().sessionId === prevSessionId) {
+          setBgMode(true)
+          setText((prev) => (prev.trim() ? prev : value))
+        }
+      })
       return
     }
     // 先清空正文腾出输入位；早失败（建会话/附件上传失败）时回填，别让
@@ -141,8 +172,8 @@ export function useComposerSubmit(options: ComposerSubmitOptions) {
       useCopilot.setState({ lastError: '当前后端不支持运行中追问，请等本轮结束后再发送' })
       return
     }
-    void followUp(value)
-    setText('')
+    if (useCopilot.getState().steering) return
+    queueSteer(value, followUp)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

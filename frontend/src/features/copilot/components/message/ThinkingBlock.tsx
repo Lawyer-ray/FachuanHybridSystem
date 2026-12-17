@@ -14,7 +14,14 @@ import type { ChatMessage } from '../../types'
 
 export const ThinkingBlock = memo(function ThinkingBlock({ message }: { message: ChatMessage }) {
   const thinking = message.thinking ?? ''
-  const thinkingNow = !message.thinkingDone
+  // 「思考结束」不只是 thinkingDone：那个标志只在**首个正文 delta** 到达时置位
+  // （content-handlers.ts），停止/断流（markInterrupted 只置 streaming:false +
+  // truncated）与「done 但正文为空」（finishLane 只置 streaming:false）永远不会置它。
+  // 只看 thinkingDone 会把这两类**已结束**的气泡永久留在「深度思考中…」流光上。
+  // streaming 是每条气泡都带的状态（建气泡时 true，收尾时 false），拿 "=== false" 判
+  // 结束；字段缺失（旧数据）只能按「未知」处理，仍算思考中。
+  const thinkingSettled = message.thinkingDone === true || message.streaming === false
+  const thinkingNow = !thinkingSettled
   // 思考结束自动收起：<details open> 是**静态属性**，只在挂载时生效——
   // 思考中以 open=true 挂载后，prop 变 false 也不会收起，于是正文开始后
   // 那片 396 字的思考内容继续占着 max-h-56，读起来就是一大块空白。
@@ -23,8 +30,8 @@ export const ThinkingBlock = memo(function ThinkingBlock({ message }: { message:
   const open = userToggled ?? thinkingNow
   useEffect(() => {
     // 思考结束的那一刻清掉手动状态，回落到自动收起
-    if (message.thinkingDone) setUserToggled((v) => (v === null ? v : null))
-  }, [message.thinkingDone])
+    if (thinkingSettled) setUserToggled((v) => (v === null ? v : null))
+  }, [thinkingSettled])
   if (!thinking) return null
   return (
     <details

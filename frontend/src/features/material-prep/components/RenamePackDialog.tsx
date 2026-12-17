@@ -55,7 +55,7 @@ function RenamePackDialogContent({
   const canSave = name.trim().length > 0
 
   const submit = () => {
-    if (!pack || !canSave) return
+    if (!pack || !canSave || renamePack.isPending) return
     const subject = name.trim()
     renamePack
       .mutateAsync({ id: pack.id, subject })
@@ -87,7 +87,16 @@ function RenamePackDialogContent({
       </div>
       <AlertDialogFooter>
         <AlertDialogCancel>取消</AlertDialogCancel>
-        <AlertDialogAction disabled={!canSave || renamePack.isPending} onClick={submit}>
+        <AlertDialogAction
+          disabled={!canSave || renamePack.isPending}
+          // AlertDialogAction 底层是 Radix Dialog.Close，不拦住会在请求回包前
+          // 触发 onOpenChange(false) 卸载内容层（失败丢输入、看不到「保存中…」）；
+          // 成功路径由 submit 的 .then 显式关窗。
+          onClick={(e) => {
+            e.preventDefault()
+            submit()
+          }}
+        >
           {renamePack.isPending ? '保存中…' : '保存'}
         </AlertDialogAction>
       </AlertDialogFooter>

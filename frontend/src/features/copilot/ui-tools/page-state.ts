@@ -100,6 +100,17 @@ const blockedByPage = new Map<string, BlockedAction[]>()
  */
 const privateByPage = new Map<string, Record<string, unknown>>()
 
+/**
+ * 同页多实例：`unregisterPageState` 摘掉一个实例、但同页还有存活实例时记下页名，
+ * 让紧随其后的卸载清理（`clearPageBlockedActions` / `clearPagePrivateState`）跳过。
+ *
+ * 为什么靠这个信号：`useUiPageState` 的注册 effect 声明在卸载清理 effect 之前，React 按声明序
+ * 跑清理——`unregisterPageState` 先跑、`clear*` 后跑。不豁免的话，先卸载的实例会把存活实例
+ * 刚登记的阻塞/私态一起删掉；而页面显式 clear 不该被 provider 计数拦住，所以只豁免刚摘掉
+ * 一个仍有存活实例的 provider 之后的那次清理（最后一个实例摘完时清掉豁免，照常删表）。
+ */
+const keepStateForSurvivors = new Set<string>()
+
 /** 读出那一刻的地址（pathname + search）；非浏览器环境返回空串（node 单测）。 */
 export function currentRoute(): string {
   return typeof window === 'undefined' ? '' : window.location.pathname + window.location.search
@@ -126,6 +137,7 @@ export function setPageBlockedActions(page: string, list: BlockedAction[]): void
 
 /** 页面卸载 / 重新挂载时清掉这条登记（旧原因留着 = 让模型对着不存在的页面下结论）。 */
 export function clearPageBlockedActions(page: string): void {
+  if (keepStateForSurvivors.has(page)) return
   blockedByPage.delete(page)
 }
 
@@ -141,6 +153,7 @@ export function setPagePrivateState(page: string, value: Record<string, unknown>
 
 /** 页面卸载 / 重新挂载时清掉：上一个实例的私有状态属于上一个实例，留着就是假事实。 */
 export function clearPagePrivateState(page: string): void {
+  if (keepStateForSurvivors.has(page)) return
   privateByPage.delete(page)
 }
 
@@ -149,7 +162,12 @@ export function unregisterPageState(page: string, provider: PageStateProvider): 
   const set = providers.get(page)
   if (!set) return
   set.delete(provider)
-  if (set.size > 0) return
+  if (set.size > 0) {
+    // 同页还有存活实例：它登记的阻塞/私态不能被这个卸载实例的清理一起删掉。
+    keepStateForSurvivors.add(page)
+    return
+  }
+  keepStateForSurvivors.delete(page)
   providers.delete(page)
   const at = order.indexOf(page)
   if (at !== -1) order.splice(at, 1)

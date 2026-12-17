@@ -195,6 +195,12 @@ export async function getParseTaskTask(taskId: string): Promise<ParseTaskStatus>
   // 终态，兜底不会造成永远轮询——DOC_PARSE_MAX_POLLS 封顶后按超时收尾
   const status = isTaskStatus(raw) ? raw : 'pending'
   const rawResult = res.result
+  // 回调模式：Q 任务以 success 收尾，但 result 只是 {success:true, pending_callback, text:''}，
+  // 解析记录仍在 processing 等 webhook 回写终态——不能当成功终态（否则界面显示
+  // 「解析完成」空正文并停止轮询），按 running 继续轮询
+  if (status === 'success' && rawResult != null && typeof rawResult === 'object' && Boolean(rawResult.pending_callback)) {
+    return { taskId: res.task_id || taskId, status: 'running', outcome: null }
+  }
   const outcome = rawResult && typeof rawResult === 'object' ? toOutcome(rawResult) : null
   return { taskId: res.task_id || taskId, status, outcome }
 }

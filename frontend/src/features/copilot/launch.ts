@@ -32,10 +32,13 @@ export interface CopilotLaunchContext {
 export const COPILOT_LAUNCH_EVENT = 'copilot:launch'
 
 let pending: CopilotLaunchContext | null = null
+let pendingPrefill: CopilotPrefillDetail | null = null
 
 /** 打开 AI 助手面板；携带上下文时面板进入「业务内会话」模式 */
 export function openCopilot(context?: CopilotLaunchContext): void {
   pending = context ?? null
+  // 新的启动动作重置预填：上一次未送达的预填不该在下次挂载时重放
+  pendingPrefill = null
   window.dispatchEvent(new CustomEvent<CopilotLaunchContext | null>(COPILOT_LAUNCH_EVENT, { detail: context ?? null }))
 }
 
@@ -43,6 +46,9 @@ export function openCopilot(context?: CopilotLaunchContext): void {
 export function takePendingLaunchContext(): CopilotLaunchContext | null {
   const ctx = pending
   pending = null
+  // 面板挂载时 Composer（子组件）的订阅 effect 已先于此 effect 执行，
+  // 把冷加载期间落空的预填补发出去（见 prefillCopilot）
+  flushPendingPrefill()
   return ctx
 }
 
@@ -61,6 +67,31 @@ export interface CopilotPrefillDetail {
   text: string
 }
 
+/**
+ * 派发一次预填事件，返回是否有订阅方同步读走了 detail。
+ *
+ * 事件本身没有回执：用 getter 观察 detail.text 是否被读取。Composer 的
+ * onPrefill 在 dispatchEvent 同步阶段就会读它；没人读说明面板 chunk 还没
+ * 挂载、监听尚未订阅，预填不能清掉。
+ */
+function dispatchPrefill(text: string): boolean {
+  let delivered = false
+  const detail: CopilotPrefillDetail = {
+    get text() {
+      delivered = true
+      return text
+    },
+  }
+  window.dispatchEvent(new CustomEvent<CopilotPrefillDetail>(COPILOT_PREFILL_EVENT, { detail }))
+  return delivered
+}
+
+/** 面板挂载兜底：把还没被消费的预填补发出去，送到才清 */
+function flushPendingPrefill(): void {
+  if (pendingPrefill === null) return
+  if (dispatchPrefill(pendingPrefill.text)) pendingPrefill = null
+}
+
 /** 把一段文本塞进 AI 助手输入框（面板未打开时先打开）
  *
  * 传空字符串是合法的：只把面板打开、不写任何内容（用于「按钮点下去就要有反应」）。
@@ -68,9 +99,14 @@ export interface CopilotPrefillDetail {
 export function prefillCopilot(text: string, context?: CopilotLaunchContext): void {
   openCopilot(context)
   if (!text.trim()) return
-  // 面板是懒加载 chunk：刚挂载时 Composer 还没订阅事件，下一帧再发
+  const queued: CopilotPrefillDetail = { text }
+  pendingPrefill = queued
+  // 面板是懒加载 chunk：刚挂载时 Composer 还没订阅事件，下一帧再发；
+  // 若此刻监听仍未订阅（冷加载 >120ms），保留 pendingPrefill，
+  // 由 takePendingLaunchContext 在面板挂载时补发（与 quote 的 takePending* 对称）
   window.setTimeout(() => {
-    window.dispatchEvent(new CustomEvent<CopilotPrefillDetail>(COPILOT_PREFILL_EVENT, { detail: { text } }))
+    if (pendingPrefill !== queued) return
+    if (dispatchPrefill(queued.text)) pendingPrefill = null
   }, 120)
 }
 

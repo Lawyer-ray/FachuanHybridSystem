@@ -48,14 +48,16 @@ export function TargetPicker({ open, inputId, listId, onPick }: TargetPickerProp
   // 候选分类筛选：'all' / contract / case / case_log
   const [tab, setTab] = useState('all')
 
-  // 收起时把检索词与面板状态复位：下次展开是干净的空输入框（不会带着上次没选中的词）
+  // 收起时把检索词、面板状态与分类 tab 复位：下次展开是干净的空输入框与「全部」
+  // （EventEditForm 不重挂本组件，残留的 tab 与新搜索结果类型不匹配会让面板空白）
   useEffect(() => {
     if (!open) {
       setKw('')
       setOptionsHidden(false)
+      setTab('all')
     }
-    // setKw 来自 hook 内 useState，引用恒稳定，列进 deps 不影响触发时机
-  }, [open, setKw])
+    // setKw 来自 hook 内 useState、setTab 来自本地 useState，引用恒稳定，列进 deps 不影响触发时机
+  }, [open, setKw, setTab])
 
   const options = useMemo(
     () => (open && !optionsHidden ? searched : []),

@@ -63,6 +63,14 @@ interface TaskState {
 const IDLE: TaskState = { packId: null, jobId: null, snapshot: null, owned: false, hidden: false }
 
 let state: TaskState = IDLE
+/**
+ * 上一次挂载的轮询是否已随阅读器卸载失效。
+ *
+ * 模块态里的任务不会随卸载消失（卸载后迟到的快照还要靠它挡住），但轮询会话已经
+ * 失效；重新挂载时若把它当作「本包已有在手任务」早退，进度浮条会永远冻在旧快照上。
+ * 置位后下一次挂载先清掉残留会话态再重新探测接管。
+ */
+let detached = false
 const listeners = new Set<() => void>()
 
 function setState(patch: Partial<TaskState>) {
@@ -96,7 +104,9 @@ function subscribe(notify: () => void) {
  */
 export function reportAutoSplitProgress(packId: number, snapshot: JobProgressSnapshot) {
   if (state.packId !== packId) return
-  setState({ snapshot })
+  // 本页发起的任务起手只有 packId（jobId=null），任务号只能从首份快照补上；
+  // 不写进 jobId 的话 stopAutoSplitTask 永远走「还在提交」分支，不会取消云端任务。
+  setState({ jobId: snapshot.jobId || state.jobId, snapshot })
 }
 
 /**
@@ -106,6 +116,7 @@ export function reportAutoSplitProgress(packId: number, snapshot: JobProgressSna
  * 提交 164 页 PDF 本身要几十秒，这段时间也得有个面板，不能空着。
  */
 export function beginOwnedAutoSplit(packId: number, snapshot: JobProgressSnapshot | null = null) {
+  detached = false
   setState({ packId, jobId: snapshot?.jobId ?? null, snapshot, owned: true, hidden: false })
 }
 
@@ -125,6 +136,7 @@ export function clearAutoSplitTask(packId?: number) {
   if (packId != null && state.packId !== packId) return
   // 换一个新对象：`readState` 靠引用比较，原地改字段不会触发重渲染
   state = IDLE
+  detached = false
   for (const notify of listeners) notify()
 }
 
@@ -252,6 +264,14 @@ export function useInflightAutoSplit(mats: BundleMat[], enabled: boolean) {
   const pollSession = usePollSession()
   const probedPackRef = useRef<number | null>(null)
 
+  // 只有真正卸载才标记失联；依赖变化（mats 每次草稿改动都会换引用）的重跑不算。
+  useEffect(
+    () => () => {
+      if (readState().packId != null) detached = true
+    },
+    [],
+  )
+
   useEffect(() => {
     if (!enabled || packId == null) {
       // 关闭阅读器：复位探针，下一个材料包要重新查
@@ -262,6 +282,10 @@ export function useInflightAutoSplit(mats: BundleMat[], enabled: boolean) {
     // 不清掉的话，下面「本包已有任务就不探测」会把别的包的任务当成在手任务，
     // 结果是这个包永远探测不到自己的任务、却一直显示别人的进度。
     if (readState().packId !== packId && readState().packId != null) clearAutoSplitTask()
+    if (detached) {
+      // 旧挂载的轮询已随卸载失效：残留会话态不能冒充在手的活任务，清掉后重新探测接管
+      clearAutoSplitTask()
+    }
     if (probedPackRef.current === packId) return
     const mine = readState()
     if (mine.packId === packId && (mine.jobId != null || mine.owned)) return

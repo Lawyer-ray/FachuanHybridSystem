@@ -152,12 +152,15 @@ export function redHeadline(intake: InvoiceIntake): string {
 /**
  * 能不能一键「冲红并确认重开」（整组一次请求）。
  *
- * 四个条件缺一不可：
+ * 五个条件缺一不可：
  * 1. 有红票（没有红票就没有可冲的东西）；
  * 2. 原票在库（`original !== null`）——注意**不能看红票自己的 `offset_invoice`**，
  *    它可能为空而组里已给出原票，反之亦然；组结构的 `original` 是唯一权威；
  * 3. 红票金额已识别——金额未知时冲红会让 `Sum` 少一笔负数，账直接错；
- * 4. 组内挑到了金额非空的新蓝票（没有新票就只是「仅冲红」）。
+ * 4. 组内挑到了金额非空的新蓝票（没有新票就只是「仅冲红」）；
+ * 5. 新蓝票金额与被冲原票金额一致——差额超过容差时后端 `_reissue_guards` 要
+ *    `amount_override=True` 才放行，而界面没有「确认改金额」的入口，按钮可点
+ *    只会发出一个必败的请求。
  */
 export function canConfirmRedReenact(group: RedGroup | null): boolean {
   if (group == null) return false
@@ -165,7 +168,23 @@ export function canConfirmRedReenact(group: RedGroup | null): boolean {
   if (group.red.total_amount == null || group.red.total_amount === '') return false
   const reissue = group.reissue
   if (reissue == null) return false
-  return reissue.total_amount != null && reissue.total_amount !== ''
+  if (reissue.total_amount == null || reissue.total_amount === '') return false
+  return reenactAmountMatches(reissue.total_amount, group.original.total_amount)
+}
+
+/** 冲红重开的金额容差：与后端 `RED_AMOUNT_TOLERANCE` 同口径（0.005 元） */
+const RED_REENACT_AMOUNT_TOLERANCE = 0.005
+
+/**
+ * 重开蓝票金额与被冲原票金额是否一致（后端按 `abs(原票)` 比，容差内视为相等）。
+ * 原票金额缺失/不可解析一律判不一致：后端会把它当 0 比出差额，同样拒。
+ */
+function reenactAmountMatches(reissueAmount: string, originalAmount: string | null): boolean {
+  if (originalAmount == null || originalAmount === '') return false
+  const reissue = Number(reissueAmount)
+  const original = Number(originalAmount)
+  if (!Number.isFinite(reissue) || !Number.isFinite(original)) return false
+  return Math.abs(reissue - Math.abs(original)) <= RED_REENACT_AMOUNT_TOLERANCE
 }
 
 /** 一组冲红重开（成员已按「红 → 新」顺序排好） */

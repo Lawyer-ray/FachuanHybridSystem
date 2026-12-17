@@ -167,7 +167,12 @@ export function useReviewActions(
       // 评审在同一个后台任务里跑完并落库，但不经过这里的 setReview：回读一次把打分卡补上。
       if (finished.review) {
         fetchReview(targetSessionId, targetTurn)
-          .then((value) => setReview(toReviewView(value)))
+          .then((value) => {
+            // 回读是异步的：回来时已切轮次/会话就不能把旧评审写进新轮（错位证据比不显示更糟）
+            const target = targetRef.current
+            if (target.sessionId !== targetSessionId || target.turn !== targetTurn) return
+            setReview(toReviewView(value))
+          })
           .catch(() => {
             /* 评审没落库/没跑成都不影响综合结果，静默即可 */
           })

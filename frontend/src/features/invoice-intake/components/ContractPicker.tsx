@@ -56,7 +56,12 @@ export function ContractPicker({
           <Input
             autoFocus
             value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
+            onChange={(e) => {
+              // 列表随关键词整个换掉：旧选中项会从结果里消失（或变成空结果），
+              // 但 selected 不会跟着失效，底部按钮会把一个看不见的旧项目提交出去
+              setKeyword(e.target.value)
+              setSelected(null)
+            }}
             placeholder="搜索项目名称或建档号"
             className="h-[32px] pl-8 text-small"
           />

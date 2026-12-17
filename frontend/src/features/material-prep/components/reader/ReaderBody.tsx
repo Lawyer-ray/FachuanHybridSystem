@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 
 import type { DraftState, Inconsistency, OcrPending, PageKey, PageQualityByMi } from '../../types'
-import { groupBySeverity, injectionNotice, judgeGateNotice, uniqueDisagreementKeys } from '../../draft'
+import { injectionNotice, judgeGateNotice, uniqueDisagreementKeys } from '../../draft'
 import { useEngineAdopt } from './use-engine-adopt'
 import type { useReaderOcr } from './use-ocr'
 import { HintBar } from './HintBar'
@@ -140,8 +140,11 @@ export function ReaderBody({
   const engineFocus = engineActiveKey
     ? (engineDisagreements[engineKeyToIndex.get(engineActiveKey) ?? -1] ?? null)
     : null
-  // 左栏徽标只数未核对的：核完的条目仍然留在清单里置灰可查，但不该再催律师
-  const engineUnchecked = groupBySeverity(engineDisagreements, new Set(draft.engineChecked ?? [])).unchecked
+  // 左栏徽标只数未核对的：核完的条目仍然留在清单里置灰可查，但不该再催律师。
+  // 勾选写入的是 uniqueDisagreementKeys 的唯一键（#n），必须按同一组键计数；
+  // groupBySeverity 内部按裸 disagreementKey 判，碰撞组会勾一条串多条
+  const engineCheckedSet = new Set(draft.engineChecked ?? [])
+  const engineUnchecked = engineKeys.filter((k) => !engineCheckedSet.has(k)).length
 
   // 四套「按页号找段再滚动」的跳转（Markdown / 分歧清单 / 质量提示 / 抽屉共用一份实现）
   const { onGotoSegmentPage, onGotoAnyPage, onLocateBlock, onJumpEngineDisagreement } = useGotoPage({
@@ -199,8 +202,7 @@ export function ReaderBody({
     // ② 跳到第一条**未核对**的分歧，律师点徽标的意图就是「带我去看」，
     //    而不是「打开一个空面板」。
     onOpenMeta()
-    const checkedSet = new Set(draft.engineChecked ?? [])
-    const idx = engineKeys.findIndex((k) => !checkedSet.has(k))
+    const idx = engineKeys.findIndex((k) => !engineCheckedSet.has(k))
     const first = engineDisagreements[idx === -1 ? 0 : idx]
     if (first) onJumpEngineDisagreement(first.page_no, engineKeys[idx === -1 ? 0 : idx]!)
   }

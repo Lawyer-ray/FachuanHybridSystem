@@ -125,11 +125,26 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
             />
 
             {canCurate && <CuratePrompt onOpen={() => setPromoteOpen(true)} />}
-
-            {memoriesQuery.isError && (
-              <p className="mt-4 text-small text-destructive">加载失败：{memoriesQuery.error.message}</p>
-            )}
             </>
+          )}
+
+          {/* 列表读取失败写在 promoteOpen 分支之外：策展表单展开时也看得见（之前只在列表分支里） */}
+          {memoriesQuery.isError && (
+            <p className="mt-4 text-small text-destructive">加载失败：{memoriesQuery.error.message}</p>
+          )}
+
+          {/* 作用域查询失败不走 mutationCache，不写出来就是「策展入口凭空消失」；给一个重试 */}
+          {scopesQuery.isError && (
+            <p className="mt-4 text-small text-destructive">
+              可策展范围加载失败：{scopesQuery.error.message}
+              <button
+                type="button"
+                className="ml-1.5 cursor-pointer underline underline-offset-2"
+                onClick={() => void scopesQuery.refetch()}
+              >
+                重试
+              </button>
+            </p>
           )}
         </SheetBody>
       </SheetContent>

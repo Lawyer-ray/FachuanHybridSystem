@@ -109,6 +109,9 @@ export function useSpeechInput({ onText }: { onText: (text: string) => void }) {
       rec.continuous = true
       rec.interimResults = true
       rec.onresult = (e) => {
+        // 静默停止后浏览器仍可能补发一条 final result：草稿已发送并清空，
+        // 再 emit 会把发掉的内容写回输入框（可被误发），直接丢弃。
+        if (quietStopRef.current) return
         const results = e.results
         for (let i = processedRef.current; i < results.length; i++) {
           const r = results[i]

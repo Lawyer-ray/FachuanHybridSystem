@@ -89,12 +89,13 @@ export function Rail({
   const [dragSi, setDragSi] = useState<number | null>(null)
   const [drop, setDrop] = useState<{ si: number; pos: DropPos } | null>(null)
 
-  // 段数量变化（切开 / 合并 / 删页）后选择与改名态都可能指向漂移的下标，一律清掉
+  // 段增删（切开 / 合并 / 删页）或换序（moveSegment 不改长度）后选择与改名态都可能指向漂移的下标，一律清掉
+  const segIds = draft.segs.map((s) => s.id).join('\n')
   useEffect(() => {
     setSel([])
     setAnchor(null)
     setEditingSi(null)
-  }, [draft.segs.length])
+  }, [segIds])
 
   const rowProps = (si: number) => ({
     seg: draft.segs[si]!,
