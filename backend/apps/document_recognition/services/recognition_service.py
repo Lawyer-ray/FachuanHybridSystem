@@ -251,6 +251,7 @@ class CourtDocumentRecognitionService:
         *,
         prebound_case_id: int | None = None,
         prebound_case_log_id: int | None = None,
+        matched_case: tuple[int, str] | None = None,
     ) -> tuple[Any, str]:
         """绑定案件，返回 (binding_result, renamed_file_path)
 
@@ -285,7 +286,9 @@ class CourtDocumentRecognitionService:
                 renamed_file_path,
             )
 
-        match = self.matching_service.auto_match(str(case_number))
+        # matched_case 是调用方已做过的同一严格匹配的命中结果（用于提前取我方诉讼地位），
+        # 传入时不再重复匹配/重复打未命中日志。
+        match = matched_case if matched_case is not None else self.matching_service.auto_match(str(case_number))
         if match is None:
             return (
                 BindingResult.failure_result(
@@ -419,12 +422,19 @@ class CourtDocumentRecognitionService:
                 )
                 case_number = hint_case_number
             suppressed_candidates: list[dict[str, Any]] = []
+            # 独立上传任务（prebound_case_id=None）的案件要等 _build_binding 的严格匹配
+            # 才确定：先跑同一匹配拿到 case_id，才能取我方诉讼地位（否则举证/答辩期限
+            # 恒标 party_role_unknown、不默认勾，也不能按「我方是原告」剔除）。
+            matched_case: tuple[int, str] | None = None
+            if prebound_case_log_id is None and case_number:
+                matched_case = self.matching_service.auto_match(str(case_number))
+            party_case_id = matched_case[0] if matched_case is not None else prebound_case_id
             date_candidates = self._build_date_candidates(
                 extraction_result.text,
                 doc_type,
                 received_at,
                 sibling_documents,
-                self._our_party_roles(prebound_case_id),
+                self._our_party_roles(party_case_id),
                 suppressed_candidates,
             )
             if key_time is None and date_candidates:
@@ -459,6 +469,7 @@ class CourtDocumentRecognitionService:
                 date_count=len(date_candidates),
                 prebound_case_id=prebound_case_id,
                 prebound_case_log_id=prebound_case_log_id,
+                matched_case=matched_case,
             )
 
             logger.info(
@@ -523,8 +534,10 @@ class CourtDocumentRecognitionService:
             )
 
         logger.info("文本识别开始", extra={"action": "recognize_document_from_text", "text_length": len(text)})
-        self._run_llm_model = llm_model
+        # 先复位再写本次 run 的模型：_reset_run_state 会把 _run_llm_model 置回 None，
+        # 顺序反了会让调用方指定的 llm_model 被静默忽略。
         self._reset_run_state()
+        self._run_llm_model = llm_model
 
         try:
             # 1. 分类文书类型

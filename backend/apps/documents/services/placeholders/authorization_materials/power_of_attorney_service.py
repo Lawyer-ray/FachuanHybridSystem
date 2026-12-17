@@ -164,7 +164,8 @@ class PowerOfAttorneyPlaceholderService(BasePlaceholderService):
     def _query_candidate_rules(self, case_type: Any, case_stage: Any) -> list[Any]:
         candidates = ProxyMatterRule.objects.filter(is_active=True)
         if case_stage:
-            candidates = candidates.filter(case_stage__in=[None, case_stage])
+            # case_stage 是无 null 的 CharField，通用规则存空串；In 会丢弃 None，必须显式带上 ""
+            candidates = candidates.filter(case_stage__in=["", case_stage])
         return list(candidates)
 
     def _filter_matching_rules(self, rules: Any, case_type: Any, case_stage: Any, party_statuses: Any) -> list[Any]:
@@ -173,7 +174,8 @@ class PowerOfAttorneyPlaceholderService(BasePlaceholderService):
             rule_case_types = self._get_rule_case_types(rule)
             if rule_case_types and case_type and (str(case_type) not in rule_case_types):
                 continue
-            if rule.case_stage and case_stage and (rule.case_stage != case_stage):
+            # 未定阶段的案件只允许命中通用规则，不能落到阶段专属规则
+            if rule.case_stage and (not case_stage or rule.case_stage != case_stage):
                 continue
             if not self._match_legal_statuses(rule, party_statuses):
                 continue

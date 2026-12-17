@@ -119,6 +119,8 @@ def reconcile_source_candidates(source_court_sms_id: int) -> int:
     if not tasks:
         return 0
 
+    touched: set[int] = set()
+
     # 复活孤儿：被折叠过的行若权威行已被删（duplicate_of SET_NULL），它不该永远消失
     for task in tasks:
         for row in task.date_candidates.all():
@@ -130,6 +132,7 @@ def reconcile_source_candidates(source_court_sms_id: int) -> int:
                 row.status = DateCandidateStatus.PENDING
                 row.review_flags = [f for f in (row.review_flags or []) if f != FLAG_DUPLICATE]
                 row.save(update_fields=["status", "review_flags", "updated_at"])
+                touched.add(task.id)
                 logger.info("恢复孤儿候选: candidate=%s（权威行已不存在）", row.id)
 
     groups: dict[tuple[Any, Any, str], list[tuple[Any, Any]]] = {}
@@ -141,7 +144,6 @@ def reconcile_source_candidates(source_court_sms_id: int) -> int:
             groups.setdefault(key, []).append((task, row))
 
     folded = 0
-    touched: set[int] = set()
     for items in groups.values():
         if len(items) < 2:
             continue

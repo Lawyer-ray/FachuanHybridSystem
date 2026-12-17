@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -132,6 +133,22 @@ def list_source_tasks(source_court_sms_id: int, *, user: Any | None = None) -> l
     return rows
 
 
+def _acquire_capture_lock(sms_id: int, raw_path: str) -> None:
+    """同一 (来源短信, 来源文书) 的查存量→建/重启串行化（必须在 transaction.atomic 内调用）。
+
+    首建时还没有任务行可供 ``select_for_update``，因此用事务级咨询锁（与
+    ``doc_workspace.snapshot_service`` 同口径）；非 PostgreSQL（本地 sqlite）跳过。
+    """
+    from django.db import connection
+
+    if connection.vendor != "postgresql":
+        return
+    digest = hashlib.sha256(f"date_capture:{sms_id}:{raw_path}".encode()).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
+
+
 def _capture_one(
     source: DateCaptureSource,
     raw_path: str,
@@ -140,6 +157,8 @@ def _capture_one(
     force: bool,
     llm_model: str | None,
 ) -> DateCaptureItem:
+    from django.db import transaction
+
     from apps.document_recognition.models import DocumentRecognitionStatus, DocumentRecognitionTask
 
     name = Path(raw_path).name if raw_path else ""
@@ -153,23 +172,32 @@ def _capture_one(
             reason="文书文件已不在磁盘上（可能被清理或移动）",
         )
 
-    existing = (
-        DocumentRecognitionTask.objects.filter(
-            source_court_sms_id=source.sms_id,
-            source_document_path=raw_path,
-        )
-        .order_by("-id")
-        .first()
-    )
-
-    if existing is not None and not force:
-        if str(existing.status) == DocumentRecognitionStatus.FAILED:
-            return _restart_existing(existing)
-        return _reuse_existing(existing)
-
+    task: Any = None
+    action = ""
     try:
-        task = _create_task(source, raw_path=raw_path, user=user, llm_model=llm_model)
-    except Exception as exc:  # pragma: no cover - 建任务失败只影响本行
+        with transaction.atomic():
+            _acquire_capture_lock(source.sms_id, raw_path)
+            existing = (
+                DocumentRecognitionTask.objects.filter(
+                    source_court_sms_id=source.sms_id,
+                    source_document_path=raw_path,
+                )
+                .order_by("-id")
+                .first()
+            )
+            if existing is not None and not force:
+                if str(existing.status) != DocumentRecognitionStatus.FAILED:
+                    return _reuse_existing(existing)
+                task = existing
+                action = "retried"
+                _reset_failed_task(task)
+            else:
+                task = _create_task(source, raw_path=raw_path, user=user, llm_model=llm_model)
+                action = "created"
+    except Exception as exc:  # pragma: no cover - 单行失败只影响本行
+        if action == "retried" and task is not None:
+            logger.exception("重跑识别失败: task=%s", task.id)
+            return _retried_item(task, error_message=f"重跑识别失败: {exc}")
         logger.exception("送识别失败: sms=%s, path=%s", source.sms_id, raw_path)
         return DateCaptureItem(
             document_path=raw_path,
@@ -180,13 +208,32 @@ def _capture_one(
             reason=f"创建识别任务失败: {exc}",
         )
 
-    return DateCaptureItem(
-        document_path=raw_path,
-        document_name=name,
-        task_id=int(task.id),
-        status=str(task.status),
-        action="created",
-    )
+    # 投递放到事务提交之后：否则 worker 可能读不到刚建/刚重置的任务行
+    try:
+        _submit(str(task.id))
+    except Exception as exc:  # pragma: no cover - 投递失败只影响本行
+        if action == "created":
+            logger.exception("送识别失败: sms=%s, path=%s", source.sms_id, raw_path)
+            return DateCaptureItem(
+                document_path=raw_path,
+                document_name=name,
+                task_id=None,
+                status="skipped",
+                action="skipped",
+                reason=f"创建识别任务失败: {exc}",
+            )
+        logger.exception("重跑识别失败: task=%s", task.id)
+        return _retried_item(task, error_message=f"重跑识别失败: {exc}")
+
+    if action == "created":
+        return DateCaptureItem(
+            document_path=raw_path,
+            document_name=name,
+            task_id=int(task.id),
+            status=str(task.status),
+            action="created",
+        )
+    return _retried_item(task)
 
 
 def _reuse_existing(task: Any) -> DateCaptureItem:
@@ -205,35 +252,30 @@ def _reuse_existing(task: Any) -> DateCaptureItem:
     )
 
 
-def _restart_existing(task: Any) -> DateCaptureItem:
-    """失败的存量任务就地重跑（复用已落库文件，不新建行、不重新读盘）。"""
+def _reset_failed_task(task: Any) -> None:
+    """失败任务就地重置为待执行（复用已落库文件，不新建行、不重新读盘）。"""
     from apps.document_recognition.models import DocumentRecognitionStatus
 
-    path = task.source_document_path or task.file_path
-    name = Path(path).name
-    reset_error = ""
-    try:
-        task.status = DocumentRecognitionStatus.PENDING
-        task.error_message = ""
-        task.started_at = None
-        task.finished_at = None
-        task.save(update_fields=["status", "error_message", "started_at", "finished_at"])
-        _submit(str(task.id))
-    except Exception as exc:  # pragma: no cover - 重跑失败只影响本行
-        logger.exception("重跑识别失败: task=%s", task.id)
-        reset_error = f"重跑识别失败: {exc}"
+    task.status = DocumentRecognitionStatus.PENDING
+    task.error_message = ""
+    task.started_at = None
+    task.finished_at = None
+    task.save(update_fields=["status", "error_message", "started_at", "finished_at"])
 
+
+def _retried_item(task: Any, *, error_message: str = "") -> DateCaptureItem:
+    path = task.source_document_path or task.file_path
     counts = _candidate_counts(task)
     return DateCaptureItem(
         document_path=path,
-        document_name=name,
+        document_name=Path(path).name,
         task_id=int(task.id),
         status=str(task.status),
         action="retried",
         candidate_count=sum(counts.values()),
         pending_count=counts["pending"],
         date_confirmation_status=str(task.date_confirmation_status or ""),
-        error_message=reset_error,
+        error_message=error_message,
     )
 
 
@@ -244,10 +286,10 @@ def _create_task(
     user: Any | None,
     llm_model: str | None,
 ) -> Any:
-    """建识别任务并投递异步执行（与上传接口同一条 worker 路径）。"""
+    """建识别任务行（与上传接口同一条 worker 路径；投递由 _capture_one 在事务提交后做）。"""
     from apps.document_recognition.services.task_service import DocumentRecognitionTaskService
 
-    task = DocumentRecognitionTaskService().create_task(
+    return DocumentRecognitionTaskService().create_task(
         file_path=raw_path,
         original_filename=Path(raw_path).name,
         source_court_sms_id=source.sms_id,
@@ -257,8 +299,6 @@ def _create_task(
         llm_model=llm_model,
         created_by=user,
     )
-    _submit(str(task.id))
-    return task
 
 
 def _submit(task_id: str) -> None:
