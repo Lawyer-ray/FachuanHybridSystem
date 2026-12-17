@@ -85,7 +85,7 @@ class ArchiveLearningService:
         对每个有 archive_item_code 的 FinalizedMaterial：
         1. 用当前规则测试是否能正确分类
         2. 如果不能正确分类，说明用户手动修正过，从文件名提取关键词
-        3. 检查关键词是否有歧义（同一关键词被映射到不同 code → 尝试消歧）
+        3. 检查关键词是否有歧义（同一 (archive_category, keyword) 映射到不同 code → 跳过）
         4. 将 (archive_category, keyword, archive_item_code) 写入规则表
 
         Returns:
@@ -127,8 +127,6 @@ class ArchiveLearningService:
         # 先扫描一遍，统计每个 (archive_category, keyword) → Set[code] 的映射
         # 用于检测歧义关键词
         keyword_code_map: dict[tuple[str, str], set[str]] = {}
-        # 同时记录 (archive_category, keyword) → Set[category] 用于消歧
-        keyword_category_map: dict[tuple[str, str], set[str]] = {}
         material_keywords: dict[int, list[str]] = {}  # material_id → [keywords]
 
         for material in materials:
@@ -144,24 +142,16 @@ class ArchiveLearningService:
                 key = (archive_category, kw)
                 if key not in keyword_code_map:
                     keyword_code_map[key] = set()
-                    keyword_category_map[key] = set()
                 keyword_code_map[key].add(material.archive_item_code)
-                keyword_category_map[key].add(material.category)
 
-        # 找出歧义关键词（同一关键词映射到 >1 个不同 code）
-        # 消歧策略：如果歧义关键词在不同 category 下映射到不同 code，则按 category 拆分
-        # 即同一个关键词在不同 category 下可以有不同的规则
+        # 找出歧义关键词（同一 (archive_category, keyword) 映射到 >1 个不同 code）
+        # 规则表唯一键只有 (archive_category, filename_keyword)，匹配器也没有
+        # material.category 维度，同键多 code 无法按 category 消歧：必须整体跳过，
+        # 否则先写入材料的 code 会以最高优先级影响后续全部自动分类。
         ambiguous_keys: set[tuple[str, str]] = set()
         for key, codes in keyword_code_map.items():
             if len(codes) > 1:
-                # 尝试消歧：检查不同 code 是否对应不同 category
-                categories = keyword_category_map[key]
-                if len(categories) > 1 and len(codes) == len(categories):
-                    # category 数 == code 数，可以按 category 消歧
-                    # 这种情况下不标记为歧义，学习时用 (category, keyword, code) 三元组
-                    pass
-                else:
-                    ambiguous_keys.add(key)
+                ambiguous_keys.add(key)
 
         if ambiguous_keys:
             logger.info(

@@ -13,6 +13,9 @@ from apps.contracts.models.finalized_material import FinalizedMaterial
 from apps.core.models.enums import CaseStatus
 from apps.core.services.storage_service import delete_media_file
 
+from .category_mapping import get_archive_category
+from .constants import ARCHIVE_CHECKLIST
+
 logger = logging.getLogger("apps.contracts.services.archive")
 
 
@@ -65,6 +68,11 @@ def reorder_materials(contract_id: int, orders: dict[str, list[int]]) -> None:
     all_ids = [pk for ids in orders.values() for pk in ids]
     if not all_ids:
         return
+    contract = Contract.objects.filter(pk=contract_id).only("case_type").first()
+    if contract is None:
+        return
+    archive_category = get_archive_category(contract.case_type)
+    valid_codes = {item["code"] for item in ARCHIVE_CHECKLIST.get(archive_category, [])}
     with transaction.atomic():
         mats = {m.pk: m for m in FinalizedMaterial.objects.filter(pk__in=all_ids, contract_id=contract_id)}
         to_update: list[FinalizedMaterial] = []
@@ -76,7 +84,8 @@ def reorder_materials(contract_id: int, orders: dict[str, list[int]]) -> None:
                 mat.order = i + 1
                 # 动态映射的材料（如合同正本）数据库中 archive_item_code 为空，
                 # 需要同步写入，否则 get_checklist_with_status 加载顺序会错乱。
-                if not mat.archive_item_code:
+                # B069-102：只接受当前归档分类清单内的编号，非法 key 不落库。
+                if not mat.archive_item_code and code in valid_codes:
                     mat.archive_item_code = code
                 to_update.append(mat)
         # FinalizedMaterial 无 post_save 信号依赖，bulk_update 安全

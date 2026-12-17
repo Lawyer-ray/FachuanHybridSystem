@@ -61,6 +61,16 @@ class ImportPipeline:
             raise ValidationException(message="该扫描已导入，请重新扫描", errors={"status": session.status})
         if session.status != ContractFolderScanStatus.COMPLETED:
             raise ValidationException(message="扫描尚未完成", errors={"status": session.status})
+        # 入参 session 是事务外读到的快照，并发双击/重试的两个请求都能通过上面两道检查。
+        # 这里用条件 UPDATE 把 COMPLETED 占成 IMPORTED（同时持有该会话行锁直到事务提交）：
+        # 后来者阻塞后重判条件命中 0 行 → 直接拒掉，不会重复建 FinalizedMaterial / 重复写
+        # CaseLog；中途抛错则随事务回滚恢复 COMPLETED。
+        claimed = ContractFolderScanSession.objects.filter(
+            id=session.id,
+            status=ContractFolderScanStatus.COMPLETED,
+        ).update(status=ContractFolderScanStatus.IMPORTED, updated_at=timezone.now())
+        if not claimed:
+            raise ValidationException(message="该扫描已导入，请重新扫描", errors={"status": session.status})
 
         payload = dict(session.result_payload or {})
         candidates = payload.get("candidates") or []
@@ -121,6 +131,27 @@ class ImportPipeline:
                 file_bytes = file_path.read_bytes()
                 file_name = file_path.name
 
+            # 内容哈希查重必须在落盘与 docx 转换之前：命中即 continue，而已经写进 MEDIA_ROOT
+            # 的 uuid 命名文件不会随事务回滚回收，会变成无人引用的孤儿文件。
+            content_hash = compute_file_hash_from_bytes(file_bytes)
+            if (
+                content_hash
+                and FinalizedMaterial.objects.filter(
+                    contract_id=contract_id,
+                    content_hash=content_hash,
+                ).exists()
+            ):
+                skipped_dupes += 1
+                logger.info(
+                    "material_hash_duplicate_skipped",
+                    extra={
+                        "contract_id": contract_id,
+                        "file_name": file_name,
+                        "content_hash": content_hash[:16],
+                    },
+                )
+                continue
+
             temp_pdf_path: Path | None = None
             if is_docx:
                 temp_pdf_path = self._convert_docx_to_temp_pdf_from_bytes(file_bytes, file_name)
@@ -138,16 +169,9 @@ class ImportPipeline:
                     upload_content = file_bytes
                     upload_name = file_name
 
-                upload = SimpleUploadedFile(
-                    name=upload_name,
-                    content=upload_content,
-                    content_type="application/pdf",
-                )
-                rel_path, original_name = self._material_service.save_material_file(upload, contract_id)
-                display_name = original_name
-                if is_docx:
-                    display_name = file_name
-
+                # 监督卡检测也在落盘之前做完：OCR 抛错时事务回滚，不会留下已落盘的孤儿 PDF。
+                # 展示名：docx 恒为源文件名；合同正本检出监督卡时改标题；其余取落盘后的原文件名。
+                display_name = file_name if is_docx else ""
                 if category == MaterialCategory.CONTRACT_ORIGINAL and not is_docx:
                     if storage_provider is not None:
                         import tempfile
@@ -164,6 +188,15 @@ class ImportPipeline:
                     if quality_card:
                         display_name = self._QUALITY_CARD_TITLE
 
+                upload = SimpleUploadedFile(
+                    name=upload_name,
+                    content=upload_content,
+                    content_type="application/pdf",
+                )
+                rel_path, original_name = self._material_service.save_material_file(upload, contract_id)
+                if not display_name:
+                    display_name = original_name
+
                 material_kwargs: dict[str, Any] = {
                     "contract_id": contract_id,
                     "file_path": rel_path,
@@ -173,27 +206,8 @@ class ImportPipeline:
                 if archive_item_code:
                     material_kwargs["archive_item_code"] = archive_item_code
 
-                content_hash = compute_file_hash_from_bytes(file_bytes)
                 if content_hash:
                     material_kwargs["content_hash"] = content_hash
-
-                if (
-                    content_hash
-                    and FinalizedMaterial.objects.filter(
-                        contract_id=contract_id,
-                        content_hash=content_hash,
-                    ).exists()
-                ):
-                    skipped_dupes += 1
-                    logger.info(
-                        "material_hash_duplicate_skipped",
-                        extra={
-                            "contract_id": contract_id,
-                            "file_name": display_name,
-                            "content_hash": content_hash[:16],
-                        },
-                    )
-                    continue
 
                 if (
                     not content_hash
@@ -203,6 +217,9 @@ class ImportPipeline:
                         category=category,
                     ).exists()
                 ):
+                    # 无哈希时才走的同名兜底查重依赖落盘后返回的 original_name，只能放在落盘之后；
+                    # 跳过时回收刚落的文件，避免留下无行引用的孤儿副本。
+                    self._material_service.delete_material_file(rel_path)
                     skipped_dupes += 1
                     logger.info(
                         "material_name_duplicate_skipped",

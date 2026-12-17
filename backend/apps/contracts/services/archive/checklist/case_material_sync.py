@@ -350,43 +350,53 @@ def reset_and_resync_case_materials(
     # 方（api / admin）都没有事务——中途抛错就停在「文件与行都已没了」的不可恢复
     # 中间态（连原来有哪些文件都无从得知）。现在 DB 是权威：行删除在同一事务内
     # 完成，物理文件推迟到行提交之后再删（删文件失败只留孤寡文件，不丢数据）。
+    # B086-387：删旧行与重建新行必须同一事务；重建出任何错误（如源文件缺失）
+    # 整体回滚，旧归档行与磁盘副本原样保留，提交成功后才删旧文件。
     deleted_count = len(materials_to_delete)
     mat_ids = [m.id for m in materials_to_delete]
     with transaction.atomic():
         FinalizedMaterial.objects.filter(id__in=mat_ids).delete()
+        sync_result = sync_case_materials_to_archive(
+            contract,
+            archive_item_codes=list(target_codes),
+        )
+        if sync_result["errors"]:
+            transaction.set_rollback(True)
+            deleted_count = 0
+            sync_result = {
+                "synced": [],
+                "skipped": sync_result["skipped"],
+                "errors": sync_result["errors"],
+            }
 
     deleted_files: list[str] = []
-    for mat in materials_to_delete:
-        if not mat.file_path:
-            continue
-        try:
-            abs_file = to_media_abs(mat.file_path)
-        except ValidationException as e:
-            logger.warning("重置同步：归档文件路径无效 %s: %s", mat.file_path, e.message)
-            continue
-        if abs_file.exists():
+    if deleted_count:
+        for mat in materials_to_delete:
+            if not mat.file_path:
+                continue
             try:
-                abs_file.unlink()
-                deleted_files.append(mat.file_path)
-                logger.info(
-                    "重置同步：删除归档文件 %s (material_id=%s, code=%s)",
-                    mat.file_path,
-                    mat.id,
-                    mat.archive_item_code,
-                )
-            except OSError as e:
-                logger.warning("重置同步：删除归档文件失败 %s: %s", mat.file_path, e)
+                abs_file = to_media_abs(mat.file_path)
+            except ValidationException as e:
+                logger.warning("重置同步：归档文件路径无效 %s: %s", mat.file_path, e.message)
+                continue
+            if abs_file.exists():
+                try:
+                    abs_file.unlink()
+                    deleted_files.append(mat.file_path)
+                    logger.info(
+                        "重置同步：删除归档文件 %s (material_id=%s, code=%s)",
+                        mat.file_path,
+                        mat.id,
+                        mat.archive_item_code,
+                    )
+                except OSError as e:
+                    logger.warning("重置同步：删除归档文件失败 %s: %s", mat.file_path, e)
 
     logger.info(
         "重置同步：已删除 %d 个归档材料 (codes=%s)",
         deleted_count,
         target_codes,
         extra={"contract_id": contract.id},
-    )
-
-    sync_result = sync_case_materials_to_archive(
-        contract,
-        archive_item_codes=list(target_codes),
     )
 
     return {

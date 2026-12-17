@@ -213,8 +213,9 @@ _ORG_NAME_MARKERS: tuple[str, ...] = (
     "政府",
 )
 
-#: 自然人姓名：2–4 个汉字，允许少数民族姓名的间隔号（如「阿依古丽·买买提」）。
-_NATURAL_PERSON_NAME = re.compile(r"^[\u4e00-\u9fff·]{2,4}$")
+#: 自然人姓名：每个分段 2–4 个汉字，允许少数民族姓名的间隔号（如「阿依古丽·买买提」——
+#: 间隔号分段后整名可以超过 4 字，原先按总长 ≤4 把音译名全挡在外面）。
+_NATURAL_PERSON_NAME = re.compile(r"^[\u4e00-\u9fff]{2,4}(?:·[\u4e00-\u9fff]{2,4})*$")
 
 
 def is_status_open(status: str) -> bool:
@@ -228,8 +229,8 @@ def is_status_open(status: str) -> bool:
 def is_natural_person_name(name: str) -> bool:
     """粗判一个当事人名是不是自然人。
 
-    只做「2–4 个汉字且不含单位常用词」这一层粗筛：目的不是精确识别身份，而是
-    给**同名多条**留一条 review 触发面（自然人重名是常态，不能按同一主体判死）。
+    只做「每段 2–4 个汉字（音译名用间隔号分段）且不含单位常用词」这一层粗筛：目的不是
+    精确识别身份，而是给**同名多条**留一条 review 触发面（自然人重名是常态，不能按同一主体判死）。
     """
     text = (name or "").strip()
     if not text or any(marker in text for marker in _ORG_NAME_MARKERS):

@@ -78,7 +78,8 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
     if not names:
         return _degraded("未提供当事人名称")
     if len(names) > MAX_NAMES:
-        names = names[:MAX_NAMES]
+        # 不能静默截断：没查过的当事人被悄悄丢掉，界面却会当成「已查过、没冲突」。
+        return _degraded(f"本次提交 {len(names)} 个当事人，超过单次上限 {MAX_NAMES} 个，未进行利冲检索，请分批重新查询")
 
     service = ContractConflictCheckService()
     try:

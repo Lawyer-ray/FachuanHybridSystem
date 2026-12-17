@@ -44,9 +44,15 @@ class ContractFolderBrowseService(BoundFolderBrowseService):
         if binding is None:
             raise NotFoundError(message="该合同未绑定文件夹", code="FOLDER_BINDING_NOT_FOUND")
         storage_type = getattr(binding, "storage_type", "local")
-        if storage_type != "local" and getattr(binding, "storage_account", None) is not None:
+        # 只看 storage_type：账号被删后 FK 置空仍是云绑定，不得掉进本地 Path 分支
+        if storage_type != "local":
             raise NotFoundError(message="云存储绑定暂不支持在线浏览", code="FOLDER_CLOUD_UNSUPPORTED")
-        root = Path(str(binding.folder_path)).expanduser().resolve()
+        raw_path = str(binding.folder_path or "").strip()
+        if not raw_path:
+            # Path("").resolve() 是进程 CWD，空路径必须按不可达拒绝
+            logger.warning("contract_folder_browse_root_empty", extra={"contract_id": owner_id})
+            raise NotFoundError(message="绑定文件夹不可达，请检查路径", code="FOLDER_ROOT_MISSING")
+        root = Path(raw_path).expanduser().resolve()
         if not root.exists() or not root.is_dir():
             logger.warning("contract_folder_browse_root_missing", extra={"contract_id": owner_id, "root": str(root)})
             raise NotFoundError(message="绑定文件夹不可达，请检查路径", code="FOLDER_ROOT_MISSING")

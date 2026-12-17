@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from apps.contracts.services.contract.intake.document_snapshot import DocumentSnapshot
 from apps.contracts.services.contract.intake.extract_schema import ContractExtraction, trim_quotes
+from apps.core.infrastructure.sync_async_bridge import run_sync_isolated
 from apps.core.llm.structured_output import StructuredValidationError, json_schema_instructions, retry_structured
 
 logger = logging.getLogger(__name__)
@@ -120,7 +122,8 @@ def extract_contract(
             它直接决定「我方金额」取哪一个，必须传给模型。
         budget_seconds: 墙钟预算。超时抛 :class:`ContractExtractionError`。
             LLM 后端自身的重试链可能远超单次超时，这里再兜一层总时限，
-            避免把 admin 请求拖到浏览器超时。
+            避免把 admin 请求拖到浏览器超时。``None`` 时用
+            ``intake_service.EXTRACT_BUDGET_SECONDS``。
 
     Returns:
         通过 Pydantic 校验的抽取结果。
@@ -128,6 +131,13 @@ def extract_contract(
     Raises:
         ContractExtractionError: 调用失败、超时或输出无法解析成合法结构。
     """
+    if budget_seconds is None:
+        # 延迟 import：intake_service 模块顶层 import 本模块，避免循环依赖。
+        from apps.contracts.services.contract.intake.intake_service import EXTRACT_BUDGET_SECONDS
+
+        budget_seconds = EXTRACT_BUDGET_SECONDS
+    deadline = time.monotonic() + budget_seconds
+
     prompt = build_user_prompt(snapshot, our_law_firm=our_law_firm)
     logger.info(
         "开始合同抽取: file=%s model=%s chars=%d truncated=%s",
@@ -137,12 +147,29 @@ def extract_contract(
         snapshot.truncated,
     )
 
+    def _call_within_budget(call_prompt: str) -> str:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("合同抽取超出总时限: budget=%ss", budget_seconds)
+            raise ContractExtractionError("合同抽取超时，请稍后重试或换一个更快的模型")
+        try:
+            return run_sync_isolated(
+                _call_llm,
+                prompt=call_prompt,
+                model_id=model_id,
+                timeout=remaining,
+                thread_name_prefix="contract-extract",
+            )
+        except TimeoutError as exc:
+            logger.warning("合同抽取超时: budget=%ss", budget_seconds)
+            raise ContractExtractionError("合同抽取超时，请稍后重试或换一个更快的模型") from exc
+
     def responder(last_error: StructuredValidationError | None) -> str:
         if last_error is None:
-            return _call_llm(prompt=prompt, model_id=model_id)
+            return _call_within_budget(prompt)
         # 把校验错误回喂，要求模型只修正格式
         feedback = f"{prompt}\n\n上一次输出不符合要求：{last_error.feedback_message}\n请只输出修正后的 JSON，不要解释。"
-        return _call_llm(prompt=feedback, model_id=model_id)
+        return _call_within_budget(feedback)
 
     try:
         extraction = retry_structured(

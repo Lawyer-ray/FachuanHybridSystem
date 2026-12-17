@@ -95,15 +95,23 @@ def _download_uploaded_item(
     materials = [m for m in materials if not _looks_voided(m)]
 
     if not materials:
-        if "委托" in archive_item_code or _is_item_by_name(contract, archive_item_code, "委托"):
+        # B066-98：「授权委托证明材料」（nl_12/lt_20/cr_18）项名同时含「授权」与「委托」，
+        # 必须先判「授权」并互斥，否则先命中「委托」分支永远取合同正本/补充协议。
+        if _is_item_by_name(contract, archive_item_code, "授权"):
+            materials = list(
+                FinalizedMaterial.objects.filter(
+                    contract=contract,
+                    category=MaterialCategory.AUTHORIZATION_MATERIAL,
+                ).order_by("order", "-uploaded_at")
+            )
+        elif _is_item_by_name(contract, archive_item_code, "委托"):
             materials = list(
                 FinalizedMaterial.objects.filter(
                     contract=contract,
                     category__in=(MaterialCategory.CONTRACT_ORIGINAL, MaterialCategory.SUPPLEMENTARY_AGREEMENT),
                 ).order_by("order", "-uploaded_at")
             )
-
-        if not materials and _is_item_by_name(contract, archive_item_code, "收费"):
+        elif _is_item_by_name(contract, archive_item_code, "收费"):
             materials = list(
                 FinalizedMaterial.objects.filter(
                     contract=contract,
@@ -112,14 +120,6 @@ def _download_uploaded_item(
             )
             # 闸 3：取「收费凭证」材料时过滤作废红票（文件名「红字开具」）
             materials = [m for m in materials if not _looks_voided(m)]
-
-        if not materials and _is_item_by_name(contract, archive_item_code, "授权"):
-            materials = list(
-                FinalizedMaterial.objects.filter(
-                    contract=contract,
-                    category=MaterialCategory.AUTHORIZATION_MATERIAL,
-                ).order_by("order", "-uploaded_at")
-            )
 
     materials = _apply_subitem_sort(materials, archive_item_code)
 

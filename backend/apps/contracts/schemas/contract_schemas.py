@@ -131,6 +131,15 @@ class ClientPaymentRecordOut(Schema):
 logger = logging.getLogger(__name__)
 
 
+def _normalize_fee_mode(value: Any) -> Any:
+    """收费模式统一成 FeeMode 枚举值（兼容历史小写写法）并拒绝未知值。"""
+    if isinstance(value, str):
+        value = value.strip().upper()
+    if value not in FeeMode.values:
+        raise ValueError("收费模式无效")
+    return value
+
+
 class UpdateLawyersIn(Schema):
     """更新合同律师指派输入 Schema"""
 
@@ -183,6 +192,11 @@ class ContractIn(ModelSchema):
             raise ValueError("至少需要指派一个律师")
         return v
 
+    @field_validator("fee_mode", mode="before")
+    @classmethod
+    def validate_fee_mode(cls, v: Any) -> Any:
+        return _normalize_fee_mode(v)
+
     @model_validator(mode="after")
     def validate_fee(self) -> Any:
         m = getattr(self, "fee_mode", None)
@@ -200,8 +214,11 @@ class ContractIn(ModelSchema):
         elif m == FeeMode.FULL_RISK:
             if not (rr is not None and float(rr) > 0):
                 raise ValueError("全风险需填写风险比例")
-        elif m == FeeMode.CUSTOM and not (ct and str(ct).strip()):
-            raise ValueError("自定义收费需填写条款文本")
+        elif m == FeeMode.CUSTOM:
+            if not (ct and str(ct).strip()):
+                raise ValueError("自定义收费需填写条款文本")
+        else:
+            raise ValueError("收费模式无效")
         return self
 
 
@@ -545,6 +562,25 @@ class ContractUpdate(Schema):
     representation_stages: list[Any] | None = None
     parties: list[ContractPartyIn] | None = None  # 当事人列表(含身份)
     supplementary_agreements: list[SupplementaryAgreementInput] | None = None  # 补充协议列表
+
+    @field_validator("fee_mode", mode="before")
+    @classmethod
+    def validate_fee_mode(cls, v: Any) -> Any:
+        return _normalize_fee_mode(v)
+
+    @model_validator(mode="after")
+    def validate_fee_fields(self) -> Any:
+        """局部更新只发脏字段时也要校验收费字段本身，不能绕过收费规则。"""
+        fa = self.fixed_amount
+        if fa is not None and float(fa) <= 0:
+            raise ValueError("固定收费金额需大于 0")
+        rr = self.risk_rate
+        if rr is not None and (float(rr) < 0 or (float(rr) == 0 and self.fee_mode != FeeMode.FIXED)):
+            raise ValueError("风险比例需大于 0")
+        ct = self.custom_terms
+        if ct is not None and self.fee_mode == FeeMode.CUSTOM and not str(ct).strip():
+            raise ValueError("自定义收费需填写条款文本")
+        return self
 
 
 class ContractPaginatedOut(Schema):

@@ -18,6 +18,8 @@ from uuid import UUID
 if TYPE_CHECKING:
     from apps.contracts.models import ContractFolderScanSession
 
+from django.db import transaction
+
 from apps.core.exceptions import NotFoundError, ValidationException
 
 from ._scan_service_contract import _ScanServiceContract
@@ -47,13 +49,19 @@ class _SessionQueryMixin(_ScanServiceContract):
         扫描进行中拒绝清空，避免任务回写已删除的会话行。
         """
         self._ensure_contract_exists(contract_id)
-        has_active = self._host.ContractFolderScanSession.objects.filter(
-            contract_id=contract_id,
-            status__in=self._ACTIVE_STATUSES,
-        ).exists()
-        if has_active:
-            raise ValidationException(message="扫描进行中，请等待完成后再清空")
-        deleted, _rows = self._host.ContractFolderScanSession.objects.filter(contract_id=contract_id).delete()
+        deleted = 0
+        with transaction.atomic():
+            # 检查+删除放进同一事务并锁住既有会话行：既防并发清空互删，也防检查后
+            # 会话状态被改写；检查后新插入的活动会话不在此次待删主键集合内，不会被误删
+            sessions = list(
+                self._host.ContractFolderScanSession.objects.select_for_update().filter(contract_id=contract_id)
+            )
+            if any(session.status in self._ACTIVE_STATUSES for session in sessions):
+                raise ValidationException(message="扫描进行中，请等待完成后再清空")
+            if sessions:
+                deleted, _rows = self._host.ContractFolderScanSession.objects.filter(
+                    pk__in=[session.pk for session in sessions]
+                ).delete()
         logger.info("contract_folder_scan_cleared", extra={"contract_id": contract_id, "deleted": deleted})
         return deleted
 

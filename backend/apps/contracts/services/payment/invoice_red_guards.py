@@ -10,8 +10,11 @@
 
 from __future__ import annotations
 
+import hashlib
 from decimal import Decimal
 from typing import Any
+
+from django.db import connection
 
 from apps.contracts.models import InvoiceIntake, InvoiceIntakeStatus
 
@@ -67,9 +70,14 @@ def _red_guards(red: InvoiceIntake, *, contract_id: int | None) -> Any:
     - G2 原票合同 ≠ 红票要确认的合同：冲错项目比不冲更糟。
     - G6 原票已有其他已确认红票冲过：双重冲红会让 ``Sum`` 多算一笔负数。
     """
+    from apps.contracts.models import Invoice
     from apps.core.exceptions import ValidationException
 
-    offset = red.offset_invoice if red.offset_invoice_id else None
+    offset = None
+    if red.offset_invoice_id:
+        # 锁原票行再查 G6：调用方只锁了本张 intake 行、不锁原票；无锁 exists() 在
+        # 两条不同红票并发确认同一原票时会同时看不到对方，导致同一原票被冲两次。
+        offset = Invoice.objects.select_for_update().filter(pk=red.offset_invoice_id).first()
     if offset is None:
         raise ValidationException(
             "被红冲的原票不在系统里，不能一键冲红：请驳回此红票，并在对应项目手动补录原票后再处理",
@@ -102,6 +110,8 @@ def _red_guard_amount(red: InvoiceIntake) -> None:
 
     金额未知时冲红，``Sum(total_amount)`` 根本不会变——少一笔负数是直接错账，
     而且从账面上完全看不出漏了什么。这类红票必须先重解析拿到金额。
+    金额为正数或 0 时冲红同样不会减少 ``Sum``（扫描层只要有被冲蓝票号即置
+    ``is_red``，金额可正），必须拒绝。
     """
     from apps.core.exceptions import ValidationException
 
@@ -110,6 +120,28 @@ def _red_guard_amount(red: InvoiceIntake) -> None:
             "红字发票金额未识别，不能冲红。请先「重新解析」，确认金额后再冲红",
             code="INVOICE_RED_AMOUNT_UNKNOWN",
         )
+    if red.total_amount >= 0:
+        raise ValidationException(
+            f"红字发票金额 {red.total_amount} 不是负数，不能冲红，请核对票面金额或重新解析",
+            code="INVOICE_RED_AMOUNT_NOT_NEGATIVE",
+            errors={"total_amount": str(red.total_amount)},
+        )
+
+
+def _lock_invoice_number(invoice_number: str) -> None:
+    """事务级咨询锁：串行化同一发票号的「查重 + 落库」。
+
+    必须在 ``transaction.atomic()`` 内调用（调用方 ``confirm_red_reenact`` 已开事务）。
+    ``select_for_update`` 在这里没用：号码尚未入账时没有行可锁，且
+    ``Invoice.invoice_number`` 没有唯一约束；不同原票并发重开同号时，只能靠咨询锁
+    让后到者在锁释放后重新查重。非 PostgreSQL（本地 sqlite）跳过。
+    """
+    if connection.vendor != "postgresql":
+        return
+    digest = hashlib.sha256(f"contracts:invoice_number:{invoice_number}".encode()).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
 def _reissue_guards(
@@ -139,6 +171,8 @@ def _reissue_guards(
             errors={"new_total": str(new.total_amount), "offset_total": str(offset_amount)},
         )
 
+    if new.invoice_number:
+        _lock_invoice_number(new.invoice_number)
     if new.invoice_number and Invoice.objects.filter(invoice_number=new.invoice_number).exists():
         raise ValidationException(
             f"发票号码 {new.invoice_number} 已在库，重开票不能重复入账",
