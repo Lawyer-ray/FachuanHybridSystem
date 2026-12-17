@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 from playwright.async_api import BrowserContext, Page
 
+from ..http_session import is_oa_login_page
 from .http_client import _CASE_LIST_URL, _HTTP_HEADERS
 
 logger = logging.getLogger("apps.oa_filing.jtn_case_import")
@@ -165,7 +166,10 @@ class JtnSsoHandlerMixin:  # pragma: no cover
             ) as client:
                 response = await client.get(_CASE_LIST_URL)
                 response.raise_for_status()
-                return not self._is_sso_login_page(url=str(response.url), html_text=response.text)
+                return not (
+                    self._is_sso_login_page(url=str(response.url), html_text=response.text)
+                    or is_oa_login_page(response.url, response.text)
+                )
         except Exception:
             logger.debug("探测案件列表可访问性失败（已忽略）", exc_info=True)
             return False

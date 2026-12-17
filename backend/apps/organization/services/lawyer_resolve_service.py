@@ -31,7 +31,7 @@ class LawyerResolveService:
         username: str | None = data.get("username")
 
         if not phone and not username:
-            logger.warning("律师数据缺少 phone 和 username，跳过", extra={"data": data})
+            logger.warning("律师数据缺少 phone 和 username，跳过")
             return None
 
         # 优先按 phone 查找
@@ -41,7 +41,7 @@ class LawyerResolveService:
             existing = Lawyer.objects.filter(phone=phone).first()
             if existing:
                 self._cache[phone] = existing
-                logger.info("复用已有律师", extra={"lawyer_id": existing.pk, "phone": phone})
+                logger.info("复用已有律师", extra={"lawyer_id": existing.pk})
                 return existing  # type: ignore[no-any-return]
 
         # phone 找不到时按 username 查找（不创建新账号，避免覆盖系统账号）
@@ -56,7 +56,7 @@ class LawyerResolveService:
                 return existing  # type: ignore[no-any-return]
 
         if not phone:
-            logger.warning("律师数据缺少 phone 且 username 未找到，跳过", extra={"data": data})
+            logger.warning("律师数据缺少 phone 且 username 未找到，跳过")
             return None
 
         real_name: str = data.get("real_name") or data.get("name") or phone
@@ -71,7 +71,7 @@ class LawyerResolveService:
             is_superuser=False,
         )
         self._cache[phone] = lawyer
-        logger.info("创建新律师", extra={"lawyer_id": lawyer.pk, "username": new_username, "phone": phone})
+        logger.info("创建新律师", extra={"lawyer_id": lawyer.pk, "username": new_username})
         return lawyer  # type: ignore[no-any-return]
 
     def _unique_username(self, base: str) -> str:

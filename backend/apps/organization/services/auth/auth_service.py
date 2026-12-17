@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from hmac import compare_digest
 
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
-from django.db import transaction
+from django.db import connection, transaction
 from django.http import HttpRequest
 
 from apps.core.exceptions import AuthenticationError, PermissionDenied
@@ -18,6 +19,26 @@ from apps.organization.models import Lawyer
 from apps.organization.services.setup.first_user_setup_service import FirstUserSetupService
 
 AUTO_REGISTER_BOOTSTRAP_USERNAME = "法穿"
+
+# 首位用户判定+建号的事务级咨询锁键（键值与 snapshot_service 同口径：sha256 前 8 字节）。
+_FIRST_USER_REGISTER_LOCK_KEY = int.from_bytes(
+    hashlib.sha256(b"organization:auth:first_user_register").digest()[:8], "big", signed=True
+)
+
+
+def _acquire_first_user_register_lock() -> None:
+    """串行化「首位用户判定 + 建号」（必须在 transaction.atomic 内调用）。
+
+    ``is_first_user()`` 是空表上的 exists 查询，``select_for_update`` 无行可锁；
+    两个并发首位注册会同时判定为首位，各自建出 is_active+is_admin 管理员并初始化。
+    非 PG（本地 sqlite）没有咨询锁，沿用 ``doc_workspace.snapshot_service`` 的同口径跳过。
+    """
+    if connection.vendor != "postgresql":
+        return
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [_FIRST_USER_REGISTER_LOCK_KEY])
+
+
 # 安全审计（2026Q4）：此处原为硬编码口令 "1234qwer"，任何人可在 DEBUG 实例上
 # 免令牌调用 auto_register 抢占超管（口令同时写在公开仓库源码中）。现改为从
 # settings.AUTO_REGISTER_BOOTSTRAP_PASSWORD（环境变量注入）读取；未配置时
@@ -96,6 +117,7 @@ class AuthService:
         - ``is_superuser`` ← 仍受 ``ALLOW_FIRST_USER_SUPERUSER`` 与 ``BOOTSTRAP_ADMIN_TOKEN``
           约束（安全审计 C-02：防公开实例上零凭证抢占超管）。
         """
+        _acquire_first_user_register_lock()
         is_first_user = self.is_first_user()
 
         grant_superuser = is_first_user and bool(getattr(settings, "ALLOW_FIRST_USER_SUPERUSER", False))

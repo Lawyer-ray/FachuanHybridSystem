@@ -4,6 +4,8 @@ import logging
 import secrets
 from typing import Any, cast
 
+from django.db import IntegrityError, transaction
+
 from apps.organization.models import AccountCredential, LawFirm, Lawyer, Team
 from apps.organization.models.team import TeamType
 
@@ -18,8 +20,6 @@ def get_or_create_law_firm(name: str) -> tuple[LawFirm, bool]:
     兜底，事务隔离级别下仍可能冒泡）。这里显式捕获并重查，把并发从报错降级为
     "拿到对端刚建好的那一行"。
     """
-    from django.db import IntegrityError, transaction
-
     try:
         with transaction.atomic():
             return LawFirm.objects.get_or_create(name=name)
@@ -43,13 +43,14 @@ class LawyerImportService:
         for i, item in enumerate(data_list, 1):
             username = item.get("username", "")
             try:
-                existing = Lawyer.objects.filter(username=username).first()
-                if existing:
-                    self._update_existing_lawyer(existing=existing, item=item)
-                    success += 1
-                    continue
-
-                self._create_lawyer(item=item)
+                # 每条记录的全部跨表写（建号/团队/凭证）共用一个事务：
+                # 中途失败整条回滚，避免留下无团队/随机密码的孤儿律师或半截更新
+                with transaction.atomic():
+                    existing = Lawyer.objects.filter(username=username).first()
+                    if existing:
+                        self._update_existing_lawyer(existing=existing, item=item)
+                    else:
+                        self._create_lawyer(item=item)
                 success += 1
             except Exception as exc:
                 logger.exception("导入律师失败", extra={"index": i, "username": username, "actor": actor})

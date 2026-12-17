@@ -17,9 +17,9 @@ from typing import Any
 
 from django.db import models, transaction
 
-from apps.core.exceptions import NotFoundError, PermissionDenied
+from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
 from apps.core.security.admin_access import is_admin_user
-from apps.organization.models import Lawyer
+from apps.organization.models import LawFirm, Lawyer, Team, TeamType
 
 logger = logging.getLogger("apps.organization.approval")
 
@@ -53,6 +53,31 @@ class LawyerApprovalService:
             raise NotFoundError(message="待审批账号不存在或已被处理", code="LAWYER_NOT_FOUND")
         return lawyer
 
+    def _resolve_teams(
+        self,
+        team_ids: list[int] | None,
+        team_type: TeamType,
+        law_firm_id: int | None,
+        field: str,
+    ) -> list[Team] | None:
+        """校验审批时传入的团队：类型必须匹配且与律师目标律所一致。"""
+        if team_ids is None:
+            return None
+        teams = list(Team.objects.filter(id__in=team_ids, team_type=team_type))
+        if team_type == TeamType.LAWYER and not teams:
+            raise ValidationException(
+                message="律师必须至少关联一个律师团队",
+                code="NO_LAWYER_TEAMS",
+                errors={field: "至少需要一个律师团队"},
+            )
+        if any(t.law_firm_id != law_firm_id for t in teams):
+            raise ValidationException(
+                message="团队所属律所必须与律师所属律所一致",
+                code="TEAM_LAWFIRM_MISMATCH",
+                errors={field: "团队律所不匹配"},
+            )
+        return teams
+
     @transaction.atomic
     def approve(
         self,
@@ -67,16 +92,31 @@ class LawyerApprovalService:
         self._ensure_admin(user)
         lawyer = self._get_pending(lawyer_id, user)
 
-        target_firm_id = law_firm_id if law_firm_id is not None else getattr(user, "law_firm_id", None)
+        is_superuser = bool(getattr(user, "is_superuser", False))
+        approver_firm_id = getattr(user, "law_firm_id", None)
+        if law_firm_id is not None:
+            # 跨所归入仅超管可做，与 lawyer/mutation.py 的 _enforce_privilege_fields 同口径
+            if not is_superuser and law_firm_id != approver_firm_id:
+                raise PermissionDenied(message="仅超级管理员可将律师归入其他律所", code="CROSS_FIRM_FORBIDDEN")
+            if not LawFirm.objects.filter(pk=law_firm_id).exists():
+                raise ValidationException(
+                    message="律所不存在", code="LAWFIRM_NOT_FOUND", errors={"law_firm_id": "无效的律所 ID"}
+                )
+
+        target_firm_id = law_firm_id if law_firm_id is not None else approver_firm_id
+        effective_firm_id = target_firm_id if target_firm_id is not None else lawyer.law_firm_id
+        lawyer_teams = self._resolve_teams(lawyer_team_ids, TeamType.LAWYER, effective_firm_id, "lawyer_team_ids")
+        biz_teams = self._resolve_teams(biz_team_ids, TeamType.BIZ, effective_firm_id, "biz_team_ids")
+
         if target_firm_id is not None:
             lawyer.law_firm_id = target_firm_id
         lawyer.is_active = True
         lawyer.save(update_fields=["is_active", "law_firm_id"])
 
-        if lawyer_team_ids is not None:
-            lawyer.lawyer_teams.set(lawyer_team_ids)
-        if biz_team_ids is not None:
-            lawyer.biz_teams.set(biz_team_ids)
+        if lawyer_teams is not None:
+            lawyer.lawyer_teams.set(lawyer_teams)
+        if biz_teams is not None:
+            lawyer.biz_teams.set(biz_teams)
 
         logger.info(
             "注册申请已通过 lawyer_id=%s approver_id=%s",
