@@ -42,8 +42,9 @@ discover_sources() {
       -not -path '*/dist/*' \
       -not -path '*/.claude/*' \
       2>/dev/null
-    # harness 叶子（2026-10-30 索引改造）：CLAUDE.md 的细则已拆到 docs/harness/，
-    # 同样不入 git（docs/ 被忽略），必须一并备份，否则丢失后无从恢复。
+    # harness 叶子（2026-10-30 索引改造）：CLAUDE.md 的细则已拆到 docs/harness/。
+    # 2026-12-17 起 docs/harness 已迁入私有子模块 FachuanDocs，但仍保留本地副本备份
+    # （防子模块未初始化/误删时丢失，脚本 --restore 仍可还原）。
     if [ -d "$REPO_ROOT/docs/harness" ]; then
       find "$REPO_ROOT/docs/harness" -name '*.md' -type f 2>/dev/null
     fi

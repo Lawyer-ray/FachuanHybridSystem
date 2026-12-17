@@ -2,3 +2,7 @@
 	path = backend/plugins
 	url = https://github.com/Lawyer-ray/FachuanPlugins.git
 	branch = main
+[submodule "docs/harness"]
+	path = docs/harness
+	url = https://github.com/Lawyer-ray/FachuanDocs.git
+	branch = main

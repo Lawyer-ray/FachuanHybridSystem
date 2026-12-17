@@ -259,8 +259,9 @@ backend/bilibili_screenshot.png
 .~*
 ._*
 
-# docs 目录（个人分析文档，不公开；不要对白名单文件开放跟踪）
-docs/
+# docs 目录（个人分析文档，不公开）：除 docs/harness（私有子模块 FachuanDocs）外全部忽略
+docs/*
+!docs/harness
 
 # SQLite 数据库（包括备份变体）
 backend/apiSystem/db_new.sqlite3
