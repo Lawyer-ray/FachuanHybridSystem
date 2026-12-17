@@ -349,10 +349,6 @@ def _bench_orientation(images: list[dict[str, Any]], rounds: int) -> dict[str, A
         value = func(*args)
         return value, (time.perf_counter() - t0) * 1000.0
 
-    def _preprocess(item: dict[str, Any]) -> np.ndarray:
-        data = Path(item["path"]).read_bytes()
-        return service.preprocess_image(data)
-
     for round_index in range(rounds):
         prepped: list[np.ndarray] = []
         for item in images:
