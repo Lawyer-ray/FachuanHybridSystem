@@ -27,7 +27,7 @@ class FilenameService:
 
         Requirements: 1.4
         """
-        return timezone.now().strftime("%Y%m%d")
+        return timezone.localdate().strftime("%Y%m%d")
 
     def generate_complaint_filename(self, case_id: int) -> str:
         """

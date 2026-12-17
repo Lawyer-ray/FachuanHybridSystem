@@ -55,7 +55,9 @@ class SupplementaryAgreementPrincipalService(BasePlaceholderService):
 
             # 生成委托人主体信息条款
             existing_principals, new_principals = self._find_new_principals(agreement_principals, contract_principals)
-            result["补充协议委托人主体信息条款"] = self.format_principal_clause(existing_principals, new_principals)
+            result["补充协议委托人主体信息条款"] = self.format_principal_clause(
+                existing_principals, new_principals, agreement_principals
+            )
 
         return result
 
@@ -161,7 +163,12 @@ class SupplementaryAgreementPrincipalService(BasePlaceholderService):
 
         return "\n".join(lines)
 
-    def format_principal_clause(self, existing_principals: list[Any], new_principals: list[Any]) -> str:
+    def format_principal_clause(
+        self,
+        existing_principals: list[Any],
+        new_principals: list[Any],
+        ordered_principals: list[Any] | None = None,
+    ) -> str:
         """
         生成委托人主体信息条款
 
@@ -171,6 +178,7 @@ class SupplementaryAgreementPrincipalService(BasePlaceholderService):
         Args:
             existing_principals: 重复的委托人列表
             new_principals: 新增的委托人列表
+            ordered_principals: 补充协议中委托人的实际顺序,用于与委托人信息/签名盖章的甲方编号保持一致
 
         Returns:
             委托人主体信息条款或空字符串
@@ -182,26 +190,23 @@ class SupplementaryAgreementPrincipalService(BasePlaceholderService):
         # 生成新增委托人条款
         chinese_numbers = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
 
-        # 构建新增委托人编号
-        existing_count = len(existing_principals)
+        # 甲方编号必须按委托人在补充协议中的实际顺序编排,否则与委托人信息、签名盖章里的甲方编号矛盾
+        ordered = ordered_principals if ordered_principals is not None else [*existing_principals, *new_principals]
+        new_client_ids = {id(client) for client in new_principals}
+
         new_principal_labels: list[Any] = []
-
-        for i, _ in enumerate(new_principals):
-            index = existing_count + i
-            if index < len(chinese_numbers):
-                number = chinese_numbers[index]
-            else:
-                number = str(index + 1)
-            new_principal_labels.append(f"甲方{number}")
-
-        # 构建原有委托人编号
         existing_labels: list[Any] = []
-        for i in range(existing_count):
+
+        for i, client in enumerate(ordered):
             if i < len(chinese_numbers):
                 number = chinese_numbers[i]
             else:
                 number = str(i + 1)
-            existing_labels.append(f"甲方{number}")
+            label = f"甲方{number}"
+            if id(client) in new_client_ids:
+                new_principal_labels.append(label)
+            else:
+                existing_labels.append(label)
 
         # 生成条款文本
         new_parties_text = "、".join(new_principal_labels)

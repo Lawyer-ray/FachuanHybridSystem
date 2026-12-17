@@ -315,6 +315,7 @@ class QichachaMcpProvider:
         used_tools: list[str] = []
         first_result: dict[str, Any] | None = None
         failures: list[str] = []
+        failure_reasons: dict[str, str] = {}
 
         for tool_name in tool_names:
             try:
@@ -324,6 +325,7 @@ class QichachaMcpProvider:
                 # **不写裸宽捕获** —— 仓库棘轮禁止新增，且真未知异常该冒泡。
                 # 单工具失败不应拖垮整个类别，但必须留痕（warning，不是 debug）。
                 failures.append(tool_name)
+                failure_reasons[tool_name] = _describe_exception(exc)
                 logger.warning(
                     "企查查风险工具调用失败 risk_type=%s tool=%s company=%s err=%s",
                     risk_type,
@@ -344,14 +346,20 @@ class QichachaMcpProvider:
             raise ValidationException(
                 message="企查查风险接口全部调用失败: %(tools)s" % {"tools": "、".join(failures)},
                 code="TOOL_CALL_FAILED",
-                errors={"failed_tools": failures},
+                errors={"failed_tools": failures, "failed_tool_errors": failure_reasons},
             )
 
         meta = self._build_response_meta(first_result or {})
         meta["tools"] = used_tools
         if failures:
             meta["failed_tools"] = failures
-        data = {"items": normalized_items, "total": len(normalized_items), "risk_type": risk_type}
+            meta["failed_tool_errors"] = failure_reasons
+        data: dict[str, Any] = {"items": normalized_items, "total": len(normalized_items), "risk_type": risk_type}
+        if failures:
+            # 残缺结果自带不完整标记：上层只按「是否抛异常」记成功并写缓存，
+            # 残缺 payload 不能长得和完整结果一样。
+            data["incomplete"] = True
+            data["failed_tools"] = failures
         return ProviderResponse(
             data=data,
             raw=raw,

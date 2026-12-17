@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.db import transaction
 from django.utils import timezone
 
 from apps.core.services.filename_template_service import FilenameTemplateService
@@ -256,6 +257,7 @@ class EvidenceAdminService:
             updated = 1
         return updated, page_count, error_msg
 
+    @transaction.atomic
     def recount_pages(self, list_id: int) -> dict[str, Any]:  # pragma: no cover
         """重新识别证据清单中所有 PDF 文件的页数，并按新页数重排页码区间
 
