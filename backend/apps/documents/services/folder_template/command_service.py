@@ -174,6 +174,7 @@ class FolderTemplateCommandService:
             **extra,
         )
 
+    @transaction.atomic
     def update_template_from_dict(self, *, template_id: int, data: dict[str, Any]) -> FolderTemplate:
         template = self.get_template_or_404(template_id)
 

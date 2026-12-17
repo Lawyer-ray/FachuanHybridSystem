@@ -221,7 +221,7 @@ def _parse_dual_phase_overdue_interest_rules(clause: str) -> list[OverdueInteres
     if "为基数" not in clause:
         return []
 
-    chunks = [chunk.strip() for chunk in re.split(r"[；;]", clause) if "为基数" in chunk]
+    chunks = [chunk.strip() for chunk in re.split(r"[；;]", clause) if chunk.strip()]
     if not chunks:
         return []
 
@@ -247,13 +247,14 @@ def _parse_dual_phase_overdue_interest_rules(clause: str) -> list[OverdueInteres
     fixed_groups: dict[tuple[str, Decimal], list[InterestSegment]] = {}
     lpr_groups: dict[Decimal, list[InterestSegment]] = {}
 
+    last_base_amount: Decimal | None = None
     for chunk in chunks:
         base_match = base_pattern.search(chunk)
-        if not base_match:
-            continue
-        base_amount = parse_amount_value(base_match.group(1), base_match.group(2))
+        # 第二期常省略「以…为基数」，沿用上一分段的基数（同一笔债务的分期写法）
+        base_amount = parse_amount_value(base_match.group(1), base_match.group(2)) if base_match else last_base_amount
         if base_amount is None:
             continue
+        last_base_amount = base_amount
 
         fixed_match = fixed_pattern_a.search(chunk) or fixed_pattern_b.search(chunk)
         if fixed_match:
@@ -276,8 +277,12 @@ def _parse_dual_phase_overdue_interest_rules(clause: str) -> list[OverdueInteres
                 nearest = date_matches[-1]
                 start_date = build_date(nearest.group("sy"), nearest.group("sm"), nearest.group("sd"))
             if start_date and multiplier is not None:
+                # 条款明写「计算至YYYY年M月D日」时按明写止点计息，不能再落到 cutoff_date
+                end_date = _extract_segment_end_date(chunk[lpr_match.end() :])
+                if end_date is not None and end_date < start_date:
+                    end_date = None
                 lpr_groups.setdefault(multiplier, []).append(
-                    InterestSegment(base_amount=base_amount, start_date=start_date, end_date=None)
+                    InterestSegment(base_amount=base_amount, start_date=start_date, end_date=end_date)
                 )
 
     if not fixed_groups or not lpr_groups:

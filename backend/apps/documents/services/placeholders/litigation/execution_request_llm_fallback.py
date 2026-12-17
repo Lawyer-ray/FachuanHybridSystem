@@ -16,6 +16,21 @@ logger = logging.getLogger(__name__)
 
 LLM_MAX_TEXT_CHARS = 12000
 
+#: LLM 兜底采信边界：JSON 默认接受 NaN/Infinity，经 safe_decimal 变成非有限 Decimal，
+#: 比较即抛 InvalidOperation；而倍率/利率/金额若只判 >0，注入或幻觉出的荒诞值会
+#: 直接进入利息计算与执行文书。倍数 4 倍对应民间借贷司法保护上限（一年期 LPR 的 4 倍），
+#: 年利率 100%、金额 1 万亿只为拦住量级错误。
+MAX_LLM_LPR_MULTIPLIER = Decimal("4")
+MAX_LLM_FIXED_RATE_PERCENT = Decimal("100")
+MAX_LLM_AMOUNT = Decimal("1000000000000")
+
+
+def _positive_decimal(value: Any, *, maximum: Decimal) -> Decimal | None:
+    """只接受有限、>0 且不超过上限的 Decimal；其余（含 NaN/Infinity）一律不采信。"""
+    if isinstance(value, Decimal) and value.is_finite() and Decimal("0") < value <= maximum:
+        return value
+    return None
+
 
 def should_try_llm_fallback(
     *,
@@ -72,8 +87,8 @@ def merge_llm_fallback(
 ) -> bool:
     changed = False
 
-    llm_principal = llm_data.get("principal_amount")
-    if isinstance(llm_principal, Decimal) and llm_principal > 0:
+    llm_principal = _positive_decimal(llm_data.get("principal_amount"), maximum=MAX_LLM_AMOUNT)
+    if llm_principal is not None:
         current_principal = amounts.principal or Decimal("0")
         if (
             principal_fallback_to_target
@@ -96,8 +111,8 @@ def merge_llm_fallback(
         ("guarantee_fee", "guarantee_fee"),
     ):
         current = getattr(amounts, field_name)
-        llm_value = llm_data.get(key)
-        if current <= 0 and isinstance(llm_value, Decimal) and llm_value > 0:
+        llm_value = _positive_decimal(llm_data.get(key), maximum=MAX_LLM_AMOUNT)
+        if current <= 0 and llm_value is not None:
             setattr(amounts, field_name, llm_value)
             changed = True
 
@@ -106,13 +121,8 @@ def merge_llm_fallback(
         params.start_date = llm_start_date
         changed = True
 
-    llm_lpr_multiplier = llm_data.get("lpr_multiplier")
-    if (
-        params.multiplier is None
-        and params.custom_rate_value is None
-        and isinstance(llm_lpr_multiplier, Decimal)
-        and llm_lpr_multiplier > 0
-    ):
+    llm_lpr_multiplier = _positive_decimal(llm_data.get("lpr_multiplier"), maximum=MAX_LLM_LPR_MULTIPLIER)
+    if params.multiplier is None and params.custom_rate_value is None and llm_lpr_multiplier is not None:
         params.multiplier = llm_lpr_multiplier
         params.rate_type = "1y"
         params.rate_description = (
@@ -120,20 +130,15 @@ def merge_llm_fallback(
         )
         changed = True
 
-    llm_fixed_rate = llm_data.get("fixed_rate_percent")
-    if (
-        params.multiplier is None
-        and params.custom_rate_value is None
-        and isinstance(llm_fixed_rate, Decimal)
-        and llm_fixed_rate > 0
-    ):
+    llm_fixed_rate = _positive_decimal(llm_data.get("fixed_rate_percent"), maximum=MAX_LLM_FIXED_RATE_PERCENT)
+    if params.multiplier is None and params.custom_rate_value is None and llm_fixed_rate is not None:
         params.custom_rate_unit = "percent"
         params.custom_rate_value = llm_fixed_rate
         params.rate_description = f"年利率{format_amount(llm_fixed_rate)}%"
         changed = True
 
-    llm_interest_base = llm_data.get("interest_base_amount")
-    if isinstance(llm_interest_base, Decimal) and llm_interest_base > 0:
+    llm_interest_base = _positive_decimal(llm_data.get("interest_base_amount"), maximum=MAX_LLM_AMOUNT)
+    if llm_interest_base is not None:
         if params.base_amount is None or (
             params.base_amount < Decimal("10000") and llm_interest_base >= Decimal("10000")
         ):
