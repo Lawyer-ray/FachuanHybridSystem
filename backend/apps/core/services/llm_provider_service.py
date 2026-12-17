@@ -190,13 +190,11 @@ class LLMProviderService:
 
     @classmethod
     def _load_from_db(cls) -> list[OpenAIProviderConfig]:
-        try:
-            from apps.core.models import LLMProvider
+        # 读库/解密异常不在此吞掉：交由 get_providers/aget_providers 捕获后走
+        # 「读库失败不写缓存」分支，否则一次 DB 抖动会把空列表固化 60s。
+        from apps.core.models import LLMProvider
 
-            rows = list(LLMProvider.objects.filter(enabled=True))
-        except Exception:
-            logger.warning("[LLMProviderService] 读取平台配置失败", exc_info=True)
-            return []
+        rows = list(LLMProvider.objects.filter(enabled=True))
 
         providers: list[OpenAIProviderConfig] = []
         for row in rows:
