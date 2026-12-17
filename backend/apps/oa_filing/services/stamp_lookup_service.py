@@ -65,6 +65,8 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
     ``resolve()`` 收敛在绑定目录内——防止 pathlib 不归一化 ``..``
     导致 set_input_files 上传任意文件外带。
     """
+    from django.db.models.functions import Length
+
     from apps.cases.models.material import CaseFolderBinding
     from apps.contracts.models.folder_binding import ContractFolderBinding
 
@@ -86,11 +88,14 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
             return False
         return resolved == base or base in resolved.parents
 
-    # 命中过绑定但合同缺案号时记下 contract_id：两条绑定都走完后按这个事实报可读错误
-    missing_case_number_contract_id: int | None = None
-
     # 1. CaseFolderBinding（case 级别，更具体）
-    case_binding = CaseFolderBinding.objects.filter(folder_path__in=parents).select_related("case__contract").first()
+    # 嵌套绑定同时命中时取最深（路径最长）的一条，避免 DB 默认排序随机命中父目录绑定
+    case_binding = (
+        CaseFolderBinding.objects.filter(folder_path__in=parents)
+        .select_related("case__contract")
+        .order_by(Length("folder_path").desc(), "-id")
+        .first()
+    )
     if case_binding and case_binding.case and case_binding.case.contract:
         if not _resolved_under(case_binding.folder_path, raw):
             raise StampLookupError("文件路径越出绑定目录范围")
@@ -107,10 +112,17 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
                 contract_name=contract.name or "",
                 file_path=file_path,
             )
-        missing_case_number_contract_id = contract.id
+        # 案件级绑定已命中却缺案号：不得再回退合同级绑定，否则可能拿到另一合同的 OA 案号
+        logger.info("命中案件文件夹绑定但合同缺律所 OA 案号: contract=%d", contract.id)
+        raise OACaseNumberMissingError()
 
     # 2. ContractFolderBinding（contract 级别）
-    contract_binding = ContractFolderBinding.objects.filter(folder_path__in=parents).select_related("contract").first()
+    contract_binding = (
+        ContractFolderBinding.objects.filter(folder_path__in=parents)
+        .select_related("contract")
+        .order_by(Length("folder_path").desc(), "-id")
+        .first()
+    )
     if contract_binding and contract_binding.contract:
         if not _resolved_under(contract_binding.folder_path, raw):
             raise StampLookupError("文件路径越出绑定目录范围")
@@ -127,10 +139,7 @@ def lookup_by_file_path(file_path: str) -> StampLookupResult:
                 contract_name=contract.name or "",
                 file_path=file_path,
             )
-        missing_case_number_contract_id = missing_case_number_contract_id or contract.id
-
-    if missing_case_number_contract_id is not None:
-        logger.info("命中文件夹绑定但合同缺律所 OA 案号: contract=%d", missing_case_number_contract_id)
+        logger.info("命中文件夹绑定但合同缺律所 OA 案号: contract=%d", contract.id)
         raise OACaseNumberMissingError()
 
     raise StampLookupError(f"无法根据文件路径找到关联合同: {file_path}")
