@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, ClassVar
 
+from django.core.exceptions import ObjectDoesNotExist, SynchronousOnlyOperation
 from django.db import models
 
 from .contract import Contract
@@ -53,10 +54,11 @@ class ContractParty(models.Model):
         等场景导致对方当事人被错误标记为 PRINCIPAL（甲方）。
         """
         if self.client_id and self.role == PartyRole.PRINCIPAL:
-            # 访问 client.is_our_client，若 client 未加载则跳过
+            # 访问 client.is_our_client；仅「当事人不存在 / 异步上下文无法查询」跳过校正，
+            # 其他异常（如数据库故障）不得被吞掉后静默放过错误身份
             try:
                 is_our = self.client.is_our_client
-            except Exception:
+            except (ObjectDoesNotExist, SynchronousOnlyOperation):
                 is_our = None
             if is_our is False:
                 logger.warning(

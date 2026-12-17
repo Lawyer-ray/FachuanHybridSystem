@@ -272,14 +272,14 @@ class IContractPaymentService(Protocol):
 
         Args:
             payment_id: 收款 ID
-            user: 当前用户
+            user: 当前用户（传入时按合同访问策略过滤可见范围）
             perm_open_access: 是否开放访问权限
 
         Returns:
             收款对象
 
         Raises:
-            NotFoundError: 收款不存在
+            NotFoundError: 收款不存在或无权限访问该收款记录
         """
         ...
 

@@ -42,16 +42,22 @@ def _iter_nodes(nodes: list[StageNode]) -> list[StageNode]:
     while stack:
         node = stack.pop()
         out.append(node)
-        stack.extend(reversed(node.get("children") or []))
+        stack.extend(reversed(_children(node)))
     return out
 
 
 def _children(node: StageNode) -> list[StageNode]:
-    return node.get("children") or []
+    children = node.get("children")
+    if not isinstance(children, list):
+        return []
+    return [child for child in children if isinstance(child, dict)]
 
 
 def _has_real_file(node: StageNode) -> bool:
-    return any(not deliverable.get("planned") for deliverable in node.get("deliverables") or [])
+    deliverables = node.get("deliverables")
+    if not isinstance(deliverables, list):
+        return False
+    return any(isinstance(deliverable, dict) and not deliverable.get("planned") for deliverable in deliverables)
 
 
 def _current_leaf_key(nodes: list[StageNode]) -> str | None:

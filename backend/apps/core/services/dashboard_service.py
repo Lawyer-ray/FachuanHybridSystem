@@ -194,7 +194,9 @@ def _upcoming_reminders(now: datetime, ctx: Any = None) -> list[dict[str, Any]]:
     # 安全审计（2026-10-19）：此前直接全表取前 20 条，暴露全所提醒 content 原文；
     # 接入提醒读范围过滤（可见案件/合同 + 本人创建的全局提醒，管理员全量）。
     # ctx 为 None（admin/首页内部调用）时不过滤，行为不变。
-    qs = scope_reminders_for_context(Reminder.objects.filter(due_at__lte=week_later), ctx).order_by("due_at")[:20]
+    qs = scope_reminders_for_context(Reminder.objects.filter(due_at__lte=week_later, is_completed=False), ctx).order_by(
+        "due_at"
+    )[:20]
     result = []
     for r in qs:
         result.append(
@@ -265,9 +267,13 @@ def _fee_stats(month_start: date, today: date, trend_start: date) -> tuple[Decim
 # ↓↓ 由 DashboardService 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _reminder_counts(now: datetime) -> dict[str, int]:
     """一次条件聚合查询同时获取 overdue 和 today 的提醒数量。"""
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    local_now = now if timezone.is_naive(now) else timezone.localtime(now)
+    today_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
     today_end = today_start + timedelta(days=1)
-    return Reminder.objects.filter(Q(due_at__lt=now) | Q(due_at__gte=today_start, due_at__lt=today_end)).aggregate(
+    return Reminder.objects.filter(
+        Q(due_at__lt=now) | Q(due_at__gte=today_start, due_at__lt=today_end),
+        is_completed=False,
+    ).aggregate(
         overdue_count=Count("id", filter=Q(due_at__lt=now)),
         today_count=Count("id", filter=Q(due_at__gte=today_start, due_at__lt=today_end)),
     )

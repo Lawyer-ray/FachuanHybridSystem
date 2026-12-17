@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
 from dataclasses import dataclass
 from typing import Any, ClassVar
+
+from django.db import connection, transaction
 
 from apps.contracts.models import Contract, ContractFolderBinding
 from apps.core.exceptions import ValidationException
@@ -37,6 +40,20 @@ _NAME_ILLEGAL_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _NAME_MAX_CHARS = 80
 # 同名去重的最多尝试次数（`<name>-2` … `<name>-51`），到顶就报错请人工给名字。
 _NAME_DEDUPE_LIMIT = 50
+
+
+def _acquire_folder_ensure_lock(root: Path, name: str) -> None:
+    """同一允许根下同名文件夹的「判空闲 → 建目录 → 写绑定」串行化。
+
+    事务级咨询锁（``pg_advisory_xact_lock``），必须在 ``transaction.atomic()`` 内调用。
+    非 PostgreSQL（本地 sqlite）跳过：没有咨询锁，由单进程测试覆盖。
+    """
+    if connection.vendor != "postgresql":
+        return
+    digest = hashlib.sha256(f"contracts:folder_ensure:{root}:{name}".encode()).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
 @dataclass(frozen=True)
@@ -155,11 +172,18 @@ class FolderBindingService(FolderBindingCrudService):
 
         clean_name = self._ensure_folder_name(name=name, contract=contract)
         root = self._ensure_writable_root()
-        target = self._dedupe_target_dir(parent=root, name=clean_name, contract_id=contract_id)
-        created = self._mkdir_if_absent(target)
-        # 落点复核：`resolve_under_allowed_roots` 会 resolve 符号链接并核对仍在允许根内
-        resolved = self.resolve_under_allowed_roots(str(target))
-        binding = self.create_binding(owner_id=contract_id, folder_path=str(resolved))
+        with transaction.atomic():
+            # 同名并发 ensure：咨询锁串行化「判空闲 → 建目录 → 写绑定」，后到者持锁后
+            # 重查绑定/目录再选下一个候选，避免两个合同绑定同一目录
+            _acquire_folder_ensure_lock(root, clean_name)
+            binding = self.get_binding(owner_id=contract_id)
+            if binding is not None:
+                return self._ensure_for_bound_folder(binding=binding, contract_id=contract_id)
+            target = self._dedupe_target_dir(parent=root, name=clean_name, contract_id=contract_id)
+            created = self._mkdir_if_absent(target)
+            # 落点复核：`resolve_under_allowed_roots` 会 resolve 符号链接并核对仍在允许根内
+            resolved = self.resolve_under_allowed_roots(str(target))
+            binding = self.create_binding(owner_id=contract_id, folder_path=str(resolved))
 
         logger.info(
             "contract_folder_binding_ensure_created",

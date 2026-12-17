@@ -378,8 +378,9 @@ def _refresh_red_links(project_code: str) -> int:
     reds = [item for item in intakes if item.red_against_number]
     if not reds:
         return 0
+    red_against_numbers = {str(item.red_against_number) for item in reds if item.red_against_number}
 
-    # 原蓝票号 → 已确认的 intake（配对骨架：只有被红票点名的原票才参与）
+    # 原蓝票号 → 已确认的 intake（是否被红票点名由配对处校验）
     confirmed_by_number: dict[str, InvoiceIntake] = {}
     for item in intakes:
         number = str(item.invoice_number or "")
@@ -402,7 +403,7 @@ def _refresh_red_links(project_code: str) -> int:
     for candidate in sorted(intakes, key=lambda item: item.pk):
         if candidate.red_against_number or candidate.status != InvoiceIntakeStatus.PENDING:
             continue
-        original = _find_supersede_target(candidate, confirmed_by_number)
+        original = _find_supersede_target(candidate, confirmed_by_number, red_against_numbers)
         if original is None:
             continue
         changed += _link_supersede(original, claimed, reissue=candidate)
@@ -466,12 +467,16 @@ def _link_supersede(original: InvoiceIntake, claimed: set[int], *, reissue: Invo
 
 
 def _find_supersede_target(
-    candidate: InvoiceIntake, confirmed_by_number: dict[str, InvoiceIntake]
+    candidate: InvoiceIntake,
+    confirmed_by_number: dict[str, InvoiceIntake],
+    red_against_numbers: set[str],
 ) -> InvoiceIntake | None:
     """找出一条「被红票点名、且金额与原票同符号同绝对值」的原票 intake。"""
     if candidate.total_amount is None or candidate.total_amount <= 0:
         return None
     for original in confirmed_by_number.values():
+        if str(original.invoice_number or "") not in red_against_numbers:
+            continue
         if original.project_code != candidate.project_code:
             continue
         if not _same_amount(original.total_amount, candidate.total_amount):

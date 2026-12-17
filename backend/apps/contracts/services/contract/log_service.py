@@ -22,7 +22,7 @@ def _to_dict(row: ContractLog) -> dict[str, Any]:
         "title": row.title,
         "content": row.content,
         "source_subfolder": row.source_subfolder,
-        "actor_name": getattr(row.actor, "name", "") or "",
+        "actor_name": str(row.actor) if row.actor is not None else "",
         "created_at": row.created_at,
     }
 

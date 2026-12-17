@@ -60,6 +60,9 @@ _KEY_PREFIX_TOKENS = {
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 _TOKEN_SPLIT = re.compile(r"[^a-z0-9]+")
 
+# 递归上限：防止超深嵌套触发 RecursionError；超过上限时 fail-closed 遮蔽，不再原样返回。
+_MAX_SCRUB_DEPTH = 64
+
 
 def _mask_match(match: re.Match[str]) -> str:
     groups = match.groups()
@@ -98,6 +101,12 @@ def looks_like_token(value: str) -> bool:
 def mask_value_for_key(key: str, value: Any) -> Any:
     if isinstance(value, str):
         return mask_secret(value)
+    if isinstance(value, dict):
+        return {k: mask_value_for_key(key, v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_value_for_key(key, v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(mask_value_for_key(key, v) for v in value)
     return value
 
 
@@ -121,11 +130,11 @@ def scrub_text(text: str) -> str:
 
 
 def scrub_obj(obj: Any, *, key_hint: str = "", depth: int = 0) -> Any:
-    if depth >= 6:
-        return obj
-
     if obj is None:
         return obj
+
+    if depth >= _MAX_SCRUB_DEPTH:
+        return mask_secret(obj) if isinstance(obj, str) else "***"
 
     if isinstance(obj, str):
         if looks_like_token(obj) or is_sensitive_key_name(key_hint):
@@ -135,8 +144,8 @@ def scrub_obj(obj: Any, *, key_hint: str = "", depth: int = 0) -> Any:
     if isinstance(obj, dict):
         scrubbed: dict[Any, Any] = {}
         for k, v in obj.items():
-            key_name = str(k).lower() if k is not None else ""
-            if key_name in _SENSITIVE_ATTR_NAMES or is_sensitive_key_name(key_name):
+            key_name = str(k) if k is not None else ""
+            if is_sensitive_key_name(key_name):
                 scrubbed[k] = mask_value_for_key(key_name, v)
             else:
                 scrubbed[k] = scrub_obj(v, key_hint=key_name, depth=depth + 1)
