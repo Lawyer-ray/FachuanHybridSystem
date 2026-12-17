@@ -39,7 +39,9 @@ class ContractValidator:
 
         if fee_mode is not None:
             validator = validators.get(fee_mode)
-            if validator:
+            if validator is None:
+                errors["fee_mode"] = "无效的收费模式"
+            else:
                 validator(data, errors)
 
         if errors:

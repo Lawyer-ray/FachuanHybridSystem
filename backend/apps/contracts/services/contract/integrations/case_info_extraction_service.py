@@ -16,6 +16,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from django.db import transaction
+
 logger = logging.getLogger(__name__)
 
 # 视为裁判文书的文件名关键词。
@@ -279,6 +281,7 @@ def _trim_notice_sentence(sentence: str, limit: int = 90) -> str:
     return sentence[:cut] + "…"
 
 
+@transaction.atomic
 def apply_case_info_to_contract(
     contract: Any,
     extractions: list[dict[str, Any]],

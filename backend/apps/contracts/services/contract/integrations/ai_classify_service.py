@@ -219,11 +219,22 @@ class ContractScanAIClassifyService:
             )
         normalized_scope = scope if scope in self._SCOPES else "unmatched"
 
-        ContractFolderScanSession.objects.filter(id=session.id).update(
+        # 上面的状态检查读的是事务外快照，并发的两个请求都能通过；用条件 UPDATE 做 CAS 抢占：
+        # 后到者命中 0 行 → 直接拒掉，不会各自 submit 一个任务、后写覆盖先写的分类结果并双倍
+        # 消耗 LLM 额度。
+        claimed = ContractFolderScanSession.objects.filter(
+            id=session.id,
+            status=ContractFolderScanStatus.COMPLETED,
+        ).update(
             status=ContractFolderScanStatus.CLASSIFYING,
             error_message="",
             updated_at=timezone.now(),
         )
+        if not claimed:
+            raise ValidationException(
+                message="仅扫描完成的会话可发起 AI 分类",
+                errors={"status": ContractFolderScanStatus.CLASSIFYING},
+            )
         try:
             task_id = build_task_submission_service().submit(
                 "apps.contracts.services.contract.integrations.ai_classify_service.run_contract_scan_ai_classify_task",

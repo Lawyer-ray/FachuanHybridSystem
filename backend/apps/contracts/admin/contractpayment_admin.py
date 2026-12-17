@@ -139,11 +139,16 @@ class ContractPaymentInline(BaseTabularInline):  # pragma: no cover
                         form.add_error("invoiced_amount", "开票金额不能大于收款金额")
                     else:
                         if float(inv) == 0:
-                            form.cleaned_data["invoice_status"] = InvoiceStatus.UNINVOICED
+                            status = InvoiceStatus.UNINVOICED
                         elif 0 < float(inv) < float(amt):
-                            form.cleaned_data["invoice_status"] = InvoiceStatus.INVOICED_PARTIAL
+                            status = InvoiceStatus.INVOICED_PARTIAL
                         else:
-                            form.cleaned_data["invoice_status"] = InvoiceStatus.INVOICED_FULL
+                            status = InvoiceStatus.INVOICED_FULL
+                        # FormSet.clean 在表单 _post_clean（把 cleaned_data 写进
+                        # form.instance）之后才执行；formset.save() 只保存 form.instance，
+                        # 因此两处都要写，否则推导出的开票状态不落库。
+                        form.cleaned_data["invoice_status"] = status
+                        form.instance.invoice_status = status
 
         FormSet.clean = clean_fs  # type: ignore[method-assign]
         return FormSet

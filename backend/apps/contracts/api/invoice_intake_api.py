@@ -385,25 +385,36 @@ def list_selectable_contracts(request: HttpRequest, search: str = "", limit: int
     与自动匹配共用同一套资格规则（``intake_eligibility.eligible_contract_qs``）——
     否则会出现"下拉里能选、但自动匹配永远不选"的自相矛盾。
     """
+    # exclude_fully_paid=False：与发票匹配器同口径（收满的项目也要能选，
+    # 否则“下拉里选不到、自动也不推”的项目就彻底不能开票了）
+    from django.utils import timezone
+
     from apps.contracts.services.payment.intake_service import selectable_contracts
     from apps.core.security import get_request_access_context
 
-    # exclude_fully_paid=False：与发票匹配器同口径（收满的项目也要能选，
-    # 否则“下拉里选不到、自动也不推”的项目就彻底不能开票了）
     ctx = get_request_access_context(request)
     rows = selectable_contracts(search=search, exclude_fully_paid=False, access_ctx=ctx)[: max(1, min(limit, 100))]
-    return [
-        {
-            "id": contract.pk,
-            "name": contract.name,
-            "fee_mode": contract.fee_mode,
-            "fixed_amount": _decimal_str(contract.fixed_amount),
-            "paid_total": _decimal_str(getattr(contract, "paid_total", None)),
-            "outstanding_amount": _decimal_str(getattr(contract, "outstanding_amount", None)),
-            "expires_note": getattr(contract, "expires_note", ""),
-        }
-        for contract in rows
-    ]
+    result: list[dict[str, Any]] = []
+    for contract in rows:
+        fixed = contract.fixed_amount
+        paid = getattr(contract, "paid_total", None)
+        outstanding = str(fixed - paid) if fixed is not None and paid is not None else None
+        expires_note = ""
+        end = getattr(contract, "end_date", None)
+        if end is not None and end < timezone.localdate():
+            expires_note = f"已于 {end.isoformat()} 到期"
+        result.append(
+            {
+                "id": contract.pk,
+                "name": contract.name,
+                "fee_mode": contract.fee_mode,
+                "fixed_amount": _decimal_str(fixed),
+                "paid_total": _decimal_str(paid),
+                "outstanding_amount": outstanding,
+                "expires_note": expires_note,
+            }
+        )
+    return result
 
 
 @router.post("/rescan", response=ScanOut)

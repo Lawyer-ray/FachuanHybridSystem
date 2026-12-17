@@ -84,10 +84,18 @@ class SupervisionCardExtractor:
                 original_material=material,
                 page_number=result["page_number"],
             )
+            if extracted_material is None:
+                # 识别到卡片但落库失败：不能回报 found=True，否则调用方以为已归档
+                return {
+                    "found": False,
+                    "page_number": result["page_number"],
+                    "material_id": None,
+                    "error": "保存监督卡材料失败",
+                }
             return {
                 "found": True,
                 "page_number": result["page_number"],
-                "material_id": extracted_material.id if extracted_material else None,
+                "material_id": extracted_material.id,
                 "error": None,
             }
         except Exception as e:
@@ -226,6 +234,7 @@ class SupervisionCardExtractor:
         """
         from django.core.files.base import ContentFile
 
+        rel_path: str | None = None
         try:
             # 确定归档清单编号 - 根据归档分类映射
             from .category_mapping import get_archive_category
@@ -253,31 +262,37 @@ class SupervisionCardExtractor:
             from apps.core.services import storage_service as storage
 
             # 先写新文件；覆盖更新时再删旧文件，避免旧文件残留累积
-            rel_path, _ = storage.save_uploaded_file(
+            new_rel_path, _ = storage.save_uploaded_file(
                 uploaded_file=ContentFile(pdf_content, name=filename),
                 rel_dir=f"{MediaEntity.CONTRACT_FINALIZED}/{contract.id}",
                 allowed_extensions=[".pdf"],
                 max_size_bytes=20 * 1024 * 1024,
             )
+            rel_path = new_rel_path
 
             if existing:
                 old_path = existing.file_path
-                existing.file_path = rel_path
+                existing.file_path = new_rel_path
                 existing.original_filename = filename
                 existing.save(update_fields=["file_path", "original_filename"])
-                if old_path and old_path != rel_path:
+                rel_path = None  # 已入库，失败时不再按孤儿文件清理
+                if old_path and old_path != new_rel_path:
                     storage.delete_media_file(old_path)
                 return existing
             else:
                 material = FinalizedMaterial.objects.create(
                     contract=contract,
-                    file_path=rel_path,
+                    file_path=new_rel_path,
                     original_filename=filename,
                     category=MaterialCategory.SUPERVISION_CARD,
                     archive_item_code=supervision_code,
                 )
+                rel_path = None  # 已入库，失败时不再按孤儿文件清理
                 return material
 
         except Exception:
+            # 落盘成功但 DB 写入失败时清理孤儿文件，避免磁盘残留
+            if rel_path:
+                storage.delete_media_file(rel_path)
             logger.exception("保存监督卡材料失败")
             return None

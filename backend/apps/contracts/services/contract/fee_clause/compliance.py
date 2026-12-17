@@ -93,6 +93,7 @@ def check_risk_fee_compliance(*, cause: str = "", case_type: str = "") -> dict[s
     Returns:
         ``{"blocked": bool, "reasons": [str], "suggest": str}``。未命中时 ``reasons`` 为空、
         ``suggest`` 为空串——**没有建议要提**，前端不该显示一段「建议改固定收费」的提示。
+        案由为空时无法关键词匹配，按 fail-closed 拦下并要求补全（不静默放行）。
     """
     normalized_cause = _normalize(cause)
     reasons: list[str] = []
@@ -108,6 +109,14 @@ def check_risk_fee_compliance(*, cause: str = "", case_type: str = "") -> dict[s
     if _normalize(case_type).lower() == "labor" and _LABOR_AREA_CODE not in hit_codes:
         labor_area = next(area for area in BANNED_RISK_FEE_AREAS if area.code == _LABOR_AREA_CODE)
         reasons.append(f"{labor_area.label}：案件类型为劳动仲裁（case_type=labor）")
+
+    if not reasons and not normalized_cause:
+        # 案由为空时关键词表无从匹配：宁可拦下要求补全，也不让禁区案件拿到风险代理条款。
+        return {
+            "blocked": True,
+            "reasons": ["未提供案由，无法确认是否属于风险代理禁区：请先补全案由后再起草"],
+            "suggest": "",
+        }
 
     blocked = bool(reasons)
     return {"blocked": blocked, "reasons": reasons, "suggest": _BLOCKED_SUGGEST if blocked else ""}
