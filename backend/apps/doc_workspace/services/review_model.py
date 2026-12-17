@@ -143,6 +143,9 @@ def reject(finding: Finding, *, reason_code: str, note: str = "", user: Any = No
 
 
 def mark_stale(finding: Finding) -> Finding:
+    if str(finding.status) == FindingStatus.STALE:
+        # 幂等：已失效再标失效不触发 STALE→STALE（ALLOWED 里没有自迁移）
+        return finding
     return transition(finding, FindingStatus.STALE)
 
 

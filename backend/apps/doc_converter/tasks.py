@@ -43,11 +43,12 @@ def run_conversion_job(job_id: str) -> None:  # pragma: no cover
             return
 
         # 将 source_file 复制到 source_dir（soffice 需要本地文件路径）
+        # 落盘文件名用 item.id，避免同名 original_name 落到同一路径互相覆盖
         doc_paths: list[str] = []
         item_path_map: dict[str, DocConverterItem] = {}
         for item in items:
             src = Path(item.source_file.path)
-            dest = storage.source_dir / item.original_name
+            dest = storage.source_dir / f"{item.id}{Path(item.original_name).suffix}"
             if not dest.exists():
                 dest.write_bytes(src.read_bytes())
             doc_paths.append(str(dest))
@@ -67,6 +68,7 @@ def run_conversion_job(job_id: str) -> None:  # pragma: no cover
                     status=DocConverterJobStatus.CANCELLED,
                     finished_at=timezone.now(),
                 )
+                _clear_removed_outputs(job_uuid, status=DocConverterJobStatus.CANCELLED, error="任务已取消")
                 storage.cleanup()
                 return
 
@@ -155,8 +157,17 @@ def run_conversion_job(job_id: str) -> None:  # pragma: no cover
             error_message=str(exc)[:4000],
             finished_at=timezone.now(),
         )
+        _clear_removed_outputs(job_uuid, status=DocConverterJobStatus.FAILED, error="任务失败，转换结果已清理")
         # 任务失败，清理上传的源文件和中间产物
         storage.cleanup()
+
+
+def _clear_removed_outputs(job_uuid: UUID, *, status: str, error: str) -> None:
+    """job_root 被清理后同步清空已完成项的产物引用，避免继续下发失效的下载链接。"""
+    DocConverterItem.objects.filter(
+        job_id=job_uuid,
+        status=DocConverterJobStatus.COMPLETED,
+    ).update(status=status, converted_file="", error=error)
 
 
 def _create_zip(storage: DocConverterStorage, name_map: dict[str, str] | None = None) -> None:

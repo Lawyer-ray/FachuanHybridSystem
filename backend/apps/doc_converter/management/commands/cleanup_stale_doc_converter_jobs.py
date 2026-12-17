@@ -7,6 +7,7 @@ from typing import Any
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
+from apps.core.dependencies.core import build_task_submission_service
 from apps.doc_converter.models import DocConverterJob, DocConverterJobStatus
 
 logger = logging.getLogger("apps.doc_converter")
@@ -25,8 +26,8 @@ class Command(BaseCommand):
         parser.add_argument(
             "--stale-max-age",
             type=int,
-            default=30,
-            help="卡住任务（pending/converting/packing）的最大保留时间（分钟），默认 30",
+            default=150,
+            help="卡住任务（pending/converting/packing）的最大保留时间（分钟），默认 150（须大于任务超时 7200 秒）",
         )
         parser.add_argument(
             "--dry-run",
@@ -73,9 +74,17 @@ class Command(BaseCommand):
         for job in stale_jobs:
             if dry_run:
                 self.stdout.write(f"[dry-run] 将删除卡住任务 {job.id} (状态={job.status}, 创建于 {job.created_at})")
-            else:
-                logger.info("cleanup_stuck_job: %s status=%s", job.id, job.status)
-                job.delete()
+                deleted += 1
+                continue
+            if job.task_id:
+                cancel_result = build_task_submission_service().cancel(job.task_id)
+                if cancel_result.get("running"):
+                    # 删除在跑任务的记录与目录会让 worker 继续写已删目录、产生孤儿文件
+                    logger.warning("cleanup_stuck_job_skipped_running: %s task=%s", job.id, job.task_id)
+                    self.stdout.write(self.style.WARNING(f"跳过仍在运行的任务 {job.id} (task={job.task_id})"))
+                    continue
+            logger.info("cleanup_stuck_job: %s status=%s", job.id, job.status)
+            job.delete()
             deleted += 1
 
         if dry_run:

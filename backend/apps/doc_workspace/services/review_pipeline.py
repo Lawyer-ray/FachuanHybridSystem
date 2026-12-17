@@ -73,6 +73,7 @@ from .review_prompt import (
     _JURISDICTION_TEXT,
     _STANCE_TEXT,
     CONSEQUENCE_TEXT,
+    CONTRACT_TEXT_LIMIT,
     RISK_SOURCE_TEXT,
     STAGE_TEXT,
     build_prompt,
@@ -173,6 +174,8 @@ def execute_run(run: ReviewRun, *, caller: LLMCaller | None = None, text: str | 
 
     from docx import Document
 
+    from apps.core.llm.exceptions import LLMError
+
     from .docx.text import full_text
 
     run.status = RunStatus.RUNNING
@@ -257,10 +260,11 @@ def execute_run(run: ReviewRun, *, caller: LLMCaller | None = None, text: str | 
                 evidence=evidence,
                 foreign=foreign,
                 escalated=escalated,
+                contract_truncated=len(text) > CONTRACT_TEXT_LIMIT,
             )
         review_model.finish_run(run, status=RunStatus.DONE)
-    except (RuntimeError, ValueError, TimeoutError, OSError, KeyError) as exc:
-        # 模型侧的错误（超时/返回不可解析/后端 5xx）必须落成 failed，
+    except (RuntimeError, ValueError, TimeoutError, OSError, KeyError, LLMError) as exc:
+        # 模型侧的错误（超时/返回不可解析/后端 5xx/凭据失败）必须落成 failed，
         # 而不是让轮次永远停在 running。编程错误不在这里吞。
         logger.warning("审查执行失败: run=%s", run.id, exc_info=True)
         review_model.finish_run(run, status=RunStatus.FAILED, error=str(exc))
@@ -277,6 +281,7 @@ def _persist_findings(
     evidence: Any,
     foreign: Any,
     escalated: int,
+    contract_truncated: bool = False,
 ) -> None:
     """把本轮结论与汇总写进库（事务内，**不含任何外部调用**）。
 
@@ -320,6 +325,8 @@ def _persist_findings(
         # 域外法查明：律师要能看到「这份合同的哪几条法条被查过、结论是什么」。
         # 一条引用都没查也算结论（「合同里没引外国法」本身就是有用的信息）。
         "foreign_law": {**foreign.to_summary(), "escalated": escalated},
+        # 超长合同只送审前 CONTRACT_TEXT_LIMIT 字符：标记进 summary，报告与前端可见
+        "contract_truncated": contract_truncated,
     }
     run.save(update_fields=["summary"])
 
@@ -449,6 +456,12 @@ def build_top_report(run: ReviewRun) -> str:
             f"- 已按三道闸过滤：格式类占比 {gates.get('format_ratio_after')}（上限 {FORMAT_RATIO_MAX}）、"
             f"主清单 {gates.get('kept')} 条（上限 {MAX_MAIN_ITEMS}）"
         )
+    if summary.get("contract_truncated"):
+        lines += [
+            "",
+            "## 合同超长提示",
+            f"- 合同全文超过 {CONTRACT_TEXT_LIMIT} 字符，仅前 {CONTRACT_TEXT_LIMIT} 字符送审，尾部条款未纳入本次审查。",
+        ]
 
     lines += [
         "",

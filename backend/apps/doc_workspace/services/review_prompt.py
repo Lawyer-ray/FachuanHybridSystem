@@ -10,9 +10,15 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ..models import Consequence, Jurisdiction, RiskSource, RuleClass, Stage, Stance
+
+logger = logging.getLogger(__name__)
+
+#: 单次送审的合同正文字符上限；超出部分不送模型，截断必须显式告知模型与用户。
+CONTRACT_TEXT_LIMIT = 120000
 
 #: 立场 → 提示词里的一句话（用 `dict[str, str]` 而不是 `Stance` 键，避免 mypy 的
 #: `.get(Stance, str)` 重载歧义）
@@ -100,6 +106,16 @@ def build_prompt(
     **标准是数据不是散文**：每条检查项单独列出来，模型逐条判定。这样
     「故意漏报」和「超范围发挥」都能被后面的闸拦住。
     """
+    truncated = len(contract_text) > CONTRACT_TEXT_LIMIT
+    if truncated:
+        logger.warning(
+            "合同全文 %d 字符超过提示词上限 %d，仅前 %d 字符送审（尾部 %d 字符未纳入）",
+            len(contract_text),
+            CONTRACT_TEXT_LIMIT,
+            CONTRACT_TEXT_LIMIT,
+            len(contract_text) - CONTRACT_TEXT_LIMIT,
+        )
+
     stance_text = _STANCE_TEXT.get(stance, "中立复核")
 
     rule_lines = []
@@ -150,6 +166,13 @@ def build_prompt(
     )
     persona = _JURISDICTION_TEXT.get(jurisdiction, _JURISDICTION_TEXT[Jurisdiction.CN])
     foreign_block = _FOREIGN_LAW_RULES if jurisdiction != Jurisdiction.CN else ""
+    truncation_block = (
+        "## 合同截断约束\n"
+        f"本次送审的合同正文超过 {CONTRACT_TEXT_LIMIT} 字符，只提供了**前 {CONTRACT_TEXT_LIMIT} 字符**，"
+        "尾部条款未进入本次审查。结论只基于实际给出的文本，**不得声称已审查全文**。\n\n"
+        if truncated
+        else ""
+    )
     system = (
         fmt
         + persona
@@ -157,6 +180,7 @@ def build_prompt(
         + f"本次立场：{stance_text}。\n"
         + f"合同类型：{contract_type or '通用'}。\n\n"
         + foreign_block
+        + truncation_block
         + "## 只报以下两类问题\n"
         "1. 会造成**经济损失**的（金额、违约金、赔偿、付款条件、结算方式）；\n"
         "2. 会造成**诉讼风险**的（管辖、仲裁、举证、解除、时效）。\n"
@@ -193,5 +217,10 @@ def build_prompt(
         + "## 审查标准库\n"
         + "\n".join(rule_lines)
     )
-    user = "## 合同全文\n" + contract_text[:120000]
+    user = "## 合同全文\n" + contract_text[:CONTRACT_TEXT_LIMIT]
+    if truncated:
+        user += (
+            f"\n\n【已截断】原文共 {len(contract_text)} 字符，仅前 {CONTRACT_TEXT_LIMIT} 字符送审，"
+            f"其余 {len(contract_text) - CONTRACT_TEXT_LIMIT} 字符未纳入本次审查。"
+        )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
