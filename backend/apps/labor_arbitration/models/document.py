@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVector, SearchVectorField
-from django.db import models
+from django.db import models, transaction
 
 from apps.core.filesystem.upload_paths import DatedUUIDPath, MediaEntity
 
@@ -97,43 +97,68 @@ class ArbitrationDocument(models.Model):
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         update_fields = kwargs.get("update_fields")
-        super().save(*args, **kwargs)
-        # 若 parsed_text 有值但 search_vector 为空，或刚刚更新了 parsed_text，则回填搜索向量
-        if self.parsed_text and (
-            not self.search_vector or (update_fields is not None and "parsed_text" in update_fields)
-        ):
-            # 使用数据库端函数构建搜索向量，保证一致
-            ArbitrationDocument.objects.filter(pk=self.pk).update(
-                search_vector=SearchVector("parsed_text", config="simple")
-            )
+        # 两次写同一事务：search_vector 回填失败时 parsed_text 不会半写落库
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            # 若 parsed_text 有值但 search_vector 为空，或刚刚更新了 parsed_text，则回填搜索向量
+            if self.parsed_text and (
+                not self.search_vector or (update_fields is not None and "parsed_text" in update_fields)
+            ):
+                # 使用数据库端函数构建搜索向量，保证一致
+                ArbitrationDocument.objects.filter(pk=self.pk).update(
+                    search_vector=SearchVector("parsed_text", config="simple")
+                )
+                # 回填内存值，避免同一实例后续 save 再次触发重复 UPDATE
+                self.search_vector = (
+                    ArbitrationDocument.objects.filter(pk=self.pk).values_list("search_vector", flat=True).get()
+                )
 
-    def trigger_parse(self, backend: str | None = None) -> str:
-        """提交文档解析任务，返回任务 ID。"""
+    def trigger_parse(self, backend: str | None = None) -> str | None:
+        """提交文档解析任务，返回任务 ID；已在解析中则返回 None。"""
         from apps.core.tasking import submit_task
 
-        task_id = submit_task(
-            "apps.labor_arbitration.tasks.parse_document",
-            self.id,
-            backend,
-            task_name=f"labor_parse_{self.id}",
-            timeout=600,
-        )
+        with transaction.atomic():
+            # 先条件占用状态再入队：并发点击只有一次入队；入队失败回滚状态；
+            # 入队后不再回写，worker 的终态不会被 stale save 覆盖回 processing。
+            updated = (
+                ArbitrationDocument.objects.filter(pk=self.pk)
+                .exclude(parse_status=ParseStatus.PROCESSING)
+                .update(parse_status=ParseStatus.PROCESSING)
+            )
+            if not updated:
+                logger.info("[劳动仲裁] 文书 %s 已在解析中，跳过重复提交", self.pk)
+                return None
+            task_id = submit_task(
+                "apps.labor_arbitration.tasks.parse_document",
+                self.id,
+                backend,
+                task_name=f"labor_parse_{self.id}",
+                timeout=600,
+            )
         self.parse_status = ParseStatus.PROCESSING
-        self.save(update_fields=["parse_status"])
         return task_id
 
-    def trigger_recrawl(self) -> str:
-        """提交「重试抓取图片」任务，返回任务 ID。"""
+    def trigger_recrawl(self) -> str | None:
+        """提交「重试抓取图片」任务，返回任务 ID；已在抓取中则返回 None。"""
         from apps.core.tasking import submit_task
 
-        task_id = submit_task(
-            "apps.labor_arbitration.tasks.recrawl_document",
-            self.id,
-            task_name=f"labor_recrawl_{self.id}",
-            timeout=600,
-        )
+        with transaction.atomic():
+            # 与 trigger_parse 同口径：先条件占用 crawling 再入队，入队后不再回写状态。
+            updated = (
+                ArbitrationDocument.objects.filter(pk=self.pk)
+                .exclude(crawl_status=DocumentCrawlStatus.CRAWLING)
+                .update(crawl_status=DocumentCrawlStatus.CRAWLING)
+            )
+            if not updated:
+                logger.info("[劳动仲裁] 文书 %s 已在抓取中，跳过重复提交", self.pk)
+                return None
+            task_id = submit_task(
+                "apps.labor_arbitration.tasks.recrawl_document",
+                self.id,
+                task_name=f"labor_recrawl_{self.id}",
+                timeout=600,
+            )
         self.crawl_status = DocumentCrawlStatus.CRAWLING
-        self.save(update_fields=["crawl_status"])
         return task_id
 
 

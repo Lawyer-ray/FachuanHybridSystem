@@ -12,11 +12,15 @@
 
 import io
 import logging
+import threading
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PIL import Image, ImageOps
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 logger = logging.getLogger("apps.image_rotation")
 
@@ -55,12 +59,23 @@ class ONNXOrientationService:
 
     def __init__(self, model_path: str | None = None):
         self._session = None
+        self._load_failed = False
+        self._load_lock = threading.Lock()
         self._model_path = model_path or str(MODEL_PATH)
 
     @property
-    def session(self) -> "ort.InferenceSession | None":  # type: ignore[name-defined]
+    def session(self) -> "ort.InferenceSession | None":
         """懒加载 ONNX 推理会话，本地无模型时自动从 HuggingFace Hub 下载"""
-        if self._session is None:
+        if self._session is not None:
+            return self._session
+        if self._load_failed:
+            return None
+        with self._load_lock:
+            # 并发首次调用只下载/加载一次；失败后缓存结果，避免每个请求都重试外部网络下载。
+            if self._session is not None:
+                return self._session
+            if self._load_failed:
+                return None
             try:
                 import onnxruntime as ort
 
@@ -68,6 +83,7 @@ class ONNXOrientationService:
                     self._download_from_hub()
 
                 if not Path(self._model_path).exists():
+                    self._load_failed = True
                     logger.error(
                         "ONNX 微调模型不存在: %s，请运行 ml-training/train_model.py 训练或检查网络连接",
                         self._model_path,
@@ -80,12 +96,14 @@ class ONNXOrientationService:
                 )
                 logger.info("ONNX 方向分类器加载成功: %s", self._model_path)
             except ImportError:
+                self._load_failed = True
                 logger.error("onnxruntime 未安装")
                 return None
             except Exception as e:
+                self._load_failed = True
                 logger.error("ONNX 模型加载失败: %s", e)
                 return None
-        return self._session
+            return self._session
 
     def _download_from_hub(self) -> None:
         """从 HuggingFace Hub 下载模型"""

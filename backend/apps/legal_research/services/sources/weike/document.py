@@ -289,6 +289,11 @@ class WeikeDocumentMixin:
             current_doc = (meta_payload or {}).get("currentDoc") or {}
             additional = current_doc.get("additionalFields") or {}
             html_content = str((html_payload or {}).get("content") or "")
+            if not current_doc and not html_content:
+                # 审计 B193-295：200 但 payload 为 {} 时不能当有效详情返回，
+                # 否则短路 DOM 兜底并被 cache_mixin 按 doc_id 缓存 6h。
+                errors.append(f"docId={doc_id} 元信息与正文均为空响应")
+                continue
             title = str(current_doc.get("title") or additional.get("title") or item.title_hint or "")
             case_digest = str(additional.get("caseDigest") or current_doc.get("summary") or "")
 
@@ -573,8 +578,16 @@ class WeikeDocumentMixin:
             if _response_status(doc_resp) != 200:
                 continue
 
+            headers = _response_headers(doc_resp)
+            content_type = str(headers.get("content-type") or headers.get("Content-Type") or "").lower()
             doc_bytes = _response_body(doc_resp)
-            if doc_bytes and len(doc_bytes) > 0:
+            # 审计 B193-577：与 PDF 分支同口径，按 content-type 或 Word 文件头
+            # （OLE2 旧版 .doc / ZIP 的 .docx）校验，避免把登录页/风控页/错误 JSON 当 .doc 落盘。
+            if doc_bytes and (
+                "word" in content_type
+                or doc_bytes.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+                or doc_bytes.startswith(b"PK\x03\x04")
+            ):
                 return doc_bytes, filename
 
         return None

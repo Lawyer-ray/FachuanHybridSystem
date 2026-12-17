@@ -1,9 +1,12 @@
 """Business logic services."""
 
+import hashlib
 import logging
 
 from asgiref.sync import sync_to_async
+from django.db import connection, transaction
 
+from apps.core.llm.exceptions import LLMError
 from apps.litigation_ai.models import EvidenceChunk
 
 from .evidence_draft_md_service import EvidenceDraftMdService, chunks_from_draft_segments
@@ -16,6 +19,21 @@ logger = logging.getLogger("apps.litigation_ai")
 # 负缓存标记的 extraction_method 值：解析出 0 chunk 的文件也落一行空标记，
 # 让下方的 exists() 命中——否则纯图片/空 PDF 每次检索都会重新跑 pymupdf+OCR
 EMPTY_EXTRACTION_METHOD = "no_text"
+
+
+def _acquire_ingest_lock(evidence_item_id: int) -> None:
+    """串行化同一证据的并发 ingest（事务级咨询锁，须在 transaction.atomic 内调用）。
+
+    唯一约束 (evidence_item, page_start) 覆盖不到 page_start=NULL 的 md 续块与
+    负缓存标记行（PG NULLS DISTINCT），且 exists() 与 bulk_create 之间有窗口，
+    不加锁会双写重复 chunk（B218-84）。
+    """
+    if connection.vendor != "postgresql":
+        return
+    digest = hashlib.sha256(f"evidence_rag_ingest:{evidence_item_id}".encode()).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
 class EvidenceRAGService:
@@ -63,7 +81,7 @@ class EvidenceRAGService:
             await sync_to_async(self._bulk_ingest)(item.id, chunks)
 
     def _bulk_ingest(self, evidence_item_id: int, chunks: list[dict]) -> None:
-        """按行数差打点入库：并发下靠 (evidence_item, page_start) 唯一约束 + ignore_conflicts 幂等。
+        """按行数差打点入库：并发下靠事务级咨询锁 + 锁内复查幂等，辅以唯一约束 + ignore_conflicts。
 
         bulk_create(ignore_conflicts=True) 不保证回填主键，创建数以入库前后行数差为准
         （并发方先落库时本方解析结果整批被跳过，created=0 属预期）。
@@ -81,9 +99,15 @@ class EvidenceRAGService:
         if not chunks:
             # 空 chunks 负缓存：page_start=None 与真实 chunk（恒 ≥1）不撞唯一约束
             to_create = [EvidenceChunk(evidence_item_id=evidence_item_id, extraction_method=EMPTY_EXTRACTION_METHOD)]
-        before = EvidenceChunk.objects.filter(evidence_item_id=evidence_item_id).count()
-        EvidenceChunk.objects.bulk_create(to_create, ignore_conflicts=True)
-        created = EvidenceChunk.objects.filter(evidence_item_id=evidence_item_id).count() - before
+        with transaction.atomic():
+            _acquire_ingest_lock(evidence_item_id)
+            # 锁内复查：并发方已先落库时整批跳过，避免 NULL page_start 行双写
+            if EvidenceChunk.objects.filter(evidence_item_id=evidence_item_id).exists():
+                logger.info("证据 chunk 入库: item=%s 解析=%d 新建=0（并发方已入库）", evidence_item_id, len(chunks))
+                return
+            before = EvidenceChunk.objects.filter(evidence_item_id=evidence_item_id).count()
+            EvidenceChunk.objects.bulk_create(to_create, ignore_conflicts=True)
+            created = EvidenceChunk.objects.filter(evidence_item_id=evidence_item_id).count() - before
         logger.info(
             "证据 chunk 入库: item=%s 解析=%d 新建=%d（0=并发方已入库或冲突跳过）",
             evidence_item_id,
@@ -92,17 +116,22 @@ class EvidenceRAGService:
         )
 
     def _attach_scores(self, results: list[tuple[EvidenceChunk, float]]) -> list[EvidenceChunk]:
-        """过滤无文本 chunk，并把检索相关性分回填到 ``chunk.score``。
+        """过滤无文本/无相似度的 chunk，并把检索相关性分回填到 ``chunk.score``。
 
         S23-16（2026-11-23 二轮审计）：原实现是
         ``[chunk for chunk, _score in results if ...]``——把 ``store.search`` 的分数直接丢在
         推导式里，调用方 ``EvidenceDigestService`` 读 ``getattr(chunk, "score", 0.0)``
         恒得 0.0（``EvidenceChunk`` 也没有 score 列）。现在把分挂到 chunk 实例上，
         只在本次检索结果内有效，不落库。
+
+        B218-28：维度不一致（历史哈希向量）或空向量时 ``cosine_similarity`` 恒 0.0，
+        这类 chunk 并非真命中，不能按主键序充当 top_k 结果。
         """
         chunks: list[EvidenceChunk] = []
         for chunk, score in results:
             if not (chunk.text or "").strip():
+                continue
+            if score <= 0.0:
                 continue
             chunk.score = score
             chunks.append(chunk)
@@ -112,7 +141,11 @@ class EvidenceRAGService:
         embedding_service = EvidenceEmbeddingService()
         store = EvidenceVectorStoreService()
 
-        query_emb = embedding_service.embed_texts([query])[0]
+        try:
+            query_emb = embedding_service.embed_texts([query])[0]
+        except LLMError:
+            logger.warning("查询向量化失败，跳过 RAG 检索", exc_info=True)
+            return []
 
         # 只物化轻字段（id/text）：embedding 是数十 KB 级 JSONField，原写法整表物化仅为
         # 判空。embedding 列 NOT NULL 且取值只会是 [] 或非空向量（upsert_embeddings 是
@@ -125,8 +158,12 @@ class EvidenceRAGService:
         )
         if missing_rows:
             missing_ids = [row[0] for row in missing_rows]
-            embs = embedding_service.embed_texts([row[1] for row in missing_rows])
-            store.upsert_embeddings(missing_ids, embs)
+            try:
+                embs = embedding_service.embed_texts([row[1] for row in missing_rows])
+            except LLMError:
+                logger.warning("证据向量化失败，跳过本批向量入库", exc_info=True)
+            else:
+                store.upsert_embeddings(missing_ids, embs)
 
         results = store.search(query_emb, evidence_item_ids=evidence_item_ids, top_k=top_k)
         return self._attach_scores(results)
@@ -136,8 +173,11 @@ class EvidenceRAGService:
         embedding_service = EvidenceEmbeddingService()
         store = EvidenceVectorStoreService()
 
-        query_emb = await sync_to_async(embedding_service.embed_texts)([query])
-        query_vec = query_emb[0]
+        try:
+            query_vec = (await sync_to_async(embedding_service.embed_texts)([query]))[0]
+        except LLMError:
+            logger.warning("查询向量化失败，跳过 RAG 检索", exc_info=True)
+            return []
 
         # 同步版 retrieve：只物化轻字段（id/text），避免整表物化大 embedding JSONField。
         # 负缓存标记行（空解析占位）无文本可向量化，排除掉。
@@ -149,8 +189,12 @@ class EvidenceRAGService:
         ]
         if missing_rows:
             missing_ids = [row[0] for row in missing_rows]
-            embs = await sync_to_async(embedding_service.embed_texts)([row[1] for row in missing_rows])
-            await sync_to_async(store.upsert_embeddings)(missing_ids, embs)
+            try:
+                embs = await sync_to_async(embedding_service.embed_texts)([row[1] for row in missing_rows])
+            except LLMError:
+                logger.warning("证据向量化失败，跳过本批向量入库", exc_info=True)
+            else:
+                await sync_to_async(store.upsert_embeddings)(missing_ids, embs)
 
         results = await sync_to_async(store.search)(query_vec, evidence_item_ids=evidence_item_ids, top_k=top_k)
         return self._attach_scores(results)

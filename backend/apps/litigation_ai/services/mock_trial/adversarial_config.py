@@ -11,6 +11,8 @@ from .types import AdversarialConfig
 
 ROLE_MAP: dict[str, str] = {"原告": "plaintiff", "被告": "defendant", "法官": "judge", "观看": "observer"}
 LEVEL_MAP: dict[str, str] = {"一审": "first", "二审": "second"}
+# 硬上限：每轮辩论最多 3 次 LLM 调用，防止配置文本填超大值造成无界外部调用/费用
+MAX_DEBATE_ROUNDS = 20
 
 
 def parse_adversarial_config(text: str, models: list[str]) -> AdversarialConfig:
@@ -41,7 +43,7 @@ def parse_adversarial_config(text: str, models: list[str]) -> AdversarialConfig:
             config.judge_model = resolve_model(val)
         elif "轮数" in key:
             try:
-                config.debate_rounds = max(3, int(val))
+                config.debate_rounds = min(MAX_DEBATE_ROUNDS, max(3, int(val)))
             except ValueError:
                 pass
         elif "角色" in key:

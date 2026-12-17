@@ -200,6 +200,10 @@ class InvoiceRecognitionService:
                     raw_text = self._process_pdf(abs_path)
                 else:
                     raw_text = self._process_image(abs_path)
+                if not raw_text.strip():
+                    # B273-204：PDF 文本层与 OCR 均失败/为空时 _process_pdf 返回 ""，
+                    # 不能 parse("") 后置 SUCCESS 产出字段全空的「识别成功」记录。
+                    raise ValidationException("未识别到发票内容，请确认文件未损坏或已加密")
 
                 parsed: ParsedInvoice = self._parser.parse(raw_text)
 

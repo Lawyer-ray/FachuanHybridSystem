@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from mcp_server.client import client
 
@@ -30,7 +30,11 @@ def get_client_related_items(client_id: int) -> dict[str, Any]:
     return client.get(f"/client/clients/{client_id}/related-items")  # type: ignore[no-any-return]
 
 
-def add_contract_party(contract_id: int, client_id: int, role: str = "PRINCIPAL") -> dict[str, Any]:
+def add_contract_party(
+    contract_id: int,
+    client_id: int,
+    role: Literal["PRINCIPAL", "BENEFICIARY", "OPPOSING"] = "PRINCIPAL",
+) -> dict[str, Any]:
     """给合同添加当事人（已存在则更新其角色）。
 
     Args:

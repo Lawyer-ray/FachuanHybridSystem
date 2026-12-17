@@ -18,15 +18,23 @@ logger = logging.getLogger("apps.legal_research")
 @receiver(post_delete, sender="legal_research.LegalResearchResult", dispatch_uid="cleanup_legal_research_pdf")
 def _cleanup_legal_research_pdf(sender: Any, instance: Any, **kwargs: Any) -> None:  # pragma: no cover
     """删除 LegalResearchResult 时清理 PDF 物理文件。"""
-    if instance.pdf_file:
+    pdf_file = instance.pdf_file
+    if not pdf_file:
+        return
+    result_id = instance.pk
+
+    def _delete_pdf_file() -> None:
         try:
-            transaction.on_commit(lambda f=instance.pdf_file: f.delete(save=False))  # type: ignore[misc]  # mypy 对带默认参 lambda 的推断限制
-            logger.info(
-                "已清理案例检索PDF文件",
-                extra={"result_id": instance.pk, "file_path": str(instance.pdf_file)},
-            )
+            pdf_file.delete(save=False)
         except Exception:
             logger.exception(
                 "清理案例检索PDF文件失败",
-                extra={"result_id": instance.pk},
+                extra={"result_id": result_id},
             )
+            return
+        logger.info(
+            "已清理案例检索PDF文件",
+            extra={"result_id": result_id, "file_path": str(pdf_file)},
+        )
+
+    transaction.on_commit(_delete_pdf_file)

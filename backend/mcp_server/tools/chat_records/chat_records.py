@@ -3,10 +3,23 @@
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any
 
 from mcp_server.client import client
 from mcp_server.tool_shaping import list_result
+
+#: 导出任务 ID 是 UUID（后端 ``ChatRecordExportTask.id`` 为 UUIDField）。
+#: ``task_id`` 会直接拼进 REST 路径，而 httpx 合并 URL 时会折叠 ``..`` 段——
+#: 未校验的任意字符串可借只读工具打到任意上游路径，必须按白名单形态收敛。
+_EXPORT_TASK_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+
+def _ensure_export_task_id(task_id: str) -> str:
+    """校验 ``task_id`` 为导出任务 UUID（``create_export`` 返回的 id），否则抛 ``ValueError``。"""
+    if not _EXPORT_TASK_ID_RE.fullmatch(task_id or ""):
+        raise ValueError(f"task_id 应为导出任务 UUID（create_export 返回的 id），收到：{task_id!r}")
+    return task_id
 
 
 def create_project(name: str) -> dict[str, Any]:
@@ -39,7 +52,8 @@ def create_export(project_id: int, export_type: str = "pdf") -> dict[str, Any]:
 
 def get_export_task(task_id: str) -> dict[str, Any]:
     """查询导出任务状态。status: pending/running/success/failed。"""
-    return client.get(f"/chat-records/exports/{task_id}")  # type: ignore[no-any-return]
+    safe_task_id = _ensure_export_task_id(task_id)
+    return client.get(f"/chat-records/exports/{safe_task_id}")  # type: ignore[no-any-return]
 
 
 def get_export_types() -> dict[str, Any]:
@@ -54,7 +68,8 @@ def get_export_statuses() -> dict[str, Any]:
 
 def download_export(task_id: str) -> dict[str, Any]:
     """下载导出任务的结果文件。返回 {filename, content_type, data_base64}。"""
-    content, filename, content_type = client.download(f"/chat-records/exports/{task_id}/download")
+    safe_task_id = _ensure_export_task_id(task_id)
+    content, filename, content_type = client.download(f"/chat-records/exports/{safe_task_id}/download")
     return {
         "filename": filename,
         "content_type": content_type,

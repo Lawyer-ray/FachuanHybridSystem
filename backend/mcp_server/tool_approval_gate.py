@@ -388,7 +388,7 @@ class ToolApprovalGateMiddleware:
         if mode == MODE_OFF or ctx.method != "tools/call":
             return await call_next(ctx)
         try:
-            return await self._guarded(ctx, call_next, mode)
+            decision = await self._guarded(ctx, mode)
         except Exception as exc:
             # fail-closed：不回滚成放行。审批链路自身坏了绝不能变成「无人闸门」。
             logger.warning(
@@ -402,25 +402,33 @@ class ToolApprovalGateMiddleware:
                 f"审批闸门异常（{exc.__class__.__name__}），工具 {short_tool_name(tool_name) or '?'} 未执行"
                 "（fail-closed：审批服务不可用期间一律拒绝）。请勿重复调用同一工具同一参数，待服务恢复后重试。"
             )
+        if decision is not None:
+            return decision
+        # ``call_next`` 必须在 try 之外：它抛出的 MCPError（参数校验失败、工具自身
+        # 业务错误）要原样上抛，不能被上面的 fail-closed 改写成「审批闸门异常」。
+        return await call_next(ctx)
 
     async def _guarded(
         self,
         ctx: ServerRequestContext[Any, Any],
-        call_next: CallNext,
         mode: str,
-    ) -> HandlerResult:
-        """分级 → 台账 → 审批 → 放行（拦截路径不碰 ``call_next``）。"""
+    ) -> HandlerResult | None:
+        """分级 → 台账 → 审批；返回 ``None`` 表示放行（由 ``__call__`` 调 ``call_next``）。
+
+        只做判断、不调 ``call_next``：拦截路径不碰它，放行路径的异常也不能被
+        fail-closed 分支误归因为闸门故障。
+        """
         tool_name, tool_args = _parse_tool_call(ctx.params)
         if not tool_name:
-            return await call_next(ctx)
+            return None
         # 注解显式传入：不能用 classify_risk 内部懒加载（事件循环里要起线程 join 10s）。
         level = classify_risk(tool_name, tool_args, annotations=annotations_for(tool_name))
         if level not in BLOCKING_LEVELS:
-            return await call_next(ctx)
+            return None
         short_name = short_tool_name(tool_name)
         if mode == MODE_DRY:
             logger.warning("[dry] 审批闸门只记录不拦截: tool=%s level=%s", short_name, level.value)
-            return await call_next(ctx)
+            return None
         # 第一优先：数据库台账（入口 A 批准的卡在这里兑付，两个入口共用一张）。
         dedupe = approval_dedupe_key(
             session_id=current_session_id() or None,
@@ -429,12 +437,12 @@ class ToolApprovalGateMiddleware:
         )
         if await _consume_db_grant(dedupe):
             logger.info("审批台账（DB）命中，直接放行: tool=%s", short_name)
-            return await call_next(ctx)
+            return None
         # 第二优先：本闸门自己发过的同一轮重试（Redis，含身份指纹）。
         key = grant_key(tool_name, tool_args)
         if _consume_grant(key):
             logger.info("审批台账（本轮重试）命中，直接放行: tool=%s", short_name)
-            return await call_next(ctx)
+            return None
         approved, approval_id, reason = await _await_approval(tool_name, tool_args)
         if not approved:
             logger.info(
@@ -465,7 +473,7 @@ class ToolApprovalGateMiddleware:
                 await _consume_db_grant(dedupe, approval_id=approval_id)
         _store_grant(key, approval_id)
         logger.info("审批通过，放行: tool=%s approval=%s", short_name, approval_id or "-")
-        return await call_next(ctx)
+        return None
 
 
 #: 进程级单例：幂等挂载的判据（与 ``tool_tier_gate`` 同一套做法）。

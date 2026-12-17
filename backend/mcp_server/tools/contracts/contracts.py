@@ -268,9 +268,12 @@ def update_contract(
         params["sync_cases"] = sync_cases
     if confirm_finance:
         params["confirm_finance"] = confirm_finance
+    # 该端点与 create 同形状：payload 与 new_payments 两个 body 参数，Ninja
+    # 要求嵌套 body（扁平 JSON 必 422 Field required: body.payload）。
+    body: dict[str, Any] = {"payload": contract_data}
     return client.put(  # type: ignore[no-any-return]
         f"/contracts/contracts/{contract_id}",
-        json=contract_data,
+        json=body,
         params=params,
     )
 

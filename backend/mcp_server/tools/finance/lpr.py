@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from mcp_server.client import client
+from mcp_server.tool_shaping import list_result
 
 #: 枚举取值与后端 InterestCalculateRequest 的 Literal 同源(逐值对账测试)。
 _RateModeL = Literal["lpr", "custom"]
@@ -19,21 +20,27 @@ _YearDaysL = Literal[360, 365, 0]
 def list_lpr_rates(
     start_date: Annotated[str | None, Field(description="起始日期(含),YYYY-MM-DD")] = None,
     end_date: Annotated[str | None, Field(description="截止日期(含),YYYY-MM-DD")] = None,
-    limit: Annotated[int, Field(description="最多返回条数(默认 60,全量 25KB 超截断线)", ge=1)] = 60,
+    limit: Annotated[int, Field(description="最多返回条数(默认 60,上限 60;全量 25KB 超截断线)", ge=1, le=60)] = 60,
 ) -> dict[str, Any]:
     """获取 LPR 利率列表（默认最近 60 条,全量实测 25KB 超截断线）。日期格式: YYYY-MM-DD。
 
     Args:
         start_date: 可选,起始日期(含),YYYY-MM-DD。
         end_date: 可选,截止日期(含),YYYY-MM-DD。
-        limit: 最多返回条数(默认 60;翻页语义见信封 truncated)。
+        limit: 最多返回条数(默认 60,上限 60)。
+
+    Returns:
+        信封 ``{total, items}``;截断时多 ``returned``/``truncated=True``
+        （``total`` 是下界,还有更多）,用 start_date/end_date 缩小范围再查。
     """
     params: dict[str, Any] = {"limit": limit + 1}  # limit+1 探测:知还有更多
     if start_date:
         params["start_date"] = start_date
     if end_date:
         params["end_date"] = end_date
-    return client.get("/lpr/rates", params=params)  # type: ignore[no-any-return]
+    payload: dict[str, Any] = client.get("/lpr/rates", params=params)
+    items = payload.get("items")
+    return list_result(items if isinstance(items, list) else [], limit=limit)
 
 
 def get_latest_lpr_rate() -> dict[str, Any]:

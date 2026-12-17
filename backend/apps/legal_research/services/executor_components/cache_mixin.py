@@ -6,6 +6,7 @@ import logging
 from types import SimpleNamespace
 from typing import Any
 
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.legal_research.services.sources import CaseDetail
 
 logger = logging.getLogger(__name__)
@@ -94,7 +95,7 @@ class ExecutorCacheMixin:
             from django.core.cache import cache
 
             cache.set(cache_key, payload, timeout=max(60, int(ttl_seconds)))
-        except (TypeError, ValueError):
+        except CACHE_ERRORS:
             logger.debug("写入案例详情缓存失败（已忽略）", exc_info=True)
             return
 

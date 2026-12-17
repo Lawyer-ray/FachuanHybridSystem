@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -138,11 +139,27 @@ class LegalResearchTuningConfig:
             semantic_vector_always_on=_get_bool(
                 config_service, "LEGAL_RESEARCH_SEMANTIC_VECTOR_ALWAYS_ON", cls.semantic_vector_always_on
             ),
+            # 审计 B194-138：模型名原没有任何读取路径，默认空串会让语义向量与
+            # ALWAYS_ON 开关一起静默失效；未显式配置时回退到平台配置的向量模型。
+            semantic_vector_model=_get_text_with_fallback(
+                config_service,
+                "LEGAL_RESEARCH_SEMANTIC_VECTOR_MODEL",
+                _default_semantic_vector_model,
+                max_len=128,
+            ),
             reranker_enabled=_get_bool(config_service, "LEGAL_RESEARCH_RERANKER_ENABLED", cls.reranker_enabled),
             reranker_model=_get_text(config_service, "LEGAL_RESEARCH_RERANKER_MODEL", cls.reranker_model, max_len=128),
             reranker_top_k=_get_int(config_service, "LEGAL_RESEARCH_RERANKER_TOP_K", cls.reranker_top_k, 1, 50),
             reranker_score_weight=_get_float(
                 config_service, "LEGAL_RESEARCH_RERANKER_SCORE_WEIGHT", cls.reranker_score_weight, 0.0, 1.0
+            ),
+            # 审计 B194-141：base_url 原没有任何读取路径且默认为空，
+            # create_reranker_from_tuning 恒返回 None；未显式配置时回退平台 base_url。
+            reranker_api_base_url=_get_text_with_fallback(
+                config_service,
+                "LEGAL_RESEARCH_RERANKER_API_BASE_URL",
+                _default_reranker_api_base_url,
+                max_len=256,
             ),
         )
 
@@ -200,3 +217,33 @@ def _get_text(config_service: _ConfigGetter, key: str, default: str, *, max_len:
     if not value:
         return default
     return value[:max_len]
+
+
+# ↓↓ 由 LegalResearchTuningConfig 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _get_text_with_fallback(
+    config_service: _ConfigGetter,
+    key: str,
+    fallback: Callable[[], str],
+    *,
+    max_len: int,
+) -> str:
+    value = str(config_service.get_value(key, "") or "").strip()
+    if value:
+        return value[:max_len]
+    return str(fallback() or "").strip()[:max_len]
+
+
+# ↓↓ 由 LegalResearchTuningConfig 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _default_semantic_vector_model() -> str:
+    """未显式配置语义向量模型时，回退到当前 AI 平台配置的向量模型。"""
+    from apps.core.llm.config import LLMConfig
+
+    return str(LLMConfig.get_openai_compatible_embedding_model() or "").strip()
+
+
+# ↓↓ 由 LegalResearchTuningConfig 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _default_reranker_api_base_url() -> str:
+    """未显式配置重排服务地址时，回退到当前 AI 平台的 base_url。"""
+    from apps.core.llm.config import LLMConfig
+
+    return str(LLMConfig.get_openai_compatible_base_url() or "").strip()

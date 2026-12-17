@@ -12,8 +12,6 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 
-from apps.litigation_ai.models import LitigationSession
-
 logger = logging.getLogger("apps.litigation_ai")
 
 
@@ -160,10 +158,8 @@ class LitigationDraftService:  # pragma: no cover
         }
 
     def _persist_draft(self, session_id: str, draft: dict[str, Any]) -> None:  # pragma: no cover
-        session = LitigationSession.objects.filter(session_id=session_id).first()
-        if not session:
-            return
-        metadata = session.metadata or {}
-        metadata["draft"] = draft
-        session.metadata = metadata
-        session.save(update_fields=["metadata"])
+        from ..flow.session_repository import LitigationSessionRepository
+
+        # 复用仓储的锁内 RMW（select_for_update 行锁），避免与并发的证据选择/目标等
+        # metadata 写入交错时整列覆盖丢更新
+        LitigationSessionRepository()._update_metadata_locked_sync(session_id, {"draft": draft})

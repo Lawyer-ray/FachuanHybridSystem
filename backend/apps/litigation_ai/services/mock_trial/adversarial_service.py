@@ -121,6 +121,9 @@ class AdversarialTrialService:  # pragma: no cover
             return None
         return await self._agent_speak(agent, prompt, send_cb, stage)
 
+    def _stage_spoken(self, stage: str, role: str) -> bool:  # pragma: no cover
+        return any(t["stage"] == stage and t["role"] == role for t in self.transcript)
+
     # ══════════════════════════════════════════════════
     # 庭审各阶段 — 严格按照民事诉讼法程序
     # ══════════════════════════════════════════════════
@@ -155,19 +158,26 @@ class AdversarialTrialService:  # pragma: no cover
             )
         await self._record_and_send(send_cb, JUDGE, text, "opening")
 
-    async def phase_2_identity_check(self, send_cb: Callable[..., Any]) -> None:  # pragma: no cover
-        """第二阶段：核实当事人身份."""
+    async def phase_2_identity_check(self, send_cb: Callable[..., Any]) -> bool:  # pragma: no cover
+        """第二阶段：核实当事人身份；轮到用户发言时返回 False（暂停等用户输入）."""
         await self._send_stage(send_cb, "identity_check", "核实当事人身份")
         await self._record_and_send(send_cb, JUDGE, JUDGE_IDENTITY_CHECK, "identity_check")
+        return await self._run_identity_check(send_cb)
 
+    async def _run_identity_check(self, send_cb: Callable[..., Any]) -> bool:  # pragma: no cover
         # 原告自报身份
         p_name, d_name = self._party_names()
-        p_prompt = f"请以原告代理人身份，向法庭报告委托人和代理人的基本信息。委托人：{p_name}。"
-        await self._wait_or_ai(self.plaintiff, p_prompt, send_cb, "identity_check") or ""
+        if not self._stage_spoken("identity_check", PLAINTIFF):
+            p_prompt = f"请以原告代理人身份，向法庭报告委托人和代理人的基本信息。委托人：{p_name}。"
+            if await self._wait_or_ai(self.plaintiff, p_prompt, send_cb, "identity_check") is None:
+                return False
 
         # 被告自报身份
-        d_prompt = f"请以被告代理人身份，向法庭报告委托人和代理人的基本信息。委托人：{d_name}。"
-        await self._wait_or_ai(self.defendant, d_prompt, send_cb, "identity_check") or ""
+        if not self._stage_spoken("identity_check", DEFENDANT):
+            d_prompt = f"请以被告代理人身份，向法庭报告委托人和代理人的基本信息。委托人：{d_name}。"
+            if await self._wait_or_ai(self.defendant, d_prompt, send_cb, "identity_check") is None:
+                return False
+        return True
 
     async def phase_3_rights_notice(self, send_cb: Callable[..., Any]) -> None:  # pragma: no cover
         """第三阶段：告知权利义务 + 询问回避."""
@@ -245,7 +255,7 @@ class AdversarialTrialService:  # pragma: no cover
         )
         return await self._wait_or_ai(self.judge, prompt, send_cb, "investigation")
 
-    async def phase_8_debate(self, send_cb: Callable[..., Any]) -> None:  # pragma: no cover
+    async def phase_8_debate(self, send_cb: Callable[..., Any]) -> bool:  # pragma: no cover
         """第八阶段：法庭辩论（多轮激烈对抗）."""
         await self._send_stage(send_cb, "debate", "法庭辩论")
         await self._record_and_send(send_cb, JUDGE, JUDGE_DEBATE_START, "debate")
@@ -272,7 +282,7 @@ class AdversarialTrialService:  # pragma: no cover
             )
             p_content = await self._wait_or_ai(self.plaintiff, p_prompt, send_cb, "debate")
             if p_content is None:
-                return  # 等用户
+                return False  # 等用户输入，暂停流程
 
             # 被告辩论
             d_prompt = (
@@ -282,7 +292,7 @@ class AdversarialTrialService:  # pragma: no cover
             )
             d_content = await self._wait_or_ai(self.defendant, d_prompt, send_cb, "debate")
             if d_content is None:
-                return
+                return False
             last_content = d_content
 
             # 法官每 2 轮追问
@@ -293,18 +303,26 @@ class AdversarialTrialService:  # pragma: no cover
                 )
                 j_content = await self._wait_or_ai(self.judge, j_prompt, send_cb, "debate")
                 if j_content is None:
-                    return
+                    return False
+        return True
 
-    async def phase_9_final_statement(self, send_cb: Callable[..., Any]) -> None:  # pragma: no cover
-        """第九阶段：最后陈述."""
+    async def phase_9_final_statement(self, send_cb: Callable[..., Any]) -> bool:  # pragma: no cover
+        """第九阶段：最后陈述；轮到用户发言时返回 False（暂停等用户输入）."""
         await self._send_stage(send_cb, "final_statement", "最后陈述")
         await self._record_and_send(send_cb, JUDGE, JUDGE_FINAL_STATEMENT, "final_statement")
+        return await self._run_final_statement(send_cb)
 
-        p_prompt = "请作为原告代理人作最后陈述，简明扼要地总结己方观点和诉讼请求。200字以内。"
-        await self._wait_or_ai(self.plaintiff, p_prompt, send_cb, "final_statement") or ""
+    async def _run_final_statement(self, send_cb: Callable[..., Any]) -> bool:  # pragma: no cover
+        if not self._stage_spoken("final_statement", PLAINTIFF):
+            p_prompt = "请作为原告代理人作最后陈述，简明扼要地总结己方观点和诉讼请求。200字以内。"
+            if await self._wait_or_ai(self.plaintiff, p_prompt, send_cb, "final_statement") is None:
+                return False
 
-        d_prompt = "请作为被告代理人作最后陈述，简明扼要地总结己方观点和抗辩意见。200字以内。"
-        await self._wait_or_ai(self.defendant, d_prompt, send_cb, "final_statement") or ""
+        if not self._stage_spoken("final_statement", DEFENDANT):
+            d_prompt = "请作为被告代理人作最后陈述，简明扼要地总结己方观点和抗辩意见。200字以内。"
+            if await self._wait_or_ai(self.defendant, d_prompt, send_cb, "final_statement") is None:
+                return False
+        return True
 
     async def phase_10_mediation(self, send_cb: Callable[..., Any]) -> None:  # pragma: no cover
         """第十阶段：法庭调解."""
@@ -349,68 +367,10 @@ class AdversarialTrialService:  # pragma: no cover
 
         # 第二阶段：核实身份
         await set_step(ctx.session_id, MockTrialStep.IDENTITY_CHECK)
-        await self.phase_2_identity_check(send_cb)
-
-        # 第三阶段：告知权利
-        await set_step(ctx.session_id, MockTrialStep.RIGHTS_NOTICE)
-        await self.phase_3_rights_notice(send_cb)
-
-        # 第四阶段：上诉请求（二审特有）
-        if self.is_second:
-            await set_step(ctx.session_id, MockTrialStep.APPEAL_STATEMENT)
-            result = await self.phase_4_appeal(send_cb)
-            if result is None:
-                return
-
-        # 第五阶段：原告陈述
-        await set_step(ctx.session_id, MockTrialStep.PLAINTIFF_STATEMENT)
-        p_statement = await self.phase_5_plaintiff_statement(send_cb)
-        if p_statement is None:
+        if not await self.phase_2_identity_check(send_cb):
             return
 
-        # 第六阶段：被告答辩
-        await set_step(ctx.session_id, MockTrialStep.DEFENDANT_RESPONSE)
-        d_response = await self.phase_6_defendant_response(send_cb, p_statement)
-        if d_response is None:
-            return
-
-        # 第七阶段：法庭调查
-        await set_step(ctx.session_id, MockTrialStep.COURT_INVESTIGATION)
-        investigation = await self.phase_7_investigation(send_cb)
-        if investigation is None:
-            return
-
-        # 第八阶段：法庭辩论
-        await set_step(ctx.session_id, MockTrialStep.COURT_DEBATE)
-        await self.phase_8_debate(send_cb)
-
-        # 第九阶段：最后陈述
-        await set_step(ctx.session_id, MockTrialStep.FINAL_STATEMENT)
-        await self.phase_9_final_statement(send_cb)
-
-        # 第十阶段：调解
-        await set_step(ctx.session_id, MockTrialStep.MEDIATION)
-        await self.phase_10_mediation(send_cb)
-
-        # 第十一阶段：总结
-        await set_step(ctx.session_id, MockTrialStep.COURT_SUMMARY)
-        await self.phase_11_summary(send_cb)
-
-        # 完成
-        await send_cb(
-            {
-                "type": "system_message",
-                "content": (
-                    f"✅ {level_label}庭审结束！共进行 {self.config.debate_rounds} 轮辩论。\n\n"
-                    f"原告模型：{self.config.plaintiff_model or '默认'}\n"
-                    f"被告模型：{self.config.defendant_model or '默认'}\n"
-                    f"法官模型：{self.config.judge_model or '默认'}\n\n"
-                    "回复 **导出报告** 可下载完整庭审报告。"
-                ),
-                "metadata": {"stage": "finished", "transcript": self.transcript},
-            }
-        )
-        await set_step(ctx.session_id, MockTrialStep.SUMMARY)
+        await self._continue_from_identity_check(ctx, send_cb, set_step)
 
     # ── 用户介入处理 ──
 
@@ -447,6 +407,48 @@ class AdversarialTrialService:  # pragma: no cover
             if d is None:
                 return
             await self._continue_from_defendant(ctx, send_cb, set_step)
+        elif step == MockTrialStep.IDENTITY_CHECK:
+            if not await self._run_identity_check(send_cb):
+                return
+            await self._continue_from_identity_check(ctx, send_cb, set_step)
+        elif step == MockTrialStep.FINAL_STATEMENT:
+            if not await self._run_final_statement(send_cb):
+                return
+            await self._continue_from_final_statement(ctx, send_cb, set_step)
+
+    async def _continue_from_identity_check(  # pragma: no cover
+        self, ctx: MockTrialContext, send_cb: Callable[..., Any], set_step: Callable[..., Any]
+    ) -> None:
+        # 第三阶段：告知权利
+        await set_step(ctx.session_id, MockTrialStep.RIGHTS_NOTICE)
+        await self.phase_3_rights_notice(send_cb)
+
+        # 第四阶段：上诉请求（二审特有）
+        if self.is_second:
+            await set_step(ctx.session_id, MockTrialStep.APPEAL_STATEMENT)
+            result = await self.phase_4_appeal(send_cb)
+            if result is None:
+                return
+
+        # 第五阶段：原告陈述
+        await set_step(ctx.session_id, MockTrialStep.PLAINTIFF_STATEMENT)
+        p_statement = await self.phase_5_plaintiff_statement(send_cb)
+        if p_statement is None:
+            return
+
+        # 第六阶段：被告答辩
+        await set_step(ctx.session_id, MockTrialStep.DEFENDANT_RESPONSE)
+        d_response = await self.phase_6_defendant_response(send_cb, p_statement)
+        if d_response is None:
+            return
+
+        # 第七阶段：法庭调查
+        await set_step(ctx.session_id, MockTrialStep.COURT_INVESTIGATION)
+        investigation = await self.phase_7_investigation(send_cb)
+        if investigation is None:
+            return
+
+        await self._continue_from_investigation(ctx, send_cb, set_step)
 
     async def _continue_from_defendant(  # pragma: no cover
         self, ctx: MockTrialContext, send_cb: Callable[..., Any], set_step: Callable[..., Any]
@@ -461,9 +463,16 @@ class AdversarialTrialService:  # pragma: no cover
         self, ctx: MockTrialContext, send_cb: Callable[..., Any], set_step: Callable[..., Any]
     ) -> None:
         await set_step(ctx.session_id, MockTrialStep.COURT_DEBATE)
-        await self.phase_8_debate(send_cb)
+        if not await self.phase_8_debate(send_cb):
+            return
         await set_step(ctx.session_id, MockTrialStep.FINAL_STATEMENT)
-        await self.phase_9_final_statement(send_cb)
+        if not await self.phase_9_final_statement(send_cb):
+            return
+        await self._continue_from_final_statement(ctx, send_cb, set_step)
+
+    async def _continue_from_final_statement(  # pragma: no cover
+        self, ctx: MockTrialContext, send_cb: Callable[..., Any], set_step: Callable[..., Any]
+    ) -> None:
         await set_step(ctx.session_id, MockTrialStep.MEDIATION)
         await self.phase_10_mediation(send_cb)
         await set_step(ctx.session_id, MockTrialStep.COURT_SUMMARY)
@@ -472,7 +481,13 @@ class AdversarialTrialService:  # pragma: no cover
         await send_cb(
             {
                 "type": "system_message",
-                "content": f"✅ {level_label}庭审结束！回复 **导出报告** 下载庭审报告。",
+                "content": (
+                    f"✅ {level_label}庭审结束！共进行 {self.config.debate_rounds} 轮辩论。\n\n"
+                    f"原告模型：{self.config.plaintiff_model or '默认'}\n"
+                    f"被告模型：{self.config.defendant_model or '默认'}\n"
+                    f"法官模型：{self.config.judge_model or '默认'}\n\n"
+                    "回复 **导出报告** 可下载完整庭审报告。"
+                ),
                 "metadata": {"stage": "finished", "transcript": self.transcript},
             }
         )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import ClassVar
 
-from django.db import models
+from django.db import models, transaction
 
 logger = logging.getLogger(__name__)
 
@@ -84,17 +84,23 @@ class ArbitrationDocumentSource(models.Model):
         """
         from apps.core.tasking import submit_task
 
-        if self.last_crawl_status == CrawlStatus.RUNNING:
-            logger.info("[劳动仲裁] 来源 %s 已在爬取中，跳过重复提交", self.id)
-            return None
-
-        task_id = submit_task(
-            "apps.labor_arbitration.tasks.crawl_source",
-            self.id,
-            limit,
-            task_name=f"labor_crawl_{self.id}",
-            timeout=1800,
-        )
+        with transaction.atomic():
+            # 先条件占用 RUNNING 再入队：并发触发仅一次入队；入队失败回滚状态；
+            # 入队后不再回写，worker 的终态不会被 stale save 覆盖回 running。
+            updated = (
+                ArbitrationDocumentSource.objects.filter(pk=self.pk)
+                .exclude(last_crawl_status=CrawlStatus.RUNNING)
+                .update(last_crawl_status=CrawlStatus.RUNNING)
+            )
+            if not updated:
+                logger.info("[劳动仲裁] 来源 %s 已在爬取中，跳过重复提交", self.pk)
+                return None
+            task_id = submit_task(
+                "apps.labor_arbitration.tasks.crawl_source",
+                self.id,
+                limit,
+                task_name=f"labor_crawl_{self.id}",
+                timeout=1800,
+            )
         self.last_crawl_status = CrawlStatus.RUNNING
-        self.save(update_fields=["last_crawl_status"])
         return task_id

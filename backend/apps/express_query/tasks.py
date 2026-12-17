@@ -254,6 +254,13 @@ def open_login_browser_task(lawyer_id: int, carrier_type: str) -> None:  # pragm
         logger.error("扫码任务：律师不存在", extra={"lawyer_id": lawyer_id})
         return
 
+    if carrier_type not in {"sf", "ems"}:
+        logger.error(
+            "扫码任务：不支持的承运商",
+            extra={"lawyer_id": lawyer_id, "carrier_type": carrier_type},
+        )
+        return
+
     session, _ = ExpressSession.objects.get_or_create(
         lawyer=lawyer,
         carrier_type=carrier_type,
@@ -262,18 +269,41 @@ def open_login_browser_task(lawyer_id: int, carrier_type: str) -> None:  # pragm
     async def _run() -> None:
         from apps.core.services.browser import create_browser_async
         from apps.core.services.browser.profiles import get_express_profile
-        from apps.express_query.services.browser_query.ems_auth_handler import (
-            ems_click_login_button,
-            ems_handle_agreement_and_wait,
-        )
 
         profile = get_express_profile(session.profile_key)
         async with create_browser_async(profile) as (page, _context):
-            await page.goto("https://www.11183.com.cn/?to=%2Fquery_express_delivery", wait_until="domcontentloaded")
-            await asyncio.sleep(2)
-            await ems_click_login_button(page)
-            await asyncio.sleep(1.5)
-            await ems_handle_agreement_and_wait(_context, page, timeout_seconds=300)
+            if carrier_type == "sf":
+                from apps.express_query.services.browser_query.browser_utils import click_first
+                from apps.express_query.services.browser_query.sf_query_handler import (
+                    SF_HOME_URL,
+                    _wait_for_sf_login,
+                    is_sf_logged_in,
+                )
+
+                await page.goto(SF_HOME_URL, wait_until="domcontentloaded")
+                await asyncio.sleep(2)
+                if not await is_sf_logged_in(page):
+                    await click_first(
+                        page,
+                        [
+                            "button:has-text('登录')",
+                            "a:has-text('登录')",
+                            ".login-btn",
+                        ],
+                    )
+                    logger.info("SF 登录页已打开，等待律师扫码", extra={"session_id": session.id})
+                    await _wait_for_sf_login(page)
+            else:
+                from apps.express_query.services.browser_query.ems_auth_handler import (
+                    ems_click_login_button,
+                    ems_handle_agreement_and_wait,
+                )
+
+                await page.goto("https://www.11183.com.cn/?to=%2Fquery_express_delivery", wait_until="domcontentloaded")
+                await asyncio.sleep(2)
+                await ems_click_login_button(page)
+                await asyncio.sleep(1.5)
+                await ems_handle_agreement_and_wait(_context, page, timeout_seconds=300)
 
     try:
         asyncio.run(_run())

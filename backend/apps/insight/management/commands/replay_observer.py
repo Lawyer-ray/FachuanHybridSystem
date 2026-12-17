@@ -66,8 +66,10 @@ class Command(BaseCommand):
                 case_id=case_id,
                 contract_id=contract_id,
                 limit=limit,
-                ascending=True,
+                ascending=False,
             )
+            # 先按 newest-first 取最近 limit 条，再反转为时间升序供 prompt 拼装
+            events.reverse()
 
         if not events:
             self.stdout.write("未查到任何事件（请先在前端操作或通过 --input-json 提供样本）。")

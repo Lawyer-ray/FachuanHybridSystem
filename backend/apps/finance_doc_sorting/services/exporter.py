@@ -96,7 +96,7 @@ class ExporterService:
         skipped: list[str] = []
 
         # 写入对账单
-        if group.statement and group.statement.image_data:
+        if group.statement:
             st = group.statement
             total_str = ""
             if st.total_amount is not None:
@@ -143,9 +143,6 @@ class ExporterService:
         folder = "未签名"
         skipped: list[str] = []
         for st in statements:
-            if not st.image_data:
-                logger.warning("跳过无图片数据的对账单: %s", st.filename)
-                continue
             ext = _get_ext(st.filename)
             total_str = ""
             if st.total_amount is not None:
@@ -187,7 +184,13 @@ def _write_image(zf: zipfile.ZipFile, path: str, data: str) -> bool:
     S01-03（2026-11-23 二轮审计）：原实现只打一条 warning 吞掉单张失败、返回值
     恒为 None，调用方无从得知丢了哪几张 → 现在由 `_write_or_skip` 汇总成
     `export_zip` 的 `warnings` / `success: False`。
+
+    B277-99：空 image_data 若继续 b64decode 会写出 0 字节条目并返回成功，
+    五条写入路径行为不一致 → 在此统一按失败处理，由 `_write_or_skip` 计入 skipped。
     """
+    if not data:
+        logger.warning("跳过空图片数据: %s", path)
+        return False
     try:
         raw = data.split(",", 1)[-1] if "," in data else data
         image_bytes = base64.b64decode(raw)
@@ -206,7 +209,7 @@ def _write_or_skip(zf: zipfile.ZipFile, path: str, data: str) -> list[str]:
 
 # ↓↓ 由 ExporterService 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _get_ext(filename: str) -> str:
-    if "." in filename:
+    if filename and "." in filename:
         return filename[filename.rfind(".") :]
     return ".jpg"
 

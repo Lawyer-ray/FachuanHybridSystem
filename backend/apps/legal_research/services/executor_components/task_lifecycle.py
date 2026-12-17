@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from typing import Any, TypeVar
 
 from django.db import close_old_connections
@@ -15,8 +16,25 @@ logger = logging.getLogger(__name__)
 # 归类说明：这是模块级单 worker 的 **sync 函数排队执行器**（排队的是 ORM 兜底
 # callable 而非协程），与 apps.core.infrastructure.sync_async_bridge 的协程桥
 # 不是同一问题域，故不纳入统一桥接收敛范围。
+_ORM_FALLBACK_TIMEOUT_SECONDS = 60
 _ORM_FALLBACK_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="legal-research-orm")
+_ORM_FALLBACK_EXECUTOR_LOCK = threading.Lock()
 _T = TypeVar("_T")
+
+
+def _isolate_stuck_orm_executor(stuck: ThreadPoolExecutor) -> None:
+    """隔离已超时卡住的单 worker 执行器：重建全局池，旧池丢弃不等待。
+
+    Python 无法强杀线程，卡住的 worker 只能留在旧池里；换新池后后续 ORM 调用
+    不再排在它后面连锁超时，旧池队列里未执行的任务被 cancel 快速失败（调用方
+    见 ``Future.cancelled()`` 会到新池重试）。
+    """
+    global _ORM_FALLBACK_EXECUTOR
+    with _ORM_FALLBACK_EXECUTOR_LOCK:
+        if _ORM_FALLBACK_EXECUTOR is not stuck:
+            return
+        _ORM_FALLBACK_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="legal-research-orm")
+    stuck.shutdown(wait=False, cancel_futures=True)
 
 
 class ExecutorTaskLifecycleMixin:
@@ -37,8 +55,30 @@ class ExecutorTaskLifecycleMixin:
                     close_old_connections()
 
             # 单 worker 执行器：无界等待会让共享该执行器的后续 ORM 调用全部挂死排队，
-            # 60s 超时让调用方（executor 的 except Exception → _mark_failed）能感知失败。
-            return _ORM_FALLBACK_EXECUTOR.submit(_wrapped).result(timeout=60)
+            # 60s 超时让调用方（executor 的 except Exception → _mark_failed）能感知失败；
+            # 超时后换新池隔离卡住的 worker，避免后续调用在其后排队连锁超时。
+            while True:
+                with _ORM_FALLBACK_EXECUTOR_LOCK:
+                    executor = _ORM_FALLBACK_EXECUTOR
+                    future = executor.submit(_wrapped)
+                try:
+                    return future.result(timeout=_ORM_FALLBACK_TIMEOUT_SECONDS)
+                except CancelledError:
+                    # 旧池因其他调用超时被隔离时，队列里尚未执行的本调用会被
+                    # cancel_futures 取消——到新池重试；operation 内部抛出的
+                    # CancelledError 则原样上抛（future.cancelled() 为 False）。
+                    if not future.cancelled():
+                        raise
+                    continue
+                except TimeoutError:
+                    if future.done():
+                        raise  # operation 自身抛的 TimeoutError，不是等待超时
+                    logger.error(
+                        "ORM 摆渡超时（%ss），隔离卡住的 worker 并重建执行器",
+                        _ORM_FALLBACK_TIMEOUT_SECONDS,
+                    )
+                    _isolate_stuck_orm_executor(executor)
+                    raise
         return operation()
 
     @classmethod

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.contrib import admin
 from django.db import transaction
@@ -16,6 +16,16 @@ from django.utils.safestring import SafeString, mark_safe
 from apps.message_hub.models import InboxMessage
 
 logger = logging.getLogger("apps.message_hub")
+
+if TYPE_CHECKING:
+    from apps.message_hub.services.inbox_sms_bridge import InboxSmsBridgeService
+
+
+def _get_inbox_sms_bridge_service() -> InboxSmsBridgeService:
+    """工厂函数：创建收件箱短信桥接服务实例（Admin 不直接实例化 Service）。"""
+    from apps.message_hub.services.inbox_sms_bridge import InboxSmsBridgeService
+
+    return InboxSmsBridgeService()
 
 
 @admin.register(InboxMessage)
@@ -85,7 +95,7 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
             ),
             path(
                 "<int:pk>/submit-to-sms/",
-                self.admin_site.admin_view(self._submit_to_sms_view),
+                self.admin_site.admin_view(self._submit_to_sms_request),
                 name="message_hub_submit_to_sms",
             ),
         ]
@@ -278,6 +288,12 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
         response["X-Content-Type-Options"] = "nosniff"
         return response
 
+    def _submit_to_sms_request(self, request: HttpRequest, pk: int) -> Any:  # pragma: no cover
+        """submit-to-sms 路由入口：写操作只接受 POST（GET 可被 <img> 诱导触发）。"""
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        return self._submit_to_sms_view(request, pk)
+
     def _submit_to_sms_view(self, request: HttpRequest, pk: int) -> Any:  # pragma: no cover
         """将收件箱消息的附件提交到短信处理流程（薄壳，业务在 InboxSmsBridgeService）"""
         from django.contrib import messages
@@ -285,7 +301,6 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
         from django.urls import reverse
 
         from apps.core.exceptions import ValidationException
-        from apps.message_hub.services.inbox_sms_bridge import InboxSmsBridgeService
 
         msg = InboxMessage.objects.filter(pk=pk).first()
         if msg is None:
@@ -293,7 +308,7 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
             return redirect("admin:message_hub_inboxmessage_changelist")
 
         try:
-            result = InboxSmsBridgeService().submit(msg)
+            result = _get_inbox_sms_bridge_service().submit(msg)
         except ValidationException as exc:
             # 无附件是现场最常见的一条，沿用原来那句人话；其余 code 直接透出原因
             text = "该消息没有可处理的附件文件" if exc.code == "NO_ATTACHMENTS" else str(exc.message)
