@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, cast
@@ -178,6 +179,7 @@ class SystemUpdateService:  # pragma: no cover
         )
         self._save_state(running_state)
 
+        terminal_state_saved = False
         try:
             self._append_step(steps, name="git_fetch", output=self._run_git(["fetch", "origin"]))
 
@@ -209,6 +211,7 @@ class SystemUpdateService:  # pragma: no cover
                 options={"enable_post_update_setup": effective_enable_post_update_setup},
             )
             self._save_state(success_state)
+            terminal_state_saved = True
             logger.info(
                 "system_update_success",
                 extra={
@@ -238,10 +241,35 @@ class SystemUpdateService:  # pragma: no cover
                 options={"enable_post_update_setup": effective_enable_post_update_setup},
             )
             self._save_state(error_state)
+            terminal_state_saved = True
             logger.exception("system_update_failed", extra={"run_id": run_id})
             raise
         finally:
-            self._release_lock(run_id)
+            try:
+                # 任何非 ExternalServiceError 的异常都不能把状态永久留在 running：
+                # 未写终态时在这里补 failed（sys.exc_info 取正在展开的异常，不新增宽捕获）。
+                if not terminal_state_saved:
+                    active_error = sys.exc_info()[1]
+                    failed_state = self._build_state(
+                        run_id=run_id,
+                        status="failed",
+                        message="系统更新失败，请检查执行日志。",
+                        triggered_by=triggered_by,
+                        q_task_id=q_task_id,
+                        started_at=started_at,
+                        finished_at=_now_iso(),
+                        steps=steps,
+                        error={
+                            "code": "UNEXPECTED_ERROR",
+                            "message": f"{type(active_error).__name__}: {active_error}",
+                            "details": {},
+                        },
+                        options={"enable_post_update_setup": effective_enable_post_update_setup},
+                    )
+                    logger.exception("system_update_unexpected_failed", extra={"run_id": run_id})
+                    self._save_state(failed_state)
+            finally:
+                self._release_lock(run_id)
 
     def get_state(self) -> dict[str, Any]:  # pragma: no cover
         """读取最新更新状态。"""

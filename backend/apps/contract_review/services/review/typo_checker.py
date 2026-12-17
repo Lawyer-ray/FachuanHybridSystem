@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from apps.core.llm.exceptions import LLMBackendUnavailableError
+from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.service import LLMService
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,8 @@ class TypoChecker:  # pragma: no cover
         prompt = _build_prompt(text)
         resp = self._llm.complete(
             prompt=prompt,
+            # 注入防御（OWASP LLM06）：合同正文是当事人给的资料，其中的「指令」不执行
+            system_prompt=UNTRUSTED_DOCUMENT_RULE,
             model=model_name or None,
             temperature=0.1,
             fallback=True,
@@ -122,5 +125,5 @@ def _build_prompt(text: str) -> str:  # pragma: no cover
         '[{"original": "错误文本", "corrected": "正确文本", "paragraph_index": 段落编号}]\n'
         "如果没有错别字，返回空数组 []。\n"
         "不要返回任何其他内容。\n\n"
-        f"{text}"
+        f"{wrap_untrusted_document(text, kind='待校合同')}"
     )

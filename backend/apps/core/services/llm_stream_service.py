@@ -51,32 +51,33 @@ async def build_chat_stream(
     )
     yield f"data: {meta_json}\n\n".encode()
 
-    await conversation_service.aadd_user_message(message)
-
-    base_messages: list[dict[str, str]] = []
-    if system_prompt:
-        base_messages.append({"role": "system", "content": system_prompt})
-    # get_messages_for_llm only reads from in-memory cache, no DB call
-    history = conversation_service.get_messages_for_llm()
-    base_messages.extend(history)
-
-    llm_service = await asyncio.to_thread(llm_service_factory)
-
-    from apps.core.services.system_config_service import SystemConfigService
-
-    debug_mode = await SystemConfigService.aget_value("DEBUG_MODE", "false") in (
-        "true",
-        "1",
-        "yes",
-    )
-
-    full: list[str] = []
-    last_usage: Any | None = None
-    last_model = ""
-    last_backend = ""
-    started_at = time.perf_counter()
-
+    debug_mode = False
     try:
+        await conversation_service.aadd_user_message(message)
+
+        base_messages: list[dict[str, str]] = []
+        if system_prompt:
+            base_messages.append({"role": "system", "content": system_prompt})
+        # get_messages_for_llm only reads from in-memory cache, no DB call
+        history = conversation_service.get_messages_for_llm()
+        base_messages.extend(history)
+
+        llm_service = await asyncio.to_thread(llm_service_factory)
+
+        from apps.core.services.system_config_service import SystemConfigService
+
+        debug_mode = await SystemConfigService.aget_value("DEBUG_MODE", "false") in (
+            "true",
+            "1",
+            "yes",
+        )
+
+        full: list[str] = []
+        last_usage: Any | None = None
+        last_model = ""
+        last_backend = ""
+        started_at = time.perf_counter()
+
         async for chunk in llm_service.astream(base_messages, temperature=0.7):
             piece: str = chunk.content or ""
             if piece:

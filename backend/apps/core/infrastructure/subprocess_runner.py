@@ -9,6 +9,25 @@ from typing import Any
 from apps.core.exceptions import ExternalServiceError
 from apps.core.security.scrub import scrub_text
 
+# popen 透传给 Popen 的参数白名单：executable/preexec_fn 等可脱离 allowed_programs
+# 白名单（executable 换实际程序、preexec_fn 执行任意代码），一律不开放。
+_ALLOWED_POPEN_KWARGS: frozenset[str] = frozenset(
+    {
+        "bufsize",
+        "stdin",
+        "stdout",
+        "stderr",
+        "close_fds",
+        "cwd",
+        "env",
+        "universal_newlines",
+        "start_new_session",
+        "encoding",
+        "errors",
+        "text",
+    }
+)
+
 
 @dataclass(frozen=True)
 class SubprocessOutput:
@@ -196,10 +215,20 @@ class SubprocessRunner:
                 code="SUBPROCESS_UNSAFE_OPTIONS",
                 errors={"command": scrub_text(str(args[0] if args else "")), "option": "shell"},
             )
+        unsafe_options = sorted(key for key in kwargs if key != "shell" and key not in _ALLOWED_POPEN_KWARGS)
+        if unsafe_options:
+            raise ExternalServiceError(
+                message="外部命令执行参数不安全",
+                code="SUBPROCESS_UNSAFE_OPTIONS",
+                errors={
+                    "command": scrub_text(str(args[0] if args else "")),
+                    "option": ",".join(unsafe_options),
+                },
+            )
         try:
             return subprocess.Popen(
                 args, **kwargs
-            )  # 安全：args 已通过 _validate_args 白名单校验，且明确拒绝 shell=True
+            )  # 安全：args 已过 _validate_args、kwargs 已过 _ALLOWED_POPEN_KWARGS 白名单且拒绝 shell=True
         except FileNotFoundError as e:
             raise ExternalServiceError(
                 message="外部命令不存在",

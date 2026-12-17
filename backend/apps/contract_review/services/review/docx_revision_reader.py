@@ -74,40 +74,39 @@ def extract_revisions(doc: DocumentType) -> list[DocxRevision]:
     results: list[DocxRevision] = []
 
     for idx, para in enumerate(body.iter(_qn("p"))):
-        dels: list[tuple[str, str, str]] = []  # (text, author, date)
-        inses: list[tuple[str, str, str]] = []
+        # 按文档顺序收修订元素；只有紧邻的「同作者、同时间」del→ins 才配成一条修改。
+        # 不能把段落里所有 del/ins 分列后按下标配对：纯插入在前或混合作者时会把
+        # 互不相关的删/插凑成一条，还会把作者归错。
+        events: list[tuple[str, str, str, str]] = []  # (tag, text, author, date)
         for child in para:
             if child.tag == _qn("del"):
-                dels.append((_run_text(child, is_delete=True), _author_of(child), _date_of(child)))
+                events.append(("del", _run_text(child, is_delete=True), _author_of(child), _date_of(child)))
             elif child.tag == _qn("ins"):
-                inses.append((_run_text(child, is_delete=False), _author_of(child), _date_of(child)))
+                events.append(("ins", _run_text(child, is_delete=False), _author_of(child), _date_of(child)))
 
-        if not dels and not inses:
-            continue
-
-        # 相邻配对：删除在前、插入在后（Word 与 DocxRevisionTool 都是这个顺序）
-        paired = min(len(dels), len(inses))
-        for i in range(paired):
-            d_text, d_author, _ = dels[i]
-            i_text, i_author, _ = inses[i]
-            results.append(
-                DocxRevision(
-                    original=d_text,
-                    suggested=i_text,
-                    author=i_author or d_author or "未知",
-                    paragraph_index=idx,
-                )
-            )
-        # 落单的删除（删了没补）与落单的插入（凭空加）各算一条
-        for d_text, d_author, _ in dels[paired:]:
-            if d_text.strip():
+        i = 0
+        while i < len(events):
+            kind, text, author, date = events[i]
+            nxt = events[i + 1] if i + 1 < len(events) else None
+            if kind == "del" and nxt is not None and nxt[0] == "ins" and nxt[2] == author and nxt[3] == date:
                 results.append(
-                    DocxRevision(original=d_text, suggested="", author=d_author or "未知", paragraph_index=idx)
+                    DocxRevision(
+                        original=text,
+                        suggested=nxt[1],
+                        author=nxt[2] or author or "未知",
+                        paragraph_index=idx,
+                    )
                 )
-        for i_text, i_author, _ in inses[paired:]:
-            if i_text.strip():
-                results.append(
-                    DocxRevision(original="", suggested=i_text, author=i_author or "未知", paragraph_index=idx)
-                )
+                i += 2
+                continue
+            # 落单的删除（删了没补）与落单的插入（凭空加）各算一条
+            if kind == "del":
+                if text.strip():
+                    results.append(
+                        DocxRevision(original=text, suggested="", author=author or "未知", paragraph_index=idx)
+                    )
+            elif text.strip():
+                results.append(DocxRevision(original="", suggested=text, author=author or "未知", paragraph_index=idx))
+            i += 1
 
     return [r for r in results if (r.original or r.suggested)]

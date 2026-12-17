@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import TYPE_CHECKING, Any
 
 from .anti_detection import AntiDetection, anti_detection
@@ -218,6 +218,7 @@ async def create_browser_async(  # pragma: no cover
             yield page, context
     else:
         # 原生 launch 的异步版本（Playwright）
+        from playwright.async_api import Error as PlaywrightError
         from playwright.async_api import async_playwright
 
         from .anti_detection import anti_detection
@@ -225,11 +226,18 @@ async def create_browser_async(  # pragma: no cover
 
         await ensure_browser_binary_async()
         pw = await async_playwright().start()
-        browser = await pw.chromium.launch(
-            headless=profile.headless,
-            proxy={"server": profile.proxy} if profile.proxy else None,
-            args=profile.launch_args or None,
-        )
+        launched = False
+        try:
+            browser = await pw.chromium.launch(
+                headless=profile.headless,
+                proxy={"server": profile.proxy} if profile.proxy else None,
+                args=profile.launch_args or None,
+            )
+            launched = True
+        finally:
+            if not launched:
+                with suppress(PlaywrightError, OSError, RuntimeError, TypeError, ValueError):
+                    await pw.stop()
 
         try:
             context_args = profile.to_context_args()
@@ -248,11 +256,13 @@ async def create_browser_async(  # pragma: no cover
             # macOS 补充指纹补丁
             await anti_detection.apply_macos_patches_async(page)
         except Exception:
-            # 浏览器已启动但初始化中途失败：先回收浏览器实例再抛出，避免泄漏
+            # 浏览器已启动但初始化中途失败：回收浏览器与 Playwright driver 再抛出，避免泄漏
             try:
                 await browser.close()
             except Exception:
                 logger.debug("中途失败时回收浏览器实例失败（已忽略）", exc_info=True)
+            with suppress(PlaywrightError, OSError, RuntimeError, TypeError, ValueError):
+                await pw.stop()
             raise
 
         try:
@@ -270,6 +280,8 @@ async def create_browser_async(  # pragma: no cover
                 await browser.close()
             except Exception:
                 logger.debug("关闭浏览器实例失败（已忽略）", exc_info=True)
+            with suppress(PlaywrightError, OSError, RuntimeError, TypeError, ValueError):
+                await pw.stop()
 
 
 __all__ = [

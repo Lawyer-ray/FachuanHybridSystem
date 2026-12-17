@@ -116,10 +116,14 @@ def search_inbox(
     from apps.core.security.admin_access import is_admin_user
     from apps.message_hub.models import InboxMessage
 
+    # 未认证调用方默认拒绝（与 contracts/contacts 对 None 返回空同口径）
+    if user is None:
+        return []
+
     qs: QuerySet = InboxMessage.objects.filter(Q(subject__icontains=q) | Q(sender__icontains=q)).order_by(
         "-received_at"
     )
-    if user is not None and not is_admin_user(user):
+    if not is_admin_user(user):
         qs = qs.filter(Q(source__credential__lawyer=user) | Q(source__credential__isnull=True) | Q(source__isnull=True))
     qs = qs[:limit]
     return [

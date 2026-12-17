@@ -17,12 +17,15 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Max
 
 from apps.contract_review.models.document_version import DocumentVersion, VersionKind
+from apps.contract_review.models.review_task import ReviewTask
 
 logger = logging.getLogger(__name__)
+
+_VERSION_NO_MAX_RETRIES = 3
 
 
 def _next_version_no(task_id: UUID) -> int:
@@ -34,7 +37,6 @@ def _latest(task_id: UUID) -> DocumentVersion | None:
     return DocumentVersion.objects.filter(task_id=task_id).order_by("-version_no").first()
 
 
-@transaction.atomic
 def record_version(
     *,
     task_id: UUID,
@@ -47,26 +49,46 @@ def record_version(
     """追加一个版本节点（接到当前最新版之后）。
 
     并发安全：`version_no` 有唯一约束，两个请求同时算到同一个号时
-    后者会 IntegrityError；外层调用方（保存回写 / 流水线）都会重试，
-    这里不自己吞异常——静默改号会让链错乱。
+    后者会 IntegrityError；这里重算最新父节点与序号后重试，重试耗尽才原样抛出。
+    外层调用方（保存回写 / 流水线）只 warning 后吞掉异常、不会重试，所以
+    重试必须在本函数内完成，否则并发保存会永久丢一个版本节点。
     """
-    parent = _latest(task_id)
-    v = DocumentVersion.objects.create(
-        task_id=task_id,
-        parent=parent,
-        kind=kind,
-        version_no=_next_version_no(task_id),
-        file_path=file_path or "",
-        file_name=file_name or "",
-        author=author or "",
-        note=note or "",
-    )
-    logger.info("版本链追加: task=%s V%d (%s) %s", task_id, v.version_no, kind, file_name or file_path)
-    return v
+    attempt = 0
+    while True:
+        version_no = 0
+        try:
+            with transaction.atomic():
+                parent = _latest(task_id)
+                version_no = _next_version_no(task_id)
+                v = DocumentVersion.objects.create(
+                    task_id=task_id,
+                    parent=parent,
+                    kind=kind,
+                    version_no=version_no,
+                    file_path=file_path or "",
+                    file_name=file_name or "",
+                    author=author or "",
+                    note=note or "",
+                )
+            logger.info("版本链追加: task=%s V%d (%s) %s", task_id, v.version_no, kind, file_name or file_path)
+            return v
+        except IntegrityError:
+            attempt += 1
+            # 只对 (task, version_no) 撞号重试；其它完整性错误（如 task 不存在）原样抛出
+            conflict = DocumentVersion.objects.filter(task_id=task_id, version_no=version_no).exists()
+            if attempt >= _VERSION_NO_MAX_RETRIES or not conflict:
+                raise
+            logger.warning("版本号并发冲突，重算后重试: task=%s V%d (第 %d 次)", task_id, version_no, attempt)
 
 
+@transaction.atomic
 def ensure_original_version(*, task_id: UUID, file_path: str, file_name: str = "") -> DocumentVersion | None:
-    """保证链头存在（客户来稿）。已存在则不动，避免重跑流水线重复建链头。"""
+    """保证链头存在（客户来稿）。已存在则不动，避免重跑流水线重复建链头。
+
+    并发安全：`(task, kind)` 没有唯一约束兜底，先锁住任务行把「查→建」串行化，
+    否则两个请求同时看不到链头会各建一条 ORIGINAL。
+    """
+    ReviewTask.objects.select_for_update().filter(pk=task_id).first()
     head = DocumentVersion.objects.filter(task_id=task_id, kind=VersionKind.ORIGINAL).first()
     if head is not None:
         return head

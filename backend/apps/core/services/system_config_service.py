@@ -326,5 +326,6 @@ class SystemConfigService:
                 "is_active": True,
             },
         )
-        self._clear_cache(key)
+        # 缓存清理推迟到事务提交后：提交前并发读会把旧值重新回填缓存
+        transaction.on_commit(lambda: self._clear_cache(key))
         return config

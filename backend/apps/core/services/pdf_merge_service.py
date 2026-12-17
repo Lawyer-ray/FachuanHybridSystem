@@ -12,7 +12,10 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
+from django.core.exceptions import SuspiciousFileOperation
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.base import ContentFile
+from django.db import DatabaseError
 
 from apps.core.exceptions import BusinessException, ValidationException
 from apps.core.exceptions.error_codes import FILE_CONVERSION_FAILED, PDF_MERGE_FAILED
@@ -156,12 +159,26 @@ class PDFMergeWorkflowBase:
                 ) from e
 
     def _save_merged_pdf(self, evidence_list: _EvidenceLike, file_name: str, pdf_with_pages: bytes) -> None:
-        if evidence_list.merged_pdf:
+        old_file = evidence_list.merged_pdf
+        old_name = old_file.name if old_file else None
+        total_pages = self.get_pdf_page_count(io.BytesIO(pdf_with_pages))
+        new_name: str | None = None
+        try:
+            evidence_list.merged_pdf.save(file_name, ContentFile(pdf_with_pages))
+            new_name = evidence_list.merged_pdf.name
+            evidence_list.total_pages = total_pages
+            evidence_list.save(update_fields=["merged_pdf", "total_pages", "updated_at"])
+        except (OSError, DatabaseError, DjangoValidationError, SuspiciousFileOperation, ValueError):
+            # 新文件落盘/写库失败：只回收本次新文件并还原旧文件名，旧文件从未被删。
+            if new_name is not None and new_name != old_name:
+                with contextlib.suppress(Exception):
+                    old_file.storage.delete(new_name)
+            evidence_list.merged_pdf = old_name
+            raise
+        # 写库成功后再删旧文件；新旧同名（存储就地覆盖）时不能删。
+        if old_name and old_name != new_name:
             with contextlib.suppress(Exception):
-                evidence_list.merged_pdf.delete(save=False)
-        evidence_list.merged_pdf.save(file_name, ContentFile(pdf_with_pages))
-        evidence_list.total_pages = self.get_pdf_page_count(io.BytesIO(pdf_with_pages))
-        evidence_list.save(update_fields=["merged_pdf", "total_pages", "updated_at"])
+                old_file.storage.delete(old_name)
 
     def _cleanup_temp_files(self, temp_files: list[Any]) -> None:  # pragma: no cover
         for temp_file in temp_files:

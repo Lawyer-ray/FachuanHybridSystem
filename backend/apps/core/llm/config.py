@@ -381,11 +381,25 @@ class LLMConfig:
 
     @classmethod
     def _get_llm_providers(cls) -> list[OpenAIProviderConfig]:
-        """读取启用中的 AI 平台（LLMProvider）配置，带 TTL 缓存。"""
+        """读取启用中的 AI 平台（LLMProvider）配置，带 TTL 缓存。
+
+        在 async 上下文（事件循环线程）里直接读同步 ORM 会被
+        SynchronousOnlyOperation 拦下并被服务层吞成空列表写入 60s 缓存，
+        故检测到运行中事件循环时把这次同步读取隔离到独立线程执行。
+        """
         try:
             from apps.core.services.llm_provider_service import LLMProviderService
 
-            return LLMProviderService.get_providers()
+            try:
+                import asyncio
+
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return LLMProviderService.get_providers()
+
+            from apps.core.infrastructure.sync_async_bridge import run_sync_isolated
+
+            return run_sync_isolated(LLMProviderService.get_providers)
         except Exception:
             logger.warning("[LLMConfig] 读取 AI 平台配置失败", exc_info=True)
             return []

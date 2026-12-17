@@ -29,6 +29,8 @@ class BaoquanTokenService:  # pragma: no cover
 
         if credential_id:
             credential = await sync_to_async(organization_service.get_credential)(credential_id)
+            if lawyer_id is not None and credential.lawyer_id != lawyer_id:
+                raise TokenError("无权使用该法院凭证")
         else:
             if not lawyer_id:
                 raise TokenError("未指定当前用户,无法获取一张网账号")

@@ -6,7 +6,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable
 
 from apps.core.exceptions import ValidationException
@@ -249,11 +249,13 @@ class BoundFolderScanService:
         raise ValidationException(message="不支持的扫描领域", code="UNSUPPORTED_SCAN_DOMAIN", errors={"domain": domain})
 
     def _deduplicate_files(self, files: list[Path]) -> list[dict[str, Any]]:
-        grouped: dict[str, list[dict[str, Any]]] = {}
+        grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for file_path in files:
             stem = file_path.stem
             version = self._parse_version(stem)
-            group_key = _normalize_group_key(version.base_name)
+            # 同名文件只在同一父目录内视为同文档的不同版本；不同子目录的同名文件
+            # （如 1-一审/证据目录.pdf 与 2-二审/证据目录.pdf）是两个独立文书。
+            group_key = (file_path.parent.as_posix(), _normalize_group_key(version.base_name))
             grouped.setdefault(group_key, []).append(
                 {
                     "path": file_path,
@@ -374,11 +376,12 @@ class BoundFolderScanService:
 
     def _deduplicate_scanned_files(self, files: list) -> list[dict[str, Any]]:
         """Deduplicate ScannedFile objects using the same logic as local dedup."""
-        grouped: dict[str, list[dict[str, Any]]] = {}
+        grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for scanned in files:
             stem = scanned.stem
             version = self._parse_version(stem)
-            group_key = _normalize_group_key(version.base_name)
+            parent_dir = PurePosixPath(str(scanned.as_posix or "")).parent.as_posix()
+            group_key = (parent_dir, _normalize_group_key(version.base_name))
             grouped.setdefault(group_key, []).append(
                 {
                     "scanned": scanned,
