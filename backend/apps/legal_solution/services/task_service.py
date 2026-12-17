@@ -41,11 +41,23 @@ class SolutionTaskService:
         from apps.legal_solution.models import SectionStatus, SolutionSection
 
         section = SolutionSection.objects.select_related("task").get(id=section_id)
-        if section.status == SectionStatus.GENERATING:
+        # 检查与置 GENERATING 合并为单条条件 UPDATE，避免检查-生成之间的并发 TOCTOU
+        claimed = (
+            SolutionSection.objects.filter(id=section_id)
+            .exclude(status=SectionStatus.GENERATING)
+            .update(status=SectionStatus.GENERATING, updated_at=timezone.now())
+        )
+        if not claimed:
             raise ValueError("该段落正在生成中，请稍后再试")
+        # 以落库占位后的版本号为准，避免并发完成时基于旧 version 自增
+        section.refresh_from_db(fields=["status", "version"])
 
         generator = SolutionGenerator()
         generator.regenerate_section(section, feedback)
+
+        section.refresh_from_db(fields=["status"])
+        if section.status != SectionStatus.COMPLETED:
+            raise ValueError("段落生成失败，请稍后重试")
 
         # 重新组装 HTML，清除旧 PDF
         task = section.task

@@ -1,13 +1,8 @@
 """Business logic services."""
 
-import hashlib
-import logging
-import math
 from typing import Any
 
 from apps.core.interfaces import ServiceLocator
-
-logger = logging.getLogger("apps.litigation_ai")
 
 
 class EvidenceEmbeddingService:  # pragma: no cover
@@ -20,23 +15,13 @@ class EvidenceEmbeddingService:  # pragma: no cover
             self._llm_service = ServiceLocator.get_llm_service()
         return self._llm_service
 
-    def embed_texts(self, texts: list[str], dims: int = 256) -> list[list[float]]:  # pragma: no cover
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:  # pragma: no cover
+        """在线向量化；失败直接抛出 LLM 异常，不再静默回退本地哈希向量。
+
+        本地 md5 哈希向量与在线嵌入的维度/语义空间均不同：一旦落库，在线查询向量
+        与它 cosine 恒 0.0，检索会按主键序返回 top_k 条假结果，且 embedding 非空后
+        不会重嵌（B218-28）。失败由调用方 EvidenceRAGService 显式降级。
+        """
         if not texts:
             return []
-        try:
-            return self.llm_service.embed_texts(texts=texts, backend="openai_compatible", fallback=False)  # type: ignore[no-any-return]
-        except Exception:
-            logger.warning("在线向量化失败，回退本地哈希向量", exc_info=True)
-        return [self._hash_embed(t, dims=dims) for t in texts]
-
-    def _hash_embed(self, text: str, dims: int = 256) -> list[float]:  # pragma: no cover
-        vec = [0.0] * dims
-        tokens = [t for t in (text or "").split() if t]
-        if not tokens:
-            return vec
-        for tok in tokens:
-            h = hashlib.md5(tok.encode("utf-8"), usedforsecurity=False).hexdigest()
-            idx = int(h[:8], 16) % dims
-            vec[idx] += 1.0
-        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-        return [v / norm for v in vec]
+        return self.llm_service.embed_texts(texts=texts, backend="openai_compatible", fallback=False)  # type: ignore[no-any-return]

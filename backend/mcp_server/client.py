@@ -257,7 +257,16 @@ class FachuanClient:
 
     def delete(self, path: str, **kwargs: Any) -> Any:
         abort_if_cancelled("DELETE", path)
-        resp = self._guard_transport(lambda: self._http.delete(path, headers=self._headers(), **kwargs), "DELETE", path)
+        if "json" in kwargs or "data" in kwargs or "content" in kwargs:
+            # httpx.Client.delete() 没有请求体参数（0.29 只收 params/headers 等），
+            # 需要 DELETE + JSON body 的端点（如按分类批量删除材料）只能走通用 request()。
+            resp = self._guard_transport(
+                lambda: self._http.request("DELETE", path, headers=self._headers(), **kwargs), "DELETE", path
+            )
+        else:
+            resp = self._guard_transport(
+                lambda: self._http.delete(path, headers=self._headers(), **kwargs), "DELETE", path
+            )
         return self._handle(resp)
 
     def patch(self, path: str, **kwargs: Any) -> Any:

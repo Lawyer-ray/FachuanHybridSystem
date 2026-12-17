@@ -36,12 +36,16 @@ class ClientUploadLinkAdmin(admin.ModelAdmin):
         "token_hash",
         "created_by",
         "contract",
+        "folder_mode",
+        "target_subpath",
+        "status",
         "expires_at",
         "quota_total_bytes",
         "quota_max_packs",
         "used_bytes",
         "pack_count",
         "last_uploaded_at",
+        "uploaded_files",
         "created_at",
         "updated_at",
     )
@@ -54,6 +58,9 @@ class ClientUploadLinkAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         return False  # 链接必须由律师在业务端生成（token 明文只在创建响应出现一次）
+
+    def has_change_permission(self, request: HttpRequest, obj: Any = None) -> bool:
+        return False  # 只读：状态/字段变更必须走业务端 create/revoke/rotate 服务层
 
     @admin.action(description="作废选中链接")
     def action_revoke(self, request: HttpRequest, queryset: Any) -> None:

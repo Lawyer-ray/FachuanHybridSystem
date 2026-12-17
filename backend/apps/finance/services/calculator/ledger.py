@@ -10,7 +10,12 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from apps.finance.services.calculator.accrual import accrue
-from apps.finance.services.calculator.mortgage_models import PAYMENT_TYPE_PREPAYMENT, AllocationDetail, _Lot
+from apps.finance.services.calculator.mortgage_models import (
+    COMPOUND_METHOD_FLAT,
+    PAYMENT_TYPE_PREPAYMENT,
+    AllocationDetail,
+    _Lot,
+)
 from apps.finance.services.calculator.schedule import reschedule
 
 if TYPE_CHECKING:
@@ -65,7 +70,17 @@ def pay_toward(sim: Simulation, key: str, amount: Decimal, pay_date: date, alloc
                 alloc.interest_by_due[lot.due_date] = alloc.interest_by_due.get(lot.due_date, Decimal("0")) + take
                 remaining -= take
     elif key == "compound":
-        outstanding = sim.compound_accrued_total + sim.penalty_compound_total - sim.compound_paid
+        if sim.compound_method == COMPOUND_METHOD_FLAT:
+            # B253-67：flat 模式 accrual 只累计积数（compound_interest_accrued /
+            # penalty_compound_accrued），可冲额需按收取时罚息利率折算（同 claim.py）
+            flat_rate = (
+                sim.resolver.eff_penalty_annual(pay_date, sim.first_penalty_start)
+                / Decimal("100")
+                / Decimal(sim.year_days)
+            )
+            outstanding = (sim.compound_interest_accrued + sim.penalty_compound_accrued) * flat_rate - sim.compound_paid
+        else:
+            outstanding = sim.compound_accrued_total + sim.penalty_compound_total - sim.compound_paid
         take = min(remaining, outstanding)
         if take > 0:
             sim.compound_paid += take

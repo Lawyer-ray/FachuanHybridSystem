@@ -10,7 +10,6 @@ from __future__ import annotations
 Requirements: 1.2
 """
 import logging
-from typing import cast
 
 logger = logging.getLogger("apps.litigation_ai")
 
@@ -103,9 +102,39 @@ def get_system_prompt(
     return prompt
 
 
+def _query_prompt_config(document_type: str | None) -> str | None:
+    """同步查询 SystemConfig 中的提示词配置（ORM 必须在非事件循环线程执行）。"""
+    from apps.core.models import SystemConfig
+
+    # 尝试加载特定类型的提示词
+    if document_type:
+        key = f"LITIGATION_AGENT_PROMPT_{document_type.upper()}"
+        config = SystemConfig.objects.filter(key=key, is_active=True).first()
+        if config and config.value:
+            return config.value
+
+    # 加载通用提示词
+    config = SystemConfig.objects.filter(
+        key="LITIGATION_AGENT_SYSTEM_PROMPT",
+        is_active=True,
+    ).first()
+
+    if config and config.value:
+        return config.value
+
+    return None
+
+
 def _load_prompt_from_db(document_type: str | None = None) -> str | None:
     """
     从数据库加载提示词模板
+
+    async 上下文（litigation_consumer 的异步处理器 → handle_message →
+    create_agent）里直接同步查 ORM 会抛 SynchronousOnlyOperation，被兜底
+    except 吞成 WARNING 后回落默认提示词，管理员配置的
+    LITIGATION_AGENT_SYSTEM_PROMPT 永不生效。这里与
+    LLMConfig._get_llm_providers 同口径：存在运行中的事件循环时把这次
+    同步查询摆渡到独立线程（run_sync_isolated），无循环时直接查询。
 
     Args:
         document_type: 文书类型
@@ -114,25 +143,16 @@ def _load_prompt_from_db(document_type: str | None = None) -> str | None:
         提示词字符串,不存在时返回 None
     """
     try:
-        from apps.core.models import SystemConfig
+        import asyncio
 
-        # 尝试加载特定类型的提示词
-        if document_type:
-            key = f"LITIGATION_AGENT_PROMPT_{document_type.upper()}"
-            config = SystemConfig.objects.filter(key=key, is_active=True).first()
-            if config and config.value:
-                return cast(str, config.value)  # type: ignore[redundant-cast]
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return _query_prompt_config(document_type)
 
-        # 加载通用提示词
-        config = SystemConfig.objects.filter(
-            key="LITIGATION_AGENT_SYSTEM_PROMPT",
-            is_active=True,
-        ).first()
+        from apps.core.infrastructure.sync_async_bridge import run_sync_isolated
 
-        if config and config.value:
-            return cast(str, config.value)  # type: ignore[redundant-cast]
-
-        return None
+        return run_sync_isolated(_query_prompt_config, document_type)
 
     except Exception as e:
         logger.warning("从数据库加载提示词失败: %s", e)

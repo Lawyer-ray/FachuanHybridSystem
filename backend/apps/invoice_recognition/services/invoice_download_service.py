@@ -168,8 +168,10 @@ class InvoiceDownloadService:
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             for record in records:
                 abs_path = Path(settings.MEDIA_ROOT) / record.file_path
-                if not abs_path.exists():
-                    logger.warning("打包 ZIP 时文件不存在，跳过: %s", abs_path)
+                # B273-171：校验失败记录 file_path=""，Path(MEDIA_ROOT)/"" 是目录、
+                # exists() 为真，zf.write 会抛 IsADirectoryError 把整包下载打成 500。
+                if not abs_path.is_file():
+                    logger.warning("打包 ZIP 时文件不存在或不是常规文件，跳过: %s", abs_path)
                     continue
                 arcname = record.original_filename
                 if arcname in seen_names:

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -40,6 +43,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 router = Router(tags=["LPR利率"])
+
+_SYNC_TIMEOUT_SECONDS = 120
+# 进程级单 worker 线程池 + 在飞 future 单飞闸：sync_if_needed 可能起 Playwright，
+# 并发 /calculate 请求共享同一个同步任务，避免各起线程与浏览器（B254-222）。
+_LPR_SYNC_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lpr-sync")
+_lpr_sync_future: Future[dict] | None = None
+_lpr_sync_future_lock = threading.Lock()
+
+
+def _submit_lpr_sync_if_needed() -> Future[dict]:
+    """提交（或复用正在进行中的）LPR 自动同步任务."""
+    global _lpr_sync_future
+    from apps.finance.services.lpr import LPRSyncService
+
+    with _lpr_sync_future_lock:
+        if _lpr_sync_future is None or _lpr_sync_future.done():
+            _lpr_sync_future = _LPR_SYNC_POOL.submit(LPRSyncService().sync_if_needed)
+        return _lpr_sync_future
 
 
 def _rate_row_to_schema(row: dict[str, Any]) -> LPRRateSchema:
@@ -210,20 +231,13 @@ def calculate_interest(  # pragma: no cover
     # 使用线程池 + 超时避免阻塞请求太长时间
     sync_info = None
     if data.rate_mode == "lpr":
-        from concurrent.futures import ThreadPoolExecutor
-        from concurrent.futures import TimeoutError as FutureTimeout
-
-        from apps.finance.services.lpr import LPRSyncService
-
-        # S36-03（2026-11-23 二轮审计）：原实现用 `with ThreadPoolExecutor(...) as pool`，
-        # `future.result(timeout=120)` 抛 FutureTimeout 后进入 `with` 的 __exit__，
-        # 而 ThreadPoolExecutor.__exit__ 就是 shutdown(wait=True) —— 它会**阻塞到同步线程真正结束**
-        # 才把异常交给 except，于是 120s 上限形同虚设（请求实际阻塞 = 同步全时长）。
-        # 现在自己管理生命周期，超时后 shutdown(wait=False) 立即返回，不等那条线程。
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lpr-sync")
+        # S36-03 的超时语义保留：不再用 `with ThreadPoolExecutor`（其 __exit__ 会
+        # shutdown(wait=True) 阻塞到同步结束）；改为进程级单 worker 线程池 + 单飞 future：
+        # future.result(timeout=120) 到期立即返回，同步任务仍在唯一 worker 线程继续跑完，
+        # 并发请求复用同一 future，不会各起线程/Playwright，也不会累积连接（B254-222）。
         try:
-            future = pool.submit(LPRSyncService().sync_if_needed)
-            sync_result = future.result(timeout=120)
+            future = _submit_lpr_sync_if_needed()
+            sync_result = future.result(timeout=_SYNC_TIMEOUT_SECONDS)
             if sync_result["synced"]:
                 r = sync_result["sync_result"]
                 sync_info = f"LPR数据已自动同步（新增{r.get('created', 0)}条）"
@@ -233,9 +247,6 @@ def calculate_interest(  # pragma: no cover
             logger.warning("[LPRCalc] Auto-sync timed out after 120s, using existing data")
         except Exception as e:
             logger.warning("[LPRCalc] Auto-sync error, using existing data: %s", e)
-        finally:
-            # wait=False：不等已超时的那条同步线程（它会在后台自己醒来），只回收线程池句柄
-            pool.shutdown(wait=False)
 
     calculator = InterestCalculator()
 

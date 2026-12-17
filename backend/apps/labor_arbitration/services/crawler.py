@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.labor_arbitration.models import ArbitrationDocument, ArbitrationDocumentImage, ArbitrationDocumentSource
@@ -189,41 +189,42 @@ class FoshanLaborAwardCrawler:
         publish_date, publish_datetime = self._parse_publish(html, art)
         title = art.get("title") or (existing.title if existing else "")
 
-        if existing is not None:
-            existing.title = title
-            existing.case_number = _parse_case_number(title)
-            existing.publish_date = publish_date or existing.publish_date
-            existing.publish_datetime = publish_datetime or existing.publish_datetime
-            existing.crawl_status = "success"
-            existing.error_message = ""
-            existing.save(
-                update_fields=[
-                    "title",
-                    "case_number",
-                    "publish_date",
-                    "publish_datetime",
-                    "crawl_status",
-                    "error_message",
-                ]
-            )
-            existing.images.all().delete()
-            doc = existing
-        else:
-            doc = ArbitrationDocument.objects.create(
-                source=self.source,
-                title=title,
-                case_number=_parse_case_number(title),
-                detail_url=detail_url,
-                publish_date=publish_date,
-                publish_datetime=publish_datetime,
-                crawl_status="success",
-            )
+        with transaction.atomic():
+            if existing is not None:
+                existing.title = title
+                existing.case_number = _parse_case_number(title)
+                existing.publish_date = publish_date or existing.publish_date
+                existing.publish_datetime = publish_datetime or existing.publish_datetime
+                existing.crawl_status = "success"
+                existing.error_message = ""
+                existing.save(
+                    update_fields=[
+                        "title",
+                        "case_number",
+                        "publish_date",
+                        "publish_datetime",
+                        "crawl_status",
+                        "error_message",
+                    ]
+                )
+                existing.images.all().delete()
+                doc = existing
+            else:
+                doc = ArbitrationDocument.objects.create(
+                    source=self.source,
+                    title=title,
+                    case_number=_parse_case_number(title),
+                    detail_url=detail_url,
+                    publish_date=publish_date,
+                    publish_datetime=publish_datetime,
+                    crawl_status="success",
+                )
 
-        # 只保存图片 URL，不下载到本地（批量写入，页码顺序与 img_urls 一致）
-        ArbitrationDocumentImage.objects.bulk_create(
-            ArbitrationDocumentImage(document=doc, page_index=idx, source_url=img_url)
-            for idx, img_url in enumerate(img_urls)
-        )
+            # 只保存图片 URL，不下载到本地（批量写入，页码顺序与 img_urls 一致）
+            ArbitrationDocumentImage.objects.bulk_create(
+                ArbitrationDocumentImage(document=doc, page_index=idx, source_url=img_url)
+                for idx, img_url in enumerate(img_urls)
+            )
         self.stats["images"] += len(img_urls)
         return doc
 

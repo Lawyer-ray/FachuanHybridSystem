@@ -39,10 +39,13 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["AdaptiveLimiter"]
 
@@ -175,6 +178,22 @@ class AdaptiveLimiter:
             return
         base = self._base or samples[0]
         p50 = samples[len(samples) // 2]
+        if self._limit <= self.min_limit and p50 > base * self.UP_RATIO:
+            # 已退到下限、却仍达不到「贴近底噪」的上调条件：再拿历史最快样本当参照，
+            # 一次异常快样本（如缓存命中）把 base 钉死后水位就永久锁死在 min_limit
+            # （UP 永不满足、DOWN 又被下限挡住）。此时链路底噪已不是 base，把 base
+            # 重新锚到本窗 p50 并告警，让下一窗能重新试探。
+            logger.warning(
+                "自适应并发已在下限 %d，但窗口 p50=%.3fs > base %.3fs×%.1f（base 疑似被异常快样本钉死），"
+                "重设 base=%.3fs",
+                self._limit,
+                p50,
+                base,
+                self.UP_RATIO,
+                p50,
+            )
+            self._base = p50
+            return
         if p50 <= base * self.UP_RATIO and self._limit < self.max_limit:
             # 慢启动阶段翻倍（10 → 20 → 30），之后只 +1 稳步试探。
             # 实测：改成 1.5 倍增长反而更差（30 并发 30/30 → 20/30），因为爬升慢

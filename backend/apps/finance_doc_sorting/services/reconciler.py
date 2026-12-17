@@ -181,7 +181,8 @@ class ReconcilerService:
             )
 
         return StatementInfo(
-            month=data.get("month", ""),
+            # B277-398：LLM 可能返回数字/列表等非字符串 month，直接进 re.match 会抛 TypeError。
+            month=_to_month_str(data.get("month")),
             total_amount=_to_float(data.get("total_amount")),
             # S01-01（2026-11-23 二轮审计）：原实现是 bool(data.get("signed", False))，
             # 字符串 "false" 是真值 → 未签名对账单被判为已签名（归档缺「未签名」标注、
@@ -450,6 +451,14 @@ def _normalize_date(val: Any) -> str | None:
     if len(digits) == 8:
         return digits
     return None
+
+
+# ↓↓ 由 ReconcilerService 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _to_month_str(val: Any) -> str:
+    """把 LLM 返回的 month 归一成 str（None/非字符串不再让下游 re.match 抛 TypeError）。"""
+    if val is None:
+        return ""
+    return str(val)
 
 
 # ↓↓ 由 ReconcilerService 下沉的模块级纯函数（四层架构静态方法棘轮）

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
+from django.db import DatabaseError
 from django.utils import timezone
 from django.utils.timezone import make_aware
 
@@ -29,6 +30,31 @@ logger = logging.getLogger("apps.message_hub")
 IMAP_PORT = 993
 BODY_TEXT_MAX = 2000  # 正文纯文本最大存储字符数
 
+# fetch_new_messages 统一兜住的具名异常族（与 tasks.sync_source_by_id 同口径）。
+# 覆盖 IMAP 协议/网络/业务校验/库层错误；未知 charset 抛出的 LookupError 已由
+# _decode_bytes 在解码处消解。
+_FETCH_ERROR_TYPES: tuple[type[BaseException], ...] = (
+    ValidationException,
+    DatabaseError,
+    OSError,
+    RuntimeError,
+    ValueError,
+    imaplib.IMAP4.error,
+)
+
+
+def _decode_bytes(payload: bytes, charset: str | None) -> str:
+    """按声明编码解码邮件字节；未知编码器回退 utf-8。
+
+    ``errors="replace"`` 只处理非法字节，不认识未知/畸形 charset 名（如 x-unknown，
+    仍会抛 ``LookupError``），不兜住会让整轮同步崩掉。
+    """
+    try:
+        return payload.decode(charset or "utf-8", errors="replace")
+    except LookupError:
+        logger.debug("未知邮件字符集编码，回退 utf-8: charset=%r", charset)
+        return payload.decode("utf-8", errors="replace")
+
 
 def _decode_header_value(raw: str | None) -> str:
     if not raw:
@@ -37,7 +63,7 @@ def _decode_header_value(raw: str | None) -> str:
     result = []
     for part, charset in parts:
         if isinstance(part, bytes):
-            result.append(part.decode(charset or "utf-8", errors="replace"))
+            result.append(_decode_bytes(part, charset))
         else:
             result.append(part)
     return "".join(result)
@@ -55,7 +81,7 @@ def _extract_body(msg: Message) -> tuple[str, str]:
             if not isinstance(payload, bytes):
                 continue
             charset = part.get_content_charset() or "utf-8"
-            decoded = payload.decode(charset, errors="replace")
+            decoded = _decode_bytes(payload, charset)
             if ct == "text/plain" and not text:
                 text = decoded[:BODY_TEXT_MAX]
             elif ct == "text/html" and not html:
@@ -64,7 +90,7 @@ def _extract_body(msg: Message) -> tuple[str, str]:
         payload = msg.get_payload(decode=True)
         if isinstance(payload, bytes):
             charset = msg.get_content_charset() or "utf-8"
-            decoded = payload.decode(charset, errors="replace")
+            decoded = _decode_bytes(payload, charset)
             if msg.get_content_type() == "text/html":
                 html = decoded
             else:
@@ -170,46 +196,61 @@ class ImapFetcher(MessageFetcher):  # pragma: no cover
             raise
 
         try:
-            m.select("INBOX")
-            # 搜索条件 = UID 增量 ∩ SINCE 起始时间。
-            #
-            # 两者必须同时成立：
-            # - UID 增量是效率手段（不重复扫已看过的邮件）；
-            # - SINCE 是**安全边界**：last_synced_uid 可能因换库/重建被清零，
-            #   只靠 UID 会退化成"从 sync_since 拉全量"。带上 SINCE 后，
-            #   窗口内的旧邮件依然不会重新入库。
-            since = resolve_sync_since(source, window_days)
-            since_str = since.strftime("%d-%b-%Y")
-            if source.last_synced_uid:
-                criteria = f"UID {source.last_synced_uid + 1}:* SINCE {since_str}"
-            else:
-                criteria = f"SINCE {since_str}"
+            try:
+                m.select("INBOX")
+                # 搜索条件 = UID 增量 ∩ SINCE 起始时间。
+                #
+                # 两者必须同时成立：
+                # - UID 增量是效率手段（不重复扫已看过的邮件）；
+                # - SINCE 是**安全边界**：last_synced_uid 可能因换库/重建被清零，
+                #   只靠 UID 会退化成"从 sync_since 拉全量"。带上 SINCE 后，
+                #   窗口内的旧邮件依然不会重新入库。
+                since = resolve_sync_since(source, window_days)
+                since_str = since.strftime("%d-%b-%Y")
+                if source.last_synced_uid:
+                    criteria = f"UID {source.last_synced_uid + 1}:* SINCE {since_str}"
+                else:
+                    criteria = f"SINCE {since_str}"
 
-            _, data = m.uid("search", None, criteria)  # type: ignore[arg-type]
-            uid_list = data[0].split() if data[0] else []
+                _, data = m.uid("search", None, criteria)  # type: ignore[arg-type]
+                uid_list = data[0].split() if data[0] else []
 
-            if not uid_list:
+                if not uid_list:
+                    _mark_success(source)
+                    return 0
+
+                new_count = 0
+                max_uid = source.last_synced_uid or 0
+                # 收集本轮新建的邮件 id，拉完后统一触发到账通知扫描（见下方）
+                new_message_ids: list[int] = []
+
+                for uid_bytes in uid_list:
+                    try:
+                        uid, created = self._process_single_uid(m, source, uid_bytes)
+                    except _FETCH_ERROR_TYPES as e:
+                        # 逐封隔离：一封毒邮件只记 warning 跳过，不拖死同源其余邮件
+                        logger.warning(
+                            "处理单封邮件失败（已跳过，本轮继续）: source=%s uid=%s error=%s",
+                            source.pk,
+                            uid_bytes,
+                            e,
+                        )
+                        continue
+                    if created:
+                        new_count += 1
+                    max_uid = max(max_uid, uid)
+                    if created:
+                        new_message_ids.append(uid)
+
+                source.last_synced_uid = max_uid
                 _mark_success(source)
-                return 0
-
-            new_count = 0
-            max_uid = source.last_synced_uid or 0
-            # 收集本轮新建的邮件 id，拉完后统一触发到账通知扫描（见下方）
-            new_message_ids: list[int] = []
-
-            for uid_bytes in uid_list:
-                uid, created = self._process_single_uid(m, source, uid_bytes)
-                if created:
-                    new_count += 1
-                max_uid = max(max_uid, uid)
-                if created:
-                    new_message_ids.append(uid)
-
-            source.last_synced_uid = max_uid
-            _mark_success(source)
-            _trigger_intake_scan(source, new_message_ids)
-            return new_count
-
+                _trigger_intake_scan(source, new_message_ids)
+                return new_count
+            except _FETCH_ERROR_TYPES as e:
+                # 连接成功后的任何一步失败都要落 FAILED，否则 last_sync_status 停在
+                # 上次 SUCCESS 形成假健康
+                _mark_failed(source, str(e))
+                raise
         finally:
             try:
                 m.logout()

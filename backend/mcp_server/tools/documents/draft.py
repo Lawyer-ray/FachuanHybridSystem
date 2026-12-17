@@ -118,6 +118,9 @@ def draft_document(
             "assess_first": assess_first,
             "force": force,
         },
+        # LLM 链路(默认先 assess 20~40s 模型调用,再填槽/渲染/落盘):client 默认
+        # 60s 必掐断,而成稿可能已落盘,原样重试会生成同名序号副本
+        timeout=180,
     )
     return result
 
@@ -175,6 +178,7 @@ def assess_draft_readiness(
             "facts": facts or {},
             "instruction": instruction,
         },
+        timeout=180,
     )
     return result
 

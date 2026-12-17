@@ -24,9 +24,14 @@ def _body(request: HttpRequest) -> dict[str, Any]:
     from apps.core.exceptions import ValidationException
 
     try:
-        return json.loads(request.body or b"{}")  # type: ignore[no-any-return]
+        data = json.loads(request.body or b"{}")
     except json.JSONDecodeError as exc:
         raise ValidationException(f"请求体不是合法 JSON：{exc.msg}", code="INVALID_JSON") from exc
+    # B277-27：合法 JSON 但顶层不是对象（[]/"x"/123/null）时若放行，调用方 .get 会抛
+    # AttributeError → 500；统一在入口按非法请求体 400 拒绝。
+    if not isinstance(data, dict):
+        raise ValidationException(f"请求体 JSON 顶层必须是对象（实际 {type(data).__name__}）", code="INVALID_JSON")
+    return data
 
 
 @router.post("/classify")
@@ -201,7 +206,10 @@ async def llm_options(request: HttpRequest) -> dict[str, Any]:  # pragma: no cov
     backends: list[dict[str, Any]] = []
 
     # 2026-09 Ollama 下线：只探测已启用的后端，本地后端默认不再出现
-    backend_configs = LLMConfig.get_backend_configs()
+    # B277-204：get_backend_configs 内部会同步读 SystemConfig / LLMProvider（ORM），
+    # 直接在事件循环线程调用既违反 async 禁同步 ORM，又让 _get_system_config 走
+    # settings 回退忽略 SystemConfig 的禁用设置 → 交给 sync_to_async 在同步线程执行。
+    backend_configs = await sync_to_async(LLMConfig.get_backend_configs)()
 
     async def _check_openai_compatible() -> dict[str, Any] | None:
         try:

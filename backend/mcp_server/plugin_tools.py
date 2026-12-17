@@ -162,7 +162,12 @@ def discover_entry_modules() -> list[str]:
 
     base = Path(root)
     found: list[str] = []
-    for child in sorted(base.iterdir(), key=lambda p: p.name):
+    try:
+        children = sorted(base.iterdir(), key=lambda p: p.name)
+    except OSError:
+        logger.warning("插件目录 %s 无法列举，按无插件处理", base, exc_info=True)
+        return []
+    for child in children:
         if not child.is_dir() or child.name.startswith(("_", ".")):
             continue
         if (child / f"{ENTRY_MODULE}.py").is_file():
@@ -328,7 +333,20 @@ def register_plugin_tools(
                     name,
                     RISK_ATTR,
                 )
-            register_tool(tool, annotations=tool_annotations_for(level))
+            try:
+                register_tool(tool, annotations=tool_annotations_for(level))
+            except _NOT_OURS:
+                raise
+            except BaseException:
+                # 与 import 失败同一口径：签名/类型注解不合法时 SDK 会在注册期
+                # 构造 schema 抛错，不能让一个坏插件把整个 MCP 启动失败。
+                logger.warning(
+                    "插件 %s 的工具 %s 注册失败（签名或类型注解不合法），跳过该工具",
+                    module_path,
+                    name,
+                    exc_info=True,
+                )
+                continue
             registered.append(name)
 
     if registered:

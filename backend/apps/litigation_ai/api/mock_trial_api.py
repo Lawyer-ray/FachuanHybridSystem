@@ -159,9 +159,9 @@ async def export_report(request: HttpRequest, session_id: str) -> Any:  # pragma
     # 置于报告生成/案件读取之前，越权请求不触达后续数据）
     await _ensure_case_access(request, session.case_id)
 
-    # 获取报告数据
+    # 获取报告数据（get_report 无数据时返回 status="no_data" 的非空 dict）
     report_data = await MockTrialReportService().get_report(session_id)
-    if not report_data:
+    if not report_data or report_data.get("status") == "no_data":
         return Status(404, {"message": "报告不存在"})
 
     # 获取案件信息

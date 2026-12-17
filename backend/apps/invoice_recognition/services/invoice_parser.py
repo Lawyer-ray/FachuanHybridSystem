@@ -41,7 +41,8 @@ class InvoiceParser:
     同行出现，但属于敏感个人信息，不做结构化提取，脱敏交给上层。
     """
 
-    _CODE_PATTERN: re.Pattern[str] = re.compile(r"(?:发票代码|No\.)[^\d]*(\d{10,12})")
+    #: 右边界 `(?!\d)`：`No. <20 位发票号码>` 不能被当成 12 位发票代码截断（B273-181）。
+    _CODE_PATTERN: re.Pattern[str] = re.compile(r"(?:发票代码|No\.)[^\d]*(\d{10,12})(?!\d)")
     _NUMBER_PATTERN: re.Pattern[str] = re.compile(r"(?:发\s*票\s*号\s*码|No\.)[^\d]*(\d{20}|\d{8})(?!\d)")
     _NUMBER_FALLBACK_20: re.Pattern[str] = re.compile(r"(?<!\d)(\d{20})(?!\d)")
     #: 项目名称列版式：``*类别*名称``。商家会把名称重复写两遍（实测 ``*汽油**汽油*95号``），

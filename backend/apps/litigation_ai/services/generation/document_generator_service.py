@@ -123,15 +123,29 @@ class DocumentGeneratorService:  # pragma: no cover
                 }
 
         if session.document_type in ["complaint", "counterclaim"]:
-            lr_match = re.search(r"诉讼请求[::]\s*\n(.*?)(?=\n\s*事实与理由|$)", raw_content, flags=re.DOTALL)
-            fr_match = re.search(r"事实与理由[::]\s*\n(.*?)$", raw_content, flags=re.DOTALL)
-            return {
+            lr_match = re.search(r"诉讼请求[：:]\s*\n(.*?)(?=\n\s*事实与理由|$)", raw_content, flags=re.DOTALL)
+            fr_match = re.search(r"事实与理由[：:]\s*\n(.*?)$", raw_content, flags=re.DOTALL)
+            structured = {
                 "litigation_request": (lr_match.group(1).strip() if lr_match else ""),
                 "facts_and_reasons": (fr_match.group(1).strip() if fr_match else ""),
             }
+            if not (structured["litigation_request"] or structured["facts_and_reasons"]):
+                raise ValidationException(
+                    message="生成内容缺少必要章节",
+                    code="EMPTY_GENERATED_CONTENT",
+                    errors={"document_type": session.document_type, "detail": "未解析到诉讼请求/事实与理由"},
+                )
+            return structured
 
-        dr_match = re.search(r"答辩理由[::]\s*\n(.*?)$", raw_content, flags=re.DOTALL)
-        return {"defense_reason": (dr_match.group(1).strip() if dr_match else "")}
+        dr_match = re.search(r"答辩理由[：:]\s*\n(.*?)$", raw_content, flags=re.DOTALL)
+        structured = {"defense_reason": (dr_match.group(1).strip() if dr_match else "")}
+        if not structured["defense_reason"]:
+            raise ValidationException(
+                message="生成内容缺少必要章节",
+                code="EMPTY_GENERATED_CONTENT",
+                errors={"document_type": session.document_type, "detail": "未解析到答辩理由"},
+            )
+        return structured
 
     def _get_case_dto(self, case_id: int) -> Any:  # pragma: no cover
         from ..wiring import get_case_service

@@ -50,9 +50,9 @@ def _deadline_brief(item: dict[str, Any]) -> dict[str, Any]:
         "content": item.get("content"),
         "due_at": due_raw,
         "is_completed": item.get("is_completed"),
-        "case_id": item.get("case_id"),
-        "contract_id": item.get("contract_id"),
-        "case_log_id": item.get("case_log_id"),
+        "case_id": item.get("case"),
+        "contract_id": item.get("contract"),
+        "case_log_id": item.get("case_log"),
     }
 
 

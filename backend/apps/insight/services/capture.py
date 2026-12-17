@@ -18,7 +18,7 @@ import queue
 import threading
 from typing import Any
 
-from django.db import DatabaseError, close_old_connections
+from django.db import Error, close_old_connections
 
 from ..domain.summarizers import (
     classify_http_kind,
@@ -78,19 +78,25 @@ def _ensure_worker_started() -> None:
 
 def _drain_loop() -> None:
     """后台守护线程：消费内存队列并落库，写库失败仅记 warning/debug。"""
-    while True:
-        payload = _queue.get()
-        try:
-            close_old_connections()
-            record_server_event_payload(payload)
-        except DatabaseError:
-            # 常见于迁移尚未应用或 DB 瞬断：静默降级，绝不反噬主业务
-            logger.debug("insight 写入 ActivityEvent 失败（忽略）route=%s", payload.get("route"), exc_info=True)
-        except (ValueError, TypeError, RuntimeError):
-            logger.warning("insight 写入 ActivityEvent 异常（忽略）route=%s", payload.get("route"), exc_info=True)
-        finally:
-            close_old_connections()
-            _queue.task_done()
+    global _worker_started
+    try:
+        while True:
+            payload = _queue.get()
+            try:
+                close_old_connections()
+                record_server_event_payload(payload)
+            except Error:
+                # 覆盖 DatabaseError 与 InterfaceError 等所有 django.db.Error（连接被切断/已关闭）
+                logger.debug("insight 写入 ActivityEvent 失败（忽略）route=%s", payload.get("route"), exc_info=True)
+            except (ValueError, TypeError, RuntimeError, KeyError):
+                logger.warning("insight 写入 ActivityEvent 异常（忽略）route=%s", payload.get("route"), exc_info=True)
+            finally:
+                close_old_connections()
+                _queue.task_done()
+    finally:
+        # 线程退出时复位标志，下一次入队会经 _ensure_worker_started 重新拉起写线程
+        with _worker_lock:
+            _worker_started = False
 
 
 def build_server_event_payload(

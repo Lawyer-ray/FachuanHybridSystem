@@ -39,16 +39,26 @@ def unpaused_days(d_from: date, d_to: date, ranges: list[tuple[date, date]]) -> 
     """返回 [d_from, d_to) 区间内未停息的天数.
 
     ranges 为停息区间列表 (start, end)，end 含当日；停息区间外照常计息。
+    重叠或相邻的停息区间先取并集再扣减，避免重复扣减导致负数。
     """
     total = (d_to - d_from).days
     if total <= 0 or not ranges:
         return total
+    intervals = sorted(
+        (max(d_from, start), min(d_to, end + timedelta(days=1)))
+        for start, end in ranges
+        if min(d_to, end + timedelta(days=1)) > max(d_from, start)
+    )
     paused = 0
-    for start, end in ranges:
-        s = max(d_from, start)
-        e = min(d_to, end + timedelta(days=1))
-        if e > s:
-            paused += (e - s).days
+    if intervals:
+        cur_start, cur_end = intervals[0]
+        for s, e in intervals[1:]:
+            if s <= cur_end:
+                cur_end = max(cur_end, e)
+            else:
+                paused += (cur_end - cur_start).days
+                cur_start, cur_end = s, e
+        paused += (cur_end - cur_start).days
     return total - paused
 
 

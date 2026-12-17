@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 SearchModeLiteral = Literal["expanded", "single"]
 CapabilityIntentLiteral = Literal[
@@ -42,6 +42,12 @@ class LegalResearchTaskCreateIn(BaseModel):
     search_url: str | None = Field(
         default=None, max_length=2000, description="WKInfo搜索URL；提供后将通过Playwright拦截搜索条件"
     )
+
+    @model_validator(mode="after")
+    def validate_target_count_within_max_candidates(self) -> LegalResearchTaskCreateIn:
+        if self.target_count > self.max_candidates:
+            raise ValueError("目标相似案例数量不能超过最大扫描案例数")
+        return self
 
 
 class LegalResearchTaskOut(BaseModel):

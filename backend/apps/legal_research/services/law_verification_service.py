@@ -47,6 +47,19 @@ def normalize_article_spacing(text: str) -> str:
     return _ARTICLE_SPACING_RE.sub(r"第\1条", text)
 
 
+def _is_weike_credential(credential: Any) -> bool:
+    """判断凭证是否为威科先行账号（与 LegalResearchTaskService._is_weike_credential 同口径）。"""
+    site_name = str(getattr(credential, "site_name", "") or "").strip().lower()
+    url = str(getattr(credential, "url", "") or "").strip().lower()
+    return (
+        ("wkxx" in site_name)
+        or (site_name == "wk")
+        or ("weike" in site_name)
+        or ("wkinfo" in site_name)
+        or ("wkinfo.com.cn" in url)
+    )
+
+
 class LawVerificationService:
     """文档法规引用核查（基于威科先行私有 API）。"""
 
@@ -54,7 +67,7 @@ class LawVerificationService:
         """核查文档中的法规引用（同步阻塞，含 Playwright/HTTP IO，调用方自行调度线程）。
 
         Raises:
-            ValidationException: text 为空 / 插件未安装（HTTP 400）
+            ValidationException: text 为空 / 插件未安装 / 非威科凭证（HTTP 400）
             NotFoundError: 凭证不存在（HTTP 404）
             PermissionDenied: 凭证不属于当前律所（HTTP 403）
             ExternalServiceError: 登录失败 / 核查失败（HTTP 502）
@@ -87,6 +100,11 @@ class LawVerificationService:
         if not getattr(user, "is_superuser", False) and cred.lawyer.law_firm_id != getattr(user, "law_firm_id", None):
             raise PermissionDenied(message="无权限使用该账号凭证", code="CREDENTIAL_FORBIDDEN", errors={})
 
+        # 安全审计 B199-87：显式传入的凭证也必须是威科账号，避免把其他平台
+        # （法院/OA/邮箱）的账号密码 POST 到 wkinfo.com.cn 登录页。
+        if not _is_weike_credential(cred):
+            raise ValidationException("当前仅支持wkxx账号，请选择wkxx凭证")
+
         codec = SecretCodec()
         password = codec.try_decrypt(cred.password)
 
@@ -109,40 +127,45 @@ class LawVerificationService:
         except Exception as e:
             raise ExternalServiceError(f"威科先行登录失败: {e}", code="WEIKE_LOGIN_FAILED") from e
 
-        # 定义回调函数
-        def search_laws(law_name: str) -> list[dict[str, Any]]:
-            # adapter 的返回类型随 plugins 子模块存在与否在 list[dict]/Any 间变化，
-            # 显式构造结果让两种环境都通过类型检查
-            results: list[dict[str, Any]] = list(adapter.search_laws_via_api(session=session, keyword=law_name))
-            return results
-
-        def fetch_article(doc_id: str, article_num: int) -> str | None:
-            article: str | None = adapter.fetch_law_article_via_api(
-                session=session, doc_id=doc_id, article_num=article_num
-            )
-            return article
-
-        # 执行核查
-        from plugins.weike_api_private.law_verification import verify_references
-
+        # 安全审计 B199-101：WeikeSession 持有 httpx.Client，异常/成功都要 close，
+        # 否则每次请求泄漏一个连接池（与 executor.py / case_download_service.py 同写法）。
         try:
-            results = verify_references(stripped_text, search_laws_fn=search_laws, fetch_article_fn=fetch_article)
-        except Exception as e:
-            raise ExternalServiceError(f"核查失败: {e}", code="VERIFY_FAILED") from e
+            # 定义回调函数
+            def search_laws(law_name: str) -> list[dict[str, Any]]:
+                # adapter 的返回类型随 plugins 子模块存在与否在 list[dict]/Any 间变化，
+                # 显式构造结果让两种环境都通过类型检查
+                results: list[dict[str, Any]] = list(adapter.search_laws_via_api(session=session, keyword=law_name))
+                return results
 
-        return {
-            "references": [
-                {
-                    "law_name": r.get("law_name", ""),
-                    "article_num": r.get("article_num"),
-                    "status": r.get("status"),
-                    "validity": r.get("validity"),
-                    "article_text": r.get("article_text"),
-                    "reference_text": r.get("reference_text"),
-                    "similarity": r.get("similarity"),
-                    "weike_url": r.get("weike_url"),
-                }
-                for r in results
-            ],
-            "total": len(results),
-        }
+            def fetch_article(doc_id: str, article_num: int) -> str | None:
+                article: str | None = adapter.fetch_law_article_via_api(
+                    session=session, doc_id=doc_id, article_num=article_num
+                )
+                return article
+
+            # 执行核查
+            from plugins.weike_api_private.law_verification import verify_references
+
+            try:
+                results = verify_references(stripped_text, search_laws_fn=search_laws, fetch_article_fn=fetch_article)
+            except Exception as e:
+                raise ExternalServiceError(f"核查失败: {e}", code="VERIFY_FAILED") from e
+
+            return {
+                "references": [
+                    {
+                        "law_name": r.get("law_name", ""),
+                        "article_num": r.get("article_num"),
+                        "status": r.get("status"),
+                        "validity": r.get("validity"),
+                        "article_text": r.get("article_text"),
+                        "reference_text": r.get("reference_text"),
+                        "similarity": r.get("similarity"),
+                        "weike_url": r.get("weike_url"),
+                    }
+                    for r in results
+                ],
+                "total": len(results),
+            }
+        finally:
+            session.close()

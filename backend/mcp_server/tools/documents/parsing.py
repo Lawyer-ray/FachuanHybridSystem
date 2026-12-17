@@ -63,9 +63,14 @@ def _annotate_no_text_layer(result: dict[str, Any]) -> dict[str, Any]:
     """解析「成功但文本为空」时加 no_text_layer 标记与引导，不静默透传。
 
     只在 ``success=True`` 且提取文本为空时触发：失败路径本就带 error，
-    正常有文本的路径零改动（老行为不退化）。
+    正常有文本的路径零改动（老行为不退化）；异步受理（task_id / status 非
+    completed）时 text 为空是「还没解析」，不能误标成无文字层。
     """
     if not result.get("success"):
+        return result
+    # mineru/textin 异步提交返 success=True + status=pending + task_id + 空
+    # text——误标 notice 会让模型不回轮询 task_id 而直接告知律师无文字层
+    if result.get("task_id") or str(result.get("status") or "completed") != "completed":
         return result
     text = str(result.get("text") or "").strip()
     # parse 端点的正文在 sections/paragraphs，没有顶层 text 字段时不判

@@ -2,6 +2,7 @@
 
 import io
 import logging
+from pathlib import Path
 from typing import Any
 
 import pymupdf as fitz
@@ -21,16 +22,16 @@ def generate_pdf(*, processed_images: list[tuple[bytes, int]]) -> str:  # pragma
     pdf_bytes = _create_pdf_from_images(processed_images)
 
     rel_path = storage.export_rel_path(pdf_filename)
-    default_storage.save(rel_path, ContentFile(pdf_bytes))
+    saved_path = default_storage.save(rel_path, ContentFile(pdf_bytes))
 
     logger.info(
         "PDF 文件生成成功",
         extra={
-            "rel_path": rel_path,
+            "rel_path": saved_path,
             "page_count": len(processed_images),
         },
     )
-    return storage.to_media_url(pdf_filename)
+    return storage.to_media_url(Path(saved_path).name)
 
 
 def _create_pdf_from_images(images: list[tuple[bytes, int]]) -> Any:  # pragma: no cover

@@ -10,6 +10,7 @@ from PIL import Image
 from apps.core.protocols import IOcrService
 
 from ..transform.angles import to_pil_angle
+from ..transform.pdf_transform import _ensure_rgb
 
 logger = logging.getLogger("apps.image_rotation")
 
@@ -49,6 +50,7 @@ class OrientationDetectionService:
 
         try:
             img = Image.open(io.BytesIO(image_data))
+            img = _ensure_rgb(img)
 
             scores: dict[int, float] = {}
             rotations: list[Any] = [0, 90, 180, 270]
@@ -127,6 +129,7 @@ class OrientationDetectionService:
 
         try:
             img = Image.open(io.BytesIO(image_data))
+            img = _ensure_rgb(img)
 
             scores: dict[int, float] = {}
             texts: dict[int, str] = {}

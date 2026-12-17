@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# LPR 报价的合理区间（%）：低于 0.1 或高于 15 基本可判定为错列抓到了年份或小数形式
+_LPR_RATE_MIN = Decimal("0.1")
+_LPR_RATE_MAX = Decimal("15")
+
 # LPR数据源URL（中国银行，结构稳定无反爬）
 LPR_DATA_URL = "https://www.boc.cn/fimarkets/lilv/fd32/201310/t20131031_2591219.html"
 
@@ -197,6 +201,9 @@ class LPRSyncService:
             rate = Decimal(match.group(1))
             if rate > 10:
                 rate = rate / Decimal("100")
+            if not _LPR_RATE_MIN <= rate <= _LPR_RATE_MAX:
+                logger.warning("[LPRSync] 利率超出合理区间，丢弃: text=%s, rate=%s", rate_text, rate)
+                return None
             return rate
         except (InvalidOperation, ValueError):
             return None
@@ -243,6 +250,13 @@ class LPRSyncService:
             except Exception as e:
                 skipped_count += 1
                 logger.warning("[LPRSync] Failed to save LPR data for %s: %s", data.effective_date, e)
+
+        if lpr_data_list and skipped_count == len(lpr_data_list):
+            # 全部写入失败不能当成功返回：tasks/admin/sync_if_needed 都依赖异常判定失败
+            raise BusinessException(
+                message=f"LPR数据全部写入失败（{skipped_count}/{len(lpr_data_list)} 条）",
+                code="LPR_SYNC_FAILED",
+            )
 
         result = {
             "created": created_count,

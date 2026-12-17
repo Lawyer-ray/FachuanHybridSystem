@@ -9,6 +9,8 @@ Requirements: 2.3, 4.1, 4.3, 4.4
 import logging
 from typing import Any
 
+from asgiref.sync import sync_to_async
+
 logger = logging.getLogger("apps.litigation_ai")
 
 #: 检索摘录上限（字符）。旧值 500 会把法律条款拦腰切断（一个完整条款常逾千字）；
@@ -17,18 +19,21 @@ logger = logging.getLogger("apps.litigation_ai")
 EVIDENCE_EXCERPT_CHARS = 1500
 
 
-def _chunk_to_result(chunk: Any) -> dict[str, Any]:
+def _chunk_to_result(chunk: Any, source_name: str | None = None) -> dict[str, Any]:
     """把检索到的 chunk 转成给 Agent 的结果项。
 
     ``relevance_score`` 取 ``EvidenceRAGService`` 在返回前回填的实例属性
     ``chunk.score``（S23-16：``EvidenceChunk`` 没有 score 列，分只随检索结果对象走）。
+    ``source_name`` 由异步路径预先解析传入，避免在事件循环里触发 FK 惰性查询。
     """
+    if source_name is None:
+        source_name = getattr(chunk.evidence_item, "name", "") if hasattr(chunk, "evidence_item") else ""
     return {
         "evidence_item_id": chunk.evidence_item_id,
         "text": chunk.text[:EVIDENCE_EXCERPT_CHARS] if chunk.text else "",
         "page_start": getattr(chunk, "page_start", None),
         "page_end": getattr(chunk, "page_end", None),
-        "source_name": (getattr(chunk.evidence_item, "name", "") if hasattr(chunk, "evidence_item") else ""),
+        "source_name": source_name,
         "relevance_score": getattr(chunk, "score", 0.0),
     }
 
@@ -133,15 +138,18 @@ class EvidenceDigestService:
             rag_service = EvidenceRAGService()
             await rag_service.aensure_ingested(evidence_item_ids)
             chunks = await rag_service.aretrieve(query, evidence_item_ids, top_k)
+            id_to_name = await sync_to_async(self._evidence_source_names, thread_sensitive=True)(evidence_item_ids)
 
-            return [_chunk_to_result(chunk) for chunk in chunks]
+            return [
+                _chunk_to_result(chunk, source_name=id_to_name.get(chunk.evidence_item_id) or "") for chunk in chunks
+            ]
 
         except ImportError:
             logger.warning("RAG 服务不可用,使用简单文本匹配")
-            return self._simple_text_search(query, evidence_item_ids, top_k)
+            return await sync_to_async(self._simple_text_search, thread_sensitive=True)(query, evidence_item_ids, top_k)
         except Exception as e:
             logger.error("RAG 检索失败: %s", e)
-            return self._simple_text_search(query, evidence_item_ids, top_k)
+            return await sync_to_async(self._simple_text_search, thread_sensitive=True)(query, evidence_item_ids, top_k)
 
     def _simple_text_search(
         self,
@@ -162,19 +170,11 @@ class EvidenceDigestService:
         """
         from apps.litigation_ai.models import EvidenceChunk
 
-        from ..wiring import get_evidence_query_service
-
         query_lower = (query or "").lower()
         if not query_lower:
             return []
 
-        id_to_name = {
-            item.id: item.name
-            for item in get_evidence_query_service().list_evidence_items_for_digest_internal(
-                evidence_list_ids=[],
-                evidence_item_ids=evidence_item_ids,
-            )
-        }
+        id_to_name = self._evidence_source_names(evidence_item_ids)
 
         results: list[dict[str, Any]] = []
         chunks = EvidenceChunk.objects.filter(evidence_item_id__in=evidence_item_ids).order_by("evidence_item_id", "id")
@@ -203,3 +203,15 @@ class EvidenceDigestService:
                 break
 
         return results
+
+    def _evidence_source_names(self, evidence_item_ids: list[int]) -> dict[int, str]:
+        """查询证据项 ID → 名称映射（同步 ORM，异步调用方须经 sync_to_async）。"""
+        from ..wiring import get_evidence_query_service
+
+        return {
+            item.id: item.name
+            for item in get_evidence_query_service().list_evidence_items_for_digest_internal(
+                evidence_list_ids=[],
+                evidence_item_ids=evidence_item_ids,
+            )
+        }

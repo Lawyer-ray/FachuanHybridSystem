@@ -107,7 +107,9 @@ def extract_json(text: str) -> dict[str, object] | None:
 
 def normalize_text_list(value: object) -> list[str]:
     if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
+        # 列表元素为 None（LLM 退化返回 [null, null]）时按「未提供」丢弃：
+        # str(None) 会变成 'None'，被当成有效证据/冲突（与 component_score 口径一致）。
+        return [text for item in value if item is not None and (text := str(item).strip())]
     if isinstance(value, str) and value.strip():
         return [value.strip()]
     return []
