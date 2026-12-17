@@ -8,11 +8,29 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from django.utils.dateparse import parse_date
 from ninja import ModelSchema, Schema
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from apps.contracts.models import ContractPayment, InvoiceStatus
 from apps.core.api.schemas import SchemaMixin
+
+
+def _validate_received_at(value: str | None) -> str | None:
+    """收款日期必须是可解析的 ISO 日期串；空值视为未提供。
+
+    不在这里拦住的话，API 层 ``parse_date`` 对非 ISO 串返回 None，会被 service
+    静默记成「今天」；非法日历日（如 2026-02-30）则抛未捕获的 ValueError→500。
+    """
+    if not value:
+        return value
+    try:
+        parsed = parse_date(value)
+    except ValueError:
+        raise ValueError("收款日期不是有效日期，格式应为 YYYY-MM-DD") from None
+    if parsed is None:
+        raise ValueError("收款日期格式应为 YYYY-MM-DD")
+    return value
 
 
 class ContractPaymentIn(Schema):
@@ -23,6 +41,11 @@ class ContractPaymentIn(Schema):
     invoiced_amount: float = Field(0, ge=0, description="开票金额，不能为负")
     note: str | None = None
     confirm: bool = False
+
+    @field_validator("received_at")
+    @classmethod
+    def validate_received_at(cls, value: str | None) -> str | None:
+        return _validate_received_at(value)
 
 
 class ContractPaymentOut(ModelSchema, SchemaMixin):
@@ -69,6 +92,11 @@ class ContractPaymentUpdate(Schema):
     invoiced_amount: float | None = None
     note: str | None = None
     confirm: bool = False
+
+    @field_validator("received_at")
+    @classmethod
+    def validate_received_at(cls, value: str | None) -> str | None:
+        return _validate_received_at(value)
 
 
 class FinanceStatsItem(Schema):

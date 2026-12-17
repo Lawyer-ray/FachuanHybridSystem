@@ -174,7 +174,7 @@ async def list_payment_invoices(request: HttpRequest, payment_id: int, contract_
         contract_id, user=ctx.user, org_access=ctx.org_access, perm_open_access=ctx.perm_open_access
     )
     invoices = await sync_to_async(service.list_invoices)(contract_id, payment_ids=[payment_id])
-    return [_invoice_out(inv) for inv in invoices]
+    return [await _invoice_out(inv) for inv in invoices]
 
 
 @router.get("/finance/contracts/{contract_id}/invoices", response=list[InvoiceOut])
@@ -186,7 +186,7 @@ async def list_contract_invoices(request: HttpRequest, contract_id: int, unlinke
         contract_id, user=ctx.user, org_access=ctx.org_access, perm_open_access=ctx.perm_open_access
     )
     invoices = await sync_to_async(service.list_invoices)(contract_id, unlinked_only=unlinked)
-    return [_invoice_out(inv) for inv in invoices]
+    return [await _invoice_out(inv) for inv in invoices]
 
 
 @router.post("/finance/payments/{payment_id}/invoices", response=InvoiceUploadOut)
@@ -230,7 +230,7 @@ async def attach_invoice(request: HttpRequest, invoice_id: int, payload: Invoice
         perm_open_access=ctx.perm_open_access,
     )
     return InvoiceAttachOut(
-        invoice=_invoice_out(invoice),
+        invoice=await _invoice_out(invoice),
         invoice_status=payment.invoice_status,
         invoice_status_label=payment.get_invoice_status_display(),
         invoiced_amount=str(payment.invoiced_amount),
@@ -253,7 +253,7 @@ async def detach_invoice(request: HttpRequest, invoice_id: int) -> Any:
         perm_open_access=ctx.perm_open_access,
     )
     return InvoiceAttachOut(
-        invoice=_invoice_out(invoice),
+        invoice=await _invoice_out(invoice),
         invoice_status=payment.invoice_status if payment is not None else "",
         invoice_status_label=payment.get_invoice_status_display() if payment is not None else "",
         invoiced_amount=str(payment.invoiced_amount) if payment is not None else "",
@@ -366,8 +366,8 @@ def _build_recognizer() -> Any:
     return recognize
 
 
-def _invoice_out(invoice: Any) -> InvoiceOut:
-    from apps.contracts.services.payment.invoice_file_service import InvoiceFileService
+async def _invoice_out(invoice: Any) -> InvoiceOut:
+    from apps.contracts.services.payment.invoice_file_service import InvoiceFileService, _invoice_is_red
 
     return InvoiceOut(
         id=invoice.id,
@@ -378,6 +378,7 @@ def _invoice_out(invoice: Any) -> InvoiceOut:
             seller=invoice.seller_name or "",
             inv_date=invoice.invoice_date,
             ext=Path(invoice.file_path).suffix.lower(),
+            is_red=await sync_to_async(_invoice_is_red)(invoice),
         ),
         file_url=f"{_media_url()}{invoice.file_path}",
         invoice_code=invoice.invoice_code or "",

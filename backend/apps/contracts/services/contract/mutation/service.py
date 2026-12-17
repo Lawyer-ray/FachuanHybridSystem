@@ -97,7 +97,7 @@ class ContractMutationService:
         new_status = data.get("status")
         should_close_cases = new_status == ContractStatus.ARCHIVED and old_status != ContractStatus.ARCHIVED
 
-        if "fee_mode" in data:
+        if any(key in data for key in ("fee_mode", "fixed_amount", "risk_rate", "custom_terms")):
             merged_data = {**contract.__dict__, **data}
             self.validator.validate_fee_mode(merged_data)
 

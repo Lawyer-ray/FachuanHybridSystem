@@ -59,57 +59,49 @@ class ContractSaveMixin(_ContractSaveMixinBase):  # pragma: no cover
         # 先保存对象以确保有 ID
         super().save_model(request, obj, form, change)
 
-        # 处理建档编号逻辑
-        try:
-            service = _get_contract_admin_service()
-            filing_number = service.handle_contract_filing_change(contract_id=obj.id, is_filed=obj.is_filed)
+        # 处理建档编号逻辑（异常向上抛：由 admin 外层事务整体回滚，避免 is_filed 已落库而编号缺失的半状态）
+        service = _get_contract_admin_service()
+        filing_number = service.handle_contract_filing_change(contract_id=obj.id, is_filed=obj.is_filed)
 
-            if filing_number:
-                obj.filing_number = filing_number
-                logger.info(
-                    "合同 %s 建档编号已处理: %s",
-                    obj.id,
-                    filing_number,
-                    extra={
-                        "contract_id": obj.id,
-                        "filing_number": filing_number,
-                        "is_filed": obj.is_filed,
-                    },
-                )
-        except (BusinessException, RuntimeError, Exception) as e:
-            logger.exception("处理合同 %s 建档编号失败: %s", obj.id, e, extra={"contract_id": obj.id})
-            messages.error(request, "处理建档编号失败: %(err)s" % {"err": e})
+        if filing_number:
+            obj.filing_number = filing_number
+            logger.info(
+                "合同 %s 建档编号已处理: %s",
+                obj.id,
+                filing_number,
+                extra={
+                    "contract_id": obj.id,
+                    "filing_number": filing_number,
+                    "is_filed": obj.is_filed,
+                },
+            )
 
-        # 合同状态变更联动：已归档 → 自动结案关联案件
+        # 合同状态变更联动：已归档 → 自动结案关联案件（同事务，结案失败须回滚归档）
         if change and old_status is not None:
             new_status = obj.status
             if new_status == ContractStatus.ARCHIVED and old_status != ContractStatus.ARCHIVED:
-                try:
-                    from apps.core.interfaces import ServiceLocator
+                from apps.core.interfaces import ServiceLocator
 
-                    case_service = ServiceLocator.get_case_service()
-                    closed_count = case_service.close_cases_by_contract_internal(obj.id)
-                    if closed_count:
-                        logger.info(
-                            "Admin 保存: 合同 %s 状态 %s→%s，自动结案 %d 个关联案件",
-                            obj.id,
-                            old_status,
-                            new_status,
-                            closed_count,
-                            extra={
-                                "contract_id": obj.id,
-                                "old_status": old_status,
-                                "new_status": new_status,
-                                "closed_case_count": closed_count,
-                            },
-                        )
-                        messages.success(
-                            request,
-                            "合同状态已变更，%(count)d 个关联案件已自动结案" % {"count": closed_count},
-                        )
-                except (BusinessException, RuntimeError, Exception) as e:
-                    logger.exception("合同 %s 状态联动结案失败: %s", obj.id, e, extra={"contract_id": obj.id})
-                    messages.warning(request, "关联案件自动结案失败: %(err)s" % {"err": e})
+                case_service = ServiceLocator.get_case_service()
+                closed_count = case_service.close_cases_by_contract_internal(obj.id)
+                if closed_count:
+                    logger.info(
+                        "Admin 保存: 合同 %s 状态 %s→%s，自动结案 %d 个关联案件",
+                        obj.id,
+                        old_status,
+                        new_status,
+                        closed_count,
+                        extra={
+                            "contract_id": obj.id,
+                            "old_status": old_status,
+                            "new_status": new_status,
+                            "closed_case_count": closed_count,
+                        },
+                    )
+                    messages.success(
+                        request,
+                        "合同状态已变更，%(count)d 个关联案件已自动结案" % {"count": closed_count},
+                    )
 
     def save_related(self, request: Any, form: Any, formsets: Any, change: bool) -> None:  # pragma: no cover
         super().save_related(request, form, formsets, change)

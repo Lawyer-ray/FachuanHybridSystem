@@ -9,12 +9,12 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest
-from django.utils.dateparse import parse_date
 from ninja import Router
 
 from apps.contracts.schemas import FinanceStatsItem, FinanceStatsOut
 from apps.contracts.services.payment.contract_finance_service import ContractFinanceService
 from apps.core.dto.request_context import extract_request_context
+from apps.core.utils.validators import Validators
 
 router = Router()
 
@@ -43,9 +43,9 @@ async def finance_stats(  # pragma: no cover
     service = _get_finance_service()
     ctx = await sync_to_async(extract_request_context)(request)
 
-    # 解析日期参数
-    d1 = parse_date(start_date) if start_date else None
-    d2 = parse_date(end_date) if end_date else None
+    # 解析日期参数（非法格式/越界日期抛 ValidationException → 400，不静默退化为未传）
+    d1 = Validators.validate_date(start_date, "start_date") if start_date else None
+    d2 = Validators.validate_date(end_date, "end_date") if end_date else None
 
     # 调用 Service 层
     result = await sync_to_async(service.get_finance_stats)(

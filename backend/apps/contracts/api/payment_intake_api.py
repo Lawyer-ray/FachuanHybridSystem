@@ -127,6 +127,13 @@ def _hints_of(intake: Any) -> list[dict[str, Any]]:
     return hints
 
 
+def _require_admin(request: HttpRequest) -> None:
+    """补扫全站邮件 / 重算全部用户待认领快照仅限管理员（防止改写他人记录与误触 LLM）。"""
+    from apps.core.security.admin_access import ensure_admin_request
+
+    ensure_admin_request(request, message="需要管理员权限", code="PERMISSION_DENIED")
+
+
 def _to_out(intake: Any, *, with_candidates: bool = True, limit: int | None = 3) -> dict[str, Any]:
     message = intake.inbox_message
     return {
@@ -249,6 +256,7 @@ def rescan(request: HttpRequest, days: int = 14) -> Any:  # pragma: no cover
     """
     from apps.contracts.services.payment.intake_scanner import scan_since
 
+    _require_admin(request)
     return scan_since(days=max(1, min(days, 90)))
 
 
@@ -261,6 +269,7 @@ def rematch(request: HttpRequest) -> Any:  # pragma: no cover
     """
     from apps.contracts.services.payment.intake_scanner import rematch_all_pending
 
+    _require_admin(request)
     return rematch_all_pending()
 
 

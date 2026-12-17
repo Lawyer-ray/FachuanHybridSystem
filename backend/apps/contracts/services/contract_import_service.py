@@ -148,6 +148,30 @@ _CONTRACT_FIELDS: Final[tuple[str, ...]] = (
 )
 
 
+def _normalize_import_media_path(raw_path: str, *, contract_id: int, field: str) -> str | None:
+    """导入数据里的媒体路径入库前收敛：绝对路径与含 ".." 的值一律拒收（返回 None）。
+
+    安全审计（2026-10-19）：防止任意路径随导入数据入库后被归档预览/删除/发票镜像
+    链路拼接读取或删除（同 client_identity_doc_service B-14）。干净相对路径统一经
+    ``normalize_to_media_rel`` 归一化。
+    """
+    from pathlib import Path
+
+    from apps.core.services.storage_service import normalize_to_media_rel
+
+    normalized_check = raw_path.replace("\\", "/")
+    if Path(normalized_check).is_absolute() or ".." in Path(normalized_check).parts:
+        logger.warning(
+            "导入数据拒绝非法 %s: contract_id=%s, %s=%s",
+            field,
+            contract_id,
+            field,
+            raw_path,
+        )
+        return None
+    return normalize_to_media_rel(raw_path)
+
+
 def _parse_contract_reminders_for_create(
     reminder_data_list: list[ContractReminderImportPayload],
 ) -> list[dict[str, object]]:
@@ -241,25 +265,14 @@ class ContractImportService:
 
         for m in data.get("finalized_materials") or []:
             if m.get("file_path"):
-                # 安全审计（2026-10-19）：file_path 入库前收敛——绝对路径与含 ".." 的值
-                # 一律拒收（跳过该条 + warning，不 500），防止任意路径随导入数据入库后被
-                # 归档预览/删除链路拼接读取或删除（用法同 client_identity_doc_service B-14）。
-                from pathlib import Path
-
-                from apps.core.services.storage_service import normalize_to_media_rel
-
-                raw_file_path = str(m["file_path"])
-                normalized_check = raw_file_path.replace("\\", "/")
-                if Path(normalized_check).is_absolute() or ".." in Path(normalized_check).parts:
-                    logger.warning(
-                        "导入归档材料拒绝非法 file_path，已跳过: contract_id=%s, file_path=%s",
-                        contract.pk,
-                        raw_file_path,
-                    )
+                file_path = _normalize_import_media_path(
+                    str(m["file_path"]), contract_id=contract.pk, field="file_path"
+                )
+                if file_path is None:
                     continue
                 FinalizedMaterial.objects.get_or_create(
                     contract=contract,
-                    file_path=normalize_to_media_rel(raw_file_path),
+                    file_path=file_path,
                     defaults={
                         "original_filename": m.get("original_filename", ""),
                         "category": m.get("category", "archive_document"),
@@ -302,9 +315,14 @@ class ContractImportService:
                 )
                 for inv_data in p_data.get("invoices") or []:
                     if inv_data.get("file_path"):
+                        invoice_file_path = _normalize_import_media_path(
+                            str(inv_data["file_path"]), contract_id=contract.pk, field="invoice.file_path"
+                        )
+                        if invoice_file_path is None:
+                            continue
                         Invoice.objects.get_or_create(  # type: ignore[misc]  # 发票导入数据为动态类型
                             payment=payment,
-                            file_path=inv_data["file_path"],
+                            file_path=invoice_file_path,
                             defaults={  # 导入数据动态类型，整体按 dict[str, Any] 处理
                                 "original_filename": inv_data.get("original_filename", ""),
                                 "remark": inv_data.get("remark", ""),
@@ -350,11 +368,16 @@ class ContractImportService:
 
         for cp_data in data.get("client_payment_records") or []:
             if cp_data.get("amount"):
+                image_path = cp_data.get("image_path")
+                if image_path:
+                    image_path = (
+                        _normalize_import_media_path(str(image_path), contract_id=contract.pk, field="image_path") or ""
+                    )
                 ClientPaymentRecord.objects.get_or_create(
                     contract=contract,
                     amount=cp_data["amount"],  # type: ignore[misc]
                     defaults={
-                        "image_path": cp_data.get("image_path"),
+                        "image_path": image_path,
                         "note": cp_data.get("note", ""),
                     },
                 )

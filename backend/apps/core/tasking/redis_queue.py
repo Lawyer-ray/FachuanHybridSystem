@@ -144,7 +144,8 @@ def delete_task_by_index(index: int) -> bool:
 def delete_tasks_by_ids(task_ids: set[str]) -> int:
     """根据 task_id 批量删除任务。
 
-    策略：读取全部 -> 过滤 -> 删除 key -> 重新推入幸存者。
+    策略：读取快照定位匹配项，逐条 LREM 精确移除；不再删 key 重建，
+    避免并发入队的新任务被误删、已出队的幸存者被重复推回。
 
     Args:
         task_ids: 要删除的 task_id 集合
@@ -163,24 +164,19 @@ def delete_tasks_by_ids(task_ids: set[str]) -> int:
 
     from django_q.signing import SignedPackage
 
-    survivors: list[bytes] = []
     removed = 0
 
     for raw_bytes in all_raw:
         try:
             raw_str = raw_bytes.decode("utf-8") if isinstance(raw_bytes, bytes) else raw_bytes
             task_dict = SignedPackage.loads(raw_str)
-            if task_dict.get("id") in task_ids:
-                removed += 1
-            else:
-                survivors.append(raw_bytes)
         except Exception:
-            survivors.append(raw_bytes)
+            continue
+        if task_dict.get("id") in task_ids:
+            removed += int(conn.lrem(key, 1, raw_bytes))
 
-    # 原子替换：先删再推（非事务性，但 Django Q worker 会容忍空队列）
-    conn.delete(key)
-    if survivors:
-        conn.rpush(key, *survivors)
+    if removed and int(conn.llen(key)) == 0:
+        conn.delete(key)
 
     return removed
 

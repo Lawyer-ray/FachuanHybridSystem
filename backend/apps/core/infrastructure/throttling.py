@@ -104,9 +104,11 @@ class RateLimiter:
             parts = [p.strip() for p in x_forwarded_for.split(",") if p.strip()]
             if not parts:
                 return remote_addr if isinstance(remote_addr, str) and remote_addr else "unknown"
-            if trusted_hops is not None and trusted_hops > 0 and len(parts) > trusted_hops:
-                return parts[-(trusted_hops + 1)]
-            return parts[0]
+            # XFF 最右端是最近一跳受信代理追加的地址；标准约定下从右数第 trusted_hops 个
+            # 才是客户端 IP（hops=1 → parts[-1]）。最左值可被客户端任意伪造，不能作为默认值。
+            if trusted_hops is not None and trusted_hops > 0 and len(parts) >= trusted_hops:
+                return parts[-trusted_hops]
+            return parts[-1]
         if isinstance(remote_addr, str) and remote_addr:
             return remote_addr
         return "unknown"
@@ -310,6 +312,7 @@ def rate_limit(
 def rate_limit_by_user(
     requests: int = 60,
     window: int = 60,
+    key_prefix: str = "ratelimit",
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """按用户限流(已认证用户按 user.id,匿名按 IP)。"""
 
@@ -319,7 +322,8 @@ def rate_limit_by_user(
             return f"user:{user.id}"
         return f"ip:{RateLimiter().get_client_ip(request)}"
 
-    return rate_limit(requests=requests, window=window, key_func=key_func)
+    limiter = RateLimiter(requests=requests, window=window, key_prefix=key_prefix)
+    return rate_limit(requests=requests, window=window, key_func=key_func, limiter=limiter)
 
 
 def rate_limit_from_settings(
@@ -327,5 +331,9 @@ def rate_limit_from_settings(
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     requests, window = get_rate_limit_config(kind, fallback_requests=100, fallback_window=60)
     if by_user:
-        return rate_limit_by_user(requests=requests, window=window)
+        # 每个 kind 独立计数桶：否则所有 by_user 端点共用默认前缀 ratelimit 的同一个
+        # md5 键，AUTH/LLM/EXPORT/UPLOAD/TASK 在同一 60s 窗口互相消耗额度。
+        # AUTH 沿用裸前缀以保持历史键格式（清桶脚本按 ratelimit:<md5> 删键）。
+        key_prefix = "ratelimit" if kind.upper() == "AUTH" else f"ratelimit:{kind.lower()}"
+        return rate_limit_by_user(requests=requests, window=window, key_prefix=key_prefix)
     return rate_limit(requests=requests, window=window, key_func=key_func)

@@ -9,8 +9,9 @@ import logging
 from typing import Any
 
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.db.models import Count, Q, QuerySet
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed, HttpResponseRedirect
 from django.urls import URLPattern, path, reverse
 from django.utils.html import format_html
 from django.utils.safestring import SafeString
@@ -174,9 +175,14 @@ class CourtAdmin(admin.ModelAdmin):  # pragma: no cover
 
         return super().changelist_view(request, extra_context=ctx)
 
-    def initialize_courts_view(self, request: HttpRequest) -> HttpResponseRedirect:  # pragma: no cover
+    def initialize_courts_view(self, request: HttpRequest) -> HttpResponse:  # pragma: no cover
         """初始化法院数据视图"""
         import concurrent.futures
+
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        if not self.has_change_permission(request):
+            raise PermissionDenied("初始化法院数据需要 change 权限")
 
         try:
             service = _get_initialization_service()
@@ -189,9 +195,16 @@ class CourtAdmin(admin.ModelAdmin):  # pragma: no cover
                 finally:
                     loop.close()
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            # 不能用 with：其 __exit__ 会 shutdown(wait=True)，把 result(timeout=300) 的超时语义抵消。
+            executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="court-init")
+            try:
                 future = executor.submit(run_async_init)
                 result = future.result(timeout=300)
+            except concurrent.futures.TimeoutError:
+                executor.shutdown(wait=False)  # 后台继续跑完，但请求先返回
+                raise
+            else:
+                executor.shutdown(wait=False)
 
             if result.success:
                 msg = f"法院数据初始化成功!新增 {result.created} 条,更新 {result.updated} 条,删除 {result.deleted} 条."
@@ -206,6 +219,8 @@ class CourtAdmin(admin.ModelAdmin):  # pragma: no cover
                 for error in result.errors[:5]:
                     messages.error(request, error)
 
+        except concurrent.futures.TimeoutError:
+            messages.error(request, "初始化法院数据超时,请稍后重试")
         except Exception as e:
             logger.exception("初始化法院数据失败")
             messages.error(request, f"初始化法院数据失败: {e}")

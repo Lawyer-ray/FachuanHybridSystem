@@ -41,6 +41,17 @@ def _normalize_model_key(model_id: str) -> str:
     return "".join(ch for ch in (model_id or "").lower() if ch.isalnum())
 
 
+def _exact_known_context_window(model_id: str) -> int:
+    """按归一化键精确查表（``kimi-2.6`` / ``kimi26`` / ``Kimi_2.6`` 命中同一条）。"""
+    key = _normalize_model_key(model_id)
+    if not key:
+        return 0
+    for name, window in _KNOWN_CONTEXT_WINDOWS.items():
+        if _normalize_model_key(name) == key:
+            return int(window or 0)
+    return 0
+
+
 def declared_context_window(model_id: str) -> int:
     """该模型的上下文窗口声明（未知返回 0，**不做猜测**）。
 
@@ -52,12 +63,20 @@ def declared_context_window(model_id: str) -> int:
     key = _normalize_model_key(model_id)
     if not key:
         return 0
-    # **最长匹配优先**：`gpt-4.1`（归一 `gpt41`）同时包含 `gpt4`(8192) 与 `gpt4o`(128k)
-    # 时取更长的键 / 更大的窗口，否则会被短键抢走，把 128k 模型当成 8k 每轮摘要。
+    # **最长匹配优先**：`gpt-4o-mini` 同时包含 `gpt4o`(128k) 与 `gpt4`(8192) 时取更长的键，
+    # 否则会被短键抢走，把 128k 模型当成 8k 每轮摘要。但键尾是数字且后一字符也是数字时
+    # （`gpt-4.1`→`gpt41`、`kimi-k2.5`→`kimik25`）说明是另一个版本号，不能按子串归到短键，
+    # 按未登记返回 0（不做猜测）。
     best: tuple[int, int] = (0, 0)
     for name, window in _KNOWN_CONTEXT_WINDOWS.items():
         declared = _normalize_model_key(name)
-        if not declared or not (declared == key or declared in key):
+        if not declared:
+            continue
+        start = key.find(declared)
+        if start == -1:
+            continue
+        end = start + len(declared)
+        if declared[-1].isdigit() and end < len(key) and key[end].isdigit():
             continue
         best = max(best, (len(declared), int(window or 0)))
     return best[1]
@@ -65,7 +84,7 @@ def declared_context_window(model_id: str) -> int:
 
 def _make_model(model_id: str, context_window: int = 0) -> dict[str, Any]:
     """构建标准模型字典"""
-    ctx = context_window or _KNOWN_CONTEXT_WINDOWS.get(model_id, 0)
+    ctx = context_window or _exact_known_context_window(model_id)
     return {
         "id": model_id,
         "name": model_id.split("/")[-1].split(":")[-1],

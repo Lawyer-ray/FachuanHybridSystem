@@ -24,7 +24,7 @@ def get_ai_configs() -> list[dict[str, Any]]:
             "key": "OPENAI_COMPATIBLE_API_KEY",
             "category": "ai",
             "description": "OpenAI-compatible API Key（兼容旧配置，单 Key）。多平台 / 多 Key 并发请在「AI 平台」管理页配置",
-            "value": "<OPENAI_COMPATIBLE_API_KEY>",
+            "value": "",
             "is_secret": True,
         },
         {

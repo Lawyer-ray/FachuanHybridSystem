@@ -41,9 +41,7 @@ def visible_intakes_qs(user: Any) -> Any:
 
     primary_contract_ids = ContractAssignment.objects.filter(lawyer=user, is_primary=True).values("contract_id")
     return InvoiceIntake.objects.filter(
-        Q(inbox_message__source__credential__lawyer=user)
-        | Q(suggested_contract_id__in=primary_contract_ids)
-        | Q(suggested_contract__assignments__lawyer=user)
+        Q(inbox_message__source__credential__lawyer=user) | Q(suggested_contract_id__in=primary_contract_ids)
     ).distinct()
 
 
@@ -227,9 +225,11 @@ def red_group_facts(intakes: list[InvoiceIntake]) -> dict[int, dict[str, Any] | 
     # 冲红重开组永远拼不起来（实测：红票显示正常但组卡片为空）。
     #
     # 正确口径：先定「原票」，再找「替代了这张原票」的那条待认领 intake。
+    # 反查原票 intake 必须同时覆盖 offset_invoice 与按票号命中的原票；漏掉后者会让
+    # red_against_number 分支的 original_intake 恒 None，进而跳过重开票反查。
+    offset_invoice_ids = {inv.pk for inv in (*offset_by_id.values(), *offset_by_number.values())}
     offset_intakes = {
-        intake.invoice_id: intake
-        for intake in InvoiceIntake.objects.filter(invoice_id__in=[inv.pk for inv in offset_by_id.values()])
+        intake.invoice_id: intake for intake in InvoiceIntake.objects.filter(invoice_id__in=offset_invoice_ids)
     }
     # 原票 intake 的 id 集合 -> 用它反查重开票（一次批量，不随行数增长）
     original_intake_ids = {i.pk for i in offset_intakes.values() if i is not None}

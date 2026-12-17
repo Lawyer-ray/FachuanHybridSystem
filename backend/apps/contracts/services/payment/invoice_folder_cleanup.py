@@ -11,8 +11,9 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
+
+from django.db import transaction
 
 from apps.contracts.models import InvoiceIntake
 from apps.contracts.services.payment.invoice_intake_audit import _log_finance
@@ -47,8 +48,14 @@ def _remove_generated_invoice(intake: InvoiceIntake, user: Any) -> None:
 
     payment = invoice.payment if invoice.payment_id else None
     contract_id = invoice.contract_id or (payment.contract_id if payment is not None else None)
-    _remove_folder_copy(contract_id, invoice, user)
-    _remove_media_file(invoice)
+
+    # 文件/文件夹副作用推迟到事务提交后：调用方在 atomic 内，后续 DB 失败回滚时
+    # 直接删文件会留下指向缺失文件的发票记录。
+    def _cleanup_files() -> None:
+        _remove_folder_copy(contract_id, invoice, user)
+        _remove_media_file(invoice)
+
+    transaction.on_commit(_cleanup_files)
     invoice.delete()
 
     # 删票后必须重算该笔收款的「已开票金额/状态」：不重算的话撤销完
@@ -89,11 +96,7 @@ def _remove_media_file(invoice: Any) -> None:
     file_path = str(getattr(invoice, "file_path", "") or "")
     if not file_path:
         return
-    try:
-        from django.conf import settings
+    from apps.core.services import storage_service
 
-        target = Path(settings.MEDIA_ROOT) / file_path
-        if target.exists():
-            target.unlink()
-    except Exception:
-        logger.warning("invoice_media_file_remove_failed", extra={"file_path": file_path}, exc_info=True)
+    if not storage_service.delete_media_file(file_path):
+        logger.warning("invoice_media_file_remove_failed", extra={"file_path": file_path})

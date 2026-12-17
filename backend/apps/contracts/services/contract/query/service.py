@@ -19,6 +19,7 @@ from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.core.security.access_context import AccessContext
 
 from ..domain import ContractAccessPolicy
+from .contract_list_assembler import ContractListAssembler
 
 logger = logging.getLogger("apps.contracts")
 
@@ -291,6 +292,11 @@ class ContractQueryService:
         total = qs.count()
         offset = max(0, (page - 1)) * page_size
         items = list(qs[offset : offset + page_size])
+        if not slim:
+            # 列表响应同样经 ContractOut 序列化，匹配模板三字段只读 assembler 挂的
+            # _computed_*；不 enrich 时非 slim 列表恒为 None/False，与详情口径不一致。
+            # slim 路径不 enrich：查询预算与零日志门禁由 test_slim_list_query_budget 钉住。
+            ContractListAssembler().enrich(items)
         facets = (
             self.contract_facets(user=user, org_access=org_access, perm_open_access=perm_open_access)
             if include_facets
@@ -344,11 +350,14 @@ class ContractQueryService:
             perm_open_access=perm_open_access,
         )
 
+        # distinct=True 必须在：ACL 过滤带 assignments / cases__assignments 的 OR JOIN，
+        # 同一合同命中多条指派或案件指派时会被 JOIN 复制，非 distinct 的 Count("id")
+        # 会把复制行计入（列表 total 走 qs.count() 的 DISTINCT 口径，两边必须一致）。
         def facet_list(field: str, label_of: Any) -> list[dict[str, Any]]:
-            agg = dict(base.values_list(field).annotate(n=Count("id")))
+            agg = dict(base.values_list(field).annotate(n=Count("id", distinct=True)))
             return [{"value": k, "label": label_of(k), "n": v} for k, v in sorted(agg.items()) if k]
 
-        status_counts = {s or "": n for s, n in base.values_list("status").annotate(n=Count("id"))}
+        status_counts = {s or "": n for s, n in base.values_list("status").annotate(n=Count("id", distinct=True))}
         cat_counts = facet_list("case_type", lambda c: Contract(case_type=c).get_case_type_display())
         fee_counts = facet_list("fee_mode", lambda f: Contract(fee_mode=f).get_fee_mode_display())
         return {"status_counts": status_counts, "cat_counts": cat_counts, "fee_counts": fee_counts}

@@ -242,7 +242,13 @@ class LLMProviderAdmin(admin.ModelAdmin):
         if obj is None:
             return base_url, keys_raw
         saved = cast(LLMProvider, obj)
-        return base_url or str(saved.base_url or "").strip(), keys_raw or str(saved.api_keys or "")
+        saved_base_url = str(saved.base_url or "").strip()
+        if base_url:
+            # 安全审计：库中明文 Key 只能配库中 base_url 使用；payload 换了主机时
+            # 不得回落 saved.api_keys，否则有 change 权限者可把全部 Key 外发到任意主机
+            same_base_url = base_url.rstrip("/") == saved_base_url.rstrip("/")
+            return base_url, keys_raw or (str(saved.api_keys or "") if same_base_url else "")
+        return saved_base_url, keys_raw or str(saved.api_keys or "")
 
     def delete_model(self, request: HttpRequest, obj: Any) -> None:
         super().delete_model(request, obj)

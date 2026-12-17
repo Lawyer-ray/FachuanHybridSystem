@@ -207,15 +207,19 @@ class JtnConflictClient:
                 headers=_HEADERS,
                 cookies=self._cookies,
             )
-            response.raise_for_status()
         except httpx.HTTPError as exc:
             raise JtnConflictRequestError(f"利冲接口调用失败：{type(exc).__name__}") from exc
         # 被网关甩到 SSO 门户 = 登录态失效。这条必须和「接口 500」分开：前者要人重扫码，
         # 后者等一会再试。混在一起会让律师一直点重试而不去登录。
+        # 必须放在 raise_for_status 之前：SSO 门户自身回 401/403/5xx 时也要认成 cookie 失效。
         # 不能用子串判断：`access.jtn.com.evil.tld` 也是「包含 access.jtn.com」。
         # 只认 host 完全相等，避免把钓鱼域当成 SSO 门户（CodeQL py/incomplete-url-substring-sanitization）。
         if (urlsplit(str(response.url)).hostname or "").lower() == "access.jtn.com":
             raise JtnCookieMissingError("OA 登录态已失效，请重新扫码登录后再查利冲")
+        try:
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise JtnConflictRequestError(f"利冲接口调用失败：{type(exc).__name__}") from exc
         return _parse_projects(response)
 
     def close(self) -> None:
@@ -262,7 +266,12 @@ def _parse_projects(response: httpx.Response) -> list[ConflictProjectRow]:
         return []
     if not isinstance(rows, list):
         raise JtnConflictRequestError("利冲接口返回体结构异常：data 不是数组")
-    return [_parse_project_row(item) for item in rows if isinstance(item, dict)]
+    projects: list[ConflictProjectRow] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            raise JtnConflictRequestError("利冲接口返回体结构异常：data 行不是对象")
+        projects.append(_parse_project_row(item))
+    return projects
 
 
 def _parse_project_row(item: Mapping[str, Any]) -> ConflictProjectRow:
