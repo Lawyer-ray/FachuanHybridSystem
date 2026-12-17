@@ -109,7 +109,9 @@ export function useWorkbenchData(filter: WorkbenchFilter, page: number): Workben
   const total = pageQuery.data?.total ?? 0
   const pageSize = pageQuery.data?.page_size ?? 50
 
-  const error = pageQuery.error || lawyers.error
+  // 律师表只补 phone/license/firm（见上），其失败不升级为整页错误，
+  // 否则已加载的 deals 会被 WorkbenchPage 的 ErrorBlock 整页替换
+  const error = pageQuery.error
   return {
     deals,
     total,

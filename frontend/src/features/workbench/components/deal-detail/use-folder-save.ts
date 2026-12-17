@@ -7,6 +7,7 @@ import { downloadUrl } from '@/lib/download'
 import { withDownloadTicket } from '@/lib/download-ticket'
 import { folderFileUrl, type FolderOwnerKind } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
+import type { FolderEntries } from '../../types'
 import { intentSubpath, useSaveAs } from './use-save-as'
 
 /**
@@ -24,14 +25,23 @@ import { intentSubpath, useSaveAs } from './use-save-as'
  *
  * 行为口径（刻意与原两处逐字对齐，勿改）：
  * - 保存提示「已提交保存 / 文档服务器正在写回原文件」；
- * - 落盘在 DS 回调里（通常 1–3 秒），**延迟 2500ms** 再刷两路：文件夹树
- *   （react-query 缓存 60s，不主动失效就一直旧）+ 父级 `onSaved`；
+ * - 落盘在 DS 回调里（通常 1–3 秒）：**延迟 2500ms** 先刷一遍文件夹树
+ *   （react-query 缓存 60s，不主动失效就一直旧）+ 父级 `onSaved`；回调晚于
+ *   这时就继续追（看目录树里这份文件的 mtime 是否变了 / 是否出现新的
+ *   `dropped_at`），不能只靠一次定时器——否则晚到的丢弃会漏报、树停在旧内容；
  * - 下载票据**一次性**，每次现换，不能缓存复用；
  * - 另存为「先登记意图 → 再 forcesave」：登记失败不保存，否则原稿被覆盖。
  */
 
 /** 保存链路的忙碌态（`save`/`saveAs` 互斥；下载单独一档，见 `downloading`） */
 export type FolderSaveBusy = 'save' | 'saveAs' | null
+
+/** 先等这段再释放忙碌态并刷第一遍（DS 回调通常 1–3 秒） */
+const SAVE_SETTLE_MS = 2500
+/** 回调晚于首刷时继续追的间隔 */
+const SAVE_POLL_MS = 2000
+/** 追查上限（约 30 秒；DS 侧下载上限 60 秒，超时后不再空转） */
+const SAVE_POLL_LIMIT = 15
 
 export function useFolderSave({
   kind,
@@ -45,7 +55,7 @@ export function useFolderSave({
 }: {
   kind: FolderOwnerKind
   ownerId: number
-  file: { subpath: string; name: string }
+  file: { subpath: string; name: string; modified_at?: string }
   /** 触发 DS forcesave；编辑器未就绪返回 false */
   requestSave: () => boolean
   /** 保存成功后的延迟刷新回调（父级据此重取 mtime/大小等业务数据） */
@@ -90,6 +100,15 @@ export function useFolderSave({
    * 2500ms 定时器与两次落盘核实。ref 在赋值当刻就生效，才拦得住同一帧内的重入。
    */
   const savingRef = useRef(false)
+  /** 保存后的首刷 / 追查定时器句柄（再次保存或卸载时清掉，旧轮询不干扰新保存） */
+  const pollTimerRef = useRef<number | null>(null)
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+  useEffect(() => stopPolling, [stopPolling])
 
   /**
    * 保存之后查一次：这次保存到底有没有落盘。
@@ -100,22 +119,61 @@ export function useFolderSave({
    *
    * 判据用 `dropped_at` 而不是 `stale`：回调可能还没跑完，此时 `stale` 仍为
    * true 属正常在途状态，拿它报警就是误报。`dropped_at` 只在真的丢过一次时出现。
+   *
+   * 返回 true 表示**本次**观察到新的丢弃信号（追查可以停了）；旧信号不重复提示，
+   * 也不当作本次结果（回调可能还在路上）。
    */
-  const verifySaveLanded = useCallback(() => {
-    void getCanvasState(fileUrl)
+  const verifySaveLanded = useCallback((): Promise<boolean> => {
+    return getCanvasState(fileUrl)
       .then((s) => {
-        if (!s.dropped_at) return
-        if (warnedDropRef.current === s.dropped_at) return
+        if (!s.dropped_at) return false
+        if (warnedDropRef.current === s.dropped_at) return false
         warnedDropRef.current = s.dropped_at
         toast.error('本次保存已被丢弃，内容没有写入文件', {
           description: s.reason || '文档已被 AI 改写，请关闭文档重新打开后再编辑',
           duration: 12000,
         })
+        return true
       })
       .catch(() => {
         /* 查不到状态不打扰律师：保存主链路的结果不受它影响 */
+        return false
       })
   }, [fileUrl])
+
+  /** 目录树缓存里这份文件当前的 mtime（落盘成功后它才会变） */
+  const entryMtime = useCallback((): string | null => {
+    const cached = qc.getQueriesData<FolderEntries>({ queryKey: workbenchKeys.folderEntries(kind, ownerId) })
+    for (const [, data] of cached) {
+      const hit = data?.files?.find((f) => f.subpath === file.subpath)
+      if (hit) return hit.modified_at
+    }
+    return file.modified_at ?? null
+  }, [qc, kind, ownerId, file.subpath, file.modified_at])
+
+  /**
+   * 保存落盘是异步的（DS 回调 1–3 秒，慢时更久）：第一次 2500ms 刷新时回调可能
+   * 还没写库，只查一次会漏掉晚到的 `dropped_at`、目录树也会停在旧 mtime 直到
+   * 60s 缓存过期。这里按固定间隔继续失效树并复查，直到看到 mtime 变化
+   * （落盘）或新的丢弃信号，或到上限。
+   */
+  const pollSave = useCallback(
+    (beforeMtime: string | null, attempt: number) => {
+      void verifySaveLanded().then((dropped) => {
+        if (dropped) return
+        const nowMtime = entryMtime()
+        if (beforeMtime !== null && nowMtime !== null && nowMtime !== beforeMtime) {
+          onSaved?.()
+          return
+        }
+        if (attempt >= SAVE_POLL_LIMIT) return
+        // 首刷已在 settle 定时器里发过，不重复发请求
+        if (attempt > 1) void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries(kind, ownerId) })
+        pollTimerRef.current = window.setTimeout(() => pollSave(beforeMtime, attempt + 1), SAVE_POLL_MS)
+      })
+    },
+    [verifySaveLanded, entryMtime, onSaved, qc, kind, ownerId],
+  )
 
   const save = useCallback(() => {
     if (savingRef.current || busy !== null || !canSave) return
@@ -127,19 +185,22 @@ export function useFolderSave({
       toast.error('编辑器尚未就绪，请稍后重试')
       return
     }
+    const beforeMtime = entryMtime()
     // 固定 id：连按 ⌘S 只把同一条提示刷新一遍，不叠一排气泡
     toast.success('已提交保存', { id: 'folder-save', description: '文档服务器正在写回原文件' })
+    stopPolling()
     // 落盘发生在 DS 回调里，延迟刷新才能读到新 mtime；忙碌态也跟着留到这一刻，
     // 否则按钮从来看不到 spinner、也拦不住连点
-    window.setTimeout(() => {
+    pollTimerRef.current = window.setTimeout(() => {
+      pollTimerRef.current = null
       savingRef.current = false
       setBusy(null)
       void qc.invalidateQueries({ queryKey: workbenchKeys.folderEntries(kind, ownerId) })
       onSaved?.()
       // 同一时刻查「到底有没有落盘」：失败时给律师一个明确的错，不是假成功
-      verifySaveLanded()
-    }, 2500)
-  }, [busy, canSave, requestSave, onSaved, qc, kind, ownerId, verifySaveLanded])
+      pollSave(beforeMtime, 1)
+    }, SAVE_SETTLE_MS)
+  }, [busy, canSave, requestSave, onSaved, qc, kind, ownerId, entryMtime, pollSave, stopPolling])
 
   /** 另存为：登记意图 → forcesave（登记失败不保存，否则会把原稿覆盖） */
   const runSaveAs = useSaveAs({
@@ -150,6 +211,7 @@ export function useFolderSave({
     onSaved,
     enabled: saveAsEnabled,
     locked: busy !== null,
+    ready,
   })
   const saveAs = useCallback(() => {
     if (busy !== null || !saveAsEnabled) return

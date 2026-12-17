@@ -18,6 +18,11 @@ import { defaultSaveAsName } from './save-as-name'
  * **登记失败绝不触发保存**：意图没登记成功时，forcesave 走的仍是「原地覆写」，
  * 等于律师点另存却把原稿改了——不可逆。所以失败分支只提示、直接返回。
  *
+ * **未就绪不登记意图**：意图只在成功落盘后才清，如果在编辑器未就绪时先登记再
+ * 发现 `requestSave()` 返回 false，`pending_save_as_name` 会留在会话里，把该会话
+ * 下一次普通保存劫持成另存为（原文件反而不被更新）。所以先按 `ready` 拦住，
+ * 确保登记之后确实能触发 forcesave。
+ *
  * 两个预览形态（整页 `FilePreview` / 右栏 `FilePreviewCard`）共用这一份，
  * 避免「一边修好一边还是旧行为」。
  */
@@ -29,6 +34,7 @@ export function useSaveAs({
   onSaved,
   enabled,
   locked,
+  ready,
 }: {
   kind: FolderOwnerKind
   ownerId: number
@@ -41,17 +47,25 @@ export function useSaveAs({
   enabled: boolean
   /** 有其它操作在进行中时禁止重入 */
   locked: boolean
+  /** 编辑器是否就绪（未就绪不登记意图：登记了却发不出 forcesave 会劫持下次保存） */
+  ready: boolean
 }): () => Promise<void> {
   const qc = useQueryClient()
 
   return useCallback(async () => {
     if (!enabled || locked) return
+    // 就绪检查必须在登记意图**之前**：意图只能由成功落盘清空（后端无撤销端点），
+    // 先写进会话再发现触发不了 forcesave，下一次普通保存会被当成另存写新文件
+    if (!ready) {
+      toast.error('编辑器尚未就绪，请稍后重试')
+      return
+    }
     // 名字在点击时就定下来（today 只算一次），否则跨零点会前后不一致
     const name = defaultSaveAsName(file.name)
     try {
       const res = await registerFolderSaveAsIntent(kind, ownerId, file.subpath, name)
-      // 触发保存前先确认编辑器还活着：意图已登记但没有保存，等于没生效，
-      // 而用户看到「已提交」会直接关页面。这里只提示，意图留着不影响下次保存
+      // 触发保存前再确认一次编辑器还活着：意图已登记但没有保存，等于没生效，
+      // 而用户看到「已提交」会直接关页面。这里只提示、不再假装成功。
       if (!requestSave()) {
         toast.error('编辑器尚未就绪，请稍后重试')
         return
@@ -70,7 +84,7 @@ export function useSaveAs({
         description: errMessage(e, `请先在 OnlyOffice 中打开 ${file.name}，再点击另存为`),
       })
     }
-  }, [enabled, locked, file.name, file.subpath, kind, ownerId, requestSave, onSaved, qc])
+  }, [enabled, locked, ready, file.name, file.subpath, kind, ownerId, requestSave, onSaved, qc])
 }
 
 /**
