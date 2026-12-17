@@ -5,18 +5,34 @@ from collections import defaultdict
 from typing import Any, ClassVar
 
 from django.contrib import admin
+from django.core.exceptions import ValidationError
 from django.db.models import Count, QuerySet
 from django.http import HttpRequest
 from django.urls import reverse
 from django.utils.html import format_html
 
-from apps.evidence.models import EvidenceList, EvidenceListProxy
+from apps.evidence.models import EvidenceList, EvidenceListProxy, ListType
 
 from .evidence import EvidenceItemInline, EvidenceListForm
 from .evidence.mixins import EvidenceListAdminActionsMixin, EvidenceListAdminSaveMixin, EvidenceListAdminViewsMixin
 from .hearing_mode import HearingModeAdminMixin
 
 logger = logging.getLogger(__name__)
+
+
+class EvidenceListAdminForm(EvidenceListForm):  # pragma: no cover
+    """证据清单 Admin 表单：案件 6 类清单类型已用尽时在表单校验阶段拦截。"""
+
+    def clean(self) -> dict[str, Any]:
+        cleaned_data = super().clean()
+        if not isinstance(cleaned_data, dict):
+            return {}
+        case = cleaned_data.get("case")
+        if case is not None and self.instance.pk is None:
+            existing_types = set(EvidenceList.objects.filter(case=case).values_list("list_type", flat=True))
+            if all(list_type in existing_types for list_type, _label in ListType.choices):
+                raise ValidationError("该案件已创建所有证据清单类型(最多6个)")
+        return cleaned_data
 
 
 @admin.register(EvidenceListProxy)
@@ -27,7 +43,7 @@ class EvidenceListAdmin(  # type: ignore[misc]  # get_form 与 ModelAdmin 的 MR
     EvidenceListAdminSaveMixin,
     admin.ModelAdmin,
 ):  # pragma: no cover
-    form = EvidenceListForm
+    form = EvidenceListAdminForm
 
     list_display = (
         "title",
@@ -101,6 +117,14 @@ class EvidenceListAdmin(  # type: ignore[misc]  # get_form 与 ModelAdmin 的 MR
 
         qs = apply_case_related_admin_access_filter(request, super().get_queryset(request))
         return qs.annotate(item_count=Count("items"))  # type: ignore[no-any-return]
+
+    def formfield_for_foreignkey(self, db_field: Any, request: Any, **kwargs: Any) -> Any:  # pragma: no cover
+        # 安全审计：case FK 可选项按行级案件口径过滤（同 get_queryset），防止跨案件越权写入
+        if db_field.name == "case":
+            from apps.evidence.admin.case_access import get_admin_accessible_case_queryset
+
+            kwargs["queryset"] = get_admin_accessible_case_queryset(request)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
     def changelist_view(
         self, request: HttpRequest, extra_context: dict[str, Any] | None = None

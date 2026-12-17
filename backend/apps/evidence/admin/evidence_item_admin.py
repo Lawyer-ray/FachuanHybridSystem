@@ -5,7 +5,7 @@ from typing import Any, ClassVar
 from django.contrib import admin
 from django.db.models import QuerySet
 
-from apps.evidence.models import EvidenceItem, EvidenceItemProxy
+from apps.evidence.models import EvidenceItem, EvidenceItemProxy, EvidenceList
 
 
 @admin.register(EvidenceItemProxy)
@@ -81,6 +81,26 @@ class EvidenceItemAdmin(admin.ModelAdmin):  # pragma: no cover
 
         accessible_case_ids = get_admin_accessible_case_queryset(request).values("id")
         return super().get_queryset(request).filter(evidence_list__case_id__in=accessible_case_ids)
+
+    def formfield_for_foreignkey(self, db_field: Any, request: Any, **kwargs: Any) -> Any:  # pragma: no cover
+        # 安全审计：evidence_list FK 可选项按行级案件口径过滤（同 get_queryset），防止跨案件越权写入
+        if db_field.name == "evidence_list":
+            from apps.evidence.admin.case_access import apply_case_related_admin_access_filter
+
+            kwargs["queryset"] = apply_case_related_admin_access_filter(request, EvidenceList.objects.all())
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+    def save_model(self, request: Any, obj: Any, form: Any, change: Any) -> None:  # pragma: no cover
+        # 保存前对 obj.evidence_list 做行级二次校验（防表单可选项被绕过 / 陈旧选项写入他人清单）
+        if obj.evidence_list_id:
+            from django.core.exceptions import PermissionDenied
+
+            from apps.evidence.admin.case_access import get_admin_accessible_case_queryset
+
+            case_id = EvidenceList.objects.filter(pk=obj.evidence_list_id).values_list("case_id", flat=True).first()
+            if case_id is None or not get_admin_accessible_case_queryset(request).filter(pk=case_id).exists():
+                raise PermissionDenied("无权限访问此案件")
+        super().save_model(request, obj, form, change)
 
     @admin.display(description="页码")
     def page_range_display(self, obj: EvidenceItem) -> str:  # pragma: no cover

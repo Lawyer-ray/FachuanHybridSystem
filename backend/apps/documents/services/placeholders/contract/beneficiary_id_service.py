@@ -113,12 +113,14 @@ class BeneficiaryIdService(BasePlaceholderService):
         try:
             name = getattr(client, "name", None) or ""
             id_number = getattr(client, "id_number", None) or ""
+            client_type = str(getattr(client, "client_type", "") or "").strip()
 
             if not name:
                 return ""
 
             if id_number:
-                return f"{name}（身份证号码：{id_number}）"
+                id_label = "身份证号码" if client_type == "natural" else "统一社会信用代码"
+                return f"{name}（{id_label}：{id_number}）"
             else:
                 return name
 

@@ -8,7 +8,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any, TypeVar, cast
 
@@ -145,15 +145,14 @@ class McpToolClient:
         started = time.perf_counter()
         result, execution_meta = self._execute_with_api_key_failover(
             action=f"call_tool:{tool_name}",
-            operation=lambda api_key, transport: asyncio.run_coroutine_threadsafe(
+            operation=lambda api_key, transport: self._run_in_loop(
                 self._call_tool_async(
                     transport=transport,
                     tool_name=tool_name,
                     arguments=arguments,
                     api_key=api_key,
-                ),
-                _get_or_create_loop(),
-            ).result(timeout=self._timeout_seconds + 30),
+                )
+            ),
             log_context={"tool": tool_name},
         )
 
@@ -223,15 +222,37 @@ class McpToolClient:
         self._acquire_rate_limit(action="describe_tools")
         tools, _meta = self._execute_with_api_key_failover(
             action="describe_tools",
-            operation=lambda api_key, transport: asyncio.run_coroutine_threadsafe(
+            operation=lambda api_key, transport: self._run_in_loop(
                 self._describe_tools_async(
                     transport=transport,
                     api_key=api_key,
-                ),
-                _get_or_create_loop(),
-            ).result(timeout=self._timeout_seconds + 30),
+                )
+            ),
         )
         return tools
+
+    def _read_timeout_seconds(self) -> float:
+        """单次读的超时。``_open_session`` 写给 httpx / SSE 的值与它同源。"""
+        return max(60.0, float(self._timeout_seconds) * 3)
+
+    def _blocking_timeout_seconds(self) -> float:
+        """同步壳等常驻 loop 的总超时，**必须晚于**内层读超时。
+
+        取小了（旧值 ``timeout_seconds + 30`` = 60s < 读超时 90s）会把慢响应提前掐成
+        内置 ``TimeoutError``：它不属于 ``httpx`` 超时族，既报不出 ``MCP_TIMEOUT``、
+        也不会被重试。一次调用最多两次网上往返（``initialize`` + 业务调用）加一次连接，
+        故按此上限再加 30s 调度余量。
+        """
+        return float(self._timeout_seconds) + self._read_timeout_seconds() * 2 + 30.0
+
+    def _run_in_loop(self, coro: Coroutine[Any, Any, _ResultT]) -> _ResultT:
+        """把协程丢到常驻 loop 上等结果；外层超时必须 cancel，否则会话被占到内层超时。"""
+        future = asyncio.run_coroutine_threadsafe(coro, _get_or_create_loop())
+        try:
+            return future.result(timeout=self._blocking_timeout_seconds())
+        except TimeoutError:
+            future.cancel()
+            raise
 
     async def _call_tool_async(
         self,
@@ -282,7 +303,7 @@ class McpToolClient:
                 self._sse_url,
                 headers=headers,
                 timeout=float(self._timeout_seconds),
-                sse_read_timeout=max(60.0, float(self._timeout_seconds) * 3),
+                sse_read_timeout=self._read_timeout_seconds(),
                 httpx_client_factory=_mcp_http_client_factory,
             ) as (read_stream, write_stream):
                 async with ClientSession(read_stream, write_stream) as session:
@@ -290,7 +311,7 @@ class McpToolClient:
                     yield session
             return
 
-        timeout = httpx2.Timeout(float(self._timeout_seconds), read=max(60.0, float(self._timeout_seconds) * 3))
+        timeout = httpx2.Timeout(float(self._timeout_seconds), read=self._read_timeout_seconds())
         async with httpx2.AsyncClient(headers=headers, timeout=timeout, trust_env=_MCP_TRUST_ENV) as http_client:
             async with streamable_http_client(
                 self._base_url,
@@ -669,7 +690,7 @@ class McpToolClient:
         for item in _collect_related_exceptions(exc):
             if isinstance(item, (ValidationException, AuthenticationError)):
                 return False
-            if isinstance(item, httpx2.TimeoutException):
+            if isinstance(item, (httpx2.TimeoutException, TimeoutError)):
                 return True
             if isinstance(item, httpx2.ConnectError):
                 return True
@@ -742,7 +763,7 @@ class McpToolClient:
             if isinstance(item, MCPError):
                 return False
         for item in collected:
-            if isinstance(item, (httpx2.ConnectError, httpx2.TimeoutException)):
+            if isinstance(item, (httpx2.ConnectError, httpx2.TimeoutException, TimeoutError)):
                 return False
             if isinstance(item, httpx2.HTTPStatusError):
                 status_code = int(getattr(item.response, "status_code", 0) or 0)
@@ -773,7 +794,7 @@ class McpToolClient:
             ) from exc
 
         for item in collected:
-            if not isinstance(item, httpx2.TimeoutException):
+            if not isinstance(item, (httpx2.TimeoutException, TimeoutError)):
                 continue
             raise ExternalServiceError(
                 message=f"{self._provider_name} 调用超时",
@@ -857,6 +878,10 @@ def _is_auth_like_http_error(error: httpx2.HTTPStatusError) -> bool:
     status_code = int(getattr(error.response, "status_code", 0) or 0)
     if status_code in (401, 403):
         return True
+    # 429（限流）永远不是「key 坏了」：上游限流/配额响应体里常带 token / api key 字样
+    # （含 JSON 键），按关键词嗅探会把好 key 熔断 1 小时、还报「请检查 API Key」。
+    if status_code == 429:
+        return False
 
     response = getattr(error, "response", None)
     if response is None:

@@ -48,16 +48,22 @@ class EvidenceFileService:
                 },
             )
 
-        if item.file:
-            with contextlib.suppress(Exception):
-                item.file.delete(save=False)
+        old_file = item.file if item.file else None
+        old_file_storage = old_file.storage if old_file else None
+        old_file_name = old_file.name if old_file else ""
 
         item.file = file
         item.file_name = file_name
         item.file_size = file_size
         item.page_count = self._get_page_count(ext=ext, file=file)
         item.file_hash = _compute_hash(file)
+        item.ocr_text = ""
         item.save()
+
+        if old_file_storage is not None and old_file_name:
+            # 旧物理文件只能在事务提交后删除：提前删若后续异常回滚，DB 仍指向已删旧文件
+            # （对比 signals.py 的 on_commit 删除口径）
+            transaction.on_commit(lambda: _delete_stored_file(old_file_storage, old_file_name))
 
         # 异步 OCR 提取
         # S37-04（2026-11-23 二轮审计）：原实现在 @transaction.atomic 内直接入队，worker 可能
@@ -79,6 +85,8 @@ class EvidenceFileService:
         item.page_count = 0
         item.page_start = None
         item.page_end = None
+        item.file_hash = ""
+        item.ocr_text = ""
         item.save()
         return True
 
@@ -100,6 +108,12 @@ def _compute_hash(file: Any) -> str:
         h.update(chunk)
     file.seek(0)
     return h.hexdigest()
+
+
+# ↓↓ 由 EvidenceFileService 下沉的模块级纯函数（四层架构静态方法棘轮）
+def _delete_stored_file(storage: Any, name: str) -> None:
+    with contextlib.suppress(Exception):
+        storage.delete(name)
 
 
 # ↓↓ 由 EvidenceFileService 下沉的模块级纯函数（四层架构静态方法棘轮）

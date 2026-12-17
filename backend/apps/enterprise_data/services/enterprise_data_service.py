@@ -13,6 +13,7 @@ from typing import Any
 from django.core.cache import cache
 
 from apps.core.exceptions import ValidationException
+from apps.core.infrastructure.cache import CACHE_ERRORS
 from apps.enterprise_data.services.metrics_service import EnterpriseDataMetricsService
 from apps.enterprise_data.services.provider_registry import EnterpriseProviderRegistry
 from apps.enterprise_data.services.providers.base import EnterpriseDataProvider
@@ -271,9 +272,23 @@ class EnterpriseDataService:
     ) -> dict[str, Any]:  # pragma: no cover
         selected_provider = self._registry.get_provider(provider)
         selected_provider_name = selected_provider.name
-        cache_key = _build_cache_key(provider=selected_provider_name, capability=capability, query=query)
+        cache_key = _build_cache_key(
+            provider=selected_provider_name,
+            capability=capability,
+            query=query,
+            include_raw=include_raw,
+        )
 
-        cached = cache.get(cache_key)
+        try:
+            cached = cache.get(cache_key)
+        except CACHE_ERRORS:
+            # 缓存是旁路：Redis 抖动时按未命中继续打 provider，不能直接 500
+            # （与同包 mcp_sources.py 读库/缓存 fail-open 同口径）。
+            logger.warning(
+                "读取企业数据结果缓存失败，按未命中处理",
+                extra={"provider": selected_provider_name, "capability": capability},
+            )
+            cached = None
         if isinstance(cached, dict):
             payload = dict(cached)
             payload_meta = dict(payload.get("meta", {}))
@@ -318,7 +333,13 @@ class EnterpriseDataService:
         payload_meta["observability"] = observability
         payload["meta"] = payload_meta
         cache_ttl = self._registry.get_cache_ttl_seconds()
-        cache.set(cache_key, payload, timeout=cache_ttl)
+        try:
+            cache.set(cache_key, payload, timeout=cache_ttl)
+        except CACHE_ERRORS:
+            logger.warning(
+                "写入企业数据结果缓存失败，本次结果不落缓存",
+                extra={"provider": selected_provider_name, "capability": capability},
+            )
 
         if not include_raw:
             payload = dict(payload)
@@ -394,9 +415,9 @@ def _build_query_payload(
 
 
 # ↓↓ 由 EnterpriseDataService 下沉的模块级纯函数（四层架构静态方法棘轮）
-def _build_cache_key(*, provider: str, capability: str, query: dict[str, Any]) -> str:
+def _build_cache_key(*, provider: str, capability: str, query: dict[str, Any], include_raw: bool = False) -> str:
     normalized = json.dumps(
-        {"provider": provider, "capability": capability, "query": query},
+        {"provider": provider, "capability": capability, "query": query, "include_raw": include_raw},
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

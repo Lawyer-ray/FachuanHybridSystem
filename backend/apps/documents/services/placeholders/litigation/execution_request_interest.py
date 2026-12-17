@@ -236,7 +236,8 @@ def resolve_interest_base(
         base = target_amount if target_amount > 0 else (principal + amounts.confirmed_interest)
 
     if base <= 0:
-        if target_amount > 0:
+        # principal_paid>0 表示本金（或分段基数）已被清偿扣减到 0，不应回退涉案金额
+        if target_amount > 0 and principal_paid <= 0:
             return target_amount
         return max(principal, Decimal("0"))
     return base

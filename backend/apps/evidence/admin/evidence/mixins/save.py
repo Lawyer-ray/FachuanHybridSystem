@@ -14,7 +14,14 @@ logger = logging.getLogger(__name__)
 
 class EvidenceListAdminSaveMixin(EvidenceListAdminServiceMixin):  # pragma: no cover
     def save_model(self, request: Any, obj: Any, form: Any, change: Any) -> None:  # pragma: no cover
-        from django.contrib import messages
+        from django.core.exceptions import PermissionDenied, ValidationError
+
+        # 安全审计：保存前对 obj.case 做行级二次校验（防表单可选项被绕过 / 陈旧选项写入他人案件）
+        if obj.case_id:
+            from apps.evidence.admin.case_access import get_admin_accessible_case_queryset
+
+            if not get_admin_accessible_case_queryset(request).filter(pk=obj.case_id).exists():
+                raise PermissionDenied("无权限访问此案件")
 
         if not change:
             existing_types = set(EvidenceList.objects.filter(case=obj.case).values_list("list_type", flat=True))
@@ -28,8 +35,7 @@ class EvidenceListAdminSaveMixin(EvidenceListAdminServiceMixin):  # pragma: no c
             if next_type:
                 obj.list_type = next_type
             else:
-                messages.error(request, "该案件已创建所有证据清单类型(最多6个)")
-                return
+                raise ValidationError("该案件已创建所有证据清单类型(最多6个)")
 
             if hasattr(request, "user"):
                 try:

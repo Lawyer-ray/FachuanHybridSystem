@@ -27,6 +27,7 @@ LEGAL_STATUS_DISPLAY = {
     "appellant": "上诉人",
     "appellee": "被上诉人",
     "criminal_defendant": "被告人",
+    "victim": "被害人",
     "orig_plaintiff": "原审原告",
     "orig_defendant": "原审被告",
     "orig_third": "原审第三人",
@@ -43,6 +44,7 @@ LEGAL_STATUS_ORDER = [
     "appellee",
     "third",
     "criminal_defendant",
+    "victim",
     "orig_plaintiff",
     "orig_defendant",
     "orig_third",
@@ -294,6 +296,7 @@ class EvidenceListPlaceholderService:
 
         列出所有我方当事人的签名盖章信息:
         - 法人:「诉讼地位(盖章):名称」+「法定代表人(签名):姓名」+「日期:指定日期」
+        - 非法人组织:「诉讼地位(盖章):名称」+「负责人(签名):姓名」+「日期:指定日期」
         - 自然人:「诉讼地位(签名+指模):名称」+「日期:指定日期」
 
         Args:
@@ -336,13 +339,14 @@ class EvidenceListPlaceholderService:
 
             lines: list[Any] = []
 
-            if client_type == "legal":
-                # 法人格式
+            if client_type in ("legal", "non_legal_org"):
+                # 法人 / 非法人组织格式
                 # Requirements: 5.2
                 # Line 1: 「诉讼地位(盖章):名称」
                 lines.append(f"{status_display}(盖章):{name}")
-                # Line 2: 「法定代表人(签名):法定代表人姓名」
-                lines.append(f"法定代表人(签名):{legal_representative}")
+                # Line 2: 法人「法定代表人(签名)」/ 非法人组织「负责人(签名)」
+                representative_title = "法定代表人" if client_type == "legal" else "负责人"
+                lines.append(f"{representative_title}(签名):{legal_representative}")
                 # Line 3: 「日期:指定日期」
                 lines.append(f"日期:{specified_date}")
             else:
