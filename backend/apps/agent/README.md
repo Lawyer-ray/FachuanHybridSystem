@@ -596,7 +596,7 @@ POST /tasks {message, title?, case_id?}
 
 ### qoder 的四条硬事实（改它之前先看这四条）
 
-1. **依赖冲突是真实存在的**：`qoder-agent-sdk==1.0.17` 声明 `mcp>=1.0.0,<2.0.0`，
+1. **依赖冲突是真实存在的**：`qoder-agent-sdk==1.0.20` 声明 `mcp>=1.0.0,<2.0.0`，
    而本仓库要求 `mcp[cli]>=2.2.0`。解法是 `pyproject.toml` 的
    `[tool.uv] override-dependencies = ["mcp[cli]>=2.2.0"]`，**依据是实测**：qoder 在
    模块级只 import 4 个 `mcp.types` 符号、`mcp.server.Server` 只在建进程内 SDK MCP
