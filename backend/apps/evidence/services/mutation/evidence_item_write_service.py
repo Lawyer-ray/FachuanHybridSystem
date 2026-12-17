@@ -101,7 +101,8 @@ class EvidenceItemWriteService:
         self._recalculate_page_ranges(list_id=list_id)
         logger.info("删除证据明细 list_id=%s item_id=%s", list_id, item_id)
 
-    @transaction.atomic
+    # 不包外层事务：upload_file 在事务内先物理删旧文件再存新文件，外层回滚救不回旧文件；
+    # 让 upload_file 自己的事务先提交，后续页码重算失败也不会把 DB 回滚到已删旧文件。
     def replace_file(self, *, item: Any, file: Any) -> Any:
         EvidenceFileService().upload_file(item=item, file=file)
         self._recalculate_page_ranges(list_id=item.evidence_list_id)

@@ -278,26 +278,27 @@ class EvidenceListAdminViewsMixin(EvidenceListAdminServiceMixin):  # pragma: no 
             # COMPLETED（或旧的 COMPLETED 被 usecase 的快路径直接返回），随后本视图的
             # 无条件 save 又把状态覆盖回 PROCESSING 且 progress 归 0 → 列表页永久「⏳ 合并中... 0%」，
             # 且 merge_view / merge_pdfs 都以 PROCESSING 为「正在合并」跳过 → 无法再次合并。
-            evidence_list.merge_status = MergeStatus.PROCESSING
-            evidence_list.merge_started_at = timezone.now()
-            evidence_list.merge_finished_at = None
-            evidence_list.merge_error = ""
-            evidence_list.merge_progress = 0
-            evidence_list.merge_current = 0
-            evidence_list.merge_total = items_with_files.count()
-            evidence_list.merge_message = "任务已提交"
-            evidence_list.save(
-                update_fields=[
-                    "merge_status",
-                    "merge_started_at",
-                    "merge_finished_at",
-                    "merge_error",
-                    "merge_progress",
-                    "merge_current",
-                    "merge_total",
-                    "merge_message",
-                ]
+            # 并发双击 / 批量与单条同时触发：用条件 UPDATE 原子抢占 PROCESSING（行锁下重判
+            # 条件），只有抢占成功者提交任务；落败方按「正在合并中」返回，不重复入队。
+            claimed = (
+                EvidenceList.objects.filter(pk=pk)
+                .exclude(merge_status=MergeStatus.PROCESSING)
+                .update(
+                    merge_status=MergeStatus.PROCESSING,
+                    merge_started_at=timezone.now(),
+                    merge_finished_at=None,
+                    merge_error="",
+                    merge_progress=0,
+                    merge_current=0,
+                    merge_total=items_with_files.count(),
+                    merge_message="任务已提交",
+                )
             )
+            if not claimed:
+                if is_ajax:
+                    return JsonResponse({"success": False, "error": "正在合并中,请稍候..."})
+                messages.warning(request, "正在合并中,请稍候...")
+                return redirect("admin:evidence_evidencelistproxy_change", pk)
             status_marked = True
 
             task_name = f"merge_evidence_{pk}"
@@ -320,8 +321,9 @@ class EvidenceListAdminViewsMixin(EvidenceListAdminServiceMixin):  # pragma: no 
         except Exception as e:
             if status_marked:
                 # S37-02（2026-11-23 二轮审计）：状态已写成 PROCESSING，入队失败必须回填失败态，
-                # 否则清单永久「⏳ 合并中」且 merge_view / merge_pdfs 都以 PROCESSING 跳过 → 无法再次合并
-                EvidenceList.objects.filter(pk=pk).update(
+                # 否则清单永久「⏳ 合并中」且 merge_view / merge_pdfs 都以 PROCESSING 跳过 → 无法再次合并；
+                # 仅当仍为 PROCESSING 时回填，避免覆盖 worker 已写回的 COMPLETED
+                EvidenceList.objects.filter(pk=pk, merge_status=MergeStatus.PROCESSING).update(
                     merge_status=MergeStatus.FAILED,
                     merge_error=str(e),
                     merge_finished_at=timezone.now(),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from datetime import date
 from decimal import Decimal
 from typing import Any, ClassVar
@@ -243,10 +244,12 @@ class ExecutionRequestService(BasePlaceholderService):
             return ExecutionComputation(preview_text="", warnings=warnings, structured_params={})
 
         deduction_order = interest_mod.parse_deduction_order(normalized_text)
+        effective_deduction_order = deduction_order if use_order else []
+        amounts_before_paid = deepcopy(amounts)
         amounts, principal_paid, deduction_applied = interest_mod.apply_paid_amount(
             amounts=amounts,
             paid_amount=paid,
-            deduction_order=deduction_order if use_order else [],
+            deduction_order=effective_deduction_order,
         )
 
         interest_base = interest_mod.resolve_interest_base(
@@ -365,12 +368,20 @@ class ExecutionRequestService(BasePlaceholderService):
         ):
             llm_data, llm_error = llm_mod.extract_with_llm_fallback(normalized_text, model=llm_model)
             if llm_data:
+                # 在扣款前快照上合并，避免把已扣成 0 的本金/费用当作未解析而复活
+                merged_amounts = deepcopy(amounts_before_paid)
                 llm_fallback_used = llm_mod.merge_llm_fallback(
-                    amounts=amounts,
+                    amounts=merged_amounts,
                     params=params,
                     llm_data=llm_data,
                     principal_fallback_to_target=principal_fallback_to_target,
                 )
+                if llm_fallback_used:
+                    amounts, principal_paid, deduction_applied = interest_mod.apply_paid_amount(
+                        amounts=merged_amounts,
+                        paid_amount=paid,
+                        deduction_order=effective_deduction_order,
+                    )
                 if llm_data.get("has_double_interest_clause") is True:
                     has_double_interest_clause = True
                 interest_base = interest_mod.resolve_interest_base(
