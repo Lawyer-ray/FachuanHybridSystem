@@ -452,6 +452,24 @@ def _is_land_transfer(contract_type: str) -> bool:
     return any(key in probe for key in ("土地", "房地产", "建设用地", "不动产"))
 
 
+#: 内置库只按规则集真正不同的两类落键：通用 vs 土地/房地产转让。
+#:
+#: `rules_for` 只对土地类追加 `LAND_TRANSFER_RULES`（东盟分册与 `contract_type`
+#: 无关），其余任何自由文本产生的都是同一套规则。若拿请求原文当幂等键，
+#: 任意已认证调用方都能不断造出 `org_id=None` 的全局 Playbook，所以先归一到两类。
+_LAND_TRANSFER_CONTRACT_TYPE = "土地/房地产转让"
+
+
+def _canonical_contract_type(contract_type: str) -> str:
+    return _LAND_TRANSFER_CONTRACT_TYPE if _is_land_transfer(contract_type) else ""
+
+
+def _normalise_stance(value: str | None) -> str:
+    """把外部传来的立场规整成枚举值；认不出就回落 `neutral`（与法域同口径）。"""
+    probe = str(value or "").strip()
+    return probe if probe in Stance.values else Stance.NEUTRAL
+
+
 def normalise_jurisdiction(value: str | None) -> str:
     """把外部传来的法域规整成枚举值。**认不出就回落中国法**，不报错。
 
@@ -465,7 +483,8 @@ def normalise_jurisdiction(value: str | None) -> str:
     upper = probe.upper()
     if upper in Jurisdiction.values:
         return upper
-    aliases = {"THA": Jurisdiction.TH, "泰国": Jurisdiction.TH, "CHN": Jurisdiction.CN, "PRC": Jurisdiction.CN}
+    aliases: dict[str, str] = {label: code for code, label in Jurisdiction.choices}
+    aliases.update({"THA": Jurisdiction.TH, "CHN": Jurisdiction.CN, "PRC": Jurisdiction.CN})
     return aliases.get(upper, aliases.get(probe, Jurisdiction.CN))
 
 
@@ -492,17 +511,19 @@ def ensure_builtin(
 ) -> Playbook:
     """确保内置默认库存在（幂等）。"""
     code = normalise_jurisdiction(jurisdiction)
+    builtin_type = _canonical_contract_type(contract_type)
+    builtin_stance = _normalise_stance(stance)
     with transaction.atomic():
         playbook, created = Playbook.objects.get_or_create(
             org_id=None,
             jurisdiction=code,
-            contract_type=contract_type,
-            stance=stance,
+            contract_type=builtin_type,
+            stance=builtin_stance,
             version=BUILTIN_VERSION,
             defaults={"name": builtin_name(code), "status": PlaybookStatus.ACTIVE},
         )
         if created or not playbook.rules.exists():
-            for ordinal, rule in enumerate(rules_for(contract_type, code)):
+            for ordinal, rule in enumerate(rules_for(builtin_type, code)):
                 PlaybookRule.objects.get_or_create(
                     playbook=playbook,
                     rule_key=rule["rule_key"],
@@ -542,17 +563,28 @@ def resolve(
     这件错事看起来像正常结果。因此每个法域都有自己的一套内置库。
     """
     code = normalise_jurisdiction(jurisdiction)
-    candidates: list[dict[str, Any]] = [
-        {"org_id": org_id, "jurisdiction": code, "contract_type": contract_type, "stance": stance},
-        {"org_id": org_id, "jurisdiction": code, "contract_type": contract_type, "stance": Stance.NEUTRAL},
-        {"org_id": org_id, "jurisdiction": code, "contract_type": "", "stance": stance},
-        {"org_id": org_id, "jurisdiction": code, "contract_type": "", "stance": Stance.NEUTRAL},
-    ]
+    wanted_stance = _normalise_stance(stance)
+    builtin_type = _canonical_contract_type(contract_type)
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for candidate_type in (contract_type, builtin_type, ""):
+        for candidate_stance in (wanted_stance, Stance.NEUTRAL):
+            if (candidate_type, candidate_stance) in seen:
+                continue
+            seen.add((candidate_type, candidate_stance))
+            candidates.append(
+                {
+                    "org_id": org_id,
+                    "jurisdiction": code,
+                    "contract_type": candidate_type,
+                    "stance": candidate_stance,
+                }
+            )
     for spec in candidates:
         found = Playbook.objects.filter(**spec, status=PlaybookStatus.ACTIVE).order_by("-version", "-id").first()
         if found is not None:
             return found
-    return ensure_builtin(contract_type=contract_type, stance=stance, jurisdiction=code)
+    return ensure_builtin(contract_type=builtin_type, stance=wanted_stance, jurisdiction=code)
 
 
 def snapshot_rules(playbook: Playbook) -> list[dict[str, Any]]:

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.db.models import QuerySet
 
 from apps.core.exceptions import BusinessException, NotFoundError
@@ -94,6 +95,18 @@ def create_extract_record(
     return record
 
 
+def _save_output_file(record: PreservationRenewalRecord, output_name: str, content: bytes) -> None:
+    """写产物文件并落库；失败时删掉刚写出的新文件，避免留下孤儿 docx。"""
+    previous_name = record.output_file.name if record.output_file else ""
+    try:
+        record.output_file.save(output_name, ContentFile(content), save=True)
+    except RECOVERABLE_ERRORS:
+        current_name = record.output_file.name if record.output_file else ""
+        if current_name and current_name != previous_name:
+            record.output_file.delete(save=False)
+        raise
+
+
 def create_success_record(
     *,
     draft: RenewalDraft,
@@ -120,28 +133,30 @@ def create_success_record(
     if record_id is not None:
         record = PreservationRenewalRecord.objects.filter(id=record_id).first()
         if record is not None:
-            record.original_names = original_names or list(record.original_names or [])
-            record.source_files = source_files or list(record.source_files or [])
-            record.draft_json = draft.model_dump(mode="json")
-            record.next_due_date = _next_due(draft)
-            record.status = PreservationRenewalRecord.Status.SUCCESS
-            record.error_message = ""
-            record.output_file.save(output_name, ContentFile(content), save=True)
+            with transaction.atomic():
+                record.original_names = original_names or list(record.original_names or [])
+                record.source_files = source_files or list(record.source_files or [])
+                record.draft_json = draft.model_dump(mode="json")
+                record.next_due_date = _next_due(draft)
+                record.status = PreservationRenewalRecord.Status.SUCCESS
+                record.error_message = ""
+                _save_output_file(record, output_name, content)
             logger.info(
                 "续封申请书生成并升级识别记录: record_id=%s, name=%s, bytes=%s", record.id, output_name, len(content)
             )
             return record
 
-    record = PreservationRenewalRecord.objects.create(
-        original_names=original_names,
-        source_files=source_files,
-        draft_json=draft.model_dump(mode="json"),
-        next_due_date=_next_due(draft),
-        status=PreservationRenewalRecord.Status.SUCCESS,
-        created_by=created_by,
-        case_id=case_id,
-    )
-    record.output_file.save(output_name, ContentFile(content), save=True)
+    with transaction.atomic():
+        record = PreservationRenewalRecord.objects.create(
+            original_names=original_names,
+            source_files=source_files,
+            draft_json=draft.model_dump(mode="json"),
+            next_due_date=_next_due(draft),
+            status=PreservationRenewalRecord.Status.SUCCESS,
+            created_by=created_by,
+            case_id=case_id,
+        )
+        _save_output_file(record, output_name, content)
     logger.info("续封申请书生成落库: record_id=%s, name=%s, bytes=%s", record.id, output_name, len(content))
     return record
 
@@ -232,14 +247,24 @@ def get_visible_record(record_id: int, *, user: Any) -> PreservationRenewalRecor
 
 
 def delete_record(record_id: int, *, user: Any) -> None:
-    """删除一条留痕（含产物文件）。
+    """删除一条留痕（含产物文件与 SOURCE_DIR 下的原件）。
 
     先删文件再删行：留痕里的产物是 UUID 命名的孤儿文件，删了行就再也找不到它，
     media 目录只增不减。
     """
+    from django.core.files.storage import default_storage
+
     record = get_visible_record(record_id, user=user)
     if record.output_file:
         record.output_file.delete(save=False)
+    for item in record.source_files or []:
+        path = str(item.get("path") or "")
+        if not path:
+            continue
+        try:
+            default_storage.delete(path)
+        except RECOVERABLE_ERRORS:
+            logger.warning("续封原件删除失败: %s", path, exc_info=True)
     record.delete()
 
 

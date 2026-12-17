@@ -30,8 +30,10 @@ def parse_confirmed_amounts(main_text: str) -> ParsedAmounts:
             if any(not (end <= s or start >= e) for s, e, _, _ in principal_matches):
                 continue
             suffix = main_text[end : end + 12]
-            # "以…为基数/为本金"属于计息基数，不应重复记入待执行本金
-            if "为基数" in suffix or "为本金" in suffix:
+            # "以…为基数/为本金"属于计息基数，不应重复记入待执行本金。
+            # 只认紧跟金额的同一分句（"…100万元为基数"）；
+            # "本金100万元，并以该款为基数支付利息"里的本金仍应计入。
+            if re.match(r"\s*(?:作为|为)[^，。；,;\n]{0,4}(?:基数|本金)", suffix):
                 continue
             kind = match.group(1)
             amount_value = parse_amount_value(match.group(2), match.group(3))
@@ -135,7 +137,7 @@ def apply_split_burden_adjustment(fee_items: list[FeeItem]) -> None:
         sentence_groups.setdefault(sentence, []).append(idx)
 
     for sentence, indices in sentence_groups.items():
-        if "迳付" not in sentence and "支付给原告" not in sentence and "支付给申请人" not in sentence:
+        if not _pays_to_applicant(sentence):
             continue
 
         defendant_burden = extract_party_burden_amount(sentence, parties=("被告", "被申请人"))
@@ -204,37 +206,45 @@ def extract_party_burden_amount(sentence: str, *, parties: tuple[str, ...]) -> D
     return parse_amount_value(match.group(1), match.group(2))
 
 
+#: 费用判「应向原告/申请人支付」与费用分摊共用的支付方向 marker。
+PAY_TO_APPLICANT_MARKERS: tuple[str, ...] = (
+    "支付给原告",
+    "支付给申请人",
+    "支付至原告",
+    "支付至申请人",
+    "返还给原告",
+    "返还给申请人",
+    "返还至原告",
+    "返还至申请人",
+    "直接支付给原告",
+    "直接支付给申请人",
+    "迳付原告",
+    "迳付申请人",
+    "迳付予原告",
+    "迳付予申请人",
+    "迳付给原告",
+    "迳付给申请人",
+    "向原告支付",
+    "向申请人支付",
+)
+
+
+def _pays_to_applicant(sentence: str) -> bool:
+    compact = sentence.replace(" ", "")
+    if any(marker in compact for marker in PAY_TO_APPLICANT_MARKERS):
+        return True
+    return ("向原告" in compact or "向申请人" in compact) and any(k in compact for k in ("支付", "返还", "迳付"))
+
+
 def should_include_fee(*, sentence: str, key: str) -> tuple[bool, str]:
     # 律师费/担保费通常为"应向原告支付的款项构成部分"，默认纳入
     if key in {"attorney_fee", "guarantee_fee"}:
         return True, ""
 
     compact = sentence.replace(" ", "")
-    pay_to_applicant_markers = (
-        "支付给原告",
-        "支付给申请人",
-        "支付至原告",
-        "支付至申请人",
-        "返还给原告",
-        "返还给申请人",
-        "返还至原告",
-        "返还至申请人",
-        "直接支付给原告",
-        "直接支付给申请人",
-        "迳付原告",
-        "迳付申请人",
-        "迳付予原告",
-        "迳付予申请人",
-        "迳付给原告",
-        "迳付给申请人",
-        "向原告支付",
-        "向申请人支付",
-    )
     court_markers = ("向本院缴纳", "向法院缴纳", "缴纳至本院", "本院退回", "法院退回", "交至本院")
 
-    if any(marker in compact for marker in pay_to_applicant_markers):
-        return True, ""
-    if ("向原告" in compact or "向申请人" in compact) and any(k in compact for k in ("支付", "返还", "迳付")):
+    if _pays_to_applicant(sentence):
         return True, ""
     if any(marker in compact for marker in court_markers):
         return False, "向法院缴纳/法院退回"

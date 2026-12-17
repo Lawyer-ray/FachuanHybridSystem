@@ -168,7 +168,7 @@ def _display_name(user: Any) -> str:
     return (getattr(user, "real_name", "") or getattr(user, "username", "") or "").strip()
 
 
-def _assert_folder_visible(*, kind: str, owner_id: str, subpath: str, user: Any) -> None:
+def _assert_folder_visible(*, kind: str, owner_id: int | str, subpath: str, user: Any) -> None:
     """合同/案件的在场名单要过绑定文件夹 ACL。
 
     复用 `resolve_file`（与预览同一条门）而不是自己比对路径：名单里带着「谁在这份
@@ -201,14 +201,25 @@ async def canvas_presence(request: HttpRequest, payload: DocPresenceIn) -> dict[
     from ..services import presence
 
     user = getattr(request, "auth", None)
-    user_id = payload.user_id if payload.user_id is not None else getattr(user, "pk", None)
+    if payload.kind == _KIND_DEMO:
+        # 演示里一个登录态要演多个角色，才允许显式指名
+        user_id = payload.user_id if payload.user_id is not None else getattr(user, "pk", None)
+        user_name = payload.user_name.strip() or _display_name(user)
+    else:
+        # 合同/案件要过与 `list_presence` 同一道行级 ACL；身份只认登录用户，
+        # 不能替别人登记在场，也不能按传入 user_id 注销掉别人的记录
+        await sync_to_async(_assert_folder_visible, thread_sensitive=True)(
+            kind=payload.kind, owner_id=payload.owner_id, subpath=payload.subpath, user=user
+        )
+        user_id = getattr(user, "pk", None)
+        user_name = _display_name(user)
     if payload.open:
         presence.mark_open(
             kind=payload.kind,
             owner_id=payload.owner_id,
             subpath=payload.subpath,
             user_id=user_id,
-            user_name=payload.user_name.strip() or _display_name(user),
+            user_name=user_name,
         )
     else:
         presence.mark_closed(kind=payload.kind, owner_id=payload.owner_id, subpath=payload.subpath, user_id=user_id)

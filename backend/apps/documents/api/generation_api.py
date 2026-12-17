@@ -197,6 +197,11 @@ async def download_contract_document(request: Any, contract_id: int, split_fee: 
     Returns:
         DOCX 文件下载响应或 JSON 响应
     """
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    # 入口 C 兜底：agent 多栏并答时不得向合同绑定文件夹落盘
+    await ensure_request_not_multi_lane(request, endpoint="documents.generation.contract_document")
+
     await sync_to_async(_require_contract_access)(request, contract_id)
     service = _get_contract_generation_service()
 
@@ -250,6 +255,11 @@ async def download_contract_folder(request: Any, contract_id: int) -> Any:  # pr
     Returns:
         ZIP 文件下载响应
     """
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    # 入口 C 兜底：agent 多栏并答时不得向合同绑定文件夹解压落盘
+    await ensure_request_not_multi_lane(request, endpoint="documents.generation.contract_folder")
+
     await sync_to_async(_require_contract_access)(request, contract_id)
     service = _get_folder_generation_service()
 
@@ -302,6 +312,11 @@ async def download_supplementary_agreement(
     Returns:
         DOCX 文件下载响应或 JSON 响应
     """
+    from apps.agent.services.approval.write_guard import ensure_request_not_multi_lane
+
+    # 入口 C 兜底：agent 多栏并答时不得向合同绑定文件夹落盘
+    await ensure_request_not_multi_lane(request, endpoint="documents.generation.supplementary_agreement")
+
     await sync_to_async(_require_contract_access)(request, contract_id)
     service = _get_supplementary_agreement_service()
 

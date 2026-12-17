@@ -35,7 +35,16 @@ def resolve_media_path(media_root: str, file_path: str) -> str:
             except OSError:
                 return ""
             return ""
-        return str(Path(media_root) / value)
+        # 安全审计 B133-38：相对路径同样须收敛在 MEDIA_ROOT 内，防 ../ 越界读取
+        joined = Path(media_root) / p
+        try:
+            resolved = joined.resolve()
+            root = Path(media_root).resolve()
+            if resolved == root or root in resolved.parents:
+                return str(joined)
+        except OSError:
+            return ""
+        return ""
     except Exception:
         logger.exception("path_utils.resolve_media_path: 解析媒体文件路径失败")
         return ""

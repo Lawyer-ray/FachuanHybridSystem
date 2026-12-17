@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apps.core.interfaces import ServiceLocator
 from apps.documents.storage import (
@@ -70,6 +70,12 @@ def _get_system_config_service() -> Any:
 
 class TemplateAdminViewsMixin:
     """文书模板 Admin 自定义视图 Mixin，包含所有 URL 路由和视图方法。"""
+
+    if TYPE_CHECKING:
+        # ModelAdmin 成员（本 mixin 混入 DocumentTemplateAdmin 后由 ModelAdmin 提供）
+        def has_view_permission(self, request: Any, obj: Any = None) -> bool: ...
+
+        def has_change_permission(self, request: Any, obj: Any = None) -> bool: ...
 
     def get_urls(self) -> list[Any]:  # pragma: no cover
         """添加自定义URL"""
@@ -149,6 +155,8 @@ class TemplateAdminViewsMixin:
 
         if request.method != "POST":
             return JsonResponse({"error": "仅支持 POST 请求"}, status=405)
+        if not self.has_view_permission(request):
+            return JsonResponse({"error": "无权限"}, status=403)
 
         tmp_path: str | None = None
         try:
@@ -191,6 +199,8 @@ class TemplateAdminViewsMixin:
 
         if request.method != "POST":
             return JsonResponse({"error": "仅支持 POST 请求"}, status=405)
+        if not self.has_view_permission(request):
+            return JsonResponse({"error": "无权限"}, status=403)
 
         user_input = request.POST.get("user_input", "").strip()
         if not user_input:
@@ -232,6 +242,8 @@ class TemplateAdminViewsMixin:
 
         if request.method != "POST":
             return JsonResponse({"error": "仅支持 POST 请求"}, status=405)
+        if not self.has_view_permission(request):
+            return JsonResponse({"error": "无权限"}, status=403)
 
         placeholders_json = request.POST.get("placeholders", "[]")
         try:
@@ -275,9 +287,13 @@ class TemplateAdminViewsMixin:
 
     def download_view(self, request: Any, pk: int) -> Any:  # pragma: no cover
         """下载文件视图"""
+        from django.core.exceptions import PermissionDenied
         from django.http import FileResponse, Http404
 
         from apps.core.exceptions import NotFoundError
+
+        if not self.has_view_permission(request):
+            raise PermissionDenied
 
         obj = self.get_object(request, str(pk))  # type: ignore[attr-defined]
         if not obj:
@@ -295,10 +311,14 @@ class TemplateAdminViewsMixin:
     def initialize_defaults_view(self, request: Any) -> Any:  # pragma: no cover
         """初始化默认文件模板视图"""
         from django.contrib import messages
+        from django.core.exceptions import PermissionDenied
         from django.http import HttpResponseRedirect
         from django.urls import reverse
 
         from apps.documents.services.document_template.init_service import DocumentTemplateInitService
+
+        if not self.has_change_permission(request):
+            raise PermissionDenied
 
         try:
             init_service = DocumentTemplateInitService()
@@ -344,6 +364,9 @@ class TemplateAdminViewsMixin:
 
         if request.method != "POST":
             messages.error(request, "仅支持 POST 请求")
+            return HttpResponseRedirect(reverse("admin:documents_documenttemplate_changelist"))
+        if not self.has_change_permission(request):
+            messages.error(request, "无权限修改模板根目录")
             return HttpResponseRedirect(reverse("admin:documents_documenttemplate_changelist"))
 
         raw_value = str(request.POST.get("private_docx_root", "") or "")

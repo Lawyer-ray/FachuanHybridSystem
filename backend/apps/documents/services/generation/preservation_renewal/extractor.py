@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import tempfile
+import zipfile
 from collections.abc import Callable
 from datetime import date
 from io import BytesIO
@@ -26,6 +27,8 @@ from typing import Any, Sequence
 
 from pydantic import BaseModel, Field
 
+from apps.core.exceptions import ValidationException
+from apps.core.llm.exceptions import LLMError
 from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 
 from .errors import RECOVERABLE_ERRORS
@@ -33,6 +36,20 @@ from .schema import Measure, Person, RenewalDraft
 from .term_rules import contradicts, resolve_window
 
 logger = logging.getLogger("apps.documents")
+
+#: 读取文书可降级的异常：外部依赖常规故障 + 识别域对不支持格式抛的 ``ValidationException``
+#: （.doc/.webp 等在白名单里但识别域不支持，经 BusinessException 不在 RECOVERABLE_ERRORS）
+#: + 损坏/伪装 docx 的 ``BadZipFile``（直接继承 Exception）。
+_READ_ERRORS: tuple[type[BaseException], ...] = (
+    *RECOVERABLE_ERRORS,
+    ValidationException,
+    zipfile.BadZipFile,
+)
+
+#: LLM 抽取可降级的异常：常规故障 + LLM 网关异常家族（LLMTimeoutError/LLMNetworkError/
+#: LLMAPIError/LLMAuthenticationError 都在 LLMError 下，经 ExternalServiceError→
+#: BusinessException，不在 RECOVERABLE_ERRORS 里）。
+_EXTRACT_ERRORS: tuple[type[BaseException], ...] = (*RECOVERABLE_ERRORS, LLMError)
 
 #: 一份文书最多送多少字给 LLM。裁定书通常 2-5 千字，这个上限只为挡住误传的大部头。
 MAX_ANALYSIS_CHARS = 60_000
@@ -133,7 +150,7 @@ def _read_text(filename: str, content: bytes) -> str:
         if Path(filename).suffix.lower() == ".docx":
             return _text_from_docx(content)
         return _text_from_scan(filename, content)
-    except RECOVERABLE_ERRORS as exc:
+    except _READ_ERRORS as exc:
         logger.warning("续封抽取：读取 %s 失败: %s", filename, exc)
         return ""
 
@@ -400,7 +417,7 @@ def extract_draft(
                 return str(getattr(response, "content", "") or "")
 
             draft = _to_draft(retry_structured(model_cls=_ExtractedRenewal, responder=_respond, max_attempts=2))
-        except RECOVERABLE_ERRORS as exc:
+        except _EXTRACT_ERRORS as exc:
             logger.warning("续封抽取 LLM 不可用，回落正则: %s", exc)
 
     degraded = draft is None
