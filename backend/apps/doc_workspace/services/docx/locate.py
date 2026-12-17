@@ -49,7 +49,7 @@ class LocateFailure:
 
     reason: str
     candidates: int = 0
-    """命中的候选段落数。>1 表示原文不唯一，需要把选区拉长。"""
+    """命中的候选处数（含同一段内多次命中）。>1 表示原文不唯一，需要把选区拉长。"""
 
 
 def _normalize_with_map(text: str) -> tuple[str, list[int]]:
@@ -71,30 +71,42 @@ def _normalize_with_map(text: str) -> tuple[str, list[int]]:
     return "".join(out), idx_map
 
 
-def span_in_paragraph(paragraph: Paragraph, selection: str) -> tuple[str, tuple[int, int]] | None:
-    """在这一段里找选区，返回 (命中方式, 原坐标区间)；找不到返回 None。
-
-    公开成函数而不是留在 `locate()` 内部：`revision` 拿到已经定位好的段落之后
-    还要在同一段上重算一次区间（段落对象无法从 `LocateHit` 之外反推坐标）。
-    """
-    body = visible_text(paragraph)
-    if not body:
-        return None
-
+def _all_spans(body: str, selection: str) -> list[tuple[str, tuple[int, int]]]:
+    """段内文本里选区的全部命中（同层口径：有逐字命中就不再走归一化）。"""
+    if not body or not selection:
+        return []
+    spans: list[tuple[str, tuple[int, int]]] = []
     start = body.find(selection)
-    if start >= 0:
-        return "exact", (start, start + len(selection))
+    while start >= 0:
+        spans.append(("exact", (start, start + len(selection))))
+        start = body.find(selection, start + 1)
+    if spans:
+        return spans
 
     # 归一化层：处理「空格多/少、全角半角、零宽字符」造成的逐字不匹配
     norm_body, idx_map = _normalize_with_map(body)
     norm_sel, _ = _normalize_with_map(selection)
     if not norm_sel:
-        return None
+        return []
     n_start = norm_body.find(norm_sel)
-    if n_start < 0:
+    while n_start >= 0:
+        n_end = n_start + len(norm_sel)
+        spans.append(("normalized", (idx_map[n_start], idx_map[n_end - 1] + 1)))
+        n_start = norm_body.find(norm_sel, n_start + 1)
+    return spans
+
+
+def span_in_paragraph(paragraph: Paragraph, selection: str) -> tuple[str, tuple[int, int]] | None:
+    """在这一段里找选区，返回 (命中方式, 原坐标区间)；找不到或段内多次命中返回 None。
+
+    公开成函数而不是留在 `locate()` 内部：`revision` 拿到已经定位好的段落之后
+    还要在同一段上重算一次区间（段落对象无法从 `LocateHit` 之外反推坐标）。
+    段内多次命中不返回第一条——与「重复就报错，不取第一条」同口径。
+    """
+    spans = _all_spans(visible_text(paragraph), selection)
+    if len(spans) != 1:
         return None
-    n_end = n_start + len(norm_sel)
-    return "normalized", (idx_map[n_start], idx_map[n_end - 1] + 1)
+    return spans[0]
 
 
 def locate(
@@ -105,7 +117,7 @@ def locate(
 ) -> LocateHit | LocateFailure:
     """在整篇文档里定位选区（含表格内段落）。
 
-    `require_unique=True`（默认）下，命中段落数 > 1 直接失败——改错位置比改不动
+    `require_unique=True`（默认）下，命中处数 > 1 直接失败（含同一段内多次命中）——改错位置比改不动
     严重得多。调用方据 `candidates` 把选区加长后重试。
     """
     probe = (selection or "").strip()
@@ -114,20 +126,17 @@ def locate(
 
     hits: list[LocateHit] = []
     for paragraph in iter_paragraphs(doc):
-        found = span_in_paragraph(paragraph, probe)
-        if found is None:
-            continue
-        how, span = found
-        hits.append(LocateHit(paragraph=paragraph, how=how, span=span))
-        if len(hits) > 1 and require_unique:
-            # 早退：已经不唯一了，继续扫只是浪费
-            return LocateFailure(
-                reason=(
-                    f"原文在文档中出现多次（已找到 {len(hits)} 处），无法确定改哪一处；"
-                    "请把原文片段加长到唯一（连同前后条款文字一起给出）"
-                ),
-                candidates=len(hits),
-            )
+        for how, span in _all_spans(visible_text(paragraph), probe):
+            hits.append(LocateHit(paragraph=paragraph, how=how, span=span))
+            if len(hits) > 1 and require_unique:
+                # 早退：已经不唯一了，继续扫只是浪费
+                return LocateFailure(
+                    reason=(
+                        f"原文在文档中出现多次（已找到 {len(hits)} 处），无法确定改哪一处；"
+                        "请把原文片段加长到唯一（连同前后条款文字一起给出）"
+                    ),
+                    candidates=len(hits),
+                )
 
     if not hits:
         return LocateFailure(reason="未在文档中找到该原文片段（可能已被改写或跨段落）")

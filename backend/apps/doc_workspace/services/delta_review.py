@@ -75,7 +75,9 @@ def plan_delta(old_bytes: bytes, new_bytes: bytes) -> DeltaPlan:
     old = paragraph_texts(old_bytes)
     new = paragraph_texts(new_bytes)
     changed = changed_paragraph_indices(old, new)
-    return DeltaPlan(total_paragraphs=len(new), changed_indices=changed, unchanged=not changed)
+    # 纯删除（删光全文 / 删掉末尾段）在新文档里没有下标可报（changed 为空），
+    # 但文档确实变了：unchanged 只能比较两版段落本身，不能由 changed 反推。
+    return DeltaPlan(total_paragraphs=len(new), changed_indices=changed, unchanged=old == new)
 
 
 def build_delta_text(new_bytes: bytes, indices: list[int]) -> str:

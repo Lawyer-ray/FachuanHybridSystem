@@ -62,6 +62,12 @@ _PARAGRAPH_PAIR_BUDGET = 400
 #: expected / actual 的截断长度。律师要看的是「这一句大概在说什么」，不是整段。
 _EXCERPT_MAX_CHARS = 120
 
+# ── 掩膜（允许变化区域） ────────────────────────────────────────────────────
+
+#: 基线掩膜里「文末签署区」的类型标签，与 `services.anchor.area_mask.MASK_KIND_SIGNATURE_ZONE`
+#: 同值。这里不 import 那个模块：它的包 `__init__` 会把 Django/ORM 依赖拖进本纯函数层。
+_MASK_KIND_SIGNATURE_ZONE = "signature_zone"
+
 # ── 字段抽取（在归一化后的正文上跑） ────────────────────────────────────────
 
 #: 金额：带单位才认（`998,702.06 元` / `12万元`）。
@@ -99,7 +105,7 @@ def compare_documents(baseline: Baseline, inbound: Inbound, *, tier: int = 0) ->
         logger.debug("回传件与基线字节相同，跳过全部断言：%s", baseline.doc_type)
         return Report(findings=[], coverage=_identical_coverage(baseline), tier=tier)
 
-    text = _text_comparison(baseline, inbound)
+    text = _apply_signature_zone_mask(_text_comparison(baseline, inbound), baseline)
     fields = _field_findings(text)
     findings: list[Finding] = []
     findings.extend(_package_findings(baseline, inbound))
@@ -228,6 +234,50 @@ def _text_comparison(baseline: Baseline, inbound: Inbound) -> _TextComparison:
         pages_no_text=len(without_text),
         pages_without_text=tuple(without_text),
     )
+
+
+def _apply_signature_zone_mask(text: _TextComparison, baseline: Baseline) -> _TextComparison:
+    """按基线冻结的掩膜裁掉「允许变化区域」（如高风险文书的文末签署区）。
+
+    只影响字段级与段落级用的比对文本：页指纹/页数断言不在这里动。两侧各裁掉
+    末尾 N 行——签署区的签名/日期/盖章行数回传时本来就可能与出站件不同，
+    只裁一侧会让另一侧的签署区掉进正文比对里变成假黄条。掩膜格式不合法或
+    doc_type 对不上时忽略（掩膜的错误方向永远是「少报改动」，宁可不动）。
+    """
+    tail_lines = _signature_zone_tail_lines(baseline)
+    if tail_lines <= 0:
+        return text
+    return text._replace(
+        baseline_text=_drop_tail_lines(text.baseline_text, tail_lines),
+        inbound_text=_drop_tail_lines(text.inbound_text, tail_lines),
+    )
+
+
+def _signature_zone_tail_lines(baseline: Baseline) -> int:
+    """基线掩膜里「文末签署区」承诺免报的行数；没有可用掩膜时返回 0。"""
+    baseline_doc_type = str(baseline.doc_type or "").strip()
+    tail_lines = 0
+    for mask in baseline.masks:
+        if not isinstance(mask, dict) or mask.get("kind") != _MASK_KIND_SIGNATURE_ZONE:
+            continue
+        mask_doc_type = str(mask.get("doc_type") or "").strip()
+        if mask_doc_type and mask_doc_type != baseline_doc_type:
+            continue
+        raw_tail_lines = mask.get("tail_lines")
+        if isinstance(raw_tail_lines, bool) or not isinstance(raw_tail_lines, int) or raw_tail_lines <= 0:
+            continue
+        tail_lines = max(tail_lines, raw_tail_lines)
+    return tail_lines
+
+
+def _drop_tail_lines(text: str, count: int) -> str:
+    """去掉文本末尾的 `count` 行（不足 `count` 行说明全在被掩区域，返回空串）。"""
+    if not text or count <= 0:
+        return text
+    lines = text.split("\n")
+    if count >= len(lines):
+        return ""
+    return "\n".join(lines[:-count])
 
 
 # ── 字段级 ──────────────────────────────────────────────────────────────────

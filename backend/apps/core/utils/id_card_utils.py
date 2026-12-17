@@ -77,15 +77,17 @@ class IdCardUtils:
 
         try:
             if len(id_number) == 18:
-                year = id_number[6:10]
-                month = id_number[10:12]
-                day = id_number[12:14]
-                return f"{year}年{month}月{day}日"
+                year = int(id_number[6:10])
+                month = int(id_number[10:12])
+                day = int(id_number[12:14])
             elif len(id_number) == 15:
-                year = "19" + id_number[6:8]
-                month = id_number[8:10]
-                day = id_number[10:12]
-                return f"{year}年{month}月{day}日"
+                year = 1900 + int(id_number[6:8])
+                month = int(id_number[8:10])
+                day = int(id_number[10:12])
+            else:
+                return None
+            birth_date = date(year, month, day)
+            return f"{birth_date.year:04d}年{birth_date.month:02d}月{birth_date.day:02d}日"
         except (ValueError, IndexError) as e:
             logger.warning("解析身份证出生日期失败: %s", e)
 

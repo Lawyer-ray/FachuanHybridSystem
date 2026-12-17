@@ -46,6 +46,10 @@ logger = logging.getLogger(__name__)
 #: 红线待办的到期时间：不是「今天必须处理」，但也不能无限挂着。
 REMINDER_DUE_IN_DAYS = 3
 
+#: 与 `apps.reminders.models.ReminderType.OTHER` 同值：四层规范禁 Service 跨模块导入别人的
+#: Model，而 `create_reminder` 的 `reminder_type` 本就接受字符串。
+_REMINDER_TYPE_OTHER = "other"
+
 #: 通知失败只能吞掉「这条待办没写成」，绝不能连带把核对结论搞挂。
 #: `ValidationException` 单列：reminders 服务的 `create_reminder` 抛的是
 #: `apps.core.exceptions.ValidationException`，与 Django 的 `ValidationError` 不同源。
@@ -102,7 +106,7 @@ def _notify_pending_decision(*, run: Any, actor: Any) -> int:
             case.pk,
         )
         return 0
-    if _already_notified(run):
+    if _already_notified(run, case=case):
         logger.info("回传件红线待办已存在，不重复建: run=%s", run.pk)
         return 0
     _create_pending_reminder(run=run, case=case, actor=actor)
@@ -130,26 +134,28 @@ def _case_of(run: Any) -> Any | None:
     return getattr(artifact, "case", None)
 
 
-def _already_notified(run: Any) -> bool:
+def _already_notified(run: Any, *, case: Any) -> bool:
     """这次 run 是否已经通知过（同一份回传件只该有一条待办）。
 
-    读走 JSONField 包含查询：reminders 的 service 没有按 metadata 查的口子，
-    写仍必须走 service（四层：Service 不直接写别人的 Model），所以这里只**读**
-    一次它的模型。
+    写走 wiring 的 service，读走 reminders 自己的只读 Service（四层：Service 不跨模块
+    直接读别人的 Model）：按案件取出提醒后在 metadata 里匹配 `doc_verify_run_id`。
     """
-    from apps.reminders.models import Reminder
+    from apps.reminders.services import ReminderService
 
-    return Reminder.objects.filter(metadata__doc_verify_run_id=run.pk).exists()
+    reminders = ReminderService().list_reminders(case_id=case.pk)
+    return any(
+        isinstance(reminder.metadata, dict) and reminder.metadata.get("doc_verify_run_id") == run.pk
+        for reminder in reminders
+    )
 
 
 def _create_pending_reminder(*, run: Any, case: Any, actor: Any) -> None:
     """走 reminders 的 service 建待办（构造口径与它的既有调用方一致：wiring 组合根）。"""
-    from apps.reminders.models import ReminderType
     from apps.reminders.services.wiring import get_reminder_service
 
     get_reminder_service().create_reminder(
         case_id=case.pk,
-        reminder_type=ReminderType.OTHER,
+        reminder_type=_REMINDER_TYPE_OTHER,
         content=reminder_content(run),
         due_at=timezone.now() + timedelta(days=REMINDER_DUE_IN_DAYS),
         metadata=_reminder_metadata(run),

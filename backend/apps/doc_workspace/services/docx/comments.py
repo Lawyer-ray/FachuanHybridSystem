@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 _W_COMMENTS = qn("w:comments")
 _W_COMMENT = qn("w:comment")
 _W_P = qn("w:p")
+_W_PPR = qn("w:pPr")
 _W_R = qn("w:r")
 _W_T = qn("w:t")
 _W_ID = qn("w:id")
@@ -219,7 +220,8 @@ def add_comment(
     reference_run.append(reference)
 
     element = paragraph._element
-    element.insert(0, start)
+    # CT_P 要求 w:pPr 必须居首：start 落在 pPr 之后，否则 Word/OnlyOffice/WPS 会判文档结构非法
+    element.insert(1 if element.find(_W_PPR) is not None else 0, start)
     element.append(end)
     element.append(reference_run)
     return CommentResult(ok=True, comment_id=comment_id)
