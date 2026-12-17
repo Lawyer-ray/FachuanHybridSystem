@@ -138,6 +138,6 @@ def warm_reminder_cache(objs: list[CaseLog]) -> None:
         )
     except Exception:
         logger.exception("批量预热日志提醒失败", extra={"count": len(objs)})
-        return
+        rows_by_log = {}
     for obj in objs:
         obj._cached_exported_reminders = rows_by_log.get(obj.id, [])

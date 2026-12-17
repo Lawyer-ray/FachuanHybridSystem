@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from apps.core.dto.chat import ChatResult
 from apps.core.exceptions import MessageSendException
 from apps.core.exceptions.error_codes import MESSAGE_SEND_FAILED
 from apps.core.models.enums import ChatPlatform
@@ -41,7 +42,20 @@ class SendNotificationUsecase:
         document_paths: list[str] | None,
     ) -> Any:  # pragma: no cover
         provider = self.provider_facade.get_provider_for_messaging(platform=platform, chat_id=chat.chat_id)
-        result = self.provider_facade.send_message(provider=provider, chat_id=chat.chat_id, content=content)
+        # 真实 provider 发送失败时 raise MessageSendException 而非返回 ChatResult(success=False)，
+        # 先归一成失败结果，下面的「群聊已解散→重建」判断才收得到错误码。
+        send_error: MessageSendException | None = None
+        try:
+            result = self.provider_facade.send_message(provider=provider, chat_id=chat.chat_id, content=content)
+        except MessageSendException as error:
+            send_error = error
+            result = ChatResult(
+                success=False,
+                chat_id=chat.chat_id,
+                message=str(error.message),
+                error_code=error.error_code,
+                raw_response=error.errors,
+            )
 
         if not result.success and self.recreate_policy.should_recreate(result=result):
             logger.warning("群聊可能已解散,尝试创建新群聊: chat_id=%s", chat.chat_id)
@@ -49,6 +63,7 @@ class SendNotificationUsecase:
             try:
                 new_chat = self.chat_creator(case_id, platform)
                 result = self.provider_facade.send_message(provider=provider, chat_id=new_chat.chat_id, content=content)
+                send_error = None
                 chat = new_chat
             except Exception as retry_error:
                 raise MessageSendException(
@@ -65,6 +80,8 @@ class SendNotificationUsecase:
                 ) from retry_error
 
         if not result.success:
+            if send_error is not None:
+                raise send_error
             raise MessageSendException(
                 message=result.message or "消息发送失败",
                 code=MESSAGE_SEND_FAILED,
@@ -103,5 +120,7 @@ class SendNotificationUsecase:
                 )
             else:
                 result.message = str("消息发送成功,但所有文件发送失败 (%(count)s 个文件)" % {"count": failed_files})
+                # 所有附件均未送达时不能仍报 success=True（部分失败仍保持 success=True，数量由 message 体现）
+                result.success = False
 
         return result

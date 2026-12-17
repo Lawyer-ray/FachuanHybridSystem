@@ -6,7 +6,8 @@ import logging
 from datetime import date
 from typing import Any, ClassVar, Literal
 
-from pydantic import Field
+from django.utils.dateparse import parse_date
+from pydantic import Field, field_validator
 
 from apps.core.models.enums import CaseStatus
 
@@ -282,6 +283,23 @@ class CaseOut(ModelSchema):
         return CaseOut._resolve_list_field(obj, "contacts")
 
 
+def _validate_effective_date(value: str | None) -> str | None:
+    """生效日期必须是可解析的 ISO 日期串；空值视为未提供。
+
+    不在这里拦住的话，非法日期串会穿过 422、在 ``case.save()`` 的
+    ``DateField.to_python`` 抛 Django ValidationError（未捕获→500）。
+    """
+    if not value:
+        return value
+    try:
+        parsed = parse_date(value)
+    except ValueError:
+        raise ValueError("生效日期不是有效日期，格式应为 YYYY-MM-DD") from None
+    if parsed is None:
+        raise ValueError("生效日期格式应为 YYYY-MM-DD")
+    return value
+
+
 class CaseUpdate(Schema):
     name: str | None = None
     # 状态取值来自 Case 模型状态枚举（CaseStatus），非法值在入参校验阶段返回 422
@@ -300,6 +318,11 @@ class CaseUpdate(Schema):
     # 补建第三个案子、或立项时忘勾，事后都没救。这两列补上后，显式传 null = 解除归组。
     group_key: str | None = None
     group_name: str | None = None
+
+    @field_validator("effective_date")
+    @classmethod
+    def validate_effective_date(cls, value: str | None) -> str | None:
+        return _validate_effective_date(value)
 
 
 class CaseCreateFull(Schema):

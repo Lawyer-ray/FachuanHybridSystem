@@ -46,8 +46,8 @@ def _llm_extract(raw_text: str, doc_type: str, model: str) -> dict[str, Any]:  #
             messages=messages,
             model=model,
             max_tokens=max_tokens,
-            timeout=60,
-            think=False,
+            timeout_seconds=60,
+            enable_thinking=False,
             fallback=True,
         )
         logger.debug(
@@ -88,6 +88,13 @@ def _llm_extract(raw_text: str, doc_type: str, model: str) -> dict[str, Any]:  #
         raise LLMExtractionError(_("智能识别暂时不可用，请稍后重试")) from e
 
 
+def _ensure_json_object(value: Any) -> dict[str, Any]:
+    """LLM 返回的顶层必须是 JSON 对象；数组/标量不是可回填的字段字典。"""
+    if not isinstance(value, dict):
+        raise ValueError("LLM 输出不是 JSON 对象")
+    return value
+
+
 def _parse_llm_json(content: str) -> dict[str, Any]:
     r"""从 LLM 输出中提取 JSON 对象，支持多种格式。
 
@@ -111,24 +118,20 @@ def _parse_llm_json(content: str) -> dict[str, Any]:
         json_start = content.find("```json") + 7
         json_end = content.find("```", json_start)
         if json_end > json_start:
-            result: dict[str, Any] = json.loads(content[json_start:json_end].strip())
-            return result
+            return _ensure_json_object(json.loads(content[json_start:json_end].strip()))
     # 2. 尝试从 ``` ... ``` 代码块中提取
     if "```" in content:
         json_start = content.find("```") + 3
         json_end = content.find("```", json_start)
         if json_end > json_start:
-            result2: dict[str, Any] = json.loads(content[json_start:json_end].strip())
-            return result2
+            return _ensure_json_object(json.loads(content[json_start:json_end].strip()))
     # 3. 尝试直接解析整个内容
     try:
-        result3: dict[str, Any] = json.loads(content.strip())
-        return result3
+        return _ensure_json_object(json.loads(content.strip()))
     except json.JSONDecodeError:
         pass
     # 4. 尝试从文本中提取第一个 JSON 对象
     match = re.search(r"\{[^{}]*\}", content, re.DOTALL)
     if match:
-        result4: dict[str, Any] = json.loads(match.group())
-        return result4
+        return _ensure_json_object(json.loads(match.group()))
     raise ValueError("无法从 LLM 输出中提取 JSON")

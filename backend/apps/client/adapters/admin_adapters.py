@@ -11,6 +11,7 @@ from typing import Any
 
 from django.apps import apps as django_apps
 from django.core.files.base import ContentFile
+from django.db.models import F
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +109,7 @@ class CredentialAdapter:
         account_credential_model = _get_account_credential_model()
         return (
             account_credential_model.objects.filter(site_name__icontains="国家企业信用")
-            .order_by("-last_login_success_at", "-login_success_count")
+            .order_by(F("last_login_success_at").desc(nulls_last=True), "-login_success_count")
             .first()
         )
 

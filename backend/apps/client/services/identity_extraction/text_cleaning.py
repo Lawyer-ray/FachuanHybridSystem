@@ -149,8 +149,10 @@ def _prepare_text_for_llm(raw_text: str) -> str:
     cleaned_lines: list[str] = []
 
     for part in candidates:
-        # 合并中英文空白，减少 OCR 抖动导致的重复
-        line = re.sub(r"\s+", "", part).strip()
+        # 合并中英文空白，减少 OCR 抖动导致的重复；但保留英文单词之间的单个空格，
+        # 否则 "business license" 这类多词特征词会被粘成一个词、判型时永不命中
+        collapsed = re.sub(r"\s+", " ", part)
+        line = re.sub(r"(?<![A-Za-z]) | (?![A-Za-z])", "", collapsed).strip()
         if not line:
             continue
         if not _is_meaningful_line(line):
@@ -179,4 +181,4 @@ def _prepare_text_for_llm(raw_text: str) -> str:
         current_len += add_len
 
     prepared = "\n".join(merged)
-    return prepared if prepared else "\n".join(limited_lines[:10])
+    return prepared if prepared else "\n".join(limited_lines[:10])[:_MAX_LLM_OCR_CHARS]

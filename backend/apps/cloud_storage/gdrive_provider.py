@@ -175,6 +175,11 @@ class _PathResolver:
         self._root_id = root_folder_id
         self._cache: dict[str, str] = {"/": root_folder_id}
 
+    def set_root(self, root_folder_id: str) -> None:
+        """Re-root resolver at ``root_folder_id`` and drop cache entries resolved from the old root."""
+        self._root_id = root_folder_id
+        self._cache = {"/": root_folder_id}
+
     def resolve(self, path: str) -> str | None:
         """Walk from root to resolve path segments to file IDs. Returns None if not found."""
         segments = [s for s in path.strip("/").split("/") if s]
@@ -274,7 +279,7 @@ class GDriveProvider:  # pragma: no cover
         if self._root:
             resolved = self._resolver.resolve(self._root)
             if resolved:
-                self._resolver._cache["/"] = resolved
+                self._resolver.set_root(resolved)
                 self._root_id = resolved
 
     def close(self) -> None:

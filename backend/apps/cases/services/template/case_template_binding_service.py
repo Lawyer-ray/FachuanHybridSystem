@@ -10,7 +10,7 @@ import logging
 from collections import defaultdict
 from typing import TYPE_CHECKING, Any, cast
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from apps.core.exceptions import ConflictError
 
@@ -194,7 +194,18 @@ class CaseTemplateBindingService:
         # 我们可以让 Service 传递字符串,Repo 处理转换,或者 Service 导入 BindingSource (Internal Import, OK)
         from apps.cases.models import BindingSource
 
-        binding = self.repo.create_binding(case_id=case_id, template_id=template_id, source=BindingSource.MANUAL_BOUND)
+        try:
+            binding = self.repo.create_binding(
+                case_id=case_id, template_id=template_id, source=BindingSource.MANUAL_BOUND
+            )
+        except IntegrityError:
+            # 并发请求同时通过 exists_binding 预检时，后提交者撞 (case, template) 唯一约束：
+            # 转成与预检一致的 409，而不是未捕获的 500。
+            raise ConflictError(
+                message="绑定关系已存在",
+                code="BINDING_ALREADY_EXISTS",
+                errors={"template_id": f"模板 {template_id} 已绑定到该案件"},
+            ) from None
 
         logger.info("手动绑定模板: case_id=%s, template_id=%s", case_id, template_id)
 

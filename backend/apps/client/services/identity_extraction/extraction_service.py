@@ -215,7 +215,9 @@ class IdentityExtractionService:
                 # 其余字段（姓名/地址等）保留正则的高置信结果，只改用 LLM 的到期日
                 merged = dict(extracted_data or {})
                 merged.update({k: v for k, v in llm_data.items() if v not in (None, "")})
-                merged["expiry_date"] = llm_expiry
+                # LLM 未返回到期日时保留正则已读到的值，不能把已有到期日覆盖成 None
+                if llm_expiry not in (None, ""):
+                    merged["expiry_date"] = llm_expiry
                 return ExtractionResult(
                     doc_type=resolved_doc_type,
                     raw_text=raw_text,

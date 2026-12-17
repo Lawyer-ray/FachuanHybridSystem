@@ -18,11 +18,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from django.db import transaction
+
 from apps.client.models import ClientIdentityDocParseTask
 from apps.client.services.wiring import get_task_service_port
 from apps.core.exceptions import NotFoundError
 from apps.core.security.admin_access import is_admin_user
-from apps.core.services.storage_service import save_uploaded_file
+from apps.core.services.storage_service import delete_media_file, save_uploaded_file
 from apps.core.tasking import TaskQueryService
 
 logger = logging.getLogger("apps.client")
@@ -49,18 +51,26 @@ class IdentityDocTaskService:
         normalized_doc_type = (doc_type or "").strip() or "id_card"
         rel_path, _saved_name = save_uploaded_file(uploaded_file, rel_dir=_RECOGNIZE_UPLOAD_REL_DIR)
 
-        record = ClientIdentityDocParseTask.objects.create(
-            doc_type=normalized_doc_type,
-            status=ClientIdentityDocParseTask.Status.PENDING,
-            created_by=user,
-        )
-        q_task_id = get_task_service_port().submit_task(
-            RECOGNIZE_TASK_TARGET,
-            rel_path,
-            normalized_doc_type,
-        )
-        record_id = record.id
-        ClientIdentityDocParseTask.objects.filter(pk=record_id).update(q_task_id=q_task_id)
+        submitted = False
+        try:
+            with transaction.atomic():
+                record = ClientIdentityDocParseTask.objects.create(
+                    doc_type=normalized_doc_type,
+                    status=ClientIdentityDocParseTask.Status.PENDING,
+                    created_by=user,
+                )
+                q_task_id = get_task_service_port().submit_task(
+                    RECOGNIZE_TASK_TARGET,
+                    rel_path,
+                    normalized_doc_type,
+                )
+                record_id = record.id
+                ClientIdentityDocParseTask.objects.filter(pk=record_id).update(q_task_id=q_task_id)
+            submitted = True
+        finally:
+            if not submitted:
+                # 入队失败不留下永久 PENDING 记录（事务回滚）与孤儿文件
+                delete_media_file(rel_path)
         logger.info(
             "证件识别任务已提交",
             extra={
@@ -87,6 +97,9 @@ class IdentityDocTaskService:
     def _resolve_record(self, task_id: str, *, user: Any | None) -> ClientIdentityDocParseTask:
         if is_admin_user(user):
             qs = ClientIdentityDocParseTask.objects.all()
+        elif user is None:
+            # 未识别调用者不得命中 created_by IS NULL（被删用户 SET_NULL 的遗留任务），fail-closed
+            qs = ClientIdentityDocParseTask.objects.none()
         else:
             qs = ClientIdentityDocParseTask.objects.filter(created_by=user)
         # 1) 新契约：task_id 即记录 id

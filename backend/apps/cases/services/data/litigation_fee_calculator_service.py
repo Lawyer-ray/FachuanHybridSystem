@@ -608,6 +608,33 @@ class LitigationFeeCalculatorService:
 
         return converted_target, converted_preservation
 
+    def _get_fee_rule_by_cause_name(self, cause_of_action: str) -> dict[str, Any] | None:
+        """按案由名称匹配特殊案件规则（与 CauseRuleService 的名称识别口径一致）。"""
+        from .cause_rule_service import (
+            DEFAULT_DISPLAY_CONFIG,
+            DISPLAY_CONFIG,
+            FIXED_FEES,
+            SPECIAL_CAUSE_NAMES,
+            SpecialCaseType,
+        )
+
+        special_type = SPECIAL_CAUSE_NAMES.get(cause_of_action.strip())
+        if not special_type:
+            return None
+
+        rule: dict[str, Any] = {"special_case_type": special_type, **DEFAULT_DISPLAY_CONFIG}
+        rule.update(DISPLAY_CONFIG.get(special_type, {}))
+        if special_type in FIXED_FEES:
+            fixed_fee = FIXED_FEES[special_type]
+            rule["fixed_fee"] = fixed_fee
+            if special_type == SpecialCaseType.REVOKE_ARBITRATION:
+                rule["fee_display_text"] = f"申请撤销仲裁裁决费用:{fixed_fee}元"
+            elif special_type == SpecialCaseType.PUBLIC_NOTICE:
+                rule["fee_display_text"] = f"申请公示催告费用:{fixed_fee}元"
+            elif special_type == SpecialCaseType.LABOR_DISPUTE:
+                rule["fee_display_text"] = f"劳动争议:{fixed_fee}元"
+        return rule
+
     def calculate_all_fees(
         self,
         target_amount: Decimal | None = None,
@@ -623,19 +650,22 @@ class LitigationFeeCalculatorService:
         """
         result = self._build_default_result()
 
-        # 如果提供了案由ID,获取特殊案件规则
+        # 优先使用案由ID，仅传案由名称时按名称匹配特殊案件规则
         fee_rule = None
         if cause_of_action_id:
             fee_rule = self.cause_rule_service.get_fee_rule(cause_of_action_id)
-            if fee_rule:
-                self._apply_fee_rule(result, fee_rule)
-                logger.info(
-                    "应用案由特殊规则",
-                    extra={
-                        "cause_of_action_id": cause_of_action_id,
-                        "special_case_type": result["special_case_type"],
-                    },
-                )
+        elif cause_of_action:
+            fee_rule = self._get_fee_rule_by_cause_name(cause_of_action)
+        if fee_rule:
+            self._apply_fee_rule(result, fee_rule)
+            logger.info(
+                "应用案由特殊规则",
+                extra={
+                    "cause_of_action_id": cause_of_action_id,
+                    "cause_of_action": cause_of_action,
+                    "special_case_type": result["special_case_type"],
+                },
+            )
 
         # 根据特殊案件类型处理
         special_type = result["special_case_type"]

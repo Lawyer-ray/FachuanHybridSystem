@@ -44,12 +44,19 @@ async def list_assignments(  # pragma: no cover
 async def create_assignment(request: HttpRequest, payload: CaseAssignmentIn) -> Any:  # pragma: no cover
     service = _get_case_assignment_service()
     ctx = extract_request_context(request)
-    return await sync_to_async(service.create_assignment)(
-        case_id=payload.case_id,
-        lawyer_id=payload.lawyer_id,
-        user=ctx.user,
-        perm_open_access=ctx.perm_open_access,
-    )
+
+    def _create() -> dict[str, Any]:
+        assignment = service.create_assignment(
+            case_id=payload.case_id,
+            lawyer_id=payload.lawyer_id,
+            user=ctx.user,
+            perm_open_access=ctx.perm_open_access,
+        )
+        # 在同步线程内完成序列化（含 lawyer FK 查询），避免 Ninja 在事件循环里
+        # 触发同步 ORM 报 SynchronousOnlyOperation（B154-47）
+        return CaseAssignmentOut.from_orm(assignment).model_dump(by_alias=True)
+
+    return await sync_to_async(_create)()
 
 
 @router.get("/assignments/{assignment_id}", response=CaseAssignmentOut)
@@ -70,12 +77,18 @@ async def update_assignment(
     service = _get_case_assignment_service()
     ctx = extract_request_context(request)
     data = payload.model_dump(exclude_unset=True)
-    return await sync_to_async(service.update_assignment)(
-        assignment_id=assignment_id,
-        data=data,
-        user=ctx.user,
-        perm_open_access=ctx.perm_open_access,
-    )
+
+    def _update() -> dict[str, Any]:
+        assignment = service.update_assignment(
+            assignment_id=assignment_id,
+            data=data,
+            user=ctx.user,
+            perm_open_access=ctx.perm_open_access,
+        )
+        # 同 create_assignment：同步线程内完成序列化，避免事件循环触发同步 ORM
+        return CaseAssignmentOut.from_orm(assignment).model_dump(by_alias=True)
+
+    return await sync_to_async(_update)()
 
 
 @router.delete("/assignments/{assignment_id}")

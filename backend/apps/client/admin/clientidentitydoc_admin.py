@@ -73,6 +73,7 @@ class ClientIdentityDocAdmin(admin.ModelAdmin):  # pragma: no cover
     list_filter = ("doc_type",)
     actions = ["rename_files"]
     fields = ("client", "doc_type", "file_upload", "file_path")
+    readonly_fields = ("file_path",)
 
     def get_queryset(self, request: HttpRequest) -> Any:  # pragma: no cover
         return super().get_queryset(request).select_related("client")

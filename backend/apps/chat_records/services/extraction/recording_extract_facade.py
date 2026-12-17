@@ -64,13 +64,19 @@ class RecordingExtractFacade:
 
         task_timeout = 1800 if str(params.strategy or "").strip().lower() == "ocr" else None
         task_name = f"chat_records_extract_{recording.id}"
-        self._task_submission_service.submit(
-            "apps.chat_records.tasks.extract_recording_frames_task",
-            args=(str(recording.id), float(params.interval_seconds or 1.0)),
-            task_name=task_name,
-            timeout=task_timeout,
-            context=TaskContext(task_name=task_name, entity_id=str(recording.id)),
-        )
+
+        # 任务必须等事务提交后再入队：否则 worker 可能在 commit 前取到任务，
+        # 读到提交前的 extract_strategy/阈值/状态；事务回滚时还会残留队列任务。
+        def _submit_task() -> None:
+            self._task_submission_service.submit(
+                "apps.chat_records.tasks.extract_recording_frames_task",
+                args=(str(recording.id), float(params.interval_seconds or 1.0)),
+                task_name=task_name,
+                timeout=task_timeout,
+                context=TaskContext(task_name=task_name, entity_id=str(recording.id)),
+            )
+
+        transaction.on_commit(_submit_task)
 
         recording.refresh_from_db()
         return recording

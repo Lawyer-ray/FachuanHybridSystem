@@ -18,7 +18,8 @@ from apps.cases.models import (
     CaseMaterialType,
     CaseParty,
 )
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import ForbiddenError, NotFoundError, ValidationException
+from apps.core.security.admin_access import is_admin_user
 
 if TYPE_CHECKING:
     from apps.cases.services.case.case_query_service import CaseQueryService
@@ -413,8 +414,15 @@ class CaseMaterialService:
         if not new_type_name:
             raise ValidationException(message=_("类型名称不能为空"), errors={"new_type_name": "required"})
 
+        if update_global and not is_admin_user(user):
+            raise ForbiddenError("仅管理员可全局重命名材料类型")
+
+        law_firm_id = getattr(user, "law_firm_id", None) if user else None
+        type_filter = models.Q(id=type_id, is_active=True)
+        if law_firm_id is not None:
+            type_filter &= models.Q(law_firm_id=law_firm_id) | models.Q(law_firm_id__isnull=True)
         try:
-            material_type = CaseMaterialType.objects.get(id=type_id)
+            material_type = CaseMaterialType.objects.get(type_filter)
         except CaseMaterialType.DoesNotExist:
             raise NotFoundError(_("材料类型不存在")) from None
 
@@ -439,12 +447,13 @@ class CaseMaterialService:
                 )
 
         logger.info(
-            "材料分组已重命名: type_id=%s, old_name=%s, new_name=%s, update_global=%s, updated_count=%s",
+            "材料分组已重命名: type_id=%s, old_name=%s, new_name=%s, update_global=%s, updated_count=%s, user_id=%s",
             type_id,
             old_type_name,
             new_type_name,
             update_global,
             updated_count,
+            getattr(user, "id", None) if user else None,
         )
 
         return {"type_id": type_id, "old_type_name": old_type_name, "new_type_name": new_type_name}

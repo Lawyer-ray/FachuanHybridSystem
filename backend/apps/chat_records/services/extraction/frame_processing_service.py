@@ -135,14 +135,15 @@ class FrameProcessingService:
             return "", None, False
 
         # 检查超时降级
-        if not state.ocr_disabled and time.monotonic() > soft_deadline:
-            state.ocr_disabled = True
-            progress_updater.update_progress(
-                progress=0,
-                current=0,
-                total=0,
-                message="接近超时,已降级为图片去重",
-            )
+        if state.ocr_disabled or time.monotonic() > soft_deadline:
+            if not state.ocr_disabled:
+                state.ocr_disabled = True
+                progress_updater.update_progress(
+                    progress=0,
+                    current=0,
+                    total=0,
+                    message="接近超时,已降级为图片去重",
+                )
             return "", None, False
 
         # 执行 OCR
