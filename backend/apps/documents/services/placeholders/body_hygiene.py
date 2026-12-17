@@ -57,6 +57,24 @@ METADATA_MARKERS: tuple[str, ...] = (
     "parse",
 )
 
+#: 高频法律用词：正常正文也会出现（「需要」「所以」「本节」…），单独命中不能算模型自述。
+#: 它们不参与「不同特征数」判定，只在密度口径里计数（规划句往往成片出现）。
+_AMBIGUOUS_MARKERS: frozenset[str] = frozenset(
+    {
+        "需要",
+        "需要按",
+        "需要不",
+        "需要先",
+        "需要把",
+        "可以写",
+        "可以提",
+        "通常包括",
+        "本节",
+        "小标题",
+        "所以",
+    }
+)
+
 #: 命中的**不同**特征数达到这个值才判成推演：单个「注意：」在正文里是正常措辞。
 _MIN_FEATURES = 2
 #: 伪条目（行首 OCR 行号）达到这个数才判成推演：单条可能是正文里的正常编号列表。
@@ -83,7 +101,12 @@ _METADATA_DENSITY_LIMIT = 1.2
 _DENSITY_MIN_CHARS = 200
 #: 夹花回收的最低占比：干净句要占到全文 35% 以上才值得回收，否则整段转未决。
 _SALVAGE_RATIO = 0.35
-_ENGLISH_SENTENCE_RE = re.compile(r"[A-Za-z]{2,}\s+[A-Za-z]{2,}\s+[A-Za-z]{2,}")
+#: 英文自述句：必须带第一人称/推理主语（「we need to…」「Let's …」），
+#: 「Force Majeure Event」这类英文术语/专有名词不算推演。
+_ENGLISH_REASONING_RE = re.compile(
+    r"\b(?:let'?s\s+[A-Za-z]{2,}|(?:we|i)\s+(?:need|should|must|will|can|have|am|think|write|draft|parse)\b)",
+    re.IGNORECASE,
+)
 
 
 def looks_like_reasoning(text: str, *, material: str = "") -> bool:
@@ -97,7 +120,7 @@ def looks_like_reasoning(text: str, *, material: str = "") -> bool:
     body = (text or "").strip()
     if not body:
         return False
-    features = _metadata_features(body)
+    features = {marker for marker in _metadata_features(body) if marker not in _AMBIGUOUS_MARKERS}
     if len(features) >= _MIN_FEATURES:
         return True
     # 密度口径：单一特征反复出现（「需要按…需要把…需要先…」）也算推演
@@ -105,7 +128,7 @@ def looks_like_reasoning(text: str, *, material: str = "") -> bool:
     # 短句不适用密度口径：一句「注意：……」在 14 个字里密度天然很高，但它是正常正文。
     if len(body) >= _DENSITY_MIN_CHARS and hits and hits * 100 / len(body) >= _METADATA_DENSITY_LIMIT:
         return True
-    if _ENGLISH_SENTENCE_RE.search(body):
+    if _ENGLISH_REASONING_RE.search(body):
         return True
     pseudo_entries = sum(1 for line in body.splitlines() if _is_pseudo_entry(line, material))
     return pseudo_entries >= _MIN_PSEUDO_ENTRIES
@@ -133,7 +156,7 @@ def strip_reasoning(text: str, *, material: str = "") -> str:
         and not _has_metadata(sentence, material)
         and "？" not in sentence
         and "?" not in sentence
-        and not _ENGLISH_SENTENCE_RE.search(sentence)
+        and not _ENGLISH_REASONING_RE.search(sentence)
     ]
     cleaned = "\n".join(kept)
     minimum = max(_MIN_BODY_BLOCK_CHARS, int(len(body) * _SALVAGE_RATIO))

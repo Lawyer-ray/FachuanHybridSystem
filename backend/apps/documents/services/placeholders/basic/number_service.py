@@ -139,7 +139,8 @@ class NumberPlaceholderService(BasePlaceholderService):
         fen = int(decimal_part[1])
         if jiao == 0 and fen == 0:
             return "整"
-        result = ""
+        # 零角非零分要补「零」：1.05 读作「壹元零伍分」而不是「壹元伍分」
+        result = "零" if jiao == 0 else ""
         if jiao != 0:
             result += chinese_nums[jiao] + "角"
         if fen != 0:

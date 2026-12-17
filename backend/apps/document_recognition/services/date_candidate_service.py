@@ -540,7 +540,7 @@ def _confirm_single_item(
         }
 
     message = "已写入提醒"
-    reminder = _find_existing_reminder(reminder_service, task, aware_due_at)
+    reminder = _find_existing_reminder(reminder_service, task, aware_due_at, reminder_type)
     if reminder is not None:
         message = "复用了同时间点的既有提醒，未重复创建"
     else:
@@ -613,8 +613,13 @@ def _reminder_binding_kwargs(task: Any) -> dict[str, Any]:
     return {"case_log_id": None}
 
 
-def _find_existing_reminder(reminder_service: Any, task: Any, aware_due_at: datetime) -> Any | None:
-    """按 (case_log_id, due_at) 查重复用（含无 source 的旧自动提醒）；独立提醒无查重域。
+def _find_existing_reminder(
+    reminder_service: Any,
+    task: Any,
+    aware_due_at: datetime,
+    reminder_type: str | None = None,
+) -> Any | None:
+    """按 (case_log_id, due_at, reminder_type) 查重复用（含无 source 的旧自动提醒）；独立提醒无查重域。
 
     查重域刻意不扩到 case_id（属语义变更，会改变「同一时间点是否复用既有提醒」）：
     该域回收的是「存量自动写入的旧提醒」（按案件日志时间比对），而 case_id 域里
@@ -622,13 +627,29 @@ def _find_existing_reminder(reminder_service: Any, task: Any, aware_due_at: date
     同刻但来源/语义不同的提醒，候选行会指向不是本功能创建的 reminder（撤销时被
     NOT_REVOKABLE 拦住，用户无从清理）；且 case_id 级提醒覆盖整案多个时间点，
     同刻命中概率远高于 case_log。宁可多一条挂在案件上的提醒，也不改语义。
+
+    排除三类不能复用的提醒：
+    - 提醒类型不同（同刻的开庭日与举证截止日是两条独立候选）；
+    - metadata.source 显式属于其它模块（撤销时不能删，候选会卡在 CONFIRMED）；
+    - 已被其它候选引用的提醒（撤销任一条会连带删掉另一已确认候选的提醒）。
     """
     if task.case_log_id is None:
         return None
     existing = reminder_service.list_reminders(case_log_id=task.case_log_id)
     for reminder in existing:
-        if reminder.due_at == aware_due_at:
-            return reminder
+        if reminder.due_at != aware_due_at:
+            continue
+        existing_type = getattr(reminder, "reminder_type", None)
+        if reminder_type and existing_type is not None and existing_type != reminder_type:
+            continue
+        metadata = getattr(reminder, "metadata", None)
+        source = metadata.get("source") if isinstance(metadata, dict) else None
+        if source is not None and source != REMINDER_SOURCE:
+            continue
+        claimed = getattr(reminder, "document_candidates", None)
+        if claimed is not None and claimed.exists():
+            continue
+        return reminder
     return None
 
 
@@ -649,17 +670,24 @@ def revoke_confirmation(task_id: int, candidate_id: int, user: Any | None = None
     if row.status != DateCandidateStatus.CONFIRMED:
         raise ValidationException(message="候选未确认，无需撤销", code="NOT_CONFIRMED", errors={})
 
+    message = "已撤销并删除提醒"
     if row.reminder_id:
         reminder_service = _resolve_reminder_service()
         reminder = reminder_service.get_reminder(row.reminder_id)
         metadata = reminder.metadata if isinstance(reminder.metadata, dict) else {}
-        if metadata.get("source") != REMINDER_SOURCE:
+        source = metadata.get("source")
+        if source is not None and source != REMINDER_SOURCE:
             raise ValidationException(
                 message="该提醒不是文书识别创建的，不能在此撤销",
                 code="NOT_REVOKABLE",
                 errors={},
             )
-        reminder_service.delete_reminder(reminder.id)
+        if source == REMINDER_SOURCE:
+            reminder_service.delete_reminder(reminder.id)
+        else:
+            # 无 metadata.source 的存量旧提醒是确认时按设计复用的（不归本功能所有）：
+            # 只解除候选关联并复位，不删除既有提醒，否则候选会永久卡在 CONFIRMED。
+            message = "已撤销并解除提醒关联（该提醒非本功能创建，未删除）"
 
     row.status = DateCandidateStatus.PENDING
     row.reminder_id = None
@@ -673,6 +701,6 @@ def revoke_confirmation(task_id: int, candidate_id: int, user: Any | None = None
         "candidate_id": candidate_id,
         "status": "pending",
         "reminder_id": None,
-        "message": "已撤销并删除提醒",
+        "message": message,
         "error_code": None,
     }

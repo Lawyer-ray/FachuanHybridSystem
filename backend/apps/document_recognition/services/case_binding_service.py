@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from django.db import transaction
 
-from apps.core.exceptions import NotFoundError
+from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.exceptions.error_codes import CASE_NOT_FOUND
 from apps.core.security.admin_access import is_admin_user
 
@@ -100,6 +100,8 @@ class CaseBindingService:
         content: str,
         file_path: str,
         user: Any | None = None,
+        *,
+        require_attachment: bool = False,
     ) -> int:
         """
         创建案件日志并附加文件（不写提醒）
@@ -116,12 +118,16 @@ class CaseBindingService:
             content: 日志内容（文书信息摘要）
             file_path: 文书文件路径
             user: 当前用户（可选）
+            require_attachment: 附件保存失败时是否抛异常中止（绑定路径为 True，
+                避免只建出日志却没挂上文书却标记绑定成功、人工重绑又被
+                ALREADY_BOUND 拒绝）
 
         Returns:
             创建的案件日志 ID
 
         Raises:
             NotFoundError: 案件不存在
+            ValidationException: require_attachment 为 True 且附件保存失败
 
         Requirements: 5.2, 5.3, 5.4, 5.6
         """
@@ -153,6 +159,12 @@ class CaseBindingService:
                     "添加日志附件失败",
                     extra={"action": "create_case_log", "case_log_id": case_log_id, "file_path": file_path},
                 )
+                if require_attachment:
+                    raise ValidationException(
+                        message="文书附件保存失败，绑定未完成，请重试",
+                        code="ATTACHMENT_FAILED",
+                        errors={"file_path": file_path},
+                    )
 
         logger.info(
             "案件日志创建成功",
@@ -210,6 +222,7 @@ class CaseBindingService:
                 content=content,
                 file_path=file_path,
                 user=user,
+                require_attachment=True,
             )
 
             logger.info(
@@ -408,6 +421,7 @@ class CaseBindingService:
                 content=content,
                 file_path=file_path,
                 user=user,
+                require_attachment=True,
             )
         except Exception as e:
             logger.error(
@@ -538,10 +552,32 @@ class CaseBindingService:
 
 # ↓↓ 由 CaseBindingService 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _media_relative(file_path: str) -> str:
-    """绝对路径 → media 相对路径（不在 media 下时原样返回）。"""
+    """路径 → media 相对路径（FileField 只接受 media 相对路径）。
+
+    已在 MEDIA_ROOT 下：返回相对路径；MEDIA_ROOT 外的存量文件：复制进 media 后
+    返回新相对路径；文件不存在或无法定位：原样返回，交给附件保存失败暴露。
+    """
     try:
         from django.conf import settings
 
-        return str(Path(file_path).resolve().relative_to(Path(settings.MEDIA_ROOT).resolve()))
-    except (ValueError, ImportError):
+        media_root = Path(settings.MEDIA_ROOT).resolve()
+        resolved = Path(file_path).resolve()
+    except (OSError, RuntimeError, ImportError):
         return file_path
+
+    try:
+        return str(resolved.relative_to(media_root))
+    except ValueError:
+        pass
+
+    if not resolved.is_file():
+        return file_path
+
+    from django.core.files import File
+
+    from apps.core.filesystem.upload_paths import MediaEntity
+    from apps.core.services.storage_service import save_uploaded_file
+
+    with resolved.open("rb") as fh:
+        rel_path, _ = save_uploaded_file(File(fh, name=resolved.name), rel_dir=MediaEntity.CASE_LOGS)
+    return rel_path
