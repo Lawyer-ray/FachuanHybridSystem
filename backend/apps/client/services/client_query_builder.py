@@ -61,22 +61,20 @@ class ClientQueryBuilder:
 
         - case_count / contract_count：两条多值关联同时 Count，必须 distinct，
           否则两表 JOIN 会互相放大行数（计数翻倍）。
-        - identity_doc_status：无证件 → none；任一证件有文件且到期日 <= 今天+30 天
-          （含已过期）→ expiring；其余 → complete。阀值由
+        - identity_doc_status：任一证件有文件且到期日 <= 今天+30 天（含已过期）→ expiring；
+          其余存在缺文件或缺失到期日的证件 → none（与
+          ``identity_expiry_service.evaluate_expiry`` 的 MISSING 同口径，避免假绿灯）；
+          无证件 → none；其余 → complete。阀值由
           ``identity_expiry_service.expiring_cutoff`` 统一给出（与到期提醒服务同口径）。
         - duplicate_group：姓名归一化（去首尾空格 + 小写）后同名即同组；身份证号
           本身唯一、手机号可空，都不适合当查重键。重复组只在当前可见范围
         """
         cutoff = expiring_cutoff(witness_today())
-        has_docs = Exists(ClientIdentityDoc.objects.filter(client_id=OuterRef("pk")))
-        has_expiring_doc = Exists(
-            ClientIdentityDoc.objects.filter(
-                client_id=OuterRef("pk"),
-                file_path__isnull=False,
-                expiry_date__isnull=False,
-                expiry_date__lte=cutoff,
-            )
-        )
+        docs = ClientIdentityDoc.objects.filter(client_id=OuterRef("pk"))
+        ready_docs = docs.filter(file_path__isnull=False).exclude(file_path="").filter(expiry_date__isnull=False)
+        has_ready_doc = Exists(ready_docs)
+        has_missing_doc = Exists(docs.filter(Q(file_path__isnull=True) | Q(file_path="") | Q(expiry_date__isnull=True)))
+        has_expiring_doc = Exists(ready_docs.filter(expiry_date__lte=cutoff))
         duplicate_peers = Client.objects.all()
         duplicate_peer = (
             duplicate_peers.annotate(name_key=Lower(Trim("name")))
@@ -89,7 +87,8 @@ class ClientQueryBuilder:
             contract_count=Count("contracts", distinct=True),
             identity_doc_status=Case(
                 When(has_expiring_doc, then=Value("expiring")),
-                When(has_docs, then=Value("complete")),
+                When(has_missing_doc, then=Value("none")),
+                When(has_ready_doc, then=Value("complete")),
                 default=Value("none"),
                 output_field=CharField(),
             ),

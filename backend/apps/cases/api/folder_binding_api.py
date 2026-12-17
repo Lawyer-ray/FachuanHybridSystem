@@ -22,6 +22,15 @@ logger = logging.getLogger("apps.cases.api")
 router = Router()
 
 
+def _require_admin(request: HttpRequest) -> None:
+    # 安全审计（2026-12-15）：云存储账号/云目录属管理员配置面，收紧为 core 的
+    # 管理员口径（is_admin / is_superuser）。本地目录浏览供律师绑定案件文件夹
+    # （FolderBindDialog 案件侧走 browseCaseFolders），保留登录即可的产品口径。
+    from apps.core.security.admin_access import ensure_admin_request
+
+    ensure_admin_request(request, message="需要管理员权限", code="PERMISSION_DENIED")
+
+
 def _get_folder_binding_service() -> Any:
     """工厂函数:获取案件文件夹绑定服务"""
     from apps.cases.services import CaseFolderBindingService
@@ -196,6 +205,7 @@ async def browse_folders(  # pragma: no cover
 
     # ── Cloud storage browse ──
     if storage_type and storage_type != "local" and storage_account_id:
+        _require_admin(request)
         from apps.cloud_storage.browse_helper import browse_cloud_folder
 
         result = await sync_to_async(
@@ -276,7 +286,5 @@ async def list_cloud_storage_accounts(request: HttpRequest) -> list[dict[str, An
     """List available cloud storage accounts for folder binding."""
     from apps.cloud_storage.browse_helper import list_active_cloud_accounts
 
-    service = _get_folder_binding_service()
-    ctx = get_request_access_context(request)
-    await sync_to_async(service.require_admin)(ctx)
+    _require_admin(request)
     return await sync_to_async(list_active_cloud_accounts)()

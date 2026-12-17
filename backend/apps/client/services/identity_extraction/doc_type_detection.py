@@ -50,8 +50,11 @@ def _resolve_doc_type(doc_type: str, raw_text: str, source_name: str | None = No
     credit_code_match = re.search(r"(?<![0-9A-Z])([0-9A-Z]{18})(?![0-9A-Z])", text.upper())
     if credit_code_match:
         credit_code = credit_code_match.group(1)
+        # 18 位身份证号（末位 X 或全数字）与统一社会信用代码同形：不能因末位 X 的
+        # has_alpha 把身份证误判为营业执照（否则走营业执照 prompt/规则，身份证字段全丢）
+        is_id_card_number = re.fullmatch(r"\d{17}[\dX]", credit_code) is not None
         has_alpha = any(ch.isalpha() for ch in credit_code)
-        if has_alpha or business_score >= 1:
+        if not is_id_card_number and (has_alpha or business_score >= 1):
             logger.info(
                 "证件自动判型命中统一社会信用代码特征: requested_doc_type=%s, resolved_doc_type=%s, business_score=%s, id_score=%s",
                 requested or "auto",

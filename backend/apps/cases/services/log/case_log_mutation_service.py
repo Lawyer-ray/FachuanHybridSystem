@@ -101,6 +101,25 @@ class CaseLogMutationService:
         reminder_type = data.pop("reminder_type", None) if reminder_type_provided else None
         reminder_time = data.pop("reminder_time", None) if reminder_time_provided else None
 
+        if "case_id" in data:
+            target_case_id = data.get("case_id")
+            if target_case_id is None:
+                raise ValidationException("案件不能为空", errors={"case_id": "缺少有效的案件 ID"})
+            if target_case_id != log.case_id:
+                try:
+                    target_case = Case.objects.get(id=target_case_id)
+                except Case.DoesNotExist:
+                    raise NotFoundError("案件 %(case_id)s 不存在" % {"case_id": target_case_id}) from None
+                if not perm_open_access:
+                    self.query_service.access_policy.ensure_access(
+                        case_id=target_case.id,
+                        user=user,
+                        org_access=org_access,
+                        perm_open_access=perm_open_access,
+                        case=target_case,
+                        message="无权限将日志移至该案件",
+                    )
+
         from apps.cases.schemas.log_schemas import CaseLogUpdate
 
         updatable_fields = CaseLogUpdate.model_fields.keys()

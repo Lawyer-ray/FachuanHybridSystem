@@ -13,7 +13,7 @@ class CasePartyCommandRepo:
         return CaseParty.objects.select_related("case", "client").filter(id=party_id).first()
 
     def get_party_for_update(self, party_id: int) -> CaseParty | None:  # pragma: no cover
-        return CaseParty.objects.select_related("case").filter(id=party_id).first()
+        return CaseParty.objects.select_for_update().select_related("case").filter(id=party_id).first()
 
     def party_exists(self, *, case_id: int, client_id: int) -> bool:  # pragma: no cover
         return CaseParty.objects.filter(case_id=case_id, client_id=client_id).exists()

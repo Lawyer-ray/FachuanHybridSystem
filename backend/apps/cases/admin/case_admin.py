@@ -71,27 +71,37 @@ class CasePartyInline(BaseTabularInline):  # pragma: no cover
                 )
                 all_client_ids = set(contract_client_ids) | set(sa_client_ids)
                 if all_client_ids:
+                    # 案件已有当事人可能不在合同范围内（历史数据/合同变更），保留其选项，
+                    # 否则编辑保存时 ModelChoiceField 报 invalid_choice 导致整表失败。
+                    case_id = self._get_case_id_from_request(request)
+                    if case_id:
+                        all_client_ids.update(
+                            CaseParty.objects.filter(case_id=case_id).values_list("client_id", flat=True)
+                        )
                     kwargs["queryset"] = Client.objects.filter(id__in=all_client_ids)
-                else:
-                    kwargs["queryset"] = Client.objects.none()
+                # 合同尚无当事人时不限制下拉（否则 Client.objects.none() 无法新增当事人）
 
         return super().formfield_for_foreignkey(db_field, request, **kwargs)
 
-    def _get_contract_id_from_request(self, request: HttpRequest) -> int | None:  # pragma: no cover
-        """从请求 URL 中获取当前案件关联的合同 ID（结果缓存在 request 上避免重复查询）"""
+    def _get_case_id_from_request(self, request: HttpRequest) -> int | None:  # pragma: no cover
+        """从请求 URL 中获取当前案件 ID"""
         import re
 
+        match = re.search(r"/cases/case/(\d+)/change", request.path)
+        return int(match.group(1)) if match else None
+
+    def _get_contract_id_from_request(self, request: HttpRequest) -> int | None:  # pragma: no cover
+        """从请求 URL 中获取当前案件关联的合同 ID（结果缓存在 request 上避免重复查询）"""
         from apps.cases.models import Case
 
         cache_attr = "_caseparty_contract_id_cache"
         if hasattr(request, cache_attr):
             return getattr(request, cache_attr)  # type: ignore[no-any-return]
 
-        match = re.search(r"/cases/case/(\d+)/change", request.path)
-        if not match:
+        case_id = self._get_case_id_from_request(request)
+        if case_id is None:
             return None
 
-        case_id = int(match.group(1))
         try:
             case = Case.objects.values("contract_id").get(pk=case_id)
             result = case["contract_id"]

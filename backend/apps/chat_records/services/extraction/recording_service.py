@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import mimetypes
 from typing import TYPE_CHECKING
@@ -10,7 +9,7 @@ from typing import TYPE_CHECKING
 from django.db import transaction
 from django.db.models import QuerySet
 
-from apps.chat_records.models import ChatRecordRecording, ChatRecordScreenshot, ExtractStatus
+from apps.chat_records.models import ChatRecordProject, ChatRecordRecording, ChatRecordScreenshot, ExtractStatus
 from apps.core.exceptions import NotFoundError, ValidationException
 
 from ..core.access_policy import ensure_can_access_project
@@ -51,6 +50,9 @@ class RecordingService:
         if not file:
             raise ValidationException("请上传录屏文件")
 
+        # 锁项目行，与 upload_screenshots 串行化「一项目仅 1 录屏且与图片互斥」校验（模型无唯一约束兜底）
+        ChatRecordProject.objects.select_for_update().get(pk=project.pk)
+
         if ChatRecordRecording.objects.filter(project_id=project_id).exists():
             raise ValidationException("一个项目仅支持 1 个录屏,请先删除旧录屏后再上传")
         if ChatRecordScreenshot.objects.filter(project_id=project_id).exists():
@@ -83,15 +85,24 @@ class RecordingService:
         )
         return recording
 
-    @transaction.atomic
     def delete_recording(self, *, user: User, recording_id: str) -> dict[str, bool]:
         recording = self.get_recording(user=user, recording_id=recording_id)
         if recording.extract_status == ExtractStatus.RUNNING:
             raise ValidationException("抽帧处理中,无法删除")
-        if recording.video:
-            with contextlib.suppress(Exception):
-                recording.video.delete(save=False)
+        video = recording.video
+        video_name = video.name if video else ""
+        # 先删 DB 行（delete 自带事务并提交，post_delete 信号在提交后再删文件）；
+        # 再同步删一次覆盖未走 on_commit 的场景（如测试事务内），删除失败留告警便于清孤儿
         recording.delete()
+        if video:
+            try:
+                video.delete(save=False)
+            except OSError:
+                logger.warning(
+                    "录屏视频文件删除失败，可能残留孤儿文件: recording_id=%s video=%s",
+                    recording_id,
+                    video_name,
+                )
         return {"success": True}
 
     @transaction.atomic

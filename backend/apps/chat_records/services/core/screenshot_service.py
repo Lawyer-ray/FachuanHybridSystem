@@ -11,7 +11,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import Case, F, IntegerField, Max, QuerySet, Value, When
 
-from apps.chat_records.models import ChatRecordRecording, ChatRecordScreenshot, ScreenshotSource
+from apps.chat_records.models import ChatRecordProject, ChatRecordRecording, ChatRecordScreenshot, ScreenshotSource
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.services.storage_service import validate_upload
 
@@ -64,6 +64,9 @@ class ScreenshotService:
         files_list = [f for f in files if f]
         if not files_list:
             raise ValidationException("请上传至少一张图片")
+
+        # 锁项目行，与 upload_recording 串行化「录屏与图片互斥」校验（模型无唯一约束兜底）
+        ChatRecordProject.objects.select_for_update().get(pk=project.pk)
 
         if ChatRecordRecording.objects.filter(project_id=project_id).exists() and capture_time_seconds is None:
             raise ValidationException("该项目已上传录屏,不能切换为图片模式")
@@ -187,8 +190,11 @@ class ScreenshotService:
         self, *, user: User, project_id: int, screenshot_ids: list[str]
     ) -> dict[str, bool]:  # pragma: no cover
         self._project_service.get_project(user=user, project_id=project_id)
-        existing_ids = set(ChatRecordScreenshot.objects.filter(project_id=project_id).values_list("id", flat=True))
-        if existing_ids != set(screenshot_ids):
+        # DB 的 UUIDField 返回 uuid.UUID，而 API 入参是 str，统一转 str 再比较
+        existing_ids = {
+            str(pk) for pk in ChatRecordScreenshot.objects.filter(project_id=project_id).values_list("id", flat=True)
+        }
+        if existing_ids != {str(screenshot_id) for screenshot_id in screenshot_ids}:
             raise ValidationException("截图列表不匹配,无法保存顺序")
 
         cases = [When(id=sid, then=Value(idx)) for idx, sid in enumerate(screenshot_ids, start=1)]

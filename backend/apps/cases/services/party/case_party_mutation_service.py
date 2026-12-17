@@ -62,7 +62,7 @@ class CasePartyMutationService:
     ) -> bool:
         from apps.cases.models import Case
 
-        case = Case.objects.filter(id=case_id).only("id").first()
+        case = Case.objects.filter(id=case_id).only("id", "case_type").first()
         if not case:
             raise NotFoundError(
                 message="案件不存在", code="CASE_NOT_FOUND", errors={"case_id": f"ID 为 {case_id} 的案件不存在"}
@@ -70,7 +70,7 @@ class CasePartyMutationService:
         parties_qs = CaseParty.objects.filter(case_id=case_id).select_related("client")
         if exclude_party_id:
             parties_qs = parties_qs.exclude(id=exclude_party_id)
-        is_compatible = business_config.is_legal_status_valid_for_case_type(legal_status, None)
+        is_compatible = business_config.is_legal_status_valid_for_case_type(legal_status, case.case_type)
         # 检查与现有诉讼地位的兼容性（简单检查：同一案件不能有完全相同的诉讼地位组合冲突）
         if not is_compatible:
             raise ValidationException(
@@ -102,7 +102,7 @@ class CasePartyMutationService:
         # `get()` 恒 None → 整段冲突校验从未执行过。改回权威判定后中文历史值也一并覆盖。
         new_is_plaintiff_side = is_plaintiff_side(legal_status)
         new_is_defendant_side = is_defendant_side(legal_status)
-        new_criminal_role = _criminal_opposing_role(legal_status)
+        new_criminal_role = _criminal_role(legal_status)
         if not (new_is_plaintiff_side or new_is_defendant_side or new_criminal_role):
             return
         our_party_statuses = list(
@@ -111,11 +111,17 @@ class CasePartyMutationService:
             .values_list("legal_status", "client__name")
         )
         for existing_status, client_name in our_party_statuses:
+            existing_criminal_role = _criminal_role(existing_status)
             existing_in_opposing = (
                 (new_is_plaintiff_side and is_defendant_side(existing_status))
                 or (new_is_defendant_side and is_plaintiff_side(existing_status))
-                # 刑事：被告人 ↔ 被害人 是对立阵营（`party_status` 的民事分侧不覆盖这一对）
-                or (bool(new_criminal_role) and str(existing_status or "").strip() == new_criminal_role)
+                # 刑事：被告人 ↔ 被害人 是对立阵营（`party_status` 的民事分侧不覆盖这一对）；
+                # 两侧都先归一为 canonical 角色，兼容生产库历史中文值。
+                or (
+                    new_criminal_role is not None
+                    and existing_criminal_role is not None
+                    and existing_criminal_role != new_criminal_role
+                )
             )
             if existing_in_opposing:
                 new_status_label = business_config.get_legal_status_label(legal_status)
@@ -288,3 +294,11 @@ _CRIMINAL_OPPOSING: dict[str, str] = {
 def _criminal_opposing_role(status: object) -> str | None:
     """返回该刑事地位的对立角色（非刑事地位返回 None）。"""
     return _CRIMINAL_OPPOSING.get(str(status or "").strip())
+
+
+def _criminal_role(status: object) -> str | None:
+    """把刑事地位（含历史中文值）归一为 canonical 角色（criminal_defendant / victim）。"""
+    opposing = _criminal_opposing_role(status)
+    if not opposing:
+        return None
+    return _criminal_opposing_role(opposing)

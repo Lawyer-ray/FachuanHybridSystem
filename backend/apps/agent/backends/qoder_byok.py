@@ -142,8 +142,9 @@ def settings_payload(config_dir: Any) -> str:
     ``The request could not be completed. Please try again.``（CLI 直跑同一个模型是正常的，
     差别就在这两个参数）。
 
-    只抽 ``providers`` 一个键：其余设置（权限白名单、hooks、telemetry …）一律不带，
-    安全边界不因此放宽。
+    只抽 ``providers`` 一个键，且只保留本系统注册的 :data:`PLATFORM_PROVIDER_ID`：
+    其余设置（权限白名单、hooks、telemetry …）一律不带，用户自己注册的其他 provider
+    及其 apiKey 也不应被抽进本轮参数（审计 B030-157）。
     """
     import json
     from pathlib import Path
@@ -159,4 +160,7 @@ def settings_payload(config_dir: Any) -> str:
     providers = data.get("providers") if isinstance(data, dict) else None
     if not isinstance(providers, dict) or not providers:
         return ""
-    return json.dumps({"providers": providers}, ensure_ascii=False)
+    own_provider = providers.get(PLATFORM_PROVIDER_ID)
+    if not isinstance(own_provider, dict):
+        return ""
+    return json.dumps({"providers": {PLATFORM_PROVIDER_ID: own_provider}}, ensure_ascii=False)

@@ -25,6 +25,8 @@ from pathlib import Path
 from asgiref.sync import sync_to_async
 from django.db import DatabaseError
 
+from apps.core.infrastructure.cache import CACHE_ERRORS
+
 from .base import RunContext
 from .toolface import SERVER_NAME, tool_prefix
 
@@ -142,7 +144,7 @@ def _read_snapshot_version_sync(user_id: int) -> int:
     try:
         raw = cache.get(key)
         return int(raw) if raw is not None else 1
-    except (OSError, ValueError, TypeError, RuntimeError):
+    except CACHE_ERRORS:
         return 1
 
 
@@ -176,7 +178,11 @@ async def load_memory_snapshot(ctx: RunContext) -> str:
     today = date.today().isoformat()
     # 只是一次缓存读（毫秒级），用默认 thread_sensitive=True：仍在线程里跑、不阻塞事件循环，
     # 但不新增 thread_sensitive=False 调用点（棘轮与连接池泄漏口径见 core/test_db_pool_default_off.py）。
-    version = await sync_to_async(_read_snapshot_version_sync)(ctx.user_id)
+    try:
+        version = await sync_to_async(_read_snapshot_version_sync)(ctx.user_id)
+    except CACHE_ERRORS:
+        logger.debug("pydantic-ai 读取记忆快照版本失败（降级为不注入）session=%s", session_id, exc_info=True)
+        return ""
     if session_id:
         cached = _SNAPSHOT_CACHE.get(session_id, today=today, version=version)
         if cached is not None:

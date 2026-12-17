@@ -116,7 +116,7 @@ def extract_recording_frames_task(  # pragma: no cover
     import tempfile
 
     from django.core.files.base import ContentFile
-    from django.db import transaction
+    from django.db import DatabaseError, transaction
     from django.db.models import Max
 
     from apps.chat_records.models import ChatRecordRecording, ChatRecordScreenshot, ExtractStatus, ScreenshotSource
@@ -138,79 +138,89 @@ def extract_recording_frames_task(  # pragma: no cover
         logger.error("录屏不存在", extra={"recording_id": recording_id})
         return {"recording_id": recording_id, "status": "failed", "error": "录屏不存在"}
 
-    params = ExtractParams.from_recording(recording, interval_seconds)
-    run_ctx = TaskRunContext.from_django_q()
-    soft_deadline = float(run_ctx.soft_deadline_monotonic)
+    created_screenshot_ids: list[Any] = []
 
-    facade.update_extract_progress(
-        recording_id=recording_id,
-        status=ExtractStatus.RUNNING,
-        progress=0,
-        current=0,
-        total=0,
-        message="准备抽帧",
-        started_at=timezone.now(),
-    )
-
-    service = VideoFrameExtractService()
-    selection_service = FrameSelectionService()
-    ocr_service = ServiceLocator.get_ocr_service() if params.strategy == "ocr" else None
-
-    # ---- ScreenshotCreator 回调 ----
-    class _ScreenshotCreatorImpl:
-        def create_screenshot(
-            self,
-            *,
-            project_id: int,
-            ordering: int,
-            sha256: str,
-            dhash: str,
-            capture_time_seconds: float | None,
-            source: str,
-            frame_score: float | None,
-            image_name: str,
-            image_content: bytes,
-        ) -> None:
-            shot = ChatRecordScreenshot(
-                project_id=project_id,
-                ordering=ordering,
-                sha256=sha256,
-                dhash=dhash,
-                capture_time_seconds=capture_time_seconds,
-                source=source,
-                frame_score=frame_score,
-            )
-            shot.image.save(image_name, ContentFile(image_content), save=False)
-            shot.save()
-
-    # ---- ProgressUpdater 回调 ----
-    class _ProgressUpdaterImpl:
-        def update_progress(
-            self,
-            *,
-            progress: int,
-            current: int,
-            total: int,
-            message: str,
-        ) -> None:
-            facade.update_extract_progress(
-                recording_id=recording_id,
-                progress=min(int(progress), 99),
-                current=int(current),
-                total=int(total),
-                message=message,
-            )
-
-    screenshot_creator = _ScreenshotCreatorImpl()
-    progress_updater = _ProgressUpdaterImpl()
-
-    # ---- ReorderCallback ----
-    screenshot_svc = ScreenshotService.__new__(ScreenshotService)
-
-    def _reorder_callback(project_id: int) -> None:
-        screenshot_svc.reorder_by_capture_time(project_id)
-
+    # 抽帧 setup（读参数/取运行时上下文/置 RUNNING/取 OCR 服务）也在 try 内：
+    # 任一异常都要落 FAILED 收尾，否则 recording 会卡在 RUNNING/PENDING。
     try:
+        params = ExtractParams.from_recording(recording, interval_seconds)
+        run_ctx = TaskRunContext.from_django_q()
+        soft_deadline = float(run_ctx.soft_deadline_monotonic)
+
+        facade.update_extract_progress(
+            recording_id=recording_id,
+            status=ExtractStatus.RUNNING,
+            progress=0,
+            current=0,
+            total=0,
+            message="准备抽帧",
+            started_at=timezone.now(),
+        )
+
+        service = VideoFrameExtractService()
+        selection_service = FrameSelectionService()
+        ocr_service = ServiceLocator.get_ocr_service() if params.strategy == "ocr" else None
+
+        # ---- ScreenshotCreator 回调 ----
+        class _ScreenshotCreatorImpl:
+            def create_screenshot(
+                self,
+                *,
+                project_id: int,
+                ordering: int,
+                sha256: str,
+                dhash: str,
+                capture_time_seconds: float | None,
+                source: str,
+                frame_score: float | None,
+                image_name: str,
+                image_content: bytes,
+            ) -> None:
+                shot = ChatRecordScreenshot(
+                    project_id=project_id,
+                    ordering=ordering,
+                    sha256=sha256,
+                    dhash=dhash,
+                    capture_time_seconds=capture_time_seconds,
+                    source=source,
+                    frame_score=frame_score,
+                )
+                shot.image.save(image_name, ContentFile(image_content), save=False)
+                try:
+                    shot.save()
+                except (DatabaseError, OSError):
+                    # 行未落库时回收已写入的物理文件，避免孤儿图片
+                    shot.image.delete(save=False)
+                    raise
+                created_screenshot_ids.append(shot.pk)
+
+        # ---- ProgressUpdater 回调 ----
+        class _ProgressUpdaterImpl:
+            def update_progress(
+                self,
+                *,
+                progress: int,
+                current: int,
+                total: int,
+                message: str,
+            ) -> None:
+                facade.update_extract_progress(
+                    recording_id=recording_id,
+                    progress=min(int(progress), 99),
+                    current=int(current),
+                    total=int(total),
+                    message=message,
+                )
+
+        screenshot_creator = _ScreenshotCreatorImpl()
+        progress_updater = _ProgressUpdaterImpl()
+
+        # ---- ReorderCallback ----
+        screenshot_svc = ScreenshotService.__new__(ScreenshotService)
+
+        def _reorder_callback(project_id: int) -> None:
+            screenshot_svc.reorder_by_capture_time(project_id)
+
         info = service.probe(recording.video.path)
 
         cancel_token = CancellationToken(
@@ -349,6 +359,22 @@ def extract_recording_frames_task(  # pragma: no cover
         return {"recording_id": recording_id, "status": "success"}
     except Exception as e:
         logger.exception("录屏抽帧失败", extra={"recording_id": recording_id, "error": str(e)})
+        if created_screenshot_ids:
+            # 失败回滚：只清掉本次新批次（created_screenshot_ids），旧批次原样保留
+            try:
+                deleted, _ = ChatRecordScreenshot.objects.filter(id__in=created_screenshot_ids).delete()
+            except (DatabaseError, OSError):
+                logger.exception(
+                    "抽帧失败后清理新批次截图失败: recording_id=%s ids=%s",
+                    recording_id,
+                    created_screenshot_ids,
+                )
+            else:
+                logger.info(
+                    "抽帧失败回滚新批次: recording_id=%s 删除新截图 %s 条",
+                    recording_id,
+                    deleted,
+                )
         facade.update_extract_progress(
             recording_id=recording_id,
             status=ExtractStatus.FAILED,

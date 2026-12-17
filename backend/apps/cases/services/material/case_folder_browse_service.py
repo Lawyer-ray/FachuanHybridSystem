@@ -40,7 +40,7 @@ class CaseFolderBrowseService(BoundFolderBrowseService):
         if binding is None:
             raise NotFoundError(message="该案件未绑定文件夹", code="FOLDER_BINDING_NOT_FOUND")
         storage_type = getattr(binding, "storage_type", "local")
-        if storage_type != "local" and getattr(binding, "storage_account", None) is not None:
+        if storage_type != "local":
             raise NotFoundError(message="云存储绑定暂不支持在线浏览", code="FOLDER_CLOUD_UNSUPPORTED")
         root = Path(str(binding.resolved_folder_path)).expanduser().resolve()
         if not root.exists() or not root.is_dir():

@@ -141,6 +141,15 @@ class ClientMutationService:
                 updated_fields.append(key)
 
         if updated_fields:
+            try:
+                client.full_clean()
+            except ValidationError as e:
+                raise ValidationException(
+                    message="验证失败",
+                    code="VALIDATION_ERROR",
+                    errors=e.message_dict,
+                ) from e
+            updated_fields.append("updated_at")
             client.save(update_fields=updated_fields)
         logger.info(
             "客户更新成功",

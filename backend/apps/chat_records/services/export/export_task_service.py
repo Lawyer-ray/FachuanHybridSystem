@@ -52,27 +52,34 @@ class ExportTaskService:
         )
         return task
 
+    @transaction.atomic
     def submit_task(self, *, user: Any, task_id: str) -> dict[str, bool]:  # pragma: no cover
         task = self.get_task(user=user, task_id=task_id)
-        if task.status == ExportStatus.RUNNING:
+
+        # 先条件 UPDATE 占用任务行再入队：并发提交只有一个能命中；入队失败事务回滚；
+        # 入队后不再回写，避免 worker 已写入的 progress/SUCCESS 被覆盖回 running/0。
+        updated = (
+            ChatRecordExportTask.objects.filter(id=task.id)
+            .exclude(status=ExportStatus.RUNNING)
+            .update(
+                status=ExportStatus.RUNNING,
+                started_at=timezone.now(),
+                finished_at=None,
+                error="",
+                message="任务已提交",
+                progress=0,
+                current=0,
+                total=0,
+                updated_at=timezone.now(),
+            )
+        )
+        if not updated:
             raise ValidationException("任务正在处理中")
 
         self._task_submission_service.submit(
             "apps.chat_records.tasks.export_chat_record_task",
             args=[str(task.id)],
             task_name=f"chat_records_export_{task.id}",
-        )
-
-        ChatRecordExportTask.objects.filter(id=task.id).update(
-            status=ExportStatus.RUNNING,
-            started_at=timezone.now(),
-            finished_at=None,
-            error="",
-            message="任务已提交",
-            progress=0,
-            current=0,
-            total=0,
-            updated_at=timezone.now(),
         )
         return {"success": True}
 

@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from botocore.exceptions import BotoCoreError, ClientError
 from django.core.management.base import BaseCommand, CommandError
+from dropbox.exceptions import ApiError
 from googleapiclient.errors import HttpError
 
 from apps.cloud_storage.backup_service import (
@@ -131,7 +133,17 @@ class Command(BaseCommand):
                     passphrase=passphrase,
                     dry_run=bool(options["dry_run"]),
                 )
-            except (OSError, RuntimeError, ValueError, httpx.HTTPError, HttpError, CloudStorageError) as exc:
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                httpx.HTTPError,
+                HttpError,
+                CloudStorageError,
+                BotoCoreError,
+                ClientError,
+                ApiError,
+            ) as exc:
                 failed_accounts += 1
                 self.stderr.write(self.style.ERROR(f"✗ [{account.name}] 上传失败: {exc}"))
                 continue
@@ -161,7 +173,17 @@ class Command(BaseCommand):
         for account in accounts:
             try:
                 summary = probe_account_connection(account)
-            except (OSError, RuntimeError, ValueError, httpx.HTTPError, HttpError, CloudStorageError) as exc:
+            except (
+                OSError,
+                RuntimeError,
+                ValueError,
+                httpx.HTTPError,
+                HttpError,
+                CloudStorageError,
+                BotoCoreError,
+                ClientError,
+                ApiError,
+            ) as exc:
                 failed += 1
                 self.stderr.write(self.style.ERROR(f"✗ [{account.name}] 连通性测试失败: {exc}"))
             else:

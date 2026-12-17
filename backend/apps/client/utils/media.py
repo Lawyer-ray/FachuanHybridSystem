@@ -41,8 +41,9 @@ def resolve_media_url(file_path: str | None) -> str | None:
     """
     if not file_path:
         return None
-    # 安全审计 C-12：拒绝含 .. 的相对段，防止拼接出 /media/../ 形式的越界 URL
-    if ".." in Path(file_path).parts:
+    # 安全审计 C-12：拒绝含 .. 的路径段，防止拼接出 /media/../ 形式的越界 URL；
+    # 先把反斜杠统一成正斜杠再切段，否则 POSIX 下 "..\\..\\etc" 会被当成单个文件名
+    if ".." in Path(file_path.replace("\\", "/")).parts:
         logger.warning("媒体URL解析拒绝包含..的路径", extra={"file_path": file_path})
         return None
     try:

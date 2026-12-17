@@ -158,7 +158,7 @@ async def create_batch_print_job(request: HttpRequest) -> BatchPrintSubmitOut:  
 async def get_batch_print_job(request: HttpRequest, job_id: UUID) -> BatchPrintJobOut:  # pragma: no cover
     service = get_batch_print_job_service()
     job = await sync_to_async(service.get_job)(job_id, user=getattr(request, "user", None))
-    payload = service.build_job_payload(job=job)
+    payload = await sync_to_async(service.build_job_payload)(job=job)
     return BatchPrintJobOut(**payload)
 
 

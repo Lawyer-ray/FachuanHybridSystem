@@ -28,7 +28,7 @@
 
 ## 缓存键里必须有 model_hint
 
-``_load_provider(model_hint)`` 会优先挑「白名单里含该模型」的 provider，
+``_load(model_hint)`` 会优先挑「白名单里含该模型」的 provider，
 不同 model_hint 可能解析到**不同平台**（不同 base_url、不同 key）。键里不写
 model_hint 就会把 A 平台的 key 发给 B 平台的地址。
 """
@@ -279,16 +279,23 @@ def settings_from_provider(provider: Any) -> GatewaySettings:
 def _load(model_hint: str | None) -> GatewaySettings | None:
     """真正读库的那一步（同步 ORM；调用方负责 ``sync_to_async``）。
 
-    ``_load_provider`` 恰好是把查询异常吞成 warning 并返回 ``None`` 的那一层，
-    所以这里拿不到「读库失败」与「没有可用 provider」的区别——两者都会在调用方
-    变成 ``UNAVAILABLE``，与优化前一致。
+    不调用 ``pi.model_config._load_provider``：那一层把查询异常吞成 warning 并返回
+    ``None``，与「没有可用 provider」不可区分，一次 DB 抖动就会被写成 TTL 负缓存
+    （审计 B023-319）。这里让读库异常上抛，由 :func:`get_gateway_settings` 决定不写缓存。
     """
-    from ..pi.model_config import _load_provider
+    from apps.core.models.llm_provider import LLMProvider
 
-    provider = _load_provider(model_hint or "")
-    if provider is None:
+    from ..pi.model_config import _provider_models
+
+    hint = model_hint or ""
+    providers = list(LLMProvider.objects.filter(enabled=True).order_by("priority", "name"))
+    for provider in providers:
+        models = _provider_models(provider)
+        if not hint or hint in models or not models:
+            return settings_from_provider(provider)
+    if not providers:
         return None
-    return settings_from_provider(provider)
+    return settings_from_provider(providers[0])
 
 
 def get_gateway_settings(model_hint: str | None) -> GatewaySettings | None:
@@ -297,16 +304,22 @@ def get_gateway_settings(model_hint: str | None) -> GatewaySettings | None:
     调用方必须用 ``sync_to_async(..., thread_sensitive=True)`` 包一层：本函数
     未命中时会读同步 ORM，直接在事件循环里调用会抛 ``SynchronousOnlyOperation``。
 
-    未命中且查不到 provider 时**缓存 ``None`` 一小段时间是刻意的**：没有可用
-    provider 通常是管理员还没配好，期间每轮都去查库只会把首字延迟继续拖长，
-    而真正配好后 ``post_save`` 信号会立刻清掉这条负缓存。
+    未命中且确实没有可用 provider 时**缓存 ``None`` 一小段时间是刻意的**：这种情况
+    通常是管理员还没配好，期间每轮都去查库只会把首字延迟继续拖长，而真正配好后
+    ``post_save`` 信号会立刻清掉这条负缓存。**读库失败不写缓存**（与
+    ``llm_provider_service`` 的 P1-7 同口径）：否则一次 DB 抖动会把该 model_hint
+    判死整个 TTL。
 
     返回的对象是**不可变快照**，调用方可以放心在多个协程间共享；``api_key``
     的轮转由调用方用 ``_next_key(settings.api_keys)`` 每轮现算。
     """
     ttl = ttl_seconds()
     if ttl <= 0:
-        return _load(model_hint)
+        try:
+            return _load(model_hint)
+        except (DatabaseError, ImproperlyConfigured, RuntimeError, ImportError):
+            logger.warning("查询 LLMProvider 失败，本轮网关不可用", exc_info=True)
+            return None
 
     key = _cache_key(model_hint)
     now = time.monotonic()
@@ -316,7 +329,11 @@ def get_gateway_settings(model_hint: str | None) -> GatewaySettings | None:
     if entry is not None and entry.expires_at > now and entry.generation == generation:
         return entry.settings
 
-    settings = _load(model_hint)
+    try:
+        settings = _load(model_hint)
+    except (DatabaseError, ImproperlyConfigured, RuntimeError, ImportError):
+        logger.warning("查询 LLMProvider 失败，本轮网关不可用且不写缓存", exc_info=True)
+        return None
     with _lock:
         if len(_cache) >= _MAX_ENTRIES and key not in _cache:
             _cache.clear()

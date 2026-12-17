@@ -28,6 +28,7 @@ from apps.cases.services import CaseLogService
 from apps.cases.services.material.wiring import build_case_material_service
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security import get_request_access_context
+from apps.core.security.admin_access import ensure_admin_request
 
 router = Router()
 
@@ -148,6 +149,8 @@ async def rename_group(
     request: HttpRequest, case_id: int, payload: CaseMaterialGroupRenameIn
 ) -> dict[str, Any]:  # pragma: no cover
     """重命名材料分组。"""
+    if payload.update_global:
+        ensure_admin_request(request, message="仅管理员可重命名全局材料分组", code="PERMISSION_DENIED")
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
     return await asyncio.to_thread(

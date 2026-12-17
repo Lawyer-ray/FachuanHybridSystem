@@ -191,11 +191,18 @@ class CaseLogAdmin(BaseModelAdmin):  # pragma: no cover
         except json.JSONDecodeError:
             return JsonResponse({"success": False, "message": _("参数格式错误")}, status=400)
 
+        if not isinstance(payload, dict):
+            return JsonResponse({"success": False, "message": _("参数格式错误")}, status=400)
+
         query = (payload.get("query") or "").strip()
         if not query:
             return JsonResponse({"success": False, "message": _("请输入搜索关键词")}, status=400)
 
-        limit = min(int(payload.get("limit", 30)), 50)
+        try:
+            limit = int(payload.get("limit", 30))
+        except (TypeError, ValueError):
+            return JsonResponse({"success": False, "message": _("limit 参数不合法")}, status=400)
+        limit = max(1, min(limit, 50))
 
         from apps.cases.services.case.repo.case_search_query_builder import CaseSearchQueryBuilder
 

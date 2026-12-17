@@ -182,9 +182,9 @@ class CaseFolderBindingService(FolderBindingCrudService):
             logger.exception("resolve_subdir_path_failed", extra={"case_type": owner_type, "subdir_key": subdir_key})
             raise
 
-    @transaction.atomic
     def resolve_storage_account(self, storage_account_id: int | str, storage_type: str) -> Any:
         """按 ID + 存储类型解析启用的云存储账号；不存在时抛 ValidationException。"""
+        from apps.cloud_storage.account_service import get_storage_account_by_type
         from apps.core.exceptions import ValidationException
 
         if storage_type == "local":
@@ -194,10 +194,8 @@ class CaseFolderBindingService(FolderBindingCrudService):
         except (TypeError, ValueError):
             account_id = -1
 
-        from apps.cloud_storage.models import CloudStorageAccount
-
-        account = CloudStorageAccount.objects.filter(id=account_id, storage_type=storage_type, is_active=True).first()
-        if account is None:
+        account = get_storage_account_by_type(account_id=account_id, storage_type=storage_type)
+        if account is None or not account.is_active:
             raise ValidationException(
                 message="指定的云存储账号不存在或已禁用",
                 code="STORAGE_ACCOUNT_NOT_FOUND",

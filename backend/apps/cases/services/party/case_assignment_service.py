@@ -6,7 +6,6 @@ import logging
 from typing import Any, cast
 
 from django.db import transaction
-from django.db.models import QuerySet
 
 from apps.cases.models import Case, CaseAssignment, CaseAssignmentSource
 from apps.cases.schemas.assignment_schemas import CaseAssignmentUpdate
@@ -61,7 +60,7 @@ class CaseAssignmentService(DjangoPermsMixin):
         lawyer_id: int | None = None,
         user: Any | None = None,
         perm_open_access: bool = False,
-    ) -> QuerySet[Case, Case]:
+    ) -> list[CaseAssignment]:
         """
         获取指派列表
 
@@ -92,7 +91,7 @@ class CaseAssignmentService(DjangoPermsMixin):
             },
         )
 
-        return qs  # type: ignore[return-value]
+        return list(qs)
 
     def get_assignment(
         self,

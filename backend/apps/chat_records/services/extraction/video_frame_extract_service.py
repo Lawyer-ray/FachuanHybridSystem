@@ -268,14 +268,19 @@ class VideoFrameExtractService:
         )
         started = time.monotonic()
 
-        yield from self._read_ffmpeg_progress_lines(
-            proc,
-            should_cancel=should_cancel,
-            timeout_seconds=timeout_seconds,
-            started=started,
-        )
+        try:
+            yield from self._read_ffmpeg_progress_lines(
+                proc,
+                should_cancel=should_cancel,
+                timeout_seconds=timeout_seconds,
+                started=started,
+            )
 
-        self._check_ffmpeg_exit(proc)
+            self._check_ffmpeg_exit(proc)
+        finally:
+            # 消费方提前退出/生成器被关闭时兜底终止 ffmpeg，避免子进程继续写帧泄漏资源
+            if proc.poll() is None:
+                self._force_kill_proc(proc)
 
     def estimate_total_frames(self, duration_seconds: float, interval_seconds: float) -> int:
         if duration_seconds <= 0:

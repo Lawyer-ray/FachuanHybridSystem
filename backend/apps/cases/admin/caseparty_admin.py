@@ -41,7 +41,12 @@ class CasePartyAdmin(admin.ModelAdmin):  # pragma: no cover
         return custom + urls
 
     def is_our_client_view(self, request: HttpRequest, client_id: int) -> JsonResponse:  # pragma: no cover
+        from apps.client.services.client_access_policy import ClientAccessPolicy
         from apps.core.interfaces import ServiceLocator
+
+        user = getattr(request, "user", None)
+        if not self.has_view_permission(request) or not ClientAccessPolicy().has_perm(user, "client.view_client"):
+            return JsonResponse({"success": False, "message": "Permission denied"}, status=403)
 
         client_service = ServiceLocator.get_client_service()
         client_dto = client_service.get_client(client_id)

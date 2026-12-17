@@ -38,7 +38,8 @@ class CaseAdminForm(forms.ModelForm[Case]):  # pragma: no cover
         rep = getattr(contract, "representation_stages", []) if contract else []
 
         try:
-            _, cur2 = normalize_stages(ctype, rep, cur, strict=False)
+            # strict=True：合同缺失或 special/advisor 类型填了阶段必须报错，不得静默清空
+            _, cur2 = normalize_stages(ctype, rep, cur, strict=True)
             # normalize_stages 把空阶段规范为 None，而模型列 NOT NULL（默认 ""）：
             # 直接回写会让 admin 编辑提交 500（NotNullViolation）。空阶段落回 ""。
             cleaned["current_stage"] = cur2 if cur2 is not None else ""
