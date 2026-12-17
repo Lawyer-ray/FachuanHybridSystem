@@ -39,6 +39,8 @@ import type { InboxSourceFilter } from '../types'
 const POLL_INTERVAL_MS = 2_000
 /** 轮询上限：超过就停止转圈，按「仍在后台进行」处理 */
 const POLL_TIMEOUT_MS = 60_000
+/** GET /inbox/messages 单次上限（后端收敛到 1000）；收件箱常态 300+ 条，默认 200 会把前后都截断 */
+const INBOX_COUNT_LIMIT = 1000
 
 export type SyncState = 'idle' | 'syncing' | 'background'
 
@@ -56,14 +58,31 @@ export interface SyncResult {
   lastWindowDays: SyncWindowDays
 }
 
-/** 从来源列表里挑出本次要同步的目标 id */
+interface SyncableSource {
+  id: number
+  source_type: string
+  is_enabled?: boolean
+  poll_interval_minutes?: number
+}
+
+/**
+ * 与后端 sync-all 同口径：禁用来源与 poll_interval_minutes=0 的来源（材料包 / 客户上传
+ * 没有「拉新」动作）不会被提交，目标解析与完成判据都必须跳过它们。字段缺失时按可同步
+ * 处理（真实接口恒返回这两个字段，旧投影不因缺字段被误判成不可同步）。
+ */
+function isSyncableSource(source: SyncableSource): boolean {
+  return source.is_enabled !== false && (source.poll_interval_minutes ?? 1) > 0
+}
+
+/** 从来源列表里挑出本次要同步的目标 id（「全部」档同样只包含可同步来源） */
 function resolveTargetIds(
-  sources: { id: number; source_type: string }[],
+  sources: SyncableSource[],
   target: readonly string[] | 'all',
 ): number[] {
-  if (target === 'all') return sources.map((s) => s.id)
+  const syncable = sources.filter(isSyncableSource)
+  if (target === 'all') return syncable.map((s) => s.id)
   const wanted = new Set(target)
-  return sources.filter((s) => wanted.has(s.source_type)).map((s) => s.id)
+  return syncable.filter((s) => wanted.has(s.source_type)).map((s) => s.id)
 }
 
 export function useSyncSources(source: InboxSourceFilter): SyncResult {
@@ -101,36 +120,39 @@ export function useSyncSources(source: InboxSourceFilter): SyncResult {
 
     void (async () => {
       try {
-        // 1) 记快照 + 记录同步前的消息总数（用于算新增）
+        // 1) 记快照 + 明确本次真正的目标来源（与后端提交口径一致）
         const beforeSources = await listSources()
         if (cancelledRef.current) return
-        const beforeRows = await listInbox({})
+        const targetIds = resolveTargetIds(beforeSources, target)
+        if (targetIds.length === 0) {
+          // 没有任何可同步来源（含「全部」档只有禁用 / 轮询为 0 的来源）：不进入后台态
+          setState('idle')
+          return
+        }
+        const beforeRows = await listInbox({ limit: INBOX_COUNT_LIMIT })
         if (cancelledRef.current) return
-        const baseline = new Map(beforeSources.map((s) => [s.id, s.last_sync_at]))
+        const targetIdSet = new Set(targetIds)
+        const baseline = new Map(
+          beforeSources.filter((s) => targetIdSet.has(s.id)).map((s) => [s.id, s.last_sync_at]),
+        )
 
         // 2) 提交同步任务
         if (target === 'all') {
           await syncAllSources(days)
           if (cancelledRef.current) return
         } else {
-          const ids = resolveTargetIds(beforeSources, target)
-          if (ids.length === 0) {
-            // 该档位下没有任何来源：不进入后台态，直接回到 idle
-            setState('idle')
-            return
-          }
-          await Promise.all(ids.map((id) => syncSource(id, days)))
+          await Promise.all(targetIds.map((id) => syncSource(id, days)))
           if (cancelledRef.current) return
         }
 
-        // 3) 轮询到 last_sync_at 变化（或超时）
+        // 3) 轮询到**本次目标来源**的 last_sync_at 变化（或超时）
         const startedAt = Date.now()
         for (;;) {
           await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS))
           if (cancelledRef.current) return
           const now = await listSources()
           if (cancelledRef.current) return
-          const relevant = now.filter((s) => baseline.has(s.id))
+          const relevant = now.filter((s) => targetIdSet.has(s.id))
           const allDone = relevant.length > 0 && relevant.every((s) => s.last_sync_at !== baseline.get(s.id))
 
           if (allDone) break
@@ -140,12 +162,13 @@ export function useSyncSources(source: InboxSourceFilter): SyncResult {
           }
         }
 
-        // 4) 完成后刷新列表并算出新增条数
-        const afterRows = await listInbox({})
+        // 4) 完成后刷新列表并算出新增条数（按 id 集合差，不依赖两份截断列表的长度）
+        const afterRows = await listInbox({ limit: INBOX_COUNT_LIMIT })
         if (cancelledRef.current) return
         await qc.invalidateQueries({ queryKey: INBOX_LIST_KEY })
         if (cancelledRef.current) return
-        const added = afterRows.length - beforeRows.length
+        const beforeIds = new Set(beforeRows.map((row) => row.id))
+        const added = afterRows.filter((row) => !beforeIds.has(row.id)).length
         setNewCount(added > 0 ? added : null)
         setState('idle')
       } catch {

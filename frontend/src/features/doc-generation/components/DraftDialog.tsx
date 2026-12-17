@@ -86,12 +86,20 @@ export function DraftDialog({
     onError: () => setReadiness(null),
   })
 
-  /** 关窗顺手清失败态与判断结果：下一次打开不该看到上一次的红字和过期结论 */
-  const close = (next: boolean) => {
+  /**
+   * 关窗顺手清失败态与判断结果：下一次打开不该看到上一次的红字和过期结论。
+   *
+   * **生成中不接受关闭**（X / Esc / 遮罩 / 取消同一口径）：关窗不会取消后端请求，
+   * 旧请求完成时 useMutation 已按最新 props 换过回调，会把旧案成稿按新案打开并关掉新弹窗；
+   * 成功后的收尾由 `onSuccess` 自己 `close(false, true)` 放行。
+   */
+  const close = (next: boolean, force = false) => {
     if (!next) {
+      if (draft.isPending && !force) return
       setFailure(null)
       setReadiness(null)
       setView('readiness')
+      draft.reset()
       assess.reset()
     }
     onOpenChange(next)
@@ -139,7 +147,7 @@ export function DraftDialog({
       // 只清「这一次的补充说明」：类型留着（律师常连着给几个案子出同一类文书），
       // 旧说明留着才会误导——它是针对上一份成稿写的
       setInstruction('')
-      close(false)
+      close(false, true)
       onCreated?.(res.file_url, res.subpath)
     },
     onError: (e) => setFailure(errMessage(e, '生成失败，请稍后重试')),

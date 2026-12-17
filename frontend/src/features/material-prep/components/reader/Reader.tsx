@@ -44,9 +44,12 @@ export function Reader() {
   } = useReaderScreen()
   const { draft, detail, openId, ocrPending } = data
 
-  if (!openId || !detail) return null
+  // 先判 loading / error 再判 openId / detail：首次打开时 detail 还没到（null）
+  // 但 status 已是 loading，打开失败时 detail 也仍是 null 且 status=error——
+  // 若先按 detail 早退，加载骨架与错误文案（含返回按钮）永远不渲染
   if (meta.status === 'loading') return <ReaderLoading />
   if (meta.status === 'error') return <ReaderError error={meta.error} onBack={store.close} />
+  if (!openId || !detail) return null
   // 草稿未就绪时继续显示骸架，而不是把 null 传给需要 DraftState 的三栏主体。
   // bodyProps 在 use-reader-screen 里由 `readyDraft` 判别式构造（未就绪即 null），
   // 所以这里判空就把 `draft` 在类型上收窄成 DraftState，无需下游再断言。

@@ -85,7 +85,7 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
   // combobox ARIA 挂点（同 AddReminderDialog：useId 防多实例 id 撞车）
   const targetInputId = useId()
   const targetListId = useId()
-  // target = 当前回显的绑定（来自事件本身，换绑后同步成候选名）；
+  // target = 事件原有的绑定回显（不随未提交的换绑改写，撤销后原样还原）；
   // change = 本次编辑对关联对象的待提交变更（pick / clear / 未动）
   const [target, setTarget] = useState<{ type: TargetType; name: string } | null>(() => {
     const echo = echoTargetType(event.target_type)
@@ -228,8 +228,8 @@ export function EventEditForm({ event, onSaved, onCancel }: Props) {
           inputId={targetInputId}
           listId={targetListId}
           onPick={(o) => {
+            // 只落「待提交变更」；回显行优先读 change，不改 target —— 撤销能回到原绑定
             setChange({ kind: 'pick', option: o })
-            setTarget({ type: o.target_type, name: o.title })
             setPicking(false)
           }}
         />

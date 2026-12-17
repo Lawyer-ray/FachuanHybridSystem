@@ -163,7 +163,9 @@ export function RecognizeSplitPane({
             busy={busy}
             onToggle={(key) => {
               const row = rows.find((r) => r.key === key)
-              if (row) setOverrides((prev) => ({ ...prev, [key]: { checked: !row.checked } }))
+              // 与 onPatch 同一合并口径：只改 checked，不能整对象替换掉该 key 上的
+              // dueLocal/reminderType 编辑（否则律师先改日期再点复选框就静默回退 AI 值）
+              if (row) setOverrides((prev) => patchRowWithOverride(prev, key, { checked: !row.checked }))
             }}
             onPatch={(key, patch) => setOverrides((prev) => patchRowWithOverride(prev, key, patch))}
             onSkip={onSkip}

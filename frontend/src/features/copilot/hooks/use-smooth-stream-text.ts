@@ -49,6 +49,12 @@ export function useSmoothStreamText(full: string, live: boolean): string {
 
   const visible = shouldShowAll(full, displayed, active) ? full : displayed
 
+  // 可见文本已在渲染期跳到全文（积压超限 / 快照改写）：把 displayed 追平，
+  // 否则 rAF 从旧前缀继续推进，积压回到阈值内那一拍 visible 缩回短前缀。
+  useLayoutEffect(() => {
+    if (active && visible === full && displayed !== full) setDisplayed(full)
+  }, [active, full, displayed, visible])
+
   useEffect(() => {
     if (!active) return
     let raf = 0

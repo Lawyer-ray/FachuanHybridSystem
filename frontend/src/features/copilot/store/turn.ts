@@ -207,8 +207,10 @@ export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
       controller = null
       set({ streaming: false })
       // 服务端是真相：superseded 标记、新回答的主键、来源锚点都在那边。
-      // 切会话会重拉历史，所以只在用户还停在这个会话时做。
-      if (get().sessionId === sessionId) await get().switchSession(sessionId)
+      // 必须直接重拉历史：switchSession(同 id) 会因「同会话且视图已就绪」早退，
+      // 整段 fetchHistory 被跳过，旧 superseded 气泡与 local-* 气泡就都留在转录里。
+      // refreshHistory 自己复检 sessionId，这里再判一次是为了用户已切走时不白拉别的会话。
+      if (get().sessionId === sessionId) await get().refreshHistory()
     }
   },
   stop: () => {

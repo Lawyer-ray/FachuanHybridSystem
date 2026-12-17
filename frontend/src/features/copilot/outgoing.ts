@@ -20,18 +20,39 @@ export interface OutgoingMessage {
 }
 
 /**
- * 上传成功的回执缓存（会话 id + 文件指纹 → 回执）。
+ * 上传成功的回执缓存（chips 持有的对象 → 会话 id → 回执）。
  *
- * 部分失败重试时，已成功的附件直接复用回执、不再重复上传（否则服务端会
- * 多存一份孤儿存档）；消息真正发出后按会话清掉，避免缓存无限增长。
+ * 用 WeakMap 挂在 chips 的 File / FolderRefDraft 对象上：部分失败重试，或
+ * 上传期间切走会话、调用方丢弃本轮结果并保留 chips 后重发时，仍是同一批
+ * 对象，直接复用回执、不再重复上传 / 重复 POST folder-refs（否则服务端会
+ * 多存孤儿存档）；chips 清空后对象不可达，回执随之回收，不会无限增长。
  */
-const uploadReceipts = new Map<string, AgentAttachmentReceipt>()
+let uploadReceipts = new WeakMap<File, Map<string, AgentAttachmentReceipt>>()
+let folderRefReceipts = new WeakMap<FolderRefDraft, Map<string, AgentAttachmentReceipt>>()
 
-const receiptKey = (sessionId: string, file: File) => `${sessionId}:${file.name}:${file.size}:${file.lastModified}`
+function readReceipt<K extends object>(
+  cache: WeakMap<K, Map<string, AgentAttachmentReceipt>>,
+  item: K,
+  sessionId: string,
+): AgentAttachmentReceipt | undefined {
+  return cache.get(item)?.get(sessionId)
+}
+
+function writeReceipt<K extends object>(
+  cache: WeakMap<K, Map<string, AgentAttachmentReceipt>>,
+  item: K,
+  sessionId: string,
+  receipt: AgentAttachmentReceipt,
+): void {
+  const bySession = cache.get(item)
+  if (bySession) bySession.set(sessionId, receipt)
+  else cache.set(item, new Map([[sessionId, receipt]]))
+}
 
 /** 清空回执缓存（登出/测试用） */
 export function resetUploadReceipts(): void {
-  uploadReceipts.clear()
+  uploadReceipts = new WeakMap<File, Map<string, AgentAttachmentReceipt>>()
+  folderRefReceipts = new WeakMap<FolderRefDraft, Map<string, AgentAttachmentReceipt>>()
 }
 
 /**
@@ -64,14 +85,13 @@ export async function uploadAttachmentsAndCompose(
   const receipts: AgentAttachmentReceipt[] = []
   try {
     for (const file of files) {
-      const key = receiptKey(sessionId, file)
-      const cached = uploadReceipts.get(key)
+      const cached = readReceipt(uploadReceipts, file, sessionId)
       if (cached) {
         receipts.push(cached)
         continue
       }
       const receipt = await copilotApi.uploadAttachment(sessionId, file)
-      uploadReceipts.set(key, receipt)
+      writeReceipt(uploadReceipts, file, sessionId, receipt)
       receipts.push(receipt)
     }
   } catch {
@@ -85,15 +105,17 @@ export async function uploadAttachmentsAndCompose(
   if (fileRefs.length > 0) {
     try {
       refReceipts = await Promise.all(
-        fileRefs.map((d) => copilotApi.createFolderRef(sessionId, d.kind, d.ownerId, d.subpath)),
+        fileRefs.map(async (d) => {
+          const cached = readReceipt(folderRefReceipts, d, sessionId)
+          if (cached) return cached
+          const receipt = await copilotApi.createFolderRef(sessionId, d.kind, d.ownerId, d.subpath)
+          writeReceipt(folderRefReceipts, d, sessionId, receipt)
+          return receipt
+        }),
       )
     } catch {
       return null
     }
-  }
-  // 消息即将发出：回执已写进正文引用，缓存使命完成
-  for (const key of uploadReceipts.keys()) {
-    if (key.startsWith(`${sessionId}:`)) uploadReceipts.delete(key)
   }
   const refBlocks = refReceipts
     .filter((r) => r.ref_contract_id != null && r.ref_owner_kind != null)

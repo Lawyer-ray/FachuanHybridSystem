@@ -17,13 +17,17 @@ const SELECT_CLASS =
   'disabled:cursor-not-allowed disabled:opacity-60'
 
 /**
- * 不能跑综合的运行时：综合要求隔离运行（不读写该会话的历史），dsh 会把历史续写到
- * 磁盘且没有删除会话的接口，后端对它直接报错（见 ``dsh_backend`` 的 isolated 分支）。
+ * 不能跑综合的运行时：综合**恒传** `system_prompt` / `max_turns` 并要求隔离运行
+ * （见 `agent_runner.run_synthesis_agent`），下列后端在各自的
+ * `_reject_unsupported_run_options` 里直接抛 BackendError → 这一栏必失败；更糟的是
+ * pipeline 先跑评审落库（默认勾选，约 5 万 token）才轮到综合，钱白花。
+ * - dsh：把历史续写到磁盘、无隔离（``dsh_backend`` 的 isolated 分支）；
+ * - codex / opencode / cline：没有按轮替换 system prompt 与轮次上限的参数。
  * 不放进下拉框，免得律师选了必然失败的一项。
  */
-const SYNTHESIS_UNSUPPORTED_KINDS = new Set(['dsh'])
+const SYNTHESIS_UNSUPPORTED_KINDS = new Set(['dsh', 'codex', 'opencode', 'cline'])
 
-/** 「执行」下拉的选项：本轮各栏 + pi（去重，排掉不支持隔离运行的） */
+/** 「执行」下拉的选项：本轮各栏 + pi（去重，排掉跑不了综合的，见上） */
 function synthesisKindOptions(agents: readonly string[]): string[] {
   return [...new Set([...agents, 'pi'])].filter((kind) => !SYNTHESIS_UNSUPPORTED_KINDS.has(kind))
 }

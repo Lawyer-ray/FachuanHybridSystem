@@ -125,9 +125,15 @@ export function HomePage() {
   }, [queryClient])
 
   /* 事件级动作整包（详情弹窗 / 勾完成 / 删除 / 右键菜单）：见 hooks/use-event-actions.ts。
-     传 viewEventsByDay 进去做快照保鲜用——**不是**再查一次日历，页面已经查过了。 */
+     快照保鲜按「视图月 + 今天月」两张日历一起查同 id——**不是**再查一次日历：
+     从今日卡打开详情而视图月在别的月时，只传 viewEventsByDay 会找不到同 id，
+     弹窗停在旧完成态。两查询同月时 key 相同、数据一致，今日月覆盖同键无副作用。 */
+  const detailEventsByDay = useMemo(
+    () => ({ ...viewEventsByDay, ...todayEventsByDay }),
+    [viewEventsByDay, todayEventsByDay],
+  )
   const { detail, closeDetail, ctxMenu, closeCtxMenu, openEvent, openCase, toggleComplete, deleteEvent, eventActions } =
-    useEventActions(viewEventsByDay)
+    useEventActions(detailEventsByDay)
 
   const openAddDialog = useCallback(
     (day: string) => {

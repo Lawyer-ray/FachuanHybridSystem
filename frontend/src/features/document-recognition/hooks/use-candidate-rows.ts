@@ -1,4 +1,4 @@
-import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useMemo, useState } from 'react'
 
 import { rowsFromTask, type CandidateRow } from '../domain'
 import type { TaskOut } from '../types'
@@ -38,8 +38,6 @@ export function useCandidateRows(
     [isFileMode, task, textRows],
   )
   const [overrides, setOverrides] = useState<Record<string, Partial<CandidateRow>>>({})
-  /** 用户是否在当前这批行上动过（文字输入本身被调用方重写成新数组，不能当编辑看的信号） */
-  const [edited, setEdited] = useState(false)
 
   const [prevSignature, setPrevSignature] = useState(candidateSignature)
   const [prevTextRows, setPrevTextRows] = useState(textRows)
@@ -48,16 +46,16 @@ export function useCandidateRows(
     // 用户在这一帧点确认写进去的就是被回滚的日期
     setPrevSignature(candidateSignature)
     setPrevTextRows(textRows)
-    const carried = edited ? carryEdits(overrides, baseRows) : {}
+    // 连续多次快照变化时，上一轮转存下来的 override 仍需继续参与比对与转存
+    const carried = carryEdits(overrides, baseRows)
     if (!sameOverrides(carried, overrides)) setOverrides(carried)
-    if (edited) setEdited(false)
   }
 
   const rows = useMemo(
     () => baseRows.map((r) => (overrides[r.key] ? { ...r, ...overrides[r.key] } : r)),
     [baseRows, overrides],
   )
-  return { rows, setOverrides: markEdited(setOverrides, setEdited) }
+  return { rows, setOverrides }
 }
 
 /** 把已生效的编辑从旧 overrides 里挑出来，只保留与服务端新值不一致的字段 */
@@ -95,15 +93,4 @@ function sameOverrides(
       leftKeys.every((field) => left[field] === right[field])
     )
   })
-}
-
-/** 包一层 setOverrides：任何写入同时置 edited，供上面的快照切换判断 */
-function markEdited(
-  setOverrides: Dispatch<SetStateAction<Record<string, Partial<CandidateRow>>>>,
-  setEdited: Dispatch<SetStateAction<boolean>>,
-): Dispatch<SetStateAction<Record<string, Partial<CandidateRow>>>> {
-  return (action) => {
-    setEdited(true)
-    setOverrides(action)
-  }
 }

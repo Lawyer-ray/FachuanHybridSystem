@@ -105,8 +105,10 @@ export function useRecognize(): UseRecognizeResult {
       const elapsedSeconds = Math.round(waitedMs / 1000)
       setProgress((prev) => ({
         elapsedSeconds,
+        // 后端已判僵死是权威结论：不能被本地计时器的小秒数冲回 normal/slow，
+        // 否则 getTask 在飞期间文案与重试按钮会来回闪
         level:
-          elapsedSeconds >= STALLED_HINT_AFTER_SECONDS
+          prev.backendStalled || elapsedSeconds >= STALLED_HINT_AFTER_SECONDS
             ? 'stalled'
             : elapsedSeconds >= SLOW_HINT_AFTER_SECONDS
               ? 'slow'
@@ -220,8 +222,16 @@ export function useRecognize(): UseRecognizeResult {
         return
       }
       await poll(id, lease)
-    } catch {
+    } catch (e) {
       if (lease.isStale()) return
+      // 后端仍认为任务在跑（本地 60s 判僵死而权威阈值是 180s）或其实已成功：
+      // 任务本身没丢、旧轮询只是被本函数 begin() 停掉，不能报「重试失败」劝用户
+      // 重新上传（会放弃仍在跑/已成功的结果，重复识别重复烧 LLM）。继续轮询同一任务。
+      const code = apiErrorCode(e)
+      if (code === 'TASK_STILL_RUNNING' || code === 'TASK_ALREADY_SUCCESS') {
+        await poll(id, lease)
+        return
+      }
       setError('重试失败，请关闭后重新上传文书')
       setPhase('error')
     } finally {
@@ -249,9 +259,19 @@ export function useRecognize(): UseRecognizeResult {
         : ''
 
   // 失败可重试；疑似卡住也允许（后端会二次校验任务是否真的僵死）
-  const canRetry = activeTaskId != null && (phase === 'error' || progress.level === 'stalled')
+  const canRetry =
+    activeTaskId != null && (phase === 'error' || progress.level === 'stalled' || progress.backendStalled)
 
   return { phase, hint, error, task, progress, submit, attach, retry, canRetry, retrying, refresh, reset }
+}
+
+/** 后端业务错误码（`{ code }` 契约，见 apps/core/exceptions）；非 HTTPError 或响应体无 code 返回空串 */
+function apiErrorCode(e: unknown): string {
+  if (!(e instanceof HTTPError)) return ''
+  const data: unknown = (e as HTTPError<unknown>).data
+  if (data == null || typeof data !== 'object') return ''
+  const code = (data as { code?: unknown }).code
+  return typeof code === 'string' ? code : ''
 }
 
 /**

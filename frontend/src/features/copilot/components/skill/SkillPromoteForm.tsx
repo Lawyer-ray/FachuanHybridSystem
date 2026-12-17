@@ -30,6 +30,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
 
+import { ErrorBlock } from '@/components/shared/AsyncState'
 import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -156,8 +157,9 @@ function PromoteForm({ skill, onClose, onPromoted }: {
   const hardFindings = findings.filter((finding) => finding.level === 'hard')
   const softFindings = findings.filter((finding) => finding.level === 'soft')
   /** 非空即不能提交，文案就是原因（不给禁用却不解释的按钮） */
-  const blocker =
-    hardFindings.length > 0
+  const blocker = workspaceQuery.isError
+    ? '技能正文加载失败，重试后再提审'
+    : hardFindings.length > 0
       ? '正文命中硬性敏感信息，服务端会拒绝提审；请先回编辑器改掉'
       : softFindings.length > 0 && !softAck
         ? '请先逐条核对上面的软告警，确认无误后勾选'
@@ -203,7 +205,10 @@ function PromoteForm({ skill, onClose, onPromoted }: {
     if (blocker) return
     try {
       const result = await recheck()
-      if (!result) return
+      if (!result) {
+        setServerError(errMessage(workspaceQuery.error, '技能正文还没取到，请重试后再提审'))
+        return
+      }
       if (result.errors.some((item) => item.field === 'name')) return
       const freshHard = (result.safety ?? []).some((finding) => finding.level === 'hard')
       if (freshHard) {
@@ -232,6 +237,14 @@ function PromoteForm({ skill, onClose, onPromoted }: {
 
   return (
     <>
+      {workspaceQuery.isError ? (
+        <ErrorBlock
+          className="mb-3 py-3"
+          error={workspaceQuery.error}
+          fallback="技能正文加载失败"
+          onRetry={() => void workspaceQuery.refetch()}
+        />
+      ) : null}
       <div className="mb-3">
         <span className="mb-1 block text-meta font-[650] text-foreground">显示名</span>
         <p className="rounded-ctl border border-border bg-secondary/50 px-2 py-1.5 text-small text-foreground">

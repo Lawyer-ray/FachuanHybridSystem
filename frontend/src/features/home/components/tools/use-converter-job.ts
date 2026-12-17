@@ -27,7 +27,7 @@ export interface UseConverterJobResult {
 }
 
 /**
- * DOC 转 DOCX 任务编排：提交 → 轮询 job 到终态（completed / failed / 计数收敛）。
+ * DOC 转 DOCX 任务编排：提交 → 轮询 job 到终态（completed / failed / cancelled / 计数收敛）。
  *
  * 从 DocConverterCard 内联轮询抽出：旧实现 cancelled ref 只在卸载置位、共享单个
  * timer ref——换文件重提交时「正在 await 网络」的旧循环停不下来，旧 job 的终态
@@ -56,8 +56,16 @@ export function useConverterJob(): UseConverterJobResult {
           const j = await getConverterJob(id)
           if (lease.isStale()) return
           setJob(j)
-          // 终态判定：显式 completed/failed，或计数收敛（后端中途不再更新 status 也能收尾）
-          const settled = j.total > 0 && j.done + j.failed >= j.total
+          // 已取消是终态：后端不会再产出产物，继续轮询只会空转到 5 分钟超时
+          if (j.status === 'cancelled') {
+            setPhase('error')
+            setError('转换任务已取消')
+            invalidateHistory()
+            return
+          }
+          // 终态判定：显式 completed/failed，或计数收敛（后端中途不再更新 status 也能收尾）；
+          // packing（计数已满、ZIP 还在生成）不算收敛，否则会提前开放下载但 output_zip 还是空
+          const settled = j.total > 0 && j.done + j.failed >= j.total && j.status !== 'packing'
           if (j.status === 'completed' || j.status === 'failed' || settled) {
             setPhase(j.done > 0 ? 'success' : 'error')
             setError(j.done > 0 ? null : '全部文件转换失败，请确认上传的是 .doc 文件')

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -92,6 +92,12 @@ export function RailSegRow({
   onDragEndRow: () => void
 }) {
   const [nameDraft, setNameDraft] = useState(seg.fn)
+  // 段 id 在切段 / 并段后可能沿用（Rail 以 seg.id 为 key，组件不会重挂），
+  // 而 fn 会被 withDefaultNames 或源文件改名改写；进入改名态或 fn 变化时
+  // 对齐草稿，否则输入框显示旧名、失焦提交会把旧名写回覆盖当前段名
+  useEffect(() => {
+    if (editing) setNameDraft(seg.fn)
+  }, [editing, seg.fn])
 
   const commit = () => {
     const name = nameDraft.trim()

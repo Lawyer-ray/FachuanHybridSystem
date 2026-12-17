@@ -146,6 +146,21 @@ export function SegmentMarkdown({
   const [view, setView] = useState<MarkdownViewMode | 'blocks'>('blocks')
 
   /**
+   * 切换聚焦段时清掉属于上一段的临时编辑态。
+   *
+   * MetaPanel 复用同一个 SegmentMarkdown 实例（不以 seg 为 key），view / editingKey
+   * 都不随 seg 自动重置：整段编辑态留着的话，textarea 里仍是上一段的 draft，
+   * 点「保存整段」会把上一段正文写进新聚焦段、覆盖该段原文；行编辑态同理清掉，
+   * 免得旧 blockKey 残留。
+   */
+  const segId = seg?.id
+  useEffect(() => {
+    setEditingKey(null)
+    setEditSeed(null)
+    setView((v) => (v === 'edit' ? 'render' : v))
+  }, [segId])
+
+  /**
    * 页面框双击 → 自动进入这一行的修改态。
    *
    * 用 effect 而不是在渲染里直接 setEditingKey：渲染期改 state 会触发

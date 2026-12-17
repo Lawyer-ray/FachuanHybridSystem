@@ -146,7 +146,11 @@ export function FilePicker({
         multiple={multiple}
         className="hidden"
         disabled={disabled}
-        onChange={(e) => onPick(Array.from(e.target.files ?? []))}
+        onChange={(e) => {
+          onPick(Array.from(e.target.files ?? []))
+          // 清空 value：连续选同一文件时浏览器不再派发 change
+          e.target.value = ''
+        }}
       />
       <span className="text-meta font-medium whitespace-nowrap text-secondary-foreground">{label}</span>
       <span className="truncate text-micro text-muted-foreground">{hint}</span>

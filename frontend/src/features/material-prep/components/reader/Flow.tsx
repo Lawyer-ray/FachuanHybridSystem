@@ -97,11 +97,11 @@ export function Flow({
     const m = new Map<string, Hit[]>()
     segs.forEach((seg) => {
       // seg.blocks[].page 是**文档内绝对页号**（后端 page.page_no），不是段内序。
-      // 段的 refs 只覆盖自己的页范围，所以要按"段起始页"偏移回段内下标，
-      // 再取该下标对应的 ref（跨源合并段也能对上：refs 顺序即页顺序）。
-      const firstPage = seg.refs[0]?.p ?? 1
+      // 段的 refs 只覆盖自己的页范围，所以必须按页号 find 对应的 ref；
+      // 不能用 `b.page - firstPage` 当下标：删页 / 切出几页后 refs 可以是
+      // [1, 3, 7] 这种跳号序列，减法会错位到别的页上（已删页的残留块也 find 不到）。
       for (const b of seg.blocks ?? []) {
-        const ref = seg.refs[b.page - firstPage]
+        const ref = seg.refs.find((r) => r.p === b.page)
         if (!ref) continue
         const key = selKeyOf(ref)
         const list = m.get(key) ?? []
@@ -135,7 +135,7 @@ export function Flow({
    * ## 坐标怎么对齐
    *
    * `seg.blocks` 与 `engineDisagreements[].blocks` 同口径（归一化 0-1、相对页面图像），
-   * 所以直接用既有 `hitsByPage` 的解引用方式（段起始页偏移 → ref → mi:p）拿本页框，
+   * 所以直接用既有 `hitsByPage` 的解引用方式（按页号 find → ref → mi:p）拿本页框，
    * 不另建一套坐标系统。引擎**这一处**的文本取自分歧变体，两框重叠时靠它区分。
    */
   const engineBoxesByPage = useMemo(() => {

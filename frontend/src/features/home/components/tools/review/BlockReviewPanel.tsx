@@ -110,11 +110,18 @@ function BlockRow({ block, dimmed }: { block: ParseBlock; dimmed?: boolean }) {
 }
 
 /** 单页容器（可折叠；默认展开有风险的页） */
-function PageSection({ pageNo, blocks }: { pageNo: number | null; blocks: ParseBlock[] }) {
+function PageSection({
+  pageNo,
+  blocks,
+  singlePage,
+}: {
+  pageNo: number | null
+  blocks: ParseBlock[]
+  singlePage: boolean
+}) {
   const stats = reviewStats(blocks)
   // 只有一页时没有折叠的必要——折起来等于把唯一的内容藏起来。
   // 多页时默认展开有风险的页，其余收起以免一屏太长。
-  const singlePage = pageNo === null && blocks.length > 0
   const [open, setOpen] = useState(singlePage || stats.flagged > 0)
   return (
     <div className="overflow-hidden rounded-card border border-border">
@@ -245,7 +252,12 @@ export function BlockReviewPanel({
         ) : (
           <div className="flex flex-col gap-1.5">
             {groups.map((g) => (
-              <PageSection key={g.pageNo ?? 'none'} pageNo={g.pageNo} blocks={g.blocks} />
+              <PageSection
+                key={g.pageNo ?? 'none'}
+                pageNo={g.pageNo}
+                blocks={g.blocks}
+                singlePage={groups.length === 1}
+              />
             ))}
           </div>
         )}

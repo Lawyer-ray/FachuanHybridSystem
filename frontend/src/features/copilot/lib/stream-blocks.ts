@@ -32,8 +32,8 @@
  *   未闭合时空行后的内容仍属于同一个 HTML 块。
  */
 
-/** 围栅代码块开场：3 个以上反引号，允许 0–3 个前导空格，后可带 info string */
-const FENCE = /^ {0,3}(`{3,})(.*)$/
+/** 围栅代码块开场/收尾：3 个以上反引号或波浪号，允许 0–3 个前导空格，后可带 info string */
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/
 
 /** 空行：换行后紧跟一行只有空白（`\r` 算空白）再是换行 */
 const BLANK_GAP = /\n\r?\n/
@@ -199,16 +199,25 @@ export function splitStreamingMarkdownBlocks(text: string): string[] {
   const blocks: string[] = []
   let blockStart = 0
   let pos = 0
-  let insideFence = false
+  // 当前打开的围栏标记（字符 + 长度，空串 = 不在围栏内）：收尾必须同字符、
+  // 长度不短于开场且不带 info string（CommonMark），否则只是围栏内的一行代码
+  let fenceMarker = ''
 
   while (pos < text.length) {
     const { line, next } = lineAt(text, pos)
     const fence = FENCE.exec(line)
     if (fence !== null) {
-      if (!insideFence) insideFence = true
-      // 收尾围栏必须是纯反引号：带语言名的只是围栏内的一行代码
-      else if ((fence[2] ?? '').trim().length === 0) insideFence = false
-    } else if (!insideFence) {
+      const marker = fence[1] ?? ''
+      if (fenceMarker === '') {
+        fenceMarker = marker
+      } else if (
+        marker[0] === fenceMarker[0] &&
+        marker.length >= fenceMarker.length &&
+        (fence[2] ?? '').trim().length === 0
+      ) {
+        fenceMarker = ''
+      }
+    } else if (fenceMarker === '') {
       const cut = cutAtBlankGap(text, next - 1, blockStart)
       if (cut >= 0) {
         blocks.push(text.slice(blockStart, cut))

@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type { BundleMat, MidPageCut, RectPrecision, RotDeg } from '../../types'
 import { rotateNormRect } from '../../draft/page-rotation'
 import { rectPrecisionOf } from '../../types'
@@ -101,6 +101,13 @@ export const PageCell = memo(function PageCell({
   const rectRef = useRef<PageRect | null>(null)
   const [dragRect, setDragRect] = useState<PageRect | null>(null)
 
+  // 退出取字态时清掉拖框标记：上面 onClick 的早退条件里带着 movedRef.current，
+  // 而页卡按 mi-p 复用不卸载——不清的话，取字拖框一次并退出后，选页模式与
+  // ⌘/⇧ 点击会因残留的 true 被永久吞掉。
+  useEffect(() => {
+    if (!pickActive) movedRef.current = false
+  }, [pickActive])
+
   const stopProp = (e: React.SyntheticEvent) => e.stopPropagation()
 
   const onPointerDown = (e: React.PointerEvent) => {
@@ -200,9 +207,11 @@ export const PageCell = memo(function PageCell({
       <div ref={boxRef} className="relative w-full">
         <PageBody messageId={messageId} p={p} mat={mat} rotation={rotation} />
 
-        {/* 来源标注：采纳后的绿框 */}
+        {/* 来源标注：采纳后的绿框。srcRef.rect 由取字流程写入，已经是
+            按当前 rotation 裁剪后的屏幕坐标（见 use-ocr.ts 的 runOcr），
+            这里不能再过 rotateNormRect，否则旋转页的绿框会被二次旋转。 */}
         {marks.map((m) => {
-          const rect = rotateNormRect(m.rect, rotation)
+          const rect = m.rect
           return (
           <div
             key={m.fi}

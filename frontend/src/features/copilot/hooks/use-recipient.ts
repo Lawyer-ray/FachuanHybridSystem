@@ -19,7 +19,7 @@
  */
 
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { fetchBots } from '../bot-api'
 import { useCopilot } from '../store'
@@ -66,6 +66,7 @@ export function useRecipient(): RecipientHost {
   const context = useCopilot((s) => s.context)
   const selectedBotId = useCopilot((s) => s.selectedBotId)
   const selectBot = useCopilot((s) => s.selectBot)
+  const queryClient = useQueryClient()
   const [wizardOpen, setWizardOpen] = useState(false)
   const { data: bots } = useQuery({ ...botsQueryOptions(), enabled: Boolean(selectedBotId) })
 
@@ -77,6 +78,10 @@ export function useRecipient(): RecipientHost {
     onCloseWizard: () => setWizardOpen(false),
     onBotCreated: (bot) => {
       selectBot(bot.bot_id)
+      // 弹层打开时已把清单缓存到新（staleTime 60s）：不失效的话，紧随其后的
+      // selectBot 让 enabled 变 true 只会命中旧缓存，chip 查不到新 Bot 的名字，
+      // 60s 内重开收件人菜单也看不到它
+      void queryClient.invalidateQueries({ queryKey: BOTS_QUERY_KEY })
       setWizardOpen(false)
     },
     // 案件 → case、合同 → contract；通用对话没有范围，向导预填「全部」

@@ -23,6 +23,11 @@ const STATUS_LABEL: Record<string, string> = {
   failed: '失败',
 }
 
+/** 后台解析任务尚未到终态（列表不过滤状态，processing/pending 记录也会被点开） */
+const isParseInProgress = (status: string | undefined) => status === 'pending' || status === 'processing'
+
+const PARSE_DETAIL_POLL_MS = 2_000
+
 const GROUPS = [
   { value: '', label: '全部' },
   { value: 'completed', label: '已完成' },
@@ -123,6 +128,8 @@ export function ParseHistoryDialog({ open, onOpenChange }: { open: boolean; onOp
     queryFn: () => getParseRecord(detailId!),
     enabled: detailId !== null && open,
     staleTime: 60_000,
+    // 解析中/待处理的记录轮询详情，出结果或失败后自动停
+    refetchInterval: (query) => (isParseInProgress(query.state.data?.status) ? PARSE_DETAIL_POLL_MS : false),
   })
 
   const closeAll = () => {
@@ -272,6 +279,10 @@ export function ParseHistoryDialog({ open, onOpenChange }: { open: boolean; onOp
                   blocks={detail.blocks ?? null}
                   coverage={null}
                 />
+              ) : isParseInProgress(detail.status) ? (
+                <FlowNotice kind="info">
+                  {STATUS_LABEL[detail.status] ?? detail.status}，完成后会自动显示解析结果
+                </FlowNotice>
               ) : (
                 <FlowNotice kind="error">{detail.error_message || '该次解析失败'}</FlowNotice>
               )}

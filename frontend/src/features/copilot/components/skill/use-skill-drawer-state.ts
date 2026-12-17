@@ -94,6 +94,9 @@ export function useSkillDrawerState() {
   }
   const closeAll = () => {
     closeEditor()
+    // 审核 / 提审二级视图也要清：否则 X / Esc / 遮罩关抽屉后再开，会落回旧 skill 的二级视图
+    setReviewTarget(null)
+    setPromoteTarget(null)
     closeDrawer()
   }
   /** Sheet 的关闭（X / Esc / 遮罩）：有未保存改动先问一句 */

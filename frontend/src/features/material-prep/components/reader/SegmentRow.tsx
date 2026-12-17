@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Check, Trash2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
@@ -54,6 +54,10 @@ function BlockEditRow({
   onCancelEdit: () => void
 }) {
   const [draft, setDraft] = useState(initialText)
+  // 中文输入法：compositionstart/end 追踪合成态，避免选词的 Enter / 取消候选的 Esc
+  // 被当成保存 / 取消整次编辑（与同目录 PartyPicker 同一套判定）
+  const composingRef = useRef(false)
+  const compEndAtRef = useRef<number | null>(null)
 
   // 编辑态：输入框 + **显式的保存/取消按钮**。
   //
@@ -71,8 +75,25 @@ function BlockEditRow({
           autoFocus
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
+          onCompositionStart={() => {
+            composingRef.current = true
+            compEndAtRef.current = null
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false
+            compEndAtRef.current = e.timeStamp
+          }}
           onKeyDown={(e) => {
+            // 合成中的 Enter/Esc 交给输入法处理（选词上屏 / 取消候选），
+            // 不能提前保存半成品，也不能把整次编辑取消掉
+            if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
             if (e.key === 'Enter' && !e.shiftKey) {
+              // WebKit 先 compositionend 再派发同一次选词 Enter：80ms 尾随窗口吞掉
+              const endedAt = compEndAtRef.current
+              if (endedAt !== null && e.timeStamp >= endedAt && e.timeStamp - endedAt <= 80) {
+                e.preventDefault()
+                return
+              }
               e.preventDefault()
               onCommitEdit(draft)
             }

@@ -31,6 +31,12 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: '已取消',
 }
 
+/** 任务尚未到终态（历史列表不过滤状态，排队/进行中的任务也会被点开） */
+const isJobInProgress = (status: string | undefined) =>
+  status === 'pending' || status === 'converting' || status === 'packing'
+
+const JOB_DETAIL_POLL_MS = 2_000
+
 /**
  * DOC 转 DOCX 历史弹窗：同一弹窗内「列表 ⇄ 任务详情」切换（不叠第二层弹窗）——
  * 点某单任务进入详情逐件下载 / 打包 ZIP，「← 返回」回列表。
@@ -60,6 +66,8 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
     queryFn: () => getConverterJob(pickedId!),
     enabled: pickedId !== null && open,
     staleTime: 60_000,
+    // 未完成的任务轮询详情，进度与终态自动刷新；到终态后自动停
+    refetchInterval: (query) => (isJobInProgress(query.state.data?.status) ? JOB_DETAIL_POLL_MS : false),
   })
 
   const closeAll = () => {
@@ -72,6 +80,8 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
   const totalPages = Math.max(1, Math.ceil(count / HISTORY_PAGE_SIZE))
   const okItems = (job?.items ?? []).filter((it) => it.ok)
   const jobId = pickedId
+  // 后端只在 completed 且已生成 ZIP 时给 download_url；converting/packing 点 ZIP 会 404
+  const canDownloadZip = job?.status === 'completed' && job.done > 0
 
   return (
     <Dialog
@@ -134,8 +144,11 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
                 <HistoryError error={errMessage(jobError, '任务详情加载失败')} onRetry={() => void refetchJob()} />
               ) : jobLoading || !job ? (
                 <LoadingBlock text="正在载入记录…" className="px-0" />
-              ) : job.done > 0 ? (
+              ) : job.done > 0 || isJobInProgress(job.status) ? (
                 <div className="flex flex-col gap-2">
+                  {isJobInProgress(job.status) && (
+                    <FlowNotice kind="info">{STATUS_LABEL[job.status] ?? job.status}，完成后会自动更新</FlowNotice>
+                  )}
                   {okItems.map((it) => (
                     <div
                       key={it.id}
@@ -171,13 +184,13 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
             </div>
 
             <div className="flex flex-none items-center justify-end gap-2 border-t border-border px-4 py-2.5">
-              {job && job.done > 0 && jobId && (
+              {canDownloadZip && jobId && (
                 <button type="button" className={BTN_PRIMARY} onClick={() => void triggerDownload(() => converterDownloadUrl(jobId))}>
                   <FileDown className="h-3.5 w-3.5" />
                   打包下载 ZIP
                 </button>
               )}
-              <button type="button" className={job && job.done > 0 ? BTN : BTN_PRIMARY} onClick={closeAll}>
+              <button type="button" className={canDownloadZip ? BTN : BTN_PRIMARY} onClick={closeAll}>
                 关闭
               </button>
             </div>

@@ -1,8 +1,11 @@
+import type { MouseEvent } from 'react'
 import { ExternalLink, MapPin, TriangleAlert, UserRound } from 'lucide-react'
+import { toast } from 'sonner'
 
 import { DOC_TYPE_LABELS, EXTRACTION_METHOD_LABELS } from '../constants'
 import { formatContacts } from '../domain'
 import type { RecognitionInfo, TaskOut } from '../types'
+import { hasTicket, stripTicket, withDownloadTicket } from '@/lib/download-ticket'
 import { safeHttpUrl } from '@/lib/url'
 import { cn } from '@/lib/utils'
 
@@ -25,6 +28,20 @@ const DOC_TYPE_STYLES: Record<string, string> = {
 export function RecognitionSummary({ task, recognition, previewUrl }: Props) {
   const contactsText = formatContacts(task.contacts ?? [])
   const fileUrl = previewUrl
+  // previewUrl 里的下载票据是一次性的：左侧 iframe/img 先兑现后，复用同一 URL 打开
+  // 必 403（换票失败时它也可能根本没带票）。点击时按原路径现换一张新票再开新窗口，
+  // 换票仍失败就提示而不是开一个 403 空白页。
+  const openFile = async (e: MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault()
+    const base = safeHttpUrl(stripTicket(previewUrl))
+    if (!base) return
+    const signed = await withDownloadTicket(base)
+    if (!hasTicket(signed)) {
+      toast.error('文书打开失败，请刷新后重试')
+      return
+    }
+    window.open(signed, '_blank', 'noopener,noreferrer')
+  }
   const methodLabel = recognition.extraction_method
     ? EXTRACTION_METHOD_LABELS[recognition.extraction_method] ?? recognition.extraction_method
     : null
@@ -65,6 +82,7 @@ export function RecognitionSummary({ task, recognition, previewUrl }: Props) {
             href={safeHttpUrl(fileUrl)}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => void openFile(e)}
             className="ml-auto inline-flex items-center gap-1 rounded-ctl border border-border px-2 py-[3px] text-meta text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground"
           >
             <ExternalLink className="h-3 w-3" />
