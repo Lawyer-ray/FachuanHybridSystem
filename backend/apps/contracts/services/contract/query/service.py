@@ -68,7 +68,7 @@ def _facets_scope_digest(*, user: Any, org_access: dict[str, Any] | None, perm_o
         "org_access": org_access,
     }
     canonical = json.dumps(_normalize_scope_value(scope), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha1(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha1(canonical.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def _facets_cache_key(*, user: Any, org_access: dict[str, Any] | None, perm_open_access: bool) -> str | None:
