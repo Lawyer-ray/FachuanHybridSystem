@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from asgiref.sync import sync_to_async
+from django.core.exceptions import ValidationError
 
 from apps.social_auth.models import SocialAccount, TempAuth
 
@@ -53,7 +54,7 @@ async def exchange_temp_code_for_jwt(code: UUID | str) -> TokenExchangeResult:
     """
     try:
         temp = await TempAuth.objects.select_related("user").aget(token=code)
-    except TempAuth.DoesNotExist:
+    except (TempAuth.DoesNotExist, ValidationError):
         return TokenExchangeResult(success=False, message="授权码无效或已过期")
 
     if temp.is_expired:
@@ -64,6 +65,12 @@ async def exchange_temp_code_for_jwt(code: UUID | str) -> TokenExchangeResult:
     if not user.is_active:
         await temp.adelete()
         return TokenExchangeResult(success=False, message="账号未激活，请联系管理员")
+
+    # 一次性码必须原子消费：先按行原子删除并校验影响行数，抢到（deleted == 1）
+    # 的唯一请求才铸造 JWT；并发同码请求只有一个成功，其余返回无效。
+    deleted, _ = await TempAuth.objects.filter(token=temp.token).adelete()
+    if deleted == 0:
+        return TokenExchangeResult(success=False, message="授权码无效或已过期")
 
     from ninja_jwt.tokens import RefreshToken
 
@@ -79,8 +86,6 @@ async def exchange_temp_code_for_jwt(code: UUID | str) -> TokenExchangeResult:
         return bind_password_claim(RefreshToken.for_user(user), user)  # type: ignore[misc,arg-type]
 
     refresh = await sync_to_async(_mint)()
-
-    await temp.adelete()
 
     return TokenExchangeResult(
         success=True,
