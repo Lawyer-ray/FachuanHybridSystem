@@ -252,7 +252,10 @@ class SMSParserService:
             bool: 是否有效
         """
         link_lower = link.lower()
-        parsed = urlparse(link)
+        try:
+            parsed = urlparse(link)
+        except ValueError:
+            return False
         path_lower = parsed.path.lower()
         query_params = parse_qs(parsed.query)
 

@@ -56,6 +56,7 @@ from ..services.chat import env
 from ..services.chat import pool as chat_pool
 from ..services.live_sessions import get_live_registry, register_live_route, unregister_live_route
 from .base import BackendCapabilities, BackendError, BackendErrorKind, RunContext, SkillDelivery
+from .result_store import BoundedResultStore
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,8 @@ class PiBackend:
     _results: dict[str, PiRunResult]
 
     def __init__(self) -> None:
-        self._results = {}
+        # 上限与 dsh / antigravity / pydantic_ai 同口径（硬规范「无界缓存」）。
+        self._results = BoundedResultStore()
 
     def result_for(self, run_id: str) -> PiRunResult | None:
         """取某一轮的收尾事实；未跑过 / 本轮异常时为 ``None``。"""
@@ -245,6 +247,7 @@ class PiBackend:
             # 而编排层把它投影成 `turn_still_running`——用户看到「上一轮还在后台跑」，
             # 实际是同一轮里另一栏占着槽位。pydantic-ai / opencode 已按同一口径跳过。
             # 代价：多栏内没有 steer（前端按 capabilities 过滤，行为一致）。
+            route_refresh_at: float | None = None
             if not ctx.isolated and not ctx.multi_lane:
                 await registry.register(session_id, pi_session)
                 # P2-3：跨 worker 路由注册（Redis 路由表）
@@ -256,7 +259,9 @@ class PiBackend:
             try:
                 await pi_session.prompt(ctx.prompt)
                 while True:
-                    if not ctx.isolated and time.monotonic() >= route_refresh_at:
+                    # multi_lane / isolated 不登记路由（route_refresh_at=None），
+                    # 否则首轮求值会读未赋值的 route_refresh_at（UnboundLocalError）。
+                    if route_refresh_at is not None and time.monotonic() >= route_refresh_at:
                         register_live_route(session_id, env._worker_id())
                         route_refresh_at = time.monotonic() + 60.0
                     if pending_next is None:

@@ -32,11 +32,12 @@ import asyncio
 import contextlib
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connections, transaction
 from django.utils import timezone
 
 from ...models import AgentSession
@@ -267,18 +268,42 @@ def _load_user(user_id: int | None) -> Any:
     return get_user_model().objects.filter(pk=user_id).first()
 
 
+#: 心跳专用线程池：心跳不能和流水线的 async ORM 挤在 asgiref 的单线程
+#: thread_sensitive 执行器上，否则一次慢查询就会让心跳停摆超 RUNNING_STALE_SECONDS
+#: 被 _expire_stale 误判进程已死（活着但被慢查询占住的 worker 仍会被判 FAILED）。
+_HEARTBEAT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="synthesis-heartbeat")
+
+
 def _heartbeat(pk: int, stage: str | None = None) -> bool:
-    """刷新心跳（可选写阶段），返回是否已被请求取消。"""
+    """刷新心跳（可选写阶段），返回是否应停止（已被请求取消 / 任务行已非运行态）。"""
     fields: dict[str, Any] = {"updated_at": timezone.now()}
     if stage is not None:
         fields["stage"] = stage
-    AgentSynthesisJob.objects.filter(pk=pk, status=Status.RUNNING).update(**fields)
+    updated = AgentSynthesisJob.objects.filter(pk=pk, status=Status.RUNNING).update(**fields)
+    if not updated:
+        # 任务行已不是 running（如已被 _expire_stale 按心跳过期判失败）：本 worker
+        # 已失去任务所有权，必须停止，不能再写快照/转录（否则与重提的新任务并发计费）。
+        return True
     return bool(AgentSynthesisJob.objects.filter(pk=pk, cancel_requested=True).exists())
 
 
-def _finish(pk: int, status: str, *, error: str = "", synthesis: AgentSynthesis | None = None) -> None:
+def _heartbeat_in_thread(pk: int, stage: str | None = None) -> bool:
+    """在心跳线程里跑 ``_heartbeat`` 并关闭本线程连接（同 verify._call_and_close_db）。"""
+    try:
+        return _heartbeat(pk, stage)
+    finally:
+        connections.close_all()
+
+
+async def _run_heartbeat(pk: int, stage: str | None = None) -> bool:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_HEARTBEAT_EXECUTOR, _heartbeat_in_thread, pk, stage)
+
+
+def _finish(pk: int, status: str, *, error: str = "", synthesis: AgentSynthesis | None = None) -> bool:
+    """终态收口（仅 running 可迁移）；返回是否命中（False = 已被过期收口，未覆盖）。"""
     now = timezone.now()
-    AgentSynthesisJob.objects.filter(pk=pk, status=Status.RUNNING).update(
+    updated = AgentSynthesisJob.objects.filter(pk=pk, status=Status.RUNNING).update(
         status=status,
         stage="",
         error=error[:255],
@@ -286,6 +311,7 @@ def _finish(pk: int, status: str, *, error: str = "", synthesis: AgentSynthesis 
         finished_at=now,
         updated_at=now,
     )
+    return updated > 0
 
 
 def _failure_message(exc: BaseException) -> str:
@@ -313,7 +339,7 @@ async def _supervise(job_id: str) -> str:
     request = SynthesisRequest.from_params(job.turn, job.params or {})
 
     async def on_stage(stage: str) -> None:
-        await sync_to_async(_heartbeat, thread_sensitive=True)(pk, stage)
+        await _run_heartbeat(pk, stage)
 
     pipeline = asyncio.create_task(
         run_synthesis_pipeline(
@@ -335,7 +361,7 @@ async def _supervise(job_id: str) -> str:
             done, _pending = await asyncio.wait({pipeline}, timeout=HEARTBEAT_SECONDS)
             if done:
                 break
-            if await sync_to_async(_heartbeat, thread_sensitive=True)(pk):
+            if await _run_heartbeat(pk):
                 stop_reason = Status.CANCELLED
             elif loop.time() >= deadline:
                 stop_reason = "timeout"
@@ -349,8 +375,12 @@ async def _supervise(job_id: str) -> str:
             if not stop_reason:
                 raise  # 不是我们取消的（进程在退出）：原样上抛
             if stop_reason == Status.CANCELLED:
+                applied = await sync_to_async(_finish, thread_sensitive=True)(pk, Status.CANCELLED)
+                if not applied:
+                    # 已被 _expire_stale 收口为失败：如实返回库里终态，别报成取消。
+                    logger.info("综合结论任务已非运行态（已被过期收口）job=%s", job_id)
+                    return Status.FAILED
                 logger.info("综合结论任务已取消 job=%s", job_id)
-                await sync_to_async(_finish, thread_sensitive=True)(pk, Status.CANCELLED)
                 return Status.CANCELLED
             logger.warning("综合结论任务超时 job=%s", job_id)
             await sync_to_async(_finish, thread_sensitive=True)(pk, Status.FAILED, error=_TIMEOUT_ERROR)
@@ -362,7 +392,11 @@ async def _supervise(job_id: str) -> str:
             await sync_to_async(_finish, thread_sensitive=True)(pk, Status.FAILED, error=_failure_message(exc))
             return Status.FAILED
 
-        await sync_to_async(_finish, thread_sensitive=True)(pk, Status.SUCCEEDED, synthesis=record)
+        applied = await sync_to_async(_finish, thread_sensitive=True)(pk, Status.SUCCEEDED, synthesis=record)
+        if not applied:
+            # 任务行已被 _expire_stale 判失败：结果未关联到任务行，不能对外报 succeeded。
+            logger.warning("综合结论任务收尾未命中（已被过期收口），结果未关联 job=%s", job_id)
+            return Status.FAILED
         return Status.SUCCEEDED
     finally:
         if not pipeline.done():

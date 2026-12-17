@@ -44,5 +44,10 @@ def purge_orphan_pi_sessions(valid_session_ids: list[str]) -> int:
     目录名是 ``session_id`` 的字符串形式；ORM 的 ``values_list("session_id")``
     返回 ``UUID`` 对象，直接入集合会与目录名（str）恒不相等，导致把所有会话目录
     都当孤儿删掉（含现役模型上下文）。这里统一 ``str()`` 归一化后再比对。
+    清理异常只记 warning 返回 0，与 ``delete_pi_session`` 同口径。
     """
-    return _purge_orphans({str(session_id) for session_id in valid_session_ids})
+    try:
+        return _purge_orphans({str(session_id) for session_id in valid_session_ids})
+    except (OSError, RuntimeError, ValueError):
+        logger.warning("清理孤儿 pi session 失败", exc_info=True)
+        return 0

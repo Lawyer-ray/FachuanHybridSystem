@@ -245,32 +245,23 @@ class GuaranteeDialogPlaywrightFillMixin:  # pragma: no cover
                 defaults.get("property_province") or "",
             )
 
+            province_target = str(defaults.get("property_province") or "").strip().replace("省", "")
             cascaders = self.page.locator(".el-dialog .el-cascader, #addSQR .el-cascader")
-            if cascaders.count() > 0:
+            if province_target and cascaders.count() > 0:
                 try:
                     cascaders.first.click(force=True, timeout=2000)
                     _random_wait(0.2, 0.4)
-                    gd_nodes = self.page.locator(".el-cascader-node__label").filter(has_text="广东")
+                    province_nodes = self.page.locator(".el-cascader-node__label").filter(has_text=province_target)
                     clicked = False
-                    if gd_nodes.count() > 0:
-                        for i in range(gd_nodes.count()):
-                            node = gd_nodes.nth(i)
-                            if not node.is_visible():
-                                continue
-                            node.click(timeout=1500)
-                            clicked = True
-                            break
-                    if not clicked:
-                        all_nodes = self.page.locator(".el-cascader-node__label")
-                        for i in range(all_nodes.count()):
-                            node = all_nodes.nth(i)
-                            if not node.is_visible():
-                                continue
-                            node.click(timeout=1200)
-                            clicked = True
-                            break
+                    for i in range(province_nodes.count()):
+                        node = province_nodes.nth(i)
+                        if not node.is_visible():
+                            continue
+                        node.click(timeout=1500)
+                        clicked = True
+                        break
                     if clicked:
-                        updates.append("省份=广东")
+                        updates.append(f"省份={province_target}")
                 except Exception:
                     logger.debug("按标签选择下拉项失败（已忽略）", exc_info=True)
                     pass

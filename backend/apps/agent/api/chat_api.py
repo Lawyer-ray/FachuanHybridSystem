@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -12,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from asgiref.sync import sync_to_async
+from django.db import DatabaseError
 from django.http import StreamingHttpResponse
 from ninja import Router, Schema
 from ninja.errors import HttpError
@@ -149,6 +151,19 @@ _CONTROL_FRAME_TYPES = frozenset(
 )
 
 
+#: 重生成流里需要转成 SSE error 帧的异常族：``stream_chat`` 自己已把可预期
+#: 失败投成 error 帧，这里兜住剩余异常，保证失败后仍能回滚 ``superseded`` 标记。
+_REGENERATE_STREAM_ERRORS: tuple[type[BaseException], ...] = (
+    DatabaseError,
+    OSError,
+    RuntimeError,
+    ValueError,
+    TypeError,
+    LookupError,
+    AttributeError,
+)
+
+
 def _stamped(session_id: str, event: dict[str, Any]) -> dict[str, Any]:
     """给控制帧打上 Stream 帧号（``_seq``），``_sse`` 据此发 ``id:`` 行。
 
@@ -165,6 +180,26 @@ def _stamped(session_id: str, event: dict[str, Any]) -> dict[str, Any]:
     if seq is not None:
         event["_seq"] = seq
     return event
+
+
+async def _unmark_superseded(message_ids: list[int]) -> None:
+    """重生成失败时撤销本次 ``mark_superseded`` 标记，恢复旧回答的可见性。
+
+    只撤销本次调用新标上的 id（``mark_superseded`` 幂等跳过已标行，不会再返回
+    它们），不会把之前成功重生成留下的 superseded 行连带恢复。
+    """
+    for pk in message_ids:
+        row = await AgentMessage.objects.filter(pk=pk).afirst()
+        if row is None:
+            continue
+        metadata = dict(row.metadata or {})
+        if metadata.get("superseded") is not True:
+            continue
+        metadata.pop("superseded", None)
+        metadata.pop("superseded_at", None)
+        metadata.pop("superseded_reason", None)
+        row.metadata = metadata
+        await row.asave(update_fields=["metadata"])
 
 
 def _live_session_error(exc: Exception) -> HttpError:
@@ -228,7 +263,8 @@ async def replay_sse_events(
     session = await get_session_record(session_id=session_id, user_id=_user_id(request))
     if session is None:
         raise HttpError(404, "会话不存在")
-    return replay_events(session_id, last_event_id)
+    # replay_events 走同步 Redis XRANGE：放进线程，避免阻塞事件循环。
+    return await asyncio.to_thread(replay_events, session_id, last_event_id)
 
 
 class RegenerateIn(Schema):
@@ -317,6 +353,7 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
             len(marked),
         )
         prompt = continuation_prompt(target.prompt, target.prefix) if target.mode == MODE_CONTINUE else target.prompt
+        completed = False
         try:
             async for event in stream_chat(
                 session=current,
@@ -329,7 +366,10 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
                 # 同轮：新回答挂在原来的轮次下，不制造新的一轮
                 turn=target.turn_no,
             ):
-                yield _sse(_stamped(session_id, event))
+                if event.get("type") == "done":
+                    completed = True
+                # _stamped 的 record_frame 走同步 Redis：放进线程，避免阻塞事件循环。
+                yield _sse(await asyncio.to_thread(_stamped, session_id, event))
         except SessionNotLiveError:
             # 与 ``send_message`` 同一条红线：**异常文本不进响应**。
             # 只要异常对象参与构造响应，CodeQL 的 py/stack-trace-exposure 就判 error
@@ -339,6 +379,20 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
         except PiError:
             logger.warning("重生成：模型进程异常（session=%s）", session_id, exc_info=True)
             yield _sse(project_message("pi_error", message="模型调用失败，请稍后重试"))
+        except _REGENERATE_STREAM_ERRORS:
+            logger.exception("重生成：流处理异常（session=%s）", session_id)
+            yield _sse(project_message("stream_failed", message="流处理异常，请稍后重试"))
+        if not completed and marked:
+            # stream_chat 失败（prepare_context/auth_failed、PiError、未预期异常）不会
+            # 产出新回答；不撤销 superseded 会让旧回答被列表永久隐藏而新回答不存在。
+            await _unmark_superseded(marked)
+            logger.info(
+                "重生成未产出新回答，已回滚 superseded 标记 session=%s turn=%s lane=%s rolled_back=%s",
+                session_id,
+                target.turn_no,
+                target.lane or "(无栏)",
+                len(marked),
+            )
 
     return StreamingHttpResponse(generator(), content_type="text/event-stream")
 
@@ -423,7 +477,8 @@ async def send_message(  # pragma: no cover
             )
         try:
             async for event in events:
-                yield _sse(_stamped(session_id, event))
+                # _stamped 的 record_frame 走同步 Redis：放进线程，避免阻塞事件循环。
+                yield _sse(await asyncio.to_thread(_stamped, session_id, event))
         except Exception as exc:
             # 走到这里说明异常穿过了整层编排（stream / multi 自己已把可预期错误
             # 转成 error 帧）——仍用投影而不是手写：来的是 ``LookupError``
@@ -467,7 +522,7 @@ async def steer_running_session(  # pragma: no cover
     # P2-3：跨 worker 转发。内部请求不再二次转发：路由表可能陈旧，
     # A→B→A 的回环会把 5s 超时叠起来；落到哪个进程就在哪个进程处理。
     if not caller.internal:
-        target = get_live_worker(session_id)
+        target = await asyncio.to_thread(get_live_worker, session_id)
         if target:
             forwarded = await forward_steer_to_worker(session_id, payload.message, target, user_id=caller.user_id)
             if forwarded is not None:
@@ -497,7 +552,7 @@ async def follow_up_running_session(  # pragma: no cover
         raise HttpError(400, "追加内容不能为空")
 
     if not caller.internal:
-        target = get_live_worker(session_id)
+        target = await asyncio.to_thread(get_live_worker, session_id)
         if target:
             forwarded = await forward_follow_up_to_worker(session_id, payload.message, target, user_id=caller.user_id)
             if forwarded is not None:
@@ -533,7 +588,7 @@ async def abort_running_session(request: Any, session_id: str) -> Any:  # pragma
         raise HttpError(404, "会话不存在")
 
     if not caller.internal:
-        target = get_live_worker(session_id)
+        target = await asyncio.to_thread(get_live_worker, session_id)
         if target:
             forwarded = await forward_abort_to_worker(session_id, target, user_id=caller.user_id)
             if forwarded is not None:
@@ -555,7 +610,7 @@ async def clear_session_queue(request: Any, session_id: str) -> Any:  # pragma: 
         raise HttpError(404, "会话不存在")
 
     if not caller.internal:
-        target = get_live_worker(session_id)
+        target = await asyncio.to_thread(get_live_worker, session_id)
         if target:
             forwarded = await forward_clear_queue_to_worker(session_id, target, user_id=caller.user_id)
             if forwarded is not None:

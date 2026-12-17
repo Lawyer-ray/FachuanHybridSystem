@@ -18,12 +18,13 @@ MCP 已经共享为一份常驻（见 ``shared_mcp.py``），进程本身的造�
 （models.json 从数据库读）→ 以 ``--session-dir/--session-id`` 启动进程 →
 交给调用方 → 退出时关闭进程。
 
-目录**不再随请求删除**：``--session-id`` 按 cwd 隔离会话，稳定的 cwd 是
-多轮记忆的前提；含 API key 的 models.json 由 ``write_models_json`` 以 0600
-原子创建、目录 0700，安全性不再依赖「用完就删」。
+cwd 与 ``--session-id`` 对应的会话目录保持稳定：稳定的 cwd 是多轮记忆的前提。
+配置目录则**按请求独立**（临时根目录，目录 0700、models.json 由 ``write_models_json``
+以 0600 原子创建，本轮结束即删除）：里面有本轮 model 与编排层按轮分配的 api_key，
+写全局共享目录会被并发请求后写覆盖先写。
 
-例外是**隔离运行**（``acquire(isolated=True)``，综合结论这类一次性任务）：cwd、
-配置目录与 session 文件都落在一次性的临时根目录里、用临时 session id，本轮结束即
+**隔离运行**（``acquire(isolated=True)``，综合结论这类一次性任务）更进一步：
+cwd、配置目录与 session 文件都落在一次性的临时根目录里、用临时 session id，本轮结束即
 整体删除——不读也不写真实会话的 pi 历史。
 """
 
@@ -75,7 +76,11 @@ def _yuandian_env() -> dict[str, str]:
 #: 隔离运行的临时根目录放在稳定根目录（``layout()`` 的父目录）下的这个子目录里。
 ISOLATED_DIR_NAME = "isolated"
 
-#: 超过这个时长的隔离目录视为进程崩溃残留（正常一轮早已结束并删除），建新目录时顺手清掉。
+#: 非隔离运行的每请求配置目录放在稳定根目录下的这个子目录里（本轮 model 与 api_key
+#: 不能与其他请求共用一份配置，见 :func:`_make_run_config_dir`）。
+RUN_CONFIG_DIR_NAME = "run-config"
+
+#: 超过这个时长的临时目录视为进程崩溃残留（正常一轮早已结束并删除），建新目录时顺手清掉。
 ISOLATED_STALE_SECONDS = 6 * 3600
 
 
@@ -87,15 +92,27 @@ def _make_isolated_root(stable_work_dir: Path) -> Path:
     """
     base = Path(stable_work_dir).parent / ISOLATED_DIR_NAME
     base.mkdir(parents=True, exist_ok=True)
-    _sweep_stale_isolated_roots(base)
+    _sweep_stale_temp_roots(base)
     root = Path(tempfile.mkdtemp(prefix="run-", dir=str(base)))
     for name in ("work", "config", "sessions"):
         (root / name).mkdir(mode=0o700, exist_ok=True)
     return root
 
 
-def _sweep_stale_isolated_roots(base: Path) -> None:
-    """删掉进程崩溃时没来得及清理的隔离目录（里面有 key 与对话内容，不能长期留盘）。"""
+def _make_run_config_dir(stable_work_dir: Path) -> Path:
+    """为一次非隔离运行建独立配置目录（0700，本轮结束即删）。
+
+    放在稳定根目录下而不是系统 ``/tmp``：里面会写含真实 key 的 models.json，
+    与常规配置同一处、同一权限口径；``mkdtemp`` 本身就以 0700 创建。
+    """
+    base = Path(stable_work_dir).parent / RUN_CONFIG_DIR_NAME
+    base.mkdir(parents=True, exist_ok=True)
+    _sweep_stale_temp_roots(base)
+    return Path(tempfile.mkdtemp(prefix="run-", dir=str(base)))
+
+
+def _sweep_stale_temp_roots(base: Path) -> None:
+    """删掉进程崩溃时没来得及清理的临时目录（里面有 key 与对话内容，不能长期留盘）。"""
     deadline = time.time() - ISOLATED_STALE_SECONDS
     for child in base.iterdir():
         try:
@@ -103,14 +120,14 @@ def _sweep_stale_isolated_roots(base: Path) -> None:
         except OSError:
             continue
         if stale:
-            _remove_isolated_root(child)
+            _remove_temp_root(child)
 
 
-def _remove_isolated_root(root: Path) -> None:
-    """删隔离运行的临时目录；失败只告警（目录里有 key 与对话内容，必须留痕）。"""
+def _remove_temp_root(root: Path) -> None:
+    """删临时运行目录（隔离整根 / 每请求配置目录）；失败只告警（含 key 等敏感内容，必须留痕）。"""
 
     def _warn(func: Callable[..., Any], path: str, exc: BaseException) -> None:
-        logger.warning("隔离运行临时目录清理失败 path=%s（含 key 与对话内容）: %s", path, exc)
+        logger.warning("pi 临时目录清理失败 path=%s（含 key 等敏感内容）: %s", path, exc)
 
     shutil.rmtree(root, onexc=_warn)
 
@@ -292,8 +309,8 @@ class PiProcessPool:
                 记忆不进综合这类一次性任务）。``session_env`` 照旧注入，审批卡仍投到
                 真实会话。
             system_prompt: 替换本轮的 ``AGENTS.md``（法穿给 pi 注入人格的唯一挂载点）。
-                只在 ``isolated=True`` 时支持：常规路径的配置目录是全局共享的，不能为
-                一轮改全局文件。非隔离时传入直接抛 ``PiError``，不静默忽略。
+                只在 ``isolated=True`` 时支持：非隔离路径沿用稳定会话的全局人格契约，
+                不能为一轮替换。非隔离时传入直接抛 ``PiError``，不静默忽略。
 
         三条纪律：
 
@@ -301,20 +318,21 @@ class PiProcessPool:
           再等执行位；不无限挂死，超过 ``queue_timeout`` 抛 PoolQueueTimeoutError。
         - **取消时真中止**：用户点停止 / 客户端断开时先 clear_queue + abort 再关，
           否则模型会在服务端跑完继续烧 token。
-        - **目录稳定不删**：cwd 与配置目录必须稳定（``--session-id`` 按 cwd 隔离
-          会话，换目录会让同一会话丢失记忆）。目录权限 0700，models.json 由
-          ``write_models_json`` 以 0600 原子创建，不再依赖「用完就删」来兜底。
+        - **会话目录稳定**：cwd 与 ``--session-dir`` 必须稳定（``--session-id`` 按 cwd
+          隔离会话，换目录会让同一会话丢失记忆）；配置目录按请求独立（含本轮
+          model 与 api_key，0700，models.json 0600），用完即删。
         """
         if self._closed:
             raise RuntimeError("进程池已关闭")
         if system_prompt is not None and not isolated:
-            raise PiError("pi 只在隔离运行时支持替换 system prompt（配置目录全局共享，不能为一轮改全局 AGENTS.md）")
+            raise PiError("pi 只在隔离运行时支持替换 system prompt（非隔离路径沿用全局人格契约）")
         effective_model = model or self._config.model
         # 稳定布局：work（cwd）/ config（PI_CODING_AGENT_DIR）/ sessions
         cwd, config_dir, sessions_root = layout()
         session_dir = str(Path(sessions_root) / session_id) if session_id else None
         pi_session_id = session_id
         isolated_root: Path | None = None
+        run_config_dir: Path | None = None
         session: PiRpcSession | None = None
         aborted = False
         queued = self._semaphore.locked()
@@ -330,6 +348,12 @@ class PiProcessPool:
                         cwd = isolated_root / "work"
                         config_dir = isolated_root / "config"
                         session_dir = str(isolated_root / "sessions" / pi_session_id)
+                    else:
+                        # 每请求独立配置目录：models.json/settings.json 带本轮 model 与
+                        # api_key，写共享目录会被并发请求后写覆盖先写；cwd 与 session_dir
+                        # 保持稳定（多轮历史靠 --session-dir/--session-id 续写）。
+                        run_config_dir = _make_run_config_dir(Path(cwd))
+                        config_dir = run_config_dir
                     # 自愈共享 MCP：原实现只在进程池首次创建时拉一次，
                     # 之后 MCP 崩了就「所有会话无工具直到 Django 重启」。
                     # 每次拿到执行位都 ensure 一把（幂等，端口在就秒回）；
@@ -404,7 +428,9 @@ class PiProcessPool:
                             logger.warning("pi 进程关闭异常（忽略）", exc_info=True)
         finally:
             if isolated_root is not None:
-                _remove_isolated_root(isolated_root)
+                _remove_temp_root(isolated_root)
+            if run_config_dir is not None:
+                _remove_temp_root(run_config_dir)
             if queued:
                 await self._leave_queue()
 

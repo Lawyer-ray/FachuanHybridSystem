@@ -3,9 +3,10 @@ Django-Q 后台任务 —— 爬虫与保全询价
 """
 
 import logging
+from datetime import timedelta
 from typing import Any
 
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.core.infrastructure.async_context import allow_async_unsafe
@@ -114,29 +115,31 @@ def execute_scraper_task(task_id: int, **kwargs: Any) -> None:
                 return
 
             if task.can_retry():
+                from apps.core.tasking import ScheduleQueryService
+
+                # 先建 Schedule 再 CAS 置 PENDING：若先置 PENDING 而中间抛错/进程被杀，
+                # 任务会停在 PENDING 且无 Schedule，没有任何自动扫描器会再捞它
+                next_retry_count = task.retry_count + 1
+                delay_seconds = min(2 ** (next_retry_count - 1) * 60, 3600)
+                next_run_time = timezone.now() + timedelta(seconds=delay_seconds)
+
+                schedule_service = ScheduleQueryService()
+                schedule = schedule_service.create_once_schedule(
+                    func="apps.automation.tasks.execute_scraper_task",
+                    args=str(task.id),
+                    name=f"retry_task_{task.id}_{next_retry_count}",
+                    next_run=next_run_time,
+                )
                 updated = ScraperTask.objects.filter(pk=task.pk, retry_count=task.retry_count).update(
                     retry_count=F("retry_count") + 1,
                     status=ScraperTaskStatus.PENDING,
                 )
                 if not updated:
-                    # 并发方已抢占本次重试配额，避免重复安排重试计划
+                    # 并发方已抢占本次重试配额：撤掉本次刚建的 Schedule，避免重复重试计划
+                    schedule.delete()
                     logger.warning("任务 %s 重试计数已被并发更新，跳过本次重试安排", task_id)
                     return
                 task.refresh_from_db(fields=["retry_count", "status"])
-
-                from datetime import timedelta
-
-                from apps.core.tasking import ScheduleQueryService
-
-                delay_seconds = min(2 ** (task.retry_count - 1) * 60, 3600)
-                next_run_time = timezone.now() + timedelta(seconds=delay_seconds)
-
-                ScheduleQueryService().create_once_schedule(
-                    func="apps.automation.tasks.execute_scraper_task",
-                    args=str(task.id),
-                    name=f"retry_task_{task.id}_{task.retry_count}",
-                    next_run=next_run_time,
-                )
 
                 logger.info(
                     "任务 %s 将在 %s 秒后重试（第 %s/%s 次，指数退避），计划执行时间: %s",
@@ -190,15 +193,22 @@ def process_pending_tasks() -> int:
     return submitted
 
 
-def reset_running_tasks() -> int:
+def reset_running_tasks(stale_minutes: int = 30) -> int:
     """
-    重置所有 running 状态的任务为 pending
+    重置已超时的 running 状态任务为 pending
 
-    在 qcluster 启动时调用，处理上次异常退出导致的卡住任务
+    在 qcluster 启动时调用，处理上次异常退出导致的卡住任务。只重置 started_at
+    已超过 stale_minutes（默认 30 分钟，与 MonitorService.check_stuck_tasks 口径一致）
+    或缺失的 RUNNING 任务，避免活跃 qcluster 期间把仍在执行的任务重置 → 重新入队
+    → CAS 再次抢占 → 同一任务两路并发执行。
     """
     from ..models import ScraperTask, ScraperTaskStatus
 
-    running_tasks = ScraperTask.objects.filter(status=ScraperTaskStatus.RUNNING)
+    cutoff = timezone.now() - timedelta(minutes=stale_minutes)
+    running_tasks = ScraperTask.objects.filter(
+        Q(status=ScraperTaskStatus.RUNNING, started_at__isnull=True)
+        | Q(status=ScraperTaskStatus.RUNNING, started_at__lte=cutoff)
+    )
 
     count = int(running_tasks.count())
     if count == 0:

@@ -29,6 +29,7 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from ninja import Router
 
+from apps.core.security.admin_access import ensure_admin_request
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..backends import qoder_accounts, qoder_byok, qoder_login
@@ -117,7 +118,10 @@ def qoder_account_remove(request: Any, account_id: str) -> QoderAuthOut:
 
     为什么要能删：账号池是「额度容器」，加了新号之后旧号（离职、换套餐）留着只会
     让轮转把请求分给一个没额度的账号——每次都要多试一轮才落到能用的那个。
+
+    账号是部署级全所共用的，删除/注销会立刻影响所有律师，只允许管理员操作。
     """
+    ensure_admin_request(request, message="仅管理员可管理部署级 Qoder 配置", code="PERMISSION_DENIED")
     qoder_login.logout(account_id)
     logger.info("qoder 账号已移除 user=%s account=%s", _user_id(request), account_id)
     return qoder_auth(request)
@@ -152,6 +156,8 @@ def qoder_byok_state(request: Any) -> QoderByokOut:
 async def qoder_byok_register(request: Any) -> QoderByokOut:
     """把「AI 平台」里配的网关注册成 qoder 的自定义 provider（一键接自己的模型）。
 
+    写的是全所共享的 qoder ``settings.json``，只允许管理员操作。
+
     Raises:
         HttpError 400: 平台没配（没有 base_url / key）。
         HttpError 502: Qoder 侧拒绝（例如账号没开通自定义模型）。
@@ -161,6 +167,7 @@ async def qoder_byok_register(request: Any) -> QoderByokOut:
     from ..backends.gateway_cache import get_gateway_settings, resolve_gateway_target
     from ..backends.qoder_accounts import LEGACY_ACCOUNT_ID, account_config_dir
 
+    ensure_admin_request(request, message="仅管理员可管理部署级 Qoder 配置", code="PERMISSION_DENIED")
     settings = await sync_to_async(get_gateway_settings, thread_sensitive=True)(None)
     target = resolve_gateway_target(settings, None)
     if settings is None or target is None:
@@ -179,9 +186,10 @@ async def qoder_byok_register(request: Any) -> QoderByokOut:
 
 @router.delete("/qoder/byok/platform", response=QoderByokOut)
 async def qoder_byok_unregister(request: Any) -> QoderByokOut:
-    """取消接入（把 qoder 的 settings.json 里那条 provider 删掉）。"""
+    """取消接入（把 qoder 的 settings.json 里那条 provider 删掉；仅管理员）。"""
     from ..backends.qoder_accounts import LEGACY_ACCOUNT_ID, account_config_dir
 
+    ensure_admin_request(request, message="仅管理员可管理部署级 Qoder 配置", code="PERMISSION_DENIED")
     await qoder_byok.unregister(account_config_dir(LEGACY_ACCOUNT_ID))
     logger.info("qoder BYOK 已取消接入 user=%s", _user_id(request))
     return qoder_byok_state(request)

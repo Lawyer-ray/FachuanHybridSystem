@@ -113,7 +113,7 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
             raise ValueError("简易送达: 无法进入文书详情页面")
 
         # 下载文书
-        files = self._download_documents_from_table(iframe)
+        files, failed_details = self._download_documents_from_table(iframe)
 
         if not files:
             self._save_page_state("jysd_no_documents")
@@ -123,8 +123,13 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
             "source": "jysd.10102368.com",
             "files": files,
             "downloaded_count": len(files),
-            "failed_count": 0,
-            "message": f"简易送达下载成功: {len(files)} 份",
+            "failed_count": len(failed_details),
+            "failed_details": failed_details,
+            "message": (
+                f"简易送达下载成功: {len(files)} 份"
+                if not failed_details
+                else f"简易送达下载完成: 成功 {len(files)} 份，失败 {len(failed_details)} 份"
+            ),
         }
 
     # ==================== 手机号管理 ====================
@@ -273,7 +278,7 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
     # ==================== 文书下载 ====================
 
-    def _download_documents_from_table(self, iframe: Any) -> list[str]:  # pragma: no cover
+    def _download_documents_from_table(self, iframe: Any) -> tuple[list[str], list[dict[str, str]]]:  # pragma: no cover
         """从文书详情页面的 el-table 表格中下载文书
 
         文书详情页面结构：
@@ -282,9 +287,13 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
         - 操作列有 <button class="el-button el-button--danger el-button--mini is-plain">下载</button>
 
         策略：逐行遍历，每行重新定位按钮，用 JS click 作为 Playwright click 的 fallback。
+
+        Returns:
+            (成功保存的文件路径列表, 失败明细列表)
         """
         page = as_sync_page(self.page)
         files: list[str] = []
+        failed_details: list[dict[str, str]] = []
 
         # 等待表格加载
         page.wait_for_timeout(3000)
@@ -302,6 +311,7 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
             logger.info("简易送达: 备选选择器找到 %d 行", total)
 
         for i in range(total):
+            doc_name = ""
             try:
                 # 每次重新获取 iframe（下载可能触发页面变化）
                 iframe = self._get_sifayun_iframe() or iframe
@@ -312,7 +322,6 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
                 row = rows.nth(i)
 
                 # 获取文书名称
-                doc_name = ""
                 try:
                     doc_name_cell = row.locator("td:nth-child(2) .cell")
                     if doc_name_cell.count() > 0:
@@ -330,14 +339,19 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
                 filepath = self._download_row_document(row, iframe, doc_name, i)
                 if filepath:
                     files.append(filepath)
+                else:
+                    failed_details.append(
+                        {"name": doc_name or f"第 {i + 1} 行", "error": "下载失败（所有策略均未获取到文件）"}
+                    )
 
                 # 下载间隔
                 page.wait_for_timeout(1500)
 
             except Exception as exc:
                 logger.warning("简易送达: 下载第 %d 个文书失败: %s", i + 1, exc)
+                failed_details.append({"name": doc_name or f"第 {i + 1} 行", "error": str(exc) or type(exc).__name__})
 
-        return files
+        return files, failed_details
 
     def _download_row_document(  # pragma: no cover
         self, row: Any, iframe: Any, doc_name: str, index: int
@@ -415,6 +429,19 @@ class JysdCourtScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
         safe_name = sanitize_upload_filename(self._safe_filename(filename))
         abs_path, rel_path = media_download_target(int(self.task.id), safe_name)
+        # 同一任务多行可能解析出同名文件（同名文书名称 / 相同 suggested_filename），
+        # save_as 会静默覆盖前一份内容；落点已存在时追加序号直到唯一。
+        if abs_path.exists():
+            stem, dot, suffix = safe_name.rpartition(".")
+            if not dot:
+                stem, suffix = safe_name, ""
+            counter = 2
+            while True:
+                candidate = f"{stem}_{counter}.{suffix}" if suffix else f"{stem}_{counter}"
+                abs_path, rel_path = media_download_target(int(self.task.id), candidate)
+                if not abs_path.exists():
+                    break
+                counter += 1
         download.save_as(str(abs_path))
         logger.info("简易送达: 下载成功: %s", rel_path)
         return rel_path

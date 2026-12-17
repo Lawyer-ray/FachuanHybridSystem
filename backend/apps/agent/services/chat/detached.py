@@ -71,6 +71,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from asgiref.sync import sync_to_async
+from django.core.exceptions import ValidationError
 from django.db import DatabaseError
 from django.utils import timezone
 
@@ -119,6 +120,19 @@ _DETACHED_ERRORS: tuple[type[BaseException], ...] = (
     ValueError,
     KeyError,
     TypeError,
+)
+
+#: 收尾落库（``finish`` / ``_pull_backend_result``）可预期的异常族。
+#:
+#: 收尾失败必须留日志，不能再被 ``contextlib.suppress(Exception)`` 吞掉；
+#: 未知异常不在此列，会照常上抛并由 :func:`_forget` 记日志。
+_FINISH_ERRORS: tuple[type[BaseException], ...] = (
+    *_DETACHED_ERRORS,
+    AttributeError,
+    DatabaseError,
+    ImportError,
+    LookupError,
+    ValidationError,
 )
 
 #: 仍在跑的 detached 任务（强引用，防止 GC 提前回收；同时是「有没有泄漏」的
@@ -379,8 +393,10 @@ class DetachedTurn:
     async def _run(self, events: AsyncGenerator[StreamFrame, None]) -> None:
         """后台消费到自然结束（或超时），然后正常收尾落库。"""
         self._live_handle = await self._live_snapshot()
+        drained_ok = False
         try:
             await asyncio.wait_for(self._drain(events), timeout=DETACHED_TIMEOUT_S)
+            drained_ok = True
         except TimeoutError:
             # 半截回答照样落库（status=error + truncated），只是不再等下去
             self.follow_ok = False
@@ -406,12 +422,28 @@ class DetachedTurn:
             self.error_kind = DETACHED_ERROR_KIND
             logger.exception("detached 续跑失败（只留日志）session=%s run=%s", self.session.pk, self.run_id)
         finally:
+            if not drained_ok:
+                # 未列入 ``_DETACHED_ERRORS`` 的异常（httpx.HTTPError / AttributeError /
+                # ValidationError…）会绕过上面的 except 直接进 finally：不在这里改口供，
+                # finish 会按 follow_ok 初值 True 把半截回答记成 ok / 无 truncated。
+                if not self.error_kind:
+                    self.error_kind = DETACHED_ERROR_KIND
+                    logger.warning(
+                        "detached 续跑异常结束（只留日志）session=%s run=%s",
+                        self.session.pk,
+                        self.run_id,
+                        exc_info=True,
+                    )
+                self.follow_ok = False
             with contextlib.suppress(Exception):
                 await events.aclose()
             with contextlib.suppress(Exception):
                 await self._release_live()
-            with contextlib.suppress(Exception):
+            try:
                 await self.finish(cancelled=False, follow_ok=self.follow_ok, error_kind=self.error_kind)
+            except _FINISH_ERRORS:
+                # 收尾失败不能静默：以前 suppress(Exception) 会把它吞得无影无踪。
+                logger.exception("detached 收尾落库失败 session=%s run=%s", self.session.pk, self.run_id)
 
     async def _drain(self, events: AsyncGenerator[StreamFrame, None]) -> None:
         """把转发流抽干（记账与逐帧落库都在流内部完成，这里只负责推进）。"""
@@ -596,14 +628,23 @@ class DetachedTurn:
         ``None``；水位 ``None``），不编造数据。
         """
         result_for = getattr(self.backend, "result_for", None)
-        result = result_for(self.run_id) if result_for is not None else None
+        try:
+            result = result_for(self.run_id) if result_for is not None else None
+        except _FINISH_ERRORS:
+            # 后端取收尾事实的代码抛错不能拖垮整次收尾（否则 AgentRun 与助手正文
+            # 都不会落库）：降级为缺省值并留 warning。
+            logger.warning("读取后端收尾事实失败（降级为缺省值）run=%s", self.run_id, exc_info=True)
+            result = None
         if result is None:
             return self.model, None, None
         # 实际用的模型与水位都要回写：SessionOut 如实回报（客户端不再传模型），
         # done 事件与 AgentRun 也要用同一个值（两处不一致会让成本对不上账）。
         used_model = result.model
         if used_model and used_model != self.session.llm_model:
-            await AgentSession.objects.filter(pk=self.session.pk).aupdate(llm_model=used_model)
+            try:
+                await AgentSession.objects.filter(pk=self.session.pk).aupdate(llm_model=used_model)
+            except DatabaseError:
+                logger.warning("回写会话模型失败（不影响收尾）session=%s", self.session_id, exc_info=True)
         return used_model, result.context_used, result.context_total
 
 

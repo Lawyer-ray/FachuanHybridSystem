@@ -36,7 +36,9 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from asgiref.sync import sync_to_async
 from django.apps import apps as django_apps
+from django.conf import settings
 from django.db.models import Q, QuerySet
 
 from apps.core.exceptions import ConflictError, NotFoundError, PermissionDenied, ValidationException
@@ -125,6 +127,62 @@ def _validated_scope(scope_origin: Any, scope_ref_id: Any) -> tuple[str, int | N
     return scope, ref_id
 
 
+def _org_access_for(user: Any) -> dict[str, Any] | None:
+    """当前用户的团队 / 授权可见范围（同步调用：经 ``sync_to_async`` 或已在同步线程）。
+
+    纯 JWT 请求的认证发生在视图期，``OrgAccessMiddleware`` 看不到用户，需在这里
+    补算（与 ``organization.middleware.get_or_compute_org_access`` 同口径）；
+    没有它 ``filter_queryset`` 会退化成「仅本人」，团队共享的案件 / 项目会被误拒。
+    """
+    from apps.organization.middleware import get_or_compute_org_access
+
+    return get_or_compute_org_access(user)
+
+
+def _scope_visible_to_user(scope: str, ref_id: int, user: Any) -> bool:
+    """``scope_ref_id`` 指向的实体是否存在且对该用户可见（同步 ORM）。
+
+    与 cases / contracts API 同口径（``CaseAccessPolicy.filter_queryset`` /
+    ``ContractAccessPolicy.filter_queryset``）：无权与不存在一律 False，调用方
+    统一报 400，不泄露实体是否存在。
+    """
+    org_access = _org_access_for(user)
+    perm_open_access = bool(getattr(settings, "PERM_OPEN_ACCESS", False))
+    if scope == AgentBot.ScopeOrigin.CASE:
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        Case = django_apps.get_model("cases", "Case")
+        visible = CaseAccessPolicy().filter_queryset(
+            Case.objects.filter(pk=ref_id),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
+        return bool(visible.exists())
+    from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+    Contract = django_apps.get_model("contracts", "Contract")
+    visible = ContractAccessPolicy().filter_queryset(
+        Contract.objects.filter(pk=ref_id),
+        user=user,
+        org_access=org_access,
+        perm_open_access=perm_open_access,
+    )
+    return bool(visible.exists())
+
+
+async def _ensure_scope_accessible(scope: str, ref_id: int, *, user: Any) -> None:
+    """``case`` / ``contract`` 范围必须指向当前用户可见的真实实体。
+
+    不校验的话，任意登录律师用自建 Bot 指定别人的 case/contract id，就能借
+    ``scope_title`` 读到案件名 / 委托人客户名（绕过 cases/contracts 的行级 ACL）。
+    """
+    if await sync_to_async(_scope_visible_to_user, thread_sensitive=True)(scope, ref_id, user):
+        return
+    label = "案件" if scope == AgentBot.ScopeOrigin.CASE else "项目"
+    raise ValidationException(message=f"{label}不存在或无权访问", errors={"scope_ref_id": ref_id})
+
+
 def _validated_approval_tier(value: Any) -> str:
     tier = _clean_text(value) or AgentBot.ApprovalTier.ASK_RISKY
     if tier not in AgentBot.ApprovalTier.values:
@@ -168,12 +226,16 @@ async def _visible_bot(bot_id: str, *, user_id: int) -> AgentBot:
     return bot
 
 
-async def annotate_scope_titles(bots: list[AgentBot]) -> list[AgentBot]:
+async def annotate_scope_titles(bots: list[AgentBot], *, user: Any = None) -> list[AgentBot]:
     """给 Bot 批量挂上 ``scope_title``（``BotOut`` 里那个展示名）。
 
     口径与 ``session_service.annotate_scope_names`` 一致：案件取 ``Case.name``，项目取
-    委托人客户名（无委托人回退 ``Contract.name``，实体已删回退 ``案件/合同 #id``），
+    委托人客户名（无委托人回退 ``Contract.name``，实体已删或无权限回退 ``案件/合同 #id``），
     ``global`` 为空串。两次 ``pk__in`` 批量查询，无 N+1。
+
+    案件 / 项目查询必须过与 cases / contracts API 同口径的行级 ACL（``user``）：
+    否则任意律师给自建 Bot 填一个别人的 id，就能从回执的 ``scope_title`` 读到案件名。
+    无权与不存在回退同一句 ``案件/合同 #id``，不构成存在性探针。
 
     为什么不直接复用那个函数：它注水的属性名是 ``scope_name``（会话契约），且
     ``session_service`` 已经 import 本模块（``parse_bot_id``），反过来 import 会成环。
@@ -196,25 +258,45 @@ async def annotate_scope_titles(bots: list[AgentBot]) -> list[AgentBot]:
     # 跨 app 延迟解析：agent 不静态依赖 cases/contracts（与 annotate_scope_names 同口径）
     Case = django_apps.get_model("cases", "Case")
     Contract = django_apps.get_model("contracts", "Contract")
+    org_access = await sync_to_async(_org_access_for, thread_sensitive=True)(user)
+    perm_open_access = bool(getattr(settings, "PERM_OPEN_ACCESS", False))
 
-    case_names: dict[int, str] = {
-        int(case_id): name async for case_id, name in Case.objects.filter(pk__in=case_ids).values_list("id", "name")
-    }
-    contract_names: dict[int, str] = {
-        int(contract_id): name
-        async for contract_id, name in Contract.objects.filter(pk__in=contract_ids).values_list("id", "name")
-    }
+    case_names: dict[int, str] = {}
+    if case_ids:
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        visible_cases = CaseAccessPolicy().filter_queryset(
+            Case.objects.filter(pk__in=case_ids),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
+        case_names = {int(case_id): name async for case_id, name in visible_cases.values_list("id", "name")}
+
+    contract_names: dict[int, str] = {}
     principal_names: dict[int, str] = {}
     if contract_ids:
-        ContractParty = django_apps.get_model("contracts", "ContractParty")
-        principals = (
-            ContractParty.objects.filter(contract_id__in=contract_ids, role="PRINCIPAL")
-            .order_by("contract_id", "id")
-            .values_list("contract_id", "client__name")
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        visible_contracts = ContractAccessPolicy().filter_queryset(
+            Contract.objects.filter(pk__in=contract_ids),
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
         )
-        async for contract_id, client_name in principals:
-            if client_name:
-                principal_names.setdefault(int(contract_id), client_name)
+        contract_names = {
+            int(contract_id): name async for contract_id, name in visible_contracts.values_list("id", "name")
+        }
+        if contract_names:
+            ContractParty = django_apps.get_model("contracts", "ContractParty")
+            principals = (
+                ContractParty.objects.filter(contract_id__in=list(contract_names), role="PRINCIPAL")
+                .order_by("contract_id", "id")
+                .values_list("contract_id", "client__name")
+            )
+            async for contract_id, client_name in principals:
+                if client_name:
+                    principal_names.setdefault(int(contract_id), client_name)
 
     for bot in bots:
         ref_id = bot.scope_ref_id
@@ -235,8 +317,8 @@ async def list_bots(*, user: Any) -> list[AgentBot]:
     """
     user_id = _user_id(user)
     if user_id is None:
-        return await annotate_scope_titles([bot async for bot in AgentBot.objects.filter(is_builtin=True)])
-    return await annotate_scope_titles([bot async for bot in _visible_query(user_id)])
+        return await annotate_scope_titles([bot async for bot in AgentBot.objects.filter(is_builtin=True)], user=user)
+    return await annotate_scope_titles([bot async for bot in _visible_query(user_id)], user=user)
 
 
 async def create_bot(payload: dict[str, Any], *, user: Any) -> AgentBot:
@@ -246,7 +328,8 @@ async def create_bot(payload: dict[str, Any], *, user: Any) -> AgentBot:
     后者就是当前用户——让客户端传只会多一条越权路径。
 
     Raises:
-        ValidationException: 名称为空 / 范围与范围 id 不搭配 / 审批档位或技能形状非法。
+        ValidationException: 名称为空 / 范围与范围 id 不搭配 / 范围实体不存在或无权访问 /
+            审批档位或技能形状非法。
         ConflictError: 同范围内已有同名 Bot。
     """
     user_id = _user_id(user)
@@ -255,6 +338,8 @@ async def create_bot(payload: dict[str, Any], *, user: Any) -> AgentBot:
 
     name = _validated_name(payload.get("name"))
     scope_origin, scope_ref_id = _validated_scope(payload.get("scope_origin"), payload.get("scope_ref_id"))
+    if scope_ref_id is not None:
+        await _ensure_scope_accessible(scope_origin, scope_ref_id, user=user)
     await _ensure_name_free(scope_origin=scope_origin, scope_ref_id=scope_ref_id, name=name)
 
     bot = await AgentBot.objects.acreate(
@@ -270,7 +355,7 @@ async def create_bot(payload: dict[str, Any], *, user: Any) -> AgentBot:
         owner_id=user_id,
     )
     # 回执与清单同形：前端拿到 POST 回执会直接替掉列表里那一行，空着就得显示「未命名」
-    await annotate_scope_titles([bot])
+    await annotate_scope_titles([bot], user=user)
     return bot
 
 
@@ -282,7 +367,7 @@ async def update_bot(bot_id: str, payload: dict[str, Any], *, user: Any) -> Agen
 
     Raises:
         ValidationException: 需要登录 / 内置 Bot 被要求改名称、范围、技能或指令 /
-            字段值非法。
+            范围实体不存在或无权访问 / 字段值非法。
         NotFoundError: Bot 不存在或对该用户不可见。
         PermissionDenied: 内置 Bot 且当前用户不是超管；或该行是所内共享只读模板
             （``owner IS NULL``）。
@@ -330,6 +415,8 @@ async def update_bot(bot_id: str, payload: dict[str, Any], *, user: Any) -> Agen
             changes.get("scope_origin", bot.scope_origin),
             changes.get("scope_ref_id", bot.scope_ref_id),
         )
+        if scope_ref_id is not None:
+            await _ensure_scope_accessible(scope_origin, scope_ref_id, user=user)
         changes["scope_origin"], changes["scope_ref_id"] = scope_origin, scope_ref_id
 
     if {"name", "scope_origin", "scope_ref_id"} & set(changes):
@@ -341,13 +428,13 @@ async def update_bot(bot_id: str, payload: dict[str, Any], *, user: Any) -> Agen
         )
 
     if not changes:
-        await annotate_scope_titles([bot])
+        await annotate_scope_titles([bot], user=user)
         return bot
     for field, value in changes.items():
         setattr(bot, field, value)
     # ``updated_at`` 是 auto_now：不进 update_fields 就不会刷新（Django 只对列出来的字段跑 pre_save）
     await bot.asave(update_fields=[*changes, "updated_at"])
-    await annotate_scope_titles([bot])
+    await annotate_scope_titles([bot], user=user)
     return bot
 
 

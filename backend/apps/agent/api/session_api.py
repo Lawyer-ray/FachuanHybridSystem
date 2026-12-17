@@ -631,22 +631,29 @@ async def compact_session_context(request: Any, session_id: str) -> CompactOut: 
     # 若该会话正在跑一轮对话，就变成两个进程同一 `--session-dir/--session-id` 互相覆盖
     # → 会话损坏（`live_sessions.py` 自己就在注释里禁止这件事）。这里直接 409，
     # 让前端提示「等当前回答结束再压缩」。
-    from ..services.live_sessions import get_live_registry
+    from ..services.live_sessions import SessionBusyError, get_live_registry
 
-    if await get_live_registry().is_live(session_id):
-        raise HttpError(409, "当前会话正在回答中，请等本轮结束后再压缩上下文")
-
-    # 懒加载：测试经 compact_service 模块属性打桩 compact_session，
-    # 顶层具名导入会在 import 时绑死真实函数，使桩静默失效。
-    from ..backends.base import BackendError
-    from ..services.compact_service import (
-        CompactBusyError,
-        CompactNotNeededError,
-        CompactUnsupportedError,
-        compact_session,
-    )
+    # N2 B019-636：原先「先 is_live 再调 compact」是 TOCTOU——检查与起进程之间能插入
+    # 新一轮对话，且压缩自身不占槽位。改用与对话同一把 register（锁内原子）抢占会话槽位，
+    # 并在 finally 注销：压缩期间新一轮对话/第二次压缩都会拿到 SessionBusyError / 409。
+    registry = get_live_registry()
+    compact_slot = object()
+    try:
+        await registry.register(session_id, compact_slot)
+    except SessionBusyError as exc:
+        raise HttpError(409, "当前会话正在回答中，请等本轮结束后再压缩上下文") from exc
 
     try:
+        # 懒加载：测试经 compact_service 模块属性打桩 compact_session，
+        # 顶层具名导入会在 import 时绑死真实函数，使桩静默失效。
+        from ..backends.base import BackendError
+        from ..services.compact_service import (
+            CompactBusyError,
+            CompactNotNeededError,
+            CompactUnsupportedError,
+            compact_session,
+        )
+
         return CompactOut(**await compact_session(session=session, user_id=_user_id(request)))
     except CompactNotNeededError:
         return CompactOut(compacted=False)
@@ -661,3 +668,5 @@ async def compact_session_context(request: Any, session_id: str) -> CompactOut: 
     except (PiError, BackendError) as exc:
         logger.error("手动压缩失败 session=%s: %s", session_id, exc)
         raise HttpError(502, "压缩失败，请稍后再试（详见服务端日志）") from exc
+    finally:
+        await registry.unregister(session_id, compact_slot)

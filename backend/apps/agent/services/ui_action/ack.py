@@ -80,6 +80,12 @@ PENDING_CAP = 20
 #: （``tests/ci/structure/test_exception_ratchet.py``）禁止扩大宽 except，
 #: 而这两处失败本来就该降级（与 ``event_bus._CACHE_ERRORS`` 同口径）。
 _CACHE_ERRORS: tuple[type[BaseException], ...] = (OSError, ValueError, TypeError, RuntimeError)
+try:  # pragma: no cover - redis 一定装了（RedisCache 依赖），这里只为类型收敛
+    from redis.exceptions import RedisError as _RedisError
+
+    _CACHE_ERRORS = (*_CACHE_ERRORS, _RedisError)
+except ImportError:  # pragma: no cover
+    pass
 
 
 class _UiAckWaiter:
@@ -302,13 +308,19 @@ _PENDING: dict[str, list[tuple[float, dict[str, Any]]]] = {}
 
 
 def _live_rows(session_id: str, now: float) -> list[tuple[float, dict[str, Any]]]:
-    """丢掉过期项并返回剩余；顺手清掉空会话，免得字典跟着会话数无限长大。"""
-    rows = [(stamp, ref) for stamp, ref in _PENDING.get(session_id, []) if now - stamp < PENDING_TTL]
-    if rows:
-        _PENDING[session_id] = rows
-    else:
-        _PENDING.pop(session_id, None)
-    return rows
+    """丢掉过期项并返回剩余；顺手清掉空会话，免得字典跟着会话数无限长大。
+
+    清理扫**全部**会话而不只是传入的 ``session_id``：超时动作登记进积压后，该会话若
+    不再有 UI 工具调用，就永远不会再被点名清理——只清当前键会让条目随会话数在常驻
+    进程里无限增长。
+    """
+    for sid in list(_PENDING):
+        rows = [(stamp, ref) for stamp, ref in _PENDING[sid] if now - stamp < PENDING_TTL]
+        if rows:
+            _PENDING[sid] = rows
+        else:
+            _PENDING.pop(sid, None)
+    return _PENDING.get(session_id, [])
 
 
 def push_pending(session_id: str, ref: dict[str, Any]) -> None:

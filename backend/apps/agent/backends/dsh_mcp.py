@@ -59,8 +59,11 @@ url / headers / toolCallTimeoutMs / failOnStartupError）。它在
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -123,20 +126,48 @@ def _quoted(value: str) -> str:
 
 
 def _write_private(path: Path, content: str) -> None:
-    """以 ``0600`` 原子写入（先写临时文件再 ``os.replace``）。
+    """以 ``0600`` 原子写入（唯一临时文件 → ``os.replace``）。
 
     为什么不用 ``path.write_text``：它是「按 umask 创建（通常 0644）→ 写内容」，
     在中间那一刻 token 对本机其他用户可读；而且内容写一半崩溃会留下半截 YAML，
     dsh 读到会启动失败。
+
+    为什么不能用固定的同目录 ``.tmp``：``dsh_home`` 按 user 共享，并发两轮
+    同时写会共用同一 tmp——一方 ``os.replace`` 后另一方再 replace 抛
+    ``FileNotFoundError``（被吞成返回 None → 该会话静默无工具）。用
+    ``tempfile.mkstemp`` 每次生成唯一临时文件，写完再 replace，失败清掉残余。
     """
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        os.fchmod(fd, 0o600)  # 旧文件可能已存在且权限更宽，显式收紧
-        os.write(fd, content.encode("utf-8"))
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        try:
+            os.fchmod(fd, 0o600)  # 旧文件可能已存在且权限更宽，显式收紧
+            data = content.encode("utf-8")
+            written = 0
+            while written < len(data):
+                written += os.write(fd, data[written:])
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def _patch_path(dsh_home: str, session_id: str) -> Path:
+    """本会话的 patch 路径：``session_id`` 非空时按摘要分目录，互不覆盖。
+
+    ``dsh_home`` 按 user 共享（``dsh_config.dsh_home_for``），而 patch 里带本会话
+    的 ``SESSION_HEADER``：固定写同一份时，同用户并发两轮会互相覆盖，先启动的
+    dsh 可能读到另一会话的 session_id → 审批卡投错会话。无 session_id（测试/
+    后台）仍用原来的固定路径。
+    """
+    root = Path(dsh_home) / PATCH_FILENAME
+    if not session_id:
+        return root
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
+    return Path(dsh_home) / "mcp-patches" / digest / PATCH_FILENAME
 
 
 #: 工具面分层开关（``off`` 一键回到全量）。与 MCP server 侧
@@ -257,12 +288,21 @@ def ensure_mcp_patch(dsh_home: str, *, user_token: str, session_id: str = "", wa
         # 明确的启动失败，比我们猜「是不是还在冷启动」更准。
         logger.warning("共享 MCP %s 当前不可连，dsh 启动时可能报插件激活失败", endpoint.url)
 
-    path = Path(dsh_home) / PATCH_FILENAME
+    root_path = Path(dsh_home) / PATCH_FILENAME
+    path = _patch_path(dsh_home, session_id)
+    body = patch_body(endpoint, token, session_id=session_id)
     try:
-        _write_private(path, patch_body(endpoint, token, session_id=session_id))
+        _write_private(path, body)
     except OSError:
         logger.warning("写入 dsh MCP patch 失败：%s（本会话无业务工具）", path, exc_info=True)
         return None
+    if path != root_path:
+        # 兼容仍按固定 PATCH_FILENAME 读取的验收入口（scripts/verify_dsh_mcp.py）；
+        # dsh 用的是上面的会话独立路径，这里的覆盖不会串到其它会话。
+        try:
+            _write_private(root_path, body)
+        except OSError:
+            logger.warning("更新兼容 dsh MCP patch 失败：%s（不影响本会话）", root_path, exc_info=True)
     # 只记长度，绝不记取值。
     logger.info("dsh MCP patch 已写入 %s（endpoint=%s token 长度=%s）", path, endpoint.url, len(token))
     return str(path)

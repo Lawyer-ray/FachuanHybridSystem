@@ -69,8 +69,9 @@ class Finding:
 #: 身份证 GB 11643：前 17 位加权求和后模 11 查校验码
 _ID_WEIGHTS: tuple[int, ...] = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
 _ID_CHECK_CODES = "10X98765432"
-#: 16-19 位数字串是身份证与银行卡的共同候选池；20 位以上不切片、不误判
-_DIGIT_RUN_RE = re.compile(r"(?<!\d)(?<![A-Za-z])\d{16,19}(?!\d)(?![A-Za-z])", re.ASCII)
+#: 16-19 位数字串是身份证与银行卡的共同候选池；18 位身份证末位可为 X（GB 11643
+#: 校验码），一并纳入候选。20 位以上不切片、不误判。
+_DIGIT_RUN_RE = re.compile(r"(?<!\d)(?<![A-Za-z])(?:\d{17}[0-9Xx]|\d{16,19})(?!\d)(?![A-Za-z])", re.ASCII)
 #: 手机号：11 位、1 开头、次位是现行号段 [3-9]
 _PHONE_RE = re.compile(r"(?<!\d)(?<![A-Za-z])1[3-9]\d{9}(?!\d)(?![A-Za-z])", re.ASCII)
 
@@ -212,7 +213,7 @@ def _scan_numeric_ids(field: str, text: str) -> list[Finding]:
         if _id_card_checksum_ok(raw):
             code, level = "id_card", HARD
             message = "疑似 18 位身份证号（GB 11643 校验位通过），请移除后再提交"
-        elif _luhn_ok(raw):
+        elif raw.isdigit() and _luhn_ok(raw):
             code, level = "bank_card", HARD
             message = f"疑似 {len(raw)} 位银行卡号（Luhn 校验通过），请移除后再提交"
         else:

@@ -106,8 +106,9 @@ class BaseScraper:
         self.task.started_at = timezone.now()
         _safe_save_task(self.task)
 
+        encrypted_config = self.task.config
         try:
-            # 解密配置中的敏感信息
+            # 解密配置中的敏感信息（仅内存使用：finally 前恢复原加密配置，避免明文写回 DB）
             if self.task.config:
                 self.task.config = self.security.decrypt_config(self.task.config)
 
@@ -145,6 +146,8 @@ class BaseScraper:
         finally:
             # 清理资源
             self._cleanup()
+            # 恢复原始加密配置：decrypt_config 返回副本并删去 *_encrypted 标记，不能整份写回 DB
+            self.task.config = encrypted_config
             self.task.finished_at = timezone.now()
             _safe_save_task(self.task)
 

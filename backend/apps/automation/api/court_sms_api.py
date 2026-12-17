@@ -39,6 +39,7 @@ from apps.automation.schemas import (
     CourtSMSSubmitIn,
     CourtSMSSubmitOut,
 )
+from apps.core.infrastructure.cache import CACHE_ERRORS
 
 logger = logging.getLogger("apps.automation")
 
@@ -182,7 +183,7 @@ def _device_rate_limit_ok(request: Any) -> bool:
         if cache.add(key, 1, 90):
             return True
         return int(cache.incr(key)) <= limit
-    except (ValueError, ConnectionError, OSError, NotImplementedError):
+    except CACHE_ERRORS:
         logger.warning("设备通道限流缓存不可用，本次放行（ip=%s）", ip, exc_info=True)
         return True
 

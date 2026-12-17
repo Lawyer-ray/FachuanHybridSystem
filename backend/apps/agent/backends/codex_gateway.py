@@ -26,8 +26,9 @@ codex 0.161 的 HTTP 客户端（reqwest）配置是
   由本进程按 token 查表注入。
 - **出网不带代理**：转发用 ``urllib`` 且显式 ``ProxyHandler({})``——这是整个模块
   存在的意义，绝不能继承宿主代理。
-- **透传**：只补 ``Authorization``，请求体与响应（含 SSE 流）一律原样搬运，
-  不改语义。codex 说 ``responses`` 协议，网关也支持 ``/v1/responses``（实测 200）。
+- **透传**：只补 ``Authorization``，请求体与响应（含 SSE 流）一律原样搬运、
+  不改语义；响应按块读多少转多少并立即 flush（不整包缓冲）。
+  codex 说 ``responses`` 协议，网关也支持 ``/v1/responses``（实测 200）。
 """
 
 from __future__ import annotations
@@ -47,8 +48,11 @@ logger = logging.getLogger(__name__)
 #: 只允许转发到网关的这几条路径（防止被当成通用代理）。
 ALLOWED_PREFIXES = ("/v1/responses", "/v1/chat/completions", "/v1/models")
 
-#: 上游超时（秒）。responses 是流式，但 urllib 读的是整包，给足。
+#: 上游超时（秒）：socket 单次读超时（流式响应持续有数据就不会触发）。
 UPSTREAM_TIMEOUT = 300.0
+
+#: 流式透传单次读取上限（字节）；``read1`` 有多少返回多少，不会攒满缓冲区。
+_STREAM_CHUNK_BYTES = 64 * 1024
 
 
 @dataclass
@@ -145,17 +149,26 @@ class _Handler(BaseHTTPRequestHandler):
             return
         url = urlunsplit((scheme, netloc, base_path + tail, "", ""))
         request = urllib.request.Request(url, data=payload, method="POST", headers=headers)  # noqa: S310 - scheme 已白名单
+        sent_headers = False
         try:
             with _OPENER.open(request, timeout=UPSTREAM_TIMEOUT) as upstream:
-                body = upstream.read()
                 self.send_response(upstream.status)
                 for key, value in upstream.headers.items():
                     if key.lower() in {"transfer-encoding", "content-length", "connection", "content-encoding"}:
                         continue
                     self.send_header(key, value)
-                self.send_header("content-length", str(len(body)))
+                # 逐块透传（SSE 依赖增量到达）；HTTP/1.1 无 Content-Length 用 chunked 定界。
+                self.send_header("transfer-encoding", "chunked")
                 self.end_headers()
-                self.wfile.write(body)
+                sent_headers = True
+                while True:
+                    chunk = upstream.read1(_STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
         except urllib.error.HTTPError as exc:
             body = exc.read()
             self.send_response(exc.code)
@@ -165,6 +178,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             logger.warning("codex proxy 转发失败：%s", exc)
+            if sent_headers:
+                # 响应头已发出，不能再写第二份状态行；断开连接让客户端看到截断。
+                self.close_connection = True
+                return
             self._fail(502, f"codex proxy upstream failed: {exc}")
 
 

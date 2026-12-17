@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any
+from urllib.parse import urlencode
 
 from apps.core.exceptions import ServiceUnavailableError
 
@@ -69,7 +70,8 @@ _CLICK_CONFIRM_JS = """
 
 def _build_url(key: DeliveryKey) -> str:
     """送达页地址（与短信里的链接同构：三个参数缺一个都打不开）。"""
-    return f"{DELIVERY_PAGE}?qdbh={key.qdbh}&sdbh={key.sdbh}&sdsin={key.sdsin}"
+    query = urlencode({"qdbh": key.qdbh, "sdbh": key.sdbh, "sdsin": key.sdsin})
+    return f"{DELIVERY_PAGE}?{query}"
 
 
 def _listen(captured: dict[str, Any]) -> Any:

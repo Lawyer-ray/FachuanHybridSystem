@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from django.conf import settings
+from django.db import transaction
 
 from apps.automation.models import CourtSMS
 from apps.core.services.storage_service import resolve_media_path
@@ -259,6 +260,7 @@ class CourtSMSDocumentReferenceService:  # pragma: no cover
     # 重命名后的引用同步（手动重命名 / 自动重命名两条路径共用）
     # ------------------------------------------------------------------
 
+    @transaction.atomic
     def sync_document_references(
         self,
         sms: CourtSMS,
@@ -274,6 +276,8 @@ class CourtSMSDocumentReferenceService:  # pragma: no cover
         2. ScraperTask.result 的 files / renamed_files
         3. CaseLog 附件
         4. CourtDocument.local_file_path（court_document_id 提供时）
+
+        四处写同一事务提交：任一处失败整体回滚，不留「部分引用新路径、部分旧路径」。
         """
         old_norm = self._normalize_path_like(old_path)
         new_norm = self._normalize_path_like(new_path)

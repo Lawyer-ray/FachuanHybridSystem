@@ -180,6 +180,7 @@ def normalize_questions(raw: Any) -> list[dict[str, Any]]:
         raise ValueError(f"一次最多问 {MAX_QUESTIONS} 个问题（收到 {len(raw)} 个）；有依赖关系的请分批问")
 
     out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for idx, item in enumerate(raw):
         if isinstance(item, str):
             item = {"question": item}
@@ -200,10 +201,20 @@ def normalize_questions(raw: Any) -> list[dict[str, Any]]:
                     if label:
                         options.append({"label": label, "description": str(opt.get("description") or "")})
 
+        qid = str(item.get("id") or f"q{idx + 1}")
+        if qid in seen_ids:
+            # 模型给的 id 重复时不能两题共用：答案按 id 回填会让两题读到同一份答案
+            suffix = idx + 1
+            qid = f"q{suffix}"
+            while qid in seen_ids:
+                suffix += 1
+                qid = f"q{suffix}"
+        seen_ids.add(qid)
+
         out.append(
             {
-                # id 由服务端定：模型给的 id 可能重复，而答案要靠它对齐
-                "id": str(item.get("id") or f"q{idx + 1}"),
+                # id 保留模型给的值（前端按它对齐），缺失或重复时由服务端补唯一 id
+                "id": qid,
                 "question": text,
                 "context": str(item.get("context") or ""),
                 "options": options,
@@ -302,6 +313,9 @@ async def ask_user(
     # 不阻塞、不报错，直接告诉模型「问不到」，让它按假设继续。
     # 这与审批的「挂起等离线决定」刻意不同——提问不是闸门，不该把任务挂死。
     if event is None or not (delivered or has_remote):
+        # 早退也必须回收等待者：register 在 publish 之前，漏掉 discard 会让 _events/_results
+        # 每条泄漏，且迟到的 submit_answer 还能对孤儿 waiter resolve 成功。
+        await _waiter.discard(question_id)
         record.status = AgentQuestion.Status.TIMED_OUT
         record.answered_at = timezone.now()
         await record.asave(update_fields=["status", "answered_at"])

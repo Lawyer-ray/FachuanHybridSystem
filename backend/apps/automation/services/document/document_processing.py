@@ -255,9 +255,9 @@ def process_uploaded_document(
 ) -> DocumentExtraction:
     """
     统一的上传文件处理接口：
-    1. 保存上传文件
+    1. 暂存上传文件
     2. 抽取可用文本 / 首图
-    3. 返回 DocumentExtraction 结果
+    3. 删除暂存文件（含抽取失败时），返回 DocumentExtraction 结果
 
     Args:
         upload: 上传的文件对象
@@ -268,5 +268,8 @@ def process_uploaded_document(
         DocumentExtraction对象
     """
     dest = save_uploaded_document(upload)
-    extraction = extract_document_content(dest.as_posix(), limit=limit, preview_page=preview_page)
-    return extraction
+    try:
+        return extract_document_content(dest.as_posix(), limit=limit, preview_page=preview_page)
+    finally:
+        # 原始上传件只是抽取中间产物，调用方只消费 text/image_url，抽取后立即清理避免无界遗留
+        dest.unlink(missing_ok=True)

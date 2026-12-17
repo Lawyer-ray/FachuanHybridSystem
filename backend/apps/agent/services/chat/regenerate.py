@@ -30,6 +30,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from asgiref.sync import sync_to_async
+from django.db import transaction
 from django.utils import timezone
 
 from ...models import AgentMessage, AgentSession
@@ -146,14 +148,15 @@ async def resolve_target(
     )
 
 
-async def mark_superseded(*, session: AgentSession, turn_no: int, lane: str) -> list[int]:
-    """把该轮**同栏**的回答与工具行标成「已被取代」，返回被标的消息 id。
+def _mark_superseded_sync(session_pk: int, turn_no: int, lane: str) -> list[int]:
+    """同步事务内完成「锁行 → 合并 metadata → 批量写回」，返回被标的消息 id。
 
-    幂等：重复点重生成不刷新 ``superseded_at``（否则"什么时候被取代"每次都变，
-    等于把审计时间戳变成"最后一次点击时间"）。
+    逐行 ``asave`` 既不是原子写（中途失败留下半取代状态）也没有锁住读-改-写
+    （并发两次重生成会同时读到「未取代」并互相覆盖 ``superseded_at``）。
+    ``select_for_update`` + ``atomic`` 把同栏行串行化：后到者看到已取代就跳过。
     """
     queryset = AgentMessage.objects.filter(
-        session=session,
+        session_id=session_pk,
         turn_no=turn_no,
         role__in=[AgentMessage.Role.ASSISTANT, AgentMessage.Role.TOOL],
     )
@@ -164,18 +167,29 @@ async def mark_superseded(*, session: AgentSession, turn_no: int, lane: str) -> 
         queryset = queryset.filter(agent_kind="")
 
     now = timezone.now().isoformat()
-    marked: list[int] = []
-    async for row in queryset.order_by("id"):
-        metadata = dict(row.metadata or {})
-        if metadata.get("superseded") is True:
-            continue
-        metadata["superseded"] = True
-        metadata["superseded_at"] = now
-        metadata["superseded_reason"] = REASON_REGENERATED
-        row.metadata = metadata
-        await row.asave(update_fields=["metadata"])
-        marked.append(row.pk)
-    return marked
+    changed: list[AgentMessage] = []
+    with transaction.atomic():
+        for row in queryset.select_for_update().order_by("id"):
+            metadata = dict(row.metadata or {})
+            if metadata.get("superseded") is True:
+                continue
+            metadata["superseded"] = True
+            metadata["superseded_at"] = now
+            metadata["superseded_reason"] = REASON_REGENERATED
+            row.metadata = metadata
+            changed.append(row)
+        if changed:
+            AgentMessage.objects.bulk_update(changed, ["metadata"])
+    return [row.pk for row in changed]
+
+
+async def mark_superseded(*, session: AgentSession, turn_no: int, lane: str) -> list[int]:
+    """把该轮**同栏**的回答与工具行标成「已被取代」，返回被标的消息 id。
+
+    幂等：重复点重生成不刷新 ``superseded_at``（否则"什么时候被取代"每次都变，
+    等于把审计时间戳变成"最后一次点击时间"）。
+    """
+    return await sync_to_async(_mark_superseded_sync, thread_sensitive=True)(session.pk, turn_no, lane)
 
 
 def continuation_prompt(prompt: str, prefix: str) -> str:

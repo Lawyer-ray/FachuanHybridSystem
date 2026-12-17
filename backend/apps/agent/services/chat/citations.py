@@ -342,6 +342,12 @@ def _salvage_prefix_objects(text: str, containers: Iterable[str]) -> list[dict[s
             brace = text.find("{", index)
             if brace < 0:
                 break
+            # 容器数组的 ``]`` 先于下一个 ``{`` 出现 → 本容器已读完，不能跨进
+            # 后面的容器：global_search 的 cases 读完再扫就会把 contracts 里的
+            # 合同也按 _case_hit 收进来（重复 + 种类错位，cite_no 整体前移）。
+            close = text.find("]", index)
+            if 0 <= close < brace:
+                break
             try:
                 obj, end = decoder.raw_decode(text, brace)
             except ValueError:

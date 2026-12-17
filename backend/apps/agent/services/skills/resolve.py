@@ -81,7 +81,10 @@ def list_visible_skills(*, user_id: int) -> list[dict]:
     entries = [
         entry for entry in candidates if entry.get("_row") is None or permissions.can_view(lawyer, entry["_row"])
     ]
-    winners = {entry["name"]: entry for entry in _cascade([e for e in entries if e["enabled"]])}
+    # 级联只在「本轮可交付」的条目里决胜：已归档个人 / 未发布共享即使权重更高，
+    # 也不进 ``resolve_for_user``，不能让它顶掉真正会被交付的低权重条目。
+    deliverable_entries = [e for e in entries if e["enabled"] and e.get("_deliverable", True)]
+    winners = {entry["name"]: entry for entry in _cascade(deliverable_entries)}
 
     result: list[dict] = []
     for entry in entries:
