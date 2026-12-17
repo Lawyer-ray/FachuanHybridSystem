@@ -237,9 +237,9 @@ function listCheckScripts() {
 
 /**
  * 列 docs/harness/tools/ 下的检查脚本。
- * docs/ 在 .gitignore 里（2026-12-09 审计 H-02 落地 check-known-reds.py 时正是因为
- * 没人扫这个目录，挂链在后续重做同一提交时被静默丢掉过）；目录不存在（干净 clone /
- * CI / 未植桩 worktree）时返回空，属正常。
+ * docs/harness 2026-12-17 起是私有子模块 FachuanDocs（目录不存在时返回空：公开
+ * clone / CI / 未植桩 worktree 属正常；2026-12-09 审计 H-02 落地 check-known-reds.py 时
+ * 正是因为没人扫这个目录，挂链在后续重做同一提交时被静默丢掉过）。
  */
 function listHarnessToolScripts() {
   const relDir = "docs/harness/tools";
