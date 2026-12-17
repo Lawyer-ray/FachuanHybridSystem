@@ -69,6 +69,9 @@ class DocxRevisionTool:
     ) -> bool:
         """在段落中定位原文，插入 <w:del> 和 <w:ins> 修订标记。
         先尝试单 run 匹配，失败则跨 run 匹配（空白容忍，见 _find_span）。
+
+        原文在段落现行文本里出现多处时拒绝落笔（返回 False）：光凭原文无法
+        判断律师选的是哪一处，改写第一处会落到错误位置（可见的错位修订）。
         """
         author = author or AUTHOR
         # S27-11（2026-11-23 二轮审计）：原实现用 UTC+8 的 _CST 取时刻，却按 "…Z"
@@ -76,6 +79,11 @@ class DocxRevisionTool:
         # Word 里显示成比真实时间晚 8 小时的「未来时间」，与客户端自己写的修订
         # 先后顺序还会颠倒。现在取真 UTC，与 Word 自身行为一致。
         date = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        current_text = visible_text(paragraph)
+        if _has_multiple_matches(current_text, original):
+            logger.warning("段落中原文出现多处，无法确定落笔位置: %s", original[:60])
+            return False
 
         # 尝试单 run 精确匹配
         for run in paragraph.runs:
@@ -88,7 +96,7 @@ class DocxRevisionTool:
         # 已带修订痕迹的段落里，现行文本在 w:ins 内（python-docx 的
         # paragraph.text 看不见）——统一走空白容忍的 _find_span + 现行文本
         # 序列（_content_runs），真实内容不同才算找不到
-        if _find_span(visible_text(paragraph), original) is None:
+        if _find_span(current_text, original) is None:
             logger.warning("未在段落中找到原文: %s", original[:60])
             return False
 
@@ -392,6 +400,33 @@ def _insert_at_original_position(
         next_sibling.addprevious(new_elem)
     elif parent is not None:
         parent.append(new_elem)
+
+
+def _has_multiple_matches(text: str, needle: str) -> bool:
+    """`needle` 在 `text` 中是否出现多处（逐字或去空白等价）。
+
+    与 `_find_span` 同口径：精确命中与空白容忍命中都算候选；超过一处就无法
+    从「选区文本」确定律师选的是哪一处，必须由律师把选区拉长到唯一。
+    """
+    if _count_occurrences(text, needle) > 1:
+        return True
+    stripped_needle = "".join(needle.split())
+    if not stripped_needle:
+        return False
+    stripped_text = "".join(ch for ch in text if not ch.isspace())
+    return _count_occurrences(stripped_text, stripped_needle) > 1
+
+
+def _count_occurrences(haystack: str, needle: str) -> int:
+    """`needle` 在 `haystack` 中的出现次数（含重叠；空 `needle` 为 0）。"""
+    if not needle:
+        return 0
+    count = 0
+    start = haystack.find(needle)
+    while start >= 0:
+        count += 1
+        start = haystack.find(needle, start + 1)
+    return count
 
 
 def _find_span(text: str, needle: str) -> tuple[int, int] | None:

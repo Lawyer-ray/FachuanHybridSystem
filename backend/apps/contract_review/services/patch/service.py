@@ -434,21 +434,51 @@ def _mark_applied(applied_ids: Sequence[str], merged_ids: Sequence[str], *, note
 
 __all__ = ["MTIME_TOLERANCE", "apply_patches", "collect_patch", "docx_full_text", "to_write_patch"]
 
+
 #: 同一份文件的应用必须串行：两个裁决几乎同时提交时，读 mtime → 写盘之间若被另一个
 #: 请求插入，两次都会通过校验，后写的整份覆盖先写的（文件级 last-write-wins）。
 #: 这里用按 ``(owner_kind, owner_id, subpath)`` 的进程内锁先兜住同进程并发；
 #: 跨进程（多 worker）仍需更外层的锁，已登记为待办（见计划文档 §20 同族）。
-_APPLY_LOCKS: dict[tuple[str, int, str], threading.Lock] = {}
+class _ApplyLockEntry:
+    """某个文件的进程内互斥锁，以及正在获取/持有它的请求数。"""
+
+    __slots__ = ("lock", "users")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.users = 0
+
+
+_APPLY_LOCKS: dict[tuple[str, int, str], _ApplyLockEntry] = {}
 _APPLY_LOCKS_GUARD = threading.Lock()
 
 
-def _apply_lock(key: tuple[str, int, str]) -> threading.Lock:
+def _apply_lock_key(key: tuple[str, int, str]) -> tuple[str, int, str]:
+    """锁键的 owner_kind 归一为小写：别名大小写必须落到同一把锁。"""
+    return (str(key[0]).strip().lower(), int(key[1]), key[2])
+
+
+@contextlib.contextmanager
+def _apply_lock(key: tuple[str, int, str]) -> Iterator[None]:
+    """按归一化文件键持锁；最后一个使用者退出即从表中移除（不留无界缓存）。"""
+    normalized = _apply_lock_key(key)
     with _APPLY_LOCKS_GUARD:
-        lock = _APPLY_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _APPLY_LOCKS[key] = lock
-        return lock
+        entry = _APPLY_LOCKS.get(normalized)
+        if entry is None:
+            entry = _ApplyLockEntry()
+            _APPLY_LOCKS[normalized] = entry
+        entry.users += 1
+    try:
+        entry.lock.acquire()
+        try:
+            yield
+        finally:
+            entry.lock.release()
+    finally:
+        with _APPLY_LOCKS_GUARD:
+            entry.users -= 1
+            if entry.users == 0 and _APPLY_LOCKS.get(normalized) is entry:
+                del _APPLY_LOCKS[normalized]
 
 
 @contextlib.contextmanager

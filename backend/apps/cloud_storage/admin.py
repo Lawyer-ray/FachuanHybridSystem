@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest
 from django.shortcuts import redirect
 from django.urls import reverse
@@ -242,6 +243,8 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def _start_auth_view(self, request: HttpRequest, object_id: int):  # type: ignore[no-untyped-def]  # pragma: no cover
         """POST endpoint: start OneDrive device code flow and redirect back to change form."""
+        if not self.has_change_permission(request):
+            raise PermissionDenied("启动云存储授权需要 change 权限")
         from .onedrive_provider import OAuthTokenManager
 
         if request.method != "POST":
@@ -294,6 +297,8 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def _start_dropbox_auth_view(self, request: HttpRequest, object_id: int):  # type: ignore[no-untyped-def]  # pragma: no cover
         """POST endpoint: start Dropbox device code flow and redirect back to change form."""
+        if not self.has_change_permission(request):
+            raise PermissionDenied("启动云存储授权需要 change 权限")
         if request.method != "POST":
             return redirect("admin:cloud_storage_cloudstorageaccount_change", object_id)
 
@@ -346,6 +351,8 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def _start_gdrive_auth_view(self, request: HttpRequest, object_id: int):  # type: ignore[no-untyped-def]  # pragma: no cover
         """POST endpoint: redirect admin user to Google OAuth2 consent page."""
+        if not self.has_change_permission(request):
+            raise PermissionDenied("启动云存储授权需要 change 权限")
         from .gdrive_oauth import build_authorization_url, sign_oauth_state
 
         if request.method != "POST":
@@ -368,6 +375,8 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def _test_connection_view(self, request: HttpRequest, object_id: int):  # type: ignore[no-untyped-def]  # pragma: no cover
         """POST endpoint: probe connectivity and (for Google Drive) show storage quota."""
+        if not self.has_change_permission(request):
+            raise PermissionDenied("测试云存储连接需要 change 权限")
         from googleapiclient.errors import HttpError
 
         from .backup_service import probe_account_connection
@@ -415,11 +424,11 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
                 extra_context["show_onedrive_auth"] = is_onedrive
                 extra_context["onedrive_account_id"] = object_id
                 extra_context["onedrive_pending"] = is_onedrive and (
-                    object_id in _pending_auth or (obj.onedrive_pending_device_code and not obj.onedrive_refresh_token)
+                    obj.pk in _pending_auth or (obj.onedrive_pending_device_code and not obj.onedrive_refresh_token)
                 )
                 extra_context["onedrive_authorized"] = is_onedrive and bool(obj.onedrive_refresh_token)
-                if is_onedrive and object_id in _pending_auth:
-                    pending = _pending_auth[object_id]
+                if is_onedrive and obj.pk in _pending_auth:
+                    pending = _pending_auth[obj.pk]
                     extra_context["onedrive_device_code"] = pending.get("user_code", "")
                     extra_context["onedrive_verification_uri"] = pending.get("verification_uri", "")
                 elif is_onedrive and obj.onedrive_pending_device_code and not obj.onedrive_refresh_token:
@@ -430,11 +439,11 @@ class CloudStorageAccountAdmin(admin.ModelAdmin):  # pragma: no cover
                 extra_context["show_dropbox_auth"] = is_dropbox
                 extra_context["dropbox_account_id"] = object_id
                 extra_context["dropbox_pending"] = is_dropbox and (
-                    object_id in _pending_auth or (obj.dropbox_pending_device_code and not obj.dropbox_refresh_token)
+                    obj.pk in _pending_auth or (obj.dropbox_pending_device_code and not obj.dropbox_refresh_token)
                 )
                 extra_context["dropbox_authorized"] = is_dropbox and bool(obj.dropbox_refresh_token)
-                if is_dropbox and object_id in _pending_auth:
-                    pending = _pending_auth[object_id]
+                if is_dropbox and obj.pk in _pending_auth:
+                    pending = _pending_auth[obj.pk]
                     extra_context["dropbox_device_code"] = pending.get("user_code", "")
                     extra_context["dropbox_verification_uri"] = pending.get("verification_uri", "")
                 elif is_dropbox and obj.dropbox_pending_device_code and not obj.dropbox_refresh_token:

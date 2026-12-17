@@ -27,35 +27,45 @@ def _local_tag(element: Any) -> str:  # type: ignore[no-untyped-def]
     return tag.split("}")[-1] if "}" in tag else tag
 
 
-def _parse_webdav_properties(propstat: Any) -> tuple[bool, int, float]:  # type: ignore[no-untyped-def]
-    """从 <propstat> 元素提取 (is_dir, size, modified)。
+def _propstat_status_ok(propstat: Any) -> bool:
+    """仅接受 2xx 状态的 propstat（缺 <status> 视为可用，兼容简化响应）。"""
+    for child in propstat:
+        if _local_tag(child) != "status":
+            continue
+        parts = (child.text or "").strip().split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            return 200 <= int(parts[1]) < 300
+        return True
+    return True
 
-    原始代码在 _parse_propfind_response 中有 4 层 for + 4 层 if（最深 8 层）。
-    此函数将 propstat 内部解析收拢到一处，调用方只需 2 层嵌套。
+
+def _parse_webdav_properties(propstat: Any) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+    """从 <propstat> 元素提取该 propstat 实际给出的属性 {is_dir, size, modified}。
+
+    仅返回实际出现的属性，调用方按 propstat 合并，避免 404/403 propstat
+    缺属性时的默认值把 200 propstat 的真值冲掉。
     """
-    is_dir = False
-    size = 0
-    modified = 0.0
+    props: dict[str, Any] = {}
     for prop_node in propstat:
         if _local_tag(prop_node) != "prop":
             continue
         for p in prop_node:
             p_tag = _local_tag(p)
             if p_tag == "resourcetype":
-                is_dir = any(_local_tag(c) == "collection" for c in p.iter())
+                props["is_dir"] = any(_local_tag(c) == "collection" for c in p.iter())
             elif p_tag == "getcontentlength":
                 try:
-                    size = int(p.text or "0")
+                    props["size"] = int(p.text or "0")
                 except ValueError:
-                    size = 0
+                    props["size"] = 0
             elif p_tag == "getlastmodified":
                 try:
                     from email.utils import parsedate_to_datetime
 
-                    modified = parsedate_to_datetime(p.text or "").timestamp()
+                    props["modified"] = parsedate_to_datetime(p.text or "").timestamp()
                 except (ValueError, TypeError):
-                    modified = 0.0
-    return is_dir, size, modified
+                    props["modified"] = 0.0
+    return props
 
 
 @dataclass
@@ -145,7 +155,8 @@ class WebDAVProvider(_RecursiveWalkMixin):  # pragma: no cover
     def _full_path(self, path: str) -> str:
         """Build absolute WebDAV path from a relative path (no trailing slash)."""
         clean = path.strip("/")
-        parts = [p for p in (self._root, clean) if p]
+        root = self._root.strip("/")
+        parts = [p for p in (root, clean) if p]
         return "/" + "/".join(parts)
 
     def _url(self, path: str) -> str:
@@ -246,8 +257,16 @@ class WebDAVProvider(_RecursiveWalkMixin):  # pragma: no cover
                 if tag == "href":
                     href = urllib.parse.unquote(child.text or "")
                 elif tag == "propstat":
+                    if not _propstat_status_ok(child):
+                        continue
                     saw_propstat = True
-                    is_dir, size, modified = _parse_webdav_properties(child)
+                    prop_values = _parse_webdav_properties(child)
+                    if "is_dir" in prop_values:
+                        is_dir = prop_values["is_dir"]
+                    if "size" in prop_values:
+                        size = prop_values["size"]
+                    if "modified" in prop_values:
+                        modified = prop_values["modified"]
 
             # 每条 response 只在 child 循环结束后构造一次条目：
             # 之前的写法把 append 放在 child 循环体内，导致同一 response
@@ -267,7 +286,8 @@ class WebDAVProvider(_RecursiveWalkMixin):  # pragma: no cover
             # Compute relative path from base
             rel_path = href_clean
             if base_href and rel_path.startswith(base_href):
-                rel_path = rel_path[len(base_href) :].lstrip("/")
+                rel_path = rel_path[len(base_href) :]
+            rel_path = rel_path.lstrip("/")
 
             results.append(
                 CloudFileInfo(

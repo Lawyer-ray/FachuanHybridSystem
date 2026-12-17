@@ -68,6 +68,7 @@ class CloudFolderScanner:
     def __init__(self, provider: CloudStorageProvider, root_path: str) -> None:
         self._provider = provider
         self._root = root_path.rstrip("/")
+        self._absolute_root = root_path.startswith("/")
 
     def collect_pdf_files(self) -> list[ScannedFile]:
         """Recursively collect all PDF files from the bound folder."""
@@ -75,14 +76,15 @@ class CloudFolderScanner:
         for dirpath, _subdirs, files in self._provider.walk(self._root):
             for f in files:
                 if f.name.lower().endswith(".pdf"):
-                    # Build full relative path from scan root
-                    if dirpath == self._root:
-                        rel_path = f.name
-                    else:
-                        rel_path = dirpath[len(self._root) :].lstrip("/") + "/" + f.name
+                    # 保留扫描根前缀：read_file_bytes / 导入链路都按 provider 根相对路径读取，
+                    # 改写成扫描根相对路径会在扫描根非 provider 根时 404 或读到根下同名错误文件。
+                    dir_part = dirpath.strip("/")
+                    provider_path = f"{dir_part}/{f.name}" if dir_part and dir_part != "." else f.name
+                    if self._absolute_root:
+                        provider_path = f"/{provider_path}"
                     full_info = CloudFileInfo(
                         name=f.name,
-                        path=rel_path,
+                        path=provider_path,
                         is_dir=f.is_dir,
                         size=f.size,
                         modified_at=f.modified_at,

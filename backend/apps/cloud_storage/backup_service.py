@@ -361,7 +361,6 @@ def upload_backups_to_account(
                 if not src.is_file():
                     raise FileNotFoundError(f"待备份文件不存在: {src}")
                 category = resolve_backup_category(src.name)
-                touched_categories.add(category)
 
                 upload_src = src
                 remote_name = src.name
@@ -387,6 +386,7 @@ def upload_backups_to_account(
                             skipped=True,
                         )
                     )
+                    touched_categories.add(category)
                     continue
 
                 if not dry_run:
@@ -398,6 +398,9 @@ def upload_backups_to_account(
                             BackupUploadFailure(local_path=str(src), remote_path=remote_path, reason=problem)
                         )
                         continue
+                # 上传后校验失败的对象仍留在云端，不计入本轮触及的 category：
+                # 否则云端已满 keep_count 时它会按最新 modified_at 占位，把最旧的完好备份剪掉。
+                touched_categories.add(category)
                 report.uploaded.append(
                     BackupUploadItem(
                         local_path=str(src),
