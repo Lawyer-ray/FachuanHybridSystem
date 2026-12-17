@@ -29,6 +29,15 @@ from .choices import (
 
 logger = logging.getLogger(__name__)
 
+# 匹配相关但 signals._get_tracked_fields 未覆盖的字段：变更时仍须审计并失效匹配缓存
+_MATCHING_TRACKED_FIELDS: tuple[str, ...] = (
+    "legal_statuses",
+    "legal_status_match_mode",
+    "applicable_institutions",
+    "folder_slot",
+    "archive_sub_type",
+)
+
 if TYPE_CHECKING:
     from django.db.models.fields.related_descriptors import RelatedManager
 
@@ -249,9 +258,20 @@ class DocumentTemplate(LifecycleModel):
                 _create_audit_log,
                 _get_changes_from_lifecycle,
                 _invalidate_template_matching_cache,
+                _serialize_value,
             )
 
             changes = _get_changes_from_lifecycle(self, self.__class__)
+            for field in _MATCHING_TRACKED_FIELDS:
+                if field in changes:
+                    continue
+                lookup = "folder_slot_id" if field == "folder_slot" else field
+                if not self.has_changed(lookup):
+                    continue
+                old_serialized = _serialize_value(self.initial_value(lookup))
+                new_serialized = _serialize_value(getattr(self, lookup, None))
+                if old_serialized != new_serialized:
+                    changes[field] = {"old": old_serialized, "new": new_serialized}
             if not changes:
                 return
 

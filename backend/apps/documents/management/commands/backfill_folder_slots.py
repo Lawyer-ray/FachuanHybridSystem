@@ -2,7 +2,7 @@
 槽位体系回填命令
 
 一次性把存量数据接入槽位体系（幂等，可重复执行）：
-1. 种子槽位词表（FolderSlot，update_or_create，不改既有名称）
+1. 种子槽位词表（FolderSlot，get_or_create，不改既有名称）
 2. 回填文件夹模板 structure 节点的 kind（按「去序号名称 → 槽位名」匹配，不覆盖已有 kind）
 3. 回填文书模板的 folder_slot（按绑定节点上的 kind 汇总，名称子串决胜）
 
@@ -84,7 +84,7 @@ _SEQ_PREFIX_RE = re.compile(r"^\d+[-—.]?\s*")
 @dataclass
 class SeedStats:
     created: int = 0
-    updated: int = 0
+    existing: int = 0
 
 
 @dataclass
@@ -134,17 +134,20 @@ class Command(BaseCommand):
         stats = SeedStats()
         for seed in SEED_SLOTS:
             if dry_run:
-                if not FolderSlot.objects.filter(key=seed["key"]).exists():
+                if FolderSlot.objects.filter(key=seed["key"]).exists():
+                    stats.existing += 1
+                else:
                     stats.created += 1
                 continue
-            _, was_created = FolderSlot.objects.update_or_create(
+            # 只在缺失时落种子，不覆盖管理员在 Admin 里改过的名称/说明/分类
+            _, was_created = FolderSlot.objects.get_or_create(
                 key=seed["key"],
                 defaults={"name": seed["name"], "description": seed["description"], "category": seed["category"]},
             )
             if was_created:
                 stats.created += 1
             else:
-                stats.updated += 1
+                stats.existing += 1
         return stats
 
     # ------------------------------------------------------------------
@@ -269,7 +272,7 @@ class Command(BaseCommand):
         dry_run: bool,
     ) -> None:
         mode = "（dry-run，未实际修改）" if dry_run else ""
-        self.stdout.write(f"\n[1] 槽位词表{mode}：新建 {slot_stats.created}，更新 {slot_stats.updated}")
+        self.stdout.write(f"\n[1] 槽位词表{mode}：新建 {slot_stats.created}，已有 {slot_stats.existing}")
         self.stdout.write(
             f"[2] 节点 kind{mode}：{kind_stats.templates_touched} 个模板共标记 {kind_stats.tagged} 个节点"
         )

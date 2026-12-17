@@ -111,6 +111,12 @@ class AuthorizationMaterialGenerationService:
         return content, filename
 
     def generate_power_of_attorney_combined_document(self, case_id: int, client_ids: list[int]) -> tuple[bytes, str]:
+        if not client_ids:
+            raise ValidationException(
+                message="请至少选择一个委托人",
+                code="NO_CLIENTS_SELECTED",
+                errors={"case_id": str(case_id)},
+            )
         case = self._get_case(case_id)
 
         selected_clients: list[Any] = []
@@ -329,7 +335,7 @@ class AuthorizationMaterialGenerationService:
             try:
                 with license_field.open("rb") as f:
                     zf.writestr(arc_name, f.read())
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OSError):
                 logger.exception("authorization_material_generation_service._zip_add_entrust_docs: 读取律师执业证失败")
                 missing_lines.append(f"缺少{lawyer_name}的律师执业证")
 
