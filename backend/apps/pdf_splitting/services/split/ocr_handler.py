@@ -25,6 +25,7 @@ from apps.pdf_splitting.services.heartbeat import heartbeat_block
 
 from .clip_frame import clip_rect_for_page
 from .dual_engine import normalize_paddleocr_vl_blocks
+from .limiter import global_limiter, ocr_workers_cap
 from .pixmap_limits import safe_get_pixmap
 from .split_models import OCRPageResult, OCRRuntimeProfile
 
@@ -265,6 +266,27 @@ def _ocr_pages_worker(
     budget: OCRStageBudget | None = None,
     heartbeat: Callable[[], None] | None = None,
 ) -> list[OCRPageResult]:  # pragma: no cover
+    """持一把进程级并发闸，再跑一个分片（闸见 ``limiter.py``，如实为渲染 / 上云）。"""
+    with global_limiter().slot():
+        return _ocr_pages_chunk(
+            pdf_path=pdf_path,
+            page_numbers=page_numbers,
+            use_v5=use_v5,
+            dpi=dpi,
+            budget=budget,
+            heartbeat=heartbeat,
+        )
+
+
+def _ocr_pages_chunk(
+    *,
+    pdf_path: str,
+    page_numbers: list[int],
+    use_v5: bool,
+    dpi: int,
+    budget: OCRStageBudget | None = None,
+    heartbeat: Callable[[], None] | None = None,
+) -> list[OCRPageResult]:  # pragma: no cover
     """线程池的一个分片：逐页渲染 + 云端识别，**每页前后都刷心跳**。
 
     ## 心跳为何要在这里刷（2026-11-20 事故）
@@ -418,22 +440,24 @@ class OCRHandler:
         返回 ``{"text": ..., "blocks": [...]}``；识别不出内容返回 None。块坐标已从
         裁剪图换算回整页千分比，调用方可以直接并进该页的版面。
         """
-        try:
-            with fitz.open(pdf_path) as doc:
-                page = doc.load_page(page_no - 1)
-                normalized = [value / _VL_LAYOUT_SIDE for value in region]
-                clip = clip_rect_for_page(page, normalized)
-                pix = safe_get_pixmap(
-                    page,
-                    matrix=fitz.Matrix(runtime_profile.dpi / 72, runtime_profile.dpi / 72),
-                    clip=clip,
-                )
-                image_bytes = pix.tobytes("png")
-        except Exception:
-            logger.exception("pdf_split_rescue_render_failed", extra={"page_no": page_no})
-            return None
+        # 渲染 + 云端识别一趟，同样占一个进程级并发 slot（与逐页 OCR / 云端批共用上限）。
+        with global_limiter().slot():
+            try:
+                with fitz.open(pdf_path) as doc:
+                    page = doc.load_page(page_no - 1)
+                    normalized = [value / _VL_LAYOUT_SIDE for value in region]
+                    clip = clip_rect_for_page(page, normalized)
+                    pix = safe_get_pixmap(
+                        page,
+                        matrix=fitz.Matrix(runtime_profile.dpi / 72, runtime_profile.dpi / 72),
+                        clip=clip,
+                    )
+                    image_bytes = pix.tobytes("png")
+            except Exception:
+                logger.exception("pdf_split_rescue_render_failed", extra={"page_no": page_no})
+                return None
 
-        text, layout = _recognize_page(OCRService(use_v5=runtime_profile.use_v5), image_bytes, page_no=page_no)
+            text, layout = _recognize_page(OCRService(use_v5=runtime_profile.use_v5), image_bytes, page_no=page_no)
         if not text.strip():
             return None
         # 无版面（本地引擎）时整块文字就是整个裁剪图：坐标记裁剪图自己的千分比，
@@ -444,26 +468,33 @@ class OCRHandler:
         return {"text": text, "blocks": _rescale_region_blocks(blocks, region=region)}
 
     def resolve_runtime_profile(self, profile_key: str) -> OCRRuntimeProfile:
+        """三个 OCR 档位；线程数另外受 ``PDF_SPLIT_OCR_WORKERS_CAP``（默认 4）夹取。
+
+        为什么要部署级夹取：档位线程数是「识别质量/速度」的选择，不应该是
+        「这台机器能开多少并发」的选择——fast 档的 6 线程会把单个 Q worker
+        进程的渲染与出网连接数顶上去（见 ``limiter.py``）。夹取只降不升。
+        """
         normalized = str(profile_key or "").strip().lower()
         cpu = max(1, os.cpu_count() or 1)
+        workers_cap = ocr_workers_cap()
         profiles: dict[str, OCRRuntimeProfile] = {
             PdfSplitOcrProfile.FAST: OCRRuntimeProfile(
                 key=PdfSplitOcrProfile.FAST,
                 use_v5=False,
                 dpi=140,
-                workers=min(6, cpu),
+                workers=min(6, cpu, workers_cap),
             ),
             PdfSplitOcrProfile.BALANCED: OCRRuntimeProfile(
                 key=PdfSplitOcrProfile.BALANCED,
                 use_v5=True,
                 dpi=200,
-                workers=min(3, cpu),
+                workers=min(3, cpu, workers_cap),
             ),
             PdfSplitOcrProfile.ACCURATE: OCRRuntimeProfile(
                 key=PdfSplitOcrProfile.ACCURATE,
                 use_v5=True,
                 dpi=220,
-                workers=min(2, cpu),
+                workers=min(2, cpu, workers_cap),
             ),
         }
         return profiles.get(normalized, profiles[PdfSplitOcrProfile.BALANCED])
