@@ -7,16 +7,37 @@ _sorted_groups, _build_group_order_map.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 
+from apps.cases.models import CaseParty
 from apps.cases.services.material.case_material_query_service import CaseMaterialQueryService
 
 
 def _make_service(case_service=None):
     svc = CaseMaterialQueryService(case_service=case_service or MagicMock())
+    return svc
+
+
+@contextmanager
+def _patch_case_access() -> Iterator[tuple[MagicMock, MagicMock]]:
+    """打桩「案件存在 + ACL 通过」（材料页的 ACL 走 CaseAccessPolicy，不走 get_case）。"""
+    with (
+        patch("apps.cases.services.material.case_material_query_service.Case") as MockCase,
+        patch("apps.cases.services.case.case_access_policy.CaseAccessPolicy") as MockPolicy,
+    ):
+        MockCase.objects.filter.return_value.exists.return_value = True
+        yield MockCase, MockPolicy
+
+
+def _stub_view_case_relations(svc, *, parties=(), authorities=()):
+    """打桩材料页读到的两条窄查询：当事人诉讼地位、审理机构。"""
+    svc._party_legal_statuses = MagicMock(return_value=list(parties))
+    svc._supervising_authorities = MagicMock(return_value=list(authorities))
     return svc
 
 
@@ -69,7 +90,6 @@ class TestGetMaterialTypesByCategory:
 class TestListBindCandidates:
     def test_basic_flow(self):
         svc = _make_service()
-        svc._case_service.get_case.return_value = MagicMock()
 
         mock_att = MagicMock()
         mock_att.id = 10
@@ -96,7 +116,10 @@ class TestListBindCandidates:
         qs.__bool__ = MagicMock(return_value=True)
         qs.__len__ = MagicMock(return_value=1)
 
-        with patch("apps.cases.services.material.case_material_query_service.CaseLogAttachment") as MockCLA:
+        with (
+            _patch_case_access(),
+            patch("apps.cases.services.material.case_material_query_service.CaseLogAttachment") as MockCLA,
+        ):
             MockCLA.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs
             result = svc.list_bind_candidates(case_id=1)
 
@@ -106,7 +129,6 @@ class TestListBindCandidates:
 
     def test_no_material(self):
         svc = _make_service()
-        svc._case_service.get_case.return_value = MagicMock()
 
         mock_att = MagicMock()
         mock_att.id = 10
@@ -124,7 +146,10 @@ class TestListBindCandidates:
         qs.__bool__ = MagicMock(return_value=True)
         qs.__len__ = MagicMock(return_value=1)
 
-        with patch("apps.cases.services.material.case_material_query_service.CaseLogAttachment") as MockCLA:
+        with (
+            _patch_case_access(),
+            patch("apps.cases.services.material.case_material_query_service.CaseLogAttachment") as MockCLA,
+        ):
             MockCLA.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs
             result = svc.list_bind_candidates(case_id=1)
 
@@ -133,7 +158,6 @@ class TestListBindCandidates:
 
     def test_empty_filename_fallback(self):
         svc = _make_service()
-        svc._case_service.get_case.return_value = MagicMock()
 
         mock_att = MagicMock()
         mock_att.id = 10
@@ -149,7 +173,10 @@ class TestListBindCandidates:
         qs = MagicMock()
         qs.__iter__ = MagicMock(return_value=iter([mock_att]))
 
-        with patch("apps.cases.services.material.case_material_query_service.CaseLogAttachment") as MockCLA:
+        with (
+            _patch_case_access(),
+            patch("apps.cases.services.material.case_material_query_service.CaseLogAttachment") as MockCLA,
+        ):
             MockCLA.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs
             result = svc.list_bind_candidates(case_id=1)
 
@@ -271,29 +298,38 @@ class TestMaterialItemPayload:
 # ── get_case_materials_view ────────────────────────────────────────────
 
 
+def _material_qs(items):
+    qs_mock = MagicMock()
+    qs_mock.__iter__ = MagicMock(return_value=iter(items))
+    return qs_mock
+
+
+def _make_material(**overrides):
+    m = MagicMock()
+    m.id = overrides.get("id", 1)
+    m.category = overrides.get("category", "party")
+    m.side = overrides.get("side", "our")
+    m.type_id = overrides.get("type_id", 10)
+    m.type_name = overrides.get("type_name", "合同")
+    m.supervising_authority_id = overrides.get("supervising_authority_id")
+    m.source_attachment = None
+    m.source_attachment_id = None
+    m.parties.all.return_value = []
+    return m
+
+
 class TestCaseMaterialsView:
     def test_basic_view(self):
-        svc = _make_service()
-        case = MagicMock()
-        case.id = 1
-        case.parties.select_related.return_value.all.return_value = []
-        case.supervising_authorities.all.return_value = []
-
-        # Empty materials
-        qs_mock = MagicMock()
-        qs_mock.__iter__ = MagicMock(return_value=iter([]))
-
-        group_order_qs = MagicMock()
-        group_order_qs.__iter__ = MagicMock(return_value=iter([]))
-
+        svc = _stub_view_case_relations(_make_service())
         with (
+            _patch_case_access(),
             patch("apps.cases.services.material.case_material_query_service.CaseMaterial") as MockCM,
             patch("apps.cases.services.material.case_material_query_service.CaseMaterialGroupOrder") as MockGQ,
         ):
-            svc._case_service.get_case.return_value = case
-            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
-            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = group_order_qs
-
+            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = _material_qs(
+                []
+            )
+            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = _material_qs([])
             result = svc.get_case_materials_view(case_id=1, user=None, org_access=None, perm_open_access=False)
 
         assert result["case_id"] == 1
@@ -301,36 +337,16 @@ class TestCaseMaterialsView:
         assert result["non_party"] == []
 
     def test_party_materials_grouped(self):
-        svc = _make_service()
-        case = MagicMock()
-        case.id = 1
-        case.parties.select_related.return_value.all.return_value = []
-        case.supervising_authorities.all.return_value = []
-
-        m = MagicMock()
-        m.id = 1
-        m.category = "party"
-        m.side = "our"
-        m.type_id = 10
-        m.type_name = "合同"
-        m.source_attachment = None
-        m.source_attachment_id = None
-        m.parties.all.return_value = []
-
-        qs_mock = MagicMock()
-        qs_mock.__iter__ = MagicMock(return_value=iter([m]))
-
-        group_order_qs = MagicMock()
-        group_order_qs.__iter__ = MagicMock(return_value=iter([]))
-
+        svc = _stub_view_case_relations(_make_service())
         with (
+            _patch_case_access(),
             patch("apps.cases.services.material.case_material_query_service.CaseMaterial") as MockCM,
             patch("apps.cases.services.material.case_material_query_service.CaseMaterialGroupOrder") as MockGQ,
         ):
-            svc._case_service.get_case.return_value = case
-            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
-            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = group_order_qs
-
+            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = _material_qs(
+                [_make_material()]
+            )
+            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = _material_qs([])
             result = svc.get_case_materials_view(case_id=1)
 
         assert len(result["party"]["our"]["groups"]) == 1
@@ -338,139 +354,70 @@ class TestCaseMaterialsView:
 
     def test_non_party_materials(self):
         svc = _make_service()
-        case = MagicMock()
-        case.id = 1
-        case.parties.select_related.return_value.all.return_value = []
-
         auth = MagicMock()
         auth.id = 5
         auth.__str__ = MagicMock(return_value="天河法院")
-        case.supervising_authorities.all.return_value = [auth]
-
-        m = MagicMock()
-        m.id = 2
-        m.category = "non_party"
-        m.side = None
-        m.type_id = 20
-        m.type_name = "传票"
-        m.supervising_authority_id = 5
-        m.source_attachment = None
-        m.source_attachment_id = None
-        m.parties.all.return_value = []
-
-        qs_mock = MagicMock()
-        qs_mock.__iter__ = MagicMock(return_value=iter([m]))
-
-        group_order_qs = MagicMock()
-        group_order_qs.__iter__ = MagicMock(return_value=iter([]))
-
+        material = _make_material(
+            id=2, category="non_party", side=None, type_id=20, type_name="传票", supervising_authority_id=5
+        )
+        svc = _stub_view_case_relations(svc, authorities=[auth])
         with (
+            _patch_case_access(),
             patch("apps.cases.services.material.case_material_query_service.CaseMaterial") as MockCM,
             patch("apps.cases.services.material.case_material_query_service.CaseMaterialGroupOrder") as MockGQ,
         ):
-            svc._case_service.get_case.return_value = case
-            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
-            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = group_order_qs
-
+            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = _material_qs(
+                [material]
+            )
+            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = _material_qs([])
             result = svc.get_case_materials_view(case_id=1)
 
         assert len(result["non_party"]) == 1
         assert result["non_party"][0]["supervising_authority_id"] == 5
 
     def test_non_party_without_auth_skipped(self):
-        svc = _make_service()
-        case = MagicMock()
-        case.id = 1
-        case.parties.select_related.return_value.all.return_value = []
-        case.supervising_authorities.all.return_value = []
-
-        m = MagicMock()
-        m.id = 3
-        m.category = "non_party"
-        m.side = None
-        m.type_id = 30
-        m.type_name = "文书"
-        m.supervising_authority_id = None  # no auth → skip
-        m.source_attachment = None
-        m.source_attachment_id = None
-        m.parties.all.return_value = []
-
-        qs_mock = MagicMock()
-        qs_mock.__iter__ = MagicMock(return_value=iter([m]))
-
-        group_order_qs = MagicMock()
-        group_order_qs.__iter__ = MagicMock(return_value=iter([]))
-
+        svc = _stub_view_case_relations(_make_service())
+        material = _make_material(id=3, category="non_party", side=None, type_id=30, type_name="文书")
         with (
+            _patch_case_access(),
             patch("apps.cases.services.material.case_material_query_service.CaseMaterial") as MockCM,
             patch("apps.cases.services.material.case_material_query_service.CaseMaterialGroupOrder") as MockGQ,
         ):
-            svc._case_service.get_case.return_value = case
-            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
-            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = group_order_qs
-
+            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = _material_qs(
+                [material]
+            )
+            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = _material_qs([])
             result = svc.get_case_materials_view(case_id=1)
 
         assert len(result["non_party"]) == 0
 
     def test_party_statuses_from_parties(self):
-        svc = _make_service()
-        case = MagicMock()
-        case.id = 1
-
-        p = MagicMock()
-        p.legal_status = "plaintiff"
-        p.get_legal_status_display.return_value = "原告"
-        client = MagicMock()
-        client.is_our_client = True
-        p.client = client
-
-        case.parties.select_related.return_value.all.return_value = [p]
-        case.supervising_authorities.all.return_value = []
-
-        qs_mock = MagicMock()
-        qs_mock.__iter__ = MagicMock(return_value=iter([]))
-
-        group_order_qs = MagicMock()
-        group_order_qs.__iter__ = MagicMock(return_value=iter([]))
-
+        svc = _stub_view_case_relations(_make_service(), parties=[("plaintiff", True)])
         with (
+            _patch_case_access(),
             patch("apps.cases.services.material.case_material_query_service.CaseMaterial") as MockCM,
             patch("apps.cases.services.material.case_material_query_service.CaseMaterialGroupOrder") as MockGQ,
+            patch.object(CaseParty, "get_legal_status_display", return_value="原告"),
         ):
-            svc._case_service.get_case.return_value = case
-            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
-            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = group_order_qs
-
+            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = _material_qs(
+                []
+            )
+            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = _material_qs([])
             result = svc.get_case_materials_view(case_id=1)
 
         assert "原告" in result["party"]["our"]["legal_statuses"]
 
     def test_party_no_legal_status_skipped(self):
-        svc = _make_service()
-        case = MagicMock()
-        case.id = 1
-
-        p = MagicMock()
-        p.legal_status = ""
-
-        case.parties.select_related.return_value.all.return_value = [p]
-        case.supervising_authorities.all.return_value = []
-
-        qs_mock = MagicMock()
-        qs_mock.__iter__ = MagicMock(return_value=iter([]))
-
-        group_order_qs = MagicMock()
-        group_order_qs.__iter__ = MagicMock(return_value=iter([]))
-
+        svc = _stub_view_case_relations(_make_service(), parties=[("", True)])
         with (
+            _patch_case_access(),
             patch("apps.cases.services.material.case_material_query_service.CaseMaterial") as MockCM,
             patch("apps.cases.services.material.case_material_query_service.CaseMaterialGroupOrder") as MockGQ,
         ):
-            svc._case_service.get_case.return_value = case
-            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = qs_mock
-            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = group_order_qs
-
+            MockCM.objects.filter.return_value.select_related.return_value.prefetch_related.return_value.order_by.return_value = _material_qs(
+                []
+            )
+            MockGQ.objects.filter.return_value.select_related.return_value.order_by.return_value = _material_qs([])
             result = svc.get_case_materials_view(case_id=1)
 
         assert result["party"]["our"]["legal_statuses"] == []

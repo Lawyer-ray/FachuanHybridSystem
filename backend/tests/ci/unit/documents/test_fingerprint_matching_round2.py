@@ -164,9 +164,8 @@ class TestMatchingService:
         svc = self._make_service()
         with patch("apps.documents.models.external_template.ExternalTemplate") as mock_tpl:
             mock_qs = MagicMock()
-            # 第一次（原法院）无模板，第二次（父法院）命中
-            mock_qs.exists.side_effect = [False, True]
-            mock_qs.__iter__.return_value = iter(["tpl_parent"])
+            # 第一次（原法院）无模板，第二次（父法院）命中：现在判空靠 list(qs)，故按迭代次数给结果
+            mock_qs.__iter__.side_effect = [iter([]), iter(["tpl_parent"])]
             mock_tpl.objects.filter.return_value.order_by.return_value = mock_qs
 
             with patch("apps.documents.services.external_template.matching_service.apps") as mock_apps:
@@ -245,8 +244,8 @@ class TestMatchingService:
             base_qs.exclude.return_value.values.return_value.annotate.return_value.order_by.return_value = [
                 {"source_name": "法院A", "count": 3}
             ]
-            base_qs.count.return_value = 5
-            base_qs.filter.return_value.count.return_value = 2
+            # total / confirmed 合并成一条 conditional aggregate
+            base_qs.aggregate.return_value = {"total": 5, "confirmed": 2}
             mock_tpl.objects.filter.return_value = base_qs
 
             result = svc.get_template_statistics(1)
@@ -287,3 +286,50 @@ class TestMatchingService:
             mock_apps.get_model.side_effect = get_model_side
             result = svc._get_source_name_from_case(case)
         assert result is None
+
+
+class TestTemplateStatisticsSingleAggregate:
+    """get_template_statistics：total/confirmed 合成一条 conditional aggregate，输出口径不变。"""
+
+    def test_aggregate_output(self):
+        from unittest.mock import MagicMock, patch
+
+        from apps.documents.services.external_template.matching_service import MatchingService
+
+        base_qs = MagicMock()
+        base_qs.exclude.return_value.values.return_value.annotate.return_value.order_by.return_value = [
+            {"source_name": "天河法院", "count": 3}
+        ]
+        base_qs.aggregate.return_value = {"total": 5, "confirmed": 3}
+
+        with patch("apps.documents.models.external_template.ExternalTemplate") as MockTemplate:
+            MockTemplate.objects.filter.return_value = base_qs
+            result = MatchingService().get_template_statistics(law_firm_id=1)
+
+        assert result["total"] == 5
+        assert result["confirmed"] == 3
+        assert result["unconfirmed"] == 2
+        assert result["by_source"] == [{"source_name": "天河法院", "count": 3}]
+        # 两条计数合并成一次 aggregate（不再分别 count）
+        assert base_qs.aggregate.call_count == 1
+        base_qs.count.assert_not_called()
+
+
+class TestMatchBySourceNameSingleQuery:
+    """match_by_source_name：list() 后判空，不再 exists()+list() 双查。"""
+
+    def test_returns_templates_without_exists_query(self):
+        from unittest.mock import MagicMock, patch
+
+        from apps.documents.services.external_template.matching_service import MatchingService
+
+        template = MagicMock()
+        qs = MagicMock()
+        qs.__iter__ = MagicMock(return_value=iter([template]))
+
+        with patch("apps.documents.models.external_template.ExternalTemplate") as MockTemplate:
+            MockTemplate.objects.filter.return_value.order_by.return_value = qs
+            result = MatchingService().match_by_source_name("天河法院", law_firm_id=1)
+
+        assert result == [template]
+        qs.exists.assert_not_called()

@@ -40,7 +40,9 @@ def _contract(**kwargs):
 
 class TestExtractCaseNumbers:
     def test_full_width_parentheses(self):
-        assert extract_case_numbers("请查收（2026）粤0604民初29662号文书") == ["（2026）粤0604民初29662号"]  # privacy-allow
+        assert extract_case_numbers("请查收（2026）粤0604民初29662号文书") == [
+            "（2026）粤0604民初29662号"
+        ]  # privacy-allow
 
     def test_half_width_parentheses(self):
         assert extract_case_numbers("(2023)粤0606执保34791号") == ["（2023）粤0606执保34791号"]  # privacy-allow
@@ -240,3 +242,113 @@ class TestBuildMailText:
     def test_handles_entities(self):
         text = build_mail_text(subject="", body_text="", body_html="A&nbsp;B")
         assert "A B" in text
+
+
+class TestPrefilterCandidateIds:
+    """候选预筛（DB 层窄投影 + 字面筛）：命中必留、无线索必剔、余额算不出来的一致兜底。"""
+
+    def _run(self, rows, *, mail_text, mail_amounts=(), mail_case_numbers=(), parties=None, numbers=None):
+        from unittest.mock import MagicMock, patch
+
+        from apps.message_hub.services.contract_match import prefilter_candidate_ids
+
+        base_qs = MagicMock()
+        party_rows = parties or {}
+        number_rows = numbers or {}
+
+        with (
+            patch("apps.contracts.services.payment.intake_eligibility.with_paid_total", side_effect=lambda qs: qs),
+            patch("apps.contracts.models.ContractParty") as MockParty,
+            patch("apps.cases.models.CaseNumber") as MockNumber,
+        ):
+            base_qs.values_list.return_value = rows
+            MockParty.objects.filter.return_value.values_list.return_value = [
+                (cid, name) for cid, names in party_rows.items() for name in names
+            ]
+            MockNumber.objects.filter.return_value.values_list.return_value = [
+                (cid, number) for cid, nums in number_rows.items() for number in nums
+            ]
+            return prefilter_candidate_ids(
+                base_qs,
+                mail_text=mail_text,
+                mail_amounts=list(mail_amounts),
+                mail_case_numbers=list(mail_case_numbers),
+                party_hit=lambda party: party in mail_text,
+            )
+
+    def test_case_number_hit_kept(self):
+        rows = [(1, "无关合同", "FIXED", Decimal("100"), None, Decimal("0"))]
+        ids = self._run(
+            rows,
+            mail_text="案号（2025）粤0604民初1234号",
+            mail_case_numbers=["（2025）粤0604民初1234号"],
+            numbers={1: ["（2025）粤0604民初1234号"]},
+        )
+        assert ids == [1]
+
+    def test_contract_name_and_party_name_hits_kept(self):
+        rows = [
+            (1, "甲方饲料常年法律顾问合同", "CUSTOM", None, None, None),
+            (2, "乙方科技专项服务合同", "FIXED", Decimal("30000"), None, Decimal("0")),
+            (3, "完全无关的合同名称", "FIXED", Decimal("88888"), None, Decimal("0")),
+        ]
+        ids = self._run(
+            rows,
+            mail_text="付款人张三，甲方饲料常年法律顾问合同，乙方科技有限公司",
+            parties={2: ["乙方科技有限公司"]},
+        )
+        # 1 靠合同全名、2 靠当事人名；3 两样都没有且金额对不上 → 被筛掉
+        assert ids == [1, 2]
+
+    def test_amount_hit_only_kept(self):
+        # FIXED 应收余额 = 30000 - 0 = 30000，与邮件金额 30000 一致
+        rows = [(1, "无关", "FIXED", Decimal("30000"), None, Decimal("0"))]
+        assert self._run(rows, mail_text="人民币 30,000 元", mail_amounts=[Decimal("30000")]) == [1]
+
+    def test_near_amount_hit_kept(self):
+        rows = [(1, "无关", "FIXED", Decimal("30000"), None, Decimal("0"))]
+        assert self._run(rows, mail_text="人民币 29,900 元", mail_amounts=[Decimal("29900")]) == [1]
+
+    def test_no_signal_dropped(self):
+        rows = [(1, "无关", "FIXED", Decimal("30000"), None, Decimal("0"))]
+        ids = self._run(rows, mail_text="人民币 5,000 元", mail_amounts=[Decimal("5000")])
+        assert ids == []
+
+    def test_uncomputable_outstanding_kept(self):
+        """风险类余额依赖案件标的额，粗筛算不出来 → 必须保留（否则漏掉金额命中）。"""
+        rows = [
+            (1, "无关一", "SEMI_RISK", Decimal("15000"), Decimal("10"), Decimal("0")),
+            (2, "无关二", "CUSTOM", None, None, None),
+        ]
+        assert self._run(rows, mail_text="到账 15000 元", mail_amounts=[Decimal("15000")]) == [1, 2]
+
+    def test_empty_rows_returns_empty(self):
+        assert self._run([], mail_text="到账 100 元", mail_amounts=[Decimal("100")]) == []
+
+    def test_candidate_cap_truncates_preferring_case_number_hits(self):
+        from unittest.mock import MagicMock, patch
+
+        from apps.message_hub.services.contract_match import (
+            PREFILTER_CANDIDATE_LIMIT,
+            prefilter_candidate_ids,
+        )
+
+        rows = [(i, "无关合同", "CUSTOM", None, None, None) for i in range(1, PREFILTER_CANDIDATE_LIMIT + 5)]
+        base_qs = MagicMock()
+        with (
+            patch("apps.contracts.services.payment.intake_eligibility.with_paid_total", side_effect=lambda qs: qs),
+            patch("apps.contracts.models.ContractParty") as MockParty,
+            patch("apps.cases.models.CaseNumber") as MockNumber,
+        ):
+            base_qs.values_list.return_value = rows
+            MockParty.objects.filter.return_value.values_list.return_value = []
+            MockNumber.objects.filter.return_value.values_list.return_value = [(200, "（2025）粤0604民初1号")]
+            ids = prefilter_candidate_ids(
+                base_qs,
+                mail_text="案号（2025）粤0604民初1号",
+                mail_amounts=[],
+                mail_case_numbers=["（2025）粤0604民初1号"],
+                party_hit=lambda party: False,
+            )
+        assert len(ids) == PREFILTER_CANDIDATE_LIMIT
+        assert ids[0] == 200  # 案号命中排最前，不会被截断砍掉
