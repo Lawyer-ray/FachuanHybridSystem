@@ -1,17 +1,21 @@
-"""macOS 本地版面解析后端（Docling 版面 + OCRMac，不可用即降级 LocalBackend）
+"""本地版面解析后端（Docling 版面，不可用即降级 LocalBackend）
 
 为什么单独一个后端而不是扩展 LocalBackend：本地后端只有 PyMuPDF 的**文本行**，
-没有版面块和坐标，块级质检/复核只能退化成整页或整行；Docling 在 macOS 上能给出
-标题/段落/表格/图片的块与坐标（MPS 加速 + Apple Vision OCR 认中文），下游的
-块级送检才有原料。
+没有版面块和坐标，块级质检/复核只能退化成整页或整行；Docling 能给出
+标题/段落/表格/图片的块与坐标，下游的块级送检才有原料。
 
-为什么所有 docling / ocrmac import 都写在方法体里：它们是 macOS 专属的大依赖，
-Linux CI 上根本不存在（docling 首次 import 还要数秒）。顶层 import 会让整个
-document_parsing 包在 CI 上直接 import 失败——所以顶层只做「模块在不在」的探测
+平台差异只落在**加速设备与 OCR 后端**这一层（不影响可用性判据）：macOS 走
+MPS 加速 + Apple Vision OCR（``OcrMacOptions``，认中文且不用下模型）；Linux/Ubuntu
+走 CPU + docling 里第一个能构造出来的 OCR options（RapidOCR / EasyOCR / Tesseract /
+OcrAuto），本机没有可用 OCR 后端时异常由既有降级路径兜住。
+
+为什么所有 docling / ocrmac import 都写在方法体里：docling 是大依赖（首次 import
+还要数秒），私有环境与 CI 上根本没有。顶层 import 会让整个 document_parsing 包在
+CI 上直接 import 失败——所以顶层只做「模块在不在」的探测
 （``importlib.util.find_spec``，不触发导入），真正用到时才 import。
 
 三级降级（任何一环不满足都转 LocalBackend 兜底，并在
-``metadata["layout_unavailable_reason"]`` 写明原因）：非 macOS → docling 未安装 →
+``metadata["layout_unavailable_reason"]`` 写明原因）：docling 未安装 → 非 PDF →
 docling 解析抛异常。降级后 coverage 归零：兜底块是按行切出来的，不是版面块，
 不能让下游误以为有坐标可裁。
 
@@ -92,13 +96,50 @@ _PARSE_METHOD = "docling"
 
 
 def _is_macos() -> bool:
-    """是否运行在 macOS 上（Docling + OCRMac 的可用前提）。"""
+    """是否运行在 macOS 上。
+
+    只用来挑加速设备与 OCR 后端（macOS 走 MPS + OCRMac，其余走 CPU + 可用 OCR），
+    **不再是可用性前提**——可用性只看 docling 装没装。
+    """
     return sys.platform == "darwin"
 
 
 def _docling_module_missing() -> bool:
     """docling 是否未安装。只探测模块位置、不导入（首次 import 要数秒）。"""
     return importlib.util.find_spec("docling") is None
+
+
+#: 非 macOS 上的 OCR 后端候选，按优先级排列：RapidOCR（自带模型，Linux 上最省事）→
+#: EasyOCR → Tesseract（要系统装 tesseract 二进制）→ OcrAuto（让 docling 自己挑）。
+#: 名字走 getattr 逐个试，版本间改名/缺席都不会把降级兜底本身变成 ImportError。
+_OCR_OPTION_NAMES: tuple[str, ...] = (
+    "RapidOcrOptions",
+    "EasyOcrOptions",
+    "TesseractOcrOptions",
+    "OcrAutoOptions",
+)
+
+
+def _platform_ocr_options(pipeline_options_module: Any) -> Any:
+    """挑一个**本机真能构造出来**的非 macOS OCR options（拿不到就抛 RuntimeError）。
+
+    构造也要试：类存在不代表性能够用（缺引擎依赖 / 校验不过时构造就会抛），
+    所以按序 ``getattr`` → 构造，抛错换下一个。"""
+    failures: list[str] = []
+    for name in _OCR_OPTION_NAMES:
+        candidate = getattr(pipeline_options_module, name, None)
+        if not isinstance(candidate, type):
+            failures.append(f"{name}: 不存在")
+            continue
+        try:
+            return candidate()
+        except _layout_failures() as exc:  # 逐个候选试探：某类在、却因缺引擎构造失败
+            failures.append(f"{name}: {exc}")
+    raise RuntimeError(
+        "docling 没有可用的 OCR 后端（"
+        + "; ".join(failures)
+        + "）：请安装对应 OCR 依赖，如 pip install rapidocr-onnxruntime 或系统装 tesseract"
+    )
 
 
 def _label_name(raw_label: Any) -> str:
@@ -336,7 +377,7 @@ def build_layout_and_text(document: Any) -> tuple[dict[str, Any], str]:
 
 
 class LayoutBackend:
-    """macOS 本地版面解析后端（Docling + OCRMac），不可用时降级 LocalBackend"""
+    """本地版面解析后端（Docling），不可用时降级 LocalBackend"""
 
     provider_type: str = "layout"
 
@@ -361,7 +402,7 @@ class LayoutBackend:
         return_markdown: bool = False,
         **kwargs: Any,
     ) -> ParsedDocument:
-        """解析文档：macOS 上走 Docling 版面，任何一环不可用即降级 LocalBackend。
+        """解析文档：docling 可用就走版面路径，任何一环不可用即降级 LocalBackend。
 
         Args:
             file_path: 文件路径
@@ -448,27 +489,34 @@ class LayoutBackend:
     # ------------------------------------------------------------------
 
     def _layout_unavailable_reason(self, file_type: str) -> str | None:
-        """Docling 版面路径不可用的原因；可用时返回 None。"""
-        if not _is_macos():
-            return f"非 macOS 平台（sys.platform={sys.platform}），Docling 版面后端仅支持 macOS"
+        """Docling 版面路径不可用的原因；可用时返回 None。
+
+        平台不再是门槛：macOS 与 Linux/Ubuntu 都能跑（差别只在加速设备与 OCR 后端，
+        见 ``_docling_converter``），唯一的前置是 docling 装没装。
+        """
         if _docling_module_missing():
-            return "docling 未安装（macOS 上需 pip install docling ocrmac）"
+            return (
+                "docling 未安装（macOS 需 pip install docling ocrmac；"
+                "Linux/Ubuntu 需 pip install docling 与可用的 OCR 后端，如 rapidocr-onnxruntime）"
+            )
         if str(file_type or "").strip().lower() != "pdf":
             return f"Docling 版面路径只处理 PDF，当前 file_type={file_type}"
         return None
 
     def _docling_converter(self) -> Any:
-        """构造（并缓存）Docling 转换器：MPS 加速 + macOS Vision OCR（中英混排）。
+        """构造（并缓存）Docling 转换器；平台差异只在这层。
 
-        ``OcrMacOptions`` 走系统 Vision 框架，是这里选 OCRMac 而非 Tesseract 的原因：
-        中文识别质量与速度都更好，且不需要额外模型下载。``images_scale=2.0`` 让
+        macOS：``OcrMacOptions`` 走系统 Vision 框架（中文识别质量与速度都更好，且不用
+        下 OCR 模型）+ MPS 加速。其它平台（Linux/Ubuntu）：CPU 加速，OCR 后端按
+        ``_platform_ocr_options`` 运行期挑一个能构造出来的。``images_scale=2.0`` 让
         表格/图片的像素密度够高，表格结构识别更稳。
         """
         if self._converter is not None:
             return self._converter
 
+        from docling.datamodel import pipeline_options as pipeline_options_module
         from docling.datamodel.base_models import InputFormat
-        from docling.datamodel.pipeline_options import OcrMacOptions, PdfPipelineOptions
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
         from docling.document_converter import DocumentConverter, PdfFormatOption
 
         try:
@@ -480,15 +528,23 @@ class LayoutBackend:
         options = PdfPipelineOptions()
         options.do_table_structure = True
         options.do_ocr = True
-        options.ocr_options = OcrMacOptions(lang=["zh-Hans", "en-US"])
-        options.accelerator_options = AcceleratorOptions(device=AcceleratorDevice.MPS)
+        if _is_macos():
+            # 只在 macOS 上取这个名字：其它平台没人给 OcrMacOptions 保证
+            from docling.datamodel.pipeline_options import OcrMacOptions
+
+            options.ocr_options = OcrMacOptions(lang=["zh-Hans", "en-US"])
+            device = AcceleratorDevice.MPS
+        else:
+            options.ocr_options = _platform_ocr_options(pipeline_options_module)
+            device = AcceleratorDevice.CPU
+        options.accelerator_options = AcceleratorOptions(device=device)
         options.images_scale = 2.0
 
         self._converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
         return self._converter
 
     def _parse_with_docling(self, path: Path, *, return_markdown: bool) -> ParsedDocument:
-        """真正走 Docling 的解析（只在 macOS 且 docling 可用时被调用）。"""
+        """真正走 Docling 的解析（只在 docling 可用且 file_type 是 PDF 时被调用）。"""
         result = self._docling_converter().convert(str(path))
         document = getattr(result, "document", None)
         if document is None:

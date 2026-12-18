@@ -73,10 +73,15 @@ ci-backend-full: ## 仅后端 CI（完整模式，需要 PostgreSQL）
 frontend: ## 启动前端开发服务器（Vite，热重载，端口 5090）
 	cd frontend && pnpm dev
 
-# ── 本地面板后端（macOS 可选依赖；不装也能跑，只是拿不到坐标）──
-layout-deps: ## 安装本地面板后端依赖（仅 macOS：docling + ocrmac，约 2GB，装进 backend/.venv）
-	@uname | grep -q Darwin || { echo "$(YELLOW)✗ 仅支持 macOS$(NC)：本地面板后端依赖 Apple Vision"; exit 1; }
-	cd backend && uv pip install --python .venv/bin/python docling ocrmac
+# ── 本地面板后端（可选依赖；不装也能跑，只是拿不到坐标）──
+# macOS 装 docling + ocrmac（Apple Vision OCR）；Linux/Ubuntu 只装 docling，OCR 后端按运行期探测选。
+layout-deps: ## 安装本地面板后端依赖（docling，约 2GB，装进 backend/.venv；macOS 另装 ocrmac）
+	@if uname | grep -q Darwin; then \
+		cd backend && uv pip install --python .venv/bin/python docling ocrmac; \
+	else \
+		echo "$(YELLOW)⚠ Linux/Ubuntu：只装 docling（约 2GB）$(NC)；OCR 后端需自备，如 pip install rapidocr-onnxruntime 或系统装 tesseract"; \
+		cd backend && uv pip install --python .venv/bin/python docling; \
+	fi
 	@echo "$(GREEN)✓ 已装好$(NC)。提醒：uv sync 会把这几个包当外部依赖剪掉，重装环境后需再跑一次本 target。"
 	@echo "  冒烟：make layout-smoke FILE=<某份 PDF 路径>"
 

@@ -2,10 +2,11 @@
 
 Linux CI 上没有 docling / ocrmac，所以这里从不 import 它们：把假的 DoclingDocument
 （``pages`` / ``iterate_items`` / ``label`` / ``prov`` / ``bbox``）直接喂给
-``build_layout_and_text``，parse_document 层则用 monkeypatch 顶掉「是否 macOS」
-与「docling 是否安装」两个探测点。
+``build_layout_and_text``，parse_document 层则用 monkeypatch 顶掉「docling 是否安装」
+这个探测点（平台不再是门槛，可用性只看 docling）。
 """
 
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -148,7 +149,6 @@ class TestParseWithDocling:
     def test_blocks_carry_bbox_and_full_coverage(self, tmp_path: Any, monkeypatch: Any) -> None:
         pdf = tmp_path / "case.pdf"
         pdf.write_bytes(b"%PDF-1.4 fake")
-        monkeypatch.setattr(layout_backend, "_is_macos", lambda: True)
         monkeypatch.setattr(layout_backend, "_docling_module_missing", lambda: False)
         document = _document(
             [
@@ -169,7 +169,7 @@ class TestParseWithDocling:
 
 
 class TestFallback:
-    """(b) docling 不可用 / 非 macOS / 解析抛异常 → LocalBackend 兜底并写明原因。"""
+    """(b) docling 不可用 / docling 解析抛异常 → LocalBackend 兜底并写明原因。"""
 
     def _fake_local_parse(self, monkeypatch: Any) -> None:
         monkeypatch.setattr(
@@ -189,7 +189,6 @@ class TestFallback:
 
     def test_docling_missing_falls_back_with_reason(self, tmp_path: Any, monkeypatch: Any) -> None:
         self._fake_local_parse(monkeypatch)
-        monkeypatch.setattr(layout_backend, "_is_macos", lambda: True)
         monkeypatch.setattr(layout_backend, "_docling_module_missing", lambda: True)
 
         parsed = LayoutBackend().parse_document(self._pdf(tmp_path))
@@ -204,18 +203,21 @@ class TestFallback:
             "has_page_geometry": False,
         }
 
-    def test_non_macos_falls_back_with_reason(self, tmp_path: Any, monkeypatch: Any) -> None:
+    def test_linux_with_docling_missing_falls_back_with_reason(self, tmp_path: Any, monkeypatch: Any) -> None:
+        """Linux 上不因平台降级：降级原因只写 docling 未安装。"""
         self._fake_local_parse(monkeypatch)
-        monkeypatch.setattr(layout_backend, "_is_macos", lambda: False)
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(layout_backend, "_docling_module_missing", lambda: True)
 
         parsed = LayoutBackend().parse_document(self._pdf(tmp_path))
 
+        reason = str((parsed.metadata or {})["layout_unavailable_reason"])
         assert parsed.text == "本地兜底文本"
-        assert "非 macOS" in str((parsed.metadata or {})["layout_unavailable_reason"])
+        assert "docling 未安装" in reason
+        assert "非 macOS" not in reason
 
     def test_docling_failure_falls_back_with_reason(self, tmp_path: Any, monkeypatch: Any) -> None:
         self._fake_local_parse(monkeypatch)
-        monkeypatch.setattr(layout_backend, "_is_macos", lambda: True)
         monkeypatch.setattr(layout_backend, "_docling_module_missing", lambda: False)
 
         def _boom(self: Any, path: Any, **kwargs: Any) -> ParsedDocument:
@@ -230,7 +232,6 @@ class TestFallback:
 
     def test_non_pdf_falls_back_with_reason(self, tmp_path: Any, monkeypatch: Any) -> None:
         self._fake_local_parse(monkeypatch)
-        monkeypatch.setattr(layout_backend, "_is_macos", lambda: True)
         monkeypatch.setattr(layout_backend, "_docling_module_missing", lambda: False)
         image = tmp_path / "case.jpg"
         image.write_bytes(b"\xff\xd8\xff\xe0")
