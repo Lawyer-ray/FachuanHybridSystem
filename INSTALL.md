@@ -103,6 +103,7 @@ cp .env.example .env
 #         python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 #       CORS_ALLOWED_ORIGINS=http://localhost:8002,http://localhost:5090
 #       CSRF_TRUSTED_ORIGINS=http://localhost:8002,http://localhost:5090
+#       （Docker Compose 已内置 Redis 并自动注入 REDIS_URL，本地裸跑的第 5 项见 §3.4）
 
 # 3) 构建并启动（Playwright Chromium 在镜像构建阶段已装好，不需要首次运行再下）
 docker compose up -d
@@ -333,7 +334,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 #    fonts-noto-cjk：中文 PDF（缺失会静默变豆腐块）；libarchive-tools：rar/7z 解压（bsdtar）；
 #    pango/cairo/gdk-pixbuf：WeasyPrint 运行库；cups-client/xdg-utils：打印预置与打开文件夹
 sudo apt-get install -y libgl1 ffmpeg libreoffice-writer fonts-noto-cjk libarchive-tools \
-  libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 cups-client xdg-utils
+  libpango-1.0-0 libpangoft2-1.0-0 libcairo2 cups-client xdg-utils
 # Ubuntu 22.04 用 libglib2.0-0，24.04+ 用 libglib2.0-0t64
 sudo apt-get install -y libglib2.0-0t64 || sudo apt-get install -y libglib2.0-0
 
@@ -355,6 +356,9 @@ cp .env.example .env
 # 本地开发最简单：把 DJANGO_DEBUG 改为 True
 # 保持 False 则必须同时设置：DJANGO_SECRET_KEY(≥50 字符)、CREDENTIAL_ENCRYPTION_KEY(Fernet)、
 # CORS_ALLOWED_ORIGINS、CSRF_TRUSTED_ORIGINS（后两项如 http://localhost:8002,http://localhost:5090）
+# 以及 Redis：REDIS_URL=redis://127.0.0.1:6379/0（§3.2 已装 valkey-server 时）；
+# 绝不能没有 Redis 又不设它：DJANGO_Q_WORKERS 默认 4 会被当成多进程拓扑，启动时报 LocMemCache 错误；
+# 仅本地单机可显式设 DJANGO_ALLOW_LOCMEM_CACHE=true 豁免。
 
 # 8) 确保 PostgreSQL 已启动并可连接
 # systemctl start postgresql

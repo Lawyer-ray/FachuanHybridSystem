@@ -10,6 +10,10 @@ TMP_ROOT="${TMPDIR:-/tmp}"
 TMP_ROOT="${TMP_ROOT%/}"
 PID_FILE="$TMP_ROOT/fachuan-perf-bench-18082.pid"
 
+command -v pg_isready >/dev/null 2>&1 || {
+  echo "缺少 pg_isready（postgresql-client），无法检查 perf_fachuan @ 127.0.0.1:18084；Ubuntu: sudo apt-get install -y postgresql-client" >&2
+  exit 1
+}
 if ! pg_isready -h 127.0.0.1 -p 18084 >/dev/null 2>&1; then
   echo "前置未就绪：perf_fachuan @ 127.0.0.1:18084 无响应。" >&2
   echo "先按 scripts/perf/README.md §1-§2 拉起临时 PG（Linux 上 pg_ctl 在 /usr/lib/postgresql/<ver>/bin/）并种库。" >&2

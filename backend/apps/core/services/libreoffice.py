@@ -124,7 +124,9 @@ def run_soffice_convert(
             except OSError:
                 with contextlib.suppress(OSError):
                     proc.kill()
-            proc.communicate()
+            # communicate 再给个上限：killpg/kill 都失败时不把 worker 永久卡死
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.communicate(timeout=10)
             raise
         return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
     finally:

@@ -22,6 +22,18 @@ logger = logging.getLogger("apps.core")
 _DEFAULT_CDP_PORT: Final[int] = 9222
 
 
+def _is_snap_chromium(path: str) -> bool:
+    """是否 snap 版 Chromium（含 /usr/bin/chromium-browser 这类 snap 过渡包装脚本）。"""
+    if os.path.realpath(path).startswith("/snap/"):
+        return True
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(512)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and b"snap" in head.lower()
+
+
 def _detect_chrome_path() -> str:  # pragma: no cover
     """自动检测 Chrome 可执行文件路径。"""
     import platform
@@ -35,7 +47,7 @@ def _detect_chrome_path() -> str:  # pragma: no cover
             if not found:
                 continue
             # snap 版 chromium 的沙箱禁止 --user-data-dir 指向 /tmp（CDP 启动必静默失败）
-            if os.path.realpath(found).startswith("/snap/"):
+            if _is_snap_chromium(found):
                 logger.warning("跳过 snap 版 Chromium（拒写 /tmp user-data-dir）: %s", found)
                 continue
             return found

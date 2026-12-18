@@ -181,10 +181,12 @@ def _environment_snapshot() -> dict[str, Any]:
         pmset_batt = _run_text(["pmset", "-g", "batt"])
         meminfo: list[str] = []
         cpu_count = _run_text(["sysctl", "-n", "hw.ncpu"])
+        loadavg = ""
     else:
         ps_top = _run_text(["ps", "-eo", "pid,%cpu,comm", "--sort=-%cpu"]).splitlines()[:8]
         meminfo = _run_text(["free", "-m"]).splitlines()[:3]
         cpu_count = _run_text(["nproc"])
+        loadavg = _run_text(["cat", "/proc/loadavg"])
         vm_focus = meminfo
         pmset_batt = ""
     return {
@@ -194,6 +196,7 @@ def _environment_snapshot() -> dict[str, Any]:
         "pmset_batt": pmset_batt,
         "meminfo": meminfo,
         "cpu_count": cpu_count,
+        "loadavg": loadavg,
     }
 
 

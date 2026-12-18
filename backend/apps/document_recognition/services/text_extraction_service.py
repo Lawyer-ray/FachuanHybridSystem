@@ -303,7 +303,11 @@ class TextExtractionService:
         return ServiceLocator.get_ocr_service().recognize(image_path)
 
     def _recognize_local_bytes(self, image_bytes: bytes) -> str:  # pragma: no cover -- 引擎阶梯路由
-        """本地 OCR 阶梯（字节版）：与 ``_recognize_local`` 同口径，但不需要落盘临时图片。"""
+        """本地 OCR 阶梯（字节版）：优先 macOS Vision，失败/不可用回退 RapidOCR。
+
+        不落盘临时图片；异常集按引擎已知失败族收窄（不新增宽 except），
+        未知异常由上层 ``_extract_pdf_with_ocr`` 的兜底捕获。
+        """
         try:
             from apps.automation.services.ocr import MacVisionOCREngine, is_mac_vision_available
 

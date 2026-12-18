@@ -39,7 +39,7 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sou
 # 文档/OCR/浏览器运行依赖（Ubuntu 宿主机同口径）：
 # - fonts-noto-cjk：WeasyPrint/LibreOffice 中文 PDF（缺了静默变豆腐块）
 # - ffmpeg：聊天记录视频抽帧；libreoffice-writer：doc/docx→pdf；libarchive-tools：rar/7z 解压
-# - pango/cairo/gdk-pixbuf：WeasyPrint 运行库（不依赖 playwright 间接带）
+# - pango/cairo：WeasyPrint 运行库（不依赖 playwright 间接带；gdk-pixbuf 由 pango 依赖链/发行版自带）
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl ca-certificates \
@@ -48,7 +48,7 @@ RUN apt-get update \
         ffmpeg \
         libreoffice-writer \
         libarchive-tools \
-        libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
+        libpango-1.0-0 libpangoft2-1.0-0 libcairo2 \
         libgl1 libglib2.0-0t64 \
     && apt-get install -y --no-install-recommends --only-upgrade \
         libc6 libc-bin openssl libssl3t64 openssl-provider-legacy libzstd1 passwd login.defs \
