@@ -161,6 +161,12 @@ INSTALLED_APPS = [
 _gzip_middleware_env = (os.environ.get("DJANGO_GZIP_MIDDLEWARE", "true") or "true").lower().strip()
 _enable_gzip_middleware = _gzip_middleware_env not in ("0", "false", "no")
 
+# 请求指标中间件开关（默认：非 DEBUG 开启）。env 在 MIDDLEWARE 之前解析，因为下面
+# 的列表要按它条件插入；对外暴露成 REQUEST_METRICS_ENABLED 供中间件本身与测试读。
+_request_metrics_env = (os.environ.get("DJANGO_REQUEST_METRICS", "") or "").lower().strip()
+_enable_request_metrics = _request_metrics_env in ("true", "1", "yes") or (_request_metrics_env == "" and not DEBUG)
+REQUEST_METRICS_ENABLED = _enable_request_metrics
+
 MIDDLEWARE = [
     # 响应压缩放最外层：列表 JSON（中文文本）压缩率通常 5-8 倍。
     # 用 SSESafeGZipMiddleware：text/event-stream 不压缩（gzip 后的 SSE 代理层
@@ -176,6 +182,9 @@ MIDDLEWARE = [
     # RequestId 在限流之外：429 短路响应也要带 X-Request-ID，
     # 且限流命中时的告警日志能关联到 request context。
     "apps.core.middleware.request_id.RequestIdMiddleware",
+    # 请求指标紧贴 RequestId 内侧：只统计业务链路耗时（gzip / statement_timeout
+    # 在外侧不计入），且 RequestId 已就位，后续日志能带上 request_id。关掉时整项移出。
+    *(["apps.core.middleware.request_metrics.RequestMetricsMiddleware"] if _enable_request_metrics else []),
     "apps.core.middleware.token_rate_limit.TokenRateLimitMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.locale.LocaleMiddleware",
@@ -195,9 +204,6 @@ MIDDLEWARE = [
 
 _request_timing_env = (os.environ.get("DJANGO_REQUEST_TIMING", "") or "").lower().strip()
 _enable_request_timing = _request_timing_env in ("true", "1", "yes") or (_request_timing_env == "" and not DEBUG)
-
-_request_metrics_env = (os.environ.get("DJANGO_REQUEST_METRICS", "") or "").lower().strip()
-_enable_request_metrics = _request_metrics_env in ("true", "1", "yes") or (_request_metrics_env == "" and not DEBUG)
 
 _service_locator_scope_env = (os.environ.get("DJANGO_SERVICE_LOCATOR_SCOPE", "") or "").lower().strip()
 _enable_service_locator_scope = _service_locator_scope_env not in ("false", "0", "no")

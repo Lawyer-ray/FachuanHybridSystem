@@ -136,6 +136,71 @@ class TestSensitiveDataFilterFilter:
         assert result is True
         assert "sk-12345678901234567890abcdef" not in record.msg
 
+    def test_filter_marks_record_scrubbed(self):
+        f = SensitiveDataFilter()
+        record = logging.LogRecord(
+            name="test",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="login password=topsecret123",
+            args=(),
+            exc_info=None,
+        )
+        f.filter(record)
+
+        assert getattr(record, "_sensitive_scrubbed", False) is True
+        assert "topsecret123" not in record.getMessage()
+
+    def test_second_handler_passes_through(self):
+        """幂等闸：同一条 record 被 console / file_* 的 filter 依次过一遍，只脱敏一次。"""
+        f = SensitiveDataFilter()
+        record = logging.LogRecord(
+            name="test",
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="login password=topsecret123",
+            args=(),
+            exc_info=None,
+        )
+        assert f.filter(record) is True
+
+        # 故意往已脱敏的 record 里放一个新敏感值：若不等闸（幂等闸）生效就应被打码。
+        record.msg = "password=leaked2"
+        record.args = None
+        assert f.filter(record) is True
+
+        assert record.getMessage() == "password=leaked2"
+
+    def test_scrub_runs_once_across_two_handlers(self):
+        """两个 handler 共拿一条 record：脱敏只跑一次（第二次直接放行）。"""
+        logger = logging.getLogger("tests.sensitive.idempotency")
+        logger.propagate = False
+        logger.setLevel(logging.INFO)
+        handler_a = logging.NullHandler()
+        handler_b = logging.NullHandler()
+        handler_a.addFilter(SensitiveDataFilter())
+        handler_b.addFilter(SensitiveDataFilter())
+        logger.handlers = [handler_a, handler_b]
+
+        record = logging.LogRecord(
+            name=logger.name,
+            level=logging.INFO,
+            pathname="",
+            lineno=0,
+            msg="token=abc123",
+            args=(),
+            exc_info=None,
+        )
+        # Handler.filter 放行时返回 record 本身（不是 True），故只判真假
+        assert handler_a.filter(record)
+        scrubbed = record.msg
+        assert handler_b.filter(record)
+
+        assert record.msg == scrubbed
+        assert "abc123" not in record.getMessage()
+
 
 class TestJsonFormatter:
     def test_format_basic(self):

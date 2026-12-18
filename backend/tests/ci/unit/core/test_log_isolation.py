@@ -10,12 +10,20 @@
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from apps.core.infrastructure import logging as logging_module
+
+
+@pytest.fixture(autouse=True)
+def _default_log_file_handlers_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """文件 handler 开关必须由用例自己定：外部 shell 里留着 DJANGO_LOG_FILE_HANDLERS=0
+    的话，「默认仍有文件日志」这类断言会整片翻红。"""
+    monkeypatch.delenv("DJANGO_LOG_FILE_HANDLERS", raising=False)
 
 
 def _config(tmp_path: Path, *, test_run: bool) -> dict:
@@ -111,3 +119,75 @@ class TestProductionLayoutUnchanged:
         config = _config(tmp_path, test_run=False)
 
         assert config["handlers"]["file_error"]["filename"] == str(tmp_path / "logs" / "error.log")
+
+
+class TestFileHandlerSwitch:
+    """env DJANGO_LOG_FILE_HANDLERS：默认落盘，显式关掉后只剩 console→stdout。"""
+
+    @pytest.mark.parametrize("value", ["0", "false", "no", "FALSE", " 0 "])
+    def test_switch_off_drops_every_file_handler(self, tmp_path: Path, monkeypatch, value: str):
+        monkeypatch.setenv("DJANGO_LOG_FILE_HANDLERS", value)
+        config = _config(tmp_path, test_run=False)
+
+        for name in ("file_api", "file_error", "file_sql", "file_test"):
+            assert name not in config["handlers"]
+        for logger_name, logger_config in config["loggers"].items():
+            file_handlers = [name for name in logger_config["handlers"] if name.startswith("file_")]
+            assert file_handlers == [], logger_name
+        assert [name for name in config["root"]["handlers"] if name.startswith("file_")] == []
+
+    def test_switch_off_keeps_console_and_creates_no_log_dir(self, tmp_path: Path, monkeypatch):
+        """不落盘就不建 logs 目录：只读根文件系统 / 无持久盘的容器也能跑。"""
+        monkeypatch.setenv("DJANGO_LOG_FILE_HANDLERS", "0")
+        config = _config(tmp_path, test_run=False)
+
+        assert "console" in config["loggers"]["apps"]["handlers"]
+        assert "console" in config["root"]["handlers"]
+        assert not (tmp_path / "logs").exists()
+
+    def test_switch_off_during_test_run_attaches_no_test_log(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("DJANGO_LOG_FILE_HANDLERS", "0")
+        config = _config(tmp_path, test_run=True)
+
+        assert "file_test" not in config["handlers"]
+        assert "console" in config["root"]["handlers"]
+
+    @pytest.mark.parametrize("value", ["1", "true", "yes", ""])
+    def test_switch_on_and_default_keep_file_handlers(self, tmp_path: Path, monkeypatch, value: str):
+        monkeypatch.setenv("DJANGO_LOG_FILE_HANDLERS", value)
+        config = _config(tmp_path, test_run=False)
+
+        assert "file_error" in config["loggers"]["apps"]["handlers"]
+        assert "file_api" in config["handlers"]
+
+
+class TestLogPermissions:
+    """logs 目录 0750 / 已落盘日志文件 0640：日志里带请求路径与脱敏后的账号片段。"""
+
+    def test_log_dir_mode_is_0750(self, tmp_path: Path):
+        _config(tmp_path, test_run=False)
+
+        assert stat.S_IMODE((tmp_path / "logs").stat().st_mode) == 0o750
+
+    def test_existing_log_file_tightened_to_0640(self, tmp_path: Path):
+        log_dir = tmp_path / "logs"
+        log_dir.mkdir()
+        existing = log_dir / "error.log"
+        existing.write_text("old line\n", encoding="utf-8")
+        existing.chmod(0o644)
+
+        _config(tmp_path, test_run=False)
+
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o640
+
+    def test_chmod_failure_degrades_without_breaking_config(self, tmp_path: Path, monkeypatch):
+        """只读挂载 / 卷属主不是当前用户：chmod 报 OSError 时配置照常产出。"""
+
+        def _deny(*args: object, **kwargs: object) -> None:
+            raise PermissionError("read-only file system")
+
+        monkeypatch.setattr(logging_module.os, "chmod", _deny)
+
+        config = _config(tmp_path, test_run=False)
+
+        assert "file_error" in config["loggers"]["apps"]["handlers"]
