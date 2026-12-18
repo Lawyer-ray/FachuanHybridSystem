@@ -7,6 +7,10 @@ GREEN := \033[0;32m
 YELLOW := \033[0;33m
 NC := \033[0m
 
+UNAME_S := $(shell uname -s)
+# macOS 专属目标（launchctl / ~/Library/Logs）在 Linux 上明确报错，避免「假成功」误导
+MACOS_GUARD = [ "$(UNAME_S)" = "Darwin" ] || { echo "$(YELLOW)✗ 该目标仅支持 macOS（依赖 launchctl）；Ubuntu 请用 systemd 或直接运行对应脚本$(NC)"; exit 1; }
+
 guardrails: ## 护栏通电自检：检查脚本是否都挂进了必经链（见 docs/harness/pitfalls.md PIT-005）
 	@node scripts/check-guardrails-wired.mjs --list
 	@echo "── worktree 生命周期（未收尾的 worktree = 合并债）──"
@@ -143,18 +147,23 @@ broker-health: ## 探活中央 Key Broker (/healthz)
 # ── 微信（本机）投递 helper 运维（:8014，launchd com.user.fachuan-wechat-helper；安装: bash deploy/install.sh）──
 # 它不属于上面那个公网栈：make stop / make start 不管它，停起用下面的独立目标。
 wechat-helper-build: ## 编译微信投递二进制到 scripts/wechat/bin/（产物不入库，装服务前先跑）
+	@$(MACOS_GUARD)
 	@bash scripts/wechat/build.sh
 
 wechat-helper-start: ## 启动微信投递 helper（plist 未安装时先跑 bash deploy/install.sh）
+	@$(MACOS_GUARD)
 	@launchctl bootstrap gui/$(shell id -u) $(HOME)/Library/LaunchAgents/com.user.fachuan-wechat-helper.plist 2>/dev/null && echo "✓ wechat-helper 已启动" || echo "- 启动失败或已在运行，检查: launchctl list | grep wechat-helper"
 
 wechat-helper-stop: ## 停止微信投递 helper（bootout 注销；直接 kill 会被 KeepAlive 拉活）
+	@$(MACOS_GUARD)
 	@launchctl bootout gui/$(shell id -u)/com.user.fachuan-wechat-helper 2>/dev/null && echo "✓ 已停止 wechat-helper" || echo "- wechat-helper 本就不在运行"
 
 wechat-helper-restart: ## 重启微信投递 helper（换了二进制或脚本后必跑）
+	@$(MACOS_GUARD)
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-wechat-helper
 
 wechat-helper-status: ## 看微信投递 helper 是否装载 + 探活
+	@$(MACOS_GUARD)
 	@launchctl list | grep -F com.user.fachuan-wechat-helper || echo "- com.user.fachuan-wechat-helper 未加载（首次: bash deploy/install.sh）"
 	@curl -sf --noproxy '*' --max-time 3 http://127.0.0.1:8014/healthz && echo "" || echo "- 探活失败（日志: $(HOME)/Library/Logs/fachuan-wechat-helper.log）"
 
@@ -162,6 +171,7 @@ wechat-helper-health: ## 探活微信投递 helper（GET /healthz）
 	@curl -sf --noproxy '*' --max-time 3 http://127.0.0.1:8014/healthz; echo ""
 
 wechat-helper-logs: ## 跟随微信投递 helper 日志（tail -f）
+	@$(MACOS_GUARD)
 	@tail -f $(HOME)/Library/Logs/fachuan-wechat-helper.log
 
 e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confirm/guarded 四条链路（需 5090/8002/8011 在跑）
@@ -185,6 +195,7 @@ publish: ## 发布公网栈（前端构建 + collectstatic，构建即生效）
 	@bash deploy/publish.sh
 
 prod-restart: ## 重启公网后端 key-broker + gunicorn + qcluster（发布后端代码后执行）
+	@$(MACOS_GUARD)
 	@bash scripts/ensure_postgres.sh
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-key-broker 2>/dev/null || true
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-gunicorn
@@ -192,12 +203,14 @@ prod-restart: ## 重启公网后端 key-broker + gunicorn + qcluster（发布后
 	@echo "$(GREEN)✓ key-broker + gunicorn + qcluster 已重启$(NC)"
 
 stop: ## 停止公网栈服务（停后 app.xlaw.top 返回 502；重启 Mac 会自启）
+	@$(MACOS_GUARD)
 	@for svc in nginx gunicorn qcluster key-broker; do \
 		launchctl bootout gui/$(shell id -u)/com.user.fachuan-$$svc 2>/dev/null && echo "✓ 已停止 $$svc" || echo "- $$svc 本就不在运行"; \
 	done
 	@echo "$(YELLOW)公网栈已停止。注意：直接 kill 进程会被 KeepAlive 立即拉活，停止必须用本命令（bootout 注销）$(NC)"
 
 start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.sh）
+	@$(MACOS_GUARD)
 	@bash scripts/ensure_postgres.sh
 	@for svc in key-broker nginx gunicorn qcluster; do \
 		launchctl bootstrap gui/$(shell id -u) $(HOME)/Library/LaunchAgents/com.user.fachuan-$$svc.plist 2>/dev/null && echo "✓ 已启动 $$svc" || echo "- $$svc 启动失败或已在运行，检查: launchctl list | grep fachuan"; \
@@ -205,25 +218,30 @@ start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.s
 	@echo "$(GREEN)公网栈已启动$(NC)"
 
 prod-logs: ## 跟随公网栈日志（key-broker + gunicorn + nginx + qcluster）
+	@$(MACOS_GUARD)
 	@tail -f $(HOME)/Library/Logs/fachuan-key-broker.log $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
 
 # ── Cloudflare Tunnel（app/mac/orca.xlaw.top + 法院短信转发入口；掉线时全站 Error 1033）──
 tunnel-check: ## 一条命令自检隧道：/ready + 活跃连接 + 边缘域名解析是否被 fake-ip 污染
+	@$(MACOS_GUARD)
 	@printf 'ready(20241): '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)OK$(NC)" || echo "$(YELLOW)DOWN → make tunnel-restart$(NC)"
 	@printf 'ingress:      '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:5091/ && echo "$(GREEN)nginx 5091 OK$(NC)" || echo "$(YELLOW)nginx 未响应$(NC)"
 	@printf 'edge dns:     '; ip=$$(dig +short region1.v2.argotunnel.com | head -n1); case "$$ip" in 198.18.*) echo "$(YELLOW)$$ip 是 CorpLink fake-ip（见 docs/10-运维 11.10）$(NC)";; "") echo "$(YELLOW)解析失败$(NC)";; *) echo "$(GREEN)$$ip$(NC)";; esac
 	@printf 'watchdog:     '; launchctl list | grep -q com.user.fachuan-tunnel-watchdog && echo "$(GREEN)已装载$(NC)" || echo "$(YELLOW)未装载 → bash deploy/install.sh$(NC)"
 
 tunnel-status: ## 看隧道活跃连接 + 看门狗最近动作
+	@$(MACOS_GUARD)
 	@cloudflared tunnel info $$(awk '/^tunnel:/{print $$2}' $(HOME)/.cloudflared/config.yml) 2>&1 | tail -n 5
 	@echo "--- 看门狗日志（尾 5 行）---"
 	@tail -n 5 $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log 2>/dev/null || echo "- 无日志（未装载或尚未触发）"
 
 tunnel-restart: ## 重启 cloudflared 隧道（公网入口断约 10s；文档见 docs/10-运维 11.8）
+	@$(MACOS_GUARD)
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.cloudflared-fachuan 2>/dev/null && echo "$(GREEN)✓ cloudflared 已重启$(NC)" || echo "$(YELLOW)! plist 未装载？检查 launchctl list | grep cloudflared$(NC)"
 	@sleep 8; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)✓ 隧道已就绪$(NC)" || echo "$(YELLOW)! 8s 内未就绪，跑 make tunnel-status 看日志$(NC)"
 
 tunnel-logs: ## 跟随 cloudflared + 看门狗日志
+	@$(MACOS_GUARD)
 	@tail -f $(HOME)/.cloudflared/tunnel.log $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log
 
 # ── 每日备份（launchd com.user.fachuan-backup，每天 02:30；安装: bash deploy/install.sh）──
@@ -231,6 +249,7 @@ backup: ## 立刻跑一次备份（pg_dump + media 全量包 + 云端同步；�
 	@bash scripts/backup-db.sh --cloud
 
 backup-status: ## 查看每日备份任务是否已装载 + 最近的备份文件
+	@$(MACOS_GUARD)
 	@launchctl list | grep -F com.user.fachuan-backup || echo "- com.user.fachuan-backup 未加载（首次: bash deploy/install.sh；日志: $(HOME)/Library/Logs/fachuan-backup.log）"
 	@bash scripts/backup-db.sh --list | head -n 8
 

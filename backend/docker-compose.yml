@@ -60,6 +60,12 @@ services:
       DB_PORT: ${DB_PORT:-5432}
       # 复审修正：容器互联走专用变量，避免 backend/.env 的 REDIS_URL（本地直连值）覆盖带密码内网地址
       REDIS_URL: ${APP_REDIS_URL:-redis://redis:6379/0}
+    # Chromium / LibreOffice 需要更大的 /dev/shm，且高并发浏览器/SSE 需提升 nofile
+    shm_size: "1gb"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     depends_on:
       postgres:
         condition: service_healthy
@@ -89,6 +95,11 @@ services:
       DB_PORT: ${DB_PORT:-5432}
       # 复审修正：容器互联走专用变量，避免 backend/.env 的 REDIS_URL（本地直连值）覆盖带密码内网地址
       REDIS_URL: ${APP_REDIS_URL:-redis://redis:6379/0}
+    shm_size: "1gb"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     depends_on:
       postgres:
         condition: service_healthy
